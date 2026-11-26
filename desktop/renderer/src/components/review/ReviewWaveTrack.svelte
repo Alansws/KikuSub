@@ -30,6 +30,7 @@
     rulerH = 17,
     playTime = 0,
     playheadX = 0,
+    bookmarkTime = null,
     waveW = 0,
     selectionLeft = null,
     selectionWidth = 0,
@@ -63,6 +64,8 @@
     rulerH?: number;
     playTime?: number;
     playheadX?: number;
+    /** 校对断点的时间码；`null` = 还没设置。只在刻度条下沿画一枚小记号。 */
+    bookmarkTime?: number | null;
     waveW?: number;
     selectionLeft?: number | null;
     selectionWidth?: number;
@@ -98,6 +101,12 @@
   });
 
   const outside = $derived(playTime < viewStart - 0.02 || playTime > viewStart + viewSpan + 0.02);
+  /** 断点在刻度的横坐标；不在当前视窗里就不画（不画一条骗人的记号）。 */
+  const bookmarkX = $derived(
+    bookmarkTime === null || !(viewSpan > 0)
+      ? null
+      : ((bookmarkTime - viewStart) / viewSpan) * waveW,
+  );
   const rightSide = $derived(playTime > viewStart);
   const flagShift = $derived(
     playheadX < 26 ? '0' : playheadX > waveW - 26 ? '-100%' : '-50%',
@@ -124,6 +133,15 @@
 >
   <canvas bind:this={canvasEl}></canvas>
   <ChapterTrack {marks} {duration} {viewStart} {viewSpan} {rulerH} onseek={onseekmark} {onview} />
+
+  {#if bookmarkX !== null && bookmarkX >= 0 && bookmarkX <= waveW}
+    <div
+      class="bk-tick"
+      style="left:{bookmarkX}px;top:{Math.max(0, rulerH - 6)}px"
+      title="校对断点（进度书签）"
+      aria-hidden="true"
+    ></div>
+  {/if}
 
   {#if cueTip}
     <div class="cue-tip" style="left:{cueTip.x}px">{cueTip.label}</div>
@@ -181,6 +199,19 @@
     display: block;
     width: 100%;
     height: 100%;
+  }
+
+  /* 校对断点在刻度条下沿的小记号：2px 蓝铅笔短线，点到为止。 */
+  .bk-tick {
+    position: absolute;
+    width: 2px;
+    height: 6px;
+    margin-left: -1px;
+    border-radius: 1px;
+    background: var(--accent);
+    opacity: 0.8;
+    pointer-events: none;
+    z-index: 2;
   }
 
   .cue-tip {

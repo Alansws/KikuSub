@@ -21,6 +21,8 @@ export const STAGE_MIN_H = 160;
 
 export interface MediaLike {
   proxy_ready?: boolean;
+  /** 监看画面来源：`external` 用户指定 / `proxy` 软件压的缓存 / `source` 原片。 */
+  monitor_kind?: 'external' | 'proxy' | 'source';
   needs_proxy?: boolean;
   video_width?: number;
   video_height?: number;
@@ -58,9 +60,10 @@ export function stageMaxHeight(viewportH: number): number {
   return Math.max(STAGE_MIN_H, Math.round(viewportH * STAGE_MAX_RATIO));
 }
 
-/** 状态条左边的代理文案。 */
+/** 状态条左边的监看来源文案。 */
 export function proxyLabel(media: MediaLike | null | undefined): string {
   if (!media) return '';
+  if (media.monitor_kind === 'external') return '自选监看视频';
   if (media.proxy_ready) return '480p 监看代理已就绪';
   if (media.needs_proxy) return '建议压制监看代理';
   return '原始画面';

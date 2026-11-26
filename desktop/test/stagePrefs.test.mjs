@@ -42,6 +42,11 @@ test('合法高度原样取整，不被夹变形', () => {
 
 test('代理状态三种口径', () => {
   assert.equal(proxyLabel({ proxy_ready: true }), '480p 监看代理已就绪');
+  // 用户指定的监看视频（原片 / 自选文件）：不再自称「代理」
+  assert.equal(
+    proxyLabel({ proxy_ready: true, monitor_kind: 'external' }),
+    '自选监看视频',
+  );
   assert.equal(proxyLabel({ needs_proxy: true }), '建议压制监看代理');
   assert.equal(proxyLabel({}), '原始画面');
   assert.equal(proxyLabel(null), '');

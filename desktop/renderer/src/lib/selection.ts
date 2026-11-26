@@ -211,3 +211,157 @@ export function cueDragTimes(
     end: Math.round(end * 1000) / 1000,
   };
 }
+
+export interface CueNeighborBounds {
+  /** 前一条字幕的结束时间（没有前一条时为 0）。 */
+  prevEnd: number;
+  /** 后一条字幕的开始时间（没有后一条时为 `Infinity`）。 */
+  nextStart: number;
+}
+
+/**
+ * 被拖动这一块**紧邻**的前后边界（2026-11-27）。
+ *
+ * 波形底部拖字幕条时要有物理阻挡：拖左缘不能早于前一条的 out 点，拖右缘不能
+ * 晚于后一条的 in 点，整体平移时整块被夹在这两条边界之间。双语同区间的多行
+ * 属于同一块，必须先排除，否则会把自己算成邻居。
+ *
+ * 与邻居本来就重叠的字幕不参与计算（那是已经坏掉的时间轴，挡住反而拖不动）；
+ * 没有邻居时分别返回 0 / Infinity，调用方 clamp 时自然不生效。
+ */
+export function neighborBounds(
+  cues: readonly Cue[],
+  indices: readonly number[],
+): CueNeighborBounds {
+  const dragged = new Set(indices);
+  let blockStart = Number.POSITIVE_INFINITY;
+  let blockEnd = Number.NEGATIVE_INFINITY;
+  for (const index of indices) {
+    const cue = cues[index];
+    if (!cue) continue;
+    blockStart = Math.min(blockStart, cue.start);
+    blockEnd = Math.max(blockEnd, cue.end);
+  }
+  if (!Number.isFinite(blockStart)) return { prevEnd: 0, nextStart: Number.POSITIVE_INFINITY };
+  let prevEnd = 0;
+  let nextStart = Number.POSITIVE_INFINITY;
+  cues.forEach((cue, index) => {
+    if (dragged.has(index)) return;
+    if (cue.end <= blockStart + 1e-6) prevEnd = Math.max(prevEnd, cue.end);
+    else if (cue.start >= blockEnd - 1e-6) nextStart = Math.min(nextStart, cue.start);
+  });
+  return { prevEnd, nextStart };
+}
+
+/**
+ * 把一次拖动结果夹到相邻边界里：最紧只贴到 0ms 间隙，绝不越界压到邻居。
+ *
+ * - 拖左缘：不得早于 `prevEnd`；拖右缘：不得晚于 `nextStart`；
+ * - 整体平移：整块落在这两条边界之间（放得下时）；
+ * - 整块比空档还宽（本来就与邻居重叠）时不阻挡，让用户能拖开它。
+ *
+ * 返回毫秒取整后的时间，与 `cueDragTimes` 同口径；调用方用同一份结果同时画
+ * 拖动预览和提交，**松手落盘与拖动画面因此完全一致**。
+ */
+export function clampCueDrag(
+  times: { start: number; end: number },
+  edge: 'move' | 'start' | 'end',
+  bounds: CueNeighborBounds,
+): { start: number; end: number } {
+  const minDur = 0.05;
+  const prevEnd = Math.max(0, bounds.prevEnd);
+  const nextStart = bounds.nextStart;
+  let start = times.start;
+  let end = times.end;
+  if (edge === 'start') {
+    start = Math.max(start, prevEnd);
+    // 边界已经贴到 / 越过最短时长时，最短时长优先：宁可贴住也不做负长度。
+    start = Math.min(start, end - minDur);
+  } else if (edge === 'end') {
+    end = Math.min(end, nextStart);
+    end = Math.max(end, start + minDur);
+  } else {
+    const dur = end - start;
+    const low = prevEnd;
+    const high = nextStart - dur;
+    if (high >= low) start = Math.min(Math.max(start, low), high);
+    end = start + dur;
+  }
+  return {
+    start: Math.round(start * 1000) / 1000,
+    end: Math.round(end * 1000) / 1000,
+  };
+}
+
+export interface CueDragState {
+  indices: number[];
+  start: number;
+  end: number;
+  edge: 'move' | 'start' | 'end';
+  anchorT: number;
+  curStart: number | null;
+  curEnd: number | null;
+  /** 拖动开始时冻结的吸附候选（含当时播放头）。 */
+  snapTargets: number[];
+  /** 拖动开始时冻结的前后邻居边界（0ms 贴齐，不越界）。 */
+  bounds: CueNeighborBounds;
+  activeGuide: number | null;
+}
+
+export interface CueDragPlan {
+  edge: 'move' | 'start' | 'end';
+  /** 直接赋给 `ReviewView` 的 `cueDrag`。 */
+  drag: CueDragState;
+  /** 与 `edge` 对应的拖动手势名（`cue-move` / `cue-l` / `cue-r`）。 */
+  mode: string;
+  /** 手势对应的光标。 */
+  cursor: string;
+}
+
+/**
+ * 按下字幕块时决定「拖哪一端」并冻结这次拖动的全部参照。
+ *
+ * 全景视图里很短的一句可能只有几像素宽：边缘抓手会互相重叠，这时整块都当
+ * **移动**处理，否则根本拖不动（这条阈值 `EDGE * 3` 是用户报障过的行为，
+ * 不在组件里另写一份）。
+ *
+ * 纯函数：命中半径、吸附候选、邻句边界都在这里一次算好，组件只赋值。
+ */
+export function planCueDrag(
+  cues: readonly Cue[],
+  block: CueBlock,
+  x: number,
+  xOf: (time: number) => number,
+  anchorT: number,
+  playhead: number,
+  duration: number,
+  edgePx = 6,
+  snapTargets: number[] = [],
+): CueDragPlan {
+  const pixelWidth = Math.abs(xOf(block.end) - xOf(block.start));
+  const edge: 'move' | 'start' | 'end' =
+    pixelWidth < edgePx * 3
+      ? 'move'
+      : Math.abs(x - xOf(block.start)) <= edgePx
+        ? 'start'
+        : Math.abs(x - xOf(block.end)) <= edgePx
+          ? 'end'
+          : 'move';
+  return {
+    edge,
+    mode: edge === 'move' ? 'cue-move' : edge === 'start' ? 'cue-l' : 'cue-r',
+    cursor: edge === 'move' ? 'grabbing' : 'ew-resize',
+    drag: {
+      indices: block.indices,
+      start: block.start,
+      end: block.end,
+      edge,
+      anchorT,
+      curStart: null,
+      curEnd: null,
+      snapTargets,
+      bounds: neighborBounds(cues, block.indices),
+      activeGuide: null,
+    },
+  };
+}

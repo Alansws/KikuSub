@@ -265,6 +265,22 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
     note: '查找栏打开时生效',
   },
   {
+    id: 'review.markBookmark',
+    label: '标记 / 推进校对断点',
+    group: '核对台',
+    scope: 'review',
+    def: 'mod+b',
+    note: '记在当前句入点；已在这一句时推进到下一句，⌘Z 可撤回',
+  },
+  {
+    id: 'review.gotoBookmark',
+    label: '跳回校对断点',
+    group: '核对台',
+    scope: 'review',
+    def: 'mod+shift+b',
+    note: '不管播放头被拖到哪里，一键回到上次精校的位置',
+  },
+  {
     id: 'review.toggleQa',
     label: '打开 / 收起质检面板',
     group: '核对台',

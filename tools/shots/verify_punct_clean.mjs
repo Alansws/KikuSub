@@ -11,7 +11,8 @@
  *
  *   1. 原文默认口径：4 条会改、行尾 1 处、句中 4 处，预览 before→after 正确；
  *   2. 省略号「全部删」时句中的 `あの…そう` 也进统计；
- *   3. 译文轨：只清行尾与连续重复，句中 `…` 与 `！` 原样保留；
+ *   3. 译文轨：清行尾 / 连续重复，句中停顿逗号换成双全角空格；
+ *      句中的 `…` 与 `！` 原样保留；
  *   4. 「清理哪一轨」可切 原文 / 两轨；两轨一起清只发一个请求；
  *   5. 应用后两轨同时落盘，按一次撤销两轨一起回去；
  *   6. 偏好落在 `kikusub.punctClean.v3`。
@@ -58,11 +59,12 @@ const EXPECT = {
   allCount: 5,
   /** 译文默认：3 条会改（折叠 1 + 行尾 2），问号感叹号不动。 */
   targetCount: 3,
-  targetSub: '行尾 2 处 · 重复 1 处',
-  targetAfter: ['啊，别', '呼…刚刚好舒服'],
+  // 2026-11-27：句中「重复折叠 1 + 停顿逗号 2」都记在句中
+  targetSub: '行尾 2 处 · 句中 3 处',
+  targetAfter: ['啊　　别', '呼…刚刚好舒服'],
   totalBoth: 7,
-  /** 译文「重复标点：不动」后只剩两条行尾要清。 */
-  targetNoCollapse: 2,
+  /** 译文「重复标点：不动」后仍有 3 条会改（停顿逗号仍换成宽空格 + 两条行尾）。 */
+  targetNoCollapse: 3,
   prefsKey: 'kikusub.punctClean.v3',
 };
 
@@ -285,15 +287,15 @@ function main() {
     has(data.stats?.[1], `${EXPECT.targetCount} 条译文`),
     data.stats,
   );
-  check('译文统计含「行尾 2 处 · 重复 1 处」', has(data.stats?.[1], EXPECT.targetSub), data.stats?.[1]);
+  check('译文统计含「行尾 2 处 · 句中 3 处」', has(data.stats?.[1], EXPECT.targetSub), data.stats?.[1]);
   const previewList = data.previews ?? [];
   const previewOf = (text) => previewList.find((item) => item.before === text);
   const fold = previewOf(ZH[0]);
   const trail = previewOf(ZH[1]);
   check(
-    '译文预览：重复标点折叠、行尾句号清掉',
+    '译文预览：重复标点折叠成宽空格、行尾句号清掉',
     fold?.after === EXPECT.targetAfter[0] &&
-      fold?.hit === '，' &&
+      fold?.hit === '，，' &&
       trail?.after === EXPECT.targetAfter[1] &&
       trail?.hit === '。',
     { fold, trail },
@@ -305,7 +307,7 @@ function main() {
     previewList,
   );
   check(
-    `译文「重复标点：不动」后只剩 ${EXPECT.targetNoCollapse} 条`,
+    `译文「重复标点：不动」时仍有 ${EXPECT.targetNoCollapse} 条（停顿逗号 + 行尾）`,
     has(data.targetNoCollapse?.stats?.[1], `${EXPECT.targetNoCollapse} 条译文`),
     data.targetNoCollapse?.stats,
   );
@@ -348,7 +350,8 @@ function main() {
       prefs?.ellipsis === 'trailing' &&
       prefs?.tracks === 'both' &&
       prefs?.targetEllipsis === true &&
-      prefs?.targetCollapse === true,
+      prefs?.targetCollapse === true &&
+      prefs?.targetPause === true,
     data.prefs,
   );
   check('不再写 v1 键', data.legacyPrefs === null, data.legacyPrefs);

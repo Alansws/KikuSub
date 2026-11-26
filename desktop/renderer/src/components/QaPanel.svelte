@@ -11,6 +11,7 @@
    * - 处理完自动推进到下一条待核，形成一条不被打断的流水线。
    */
   import Icon from './Icon.svelte';
+  import TimelineQaList from './review/TimelineQaList.svelte';
   import {
     app,
     focusRange,
@@ -35,6 +36,7 @@
   } from '../lib/secondOpinion.svelte';
   import { jobBusy } from '../lib/jobState';
   import { tcShort } from '../lib/time';
+  import { timelineQaCounts, timelineQaIssues } from '../lib/timelineQa';
   import { cubicOut } from 'svelte/easing';
   import { untrack } from 'svelte';
 
@@ -242,6 +244,32 @@
       Number(app.report?.quality?.low_confidence ?? 0),
   );
 
+  /**
+   * 质检的两个来源（2026-11-27）：
+   * - `listen`：听写质检（服务端队列，查模型有没有听错）；
+   * - `timeline`：时间轴体检（从当前字幕表实时派生，查观众能不能看清）。
+   * 用同一个面板承载，不新增独立主页面；来源记在 localStorage 里。
+   */
+  const SOURCE_KEY = 'kikusub.qaSource';
+  let source = $state<'listen' | 'timeline'>(
+    (typeof localStorage !== 'undefined' && localStorage.getItem(SOURCE_KEY)) === 'timeline'
+      ? 'timeline'
+      : 'listen',
+  );
+  function setSource(next: 'listen' | 'timeline') {
+    source = next;
+    try {
+      localStorage.setItem(SOURCE_KEY, next);
+    } catch {
+      /* 记住偏好是锦上添花 */
+    }
+  }
+  const timelineCount = $derived(
+    timelineQaCounts(
+      timelineQaIssues(app.cues, { fps: app.media?.video_fps }),
+    ).total,
+  );
+
   let filter = $state<'pending' | 'all' | 'done'>('pending');
   type GroupFilter = 'miss' | 'low' | 'all';
   let group = $state<GroupFilter>('miss');
@@ -428,7 +456,9 @@
       <div class="qa-title">
         <span class="title">质检待核</span>
         <span class="meta">
-          {#if detached}
+          {#if source === 'timeline'}
+            {timelineCount ? `${timelineCount} 处 · 随字幕实时更新` : '通过 · 没有物理时间轴问题'}
+          {:else if detached}
             已暂停 · 字幕不是转写结果
           {:else if total}
             {viewDone} / {viewTotal} 已核对 · {viewPending} 待核
@@ -437,18 +467,20 @@
           {/if}
         </span>
       </div>
-      <button
-        class="icon-btn"
-        onclick={jumpNext}
-        disabled={!viewPending || detached}
-        title="定位到下一条待核"
-        aria-label="定位到下一条待核"
-      >
-        <Icon name="play" size={10} />
-      </button>
-      <button class="icon-btn" onclick={() => refreshQa()} title="刷新队列" aria-label="刷新队列">
-        <Icon name="undo" size={11} />
-      </button>
+      {#if source === 'listen'}
+        <button
+          class="icon-btn"
+          onclick={jumpNext}
+          disabled={!viewPending || detached}
+          title="定位到下一条待核"
+          aria-label="定位到下一条待核"
+        >
+          <Icon name="play" size={10} />
+        </button>
+        <button class="icon-btn" onclick={() => refreshQa()} title="刷新队列" aria-label="刷新队列">
+          <Icon name="undo" size={11} />
+        </button>
+      {/if}
       {#if mode === 'floating'}
         <button
           class="icon-btn"
@@ -486,7 +518,36 @@
       </button>
     </header>
 
-    {#if !detached && items.length}
+    <div class="source-tabs" role="tablist" aria-label="质检来源">
+      <button
+        role="tab"
+        aria-selected={source === 'listen'}
+        class:on={source === 'listen'}
+        onclick={() => setSource('listen')}
+        title="听写质检：模型可能听错 / 漏句的地方（服务端队列）"
+      >
+        听写质检
+        {#if Number(counts.pending ?? 0)}
+          <b class="n">{Number(counts.pending ?? 0)}</b>
+        {/if}
+      </button>
+      <button
+        role="tab"
+        aria-selected={source === 'timeline'}
+        class:on={source === 'timeline'}
+        onclick={() => setSource('timeline')}
+        title="时间轴体检：阅读速度、闪轴死轴、碰撞与极短间隙（实时计算）"
+      >
+        时间轴体检
+        {#if timelineCount}
+          <b class="n warn">{timelineCount}</b>
+        {/if}
+      </button>
+    </div>
+
+    {#if source === 'timeline'}
+      <div class="tqa-host"><TimelineQaList /></div>
+    {:else if !detached && items.length}
       <div class="progress" aria-hidden="true">
         <i style="width:{viewTotal ? (viewDone / viewTotal) * 100 : 0}%"></i>
       </div>
@@ -514,6 +575,7 @@
       </div>
     {/if}
 
+    {#if source !== 'timeline'}
     <div class="qa-body">
       {#if detached}
         <div class="empty">
@@ -705,6 +767,7 @@
         {/each}
       {/if}
     </div>
+    {/if}
     {#if mode === 'floating'}
       <div
         class="qa-resize"
@@ -748,6 +811,52 @@
   .qa-panel.dragging,
   .qa-panel.resizing {
     user-select: none;
+  }
+
+  /* 质检来源：两个页签级的开关，决定下面渲染听写队列还是时间轴体检。 */
+  .source-tabs {
+    display: flex;
+    gap: 2px;
+    padding: 0 10px 8px var(--sp-3);
+    flex: 0 0 auto;
+  }
+  .source-tabs button {
+    appearance: none;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    background: transparent;
+    color: var(--ink-3);
+    font: inherit;
+    font-size: 11.5px;
+    height: 24px;
+    padding: 0 6px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: default;
+  }
+  .source-tabs button:hover {
+    color: var(--ink);
+  }
+  .source-tabs button.on {
+    color: var(--ink);
+    border-bottom-color: var(--accent);
+  }
+  .source-tabs b {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 500;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .source-tabs b.warn {
+    color: var(--danger);
+  }
+  .tqa-host {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    overflow: hidden;
   }
 
   .qa-head {

@@ -24,8 +24,8 @@
   import ReviewTable from '../components/review/ReviewTable.svelte';
   import ReviewContextMenu from '../components/review/ReviewContextMenu.svelte';
   import ReviewVoiceDialog from '../components/review/ReviewVoiceDialog.svelte';
-  import { api, mediaUrl } from '../lib/api';
-  import { logEvent } from '../lib/api';
+  import { api, logEvent } from '../lib/api';
+  import { monitorSrc } from '../lib/monitorSource';
   import {
     app,
     applyCueTimes,
@@ -34,7 +34,6 @@
     deleteCues,
     findState,
     focusRange,
-    importProxyFromFile,
     isTranslationStale,
     play,
     previewRange,
@@ -47,8 +46,10 @@
     transcribeRange,
   } from '../lib/store.svelte';
   import { chapters, loadChapters, seekToMark } from '../lib/chapters.svelte';
+  import { switchMonitorVideo } from '../lib/proxySwitch.svelte';
   import { cueMarks } from '../lib/reviewMargin';
-  import { jobBusy } from '../lib/jobState';
+  import { resolveBookmarkIndex } from '../lib/reviewBookmark';
+  import { jobBusy, proxyJobBusy } from '../lib/jobState';
   import { tcShort } from '../lib/time';
   import { isTypingTarget } from '../lib/typing';
   import {
@@ -59,8 +60,10 @@
   } from '../lib/videoFallback';
   import {
     type CueBlock,
+    clampCueDrag,
     cueBlockAtX,
     cueDragTimes,
+    planCueDrag,
     cueIndexAtTime,
     cueRange,
     deleteTargets,
@@ -220,13 +223,8 @@
   let lastRevealed = -1;
 
   // 有代理就走代理：Chromium 解不开 MKV / HEVC，原片喂进去只会黑屏。
-  const src = $derived(
-    app.media ? mediaUrl(app.media.id, Boolean(app.media.proxy_ready), app.media.proxy_version) : '',
-  );
-  const proxyBusy = $derived(
-    app.jobKind === 'proxy' &&
-      (app.job?.status === 'running' || app.job?.status === 'queued'),
-  );
+  const src = $derived(monitorSrc(app.media));
+  const proxyBusy = $derived(proxyJobBusy());
   const videoGate = $derived(
     videoGateState({
       hasMedia: Boolean(app.media),
@@ -748,6 +746,8 @@
     curEnd: number | null;
     /** 本次拖动开始时冻结的吸附候选（含当时播放头）。 */
     snapTargets: number[];
+    /** 本次拖动开始时冻结的前后邻居边界（0ms 贴齐，不越界）。 */
+    bounds: { prevEnd: number; nextStart: number };
     activeGuide: number | null;
   } | null = null;
 
@@ -863,33 +863,25 @@
     laneSelection = [];
   }
 
+  // 命中哪一端、吸附候选与邻句边界都在 lib 里算（纯函数、可单测）；
+  // 全景视图里很短的一句两端抓手会重叠，那里已经把它当「移动」处理。
   function beginCueDrag(e: PointerEvent, block: CueBlock, x: number) {
-    const pixelWidth = Math.abs(xOf(block.end) - xOf(block.start));
-    // 全景视图里很短的一句可能只有几像素宽：这时两端抓手会重叠，
-    // 整个块都当“移动”处理，否则根本拖不动。
-    const edge: 'move' | 'start' | 'end' =
-      pixelWidth < EDGE * 3
-        ? 'move'
-        : Math.abs(x - xOf(block.start)) <= EDGE
-          ? 'start'
-          : Math.abs(x - xOf(block.end)) <= EDGE
-            ? 'end'
-            : 'move';
-    cueDrag = {
-      indices: block.indices,
-      start: block.start,
-      end: block.end,
-      edge,
-      anchorT: timeAt(e.clientX),
-      curStart: null,
-      curEnd: null,
-      snapTargets: collectSnapTargets(app.cues, block.indices, play.time, duration),
-      activeGuide: null,
-    };
-    dragMode = edge === 'move' ? 'cue-move' : edge === 'start' ? 'cue-l' : 'cue-r';
+    const plan = planCueDrag(
+      app.cues,
+      block,
+      x,
+      xOf,
+      timeAt(e.clientX),
+      play.time,
+      duration,
+      EDGE,
+      collectSnapTargets(app.cues, block.indices, play.time, duration),
+    );
+    cueDrag = plan.drag;
+    dragMode = plan.mode as typeof dragMode;
     dragKey = block.key;
     hoverKey = block.key;
-    waveCursor = edge === 'move' ? 'grabbing' : 'ew-resize';
+    waveCursor = plan.cursor;
     selection = null;
     // 检查器与表格跟着正在调整的这句走
     if (block.indices.length) play.selected = block.indices[0];
@@ -898,7 +890,7 @@
   function updateCueDrag(t: number) {
     const drag = cueDrag;
     if (!drag) return;
-    const max = duration > 0 ? duration : Math.max(drag.end, t0());
+    const max = duration > 0 ? duration : Math.max(drag.end, viewStart + viewSpan);
     const base = cueDragTimes(drag, t, max);
     const snapped = snapCueTimes(
       base,
@@ -909,9 +901,12 @@
       drag.activeGuide,
       snapPrefs.enabled,
     );
-    const { start, end } = snapped;
-    drag.activeGuide = snapped.guide;
-    snapGuide = snapped.guide;
+    // 吸附之后再夹一次邻句边界：磁吸不能把块吸到邻居身上（0ms 贴齐仍允许）。
+    const bounded = clampCueDrag(snapped, drag.edge, drag.bounds);
+    const { start, end } = bounded;
+    const keptSnap = start === snapped.start && end === snapped.end;
+    drag.activeGuide = keptSnap ? snapped.guide : null;
+    snapGuide = drag.activeGuide;
     if (drag.curStart === start && drag.curEnd === end) return;
     drag.curStart = start;
     drag.curEnd = end;
@@ -1074,7 +1069,7 @@
       updateHover(e);
       return;
     }
-    const t = Math.max(0, Math.min(duration || t0(), timeAt(e.clientX)));
+    const t = Math.max(0, Math.min(duration || viewStart + viewSpan, timeAt(e.clientX)));
     if (dragMode === 'pan') {
       const dx = e.clientX - panStartX;
       const shift = -(dx / Math.max(1, waveW)) * viewSpan;
@@ -1136,8 +1131,23 @@
     };
   });
 
-  function t0() {
-    return viewStart + viewSpan;
+  /**
+   * 右键菜单里的「合并」目标（2026-11-27）。
+   *
+   * **明确的多选优先于时间选区**：⌘ 多选是用户当下的直接意图，而时间选区可能
+   * 是上一次单击留下的。以前这里先看选区，导致波形上 ⌘ 选了三块再右键只显示
+   * 「切割」——用户得回底部表格重新选一遍。
+   */
+  function mergeTargets(): number[] {
+    if (laneSelection.length >= 2) {
+      const fromLane = indicesForLaneKeys(app.cues, laneSelection);
+      if (fromLane.length >= 2) return fromLane;
+    }
+    if (selection && selection.end - selection.start > 0.08) {
+      const fromRange = indicesInRange(app.cues, selection.start, selection.end);
+      if (fromRange.length >= 2) return fromRange;
+    }
+    return [];
   }
 
   /** 右键：菜单出现在光标处；越靠近窗口边缘越往回收，避免被裁掉。 */
@@ -1146,14 +1156,7 @@
     const t = Math.max(0, Math.min(duration || Number.POSITIVE_INFINITY, timeAt(e.clientX)));
     const hit = cueIndexAtTime(app.cues, t);
     if (hit >= 0) play.selected = hit;
-    // 合并目标：优先用刚框选的区间，其次用底部轨道的 ⌘ 多选。
-    let merge: number[] = [];
-    if (selection && selection.end - selection.start > 0.08) {
-      merge = indicesInRange(app.cues, selection.start, selection.end);
-    } else if (laneSelection.length >= 2) {
-      merge = indicesForLaneKeys(app.cues, laneSelection);
-    }
-    if (merge.length < 2) merge = [];
+    const merge = mergeTargets();
     const x = Math.min(e.clientX, window.innerWidth - 236);
     const y = Math.min(e.clientY, window.innerHeight - 190);
     contextMenu = { x, y, t, index: hit, merge };
@@ -1165,7 +1168,7 @@
     e.stopPropagation();
     play.selected = index;
     const cue = app.cues[index];
-    const merge = laneSelection.length >= 2 ? indicesForLaneKeys(app.cues, laneSelection) : [];
+    const merge = mergeTargets();
     const x = Math.min(e.clientX, window.innerWidth - 236);
     const y = Math.min(e.clientY, window.innerHeight - 190);
     contextMenu = { x, y, t: cue?.start ?? timeAt(e.clientX), index, merge };
@@ -1549,7 +1552,7 @@
         }
       }}
       onstartproxy={() => void startProxyJob()}
-      onimportproxy={() => void importProxyFromFile()}
+      onimportproxy={() => void switchMonitorVideo()}
     />
 
     <ReviewTransport
@@ -1597,6 +1600,7 @@
       {viewSpan}
       rulerH={RULER_H}
       playTime={play.time}
+      bookmarkTime={app.bookmark?.time ?? null}
       playheadX={xOf(play.time)}
       {waveW}
       selectionLeft={selection ? xOf(selection.start) : null}
@@ -1649,6 +1653,7 @@
       multiKeys,
       activeKey,
       marks,
+      bookmarkRow: resolveBookmarkIndex(app.cues, app.bookmark),
       matchedSet: find.matchedCues,
       findCue: find.current?.cue ?? -1,
       busy,

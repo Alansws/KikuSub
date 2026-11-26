@@ -17,6 +17,7 @@
    * 每行都画自己的右边线，滚动时不会出现断裂。
    */
   import Icon from '../Icon.svelte';
+  import ReviewBookmarkChip from './ReviewBookmarkChip.svelte';
   import { tcShort } from '../../lib/time';
   import { cueMarkTitle, type CueMark } from '../../lib/reviewMargin';
   import type { Cue } from '../../lib/api';
@@ -58,6 +59,8 @@
     activeKey: string;
     /** 页边记号：下标 → 待核 / 已核 / 有译文（`lib/reviewMargin.ts`）。 */
     marks: Map<number, CueMark>;
+    /** 校对断点落在第几行（`-1` = 未设置 / 落不到任何一句）。 */
+    bookmarkRow: number;
     matchedSet: Set<number>;
     findCue: number;
     busy: boolean;
@@ -254,6 +257,8 @@
     <div class="c-dur">时长</div>
     <div class="c-text">字幕文本</div>
     <div class="c-acts"></div>
+    <!-- 校对断点：台本纸表头右端的进度徽章（未设置时只有一枚铅笔按钮）。 -->
+    <ReviewBookmarkChip />
   </div>
 
   <div
@@ -275,6 +280,7 @@
           class:row-match={view.matchedSet.has(i)}
           class:row-cur={view.findCue === i}
           class:playing={Boolean(view.activeKey) && keyOf(cue) === view.activeKey}
+          class:bookmark={view.bookmarkRow === i}
           data-i={i}
           onmousedown={(e) => e.shiftKey && e.preventDefault()}
           onclick={(e) => rowclick(i, e)}
@@ -423,6 +429,7 @@
     align-items: center;
   }
   .thead {
+    position: relative;
     height: 28px;
     flex: 0 0 28px;
     font-size: var(--fs-label);
@@ -510,6 +517,22 @@
   }
   .row.playing .c-text {
     font-weight: 500;
+  }
+  /* 校对断点：台本行下沿一道 2px 蓝铅笔线（「停笔时把铅笔横压在那一行下面」）。
+     只用线，不加底色、不加图标——它是一条水位线，不是第二个选中态。 */
+  .row.bookmark::after {
+    content: '';
+    position: absolute;
+    left: var(--cue-margin-w);
+    right: 0;
+    bottom: 0;
+    height: 2px;
+    background: var(--accent);
+    opacity: 0.78;
+    pointer-events: none;
+  }
+  .row.bookmark .c-idx {
+    color: var(--accent-text);
   }
 
   /* 时间码：等宽 + tabular，逐位对齐。11px 是 Data 档（DESIGN.md §字阶），

@@ -13,3 +13,10 @@ export function jobBusy(): boolean {
   const status = app.job?.status;
   return status === 'running' || status === 'queued' || status === 'cancelling';
 }
+
+/** 代理压制任务是否正在跑（不是「有没有代理」——那是 `media.monitor_kind`）。 */
+export function proxyJobBusy(): boolean {
+  if (app.jobKind !== 'proxy') return false;
+  const status = app.job?.status;
+  return status === 'running' || status === 'queued';
+}

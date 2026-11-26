@@ -72,8 +72,14 @@ SRC = REPO_ROOT / "desktop" / "renderer" / "src"
 #              （单独 commit，截图 PSNR inf），再把查找 / 替换会话搬到
 #              lib/reviewFind.svelte.ts、右键菜单与「新建音色」浮层搬到
 #              components/review/；ReviewView 2583 → 1769。两次比对均逐像素一致。
+# 2026-11-27（时间轴体检 / 校对断点 / 拖动防碰撞）：断点状态放进服务端快照、
+#              store 只加 2 行接线；ReviewView 的新逻辑全部先搬去 lib
+#              （邻居边界 / 拖动夹取 / planCueDrag 在 lib/selection.ts，
+#              监看流地址在 lib/monitorSource.ts，⌘B 调度在 App.svelte），
+#              接线后用原地削减（t0 内联、合并两条 api import）回到 1769；
+#              store 从 3217 降到 3192（删掉 importProxyFromFile 后净减）。
 BUDGET = {
-    "lib/store.svelte.ts": 3217,
+    "lib/store.svelte.ts": 3192,
     "views/ReviewView.svelte": 1769,
 }
 

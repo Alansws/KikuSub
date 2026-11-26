@@ -5,6 +5,7 @@
   import { app, openMedia, openSubtitle, toast } from '../lib/store.svelte';
   import { mediaThumbUrl } from '../lib/api';
   import { formatBytes, formatDuration } from '../lib/time';
+  import { resumeHintForPath } from '../lib/reviewBookmark.svelte';
 
   interface Recent {
     path: string;
@@ -228,6 +229,11 @@
                 <span class="rn">{r.name}</span>
                 <span class="rm">
                   {formatBytes(r.size)} · {formatDuration(r.duration)}
+                  {#if resumeHintForPath(r.path)}
+                    <span class="rb" title="上次的校对断点（进度书签）">
+                      · {resumeHintForPath(r.path)}
+                    </span>
+                  {/if}
                 </span>
               </span>
               <span class="rt">{when(r.at)}</span>
@@ -267,7 +273,12 @@
               </span>
               <span class="gcard-body">
                 <span class="gcard-name">{r.name}</span>
-                <span class="gcard-meta">{formatBytes(r.size)} · {when(r.at)}</span>
+                <span class="gcard-meta">
+                  {formatBytes(r.size)} · {when(r.at)}
+                  {#if resumeHintForPath(r.path)}
+                    · <span class="rb">{resumeHintForPath(r.path)}</span>
+                  {/if}
+                </span>
               </span>
             </button>
             <button
@@ -500,6 +511,13 @@
     font-size: 12px;
     color: var(--text-3);
     font-variant-numeric: tabular-nums;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* 校对断点摘要：蓝铅笔色的续接信息，比「大小 · 时长」更值得一眼看见。 */
+  .rb {
+    color: var(--accent-text);
   }
   .rt {
     font-size: 12px;

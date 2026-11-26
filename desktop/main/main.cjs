@@ -1197,7 +1197,7 @@ function buildMenu() {
             { label: '导入译文字幕…', click: send('menu:import-translation') },
             { type: 'separator' },
             { label: '压制监看代理', click: send('menu:proxy') },
-            { label: '导入已有代理…', click: send('menu:import-proxy') },
+            { label: '切换监看视频…', click: send('menu:import-proxy') },
             { type: 'separator' },
             { label: '删除原文字幕…', click: send('menu:clear-original') },
             { label: '删除译文字幕…', click: send('menu:clear-translation') },

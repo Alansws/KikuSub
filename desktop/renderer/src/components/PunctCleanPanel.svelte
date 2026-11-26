@@ -26,6 +26,7 @@
     setPunctMid,
     setPunctTargetCollapse,
     setPunctTargetEllipsis,
+    setPunctTargetPause,
     setPunctTracks,
     targetOptions,
   } from '../lib/punctuationPanel.svelte';
@@ -152,7 +153,7 @@
           aria-pressed={tracks === 'target'}
           disabled={!hasTrack}
           title={hasTrack
-            ? '只清当前译文轨：句中标点保留，只清行首行尾、折叠重复'
+            ? '只清当前译文轨：行首行尾清理、折叠重复；句中停顿逗号换成宽空格'
             : '还没有译文轨：先在检查器导入或应用一版译文'}
           onclick={() => setPunctTracks('target')}
         >
@@ -260,6 +261,28 @@
       </div>
 
       <div class="pp-row">
+        <span class="pp-label">句中逗号</span>
+        <div class="pp-seg" role="group" aria-label="译文句中停顿逗号处理方式">
+          <button
+            class:on={punctPanel.targetPause}
+            aria-pressed={punctPanel.targetPause}
+            title="把句中换气停顿的逗号换成两个全角空格（中文排字幕的常见做法；千分位、小数与英文逗号不动）"
+            onclick={() => setPunctTargetPause(true)}
+          >
+            宽空格
+          </button>
+          <button
+            class:on={!punctPanel.targetPause}
+            aria-pressed={!punctPanel.targetPause}
+            title="句中逗号原样保留"
+            onclick={() => setPunctTargetPause(false)}
+          >
+            保留
+          </button>
+        </div>
+      </div>
+
+      <div class="pp-row">
         <span class="pp-label">重复标点</span>
         <div class="pp-seg" role="group" aria-label="译文重复标点处理方式">
           <button
@@ -291,7 +314,7 @@
     {#if plans.target}
       <div class="pp-stat">
         <span><b>{targetCount}</b> 条译文会改 / 共 {trackLen} 条</span>
-        <span class="pp-sub">行尾 {plans.target.endMarks} 处 · 重复 {plans.target.midMarks} 处</span>
+        <span class="pp-sub">行尾 {plans.target.endMarks} 处 · 句中 {plans.target.midMarks} 处</span>
       </div>
     {/if}
 

@@ -22,6 +22,7 @@ import {
   type MediaInfo,
   type ParamSpec,
   type ReportData,
+  type ReviewBookmark,
   type ReviewSource,
   type SettingsPayload,
   type SubtitleStylePayload,
@@ -144,6 +145,8 @@ export const app = $state({
   /** lang -> 译文轨（含 stale 下标） */
   translations: {} as Record<string, TranslationTrack>,
   report: null as ReportData | null,
+  /** 校对断点（全片唯一的水位线）。随每次字幕快照一起回滚，⌘Z 能退回上一处。 */
+  bookmark: null as ReviewBookmark | null,
   /** 最近一次转写自动落盘的字幕路径；转写页/详情页据此提供「打开导出文件夹」。 */
   lastSavedPath: '' as string,
   /** 最近一次从核对台导出的交付文件；侧栏与详情页共用。 */
@@ -239,6 +242,8 @@ export function applyCueSnapshot(data: CueSnapshot, opts: { applyClientState?: b
   app.canRedo = data.can_redo;
   // 来源与字幕一起回滚：导入字幕 / 撤销 / 历史跳转都会带新的来源。
   if (data.review_source !== undefined) app.reviewSource = data.review_source;
+  // 断点跟字幕 / 译文 / 质检同一条时间线：撤销一次编辑时它也要跟着回去。
+  if (data.bookmark !== undefined) app.bookmark = data.bookmark ?? null;
   // 不是每个接口都返回标签（例如旧版 QA 响应）：缺省时保留上一次的值，
   // 不要用空串把工具栏提示抹掉。
   if (data.undo_label !== undefined) app.undoLabel = data.undo_label;
@@ -1449,7 +1454,7 @@ export async function startProxyJob(mediaId?: string, notify = true) {
     if (notify) toast('请先导入媒体', 'warn');
     return false;
   }
-  if (!mediaId && app.media?.proxy_ready) {
+  if (!mediaId && app.media?.monitor_kind === 'proxy') {
     if (notify) toast('当前媒体已经有代理，无需再压', 'warn');
     return false;
   }
@@ -1465,42 +1470,6 @@ export async function startProxyJob(mediaId?: string, notify = true) {
   } catch (err) {
     if (notify) toast(`压制代理失败：${(err as Error).message}`, 'error');
     return false;
-  }
-}
-
-/**
- * 把用户已有的 480p 代理挂到当前媒体上，跳过重新压制。
- *
- * 写进标准代理路径后，`<video>` 会在 `refreshMedia()` 后自动切到代理流；
- * 重启应用再导入同一片源时也会被当作已就绪的代理。
- */
-export async function importProxyFromFile() {
-  if (!app.media) {
-    toast('请先导入媒体', 'warn');
-    return;
-  }
-  if (
-    app.job &&
-    (app.job.status === 'running' || app.job.status === 'queued') &&
-    app.jobKind === 'proxy'
-  ) {
-    toast('已经有一个代理任务在跑，等它完成或先打断', 'warn');
-    return;
-  }
-  const mediaId = app.media.id;
-  const replacing = app.media.proxy_ready;
-  const file = await window.kikusub.pickMedia();
-  if (!file) return;
-  app.busy = true;
-  try {
-    logEvent('info', 'proxy-import', file);
-    await api.attachProxy(mediaId, file);
-    await refreshMedia();
-    toast(replacing ? '已替换监看代理，画面已切换' : '代理已导入，监看画面会切换到该文件');
-  } catch (err) {
-    toast(`导入代理失败：${(err as Error).message}`, 'error');
-  } finally {
-    app.busy = false;
   }
 }
 
@@ -2247,7 +2216,10 @@ export async function mergeCuesAt(indices: number[]) {
  * 一起移动；如果逐条 PATCH，撤回栈会被拆成好几步，用户按一次 ⌘Z 只回退一行。
  * 这里走整表替换（服务端只压一次历史），索引与文本都不变。
  */
-export async function applyCueTimes(changes: { index: number; start: number; end: number }[]) {
+export async function applyCueTimes(
+  changes: { index: number; start: number; end: number }[],
+  label = '',
+) {
   if (!changes.length) return;
   try {
     const next = app.cues.map((c) => ({ start: c.start, end: c.end, text: c.text }));
@@ -2258,7 +2230,10 @@ export async function applyCueTimes(changes: { index: number; start: number; end
         target.end = ch.end;
       }
     }
-    const data = await api.replaceCues(next, `调整 ${changes.length} 条字幕时间`);
+    const data = await api.replaceCues(
+      next,
+      label || `调整 ${changes.length} 条字幕时间`,
+    );
     applyCueSnapshot(data);
     scheduleDraftSave();
   } catch (err) {
