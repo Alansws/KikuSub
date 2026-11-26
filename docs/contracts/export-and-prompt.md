@@ -136,11 +136,11 @@
   `<video>` 触发 `error`，或 `container` / `codec` 原因下 2.5s 内仍没解出首帧。
   计时从拿到媒体 / 切换 src 就开始，**不挂在 `loadedmetadata` 上**（容器卡死时
   它可能永远不触发）；首帧（`loadeddata`）一到提示立即收起；`bitrate` 原因
-  永不弹提示。提示里主按钮「压制代理」，次按钮「导入已有代理…」。
+  永不弹提示。提示里主按钮「压制代理」，次按钮「指定监看视频」。
 - **画面内不显示进度**：代理任务进行中，黑框中央只保留禁用态的「正在压制…」，
   **不放百分比、不放进度条**；唯一进度显示是顶部工具栏的蓝色 `.proxy-chip`。
   任务失败或取消后按钮随 `job.status` 自动回到可点击的「压制代理」；
-  `proxy_ready` 但画面仍失败时只显示「代理已就绪，但画面仍无法播放」。
+  `proxy_ready` 但画面仍失败时只显示「当前监看文件无法播放」（用户可能选了一份坏文件）。
 - 代理任务仍走 `/api/jobs` 的 `kind=proxy`。
 - **压制默认走多核 CPU，不是 VideoToolbox（2026-11-25 性能修正）**：
   `core.proxy.build_streaming_cmd()` 默认软解 + `libx264 -preset ultrafast -crf 20`。
@@ -151,16 +151,30 @@
   固定功能块在这一档反而不如多核软解。**不要为了「看起来用了硬件」把它改回
   `-hwaccel videotoolbox`**；VideoToolbox 方案仍保留在 `create_proxy()` 的回退链里，
   x264 不可用时会自动尝试。
-- **已有代理可直接挂载，且可以替换（2026-11 新增 / 2026-11-25 修正）**：
-  `POST /api/media/{id}/proxy`（`path`）交给 `MediaStore.attach_proxy()` →
-  `core.proxy.install_existing_proxy()`：优先硬链接，跨盘用符号链接，最后才复制；
-  写进标准 `web_proxies/` 路径并原子 rename，重启后仍会被识别为已就绪。
-  **目标路径已有代理时也替换**——用户点「导入代理…」就是明确要换一份，不能静默复用
-  旧文件；「⋯」里的该菜单项在有代理时保持可点，副标题显示「替换现有」。
-  `MediaInfo.proxy_version`（大小 + `mtime_ns`）随 `GET /api/media` 返回，前端拼成
-  `?proxy=1&v=…`，否则 `<video>` 会继续播 URL 相同的旧缓存。
-  `openMedia()` 完全不再自动起压制任务。物理文件不存在/太小、音频文件或原片本身
-  都会被拒绝。
+- **监看来源由用户决定：只记指针，永不复制 / 改写外部文件（2026-11-27 重做）**：
+  2026-11-25 及以前，「导入代理」会把用户选中的文件硬链接 / 符号链接 / 复制进
+  `web_proxies/` 的标准代理路径，并拒绝把原片当代理。2026-11-27 用户要求「核对台
+  放什么视频完全由用户自己决定」，于是改成**纯指针**：
+  - `POST /api/media/{id}/proxy`（`path`）→ `MediaStore.attach_proxy()` →
+    `core.proxy.write_monitor_source()`：只在 `{output_dir}/monitor/{stem}.{路径指纹}.monitor.json`
+    写一个 JSON（含 `media_path`），**不复制、不硬链接、不符号链接、不改写**源文件；
+    原片、缓存代理、任意本地视频都合法，不再有「不能选原片」的拦截。
+  - `DELETE /api/media/{id}/proxy` → `detach_proxy()`：只删那个 JSON，回到
+    「缓存代理 → 原片」的自动选择；`web_proxies/` 与用户文件都不动。
+  - `MediaInfo.monitor_path` = 核对台此刻真正要读的绝对路径（`?proxy=1` 直接读它），
+    `monitor_kind` = `external`（用户指定）/ `proxy`（软件压的缓存）/ `source`（原片）。
+    `proxy_version`（大小 + `mtime_ns`）照旧随 `GET /api/media` 返回，前端拼成
+    `?proxy=1&v=…`，否则 `<video>` 会继续播 URL 相同的旧缓存。
+  - **安全底线（不可回退）**：`web_proxies/` 只放软件自己压出来的 480p 缓存；
+    退出清理（`desktop/main/files.cjs` 只扫 `outputs/web_proxies/*.mp4` 与草稿片段）
+    与 `clear_monitor_source()` 都碰不到用户原片 / 外部视频。指针文件里带片源
+    路径指纹，同名不同目录的两部片不会串台；源文件被移走时指针**失效但不删除**，
+    回到缓存代理，用户把它插回来仍然有效。
+  - 标题栏的「监看代理」胶囊（原片时显示「原始画面」、用户指定时显示「自选画面」）
+    **点一下就在 Finder 里定位当前文件**（`revealInFinder(media.monitor_path || media.path)`）；
+    压制 / 换文件 / 回到自动监看仍在「⋯」里（最后一项只在 `external` 且不是原片时出现）。
+  - `openMedia()` 完全不再自动起压制任务。`tests/test_proxy.py` 与
+    `tests/test_server_api.py` 守着「外部文件字节不变 / 缓存目录不许多东西 / 清除只删指针」。
 - 画面提示文案不要写成「无法解码」这种绝对结论：`bitrate` 只是「能播但拖动卡」，
   而 `container` / `codec` 用「无法直接播放」即可。
 
