@@ -41,6 +41,7 @@ def read_session(request: Request, session: Session = Depends(get_session)) -> d
         "can_redo": session.can_redo,
         "export_ui": dict(session.export_ui),
         "ai_draft": dict(session.ai_draft),
+        "bookmark": session.bookmark_state(),
     }
 
 
@@ -70,9 +71,15 @@ def bind_media(payload: BindRequest, request: Request, session: Session = Depend
         output_dir=request.app.state.config.output_dir,
         duration=float(getattr(info, "duration", 0.0) or 0.0),
     )
+    # 校对断点也是「跟着影片走」的状态：换片清内存，切回来自动从边车恢复。
+    session.sync_bookmark(
+        media_path=session.media_path,
+        output_dir=request.app.state.config.output_dir,
+    )
     return {
         "id": session.id,
         "media": info.to_dict(),
         "review_cleared": changed,
         "alt_review": session.alt_review_summary(),
+        "bookmark": session.bookmark_state(),
     }

@@ -173,6 +173,8 @@ def _snapshot(
         # 当前核对表来自哪里（转写 / 导入字幕 / 暂存草稿）。检查器据此判断
         # 能不能引用最近一次转写的质检与参数。
         "review_source": dict(session.review_source),
+        # 校对断点是工作区状态：撤销 / 重做 / 历史跳转必须一起回滚。
+        "bookmark": session.bookmark_state(),
     }
     if include_client_state:
         # 只有撤销 / 重做 / 历史跳转才回传渲染层本地状态；普通编辑的响应

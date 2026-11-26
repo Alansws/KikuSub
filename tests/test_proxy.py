@@ -99,21 +99,47 @@ def test_ignores_tiny_broken_proxy(media, tmp_path):
     assert proxy.get_existing_proxy(media, tmp_path) is None
 
 
-def test_install_existing_proxy_links_into_standard_path(media, tmp_path):
+def test_external_monitor_pointer_roundtrip(media, tmp_path):
+    """导入代理 = 只记指针：用户的文件留在原地，缓存目录里不许多出任何东西。"""
     source = _make(tmp_path / "outside" / "my-preview.mp4")
-    standard = proxy.install_existing_proxy(media, source, tmp_path)
-    assert standard == proxy.proxy_paths(media, tmp_path)[0]
-    assert standard.stat().st_size == source.stat().st_size
-    assert proxy.get_existing_proxy(media, tmp_path) == standard
+    marker = proxy.write_monitor_source(media, source, tmp_path)
+    assert marker == proxy.monitor_path(media, tmp_path)
+    assert proxy.read_monitor_source(media, tmp_path) == source.resolve()
+    # 缓存目录里绝不允许出现外部文件的副本 / 硬链接
+    assert not (tmp_path / "web_proxies").exists()
+    assert source.exists()
+
+    assert proxy.clear_monitor_source(media, tmp_path) is True
+    assert proxy.read_monitor_source(media, tmp_path) is None
+    # 清除监看覆盖只删 json，源文件必须还在（且内容不变）
+    assert source.exists()
+    assert source.read_bytes() == b"0" * (60 * 1024)
+    assert not marker.exists()
 
 
-def test_install_existing_proxy_reuses_broken_target(media, tmp_path):
-    standard, _ = proxy.proxy_paths(media, tmp_path)
-    _make(standard, size=1024)
+def test_external_monitor_pointer_is_bound_to_media_path(media, tmp_path):
+    """同名的 EP01.mkv 放在另一个目录时不许复用别人的监看指针（P3-5 教训）。"""
     source = _make(tmp_path / "outside" / "my-preview.mp4")
-    installed = proxy.install_existing_proxy(media, source, tmp_path)
-    assert installed == standard
-    assert installed.stat().st_size == source.stat().st_size
+    proxy.write_monitor_source(media, source, tmp_path)
+    twin = tmp_path / "other" / "clip.mkv"
+    twin.parent.mkdir(parents=True, exist_ok=True)
+    twin.write_bytes(b"v" * 100)
+    assert proxy.read_monitor_source(twin, tmp_path) is None
+
+
+def test_external_monitor_pointer_ignores_missing_source(media, tmp_path):
+    """源文件被移走后指针失效，回落到缓存代理，不抛异常、不删东西。"""
+    source = _make(tmp_path / "outside" / "my-preview.mp4")
+    proxy.write_monitor_source(media, source, tmp_path)
+    source.unlink()
+    assert proxy.read_monitor_source(media, tmp_path) is None
+
+
+def test_external_monitor_pointer_accepts_the_original(media, tmp_path):
+    """用户想让核对台直接放原片：这是合法选择，不再被拦截。"""
+    marker = proxy.write_monitor_source(media, media, tmp_path)
+    assert marker.exists()
+    assert proxy.read_monitor_source(media, tmp_path) == media.resolve()
 
 
 def test_drop_broken_proxy_removes_file(media, tmp_path):
@@ -331,15 +357,3 @@ def test_streaming_cmd_uses_multicore_cpu_not_videotoolbox():
     assert cmd[cmd.index("-threads") + 1] == "0"
     assert "-hwaccel" not in cmd
     assert "CPU" in stage or "CPU" in note
-
-
-def test_install_existing_proxy_replaces_a_valid_existing_proxy(media, tmp_path):
-    """已有代理时再次导入必须替换，而不是静默复用旧文件（用户报障）。"""
-    old = _make(tmp_path / "outside" / "old-preview.mp4", size=60 * 1024)
-    standard = proxy.install_existing_proxy(media, old, tmp_path)
-    assert standard.stat().st_size == old.stat().st_size
-
-    new = _make(tmp_path / "outside" / "new-preview.mp4", size=70 * 1024)
-    replaced = proxy.install_existing_proxy(media, new, tmp_path)
-    assert replaced == standard
-    assert replaced.stat().st_size == new.stat().st_size

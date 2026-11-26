@@ -30,7 +30,7 @@ class ImportRequest(BaseModel):
 
 
 class ImportProxyRequest(BaseModel):
-    path: str = Field(min_length=1, description="用户已有的代理视频本地绝对路径")
+    path: str = Field(min_length=1, description="监看画面对应的视频本地绝对路径（代理 / 原片 / 任意本地视频）")
 
 
 def _store(request: Request) -> MediaStore:
@@ -98,15 +98,24 @@ def get_media(media_id: str, request: Request) -> dict:
 
 @router.post("/api/media/{media_id}/proxy", dependencies=[Depends(require_token)])
 def import_proxy(media_id: str, payload: ImportProxyRequest, request: Request) -> dict:
-    """挂载用户已有的代理文件，跳过重复压制。
+    """指定核对台的监看画面放哪个文件（代理 / 原片 / 任意本地视频）。
 
-    代理写进标准 `web_proxies/` 路径（硬链接优先），之后 ``?proxy=1`` 与
-    重启后的自动检测都会把它当成正常代理产物。
+    只记指针，不复制不链接：用户的文件永远留在原地，``?proxy=1`` 直接读它。
     """
     try:
         info = _store(request).attach_proxy(media_id, payload.path)
     except MediaError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return _store(request).describe(info.id)
+
+
+@router.delete("/api/media/{media_id}/proxy", dependencies=[Depends(require_token)])
+def clear_proxy(media_id: str, request: Request) -> dict:
+    """丢掉「监看覆盖」，回到缓存代理 / 原片。只删指针，不碰任何视频文件。"""
+    try:
+        info = _store(request).detach_proxy(media_id)
+    except MediaError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return _store(request).describe(info.id)
 
 

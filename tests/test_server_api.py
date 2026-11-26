@@ -138,15 +138,31 @@ def test_import_existing_proxy_marks_media_ready(client: TestClient, tmp_path: P
         json={"path": str(proxy_file)},
     )
     assert resp.status_code == 200, resp.text
-    assert resp.json()["proxy_ready"] is True
+    body = resp.json()
+    assert body["proxy_ready"] is True
+    # 监看画面放的是用户指定的那个文件，且不复制进缓存目录
+    assert body["monitor_kind"] == "external"
+    assert body["monitor_path"] == str(proxy_file.resolve())
+    assert not (tmp_path / "web_proxies").exists()
 
-    # 原片本身不能当代理挂载
-    reject = client.post(
+    # 原片也可以直接当监看画面（2026-11-27 用户要求：画面放什么由用户决定）
+    accept = client.post(
         f"/api/media/{media_id}/proxy",
         headers=auth(),
         json={"path": str(media)},
     )
-    assert reject.status_code == 400
+    assert accept.status_code == 200, accept.text
+    assert accept.json()["monitor_path"] == str(media.resolve())
+    # 用户的文件一个字节都没被改写
+    assert media.read_bytes() == b"x" * 100
+
+    # 清除监看覆盖：回到原片，只删指针
+    cleared = client.delete(f"/api/media/{media_id}/proxy", headers=auth())
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["proxy_ready"] is False
+    assert cleared.json()["monitor_kind"] == "source"
+    assert cleared.json()["monitor_path"] == str(media.resolve())
+    assert media.exists() and proxy_file.exists()
 
 
 # ---------------------------------------------------------------------------
@@ -498,7 +514,7 @@ def test_export_names_differ_between_engines(client: TestClient, tmp_path: Path)
 
 
 def test_reimport_proxy_replaces_existing_and_bumps_version(client: TestClient, tmp_path: Path) -> None:
-    """已有代理时再次导入：替换文件，并让 proxy_version 变化以绕过浏览器缓存。"""
+    """换一份监看视频：指针改过去，proxy_version 跟着变以绕过浏览器缓存。"""
     media = tmp_path / "episode.mkv"
     media.write_bytes(b"x" * 100)
     media_id = client.post("/api/media", headers=auth(), json={"path": str(media)}).json()["id"]
@@ -510,6 +526,7 @@ def test_reimport_proxy_replaces_existing_and_bumps_version(client: TestClient, 
     ).json()
     assert got_first["proxy_ready"] is True
     assert got_first["proxy_version"]
+    assert got_first["monitor_path"] == str(first.resolve())
 
     second = tmp_path / "second-proxy.mp4"
     second.write_bytes(b"2" * (70 * 1024))
@@ -518,6 +535,7 @@ def test_reimport_proxy_replaces_existing_and_bumps_version(client: TestClient, 
     ).json()
     assert got_second["proxy_ready"] is True
     assert got_second["proxy_version"] != got_first["proxy_version"]
-
-    proxy_file = tmp_path / "web_proxies" / "episode_100_preview.mp4"
-    assert proxy_file.stat().st_size == second.stat().st_size
+    assert got_second["monitor_path"] == str(second.resolve())
+    # 两份外部视频都原样还在（切换只改指针）
+    assert first.read_bytes() == b"1" * (60 * 1024)
+    assert second.read_bytes() == b"2" * (70 * 1024)
