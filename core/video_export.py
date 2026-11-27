@@ -903,7 +903,17 @@ def font_catalog() -> list[dict]:
     return items
 
 def _wrap_line(text: str, font, max_width: float) -> list[str]:
-    """按字符宽度折行；优先在空格/标点处断，找不到就硬断。"""
+    """按字符宽度折行；优先在空格/标点处断，找不到就硬断。
+
+    **行首不留空白**（2026-11-27 修复）：译文里的「换气停顿」是双全角空格
+    `\\u3000\\u3000`，而 `\\u3000` 本身也在断点集合里。折行点正好落在两个全角空格
+    之间时，下一行的 `current` 会以空格开头；只 `rstrip()` 是去不掉行首空格的，
+    于是第二行比第一行缩进两个全角（观众看到的是「上一行顶格、下一行缩进」的歪斜）。
+    这里对每一行统一 `lstrip(" \\u3000")`：行首空白在字幕里没有任何语义。
+
+    注意：只去**行首**空白。行内的双全角空格必须原样保留——它是用户要的视觉间隔，
+    压成一个半角就等于「点了没效果」（`tests/test_subtitle_spacing.py` 守着）。
+    """
     text = str(text or "").strip()
     if not text:
         return []
@@ -922,16 +932,23 @@ def _wrap_line(text: str, font, max_width: float) -> list[str]:
                     cut = idx + 1
                     break
             if cut > 0:
-                lines.append(current[:cut].rstrip())
+                head = current[:cut].rstrip()
+                if head:
+                    lines.append(head)
                 current = current[cut:].lstrip() + char
             else:
-                lines.append(current.rstrip())
+                head = current.rstrip()
+                if head:
+                    lines.append(head)
                 current = char
         else:
             current = candidate
     if current:
-        lines.append(current.rstrip())
-    return lines
+        tail = current.rstrip()
+        if tail:
+            lines.append(tail)
+    # 折行点落在空白上时，下一行可能以空串开头后又被后续字符填满 —— 统一收掉行首空白。
+    return [line.lstrip(" \u3000") for line in lines if line.lstrip(" \u3000")]
 
 
 def _fit_lines(
