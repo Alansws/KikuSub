@@ -20,10 +20,11 @@ import {
   seekTo,
   toast,
 } from './store.svelte';
+import { flushCueDraft } from './cueDraftCommit';
 import {
   bookmarkFromCue,
   bookmarkFromPlayhead,
-  nextBookmarkTarget,
+  planMarkBookmark,
   resolveBookmarkIndex,
   resumeHint,
 } from './reviewBookmark';
@@ -108,6 +109,12 @@ export function bookmarkIndex(): number {
  * - 断点不在当前句：标在当前句（入点）；
  * - 断点已经在这一句上：推进到下一句（连续按就能一路往前标）；
  * - 还没有字幕：标在播放头。
+ *
+ * 「当前句」= `play.selected`，**不是**播放头附近、也不是检查器里还没失焦的草稿。
+ * 用户在 Cue 文本框里选到别的句子再按 ⌘B，断点必须落到那个当前选中句
+ * （`planMarkBookmark` 固定这条语义，单测在 `desktop/test/reviewBookmark.test.mjs`）。
+ * 焦点在文本框里时 `blocksShortcut` 会让 ⌘B 让位给原生编辑行为——不让位就会
+ * 打断用户在框里选词；需要标断点时先按 Esc / 点一下行即可。
  */
 export async function markBookmark() {
   if (!app.media) {
@@ -118,16 +125,17 @@ export async function markBookmark() {
     toast('内核还在启动，稍后再标记断点', 'warn');
     return;
   }
+  // ⌘B 允许在 Cue 编辑框里按（见 shortcuts 的 allowInTyping）：先把框里没失焦的
+  // 草稿提交掉，否则断点快照里的 text / cue_end 还是旧值，撤销回来会对不上。
+  await flushCueDraft();
   const at = Date.now() / 1000;
   let payload;
-  let cueIndex = -1;
-  if (app.cues.length) {
-    const target = nextBookmarkTarget(app.cues, app.bookmark, play.selected, play.time);
-    cueIndex = target.cue_index;
-    payload = bookmarkFromCue(app.cues[cueIndex], cueIndex, at);
-  } else {
-    payload = bookmarkFromPlayhead(play.time, at);
-  }
+  const plan = planMarkBookmark(app.cues, app.bookmark, play.selected, play.time);
+  const cueIndex = plan.cue_index;
+  payload =
+    cueIndex >= 0 && app.cues[cueIndex]
+      ? bookmarkFromCue(app.cues[cueIndex], cueIndex, at)
+      : bookmarkFromPlayhead(play.time, at);
   const label =
     cueIndex >= 0 ? `标记校对断点到第 ${cueIndex + 1} 句` : '标记校对断点';
   try {

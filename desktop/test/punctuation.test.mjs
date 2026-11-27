@@ -333,3 +333,50 @@ test('译文轨：planClean 对齐条数与统计', () => {
   assert.equal(plan.texts[1], '呼…刚刚好舒服');
   assert.equal(plan.texts[3], '。');
 });
+
+// ---------------------------------------------------------------------------
+// 2026-11-27 复核：句首开引号内紧跟省略号（`「…就让你`）。
+//
+// 语义：引号**内侧**的省略号是语气（角色开口前的迟疑），不是断句噪音。
+// 只有真正在行首的那一串才清（`……就让你` → `就让你`），引号内的必须原样保留，
+// 否则会变成 `「就让你」`（语气没了）或更糟的 `「」`（空引号）。
+// ---------------------------------------------------------------------------
+
+test('开引号内的省略号是语气：两条轨都原样保留', () => {
+  const cases = ['「…就让你慢下来」', '「…就让你', '「……就让你慢下来」', '（…就让你）'];
+  for (const text of cases) {
+    assert.equal(tclean(text), text, `译文轨不该动 ${text}`);
+    assert.equal(clean(text), text, `原文轨不该动 ${text}`);
+  }
+  // 真·行首的省略号照旧清掉：引号在它后面，不算「内侧」
+  assert.equal(tclean('…「就让你」'), '「就让你」');
+  assert.equal(clean('…「就让你」'), '「就让你」');
+  assert.equal(tclean('……就让你'), '就让你');
+  assert.equal(clean('……就让你'), '就让你');
+});
+
+test('只剩一对空引号的行回退原文（不许产出 `「」`）', () => {
+  // 原缺陷：`」` 是收尾括号，绕过了「清完是否为空」的判断，
+  // 于是 `「…」` 被清成 `「」` —— 两个字幕里都没有的字符，观众看到一对空引号。
+  const line = cleanLine('「…」', {});
+  assert.equal(line.text, '「…」');
+  assert.equal(line.reverted, true);
+  // 有内容的行不受影响：只清省略号
+  assert.equal(clean('「吸って…」'), '「吸って」');
+  assert.equal(clean('「吸って…」', { ellipsis: 'keep' }), '「吸って…」');
+  // 数据里的极端情形也不会产出空引号
+  for (const text of ['「。」', '「、」', '『…』']) {
+    assert.notEqual(clean(text), text.replace(/[、。…]/g, ''));
+    assert.equal(clean(text).length >= text.replace(/[、。……]/g, '').length, true);
+  }
+});
+
+test('markedSpans：引号内省略号不该被标成「这次要删」', () => {
+  const hits = (text, extras) =>
+    markedSpans(text, { ...(extras || {}) })
+      .filter((seg) => seg.hit)
+      .map((seg) => seg.text);
+  assert.deepEqual(hits('「…就让你」'), []);
+  // 真·行首的省略号才标红
+  assert.deepEqual(hits('…「就让你」'), ['…']);
+});

@@ -143,6 +143,13 @@ const CLOSER_CLASS = `[${CLOSERS}]`;
  */
 const TAIL_ONLY = /^[ \u3000]*(?:[」』）】》〉、，。．｡､,.…⋯‥])*[ \u3000]*$/u;
 
+/**
+ * 「这一行还有没有真正的内容」：字母 / 数字 / 假名 / 汉字任意一个即可。
+ *
+ * 用来兜「只剩标点与成对引号」的行（`「」` 不是空串，但同样不该出现在字幕里）。
+ */
+const HAS_CONTENT = /[\p{L}\p{N}]/u;
+
 /** 紧邻英文 / 数字时不能硬删，否则两个词会粘成一个（`Thank youまたね`）。 */
 const ALNUM = /[0-9A-Za-z]/;
 
@@ -543,8 +550,12 @@ export function cleanLine(line: string, opts: CleanOptions = {}): CleanedLine {
   s = s.replace(new RegExp(`${S_ELL}(\\d+)${S_ELL_END}`, 'g'), (_, i: string) => kept[Number(i)]);
   s = s.split(S_DOT).join('.').split(S_COMMA).join(',');
 
-  // 9. 保底：清完是空的，说明这一行只有标点。保留原文，绝不产出空字幕。
-  if (!s.trim()) {
+  // 9. 保底：清完只剩标点 / 成对引号，说明这一行本来就只有符号。
+  //    保留原文，绝不产出空字幕或一对空引号——`「…」` 清掉省略号后会变成
+  //    `「」`（`」` 是收尾括号，绕过了「空行」判断），观众看到的是两个空引号。
+  //    2026-11-27 复核修正：判据从「trim 后为空」放宽到「没有任何字母 / 数字 /
+  //    假名 / 汉字」，`「吸って…」` 这类有内容的行照旧只清省略号。
+  if (!s.trim() || !HAS_CONTENT.test(s)) {
     return { text: original, end: 0, mid: 0, reverted: true };
   }
   return { text: s, end, mid, reverted: false };
