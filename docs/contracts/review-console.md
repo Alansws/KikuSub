@@ -1427,17 +1427,29 @@
   （`localStorage['kikusub.qaSource']` 记住）。听写质检仍读服务端队列；时间轴体检
   **从当前字幕表实时派生**（`lib/timelineQa.ts`，纯函数），问题修好就自动消失，
   不落盘、不进历史、不新增独立主页面。
-- **三类判定与阈值**（来源：Netflix 中 / 日 / 英文时间轴规范与 `MontageSubs/
-  subtitle-translator` 的 `weighted` 计数口径；超过「推荐上限」才报，避免每句都报）：
+- **三类判定与阈值**（2026-11-27 直接按 MontageSubs 官方标准定死，**不再做片源调参**；
+  超过「推荐上限」才报，避免每句都报）：
 
   | 语种 | 计数 | 阅读速度（warn / error） | 最短 | 最长 |
   | --- | --- | --- | --- | --- |
-  | 中文 | 汉字 1、拉丁词 2.5、数字 0.5、标点与空白 0 | 11 / 13 字/秒（推荐 9） | 0.7s | 7s |
-  | 日文 | 同上 | 6 / 8（推荐 4） | 0.5s | 7s |
-  | 英文 | 全字符数（含空格标点） | 20 / 25（推荐 17） | 0.7s | 7s |
+  | 中文 | 汉字 1、拉丁词 2.5、数字 0.5、非 ASCII 标点与空白 0 | 12 / 15 字/秒 | 0.7s | 7s |
+  | 日文 | 同上 | 4 / 5（`cps` 官方值，error 按 ×1.25） | 0.5s | 7s |
+  | 英文 | 码点字符数（`metric: plain`） | 20 / 25 | 0.7s | 7s |
 
-  间隙按 **2 帧**换算（24fps → 83ms、25 → 80、30 → 67）；**0ms 无缝衔接合法**，
-  只有 `0 < gap < 2 帧` 才报；任何正重叠都是 error。
+  - **计数口径**照抄 `MontageSubs/subtitle-translator`
+    `app/src/lib/subtitle/common/lineMetrics.ts` 的 `scanWeights` / `evaluateReadingSpeed`：
+    拉丁词 2.5、数字 0.5、非 ASCII **字母数字**才计 1（`、` `…` `「` 计 0）、
+    撇号 U+0027 / U+2019 仅在词内时黏住词、按**码点**遍历、`{\...}` 覆盖标签与
+    `<i>/<b>/<u>` 先剥、分母下限 1ms、判定**严格大于**（`cps > profile.cps`）。
+  - **阈值依据**：中文 12–15 来自 `MontageSubs/subtitle-infra` README
+    「人眼扫描字幕的速度是有限的（通常约 12–15 字符/秒）」；日文 4 / 英文 20 来自
+    `subtitle-translator` 的 `readingProfiles.ts`（`ja: { cps: 4 }`、`en: { cps: 20 }`）。
+    error 档统一 `round(cps * 1.25)`，与中文区间两端（12→15）同比例。
+  - **刻意不采用**：ST 的 `GAP_THRESHOLD_MS = 200` / `MAX_OVERLAP_MS = 1000`
+    （`sentence/timing.ts`）是**句子归并**阈值而非判废线，拿来当 QA 线会把正常呼吸全报成问题；
+    ST 也没有最短 / 最长时长规范（只有 mkv 解析的 `MIN_CUE_MS = 1`），故时长沿用 Netflix 口径。
+  - 间隙按 **2 帧**换算（24fps → 83ms、25 → 80、30 → 67）；**0ms 无缝衔接合法**，
+    只有 `0 < gap < 2 帧` 才报；任何正重叠都是 error。
 - **双语同一块**：同 `(start, end)` 的多行聚成一块，时长类只报一次；阅读速度**逐行
   按各自语言算、取最紧的那一行**（只算日文会让中文译文超速永远看不见）。
 - **定位**：点条目 `jumpToCue()`（选行 + seek，不改缩放）；碰撞 / 间隙取后一条。
@@ -1445,9 +1457,10 @@
   前一条 out 点，收完不足 200ms 则改为推后一条 in 点；两边都收不动时返回 null、
   只提示手动拖。提交走 `applyCueTimes(changes, '对齐时间轴：…')` → 整表一次
   `POST /api/cues`，**一步 ⌘Z**；拖动预览与落盘用同一个 `planTimelineFix()` 结果。
-- **阈值透明**：空态里直接写出当前档位（中文 ≤11 / 日文 ≤6 / 英文 ≤20、最短 / 最长 /
-  间隙毫秒）；改阈值先改 `LANG_PROFILES` 与 `timelineQa.test.mjs`。
-- **回归**：`desktop/test/timelineQa.test.mjs`（12 条）、
+- **阈值透明**：空态里直接写出当前档位（中文 ≤12 / 日文 ≤4 / 英文 ≤20 与各自 error 线、
+  最短 / 最长 / 间隙毫秒）；改阈值先改 `LANG_PROFILES` 与 `timelineQa.test.mjs`
+  （`LANG_TARGETS` 已删除：它曾是 9/4/17，与报警线对不上，等于两套标准）。
+- **回归**：`desktop/test/timelineQa.test.mjs`（19 条）、
   `tools/shots/verify_review_2026_11_27.mjs`（真实界面：计数 / 筛选 / 定位 / 贴齐 / ⌘Z）。
 
 ##### 校对断点 / 进度书签（全片唯一的水位线）
