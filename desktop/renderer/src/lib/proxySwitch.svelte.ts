@@ -12,10 +12,20 @@
  *
  * 为什么单独一个文件：`store.svelte.ts` 有行数预算（红线 11，只许变短），
  * 而这三个动作只服务核对台标题栏与「⋯」菜单。
+ *
+ * 编排本体在 `lib/monitorFlow.ts`（零依赖、可注入），这里只把真实的
+ * `window.kikusub` 桥与 `api` 接进去——这样无头单测能覆盖整条链路，不必打开
+ * 原生文件弹窗。见 `desktop/test/monitorSourceFlow.test.mjs`。
  */
 
 import { api, logEvent } from './api';
 import { monitorFilePath } from './mediaPath';
+import {
+  runClearMonitor,
+  runRevealMonitor,
+  runSwitchMonitor,
+  type MonitorDeps,
+} from './monitorFlow';
 import { app, refreshMedia, toast } from './store.svelte';
 
 function busyWithProxy(): boolean {
@@ -25,9 +35,17 @@ function busyWithProxy(): boolean {
   );
 }
 
-function baseName(path: string): string {
-  const parts = String(path || '').split(/[\\/]/);
-  return parts[parts.length - 1] || path;
+/** 真实副作用：主进程原生框 + HTTP 代理接口 + 媒体刷新。 */
+function liveDeps(): MonitorDeps {
+  return {
+    pickMedia: () => window.kikusub.pickMedia(),
+    attach: (mediaId, path) => api.attachProxy(mediaId, path),
+    detach: (mediaId) => api.detachProxy(mediaId),
+    refreshMedia: () => refreshMedia(),
+    reveal: (path) => window.kikusub.revealInFinder(path),
+    log: (kind, topic, detail) => logEvent(kind as 'info', topic, detail),
+    toast: (message, level) => toast(message, level),
+  };
 }
 
 /**
@@ -46,16 +64,9 @@ export async function switchMonitorVideo() {
     return;
   }
   const mediaId = app.media.id;
-  const file = await window.kikusub.pickMedia();
-  if (!file) return;
   app.busy = true;
   try {
-    logEvent('info', 'monitor-switch', file);
-    await api.attachProxy(mediaId, file);
-    await refreshMedia();
-    toast(`监看画面已切换到「${baseName(file)}」（只记路径，原文件未被改动）`);
-  } catch (err) {
-    toast(`切换监看画面失败：${(err as Error).message}`, 'error');
+    await runSwitchMonitor({ id: mediaId }, liveDeps());
   } finally {
     app.busy = false;
   }
@@ -70,11 +81,7 @@ export async function clearMonitorOverride() {
   }
   app.busy = true;
   try {
-    await api.detachProxy(app.media.id);
-    await refreshMedia();
-    toast('已清除监看文件选择，回到自动选择的画面');
-  } catch (err) {
-    toast(`清除监看文件失败：${(err as Error).message}`, 'error');
+    await runClearMonitor({ id: app.media.id, monitor_kind: app.media.monitor_kind }, liveDeps());
   } finally {
     app.busy = false;
   }
@@ -82,15 +89,5 @@ export async function clearMonitorOverride() {
 
 /** 在 Finder 里定位并高亮当前核对台实际播放的那个媒体文件。 */
 export async function revealMonitorFile() {
-  const path = monitorFilePath(app.media);
-  if (!path) {
-    toast('还没有可定位的媒体文件', 'warn');
-    return;
-  }
-  logEvent('info', 'monitor-reveal', path);
-  try {
-    await window.kikusub.revealInFinder(path);
-  } catch (err) {
-    toast(`无法在 Finder 中定位：${(err as Error).message}`, 'error');
-  }
+  await runRevealMonitor(app.media, liveDeps(), monitorFilePath);
 }
