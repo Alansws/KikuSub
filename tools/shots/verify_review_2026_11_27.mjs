@@ -42,7 +42,7 @@ const DURATION = 15;
 /** 6 条字幕，刻意做出 5 类问题；同时给拖动测试留出干净的邻居。 */
 const CUES = [
   { start: 0.5, end: 0.9, text: '吸って' }, // 闪轴 0.4s
-  { start: 1.2, end: 2.6, text: 'もう一回お願いします' }, // 10 字 / 1.4s = 7.1 cps
+  { start: 1.2, end: 2.6, text: 'もう一回お願いします' }, // 7 字 / 1.4s = 7.1 cps（> 日文 4）
   { start: 3.0, end: 4.0, text: '字幕' }, // 与下一条差 40ms
   { start: 4.04, end: 5.4, text: '次の字幕' },
   { start: 5.6, end: 13.0, text: 'ずっと出たまま' }, // 死轴 7.4s
@@ -542,8 +542,8 @@ check(
   result.kindTexts,
 );
 check(
-  '时间轴体检：CPS 详情带具体数值与语种上限',
-  result.detailTexts.some((text) => /字\/秒 · 日文上限 6/.test(text)),
+  '时间轴体检：CPS 详情带具体数值与语种上限（日文 4，官方 readingProfiles 口径）',
+  result.detailTexts.some((text) => /字\/秒 · 日文上限 4/.test(text)),
   result.detailTexts,
 );
 check(

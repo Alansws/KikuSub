@@ -5,14 +5,43 @@
  * 还要排查「观众能不能看清、播放器会不会闪」：
  *
  * 1. **阅读速度超 CPS**：单位时间字数过多。中文 / 日文用「视觉字权」计数——
- *    汉字 / 假名各 1，拉丁词 2.5，数字 0.5，标点与空白不计（与
- *    `MontageSubs/subtitle-translator` 的 `weighted` 口径一致）；英文用全字符数。
+ *    汉字 / 假名各 1，拉丁词 2.5，数字 0.5，标点与空白不计；英文用全字符数。
  * 2. **闪轴 / 死轴**：显示时间太短来不及读，或单条空挂太久没有切分。
  * 3. **碰撞 / 极短间隙**：相邻字幕时间重叠，或间隙只有几十毫秒（播放器容易闪）。
  *
- * 阈值来自 Netflix 各语种时间轴规范（中文 9 cps / 日文 4 cps / 英文 20 cps、
- * 最短 5/6s（日文 500ms）、最长 7s、间隙 ≥2 帧）与字幕组通行口径，取「超过
- * 推荐上限才报」的一档，避免每句都报、把队列淹掉。
+ * ## 口径与阈值全部对齐 MontageSubs 官方标准（2026-11-27 定死，不再调参）
+ *
+ * **计数口径**照抄 `MontageSubs/subtitle-translator` 的
+ * `app/src/lib/subtitle/common/lineMetrics.ts`（`scanWeights` / `evaluateReadingSpeed`）：
+ *
+ * - 视觉字权：拉丁词 `LATIN_WORD_WEIGHT = 2.5`、数字 `DIGIT_WEIGHT = 0.5`、
+ *   非 ASCII 字母数字（含汉字 / 假名）各 `1`、标点与空白 `0`；
+ * - 撇号 `'` 与 `’`（U+0027 / U+2019）算词内字符，不切断拉丁词；
+ * - `{...}` ASS 覆盖标签先剥掉，`\N` 当换行（与 `markup.ts` / `displayText.ts` 一致）；
+ * - 分母下限 `Math.max(durationMs / 1000, 0.001)`（`MIN_CPS_DURATION`），
+ *   判定是「严格大于」（`overCps = cps > profile.cps`，不是 ≥）；
+ * - 英文字符数按**码点**数（`codePointLength`），不是 UTF-16 长度；
+ * - 加权和为 0（整句只有标点）时退回纯字符数（`total || joinedLength`）。
+ *
+ * **阈值**两处官方来源，直接取用，不做片源实测：
+ *
+ * | 语种 | 上限（warn） | 明显超速（error） | 依据 |
+ * | --- | --- | --- | --- |
+ * | 中文 | 12 | 15 | `MontageSubs/subtitle-infra` README：中文字幕阅读速度 **12–15 字符/秒** |
+ * | 日文 | 4 | 5 | `subtitle-translator` `readingProfiles.ts`：`ja: { cps: 4 }` |
+ * | 英文 | 20 | 25 | 同上：`en: { cps: 20 }` |
+ *
+ * error 一档的规则：官方对中文给了区间的两端（12 / 15），日文 / 英文只给一条上限，
+ * 于是按中文那一档的比例 ×1.25 换算（`cpsHard = round(cps * 1.25)`，日文 5、英文 25），
+ * 保证三档「上限 → 明显超速」的相对距离一致。**不要再引入第三套数字。**
+ *
+ * **间隙**沿用 Netflix「≥2 帧」（`minGapMs`）：`subtitle-translator` 的
+ * `GAP_THRESHOLD_MS = 200` / `MAX_OVERLAP_MS = 1000`（`sentence/timing.ts`）是
+ * **句子归并**阈值（「这两条其实是同一句」），不是「间隙太短会闪」的判废线，
+ * 直接拿来当 QA 线会把正常的两帧呼吸全报成问题，所以**刻意不采用**。
+ * **最短 / 最长时长**同理：ST 没有时长规范（只有 mkv 解析用的 `MIN_CUE_MS = 1`
+ * 与卡片计时的 `MIN_DURATION_MS = 100`），因此沿用 Netflix 口径（中文 / 英文 0.7s、
+ * 日文 0.5s、最长 7s）。
  *
  * 零运行时依赖（只 import 类型），`node --test` 可直接加载。
  */
@@ -62,22 +91,31 @@ interface LangProfile {
 }
 
 /**
- * 三档语种阈值。中文 / 日文来自 Netflix 简体中文与日文时间轴规范（其中日文
- * 最短 500ms 是官方值，比中文 / 英文的 833ms 更短：日语信息密度高），英文沿用
- * 20 cps。`cps` 是「推荐上限」，超过才报；`cpsHard` 是「明显读不完」。
+ * 三档语种阈值。**数字全部来自官方仓库，不许在本文件里再调**：
+ *
+ * - 中文 12 / 15：`MontageSubs/subtitle-infra` README「阅读速度：人眼扫描字幕的
+ *   速度是有限的（通常约 12–15 字符/秒）」。区间低频 12 = 推荐上限，高频 15 =
+ *   明显读不完。
+ * - 日文 4 / 5、英文 20 / 25：`MontageSubs/subtitle-translator`
+ *   `app/src/lib/subtitle/common/readingProfiles.ts` 的 `cps`（`ja: 4`、`en: 20`）；
+ *   error 档按中文那一档的比例 ×1.25 换算（`cpsHard = round(cps * 1.25)`）。
+ * - 最短 / 最长：ST 不含时长规范，沿用 Netflix 口径（日文 500ms 是官方值）。
  */
 export const LANG_PROFILES: Record<'zh' | 'ja' | 'en', LangProfile> = {
-  zh: { cps: 11, cpsHard: 13, minDur: 0.7, maxDur: 7, label: '中文' },
-  ja: { cps: 6, cpsHard: 8, minDur: 0.5, maxDur: 7, label: '日文' },
+  zh: { cps: 12, cpsHard: 15, minDur: 0.7, maxDur: 7, label: '中文' },
+  ja: { cps: 4, cpsHard: 5, minDur: 0.5, maxDur: 7, label: '日文' },
   en: { cps: 20, cpsHard: 25, minDur: 0.7, maxDur: 7, label: '英文' },
 };
 
-/** 对照展示用：规范推荐（不是报警线）。 */
-export const LANG_TARGETS: Record<'zh' | 'ja' | 'en', number> = {
-  zh: 9,
-  ja: 4,
-  en: 17,
-};
+/**
+ * 官方对中文给的是一个**区间**（12–15），所以 `cps`（推荐上限）与 `cpsHard`
+ * （明显超速）在中文档上是两个不同的官方数字；日文 / 英文官方只给一条 `cps`，
+ * error 档按中文那一档的 ×1.25 比例换算。三档口径见 `LANG_PROFILES` 上方注释。
+ *
+ * 展示层只认 `LANG_PROFILES`：这里不再单独维护一份「推荐值」，避免两处数字分叉
+ * （2026-11-27 之前它们是 9 / 4 / 17，与报警线对不上，用户看到「推荐 9、上限 11」
+ * 会以为是两套标准）。
+ */
 
 export const KIND_META: Record<
   TimelineQaKind,
@@ -103,9 +141,23 @@ export function detectLang(text: string): 'zh' | 'ja' | 'en' {
   return 'en';
 }
 
-const PUNCT_OR_SPACE = /[\s\p{P}\p{S}]/u;
+/**
+ * 官方权重常量，**照抄** `subtitle-translator` 的
+ * `app/src/lib/subtitle/common/lineMetrics.ts`，不许在本文件里改数。
+ */
+const LATIN_WORD_WEIGHT = 2.5;
+const DIGIT_WEIGHT = 0.5;
+
+/** 词内撇号：U+0027 与 U+2019（官方 `APOSTROPHES`）。 */
+const APOSTROPHES = new Set(['\u0027', '\u2019']);
 const LATIN_LETTER = /[A-Za-z]/;
 const ASCII_DIGIT = /[0-9]/;
+
+/** 非 ASCII 字母数字（含汉字 / 假名 / 全角字母数字）= 字权 1；其余非 ASCII = 标点 0。 */
+const NON_ASCII_ALNUM = /[\p{L}\p{N}]/u;
+/** 会被当成「字」的一个码点：非 ASCII 且不是控制 / 空白。 */
+const NON_ASCII_CHAR = /[^\x00-\x7f]/u;
+const SPACE_OR_CTRL = /[\s\u0000-\u001f\u007f]/u;
 
 /**
  * 「视觉字数」：一个汉字 / 假名 = 1，一个拉丁词 = 2.5，一个数字 = 0.5，
@@ -114,34 +166,73 @@ const ASCII_DIGIT = /[0-9]/;
  * 为什么不直接数 `text.length`：`1,000` 是 5 个字符、`Thank you` 是 9 个字符，
  * 但观众一眼扫过去的「阅读量」和 5 个汉字完全不是一个量级；不折算的话英文
  * 字幕会永远被判超速。
+ *
+ * 与官方 `scanWeights` 逐条对齐的三处细节（2026-11-27）：
+ * 1. **撇号**：`'` 与 `’` 只有在**紧跟另一个字母**时才算词内字符
+ *    （`don't` 是一个词，句尾的 `'` 不是）；
+ * 2. **标点**：非 ASCII 只有「字母数字」才计 1，`、` `…` `「` 这类标点计 0，
+ *    与官方的 `isNonAsciiAlnum` 同口径（不是「非 ASCII 一律算 1」）；
+ * 3. **码点**：按 `for...of` 走码点，表情 / 增补面字符不会算成半个。
  */
 export function weightedLength(text: string): number {
   const value = String(text || '');
   let total = 0;
-  let i = 0;
-  while (i < value.length) {
-    const ch = value[i];
+  let wordStart = -1;
+  let index = 0;
+  const closeWord = () => {
+    if (wordStart < 0) return;
+    total += LATIN_WORD_WEIGHT;
+    wordStart = -1;
+  };
+  for (const ch of value) {
+    const at = index;
+    index += ch.length;
     if (LATIN_LETTER.test(ch)) {
-      // 连续 ASCII 字母算一个词，词长不影响阅读量（词是整体认读的）。
-      let j = i + 1;
-      while (j < value.length && (LATIN_LETTER.test(value[j]) || value[j] === "'")) j += 1;
-      total += 2.5;
-      i = j;
+      if (wordStart < 0) wordStart = at;
       continue;
     }
+    if (wordStart >= 0 && APOSTROPHES.has(ch) && LATIN_LETTER.test(value[index] ?? '')) {
+      // 词内撇号：不结束当前词，也不单独占权重
+      continue;
+    }
+    closeWord();
     if (ASCII_DIGIT.test(ch)) {
-      total += 0.5;
-      i += 1;
+      total += DIGIT_WEIGHT;
       continue;
     }
-    if (PUNCT_OR_SPACE.test(ch)) {
-      i += 1;
-      continue;
-    }
-    total += 1;
-    i += 1;
+    if (!NON_ASCII_CHAR.test(ch)) continue; // ASCII 标点 / 空白 = 0
+    if (SPACE_OR_CTRL.test(ch)) continue;
+    if (NON_ASCII_ALNUM.test(ch)) total += 1;
   }
+  closeWord();
   return total;
+}
+
+/**
+ * 英文口径的「字数」：**按码点**数的可见字符数（官方 `codePointLength`）。
+ *
+ * 与 `weightedLength` 是两套口径，不能混：官方英文 profile 的 `metric` 是
+ * `plain`，`evaluateReadingSpeed` 用 `codePointLength` 而不是权值。
+ */
+export function plainLength(text: string): number {
+  let total = 0;
+  for (const _ of String(text || '')) total += 1;
+  return total;
+}
+
+/** ASS 覆盖标签 `{\...}` 与 SRT 的 `<i>` 之类：官方先剥再计数（`stripMarkup`）。 */
+const ASS_OVERRIDE = /\{[^}]*\}/gu;
+const STYLE_TAG = /<\/?[ibu]>/giu;
+
+/**
+ * 计数前的规范化：`\N` → 换行、去 ASS 覆盖标签、去 `<i>/<b>/<u>`。
+ * 官方 `visibleLines()` 逐行 trim 后按行累加；单行字幕上等价于整体处理。
+ */
+function visibleText(text: string): string {
+  return String(text || '')
+    .replace(/\\N/gu, '\n')
+    .replace(ASS_OVERRIDE, '')
+    .replace(STYLE_TAG, '');
 }
 
 /** CPS 的分母下限：0 时长不能除出 Infinity（与参考实现的 1ms 保护同口径）。 */
@@ -211,19 +302,17 @@ export function timelineQaIssues(
     const profile = LANG_PROFILES[detectLang(text)];
 
     // 双语同区间的两行要**各自**按自己的语言算阅读量，取最紧的那一行：
-    // 只算第一行会让中文译文「超速」永远看不见。英文按全字符数（Netflix 拉丁
-    // 口径），CJK 按视觉字权计——两套口径不能混。
+    // 只算第一行会让中文译文「超速」永远看不见。英文按码点字符数（官方
+    // `metric: plain`），CJK 按视觉字权计（官方 `metric: weighted`）——两套
+    // 口径不能混，与 `readingProfiles.ts` 的 `metric` 字段一一对应。
     let cps = 0;
     let cpsText = '';
     let cpsLang: keyof typeof LANG_PROFILES = 'zh';
     for (const index of block.indices) {
-      const rowText = String(cues[index]?.text ?? '').trim();
+      const rowText = visibleText(cues[index]?.text ?? '').trim();
       if (!rowText) continue;
       const rowLang = detectLang(rowText);
-      const reading =
-        rowLang === 'en'
-          ? rowText.replace(/\s+/gu, ' ').trim().length
-          : weightedLength(rowText);
+      const reading = rowLang === 'en' ? plainLength(rowText) : weightedLength(rowText);
       const value = reading / Math.max(duration, MIN_CPS_DURATION);
       if (value > cps) {
         cps = value;
@@ -234,6 +323,7 @@ export function timelineQaIssues(
     const cpsProfile = LANG_PROFILES[cpsLang];
 
     if (cpsText && cps > cpsProfile.cps) {
+      // 「明显读不完」= 超过 cpsHard（中文 15 / 日文 5 / 英文 25）。
       const severity: TimelineQaSeverity = cps > cpsProfile.cpsHard ? 'error' : 'warn';
       issues.push({
         id: `cps:${block.start}:${block.end}`,
@@ -246,7 +336,7 @@ export function timelineQaIssues(
         prev_indices: [],
         next_indices: [],
         text: cpsText,
-        detail: `${cps.toFixed(1)} 字/秒 · ${cpsProfile.label}上限 ${cpsProfile.cps}（推荐 ${LANG_TARGETS[cpsLang]}）`,
+        detail: `${cps.toFixed(1)} 字/秒 · ${cpsProfile.label}上限 ${cpsProfile.cps}（明显超速 ${cpsProfile.cpsHard}）`,
         fix: null,
       });
     }

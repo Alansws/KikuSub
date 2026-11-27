@@ -16,7 +16,6 @@
   import {
     KIND_META,
     LANG_PROFILES,
-    LANG_TARGETS,
     minGapMs,
     planTimelineFix,
     timelineQaCounts,
@@ -116,8 +115,10 @@
           {filter === 'all' ? '时间轴体检通过' : `没有「${FILTERS.find((f) => f.key === filter)?.label}」问题`}
         </div>
         <div class="tqa-empty-sub">
-          判定标准：中文 ≤ {LANG_PROFILES.zh.cps}、日文 ≤ {LANG_PROFILES.ja.cps}（推荐
-          {LANG_TARGETS.zh} / {LANG_TARGETS.ja}）、英文 ≤ {LANG_PROFILES.en.cps} 字/秒；
+          判定标准（MontageSubs 官方口径）：中文 ≤ {LANG_PROFILES.zh.cps} 字/秒（超
+          {LANG_PROFILES.zh.cpsHard} 报红）、日文 ≤ {LANG_PROFILES.ja.cps}（超
+          {LANG_PROFILES.ja.cpsHard}）、英文 ≤ {LANG_PROFILES.en.cps}（超
+          {LANG_PROFILES.en.cpsHard}）；
           最短 {LANG_PROFILES.zh.minDur}s（日文 {LANG_PROFILES.ja.minDur}s）；
           最长 {LANG_PROFILES.zh.maxDur}s；相邻间隙 ≥ {gapMs}ms。
         </div>
