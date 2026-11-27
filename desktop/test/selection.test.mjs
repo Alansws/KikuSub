@@ -6,7 +6,9 @@ import {
   cueBlockAtX,
   cueDragTimes,
   cueRange,
+  isContiguous,
   keysInRange,
+  mergeTargetsFor,
   neighborBounds,
   planCueDrag,
   rangeSelection,
@@ -169,4 +171,188 @@ test('planCueDrag 的吸附候选由调用方冻结（拖动中播放头继续�
   const block = cueBlockAtX(cues, 60, (t) => t * 10);
   const plan = planCueDrag(cues, block, 60, (t) => t * 10, 6, 6, 100, 6, [0, 2, 9]);
   assert.deepEqual(plan.drag.snapTargets, [0, 2, 9]);
+});
+
+// ---------------------------------------------------------------------------
+// 2026-11-27 复核：两条字幕在**改动前就已经重叠**时，拖动不能卡死、不能翻转。
+//
+// 场景统一用「前一条 0–10、后一条 8–20」：两条重叠 2s。被拖的是后一条（8–20），
+// 它的邻居边界是 prevEnd=10 / nextStart=Infinity。
+// ---------------------------------------------------------------------------
+
+const WIDTH = { minDur: 0.05 };
+
+/** 断言一次夹取结果「合法且没有朝更重叠的方向走」。 */
+function assertSane(out, prev, next = Number.POSITIVE_INFINITY, label = '') {
+  assert.ok(
+    out.start < out.end,
+    `${label}: start(${out.start}) 必须严格小于 end(${out.end})，不许反转`,
+  );
+  assert.ok(
+    out.end - out.start >= WIDTH.minDur - 1e-9,
+    `${label}: 时长 ${out.end - out.start} 不能短于 ${WIDTH.minDur}`,
+  );
+  assert.ok(
+    out.start >= prev - 1e-9 || out.start > out.end - 1e-9 === false,
+    `${label}: 入点 ${out.start} 不该被推到前一条结束点 ${prev} 之前`,
+  );
+  assert.ok(
+    out.end <= next + 1e-9,
+    `${label}: 出点 ${out.end} 不该越过下一条入点 ${next}`,
+  );
+}
+
+test('重叠时间轴：拖左缘朝分离方向能走（不会被 prevEnd 弹走）', () => {
+  const bounds = { prevEnd: 10, nextStart: Number.POSITIVE_INFINITY };
+  const origin = { start: 8, end: 20 };
+  // 入点从 8 往右拖到 12（穿过了 prevEnd=10）
+  const out = clampCueDrag({ start: 12, end: 20 }, 'start', bounds, origin);
+  assert.deepEqual(out, { start: 12, end: 20 });
+  // 停在重叠区内也可以（分离是渐进的）
+  assert.deepEqual(clampCueDrag({ start: 9, end: 20 }, 'start', bounds, origin), {
+    start: 9,
+    end: 20,
+  });
+});
+
+test('重叠时间轴：拖左缘不许越拖越重叠', () => {
+  const bounds = { prevEnd: 10, nextStart: Number.POSITIVE_INFINITY };
+  const origin = { start: 8, end: 20 };
+  // 往左拖到 5（比原来的 8 更深入前一条）→ 退到基准 8，不许更糟
+  const out = clampCueDrag({ start: 5, end: 20 }, 'start', bounds, origin);
+  assert.deepEqual(out, { start: 8, end: 20 });
+});
+
+test('重叠时间轴：拖右缘朝分离方向能走，反方向被基准挡住', () => {
+  const bounds = { prevEnd: 0, nextStart: 15 };
+  const origin = { start: 5, end: 18 }; // 尾巴越过后一条入点 15，重叠 3s
+  assert.deepEqual(clampCueDrag({ start: 5, end: 12 }, 'end', bounds, origin), {
+    start: 5,
+    end: 12,
+  });
+  // 往右拖到 19（更重叠）→ 退回基准 18
+  assert.deepEqual(clampCueDrag({ start: 5, end: 19 }, 'end', bounds, origin), {
+    start: 5,
+    end: 18,
+  });
+});
+
+test('重叠时间轴：整体平移不会把块推进邻居身体里', () => {
+  const bounds = { prevEnd: 10, nextStart: 14 };
+  const origin = { start: 8, end: 12 }; // 两侧都重叠：与前差 2s、与后差 2s
+  // 往右推 1s → 12–16（压住后一条），允许但不变长
+  const right = clampCueDrag({ start: 9, end: 13 }, 'move', bounds, origin);
+  assert.equal(right.end - right.start, 4);
+  assertSane(right, 0, 100, 'move-right');
+  // 往左推 1s → 7–11
+  const left = clampCueDrag({ start: 7, end: 11 }, 'move', bounds, origin);
+  assert.equal(left.end - left.start, 4);
+  assertSane(left, 0, 100, 'move-left');
+});
+
+test('重叠时间轴：任何输入都不出 start > end，也不出零长度', () => {
+  // 极端夹具：前一条直接盖住整块（prevEnd 比块尾巴还晚）
+  const cases = [
+    { bounds: { prevEnd: 30, nextStart: Number.POSITIVE_INFINITY }, origin: { start: 8, end: 20 } },
+    { bounds: { prevEnd: 0, nextStart: -5 }, origin: { start: 8, end: 20 } },
+    { bounds: { prevEnd: 12, nextStart: 9 }, origin: { start: 8, end: 20 } },
+    { bounds: { prevEnd: 8.04, nextStart: 8.06 }, origin: { start: 8, end: 20 } },
+  ];
+  for (const { bounds, origin } of cases) {
+    for (const edge of ['start', 'end', 'move']) {
+      for (const t of [-100, 0, 8, 8.01, 10, 20, 1e6]) {
+        const base = cueDragTimes({ ...origin, edge, anchorT: origin.start }, t, 120);
+        const out = clampCueDrag(base, edge, bounds, origin);
+        assert.ok(
+          out.start < out.end,
+          `${edge} @${t}: 反转了（${out.start} → ${out.end}），bounds=${JSON.stringify(bounds)}`,
+        );
+        assert.ok(
+          out.end - out.start >= WIDTH.minDur - 1e-9,
+          `${edge} @${t}: 时长 ${out.end - out.start} 短于最小目标`,
+        );
+        assert.ok(
+          Number.isFinite(out.start) && Number.isFinite(out.end),
+          `${edge} @${t}: 出现非有限值`,
+        );
+      }
+    }
+  }
+});
+
+test('重叠时间轴：硬夹（不给基准）保持老行为，不悄悄放宽', () => {
+  const bounds = { prevEnd: 10, nextStart: 20 };
+  // 没有 origin：仍然按边界硬夹
+  assert.deepEqual(clampCueDrag({ start: 5, end: 15 }, 'start', bounds), {
+    start: 10,
+    end: 15,
+  });
+  assert.deepEqual(clampCueDrag({ start: 12, end: 25 }, 'end', bounds), {
+    start: 12,
+    end: 20,
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 2026-11-27 复核：波形 ⌘ 多选「不连续」时右键合并，必须与底部字幕表完全一致。
+//
+// 合并的语义是「区间 [首, 末] 压成一条」（服务端 `Session.merge_cues` 要求下标
+// 连续，不连续直接 422）。所以 ⌘ 选了 {1,3} 时既不能把第 2 句吞掉，也不能让
+// 用户点下去才看到报错——两处入口都走 `mergeTargetsFor()`，天然一致。
+// ---------------------------------------------------------------------------
+
+test('mergeTargetsFor：连续多选给出升序下标', () => {
+  const cues = [cue(0, 1), cue(1, 2), cue(2, 3), cue(3, 4)];
+  const plan = mergeTargetsFor(cues, ['1:2', '2:3'], null);
+  assert.deepEqual(plan.indices, [1, 2]);
+  assert.equal(plan.blocked, null);
+});
+
+test('mergeTargetsFor：⌘ 选不连续时拦下，绝不吞掉中间未选的行', () => {
+  const cues = [cue(0, 1), cue(1, 2), cue(2, 3), cue(3, 4), cue(4, 5)];
+  // ⌘ 选了第 1、3、5 句（下标 0 / 2 / 4），中间两句没选
+  const plan = mergeTargetsFor(cues, ['0:1', '2:3', '4:5'], null);
+  assert.deepEqual(plan.indices, [], '不连续时绝不能给出可提交的下标');
+  assert.equal(plan.blocked, 'gap');
+  assert.match(plan.reason, /中间没选/);
+  // 只隔一句也一样拦
+  assert.equal(mergeTargetsFor(cues, ['0:1', '2:3'], null).blocked, 'gap');
+  // 反向选择（先点后面再点前面）只要落点连续就放行
+  assert.deepEqual(mergeTargetsFor(cues, ['3:4', '2:3'], null).indices, [2, 3]);
+});
+
+test('mergeTargetsFor：明确的多选优先于陈旧的时间选区', () => {
+  const cues = [cue(0, 1), cue(1, 2), cue(2, 3), cue(3, 4)];
+  // 选区还停在 0–2（上一次单击留下），⌘ 多选是当下意图 → 以多选为准
+  const plan = mergeTargetsFor(cues, ['2:3', '3:4'], { start: 0, end: 2 });
+  assert.deepEqual(plan.indices, [2, 3]);
+});
+
+test('mergeTargetsFor：没有多选时才看时间选区；不足 2 条不出「合并」', () => {
+  const cues = [cue(0, 1), cue(1, 2), cue(2, 3)];
+  assert.deepEqual(mergeTargetsFor(cues, [], { start: 0.5, end: 2.5 }).indices, [0, 1, 2]);
+  // 只有一个块：没有合并
+  const single = mergeTargetsFor(cues, ['1:2'], { start: 1.0, end: 1.5 });
+  assert.deepEqual(single.indices, []);
+  assert.equal(single.blocked, null);
+  // 空表 / 零选区
+  assert.deepEqual(mergeTargetsFor([], ['0:1', '1:2'], null).indices, []);
+  assert.deepEqual(mergeTargetsFor(cues, [], { start: 2, end: 2 }).indices, []);
+});
+
+test('mergeTargetsFor：双语同区间两行算一块，不会被当成「不连续」', () => {
+  // 0/1 是双语同一块，2/3 也是同一块 → 键去重后是连续的两块
+  const cues = [cue(1, 2), cue(1, 2), cue(3, 4), cue(3, 4)];
+  const plan = mergeTargetsFor(cues, ['1:2', '3:4'], null);
+  assert.deepEqual(plan.indices, [0, 1, 2, 3]);
+  assert.equal(plan.blocked, null);
+});
+
+test('isContiguous：去重后逐项 +1 才算连续', () => {
+  assert.equal(isContiguous([0, 1, 2]), true);
+  assert.equal(isContiguous([2, 0, 1]), true);
+  assert.equal(isContiguous([0, 1, 1, 2]), true);
+  assert.equal(isContiguous([0, 2]), false);
+  assert.equal(isContiguous([1]), false);
+  assert.equal(isContiguous([]), false);
 });

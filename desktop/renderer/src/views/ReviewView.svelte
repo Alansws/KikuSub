@@ -68,9 +68,9 @@
     cueRange,
     deleteTargets,
     indicesForLaneKeys,
-    indicesInRange,
     keysInRange,
     laneKey,
+    mergeTargetsFor,
     rangeSelection,
     stepSelection,
   } from '../lib/selection';
@@ -196,13 +196,14 @@
   let hoverKey = $state('');
   let dragKey = $state('');
   let cueTip = $state<{ x: number; label: string } | null>(null);
-  /** 音轨/字幕表右键菜单：添加 / 切割 / 合并字幕，或把这一句切成克隆音色。 */
+  /** 音轨/字幕表右键菜单；`mergeBlocked` = 选中不连续时菜单里的说明文字。 */
   let contextMenu = $state<{
     x: number;
     y: number;
     t: number;
     index: number;
     merge: number[];
+    mergeBlocked: string;
   } | null>(null);
   /** 底部字幕轨道多选：存块 key（`start:end`），双语同区间算一块。 */
   let laneSelection = $state<string[]>([]);
@@ -902,7 +903,12 @@
       snapPrefs.enabled,
     );
     // 吸附之后再夹一次邻句边界：磁吸不能把块吸到邻居身上（0ms 贴齐仍允许）。
-    const bounded = clampCueDrag(snapped, drag.edge, drag.bounds);
+    // 传 `drag` 的原始起止当基准：改动前就重叠的两条要能朝分离方向拖开
+    // （不给基准的话一按下就会被边界弹走，见 `clampCueDrag` 的注释）。
+    const bounded = clampCueDrag(snapped, drag.edge, drag.bounds, {
+      start: drag.start,
+      end: drag.end,
+    });
     const { start, end } = bounded;
     const keptSnap = start === snapped.start && end === snapped.end;
     drag.activeGuide = keptSnap ? snapped.guide : null;
@@ -1131,35 +1137,16 @@
     };
   });
 
-  /**
-   * 右键菜单里的「合并」目标（2026-11-27）。
-   *
-   * **明确的多选优先于时间选区**：⌘ 多选是用户当下的直接意图，而时间选区可能
-   * 是上一次单击留下的。以前这里先看选区，导致波形上 ⌘ 选了三块再右键只显示
-   * 「切割」——用户得回底部表格重新选一遍。
-   */
-  function mergeTargets(): number[] {
-    if (laneSelection.length >= 2) {
-      const fromLane = indicesForLaneKeys(app.cues, laneSelection);
-      if (fromLane.length >= 2) return fromLane;
-    }
-    if (selection && selection.end - selection.start > 0.08) {
-      const fromRange = indicesInRange(app.cues, selection.start, selection.end);
-      if (fromRange.length >= 2) return fromRange;
-    }
-    return [];
-  }
-
   /** 右键：菜单出现在光标处；越靠近窗口边缘越往回收，避免被裁掉。 */
   function onWaveContextMenu(e: MouseEvent) {
     e.preventDefault();
     const t = Math.max(0, Math.min(duration || Number.POSITIVE_INFINITY, timeAt(e.clientX)));
     const hit = cueIndexAtTime(app.cues, t);
     if (hit >= 0) play.selected = hit;
-    const merge = mergeTargets();
+    const plan = mergeTargetsFor(app.cues, laneSelection, selection);
     const x = Math.min(e.clientX, window.innerWidth - 236);
     const y = Math.min(e.clientY, window.innerHeight - 190);
-    contextMenu = { x, y, t, index: hit, merge };
+    contextMenu = { x, y, t, index: hit, merge: plan.indices, mergeBlocked: plan.reason };
   }
 
   /** 字幕表整行右键：选中这一行，并提供「以此句音频新建音色」。 */
@@ -1168,10 +1155,17 @@
     e.stopPropagation();
     play.selected = index;
     const cue = app.cues[index];
-    const merge = mergeTargets();
+    const plan = mergeTargetsFor(app.cues, laneSelection, selection);
     const x = Math.min(e.clientX, window.innerWidth - 236);
     const y = Math.min(e.clientY, window.innerHeight - 190);
-    contextMenu = { x, y, t: cue?.start ?? timeAt(e.clientX), index, merge };
+    contextMenu = {
+      x,
+      y,
+      t: cue?.start ?? timeAt(e.clientX),
+      index,
+      merge: plan.indices,
+      mergeBlocked: plan.reason,
+    };
   }
 
   async function deleteSelectedNow() {
