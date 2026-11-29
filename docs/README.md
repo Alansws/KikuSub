@@ -8,7 +8,8 @@
 | 文档 | 什么时候看 |
 | --- | --- |
 | [contracts/ai-proposal.md](contracts/ai-proposal.md) | 改 AI 提案 / 润色 / 翻译 / 结构建议 / 断句重排 / 技能之前必读：AI 这条线的**唯一现行契约**，含冻结决定 D-1～D-6 与验收断言 A1–A10。 |
-| [../DESIGN.md](../DESIGN.md) | **设计系统**：Cue Script 的色板、字阶、布局、组件与规则；改 UI 前必读。 |
+| [../DESIGN.md](../DESIGN.md) | **设计系统（v2 · macOS Native Pro Studio）**：双主题语义 Token、物理质感组件原语、排版密度与 11 视图骨架规范；改 UI 前必读。 |
+| [UI_REFACTOR_PLAN.md](UI_REFACTOR_PLAN.md) | **全站 macOS 原生质感重构计划（Phase 1–5）**：工程防线、分阶段文件清单、验收 Checklist 与《功能零丢失迁移对照表》。 |
 | [../PRODUCT.md](../PRODUCT.md) | **产品事实**：用户、定位、运行上下文、能力与约束、产品原则。 |
 | [../AGENTS.md](../AGENTS.md) | **索引**：项目定位、仓库结构、红线与改动纪律、契约索引（2026-11-13 起瘦身为索引，正文拆到 `contracts/`）。 |
 | [contracts/engineering-practice.md](contracts/engineering-practice.md) | **方法论**：长期项目的五类失控与五道护栏在本仓库的落点、规则→测试的升级路径、多模型协作命令。新接手先读这份。 |
@@ -63,6 +64,7 @@
 | [archive/最终完善记录-2026-11.md](archive/最终完善记录-2026-11.md) | 收尾阶段的问题清单与修复。 |
 | [archive/ui-refactor-plan.md](archive/ui-refactor-plan.md) | 已被 `frontend-refactor-2026-11.md` 取代的界面重构分步计划（Step 1–8）。 |
 | [archive/界面设计优化分析-2026-11.md](archive/界面设计优化分析-2026-11.md) | 已被 `frontend-refactor-2026-11.md` 取代的界面骨架与视觉规则存量审计。 |
+| [archive/DESIGN.v1.md](archive/DESIGN.v1.md) | 旧版 Cue Script 设计系统归档（已被 2026-11-29 新版 `DESIGN.md` 取代，**禁止照它改代码**）。 |
 
 ## 图片
 

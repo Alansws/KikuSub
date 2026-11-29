@@ -1,677 +1,240 @@
 ---
 name: KikuSub
-description: A cue-script interface for a local Japanese subtitle workstation.
-colors:
-  canvas: "#FFFFFF"
-  panel: "#F5F5F7"
-  inspector: "#FBFBFD"
-  sheet: "#FFFFFF"
-  surface: "#FFFFFF"
-  well: "#F2F2F7"
-  ink: "#15191C"
-  ink-2: "#4B4B52"
-  ink-3: "#55555C"
-  blue-pencil: "#295CE6"
-  blue-pencil-text: "#2453D4"
-  vermilion: "#B8412F"
-  approved: "#356B52"
-  attention: "#7E5416"
-  hairline: "#E2E2E7"
-  dark-stage: "#0C0C0E"
-  dark-canvas: "#161618"
-  dark-panel: "#1D1D1F"
-  dark-surface: "#242427"
-  dark-raise: "#313135"
-  dark-well: "#121214"
-  dark-ink: "#EDEDEF"
-  dark-blue-pencil: "#3467EB"
-  dark-blue-pencil-text: "#6B96FF"
-  dark-vermilion: "#E5776A"
-typography:
-  display:
-    fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Hiragino Sans', 'PingFang SC', sans-serif"
-    fontSize: "22px"
-    fontWeight: 620
-    lineHeight: "30px"
-    letterSpacing: "-0.022em"
-  heading:
-    fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Hiragino Sans', 'PingFang SC', sans-serif"
-    fontSize: "15px"
-    fontWeight: 600
-    lineHeight: "22px"
-    letterSpacing: "-0.005em"
-  body:
-    fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', sans-serif"
-    fontSize: "13px"
-    fontWeight: 400
-    lineHeight: "19px"
-    letterSpacing: "0"
-  cue:
-    fontFamily: "'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'SF Pro Text', 'PingFang SC', sans-serif"
-    fontSize: "21px"
-    fontWeight: 500
-    lineHeight: "30px"
-    letterSpacing: "0.01em"
-  data:
-    fontFamily: "'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace"
-    fontSize: "11px"
-    fontWeight: 400
-    lineHeight: "16px"
-    letterSpacing: "0.01em"
-  label:
-    fontFamily: "'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace"
-    fontSize: "11px"
-    fontWeight: 500
-    lineHeight: "16px"
-    letterSpacing: "0.07em"
-rounded:
-  xs: "3px"
-  sm: "5px"
-  md: "7px"
-  lg: "10px"
-spacing:
-  xs: "4px"
-  sm: "8px"
-  md: "12px"
-  lg: "16px"
-  xl: "24px"
-  xxl: "32px"
-components:
-  button-primary:
-    backgroundColor: "{colors.blue-pencil}"
-    textColor: "#FFFFFF"
-    rounded: "{rounded.sm}"
-    padding: "0 12px"
-    height: "28px"
-  button-secondary:
-    backgroundColor: "{colors.sheet}"
-    textColor: "{colors.ink}"
-    borderColor: "rgba(0, 0, 0, 0.14)"
-    rounded: "{rounded.sm}"
-    padding: "0 12px"
-    height: "28px"
-  button-soft:
-    backgroundColor: "{colors.well}"
-    textColor: "{colors.ink-2}"
-    rounded: "{rounded.sm}"
-    padding: "0 12px"
-    height: "28px"
-  option-block:
-    backgroundColor: "{colors.well}"
-    textColor: "{colors.ink}"
-    rounded: "{rounded.sm}"
-    padding: "8px 10px"
-  button-ghost:
-    backgroundColor: "transparent"
-    textColor: "{colors.ink-2}"
-    rounded: "{rounded.sm}"
-    padding: "0 12px"
-    height: "28px"
-  nav-item-active:
-    backgroundColor: "rgba(41, 92, 230, 0.08)"
-    textColor: "{colors.blue-pencil}"
-    rounded: "{rounded.sm}"
-    padding: "0 8px"
-    height: "30px"
-  cue-row:
-    backgroundColor: "{colors.sheet}"
-    textColor: "{colors.ink}"
-    height: "30px"
-  badge:
-    backgroundColor: "rgba(21, 25, 28, 0.07)"
-    textColor: "{colors.ink-2}"
-    rounded: "{rounded.xs}"
-    padding: "0 6px"
-    height: "18px"
+version: "2.0"
+updated: "2026-11-29"
+description: macOS Native Pro Media Workstation Design System (Light Studio + Pro Dark Studio).
+tokens:
+  light:
+    canvas: "#F5F5F7"
+    paper: "#EFEFF2"
+    surface: "#FFFFFF"
+    raise: "#FFFFFF"
+    well: "#E5E5EA"
+    well-hover: "#DCDCE2"
+    inspector: "#F5F5F7"
+    stage-bg: "#141416"
+    ink: "#1D1D1F"
+    ink-2: "#515154"
+    ink-3: "#6E6E73"
+    accent: "#295CE6"
+    accent-hover: "#1E4ED8"
+    accent-text: "#2453D4"
+    danger: "#C93B2B"
+    warn: "#8A5A12"
+    success: "#2A6F4E"
+    line: "rgba(0, 0, 0, 0.12)"
+    line-2: "rgba(0, 0, 0, 0.07)"
+    rule: "#E2E2E7"
+  dark:
+    stage-bg: "#0C0C0E"
+    well: "#101012"
+    well-hover: "#18181B"
+    canvas: "#161618"
+    paper: "#1D1D1F"
+    surface: "#222226"
+    raise: "#2E2E33"
+    raise-hover: "#38383E"
+    inspector: "#1C1C1F"
+    ink: "#F5F5F7"
+    ink-2: "#A1A1A6"
+    ink-3: "#86868B"
+    accent: "#3467EB"
+    accent-hover: "#3B6DEE"
+    accent-text: "#6B96FF"
+    danger: "#F07366"
+    warn: "#DDA859"
+    success: "#6BC094"
+    line: "rgba(255, 255, 255, 0.12)"
+    line-2: "rgba(255, 255, 255, 0.07)"
+    rule: "#2E2E33"
+  shell:
+    topbar-h: "48px"
+    statusbar-h: "24px"
+    sidebar-w: "220px"
+    sidebar-collapsed-w: "52px"
+    inspector-w: "348px"
+    tl-safe-x: "87px"
+    cue-margin-w: "44px"
+    row-h: "30px"
+  radius:
+    xs: "4px"
+    control: "6px"
+    seg: "7px"
+    card: "10px"
+    sheet: "12px"
+    pill: "999px"
+  spacing:
+    sp-1: "4px"
+    sp-2: "8px"
+    sp-3: "12px"
+    sp-4: "16px"
+    sp-5: "20px"
+    sp-6: "24px"
+    sp-8: "32px"
+    sp-10: "40px"
+    sp-12: "48px"
+    sp-16: "64px"
 ---
 
-# Design System: KikuSub
-
-## Overview
-
-**Creative North Star: "The Cue Script"**
-
-KikuSub is a working desk, not a dashboard. Its visual world is the **recording cue script**: a stack of pale paper cue sheets, a sumi-ink line, a blue pencil for the editor's marks, a vermilion brush for corrections, and a narrow margin where every cue is ticked off. The interface is the sheet; the film is the light source; the waveform is the optical soundtrack printed alongside the frames.
-
-The system is deliberately quiet around the work. Three surfaces (canvas, panel, sheet) replace cards-in-cards. Hairlines replace heavy borders. One family of system type carries navigation, labels, body and Japanese cue text; monospace is reserved for time, counts and measurement. The only saturated color on a normal screen is the blue pencil; vermilion appears only when something needs the editor's attention.
-
-Light is the daylight proofing desk; dark is the dubbing booth at night. The stage stays dark in both, because the film is the brightest object in the room. The app should feel at home beside Final Cut, Linear and IINA without borrowing any of their skins: those are the craft bar, not the world.
-
-**Key Characteristics:**
-
-- Paper, ink, blue pencil, vermilion. No gradients, no glass decoration, no card shadows.
-- One type family, three voices: UI sans, Japanese cue sans, mono data.
-- Dense where the work is dense; quiet where the work is quiet.
-- A 44 px cue margin is the signature: status, navigation and proofreader's mark in one column.
-
-## Colors
-
-A **neutral** paper ground, a sumi ink, and two pencils. The palette is Restrained: one accent does the action, one signal does the correction, one green does approval.
-
-**The Nobody's-Teal Rule (2026-11-26, third pass).** Every neutral in this system is a *pure*
-neutral: R = G, and B sits at most three levels above them. The previous carbon ladder
-(`#1A1C1F → #24272B → #2C3136`) and the previous chrome (`#F0F2F4`) both carried a blue-grey
-cast, and stacked six deep that cast read as a haze over the whole window. Greys are now mixed
-from `rgba(0,0,0,…)` in light and `rgba(255,255,255,…)` in dark, never from a tinted base.
-
-### Primary
-
-- **Blue Pencil — Studio royal cobalt.** Light: fill `#295CE6` (white text 5.57:1); text/icon
-  `#2453D4` (6.44:1 on sheet, 5.91:1 on chrome); selected wash `rgba(41,92,230,0.08)`.
-  Dark: fill `#3467EB` (white text 4.90:1, hover `#3B6DEE` at 4.56:1); text/icon `#6B96FF`
-  (5.96:1 on chrome); selected wash `rgba(52,103,235,0.16)`.
-  The 2026-11-25 value (`#0B63E5`) was a clean cobalt but read as **web link blue** next to a
-  neutral grey; the royal cobalt sits deeper and leans indigo, which is what the blue controls in
-  Final Cut's inspector do. The requested dark hover `#4274F2` measured 4.19:1 against white and
-  was darkened 4 levels to `#3B6DEE` — the visually indistinguishable value that keeps white text
-  legal. Text and fill are deliberately **two** tokens: a fill is read as a block, an 11 px icon
-  or link is read as a glyph.
-- **Vermilion** (`#B8412F`, 5.37:1; dark `#E07A66`, 5.84:1): correction, "needs review", the active cue mark, destructive text. Never used for a primary action.
-
-### Neutral (light: the paper desk)
-
-- **Canvas** (`#FFFFFF`): the working stage. In daylight the page itself is **paper white** —
-  the desk, not a grey felt under white cards. Every page ground, the cue sheet and the inspector
-  live on this value or one step off it.
-- **Panel** (`#F5F5F7`): **window chrome only** — sidebar, titlebar, status bar, timeline dock.
-  It is never a page-internal command bar or filter strip; those sit on `--canvas` and are
-  separated by a 1 px hairline (see The Chrome Is Not a Page Toolbar Rule). Apple's pure neutral
-  light grey. The previous `#F0F2F4` was a blue-leaning industrial grey that contaminated the
-  cobalt sitting next to it.
-- **Inspector** (`#FBFBFD`, `--bg-inspector`): the third plane, half a step between paper and
-  chrome. Three adjacent planes (sidebar / work / inspector) are each separable by value alone.
-- **Sheet / Surface** (`#FFFFFF`): the cue table, fields, popovers. Separated from the paper
-  ground by a 1 px `--rule`, never by a grey wash.
-- **Well** (`#F2F2F7`, `--well`): the **recessed** fill for unselected option blocks, info strips,
-  inputs, slider grooves and tag slots. In light it sits one step *below* the paper; in dark it
-  sits one step *below* the canvas (`#121214`). Hover is `--well-hover`, selection adds the blue
-  pencil. **A well never lifts.** Lifting it was the 2026-11-25 mistake: six raised wells per
-  screen is exactly what "washed-out grey fog" looks like.
-- **Well line** (`rgba(0,0,0,0.14)` light / `rgba(255,255,255,0.13)` dark, `--well-line`): the
-  1 px edge of a **box-shaped recess** — `<select>`, `<input>`, `<textarea>`, `.field`, `.ai-input`.
-  It may never be `transparent`: `#F2F2F7` on `#F5F5F7` differs by two levels, so without the
-  edge a dropdown collapses into a floating chevron. Blocks (`--well` option groups) still rely
-  on value alone; only fields carry the edge.
-- **Sumi** (`#15191C`; dark `#EDEDEF`): primary text, 16.2:1 / 14.4:1 on chrome.
-- **Graphite** (`#4B4B52`; dark `#B9B9BF`): secondary text, 7.1:1 / 8.6:1.
-- **Slate** (`#55555C`; dark `#A0A0A6`): 11 px labels, counts and units; 5.8:1 / 6.5:1 on the
-  panel, 4.7:1 on the raised layer. 11 px is the floor, so this value may not go lighter.
-- **Hairline** (`#E2E2E7` rule, `rgba(0,0,0,0.13)` line; dark `#303034` /
-  `rgba(255,255,255,0.13)`): 1 px rules. No 5 % grey separators, no tinted greys.
-
-### Neutral (dark: the carbon console)
-
-Five steps of **pure neutral** carbon, borrowed from the grading bay rather than from "black mode".
-Values are deliberately **not** near-black except the stage: a charcoal room reads professional and
-lets the film be the only bright thing on screen. Every step is neutral to within three levels of
-blue, so six stacked surfaces never add up to a haze.
-
-- **Stage** (`#0C0C0E`, `--stage-bg`): the room around the picture. The darkest value in the app,
-  and the only one that is near-black.
-- **Canvas** (`#161618`): the working ground, one step up from the stage.
-- **Panel** (`#1D1D1F`): chrome — sidebar, titlebar, status bar, **inspector**.
-- **Surface** (`#242427`): panels, the cue table, cards laid on a page.
-- **Raise** (`#313135`, hover `#3A3A3F`): buttons, popovers, dialogs — the only layer that is
-  "on top". It carries a `inset 0 1px 0 rgba(255,255,255,0.06)` top highlight and a `#0E0E10`
-  seam instead of a large shadow.
-- **Well** (`#121214` + `rgba(255,255,255,0.07)` hairline): input fields, slider grooves, tag
-  slots, and any recessed block. It sinks **below the canvas** — the same direction as in light.
-  This is Final Cut's control grammar: a groove is darker than what surrounds it, a key is lighter.
-
-**Why the direction is fixed.** The 2026-11-25 pass made the dark well *lift* by 6.5 % white
-"because FCP's controls look lighter". That is true of FCP's **buttons**, not of its **grooves**;
-applying it to every well put six light patches on every screen, and the result was reported as
-"a washed-out grey-teal fog floating above the surface". The two roles are now two tokens:
-`--raise` lifts, `--well` sinks, and `--surface` sits between them.
-
-### Named Rules
-
-**The One Colour One Job Rule.** Blue means "you can act / this is selected / this is a proposal". Vermilion means "this is a correction or needs attention". Green means "approved / passed". A color never carries a status alone; a word, a mark or an icon travels with it.
-
-**The Dark Is a Room Rule.** Dark is not the light theme inverted. It is the dubbing booth: a
-five-step carbon ladder (stage → canvas → panel → surface → raise), neutral near-white text (not
-paper-warm — the warmth was part of the haze), the film still as the brightest plane. Both
-appearances are audited at 4.5:1 for body text and 3:1 for large text.
-
-**The Raise Lifts, the Well Sinks Rule (2026-11-26).** In both appearances, `--raise` is lighter
-than what it sits on and `--well` is darker. The direction never flips between appearances:
-a groove is a groove. `verify_phase2_shell.mjs` asserts the luminance sign in both themes, so a
-future "dark wells should lift" experiment fails on the spot instead of shipping.
-
-**The No White Frame Rule (2026-11-26).** A white surface may only be a **sheet, a field or a
-popover**. Anything that is *a section of a page* — an option group, an info strip, a mode card,
-a settings group, an empty state — is either a **title + a hairline** or a **well**. Never a white
-card on a grey ground, never a white frame inside a white frame, never a bordered box used as a
-section. On the dark side the same rule reads: a card is a carbon step, not a lighter box with a border.
-
-**The Chrome Is Not a Page Toolbar Rule (2026-11-26).** `--paper` belongs to the window shell —
-sidebar, titlebar, status bar, timeline dock. A **page-internal** command bar, filter strip or
-paste area (the three AI workbenches, export filters, settings toolbars) sits directly on
-`--canvas` and is separated by a 1 px hairline. Never stack a page ground, a grey command bar and
-a white table on top of each other: that is the "grey ground with white-framed buttons" pattern
-the user experiences as three dirty bands. Secondary buttons are paper-white (`--raise`) with a
-1 px `--well-line` edge, or a borderless `--well` soft fill; they are never white keys on a grey strip.
-
-**The Two-State Switch Rule (2026-11-26).** A switch in the chrome answers *"what happens if I
-press it"* in one press. The appearance button flips light ⇄ dark directly; `auto` (follow the
-system) is a Settings choice, never a third stop in a toolbar cycle. A two-state control that needs
-two presses to reach the other state is a three-state control in disguise.
-
-### Palettes: one base, six skins (2026-11-26, Batch 3)
-
-Colour now has **two orthogonal axes**, and neither is a component branch:
-
-| Axis | Attribute | Values | Answers |
-| --- | --- | --- | --- |
-| Light / dark | `html[data-theme]` | `light` \| `dark` (resolved from `auto` / `light` / `dark`) | Which room am I in? |
-| Palette | `html[data-palette]` | `cobalt` \| `nord` \| `rose-pine` \| `everforest` \| `catppuccin` \| `cinema-amber` | Which base colours is this room painted in? |
-
-`cobalt` is the default and is **exactly** the Stage 1 palette; it costs no extra CSS
-block because it lives in `:root` (light) and `html[data-theme='dark']`. The other five
-palettes add **two blocks each** — `html[data-palette='<id>'][data-theme='light']` and
-`…[data-theme='dark']` — and only override **base colours** (canvas / paper / surface /
-raise / well / ink / rule / accent). Everything derived is computed once with
-`color-mix(in srgb, var(…))`, including:
-
-- window chrome: `--bg-toolbar / --bg-status / --bg-sidebar` mix `--paper` with transparency;
-- hairlines and washes: `--line / --line-2 / --fill / --row-hover / --well-line /
-  --cue-lane / --cue-wash / --cue-block` mix a neutral ink with alpha;
-- accent-derived washes: `--accent-soft / --accent-ring / --accent-line /
-  --cue-block-active / --cue-edge / --meter-a` read the **current** `--accent` or
-  `--accent-text`;
-- recess focus: `--well-focus` is the paper layer in light and a 4 % lift of `--well` in dark;
-- stage: `--stage-bg` is the palette's dark stage in dark, and a `canvas → ink`
-  mix in light (a room, not a second black band).
-
-There is **no hardcoded `rgba(245,245,247,…)` / `rgba(29,29,31,…)`** left in the token
-layer. A new palette is a CSS block pair plus one registry entry in
-`desktop/renderer/src/lib/themes.ts`; components never read `data-theme` or `data-palette`.
-
-#### The six palettes
-
-| id | Name | Light signature | Dark signature |
-| --- | --- | --- | --- |
-| `cobalt` | 皇家钴蓝 | paper white `#FFF` / chrome `#F5F5F7` / cobalt `#295CE6` | carbon `#161618 → #1D1D1F → #242427 → #313135` / `#3467EB` |
-| `nord` | 北欧极夜 | Snow Storm `#F7F9FC` / `#ECEFF4` / `#E5E9F0` / steel blue `#456E9E` | Polar Night `#242933 → #2E3440 → #353C4A → #434C5E` / `#4772A6` |
-| `rose-pine` | 玫瑰松木 | Dawn `#FFFAF3` / `#FAF4ED` / `#F2E9E1` / pine `#286983` | Main `#191724 → #1F1D2E → #26233A → #312D48` / `#31748F`, text `#9CCFD8` |
-| `everforest` | 暮森护眼 | warm paper `#FCF8EC` / `#F3EAD3` / `#EAE0C5` / forest `#277355` | `#1E2428 → #272E33 → #2E373C → #374248` / `#2B7E5E`, text `#83C092` |
-| `catppuccin` | 拿铁与摩卡 | Latte `#F7F8FC` / `#EFF1F5` / `#E6E9EF` / `#1E66F5` | Mocha `#181825 → #1E1E2E → #26273A → #313244` / `#3B6CE2`, text `#89B4FA` |
-| `cinema-amber` | 暗房琥珀 | `#FCFBF7` / `#F4F1EA` / `#ECE7DD` / amber `#B45309` | `#141413 → #1B1B19 → #232320 → #2E2E2A` / `#B8590C`, text `#F59E0B` |
-
-Full primitives (including well / ink-2 / ink-3 / rule / danger / inspector) live in
-`app.css`; the registry in `themes.ts` carries the subset the six cards draw. The two are
-reconciled by `desktop/test/theme-preview.test.mjs`.
-
-#### The Controls Must Survive Any Paper Rule
-
-A palette is not allowed to make a control disappear. `--well-line` is
-`color-mix(in srgb, neutral-wash 14%, transparent)` in light and `13%` in dark, so a
-dropdown / number field / textarea always has a visible 1 px edge on every one of the
-twelve combinations. **`transparent` is still forbidden.** The same rule covers the
-secondary button (`--btn-line`), the 1 px `--rule` hairlines, and the focus ring
-(`--accent-ring`).
-
-#### Calibration notes (deviations from the supplied values)
-
-All six palettes were measured in the real renderer across 6 × 2 = 12 combinations.
-Two kinds of 1–3 level adjustments were needed; everything else is the supplied value:
-
-| Where | Supplied | Shipped | Why |
-| --- | --- | --- | --- |
-| `catppuccin` light `--accent-text` | `#1E66F5` | `#1B61E8` | 4.34:1 on `--paper` (11 px labels need 4.5); new value 4.74:1 |
-| `catppuccin` dark `--accent-hover` | `#4273EB` | `#3D6DE4` | white button text 4.30:1 → 4.66:1 |
-| `rose-pine` dark `--accent-hover` | `#3982A0` | `#357C99` | white button text 4.31:1 → 4.67:1 |
-| `everforest` dark `--accent-hover` | `#318A68` | `#2F8163` | white button text 4.23:1 → 4.73:1 |
-| `cinema-amber` dark `--accent-hover` | `#C66310` | `#B95D0E` | white button text 4.04:1 → 4.53:1 |
-| `nord` / `everforest` dark `--danger` | default `#E5776A` | `#ED8F84` | 4.27 / 4.15:1 on `--surface` → 4.66 / 4.76:1 |
-
-`rose-pine` light body text is 6.66:1 (above the 4.5:1 requirement, below the cobalt
-7:1 AAA gate). The supplied `--ink #575279` was kept rather than darkened; cobalt keeps its
-own 7:1 assertion. The light palettes intentionally do **not** make `--raise` brighter than
-`--surface` (the supplied values make them equal, or in Rose Pine's case one level apart):
-in daylight the paper desk is the highest value, and the invariant that matters is
-**well sinks below canvas** in both modes, while dark keeps **raise > surface > canvas**.
-
-### Appearance and the cue face
-
-Appearance is **not** the whole theme. It is one preference with three values — `auto` (follow the
-system, the default), `light` (daylight proofing), `dark` (dubbing booth) — plus two orthogonal
-preferences: the **interface palette** (six base-colour skins, §Palettes) and the **cue font**:
-`sans` (Hiragino Sans, default) or `mincho` (Hiragino Mincho).
-
-The preference lives in **Settings → 外观**; the titlebar button and `⇧⌘A` are a **two-state
-switch** (现在 ⇄ 另一面), resolved from what is on screen. So under `auto` + a light system, one
-press still lands on dark (it writes the explicit `dark` preference). `auto` is never a stop in
-that button's cycle.
-
-- `html[data-theme]` carries only the **resolved** value, `light` or `dark`. There is no third
-  colour world; `html[data-palette]` carries the skin, and mincho changes `--font-cue` and
-  nothing else. The palette preference lives in `localStorage['kikusub.palette']`, inside the
-  build's own `--user-data-dir` — never in a shared config file.
-- Following the system is the HIG-correct default (`dark-mode.md › Best practices`: avoid an
-  app-specific appearance setting). The manual override exists because this tool is used at night
-  for hours; it lives in Settings, not as a permanent toolbar switch.
-- The cue face is a reading preference, not a theme. A user may keep mincho in daylight proofing
-  and switch to sans at 2 a.m. without touching the palette.
-
-## Typography
-
-**Display Font:** SF Pro / system sans (with PingFang SC, Hiragino Sans)
-**Body Font:** SF Pro / system sans (with PingFang SC)
-**Cue Font (sans):** Hiragino Sans → Hiragino Kaku Gothic ProN → SF Pro Text → PingFang SC
-**Cue Font (mincho):** Hiragino Mincho ProN → Yu Mincho → Noto Serif JP → Songti SC
-**Label/Mono Font:** SF Mono (with ui-monospace, Menlo)
-
-**Character:** The voice is the macOS system voice, tuned like a printed cue sheet: tight display tracking, quiet body, Japanese set in Hiragino, and timecodes in tabular mono. No display face, no handwriting font, no type as costume.
-
-**The Japanese Face Comes First Rule.** The cue face puts Hiragino ahead of PingFang SC even in
-the `sans` preference. PingFang's kana and many kanji are drawn on a Chinese skeleton (「直」「骨」
-「步」 visibly differ); a Japanese cue sheet has to keep the Japanese glyphs. Chinese text is still
-covered by the PingFang fallback further down the stack, so no per-language font switch is needed.
-
-### Hierarchy
-
-- **Display** (620, 22/30, -0.022em): page titles and the one number that owns a screen.
-- **Heading** (600, 15/22, -0.005em): section headings, inspector section titles.
-- **Body** (400, 13/19): controls, prose, table translation. Maximum measure 75ch where prose runs.
-- **Cue** (500, 21/30, 0.01em): the current Japanese line in the inspector; 13/20 in the table.
-- **Data** (400, 11/16, tabular-nums): timecodes, durations, counts, zoom, frame rate.
-- **Label** (500, 11/16, 0.07em, uppercase): column headings, stage labels, keyboard hints.
-
-### Named Rules
-
-**The Timecode Is Data Rule.** Every number that a user compares vertically or horizontally is tabular mono. No proportional figures in the table, transport or inspector.
-
-**The No Display Face Rule.** Navigation, labels and buttons use the same system family as body. Identity comes from spacing, color and the cue margin, not from a decorative face.
-
-## Layout
-
-The window is a single 1360×838 working surface (minimum 1080×680). The titlebar is 44 px, the status bar 24 px, the sidebar 232 px (collapsed 52 px), the review inspector **348 px** — a full-height column, not a row. The review screen is a **full-bleed stage band** (the film, 16:9, capped at 640 px wide) over a **timeline dock** (single-row transport, ruler, waveform, cue lane, cue table), all inside the content column beside the inspector.
-
-The 388 px in the Step 1 comp belonged to a **stage-row** layout (video and inspector side by side, table full width). The shell that shipped keeps the inspector as a column, so the table would lose 40 px of Japanese text for it — at the 1080 px minimum that is the difference between 164 px and 124 px of cue text. The width stays 348 until the stage-row layout itself is evaluated.
-
-All three zones of the timeline dock share **one 16 px gutter** — transport, waveform and cue sheet start on the same left edge, and the outer frame padding is spent only once.
-
-Single-column pages share **one** measure, `--measure-page` (**1040 px**), and it is **centred**
-(`margin-inline: auto` / `justify-content: center`) inside whatever stage the window gives them:
-import, export, prompt library, settings, task report. Centring is what keeps the visual centre of
-gravity in the middle at large window sizes — a 1040 column pinned to the left edge leaves a slab
-of empty paper on the right that reads as an unfinished layout. Because the measure is shared, all
-of these pages still start on the same left edge at a given window width; nobody invents 1120 /
-1000 / 960 again.
-
-The import page keeps its own narrower measure (`--measure-card`, **760 px**), because the job
-there is to choose a file, not to read a form — but it is centred on the same axis.
-
-**The Import Page Has One Sheet Rule (2026-11-26).** With a project already open, the import page
-contains exactly **one sheet**: the "continue this project" card (`--surface` + 1 px `--rule`),
-because it carries both "where I left off" and the page's only primary button. Everything else on
-the page is a **title + a hairline + rows on the ground** — never a second grey slab. The page used
-to stack four full-width grey bars (continue card / "switch film" strip / export folder / recent
-list) and read as bricks on white. The redundant "switch film" strip and its five extension pills
-are gone: switching film has three paths already (the card's own "换片…" button, drag-and-drop
-anywhere in the window, `⌘O`), so one 12 px sentence under the card is all the page says about it.
-
-The transcribe page is the one two-column page: a 1120 px measure with a 320 px right rail for
-"what happens next", also centred. Full-bleed grids (review console, the three AI tables) are the
-documented exception: they stretch, because their job is dense data, not prose; they only share
-the 24 px page gutter so their left edge matches the other pages.
-
-Spacing follows 4 / 8 / 12 / 16 / 24 / 32. Controls are 24 (inline), 28 (default), 32 (large), 36 (primary). Table rows are 30 px (60 px when bilingual), the cue lane is **17 px** (11 px blocks), the waveform is **80 px** (drag the handle; 72–300 px, remembered per machine). Groups are tight; sections are separated by 1 px hairlines and 16–24 px of air.
-
-The page skeleton is fixed: **titlebar → sidebar → page header → content → status bar**. No page invents its own header height or left edge. The four navigation groups are stages, not eight equal steps.
-
-## Elevation & Depth
-
-Flat by default. Depth is **tonal, not shadowed**, and it has two directions:
-
-- **Light** reads as a sheet of paper: the paper desk (`--canvas`, white) is the highest value, the
-  chrome (`--paper`) sits one step below it, and anything *inside* the page is a **recess** (`--well`,
-  darker than the paper). Nothing in a light page is "on top of" the page.
-- **Dark** reads as a panel in a grading bay: the film room (`--stage-bg`) is the floor, then
-  canvas → panel → surface → raise, each one step up. Anything **recessed** inside a page
-  (`--well`, inputs, grooves, slots) goes *down* below the canvas, exactly as in light.
-
-The only shadows are the video frame (a physical screen in a dark room), true popovers/menus, and
-the selected segment of a segmented control (a native control lift, not a card). Cards do not cast
-shadows; a card is a sheet with a hairline or a tonal block, not a floating box.
-
-### Shadow Vocabulary
-
-- **Viewer** (`0 0 0 1px rgba(255,255,255,.08), 0 18px 40px rgba(0,0,0,.45)`): the film frame only.
-- **Popover** (`0 12px 32px rgba(0,0,0,.45), 0 1px 0 rgba(255,255,255,.04) inset`): menus, command palettes, true overlays.
-- **Thumb** (`0 1px 2px rgba(15,23,30,.12), 0 0 0 .5px rgba(15,23,30,.10)`; dark `0 1px 2px rgba(0,0,0,.42), 0 0 0 .5px rgba(0,0,0,.38)`): the selected segment only — the macOS standard white raised capsule, never a card shadow.
-
-### Named Rules
-
-**The Flat-By-Default Rule.** If a surface needs a shadow to be understood, the hierarchy is wrong. Fix the surface first.
-
-## Shapes
-
-Corners are small and functional: 3 px for badges and marks, 5 px for controls, 7 px for panels and cue sheets, 10 px for the window/viewer. Nothing is pill-shaped except status chips. Borders are 1 px hairlines; the only 2 px lines are the playhead and the active cue margin mark.
-
-The cue margin is the recurring geometry: 44 px wide, separated by a 1 px rule, with a 12 px mark centered and a 2 px vermilion line on the active row. It is a margin, not a card.
-
-## Components
-
-### Buttons
-
-- **Shape:** 5 px radius, 28 px default height; 24 px inline, 32 px large, 36 px primary.
-- **Primary:** blue pencil fill, white text, no border, no bevel, one per view.
-- **Secondary:** `--raise` fill (paper white in light, `#313135` in dark) with a **1 px
-  `--well-line`** edge (`rgba(0,0,0,0.14)` / `rgba(255,255,255,0.13)`), ink text; in dark it also
-  carries an `inset 0 1px 0` top highlight. A white key needs a visible edge on a white page.
-  Buttons lift; that is the one place the dark theme goes *up*.
-- **Soft (tinted secondary, 2026-11-26):** `--well` fill (sunk), no border, no bevel, graphite
-  text, hover `--well-hover`. This is the button for a **secondary action that lives on its own** — "去双语翻译"
-  inside a notice strip, "管理引擎…" at the end of a list, page-header actions. A lone bare blue
-  word floating at the end of a row is not an action, it is a rumour.
-- **Ghost:** transparent, graphite text; hover raises to the hover wash. Reserved for icon
-  buttons in chrome and for actions already grouped with a visible parent.
-- **Danger:** vermilion text only, isolated by 16 px and a hairline; never adjacent to a primary action.
-
-### Segmented control
-
-- **Shape:** 28 px track with 2 px inset; the selected segment is a **pure-white raised capsule**
-  with a 0.5 px ring, a 1 px soft shadow and ink text — the macOS standard, not a blue-tinted slot.
-- **Rule:** the track is a neutral wash. Blue is reserved for the primary action, radio dots and
-  the single most important indicator; a selected segment is distinguished by elevation and ink,
-  not by a translucent blue fill.
-
-### Navigation
-
-- **Shape:** 232 px sidebar; 30 px rows; 5 px radius.
-- **Active:** blue-pencil tint plus a 1 px blue-pencil border; icon and label take the accent. No one-sided bar.
-- **Groups:** four stages (`01 准备`, `02 核对`, `03 原文`, `04 交付`); counts on the right; keyboard hints on hover.
-- **Rule:** no more than two levels; critical actions never at the bottom of the sidebar.
-
-### Option blocks (wells)
-
-- **Shape:** 5 px radius, `--well` fill (**sunk**, in both appearances), **no border**.
-  Hover `--well-hover`. Selected adds a 1 px `--accent-line` ring plus `--accent-soft`;
-  hover never changes a border.
-- **Exception — text fields and dropdowns** carry `1 px solid var(--well-line)`:
-  `rgba(0,0,0,0.14)` in light, `rgba(255,255,255,0.13)` in dark. A *block* is read from value
-  alone; a *field* also needs an edge to say "there is a caret in here". `transparent` is forbidden
-  — a field must be readable as a shape on both `--paper` and `--canvas`. Focus moves the fill to
-  `--well-focus` (paper white in light), never up to `--raise`: raising a field would put it on
-  the same layer as the buttons beside it.
-- **Rule:** one interactive layer. An option group is not a card, and never sits inside another
-  outlined box. Explain the option in 13/19 `--ink-2`, never in a second tonal block.
-- **Where:** export mode / subtitle style / bitrate presets, engine rows, appearance and cue-font
-  previews, prompt templates, settings groups, empty states.
-
-### Cue table
-
-- **Shape:** a cue sheet (`.cue-sheet`: `--surface` + 1 px `--rule`, 7 px radius) inset 16 px from the dock; 30 px rows (60 px bilingual); columns `44 px margin | start | end | duration | cue text | row actions`.
-- **Cue margin:** 44 px, separated by a 1 px rule. Marks and the cue number both live in it: **approved** = 11 px check (green); **needs review** = 5 px vermilion dot; **machine-written line** = 10 px blue pencil. One mark per row, priority needs-review → approved → pencil.
-  - The pencil means "this line already has a translation". It is drawn **only in 原文 mode**: in bilingual or target mode the translation is already on the sheet, so a pencil on every row is a stamp, not information.
-  - The active row (selected row, or the block under the playhead) carries a 2 px vermilion line on the margin's left edge and a vermilion number. Hover wash, selected tint, find-hit wash and skipped-hit strike stay as they were.
-- **Type:** Japanese 15/20 (13/20 at the minimum window), Chinese 12/16, timecodes **11 mono tabular**, headers 11 px labels (never the cue face, never ink).
-- **Rule:** the table is the product; do not hide it behind cards, tabs or a drawer.
-
-### Inspector
-
-- **Shape:** 348 px panel on the third plane (`--bg-inspector`), 42 px tabs, hairline sections;
-  no nested cards. Panels *inside* it (the 朗读 settings, AI proposal blocks) are wells, never
-  white frames: a white frame inside a grey inspector is the card-in-card mistake in miniature.
-- **Disclosure panels:** one header line (state chip + a single quiet "收起"), then the controls.
-  No repeated title (the trigger already says what this is), no second close affordance, and the
-  action row is an **even grid that fills the panel width** — never a row of buttons left-aligned
-  under a half-empty line.
-- **Tabs:** the selected tab is ink + a 2 px blue-pencil rule under it — not a tinted pill. The segmented control (原文 / 译文 / 双语) is the only control that uses the white raised capsule, so the two never read as the same thing. Counts in tabs are tabular numbers, not filled badges — **with one deliberate exception (2026-11-26):** the QA pending count (`质检待核 4`) is not a read-out, it is "four lines still need your hand", the same fact the cue margin's vermilion dot carries. So it is a vermilion micro-capsule (11 px tabular figures on `--danger-soft`, an inset 1 px vermilion ring at 24 %, 15 px tall, 8 px radius); it is omitted at zero. The chapter count stays a plain tabular read-out, which is what keeps the two from reading as the same signal.
-- **Current cue:** 21/30-scale Japanese field on sheet white with a blue focus ring; 13/19 Chinese; one primary "update this line".
-- **A/B:** two aligned rows, full text, one "use B" action below; section CTAs are secondary (paper + hairline). Never a second competing primary.
-- **Danger:** delete sits alone at the bottom, after 16 px of air and a hairline.
-- **No repeated read-outs:** device, engine, cue count, character count and resolution live in the titlebar and status bar; transcription parameters and version live in the task report. The inspector never restates them.
-
-### Page note (AI pages)
-
-The three AI pages carry one line under the title bar: a small line icon, one sentence stating
-whether **this page can move the time axis**, and at most one link to the sibling page
-(`锁轴润色 ①` ⇄ `重排润色 ②`, `双语翻译` → review console). It sits between the title row and the
-command row, so it never moves when switching pages. This is a sentence, not an eyebrow: it names
-a fact the user is about to act on.
-
-### Empty states
-
-One icon, one sentence naming the next action, one primary button, one quiet alternative. No
-illustration, no marketing copy.
-
-### Progress
-
-Determinate progress is a solid cobalt fill on a neutral track — no shimmer, no gradient, no halo;
-the bar is already moving. Indeterminate progress is a fixed block that breathes in opacity; it
-never travels sideways, because lateral motion reads as "some progress is happening" and competes
-with the content. `prefers-reduced-motion` stops both.
-
-## Do's and Don'ts
-
-### Do
-
-- Keep the film still the brightest object on the review screen.
-- Let the page ground be the paper and the blocks be recesses: value does the grouping, hairlines
-  do the separating.
-- Centre a single-column page with the shared 1040 measure; balance the air on both sides.
-- Give a lone secondary action a soft button; put the wording at the action, not at the row end.
-- Cut circled ordinals, stacked close buttons and repeated titles on first sight. If two elements
-  say "close", delete one.
-- Put the next action in the page, in the right rail or at the end of the task.
-- Use the cue margin for status; use words and marks, not color alone.
-- Keep timecodes, durations and counts in tabular mono.
-- Test both appearances at 1360×838 and 1080×680.
-- Keep the 44 px margin, 30 px rows and 1 px hairlines consistent across pages.
-- Let a mark exist only where the fact is invisible elsewhere (that is why the pencil hides in bilingual mode).
-- Say once per screen when a fact can be acted on from one place (the missing translation track is stated once, at the page top).
-
-### Don't
-
-- Don't nest cards or use a card as a page section.
-- Don't put a white block on a non-white ground, or a white frame inside a white frame. That is
-  the single most expensive tell of a layout that was assembled rather than designed.
-- Don't leave a lone blue text link at the end of a row (or at the right edge of a page) in place
-  of a control the user can see and aim at.
-- Don't make a chrome switch cycle through three states; two states, resolved from what is shown.
-- Don't use a 5% grey separator or a one-sided border on a rounded box.
-- Don't put a primary action in a bottom bar; the status bar is read-only.
-- Don't use a display face, gradient text or decorative glass.
-- Don't make the interface the hero; the film and the cues are the hero.
-- Don't reorder ⌘1–⌘8 without updating the menu bar, the shortcut help and the tests.
-- Don't use looped decoration on anything that already moves (progress, playback). No shimmer, no stripes, no traveling highlight.
-- Don't give settings categories their own hues; categories are learned by name and position, and the only saturated colour on a working screen is the blue pencil.
-
-## Notes on Implementation
-
-The high-fidelity prototype lives in `.impeccable/prototype/` (workspace root, not shipped). It is static HTML/CSS/JS, rendered through headless Chrome because the real app must not open a window. The production implementation must:
-- keep the `html[data-theme]` token mechanism with exactly **two** appearances — light (daylight proofing) and dark (dubbing booth) — resolved from the `auto` / `light` / `dark` preference; `html[data-palette]` is a second, orthogonal axis (six base-colour skins, default `cobalt`), and mincho is `html[data-cue-font='mincho']`, a cue face on the same palette, never a third colour world;
-- derived tokens are computed with `color-mix(in srgb, var(…))`; adding a palette means two `[data-palette][data-theme]` blocks plus one `PALETTES` entry, never a component branch;
-- respect `ReviewView.svelte` and `store.svelte.ts` line budgets (only shrink; split logic first);
-- preserve the review interaction contracts (4 px click slop, `duration/69` zoom, 50-step history);
-- route every screenshot through `KIKUSUB_DEV_SEED` + `--screenshot` or `capture_matrix.sh`, never a visible window.
-
-**Step 4.3 additions (2026-11-25).** The import page is the documented exception to the
-1120 px measure: a 760 px "continue current project" card (cover, name, `duration · cues ·
-report`, one primary "continue review ⌘3", one quiet "switch film…"). The 40 px drop strip
-described here was **removed on 2026-11-26** (see The Import Page Has One Sheet Rule);
-the full drop target still only appears when no project is open. The dual-engine review uses the same
-`.cue-sheet` primitive as the review table (sheet white, 1 px `--rule`, 7 px radius, 16 px edges).
-The sidebar marks the two 原文 pages with paragraph ordinals `①` `②` — a visible mark only; it
-never enters the label or the accessible name, because shortcuts, menus and tests match by name.
-The settings category list uses the same line icons as the main sidebar (no coloured tiles).
-
-**Step 6 additions (2026-11-26).** Three rulings came out of a real-source run of
-`KikuSub-Next.app`:
-
-- **No card shells on workflow pages.** The export page had drifted into
-  canvas → big white frame → small white frames (the note bar, the range row, the export
-  card, then 3 mode cards + 6 style cards + 4 bitrate cards inside it). The ruling: a
-  workflow page is **one ground**; sections are a **title + a 1 px hairline**, never a card;
-  an option group keeps **exactly one** interactive layer — transparent with a `--line`
-  outline, a hover wash, and a blue outline + `--accent-soft` when selected. Nothing on the
-  export page has a background, a border, a radius or a shadow at the section level.
-- **The transcribe run bar is docked, not stuck on.** It is the pane's last flex child
-  (never `position: sticky` inside the scroller), full-bleed, `color-mix(paper, canvas)`
-  with one top hairline, and its content column shares the page's 1120 px / 32 px gutter
-  geometry so the recap line sits on the same left edge as the three steps above it. The bar
-  itself carries no fill, blur or radius; running shows a 4 px determinate track (neutral
-  groove + solid cobalt fill, `aria-valuenow` in step) and the actions collapse to a single
-  "stop" danger button.
-- **The inspector ends in a footer, not in air.** `.meta-foot` is pinned to the bottom edge
-  with `margin-top: auto` and one hairline: status chips on the left, the one "task report"
-  link on the right, at most one line of small print. Slack then reads as breathing room
-  between content and footer instead of an unfinished panel. The "AI optimisation is off"
-  state is a single line (copy + a blue-pencil text link), never a lone white button
-  floating in that slack.
-
-**Step 7 additions (2026-11-26).** A second real-source pass on `KikuSub-Next.app` (246 cues,
-24 minutes, one pass) produced six visual rulings. What shipped:
-
-- The **light surface hierarchy is inverted**: the page is the paper (`--canvas #FFFFFF`), the chrome
-  is one step greyer (`--paper`), the inspector is a third plane (`--bg-inspector`), and everything
-  inside a page that used to be a white card is now a **borderless well** (`--well`).
-  White is reserved for cue sheets, fields and popovers. *(The exact greys were replaced in Step 8;
-  the hierarchy ruling stands, the values did not.)*
-- **Dark becomes a stepped carbon console instead of one near-black plane.** *(Step 7 shipped four
-  steps and lifting wells; Step 8 replaced both — five neutral steps, sinking wells. The ruling that
-  survives is "separate zones by value, do not stripe the screen".)*
-- The **appearance button is a two-state switch**; `auto` lives in Settings only.
-- The **sidebar ordinals ①② are gone**; the sequencing hint lives in the pages.
-- The **朗读 disclosure is one header line** (engine chip + a single "收起") with two even grids
-  filling the panel: `1.0× | 上传 | 截取`, then `音色库 | 管理` (pencil, not a second gear).
-- **Single-column pages centre** on `--measure-page` (1040 px; import 760 px). Export/import/settings
-  no longer leave a slab of empty paper on the right.
-- One honest bug found while editing: the compact-mode rules for `.player` / `.table-area` /
-  `.transport` had been written in `ReviewView` but **never applied** — Svelte's scoped styles do not
-  reach child components. They now live in `ReviewStage` / `ReviewTable` / `ReviewTransport`.
-
-**Step 8 additions (2026-11-26, third real-source pass).** A third run of `KikuSub-Next.app`
-produced three defects and three rulings:
-
-- **Dark is now pure neutral carbon with sinking wells** (`#0C0C0E` stage → `#161618` canvas →
-  `#1D1D1F` panel → `#242427` surface → `#313135` raise; `#121214` well). The old ladder was
-  blue-grey by ~6 levels per step and its wells lifted by 6.5 % white; together that read as a
-  grey-teal haze. See *The Nobody's-Teal Rule* and *The Raise Lifts, the Well Sinks Rule*.
-- **The blue is Studio royal cobalt** (`#295CE6` / `#2453D4` light, `#3467EB` / `#6B96FF` dark),
-  with fill and text as two separate tokens. Text/icon values are one step deeper than fills so an
-  11 px glyph clears 4.5:1 on every surface it can land on.
-- **The import page holds one sheet** and two hairline-separated sections; the duplicated
-  "switch film" bar and its extension pills are gone. See *The Import Page Has One Sheet Rule*.
-
-**Batch 3 additions (2026-11-26).** The six-palette system above shipped with the Settings →
-外观与朗读 palette picker (six restrained previews that follow the current light/dark, click to
-apply). `verify_phase2_shell.mjs` now measures all 6 × 2 combinations in one renderer process:
-body ink, 11 px labels (on paper / well / surface), accent text on paper / canvas / surface,
-white primary-button text in normal and hover states, danger / warn / success text, input
-border visibility (`--well-line` alpha and contrast), and the luminance direction
-(`well < canvas`; dark `raise > surface > canvas`). `tools/shots/verify_ai_toolbar_controls.mjs`
-still guards the control edges on the AI pages. Screenshots: `p2-palette-settings-{light,dark}.png`
-and `p2-palette-{rose-pine,nord,cinema-amber}-{light,dark}.png` under
-`docs/images/refactor-2026-11/`.
-
-**Parallel install and data isolation.** The user's current installed `KikuSub.app` is their daily
-driver and must keep working untouched. A redesign build is only ever a *separate* artefact
-(`KikuSub-Next.app` and its own bundle id) and only ever writes to its own data root
-(`KIKUSUB_DATA_DIR`, `KIKUSUB_PREFERENCES_PATH`, `--user-data-dir`). Never overwrite the installed
-app, its `settings.json` / `presets.json`, its Electron `userData`, or `~/.agents/skills/`.
-Interface preferences added by this design system belong in `localStorage` (isolated per
-`--user-data-dir`), not in a shared config file.
+# KikuSub 设计系统（v2 · macOS Native Pro Studio）
+
+> 本文档是 KikuSub 前端 UI/UX 的**唯一设计真理来源**。旧版 v1（Cue Script）已归档至 [docs/archive/DESIGN.v1.md](docs/archive/DESIGN.v1.md)，禁止再按旧版「纯白画布 + 1px 细灰框平铺」思路设计或修改界面。
+
+---
+
+## 1. 设计北极星与反模式红线
+
+### 1.1 视觉定位
+KikuSub 是一款 **macOS 原生专业媒体工作台（Native Pro Media Workstation）**，视觉质感与交互克制对齐 **Final Cut Pro、Oil Studio、Xcode Code Review、Kaleidoscope 与 Apple System Settings**。
+
+**核心质感公式**：
+> **Surface Elevation（表面景深） + Recessed Track（物理凹槽） + Dark Monitor Stage（暗色视频监看舞台） + Tabular Precision（等宽精密排版）**
+
+界面本身保持安静退后，让**影片画面、音频波形与日语/双语台本**成为视觉唯一主角。
+
+### 1.2 六条绝对禁止的反模式（Anti-Patterns）
+1. **禁止「纯白 `#FFFFFF` 画布 + 1px 细灰框平铺 + `<hr>` 切段」**：严禁在纯白背景上用水平线和细边框小矩形堆砌表单。
+2. **禁止侧边栏选中态带任何外边框或内描边**：侧栏选中项必须是柔和的半透明圆角底色，严禁出现 `inset 0 0 0 1px` 或 `border`（告别网页 Tab focus 框）。
+3. **禁止用多个并排细灰框小矩形代替 `SegmentedControl`**：所有二选一/多选一互斥选项（产出、范围、分辨率、字重、位置、Diff 过滤等）必须装进同一个凹槽轨道。
+4. **禁止在界面里写长段灰色说明书与 SaaS 问卷编号**：禁止 `01 / 02 / 03` 填表步骤和控件上方大段灰色小字；必要解释一律进 `ⓘ` Tooltip 或触发时展示。
+5. **禁止在 Diff 列表刷屏重复徽标与常驻厚边框按钮**：禁止出现 220 次相同的红框药丸（如 `[整句不同 · 看彩色片段]`）及每行常驻 `[▶ 试听] [✓ 采纳 B]` 方框阵列；行内操作平时隐藏，仅 Hover / 焦点行优雅浮现。
+6. **禁止页面底部叠加网页风 sticky footer bar**：上下文主动作由 `48px` Unified Toolbar 或右侧 Inspector 承接，窗口底部仅保留 `24px` 只读 `StatusBar`。
+
+---
+
+## 2. 表面层级与双主题语义 Token
+
+### 2.1 Light Mode（默认 `cobalt` · Apple 浅灰底盘体系）
+亮色模式采用 **#F5F5F7 浅灰底盘托起 #FFFFFF 圆角浮层** 的经典 macOS 景深，同时强制视频监看舞台保持深色，彻底消除“白纸上贴黑膏药”的割裂感。
+
+| 语义角色 | CSS Token | 色值 | 用途与物理隐喻 |
+| :--- | :--- | :--- | :--- |
+| 底盘画布 | `--canvas` | `#F5F5F7` | 所有页面主工作区背景（严禁纯白 `#FFFFFF`） |
+| 窗口铬件 | `--paper` | `#EFEFF2` | 侧栏（74%）、顶栏（90%）、底栏（94%）vibrancy 混合基底 |
+| 浮层分组卡 | `--surface` | `#FFFFFF` | `10px` 圆角 `InsetGroup` 卡片、全宽双栏 Diff 画布容器 |
+| 抬升控件 | `--raise` | `#FFFFFF` | 按钮、`SegmentedControl` 滑块、`PopoverControl`、`ModalSheet` |
+| 物理凹槽 | `--well` / `--well-hover` | `#E5E5EA` / `#DCDCE2` | `SegmentedControl` 轨道、滑杆槽、下沉输入槽（严格暗于 `--canvas` 与 `--paper`） |
+| 检查器底盘 | `--bg-inspector` | `#F5F5F7` | 右侧检查器列背景，内部用 `--surface` 分组卡区隔 |
+| 视频监看舞台 | `--stage-bg` | `#141416` | **强制暗室舞台**：核对台视频与导出页成片预览区底座 |
+| 主文字 | `--ink` | `#1D1D1F` | 页面标题、正文、台本正文、激活态文字（≥ 13:1） |
+| 次文字 | `--ink-2` | `#515154` | 副标题、次级标签、描述文案（≥ 7.2:1） |
+| 辅助标签 | `--ink-3` | `#6E6E73` | 11px 计数、时间码、占位提示（≥ 4.6:1 AA） |
+| 结构分隔线 | `--line` | `rgba(0, 0, 0, 0.12)` | 顶栏/底栏/检查器结构边界 |
+| 组内发丝线 | `--line-2` | `rgba(0, 0, 0, 0.07)` | `InsetGroup` 行间 `0.5px` 缩进分割线 |
+| 表格实色线 | `--rule` | `#E2E2E7` | 字幕表与双栏 Diff 表单元格分割线 |
+| 强调色（实心） | `--accent` / `--accent-hover` | `#295CE6` / `#1E4ED8` | Primary 按钮、激活指示（白字对比度 5.57:1） |
+| 强调色（文字） | `--accent-text` | `#2453D4` | 11px–13px 链接与高亮文字（≥ 5.9:1） |
+| 语义状态 | `--danger` / `--warn` / `--success` | `#C93B2B` / `#8A5A12` / `#2A6F4E` | 错误/删除、警告/待核、成功/通过 |
+
+**Light Mode 物理阴影**：
+- `--shadow-card`: `0 1px 2px rgba(0, 0, 0, 0.04), 0 0 0 0.5px rgba(0, 0, 0, 0.06)`
+- `--shadow-seg`: `0 1px 2px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.04)`
+- `--shadow-btn`: `0 0.5px 1px rgba(0, 0, 0, 0.08), inset 0 0.5px 0 rgba(255, 255, 255, 0.8)`
+- `--shadow-pop`: `0 12px 32px rgba(0, 0, 0, 0.16), 0 0 0 0.5px rgba(0, 0, 0, 0.08)`
+
+### 2.2 Pro Dark Mode（默认 `cobalt` · 中性炭黑 Studio 体系）
+深色模式遵循 **纯中性炭黑铁律（`R = G`，`B ≤ R + 3`）**，杜绝蓝灰雾感；视频画面作为全屏最亮平面自然跳出。
+
+| 语义角色 | CSS Token | 色值 | 用途与亮度阶梯 |
+| :--- | :--- | :--- | :--- |
+| 视频暗室 | `--stage-bg` | `#0C0C0E` | 最深层，视频监看与预览舞台底座 |
+| 物理凹槽 | `--well` / `--well-hover` | `#101012` / `#18181B` | 凹槽轨道、滑杆槽、下沉输入区（严格暗于 `--canvas`） |
+| 底盘画布 | `--canvas` | `#161618` | 主工作区底盘 |
+| 窗口铬件 | `--paper` | `#1D1D1F` | 侧栏（90%）、顶栏（92%）、底栏（96%）vibrancy 基底 |
+| 检查器底盘 | `--bg-inspector` | `#1C1C1F` | 右侧检查器列背景 |
+| 浮层分组卡 | `--surface` | `#222226` | 圆角分组面板、双栏 Diff 容器（含内高光 `inset 0 0.5px 0 rgba(255,255,255,0.06)`） |
+| 抬升控件 | `--raise` / `--raise-hover` | `#2E2E33` / `#38383E` | 按钮、分段滑块、Popover、ModalSheet（含 `1px` 顶高光与 `#0E0E10` 外缝） |
+| 主文字 | `--ink` | `#F5F5F7` | 高对比主文本 |
+| 次文字 | `--ink-2` | `#A1A1A6` | 次级标签与说明 |
+| 辅助标签 | `--ink-3` | `#86868B` | 11px 标签与时间码（在 `#222226` 上 ≥ 4.6:1） |
+| 结构/组内线 | `--line` / `--line-2` / `--rule` | `rgba(255,255,255,0.12)` / `0.07` / `#2E2E33` | 边界与分割线 |
+| 强调色 | `--accent` / `--accent-hover` / `--accent-text` | `#3467EB` / `#3B6DEE` / `#6B96FF` | 主按钮（4.90:1）与文字链接（≥ 5.9:1） |
+| 语义状态 | `--danger` / `--warn` / `--success` | `#F07366` / `#DDA859` / `#6BC094` | 错误、警告、通过 |
+
+### 2.3 专用语义 Token（Diff 与毛玻璃 HUD）
+- **Diff 通透差异色**：
+  - `--diff-del-bg`: Light `rgba(201, 59, 43, 0.11)` / Dark `rgba(240, 115, 102, 0.16)`；`--diff-del-ink`: `--danger`
+  - `--diff-ins-bg`: Light `rgba(42, 111, 78, 0.12)` / Dark `rgba(107, 192, 148, 0.16)`；`--diff-ins-ink`: `--success`
+  - `--diff-mod-gutter`: Light `#D97706` / Dark `#F59E0B`（`2px` 极简左侧行标，代替脏粉/脏青整行背景）
+- **毛玻璃 HUD（`FloatingPill` / 迷你试听条）**：
+  - `--hud-bg`: `rgba(28, 28, 32, 0.84)`
+  - `--hud-border`: `rgba(255, 255, 255, 0.14)`
+  - `--hud-ink`: `#F5F5F7`；`--hud-ink-2`: `rgba(245, 245, 247, 0.72)`
+  - `--hud-blur`: `saturate(180%) blur(20px)`
+  - `--hud-shadow`: `0 8px 28px rgba(0, 0, 0, 0.32)`
+
+### 2.4 三轴正交与多色板约束
+应用继续保持三轴正交：`html[data-theme='light' | 'dark']` × `html[data-palette='cobalt' | 'nord' | 'rose-pine' | 'everforest' | 'catppuccin' | 'cinema-amber']` × `html[data-cue-font='sans' | 'mincho']`。
+- 组件内**严禁**写死 `data-theme` 或 `data-palette` 分支；所有派生令牌必须通过 `color-mix(in srgb, var(...), ...)` 计算。
+- 6 套色板基色在 Light 下必须保持 `well < paper <= canvas < surface <= raise`、Dark 下保持 `stage < well < canvas < paper < surface < raise` 的亮度方向，且 `app.css` 与 `lib/themes.ts` 中的 `PALETTES` 必须严格一致（由 `desktop/test/theme-preview.test.mjs` 守卫）。
+
+---
+
+## 3. 排版、间距与信息密度铁律
+
+### 3.1 字体栈
+- **UI Sans**：`--font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Hiragino Sans GB', sans-serif`
+- **日语台本（默认黑体）**：`--font-cue-sans: 'Hiragino Sans', 'Hiragino Kaku Gothic ProN', 'SF Pro Text', 'PingFang SC', sans-serif`（日文字体优先于苹方，保证假名与汉字骨架纯正）
+- **日语台本（明朝）**：`--font-cue-mincho: 'Hiragino Mincho ProN', 'Yu Mincho', 'Noto Serif JP', 'Songti SC', serif`
+- **等宽数据**：`--font-mono: 'SF Mono', ui-monospace, SFMono-Regular, Menlo, monospace`
+
+### 3.2 量化字阶
+| 角色 | 字号 / 行高 | 字重 | 字距 | 适用场景 |
+| :--- | :--- | :--- | :--- | :--- |
+| Display / Page Title | `20px / 28px` | `650` | `-0.02em` | 页面主标题 |
+| Section Title | `13px / 18px` | `600` | `-0.005em` | 分组标题（或分组卡外 `11.5px` `--ink-2`） |
+| Body / Control | `13px / 19px` | `400–500` | `0` | 控件标签、按钮、列表正文 |
+| Cue Table | `13.5px / 20px` | `450` | `0.01em` | 核对台与 Diff 表日语正文 |
+| Cue Inspector | `19px / 28px` | `550` | `0.01em` | 检查器当前精修句 |
+| Meta / Timecode | `11px / 16px` | `400–500` | `0.01em` | 时间码、条号、计数、快捷键（**强制 `tabular-nums`**） |
+
+### 3.3 间距与圆角刻度
+- **间距刻度（4px 基准，必须保留全部 `--sp-*` 变量）**：`--sp-1: 4px`、`--sp-2: 8px`、`--sp-3: 12px`、`--sp-4: 16px`、`--sp-5: 20px`、`--sp-6: 24px`、`--sp-8: 32px`、`--sp-10: 40px`、`--sp-12: 48px`、`--sp-16: 64px`。所有 `.svelte` 样式的间距属性必须使用 `var(--sp-N)`。
+- **圆角刻度**：`4px` 微标记 / `6px` 按钮与输入框 / `7px` 分段凹槽 / `10px` InsetGroup 卡片与 Diff 画布 / `12px` Popover 与 ModalSheet / `999px` HUD 胶囊。
+
+### 3.4 信息密度四条铁律
+1. **极短标签（2–4 字）+ 控件右对齐**：删除所有大段灰色说明书（较旧版删减 ≥ 80%），仅保留关键状态数字；深度解释一律收入 `InfoTooltip`（`ⓘ`）。
+2. **强制 `tabular-nums`**：时间码、条号、进度百分比、文件大小、码率、内存、耗时一律等宽对齐，禁止数字跳动。
+3. **首屏控件预算**：单屏核心控件组不超过 3–4 组；低频参数（如批次数 `1~301 / 每批 150`、高级引擎参数）一律收进 `PopoverControl` 或折叠分组。
+4. **静音列表交互**：比对表行内操作按钮平时隐藏或极弱化，仅在 Hover 或键盘选中行浮现，让双栏文字保持阅读通透感。
+
+---
+
+## 4. macOS 物理质感基础组件规范
+
+所有基础原语统一沉淀于 `desktop/renderer/src/components/ui/`，Phase 2–5 页面内禁止私写散装按钮与矩形单选框。
+
+1. **Unified Toolbar（`Toolbar.svelte`）**：高度 `48px`（`--topbar-h: 48px`），横跨整窗；`trafficLightPosition: { x: 19, y: 18 }`。左区放侧栏开关与当前文档标题/关键规格；中区放极简上下文标题或视图分段（严禁与页内导航重复）；右区放页面主动作按钮、溢出菜单 `⋯`、撤销/重做/历史、明暗切换、检查器开关。
+2. **Borderless Sidebar（`Sidebar.svelte`）**：展开 `220px` / 收起 `52px`。保留 4 段任务组（`01 准备`、`02 核对`、`03 原文`、`04 交付`）与 `⌘1..⌘8` 绑定。选中态为无边框柔和半透明圆角填充（Light: `rgba(0, 0, 0, 0.065)`；Dark: `rgba(255, 255, 255, 0.10)`），文字 `--ink` 字重 `550`，图标 `--accent`。**绝对禁止任何边框或 `inset box-shadow`**。
+3. **`SegmentedControl.svelte`**：凹槽背景 `--well`，内边距 `2px`，圆角 `7px`。选项高度 `24px`（`sm`）/ `26px`（`md`），未选中透明无边框，选中态为 `--raise` 浮起滑块 + `--shadow-seg` + `--ink` 字重 `550`。
+4. **`InsetGroup.svelte` & `InsetRow.svelte`**：圆角 `10px`，`--surface` 底色 + `--shadow-card`。行最小高度 `40px`（紧凑 `36px`），水平内边距 `16px`，左短标（可选 `InfoTooltip`）+ 右侧对齐控件；行间 `0.5px` `var(--line-2)` 分割线左缩进 `16px`。
+5. **`MacButton.svelte`**：统一按钮原语，4 种变体：`primary`（`--accent` 实心 + 白字）、`secondary`（macOS Push Button：`--raise` + `1px` `--btn-line` + `--shadow-btn`）、`ghost`（透明，Hover 浮现 `--fill`）、`destructive`（`--danger` 文字或危险实心确认）；3 种尺寸：`sm (24px)` / `md (28px)` / `lg (32px)`。
+6. **`PopoverControl.svelte`**：锚定触发按钮下方的弹出气泡（`--raise`、`12px` 圆角、`--shadow-pop`、点击外部与 `Esc` 自动关闭）。
+7. **`ModalSheet.svelte`**：居中模态浮窗（`--scrim` 遮罩、`--raise`、`12px` 圆角、标题区 + 内容区 + 右对齐按钮区、`Esc` 关闭）。
+8. **`FloatingPill.svelte`**：暗色毛玻璃 HUD 悬浮胶囊（`--hud-bg` + `--hud-blur` + `--hud-border` + `--hud-shadow` + `999px` 圆角），绝对定位悬浮，不引发布局高度跳动。
+9. **`InfoTooltip.svelte`**：`14px` 轻量 `ⓘ` 图标触发，悬停或聚焦浮现深色说明气泡。
+10. **`WindowDropOverlay.svelte`**：全窗口原生拖拽高亮遮罩（居中半透明提示卡片 + 强调色内描边），替代导入页的网页虚线框。
+
+---
+
+## 5. 页面空间骨架分类（11 视图全映射）
+
+| 骨架类型 | 适用页面 | 空间结构与核心准则 |
+| :--- | :--- | :--- |
+| **A · Preview-First + Inspector** | `review`（核对台）<br>`export`（导出） | 暗色监看/预览舞台（`--stage-bg`）占视觉主角 + 右侧 `348px–360px` 检查器。导出页**视觉反转**：左侧 55%–60% 实时预览舞台，右侧 Inspector 顶部分段 `[ 字幕文件 | 导出成片 | 字幕样式 ]`，消除 35+ 控件平铺与底部 sticky bar。 |
+| **B · Full-Width Diff Workbench** | `dual`（双引擎复核）<br>`polish`（锁轴润色）<br>`translate`（双语翻译）<br>`reshape`（重排润色） | **严格保留全宽双栏/三栏大画布，绝不缩进侧栏**。顶部收敛为 1 条紧凑 Toolbar（主过滤分段/模式 + `BatchParamsPopover` + 主按钮），`#F5F5F7`/`#161618` 底盘托起一整张圆角 `--surface` 对照画布；行内操作 Hover 浮现；外部手动走右栏空态引导 + `SrtPasteSheet`（零挖坑 `textarea`）；统一提供行内 Hover 试听 + `AuditionMiniBar` 悬浮胶囊。 |
+| **C · Centered Inset Grouped Flow** | `settings`（设置）<br>`transcribe`（转写）<br>`import`（导入）<br>`prompts`（提示词库）<br>`report`（任务详报） | `settings` 采用居中 `640px` 流 + 顶部凹槽四页签 + `InsetGroup`；`transcribe` 去除 `01/02/03` 问卷与底部 sticky bar，改为顶部波形范围缩略条 + `InsetGroup` 参数 + 列表行引擎选择；`import` 去除中央网页虚线框与 480p 技术小作文，转型媒体库启动台；`prompts`/`report` 并入居中 `InsetGroup` 流。 |
+
+---
+
+## 6. 交互微动效与无障碍基线
+
+- **动效曲线**：`--ease: cubic-bezier(0.2, 0.7, 0.2, 1)`；按钮/Hover `120ms`；Popover/Sheet/面板 `180ms`；严格尊重 `@media (prefers-reduced-motion: reduce)`。
+- **快捷键与焦点边界**：任何视觉重构不得修改 `desktop/renderer/src/lib/shortcutKeys.ts` 快捷键映射、`docs/contracts/review-console.md` 的交互契约（`CLICK_SLOP=4px`、`RULER_H=17px`、`LANE_H=17px`、`duration/69` 聚焦缩放、50 步统一历史），且不劫持文本框内原生编辑键。
+
+---
+
+## 7. 自动化视觉守卫与验收口径
+
+- **无窗口铁律**：验证一律通过 `cd desktop && npm run build && npm run check && npm run check:svelte && npm run test:main` 及 `--screenshot` / `tools/shots/*.mjs` 静默执行，严禁弹出可见应用窗口。
+- **双主题实测**：每个重构阶段必须同时产出 Light Mode 与 Pro Dark Mode 截图，通过 `read_file`/`read_image` 人工视觉审阅，并同步通过 `theme-preview.test.mjs`、`style-drift.test.cjs`、`test_big_file_budget.py` 自动化守卫。
