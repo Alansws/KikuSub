@@ -47,7 +47,7 @@ const evalScript = (bPath) => `
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const text = (el) => (el ? el.textContent.trim() : null);
     const rowEls = () => [...document.querySelectorAll('.list .row')];
-    const lowRows = () => rowEls().filter((el) => el.querySelector('.low-tag'));
+    const lowRows = () => rowEls().filter((el) => el.dataset.low === 'true');
 
     // 先把真实 B 稿（Qwen3-ASR）导进第二列。走产品自己的 import 接口，
     // 端口/token 从 preload 的 getSidecar() 拿——和界面里那条路完全一致，
@@ -97,13 +97,14 @@ const evalScript = (bPath) => `
     document.querySelectorAll('.sb-item')[3]?.click();
     await sleep(2000);
 
-    const out = { rows: rowEls().length };
+    const out = { rows: rowEls().length, lowTagCount: document.querySelectorAll('.low-tag').length };
     out.hasList = Boolean(document.querySelector('.list'));
     // 诊断：页面实际拿到的行与 ratio（低相似度可能根本没出现，不必猜）
 
-
-    // 只看差异 + 按时间序
-    const boxes = () => [...document.querySelectorAll('.head-end .chk input')];
+    // 打开「筛选与范围」Popover
+    document.querySelector('.dual-filter-btn')?.click();
+    await sleep(300);
+    const boxes = () => [...document.querySelectorAll('.df-checks .chk input')];
     out.chkCount = boxes().length;
 
     // 默认时间序下，找相似度 0% 的那一行（当店、魔族）
@@ -115,11 +116,10 @@ const evalScript = (bPath) => `
     out.lowCount = lowRows().length;
     if (low) {
       out.low = {
-        tag: text(low.querySelector('.low-tag')),
+        lowAttr: low.dataset.low ?? '',
         aText: text(low.querySelector('.c-side.a')),
         bText: text(low.querySelector('.c-side.b')),
-        // 去掉「整句不同」提示后再读 B 列正文
-        bBody: text(low.querySelector('.c-side.b'))?.replace(/^整句不同[^。]*?提示?/, ''),
+        bBody: text(low.querySelector('.c-side.b')),
         insMarks: [...low.querySelectorAll('.c-side.b mark.ins')].map((m) => m.textContent),
         delMarks: [...low.querySelectorAll('.c-side.a mark.del')].map((m) => m.textContent),
         markClass: low.querySelector('.mark')?.className ?? '',
@@ -139,7 +139,7 @@ const evalScript = (bPath) => `
     };
     const ratios = rowEls().slice(0, 6).map(ratioOf);
     out.sortedRatios = ratios;
-    out.sortedFirstLow = Boolean(rowEls()[0]?.querySelector('.low-tag'));
+    out.sortedFirstLow = rowEls()[0]?.dataset.low === 'true';
 
     // 采用 B：作用于「当店」那一行
     const target = findLow();
@@ -271,8 +271,9 @@ function main() {
   console.log(JSON.stringify(data, null, 2));
 
   check('对照表已渲染', Boolean(data.hasList) && data.rows > 0, JSON.stringify(data.rows));
+  check('彻底删除重复红框 .low-tag', data.lowTagCount === 0, `lowTagCount=${data.lowTagCount}`);
   check('存在低相似度行', data.lowCount > 0, `lowCount=${data.lowCount}`);
-  check('低相似度行有「整句不同」提示', Boolean(data.low?.tag), data.low?.tag);
+  check('低相似度行标记 data-low="true"', data.low?.lowAttr === 'true', data.low?.lowAttr);
   check(
     '低相似度行仍做短语高亮（A 侧有 del 标记）',
     (data.low?.delMarks ?? []).length > 0,

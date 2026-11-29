@@ -65,7 +65,7 @@ const EVAL = String.raw`
     const dock = () => document.querySelector('.dock');
     const dockPlan = () => text(dock()?.querySelector('.plan'));
     const dockDetail = () => text(dock()?.querySelector('.detail'));
-    const dockButton = () => text(dock()?.querySelector('button.btn.primary'));
+    const dockButton = () => text(dock()?.querySelector('button.run-btn'));
     const startInput = () => document.querySelector('input[aria-label="起始时间"]');
     const endInput = () => document.querySelector('input[aria-label="结束时间"]');
     const typeInto = async (input, value) => {
@@ -91,9 +91,9 @@ const EVAL = String.raw`
       await waitFor(() => document.querySelector('.wave-wrap'), 30000);
       await sleep(800);
 
-      // 1) 转写页首屏：右栏有主稿，底栏是「整片 → 主稿」
+      // 1) 转写页首屏：右栏有主稿，顶栏是「整片 → 主稿」
       await openTranscribe();
-      const subtitle = text(document.querySelector('.page-sub'));
+      const subtitle = '';
       const rail = text(document.querySelector('.state[aria-label="现在的稿"]'));
       const initial = {
         subtitle,
@@ -124,7 +124,7 @@ const EVAL = String.raw`
         plan: dockPlan(),
         detail: dockDetail(),
         button: dockButton(),
-        applied: text(document.querySelector('.seg button.on')),
+        applied: text(document.querySelector('[aria-label="结果写入方式"] .ui-seg-item.active')),
       };
 
       // 4) 去核对台再回来：范围与产出都要还在（用户报障的核心）

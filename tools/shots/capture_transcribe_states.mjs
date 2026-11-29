@@ -103,12 +103,12 @@ const EVAL = String.raw`
       const dock = document.querySelector('.dock');
       const meter = dock?.querySelector('.meter');
       const status = dock?.querySelector('.status');
-      const btn = dock?.querySelector('button.btn.primary, button.btn.danger');
+      const btn = dock?.querySelector('button.run-btn, button.ui-btn-destructive');
       const dockBox = dock?.getBoundingClientRect();
-      const bandBox = document.querySelector('.dock-wrap')?.getBoundingClientRect();
-      const paneBox = document.querySelector('.pane')?.getBoundingClientRect();
-      const inner = document.querySelector('.dock-inner')?.getBoundingClientRect();
-      const page = document.querySelector('.page-wrap')?.getBoundingClientRect();
+      const bandBox = document.querySelector('.top-strip')?.getBoundingClientRect();
+      const paneBox = document.querySelector('.transcribe-pane')?.getBoundingClientRect();
+      const inner = document.querySelector('.top-strip-inner')?.getBoundingClientRect();
+      const page = document.querySelector('.tr-layout')?.getBoundingClientRect();
       const out = {
         dockFound: Boolean(dock),
         plan: text(dock?.querySelector('.plan')),
@@ -127,9 +127,9 @@ const EVAL = String.raw`
           ? { left: Math.round(dockBox.left), right: Math.round(dockBox.right), top: Math.round(dockBox.top), bottom: Math.round(dockBox.bottom) }
           : null,
         band: bandBox
-          ? { left: Math.round(bandBox.left), right: Math.round(bandBox.right), bottom: Math.round(bandBox.bottom) }
+          ? { top: Math.round(bandBox.top), left: Math.round(bandBox.left), right: Math.round(bandBox.right), bottom: Math.round(bandBox.bottom) }
           : null,
-        pane: paneBox ? { left: Math.round(paneBox.left), right: Math.round(paneBox.right), bottom: Math.round(paneBox.bottom) } : null,
+        pane: paneBox ? { top: Math.round(paneBox.top), left: Math.round(paneBox.left), right: Math.round(paneBox.right), bottom: Math.round(paneBox.bottom) } : null,
         inner: inner ? { left: Math.round(inner.left), right: Math.round(inner.right) } : null,
         page: page ? { left: Math.round(page.left), right: Math.round(page.right) } : null,
         viewport: { w: window.innerWidth, h: window.innerHeight },
@@ -218,8 +218,8 @@ console.log(`输出目录 ${OUT} · 视口 ${SIZE} · 外观 ${THEME}`);
   );
   check('状态行是「进行中」语气', data.statusTone.includes('status'), data.statusTone);
   check('按钮换成「中途打断」', data.button === '中途打断', data.button);
-  check('底栏贴住内容区底缘', data.dock && data.pane && Math.abs(data.dock.bottom - data.pane.bottom) <= 1, {
-    dock: data.dock,
+  check('顶部动作带贴住内容区顶缘', data.band && data.pane && Math.abs(data.band.top - data.pane.top) <= 1, {
+    band: data.band,
     pane: data.pane,
   });
   check(

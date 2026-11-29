@@ -42,6 +42,7 @@ const ALL_STATES = [
   'reshape-draft',
   'reshape-paste',
   'translate-proposal',
+  'translate-empty',
   'translate-paste',
   'dual',
 ];
@@ -398,15 +399,18 @@ function evalFor(state, theme) {
   if (state === 'polish-dual') {
     return `(async () => {${common}
       document.querySelectorAll('.sb-item')[4]?.click();
-      // 等提案读完（底栏出现）再切双源，否则会拍到「正在读取建议…」的空页。
       await (async () => {
         const end = Date.now() + 15000;
         while (Date.now() < end && !document.querySelector('.aiw-applybar')) await sleep(120);
       })();
       await sleep(400);
-      [...document.querySelectorAll('button')]
+      document.querySelector('.wdl-params-btn')?.click();
+      await sleep(250);
+      [...document.querySelectorAll('.ui-pop button')]
         .find((b) => b.textContent.trim() === '双源')?.click();
-      ${sleep(1400)}
+      await sleep(250);
+      document.querySelector('.wdl-params-btn')?.click();
+      ${sleep(1200)}
       document.querySelector('.aiw-check input')?.click();
       ${sleep(300)}
       return 'ok';
@@ -421,13 +425,13 @@ function evalFor(state, theme) {
         while (Date.now() < end && !document.querySelector('.aiw-applybar')) await sleep(120);
       })();
       await sleep(400);
-      [...document.querySelectorAll('button')]
-        .find((b) => b.textContent.trim() === '双源')?.click();
-      ${sleep(900)}
-      [...document.querySelectorAll('button')]
+      [...document.querySelectorAll('.wdl-bar button')]
+        .find((b) => b.textContent.trim() === '外部手动')?.click();
+      await sleep(250);
+      [...document.querySelectorAll('.wdl-bar button')]
         .find((b) => b.textContent.trim() === '粘贴回复')?.click();
       ${sleep(500)}
-      const box = document.querySelector('.paste-box');
+      const box = document.querySelector('.ui-sheet .paste-box');
       if (box) {
         box.value = ${JSON.stringify(PASTE_SRT)};
         box.dispatchEvent(new Event('input', { bubbles: true }));
@@ -440,13 +444,33 @@ function evalFor(state, theme) {
   if (state === 'reshape-paste') {
     return `(async () => {${common}
       document.querySelectorAll('.sb-item')[5]?.click();
-      ${sleep(1200)}
-      const box = document.querySelector('.aiw-drop textarea');
+      ${sleep(1000)}
+      [...document.querySelectorAll('.wdl-bar button')]
+        .find((b) => b.textContent.trim() === '粘贴结果')?.click();
+      ${sleep(400)}
+      const box = document.querySelector('.ui-sheet .paste-box');
       if (box) {
         box.value = ${JSON.stringify(RESHAPE_SRT)};
         box.dispatchEvent(new Event('input', { bubbles: true }));
       }
       ${sleep(500)}
+      return 'ok';
+    })()`;
+  }
+
+  if (state === 'translate-empty') {
+    return `(async () => {${common}
+      document.querySelectorAll('.sb-item')[6]?.click();
+      await (async () => {
+        const end = Date.now() + 15000;
+        while (Date.now() < end && !document.querySelector('.aiw-applybar')) await sleep(120);
+      })();
+      await sleep(300);
+      document.querySelector('.aiw-status-inline button[aria-label="更多操作"]')?.click();
+      await sleep(250);
+      [...document.querySelectorAll('.pm-item')]
+        .find((b) => b.textContent.trim() === '丢弃')?.click();
+      await sleep(900);
       return 'ok';
     })()`;
   }
@@ -470,11 +494,14 @@ function evalFor(state, theme) {
         const end = Date.now() + 15000;
         while (Date.now() < end && !document.querySelector('.aiw-applybar')) await sleep(120);
       })();
-      ${sleep(400)}
-      [...document.querySelectorAll('button')]
+      await sleep(400);
+      [...document.querySelectorAll('.wdl-bar button')]
+        .find((b) => b.textContent.trim() === '外部手动')?.click();
+      await sleep(250);
+      [...document.querySelectorAll('.wdl-bar button')]
         .find((b) => b.textContent.trim() === '粘贴结果')?.click();
       ${sleep(500)}
-      const box = document.querySelector('.paste-box');
+      const box = document.querySelector('.ui-sheet .paste-box');
       if (box) {
         box.value = ${JSON.stringify(PASTE_SRT)};
         box.dispatchEvent(new Event('input', { bubbles: true }));
@@ -487,14 +514,16 @@ function evalFor(state, theme) {
   return `(async () => {${common}
     document.querySelectorAll('.sb-item')[5]?.click();
     ${sleep(800)}
-    const box = document.querySelector('.aiw-drop textarea');
+    [...document.querySelectorAll('.wdl-bar button')]
+      .find((b) => b.textContent.trim() === '粘贴结果')?.click();
+    ${sleep(400)}
+    const box = document.querySelector('.ui-sheet .paste-box');
     if (box) {
       box.value = ${JSON.stringify(RESHAPE_SRT)};
       box.dispatchEvent(new Event('input', { bubbles: true }));
       await sleep(250);
-      [...document.querySelectorAll('button')]
+      [...document.querySelectorAll('.ui-sheet button')]
         .find((b) => b.textContent.includes('解析并预检'))?.click();
-      // 解析 toast 会停留 3.2s；等它消失再截，基线里不夹临时浮层。
       ${sleep(3800)}
     }
     ${sleep(500)}

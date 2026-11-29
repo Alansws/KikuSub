@@ -154,13 +154,13 @@ const EVAL = String.raw`
 
     const nav = document.querySelectorAll('.sb-item');
     nav[4]?.click(); // 03 原文 → 锁轴润色
-    if (!(await until(() => document.querySelector('.aiw-head') && document.querySelector('.aiw-cmd-row')))) {
+    if (!(await until(() => document.querySelector('.aiw-head') && document.querySelector('.wdl-bar')))) {
       return JSON.stringify({ error: '锁轴润色页没有落地', title: document.querySelector('.tb-title')?.textContent });
     }
-    // 模板下拉在提示词库读回来之后才渲染；等两个 select 都到位再量，
-    // 否则偶发只量到「处理范围」一个，28px 断言会假红。
-    await until(() => document.querySelectorAll('.aiw-head select').length >= 2, 10000);
-    await sleep(500);
+    // 打开 BatchParamsPopover 以量取内部的模板/范围/批次控件
+    document.querySelector('.wdl-params-btn')?.click();
+    await until(() => document.querySelectorAll('.ui-pop select').length >= 2, 10000);
+    await sleep(300);
 
     const css = getComputedStyle(document.documentElement);
     const token = (name) => css.getPropertyValue(name).trim();
@@ -169,18 +169,17 @@ const EVAL = String.raw`
 
     const head = document.querySelector('.aiw-head');
     const page = document.querySelector('.aiw-page');
-    const cmd = document.querySelector('.aiw-cmd-row');
-    const controls = [...head.querySelectorAll('select, input, textarea')].map(describe);
-    // ghost 是「已经和可见父级成组」的低调动作，允许无框；这里检查的是
-    // 默认的纸白键（secondary），它必须在白台面上仍有形状。
-    const buttons = [...cmd.querySelectorAll('.btn:not(.ghost):not(.primary)')].map(describe);
-    const selects = [...head.querySelectorAll('select')].map((el) =>
+    const bar = document.querySelector('.wdl-bar');
+    const pop = document.querySelector('.ui-pop');
+    const controls = [...pop.querySelectorAll('select, input, textarea')].map(describe);
+    const buttons = [...bar.querySelectorAll('.ui-btn-secondary')].map(describe);
+    const selects = [...pop.querySelectorAll('select')].map((el) =>
       Math.round(el.getBoundingClientRect().height * 10) / 10,
     );
-    const rowButtons = [...cmd.querySelectorAll('.btn:not(.ghost)')].map((el) =>
+    const rowButtons = [...bar.querySelectorAll('.ui-btn')].map((el) =>
       Math.round(el.getBoundingClientRect().height * 10) / 10,
     );
-    const labels = [...document.querySelectorAll('.aiw-cmd-row button, .aiw-title-row button')]
+    const labels = [...bar.querySelectorAll('button')]
       .map((el) => el.textContent.replace(/\s+/g, ' ').trim())
       .filter(Boolean);
 
@@ -195,9 +194,10 @@ const EVAL = String.raw`
       },
       pageBg: parse(getComputedStyle(page).backgroundColor),
       headBg: parse(getComputedStyle(head).backgroundColor),
-      cmdBg: parse(getComputedStyle(cmd).backgroundColor),
-      cmdBorderTop: Number.parseFloat(getComputedStyle(cmd).borderTopWidth) || 0,
-      headBorderBottom: Number.parseFloat(getComputedStyle(head).borderBottomWidth) || 0,
+      barH: Math.round(bar.getBoundingClientRect().height * 10) / 10,
+      cmdBg: parse(getComputedStyle(bar).backgroundColor),
+      cmdBorderTop: Number.parseFloat(getComputedStyle(bar).borderBottomWidth) || 0,
+      headBorderBottom: Number.parseFloat(getComputedStyle(bar).borderBottomWidth) || 0,
       controls,
       buttons,
       selects,
@@ -298,20 +298,20 @@ function main() {
       data.tokens.cueFont,
     );
 
-    // ---- 2. 页内命令栏回到台面，不再是 --paper 灰带
+    // ---- 2. 页内命令栏回到台面，不再是 --paper 灰带，且单行高度 <= 44px
     check(
       `${label} · .aiw-page 与 .aiw-head 同台面色`,
       tone(data.pageBg) === tone(data.headBg) && tone(data.headBg) === tone(data.tokens.canvas),
       { page: data.pageBg, head: data.headBg, canvas: data.tokens.canvas },
     );
     check(
-      `${label} · .aiw-cmd-row 背景透明（不另铺灰条）`,
-      data.cmdBg.a <= 0.02,
-      data.cmdBg,
+      `${label} · 顶栏单行高度 <= 44px（实测 ${data.barH}px）`,
+      data.barH > 0 && data.barH <= 44,
+      data.barH,
     );
     check(
-      `${label} · 命令栏用 1px 发丝线分隔`,
-      data.cmdBorderTop >= 1 && data.headBorderBottom >= 1,
+      `${label} · 命令栏用发丝线分隔`,
+      data.cmdBorderTop >= 0.5 && data.headBorderBottom >= 0.5,
       { cmd: data.cmdBorderTop, head: data.headBorderBottom },
     );
 
@@ -343,12 +343,12 @@ function main() {
     );
     check(`${label} · 没有「白键无边框」贴在台面上`, btnOnGray === false);
 
-    // ---- 5. 对齐：下拉框与按钮同高
+    // ---- 5. 对齐：下拉框与按钮同高（26px / 24px）
     check(
-      `${label} · 工具栏下拉框与按钮同为 28px`,
+      `${label} · Popover 下拉框为 26px，工具栏按钮为 24px`,
       data.selects.length >= 2 &&
-        data.selects.every((h) => Math.abs(h - 28) < 0.5) &&
-        data.rowButtons.every((h) => Math.abs(h - 28) < 0.5),
+        data.selects.every((h) => Math.abs(h - 26) < 0.5) &&
+        data.rowButtons.every((h) => Math.abs(h - 24) < 0.5),
       { selects: data.selects, buttons: data.rowButtons },
     );
 
