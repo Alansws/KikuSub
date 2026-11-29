@@ -128,7 +128,7 @@
         <button class="btn sm" type="button" onclick={() => setView('dual')}>
           <Icon name="rows" size={10} />查看差异
         </button>
-        <button class="btn sm ghost" type="button" onclick={dropAlt} disabled={running}>
+        <button class="btn sm" type="button" onclick={dropAlt} disabled={running}>
           丢弃
         </button>
       </div>
@@ -160,7 +160,7 @@
           : '先有一版主稿，第二版才有东西可对照'}
       </div>
       <div class="rail-actions">
-        <button class="btn sm ghost" type="button" onclick={() => setView('dual')}>
+        <button class="btn sm" type="button" onclick={() => setView('dual')}>
           打开双引擎复核
         </button>
       </div>
@@ -177,7 +177,7 @@
       <div class="rail-meta">{lastRun.rangeText} · {lastRun.countText}</div>
       {#if lastRun.canReplay && onReplayAlt}
         <div class="rail-actions">
-          <button class="btn sm ghost" type="button" onclick={onReplayAlt} disabled={running}>
+          <button class="btn sm" type="button" onclick={onReplayAlt} disabled={running}>
             <Icon name="refresh" size={10} />作为第二版重跑这段
           </button>
         </div>
@@ -190,34 +190,31 @@
     <div class="rail-meta">不重新转写，直接把原文 / 逐条对齐的译文导进核对台。</div>
     <div class="rail-actions col">
       <button
-        class="btn sm ghost"
+        class="btn sm"
         type="button"
         onclick={importSubtitleFromExport}
         disabled={!app.connected || running}
       >
-        <Icon name="doc" size={10} />导入原文
+        <Icon name="doc" size={11} />导入原文
       </button>
       <button
-        class="btn sm ghost"
+        class="btn sm"
         type="button"
-        onclick={importTranslationFromExport}
+        onclick={() => void importTranslationFromExport()}
         disabled={!app.connected || running || !cues.length}
         title={cues.length ? '选择与当前原文逐条对齐的译文' : '先导入原文字幕，再导入译文'}
       >
-        <Icon name="quote" size={10} />导入译文
+        <Icon name="quote" size={11} />导入译文
       </button>
     </div>
   </section>
 
   <section class="rail-section">
-    <div class="rail-status">小提示</div>
+    <div class="rail-status">提示</div>
     <div class="rail-meta">
-      长片先整片跑，再对不确定的段落用「区间」重转。中途打断也会把已完成片段落盘为
-      <span class="mono">*.part_cancelled.srt</span>。
+      长片可先整片转写，再对局部用「区间」重转；中途取消也会保留已完成片段。
     </div>
   </section>
-
-  <p class="rail-foot">第二版只读：核对台的字幕不会被它改掉，采用哪一句由你在复核页决定。</p>
 </aside>
 
 <style>
@@ -323,15 +320,7 @@
     align-items: stretch;
   }
   .rail-actions.col .btn {
+    height: var(--ctl-h);
     justify-content: flex-start;
-  }
-
-  .rail-foot {
-    margin: 0;
-    padding-top: var(--sp-2);
-    border-top: 1px solid var(--line);
-    font-size: 11px;
-    line-height: 1.5;
-    color: var(--text-3);
   }
 </style>

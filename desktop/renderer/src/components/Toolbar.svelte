@@ -22,7 +22,6 @@
     app,
     clearOriginalTrack,
     cueHistory,
-    importProxyFromFile,
     importSubtitleFromExport,
     importTranslationFromExport,
     jumpCueHistory,
@@ -34,9 +33,15 @@
     undo,
   } from '../lib/store.svelte';
   import { loadChapters } from '../lib/chapters.svelte';
+  import {
+    clearMonitorOverride,
+    revealMonitorFile,
+    switchMonitorVideo,
+  } from '../lib/proxySwitch.svelte';
   import { formatBytes, formatDuration } from '../lib/time';
   import { closePunctPanel, openPunctPanel, punctPanel } from '../lib/punctuationPanel.svelte';
   import { stageOf } from '../lib/viewMeta';
+  import { openSettings } from '../lib/settings/nav.svelte';
   import { appearanceName } from '../lib/themes';
   import { toggleAppearance } from '../lib/appearanceState.svelte';
 
@@ -59,13 +64,20 @@
   );
   const jobBusy = $derived(app.job?.status === 'running' || app.job?.status === 'queued');
   const proxyPct = $derived(app.jobKind === 'proxy' ? (app.job?.percent ?? 0) : 0);
+  /** 监看画面的真实来源：自选视频 / 软件压的缓存代理 / 原片。 */
+  const monitorKind = $derived(app.media?.monitor_kind ?? 'source');
+  const monitorName = $derived.by(() => {
+    const path = app.media?.monitor_path || app.media?.path || '';
+    const parts = path.split(/[\\/]/);
+    return parts[parts.length - 1] || path;
+  });
   const proxyLabel = $derived(
-    proxyBusy ? '压制中…' : app.media?.proxy_ready ? '代理已就绪' : '压制代理',
+    proxyBusy ? '压制中…' : monitorKind === 'proxy' ? '代理已就绪' : '压制代理',
   );
   const proxyHint = $derived(
     proxyBusy
       ? '正在后台压制 480p 监看代理（进度见标题栏右侧的胶囊）'
-      : app.media?.proxy_ready
+      : monitorKind === 'proxy'
         ? '480p 监看代理已就绪，无需再压'
         : '为高码率 / 特殊编码视频压制 480p 监看代理，拖动进度条更流畅',
   );
@@ -148,7 +160,7 @@
 
   function importProxy() {
     moreOpen = false;
-    void importProxyFromFile();
+    void switchMonitorVideo();
   }
 
   function deleteOriginal() {
@@ -162,7 +174,7 @@
   }
 
   function manageEngines() {
-    setView('settings');
+    openSettings('engines');
   }
 
   // 统一历史：字幕 / 译文 / 质检 / 导出设置 / AI 草稿共用一个 cursor。
@@ -199,16 +211,18 @@
       class:busy={proxyBusy}
       class:ready={!proxyBusy && app.media.proxy_ready}
       class:warn={!proxyBusy && !app.media.proxy_ready && app.media.needs_proxy}
-      onclick={() => {
-        moreOpen = true;
-      }}
-      title={proxyHint}
-      aria-label={proxyLabel}
+      onclick={() => void revealMonitorFile()}
+      title={proxyBusy
+        ? proxyHint
+        : `在 Finder 中显示当前核对台正在播放的文件：${monitorName}`}
+      aria-label="在 Finder 中显示当前监看文件"
     >
       <i class="ps-dot" aria-hidden="true"></i>
       {#if proxyBusy}
         <span>代理 {proxyPct}%</span>
-      {:else if app.media.proxy_ready}
+      {:else if monitorKind === 'external'}
+        <span>自选画面</span>
+      {:else if monitorKind === 'proxy'}
         <span>监看代理</span>
       {:else if app.media.needs_proxy}
         <span>需代理</span>
@@ -252,7 +266,7 @@
       {#if engines.length}
         <EngineSwitch bind:engine {engines} onmanage={manageEngines} />
       {:else}
-        <button class="btn ghost" onclick={() => setView('settings')}>
+        <button class="btn ghost" onclick={() => openSettings('engines')}>
           <Icon name="warn" size={12} />没有启用的引擎
         </button>
       {/if}
@@ -312,26 +326,42 @@
               class="menu-item"
               role="menuitem"
               onclick={runProxy}
-              disabled={jobBusy || Boolean(app.media?.proxy_ready) || !app.media}
+              disabled={jobBusy || monitorKind === 'proxy' || !app.media}
               title={proxyHint}
             >
               <Icon name="film" size={12} />
               <span class="mi-label">{proxyLabel}</span>
-              <span class="mi-sub">{app.media?.proxy_ready ? '已就绪' : '480p'}</span>
+              <span class="mi-sub">{monitorKind === 'proxy' ? '已就绪' : '480p'}</span>
             </button>
             <button
               class="menu-item"
               role="menuitem"
               onclick={importProxy}
               disabled={jobBusy || !app.media}
-              title={app.media?.proxy_ready
-                ? '选择另一份已经压好的代理文件，替换当前监看代理（不再重新压制）'
-                : '选择已经压好的代理文件，直接挂到当前媒体，不再重新压制'}
+              title={monitorKind === 'external'
+                ? '换一个文件作为核对台监看画面（原片 / 代理 / 任意本地视频都行；只记路径，不改原文件）'
+                : '指定核对台监看画面放哪个文件：原片、已有代理或任意本地视频都行（只记路径，不改原文件）'}
             >
               <Icon name="tray" size={12} />
               <span class="mi-label">导入代理</span>
-              <span class="mi-sub">{app.media?.proxy_ready ? '替换现有' : '已有文件'}</span>
+              <span class="mi-sub">{monitorKind === 'external' ? '替换现有' : '已有文件'}</span>
             </button>
+            {#if monitorKind === 'external' && app.media?.monitor_path !== app.media?.path}
+              <button
+                class="menu-item"
+                role="menuitem"
+                onclick={() => {
+                  moreOpen = false;
+                  void clearMonitorOverride();
+                }}
+                disabled={jobBusy}
+                title="丢掉手动指定的监看文件，回到自动选择（缓存代理 → 原片）"
+              >
+                <Icon name="undo" size={12} />
+                <span class="mi-label">回到自动监看</span>
+                <span class="mi-sub">清除选择</span>
+              </button>
+            {/if}
 
             <div class="mi-sep" role="separator"></div>
 

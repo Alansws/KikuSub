@@ -3,28 +3,29 @@
   import Icon from '../components/Icon.svelte';
   import PageHeader from '../components/PageHeader.svelte';
   import { app, openMedia, openSubtitle, toast } from '../lib/store.svelte';
-  import { mediaThumbUrl } from '../lib/api';
+  import { api, mediaThumbUrl } from '../lib/api';
+  import { portal } from '../lib/portal';
   import { formatBytes, formatDuration } from '../lib/time';
+  import { bookmarkForPath } from '../lib/reviewBookmark.svelte';
+  import {
+    MAX_RECENTS,
+    migrateLocalMediaState,
+    recentAssetSpecs,
+    recentBookmarkSummary,
+    relinkRecentEntries,
+    type RecentItem,
+    type RecentStatusItem,
+  } from '../lib/recentProjects';
 
-  interface Recent {
-    path: string;
-    name: string;
-    size: number;
-    duration: number;
-    at: number;
-  }
-
+  type Recent = RecentItem;
   type RecentView = 'list' | 'grid';
 
-  /**
-   * 第二阶段 Batch 1（2026-11-26 用户拍板）：本页的核心心智只有「拖入新片源或字幕」。
-   * 第一阶段为「已有工程」加的那张**继续当前工程**卡（继续核对 ⌘3 / 换片…）已整张删除：
-   * 它把大拖放区挤成了次要点位，而「接着干」本来就有两条更顺的路径——点「最近打开」里的
-   * 那一条，或直接去核对台。所以**无论当前有没有工程，本页都保持同一块大拖放区**。
-   */
   let recents = $state<Recent[]>([]);
   /** 「最近打开」的呈现方式：列表（信息密度高）或图标（封面画廊）。 */
   let recentView = $state<RecentView>('list');
+  let recentStatus = $state<Record<string, RecentStatusItem>>({});
+  let relinkingPath = $state('');
+  let ctxMenu = $state<{ x: number; y: number; item: Recent } | null>(null);
 
   /** 字幕默认导出目录：设置页可改；旧配置没有 export_dir 时退回 output_dir。 */
   const exportDir = $derived(app.config?.export_dir || app.settings?.export_dir || app.config?.output_dir || '');
@@ -82,8 +83,50 @@
     // 读 recents 必须 unrack：否则「读一下再写回」会让 effect 自己触发自己，
     // 表现为 Svelte 的 effect_update_depth_exceeded，整个界面白屏。
     const prev = untrack(() => recents);
-    persistRecents([entry, ...prev.filter((r) => r.path !== m.path)].slice(0, 6));
+    persistRecents([entry, ...prev.filter((r) => r.path !== m.path)].slice(0, MAX_RECENTS));
   });
+
+  // 连接就绪或列表变化时探测各部影片的草稿/译文进度与文件存在性
+  $effect(() => {
+    const connected = app.connected;
+    const paths = recents.map((r) => r.path);
+    if (!connected || !paths.length) return;
+    let cancelled = false;
+    void api
+      .getRecentStatus(paths)
+      .then((res) => {
+        if (!cancelled) recentStatus = res.items ?? {};
+      })
+      .catch(() => {
+        /* 探测失败不影响打开 */
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  /** 重新定位已移动/重命名的媒体并迁移草稿、译文与边车进度。 */
+  async function relink(oldPath: string) {
+    if (relinkingPath) return;
+    const newPath = await window.kikusub.pickMedia();
+    if (!newPath) return;
+    relinkingPath = oldPath;
+    try {
+      const res = await api.relinkMedia(oldPath, newPath);
+      migrateLocalMediaState(oldPath, res.new_path);
+      persistRecents(relinkRecentEntries(untrack(() => recents), oldPath, res.new_path));
+      toast(
+        res.migrated.length
+          ? `已重新关联媒体并迁移 ${res.migrated.length} 项进度`
+          : '已更新媒体路径',
+      );
+      await openMedia(res.new_path);
+    } catch (err) {
+      toast(`重新关联失败：${(err as Error).message}`, 'error');
+    } finally {
+      relinkingPath = '';
+    }
+  }
 
   /** 单条删除最近打开记录；不影响磁盘上的视频与字幕。 */
   function removeRecent(path: string) {
@@ -138,9 +181,55 @@
     if (['srt', 'vtt', 'txt'].includes(ext)) return 'doc';
     return 'film';
   }
+
+  function openRecentMenu(e: MouseEvent, item: Recent) {
+    e.preventDefault();
+    e.stopPropagation();
+    const menuW = 228;
+    const menuH = 184;
+    const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8));
+    const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuH - 8));
+    ctxMenu = { x, y, item };
+  }
+
+  function ctxOpenMedia(item: Recent) {
+    ctxMenu = null;
+    void openMedia(item.path);
+  }
+
+  function ctxRevealInFinder(item: Recent) {
+    ctxMenu = null;
+    void window.kikusub.revealInFinder(item.path);
+  }
+
+  function ctxRelink(item: Recent) {
+    ctxMenu = null;
+    void relink(item.path);
+  }
+
+  async function ctxCopyPath(item: Recent) {
+    ctxMenu = null;
+    try {
+      await navigator.clipboard.writeText(item.path);
+      toast('已复制文件路径', 'info');
+    } catch {
+      toast('复制路径失败', 'error');
+    }
+  }
+
+  function ctxRemove(item: Recent) {
+    ctxMenu = null;
+    removeRecent(item.path);
+  }
 </script>
 
-<div class="pane">
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key === 'Escape' && ctxMenu) ctxMenu = null;
+  }}
+/>
+
+<div class="pane" onscroll={() => { if (ctxMenu) ctxMenu = null; }}>
   <PageHeader
     title="导入素材"
     subtitle="把视频拖进窗口，或按 ⌘O 选择文件。导入不会复制文件——只记录路径。"
@@ -209,7 +298,11 @@
     {#if recentView === 'list'}
       <div class="recent">
         {#each recents as r (r.path)}
-          <div class="recent-row">
+          {@const status = recentStatus[r.path]}
+          {@const specs = recentAssetSpecs(status)}
+          {@const bm = recentBookmarkSummary(bookmarkForPath(r.path), status?.draft_count)}
+          {@const missing = status?.exists === false}
+          <div class="recent-row" oncontextmenu={(e) => openRecentMenu(e, r)}>
             <button class="recent-main" onclick={() => openMedia(r.path)} title={r.path}>
               <span class="ri">
                 <Icon name={thumbIcon(r.name)} size={13} />
@@ -223,15 +316,48 @@
                     onerror={(e) => e.currentTarget.remove()}
                   />
                 {/if}
+                {#if bm?.progress != null}
+                  <span class="ri-prog" aria-hidden="true">
+                    <i style="width:{Math.round(bm.progress * 100)}%"></i>
+                  </span>
+                {/if}
               </span>
               <span class="rn-wrap">
-                <span class="rn">{r.name}</span>
+                <span class="rn-top">
+                  <span class="rn">{r.name}</span>
+                  {#if missing}
+                    <span class="rn-missing">文件已移动</span>
+                  {/if}
+                </span>
                 <span class="rm">
-                  {formatBytes(r.size)} · {formatDuration(r.duration)}
+                  <span>{formatBytes(r.size)} · {formatDuration(r.duration)}</span>
+                  {#if specs.length}
+                    <span class="rm-sep">·</span>
+                    <span>{specs.join(' · ')}</span>
+                  {/if}
                 </span>
               </span>
+              {#if bm}
+                <span class="recent-resume" title={bm.title}>
+                  <Icon name="pencil" size={10} />
+                  <span>{bm.label}</span>
+                  {#if bm.time}
+                    <span class="recent-resume-time">{bm.time}</span>
+                  {/if}
+                </span>
+              {/if}
               <span class="rt">{when(r.at)}</span>
             </button>
+            {#if missing}
+              <button
+                class="btn tiny relink-btn"
+                disabled={relinkingPath === r.path}
+                onclick={() => void relink(r.path)}
+                title="媒体文件已移动或重命名，重新选择文件以延续草稿与译文进度"
+              >
+                重新关联
+              </button>
+            {/if}
             <button
               class="recent-del"
               onclick={() => removeRecent(r.path)}
@@ -246,7 +372,11 @@
     {:else}
       <div class="gallery">
         {#each recents as r, index (r.path)}
-          <div class="gcard" style={`--i:${index}`}>
+          {@const status = recentStatus[r.path]}
+          {@const specs = recentAssetSpecs(status)}
+          {@const bm = recentBookmarkSummary(bookmarkForPath(r.path), status?.draft_count)}
+          {@const missing = status?.exists === false}
+          <div class="gcard" style={`--i:${index}`} oncontextmenu={(e) => openRecentMenu(e, r)}>
             <button class="gcard-main" onclick={() => openMedia(r.path)} title={r.path}>
               <span class="cover">
                 <span class="cover-fb"><Icon name={thumbIcon(r.name)} size={22} /></span>
@@ -264,12 +394,40 @@
                 {#if r.duration > 0}
                   <span class="cover-dur">{formatDuration(r.duration)}</span>
                 {/if}
+                {#if bm?.progress != null}
+                  <span class="cover-prog" aria-hidden="true">
+                    <i style="width:{Math.round(bm.progress * 100)}%"></i>
+                  </span>
+                {/if}
               </span>
               <span class="gcard-body">
                 <span class="gcard-name">{r.name}</span>
-                <span class="gcard-meta">{formatBytes(r.size)} · {when(r.at)}</span>
+                <span class="gcard-meta">
+                  {formatBytes(r.size)} · {when(r.at)}{specs.length ? ` · ${specs.slice(0, 2).join(' · ')}` : ''}
+                  {#if missing}
+                    · <span class="rb missing">文件已移动</span>
+                  {/if}
+                </span>
+                {#if bm}
+                  <span class="gcard-resume" title={bm.title}>
+                    <Icon name="pencil" size={9} />
+                    <span>{bm.label}{bm.time ? ` · ${bm.time}` : ''}</span>
+                  </span>
+                {/if}
               </span>
             </button>
+            {#if missing}
+              <div class="gcard-foot">
+                <button
+                  class="btn tiny relink-btn"
+                  disabled={relinkingPath === r.path}
+                  onclick={() => void relink(r.path)}
+                  title="媒体文件已移动或重命名，重新选择文件以延续草稿与译文进度"
+                >
+                  重新关联
+                </button>
+              </div>
+            {/if}
             <button
               class="gcard-del"
               onclick={() => removeRecent(r.path)}
@@ -282,6 +440,62 @@
         {/each}
       </div>
     {/if}
+  {/if}
+
+  {#if ctxMenu}
+    {@const item = ctxMenu.item}
+    {@const missing = recentStatus[item.path]?.exists === false}
+    <button
+      class="ctx-backdrop"
+      use:portal
+      aria-label="关闭菜单"
+      onclick={() => (ctxMenu = null)}
+      oncontextmenu={(e) => {
+        e.preventDefault();
+        ctxMenu = null;
+      }}
+    ></button>
+    <div
+      class="ctx-menu"
+      use:portal
+      style="left:{ctxMenu.x}px;top:{ctxMenu.y}px"
+      role="menu"
+      aria-label="媒体文件操作"
+    >
+      <div class="ctx-head" title={item.path}>
+        <span class="ctx-title">{item.name}</span>
+      </div>
+      {#if missing}
+        <button class="ctx-item" role="menuitem" onclick={() => ctxRelink(item)}>
+          <Icon name="refresh" size={13} />
+          <span class="ctx-label">重新关联文件</span>
+        </button>
+        <button class="ctx-item" role="menuitem" disabled>
+          <Icon name="folder" size={13} />
+          <span class="ctx-label">在访达中显示</span>
+          <span class="ctx-hint">文件已移动</span>
+        </button>
+      {:else}
+        <button class="ctx-item" role="menuitem" onclick={() => ctxOpenMedia(item)}>
+          <Icon name="play" size={13} />
+          <span class="ctx-label">打开素材</span>
+        </button>
+        <button class="ctx-item" role="menuitem" onclick={() => ctxRevealInFinder(item)}>
+          <Icon name="folder" size={13} />
+          <span class="ctx-label">在访达中显示</span>
+        </button>
+      {/if}
+      <button class="ctx-item" role="menuitem" onclick={() => void ctxCopyPath(item)}>
+        <Icon name="copy" size={13} />
+        <span class="ctx-label">复制文件路径</span>
+      </button>
+      <div class="ctx-sep" role="separator"></div>
+      <button class="ctx-item danger" role="menuitem" onclick={() => ctxRemove(item)}>
+        <Icon name="trash" size={13} />
+        <span class="ctx-label">从最近打开中移除</span>
+        <span class="ctx-hint">不删除文件</span>
+      </button>
+    </div>
   {/if}
 
 </div>
@@ -440,8 +654,8 @@
     flex: 1;
     display: flex;
     align-items: center;
-    gap: 10px;
-    height: 52px;
+    gap: var(--sp-3);
+    height: 58px;
     padding: 0 var(--sp-1) 0 var(--sp-3);
     text-align: left;
     cursor: default;
@@ -451,13 +665,18 @@
     border: 0;
     background: transparent;
     color: var(--text-3);
-    width: 38px;
-    flex: 0 0 38px;
+    width: 36px;
+    flex: 0 0 36px;
     display: grid;
     place-items: center;
     cursor: default;
     border-left: 1px solid transparent;
-    transition: color var(--dur) var(--ease), background var(--dur) var(--ease);
+    opacity: 0.35;
+    transition: opacity var(--dur) var(--ease), color var(--dur) var(--ease), background var(--dur) var(--ease);
+  }
+  .recent-row:hover .recent-del,
+  .recent-del:focus-visible {
+    opacity: 1;
   }
   .recent-del:hover {
     color: var(--danger);
@@ -466,14 +685,15 @@
   }
   .ri {
     position: relative;
-    width: 54px;
-    height: 31px;
-    border-radius: 4px;
+    width: 64px;
+    height: 36px;
+    border-radius: 5px;
     background: var(--fill);
+    box-shadow: inset 0 0 0 1px var(--line-2);
     display: grid;
     place-items: center;
     color: var(--text-2);
-    flex: 0 0 54px;
+    flex: 0 0 64px;
     overflow: hidden;
   }
   .ri-img {
@@ -483,23 +703,104 @@
     height: 100%;
     object-fit: cover;
   }
+  .ri-prog,
+  .cover-prog {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2px;
+    background: rgba(0, 0, 0, 0.35);
+    pointer-events: none;
+  }
+  .ri-prog i,
+  .cover-prog i {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+  }
   .rn-wrap {
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 2px;
     min-width: 0;
     flex: 1;
   }
+  .rn-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
   .rn {
-    font-size: 12.5px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .rn-missing {
+    flex: 0 0 auto;
+    font-size: 10.5px;
+    line-height: 15px;
+    padding: 0 5px;
+    border-radius: 3px;
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
   .rm {
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--text-3);
     font-variant-numeric: tabular-nums;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .rm-sep {
+    opacity: 0.5;
+  }
+  .recent-resume {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 var(--sp-2);
+    border-radius: 5px;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-line);
+    color: var(--accent-text);
+    font-size: 11px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .recent-resume-time {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    opacity: 0.85;
+  }
+  .rb.missing {
+    color: var(--danger);
+  }
+  .relink-btn {
+    flex: 0 0 auto;
+    align-self: center;
+    margin-left: var(--sp-2);
+    margin-right: var(--sp-1);
+    white-space: nowrap;
+  }
+  .gcard-foot {
+    margin-top: var(--sp-1);
+    display: flex;
+    justify-content: flex-start;
+  }
+  .gcard-foot .relink-btn {
+    margin-left: 0;
   }
   .rt {
     font-size: 12px;
@@ -678,12 +979,23 @@
     transition: color var(--dur) var(--ease);
   }
   .gcard-meta {
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--text-3);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
+  }
+  .gcard-resume {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    font-size: 11px;
+    color: var(--accent-text);
+    font-variant-numeric: tabular-nums;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   /* 窄窗口（分屏、小尺寸窗口）退成两列，封面仍然比列表缩略图大得多。 */
@@ -695,5 +1007,95 @@
     .gallery {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
+  }
+
+  .ctx-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 70;
+    border: 0;
+    padding: 0;
+    margin: 0;
+    background: transparent;
+    cursor: default;
+  }
+  .ctx-menu {
+    position: fixed;
+    z-index: 71;
+    width: 228px;
+    padding: var(--sp-1);
+    border-radius: 6px;
+    background: var(--raise);
+    border: 1px solid var(--line);
+    box-shadow: var(--shadow-pop);
+  }
+  .ctx-head {
+    padding: var(--sp-1) var(--sp-2) 5px;
+    margin-bottom: var(--sp-1);
+    border-bottom: 1px solid var(--line);
+    font-size: var(--fs-label);
+    color: var(--text-3);
+    min-width: 0;
+  }
+  .ctx-title {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ctx-item {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    height: 28px;
+    padding: 0 var(--sp-2);
+    border-radius: 4px;
+    cursor: pointer;
+    text-align: left;
+  }
+  .ctx-item:hover:not(:disabled) {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  .ctx-item:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .ctx-item.danger {
+    color: var(--danger);
+  }
+  .ctx-item.danger:hover:not(:disabled) {
+    background: var(--danger);
+    color: var(--on-accent);
+  }
+  .ctx-label {
+    flex: 0 0 auto;
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+  .ctx-hint {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--fs-label);
+    color: var(--text-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: right;
+  }
+  .ctx-item:hover:not(:disabled) .ctx-hint {
+    color: var(--on-accent);
+    opacity: 0.78;
+  }
+  .ctx-sep {
+    height: 1px;
+    margin: var(--sp-1) 6px;
+    background: var(--line);
   }
 </style>

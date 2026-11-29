@@ -1,4 +1,4 @@
-"""SenseVoice-Small / FireRedASR2-AED 中文转写引擎（sherpa-onnx · ONNX Runtime · CPU）。
+"""SenseVoice-Small / FireRedASR2-AED / Parakeet-TDT v3 转写引擎（sherpa-onnx · ONNX Runtime · CPU）。
 
 为什么是这两个：仓库原本只有日语引擎（Anime Whisper / Qwen3-ASR）。中文需求有两条
 互相独立的路线——SenseVoice-Small 体积小、多语种（中英日韩粤）、CPU 很快；FireRedASR2
@@ -62,6 +62,7 @@ log = logging.getLogger(__name__)
 
 SENSEVOICE_REPO = "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
 FIRERED_REPO = "csukuangfj2/sherpa-onnx-fire-red-asr2-zh_en-int8-2026-02-26"
+PARAKEET_REPO = "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
 _LOAD_LOCK = threading.Lock()
 
 
@@ -202,7 +203,7 @@ class _SherpaEngine:
             self._recognizer_key = key
             self._vad = vad
             log.info(
-                "中文引擎已加载 | engine=%s | dir=%s | threads=%s",
+                "sherpa-onnx 引擎已加载 | engine=%s | dir=%s | threads=%s",
                 self.key,
                 self.model_dir,
                 cfg.num_threads,
@@ -374,7 +375,7 @@ class _SherpaEngine:
             try:
                 text, tokens, timestamps = self._decode_segment(chunk)
             except Exception:
-                log.exception("中文引擎解码失败 | engine=%s | 第 %s 段", self.key, index)
+                log.exception("sherpa-onnx 解码失败 | engine=%s | 第 %s 段", self.key, index)
                 text, tokens, timestamps = "", [], []
 
             # FireRed 的原始输出没有标点：在切字幕之前补，切点才有标点可依。
@@ -625,6 +626,38 @@ class FireRedAsrEngine(_SherpaEngine):
             decoder=str(self.model_dir / "decoder.int8.onnx"),
             tokens=str(self.model_dir / "tokens.txt"),
             num_threads=int(cfg.num_threads),
+        )
+
+
+class ParakeetEngine(_SherpaEngine):
+    key = "parakeet"
+    label = "Parakeet-TDT v3"
+    repo_id = PARAKEET_REPO
+    dir_name = "parakeet-tdt-0.6b-v3"
+    env_var = "KIKUSUB_PARAKEET_MODEL"
+    allow_patterns = (
+        "encoder.int8.onnx",
+        "decoder.int8.onnx",
+        "joiner.int8.onnx",
+        "tokens.txt",
+        "README.md",
+    )
+    required_files = (
+        "encoder.int8.onnx",
+        "decoder.int8.onnx",
+        "joiner.int8.onnx",
+        "tokens.txt",
+    )
+    approx_label = "约 0.7 GB"
+
+    def _create_recognizer(self, sherpa_onnx, cfg: SherpaAsrConfig):
+        return sherpa_onnx.OfflineRecognizer.from_transducer(
+            encoder=str(self.model_dir / "encoder.int8.onnx"),
+            decoder=str(self.model_dir / "decoder.int8.onnx"),
+            joiner=str(self.model_dir / "joiner.int8.onnx"),
+            tokens=str(self.model_dir / "tokens.txt"),
+            num_threads=int(cfg.num_threads),
+            model_type="nemo_transducer",
         )
 
 

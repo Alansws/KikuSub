@@ -23,7 +23,7 @@
  */
 
 export type EngineKey = 'whisper' | 'qwen' | 'sensevoice' | 'firered';
-export type EngineGroup = 'ja' | 'zh';
+export type EngineGroup = 'ja' | 'zh' | 'en';
 export type MetricTone = 'score' | 'cost';
 
 export interface MetricRow {
@@ -102,7 +102,34 @@ export function isMeasuredEngine(key: string): key is EngineKey {
 }
 
 export function engineGroupOf(key: string): EngineGroup | null {
-  return isMeasuredEngine(key) ? MEASUREMENTS[key].group : null;
+  if (isMeasuredEngine(key)) return MEASUREMENTS[key].group;
+  if (key === 'parakeet') return 'en';
+  return null;
+}
+
+export interface EngineHighlight {
+  key: string;
+  label: string;
+  value: string;
+}
+
+/** 尚未纳入本地跑分对比的引擎，在卡面展示诚实的架构与能力规格（不编造跑分条）。 */
+export function engineHighlights(key: string): EngineHighlight[] {
+  if (key === 'parakeet') {
+    return [
+      { key: 'arch', label: '架构', value: 'FastConformer-TDT' },
+      { key: 'timeline', label: '时间轴', value: '原生词级时间戳' },
+      { key: 'punc', label: '标点大小写', value: '原生支持 · 无需外挂' },
+    ];
+  }
+  return [];
+}
+
+/** 运行时友好名称，避免直接露出 `sherpa` 等内部族名。 */
+export function runtimeLabel(family?: string): string {
+  if (family === 'whisper' || family === 'qwen') return 'PyTorch · MPS';
+  if (family === 'sherpa') return 'ONNX · CPU';
+  return family ?? '—';
 }
 
 const round1 = (value: number) => Math.round(value * 10) / 10;
@@ -210,12 +237,13 @@ export function engineMetrics(key: string): MetricRow[] {
 
 /** 分区副标题里的实测口径说明。 */
 export const GROUP_CAPTIONS: Record<EngineGroup, string> = {
-  ja: '指标为本机实测（830 秒素材），内存条越短越省。',
-  zh: '中文侧内存按权重体积计，条越短越省；时间轴为边界 F1。',
+  ja: '本机 830 秒日语素材实测，内存条越短越省。',
+  zh: 'ONNX · CPU 运行，不占显存；内存按权重体积计。',
+  en: 'ONNX · CPU 运行，不占显存；覆盖英语及主流欧洲语言。',
 };
 
 // ---------------------------------------------------------------------------
-// 磁盘占用：按「日语 / 中文 / 音色克隆」三类分段
+// 磁盘占用：按「日语 / 中文 / 欧美多语 / 音色克隆」四类分段
 // ---------------------------------------------------------------------------
 
 export interface UsageInput {
@@ -225,7 +253,7 @@ export interface UsageInput {
 }
 
 export interface UsageSegment {
-  id: 'ja' | 'zh' | 'clone';
+  id: 'ja' | 'zh' | 'en' | 'clone';
   label: string;
   bytes: number;
   installed: boolean;
@@ -255,9 +283,10 @@ export function usageSummary(engines: UsageInput[], cloneInstalled: boolean): Us
 
   const jaBytes = sizeOf('whisper') + sizeOf('qwen');
   const zhBytes = sizeOf('sensevoice') + sizeOf('firered');
+  const enBytes = sizeOf('parakeet');
 
   return {
-    totalBytes: jaBytes + zhBytes,
+    totalBytes: jaBytes + zhBytes + enBytes,
     cloneInstalled,
     segments: [
       {
@@ -272,6 +301,13 @@ export function usageSummary(engines: UsageInput[], cloneInstalled: boolean): Us
         label: '中文',
         bytes: zhBytes,
         installed: installedOf('sensevoice') || installedOf('firered'),
+        known: true,
+      },
+      {
+        id: 'en',
+        label: '欧美多语',
+        bytes: enBytes,
+        installed: installedOf('parakeet'),
         known: true,
       },
       {

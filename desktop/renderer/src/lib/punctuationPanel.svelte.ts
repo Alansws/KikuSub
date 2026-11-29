@@ -45,6 +45,7 @@ interface PunctPrefs {
   tracks?: CleanTracks;
   targetEllipsis?: boolean;
   targetCollapse?: boolean;
+  targetPause?: boolean;
 }
 
 function normalizeTracks(value: unknown): CleanTracks | undefined {
@@ -65,6 +66,7 @@ function readPrefs(): PunctPrefs {
         tracks: normalizeTracks(p.tracks),
         targetEllipsis: typeof p.targetEllipsis === 'boolean' ? p.targetEllipsis : undefined,
         targetCollapse: typeof p.targetCollapse === 'boolean' ? p.targetCollapse : undefined,
+        targetPause: typeof p.targetPause === 'boolean' ? p.targetPause : undefined,
       };
     }
     // 迁移 v2：只有原文口径，且它的含义与现在一致。
@@ -103,6 +105,8 @@ export const punctPanel = $state({
   targetEllipsis: prefs.targetEllipsis ?? true,
   /** 译文轨：折叠连续重复标点，默认开。 */
   targetCollapse: prefs.targetCollapse ?? true,
+  /** 译文轨：句中停顿逗号换成双全角空格，默认开（2026-11-27 用户口径）。 */
+  targetPause: prefs.targetPause ?? true,
   busy: false,
 });
 
@@ -116,6 +120,7 @@ function persist() {
         tracks: punctPanel.tracks,
         targetEllipsis: punctPanel.targetEllipsis,
         targetCollapse: punctPanel.targetCollapse,
+        targetPause: punctPanel.targetPause,
       }),
     );
   } catch {
@@ -140,6 +145,11 @@ export function setPunctTargetEllipsis(value: boolean) {
 
 export function setPunctTargetCollapse(value: boolean) {
   punctPanel.targetCollapse = value;
+  persist();
+}
+
+export function setPunctTargetPause(value: boolean) {
+  punctPanel.targetPause = value;
   persist();
 }
 
@@ -176,7 +186,11 @@ export function targetOptions(): CleanOptions {
   return {
     flavor: 'target',
     lang: app.trackLang,
-    target: { ellipsis: punctPanel.targetEllipsis, collapse: punctPanel.targetCollapse },
+    target: {
+      ellipsis: punctPanel.targetEllipsis,
+      collapse: punctPanel.targetCollapse,
+      pause: punctPanel.targetPause,
+    },
   };
 }
 

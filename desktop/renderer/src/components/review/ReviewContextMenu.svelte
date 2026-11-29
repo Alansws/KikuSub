@@ -26,6 +26,8 @@
     t: number;
     index: number;
     merge: number[];
+    /** 选中不连续时不能合并的原因；空串 = 正常（有 ≥2 条连续选中）。 */
+    mergeBlocked?: string;
   }
 
   interface VoiceDialogState {
@@ -122,6 +124,16 @@
         <span class="ctx-hint">一起合并</span>
       </button>
       <div class="ctx-sep"></div>
+    {:else if menu.mergeBlocked}
+      <!-- ⌘ 多选不连续：合并会把中间没选的行一起吞掉，服务端也会 422。
+           这里只解释原因，不给可点的按钮（波形与字幕表表现一致）。 -->
+      <div class="ctx-note" role="note">
+        <Icon name="merge" size={12} />
+        <span class="ctx-label">无法合并</span>
+        <span class="ctx-hint">请连续选择</span>
+      </div>
+      <p class="ctx-why">{menu.mergeBlocked}</p>
+      <div class="ctx-sep"></div>
     {/if}
     {#if menu.index >= 0}
       {#if canSplit}
@@ -167,6 +179,27 @@
     height: 1px;
     margin: var(--sp-1) 6px;
     background: var(--line);
+  }
+  /* 「选中不连续」的说明条：与菜单项同基线，但不可点（没有 hover 高亮）。 */
+  .ctx-note {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    height: 28px;
+    padding: 0 var(--sp-2);
+    color: var(--ink-3);
+  }
+  .ctx-note .ctx-label {
+    flex: 0 0 auto;
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+  .ctx-why {
+    margin: 0 0 2px;
+    padding: 0 var(--sp-2) 2px;
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--ink-3);
   }
   /* 原生上下文菜单的形状：纸白、4px 内边距、6px 圆角、popover 阴影；
      悬停 = 整行强调色 + 白字（macOS 的菜单高亮就是这个），

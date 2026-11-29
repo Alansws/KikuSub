@@ -801,9 +801,9 @@
     max-height: 140px;
     resize: vertical;
     padding: 6px var(--sp-2);
-    border: 1px solid var(--line-2);
+    border: 1px solid var(--well-line);
     border-radius: 6px;
-    background: var(--base);
+    background: var(--well);
     color: var(--ink);
     font: inherit;
     font-size: 12px;

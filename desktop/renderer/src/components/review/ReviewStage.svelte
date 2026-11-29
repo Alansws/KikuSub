@@ -34,7 +34,7 @@
     gate?: unknown;
     proxyReason?: string;
     onvideo?: (node: HTMLVideoElement) => void;
-    attach: (node: HTMLVideoElement) => void | (() => void) | { destroy(): void };
+    attach: (node: HTMLVideoElement) => void | (() => void);
     onerror: (el: HTMLVideoElement, e: Event) => void;
     onloadedmetadata: (el: HTMLVideoElement, e: Event) => void;
     onloadeddata: (el: HTMLVideoElement, e: Event) => void;

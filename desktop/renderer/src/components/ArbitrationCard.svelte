@@ -42,12 +42,12 @@
   import {
     app,
     cloneEngineReady,
-    setView,
     speakTextTagged,
     stopTts,
     tts,
     ttsVoice,
   } from '../lib/store.svelte';
+  import { openSettings } from '../lib/settings/nav.svelte';
 
   let {
     index,
@@ -216,7 +216,7 @@
   }
 
   function goSettings() {
-    setView('settings');
+    openSettings('ai');
   }
 </script>
 
@@ -415,9 +415,9 @@
     flex-direction: column;
     gap: 0;
     padding: 1px 6px;
-    border: 1px solid var(--line-2);
+    border: 1px solid var(--well-line);
     border-radius: 7px;
-    background: var(--base);
+    background: var(--well);
   }
   .arb-hint:focus-within {
     border-color: var(--accent-line);
@@ -618,9 +618,9 @@
     gap: 5px;
     height: var(--ctl-h);
     padding: 0 10px;
-    border: 1px solid var(--line);
+    border: 1px solid var(--btn-line);
     border-radius: var(--rad-control);
-    background: var(--surface);
+    background: var(--btn-bg);
     color: var(--ink);
     font: inherit;
     font-size: 12px;
@@ -628,12 +628,13 @@
     line-height: 1;
     white-space: nowrap;
     cursor: pointer;
-    transition: border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+    transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
   }
   .arb-run :global(svg) {
     color: var(--ink-3);
   }
   .arb-run:hover:not(:disabled) {
+    background: var(--btn-bg-hover);
     border-color: var(--accent-line);
     color: var(--accent-text);
   }

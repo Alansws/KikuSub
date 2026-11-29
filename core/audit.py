@@ -108,7 +108,7 @@ AUDIT_KIND_META = {
 
 
 def _audit_media_stem(media_file) -> str:
-    """与校对断点使用同一套主干规则，保证同名媒体的队列能恢复。"""
+    """与草稿 / 复核版使用同一套主干规则，保证同名媒体的队列能恢复。"""
     if not media_file:
         return ""
     stem = Path(media_file).stem

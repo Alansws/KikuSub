@@ -31,12 +31,12 @@
     <div class="gate-card" class:busy>
       <span class="gate-icon" aria-hidden="true"><Icon name="warn" size={18} /></span>
       {#if state === 'proxy-unavailable'}
-        <b>代理已就绪，但画面仍无法播放</b>
+        <b>当前监看文件无法播放</b>
         <span class="gate-body">
-          代理文件可能已损坏，或它的编码同样不受支持。重新导入一份可播放的代理。
+          这个文件可能已损坏，或它的编码同样不受支持。换一份能播放的视频作为监看画面即可。
         </span>
         <div class="gate-actions">
-          <button class="gate-btn primary" onclick={onimport}>重新导入代理</button>
+          <button class="gate-btn primary" onclick={onimport}>换一个监看视频</button>
         </div>
       {:else}
         <b>无法显示这个视频的画面</b>
@@ -53,7 +53,7 @@
             {busy ? '正在压制…' : '压制代理'}
           </button>
           {#if !busy}
-            <button class="gate-btn quiet" onclick={onimport}>导入已有代理</button>
+            <button class="gate-btn quiet" onclick={onimport}>指定监看视频</button>
           {/if}
         </div>
       {/if}

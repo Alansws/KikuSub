@@ -17,8 +17,11 @@
   import Icon from '../Icon.svelte';
   import ClipScopePicker from '../ClipScopePicker.svelte';
   import BatchRangeBar from './BatchRangeBar.svelte';
+  import GlossaryDrawer from './GlossaryDrawer.svelte';
   import TemplatePicker from './TemplatePicker.svelte';
   import type { AiChannel } from '../../lib/aiWorkspace.svelte';
+  import { glossary, loadGlossary } from '../../lib/glossary.svelte';
+  import { app } from '../../lib/store.svelte';
 
   /** 与 `BatchRangeBar` 同名的字段；调用方按自己的状态模块填。 */
   interface BatchConfig {
@@ -97,6 +100,12 @@
      */
     note?: Snippet;
   } = $props();
+
+  $effect(() => {
+    if (app.connected) {
+      void loadGlossary(app.media?.path ?? '');
+    }
+  });
 </script>
 
 <header class="aiw-head">
@@ -114,6 +123,19 @@
     {#if rangeVisible}
       <ClipScopePicker compact label="处理范围" disabled={busy} />
     {/if}
+    <button
+      class="aiw-glossary-btn"
+      class:active={glossary.entries.length > 0}
+      type="button"
+      title="维护本片人名与术语写法，复制提示词与自动 API 都会自动带入"
+      onclick={() => (glossary.open = true)}
+    >
+      <Icon name="quote" size={11} />
+      <span>专名词表</span>
+      {#if glossary.entries.length > 0}
+        <span class="aiw-glossary-badge">{glossary.entries.length}</span>
+      {/if}
+    </button>
     <div class="aiw-spacer"></div>
     {@render statusExtra?.()}
   </div>
@@ -170,3 +192,5 @@
 
   {@render railExtra?.()}
 </header>
+
+<GlossaryDrawer />

@@ -7,17 +7,26 @@
 
 from __future__ import annotations
 
+import json
 import re
+import shutil
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from core.chapters import load_marks, store_path as chapters_store_path
+from core.glossary import store_path as glossary_store_path
+from core.review_bookmark import store_path as bookmark_store_path
+from core.subtitles import srt_to_cues
+from core.textio import write_text_atomic
 from core.thumbnails import ThumbnailError, thumbnail_for
 
 from .media import MEDIA_SUFFIXES, MediaError, MediaInfo, MediaStore
+from .routes_cues import _draft_stem, _load_companion_i18n
 from .security import require_token, token_ok
+from .sessions import media_cache_key
 
 router = APIRouter(tags=["media"])
 
@@ -30,7 +39,16 @@ class ImportRequest(BaseModel):
 
 
 class ImportProxyRequest(BaseModel):
-    path: str = Field(min_length=1, description="用户已有的代理视频本地绝对路径")
+    path: str = Field(min_length=1, description="监看画面对应的视频本地绝对路径（代理 / 原片 / 任意本地视频）")
+
+
+class RecentStatusRequest(BaseModel):
+    paths: list[str] = Field(default_factory=list)
+
+
+class RelinkRequest(BaseModel):
+    old_path: str = Field(min_length=1)
+    new_path: str = Field(min_length=1)
 
 
 def _store(request: Request) -> MediaStore:
@@ -88,6 +106,163 @@ def get_media_thumb(
     )
 
 
+def _copy_if_missing(src: Path, dst: Path, migrated: list[str]) -> None:
+    if src.is_file() and not dst.exists() and src.resolve() != dst.resolve():
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+        migrated.append(dst.name)
+
+
+def _copy_json_with_media_path(
+    src: Path, dst: Path, new_path: str, migrated: list[str]
+) -> None:
+    if not src.is_file() or dst.exists() or src.resolve() == dst.resolve():
+        return
+    try:
+        payload = json.loads(src.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        _copy_if_missing(src, dst, migrated)
+        return
+    if isinstance(payload, dict) and "media_path" in payload:
+        payload["media_path"] = new_path
+        write_text_atomic(
+            dst, json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        )
+        migrated.append(dst.name)
+    else:
+        _copy_if_missing(src, dst, migrated)
+
+
+@router.post("/api/media/recent-status", dependencies=[Depends(require_token)])
+def recent_status(payload: RecentStatusRequest, request: Request) -> dict:
+    """批量探测「最近打开」媒体的存在性与草稿/译文/第二版/章节进度。"""
+    output_dir = Path(getattr(request.app.state.config, "output_dir", "."))
+    items: dict[str, dict] = {}
+    for raw in payload.paths[:50]:
+        raw_str = str(raw or "").strip()
+        if not raw_str:
+            continue
+        source = Path(raw_str).expanduser()
+        exists = source.is_file()
+        stem = _draft_stem(source.stem)
+        draft_path = output_dir / f"{stem}.autosave_draft.srt"
+        draft_count = 0
+        draft_saved_at = 0.0
+        translation_langs: list[str] = []
+        if draft_path.is_file():
+            try:
+                draft_saved_at = draft_path.stat().st_mtime
+                draft_cues = srt_to_cues(
+                    draft_path.read_text(encoding="utf-8-sig", errors="replace")
+                )
+                draft_count = len(draft_cues)
+            except OSError:
+                draft_count = 0
+            if draft_count > 0:
+                i18n_path = output_dir / f"{stem}.autosave_draft.i18n.json"
+                tracks = _load_companion_i18n(i18n_path, draft_count)
+                translation_langs = sorted(t.lang for t in tracks)
+
+        key = media_cache_key(source)
+        alt_exists = (output_dir / f"{stem}.{key}.autosave_draft.alt.json").is_file()
+        chapter_count = 0
+        try:
+            chapter_count = len(load_marks(output_dir, source))
+        except Exception:
+            chapter_count = 0
+
+        items[raw_str] = {
+            "exists": exists,
+            "draft_count": draft_count,
+            "draft_saved_at": draft_saved_at,
+            "translation_langs": translation_langs,
+            "alt_exists": alt_exists,
+            "chapter_count": chapter_count,
+        }
+    return {"items": items}
+
+
+@router.post("/api/media/relink", dependencies=[Depends(require_token)])
+def relink_media(payload: RelinkRequest, request: Request) -> dict:
+    """媒体移动或重命名后，把旧路径的草稿、译文与边车进度安全复制到新路径。"""
+    new_p = Path(payload.new_path).expanduser()
+    try:
+        new_p = new_p.resolve(strict=True)
+    except OSError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"新媒体文件不存在：{payload.new_path}",
+        ) from exc
+    if not new_p.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"目标不是文件：{new_p}",
+        )
+
+    old_p = Path(payload.old_path).expanduser()
+    output_dir = Path(getattr(request.app.state.config, "output_dir", "."))
+    old_stem = _draft_stem(old_p.stem)
+    new_stem = _draft_stem(new_p.stem)
+    migrated: list[str] = []
+
+    for suffix in (".autosave_draft.srt", ".autosave_draft.i18n.json", ".qa.json", ".missed.json"):
+        _copy_if_missing(
+            output_dir / f"{old_stem}{suffix}",
+            output_dir / f"{new_stem}{suffix}",
+            migrated,
+        )
+
+    old_key = media_cache_key(old_p)
+    new_key = media_cache_key(new_p)
+    new_str = str(new_p)
+
+    # 精确匹配 old_key；如果旧文件已删导致 stat 不可用，按 old_stem.* 兜底扫描
+    def _find_keyed(suffix: str) -> Path | None:
+        exact = output_dir / f"{old_stem}.{old_key}{suffix}"
+        if exact.is_file():
+            return exact
+        matches = sorted(
+            output_dir.glob(f"{old_stem}.*{suffix}"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        return matches[0] if matches else None
+
+    alt_src = _find_keyed(".autosave_draft.alt.json")
+    if alt_src is not None:
+        _copy_json_with_media_path(
+            alt_src,
+            output_dir / f"{new_stem}.{new_key}.autosave_draft.alt.json",
+            new_str,
+            migrated,
+        )
+
+    chap_src = _find_keyed(".chapters.json")
+    if chap_src is not None:
+        _copy_if_missing(chap_src, chapters_store_path(output_dir, new_p), migrated)
+
+    bm_src = _find_keyed(".bookmark.json")
+    if bm_src is not None:
+        _copy_json_with_media_path(
+            bm_src, bookmark_store_path(output_dir, new_p), new_str, migrated
+        )
+
+    gl_src = _find_keyed(".glossary.json")
+    if gl_src is None:
+        gl_matches = sorted(
+            (output_dir / "glossary").glob(f"{old_stem}.*.glossary.json"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        gl_src = gl_matches[0] if gl_matches else None
+    if gl_src is not None:
+        _copy_json_with_media_path(
+            gl_src, glossary_store_path(output_dir, new_p), new_str, migrated
+        )
+
+    return {"ok": True, "old_path": str(old_p), "new_path": new_str, "migrated": migrated}
+
+
 @router.get("/api/media/{media_id}", dependencies=[Depends(require_token)])
 def get_media(media_id: str, request: Request) -> dict:
     """元数据。`proxy_ready` 是**实时**的——压制任务在另一个线程写盘，
@@ -98,15 +273,24 @@ def get_media(media_id: str, request: Request) -> dict:
 
 @router.post("/api/media/{media_id}/proxy", dependencies=[Depends(require_token)])
 def import_proxy(media_id: str, payload: ImportProxyRequest, request: Request) -> dict:
-    """挂载用户已有的代理文件，跳过重复压制。
+    """指定核对台的监看画面放哪个文件（代理 / 原片 / 任意本地视频）。
 
-    代理写进标准 `web_proxies/` 路径（硬链接优先），之后 ``?proxy=1`` 与
-    重启后的自动检测都会把它当成正常代理产物。
+    只记指针，不复制不链接：用户的文件永远留在原地，``?proxy=1`` 直接读它。
     """
     try:
         info = _store(request).attach_proxy(media_id, payload.path)
     except MediaError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return _store(request).describe(info.id)
+
+
+@router.delete("/api/media/{media_id}/proxy", dependencies=[Depends(require_token)])
+def clear_proxy(media_id: str, request: Request) -> dict:
+    """丢掉「监看覆盖」，回到缓存代理 / 原片。只删指针，不碰任何视频文件。"""
+    try:
+        info = _store(request).detach_proxy(media_id)
+    except MediaError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return _store(request).describe(info.id)
 
 

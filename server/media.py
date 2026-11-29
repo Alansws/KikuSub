@@ -63,6 +63,11 @@ class MediaInfo:
     # 代理文件版本（大小 + mtime_ns）：重新导入代理后 URL 上的 `v` 会变，
     # 浏览器不会继续拿旧代理的缓存。空串表示没有代理。
     proxy_version: str = ""
+    # 用户指定的监看文件（「导入代理」选的原片 / 任意本地视频）。只记指针，
+    # 不复制、不链接：`web_proxies/` 里只会出现软件自己压出来的缓存。
+    external_source: Path | None = None
+    # 反映「核对台此刻真正在放哪个文件」的绝对路径，供 Finder 定位用。
+    monitor_path: str = ""
 
     @property
     def suffix(self) -> str:
@@ -86,6 +91,13 @@ class MediaInfo:
         """Chromium 直接播可能黑屏或拖动卡顿；前端据此给手动压制代理的建议（不自动压）。"""
         return bool(self.proxy_reason)
 
+    @property
+    def monitor_kind(self) -> str:
+        """`external` 用户指定 / `proxy` 软件压的缓存 / `source` 原片。"""
+        if self.external_source is not None:
+            return "external"
+        return "proxy" if self.proxy_ready else "source"
+
     def to_dict(self) -> dict:
         return {
             "id": self.id,
@@ -104,6 +116,8 @@ class MediaInfo:
             "proxy_reason": self.proxy_reason,
             "proxy_ready": self.proxy_ready,
             "proxy_version": self.proxy_version,
+            "monitor_path": self.monitor_path or str(self.path),
+            "monitor_kind": self.monitor_kind,
         }
 
 
@@ -250,8 +264,8 @@ class MediaStore:
 
     # -- 查询 ---------------------------------------------------------------
 
-    def proxy_path(self, info: MediaInfo) -> Path | None:
-        """已压好的 480p 代理路径；没有则 None。
+    def cached_proxy_path(self, info: MediaInfo) -> Path | None:
+        """软件自己压出来的 480p 缓存代理；没有则 None。
 
         每次都问一遍磁盘（而不是缓存）：压制任务在另一个线程里写文件，
         缓存会让前端永远看不到「刚压好」这个状态。
@@ -261,15 +275,29 @@ class MediaStore:
         except Exception:
             return None
 
-    def _refresh_proxy(self, info: MediaInfo) -> Path | None:
-        """刷新 ``proxy_ready`` 与 ``proxy_version``，返回当前代理路径。
+    def proxy_path(self, info: MediaInfo) -> Path | None:
+        """监看画面实际要读的文件来源。
 
-        `proxy_version` 取文件大小 + `mtime_ns`：用户重新导入一份代理后前端把
-        它拼到 `?proxy=1&v=…` 上，`<video>` 才会真正换源，而不是继续播旧缓存。
+        用户指定优先（外部视频 / 原片都算合法），其次才是缓存代理；两者都没有
+        才是 None（前端继续播原片）。指针每次都重读：它是**唯一的**外部视频
+        记录，缓存它会让「清除监看覆盖」永远不生效。
+        """
+        external = proxy.read_monitor_source(info.path, self._output_dir)
+        info.external_source = external
+        if external is not None:
+            return external
+        return self.cached_proxy_path(info)
+
+    def _refresh_proxy(self, info: MediaInfo) -> Path | None:
+        """刷新 ``proxy_ready`` / ``proxy_version`` / ``monitor_path``，返回当前来源。
+
+        `proxy_version` 取文件大小 + `mtime_ns`：换一份监看视频后前端把它拼到
+        `?proxy=1&v=…` 上，`<video>` 才会真正换源，而不是继续播旧缓存。
         """
         found = self.proxy_path(info)
         info.proxy_ready = found is not None
         info.proxy_version = ""
+        info.monitor_path = str(found or info.path)
         if found is not None:
             try:
                 stat = found.stat()
@@ -280,27 +308,36 @@ class MediaStore:
         return found
 
     def attach_proxy(self, media_id: str, source_path: str | Path) -> MediaInfo:
-        """把用户已有的代理文件挂到当前媒体上。
+        """指定核对台的监看画面放哪个文件。
 
-        写进标准代理路径后，``proxy_path()`` / ``?proxy=1`` / 重启后的导入
-        都会像自动压制产物一样识别它，不需要在会话里额外维护一份指针。
+        **只写指针**（`{stem}.monitor.json`），源文件一个字节都不碰：
+        用户选原片、选代理、选任意本地视频都是合法选择（2026-11-27 用户要求
+        「画面放什么完全由用户决定」）。``?proxy=1`` 与重启后的 导入都会照它读。
         """
         info = self.get(media_id)
         source = Path(source_path).expanduser()
         try:
             source = source.resolve(strict=True)
         except OSError as exc:
-            raise MediaError(f"代理文件不存在：{source_path}") from exc
+            raise MediaError(f"监看视频不存在：{source_path}") from exc
         if not source.is_file():
             raise MediaError(f"不是普通文件：{source}")
-        if source == info.path:
-            raise MediaError("不能把原片本身当作代理导入")
         if source.suffix.lower() not in VIDEO_SUFFIXES:
-            raise MediaError(f"代理必须是视频文件：{source.suffix or '（无扩展名）'}")
+            raise MediaError(f"监看视频必须是视频文件：{source.suffix or '（无扩展名）'}")
         try:
-            proxy.install_existing_proxy(info.path, source, self._output_dir)
+            proxy.write_monitor_source(info.path, source, self._output_dir)
         except (OSError, ValueError) as exc:
-            raise MediaError(f"导入代理失败：{exc}") from exc
+            raise MediaError(f"切换监看画面失败：{exc}") from exc
+        self._refresh_proxy(info)
+        return info
+
+    def detach_proxy(self, media_id: str) -> MediaInfo:
+        """丢掉用户指定的监看文件，回到缓存代理 / 原片。
+
+        只删指针 json：`web_proxies/` 的缓存与用户的原片 / 外部视频都不动。
+        """
+        info = self.get(media_id)
+        proxy.clear_monitor_source(info.path, self._output_dir)
         self._refresh_proxy(info)
         return info
 

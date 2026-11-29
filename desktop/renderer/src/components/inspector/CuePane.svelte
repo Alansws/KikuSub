@@ -496,9 +496,9 @@
     margin-left: auto;
     height: 20px;
     padding: 0 7px;
-    border: 1px solid var(--line);
+    border: 1px solid var(--btn-line);
     border-radius: 4px;
-    background: var(--raise);
+    background: var(--btn-bg);
     color: var(--ink-2);
     font: inherit;
     font-size: 11px;

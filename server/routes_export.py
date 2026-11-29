@@ -42,6 +42,8 @@ class SubtitleStylePayload(BaseModel):
     margin: float = Field(default=4.5, ge=1.0, le=14.0)
     fill: str = Field(default="#FFFFFF", pattern="^#[0-9a-fA-F]{6}$")
     outline_color: str = Field(default="#000000", pattern="^#[0-9a-fA-F]{6}$")
+    secondary_scale: float = Field(default=0.78, ge=0.55, le=1.10)
+    secondary_fill: str = Field(default="#E6E6E6", pattern="^#[0-9a-fA-F]{6}$")
 
 
 class ExportRequest(BaseModel):
@@ -359,6 +361,7 @@ def export_style_preview(
             text=_sample_text(session, payload.text, payload.track, payload.lang.strip()),
             background=background,
             zoom=payload.zoom,
+            bilingual=(payload.track == "both"),
         )
     except video_export.ExportError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

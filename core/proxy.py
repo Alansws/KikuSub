@@ -15,10 +15,11 @@ H.264 代理。这份代理是「拖动进度条流畅秒开」的前提。
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -28,10 +29,14 @@ from pathlib import Path
 
 from .paths import OUTPUT_DIR, ffmpeg_bin, ffprobe_bin
 from .procutil import CommandCancelled, CommandTimeout, run_command, tail, terminate_process
+from .textio import write_text_atomic
 
 log = logging.getLogger(__name__)
 
 PROXIES_DIR = OUTPUT_DIR / "web_proxies"
+# 用户指定的监看文件**只写指针**，不复制、不链接；指针放在与缓存代理不同的目录，
+# 这样「web_proxies/ 里只有软件自己压出来的缓存」永远成立（退出清理也只看那里）。
+MONITOR_DIR = "monitor"
 MIN_PROXY_BYTES = 50 * 1024
 PROGRESS_INTERVAL_S = 0.3
 
@@ -110,54 +115,111 @@ def get_existing_proxy(media_path: Path, output_dir: Path | None = None) -> Path
     return legacy[0] if legacy else None
 
 
-def install_existing_proxy(
+def monitor_path(media_path: Path, output_dir: Path | None = None) -> Path:
+    """用户指定监看文件的指针路径。
+
+    文件名带片源路径指纹 + 体积：同名的 `EP01.mkv` 放在两个目录里不会互相覆盖，
+    片源被替换后旧指针也不会被当成同一部片（与 `proxy_paths` 的体积字段同口径）。
+    """
+    media_path = Path(media_path)
+    try:
+        resolved = media_path.resolve()
+    except OSError:
+        resolved = media_path.absolute()
+    digest = hashlib.sha1(resolved.as_posix().encode("utf-8")).hexdigest()[:10]
+    base = Path(output_dir) if output_dir else OUTPUT_DIR
+    return base / MONITOR_DIR / f"{media_path.stem}.{digest}.monitor.json"
+
+
+def _resolved_media_key(media_path: Path) -> str:
+    path = Path(media_path)
+    try:
+        return path.resolve().as_posix()
+    except OSError:
+        return path.absolute().as_posix()
+
+
+def write_monitor_source(
     media_path: Path,
     source_path: Path,
     output_dir: Path | None = None,
 ) -> Path:
-    """把用户已有的代理文件挂到当前片源的代理路径上，避免再压一遍。
+    """记下「核对台监看画面放哪个文件」，返回指针文件路径。
 
-    优先硬链接（同盘、零拷贝），跨盘时用符号链接；两者都不可用时才退回复制。
-    正式文件由临时名原子 rename，半成品不会被 ``get_existing_proxy()`` 当成成片。
+    **只写一个 JSON 指针**：源文件一个字节都不碰、不复制、不硬链接。用户选原片、
+    选代理、选任意本地视频都是合法选择（2026-11-27 用户要求「画面放什么完全由
+    用户决定」），所以这里不做「不许选原片」之类的拦截。
 
-    **已有代理时也替换**（2026-11-25 用户报障）：用户点「导入代理…」就是明确要换一份，
-    不能因为旧文件还在就静默复用——否则按钮会变成永远无效的死路。用户选中的若正是
-    当前代理文件，则直接复用，不做无意义的 rename。
+    指针里带 `media_path`：读取时要求与当前媒体完全一致，避免同名片源串台。
     """
     media_path = Path(media_path)
     source = Path(source_path).expanduser()
     try:
         source = source.resolve(strict=True)
     except OSError as exc:
-        raise ValueError(f"代理文件不存在：{source_path}") from exc
+        raise ValueError(f"监看视频不存在：{source_path}") from exc
     if not source.is_file():
         raise ValueError(f"不是普通文件：{source}")
 
-    standard, _ = proxy_paths(media_path, output_dir)
-    if source == standard:
-        if standard.exists() and standard.stat().st_size > MIN_PROXY_BYTES:
-            return standard
-        raise ValueError("代理文件为空或过小，无法作为监看画面")
+    marker = monitor_path(media_path, output_dir)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps(
+        {
+            "version": 1,
+            "media_path": _resolved_media_key(media_path),
+            "source": source.as_posix(),
+            "at": time.time(),
+        },
+        ensure_ascii=False,
+    )
+    write_text_atomic(marker, payload)
+    return marker
 
-    standard.parent.mkdir(parents=True, exist_ok=True)
-    temp = standard.with_name(f"{standard.stem}.importing{standard.suffix}")
-    drop_broken_proxy(temp)
+
+def read_monitor_source(
+    media_path: Path,
+    output_dir: Path | None = None,
+) -> Path | None:
+    """读回用户指定的监看文件；没有 / 损坏 / 不是这部片 / 源文件已被移走都返回 None。
+
+    失效时**不删除任何东西**：用户的文件本来就不归我们管，清掉指针也只会让
+    「文件临时在移动硬盘上」这种情况永久丢失选择。
+    """
+    marker = monitor_path(media_path, output_dir)
     try:
-        try:
-            os.link(source, temp)
-        except OSError:
-            try:
-                os.symlink(source, temp)
-            except OSError:
-                shutil.copyfile(source, temp)
-        os.replace(temp, standard)
-    finally:
-        drop_broken_proxy(temp)
+        data = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if str(data.get("media_path") or "") != _resolved_media_key(media_path):
+        return None
+    raw = str(data.get("source") or "")
+    if not raw:
+        return None
+    source = Path(raw)
+    try:
+        if not source.is_file():
+            return None
+    except OSError:
+        return None
+    return source
 
-    if standard.stat().st_size <= 1024:
-        drop_broken_proxy(standard)
-        raise ValueError("代理文件为空或过小，无法作为监看画面")
-    return standard
+
+def clear_monitor_source(media_path: Path, output_dir: Path | None = None) -> bool:
+    """丢掉「监看覆盖」指针；返回是否真的删掉了东西。
+
+    只删这个 JSON：`web_proxies/` 的缓存与用户的原片 / 外部视频都不动。
+    """
+    marker = monitor_path(media_path, output_dir)
+    try:
+        marker.unlink()
+        return True
+    except FileNotFoundError:
+        return False
+    except OSError:
+        log.warning("监看指针删除失败 | %s", marker, exc_info=True)
+        return False
 
 
 def build_streaming_cmd(media_path: Path, dest: Path) -> tuple[list[str], str, str]:

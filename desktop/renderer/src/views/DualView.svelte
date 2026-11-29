@@ -886,7 +886,7 @@
     gap: 5px;
   }
   .btn.overwrite.safe {
-    background: var(--raise);
+    background: var(--btn-bg);
     border-color: var(--btn-line);
     color: var(--text);
     box-shadow: var(--raise-bevel);
@@ -897,7 +897,7 @@
     color: var(--accent-text);
   }
   .btn.overwrite.danger {
-    background: var(--raise);
+    background: var(--btn-bg);
     border-color: color-mix(in srgb, var(--danger) 34%, var(--separator));
     color: var(--danger);
   }
@@ -1047,7 +1047,7 @@
     letter-spacing: 0.06em;
     text-transform: uppercase;
     color: var(--ink-3);
-    background: var(--raise);
+    background: var(--surface);
     border-bottom: 1px solid var(--line);
     padding-top: 7px;
     padding-bottom: 7px;
@@ -1161,9 +1161,9 @@
     align-items: center;
     justify-content: center;
     gap: 3px;
-    border: 1px solid var(--separator-soft);
+    border: 1px solid var(--btn-line);
     border-radius: 5px;
-    background: var(--raise);
+    background: var(--btn-bg);
     color: var(--text-2);
     font: inherit;
     font-size: 11.5px;

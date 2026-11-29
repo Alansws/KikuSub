@@ -346,7 +346,7 @@ def test_export_styles_lists_presets_and_fonts(ctx) -> None:
     assert "fansub" in keys and "fansub-heavy" in keys
     assert isinstance(body["fonts"], list) and body["fonts"]
     assert body["default"]["font"] and body["default"]["weight"] == "bold"
-    assert set(body["ranges"]) == {"size", "outline", "margin"}
+    assert set(body["ranges"]) == {"size", "outline", "margin", "secondary_scale"}
 
 
 def test_style_preview_returns_png(ctx) -> None:

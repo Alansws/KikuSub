@@ -38,6 +38,8 @@ def test_settings_lists_engines_and_paths(client: TestClient, tmp_path: Path) ->
         assert engine["languages"], engine["key"]
         if engine["key"] in {"whisper", "qwen"}:
             assert engine["languages"] == ["日语"]
+        elif engine["key"] == "parakeet":
+            assert "英语" in engine["languages"]
         else:
             assert "中文" in engine["languages"]
         assert engine["approx_bytes"] > 0

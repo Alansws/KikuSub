@@ -10,6 +10,7 @@
    * 2. 自定义起止时间（`mm:ss` / `h:mm:ss` / 纯秒数都接受）；
    * 3. 显示命中条数（`291 / 899 条`）——与 `core.clip_range` 同一套边界规则。
    */
+  import Icon from './Icon.svelte';
   import { chapters, loadChapters } from '../lib/chapters.svelte';
   import {
     FULL_CLIP,
@@ -112,21 +113,24 @@
 
 <div class="clip-scope" class:compact class:on={scope.end > 0} aria-label={label}>
   <span class="clip-label">{label}</span>
-  <select
-    class="clip-select"
-    value={selectValue}
-    disabled={disabled}
-    onchange={(event) => applySelect(event.currentTarget.value)}
-    title="全片 / 区间章节 / 自定义起止时间；润色、翻译、导出共用这一份"
-  >
-    <option value="full">全片</option>
-    {#each options as option (option.id)}
-      <option value={`chapter:${option.id}`}>
-        {option.title} · {formatClock(option.start)} → {formatClock(option.end)}
-      </option>
-    {/each}
-    <option value="custom">自定义起止时间</option>
-  </select>
+  <span class="clip-select-wrap">
+    <select
+      class="clip-select"
+      value={selectValue}
+      disabled={disabled}
+      onchange={(event) => applySelect(event.currentTarget.value)}
+      title="全片 / 区间章节 / 自定义起止时间；润色、翻译、导出共用这一份"
+    >
+      <option value="full">全片</option>
+      {#each options as option (option.id)}
+        <option value={`chapter:${option.id}`}>
+          {option.title} · {formatClock(option.start)} → {formatClock(option.end)}
+        </option>
+      {/each}
+      <option value="custom">自定义起止时间</option>
+    </select>
+    <Icon name="chevron-down" size={10} />
+  </span>
 
   {#if editing || selectValue === 'custom'}
     <span class="clip-custom">
@@ -173,45 +177,59 @@
   .clip-scope {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--sp-2);
     min-width: 0;
     flex-wrap: wrap;
-    padding: 3px 6px;
-    border: 1px solid var(--well-line);
-    border-radius: 6px;
-    background: var(--well);
-  }
-  /* 紧凑版是页内工具栏的一格：外圈不再画框，但**里面的 select 必须自带边线**，
-     这一点由 .clip-select 的 --well-line 负责。 */
-  .clip-scope.compact {
     padding: 0;
-    border-color: transparent;
+    border: 0;
     background: transparent;
   }
-  .clip-scope.on {
-    border-color: var(--accent-soft);
-    background: var(--accent-soft);
+  .clip-scope.compact {
+    gap: 6px;
   }
   .clip-label {
-    font-size: 11.5px;
+    font-size: 12px;
     color: var(--text-3);
     white-space: nowrap;
   }
+  .clip-select-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    min-width: 0;
+  }
+  .clip-select-wrap > :global(svg) {
+    position: absolute;
+    right: 8px;
+    pointer-events: none;
+    color: var(--ink-3);
+  }
   .clip-select {
+    appearance: none;
+    -webkit-appearance: none;
     font: inherit;
     font-size: 12px;
     height: 28px;
     max-width: 260px;
-    padding: 0 var(--sp-2);
+    padding: 0 var(--sp-6) 0 9px;
     border-radius: var(--rad-control);
-    border: 1px solid var(--well-line);
-    background: var(--well);
+    border: 1px solid var(--btn-line);
+    background: var(--btn-bg);
     color: var(--text);
     transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
   }
-  .clip-select:hover {
+  .clip-select:hover:not(:disabled) {
     border-color: var(--btn-line-hover);
-    background: var(--well-hover);
+    background: var(--btn-bg-hover);
+  }
+  .clip-scope.on .clip-select {
+    border-color: var(--accent-line);
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    font-weight: 500;
+  }
+  .clip-scope.on .clip-select-wrap > :global(svg) {
+    color: var(--accent-text);
   }
   .clip-custom {
     display: inline-flex;

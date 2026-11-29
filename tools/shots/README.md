@@ -41,6 +41,7 @@ KIKUSUB_SHOT_ELECTRON_ARGS=--no-sandbox bash tools/shots/capture_matrix.sh \
 | `verify_dual_scope.mjs` | 双引擎复核的「对照范围」：多章节主稿 636 条 + 只有章节三的 B 220 条时默认聚焦章节三、统计只算本段、「用 B 替换当前范围」不伤前两章、⌘Z 一次退回。**片源必须长过最后一段**（脚本自带 3400s 的 1fps 占位片）。 |
 | `verify_transcribe_clean.mjs` | 转写页不再有「灰底套白框」（`.others` / `.duo` 背景透明 + 1px 发丝线、下拉与胶囊单层）、页头入口有轮廓且对比度达标、整页无尾省略号。 |
 | `verify_import_page.mjs` / `verify_ai_toolbar_controls.mjs` | 各自页面无尾省略号（全站口径的守卫是 `tests/test_ui_label_hygiene.py`）。 |
+| `verify_review_2026_11_27.mjs` | 时间轴体检（CPS/闪轴/死轴/碰撞/间隙、筛选、定位、一键贴齐 + ⌘Z）、校对断点（⌘B / ⇧⌘B / 表格行线 / 刻度记号 / 重开影片从边车恢复 / 导入页摘要）、中文标点宽空格（表格与叠字）、监看胶囊 title、波形 ⌘ 多选右键合并、拖动相邻防碰撞（左右端 + 整体平移，拖动中 == 落盘）。`--theme dark` 出暗色截图。 |
 
 两个新脚本都接受 `KIKUSUB_UI_COMBOS` / `KIKUSUB_SCOPE_COMBOS`（`色板/明暗` 逗号分隔，
 默认 `cobalt/light,catppuccin/light`），截图落在脚本打印的临时目录里。

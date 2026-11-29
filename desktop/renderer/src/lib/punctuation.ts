@@ -58,6 +58,15 @@ export interface TargetOptions {
   ellipsis?: boolean;
   /** 连续重复的语义标点是否折叠成一个（默认 `true`：`，，`→`，`、`。。`→`。`）。 */
   collapse?: boolean;
+  /**
+   * 句中停顿逗号是否换成双全角空格（默认 `true`，2026-11-27 用户口径）。
+   *
+   * 中文字幕里 `来，乖乖把手指含进嘴里` 的逗号像书面文章；排到画面里更要紧的是
+   * 「停一下」的**视觉间隔**，所以换成 `\u3000\u3000`（两个全角空格）。单半角 /
+   * 单全角在多数字体下仍然偏窄，这是用户明确要求「更宽裕」的那一档。
+   * 千分位 `1,000`、小数 `3.14`、英文 `Hello, world` 一律不动；英文行整行不换。
+   */
+  pause?: boolean;
 }
 
 export interface CleanOptions {
@@ -134,6 +143,13 @@ const CLOSER_CLASS = `[${CLOSERS}]`;
  */
 const TAIL_ONLY = /^[ \u3000]*(?:[」』）】》〉、，。．｡､,.…⋯‥])*[ \u3000]*$/u;
 
+/**
+ * 「这一行还有没有真正的内容」：字母 / 数字 / 假名 / 汉字任意一个即可。
+ *
+ * 用来兜「只剩标点与成对引号」的行（`「」` 不是空串，但同样不该出现在字幕里）。
+ */
+const HAS_CONTENT = /[\p{L}\p{N}]/u;
+
 /** 紧邻英文 / 数字时不能硬删，否则两个词会粘成一个（`Thank youまたね`）。 */
 const ALNUM = /[0-9A-Za-z]/;
 
@@ -186,6 +202,59 @@ const TARGET_DUP = new RegExp(`(${TARGET_EDGE_CLASS})\\1+`, 'gu');
 /** 英文缩写点 `A.I.` / `U.S.` 的行尾保护（只在 `lang=en` 时生效）。 */
 const TARGET_ACRONYM_TAIL = /(?:[A-Za-z]\.){2,}$/u;
 
+/**
+ * 行首省略号：`…就让你` / `……可是`。日语转写与中文译文都常这么起句，字幕里
+ * 开头挂一串点只会让画面显脏。**只认真正在行首的**：`「…そう」` 里省略号在
+ * 引号内侧，不当行首处理（成对引号 / 括号不误伤）。
+ */
+const TARGET_ELL_LEAD = /^[ \u3000]*(?:(?:…+|⋯+|‥+|\.{3,})[ \u3000]*)+/u;
+
+/** 行尾破折号：`——` / `—` / `―` / `–`（可带尾部空白）。只清句尾那一截。 */
+const TARGET_DASH_TAIL = /(?:[ \u3000]*[—―–]+[ \u3000]*)+$/u;
+
+/** 是不是中文 / 日文行：只有含汉字或假名时才把句中逗号当「停顿」。 */
+const TARGET_CJK = /[\u3040-\u30ff\u3400-\u9fff]/u;
+
+/** 双全角空格：中文字幕里「换气停顿」的视觉间隔。 */
+export const WIDE_PAUSE = '\u3000\u3000';
+
+/** 千分位保护占位（`1,000` / `1，000`）。 */
+const T_PAUSE = '\uE020';
+const T_PAUSE_END = '\uE021';
+/** 已有的双全角空格占位：它是有意的「停顿」，不能被空白归一压成一个。 */
+const T_WIDE = '\uE022';
+const T_WIDE_END = '\uE023';
+
+/**
+ * 句中停顿逗号 → 双全角空格。
+ *
+ * 全角 `，` 无条件换；半角 `,` 只在**两侧都不是英文 / 数字**时换——`1,000`、
+ * `3,14`、`Hello, world` 里的逗号必须原样留着。返回转换了几处（统计用）。
+ */
+function widePauseCommas(text: string): { text: string; count: number } {
+  const saved: string[] = [];
+  let s = text.replace(/(?<=\d)[,，](?=\d{3}(?:\D|$))/gu, (mark: string) => {
+    saved.push(mark);
+    return `${T_PAUSE}${saved.length - 1}${T_PAUSE_END}`;
+  });
+  let count = 0;
+  s = s.replace(/[ \u3000]*，[ \u3000]*/gu, () => {
+    count += 1;
+    return WIDE_PAUSE;
+  });
+  s = s.replace(/(?<![0-9A-Za-z])[ \u3000]*,[ \u3000]*(?![0-9A-Za-z])/gu, () => {
+    count += 1;
+    return WIDE_PAUSE;
+  });
+  if (saved.length) {
+    s = s.replace(
+      new RegExp(`${T_PAUSE}(\\d+)${T_PAUSE_END}`, 'gu'),
+      (_: string, index: string) => saved[Number(index)],
+    );
+  }
+  return { text: s, count };
+}
+
 /** 内部占位符：受保护的英文缩写点 / 句中英文省略号。 */
 const T_ACRONYM = '\uE010';
 const T_DOTS = '\uE011';
@@ -236,6 +305,12 @@ function stripTargetTail(
       removed += countTargetMarks(chunk);
       return '';
     });
+    // 句尾遗留的破折号（`——` / `—`）也是脏字符：它只是转写 / 翻译时拖出来的
+    // 尾巴，不是语气。行首的双人对话标识 `- ` 是半角连字符 + 空格，不受影响。
+    s = s.replace(TARGET_DASH_TAIL, (chunk: string) => {
+      removed += 1;
+      return '';
+    });
     if (guard) s = s.split(T_ACRONYM).join(guard);
     if (keptDots.length) {
       s = s.replace(
@@ -261,10 +336,20 @@ function cleanTargetLine(line: string, opts: CleanOptions): CleanedLine {
   let end = 0;
   let mid = 0;
 
-  s = s.replace(TARGET_LEAD, (chunk: string) => {
-    end += countTargetMarks(chunk);
-    return '';
-  });
+  // 行首省略号 + 行首标点：`…就让你` / `，…就让你` 都清干净。
+  // 跑两轮是因为顺序可能互换（先有逗号再有省略号），一轮会留下其中一个。
+  for (let pass = 0; pass < 2; pass += 1) {
+    const before = s;
+    s = s.replace(TARGET_ELL_LEAD, () => {
+      end += 1;
+      return '';
+    });
+    s = s.replace(TARGET_LEAD, (chunk: string) => {
+      end += countTargetMarks(chunk);
+      return '';
+    });
+    if (s === before) break;
+  }
   const tail = stripTargetTail(s, { ellipsis: stripEllipsis, english });
   s = tail.text;
   end += tail.removed;
@@ -287,11 +372,33 @@ function cleanTargetLine(line: string, opts: CleanOptions): CleanedLine {
   }
 
   // 空白：连续 2 个以上压成一个（中文不加空格，英文单词之间的单个空格保留）。
+  // **双全角空格是例外**：它是上一轮清理落下的「停顿」，压成一个会让
+  // 「清理两次」把间距吞掉（幂等性）。先摘成占位符，收完空白再放回去。
+  const wideRuns: string[] = [];
+  s = s.replace(/\u3000{2,}/gu, () => {
+    wideRuns.push(WIDE_PAUSE);
+    return `${T_WIDE}${wideRuns.length - 1}${T_WIDE_END}`;
+  });
   s = s.replace(/[ \u3000]{2,}/gu, () => {
     mid += 1;
     return ' ';
   });
   s = s.replace(/^[ \u3000]+|[ \u3000]+$/gu, '');
+  if (wideRuns.length) {
+    s = s.replace(
+      new RegExp(`${T_WIDE}(\\d+)${T_WIDE_END}`, 'gu'),
+      (_: string, index: string) => wideRuns[Number(index)],
+    );
+  }
+
+  // 句中停顿逗号 → 双全角空格。必须放在空白归一之后：否则 `\u3000\u3000`
+  // 会被「连续空白压成一个」那条规则吃掉，用户点了看起来毫无变化。
+  const pause = opts.target?.pause !== false;
+  if (pause && !english && TARGET_CJK.test(s)) {
+    const wide = widePauseCommas(s);
+    s = wide.text.replace(/^[ \u3000]+|[ \u3000]+$/gu, '');
+    mid += wide.count;
+  }
 
   if (!s.trim()) return { text: original, end: 0, mid: 0, reverted: true };
   return { text: s, end, mid, reverted: false };
@@ -314,6 +421,15 @@ function markBySubsequence(original: string, cleaned: string): { text: string; h
     if (cursor < cleaned.length && original[i] === cleaned[cursor]) {
       push(original[i], false);
       cursor += 1;
+    } else if (
+      cursor < cleaned.length &&
+      (original[i] === '，' || original[i] === ',') &&
+      /[ \u3000]/u.test(cleaned[cursor])
+    ) {
+      // 句中逗号被换成「双全角空格」：原字符标成这次被处理掉的（预览里点红），
+      // 两个全角空格在「清理后」那一行按空白上色（`newSegments`）。
+      push(original[i], true);
+      while (cursor < cleaned.length && /[ \u3000]/u.test(cleaned[cursor])) cursor += 1;
     } else if (
       cursor < cleaned.length &&
       original[i] !== cleaned[cursor] &&
@@ -348,12 +464,15 @@ export function cleanLine(line: string, opts: CleanOptions = {}): CleanedLine {
 
   let s = line;
 
-  // 1. 省略号：行尾的清掉（默认口径），句中的摘成占位符留着。
+  // 1. 省略号：行首 / 行尾的清掉（默认口径），句中的摘成占位符留着。
+  //    行首的 `…就让你` 与行尾的 `そうか…` 一样是断句噪音；句中（`あの…そう`）
+  //    是语气，保留。`「…そう」` 里的省略号在引号内侧，不算行首。
   const kept: string[] = [];
   s = s.replace(ELLIPSIS_RUN, (m: string, offset: number, whole: string) => {
     const atTail = TAIL_ONLY.test(whole.slice(offset + m.length));
-    if (ellMode === 'all' || (ellMode === 'trailing' && atTail)) {
-      if (atTail) end += 1;
+    const atHead = /^[ \u3000]*$/u.test(whole.slice(0, offset));
+    if (ellMode === 'all' || (ellMode === 'trailing' && (atTail || atHead))) {
+      if (atTail || atHead) end += 1;
       else mid += 1;
       return '';
     }
@@ -380,6 +499,13 @@ export function cleanLine(line: string, opts: CleanOptions = {}): CleanedLine {
   });
   s = s.replace(new RegExp(`(?:${edge})+$`, 'g'), (m: string) => {
     end += countMarks(m);
+    return '';
+  });
+
+  // 3.5 行尾破折号：`——` / `—` 是转写拖出来的尾巴，不是语气。
+  //     行首的 `- ` 双人对话标识是半角连字符，不在这条规则里。
+  s = s.replace(/(?:[ \u3000]*[—―–]+)+[ \u3000]*$/gu, (m: string) => {
+    end += 1;
     return '';
   });
 
@@ -424,8 +550,12 @@ export function cleanLine(line: string, opts: CleanOptions = {}): CleanedLine {
   s = s.replace(new RegExp(`${S_ELL}(\\d+)${S_ELL_END}`, 'g'), (_, i: string) => kept[Number(i)]);
   s = s.split(S_DOT).join('.').split(S_COMMA).join(',');
 
-  // 9. 保底：清完是空的，说明这一行只有标点。保留原文，绝不产出空字幕。
-  if (!s.trim()) {
+  // 9. 保底：清完只剩标点 / 成对引号，说明这一行本来就只有符号。
+  //    保留原文，绝不产出空字幕或一对空引号——`「…」` 清掉省略号后会变成
+  //    `「」`（`」` 是收尾括号，绕过了「空行」判断），观众看到的是两个空引号。
+  //    2026-11-27 复核修正：判据从「trim 后为空」放宽到「没有任何字母 / 数字 /
+  //    假名 / 汉字」，`「吸って…」` 这类有内容的行照旧只清省略号。
+  if (!s.trim() || !HAS_CONTENT.test(s)) {
     return { text: original, end: 0, mid: 0, reverted: true };
   }
   return { text: s, end, mid, reverted: false };
@@ -503,8 +633,17 @@ export function markedSpans(
     const ell = ELLIPSIS_AT.exec(rest);
     if (ell) {
       const atTail = TAIL_ONLY.test(text.slice(i + ell[0].length));
-      push(ell[0], ellMode === 'all' || (ellMode === 'trailing' && atTail));
+      const atHead = /^[ \u3000]*$/u.test(text.slice(0, i));
+      push(ell[0], ellMode === 'all' || (ellMode === 'trailing' && (atTail || atHead)));
       i += ell[0].length;
+      continue;
+    }
+    // 行尾破折号：整段连续破折号一起标（`——` 不能只标前一个）。
+    const dash = /^[—―–]+/u.exec(text.slice(i));
+    if (dash) {
+      const after = text.slice(i + dash[0].length);
+      push(dash[0], /^[ \u3000]*$/u.test(after));
+      i += dash[0].length;
       continue;
     }
     const ch = text[i];

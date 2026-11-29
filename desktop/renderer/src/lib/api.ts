@@ -27,6 +27,10 @@ export interface MediaInfo {
   proxy_ready: boolean;
   /** 代理文件版本（大小 + mtime）；重新导入代理后 URL 会带上它来避开缓存。 */
   proxy_version?: string;
+  /** 核对台此刻真正在播的文件绝对路径（Finder 定位用）。缺省 = 原片。 */
+  monitor_path?: string;
+  /** 监看来源：`external` 用户指定 / `proxy` 软件压的缓存 / `source` 原片。 */
+  monitor_kind?: 'external' | 'proxy' | 'source';
 }
 
 export interface EngineInfo {
@@ -203,6 +207,8 @@ export interface SubtitleStylePayload {
   margin: number;
   fill: string;
   outline_color: string;
+  secondary_scale?: number;
+  secondary_fill?: string;
 }
 
 export interface ExportStylePreset {
@@ -229,6 +235,7 @@ export interface ExportStyleOptions {
     size: [number, number];
     outline: [number, number];
     margin: [number, number];
+    secondary_scale?: [number, number];
   };
   fonts_ok: boolean;
   font_error: string;
@@ -318,6 +325,21 @@ export interface ReviewSource {
   apply?: string;
 }
 
+/**
+ * 校对断点：全片唯一的一条「我精校到哪了」的水位线。
+ *
+ * `time` 是真正用于 seek 的准绳；`cue_index/cue_start/cue_end/text` 是当时那一句的
+ * 身份快照，字幕被删改 / 切割后前端按「下标 → 时间 → 文本」就近落回。
+ */
+export interface ReviewBookmark {
+  time: number;
+  cue_index: number;
+  cue_start: number;
+  cue_end: number;
+  text: string;
+  at: number;
+}
+
 /** 服务端返回的字幕快照。`undo_label` / `redo_label` 用于按钮提示与历史列表。 */
 export interface CueSnapshot {
   cues: Cue[];
@@ -339,6 +361,8 @@ export interface CueSnapshot {
    * 前端只就地改本地 base，不重拉译文轨（避免回灌正在编辑的输入框）。
    */
   rebased?: Record<string, number[]>;
+  /** 当前会话的校对断点；`null` / 缺省 = 还没设置。随历史一起回滚。 */
+  bookmark?: ReviewBookmark | null;
 }
 
 /** 历史时间线上的一步。past=可点回去；current=当前状态；undone=可重做。 */
@@ -449,6 +473,7 @@ export interface DraftInfo {
   path: string;
   count: number;
   saved_at: number;
+  translation_langs?: string[];
 }
 
 /** AI 提案里的一条：只有序号与文本，**没有时间码**（见开发文档 D-1）。 */
@@ -1119,14 +1144,45 @@ export const api = {
 
   getMedia: (id: string) => req<MediaInfo>(`/api/media/${id}`),
 
-  /** 挂载用户已有的代理文件，跳过重复压制。 */
+  /** 指定核对台监看画面放哪个文件（代理 / 原片 / 任意本地视频），只记指针。 */
   attachProxy: (mediaId: string, path: string) =>
     req<MediaInfo>(`/api/media/${mediaId}/proxy`, {
       method: 'POST',
       body: JSON.stringify({ path }),
     }),
 
+  /** 丢掉「监看覆盖」，回到缓存代理 / 原片。只删指针，不碰任何视频文件。 */
+  detachProxy: (mediaId: string) =>
+    req<MediaInfo>(`/api/media/${mediaId}/proxy`, { method: 'DELETE' }),
+
   listMedia: () => req<{ items: MediaInfo[] }>('/api/media'),
+
+  getRecentStatus: (paths: string[]) =>
+    req<{
+      items: Record<
+        string,
+        {
+          exists: boolean;
+          draft_count: number;
+          draft_saved_at: number;
+          translation_langs: string[];
+          alt_exists: boolean;
+          chapter_count: number;
+        }
+      >;
+    }>('/api/media/recent-status', {
+      method: 'POST',
+      body: JSON.stringify({ paths }),
+    }),
+
+  relinkMedia: (oldPath: string, newPath: string) =>
+    req<{ ok: boolean; old_path: string; new_path: string; migrated: string[] }>(
+      '/api/media/relink',
+      {
+        method: 'POST',
+        body: JSON.stringify({ old_path: oldPath, new_path: newPath }),
+      },
+    ),
 
   peaks: (
     id: string,
@@ -1281,9 +1337,16 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  /** 按路径导入 SRT / VTT，整表替换核对基线。 */
+  /** 按路径导入 SRT / VTT，整表替换核对基线（支持双语自动拆分与草稿伴生译文）。 */
   importCues: (path: string) =>
-    req<CueSnapshot & { source: string }>('/api/cues/import', {
+    req<
+      CueSnapshot & {
+        source: string;
+        translations?: string[];
+        bilingual_imported?: boolean;
+        translation_lang?: string;
+      }
+    >('/api/cues/import', {
       method: 'POST',
       body: JSON.stringify({ path }),
     }),
@@ -1350,6 +1413,17 @@ export const api = {
   /** 50 步可回溯历史（字幕 / 译文 / 质检 / 导出设置 / AI 草稿共用）。 */
   getCueHistory: () => req<CueHistory>('/api/cues/history'),
 
+  // ---- 校对断点（进度书签）----
+  /** 标记 / 推进断点：服务端记一步统一历史，⌘Z 可退回上一处。 */
+  setBookmark: (bookmark: Omit<ReviewBookmark, 'at'> & { at?: number; label?: string }) =>
+    req<CueSnapshot>('/api/bookmark', {
+      method: 'POST',
+      body: JSON.stringify(bookmark),
+    }),
+
+  /** 清除断点（同样进历史，可 ⌘Z 撤回）。 */
+  clearBookmark: () => req<CueSnapshot>('/api/bookmark', { method: 'DELETE' }),
+
   /** 双语「全部替换」：原文 + 译文一次提交，只压一步历史。 */
   replaceAll: (body: {
     label?: string;
@@ -1382,13 +1456,14 @@ export const api = {
     }),
 
   exportCues: (
-    format: 'SRT' | 'VTT' | 'TXT',
+    format: 'SRT' | 'ASS' | 'VTT' | 'TXT',
     opts: {
       track?: TrackMode;
       lang?: string;
       clipStart?: number;
       clipEnd?: number;
       clipLabel?: string;
+      style?: SubtitleStylePayload;
     } = {},
   ) =>
     req<{
@@ -1413,6 +1488,7 @@ export const api = {
         clip_start: opts.clipStart ?? 0,
         clip_end: opts.clipEnd ?? 0,
         clip_label: opts.clipLabel ?? '',
+        ...(opts.style ? { style: opts.style } : {}),
       }),
     }),
 
@@ -1422,7 +1498,9 @@ export const api = {
   saveDraft: () => req<DraftInfo>('/api/cues/draft', { method: 'POST' }),
 
   restoreDraft: () =>
-    req<CueSnapshot & { source: string }>('/api/cues/draft/restore', { method: 'POST' }),
+    req<CueSnapshot & { source: string; translations?: string[] }>('/api/cues/draft/restore', {
+      method: 'POST',
+    }),
 
   // ---- 报告 / 质检 ----
   // ---- 设置 / 引擎 / 诊断 ----
@@ -2096,6 +2174,30 @@ export const api = {
       review_source?: ReviewSource | null;
       qa: Record<string, any>;
     }>('/api/qa/action', { method: 'POST', body: JSON.stringify(cmd) }),
+
+  // ---- 项目专名词表 ---------------------------------------------------------
+  glossary: () =>
+    req<{
+      entries: { src: string; dst: string; note: string }[];
+      count: number;
+      media_path: string;
+    }>('/api/glossary'),
+
+  saveGlossary: (entries: { src: string; dst: string; note?: string }[]) =>
+    req<{
+      entries: { src: string; dst: string; note: string }[];
+      count: number;
+      media_path: string;
+    }>('/api/glossary', {
+      method: 'POST',
+      body: JSON.stringify({ entries }),
+    }),
 };
+
+export interface GlossaryEntry {
+  src: string;
+  dst: string;
+  note: string;
+}
 
 export { ApiError };

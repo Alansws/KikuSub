@@ -13,7 +13,7 @@
   import CapabilityMeter from './CapabilityMeter.svelte';
   import EngineDetails from './EngineDetails.svelte';
   import type { EngineInfo } from '../../../lib/api';
-  import { engineMetrics } from '../../../lib/settings/engineMetrics';
+  import { engineHighlights, engineMetrics } from '../../../lib/settings/engineMetrics';
   import { formatBytes } from '../../../lib/time';
 
   let {
@@ -39,6 +39,7 @@
   let open = $state(false);
 
   const metrics = $derived(engineMetrics(engine.key));
+  const highlights = $derived(engineHighlights(engine.key));
   const downloading = $derived(download?.status === 'running');
   const failed = $derived(download?.status === 'error');
   const sizeText = $derived(
@@ -56,6 +57,13 @@
           {engine.label}
         </div>
         <div class="card-purpose">{engine.purpose}</div>
+        {#if engine.languages?.length}
+          <div class="card-langs" aria-label="支持语种">
+            {#each engine.languages as lang (lang)}
+              <span class="lang-pill">{lang}</span>
+            {/each}
+          </div>
+        {/if}
       </div>
       <div class="card-badges">
         {#if active && engine.enabled}
@@ -84,6 +92,15 @@
             tone={metric.tone}
             detail={metric.detail}
           />
+        {/each}
+      </div>
+    {:else if highlights.length}
+      <div class="caps specs">
+        {#each highlights as spec (spec.key)}
+          <div class="spec-row">
+            <span class="spec-k">{spec.label}</span>
+            <span class="spec-v">{spec.value}</span>
+          </div>
         {/each}
       </div>
     {/if}
@@ -208,6 +225,24 @@
     line-height: 19px;
     color: var(--ink-2);
   }
+  .card-langs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+    margin-top: var(--sp-2);
+  }
+  .lang-pill {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: var(--rad-control);
+    background: var(--fill);
+    color: var(--text-2);
+    font-size: 11px;
+    line-height: 1;
+    white-space: nowrap;
+  }
   .state-dot {
     width: 6px;
     height: 6px;
@@ -248,6 +283,27 @@
     flex-direction: column;
     gap: var(--sp-2);
     margin-top: var(--sp-4);
+  }
+  .specs {
+    gap: 6px;
+  }
+  .spec-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    font-size: 11px;
+    line-height: 16px;
+  }
+  .spec-k {
+    color: var(--text-3);
+    white-space: nowrap;
+  }
+  .spec-v {
+    color: var(--text-2);
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
   /* 引擎说明（适用场景）：提到 13/19，clamp 放宽到 3 行避免裁字。 */
   .card-note {

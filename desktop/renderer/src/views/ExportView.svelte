@@ -1,9 +1,9 @@
 <script lang="ts">
   /**
-   * 交付页：字幕导出 + 成片导出。
+   * 交付页：字幕导出 + 成片导出（macOS 双栏工作台 + 底部固定执行栏）。
    *
-   * 成片导出不要求用户先导出 SRT、再打开剪辑软件：当前时间轴与译文轨已经在内存里，
-   * 这里直接选分辨率/码率/烧录或软字幕，跑完就得到一个可以发的文件。
+   * 左侧放字幕文件与成片配置，右侧常驻 16:9 画面预览与实时估算，
+   * 底部固定 Dock 常驻「开始导出」，1360×838 首屏即可完成全部核心配置并直达导出。
    */
   import { pickVideoExportDir } from '../lib/mediaPath';
   import { onMount } from 'svelte';
@@ -25,12 +25,12 @@
     resetExportStyle,
     scheduleExportPlan,
     scheduleStylePreview,
+    setExportChapters,
     setExportLang,
     setExportMode,
     setExportOutDir,
     setExportQuality,
     setExportResolution,
-    setExportChapters,
     setExportSrt,
     setExportTrack,
     setPreviewText,
@@ -41,10 +41,10 @@
     updateExportStyle,
   } from '../lib/store.svelte';
   import { chapterCount } from '../lib/chapters.svelte';
-  import { clipSpan, clipLength, formatRange } from '../lib/clipRange';
+  import { clipLength, clipSpan, formatRange } from '../lib/clipRange';
   import { formatBytes, formatDuration, tcShort } from '../lib/time';
 
-  let subFormat = $state<'SRT' | 'VTT' | 'TXT'>('SRT');
+  let subFormat = $state<'SRT' | 'ASS' | 'VTT' | 'TXT'>('SRT');
   let subTrack = $state<'source' | 'target' | 'both'>('source');
   let subLang = $state('zh-Hans');
   let lastSubtitle = $state('');
@@ -53,12 +53,8 @@
 
   const translationLangs = $derived(Object.keys(app.translations).sort());
   const hasTranslations = $derived(translationLangs.length > 0);
-  /**
-   * 没有译文轨时「译文 / 双语」只能置灰。提示**只在页头出现一次**（Step 4.3）：
-   * 原来字幕段与成片段各写一句，同一件事在一屏里说两遍，还带着旧导航名
-   * 「AI 处理 → 翻译」（现在叫 04 交付 → 双语翻译）。
-   */
-  const NO_TRANSLATION_HINT = '还没有译文轨：先到「双语翻译」生成并应用一版，这里才能选译文 / 双语。';
+  const NO_TRANSLATION_HINT =
+    '还没有译文轨：先到「双语翻译」生成并应用一版，这里才能选译文 / 双语。';
   const selectedTranslation = $derived(
     exporter.track === 'source' ? null : (app.translations[exporter.lang] ?? null),
   );
@@ -72,14 +68,25 @@
   function setPreset(key: string) {
     setExportQuality(key as 'small' | 'balanced' | 'high' | 'ultra');
   }
+
   const plan = $derived(exporter.plan);
+  const modesList = $derived(
+    exporter.options?.modes ?? [
+      { key: 'burn', label: '烧录硬字幕', hint: '字幕画进画面，全平台通用' },
+      { key: 'soft', label: '软字幕 MP4', hint: '独立字幕轨，播放器可开关' },
+      { key: 'copy', label: '仅封装', hint: '不重编码，几秒无损输出' },
+    ],
+  );
   const presetCards = $derived(
     exporter.options?.presets ?? [
-      { key: 'small', label: '小', factor: 0.55, crf: 25, hint: '文件最小，适合发群/传网盘。' },
+      { key: 'small', label: '小', factor: 0.55, crf: 25, hint: '文件最小，适合发群或传网盘。' },
       { key: 'balanced', label: '甜点', factor: 1, crf: 21, hint: '速度、画质、体积的平衡点。' },
       { key: 'high', label: '高', factor: 1.6, crf: 18, hint: '保留更多纹理与暗部细节。' },
       { key: 'ultra', label: '极高', factor: 2.4, crf: 15, hint: '接近源画质的收藏档。' },
     ],
+  );
+  const activePresetHint = $derived(
+    presetCards.find((p) => p.key === exporter.preset)?.hint ?? '',
   );
 
   onMount(() => {
@@ -94,7 +101,6 @@
     } else {
       exporter.lang = app.trackLang;
     }
-    // 用户在核对台看的是双语/译文时，交付页默认沿用同一轨，少点一次。
     if (app.track !== 'source' && app.translations[app.trackLang]?.texts.length) {
       exporter.track = app.track;
       subTrack = app.track;
@@ -106,8 +112,6 @@
   });
 
   $effect(() => {
-    // 译文轨是异步载入的：载入后如果当前语种不在列表里，自动落到第一个可用语种，
-    // 否则 <select> 会显示空白，导出按钮也一直禁用。
     const langs = translationLangs;
     if (!langs.length) return;
     if (!langs.includes(exporter.lang)) exporter.lang = langs[0];
@@ -115,7 +119,6 @@
   });
 
   $effect(() => {
-    // 只跟踪影响规划结果的字段；outDir 不参与估算，避免读写循环。
     void app.media?.id;
     void exporter.mode;
     void exporter.track;
@@ -127,25 +130,41 @@
   });
 
   $effect(() => {
-    // 换片/切换字幕轨/切回烧录模式后重渲一次预览；样式本身的改动由 updateExportStyle 触发。
     void app.media?.id;
     void exporter.mode;
     void exporter.track;
     void exporter.lang;
     void exporter.stylesLoaded;
-    if (mounted && app.connected && burnMode && exporter.stylesLoaded) scheduleStylePreview(140);
+    void subFormat;
+    if (mounted && app.connected && showStyleEditor && exporter.stylesLoaded) {
+      scheduleStylePreview(140);
+    }
   });
 
+  const burnMode = $derived(exporter.mode === 'burn');
+  const showStyleEditor = $derived(burnMode || subFormat === 'ASS');
+  const showBilingualStyle = $derived(
+    exporter.track === 'both' || (subFormat === 'ASS' && subTrack === 'both'),
+  );
   const estimated = $derived(
-    plan
-      ? `${formatBytes(plan.estimated_bytes)} · ${formatDuration(plan.estimated_seconds)}`
-      : '—',
+    plan ? `${formatBytes(plan.estimated_bytes)} · ${formatDuration(plan.estimated_seconds)}` : '—',
   );
   const outLabel = $derived(
     exporter.mode === 'copy'
-      ? '不重编码，几秒完成'
+      ? '不重编码 · 原始画质'
       : `${plan?.width ?? '—'}×${plan?.height ?? '—'} · ${((plan?.video_bitrate ?? 0) / 1_000_000).toFixed(1)} Mbps`,
   );
+  const dockSummary = $derived.by(() => {
+    if (!app.media) return '字幕文件可随时导出 · 成片导出需先导入媒体';
+    const modeLabel = modesList.find((m) => m.key === exporter.mode)?.label ?? '导出成片';
+    const trackLabel =
+      exporter.track === 'both' ? '双语' : exporter.track === 'target' ? '译文' : '原文';
+    const spec =
+      exporter.mode === 'copy'
+        ? '无损封装'
+        : `${plan?.width ? `${plan.height}p` : exporter.resolution} · ${presetCards.find((p) => p.key === exporter.preset)?.label ?? exporter.preset}`;
+    return `${modeLabel} · ${trackLabel} · ${spec}${plan ? ` · ≈ ${estimated}` : ''}`;
+  });
 
   const stylePresets = $derived(exporter.styles?.presets ?? []);
   const styleFonts = $derived(exporter.styles?.fonts ?? []);
@@ -161,16 +180,14 @@
       size: [0.7, 1.6] as [number, number],
       outline: [0, 2.4] as [number, number],
       margin: [1, 14] as [number, number],
+      secondary_scale: [0.55, 1.1] as [number, number],
     },
   );
-  const burnMode = $derived(exporter.mode === 'burn');
-  /** 片段范围：字幕导出与成片导出共用同一份（store 的 exporter.clip）。 */
+  const secScaleRange = $derived(styleRanges.secondary_scale ?? ([0.55, 1.1] as [number, number]));
+
   const scoped = $derived(exporter.clip.end > 0);
   const scopeSpan = $derived(clipSpan(app.cues, exporter.clip));
   const scopeLength = $derived(clipLength(exporter.clip, app.media?.duration || 0));
-  const scopeTitle = $derived(
-    scoped ? `${exporter.clip.label ? `${exporter.clip.label} · ` : ''}${formatRange(exporter.clip)}` : '',
-  );
 
   function sameNumber(a: number, b: number): boolean {
     return Math.abs(a - b) < 0.005;
@@ -194,10 +211,6 @@
   const matchedPreset = $derived(
     stylePresets.find((preset) => styleMatches(preset.style))?.key ?? '',
   );
-
-  function resetStyle() {
-    resetExportStyle();
-  }
 
   function setWeight(key: string) {
     updateExportStyle({ weight: key as SubtitleStylePayload['weight'] });
@@ -255,611 +268,657 @@
   }
 
   function again() {
-    // 保留导出位置：用户选的文件夹不属于「这一次导出的设置」
     resetExportPanel({ record: true, keepOutDir: true });
     void refreshExportPlan();
   }
 </script>
 
 <div class="export-view">
-  <PageHeader
-    title="导出"
-    subtitle="字幕和成片都从这里走。成片导出直接使用当前时间轴与译文轨，不用再打开剪辑软件。"
-  >
-    <button class="btn ghost" onclick={() => setView('report')} title="查看本次转写的任务详报">
-      <Icon name="doc" size={11} />任务详报
-    </button>
-    <button class="btn ghost" onclick={() => setView('review')}>
-      <Icon name="listcheck" size={11} />回到核对台
-    </button>
-  </PageHeader>
-
-  {#if !hasTranslations}
-    <p class="track-note" role="status">
-      <Icon name="warn" size={11} />
-      <span>{NO_TRANSLATION_HINT}</span>
-      <button class="btn soft sm accent" onclick={() => setView('translate')}>
-        去双语翻译
-      </button>
-    </p>
-  {/if}
-
-  <div class="range-row">
-    <ClipScopePicker label="导出范围" disabled={exporter.running} />
-    <span class="range-hint">
-      {#if scoped}
-        只导出这一段：音视频按 {formatRange(exporter.clip)} 裁剪，字幕与章节平移到 0 起；
-        字幕文件与成片的名字都会带范围标签，不会覆盖整片成片。
-      {:else}
-        全片导出。选一段章节或自定义起止时间即可只导出这一段（字幕与章节自动归零）。
-      {/if}
-    </span>
-  </div>
-
-  <!-- 字幕交付 -->
-  <section class="sec subtitle-sec">
-    <div class="sec-head">
-      <div>
-        <div class="sec-title">字幕文件</div>
-        <div class="sec-desc">
-          写到你设置的导出文件夹；双语按官方双语 SRT 的写法，同一时间轴下原文、译文各一条，
-          译文缺失的条目不会留空行。
-        </div>
-      </div>
-      <span class="cue-count">
-        {#if scoped}
-          {scopeSpan.count} / {app.cues.length} 条
-        {:else}
-          {app.cues.length} 条
-        {/if}
-      </span>
-    </div>
-    <div class="sub-row">
-      <div class="seg">
-        <button class:on={subTrack === 'source'} onclick={() => (subTrack = 'source')}>原文</button>
-        <button class:on={subTrack === 'target'} onclick={() => (subTrack = 'target')} disabled={!hasTranslations}>
-          译文
-        </button>
-        <button class:on={subTrack === 'both'} onclick={() => (subTrack = 'both')} disabled={!hasTranslations}>
-          双语
-        </button>
-      </div>
-      <select class="select" bind:value={subFormat} title="字幕格式">
-        <option value="SRT">SRT</option>
-        <option value="VTT">VTT</option>
-        <option value="TXT">TXT</option>
-      </select>
-      {#if subTrack !== 'source'}
-        <select class="select" bind:value={subLang} title="字幕译文语种">
-          {#each translationLangs as lang (lang)}
-            <option value={lang}>{lang}</option>
-          {/each}
-        </select>
-      {/if}
-      <!-- 主操作：字幕和成片是两条独立导出路径，各自有一个主按钮。
-           「导出字幕」此前是白底普通按钮，和旁边的选择器挤在一起，
-           成了全页强调色面积只有 0.08% 的原因之一。 -->
-      <button
-        class="btn primary"
-        onclick={exportSubtitle}
-        disabled={!app.cues.length || subBusy || (scoped && !scopeSpan.count)}
+  <div class="export-scroll">
+    <div class="export-wrap">
+      <PageHeader
+        title="导出"
+        subtitle="字幕文件和成片导出共用当前时间轴与译文轨，不用再打开剪辑软件。"
       >
-        <Icon name="export" size={11} />{subBusy ? '导出中…' : scoped ? '导出本段字幕' : '导出字幕'}
-      </button>
-      <div class="spacer"></div>
-      {#if lastSubtitle}
-        <button class="path-link mono" title={lastSubtitle} onclick={() => window.kikusub.revealInFinder(lastSubtitle)}>
-          最近：{lastSubtitle.split('/').pop()}
+        <button class="btn soft" onclick={() => setView('report')} title="查看本次转写的任务详报">
+          <Icon name="doc" size={11} />任务详报
         </button>
+        <button class="btn soft" onclick={() => setView('review')}>
+          <Icon name="listcheck" size={11} />回到核对台
+        </button>
+      </PageHeader>
+
+      {#if !hasTranslations}
+        <p class="track-note" role="status">
+          <Icon name="warn" size={11} />
+          <span>{NO_TRANSLATION_HINT}</span>
+          <button class="btn soft sm accent" onclick={() => setView('translate')}>
+            去双语翻译
+          </button>
+        </p>
       {/if}
-    </div>
-  </section>
 
-  <!-- 成片导出 -->
-  <section class="sec">
-    <div class="sec-head">
-      <div>
-        <div class="sec-title">导出成片</div>
-      </div>
-      {#if plan}
-        <span class="estimate" title="按当前档位估算，实际大小会因画面复杂度略有出入">
-          ≈ {estimated}
-        </span>
-      {/if}
-    </div>
-
-    {#if !app.media}
-      <div class="empty-card">
-        <Icon name="film" size={20} />
-        <div>先导入视频并完成转写，才能导出成片。</div>
-        <button class="btn primary" onclick={() => setView('import')}>去导入</button>
-      </div>
-    {:else}
-      <div class="export-body">
-        <div class="row">
-          <span class="row-label">形式</span>
-          <div class="mode-grid">
-            {#each (exporter.options?.modes ?? [
-              { key: 'burn', label: '烧录硬字幕', hint: '字幕画进画面，任何播放器都能看。' },
-              { key: 'soft', label: '软字幕 MP4', hint: '字幕作为独立轨封装，可开关。' },
-              { key: 'copy', label: '仅封装', hint: '不重编码，几秒完成，画质无损。' },
-            ]) as mode}
-              <button
-                class="mode"
-                class:on={exporter.mode === mode.key}
-                onclick={() => setMode(mode.key)}
-                disabled={exporter.running}
-              >
-                <b>{mode.label}</b>
-                <span>{mode.hint}</span>
-              </button>
-            {/each}
-          </div>
-        </div>
-
-        {#if scoped && exporter.mode === 'copy'}
-          <div class="clip-copy-hint">
-            <Icon name="warn" size={11} />
-            <span>
-              仅封装按关键帧切片：起点会对齐到最近的关键帧，首尾可能多出或短路几秒。
-              要精确到帧（时长严格 = {formatDuration(scopeLength)}）请改用「烧录硬字幕」或「软字幕 MP4」。
-            </span>
-          </div>
-        {/if}
-
-        <div class="row">
-          <span class="row-label">字幕轨</span>
-          <div class="seg">
-            <button class:on={exporter.track === 'source'} onclick={() => setExportTrack('source')}>
-              原文
-            </button>
-            <button
-              class:on={exporter.track === 'target'}
-              onclick={() => setExportTrack('target')}
-              disabled={!hasTranslations}
-            >
-              译文
-            </button>
-            <button
-              class:on={exporter.track === 'both'}
-              onclick={() => setExportTrack('both')}
-              disabled={!hasTranslations}
-            >
-              双语
-            </button>
-          </div>
-          {#if exporter.track !== 'source'}
-            <select
-              class="select"
-              value={exporter.lang}
-              onchange={(e) => setExportLang(e.currentTarget.value)}
-              title="选择译文语种"
-            >
-              {#each translationLangs as lang (lang)}
-                <option value={lang}>{lang}</option>
-              {/each}
-            </select>
-            {#if !selectedTranslation}
-              <span class="warn-text">还没有 {exporter.lang} 译文</span>
-            {/if}
+      <div class="range-row">
+        <ClipScopePicker label="导出范围" disabled={exporter.running} />
+        <span class="range-hint">
+          {#if scoped}
+            只导出 {formatRange(exporter.clip)}，字幕与章节自动平移到 0 起。
+          {:else}
+            全片导出 · 选一段章节或起止时间即可只导出该片段。
           {/if}
-          <div class="spacer"></div>
-          <label
-            class="chk"
-            title={chapterCount()
-              ? '按起点排序写入容器；时刻点自动衔接到下一个标记或片尾。IINA 等播放器可直接跳转。'
-              : '还没有章节标记：到核对台右侧「章节」页签添加'}
-          >
-            <input
-              type="checkbox"
-              checked={exporter.writeChapters && chapterCount() > 0}
-              disabled={!chapterCount() || exporter.running}
-              onchange={(e) => setExportChapters(e.currentTarget.checked)}
-            />
-            写入章节标记
-            <span class="chapter-count">{chapterCount() ? `${chapterCount()} 个` : '暂无'}</span>
-          </label>
-          <label class="chk">
-            <input
-              type="checkbox"
-              checked={exporter.exportSrt}
-              onchange={(e) => setExportSrt(e.currentTarget.checked)}
-            />
-            同时导出 SRT
-          </label>
-        </div>
+        </span>
+      </div>
 
-        {#if burnMode}
-          <div class="style-section">
-            <div class="style-head">
-              <span class="row-label">字幕样式</span>
-              <span class="hint-text">只影响「烧录硬字幕」；预设可以再按需微调。</span>
-              <div class="spacer"></div>
-              <button class="btn tiny ghost" onclick={resetStyle} disabled={exporter.running}>恢复默认</button>
+      <div class="export-grid">
+        <!-- 左栏：字幕交付 + 成片参数 -->
+        <div class="export-left">
+          <section class="sec subtitle-sec">
+            <div class="sec-head">
+              <div class="sec-title">字幕文件</div>
+              <span class="cue-count">
+                {scoped ? `${scopeSpan.count} / ${app.cues.length} 条` : `${app.cues.length} 条`}
+              </span>
             </div>
-            <div class="style-body">
-              <div class="style-controls">
-                <div class="preset-grid">
-                  {#each stylePresets as preset (preset.key)}
-                    <button
-                      class="style-preset"
-                      class:on={matchedPreset === preset.key}
-                      onclick={() => applyExportStylePreset(preset.key)}
-                      disabled={exporter.running}
-                      title={preset.hint}
-                    >
-                      <b>{preset.label}</b>
-                      <span>{preset.hint}</span>
-                    </button>
+            <div class="sub-row">
+              <div class="seg">
+                <button class:on={subTrack === 'source'} onclick={() => (subTrack = 'source')}>原文</button>
+                <button class:on={subTrack === 'target'} onclick={() => (subTrack = 'target')} disabled={!hasTranslations}>
+                  译文
+                </button>
+                <button class:on={subTrack === 'both'} onclick={() => (subTrack = 'both')} disabled={!hasTranslations}>
+                  双语
+                </button>
+              </div>
+              <select class="select" bind:value={subFormat} title="字幕格式">
+                <option value="SRT">SRT</option>
+                <option value="ASS">ASS（双语样式）</option>
+                <option value="VTT">VTT</option>
+                <option value="TXT">TXT</option>
+              </select>
+              {#if subTrack !== 'source'}
+                <select class="select" bind:value={subLang} title="字幕译文语种">
+                  {#each translationLangs as lang (lang)}
+                    <option value={lang}>{lang}</option>
                   {/each}
-                </div>
+                </select>
+              {/if}
+              <button
+                class="btn primary"
+                onclick={exportSubtitle}
+                disabled={!app.cues.length || subBusy || (scoped && !scopeSpan.count)}
+              >
+                <Icon name="export" size={11} />{subBusy ? '导出中…' : scoped ? '导出本段字幕' : '导出字幕'}
+              </button>
+              {#if lastSubtitle}
+                <button class="path-link mono" title={lastSubtitle} onclick={() => window.kikusub.revealInFinder(lastSubtitle)}>
+                  最近：{lastSubtitle.split('/').pop()}
+                </button>
+              {/if}
+            </div>
+            <p class="sub-desc">
+              {#if subFormat === 'ASS'}
+                ASS 保留字体、字号、描边与双语独立主副行样式，IINA / mpv / Aegisub 原生可读。
+              {:else}
+                双语按官方双语 SRT 写法，同一时间轴下原文与译文各一条，译文缺失不留空行。
+              {/if}
+            </p>
+          </section>
 
-                <div class="style-row">
-                  <label for="style-font">字体</label>
-                  <select
-                    id="style-font"
-                    class="select compact"
-                    value={exporter.style.font}
-                    onchange={(e) => updateExportStyle({ font: e.currentTarget.value })}
-                    disabled={exporter.running}
-                  >
-                    {#each styleFonts as font (font.key)}
-                      <option value={font.key} disabled={!font.available}>
-                        {font.label}{font.available ? '' : '（本机不可用）'}
-                      </option>
-                    {/each}
-                  </select>
-                  <span class="style-label">字重</span>
-                  <div class="seg small">
-                    {#each styleWeights as weight (weight.key)}
+          <section class="sec">
+            <div class="sec-head">
+              <div class="sec-title">导出成片</div>
+              {#if plan}
+                <span class="estimate">≈ {estimated}</span>
+              {/if}
+            </div>
+
+            {#if !app.media}
+              <div class="empty-card">
+                <Icon name="film" size={20} />
+                <div>先导入视频并完成转写，才能导出成片。</div>
+                <button class="btn primary" onclick={() => setView('import')}>去导入</button>
+              </div>
+            {:else}
+              <div class="export-body">
+                <div class="row">
+                  <span class="row-label">形式</span>
+                  <div class="mode-grid">
+                    {#each modesList as mode (mode.key)}
                       <button
-                        class:on={exporter.style.weight === weight.key}
-                        onclick={() => setWeight(weight.key)}
+                        class="mode"
+                        class:on={exporter.mode === mode.key}
+                        onclick={() => setMode(mode.key)}
                         disabled={exporter.running}
                       >
-                        {weight.label}
+                        <b>{mode.label}</b>
+                        <span>{mode.hint}</span>
                       </button>
                     {/each}
                   </div>
                 </div>
 
-                <div class="style-row">
-                  <span class="style-label">字号</span>
-                  <input
-                    class="slider"
-                    type="range"
-                    min={styleRanges.size[0]}
-                    max={styleRanges.size[1]}
-                    step="0.02"
-                    value={exporter.style.size}
-                    oninput={(e) => updateExportStyle({ size: Number(e.currentTarget.value) })}
-                    disabled={exporter.running}
-                  />
-                  <span class="num mono">{Math.round(exporter.style.size * 100)}%</span>
-                  <span class="style-label">描边</span>
-                  <input
-                    class="slider"
-                    type="range"
-                    min={styleRanges.outline[0]}
-                    max={styleRanges.outline[1]}
-                    step="0.05"
-                    value={exporter.style.outline}
-                    oninput={(e) => updateExportStyle({ outline: Number(e.currentTarget.value) })}
-                    disabled={exporter.running}
-                  />
-                  <span class="num mono">{Math.round(exporter.style.outline * 100)}%</span>
-                </div>
+                {#if scoped && exporter.mode === 'copy'}
+                  <div class="clip-copy-hint">
+                    <Icon name="warn" size={11} />
+                    <span>
+                      仅封装按关键帧切片，精切（严格 {formatDuration(scopeLength)}）请改用「烧录硬字幕」或「软字幕 MP4」。
+                    </span>
+                  </div>
+                {/if}
 
-                <div class="style-row">
-                  <span class="style-label">位置</span>
-                  <div class="seg small">
-                    <button
-                      class:on={exporter.style.position === 'bottom'}
-                      onclick={() => setPosition('bottom')}
-                      disabled={exporter.running}
-                    >
-                      底部
+                <div class="row">
+                  <span class="row-label">字幕轨</span>
+                  <div class="seg">
+                    <button class:on={exporter.track === 'source'} onclick={() => setExportTrack('source')}>
+                      原文
                     </button>
-                    <button
-                      class:on={exporter.style.position === 'top'}
-                      onclick={() => setPosition('top')}
-                      disabled={exporter.running}
-                    >
-                      顶部
+                    <button class:on={exporter.track === 'target'} onclick={() => setExportTrack('target')} disabled={!hasTranslations}>
+                      译文
+                    </button>
+                    <button class:on={exporter.track === 'both'} onclick={() => setExportTrack('both')} disabled={!hasTranslations}>
+                      双语
                     </button>
                   </div>
-                  <span class="style-label">边距</span>
-                  <input
-                    class="slider"
-                    type="range"
-                    min={styleRanges.margin[0]}
-                    max={styleRanges.margin[1]}
-                    step="0.1"
-                    value={exporter.style.margin}
-                    oninput={(e) => updateExportStyle({ margin: Number(e.currentTarget.value) })}
-                    disabled={exporter.running}
-                  />
-                  <span class="num mono">{exporter.style.margin.toFixed(1)}%</span>
-                  <label class="chk inline">
+                  {#if exporter.track !== 'source'}
+                    <select
+                      class="select"
+                      value={exporter.lang}
+                      onchange={(e) => setExportLang(e.currentTarget.value)}
+                      title="选择译文语种"
+                    >
+                      {#each translationLangs as lang (lang)}
+                        <option value={lang}>{lang}</option>
+                      {/each}
+                    </select>
+                  {/if}
+                  <div class="spacer"></div>
+                  <label
+                    class="chk"
+                    title={chapterCount()
+                      ? '按起点排序写入容器；IINA 等播放器可直接跳转。'
+                      : '还没有章节标记：到核对台右侧「章节」页签添加'}
+                  >
                     <input
                       type="checkbox"
-                      checked={exporter.style.shadow}
-                      onchange={(e) => updateExportStyle({ shadow: e.currentTarget.checked })}
-                      disabled={exporter.running}
+                      checked={exporter.writeChapters && chapterCount() > 0}
+                      disabled={!chapterCount() || exporter.running}
+                      onchange={(e) => setExportChapters(e.currentTarget.checked)}
                     />
-                    阴影
+                    写入章节标记
+                    <span class="chapter-count">{chapterCount() ? `${chapterCount()} 个` : '暂无'}</span>
+                  </label>
+                  <label class="chk">
+                    <input
+                      type="checkbox"
+                      checked={exporter.exportSrt}
+                      onchange={(e) => setExportSrt(e.currentTarget.checked)}
+                    />
+                    同时导出 SRT
                   </label>
                 </div>
 
-                <div class="style-row">
-                  <span class="style-label">文字色</span>
-                  <input
-                    class="color"
-                    type="color"
-                    value={exporter.style.fill}
-                    oninput={(e) => updateExportStyle({ fill: e.currentTarget.value.toUpperCase() })}
-                    disabled={exporter.running}
-                  />
-                  <span class="style-label">描边色</span>
-                  <input
-                    class="color"
-                    type="color"
-                    value={exporter.style.outline_color}
-                    oninput={(e) => updateExportStyle({ outline_color: e.currentTarget.value.toUpperCase() })}
-                    disabled={exporter.running}
-                  />
-                  {#if exporter.styles && !exporter.styles.fonts_ok}
-                    <span class="warn-text">{exporter.styles.font_error}</span>
-                  {:else if exporter.styleError}
-                    <span class="warn-text">{exporter.styleError}</span>
-                  {/if}
-                </div>
-              </div>
-
-              <div class="preview-panel">
-                <div class="preview-head">
-                  <span class="style-label">预览</span>
-                  <div class="seg small">
-                    <button class:on={!exporter.previewZoom} onclick={() => setPreviewZoom(false)}>整帧</button>
-                    <button class:on={exporter.previewZoom} onclick={() => setPreviewZoom(true)}>字体特写</button>
+                <div class="row" class:dim={exporter.mode === 'copy'}>
+                  <span class="row-label">规格</span>
+                  <div class="seg">
+                    {#each (exporter.options?.resolutions ?? [
+                      { key: 'source', label: '原始' },
+                      { key: '1080p', label: '1080p' },
+                      { key: '720p', label: '720p' },
+                      { key: '480p', label: '480p' },
+                    ]) as res}
+                      <button
+                        class:on={exporter.resolution === res.key}
+                        onclick={() => setResolution(res.key)}
+                        disabled={exporter.running || exporter.mode === 'copy'}
+                      >
+                        {res.label}
+                      </button>
+                    {/each}
                   </div>
-                </div>
-                <div class="preview-frame" class:busy={exporter.stylePreviewBusy} class:zoomed={exporter.previewZoom}>
-                  {#if exporter.stylePreviewUrl}
-                    <img src={exporter.stylePreviewUrl} alt="烧录字幕样式预览" />
-                  {:else}
-                    <div class="preview-empty">正在准备预览…</div>
+                  <div class="seg">
+                    {#each presetCards as preset (preset.key)}
+                      <button
+                        class:on={exporter.preset === preset.key}
+                        onclick={() => setPreset(preset.key)}
+                        disabled={exporter.running || exporter.mode === 'copy'}
+                        title={preset.hint}
+                      >
+                        {preset.label}
+                      </button>
+                    {/each}
+                  </div>
+                  {#if exporter.mode === 'copy'}
+                    <span class="hint-text">仅封装保持源画质</span>
+                  {:else if activePresetHint}
+                    <span class="hint-text">{activePresetHint}</span>
                   {/if}
-                  {#if exporter.stylePreviewBusy}<span class="preview-badge">渲染中…</span>{/if}
                 </div>
-                <input
-                  class="preview-text"
-                  type="text"
-                  maxlength="120"
-                  placeholder="预览文字（留空用当前字幕第一条）"
-                  value={exporter.previewText}
-                  oninput={(e) => setPreviewText(e.currentTarget.value)}
-                  disabled={exporter.running}
-                />
-                <div class="preview-foot">
-                  <span>
-                    {styleFonts.find((font) => font.key === exporter.style.font)?.label ?? '—'}
-                    · {styleWeights.find((weight) => weight.key === exporter.style.weight)?.label ?? ''}
-                  </span>
-                  <span>{plan ? `成片 ${plan.width}×${plan.height}` : ''}</span>
+
+                <div class="row">
+                  <span class="row-label">输出位置</span>
+                  <b class="out-path mono" title={exporter.outDir}>{exporter.outDir || '—'}</b>
+                  <button class="btn tiny soft" onclick={chooseOutDir} disabled={exporter.running}>更改</button>
+                  <button class="btn tiny ghost" onclick={() => exporter.outDir && window.kikusub.openPath(exporter.outDir)}>
+                    打开
+                  </button>
                 </div>
-                {#if exporter.stylePreviewError}
-                  <div class="warn-text">{exporter.stylePreviewError}</div>
+
+                {#if showStyleEditor}
+                  <div class="style-section">
+                    <div class="style-head">
+                      <span class="row-label">字幕样式</span>
+                      <span class="hint-text">
+                        {burnMode
+                          ? '用于烧录硬字幕与 ASS 导出'
+                          : '用于 ASS 字幕导出（当前成片模式不烧录）'}
+                      </span>
+                      <div class="spacer"></div>
+                      <button class="btn tiny ghost" onclick={resetExportStyle} disabled={exporter.running}>
+                        恢复默认
+                      </button>
+                    </div>
+
+                    <div class="preset-grid">
+                      {#each stylePresets as preset (preset.key)}
+                        <button
+                          class="style-preset"
+                          class:on={matchedPreset === preset.key}
+                          onclick={() => applyExportStylePreset(preset.key)}
+                          disabled={exporter.running}
+                          title={preset.hint}
+                        >
+                          <b>{preset.label}</b>
+                        </button>
+                      {/each}
+                    </div>
+
+                    <div class="style-controls">
+                      <div class="style-row">
+                        <label class="style-label" for="style-font">字体</label>
+                        <select
+                          id="style-font"
+                          class="select compact"
+                          value={exporter.style.font}
+                          onchange={(e) => updateExportStyle({ font: e.currentTarget.value })}
+                          disabled={exporter.running}
+                        >
+                          {#each styleFonts as font (font.key)}
+                            <option value={font.key} disabled={!font.available}>
+                              {font.label}{font.available ? '' : '（不可用）'}
+                            </option>
+                          {/each}
+                        </select>
+                        <span class="style-label">字重</span>
+                        <div class="seg small">
+                          {#each styleWeights as weight (weight.key)}
+                            <button
+                              class:on={exporter.style.weight === weight.key}
+                              onclick={() => setWeight(weight.key)}
+                              disabled={exporter.running}
+                            >
+                              {weight.label}
+                            </button>
+                          {/each}
+                        </div>
+                      </div>
+
+                      <div class="style-row">
+                        <span class="style-label">字号</span>
+                        <input
+                          class="slider"
+                          type="range"
+                          min={styleRanges.size[0]}
+                          max={styleRanges.size[1]}
+                          step="0.02"
+                          value={exporter.style.size}
+                          oninput={(e) => updateExportStyle({ size: Number(e.currentTarget.value) })}
+                          disabled={exporter.running}
+                        />
+                        <span class="num mono">{Math.round(exporter.style.size * 100)}%</span>
+                        <span class="style-label">描边</span>
+                        <input
+                          class="slider"
+                          type="range"
+                          min={styleRanges.outline[0]}
+                          max={styleRanges.outline[1]}
+                          step="0.05"
+                          value={exporter.style.outline}
+                          oninput={(e) => updateExportStyle({ outline: Number(e.currentTarget.value) })}
+                          disabled={exporter.running}
+                        />
+                        <span class="num mono">{Math.round(exporter.style.outline * 100)}%</span>
+                      </div>
+
+                      <div class="style-row">
+                        <span class="style-label">位置</span>
+                        <div class="seg small">
+                          <button
+                            class:on={exporter.style.position === 'bottom'}
+                            onclick={() => setPosition('bottom')}
+                            disabled={exporter.running}
+                          >
+                            底部
+                          </button>
+                          <button
+                            class:on={exporter.style.position === 'top'}
+                            onclick={() => setPosition('top')}
+                            disabled={exporter.running}
+                          >
+                            顶部
+                          </button>
+                        </div>
+                        <span class="style-label">边距</span>
+                        <input
+                          class="slider"
+                          type="range"
+                          min={styleRanges.margin[0]}
+                          max={styleRanges.margin[1]}
+                          step="0.1"
+                          value={exporter.style.margin}
+                          oninput={(e) => updateExportStyle({ margin: Number(e.currentTarget.value) })}
+                          disabled={exporter.running}
+                        />
+                        <span class="num mono">{exporter.style.margin.toFixed(1)}%</span>
+                        <label class="chk inline">
+                          <input
+                            type="checkbox"
+                            checked={exporter.style.shadow}
+                            onchange={(e) => updateExportStyle({ shadow: e.currentTarget.checked })}
+                            disabled={exporter.running}
+                          />
+                          阴影
+                        </label>
+                      </div>
+
+                      <div class="style-row">
+                        <span class="style-label">主行色</span>
+                        <input
+                          class="color"
+                          type="color"
+                          value={exporter.style.fill}
+                          oninput={(e) => updateExportStyle({ fill: e.currentTarget.value.toUpperCase() })}
+                          disabled={exporter.running}
+                        />
+                        <span class="style-label">描边色</span>
+                        <input
+                          class="color"
+                          type="color"
+                          value={exporter.style.outline_color}
+                          oninput={(e) => updateExportStyle({ outline_color: e.currentTarget.value.toUpperCase() })}
+                          disabled={exporter.running}
+                        />
+                        {#if showBilingualStyle}
+                          <span class="style-label">原文比例</span>
+                          <input
+                            class="slider short"
+                            type="range"
+                            min={secScaleRange[0]}
+                            max={secScaleRange[1]}
+                            step="0.02"
+                            value={exporter.style.secondary_scale ?? 0.78}
+                            oninput={(e) =>
+                              updateExportStyle({ secondary_scale: Number(e.currentTarget.value) })}
+                            disabled={exporter.running}
+                          />
+                          <span class="num mono">{Math.round((exporter.style.secondary_scale ?? 0.78) * 100)}%</span>
+                          <span class="style-label">原文色</span>
+                          <input
+                            class="color"
+                            type="color"
+                            value={exporter.style.secondary_fill ?? '#E6E6E6'}
+                            oninput={(e) =>
+                              updateExportStyle({ secondary_fill: e.currentTarget.value.toUpperCase() })}
+                            disabled={exporter.running}
+                          />
+                        {/if}
+                      </div>
+
+                      {#if exporter.styles && !exporter.styles.fonts_ok}
+                        <span class="warn-text">{exporter.styles.font_error}</span>
+                      {:else if exporter.styleError}
+                        <span class="warn-text">{exporter.styleError}</span>
+                      {/if}
+                    </div>
+                  </div>
                 {/if}
               </div>
-            </div>
-          </div>
-        {/if}
+            {/if}
+          </section>
+        </div>
 
-        <div class="row" class:dim={exporter.mode === 'copy'}>
-          <span class="row-label">分辨率</span>
-          <div class="seg">
-            {#each (exporter.options?.resolutions ?? [
-              { key: 'source', label: '原始' },
-              { key: '1080p', label: '1080p' },
-              { key: '720p', label: '720p' },
-              { key: '480p', label: '480p' },
-            ]) as res}
-              <button
-                class:on={exporter.resolution === res.key}
-                onclick={() => setResolution(res.key)}
-                disabled={exporter.running || exporter.mode === 'copy'}
-              >
-                {res.label}
-              </button>
-            {/each}
+        <!-- 右栏：常驻画面预览 + 输出规格 + 任务状态 -->
+        <aside class="export-right">
+          <div class="preview-panel">
+            <div class="preview-head">
+              <span class="sec-title">成片预览</span>
+              <div class="seg small">
+                <button class:on={!exporter.previewZoom} onclick={() => setPreviewZoom(false)}>整帧</button>
+                <button class:on={exporter.previewZoom} onclick={() => setPreviewZoom(true)}>字体特写</button>
+              </div>
+            </div>
+            <div class="preview-frame" class:busy={exporter.stylePreviewBusy} class:zoomed={exporter.previewZoom}>
+              {#if !showStyleEditor}
+                <div class="preview-empty">
+                  {exporter.mode === 'copy'
+                    ? '仅封装模式保留原始画面与封装字幕轨'
+                    : '软字幕模式由播放器控制字体与样式'}
+                </div>
+              {:else if exporter.stylePreviewUrl}
+                <img src={exporter.stylePreviewUrl} alt="烧录字幕样式预览" />
+              {:else}
+                <div class="preview-empty">正在准备预览…</div>
+              {/if}
+              {#if exporter.stylePreviewBusy && showStyleEditor}
+                <span class="preview-badge">渲染中…</span>
+              {/if}
+            </div>
+            {#if showStyleEditor}
+              <input
+                class="preview-text"
+                type="text"
+                maxlength="120"
+                placeholder="预览文字（留空用当前字幕第一条）"
+                value={exporter.previewText}
+                oninput={(e) => setPreviewText(e.currentTarget.value)}
+                disabled={exporter.running}
+              />
+              <div class="preview-foot">
+                <span>
+                  {styleFonts.find((font) => font.key === exporter.style.font)?.label ?? '—'}
+                  · {styleWeights.find((weight) => weight.key === exporter.style.weight)?.label ?? ''}
+                </span>
+                <span>{plan ? `成片 ${plan.width}×${plan.height}` : ''}</span>
+              </div>
+              {#if exporter.stylePreviewError}
+                <div class="warn-text">{exporter.stylePreviewError}</div>
+              {/if}
+            {/if}
           </div>
-          {#if exporter.mode === 'copy'}
-            <span class="hint-text">仅封装保持原分辨率</span>
+
+          {#if plan}
+            <div class="spec-well metrics">
+              <div class="spec-row"><span>输出规格</span><b class="mono">{outLabel}</b></div>
+              <div class="spec-row"><span>预计体积与耗时</span><b class="mono">{estimated}</b></div>
+              {#if scoped}
+                <div class="spec-row">
+                  <span>片段时长</span>
+                  <b class="mono">
+                    {formatDuration(Math.max(0, exporter.clip.end - exporter.clip.start))} ·
+                    {tcShort(exporter.clip.start)} → {tcShort(exporter.clip.end)}
+                  </b>
+                </div>
+              {/if}
+              {#if plan.container === 'mkv'}
+                <div class="warn-text">MKV 容器输出</div>
+              {/if}
+              {#each plan.warnings as warning (warning)}
+                <div class="warn-text">{warning}</div>
+              {/each}
+            </div>
+          {:else if exporter.planLoading}
+            <div class="spec-well muted">正在估算输出…</div>
+          {:else if exporter.planError}
+            <div class="spec-well warn-text">{exporter.planError}</div>
           {/if}
-        </div>
 
-        <div class="row quality-row" class:dim={exporter.mode === 'copy'}>
-          <span class="row-label">码率</span>
-          <div class="presets">
-            {#each presetCards as preset (preset.key)}
-              <button
-                class="preset"
-                class:on={exporter.preset === preset.key}
-                onclick={() => setPreset(preset.key)}
-                disabled={exporter.running || exporter.mode === 'copy'}
-                title={preset.hint}
-              >
-                <b>{preset.label}</b>
-                <span>{preset.hint}</span>
-              </button>
-            {/each}
-          </div>
-        </div>
-
-        <div class="row">
-          <span class="row-label">位置</span>
-          <b class="out-path mono" title={exporter.outDir}>{exporter.outDir || '—'}</b>
-          <button class="btn tiny" onclick={chooseOutDir} disabled={exporter.running}>更改</button>
-          <button class="btn tiny ghost" onclick={() => exporter.outDir && window.kikusub.openPath(exporter.outDir)}>
-            打开
-          </button>
-        </div>
-
-        {#if plan}
-          <div class="metrics">
-            <span><b>{outLabel}</b></span>
-            <span>预计 {estimated}</span>
-            {#if scoped}
-              <span>片段 {tcShort(exporter.clip.start)} → {tcShort(exporter.clip.end)} · {formatDuration(scopeLength)}</span>
-            {/if}
-            {#if plan.container === 'mkv'}
-              <span class="warn-text">MKV 输出</span>
-            {/if}
-            {#each plan.warnings as warning (warning)}
-              <span class="warn-text">{warning}</span>
-            {/each}
-          </div>
-        {:else if exporter.planLoading}
-          <div class="metrics muted">正在估算输出…</div>
-        {:else if exporter.planError}
-          <div class="metrics warn-text">{exporter.planError}</div>
-        {/if}
-
-        {#if exporter.running}
-          <div class="run-card">
-            <div class="run-top">
-              <span class="spin"></span>
-              <b>{exporter.stage || '正在导出…'}</b>
-              <span class="run-pct">{exporter.progress}%</span>
+          {#if exporter.running}
+            <div class="run-card">
+              <div class="run-top">
+                <span class="spin"></span>
+                <b>{exporter.stage || '正在导出…'}</b>
+                <span class="run-pct">{exporter.progress}%</span>
+              </div>
+              <div class="run-bar"><i style="width:{Math.max(2, exporter.progress)}%"></i></div>
+              <div class="run-meta">
+                <span>已处理 {formatDuration(exporter.outS)} / {formatDuration(plan?.duration ?? 0)}</span>
+                {#if exporter.speed}<span>{exporter.speed}</span>{/if}
+                <div class="spacer"></div>
+                <button
+                  class="btn tiny ghost"
+                  onclick={cancelExport}
+                  disabled={exporter.stage === '正在停止导出…'}
+                >
+                  {exporter.stage === '正在停止导出…' ? '停止中…' : '取消'}
+                </button>
+              </div>
             </div>
-            <div class="run-bar"><i style="width:{Math.max(2, exporter.progress)}%"></i></div>
-            <div class="run-meta">
-              <span>已处理 {formatDuration(exporter.outS)} / {formatDuration(plan?.duration ?? 0)}</span>
-              {#if exporter.speed}<span>{exporter.speed}</span>{/if}
-              <div class="spacer"></div>
-              <button
-                class="btn tiny ghost"
-                onclick={cancelExport}
-                disabled={exporter.stage === '正在停止导出…'}
-              >
-                {exporter.stage === '正在停止导出…' ? '停止中…' : '取消'}
-              </button>
+          {:else if exporter.result}
+            <div class="done-card">
+              <div class="done-top">
+                <span class="done-ico"><Icon name="check" size={13} /></span>
+                <b>导出完成</b>
+                <span class="done-meta">
+                  {formatBytes(exporter.result.size)} · {exporter.result.width}×{exporter.result.height} ·
+                  {exporter.result.elapsed.toFixed(1)}s
+                </span>
+              </div>
+              <div class="done-path mono" title={exporter.result.path}>{exporter.result.name}</div>
+              {#if exporter.result.srt_path}
+                <div class="done-sub">字幕同时导出了：{exporter.result.srt_path.split('/').pop()}</div>
+              {/if}
+              <div class="done-actions">
+                <button class="btn tiny soft" onclick={revealResult}><Icon name="folder" size={11} />在访达中显示</button>
+                <button class="btn tiny ghost" onclick={openResultDir}>打开文件夹</button>
+                <button class="btn tiny ghost" onclick={again}>重置</button>
+              </div>
             </div>
-          </div>
-        {:else if exporter.result}
-          <div class="done-card">
-            <div class="done-top">
-              <span class="done-ico"><Icon name="check" size={13} /></span>
-              <b>导出完成</b>
-              <span class="done-meta">
-                {formatBytes(exporter.result.size)} · {exporter.result.width}×{exporter.result.height} ·
-                {exporter.result.elapsed.toFixed(1)}s
-              </span>
+          {:else if exporter.error}
+            <div class="err-card">
+              <Icon name="warn" size={13} />
+              <span>{exporter.error}</span>
             </div>
-            <div class="done-path mono" title={exporter.result.path}>{exporter.result.name}</div>
-            {#if exporter.result.srt_path}
-              <div class="done-sub">字幕同时导出了：{exporter.result.srt_path.split('/').pop()}</div>
-            {/if}
-            <div class="done-actions">
-              <button class="btn" onclick={revealResult}><Icon name="folder" size={11} />在访达中显示</button>
-              <button class="btn ghost" onclick={openResultDir}>打开所在文件夹</button>
-              <button class="btn ghost" onclick={() => setView('review')}>回到核对台</button>
-              <button class="btn ghost" onclick={again}>再导一份</button>
-            </div>
-          </div>
-        {:else if exporter.error}
-          <div class="err-card">
-            <Icon name="warn" size={13} />
-            <span>{exporter.error}</span>
-          </div>
-        {/if}
-
-        <div class="actions">
-          <div class="spacer"></div>
-          <button
-            class="btn primary go"
-            onclick={startExport}
-            disabled={exporter.running || !app.cues.length || (scoped && !scopeSpan.count) || (exporter.track !== 'source' && !selectedTranslation)}
-          >
-            <Icon name="export" size={12} />
-            {exporter.running ? '导出中…' : exporter.result ? '再导一份' : '开始导出'}
-          </button>
-        </div>
+          {/if}
+        </aside>
       </div>
-    {/if}
-  </section>
+    </div>
+  </div>
+
+  <!-- 底部固定执行栏：1360×838 首屏直达 -->
+  <div class="export-dock">
+    <div class="dock-inner">
+      <div class="dock-summary">{dockSummary}</div>
+      <div class="actions">
+        <button
+          class="btn primary go"
+          onclick={startExport}
+          disabled={!app.media || exporter.running || !app.cues.length || (scoped && !scopeSpan.count) || (exporter.track !== 'source' && !selectedTranslation)}
+        >
+          <Icon name="export" size={12} />
+          {exporter.running ? '导出中…' : exporter.result ? '再导一份' : '开始导出'}
+        </button>
+      </div>
+    </div>
+  </div>
 </div>
 
 <style>
   .export-view {
     flex: 1;
     min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--canvas);
+  }
+  .export-scroll {
+    flex: 1;
+    min-height: 0;
     overflow-y: auto;
-    /* 单栏页面共用的页面骨架：24px 左右内边距 + 1040 内容列。
-       2026-11-26：从「左对齐」改成**居中**——大窗口下原来右侧会甩出一大块空白，
-       看起来像内容被贴死在左缘。统一 max-width + 居中后，所有单栏页面在同一
-       窗口宽度下仍然共享同一条左缘（谁都不用自己发明 1120 / 1000 / 960）。 */
-    padding: var(--sp-8) var(--sp-6) var(--sp-12);
+    padding: var(--sp-6) var(--sp-6) var(--sp-6);
     display: grid;
     grid-template-columns: minmax(0, var(--measure-page));
     justify-content: center;
     align-content: start;
   }
-  /* 页面骨架：内容直接落在画布台面上，用「标题 + 发丝线」分段。
-     2026-11-26 去套娃：原来这里是「灰画布 → 4 个大白框 → 里面 3 个导出形式白框
-     + 6 个字幕样式白框」三层，白框叠白框把页面切成一堆小卡片。现在没有任何
-     分区外壳：`.sec` 只有一条上发丝线，选项块只保留**一层**描边质感。 */
+  .export-wrap {
+    min-width: 0;
+  }
+  .export-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 368px;
+    gap: var(--sp-6);
+    align-items: start;
+  }
+  .export-left {
+    min-width: 0;
+  }
+  .export-right {
+    position: sticky;
+    top: 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+  }
+  @media (max-width: 980px) {
+    .export-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .export-right {
+      position: static;
+    }
+  }
+
   .range-row {
     display: flex;
     align-items: center;
     gap: var(--sp-3);
     flex-wrap: wrap;
-    padding: 0 0 14px;
+    padding: 0 0 var(--sp-3);
     min-width: 0;
   }
   .range-hint {
     font-size: var(--fs-ui);
-    line-height: 19px;
+    line-height: 18px;
     color: var(--ink-2);
     min-width: 0;
-    flex: 1 1 320px;
+    flex: 1 1 260px;
   }
   .clip-copy-hint {
     display: flex;
     align-items: flex-start;
     gap: 6px;
-    margin: var(--sp-2) 0 0;
     padding: 6px 9px;
     border-radius: 6px;
     background: var(--warn-soft);
     color: var(--warn);
     font-size: var(--fs-ui);
-    line-height: 19px;
+    line-height: 18px;
   }
-  /* 分段只用一条发丝线；线两侧各留出生气（上 24 / 下 20），
-     否则主按钮、分段器会紧贴着线，看起来像排版撞车。
-     2026-11-26 真机报障：「导出字幕」蓝按钮正下方贴着一根灰线，间距几乎为 0。 */
+
   .sec {
     border-top: 1px solid var(--line);
-    padding: var(--sp-5) 0 var(--sp-6);
+    padding: var(--sp-4) 0 var(--sp-4);
   }
   .sec-head {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: var(--sp-3);
-    margin-bottom: var(--sp-3);
+    margin-bottom: var(--sp-2);
   }
   .sec-title {
-    font-size: 14px;
+    font-size: var(--fs-sub);
     font-weight: 600;
-    margin-bottom: 3px;
-  }
-  .sec-desc {
-    font-size: var(--fs-ui);
-    color: var(--ink-2);
-    line-height: 19px;
-    max-width: 700px;
+    color: var(--ink);
   }
   .cue-count,
   .estimate {
@@ -868,7 +927,6 @@
     color: var(--text-3);
     font-variant-numeric: tabular-nums;
     flex: 0 0 auto;
-    padding-top: 2px;
   }
   .sub-row {
     display: flex;
@@ -876,16 +934,20 @@
     gap: var(--sp-2);
     flex-wrap: wrap;
   }
-  .trk-hint {
-    font-size: var(--fs-ui);
-    color: var(--ink-2);
-    line-height: 19px;
+  .sub-desc {
+    margin: 6px 0 0;
+    font-size: 12px;
+    color: var(--ink-3);
+    line-height: 17px;
   }
+
   .seg {
     display: inline-flex;
-    background: var(--fill);
-    border-radius: 4px;
+    background: var(--well);
+    border: 1px solid var(--line-2);
+    border-radius: var(--rad-control);
     padding: 2px;
+    gap: 2px;
     flex: 0 0 auto;
   }
   .seg button {
@@ -898,618 +960,559 @@
     padding: 0 10px;
     border-radius: 4px;
     color: var(--text-2);
+    cursor: default;
+    transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+  }
+  .seg button:hover:not(:disabled):not(.on) {
+    background: var(--fill);
+    color: var(--text);
+  }
+  .seg button.on {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    font-weight: 600;
+    box-shadow: inset 0 0 0 1px var(--accent-line);
   }
   .seg button:disabled {
     opacity: 0.4;
   }
-  .seg button.on {
-    background: var(--seg-thumb);
-    color: var(--text);
-    box-shadow: 0 0.5px 1.5px rgba(0, 0, 0, 0.12);
+  .seg.small button {
+    height: 22px;
+    padding: 0 var(--sp-2);
+    font-size: var(--fs-micro);
   }
+
   .select {
+    appearance: none;
+    border: 1px solid var(--well-line);
+    border-radius: var(--rad-control);
+    background: var(--well);
+    color: var(--text);
     font: inherit;
     font-size: 12px;
     height: 28px;
-    padding: 0 7px;
+    padding: 0 10px;
+  }
+  .select.compact {
+    height: 26px;
+    padding: 0 var(--sp-2);
+  }
+
+  .btn {
+    appearance: none;
+    border: 1px solid var(--btn-line);
     border-radius: var(--rad-control);
-    /* 下拉也是台面上的凹陷填充：无描边，悬停深半档。 */
-    border: 1px solid transparent;
+    background: var(--btn-bg);
+    color: var(--text);
+    font: inherit;
+    font-size: 12.5px;
+    height: 28px;
+    padding: 0 var(--sp-3);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+    cursor: default;
+  }
+  .btn:hover:not(:disabled) {
+    background: var(--btn-hover);
+  }
+  .btn:disabled {
+    opacity: 0.45;
+  }
+  .btn.primary {
+    border-color: transparent;
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  .btn.primary:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
+  .btn.soft {
+    border-color: var(--well-line);
     background: var(--well);
+    color: var(--text-2);
+  }
+  .btn.soft:hover:not(:disabled) {
+    background: var(--well-hover);
     color: var(--text);
   }
-  .select:hover {
-    background: var(--well-hover);
+  .btn.ghost {
+    border-color: transparent;
+    background: transparent;
+    color: var(--text-2);
   }
-  .select:focus-visible {
-    border-color: var(--accent);
+  .btn.ghost:hover:not(:disabled) {
+    background: var(--fill);
+    color: var(--text);
+  }
+  .btn.soft.accent {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    border-color: var(--accent-line);
+  }
+  .btn.sm,
+  .btn.tiny {
+    height: 24px;
+    padding: 0 9px;
+    font-size: 11.5px;
+  }
+  .btn.go {
+    height: 32px;
+    padding: 0 var(--sp-4);
+    font-size: var(--fs-ui);
+    font-weight: 500;
+  }
+
+  .track-note {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    margin: 0 0 var(--sp-3);
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: 6px;
+    background: var(--warn-soft);
+    color: var(--warn);
+    font-size: 12px;
+    line-height: 18px;
+  }
+  .track-note span {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .path-link {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--accent-text);
+    font-size: 11.5px;
+    padding: 2px var(--sp-1);
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    cursor: default;
+  }
+  .path-link:hover {
+    text-decoration: underline;
   }
   .spacer {
     flex: 1;
   }
-  /* 最近导出的文件名是一个**读数**，不是主链接：淡灰胶囊 + 次级墨色，
-     悬停才提亮。蓝色只留给「去双语翻译」「开始导出」这类真正的动作。 */
-  .path-link {
-    appearance: none;
-    height: 24px;
-    padding: 0 9px;
-    border: 0;
-    border-radius: var(--rad-control);
-    background: var(--well);
-    color: var(--text-2);
-    font-size: 11px;
-    max-width: 320px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .path-link:hover {
-    background: var(--well-hover);
-    color: var(--text);
-  }
-  .mono {
-    font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  }
+
   .empty-card {
+    border-radius: var(--rad-card);
+    padding: var(--sp-6);
+    background: var(--well);
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 9px;
-    padding: 44px var(--sp-5);
-    border: 0;
-    border-radius: var(--rad-card);
-    background: var(--well);
+    gap: var(--sp-3);
     color: var(--text-2);
-    font-size: 12px;
+    font-size: var(--fs-ui);
   }
-  /* 导出成片的分区本体：没有外壳、没有底色、没有投影。
-     每一行用一条发丝线分段，「形式 / 字幕轨 / 字幕样式 / 位置」就是四段。 */
+
   .export-body {
-    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
   }
   .row {
     display: flex;
-    align-items: flex-start;
-    gap: 10px;
-    padding: 11px 0;
-    border-bottom: 1px solid var(--line-2);
-    min-width: 0;
-  }
-  .row:first-child {
-    padding-top: 0;
+    align-items: center;
+    gap: var(--sp-3);
+    flex-wrap: wrap;
   }
   .row.dim {
     opacity: 0.55;
   }
   .row-label {
-    flex: 0 0 58px;
+    width: 60px;
+    flex: 0 0 60px;
     font-size: 12px;
     color: var(--text-3);
-    padding-top: var(--sp-1);
-    white-space: nowrap;
   }
+  .hint-text {
+    font-size: 11.5px;
+    color: var(--text-3);
+  }
+
   .mode-grid {
+    flex: 1;
+    min-width: 0;
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: var(--sp-2);
-    flex: 1;
-    min-width: 0;
   }
-  /* 导出形式 = 唯一一层交互块：画布上一条描边 + 悬停淡底，
-     选中用蓝描边 + 极淡蓝底（选中态靠描边与底色的层次，不再叠一张白卡）。 */
   .mode {
     appearance: none;
-    text-align: left;
-    /* 只保留一层：无边框的凹陷填充。选中才加蓝须 + 极淡蓝底。 */
-    border: 1px solid transparent;
-    border-radius: var(--rad-control);
+    border: 0;
+    border-radius: 7px;
     background: var(--well);
-    padding: 9px 10px;
-    color: var(--text);
-    font: inherit;
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    min-width: 0;
-    cursor: pointer;
-    transition: border-color 140ms var(--ease), background 140ms var(--ease);
-  }
-  .mode:hover:not(:disabled):not(.on) {
-    background: var(--well-hover);
-    border-color: transparent;
-  }
-  /* 三种导出方式的说明是「选错要重编码几十分钟」的文字，必须可读：13/19 + --ink-2。 */
-  .mode b {
-    font-size: 13.5px;
-    line-height: 18px;
-    font-weight: 600;
-  }
-  .mode span {
-    font-size: var(--fs-ui);
-    color: var(--ink-2);
-    line-height: 19px;
-  }
-  .mode.on {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-  }
-  .mode.on span {
-    color: var(--ink-2);
-  }
-  .mode:disabled {
-    opacity: 0.55;
-  }
-  .quality-row {
-    align-items: stretch;
-  }
-  .presets {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: var(--sp-2);
-    flex: 1;
-    min-width: 0;
-  }
-  .preset {
-    appearance: none;
+    padding: var(--sp-2) 10px;
     text-align: left;
-    border: 1px solid transparent;
-    border-radius: var(--rad-control);
-    background: var(--well);
-    padding: var(--sp-2) 9px;
-    color: var(--text);
-    font: inherit;
     display: flex;
     flex-direction: column;
     gap: 2px;
-    min-width: 0;
-    cursor: pointer;
-    transition: border-color 140ms var(--ease), background 140ms var(--ease);
+    color: var(--text);
+    cursor: default;
+    transition: background var(--dur) var(--ease);
   }
-  .preset:hover:not(:disabled):not(.on) {
+  .mode:hover:not(:disabled) {
     background: var(--well-hover);
   }
-  /* 码率预设的 hint 解释「这条在什么场景下更合适」，与样式预设同一套规则。 */
-  .preset b {
-    font-size: 13.5px;
-    line-height: 18px;
+  .mode.on {
+    background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+  .mode b {
+    font-size: 12.5px;
     font-weight: 600;
   }
-  .preset span {
-    font-size: var(--fs-ui);
-    color: var(--ink-2);
-    line-height: 19px;
-    display: -webkit-box;
-    -webkit-line-clamp: 3;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
+  .mode.on b {
+    color: var(--accent-text);
   }
-  .preset.on {
-    border-color: var(--accent);
-    background: var(--accent-soft);
-  }
-  .preset:disabled {
-    opacity: 0.55;
-  }
-  .out-path {
-    flex: 1;
-    min-width: 0;
-    font-size: 12px;
+  .mode span {
+    font-size: var(--fs-micro);
     color: var(--text-2);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    padding-top: var(--sp-1);
+    line-height: 15px;
   }
+
   .chk {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 6px;
     font-size: 12px;
     color: var(--text-2);
-    user-select: none;
-    white-space: nowrap;
-    padding-top: 3px;
   }
-  .hint-text {
-    font-size: var(--fs-ui);
-    color: var(--ink-2);
-    line-height: 19px;
-    padding-top: var(--sp-1);
-  }
-  .metrics {
-    display: flex;
-    gap: var(--sp-3);
-    flex-wrap: wrap;
-    font-size: 12px;
-    color: var(--text-3);
-    padding: 10px 0 2px;
-    align-items: baseline;
-  }
-  .metrics b {
-    color: var(--text-2);
-    font-weight: 500;
-  }
-  .metrics.muted {
-    color: var(--text-3);
+  .chk.inline {
+    margin-left: var(--sp-1);
   }
   .chapter-count {
-    margin-left: var(--sp-1);
+    font-family: var(--font-mono);
     font-size: 11px;
-    color: var(--text-3);
-    font-variant-numeric: tabular-nums;
+    color: var(--ink-3);
   }
 
-  .warn-text {
-    color: var(--warn);
-  }
-  .run-card,
-  .done-card {
-    margin-top: var(--sp-3);
-    border-radius: var(--rad-control);
-    padding: var(--sp-3) 12px;
-    border: 1px solid var(--line-2);
-  }
-  .run-card {
-    background: var(--accent-soft);
-  }
-  .run-top {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    font-size: 12px;
-  }
-  .run-top b {
-    font-weight: 500;
-  }
-  .run-pct {
-    margin-left: auto;
-    font-variant-numeric: tabular-nums;
-    font-weight: 600;
-    color: var(--accent);
-  }
-  .spin {
-    width: 12px;
-    height: 12px;
-    border-radius: 50%;
-    border: 1.5px solid var(--fill-strong);
-    border-top-color: var(--accent);
-    animation: spin 700ms linear infinite;
-    flex: 0 0 12px;
-  }
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
-  }
-  .run-bar {
-    margin: 9px 0 7px;
-    height: 6px;
-    border-radius: 3px;
-    background: var(--fill-strong);
-    overflow: hidden;
-  }
-  .run-bar i {
-    display: block;
-    height: 100%;
-    border-radius: 3px;
-    /* 纯色填充（原来是一条蓝→紫��渐变 + 无限循环的高光）。导出进度自己会走，
-       不需要再加一层装饰性动效。 */
-    background: var(--accent);
-    transition: width 260ms var(--ease);
-  }
-  .run-meta {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    font-size: 12px;
-    color: var(--text-3);
-    font-variant-numeric: tabular-nums;
-  }
-  .done-card {
-    background: var(--success-soft);
-    border-color: color-mix(in srgb, var(--success) 28%, transparent);
-  }
-  .done-top {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    font-size: 12px;
-  }
-  .done-ico {
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    background: var(--success);
-    color: var(--on-accent);
-    display: grid;
-    place-items: center;
-    flex: 0 0 18px;
-  }
-  .done-meta {
-    margin-left: auto;
-    font-size: 12px;
-    color: var(--text-3);
-    font-variant-numeric: tabular-nums;
-  }
-  .done-path {
-    margin-top: 7px;
-    font-size: 12px;
+  .out-path {
+    flex: 1;
+    min-width: 140px;
+    font-weight: 400;
+    font-size: 11.5px;
     color: var(--text-2);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .done-sub {
-    margin-top: 3px;
-    font-size: 12px;
-    color: var(--text-3);
+  .mono {
+    font-family: var(--font-mono);
   }
-  .done-actions {
-    display: flex;
-    gap: 7px;
-    margin-top: 10px;
-    flex-wrap: wrap;
-  }
-  .err-card {
-    margin-top: var(--sp-3);
-    display: flex;
-    align-items: flex-start;
-    gap: 7px;
-    padding: 10px var(--sp-3);
-    border-radius: 4px;
-    background: var(--danger-soft);
-    color: var(--danger);
-    font-size: var(--fs-ui);
-    line-height: 19px;
-  }
-  .actions {
-    display: flex;
-    align-items: flex-end;
-    gap: 14px;
-    margin-top: var(--sp-3);
-    padding-top: var(--sp-3);
-  }
-  .go {
-    height: 34px;
-    padding: 0 18px;
-    font-size: 12.5px;
-    border-radius: 4px;
-    flex: 0 0 auto;
-  }
+
+  /* 字幕样式区 */
   .style-section {
-    padding: var(--sp-3) 0 12px;
-    border-bottom: 1px solid var(--line-2);
+    border-top: 1px solid var(--line);
+    padding-top: var(--sp-3);
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
   }
   .style-head {
     display: flex;
-    align-items: baseline;
-    gap: 10px;
-    margin-bottom: 10px;
-  }
-  .style-head .hint-text {
-    font-size: var(--fs-ui);
-    color: var(--ink-2);
-    line-height: 19px;
-  }
-  .style-body {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 340px;
-    gap: var(--sp-4);
-    align-items: start;
-  }
-  .style-controls {
-    min-width: 0;
+    align-items: center;
+    gap: var(--sp-2);
   }
   .preset-grid {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     gap: 6px;
-    margin-bottom: 2px;
   }
   .style-preset {
     appearance: none;
-    text-align: left;
-    border: 1px solid transparent;
+    border: 0;
     border-radius: var(--rad-control);
     background: var(--well);
-    padding: 7px var(--sp-2);
+    padding: 6px var(--sp-2);
+    text-align: center;
     color: var(--text);
-    font: inherit;
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-    cursor: pointer;
-    transition: border-color 140ms var(--ease), background 140ms var(--ease);
+    cursor: default;
+    transition: background var(--dur) var(--ease);
   }
-  .style-preset:hover:not(:disabled):not(.on) {
+  .style-preset:hover:not(:disabled) {
     background: var(--well-hover);
   }
-  /* 「标题 ≥ 正文」：标题 13.5 略高于正文 13，正文用 --ink-2。
-     6 张卡在 13/19 下仍是 2 行、不裁字（实测卡高 67 → 74），clamp 放到 3 行留余量。 */
-  .style-preset b {
-    font-size: 13.5px;
-    line-height: 18px;
-    font-weight: 600;
-  }
-  .style-preset span {
-    font-size: var(--fs-ui);
-    color: var(--ink-2);
-    line-height: 19px;
-    display: -webkit-box;
-    -webkit-line-clamp: 3;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-  }
   .style-preset.on {
-    border-color: var(--accent);
     background: var(--accent-soft);
+    box-shadow: inset 0 0 0 1px var(--accent);
   }
-  .style-preset:disabled {
-    opacity: 0.55;
-    cursor: default;
+  .style-preset b {
+    font-size: 12px;
+    font-weight: 500;
+  }
+  .style-preset.on b {
+    color: var(--accent-text);
+  }
+
+  .style-controls {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    padding-top: var(--sp-1);
   }
   .style-row {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
     flex-wrap: wrap;
-    padding: 7px 0 0;
-    font-size: 12px;
   }
-  .style-row > label,
-  .style-row > .style-label {
+  .style-label {
+    font-size: 12px;
     color: var(--text-3);
-    white-space: nowrap;
-  }
-  .select.compact {
-    padding: 2px 6px;
-    font-size: 12px;
-    max-width: 160px;
-  }
-  .seg.small {
-    padding: 1px;
-  }
-  .seg.small button {
-    height: 20px;
-    padding: 0 var(--sp-2);
-    font-size: 12px;
+    min-width: 32px;
   }
   .slider {
-    width: 86px;
-    accent-color: var(--control-on);
+    width: 100px;
+    accent-color: var(--accent);
+  }
+  .slider.short {
+    width: 72px;
   }
   .num {
-    font-size: 12px;
-    color: var(--text-3);
-    min-width: 34px;
-    font-variant-numeric: tabular-nums;
+    font-size: var(--fs-micro);
+    color: var(--text-2);
+    min-width: 38px;
   }
   .color {
-    width: 24px;
-    height: 19px;
-    padding: 0;
-    border: 1px solid var(--separator);
+    width: 26px;
+    height: 22px;
+    padding: 1px;
+    border: 1px solid var(--well-line);
     border-radius: 4px;
-    background: transparent;
-    cursor: pointer;
-  }
-  .chk.inline {
-    font-size: 12px;
-  }
-  /* 页面级提示：一条完整的提示条（凹陷填充），说明在左、动作在右。
-     2026-11-26：原来是一行裸文字，右端吊着一段蓝字「去双语翻译」——孤立、抢眼、
-     还和主按钮抢蓝。现在整条是一块淡灰底，动作收进标准次级小按钮（.btn.soft）。 */
-  .track-note {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    margin: 0 0 var(--sp-4);
-    padding: 7px var(--sp-2) 7px 10px;
-    border: 0;
-    border-radius: var(--rad-control);
     background: var(--well);
-    font-size: 12.5px;
-    line-height: 18px;
-    color: var(--ink-2);
-  }
-  .track-note span {
-    min-width: 0;
-  }
-  .track-note :global(svg) {
-    color: var(--warn);
-  }
-  .track-note > :last-child {
-    margin-left: auto;
-    flex: 0 0 auto;
   }
 
+  /* 右栏预览与规格 */
   .preview-panel {
-    min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 7px;
+    gap: var(--sp-2);
   }
   .preview-head {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: var(--sp-2);
   }
-  .preview-head .style-label {
-    font-size: 12px;
-    color: var(--text-3);
-  }
-  /* 预览 = 一块监看器，不是一张图：10px 视窗圆角、近黑底、一圈内描边 + 轻投影。
-     与核对台的画面同一套处理（DESIGN「Viewer」），用户在这里看到的就是成片的亮度关系。 */
   .preview-frame {
     position: relative;
     aspect-ratio: 16 / 9;
-    border-radius: var(--rad-panel);
+    border-radius: var(--rad-video);
     overflow: hidden;
-    background: #0b0e11;
+    background: var(--stage-bg);
     box-shadow:
-      var(--shadow-video),
-      inset 0 0 0 1px rgba(255, 255, 255, 0.08);
-  }
-  .preview-frame img {
-    display: block;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
+      inset 0 0 0 1px var(--stage-line),
+      var(--shadow-video);
+    display: grid;
+    place-items: center;
   }
   .preview-frame.zoomed {
     aspect-ratio: auto;
+    min-height: 112px;
+    max-height: 180px;
   }
-  .preview-frame.zoomed img {
-    height: auto;
+  .preview-frame img {
+    width: 100%;
+    height: 100%;
     object-fit: contain;
+    display: block;
+    transition: opacity var(--dur) var(--ease);
+  }
+  .preview-frame.busy img {
+    opacity: 0.65;
   }
   .preview-empty {
-    position: absolute;
-    inset: 0;
-    display: grid;
-    place-items: center;
     font-size: 12px;
-    color: rgba(255, 255, 255, 0.45);
+    color: var(--stage-ink-3);
+    padding: var(--sp-4);
+    text-align: center;
   }
   .preview-badge {
     position: absolute;
-    right: 7px;
-    bottom: 7px;
-    padding: 2px 6px;
-    border-radius: 4px;
-    background: rgba(0, 0, 0, 0.55);
-    color: rgba(255, 255, 255, 0.82);
-    font-size: 12px;
-    backdrop-filter: blur(4px);
+    right: var(--sp-2);
+    top: var(--sp-2);
+    font-size: var(--fs-micro);
+    padding: 2px 7px;
+    border-radius: var(--rad-chip);
+    background: var(--stage-scrim);
+    color: var(--stage-ink);
   }
   .preview-text {
+    border: 1px solid var(--well-line);
+    border-radius: var(--rad-control);
+    background: var(--well);
+    color: var(--text);
     font: inherit;
     font-size: 12px;
     height: 28px;
-    padding: 0 7px;
-    border-radius: var(--rad-control);
-    border: 1px solid transparent;
-    background: var(--well);
-    color: var(--text);
-  }
-  .preview-text:focus {
-    background: var(--raise);
-    border-color: var(--accent);
+    padding: 0 9px;
   }
   .preview-foot {
     display: flex;
     justify-content: space-between;
     gap: var(--sp-2);
-    font-size: 12px;
+    font-size: var(--fs-micro);
     color: var(--text-3);
   }
-  @media (max-width: 860px) {
-    .style-body {
-      grid-template-columns: minmax(0, 1fr);
+
+  .spec-well {
+    background: var(--well);
+    border-radius: var(--rad-card);
+    padding: var(--sp-3);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 12px;
+  }
+  .spec-well.muted {
+    color: var(--text-3);
+  }
+  .spec-row {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    color: var(--text-2);
+  }
+  .spec-row b {
+    font-weight: 500;
+    color: var(--text);
+  }
+
+  .warn-text {
+    font-size: 11.5px;
+    color: var(--warn);
+  }
+
+  .run-card,
+  .done-card,
+  .err-card {
+    border-radius: var(--rad-card);
+    padding: var(--sp-3);
+    background: var(--well);
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+  .done-card {
+    background: var(--ok-soft);
+    box-shadow: inset 0 0 0 1px var(--ok-line);
+  }
+  .err-card {
+    flex-direction: row;
+    align-items: center;
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: 12px;
+  }
+  .run-top,
+  .done-top {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    font-size: 12.5px;
+  }
+  .run-pct {
+    margin-left: auto;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--accent-text);
+  }
+  .run-bar {
+    height: 5px;
+    border-radius: 3px;
+    background: var(--fill);
+    overflow: hidden;
+  }
+  .run-bar i {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+    transition: width 180ms linear;
+  }
+  .run-meta,
+  .done-meta {
+    font-size: var(--fs-micro);
+    color: var(--text-2);
+  }
+  .run-meta {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+  }
+  .done-ico {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    background: var(--ok);
+    color: #fff;
+  }
+  .done-path {
+    font-size: 12px;
+    color: var(--text);
+    word-break: break-all;
+  }
+  .done-sub {
+    font-size: 11.5px;
+    color: var(--text-2);
+  }
+  .done-actions {
+    display: flex;
+    gap: var(--sp-2);
+    flex-wrap: wrap;
+  }
+  .spin {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    border: 2px solid var(--accent-soft);
+    border-top-color: var(--accent);
+    animation: spin 800ms linear infinite;
+  }
+  @keyframes spin {
+    to {
+      transform: rotate(360deg);
     }
-    .preset-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
+  }
+
+  /* 底部固定执行栏 */
+  .export-dock {
+    flex: 0 0 auto;
+    border-top: 1px solid var(--line);
+    background: var(--bg-panel);
+    padding: var(--sp-3) var(--sp-6);
+    display: grid;
+    grid-template-columns: minmax(0, var(--measure-page));
+    justify-content: center;
+  }
+  .dock-inner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-4);
+  }
+  .dock-summary {
+    font-size: 12px;
+    color: var(--text-2);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .actions {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex: 0 0 auto;
   }
 </style>

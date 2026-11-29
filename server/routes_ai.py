@@ -29,6 +29,7 @@ from core import ai_polish
 from core import ai_proposal as proposals
 from core import ai_translate
 from core import ai_translate_cue
+from core import glossary as glossary_store
 from core import prompts as prompt_store
 from core import settings as settings_store
 from core.subtitles import cues_to_srt
@@ -720,6 +721,11 @@ def get_manual_prompt(
         raise HTTPException(status_code=422, detail=f"片段范围不合法：第 {start}–{end} 条")
     full = (first, last) == (1, total)
     content_full = (start, end) == (first, last)
+    glossary_entries = glossary_store.load_glossary(
+        Path(getattr(request.app.state.config, "output_dir", ".")),
+        session.media_path,
+    )
+    glossary_block = glossary_store.format_prompt_block(glossary_entries, kind=kind)
 
     # 补译批次（2026-11-25）：只复制「待译」的 N 条，而不是整段。
     # 序号用全片条号，回填才能按条号落位；模板仍然用用户当前选中的那一个。
@@ -761,12 +767,15 @@ def get_manual_prompt(
         context = ai_gap.context_block(cues, track_texts, sparse)
         if context:
             prompt = prompt.rstrip() + "\n\n" + context
+        if glossary_block:
+            prompt = prompt.rstrip() + "\n\n" + glossary_block
         return {
             "prompt": prompt,
             "count": len(sparse),
             "total": total,
             "lang": lang,
             "chars": len(prompt),
+            "glossary_count": len(glossary_entries),
             "mode": "single",
             "from": sparse[0],
             "to": sparse[-1],
@@ -815,12 +824,15 @@ def get_manual_prompt(
                 srt_a, srt_b=srt_b, range_hint=range_text, dual=(mode == "dual")
             )
             template = {"id": "builtin-polish", "name": "内置润色提示词", "category": category}
+        if glossary_block:
+            prompt = prompt.rstrip() + "\n\n" + glossary_block
         return {
             "prompt": prompt,
             "count": end - start + 1,
             "total": total,
             "lang": "",
             "chars": len(prompt),
+            "glossary_count": len(glossary_entries),
             "mode": mode,
             "from": start,
             "to": end,
@@ -844,12 +856,15 @@ def get_manual_prompt(
     )
     if template is None:
         raise HTTPException(status_code=500, detail="提示词库为空")
+    if glossary_block:
+        prompt = prompt.rstrip() + "\n\n" + glossary_block
     return {
         "prompt": prompt,
         "count": len(content_cues),
         "total": total,
         "lang": lang,
         "chars": len(prompt),
+        "glossary_count": len(glossary_entries),
         "mode": "single",
         "from": start,
         "to": end,

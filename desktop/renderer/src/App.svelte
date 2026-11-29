@@ -28,7 +28,6 @@
     clearOriginalTrack,
     closeFind,
     findState,
-    importProxyFromFile,
     importSubtitleFromExport,
     importTranslationFromExport,
     insertCueAt,
@@ -54,6 +53,8 @@
   import { resolveShortcut, shortcuts } from './lib/shortcuts.svelte';
   import { toggleAppearance } from './lib/appearanceState.svelte';
   import { openPunctPanel } from './lib/punctuationPanel.svelte';
+  import { markBookmark, gotoBookmark } from './lib/reviewBookmark.svelte';
+  import { revealMonitorFile, switchMonitorVideo } from './lib/proxySwitch.svelte';
   import { refreshAltReview } from './lib/dualReview.svelte';
   import { cancelChapterDraft, loadChapters, setChapterDraftEdge } from './lib/chapters.svelte';
   import { startProposalWatcher } from './lib/externalProposals.svelte';
@@ -367,7 +368,7 @@
           void startProxyJob();
           break;
         case 'import-proxy':
-          void importProxyFromFile();
+          void switchMonitorVideo();
           break;
         case 'clear-original':
           void clearOriginalTrack();
@@ -519,6 +520,12 @@
       case 'review.findNext':
         if (app.view === 'review') review?.api_findStep(1);
         return;
+      case 'review.markBookmark':
+        if (app.view === 'review') void markBookmark();
+        return;
+      case 'review.gotoBookmark':
+        if (app.view === 'review') gotoBookmark();
+        return;
       case 'review.toggleQa':
         void toggleQaPanel();
         return;
@@ -556,6 +563,8 @@
     'review.chapterStart',
     'review.chapterEnd',
     'review.splitAtPlayhead',
+    'review.markBookmark',
+    'review.gotoBookmark',
     'review.auditionCue',
     'review.toggleSnap',
     'review.toggleFit',

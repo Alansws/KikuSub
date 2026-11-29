@@ -65,13 +65,13 @@
      正是 DESIGN.md 明令禁止的「灰底白框」；改成**纸白键 + `--btn-line` 细边**后，
      它在白底上靠那道边读成「一颗键」，在深色台面上靠 `--raise-bevel` 顶高光读成同一件事。 */
   .page-actions :global(.btn.ghost) {
-    background: var(--raise);
+    background: var(--btn-bg);
     border-color: var(--btn-line);
     color: var(--text-2);
     box-shadow: var(--raise-bevel);
   }
   .page-actions :global(.btn.ghost:hover:not(:disabled)) {
-    background: var(--raise);
+    background: var(--btn-bg-hover);
     border-color: var(--btn-line-hover);
     color: var(--text);
   }

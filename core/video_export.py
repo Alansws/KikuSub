@@ -233,6 +233,7 @@ STYLE_RANGES = {
     "size": (0.7, 1.6),
     "outline": (0.0, 2.4),
     "margin": (1.0, 14.0),
+    "secondary_scale": (0.55, 1.10),
 }
 
 
@@ -253,6 +254,8 @@ class SubtitleStyle:
     margin: float = 4.5
     fill: str = "#FFFFFF"
     outline_color: str = "#000000"
+    secondary_scale: float = 0.78
+    secondary_fill: str = "#E6E6E6"
 
     def to_dict(self) -> dict:
         return {
@@ -266,6 +269,8 @@ class SubtitleStyle:
             "margin": round(float(self.margin), 2),
             "fill": self.fill.upper(),
             "outline_color": self.outline_color.upper(),
+            "secondary_scale": round(float(self.secondary_scale), 3),
+            "secondary_fill": self.secondary_fill.upper(),
         }
 
     @classmethod
@@ -303,6 +308,12 @@ class SubtitleStyle:
         outline_color = str(data.get("outline_color") or "").strip()
         if re.fullmatch(r"#[0-9a-fA-F]{6}", outline_color):
             style.outline_color = outline_color.upper()
+        style.secondary_scale = number(
+            "secondary_scale", style.secondary_scale, *STYLE_RANGES["secondary_scale"]
+        )
+        sec_fill = str(data.get("secondary_fill") or "").strip()
+        if re.fullmatch(r"#[0-9a-fA-F]{6}", sec_fill):
+            style.secondary_fill = sec_fill.upper()
         return style
 
     def validate(self) -> None:
@@ -321,7 +332,10 @@ class SubtitleStyle:
         low, high = STYLE_RANGES["margin"]
         if not (low <= float(self.margin) <= high):
             raise ExportError(f"底边距离必须在 {low}–{high}% 之间")
-        for key in ("fill", "outline_color"):
+        low, high = STYLE_RANGES["secondary_scale"]
+        if not (low <= float(self.secondary_scale) <= high):
+            raise ExportError(f"副行字号比例必须在 {low}–{high} 之间")
+        for key in ("fill", "outline_color", "secondary_fill"):
             if not re.fullmatch(r"#[0-9a-fA-F]{6}", getattr(self, key)):
                 raise ExportError(f"{key} 必须是 #RRGGBB 颜色")
 
@@ -903,7 +917,17 @@ def font_catalog() -> list[dict]:
     return items
 
 def _wrap_line(text: str, font, max_width: float) -> list[str]:
-    """按字符宽度折行；优先在空格/标点处断，找不到就硬断。"""
+    """按字符宽度折行；优先在空格/标点处断，找不到就硬断。
+
+    **行首不留空白**（2026-11-27 修复）：译文里的「换气停顿」是双全角空格
+    `\\u3000\\u3000`，而 `\\u3000` 本身也在断点集合里。折行点正好落在两个全角空格
+    之间时，下一行的 `current` 会以空格开头；只 `rstrip()` 是去不掉行首空格的，
+    于是第二行比第一行缩进两个全角（观众看到的是「上一行顶格、下一行缩进」的歪斜）。
+    这里对每一行统一 `lstrip(" \\u3000")`：行首空白在字幕里没有任何语义。
+
+    注意：只去**行首**空白。行内的双全角空格必须原样保留——它是用户要的视觉间隔，
+    压成一个半角就等于「点了没效果」（`tests/test_subtitle_spacing.py` 守着）。
+    """
     text = str(text or "").strip()
     if not text:
         return []
@@ -922,16 +946,23 @@ def _wrap_line(text: str, font, max_width: float) -> list[str]:
                     cut = idx + 1
                     break
             if cut > 0:
-                lines.append(current[:cut].rstrip())
+                head = current[:cut].rstrip()
+                if head:
+                    lines.append(head)
                 current = current[cut:].lstrip() + char
             else:
-                lines.append(current.rstrip())
+                head = current.rstrip()
+                if head:
+                    lines.append(head)
                 current = char
         else:
             current = candidate
     if current:
-        lines.append(current.rstrip())
-    return lines
+        tail = current.rstrip()
+        if tail:
+            lines.append(tail)
+    # 折行点落在空白上时，下一行可能以空串开头后又被后续字符填满 —— 统一收掉行首空白。
+    return [line.lstrip(" \u3000") for line in lines if line.lstrip(" \u3000")]
 
 
 def _fit_lines(
@@ -1014,14 +1045,72 @@ def _text_layer(
     metrics: StyleMetrics,
     style: SubtitleStyle,
     max_lines: int = 2,
+    bilingual: bool = False,
 ):
-    """把一句字幕画成 width × block_h 的透明图层（含描边与阴影）。"""
+    """把一句字幕画成 width × block_h 的透明图层（含描边与阴影）。
+
+    ``bilingual=True`` 且包含换行时，第 1 行原文按 ``secondary_scale`` /
+    ``secondary_fill`` 绘制，第 2 行译文按主样式绘制。
+    """
     from PIL import Image, ImageDraw, ImageFilter
 
     text = str(text or "").strip()
     layer = Image.new("RGBA", (out_w, metrics.block_h), (0, 0, 0, 0))
     if not text:
         return layer
+
+    if bilingual and "\n" in text:
+        parts = [p.strip() for p in text.splitlines() if p.strip()]
+        if len(parts) >= 2:
+            sec_text = parts[0]
+            pri_text = " ".join(parts[1:])
+            sec_px = max(12, int(round(metrics.font_px * style.secondary_scale)))
+            sec_outline = (
+                max(1, int(round(metrics.outline_px * style.secondary_scale)))
+                if metrics.outline_px
+                else 0
+            )
+            sec_font, sec_lines = _fit_lines(
+                sec_text, sec_px, out_w * 0.9, 1, family=style.font, weight=style.weight
+            )
+            pri_font, pri_lines = _fit_lines(
+                pri_text, metrics.font_px, out_w * 0.9, 1, family=style.font, weight=style.weight
+            )
+            sec_line = sec_lines[0] if sec_lines else sec_text
+            pri_line = pri_lines[0] if pri_lines else pri_text
+            total_h = sec_px + metrics.line_gap + metrics.font_px
+            top_y = max(metrics.outline_px + 2, (metrics.block_h - total_h) / 2.0)
+            sec_cy = top_y + sec_px / 2.0
+            pri_cy = top_y + sec_px + metrics.line_gap + metrics.font_px / 2.0
+            cx = out_w / 2.0
+            if metrics.shadow_px:
+                shadow = Image.new("RGBA", (out_w, metrics.block_h), (0, 0, 0, 0))
+                sd = ImageDraw.Draw(shadow)
+                sd.text((cx, sec_cy + metrics.shadow_px), sec_line, font=sec_font, fill=(0, 0, 0, 150), anchor="mm")
+                sd.text((cx, pri_cy + metrics.shadow_px), pri_line, font=pri_font, fill=(0, 0, 0, 150), anchor="mm")
+                shadow = shadow.filter(ImageFilter.GaussianBlur(metrics.shadow_blur))
+                layer.alpha_composite(shadow)
+            draw = ImageDraw.Draw(layer)
+            draw.text(
+                (cx, sec_cy),
+                sec_line,
+                font=sec_font,
+                fill=_hex_rgba(style.secondary_fill),
+                anchor="mm",
+                stroke_width=sec_outline,
+                stroke_fill=_hex_rgba(style.outline_color, 245),
+            )
+            draw.text(
+                (cx, pri_cy),
+                pri_line,
+                font=pri_font,
+                fill=_hex_rgba(style.fill),
+                anchor="mm",
+                stroke_width=metrics.outline_px,
+                stroke_fill=_hex_rgba(style.outline_color, 245),
+            )
+            return layer
+
     font, lines = _fit_lines(
         text,
         metrics.font_px,
@@ -1074,6 +1163,7 @@ def _render_sprite(
     style: SubtitleStyle,
     path: Path,
     scale: float = 1.0,
+    bilingual: bool = False,
     cancel_event=None,
 ) -> int:
     """画一批字幕精灵，返回单块高度。第 0 块是空白。
@@ -1099,6 +1189,7 @@ def _render_sprite(
             metrics=metrics,
             style=style,
             max_lines=lines_per_cue,
+            bilingual=bilingual,
         )
         sprite.alpha_composite(layer, (0, (offset + 1) * block_h))
     sprite.save(path, "PNG")
@@ -1130,6 +1221,7 @@ def render_preview(
     text: str = "这句话用来预览字幕的字体、粗细与描边。",
     background: bytes | None = None,
     zoom: bool = False,
+    bilingual: bool = False,
 ) -> bytes:
     """渲染一张样式预览 PNG；有真实视频帧就用它当背景。
 
@@ -1151,7 +1243,9 @@ def render_preview(
         image = _gradient_background(width, height)
 
     metrics = style_metrics(style, height, lines=2)
-    layer = _text_layer(text, out_w=width, metrics=metrics, style=style, max_lines=2)
+    layer = _text_layer(
+        text, out_w=width, metrics=metrics, style=style, max_lines=2, bilingual=bilingual
+    )
     if style.position == "top":
         y = metrics.margin_px
     else:
@@ -1493,6 +1587,7 @@ def run_export(
                     style=options.style,
                     path=sprite_path,
                     scale=sprite_scale,
+                    bilingual=(options.track == "both"),
                     cancel_event=cancel_event,
                 )
                 extra_inputs.append(sprite_path)

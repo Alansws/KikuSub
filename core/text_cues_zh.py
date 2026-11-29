@@ -25,10 +25,36 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 # 句末与句内停顿。分号、省略号在字幕里通常意味着语气停顿，按句末处理。
+# 英文句号 `.` 需排除小数（3.14）、域名与常见缩写（Mr. / Dr. / U.S.），由 `_is_sentence_period` 判定。
 STRONG_END = "。！？!?；;…‥"
 WEAK_END = "，、：:,"
 CLOSERS = "）)】」』”’\"'》〉"
 OPENERS = "（(【「『“‘《〈"
+
+ABBREVIATIONS = frozenset(
+    {
+        "mr",
+        "mrs",
+        "ms",
+        "dr",
+        "prof",
+        "sr",
+        "jr",
+        "st",
+        "vs",
+        "etc",
+        "fig",
+        "no",
+        "inc",
+        "ltd",
+        "co",
+        "vol",
+        "est",
+        "approx",
+        "e.g",
+        "i.e",
+    }
+)
 
 # 不能出现在字幕开头的字：切在这些字前面（「…国内 / 的eSIM了」）读起来最别扭。
 NO_LINE_START = set("的了着过地得吗呢吧啊呀哦嘛呗啦是不在和与及或就都也还又才")
@@ -66,6 +92,45 @@ def _is_ascii_word(ch: str) -> bool:
 
 def _is_cjk(ch: str) -> bool:
     return bool(ch) and "\u4e00" <= ch <= "\u9fff"
+
+
+def _is_latin_word(ch: str) -> bool:
+    """字母或数字（含法/德/西等带重音拉丁字母，排除中日韩字符）。"""
+    if not ch or not ch.isalnum():
+        return False
+    return not (
+        "\u3040" <= ch <= "\u30ff"
+        or "\u4e00" <= ch <= "\u9fff"
+        or "\uac00" <= ch <= "\ud7af"
+    )
+
+
+def _is_sentence_period(chars: list[TimedChar], index: int) -> bool:
+    """判断 ``chars[index].ch == '.'`` 是否为句末句号（排除小数、域名、缩写与省略号）。"""
+    if index < 0 or index >= len(chars) or chars[index].ch != ".":
+        return False
+    prev_ch = chars[index - 1].ch if index > 0 else ""
+    next_ch = chars[index + 1].ch if index + 1 < len(chars) else ""
+    if prev_ch == "." or next_ch == ".":
+        return False
+    if next_ch and (next_ch.isalnum() or (not next_ch.isspace() and next_ch not in CLOSERS)):
+        return False
+    # 向前扫出紧邻的词（允许含内部点号如 e.g / i.e / U.S）
+    cursor = index - 1
+    while cursor >= 0 and (_is_latin_word(chars[cursor].ch) or chars[cursor].ch == "."):
+        cursor -= 1
+    word = "".join(c.ch for c in chars[cursor + 1 : index])
+    if not word:
+        return False
+    lowered = word.lower()
+    if lowered in ABBREVIATIONS:
+        return False
+    # 单个大写字母或带点缩写（U.S. / J.）不算句末
+    if "." in word:
+        return False
+    if len(word) == 1 and word.isupper():
+        return False
+    return True
 
 
 def word_starts(text: str) -> set[int]:
@@ -141,7 +206,7 @@ def build_timed_chars(
     chars: list[TimedChar] = []
     pending_space = False
     for index in range(count):
-        raw_token = str(tokens[index])
+        raw_token = str(tokens[index]).replace("\u2581", " ")
         visible = raw_token.strip()
         if not visible:
             # 独立的空格 token：下一个可见 token 前补一个空格（英文分词会这样切）。
@@ -280,26 +345,35 @@ def spread_text_voiced(
 
 
 def _ascii_break_forbidden(chars: list[TimedChar], position: int) -> bool:
-    """切点是否会把一个英文词（含 ``E SIM`` 这种单字母 + 词的写法）劈成两半。"""
+    """切点是否会把一个拉丁/英文词（含缩写撇号、连字符与 ``E SIM`` 写法）劈成两半。"""
     if position <= 0 or position >= len(chars):
         return False
     left = chars[position - 1].ch
     right = chars[position].ch
-    if _is_ascii_word(left) and _is_ascii_word(right):
+    if _is_latin_word(left) and _is_latin_word(right):
         return True
+    # 词内撇号（don't / it's / I'm）或连字符（real-time）不劈开
+    if right in {"'", "’", "-"} and _is_latin_word(left):
+        after = chars[position + 1].ch if position + 1 < len(chars) else ""
+        if _is_latin_word(after):
+            return True
+    if left in {"'", "’", "-"} and _is_latin_word(right):
+        before = chars[position - 2].ch if position >= 2 else ""
+        if _is_latin_word(before):
+            return True
     # "E | SIM"：切在空格之后。只有**独立单字母**才算（"the tribal" 里的 e 不是）。
     if left == " " and position >= 2:
         before = chars[position - 2].ch
         prev_before = chars[position - 3].ch if position >= 3 else ""
         standalone = before.isascii() and before.isalpha() and not _is_ascii_word(prev_before)
-        if standalone and _is_ascii_word(right):
+        if standalone and _is_latin_word(right):
             return True
     # "E | SIM"：切在空格之前（char 之间的空格也算一个字符）
     if right == " " and position + 1 < len(chars):
         after = chars[position + 1].ch
         prev = chars[position - 2].ch if position >= 2 else ""
         standalone = left.isascii() and left.isalpha() and not _is_ascii_word(prev)
-        if standalone and _is_ascii_word(after):
+        if standalone and _is_latin_word(after):
             return True
     return False
 
@@ -331,15 +405,19 @@ def _cut_score(
             return 0.0
         if right.ch in OPENERS:
             return 0.0
-        # 标点必须留在上一行：切在「。」或「，」前面会产出单独一个标点字幕
+        # 标点必须留在上一行：切在「。」或「，」或英文句号前面会产出单独一个标点字幕
         # （真实踩过：SenseVoice 把句号 token 的时间戳标在 0.2s 之后，停顿规则先命中）。
-        if right.ch in STRONG_END or right.ch in WEAK_END or right.ch in CLOSERS:
+        if right.ch in STRONG_END or right.ch in WEAK_END or right.ch in CLOSERS or right.ch == ".":
             return 0.0
 
-    strong = left.ch in STRONG_END or (
-        left.ch in CLOSERS
-        and position >= 2
-        and chars[position - 2].ch in STRONG_END
+    strong = (
+        left.ch in STRONG_END
+        or _is_sentence_period(chars, position - 1)
+        or (
+            left.ch in CLOSERS
+            and position >= 2
+            and (chars[position - 2].ch in STRONG_END or _is_sentence_period(chars, position - 2))
+        )
     )
     # 空格**不算**切点：FireRed 会把 eSIM 这类词切成 `E`/`SIM` 两个 token（文本里
     # 也带空格），拿空格当弱切点就会切出「国内的 E / SIM了」这种把词劈成两半的字幕。
@@ -456,7 +534,7 @@ def _hard_cut(
             continue
         left = chars[position - 1].ch
         right = chars[position].ch
-        if right in STRONG_END or right in WEAK_END or right in CLOSERS:
+        if right in STRONG_END or right in WEAK_END or right in CLOSERS or right == ".":
             continue
         if not (left in STRONG_END or left in WEAK_END or left in CLOSERS) and (
             right in NO_LINE_START or left in NO_LINE_END
@@ -509,11 +587,12 @@ def split_cues(
     total = len(chars)
     max_chars = max(4, int(max_cue_chars or 18))
     max_dur = max(0.8, float(max_cue_dur or 4.3))
-    # 停顿切点的最短长度：太短会切出「说是那个卖 / 手机之前」这种碎条。
-    # 句末标点不受这条限制（"好。"该单独成条）。
-    min_chars = max(4, min(6, max_chars // 2))
+    # 停顿切点的最短长度：太短会切出碎条；英文按字符计较长，上限放宽到 14。
+    # 句末标点不受这条限制（"好。" / "Yes." 该单独成条）。
+    min_chars = max(4, min(14 if max_chars >= 30 else 6, max_chars // 3))
 
-    starts_set = word_starts("".join(char.ch for char in chars))
+    has_cjk = any(_is_cjk(char.ch) for char in chars)
+    starts_set = word_starts("".join(char.ch for char in chars)) if has_cjk else set()
 
     durations = sorted(
         char.end - char.start for char in chars if char.ch.strip()
@@ -546,7 +625,7 @@ def split_cues(
                     chars,
                     start_index,
                     limit,
-                    extra_chars=max(4, max_chars // 3),
+                    extra_chars=min(14, max(4, max_chars // 3)),
                     max_duration=max_dur * 1.5,
                     gap_floor=gap_floor,
                     word_starts_set=starts_set,

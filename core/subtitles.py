@@ -191,13 +191,18 @@ def strip_webvtt(text: str) -> str:
 
 
 def cues_from_subtitle_file(path: str | Path) -> list[SubtitleCue]:
-    """读取本地 .srt / .vtt 并解析成 cue；文件读失败会抛 ``OSError``。
+    """读取本地 .srt / .vtt / .ass / .ssa 并解析成 cue；文件读失败会抛 ``OSError``。
 
-    原文轨与译文轨导入共用这一个解析入口，避免两个接口的 VTT 处理悄悄分叉。
+    原文轨与译文轨导入共用这一个解析入口，避免两个接口的格式处理悄悄分叉。
     """
     file = Path(path)
     text = file.read_text(encoding="utf-8-sig", errors="replace")
-    if file.suffix.lower() == ".vtt":
+    suffix = file.suffix.lower()
+    if suffix in {".ass", ".ssa"}:
+        from .ass import ass_to_cues
+
+        return ass_to_cues(text)
+    if suffix == ".vtt":
         text = strip_webvtt(text)
     return srt_to_cues(text)
 
@@ -234,10 +239,91 @@ def align_translation_texts(
                 best = index
                 best_key = key
         if best < 0:
+            # 容差兜底：外部工具导出的时间戳四舍五入可能导致零重叠，按中点 ±0.25s 吸附
+            mid_in = (cue.start + cue.end) / 2.0
+            best_dist = 0.25
+            for index, base in enumerate(base_cues):
+                if index in used:
+                    continue
+                mid_base = (base.start + base.end) / 2.0
+                dist = abs(mid_in - mid_base)
+                if dist <= best_dist:
+                    best = index
+                    best_dist = dist
+        if best < 0:
             return None
         used.add(best)
         out[best] = cue.text.strip()
     return out
+
+
+def split_bilingual_cues(
+    cues: list[SubtitleCue],
+    *,
+    allow_multiline: bool = True,
+) -> tuple[list[SubtitleCue], list[str]] | None:
+    """将双语字幕拆分为「原文 cue 列表 + 等长译文文本列表」。
+
+    支持两种常见双语排法：
+    1. 同时间轴成对两条（KikuSub 官方双语 SRT：先原文一条，紧接着同起止时间的译文一条）；
+    2. 单条双行（旧版或外部双语 SRT：同一条 cue 内第一行为原文，第二行及以后为译文）。
+
+    未识别为双语（或没有任何非空译文）时返回 ``None``。
+    """
+    if not cues:
+        return None
+
+    # 1. 同时间轴成对两条（要求绝大多数文本是单行，避免误伤普通多行字幕）
+    paired_sources: list[SubtitleCue] = []
+    paired_targets: list[str] = []
+    paired_count = 0
+    i = 0
+    n = len(cues)
+    while i < n:
+        cur = cues[i]
+        if i + 1 < n:
+            nxt = cues[i + 1]
+            if (
+                abs(cur.start - nxt.start) <= 0.05
+                and abs(cur.end - nxt.end) <= 0.05
+                and "\n" not in cur.text
+                and "\n" not in nxt.text
+            ):
+                paired_sources.append(SubtitleCue(cur.start, cur.end, cur.text.strip()))
+                paired_targets.append(nxt.text.strip())
+                paired_count += 1
+                i += 2
+                continue
+        paired_sources.append(SubtitleCue(cur.start, cur.end, cur.text.strip()))
+        paired_targets.append("")
+        i += 1
+
+    if paired_count >= 1 and (
+        (paired_count == 1 and n == 2)
+        or paired_count >= 2
+        or paired_count * 2 >= n * 0.5
+    ):
+        if any(t for t in paired_targets):
+            return paired_sources, paired_targets
+
+    # 2. 单条多行（第一行原文，其余行合并为译文）
+    if allow_multiline:
+        multiline_count = 0
+        ml_sources: list[SubtitleCue] = []
+        ml_targets: list[str] = []
+        for cue in cues:
+            lines = [line.strip() for line in str(cue.text or "").splitlines() if line.strip()]
+            if len(lines) >= 2:
+                multiline_count += 1
+                ml_sources.append(SubtitleCue(cue.start, cue.end, lines[0]))
+                ml_targets.append(" ".join(lines[1:]))
+            else:
+                ml_sources.append(SubtitleCue(cue.start, cue.end, lines[0] if lines else ""))
+                ml_targets.append("")
+        if multiline_count >= 1 and any(t for t in ml_targets):
+            return ml_sources, ml_targets
+
+    return None
 
 
 def split_multiline_cues(cues: list[SubtitleCue]) -> tuple[list[SubtitleCue], int]:

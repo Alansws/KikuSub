@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from core import ai_proposal as proposals
 from core import export_naming
 from core import settings as settings_store
+from core.ass import ass_to_bilingual, cues_to_ass
 from core.audit import load_audit_payload
 from core.clip_range import clip_tag, clip_window, safe_label, select_cues_in_range, shift_cues_to_clip
 from core.i18n import bilingual_entries, merge_translation_texts, target_cues
@@ -27,7 +28,7 @@ from core.subtitles import (
     cues_to_srt,
     cues_to_txt,
     cues_to_vtt,
-    split_multiline_cues,
+    split_bilingual_cues,
     srt_to_cues,
 )
 from core.textio import next_available_path, write_text_atomic
@@ -130,6 +131,8 @@ class ExportRequest(BaseModel):
     clip_start: float = 0.0
     clip_end: float = 0.0
     clip_label: str = ""
+    # ASS 导出可选携带字体/字号/颜色/双语主副行样式
+    style: dict | None = None
 
 
 class ImportPathRequest(BaseModel):
@@ -173,6 +176,8 @@ def _snapshot(
         # 当前核对表来自哪里（转写 / 导入字幕 / 暂存草稿）。检查器据此判断
         # 能不能引用最近一次转写的质检与参数。
         "review_source": dict(session.review_source),
+        # 校对断点是工作区状态：撤销 / 重做 / 历史跳转必须一起回滚。
+        "bookmark": session.bookmark_state(),
     }
     if include_client_state:
         # 只有撤销 / 重做 / 历史跳转才回传渲染层本地状态；普通编辑的响应
@@ -227,15 +232,64 @@ def _draft_i18n_path(request: Request, session: Session) -> Path:
     return Path(request.app.state.config.output_dir) / f"{stem}.autosave_draft.i18n.json"
 
 
+def _load_companion_i18n(i18n_path: Path, cue_count: int) -> list[TranslationTrack]:
+    """从伴生 `.i18n.json` 读取与当前字幕条数匹配的译文轨列表。"""
+    if not i18n_path.is_file():
+        return []
+    try:
+        payload = json.loads(i18n_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return []
+    tracks = payload.get("tracks") if isinstance(payload, dict) else None
+    if not isinstance(tracks, dict):
+        return []
+    matched: list[TranslationTrack] = []
+    for lang, raw in tracks.items():
+        if not isinstance(raw, dict):
+            continue
+        raw.setdefault("lang", lang)
+        track = TranslationTrack.from_dict(raw)
+        if len(track.texts) == cue_count and any(t.strip() for t in track.texts):
+            matched.append(track)
+        elif len(track.texts) != cue_count:
+            log.warning(
+                "暂存译文轨条数不符，已忽略 | lang=%s | %d vs %d",
+                lang,
+                len(track.texts),
+                cue_count,
+            )
+    return matched
+
+
 def _draft_info(path: Path) -> dict:
     if not path.exists():
-        return {"exists": False, "path": str(path), "count": 0, "saved_at": 0.0}
+        return {
+            "exists": False,
+            "path": str(path),
+            "count": 0,
+            "saved_at": 0.0,
+            "translation_langs": [],
+        }
     try:
         stat = path.stat()
         cues = srt_to_cues(path.read_text(encoding="utf-8-sig", errors="replace"))
     except OSError:
-        return {"exists": False, "path": str(path), "count": 0, "saved_at": 0.0}
-    return {"exists": True, "path": str(path), "count": len(cues), "saved_at": stat.st_mtime}
+        return {
+            "exists": False,
+            "path": str(path),
+            "count": 0,
+            "saved_at": 0.0,
+            "translation_langs": [],
+        }
+    i18n_path = path.with_name(f"{path.stem}.i18n.json")
+    tracks = _load_companion_i18n(i18n_path, len(cues))
+    return {
+        "exists": True,
+        "path": str(path),
+        "count": len(cues),
+        "saved_at": stat.st_mtime,
+        "translation_langs": sorted(t.lang for t in tracks),
+    }
 
 
 @router.get("/api/cues")
@@ -282,8 +336,8 @@ def import_cues(
         path = path.resolve(strict=True)
     except OSError as exc:
         raise HTTPException(status_code=404, detail=f"文件不存在：{payload.path}") from exc
-    if path.suffix.lower() not in {".srt", ".vtt"}:
-        raise HTTPException(status_code=422, detail=f"只支持 .srt / .vtt：{path.suffix}")
+    if path.suffix.lower() not in {".srt", ".vtt", ".ass", ".ssa"}:
+        raise HTTPException(status_code=422, detail=f"只支持 .srt / .vtt / .ass：{path.suffix}")
 
     try:
         cues = cues_from_subtitle_file(path)
@@ -292,11 +346,24 @@ def import_cues(
 
     if not cues:
         raise HTTPException(status_code=422, detail="没有从该文件里解析出字幕")
-    # 旧版双语交付文件：同一条 cue 里两行。拆成同时间轴的两条，与官方双语 SRT 一致。
-    if _BILINGUAL_FILE_RE.search(path.name):
-        cues, exploded = split_multiline_cues(cues)
-        if exploded:
-            log.info("导入双语字幕：按行拆分 | file=%s | cues=%d", path.name, len(cues))
+
+    is_bilingual_name = bool(_BILINGUAL_FILE_RE.search(path.name))
+    bilingual_split = None
+    if path.suffix.lower() in {".ass", ".ssa"}:
+        try:
+            raw_ass = path.read_text(encoding="utf-8-sig", errors="replace")
+            bilingual_split = ass_to_bilingual(raw_ass)
+        except OSError:
+            bilingual_split = None
+    else:
+        bilingual_split = split_bilingual_cues(cues, allow_multiline=is_bilingual_name)
+    bilingual_imported = False
+    imported_langs: list[str] = []
+    if bilingual_split is not None:
+        cues, bilingual_targets = bilingual_split
+        bilingual_imported = True
+        log.info("导入双语字幕：拆分为原文与译文轨 | file=%s | cues=%d", path.name, len(cues))
+
     label = f"导入字幕（{len(cues)} 条）"
     _cache_disk_qa(session)
     rebased = session.replace_review(
@@ -323,8 +390,33 @@ def import_cues(
         if len(session.translations[lang].texts) != len(cues):
             session.drop_translation(lang, record=False)
             log.info("导入字幕时丢弃错位的译文轨 | lang=%s", lang)
+
+    if bilingual_imported:
+        session.set_translation(
+            TranslationTrack(
+                lang="zh-Hans",
+                texts=bilingual_targets,
+                base=[cue.text for cue in cues],
+                entry="import",
+            ),
+            record=False,
+            remember=False,
+        )
+        imported_langs.append("zh-Hans")
+    elif path.name.endswith(".autosave_draft.srt"):
+        companion_i18n = path.with_name(f"{path.stem}.i18n.json")
+        for track in _load_companion_i18n(companion_i18n, len(cues)):
+            session.set_translation(track, record=False, remember=False)
+            imported_langs.append(track.lang)
+
     session.record(label)
-    return {**_snapshot(session, rebased=rebased), "source": str(path)}
+    extra: dict = {"source": str(path)}
+    if imported_langs:
+        extra["translations"] = sorted(imported_langs)
+    if bilingual_imported:
+        extra["bilingual_imported"] = True
+        extra["translation_lang"] = "zh-Hans"
+    return {**_snapshot(session, rebased=rebased), **extra}
 
 
 # ---------------------------------------------------------------------------
@@ -404,31 +496,11 @@ def restore_draft(request: Request, session: Session = Depends(get_session)) -> 
     # 译文轨跟着恢复；文件不存在/损坏就跳过（不允许挡住字幕恢复）
     restored_langs: list[str] = []
     i18n_path = _draft_i18n_path(request, session)
-    if i18n_path.exists():
-        try:
-            payload = json.loads(i18n_path.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
-            payload = {}
-        tracks = payload.get("tracks") if isinstance(payload, dict) else None
-        if isinstance(tracks, dict):
-            for lang, raw in tracks.items():
-                if not isinstance(raw, dict):
-                    continue
-                raw.setdefault("lang", lang)
-                track = TranslationTrack.from_dict(raw)
-                if len(track.texts) == len(cues):
-                    # 「恢复草稿」已经在 replace_review 里记了一步；这里只写轨，
-                    # 不再为每个语种各压一步。
-                    session.set_translation(track, record=False, remember=False)
-                    restored_langs.append(track.lang)
-                else:
-                    # 条数对不上就丢弃，宁可让用户重翻，也不给一份错位的轨
-                    log.warning(
-                        "暂存译文轨条数不符，已忽略 | lang=%s | %d vs %d",
-                        lang,
-                        len(track.texts),
-                        len(cues),
-                    )
+    for track in _load_companion_i18n(i18n_path, len(cues)):
+        # 「恢复草稿」已经在 replace_review 里记了一步；这里只写轨，
+        # 不再为每个语种各压一步。
+        session.set_translation(track, record=False, remember=False)
+        restored_langs.append(track.lang)
 
     # 上一版留下的「只动了标点」的 base 在这里一次清掉：用户重开工程时不该再看到
     # 一整列其实没问题的「原文已改」。
@@ -689,11 +761,16 @@ def clear_cues(session: Session = Depends(get_session)) -> dict:
     return _snapshot(session)
 
 
-_EXPORTERS = {"SRT": (cues_to_srt, ".srt"), "VTT": (cues_to_vtt, ".vtt"), "TXT": (cues_to_txt, ".txt")}
+_EXPORTERS = {
+    "SRT": (cues_to_srt, ".srt"),
+    "ASS": (None, ".ass"),
+    "VTT": (cues_to_vtt, ".vtt"),
+    "TXT": (cues_to_txt, ".txt"),
+}
 
 # 旧版（≤2026-11）双语导出把原文/译文写进同一条 cue 的两行；文件名带 `.bilingual`
 # 时按行拆开，重新导入才不会显示成「日文 中文」挤在一行（开发文档 D-4）。
-_BILINGUAL_FILE_RE = re.compile(r"\.bilingual(?=\.(?:srt|vtt)$)", re.IGNORECASE)
+_BILINGUAL_FILE_RE = re.compile(r"\.bilingual(?=\.(?:srt|vtt|ass|ssa)$)", re.IGNORECASE)
 
 
 @router.post("/api/cues/export")
@@ -762,22 +839,54 @@ def export_cues(
             window.start, window.end, safe_label(payload.clip_label)
         )
 
-    if track != "source":
+    if fmt == "ASS":
         if track == "target":
-            cues, skipped = target_cues(cues, transcriptions or [])
+            _, skipped = target_cues(cues, transcriptions or [])
             suffix = f".{lang}"
-        else:
-            # 交付文件用「每语种一条 cue」，与官方双语 SRT 的写法一致：
-            # 播放器里叠成两行，重新导入核对台也不会把两种语言挤成一行。
-            cues = bilingual_entries(cues, transcriptions or [])
+            if not any((t or "").strip() for t in (transcriptions or [])):
+                raise HTTPException(status_code=409, detail="译文全是空的，没有可导出的内容")
+        elif track == "both":
             suffix = ".bilingual"
-        if not cues:
-            raise HTTPException(status_code=409, detail="译文全是空的，没有可导出的内容")
-    if clip_label:
-        # 片段字幕必须与整片交付稿区分开，不能互相覆盖。
-        suffix = f".{clip_label}{suffix}"
+        if clip_label:
+            suffix = f".{clip_label}{suffix}"
+        play_res = (1920, 1080)
+        if session.media_id:
+            try:
+                info = request.app.state.media.get(session.media_id)
+                w = int(getattr(info, "video_width", 0) or 0)
+                h = int(getattr(info, "video_height", 0) or 0)
+                if w >= 320 and h >= 180:
+                    play_res = (w, h)
+            except Exception:
+                pass
+        from core.video_export import SubtitleStyle
 
-    text = render(cues)
+        style_obj = SubtitleStyle.from_mapping(payload.style) if payload.style else SubtitleStyle()
+        text = cues_to_ass(
+            cues,
+            translations=transcriptions,
+            track=track,
+            style=style_obj,
+            play_res=play_res,
+        )
+    else:
+        if track != "source":
+            if track == "target":
+                cues, skipped = target_cues(cues, transcriptions or [])
+                suffix = f".{lang}"
+            else:
+                # 交付文件用「每语种一条 cue」，与官方双语 SRT 的写法一致：
+                # 播放器里叠成两行，重新导入核对台也不会把两种语言挤成一行。
+                cues = bilingual_entries(cues, transcriptions or [])
+                suffix = ".bilingual"
+            if not cues:
+                raise HTTPException(status_code=409, detail="译文全是空的，没有可导出的内容")
+        if clip_label:
+            # 片段字幕必须与整片交付稿区分开，不能互相覆盖。
+            suffix = f".{clip_label}{suffix}"
+
+        assert render is not None
+        text = render(cues)
 
     stem = _media_stem(request, session) or "subtitles"
     current = settings_store.load_settings(

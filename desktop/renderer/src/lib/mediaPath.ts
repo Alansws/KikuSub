@@ -5,7 +5,20 @@
  * 把这类纯函数搬出来比把代码压成一行更干净。
  */
 
-const SUBTITLE_EXTS = ['.srt', '.vtt'];
+const SUBTITLE_EXTS = ['.srt', '.vtt', '.ass', '.ssa'];
+
+/**
+ * 核对台此刻**真正在放**的那个媒体文件（代理 / 自选视频 / 原片）。
+ *
+ * 「监看代理」胶囊的 Finder 定位读它：在放代理就定位代理，在放原片或用户
+ * 自选的视频就定位那个文件。服务端 `monitor_path` 是唯一真源，缺省才退回原片。
+ */
+export function monitorFilePath(
+  media: { path?: string; monitor_path?: string } | null | undefined,
+): string {
+  if (!media) return '';
+  return String(media.monitor_path || media.path || '');
+}
 
 /** 这个路径是不是字幕文件（大小写无关）。 */
 export function isSubtitlePath(path: string): boolean {

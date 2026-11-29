@@ -415,7 +415,7 @@ def test_export_bilingual_writes_one_cue_per_language(ctx):
 
 
 def test_reimport_bilingual_export_has_single_line_cues(ctx):
-    """回归：`.bilingual.srt` 重新导入核对台不能把两种语言挤成一行。"""
+    """回归：`.bilingual.srt` 重新导入核对台拆成原文轨 + zh-Hans 译文轨，不再挤成一行或混进同一轨。"""
     client, _ = ctx
     client.post("/api/translations", headers=AUTH, json={"lang": "zh-Hans", "texts": ZH})
     exported = client.post(
@@ -423,14 +423,20 @@ def test_reimport_bilingual_export_has_single_line_cues(ctx):
     ).json()
     imported = client.post("/api/cues/import", headers=AUTH, json={"path": exported["path"]})
     assert imported.status_code == 200, imported.text
-    cues = imported.json()["cues"]
-    assert len(cues) == 6
-    assert all("\n" not in cue["text"] for cue in cues)
-    assert cues[0]["text"] == "おはよう" and cues[1]["text"] == "早上好"
+    body = imported.json()
+    cues = body["cues"]
+    assert len(cues) == 3
+    assert [cue["text"] for cue in cues] == TEXTS
+    assert body.get("bilingual_imported") is True
+    assert body.get("translations") == ["zh-Hans"]
+    tracks = client.get("/api/translations", headers=AUTH).json()["items"]
+    assert len(tracks) == 1
+    assert tracks[0]["lang"] == "zh-Hans"
+    assert tracks[0]["texts"] == ZH
 
 
 def test_import_legacy_bilingual_two_line_cue_is_split(ctx, tmp_path):
-    """旧版导出把两种语言写在一条 cue 的两行里；导入时按行拆开。"""
+    """旧版导出把两种语言写在一条 cue 的两行里；导入时拆成原文与译文两轨。"""
     client, tmp_path = ctx
     legacy = tmp_path / "episode.bilingual.srt"
     legacy.write_text(
@@ -441,7 +447,9 @@ def test_import_legacy_bilingual_two_line_cue_is_split(ctx, tmp_path):
     res = client.post("/api/cues/import", headers=AUTH, json={"path": str(legacy)})
     assert res.status_code == 200, res.text
     cues = res.json()["cues"]
-    assert [c["text"] for c in cues] == ["おはよう", "早上好", "またね"]
+    assert [c["text"] for c in cues] == ["おはよう", "またね"]
+    tracks = client.get("/api/translations", headers=AUTH).json()["items"]
+    assert tracks[0]["texts"] == ["早上好", ""]
 
 
 def test_import_plain_multiline_srt_keeps_lines(ctx, tmp_path):
@@ -671,3 +679,75 @@ def test_empty_translation_is_pending_not_stale(ctx):
     assert track["pending"] == 1
     summary = client.get("/api/cues", headers=AUTH).json()["translations"]["zh-Hans"]
     assert summary["stale"] == []
+
+
+def test_import_autosave_draft_loads_sibling_i18n(ctx):
+    """手动导入 `*.autosave_draft.srt` 时自动挂上同目录 `.i18n.json` 译文轨。"""
+    client, tmp_path = ctx
+    client.post("/api/translations", headers=AUTH, json={"lang": "zh-Hans", "texts": ZH})
+    draft_info = client.post("/api/cues/draft", headers=AUTH).json()
+    draft_path = draft_info["path"]
+
+    client.post("/api/cues/clear", headers=AUTH)
+    imported = client.post("/api/cues/import", headers=AUTH, json={"path": draft_path})
+    assert imported.status_code == 200, imported.text
+    assert imported.json().get("translations") == ["zh-Hans"]
+    tracks = client.get("/api/translations", headers=AUTH).json()["items"]
+    assert len(tracks) == 1 and tracks[0]["texts"] == ZH
+
+
+def test_import_translation_accepts_bilingual_srt(ctx):
+    """「导入译文」选中双语 SRT 时自动抽取译文轨，不再 422 拒绝。"""
+    client, _ = ctx
+    client.post("/api/translations", headers=AUTH, json={"lang": "zh-Hans", "texts": ZH})
+    exported = client.post(
+        "/api/cues/export", headers=AUTH, json={"format": "SRT", "track": "both", "lang": "zh-Hans"}
+    ).json()
+    client.delete("/api/translations/zh-Hans", headers=AUTH)
+
+    res = client.post(
+        "/api/translations/import",
+        headers=AUTH,
+        json={"path": exported["path"], "lang": "zh-Hans"},
+    )
+    assert res.status_code == 201, res.text
+    assert res.json()["texts"] == ZH
+
+
+def test_recent_status_and_relink_migrates_sidecars(ctx, tmp_path: Path):
+    """最近状态接口报告草稿/译文进度；重连接口在影片改名/移动后迁移边车。"""
+    client, out_dir = ctx
+    old_media = tmp_path / "ep01_old.wav"
+    old_media.write_bytes(b"RIFF" + b"\x00" * 40)
+    # 写一份对应的草稿、译文与带 key 的章节文件
+    (out_dir / "ep01_old.autosave_draft.srt").write_text(
+        "1\n00:00:00,000 --> 00:00:01,000\nおはよう\n", encoding="utf-8"
+    )
+    (out_dir / "ep01_old.autosave_draft.i18n.json").write_text(
+        json.dumps({"version": 1, "tracks": {"zh-Hans": {"texts": ["早上好"], "base": ["おはよう"]}}}),
+        encoding="utf-8",
+    )
+
+    status_res = client.post(
+        "/api/media/recent-status",
+        headers=AUTH,
+        json={"paths": [str(old_media), str(tmp_path / "missing.mp4")]},
+    )
+    assert status_res.status_code == 200, status_res.text
+    items = status_res.json()["items"]
+    assert items[str(old_media)]["exists"] is True
+    assert items[str(old_media)]["draft_count"] == 1
+    assert items[str(old_media)]["translation_langs"] == ["zh-Hans"]
+    assert items[str(tmp_path / "missing.mp4")]["exists"] is False
+
+    new_media = tmp_path / "ep01_moved.wav"
+    old_media.rename(new_media)
+    relink = client.post(
+        "/api/media/relink",
+        headers=AUTH,
+        json={"old_path": str(old_media), "new_path": str(new_media)},
+    )
+    assert relink.status_code == 200, relink.text
+    assert "ep01_moved.autosave_draft.srt" in relink.json()["migrated"]
+    assert (out_dir / "ep01_moved.autosave_draft.srt").is_file()
+    assert (out_dir / "ep01_moved.autosave_draft.i18n.json").is_file()

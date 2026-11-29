@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from core.chapters import ChapterMark, load_marks, normalize_marks, save_marks
+from core.review_bookmark import load_bookmark, normalize_bookmark, save_bookmark
 from core.i18n import rebase_punctuation_base, remap_track
 from core.subtitles import SubtitleCue, join_cue_texts
 from core.textio import write_text_atomic
@@ -225,6 +226,8 @@ class HistoryState:
     ai_draft: dict = field(default_factory=dict)
     # 章节 / 时刻点标记：和字幕同一条时间线，⌘Z 一次退掉「新建/改名/改时间/删除」。
     chapters: list[ChapterMark] = field(default_factory=list)
+    # 校对断点（进度水位线）：同样进统一时间线，⌘Z 能退回上一个水位线。
+    bookmark: dict = field(default_factory=dict)
     coalesce: str = ""
 
 
@@ -269,6 +272,11 @@ class Session:
     chapters: list[ChapterMark] = field(default_factory=list)
     # 章节边车的落盘目录（output_dir）。空串 = 还没绑定媒体，不写盘。
     chapters_dir: str = ""
+    # 校对断点：全片唯一的水位线 {time, cue_index, cue_start, cue_end, text, at}。
+    # 与字幕同一份历史快照（⌘Z 可退回上一处），按媒体身份落盘。
+    bookmark: dict = field(default_factory=dict)
+    # 断点边车的落盘目录。空串 = 还没绑定媒体，不写盘。
+    bookmark_dir: str = ""
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
 
     # -- 历史 ---------------------------------------------------------------
@@ -284,6 +292,7 @@ class Session:
             export_ui=copy.deepcopy(self.export_ui),
             ai_draft=copy.deepcopy(self.ai_draft),
             chapters=_copy_chapters(self.chapters),
+            bookmark=copy.deepcopy(self.bookmark),
             coalesce=coalesce,
         )
 
@@ -350,8 +359,10 @@ class Session:
         self.export_ui = copy.deepcopy(state.export_ui)
         self.ai_draft = copy.deepcopy(state.ai_draft)
         self.chapters = _copy_chapters(state.chapters)
-        # 撤销 / 重做也要把章节写回磁盘：否则重启后看到的是撤销前的那一版。
+        self.bookmark = copy.deepcopy(state.bookmark)
+        # 撤销 / 重做也要把章节与断点写回磁盘：否则重启后看到的是撤销前的那一版。
         self._persist_chapters()
+        self._persist_bookmark()
         if self.media_path and self.qa_payload != previous_qa:
             # 质检状态也属于工作区：撤销一次「删除此句」时，待核列表必须跟着回去。
             from core.audit import empty_audit_payload, write_audit_payload
@@ -889,6 +900,7 @@ class Session:
             self.export_ui = {}
             self.ai_draft = {}
             self.chapters = []
+            self.bookmark = {}
             self.history = []
             self.history_cursor = -1
             self.updated_at = time.time()
@@ -960,6 +972,54 @@ class Session:
 
     def chapter_count(self) -> int:
         return len(self.chapters)
+
+    # -- 校对断点 -----------------------------------------------------------
+
+    def sync_bookmark(
+        self,
+        *,
+        media_path: str,
+        output_dir: str | Path,
+        restore: bool = True,
+    ) -> dict:
+        """绑定媒体时同步断点：清内存后从边车恢复（与章节同一套语义）。
+
+        `restore=False` 用于换到一部新片：新片没有边车，内存必须先清空，
+        否则会把上一部片的进度水位线带到新片上。
+        """
+        with self.lock:
+            self.bookmark_dir = str(output_dir or "")
+            self.media_path = str(media_path or self.media_path)
+            self.bookmark = (
+                load_bookmark(output_dir, media_path)
+                if (restore and media_path and output_dir)
+                else {}
+            )
+            self.updated_at = time.time()
+            return copy.deepcopy(self.bookmark)
+
+    def set_bookmark(self, data: dict | None, *, label: str = "") -> dict:
+        """设置 / 推进 / 清除校对断点，并记一步统一历史。
+
+        ``data`` 为空对象 = 清除断点（空态也进历史，⌘Z 能把上一个水位线退回来）。
+        """
+        with self.lock:
+            # 先建基线再改：第一次标记断点时 ⌘Z 要能退回「没有断点」。
+            self.ensure_baseline()
+            self.bookmark = normalize_bookmark(data or {})
+            text = (label or "设置校对断点").strip()[:120] or "设置校对断点"
+            self._record(text)
+            self._persist_bookmark()
+            return copy.deepcopy(self.bookmark)
+
+    def _persist_bookmark(self) -> None:
+        """把当前断点写到边车；没有绑定媒体 / 目录时静默跳过。"""
+        if not (self.bookmark_dir and self.media_path):
+            return
+        save_bookmark(self.bookmark_dir, self.media_path, self.bookmark)
+
+    def bookmark_state(self) -> dict:
+        return copy.deepcopy(self.bookmark)
 
     # -- 第二版本（alt_review）---------------------------------------------
 

@@ -18,8 +18,9 @@ WHISPER = "whisper"
 QWEN = "qwen"
 SENSEVOICE = "sensevoice"
 FIRERED = "firered"
+PARAKEET = "parakeet"
 
-ENGINES = (WHISPER, QWEN, SENSEVOICE, FIRERED)
+ENGINES = (WHISPER, QWEN, SENSEVOICE, FIRERED, PARAKEET)
 
 
 @dataclass(frozen=True, slots=True)
@@ -302,6 +303,21 @@ SPECS: tuple[ParamSpec, ...] = (
     ),
     # ---------------- 中文：SenseVoice-Small ----------------
     ParamSpec(
+        "sensevoice.language", "识别语种", SENSEVOICE, "enum", "auto",
+        group="基础", config_field="language",
+        choices=("auto", "zh", "en", "ja", "ko", "yue"),
+        choice_labels={
+            "auto": "自动检测",
+            "zh": "中文",
+            "en": "英语",
+            "ja": "日语",
+            "ko": "韩语",
+            "yue": "粤语",
+        },
+        help="默认自动检测。遇到口音、背景音导致语种误判或中英混排时可手动锁定；"
+        "转纯英文建议将「单条最多字数」调到 42–56，或直接选用 Parakeet-TDT v3。",
+    ),
+    ParamSpec(
         "sensevoice.enable_loudnorm", "动态响度归一化", SENSEVOICE, "bool", True,
         group="基础", config_field="enable_loudnorm",
         help="弱人声增强；会多花一次 ffmpeg 解码。",
@@ -359,9 +375,9 @@ SPECS: tuple[ParamSpec, ...] = (
     ),
     ParamSpec(
         "sensevoice.max_cue_chars", "单条最多字数", SENSEVOICE, "int", 14,
-        group="断句与字幕", minimum=8, maximum=35, step=1, config_field="max_cue_chars",
+        group="断句与字幕", minimum=8, maximum=84, step=1, config_field="max_cue_chars",
         help="参考片作者字幕的中位长度是 10 字；14 字与它的 p90 对齐，切点优先落在标点/"
-        "停顿/词首，不会把「办理」劈成「办 / 理」。",
+        "停顿/词首，不会把「办理」劈成「办 / 理」。英文视频可拉高到 42–56。",
     ),
     ParamSpec(
         "sensevoice.cue_pad_s", "字幕前后留白 (s)", SENSEVOICE, "float", 0.10,
@@ -440,6 +456,67 @@ SPECS: tuple[ParamSpec, ...] = (
     ),
     ParamSpec(
         "firered.cue_pad_s", "字幕前后留白 (s)", FIRERED, "float", 0.10,
+        group="断句与字幕", minimum=0.0, maximum=0.30, step=0.01, config_field="cue_pad_s",
+        help="字幕在画面上停留的舒适缓冲。",
+    ),
+    # ---------------- 英语与欧洲多语：Parakeet-TDT v3 ----------------
+    ParamSpec(
+        "parakeet.enable_loudnorm", "动态响度归一化", PARAKEET, "bool", True,
+        group="基础", config_field="enable_loudnorm",
+        help="弱人声增强；会多花一次 ffmpeg 解码。",
+    ),
+    ParamSpec(
+        "parakeet.num_threads", "CPU 线程数", PARAKEET, "int", 4,
+        group="基础", minimum=1, maximum=8, step=1, config_field="num_threads",
+        help="FastConformer-TDT 在 Apple Silicon 上用 4 线程兼顾吞吐与发热。",
+    ),
+    ParamSpec(
+        "parakeet.vad_threshold", "VAD 判定阈值", PARAKEET, "float", 0.30,
+        group="VAD", minimum=0.05, maximum=0.80, step=0.01, config_field="vad_threshold",
+        help="调小对低声耳语更灵敏；调大抗噪更强。",
+    ),
+    ParamSpec(
+        "parakeet.vad_min_speech_ms", "最短语音 (ms)", PARAKEET, "int", 100,
+        group="VAD", minimum=0, maximum=500, step=10, config_field="vad_min_speech_ms",
+        help="调小可捕获短叹词；调大过滤短促爆音。",
+    ),
+    ParamSpec(
+        "parakeet.vad_min_silence_ms", "判定停顿静音 (ms)", PARAKEET, "int", 250,
+        group="VAD", minimum=50, maximum=600, step=10, config_field="vad_min_silence_ms",
+        help="调小会频繁切成短句；调大连贯保留长句。",
+    ),
+    ParamSpec(
+        "parakeet.vad_speech_pad_ms", "首尾留白 (ms)", PARAKEET, "int", 180,
+        group="VAD", minimum=0, maximum=400, step=10, config_field="vad_speech_pad_ms",
+        help="调大防止句首辅音或句尾被切断。",
+    ),
+    ParamSpec(
+        "parakeet.merge_gap_s", "合并间隔 (s)", PARAKEET, "float", 0.50,
+        group="VAD", minimum=0.1, maximum=1.5, step=0.05, config_field="merge_gap_s",
+        help="调大把相邻语音段合并成连贯大段送模。",
+    ),
+    ParamSpec(
+        "parakeet.max_segment_s", "送模音频窗口 (s)", PARAKEET, "float", 18.0,
+        group="VAD", minimum=5.0, maximum=30.0, step=1.0, config_field="max_segment_s",
+        help="FastConformer-TDT 上下文窗口较宽，18s 可保留完整从句语境且几乎不产生复读。",
+    ),
+    ParamSpec(
+        "parakeet.min_pause_s", "断句停顿 (s)", PARAKEET, "float", 0.25,
+        group="断句与字幕", minimum=0.05, maximum=0.60, step=0.01, config_field="min_pause_s",
+        help="无标点时靠停顿判断切条时机。",
+    ),
+    ParamSpec(
+        "parakeet.max_cue_dur", "单条目标时长 (s)", PARAKEET, "float", 5.0,
+        group="断句与字幕", minimum=2.0, maximum=8.0, step=0.1, config_field="max_cue_dur",
+        help="英文口语单条略宽（5.0s）更利阅读。",
+    ),
+    ParamSpec(
+        "parakeet.max_cue_chars", "单条最多字符", PARAKEET, "int", 48,
+        group="断句与字幕", minimum=20, maximum=84, step=2, config_field="max_cue_chars",
+        help="英文字母按字符计数，48 字符约等于单行/短双行舒适宽度，且保证不在单词中间断开。",
+    ),
+    ParamSpec(
+        "parakeet.cue_pad_s", "字幕前后留白 (s)", PARAKEET, "float", 0.10,
         group="断句与字幕", minimum=0.0, maximum=0.30, step=0.01, config_field="cue_pad_s",
         help="字幕在画面上停留的舒适缓冲。",
     ),

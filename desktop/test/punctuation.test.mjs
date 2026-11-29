@@ -207,9 +207,12 @@ function tclean(text, extras) {
   return cleanLine(text, { flavor: 'target', ...(extras || {}) }).text;
 }
 
-test('译文轨：行尾句读清掉，句中语义标点保留', () => {
+test('译文轨：行尾句读清掉，句中停顿逗号换成双全角空格', () => {
   assert.equal(tclean('呼…刚刚好舒服。'), '呼…刚刚好舒服');
-  assert.equal(tclean('今天，下雨了。'), '今天，下雨了');
+  // 2026-11-27 口径：中文字幕的换气停顿靠「更宽的空白」，不是书面逗号
+  assert.equal(tclean('今天，下雨了。'), '今天\u3000\u3000下雨了');
+  assert.equal(tclean('来，乖乖把手指含进嘴里'), '来\u3000\u3000乖乖把手指含进嘴里');
+  // 冒号 / 顿号 / 问号感叹号仍然保留（它们不是「停顿」）
   assert.equal(tclean('他说：走吧。'), '他说：走吧');
   assert.equal(tclean('呼…刚刚好舒服'), '呼…刚刚好舒服');
   assert.equal(tclean('别碰我！'), '别碰我！');
@@ -227,7 +230,8 @@ test('译文轨：行首多余标点删掉，不补空格', () => {
 });
 
 test('译文轨：连续重复的语义标点折叠成一个', () => {
-  assert.equal(tclean('啊，，别'), '啊，别');
+  // 折叠之后再做「逗号 → 双全角空格」，所以两个逗号只留一处停顿
+  assert.equal(tclean('啊，，别'), '啊\u3000\u3000别');
   assert.equal(tclean('等等、、我说'), '等等、我说');
   assert.equal(tclean('好；；算了'), '好；算了');
   // 问号感叹号是强调，不折叠
@@ -275,9 +279,49 @@ test('译文轨：markedSpans 只标这次真要删的字符', () => {
   assert.deepEqual(hits('呼…刚刚好舒服。'), ['。']);
   assert.deepEqual(hits('啊…'), ['…']);
   assert.deepEqual(hits('呼…刚刚好舒服'), []);
-  assert.deepEqual(hits('啊，，别'), ['，']);
+  // 两个逗号都被这次清理处理掉了（第一个换成宽空格，第二个被折叠掉）
+  assert.deepEqual(hits('啊，，别'), ['，，']);
   assert.deepEqual(hits('，你好'), ['，']);
   assert.deepEqual(hits('别碰我！'), []);
+});
+
+test('译文轨：句首省略号与句尾破折号一起清（不误伤对话标识 / 成对引号）', () => {
+  assert.equal(tclean('…就让你'), '就让你');
+  assert.equal(tclean('，…就让你'), '就让你');
+  assert.equal(tclean('……可是，为什么'), '可是\u3000\u3000为什么');
+  assert.equal(tclean('就这样吧——'), '就这样吧');
+  assert.equal(tclean('就这样吧————'), '就这样吧');
+  assert.equal(tclean('他说——「走吧」'), '他说——「走吧」');
+  // 行首双人对话标识 `- ` 是半角连字符 + 空格，不能被当成句尾破折号
+  assert.equal(tclean('- 你好——'), '- 你好');
+  assert.equal(tclean('「…そう」'), '「…そう」');
+  assert.equal(tclean('（……）'), '（……）');
+});
+
+test('译文轨：宽空格只换句中停顿逗号，数字 / 英文格式原样', () => {
+  assert.equal(tclean('1,000 日元'), '1,000 日元');
+  assert.equal(tclean('1，000 日元'), '1，000 日元');
+  assert.equal(tclean('价格 3,14 欧'), '价格 3,14 欧');
+  assert.equal(tclean('Hello, world.', { lang: 'en' }), 'Hello, world');
+  // 含汉字但夹着英文逗号：两侧是字母，属于英文格式，不换
+  assert.equal(tclean('他说 OK, bye 了。'), '他说 OK, bye 了');
+  // 中文里写半角逗号也按停顿处理
+  assert.equal(tclean('来,乖乖'), '来\u3000\u3000乖乖');
+  // 首尾不留多余的宽空格
+  assert.equal(tclean('，来，乖乖，'), '来\u3000\u3000乖乖');
+});
+
+test('译文轨：句中逗号可切回「保留」', () => {
+  assert.equal(tclean('今天，下雨了', { target: { pause: false } }), '今天，下雨了');
+});
+
+test('原文轨：句首省略号 / 句尾破折号也清，对话标识与引号不动', () => {
+  assert.equal(clean('…そうだ'), 'そうだ');
+  assert.equal(clean('……でもね'), 'でもね');
+  assert.equal(clean('そうか——'), 'そうか');
+  assert.equal(clean('「……そう」'), '「……そう」');
+  assert.equal(clean('- 行くぞ。'), '- 行くぞ');
+  assert.equal(clean('あの…そう'), 'あの…そう');
 });
 
 test('译文轨：planClean 对齐条数与统计', () => {
@@ -288,4 +332,51 @@ test('译文轨：planClean 对齐条数与统计', () => {
   assert.deepEqual(plan.skipped, [3]);
   assert.equal(plan.texts[1], '呼…刚刚好舒服');
   assert.equal(plan.texts[3], '。');
+});
+
+// ---------------------------------------------------------------------------
+// 2026-11-27 复核：句首开引号内紧跟省略号（`「…就让你`）。
+//
+// 语义：引号**内侧**的省略号是语气（角色开口前的迟疑），不是断句噪音。
+// 只有真正在行首的那一串才清（`……就让你` → `就让你`），引号内的必须原样保留，
+// 否则会变成 `「就让你」`（语气没了）或更糟的 `「」`（空引号）。
+// ---------------------------------------------------------------------------
+
+test('开引号内的省略号是语气：两条轨都原样保留', () => {
+  const cases = ['「…就让你慢下来」', '「…就让你', '「……就让你慢下来」', '（…就让你）'];
+  for (const text of cases) {
+    assert.equal(tclean(text), text, `译文轨不该动 ${text}`);
+    assert.equal(clean(text), text, `原文轨不该动 ${text}`);
+  }
+  // 真·行首的省略号照旧清掉：引号在它后面，不算「内侧」
+  assert.equal(tclean('…「就让你」'), '「就让你」');
+  assert.equal(clean('…「就让你」'), '「就让你」');
+  assert.equal(tclean('……就让你'), '就让你');
+  assert.equal(clean('……就让你'), '就让你');
+});
+
+test('只剩一对空引号的行回退原文（不许产出 `「」`）', () => {
+  // 原缺陷：`」` 是收尾括号，绕过了「清完是否为空」的判断，
+  // 于是 `「…」` 被清成 `「」` —— 两个字幕里都没有的字符，观众看到一对空引号。
+  const line = cleanLine('「…」', {});
+  assert.equal(line.text, '「…」');
+  assert.equal(line.reverted, true);
+  // 有内容的行不受影响：只清省略号
+  assert.equal(clean('「吸って…」'), '「吸って」');
+  assert.equal(clean('「吸って…」', { ellipsis: 'keep' }), '「吸って…」');
+  // 数据里的极端情形也不会产出空引号
+  for (const text of ['「。」', '「、」', '『…』']) {
+    assert.notEqual(clean(text), text.replace(/[、。…]/g, ''));
+    assert.equal(clean(text).length >= text.replace(/[、。……]/g, '').length, true);
+  }
+});
+
+test('markedSpans：引号内省略号不该被标成「这次要删」', () => {
+  const hits = (text, extras) =>
+    markedSpans(text, { ...(extras || {}) })
+      .filter((seg) => seg.hit)
+      .map((seg) => seg.text);
+  assert.deepEqual(hits('「…就让你」'), []);
+  // 真·行首的省略号才标红
+  assert.deepEqual(hits('…「就让你」'), ['…']);
 });

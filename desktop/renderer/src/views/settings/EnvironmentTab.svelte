@@ -38,7 +38,7 @@
 
   <SettingsSection
     title="路径管理"
-    caption="只有交付物相关的三个目录可以改；其余内部路径只读，需要时展开查看。"
+    caption="配置模型、缓存与字幕导出目录；内部缓存路径按需展开查看。"
   >
     <PathManager />
   </SettingsSection>

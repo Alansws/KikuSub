@@ -37,6 +37,7 @@
   const jaEngines = $derived(engines.filter((engine) => engineGroupOf(engine.key) === 'ja'));
   const vadAssets = $derived(settings.data?.vad_assets ?? []);
   const zhEngines = $derived(engines.filter((engine) => engineGroupOf(engine.key) === 'zh'));
+  const enEngines = $derived(engines.filter((engine) => engineGroupOf(engine.key) === 'en'));
   const enabledCount = $derived(engines.filter((engine) => engine.enabled).length);
 
   const usageInputs = $derived<UsageInput[]>(
@@ -118,7 +119,7 @@
   {#if vadAssets.length}
     <SettingsSection
       title="切分器权重"
-      caption="Whisper 的可选 VAD 切分器。WhisperSeg 对 BGM/环境音更稳、转写更快；Silero 20s 随包、无需下载。"
+      caption="供 Anime Whisper 选用的语音切分模型；Silero 20s 已内置，无需下载。"
     >
       {#each vadAssets as asset (asset.key)}
         <VadAssetCard
@@ -152,9 +153,31 @@
     {/each}
   </SettingsSection>
 
+  {#if enEngines.length}
+    <SettingsSection
+      title="英语与欧洲多语引擎"
+      caption={GROUP_CAPTIONS.en}
+      meta={statusFor(enEngines)}
+      layout="grid2"
+    >
+      {#each enEngines as engine (engine.key)}
+        <EngineCard
+          {engine}
+          active={app.engine === engine.key}
+          download={downloadOf(engine.key)}
+          {busy}
+          onToggle={() => toggleEngine(engine.key, !engine.enabled)}
+          onDownload={() => downloadEngine(engine.key)}
+          onOpenDir={() => openPath(engine.model_dir)}
+          onReveal={() => window.kikusub.revealInFinder(engine.model_dir)}
+        />
+      {/each}
+    </SettingsSection>
+  {/if}
+
   <SettingsSection
     title="音色克隆"
-    caption="与转写引擎分开的可选层：从视频任意一句切 3–10 秒参考音频，用本机克隆声线朗读日文。"
+    caption="从视频中截取 3–10 秒人声，本地克隆声线朗读日文台词（可选）。"
   >
     <VoiceClonePanel onOpenDir={() => openPath(tts.engine?.model_dir ?? '')} />
   </SettingsSection>

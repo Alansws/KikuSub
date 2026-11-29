@@ -86,7 +86,6 @@
     <div class="others">
       <div class="others-head">
         <span class="others-title">其他已启用引擎</span>
-        <span class="others-hint">在设置里启用后保留入口；与标题栏引擎胶囊同步</span>
       </div>
       <div class="others-row">
         {#each others as item (item.key)}
@@ -109,14 +108,13 @@
     </div>
   {/if}
 
-  <div class="pick-foot">
-    <span>选择结果与标题栏的引擎胶囊是同一个值</span>
-    {#if onmanage}
+  {#if onmanage}
+    <div class="pick-foot">
       <button class="btn soft sm" type="button" onclick={onmanage}>
         <Icon name="gear" size={11} />管理引擎
       </button>
-    {/if}
-  </div>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -313,20 +311,21 @@
     padding: 0 9px 0 7px;
     border: 1px solid var(--btn-line);
     border-radius: var(--rad-control);
-    background: var(--raise);
+    background: var(--btn-bg);
     color: var(--text);
     font: inherit;
     text-align: left;
-    box-shadow: var(--raise-bevel);
+    box-shadow: none;
     transition:
       background var(--dur) var(--ease),
       border-color var(--dur) var(--ease);
   }
   .other-chip:hover {
+    background: var(--btn-bg-hover);
     border-color: var(--btn-line-hover);
   }
   .other-chip.on {
-    border-color: var(--accent);
+    border-color: var(--accent-line);
     background: var(--accent-soft);
   }
   /* 与主力引擎行同一颗单选圈：选中状态在这张表里只有一个语法。 */
@@ -377,10 +376,8 @@
   .pick-foot {
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-end;
     gap: var(--sp-2);
-    font-size: 11px;
-    color: var(--text-3);
   }
 
   @media (max-width: 1040px) {

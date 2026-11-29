@@ -693,9 +693,9 @@
     gap: var(--sp-1);
     height: var(--ctl-h);
     padding: 0 var(--sp-2);
-    border: 1px solid var(--line);
+    border: 1px solid var(--btn-line);
     border-radius: var(--rad-control);
-    background: var(--raise);
+    background: var(--btn-bg);
     color: var(--ink-2);
     font: inherit;
     font-size: var(--fs-ui);
@@ -706,6 +706,7 @@
       background var(--dur-fast) var(--ease);
   }
   .tts-listen:hover:not(:disabled) {
+    background: var(--btn-bg-hover);
     border-color: var(--accent-line);
     color: var(--accent-hover);
   }

@@ -342,7 +342,7 @@ def whisperseg_asset() -> dict:
     return {
         "key": WHISPERSEG_KEY,
         "label": WHISPERSEG_LABEL,
-        "description": "VAD 切分器：对 BGM/环境音几乎不误检，同一区间 CER 更低、转写更快。",
+        "description": "对背景音乐和环境音更稳，可减少误切并加快转写。",
         "installed": ready,
         "model_dir": str(directory),
         "required_files": list(WHISPERSEG_FILES),

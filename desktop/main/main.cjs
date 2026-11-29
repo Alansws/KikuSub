@@ -1197,7 +1197,7 @@ function buildMenu() {
             { label: '导入译文字幕…', click: send('menu:import-translation') },
             { type: 'separator' },
             { label: '压制监看代理', click: send('menu:proxy') },
-            { label: '导入已有代理…', click: send('menu:import-proxy') },
+            { label: '切换监看视频…', click: send('menu:import-proxy') },
             { type: 'separator' },
             { label: '删除原文字幕…', click: send('menu:clear-original') },
             { label: '删除译文字幕…', click: send('menu:clear-translation') },
@@ -1334,11 +1334,11 @@ async function pickSubtitle(defaultDir, title) {
       typeof title === 'string' && title.trim()
         ? title.trim()
         : '选择要导入核对台的字幕',
-    message: '从导出文件夹里选择 .srt / .vtt 字幕文件',
+    message: '从导出文件夹里选择 .srt / .vtt / .ass 字幕文件',
     defaultPath,
     properties: ['openFile'],
     filters: [
-      { name: '字幕', extensions: ['srt', 'vtt'] },
+      { name: '字幕', extensions: ['srt', 'vtt', 'ass', 'ssa'] },
       { name: '全部文件', extensions: ['*'] },
     ],
   });

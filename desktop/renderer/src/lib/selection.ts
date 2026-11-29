@@ -61,7 +61,7 @@ export function cueIndexAtTime(cues: Cue[], time: number): number {
 }
 
 /** 按轨道块的键找下标（⌘ 多选用的就是键）。 */
-export function indicesForLaneKeys(cues: Cue[], keys: string[]): number[] {
+export function indicesForLaneKeys(cues: readonly Cue[], keys: readonly string[]): number[] {
   if (!keys.length) return [];
   const wanted = new Set(keys);
   const out: number[] = [];
@@ -79,7 +79,7 @@ export function deleteTargets(cues: Cue[], laneKeys: string[], selected: number)
 }
 
 /** 时间区间里的字幕下标（框选后右键合并、复核选区都用它）。 */
-export function indicesInRange(cues: Cue[], start: number, end: number): number[] {
+export function indicesInRange(cues: readonly Cue[], start: number, end: number): number[] {
   const out: number[] = [];
   cues.forEach((cue, index) => {
     if (cue.start < end && cue.end > start) out.push(index);
@@ -210,4 +210,253 @@ export function cueDragTimes(
     start: Math.round(start * 1000) / 1000,
     end: Math.round(end * 1000) / 1000,
   };
+}
+
+export interface CueNeighborBounds {
+  /** 前一条字幕的结束时间（没有前一条时为 0）。 */
+  prevEnd: number;
+  /** 后一条字幕的开始时间（没有后一条时为 `Infinity`）。 */
+  nextStart: number;
+}
+
+/**
+ * 被拖动这一块**紧邻**的前后边界（2026-11-27）。
+ *
+ * 波形底部拖字幕条时要有物理阻挡：拖左缘不能早于前一条的 out 点，拖右缘不能
+ * 晚于后一条的 in 点，整体平移时整块被夹在这两条边界之间。双语同区间的多行
+ * 属于同一块，必须先排除，否则会把自己算成邻居。
+ *
+ * 与邻居本来就重叠的字幕不参与计算（那是已经坏掉的时间轴，挡住反而拖不动）；
+ * 没有邻居时分别返回 0 / Infinity，调用方 clamp 时自然不生效。
+ */
+export function neighborBounds(
+  cues: readonly Cue[],
+  indices: readonly number[],
+): CueNeighborBounds {
+  const dragged = new Set(indices);
+  let blockStart = Number.POSITIVE_INFINITY;
+  let blockEnd = Number.NEGATIVE_INFINITY;
+  for (const index of indices) {
+    const cue = cues[index];
+    if (!cue) continue;
+    blockStart = Math.min(blockStart, cue.start);
+    blockEnd = Math.max(blockEnd, cue.end);
+  }
+  if (!Number.isFinite(blockStart)) return { prevEnd: 0, nextStart: Number.POSITIVE_INFINITY };
+  let prevEnd = 0;
+  let nextStart = Number.POSITIVE_INFINITY;
+  cues.forEach((cue, index) => {
+    if (dragged.has(index)) return;
+    if (cue.end <= blockStart + 1e-6) prevEnd = Math.max(prevEnd, cue.end);
+    else if (cue.start >= blockEnd - 1e-6) nextStart = Math.min(nextStart, cue.start);
+  });
+  return { prevEnd, nextStart };
+}
+
+/**
+ * 把一次拖动结果夹到相邻边界里：最紧只贴到 0ms 间隙，绝不越界压到邻居。
+ *
+ * - 拖左缘：不得早于 `prevEnd`；拖右缘：不得晚于 `nextStart`；
+ * - 整体平移：整块落在这两条边界之间（放得下时）；
+ * - 整块比空档还宽（本来就与邻居重叠）时不阻挡，让用户能拖开它。
+ *
+ * **已经坏掉的时间轴（拖动前就重叠）必须有退路**（2026-11-27 复核）：
+ * 传了 `origin`（拖动开始时的起止）时，边界判定改用以它为准——否则
+ * 「本来就是重叠的两条」一按下就被 `max(start, prevEnd)` 弹到 `prevEnd`，
+ * 抓手瞬移、用户以为卡死；往左继续拉也拉不动。
+ *
+ * 1. **原本不重叠**：老的硬夹法（不允许制造新的重叠）；
+ * 2. **原本就与前一条重叠**：只许**朝分离方向**（入点往右）走，
+ *    不许把重叠拖得更深；
+ * 3. **绝不出翻转 / 零长度**：`end - start ≥ 0.05` 是最后一道闸，
+ *    它优先于第 2 条（短于最短时长的字幕本来就不合法）。
+ *
+ * 返回毫秒取整后的时间，与 `cueDragTimes` 同口径；调用方用同一份结果同时画
+ * 拖动预览和提交，**松手落盘与拖动画面因此完全一致**。
+ */
+export function clampCueDrag(
+  times: { start: number; end: number },
+  edge: 'move' | 'start' | 'end',
+  bounds: CueNeighborBounds,
+  origin?: { start: number; end: number },
+): { start: number; end: number } {
+  const minDur = 0.05;
+  const prevEnd = Math.max(0, bounds.prevEnd);
+  const nextStart = bounds.nextStart;
+  const EPS = 1e-6;
+  let start = times.start;
+  let end = times.end;
+  // 没给基准（老调用方 / 单测直接喂结果）时退回硬夹法：没有「原本重叠」这个
+  // 上下文，就不该猜，宁可严格一点。
+  const baseStart = origin ? origin.start : null;
+  const baseEnd = origin ? origin.end : null;
+
+  if (edge === 'start') {
+    // 原本就与前一条重叠：把 prevEnd 当软边界——只挡「越拖越叠」，
+    // 朝分离方向（入点往右）一律放行，否则这种块一按下就弹走、拖不动。
+    const overlapping = baseStart !== null && baseStart < prevEnd - EPS;
+    start = overlapping ? Math.max(start, Math.min(baseStart, prevEnd)) : Math.max(start, prevEnd);
+    // 最短时长优先于「不许更重叠」：宁可贴住也不做负长度。
+    start = Math.min(start, end - minDur);
+  } else if (edge === 'end') {
+    const overlapping = baseEnd !== null && baseEnd > nextStart + EPS;
+    end = overlapping ? Math.min(end, Math.max(baseEnd, nextStart)) : Math.min(end, nextStart);
+    end = Math.max(end, start + minDur);
+  } else {
+    const dur = end - start;
+    const low = prevEnd;
+    const high = nextStart - dur;
+    if (high >= low) {
+      // 空档放得下：整块夹进去（本来就重叠时这一步等于顺手把它贴齐）。
+      start = Math.min(Math.max(start, low), high);
+      end = start + dur;
+    } else {
+      // 空档放不下 = 整块比间隙还宽：不硬夹（否则这条根本拖不动）。
+      // 时长由 `cueDragTimes` 保证，这里只兜住「翻转 / 零长度」。
+      if (end - start < minDur) end = start + minDur;
+    }
+  }
+  if (end - start < minDur) end = start + minDur;
+  return {
+    start: Math.round(start * 1000) / 1000,
+    end: Math.round(end * 1000) / 1000,
+  };
+}
+
+export interface CueDragState {
+  indices: number[];
+  start: number;
+  end: number;
+  edge: 'move' | 'start' | 'end';
+  anchorT: number;
+  curStart: number | null;
+  curEnd: number | null;
+  /** 拖动开始时冻结的吸附候选（含当时播放头）。 */
+  snapTargets: number[];
+  /** 拖动开始时冻结的前后邻居边界（0ms 贴齐，不越界）。 */
+  bounds: CueNeighborBounds;
+  activeGuide: number | null;
+}
+
+export interface CueDragPlan {
+  edge: 'move' | 'start' | 'end';
+  /** 直接赋给 `ReviewView` 的 `cueDrag`。 */
+  drag: CueDragState;
+  /** 与 `edge` 对应的拖动手势名（`cue-move` / `cue-l` / `cue-r`）。 */
+  mode: string;
+  /** 手势对应的光标。 */
+  cursor: string;
+}
+
+/**
+ * 按下字幕块时决定「拖哪一端」并冻结这次拖动的全部参照。
+ *
+ * 全景视图里很短的一句可能只有几像素宽：边缘抓手会互相重叠，这时整块都当
+ * **移动**处理，否则根本拖不动（这条阈值 `EDGE * 3` 是用户报障过的行为，
+ * 不在组件里另写一份）。
+ *
+ * 纯函数：命中半径、吸附候选、邻句边界都在这里一次算好，组件只赋值。
+ */
+export function planCueDrag(
+  cues: readonly Cue[],
+  block: CueBlock,
+  x: number,
+  xOf: (time: number) => number,
+  anchorT: number,
+  playhead: number,
+  duration: number,
+  edgePx = 6,
+  snapTargets: number[] = [],
+): CueDragPlan {
+  const pixelWidth = Math.abs(xOf(block.end) - xOf(block.start));
+  const edge: 'move' | 'start' | 'end' =
+    pixelWidth < edgePx * 3
+      ? 'move'
+      : Math.abs(x - xOf(block.start)) <= edgePx
+        ? 'start'
+        : Math.abs(x - xOf(block.end)) <= edgePx
+          ? 'end'
+          : 'move';
+  return {
+    edge,
+    mode: edge === 'move' ? 'cue-move' : edge === 'start' ? 'cue-l' : 'cue-r',
+    cursor: edge === 'move' ? 'grabbing' : 'ew-resize',
+    drag: {
+      indices: block.indices,
+      start: block.start,
+      end: block.end,
+      edge,
+      anchorT,
+      curStart: null,
+      curEnd: null,
+      snapTargets,
+      bounds: neighborBounds(cues, block.indices),
+      activeGuide: null,
+    },
+  };
+}
+
+export interface MergePlan {
+  /** 真正要合并的下标（升序）；空数组 = 这次不该出现「合并」。 */
+  indices: number[];
+  /**
+   * 选中集合不连续（例如 ⌘ 选了 1、3、5 而 2、4 没选）。
+   *
+   * 合并的语义是「把区间 [首, 末] 压成一条」（服务端 `Session.merge_cues`
+   * 要求下标连续，不连续直接 422），所以中间没选中的行会被**顺带吞掉**。
+   * 这不是用户表达的意图，也不能让用户点下去才看到报错——菜单要把这一项藏掉 /
+   * 置灰，并说明「需连续选择」。底部字幕表与波形走同一个判断，所以两处永远一致。
+   */
+  blocked: 'gap' | null;
+  /** 拦下时菜单上要显示的原因（不给菜单就恒为空串）。 */
+  reason: string;
+}
+
+const EMPTY_MERGE: MergePlan = { indices: [], blocked: null, reason: '' };
+
+/** 下标是否连续（含去重后的判定）。 */
+export function isContiguous(indices: readonly number[]): boolean {
+  if (indices.length < 2) return false;
+  const sorted = [...new Set(indices)].sort((a, b) => a - b);
+  for (let i = 1; i < sorted.length; i += 1) {
+    if (sorted[i] !== sorted[i - 1] + 1) return false;
+  }
+  return true;
+}
+
+/**
+ * 右键「合并」的目标（波形主体 / 底部轨道条 / 字幕表整行共用）。
+ *
+ * **明确的多选优先于时间选区**：⌘ 多选是用户当下的直接意图，而时间选区可能
+ * 是上一次单击留下的。以前这里先看选区，导致波形上 ⌘ 选了三块再右键只显示
+ * 「切割」——用户得回表格重新选一遍。
+ *
+ * 三条与「底部表格完全一致」的保证：
+ * 1. 目标来自同一次调用（组件不再各写一份）；
+ * 2. 少于 2 条不出现「合并」；
+ * 3. **不连续的选择被拦下**（`blocked = 'gap'`），绝不把中间未选中的行吞掉，
+ *    也不让用户点了才收到 422。
+ */
+export function mergeTargetsFor(
+  cues: readonly Cue[],
+  laneKeys: readonly string[],
+  selection: { start: number; end: number } | null | undefined,
+): MergePlan {
+  if (!cues.length) return EMPTY_MERGE;
+  const fromLane = laneKeys.length >= 2 ? indicesForLaneKeys(cues, laneKeys) : [];
+  const fromRange =
+    selection && selection.end - selection.start > 0.08
+      ? indicesInRange(cues, selection.start, selection.end)
+      : [];
+  // 哪一路更「明确」就用哪一路；两路都不足 2 条时没有合并。
+  const indices = fromLane.length >= 2 ? fromLane : fromRange;
+  if (indices.length < 2) return EMPTY_MERGE;
+  if (!isContiguous(indices)) {
+    return {
+      indices: [],
+      blocked: 'gap',
+      reason: `选中的 ${indices.length} 句不连续，合并会把中间没选的行一起吞掉`,
+    };
+  }
+  return { indices, blocked: null, reason: '' };
 }

@@ -404,13 +404,21 @@ def param_pairs(
     """【执行生效参数清单】的字段对。"""
     family = engine_family or ("qwen" if is_qwen else "whisper")
     if family == "sherpa":
+        scheme = (
+            "Parakeet-TDT v3（sherpa-onnx · ONNX · CPU）"
+            if engine_key == "parakeet"
+            else "SenseVoice-Small / FireRedASR2-AED（sherpa-onnx · ONNX · CPU）"
+        )
+        char_unit = "字符" if engine_key == "parakeet" else "字"
         return [
-            (
-                "识别方案",
-                "SenseVoice-Small / FireRedASR2-AED（sherpa-onnx · ONNX · CPU）",
-            ),
+            ("识别方案", scheme),
             ("动态响度归一化 (enable_loudnorm)", "启用" if getattr(config, "enable_loudnorm", True) else "停用"),
             ("CPU 线程数 (num_threads)", str(getattr(config, "num_threads", 2))),
+            *(
+                [("识别语种 (language)", str(getattr(config, "language", "auto")))]
+                if engine_key == "sensevoice"
+                else []
+            ),
             *(
                 [
                     (
@@ -428,7 +436,7 @@ def param_pairs(
             ("相邻片段合并间隔 (merge_gap_s)", f"{getattr(config, 'merge_gap_s', 0.5)} s"),
             ("单次送模音频窗口 (max_segment_s)", f"{getattr(config, 'max_segment_s', 16.0)} s"),
             ("单条字幕目标时长 (max_cue_dur)", f"{getattr(config, 'max_cue_dur', 4.3)} s"),
-            ("单条字幕最大字数 (max_cue_chars)", f"{getattr(config, 'max_cue_chars', 18)} 字"),
+            ("单条字幕最大字数 (max_cue_chars)", f"{getattr(config, 'max_cue_chars', 18)} {char_unit}"),
             ("视为停顿静音长度 (min_pause_s)", f"{getattr(config, 'min_pause_s', 0.2)} s"),
             ("字幕前后留白 (cue_pad_s)", f"{getattr(config, 'cue_pad_s', 0.1)} s"),
         ]

@@ -86,7 +86,8 @@ export async function applyDevSeed(seed: {
   if (!seed?.mediaPath) return;
   try {
     // 走真实的 openMedia 路径（含代理提示，但不再自动开压制任务），这样截图/联调覆盖的是产品代码本身
-    await openMedia(seed.mediaPath);
+    // 种子注入场景关闭自动草稿恢复，保证截图与回归夹具逐像素确定。
+    await openMedia(seed.mediaPath, { restoreDraft: false });
     if (seed.cues?.length) {
       await api.replaceCues(seed.cues);
       await refreshCues();
