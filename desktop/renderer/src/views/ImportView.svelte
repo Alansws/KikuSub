@@ -332,6 +332,18 @@
                 </span>
               </span>
             </button>
+            {#if recentStatus[r.path]?.exists === false}
+              <div class="gcard-foot">
+                <button
+                  class="btn tiny relink-btn"
+                  disabled={relinkingPath === r.path}
+                  onclick={() => void relink(r.path)}
+                  title="媒体文件已移动或重命名，重新选择文件以延续草稿与译文进度"
+                >
+                  重新关联
+                </button>
+              </div>
+            {/if}
             <button
               class="gcard-del"
               onclick={() => removeRecent(r.path)}
@@ -575,7 +587,18 @@
   }
   .relink-btn {
     flex: 0 0 auto;
+    align-self: center;
+    margin-left: var(--sp-2);
     margin-right: var(--sp-1);
+    white-space: nowrap;
+  }
+  .gcard-foot {
+    margin-top: var(--sp-1);
+    display: flex;
+    justify-content: flex-start;
+  }
+  .gcard-foot .relink-btn {
+    margin-left: 0;
   }
   .rt {
     font-size: 12px;

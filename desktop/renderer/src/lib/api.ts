@@ -207,6 +207,8 @@ export interface SubtitleStylePayload {
   margin: number;
   fill: string;
   outline_color: string;
+  secondary_scale?: number;
+  secondary_fill?: string;
 }
 
 export interface ExportStylePreset {
@@ -233,6 +235,7 @@ export interface ExportStyleOptions {
     size: [number, number];
     outline: [number, number];
     margin: [number, number];
+    secondary_scale?: [number, number];
   };
   fonts_ok: boolean;
   font_error: string;
@@ -1453,13 +1456,14 @@ export const api = {
     }),
 
   exportCues: (
-    format: 'SRT' | 'VTT' | 'TXT',
+    format: 'SRT' | 'ASS' | 'VTT' | 'TXT',
     opts: {
       track?: TrackMode;
       lang?: string;
       clipStart?: number;
       clipEnd?: number;
       clipLabel?: string;
+      style?: SubtitleStylePayload;
     } = {},
   ) =>
     req<{
@@ -1484,6 +1488,7 @@ export const api = {
         clip_start: opts.clipStart ?? 0,
         clip_end: opts.clipEnd ?? 0,
         clip_label: opts.clipLabel ?? '',
+        ...(opts.style ? { style: opts.style } : {}),
       }),
     }),
 

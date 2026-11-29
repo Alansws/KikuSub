@@ -5,7 +5,7 @@
  * 把这类纯函数搬出来比把代码压成一行更干净。
  */
 
-const SUBTITLE_EXTS = ['.srt', '.vtt'];
+const SUBTITLE_EXTS = ['.srt', '.vtt', '.ass', '.ssa'];
 
 /**
  * 核对台此刻**真正在放**的那个媒体文件（代理 / 自选视频 / 原片）。

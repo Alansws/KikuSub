@@ -2348,7 +2348,7 @@ export async function restoreDraft(opts: { auto?: boolean } = {}) {
  * 导入了字幕），也能从核对台直接交付，不再被“没有任务”卡住。
  */
 export async function exportCues(
-  format: 'SRT' | 'VTT' | 'TXT' = 'SRT',
+  format: 'SRT' | 'ASS' | 'VTT' | 'TXT' = 'SRT',
   opts: { track?: TrackMode; lang?: string; clipStart?: number; clipEnd?: number; clipLabel?: string } = {},
 ) {
   if (!app.cues.length) {
@@ -2356,7 +2356,7 @@ export async function exportCues(
     return null;
   }
   try {
-    const res = await api.exportCues(format, opts);
+    const res = await api.exportCues(format, format === 'ASS' ? { ...opts, style: exporter.style } : opts);
     app.lastExportPath = res.path;
     logEvent('info', 'export', `${format} | ${res.count} 条`, { path: res.path });
     const label = res.track === 'both' ? '双语' : res.track === 'target' ? '译文' : '原文';

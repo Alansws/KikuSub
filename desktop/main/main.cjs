@@ -1334,11 +1334,11 @@ async function pickSubtitle(defaultDir, title) {
       typeof title === 'string' && title.trim()
         ? title.trim()
         : '选择要导入核对台的字幕',
-    message: '从导出文件夹里选择 .srt / .vtt 字幕文件',
+    message: '从导出文件夹里选择 .srt / .vtt / .ass 字幕文件',
     defaultPath,
     properties: ['openFile'],
     filters: [
-      { name: '字幕', extensions: ['srt', 'vtt'] },
+      { name: '字幕', extensions: ['srt', 'vtt', 'ass', 'ssa'] },
       { name: '全部文件', extensions: ['*'] },
     ],
   });

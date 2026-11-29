@@ -19,6 +19,8 @@ export const DEFAULT_EXPORT_STYLE: SubtitleStylePayload = {
   margin: 4.5,
   fill: '#FFFFFF',
   outline_color: '#000000',
+  secondary_scale: 0.78,
+  secondary_fill: '#E6E6E6',
 };
 
 export const EXPORT_STYLE_KEY = 'kikusub.exportStyle';
