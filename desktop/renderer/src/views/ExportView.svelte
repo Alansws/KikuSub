@@ -280,10 +280,10 @@
         title="导出"
         subtitle="字幕文件和成片导出共用当前时间轴与译文轨，不用再打开剪辑软件。"
       >
-        <button class="btn ghost" onclick={() => setView('report')} title="查看本次转写的任务详报">
+        <button class="btn soft" onclick={() => setView('report')} title="查看本次转写的任务详报">
           <Icon name="doc" size={11} />任务详报
         </button>
-        <button class="btn ghost" onclick={() => setView('review')}>
+        <button class="btn soft" onclick={() => setView('review')}>
           <Icon name="listcheck" size={11} />回到核对台
         </button>
       </PageHeader>
@@ -497,7 +497,7 @@
                 <div class="row">
                   <span class="row-label">输出位置</span>
                   <b class="out-path mono" title={exporter.outDir}>{exporter.outDir || '—'}</b>
-                  <button class="btn tiny" onclick={chooseOutDir} disabled={exporter.running}>更改</button>
+                  <button class="btn tiny soft" onclick={chooseOutDir} disabled={exporter.running}>更改</button>
                   <button class="btn tiny ghost" onclick={() => exporter.outDir && window.kikusub.openPath(exporter.outDir)}>
                     打开
                   </button>
@@ -797,7 +797,7 @@
                 <div class="done-sub">字幕同时导出了：{exporter.result.srt_path.split('/').pop()}</div>
               {/if}
               <div class="done-actions">
-                <button class="btn tiny" onclick={revealResult}><Icon name="folder" size={11} />在访达中显示</button>
+                <button class="btn tiny soft" onclick={revealResult}><Icon name="folder" size={11} />在访达中显示</button>
                 <button class="btn tiny ghost" onclick={openResultDir}>打开文件夹</button>
                 <button class="btn tiny ghost" onclick={again}>重置</button>
               </div>
@@ -944,8 +944,10 @@
   .seg {
     display: inline-flex;
     background: var(--well);
+    border: 1px solid var(--line-2);
     border-radius: var(--rad-control);
     padding: 2px;
+    gap: 2px;
     flex: 0 0 auto;
   }
   .seg button {
@@ -959,12 +961,17 @@
     border-radius: 4px;
     color: var(--text-2);
     cursor: default;
+    transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+  }
+  .seg button:hover:not(:disabled):not(.on) {
+    background: var(--fill);
+    color: var(--text);
   }
   .seg button.on {
-    background: var(--surface);
-    color: var(--text);
-    font-weight: 500;
-    box-shadow: var(--shadow-seg);
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    font-weight: 600;
+    box-shadow: inset 0 0 0 1px var(--accent-line);
   }
   .seg button:disabled {
     opacity: 0.4;
@@ -1016,10 +1023,19 @@
   .btn.primary {
     border-color: transparent;
     background: var(--accent);
-    color: #fff;
+    color: var(--on-accent);
   }
   .btn.primary:hover:not(:disabled) {
     background: var(--accent-hover);
+  }
+  .btn.soft {
+    border-color: var(--well-line);
+    background: var(--well);
+    color: var(--text-2);
+  }
+  .btn.soft:hover:not(:disabled) {
+    background: var(--well-hover);
+    color: var(--text);
   }
   .btn.ghost {
     border-color: transparent;

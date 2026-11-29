@@ -4,6 +4,7 @@
   import PageHeader from '../components/PageHeader.svelte';
   import { app, openMedia, openSubtitle, toast } from '../lib/store.svelte';
   import { api, mediaThumbUrl } from '../lib/api';
+  import { portal } from '../lib/portal';
   import { formatBytes, formatDuration } from '../lib/time';
   import { resumeHintForPath } from '../lib/reviewBookmark.svelte';
   import {
@@ -23,6 +24,7 @@
   let recentView = $state<RecentView>('list');
   let recentStatus = $state<Record<string, RecentStatusItem>>({});
   let relinkingPath = $state('');
+  let ctxMenu = $state<{ x: number; y: number; item: Recent } | null>(null);
 
   /** 字幕默认导出目录：设置页可改；旧配置没有 export_dir 时退回 output_dir。 */
   const exportDir = $derived(app.config?.export_dir || app.settings?.export_dir || app.config?.output_dir || '');
@@ -178,9 +180,55 @@
     if (['srt', 'vtt', 'txt'].includes(ext)) return 'doc';
     return 'film';
   }
+
+  function openRecentMenu(e: MouseEvent, item: Recent) {
+    e.preventDefault();
+    e.stopPropagation();
+    const menuW = 228;
+    const menuH = 184;
+    const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8));
+    const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuH - 8));
+    ctxMenu = { x, y, item };
+  }
+
+  function ctxOpenMedia(item: Recent) {
+    ctxMenu = null;
+    void openMedia(item.path);
+  }
+
+  function ctxRevealInFinder(item: Recent) {
+    ctxMenu = null;
+    void window.kikusub.revealInFinder(item.path);
+  }
+
+  function ctxRelink(item: Recent) {
+    ctxMenu = null;
+    void relink(item.path);
+  }
+
+  async function ctxCopyPath(item: Recent) {
+    ctxMenu = null;
+    try {
+      await navigator.clipboard.writeText(item.path);
+      toast('已复制文件路径', 'info');
+    } catch {
+      toast('复制路径失败', 'error');
+    }
+  }
+
+  function ctxRemove(item: Recent) {
+    ctxMenu = null;
+    removeRecent(item.path);
+  }
 </script>
 
-<div class="pane">
+<svelte:window
+  onkeydown={(e) => {
+    if (e.key === 'Escape' && ctxMenu) ctxMenu = null;
+  }}
+/>
+
+<div class="pane" onscroll={() => { if (ctxMenu) ctxMenu = null; }}>
   <PageHeader
     title="导入素材"
     subtitle="把视频拖进窗口，或按 ⌘O 选择文件。导入不会复制文件——只记录路径。"
@@ -249,7 +297,7 @@
     {#if recentView === 'list'}
       <div class="recent">
         {#each recents as r (r.path)}
-          <div class="recent-row">
+          <div class="recent-row" oncontextmenu={(e) => openRecentMenu(e, r)}>
             <button class="recent-main" onclick={() => openMedia(r.path)} title={r.path}>
               <span class="ri">
                 <Icon name={thumbIcon(r.name)} size={13} />
@@ -301,7 +349,7 @@
     {:else}
       <div class="gallery">
         {#each recents as r, index (r.path)}
-          <div class="gcard" style={`--i:${index}`}>
+          <div class="gcard" style={`--i:${index}`} oncontextmenu={(e) => openRecentMenu(e, r)}>
             <button class="gcard-main" onclick={() => openMedia(r.path)} title={r.path}>
               <span class="cover">
                 <span class="cover-fb"><Icon name={thumbIcon(r.name)} size={22} /></span>
@@ -356,6 +404,62 @@
         {/each}
       </div>
     {/if}
+  {/if}
+
+  {#if ctxMenu}
+    {@const item = ctxMenu.item}
+    {@const missing = recentStatus[item.path]?.exists === false}
+    <button
+      class="ctx-backdrop"
+      use:portal
+      aria-label="关闭菜单"
+      onclick={() => (ctxMenu = null)}
+      oncontextmenu={(e) => {
+        e.preventDefault();
+        ctxMenu = null;
+      }}
+    ></button>
+    <div
+      class="ctx-menu"
+      use:portal
+      style="left:{ctxMenu.x}px;top:{ctxMenu.y}px"
+      role="menu"
+      aria-label="媒体文件操作"
+    >
+      <div class="ctx-head" title={item.path}>
+        <span class="ctx-title">{item.name}</span>
+      </div>
+      {#if missing}
+        <button class="ctx-item" role="menuitem" onclick={() => ctxRelink(item)}>
+          <Icon name="refresh" size={13} />
+          <span class="ctx-label">重新关联文件</span>
+        </button>
+        <button class="ctx-item" role="menuitem" disabled>
+          <Icon name="folder" size={13} />
+          <span class="ctx-label">在访达中显示</span>
+          <span class="ctx-hint">文件已移动</span>
+        </button>
+      {:else}
+        <button class="ctx-item" role="menuitem" onclick={() => ctxOpenMedia(item)}>
+          <Icon name="play" size={13} />
+          <span class="ctx-label">打开素材</span>
+        </button>
+        <button class="ctx-item" role="menuitem" onclick={() => ctxRevealInFinder(item)}>
+          <Icon name="folder" size={13} />
+          <span class="ctx-label">在访达中显示</span>
+        </button>
+      {/if}
+      <button class="ctx-item" role="menuitem" onclick={() => void ctxCopyPath(item)}>
+        <Icon name="copy" size={13} />
+        <span class="ctx-label">复制文件路径</span>
+      </button>
+      <div class="ctx-sep" role="separator"></div>
+      <button class="ctx-item danger" role="menuitem" onclick={() => ctxRemove(item)}>
+        <Icon name="trash" size={13} />
+        <span class="ctx-label">从最近打开中移除</span>
+        <span class="ctx-hint">不删除文件</span>
+      </button>
+    </div>
   {/if}
 
 </div>
@@ -794,5 +898,95 @@
     .gallery {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
+  }
+
+  .ctx-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 70;
+    border: 0;
+    padding: 0;
+    margin: 0;
+    background: transparent;
+    cursor: default;
+  }
+  .ctx-menu {
+    position: fixed;
+    z-index: 71;
+    width: 228px;
+    padding: var(--sp-1);
+    border-radius: 6px;
+    background: var(--raise);
+    border: 1px solid var(--line);
+    box-shadow: var(--shadow-pop);
+  }
+  .ctx-head {
+    padding: var(--sp-1) var(--sp-2) 5px;
+    margin-bottom: var(--sp-1);
+    border-bottom: 1px solid var(--line);
+    font-size: var(--fs-label);
+    color: var(--text-3);
+    min-width: 0;
+  }
+  .ctx-title {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ctx-item {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    width: 100%;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    height: 28px;
+    padding: 0 var(--sp-2);
+    border-radius: 4px;
+    cursor: pointer;
+    text-align: left;
+  }
+  .ctx-item:hover:not(:disabled) {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  .ctx-item:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .ctx-item.danger {
+    color: var(--danger);
+  }
+  .ctx-item.danger:hover:not(:disabled) {
+    background: var(--danger);
+    color: var(--on-accent);
+  }
+  .ctx-label {
+    flex: 0 0 auto;
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+  .ctx-hint {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--fs-label);
+    color: var(--text-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    text-align: right;
+  }
+  .ctx-item:hover:not(:disabled) .ctx-hint {
+    color: var(--on-accent);
+    opacity: 0.78;
+  }
+  .ctx-sep {
+    height: 1px;
+    margin: var(--sp-1) 6px;
+    background: var(--line);
   }
 </style>
