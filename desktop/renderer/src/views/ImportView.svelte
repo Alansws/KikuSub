@@ -6,11 +6,12 @@
   import { api, mediaThumbUrl } from '../lib/api';
   import { portal } from '../lib/portal';
   import { formatBytes, formatDuration } from '../lib/time';
-  import { resumeHintForPath } from '../lib/reviewBookmark.svelte';
+  import { bookmarkForPath } from '../lib/reviewBookmark.svelte';
   import {
     MAX_RECENTS,
-    formatRecentProgress,
     migrateLocalMediaState,
+    recentAssetSpecs,
+    recentBookmarkSummary,
     relinkRecentEntries,
     type RecentItem,
     type RecentStatusItem,
@@ -297,6 +298,10 @@
     {#if recentView === 'list'}
       <div class="recent">
         {#each recents as r (r.path)}
+          {@const status = recentStatus[r.path]}
+          {@const specs = recentAssetSpecs(status)}
+          {@const bm = recentBookmarkSummary(bookmarkForPath(r.path), status?.draft_count)}
+          {@const missing = status?.exists === false}
           <div class="recent-row" oncontextmenu={(e) => openRecentMenu(e, r)}>
             <button class="recent-main" onclick={() => openMedia(r.path)} title={r.path}>
               <span class="ri">
@@ -311,21 +316,39 @@
                     onerror={(e) => e.currentTarget.remove()}
                   />
                 {/if}
+                {#if bm?.progress != null}
+                  <span class="ri-prog" aria-hidden="true">
+                    <i style="width:{Math.round(bm.progress * 100)}%"></i>
+                  </span>
+                {/if}
               </span>
               <span class="rn-wrap">
-                <span class="rn">{r.name}</span>
+                <span class="rn-top">
+                  <span class="rn">{r.name}</span>
+                  {#if missing}
+                    <span class="rn-missing">文件已移动</span>
+                  {/if}
+                </span>
                 <span class="rm">
-                  {formatBytes(r.size)} · {formatDuration(r.duration)}
-                  {#if formatRecentProgress(recentStatus[r.path], resumeHintForPath(r.path))}
-                    <span class="rb" class:missing={recentStatus[r.path]?.exists === false}>
-                      · {formatRecentProgress(recentStatus[r.path], resumeHintForPath(r.path))}
-                    </span>
+                  <span>{formatBytes(r.size)} · {formatDuration(r.duration)}</span>
+                  {#if specs.length}
+                    <span class="rm-sep">·</span>
+                    <span>{specs.join(' · ')}</span>
                   {/if}
                 </span>
               </span>
+              {#if bm}
+                <span class="recent-resume" title={bm.title}>
+                  <Icon name="pencil" size={10} />
+                  <span>{bm.label}</span>
+                  {#if bm.time}
+                    <span class="recent-resume-time">{bm.time}</span>
+                  {/if}
+                </span>
+              {/if}
               <span class="rt">{when(r.at)}</span>
             </button>
-            {#if recentStatus[r.path]?.exists === false}
+            {#if missing}
               <button
                 class="btn tiny relink-btn"
                 disabled={relinkingPath === r.path}
@@ -349,6 +372,10 @@
     {:else}
       <div class="gallery">
         {#each recents as r, index (r.path)}
+          {@const status = recentStatus[r.path]}
+          {@const specs = recentAssetSpecs(status)}
+          {@const bm = recentBookmarkSummary(bookmarkForPath(r.path), status?.draft_count)}
+          {@const missing = status?.exists === false}
           <div class="gcard" style={`--i:${index}`} oncontextmenu={(e) => openRecentMenu(e, r)}>
             <button class="gcard-main" onclick={() => openMedia(r.path)} title={r.path}>
               <span class="cover">
@@ -367,20 +394,29 @@
                 {#if r.duration > 0}
                   <span class="cover-dur">{formatDuration(r.duration)}</span>
                 {/if}
+                {#if bm?.progress != null}
+                  <span class="cover-prog" aria-hidden="true">
+                    <i style="width:{Math.round(bm.progress * 100)}%"></i>
+                  </span>
+                {/if}
               </span>
               <span class="gcard-body">
                 <span class="gcard-name">{r.name}</span>
                 <span class="gcard-meta">
-                  {formatBytes(r.size)} · {when(r.at)}
-                  {#if formatRecentProgress(recentStatus[r.path], resumeHintForPath(r.path))}
-                    · <span class="rb" class:missing={recentStatus[r.path]?.exists === false}>
-                      {formatRecentProgress(recentStatus[r.path], resumeHintForPath(r.path))}
-                    </span>
+                  {formatBytes(r.size)} · {when(r.at)}{specs.length ? ` · ${specs.slice(0, 2).join(' · ')}` : ''}
+                  {#if missing}
+                    · <span class="rb missing">文件已移动</span>
                   {/if}
                 </span>
+                {#if bm}
+                  <span class="gcard-resume" title={bm.title}>
+                    <Icon name="pencil" size={9} />
+                    <span>{bm.label}{bm.time ? ` · ${bm.time}` : ''}</span>
+                  </span>
+                {/if}
               </span>
             </button>
-            {#if recentStatus[r.path]?.exists === false}
+            {#if missing}
               <div class="gcard-foot">
                 <button
                   class="btn tiny relink-btn"
@@ -618,8 +654,8 @@
     flex: 1;
     display: flex;
     align-items: center;
-    gap: 10px;
-    height: 52px;
+    gap: var(--sp-3);
+    height: 58px;
     padding: 0 var(--sp-1) 0 var(--sp-3);
     text-align: left;
     cursor: default;
@@ -629,13 +665,18 @@
     border: 0;
     background: transparent;
     color: var(--text-3);
-    width: 38px;
-    flex: 0 0 38px;
+    width: 36px;
+    flex: 0 0 36px;
     display: grid;
     place-items: center;
     cursor: default;
     border-left: 1px solid transparent;
-    transition: color var(--dur) var(--ease), background var(--dur) var(--ease);
+    opacity: 0.35;
+    transition: opacity var(--dur) var(--ease), color var(--dur) var(--ease), background var(--dur) var(--ease);
+  }
+  .recent-row:hover .recent-del,
+  .recent-del:focus-visible {
+    opacity: 1;
   }
   .recent-del:hover {
     color: var(--danger);
@@ -644,14 +685,15 @@
   }
   .ri {
     position: relative;
-    width: 54px;
-    height: 31px;
-    border-radius: 4px;
+    width: 64px;
+    height: 36px;
+    border-radius: 5px;
     background: var(--fill);
+    box-shadow: inset 0 0 0 1px var(--line-2);
     display: grid;
     place-items: center;
     color: var(--text-2);
-    flex: 0 0 54px;
+    flex: 0 0 64px;
     overflow: hidden;
   }
   .ri-img {
@@ -661,30 +703,86 @@
     height: 100%;
     object-fit: cover;
   }
+  .ri-prog,
+  .cover-prog {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 2px;
+    background: rgba(0, 0, 0, 0.35);
+    pointer-events: none;
+  }
+  .ri-prog i,
+  .cover-prog i {
+    display: block;
+    height: 100%;
+    background: var(--accent);
+  }
   .rn-wrap {
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 2px;
     min-width: 0;
     flex: 1;
   }
+  .rn-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
   .rn {
-    font-size: 12.5px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--text);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .rn-missing {
+    flex: 0 0 auto;
+    font-size: 10.5px;
+    line-height: 15px;
+    padding: 0 5px;
+    border-radius: 3px;
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
   .rm {
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--text-3);
     font-variant-numeric: tabular-nums;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+    display: flex;
+    align-items: center;
+    gap: 5px;
   }
-  /* 校对断点摘要：蓝铅笔色的续接信息，比「大小 · 时长」更值得一眼看见。 */
-  .rb {
+  .rm-sep {
+    opacity: 0.5;
+  }
+  .recent-resume {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 22px;
+    padding: 0 var(--sp-2);
+    border-radius: 5px;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-line);
     color: var(--accent-text);
+    font-size: 11px;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .recent-resume-time {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    opacity: 0.85;
   }
   .rb.missing {
     color: var(--danger);
@@ -881,12 +979,23 @@
     transition: color var(--dur) var(--ease);
   }
   .gcard-meta {
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--text-3);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
+  }
+  .gcard-resume {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    font-size: 11px;
+    color: var(--accent-text);
+    font-variant-numeric: tabular-nums;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   /* 窄窗口（分屏、小尺寸窗口）退成两列，封面仍然比列表缩略图大得多。 */

@@ -17,6 +17,7 @@
     KIND_META,
     LANG_PROFILES,
     minGapMs,
+    planAllTimelineFixes,
     planTimelineFix,
     timelineQaCounts,
     timelineQaIssues,
@@ -29,9 +30,11 @@
   );
   const counts = $derived(timelineQaCounts(issues));
   const gapMs = $derived(minGapMs(app.media?.video_fps));
+  const collideCount = $derived(counts.overlap + counts.gap);
 
   type Filter = 'all' | 'read' | 'time' | 'collide';
   let filter = $state<Filter>('all');
+  let aligningAll = $state(false);
 
   const FILTERS: { key: Filter; label: string; kinds: TimelineQaKind[] }[] = [
     { key: 'all', label: '全部', kinds: ['cps', 'flash', 'ghost', 'overlap', 'gap'] },
@@ -64,6 +67,28 @@
     const verb = issue.kind === 'overlap' ? '消除碰撞' : '贴齐间隙';
     await applyCueTimes(changes, `对齐时间轴：${verb}`);
     toast(`已${verb}（0ms 间隙，⌘Z 可撤回）`);
+  }
+
+  async function alignAll() {
+    if (aligningAll) return;
+    const plan = planAllTimelineFixes(app.cues, { fps: app.media?.video_fps });
+    const fixedTotal = plan.fixedOverlaps + plan.fixedGaps;
+    if (!plan.changes.length) {
+      if (plan.skipped > 0) {
+        toast(`有 ${plan.skipped} 处完全重叠无法自动收拢，请手动拖动时间轴`, 'warn');
+      } else {
+        toast('没有需要对齐的碰撞或极短间隙');
+      }
+      return;
+    }
+    aligningAll = true;
+    try {
+      await applyCueTimes(plan.changes, `一键对齐 ${fixedTotal} 处碰撞与间隙`);
+      const extra = plan.skipped > 0 ? `，另有 ${plan.skipped} 处需手动调整` : '';
+      toast(`已对齐 ${fixedTotal} 处碰撞与间隙（⌘Z 可撤回）${extra}`);
+    } finally {
+      aligningAll = false;
+    }
   }
 
   const severityLabel = (issue: TimelineQaIssue) =>
@@ -99,6 +124,19 @@
         </button>
       {/each}
     </div>
+    {#if collideCount > 0 && (filter === 'all' || filter === 'collide')}
+      <div class="batch-bar">
+        <span class="batch-meta">共 {collideCount} 处碰撞或极短间隙</span>
+        <button
+          class="act primary"
+          onclick={() => void alignAll()}
+          disabled={aligningAll}
+          title="将所有碰撞与极短间隙一次性收拢为 0ms 无缝衔接（⌘Z 可撤回）"
+        >
+          {aligningAll ? '对齐中…' : '一键对齐全部'}
+        </button>
+      </div>
+    {/if}
   {/if}
 
   <div class="tqa-body">
@@ -115,12 +153,8 @@
           {filter === 'all' ? '时间轴体检通过' : `没有「${FILTERS.find((f) => f.key === filter)?.label}」问题`}
         </div>
         <div class="tqa-empty-sub">
-          判定标准（MontageSubs 官方口径）：中文 ≤ {LANG_PROFILES.zh.cps} 字/秒（超
-          {LANG_PROFILES.zh.cpsHard} 报红）、日文 ≤ {LANG_PROFILES.ja.cps}（超
-          {LANG_PROFILES.ja.cpsHard}）、英文 ≤ {LANG_PROFILES.en.cps}（超
-          {LANG_PROFILES.en.cpsHard}）；
-          最短 {LANG_PROFILES.zh.minDur}s（日文 {LANG_PROFILES.ja.minDur}s）；
-          最长 {LANG_PROFILES.zh.maxDur}s；相邻间隙 ≥ {gapMs}ms。
+          标准：中文 ≤ {LANG_PROFILES.zh.cps} 字/秒、日文 ≤ {LANG_PROFILES.ja.cps} 字/秒、英文 ≤
+          {LANG_PROFILES.en.cps} 字符/秒；时长 {LANG_PROFILES.ja.minDur}–{LANG_PROFILES.zh.maxDur}s；相邻间隙 ≥ {gapMs}ms。
         </div>
       </div>
     {:else}
@@ -141,7 +175,7 @@
           {#if issue.fix === 'align'}
             <div class="acts">
               <button class="act primary" onclick={() => void align(issue)}>
-                {issue.kind === 'overlap' ? '一键对齐（收拢重叠）' : '一键贴齐（0ms）'}
+                {issue.kind === 'overlap' ? '收拢重叠' : '贴齐间隙'}
               </button>
             </div>
           {/if}
@@ -216,6 +250,22 @@
   }
   .filters b.warn {
     color: var(--danger);
+  }
+  .batch-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    margin: 0 var(--sp-2) var(--sp-2);
+    padding: 5px var(--sp-2);
+    border-radius: var(--rad-control);
+    background: var(--well);
+    flex: 0 0 auto;
+  }
+  .batch-meta {
+    font-size: 11px;
+    color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
   }
   .tqa-body {
     flex: 1;

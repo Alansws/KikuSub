@@ -17,6 +17,7 @@
   import AiApplyBar from '../components/ai/AiApplyBar.svelte';
   import ProposalMenu from '../components/ai/ProposalMenu.svelte';
   import '../components/ai/ai-workbench.css';
+  import { openSettings } from '../lib/settings/nav.svelte';
   import { untrack } from 'svelte';
   import {
     ai,
@@ -263,7 +264,7 @@
         <span class="aiw-hint">读取配置中…</span>
       {:else if !apiReady}
         <span class="aiw-hint">未启用 / 未配置 Key</span>
-        <button class="aiw-chip warn" onclick={() => setView('settings')} title="设置 → AI 优化里打开">
+        <button class="aiw-chip warn" onclick={() => openSettings('ai')} title="设置 → AI 优化里打开">
           去设置
         </button>
       {:else}
@@ -458,7 +459,7 @@
               <Icon name="warn" size={11} />
               <span>
                 本机 API 还没启用或没填 Key。去
-                <button class="aiw-link" onclick={() => setView('settings')}>设置 → AI 优化</button>
+                <button class="aiw-link" onclick={() => openSettings('ai')}>设置 → AI 优化</button>
                 配好后回到本页重试；也可以直接切到上方的「外部手动」。
               </span>
             </div>

@@ -153,21 +153,46 @@ const evalScript = (state) => `
       };
     });
 
-    // ---- 3. 省略号
+    // ---- 3. 右栏「导入原文 / 导入译文」有可见边线；「管理引擎」直达设置页引擎子页签 ----
+    const otherChip = chipInfo('.other-chip');
+    const duoField = chipInfo('.duo-field');
+    const importBtns = [...document.querySelectorAll('.rail-actions.col .btn')].map((el) => {
+      const style = getComputedStyle(el);
+      return {
+        label: text(el),
+        border: Number.parseFloat(style.borderTopWidth) || 0,
+        bgAlpha: parse(style.backgroundColor).a,
+      };
+    });
+
+    // ---- 4. 省略号 ----
     const ellipsisButtons = [...document.querySelectorAll('button')]
       .map((el) => text(el))
       .filter((label) => label && (label.includes('…') || label.includes('...')));
+
+    const pageTitle = text(q('.page-title'));
+
+    // 点「管理引擎」确认直达设置 -> 引擎与模型
+    const manageBtn = [...document.querySelectorAll('.pick-foot button')].find((el) =>
+      text(el)?.includes('管理引擎'),
+    );
+    manageBtn?.click();
+    await sleep(300);
+    const engineTabSelected =
+      document.querySelector('#set-tab-engines')?.getAttribute('aria-selected') === 'true';
 
     return JSON.stringify({
       canvas,
       others,
       duo,
       duoAfter,
-      otherChip: chipInfo('.other-chip'),
-      duoField: chipInfo('.duo-field'),
+      otherChip,
+      duoField,
       headerBtns,
+      importBtns,
+      engineTabSelected,
       ellipsisButtons,
-      pageTitle: text(q('.page-title')),
+      pageTitle,
     });
   })()
 `;
@@ -278,8 +303,13 @@ function main() {
       console.log('  · 这台机器没有启用「其他引擎」，跳过该分区的断言');
     }
 
-    // ---- 2. 页头入口：有轮廓、够对比、有图标
-    check('页头有两个功能入口', (data.headerBtns ?? []).length >= 2, (data.headerBtns ?? []).map((b) => b.label));
+    // ---- 2. 页头入口：只有「任务报告」（不再有莫名其妙的「快捷键」按钮）
+    check(
+      '页头只保留「任务报告」，移除「快捷键」按钮',
+      (data.headerBtns ?? []).some((b) => b.label.includes('任务报告')) &&
+        !(data.headerBtns ?? []).some((b) => b.label.includes('快捷键')),
+      (data.headerBtns ?? []).map((b) => b.label),
+    );
     for (const btn of data.headerBtns ?? []) {
       check(
         `页头「${btn.label}」有可见 1px 边框`,
@@ -294,7 +324,15 @@ function main() {
       check(`页头「${btn.label}」带图标（一眼看得出是入口）`, btn.hasIcon === true);
     }
 
-    // ---- 3. 省略号
+    // ---- 3. 右栏导入按钮与「管理引擎」深链
+    check(
+      '右栏「导入原文 / 导入译文」有可见边框（一眼可识别为按钮）',
+      (data.importBtns ?? []).length >= 2 && data.importBtns.every((b) => b.border >= 0.9),
+      data.importBtns,
+    );
+    check('点击「管理引擎」直达设置页「引擎与模型」', data.engineTabSelected === true, data.engineTabSelected);
+
+    // ---- 4. 省略号
     check('整页没有带尾省略号的按钮', (data.ellipsisButtons ?? []).length === 0, data.ellipsisButtons);
 
     // 「其他引擎」分区的断言在滚动后的那一帧更可靠（它在 03 段底部）

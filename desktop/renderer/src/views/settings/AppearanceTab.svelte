@@ -52,8 +52,8 @@
 
   <SettingsSection
     title="界面配色"
-    caption="六套双模色板，与上面的明暗正交：上面决定日间 / 夜间，这里决定这一面用哪套颜色。点一下立即生效，只换界面基色，不动字体、字号与布局。"
-    meta={`当前：${paletteName(appearance.palette)}（${PALETTES.length} 套 · 双模）`}
+    caption="六套双模主题色板，切换后立即生效，不影响字体、字号与排版。"
+    meta={`当前：${paletteName(appearance.palette)}`}
   >
     <PalettePicker
       current={appearance.palette}

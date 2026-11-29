@@ -38,6 +38,55 @@ export function formatRecentProgress(
   return parts.join(' · ');
 }
 
+/** 中性的媒体资产摘要（不含「文件已移动」与断点进度）。 */
+export function recentAssetSpecs(status: RecentStatusItem | undefined): string[] {
+  if (!status) return [];
+  const parts: string[] = [];
+  if (status.draft_count > 0) {
+    parts.push(`${status.draft_count} 条`);
+    if (status.translation_langs.length > 0) parts.push('译文');
+  }
+  if (status.alt_exists) parts.push('双引擎');
+  if (status.chapter_count > 0) parts.push(`${status.chapter_count} 章节`);
+  return parts;
+}
+
+export interface RecentBookmarkSummary {
+  label: string;
+  time: string;
+  progress: number | null;
+  title: string;
+}
+
+function formatClockCompact(seconds: number): string {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+}
+
+/** 导入页「最近打开」独立的校对进度摘要，去掉毫秒尾巴并计算进度比例。 */
+export function recentBookmarkSummary(
+  bookmark: { cue_index?: number; time?: number } | null | undefined,
+  draftCount = 0,
+): RecentBookmarkSummary | null {
+  if (!bookmark) return null;
+  const index = Number(bookmark.cue_index);
+  const rawTime = Number(bookmark.time);
+  const hasIndex = Number.isInteger(index) && index >= 0;
+  const label = hasIndex ? `第 ${index + 1} 句` : '手动位置';
+  const time = Number.isFinite(rawTime) ? formatClockCompact(rawTime) : '';
+  const progress =
+    hasIndex && draftCount > 0
+      ? Math.min(1, Math.max(0.02, (index + 1) / draftCount))
+      : null;
+  const countPart = hasIndex && draftCount > 0 ? `第 ${index + 1} / ${draftCount} 句` : label;
+  const title = time ? `上次校对到${countPart} · ${time}` : `上次校对到${countPart}`;
+  return { label, time, progress, title };
+}
+
 export function relinkRecentEntries(
   recents: RecentItem[],
   oldPath: string,

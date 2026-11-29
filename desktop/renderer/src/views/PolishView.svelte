@@ -18,6 +18,7 @@
   import SourceSwitch from '../components/ai/SourceSwitch.svelte';
   import SegmentRail from '../components/ai/SegmentRail.svelte';
   import '../components/ai/ai-workbench.css';
+  import { openSettings } from '../lib/settings/nav.svelte';
   import { untrack } from 'svelte';
   import {
     ai,
@@ -356,7 +357,7 @@
         <span class="aiw-hint">读取配置中…</span>
       {:else if !apiReady}
         <span class="aiw-hint">未启用 / 未配置 Key</span>
-        <button class="aiw-chip warn" onclick={() => setView('settings')} title="设置 → AI 优化里打开">
+        <button class="aiw-chip warn" onclick={() => openSettings('ai')} title="设置 → AI 优化里打开">
           去设置
         </button>
       {:else}

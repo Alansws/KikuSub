@@ -16,7 +16,8 @@
   import AiTab from './settings/AiTab.svelte';
   import EnvironmentTab from './settings/EnvironmentTab.svelte';
   import { app, loadSettings, loadTtsVoices, settings, tts } from '../lib/store.svelte';
-  import { readSettingsTab, saveSettingsTab, type SettingsTabId } from '../lib/settings/tabs';
+  import { type SettingsTabId } from '../lib/settings/tabs';
+  import { selectSettingsTab, settingsNav } from '../lib/settings/nav.svelte';
   import { loadAiConfig } from '../lib/settings/aiConfig.svelte';
   import { loadDiagnostics } from '../lib/settings/diagnostics.svelte';
   import { loadSkill } from '../lib/settings/skill.svelte';
@@ -25,7 +26,7 @@
   import { clearTtsTimer, syncTtsDownloadState } from '../lib/settings/ttsPrefs.svelte';
   import { onDestroy } from 'svelte';
 
-  let tab = $state<SettingsTabId>(readSettingsTab());
+  const tab = $derived(settingsNav.tab);
   let wasConnected = false;
 
   const engines = $derived(settings.data?.engines ?? []);
@@ -60,21 +61,16 @@
   onDestroy(clearTtsTimer);
 
   function select(id: SettingsTabId) {
-    tab = id;
-    saveSettingsTab(id);
+    selectSettingsTab(id);
   }
 </script>
 
 <div class="settings">
-  <PageHeader
-    title="设置"
-    subtitle="引擎与模型、外观与朗读、AI 与技能、环境与诊断。"
-  >
+  <PageHeader title="设置">
     <div class="head-meta">
-      <span>{installedCount} / {engines.length} 个引擎已就绪</span>
+      <span>{installedCount} / {engines.length} 个引擎就绪</span>
       <span>·</span>
       <span>{enabledCount} 个已启用</span>
-      <kbd class="head-key" title="⌘, 可从任意页面回到设置">⌘,</kbd>
     </div>
   </PageHeader>
 
@@ -135,17 +131,6 @@
     color: var(--text-3);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
-  }
-  .head-key {
-    margin-left: 6px;
-    padding: 1px 6px;
-    border: 1px solid var(--well-line);
-    border-radius: 5px;
-    background: var(--well);
-    color: var(--text-3);
-    font-family: var(--font-sans);
-    font-size: 11.5px;
-    line-height: 16px;
   }
   /* 2026-11-24（MacWhisper 风格）：左侧类别列表 + 右侧内容。 */
   .set-body {

@@ -16,13 +16,13 @@
   import {
     app,
     cloneEngineReady,
-    setView,
     speakCue,
     speakTextTagged,
     stopTts,
     tts,
     ttsVoice,
   } from '../lib/store.svelte';
+  import { openSettings } from '../lib/settings/nav.svelte';
   import {
     adoptAlternative,
     alternativeText,
@@ -361,7 +361,7 @@
     {#if !readyEngine}
       <button
         class="so-run"
-        onclick={() => setView('settings')}
+        onclick={() => openSettings('engines')}
         title="到「设置 → 引擎与模型」启用并下载一个与当前稿同语种的引擎"
       >
         <Icon name="gear" size={12} />
@@ -439,9 +439,9 @@
     gap: 3px;
     height: 22px;
     padding: 0 7px;
-    border: 1px solid var(--line-2);
+    border: 1px solid var(--btn-line);
     border-radius: 6px;
-    background: transparent;
+    background: var(--btn-bg);
     color: var(--ink-2);
     font: inherit;
     font-size: 10.5px;
@@ -726,9 +726,9 @@
     gap: 5px;
     height: var(--ctl-h);
     padding: 0 10px;
-    border: 1px solid var(--line);
+    border: 1px solid var(--btn-line);
     border-radius: var(--rad-control);
-    background: var(--surface);
+    background: var(--btn-bg);
     color: var(--ink);
     font: inherit;
     font-size: 12px;
@@ -742,6 +742,7 @@
     color: var(--ink-3);
   }
   .so-run:hover:not(:disabled) {
+    background: var(--btn-bg-hover);
     border-color: var(--accent-line);
     color: var(--accent-text);
   }

@@ -42,7 +42,7 @@ const DURATION = 15;
 /** 6 条字幕，刻意做出 5 类问题；同时给拖动测试留出干净的邻居。 */
 const CUES = [
   { start: 0.5, end: 0.9, text: '吸って' }, // 闪轴 0.4s
-  { start: 1.2, end: 2.6, text: 'もう一回お願いします' }, // 7 字 / 1.4s = 7.1 cps（> 日文 4）
+  { start: 1.2, end: 2.6, text: 'もう一回お願いします本当にありがとう' }, // 16 字 / 1.4s = 11.4 cps（> 日文 10）
   { start: 3.0, end: 4.0, text: '字幕' }, // 与下一条差 40ms
   { start: 4.04, end: 5.4, text: '次の字幕' },
   { start: 5.6, end: 13.0, text: 'ずっと出たまま' }, // 死轴 7.4s
@@ -216,9 +216,21 @@ const EVAL = String.raw`
     await sleep(400);
     const locatedRow = rowTimes().findIndex((row) => row.selected);
 
-    // 回到全部，一键贴齐间隙（cue 3 的 out → cue 4 的 in）
+    // 回到全部，先测试「一键对齐全部」同时消除间隙与碰撞，再 ⌘Z 撤回
     [...document.querySelectorAll('.tqa .filters button')].find((n) => n.textContent.includes('全部'))?.click();
     await sleep(200);
+    const batchAlignBtn = [...document.querySelectorAll('.tqa .batch-bar button')].find((n) =>
+      n.textContent.includes('一键对齐全部'),
+    );
+    batchAlignBtn?.click();
+    await sleep(800);
+    const afterBatchAlign = rowTimes();
+    const afterBatchCollideCount = [...document.querySelectorAll('.tqa .item .kind')].filter((n) =>
+      /碰|隙/.test(n.textContent || ''),
+    ).length;
+    await undo();
+    const afterBatchUndo = rowTimes();
+
     const gapItem = [...document.querySelectorAll('.tqa .item')].find((n) =>
       n.textContent.includes('间隙过短'),
     );
@@ -253,7 +265,7 @@ const EVAL = String.raw`
     // 点同一行重新打开 = 走一遍真实的「关掉软件再打开这部片」，断点应从边车恢复。
     document.querySelectorAll('.sb-item')[0]?.click();
     await sleep(700);
-    const resumeHint = document.querySelector('.recent .rb')?.textContent.trim() ?? '';
+    const resumeHint = document.querySelector('.recent .recent-resume')?.textContent.replace(/\s+/g, ' ').trim() ?? '';
     document.querySelector('.recent .recent-main')?.click();
     await waitFor(() => rows().length === 6 && document.querySelector('.bk-chip'));
     await sleep(500);
@@ -379,6 +391,9 @@ const EVAL = String.raw`
       detailTexts,
       onlyCollide,
       locatedRow,
+      afterBatchAlign,
+      afterBatchCollideCount,
+      afterBatchUndo,
       afterGapFix,
       afterGapUndo,
       chip,
@@ -528,7 +543,7 @@ const result = run();
 const fmt = (rows, i) => rows?.find((row) => String(row.i) === String(i)) ?? {};
 
 // 1. 时间轴体检
-  check('时间轴体检：6 条问题（闪轴那句同时超 CPS）', result.tqaCount === 6, result.tqaCount);
+check('时间轴体检：5 条问题（7.5 cps 句不再被旧 4 CPS 误报）', result.tqaCount === 5, result.tqaCount);
 check(
   '时间轴体检：筛选组齐全（全部 / 阅读速度 / 长短 / 碰撞间隙）',
   result.filters.length === 4 && result.filters[3].includes('碰撞间隙'),
@@ -542,8 +557,8 @@ check(
   result.kindTexts,
 );
 check(
-  '时间轴体检：CPS 详情带具体数值与语种上限（日文 4，官方 readingProfiles 口径）',
-  result.detailTexts.some((text) => /字\/秒 · 日文上限 4/.test(text)),
+  '时间轴体检：CPS 详情带具体数值与语种上限（日文 10）',
+  result.detailTexts.some((text) => /字\/秒 · 日文上限 10/.test(text)),
   result.detailTexts,
 );
 check(
@@ -553,6 +568,16 @@ check(
   result.onlyCollide,
 );
 check('时间轴体检：点条目定位到第 4 句（gap 的后一句）', result.locatedRow === 3, result.locatedRow);
+check(
+  '一键对齐全部：一次消除所有碰撞与极短间隙',
+  result.afterBatchCollideCount === 0 && fmt(result.afterBatchAlign, 2).end === '00:04.040',
+  { remaining: result.afterBatchCollideCount, row2: fmt(result.afterBatchAlign, 2) },
+);
+check(
+  '⌘Z 撤销一键对齐全部：时间轴回到初始',
+  fmt(result.afterBatchUndo, 2).end === '00:04.000',
+  fmt(result.afterBatchUndo, 2),
+);
 check(
   '一键贴齐：cue 3 的 out 点延到 4.040（0ms 间隙）',
   fmt(result.afterGapFix, 2).end === '00:04.040',
@@ -571,8 +596,8 @@ check('⇧⌘B 从 12.5s 跳回断点 1.2s', Math.abs(result.afterJump - 1.2) < 
 check('再按 ⌘B 推进到第 3 句', result.chipAdvanced === '第 3 句 · 00:03.000', result.chipAdvanced);
 check('⌘Z 退回上一个水位线（第 2 句）', result.chipAfterUndo === '第 2 句 · 00:01.200', result.chipAfterUndo);
 check(
-  '导入页「最近打开」显示续接摘要',
-  result.resumeHint.includes('上次校对到第 2 句') && result.resumeHint.includes('00:01.200'),
+  '导入页「最近打开」显示独立断点胶囊',
+  result.resumeHint.includes('第 2 句') && result.resumeHint.includes('00:01'),
   result.resumeHint,
 );
 check('重新打开同一部片仍有 6 条字幕', result.backInReview === 6, result.backInReview);

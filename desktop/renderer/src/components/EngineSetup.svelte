@@ -217,7 +217,7 @@
     <h1>配置本地模型</h1>
     <p class="lead">
       先装日语主力：日常对话选 Anime Whisper，需要逐字精确时间轴选 Qwen3-ASR；
-      两个都装也能随时切换。中文识别与音色克隆收在下方「更多可选扩展」里，按需展开。
+      两个都装也能随时切换。中文 / 欧美多语识别与音色克隆收在下方「更多可选扩展」里，按需展开。
       不选任何一项也能启动——系统语音（Kyoko 等）和已安装的模型照常可用。
     </p>
 
@@ -294,7 +294,7 @@
         >
           <span class="more-main">
             <span class="more-title">更多可选扩展</span>
-            <span class="more-sub">中文识别 / 音色克隆</span>
+            <span class="more-sub">中文 / 欧美多语识别 / 音色克隆</span>
           </span>
           <span class="more-meta">{optionalInstalled}/{optionalItems.length} 已安装</span>
           <span class="more-chev" class:open aria-hidden="true">

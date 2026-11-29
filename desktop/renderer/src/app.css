@@ -311,6 +311,7 @@
   --meter-a: var(--accent);
   --meter-b: var(--success);
   --meter-c: var(--warn);
+  --meter-d: color-mix(in srgb, var(--accent) 62%, var(--success));
   --meter-muted: color-mix(in srgb, var(--neutral-wash) var(--meter-muted-a), transparent);
   --meter-gap: var(--raise);
 
@@ -454,84 +455,82 @@ html[data-palette='nord'][data-theme='dark'] {
 
 /* ---------- 玫瑰松木 · Rosé Pine ---------- */
 html[data-palette='rose-pine'][data-theme='light'] {
-  --canvas: #fffaf3;
-  --paper: #faf4ed;
-  --surface: #fffcf8;
-  --raise: #fffaf3;
+  --canvas: #fcfafb;
+  --paper: #f5f1f3;
+  --surface: #ffffff;
+  --raise: #ffffff;
   --raise-hover: color-mix(in srgb, var(--raise) 96%, var(--ink));
-  --well: #f2e9e1;
-  --well-hover: #eae0d6;
-  --ink: #575279;
-  --ink-2: #6e6a86;
-  --ink-3: #625e7c;
-  --rule: #e4d8ce;
-  --accent: #286983;
-  --accent-hover: #1f566d;
-  --accent-text: #286983;
-  --danger: #b44b65;
-  --bg-inspector: #fdf7f0;
+  --well: #efe9ec;
+  --well-hover: #e6dde2;
+  --ink: #1e1920;
+  --ink-2: #524956;
+  --ink-3: #6b6170;
+  --rule: #e4dce0;
+  --accent: #b83b64;
+  --accent-hover: #9f2f54;
+  --accent-text: #a63259;
+  --danger: #c4364a;
+  --bg-inspector: #f9f5f7;
   --stage-bg: color-mix(in srgb, var(--canvas) 90%, var(--ink));
 }
 
 html[data-palette='rose-pine'][data-theme='dark'] {
-  --stage: #110f1a;
-  --canvas: #191724;
-  --paper: #1f1d2e;
-  --surface: #26233a;
-  --raise: #312d48;
-  --raise-hover: #3b3656;
-  --well: #13111c;
+  --stage: #0e0c10;
+  --canvas: #161419;
+  --paper: #1d1a21;
+  --surface: #25212a;
+  --raise: #302b36;
+  --raise-hover: #3a3442;
+  --well: #121015;
   --well-hover: color-mix(in srgb, var(--well) 96%, var(--ink));
-  --ink: #e0def4;
-  --ink-2: #bdb9d6;
-  --ink-3: #a29ec0;
-  --rule: #2e2a44;
-  --accent: #31748f;
-  /* 指定 hover #3982A0 配白字只有 4.31:1；同色相压到 #357C99（4.67:1）。 */
-  --accent-hover: #357c99;
-  --accent-text: #9ccfd8;
-  --danger: #eb6f92;
+  --ink: #f0ecf2;
+  --ink-2: #beb6c4;
+  --ink-3: #9a91a1;
+  --rule: #302b36;
+  --accent: #c94c76;
+  --accent-hover: #b63f67;
+  --accent-text: #f08cae;
+  --danger: #f0748a;
 }
 
 /* ---------- 暮森护眼 · Everforest ---------- */
 html[data-palette='everforest'][data-theme='light'] {
-  --canvas: #fcf8ec;
-  --paper: #f3ead3;
-  --surface: #fffdf5;
-  --raise: #fffdf5;
+  --canvas: #f8faf8;
+  --paper: #eef2ee;
+  --surface: #fcfdfc;
+  --raise: #f6f9f6;
   --raise-hover: color-mix(in srgb, var(--raise) 96%, var(--ink));
-  --well: #eae0c5;
-  --well-hover: #e2d6b8;
-  --ink: #424e54;
-  --ink-2: #536168;
-  --ink-3: #57645c;
-  --rule: #dfd5b7;
-  --accent: #277355;
-  --accent-hover: #1f6046;
-  --accent-text: #236b4e;
-  --bg-inspector: #f8f2df;
+  --well: #e5ebe6;
+  --well-hover: #dbe3dd;
+  --ink: #18211c;
+  --ink-2: #46544c;
+  --ink-3: #5b6961;
+  --rule: #d6dfd8;
+  --accent: #246b50;
+  --accent-hover: #1c5841;
+  --accent-text: #1f6148;
+  --danger: #c04338;
+  --bg-inspector: #f3f6f3;
   --stage-bg: color-mix(in srgb, var(--canvas) 90%, var(--ink));
 }
 
 html[data-palette='everforest'][data-theme='dark'] {
-  --stage: #14191c;
-  --canvas: #1e2428;
-  --paper: #272e33;
-  --surface: #2e373c;
-  --raise: #374248;
-  --raise-hover: #404c53;
-  --well: #171c1f;
+  --stage: #0d110f;
+  --canvas: #141917;
+  --paper: #1b211e;
+  --surface: #222a26;
+  --raise: #2c3531;
+  --raise-hover: #35403b;
+  --well: #101412;
   --well-hover: color-mix(in srgb, var(--well) 96%, var(--ink));
-  --ink: #d3c6aa;
-  --ink-2: #b8ae96;
-  --ink-3: #ada998;
-  --rule: #374248;
-  --accent: #2b7e5e;
-  /* 指定 hover #318A68 配白字 4.23:1；压到 #2F8163（4.73:1）。 */
-  --accent-hover: #2f8163;
-  --accent-text: #83c092;
-  /* 暖纸比钴蓝深色亮：默认朱红在 surface 只有 4.15:1，提亮到 4.76。 */
-  --danger: #ed8f84;
+  --ink: #eaefea;
+  --ink-2: #b5c0b8;
+  --ink-3: #93a097;
+  --rule: #2d3732;
+  --accent: #2e8061;
+  --accent-hover: #266f53;
+  --accent-text: #6ec49c;
+  --danger: #ec7f75;
 }
 
 /* ---------- 拿铁与摩卡 · Catppuccin ---------- */
@@ -577,22 +576,22 @@ html[data-palette='catppuccin'][data-theme='dark'] {
 
 /* ---------- 暗房琥珀 · Cinema Amber ---------- */
 html[data-palette='cinema-amber'][data-theme='light'] {
-  --canvas: #fcfbf7;
-  --paper: #f4f1ea;
-  --surface: #ffffff;
-  --raise: #ffffff;
-  --raise-hover: color-mix(in srgb, var(--raise) 96%, var(--ink));
-  --well: #ece7dd;
-  --well-hover: #e2ddd1;
-  --ink: #1f1d1a;
-  --ink-2: #4f4b45;
-  --ink-3: #5c574f;
-  --rule: #e0dbd0;
+  --canvas: #f9f6ee;
+  --paper: #f0ece1;
+  --surface: #fdfbf5;
+  --raise: #faf7ef;
+  --raise-hover: #f3eee2;
+  --well: #ebe5d8;
+  --well-hover: #e1dac9;
+  --ink: #201d19;
+  --ink-2: #504a42;
+  --ink-3: #615a50;
+  --rule: #dfd8ca;
   --accent: #b45309;
-  --accent-hover: #9c4406;
-  --accent-text: #9a4506;
-  --danger: #b82d2d;
-  --bg-inspector: #f8f6f0;
+  --accent-hover: #9a4507;
+  --accent-text: #9a4507;
+  --danger: #b8332a;
+  --bg-inspector: #f5f1e7;
   --stage-bg: color-mix(in srgb, var(--canvas) 90%, var(--ink));
 }
 

@@ -8,6 +8,7 @@
    */
   import Icon from '../../Icon.svelte';
   import type { EngineInfo } from '../../../lib/api';
+  import { runtimeLabel } from '../../../lib/settings/engineMetrics';
 
   let {
     engine,
@@ -37,12 +38,12 @@
       <span class="detail-v mono" title={engine.hf_repo}>{engine.hf_repo || '—'}</span>
     </div>
     <div class="detail-row">
-      <span class="detail-k">运行时</span>
-      <span class="detail-v">{engine.family ?? '—'} · 建议内存 {engine.min_ram_gb} GB</span>
+      <span class="detail-k">支持语种</span>
+      <span class="detail-v detail-multi">{engine.languages?.join(' · ') || '—'}</span>
     </div>
     <div class="detail-row">
-      <span class="detail-k">说明</span>
-      <span class="detail-v detail-multi">{engine.description}</span>
+      <span class="detail-k">运行时</span>
+      <span class="detail-v">{runtimeLabel(engine.family)} · 建议内存 {engine.min_ram_gb} GB</span>
     </div>
     {#if engine.notes}
       <div class="detail-row">

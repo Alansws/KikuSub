@@ -41,6 +41,7 @@
   import { formatBytes, formatDuration } from '../lib/time';
   import { closePunctPanel, openPunctPanel, punctPanel } from '../lib/punctuationPanel.svelte';
   import { stageOf } from '../lib/viewMeta';
+  import { openSettings } from '../lib/settings/nav.svelte';
   import { appearanceName } from '../lib/themes';
   import { toggleAppearance } from '../lib/appearanceState.svelte';
 
@@ -173,7 +174,7 @@
   }
 
   function manageEngines() {
-    setView('settings');
+    openSettings('engines');
   }
 
   // 统一历史：字幕 / 译文 / 质检 / 导出设置 / AI 草稿共用一个 cursor。
@@ -265,7 +266,7 @@
       {#if engines.length}
         <EngineSwitch bind:engine {engines} onmanage={manageEngines} />
       {:else}
-        <button class="btn ghost" onclick={() => setView('settings')}>
+        <button class="btn ghost" onclick={() => openSettings('engines')}>
           <Icon name="warn" size={12} />没有启用的引擎
         </button>
       {/if}

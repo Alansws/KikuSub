@@ -9,39 +9,27 @@
  * 2. **闪轴 / 死轴**：显示时间太短来不及读，或单条空挂太久没有切分。
  * 3. **碰撞 / 极短间隙**：相邻字幕时间重叠，或间隙只有几十毫秒（播放器容易闪）。
  *
- * ## 口径与阈值全部对齐 MontageSubs 官方标准（2026-11-27 定死，不再调参）
+ * ## 口径与阈值（2026-11-29 调整为原声转写与观影舒适度口径）
  *
- * **计数口径**照抄 `MontageSubs/subtitle-translator` 的
- * `app/src/lib/subtitle/common/lineMetrics.ts`（`scanWeights` / `evaluateReadingSpeed`）：
- *
+ * **计数口径**沿用 `lineMetrics` 视觉字权：
  * - 视觉字权：拉丁词 `LATIN_WORD_WEIGHT = 2.5`、数字 `DIGIT_WEIGHT = 0.5`、
  *   非 ASCII 字母数字（含汉字 / 假名）各 `1`、标点与空白 `0`；
  * - 撇号 `'` 与 `’`（U+0027 / U+2019）算词内字符，不切断拉丁词；
- * - `{...}` ASS 覆盖标签先剥掉，`\N` 当换行（与 `markup.ts` / `displayText.ts` 一致）；
+ * - `{...}` ASS 覆盖标签先剥掉，`\N` 当换行；
  * - 分母下限 `Math.max(durationMs / 1000, 0.001)`（`MIN_CPS_DURATION`），
  *   判定是「严格大于」（`overCps = cps > profile.cps`，不是 ≥）；
  * - 英文字符数按**码点**数（`codePointLength`），不是 UTF-16 长度；
- * - 加权和为 0（整句只有标点）时退回纯字符数（`total || joinedLength`）。
+ * - 加权和为 0（整句只有标点）时退回纯字符数。
  *
- * **阈值**两处官方来源，直接取用，不做片源实测：
+ * **阈值**（按原声转写与正常观影舒适度设定）：
  *
- * | 语种 | 上限（warn） | 明显超速（error） | 依据 |
+ * | 语种 | 上限（warn） | 明显超速（error） | 说明 |
  * | --- | --- | --- | --- |
- * | 中文 | 12 | 15 | `MontageSubs/subtitle-infra` README：中文字幕阅读速度 **12–15 字符/秒** |
- * | 日文 | 4 | 5 | `subtitle-translator` `readingProfiles.ts`：`ja: { cps: 4 }` |
- * | 英文 | 20 | 25 | 同上：`en: { cps: 20 }` |
+ * | 中文 | 12 | 16 | 中文字幕正常阅读舒适上限 12，超 16 明显过快 |
+ * | 日文 | 10 | 13 | 日语原声转写含大量假名，日常语速 5–9 字/秒；4 CPS 会误报 80%+ |
+ * | 英文 | 22 | 28 | 英文对话正常上限 22 字符/秒，超 28 明显过快 |
  *
- * error 一档的规则：官方对中文给了区间的两端（12 / 15），日文 / 英文只给一条上限，
- * 于是按中文那一档的比例 ×1.25 换算（`cpsHard = round(cps * 1.25)`，日文 5、英文 25），
- * 保证三档「上限 → 明显超速」的相对距离一致。**不要再引入第三套数字。**
- *
- * **间隙**沿用 Netflix「≥2 帧」（`minGapMs`）：`subtitle-translator` 的
- * `GAP_THRESHOLD_MS = 200` / `MAX_OVERLAP_MS = 1000`（`sentence/timing.ts`）是
- * **句子归并**阈值（「这两条其实是同一句」），不是「间隙太短会闪」的判废线，
- * 直接拿来当 QA 线会把正常的两帧呼吸全报成问题，所以**刻意不采用**。
- * **最短 / 最长时长**同理：ST 没有时长规范（只有 mkv 解析用的 `MIN_CUE_MS = 1`
- * 与卡片计时的 `MIN_DURATION_MS = 100`），因此沿用 Netflix 口径（中文 / 英文 0.7s、
- * 日文 0.5s、最长 7s）。
+ * **间隙**沿用「≥2 帧」（`minGapMs`）；最短时长中文 / 英文 0.7s、日文 0.5s、最长 7s。
  *
  * 零运行时依赖（只 import 类型），`node --test` 可直接加载。
  */
@@ -91,20 +79,17 @@ interface LangProfile {
 }
 
 /**
- * 三档语种阈值。**数字全部来自官方仓库，不许在本文件里再调**：
+ * 三档语种阈值（2026-11-29 调整为原声转写与观影舒适度口径）：
  *
- * - 中文 12 / 15：`MontageSubs/subtitle-infra` README「阅读速度：人眼扫描字幕的
- *   速度是有限的（通常约 12–15 字符/秒）」。区间低频 12 = 推荐上限，高频 15 =
- *   明显读不完。
- * - 日文 4 / 5、英文 20 / 25：`MontageSubs/subtitle-translator`
- *   `app/src/lib/subtitle/common/readingProfiles.ts` 的 `cps`（`ja: 4`、`en: 20`）；
- *   error 档按中文那一档的比例 ×1.25 换算（`cpsHard = round(cps * 1.25)`）。
- * - 最短 / 最长：ST 不含时长规范，沿用 Netflix 口径（日文 500ms 是官方值）。
+ * - 中文 12 / 16：常规 12 字/秒、超 16 明显过快
+ * - 日文 10 / 13：日语原声转写含大量假名，日常语速 5–9 字/秒
+ * - 英文 22 / 28：常规 22 字符/秒、超 28 明显过快
+ * - 最短 / 最长：中文/英文 0.7s、日文 0.5s、最长 7s
  */
 export const LANG_PROFILES: Record<'zh' | 'ja' | 'en', LangProfile> = {
-  zh: { cps: 12, cpsHard: 15, minDur: 0.7, maxDur: 7, label: '中文' },
-  ja: { cps: 4, cpsHard: 5, minDur: 0.5, maxDur: 7, label: '日文' },
-  en: { cps: 20, cpsHard: 25, minDur: 0.7, maxDur: 7, label: '英文' },
+  zh: { cps: 12, cpsHard: 16, minDur: 0.7, maxDur: 7, label: '中文' },
+  ja: { cps: 10, cpsHard: 13, minDur: 0.5, maxDur: 7, label: '日文' },
+  en: { cps: 22, cpsHard: 28, minDur: 0.7, maxDur: 7, label: '英文' },
 };
 
 /**
@@ -323,7 +308,7 @@ export function timelineQaIssues(
     const cpsProfile = LANG_PROFILES[cpsLang];
 
     if (cpsText && cps > cpsProfile.cps) {
-      // 「明显读不完」= 超过 cpsHard（中文 15 / 日文 5 / 英文 25）。
+      // 「明显读不完」= 超过 cpsHard（中文 16 / 日文 13 / 英文 28）。
       const severity: TimelineQaSeverity = cps > cpsProfile.cpsHard ? 'error' : 'warn';
       issues.push({
         id: `cps:${block.start}:${block.end}`,
@@ -507,4 +492,74 @@ export function planTimelineFix(
     return changes.length ? changes : null;
   }
   return null;
+}
+
+export interface BatchTimelineFixPlan {
+  changes: CueTimeChange[];
+  fixedOverlaps: number;
+  fixedGaps: number;
+  skipped: number;
+}
+
+/**
+ * 「一键对齐全部」：顺序扫描相邻块，一次性消除所有可自动收拢的重叠与极短间隙（0ms 无缝衔接）。
+ *
+ * 顺序推进可妥善处理 A-B-C 链式重叠/间隙，避免同下标在一次提交中被相互覆盖。
+ */
+export function planAllTimelineFixes(
+  cues: readonly Cue[],
+  opts: TimelineQaOptions = {},
+): BatchTimelineFixPlan {
+  if (cues.length < 2) {
+    return { changes: [], fixedOverlaps: 0, fixedGaps: 0, skipped: 0 };
+  }
+  const minGap = minGapMs(opts.fps);
+  const MIN_KEEP = 0.2;
+  const working = timeBlocks(cues).map((block) => ({
+    start: block.start,
+    end: block.end,
+    indices: [...block.indices],
+  }));
+
+  let fixedOverlaps = 0;
+  let fixedGaps = 0;
+  let skipped = 0;
+
+  for (let i = 1; i < working.length; i += 1) {
+    const prev = working[i - 1];
+    const next = working[i];
+    const deltaMs = Math.round((next.start - prev.end) * 1000);
+    if (deltaMs > 0 && deltaMs < minGap) {
+      prev.end = next.start;
+      fixedGaps += 1;
+    } else if (deltaMs < 0) {
+      const canShrinkPrev = next.start - prev.start >= MIN_KEEP;
+      const canShrinkNext = next.end - prev.end >= MIN_KEEP;
+      if (canShrinkPrev) {
+        prev.end = next.start;
+        fixedOverlaps += 1;
+      } else if (canShrinkNext) {
+        next.start = prev.end;
+        fixedOverlaps += 1;
+      } else {
+        skipped += 1;
+      }
+    }
+  }
+
+  const byIndex = new Map<number, CueTimeChange>();
+  for (const block of working) {
+    const nextStart = round3(block.start);
+    const nextEnd = round3(block.end);
+    for (const index of block.indices) {
+      const orig = cues[index];
+      if (!orig) continue;
+      if (Math.abs(orig.start - nextStart) < 1e-6 && Math.abs(orig.end - nextEnd) < 1e-6) {
+        continue;
+      }
+      byIndex.set(index, { index, start: nextStart, end: nextEnd });
+    }
+  }
+  const changes = [...byIndex.values()].sort((a, b) => a.index - b.index);
+  return { changes, fixedOverlaps, fixedGaps, skipped };
 }

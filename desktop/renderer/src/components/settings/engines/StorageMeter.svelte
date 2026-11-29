@@ -32,6 +32,7 @@
         class:known={segment.known}
         class:ja={segment.id === 'ja'}
         class:zh={segment.id === 'zh'}
+        class:en={segment.id === 'en'}
         class:clone={segment.id === 'clone'}
         class:empty={!segment.known || segment.bytes === 0}
         style={`flex:${flex[index]}`}
@@ -46,6 +47,7 @@
           class="legend-swatch"
           class:ja={segment.id === 'ja'}
           class:zh={segment.id === 'zh'}
+          class:en={segment.id === 'en'}
           class:clone={segment.id === 'clone'}
           class:none={!segment.known || segment.bytes === 0}
         ></i>
@@ -95,6 +97,9 @@
   .meter-bar.zh {
     background: var(--meter-b);
   }
+  .meter-bar.en {
+    background: var(--meter-d);
+  }
   .meter-bar.clone.known {
     background: var(--meter-c);
   }
@@ -135,6 +140,9 @@
   }
   .legend-swatch.zh {
     background: var(--meter-b);
+  }
+  .legend-swatch.en {
+    background: var(--meter-d);
   }
   .legend-swatch.clone {
     background: var(--meter-c);

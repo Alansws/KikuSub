@@ -10,6 +10,8 @@ import {
   MAX_RECENTS,
   formatRecentProgress,
   migrateLocalMediaState,
+  recentAssetSpecs,
+  recentBookmarkSummary,
   relinkRecentEntries,
 } from '../renderer/src/lib/recentProjects.ts';
 
@@ -95,4 +97,24 @@ test('relinkRecentEntries replaces old path and respects MAX_RECENTS=20', () => 
   assert.equal(updated[0].path, '/tmp/moved/new.mp4');
   assert.equal(updated[0].name, 'new.mp4');
   assert.equal(MAX_RECENTS, 20);
+});
+
+test('recentAssetSpecs and recentBookmarkSummary separate neutral metadata from resume badge', () => {
+  const specs = recentAssetSpecs({
+    exists: false,
+    draft_count: 1954,
+    draft_saved_at: 1000,
+    translation_langs: ['zh-Hans'],
+    alt_exists: true,
+    chapter_count: 8,
+  });
+  assert.deepEqual(specs, ['1954 条', '译文', '双引擎', '8 章节']);
+
+  const bm = recentBookmarkSummary({ cue_index: 1654, time: 9796.91 }, 1954);
+  assert.equal(bm?.label, '第 1655 句');
+  assert.equal(bm?.time, '2:43:16');
+  assert.ok(bm && bm.progress !== null && Math.abs(bm.progress - 1655 / 1954) < 1e-4);
+  assert.equal(bm?.title, '上次校对到第 1655 / 1954 句 · 2:43:16');
+
+  assert.equal(recentBookmarkSummary(null, 100), null);
 });

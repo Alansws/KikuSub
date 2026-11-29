@@ -6,7 +6,7 @@
   import RunDock from '../components/transcribe/RunDock.svelte';
   import TranscriptState from '../components/transcribe/TranscriptState.svelte';
   import { app, cancelJob, setView, startTranscribe, toast } from '../lib/store.svelte';
-  import { shortcuts } from '../lib/shortcuts.svelte';
+  import { openSettings } from '../lib/settings/nav.svelte';
   import * as kernel from '../lib/applyMode';
   import {
     type ApplyMode,
@@ -384,8 +384,6 @@
 <div class="pane">
   <div class="pane-head">
     <PageHeader title="转写" {subtitle}>
-      <!-- 右上角两个功能入口：图标 + 文字，纸白键 + 发丝边（`PageHeader` 统一给）。
-           2026-11-26 报障：只有 5% 灰底时对比度太低，看着像不可点。 -->
       <button
         class="btn ghost sm"
         type="button"
@@ -394,14 +392,6 @@
         title={app.report ? '查看本次转写的任务详报' : '跑完一次转写后才有报告'}
       >
         <Icon name="report" size={11} />任务报告
-      </button>
-      <button
-        class="btn ghost sm"
-        type="button"
-        onclick={() => (shortcuts.open = true)}
-        title="查看全部快捷键（⌘/）"
-      >
-        <Icon name="keyboard" size={11} />快捷键
       </button>
     </PageHeader>
   </div>
@@ -641,7 +631,7 @@
               <EngineChoiceList
                 bind:engine
                 engines={enabledEngines}
-                onmanage={() => setView('settings')}
+                onmanage={() => openSettings('engines')}
               />
 
               {#if currentEngine && !currentEngine.installed}

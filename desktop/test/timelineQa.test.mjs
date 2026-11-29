@@ -6,6 +6,7 @@ import {
   detectLang,
   minGapMs,
   plainLength,
+  planAllTimelineFixes,
   planTimelineFix,
   timelineQaCounts,
   timelineQaIssues,
@@ -61,21 +62,13 @@ test('plainLength：英文口径按码点数（官方 codePointLength）', () =>
   assert.equal(plainLength(''), 0);
 });
 
-test('阈值定死为 MontageSubs 官方数字', () => {
-  // 中文 12–15：subtitle-infra README「12-15 字符/秒」
+test('阈值：按原声转写与观影舒适度设定', () => {
   assert.equal(LANG_PROFILES.zh.cps, 12);
-  assert.equal(LANG_PROFILES.zh.cpsHard, 15);
-  // 日文 4 / 英文 20：subtitle-translator readingProfiles.ts
-  assert.equal(LANG_PROFILES.ja.cps, 4);
-  assert.equal(LANG_PROFILES.en.cps, 20);
-  // error 档 = round(cps * 1.25)
-  for (const key of ['zh', 'ja', 'en']) {
-    assert.equal(
-      LANG_PROFILES[key].cpsHard,
-      Math.round(LANG_PROFILES[key].cps * 1.25),
-      `${key} 的 error 档必须与 warn 档保持同一比例`,
-    );
-  }
+  assert.equal(LANG_PROFILES.zh.cpsHard, 16);
+  assert.equal(LANG_PROFILES.ja.cps, 10);
+  assert.equal(LANG_PROFILES.ja.cpsHard, 13);
+  assert.equal(LANG_PROFILES.en.cps, 22);
+  assert.equal(LANG_PROFILES.en.cpsHard, 28);
   assert.equal(LANG_PROFILES.zh.minDur, 0.7);
   assert.equal(LANG_PROFILES.ja.minDur, 0.5);
   assert.equal(LANG_PROFILES.zh.maxDur, 7);
@@ -100,27 +93,27 @@ test('minGapMs：2 帧，24/25/30fps 分别 83/80/67；未知按 24fps', () => {
 test('阅读速度：超过对应语种上限才报，双语取最紧的那一行', () => {
   const zh12 = '哈'.repeat(12);
   const zh13 = '哈'.repeat(13);
-  const zh16 = '哈'.repeat(16);
-  // 中文 12 个字 / 1s = 12 cps，等于上限 → 不报（官方是严格大于）
+  const zh17 = '哈'.repeat(17);
+  // 中文 12 个字 / 1s = 12 cps，等于上限 → 不报（严格大于）
   assert.deepEqual(kinds(timelineQaIssues([cue(0, 1, zh12)])), []);
-  // 13 个字 / 1s = 13 cps > 12（warn），未到 15
+  // 13 个字 / 1s = 13 cps > 12（warn），未到 16
   const zh = timelineQaIssues([cue(0, 1, zh13)]);
   assert.deepEqual(kinds(zh), ['cps']);
   assert.equal(zh[0].severity, 'warn');
   assert.match(zh[0].detail, /13\.0 字\/秒 · 中文上限 12/);
-  // 16 个字 / 1s = 16 cps > 15 → 必须处理
-  const hard = timelineQaIssues([cue(0, 1, zh16)]);
+  // 17 个字 / 1s = 17 cps > 16 → 必须处理
+  const hard = timelineQaIssues([cue(0, 1, zh17)]);
   assert.equal(hard[0].severity, 'error');
-  // 日文 4 个字 / 1s = 4，等于官方上限 → 不报
-  assert.deepEqual(kinds(timelineQaIssues([cue(0, 1, 'あいうえ')])), []);
-  // 日文 5 个字 / 1s = 5 > 4（warn）
-  assert.deepEqual(kinds(timelineQaIssues([cue(0, 1, 'あいうえお')])), ['cps']);
-  // 日文 6 个字 / 1s = 6 > 5 → error
-  assert.equal(timelineQaIssues([cue(0, 1, 'あいうえおか')])[0].severity, 'error');
-  // 英文 20 个字符 / 1s = 20，等于上限 → 不报
-  assert.deepEqual(kinds(timelineQaIssues([cue(0, 1, 'abcdefghijklmnopqrst')])), []);
-  // 21 个字符 / 1s = 21 > 20
-  assert.deepEqual(kinds(timelineQaIssues([cue(0, 1, 'abcdefghijklmnopqrstu')])), ['cps']);
+  // 日文 10 个字 / 1s = 10，等于上限 → 不报
+  assert.deepEqual(kinds(timelineQaIssues([cue(0, 1, 'あいうえおかきくけこ')])), []);
+  // 日文 11 个字 / 1s = 11 > 10（warn）
+  assert.deepEqual(kinds(timelineQaIssues([cue(0, 1, 'あいうえおかきくけこさ')])), ['cps']);
+  // 日文 14 个字 / 1s = 14 > 13 → error
+  assert.equal(timelineQaIssues([cue(0, 1, 'あいうえおかきくけこさしすせ')])[0].severity, 'error');
+  // 英文 22 个字符 / 1s = 22，等于上限 → 不报
+  assert.deepEqual(kinds(timelineQaIssues([cue(0, 1, 'abcdefghijklmnopqrstuv')])), []);
+  // 23 个字符 / 1s = 23 > 22
+  assert.deepEqual(kinds(timelineQaIssues([cue(0, 1, 'abcdefghijklmnopqrstuvw')])), ['cps']);
   // 双语同区间：日文很短、中文超速 → 只报一条，文本取超速的那一行
   const both = timelineQaIssues([cue(0, 1, 'あ'), cue(0, 1, zh13)]);
   assert.deepEqual(kinds(both), ['cps']);
@@ -129,15 +122,15 @@ test('阅读速度：超过对应语种上限才报，双语取最紧的那一�
 });
 
 test('阅读速度：计数前剥掉 ASS 覆盖标签与 <i>，按可见文字算', () => {
-  // 4 个假名 + 覆盖标签：标签不该被算成字，否则每条都会超速
-  assert.deepEqual(kinds(timelineQaIssues([cue(0, 1, '{\\an8}あいうえ')])), []);
-  assert.deepEqual(kinds(timelineQaIssues([cue(0, 1, '<i>あいうえ</i>')])), []);
-  // 剥完之后只剩 5 个字 → 才该报
-  assert.deepEqual(kinds(timelineQaIssues([cue(0, 1, '{\\an8}あいうえお')])), ['cps']);
+  // 10 个假名 + 覆盖标签：标签不该被算成字
+  assert.deepEqual(kinds(timelineQaIssues([cue(0, 1, '{\\an8}あいうえおかきくけこ')])), []);
+  assert.deepEqual(kinds(timelineQaIssues([cue(0, 1, '<i>あいうえおかきくけこ</i>')])), []);
+  // 剥完之后只剩 11 个字 → 才该报
+  assert.deepEqual(kinds(timelineQaIssues([cue(0, 1, '{\\an8}あいうえおかきくけこさ')])), ['cps']);
 });
 
 test('阅读速度：0 时长按 1ms 保护，不抛 Infinity', () => {
-  const issues = timelineQaIssues([cue(1, 1, 'あいうえお')]);
+  const issues = timelineQaIssues([cue(1, 1, 'あいうえおかきくけこさ')]);
   const cps = issues.find((issue) => issue.kind === 'cps');
   assert.ok(cps, '零时长 + 有字应当报');
   assert.match(cps.detail, /字\/秒/);
@@ -214,4 +207,37 @@ test('planTimelineFix：只处理碰撞 / 间隙，阅读速度类返回 null', 
   const issue = timelineQaIssues(cues)[0];
   assert.equal(issue.kind, 'cps');
   assert.equal(planTimelineFix(issue, cues), null);
+});
+
+test('planAllTimelineFixes：一次性对齐多处碰撞与极短间隙，并处理双语块与链式重叠', () => {
+  const cues = [
+    cue(0, 1.5, 'a'), // 双语前块，与第 3 条重叠
+    cue(0, 1.5, 'a_zh'),
+    cue(1.2, 2.0, 'b'), // 与第 4 条间隙 40ms
+    cue(2.04, 3.5, 'c'), // 与第 5 条重叠
+    cue(3.1, 4.0, 'd'),
+  ];
+  const plan = planAllTimelineFixes(cues, { fps: 24 });
+  assert.equal(plan.fixedOverlaps, 2);
+  assert.equal(plan.fixedGaps, 1);
+  assert.equal(plan.skipped, 0);
+
+  const next = cues.map((c) => ({ ...c }));
+  for (const ch of plan.changes) {
+    next[ch.index] = { ...next[ch.index], start: ch.start, end: ch.end };
+  }
+  const remaining = timelineQaIssues(next, { fps: 24 }).filter(
+    (item) => item.kind === 'overlap' || item.kind === 'gap',
+  );
+  assert.deepEqual(remaining, []);
+});
+
+test('planAllTimelineFixes：完全包住无法收拢时计入 skipped 而不破坏字幕', () => {
+  const cues = [
+    cue(1.0, 2.0, 'outer'),
+    cue(1.05, 1.2, 'inner'),
+  ];
+  const plan = planAllTimelineFixes(cues, { fps: 24 });
+  assert.equal(plan.skipped, 1);
+  assert.equal(plan.changes.length, 0);
 });

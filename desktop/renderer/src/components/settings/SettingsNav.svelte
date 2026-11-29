@@ -74,7 +74,6 @@
       </button>
     {/each}
   </div>
-  <span class="nav-hint">↑ ↓ 切换</span>
 </nav>
 
 <style>
@@ -152,15 +151,5 @@
   .nav-item[aria-selected='true'] .nav-count {
     background: var(--accent-soft);
     color: var(--accent);
-  }
-  .nav-hint {
-    padding-left: var(--sp-2);
-    font-size: var(--fs-label);
-    color: var(--text-3);
-  }
-  @media (max-width: 1120px) {
-    .nav-hint {
-      display: none;
-    }
   }
 </style>
