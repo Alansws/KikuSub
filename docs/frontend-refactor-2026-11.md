@@ -115,11 +115,11 @@ updated: 2026-11-26 14:10
 | **合入前收尾：基线刷新 + README 换装** | ✅ 完成 | 21 张像素基线按第二阶段界面重拍（AI 9/9、设置 2/2 逐像素一致；其余 ≥45.5dB）；9 张 README 宣传图与中英文案同步（锁轴润色 / 重排润色 / 双语翻译、6 套色板、Cue Script）；设置页视口修正为 1440×880；见 §8.13 |
 | 骨架回归 | ✅ 全绿 | `verify_phase2_shell`（46 项）+ `verify_transcribe_flow`（21 项） |
 | 核对台 | ✅ 4.2.1 完成 | 页边 / 表格 / 检查器 / 走带 / 浮层按 Cue Script 重排；整轨区并成一行；见 §7.5 / §7.5.1 |
-| 旧文档指针 | ✅ 已加 | [ui-refactor-plan.md](ui-refactor-plan.md) / [界面设计优化分析-2026-11.md](界面设计优化分析-2026-11.md) 顶部 |
+| 旧文档指针 | ✅ 已加 | [ui-refactor-plan.md](archive/ui-refactor-plan.md) / [界面设计优化分析-2026-11.md](archive/界面设计优化分析-2026-11.md) 顶部 |
 
 ### 1.1 这轮和上一轮的区别
 
-上一轮（[ui-refactor-plan.md](ui-refactor-plan.md)）是**在既有“青空”皮肤上做 8 个单点优化**；
+上一轮（[ui-refactor-plan.md](archive/ui-refactor-plan.md)）是**在既有“青空”皮肤上做 8 个单点优化**；
 这一轮是**替换视觉世界 + 重排任务顺序**。两者的关系：
 
 - 上一轮已完成/已作废的项不再重做；它的 Step 1–8 大多已经落地（侧栏分组、专家抽屉、AI 三页统一工作条、

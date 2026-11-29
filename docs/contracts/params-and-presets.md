@@ -82,9 +82,9 @@ updated: 2026-11-14 20:05
 每个引擎恰好一份默认快照，另允许 Whisper 这两个变体，且 ASMR 变体的三个关键值
 （`vad_backend=silero` / `vad_threshold=0.25` / `use_prev_text_prompt=true`）不许被调回默认。
 素材、数字与结论分别在
-[转录标定-AnimeWhisper-2026-11.md](../转录标定-AnimeWhisper-2026-11.md)、
-[转录标定-Qwen-2026-11.md](../转录标定-Qwen-2026-11.md)、
-[转录标定-中文-2026-11.md](../转录标定-中文-2026-11.md)。
+[转录标定-AnimeWhisper-2026-11.md](../archive/转录标定-AnimeWhisper-2026-11.md)、
+[转录标定-Qwen-2026-11.md](../archive/转录标定-Qwen-2026-11.md)、
+[转录标定-中文-2026-11.md](../archive/转录标定-中文-2026-11.md)。
 
 > 为什么正好是这两种条件：日语片无 BGM、VAD 是主要切分手段，参数是在「不被底噪干扰」
 > 的前提下调的；中文片有持续 BGM、VAD 几乎判不出停顿，真正切段靠 `max_segment_s`，

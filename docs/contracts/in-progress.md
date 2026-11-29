@@ -209,18 +209,18 @@
 
 ## 转录引擎标定（四引擎均已完成一轮）
 
-- Anime Whisper：[转录标定-AnimeWhisper-2026-11.md](../转录标定-AnimeWhisper-2026-11.md)
+- Anime Whisper：[转录标定-AnimeWhisper-2026-11.md](../archive/转录标定-AnimeWhisper-2026-11.md)
   （分窗 VAD、默认参数、句首尾发声剔除）。
-- Qwen3-ASR + CTC：[转录标定-Qwen-2026-11.md](../转录标定-Qwen-2026-11.md)
+- Qwen3-ASR + CTC：[转录标定-Qwen-2026-11.md](../archive/转录标定-Qwen-2026-11.md)
   （分窗 VAD 是最大收益；内存建议已修正）。
-- 中文两个引擎：[转录标定-中文-2026-11.md](../转录标定-中文-2026-11.md)
+- 中文两个引擎：[转录标定-中文-2026-11.md](../archive/转录标定-中文-2026-11.md)
   （四处修复；脚本在 `tune/zh`）。
 - **四引擎标定完成**：默认参数固化为引擎绑定预设，旧预设已删除；见
   [预设契约](params-and-presets.md)。
 - **通用对齐层已落地**（`core/align_layer.py`）：借 Qwen 的 acoustic-only CTC 头给任意
   日语文本打逐字时间，Anime Whisper 侧是 `whisper.use_ctc_alignment`（默认关）。
   精度 p90 约 320ms，没到 ±150ms 门槛，所以没设默认；细节见
-  [Qwen 标定文档](../转录标定-Qwen-2026-11.md) §4，门槛在 [backlog](../backlog.md) P1-5。
+  [Qwen 标定文档](../archive/转录标定-Qwen-2026-11.md) §4，门槛在 [backlog](../backlog.md) P1-5。
 
 ## 日语引擎优化路线
 

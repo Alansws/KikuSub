@@ -2,6 +2,8 @@
 created: 2026-11-13
 updated: 2026-11-13
 ---
+> 归档说明：历史记录，仅作存档，**禁止照它改代码**。
+
 # Anime Whisper 标定记录（Jap_test.mp4 / 2026-11-13）
 
 素材：`Jap_test.mp4`（830s，全片耳语、母带极安静），人工精修版 `Jap_test_perfect.srt`
