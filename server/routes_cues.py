@@ -27,7 +27,7 @@ from core.subtitles import (
     cues_to_srt,
     cues_to_txt,
     cues_to_vtt,
-    split_multiline_cues,
+    split_bilingual_cues,
     srt_to_cues,
 )
 from core.textio import next_available_path, write_text_atomic
@@ -229,15 +229,64 @@ def _draft_i18n_path(request: Request, session: Session) -> Path:
     return Path(request.app.state.config.output_dir) / f"{stem}.autosave_draft.i18n.json"
 
 
+def _load_companion_i18n(i18n_path: Path, cue_count: int) -> list[TranslationTrack]:
+    """从伴生 `.i18n.json` 读取与当前字幕条数匹配的译文轨列表。"""
+    if not i18n_path.is_file():
+        return []
+    try:
+        payload = json.loads(i18n_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return []
+    tracks = payload.get("tracks") if isinstance(payload, dict) else None
+    if not isinstance(tracks, dict):
+        return []
+    matched: list[TranslationTrack] = []
+    for lang, raw in tracks.items():
+        if not isinstance(raw, dict):
+            continue
+        raw.setdefault("lang", lang)
+        track = TranslationTrack.from_dict(raw)
+        if len(track.texts) == cue_count and any(t.strip() for t in track.texts):
+            matched.append(track)
+        elif len(track.texts) != cue_count:
+            log.warning(
+                "暂存译文轨条数不符，已忽略 | lang=%s | %d vs %d",
+                lang,
+                len(track.texts),
+                cue_count,
+            )
+    return matched
+
+
 def _draft_info(path: Path) -> dict:
     if not path.exists():
-        return {"exists": False, "path": str(path), "count": 0, "saved_at": 0.0}
+        return {
+            "exists": False,
+            "path": str(path),
+            "count": 0,
+            "saved_at": 0.0,
+            "translation_langs": [],
+        }
     try:
         stat = path.stat()
         cues = srt_to_cues(path.read_text(encoding="utf-8-sig", errors="replace"))
     except OSError:
-        return {"exists": False, "path": str(path), "count": 0, "saved_at": 0.0}
-    return {"exists": True, "path": str(path), "count": len(cues), "saved_at": stat.st_mtime}
+        return {
+            "exists": False,
+            "path": str(path),
+            "count": 0,
+            "saved_at": 0.0,
+            "translation_langs": [],
+        }
+    i18n_path = path.with_name(f"{path.stem}.i18n.json")
+    tracks = _load_companion_i18n(i18n_path, len(cues))
+    return {
+        "exists": True,
+        "path": str(path),
+        "count": len(cues),
+        "saved_at": stat.st_mtime,
+        "translation_langs": sorted(t.lang for t in tracks),
+    }
 
 
 @router.get("/api/cues")
@@ -294,11 +343,16 @@ def import_cues(
 
     if not cues:
         raise HTTPException(status_code=422, detail="没有从该文件里解析出字幕")
-    # 旧版双语交付文件：同一条 cue 里两行。拆成同时间轴的两条，与官方双语 SRT 一致。
-    if _BILINGUAL_FILE_RE.search(path.name):
-        cues, exploded = split_multiline_cues(cues)
-        if exploded:
-            log.info("导入双语字幕：按行拆分 | file=%s | cues=%d", path.name, len(cues))
+
+    is_bilingual_name = bool(_BILINGUAL_FILE_RE.search(path.name))
+    bilingual_split = split_bilingual_cues(cues, allow_multiline=is_bilingual_name)
+    bilingual_imported = False
+    imported_langs: list[str] = []
+    if bilingual_split is not None:
+        cues, bilingual_targets = bilingual_split
+        bilingual_imported = True
+        log.info("导入双语字幕：拆分为原文与译文轨 | file=%s | cues=%d", path.name, len(cues))
+
     label = f"导入字幕（{len(cues)} 条）"
     _cache_disk_qa(session)
     rebased = session.replace_review(
@@ -325,8 +379,33 @@ def import_cues(
         if len(session.translations[lang].texts) != len(cues):
             session.drop_translation(lang, record=False)
             log.info("导入字幕时丢弃错位的译文轨 | lang=%s", lang)
+
+    if bilingual_imported:
+        session.set_translation(
+            TranslationTrack(
+                lang="zh-Hans",
+                texts=bilingual_targets,
+                base=[cue.text for cue in cues],
+                entry="import",
+            ),
+            record=False,
+            remember=False,
+        )
+        imported_langs.append("zh-Hans")
+    elif path.name.endswith(".autosave_draft.srt"):
+        companion_i18n = path.with_name(f"{path.stem}.i18n.json")
+        for track in _load_companion_i18n(companion_i18n, len(cues)):
+            session.set_translation(track, record=False, remember=False)
+            imported_langs.append(track.lang)
+
     session.record(label)
-    return {**_snapshot(session, rebased=rebased), "source": str(path)}
+    extra: dict = {"source": str(path)}
+    if imported_langs:
+        extra["translations"] = sorted(imported_langs)
+    if bilingual_imported:
+        extra["bilingual_imported"] = True
+        extra["translation_lang"] = "zh-Hans"
+    return {**_snapshot(session, rebased=rebased), **extra}
 
 
 # ---------------------------------------------------------------------------
@@ -406,31 +485,11 @@ def restore_draft(request: Request, session: Session = Depends(get_session)) -> 
     # 译文轨跟着恢复；文件不存在/损坏就跳过（不允许挡住字幕恢复）
     restored_langs: list[str] = []
     i18n_path = _draft_i18n_path(request, session)
-    if i18n_path.exists():
-        try:
-            payload = json.loads(i18n_path.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
-            payload = {}
-        tracks = payload.get("tracks") if isinstance(payload, dict) else None
-        if isinstance(tracks, dict):
-            for lang, raw in tracks.items():
-                if not isinstance(raw, dict):
-                    continue
-                raw.setdefault("lang", lang)
-                track = TranslationTrack.from_dict(raw)
-                if len(track.texts) == len(cues):
-                    # 「恢复草稿」已经在 replace_review 里记了一步；这里只写轨，
-                    # 不再为每个语种各压一步。
-                    session.set_translation(track, record=False, remember=False)
-                    restored_langs.append(track.lang)
-                else:
-                    # 条数对不上就丢弃，宁可让用户重翻，也不给一份错位的轨
-                    log.warning(
-                        "暂存译文轨条数不符，已忽略 | lang=%s | %d vs %d",
-                        lang,
-                        len(track.texts),
-                        len(cues),
-                    )
+    for track in _load_companion_i18n(i18n_path, len(cues)):
+        # 「恢复草稿」已经在 replace_review 里记了一步；这里只写轨，
+        # 不再为每个语种各压一步。
+        session.set_translation(track, record=False, remember=False)
+        restored_langs.append(track.lang)
 
     # 上一版留下的「只动了标点」的 base 在这里一次清掉：用户重开工程时不该再看到
     # 一整列其实没问题的「原文已改」。
