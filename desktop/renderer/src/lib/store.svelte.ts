@@ -66,6 +66,16 @@ import type { ThemeId } from './themes';
 import { changedParamValues, mergeParamValues, readSavedTuning } from './tuning';
 import { markExplicitJump } from './reviewViewport';
 import { isSubtitlePath, pickVideoExportDir } from './mediaPath';
+import {
+  LAST_MEDIA_KEY,
+  readLastMedia,
+  readMediaTrackPref,
+  rememberLastMedia,
+  rememberLastSubtitle,
+  resolveRestoredTrack,
+  savedLastSubtitle,
+  writeMediaTrackPref,
+} from './mediaTrackPrefs';
 
 export type View =
   | 'import'
@@ -1212,40 +1222,22 @@ export function setView(view: View) {
 // ---------------------------------------------------------------------------
 
 
-// 上次会话：只存路径与小整数，不复制媒体/字幕；重启后按真实链路重新导入。
-const LAST_MEDIA_KEY = 'kikusub.lastMedia';
-const LAST_SUBTITLE_KEY = 'kikusub.lastSubtitle';
-
-function rememberLastMedia(path: string) {
-  try {
-    localStorage.setItem(LAST_MEDIA_KEY, path);
-  } catch {
-    /* 隐私模式 / 存储满：不影响本次使用 */
-  }
-}
-
-function rememberLastSubtitle(path: string, mediaPath: string) {
-  try {
-    localStorage.setItem(LAST_SUBTITLE_KEY, JSON.stringify({ path, mediaPath }));
-  } catch {
-    /* 同上 */
-  }
-}
-
-function savedLastSubtitle(): { path: string; mediaPath: string } | null {
-  try {
-    const raw = JSON.parse(localStorage.getItem(LAST_SUBTITLE_KEY) || 'null');
-    if (raw && typeof raw.path === 'string') {
-      return { path: raw.path, mediaPath: String(raw.mediaPath || '') };
-    }
-  } catch {
-    /* 旧格式 / 手改坏：忽略即可 */
-  }
-  return null;
-}
-
 /** 内核未就绪时双击/拖入的媒体：握手完成后自动补导入，不丢用户的操作。 */
 let pendingMediaPath = '';
+
+/** 切换影片前把还没落盘的草稿与当前轨偏好同步写完，避免最后几句丢失。 */
+async function flushDraftBeforeSwitch(nextPath: string) {
+  const prevPath = app.media?.path || '';
+  if (prevPath && prevPath !== nextPath) {
+    writeMediaTrackPref(prevPath, { track: app.track, lang: app.trackLang });
+    if (app.cues.length > 0 && (draftTimer || draftInFlight || draftAgain || !reviewDraft.exists)) {
+      await saveDraft({ silent: true });
+    }
+  }
+  clearTimeout(draftTimer);
+  draftTimer = undefined;
+  draftAgain = false;
+}
 
 /**
  * 启动时恢复上一次的视频 / 字幕 / 播放头。
@@ -1255,21 +1247,11 @@ let pendingMediaPath = '';
  */
 export async function restoreLastSession() {
   if (!app.connected || app.media) return;
-  let path = '';
-  try {
-    path = localStorage.getItem(LAST_MEDIA_KEY) || '';
-  } catch {
-    return;
-  }
+  const path = readLastMedia();
   if (!path) return;
   await openMedia(path, { restoreDraft: true });
   if (!app.media) {
-    // 文件被移动/删除：清掉记录，避免每次启动都弹一次导入失败。
-    try {
-      localStorage.removeItem(LAST_MEDIA_KEY);
-    } catch {
-      /* 忽略 */
-    }
+    try { localStorage.removeItem(LAST_MEDIA_KEY); } catch { /* 忽略 */ }
   }
 }
 
@@ -1282,23 +1264,19 @@ export async function openMedia(
     toast('正在启动内核，完成后会自动导入这个文件…');
     return;
   }
-  // 换片前取消上一部片还没落地的草稿写入，避免把旧字幕写到新媒体的草稿名下
-  clearTimeout(draftTimer);
-  draftAgain = false;
   if (isSubtitlePath(path)) {
     await openSubtitle(path);
     return;
   }
+  const shouldRestore = opts.restoreDraft ?? true;
+  await flushDraftBeforeSwitch(path);
   app.busy = true;
   try {
     const info = await api.importMedia(path);
     app.media = info;
     await api.bindSession(info.id);
-    // 换片：不把「重置导出面板」记成一次编辑；新会话的起始状态由下面的
-    // 静默同步建立。
     resetExportPanel({ record: false });
     exporter.outDir = pickVideoExportDir(app.config);
-    // 让服务端基线记住新片的默认导出设置，第一次调字号之前 ⌘Z 才有正确的起点。
     void syncClientState(false);
     app.view = 'review';
     app.inspectorOpen = !app.compact;
@@ -1309,42 +1287,36 @@ export async function openMedia(
     app.job = null;
     app.jobMeta = null;
     app.qaFillId = '';
-    // 新片的新会话还没产生字幕来源；refreshCues 会用服务端快照覆盖。
     app.reviewSource = null;
     await refreshCues();
-    await loadTranslations();
+    await loadTranslations({ keepPref: true });
     await refreshQa();
     await refreshDraftInfo();
-    // 换片后播放头必须归零，否则会带着上一部的进度落地
     play.time = 0;
     play.selected = 0;
     play.focus = null;
     rememberLastMedia(info.path);
 
-    // 历史结果直接接上：有字幕就进核对，没有就停在转写
     if (!app.cues.length) {
       app.view = 'transcribe';
       app.inspectorOpen = false;
     }
-
-    if (opts.restoreDraft) {
-      // 草稿优先（它包含核对期的编辑）；草稿坏了/不存在再退回上次手动导入的字幕。
-      if (reviewDraft.exists) await restoreDraft();
+    if (shouldRestore && !app.cues.length) {
+      if (reviewDraft.exists) await restoreDraft({ auto: true });
       if (!app.cues.length) {
         const saved = savedLastSubtitle();
-        if (saved && saved.mediaPath === info.path) {
+        if (saved?.mediaPath === info.path) {
           await openSubtitle(saved.path, { remember: false, silent: true });
           if (!app.cues.length) {
-            // 文件被移动/删除：清掉记录，别让每次启动都弹一次导入失败。
-            try {
-              localStorage.removeItem(LAST_SUBTITLE_KEY);
-            } catch {
-              /* 忽略 */
-            }
+            try { localStorage.removeItem('kikusub.lastSubtitle'); } catch { /* 忽略 */ }
           }
         }
       }
       if (app.cues.length) setView('review');
+    } else if (app.cues.length) {
+      const resolved = resolveRestoredTrack(readMediaTrackPref(info.path), Object.keys(app.translations).sort(), app.trackLang);
+      app.trackLang = resolved.lang;
+      app.track = resolved.track;
     }
 
     logEvent('info', 'media-import', `${info.name} | ${info.duration.toFixed(2)}s | ${info.video_codec}/${info.audio_codec}`, {
@@ -1383,6 +1355,12 @@ export async function openSubtitle(
     play.selected = 0;
     play.time = 0;
     play.focus = null;
+    if (res.translations?.length || res.bilingual_imported) {
+      const lang = res.translation_lang || res.translations?.[0] || app.trackLang;
+      setTrackLang(lang);
+      setTrackMode('both');
+      scheduleDraftSave();
+    }
     // 只读草稿状态，方便用户发现上一次的暂存；不要自动覆盖它。
     await refreshDraftInfo();
     // 导入会换掉整张表：媒体同名的质检队列已经对不上，刷新成「已暂停」空态，
@@ -1391,7 +1369,15 @@ export async function openSubtitle(
     if (opts.remember !== false) {
       rememberLastSubtitle(path, app.media?.path || '');
     }
-    if (!opts.silent) toast(`已导入字幕 ${res.count} 条（可按 ⌘Z 撤回）`);
+    if (!opts.silent) {
+      toast(
+        res.bilingual_imported
+          ? `已导入双语字幕 ${res.count} 条（已切至双语模式，⌘Z 可撤回）`
+          : res.translations?.length
+            ? `已导入字幕 ${res.count} 条（含译文，⌘Z 可撤回）`
+            : `已导入字幕 ${res.count} 条（可按 ⌘Z 撤回）`,
+      );
+    }
   } catch (err) {
     toast(`导入字幕失败：${(err as Error).message}`, 'error');
   } finally {
@@ -2329,21 +2315,25 @@ export async function saveDraft(opts: { silent?: boolean } = {}) {
 }
 
 /** 用工作草稿覆盖核对台；服务端会压一次撤回栈，⌘Z 一步退回。 */
-export async function restoreDraft() {
+export async function restoreDraft(opts: { auto?: boolean } = {}) {
   if (!reviewDraft.exists || reviewDraft.restoring) return;
   reviewDraft.restoring = true;
   try {
     const res = await api.restoreDraft();
     applyCueSnapshot(res);
-    await loadTranslations();
+    await loadTranslations({ keepPref: true });
+    const langs = Object.keys(app.translations).sort();
+    const resolved = resolveRestoredTrack(readMediaTrackPref(app.media?.path || ''), langs, app.trackLang);
+    app.trackLang = resolved.lang;
+    app.track = resolved.track;
+    if (app.media?.path) writeMediaTrackPref(app.media.path, resolved);
     setView('review');
-    if (play.selected >= app.cues.length) {
-      play.selected = Math.max(0, app.cues.length - 1);
-    }
+    if (play.selected >= app.cues.length) play.selected = Math.max(0, app.cues.length - 1);
     play.focus = null;
     await refreshDraftInfo();
     await refreshQa();
-    toast(`已恢复暂存草稿：${res.count} 条（⌘Z 可撤回）`);
+    const trTag = langs.length ? '（含译文）' : '';
+    toast(opts.auto ? `已恢复上次进度：${res.count} 条${trTag}` : `已恢复暂存草稿：${res.count} 条${trTag}（⌘Z 可撤回）`);
   } catch (err) {
     toast(`恢复暂存失败：${(err as Error).message}`, 'error');
   } finally {
@@ -2947,15 +2937,15 @@ export async function qaAction(cmd: {
 // 译文平行轨
 // ---------------------------------------------------------------------------
 
-export async function loadTranslations() {
+export async function loadTranslations(opts: { keepPref?: boolean } = {}) {
   try {
     const data = await api.getTranslations();
     const map: Record<string, TranslationTrack> = {};
     for (const item of data.items) map[item.lang] = item;
     app.translations = map;
     app.translationsRevision += 1;
-    // 当前语种没有轨时退回原文，避免界面停在"译文"却没有内容
-    if (app.track !== 'source' && !map[app.trackLang]) app.track = 'source';
+    // 当前语种没有轨时退回原文，避免界面停在"译文"却没有内容（换片恢复前先保留偏好）
+    if (!opts.keepPref && app.track !== 'source' && !map[app.trackLang]) app.track = 'source';
     return data;
   } catch {
     app.translations = {};
@@ -2966,6 +2956,9 @@ export async function loadTranslations() {
 
 export function setTrackMode(mode: TrackMode) {
   app.track = mode;
+  if (app.media?.path) {
+    writeMediaTrackPref(app.media.path, { track: mode, lang: app.trackLang });
+  }
   try {
     localStorage.setItem('kikusub.track', mode);
   } catch {
@@ -2975,6 +2968,9 @@ export function setTrackMode(mode: TrackMode) {
 
 export function setTrackLang(lang: string) {
   app.trackLang = lang;
+  if (app.media?.path) {
+    writeMediaTrackPref(app.media.path, { track: app.track, lang });
+  }
   try {
     localStorage.setItem('kikusub.trackLang', lang);
   } catch {

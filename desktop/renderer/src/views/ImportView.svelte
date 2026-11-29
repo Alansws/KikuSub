@@ -3,29 +3,26 @@
   import Icon from '../components/Icon.svelte';
   import PageHeader from '../components/PageHeader.svelte';
   import { app, openMedia, openSubtitle, toast } from '../lib/store.svelte';
-  import { mediaThumbUrl } from '../lib/api';
+  import { api, mediaThumbUrl } from '../lib/api';
   import { formatBytes, formatDuration } from '../lib/time';
   import { resumeHintForPath } from '../lib/reviewBookmark.svelte';
+  import {
+    MAX_RECENTS,
+    formatRecentProgress,
+    migrateLocalMediaState,
+    relinkRecentEntries,
+    type RecentItem,
+    type RecentStatusItem,
+  } from '../lib/recentProjects';
 
-  interface Recent {
-    path: string;
-    name: string;
-    size: number;
-    duration: number;
-    at: number;
-  }
-
+  type Recent = RecentItem;
   type RecentView = 'list' | 'grid';
 
-  /**
-   * 第二阶段 Batch 1（2026-11-26 用户拍板）：本页的核心心智只有「拖入新片源或字幕」。
-   * 第一阶段为「已有工程」加的那张**继续当前工程**卡（继续核对 ⌘3 / 换片…）已整张删除：
-   * 它把大拖放区挤成了次要点位，而「接着干」本来就有两条更顺的路径——点「最近打开」里的
-   * 那一条，或直接去核对台。所以**无论当前有没有工程，本页都保持同一块大拖放区**。
-   */
   let recents = $state<Recent[]>([]);
   /** 「最近打开」的呈现方式：列表（信息密度高）或图标（封面画廊）。 */
   let recentView = $state<RecentView>('list');
+  let recentStatus = $state<Record<string, RecentStatusItem>>({});
+  let relinkingPath = $state('');
 
   /** 字幕默认导出目录：设置页可改；旧配置没有 export_dir 时退回 output_dir。 */
   const exportDir = $derived(app.config?.export_dir || app.settings?.export_dir || app.config?.output_dir || '');
@@ -83,8 +80,50 @@
     // 读 recents 必须 unrack：否则「读一下再写回」会让 effect 自己触发自己，
     // 表现为 Svelte 的 effect_update_depth_exceeded，整个界面白屏。
     const prev = untrack(() => recents);
-    persistRecents([entry, ...prev.filter((r) => r.path !== m.path)].slice(0, 6));
+    persistRecents([entry, ...prev.filter((r) => r.path !== m.path)].slice(0, MAX_RECENTS));
   });
+
+  // 连接就绪或列表变化时探测各部影片的草稿/译文进度与文件存在性
+  $effect(() => {
+    const connected = app.connected;
+    const paths = recents.map((r) => r.path);
+    if (!connected || !paths.length) return;
+    let cancelled = false;
+    void api
+      .getRecentStatus(paths)
+      .then((res) => {
+        if (!cancelled) recentStatus = res.items ?? {};
+      })
+      .catch(() => {
+        /* 探测失败不影响打开 */
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
+
+  /** 重新定位已移动/重命名的媒体并迁移草稿、译文与边车进度。 */
+  async function relink(oldPath: string) {
+    if (relinkingPath) return;
+    const newPath = await window.kikusub.pickMedia();
+    if (!newPath) return;
+    relinkingPath = oldPath;
+    try {
+      const res = await api.relinkMedia(oldPath, newPath);
+      migrateLocalMediaState(oldPath, res.new_path);
+      persistRecents(relinkRecentEntries(untrack(() => recents), oldPath, res.new_path));
+      toast(
+        res.migrated.length
+          ? `已重新关联媒体并迁移 ${res.migrated.length} 项进度`
+          : '已更新媒体路径',
+      );
+      await openMedia(res.new_path);
+    } catch (err) {
+      toast(`重新关联失败：${(err as Error).message}`, 'error');
+    } finally {
+      relinkingPath = '';
+    }
+  }
 
   /** 单条删除最近打开记录；不影响磁盘上的视频与字幕。 */
   function removeRecent(path: string) {
@@ -229,15 +268,25 @@
                 <span class="rn">{r.name}</span>
                 <span class="rm">
                   {formatBytes(r.size)} · {formatDuration(r.duration)}
-                  {#if resumeHintForPath(r.path)}
-                    <span class="rb" title="上次的校对断点（进度书签）">
-                      · {resumeHintForPath(r.path)}
+                  {#if formatRecentProgress(recentStatus[r.path], resumeHintForPath(r.path))}
+                    <span class="rb" class:missing={recentStatus[r.path]?.exists === false}>
+                      · {formatRecentProgress(recentStatus[r.path], resumeHintForPath(r.path))}
                     </span>
                   {/if}
                 </span>
               </span>
               <span class="rt">{when(r.at)}</span>
             </button>
+            {#if recentStatus[r.path]?.exists === false}
+              <button
+                class="btn tiny relink-btn"
+                disabled={relinkingPath === r.path}
+                onclick={() => void relink(r.path)}
+                title="媒体文件已移动或重命名，重新选择文件以延续草稿与译文进度"
+              >
+                重新关联
+              </button>
+            {/if}
             <button
               class="recent-del"
               onclick={() => removeRecent(r.path)}
@@ -275,8 +324,10 @@
                 <span class="gcard-name">{r.name}</span>
                 <span class="gcard-meta">
                   {formatBytes(r.size)} · {when(r.at)}
-                  {#if resumeHintForPath(r.path)}
-                    · <span class="rb">{resumeHintForPath(r.path)}</span>
+                  {#if formatRecentProgress(recentStatus[r.path], resumeHintForPath(r.path))}
+                    · <span class="rb" class:missing={recentStatus[r.path]?.exists === false}>
+                      {formatRecentProgress(recentStatus[r.path], resumeHintForPath(r.path))}
+                    </span>
                   {/if}
                 </span>
               </span>
@@ -518,6 +569,13 @@
   /* 校对断点摘要：蓝铅笔色的续接信息，比「大小 · 时长」更值得一眼看见。 */
   .rb {
     color: var(--accent-text);
+  }
+  .rb.missing {
+    color: var(--danger);
+  }
+  .relink-btn {
+    flex: 0 0 auto;
+    margin-right: var(--sp-1);
   }
   .rt {
     font-size: 12px;

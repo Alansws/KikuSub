@@ -470,6 +470,7 @@ export interface DraftInfo {
   path: string;
   count: number;
   saved_at: number;
+  translation_langs?: string[];
 }
 
 /** AI 提案里的一条：只有序号与文本，**没有时间码**（见开发文档 D-1）。 */
@@ -1153,6 +1154,33 @@ export const api = {
 
   listMedia: () => req<{ items: MediaInfo[] }>('/api/media'),
 
+  getRecentStatus: (paths: string[]) =>
+    req<{
+      items: Record<
+        string,
+        {
+          exists: boolean;
+          draft_count: number;
+          draft_saved_at: number;
+          translation_langs: string[];
+          alt_exists: boolean;
+          chapter_count: number;
+        }
+      >;
+    }>('/api/media/recent-status', {
+      method: 'POST',
+      body: JSON.stringify({ paths }),
+    }),
+
+  relinkMedia: (oldPath: string, newPath: string) =>
+    req<{ ok: boolean; old_path: string; new_path: string; migrated: string[] }>(
+      '/api/media/relink',
+      {
+        method: 'POST',
+        body: JSON.stringify({ old_path: oldPath, new_path: newPath }),
+      },
+    ),
+
   peaks: (
     id: string,
     opts: {
@@ -1306,9 +1334,16 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  /** 按路径导入 SRT / VTT，整表替换核对基线。 */
+  /** 按路径导入 SRT / VTT，整表替换核对基线（支持双语自动拆分与草稿伴生译文）。 */
   importCues: (path: string) =>
-    req<CueSnapshot & { source: string }>('/api/cues/import', {
+    req<
+      CueSnapshot & {
+        source: string;
+        translations?: string[];
+        bilingual_imported?: boolean;
+        translation_lang?: string;
+      }
+    >('/api/cues/import', {
       method: 'POST',
       body: JSON.stringify({ path }),
     }),
@@ -1458,7 +1493,9 @@ export const api = {
   saveDraft: () => req<DraftInfo>('/api/cues/draft', { method: 'POST' }),
 
   restoreDraft: () =>
-    req<CueSnapshot & { source: string }>('/api/cues/draft/restore', { method: 'POST' }),
+    req<CueSnapshot & { source: string; translations?: string[] }>('/api/cues/draft/restore', {
+      method: 'POST',
+    }),
 
   // ---- 报告 / 质检 ----
   // ---- 设置 / 引擎 / 诊断 ----
