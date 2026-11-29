@@ -200,7 +200,7 @@
       <button
         class="btn sm ghost"
         type="button"
-        onclick={importTranslationFromExport}
+        onclick={() => void importTranslationFromExport()}
         disabled={!app.connected || running || !cues.length}
         title={cues.length ? '选择与当前原文逐条对齐的译文' : '先导入原文字幕，再导入译文'}
       >

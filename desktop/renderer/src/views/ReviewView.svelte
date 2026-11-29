@@ -588,12 +588,10 @@
     video = node;
     attachVideo(node);
     rafId = requestAnimationFrame(tick);
-    return {
-      destroy() {
-        cancelAnimationFrame(rafId);
-        detachVideo(node);
-        video = null;
-      },
+    return () => {
+      cancelAnimationFrame(rafId);
+      detachVideo(node);
+      video = null;
     };
   }
 

@@ -12,6 +12,13 @@
    */
   import Icon from './Icon.svelte';
   import TimelineQaList from './review/TimelineQaList.svelte';
+
+  function popIn(_node: Element, { duration = 160 } = {}) {
+    return {
+      duration,
+      css: (t: number) => `opacity:${t};transform:scale(${0.97 + 0.03 * t})`,
+    };
+  }
   import {
     app,
     focusRange,

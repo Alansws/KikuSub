@@ -2174,6 +2174,30 @@ export const api = {
       review_source?: ReviewSource | null;
       qa: Record<string, any>;
     }>('/api/qa/action', { method: 'POST', body: JSON.stringify(cmd) }),
+
+  // ---- 项目专名词表 ---------------------------------------------------------
+  glossary: () =>
+    req<{
+      entries: { src: string; dst: string; note: string }[];
+      count: number;
+      media_path: string;
+    }>('/api/glossary'),
+
+  saveGlossary: (entries: { src: string; dst: string; note?: string }[]) =>
+    req<{
+      entries: { src: string; dst: string; note: string }[];
+      count: number;
+      media_path: string;
+    }>('/api/glossary', {
+      method: 'POST',
+      body: JSON.stringify({ entries }),
+    }),
 };
+
+export interface GlossaryEntry {
+  src: string;
+  dst: string;
+  note: string;
+}
 
 export { ApiError };

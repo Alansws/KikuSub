@@ -215,8 +215,8 @@
   --raise-hover: #ffffff;
   --raise-bevel: none;
   --raise-seam: color-mix(in srgb, var(--neutral-wash) 12%, transparent);
-  --btn-bg: var(--raise);
-  --btn-bg-hover: color-mix(in srgb, var(--raise) 97%, var(--ink));
+  --btn-bg: var(--well);
+  --btn-bg-hover: var(--well-hover);
   --btn-line: var(--well-line);
   --btn-line-hover: color-mix(in srgb, var(--neutral-wash) var(--btn-line-hover-a), transparent);
   --btn-primary-bg: var(--accent);
@@ -290,16 +290,11 @@
 
   /* ---------- 9. 设置页（分段 / Bento / 占用条 / Inset） ---------- */
   --seg-track: color-mix(in srgb, #000000 var(--seg-track-a), transparent);
-  --seg-thumb: var(--raise);
-  --seg-thumb-ring: color-mix(
-    in srgb,
-    var(--neutral-wash) var(--seg-thumb-ring-a),
-    transparent
-  );
-  --seg-thumb-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.12), 0 0 0 0.5px var(--seg-thumb-ring);
+  --seg-thumb: var(--accent-soft);
+  --seg-thumb-ring: var(--accent-line);
+  --seg-thumb-shadow: inset 0 0 0 1px var(--accent-line);
   --seg-ink: var(--text-2);
-  --seg-ink-on: var(--text);
+  --seg-ink-on: var(--accent-text);
 
   --bento-bg: var(--well);
   --bento-border: transparent;
@@ -384,6 +379,7 @@ html[data-theme='dark'] {
 
   /* 暗槽聚焦只比 well 抬 4% 墨，绝不抬到 raise：输入框不是按钮。 */
   --well-focus: color-mix(in srgb, var(--well) 96%, var(--ink));
+  --btn-bg: var(--raise);
   --btn-bg-hover: var(--raise-hover);
   --raise-bevel: inset 0 1px 0 rgba(255, 255, 255, 0.06);
   --raise-seam: #0e0e10;
@@ -400,10 +396,8 @@ html[data-theme='dark'] {
   --scrim: rgba(0, 0, 0, 0.46);
   --scrim-soft: rgba(0, 0, 0, 0.34);
 
-  --seg-thumb-ring: var(--raise-seam);
-  --seg-thumb-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.5), 0 0 0 0.5px var(--seg-thumb-ring),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --seg-thumb-ring: var(--accent-line);
+  --seg-thumb-shadow: inset 0 0 0 1px var(--accent-line);
 
   --bento-bg: var(--surface);
   --hero-bg: var(--surface);
@@ -854,6 +848,7 @@ body {
   display: inline-flex;
   padding: 2px;
   background: var(--seg-track);
+  border: 1px solid var(--line-2);
   border-radius: var(--rad-control);
   gap: 2px;
   height: var(--seg-h);

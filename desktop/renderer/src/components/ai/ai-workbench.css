@@ -310,7 +310,8 @@ button.aiw-count:hover {
   padding: 2px;
   height: var(--ctl-h);
   border-radius: var(--rad-control);
-  background: var(--fill-strong);
+  background: var(--well);
+  border: 1px solid var(--line-2);
 }
 .aiw-lane button {
   appearance: none;
@@ -318,7 +319,7 @@ button.aiw-count:hover {
   align-items: center;
   gap: 5px;
   border: 0;
-  height: 24px;
+  height: 22px;
   padding: 0 9px;
   border-radius: var(--rad-control);
   background: transparent;
@@ -329,15 +330,15 @@ button.aiw-count:hover {
   cursor: default;
   transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
 }
-.aiw-lane button:hover:not(:disabled) {
+.aiw-lane button:hover:not(:disabled):not(.on) {
+  background: var(--fill);
   color: var(--text);
 }
 .aiw-lane button.on {
-  /* 选中片就是抬升层：亮色纸白、暗色 #313135；不再往半透明蓝白里涂。 */
-  background: var(--raise);
-  color: var(--text);
-  font-weight: 500;
-  box-shadow: var(--shadow-seg);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-weight: 600;
+  box-shadow: inset 0 0 0 1px var(--accent-line);
 }
 .aiw-lane button:disabled {
   color: var(--text-3);
@@ -1296,4 +1297,45 @@ button.aiw-tc:focus-visible {
 .aiw-icon-btn:hover {
   background: var(--fill);
   color: var(--text);
+}
+
+.aiw-glossary-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--rad-control);
+  border: 1px solid var(--well-line);
+  background: var(--well);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: default;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.aiw-glossary-btn:hover {
+  background: var(--well-hover);
+  border-color: var(--btn-line-hover);
+  color: var(--text);
+}
+.aiw-glossary-btn.active {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent-text);
+}
+.aiw-glossary-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 var(--sp-1);
+  border-radius: 99px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
