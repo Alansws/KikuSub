@@ -9,9 +9,10 @@ from __future__ import annotations
 import pytest
 
 from core import audit, engines, params, report
-from core.sherpa_asr import FireRedAsrEngine, SenseVoiceEngine, SherpaAsrConfig
+from core.sherpa_asr import FireRedAsrEngine, ParakeetEngine, SenseVoiceEngine, SherpaAsrConfig
 
 ZH_KEYS = ("sensevoice", "firered")
+SHERPA_KEYS = ("sensevoice", "firered", "parakeet")
 
 
 def test_chinese_engines_are_registered_and_optional(monkeypatch, tmp_path):
@@ -39,7 +40,7 @@ def test_chinese_engines_are_registered_and_optional(monkeypatch, tmp_path):
 
 def test_whisper_and_qwen_stay_default_enabled():
     assert set(engines.DEFAULT_ENABLED) == {"whisper", "qwen"}
-    assert set(engines.KEYS) == {"whisper", "qwen", *ZH_KEYS}
+    assert set(engines.KEYS) == {"whisper", "qwen", *SHERPA_KEYS}
 
 
 def test_window_review_capability_lives_in_the_registry():
@@ -188,3 +189,85 @@ def test_load_rebuilds_recognizer_with_the_per_call_config(monkeypatch, tmp_path
     engine.load(config=SherpaAsrConfig(num_threads=4, use_itn=False))
 
     assert calls == [(2, True), (4, False)]
+
+
+def test_parakeet_engine_contract_and_transducer_load(monkeypatch, tmp_path):
+    """Parakeet-TDT v3 走 sherpa-onnx nemo_transducer，默认停用且不参与复核。"""
+    monkeypatch.setattr(engines, "MODELS_DIR", tmp_path)
+    spec = engines.get("parakeet")
+    assert spec.family == "sherpa"
+    assert "英语" in spec.languages
+    assert spec.downloadable is True
+    assert spec.reviewable is False
+    assert "parakeet" not in engines.DEFAULT_ENABLED
+
+    kwargs = params.config_kwargs("parakeet", {})
+    config = SherpaAsrConfig(**kwargs)
+    assert config.max_cue_chars == 48
+    assert config.num_threads == 4
+
+    recorded: list[dict] = []
+
+    class _FakeOfflineRecognizer:
+        @staticmethod
+        def from_transducer(**kw):
+            recorded.append(kw)
+            return object()
+
+    class _FakeSherpa:
+        OfflineRecognizer = _FakeOfflineRecognizer
+
+    from core import sherpa_asr
+
+    engine = ParakeetEngine(model_dir=tmp_path / "pk")
+    monkeypatch.setattr(engine, "ensure_model", lambda progress_cb=None: None)
+    monkeypatch.setattr(sherpa_asr, "_import_sherpa", lambda: _FakeSherpa)
+    monkeypatch.setattr(sherpa_asr, "_load_vad", lambda: object())
+
+    engine.load(config=config)
+    assert len(recorded) == 1
+    assert recorded[0]["model_type"] == "nemo_transducer"
+    assert recorded[0]["num_threads"] == 4
+    assert recorded[0]["joiner"].endswith("joiner.int8.onnx")
+
+    rep = report.build_report_data(
+        media_name="talk.mp4",
+        out_filename="talk.Parakeet-v3.srt",
+        out_path="/tmp/talk.Parakeet-v3.srt",
+        engine_name="Parakeet-TDT v3",
+        output_format="SRT",
+        elapsed_time=8.0,
+        cue_count=3,
+        char_count=120,
+        is_qwen=False,
+        engine_family="sherpa",
+        engine_key="parakeet",
+        config=config,
+    )
+    assert "Parakeet-TDT v3" in rep["raw_text"]
+    assert "120" in rep["raw_text"] or "48 字符" in rep["raw_text"]
+
+
+def test_sensevoice_language_param_and_rebuild(monkeypatch, tmp_path):
+    """SenseVoice 语种参数默认 auto，切换语言必须触发识别器重建。"""
+    assert params.defaults_for("sensevoice")["sensevoice.language"] == "auto"
+    assert params.config_kwargs("sensevoice", {"sensevoice.language": "en"})["language"] == "en"
+    assert params.normalize("sensevoice", {"sensevoice.language": "invalid"})["sensevoice.language"] == "auto"
+
+    from core import sherpa_asr
+
+    langs: list[str] = []
+
+    class _Dummy(SenseVoiceEngine):
+        def _create_recognizer(self, sherpa_onnx, cfg):
+            langs.append(cfg.language)
+            return object()
+
+    engine = _Dummy(model_dir=tmp_path / "sv")
+    monkeypatch.setattr(engine, "ensure_model", lambda progress_cb=None: None)
+    monkeypatch.setattr(sherpa_asr, "_import_sherpa", lambda: object())
+    monkeypatch.setattr(sherpa_asr, "_load_vad", lambda: object())
+
+    engine.load(config=SherpaAsrConfig(language="auto"))
+    engine.load(config=SherpaAsrConfig(language="en"))
+    assert langs == ["auto", "en"]

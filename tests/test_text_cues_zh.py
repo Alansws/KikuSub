@@ -267,3 +267,37 @@ def test_no_cue_starts_with_particle_or_ends_with_adverb():
     for cue in cues:
         assert cue.text[0] not in NO_LINE_START, cue.text
         assert cue.text[-1] not in NO_LINE_END, cue.text
+
+
+def test_english_period_splits_sentences_but_skips_decimals_and_abbreviations():
+    """英文句末句号触发断句，小数、缩写和域名不误切。"""
+    text = "Dr. Smith checked 3.14 on example.com today. Then he left."
+    chars = spread_text(text, 0.0, 6.0)
+    cues = split_cues(chars, seg_start=0.0, seg_end=6.0, max_cue_chars=48)
+
+    assert [c.text for c in cues] == [
+        "Dr. Smith checked 3.14 on example.com today.",
+        "Then he left.",
+    ]
+
+
+def test_english_contractions_hyphens_and_european_accents_stay_intact():
+    """缩写撇号、连字符与带重音的欧洲拉丁词不劈开。"""
+    text = "We don't want real-time café über niño breaks anywhere in this line."
+    chars = spread_text(text, 0.0, 6.0)
+    cues = split_cues(chars, seg_start=0.0, seg_end=6.0, max_cue_chars=24)
+
+    joined = " | ".join(c.text for c in cues)
+    for token in ("don't", "real-time", "café", "über", "niño"):
+        assert token in joined, joined
+
+
+def test_sentencepiece_underscore_reconstructs_clean_spaces():
+    """SentencePiece 前导 `▁` 应转为空格，不能泄漏进字幕。"""
+    tokens = ["▁Hello", ",", "▁world", ".", "▁It", "'", "s", "▁fine", "."]
+    starts = [0.2 * i for i in range(len(tokens))]
+    chars = build_timed_chars(tokens, starts, 0.0, 2.0)
+    text = "".join(c.ch for c in chars)
+
+    assert "\u2581" not in text
+    assert text == "Hello, world. It's fine.", text

@@ -48,6 +48,7 @@ from .transcribe import (
 from .qwen_ctc import QwenCtcConfig, QwenCtcEngine
 from .sherpa_asr import (
     FireRedAsrEngine,
+    ParakeetEngine,
     SenseVoiceEngine,
     SherpaAsrConfig,
 )
@@ -68,6 +69,7 @@ SEPARATE_MODES = (SEPARATE_MODE_VAD_ONLY, SEPARATE_MODE_TO_ASR)
 QWEN = QwenCtcEngine()
 SENSEVOICE = SenseVoiceEngine()
 FIRERED = FireRedAsrEngine()
+PARAKEET = ParakeetEngine()
 
 # 唯一来源是 `core/engines.py`：加引擎只改注册表，这里不再列第二份 key。
 ENGINE_KEYS = engine_registry.KEYS
@@ -80,6 +82,7 @@ _ENGINE_OBJECTS = {
     "qwen": QWEN,
     "sensevoice": SENSEVOICE,
     "firered": FIRERED,
+    "parakeet": PARAKEET,
 }
 
 

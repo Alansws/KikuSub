@@ -44,6 +44,7 @@
     "中文短视频：快节奏·带 BGM（SenseVoice 默认）": {
       "引擎": "sensevoice",
       "参数": {
+        "sensevoice.language": "auto",
         "sensevoice.enable_loudnorm": true,
         "sensevoice.use_itn": true,
         "sensevoice.num_threads": 2,
@@ -120,6 +121,23 @@
         "whisper.use_ctc_alignment": false,
         "whisper.no_repeat_ngram_size": 5,
         "whisper.repetition_penalty": 1.15
+      }
+    },
+    "英文 / 欧美视频：YouTube 口播（Parakeet 默认）": {
+      "引擎": "parakeet",
+      "参数": {
+        "parakeet.enable_loudnorm": true,
+        "parakeet.num_threads": 4,
+        "parakeet.vad_threshold": 0.3,
+        "parakeet.vad_min_speech_ms": 100,
+        "parakeet.vad_min_silence_ms": 250,
+        "parakeet.vad_speech_pad_ms": 180,
+        "parakeet.merge_gap_s": 0.5,
+        "parakeet.max_segment_s": 18.0,
+        "parakeet.min_pause_s": 0.25,
+        "parakeet.max_cue_dur": 5.0,
+        "parakeet.max_cue_chars": 48,
+        "parakeet.cue_pad_s": 0.1
       }
     }
   }
