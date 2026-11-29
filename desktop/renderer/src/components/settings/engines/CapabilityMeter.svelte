@@ -39,7 +39,7 @@
   }
   .cap-k {
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
     white-space: nowrap;
   }
   .cap-track {
@@ -61,7 +61,7 @@
   }
   .cap-v {
     font-size: 11px;
-    color: var(--text-2);
+    color: var(--ink-2);
     text-align: right;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;

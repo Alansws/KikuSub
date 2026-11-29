@@ -50,6 +50,6 @@
   .sections {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-8);
+    gap: var(--sp-6);
   }
 </style>

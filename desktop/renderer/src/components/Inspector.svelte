@@ -23,11 +23,11 @@
   import ChaptersPanel from './ChaptersPanel.svelte';
   import CuePane from './inspector/CuePane.svelte';
   import InspectorMeta from './inspector/InspectorMeta.svelte';
+  import { MacButton, SegmentedControl, type SegmentOption } from './ui';
   import {
     app,
     loadTtsVoices,
     loadTranslations,
-    play,
     qa,
     refreshDraftInfo,
     setInspectorTab,
@@ -35,6 +35,25 @@
   import { chapterCount } from '../lib/chapters.svelte';
 
   const qaPending = $derived(Number(qa.payload?.counts?.pending ?? 0));
+  const chaptersTotal = $derived(chapterCount());
+
+  const tabOptions = $derived<SegmentOption[]>([
+    { value: 'cue', label: '当前条目' },
+    {
+      value: 'qa',
+      label: '质检待核',
+      title: '质检待核队列',
+      badge: qaPending || undefined,
+      badgeTone: qaPending ? 'danger' : undefined,
+      badgeClass: 'tab-badge',
+    },
+    {
+      value: 'chapters',
+      label: '章节',
+      title: '章节与时刻点标记（会写入导出容器）',
+      badge: chaptersTotal || undefined,
+    },
+  ]);
 
   /** 进入核对屏 / 换片时刷新工作草稿状态（是否存在、多少条、最后写入时间）。 */
   $effect(() => {
@@ -48,52 +67,29 @@
 </script>
 
 <aside class="inspector" class:hidden={!app.inspectorOpen}>
-  <div class="insp-tabs" role="tablist" aria-label="右侧面板">
-    <button
-      class="insp-tab"
-      class:on={app.inspectorTab === 'cue'}
-      role="tab"
-      aria-selected={app.inspectorTab === 'cue'}
-      onclick={() => setInspectorTab('cue')}
-    >当前条目</button>
-    <button
-      class="insp-tab"
-      class:on={app.inspectorTab === 'qa'}
-      role="tab"
-      aria-selected={app.inspectorTab === 'qa'}
-      onclick={() => setInspectorTab('qa')}
-      title="质检待核队列"
-    >
-      质检待核
-      {#if qaPending}
-        <!-- 这个数字不是「读数」，是「还有几句要你动手」：和字幕表页边的待核朱点
-             同义，所以它用朱红微胶囊，而不是像「章节 3」那样的等宽灰数字。 -->
-        <span class="tab-badge" aria-label={`${qaPending} 条待核`}>{qaPending}</span>
-      {/if}
-    </button>
-    <button
-      class="insp-tab"
-      class:on={app.inspectorTab === 'chapters'}
-      role="tab"
-      aria-selected={app.inspectorTab === 'chapters'}
-      onclick={() => setInspectorTab('chapters')}
-      title="章节与时刻点标记（会写入导出容器）"
-    >
-      章节
-      {#if chapterCount()}<b>{chapterCount()}</b>{/if}
-    </button>
-    <div class="tabs-spacer"></div>
-    {#if app.inspectorTab === 'cue'}
-      <b class="tabs-index">{app.cues.length ? `#${play.selected + 1}` : '—'}</b>
-    {/if}
-    <button
+  <div class="insp-tabs">
+    <div class="insp-seg-wrap">
+      <SegmentedControl
+        options={tabOptions}
+        value={app.inspectorTab}
+        size="sm"
+        block
+        itemClass="insp-tab"
+        ariaLabel="右侧面板"
+        onchange={(v) => setInspectorTab(v as 'cue' | 'qa' | 'chapters')}
+      />
+    </div>
+    <MacButton
+      variant="ghost"
+      size="sm"
+      icon
       class="ins-close"
       onclick={() => (app.inspectorOpen = false)}
       title="收起检查器（Esc）"
-      aria-label="收起检查器"
+      ariaLabel="收起检查器"
     >
       <Icon name="close" size={11} />
-    </button>
+    </MacButton>
   </div>
   {#if app.inspectorTab === 'chapters'}
     <ChaptersPanel />
@@ -133,87 +129,21 @@
     flex-direction: column;
   }
   .insp-tabs {
-    flex: 0 0 42px;
+    flex: 0 0 44px;
     display: flex;
-    align-items: stretch;
+    align-items: center;
     gap: var(--sp-1);
-    height: 42px;
+    height: 44px;
     padding: 0 var(--sp-3);
-    border-bottom: 1px solid var(--line);
+    border-bottom: 0.5px solid var(--line);
     background: var(--bg-inspector);
   }
-  /* 页签 = 台本的分隔页：字重 + 一段蓝铅笔底线，不涂底 */
-  .insp-tab {
-    appearance: none;
-    position: relative;
-    border: 0;
-    background: transparent;
-    color: var(--ink-3);
-    font: inherit;
-    font-size: 12.5px;
-    line-height: 16px;
-    padding: 0 2px;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    white-space: nowrap;
-    transition: color var(--dur-fast) var(--ease);
-  }
-  .insp-tab + .insp-tab {
-    margin-left: 10px;
-  }
-  .insp-tab:hover {
-    color: var(--ink-2);
-  }
-  .insp-tab.on {
-    color: var(--ink);
-    font-weight: 600;
-    box-shadow: inset 0 -2px 0 var(--accent);
-  }
-  /* 计数是读数，不是徽标：等宽数字 + 第二级文字色，不抢页签名 */
-  .insp-tab b {
-    font-family: var(--font-mono);
-    font-weight: 500;
-    font-size: 11px;
-    color: var(--ink-3);
-    font-variant-numeric: tabular-nums;
-  }
-  .insp-tab.on b {
-    color: var(--accent-text);
-  }
-  /* 待核数 = 朱红微胶囊（2026-11-26 真机反馈：原来的极淡灰数字起不到警示作用）。
-     11px 等宽数字，朱红文字压在 10% 朱红底上：日间 4.9:1 / 夜间 5.6:1，均过 4.5；
-     胶囊高度比页签行矮一档，选中时也不会把页签顶高。 */
-  .insp-tab .tab-badge {
-    display: inline-grid;
-    place-items: center;
-    min-width: 16px;
-    height: 15px;
-    padding: 0 5px;
-    border-radius: 8px;
-    background: var(--danger-soft);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 24%, transparent);
-    color: var(--danger);
-    font-family: var(--font-mono);
-    font-size: 10.5px;
-    font-weight: 600;
-    line-height: 1;
-    font-variant-numeric: tabular-nums;
-  }
-  .tabs-spacer {
-    flex: 1;
-  }
-  .tabs-index {
-    font-family: var(--font-mono);
-    font-weight: 400;
-    font-size: 11px;
-    color: var(--ink-3);
-    font-variant-numeric: tabular-nums;
-    align-self: center;
-    margin-right: 2px;
+  .insp-seg-wrap {
+    flex: 1 1 auto;
+    min-width: 0;
   }
   /* 只有紧凑模式的抽屉才需要显式的关闭入口（桌面由工具栏开关控制） */
-  .ins-close {
+  .insp-tabs :global(.ins-close) {
     display: none;
   }
 
@@ -256,22 +186,9 @@
       overflow: hidden;
       pointer-events: none;
     }
-    .ins-close {
+    .insp-tabs :global(.ins-close) {
       display: grid;
-      place-items: center;
-      width: 22px;
-      height: 22px;
-      padding: 0;
-      margin: 0 -4px 0 0;
-      align-self: center;
-      border: 0;
-      border-radius: 4px;
-      background: transparent;
-      color: var(--ink-3);
-    }
-    .ins-close:hover {
-      background: var(--fill);
-      color: var(--ink);
+      flex: 0 0 auto;
     }
   }
 </style>

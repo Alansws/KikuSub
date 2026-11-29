@@ -74,6 +74,8 @@
     flex: 0 0 var(--statusbar-h);
     box-shadow: inset 0 1px 0 var(--line);
     background: var(--bg-status);
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
     display: flex;
     align-items: center;
     gap: 10px;
@@ -123,14 +125,14 @@
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
-    color: var(--text-3);
+    color: var(--ink-3);
     padding: 2px 5px;
-    border-radius: 3px;
+    border-radius: var(--rad-xs);
     height: 18px;
   }
   .qa:hover {
     background: var(--fill);
-    color: var(--text-2);
+    color: var(--ink-2);
   }
   .qa.on {
     background: var(--accent-soft);
@@ -140,11 +142,12 @@
     min-width: 15px;
     height: 15px;
     padding: 0 var(--sp-1);
-    border-radius: 8px;
+    border-radius: var(--rad-pill);
     background: var(--accent);
     color: var(--on-accent);
     font-size: 10.5px;
     font-weight: 600;
+    font-variant-numeric: tabular-nums;
     display: grid;
     place-items: center;
   }

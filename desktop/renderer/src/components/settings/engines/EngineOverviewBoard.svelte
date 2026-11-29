@@ -1,14 +1,9 @@
 <script lang="ts">
   /**
-   * 「引擎与模型」页顶部的本机总览看板。
-   *
-   * 三件事：这机器在用什么加速（芯片 / 内存 / MPS）、模型占了多少（按用途分段）、
-   * 以及三个快捷动作（首次配置 / 重新检测 / 打开模型根目录）。
-   *
-   * 芯片型号与物理内存来自主进程 app:info（侧车只有 device/machine），取不到时
-   * 退回「Apple Silicon · arm64」这种通用说法，不显示空白。
+   * 「引擎与模型」页顶部的本机总览看板（640px InsetGroup 质感）。
    */
   import Icon from '../../Icon.svelte';
+  import { InsetGroup, MacButton } from '../../ui';
   import StorageMeter from './StorageMeter.svelte';
   import type { EngineInfo, SettingsPayload } from '../../../lib/api';
   import type { UsageSummary } from '../../../lib/settings/engineMetrics';
@@ -43,7 +38,6 @@
   const memory = $derived(memoryText(hardware.info?.totalMemBytes ?? 0));
   const isMps = $derived((runtime?.device ?? '').toLowerCase() === 'mps');
 
-  /** 路径只留最后两段：看板里不需要整条绝对路径（「详情」里有完整的）。 */
   function shortPath(value: string): string {
     if (!value) return '—';
     const parts = value.split('/').filter(Boolean);
@@ -51,8 +45,8 @@
   }
 </script>
 
-<div class="hero">
-  <div class="hero-main">
+<InsetGroup>
+  <div class="hero-top">
     <div class="hero-id">
       <div class="hero-eyebrow">
         <span class="eyebrow-dot" class:ok={isMps}></span>
@@ -82,54 +76,51 @@
           <span class="chip">v{runtime.version}</span>
         {/if}
       </div>
-      <div class="hero-stats">
-        <div class="stat">
-          <div class="stat-k">已就绪引擎</div>
-          <div class="stat-v">{installedCount} / {engines.length}</div>
-        </div>
-        <div class="stat">
-          <div class="stat-k">已启用</div>
-          <div class="stat-v">{enabledCount} 个</div>
-        </div>
-        <div class="stat">
-          <div class="stat-k">模型目录</div>
-          <div class="stat-v mono" title={modelsDir}>{shortPath(modelsDir)}</div>
-        </div>
-      </div>
     </div>
 
-    <div class="hero-usage">
-      <StorageMeter {usage} />
+    <div class="hero-stats">
+      <div class="stat">
+        <span class="stat-k">已就绪</span>
+        <span class="stat-v">{installedCount} / {engines.length}</span>
+      </div>
+      <div class="stat">
+        <span class="stat-k">已启用</span>
+        <span class="stat-v">{enabledCount} 个</span>
+      </div>
+      <div class="stat">
+        <span class="stat-k">模型目录</span>
+        <span class="stat-v mono" title={modelsDir}>{shortPath(modelsDir)}</span>
+      </div>
     </div>
+  </div>
+
+  <div class="hero-meter">
+    <StorageMeter {usage} />
   </div>
 
   <div class="hero-foot">
-    <button class="btn primary" onclick={onSetup}>
-      <Icon name="export" size={12} />运行首次配置
-    </button>
-    <button class="btn" onclick={onRefresh} disabled={busy}>
-      <Icon name="refresh" size={12} />{busy ? '检测中…' : '重新检测'}
-    </button>
-    <button class="btn ghost" onclick={onOpenModels} disabled={!modelsDir}>
-      <Icon name="folder" size={12} />打开模型根目录
-    </button>
-    <span class="foot-note">模型只在本机处理，不上传</span>
+    <MacButton variant="primary" size="sm" onclick={onSetup}>
+      <Icon name="export" size={11} />运行首次配置
+    </MacButton>
+    <MacButton variant="secondary" size="sm" onclick={onRefresh} disabled={busy}>
+      <Icon name="refresh" size={11} />{busy ? '检测中…' : '重新检测'}
+    </MacButton>
+    <MacButton variant="ghost" size="sm" onclick={onOpenModels} disabled={!modelsDir}>
+      <Icon name="folder" size={11} />打开模型根目录
+    </MacButton>
+    <span class="foot-note">本地处理，不上传</span>
   </div>
-</div>
+</InsetGroup>
 
 <style>
-  .hero {
-    border: 1px solid var(--hero-border);
-    border-radius: var(--rad-hero);
-    background: var(--hero-bg);
-    box-shadow: var(--bento-shadow);
-    overflow: hidden;
+  .hero-top {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+    padding: var(--sp-4);
   }
-  .hero-main {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(300px, 360px);
-    gap: var(--sp-8);
-    padding: var(--sp-5) var(--sp-6);
+  .hero-id {
+    min-width: 0;
   }
   .hero-eyebrow {
     display: flex;
@@ -137,8 +128,8 @@
     gap: 6px;
     font-size: 11px;
     font-weight: 600;
-    letter-spacing: 0.06em;
-    color: var(--text-3);
+    letter-spacing: 0.04em;
+    color: var(--ink-3);
   }
   .eyebrow-dot {
     width: 6px;
@@ -153,84 +144,73 @@
     display: flex;
     align-items: baseline;
     gap: var(--sp-2);
-    margin-top: var(--sp-2);
+    margin-top: var(--sp-1);
     min-width: 0;
+    flex-wrap: wrap;
   }
   .hero-device b {
-    font-size: var(--fs-hero);
-    line-height: var(--lh-hero);
-    font-weight: 600;
+    font-size: var(--fs-display);
+    line-height: var(--lh-display);
+    font-weight: 650;
     letter-spacing: -0.02em;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    color: var(--ink);
   }
   .hero-device span {
     font-size: var(--fs-ui);
-    color: var(--text-2);
-    flex: 0 0 auto;
+    color: var(--ink-2);
   }
   .hero-chips {
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
-    margin-top: var(--sp-3);
+    margin-top: var(--sp-2);
   }
   .hero-stats {
-    display: flex;
-    gap: var(--sp-5);
-    margin-top: var(--sp-4);
-    min-width: 0;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--sp-3);
+    padding-top: var(--sp-2);
+    border-top: 0.5px solid var(--line-2);
   }
   .stat {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
     min-width: 0;
   }
   .stat-k {
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .stat-v {
     font-size: var(--fs-ui);
     font-weight: 500;
+    color: var(--ink);
     font-variant-numeric: tabular-nums;
-    margin-top: 2px;
   }
   .stat-v.mono {
     font-family: var(--font-mono);
-    font-size: var(--fs-label);
+    font-size: 12px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .hero-usage {
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
+  .hero-meter {
+    padding: var(--sp-3) var(--sp-4);
+    border-top: 0.5px solid var(--line-2);
   }
   .hero-foot {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: var(--sp-2);
-    padding: var(--sp-3) var(--sp-6);
-    border-top: 1px solid var(--hero-border);
-    background: var(--surface);
+    padding: var(--sp-3) var(--sp-4);
+    border-top: 0.5px solid var(--line-2);
   }
   .foot-note {
     margin-left: auto;
-    font-size: var(--fs-label);
-    color: var(--text-3);
+    font-size: 11px;
+    color: var(--ink-3);
     white-space: nowrap;
-  }
-  @media (max-width: 1120px) {
-    .hero-main {
-      grid-template-columns: minmax(0, 1fr);
-      gap: var(--sp-5);
-    }
-    .hero-foot {
-      flex-wrap: wrap;
-    }
-    .foot-note {
-      display: none;
-    }
   }
 </style>

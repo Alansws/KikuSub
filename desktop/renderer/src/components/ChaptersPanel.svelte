@@ -12,6 +12,7 @@
    * 所有写操作仍经 `lib/chapters.svelte.ts` → `POST /api/chapters`（一步历史）。
    */
   import Icon from './Icon.svelte';
+  import { MacButton } from './ui';
   import {
     addPointAtPlayhead,
     addRangeChapter,
@@ -149,14 +150,17 @@
       <div class="draft-head">
         <b>补章节</b>
         <span class="draft-title" title={draft.title}>{draft.title || '未命名'}</span>
-        <button
+        <MacButton
+          variant="ghost"
+          size="sm"
+          icon
           class="iconbtn"
           onclick={() => cancelChapterDraft()}
           title="取消草稿（Esc）"
-          aria-label="取消草稿"
+          ariaLabel="取消草稿"
         >
           <Icon name="close" size={10} />
-        </button>
+        </MacButton>
       </div>
       <div class="draft-rows">
         <div class="draft-slot" class:todo={draft.start === null}>
@@ -177,29 +181,32 @@
         </p>
       {/if}
       <div class="draft-actions">
-        <button
-          class="btn tiny"
+        <MacButton
+          variant="secondary"
+          size="sm"
           disabled={Boolean(draftPending && draftPending !== 'start')}
           title={draftPending === 'end' ? '终点是这一端的锚点，先补起点' : '把当前播放头设为章首'}
           onclick={() => setChapterDraftEdge('start', play.time)}
         >
           设为起点 <kbd>I</kbd>
-        </button>
-        <button
-          class="btn tiny"
+        </MacButton>
+        <MacButton
+          variant="secondary"
+          size="sm"
           disabled={Boolean(draftPending && draftPending !== 'end')}
           title={draftPending === 'start' ? '起点是这一端的锚点，先补终点' : '把当前播放头设为章末'}
           onclick={() => setChapterDraftEdge('end', play.time)}
         >
           设为终点 <kbd>O</kbd>
-        </button>
-        <button
-          class="btn tiny"
+        </MacButton>
+        <MacButton
+          variant="primary"
+          size="sm"
           disabled={Boolean(draftError)}
           onclick={() => void saveChapterDraft()}
         >
           保存章节
-        </button>
+        </MacButton>
       </div>
       {#if shortDraft}
         <p class="err">{draftError}</p>
@@ -217,22 +224,24 @@
         maxlength="120"
       />
       <div class="compose-actions">
-        <button
-          class="btn tiny"
+        <MacButton
+          variant="secondary"
+          size="sm"
           onclick={addPoint}
           disabled={chapters.saving}
           title="在播放头插入时刻点（不框选时回车走这个）"
         >
           <Icon name="flag" size={10} /> 时刻点
-        </button>
-        <button
-          class="btn tiny"
+        </MacButton>
+        <MacButton
+          variant="secondary"
+          size="sm"
           onclick={addRange}
           disabled={chapters.saving || !hasSelection}
           title={hasSelection ? '把波形上的时间选区设为一个章节' : '先在波形上框选一段'}
         >
           <Icon name="range" size={10} /> 选区章节
-        </button>
+        </MacButton>
       </div>
     </div>
   {/if}
@@ -276,8 +285,8 @@
                 />
               </div>
               <div class="e-actions">
-                <button class="btn tiny" onclick={commitEdit}>保存</button>
-                <button class="btn tiny ghost" onclick={cancelEdit}>取消</button>
+                <MacButton variant="primary" size="sm" onclick={commitEdit}>保存</MacButton>
+                <MacButton variant="ghost" size="sm" onclick={cancelEdit}>取消</MacButton>
               </div>
             </div>
           {:else}
@@ -383,6 +392,10 @@
     display: flex;
     flex-direction: column;
     gap: 6px;
+    padding: var(--sp-2);
+    border-radius: var(--rad-card);
+    background: var(--surface);
+    box-shadow: var(--shadow-card);
   }
 
   .ch-title {
@@ -390,10 +403,10 @@
     height: 26px;
     padding: 0 var(--sp-2);
     font-size: 12px;
-    border-radius: 6px;
-    border: 1px solid var(--line);
-    background: var(--field);
-    color: var(--text);
+    border-radius: var(--rad-control);
+    border: 1px solid var(--well-line);
+    background: var(--well);
+    color: var(--ink);
   }
 
   .compose-actions {
@@ -401,16 +414,13 @@
     gap: 6px;
   }
 
-  .compose-actions .btn {
-    height: 24px;
-    padding: 0 var(--sp-2);
-    font-size: 11px;
-  }
-
   .list {
     list-style: none;
     margin: 0;
-    padding: 0;
+    padding: var(--sp-1);
+    border-radius: var(--rad-card);
+    background: var(--surface);
+    box-shadow: var(--shadow-card);
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -512,10 +522,10 @@
     height: 24px;
     padding: 0 6px;
     font-size: 12px;
-    border-radius: 5px;
-    border: 1px solid var(--line);
-    background: var(--field);
-    color: var(--text);
+    border-radius: var(--rad-control);
+    border: 1px solid var(--well-line);
+    background: var(--well);
+    color: var(--ink);
   }
 
   .e-title {

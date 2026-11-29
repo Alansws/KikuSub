@@ -1,21 +1,18 @@
 <script lang="ts">
   /**
-   * 翻译页（原「AI 优化」的翻译半边）。
-   *
-   * 版式（2026-11-21 Step 5 起与润色 / 断句重排共用顶部工作条）：
-   *   第 1 行「处理什么」= 标题 + 目标语种 + 模板 + 处理范围 + 状态；
-   *   第 2 行「怎么跑」= 执行通道二选一（自动 API / 外部手动）+ 该通道动作 + 批次。
-   * 模板只有一个入口（下拉框）：以前「模板：AV专用版_V2」的静态文字和下拉框
-   * 并排出现，看起来像两个同名下拉框。
-   *
-   * 翻译永远只吃「定稿后的原文一列」，不参与双引擎比较（D-3/D-4）。应用后
-   * 写进译文平行轨，核对台可切到双语；原文与时间轴一个字节都不改。
+   * 双语翻译页：全宽双栏对照工作台。
+   * 译文永远写进平行轨，原文与时间轴一个字节都不改（D-3/D-4）。
    */
   import Icon from '../components/Icon.svelte';
   import GapFillCard from '../components/GapFillCard.svelte';
-  import AiBatchToolbar from '../components/ai/AiBatchToolbar.svelte';
   import AiApplyBar from '../components/ai/AiApplyBar.svelte';
+  import BatchParamsPopover from '../components/ai/BatchParamsPopover.svelte';
+  import GlossaryDrawer from '../components/ai/GlossaryDrawer.svelte';
   import ProposalMenu from '../components/ai/ProposalMenu.svelte';
+  import SrtPasteSheet from '../components/ai/SrtPasteSheet.svelte';
+  import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
+  import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
+  import { InfoTooltip, MacButton, SegmentedControl } from '../components/ui';
   import '../components/ai/ai-workbench.css';
   import { openSettings } from '../lib/settings/nav.svelte';
   import { untrack } from 'svelte';
@@ -48,6 +45,7 @@
     syncAiBatchScope,
     toggleAiAccept,
   } from '../lib/aiWorkspace.svelte';
+  import { mediaUrl } from '../lib/api';
   import {
     loadPrompts,
     prompts,
@@ -55,13 +53,19 @@
     selectPromptTemplate,
   } from '../lib/promptStore.svelte';
   import { clipSpan } from '../lib/clipRange';
-  import { app, exporter, focusRange, jumpToCue, setView } from '../lib/store.svelte';
+  import { glossary, loadGlossary } from '../lib/glossary.svelte';
+  import { app, exporter, focusRange, jumpToCue, setView, toast } from '../lib/store.svelte';
   import { tcShort } from '../lib/time';
+  import { mediaUnplayable } from '../lib/videoFallback';
 
   let editing = $state(0);
   let draft = $state('');
+  let paramsOpen = $state(false);
 
-  /** 时间轴对齐结果：行号 → 状态（合并覆盖 / 空缺 / 时间戳偏差）。 */
+  const mediaSrc = $derived(
+    app.media ? mediaUrl(app.media.id, Boolean(app.media.proxy_ready), app.media.proxy_version) : '',
+  );
+
   const alignmentRows = $derived(
     new Map((ai.proposal?.alignment?.rows ?? []).map((row) => [row.i, row])),
   );
@@ -86,16 +90,11 @@
     });
   });
 
-  /** 处理范围 → 全片 1 基区间；批次默认就是整个范围。 */
   const scopeSpan = $derived(clipSpan(app.cues, exporter.clip));
   const scoped = $derived(exporter.clip.end > 0);
   const restricted = $derived(scoped || aiBatchActive());
   const batch = $derived(aiBatchSpan());
-  /** 表格 / 复制 / 回填只作用于当前批次（实时索引切片，改文字不会让批次失效）。 */
-  const scopedRows = $derived(
-    batch.count > 0 ? rows.slice(batch.from - 1, batch.to) : [],
-  );
-  /** 磁盘上的译文建议可能来自另一个范围：提示一句，避免以为是当前这一段。 */
+  const scopedRows = $derived(batch.count > 0 ? rows.slice(batch.from - 1, batch.to) : []);
   const proposalRange = $derived(ai.proposal?.source.range ?? null);
   const rangeMismatch = $derived(
     Boolean(proposalRange) &&
@@ -123,13 +122,48 @@
   });
 
   const apiReady = $derived(aiSetup.loaded && aiApiReady());
-  /**
-   * 源文本已变化（digest 不符）：应用一定会被 409 拒绝。底部主按钮必须禁用，
-   * 不能一边亮着红字告警一边留着可点的红色提交键。
-   */
   const invalid = $derived(Boolean(ai.proposal) && !ai.digestMatch);
-  /** 空态引导跟着执行通道走：自动 API 不通时给外部手动一条明路。 */
-  const channel = $derived(ai.channel);
+
+  const channelOptions = $derived([
+    {
+      value: 'api',
+      label: '自动 API',
+      icon: 'sparkle',
+      disabled: !apiReady,
+      title: apiReady
+        ? '把原文字幕翻译成所选语种（只生成建议，不改原文）'
+        : '设置 → AI 优化里启用并填写 API Key；也可以直接用「外部手动」',
+    },
+    {
+      value: 'manual',
+      label: '外部手动',
+      icon: 'paste',
+      title: '复制提示词到网页版 / 任意聊天模型，再把回复粘回来',
+    },
+  ]);
+
+  const langLabel = $derived(
+    ai.lang === 'en' ? 'English' : ai.lang === 'zh-Hant' ? '繁體' : '简体',
+  );
+
+  const paramsSummary = $derived.by(() => {
+    if (aiBatchActive()) return `${langLabel} · ${batch.from}–${batch.to}`;
+    if (scoped && exporter.clip.label) return `${langLabel} · ${exporter.clip.label}`;
+    if (scoped) return `${langLabel} · ${batch.count} 条`;
+    return `${langLabel} · 全片 ${app.cues.length} 条`;
+  });
+
+  const pasteTitle = $derived(
+    aiBatchActive()
+      ? `粘贴译文 · 本批第 ${batch.from}–${batch.to} 条`
+      : '粘贴模型返回的译文 SRT',
+  );
+
+  const pasteSubtitle = $derived(
+    ai.strictCount
+      ? '已开启严格条数校验：条数必须与本批复制出去的一致，否则整批拒绝。'
+      : '序号不参与对齐，时间轴仍用原文；带时间轴可少条或自动合并对齐。',
+  );
 
   $effect(() => {
     void app.connected;
@@ -140,10 +174,10 @@
       void loadAiProposal();
       void loadPrompts();
       void loadAiSetup(true);
+      void loadGlossary(app.media?.path ?? '');
     }
   });
 
-  /** 处理范围变化 → 批次回到整段（避免把上一范围的批次带到新范围）。 */
   $effect(() => {
     void exporter.clip.start;
     void exporter.clip.end;
@@ -152,10 +186,25 @@
     untrack(() => syncAiBatchScope());
   });
 
+  $effect(() => () => stopAudition());
+
   function goto(row: { i: number; start: number; end: number }) {
     setView('review');
     jumpToCue(row.i - 1, { seek: false });
     focusRange(row.start, row.end);
+  }
+
+  function playRow(row: { i: number; start: number; end: number; before: string }) {
+    auditionCue({
+      key: `translate:${row.i}`,
+      start: row.start,
+      end: row.end,
+      mediaSrc,
+      unplayable: mediaUnplayable(app.media),
+      tc: tcShort(row.start),
+      label: `#${row.i}`,
+      text: row.before,
+    });
   }
 
   function startEdit(i: number, text: string) {
@@ -188,8 +237,23 @@
     node.select();
   }
 
-  function togglePaste() {
-    ai.pasteOpen = !ai.pasteOpen;
+  function openPasteSheet() {
+    ai.pasteOpen = true;
+  }
+
+  async function quickClipboardPaste() {
+    try {
+      const text = await navigator.clipboard?.readText?.();
+      if (text && text.trim()) {
+        ai.pasteText = text;
+        ai.pasteOpen = true;
+        return;
+      }
+    } catch {
+      /* 降级为打开弹窗让用户手动 ⌘V */
+    }
+    ai.pasteOpen = true;
+    toast('请在弹窗内按 ⌘V 粘贴模型返回的 SRT');
   }
 
   async function parsePaste() {
@@ -198,108 +262,85 @@
   }
 </script>
 
-<div class="ai aiw-page">
-  <GapFillCard />
-  <AiBatchToolbar
-    title="双语翻译"
-    channel={ai.channel}
-    channels={['api', 'manual']}
-    apiNote="设置 → AI 优化里启用并填写 API Key；也可以直接用「外部手动」"
-    onChannel={(next) => setAiChannel(next)}
-    templates={{
-      items: translateTemplates,
-      value: prompts.selected,
-      title: '翻译提示词模板（在提示词库的「翻译」页签里编辑）',
-      onchange: (id) => void selectPromptTemplate(id, 'translate'),
-    }}
-    busy={ai.generating || ai.applying}
-    actionsVisible={Boolean(ai.proposal)}
-    batch={{
-      from: batch.from,
-      to: batch.to,
-      spanFrom: scopeSpan.from,
-      spanTo: scopeSpan.to,
-      count: batch.count,
-      total: app.cues.length,
-      size: ai.batchSize,
-      manual: aiBatchActive(),
-      disabled: ai.generating || ai.applying,
-      onApply: setAiBatch,
-      onStep: stepAiBatch,
-      onSize: setAiBatchSize,
-      onReset: resetAiBatch,
-    }}
-    progress={ai.generating ? ai.progress : null}
-  >
-    {#snippet modeConfig()}
-      <label class="lang-pick" title="目标语种">
-        <span class="aiw-label">译为</span>
-        <select
-          class="aiw-select"
-          value={ai.lang}
-          onchange={(e) => setAiLang(e.currentTarget.value)}
-        >
-          <option value="zh-Hans">简体中文</option>
-          <option value="zh-Hant">繁體中文</option>
-          <option value="en">English</option>
-        </select>
-      </label>
-    {/snippet}
+<WorkbenchDiffLayout
+  framed={true}
+  progress={ai.generating ? ai.progress : null}
+  class="ai"
+>
+  {#snippet left()}
+    <div class="aiw-lane-wrap">
+      <SegmentedControl
+        size="sm"
+        class="aiw-lane-seg"
+        options={channelOptions}
+        value={ai.channel}
+        ariaLabel="执行通道"
+        onchange={(next) => setAiChannel(next as 'api' | 'manual')}
+      />
+      <InfoTooltip
+        text="译文走平行轨：原文与时间轴都不动，应用后回核对台双语对照。"
+        placement="bottom"
+      />
+    </div>
+  {/snippet}
 
-    {#snippet laneApi()}
-      <button
-        class="btn primary"
-        onclick={startAiTranslate}
-        disabled={ai.generating || !app.cues.length || !apiReady}
-        title={apiReady
-          ? '把原文字幕翻译成所选语种（只生成建议，不改原文）'
-          : '先在设置 → AI 优化里启用并配置 API Key'}
-      >
-        {ai.generating ? `生成中 ${ai.progress}%` : '生成译文建议'}
-      </button>
-      {#if ai.generating}
-        <button class="aiw-link" onclick={cancelAiPolish}>取消</button>
-        <span class="aiw-hint">{ai.stage || '准备中'}</span>
-      {:else if !aiSetup.loaded}
-        <span class="aiw-hint">读取配置中…</span>
-      {:else if !apiReady}
-        <span class="aiw-hint">未启用 / 未配置 Key</span>
-        <button class="aiw-chip warn" onclick={() => openSettings('ai')} title="设置 → AI 优化里打开">
-          去设置
+  {#snippet center()}
+    <BatchParamsPopover
+      bind:open={paramsOpen}
+      summary={paramsSummary}
+      highlighted={restricted}
+      busy={ai.generating || ai.applying}
+      lang={{
+        value: ai.lang,
+        onchange: (val) => setAiLang(val),
+      }}
+      templates={{
+        items: translateTemplates,
+        value: prompts.selected,
+        title: '翻译提示词模板（在提示词库的「翻译」页签里编辑）',
+        onchange: (id) => void selectPromptTemplate(id, 'translate'),
+      }}
+      batch={{
+        from: batch.from,
+        to: batch.to,
+        spanFrom: scopeSpan.from,
+        spanTo: scopeSpan.to,
+        count: batch.count,
+        total: app.cues.length,
+        size: ai.batchSize,
+        manual: aiBatchActive(),
+        disabled: ai.generating || ai.applying,
+        onApply: setAiBatch,
+        onStep: stepAiBatch,
+        onSize: setAiBatchSize,
+        onReset: resetAiBatch,
+      }}
+      showStrictCount={true}
+      bind:strictCount={ai.strictCount}
+    >
+      {#snippet footerLink()}
+        <button type="button" class="aiw-link" onclick={() => setView('review')}>
+          回核对台 →
         </button>
-      {:else}
-        <span class="aiw-mono" title={aiSetup.baseUrl}>{aiSetup.model || '未指定模型'}</span>
-      {/if}
-    {/snippet}
+      {/snippet}
+    </BatchParamsPopover>
 
-    {#snippet laneManual()}
-      <button
-        class="btn"
-        onclick={() => void copyAiPrompt()}
-        disabled={!app.cues.length}
-        title={aiBatchActive()
-          ? '复制本批的提示词；只包含这一批的条目'
-          : '复制提示词；可粘到任意网页版模型，再把回复粘回来'}
-      >{aiBatchActive() ? '复制本批提示词' : '复制提示词'}</button>
-      <span class="aiw-arrow" aria-hidden="true">→</span>
-      <button
-        class="btn"
-        onclick={togglePaste}
-        disabled={!app.cues.length}
-        title="粘贴模型返回的 SRT，按时间轴对齐原句"
-      >{ai.pasteOpen ? '收起粘贴' : '粘贴结果'}</button>
-      <button class="btn" onclick={importAiProposal} title="导入一份外部生成的提案文件">
-        导入建议
-      </button>
-    {/snippet}
-
-    {#snippet note()}
+    <MacButton
+      variant="secondary"
+      size="sm"
+      active={glossary.entries.length > 0}
+      onclick={() => (glossary.open = true)}
+      title="维护本片人名与术语写法，复制提示词与自动 API 都会自动带入"
+    >
       <Icon name="quote" size={11} />
-      <span>译文走平行轨：原文与时间轴都不动，采纳后回核对台逐句对照。</span>
-      <button class="aiw-link" onclick={() => setView('review')}>回核对台 →</button>
-    {/snippet}
-    {#snippet statusExtra()}
-      {#if ai.proposal}
+      <span>专名词表</span>
+      {#if glossary.entries.length > 0}
+        <span class="aiw-glossary-badge">{glossary.entries.length}</span>
+      {/if}
+    </MacButton>
+
+    {#if ai.proposal}
+      <div class="aiw-status-inline">
         <span
           class="aiw-chip accent"
           title={ai.proposal.entry === 'manual'
@@ -319,195 +360,218 @@
           onSaveAs={() => void saveAiProposalAs()}
           onDiscard={() => void discardAiProposal()}
         />
-      {:else if ai.loading}
-        <span class="aiw-hint">正在读取建议…</span>
-      {/if}
-    {/snippet}
-  </AiBatchToolbar>
-
-  {#if invalid}
-    <div class="note err">
-      <Icon name="warn" size={11} />
-      <span>
-        源文本已变化：这份译文是针对另一版字幕生成的，应用会被拒绝。
-        请重新生成（或重新粘贴）一份建议后再应用。
-      </span>
-      <button
-        class="aiw-link"
-        onclick={() => {
-          setAiChannel('api');
-          void startAiTranslate();
-        }}
-      >重新生成</button>
-    </div>
-  {:else if ai.proposal && visibleErrors.length}
-    <div class="note err">
-      <Icon name="warn" size={11} />
-      <span>{visibleErrors[0]}</span>
-    </div>
-  {:else if rangeMismatch && proposalRange}
-    <div class="note warn">
-      <Icon name="warn" size={11} />
-      <span>
-        这份译文建议覆盖第 {proposalRange.from}–{proposalRange.to} 条，当前处理批次是第
-        {batch.from}–{batch.to} 条：应用会按建议自己的范围写回。
-      </span>
-    </div>
-  {/if}
-
-  {#if alignment && alignmentNote}
-    <div class="note warn" class:align-out={alignment.counts.out_of_range > 0}>
-      <Icon name="warn" size={11} />
-      <span>
-        时间轴对齐：{alignmentNote}。合并覆盖的槽位保持空位，不重复写入；时间轴仍用原文。
-      </span>
-    </div>
-  {/if}
-
-  {#if ai.warnings.length}
-    <div class="note warn">
-      <Icon name="warn" size={11} />
-      <span>
-        {ai.warnings.slice(0, 3).join('；')}{ai.warnings.length > 3 ? ` …另有 ${ai.warnings.length - 3} 条提示` : ''}
-      </span>
-    </div>
-  {/if}
-
-  {#if ai.pasteOpen}
-    <div class="paste">
-      <div class="paste-head">
-        把模型返回的 SRT 粘在下面。<b>序号不参与对齐，时间轴仍用你自己的</b>。
-        {#if ai.strictCount}
-          条数必须与本批复制出去的一致，否则整批拒绝。
-        {:else}
-          条数可以不同：带时间轴的译文按时间戳区间交集挂回原句槽位，合并/空缺会高亮。
-        {/if}
       </div>
-      <textarea
-        class="paste-box"
-        bind:value={ai.pasteText}
-        spellcheck="false"
-        aria-label="粘贴模型返回的译文 SRT"
-        placeholder={'1\n00:00:00,500 --> 00:00:01,500\n早上好\n\n2\n…'}
-      ></textarea>
-      <div class="paste-actions">
-        <button class="btn primary" onclick={parsePaste} disabled={ai.parsing || !ai.pasteText.trim()}>
-          {ai.parsing ? '解析中…' : aiBatchActive() ? '解析并回填本批' : '解析成建议'}
+    {:else if ai.loading}
+      <span class="aiw-hint">正在读取建议…</span>
+    {/if}
+  {/snippet}
+
+  {#snippet right()}
+    {#if ai.channel === 'api'}
+      {#if !apiReady && aiSetup.loaded}
+        <MacButton
+          variant="secondary"
+          size="sm"
+          onclick={() => openSettings('ai')}
+          title="设置 → AI 优化里启用并配置 API Key"
+        >
+          去设置
+        </MacButton>
+      {/if}
+      {#if ai.generating}
+        <MacButton variant="ghost" size="sm" onclick={cancelAiPolish}>取消</MacButton>
+      {/if}
+      <MacButton
+        variant="primary"
+        size="sm"
+        onclick={startAiTranslate}
+        disabled={ai.generating || !app.cues.length || !apiReady}
+        title={apiReady
+          ? '把原文字幕翻译成所选语种（只生成建议，不改原文）'
+          : '先在设置 → AI 优化里启用并配置 API Key'}
+      >
+        {ai.generating ? `生成中 ${ai.progress}%` : '生成译文建议'}
+      </MacButton>
+    {:else}
+      <MacButton
+        variant="secondary"
+        size="sm"
+        onclick={() => void copyAiPrompt()}
+        disabled={!app.cues.length}
+        title={aiBatchActive()
+          ? '复制本批的提示词；只包含这一批的条目'
+          : '复制提示词；可粘到任意网页版模型，再把回复粘回来'}
+      >
+        {aiBatchActive() ? '复制本批提示词' : '复制提示词'}
+      </MacButton>
+      <MacButton
+        variant="primary"
+        size="sm"
+        onclick={openPasteSheet}
+        disabled={!app.cues.length}
+        title="粘贴模型返回的 SRT，按时间轴对齐原句"
+      >
+        粘贴结果
+      </MacButton>
+    {/if}
+  {/snippet}
+
+  {#snippet banners()}
+    <GapFillCard />
+
+    {#if invalid}
+      <div class="aiw-banner err">
+        <Icon name="warn" size={11} />
+        <span>
+          源文本已变化：这份译文是针对另一版字幕生成的，应用会被拒绝。请重新生成或重新粘贴后再应用。
+        </span>
+        <button
+          type="button"
+          class="aiw-link"
+          onclick={() => {
+            setAiChannel('api');
+            void startAiTranslate();
+          }}
+        >
+          重新生成
         </button>
-        <button class="btn" onclick={() => (ai.pasteOpen = false)}>取消</button>
-        <div class="aiw-spacer"></div>
-        <label class="chk" title="开启后回到旧的等条数强校验：条数不符整批拒绝">
-          <input type="checkbox" bind:checked={ai.strictCount} />
-          严格要求条数一致
-        </label>
-        <span class="paste-hint">
-          {ai.strictCount
-            ? '等条数强校验'
-            : '默认关闭 · 带时间轴可少条 / 合并'}
+      </div>
+    {:else if ai.proposal && visibleErrors.length}
+      <div class="aiw-banner err">
+        <Icon name="warn" size={11} />
+        <span>{visibleErrors[0]}</span>
+      </div>
+    {:else if rangeMismatch && proposalRange}
+      <div class="aiw-banner warn">
+        <Icon name="warn" size={11} />
+        <span>
+          这份译文建议覆盖第 {proposalRange.from}–{proposalRange.to} 条，当前处理批次是第
+          {batch.from}–{batch.to} 条：应用会按建议自己的范围写回。
         </span>
       </div>
-    </div>
-  {/if}
+    {/if}
+
+    {#if alignment && alignmentNote}
+      <div class="aiw-banner warn" class:align-out={alignment.counts.out_of_range > 0}>
+        <Icon name="warn" size={11} />
+        <span>
+          时间轴对齐：{alignmentNote}。合并覆盖的槽位保持空位，不重复写入；时间轴仍用原文。
+        </span>
+      </div>
+    {/if}
+
+    {#if ai.warnings.length}
+      <div class="aiw-banner warn">
+        <Icon name="warn" size={11} />
+        <span>
+          {ai.warnings.slice(0, 3).join('；')}{ai.warnings.length > 3 ? ` …另有 ${ai.warnings.length - 3} 条提示` : ''}
+        </span>
+      </div>
+    {/if}
+  {/snippet}
 
   {#if ai.loading}
-    <div class="aiw-blank">
-      <div class="aiw-blank-card">
-        <div class="aiw-blank-head">
-          <span class="aiw-blank-icon"><Icon name="doc" size={18} /></span>
-          <div class="aiw-blank-title">正在读取建议…</div>
-        </div>
-      </div>
+    <div class="aiw-empty">
+      <div class="aiw-empty-title">正在读取建议…</div>
     </div>
   {:else if !app.cues.length}
-    <div class="aiw-blank">
-      <div class="aiw-blank-card">
-        <div class="aiw-blank-head">
-          <span class="aiw-blank-icon"><Icon name="doc" size={18} /></span>
-          <div class="aiw-blank-title">还没有字幕</div>
-        </div>
-        <p class="aiw-blank-sub">先转写或导入一份日文字幕，翻译只读取核对台里的原文一列。</p>
-        <div class="aiw-blank-actions">
-          <button class="btn primary" onclick={() => setView('transcribe')}>去转写页</button>
-          <button class="btn ghost" onclick={() => setView('import')}>导入字幕</button>
-        </div>
+    <div class="aiw-empty">
+      <div class="aiw-empty-title">还没有字幕</div>
+      <div class="aiw-empty-text">先转写或导入一份日文字幕，翻译只读取核对台里的原文一列。</div>
+      <div class="empty-actions">
+        <MacButton variant="primary" size="sm" onclick={() => setView('transcribe')}>去转写页</MacButton>
+        <MacButton variant="secondary" size="sm" onclick={() => setView('import')}>导入字幕</MacButton>
       </div>
     </div>
   {:else if !ai.proposal}
-    <div class="aiw-blank">
-      <div class="aiw-blank-card">
-        <div class="aiw-blank-head">
-          <span class="aiw-blank-icon">
-            <Icon name={channel === 'api' ? 'sparkle' : 'paste'} size={18} />
-          </span>
-          <div class="aiw-blank-title">还没有译文建议</div>
-        </div>
-        {#if channel === 'api'}
-          <p class="aiw-blank-sub">
-            用设置里配置的模型把原文翻译成「{ai.lang === 'en' ? 'English' : ai.lang === 'zh-Hant' ? '繁體中文' : '简体中文'}」，
-            生成后只写进译文轨，原文与时间轴一个字节都不动。
-          </p>
-          <ol class="aiw-blank-steps">
-            {#if apiReady}
-              <li><i>1</i><span>点下面的 <b>生成译文建议</b>，等本机模型跑完。</span></li>
-            {:else}
-              <li><i>1</i><span>先按下方提示启用 AI 并填好 API Key，或切到 <b>外部手动</b>。</span></li>
-            {/if}
-            <li><i>2</i><span>逐条检查右侧表格，再点底部 <b>应用译文</b> 写入译文轨。</span></li>
-          </ol>
-          {#if !apiReady && aiSetup.loaded}
-            <div class="aiw-blank-note">
-              <Icon name="warn" size={11} />
-              <span>
-                本机 API 还没启用或没填 Key。去
-                <button class="aiw-link" onclick={() => openSettings('ai')}>设置 → AI 优化</button>
-                配好后回到本页重试；也可以直接切到上方的「外部手动」。
-              </span>
+    <div class="aiw-table">
+      <div class="aiw-cols translate-empty-cols">
+        <span>时间码</span>
+        <span>原文（只读）</span>
+        <span>AI 译文</span>
+      </div>
+
+      <div class="aiw-split-body">
+        <div class="aiw-split-left">
+          {#each scopedRows as row (row.i)}
+            {@const playing = audition.key === `translate:${row.i}`}
+            <div class="aiw-row translate-left-row">
+              <div class="aiw-time">
+                <button class="aiw-tc" onclick={() => goto(row)} title="回到核对台定位这一句">
+                  {tcShort(row.start)}
+                </button>
+                <span class="aiw-idx">#{row.i}</span>
+              </div>
+              <div class="aiw-cell">{row.before}</div>
+              <button
+                type="button"
+                class="row-play-btn"
+                class:on={playing}
+                onclick={() => playRow(row)}
+                title={playing ? '停止试听' : '试听这一句'}
+                aria-label={playing ? '停止试听' : `试听第 ${row.i} 句`}
+              >
+                <Icon name={playing ? 'pause' : 'play'} size={10} />
+              </button>
             </div>
-          {/if}
-          <div class="aiw-blank-actions">
-            <button
-              class="btn primary"
-              onclick={startAiTranslate}
-              disabled={ai.generating || !apiReady}
-            >{ai.generating ? `生成中 ${ai.progress}%` : '生成译文建议'}</button>
-            <button class="aiw-link" onclick={importAiProposal}>导入建议文件</button>
-            {#if visibleErrors.length}
-              <span class="aiw-blank-note"><Icon name="warn" size={11} />{visibleErrors[0]}</span>
-            {/if}
+          {/each}
+        </div>
+
+        <div class="aiw-split-right">
+          <div class="aiw-split-empty">
+            <span class="aiw-split-icon">
+              <Icon name={ai.channel === 'api' ? 'sparkle' : 'paste'} size={18} />
+            </span>
+            <h3 class="aiw-split-title">还没有译文建议</h3>
+            <p class="aiw-split-sub">
+              {#if ai.channel === 'api'}
+                将原文翻译为「{ai.lang === 'en' ? 'English' : ai.lang === 'zh-Hant' ? '繁體中文' : '简体中文'}」，写入平行译文轨，原文与时间轴不改。
+              {:else}
+                复制提示词给外部模型，再将返回的 SRT 粘回此处，支持按时间轴自动对齐。
+              {/if}
+            </p>
+            <div class="aiw-split-actions">
+              {#if ai.channel === 'api'}
+                {#if apiReady}
+                  <MacButton
+                    variant="primary"
+                    size="md"
+                    onclick={startAiTranslate}
+                    disabled={ai.generating}
+                  >
+                    {ai.generating ? `生成中 ${ai.progress}%` : '生成译文建议'}
+                  </MacButton>
+                {:else}
+                  <MacButton variant="primary" size="md" onclick={() => openSettings('ai')}>
+                    去设置配置 API
+                  </MacButton>
+                {/if}
+                <MacButton variant="secondary" size="md" onclick={importAiProposal}>
+                  导入建议文件
+                </MacButton>
+              {:else}
+                <MacButton variant="primary" size="md" onclick={() => void copyAiPrompt()}>
+                  复制提示词
+                </MacButton>
+                <MacButton variant="secondary" size="md" onclick={() => void quickClipboardPaste()}>
+                  ⌘V 粘贴结果
+                </MacButton>
+                <MacButton variant="ghost" size="md" onclick={importAiProposal}>
+                  导入建议文件
+                </MacButton>
+              {/if}
+            </div>
           </div>
-        {:else}
-          <p class="aiw-blank-sub">
-            自动 API 是可选的。把提示词复制到任意网页版 / 聊天模型（ChatGPT、Claude…），
-            再把回复整段粘回来，一样能写进译文轨。
-          </p>
-          <ol class="aiw-blank-steps">
-            <li><i>1</i><span>点 <b>复制提示词</b>，粘到外部模型，让它按模板返回 SRT。</span></li>
-            <li><i>2</i><span>把回复粘进 <b>粘贴结果</b>，条数不同也能按时间轴自动对齐。</span></li>
-          </ol>
-          <div class="aiw-blank-actions">
-            <button class="btn primary" onclick={() => void copyAiPrompt()} disabled={!app.cues.length}>
-              复制提示词
-            </button>
-            <button class="btn" onclick={togglePaste}>粘贴结果</button>
-            <button class="aiw-link" onclick={importAiProposal}>导入建议文件</button>
-            {#if visibleErrors.length}
-              <span class="aiw-blank-note"><Icon name="warn" size={11} />{visibleErrors[0]}</span>
-            {/if}
-          </div>
-        {/if}
+        </div>
       </div>
     </div>
   {:else if !visible.length}
-    <div class="aiw-blank">
-      <div class="aiw-blank-card">
-        <div class="aiw-blank-head">
-          <span class="aiw-blank-icon"><Icon name="check" size={18} /></span>
-          <div class="aiw-blank-title">这一栏没有内容</div>
-        </div>
-        <p class="aiw-blank-sub">
-          {ai.changedOnly ? '这一栏没有改动；取消「只看改动」可以看全量。' : '当前没有字幕。'}
-        </p>
-      </div>
+    <div class="aiw-inline-empty">
+      <Icon name="check" size={16} />
+      <span>{ai.changedOnly ? '这一栏没有改动；取消「只看改动」可以看全量。' : '当前没有字幕。'}</span>
+      {#if ai.changedOnly}
+        <button type="button" class="aiw-link" onclick={() => (ai.changedOnly = false)}>看全量</button>
+      {/if}
     </div>
   {:else}
     <div class="cols" class:no-notes={!hasNotes}>
@@ -517,9 +581,11 @@
       {#if hasNotes}<span class="c-note">理由</span>{/if}
       <span></span>
     </div>
+
     <div class="list">
       {#each visible as row (row.i)}
         {@const align = row.align}
+        {@const playing = audition.key === `translate:${row.i}`}
         <div
           class="row"
           class:no-notes={!hasNotes}
@@ -530,7 +596,9 @@
           class:align-missing={align?.state === 'missing'}
         >
           <div class="c-time">
-            <button class="tc" onclick={() => goto(row)} title="回到核对台定位这一句">{tcShort(row.start)}</button>
+            <button class="tc" onclick={() => goto(row)} title="回到核对台定位这一句">
+              {tcShort(row.start)}
+            </button>
             <span class="idx">#{row.i}</span>
             {#if align && (align.state !== 'ok' || (align.drift ?? 0) > 0.5)}
               <span
@@ -539,11 +607,26 @@
                 class:missing={align.state === 'missing'}
                 class:drift={(align.drift ?? 0) > 0.5}
                 title={align.label}
-              >{align.state === 'merged' ? '合并覆盖' : align.state === 'missing' ? '空缺' : '时间轴'}</span>
+              >
+                {align.state === 'merged' ? '合并覆盖' : align.state === 'missing' ? '空缺' : '时间轴'}
+              </span>
             {/if}
           </div>
+
           <div class="c-side left">{row.before}</div>
-          <div class="c-side right" ondblclick={() => startEdit(row.i, row.after)}>
+
+          <div
+            class="c-side right"
+            role="button"
+            tabindex="0"
+            ondblclick={() => startEdit(row.i, row.after)}
+            onkeydown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                startEdit(row.i, row.after);
+              }
+            }}
+          >
             {#if editing === row.i}
               <textarea
                 use:focusOnMount
@@ -563,16 +646,30 @@
               <span class="align-empty">（空位）</span>
             {/if}
           </div>
+
           {#if hasNotes}<div class="c-note">{row.note}</div>{/if}
-          <button
-            class="aiw-pin"
-            class:on={row.accepted}
-            onclick={() => toggleAiAccept(row.i)}
-            title={row.accepted ? '已采纳（点击排除）' : '已排除（点击采纳）'}
-            aria-label={row.accepted ? `排除第 ${row.i} 条` : `采纳第 ${row.i} 条`}
-          >
-            <Icon name="check" size={11} />
-          </button>
+
+          <div class="row-actions">
+            <button
+              type="button"
+              class="row-play-btn"
+              class:on={playing}
+              onclick={() => playRow(row)}
+              title={playing ? '停止试听' : '试听这一句'}
+              aria-label={playing ? '停止试听' : `试听第 ${row.i} 句`}
+            >
+              <Icon name={playing ? 'pause' : 'play'} size={10} />
+            </button>
+            <button
+              class="aiw-pin"
+              class:on={row.accepted}
+              onclick={() => toggleAiAccept(row.i)}
+              title={row.accepted ? '已采纳（点击排除）' : '已排除（点击采纳）'}
+              aria-label={row.accepted ? `排除第 ${row.i} 条` : `采纳第 ${row.i} 条`}
+            >
+              <Icon name="check" size={11} />
+            </button>
+          </div>
         </div>
       {/each}
     </div>
@@ -589,116 +686,70 @@
       onApply={applyAiProposal}
     />
   {/if}
-</div>
+</WorkbenchDiffLayout>
+
+<SrtPasteSheet
+  bind:open={ai.pasteOpen}
+  bind:value={ai.pasteText}
+  title={pasteTitle}
+  subtitle={pasteSubtitle}
+  placeholder={'1\n00:00:00,500 --> 00:00:01,500\n早上好\n\n2\n…'}
+  parsing={ai.parsing}
+  parseLabel={aiBatchActive() ? '解析并回填本批' : '解析成建议'}
+  replaceWarning={Boolean(ai.proposal)}
+  showStrictCount={true}
+  bind:strictCount={ai.strictCount}
+  onParse={parsePaste}
+  onImportFile={importAiProposal}
+/>
+
+<GlossaryDrawer />
 
 <style>
-  .ai {
-    flex: 1;
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-  }
-  .lang-pick {
+  .aiw-lane-wrap {
     display: inline-flex;
     align-items: center;
     gap: 6px;
   }
-  .note {
-    display: flex;
-    align-items: flex-start;
-    gap: 6px;
-    padding: 6px var(--sp-6);
-    font-size: 12px;
-    line-height: 1.5;
-    border-bottom: 1px solid var(--separator-soft);
-    flex: 0 0 auto;
-  }
-  .note.err {
-    background: var(--danger-soft);
-    color: var(--danger);
-  }
-  .note.warn {
-    background: var(--warn-soft);
-    color: var(--warn);
-  }
-  /* 与锁轴润色同一套粘贴区语法：纸白台面 + 发丝线收口，不铺灰底。 */
-  .paste {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-    padding: var(--sp-3) var(--sp-6) 14px;
-    border-bottom: 1px solid var(--separator);
-    background: transparent;
-    flex: 0 0 auto;
-  }
-  .paste-head {
-    font-size: 12px;
-    color: var(--text-2);
-    line-height: 1.7;
-  }
-  .paste-head b {
-    color: var(--text);
-  }
-  .paste-box {
-    width: 100%;
-    min-height: 132px;
-    max-height: 40vh;
-    resize: vertical;
-    font-family: var(--font-mono);
-    font-size: 12px;
-    line-height: 1.6;
-    padding: 10px var(--sp-3);
-    border-radius: var(--rad-card);
-    border: 1px solid var(--well-line);
-    background: var(--well-focus);
-    color: var(--text);
-    outline: none;
-    transition: border-color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease);
-  }
-  .paste-box:focus {
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
-  }
-  .paste-actions {
-    display: flex;
+
+  .aiw-status-inline {
+    display: inline-flex;
     align-items: center;
-    gap: var(--sp-2);
-    flex-wrap: wrap;
-    min-height: 28px;
-  }
-  .paste-hint {
+    gap: 6px;
     margin-left: auto;
-    font-size: 12px;
-    color: var(--text-3);
+    min-width: 0;
   }
-  .chk {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    cursor: pointer;
-    user-select: none;
+
+  .translate-empty-cols {
+    grid-template-columns: 88px minmax(0, 1fr) minmax(0, 1fr);
   }
+  .translate-left-row {
+    grid-template-columns: 88px minmax(0, 1fr) 26px;
+  }
+
   .cols,
   .row {
     display: grid;
-    grid-template-columns: 92px minmax(0, 1fr) minmax(0, 1fr) 78px 26px;
-    gap: 10px;
+    grid-template-columns: 88px minmax(0, 1fr) minmax(0, 1fr) 78px 54px;
+    gap: var(--sp-3);
     align-items: start;
-    padding: var(--sp-2) var(--sp-6);
+    padding: var(--sp-2) var(--sp-4);
   }
   .cols.no-notes,
   .row.no-notes {
-    grid-template-columns: 92px minmax(0, 1fr) minmax(0, 1fr) 26px;
+    grid-template-columns: 88px minmax(0, 1fr) minmax(0, 1fr) 54px;
   }
   .cols {
     position: sticky;
     top: 0;
     z-index: 1;
-    font-size: 12px;
+    font-size: var(--fs-label);
+    line-height: var(--lh-label);
     font-weight: 500;
-    color: var(--text-3);
-    background: var(--canvas);
-    border-bottom: 1px solid var(--separator);
+    letter-spacing: 0.03em;
+    color: var(--ink-3);
+    background: var(--surface);
+    border-bottom: 1px solid var(--line-2);
     padding-top: 7px;
     padding-bottom: 7px;
   }
@@ -708,11 +759,13 @@
     overflow: auto;
   }
   .row {
-    border-bottom: 1px solid var(--separator-soft);
-    font-size: 12.5px;
-    line-height: 1.6;
+    border-bottom: 0.5px solid var(--line-2);
+    font-family: var(--font-cue);
+    font-size: var(--fs-cue);
+    line-height: var(--lh-cue);
     content-visibility: auto;
-    contain-intrinsic-size: auto 46px;
+    contain-intrinsic-size: auto 44px;
+    transition: background var(--dur-fast) var(--ease);
   }
   .row:hover {
     background: var(--row-hover);
@@ -731,11 +784,11 @@
     padding: 0;
     color: var(--ink-2);
     font-family: var(--font-mono);
-    font-size: 12.5px;
-    font-weight: 500;
+    font-size: 12px;
+    font-weight: 550;
     letter-spacing: -0.01em;
     font-variant-numeric: tabular-nums;
-    cursor: pointer;
+    cursor: default;
     text-align: left;
   }
   .tc:hover {
@@ -744,9 +797,10 @@
     text-underline-offset: 2px;
   }
   .idx {
+    font-family: var(--font-mono);
     font-size: 10.5px;
     line-height: 14px;
-    color: color-mix(in srgb, var(--text-3) 68%, transparent);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
   }
   .c-side,
@@ -756,10 +810,10 @@
     min-width: 0;
   }
   .left {
-    color: var(--text-2);
+    color: var(--ink-2);
   }
   .right {
-    border-radius: 5px;
+    border-radius: var(--rad-control);
     padding: 2px 6px;
     margin: -2px -6px;
     cursor: text;
@@ -772,7 +826,7 @@
     border-color: var(--accent-line);
   }
   .row.changed .left {
-    color: var(--text);
+    color: var(--ink);
   }
   .right textarea {
     width: 100%;
@@ -781,34 +835,45 @@
     font: inherit;
     line-height: inherit;
     padding: 3px 5px;
-    border-radius: 4px;
+    border-radius: var(--rad-xs);
     border: 1px solid var(--accent);
     background: var(--well-focus);
-    color: var(--text);
+    color: var(--ink);
     outline: none;
   }
   .tag {
     margin-left: 6px;
-    font-size: 12px;
+    font-size: 11px;
     padding: 1px 5px;
-    border-radius: 4px;
+    border-radius: var(--rad-xs);
     background: var(--fill-strong);
-    color: var(--text-2);
+    color: var(--ink-2);
     white-space: nowrap;
   }
   .c-note {
     font-size: 12px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
-  /* 时间轴对齐异常：行级底色 + 左侧状态标签，一眼能看出哪几行需要复核 */
+  .row-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--sp-1);
+  }
+  .empty-actions {
+    display: flex;
+    gap: var(--sp-2);
+    margin-top: var(--sp-1);
+  }
+
   .row.align-drift {
-    background: var(--warn-soft);
+    box-shadow: inset 2px 0 0 var(--warn);
   }
   .row.align-merged {
-    background: var(--accent-soft);
+    box-shadow: inset 2px 0 0 var(--accent);
   }
   .row.align-missing {
-    background: var(--danger-soft);
+    box-shadow: inset 2px 0 0 var(--danger);
   }
   .align-tag {
     margin-top: 2px;
@@ -816,9 +881,9 @@
     font-size: 10.5px;
     line-height: 15px;
     padding: 0 5px;
-    border-radius: 4px;
+    border-radius: var(--rad-xs);
     background: var(--fill-strong);
-    color: var(--text-2);
+    color: var(--ink-2);
     white-space: nowrap;
   }
   .align-tag.merged {
@@ -834,9 +899,10 @@
     color: var(--on-accent);
   }
   .align-empty {
-    color: var(--text-3);
+    color: var(--ink-3);
     font-style: italic;
   }
-  .note.align-out {
+  .align-out {
     border-left: 3px solid var(--danger);
-  }</style>
+  }
+</style>

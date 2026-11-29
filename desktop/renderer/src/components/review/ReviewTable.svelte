@@ -17,6 +17,7 @@
    * 每行都画自己的右边线，滚动时不会出现断裂。
    */
   import Icon from '../Icon.svelte';
+  import { MacButton } from '../ui';
   import ReviewBookmarkChip from './ReviewBookmarkChip.svelte';
   import { tcShort } from '../../lib/time';
   import { cueMarkTitle, type CueMark } from '../../lib/reviewMargin';
@@ -181,30 +182,39 @@
           跳过 {find.skipped}
         </span>
       {/if}
-      <button
-        class="btn icon ghost"
+      <MacButton
+        variant="ghost"
+        size="sm"
+        icon
         onclick={() => find.onGo(-1)}
         disabled={!find.count}
         title={`上一处（${find.prevKey} / ⇧Enter）`}
+        ariaLabel="上一处"
       >
         <Icon name="chevron-left" size={11} />
-      </button>
-      <button
-        class="btn icon ghost"
+      </MacButton>
+      <MacButton
+        variant="ghost"
+        size="sm"
+        icon
         onclick={() => find.onGo(1)}
         disabled={!find.count}
         title={`下一处（${find.nextKey} / Enter）`}
+        ariaLabel="下一处"
       >
         <Icon name="chevron-right" size={11} />
-      </button>
-      <button
-        class="find-case"
-        class:on={find.caseSensitive}
+      </MacButton>
+      <MacButton
+        variant="ghost"
+        size="sm"
+        active={find.caseSensitive}
+        ariaPressed={find.caseSensitive}
+        class="find-case {find.caseSensitive ? 'on' : ''}"
         onclick={() => find.onToggleCase()}
         title="区分大小写"
       >
         Aa
-      </button>
+      </MacButton>
       <div class="find-sep"></div>
       <input
         class="find-input replace"
@@ -222,19 +232,21 @@
         placeholder="替换为（可留空）"
         spellcheck="false"
       />
-      <button class="btn tiny" onclick={() => find.onReplace()} disabled={!find.count || find.busy}>
+      <MacButton variant="secondary" size="sm" onclick={() => find.onReplace()} disabled={!find.count || find.busy}>
         替换
-      </button>
-      <button
-        class="btn tiny"
+      </MacButton>
+      <MacButton
+        variant="secondary"
+        size="sm"
         onclick={() => find.onSkip()}
         disabled={!find.count || find.busy}
         title="跳过这一处，本轮不再回到它（不修改文本）"
       >
         跳过
-      </button>
-      <button
-        class="btn tiny primary"
+      </MacButton>
+      <MacButton
+        variant="primary"
+        size="sm"
         onclick={() => find.onReplaceAll()}
         disabled={!find.count || find.busy}
         title={find.skipped
@@ -242,11 +254,11 @@
           : '替换全部匹配'}
       >
         {find.skipped ? '替换剩余' : '全部替换'}
-      </button>
+      </MacButton>
       <div class="tl-spacer"></div>
-      <button class="btn icon ghost" onclick={() => find.onClose()} title="关闭（Esc）">
+      <MacButton variant="ghost" size="sm" icon onclick={() => find.onClose()} title="关闭（Esc）" ariaLabel="关闭查找">
         <Icon name="close" size={11} />
-      </button>
+      </MacButton>
     </div>
   {/if}
 
@@ -420,6 +432,8 @@
     display: flex;
     flex-direction: column;
     margin: var(--sp-1) var(--sp-4) var(--sp-2);
+    border: 0;
+    box-shadow: var(--shadow-card);
     overflow: hidden;
   }
   .thead,
@@ -738,26 +752,9 @@
       display: none;
     }
   }
-  .find-case {
-    appearance: none;
-    border: 1px solid transparent;
-    background: transparent;
-    color: var(--text-3);
-    font: inherit;
-    font-size: 12px;
+  .find-bar :global(.find-case) {
     font-weight: 600;
-    height: 22px;
-    padding: 0 5px;
-    border-radius: 4px;
-    cursor: pointer;
-  }
-  .find-case:hover {
-    background: var(--fill-strong);
-  }
-  .find-case.on {
-    background: var(--accent-soft);
-    border-color: var(--accent-ring);
-    color: var(--accent-text);
+    padding: 0 6px;
   }
   .find-sep {
     width: 1px;

@@ -1,11 +1,6 @@
 <script lang="ts">
-  /**
-   * 本片专名词表抽屉 / 弹窗（润色 / 重排 / 翻译三页共用）。
-   *
-   * 修改即时落盘，提示词复制与自动 API 任务会自动带入这批词条。
-   */
   import Icon from '../Icon.svelte';
-  import { portal } from '../../lib/portal';
+  import { MacButton, ModalSheet } from '../ui';
   import type { GlossaryEntry } from '../../lib/api';
   import { glossary, parseBulkGlossary, saveGlossaryEntries } from '../../lib/glossary.svelte';
 
@@ -78,39 +73,13 @@
   }
 </script>
 
-<svelte:window
-  onkeydown={(e) => {
-    if (e.key === 'Escape' && glossary.open) close();
-  }}
-/>
-
-{#if glossary.open}
-  <button
-    class="gl-backdrop"
-    type="button"
-    use:portal
-    aria-label="关闭专名词表"
-    onclick={close}
-  ></button>
-  <section
-    class="gl-dialog"
-    use:portal
-    role="dialog"
-    aria-modal="true"
-    aria-label="本片专名词表"
-  >
-    <header class="gl-head">
-      <div class="gl-head-copy">
-        <h2 class="gl-title">本片专名词表</h2>
-        <p class="gl-sub">
-          按当前影片自动保存；复制提示词与自动 API 都会自动带入（润色 / 重排 / 翻译通用）。
-        </p>
-      </div>
-      <button class="gl-close" type="button" onclick={close} aria-label="关闭">
-        <Icon name="close" size={14} />
-      </button>
-    </header>
-
+<ModalSheet
+  bind:open={glossary.open}
+  title="本片专名词表"
+  subtitle="按当前影片自动保存；复制提示词与自动 API 都会自动带入（润色 / 重排 / 翻译通用）。"
+  width={680}
+>
+  <div class="gl-body">
     <div class="gl-add">
       <input
         class="gl-input"
@@ -140,21 +109,21 @@
           if (e.key === 'Enter') void addEntry();
         }}
       />
-      <button
-        class="btn primary sm"
-        type="button"
+      <MacButton
+        variant="primary"
+        size="sm"
         disabled={glossary.saving || !draftSrc.trim() || !draftDst.trim()}
         onclick={() => void addEntry()}
       >
         添加
-      </button>
-      <button
-        class="btn soft sm"
-        type="button"
+      </MacButton>
+      <MacButton
+        variant="secondary"
+        size="sm"
         onclick={() => (bulkOpen = !bulkOpen)}
       >
         {bulkOpen ? '收起批量' : '批量导入'}
-      </button>
+      </MacButton>
     </div>
 
     {#if bulkOpen}
@@ -168,14 +137,14 @@
         ></textarea>
         <div class="gl-bulk-foot">
           <span class="gl-hint">支持 -> / → / = / : / Tab 分隔，可用 | 备注</span>
-          <button
-            class="btn primary sm"
-            type="button"
+          <MacButton
+            variant="primary"
+            size="sm"
             disabled={glossary.saving || !bulkText.trim()}
             onclick={() => void importBulk()}
           >
             导入词条
-          </button>
+          </MacButton>
         </div>
       </div>
     {/if}
@@ -224,93 +193,36 @@
         {/each}
       {/if}
     </div>
+  </div>
 
-    <footer class="gl-foot">
+  {#snippet footer()}
+    <div class="gl-foot">
       <span class="gl-count">
         共 <b>{glossary.entries.length}</b> 条{glossary.saving ? ' · 保存中…' : ''}
       </span>
       <div class="gl-foot-actions">
         {#if glossary.entries.length}
-          <button
-            class="btn ghost sm danger"
-            type="button"
+          <MacButton
+            variant="destructive"
+            size="sm"
             disabled={glossary.saving}
             onclick={() => void clearAll()}
           >
             清空词表
-          </button>
+          </MacButton>
         {/if}
-        <button class="btn soft sm" type="button" onclick={close}>完成</button>
+        <MacButton variant="secondary" size="sm" onclick={close}>完成</MacButton>
       </div>
-    </footer>
-  </section>
-{/if}
+    </div>
+  {/snippet}
+</ModalSheet>
 
 <style>
-  .gl-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 80;
-    border: 0;
-    padding: 0;
-    margin: 0;
-    background: var(--scrim);
-  }
-  .gl-dialog {
-    position: fixed;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    z-index: 81;
-    width: min(680px, calc(100vw - 48px));
-    max-height: min(560px, calc(100vh - 64px));
+  .gl-body {
     display: flex;
     flex-direction: column;
     gap: var(--sp-3);
-    padding: var(--sp-5);
-    border-radius: var(--rad-panel);
-    background: var(--paper);
-    border: 1px solid var(--line);
-    box-shadow: var(--shadow-pop);
   }
-  .gl-head {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: var(--sp-3);
-  }
-  .gl-head-copy {
-    min-width: 0;
-  }
-  .gl-title {
-    margin: 0;
-    font-size: var(--fs-heading);
-    line-height: var(--lh-heading);
-    font-weight: 600;
-    color: var(--text);
-  }
-  .gl-sub {
-    margin: 2px 0 0;
-    font-size: 12px;
-    color: var(--text-2);
-  }
-  .gl-close {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    color: var(--text-3);
-    width: 26px;
-    height: 26px;
-    border-radius: var(--rad-control);
-    display: grid;
-    place-items: center;
-    cursor: default;
-  }
-  .gl-close:hover {
-    background: var(--fill);
-    color: var(--text);
-  }
-
   .gl-add {
     display: flex;
     align-items: center;
@@ -324,7 +236,7 @@
     border-radius: var(--rad-control);
     border: 1px solid var(--well-line);
     background: var(--well);
-    color: var(--text);
+    color: var(--ink);
     font: inherit;
     font-size: 12.5px;
     min-width: 0;
@@ -341,7 +253,7 @@
     background: var(--well-focus);
   }
   .gl-arrow {
-    color: var(--text-3);
+    color: var(--ink-3);
     font-size: 12px;
     flex: 0 0 auto;
   }
@@ -353,15 +265,15 @@
     padding: var(--sp-2);
     border-radius: var(--rad-card);
     background: var(--well);
-    border: 1px solid var(--line);
+    border: 0.5px solid var(--line-2);
   }
   .gl-bulk-box {
     width: 100%;
     resize: vertical;
     border: 1px solid var(--well-line);
     border-radius: var(--rad-control);
-    background: var(--canvas);
-    color: var(--text);
+    background: var(--surface);
+    color: var(--ink);
     font: inherit;
     font-family: var(--font-mono);
     font-size: 12px;
@@ -375,12 +287,12 @@
   }
   .gl-hint {
     font-size: var(--fs-label);
-    color: var(--text-3);
+    color: var(--ink-3);
   }
 
   .gl-list {
-    flex: 1;
     min-height: 140px;
+    max-height: 300px;
     overflow-y: auto;
     display: flex;
     flex-direction: column;
@@ -392,7 +304,7 @@
     text-align: center;
     border-radius: var(--rad-card);
     background: var(--well);
-    color: var(--text-3);
+    color: var(--ink-3);
     font-size: 12.5px;
   }
   .gl-row {
@@ -404,7 +316,7 @@
     appearance: none;
     border: 0;
     background: transparent;
-    color: var(--text-3);
+    color: var(--ink-3);
     width: 26px;
     height: 26px;
     border-radius: var(--rad-control);
@@ -419,16 +331,15 @@
   }
 
   .gl-foot {
+    width: 100%;
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-3);
-    padding-top: var(--sp-2);
-    border-top: 1px solid var(--line);
   }
   .gl-count {
     font-size: 12px;
-    color: var(--text-2);
+    color: var(--ink-2);
     font-variant-numeric: tabular-nums;
   }
   .gl-foot-actions {

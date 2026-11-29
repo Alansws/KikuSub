@@ -13,6 +13,7 @@
    */
   import Icon from '../Icon.svelte';
   import SelectionBar from '../SelectionBar.svelte';
+  import { MacButton } from '../ui';
   import { formatDuration, tc } from '../../lib/time';
 
   let {
@@ -83,14 +84,17 @@
 </script>
 
 <div class="transport">
-  <button
+  <MacButton
+    variant="secondary"
+    size="sm"
+    icon
     class="playbtn"
     onclick={ontogglePlay}
     title="播放 / 暂停（空格）"
-    aria-label={playing ? '暂停' : '播放'}
+    ariaLabel={playing ? '暂停' : '播放'}
   >
     <Icon name={playing ? 'pause' : 'play'} size={11} />
-  </button>
+  </MacButton>
   <span
     class="tp-time"
     title={fps ? `${fps.toFixed(3)} fps` : '未探测到帧率，逐帧按 30fps 步进'}
@@ -98,7 +102,15 @@
     {tc(time)}
   </span>
   {#if rate !== 1}
-    <button class="mini-text tp-rate" onclick={onresetRate} title="恢复 1×（⇧2）">{rate}×</button>
+    <MacButton
+      variant="ghost"
+      size="sm"
+      class="mini-text tp-rate"
+      onclick={onresetRate}
+      title="恢复 1×（⇧2）"
+    >
+      {rate}×
+    </MacButton>
   {/if}
   <div
     class="tp-track"
@@ -126,9 +138,17 @@
        润色 / 导出在顶栏，代理与原文 / 译文轨的导入删除在「⋯」里。 -->
   <div class="tl-sep"></div>
   <div class="zoom-group">
-    <button class="zbtn" onclick={() => onZoomAt(time, 1.5)} title="缩小波形" aria-label="缩小波形">
+    <MacButton
+      variant="ghost"
+      size="sm"
+      icon
+      class="zbtn"
+      onclick={() => onZoomAt(time, 1.5)}
+      title="缩小波形"
+      ariaLabel="缩小波形"
+    >
       <Icon name="minus" size={12} />
-    </button>
+    </MacButton>
     <input
       class="zoom-slider"
       type="range"
@@ -141,30 +161,35 @@
       title="波形缩放"
       aria-label="波形缩放"
     />
-    <button
+    <MacButton
+      variant="ghost"
+      size="sm"
+      icon
       class="zbtn"
       onclick={() => onZoomAt(time, 1 / 1.5)}
       title="放大波形（滚轮 / 捏合同效）"
-      aria-label="放大波形"
+      ariaLabel="放大波形"
     >
       <Icon name="plus" size={12} />
-    </button>
+    </MacButton>
     <span class="zoom-x">{zoomX >= 10 ? Math.round(zoomX) : zoomX.toFixed(1)}×</span>
   </div>
-  <button class="mini-text" onclick={onFit} title="显示全片">全景</button>
-  <button class="mini-text" onclick={onFocusPlayhead} title="聚焦到播放头并放大">聚焦</button>
+  <MacButton variant="ghost" size="sm" class="mini-text" onclick={onFit} title="显示全片">全景</MacButton>
+  <MacButton variant="ghost" size="sm" class="mini-text" onclick={onFocusPlayhead} title="聚焦到播放头并放大">聚焦</MacButton>
   <div class="grow"></div>
-  <button
-    class="follow-pill"
-    class:on={follow}
-    aria-pressed={follow}
+  <MacButton
+    variant="ghost"
+    size="sm"
+    active={follow}
+    ariaPressed={follow}
+    class="follow-pill {follow ? 'on' : ''}"
     onclick={onToggleFollow}
     title={follow
       ? '跟随中：播放与跳转时保持播放头在视窗内；缩放/平移不会关闭它'
       : '开启后，播放或跳转字幕时波形会跟随播放头'}
   >
     <i></i>{follow ? '跟随中' : '跟随'}
-  </button>
+  </MacButton>
 
   <SelectionBar
     {selection}
@@ -195,21 +220,14 @@
     margin-top: var(--sp-1);
     padding: 0 var(--sp-4);
   }
-  .playbtn {
+  .transport :global(.playbtn) {
     width: 24px;
     height: 24px;
     flex: 0 0 24px;
     padding: 0;
-    border-radius: 50%;
-    border: 1px solid var(--line);
-    background: var(--raise);
-    color: var(--ink);
-    display: grid;
-    place-items: center;
-    cursor: default;
-    transition: border-color var(--dur) var(--ease), color var(--dur) var(--ease);
+    border-radius: var(--rad-pill);
   }
-  .playbtn:hover {
+  .transport :global(.playbtn:hover) {
     border-color: var(--accent-line);
     color: var(--accent);
   }
@@ -232,10 +250,10 @@
     min-width: 38px;
     text-align: right;
   }
-  .tp-rate {
+  .transport :global(.tp-rate) {
     height: 18px;
     padding: 0 var(--sp-1);
-    color: var(--accent);
+    color: var(--accent-text);
     font-size: 11px;
     font-variant-numeric: tabular-nums;
   }
@@ -314,25 +332,11 @@
     gap: var(--sp-1);
     flex: 0 0 auto;
   }
-  .zbtn {
+  .transport :global(.zbtn) {
     flex: 0 0 20px;
     width: 20px;
     height: 20px;
     padding: 0;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--ink-2);
-    font-size: 14px;
-    line-height: 1;
-    display: grid;
-    place-items: center;
-    cursor: default;
-    transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
-  }
-  .zbtn:hover {
-    background: var(--line-2);
-    color: var(--ink);
   }
   .zoom-slider {
     appearance: none;
@@ -341,7 +345,7 @@
     background: transparent;
     cursor: default;
   }
-  /* 和播放进度同一种滑块语言：已选段实心 accent + 实心拇指 */
+  /* 和播放进度同一种滑块语言：已选段实心 accent + 凹槽轨道 */
   .zoom-slider::-webkit-slider-runnable-track {
     height: 4px;
     border-radius: 2px;
@@ -373,62 +377,37 @@
     text-align: right;
     font-family: var(--font-mono);
   }
-  .mini-text {
+  .transport :global(.mini-text) {
     flex: 0 0 auto;
-    height: 24px;
     padding: 0 7px;
-    border: 0;
-    border-radius: var(--rad-control);
-    background: transparent;
-    color: var(--ink-2);
-    font: inherit;
-    font-size: 12px;
-    white-space: nowrap;
-    cursor: default;
-    transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
-  }
-  .mini-text:hover {
-    background: var(--line-2);
-    color: var(--ink);
   }
   .grow {
     flex: 1;
   }
   /* 跟随是「开关」，不是「选中项」：开 = 白色凸起胶囊（分段控件同一套语法）+
      一颗蓝点，关 = 透明 + 灰点。蓝底只在主操作上，这里不涂。 */
-  .follow-pill {
+  .transport :global(.follow-pill) {
     flex: 0 0 auto;
-    height: 24px;
-    white-space: nowrap;
-    display: inline-flex;
-    align-items: center;
     gap: 5px;
     padding: 0 var(--sp-2);
-    border: 0;
-    border-radius: var(--rad-control);
-    background: transparent;
-    color: var(--ink-3);
-    font: inherit;
     font-size: 11.5px;
-    font-weight: 500;
-    cursor: default;
-    transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+    color: var(--ink-3);
   }
-  .follow-pill i {
+  .transport :global(.follow-pill i) {
     width: 5px;
     height: 5px;
     border-radius: 50%;
     background: var(--ink-muted);
   }
-  .follow-pill:hover {
+  .transport :global(.follow-pill:hover) {
     color: var(--ink-2);
   }
-  .follow-pill.on {
-    background: var(--seg-thumb);
+  .transport :global(.follow-pill.on) {
+    background: var(--raise);
     color: var(--ink);
-    box-shadow: var(--seg-thumb-shadow);
+    box-shadow: var(--shadow-seg);
   }
-  .follow-pill.on i {
+  .transport :global(.follow-pill.on i) {
     background: var(--accent);
   }
   .tl-spacer {

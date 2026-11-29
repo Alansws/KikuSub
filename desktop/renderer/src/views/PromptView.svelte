@@ -1,13 +1,7 @@
 <script lang="ts">
-  /**
-   * 提示词库。
-   *
-   * 一个模板一张卡片：单击选中、双击就地编辑。复制时服务端把当前字幕的 SRT
-   * 填进 {{SRT}}（没有占位符就自动追加），结果和旧版「复制提示词」完全同一条链路。
-   */
   import { tick } from 'svelte';
   import Icon from '../components/Icon.svelte';
-  import PageHeader from '../components/PageHeader.svelte';
+  import { InfoTooltip, InsetGroup, InsetRow, MacButton } from '../components/ui';
   import { copyPromptTemplateForCategory } from '../lib/aiWorkspace.svelte';
   import {
     createPromptTemplate,
@@ -21,46 +15,43 @@
     selectPromptTemplate,
     type PromptCategory,
   } from '../lib/promptStore.svelte';
-  import { app, setView, toast } from '../lib/store.svelte';
+  import { app, toast } from '../lib/store.svelte';
 
-  const CATEGORIES: { id: PromptCategory; label: string; hint: string; group: string }[] = [
+  const CATEGORIES: { id: PromptCategory; label: string; hint: string; vars: string[] }[] = [
     {
       id: 'polish_single',
       label: '单源润色',
-      group: '润色',
       hint: '使用 {{SRT}}；只修正识别错误，不改写风格，条数与时间轴不动。',
+      vars: ['{{SRT}}', '{{RANGE_HINT}}'],
     },
     {
       id: 'polish_dual',
       label: '双源润色',
-      group: '润色',
       hint: '使用 {{SRT_A}} / {{SRT_B}}；以 A 为骨架，参考 B 修正错听与漏字。',
+      vars: ['{{SRT_A}}', '{{SRT_B}}', '{{RANGE_HINT}}'],
     },
     {
       id: 'reshape_single',
       label: '断句重排·单源',
-      group: '断句重排',
       hint: '使用 {{SRT}}；允许改条数与时间码，输出一整份新 SRT。',
+      vars: ['{{SRT}}', '{{RANGE_HINT}}'],
     },
     {
       id: 'reshape_dual',
       label: '断句重排·双源',
-      group: '断句重排',
       hint: '使用 {{SRT_A}} / {{SRT_B}}；以 A 为底稿，用 B 补漏，允许改条数与时间码。',
+      vars: ['{{SRT_A}}', '{{SRT_B}}', '{{RANGE_HINT}}'],
     },
     {
       id: 'translate',
       label: '翻译',
-      group: '翻译',
       hint: '使用 {{SRT}} / {{LANG}}；只在原文定稿后使用。',
+      vars: ['{{SRT}}', '{{LANG}}'],
     },
   ];
 
   let category = $state<PromptCategory>('translate');
-  const activeCategory = $derived(CATEGORIES.find((item) => item.id === category) ?? CATEGORIES[2]);
-  const items = $derived(promptItemsFor(category));
-  const selectedId = $derived(promptSelectedId(category));
-
+  let viewedId = $state('');
   let editingId = $state('');
   let draftName = $state('');
   let draftDescription = $state('');
@@ -68,14 +59,22 @@
   let saving = $state(false);
   let editorEl = $state<HTMLTextAreaElement | null>(null);
   let wasConnected = false;
-  /** 哪些卡片的模板正文已经「展开全文」 */
-  let expanded = $state<Record<string, boolean>>({});
 
-  function toggleExpand(id: string) {
-    expanded = { ...expanded, [id]: !expanded[id] };
-  }
-
+  const activeCategory = $derived(CATEGORIES.find((item) => item.id === category) ?? CATEGORIES[4]);
+  const items = $derived(promptItemsFor(category));
+  const selectedId = $derived(promptSelectedId(category));
   const isNew = $derived(editingId === '__new__');
+
+  const viewedItem = $derived.by(() => {
+    if (isNew) return null;
+    return (
+      items.find((item) => item.id === viewedId) ??
+      items.find((item) => item.id === selectedId) ??
+      items[0] ??
+      null
+    );
+  });
+
   const editingItem = $derived(
     isNew ? null : (prompts.items.find((item) => item.id === editingId) ?? null),
   );
@@ -91,6 +90,46 @@
     wasConnected = true;
     void loadPrompts(true);
   });
+
+  // 保证当前分类下始终有一个有效的预览项
+  $effect(() => {
+    if (isNew) return;
+    if (!items.length) {
+      viewedId = '';
+      return;
+    }
+    if (!items.some((i) => i.id === viewedId)) {
+      viewedId = items.find((i) => i.id === selectedId)?.id ?? items[0].id;
+    }
+  });
+
+  function tokenParts(text: string): { text: string; isVar: boolean }[] {
+    if (!text) return [];
+    const parts: { text: string; isVar: boolean }[] = [];
+    const re = /(\{\{[A-Z0-9_]+\}\})/g;
+    let last = 0;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(text)) !== null) {
+      if (m.index > last) {
+        parts.push({ text: text.slice(last, m.index), isVar: false });
+      }
+      parts.push({ text: m[1], isVar: true });
+      last = m.index + m[0].length;
+    }
+    if (last < text.length) {
+      parts.push({ text: text.slice(last), isVar: false });
+    }
+    return parts;
+  }
+
+  function extractVars(text: string): string[] {
+    const found = new Set<string>();
+    const matches = text.match(/\{\{[A-Z0-9_]+\}\}/g);
+    if (matches) {
+      for (const m of matches) found.add(m);
+    }
+    return [...found];
+  }
 
   async function beginEdit(id: string) {
     if (id === '__new__') {
@@ -111,6 +150,7 @@
       const item = prompts.items.find((entry) => entry.id === id);
       if (!item) return;
       editingId = id;
+      viewedId = id;
       draftName = item.name;
       draftDescription = item.description;
       draftContent = item.content;
@@ -142,6 +182,7 @@
         );
         if (created) {
           editingId = '';
+          viewedId = created;
           await selectPromptTemplate(created, category);
         }
       } else if (editingItem) {
@@ -187,10 +228,26 @@
     await copyPromptTemplateForCategory(itemId, category);
   }
 
-  function switchCategory(next: PromptCategory) {
-    if (next === category) return;
-    if (editingId) cancelEdit();
-    category = next;
+  function selectItem(cat: PromptCategory, itemId: string) {
+    if (editingId && editingId !== itemId) cancelEdit();
+    category = cat;
+    viewedId = itemId;
+  }
+
+  function insertVar(token: string) {
+    if (!editorEl) {
+      draftContent += token;
+      return;
+    }
+    const start = editorEl.selectionStart ?? draftContent.length;
+    const end = editorEl.selectionEnd ?? draftContent.length;
+    draftContent = draftContent.slice(0, start) + token + draftContent.slice(end);
+    void tick().then(() => {
+      if (!editorEl) return;
+      editorEl.focus();
+      const pos = start + token.length;
+      editorEl.setSelectionRange(pos, pos);
+    });
   }
 
   function onKey(e: KeyboardEvent) {
@@ -202,539 +259,690 @@
       cancelEdit();
     }
   }
-
-  /** 折叠时只显示开头几行，由 CSS 渐隐；展开后显示全文（超长时卡片内部滚动）。 */
-  function preview(text: string) {
-    const lines = text.split('\n');
-    return lines.slice(0, 40).join('\n');
-  }
 </script>
 
-<div class="prompts">
-  <PageHeader
-    title="提示词库"
-    subtitle={'单击选中、双击编辑；复制时自动填入当前字幕与目标语种。'}
-  >
-    <span class="cue-meta">{app.cues.length} 条字幕</span>
-    <button class="btn ghost" onclick={() => setView('polish')} title="回到锁轴润色（⌘5）">
-      <Icon name="doc" size={11} />锁轴润色
-    </button>
-    <button class="btn ghost" onclick={() => setView('reshape')} title="回到重排润色（⌘6）">
-      <Icon name="split" size={11} />重排润色
-    </button>
-    <button class="btn ghost" onclick={() => setView('translate')} title="回到双语翻译">
-      <Icon name="quote" size={11} />双语翻译
-    </button>
-    <button class="btn primary" onclick={() => beginEdit('__new__')} disabled={Boolean(editingId)}>
-      <Icon name="plus" size={11} />新建模板
-    </button>
-  </PageHeader>
-
-  <div class="tabs" role="tablist" aria-label="提示词分类">
-    {#each CATEGORIES as item, index (item.id)}
-      {#if index > 0 && CATEGORIES[index - 1].group !== item.group}
-        <span class="tab-gap" aria-hidden="true"></span>
-      {/if}
-      <button
-        role="tab"
-        aria-selected={category === item.id}
-        class="tab"
-        class:on={category === item.id}
-        onclick={() => switchCategory(item.id)}
+<div class="split-root">
+  <!-- 左侧 Master 源列表 -->
+  <aside class="master" aria-label="提示词模板分类与列表">
+    <div class="master-head">
+      <div class="master-titles">
+        <h1 class="master-title">提示词库</h1>
+        <span class="cue-count">{app.cues.length} 条字幕</span>
+      </div>
+      <MacButton
+        variant="primary"
+        size="sm"
+        onclick={() => beginEdit('__new__')}
+        disabled={Boolean(editingId)}
+        title="新建提示词模板"
       >
-        {item.label}
-        <span class="tab-count">{promptItemsFor(item.id).length}</span>
-      </button>
-    {/each}
-    <span class="tab-hint">{activeCategory.hint}</span>
-  </div>
-
-  {#if prompts.error}
-    <div class="note err"><Icon name="warn" size={12} /><span>{prompts.error}</span></div>
-  {/if}
-
-  {#if prompts.loading && !prompts.items.length}
-    <div class="loading">正在读取提示词模板…</div>
-  {:else if !items.length}
-    <div class="empty">
-      <Icon name="doc" size={22} />
-      <div>还没有提示词模板</div>
-      <button class="btn primary" onclick={() => beginEdit('__new__')}>新建一个</button>
+        <Icon name="plus" size={11} />新建
+      </MacButton>
     </div>
-  {:else}
-    <div class="grid">
-      {#each items as item (item.id)}
-        <article
-          class="card"
-          class:selected={item.id === selectedId}
-          class:editing={editingId === item.id}
-          onclick={() => {
-            if (!editingId) void selectPromptTemplate(item.id, category);
-          }}
-          ondblclick={(e) => {
-            e.preventDefault();
-            if (!editingId) void beginEdit(item.id);
-          }}
-          role="button"
-          tabindex="0"
-          onkeydown={(e) => {
-            if (e.key === 'Enter' && !editingId) void selectPromptTemplate(item.id, category);
-            if (e.key === 'F2' && !editingId) void beginEdit(item.id);
-          }}
-          title="单击选中；双击编辑"
-        >
-          <div class="card-top">
-            <div class="card-name">
-              <b>{item.name}</b>
-              {#if item.id === selectedId}
-                <span class="badge">使用中</span>
-              {:else if item.builtin}
-                <span class="tag">内置</span>
-              {/if}
-            </div>
-            <div class="card-ops" onclick={(e) => e.stopPropagation()}>
-              {#if editingId !== item.id}
-                <button class="link" onclick={() => beginEdit(item.id)}>编辑</button>
-                {#if item.builtin}
-                  <button class="link muted" onclick={() => reset(item.id)}>恢复</button>
-                {:else}
-                  <button class="link danger" onclick={() => remove(item.id)}>删除</button>
-                {/if}
-              {/if}
-            </div>
+
+    <div class="master-scroll">
+      {#each CATEGORIES as cat (cat.id)}
+        {@const catItems = promptItemsFor(cat.id)}
+        {@const catSelected = promptSelectedId(cat.id)}
+        <div class="cat-group">
+          <div class="cat-head" class:active={category === cat.id}>
+            <button
+              type="button"
+              class="cat-btn"
+              onclick={() => {
+                if (editingId) cancelEdit();
+                category = cat.id;
+              }}
+            >
+              <span class="cat-label">{cat.label}</span>
+              <span class="cat-count">{catItems.length}</span>
+            </button>
+            <InfoTooltip text={cat.hint} placement="right" />
           </div>
 
-          {#if editingId === item.id}
-            <div class="editor" onclick={(e) => e.stopPropagation()}>
-              <label>
-                <span>名称</span>
-                <input bind:value={draftName} maxlength="60" spellcheck="false" />
-              </label>
-              <label>
-                <span>说明</span>
-                <input
-                  bind:value={draftDescription}
-                  maxlength="200"
-                  spellcheck="false"
-                  placeholder="一句话说明这个模板的用途"
-                />
-              </label>
-              <label>
-                <span>模板内容</span>
-                <textarea
-                  bind:this={editorEl}
-                  bind:value={draftContent}
-                  spellcheck="false"
-                  onkeydown={onKey}
-                ></textarea>
-              </label>
-              <div class="editor-foot">
-                <span class="hint">
-                  占位符：<code>&#123;&#123;SRT&#125;&#125;</code> 当前字幕 · <code>&#123;&#123;LANG&#125;&#125;</code> 目标语种。
-                  没有 <code>&#123;&#123;SRT&#125;&#125;</code> 时自动追加到末尾。
-                </span>
-                <div class="editor-actions">
-                  <button class="btn ghost" onclick={cancelEdit}>取消</button>
-                  <button class="btn primary" onclick={saveEdit} disabled={saving}>
-                    {saving ? '保存中…' : '保存模板'}
-                  </button>
+          <div class="tpl-list">
+            {#each catItems as item (item.id)}
+              {@const isViewed = !isNew && category === cat.id && viewedItem?.id === item.id}
+              {@const isActive = item.id === catSelected}
+              <button
+                type="button"
+                class="tpl-item"
+                class:viewed={isViewed}
+                onclick={() => selectItem(cat.id, item.id)}
+                ondblclick={() => {
+                  selectItem(cat.id, item.id);
+                  void beginEdit(item.id);
+                }}
+              >
+                <div class="tpl-top">
+                  <span class="tpl-name">{item.name}</span>
+                  {#if isActive}
+                    <span class="badge active">使用中</span>
+                  {:else if item.builtin}
+                    <span class="badge">内置</span>
+                  {/if}
+                </div>
+                {#if item.description}
+                  <div class="tpl-sub">{item.description}</div>
+                {/if}
+              </button>
+            {/each}
+
+            {#if isNew && category === cat.id}
+              <div class="tpl-item viewed">
+                <div class="tpl-top">
+                  <span class="tpl-name">{draftName || '新模板'}</span>
+                  <span class="badge active">未保存</span>
                 </div>
               </div>
-            </div>
-          {:else}
-            {#if item.description}
-              <p class="desc">{item.description}</p>
             {/if}
-            <pre class="preview" class:expanded={expanded[item.id]}>{preview(item.content) || '（空模板）'}</pre>
-            <div class="card-foot">
-              <button
-                class="link expand"
-                onclick={(e) => {
-                  e.stopPropagation();
-                  toggleExpand(item.id);
-                }}
-                title={expanded[item.id] ? '收起模板正文' : '展开模板全文'}
-              >
-                {expanded[item.id] ? '收起' : '展开全文'}
-              </button>
-              <span class="chars">{item.content.length.toLocaleString()} 字符</span>
-              <div class="spacer"></div>
-              {#if item.id !== selectedId}
-                <button class="btn tiny" onclick={(e) => { e.stopPropagation(); void selectPromptTemplate(item.id, category); }}>
-                  设为当前
-                </button>
-              {/if}
-              <button
-                class="btn tiny primary"
-                onclick={(e) => { e.stopPropagation(); void copy(item.id); }}
-                disabled={!canCopy}
-                title={canCopy ? '把当前字幕填进这个模板并复制' : '导入并转写字幕后才能复制'}
-              >
-                <Icon name="export" size={10} />复制提示词
-              </button>
-            </div>
-          {/if}
-        </article>
+          </div>
+        </div>
       {/each}
+    </div>
+  </aside>
 
-      {#if isNew}
-        <article class="card editing new">
-          <div class="card-top">
-            <div class="card-name"><b>新模板</b><span class="tag">未保存</span></div>
-            <div class="card-ops" onclick={(e) => e.stopPropagation()}>
-              <button class="link" onclick={cancelEdit}>取消</button>
-            </div>
-          </div>
-          <div class="editor" onclick={(e) => e.stopPropagation()}>
-            <label>
-              <span>名称</span>
-              <input bind:value={draftName} maxlength="60" spellcheck="false" />
-            </label>
-            <label>
-              <span>说明</span>
-              <input bind:value={draftDescription} maxlength="200" spellcheck="false" />
-            </label>
-            <label>
-              <span>模板内容</span>
-              <textarea
-                bind:this={editorEl}
-                bind:value={draftContent}
+  <!-- 右侧 Detail 详情与编辑器 -->
+  <section class="detail" aria-label="模板详情">
+    {#if prompts.error}
+      <div class="err-bar">
+        <Icon name="warn" size={12} />
+        <span>{prompts.error}</span>
+      </div>
+    {/if}
+
+    {#if isNew || editingItem}
+      <header class="detail-bar">
+        <div class="detail-titles">
+          <span class="detail-cat">{activeCategory.label}</span>
+          <span class="detail-sep" aria-hidden="true">/</span>
+          <h2 class="detail-name">{isNew ? '新建模板' : draftName || editingItem?.name}</h2>
+          <span class="badge">编辑中</span>
+        </div>
+        <div class="detail-ops">
+          <MacButton variant="ghost" size="sm" onclick={cancelEdit}>取消</MacButton>
+          <MacButton variant="primary" size="sm" onclick={saveEdit} disabled={saving}>
+            {saving ? '保存中…' : '保存模板'}
+          </MacButton>
+        </div>
+      </header>
+
+      <div class="detail-scroll">
+        <div class="detail-col">
+          <InsetGroup title="模板信息">
+            <InsetRow label="名称">
+              <input
+                class="meta-input"
+                bind:value={draftName}
+                maxlength="60"
                 spellcheck="false"
-                onkeydown={onKey}
-              ></textarea>
-            </label>
-            <div class="editor-foot">
-              <span class="hint">保存后会自动选中它。</span>
-              <div class="editor-actions">
-                <button class="btn ghost" onclick={cancelEdit}>取消</button>
-                <button class="btn primary" onclick={saveEdit} disabled={saving}>
-                  {saving ? '保存中…' : '保存模板'}
-                </button>
+                placeholder="输入模板名称"
+              />
+            </InsetRow>
+            <InsetRow label="说明">
+              <input
+                class="meta-input"
+                bind:value={draftDescription}
+                maxlength="200"
+                spellcheck="false"
+                placeholder="一句话说明这个模板的用途"
+              />
+            </InsetRow>
+          </InsetGroup>
+
+          <div class="editor-card">
+            <div class="editor-toolbar">
+              <span class="et-label">插入变量</span>
+              <div class="var-actions">
+                {#each activeCategory.vars as v (v)}
+                  <button type="button" class="var-btn" onclick={() => insertVar(v)}>
+                    {v}
+                  </button>
+                {/each}
               </div>
+              <span class="et-chars">{draftContent.length.toLocaleString()} 字符</span>
+            </div>
+            <textarea
+              class="editor-ta"
+              bind:this={editorEl}
+              bind:value={draftContent}
+              spellcheck="false"
+              onkeydown={onKey}
+            ></textarea>
+            <div class="editor-foot">
+              <span>快捷键：⌘↵ 保存 · Esc 取消；未含字幕变量时复制会自动追加到末尾。</span>
             </div>
           </div>
-        </article>
-      {/if}
-    </div>
+        </div>
+      </div>
+    {:else if prompts.loading && !prompts.items.length}
+      <div class="detail-empty">正在读取提示词模板…</div>
+    {:else if !viewedItem}
+      <div class="detail-empty">
+        <Icon name="doc" size={24} />
+        <div class="de-title">该分类还没有提示词模板</div>
+        <MacButton variant="primary" size="md" onclick={() => beginEdit('__new__')}>
+          <Icon name="plus" size={12} />新建模板
+        </MacButton>
+      </div>
+    {:else}
+      {@const isCurrent = viewedItem.id === selectedId}
+      {@const usedVars = extractVars(viewedItem.content)}
+      <header class="detail-bar">
+        <div class="detail-titles">
+          <span class="detail-cat">{activeCategory.label}</span>
+          <span class="detail-sep" aria-hidden="true">/</span>
+          <h2 class="detail-name">{viewedItem.name}</h2>
+          {#if isCurrent}
+            <span class="badge active">使用中</span>
+          {:else if viewedItem.builtin}
+            <span class="badge">内置</span>
+          {/if}
+        </div>
+        <div class="detail-ops">
+          {#if !isCurrent}
+            <MacButton
+              variant="secondary"
+              size="sm"
+              onclick={() => void selectPromptTemplate(viewedItem.id, category)}
+            >
+              设为当前
+            </MacButton>
+          {/if}
+          <MacButton
+            variant="secondary"
+            size="sm"
+            onclick={() => beginEdit(viewedItem.id)}
+          >
+            <Icon name="pencil" size={11} />编辑
+          </MacButton>
+          {#if viewedItem.builtin}
+            <MacButton
+              variant="ghost"
+              size="sm"
+              onclick={() => void reset(viewedItem.id)}
+            >
+              恢复内置
+            </MacButton>
+          {:else}
+            <MacButton
+              variant="destructive"
+              size="sm"
+              onclick={() => void remove(viewedItem.id)}
+            >
+              删除
+            </MacButton>
+          {/if}
+          <MacButton
+            variant="primary"
+            size="sm"
+            onclick={() => void copy(viewedItem.id)}
+            disabled={!canCopy}
+            title={canCopy ? '把当前字幕填进这个模板并复制' : '导入并转写字幕后才能复制'}
+          >
+            <Icon name="copy" size={11} />复制提示词
+          </MacButton>
+        </div>
+      </header>
 
-    <div class="footnote">
-      复制出来的提示词可以粘到任意聊天窗，再把模型回复的 SRT 粘回对应的「润色」或「翻译」页逐条对照。
-      三个分类互不混杂：润色只读自己的分类，翻译只读翻译分类。
-    </div>
-  {/if}
+      <div class="detail-scroll">
+        <div class="detail-col">
+          <InsetGroup>
+            <InsetRow label="用途说明">
+              <span class="row-val">{viewedItem.description || '未填写说明'}</span>
+            </InsetRow>
+            <InsetRow label="字符规模">
+              <span class="row-val mono">{viewedItem.content.length.toLocaleString()} 字符</span>
+            </InsetRow>
+            {#if usedVars.length}
+              <InsetRow label="占位变量" info="复制时自动替换为当前字幕内容与目标语种">
+                <div class="var-pills">
+                  {#each usedVars as v (v)}
+                    <span class="var-pill">{v}</span>
+                  {/each}
+                </div>
+              </InsetRow>
+            {/if}
+          </InsetGroup>
+
+          <div
+            class="prompt-card"
+            role="region"
+            aria-label="提示词正文预览"
+            ondblclick={() => void beginEdit(viewedItem.id)}
+            title="双击进入编辑"
+          >
+            <div class="prompt-head">
+              <span>Prompt 正文</span>
+              <span class="prompt-tip">双击正文可编辑</span>
+            </div>
+            <div class="prompt-body">
+              {#if viewedItem.content}
+                {#each tokenParts(viewedItem.content) as part, idx (idx)}
+                  {#if part.isVar}
+                    <span class="var-pill inline">{part.text}</span>
+                  {:else}
+                    <span>{part.text}</span>
+                  {/if}
+                {/each}
+              {:else}
+                <span class="muted">（空模板）</span>
+              {/if}
+            </div>
+          </div>
+        </div>
+      </div>
+    {/if}
+  </section>
 </div>
 
 <style>
-  .prompts {
+  .split-root {
+    flex: 1;
+    min-height: 0;
+    height: 100%;
+    display: flex;
+    background: var(--canvas);
+    overflow: hidden;
+  }
+
+  /* 左侧 Master 列表 */
+  .master {
+    width: 264px;
+    flex: 0 0 264px;
+    border-right: 0.5px solid var(--line);
+    background: var(--bg-inspector);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .master-head {
+    flex: 0 0 46px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: 0 var(--sp-3);
+    border-bottom: 0.5px solid var(--line-2);
+  }
+  .master-titles {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+  .master-title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .cue-count {
+    font-size: 11px;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .master-scroll {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    /* 单栏页面共用的页面骨架：24px 左右内边距 + 1040 内容列。
-       2026-11-26：从「左对齐」改成**居中**——大窗口下原来右侧会甩出一大块空白，
-       看起来像内容被贴死在左缘。统一 max-width + 居中后，所有单栏页面在同一
-       窗口宽度下仍然共享同一条左缘（谁都不用自己发明 1120 / 1000 / 960）。 */
-    padding: var(--sp-8) var(--sp-6) var(--sp-12);
-    display: grid;
-    grid-template-columns: minmax(0, var(--measure-page));
-    justify-content: center;
-    align-content: start;
+    padding: var(--sp-2);
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
   }
-  .tabs {
+
+  .cat-group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .cat-head {
     display: flex;
     align-items: center;
     gap: var(--sp-1);
-    margin-bottom: var(--sp-3);
-    padding-bottom: var(--sp-2);
-    border-bottom: 1px solid var(--separator-soft);
-    flex-wrap: wrap;
+    padding: 2px var(--sp-2);
   }
-  .tab {
+  .cat-btn {
+    appearance: none;
     border: 0;
     background: transparent;
-    color: var(--text-2);
     font: inherit;
-    font-size: 13px;
-    padding: 5px 11px;
-    border-radius: 7px;
-    cursor: pointer;
     display: inline-flex;
     align-items: center;
     gap: 6px;
+    padding: 0;
+    color: var(--ink-3);
+    cursor: default;
   }
-  .tab:hover {
-    background: var(--fill);
+  .cat-head.active .cat-btn {
+    color: var(--ink-2);
   }
-  .tab.on {
-    background: var(--accent-soft);
-    color: var(--accent);
-    font-weight: 500;
-  }
-  .tab-gap {
-    width: 1px;
-    height: 16px;
-    flex: 0 0 1px;
-    background: var(--separator);
-    margin: 0 2px;
-    align-self: center;
-  }
-  .tab-count {
+  .cat-label {
     font-size: 11px;
-    color: var(--text-3);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+  .cat-count {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
     font-variant-numeric: tabular-nums;
+    opacity: 0.8;
   }
-  .tab.on .tab-count {
-    color: var(--accent);
-  }
-  .tab-hint {
-    margin-left: auto;
-    font-size: 12px;
-    color: var(--text-3);
-  }
-  .hint code {
-    font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-    font-size: 12px;
-    padding: 1px var(--sp-1);
-    border-radius: 4px;
-    background: var(--fill);
-  }
-  .cue-meta {
-    font-size: 12px;
-    color: var(--text-3);
-    font-variant-numeric: tabular-nums;
-  }
-  .grid {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
-    gap: 14px;
-  }
-  /* 模板卡：台面上的一块凹陷填充（无描边）。白台面上再叠白卡是这次要消灭的那层。 */
-  .card {
-    border: 1px solid transparent;
-    border-radius: 12px;
-    background: var(--well);
-    padding: var(--sp-4) var(--sp-4) var(--sp-3);
+
+  .tpl-list {
     display: flex;
     flex-direction: column;
-    min-height: 220px;
-    transition: border-color 160ms var(--ease), box-shadow 160ms var(--ease),
-      transform 160ms var(--ease);
-    cursor: pointer;
-    min-width: 0;
+    gap: 2px;
   }
-  .card:hover {
-    background: var(--well-hover);
+  .tpl-item {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    width: 100%;
+    padding: 7px 10px;
+    border-radius: var(--rad-control);
+    text-align: left;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    cursor: default;
+    transition: background var(--dur-fast) var(--ease);
   }
-  .card.selected {
-    border-color: var(--accent-line);
+  .tpl-item:hover {
+    background: var(--fill);
+  }
+  .tpl-item.viewed {
     background: var(--accent-soft);
   }
-  .card.editing {
-    cursor: default;
-    border-color: var(--accent);
-  }
-  .card.new {
-    border-style: dashed;
-    border-color: var(--line);
-  }
-  .card-top {
+
+  .tpl-top {
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
-    margin-bottom: var(--sp-2);
-  }
-  .card-name {
-    display: flex;
-    align-items: baseline;
-    gap: 7px;
+    justify-content: space-between;
+    gap: 6px;
     min-width: 0;
   }
-  .card-name b {
-    font-size: var(--fs-heading);
-    font-weight: 600;
+  .tpl-name {
+    font-size: 12.5px;
+    font-weight: 550;
+    color: var(--ink);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .tpl-sub {
+    font-size: 11px;
+    color: var(--ink-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .badge {
-    font-size: 12px;
-    padding: 1px 7px;
-    border-radius: 999px;
+    flex: 0 0 auto;
+    font-size: 10.5px;
+    line-height: 16px;
+    padding: 0 6px;
+    border-radius: var(--rad-pill);
+    background: var(--well);
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+  .badge.active {
     background: var(--accent-soft);
-    color: var(--accent);
-    white-space: nowrap;
+    color: var(--accent-text);
+    font-weight: 550;
   }
-  .tag {
-    font-size: 12px;
-    color: var(--text-3);
-    padding: 1px 5px;
-    border-radius: 4px;
-    background: var(--fill);
-    white-space: nowrap;
-  }
-  .card-ops {
-    margin-left: auto;
+
+  /* 右侧 Detail */
+  .detail {
+    flex: 1;
+    min-width: 0;
     display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--canvas);
+  }
+  .err-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: var(--sp-2) var(--sp-5);
+    background: var(--danger-soft);
+    color: var(--danger);
+    font-size: 12px;
+  }
+
+  .detail-bar {
+    flex: 0 0 46px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    padding: 0 var(--sp-5);
+    border-bottom: 0.5px solid var(--line-2);
+    background: var(--canvas);
+  }
+  .detail-titles {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+  .detail-cat {
+    font-size: 12px;
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+  .detail-sep {
+    font-size: 12px;
+    color: var(--ink-3);
+    opacity: 0.6;
+  }
+  .detail-name {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .detail-ops {
+    display: flex;
+    align-items: center;
     gap: var(--sp-2);
     flex: 0 0 auto;
   }
-  .link {
-    border: 0;
-    background: transparent;
-    color: var(--accent);
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-    padding: 2px 3px;
-  }
-  .link.muted {
-    color: var(--text-3);
-  }
-  .link.danger {
-    color: var(--danger);
-  }
-  .desc {
-    margin: 0 0 var(--sp-2);
-    font-size: 13px;
-    line-height: 1.7;
-    color: var(--text-2);
-  }
-  .preview {
+
+  .detail-scroll {
     flex: 1;
-    margin: 0;
-    font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-    font-size: 13px;
-    line-height: 1.7;
-    color: var(--text-2);
-    white-space: pre-wrap;
-    word-break: break-word;
-    /* 收起时按整行截断并带省略号，不再用渐隐切穿字身 */
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 9;
-    overflow: hidden;
-    min-height: 70px;
-  }
-  .preview.expanded {
-    display: block;
-    -webkit-line-clamp: unset;
-    max-height: 420px;
+    min-height: 0;
     overflow-y: auto;
+    padding: var(--sp-5) var(--sp-6) var(--sp-10);
   }
-  .link.expand {
-    font-size: 12px;
-    padding: 0;
-    color: var(--text-2);
-    white-space: nowrap;
-  }
-  .link.expand:hover {
-    color: var(--accent);
-  }
-  .card-foot {
+  .detail-col {
+    max-width: 780px;
+    margin: 0 auto;
     display: flex;
-    align-items: center;
-    gap: 7px;
-    margin-top: 10px;
-    padding-top: 9px;
-    border-top: 1px solid var(--separator-soft);
+    flex-direction: column;
+    gap: var(--sp-4);
   }
-  .chars {
-    font-size: 12px;
-    color: var(--text-3);
+
+  .row-val {
+    font-size: var(--fs-ui);
+    color: var(--ink-2);
+    text-align: right;
+  }
+  .row-val.mono {
+    font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
-  .spacer {
-    flex: 1;
-  }
-  .editor {
+
+  .var-pills {
     display: flex;
-    flex-direction: column;
-    gap: 9px;
-    cursor: default;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
   }
-  .editor label {
+  .var-pill {
+    display: inline-flex;
+    align-items: center;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 18px;
+    padding: 0 6px;
+    border-radius: var(--rad-xs);
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    font-weight: 550;
+  }
+  .var-pill.inline {
+    margin: 0 2px;
+    vertical-align: baseline;
+  }
+
+  .prompt-card {
+    background: var(--surface);
+    border-radius: var(--rad-card);
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
+  }
+  .prompt-head {
     display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
+    align-items: center;
+    justify-content: space-between;
+    padding: var(--sp-2) var(--sp-4);
+    border-bottom: 0.5px solid var(--line-2);
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--ink-2);
   }
-  .editor label > span {
-    font-size: 12px;
-    color: var(--text-3);
+  .prompt-tip {
+    font-weight: 400;
+    color: var(--ink-3);
   }
-  .editor input,
-  .editor textarea {
-    font: inherit;
-    font-size: 12px;
-    padding: 6px 9px;
-    border-radius: 4px;
-    border: 1px solid var(--well-line);
+  .prompt-body {
+    padding: var(--sp-4);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.7;
+    color: var(--ink);
+    white-space: pre-wrap;
+    word-break: break-word;
+    user-select: text;
+  }
+  .muted {
+    color: var(--ink-3);
+  }
+
+  /* 编辑器 */
+  .meta-input {
+    width: min(420px, 100%);
+    height: 28px;
+    padding: 0 var(--sp-2);
+    border-radius: var(--rad-control);
+    border: 0.5px solid var(--line);
     background: var(--well);
-    color: var(--text);
+    color: var(--ink);
+    font: inherit;
+    font-size: 12.5px;
+  }
+  .meta-input:focus {
     outline: none;
-    min-width: 0;
-  }
-  .editor textarea {
-    min-height: 260px;
-    resize: vertical;
-    font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-    font-size: 12px;
-    line-height: 1.55;
-  }
-  .editor input:focus,
-  .editor textarea:focus {
     border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
+    background: var(--raise);
   }
-  .editor-foot {
+
+  .editor-card {
+    background: var(--surface);
+    border-radius: var(--rad-card);
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
     display: flex;
-    align-items: flex-end;
-    gap: 10px;
+    flex-direction: column;
+  }
+  .editor-toolbar {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex-wrap: wrap;
+    padding: var(--sp-2) var(--sp-4);
+    border-bottom: 0.5px solid var(--line-2);
+  }
+  .et-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--ink-2);
+  }
+  .var-actions {
+    display: flex;
+    align-items: center;
+    gap: 5px;
     flex-wrap: wrap;
   }
-  .hint {
+  .var-btn {
+    appearance: none;
+    border: 0;
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 550;
+    padding: 2px 7px;
+    border-radius: var(--rad-xs);
+    cursor: default;
+  }
+  .var-btn:hover {
+    filter: brightness(0.95);
+  }
+  .et-chars {
+    margin-left: auto;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .editor-ta {
+    width: 100%;
+    min-height: 360px;
+    padding: var(--sp-4);
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.65;
+    resize: vertical;
+    box-sizing: border-box;
+  }
+  .editor-ta:focus {
+    outline: none;
+  }
+  .editor-foot {
+    padding: var(--sp-2) var(--sp-4);
+    border-top: 0.5px solid var(--line-2);
+    font-size: 11px;
+    color: var(--ink-3);
+  }
+
+  .detail-empty {
     flex: 1;
-    min-width: 220px;
-    font-size: 12px;
-    color: var(--text-3);
-    line-height: 1.6;
-  }
-  .editor-actions {
-    display: flex;
-    gap: 7px;
-  }
-  .note {
-    display: flex;
-    align-items: flex-start;
-    gap: 6px;
-    padding: var(--sp-2) 10px;
-    border-radius: 8px;
-    font-size: 12px;
-    margin-bottom: 10px;
-  }
-  .note.err {
-    background: var(--danger-soft);
-    color: var(--danger);
-  }
-  .loading,
-  .empty {
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: var(--sp-2);
-    padding: 60px var(--sp-5);
-    color: var(--text-2);
-    font-size: 12px;
+    gap: var(--sp-3);
+    color: var(--ink-3);
+    font-size: 13px;
   }
-  .empty .btn {
-    margin-top: var(--sp-1);
-  }
-  .footnote {
-    margin-top: var(--sp-4);
-    font-size: 12px;
-    color: var(--text-3);
-    line-height: 1.6;
-  }
-  .mono {
-    font-family: var(--mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  .de-title {
+    color: var(--ink-2);
+    font-weight: 550;
   }
 </style>

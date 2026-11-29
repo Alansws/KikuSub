@@ -209,24 +209,26 @@
     -webkit-appearance: none;
     font: inherit;
     font-size: 12px;
-    height: 28px;
-    max-width: 260px;
+    height: 26px;
+    max-width: 240px;
     padding: 0 var(--sp-6) 0 9px;
     border-radius: var(--rad-control);
     border: 1px solid var(--btn-line);
-    background: var(--btn-bg);
-    color: var(--text);
+    background: var(--raise);
+    box-shadow: var(--shadow-btn);
+    color: var(--ink);
     transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
   }
   .clip-select:hover:not(:disabled) {
     border-color: var(--btn-line-hover);
-    background: var(--btn-bg-hover);
+    background: var(--raise-hover);
   }
   .clip-scope.on .clip-select {
     border-color: var(--accent-line);
     background: var(--accent-soft);
+    box-shadow: none;
     color: var(--accent-text);
-    font-weight: 500;
+    font-weight: 550;
   }
   .clip-scope.on .clip-select-wrap > :global(svg) {
     color: var(--accent-text);
@@ -237,15 +239,15 @@
     gap: 3px;
   }
   .clip-time {
-    width: 66px;
-    height: 28px;
+    width: 64px;
+    height: 26px;
     font: inherit;
     font-size: 12px;
     padding: 0 7px;
     border-radius: var(--rad-control);
     border: 1px solid var(--well-line);
     background: var(--well);
-    color: var(--text);
+    color: var(--ink);
     font-variant-numeric: tabular-nums;
   }
   .clip-arrow {

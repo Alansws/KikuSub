@@ -20,6 +20,7 @@
    */
   import { tick } from 'svelte';
   import Icon from '../Icon.svelte';
+  import { MacButton } from '../ui';
   import {
     app,
     importTranslationFromExport,
@@ -124,29 +125,33 @@
   <div class="tb-actions">
     {#if hasTrack}
       {#if gapCount > 0}
-        <button
-          class="btn sm"
+        <MacButton
+          variant="secondary"
+          size="sm"
           onclick={() => void openGapFill(true)}
           title="只把待译条目复制给外部模型；回填只写这些条目，其余译文原样保留（当前处理范围 {gapInfo.total} 条）"
-        >补译</button
-        >
+        >补译</MacButton>
       {/if}
-      <button
+      <MacButton
+        variant="ghost"
+        size="sm"
+        icon
         class="tb-more"
-        bind:this={triggerEl}
+        bind:el={triggerEl}
         onclick={() => (open ? hide(false) : void show())}
         title="译文轨操作"
-        aria-label="译文轨操作"
-        aria-haspopup="menu"
-        aria-expanded={open}
-      ><Icon name="more" size={15} /></button>
+        ariaLabel="译文轨操作"
+        ariaHaspopup="menu"
+        ariaExpanded={open}
+      ><Icon name="more" size={15} /></MacButton>
     {:else}
-      <button
-        class="btn sm"
+      <MacButton
+        variant="secondary"
+        size="sm"
         onclick={() => importTranslationFromExport()}
         disabled={!app.cues.length}
         title="选择与当前原文逐条对齐的译文 SRT / VTT"
-      >导入译文</button>
+      >导入译文</MacButton>
     {/if}
   </div>
 
@@ -216,24 +221,7 @@
   }
   /* ⋯：三颗实心点（`Icon name="more"`），几何居中、24px 命中区。
      2026-11-25 试过文本字形 `⋯`：字体基线把它顶到行顶，读起来像浮尘。 */
-  .tb-more {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    color: var(--ink-2);
-    width: 24px;
-    height: 24px;
-    border-radius: var(--rad-control);
-    display: grid;
-    place-items: center;
-    padding: 0;
-    cursor: default;
-    transition:
-      background var(--dur-fast) var(--ease),
-      color var(--dur-fast) var(--ease);
-  }
-  .tb-more:hover,
-  .tb-more[aria-expanded='true'] {
+  .tb-actions :global(.tb-more[aria-expanded='true']) {
     background: var(--fill);
     color: var(--ink);
   }

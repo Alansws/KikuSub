@@ -11,6 +11,7 @@
    * 组件自己 import store，不给 `ReviewView.svelte` 增加行数预算（红线 11）。
    */
   import Icon from '../Icon.svelte';
+  import { MacButton } from '../ui';
   import { app } from '../../lib/store.svelte';
   import { bookmarkLabel } from '../../lib/reviewBookmark';
   import {
@@ -29,14 +30,14 @@
 
   const label = $derived(bookmarkLabel(app.bookmark));
   const hint = $derived(
-    app.bookmark
+    app.bookmark && label
       ? `校对断点：${label}。点击跳回（⇧⌘B）；⌘B 重新标记 / 推进到下一句`
       : `标记校对断点（⌘B）：把当前这一句记成全片的校对进度水位线`,
   );
 </script>
 
 <div class="bk-wrap">
-  {#if app.bookmark}
+  {#if app.bookmark && label}
     <button
       class="bk-chip"
       onclick={() => gotoBookmark()}
@@ -47,23 +48,29 @@
       <Icon name="pencil" size={10} />
       <span class="bk-label">{label}</span>
     </button>
-    <button
+    <MacButton
+      variant="ghost"
+      size="sm"
+      icon
       class="bk-clear"
       onclick={() => void clearBookmark()}
       title="清除校对断点（⌘Z 可撤回）"
-      aria-label="清除校对断点"
+      ariaLabel="清除校对断点"
     >
       <Icon name="close" size={9} />
-    </button>
+    </MacButton>
   {:else}
-    <button
+    <MacButton
+      variant="ghost"
+      size="sm"
+      icon
       class="bk-ghost"
       onclick={() => void markBookmark()}
       title={hint}
-      aria-label="标记校对断点"
+      ariaLabel="标记校对断点"
     >
       <Icon name="pencil" size={11} />
-    </button>
+    </MacButton>
   {/if}
 </div>
 
@@ -78,22 +85,11 @@
     gap: 2px;
     z-index: 2;
   }
-  .bk-ghost {
-    appearance: none;
-    border: 0;
-    background: transparent;
+  .bk-wrap :global(.bk-ghost) {
     color: var(--ink-3);
-    width: 24px;
-    height: 24px;
-    padding: 0;
-    border-radius: var(--rad-control);
-    display: grid;
-    place-items: center;
-    cursor: default;
-    opacity: 0.62;
-    transition: opacity var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+    opacity: 0.68;
   }
-  .bk-ghost:hover {
+  .bk-wrap :global(.bk-ghost:hover) {
     opacity: 1;
     background: var(--accent-soft);
     color: var(--accent);
@@ -130,21 +126,10 @@
     font-family: var(--font-mono);
     letter-spacing: -0.01em;
   }
-  .bk-clear {
-    appearance: none;
-    border: 0;
-    background: transparent;
+  .bk-wrap :global(.bk-clear) {
+    width: 18px;
+    height: 18px;
+    border-radius: var(--rad-pill);
     color: var(--ink-3);
-    width: 16px;
-    height: 16px;
-    padding: 0;
-    display: grid;
-    place-items: center;
-    border-radius: 50%;
-    cursor: default;
-  }
-  .bk-clear:hover {
-    background: var(--line);
-    color: var(--ink);
   }
 </style>

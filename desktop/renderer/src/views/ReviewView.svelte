@@ -396,7 +396,7 @@
     viewSpan = d || 60;
     preFitView = null;
     snapGuide = null;
-    resetRate(false);
+    untrack(() => resetRate(false));
     selection = null;
     peaks = [];
     peaksFrom = 0;
@@ -586,7 +586,7 @@
 
   function bindVideo(node: HTMLVideoElement) {
     video = node;
-    attachVideo(node);
+    untrack(() => attachVideo(node));
     rafId = requestAnimationFrame(tick);
     return () => {
       cancelAnimationFrame(rafId);
@@ -1546,40 +1546,40 @@
       onstartproxy={() => void startProxyJob()}
       onimportproxy={() => void switchMonitorVideo()}
     />
-
-    <ReviewTransport
-      playing={play.playing}
-      time={play.time}
-      {duration}
-      {progressPct}
-      fps={app.media?.video_fps ?? null}
-      rate={transport.rate}
-      {trackDrag}
-      {zoomX}
-      {sliderValue}
-      {follow}
-      {selection}
-      laneSelection={multiKeys}
-      {rangeBusy}
-      ontogglePlay={togglePlay}
-      onresetRate={() => resetRate()}
-      onTrackDown={onTrackPointerDown}
-      onTrackMove={onTrackPointerMove}
-      onTrackUp={onTrackPointerUp}
-      onZoomAt={zoomAt}
-      onZoomSlider={zoomSliderInput}
-      onFit={fit}
-      onFocusPlayhead={focusPlayhead}
-      onToggleFollow={toggleFollow}
-      onDelete={deleteSelectedNow}
-      onTranscribe={transcribeSelection}
-      onFocusSelection={focusSelection}
-      onSendSelection={sendSelectionToTranscribe}
-      onSeekSelection={() => selection && seekTo(selection.start, { stopAt: selection.end, play: true })}
-      onClearLane={() => (laneSelection = [])}
-      onClearSelection={() => (selection = null)}
-    />
   </div>
+
+  <ReviewTransport
+    playing={play.playing}
+    time={play.time}
+    {duration}
+    {progressPct}
+    fps={app.media?.video_fps ?? null}
+    rate={transport.rate}
+    {trackDrag}
+    {zoomX}
+    {sliderValue}
+    {follow}
+    {selection}
+    laneSelection={multiKeys}
+    {rangeBusy}
+    ontogglePlay={togglePlay}
+    onresetRate={() => resetRate()}
+    onTrackDown={onTrackPointerDown}
+    onTrackMove={onTrackPointerMove}
+    onTrackUp={onTrackPointerUp}
+    onZoomAt={zoomAt}
+    onZoomSlider={zoomSliderInput}
+    onFit={fit}
+    onFocusPlayhead={focusPlayhead}
+    onToggleFollow={toggleFollow}
+    onDelete={deleteSelectedNow}
+    onTranscribe={transcribeSelection}
+    onFocusSelection={focusSelection}
+    onSendSelection={sendSelectionToTranscribe}
+    onSeekSelection={() => selection && seekTo(selection.start, { stopAt: selection.end, play: true })}
+    onClearLane={() => (laneSelection = [])}
+    onClearSelection={() => (selection = null)}
+  />
 
   <div class="timeline">
     <ReviewWaveTrack
@@ -1717,7 +1717,7 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
-    background: var(--paper);
+    background: var(--canvas);
   }
 
   /* 时间轴与走带、字幕表共用同一条 16px 页边（Step 4.2 的最大视口原则：

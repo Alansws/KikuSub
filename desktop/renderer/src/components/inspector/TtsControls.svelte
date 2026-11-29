@@ -12,6 +12,7 @@
    * 响度归一都在后端 `core/tts/`）。这里不读 AI Key，也不做云端 TTS。
    */
   import Icon from '../Icon.svelte';
+  import { MacButton } from '../ui';
   import {
     app,
     cloneEngineReady,
@@ -357,13 +358,15 @@
 
 
 <!-- 常驻：朗读 / 停止 + 音色下拉 + 「⚙」面板开关。放在当前条目的操作行里。 -->
-<button
-  class="tts-listen"
-  class:playing={playingThis}
+<MacButton
+  variant="secondary"
+  size="md"
+  active={playingThis}
+  class="tts-listen {playingThis ? 'playing' : ''}"
   onclick={toggleSpeak}
   disabled={!cue || blocked}
   title={playTitle}
-  aria-label={playingThis ? '停止朗读' : '朗读当前句'}
+  ariaLabel={playingThis ? '停止朗读' : '朗读当前句'}
 >
   {#if loadingThis}
     <span class="spin"></span><span>生成中</span>
@@ -372,7 +375,7 @@
   {:else}
     <Icon name="speaker" size={11} /><span>朗读</span>
   {/if}
-</button>
+</MacButton>
 
 <div
   class="tts-select-wrap voice"
@@ -405,30 +408,29 @@
   <Icon name="chevron-down" size={10} />
 </div>
 
-<button
-  class="tts-more"
-  class:on={panelOpen}
+<MacButton
+  variant="ghost"
+  size="md"
+  icon
+  active={panelOpen}
+  class="tts-more {panelOpen ? 'on' : ''}"
   onclick={togglePanel}
-  aria-expanded={panelOpen}
+  ariaExpanded={panelOpen}
   title="朗读语速 · 上传 / 截取参考音频 · 音色库"
-  aria-label="朗读设置"
+  ariaLabel="朗读设置"
 >
   <Icon name="gear" size={12} />
-</button>
+</MacButton>
 
 {#if panelOpen}
-  <!-- 面板头只有三件事：引擎状态、音色读数、一个**唯一的**收起动作。
-       2026-11-26 真机报障：头里重复写了一遍「朗读」（触发按钮就在上方），
-       又放 `×` 又放「收起」，两个关闭动作叠在一起。
-       现在只有一颗克制的「收起」文字按钮，图标与触发按钮不再撞（README 4）。 -->
   <div class="tts-panel" role="group" aria-label="朗读语速与音色库">
     <div class="tts-panel-head">
       <span class="tts-engine {engineTone}" title={engineTitle}>
         <i class="tts-status-dot" aria-hidden="true"></i>{engineLabel}
       </span>
-      <button class="tts-panel-collapse" onclick={togglePanel} title="收起朗读设置">
+      <MacButton variant="ghost" size="sm" class="tts-panel-collapse" onclick={togglePanel} title="收起朗读设置">
         收起
-      </button>
+      </MacButton>
     </div>
     <!-- 音色的细节读数独占一行：348px 窄栏里把它塞进头部，只会把
          「音量已对齐」压成「音量已…」（2026-11-26 真机报障）。 -->
@@ -450,14 +452,18 @@
         </select>
         <Icon name="chevron-down" size={10} />
       </div>
-      <button
+      <MacButton
+        variant="secondary"
+        size="sm"
         class="tts-action"
         onclick={chooseUpload}
         title="上传 3–10 秒参考音频（单人、干声、无背景音乐）；可一次选多段，每段建一个音色"
       >
         <Icon name="export" size={12} /><span>上传</span>
-      </button>
-      <button
+      </MacButton>
+      <MacButton
+        variant="secondary"
+        size="sm"
         class="tts-action"
         onclick={openExtract}
         disabled={!cue || !app.media}
@@ -468,29 +474,33 @@
             : '用当前这句的原声建立克隆音色；建议 3–10 秒、单人干声'}
       >
         <Icon name="mic" size={12} /><span>截取</span>
-      </button>
+      </MacButton>
     </div>
 
     <div class="tts-panel-grid" class:cols-2={selectedTts?.kind === 'clone' && !ttsLibrary}>
-      <button
-        class="tts-action"
-        class:on={ttsLibrary}
+      <MacButton
+        variant="secondary"
+        size="sm"
+        active={ttsLibrary}
+        class="tts-action {ttsLibrary ? 'on' : ''}"
         onclick={openLibrary}
         title="保存过的克隆音色都在这里"
       >
         <Icon name="folder" size={12} /><span>音色库</span>
         {#if tts.custom.length}<b class="tts-count">{tts.custom.length}</b>{/if}
-      </button>
+      </MacButton>
       {#if selectedTts?.kind === 'clone' && !ttsLibrary}
         <!-- 音色库管理：铅笔（编辑音色），不再复用触发面板的齿轮 -->
-        <button
-          class="tts-action"
-          class:on={ttsManage}
+        <MacButton
+          variant="secondary"
+          size="sm"
+          active={ttsManage}
+          class="tts-action {ttsManage ? 'on' : ''}"
           onclick={openManage}
           title="重命名 / 修改参考文本 / 删除这个音色"
         >
           <Icon name="pencil" size={12} /><span>管理</span>
-        </button>
+        </MacButton>
       {/if}
     </div>
 
@@ -510,7 +520,9 @@
         <div class="tts-progress"><div style="width:{tts.download?.percent ?? 0}%"></div></div>
       </div>
     {:else if !cloneEngineReady()}
-      <button
+      <MacButton
+        variant="primary"
+        size="md"
         class="tts-download"
         onclick={startModelDownload}
         title="下载 OmniVoice 权重（约 3.3GB），之后可用参考音频克隆声线"
@@ -518,7 +530,7 @@
         <Icon name="export" size={12} />
         <span>下载克隆模型</span>
         <em>约 3.3 GB</em>
-      </button>
+      </MacButton>
     {/if}
 
     {#if batch}
@@ -611,12 +623,12 @@
           ></textarea>
         </label>
         <div class="vp-actions">
-          <button class="btn mini ghost danger" onclick={removeManagedVoice}>删除</button>
+          <MacButton variant="destructive" size="sm" onclick={removeManagedVoice}>删除</MacButton>
           <span class="tts-spacer"></span>
-          <button class="btn mini" onclick={cancelPanels}>取消</button>
-          <button class="btn mini primary" onclick={saveManage} disabled={ttsSaving}>
+          <MacButton variant="ghost" size="sm" onclick={cancelPanels}>取消</MacButton>
+          <MacButton variant="primary" size="sm" onclick={saveManage} disabled={ttsSaving}>
             {ttsSaving ? '保存中…' : '保存'}
-          </button>
+          </MacButton>
         </div>
       </div>
     {/if}
@@ -640,11 +652,11 @@
         </label>
         <p class="vp-hint">单人干声效果最好；会自动去首尾静音并统一响度，超过 10 秒只保留前 10 秒。</p>
         <div class="vp-actions">
-          <button class="btn mini ghost" onclick={() => (uploadDraft = null)}>取消</button>
+          <MacButton variant="ghost" size="sm" onclick={() => (uploadDraft = null)}>取消</MacButton>
           <span class="tts-spacer"></span>
-          <button class="btn mini primary" onclick={confirmUpload} disabled={ttsSaving}>
+          <MacButton variant="primary" size="sm" onclick={confirmUpload} disabled={ttsSaving}>
             {ttsSaving ? '保存中…' : '保存音色'}
-          </button>
+          </MacButton>
         </div>
       </div>
     {/if}
@@ -671,11 +683,11 @@
         </label>
         <p class="vp-hint">单人干声效果最好；从当前音轨精准切片，前后留 0.2 秒上下文，并统一参考响度。</p>
         <div class="vp-actions">
-          <button class="btn mini ghost" onclick={() => (extractDraft = null)}>取消</button>
+          <MacButton variant="ghost" size="sm" onclick={() => (extractDraft = null)}>取消</MacButton>
           <span class="tts-spacer"></span>
-          <button class="btn mini primary" onclick={confirmExtract} disabled={ttsSaving}>
+          <MacButton variant="primary" size="sm" onclick={confirmExtract} disabled={ttsSaving}>
             {ttsSaving ? '截取中…' : '建立音色'}
-          </button>
+          </MacButton>
         </div>
       </div>
     {/if}
@@ -684,76 +696,30 @@
 
 <style>
 
-  /* ---- 常驻在操作行里的三个控件 ---- */
-  .tts-listen {
-    appearance: none;
+  /* ---- 常驻在操作行里的三个控件（全部走 MacButton + 凹槽下拉） ---- */
+  :global(.tts-listen) {
     flex: 0 0 auto;
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    height: var(--ctl-h);
     padding: 0 var(--sp-2);
-    border: 1px solid var(--btn-line);
-    border-radius: var(--rad-control);
-    background: var(--btn-bg);
-    color: var(--ink-2);
-    font: inherit;
-    font-size: var(--fs-ui);
-    line-height: 1;
-    white-space: nowrap;
-    cursor: default;
-    transition: color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease),
-      background var(--dur-fast) var(--ease);
   }
-  .tts-listen:hover:not(:disabled) {
-    background: var(--btn-bg-hover);
-    border-color: var(--accent-line);
-    color: var(--accent-hover);
-  }
-  .tts-listen.playing {
+  :global(.tts-listen.playing) {
     border-color: var(--accent-line);
     background: var(--accent-soft);
-    color: var(--accent-hover);
+    color: var(--accent-text);
   }
-  .tts-listen:disabled {
-    opacity: 0.45;
-  }
-  .tts-more {
-    appearance: none;
+  :global(.tts-more) {
     flex: 0 0 var(--ctl-h);
-    width: var(--ctl-h);
-    height: var(--ctl-h);
-    padding: 0;
-    border: 1px solid transparent;
-    border-radius: var(--rad-control);
-    background: transparent;
-    color: var(--ink-3);
-    display: grid;
-    place-items: center;
-    cursor: default;
-    transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
   }
-  .tts-more:hover,
-  .tts-more.on {
-    background: var(--fill);
-    color: var(--ink);
-  }
-  /* `flex: 1 0 100%` 的 basis 只有 306px（348 − 两侧 16 内边距 + 滚动条），
-     但 flex 项的自动最小尺寸默认是 `min-content`，而这一行按钮的 min-content
-     加起来比容器宽——于是 `flex-shrink: 0` 让它顶着 363px 撑出检查器右缘，
-     被 `overflow: hidden` 裁掉（2026-11-26 真机：最右一个按钮只剩半截）。
-     `min-width: 0` 是根因修复；两行分组是让它在 306px 里也排得规整。 */
-  /* 面板本身是一块**凹陷填充**（无描边），落在检查器那一层灰上：
-     它不是浮层，也不该是一张白卡（2026-11-26 去白框）。 */
   .tts-panel {
     flex: 1 0 100%;
     order: 10;
     min-width: 0;
+    max-width: 100%;
     margin-top: var(--sp-2);
     padding: var(--sp-2) var(--sp-2) 10px;
     border: 0;
-    border-radius: 8px;
-    background: var(--well);
+    border-radius: var(--rad-card);
+    background: var(--surface);
+    box-shadow: var(--shadow-card);
     display: flex;
     flex-direction: column;
     gap: 7px;
@@ -766,28 +732,11 @@
     min-width: 0;
     padding-left: 2px;
   }
-  /* 唯一的重置动作：一颗 20px 高的文字按钮，不抢面板里的动作按钮 */
-  .tts-panel-collapse {
-    appearance: none;
-    flex: 0 0 auto;
+  .tts-panel-head :global(.tts-panel-collapse) {
     margin-left: auto;
-    height: 20px;
-    padding: 0 7px;
-    border: 0;
-    border-radius: 4px;
-    background: transparent;
-    color: var(--ink-3);
-    font: inherit;
+    height: 22px;
     font-size: 11px;
-    line-height: 1;
-  }
-  .tts-panel-collapse:hover {
-    background: var(--fill-strong);
-    color: var(--ink);
-  }
-  .tts-panel-collapse:focus-visible {
-    outline: 2px solid var(--accent-ring);
-    outline-offset: 1px;
+    color: var(--ink-3);
   }
   /* 等分网格：所有控件同宽、彼此对齐、铺满整行。
      `minmax(0, 1fr)` 让长文案（「音色库 1」）也能缩，不会撑破 306px。 */
@@ -802,21 +751,21 @@
   .tts-panel-grid.cols-3 {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-  .tts-panel-grid > .tts-action,
+  .tts-panel-grid > :global(.tts-action),
   .tts-panel-grid > .tts-select-wrap {
     width: 100%;
     min-width: 0;
     justify-content: center;
   }
-  /* 下拉与动作按钮同高同语言：都是一层细描边的控件，不再一高一低 */
+  /* 下拉与动作按钮同高同语言：凹槽背景 + 发丝线 */
   .tts-panel .tts-select-wrap {
     height: 24px;
-    border: 1px solid var(--line-2);
-    border-radius: 6px;
-    background: transparent;
+    border: 1px solid var(--well-line);
+    border-radius: var(--rad-control);
+    background: var(--well);
   }
   .tts-panel .tts-select-wrap:hover {
-    background: var(--fill);
+    background: var(--well-hover);
   }
   .tts-panel .tts-select {
     font-size: 11.5px;
@@ -900,16 +849,16 @@
     display: flex;
     align-items: center;
     min-width: 0;
-    height: 26px;
-    border-radius: 6px;
-    background: var(--fill);
+    height: 28px;
+    border: 1px solid var(--well-line);
+    border-radius: var(--rad-control);
+    background: var(--well);
   }
   /* 操作行里只有 ~308px：试听原声 + 朗读 + 音色 + ⚙ 必须落在同一行 */
   .tts-select-wrap.voice {
-    flex: 1 1 84px;
-    min-width: 84px;
-    /* 上限 92px：滚动条出现时可用宽度只有 288px，再宽就会把「⚙」挤到第二行 */
-    max-width: 92px;
+    flex: 1 1 82px;
+    min-width: 80px;
+    max-width: 96px;
   }
   .tts-select-wrap.rate {
     flex: 0 0 64px;
@@ -959,38 +908,10 @@
     gap: 5px;
     flex-wrap: wrap;
   }
-  .tts-action {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    height: 24px;
-    padding: 0 var(--sp-2);
-    border: 1px solid var(--line-2);
-    border-radius: 6px;
-    background: transparent;
-    color: var(--ink-2);
-    font: inherit;
-    font-size: 11.5px;
-    line-height: 1;
-    white-space: nowrap;
-    cursor: pointer;
-    transition: color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease),
-      background var(--dur-fast) var(--ease);
-  }
-  .tts-action:hover:not(:disabled) {
-    color: var(--accent-hover);
+  .tts-panel-grid :global(.tts-action.on) {
+    color: var(--accent-text);
     border-color: var(--accent-line);
     background: var(--accent-soft);
-  }
-  .tts-action.on {
-    color: var(--accent-hover);
-    border-color: var(--accent-line);
-    background: var(--accent-soft);
-  }
-  .tts-action:disabled {
-    opacity: 0.55;
-    color: var(--text-3);
-    cursor: default;
   }
   .tts-count {
     display: inline-grid;
@@ -1005,27 +926,11 @@
     font-weight: 600;
     line-height: 1;
   }
-  .tts-download {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    height: 32px;
-    padding: 0 10px;
-    border: 0;
-    border-radius: 8px;
-    background: var(--btn-primary-bg);
-    color: var(--on-accent);
-    font: inherit;
-    font-size: 12px;
-    font-weight: 600;
-    cursor: pointer;
-    box-shadow: var(--shadow-btn);
-    transition: background var(--dur-fast) var(--ease);
+  .tts-panel :global(.tts-download) {
+    width: 100%;
+    justify-content: flex-start;
   }
-  .tts-download:hover {
-    background: var(--btn-primary-hover);
-  }
-  .tts-download em {
+  .tts-panel :global(.tts-download em) {
     margin-left: auto;
     font-style: normal;
     font-size: 10.5px;

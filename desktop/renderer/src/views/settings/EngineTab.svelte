@@ -6,6 +6,7 @@
    * 分组只用来决定展示顺序（日语两个在前，中文两个在后）。
    */
   import Icon from '../../components/Icon.svelte';
+  import { MacButton } from '../../components/ui';
   import EngineSetup from '../../components/EngineSetup.svelte';
   import SettingsSection from '../../components/settings/SettingsSection.svelte';
   import EngineOverviewBoard from '../../components/settings/engines/EngineOverviewBoard.svelte';
@@ -88,8 +89,10 @@
 {#if settings.error}
   <div class="load-error">
     <Icon name="warn" size={13} />
-    读取失败：{settings.error}
-    <button class="btn sm" onclick={() => loadSettings(true)}>重试</button>
+    <span>读取失败：{settings.error}</span>
+    <span class="retry-wrap">
+      <MacButton size="sm" variant="secondary" onclick={() => loadSettings(true)}>重试</MacButton>
+    </span>
   </div>
 {:else if settings.loading && !settings.data}
   <p class="load-hint">正在读取引擎配置…</p>
@@ -209,8 +212,8 @@
   .sections {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-8);
-    margin-top: var(--sp-8);
+    gap: var(--sp-6);
+    margin-top: var(--sp-6);
   }
   .load-error {
     display: flex;
@@ -223,7 +226,7 @@
     color: var(--danger);
     font-size: var(--fs-label);
   }
-  .load-error .btn {
+  .retry-wrap {
     margin-left: auto;
   }
   .load-hint {

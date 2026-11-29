@@ -11,6 +11,7 @@
    */
   import ProxyGate from '../ProxyGate.svelte';
   import Icon from '../Icon.svelte';
+  import { MacButton } from '../ui';
   import { app } from '../../lib/store.svelte';
 
   let {
@@ -76,7 +77,9 @@
     <div class="stage-closed">
       <span class="sc-label"><Icon name="film" size={12} />监看画面已关闭</span>
       <span class="sc-hint">声音、字幕与时间轴仍然可用</span>
-      <button class="sc-open" onclick={() => (closed = false)}>打开画面</button>
+      <MacButton variant="secondary" size="sm" class="sc-open" onclick={() => (closed = false)}>
+        打开画面
+      </MacButton>
     </div>
   {/if}
   <!-- `.player` 只负责「这一屏给监看区多高」：默认按 16:9 自然高度，
@@ -178,9 +181,10 @@
     display: flex;
     align-items: center;
     gap: 10px;
-    height: 32px;
-    padding: 0 26px;
-    border-bottom: 1px solid var(--stage-line);
+    height: 36px;
+    padding: 0 var(--sp-4);
+    background: var(--paper);
+    border-bottom: 1px solid var(--line);
     color: var(--ink-2);
     font-size: 12px;
   }
@@ -196,21 +200,8 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .sc-open {
+  .stage-closed :global(.sc-open) {
     margin-left: auto;
-    height: 22px;
-    padding: 0 9px;
-    border: 0;
-    border-radius: 4px;
-    background: var(--accent-soft);
-    color: var(--accent);
-    font: inherit;
-    font-size: 12px;
-    cursor: default;
-  }
-  .sc-open:hover {
-    background: var(--accent);
-    color: var(--on-accent);
   }
   .player.off,
   .splitter.off {
@@ -268,28 +259,34 @@
   }
   .frame-close {
     position: absolute;
-    top: 8px;
-    right: 8px;
+    top: var(--sp-2);
+    right: var(--sp-2);
     z-index: 3;
     width: 24px;
     height: 24px;
     padding: 0;
-    border: 1px solid rgba(255, 255, 255, 0.18);
-    border-radius: 50%;
-    background: rgba(10, 12, 16, 0.52);
-    color: #fff;
+    border: 1px solid var(--hud-border);
+    border-radius: var(--rad-pill);
+    background: var(--hud-bg);
+    color: var(--hud-ink);
     display: grid;
     place-items: center;
     cursor: default;
-    opacity: 0.72;
-    backdrop-filter: blur(6px);
-    -webkit-backdrop-filter: blur(6px);
-    transition: opacity var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
+    opacity: 0;
+    pointer-events: none;
+    backdrop-filter: var(--hud-blur);
+    -webkit-backdrop-filter: var(--hud-blur);
+    transition: opacity var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
   }
-  .frame-close:hover,
+  .stage:hover .frame-close,
+  .frame:hover .frame-close,
   .frame-close:focus-visible {
+    opacity: 0.92;
+    pointer-events: auto;
+  }
+  .frame-close:hover {
     opacity: 1;
-    background: rgba(10, 12, 16, 0.78);
+    transform: scale(1.04);
   }
   video {
     width: 100%;
@@ -352,7 +349,7 @@
     right: 0;
     top: 2px;
     height: 1px;
-    background: var(--stage-line);
+    background: color-mix(in srgb, #ffffff 14%, transparent);
   }
   .splitter:hover::after,
   .splitter:focus-visible::after {

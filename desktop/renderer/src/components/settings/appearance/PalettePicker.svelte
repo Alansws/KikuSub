@@ -1,16 +1,9 @@
 <script lang="ts">
   /**
-   * 界面配色：六套双模色板，点一下立即生效。
-   *
-   * 设计口径（第二阶段 Batch 3）：
-   * - **一张卡只预览一套色板**，缩略图跟随当前明暗显示该色板的 light 或 dark；
-   *   切昼夜时六张卡一起翻到另一面，而不是每张卡同时塞两套色（那会变成十二块彩色）。
-   * - 缩略图只用四个基色（canvas / paper / surface / ink）+ 一个强调色，色相只在
-   *   那一枚小按钮和侧栏游标上出现——「无多余彩色杂音」。
-   * - 颜色全部来自 `PALETTES` 注册表，组件不写死色值；注册表与 app.css 由
-   *   `theme-preview.test.mjs` 对账。
+   * 界面配色：六套双模色板，装入 InsetGroup 卡片。
    */
   import Icon from '../../Icon.svelte';
+  import { InsetGroup } from '../../ui';
   import {
     PALETTES,
     paletteShot,
@@ -48,98 +41,95 @@
   }
 </script>
 
-<div class="palette-grid" role="group" aria-label="界面配色">
-  {#each cards as card (card.id)}
-    <button
-      class="palette-card"
-      class:on={current === card.id}
-      type="button"
-      aria-pressed={current === card.id}
-      aria-label={`界面配色：${card.name}。${card.note}`}
-      onclick={() => onselect(card.id)}
-    >
-      <span class="shot" style={shotStyle(card.shot)} aria-hidden="true">
-        <span class="shot-rail">
-          <i class="rail-line accent"></i>
-          <i class="rail-line"></i>
-          <i class="rail-line"></i>
-        </span>
-        <span class="shot-body">
-          <i class="shot-title"></i>
-          <span class="shot-card">
-            <i class="shot-bar"></i>
-            <i class="shot-line"></i>
-            <i class="shot-line short"></i>
-            <i class="shot-btn"></i>
+<InsetGroup>
+  <div class="palette-grid" role="group" aria-label="界面配色">
+    {#each cards as card (card.id)}
+      <button
+        class="palette-card"
+        class:on={current === card.id}
+        type="button"
+        aria-pressed={current === card.id}
+        aria-label={`界面配色：${card.name}。${card.note}`}
+        onclick={() => onselect(card.id)}
+      >
+        <span class="shot" style={shotStyle(card.shot)} aria-hidden="true">
+          <span class="shot-rail">
+            <i class="rail-line accent"></i>
+            <i class="rail-line"></i>
+            <i class="rail-line"></i>
+          </span>
+          <span class="shot-body">
+            <i class="shot-title"></i>
+            <span class="shot-card">
+              <i class="shot-bar"></i>
+              <i class="shot-line"></i>
+              <i class="shot-line short"></i>
+              <i class="shot-btn"></i>
+            </span>
           </span>
         </span>
-      </span>
-      <span class="card-meta">
-        <span class="card-name">{card.name}</span>
-        {#if current === card.id}
-          <span class="card-check"><Icon name="check" size={12} /></span>
-        {/if}
-      </span>
-    </button>
-  {/each}
-</div>
+        <span class="card-meta">
+          <span class="card-name">{card.name}</span>
+          {#if current === card.id}
+            <span class="card-check"><Icon name="check" size={12} /></span>
+          {/if}
+        </span>
+      </button>
+    {/each}
+  </div>
+</InsetGroup>
 
 <style>
   .palette-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: var(--sp-3);
+    padding: var(--sp-3);
   }
-  @media (max-width: 1120px) {
+  @media (max-width: 640px) {
     .palette-grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
-  @media (max-width: 860px) {
-    .palette-grid {
-      grid-template-columns: minmax(0, 1fr);
-    }
-  }
 
-  /* 未选中 = 台面上一块凹陷填充；选中才加 1px 强调须。与外观卡同一语法。 */
   .palette-card {
     appearance: none;
     text-align: left;
     font: inherit;
     padding: var(--sp-2);
-    border-radius: var(--rad-card);
-    border: 1px solid transparent;
+    border-radius: var(--rad-control);
+    border: 0;
     background: var(--well);
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
     min-width: 0;
+    cursor: default;
     transition:
-      border-color var(--dur) var(--ease),
-      background var(--dur) var(--ease);
+      box-shadow var(--dur-fast) var(--ease),
+      background var(--dur-fast) var(--ease);
   }
   .palette-card:hover {
     background: var(--well-hover);
   }
   .palette-card.on {
-    border-color: var(--accent-line);
+    box-shadow: 0 0 0 2px var(--accent);
     background: var(--accent-soft);
   }
 
-  /* 迷你窗口：颜色全部来自 --shot-*，与当前界面令牌无关，六张卡才能并排比较。 */
   .shot {
     --shot-gap: 3px;
     --shot-pad: 6px;
     display: flex;
-    height: 76px;
+    height: 70px;
     border-radius: var(--rad-shot);
     overflow: hidden;
     border: 1px solid var(--shot-rule);
     background: var(--shot-canvas);
   }
   .shot-rail {
-    width: 30px;
-    flex: 0 0 30px;
+    width: 28px;
+    flex: 0 0 28px;
     background: var(--shot-paper);
     border-right: 1px solid var(--shot-rule);
     padding: 5px var(--sp-1);
@@ -208,8 +198,8 @@
   .shot-btn {
     display: block;
     margin-top: auto;
-    height: 7px;
-    width: 22px;
+    height: 6px;
+    width: 20px;
     border-radius: 2px;
     background: var(--shot-accent);
   }
@@ -218,11 +208,12 @@
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    padding: 0 var(--sp-1) var(--sp-1);
+    padding: 0 var(--sp-1);
   }
   .card-name {
     font-size: var(--fs-ui);
     font-weight: 600;
+    color: var(--ink);
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -230,7 +221,7 @@
   }
   .card-check {
     margin-left: auto;
-    color: var(--accent);
+    color: var(--accent-text);
     flex: 0 0 auto;
   }
 </style>

@@ -12,6 +12,7 @@
    */
   import Icon from './Icon.svelte';
   import TimelineQaList from './review/TimelineQaList.svelte';
+  import { MacButton, SegmentedControl, type SegmentOption } from './ui';
 
   function popIn(_node: Element, { duration = 160 } = {}) {
     return {
@@ -281,6 +282,22 @@
   type GroupFilter = 'miss' | 'low' | 'all';
   let group = $state<GroupFilter>('miss');
 
+  const sourceOptions = $derived<SegmentOption[]>([
+    {
+      value: 'listen',
+      label: '听写质检',
+      badge: Number(counts.pending ?? 0) || undefined,
+      title: '听写质检：模型可能听错 / 漏句的地方（服务端队列）',
+    },
+    {
+      value: 'timeline',
+      label: '时间轴体检',
+      badge: timelineCount || undefined,
+      badgeTone: timelineCount ? 'warn' : undefined,
+      title: '时间轴体检：阅读速度、闪轴死轴、碰撞与极短间隙（实时计算）',
+    },
+  ]);
+
   const byGroup = $derived<Record<string, number>>(counts.by_group ?? {});
   const groupOf = (item: any): string =>
     item.group ?? (item.kind === 'coverage' ? 'miss' : 'low');
@@ -361,6 +378,16 @@
   const viewPending = $derived(
     group === 'all' ? Number(counts.pending ?? 0) : groupItems.filter((item) => statusOf(item.id) === 'pending').length,
   );
+  const groupOptions = $derived<SegmentOption[]>([
+    { value: 'miss', label: '漏检', badge: missCount },
+    { value: 'low', label: '低置信', badge: lowCount },
+    { value: 'all', label: '全部' },
+  ]);
+  const filterOptions = $derived<SegmentOption[]>([
+    { value: 'pending', label: '待核', badge: viewPending || undefined },
+    { value: 'done', label: '已核' },
+    { value: 'all', label: '全部' },
+  ]);
 
   function locate(item: any) {
     setView('review');
@@ -475,81 +502,76 @@
         </span>
       </div>
       {#if source === 'listen'}
-        <button
-          class="icon-btn"
+        <MacButton
+          variant="ghost"
+          size="sm"
+          icon
           onclick={jumpNext}
           disabled={!viewPending || detached}
           title="定位到下一条待核"
-          aria-label="定位到下一条待核"
+          ariaLabel="定位到下一条待核"
         >
           <Icon name="play" size={10} />
-        </button>
-        <button class="icon-btn" onclick={() => refreshQa()} title="刷新队列" aria-label="刷新队列">
+        </MacButton>
+        <MacButton variant="ghost" size="sm" icon onclick={() => refreshQa()} title="刷新队列" ariaLabel="刷新队列">
           <Icon name="undo" size={11} />
-        </button>
+        </MacButton>
       {/if}
       {#if mode === 'floating'}
-        <button
-          class="icon-btn"
+        <MacButton
+          variant="ghost"
+          size="sm"
+          icon
           onclick={() => setQaFloating(false)}
           title="停靠到右侧检查器"
-          aria-label="停靠到右侧检查器"
+          ariaLabel="停靠到右侧检查器"
         >
           <Icon name="sidebar" size={11} />
-        </button>
-        <button
-          class="icon-btn"
+        </MacButton>
+        <MacButton
+          variant="ghost"
+          size="sm"
+          icon
           onclick={resetFloatPosition}
           title="归位（恢复默认位置和大小）"
-          aria-label="归位"
+          ariaLabel="归位"
         >
           <Icon name="target" size={11} />
-        </button>
+        </MacButton>
       {:else}
-        <button
-          class="icon-btn"
+        <MacButton
+          variant="ghost"
+          size="sm"
+          icon
           onclick={() => setQaFloating(true)}
           title="弹出为浮窗（可拖到任意位置）"
-          aria-label="弹出为浮窗"
+          ariaLabel="弹出为浮窗"
         >
           <Icon name="export" size={11} />
-        </button>
+        </MacButton>
       {/if}
-      <button
-        class="icon-btn"
+      <MacButton
+        variant="ghost"
+        size="sm"
+        icon
         onclick={() => toggleQaPanel(false)}
         title={mode === 'floating' ? '关闭浮窗（Esc）' : '收起（Esc）'}
-        aria-label={mode === 'floating' ? '关闭质检浮窗' : '收起质检面板'}
+        ariaLabel={mode === 'floating' ? '关闭质检浮窗' : '收起质检面板'}
       >
         <Icon name="close" size={11} />
-      </button>
+      </MacButton>
     </header>
 
-    <div class="source-tabs" role="tablist" aria-label="质检来源">
-      <button
-        role="tab"
-        aria-selected={source === 'listen'}
-        class:on={source === 'listen'}
-        onclick={() => setSource('listen')}
-        title="听写质检：模型可能听错 / 漏句的地方（服务端队列）"
-      >
-        听写质检
-        {#if Number(counts.pending ?? 0)}
-          <b class="n">{Number(counts.pending ?? 0)}</b>
-        {/if}
-      </button>
-      <button
-        role="tab"
-        aria-selected={source === 'timeline'}
-        class:on={source === 'timeline'}
-        onclick={() => setSource('timeline')}
-        title="时间轴体检：阅读速度、闪轴死轴、碰撞与极短间隙（实时计算）"
-      >
-        时间轴体检
-        {#if timelineCount}
-          <b class="n warn">{timelineCount}</b>
-        {/if}
-      </button>
+    <div class="source-tabs-wrap">
+      <SegmentedControl
+        class="source-tabs"
+        options={sourceOptions}
+        value={source}
+        size="sm"
+        block
+        ariaLabel="质检来源"
+        onchange={(v) => setSource(v as 'listen' | 'timeline')}
+      />
     </div>
 
     {#if source === 'timeline'}
@@ -560,25 +582,20 @@
       </div>
 
       <div class="filters">
-        <div class="groups" role="group" aria-label="问题类型">
-          <button class:on={group === 'miss'} onclick={() => (group = 'miss')}>
-            <i class="gdot miss"></i>漏检 <b>{missCount}</b>
-          </button>
-          <button class:on={group === 'low'} onclick={() => (group = 'low')}>
-            <i class="gdot low"></i>低置信 <b>{lowCount}</b>
-          </button>
-          <button class:on={group === 'all'} onclick={() => (group = 'all')}>全部</button>
-        </div>
-        <div class="tabs" role="group" aria-label="核对状态">
-          {#each [['pending', '待核'], ['done', '已核'], ['all', '全部']] as [key, label] (key)}
-            <button class:on={filter === key} onclick={() => (filter = key as typeof filter)}>
-              {label}
-              {#if key === 'pending' && viewPending}
-                <b>{viewPending}</b>
-              {/if}
-            </button>
-          {/each}
-        </div>
+        <SegmentedControl
+          class="groups"
+          options={groupOptions}
+          bind:value={group}
+          size="sm"
+          ariaLabel="问题类型"
+        />
+        <SegmentedControl
+          class="tabs"
+          options={filterOptions}
+          bind:value={filter}
+          size="sm"
+          ariaLabel="核对状态"
+        />
       </div>
     {/if}
 
@@ -597,7 +614,7 @@
             质检查的是转写结果；换一版字幕后队列暂停，避免删错句或补错区间。
           </div>
           {#if app.media}
-            <button class="btn primary empty-cta" onclick={goTranscribe}>去转写并生成质检</button>
+            <MacButton variant="primary" size="md" class="empty-cta" onclick={goTranscribe}>去转写并生成质检</MacButton>
           {/if}
         </div>
       {:else if !items.length}
@@ -685,56 +702,70 @@
               {/if}
 
               <div class="acts">
-                <button class="act" onclick={() => locate(item)} title="在核对台定位这一段">
+                <MacButton variant="ghost" size="sm" class="act" onclick={() => locate(item)} title="在核对台定位这一段">
                   <Icon name="target" size={10} />定位
-                </button>
+                </MacButton>
 
                 {#if item.kind === 'coverage' || item.kind === 'missed'}
-                  <button class="act primary" onclick={() => fill(item)} disabled={busy}>
+                  <MacButton variant="primary" size="sm" class="act" onclick={() => fill(item)} disabled={busy}>
                     {#if app.qaFillId === item.id}<span class="spin"></span>{/if}
                     补录
-                  </button>
-                  <button
+                  </MacButton>
+                  <MacButton
+                    variant="ghost"
+                    size="sm"
                     class="act"
                     onclick={() => act(item, { action: 'mark', status: 'done', resolution: 'not-speech' })}
-                  >不是台词</button>
+                  >不是台词</MacButton>
                 {:else if item.kind === 'dropped'}
-                  <button class="act primary-ghost" onclick={() => act(item, { action: 'restore' })}>
+                  <MacButton variant="secondary" size="sm" class="act" onclick={() => act(item, { action: 'restore' })}>
                     恢复原句
-                  </button>
-                  <button
+                  </MacButton>
+                  <MacButton
+                    variant="ghost"
+                    size="sm"
                     class="act"
                     onclick={() => act(item, { action: 'mark', status: 'done', resolution: 'confirmed' })}
-                  >确认删除</button>
+                  >确认删除</MacButton>
                 {:else if item.kind === 'nonverbal'}
-                  <button
-                    class="act primary-ghost"
+                  <MacButton
+                    variant="secondary"
+                    size="sm"
+                    class="act"
                     onclick={() => act(item, { action: 'mark', status: 'done', resolution: 'kept' })}
-                  >保留</button>
-                  <button
+                  >保留</MacButton>
+                  <MacButton
+                    variant="ghost"
+                    size="sm"
                     class="act"
                     onclick={() => act(item, { action: 'mark', status: 'done', resolution: 'confirmed' })}
-                  >确认删除</button>
+                  >确认删除</MacButton>
                 {:else if item.kind === 'ensemble'}
-                  <button
-                    class="act primary"
+                  <MacButton
+                    variant="primary"
+                    size="sm"
+                    class="act"
                     onclick={() => act(item, { action: 'mark', status: 'done', resolution: 'kept' })}
-                  >采纳补漏</button>
+                  >采纳补漏</MacButton>
                   {#if item.nearest_a}
                     <span class="ensemble-ref" title="主稿最近的句子">主稿：{item.nearest_a}</span>
                   {/if}
                 {:else}
-                  <button
-                    class="act primary-ghost"
+                  <MacButton
+                    variant="secondary"
+                    size="sm"
+                    class="act"
                     onclick={() => act(item, { action: 'mark', status: 'done', resolution: 'kept' })}
-                  >保留</button>
-                  <button class="act danger" onclick={() => act(item, { action: 'delete_cue' })}>
+                  >保留</MacButton>
+                  <MacButton variant="destructive" size="sm" class="act" onclick={() => act(item, { action: 'delete_cue' })}>
                     删除此句
-                  </button>
+                  </MacButton>
                 {/if}
 
                 {#if cueIndex >= 0}
-                  <button
+                  <MacButton
+                    variant="ghost"
+                    size="sm"
                     class="act"
                     onclick={() => runSecondOpinion([cueIndex])}
                     disabled={jobBusy() || secondOpinion.status === 'running'}
@@ -749,11 +780,11 @@
                     {:else}
                       🎧 复核
                     {/if}
-                  </button>
+                  </MacButton>
                 {/if}
-                <button class="act skip" onclick={() => act(item, { action: 'skip' })}>跳过</button>
+                <MacButton variant="ghost" size="sm" class="act skip" onclick={() => act(item, { action: 'skip' })}>跳过</MacButton>
                 {#if st !== 'pending'}
-                  <button class="act" onclick={() => toggle(item)}>放回</button>
+                  <MacButton variant="ghost" size="sm" class="act" onclick={() => toggle(item)}>放回</MacButton>
                 {/if}
               </div>
 
@@ -762,10 +793,10 @@
                   <div class="alt-label">{resultEngineLabel() || selectedReviewEngineLabel()}</div>
                   <div class="alt-text">{alternativeText(cueIndex)}</div>
                   <div class="alt-acts">
-                    <button class="act primary-ghost" onclick={() => adoptAlternative(cueIndex)}>
+                    <MacButton variant="primary" size="sm" class="act" onclick={() => adoptAlternative(cueIndex)}>
                       采用
-                    </button>
-                    <button class="act" onclick={() => dismissAlternative()}>收起</button>
+                    </MacButton>
+                    <MacButton variant="ghost" size="sm" class="act" onclick={() => dismissAlternative()}>收起</MacButton>
                   </div>
                 </div>
               {/if}
@@ -799,12 +830,11 @@
     position: relative;
     flex: 1;
     min-height: 0;
-    background: var(--bg-inspector);
     width: 100%;
     border: 0;
     border-radius: 0;
     box-shadow: none;
-    background: var(--paper);
+    background: var(--bg-inspector);
     z-index: auto;
   }
   /* 浮窗：用户主动弹出时才出现；fixed + 可拖到任意位置。 */
@@ -812,7 +842,7 @@
     position: fixed;
     z-index: 70;
     border: 1px solid var(--line);
-    border-radius: 14px;
+    border-radius: var(--rad-sheet);
     box-shadow: var(--shadow-pop);
     transform-origin: 100% 100%;
   }
@@ -821,44 +851,9 @@
     user-select: none;
   }
 
-  /* 质检来源：两个页签级的开关，决定下面渲染听写队列还是时间轴体检。 */
-  .source-tabs {
-    display: flex;
-    gap: 2px;
-    padding: 0 10px 8px var(--sp-3);
+  .source-tabs-wrap {
+    padding: 0 var(--sp-3) var(--sp-2);
     flex: 0 0 auto;
-  }
-  .source-tabs button {
-    appearance: none;
-    border: 0;
-    border-bottom: 2px solid transparent;
-    background: transparent;
-    color: var(--ink-3);
-    font: inherit;
-    font-size: 11.5px;
-    height: 24px;
-    padding: 0 6px;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    cursor: default;
-  }
-  .source-tabs button:hover {
-    color: var(--ink);
-  }
-  .source-tabs button.on {
-    color: var(--ink);
-    border-bottom-color: var(--accent);
-  }
-  .source-tabs b {
-    font-family: var(--font-mono);
-    font-size: 10px;
-    font-weight: 500;
-    color: var(--ink-3);
-    font-variant-numeric: tabular-nums;
-  }
-  .source-tabs b.warn {
-    color: var(--danger);
   }
   .tqa-host {
     flex: 1;
@@ -965,130 +960,15 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: var(--sp-2);
-    padding: 9px 10px var(--sp-2) var(--sp-3);
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+    padding: 6px var(--sp-3) var(--sp-2);
     flex: 0 0 auto;
     box-shadow: inset 0 -1px 0 var(--separator-soft);
   }
-  .groups {
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    padding: 2px;
-    border-radius: 6px;
-    background: var(--fill);
-  }
-  .groups button {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    font: inherit;
-    font-size: 12px;
-    line-height: 16px;
-    color: var(--text-2);
-    height: 22px;
-    padding: 0 var(--sp-2);
-    border-radius: 4px;
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    white-space: nowrap;
-  }
-  .groups button:hover {
-    color: var(--text);
-  }
-  .groups button.on {
-    background: var(--raise);
-    color: var(--text);
-    font-weight: 500;
-    box-shadow: 0 1px 2px rgba(27, 39, 64, 0.1), 0 0 0 0.5px rgba(27, 39, 64, 0.04);
-  }
-  /* 暗色里台面（--raise）与分组槽（--fill）只差一档：把选中胶囊再抬 7% 墨，
-     依旧从当前色板来，不再写死一块蓝白。 */
-  :global(html[data-theme='dark']) .groups button.on {
-    background: color-mix(in srgb, var(--raise) 93%, var(--ink));
-  }
-  .groups b {
-    min-width: 15px;
-    height: 15px;
-    padding: 0 3px;
-    border-radius: 4px;
-    background: var(--fill);
-    color: var(--text-3);
-    display: grid;
-    place-items: center;
-    font-size: 11.5px;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-  }
-  .groups button.on b {
-    background: var(--accent-soft);
-    color: var(--accent);
-  }
-  .gdot {
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-    display: inline-block;
-  }
-  .gdot.miss {
-    background: var(--danger);
-  }
-  .gdot.low {
-    background: var(--warn);
-  }
-
-  .tabs {
-    display: inline-flex;
-    align-items: center;
-    gap: 1px;
-  }
-  .tabs button {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    font: inherit;
-    font-size: 12px;
-    line-height: 16px;
-    color: var(--text-3);
-    height: 24px;
+  .filters :global(.ui-seg-item) {
     padding: 0 7px;
-    border-radius: 4px;
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    position: relative;
-    white-space: nowrap;
-  }
-  .tabs button:hover {
-    background: var(--fill);
-    color: var(--text-2);
-  }
-  .tabs button.on {
-    color: var(--accent);
-    font-weight: 500;
-  }
-  .tabs button.on::after {
-    content: '';
-    position: absolute;
-    left: 7px;
-    right: 7px;
-    bottom: 2px;
-    height: 2px;
-    border-radius: 1px;
-    background: var(--accent);
-  }
-  .tabs b {
-    min-width: 15px;
-    height: 15px;
-    padding: 0 3px;
-    border-radius: 999px;
-    background: var(--accent);
-    color: var(--on-accent);
-    display: grid;
-    place-items: center;
-    font-size: 11px;
-    font-weight: 600;
+    font-size: 11.5px;
   }
 
   .qa-body {
@@ -1346,15 +1226,24 @@
 
   .acts {
     display: flex;
-    gap: 2px;
+    gap: var(--sp-1);
     flex-wrap: wrap;
-    margin-top: 1px;
+    margin-top: 2px;
+  }
+  .acts :global(.act) {
+    height: 22px;
+    padding: 0 7px;
+    font-size: 11.5px;
+  }
+  .acts :global(.act.skip) {
+    margin-left: auto;
+    color: var(--text-3);
   }
   .alt {
     margin-top: 6px;
     padding: 6px var(--sp-2);
     border: 1px solid var(--accent-line, var(--line));
-    border-radius: 5px;
+    border-radius: var(--rad-control);
     background: var(--accent-soft);
   }
   .alt-label {
@@ -1372,60 +1261,6 @@
     display: flex;
     gap: 6px;
     margin-top: var(--sp-1);
-  }
-  .act {
-    appearance: none;
-    border: 1px solid transparent;
-    background: transparent;
-    font: inherit;
-    font-size: 12px;
-    line-height: 16px;
-    height: 22px;
-    padding: 0 7px;
-    border-radius: 5px;
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    color: var(--text-2);
-    white-space: nowrap;
-    transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
-      border-color var(--dur-fast) var(--ease);
-  }
-  .act:hover:not(:disabled) {
-    background: var(--fill);
-    color: var(--text);
-  }
-  .act:disabled {
-    opacity: 0.45;
-  }
-  .act.primary {
-    background: var(--btn-primary-bg);
-    border-color: var(--btn-primary-bg);
-    color: var(--on-accent);
-    font-weight: 500;
-  }
-  .act.primary:hover:not(:disabled) {
-    background: var(--btn-primary-hover);
-    border-color: var(--accent-hover);
-  }
-  .act.primary-ghost {
-    color: var(--accent);
-    background: var(--accent-soft);
-  }
-  .act.primary-ghost:hover:not(:disabled) {
-    background: color-mix(in srgb, var(--accent) 16%, transparent);
-    color: var(--accent);
-  }
-  .act.danger {
-    color: var(--danger);
-  }
-  .act.danger:hover:not(:disabled) {
-    background: var(--danger-soft);
-    color: var(--danger);
-  }
-  .act.skip {
-    margin-left: auto;
-    color: var(--text-3);
   }
 
   .spin {

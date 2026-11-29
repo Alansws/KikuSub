@@ -189,7 +189,9 @@
      看起来像「时间轴被裁掉了一点」。 */
   .wave-wrap {
     position: relative;
-    background: transparent;
+    background: var(--surface);
+    border-radius: var(--rad-control);
+    box-shadow: var(--shadow-card);
     overflow: hidden;
     touch-action: none;
     /* 具体光标由脚本按命中区域切换（刻度/播放头/字幕块/波形） */

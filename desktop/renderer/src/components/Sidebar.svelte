@@ -169,12 +169,11 @@
     background: var(--fill);
     color: var(--text);
   }
-  /* 选中：蓝铅笔 tint + 1px 边；不用单侧竖条，也不加阴影 */
+  /* 选中：无边框柔和半透明圆角填充（DESIGN.md §4.2） */
   .sb-item.active {
-    background: var(--accent-soft);
-    color: var(--accent-text);
-    box-shadow: inset 0 0 0 1px var(--accent-line);
-    font-weight: 500;
+    background: var(--sb-active-bg);
+    color: var(--ink);
+    font-weight: 550;
   }
   .sb-item:focus-visible {
     outline: 2px solid var(--accent-ring);
@@ -210,7 +209,7 @@
     color: var(--text-3);
   }
   .sb-item.active .sb-count {
-    color: var(--accent);
+    color: var(--ink-2);
   }
   .sb-count.alt {
     min-width: 18px;
@@ -219,9 +218,9 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    border-radius: 999px;
+    border-radius: var(--rad-pill);
     background: var(--accent-soft);
-    color: var(--accent);
+    color: var(--accent-text);
   }
 
   /* 快捷键只在悬停/聚焦时出现，常驻会变成一片杂音 */
@@ -241,7 +240,7 @@
     opacity: 1;
   }
   .sb-item.active .sb-key {
-    color: var(--accent);
+    color: var(--ink-2);
   }
 
   .sb-spacer {

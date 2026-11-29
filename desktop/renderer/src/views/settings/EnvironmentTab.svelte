@@ -6,6 +6,7 @@
    * 「硬件是否就绪、交付物写在哪、出问题看哪里」三件事。
    */
   import Icon from '../../components/Icon.svelte';
+  import { MacButton } from '../../components/ui';
   import SettingsSection from '../../components/settings/SettingsSection.svelte';
   import HardwareMetrics from '../../components/settings/env/HardwareMetrics.svelte';
   import PathManager from '../../components/settings/env/PathManager.svelte';
@@ -30,8 +31,10 @@
     {#if diagnostics.data === null && !diagnostics.loading}
       <div class="env-error">
         <Icon name="warn" size={13} />
-        诊断信息读取失败，内核可能还没连上。
-        <button class="btn sm" onclick={() => loadDiagnostics()}>重试</button>
+        <span>诊断信息读取失败，内核可能还没连上。</span>
+        <span class="retry-wrap">
+          <MacButton variant="secondary" size="sm" onclick={() => loadDiagnostics()}>重试</MacButton>
+        </span>
       </div>
     {/if}
   </SettingsSection>
@@ -56,20 +59,20 @@
   .sections {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-8);
+    gap: var(--sp-6);
   }
   .env-error {
     display: flex;
     align-items: center;
     gap: 6px;
-    margin-top: var(--sp-3);
+    margin-top: var(--sp-2);
     padding: var(--sp-2) var(--sp-3);
     border-radius: var(--rad-card);
     background: var(--danger-soft);
     color: var(--danger);
     font-size: var(--fs-label);
   }
-  .env-error .btn {
+  .retry-wrap {
     margin-left: auto;
   }
 </style>

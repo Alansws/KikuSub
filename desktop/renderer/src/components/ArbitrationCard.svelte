@@ -9,6 +9,7 @@
   import { onDestroy, tick } from 'svelte';
   import Icon from './Icon.svelte';
   import CopyTextButton from './CopyTextButton.svelte';
+  import { MacButton } from './ui';
   import {
     arbitration,
     arbitrationDraft,
@@ -223,28 +224,22 @@
 <section class="arb" aria-label="AI 判定">
   {#if stale}
     <p class="arb-tip warn">这一句的时间或文本已改动，之前的对话已失效。</p>
-    <button class="arb-run" onclick={reset} title="清掉这一句的临时对话，重新开始">
+    <MacButton variant="secondary" size="sm" class="arb-run" onclick={reset} title="清掉这一句的临时对话，重新开始">
       <Icon name="sparkle" size={12} />
       <span>重置对话后重新开始</span>
-    </button>
+    </MacButton>
   {:else if setupHint && !record}
-    <!-- 未配置时只占一行：说明 + 去设置，不再是一个悬在空白上的白底按钮
-         （2026-11-26 真机反馈：检查器底部那截「文字 + 大白按钮」显得没做完）。 -->
     <div class="arb-setup">
       <p class="arb-tip warn">{setupHint}</p>
-      <button class="arb-run inline" onclick={goSettings} title="打开设置 → AI 优化">
+      <MacButton variant="ghost" size="sm" class="arb-run inline" onclick={goSettings} title="打开设置 → AI 优化">
         <Icon name="gear" size={11} />
         <span>{cfg ? '去设置' : '重试读取配置'}</span>
-      </button>
+      </MacButton>
     </div>
   {:else}
     {#if record}
-      <!-- 第三行：结果紧贴在 A / B 两行下面，点完「重新判定」结果就出现在眼前，
-           不用再往下找（原来是「线索 → 按钮 → 结果」，结果永远在折叠线以下）。 -->
       <article class="arb-card" bind:this={cardEl}>
         <div class="arb-head arb-card-head">
-          <!-- 模型名放进 title：这一行要同时放徽章 + 朗读 + 复制，348px 宽里再塞一个
-               模型名会被压成「q…」，反而更不像信息。完整模型名在悬停与对话浮窗里。 -->
           <b title="本次判定使用的模型：{record.model || modelName}">AI 判定</b>
           {#if match === 'a'}
             <span class="arb-badge same">与当前稿一致</span>
@@ -253,13 +248,15 @@
           {:else}
             <span class="arb-badge third">第三版 · {diff.hunks} 处不同</span>
           {/if}
-          <button
+          <MacButton
+            variant="ghost"
+            size="sm"
+            active={playing}
             class="arb-tts"
-            class:on={playing}
             onclick={speakResult}
             disabled={ttsBlocked}
             title={loading ? '再点一次取消生成' : '用下方 TTS 对照的同一音色朗读 AI 版'}
-            aria-label={playing || loading ? '停止朗读 AI 版' : '朗读 AI 版'}
+            ariaLabel={playing || loading ? '停止朗读 AI 版' : '朗读 AI 版'}
           >
             {#if loading}
               <span class="spin"></span><span>生成中</span>
@@ -268,7 +265,7 @@
             {:else}
               <Icon name="speaker" size={11} /><span>朗读</span>
             {/if}
-          </button>
+          </MacButton>
           <CopyTextButton text={record.text} title="复制 AI 判定文本（与当前稿一致时也可复制）" />
         </div>
         <div class="arb-text">
@@ -285,9 +282,9 @@
         {/if}
         {#if canAdopt(match)}
           <div class="arb-actions">
-            <button class="btn primary mini" onclick={adopt} title="写回当前字幕（可 ⌘Z 撤销）">
+            <MacButton variant="primary" size="sm" onclick={adopt} title="写回当前字幕（可 ⌘Z 撤销）">
               {adoptLabel(match)}
-            </button>
+            </MacButton>
           </div>
         {/if}
       </article>
@@ -322,23 +319,24 @@
           onkeydown={onHintKeydown}
         ></textarea>
         {#if hasResult}
-          <button
+          <MacButton
+            variant="secondary"
+            size="sm"
             class="arb-send-followup"
-            type="button"
             onclick={sendFollowUp}
             disabled={!canSendFollowUp}
             title={!draft.trim()
               ? '先在输入框里写下一条新线索'
               : '把输入框里的线索追加到当前对话并追问 AI（⌘↩）'}
-          >发送追问</button>
+          >发送追问</MacButton>
         {/if}
       </div>
       <div class="arb-hint-foot">
         <span>只发文本 · 不进历史</span>
         {#if hasResult}
-          <button class="arb-link" onclick={reset} title="清掉这一句的临时对话与结果">
+          <MacButton variant="ghost" size="sm" class="arb-link" onclick={reset} title="清掉这一句的临时对话与结果">
             重置对话
-          </button>
+          </MacButton>
         {:else}
           <span>⌘↩ 发送</span>
         {/if}
@@ -349,10 +347,12 @@
       <div class="arb-running" role="status">
         <span class="spin"></span>
         <span>{arbitration.stage || 'AI 正在判定…'}</span>
-        <button class="arb-link" onclick={() => cancelArbitration()}>取消</button>
+        <MacButton variant="ghost" size="sm" class="arb-link" onclick={() => cancelArbitration()}>取消</MacButton>
       </div>
     {:else if !setupHint}
-      <button
+      <MacButton
+        variant="secondary"
+        size="sm"
         class="arb-run"
         onclick={hasResult ? rejudge : runInitial}
         disabled={busyElsewhere || !hasMaterials}
@@ -364,7 +364,7 @@
       >
         <Icon name="sparkle" size={12} />
         <span>{busyElsewhere ? 'AI 正在判定另一句…' : mainLabel}</span>
-      </button>
+      </MacButton>
     {/if}
   {/if}
 </section>
@@ -468,29 +468,10 @@
   .arb-hint:focus-within .arb-hint-foot {
     display: flex;
   }
-  .arb-send-followup {
-    appearance: none;
+  .arb-hint-row :global(.arb-send-followup) {
     flex: 0 0 auto;
     height: 22px;
-    padding: 0 var(--sp-2);
-    border: 1px solid var(--accent-line);
-    border-radius: 6px;
-    background: var(--accent-soft);
-    color: var(--accent-hover);
-    font: inherit;
-    font-size: 10.5px;
-    font-weight: 600;
-    line-height: 1;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-  .arb-send-followup:hover:not(:disabled) {
-    border-color: var(--accent);
-    background: color-mix(in srgb, var(--accent-soft) 70%, var(--raise));
-  }
-  .arb-send-followup:disabled {
-    opacity: 0.55;
-    cursor: default;
+    font-size: 11px;
   }
   .arb-running {
     display: flex;
@@ -499,16 +480,11 @@
     font-size: 11.5px;
     color: var(--text-3);
   }
-  .arb-link {
-    appearance: none;
-    flex: 0 0 auto;
-    border: 0;
-    background: transparent;
-    color: var(--accent-hover);
-    font: inherit;
+  :global(.arb-link) {
+    color: var(--accent-text);
+    height: 20px;
+    padding: 0 var(--sp-1);
     font-size: 11px;
-    cursor: pointer;
-    padding: 0;
   }
   /* 第三版 = 卡里的一行，不是卡里的卡；用 2px 强调左线标出「这就是结论」，
      比再套一圈边框省 10px 还不喧哗。 */
@@ -545,33 +521,9 @@
     color: var(--success);
     background: var(--success-soft);
   }
-  .arb-tts {
-    appearance: none;
-    flex: 0 0 auto;
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
+  .arb-card-head :global(.arb-tts) {
     height: 22px;
-    padding: 0 7px;
-    border: 1px solid var(--line-2);
-    border-radius: 6px;
-    background: transparent;
-    color: var(--ink-2);
-    font: inherit;
     font-size: 11px;
-    line-height: 1;
-    white-space: nowrap;
-    cursor: pointer;
-  }
-  .arb-tts:hover:not(:disabled),
-  .arb-tts.on {
-    color: var(--accent-hover);
-    border-color: var(--accent-line);
-    background: var(--accent-soft);
-  }
-  .arb-tts:disabled {
-    opacity: 0.55;
-    cursor: default;
   }
   .arb-text {
     font-family: var(--font-cue);
@@ -609,45 +561,9 @@
     gap: var(--sp-1);
     margin-top: var(--sp-1);
   }
-  /* 与「三版对照」的复核 CTA 同一套二级按钮语法（纸面 + 发丝线）。
-     它原来是整条通栏的蓝底横幅：一屏里三条蓝横幅，读不出哪个才是主操作。 */
-  .arb-run {
-    display: inline-flex;
-    align-items: center;
+  .arb :global(.arb-run) {
     align-self: flex-start;
-    gap: 5px;
-    height: var(--ctl-h);
-    padding: 0 10px;
-    border: 1px solid var(--btn-line);
-    border-radius: var(--rad-control);
-    background: var(--btn-bg);
-    color: var(--ink);
-    font: inherit;
-    font-size: 12px;
-    font-weight: 500;
-    line-height: 1;
-    white-space: nowrap;
-    cursor: pointer;
-    transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
   }
-  .arb-run :global(svg) {
-    color: var(--ink-3);
-  }
-  .arb-run:hover:not(:disabled) {
-    background: var(--btn-bg-hover);
-    border-color: var(--accent-line);
-    color: var(--accent-text);
-  }
-  .arb-run:hover:not(:disabled) :global(svg) {
-    color: var(--accent-text);
-  }
-  .arb-run:disabled {
-    color: var(--ink-muted);
-    border-color: var(--line-2);
-    background: var(--fill);
-    cursor: default;
-  }
-  /* 「还没配置」是一行状态：说明在左，动作在右，动作退成蓝铅笔文字链接。 */
   .arb-setup {
     display: flex;
     align-items: center;
@@ -661,28 +577,12 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .arb-run.inline {
+  .arb-setup :global(.arb-run.inline) {
     align-self: center;
     flex: 0 0 auto;
-    height: auto;
-    padding: 0;
-    border: 0;
-    background: transparent;
     color: var(--accent-text);
     font-size: 11.5px;
-    font-weight: 500;
-  }
-  .arb-run.inline:hover:not(:disabled) {
-    color: var(--accent-hover);
-    text-decoration: underline;
-  }
-  .arb-run.inline :global(svg) {
-    color: var(--accent-text);
-  }
-  .mini {
-    height: 26px;
-    font-size: 12px;
-    padding: 0 var(--sp-2);
+    padding: 0 6px;
   }
   .spin {
     width: 9px;

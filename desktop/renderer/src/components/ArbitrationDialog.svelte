@@ -9,6 +9,7 @@
   import { untrack } from 'svelte';
   import Icon from './Icon.svelte';
   import CopyTextButton from './CopyTextButton.svelte';
+  import { MacButton } from './ui';
   import {
     arbitration,
     adoptArbitrationMessage,
@@ -311,12 +312,12 @@
     {#if running}
       <span class="dlg-running" role="status"><span class="spin"></span>判定中</span>
     {/if}
-    <button class="dlg-icon" onclick={resetPosition} title="归位（双击标题栏同效）" aria-label="归位">
+    <MacButton variant="ghost" size="sm" icon class="dlg-icon" onclick={resetPosition} title="归位（双击标题栏同效）" ariaLabel="归位">
       <Icon name="target" size={12} />
-    </button>
-    <button class="dlg-icon" onclick={close} title="关闭浮窗（Esc）" aria-label="关闭">
+    </MacButton>
+    <MacButton variant="ghost" size="sm" icon class="dlg-icon" onclick={close} title="关闭浮窗（Esc）" ariaLabel="关闭">
       <Icon name="close" size={12} />
-    </button>
+    </MacButton>
   </header>
 
   {#if !cue}
@@ -416,8 +417,9 @@
                 <p class="msg-note">理由：{message.note}</p>
               {/if}
               <div class="msg-actions">
-                <button
-                  class="btn primary mini"
+                <MacButton
+                  variant="primary"
+                  size="sm"
                   onclick={() => adopt(message)}
                   disabled={stale || sameAsCurrent(message)}
                   title={stale
@@ -427,7 +429,7 @@
                       : '写回当前字幕（可 ⌘Z 撤销）'}
                 >
                   {stale ? '已失效' : sameAsCurrent(message) ? '当前稿' : '采用这一轮'}
-                </button>
+                </MacButton>
               </div>
             </article>
           {/if}
@@ -473,10 +475,11 @@
         </div>
         <span class="dlg-budget">{draft.length}/{MAX_HINT_CHARS} · 只发送文本</span>
         {#if running}
-          <button class="btn ghost" onclick={() => cancelArbitration()}>取消</button>
+          <MacButton variant="ghost" size="md" onclick={() => cancelArbitration()}>取消</MacButton>
         {:else}
-          <button
-            class="btn primary"
+          <MacButton
+            variant="primary"
+            size="md"
             onclick={send}
             disabled={!canSend}
             title={busyElsewhere
@@ -486,7 +489,7 @@
                 : '只发送文本'}
           >
             {busyElsewhere ? '等待另一句…' : hasConversation ? '发送追问' : '让 AI 判定'}
-          </button>
+          </MacButton>
         {/if}
       </div>
     </footer>
@@ -561,24 +564,6 @@
     gap: var(--sp-1);
     font-size: 10.5px;
     color: var(--text-3);
-  }
-  .dlg-icon {
-    appearance: none;
-    flex: 0 0 auto;
-    width: 24px;
-    height: 24px;
-    display: grid;
-    place-items: center;
-    border: 1px solid transparent;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--text-3);
-    cursor: pointer;
-  }
-  .dlg-icon:hover {
-    color: var(--ink);
-    border-color: var(--line-2);
-    background: var(--raise);
   }
   .dlg-body {
     flex: 1 1 auto;

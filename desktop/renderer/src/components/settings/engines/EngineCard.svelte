@@ -1,14 +1,9 @@
 <script lang="ts">
   /**
-   * 单张转写引擎卡（Bento 单元）。
-   *
-   * 正面只留四件事：名字与用途、三条能力指标、一句备注、安装状态与主操作。
-   * 长路径 / HF 仓库 / 「校验 / 补齐」都进「详情」——但**未安装时「下载模型」必须
-   * 在底栏明面上**，不能藏进折叠层（否则用户会以为这张卡没有可操作的东西）。
-   *
-   * 下载进度替换底栏内容（不是追加），底栏高度固定，进度出现时卡片不跳高。
+   * 单张转写引擎卡：--surface 卡片 + 阴影，能力指标 + 底部操作区。
    */
   import Icon from '../../Icon.svelte';
+  import { InfoTooltip, MacButton } from '../../ui';
   import ProgressBar from '../../ProgressBar.svelte';
   import CapabilityMeter from './CapabilityMeter.svelte';
   import EngineDetails from './EngineDetails.svelte';
@@ -54,7 +49,10 @@
       <div class="card-id">
         <div class="card-name">
           <span class="state-dot" class:ready={engine.installed}></span>
-          {engine.label}
+          <span>{engine.label}</span>
+          {#if engine.description}
+            <InfoTooltip text={engine.description} placement="right" label={`${engine.label}说明`} />
+          {/if}
         </div>
         <div class="card-purpose">{engine.purpose}</div>
         {#if engine.languages?.length}
@@ -70,6 +68,7 @@
           <span class="live"><i class="live-dot"></i>在用</span>
         {/if}
         <button
+          type="button"
           class="switch"
           class:on={engine.enabled}
           role="switch"
@@ -104,11 +103,6 @@
         {/each}
       </div>
     {/if}
-
-    {#if engine.description}
-      <!-- 卡正面用「一句话定位」；notes 里的实测数字留给「详情」，避免和指标条重复 -->
-      <p class="card-note">{engine.description}</p>
-    {/if}
   </div>
 
   {#if downloading}
@@ -130,6 +124,7 @@
       </span>
       <span class="foot-spacer"></span>
       <button
+        type="button"
         class="detail-btn"
         class:open
         aria-expanded={open}
@@ -140,8 +135,9 @@
         <span class="chev"><Icon name="chevron-down" size={11} /></span>
       </button>
       {#if !engine.installed}
-        <button
-          class="btn primary"
+        <MacButton
+          variant="primary"
+          size="sm"
           disabled={primaryDisabled}
           onclick={onDownload}
           title={engine.downloadable
@@ -150,11 +146,11 @@
         >
           <Icon name="export" size={11} />
           {engine.downloadable ? (failed ? '重试下载' : '下载 / 补齐') : '需手动安装'}
-        </button>
+        </MacButton>
       {:else if failed}
-        <button class="btn primary" disabled={primaryDisabled} onclick={onDownload}>
+        <MacButton variant="primary" size="sm" disabled={primaryDisabled} onclick={onDownload}>
           <Icon name="refresh" size={11} />重试
-        </button>
+        </MacButton>
       {/if}
     </div>
   {/if}
@@ -176,30 +172,25 @@
     position: relative;
     display: flex;
     flex-direction: column;
-    border: 1px solid var(--bento-border);
     border-radius: var(--rad-card);
-    background: var(--bento-bg);
-    box-shadow: var(--bento-shadow);
-    overflow: hidden;
-    transition:
-      border-color var(--dur) var(--ease),
-      box-shadow var(--dur) var(--ease),
-      background var(--dur) var(--ease);
+    background: var(--surface);
+    box-shadow: var(--shadow-card);
+    overflow: visible;
+    transition: box-shadow var(--dur) var(--ease);
   }
   .engine-card.inuse {
-    border-color: var(--bento-border-on);
-    background: var(--bento-bg-on);
-    box-shadow: var(--bento-shadow-on);
+    box-shadow:
+      inset 0 0 0 1px var(--accent-line),
+      var(--shadow-card);
   }
-  /* 停用只降强调，不做灰化：灰掉会被读成「不可用」 */
   .engine-card.off {
-    opacity: 0.9;
+    opacity: 0.88;
   }
   .card-body {
     display: flex;
     flex-direction: column;
     flex: 1;
-    padding: var(--sp-4) var(--sp-4) var(--sp-3);
+    padding: var(--sp-3) var(--sp-4);
   }
   .card-top {
     display: flex;
@@ -213,16 +204,16 @@
   .card-name {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
     font-size: var(--fs-heading);
     font-weight: 600;
     line-height: var(--lh-heading);
+    color: var(--ink);
   }
-  /* 「对话通稿 · 自然断句」这类用途说明决定用户选哪个引擎 → 13/19 + --ink-2。 */
   .card-purpose {
-    margin-top: 3px;
-    font-size: var(--fs-ui);
-    line-height: 19px;
+    margin-top: 2px;
+    font-size: 12px;
+    line-height: 17px;
     color: var(--ink-2);
   }
   .card-langs {
@@ -238,7 +229,7 @@
     padding: 0 6px;
     border-radius: var(--rad-control);
     background: var(--fill);
-    color: var(--text-2);
+    color: var(--ink-2);
     font-size: 11px;
     line-height: 1;
     white-space: nowrap;
@@ -247,7 +238,7 @@
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: var(--text-3);
+    background: var(--ink-3);
     flex: 0 0 6px;
   }
   .state-dot.ready {
@@ -267,7 +258,7 @@
     padding: 0 7px;
     border-radius: var(--rad-control);
     background: var(--accent-soft);
-    color: var(--accent);
+    color: var(--accent-text);
     font-size: 11px;
     font-weight: 600;
   }
@@ -276,13 +267,12 @@
     height: 5px;
     border-radius: 50%;
     background: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-soft);
   }
   .caps {
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
-    margin-top: var(--sp-4);
+    margin-top: var(--sp-3);
   }
   .specs {
     gap: 6px;
@@ -296,41 +286,28 @@
     line-height: 16px;
   }
   .spec-k {
-    color: var(--text-3);
+    color: var(--ink-3);
     white-space: nowrap;
   }
   .spec-v {
-    color: var(--text-2);
+    color: var(--ink-2);
     text-align: right;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
-  }
-  /* 引擎说明（适用场景）：提到 13/19，clamp 放宽到 3 行避免裁字。 */
-  .card-note {
-    margin: var(--sp-3) 0 0;
-    font-size: var(--fs-ui);
-    color: var(--ink-2);
-    line-height: 19px;
-    display: -webkit-box;
-    -webkit-line-clamp: 3;
-    line-clamp: 3;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
   }
 
   .card-foot {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    /* 固定高度：进度块替换它时卡片不跳高 */
-    min-height: 44px;
+    min-height: 40px;
     padding: var(--sp-2) var(--sp-4);
-    border-top: 1px solid var(--separator-soft);
+    border-top: 0.5px solid var(--line-2);
     margin-top: auto;
   }
   .card-size {
     font-size: var(--fs-label);
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
@@ -346,17 +323,18 @@
     background: transparent;
     font: inherit;
     font-size: var(--fs-label);
-    color: var(--text-2);
+    color: var(--ink-2);
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
     height: 24px;
     padding: 0 6px;
     border-radius: var(--rad-control);
+    cursor: default;
   }
   .detail-btn:hover {
     background: var(--fill);
-    color: var(--text);
+    color: var(--ink);
   }
   .chev {
     display: grid;
@@ -368,9 +346,9 @@
   }
 
   .card-progress {
-    min-height: 44px;
+    min-height: 40px;
     padding: var(--sp-2) var(--sp-4) var(--sp-3);
-    border-top: 1px solid var(--separator-soft);
+    border-top: 0.5px solid var(--line-2);
     margin-top: auto;
   }
   .progress-line {
@@ -379,7 +357,7 @@
     justify-content: space-between;
     gap: var(--sp-2);
     font-size: var(--fs-label);
-    color: var(--text-2);
+    color: var(--ink-2);
     margin-bottom: var(--sp-1);
   }
   .progress-stage {
@@ -389,7 +367,7 @@
     white-space: nowrap;
   }
   .progress-line b {
-    color: var(--text);
+    color: var(--ink);
     font-weight: 600;
     font-variant-numeric: tabular-nums;
   }

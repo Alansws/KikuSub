@@ -1,10 +1,7 @@
 <script lang="ts">
-  /**
-   * 提案的三个低频操作（重新加载 / 另存 / 丢弃）。
-   *
-   * 润色页与翻译页各写过一份一模一样的「⋯」菜单；抽出来后两页的顶栏只剩
-   * 来源徽标与计数，也保证「丢弃」这类危险动作在两边长得一样、位置一样。
-   */
+  import Icon from '../Icon.svelte';
+  import { MacButton, PopoverControl } from '../ui';
+
   let {
     loading = false,
     generating = false,
@@ -24,41 +21,110 @@
   let open = $state(false);
 </script>
 
-<div class="aiw-menu-wrap">
-  <button
-    class="aiw-icon-btn"
-    onclick={() => (open = !open)}
-    title="更多操作"
-    aria-label="更多操作"
-    aria-expanded={open}
-  >⋯</button>
-  {#if open}
-    <button class="aiw-menu-backdrop" aria-label="关闭菜单" onclick={() => (open = false)}></button>
-    <div class="aiw-menu" role="menu">
+<PopoverControl bind:open align="right" width={160} ariaLabel="提案操作">
+  {#snippet trigger({ open: isOpen, toggle })}
+    <MacButton
+      variant="ghost"
+      size="sm"
+      icon
+      active={isOpen}
+      onclick={toggle}
+      title="更多操作"
+      ariaLabel="更多操作"
+      ariaExpanded={isOpen}
+      ariaHaspopup="menu"
+    >
+      <Icon name="more" size={14} />
+    </MacButton>
+  {/snippet}
+
+  {#snippet children({ close })}
+    <div class="pm-menu" role="menu">
       <button
+        type="button"
+        class="pm-item"
         role="menuitem"
         onclick={() => {
-          open = false;
+          close();
           onReload();
         }}
         disabled={loading || generating}
-      >重新加载</button>
+      >
+        重新加载
+      </button>
       <button
+        type="button"
+        class="pm-item"
         role="menuitem"
         onclick={() => {
-          open = false;
+          close();
           onSaveAs();
         }}
         disabled={saving}
-      >另存</button>
+      >
+        另存
+      </button>
+      <div class="pm-sep" role="separator"></div>
       <button
-        class="danger"
+        type="button"
+        class="pm-item danger"
         role="menuitem"
         onclick={() => {
-          open = false;
+          close();
           onDiscard();
         }}
-      >丢弃</button>
+      >
+        丢弃
+      </button>
     </div>
-  {/if}
-</div>
+  {/snippet}
+</PopoverControl>
+
+<style>
+  .pm-menu {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: calc(-1 * var(--sp-2));
+    padding: var(--sp-1);
+  }
+
+  .pm-item {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: 12.5px;
+    line-height: 18px;
+    text-align: left;
+    padding: 6px var(--sp-2);
+    border-radius: var(--rad-xs);
+    cursor: default;
+    white-space: nowrap;
+  }
+
+  .pm-item:hover:not(:disabled) {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+
+  .pm-item:disabled {
+    opacity: 0.45;
+  }
+
+  .pm-item.danger {
+    color: var(--danger);
+  }
+
+  .pm-item.danger:hover:not(:disabled) {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+
+  .pm-sep {
+    height: 0.5px;
+    margin: 2px var(--sp-1);
+    background: var(--line-2);
+  }
+</style>

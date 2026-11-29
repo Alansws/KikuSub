@@ -1,17 +1,15 @@
 <script lang="ts">
   /**
-   * 日志与诊断：摘要行 + 五个动作 + 最近问题（2–3 行）+ 默认收起的 120 行原文。
-   *
-   * 原来的问题是「一个 120 行 pre + 五个按钮 + 三行元信息」平铺，把设置页最后一屏
-   * 撑得很长。现在摘要一眼能看完，原文要展开才出现。
+   * 日志与诊断：紧凑 InsetGroup 面板 + MacButton 操作条 + 可折叠原文。
    */
   import Icon from '../../Icon.svelte';
-  import { diagnostics } from '../../../lib/settings/diagnostics.svelte';
+  import { InsetGroup, MacButton } from '../../ui';
   import {
     cleanOldLogs,
     clearAllLogs,
     copyDiagnosticsSummary,
     copyRecentLogs,
+    diagnostics,
     loadDiagnostics,
     sizeText,
   } from '../../../lib/settings/diagnostics.svelte';
@@ -23,7 +21,7 @@
   const logBig = $derived((diag?.log_bytes ?? 0) > 8 * 1024 * 1024);
 </script>
 
-<div class="set-group">
+<InsetGroup>
   <div class="log-summary">
     <span class="log-dot" class:on={diag?.log_exists}></span>
     <span class="log-state">
@@ -33,37 +31,35 @@
   </div>
 
   <div class="log-actions">
-    <button class="btn sm primary" onclick={copyDiagnosticsSummary}>
+    <MacButton variant="primary" size="sm" onclick={copyDiagnosticsSummary}>
       <Icon name="copy" size={11} />
       {diagnostics.copying === 'diag' ? '已复制' : '复制精简诊断'}
-    </button>
-    <button class="btn sm" onclick={copyRecentLogs}>
+    </MacButton>
+    <MacButton variant="secondary" size="sm" onclick={copyRecentLogs}>
       <Icon name="copy" size={11} />
       {diagnostics.copying === 'log' ? '已复制' : '复制最近日志'}
-    </button>
-    <button class="btn sm" onclick={() => openPath(diag?.paths.log_dir ?? '')}>
+    </MacButton>
+    <MacButton variant="secondary" size="sm" onclick={() => openPath(diag?.paths.log_dir ?? '')}>
       <Icon name="folder" size={11} />打开日志目录
-    </button>
-    <button class="btn sm" onclick={cleanOldLogs} disabled={diagnostics.cleaning}>
+    </MacButton>
+    <MacButton variant="secondary" size="sm" onclick={cleanOldLogs} disabled={diagnostics.cleaning}>
       <Icon name="refresh" size={11} />
       {diagnostics.cleaning ? '清理中…' : '清理旧日志'}
-    </button>
-    <button class="btn sm danger" onclick={clearAllLogs} disabled={diagnostics.cleaning}>
+    </MacButton>
+    <MacButton variant="destructive" size="sm" onclick={clearAllLogs} disabled={diagnostics.cleaning}>
       <Icon name="trash" size={11} />清空全部日志
-    </button>
-    <button
-      class="btn sm ghost log-refresh"
-      onclick={() => loadDiagnostics()}
-      disabled={diagnostics.loading}
-    >
-      {diagnostics.loading ? '读取中…' : '刷新'}
-    </button>
+    </MacButton>
+    <span class="log-refresh">
+      <MacButton variant="ghost" size="sm" onclick={() => loadDiagnostics()} disabled={diagnostics.loading}>
+        {diagnostics.loading ? '读取中…' : '刷新'}
+      </MacButton>
+    </span>
   </div>
 
   {#if logBig}
     <div class="log-warn">
       <Icon name="warn" size={12} />
-      日志已超过 {sizeText(diag?.log_bytes ?? 0)}。可以点「清空全部日志」立即释放；不会影响字幕和设置。
+      <span>日志已超过 {sizeText(diag?.log_bytes ?? 0)}，可点「清空全部日志」释放空间（不影响字幕和设置）。</span>
     </div>
   {/if}
 
@@ -76,11 +72,11 @@
   <details class="log-more">
     <summary>
       <span class="more-chev"><Icon name="chevron-down" size={11} /></span>
-      查看最近日志原文（{tailLines} 行）
+      <span>查看最近日志原文（{tailLines} 行）</span>
     </summary>
     <pre class="log-raw">{diag?.log_tail || '（空）'}</pre>
   </details>
-</div>
+</InsetGroup>
 
 <style>
   .log-summary {
@@ -102,22 +98,23 @@
   }
   .log-state {
     font-size: var(--fs-label);
-    color: var(--text-2);
+    color: var(--ink-2);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
   .log-path {
-    flex: 1 1 260px;
+    flex: 1 1 180px;
     text-align: right;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .log-actions {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 6px;
-    padding: var(--sp-3) var(--sp-4);
-    border-top: 1px solid var(--inset-line);
-    background: var(--fill);
+    padding: var(--sp-2) var(--sp-4);
+    border-top: 0.5px solid var(--line-2);
+    background: var(--well);
   }
   .log-refresh {
     margin-left: auto;
@@ -127,7 +124,7 @@
     align-items: center;
     gap: 6px;
     padding: var(--sp-2) var(--sp-4);
-    border-top: 1px solid var(--inset-line);
+    border-top: 0.5px solid var(--line-2);
     background: var(--warn-soft);
     color: var(--warn);
     font-size: var(--fs-label);
@@ -136,27 +133,29 @@
   .log-raw {
     margin: 0;
     padding: var(--sp-3) var(--sp-4);
-    border-top: 1px solid var(--inset-line);
+    border-top: 0.5px solid var(--line-2);
     font-family: var(--font-mono);
-    font-size: 12px;
-    line-height: 1.55;
-    color: var(--text-2);
+    font-size: 11.5px;
+    line-height: 1.5;
+    color: var(--ink-2);
     white-space: pre-wrap;
     word-break: break-all;
-    max-height: 128px;
+    max-height: 120px;
     overflow: auto;
     user-select: text;
   }
   .log-raw {
-    max-height: 220px;
-    background: var(--fill);
+    max-height: 200px;
+    background: var(--well);
+    border-bottom-left-radius: var(--rad-card);
+    border-bottom-right-radius: var(--rad-card);
   }
   .log-empty {
     margin: 0;
     padding: var(--sp-2) var(--sp-4);
-    border-top: 1px solid var(--inset-line);
+    border-top: 0.5px solid var(--line-2);
     font-size: var(--fs-label);
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .log-more > summary {
     list-style: none;
@@ -165,16 +164,16 @@
     align-items: center;
     gap: 6px;
     padding: var(--sp-2) var(--sp-4);
-    border-top: 1px solid var(--inset-line);
+    border-top: 0.5px solid var(--line-2);
     font-size: var(--fs-label);
-    color: var(--text-2);
+    color: var(--ink-2);
   }
   .log-more > summary::-webkit-details-marker {
     display: none;
   }
   .log-more > summary:hover {
     background: var(--fill);
-    color: var(--text);
+    color: var(--ink);
   }
   .more-chev {
     display: grid;
@@ -185,6 +184,6 @@
     transform: rotate(180deg);
   }
   .log-more[open] > summary {
-    border-bottom: 1px solid var(--inset-line);
+    border-bottom: 0.5px solid var(--line-2);
   }
 </style>
