@@ -111,6 +111,7 @@ def build_user_prompt(
     srt_b: str = "",
     range_hint: str = "",
     texts_b: list[str] | None = None,
+    glossary: list[dict] | None = None,
 ) -> str:
     """组一块的 user 消息。上下文只读，不参与输出（`i` 用全局绝对序号）。
 
@@ -132,6 +133,8 @@ def build_user_prompt(
                 {"i": i + 1, "text": texts[i]} for i in range(chunk.start, chunk.end)
             ],
         }
+        if glossary:
+            payload["glossary"] = glossary
         return json.dumps(payload, ensure_ascii=False)
     before = texts[max(0, chunk.start - ctx) : chunk.start]
     after = texts[chunk.end : chunk.end + ctx]
@@ -143,6 +146,8 @@ def build_user_prompt(
         "context_after": after,
         "items": [{"i": i + 1, "text": texts[i]} for i in range(chunk.start, chunk.end)],
     }
+    if glossary:
+        payload["glossary"] = glossary
     return json.dumps(payload, ensure_ascii=False)
 
 
@@ -186,6 +191,7 @@ def _run_chunk(
     srt_a: str = "",
     srt_b: str = "",
     range_hint: str = "",
+    glossary: list[dict] | None = None,
 ) -> dict[int, dict]:
     """跑一块：结构不合规重问一次，仍不行就抛错（调用方整份放弃）。"""
     prompt = build_user_prompt(
@@ -198,6 +204,7 @@ def _run_chunk(
         srt_b=srt_b,
         range_hint=range_hint,
         texts_b=[] if dual else None,
+        glossary=glossary,
     )
     system = SYSTEM_PROMPT_DUAL if dual else SYSTEM_PROMPT
     last: Exception | None = None
@@ -242,6 +249,7 @@ def run_polish(
     cues_a=None,
     cues_b=None,
     cue_span: tuple[int, int] | None = None,
+    glossary: list[dict] | None = None,
     cancel=None,
     on_progress=None,
 ) -> tuple[dict, list[str]]:
@@ -305,6 +313,7 @@ def run_polish(
                 srt_a=srt_a,
                 srt_b=srt_b,
                 range_hint=range_hint,
+                glossary=glossary,
             )
         )
 

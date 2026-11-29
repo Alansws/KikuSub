@@ -17,6 +17,7 @@ import logging
 
 from . import ai_client as client
 from . import ai_proposal as proposals
+from . import glossary as glossary_store
 from .ai_polish import MAX_CHUNKS, STRICT_HINT, collect_chunk, plan_chunks
 
 log = logging.getLogger(__name__)
@@ -157,6 +158,7 @@ def run_translate(
     source_path: str = "",
     entry: str = "in-app",
     cue_span: tuple[int, int] | None = None,
+    user_glossary: list[dict] | None = None,
     cancel=None,
     on_progress=None,
 ) -> tuple[dict, list[str], list[dict]]:
@@ -181,16 +183,17 @@ def run_translate(
         if on_progress:
             on_progress(max(0.0, min(1.0, ratio)), stage)
 
-    # 第一遍：术语表（只有分块时才做——单片一次调用时模型自己就能保持全文一致）
-    glossary: list[dict] = []
+    # 第一遍：术语表（只有分块时才自动抽；若用户维护了项目词表则合并且用户优先）
+    auto_glossary: list[dict] = []
     if len(chunks) > 1:
         report(0.0, "整理术语表")
         try:
-            glossary = extract_glossary(texts, cfg, dst_lang=dst_lang, cancel=cancel)
+            auto_glossary = extract_glossary(texts, cfg, dst_lang=dst_lang, cancel=cancel)
         except client.AiError as exc:
             # 术语表是增强项：失败不该让翻译整个挂掉
             log.warning("术语表抽取失败，降级为无术语表：%s", exc)
-            glossary = []
+            auto_glossary = []
+    glossary = glossary_store.merge_glossaries(user_glossary, auto_glossary)
 
     merged: dict[int, dict] = {}
     for pos, chunk in enumerate(chunks):

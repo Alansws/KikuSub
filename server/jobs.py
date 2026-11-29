@@ -458,7 +458,7 @@ class JobManager:
         params: dict,
         out_path: Path,
     ) -> None:
-        from core import ai_client, ai_polish, ai_proposal, ai_translate
+        from core import ai_client, ai_polish, ai_proposal, ai_translate, glossary as glossary_store
         from core.textio import write_text_atomic
 
         kind = str(params.get("kind") or "polish")
@@ -486,6 +486,11 @@ class JobManager:
         try:
             if not texts:
                 raise ai_client.AiError("当前没有可处理的字幕")
+            user_glossary_entries = glossary_store.load_glossary(
+                getattr(config, "output_dir", out_path.parent),
+                getattr(session, "media_path", "") or "",
+            )
+            user_glossary = [entry.to_dict() for entry in user_glossary_entries]
             if kind == "translate":
                 proposal, warnings, _glossary = ai_translate.run_translate(
                     texts,
@@ -495,6 +500,7 @@ class JobManager:
                     context_cues=int(params.get("context_cues") or 0),
                     source_path=str(params.get("source_path") or ""),
                     cue_span=cue_span,
+                    user_glossary=user_glossary,
                     cancel=job.token,
                     on_progress=progress,
                 )
@@ -516,6 +522,7 @@ class JobManager:
                     cues_a=cues,
                     cues_b=list(alt.cues) if alt is not None else None,
                     cue_span=cue_span,
+                    glossary=user_glossary,
                     cancel=job.token,
                     on_progress=progress,
                 )

@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from core.chapters import load_marks, store_path as chapters_store_path
+from core.glossary import store_path as glossary_store_path
 from core.review_bookmark import store_path as bookmark_store_path
 from core.subtitles import srt_to_cues
 from core.textio import write_text_atomic
@@ -244,6 +245,19 @@ def relink_media(payload: RelinkRequest, request: Request) -> dict:
     if bm_src is not None:
         _copy_json_with_media_path(
             bm_src, bookmark_store_path(output_dir, new_p), new_str, migrated
+        )
+
+    gl_src = _find_keyed(".glossary.json")
+    if gl_src is None:
+        gl_matches = sorted(
+            (output_dir / "glossary").glob(f"{old_stem}.*.glossary.json"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        gl_src = gl_matches[0] if gl_matches else None
+    if gl_src is not None:
+        _copy_json_with_media_path(
+            gl_src, glossary_store_path(output_dir, new_p), new_str, migrated
         )
 
     return {"ok": True, "old_path": str(old_p), "new_path": new_str, "migrated": migrated}

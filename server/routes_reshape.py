@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import ai_polish
+from core import glossary as glossary_store
 from core import prompts as prompt_store
 from core import reshape
 from core.subtitles import SubtitleCue, cues_to_srt
@@ -174,11 +175,19 @@ def get_reshape_prompt(
             content, srt_a, "", srt_a=srt_a, srt_b=srt_b, range_text=range_text
         )
         template = {"id": "builtin-reshape", "name": "内置断句重排提示词", "category": category}
+    glossary_entries = glossary_store.load_glossary(
+        Path(getattr(request.app.state.config, "output_dir", ".")),
+        session.media_path,
+    )
+    glossary_block = glossary_store.format_prompt_block(glossary_entries, kind="reshape")
+    if glossary_block:
+        prompt = prompt.rstrip() + "\n\n" + glossary_block
     return {
         "prompt": prompt,
         "count": end - start + 1,
         "total": total,
         "chars": len(prompt),
+        "glossary_count": len(glossary_entries),
         "mode": mode,
         "from": start,
         "to": end,
