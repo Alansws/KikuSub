@@ -191,13 +191,18 @@ def strip_webvtt(text: str) -> str:
 
 
 def cues_from_subtitle_file(path: str | Path) -> list[SubtitleCue]:
-    """读取本地 .srt / .vtt 并解析成 cue；文件读失败会抛 ``OSError``。
+    """读取本地 .srt / .vtt / .ass / .ssa 并解析成 cue；文件读失败会抛 ``OSError``。
 
-    原文轨与译文轨导入共用这一个解析入口，避免两个接口的 VTT 处理悄悄分叉。
+    原文轨与译文轨导入共用这一个解析入口，避免两个接口的格式处理悄悄分叉。
     """
     file = Path(path)
     text = file.read_text(encoding="utf-8-sig", errors="replace")
-    if file.suffix.lower() == ".vtt":
+    suffix = file.suffix.lower()
+    if suffix in {".ass", ".ssa"}:
+        from .ass import ass_to_cues
+
+        return ass_to_cues(text)
+    if suffix == ".vtt":
         text = strip_webvtt(text)
     return srt_to_cues(text)
 

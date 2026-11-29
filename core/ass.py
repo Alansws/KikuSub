@@ -1,0 +1,266 @@
+"""ASS / SSA 字幕导入与双语独立样式导出（无 torch / UI / FastAPI 依赖）。"""
+
+from __future__ import annotations
+
+import re
+from typing import Iterable
+
+from .subtitles import SubtitleCue
+
+_ASS_FONT_NAMES: dict[str, str] = {
+    "pingfang": "PingFang SC",
+    "lantinghei": "Lantinghei SC",
+    "hiragino": "Hiragino Sans GB",
+    "heiti": "Heiti SC",
+    "yuanti": "Yuanti SC",
+    "songti": "Songti SC",
+    "biz-ud": "BIZ UDGothic",
+    "tsukushi-maru": "Tsukushi B Round Gothic",
+}
+
+_HEX_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
+_OVERRIDE_TAG_RE = re.compile(r"\{[^}]*\}")
+_TIME_RE = re.compile(r"^\s*(\d+):(\d{1,2}):(\d{1,2})[.:](\d{1,3})\s*$")
+
+
+def ass_font_name(font_key: str) -> str:
+    return _ASS_FONT_NAMES.get(str(font_key or "").strip(), "PingFang SC")
+
+
+def hex_to_ass_color(hex_rgb: str, alpha: int = 0) -> str:
+    """将 `#RRGGBB` 转为 ASS BGR 颜色 `&HAABBGGRR`（alpha 0 = 不透明）。"""
+    m = _HEX_RE.match(str(hex_rgb or "").strip())
+    if not m:
+        return f"&H{max(0, min(255, alpha)):02X}FFFFFF"
+    raw = m.group(1).upper()
+    rr, gg, bb = raw[0:2], raw[2:4], raw[4:6]
+    return f"&H{max(0, min(255, alpha)):02X}{bb}{gg}{rr}"
+
+
+def format_ass_timestamp(seconds: float) -> str:
+    """秒 → ASS 时间戳 `H:MM:SS.cc`（厘秒，带正确进位）。"""
+    total_cs = int(round(max(0.0, float(seconds)) * 100))
+    hours, rem = divmod(total_cs, 360_000)
+    minutes, rem = divmod(rem, 6_000)
+    secs, cs = divmod(rem, 100)
+    return f"{hours}:{minutes:02d}:{secs:02d}.{cs:02d}"
+
+
+def parse_ass_timestamp(value: str) -> float | None:
+    m = _TIME_RE.match(str(value or ""))
+    if not m:
+        return None
+    hours, minutes, secs, frac = m.groups()
+    scale = 1000.0 if len(frac) == 3 else (100.0 if len(frac) == 2 else 10.0)
+    return int(hours) * 3600 + int(minutes) * 60 + int(secs) + int(frac) / scale
+
+
+def _escape_ass_text(text: str) -> str:
+    return str(text or "").strip().replace("\r\n", "\n").replace("\r", "\n").replace("\n", r"\N")
+
+
+def _clean_ass_text(raw: str) -> str:
+    text = _OVERRIDE_TAG_RE.sub("", str(raw or ""))
+    text = text.replace(r"\N", "\n").replace(r"\n", "\n").replace(r"\h", " ")
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return "\n".join(lines)
+
+
+def _style_attr(style: object | None, name: str, default):
+    if style is None:
+        return default
+    if isinstance(style, dict):
+        return style.get(name, default)
+    return getattr(style, name, default)
+
+
+def cues_to_ass(
+    cues: Iterable[SubtitleCue],
+    *,
+    translations: list[str] | None = None,
+    track: str = "source",
+    style: object | None = None,
+    play_res: tuple[int, int] = (1920, 1080),
+) -> str:
+    """导出 ASS，支持单轨或双语独立主/副行样式（Default + Secondary）。"""
+    cue_list = list(cues)
+    res_w = max(320, int(play_res[0] or 1920))
+    res_h = max(180, int(play_res[1] or 1080))
+
+    font = ass_font_name(str(_style_attr(style, "font", "pingfang")))
+    weight = str(_style_attr(style, "weight", "bold"))
+    bold_flag = -1 if weight in ("bold", "medium") else 0
+    size_mult = float(_style_attr(style, "size", 1.0))
+    outline_mult = float(_style_attr(style, "outline", 1.0))
+    shadow_on = bool(_style_attr(style, "shadow", True))
+    position = str(_style_attr(style, "position", "bottom"))
+    margin_pct = float(_style_attr(style, "margin", 4.5))
+    fill_hex = str(_style_attr(style, "fill", "#FFFFFF"))
+    outline_hex = str(_style_attr(style, "outline_color", "#000000"))
+    sec_scale = float(_style_attr(style, "secondary_scale", 0.78))
+    sec_fill_hex = str(_style_attr(style, "secondary_fill", "#E6E6E6"))
+
+    font_px = max(16, int(round(res_h * 0.054 * size_mult)))
+    outline_px = round(font_px * 0.085 * outline_mult, 1)
+    shadow_px = round(font_px * 0.05, 1) if shadow_on else 0.0
+    margin_v = max(8, int(round(res_h * margin_pct / 100.0)))
+    margin_lr = max(20, int(round(res_w * 0.025)))
+    alignment = 8 if position == "top" else 2
+
+    primary_color = hex_to_ass_color(fill_hex)
+    outline_color = hex_to_ass_color(outline_hex)
+    back_color = "&H64000000"
+
+    lines = [
+        "[Script Info]",
+        "ScriptType: v4.00+",
+        f"PlayResX: {res_w}",
+        f"PlayResY: {res_h}",
+        "WrapStyle: 0",
+        "ScaledBorderAndShadow: yes",
+        "",
+        "[V4+ Styles]",
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+        "Alignment, MarginL, MarginR, MarginV, Encoding",
+        f"Style: Default,{font},{font_px},{primary_color},{primary_color},{outline_color},{back_color},"
+        f"{bold_flag},0,0,0,100,100,0,0,1,{outline_px},{shadow_px},{alignment},{margin_lr},{margin_lr},{margin_v},1",
+    ]
+
+    if track == "both":
+        sec_px = max(14, int(round(font_px * sec_scale)))
+        sec_outline = round(sec_px * 0.085 * outline_mult, 1)
+        sec_shadow = round(sec_px * 0.05, 1) if shadow_on else 0.0
+        sec_color = hex_to_ass_color(sec_fill_hex)
+        lines.append(
+            f"Style: Secondary,{font},{sec_px},{sec_color},{sec_color},{outline_color},{back_color},"
+            f"{bold_flag},0,0,0,100,100,0,0,1,{sec_outline},{sec_shadow},{alignment},{margin_lr},{margin_lr},{margin_v},1"
+        )
+
+    lines.extend(["", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"])
+
+    tr_list = translations or []
+    for idx, cue in enumerate(cue_list):
+        start_s = format_ass_timestamp(cue.start)
+        end_s = format_ass_timestamp(cue.end)
+        src_text = _escape_ass_text(cue.text)
+        tr_text = _escape_ass_text(tr_list[idx]) if idx < len(tr_list) else ""
+
+        if track == "target":
+            if tr_text:
+                lines.append(f"Dialogue: 0,{start_s},{end_s},Default,,0,0,0,,{tr_text}")
+        elif track == "both":
+            if tr_text:
+                # 底部为主译文 Default，上方为副原文 Secondary（libass 按同时间戳自动叠加不重叠）
+                lines.append(f"Dialogue: 0,{start_s},{end_s},Default,,0,0,0,,{tr_text}")
+                if src_text:
+                    lines.append(f"Dialogue: 0,{start_s},{end_s},Secondary,,0,0,0,,{src_text}")
+            elif src_text:
+                lines.append(f"Dialogue: 0,{start_s},{end_s},Default,,0,0,0,,{src_text}")
+        else:
+            if src_text:
+                lines.append(f"Dialogue: 0,{start_s},{end_s},Default,,0,0,0,,{src_text}")
+
+    return "\n".join(lines) + "\n"
+
+
+def _parse_ass_events(ass_text: str) -> list[tuple[SubtitleCue, str]]:
+    """解析 `[Events]` 中的 Dialogue 行，返回 `(SubtitleCue, style_name)` 列表。"""
+    normalized = str(ass_text or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    in_events = False
+    columns: list[str] = []
+    events: list[tuple[SubtitleCue, str]] = []
+
+    for raw_line in normalized.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            in_events = line.lower() == "[events]"
+            columns = []
+            continue
+        if not in_events:
+            continue
+        if line.lower().startswith("format:"):
+            raw_cols = line.split(":", 1)[1]
+            columns = [c.strip().lower() for c in raw_cols.split(",")]
+            continue
+        if line.lower().startswith("dialogue:"):
+            payload = line.split(":", 1)[1].lstrip()
+            if not columns:
+                columns = ["layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"]
+            parts = payload.split(",", len(columns) - 1)
+            if len(parts) < len(columns):
+                continue
+            row = dict(zip(columns, parts))
+            start = parse_ass_timestamp(row.get("start", ""))
+            end = parse_ass_timestamp(row.get("end", ""))
+            text = _clean_ass_text(row.get("text", ""))
+            if start is None or end is None or not text:
+                continue
+            style_name = row.get("style", "Default").strip()
+            events.append((SubtitleCue(start=start, end=end, text=text), style_name))
+
+    return events
+
+
+def ass_to_cues(ass_text: str) -> list[SubtitleCue]:
+    return [cue for cue, _style in _parse_ass_events(ass_text)]
+
+
+def ass_to_bilingual(ass_text: str) -> tuple[list[SubtitleCue], list[str]] | None:
+    """从双语 ASS 中提取 `(原文 cue 列表, 等长译文列表)`；非双语则返回 ``None``。"""
+    events = _parse_ass_events(ass_text)
+    if not events:
+        return None
+
+    sources: list[SubtitleCue] = []
+    targets: list[str] = []
+    paired_count = 0
+    i = 0
+    n = len(events)
+    while i < n:
+        cur_cue, cur_style = events[i]
+        if i + 1 < n:
+            nxt_cue, nxt_style = events[i + 1]
+            if (
+                abs(cur_cue.start - nxt_cue.start) <= 0.05
+                and abs(cur_cue.end - nxt_cue.end) <= 0.05
+            ):
+                # 若明确标注了 Secondary / Default，Secondary 是原文，Default 是译文
+                if cur_style.lower() == "default" and nxt_style.lower() == "secondary":
+                    src_text, tr_text = nxt_cue.text, cur_cue.text
+                elif cur_style.lower() == "secondary" and nxt_style.lower() == "default":
+                    src_text, tr_text = cur_cue.text, nxt_cue.text
+                else:
+                    src_text, tr_text = cur_cue.text, nxt_cue.text
+                sources.append(SubtitleCue(cur_cue.start, cur_cue.end, src_text))
+                targets.append(tr_text)
+                paired_count += 1
+                i += 2
+                continue
+        sources.append(cur_cue)
+        targets.append("")
+        i += 1
+
+    if paired_count >= 1 and ((paired_count == 1 and n == 2) or paired_count >= 2 or paired_count * 2 >= n * 0.5):
+        if any(t for t in targets):
+            return sources, targets
+
+    # 退路：单条 `\N` 分行双语
+    ml_sources: list[SubtitleCue] = []
+    ml_targets: list[str] = []
+    ml_count = 0
+    for cue, _style in events:
+        parts = [p.strip() for p in cue.text.splitlines() if p.strip()]
+        if len(parts) >= 2:
+            ml_count += 1
+            ml_sources.append(SubtitleCue(cue.start, cue.end, parts[0]))
+            ml_targets.append(" ".join(parts[1:]))
+        else:
+            ml_sources.append(SubtitleCue(cue.start, cue.end, parts[0] if parts else ""))
+            ml_targets.append("")
+    if ml_count >= 1 and any(t for t in ml_targets):
+        return ml_sources, ml_targets
+
+    return None

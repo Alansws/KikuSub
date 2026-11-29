@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from core import ai_gap
 from core import ai_proposal as proposals
+from core.ass import ass_to_bilingual
 from core.i18n import merge_translation_texts, pending_indices
 from core.subtitles import SubtitleCue, align_translation_texts, cues_from_subtitle_file, split_bilingual_cues
 
@@ -150,8 +151,8 @@ def import_translation(
         path = path.resolve(strict=True)
     except OSError as exc:
         raise HTTPException(status_code=404, detail=f"文件不存在：{payload.path}") from exc
-    if path.suffix.lower() not in {".srt", ".vtt"}:
-        raise HTTPException(status_code=422, detail=f"只支持 .srt / .vtt：{path.suffix}")
+    if path.suffix.lower() not in {".srt", ".vtt", ".ass", ".ssa"}:
+        raise HTTPException(status_code=422, detail=f"只支持 .srt / .vtt / .ass：{path.suffix}")
     try:
         imported = cues_from_subtitle_file(path)
     except OSError as exc:
@@ -161,7 +162,14 @@ def import_translation(
         raise HTTPException(status_code=422, detail="没有从该文件里解析出字幕")
     is_bilingual_name = ".bilingual." in path.name.lower() or path.stem.lower().endswith(".bilingual")
     texts: list[str] | None = None
-    bilingual_split = split_bilingual_cues(imported, allow_multiline=is_bilingual_name)
+    bilingual_split = None
+    if path.suffix.lower() in {".ass", ".ssa"}:
+        try:
+            bilingual_split = ass_to_bilingual(path.read_text(encoding="utf-8-sig", errors="replace"))
+        except OSError:
+            bilingual_split = None
+    else:
+        bilingual_split = split_bilingual_cues(imported, allow_multiline=is_bilingual_name)
     if bilingual_split is not None and (is_bilingual_name or len(imported) != len(cues)):
         extracted = [
             SubtitleCue(src.start, src.end, txt)

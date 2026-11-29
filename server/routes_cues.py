@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from core import ai_proposal as proposals
 from core import export_naming
 from core import settings as settings_store
+from core.ass import ass_to_bilingual, cues_to_ass
 from core.audit import load_audit_payload
 from core.clip_range import clip_tag, clip_window, safe_label, select_cues_in_range, shift_cues_to_clip
 from core.i18n import bilingual_entries, merge_translation_texts, target_cues
@@ -130,6 +131,8 @@ class ExportRequest(BaseModel):
     clip_start: float = 0.0
     clip_end: float = 0.0
     clip_label: str = ""
+    # ASS 导出可选携带字体/字号/颜色/双语主副行样式
+    style: dict | None = None
 
 
 class ImportPathRequest(BaseModel):
@@ -333,8 +336,8 @@ def import_cues(
         path = path.resolve(strict=True)
     except OSError as exc:
         raise HTTPException(status_code=404, detail=f"文件不存在：{payload.path}") from exc
-    if path.suffix.lower() not in {".srt", ".vtt"}:
-        raise HTTPException(status_code=422, detail=f"只支持 .srt / .vtt：{path.suffix}")
+    if path.suffix.lower() not in {".srt", ".vtt", ".ass", ".ssa"}:
+        raise HTTPException(status_code=422, detail=f"只支持 .srt / .vtt / .ass：{path.suffix}")
 
     try:
         cues = cues_from_subtitle_file(path)
@@ -345,7 +348,15 @@ def import_cues(
         raise HTTPException(status_code=422, detail="没有从该文件里解析出字幕")
 
     is_bilingual_name = bool(_BILINGUAL_FILE_RE.search(path.name))
-    bilingual_split = split_bilingual_cues(cues, allow_multiline=is_bilingual_name)
+    bilingual_split = None
+    if path.suffix.lower() in {".ass", ".ssa"}:
+        try:
+            raw_ass = path.read_text(encoding="utf-8-sig", errors="replace")
+            bilingual_split = ass_to_bilingual(raw_ass)
+        except OSError:
+            bilingual_split = None
+    else:
+        bilingual_split = split_bilingual_cues(cues, allow_multiline=is_bilingual_name)
     bilingual_imported = False
     imported_langs: list[str] = []
     if bilingual_split is not None:
@@ -750,11 +761,16 @@ def clear_cues(session: Session = Depends(get_session)) -> dict:
     return _snapshot(session)
 
 
-_EXPORTERS = {"SRT": (cues_to_srt, ".srt"), "VTT": (cues_to_vtt, ".vtt"), "TXT": (cues_to_txt, ".txt")}
+_EXPORTERS = {
+    "SRT": (cues_to_srt, ".srt"),
+    "ASS": (None, ".ass"),
+    "VTT": (cues_to_vtt, ".vtt"),
+    "TXT": (cues_to_txt, ".txt"),
+}
 
 # 旧版（≤2026-11）双语导出把原文/译文写进同一条 cue 的两行；文件名带 `.bilingual`
 # 时按行拆开，重新导入才不会显示成「日文 中文」挤在一行（开发文档 D-4）。
-_BILINGUAL_FILE_RE = re.compile(r"\.bilingual(?=\.(?:srt|vtt)$)", re.IGNORECASE)
+_BILINGUAL_FILE_RE = re.compile(r"\.bilingual(?=\.(?:srt|vtt|ass|ssa)$)", re.IGNORECASE)
 
 
 @router.post("/api/cues/export")
@@ -823,22 +839,54 @@ def export_cues(
             window.start, window.end, safe_label(payload.clip_label)
         )
 
-    if track != "source":
+    if fmt == "ASS":
         if track == "target":
-            cues, skipped = target_cues(cues, transcriptions or [])
+            _, skipped = target_cues(cues, transcriptions or [])
             suffix = f".{lang}"
-        else:
-            # 交付文件用「每语种一条 cue」，与官方双语 SRT 的写法一致：
-            # 播放器里叠成两行，重新导入核对台也不会把两种语言挤成一行。
-            cues = bilingual_entries(cues, transcriptions or [])
+            if not any((t or "").strip() for t in (transcriptions or [])):
+                raise HTTPException(status_code=409, detail="译文全是空的，没有可导出的内容")
+        elif track == "both":
             suffix = ".bilingual"
-        if not cues:
-            raise HTTPException(status_code=409, detail="译文全是空的，没有可导出的内容")
-    if clip_label:
-        # 片段字幕必须与整片交付稿区分开，不能互相覆盖。
-        suffix = f".{clip_label}{suffix}"
+        if clip_label:
+            suffix = f".{clip_label}{suffix}"
+        play_res = (1920, 1080)
+        if session.media_id:
+            try:
+                info = request.app.state.media.get(session.media_id)
+                w = int(getattr(info, "video_width", 0) or 0)
+                h = int(getattr(info, "video_height", 0) or 0)
+                if w >= 320 and h >= 180:
+                    play_res = (w, h)
+            except Exception:
+                pass
+        from core.video_export import SubtitleStyle
 
-    text = render(cues)
+        style_obj = SubtitleStyle.from_mapping(payload.style) if payload.style else SubtitleStyle()
+        text = cues_to_ass(
+            cues,
+            translations=transcriptions,
+            track=track,
+            style=style_obj,
+            play_res=play_res,
+        )
+    else:
+        if track != "source":
+            if track == "target":
+                cues, skipped = target_cues(cues, transcriptions or [])
+                suffix = f".{lang}"
+            else:
+                # 交付文件用「每语种一条 cue」，与官方双语 SRT 的写法一致：
+                # 播放器里叠成两行，重新导入核对台也不会把两种语言挤成一行。
+                cues = bilingual_entries(cues, transcriptions or [])
+                suffix = ".bilingual"
+            if not cues:
+                raise HTTPException(status_code=409, detail="译文全是空的，没有可导出的内容")
+        if clip_label:
+            # 片段字幕必须与整片交付稿区分开，不能互相覆盖。
+            suffix = f".{clip_label}{suffix}"
+
+        assert render is not None
+        text = render(cues)
 
     stem = _media_stem(request, session) or "subtitles"
     current = settings_store.load_settings(
