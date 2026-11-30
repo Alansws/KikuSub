@@ -1,8 +1,8 @@
 ---
 created: 2026-11-29 23:18
-updated: 2026-11-30 02:48
+updated: 2026-11-30 18:10
 branch: refactor/macos-native-ui
-status: Phase 5 已完成（待人工视觉验收）
+status: Phase 5 与四套双模高质感色板重构已完成（已通过全部自动化与无窗口视觉核验）
 ---
 
 # KikuSub macOS 原生质感全站重构施工计划（UI_REFACTOR_PLAN）
@@ -53,8 +53,8 @@ status: Phase 5 已完成（待人工视觉验收）
 
 ### 1.2 涉及文件清单
 - **修改**：
-  - `desktop/renderer/src/app.css`（重写 Light/Dark 基色与阴影 Token、更新 `--topbar-h: 48px`、`--sidebar-w: 220px`，同步 6 套色板基色块，保留全部 `--sp-1..16`）
-  - `desktop/renderer/src/lib/themes.ts`（同步 `PALETTES` 6 套色板基色与 `theme-preview.test.mjs` 对账）
+  - `desktop/renderer/src/app.css`（重写 Light/Dark 基色与阴影 Token、更新 `--topbar-h: 48px`、`--sidebar-w: 220px`，同步 4 套双模色板基色块与 `--accent-ui`/`--wave-played`/`--input-bg` 语义令牌，保留全部 `--sp-1..16`）
+  - `desktop/renderer/src/lib/themes.ts`（同步 `PALETTES` 4 套双模色板「晴海钴蓝 / 玫瑰松木 / 暮森护眼 / 暗房琥珀」基色与 `theme-preview.test.mjs` 对账）
   - `desktop/main/main.cjs`（仅调整 `trafficLightPosition: { x: 19, y: 18 }` 以垂直居中于 `48px` 顶栏）
   - `desktop/renderer/src/App.svelte`（挂载全局 `WindowDropOverlay`，统一外壳布局与转场）
   - `desktop/renderer/src/components/Toolbar.svelte`（`48px` Unified Toolbar，左侧文档信息、中间简洁上下文、右侧分区动作）
@@ -66,7 +66,7 @@ status: Phase 5 已完成（待人工视觉验收）
 
 ### 1.3 验收 Checklist
 - [x] `cd desktop && npm run check && npm run check:svelte && npm run test:main && npm run build` 全部通过（含 `theme-preview.test.mjs`、`style-drift.test.cjs`）。
-- [x] `node tools/shots/verify_phase2_shell.mjs` 与 `node tools/shots/capture_palettes.mjs` 通过，Light/Dark 6 套色板对比度与亮度方向全部达标。
+- [x] `node tools/shots/verify_phase2_shell.mjs` 与 `node tools/shots/capture_palettes.mjs` 通过，Light/Dark 4 套色板（8 组实算）对比度与亮度方向全部达标。
 - [x] 无窗口截图检查：`48px` 顶栏红绿灯居中对齐、侧栏选中态零外框、拖拽文件全窗口高亮遮罩正常、Light 底盘为 `#F5F5F7` 非纯白。
 
 ---

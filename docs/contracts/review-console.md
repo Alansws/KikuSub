@@ -68,13 +68,17 @@
   跟随就被取消」。暂停时跳转依靠 `revealPlayhead()` 平移视窗让播放头保持可见，
   不应依赖“先敲空格开始播放”。
 - 字幕轨道配色走 `app.css` 的 `--cue-lane / --cue-wash / --cue-block / --cue-block-hover /
-  --cue-block-active / --cue-edge`，六套色板 × 亮暗两套；禁止退回 `--separator` 那种 5% 灰。
-- **主题是「令牌 + 注册表」，不是组件分支**（2026-11-26 第二轮起是**两个正交轴**）：
+  --cue-block-active / --cue-edge`，四套色板 × 亮暗两套；禁止退回 `--separator` 那种 5% 灰。
+- **主题是「令牌 + 注册表」，不是组件分支**（2026-11-26 第二轮起是**两个正交轴**，2026-11-30 收敛为四套双模色板）：
   - **明暗**：偏好 `auto` / `light` / `dark`，解析后只有 `light` / `dark` 两个值，落在
     `<html data-theme>` 上；持久化 `localStorage['kikusub.appearance']`（旧 key
     `kikusub.theme` / `kikusub.mode` 只在读取时迁移一次，读完即删）。
-  - **皮肤色板**：`cobalt`（默认）/ `nord` / `rose-pine` / `everforest` / `catppuccin` /
-    `cinema-amber`，落在 `<html data-palette>` 上；持久化 `localStorage['kikusub.palette']`。
+  - **皮肤色板**：`cobalt`（晴海钴蓝，默认，合并原三款蓝色）/ `rose-pine`（玫瑰松木）/
+    `everforest`（暮森护眼）/ `cinema-amber`（暗房琥珀），落在 `<html data-palette>` 上；
+    持久化 `localStorage['kikusub.palette']`（旧 `nord` / `catppuccin` 读取时自动回落至 `cobalt`）。
+    新增语义职责拆分：`--accent` / `--accent-hover` 保白字高对比实心底色，`--accent-ui` 负责
+    播放头竖线 / 选区 / 焦点环 / 进度条 / 侧栏与选中行柔雾基底，`--accent-text` 负责高可读文字，
+    `--wave` / `--wave-played` 负责波形未播/已播， `--input-bg` 负责近白微调/深室可编辑输入槽。
   名字、解析、注册表在 `renderer/src/lib/themes.ts`，`auto` 跟随系统的逻辑在
   `lib/appearanceState.svelte.ts`。**加色板 = `app.css` 写两个
   `html[data-palette='<id>'][data-theme='light'|'dark']` 基色块 + `PALETTES` 注册表加一条**；

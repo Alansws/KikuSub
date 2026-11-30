@@ -45,9 +45,7 @@ web
 - 高频操作是键盘：`←/→` 逐帧、`⌘←/⌘→` 逐秒、`Q/E` 入出点、`W` 切割、`⇧Space` 试听、
   `⌘Z` 统一撤回、`⌘1…⌘8` 切视图、`⌘F` 查找替换。
 - 一次会话可能持续数小时；用户会离开再回来，需要「我改到哪了」的连续感。
-- 运行期有**两套外观**（日间校样 light / 夜间配音 dark），默认跟随系统，设置里可手动覆盖；
-  字幕字体（黑体 / 明朝）是与明暗正交的独立偏好。主题只走 `app.css` 的
-  `html[data-theme='<id>']` 令牌与 `html[data-cue-font='<id>']` 字体块，组件不得写主题专属色。
+- 运行期遵循 `DESIGN.md` v2（macOS Native Pro Studio）的三轴正交外观体系：明暗（`auto` 跟随系统 / 日间校样 `light` / 夜间配音 `dark`）× **4 套双模色板**（晴海钴蓝 `cobalt` / 玫瑰松木 `rose-pine` / 暮森护眼 `everforest` / 暗房琥珀 `cinema-amber`）× 字幕字体（黑体 `sans` / 明朝 `mincho`）；设置采用独立悬空可拖动偏好设置窗（`720×620`），主题只走 `app.css` 令牌，组件不得写主题专属色。
 - 开发与验收禁止弹窗：视觉证据一律静默截图落盘，再用 `read_image` 查看。
 
 ## Capabilities and Constraints
