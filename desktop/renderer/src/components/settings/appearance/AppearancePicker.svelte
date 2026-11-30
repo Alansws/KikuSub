@@ -142,7 +142,7 @@
     background: var(--well-hover);
   }
   .appearance-card.on {
-    box-shadow: 0 0 0 2px var(--accent);
+    box-shadow: 0 0 0 2px var(--accent-ui);
     background: var(--accent-soft);
   }
 

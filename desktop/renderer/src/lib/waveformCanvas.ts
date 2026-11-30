@@ -111,7 +111,9 @@ export function paintReviewCanvas(input: WaveformPaintInput): void {
   const sep = token('--separator-soft', 'rgba(0,0,0,.06)');
   const sepStrong = token('--separator', 'rgba(0,0,0,.1)');
   const waveColor = token('--wave', '#7b8a99');
-  const accent = token('--accent', '#4f6bff');
+  const accent = token('--accent', '#2f6dd8');
+  const accentUi = token('--accent-ui', accent);
+  const wavePlayed = token('--wave-played', accent);
   const text3 = token('--text-3', '#98989d');
   const cueLane = token('--cue-lane', 'rgba(0,0,0,.055)');
   const cueWash = token('--cue-wash', 'rgba(0,122,255,.035)');
@@ -157,10 +159,10 @@ export function paintReviewCanvas(input: WaveformPaintInput): void {
       ampH,
     };
     paintPeakBars(ctx, { ...base, color: waveColor, alpha: 0.9, right: w });
-    // 已播放段用 accent 再画一遍：当前进度在波形上一眼可见（比未播放段更深）
+    // 已播放段用专用波形色：亮色清透拉开层次、暗色柔和护眼不抢字幕
     const playedX = xOf(input.playTime);
     if (playedX > 0.5) {
-      paintPeakBars(ctx, { ...base, color: accent, alpha: 0.9, right: playedX });
+      paintPeakBars(ctx, { ...base, color: wavePlayed, alpha: 0.92, right: playedX });
     }
   }
 
@@ -190,8 +192,8 @@ export function paintReviewCanvas(input: WaveformPaintInput): void {
     cueBlockHover,
     cueBlockActive,
     cueEdge,
-    accent,
+    accent: accentUi,
     xOf,
   });
-  if (input.snapGuide !== null) drawSnapGuide(ctx, xOf(input.snapGuide), h, accent);
+  if (input.snapGuide !== null) drawSnapGuide(ctx, xOf(input.snapGuide), h, accentUi);
 }

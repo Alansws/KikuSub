@@ -296,7 +296,7 @@
     position: absolute;
     inset: 0 auto 0 0;
     border-radius: 2px;
-    background: var(--accent);
+    background: var(--accent-ui);
   }
   .tp-knob {
     position: absolute;
@@ -306,7 +306,7 @@
     margin-left: -4.5px;
     border-radius: 50%;
     background: var(--raise);
-    border: 1px solid var(--accent);
+    border: 1px solid var(--accent-ui);
     box-shadow: 0 1px 2px rgba(27, 39, 64, 0.18);
     transform: translateY(-50%);
     transition: transform var(--dur-fast) var(--ease);
@@ -351,7 +351,7 @@
     border-radius: 2px;
     background: linear-gradient(
       to right,
-      var(--accent) var(--zoom-pct, 0%),
+      var(--accent-ui) var(--zoom-pct, 0%),
       var(--line) var(--zoom-pct, 0%)
     );
   }
@@ -361,7 +361,7 @@
     height: 10px;
     margin-top: -3px;
     border-radius: 50%;
-    background: var(--accent);
+    background: var(--accent-ui);
     border: 0;
     box-shadow: 0 1px 2px rgba(27, 39, 64, 0.28);
   }
@@ -408,7 +408,7 @@
     box-shadow: var(--shadow-seg);
   }
   .transport :global(.follow-pill.on i) {
-    background: var(--accent);
+    background: var(--accent-ui);
   }
   .tl-spacer {
     flex: 1;

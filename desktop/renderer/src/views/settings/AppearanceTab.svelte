@@ -52,7 +52,7 @@
 
   <SettingsSection
     title="界面配色"
-    caption="六套双模主题色板，切换后立即生效，不影响字体、字号与排版。"
+    caption="四套双模主题色板，明暗独立调校，切换后立即生效，不影响字体、字号与排版。"
     meta={`当前：${paletteName(appearance.palette)}`}
   >
     <PalettePicker

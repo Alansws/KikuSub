@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * 界面配色：六套双模色板，装入 InsetGroup 卡片。
+   * 界面配色：四套双模色板，2×2 装入 InsetGroup 卡片。
    */
   import Icon from '../../Icon.svelte';
   import { InsetGroup } from '../../ui';
@@ -69,7 +69,10 @@
           </span>
         </span>
         <span class="card-meta">
-          <span class="card-name">{card.name}</span>
+          <span class="card-copy">
+            <span class="card-name">{card.name}</span>
+            <span class="card-note">{card.note}</span>
+          </span>
           {#if current === card.id}
             <span class="card-check"><Icon name="check" size={12} /></span>
           {/if}
@@ -82,13 +85,13 @@
 <style>
   .palette-grid {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--sp-3);
     padding: var(--sp-3);
   }
-  @media (max-width: 640px) {
+  @media (max-width: 520px) {
     .palette-grid {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 
@@ -113,7 +116,7 @@
     background: var(--well-hover);
   }
   .palette-card.on {
-    box-shadow: 0 0 0 2px var(--accent);
+    box-shadow: 0 0 0 2px var(--accent-ui);
     background: var(--accent-soft);
   }
 
@@ -206,15 +209,29 @@
 
   .card-meta {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     gap: var(--sp-2);
     padding: 0 var(--sp-1);
+  }
+  .card-copy {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
   }
   .card-name {
     font-size: var(--fs-ui);
     font-weight: 600;
     color: var(--ink);
     min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .card-note {
+    font-size: 11px;
+    line-height: 15px;
+    color: var(--ink-3);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

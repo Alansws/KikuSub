@@ -94,6 +94,7 @@
   } from '../lib/timelineView';
   import { roundRect } from '../lib/waveformDraw';
   import { binsForWidth, paintReviewCanvas } from '../lib/waveformCanvas';
+  import { appearance } from '../lib/appearanceState.svelte';
   import {
     cachedPeaks,
     peakCacheKey,
@@ -495,7 +496,7 @@
     void hoverKey;
     void dragKey;
     void laneSelection;
-    void app.theme;
+    void app.theme, appearance.palette;
     void waveW;
     void snapGuide;
     void play.time;

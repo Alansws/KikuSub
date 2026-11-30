@@ -248,6 +248,7 @@ const EVAL = String.raw`
         labelOnWell: ratio(ink3, well),
         labelOnSurface: ratio(ink3, surface),
         accentInkPaper: ratio(accentText, paper),
+        accentInkSidebarActive: ratio(accentText, composite(token('--sb-active-bg'), paper)),
         accentInkCanvas: ratio(accentText, canvas),
         accentInkSurface: ratio(accentText, surface),
         // 兼容第一阶段的断言字段名（同一组比值，只是别名）
@@ -283,10 +284,10 @@ const EVAL = String.raw`
     rootEl.dataset.palette = 'cobalt';
     const themes = measure('cobalt', THEME === 'dark' ? 'dark' : 'light');
 
-    // 一次性遍历 6 套色板 × 2 个明暗（同一渲染进程内改 data 属性即可，
-    // 不必为 12 种组合各开一次 Electron）。这量的是真实计算样式，不是 CSS 文本。
+    // 一次性遍历 4 套色板 × 2 个明暗（同一渲染进程内改 data 属性即可，
+    // 不必为 8 种组合各开一次 Electron）。这量的是真实计算样式，不是 CSS 文本。
     const PALETTES = [
-      'cobalt', 'nord', 'rose-pine', 'everforest', 'catppuccin', 'cinema-amber',
+      'cobalt', 'rose-pine', 'everforest', 'cinema-amber',
     ];
     const paletteMatrix = [];
     for (const palette of PALETTES) {
@@ -497,15 +498,15 @@ check(
   { primary: dark.themes.primary, hover: dark.themes.primaryHover, ratio: dark.themes.onPrimaryHover },
 );
 
-// ---- 4b) 色板矩阵：6 套 × 2 明暗 = 12 种真实计算样式 ----
+// ---- 4b) 色板矩阵：4 套 × 2 明暗 = 8 种真实计算样式 ----
 //
-// 2026-11-26 Batch 3：配色从"写死的一套蓝灰"升级为"基色 × 明暗 × 色板"三层正交。
+// 2026-11-30：三款蓝色收敛为「晴海钴蓝」，4 套双模色板全部拆分明暗独立语义令牌。
 // 这一组断言不看截图，直接在渲染进程里改 data-palette / data-theme 后读计算样式，
 // 把每一套色板的正文、11px 标签、强调文字、主按钮、输入控件边线与明度方向全部量一遍。
 const matrix = light.paletteMatrix || [];
-check('色板矩阵：6 套 × 2 明暗 = 12 种组合', matrix.length === 12, matrix.length);
+check('色板矩阵：4 套 × 2 明暗 = 8 种组合', matrix.length === 8, matrix.length);
 const combos = new Set(matrix.map((m) => `${m.palette}/${m.theme}`));
-check('色板矩阵：12 种组合互不重复', combos.size === 12, [...combos]);
+check('色板矩阵：8 种组合互不重复', combos.size === 8, [...combos]);
 
 const failures = {
   body: [],
@@ -524,8 +525,15 @@ for (const m of matrix) {
   if (m.labelInk < 4.5 || m.labelOnWell < 4.5 || m.labelOnSurface < 4.5) {
     failures.labels.push(`${label} paper ${m.labelInk} / well ${m.labelOnWell} / surface ${m.labelOnSurface}`);
   }
-  if (m.accentInkPaper < 4.5 || m.accentInkCanvas < 4.5 || m.accentInkSurface < 4.5) {
-    failures.accent.push(`${label} paper ${m.accentInkPaper} / canvas ${m.accentInkCanvas} / surface ${m.accentInkSurface}`);
+  if (
+    m.accentInkPaper < 4.5 ||
+    m.accentInkSidebarActive < 4.5 ||
+    m.accentInkCanvas < 4.5 ||
+    m.accentInkSurface < 4.5
+  ) {
+    failures.accent.push(
+      `${label} paper ${m.accentInkPaper} / sb ${m.accentInkSidebarActive} / canvas ${m.accentInkCanvas} / surface ${m.accentInkSurface}`,
+    );
   }
   if (m.onAccent < 4.5 || m.onAccentHover < 4.5) {
     failures.buttons.push(`${label} ${m.onAccent} / hover ${m.onAccentHover}`);
@@ -562,22 +570,22 @@ for (const m of matrix) {
   }
 }
 
-check('12 组合：正文墨对纸面 ≥4.5:1（cobalt 另守 7:1）', failures.body.length === 0, failures.body);
-check('12 组合：11px 标签墨对纸 / 凹陷 / 台本 ≥4.5:1', failures.labels.length === 0, failures.labels);
-check('12 组合：强调文字对纸 / 画布 / 台本 ≥4.5:1', failures.accent.length === 0, failures.accent);
-check('12 组合：主按钮白字（常态 + 悬停）≥4.5:1', failures.buttons.length === 0, failures.buttons);
-check('12 组合：朱 / 警示 / 通过文字 ≥4.5:1', failures.status.length === 0, failures.status);
+check('8 组合：正文墨对纸面 ≥4.5:1（cobalt 另守 7:1）', failures.body.length === 0, failures.body);
+check('8 组合：11px 标签墨对纸 / 凹陷 / 台本 ≥4.5:1', failures.labels.length === 0, failures.labels);
+check('8 组合：强调文字对纸 / 侧栏激活 / 画布 / 台本 ≥4.5:1', failures.accent.length === 0, failures.accent);
+check('8 组合：主按钮白字（常态 + 悬停）≥4.5:1', failures.buttons.length === 0, failures.buttons);
+check('8 组合：朱 / 警示 / 通过文字 ≥4.5:1', failures.status.length === 0, failures.status);
 check(
-  '12 组合：输入框 / 下拉边线可见（alpha ≥0.10、对纸 ≥1.15、按钮边线 ≥1.15）',
+  '8 组合：输入框 / 下拉边线可见（alpha ≥0.10、对纸 ≥1.15、按钮边线 ≥1.15）',
   failures.borders.length === 0,
   failures.borders,
 );
 check(
-  '12 组合：明度方向正确（well 沉在 canvas 下；暗色 raise > surface > canvas）',
+  '8 组合：明度方向正确（well 沉在 canvas 下；暗色 raise > surface > canvas）',
   failures.direction.length === 0,
   failures.direction,
 );
-check('12 组合：舞台明度方向 + 发丝线 / 规则线可见', failures.stage.length === 0, failures.stage);
+check('8 组合：舞台明度方向 + 发丝线 / 规则线可见', failures.stage.length === 0, failures.stage);
 
 console.log('    色板矩阵实算（正文 / 标签 / 强调 / 主按钮常态+悬停 / well+按钮边线 / 方向）：');
 for (const m of matrix) {

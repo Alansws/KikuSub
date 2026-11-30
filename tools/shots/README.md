@@ -44,7 +44,7 @@ KIKUSUB_SHOT_ELECTRON_ARGS=--no-sandbox bash tools/shots/capture_matrix.sh \
 | `verify_review_2026_11_27.mjs` | 时间轴体检（CPS/闪轴/死轴/碰撞/间隙、筛选、定位、一键贴齐 + ⌘Z）、校对断点（⌘B / ⇧⌘B / 表格行线 / 刻度记号 / 重开影片从边车恢复 / 导入页摘要）、中文标点宽空格（表格与叠字）、监看胶囊 title、波形 ⌘ 多选右键合并、拖动相邻防碰撞（左右端 + 整体平移，拖动中 == 落盘）。`--theme dark` 出暗色截图。 |
 
 两个新脚本都接受 `KIKUSUB_UI_COMBOS` / `KIKUSUB_SCOPE_COMBOS`（`色板/明暗` 逗号分隔，
-默认 `cobalt/light,catppuccin/light`），截图落在脚本打印的临时目录里。
+默认 `cobalt/light,rose-pine/light`），截图落在脚本打印的临时目录里。
 `--seed` 指定种子（默认 `tools/shots/seed.json`；`--seed tools/shots/readme-seed.json` 是 README 成品图那份）。
 **导入 / 转写 / 核对 / 翻译 / 导出这五个状态都用种子**：空态的转写与导出页只有一句「先导入媒体」，
 对验收和 README 都没信息量。其余状态靠 `KIKUSUB_DEV_EVAL` 点侧栏切换，截到的是真实页面而不是空壳。

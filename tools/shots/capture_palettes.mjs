@@ -3,8 +3,8 @@
  * 色板取证截图（无窗口）。2026-11-26 第二阶段 Batch 3。
  *
  * 拍两组图：
- * 1. 设置 → 外观与朗读：六张色板缩略卡在浅色 / 深色下各一张；
- * 2. 代表色板（rose-pine / nord / cinema-amber）的核对台，明暗各一张。
+ * 1. 设置 → 外观与朗读：四张色板缩略卡在浅色 / 深色下各一张；
+ * 2. 四套色板（cobalt / rose-pine / everforest / cinema-amber）的核对台，明暗各一张。
  *
  * 全部走主进程自带的 `--screenshot`（透明窗口 + capturePage + app.exit），
  * 桌面上不出现任何窗口。截图落盘后由人 / 智能体用 read_image 自检。
@@ -56,13 +56,12 @@ const EVAL = String.raw`
     const view = '__VIEW__';
     const theme = '__THEME__';
     const palette = '__PALETTE__';
-    const paletteIds = ['cobalt', 'nord', 'rose-pine', 'everforest', 'catppuccin', 'cinema-amber'];
+    const paletteIds = ['cobalt', 'rose-pine', 'everforest', 'cinema-amber'];
 
-    // 走真实交互：设置页的按钮 -> store -> data-theme / data-palette。
-    // 只改 DOM 属性不会让 Svelte 的 resolved 预览跟着翻面，截出来会自相矛盾。
+    // 走真实交互：打开独立悬空偏好设置窗 -> 切到外观 -> store -> data-theme / data-palette。
     const openSettings = async () => {
       const items = document.querySelectorAll('.sb-item');
-      items[9]?.click();
+      items[items.length - 1]?.click();
       await waitFor(() => document.querySelector('#set-tab-appearance'));
       document.querySelector('#set-tab-appearance')?.click();
       await waitFor(() => document.querySelector('.palette-grid'));
@@ -89,6 +88,8 @@ const EVAL = String.raw`
       document.querySelector('.palette-grid')?.closest('.set-section')?.scrollIntoView({ block: 'center' });
       await sleep(500);
     } else {
+      document.querySelector('.pref-close')?.click();
+      await sleep(200);
       const items = document.querySelectorAll('.sb-item');
       items[2]?.click();
       await waitFor(() => document.querySelector('.row[data-i="0"]'));
@@ -157,12 +158,12 @@ function shot(seed, { name, palette, theme, view }) {
 
 const seed = ensureMedia();
 
-// 设置页：六张色板卡在一屏里，明暗各一张
+// 设置页：四张色板卡在一屏里，明暗各一张
 shot(seed, { name: 'settings-light', palette: 'cobalt', theme: 'light', view: 'settings' });
 shot(seed, { name: 'settings-dark', palette: 'cobalt', theme: 'dark', view: 'settings' });
 
-// 代表色板的核对台：暖纸 / 冷夜 / 暗房琥珀，各明暗一张
-for (const palette of ['rose-pine', 'nord', 'cinema-amber']) {
+// 全部四套色板的核对台：各明暗一张
+for (const palette of ['cobalt', 'rose-pine', 'everforest', 'cinema-amber']) {
   for (const theme of ['light', 'dark']) {
     shot(seed, { name: `${palette}-${theme}`, palette, theme, view: 'review' });
   }

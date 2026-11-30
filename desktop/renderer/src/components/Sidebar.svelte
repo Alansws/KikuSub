@@ -194,7 +194,7 @@
   /* 选中：无边框柔和半透明圆角填充（DESIGN.md §4.2） */
   .sb-item.active {
     background: var(--sb-active-bg);
-    color: var(--ink);
+    color: var(--accent-text);
     font-weight: 600;
   }
   .sb-item:focus {
@@ -220,7 +220,7 @@
     color: var(--ink-2);
   }
   .sb-item.active .ico {
-    color: var(--accent);
+    color: var(--accent-text);
   }
   .sb-item.active .ico :global(svg) {
     stroke-width: 1.75;
@@ -241,7 +241,8 @@
     color: var(--text-3);
   }
   .sb-item.active .sb-count {
-    color: var(--ink-2);
+    color: var(--accent-text);
+    opacity: 0.78;
   }
   .sb-count.alt {
     min-width: 18px;
@@ -272,7 +273,8 @@
     opacity: 1;
   }
   .sb-item.active .sb-key {
-    color: var(--ink-2);
+    color: var(--accent-text);
+    opacity: 0.78;
   }
 
   .sb-spacer {

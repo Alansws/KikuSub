@@ -46,6 +46,8 @@ test('色板偏好独立读取 / 落盘，非法值回落到 cobalt', () => {
   writePalette(storage, 'cinema-amber');
   assert.equal(storage.getItem(PALETTE_KEY), 'cinema-amber');
   assert.equal(readAppearancePrefs(fakeStorage({ [PALETTE_KEY]: 'midnight' })).palette, 'cobalt');
+  assert.equal(readAppearancePrefs(fakeStorage({ [PALETTE_KEY]: 'nord' })).palette, 'cobalt');
+  assert.equal(readAppearancePrefs(fakeStorage({ [PALETTE_KEY]: 'catppuccin' })).palette, 'cobalt');
 });
 
 test('旧版的 light / dark 直接继承为显式覆盖', () => {
@@ -100,8 +102,8 @@ test('写偏好只写新 key，不动别的 key', () => {
 
 test('applyToDocument 写三个正交 data 属性（theme / palette / cueFont）', () => {
   const root = { dataset: {} };
-  applyToDocument('dark', 'mincho', 'nord', root);
-  assert.deepEqual(root.dataset, { theme: 'dark', palette: 'nord', cueFont: 'mincho' });
+  applyToDocument('dark', 'mincho', 'rose-pine', root);
+  assert.deepEqual(root.dataset, { theme: 'dark', palette: 'rose-pine', cueFont: 'mincho' });
   // 不传色板时落到默认 cobalt，且非法值不会写进 DOM
   const fallback = { dataset: {} };
   applyToDocument('light', 'sans', 'not-a-palette', fallback);

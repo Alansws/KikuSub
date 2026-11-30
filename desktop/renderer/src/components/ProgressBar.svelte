@@ -49,7 +49,7 @@
     position: absolute;
     inset: 0;
     border-radius: 2px;
-    background: var(--accent);
+    background: var(--accent-ui);
     transform-origin: left center;
     transform: scaleX(var(--pct, 0));
     transition:

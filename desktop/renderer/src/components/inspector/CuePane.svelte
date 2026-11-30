@@ -419,14 +419,14 @@
     height: 28px;
     border: 1px solid var(--well-line);
     border-radius: var(--rad-control);
-    background: var(--well);
+    background: var(--input-bg);
     color: var(--ink);
     font: inherit;
     font-size: 12px;
     padding: 0 7px;
   }
   .lang-sel:focus-visible {
-    border-color: var(--accent);
+    border-color: var(--accent-ui);
     outline: none;
   }
   /* 当前句 = --surface 圆角分组卡，落在 --bg-inspector 上建立景深 */
@@ -466,7 +466,8 @@
     margin-top: 6px;
     border: 1px solid var(--well-line);
     border-radius: var(--rad-control);
-    background: var(--well);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
     padding: 5px 9px;
     font: inherit;
     font-family: var(--font-cue);
@@ -493,11 +494,11 @@
     min-height: 52px;
   }
   .cue-text:hover {
-    background: var(--well-hover);
+    background: var(--input-bg-hover);
   }
   .cue-card:focus-within .cue-text {
-    background: var(--well-focus);
-    border-color: var(--accent);
+    background: var(--input-bg-focus);
+    border-color: var(--accent-ui);
     box-shadow: 0 0 0 3px var(--accent-soft);
   }
   .edit-label {

@@ -212,7 +212,7 @@
     height: 6px;
     margin-left: -1px;
     border-radius: 1px;
-    background: var(--accent);
+    background: var(--accent-ui);
     opacity: 0.8;
     pointer-events: none;
     z-index: 2;
@@ -261,16 +261,16 @@
     background: var(--accent-soft);
   }
   .wave-resize:hover::after {
-    background: var(--accent);
+    background: var(--accent-ui);
   }
 
   .sel {
     position: absolute;
     top: 17px;
     bottom: 0;
-    background: color-mix(in srgb, var(--accent) 8%, transparent);
-    border-left: 1px solid var(--accent);
-    border-right: 1px solid var(--accent);
+    background: color-mix(in srgb, var(--accent-ui) 8%, transparent);
+    border-left: 1px solid var(--accent-ui);
+    border-right: 1px solid var(--accent-ui);
     pointer-events: none;
   }
   .sel-handle {
@@ -294,7 +294,7 @@
     top: 0;
     bottom: 0;
     width: 1.5px;
-    background: var(--accent);
+    background: var(--accent-ui);
     pointer-events: none;
     will-change: left;
   }

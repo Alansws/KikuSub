@@ -311,7 +311,7 @@ function main() {
   ensureMedia();
   const { bPath } = ensureFixtures();
   // 主口径跑两套色板；额外的深浅组合只在需要时用环境变量加跑（时间 × 次数）
-  const combos = (process.env.KIKUSUB_SCOPE_COMBOS || 'cobalt/light,catppuccin/light')
+  const combos = (process.env.KIKUSUB_SCOPE_COMBOS || 'cobalt/light,rose-pine/light')
     .split(',')
     .map((pair) => pair.split('/'));
 

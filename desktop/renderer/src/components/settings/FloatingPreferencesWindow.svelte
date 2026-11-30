@@ -270,7 +270,7 @@
     display: grid;
     place-items: center;
     background: var(--accent-soft);
-    color: var(--accent);
+    color: var(--accent-ui);
     flex: 0 0 auto;
   }
   .pref-title {

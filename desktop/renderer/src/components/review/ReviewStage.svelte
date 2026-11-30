@@ -353,7 +353,7 @@
   }
   .splitter:hover::after,
   .splitter:focus-visible::after {
-    background: var(--accent);
+    background: var(--accent-ui);
   }
   .splitter:focus-visible {
     outline: none;

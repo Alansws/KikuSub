@@ -541,7 +541,7 @@
     right: 0;
     bottom: 0;
     height: 2px;
-    background: var(--accent);
+    background: var(--accent-ui);
     opacity: 0.78;
     pointer-events: none;
   }
