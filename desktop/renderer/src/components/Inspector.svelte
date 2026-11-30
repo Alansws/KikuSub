@@ -107,11 +107,13 @@
   .inspector {
     width: var(--inspector-w);
     flex: 0 0 var(--inspector-w);
+    min-width: 0;
     /* 检查器夹在台面与铬件之间的一档：浅色下比台面暗半阶、比侧栏浅半阶；
        深色下比舞台亮一阶。三块并排时每两块都能读出边界。 */
     background: var(--bg-inspector);
     border-left: 1px solid var(--line);
     overflow: hidden;
+    overflow-x: hidden;
     display: flex;
     flex-direction: column;
     transition: width var(--dur-panel) var(--ease), flex-basis var(--dur-panel) var(--ease),
@@ -122,14 +124,19 @@
      内容短的时候空白落在中间而不是底部（2026-11-26 真机反馈）。 */
   .ins-scroll {
     flex: 1;
+    min-width: 0;
     min-height: 0;
     overflow-y: auto;
+    overflow-x: hidden;
     padding: var(--sp-3) var(--sp-4) var(--sp-4);
     display: flex;
     flex-direction: column;
   }
   .insp-tabs {
     flex: 0 0 44px;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
     display: flex;
     align-items: center;
     gap: var(--sp-1);

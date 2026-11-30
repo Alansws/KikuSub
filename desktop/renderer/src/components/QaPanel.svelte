@@ -823,14 +823,20 @@
     background: var(--surface);
     display: flex;
     flex-direction: column;
+    min-width: 0;
+    max-width: 100%;
     overflow: hidden;
+    overflow-x: hidden;
   }
   /* 停靠：填满右侧检查器的「质检待核」页签，不再覆盖画面 / 表格 / 侧栏。 */
   .qa-panel.docked {
     position: relative;
     flex: 1;
+    min-width: 0;
     min-height: 0;
     width: 100%;
+    max-width: 100%;
+    overflow-x: hidden;
     border: 0;
     border-radius: 0;
     box-shadow: none;
@@ -854,10 +860,16 @@
   .source-tabs-wrap {
     padding: 0 var(--sp-3) var(--sp-2);
     flex: 0 0 auto;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
   }
   .tqa-host {
     flex: 1;
+    min-width: 0;
     min-height: 0;
+    width: 100%;
+    max-width: 100%;
     display: flex;
     overflow: hidden;
   }
@@ -973,8 +985,10 @@
 
   .qa-body {
     flex: 1;
+    min-width: 0;
     min-height: 0;
     overflow-y: auto;
+    overflow-x: hidden;
     padding: 2px 0 var(--sp-1);
   }
 
@@ -1021,12 +1035,14 @@
     line-height: 18px;
     color: var(--text-3);
     max-width: 330px;
+    overflow-wrap: anywhere;
   }
   .empty-tip {
     font-size: 11.5px;
     line-height: 16px;
     color: var(--text-3);
     max-width: 330px;
+    overflow-wrap: anywhere;
   }
   .source-chip {
     display: inline-flex;
@@ -1084,6 +1100,8 @@
   .item {
     display: flex;
     gap: 9px;
+    min-width: 0;
+    max-width: 100%;
     padding: 11px 13px 10px var(--sp-3);
     position: relative;
     transition: background var(--dur-fast) var(--ease);
@@ -1222,6 +1240,7 @@
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
+    overflow-wrap: anywhere;
   }
 
   .acts {
@@ -1256,6 +1275,7 @@
     line-height: 1.45;
     white-space: pre-wrap;
     word-break: break-word;
+    overflow-wrap: anywhere;
   }
   .alt-acts {
     display: flex;

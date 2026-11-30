@@ -27,7 +27,7 @@
         <option value={item.id}>{item.name}</option>
       {/each}
     </select>
-    <Icon name="chevron-down" size={10} />
+    <Icon name="chevrons-up-down" size={11} />
   </div>
 {/if}
 
@@ -37,7 +37,7 @@
     display: inline-flex;
     align-items: center;
     min-width: 0;
-    max-width: 220px;
+    max-width: 240px;
   }
 
   .tpl-wrap > :global(svg) {
@@ -51,20 +51,26 @@
     appearance: none;
     -webkit-appearance: none;
     height: 26px;
-    max-width: 220px;
-    padding: 0 var(--sp-6) 0 var(--sp-2);
+    max-width: 240px;
+    padding: 0 var(--sp-6) 0 10px;
     border-radius: var(--rad-control);
     border: 1px solid var(--btn-line);
-    background: var(--raise);
+    background: color-mix(in srgb, var(--well) 45%, var(--raise));
     box-shadow: var(--shadow-btn);
     color: var(--ink);
     font: inherit;
     font-size: 12px;
+    font-weight: 500;
     cursor: default;
+    transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
   }
 
   .tpl-select:hover {
     background: var(--raise-hover);
     border-color: var(--btn-line-hover);
+  }
+  .tpl-select:focus-visible {
+    outline: 2px solid var(--accent-ring);
+    outline-offset: 1px;
   }
 </style>

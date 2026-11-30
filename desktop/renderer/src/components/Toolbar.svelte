@@ -42,7 +42,7 @@
   import { formatBytes, formatDuration } from '../lib/time';
   import { closePunctPanel, openPunctPanel, punctPanel } from '../lib/punctuationPanel.svelte';
   import { stageOf } from '../lib/viewMeta';
-  import { openSettings } from '../lib/settings/nav.svelte';
+  import { openSettings, settingsNav, toggleSettings } from '../lib/settings/nav.svelte';
   import { appearanceName } from '../lib/themes';
   import { toggleAppearance } from '../lib/appearanceState.svelte';
 
@@ -531,6 +531,17 @@
       variant="ghost"
       size="sm"
       icon
+      active={settingsNav.open}
+      onclick={() => toggleSettings()}
+      title="偏好设置（⌘,）"
+      ariaLabel="偏好设置"
+    >
+      <Icon name="gear" size={14} />
+    </MacButton>
+    <MacButton
+      variant="ghost"
+      size="sm"
+      icon
       onclick={() => (app.inspectorOpen = !app.inspectorOpen)}
       title="显示/隐藏检查器（⌥⌘I）"
       ariaLabel="显示/隐藏检查器"
@@ -553,7 +564,7 @@
     /* 红绿灯是原生绘制的：标题栏横跨整窗（48px），恒定让出安全区。
        右侧 12px 是与窗口右缘的呼吸。 */
     padding: 0 var(--sp-3) 0 var(--tl-safe-x);
-    box-shadow: inset 0 -1px 0 var(--line);
+    box-shadow: inset 0 -0.5px 0 var(--line-2);
     background: var(--bg-toolbar);
     backdrop-filter: saturate(180%) blur(20px);
     -webkit-backdrop-filter: saturate(180%) blur(20px);

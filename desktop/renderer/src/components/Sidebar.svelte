@@ -12,6 +12,7 @@
   import { sidebarPrefs } from '../lib/sidebarPrefs.svelte';
   import { dual } from '../lib/dualReview.svelte';
   import { NAV_GROUPS, UTILITY_ITEMS } from '../lib/viewMeta';
+  import { settingsNav, toggleSettings } from '../lib/settings/nav.svelte';
   import appIcon from '../assets/app-icon.png';
 
   /** 右侧计数：只给「有东西可数」的两页，其余留空。 */
@@ -19,6 +20,32 @@
     if (view === 'review' && app.cues.length) return String(app.cues.length);
     if (view === 'dual' && dual.exists) return String(dual.stats?.badge ?? 0);
     return '';
+  }
+
+  /**
+   * 鼠标 / 触控点击侧栏时不让按钮拿到焦点（彻底杜绝鼠标点击后残留焦点外框），
+   * 同时先把其他正在编辑的输入框失焦以提交草稿。纯键盘 Tab 导航仍正常触发 :focus-visible。
+   */
+  function onItemPointerDown(e: PointerEvent) {
+    if (e.pointerType !== 'mouse' && e.pointerType !== 'touch') return;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== e.currentTarget && !active.closest('.sidebar')) {
+      active.blur();
+    }
+    e.preventDefault();
+  }
+
+  function isActive(view: string): boolean {
+    if (view === 'settings') return settingsNav.open;
+    return app.view === view;
+  }
+
+  function activateItem(view: string) {
+    if (view === 'settings') {
+      toggleSettings();
+      return;
+    }
+    setView(view as any);
   }
 </script>
 
@@ -34,18 +61,16 @@
   <nav class="sb-nav" aria-label="工作阶段">
     {#each NAV_GROUPS as group (group.stage)}
       <div class="sb-group">
-        <div class="sb-label">
-          <span class="sb-num">{group.stage}</span>
-          {group.label}
-        </div>
+        <div class="sb-label">{group.label}</div>
         {#each group.items as item (item.view)}
           <button
             class="sb-item"
-            class:active={app.view === item.view}
-            onclick={() => setView(item.view)}
+            class:active={isActive(item.view)}
+            onpointerdown={onItemPointerDown}
+            onclick={() => activateItem(item.view)}
             title={item.key ? `${item.label}（${item.key}）` : item.label}
             aria-label={item.key ? `${item.label}（${item.key}）` : item.label}
-            aria-current={app.view === item.view ? 'page' : undefined}
+            aria-current={isActive(item.view) ? 'page' : undefined}
           >
             <span class="ico"><Icon name={item.icon} /></span>
             <span class="sb-text">{item.label}</span>
@@ -72,11 +97,12 @@
     {#each UTILITY_ITEMS as item (item.view)}
       <button
         class="sb-item"
-        class:active={app.view === item.view}
-        onclick={() => setView(item.view)}
+        class:active={isActive(item.view)}
+        onpointerdown={onItemPointerDown}
+        onclick={() => activateItem(item.view)}
         title={item.key ? `${item.label}（${item.key}）` : item.label}
         aria-label={item.key ? `${item.label}（${item.key}）` : item.label}
-        aria-current={app.view === item.view ? 'page' : undefined}
+        aria-current={item.view !== 'settings' && isActive(item.view) ? 'page' : undefined}
       >
         <span class="ico"><Icon name={item.icon} /></span>
         <span class="sb-text">{item.label}</span>
@@ -126,24 +152,19 @@
     overflow-y: auto;
   }
   .sb-group + .sb-group {
-    margin-top: var(--sp-3);
+    margin-top: var(--sp-4);
   }
-  /* 段标是「分隔」不是「标题」：等宽小字 + 段号，读起来是一张任务表 */
+  /* Finder / Pro Apps 风格分组标题：克制 11px，无装饰性编号 */
   .sb-label {
     display: flex;
     align-items: center;
-    gap: 7px;
-    padding: 0 var(--sp-2) 6px;
-    font-family: var(--font-mono);
+    padding: 0 10px var(--sp-1);
+    font-family: var(--font-sans);
     font-size: 11px;
-    line-height: 16px;
-    letter-spacing: 0.07em;
-    color: var(--text-3);
-    text-transform: uppercase;
-  }
-  .sb-num {
-    color: var(--text-2);
-    font-weight: 500;
+    font-weight: 600;
+    line-height: 15px;
+    letter-spacing: 0.02em;
+    color: var(--ink-3);
   }
 
   .sb-item {
@@ -155,25 +176,30 @@
     display: flex;
     align-items: center;
     gap: 9px;
-    padding: 0 var(--sp-2);
+    padding: 0 10px;
     border-radius: var(--rad-control);
-    color: var(--text-2);
+    color: var(--ink-2);
     font: inherit;
-    font-size: 12.5px;
+    font-size: 13px;
     text-align: left;
+    outline: none;
     transition:
       background var(--dur) var(--ease),
       color var(--dur) var(--ease);
   }
   .sb-item:hover {
     background: var(--fill);
-    color: var(--text);
+    color: var(--ink);
   }
   /* 选中：无边框柔和半透明圆角填充（DESIGN.md §4.2） */
   .sb-item.active {
     background: var(--sb-active-bg);
     color: var(--ink);
-    font-weight: 550;
+    font-weight: 600;
+  }
+  .sb-item:focus {
+    outline: none;
+    box-shadow: none;
   }
   .sb-item:focus-visible {
     outline: 2px solid var(--accent-ring);
@@ -183,15 +209,21 @@
     width: 16px;
     height: 16px;
     flex: 0 0 16px;
-    color: var(--text-3);
+    color: var(--ink-3);
     display: grid;
     place-items: center;
   }
+  .ico :global(svg) {
+    stroke-width: 1.6;
+  }
   .sb-item:hover .ico {
-    color: var(--text-2);
+    color: var(--ink-2);
   }
   .sb-item.active .ico {
     color: var(--accent);
+  }
+  .sb-item.active .ico :global(svg) {
+    stroke-width: 1.75;
   }
   .sb-text {
     flex: 1;
@@ -248,7 +280,7 @@
     min-height: var(--sp-3);
   }
   .sb-foot {
-    border-top: 1px solid var(--line);
+    border-top: 0.5px solid var(--line-2);
     padding-top: var(--sp-2);
     display: flex;
     flex-direction: column;

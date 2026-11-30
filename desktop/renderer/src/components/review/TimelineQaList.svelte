@@ -199,6 +199,11 @@
 
 <style>
   .tqa {
+    flex: 1 1 0;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: hidden;
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -210,6 +215,8 @@
     align-items: baseline;
     justify-content: space-between;
     gap: var(--sp-2);
+    min-width: 0;
+    max-width: 100%;
     padding: var(--sp-2) var(--sp-2) 6px;
     flex: 0 0 auto;
   }
@@ -217,25 +224,36 @@
     font-size: 12px;
     font-weight: 600;
     color: var(--ink-2);
+    white-space: nowrap;
   }
   .tqa-meta {
     font-size: 10.5px;
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .filters-wrap {
     padding: 0 var(--sp-2) var(--sp-2);
     flex: 0 0 auto;
+    min-width: 0;
+    max-width: 100%;
   }
   .filters-wrap :global(.ui-seg-item) {
-    padding: 0 5px;
+    padding: 0 var(--sp-1);
+    gap: 3px;
     font-size: 11px;
+    min-width: 0;
   }
   .batch-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-2);
+    min-width: 0;
+    max-width: 100%;
     margin: 0 var(--sp-2) var(--sp-2);
     padding: 5px var(--sp-2);
     border-radius: var(--rad-control);
@@ -246,11 +264,17 @@
     font-size: 11px;
     color: var(--ink-2);
     font-variant-numeric: tabular-nums;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .tqa-body {
     flex: 1;
+    min-width: 0;
     min-height: 0;
     overflow-y: auto;
+    overflow-x: hidden;
     padding: 0 var(--sp-1) var(--sp-3);
     display: flex;
     flex-direction: column;
@@ -259,6 +283,8 @@
   .item {
     display: flex;
     flex-direction: column;
+    min-width: 0;
+    max-width: 100%;
     border-radius: 6px;
     border: 1px solid transparent;
   }
@@ -276,6 +302,8 @@
     font: inherit;
     text-align: left;
     width: 100%;
+    min-width: 0;
+    max-width: 100%;
     padding: 6px var(--sp-2) 5px;
     display: flex;
     flex-direction: column;
@@ -331,15 +359,20 @@
     font-size: 12px;
     line-height: 17px;
     color: var(--ink-2);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
+    max-width: 100%;
   }
   .detail {
     font-size: 10.5px;
     line-height: 14px;
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+    max-width: 100%;
   }
   .acts {
     display: flex;

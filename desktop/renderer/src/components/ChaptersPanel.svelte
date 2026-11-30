@@ -367,8 +367,10 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
+    min-width: 0;
     min-height: 0;
-    overflow: auto;
+    overflow-y: auto;
+    overflow-x: hidden;
   }
 
   header {

@@ -987,6 +987,7 @@
 
   function onWavePointerDown(e: PointerEvent) {
     if (!waveWrap || e.button !== 0) return;
+    e.preventDefault();
     contextMenu = null;
     try {
       (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);

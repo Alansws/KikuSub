@@ -194,6 +194,8 @@
     box-shadow: var(--shadow-card);
     overflow: hidden;
     touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
     /* 具体光标由脚本按命中区域切换（刻度/播放头/字幕块/波形） */
     cursor: crosshair;
   }

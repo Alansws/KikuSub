@@ -1,15 +1,63 @@
 <script lang="ts">
+  import { tick } from 'svelte';
+  import { portal } from '../../lib/portal';
+  import { computeTooltipPosition, type TooltipPlacement } from '../../lib/floatingPosition';
+
   let {
     text,
     placement = 'top',
     label = '说明',
   }: {
     text: string;
-    placement?: 'top' | 'bottom' | 'left' | 'right';
+    placement?: TooltipPlacement;
     label?: string;
   } = $props();
 
   let open = $state(false);
+  let btnEl = $state<HTMLButtonElement | null>(null);
+  let tipEl = $state<HTMLSpanElement | null>(null);
+  let coords = $state<{ left: number; top: number }>({ left: -9999, top: -9999 });
+  let ready = $state(false);
+
+  function updatePosition() {
+    if (!btnEl || !tipEl) return;
+    const anchor = btnEl.getBoundingClientRect();
+    if (anchor.width === 0 && anchor.height === 0) {
+      open = false;
+      return;
+    }
+    const tipRect = tipEl.getBoundingClientRect();
+    const pos = computeTooltipPosition(
+      { left: anchor.left, top: anchor.top, width: anchor.width, height: anchor.height },
+      { width: tipRect.width || 220, height: tipRect.height || 36 },
+      { width: window.innerWidth, height: window.innerHeight },
+      placement,
+    );
+    coords = { left: pos.left, top: pos.top };
+    ready = true;
+  }
+
+  $effect(() => {
+    if (!open || !text) {
+      ready = false;
+      return;
+    }
+    let disposed = false;
+    void tick().then(() => {
+      if (!disposed) updatePosition();
+    });
+    const onReflow = () => updatePosition();
+    const ro = typeof ResizeObserver !== 'undefined' && tipEl ? new ResizeObserver(onReflow) : null;
+    if (ro && tipEl) ro.observe(tipEl);
+    window.addEventListener('resize', onReflow);
+    window.addEventListener('scroll', onReflow, true);
+    return () => {
+      disposed = true;
+      ro?.disconnect();
+      window.removeEventListener('resize', onReflow);
+      window.removeEventListener('scroll', onReflow, true);
+    };
+  });
 
   function onKeydown(e: KeyboardEvent) {
     if (e.key === 'Escape' && open) {
@@ -26,6 +74,7 @@
   onmouseleave={() => (open = false)}
 >
   <button
+    bind:this={btnEl}
     type="button"
     class="ui-tip-btn"
     aria-label={label}
@@ -45,7 +94,17 @@
   </button>
 
   {#if open && text}
-    <span class="ui-tip ui-tip-{placement}" role="tooltip">{text}</span>
+    <span
+      bind:this={tipEl}
+      use:portal
+      class="ui-tip"
+      class:ready
+      style:left="{coords.left}px"
+      style:top="{coords.top}px"
+      role="tooltip"
+    >
+      {text}
+    </span>
   {/if}
 </span>
 
@@ -81,10 +140,10 @@
   }
 
   .ui-tip {
-    position: absolute;
-    z-index: 90;
+    position: fixed;
+    z-index: 320;
     width: max-content;
-    max-width: 260px;
+    max-width: min(260px, calc(100vw - var(--sp-5)));
     padding: 6px 10px;
     border-radius: var(--rad-control);
     background: var(--hud-bg);
@@ -97,34 +156,12 @@
     line-height: 16px;
     font-weight: 400;
     white-space: normal;
+    overflow-wrap: anywhere;
     pointer-events: none;
-    animation: uiTipIn 120ms var(--ease);
+    opacity: 0;
+    transition: opacity 110ms var(--ease);
   }
-
-  .ui-tip-top {
-    bottom: calc(100% + 6px);
-    left: 50%;
-    transform: translateX(-50%);
-  }
-  .ui-tip-bottom {
-    top: calc(100% + 6px);
-    left: 50%;
-    transform: translateX(-50%);
-  }
-  .ui-tip-left {
-    right: calc(100% + 6px);
-    top: 50%;
-    transform: translateY(-50%);
-  }
-  .ui-tip-right {
-    left: calc(100% + 6px);
-    top: 50%;
-    transform: translateY(-50%);
-  }
-
-  @keyframes uiTipIn {
-    from {
-      opacity: 0;
-    }
+  .ui-tip.ready {
+    opacity: 1;
   }
 </style>

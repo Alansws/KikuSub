@@ -383,9 +383,6 @@
         <InfoTooltip text={rangeHintText} placement="bottom" label="导出范围说明" />
       </div>
       <div class="stage-nav">
-        <MacButton variant="ghost" size="sm" onclick={() => setView('report')} title="查看本次转写的任务详报">
-          <Icon name="doc" size={12} />任务详报
-        </MacButton>
         <MacButton variant="ghost" size="sm" onclick={() => setView('review')}>
           <Icon name="listcheck" size={12} />回到核对台
         </MacButton>

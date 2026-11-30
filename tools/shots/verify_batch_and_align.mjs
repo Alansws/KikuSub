@@ -133,14 +133,14 @@ const EVAL = String.raw`
       }
     };
     const ensureParamsOpen = async (root) => {
-      if (!root?.querySelector('.ui-pop')) {
+      if (!document.querySelector('.ui-pop')) {
         root?.querySelector('.wdl-params-btn')?.click();
         await sleep(250);
       }
-      return root?.querySelector('.ui-pop');
+      return document.querySelector('.ui-pop');
     };
     const closeParams = async (root) => {
-      if (root?.querySelector('.ui-pop')) {
+      if (document.querySelector('.ui-pop')) {
         root?.querySelector('.wdl-params-btn')?.click();
         await sleep(200);
       }

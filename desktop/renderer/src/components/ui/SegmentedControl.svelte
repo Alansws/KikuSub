@@ -99,6 +99,8 @@
   .ui-seg {
     display: inline-flex;
     align-items: center;
+    min-width: 0;
+    max-width: 100%;
     padding: 2px;
     gap: 2px;
     border-radius: var(--rad-seg);
@@ -112,6 +114,7 @@
   }
   .ui-seg-block .ui-seg-item {
     flex: 1 1 0;
+    min-width: 0;
   }
 
   .ui-seg-item {

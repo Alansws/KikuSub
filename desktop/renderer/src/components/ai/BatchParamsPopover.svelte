@@ -82,7 +82,7 @@
   ];
 </script>
 
-<PopoverControl bind:open align="right" width={376} ariaLabel="批次与参数设置">
+<PopoverControl bind:open align="right" width={424} ariaLabel="批次与参数设置">
   {#snippet trigger({ open: isOpen, toggle })}
     <MacButton
       variant="secondary"
@@ -144,7 +144,7 @@
         <div class="bpp-row bpp-row-col">
           <span class="bpp-k">处理范围</span>
           <div class="bpp-v-full">
-            <ClipScopePicker compact label="范围" disabled={busy} />
+            <ClipScopePicker compact label="" disabled={busy} />
           </div>
         </div>
       {/if}
@@ -201,7 +201,7 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-3);
-    padding: var(--sp-2) 0;
+    padding: 10px 0;
   }
 
   .bpp-row + .bpp-row {

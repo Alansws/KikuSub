@@ -94,8 +94,9 @@
     flex: 1;
     min-height: 0;
     overflow-y: auto;
+    overflow-x: hidden;
     background: var(--canvas);
-    padding: var(--sp-5) var(--sp-6) var(--sp-10);
+    padding: var(--sp-4) var(--sp-6) var(--sp-8);
     display: grid;
     grid-template-columns: minmax(0, 640px);
     justify-content: center;

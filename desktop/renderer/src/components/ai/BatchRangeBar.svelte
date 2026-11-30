@@ -202,24 +202,27 @@
   .batch-row {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--sp-2);
     flex-wrap: wrap;
+    min-width: 0;
   }
 
   .batch-no,
   .batch-size-no {
-    width: 50px;
-    height: 24px;
+    width: 54px;
+    height: 26px;
     font: inherit;
     font-size: 12px;
     font-variant-numeric: tabular-nums;
     text-align: center;
-    padding: 0 var(--sp-1);
+    padding: 0 6px;
     border-radius: var(--rad-control);
     border: 1px solid var(--well-line);
     background: var(--well);
     color: var(--ink);
     outline: none;
+    transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease),
+      box-shadow var(--dur-fast) var(--ease);
   }
 
   .batch-no:focus,
@@ -230,7 +233,7 @@
   }
 
   .batch-size-no {
-    width: 42px;
+    width: 48px;
   }
 
   .batch-tilde {
@@ -241,6 +244,7 @@
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     margin-right: auto;
+    color: var(--ink-2);
   }
 
   .batch-count b {
@@ -249,10 +253,11 @@
 
   .batch-size {
     margin-left: auto;
+    padding-right: 2px;
     display: inline-flex;
     align-items: center;
-    gap: var(--sp-1);
-    color: var(--ink-3);
+    gap: 6px;
+    color: var(--ink-2);
     white-space: nowrap;
   }
 </style>

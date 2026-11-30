@@ -21,7 +21,8 @@
   import ReportView from './views/ReportView.svelte';
   import PromptView from './views/PromptView.svelte';
   import ExportView from './views/ExportView.svelte';
-  import SettingsView from './views/SettingsView.svelte';
+  import FloatingPreferencesWindow from './components/settings/FloatingPreferencesWindow.svelte';
+  import { closeSettings, openSettings, settingsNav } from './lib/settings/nav.svelte';
   import {
     app,
     boot,
@@ -378,7 +379,7 @@
           void removeTranslationTrack();
           break;
         case 'settings':
-          setView('settings');
+          openSettings();
           break;
         case 'export':
           setView('export');
@@ -592,7 +593,7 @@
     const mod = e.metaKey || e.ctrlKey;
     if (mod && (e.key === ',' || e.code === 'Comma')) {
       e.preventDefault();
-      setView('settings');
+      openSettings();
       return;
     }
 
@@ -608,10 +609,16 @@
       return;
     }
 
-    // AI 多轮对话浮窗在最上层：Esc 先收它，再轮到质检面板 / 查找栏 / 抽屉。
+    // AI 多轮对话浮窗在最上层：Esc 先收它，再轮到设置浮窗 / 质检面板 / 查找栏 / 抽屉。
     if (e.key === 'Escape' && arbitration.dialogOpen) {
       e.preventDefault();
       closeArbitrationDialog();
+      return;
+    }
+
+    if (e.key === 'Escape' && settingsNav.open) {
+      e.preventDefault();
+      closeSettings();
       return;
     }
 
@@ -769,8 +776,6 @@
             <ExportView />
           {:else if app.view === 'report'}
             <ReportView />
-          {:else if app.view === 'settings'}
-            <SettingsView />
           {/if}
           </div>
           {/key}
@@ -849,6 +854,8 @@
 {/if}
 
 <WindowDropOverlay active={dragging} />
+
+<FloatingPreferencesWindow />
 
 <ShortcutsDialog />
 

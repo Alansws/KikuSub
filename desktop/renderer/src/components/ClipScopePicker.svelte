@@ -111,8 +111,10 @@
   }
 </script>
 
-<div class="clip-scope" class:compact class:on={scope.end > 0} aria-label={label}>
-  <span class="clip-label">{label}</span>
+<div class="clip-scope" class:compact class:on={scope.end > 0} aria-label={label || '处理范围'}>
+  {#if label}
+    <span class="clip-label">{label}</span>
+  {/if}
   <span class="clip-select-wrap">
     <select
       class="clip-select"
@@ -129,7 +131,7 @@
       {/each}
       <option value="custom">自定义起止时间</option>
     </select>
-    <Icon name="chevron-down" size={10} />
+    <Icon name="chevrons-up-down" size={11} />
   </span>
 
   {#if editing || selectValue === 'custom'}
@@ -209,19 +211,26 @@
     -webkit-appearance: none;
     font: inherit;
     font-size: 12px;
+    font-weight: 500;
     height: 26px;
     max-width: 240px;
-    padding: 0 var(--sp-6) 0 9px;
+    padding: 0 var(--sp-6) 0 10px;
     border-radius: var(--rad-control);
     border: 1px solid var(--btn-line);
-    background: var(--raise);
+    background: color-mix(in srgb, var(--well) 45%, var(--raise));
     box-shadow: var(--shadow-btn);
     color: var(--ink);
-    transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+    cursor: default;
+    transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease),
+      box-shadow var(--dur-fast) var(--ease);
   }
   .clip-select:hover:not(:disabled) {
     border-color: var(--btn-line-hover);
     background: var(--raise-hover);
+  }
+  .clip-select:focus-visible {
+    outline: 2px solid var(--accent-ring);
+    outline-offset: 1px;
   }
   .clip-scope.on .clip-select {
     border-color: var(--accent-line);
