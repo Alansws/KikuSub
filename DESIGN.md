@@ -205,15 +205,16 @@ KikuSub 是一款 **macOS 原生专业媒体工作台（Native Pro Media Worksta
 所有基础原语统一沉淀于 `desktop/renderer/src/components/ui/`，Phase 2–5 页面内禁止私写散装按钮与矩形单选框。
 
 1. **Unified Toolbar（`Toolbar.svelte`）**：高度 `48px`（`--topbar-h: 48px`），横跨整窗；`trafficLightPosition: { x: 19, y: 18 }`。左区放侧栏开关与当前文档标题/关键规格；中区放极简上下文标题或视图分段（严禁与页内导航重复）；右区放页面主动作按钮、溢出菜单 `⋯`、撤销/重做/历史、明暗切换、检查器开关。
-2. **Borderless Sidebar（`Sidebar.svelte`）**：展开 `220px` / 收起 `52px`。保留 4 段任务组（`01 准备`、`02 核对`、`03 原文`、`04 交付`）与 `⌘1..⌘8` 绑定。选中态为无边框柔和半透明圆角填充（Light: `rgba(0, 0, 0, 0.065)`；Dark: `rgba(255, 255, 255, 0.10)`），文字 `--ink` 字重 `550`，图标 `--accent`。**绝对禁止任何边框或 `inset box-shadow`**。
+2. **Borderless Sidebar（`Sidebar.svelte`）**：展开 `220px` / 收起 `52px`。保留 4 段任务组（`准备`、`核对`、`原文`、`交付`，无 `01–04` 编号前缀）与 `⌘1..⌘8` 绑定。选中态为无边框柔和半透明圆角填充（Light: `rgba(0, 0, 0, 0.065)`；Dark: `rgba(255, 255, 255, 0.10)`），文字 `--ink` 字重 `600`，图标 `--accent`。**绝对禁止鼠标点击后残留 `:focus` 边框或 `inset box-shadow`**，仅纯键盘导航 `:focus-visible` 显示焦点提示。
 3. **`SegmentedControl.svelte`**：凹槽背景 `--well`，内边距 `2px`，圆角 `7px`。选项高度 `24px`（`sm`）/ `26px`（`md`），未选中透明无边框，选中态为 `--raise` 浮起滑块 + `--shadow-seg` + `--ink` 字重 `550`。
 4. **`InsetGroup.svelte` & `InsetRow.svelte`**：圆角 `10px`，`--surface` 底色 + `--shadow-card`。行最小高度 `40px`（紧凑 `36px`），水平内边距 `16px`，左短标（可选 `InfoTooltip`）+ 右侧对齐控件；行间 `0.5px` `var(--line-2)` 分割线左缩进 `16px`。
 5. **`MacButton.svelte`**：统一按钮原语，4 种变体：`primary`（`--accent` 实心 + 白字）、`secondary`（macOS Push Button：`--raise` + `1px` `--btn-line` + `--shadow-btn`）、`ghost`（透明，Hover 浮现 `--fill`）、`destructive`（`--danger` 文字或危险实心确认）；3 种尺寸：`sm (24px)` / `md (28px)` / `lg (32px)`。
-6. **`PopoverControl.svelte`**：锚定触发按钮下方的弹出气泡（`--raise`、`12px` 圆角、`--shadow-pop`、点击外部与 `Esc` 自动关闭）。
+6. **`PopoverControl.svelte`**：通过 `portal` 挂载至 `document.body` 并基于 `getBoundingClientRect()` 实时计算视口碰撞与边缘夹紧（`--raise`、`12px` 圆角、`--shadow-pop`、点击外部与 `Esc` 自动关闭，内部操作不意外关闭）。
 7. **`ModalSheet.svelte`**：居中模态浮窗（`--scrim` 遮罩、`--raise`、`12px` 圆角、标题区 + 内容区 + 右对齐按钮区、`Esc` 关闭）。
 8. **`FloatingPill.svelte`**：暗色毛玻璃 HUD 悬浮胶囊（`--hud-bg` + `--hud-blur` + `--hud-border` + `--hud-shadow` + `999px` 圆角），绝对定位悬浮，不引发布局高度跳动。
-9. **`InfoTooltip.svelte`**：`14px` 轻量 `ⓘ` 图标触发，悬停或聚焦浮现深色说明气泡。
-10. **`WindowDropOverlay.svelte`**：全窗口原生拖拽高亮遮罩（居中半透明提示卡片 + 强调色内描边），替代导入页的网页虚线框。
+9. **`InfoTooltip.svelte`**：`14px` 轻量 `ⓘ` 图标触发，通过 `portal` 挂载至 `document.body` 并带视口边缘防溢出与自动翻转，悬停或聚焦浮现深色说明气泡。
+10. **`FloatingPreferencesWindow.svelte`**：独立悬空、可按住标题栏自由拖动的 macOS 偏好设置浮动窗口（默认 `720px × 620px`），浮于当前工作区上方且无遮罩阻挡，支持 `Esc` / 关闭钮收起。
+11. **`WindowDropOverlay.svelte`**：全窗口原生拖拽高亮遮罩（居中半透明提示卡片 + 强调色内描边），替代导入页的网页虚线框。
 
 ---
 
@@ -223,7 +224,7 @@ KikuSub 是一款 **macOS 原生专业媒体工作台（Native Pro Media Worksta
 | :--- | :--- | :--- |
 | **A · Preview-First + Inspector** | `review`（核对台）<br>`export`（导出） | 暗色监看/预览舞台（`--stage-bg`）占视觉主角 + 右侧 `348px–360px` 检查器。导出页**视觉反转**：左侧 55%–60% 实时预览舞台，右侧 Inspector 顶部分段 `[ 字幕文件 | 导出成片 | 字幕样式 ]`，消除 35+ 控件平铺与底部 sticky bar。 |
 | **B · Full-Width Diff Workbench** | `dual`（双引擎复核）<br>`polish`（锁轴润色）<br>`translate`（双语翻译）<br>`reshape`（重排润色） | **严格保留全宽双栏/三栏大画布，绝不缩进侧栏**。顶部收敛为 1 条紧凑 Toolbar（主过滤分段/模式 + `BatchParamsPopover` + 主按钮），`#F5F5F7`/`#161618` 底盘托起一整张圆角 `--surface` 对照画布；行内操作 Hover 浮现；外部手动走右栏空态引导 + `SrtPasteSheet`（零挖坑 `textarea`）；统一提供行内 Hover 试听 + `AuditionMiniBar` 悬浮胶囊。 |
-| **C · Centered Inset Grouped Flow** | `settings`（设置）<br>`transcribe`（转写）<br>`import`（导入）<br>`prompts`（提示词库）<br>`report`（任务详报） | `settings` 采用居中 `640px` 流 + 顶部凹槽四页签 + `InsetGroup`；`transcribe` 去除 `01/02/03` 问卷与底部 sticky bar，改为顶部波形范围缩略条 + `InsetGroup` 参数 + 列表行引擎选择；`import` 去除中央网页虚线框与 480p 技术小作文，转型媒体库启动台；`prompts`/`report` 并入居中 `InsetGroup` 流。 |
+| **C · Centered Inset Grouped Flow** | `settings`（独立悬空设置窗）<br>`transcribe`（转写）<br>`import`（导入）<br>`prompts`（提示词库）<br>`report`（任务详报） | `settings` 采用独立悬空可拖动浮窗（`720×620`）承载居中 `640px` 流 + 顶部凹槽四页签 + `InsetGroup`；`transcribe` 去除 `01/02/03` 问卷与底部 sticky bar，改为顶部波形范围缩略条 + `InsetGroup` 参数 + 列表行引擎选择；`import` 去除中央网页虚线框与 480p 技术小作文，转型媒体库启动台；`prompts`/`report` 并入居中 `InsetGroup` 流。 |
 
 ---
 
