@@ -1997,6 +1997,188 @@ def cmd_history(client: Client, args) -> dict:
     return payload
 
 
+def cmd_local_llm(client: Client, args) -> dict:
+    action = str(getattr(args, "local_llm_action", "") or "").strip()
+    base_url = str(getattr(args, "base_url", "") or "").strip()
+    model = str(getattr(args, "model", "") or "").strip()
+
+    if action == "status":
+        params: dict[str, str] = {}
+        if base_url:
+            params["base_url"] = base_url
+        if model:
+            params["model"] = model
+        query = f"?{urllib.parse.urlencode(params)}" if params else ""
+        payload = client.get(f"/api/ai/local-model/status{query}", timeout=15)
+        if args.json:
+            _json_out(payload)
+            return payload
+        if not payload.get("available"):
+            reason = payload.get("error") or payload.get("reason") or "不可用"
+            print(f"本地模型  不可用（{reason}）")
+            return payload
+        state = "已加载" if payload.get("loaded") else "未加载"
+        ctx = payload.get("context_length")
+        max_ctx = payload.get("max_context_length")
+        ctx_str = f"context={ctx}" if ctx else "context=—"
+        if max_ctx:
+            ctx_str += f" / max={max_ctx}"
+        print(f"本地模型  {payload.get('model') or '—'}  ·  {state}  ·  {ctx_str}")
+        return payload
+
+    if action == "load":
+        body: dict = {"context": int(args.context)}
+        if base_url:
+            body["base_url"] = base_url
+        if model:
+            body["model"] = model
+        payload = client.post("/api/ai/local-model/load", body, timeout=240)
+        if args.json:
+            _json_out(payload)
+            return payload
+        verb = "已重载" if payload.get("reloaded") else "已在目标档位（无需重载）"
+        extra = ""
+        if payload.get("load_time_seconds") is not None:
+            extra = f" · {float(payload['load_time_seconds']):.1f}s"
+        print(
+            f"本地模型  {payload.get('model') or '—'}  ·  {verb}  ·  context={payload.get('context_length')}{extra}"
+        )
+        return payload
+
+    if action == "vision":
+        start = float(args.start)
+        end = float(args.end)
+        if end <= start:
+            raise CliError(f"时间区间不合法：{start} – {end}")
+        body = {
+            "start": start,
+            "end": end,
+            "frames": int(args.frames),
+            "question_kind": str(args.kind or "speech_check"),
+            "max_width": int(args.max_width),
+            "ensure_context": bool(getattr(args, "ensure_context", False)),
+        }
+        if base_url:
+            body["base_url"] = base_url
+        if model:
+            body["model"] = model
+        payload = client.post("/api/ai/local-vision", body, timeout=180)
+        if args.json:
+            _json_out(payload)
+            return payload
+        print(
+            f"本地视觉  {_tc(start)}–{_tc(end)}（{payload.get('frames', 0)} 帧 · {payload.get('question_kind')}）"
+            f"  ·  模型 {payload.get('model') or '—'}  ·  {payload.get('elapsed_ms', 0)}ms"
+        )
+        print(
+            f"  mouth_moving={payload.get('mouth_moving')}  "
+            f"speech_likely={payload.get('speech_likely')}  "
+            f"scene_changed={payload.get('scene_changed')}  "
+            f"speaker_switched={payload.get('speaker_switched')}  "
+            f"confidence={payload.get('confidence')}"
+        )
+        if payload.get("has_onscreen_text"):
+            if payload.get("sensitive") or not payload.get("onscreen_text"):
+                print("  onscreen_text=（敏感模式已脱敏）")
+            else:
+                print(f"  onscreen_text={payload.get('onscreen_text')}")
+        return payload
+
+    if action == "arbitrate":
+        indices = [int(i) for i in (args.indices or [])]
+        if not indices:
+            raise CliError("至少提供一个字幕条号")
+        body = {
+            "kind": "arbitrate",
+            "indices": indices,
+            "lang": str(args.lang or "ja"),
+            "hint": str(getattr(args, "hint", "") or ""),
+            "dual": True,
+            "auto_apply": bool(getattr(args, "apply", False)),
+            "checkpoint_label": str(getattr(args, "label", "") or ""),
+        }
+        if getattr(args, "context", None) is not None:
+            body["context"] = int(args.context)
+        if base_url:
+            body["base_url"] = base_url
+        if model:
+            body["model"] = model
+        payload = client.post("/api/ai/local-batch", body, timeout=JOB_TIMEOUT)
+        if args.json:
+            _json_out(payload)
+            return payload
+        applied_tag = "已应用" if payload.get("applied") else "仅预览（未写入）"
+        print(
+            f"本地仲裁  共 {payload.get('total_items', 0)} 条 · 变动 {payload.get('changed', 0)} 条 · "
+            f"context={payload.get('context_length')} · {applied_tag} · {payload.get('elapsed_ms', 0)}ms"
+        )
+        redacted = bool(payload.get("redacted") or payload.get("sensitive"))
+        for row in payload.get("items") or []:
+            if redacted:
+                print(
+                    f"  #{row.get('i')}  changed={row.get('changed')}  "
+                    f"chars={row.get('char_count_before', 0)}→{row.get('char_count_after', 0)}  [敏感模式已脱敏]"
+                )
+            else:
+                flag = "✎" if row.get("changed") else "="
+                note = f"（{row['note']}）" if row.get("note") else ""
+                print(f"  #{row.get('i')} {flag} {row.get('after', '')}{note}")
+        return payload
+
+    if action in ("polish", "translate", "anomaly-scan"):
+        kind = "anomaly_scan" if action == "anomaly-scan" else action
+        body = {
+            "kind": kind,
+            "from_index": int(getattr(args, "start", 1) or 1),
+            "to_index": getattr(args, "end", None),
+            "batch_size": int(getattr(args, "batch_size", 12) or 12),
+            "save_proposal": not bool(getattr(args, "no_save", False)),
+            "auto_apply": bool(getattr(args, "apply", False)),
+            "checkpoint_label": str(getattr(args, "label", "") or ""),
+        }
+        if getattr(args, "context", None) is not None:
+            body["context"] = int(args.context)
+        if kind == "polish":
+            body["lang"] = str(getattr(args, "lang", "ja") or "ja")
+            body["dual"] = bool(getattr(args, "dual", False))
+        elif kind == "translate":
+            body["dst_lang"] = str(getattr(args, "lang", "") or "")
+            body["lang"] = str(getattr(args, "src_lang", "ja") or "ja")
+        if base_url:
+            body["base_url"] = base_url
+        if model:
+            body["model"] = model
+        payload = client.post("/api/ai/local-batch", body, timeout=JOB_TIMEOUT)
+        if args.json:
+            _json_out(payload)
+            return payload
+        span = payload.get("range") or {}
+        span_str = f"第 {span.get('from', 1)}–{span.get('to', '?')} 条"
+        reloaded_str = "已重载" if payload.get("reloaded") else "复用已载实例"
+        if kind == "anomaly_scan":
+            anomalies = payload.get("anomalies") or []
+            print(
+                f"本地异常巡检  {span_str} · {payload.get('batch_count', 0)} 批 · "
+                f"context={payload.get('context_length')}（{reloaded_str}）· "
+                f"检出 {len(anomalies)} 处 · {payload.get('elapsed_ms', 0)}ms"
+            )
+            for item in anomalies:
+                print(f"  #{item.get('i')}  [{item.get('severity')}] {item.get('kind')}")
+            return payload
+        applied_str = "已自动应用（可 undo）" if payload.get("applied") else "已保存提案（未应用）"
+        print(
+            f"本地短批 {kind}  {span_str} · {payload.get('batch_count', 0)} 批 · "
+            f"变动 {payload.get('changed', 0)}/{payload.get('total_items', 0)} 条 · "
+            f"context={payload.get('context_length')}（{reloaded_str}）· "
+            f"{applied_str} · {payload.get('elapsed_ms', 0)}ms"
+        )
+        if payload.get("proposal_path"):
+            print(f"  提案文件  {payload['proposal_path']}")
+        return payload
+
+    raise CliError(f"未知的 local-llm 子命令：{action}")
+
+
 # --------------------------------------------------------------------------- argparse
 
 
@@ -2229,6 +2411,89 @@ def build_parser() -> argparse.ArgumentParser:
     history.add_argument("--limit", type=int, default=0, help="只显示最近 N 条（0 = 全部）")
     history.add_argument("--jump", type=int, default=None, help="直接跳转到指定历史编号")
     history.set_defaults(func=cmd_history)
+
+    local_llm = sub.add_parser(
+        "local-llm",
+        parents=[child],
+        help="本机 LM Studio 全模态/短批引擎（127.0.0.1 零泄露闭环）",
+    )
+    llm_sub = local_llm.add_subparsers(dest="local_llm_action", required=True)
+
+    llm_status = llm_sub.add_parser("status", parents=[child], help="探测本机 LM Studio 模型与上下文档位")
+    llm_status.add_argument("--base-url", default="", help="覆盖本机 LM Studio 地址")
+    llm_status.add_argument("--model", default="", help="覆盖模型标识")
+    llm_status.set_defaults(func=cmd_local_llm)
+
+    llm_load = llm_sub.add_parser("load", parents=[child], help="按档位加载/重载本机 LM Studio 模型")
+    llm_load.add_argument("--context", type=int, choices=[2048, 4096, 8192], required=True, help="目标上下文档位")
+    llm_load.add_argument("--base-url", default="", help="覆盖本机 LM Studio 地址")
+    llm_load.add_argument("--model", default="", help="覆盖模型标识")
+    llm_load.set_defaults(func=cmd_local_llm)
+
+    llm_vision = llm_sub.add_parser("vision", parents=[child], help="本机全模态脱敏看图（最长边 ≤768px）")
+    llm_vision.add_argument("--from", dest="start", type=float, required=True, help="起始秒数")
+    llm_vision.add_argument("--to", dest="end", type=float, required=True, help="结束秒数")
+    llm_vision.add_argument("--frames", type=int, default=4, help="均匀抽帧数量（1–9，默认 4）")
+    llm_vision.add_argument(
+        "--kind",
+        choices=["speech_check", "scene_text", "speaker_switch"],
+        default="speech_check",
+        help="视觉判断问题类型",
+    )
+    llm_vision.add_argument("--max-width", type=int, default=768, help="网格图最长边像素（≤768）")
+    llm_vision.add_argument("--ensure-context", action="store_true", help="未加载时先按 2048 档位加载")
+    llm_vision.add_argument("--base-url", default="", help="覆盖本机 LM Studio 地址")
+    llm_vision.add_argument("--model", default="", help="覆盖模型标识")
+    llm_vision.set_defaults(func=cmd_local_llm)
+
+    llm_arb = llm_sub.add_parser("arbitrate", parents=[child], help="本地模型单句/批量仲裁（1 起）")
+    llm_arb.add_argument("indices", type=int, nargs="+", help="字幕条号（1 起，可多个归集）")
+    llm_arb.add_argument("--lang", default="ja", help="原文语种（默认 ja）")
+    llm_arb.add_argument("--hint", default="", help="听音线索（仅单句时生效）")
+    llm_arb.add_argument("--context", type=int, choices=[2048, 4096, 8192], default=None, help="强制上下文档位")
+    llm_arb.add_argument("--apply", action="store_true", help="自动前置检查点并直接写回核对台")
+    llm_arb.add_argument("--label", default="", help="前置检查点说明")
+    llm_arb.add_argument("--base-url", default="", help="覆盖本机 LM Studio 地址")
+    llm_arb.add_argument("--model", default="", help="覆盖模型标识")
+    llm_arb.set_defaults(func=cmd_local_llm)
+
+    llm_polish = llm_sub.add_parser("polish", parents=[child], help="本地无审查短批润色（自动分档 + 3 句滚动上文）")
+    llm_polish.add_argument("--from", dest="start", type=int, default=1, help="起始条号（1 起）")
+    llm_polish.add_argument("--to", dest="end", type=int, default=None, help="结束条号（含，省略到末尾）")
+    llm_polish.add_argument("--lang", default="ja", help="原文语种（默认 ja）")
+    llm_polish.add_argument("--batch-size", type=int, default=12, help="每批句数（默认 12）")
+    llm_polish.add_argument("--context", type=int, choices=[2048, 4096, 8192], default=None, help="指定上下文档位（默认自动）")
+    llm_polish.add_argument("--dual", action="store_true", help="附带第二版 B 对齐参考")
+    llm_polish.add_argument("--apply", action="store_true", help="自动前置检查点并一步应用到核对台")
+    llm_polish.add_argument("--no-save", action="store_true", help="不落盘提案文件")
+    llm_polish.add_argument("--label", default="", help="前置检查点说明")
+    llm_polish.add_argument("--base-url", default="", help="覆盖本机 LM Studio 地址")
+    llm_polish.add_argument("--model", default="", help="覆盖模型标识")
+    llm_polish.set_defaults(func=cmd_local_llm)
+
+    llm_trans = llm_sub.add_parser("translate", parents=[child], help="本地无审查短批翻译（写入平行译文轨）")
+    llm_trans.add_argument("--lang", required=True, help="目标语种（如 zh-Hans）")
+    llm_trans.add_argument("--src-lang", default="ja", help="源语种（默认 ja）")
+    llm_trans.add_argument("--from", dest="start", type=int, default=1, help="起始条号（1 起）")
+    llm_trans.add_argument("--to", dest="end", type=int, default=None, help="结束条号（含，省略到末尾）")
+    llm_trans.add_argument("--batch-size", type=int, default=12, help="每批句数（默认 12）")
+    llm_trans.add_argument("--context", type=int, choices=[2048, 4096, 8192], default=None, help="指定上下文档位（默认自动）")
+    llm_trans.add_argument("--apply", action="store_true", help="自动前置检查点并一步应用到译文轨")
+    llm_trans.add_argument("--no-save", action="store_true", help="不落盘提案文件")
+    llm_trans.add_argument("--label", default="", help="前置检查点说明")
+    llm_trans.add_argument("--base-url", default="", help="覆盖本机 LM Studio 地址")
+    llm_trans.add_argument("--model", default="", help="覆盖模型标识")
+    llm_trans.set_defaults(func=cmd_local_llm)
+
+    llm_scan = llm_sub.add_parser("anomaly-scan", parents=[child], help="本地短批语义异常巡检（零正文，仅返回异常条号）")
+    llm_scan.add_argument("--from", dest="start", type=int, default=1, help="起始条号（1 起）")
+    llm_scan.add_argument("--to", dest="end", type=int, default=None, help="结束条号（含，省略到末尾）")
+    llm_scan.add_argument("--batch-size", type=int, default=15, help="每批句数（默认 15）")
+    llm_scan.add_argument("--context", type=int, choices=[2048, 4096, 8192], default=None, help="指定上下文档位（默认自动）")
+    llm_scan.add_argument("--base-url", default="", help="覆盖本机 LM Studio 地址")
+    llm_scan.add_argument("--model", default="", help="覆盖模型标识")
+    llm_scan.set_defaults(func=cmd_local_llm)
+
     return parser
 
 

@@ -1456,3 +1456,230 @@ def test_propose_apply_and_translate_gap_with_real_server_undo(tmp_path, capsys,
         thread.join(timeout=5)
 
 
+def test_local_llm_command_group(server, tmp_path, capsys):
+    """Step 3.4：验证 kikusub local-llm 全部子命令载荷构造与输出（含敏感脱敏）。"""
+    seen_posts = []
+
+    def handle_load(headers, body):
+        data = dict(body or {})
+        seen_posts.append(("load", data))
+        return 200, {
+            "ok": True,
+            "reloaded": True,
+            "model": "qwen3-14b",
+            "context_length": data["context"],
+            "load_time_seconds": 3.2,
+        }
+
+    def handle_vision(headers, body):
+        data = dict(body or {})
+        seen_posts.append(("vision", data))
+        return 200, {
+            "mouth_moving": True,
+            "speech_likely": True,
+            "scene_changed": False,
+            "has_onscreen_text": True,
+            "onscreen_text": None,
+            "speaker_switched": False,
+            "confidence": 0.91,
+            "question_kind": data["question_kind"],
+            "start": data["start"],
+            "end": data["end"],
+            "frames": data["frames"],
+            "sensitive": True,
+            "model": "qwen2.5-vl-7b",
+            "elapsed_ms": 420,
+        }
+
+    def handle_batch(headers, body):
+        data = dict(body or {})
+        seen_posts.append(("batch", data))
+        kind = data["kind"]
+        if kind == "arbitrate":
+            return 200, {
+                "kind": "arbitrate",
+                "sensitive": True,
+                "redacted": True,
+                "model": "qwen3-14b",
+                "applied": bool(data.get("auto_apply")),
+                "context_length": data.get("context") or 2048,
+                "reloaded": False,
+                "total_items": len(data.get("indices") or []),
+                "changed": 1,
+                "items": [
+                    {
+                        "i": data["indices"][0],
+                        "changed": True,
+                        "char_count_before": 5,
+                        "char_count_after": 6,
+                    }
+                ],
+                "elapsed_ms": 180,
+            }
+        if kind == "anomaly_scan":
+            return 200, {
+                "kind": "anomaly_scan",
+                "sensitive": True,
+                "redacted": True,
+                "model": "qwen3-14b",
+                "range": {"from": data.get("from_index", 1), "to": data.get("to_index") or 20},
+                "anomalies": [{"i": 7, "kind": "repetition", "severity": "high"}],
+                "batch_count": 2,
+                "context_length": data.get("context") or 4096,
+                "reloaded": False,
+                "elapsed_ms": 310,
+            }
+        return 200, {
+            "kind": kind,
+            "lang": data.get("dst_lang") if kind == "translate" else data.get("lang"),
+            "sensitive": True,
+            "redacted": True,
+            "model": "qwen3-14b",
+            "range": {"from": data.get("from_index", 1), "to": data.get("to_index") or 12},
+            "proposal_path": "/tmp/fake.json",
+            "applied": bool(data.get("auto_apply")),
+            "applied_changed": 4 if data.get("auto_apply") else 0,
+            "batch_count": 1,
+            "total_items": 12,
+            "changed": 4,
+            "context_length": data.get("context") or 4096,
+            "reloaded": True,
+            "elapsed_ms": 950,
+        }
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/ai/local-model/status"): lambda h, b: (
+            200,
+            {
+                "available": True,
+                "loopback": True,
+                "model": "qwen3-14b",
+                "loaded": True,
+                "context_length": 4096,
+                "max_context_length": 32768,
+            },
+        ),
+        ("POST", "/api/ai/local-model/load"): handle_load,
+        ("POST", "/api/ai/local-vision"): handle_vision,
+        ("POST", "/api/ai/local-batch"): handle_batch,
+    }
+    rt = _runtime(tmp_path, server)
+
+    # 1) status（JSON & 文本）
+    assert kikusub.main(["local-llm", "status", "--json", "--runtime", str(rt)]) == 0
+    st = json.loads(capsys.readouterr().out)
+    assert st["loaded"] is True and st["context_length"] == 4096
+    assert kikusub.main(["local-llm", "status", "--runtime", str(rt)]) == 0
+    assert "4096" in capsys.readouterr().out
+
+    # 2) load
+    assert kikusub.main(["local-llm", "load", "--context", "8192", "--json", "--runtime", str(rt)]) == 0
+    ld = json.loads(capsys.readouterr().out)
+    assert ld["context_length"] == 8192 and ld["reloaded"] is True
+
+    # 3) vision
+    assert (
+        kikusub.main(
+            [
+                "local-llm",
+                "vision",
+                "--from",
+                "12.0",
+                "--to",
+                "15.5",
+                "--frames",
+                "4",
+                "--kind",
+                "speech_check",
+                "--json",
+                "--runtime",
+                str(rt),
+            ]
+        )
+        == 0
+    )
+    vis = json.loads(capsys.readouterr().out)
+    assert vis["mouth_moving"] is True and vis["onscreen_text"] is None
+    assert kikusub.main(["local-llm", "vision", "--from", "12", "--to", "15", "--runtime", str(rt)]) == 0
+    assert "敏感模式已脱敏" in capsys.readouterr().out
+
+    # 4) arbitrate
+    assert kikusub.main(["local-llm", "arbitrate", "5", "--apply", "--json", "--runtime", str(rt)]) == 0
+    arb = json.loads(capsys.readouterr().out)
+    assert arb["applied"] is True and arb["items"][0]["i"] == 5
+    assert kikusub.main(["local-llm", "arbitrate", "5", "--runtime", str(rt)]) == 0
+    assert "敏感模式已脱敏" in capsys.readouterr().out
+
+    # 5) polish
+    assert (
+        kikusub.main(
+            [
+                "local-llm",
+                "polish",
+                "--from",
+                "1",
+                "--to",
+                "12",
+                "--batch-size",
+                "12",
+                "--context",
+                "4096",
+                "--apply",
+                "--json",
+                "--runtime",
+                str(rt),
+            ]
+        )
+        == 0
+    )
+    pol = json.loads(capsys.readouterr().out)
+    assert pol["kind"] == "polish" and pol["applied"] is True
+
+    # 6) translate
+    assert (
+        kikusub.main(
+            [
+                "local-llm",
+                "translate",
+                "--lang",
+                "zh-Hans",
+                "--from",
+                "1",
+                "--to",
+                "12",
+                "--batch-size",
+                "12",
+                "--context",
+                "4096",
+                "--apply",
+                "--json",
+                "--runtime",
+                str(rt),
+            ]
+        )
+        == 0
+    )
+    tr = json.loads(capsys.readouterr().out)
+    assert tr["kind"] == "translate" and tr["lang"] == "zh-Hans" and tr["applied"] is True
+
+    # 7) anomaly-scan
+    assert (
+        kikusub.main(["local-llm", "anomaly-scan", "--from", "1", "--to", "20", "--json", "--runtime", str(rt)])
+        == 0
+    )
+    sc = json.loads(capsys.readouterr().out)
+    assert sc["anomalies"] == [{"i": 7, "kind": "repetition", "severity": "high"}]
+
+    # 验证每个子命令确实向服务端发送了正确参数
+    batch_posts = [data for tag, data in seen_posts if tag == "batch"]
+    assert [b["kind"] for b in batch_posts] == [
+        "arbitrate",
+        "arbitrate",
+        "polish",
+        "translate",
+        "anomaly_scan",
+    ]
+
+
+
