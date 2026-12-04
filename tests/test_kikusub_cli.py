@@ -66,6 +66,12 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self._dispatch("POST")
 
+    def do_PATCH(self):
+        self._dispatch("PATCH")
+
+    def do_DELETE(self):
+        self._dispatch("DELETE")
+
 
 @pytest.fixture()
 def server():
@@ -925,3 +931,528 @@ def test_sensitive_mode_redacts_all_readonly_commands_zero_leak(server, tmp_path
     # 确认全程从未请求过服务端抽帧接口
     assert frame_hits["cue_frame"] == 0
     assert frame_hits["range_frames"] == 0
+
+
+def test_retry_dry_run_and_apply(server, tmp_path, capsys):
+    """retry 支持 --dry-run 试探与 --apply 原子替换，参数透传完整。"""
+    posted: list[dict] = []
+    polls = {"n": 0}
+
+    def post_job(headers, body):
+        _assert_auth(headers)
+        posted.append(body)
+        return 201, {"id": f"retry-{len(posted)}", "status": "running"}
+
+    def get_job_1(headers, body):
+        polls["n"] += 1
+        if polls["n"] == 1:
+            return 200, {"status": "running", "percent": 50, "stage": "正在识别…"}
+        return (
+            200,
+            {
+                "status": "done",
+                "result": {
+                    "applied": "dry_run",
+                    "dry_run": True,
+                    "engine": "whisper",
+                    "cues": [{"start": 4.9, "end": 6.1, "text": "聞き直した台詞"}],
+                    "cue_count": 1,
+                    "char_count": 7,
+                    "would_replace": 1,
+                    "similarity": 0.42,
+                    "short_clip_fallback": True,
+                    "session_cue_count": 10,
+                    "elapsed": 2.3,
+                },
+            },
+        )
+
+    def get_job_2(headers, body):
+        return (
+            200,
+            {
+                "status": "done",
+                "result": {
+                    "applied": "replace_range",
+                    "engine": "qwen",
+                    "cues": [{"start": 4.9, "end": 6.1, "text": "確定台詞"}],
+                    "cue_count": 10,
+                    "fresh_count": 1,
+                    "char_count": 4,
+                    "added": 0,
+                    "removed": 1,
+                    "target_index": 3,
+                    "similarity": 0.75,
+                    "short_clip_fallback": False,
+                    "checkpoint_label": "Agent 补录 4.8–6.4s",
+                    "elapsed": 1.8,
+                },
+            },
+        )
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session"): lambda h, b: (
+            200,
+            {"media": {"id": "m1"}, "review_source": {"engine": "AnimeWhisper"}},
+        ),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("POST", "/api/jobs"): post_job,
+        ("GET", "/api/jobs/retry-1"): get_job_1,
+        ("GET", "/api/jobs/retry-2"): get_job_2,
+    }
+    path = _runtime(tmp_path, server)
+
+    # 1) --dry-run + 调参 + --separate + --whole-clip
+    code = kikusub.main(
+        [
+            "retry",
+            "--from",
+            "4.8",
+            "--to",
+            "6.4",
+            "--engine",
+            "whisper",
+            "--vad",
+            "silero",
+            "--threshold",
+            "0.05",
+            "--separate",
+            "to_asr",
+            "--whole-clip",
+            "--dry-run",
+            "--json",
+            "--runtime",
+            str(path),
+        ]
+    )
+    assert code == 0
+    out1 = json.loads(capsys.readouterr().out)
+    assert out1["applied"] is False
+    assert out1["apply_mode"] == "dry_run"
+    assert out1["cue_count"] == 1
+    assert out1["char_count"] == 7
+    assert out1["short_clip_fallback"] is True
+    assert out1["similarity"] == 0.42
+    assert out1["cues"][0]["text"] == "聞き直した台詞"
+    assert posted[0]["apply"] == "dry_run"
+    assert posted[0]["short_clip_fallback"] is True
+    assert posted[0]["separate_vocals"] is True
+    assert posted[0]["separate_mode"] == "to_asr"
+    assert posted[0]["params"] == {"whisper.vad_backend": "silero", "whisper.vad_threshold": 0.05}
+
+    # 2) --apply + --label
+    code = kikusub.main(
+        [
+            "retry",
+            "--from",
+            "4.8",
+            "--to",
+            "6.4",
+            "--engine",
+            "qwen",
+            "--apply",
+            "--label",
+            "Agent 补录 4.8–6.4s",
+            "--json",
+            "--runtime",
+            str(path),
+        ]
+    )
+    assert code == 0
+    out2 = json.loads(capsys.readouterr().out)
+    assert out2["applied"] is True
+    assert out2["apply_mode"] == "replace_range"
+    assert out2["session_cue_count"] == 10
+    assert out2["checkpoint_label"] == "Agent 补录 4.8–6.4s"
+    assert out2["cues"][0]["text"] == "確定台詞"
+    assert posted[1]["apply"] == "replace_range"
+    assert posted[1]["checkpoint_label"] == "Agent 补录 4.8–6.4s"
+
+
+def test_retry_sensitive_mode_redacts_text(server, tmp_path, capsys):
+    """sensitive 模式下 retry 绝不向 stdout 泄露识别正文。"""
+    secret = "SECRET_RETRY_NSFW_LINE_777"
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session"): lambda h, b: (
+            200,
+            {"media": {"id": "m1"}, "review_source": {"engine": "AnimeWhisper"}},
+        ),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "sensitive", "sensitive": True}),
+        ("POST", "/api/jobs"): lambda h, b: (201, {"id": "job-s", "status": "running"}),
+        ("GET", "/api/jobs/job-s"): lambda h, b: (
+            200,
+            {
+                "status": "done",
+                "result": {
+                    "applied": "dry_run",
+                    "engine": "whisper",
+                    "cues": [{"start": 10.0, "end": 12.0, "text": secret}],
+                    "cue_count": 1,
+                    "char_count": len(secret),
+                    "would_replace": 0,
+                    "similarity": 0.0,
+                    "short_clip_fallback": True,
+                    "elapsed": 1.1,
+                },
+            },
+        ),
+    }
+    path = _runtime(tmp_path, server)
+
+    assert (
+        kikusub.main(
+            ["retry", "--from", "10", "--to", "12", "--whole-clip", "--json", "--runtime", str(path)]
+        )
+        == 0
+    )
+    raw_json = capsys.readouterr().out
+    assert secret not in raw_json
+    parsed = json.loads(raw_json)
+    assert parsed["redacted"] is True
+    assert parsed["cue_count"] == 1
+    assert parsed["char_count"] == len(secret)
+    assert parsed["short_clip_fallback"] is True
+    assert parsed["similarity"] == 0.0
+    assert "text" not in parsed["cues"][0]
+    assert parsed["cues"][0]["char_count"] == len(secret)
+
+    # 文本输出也零泄露
+    assert (
+        kikusub.main(["retry", "--from", "10", "--to", "12", "--whole-clip", "--runtime", str(path)])
+        == 0
+    )
+    raw_txt = capsys.readouterr().out
+    assert secret not in raw_txt
+    assert "已脱敏" in raw_txt
+
+
+def test_edit_retime_merge_split_delete_insert_cli(server, tmp_path, capsys):
+    """Step 2.3：验证 edit / retime / merge / split / delete / insert 的 HTTP 契约与 1 基转 0 基映射。"""
+    calls: list[tuple[str, str, dict | None]] = []
+
+    def rec(method: str, path: str, reply: dict):
+        def _fn(headers, body):
+            _assert_auth(headers)
+            calls.append((method, path, body))
+            return 200, reply
+
+        return _fn
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("GET", "/api/cues"): lambda h, b: (200, _cues()),
+        ("PATCH", "/api/cues/1"): rec(
+            "PATCH",
+            "/api/cues/1",
+            {
+                "count": 2,
+                "can_undo": True,
+                "undo_label": "修改第 2 条文本",
+                "cues": [
+                    {"start": 0.0, "end": 1.0, "text": "おはよう"},
+                    {"start": 2.1, "end": 3.2, "text": "今日は晴れだ"},
+                ],
+            },
+        ),
+        ("POST", "/api/cues/merge"): rec(
+            "POST",
+            "/api/cues/merge",
+            {"count": 1, "index": 0, "can_undo": True, "undo_label": "合并 2 条字幕"},
+        ),
+        ("POST", "/api/cues/0/split"): rec(
+            "POST",
+            "/api/cues/0/split",
+            {"count": 2, "index": 0, "new_index": 1, "can_undo": True, "undo_label": "切割第 1 条"},
+        ),
+        ("DELETE", "/api/cues/1"): rec(
+            "DELETE",
+            "/api/cues/1",
+            {"count": 1, "removed": 1, "can_undo": True, "undo_label": "删除第 2 条"},
+        ),
+        ("POST", "/api/cues/delete"): rec(
+            "POST",
+            "/api/cues/delete",
+            {"count": 0, "removed": 2, "can_undo": True, "undo_label": "删除 2 条字幕"},
+        ),
+        ("POST", "/api/cues/1/insert"): rec(
+            "POST",
+            "/api/cues/1/insert",
+            {"count": 3, "index": 1, "can_undo": True, "undo_label": "插入第 2 条"},
+        ),
+    }
+    path = _runtime(tmp_path, server)
+
+    assert (
+        kikusub.main(
+            ["edit", "2", "--text", "今日は晴れだ", "--start", "2.1", "--end", "3.2", "--json", "--runtime", str(path)]
+        )
+        == 0
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert out["index"] == 2
+    assert out["cue"]["text"] == "今日は晴れだ"
+    assert calls[-1] == ("PATCH", "/api/cues/1", {"text": "今日は晴れだ", "start": 2.1, "end": 3.2})
+
+    assert kikusub.main(["retime", "2", "--start", "2.2", "--json", "--runtime", str(path)]) == 0
+    capsys.readouterr()
+    assert calls[-1][0] == "PATCH"
+    assert calls[-1][2]["start"] == 2.2
+
+    assert kikusub.main(["merge", "1", "2", "--json", "--runtime", str(path)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["index"] == 1
+    assert calls[-1] == ("POST", "/api/cues/merge", {"indices": [0, 1]})
+
+    assert kikusub.main(["split", "1", "--at", "0.5", "--json", "--runtime", str(path)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["index"] == 1 and out["new_index"] == 2
+    assert calls[-1] == ("POST", "/api/cues/0/split", {"at": 0.5})
+
+    assert kikusub.main(["delete", "2", "--json", "--runtime", str(path)]) == 0
+    capsys.readouterr()
+    assert calls[-1] == ("DELETE", "/api/cues/1", None)
+
+    assert kikusub.main(["delete", "1", "2", "--json", "--runtime", str(path)]) == 0
+    capsys.readouterr()
+    assert calls[-1] == ("POST", "/api/cues/delete", {"indices": [0, 1]})
+
+    assert (
+        kikusub.main(
+            ["insert", "--after", "1", "--start", "1.2", "--end", "1.8", "--text", "追加", "--json", "--runtime", str(path)]
+        )
+        == 0
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert out["index"] == 2
+    assert calls[-1] == ("POST", "/api/cues/1/insert", {"index": 1, "start": 1.2, "end": 1.8, "text": "追加"})
+
+
+def test_sensitive_mode_blocks_plaintext_edit_and_insert(server, tmp_path, capsys):
+    """sensitive 模式下禁止命令行明文 --text 写字幕，但允许时间/结构/删改且零回显正文。"""
+    secret = "SENSITIVE_TEXT_SHOULD_NOT_ECHO"
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "sensitive", "sensitive": True}),
+        ("PATCH", "/api/cues/0"): lambda h, b: (
+            200,
+            {
+                "count": 1,
+                "can_undo": True,
+                "undo_label": "调整第 1 条时间",
+                "cues": [{"start": 0.2, "end": 1.2, "text": secret}],
+            },
+        ),
+    }
+    path = _runtime(tmp_path, server)
+
+    # 明文 --text 必须被拦
+    assert kikusub.main(["edit", "1", "--text", "forbidden", "--runtime", str(path)]) == 2
+    assert "sensitive" in capsys.readouterr().err
+
+    assert (
+        kikusub.main(
+            ["insert", "--after", "0", "--start", "0.1", "--end", "0.5", "--text", "forbidden", "--runtime", str(path)]
+        )
+        == 2
+    )
+    assert "sensitive" in capsys.readouterr().err
+
+    # 仅调时间允许，且 stdout 零泄露原句正文
+    assert kikusub.main(["edit", "1", "--start", "0.2", "--end", "1.2", "--json", "--runtime", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert secret not in out
+    parsed = json.loads(out)
+    assert parsed["redacted"] is True
+    assert "text" not in parsed["cue"]
+    assert parsed["cue"]["char_count"] == len(secret)
+
+
+def test_propose_apply_and_translate_gap_with_real_server_undo(tmp_path, capsys, monkeypatch):
+    """用真实 FastAPI Session 验证：编辑/合并/拆分/propose --apply/translate-gap --apply 及一步 undo 回归。"""
+    pytest.importorskip("fastapi")
+    import uvicorn
+
+    from core import ai_proposal as proposals
+    from server import app as server_app
+    from server.app import create_app
+    from server.config import ServerConfig
+
+    monkeypatch.setattr(server_app, "_warmup", lambda _app: None)
+    app = create_app(ServerConfig(token=TOKEN, output_dir=tmp_path))
+    session = app.state.sessions.get(SESSION)
+    from core.subtitles import SubtitleCue
+
+    session.replace_review(
+        [
+            SubtitleCue(0.0, 2.0, "おはよう"),
+            SubtitleCue(2.5, 4.5, "今日は雨だ"),
+            SubtitleCue(5.0, 7.0, "帰ろう"),
+        ],
+        label="初始字幕",
+    )
+
+    import socket
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+    srv = uvicorn.Server(config)
+    thread = threading.Thread(target=srv.run, daemon=True)
+    thread.start()
+    try:
+        import time as _time
+
+        for _ in range(50):
+            if srv.started:
+                break
+            _time.sleep(0.05)
+
+        rt = tmp_path / "runtime.json"
+        rt.write_text(
+            json.dumps(
+                {
+                    "app": "KikuSub",
+                    "port": port,
+                    "token": TOKEN,
+                    "pid": os.getpid(),
+                    "session_id": SESSION,
+                }
+            ),
+            "utf-8",
+        )
+
+        # 1) edit + undo
+        assert kikusub.main(["edit", "1", "--text", "おはようございます", "--json", "--runtime", str(rt)]) == 0
+        capsys.readouterr()
+        assert session.review_cues[0].text == "おはようございます"
+        assert kikusub.main(["undo", "--json", "--runtime", str(rt)]) == 0
+        capsys.readouterr()
+        assert session.review_cues[0].text == "おはよう"
+
+        # 2) merge + undo
+        assert kikusub.main(["merge", "1", "2", "--json", "--runtime", str(rt)]) == 0
+        capsys.readouterr()
+        assert len(session.review_cues) == 2
+        assert kikusub.main(["undo", "--json", "--runtime", str(rt)]) == 0
+        capsys.readouterr()
+        assert len(session.review_cues) == 3
+
+        # 3) split + undo
+        assert kikusub.main(["split", "1", "--at", "1.0", "--json", "--runtime", str(rt)]) == 0
+        capsys.readouterr()
+        assert len(session.review_cues) == 4
+        assert kikusub.main(["undo", "--json", "--runtime", str(rt)]) == 0
+        capsys.readouterr()
+        assert len(session.review_cues) == 3
+
+        # 4) propose polish --apply + 一步 undo
+        texts = [c.text for c in session.review_cues]
+        polish_prop = proposals.build_proposal(
+            kind="polish",
+            src_lang="ja",
+            texts=texts,
+            items=[
+                {"i": 1, "before": texts[0], "after": "おはよう。"},
+                {"i": 2, "before": texts[1], "after": "今日は雨だ。"},
+                {"i": 3, "before": texts[2], "after": "帰ろう。"},
+            ],
+            entry="cli",
+        )
+        p_file = tmp_path / "polish.json"
+        p_file.write_text(json.dumps(polish_prop, ensure_ascii=False), "utf-8")
+        assert kikusub.main(["propose", "polish", "--file", str(p_file), "--apply", "--json", "--runtime", str(rt)]) == 0
+        out = json.loads(capsys.readouterr().out)
+        assert out["applied"] is True
+        assert out["changed"] == 3
+        assert [c.text for c in session.review_cues] == ["おはよう。", "今日は雨だ。", "帰ろう。"]
+        # 一步 undo 直接回到应用前状态
+        assert kikusub.main(["undo", "--json", "--runtime", str(rt)]) == 0
+        capsys.readouterr()
+        assert [c.text for c in session.review_cues] == ["おはよう", "今日は雨だ", "帰ろう"]
+
+        # 5) propose translate --apply + translate-gap --apply
+        cur_texts = [c.text for c in session.review_cues]
+        trans_prop = proposals.build_proposal(
+            kind="translate",
+            src_lang="ja",
+            dst_lang="zh-Hans",
+            texts=cur_texts,
+            items=[
+                {"i": 1, "before": cur_texts[0], "after": "早安"},
+                {"i": 2, "before": cur_texts[1], "after": ""},
+                {"i": 3, "before": cur_texts[2], "after": "回去吧"},
+            ],
+            entry="cli",
+        )
+        t_file = tmp_path / "trans.json"
+        t_file.write_text(json.dumps(trans_prop, ensure_ascii=False), "utf-8")
+        assert (
+            kikusub.main(
+                ["propose", "translate", "--lang", "zh-Hans", "--file", str(t_file), "--apply", "--json", "--runtime", str(rt)]
+            )
+            == 0
+        )
+        out = json.loads(capsys.readouterr().out)
+        assert out["applied"] is True
+        assert session.translations["zh-Hans"].texts == ["早安", "", "回去吧"]
+
+        gap_file = tmp_path / "gap.json"
+        gap_file.write_text(
+            json.dumps({"items": [{"i": 2, "before": "今日は雨だ", "after": "今天下雨了"}]}, ensure_ascii=False),
+            "utf-8",
+        )
+        assert (
+            kikusub.main(
+                ["translate-gap", "--lang", "zh-Hans", "--file", str(gap_file), "--apply", "--json", "--runtime", str(rt)]
+            )
+            == 0
+        )
+        out = json.loads(capsys.readouterr().out)
+        assert out["applied"] is True
+        assert out["changed"] == 1
+        assert session.translations["zh-Hans"].texts == ["早安", "今天下雨了", "回去吧"]
+
+        # 6) propose structure --apply（改文字 + 一步 undo）
+        struct_file = tmp_path / "struct.json"
+        struct_file.write_text(
+            json.dumps({"ops": [{"op": "replace_text", "i": 3, "after": "帰ろう！", "reason": "语气"}]}, ensure_ascii=False),
+            "utf-8",
+        )
+        assert (
+            kikusub.main(["propose", "structure", "--file", str(struct_file), "--apply", "--json", "--runtime", str(rt)])
+            == 0
+        )
+        out = json.loads(capsys.readouterr().out)
+        assert out["applied"] is True
+        assert session.review_cues[2].text == "帰ろう！"
+        assert kikusub.main(["undo", "--json", "--runtime", str(rt)]) == 0
+        capsys.readouterr()
+        assert session.review_cues[2].text == "帰ろう"
+
+        # 7) propose reshape --apply + 一步 undo
+        reshape_file = tmp_path / "reshape.srt"
+        reshape_file.write_text(
+            "1\n00:00:00,000 --> 00:00:04,500\nおはよう今日は雨だ\n\n2\n00:00:05,000 --> 00:00:07,000\n帰ろう\n",
+            "utf-8",
+        )
+        assert (
+            kikusub.main(["propose", "reshape", "--file", str(reshape_file), "--apply", "--json", "--runtime", str(rt)])
+            == 0
+        )
+        out = json.loads(capsys.readouterr().out)
+        assert out["applied"] is True
+        assert len(session.review_cues) == 2
+        assert kikusub.main(["undo", "--json", "--runtime", str(rt)]) == 0
+        capsys.readouterr()
+        assert len(session.review_cues) == 3
+    finally:
+        srv.should_exit = True
+        thread.join(timeout=5)
+
+
