@@ -1,11 +1,9 @@
 <script lang="ts">
   /**
-   * 路径管理：明面只有交付物相关的 3 条（导出 / 成片 / 模型），其余 8 条内部路径默认折叠。
-   *
-   * 折叠不是"藏起来"——每一行仍然能打开；只是不再让 11 条绝对路径把首屏占满。
-   * 3+8 的分组在 lib/settings/pathGroups.ts 里，测试会核对它覆盖后端全部键。
+   * 路径管理：3 条可改（InsetGroup）+ 8 条内部路径默认折叠（.paths-more）。
    */
   import Icon from '../../Icon.svelte';
+  import { InsetGroup, InsetRow, MacButton } from '../../ui';
   import { settings } from '../../../lib/store.svelte';
   import { diagnostics } from '../../../lib/settings/diagnostics.svelte';
   import {
@@ -43,8 +41,8 @@
   }
 
   function isCustom(key: PathKey): boolean {
-    if (key === 'export_dir') return Boolean(pathBadge(saved, 'export_dir') === '自定义');
-    if (key === 'video_export_dir') return Boolean(pathBadge(saved, 'video_export_dir') === '自定义');
+    if (key === 'export_dir') return pathBadge(saved, 'export_dir') === '自定义';
+    if (key === 'video_export_dir') return pathBadge(saved, 'video_export_dir') === '自定义';
     return false;
   }
 
@@ -77,62 +75,64 @@
   const busy = $derived(pathState.changingExport || pathState.changingModels);
 </script>
 
-<div class="set-group">
+<InsetGroup>
   {#each EDITABLE_PATHS as row (row.key)}
-    <div class="set-row">
-      <div class="set-row-main">
-        <span class="set-row-title">{row.label}</span>
-        <span class="set-row-desc">{row.hint}</span>
-      </div>
-      <div class="set-row-ctl grow">
-        <span class="set-path" title={editableValues[row.key]}>{editableValues[row.key] || '—'}</span>
-        {#if badgeOf(row.key)}
-          <span class="path-badge">{badgeOf(row.key)}</span>
-        {/if}
-        <button class="btn sm" onclick={() => onChange(row.key)} disabled={busy}>
-          {busy ? '处理中…' : '更改'}
-        </button>
-        {#if isCustom(row.key)}
-          <button class="btn sm ghost" onclick={() => onReset(row.key)} disabled={busy}>恢复默认</button>
-        {/if}
-        <button
-          class="btn sm ghost"
-          onclick={() => openRow(row.key)}
-          disabled={!editableValues[row.key] || editableValues[row.key] === '跟随导出文件夹'}
-        >
-          打开
-        </button>
-      </div>
-    </div>
+    <InsetRow label={row.label} info={row.hint}>
+      <span class="set-path path-trunc" title={editableValues[row.key]}>{editableValues[row.key] || '—'}</span>
+      {#if badgeOf(row.key)}
+        <span class="path-badge">{badgeOf(row.key)}</span>
+      {/if}
+      <MacButton variant="secondary" size="sm" onclick={() => onChange(row.key)} disabled={busy}>
+        {busy ? '处理中…' : '更改'}
+      </MacButton>
+      {#if isCustom(row.key)}
+        <MacButton variant="ghost" size="sm" onclick={() => onReset(row.key)} disabled={busy}>
+          恢复默认
+        </MacButton>
+      {/if}
+      <MacButton
+        variant="ghost"
+        size="sm"
+        onclick={() => openRow(row.key)}
+        disabled={!editableValues[row.key] || editableValues[row.key] === '跟随导出文件夹'}
+      >
+        打开
+      </MacButton>
+    </InsetRow>
   {/each}
-</div>
+</InsetGroup>
 
 <details class="paths-more">
   <summary>
     <span class="more-chev"><Icon name="chevron-down" size={11} /></span>
-    其余 {INTERNAL_PATHS.length} 个内部路径
+    <span>其余 {INTERNAL_PATHS.length} 个内部路径</span>
   </summary>
-  <div class="set-group">
-    {#each INTERNAL_PATHS as row (row.key)}
-      <div class="set-row">
-        <div class="set-row-main">
-          <span class="set-row-title">{row.label}</span>
-          <span class="set-row-desc">{row.hint}</span>
-        </div>
-        <div class="set-row-ctl grow">
-          <span class="set-path" title={pathValue(paths, row.key)}>{pathValue(paths, row.key) || '—'}</span>
-          <button class="btn sm ghost" onclick={() => openInternal(row.key)} disabled={!pathValue(paths, row.key)}>
+  <div class="more-body">
+    <InsetGroup>
+      {#each INTERNAL_PATHS as row (row.key)}
+        <InsetRow label={row.label} info={row.hint} compact>
+          <span class="set-path path-trunc" title={pathValue(paths, row.key)}>{pathValue(paths, row.key) || '—'}</span>
+          <MacButton
+            variant="ghost"
+            size="sm"
+            onclick={() => openInternal(row.key)}
+            disabled={!pathValue(paths, row.key)}
+          >
             {row.key === 'presets_path' || row.key === 'settings_path' ? '显示' : '打开'}
-          </button>
-        </div>
-      </div>
-    {/each}
+          </MacButton>
+        </InsetRow>
+      {/each}
+    </InsetGroup>
   </div>
 </details>
 
 <style>
+  .path-trunc {
+    max-width: 210px;
+    text-align: right;
+  }
   .paths-more {
-    margin-top: var(--sp-2);
+    margin-top: var(--sp-1);
   }
   .paths-more > summary {
     list-style: none;
@@ -143,15 +143,15 @@
     height: var(--ctl-h);
     padding: 0 var(--sp-2);
     border-radius: var(--rad-control);
-    font-size: var(--fs-label);
-    color: var(--text-2);
+    font-size: 12px;
+    color: var(--ink-2);
   }
   .paths-more > summary::-webkit-details-marker {
     display: none;
   }
   .paths-more > summary:hover {
     background: var(--fill);
-    color: var(--text);
+    color: var(--ink);
   }
   .more-chev {
     display: grid;
@@ -161,7 +161,7 @@
   .paths-more[open] .more-chev {
     transform: rotate(180deg);
   }
-  .paths-more .set-group {
+  .more-body {
     margin-top: 6px;
   }
   .path-badge {
@@ -171,7 +171,7 @@
     padding: 0 6px;
     border-radius: var(--rad-control);
     background: var(--fill);
-    color: var(--text-3);
+    color: var(--ink-3);
     font-size: 11px;
     white-space: nowrap;
   }

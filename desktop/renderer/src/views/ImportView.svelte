@@ -2,12 +2,14 @@
   import { untrack } from 'svelte';
   import Icon from '../components/Icon.svelte';
   import PageHeader from '../components/PageHeader.svelte';
-  import { app, openMedia, openSubtitle, toast } from '../lib/store.svelte';
+  import { InsetGroup, MacButton, SegmentedControl, type SegmentOption } from '../components/ui';
+  import { app, openMedia, openSubtitle, setView, toast } from '../lib/store.svelte';
   import { api, mediaThumbUrl } from '../lib/api';
   import { portal } from '../lib/portal';
   import { formatBytes, formatDuration } from '../lib/time';
   import { bookmarkForPath } from '../lib/reviewBookmark.svelte';
   import {
+    formatRecentProgress,
     MAX_RECENTS,
     migrateLocalMediaState,
     recentAssetSpecs,
@@ -19,6 +21,11 @@
 
   type Recent = RecentItem;
   type RecentView = 'list' | 'grid';
+
+  const VIEW_OPTIONS: SegmentOption[] = [
+    { value: 'list', label: '列表', icon: 'rows', title: '列表视图：信息密度高' },
+    { value: 'grid', label: '画廊', icon: 'grid', title: '图标视图：封面画廊' },
+  ];
 
   let recents = $state<Recent[]>([]);
   /** 「最近打开」的呈现方式：列表（信息密度高）或图标（封面画廊）。 */
@@ -32,10 +39,7 @@
 
   /**
    * 缩略图必须等握手完成再挂载。
-   *
-   * `<img>` 的 URL 里带 `?token=`；内核还没 ready 时 TOKEN 是空串，请求必然 401，
-   * 而 onerror 会把这张图摘掉——冷启动时「最近打开」就只能看到胶片图标。
-   * 等 `app.connected` 变 true 再挂 `<img>`，一次就成功。
+   * `<img>` 的 URL 里带 `?token=`；内核还没 ready 时 TOKEN 是空串，请求必然 401。
    */
   const thumbsReady = $derived(app.connected);
 
@@ -80,8 +84,6 @@
       duration: m.duration,
       at: Date.now(),
     };
-    // 读 recents 必须 unrack：否则「读一下再写回」会让 effect 自己触发自己，
-    // 表现为 Svelte 的 effect_update_depth_exceeded，整个界面白屏。
     const prev = untrack(() => recents);
     persistRecents([entry, ...prev.filter((r) => r.path !== m.path)].slice(0, MAX_RECENTS));
   });
@@ -167,12 +169,10 @@
     return `${d.getMonth() + 1} 月 ${d.getDate()} 日`;
   }
 
-  /** 画廊封面请求更大尺寸的缩略图：卡片约 220px 宽，2x 屏需要 ~440px。 */
   function coverUrl(r: Recent) {
     return mediaThumbUrl(r.path, String(r.size));
   }
 
-  /** 音频没有画面可截，缩略图会 404；用波形图标而不是胶片，避免看起来像「加载失败」。 */
   function thumbIcon(name: string) {
     const ext = (name.split('.').pop() || '').toLowerCase();
     if (['wav', 'mp3', 'flac', 'm4a', 'aac', 'ogg', 'opus', 'wma', 'aiff'].includes(ext)) {
@@ -229,417 +229,501 @@
   }}
 />
 
-<div class="pane" onscroll={() => { if (ctxMenu) ctxMenu = null; }}>
-  <PageHeader
-    title="导入素材"
-    subtitle="把视频拖进窗口，或按 ⌘O 选择文件。导入不会复制文件——只记录路径。"
-  />
-
-  <!-- 本页的主视觉：一块大虚线拖放区。无论当前有没有打开的工程，形态都不变——
-       导入页的心智是「拖入新片源或字幕」；要接着干上一部，点下面的最近打开或去核对台即可。 -->
-  <button class="dropzone" onclick={pick} title="拖入视频或字幕，或打开选择文件（⌘O）">
-    <span class="dz-ico"><Icon name="tray" size={20} /></span>
-    <span class="dz-title">拖入视频或字幕</span>
-    <span class="dz-sub">
-      <code>.mkv</code> <code>.mp4</code> <code>.mov</code> <code>.srt</code> <code>.vtt</code>
-    </span>
-  </button>
-
-  <!-- 代理能力说明：它回答「拖进来却放不出来怎么办」，紧跟主视觉下方一行，
-       不占卡片、不抢焦点。 -->
-  <p class="note" title="Chromium 解不开 MKV / HEVC；高码率 H.264 有时能播但拖动很卡。导入不会自动压制代理。">
-    MKV / HEVC 画面出不来时，核对台黑框中央会提示手动压制 480p 监看代理；能正常播放的视频不会自动压。
-  </p>
-
-  {#if exportDir}
-    <div class="ins-h section-h">导出文件夹</div>
-    <div class="export-card">
-      <span class="ec-ico"><Icon name="folder" size={15} /></span>
-      <span class="ec-main">
-        <b>上次转写的字幕在这里</b>
-        <span class="ec-path mono" title={exportDir}>{exportDir}</span>
-      </span>
-      <button class="btn tiny" onclick={openExportFolder} title="在访达中打开导出文件夹">
-        打开文件夹
-      </button>
-      <!-- 次级入口：导入原文是「接着上次的活干」，不是本页主流程（拖入素材才是），
-           所以用描边按钮，别和拖入区抢主操作的视觉重心。 -->
-      <button class="btn tiny" onclick={importFromExport} title="从导出文件夹选择原文字幕并导入核对台（可选，接着上次的活干）">
-        <Icon name="export" size={10} />导入原文
-      </button>
-    </div>
-  {/if}
-
-  {#if recents.length}
-    <div class="ins-h section-h">
-      <span>最近打开</span>
-      <div class="seg compact" role="group" aria-label="最近打开的显示方式">
-        <button
-          class:on={recentView === 'list'}
-          aria-pressed={recentView === 'list'}
-          title="列表：一次看清大小、时长与打开时间"
-          aria-label="列表视图"
-          onclick={() => setRecentView('list')}
+<div class="import-pane" onscroll={() => { if (ctxMenu) ctxMenu = null; }}>
+  <div class="import-col">
+    <PageHeader
+      title="导入素材"
+      subtitle="拖入任意视频或字幕文件即可打开，不会复制原文件。"
+    >
+      {#if exportDir}
+        <MacButton
+          variant="secondary"
+          size="md"
+          onclick={importFromExport}
+          title="从导出文件夹选择原文字幕并导入核对台"
         >
-          <Icon name="rows" size={13} />
-        </button>
-        <button
-          class:on={recentView === 'grid'}
-          aria-pressed={recentView === 'grid'}
-          title="图标：封面画廊，找片子更快"
-          aria-label="图标视图"
-          onclick={() => setRecentView('grid')}
+          <Icon name="doc" size={12} />导入原文
+        </MacButton>
+        <MacButton
+          variant="secondary"
+          size="md"
+          onclick={openExportFolder}
+          title={`在访达中打开导出文件夹：${exportDir}`}
         >
-          <Icon name="grid" size={13} />
-        </button>
-      </div>
-    </div>
+          <Icon name="folder" size={12} />导出文件夹
+        </MacButton>
+      {/if}
+      <MacButton
+        variant="primary"
+        size="md"
+        onclick={pick}
+        title="选择视频、音频或字幕文件（⌘O）"
+      >
+        <Icon name="plus" size={12} />打开文件 <kbd class="kbd-hint">⌘O</kbd>
+      </MacButton>
+    </PageHeader>
 
-    {#if recentView === 'list'}
-      <div class="recent">
-        {#each recents as r (r.path)}
-          {@const status = recentStatus[r.path]}
-          {@const specs = recentAssetSpecs(status)}
-          {@const bm = recentBookmarkSummary(bookmarkForPath(r.path), status?.draft_count)}
-          {@const missing = status?.exists === false}
-          <div class="recent-row" oncontextmenu={(e) => openRecentMenu(e, r)}>
-            <button class="recent-main" onclick={() => openMedia(r.path)} title={r.path}>
-              <span class="ri">
-                <Icon name={thumbIcon(r.name)} size={13} />
-                {#if thumbsReady}
-                  <img
-                    class="ri-img"
-                    src={mediaThumbUrl(r.path, String(r.size))}
-                    alt=""
-                    loading="lazy"
-                    draggable="false"
-                    onerror={(e) => e.currentTarget.remove()}
-                  />
-                {/if}
-                {#if bm?.progress != null}
-                  <span class="ri-prog" aria-hidden="true">
-                    <i style="width:{Math.round(bm.progress * 100)}%"></i>
-                  </span>
-                {/if}
-              </span>
-              <span class="rn-wrap">
-                <span class="rn-top">
-                  <span class="rn">{r.name}</span>
-                  {#if missing}
-                    <span class="rn-missing">文件已移动</span>
-                  {/if}
-                </span>
-                <span class="rm">
-                  <span>{formatBytes(r.size)} · {formatDuration(r.duration)}</span>
-                  {#if specs.length}
-                    <span class="rm-sep">·</span>
-                    <span>{specs.join(' · ')}</span>
-                  {/if}
-                </span>
-              </span>
-              {#if bm}
-                <span class="recent-resume" title={bm.title}>
-                  <Icon name="pencil" size={10} />
-                  <span>{bm.label}</span>
-                  {#if bm.time}
-                    <span class="recent-resume-time">{bm.time}</span>
-                  {/if}
-                </span>
-              {/if}
-              <span class="rt">{when(r.at)}</span>
-            </button>
-            {#if missing}
-              <button
-                class="btn tiny relink-btn"
-                disabled={relinkingPath === r.path}
-                onclick={() => void relink(r.path)}
-                title="媒体文件已移动或重命名，重新选择文件以延续草稿与译文进度"
-              >
-                重新关联
-              </button>
+    {#if app.media}
+      <InsetGroup title="当前工程">
+        <div class="active-row">
+          <span class="ri">
+            <Icon name={thumbIcon(app.media.name)} size={14} />
+            {#if thumbsReady}
+              <img
+                class="ri-img"
+                src={mediaThumbUrl(app.media.path, String(app.media.size))}
+                alt=""
+                loading="lazy"
+                draggable="false"
+                onerror={(e) => e.currentTarget.remove()}
+              />
             {/if}
-            <button
-              class="recent-del"
-              onclick={() => removeRecent(r.path)}
-              title="从最近打开中移除（不删除文件）"
-              aria-label={`从最近打开中移除 ${r.name}`}
-            >
-              <Icon name="trash" size={12} />
-            </button>
+          </span>
+          <div class="active-info">
+            <div class="active-name" title={app.media.path}>{app.media.name}</div>
+            <div class="active-meta">
+              <span>{formatBytes(app.media.size)}</span>
+              <span aria-hidden="true">·</span>
+              <span>{formatDuration(app.media.duration)}</span>
+              <span aria-hidden="true">·</span>
+              <span>{app.cues.length} 条字幕</span>
+            </div>
           </div>
-        {/each}
+          <div class="active-ops">
+            <MacButton variant="secondary" size="sm" onclick={() => setView('transcribe')}>
+              转写
+            </MacButton>
+            <MacButton variant="primary" size="sm" onclick={() => setView('review')}>
+              继续核对
+            </MacButton>
+          </div>
+        </div>
+      </InsetGroup>
+    {/if}
+
+    <section class="library-sec" aria-label="最近打开媒体库">
+      <div class="library-head">
+        <div class="library-title-wrap">
+          <h2 class="library-title">最近打开</h2>
+          {#if recents.length}
+            <span class="library-count">{recents.length}</span>
+          {/if}
+        </div>
+        {#if recents.length}
+          <SegmentedControl
+            options={VIEW_OPTIONS}
+            value={recentView}
+            size="sm"
+            ariaLabel="最近打开的显示方式"
+            onchange={(v) => setRecentView(v as RecentView)}
+          />
+        {/if}
       </div>
-    {:else}
-      <div class="gallery">
-        {#each recents as r, index (r.path)}
-          {@const status = recentStatus[r.path]}
-          {@const specs = recentAssetSpecs(status)}
-          {@const bm = recentBookmarkSummary(bookmarkForPath(r.path), status?.draft_count)}
-          {@const missing = status?.exists === false}
-          <div class="gcard" style={`--i:${index}`} oncontextmenu={(e) => openRecentMenu(e, r)}>
-            <button class="gcard-main" onclick={() => openMedia(r.path)} title={r.path}>
-              <span class="cover">
-                <span class="cover-fb"><Icon name={thumbIcon(r.name)} size={22} /></span>
-                {#if thumbsReady}
-                  <img
-                    class="cover-img"
-                    src={coverUrl(r)}
-                    alt=""
-                    loading="lazy"
-                    draggable="false"
-                    onerror={(e) => e.currentTarget.remove()}
-                  />
-                {/if}
-                <span class="cover-play" aria-hidden="true"><Icon name="play" size={15} /></span>
-                {#if r.duration > 0}
-                  <span class="cover-dur">{formatDuration(r.duration)}</span>
-                {/if}
-                {#if bm?.progress != null}
-                  <span class="cover-prog" aria-hidden="true">
-                    <i style="width:{Math.round(bm.progress * 100)}%"></i>
-                  </span>
-                {/if}
-              </span>
-              <span class="gcard-body">
-                <span class="gcard-name">{r.name}</span>
-                <span class="gcard-meta">
-                  {formatBytes(r.size)} · {when(r.at)}{specs.length ? ` · ${specs.slice(0, 2).join(' · ')}` : ''}
-                  {#if missing}
-                    · <span class="rb missing">文件已移动</span>
+
+      {#if !recents.length}
+        <div class="library-empty">
+          <span class="empty-ico"><Icon name="film" size={22} /></span>
+          <div class="empty-title">还没有最近打开的素材</div>
+          <div class="empty-sub">支持将文件直接拖入窗口，或点击右上角「打开文件 (⌘O)」</div>
+          <div class="empty-exts">
+            <code>.mkv</code>
+            <code>.mp4</code>
+            <code>.mov</code>
+            <code>.srt</code>
+            <code>.vtt</code>
+          </div>
+          <MacButton variant="primary" size="md" onclick={pick}>
+            <Icon name="plus" size={12} />打开文件
+          </MacButton>
+        </div>
+      {:else if recentView === 'list'}
+        <div class="recent-card">
+          {#each recents as r (r.path)}
+            {@const status = recentStatus[r.path]}
+            {@const specs = recentAssetSpecs(status)}
+            {@const progressText = formatRecentProgress(status)}
+            {@const bm = recentBookmarkSummary(bookmarkForPath(r.path), status?.draft_count)}
+            {@const missing = status?.exists === false}
+            <div class="recent-row" oncontextmenu={(e) => openRecentMenu(e, r)}>
+              <button class="recent-main" onclick={() => openMedia(r.path)} title={r.path}>
+                <span class="ri">
+                  <Icon name={thumbIcon(r.name)} size={13} />
+                  {#if thumbsReady}
+                    <img
+                      class="ri-img"
+                      src={mediaThumbUrl(r.path, String(r.size))}
+                      alt=""
+                      loading="lazy"
+                      draggable="false"
+                      onerror={(e) => e.currentTarget.remove()}
+                    />
                   {/if}
+                  {#if bm?.progress != null}
+                    <span class="ri-prog" aria-hidden="true">
+                      <i style="width:{Math.round(bm.progress * 100)}%"></i>
+                    </span>
+                  {/if}
+                </span>
+                <span class="rn-wrap">
+                  <span class="rn-top">
+                    <span class="rn">{r.name}</span>
+                    {#if missing}
+                      <span class="rn-missing">文件已移动</span>
+                    {/if}
+                  </span>
+                  <span class="rm">
+                    <span>{formatBytes(r.size)} · {formatDuration(r.duration)}</span>
+                    {#if specs.length}
+                      <span class="rm-sep">·</span>
+                      <span class="rb">{progressText}</span>
+                    {/if}
+                  </span>
                 </span>
                 {#if bm}
-                  <span class="gcard-resume" title={bm.title}>
-                    <Icon name="pencil" size={9} />
-                    <span>{bm.label}{bm.time ? ` · ${bm.time}` : ''}</span>
+                  <span class="recent-resume" title={bm.title}>
+                    <Icon name="pencil" size={10} />
+                    <span>{bm.label}</span>
+                    {#if bm.time}
+                      <span class="recent-resume-time">{bm.time}</span>
+                    {/if}
                   </span>
                 {/if}
-              </span>
-            </button>
-            {#if missing}
-              <div class="gcard-foot">
-                <button
-                  class="btn tiny relink-btn"
-                  disabled={relinkingPath === r.path}
-                  onclick={() => void relink(r.path)}
-                  title="媒体文件已移动或重命名，重新选择文件以延续草稿与译文进度"
-                >
-                  重新关联
-                </button>
-              </div>
-            {/if}
-            <button
-              class="gcard-del"
-              onclick={() => removeRecent(r.path)}
-              title="从最近打开中移除（不删除文件）"
-              aria-label={`从最近打开中移除 ${r.name}`}
-            >
-              <Icon name="trash" size={12} />
-            </button>
-          </div>
-        {/each}
+                <span class="rt">{when(r.at)}</span>
+              </button>
+              {#if missing}
+                <div class="relink-wrap">
+                  <MacButton
+                    variant="secondary"
+                    size="sm"
+                    disabled={relinkingPath === r.path}
+                    onclick={() => void relink(r.path)}
+                    title="媒体文件已移动或重命名，重新选择文件以延续草稿与译文进度"
+                  >
+                    重新关联
+                  </MacButton>
+                </div>
+              {/if}
+              <button
+                class="recent-del"
+                onclick={() => removeRecent(r.path)}
+                title="从最近打开中移除（不删除文件）"
+                aria-label={`从最近打开中移除 ${r.name}`}
+              >
+                <Icon name="trash" size={12} />
+              </button>
+            </div>
+          {/each}
+        </div>
+      {:else}
+        <div class="gallery">
+          {#each recents as r, index (r.path)}
+            {@const status = recentStatus[r.path]}
+            {@const specs = recentAssetSpecs(status)}
+            {@const progressText = formatRecentProgress(status)}
+            {@const bm = recentBookmarkSummary(bookmarkForPath(r.path), status?.draft_count)}
+            {@const missing = status?.exists === false}
+            <div class="gcard" style={`--i:${index}`} oncontextmenu={(e) => openRecentMenu(e, r)}>
+              <button class="gcard-main" onclick={() => openMedia(r.path)} title={r.path}>
+                <span class="cover">
+                  <span class="cover-fb"><Icon name={thumbIcon(r.name)} size={22} /></span>
+                  {#if thumbsReady}
+                    <img
+                      class="cover-img"
+                      src={coverUrl(r)}
+                      alt=""
+                      loading="lazy"
+                      draggable="false"
+                      onerror={(e) => e.currentTarget.remove()}
+                    />
+                  {/if}
+                  <span class="cover-play" aria-hidden="true"><Icon name="play" size={15} /></span>
+                  {#if r.duration > 0}
+                    <span class="cover-dur">{formatDuration(r.duration)}</span>
+                  {/if}
+                  {#if bm?.progress != null}
+                    <span class="cover-prog" aria-hidden="true">
+                      <i style="width:{Math.round(bm.progress * 100)}%"></i>
+                    </span>
+                  {/if}
+                </span>
+                <span class="gcard-body">
+                  <span class="gcard-name">{r.name}</span>
+                  <span class="gcard-meta">
+                    {formatBytes(r.size)} · {when(r.at)}{specs.length ? ` · ${specs.slice(0, 2).join(' · ')}` : ''}
+                    {#if missing}
+                      · <span class="rb missing">文件已移动</span>
+                    {:else if progressText}
+                      <span class="sr-only rb">{progressText}</span>
+                    {/if}
+                  </span>
+                  {#if bm}
+                    <span class="gcard-resume" title={bm.title}>
+                      <Icon name="pencil" size={9} />
+                      <span>{bm.label}{bm.time ? ` · ${bm.time}` : ''}</span>
+                    </span>
+                  {/if}
+                </span>
+              </button>
+              {#if missing}
+                <div class="gcard-foot">
+                  <MacButton
+                    variant="secondary"
+                    size="sm"
+                    disabled={relinkingPath === r.path}
+                    onclick={() => void relink(r.path)}
+                    title="媒体文件已移动或重命名，重新选择文件以延续草稿与译文进度"
+                  >
+                    重新关联
+                  </MacButton>
+                </div>
+              {/if}
+              <button
+                class="gcard-del"
+                onclick={() => removeRecent(r.path)}
+                title="从最近打开中移除（不删除文件）"
+                aria-label={`从最近打开中移除 ${r.name}`}
+              >
+                <Icon name="trash" size={12} />
+              </button>
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </section>
+
+    {#if ctxMenu}
+      {@const item = ctxMenu.item}
+      {@const missing = recentStatus[item.path]?.exists === false}
+      <button
+        class="ctx-backdrop"
+        use:portal
+        aria-label="关闭菜单"
+        onclick={() => (ctxMenu = null)}
+        oncontextmenu={(e) => {
+          e.preventDefault();
+          ctxMenu = null;
+        }}
+      ></button>
+      <div
+        class="ctx-menu"
+        use:portal
+        style="left:{ctxMenu.x}px;top:{ctxMenu.y}px"
+        role="menu"
+        aria-label="媒体文件操作"
+      >
+        <div class="ctx-head" title={item.path}>
+          <span class="ctx-title">{item.name}</span>
+        </div>
+        {#if missing}
+          <button class="ctx-item" role="menuitem" onclick={() => ctxRelink(item)}>
+            <Icon name="refresh" size={13} />
+            <span class="ctx-label">重新关联文件</span>
+          </button>
+          <button class="ctx-item" role="menuitem" disabled>
+            <Icon name="folder" size={13} />
+            <span class="ctx-label">在访达中显示</span>
+            <span class="ctx-hint">文件已移动</span>
+          </button>
+        {:else}
+          <button class="ctx-item" role="menuitem" onclick={() => ctxOpenMedia(item)}>
+            <Icon name="play" size={13} />
+            <span class="ctx-label">打开素材</span>
+          </button>
+          <button class="ctx-item" role="menuitem" onclick={() => ctxRevealInFinder(item)}>
+            <Icon name="folder" size={13} />
+            <span class="ctx-label">在访达中显示</span>
+          </button>
+        {/if}
+        <button class="ctx-item" role="menuitem" onclick={() => void ctxCopyPath(item)}>
+          <Icon name="copy" size={13} />
+          <span class="ctx-label">复制文件路径</span>
+        </button>
+        <div class="ctx-sep" role="separator"></div>
+        <button class="ctx-item danger" role="menuitem" onclick={() => ctxRemove(item)}>
+          <Icon name="trash" size={13} />
+          <span class="ctx-label">从最近打开中移除</span>
+          <span class="ctx-hint">不删除文件</span>
+        </button>
       </div>
     {/if}
-  {/if}
-
-  {#if ctxMenu}
-    {@const item = ctxMenu.item}
-    {@const missing = recentStatus[item.path]?.exists === false}
-    <button
-      class="ctx-backdrop"
-      use:portal
-      aria-label="关闭菜单"
-      onclick={() => (ctxMenu = null)}
-      oncontextmenu={(e) => {
-        e.preventDefault();
-        ctxMenu = null;
-      }}
-    ></button>
-    <div
-      class="ctx-menu"
-      use:portal
-      style="left:{ctxMenu.x}px;top:{ctxMenu.y}px"
-      role="menu"
-      aria-label="媒体文件操作"
-    >
-      <div class="ctx-head" title={item.path}>
-        <span class="ctx-title">{item.name}</span>
-      </div>
-      {#if missing}
-        <button class="ctx-item" role="menuitem" onclick={() => ctxRelink(item)}>
-          <Icon name="refresh" size={13} />
-          <span class="ctx-label">重新关联文件</span>
-        </button>
-        <button class="ctx-item" role="menuitem" disabled>
-          <Icon name="folder" size={13} />
-          <span class="ctx-label">在访达中显示</span>
-          <span class="ctx-hint">文件已移动</span>
-        </button>
-      {:else}
-        <button class="ctx-item" role="menuitem" onclick={() => ctxOpenMedia(item)}>
-          <Icon name="play" size={13} />
-          <span class="ctx-label">打开素材</span>
-        </button>
-        <button class="ctx-item" role="menuitem" onclick={() => ctxRevealInFinder(item)}>
-          <Icon name="folder" size={13} />
-          <span class="ctx-label">在访达中显示</span>
-        </button>
-      {/if}
-      <button class="ctx-item" role="menuitem" onclick={() => void ctxCopyPath(item)}>
-        <Icon name="copy" size={13} />
-        <span class="ctx-label">复制文件路径</span>
-      </button>
-      <div class="ctx-sep" role="separator"></div>
-      <button class="ctx-item danger" role="menuitem" onclick={() => ctxRemove(item)}>
-        <Icon name="trash" size={13} />
-        <span class="ctx-label">从最近打开中移除</span>
-        <span class="ctx-hint">不删除文件</span>
-      </button>
-    </div>
-  {/if}
-
+  </div>
 </div>
 
 <style>
-  .pane {
+  .import-pane {
     flex: 1;
     min-height: 0;
     overflow-y: auto;
-    padding: var(--sp-8) var(--sp-10) var(--sp-12);
+    padding: var(--sp-6) var(--sp-8) var(--sp-10);
     display: grid;
-    /* 导入页是单栏页面的例外：内容列是 760，比 1040 窄（拖放区不需要满行），
-       所以居中之后左右留白更大——这里刻意让它居中，而不是贴左。 */
-    grid-template-columns: minmax(0, var(--measure-card));
+    grid-template-columns: minmax(0, 820px);
     justify-content: center;
     align-content: start;
     background: var(--canvas);
   }
 
-  /* 分区标题：拖放区之下的两块辅助信息（导出文件夹 / 最近打开）共用同一条节奏：
-     标题 11px 标签 + 下方一条发丝线（在块自己的 border-top 上）。 */
-  .section-h {
-    margin-top: var(--sp-6);
-    padding-bottom: var(--sp-2);
-    border-bottom: 0;
+  .import-col {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-5);
+    min-width: 0;
+  }
+  .import-col :global(.page-head) {
+    margin-bottom: 0;
   }
 
-  .note {
-    font-size: var(--fs-label);
-    line-height: 1.7;
-    color: var(--text-3);
-    margin: var(--sp-3) 0 0;
-    max-width: 640px;
-  }
-
-  /* 本页的主操作就是这个拖入区，但它是一整块画布而不是按钮：
-     给实心填充会压过内容，所以用「描边 + 浅蓝底 + 强调图标」表达焦点。 */
-  .dropzone {
-    appearance: none;
-    display: block;
-    width: 100%;
-    border: 1.5px dashed var(--accent-line);
-    border-radius: var(--rad-panel);
-    padding: var(--sp-12) var(--sp-5);
-    margin-top: var(--sp-1);
-    text-align: center;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    transition: border-color var(--dur) var(--ease), background var(--dur) var(--ease);
-  }
-  .dropzone:hover {
-    border-color: var(--accent-ring);
-    background: var(--accent-soft);
-  }
-  .dz-ico {
-    width: 40px;
-    height: 40px;
-    margin: 0 auto 10px;
-    border-radius: 8px;
-    background: var(--accent-soft);
-    display: grid;
-    place-items: center;
-    color: var(--accent-text);
-  }
-  .dz-title {
-    display: block;
-    font-size: var(--fs-heading);
-    font-weight: 600;
-    margin-bottom: var(--sp-1);
-  }
-  .dz-sub {
-    display: block;
-    font-size: var(--fs-label);
-    color: var(--text-3);
-  }
-  /* 扩展名走 Data 档（DESIGN.md typography.data）：等宽、中性、不做成药丸。 */
-  code {
+  .kbd-hint {
     font-family: var(--font-mono);
-    font-size: 12px;
-    letter-spacing: 0.01em;
-    background: var(--fill);
-    padding: 1px var(--sp-1);
-    border-radius: var(--rad-control);
+    font-size: 10.5px;
+    padding: 1px 5px;
+    border-radius: var(--rad-xs);
+    background: color-mix(in srgb, var(--on-accent) 18%, transparent);
+    color: inherit;
+    line-height: 1.3;
   }
 
-  /* 导出文件夹：**一行**读数 + 两个动作，不再是一条灰色长条砖。
-     它是「上次转写的字幕在哪」，属于辅助信息；用标题 + 发丝线分区，
-     下面这一行直接就落在台面上（透明底），只有图标占一个凹槽。 */
-  .export-card {
+  /* 当前工程卡片 */
+  .active-row {
     display: flex;
     align-items: center;
-    gap: 10px;
-    border: 0;
-    border-top: 1px solid var(--rule);
-    border-radius: 0;
-    padding: var(--sp-3) 0 0;
-    background: transparent;
+    gap: var(--sp-3);
+    padding: var(--sp-3) var(--sp-4);
+    min-width: 0;
   }
-  .ec-ico {
-    width: 28px;
-    height: 28px;
-    border-radius: 7px;
-    background: var(--well);
-    display: grid;
-    place-items: center;
-    color: var(--text-2);
-    flex: 0 0 28px;
-  }
-  .ec-main {
+  .active-info {
+    flex: 1;
+    min-width: 0;
     display: flex;
     flex-direction: column;
     gap: 2px;
-    min-width: 0;
-    flex: 1;
   }
-  .ec-main b {
-    font-size: 12.5px;
-    font-weight: 500;
-  }
-  .ec-path {
-    font-size: 12px;
-    color: var(--text-3);
+  .active-name {
+    font-size: var(--fs-body);
+    font-weight: 550;
+    color: var(--ink);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .active-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .active-ops {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex: 0 0 auto;
+  }
 
-  /* 最近打开：**行 + 发丝线**，不再是整块灰色容器。
-     缩略图占一个 well（那里真的该有底色：它是张封面），行本身落在台面上。 */
-  .recent {
-    border: 0;
-    border-radius: 0;
-    background: transparent;
+  /* 最近打开媒体库 */
+  .library-sec {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+  .library-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    padding: 0 var(--sp-1);
+  }
+  .library-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  .library-title {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-2);
+  }
+  .library-count {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    padding: 1px 6px;
+    border-radius: var(--rad-pill);
+    background: var(--well);
+    color: var(--ink-3);
+  }
+
+  .library-empty {
+    background: var(--surface);
+    border-radius: var(--rad-card);
+    box-shadow: var(--shadow-card);
+    padding: var(--sp-10) var(--sp-6);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: var(--sp-2);
+  }
+  .empty-ico {
+    width: 44px;
+    height: 44px;
+    border-radius: var(--rad-card);
+    background: var(--well);
+    color: var(--ink-2);
+    display: grid;
+    place-items: center;
+    margin-bottom: var(--sp-1);
+  }
+  .empty-title {
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .empty-sub {
+    font-size: 12px;
+    color: var(--ink-3);
+    margin-bottom: var(--sp-1);
+  }
+  .empty-exts {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: var(--sp-3);
+  }
+  .empty-exts code {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    background: var(--well);
+    color: var(--ink-2);
+    padding: 2px 6px;
+    border-radius: var(--rad-xs);
+  }
+
+  /* 列表视图（--surface 圆角卡片） */
+  .recent-card {
+    background: var(--surface);
+    border-radius: var(--rad-card);
+    box-shadow: var(--shadow-card);
     overflow: hidden;
-    border-top: 1px solid var(--rule);
   }
   .recent-row {
+    position: relative;
     display: flex;
-    align-items: stretch;
-    border-bottom: 1px solid var(--rule);
+    align-items: center;
+    transition: background var(--dur-fast) var(--ease);
   }
-  .recent-row:last-child {
-    border-bottom: 0;
+  .recent-row + .recent-row::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: var(--sp-4);
+    right: 0;
+    height: 0.5px;
+    background: var(--line-2);
+    pointer-events: none;
   }
   .recent-row:hover {
     background: var(--row-hover);
@@ -655,45 +739,55 @@
     display: flex;
     align-items: center;
     gap: var(--sp-3);
-    height: 58px;
-    padding: 0 var(--sp-1) 0 var(--sp-3);
+    min-height: 58px;
+    padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-4);
     text-align: left;
     cursor: default;
   }
+
   .recent-del {
     appearance: none;
     border: 0;
     background: transparent;
-    color: var(--text-3);
-    width: 36px;
-    flex: 0 0 36px;
+    color: var(--ink-3);
+    width: 30px;
+    height: 30px;
+    margin-right: var(--sp-2);
+    border-radius: var(--rad-control);
+    flex: 0 0 30px;
     display: grid;
     place-items: center;
     cursor: default;
-    border-left: 1px solid transparent;
-    opacity: 0.35;
-    transition: opacity var(--dur) var(--ease), color var(--dur) var(--ease), background var(--dur) var(--ease);
+    opacity: 0;
+    pointer-events: none;
+    transition:
+      opacity var(--dur-fast) var(--ease),
+      color var(--dur-fast) var(--ease),
+      background var(--dur-fast) var(--ease);
   }
   .recent-row:hover .recent-del,
-  .recent-del:focus-visible {
-    opacity: 1;
+  .recent-row:focus-within .recent-del {
+    opacity: 0.65;
+    pointer-events: auto;
   }
-  .recent-del:hover {
+  .recent-del:hover,
+  .recent-del:focus-visible {
+    opacity: 1 !important;
     color: var(--danger);
     background: var(--danger-soft);
-    border-left-color: var(--separator-soft);
   }
+
   .ri {
     position: relative;
-    width: 64px;
-    height: 36px;
+    width: 68px;
+    height: 38px;
     border-radius: 5px;
-    background: var(--fill);
-    box-shadow: inset 0 0 0 1px var(--line-2);
+    background: var(--well);
+    box-shadow: inset 0 0 0 0.5px var(--line-2);
     display: grid;
     place-items: center;
-    color: var(--text-2);
-    flex: 0 0 64px;
+    color: var(--ink-3);
+    flex: 0 0 68px;
     overflow: hidden;
   }
   .ri-img {
@@ -709,7 +803,7 @@
     left: 0;
     right: 0;
     bottom: 0;
-    height: 2px;
+    height: 2.5px;
     background: rgba(0, 0, 0, 0.35);
     pointer-events: none;
   }
@@ -733,9 +827,9 @@
     min-width: 0;
   }
   .rn {
-    font-size: 13px;
+    font-size: var(--fs-body);
     font-weight: 500;
-    color: var(--text);
+    color: var(--ink);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -745,13 +839,13 @@
     font-size: 10.5px;
     line-height: 15px;
     padding: 0 5px;
-    border-radius: 3px;
+    border-radius: var(--rad-xs);
     background: var(--danger-soft);
     color: var(--danger);
   }
   .rm {
     font-size: 11.5px;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -770,9 +864,8 @@
     gap: 5px;
     height: 22px;
     padding: 0 var(--sp-2);
-    border-radius: 5px;
+    border-radius: var(--rad-pill);
     background: var(--accent-soft);
-    border: 1px solid var(--accent-line);
     color: var(--accent-text);
     font-size: 11px;
     font-weight: 500;
@@ -787,41 +880,43 @@
   .rb.missing {
     color: var(--danger);
   }
-  .relink-btn {
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+  }
+  .relink-wrap {
     flex: 0 0 auto;
-    align-self: center;
-    margin-left: var(--sp-2);
-    margin-right: var(--sp-1);
-    white-space: nowrap;
-  }
-  .gcard-foot {
-    margin-top: var(--sp-1);
-    display: flex;
-    justify-content: flex-start;
-  }
-  .gcard-foot .relink-btn {
-    margin-left: 0;
+    margin-right: var(--sp-2);
   }
   .rt {
-    font-size: 12px;
-    color: var(--text-3);
+    font-size: 11.5px;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
     flex: 0 0 auto;
+    padding-right: var(--sp-1);
   }
 
   /* ---------- 画廊（图标视图）---------- */
   .gallery {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--sp-4) 14px;
+    gap: var(--sp-4);
   }
 
   .gcard {
     position: relative;
     min-width: 0;
+    background: var(--surface);
+    border-radius: var(--rad-card);
+    box-shadow: var(--shadow-card);
+    padding: var(--sp-2);
     animation: card-in 220ms var(--ease) both;
     animation-delay: calc(var(--i, 0) * 26ms);
+    transition: background var(--dur-fast) var(--ease);
   }
-
   @keyframes card-in {
     from {
       opacity: 0;
@@ -841,7 +936,7 @@
     font: inherit;
     display: flex;
     flex-direction: column;
-    gap: 7px;
+    gap: var(--sp-2);
     width: 100%;
     padding: 0;
     text-align: left;
@@ -849,7 +944,7 @@
   }
   .gcard-main:focus-visible {
     outline: 2px solid var(--accent-ring);
-    outline-offset: 3px;
+    outline-offset: 2px;
     border-radius: var(--rad-card);
   }
 
@@ -858,8 +953,8 @@
     display: block;
     width: 100%;
     aspect-ratio: 16 / 9;
-    border-radius: var(--rad-card);
-    background: var(--fill);
+    border-radius: var(--rad-seg);
+    background: var(--well);
     overflow: hidden;
   }
   .cover-fb {
@@ -867,7 +962,7 @@
     inset: 0;
     display: grid;
     place-items: center;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .cover-img {
     position: absolute;
@@ -876,21 +971,16 @@
     height: 100%;
     object-fit: cover;
     transform: scale(1);
-    transition: transform 320ms var(--ease), filter var(--dur) var(--ease);
+    transition: transform 320ms var(--ease);
   }
   .gcard-main:hover .cover-img {
     transform: scale(1.035);
   }
-  /* 纯色/黑场封面上「放大」几乎不可见，补一圈与画面无关的轮廓说明整张卡可点。 */
   .gcard-main:hover .cover,
   .gcard-main:focus-visible .cover {
     box-shadow: 0 0 0 1px var(--accent-ring);
   }
-  .gcard-main:hover .gcard-name {
-    color: var(--text);
-  }
 
-  /* 封面上的控件是「压在媒体上的浮层」，黑白半透明在明暗两套主题下都成立。 */
   .cover-play {
     position: absolute;
     left: 50%;
@@ -902,10 +992,8 @@
     display: grid;
     place-items: center;
     color: #fff;
-    /* 压在图上的浮层要同时活在黑场与白场封面上：深色填充保证白字对比，
-       浅色描边 + 投影保证在纯黑画面里仍有边界。 */
-    background: rgba(0, 0, 0, 0.55);
-    border: 1px solid rgba(255, 255, 255, 0.34);
+    background: rgba(0, 0, 0, 0.58);
+    border: 1px solid rgba(255, 255, 255, 0.32);
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
     backdrop-filter: blur(2px);
     opacity: 0;
@@ -923,18 +1011,19 @@
     right: 6px;
     bottom: 6px;
     padding: 1px 5px;
-    border-radius: 3px;
-    background: rgba(0, 0, 0, 0.55);
+    border-radius: var(--rad-xs);
+    background: rgba(0, 0, 0, 0.62);
     color: #fff;
-    font-size: 11px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
     line-height: 1.5;
     font-variant-numeric: tabular-nums;
   }
 
   .gcard-del {
     position: absolute;
-    top: 6px;
-    right: 6px;
+    top: 14px;
+    right: 14px;
     width: 24px;
     height: 24px;
     border: 1px solid rgba(255, 255, 255, 0.34);
@@ -946,41 +1035,43 @@
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
     cursor: default;
     opacity: 0;
+    pointer-events: none;
     transform: scale(0.92);
-    transition: opacity 160ms var(--ease), background var(--dur) var(--ease),
+    transition:
+      opacity 160ms var(--ease),
+      background var(--dur-fast) var(--ease),
       transform 160ms var(--ease);
   }
   .gcard:hover .gcard-del,
-  .gcard-del:focus-visible {
-    opacity: 1;
+  .gcard:focus-within .gcard-del {
+    opacity: 0.85;
+    pointer-events: auto;
     transform: scale(1);
   }
-  .gcard-del:hover {
-    background: var(--danger);
-  }
+  .gcard-del:hover,
   .gcard-del:focus-visible {
-    outline: 2px solid var(--accent-ring);
-    outline-offset: 2px;
+    opacity: 1 !important;
+    background: var(--danger);
   }
 
   .gcard-body {
     display: flex;
     flex-direction: column;
     gap: 2px;
+    padding: 0 var(--sp-1) var(--sp-1);
     min-width: 0;
   }
   .gcard-name {
     font-size: 12.5px;
-    /* 与列表视图同色：同一份数据在两种视图里的「重量」应当一致。 */
-    color: var(--text);
+    font-weight: 500;
+    color: var(--ink);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    transition: color var(--dur) var(--ease);
   }
   .gcard-meta {
-    font-size: 11.5px;
-    color: var(--text-3);
+    font-size: 11px;
+    color: var(--ink-3);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -997,10 +1088,14 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .gcard-foot {
+    padding: var(--sp-1) var(--sp-1) 0;
+    display: flex;
+    justify-content: flex-start;
+  }
 
-  /* 窄窗口（分屏、小尺寸窗口）退成两列，封面仍然比列表缩略图大得多。 */
   @media (max-width: 720px) {
-    .pane {
+    .import-pane {
       padding-left: var(--sp-6);
       padding-right: var(--sp-6);
     }
@@ -1009,6 +1104,7 @@
     }
   }
 
+  /* 右键菜单 */
   .ctx-backdrop {
     position: fixed;
     inset: 0;
@@ -1024,7 +1120,7 @@
     z-index: 71;
     width: 228px;
     padding: var(--sp-1);
-    border-radius: 6px;
+    border-radius: var(--rad-sheet);
     background: var(--raise);
     border: 1px solid var(--line);
     box-shadow: var(--shadow-pop);
@@ -1032,9 +1128,9 @@
   .ctx-head {
     padding: var(--sp-1) var(--sp-2) 5px;
     margin-bottom: var(--sp-1);
-    border-bottom: 1px solid var(--line);
+    border-bottom: 0.5px solid var(--line-2);
     font-size: var(--fs-label);
-    color: var(--text-3);
+    color: var(--ink-3);
     min-width: 0;
   }
   .ctx-title {
@@ -1047,7 +1143,7 @@
     appearance: none;
     border: 0;
     background: transparent;
-    color: var(--text);
+    color: var(--ink);
     font: inherit;
     width: 100%;
     display: flex;
@@ -1055,8 +1151,8 @@
     gap: var(--sp-2);
     height: 28px;
     padding: 0 var(--sp-2);
-    border-radius: 4px;
-    cursor: pointer;
+    border-radius: var(--rad-control);
+    cursor: default;
     text-align: left;
   }
   .ctx-item:hover:not(:disabled) {
@@ -1065,7 +1161,6 @@
   }
   .ctx-item:disabled {
     opacity: 0.45;
-    cursor: default;
   }
   .ctx-item.danger {
     color: var(--danger);
@@ -1083,7 +1178,7 @@
     flex: 1;
     min-width: 0;
     font-size: var(--fs-label);
-    color: var(--text-3);
+    color: var(--ink-3);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1094,8 +1189,8 @@
     opacity: 0.78;
   }
   .ctx-sep {
-    height: 1px;
+    height: 0.5px;
     margin: var(--sp-1) 6px;
-    background: var(--line);
+    background: var(--line-2);
   }
 </style>

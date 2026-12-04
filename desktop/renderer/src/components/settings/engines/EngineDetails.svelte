@@ -1,12 +1,9 @@
 <script lang="ts">
   /**
-   * 引擎卡的「详情」抽屉：长路径、HF 仓库、必需文件、备注与次要动作。
-   *
-   * 这些是技术字段，默认收起——卡片正面只留用途、三条指标与安装状态。
-   * 只有**已安装**的引擎才渲染它：未安装时底栏就是「下载模型」主按钮，
-   * 不能让「补齐」这个主操作藏在折叠层里。
+   * 引擎卡的「详情」抽屉：长路径、HF 仓库、支持语种、运行时与操作按钮。
    */
   import Icon from '../../Icon.svelte';
+  import { MacButton } from '../../ui';
   import type { EngineInfo } from '../../../lib/api';
   import { runtimeLabel } from '../../../lib/settings/engineMetrics';
 
@@ -31,11 +28,11 @@
   {#if open}
     <div class="detail-row">
       <span class="detail-k">模型目录</span>
-      <span class="detail-v mono" title={engine.model_dir}>{engine.model_dir || '—'}</span>
+      <span class="detail-v mono set-path" title={engine.model_dir}>{engine.model_dir || '—'}</span>
     </div>
     <div class="detail-row">
       <span class="detail-k">HF 仓库</span>
-      <span class="detail-v mono" title={engine.hf_repo}>{engine.hf_repo || '—'}</span>
+      <span class="detail-v mono set-path" title={engine.hf_repo}>{engine.hf_repo || '—'}</span>
     </div>
     <div class="detail-row">
       <span class="detail-k">支持语种</span>
@@ -52,13 +49,13 @@
       </div>
     {/if}
     <div class="detail-actions">
-      <button class="btn sm" onclick={onOpenDir}>
+      <MacButton variant="secondary" size="sm" onclick={onOpenDir}>
         <Icon name="folder" size={11} />打开目录
-      </button>
-      <button class="btn sm ghost" onclick={onReveal}>在访达中显示</button>
-      <button class="btn sm ghost" onclick={onVerify} disabled={verifying}>
+      </MacButton>
+      <MacButton variant="ghost" size="sm" onclick={onReveal}>在访达中显示</MacButton>
+      <MacButton variant="ghost" size="sm" onclick={onVerify} disabled={verifying}>
         {verifying ? '校验中…' : '校验 / 补齐'}
-      </button>
+      </MacButton>
     </div>
   {/if}
 </div>
@@ -67,25 +64,27 @@
   .eng-detail {
     display: none;
     padding: var(--sp-3) var(--sp-4) var(--sp-4);
-    border-top: 1px dashed var(--separator);
-    background: var(--fill);
+    border-top: 0.5px solid var(--line-2);
+    background: var(--well);
+    border-bottom-left-radius: var(--rad-card);
+    border-bottom-right-radius: var(--rad-card);
   }
   .eng-detail.open {
     display: block;
   }
   .detail-row {
     display: grid;
-    grid-template-columns: 4.6em minmax(0, 1fr);
+    grid-template-columns: 4.8em minmax(0, 1fr);
     gap: var(--sp-2);
     align-items: baseline;
     padding: 3px 0;
     font-size: var(--fs-label);
   }
   .detail-k {
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .detail-v {
-    color: var(--text-2);
+    color: var(--ink-2);
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -93,7 +92,7 @@
   }
   .detail-v.mono {
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: 11.5px;
   }
   .detail-v.detail-multi {
     white-space: normal;

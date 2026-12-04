@@ -14,6 +14,7 @@
    * `app.translationsRevision` 一变（应用、⌘Z、历史跳转），统计与预览会自动重算。
    */
   import Icon from './Icon.svelte';
+  import { MacButton, SegmentedControl, type SegmentOption } from './ui';
   import {
     applyPunctClean,
     closePunctPanel,
@@ -42,6 +43,59 @@
   const hasTrack = $derived(hasTranslationTrack());
   const sourceCount = $derived(plans.source?.changed.length ?? 0);
   const targetCount = $derived(plans.target?.changed.length ?? 0);
+  const tracksOptions = $derived<SegmentOption[]>([
+    {
+      value: 'source',
+      label: '原文',
+      title: '只清原文轨（日语规则，行为和以前一样）',
+    },
+    {
+      value: 'target',
+      label: '译文',
+      disabled: !hasTrack,
+      title: hasTrack
+        ? '只清当前译文轨：行首行尾清理、折叠重复；句中停顿逗号换成宽空格'
+        : '还没有译文轨：先在检查器导入或应用一版译文',
+    },
+    {
+      value: 'both',
+      label: '两轨',
+      disabled: !hasTrack,
+      title: hasTrack ? '两轨一起清：一次提交、⌘Z 一步撤回两轨' : '还没有译文轨：先在检查器导入或应用一版译文',
+    },
+  ]);
+
+  const midOptions: SegmentOption[] = [
+    { value: 'delete', label: '删掉', title: '直接删掉，不留空格（日语字幕不靠空格断句）' },
+    { value: 'half', label: '半角空格', title: '换成一个半角空格' },
+    { value: 'full', label: '全角空格', title: '换成一个全角空格' },
+  ];
+
+  const ellipsisOptions: SegmentOption[] = [
+    { value: 'trailing', label: '行尾删', title: '只清行尾的 …（句中的是语气，保留）' },
+    { value: 'all', label: '全部删', title: '连句中的 … 一起清掉' },
+    { value: 'keep', label: '保留', title: '省略号全部保留' },
+  ];
+
+  const targetEllipsisOptions: SegmentOption[] = [
+    { value: 'del', label: '删', title: '行尾的 … / ... 一起清掉（句中的语气省略号无论如何都保留）' },
+    { value: 'keep', label: '留', title: '行尾省略号也保留，只清句读' },
+  ];
+
+  const targetPauseOptions: SegmentOption[] = [
+    {
+      value: 'wide',
+      label: '宽空格',
+      title: '把句中换气停顿的逗号换成两个全角空格（中文排字幕的常见做法；千分位、小数与英文逗号不动）',
+    },
+    { value: 'keep', label: '保留', title: '句中逗号原样保留' },
+  ];
+
+  const targetCollapseOptions: SegmentOption[] = [
+    { value: 'collapse', label: '折叠', title: '把连写的 ，， / 。。 / 、、 折叠成一个（问号感叹号是强调，不动）' },
+    { value: 'keep', label: '不动', title: '重复标点原样保留' },
+  ];
+
   const count = $derived(sourceCount + targetCount);
   const trackLen = $derived(plans.targetTexts.length);
 
@@ -132,44 +186,23 @@
   <div class="punct-panel" role="dialog" aria-label="清理标点" bind:this={panelEl}>
     <div class="pp-head">
       <span>清理标点</span>
-      <button class="pp-x" onclick={closePunctPanel} title="关闭（Esc）" aria-label="关闭">
+      <MacButton variant="ghost" size="sm" icon class="pp-x" onclick={closePunctPanel} title="关闭（Esc）" ariaLabel="关闭">
         <Icon name="close" size={10} />
-      </button>
+      </MacButton>
     </div>
 
     <div class="pp-row">
       <span class="pp-label">清理</span>
-      <div class="pp-seg" role="group" aria-label="清理哪一轨">
-        <button
-          class:on={tracks === 'source'}
-          aria-pressed={tracks === 'source'}
-          title="只清原文轨（日语规则，行为和以前一样）"
-          onclick={() => setPunctTracks('source')}
-        >
-          原文
-        </button>
-        <button
-          class:on={tracks === 'target'}
-          aria-pressed={tracks === 'target'}
-          disabled={!hasTrack}
-          title={hasTrack
-            ? '只清当前译文轨：行首行尾清理、折叠重复；句中停顿逗号换成宽空格'
-            : '还没有译文轨：先在检查器导入或应用一版译文'}
-          onclick={() => setPunctTracks('target')}
-        >
-          译文
-        </button>
-        <button
-          class:on={tracks === 'both'}
-          aria-pressed={tracks === 'both'}
-          disabled={!hasTrack}
-          title={hasTrack
-            ? '两轨一起清：一次提交、⌘Z 一步撤回两轨'
-            : '还没有译文轨：先在检查器导入或应用一版译文'}
-          onclick={() => setPunctTracks('both')}
-        >
-          两轨
-        </button>
+      <div class="pp-seg-wrap">
+        <SegmentedControl
+          class="pp-seg"
+          options={tracksOptions}
+          value={tracks}
+          size="sm"
+          block
+          ariaLabel="清理哪一轨"
+          onchange={(v) => setPunctTracks(v as 'source' | 'target' | 'both')}
+        />
       </div>
     </div>
 
@@ -177,61 +210,31 @@
       <div class="pp-split">原文 · 日语</div>
       <div class="pp-row">
         <span class="pp-label">句中</span>
-        <div class="pp-seg" role="group" aria-label="句中标记处理方式">
-          <button
-            class:on={punctPanel.mid === 'delete'}
-            aria-pressed={punctPanel.mid === 'delete'}
-            title="直接删掉，不留空格（日语字幕不靠空格断句）"
-            onclick={() => setPunctMid('delete')}
-          >
-            删掉
-          </button>
-          <button
-            class:on={punctPanel.mid === 'half'}
-            aria-pressed={punctPanel.mid === 'half'}
-            title="换成一个半角空格"
-            onclick={() => setPunctMid('half')}
-          >
-            半角空格
-          </button>
-          <button
-            class:on={punctPanel.mid === 'full'}
-            aria-pressed={punctPanel.mid === 'full'}
-            title="换成一个全角空格"
-            onclick={() => setPunctMid('full')}
-          >
-            全角空格
-          </button>
+        <div class="pp-seg-wrap">
+          <SegmentedControl
+            class="pp-seg"
+            options={midOptions}
+            value={punctPanel.mid}
+            size="sm"
+            block
+            ariaLabel="句中标记处理方式"
+            onchange={(v) => setPunctMid(v as 'delete' | 'half' | 'full')}
+          />
         </div>
       </div>
 
       <div class="pp-row">
         <span class="pp-label">省略号</span>
-        <div class="pp-seg" role="group" aria-label="省略号处理方式">
-          <button
-            class:on={punctPanel.ellipsis === 'trailing'}
-            aria-pressed={punctPanel.ellipsis === 'trailing'}
-            title="只清行尾的 …（句中的是语气，保留）"
-            onclick={() => setPunctEllipsis('trailing')}
-          >
-            行尾删
-          </button>
-          <button
-            class:on={punctPanel.ellipsis === 'all'}
-            aria-pressed={punctPanel.ellipsis === 'all'}
-            title="连句中的 … 一起清掉"
-            onclick={() => setPunctEllipsis('all')}
-          >
-            全部删
-          </button>
-          <button
-            class:on={punctPanel.ellipsis === 'keep'}
-            aria-pressed={punctPanel.ellipsis === 'keep'}
-            title="省略号全部保留"
-            onclick={() => setPunctEllipsis('keep')}
-          >
-            保留
-          </button>
+        <div class="pp-seg-wrap">
+          <SegmentedControl
+            class="pp-seg"
+            options={ellipsisOptions}
+            value={punctPanel.ellipsis}
+            size="sm"
+            block
+            ariaLabel="省略号处理方式"
+            onchange={(v) => setPunctEllipsis(v as 'trailing' | 'all' | 'keep')}
+          />
         </div>
       </div>
     {/if}
@@ -240,67 +243,46 @@
       <div class="pp-split">译文 · {app.trackLang}</div>
       <div class="pp-row">
         <span class="pp-label">行尾省略号</span>
-        <div class="pp-seg" role="group" aria-label="译文行尾省略号处理方式">
-          <button
-            class:on={punctPanel.targetEllipsis}
-            aria-pressed={punctPanel.targetEllipsis}
-            title="行尾的 … / ... 一起清掉（句中的语气省略号无论如何都保留）"
-            onclick={() => setPunctTargetEllipsis(true)}
-          >
-            删
-          </button>
-          <button
-            class:on={!punctPanel.targetEllipsis}
-            aria-pressed={!punctPanel.targetEllipsis}
-            title="行尾省略号也保留，只清句读"
-            onclick={() => setPunctTargetEllipsis(false)}
-          >
-            留
-          </button>
+        <div class="pp-seg-wrap">
+          <SegmentedControl
+            class="pp-seg"
+            options={targetEllipsisOptions}
+            value={punctPanel.targetEllipsis ? 'del' : 'keep'}
+            size="sm"
+            block
+            ariaLabel="译文行尾省略号处理方式"
+            onchange={(v) => setPunctTargetEllipsis(v === 'del')}
+          />
         </div>
       </div>
 
       <div class="pp-row">
         <span class="pp-label">句中逗号</span>
-        <div class="pp-seg" role="group" aria-label="译文句中停顿逗号处理方式">
-          <button
-            class:on={punctPanel.targetPause}
-            aria-pressed={punctPanel.targetPause}
-            title="把句中换气停顿的逗号换成两个全角空格（中文排字幕的常见做法；千分位、小数与英文逗号不动）"
-            onclick={() => setPunctTargetPause(true)}
-          >
-            宽空格
-          </button>
-          <button
-            class:on={!punctPanel.targetPause}
-            aria-pressed={!punctPanel.targetPause}
-            title="句中逗号原样保留"
-            onclick={() => setPunctTargetPause(false)}
-          >
-            保留
-          </button>
+        <div class="pp-seg-wrap">
+          <SegmentedControl
+            class="pp-seg"
+            options={targetPauseOptions}
+            value={punctPanel.targetPause ? 'wide' : 'keep'}
+            size="sm"
+            block
+            ariaLabel="译文句中停顿逗号处理方式"
+            onchange={(v) => setPunctTargetPause(v === 'wide')}
+          />
         </div>
       </div>
 
       <div class="pp-row">
         <span class="pp-label">重复标点</span>
-        <div class="pp-seg" role="group" aria-label="译文重复标点处理方式">
-          <button
-            class:on={punctPanel.targetCollapse}
-            aria-pressed={punctPanel.targetCollapse}
-            title="把连写的 ，， / 。。 / 、、 折叠成一个（问号感叹号是强调，不动）"
-            onclick={() => setPunctTargetCollapse(true)}
-          >
-            折叠
-          </button>
-          <button
-            class:on={!punctPanel.targetCollapse}
-            aria-pressed={!punctPanel.targetCollapse}
-            title="重复标点原样保留"
-            onclick={() => setPunctTargetCollapse(false)}
-          >
-            不动
-          </button>
+        <div class="pp-seg-wrap">
+          <SegmentedControl
+            class="pp-seg"
+            options={targetCollapseOptions}
+            value={punctPanel.targetCollapse ? 'collapse' : 'keep'}
+            size="sm"
+            block
+            ariaLabel="译文重复标点处理方式"
+            onchange={(v) => setPunctTargetCollapse(v === 'collapse')}
+          />
         </div>
       </div>
     {/if}
@@ -368,14 +350,15 @@
 
     <div class="pp-foot">
       <span class="pp-hint">⌘Z 可一步撤回</span>
-      <button class="btn tiny" onclick={closePunctPanel}>取消</button>
-      <button
-        class="btn tiny primary"
+      <MacButton variant="secondary" size="sm" onclick={closePunctPanel}>取消</MacButton>
+      <MacButton
+        variant="primary"
+        size="sm"
         disabled={!count || punctPanel.busy}
         onclick={() => void applyPunctClean()}
       >
         {punctPanel.busy ? '清理中…' : `清理 ${count} 条`}
-      </button>
+      </MacButton>
     </div>
   </div>
 {/if}
@@ -451,36 +434,9 @@
     flex: 0 0 60px;
     white-space: nowrap;
   }
-  .pp-seg {
-    display: flex;
-    flex: 1;
-    border: 1px solid var(--line);
-    border-radius: var(--rad-control);
-    overflow: hidden;
-  }
-  .pp-seg button {
-    appearance: none;
-    flex: 1 1 0;
+  .pp-seg-wrap {
+    flex: 1 1 auto;
     min-width: 0;
-    height: 24px;
-    border: 0;
-    background: transparent;
-    color: var(--text-2);
-    font: inherit;
-    font-size: 11.5px;
-    white-space: nowrap;
-    cursor: default;
-  }
-  .pp-seg button:disabled {
-    color: var(--text-3);
-    opacity: 0.5;
-  }
-  .pp-seg button + button {
-    border-left: 1px solid var(--line);
-  }
-  .pp-seg button.on {
-    background: var(--control-on);
-    color: var(--on-accent);
   }
   .pp-stat {
     display: flex;
@@ -571,15 +527,5 @@
     flex: 1;
     font-size: 11px;
     color: var(--text-3);
-  }
-  .tiny {
-    height: 22px;
-    font-size: 12px;
-    padding: 0 7px;
-    background: var(--raise);
-  }
-  .btn.primary.tiny {
-    background: var(--btn-primary-bg);
-    color: var(--on-accent);
   }
 </style>

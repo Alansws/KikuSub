@@ -207,20 +207,20 @@
 <style>
   .gap-card {
     flex: 0 0 auto;
-    border-bottom: 1px solid var(--separator);
-    /* 页内状态条直接落在台面上，不再铺一层 --surface 白带。 */
+    border-bottom: 0.5px solid var(--line-2);
     background: transparent;
     font-size: 12px;
-    color: var(--text-2);
+    color: var(--ink-2);
   }
   .gap-card.open {
-    background: var(--fill);
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
   }
   .gap-head {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    padding: 7px var(--sp-6);
+    padding: 6px var(--sp-4);
     min-width: 0;
   }
   .gap-title {

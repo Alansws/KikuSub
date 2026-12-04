@@ -380,6 +380,17 @@ SPECS: tuple[ParamSpec, ...] = (
         "停顿/词首，不会把「办理」劈成「办 / 理」。英文视频可拉高到 42–56。",
     ),
     ParamSpec(
+        "sensevoice.use_forced_aligner", "强制逐字对齐 (Qwen3)", SENSEVOICE, "bool", False,
+        group="断句与字幕", config_field="use_forced_aligner",
+        help="可选用 Qwen3-ForcedAligner-0.6B（约 1.85 GB，MPS 加速）替代原生时间戳，"
+        "适合长句或中英混排进一步精修边界；默认关闭。",
+    ),
+    ParamSpec(
+        "sensevoice.strip_trailing_punc", "去除句末标点（短视频）", SENSEVOICE, "bool", False,
+        group="断句与字幕", config_field="strip_trailing_punc",
+        help="短视频/口播排版模式：去掉每条字幕末尾的逗号、句号和顿号（保留问号与感叹号）。",
+    ),
+    ParamSpec(
         "sensevoice.cue_pad_s", "字幕前后留白 (s)", SENSEVOICE, "float", 0.10,
         group="断句与字幕", minimum=0.0, maximum=0.30, step=0.01, config_field="cue_pad_s",
         help="字幕在画面上停留的舒适缓冲。",
@@ -398,9 +409,15 @@ SPECS: tuple[ParamSpec, ...] = (
         "首次启用会在下载引擎时一并下载标点模型（约 160 MB）。",
     ),
     ParamSpec(
-        "firered.num_threads", "CPU 线程数", FIRERED, "int", 2,
+        "firered.use_itn", "中文数字规范化 (ITN)", FIRERED, "bool", True,
+        group="基础", config_field="use_itn",
+        help="将中文数字、百分比与时刻转为阿拉伯数字（如 百分之九 → 9%、十一点三十九 → 11:39），"
+        "同时保留「一个/一般/十分」等高频口语词不被误伤。",
+    ),
+    ParamSpec(
+        "firered.num_threads", "CPU 线程数", FIRERED, "int", 4,
         group="基础", minimum=1, maximum=8, step=1, config_field="num_threads",
-        help="2–4 在 Apple Silicon 上性价比最高；AED 解码比轻量模型慢约 5 倍。",
+        help="Apple Silicon 上 4 线程兼顾吞吐与发热，比旧默认 2 线程明显更快。",
     ),
     ParamSpec(
         "firered.vad_threshold", "VAD 判定阈值", FIRERED, "float", 0.30,
@@ -447,6 +464,17 @@ SPECS: tuple[ParamSpec, ...] = (
         "firered.max_cue_chars", "单条最多字数", FIRERED, "int", 14,
         group="断句与字幕", minimum=8, maximum=35, step=1, config_field="max_cue_chars",
         help="与 SenseVoice 同口径：14 字对齐参考片作者节奏，切点优先标点/停顿/词首。",
+    ),
+    ParamSpec(
+        "firered.use_forced_aligner", "强制逐字对齐 (Qwen3)", FIRERED, "bool", True,
+        group="断句与字幕", config_field="use_forced_aligner",
+        help="用 Qwen3-ForcedAligner-0.6B（约 1.85 GB，MPS 加速）为 FireRed 输出毫秒级逐字/词时间戳，"
+        "解决无原生时间戳导致的卡点漂移；未下载时自动拉取，离线或异常自动回退能量对齐。",
+    ),
+    ParamSpec(
+        "firered.strip_trailing_punc", "去除句末标点（短视频）", FIRERED, "bool", False,
+        group="断句与字幕", config_field="strip_trailing_punc",
+        help="短视频/口播排版模式：去掉每条字幕末尾的逗号、句号和顿号（保留问号与感叹号）。",
     ),
     ParamSpec(
         "firered.energy_align", "能量对齐（无时间戳时）", FIRERED, "bool", True,

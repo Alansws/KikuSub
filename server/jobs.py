@@ -605,30 +605,49 @@ class JobManager:
         )
 
     def _run_asset_download(self, job: JobRecord, asset_key: str) -> None:
-        from core import vad
+        from core import forced_aligner, vad
 
-        if asset_key != vad.WHISPERSEG_KEY:
-            job.status = "error"
-            job.error = f"未知可选资产：{asset_key}"
-            job.finished_at = time.time()
-            self._emit(job, {"type": "error", "message": job.error, "job": job.snapshot()})
-            self._registry.finish(job.token)
+        if asset_key == vad.WHISPERSEG_KEY:
+            asset = vad.whisperseg_asset()
+            directory = Path(asset["model_dir"])
+            self._run_fetch(
+                job,
+                result_field="asset",
+                result_value=asset_key,
+                directory=directory,
+                approx_bytes=int(asset["approx_bytes"]),
+                unit="MB",
+                label="切分器",
+                ensure=lambda cb: vad.ensure_whisperseg(progress_cb=cb),
+                installed=lambda: vad.whisperseg_ready(directory),
+                size_fn=lambda: vad._dir_bytes(directory),
+                log_label=f"asset={asset_key}",
+            )
             return
-        asset = vad.whisperseg_asset()
-        directory = Path(asset["model_dir"])
-        self._run_fetch(
-            job,
-            result_field="asset",
-            result_value=asset_key,
-            directory=directory,
-            approx_bytes=int(asset["approx_bytes"]),
-            unit="MB",
-            label="切分器",
-            ensure=lambda cb: vad.ensure_whisperseg(progress_cb=cb),
-            installed=lambda: vad.whisperseg_ready(directory),
-            size_fn=lambda: vad._dir_bytes(directory),
-            log_label=f"asset={asset_key}",
-        )
+
+        if asset_key == forced_aligner.ALIGNER_KEY:
+            asset = forced_aligner.aligner_asset()
+            directory = Path(asset["model_dir"])
+            self._run_fetch(
+                job,
+                result_field="asset",
+                result_value=asset_key,
+                directory=directory,
+                approx_bytes=int(asset["approx_bytes"]),
+                unit="GB",
+                label="对齐模型",
+                ensure=lambda cb: forced_aligner.ensure_aligner(progress_cb=cb),
+                installed=lambda: forced_aligner.aligner_ready(directory),
+                size_fn=lambda: forced_aligner._dir_bytes(directory),
+                log_label=f"asset={asset_key}",
+            )
+            return
+
+        job.status = "error"
+        job.error = f"未知可选资产：{asset_key}"
+        job.finished_at = time.time()
+        self._emit(job, {"type": "error", "message": job.error, "job": job.snapshot()})
+        self._registry.finish(job.token)
 
     def _run_fetch(
         self,

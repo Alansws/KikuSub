@@ -1,5 +1,6 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
+  import { MacButton } from './ui';
   import { resetParams, setParam, tuning } from '../lib/store.svelte';
   import type { ParamSpec } from '../lib/api';
 
@@ -8,11 +9,6 @@
   const entry = $derived(tuning.schema?.find((e) => e.key === engine) ?? null);
   const values = $derived(tuning.values[engine] ?? {});
 
-  /**
-   * 当前引擎的「兄弟枚举」值（现在是 VAD 切分器）。参数规格表可以声明
-   * `backend_only` / `backend_notes` / `backend_recommended`，都按这个值生效；
-   * 前端不另写一份「哪些参数只对 Silero 生效」。
-   */
   const backendValue = $derived.by(() => {
     const all = (entry?.groups ?? []).flatMap((group) => group.params ?? []);
     const spec = all.find((item) => item.key === `${engine}.vad_backend`);
@@ -54,13 +50,13 @@
 <div class="panel">
   <div class="head">
     <span title="调小更灵敏、更容易切碎；调大更稳健、更容易吞掉短音">可调参数</span>
-    <button class="btn ghost small" onclick={() => resetParams(engine)}>
+    <MacButton variant="ghost" size="sm" onclick={() => resetParams(engine)}>
       <Icon name="undo" size={11} />恢复默认
-    </button>
+    </MacButton>
   </div>
 
   {#if !entry}
-    <div class="empty">参数加载中…</div>
+    <div class="param-empty">参数加载中…</div>
   {:else}
     {#each entry.groups as group (group.group)}
       <div class="group">
@@ -136,13 +132,14 @@
                   <div class="calib">
                     <span>{note}</span>
                     {#if recommended !== null && Math.abs(Number(value) - recommended) >= 0.001}
-                      <button
-                        class="btn tiny ghost"
+                      <MacButton
+                        variant="ghost"
+                        size="sm"
                         title={`把 ${spec.label} 设为 ${recommended}（当前切分器的标定推荐值）`}
                         onclick={() => setParam(engine, spec.key, recommended)}
                       >
                         采用
-                      </button>
+                      </MacButton>
                     {:else}
                       <span class="calib-ok">已是推荐值</span>
                     {/if}
@@ -165,39 +162,23 @@
     min-height: 0;
     overflow-y: auto;
     padding-right: var(--sp-1);
-    /* 右栏被左栏挤窄时（1180 窗口 ≈ 370px），两列会把切分器下拉压到只剩
-       「WhisperSeg（推荐」；按容器宽度退回单列，选择器永远完整可读。 */
     container-type: inline-size;
   }
 
-
   .head {
     display: flex;
-    align-items: baseline;
+    align-items: center;
+    justify-content: space-between;
     gap: 10px;
     font-size: 12.5px;
     font-weight: 600;
-  }
-  .head .hint {
-    font-weight: 400;
-    font-size: 12px;
-    color: var(--text-3);
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .small {
-    height: 22px;
-    font-size: 12px;
-    padding: 0 var(--sp-2);
+    color: var(--ink);
   }
 
   .group-title {
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 600;
-    color: var(--text-3);
+    color: var(--ink-3);
     margin-bottom: 6px;
     letter-spacing: 0.02em;
   }
@@ -208,15 +189,11 @@
     gap: var(--sp-2) 18px;
   }
 
-  /* 抽屉拉满时 1040px 宽，三列能把 18 个参数压到 8 行、不再需要额外滚动；
-     窗口变窄时退回两列 / 单列，选择器与滑块始终完整可读。 */
   @container (max-width: 900px) {
     .grid {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
-
-  /* 放在 .grid 之后：容器查询不提升优先级，写前面会被上面的列定义盖掉。 */
   @container (max-width: 620px) {
     .grid {
       grid-template-columns: minmax(0, 1fr);
@@ -232,20 +209,25 @@
     padding: 0 2px;
     min-width: 0;
   }
-  /* 「WhisperSeg（推荐）」约 130px：卡片右栏单格 ~360px，给 200px 上限既放得下
-     又不挤压左侧标签；旧值 110px 会把文案截成「WhisperSeg (:」。 */
   .select-row select {
+    appearance: none;
     font: inherit;
     font-size: 12px;
-    color: var(--text);
-    background: var(--fill-strong);
-    border: 0;
-    border-radius: 5px;
-    padding: 3px 6px;
+    color: var(--ink);
+    background-color: var(--well);
+    border: 0.5px solid var(--line);
+    border-radius: var(--rad-control);
+    padding: 0 22px 0 var(--sp-2);
+    height: 24px;
     flex: 0 1 auto;
     min-width: 128px;
     max-width: 200px;
     width: 200px;
+    background-image: linear-gradient(45deg, transparent 50%, var(--ink-3) 50%),
+      linear-gradient(135deg, var(--ink-3) 50%, transparent 50%);
+    background-position: calc(100% - 12px) 10px, calc(100% - 8px) 10px;
+    background-size: 4px 4px, 4px 4px;
+    background-repeat: no-repeat;
   }
 
   .switch-row {
@@ -259,7 +241,7 @@
 
   .label {
     font-size: 12.5px;
-    color: var(--text);
+    color: var(--ink);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -269,14 +251,12 @@
   .scope-tag {
     font-style: normal;
     font-size: 10.5px;
-    color: var(--text-3);
+    color: var(--ink-3);
     margin-left: var(--sp-1);
   }
-  .scoped-out .label {
-    color: var(--text-3);
-  }
+  .scoped-out .label,
   .scoped-out .value {
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .scoped-out select,
   .scoped-out input,
@@ -294,17 +274,12 @@
     flex-wrap: wrap;
     font-size: 11px;
     line-height: 1.45;
-    color: var(--text-3);
+    color: var(--ink-3);
     margin-top: 1px;
     text-wrap: pretty;
   }
   .calib-ok {
     color: var(--success);
-  }
-  .calib .btn.tiny {
-    height: 18px;
-    padding: 0 6px;
-    font-size: 11px;
   }
 
   .switch {
@@ -312,14 +287,14 @@
     border: 0;
     width: 32px;
     height: 19px;
-    border-radius: 8px;
-    background: var(--fill-strong);
+    border-radius: var(--rad-pill);
+    background: var(--well-hover);
     padding: 2px;
     flex: 0 0 32px;
-    transition: background var(--dur) var(--ease);
+    transition: background var(--dur-fast) var(--ease);
   }
   .switch.on {
-    background: var(--control-on);
+    background: var(--accent);
   }
   .switch .knob {
     display: block;
@@ -328,7 +303,7 @@
     border-radius: 50%;
     background: #fff;
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
-    transition: transform var(--dur) var(--ease);
+    transition: transform var(--dur-fast) var(--ease);
   }
   .switch.on .knob {
     transform: translateX(13px);
@@ -348,14 +323,12 @@
     gap: var(--sp-2);
   }
   .value {
-    font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+    font-family: var(--font-mono);
     font-size: 12px;
-    color: var(--text-2);
+    color: var(--ink-2);
     font-variant-numeric: tabular-nums;
   }
 
-  /* 轨道必须画在 runnable-track 上：只给 input 设背景的话，
-     thumb 一撑高轨道就被盖住了（第一版就是这么翻车的）。 */
   input[type='range'] {
     appearance: none;
     width: 100%;
@@ -364,8 +337,6 @@
     outline: none;
     margin: 2px 0 0;
   }
-  /* 滑块底槽是**下沉暗槽**（--well），不是一层 9% 白的提亮：
-     暗色里往白里提会读成「浮起来的一条杠」，与 FCP 的凹槽正好相反。 */
   input[type='range']::-webkit-slider-runnable-track {
     height: 3px;
     border-radius: 2px;
@@ -389,11 +360,11 @@
     box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
   }
   input[type='range']:disabled::-webkit-slider-thumb {
-    background: var(--text-3);
+    background: var(--ink-3);
   }
 
-  .empty {
-    color: var(--text-3);
+  .param-empty {
+    color: var(--ink-3);
     font-size: 12px;
   }
 </style>

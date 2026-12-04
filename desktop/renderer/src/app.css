@@ -4,11 +4,11 @@
    世界只借四件事：字体、色板、密度、一个签名动作（cue margin）。
    导航与控件仍是 macOS 标准件；见根目录 DESIGN.md。
 
-   **两套明暗 × 六套色板，彼此正交**：
+   **两套明暗 × 四套色板，彼此正交**：
    `html[data-theme]` 只承载**解析后**的 light / dark（偏好 auto / light / dark
    在 store 里解析，见 lib/themes.ts）；`html[data-palette]` 承载皮肤色板
-   （cobalt / nord / rose-pine / everforest / catppuccin / cinema-amber，默认
-   cobalt）。明朝不是第三套配色，只换 `--font-cue`，挂在
+   （cobalt / rose-pine / everforest / cinema-amber，默认 cobalt）。
+   明朝不是第三套配色，只换 `--font-cue`，挂在
    `html[data-cue-font='mincho']` 上。加色板只写 CSS 基色块 + 注册表一条，
    组件不写主题分支。
 
@@ -43,15 +43,21 @@
      也能渲染出明朝那一张，不能读当前的 --font-cue */
   --font-cue-mincho: 'Hiragino Mincho ProN', 'Yu Mincho', 'Noto Serif JP', 'Songti SC', serif;
 
-  /* ---------- 字阶（DESIGN.md §Typography） ---------- */
-  --fs-display: 22px;
-  --lh-display: 30px;
+  /* ---------- 字阶（DESIGN.md §3.2） ---------- */
+  --fs-display: 20px;
+  --lh-display: 28px;
+  --fs-section: 13px;
+  --lh-section: 18px;
   --fs-heading: 15px;
   --lh-heading: 22px;
   --fs-body: 13px;
   --lh-body: 19px;
   --fs-ui: 13px;
   --lh-ui: 18px;
+  --fs-cue: 13.5px;
+  --lh-cue: 20px;
+  --fs-cue-inspector: 19px;
+  --lh-cue-inspector: 28px;
   --fs-label: 11px;
   --lh-label: 16px;
   --fs-mono: 11px;
@@ -72,21 +78,26 @@
   --sp-12: 48px;
   --sp-16: 64px;
 
-  /* ---------- 圆角：3 记号 / 5 控件 / 7 面板表 / 10 窗口画面 ---------- */
-  --rad-control: 5px;
-  --rad-card: 7px;
+  /* ---------- 圆角（DESIGN.md §3.3）：4 微标 / 6 控件 / 7 凹槽 / 10 卡片 / 12 浮窗 / 999 胶囊 ---------- */
+  --rad-xs: 4px;
+  --rad-control: 6px;
+  --rad-seg: 7px;
+  --rad-card: 10px;
+  --rad-sheet: 12px;
+  --rad-pill: 999px;
   --rad-panel: 10px;
   --rad-tab: 6px;
-  --rad-inset: 8px;
+  --rad-inset: 10px;
   --rad-hero: 10px;
   --rad-shot: 4px;
 
-  /* ---------- 骨架几何 ---------- */
-  --topbar-h: 44px;
+  /* ---------- 骨架几何（DESIGN.md §2 / §4） ---------- */
+  --topbar-h: 48px;
   --statusbar-h: 24px;
-  --sidebar-w: 232px;
-  --sb-collapsed-w: 52px;
-  --sb-rail-w: var(--sb-collapsed-w);
+  --sidebar-w: 220px;
+  --sidebar-collapsed-w: 52px;
+  --sb-collapsed-w: var(--sidebar-collapsed-w);
+  --sb-rail-w: var(--sidebar-collapsed-w);
   /* 检查器整列宽度。DESIGN.md 的 388 属于「舞台行」版布局（视频与检查器并排、
      表格通栏）；当前外壳把检查器放成整列，40px 的差价要从字幕列里出，
      1080 最小窗口会把它压到 124px，所以按实测的 348 冻结。 */
@@ -119,37 +130,40 @@
                                           "跟随系统"解析出的结果，语义不变）
        html[data-palette='cobalt' | … ]   只回答"皮肤色板"（默认 cobalt）
 
-     1) 基色 = cobalt（:root 浅色 / html[data-theme='dark'] 深色），数值与第一阶段
-        封板值逐字一致；
-     2) 其余 5 套色板只在 `html[data-palette='…'][data-theme='…']` 里覆写**基色**
-        （canvas / paper / surface / raise / well / ink / rule / accent）；
+     1) 基色 = cobalt（:root 浅色 / html[data-theme='dark'] 深色），为默认「晴海钴蓝」；
+     2) 其余 3 套色板只在 `html[data-palette='…'][data-theme='…']` 里覆写**基色**
+        （canvas / paper / surface / raise / well / input-bg / ink / rule / accent* / wave*）；
      3) 所有派生令牌（铬件、发丝线、选中洗色、暗槽边线、cue 轨道）都在下面用
         color-mix(var(...)) 计算一次，色板换基色即自动接管，组件不写主题分支。
 
      —— 加一套色板 = 一个 [data-palette] × 两个明暗块 + themes.ts 注册表一条。
      ============================================================ */
 
-  /* ---------- 1. 基色：cobalt 浅色（第一阶段封板值） ---------- */
-  --canvas: #ffffff;
-  --paper: #f5f5f7;
-  --raise: #ffffff;
+  /* ---------- 1. 基色：cobalt 晴海钴蓝 · 浅色（DESIGN.md §2.1） ---------- */
+  --canvas: #f5f5f7;
+  --paper: #efeff2;
   --surface: #ffffff;
-  --well: #f2f2f7;
-  --well-hover: #eaeaef;
-  --ink: #15191c;
-  --ink-2: #4b4b52;
-  --ink-3: #55555c;
-  --rule: #e2e2e7;
-  --accent: #295ce6;
-  --accent-hover: #1e4ed8;
-  --accent-text: #2453d4;
-  --danger: #b8412f;
-  --warn: #7e5416;
-  --success: #356b52;
-  --bg-inspector: #fbfbfd;
-  --stage: #ededf0;
-  --stage-bg: #ededf0;
-  --wave: #8a8a90;
+  --raise: #ffffff;
+  --raise-hover: color-mix(in srgb, var(--raise) 96%, var(--ink));
+  --well: #e6e7ec;
+  --well-hover: #dcdee5;
+  --input-bg: #fafbfd;
+  --ink: #1d1d1f;
+  --ink-2: #515154;
+  --ink-3: #646469;
+  --rule: #e2e4ea;
+  --accent: #2f6dd8;
+  --accent-hover: #255bc0;
+  --accent-ui: #2f6dd8;
+  --accent-text: #2356b3;
+  --danger: #c43828;
+  --warn: #8a5a12;
+  --success: #247052;
+  --bg-inspector: #f5f5f7;
+  --stage: #141416;
+  --stage-bg: #141416;
+  --wave: #8d94a1;
+  --wave-played: #3e78dc;
 
   /* ---------- 2. 明暗方向参数（派生令牌只读这一组） ----------
      亮色从黑墨里洗色、暗色从白墨里洗色；两套的 alpha 分开定，
@@ -158,27 +172,31 @@
   --chrome-toolbar-a: 90%;
   --chrome-status-a: 94%;
   --chrome-sidebar-a: 74%;
-  --line-a: 13%;
-  --line-2-a: 9%;
+  --line-a: 12%;
+  --line-2-a: 7%;
   --fill-a: 5%;
   --fill-strong-a: 9%;
   --row-hover-a: 3.5%;
   --well-line-a: 14%;
   --btn-line-hover-a: 24%;
-  --accent-soft-color: var(--accent);
-  --accent-soft-a: 8%;
-  --accent-ring-color: var(--accent);
+  --sb-active-bg: color-mix(in srgb, var(--accent-ui) 11%, transparent);
+  --accent-soft-color: var(--accent-ui);
+  --accent-soft-a: 8.5%;
+  --accent-ring-color: var(--accent-ui);
   --accent-ring-a: 45%;
-  --accent-line-color: var(--accent);
+  --accent-line-color: var(--accent-ui);
   --accent-line-a: 34%;
-  --cue-edge-color: var(--accent);
+  --cue-edge-color: var(--accent-ui);
+  --input-bg-hover: color-mix(in srgb, var(--input-bg) 50%, var(--raise));
+  --input-bg-focus: var(--raise);
+  --input-shadow: inset 0 0.5px 1px rgba(0, 0, 0, 0.04);
   --cue-lane-a: 5%;
   --cue-wash-a: 3%;
   --cue-block-a: 14%;
   --cue-block-hover-a: 24%;
   --cue-active-a: 88%;
   --cue-edge-a: 92%;
-  --stage-line-a: 52%;
+  --stage-line-a: 38%;
   --stage-frame-a: 16%;
   --scroll-thumb-a: 18%;
   --scroll-thumb-hover-a: 30%;
@@ -191,8 +209,7 @@
   --success-soft-a: 10%;
 
   /* ---------- 3. 窗口铬件：从当前 --paper 派生 ----------
-     不再写死 rgba(245,245,247,…) / rgba(29,29,31,…)：色板一换，铬件跟着走，
-     而"半透明叠在 macOS vibrancy 上"的语法保持原样。 */
+     色板一换，铬件跟着走，"半透明叠在 macOS vibrancy 上"的语法保持不变。 */
   --bg-toolbar: color-mix(in srgb, var(--paper) var(--chrome-toolbar-a), transparent);
   --bg-status: color-mix(in srgb, var(--paper) var(--chrome-status-a), transparent);
   --bg-sidebar: color-mix(in srgb, var(--paper) var(--chrome-sidebar-a), transparent);
@@ -209,14 +226,12 @@
   --row-hover: color-mix(in srgb, var(--neutral-wash) var(--row-hover-a), transparent);
   --well-focus: var(--raise);
 
-  /* ---------- 5. 按钮 / 抬升层 ----------
-     亮色的"键"是一块纸（--raise），暗色是再上一阶的 --raise；边线一律走
-     --well-line 的同一档，所以任意色板下"白键落在白台面上"仍有形状。 */
-  --raise-hover: #ffffff;
+  /* ---------- 5. 按钮 / 抬升层 ---------- */
   --raise-bevel: none;
+  --surface-bevel: none;
   --raise-seam: color-mix(in srgb, var(--neutral-wash) 12%, transparent);
-  --btn-bg: var(--well);
-  --btn-bg-hover: var(--well-hover);
+  --btn-bg: var(--raise);
+  --btn-bg-hover: var(--raise-hover);
   --btn-line: var(--well-line);
   --btn-line-hover: color-mix(in srgb, var(--neutral-wash) var(--btn-line-hover-a), transparent);
   --btn-primary-bg: var(--accent);
@@ -253,10 +268,24 @@
   --separator: var(--line);
   --separator-soft: var(--line-2);
 
-  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.16), 0 1px 0 rgba(255, 255, 255, 0.7);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
+  --shadow-seg: 0 1px 2px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+  --shadow-btn: 0 0.5px 1px rgba(0, 0, 0, 0.08), inset 0 0.5px 0 rgba(255, 255, 255, 0.8);
+  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.16), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
   --shadow-video: 0 10px 28px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.06);
-  --shadow-btn: none;
-  --shadow-seg: none;
+
+  /* ---------- 6b. 专用语义 Token（Diff 与毛玻璃 HUD，DESIGN.md §2.3） ---------- */
+  --diff-del-bg: rgba(201, 59, 43, 0.11);
+  --diff-del-ink: var(--danger);
+  --diff-ins-bg: rgba(42, 111, 78, 0.12);
+  --diff-ins-ink: var(--success);
+  --diff-mod-gutter: #d97706;
+  --hud-bg: rgba(28, 28, 32, 0.84);
+  --hud-border: rgba(255, 255, 255, 0.14);
+  --hud-ink: #f5f5f7;
+  --hud-ink-2: color-mix(in srgb, var(--hud-ink) 72%, transparent);
+  --hud-blur: saturate(180%) blur(20px);
+  --hud-shadow: 0 8px 28px rgba(0, 0, 0, 0.32);
 
   --scroll-thumb: color-mix(in srgb, var(--neutral-wash) var(--scroll-thumb-a), transparent);
   --scroll-thumb-hover: color-mix(
@@ -272,9 +301,9 @@
   --scrim: rgba(0, 0, 0, 0.22);
   --scrim-soft: rgba(0, 0, 0, 0.14);
 
-  /* ---------- 7. 监看舞台 ---------- */
-  --stage-line: color-mix(in srgb, var(--neutral-wash) var(--stage-line-a), transparent);
-  --stage-frame: color-mix(in srgb, var(--neutral-wash) var(--stage-frame-a), transparent);
+  /* ---------- 7. 监看舞台（Light/Dark 强制暗室舞台） ---------- */
+  --stage-line: color-mix(in srgb, #ffffff var(--stage-line-a), transparent);
+  --stage-frame: color-mix(in srgb, #ffffff var(--stage-frame-a), transparent);
 
   /* ---------- 8. 核对台轨道与 cue 记号 ---------- */
   --cue-lane: color-mix(in srgb, var(--neutral-wash) var(--cue-lane-a), transparent);
@@ -285,16 +314,16 @@
     var(--neutral-wash) var(--cue-block-hover-a),
     transparent
   );
-  --cue-block-active: color-mix(in srgb, var(--accent) var(--cue-active-a), transparent);
+  --cue-block-active: color-mix(in srgb, var(--accent-ui) var(--cue-active-a), transparent);
   --cue-edge: color-mix(in srgb, var(--cue-edge-color) var(--cue-edge-a), transparent);
 
-  /* ---------- 9. 设置页（分段 / Bento / 占用条 / Inset） ---------- */
-  --seg-track: color-mix(in srgb, #000000 var(--seg-track-a), transparent);
-  --seg-thumb: var(--accent-soft);
-  --seg-thumb-ring: var(--accent-line);
-  --seg-thumb-shadow: inset 0 0 0 1px var(--accent-line);
-  --seg-ink: var(--text-2);
-  --seg-ink-on: var(--accent-text);
+  /* ---------- 9. 分段 / Bento / 占用条 / Inset ---------- */
+  --seg-track: var(--well);
+  --seg-thumb: var(--raise);
+  --seg-thumb-ring: transparent;
+  --seg-thumb-shadow: var(--shadow-seg);
+  --seg-ink: var(--ink-2);
+  --seg-ink-on: var(--ink);
 
   --bento-bg: var(--well);
   --bento-border: transparent;
@@ -315,14 +344,14 @@
   --meter-muted: color-mix(in srgb, var(--neutral-wash) var(--meter-muted-a), transparent);
   --meter-gap: var(--raise);
 
-  --inset-bg: var(--well);
+  --inset-bg: var(--surface);
   --inset-line: var(--line-2);
   --bg-inset: var(--inset-bg);
   --switch-knob: #ffffff;
 }
 
 /* ============================================================
-   2. cobalt 深色：纯中性炭黑 + 下沉暗槽（第一阶段封板值）
+   2. cobalt 深色：纯中性炭黑 + 下沉暗槽（DESIGN.md §2.2）
    ============================================================ */
 html[data-theme='dark'] {
   color-scheme: dark;
@@ -330,44 +359,52 @@ html[data-theme='dark'] {
   --stage: #0c0c0e;
   --canvas: #161618;
   --paper: #1d1d1f;
-  --surface: #242427;
-  --raise: #313135;
-  --raise-hover: #3a3a3f;
-  --well: #121214;
-  --well-hover: #1a1a1d;
-  --ink: #ededef;
-  --ink-2: #b9b9bf;
-  --ink-3: #a0a0a6;
-  --rule: #303034;
-  --accent: #3467eb;
-  --accent-hover: #3b6dee;
-  --accent-text: #6b96ff;
-  --danger: #e5776a;
-  --warn: #d6a460;
-  --success: #74b493;
-  --bg-inspector: var(--paper);
+  --surface: #222226;
+  --raise: #2e2e33;
+  --raise-hover: #38383e;
+  --well: #101012;
+  --well-hover: #18181b;
+  --input-bg: #18181b;
+  --input-bg-hover: color-mix(in srgb, var(--input-bg) 96%, var(--ink));
+  --input-bg-focus: color-mix(in srgb, var(--input-bg) 94%, var(--ink));
+  --input-shadow: inset 0 1px 1.5px rgba(0, 0, 0, 0.22);
+  --ink: #f5f5f7;
+  --ink-2: #a1a1a6;
+  --ink-3: #8a8a8f;
+  --rule: #2e2e33;
+  --accent: #3564b8;
+  --accent-hover: #3e70c7;
+  --accent-ui: #6495e8;
+  --accent-text: #8eb6f5;
+  --danger: #f07366;
+  --warn: #dda859;
+  --success: #6bc094;
+  --bg-inspector: #1c1c1f;
   --stage-bg: var(--stage);
-  --wave: #8e8e94;
+  --wave: #525866;
+  --wave-played: #4e7fd1;
 
   /* 暗色从白墨里洗色；凹陷边线抬到 13% 白才勾得出槽口。 */
   --neutral-wash: #ffffff;
-  --line-2-a: 7.5%;
+  --line-a: 12%;
+  --line-2-a: 7%;
   --well-line-a: 13%;
-  --accent-soft-color: var(--accent);
-  --accent-soft-a: 16%;
-  --accent-ring-color: var(--accent-text);
+  --sb-active-bg: color-mix(in srgb, var(--accent-ui) 18%, transparent);
+  --accent-soft-color: var(--accent-ui);
+  --accent-soft-a: 14%;
+  --accent-ring-color: var(--accent-ui);
   --accent-ring-a: 55%;
-  --accent-line-color: var(--accent-text);
+  --accent-line-color: var(--accent-ui);
   --accent-line-a: 42%;
-  --cue-edge-color: var(--accent-text);
+  --cue-edge-color: var(--accent-ui);
   --cue-lane-a: 6%;
   --cue-wash-a: 3.5%;
   --cue-block-a: 13%;
   --cue-block-hover-a: 21%;
-  --cue-active-a: 90%;
+  --cue-active-a: 82%;
   --cue-edge-a: 95%;
-  --stage-line-a: 34%;
-  --stage-frame-a: 10%;
+  --stage-line-a: 38%;
+  --stage-frame-a: 16%;
   --seg-track-a: 34%;
   --meter-track-a: 8%;
   --meter-muted-a: 30%;
@@ -383,12 +420,21 @@ html[data-theme='dark'] {
   --btn-bg: var(--raise);
   --btn-bg-hover: var(--raise-hover);
   --raise-bevel: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --surface-bevel: inset 0 0.5px 0 rgba(255, 255, 255, 0.06);
   --raise-seam: #0e0e10;
 
+  --shadow-card: inset 0 0.5px 0 rgba(255, 255, 255, 0.06), 0 0 0 0.5px rgba(0, 0, 0, 0.28);
+  --shadow-seg: 0 1px 2px rgba(0, 0, 0, 0.36), inset 0 0.5px 0 rgba(255, 255, 255, 0.08);
+  --shadow-btn: 0 0.5px 1px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.06);
   --shadow-pop:
     0 0 0 1px var(--raise-seam), 0 14px 36px rgba(0, 0, 0, 0.62),
     inset 0 1px 0 rgba(255, 255, 255, 0.06);
   --shadow-video: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 22px 46px rgba(0, 0, 0, 0.6);
+
+  --diff-del-bg: rgba(240, 115, 102, 0.16);
+  --diff-ins-bg: rgba(107, 192, 148, 0.16);
+  --diff-mod-gutter: #f59e0b;
+
   --scroll-thumb-a: 18%;
   --scroll-thumb-hover-a: 30%;
   --hit: rgba(255, 214, 10, 0.3);
@@ -397,12 +443,13 @@ html[data-theme='dark'] {
   --scrim: rgba(0, 0, 0, 0.46);
   --scrim-soft: rgba(0, 0, 0, 0.34);
 
-  --seg-thumb-ring: var(--accent-line);
-  --seg-thumb-shadow: inset 0 0 0 1px var(--accent-line);
+  --seg-thumb-ring: transparent;
+  --seg-thumb-shadow: var(--shadow-seg);
 
   --bento-bg: var(--surface);
   --hero-bg: var(--surface);
   --meter-gap: var(--surface);
+  --inset-bg: var(--surface);
   --inset-line: var(--well-line);
 }
 
@@ -412,207 +459,151 @@ html[data-theme='dark'] {
       cobalt 不需要块（它就是上面的 :root / dark），默认零成本。
    ============================================================ */
 
-/* ---------- 北欧极夜 · Nord ---------- */
-html[data-palette='nord'][data-theme='light'] {
-  --canvas: #f7f9fc;
-  --paper: #eceff4;
-  --surface: #ffffff;
-  --raise: #ffffff;
-  --raise-hover: color-mix(in srgb, var(--raise) 96%, var(--ink));
-  --well: #e5e9f0;
-  --well-hover: #dce2ec;
-  --ink: #2e3440;
-  --ink-2: #434c5e;
-  --ink-3: #4c566a;
-  --rule: #d8dee9;
-  --accent: #456e9e;
-  --accent-hover: #395e8b;
-  --accent-text: #3b6291;
-  --bg-inspector: #f4f6fa;
-  --stage-bg: color-mix(in srgb, var(--canvas) 90%, var(--ink));
-}
-
-html[data-palette='nord'][data-theme='dark'] {
-  --stage: #1a1e26;
-  --canvas: #242933;
-  --paper: #2e3440;
-  --surface: #353c4a;
-  --raise: #434c5e;
-  --raise-hover: #4c566a;
-  --well: #1d222b;
-  --well-hover: color-mix(in srgb, var(--well) 96%, var(--ink));
-  --ink: #eceff4;
-  --ink-2: #d8dee9;
-  --ink-3: #b4c0d2;
-  --rule: #3b4252;
-  --accent: #4772a6;
-  --accent-hover: #3e6799;
-  --accent-text: #88c0d0;
-  /* Nord 的炭纸比钴蓝深色亮一档，默认朱红在 surface 上只有 4.27:1；
-     提亮 2 个色阶到 #ed8f84（paper 5.23 / surface 4.66）。 */
-  --danger: #ed8f84;
-}
-
 /* ---------- 玫瑰松木 · Rosé Pine ---------- */
 html[data-palette='rose-pine'][data-theme='light'] {
-  --canvas: #fcfafb;
-  --paper: #f5f1f3;
+  --canvas: #f8f6f7;
+  --paper: #f2eef0;
   --surface: #ffffff;
   --raise: #ffffff;
   --raise-hover: color-mix(in srgb, var(--raise) 96%, var(--ink));
-  --well: #efe9ec;
-  --well-hover: #e6dde2;
-  --ink: #1e1920;
-  --ink-2: #524956;
-  --ink-3: #6b6170;
+  --well: #eae4e7;
+  --well-hover: #e1d9dd;
+  --input-bg: #fdfbfc;
+  --ink: #201a1e;
+  --ink-2: #544a50;
+  --ink-3: #655a60;
   --rule: #e4dce0;
-  --accent: #b83b64;
-  --accent-hover: #9f2f54;
-  --accent-text: #a63259;
-  --danger: #c4364a;
-  --bg-inspector: #f9f5f7;
-  --stage-bg: color-mix(in srgb, var(--canvas) 90%, var(--ink));
+  --accent: #c23b64;
+  --accent-hover: #ab3056;
+  --accent-ui: #c9426a;
+  --accent-text: #a42d52;
+  --wave: #948b90;
+  --wave-played: #cf5277;
+  --danger: #bf3347;
+  --bg-inspector: #f8f6f7;
+  --stage-bg: color-mix(in srgb, #141416 94%, var(--ink));
 }
 
 html[data-palette='rose-pine'][data-theme='dark'] {
-  --stage: #0e0c10;
-  --canvas: #161419;
-  --paper: #1d1a21;
-  --surface: #25212a;
-  --raise: #302b36;
-  --raise-hover: #3a3442;
-  --well: #121015;
+  --stage: #0e0c0f;
+  --canvas: #171419;
+  --paper: #1d1a20;
+  --surface: #242028;
+  --raise: #302b35;
+  --raise-hover: #3a3441;
+  --well: #131015;
   --well-hover: color-mix(in srgb, var(--well) 96%, var(--ink));
-  --ink: #f0ecf2;
-  --ink-2: #beb6c4;
-  --ink-3: #9a91a1;
-  --rule: #302b36;
-  --accent: #c94c76;
-  --accent-hover: #b63f67;
-  --accent-text: #f08cae;
+  --input-bg: #1b181e;
+  --bg-inspector: #1b181e;
+  --ink: #f2edf0;
+  --ink-2: #bdb4ba;
+  --ink-3: #998f96;
+  --rule: #312c36;
+  --accent: #b53e62;
+  --accent-hover: #c4476d;
+  --accent-ui: #e87a9a;
+  --accent-text: #f29eb6;
+  --wave: #5c545a;
+  --wave-played: #cf6384;
   --danger: #f0748a;
 }
 
 /* ---------- 暮森护眼 · Everforest ---------- */
 html[data-palette='everforest'][data-theme='light'] {
-  --canvas: #f8faf8;
-  --paper: #eef2ee;
-  --surface: #fcfdfc;
-  --raise: #f6f9f6;
+  --canvas: #f5f7f6;
+  --paper: #eef2f0;
+  --surface: #fdfefe;
+  --raise: #fdfefe;
   --raise-hover: color-mix(in srgb, var(--raise) 96%, var(--ink));
-  --well: #e5ebe6;
-  --well-hover: #dbe3dd;
+  --well: #e5ece8;
+  --well-hover: #dbe4df;
+  --input-bg: #fafdfb;
   --ink: #18211c;
-  --ink-2: #46544c;
-  --ink-3: #5b6961;
-  --rule: #d6dfd8;
-  --accent: #246b50;
-  --accent-hover: #1c5841;
-  --accent-text: #1f6148;
-  --danger: #c04338;
-  --bg-inspector: #f3f6f3;
-  --stage-bg: color-mix(in srgb, var(--canvas) 90%, var(--ink));
+  --ink-2: #46544d;
+  --ink-3: #55645c;
+  --rule: #dce4e0;
+  --accent: #247a5b;
+  --accent-hover: #1d664c;
+  --accent-ui: #247a5b;
+  --accent-text: #1b5e46;
+  --wave: #8b9490;
+  --wave-played: #2e8b6a;
+  --danger: #b93d32;
+  --bg-inspector: #f5f7f6;
+  --stage-bg: color-mix(in srgb, #141416 94%, var(--ink));
 }
 
 html[data-palette='everforest'][data-theme='dark'] {
-  --stage: #0d110f;
+  --stage: #0c100e;
   --canvas: #141917;
-  --paper: #1b211e;
-  --surface: #222a26;
-  --raise: #2c3531;
+  --paper: #181e1b;
+  --surface: #202724;
+  --raise: #2b3430;
   --raise-hover: #35403b;
-  --well: #101412;
+  --well: #101513;
   --well-hover: color-mix(in srgb, var(--well) 96%, var(--ink));
-  --ink: #eaefea;
-  --ink-2: #b5c0b8;
-  --ink-3: #93a097;
+  --input-bg: #181e1c;
+  --bg-inspector: #171d1a;
+  --ink: #ebf0ed;
+  --ink-2: #b2beb7;
+  --ink-3: #8e9d95;
   --rule: #2d3732;
-  --accent: #2e8061;
-  --accent-hover: #266f53;
-  --accent-text: #6ec49c;
+  --accent: #257055;
+  --accent-hover: #2d8062;
+  --accent-ui: #5eb892;
+  --accent-text: #88d4b4;
+  --wave: #535d58;
+  --wave-played: #459e7a;
   --danger: #ec7f75;
-}
-
-/* ---------- 拿铁与摩卡 · Catppuccin ---------- */
-html[data-palette='catppuccin'][data-theme='light'] {
-  --canvas: #f7f8fc;
-  --paper: #eff1f5;
-  --surface: #ffffff;
-  --raise: #ffffff;
-  --raise-hover: color-mix(in srgb, var(--raise) 96%, var(--ink));
-  --well: #e6e9ef;
-  --well-hover: #dce0e8;
-  --ink: #4c4f69;
-  --ink-2: #5c5f77;
-  --ink-3: #63667e;
-  --rule: #dce0e8;
-  --accent: #1e66f5;
-  --accent-hover: #1755d4;
-  /* 指定文字态 #1E66F5 在 paper 上只有 4.34:1；同色相压 3 个色阶到
-     #1B61E8（paper 4.74 / canvas 5.05），11px 标签才过线。 */
-  --accent-text: #1b61e8;
-  --bg-inspector: #f4f5fa;
-  --stage-bg: color-mix(in srgb, var(--canvas) 90%, var(--ink));
-}
-
-html[data-palette='catppuccin'][data-theme='dark'] {
-  --stage: #11111b;
-  --canvas: #181825;
-  --paper: #1e1e2e;
-  --surface: #26273a;
-  --raise: #313244;
-  --raise-hover: #3b3c52;
-  --well: #13131e;
-  --well-hover: color-mix(in srgb, var(--well) 96%, var(--ink));
-  --ink: #cdd6f4;
-  --ink-2: #bac2de;
-  --ink-3: #a6adc8;
-  --rule: #313244;
-  --accent: #3b6ce2;
-  /* 指定 hover #4273EB 配白字 4.30:1；压到 #3D6DE4（4.66:1）。 */
-  --accent-hover: #3d6de4;
-  --accent-text: #89b4fa;
 }
 
 /* ---------- 暗房琥珀 · Cinema Amber ---------- */
 html[data-palette='cinema-amber'][data-theme='light'] {
-  --canvas: #f9f6ee;
-  --paper: #f0ece1;
-  --surface: #fdfbf5;
-  --raise: #faf7ef;
-  --raise-hover: #f3eee2;
-  --well: #ebe5d8;
-  --well-hover: #e1dac9;
-  --ink: #201d19;
-  --ink-2: #504a42;
-  --ink-3: #615a50;
-  --rule: #dfd8ca;
-  --accent: #b45309;
-  --accent-hover: #9a4507;
-  --accent-text: #9a4507;
+  --canvas: #f7f5f0;
+  --paper: #f1eee7;
+  --surface: #fffdf9;
+  --raise: #fffdf9;
+  --raise-hover: #f7f3ea;
+  --well: #e8e3d9;
+  --well-hover: #dfd9cc;
+  --input-bg: #fcf9f4;
+  --ink: #211d18;
+  --ink-2: #524b42;
+  --ink-3: #61594e;
+  --rule: #e2dcd0;
+  --accent: #b85512;
+  --accent-hover: #9e460d;
+  --accent-ui: #c45e18;
+  --accent-text: #98450d;
+  --wave: #96908a;
+  --wave-played: #d46f24;
   --danger: #b8332a;
-  --bg-inspector: #f5f1e7;
-  --stage-bg: color-mix(in srgb, var(--canvas) 90%, var(--ink));
+  --bg-inspector: #f7f5f0;
+  --stage-bg: color-mix(in srgb, #141416 94%, var(--ink));
 }
 
 html[data-palette='cinema-amber'][data-theme='dark'] {
-  --stage: #090908;
-  --canvas: #141413;
-  --paper: #1b1b19;
-  --surface: #232320;
-  --raise: #2e2e2a;
-  --raise-hover: #383833;
-  --well: #0f0f0e;
+  --stage: #0c0b0a;
+  --canvas: #171513;
+  --paper: #1d1a17;
+  --surface: #25211d;
+  --raise: #312c27;
+  --raise-hover: #3b352f;
+  --well: #110f0e;
   --well-hover: color-mix(in srgb, var(--well) 96%, var(--ink));
-  --ink: #ecebe6;
-  --ink-2: #b8b5ac;
-  --ink-3: #9e9b92;
-  --rule: #2e2e2a;
-  --accent: #b8590c;
-  /* 指定 hover #C66310 配白字 4.04:1；压到 #B95D0E（4.53:1）。 */
-  --accent-hover: #b95d0e;
-  --accent-text: #f59e0b;
-  --danger: #e56b63;
+  --input-bg: #1c1916;
+  --bg-inspector: #1b1815;
+  --ink: #f0ece6;
+  --ink-2: #bab3a9;
+  --ink-3: #999186;
+  --rule: #332e29;
+  --accent: #ad5212;
+  --accent-hover: #ba5a16;
+  --accent-ui: #e59a52;
+  --accent-text: #f0b87d;
+  --wave: #5e5852;
+  --wave-played: #ce833e;
+  --danger: #ec776e;
 }
 
 /* ============================================================
@@ -676,8 +667,8 @@ body {
   background: var(--bg-sidebar);
   backdrop-filter: saturate(180%) blur(24px);
   -webkit-backdrop-filter: saturate(180%) blur(24px);
-  border-right: 1px solid var(--line);
-  padding: var(--sp-2) var(--sp-2) var(--sp-2);
+  border-right: 0.5px solid var(--line);
+  padding: var(--sp-3) var(--sp-2) var(--sp-3);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -754,7 +745,7 @@ body {
   gap: 6px;
   cursor: default;
   background: var(--btn-bg);
-  box-shadow: var(--raise-bevel);
+  box-shadow: var(--shadow-btn);
   color: var(--text);
   transition:
     background var(--dur) var(--ease),
@@ -841,14 +832,13 @@ body {
   font-weight: 600;
 }
 
-/* 分段：macOS HIG 语法——灰槽里的纯白凸起胶囊 + 极轻投影 + 深墨文字。
-   蓝色只留给主操作、单选圆点与最关键的指示器，不再往槽里涂半透明蓝。 */
+/* 分段：macOS HIG 物理凹槽语法（DESIGN.md §4.3） */
 .seg {
   display: inline-flex;
   padding: 2px;
   background: var(--seg-track);
-  border: 1px solid var(--line-2);
-  border-radius: var(--rad-control);
+  border: 0;
+  border-radius: var(--rad-seg);
   gap: 2px;
   height: var(--seg-h);
 }
@@ -860,8 +850,8 @@ body {
   font: inherit;
   font-size: 12.5px;
   padding: 0 10px;
-  height: 22px;
-  border-radius: 3px;
+  height: 24px;
+  border-radius: 5px;
   cursor: default;
   transition:
     background var(--dur) var(--ease),
@@ -876,7 +866,7 @@ body {
   background: var(--seg-thumb);
   color: var(--seg-ink-on);
   box-shadow: var(--seg-thumb-shadow);
-  font-weight: 600;
+  font-weight: 550;
 }
 .seg button:disabled {
   opacity: 0.42;
@@ -911,11 +901,9 @@ body {
 .field {
   height: var(--ctl-h-lg);
   border-radius: var(--rad-control);
-  /* 输入区是**下沉的暗槽**：暗色 #121214 + 0.13 白细边（FCP 的凹槽就是这个
-     关系——比周围更黑、靠一道细边勾出形状）。浅色是 #F2F2F7 + 0.14 黑细边，
-     落在纸白台面上才看得见「这里可以输入」，而不是一块与背景同色的灰。 */
   border: 1px solid var(--well-line);
-  background: var(--well);
+  background: var(--input-bg);
+  box-shadow: var(--input-shadow);
   display: flex;
   align-items: center;
   padding: 0 9px;
@@ -923,15 +911,16 @@ body {
   color: var(--text);
   gap: 6px;
   transition:
+    background var(--dur) var(--ease),
     border-color var(--dur) var(--ease),
     box-shadow var(--dur) var(--ease);
 }
 .field:hover {
-  background: var(--well-hover);
+  background: var(--input-bg-hover);
 }
 .field:focus-within {
-  background: var(--well-focus);
-  border-color: var(--accent);
+  background: var(--input-bg-focus);
+  border-color: var(--accent-ui);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 .field input {
@@ -980,12 +969,12 @@ body {
   letter-spacing: -0.01em;
 }
 
-/* 面板：台面上一块凹陷的说明区，不是「白框」。
-   2026-11-26：卡片语法只用于浮层（popover / 对话框）；页内分区不再用卡片。 */
+/* 面板：台面上托起的圆角浮层卡 */
 .card {
-  background: var(--well);
+  background: var(--surface);
   border: 0;
   border-radius: var(--rad-card);
+  box-shadow: var(--shadow-card);
   padding: 14px var(--sp-4);
 }
 
@@ -1151,13 +1140,17 @@ body {
   padding: 0 var(--sp-2);
   border: 1px solid var(--well-line);
   border-radius: var(--rad-control);
-  background: var(--well);
+  background: var(--input-bg);
+  box-shadow: var(--input-shadow);
   color: var(--text);
   outline: none;
 }
+.ai-input:hover {
+  background: var(--input-bg-hover);
+}
 .ai-input:focus {
-  background: var(--well-focus);
-  border-color: var(--accent);
+  background: var(--input-bg-focus);
+  border-color: var(--accent-ui);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 .ai-input.mono {
@@ -1321,7 +1314,7 @@ progress {
 input,
 textarea,
 [contenteditable='true'] {
-  caret-color: var(--accent);
+  caret-color: var(--accent-ui);
 }
 
 /* 键盘焦点必须看得见（鼠标点击不显示） */
@@ -1392,7 +1385,13 @@ textarea,
   .hist-panel,
   .sel-bar,
   .meta-sec,
-  .card-in {
+  .card-in,
+  .ui-pop,
+  .ui-sheet,
+  .ui-pill,
+  .ui-tip,
+  .ui-drop,
+  .pref-window {
     animation: none !important;
     opacity: 1 !important;
     transform: none !important;

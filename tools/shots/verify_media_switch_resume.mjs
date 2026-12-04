@@ -41,7 +41,7 @@ const EVAL = String.raw`
     if (!(await until(() => document.querySelectorAll('.row').length >= 2))) {
       return JSON.stringify({ error: '影片 A 核对台未落地' });
     }
-    const modeBtns = [...document.querySelectorAll('.display-row .seg button')];
+    const modeBtns = [...document.querySelectorAll('.display-row .ui-seg-item')];
     const bothBtn = modeBtns.find((b) => b.textContent?.trim() === '双语');
     bothBtn?.click();
     await sleep(150);
@@ -53,7 +53,7 @@ const EVAL = String.raw`
     setter.call(srcTa, 'よう、久しぶり（已精校）');
     srcTa.dispatchEvent(new Event('input', { bubbles: true }));
     await sleep(60);
-    const commitBtn = document.querySelector('.edit-row .btn.primary.commit');
+    const commitBtn = document.querySelector('.commit');
     commitBtn?.click();
     await until(() => document.querySelector('.row .c-text .line')?.textContent?.includes('已精校'));
     await sleep(60);
@@ -85,7 +85,7 @@ const EVAL = String.raw`
     }
     const rowB = [...document.querySelectorAll('.recent-main')].find((el) => el.textContent?.includes('film_b.mp4'));
     rowB?.click();
-    await until(() => document.querySelector('.tb-title')?.textContent?.includes('film_b.mp4'));
+    await until(() => document.querySelector('.doc-title')?.textContent?.includes('film_b.mp4'));
     await sleep(400);
     const filmB_cues = document.querySelectorAll('.row').length;
 
@@ -108,8 +108,8 @@ const EVAL = String.raw`
 
     const restoredText = document.querySelector('.row .c-text .line')?.textContent?.trim() || '';
     const restoredTr = document.querySelector('.row .c-text .line.sub')?.textContent?.trim() || '';
-    const activeMode = [...document.querySelectorAll('.display-row .seg button')]
-      .find((b) => b.classList.contains('on'))
+    const activeMode = [...document.querySelectorAll('.display-row .ui-seg-item')]
+      .find((b) => b.classList.contains('active'))
       ?.textContent?.trim() || '';
 
     // 停在导入页截一张最近打开进度摘要图

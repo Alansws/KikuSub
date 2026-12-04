@@ -65,7 +65,7 @@ const EVAL = String.raw`
     // 红绿灯的几何由主进程 trafficLightPosition 决定（原生绘制，DOM 读不到）。
     // 这里用同一份常量反算，不写死 87：改了窗口参数必须改这里，脚本会红。
     const TL_X = 19;
-    const TL_Y = 16;
+    const TL_Y = 18;
     const TL_W = 3 * 12 + 2 * 8; // 三颗 12px 灯 + 两个 8px 间距 = 52
     const TL_H = 12;
     const TL_RIGHT = TL_X + TL_W;
@@ -102,6 +102,12 @@ const EVAL = String.raw`
         return overlapsX && overlapsY;
       })(),
       titlebarBg: getComputedStyle(titlebar).backgroundColor,
+      activeSidebarBorder: (() => {
+        const node = document.querySelector('.sb-item.active');
+        if (!node) return null;
+        const st = getComputedStyle(node);
+        return { borderTopWidth: st.borderTopWidth, boxShadow: st.boxShadow };
+      })(),
       statusbarH: rect('.statusbar')?.h ?? null,
       statusbarButtons: document.querySelectorAll('.statusbar .btn').length,
     };
@@ -242,6 +248,7 @@ const EVAL = String.raw`
         labelOnWell: ratio(ink3, well),
         labelOnSurface: ratio(ink3, surface),
         accentInkPaper: ratio(accentText, paper),
+        accentInkSidebarActive: ratio(accentText, composite(token('--sb-active-bg'), paper)),
         accentInkCanvas: ratio(accentText, canvas),
         accentInkSurface: ratio(accentText, surface),
         // 兼容第一阶段的断言字段名（同一组比值，只是别名）
@@ -263,6 +270,7 @@ const EVAL = String.raw`
         wellAlpha: parseColor(wellLine).a,
         wellVsCanvas: round3(lumOf(well) - lumOf(canvas)),
         wellVsPaper: round3(lumOf(well) - lumOf(paper)),
+        paperVsCanvas: round3(lumOf(paper) - lumOf(canvas)),
         raiseVsCanvas: round3(lumOf(raise) - lumOf(canvas)),
         raiseVsSurface: round3(lumOf(raise) - lumOf(surface)),
         surfaceVsCanvas: round3(lumOf(surface) - lumOf(canvas)),
@@ -276,10 +284,10 @@ const EVAL = String.raw`
     rootEl.dataset.palette = 'cobalt';
     const themes = measure('cobalt', THEME === 'dark' ? 'dark' : 'light');
 
-    // 一次性遍历 6 套色板 × 2 个明暗（同一渲染进程内改 data 属性即可，
-    // 不必为 12 种组合各开一次 Electron）。这量的是真实计算样式，不是 CSS 文本。
+    // 一次性遍历 4 套色板 × 2 个明暗（同一渲染进程内改 data 属性即可，
+    // 不必为 8 种组合各开一次 Electron）。这量的是真实计算样式，不是 CSS 文本。
     const PALETTES = [
-      'cobalt', 'nord', 'rose-pine', 'everforest', 'catppuccin', 'cinema-amber',
+      'cobalt', 'rose-pine', 'everforest', 'cinema-amber',
     ];
     const paletteMatrix = [];
     for (const palette of PALETTES) {
@@ -377,11 +385,17 @@ const light = run(seed, 'profile-light', path.join(BASE, 'light.png'), 'light');
 
 // ---- 1) 结构：标题栏横跨整窗，侧栏从它下面开始 ----
 check('标题栏横跨整窗（x=0、宽=视口）', light.expanded.titlebar.x === 0 && light.expanded.titlebar.w === light.expanded.viewport.w, light.expanded);
-check('标题栏 44px', light.expanded.titlebar.h === 44, light.expanded.titlebar);
-check('侧栏从标题栏底边（y=44）开始', light.expanded.sidebarTop === 44, light.expanded.sidebarTop);
+check('标题栏 48px', light.expanded.titlebar.h === 48, light.expanded.titlebar);
+check('侧栏从标题栏底边（y=48）开始', light.expanded.sidebarTop === 48, light.expanded.sidebarTop);
 check('侧栏与红绿灯不重叠（结构上不可能再压到原生控件）', light.expanded.overlap === false, light.expanded);
-check('侧栏宽 232px', light.expanded.sidebarW === 232, light.expanded.sidebarW);
-check('--topbar-h 与标题栏实测一致', light.expanded.topbarH === 44, light.expanded.topbarH);
+check('侧栏宽 220px', light.expanded.sidebarW === 220, light.expanded.sidebarW);
+check('--topbar-h 与标题栏实测一致', light.expanded.topbarH === 48, light.expanded.topbarH);
+check(
+  '侧栏选中态零外框与零描边',
+  light.expanded.activeSidebarBorder?.borderTopWidth === '0px' &&
+    light.expanded.activeSidebarBorder?.boxShadow === 'none',
+  light.expanded.activeSidebarBorder,
+);
 check(
   '侧栏开关在红绿灯右缘 + 16px 呼吸之后',
   light.expanded.toggleLeft >= light.expanded.tl.right + 16,
@@ -425,7 +439,8 @@ check('舞台上没有自己的状态条', light.stage.hasPinfo === false, light
 // ---- 3) 舞台与对比度（亮色） ----
 check('舞台画面是真 16:9（不拉伸）', Math.abs(light.stage.ratio - 16 / 9) < 0.02, light.stage);
 check('舞台画面保持 640px 设计宽（默认态）', light.stage.frameW === 640, light.stage);
-check('亮色：舞台是浅灰画布而不是黑（亮度 ≥0.7）', light.themes.stageLum >= 0.7, light.themes);
+check('亮色：底盘为 #F5F5F7（非纯白）', light.themes.canvas === 'rgb(245, 245, 247)', light.themes.canvas);
+check('亮色：舞台保持强制暗室底座（亮度 <0.1）', light.themes.stageLum < 0.1, light.themes);
 check(
   '亮色：画面两侧留白对称（画面在舞台里居中）',
   light.stage.sideGap >= 0 && Math.abs(light.stage.frameW + light.stage.sideGap * 2 - light.stage.stageW) <= 1,
@@ -450,8 +465,8 @@ check('亮色：发丝线可见（≥1.25:1，不回退到看不见的 5% 灰）
 check('亮色：凹陷暗槽比台面更暗（well 沉在纸下）', light.themes.wellVsCanvas < -0.005, light.themes);
 check('亮色：凹陷暗槽比铬件更暗', light.themes.wellVsPaper < 0, light.themes);
 check(
-  '亮色：按钮 / 浮层不比台面暗（抬升层凸起）',
-  light.themes.raiseVsCanvas >= 0,
+  '亮色：浮层 / 抬升层比底盘更亮（surface > canvas）',
+  light.themes.surfaceVsCanvas > 0 && light.themes.raiseVsSurface >= 0,
   light.themes,
 );
 
@@ -462,7 +477,7 @@ check(
   dark.activeTheme === 'dark',
   { theme: dark.theme, activeTheme: dark.activeTheme },
 );
-check('暗色：标题栏同样横跨整窗、侧栏同样从 y=44 开始', dark.expanded.titlebar.x === 0 && dark.expanded.sidebarTop === 44, dark.expanded);
+check('暗色：标题栏同样横跨整窗、侧栏同样从 y=48 开始', dark.expanded.titlebar.x === 0 && dark.expanded.sidebarTop === 48, dark.expanded);
 check('暗色：舞台保持 16:9', Math.abs(dark.stage.ratio - 16 / 9) < 0.02, dark.stage);
 check('暗色：舞台保持深色（亮度 <0.1）', dark.themes.stageLum < 0.1, dark.themes);
 check('暗色：画面本体仍有 1px 细边', /inset/.test(dark.stage.frameBorder), dark.stage);
@@ -483,15 +498,15 @@ check(
   { primary: dark.themes.primary, hover: dark.themes.primaryHover, ratio: dark.themes.onPrimaryHover },
 );
 
-// ---- 4b) 色板矩阵：6 套 × 2 明暗 = 12 种真实计算样式 ----
+// ---- 4b) 色板矩阵：4 套 × 2 明暗 = 8 种真实计算样式 ----
 //
-// 2026-11-26 Batch 3：配色从"写死的一套蓝灰"升级为"基色 × 明暗 × 色板"三层正交。
+// 2026-11-30：三款蓝色收敛为「晴海钴蓝」，4 套双模色板全部拆分明暗独立语义令牌。
 // 这一组断言不看截图，直接在渲染进程里改 data-palette / data-theme 后读计算样式，
 // 把每一套色板的正文、11px 标签、强调文字、主按钮、输入控件边线与明度方向全部量一遍。
 const matrix = light.paletteMatrix || [];
-check('色板矩阵：6 套 × 2 明暗 = 12 种组合', matrix.length === 12, matrix.length);
+check('色板矩阵：4 套 × 2 明暗 = 8 种组合', matrix.length === 8, matrix.length);
 const combos = new Set(matrix.map((m) => `${m.palette}/${m.theme}`));
-check('色板矩阵：12 种组合互不重复', combos.size === 12, [...combos]);
+check('色板矩阵：8 种组合互不重复', combos.size === 8, [...combos]);
 
 const failures = {
   body: [],
@@ -510,8 +525,15 @@ for (const m of matrix) {
   if (m.labelInk < 4.5 || m.labelOnWell < 4.5 || m.labelOnSurface < 4.5) {
     failures.labels.push(`${label} paper ${m.labelInk} / well ${m.labelOnWell} / surface ${m.labelOnSurface}`);
   }
-  if (m.accentInkPaper < 4.5 || m.accentInkCanvas < 4.5 || m.accentInkSurface < 4.5) {
-    failures.accent.push(`${label} paper ${m.accentInkPaper} / canvas ${m.accentInkCanvas} / surface ${m.accentInkSurface}`);
+  if (
+    m.accentInkPaper < 4.5 ||
+    m.accentInkSidebarActive < 4.5 ||
+    m.accentInkCanvas < 4.5 ||
+    m.accentInkSurface < 4.5
+  ) {
+    failures.accent.push(
+      `${label} paper ${m.accentInkPaper} / sb ${m.accentInkSidebarActive} / canvas ${m.accentInkCanvas} / surface ${m.accentInkSurface}`,
+    );
   }
   if (m.onAccent < 4.5 || m.onAccentHover < 4.5) {
     failures.buttons.push(`${label} ${m.onAccent} / hover ${m.onAccentHover}`);
@@ -535,12 +557,12 @@ for (const m of matrix) {
         `${label} raise-surface ${m.raiseVsSurface} surface-canvas ${m.surfaceVsCanvas}`,
       );
     }
-  } else if (m.raiseVsCanvas < -0.001 || m.surfaceVsCanvas < -0.001) {
+  } else if (m.paperVsCanvas > 0 || m.surfaceVsCanvas <= 0 || m.raiseVsSurface < 0) {
     failures.direction.push(
-      `${label} raise-canvas ${m.raiseVsCanvas} surface-canvas ${m.surfaceVsCanvas}`,
+      `${label} paper-canvas ${m.paperVsCanvas} surface-canvas ${m.surfaceVsCanvas} raise-surface ${m.raiseVsSurface}`,
     );
   }
-  if (m.theme === 'dark' ? m.stageLum >= 0.1 : m.stageLum < 0.7) {
+  if (m.stageLum >= 0.1) {
     failures.stage.push(`${label} stageLum ${m.stageLum}`);
   }
   if (m.lineContrast < 3 || m.hairline < 1.25 || m.rule < 1.1) {
@@ -548,22 +570,22 @@ for (const m of matrix) {
   }
 }
 
-check('12 组合：正文墨对纸面 ≥4.5:1（cobalt 另守 7:1）', failures.body.length === 0, failures.body);
-check('12 组合：11px 标签墨对纸 / 凹陷 / 台本 ≥4.5:1', failures.labels.length === 0, failures.labels);
-check('12 组合：强调文字对纸 / 画布 / 台本 ≥4.5:1', failures.accent.length === 0, failures.accent);
-check('12 组合：主按钮白字（常态 + 悬停）≥4.5:1', failures.buttons.length === 0, failures.buttons);
-check('12 组合：朱 / 警示 / 通过文字 ≥4.5:1', failures.status.length === 0, failures.status);
+check('8 组合：正文墨对纸面 ≥4.5:1（cobalt 另守 7:1）', failures.body.length === 0, failures.body);
+check('8 组合：11px 标签墨对纸 / 凹陷 / 台本 ≥4.5:1', failures.labels.length === 0, failures.labels);
+check('8 组合：强调文字对纸 / 侧栏激活 / 画布 / 台本 ≥4.5:1', failures.accent.length === 0, failures.accent);
+check('8 组合：主按钮白字（常态 + 悬停）≥4.5:1', failures.buttons.length === 0, failures.buttons);
+check('8 组合：朱 / 警示 / 通过文字 ≥4.5:1', failures.status.length === 0, failures.status);
 check(
-  '12 组合：输入框 / 下拉边线可见（alpha ≥0.10、对纸 ≥1.15、按钮边线 ≥1.15）',
+  '8 组合：输入框 / 下拉边线可见（alpha ≥0.10、对纸 ≥1.15、按钮边线 ≥1.15）',
   failures.borders.length === 0,
   failures.borders,
 );
 check(
-  '12 组合：明度方向正确（well 沉在 canvas 下；暗色 raise > surface > canvas）',
+  '8 组合：明度方向正确（well 沉在 canvas 下；暗色 raise > surface > canvas）',
   failures.direction.length === 0,
   failures.direction,
 );
-check('12 组合：舞台明度方向 + 发丝线 / 规则线可见', failures.stage.length === 0, failures.stage);
+check('8 组合：舞台明度方向 + 发丝线 / 规则线可见', failures.stage.length === 0, failures.stage);
 
 console.log('    色板矩阵实算（正文 / 标签 / 强调 / 主按钮常态+悬停 / well+按钮边线 / 方向）：');
 for (const m of matrix) {
@@ -582,7 +604,7 @@ for (const m of matrix) {
 const compact = run(seed, 'profile-compact', path.join(BASE, 'compact.png'), 'light', '880x838');
 check('紧凑模式：侧栏 52px 图标条', compact.expanded.sidebarW === 52, compact.expanded.sidebarW);
 check('紧凑模式：标题栏仍横跨整窗', compact.expanded.titlebar.w === compact.expanded.viewport.w, compact.expanded);
-check('紧凑模式：侧栏仍在标题栏下方', compact.expanded.sidebarTop === 44, compact.expanded.sidebarTop);
+check('紧凑模式：侧栏仍在标题栏下方', compact.expanded.sidebarTop === 48, compact.expanded.sidebarTop);
 
 if (failed) {
   console.log(`\n${failed} 项失败`);

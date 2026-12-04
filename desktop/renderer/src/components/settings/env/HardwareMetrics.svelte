@@ -1,11 +1,10 @@
 <script lang="ts">
   /**
-   * 运行环境的三张指标卡：硬件加速 / Python / ffmpeg。
-   *
-   * 任一项不可用会直接影响导入或转写（ffmpeg 缺失时导入会失败），所以失败态
-   * 用 warn 底色整卡提示，而不是只在数字后面加一行小字。
+   * 运行环境：硬件加速 / Python / ffmpeg（InsetGroup + 等宽截断 + 一键复制）。
    */
   import Icon from '../../Icon.svelte';
+  import { InsetGroup, InsetRow, MacButton } from '../../ui';
+  import { toast } from '../../../lib/store.svelte';
   import { diagnostics } from '../../../lib/settings/diagnostics.svelte';
   import {
     chipLabel,
@@ -20,97 +19,108 @@
   const isMps = $derived(device === 'mps');
   const chip = $derived(chipLabel(hardware.info, runtime?.machine ?? ''));
   const memory = $derived(memoryText(hardware.info?.totalMemBytes ?? 0));
+
+  let copied = $state(false);
+  let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  async function copyFfmpegPath() {
+    const p = ffmpeg?.path;
+    if (!p) return;
+    try {
+      const ok = await window.kikusub.writeClipboard(p);
+      if (ok) {
+        copied = true;
+        if (copyTimer) clearTimeout(copyTimer);
+        copyTimer = setTimeout(() => (copied = false), 1600);
+        toast('已复制 ffmpeg 路径', 'info');
+      } else {
+        toast('复制失败', 'warn');
+      }
+    } catch (err) {
+      toast((err as Error).message, 'error');
+    }
+  }
 </script>
 
-<div class="metrics">
-  <div class="metric">
-    <div class="metric-top">
-      <span class="metric-icon"><Icon name="chip" size={12} /></span>硬件加速
-    </div>
-    <div class="metric-v">{isMps ? 'MPS' : (runtime?.device ?? '—')}</div>
-    <div class="metric-sub">
-      {chip}{#if memory} · {memory}{/if}{#if runtime?.machine} · {runtime.machine}{/if}
-    </div>
-  </div>
+<InsetGroup>
+  <InsetRow
+    label="硬件加速"
+    sublabel={`${chip}${memory ? ` · ${memory}` : ''}${runtime?.machine ? ` · ${runtime.machine}` : ''}`}
+  >
+    <span class="metric-pill" class:ok={isMps}>
+      <span class="dot-sm" class:ok={isMps}></span>
+      {isMps ? 'MPS' : (runtime?.device ?? '—')}
+    </span>
+  </InsetRow>
 
-  <div class="metric">
-    <div class="metric-top">
-      <span class="metric-icon"><Icon name="doc" size={12} /></span>Python
-    </div>
-    <div class="metric-v">{runtime?.python ?? '—'}</div>
-    <div class="metric-sub">{runtime?.frozen ? '打包运行' : '源码模式'} · v{runtime?.version ?? '—'}</div>
-  </div>
+  <InsetRow
+    label="Python"
+    sublabel={`${runtime?.frozen ? '打包运行' : '源码模式'} · v${runtime?.version ?? '—'}`}
+  >
+    <span class="metric-val">{runtime?.python ?? '—'}</span>
+  </InsetRow>
 
-  <div class="metric" class:warn={ffmpeg ? !ffmpeg.ok : false}>
-    <div class="metric-top">
-      <span class="metric-icon"><Icon name="wave" size={12} /></span>ffmpeg
-    </div>
-    <div class="metric-v">{ffmpeg?.ok ? ffmpegVersion(ffmpeg.version) : '未找到'}</div>
-    <div class="metric-sub path" title={ffmpeg?.path ?? ''}>
-      {ffmpeg?.ok ? ffmpeg.path : '导入会失败：先安装 ffmpeg'}
-    </div>
-  </div>
-</div>
+  <InsetRow
+    label="ffmpeg"
+    sublabel={ffmpeg?.ok ? `版本 ${ffmpegVersion(ffmpeg.version)}` : '导入会失败：请先安装 ffmpeg'}
+  >
+    {#if ffmpeg?.ok && ffmpeg.path}
+      <span class="set-path ffmpeg-path" title={ffmpeg.path}>{ffmpeg.path}</span>
+      <MacButton
+        variant="ghost"
+        size="sm"
+        onclick={copyFfmpegPath}
+        title="复制 ffmpeg 路径"
+        ariaLabel="复制 ffmpeg 路径"
+      >
+        <Icon name={copied ? 'check' : 'copy'} size={11} />
+        {copied ? '已复制' : '复制'}
+      </MacButton>
+    {:else}
+      <span class="metric-pill warn">未找到</span>
+    {/if}
+  </InsetRow>
+</InsetGroup>
 
 <style>
-  .metrics {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--sp-3);
+  .metric-val {
+    font-size: var(--fs-ui);
+    font-weight: 550;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
   }
-  .metric {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-    min-width: 0;
-    padding: var(--sp-3) var(--sp-4);
-    border: 1px solid var(--bento-border);
-    border-radius: var(--rad-card);
-    background: var(--bento-bg);
-    box-shadow: var(--bento-shadow);
-  }
-  .metric.warn {
-    border-color: var(--warn);
-    background: var(--warn-soft);
-  }
-  .metric-top {
-    display: flex;
+  .metric-pill {
+    display: inline-flex;
     align-items: center;
-    gap: 6px;
-    font-size: 11px;
-    color: var(--text-3);
+    gap: 5px;
+    height: 22px;
+    padding: 0 var(--sp-2);
+    border-radius: var(--rad-control);
+    background: var(--fill);
+    color: var(--ink-2);
+    font-size: 12px;
+    font-weight: 550;
+    font-variant-numeric: tabular-nums;
   }
-  .metric.warn .metric-top,
-  .metric.warn .metric-v {
+  .metric-pill.ok {
+    background: var(--success-soft);
+    color: var(--success);
+  }
+  .metric-pill.warn {
+    background: var(--warn-soft);
     color: var(--warn);
   }
-  .metric-icon {
-    display: grid;
-    place-items: center;
+  .dot-sm {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--warn);
   }
-  .metric-v {
-    font-size: var(--fs-heading);
-    font-weight: 600;
-    letter-spacing: -0.01em;
-    font-variant-numeric: tabular-nums;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+  .dot-sm.ok {
+    background: var(--success);
   }
-  .metric-sub {
-    font-size: var(--fs-label);
-    color: var(--text-3);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .metric-sub.path {
-    font-family: var(--font-mono);
-    font-size: 11px;
-  }
-  @media (max-width: 1120px) {
-    .metrics {
-      grid-template-columns: minmax(0, 1fr);
-    }
+  .ffmpeg-path {
+    max-width: 240px;
+    text-align: right;
   }
 </style>

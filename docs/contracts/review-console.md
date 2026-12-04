@@ -33,7 +33,7 @@
     拖动选区手柄时，若当前是多选状态，块高亮按新的时间选区重算（`keysInRange`），
     避免工具条上的块数与波形对不上。
   - 表格行 `mousedown` 在 ⇧ 时 `preventDefault`，否则跨行连选会顺带选中一片文字。
-- **擦洗区**：顶部 `RULER_H=17px` 和播放头两侧 `PLAYHEAD_GRAB=8px` 是专属 scrub；
+- **擦洗区**：顶部 `RULER_H=17px` 和波形主体内播放头两侧 `PLAYHEAD_GRAB=8px` 是专属 scrub（由 `selection.waveHitZone()` 判定：**底部字幕轨道优先于播放头热区**，避免播放头停在字幕端附近时拦截字幕端拖拽）；
   `createScrubber()`（`lib/scrub.ts`）负责暂停、16ms 节流写 `video.currentTime`、松手
   恢复原播放状态。视频进度条复用同一套（禁止再写独立的 click-to-seek），三者共同保证
   拖动时能逐帧预览。指针压到左右缘会继续滚动，见 §3.4.6「拖到边缘自动滚动」。
@@ -42,7 +42,8 @@
   命中判定用的是整条轨道（`h - RESIZE_H - LANE_H` 往上，含底部 6px 把手），
   `selection.cueBlockAtX()` 按 `(start, end)` 把同区间的双语/三语行聚合成一块。
   拖块体整体平移、拖两端单独改起止；提交走 `applyCueTimes()`（整表替换，服务端只压一次
-  历史，⌘Z 一次能退回整块）。波形高度默认 80px（`localStorage['kikusub.waveHeight']`，
+  历史，⌘Z 一次能退回整块）。拖完松手默认自动按新范围弹出选区悬浮条（`SelectionBar`），
+  由 `kikusub.selectAfterCueDrag`（设置 → 外观与朗读 → 核对台交互）控制开关。波形高度默认 80px（`localStorage['kikusub.waveHeight']`，
   下限 72；用户拖过的值优先）。
 - **同步**：`cueIndex` 变化时（点波形、拖播放头、播放中）表格 `revealRow()` 且
   `play.selected` 跟到该块；用户点的行若已在当前块内则保留其选择，不能被“块内第一条”
@@ -68,13 +69,17 @@
   跟随就被取消」。暂停时跳转依靠 `revealPlayhead()` 平移视窗让播放头保持可见，
   不应依赖“先敲空格开始播放”。
 - 字幕轨道配色走 `app.css` 的 `--cue-lane / --cue-wash / --cue-block / --cue-block-hover /
-  --cue-block-active / --cue-edge`，六套色板 × 亮暗两套；禁止退回 `--separator` 那种 5% 灰。
-- **主题是「令牌 + 注册表」，不是组件分支**（2026-11-26 第二轮起是**两个正交轴**）：
+  --cue-block-active / --cue-edge`，四套色板 × 亮暗两套；禁止退回 `--separator` 那种 5% 灰。
+- **主题是「令牌 + 注册表」，不是组件分支**（2026-11-26 第二轮起是**两个正交轴**，2026-11-30 收敛为四套双模色板）：
   - **明暗**：偏好 `auto` / `light` / `dark`，解析后只有 `light` / `dark` 两个值，落在
     `<html data-theme>` 上；持久化 `localStorage['kikusub.appearance']`（旧 key
     `kikusub.theme` / `kikusub.mode` 只在读取时迁移一次，读完即删）。
-  - **皮肤色板**：`cobalt`（默认）/ `nord` / `rose-pine` / `everforest` / `catppuccin` /
-    `cinema-amber`，落在 `<html data-palette>` 上；持久化 `localStorage['kikusub.palette']`。
+  - **皮肤色板**：`cobalt`（晴海钴蓝，默认，合并原三款蓝色）/ `rose-pine`（玫瑰松木）/
+    `everforest`（暮森护眼）/ `cinema-amber`（暗房琥珀），落在 `<html data-palette>` 上；
+    持久化 `localStorage['kikusub.palette']`（旧 `nord` / `catppuccin` 读取时自动回落至 `cobalt`）。
+    新增语义职责拆分：`--accent` / `--accent-hover` 保白字高对比实心底色，`--accent-ui` 负责
+    播放头竖线 / 选区 / 焦点环 / 进度条 / 侧栏与选中行柔雾基底，`--accent-text` 负责高可读文字，
+    `--wave` / `--wave-played` 负责波形未播/已播， `--input-bg` 负责近白微调/深室可编辑输入槽。
   名字、解析、注册表在 `renderer/src/lib/themes.ts`，`auto` 跟随系统的逻辑在
   `lib/appearanceState.svelte.ts`。**加色板 = `app.css` 写两个
   `html[data-palette='<id>'][data-theme='light'|'dark']` 基色块 + `PALETTES` 注册表加一条**；

@@ -30,10 +30,8 @@ export type CueFontId = 'sans' | 'mincho';
  */
 export type PaletteId =
   | 'cobalt'
-  | 'nord'
   | 'rose-pine'
   | 'everforest'
-  | 'catppuccin'
   | 'cinema-amber';
 
 /** 系统外观（`prefers-color-scheme`）的取值。 */
@@ -51,7 +49,7 @@ export const APPEARANCES: AppearanceOption[] = [
     name: '跟随系统',
     note: '白天日间校样，入夜自动切夜间配音间；一般不用动它',
   },
-  { id: 'light', name: '日间校样', note: '纸白台面 · 墨 · 蓝铅笔，适合白天与交付前通读' },
+  { id: 'light', name: '日间校样', note: '浅灰/微调纸面 · 墨 · 强调色，适合白天与交付前通读' },
   { id: 'dark', name: '夜间配音', note: '纯中性深炭黑 · 下沉暗槽 · 画面是唯一亮面' },
 ];
 
@@ -131,137 +129,95 @@ export interface PaletteOption {
 }
 
 /**
- * 六套双模色板。数值与 app.css 的基色块一一对应：
+ * 四套双模色板。数值与 app.css 的基色块一一对应：
  * `cobalt` 对应 `:root` / `html[data-theme='dark']`，其余对应
  * `html[data-palette='…'][data-theme='…']`。
  *
- * 排序就是设置页卡片的顺序：默认钴蓝在最前，其余按冷暖/明暗气质排开。
+ * 排序就是设置页卡片的顺序：默认「晴海钴蓝」在最前，其余按氛围气质排开。
  */
 export const PALETTES: PaletteOption[] = [
   {
     id: 'cobalt',
-    name: '皇家钴蓝',
-    note: '净白纸台 · 纯中性炭黑；标准色板',
+    name: '晴海钴蓝',
+    note: '清透墨水蓝 · 柔雾晴蓝；标准工作台色板',
     light: {
-      canvas: '#ffffff',
-      paper: '#f5f5f7',
+      canvas: '#f5f5f7',
+      paper: '#efeff2',
       card: '#ffffff',
-      ink: '#15191c',
-      accent: '#295ce6',
-      rule: '#e2e2e7',
+      ink: '#1d1d1f',
+      accent: '#2f6dd8',
+      rule: '#e2e4ea',
     },
     dark: {
       canvas: '#161618',
       paper: '#1d1d1f',
-      card: '#242427',
-      ink: '#ededef',
-      accent: '#3467eb',
-      rule: '#303034',
-    },
-  },
-  {
-    id: 'nord',
-    name: '北欧极夜',
-    note: 'Snow Storm 冷调纸面 / Polar Night 极夜蓝灰',
-    light: {
-      canvas: '#f7f9fc',
-      paper: '#eceff4',
-      card: '#ffffff',
-      ink: '#2e3440',
-      accent: '#456e9e',
-      rule: '#d8dee9',
-    },
-    dark: {
-      canvas: '#242933',
-      paper: '#2e3440',
-      card: '#353c4a',
-      ink: '#eceff4',
-      accent: '#4772a6',
-      rule: '#3b4252',
+      card: '#222226',
+      ink: '#f5f5f7',
+      accent: '#3564b8',
+      rule: '#2e2e33',
     },
   },
   {
     id: 'rose-pine',
     name: '玫瑰松木',
-    note: '瓷白玫瑰 / 曜石莓红',
+    note: '山茶玫瑰 · 雾感暗粉；克制微紫灰底盘',
     light: {
-      canvas: '#fcfafb',
-      paper: '#f5f1f3',
+      canvas: '#f8f6f7',
+      paper: '#f2eef0',
       card: '#ffffff',
-      ink: '#1e1920',
-      accent: '#b83b64',
+      ink: '#201a1e',
+      accent: '#c23b64',
       rule: '#e4dce0',
     },
     dark: {
-      canvas: '#161419',
-      paper: '#1d1a21',
-      card: '#25212a',
-      ink: '#f0ecf2',
-      accent: '#c94c76',
-      rule: '#302b36',
+      canvas: '#171419',
+      paper: '#1d1a20',
+      card: '#242028',
+      ink: '#f2edf0',
+      accent: '#b53e62',
+      rule: '#312c36',
     },
   },
   {
     id: 'everforest',
     name: '暮森护眼',
-    note: '清朗雾松 / 深林炭灰；长时间阅读更柔和',
+    note: '翡翠松绿 · 护眼鼠尾草；长时间校对更柔和',
     light: {
-      canvas: '#f8faf8',
-      paper: '#eef2ee',
-      card: '#fcfdfc',
+      canvas: '#f5f7f6',
+      paper: '#eef2f0',
+      card: '#fdfefe',
       ink: '#18211c',
-      accent: '#246b50',
-      rule: '#d6dfd8',
+      accent: '#247a5b',
+      rule: '#dce4e0',
     },
     dark: {
       canvas: '#141917',
-      paper: '#1b211e',
-      card: '#222a26',
-      ink: '#eaefea',
-      accent: '#2e8061',
+      paper: '#181e1b',
+      card: '#202724',
+      ink: '#ebf0ed',
+      accent: '#257055',
       rule: '#2d3732',
-    },
-  },
-  {
-    id: 'catppuccin',
-    name: '拿铁与摩卡',
-    note: 'Latte 清凉拿铁 / Mocha 紫调摩卡',
-    light: {
-      canvas: '#f7f8fc',
-      paper: '#eff1f5',
-      card: '#ffffff',
-      ink: '#4c4f69',
-      accent: '#1e66f5',
-      rule: '#dce0e8',
-    },
-    dark: {
-      canvas: '#181825',
-      paper: '#1e1e2e',
-      card: '#26273a',
-      ink: '#cdd6f4',
-      accent: '#3b6ce2',
-      rule: '#313244',
     },
   },
   {
     id: 'cinema-amber',
     name: '暗房琥珀',
-    note: '暖调象牙 / 放映间琥珀',
+    note: '焦糖琥珀 · 象牙暖纸；复古暗房温润质感',
     light: {
-      canvas: '#f9f6ee',
-      paper: '#f0ece1',
-      card: '#fdfbf5',
-      ink: '#201d19',
-      accent: '#b45309',
-      rule: '#dfd8ca',
+      canvas: '#f7f5f0',
+      paper: '#f1eee7',
+      card: '#fffdf9',
+      ink: '#211d18',
+      accent: '#b85512',
+      rule: '#e2dcd0',
     },
     dark: {
-      canvas: '#141413',
-      paper: '#1b1b19',
-      card: '#232320',
-      ink: '#ecebe6',
-      accent: '#b8590c',
-      rule: '#2e2e2a',
+      canvas: '#171513',
+      paper: '#1d1a17',
+      card: '#25211d',
+      ink: '#f0ece6',
+      accent: '#ad5212',
+      rule: '#332e29',
     },
   },
 ];

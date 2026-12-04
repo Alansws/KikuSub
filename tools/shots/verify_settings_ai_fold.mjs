@@ -133,21 +133,28 @@ const EVAL_EXPORT = (toBottom) => String.raw`
 
     document.querySelectorAll('.sb-item')[7]?.click();
     await waitFor(() => document.querySelector('.export-view'));
-    await waitFor(() => document.querySelector('.sub-row .seg'));
-    await sleep(1000);
+    await waitFor(() => document.querySelector('[aria-label="成片字幕轨"] [role="tab"]'));
+    await sleep(800);
 
     const hint = document.querySelector('.track-note span'); // 句子本身；右侧「去双语翻译」是动作
-    const subButtons = [...document.querySelectorAll('.sub-row .seg button')].map((button) => ({
+    const videoButtons = [[...document.querySelectorAll('[aria-label="成片字幕轨"] [role="tab"]')].map((button) => ({
+      label: text(button),
+      disabled: Boolean(button.disabled),
+    }))];
+
+    document.querySelector('#exp-tab-subtitle')?.click();
+    await waitFor(() => document.querySelector('[aria-label="字幕文件轨道"] [role="tab"]'));
+    await sleep(200);
+    const subButtons = [...document.querySelectorAll('[aria-label="字幕文件轨道"] [role="tab"]')].map((button) => ({
       label: text(button),
       disabled: Boolean(button.disabled),
     }));
-    const videoButtons = [...document.querySelectorAll('.export-body .seg')]
-      .map((seg) => [...seg.querySelectorAll('button')].map((button) => ({
-        label: text(button),
-        disabled: Boolean(button.disabled),
-      })));
-    const actions = document.querySelector('.actions');
-    const scroller = document.querySelector('.export-view');
+
+    document.querySelector('#exp-tab-video')?.click();
+    await sleep(200);
+
+    const actions = document.querySelector('.inspector-foot .actions');
+    const scroller = document.querySelector('.inspector-body');
     const result = {
       hint: text(hint),
       hintCount: document.querySelectorAll('.track-note').length,
@@ -165,7 +172,7 @@ const EVAL_EXPORT = (toBottom) => String.raw`
 
     if (${Boolean(toBottom)}) {
       scroller.scrollTop = scroller.scrollHeight;
-      await sleep(500);
+      await sleep(300);
       result.scrolledToBottom = true;
     }
     return JSON.stringify(result);

@@ -13,6 +13,7 @@
    * 唯一实现：`report` 会按 `review_source.job_id` 校验，对不上就当没有报告。
    */
   import Icon from '../Icon.svelte';
+  import { MacButton } from '../ui';
   import { app, setView } from '../../lib/store.svelte';
 
   /**
@@ -70,10 +71,16 @@
     {/if}
     <div class="foot-spacer"></div>
     {#if app.report && !imported}
-      <button class="meta-link" onclick={() => setView('report')} title="这一趟转写的完整参数、耗时与漏句清单">
+      <MacButton
+        variant="ghost"
+        size="sm"
+        class="meta-link"
+        onclick={() => setView('report')}
+        title="这一趟转写的完整参数、耗时与漏句清单"
+      >
         任务报告
         <Icon name="chevron-right" size={10} />
-      </button>
+      </MacButton>
     {/if}
   </div>
   {#if imported}
@@ -155,21 +162,14 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .meta-link {
-    appearance: none;
+  .foot-row :global(.meta-link) {
     flex: 0 0 auto;
-    border: 0;
-    background: transparent;
     color: var(--ink-3);
-    font: inherit;
     font-size: 11.5px;
-    padding: 0;
-    display: inline-flex;
-    align-items: center;
-    gap: 1px;
-    cursor: pointer;
+    padding: 0 6px;
+    gap: 2px;
   }
-  .meta-link:hover {
+  .foot-row :global(.meta-link:hover) {
     color: var(--accent-text);
   }
 </style>

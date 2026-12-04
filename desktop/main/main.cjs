@@ -936,11 +936,11 @@ function createWindow() {
     titleBarStyle: 'hiddenInset',
     // 红绿灯位置。**渲染层有两个数值与它绑死**（见 app.css 的 `--tl-safe-x`
     // 与 `--topbar-h`）：三颗 12px 灯 + 2×8 间距 = 52 宽，右缘落在 x=71；
-    // 标题栏横跨整窗（44px），所以恒定让到 87（71 + 16 呼吸），不再有
-    // 「收起态从侧栏右缘起」的分支。y=16 让灯的中线落在 44/2=22，
+    // 标题栏横跨整窗（48px），所以恒定让到 87（71 + 16 呼吸），不再有
+    // 「收起态从侧栏右缘起」的分支。y=18 让灯的中线落在 48/2=24，
     // 与标题栏内控件同一条中线。改这里的 x/y 必须同步改 `--tl-safe-x`
     // 与 `--topbar-h`，回归脚本 tools/shots/verify_phase2_shell.mjs 会拦。
-    trafficLightPosition: { x: 19, y: 16 },
+    trafficLightPosition: { x: 19, y: 18 },
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,

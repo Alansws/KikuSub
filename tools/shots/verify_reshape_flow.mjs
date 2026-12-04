@@ -46,11 +46,21 @@ const HELPERS = String.raw`
     return hit || '';
   };
   const banner = () =>
-    document.querySelector('.note.warn')?.textContent.replace(/\s+/g, ' ').trim() || '';
+    document.querySelector('.aiw-banner.warn')?.textContent.replace(/\s+/g, ' ').trim() || '';
   const btn = (label) =>
     [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === label);
   const byText = (part) =>
     [...document.querySelectorAll('button')].find((b) => b.textContent.includes(part));
+  const toggleSource = async (label) => {
+    document.querySelector('.wdl-params-btn')?.click();
+    await sleep(200);
+    btn(label)?.click();
+    await sleep(250);
+    if (document.querySelector('.ui-pop')) {
+      document.querySelector('.wdl-params-btn')?.click();
+      await sleep(150);
+    }
+  };
   const snapshot = () => ({
     rail: rail(),
     chip: chip(),
@@ -75,9 +85,11 @@ const HELPERS = String.raw`
     }
     return out;
   }
-  /** 覆盖当前段：粘 100 条新稿 → 解析 → 覆盖。 */
+  /** 覆盖当前段：打开粘贴窗 → 粘 100 条新稿 → 解析 → 覆盖。 */
   async function coverSegment(count) {
-    const box = document.querySelector('.aiw-drop textarea');
+    byText('粘贴结果')?.click();
+    await sleep(250);
+    const box = document.querySelector('.ui-sheet .paste-box');
     if (!box) return false;
     box.value = makeSrt(count);
     box.dispatchEvent(new Event('input', { bubbles: true }));
@@ -104,11 +116,11 @@ const FLOW = `(async () => {
   const out = {};
   out.enter = snapshot();
 
-  btn('单源')?.click();
-  await sleep(500);
+  await toggleSource('单源');
+  await sleep(300);
   out.single = snapshot();
-  btn('双源 A+B')?.click();
-  await sleep(900);
+  await toggleSource('双源 A+B');
+  await sleep(600);
   out.dualAgain = snapshot();
 
   out.cover1 = await coverSegment(100);
@@ -117,10 +129,10 @@ const FLOW = `(async () => {
   out.after2 = snapshot();
 
   // 用户当时手贱的那一下：单源 → 双源
-  btn('单源')?.click();
-  await sleep(500);
-  btn('双源 A+B')?.click();
-  await sleep(1000);
+  await toggleSource('单源');
+  await sleep(300);
+  await toggleSource('双源 A+B');
+  await sleep(800);
   out.afterToggle = snapshot();
 
   // ⌘Z 撤掉第二次覆盖；再撤一次第一次

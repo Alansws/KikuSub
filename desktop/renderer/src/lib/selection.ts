@@ -460,3 +460,30 @@ export function mergeTargetsFor(
   }
   return { indices, blocked: null, reason: '' };
 }
+
+export type WaveHitZone = 'ruler' | 'lane' | 'playhead' | 'wave';
+
+export interface WaveHitZones {
+  rulerH: number;
+  laneH: number;
+  resizeH: number;
+  playheadGrab: number;
+}
+
+/**
+ * 波形画布的纵向命中分区。
+ *
+ * 顶部刻度条始终优先；底部字幕轨道（含高度拖拽条上方的整条轨道）次之——
+ * 播放头 ±8px 擦洗热区只覆盖波形主体，不能向下穿透压住底部字幕轨道，否则
+ * 播放头停在字幕条左/右端时用户根本抓不住字幕端。
+ */
+export function waveHitZone(
+  pt: { x: number; y: number; h: number },
+  playheadX: number,
+  zones: WaveHitZones,
+): WaveHitZone {
+  if (pt.y <= zones.rulerH + 1) return 'ruler';
+  if (pt.y >= pt.h - zones.resizeH - zones.laneH) return 'lane';
+  if (Math.abs(pt.x - playheadX) <= zones.playheadGrab) return 'playhead';
+  return 'wave';
+}

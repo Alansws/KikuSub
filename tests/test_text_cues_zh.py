@@ -301,3 +301,22 @@ def test_sentencepiece_underscore_reconstructs_clean_spaces():
 
     assert "\u2581" not in text
     assert text == "Hello, world. It's fine.", text
+
+
+def test_spread_text_weights_english_words_by_syllables():
+    """英文长词不能按字母数吃掉整段中文时间（CURRENT CONVERSATION 只占约 5–6 个汉字时长）。"""
+    text = "CURRENT CONVERSATION当前对话"
+    chars = spread_text(text, 0.0, 10.0)
+    zh_start = next(c.start for c in chars if c.ch == "当")
+    # 20 个字母按旧规则会吃掉 20/25 = 8.0s；按音节加权约 5.7/9.7 ≈ 5.9s
+    assert zh_start < 6.5, zh_start
+
+
+def test_strip_trailing_punc_option_keeps_question_and_exclamation():
+    text = "今天省额度了吗？记得固定单模型，真的！"
+    chars = _chars(text, step=0.2)
+    cues = split_cues(chars, seg_start=0.0, seg_end=0.2 * len(text), max_cue_chars=12, strip_trailing_punc=True)
+    texts = [c.text for c in cues]
+    assert texts[0].endswith("？")
+    assert not any(t.endswith(("，", "。")) for t in texts)
+    assert texts[-1].endswith("！")

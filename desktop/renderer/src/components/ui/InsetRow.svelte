@@ -1,0 +1,166 @@
+<script lang="ts">
+  import type { Snippet } from 'svelte';
+  import InfoTooltip from './InfoTooltip.svelte';
+
+  let {
+    label,
+    sublabel = '',
+    info = '',
+    labelClass = '',
+    compact = false,
+    align = 'center',
+    clickable = false,
+    onclick = undefined,
+    leading = undefined,
+    children,
+  }: {
+    label: string;
+    sublabel?: string;
+    info?: string;
+    labelClass?: string;
+    compact?: boolean;
+    align?: 'center' | 'start';
+    clickable?: boolean;
+    onclick?: (e: MouseEvent) => void;
+    leading?: Snippet;
+    children?: Snippet;
+  } = $props();
+</script>
+
+{#if clickable}
+  <button
+    type="button"
+    class="ui-row ui-row-btn ui-row-{align}"
+    class:ui-row-compact={compact}
+    {onclick}
+  >
+    <div class="ui-row-left">
+      {#if leading}
+        <div class="ui-row-leading">{@render leading()}</div>
+      {/if}
+      <div class="ui-row-labels">
+        <span class="ui-row-label {labelClass}">{label}</span>
+        {#if sublabel}
+          <span class="ui-row-sub">{sublabel}</span>
+        {/if}
+      </div>
+    </div>
+    <div class="ui-row-right">
+      {@render children?.()}
+    </div>
+  </button>
+{:else}
+  <div class="ui-row ui-row-{align}" class:ui-row-compact={compact}>
+    <div class="ui-row-left">
+      {#if leading}
+        <div class="ui-row-leading">{@render leading()}</div>
+      {/if}
+      <div class="ui-row-labels">
+        <span class="ui-row-title-line">
+          <span class="ui-row-label {labelClass}">{label}</span>
+          {#if info}
+            <InfoTooltip text={info} />
+          {/if}
+        </span>
+        {#if sublabel}
+          <span class="ui-row-sub">{sublabel}</span>
+        {/if}
+      </div>
+    </div>
+    <div class="ui-row-right">
+      {@render children?.()}
+    </div>
+  </div>
+{/if}
+
+<style>
+  .ui-row {
+    position: relative;
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+    row-gap: 6px;
+    min-height: 40px;
+    padding: var(--sp-2) var(--sp-4);
+    box-sizing: border-box;
+    width: 100%;
+  }
+  .ui-row-compact {
+    min-height: 36px;
+    padding: 6px var(--sp-4);
+  }
+  .ui-row-center {
+    align-items: center;
+  }
+  .ui-row-start {
+    align-items: flex-start;
+  }
+
+  .ui-row-btn {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    text-align: left;
+    font: inherit;
+    color: inherit;
+    cursor: default;
+    transition: background var(--dur-fast) var(--ease);
+  }
+  .ui-row-btn:hover {
+    background: var(--row-hover);
+  }
+  .ui-row-btn:focus-visible {
+    outline: 2px solid var(--accent-ring);
+    outline-offset: -2px;
+  }
+
+  .ui-row-left {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+    flex: 1 1 160px;
+  }
+  .ui-row-leading {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
+    color: var(--ink-2);
+  }
+  .ui-row-labels {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+  .ui-row-title-line {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+  }
+  .ui-row-label {
+    font-size: var(--fs-ui);
+    font-weight: 450;
+    line-height: 18px;
+    color: var(--ink);
+  }
+  .ui-row-sub {
+    font-size: 11px;
+    line-height: 15px;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ui-row-right {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 100%;
+  }
+</style>

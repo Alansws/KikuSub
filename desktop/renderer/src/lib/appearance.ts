@@ -7,7 +7,7 @@
  *
  * 存储约定（2026-11-25 起）：
  * - `kikusub.appearance`：'auto' | 'light' | 'dark'
- * - `kikusub.palette`：六套色板 id（默认 'cobalt'）
+ * - `kikusub.palette`：四套色板 id（默认 'cobalt'；已合并的旧 'nord' / 'catppuccin' 自动回落到 'cobalt'）
  * - `kikusub.cueFont`：'sans' | 'mincho'
  * - 旧版的 `kikusub.theme`（'light' / 'dark' / 'mincho' / 'cool'）只读一次即迁，
  *   迁完删除；`kikusub.mode` 同样删除。

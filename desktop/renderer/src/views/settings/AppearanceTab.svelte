@@ -12,6 +12,7 @@
   import ChapterNaming from '../../components/settings/appearance/ChapterNaming.svelte';
   import CueFontPicker from '../../components/settings/appearance/CueFontPicker.svelte';
   import PalettePicker from '../../components/settings/appearance/PalettePicker.svelte';
+  import ReviewInteractionPrefs from '../../components/settings/appearance/ReviewInteractionPrefs.svelte';
   import TtsPrefList from '../../components/settings/appearance/TtsPrefList.svelte';
   import { app } from '../../lib/store.svelte';
   import {
@@ -52,7 +53,7 @@
 
   <SettingsSection
     title="界面配色"
-    caption="六套双模主题色板，切换后立即生效，不影响字体、字号与排版。"
+    caption="四套双模主题色板，明暗独立调校，切换后立即生效，不影响字体、字号与排版。"
     meta={`当前：${paletteName(appearance.palette)}`}
   >
     <PalettePicker
@@ -78,6 +79,13 @@
   </SettingsSection>
 
   <SettingsSection
+    title="核对台交互"
+    caption="自定义核对台时间轴拖动后的默认反馈，修改后立即生效。"
+  >
+    <ReviewInteractionPrefs />
+  </SettingsSection>
+
+  <SettingsSection
     title="朗读"
     caption="决定核对台「朗读」默认用哪一层声音；切换后立即生效。"
   >
@@ -89,6 +97,6 @@
   .sections {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-8);
+    gap: var(--sp-6);
   }
 </style>

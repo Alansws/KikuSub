@@ -1,24 +1,14 @@
 #!/usr/bin/env node
 /**
- * 导入页结构回归（第二阶段 Batch 1，2026-11-26）。
+ * 导入页结构回归（Phase 5 · macOS Native Pro Studio 媒体库启动台）。
  *
- * 用户拿老版与本版并排对比后拍板：导入页的核心心智只有「拖入新片源或字幕」。
- * 第一阶段那张「继续核对 ⌘3 / 换片…」卡把主视觉挤掉了，已整张删除。这个脚本把
- * **新融合口径**冻成断言，避免下一次又「按有片 / 无片」分叉出第二套骨架：
- *
- *   1. 有片（种子）时**大拖放区仍在**，宽度就是 `--measure-card` 760，不被收窄；
- *   2. `.resume`（继续当前工程卡）与 `.drop-hint`（12px 换片提示）都不存在；
- *   3. 区块顺序：拖放区 → 导出文件夹 → 最近打开；
- *   4. 拖放区里是「拖入视频或字幕」+ 五个扩展名 chip；
- *   5. 本页按钮**不带尾部省略号**（`导入原文…` → `导入原文`）；
- *   6. 「最近打开」的列表 / 网格切换仍然可用。
- *
- * 走主进程自带的 `--screenshot` 静默路径（透明窗口 + capturePage + app.exit），
- * 桌面上不出现，跑完自己退出。**不点任何会开原生对话框的按钮**（§0.5 无窗口铁律）。
- *
- * 用法：
- *   node tools/shots/verify_import_page.mjs
- *   KIKUSUB_SHOT_ELECTRON_ARGS=--no-sandbox node tools/shots/verify_import_page.mjs
+ * 断言：
+ *   1. 彻底移除网页式虚线上传框（.dropzone / border-dashed）与 480p 技术说明；
+ *   2. 顶栏页头提供「打开文件 ⌘O」主按钮，及「导入原文 / 导出文件夹」次级入口；
+ *   3. 有片时显示「当前工程」卡片，主体以「最近打开」媒体库为视觉主角；
+ *   4. 行尾删除按钮默认隐藏（opacity: 0），仅 Hover / 焦点时显现；
+ *   5. 「最近打开」列表 / 画廊视图通过 SegmentedControl 正常切换；
+ *   6. 整页没有带尾省略号的按钮。
  */
 
 import { execFileSync } from 'node:child_process';
@@ -32,20 +22,11 @@ const BASE = path.join(os.tmpdir(), 'kikusub-import-verify');
 const OUT = path.join(BASE, 'out');
 const MEDIA = path.join(BASE, 'media.mp4');
 
-/** 有片状态才考验「拖放区会不会被继续卡挤掉」，所以种一份 3 条的稿。 */
 const CUES = [
   { start: 0.0, end: 1.4, text: 'よう、久しぶり。' },
   { start: 1.5, end: 2.9, text: 'ここで待っていたんだよ。' },
   { start: 3.0, end: 4.4, text: '雨の日だけ、君はここに来る。' },
 ];
-
-const EXPECT = {
-  measure: 760,
-  title: '拖入视频或字幕',
-  chips: ['.mkv', '.mp4', '.mov', '.srt', '.vtt'],
-  heads: ['导出文件夹', '最近打开'],
-  exportButtons: ['打开文件夹', '导入原文'],
-};
 
 const EVAL = String.raw`
   (async () => {
@@ -68,49 +49,48 @@ const EVAL = String.raw`
       return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height) };
     };
 
-    // 侧栏点「导入」，等拖放区落地（种子会先有片，才能验证「有片时仍是大拖放区」）
     const nav = document.querySelectorAll('.sb-item')[0];
     nav?.click();
-    if (!(await until(() => q('.dropzone') && document.querySelectorAll('.recent-row').length))) {
-      return JSON.stringify({ error: '导入页没有落地', title: q('.tb-title')?.textContent });
+    if (!(await until(() => q('.import-pane') && document.querySelectorAll('.recent-row').length))) {
+      return JSON.stringify({ error: '导入页没有落地', title: q('.doc-title')?.textContent });
     }
     await sleep(500);
 
+    const delBtn = q('.recent-del');
+    const delOpacity = delBtn ? getComputedStyle(delBtn).opacity : null;
+    const headerBtns = [...document.querySelectorAll('.page-actions button')].map((el) => text(el));
+
     const out = {
-      width: innerWidth,
-      hasMedia: Boolean(q('.pane') && document.querySelectorAll('.recent-row').length),
-      dropzone: box('.dropzone'),
-      existingResume: Boolean(q('.resume')),
-      existingDropHint: Boolean(q('.drop-hint')),
-      title: text(q('.dz-title')),
-      chips: [...document.querySelectorAll('.dz-sub code')].map((el) => text(el)),
-      heads: [...document.querySelectorAll('.pane .section-h')].map((el) => text(el)),
-      exportButtons: [...document.querySelectorAll('.export-card button')].map((el) => text(el)),
-      ellipsisButtons: [...document.querySelectorAll('.pane button')]
+      hasDropzone: Boolean(q('.dropzone')),
+      hasDashedBorder: [...document.querySelectorAll('.import-pane *')].some(
+        (el) => getComputedStyle(el).borderStyle.includes('dashed'),
+      ),
+      hasActiveProject: Boolean(q('.active-row')),
+      libraryTitle: text(q('.library-title')),
+      headerBtns,
+      delOpacity,
+      ellipsisButtons: [...document.querySelectorAll('.import-pane button')]
         .map((el) => text(el))
         .filter((label) => label && label.includes('…')),
-      order: [...document.querySelectorAll('.pane > *')].map((el) => ({
-        tag: el.tagName.toLowerCase(),
-        cls: el.className && typeof el.className === 'string' ? el.className : '',
-        y: Math.round(el.getBoundingClientRect().y),
-      })),
-      exportTop: box('.export-card')?.y ?? null,
-      recentTop: box('.recent')?.y ?? null,
+      listRows: document.querySelectorAll('.recent-row').length,
     };
 
-    // 列表 / 网格切换仍然可用（不涉及原生对话框）
-    const gridBtn = document.querySelector('[aria-label="图标视图"]');
+    const gridBtn = [...document.querySelectorAll('.library-head .ui-seg-item')].find((el) =>
+      text(el)?.includes('画廊'),
+    );
     gridBtn?.click();
     await until(() => document.querySelectorAll('.gcard').length);
     await sleep(260);
     out.gridCards = document.querySelectorAll('.gcard').length;
     out.gridCover = box('.gcard .cover');
 
-    const listBtn = document.querySelector('[aria-label="列表视图"]');
+    const listBtn = [...document.querySelectorAll('.library-head .ui-seg-item')].find((el) =>
+      text(el)?.includes('列表'),
+    );
     listBtn?.click();
     await until(() => document.querySelectorAll('.recent-row').length);
     await sleep(260);
-    out.listRows = document.querySelectorAll('.recent-row').length;
+    out.listRowsAfter = document.querySelectorAll('.recent-row').length;
     return JSON.stringify(out);
   })()
 `;
@@ -163,7 +143,6 @@ function run() {
     stdout = `${error.stdout ?? ''}`;
     console.error(String(error.stderr ?? '').slice(-800));
   }
-  if (process.env.KIKUSUB_VERIFY_DEBUG) console.error(stdout.slice(-4000));
   const line = stdout.split('\n').filter((row) => row.startsWith('[eval]')).pop();
   if (!line) throw new Error('渲染进程没有回传结果');
   return JSON.parse(line.slice('[eval] '.length));
@@ -175,8 +154,7 @@ function check(name, condition, detail) {
   if (condition) {
     passed += 1;
     console.log(`  ✓ ${name}`);
-  }
-  else {
+  } else {
     const tail = detail ? ` → ${typeof detail === 'string' ? detail : JSON.stringify(detail)}` : '';
     failures.push(`${name}${tail}`);
     console.error(`  ✗ ${name}${tail}`);
@@ -188,59 +166,23 @@ function main() {
   const data = run();
   if (data.error) throw new Error(`${data.error}（${JSON.stringify(data)}）`);
 
-  // ---- 1. 主视觉：有片也必须是同一块大拖放区
-  check('拖放区存在', Boolean(data.dropzone), data.dropzone);
+  check('网页式虚线上传框已移除', data.hasDropzone === false && data.hasDashedBorder === false, {
+    hasDropzone: data.hasDropzone,
+    hasDashedBorder: data.hasDashedBorder,
+  });
   check(
-    `拖放区宽度 = ${EXPECT.measure}（不被继续卡挤窄）`,
-    data.dropzone?.w === EXPECT.measure,
-    data.dropzone,
+    '页头提供「打开文件 ⌘O」「导入原文」「导出文件夹」',
+    data.headerBtns.some((b) => b.includes('打开文件')) &&
+      data.headerBtns.some((b) => b.includes('导入原文')) &&
+      data.headerBtns.some((b) => b.includes('导出文件夹')),
+    data.headerBtns,
   );
-  check('拖放区是首屏主视觉（高 ≥ 180）', (data.dropzone?.h ?? 0) >= 180, data.dropzone?.h);
-  check('标题是「拖入视频或字幕」', data.title === EXPECT.title, data.title);
-  check(
-    '五个扩展名 chip 齐全',
-    JSON.stringify(data.chips) === JSON.stringify(EXPECT.chips),
-    data.chips,
-  );
-
-  // ---- 2. 第一阶段那张卡与提示条必须彻底消失
-  check('没有「继续当前工程」卡（.resume）', data.existingResume === false);
-  check('没有 12px 换片提示条（.drop-hint）', data.existingDropHint === false);
-
-  // ---- 3. 顺序：拖放区 → 代理说明 → 导出文件夹 → 最近打开
-  const firstBlocks = (data.order ?? []).filter((row) => row.cls && row.cls !== 'page-head');
-  check(
-    '导出文件夹在最近打开之前',
-    data.exportTop != null && data.recentTop != null && data.exportTop < data.recentTop,
-    { exportTop: data.exportTop, recentTop: data.recentTop },
-  );
-  check(
-    '拖放区在导出文件夹之前',
-    data.dropzone != null && data.exportTop != null && data.dropzone.y < data.exportTop,
-    { drop: data.dropzone?.y, exportTop: data.exportTop },
-  );
-  check(
-    '分区标题顺序 = 导出文件夹 / 最近打开',
-    JSON.stringify(data.heads) === JSON.stringify(EXPECT.heads),
-    { heads: data.heads, blocks: firstBlocks },
-  );
-
-  // ---- 4. 按钮去省略号
-  check(
-    '导出文件夹两个按钮：打开文件夹 / 导入原文',
-    JSON.stringify(data.exportButtons) === JSON.stringify(EXPECT.exportButtons),
-    data.exportButtons,
-  );
-  check(
-    '整页没有带尾省略号的按钮',
-    Array.isArray(data.ellipsisButtons) && data.ellipsisButtons.length === 0,
-    data.ellipsisButtons,
-  );
-
-  // ---- 5. 列表 / 网格切换仍在
-  check('网格视图有封面卡', (data.gridCards ?? 0) > 0, data.gridCards);
-  check('网格封面保持 16:9（宽 > 高）', (data.gridCover?.w ?? 0) > (data.gridCover?.h ?? 0), data.gridCover);
-  check('切回列表视图仍有一行', (data.listRows ?? 0) > 0, data.listRows);
+  check('有片时显示「当前工程」卡片', data.hasActiveProject === true);
+  check('「最近打开」媒体库为主角', data.libraryTitle === '最近打开' && data.listRows > 0, data);
+  check('行尾删除按钮默认隐藏（opacity: 0）', data.delOpacity === '0', data.delOpacity);
+  check('整页没有带尾省略号的按钮', Array.isArray(data.ellipsisButtons) && data.ellipsisButtons.length === 0);
+  check('画廊视图可切换且封面保持 16:9', data.gridCards > 0 && (data.gridCover?.w ?? 0) > (data.gridCover?.h ?? 0), data.gridCover);
+  check('切回列表视图仍有一行', data.listRowsAfter > 0, data.listRowsAfter);
 
   if (failures.length) {
     console.error(`\n导入页结构回归：${failures.length} 项失败`);

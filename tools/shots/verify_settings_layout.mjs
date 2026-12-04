@@ -56,16 +56,46 @@ const EVAL = String.raw`
       return el.tagName.toLowerCase() + (cls ? '.' + cls : '');
     };
 
-    // 设置入口是侧栏最后一项（整页视图，点了就切 view）。
+    // 设置入口是侧栏最后一项（独立悬空浮动窗口，不切走底层工作区）。
+    const initialActiveView = document.querySelector('.sb-item.active')?.getAttribute('aria-label') || '';
     const items = document.querySelectorAll('.sb-item');
     items[items.length - 1]?.click();
     await sleep(2600);
+    const prefWin = document.querySelector('.pref-window');
     const content = document.querySelector('.set-content');
-    if (!content) return JSON.stringify({ error: '设置页没有打开' });
-    // 滚动容器是页面根（.settings），不是内容列：整页形态下内容列不自己滚。
+    if (!prefWin || !content) return JSON.stringify({ error: '悬空偏好设置窗口没有打开' });
+    const winCs = getComputedStyle(prefWin);
+    const winBefore = prefWin.getBoundingClientRect();
+    const titlebar = prefWin.querySelector('.pref-titlebar');
+    if (titlebar) {
+      const tbRect = titlebar.getBoundingClientRect();
+      const sx = tbRect.left + tbRect.width / 2;
+      const sy = tbRect.top + tbRect.height / 2;
+      titlebar.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: sx, clientY: sy }));
+      window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: sx + 48, clientY: sy + 24 }));
+      window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: sx + 48, clientY: sy + 24 }));
+      await sleep(120);
+    }
+    const winAfter = prefWin.getBoundingClientRect();
+    // 复位回居中（双击标题栏）
+    titlebar?.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    await sleep(150);
+
+    // 滚动容器是偏好设置窗口内的 .settings
     const scroller = document.querySelector('.settings') || content;
 
-    const result = { contentW: Math.round(content.getBoundingClientRect().width), tabs: {} };
+    const result = {
+      floating: {
+        position: winCs.position,
+        w: Math.round(winBefore.width),
+        h: Math.round(winBefore.height),
+        movedX: Math.round(winAfter.left - winBefore.left),
+        movedY: Math.round(winAfter.top - winBefore.top),
+        keptUnderlyingView: Boolean(document.querySelector('.import-view, .review, .export-view')) || !initialActiveView.includes('设置'),
+      },
+      contentW: Math.round(content.getBoundingClientRect().width),
+      tabs: {},
+    };
 
     for (const id of ${JSON.stringify(TABS)}) {
       document.querySelector('#set-tab-' + id)?.click();
@@ -207,6 +237,17 @@ for (const testCase of CASES) {
   const shot = path.join(BASE, `settings-layout-${testCase.name}.png`);
   const result = run(`layout-${testCase.name}`, { ...testCase, shot });
   if (result.error) throw new Error(`${testCase.name}: ${result.error}`);
+
+  check(
+    `${testCase.name} · 偏好设置是 fixed 悬空窗口且不切走底层工作区`,
+    result.floating?.position === 'fixed' && result.floating?.keptUnderlyingView === true,
+    result.floating,
+  );
+  check(
+    `${testCase.name} · 偏好设置标题栏可自由拖动（dx=${result.floating?.movedX}, dy=${result.floating?.movedY}）`,
+    Math.abs((result.floating?.movedX ?? 0) - 48) <= 2 && Math.abs((result.floating?.movedY ?? 0) - 24) <= 2,
+    result.floating,
+  );
 
   for (const tab of TABS) {
     const rows = result.tabs[tab];

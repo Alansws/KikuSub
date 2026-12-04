@@ -33,6 +33,7 @@ from pathlib import Path
 import numpy as np
 
 from .coverage import find_coverage_spans
+from .itn_zh import normalize_zh_text
 from .model_fetch import snapshot_download_files
 from .paths import MODELS_DIR
 from .procutil import CommandCancelled
@@ -45,6 +46,7 @@ from .text_cues_zh import (
     spread_text_voiced,
     voiced_spans,
 )
+from .timing_repair import estimate_noise_floor, leading_silence_seconds, plan_start_pull
 from .transcribe import (
     SAMPLE_RATE,
     SubtitleCue,
@@ -109,6 +111,10 @@ class SherpaAsrConfig:
     use_itn: bool = True
     # FireRedASR2 没有标点；开启后用 FireRedPunc 补（ONNX，约 160 MB，随引擎一起下载）。
     use_punc: bool = True
+    # 使用 Qwen3-ForcedAligner-0.6B 做逐字毫秒级强制对齐（离线或失败自动回退）。
+    use_forced_aligner: bool = False
+    # 短视频口播模式：去掉每条字幕末尾逗号/句号（保留问号与感叹号）。
+    strip_trailing_punc: bool = False
     # 没有 token 时间戳时，用能量把字铺在「有声区间」上，而不是整段均分。
     energy_align: bool = True
     # 分离人声做 VAD 参考时的绝对能量门控（RMS dBFS）。只在该次转写真的带
@@ -122,6 +128,8 @@ class _SherpaEngine:
     # 只有没有 token 时间戳、且原始输出无标点的引擎（FireRed）才需要标点恢复。
     # SenseVoice 用 `use_itn` 直接输出标点，再跑一遍 punc 反而会多出符号。
     supports_punc = False
+    # FireRed 原生无 ITN，启用后走纯 Python `itn_zh.normalize_zh_text` 规整数字与时刻。
+    supports_itn = False
     key = ""
     label = ""
     repo_id = ""
@@ -222,6 +230,46 @@ class _SherpaEngine:
         timestamps = [float(value) for value in (getattr(result, "timestamps", None) or [])]
         return text, tokens, timestamps
 
+    def _decode_batch(self, chunks: list[np.ndarray]) -> list[tuple[str, list[str], list[float]]]:
+        """优先用 sherpa-onnx `decode_streams` 批量解码多段，退回逐段解码。"""
+        if len(chunks) <= 1 or not hasattr(self._recognizer, "decode_streams"):
+            return [self._decode_segment(chunk) for chunk in chunks]
+        streams = []
+        for chunk in chunks:
+            stream = self._recognizer.create_stream()
+            stream.accept_waveform(SAMPLE_RATE, np.asarray(chunk, dtype=np.float32))
+            streams.append(stream)
+        self._recognizer.decode_streams(streams)
+        results: list[tuple[str, list[str], list[float]]] = []
+        for stream in streams:
+            result = stream.result
+            text = str(getattr(result, "text", "") or "").strip()
+            tokens = [str(token) for token in (getattr(result, "tokens", None) or [])]
+            timestamps = [float(value) for value in (getattr(result, "timestamps", None) or [])]
+            results.append((text, tokens, timestamps))
+        return results
+
+    def release(self) -> None:
+        """释放关联的强制对齐模型等大模型缓存。"""
+        try:
+            from . import forced_aligner
+
+            forced_aligner.LAYER.unload()
+        except Exception:
+            log.debug("释放强制对齐器缓存失败", exc_info=True)
+
+    @staticmethod
+    def _aligner_language(cfg: SherpaAsrConfig) -> str | None:
+        lang = str(getattr(cfg, "language", "") or "").strip().lower()
+        mapping = {
+            "zh": "Chinese",
+            "en": "English",
+            "ja": "Japanese",
+            "ko": "Korean",
+            "yue": "Cantonese",
+        }
+        return mapping.get(lang, "Chinese" if lang in ("", "auto") else None)
+
     def _cues_for_segment(
         self,
         tokens: list[str],
@@ -231,22 +279,45 @@ class _SherpaEngine:
         seg_end: float,
         cfg: SherpaAsrConfig,
         chunk: np.ndarray | None = None,
+        *,
+        allow_forced_aligner: bool = True,
+        noise_floor: float = 0.0,
     ) -> tuple[list[SubtitleCue], int, bool]:
         """把一段的识别结果切成字幕；返回 (cues, 字符数, 是否逐字时间轴可用)。"""
-        timed = bool(tokens) and len(timestamps) == len(tokens)
-        if timed:
-            chars: list[TimedChar] = build_timed_chars(
-                tokens, timestamps, offset, offset + seg_end
-            )
-        elif cfg.energy_align and chunk is not None and len(chunk):
-            chars = spread_text_voiced(
-                text,
-                offset,
-                offset + seg_end,
-                voiced_spans(chunk),
-            )
-        else:
-            chars = spread_text(text, offset, offset + seg_end)
+        chars: list[TimedChar] = []
+        timed = False
+
+        if allow_forced_aligner and getattr(cfg, "use_forced_aligner", False) and chunk is not None and len(chunk):
+            try:
+                from . import forced_aligner
+
+                chars = forced_aligner.LAYER.align_segment(
+                    chunk,
+                    text,
+                    offset,
+                    offset + seg_end,
+                    language=self._aligner_language(cfg),
+                )
+                timed = bool(chars)
+            except Exception as exc:  # noqa: BLE001 - 对齐器离线或失败时自动回退
+                log.warning("强制对齐失败，回退默认时间轴（%s）：%s", self.key, exc)
+                chars = []
+                timed = False
+
+        if not timed:
+            has_native_tokens = bool(tokens) and len(timestamps) == len(tokens)
+            if has_native_tokens:
+                chars = build_timed_chars(tokens, timestamps, offset, offset + seg_end)
+                timed = bool(chars)
+            elif cfg.energy_align and chunk is not None and len(chunk):
+                chars = spread_text_voiced(
+                    text,
+                    offset,
+                    offset + seg_end,
+                    voiced_spans(chunk),
+                )
+            else:
+                chars = spread_text(text, offset, offset + seg_end)
 
         drafts = split_cues(
             chars,
@@ -256,8 +327,23 @@ class _SherpaEngine:
             max_cue_dur=cfg.max_cue_dur,
             min_pause_s=cfg.min_pause_s,
             cue_pad_s=cfg.cue_pad_s,
+            strip_trailing_punc=bool(getattr(cfg, "strip_trailing_punc", False)),
         )
         cues = [SubtitleCue(start=d.start, end=d.end, text=d.text) for d in drafts]
+
+        # 既无原生 token 时间戳也未走强制对齐时，对段内首条字幕做安全的段首静音拉回
+        if not timed and cues and chunk is not None and len(chunk):
+            lead_s = leading_silence_seconds(chunk, SAMPLE_RATE, noise_floor=noise_floor)
+            if lead_s > 0:
+                pull = plan_start_pull(
+                    start=cues[0].start,
+                    end=cues[0].end,
+                    lead_s=lead_s,
+                    text=cues[0].text,
+                )
+                if pull.pulled:
+                    cues[0] = SubtitleCue(start=pull.start, end=cues[0].end, text=cues[0].text)
+
         return cues, sum(len(cue.text) for cue in cues), timed
 
     def transcribe_array(
@@ -355,85 +441,134 @@ class _SherpaEngine:
             }
             return []
 
-        for index, (start, end) in enumerate(segments, start=1):
+        # 若开启了强制对齐，提前尝试加载（缺失时自动下载；离线或失败时降级回能量对齐）。
+        aligner_active = False
+        if getattr(cfg, "use_forced_aligner", False):
+            try:
+                from . import forced_aligner
+
+                forced_aligner.LAYER.load(progress_cb=progress_cb)
+                aligner_active = forced_aligner.LAYER.ready
+            except Exception as exc:  # noqa: BLE001
+                log.warning("Qwen3-ForcedAligner 不可用，降级回能量对齐（%s）：%s", self.key, exc)
+                if progress_cb:
+                    progress_cb(0.08, "强制对齐模型未就绪，已自动回退到能量对齐…")
+
+        noise_floor = estimate_noise_floor(audio, SAMPLE_RATE)
+        batch_size = 4 if (self.key == "firered" and hasattr(self._recognizer, "decode_streams")) else 1
+
+        for batch_start in range(0, total, batch_size):
             if cancel_event and cancel_event.is_set():
                 self.last_interrupted = True
                 if progress_cb:
                     progress_cb(0.99, f"🛑 用户已中途取消，正在保存前 {len(cues)} 条字幕…")
                 break
+            batch_segs = segments[batch_start : batch_start + batch_size]
             if progress_cb:
                 progress_cb(
-                    0.1 + 0.8 * (index - 1) / max(total, 1),
-                    f"正在用 {self.label} 识别第 {index}/{total} 段… (可随时点击取消)",
+                    0.1 + 0.8 * batch_start / max(total, 1),
+                    f"正在用 {self.label} 识别第 {batch_start + 1}/{total} 段… (可随时点击取消)",
                 )
-            chunk = audio[start:end]
-            if chunk.size == 0:
+
+            valid_items: list[tuple[int, int, int, np.ndarray, float, float]] = []
+            for offset_idx, (start, end) in enumerate(batch_segs):
+                chunk = audio[start:end]
+                if chunk.size == 0:
+                    continue
+                seg_idx = batch_start + offset_idx + 1
+                offset = (start / SAMPLE_RATE) + time_offset
+                seg_dur_s = (end - start) / SAMPLE_RATE
+                valid_items.append((seg_idx, start, end, chunk, offset, seg_dur_s))
+
+            if not valid_items:
                 continue
-            offset = (start / SAMPLE_RATE) + time_offset
-            seg_dur_s = (end - start) / SAMPLE_RATE
 
             try:
-                text, tokens, timestamps = self._decode_segment(chunk)
+                decoded_list = self._decode_batch([item[3] for item in valid_items])
             except Exception:
-                log.exception("sherpa-onnx 解码失败 | engine=%s | 第 %s 段", self.key, index)
-                text, tokens, timestamps = "", [], []
+                decoded_list = []
+                for seg_idx, _s, _e, chunk, _off, _dur in valid_items:
+                    try:
+                        decoded_list.append(self._decode_segment(chunk))
+                    except Exception:
+                        log.exception("sherpa-onnx 解码失败 | engine=%s | 第 %s 段", self.key, seg_idx)
+                        decoded_list.append(("", [], []))
 
-            # FireRed 的原始输出没有标点：在切字幕之前补，切点才有标点可依。
-            if (
-                self.supports_punc
-                and self._punc is not None
-                and cfg.use_punc
-                and text
-                and needs_punctuation(text)
+            for (seg_idx, _s, _e, chunk, offset, seg_dur_s), (text, tokens, timestamps) in zip(
+                valid_items, decoded_list
             ):
-                try:
-                    restored = self._punc.restore(text)
-                except Exception as exc:  # noqa: BLE001 - 标点是可选增强，不能拖垮转写
-                    punc_failed += 1
-                    if not punc_warned:
-                        punc_warned = True
-                        log.warning(
-                            "标点模型不可用，本次输出保持无标点 | engine=%s | %s",
-                            self.key,
-                            exc,
-                        )
+                # FireRed 的原始输出没有标点：在切字幕之前补，切点才有标点可依。
+                if (
+                    self.supports_punc
+                    and self._punc is not None
+                    and cfg.use_punc
+                    and text
+                    and needs_punctuation(text)
+                ):
+                    try:
+                        restored = self._punc.restore(text)
+                    except Exception as exc:  # noqa: BLE001 - 标点是可选增强，不能拖垮转写
+                        punc_failed += 1
+                        if not punc_warned:
+                            punc_warned = True
+                            log.warning(
+                                "标点模型不可用，本次输出保持无标点 | engine=%s | %s",
+                                self.key,
+                                exc,
+                            )
+                    else:
+                        if restored != text:
+                            text = restored
+                            punc_applied += 1
+
+                # FireRed 原生无 ITN：在补完标点后、对齐分句前规整数字与时刻，对齐器同步拿到规范文本。
+                if self.supports_itn and cfg.use_itn and text:
+                    text = normalize_zh_text(text)
+
+                if _is_blank(text):
+                    if cancel_event and cancel_event.is_set():
+                        self.last_interrupted = True
+                        break
+                    self.last_missed_spans.append(
+                        {
+                            "start": round(offset, 3),
+                            "end": round(offset + seg_dur_s, 3),
+                            "dur": round(seg_dur_s, 2),
+                            "reason": "empty",
+                            **chunk_level_stats(chunk),
+                        }
+                    )
+                    continue
+
+                seg_cues, chars, timed = self._cues_for_segment(
+                    tokens,
+                    timestamps,
+                    text,
+                    offset,
+                    seg_dur_s,
+                    cfg,
+                    chunk=chunk,
+                    allow_forced_aligner=aligner_active,
+                    noise_floor=noise_floor,
+                )
+                char_count += chars
+                if timed:
+                    timed_segments += 1
                 else:
-                    if restored != text:
-                        text = restored
-                        punc_applied += 1
+                    degraded.append(
+                        {
+                            "start": round(offset, 3),
+                            "end": round(offset + seg_dur_s, 3),
+                            "dur": round(seg_dur_s, 2),
+                            "reason": "no-token-timestamps",
+                            "chars": len(text),
+                        }
+                    )
+                cues.extend(seg_cues)
 
-            if _is_blank(text):
-                if cancel_event and cancel_event.is_set():
-                    self.last_interrupted = True
-                    break
-                self.last_missed_spans.append(
-                    {
-                        "start": round(offset, 3),
-                        "end": round(offset + seg_dur_s, 3),
-                        "dur": round(seg_dur_s, 2),
-                        "reason": "empty",
-                        **chunk_level_stats(chunk),
-                    }
-                )
-                continue
-
-            seg_cues, chars, timed = self._cues_for_segment(
-                tokens, timestamps, text, offset, seg_dur_s, cfg, chunk=chunk
-            )
-            char_count += chars
-            if timed:
-                timed_segments += 1
-            else:
-                degraded.append(
-                    {
-                        "start": round(offset, 3),
-                        "end": round(offset + seg_dur_s, 3),
-                        "dur": round(seg_dur_s, 2),
-                        "reason": "no-token-timestamps",
-                        "chars": len(text),
-                    }
-                )
-            cues.extend(seg_cues)
+        if aligner_active:
+            self.last_segment_stats["aligner"] = "qwen3-forced-aligner"
+            self.release()
 
         empty = len(self.last_missed_spans)
         if self.supports_punc:
@@ -567,6 +702,8 @@ class _SherpaEngine:
                 text = self._punc.restore(text)
             except Exception as exc:  # noqa: BLE001 - 标点是可选增强，不能拖垮识别
                 log.debug("窗口标点恢复失败（%s）：%s", self.key, exc)
+        if self.supports_itn and cfg.use_itn and text:
+            text = normalize_zh_text(text)
         return text.strip()
 
 
@@ -592,6 +729,7 @@ class SenseVoiceEngine(_SherpaEngine):
 
 class FireRedAsrEngine(_SherpaEngine):
     supports_punc = True
+    supports_itn = True
     key = "firered"
 
     def __init__(self, model_dir=None, config=None) -> None:

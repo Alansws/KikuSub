@@ -1,14 +1,7 @@
 <script lang="ts">
-  /**
-   * 「90/10 减法」的 10：把 15 个 VAD / 静音 / 留白 / n-gram 滑块与预设管理
-   * 整体收进一个默认收起的抽屉（2026-11-21 Step 4）。
-   *
-   * 关键约束：这不是删功能，只是换默认可见层级。参数绑定、预设按引擎过滤、
-   * 保存 / 载入 / 删除与跨引擎校验仍然走 `lib/store.svelte.ts` 里原来的那几个
-   * 函数；组件只负责把这一整块从主区搬进二级抽屉。
-   */
   import Icon from '../Icon.svelte';
   import ParamPanel from '../ParamPanel.svelte';
+  import { MacButton } from '../ui';
   import {
     applyPreset,
     deletePreset,
@@ -22,9 +15,7 @@
   let picked = $state('');
   let presetName = $state('');
 
-  /** 只列与当前引擎绑定的预设；跨引擎载入由服务端 409 兜底，前端二次校验。 */
   const presetsForEngine = $derived(tuning.presets.filter((p) => p.engine === engine));
-  /** 当前引擎自己的「已载入预设」；切引擎后不能把上一个引擎的预设当成可删对象。 */
   const deletablePreset = $derived(
     picked || (tuning.activePresetEngine === engine ? tuning.activePreset : ''),
   );
@@ -32,10 +23,6 @@
     const entry = tuning.schema?.find((item) => item.key === engine);
     return (entry?.groups ?? []).reduce((sum, group) => sum + (group.params?.length ?? 0), 0);
   });
-  /**
-   * 与默认值不同的参数项数。用户最常踩的坑是「上一轮调过阈值、下一轮忘了」，
-   * 折叠态直接把「已改 N 项」露在标题上，不用展开也知道当前引擎不是默认参数。
-   */
   const changedCount = $derived.by(() => {
     const entry = tuning.schema?.find((item) => item.key === engine);
     const current = tuning.values[engine] ?? {};
@@ -43,8 +30,6 @@
     return Object.entries(current).filter(([key, value]) => entry.defaults[key] !== value).length;
   });
 
-  // 换引擎时清掉上一套引擎的选中项；参数面板本身按引擎分开存，不互相污染。
-  // 用普通变量而不是 $state：它只记录「上一次看到的引擎」，不参与渲染。
   let lastPresetEngine = '';
   $effect(() => {
     const current = engine;
@@ -81,7 +66,7 @@
   }
 </script>
 
-<section class="expert" class:open>
+<section class="expert-card" class:open>
   <button
     type="button"
     class="expert-head"
@@ -119,32 +104,35 @@
             <option value={p.name}>{p.name}</option>
           {/each}
         </select>
-        <div class="field preset-name">
-          <input
-            bind:value={presetName}
-            placeholder="存为新预设"
-            aria-label="新预设名称"
-            onkeydown={(e) => {
-              if (e.key === 'Enter') onSave();
-            }}
-          />
-        </div>
-        <button class="btn" type="button" onclick={onSave} disabled={!presetName.trim() && !picked}>
+        <input
+          class="preset-input"
+          bind:value={presetName}
+          placeholder="存为新预设"
+          aria-label="新预设名称"
+          onkeydown={(e) => {
+            if (e.key === 'Enter') onSave();
+          }}
+        />
+        <MacButton
+          variant="secondary"
+          size="sm"
+          onclick={onSave}
+          disabled={!presetName.trim() && !picked}
+        >
           <Icon name="check" size={11} />保存
-        </button>
-        <button
-          class="btn ghost"
-          type="button"
+        </MacButton>
+        <MacButton
+          variant="ghost"
+          size="sm"
+          icon
           onclick={onDelete}
           disabled={!deletablePreset}
           title="删除当前引擎的已选预设"
+          ariaLabel="删除预设"
         >
           <Icon name="trash" size={11} />
-        </button>
+        </MacButton>
       </div>
-      <p class="preset-hint">
-        预设保存的是当前引擎的完整参数快照；只列出本引擎的预设，跨引擎载入会被服务端拒绝。
-      </p>
 
       <ParamPanel {engine} />
     </div>
@@ -152,35 +140,36 @@
 </section>
 
 <style>
-  /* 折叠行本身是页面里的一条发丝线分隔：34px 高，展开后在原位长出参数面板，
-     不另起一张卡（Cue Script：一张纸，不是一叠卡）。 */
-  .expert {
-    border-top: 1px solid var(--line);
+  .expert-card {
+    background: var(--surface);
+    border-radius: var(--rad-card);
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
     min-width: 0;
-  }
-  .expert.open {
-    border-bottom: 1px solid var(--line);
   }
 
   .expert-head {
     appearance: none;
     width: 100%;
-    height: 34px;
+    min-height: 40px;
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    padding: 0 var(--sp-1);
+    padding: 0 var(--sp-4);
     border: 0;
     background: transparent;
-    color: var(--text-2);
+    color: var(--ink-2);
     font: inherit;
-    font-size: 11.5px;
+    font-size: 12.5px;
+    font-weight: 500;
     text-align: left;
     cursor: default;
     min-width: 0;
+    transition: background var(--dur-fast) var(--ease);
   }
   .expert-head:hover {
-    color: var(--text);
+    background: var(--row-hover);
+    color: var(--ink);
   }
   .expert-head:focus-visible {
     outline: 2px solid var(--accent-ring);
@@ -190,7 +179,7 @@
   .chev {
     display: grid;
     place-items: center;
-    color: var(--text-3);
+    color: var(--ink-3);
     flex: 0 0 auto;
     transition: transform 160ms var(--ease);
   }
@@ -210,15 +199,16 @@
     flex: 0 0 auto;
     font-family: var(--font-mono);
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
   }
 
   .expert-body {
+    border-top: 0.5px solid var(--line-2);
     display: flex;
     flex-direction: column;
     gap: var(--sp-3);
-    padding: var(--sp-3) 0 var(--sp-4);
+    padding: var(--sp-3) var(--sp-4) var(--sp-4);
     min-width: 0;
   }
 
@@ -231,36 +221,41 @@
   }
   .pb-label {
     font-size: 12px;
-    font-weight: 600;
-    color: var(--text-3);
+    font-weight: 550;
+    color: var(--ink-2);
   }
   .preset-bar select {
     appearance: none;
     height: 26px;
     border-radius: var(--rad-control);
-    border: 0;
+    border: 0.5px solid var(--line);
     background-color: var(--well);
-    color: var(--text);
+    color: var(--ink);
     font: inherit;
-    font-size: 12.5px;
+    font-size: 12px;
     padding: 0 22px 0 var(--sp-2);
-    max-width: 240px;
-    min-width: 150px;
-    background-image: linear-gradient(45deg, transparent 50%, var(--text-3) 50%),
-      linear-gradient(135deg, var(--text-3) 50%, transparent 50%);
+    max-width: 220px;
+    min-width: 140px;
+    background-image: linear-gradient(45deg, transparent 50%, var(--ink-3) 50%),
+      linear-gradient(135deg, var(--ink-3) 50%, transparent 50%);
     background-position: calc(100% - 12px) 11px, calc(100% - 8px) 11px;
     background-size: 4px 4px, 4px 4px;
     background-repeat: no-repeat;
   }
-  .preset-name {
-    width: 160px;
-    flex: 0 1 160px;
+  .preset-input {
+    width: 150px;
+    height: 26px;
+    padding: 0 var(--sp-2);
+    border-radius: var(--rad-control);
+    border: 0.5px solid var(--line);
+    background: var(--well);
+    color: var(--ink);
+    font: inherit;
+    font-size: 12px;
   }
-  .preset-hint {
-    margin: 0;
-    font-size: 11px;
-    line-height: 1.5;
-    color: var(--text-3);
-    text-wrap: pretty;
+  .preset-input:focus {
+    outline: none;
+    border-color: var(--accent);
+    background: var(--raise);
   }
 </style>

@@ -25,7 +25,7 @@
 
 > The footage is a *The Garden of Words* demo clip, showing the Japanese source, Chinese translation and frame-by-frame waveform review.
 
-The interface is a desktop visual language called **Cue Script**: four navigation stages (01 Prepare / 02 Review / 03 Source / 04 Deliver) ordered the way the work actually happens, paper-white by day and neutral charcoal by night. **Six dual-mode palettes** (Royal Cobalt / Nordic Night / Rose Pine / Everforest / Latte & Mocha / Darkroom Amber) switch with one click under Settings → Appearance, and the three preference axes are independent: light/dark, palette, and cue font (sans / Mincho).
+The interface follows a **macOS Native Pro Studio** desktop visual language (**Cue Script**): four navigation stages (Prepare / Review / Source / Deliver) ordered the way the work actually happens, paper-white surfaces over a light studio canvas by day and neutral charcoal by night. **Four dual-mode palettes** (Clear Cobalt / Rose Pine / Everforest / Darkroom Amber) — each tuned independently for light and dark — switch with one click inside the floating Preferences window under Appearance, and the three preference axes are orthogonal: light/dark, palette, and cue font (sans / Mincho).
 
 ---
 
@@ -85,7 +85,7 @@ Plenty of tools turn speech into text, but they tend to stall in three places wh
 | Rescuing an unclear line | Second-engine comparison + misheard-kana hints with context | Slow it down and guess | Edit by hand in a web form |
 | Review experience | Video + zoomable waveform + 50-step unified undo + QA queue | Dated UI, fiddly waveform and video setup | Mostly a plain table; frame-accurate timing is hard |
 | AI polish / translation | Locked-axis polish (keeps cue count and timecodes), re-segment polish (may change the timeline) and bilingual translation as three separate lanes; cloud API, local LLM, or free copy-paste to a web AI | Export the text and wrestle with prompts | Upload your footage / audio to someone's server |
-| Interface | Six dual-mode palettes, independent light/dark and cue-font axes; built for long solo sessions and keyboard-first work | Single theme; dark mode usually bolted on | One fixed web skin |
+| Interface | Four dual-mode palettes (independently tuned light/dark), orthogonal light/dark and cue-font axes; built for long solo sessions and keyboard-first work | Single theme; dark mode usually bolted on | One fixed web skin |
 | Privacy and cost | Fully local, free and open source; no account, no per-minute billing | Free | Billed per minute; your media leaves your machine |
 
 ![Settings: hardware acceleration status, per-model disk usage and measured performance at a glance](docs/images/settings.jpg)
@@ -123,7 +123,7 @@ If you are a heavy-tuning fansub user, run local LLMs, or want to build from sou
 - **Vocal separation (Demucs)**: for singing-only or noisy live audio, enable separation. By default only the separated vocal drives segmentation while recognition still hears the original to preserve Japanese voiceless consonants; switch to "recognise the separated track" when singing completely covers the voice. Long films are chunked to cap peak memory.
 - **Dual-engine sequential run**: on machines with ≥ 12 GB RAM, one job can run the primary and secondary engines one after the other. The primary script goes to the review desk, the secondary to the comparison column, and credible lines missing from the primary are sent to the QA queue automatically (up to 50).
 - **Ranges and resume**: transcribe only a chosen time range while keeping the film's absolute timeline (the default "replace selection" leaves the rest of the subtitles untouched). Cancel mid-run and the finished part is written to `*.part_cancelled.srt`.
-- **Optional Chinese engines**: SenseVoice-Small (~230 MB) and FireRedASR2-AED (~1.35 GB, with punctuation restoration) are built in, disabled by default; download and enable them under Settings → Engines & models.
+- **Optional Chinese engines**: SenseVoice-Small (~230 MB) and FireRedASR2-AED (~1.35 GB, with punctuation restoration) are built in, disabled by default; download and enable them under Settings → Engines & models. FireRed defaults to **Qwen3-ForcedAligner-0.6B (~1.85 GB, MPS accelerated)** for millisecond-level forced alignment, along with Chinese ITN normalization, 4-thread batched decoding, short-video trailing punctuation stripping, and Chinese glossary-aware polish prompts.
 - Engine capability notes live in [`core/engines.py`](core/engines.py); segmentation and alignment evaluation tools are in [`tools/eval/score_srt.py`](tools/eval/score_srt.py).
 
 </details>
@@ -139,7 +139,7 @@ If you are a heavy-tuning fansub user, run local LLMs, or want to build from sou
 - **One 50-step undo line**: subtitle add/delete, timing drags, AI adoption, QA state and export settings share one history; click any step to jump there, or `⌘Z` to go back.
 - **Voice reference and character voice cloning**: macOS system Japanese voices read lines aloud by default; or take a 3–10 second sample of a character from the video and clone it zero-shot with the local OmniVoice model (downloaded on demand, unloaded after 5 idle minutes).
 - **Chapters and cue points**: insert a cue point at the playhead or turn a selection into a chapter at any time; they appear as bands and flags on the waveform, can be written into the MP4 / MKV container on export, and a single chapter can be exported with the timeline rebased to zero.
-- **Three independent appearance axes**: light/dark (follow system / Daylight Proof / Night Dubbing), palette (Royal Cobalt / Nordic Night / Rose Pine / Everforest / Latte & Mocha / Darkroom Amber) and cue font (sans / Mincho) each answer one question — wanting a different cue font no longer drags the whole colour scheme along. The title-bar button flips day/night in one click; `auto` lives in Settings only.
+- **Three independent appearance axes**: light/dark (follow system / Daylight Proof / Night Dubbing), palette (Clear Cobalt / Rose Pine / Everforest / Darkroom Amber, each tuned separately for light and dark) and cue font (sans / Mincho) each answer one question — wanting a different cue font no longer drags the whole colour scheme along. The title-bar button flips day/night in one click; `auto` lives in the floating Preferences window only.
 
 </details>
 

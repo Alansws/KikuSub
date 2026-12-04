@@ -28,10 +28,6 @@ const SELECTORS = {
     light: ':root',
     dark: "html[data-theme='dark']",
   },
-  nord: {
-    light: "html[data-palette='nord'][data-theme='light']",
-    dark: "html[data-palette='nord'][data-theme='dark']",
-  },
   'rose-pine': {
     light: "html[data-palette='rose-pine'][data-theme='light']",
     dark: "html[data-palette='rose-pine'][data-theme='dark']",
@@ -39,10 +35,6 @@ const SELECTORS = {
   everforest: {
     light: "html[data-palette='everforest'][data-theme='light']",
     dark: "html[data-palette='everforest'][data-theme='dark']",
-  },
-  catppuccin: {
-    light: "html[data-palette='catppuccin'][data-theme='light']",
-    dark: "html[data-palette='catppuccin'][data-theme='dark']",
   },
   'cinema-amber': {
     light: "html[data-palette='cinema-amber'][data-theme='light']",
@@ -78,8 +70,8 @@ const KEYS = [
   ['rule', '--rule'],
 ];
 
-test('六套色板 × 两个明暗的缩略图配色与 app.css 基色块一致', () => {
-  assert.equal(PALETTES.length, 6, '色板注册表必须是 6 套');
+test('四套色板 × 两个明暗的缩略图配色与 app.css 基色块一致', () => {
+  assert.equal(PALETTES.length, 4, '色板注册表必须是 4 套');
   assert.equal(PALETTES[0].id, 'cobalt', '默认色板必须是 cobalt');
 
   const mismatches = [];
@@ -126,21 +118,21 @@ test('派生令牌从当前基色算，不再写死第二份蓝灰', () => {
   assert.match(root.get('--accent-soft') ?? '', /var\(--accent-soft-color\)/);
   assert.match(root.get('--accent-ring') ?? '', /var\(--accent-ring-color\)/);
   assert.match(root.get('--accent-line') ?? '', /var\(--accent-line-color\)/);
-  assert.match(root.get('--cue-block-active') ?? '', /var\(--accent\)/);
+  assert.match(root.get('--cue-block-active') ?? '', /var\(--accent-ui\)/);
   assert.match(root.get('--cue-edge') ?? '', /var\(--cue-edge-color\)/);
   assert.match(root.get('--meter-a') ?? '', /var\(--accent\)/);
 
-  // 凹陷边线 / 发丝线从明暗方向参数派生，色板与明暗都能接管
-  for (const token of ['--line', '--rule', '--well-line', '--well-hover', '--well-focus']) {
+  // 凹陷边线 / 发丝线 / 输入框 / 波形从明暗方向参数派生，色板与明暗都能接管
+  for (const token of ['--line', '--rule', '--well-line', '--well-hover', '--well-focus', '--input-bg', '--wave', '--wave-played', '--accent-ui']) {
     assert.ok(root.get(token), `--root 缺少 ${token}`);
   }
   assert.match(root.get('--well-line') ?? '', /var\(--neutral-wash\)/);
 
-  // 每套色板都必须覆写“方向性”基色：rule / well / accent / stage-bg
+  // 每套色板都必须覆写“方向性”基色：rule / well / input-bg / accent / accent-ui / accent-text / wave / wave-played
   for (const palette of PALETTES.slice(1)) {
     for (const theme of ['light', 'dark']) {
       const tokens = tokensOf(blockOf(SELECTORS[palette.id][theme]));
-      for (const token of ['--rule', '--well', '--accent', '--accent-text']) {
+      for (const token of ['--rule', '--well', '--input-bg', '--accent', '--accent-ui', '--accent-text', '--wave', '--wave-played']) {
         assert.ok(tokens.get(token), `${palette.id}.${theme} 缺少 ${token}`);
       }
       if (theme === 'light') {
@@ -186,7 +178,7 @@ test('外观与色板正交：主题块只管明暗，色板块只管基色', ()
   }
   // 色板块不声明 data-theme，声明的是 data-palette + data-theme 两个条件
   const paletteBlocks = [...CSS.matchAll(/html\[data-palette='([a-z-]+)'\]\[data-theme='(light|dark)'\]/g)];
-  assert.equal(paletteBlocks.length, 10, '应恰好有 5 套非默认色板 × 2 个明暗块');
+  assert.equal(paletteBlocks.length, 6, '应恰好有 3 套非默认色板 × 2 个明暗块');
   assert.equal(
     paletteBlocks.some(([, id]) => id === 'cobalt'),
     false,

@@ -16,6 +16,7 @@
   import Icon from './Icon.svelte';
   import EngineSwitch from './EngineSwitch.svelte';
   import SidebarToggle from './SidebarToggle.svelte';
+  import { MacButton } from './ui';
   import { sidebarPrefs } from '../lib/sidebarPrefs.svelte';
   import PunctCleanPanel from './PunctCleanPanel.svelte';
   import {
@@ -41,7 +42,7 @@
   import { formatBytes, formatDuration } from '../lib/time';
   import { closePunctPanel, openPunctPanel, punctPanel } from '../lib/punctuationPanel.svelte';
   import { stageOf } from '../lib/viewMeta';
-  import { openSettings } from '../lib/settings/nav.svelte';
+  import { openSettings, settingsNav, toggleSettings } from '../lib/settings/nav.svelte';
   import { appearanceName } from '../lib/themes';
   import { toggleAppearance } from '../lib/appearanceState.svelte';
 
@@ -123,9 +124,9 @@
       case 'report':
         return app.report ? `${n} 条 · 任务详报` : '任务详报';
       case 'prompts':
-        return '单击选中 · 双击编辑';
+        return '模板与占位符管理';
       case 'settings':
-        return '外观 · 引擎 · 路径 · 日志';
+        return '';
       default:
         return '';
     }
@@ -266,54 +267,63 @@
       {#if engines.length}
         <EngineSwitch bind:engine {engines} onmanage={manageEngines} />
       {:else}
-        <button class="btn ghost" onclick={() => openSettings('engines')}>
+        <MacButton variant="ghost" size="sm" onclick={() => openSettings('engines')}>
           <Icon name="warn" size={12} />没有启用的引擎
-        </button>
+        </MacButton>
       {/if}
       <span class="tb-sep"></span>
     {/if}
 
     {#if app.view === 'review'}
       <div class="punct-wrap">
-        <button
-          class="btn ghost top-act"
-          class:on={punctPanel.open}
+        <MacButton
+          variant="ghost"
+          size="sm"
+          active={punctPanel.open}
+          class="top-act {punctPanel.open ? 'on' : ''}"
           data-punct-trigger
-          aria-expanded={punctPanel.open}
+          ariaExpanded={punctPanel.open}
           onclick={() => (punctPanel.open ? closePunctPanel() : openPunctPanel())}
           title="清理整轨里多余的标点（可只清原文 / 只清译文 / 两轨一起；译文的句中语义标点保留，只清行尾与重复；条数与时间轴不变；⌘⇧L）"
-          aria-label="清理标点"
+          ariaLabel="清理标点"
         >
           <Icon name="punct" size={12} /><span class="act-label">清理标点</span>
-        </button>
+        </MacButton>
         <PunctCleanPanel />
       </div>
-      <button
-        class="btn ghost top-act"
+      <MacButton
+        variant="ghost"
+        size="sm"
+        class="top-act"
         onclick={() => setView('polish')}
         title="锁轴润色：按全片语境修正识别错误，只改文字、不动时间轴"
-        aria-label="锁轴润色"
+        ariaLabel="锁轴润色"
       >
         <Icon name="pencil" size={12} /><span class="act-label">锁轴润色</span>
-      </button>
-      <button
-        class="btn ghost top-act"
+      </MacButton>
+      <MacButton
+        variant="ghost"
+        size="sm"
+        class="top-act"
         onclick={() => setView('export')}
         title="把当前时间轴导出为字幕或带字幕的成片"
-        aria-label="导出"
+        ariaLabel="导出"
       >
         <Icon name="export" size={12} /><span class="act-label">导出</span>
-      </button>
+      </MacButton>
 
       <div class="more-wrap">
-        <button
-          class="btn icon ghost more"
-          class:on={moreOpen}
-          aria-label="更多"
-          aria-expanded={moreOpen}
+        <MacButton
+          variant="ghost"
+          size="sm"
+          icon
+          active={moreOpen}
+          class="more {moreOpen ? 'on' : ''}"
+          ariaLabel="更多"
+          ariaExpanded={moreOpen}
           title="更多：代理 / 原文轨 / 译文轨"
           onclick={() => (moreOpen = !moreOpen)}
-          >⋯</button
+          >⋯</MacButton
         >
         {#if moreOpen}
           <button
@@ -419,36 +429,42 @@
       <span class="tb-sep"></span>
     {/if}
 
-    <button
-      class="btn icon ghost"
+    <MacButton
+      variant="ghost"
+      size="sm"
+      icon
       onclick={undo}
       disabled={!undoInfo.label}
       title={undoInfo.label ? `撤回：${undoInfo.label}（⌘Z）` : '没有可撤回的操作'}
-      aria-label="撤回"
+      ariaLabel="撤回"
     >
       <Icon name="undo" size={14} />
-    </button>
-    <button
-      class="btn icon ghost"
+    </MacButton>
+    <MacButton
+      variant="ghost"
+      size="sm"
+      icon
       onclick={redo}
       disabled={!redoInfo.label}
       title={redoInfo.label ? `重做：${redoInfo.label}（⇧⌘Z）` : '没有可重做的操作'}
-      aria-label="重做"
+      ariaLabel="重做"
     >
       <Icon name="redo" size={14} />
-    </button>
+    </MacButton>
 
     <div class="history-wrap">
-      <button
-        class="btn icon ghost"
-        class:on={cueHistory.open}
-        aria-pressed={cueHistory.open}
+      <MacButton
+        variant="ghost"
+        size="sm"
+        icon
+        active={cueHistory.open}
+        ariaPressed={cueHistory.open}
         onclick={() => toggleCueHistory()}
         title="撤销 / 重做历史（所有操作共用一条时间线，可点任意一步跳回）"
-        aria-label="撤销历史"
+        ariaLabel="撤销历史"
       >
         <Icon name="history" size={14} />
-      </button>
+      </MacButton>
 
       {#if cueHistory.open}
         <button
@@ -501,23 +517,38 @@
       {/if}
     </div>
 
-    <button
-      class="btn icon ghost"
+    <MacButton
+      variant="ghost"
+      size="sm"
+      icon
       onclick={toggleAppearance}
       title={appearanceTitle}
-      aria-label={appearanceTitle}
+      ariaLabel={appearanceTitle}
     >
       <Icon name={appearanceIcon} size={14} />
-    </button>
-    <button
-      class="btn icon ghost"
+    </MacButton>
+    <MacButton
+      variant="ghost"
+      size="sm"
+      icon
+      active={settingsNav.open}
+      onclick={() => toggleSettings()}
+      title="偏好设置（⌘,）"
+      ariaLabel="偏好设置"
+    >
+      <Icon name="gear" size={14} />
+    </MacButton>
+    <MacButton
+      variant="ghost"
+      size="sm"
+      icon
       onclick={() => (app.inspectorOpen = !app.inspectorOpen)}
       title="显示/隐藏检查器（⌥⌘I）"
-      aria-label="显示/隐藏检查器"
+      ariaLabel="显示/隐藏检查器"
       disabled={app.view !== 'review'}
     >
       <Icon name="sidebar" size={14} />
-    </button>
+    </MacButton>
   </div>
 </header>
 
@@ -530,10 +561,10 @@
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    /* 红绿灯是原生绘制的：标题栏横跨整窗，所以恒定让出安全区。
+    /* 红绿灯是原生绘制的：标题栏横跨整窗（48px），恒定让出安全区。
        右侧 12px 是与窗口右缘的呼吸。 */
-    padding: 0 12px 0 var(--tl-safe-x);
-    box-shadow: inset 0 -1px 0 var(--line);
+    padding: 0 var(--sp-3) 0 var(--tl-safe-x);
+    box-shadow: inset 0 -0.5px 0 var(--line-2);
     background: var(--bg-toolbar);
     backdrop-filter: saturate(180%) blur(20px);
     -webkit-backdrop-filter: saturate(180%) blur(20px);
@@ -674,13 +705,13 @@
   }
 
   /* 核对台主路径：文字按钮，不抢图标按钮的安静感 */
-  .top-act {
+  .titlebar :global(.top-act) {
     height: 26px;
     padding: 0 var(--sp-2);
     color: var(--text-2);
     gap: 5px;
   }
-  .more {
+  .titlebar :global(.more) {
     font-size: 15px;
     line-height: 1;
     color: var(--text-2);
@@ -716,7 +747,7 @@
     gap: 1px;
     background: var(--raise);
     border: 1px solid var(--line);
-    border-radius: var(--rad-card);
+    border-radius: var(--rad-sheet);
     box-shadow: var(--shadow-pop);
     -webkit-app-region: no-drag;
     animation: menuIn 120ms var(--ease);
@@ -781,7 +812,7 @@
     flex-direction: column;
     background: var(--raise);
     border: 1px solid var(--line);
-    border-radius: var(--rad-card);
+    border-radius: var(--rad-sheet);
     box-shadow: var(--shadow-pop);
     overflow: hidden;
     -webkit-app-region: no-drag;

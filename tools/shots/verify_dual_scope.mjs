@@ -165,7 +165,14 @@ const evalScript = (bPath) => `
     }
     await sleep(800);
 
-    const readScope = () => {
+    const ensureFilterOpen = async () => {
+      if (!document.querySelector('.scope-tab')) {
+        document.querySelector('.dual-filter-btn')?.click();
+        await sleep(250);
+      }
+    };
+    const readScope = async () => {
+      await ensureFilterOpen();
       const tabs = [...document.querySelectorAll('.scope-tab')].map((el) => text(el));
       const active = document.querySelector('.scope-tab.on');
       const banner = text(q('.scope-banner'));
@@ -187,21 +194,21 @@ const evalScript = (bPath) => `
       };
     };
 
-    const out = { scoped: readScope() };
+    const out = { scoped: await readScope() };
 
     // 切到全片：那 400 多条假差异才该出现
     const allTab = [...document.querySelectorAll('.scope-tab')].find((el) => (text(el) || '').startsWith('全片'));
     allTab?.click();
     await until(() => (text(q('.scope-tab.on')) || '').startsWith('全片'));
     await sleep(700);
-    out.whole = readScope();
+    out.whole = await readScope();
 
     // 切回章节三
     const chTab = [...document.querySelectorAll('.scope-tab')].find((el) => (text(el) || '').startsWith('章节三'));
     chTab?.click();
     await until(() => (text(q('.scope-tab.on')) || '').startsWith('章节三'));
     await sleep(700);
-    out.back = readScope();
+    out.back = await readScope();
 
     // 写回：window.confirm 打桩（脚本里不点系统按钮），并记录弹窗文案
     const confirms = [];
@@ -241,7 +248,7 @@ const evalScript = (bPath) => `
     document.querySelectorAll('.sb-item')[3]?.click();
     await until(() => q('.scope-banner'), 10000);
     await sleep(1200);
-    out.finalShot = readScope();
+    out.finalShot = await readScope();
 
     return JSON.stringify(out);
   })()
@@ -304,7 +311,7 @@ function main() {
   ensureMedia();
   const { bPath } = ensureFixtures();
   // 主口径跑两套色板；额外的深浅组合只在需要时用环境变量加跑（时间 × 次数）
-  const combos = (process.env.KIKUSUB_SCOPE_COMBOS || 'cobalt/light,catppuccin/light')
+  const combos = (process.env.KIKUSUB_SCOPE_COMBOS || 'cobalt/light,rose-pine/light')
     .split(',')
     .map((pair) => pair.split('/'));
 

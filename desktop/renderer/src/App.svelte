@@ -10,6 +10,7 @@
   import FirstRun from './components/FirstRun.svelte';
   import QuitPrompt from './components/QuitPrompt.svelte';
   import ShortcutsDialog from './components/ShortcutsDialog.svelte';
+  import { MacButton, WindowDropOverlay } from './components/ui';
   import ImportView from './views/ImportView.svelte';
   import TranscribeView from './views/TranscribeView.svelte';
   import ReviewView from './views/ReviewView.svelte';
@@ -20,7 +21,8 @@
   import ReportView from './views/ReportView.svelte';
   import PromptView from './views/PromptView.svelte';
   import ExportView from './views/ExportView.svelte';
-  import SettingsView from './views/SettingsView.svelte';
+  import FloatingPreferencesWindow from './components/settings/FloatingPreferencesWindow.svelte';
+  import { closeSettings, openSettings, settingsNav } from './lib/settings/nav.svelte';
   import {
     app,
     boot,
@@ -377,7 +379,7 @@
           void removeTranslationTrack();
           break;
         case 'settings':
-          setView('settings');
+          openSettings();
           break;
         case 'export':
           setView('export');
@@ -418,7 +420,7 @@
   }
 
   function onDragLeave(e: DragEvent) {
-    if (e.target === document.documentElement) dragging = false;
+    if (e.target === document.documentElement || !e.relatedTarget) dragging = false;
   }
 
   async function onDrop(e: DragEvent) {
@@ -591,7 +593,7 @@
     const mod = e.metaKey || e.ctrlKey;
     if (mod && (e.key === ',' || e.code === 'Comma')) {
       e.preventDefault();
-      setView('settings');
+      openSettings();
       return;
     }
 
@@ -607,10 +609,16 @@
       return;
     }
 
-    // AI 多轮对话浮窗在最上层：Esc 先收它，再轮到质检面板 / 查找栏 / 抽屉。
+    // AI 多轮对话浮窗在最上层：Esc 先收它，再轮到设置浮窗 / 质检面板 / 查找栏 / 抽屉。
     if (e.key === 'Escape' && arbitration.dialogOpen) {
       e.preventDefault();
       closeArbitrationDialog();
+      return;
+    }
+
+    if (e.key === 'Escape' && settingsNav.open) {
+      e.preventDefault();
+      closeSettings();
       return;
     }
 
@@ -768,8 +776,6 @@
             <ExportView />
           {:else if app.view === 'report'}
             <ReportView />
-          {:else if app.view === 'settings'}
-            <SettingsView />
           {/if}
           </div>
           {/key}
@@ -836,9 +842,9 @@
         崩溃后会自动重连 3 次；都没成时点下面这颗按钮再拉一次。持续失败请到
         「设置 → 日志与诊断」复制日志反馈。
       </div>
-      <button class="btn retry" onclick={retryKernel} disabled={retrying}>
+      <MacButton variant="primary" size="md" class="retry" onclick={retryKernel} disabled={retrying}>
         {retrying ? '正在重启内核…' : '重启内核'}
-      </button>
+      </MacButton>
     </div>
   </div>
 {/if}
@@ -847,12 +853,9 @@
   <QuitPrompt files={quitFiles} busy={quitBusy} onconfirm={confirmQuit} oncancel={cancelQuit} />
 {/if}
 
-{#if dragging}
-  <div class="drop-hint">
-    <Icon name="tray" size={26} />
-    <div>松手导入</div>
-  </div>
-{/if}
+<WindowDropOverlay active={dragging} />
+
+<FloatingPreferencesWindow />
 
 <ShortcutsDialog />
 
@@ -875,7 +878,7 @@
   .overlay-card {
     background: var(--raise);
     border: 1px solid var(--separator);
-    border-radius: 12px;
+    border-radius: var(--rad-sheet);
     box-shadow: var(--shadow-pop);
     padding: var(--sp-5) 26px;
     display: flex;
@@ -908,23 +911,6 @@
     to {
       transform: rotate(360deg);
     }
-  }
-
-  .drop-hint {
-    position: fixed;
-    inset: 0;
-    border: 2.5px dashed var(--accent);
-    background: var(--accent-soft);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: var(--sp-2);
-    color: var(--accent);
-    font-size: 15px;
-    font-weight: 500;
-    z-index: 300;
-    pointer-events: none;
   }
 
   .view-enter {
@@ -970,12 +956,15 @@
     left: 50%;
     bottom: 44px;
     transform: translateX(-50%);
-    background: rgba(30, 30, 32, 0.94);
-    color: #fff;
+    background: var(--hud-bg);
+    border: 1px solid var(--hud-border);
+    backdrop-filter: var(--hud-blur);
+    -webkit-backdrop-filter: var(--hud-blur);
+    color: var(--hud-ink);
     font-size: 12.5px;
     padding: var(--sp-2) 14px;
-    border-radius: 8px;
-    box-shadow: var(--shadow-pop);
+    border-radius: var(--rad-pill);
+    box-shadow: var(--hud-shadow);
     z-index: 250;
     max-width: 70vw;
     text-align: center;

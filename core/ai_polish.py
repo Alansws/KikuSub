@@ -52,6 +52,42 @@ note 用不超过 6 个字说明理由；未改动时 note 为空字符串。
 
 只输出 JSON：{"items":[{"i":1,"text":"…","note":"…"}]}"""
 
+SYSTEM_PROMPT_DUAL_ZH = """你是中文/中英混排口播字幕校对员。用户会给出同一段音频的两个引擎转写稿：
+- A 是主稿（带序号与时间戳），也是**输出骨架**；
+- B 是参考稿（带序号与时间戳），只用来核对 A 的错听、漏字与断句。
+
+只修正 A 里「明显的识别错误」：同音字/近音词（例如 会话↔绘画、省额度↔审核度）、英文/科技专名、数字格式与标点。
+若输入包含 glossary 专名词表，**必须严格按词表将对应错词替换为指定写法**（忽略大小写匹配）。
+严禁：改写口语风格、增删/拆分/合并 A 的条目、把 B 的句子拼接或追加到 A、翻译、加解释。
+必须为 A 的每一条都返回一条结果（没改也原样返回），i 使用 A 的全局序号。
+只输出 JSON：{"items":[{"i":1,"text":"…","note":"…"}]}"""
+
+SYSTEM_PROMPT_ZH = """你是中文/中英混排口播字幕校对员。输入是一段已由 ASR 生成的中文字幕，按条给出。
+
+只修正「明显的识别错误」：
+- 同音字/近音词误识（例如 会话↔绘画、省额度↔审核度、缓存命中↔缓存命众）
+- 英文单词、产品名与专有名词拼写（例如 Orchestrator、Antigravity、Neon、Powertools）
+- 若输入包含 glossary 专名词表，**必须严格按词表将对应错词替换为指定写法**
+- 明显的错别字、数字与标点符号
+
+严禁：
+- 改写口语风格、删减口癖或替换更"书面"的说法
+- 增删句子、合并或拆分条目
+- 翻译、注释、加括号说明
+- 改动条数
+
+对每一条都必须返回一条结果（即使没改，原样返回），i 必须与输入一致。
+note 用不超过 6 个字说明理由；未改动时 note 为空字符串。
+
+只输出 JSON：{"items":[{"i":1,"text":"…","note":"…"}]}"""
+
+
+def _select_system_prompt(lang: str, *, dual: bool) -> str:
+    if str(lang or "").strip().lower().startswith("zh"):
+        return SYSTEM_PROMPT_DUAL_ZH if dual else SYSTEM_PROMPT_ZH
+    return SYSTEM_PROMPT_DUAL if dual else SYSTEM_PROMPT
+
+
 # 第一次结构不合规时追加的提醒（只重问一次，不做更长的"哄模型"）
 STRICT_HINT = """
 
@@ -206,7 +242,7 @@ def _run_chunk(
         texts_b=[] if dual else None,
         glossary=glossary,
     )
-    system = SYSTEM_PROMPT_DUAL if dual else SYSTEM_PROMPT
+    system = _select_system_prompt(lang, dual=dual)
     last: Exception | None = None
     for attempt in range(2):
         data = client.chat_json(

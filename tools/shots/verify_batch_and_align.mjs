@@ -124,16 +124,30 @@ const EVAL = String.raw`
     const batchInputs = (root) => [...(root?.querySelectorAll('.batch-no') ?? [])];
     /** 顶部工作条的通道是一选一：测试统一走「外部手动」（不依赖本机是否配了 API）。 */
     const useManual = async (root) => {
-      const tab = [...(root?.querySelectorAll('.aiw-lane button') ?? [])].find((el) =>
+      const tab = [...(root?.querySelectorAll('.aiw-lane-seg [role="tab"]') ?? [])].find((el) =>
         (el.textContent || '').includes('外部手动'),
       );
-      if (tab && !tab.classList.contains('on')) {
+      if (tab && !tab.classList.contains('active')) {
         tab.click();
         await sleep(350);
       }
     };
+    const ensureParamsOpen = async (root) => {
+      if (!document.querySelector('.ui-pop')) {
+        root?.querySelector('.wdl-params-btn')?.click();
+        await sleep(250);
+      }
+      return document.querySelector('.ui-pop');
+    };
+    const closeParams = async (root) => {
+      if (document.querySelector('.ui-pop')) {
+        root?.querySelector('.wdl-params-btn')?.click();
+        await sleep(200);
+      }
+    };
     const setPicker = async (root, valueText) => {
-      const sel = root.querySelector('.clip-select');
+      const pop = await ensureParamsOpen(root);
+      const sel = pop.querySelector('.clip-select');
       const option = [...sel.options].find((item) => (item.textContent || '').includes(valueText));
       sel.value = option.value;
       sel.dispatchEvent(new Event('change', { bubbles: true }));
@@ -149,52 +163,56 @@ const EVAL = String.raw`
       await waitFor(() => document.querySelector('.aiw-page'));
       await sleep(1000);
       await useManual(document.querySelector('.aiw-page'));
-      await setPicker(document.querySelector('.aiw-title-row'), '章节1');
+      await setPicker(document.querySelector('.aiw-page'), '章节1');
       await sleep(500);
       const polishInitialRows = document.querySelectorAll('.aiw-row').length;
-      const initialBatch = batchInputs(document.querySelector('.aiw-cmd-row')).map((el) => el.value);
+      let pop = await ensureParamsOpen(document.querySelector('.aiw-page'));
+      const initialBatch = batchInputs(pop).map((el) => el.value);
 
       // 手动批 1–2
-      let inputs = batchInputs(document.querySelector('.aiw-cmd-row'));
+      let inputs = batchInputs(pop);
       fill(inputs[0], '1');
       fill(inputs[1], '2');
       await commitInput(inputs[1]);
       const polishTwoRows = document.querySelectorAll('.aiw-row').length;
-      const batchText = text(document.querySelector('.aiw-cmd-row .cue-batch'));
+      const batchText = text(pop.querySelector('.cue-batch'));
 
       // 下一批 → 3–4
-      const nextButton = buttonByText(document.querySelector('.aiw-cmd-row .cue-batch'), '下一批');
+      const nextButton = buttonByText(pop.querySelector('.cue-batch'), '下一批');
       nextButton?.click();
       await sleep(700);
-      inputs = batchInputs(document.querySelector('.aiw-cmd-row'));
+      inputs = batchInputs(pop);
       const nextBatch = inputs.map((el) => el.value);
       const polishNextRows = document.querySelectorAll('.aiw-row').length;
       const copiedIndexes = [...document.querySelectorAll('.aiw-row .aiw-idx')].map((el) => text(el));
+      await closeParams(document.querySelector('.aiw-page'));
 
       // 复制提示词 → 只含本批 2 条
-      buttonByText(document.querySelector('.aiw-cmd-row'), '复制本批提示词')?.click();
+      buttonByText(document.querySelector('.wdl-bar'), '复制本批提示词')?.click();
       await sleep(900);
       const copyToast = toastText();
-      const pasteBox = await waitFor(() => document.querySelector('.polish .paste-box'));
+      const pasteBox = await waitFor(() => document.querySelector('.ui-sheet .paste-box'));
       const copyCount = pasteBox ? 1 : 0;
 
       // 粘回 2 条 → 成功
       fill(pasteBox, ${JSON.stringify(POLISH_BATCH_SRT)});
       await sleep(200);
-      buttonByText(document.querySelector('.polish .paste'), '解析并回填本批')?.click();
+      buttonByText(document.querySelector('.ui-sheet'), '解析并回填本批')?.click();
       await sleep(1400);
       const polishPasteToast = toastText();
       const polishPasteRows = document.querySelectorAll('.aiw-row').length;
 
       // 再粘 3 条到 2 条批次 → 润色仍拒绝
-      buttonByText(document.querySelector('.aiw-cmd-row'), '粘贴回复')?.click();
+      buttonByText(document.querySelector('.wdl-bar'), '粘贴回复')?.click();
       await sleep(500);
-      const pasteBox2 = document.querySelector('.polish .paste-box');
+      const pasteBox2 = document.querySelector('.ui-sheet .paste-box');
       fill(pasteBox2, ${JSON.stringify(POLISH_MISMATCH_SRT)});
       await sleep(200);
-      buttonByText(document.querySelector('.polish .paste'), '解析并回填本批')?.click();
+      buttonByText(document.querySelector('.ui-sheet'), '解析并回填本批')?.click();
       await sleep(1200);
       const polishMismatchToast = toastText();
+      document.querySelector('.ui-sheet-close')?.click();
+      await sleep(300);
 
       // ------------------------------------------------------------------ 翻译
       sidebar('双语翻译')?.click();
@@ -202,23 +220,25 @@ const EVAL = String.raw`
       await sleep(1000);
       await useManual(document.querySelector('.ai'));
       // 批次从润色页带过来（3–4），回到整段做 1–4 的对齐测试
-      if (document.querySelector('.ai .batch-reset')) {
-        document.querySelector('.ai .batch-reset').click();
+      pop = await ensureParamsOpen(document.querySelector('.ai'));
+      if (pop?.querySelector('.batch-reset')) {
+        pop.querySelector('.batch-reset').click();
         await sleep(700);
       }
-      buttonByText(document.querySelector('.ai'), '粘贴结果')?.click();
+      await closeParams(document.querySelector('.ai'));
+      buttonByText(document.querySelector('.ai .wdl-bar'), '粘贴结果')?.click();
       await sleep(500);
-      const strictCheckbox = document.querySelector('.ai .paste .chk input');
+      const strictCheckbox = document.querySelector('.ui-sheet .strict-check input');
       const strictDefault = strictCheckbox ? strictCheckbox.checked : null;
-      fill(document.querySelector('.ai .paste-box'), ${JSON.stringify(TRANSLATE_ALIGN_SRT)});
+      fill(document.querySelector('.ui-sheet .paste-box'), ${JSON.stringify(TRANSLATE_ALIGN_SRT)});
       await sleep(200);
-      buttonByText(document.querySelector('.ai .paste'), '解析成建议')?.click();
+      buttonByText(document.querySelector('.ui-sheet'), '解析成建议')?.click();
       await sleep(1800);
       const translateRows = document.querySelectorAll('.ai .list .row').length;
       const translateToast = toastText();
       const mergedTags = document.querySelectorAll('.ai .align-tag.merged').length;
       const missingTags = document.querySelectorAll('.ai .align-tag.missing').length;
-      const alignBanner = text(document.querySelector('.ai .note.warn'));
+      const alignBanner = text(document.querySelector('.ai .aiw-banner.warn'));
       const mergedEmpty = text(document.querySelector('.ai .align-empty'));
 
       // 应用（只写本批 1–4）
@@ -227,33 +247,38 @@ const EVAL = String.raw`
       const applyToast = toastText();
 
       // 严格条数开关：同一份 3 条贴回 4 条批次 → 422
-      buttonByText(document.querySelector('.ai .aiw-cmd-row'), '粘贴结果')?.click();
+      buttonByText(document.querySelector('.ai .wdl-bar'), '粘贴结果')?.click();
       await sleep(500);
-      const strictBox = document.querySelector('.ai .paste .chk input');
+      const strictBox = document.querySelector('.ui-sheet .strict-check input');
       if (strictBox && !strictBox.checked) {
         strictBox.click();
         await sleep(200);
       }
-      fill(document.querySelector('.ai .paste-box'), ${JSON.stringify(TRANSLATE_ALIGN_SRT)});
+      fill(document.querySelector('.ui-sheet .paste-box'), ${JSON.stringify(TRANSLATE_ALIGN_SRT)});
       await sleep(200);
-      buttonByText(document.querySelector('.ai .paste'), '解析成建议')?.click();
+      buttonByText(document.querySelector('.ui-sheet'), '解析成建议')?.click();
       await sleep(1500);
       const strictToast = toastText();
+      document.querySelector('.ui-sheet-close')?.click();
+      await sleep(300);
 
       // ------------------------------------------------------------------ 断句重排
       sidebar('重排润色')?.click();
       await waitFor(() => document.querySelector('.reshape'));
       await sleep(1200);
-      const reshapeHasPicker = Boolean(document.querySelector('.reshape .aiw-title-row .clip-scope'));
-      const reshapeHasBatch = Boolean(document.querySelector('.reshape .aiw-cmd-row .cue-batch'));
-      const reshapeRangeLabel = text(document.querySelector('.reshape .aiw-card .aiw-card-sub'));
+      pop = await ensureParamsOpen(document.querySelector('.reshape'));
+      const reshapeHasPicker = Boolean(pop?.querySelector('.clip-scope'));
+      const reshapeHasBatch = Boolean(pop?.querySelector('.cue-batch'));
+      await closeParams(document.querySelector('.reshape'));
+      const reshapeRangeLabel = text(document.querySelector('.reshape .reshape-range-sub'));
 
+      buttonByText(document.querySelector('.reshape .wdl-bar'), '粘贴结果')?.click();
       const reshapeBox = await waitFor(() =>
-        document.querySelector('.reshape textarea[aria-label="粘贴重排后的 SRT"]'),
+        document.querySelector('.ui-sheet .paste-box'),
       );
       fill(reshapeBox, ${JSON.stringify(RESHAPE_SRT)});
       await sleep(200);
-      buttonByText(document.querySelector('.reshape'), '解析并预检')?.click();
+      buttonByText(document.querySelector('.ui-sheet'), '解析并预检')?.click();
       await sleep(1800);
       const rangeWarn = text(document.querySelector('.reshape .range-warn'));
       const warningVisible = Boolean(document.querySelector('.reshape .range-warn'));
@@ -265,7 +290,6 @@ const EVAL = String.raw`
       const reshapeToasts = toastRecorder.list;
       const reshapeApplyToast = reshapeToasts.join(' | ');
       const reshapeCoverToast = reshapeToasts.find((item) => item.includes('已覆盖第 1–4 条')) || '';
-      // 总条数读侧栏「核对台」徽标：头部不再重复展示一个「共 N 条」
       const reshapeHeadCount = '共 ' + text(document.querySelector('.sb-item[aria-label^="核对台"] .sb-count')) + ' 条';
       const reshapeRowsAfter = document.querySelectorAll('.reshape .preview-row').length;
 

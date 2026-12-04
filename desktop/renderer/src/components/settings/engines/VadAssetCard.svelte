@@ -1,11 +1,9 @@
 <script lang="ts">
   /**
-   * 可选 VAD 切分器权重卡（目前只有 WhisperSeg）。
-   *
-   * 和引擎卡分开：它不是引擎、不参与启停，只是 Whisper 的一个切分器资产。
-   * 未下载时在卡面直接给「下载」；下载中替换底栏为进度，避免设置页跳高。
+   * 可选 VAD 切分器权重卡（InsetGroup 风格）。
    */
   import Icon from '../../Icon.svelte';
+  import { InfoTooltip, MacButton } from '../../ui';
   import ProgressBar from '../../ProgressBar.svelte';
   import type { VadAsset } from '../../../lib/api';
   import { formatBytes } from '../../../lib/time';
@@ -38,9 +36,11 @@
     <div class="id">
       <div class="name">
         <span class="state-dot" class:ready={asset.installed}></span>
-        {asset.label}
+        <span>{asset.label}</span>
+        {#if asset.description}
+          <InfoTooltip text={asset.description} placement="right" label={`${asset.label}说明`} />
+        {/if}
       </div>
-      <p class="desc">{asset.description}</p>
     </div>
     <span class="badge" class:ready={asset.installed}>
       {asset.installed ? '已就绪' : '可选'}
@@ -58,20 +58,20 @@
   {:else}
     <div class="foot">
       <span class="size" class:error={failed}>{failed ? '下载失败' : sizeText}</span>
-      <button class="link" onclick={onOpenDir} title={asset.model_dir}>
-        <Icon name="folder" size={12} /> 目录
-      </button>
+      <MacButton variant="ghost" size="sm" onclick={onOpenDir} title={asset.model_dir}>
+        <Icon name="folder" size={11} />目录
+      </MacButton>
       <span class="spacer"></span>
       {#if failed}
-        <button class="btn sm" disabled={busy} onclick={onDownload}>
-          <Icon name="refresh" size={12} /> 重试
-        </button>
+        <MacButton variant="secondary" size="sm" disabled={busy} onclick={onDownload}>
+          <Icon name="refresh" size={11} />重试
+        </MacButton>
       {:else if asset.installed}
         <span class="done-hint">转写时自动使用</span>
       {:else}
-        <button class="btn sm" disabled={busy} onclick={onDownload}>
-          <Icon name="tray" size={12} /> 下载
-        </button>
+        <MacButton variant="secondary" size="sm" disabled={busy} onclick={onDownload}>
+          <Icon name="tray" size={11} />下载
+        </MacButton>
       {/if}
     </div>
   {/if}
@@ -81,17 +81,16 @@
   .vad-card {
     display: flex;
     flex-direction: column;
-    border: 1px solid var(--bento-border);
     border-radius: var(--rad-card);
-    background: var(--bento-bg);
-    box-shadow: var(--bento-shadow);
-    overflow: hidden;
+    background: var(--surface);
+    box-shadow: var(--shadow-card);
+    overflow: visible;
   }
   .head {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     gap: var(--sp-2);
-    padding: var(--sp-3) var(--sp-4) var(--sp-2);
+    padding: var(--sp-3) var(--sp-4);
   }
   .id {
     min-width: 0;
@@ -100,32 +99,27 @@
   .name {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
     font-size: var(--fs-control);
     font-weight: 600;
+    color: var(--ink);
   }
   .state-dot {
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: var(--text-3);
+    background: var(--ink-3);
     flex: 0 0 6px;
   }
   .state-dot.ready {
     background: var(--success);
-  }
-  .desc {
-    margin: var(--sp-1) 0 0;
-    font-size: var(--fs-label);
-    color: var(--text-3);
-    line-height: 1.5;
   }
   .badge {
     flex: 0 0 auto;
     padding: 2px 7px;
     border-radius: var(--rad-control);
     background: var(--fill);
-    color: var(--text-3);
+    color: var(--ink-3);
     font-size: 11px;
   }
   .badge.ready {
@@ -136,13 +130,13 @@
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    min-height: 42px;
+    min-height: 40px;
     padding: var(--sp-2) var(--sp-4);
-    border-top: 1px solid var(--separator-soft);
+    border-top: 0.5px solid var(--line-2);
   }
   .size {
     font-size: var(--fs-label);
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
   }
   .size.error {
@@ -151,32 +145,14 @@
   .spacer {
     margin-left: auto;
   }
-  .link {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    font: inherit;
-    font-size: var(--fs-label);
-    color: var(--text-2);
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    height: 24px;
-    padding: 0 6px;
-    border-radius: var(--rad-control);
-  }
-  .link:hover {
-    background: var(--fill);
-    color: var(--text);
-  }
   .done-hint {
     font-size: var(--fs-label);
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .progress-block {
-    min-height: 42px;
+    min-height: 40px;
     padding: var(--sp-2) var(--sp-4) var(--sp-3);
-    border-top: 1px solid var(--separator-soft);
+    border-top: 0.5px solid var(--line-2);
   }
   .progress-line {
     display: flex;
@@ -185,7 +161,7 @@
     gap: var(--sp-2);
     margin-bottom: 6px;
     font-size: var(--fs-label);
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .stage {
     min-width: 0;

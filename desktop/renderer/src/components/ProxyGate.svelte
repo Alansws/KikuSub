@@ -6,6 +6,7 @@
    * 这里只保留提示文案和按钮，失败/取消后按钮会随 `state` 回到可点击的「压制代理」。
    */
   import Icon from './Icon.svelte';
+  import { MacButton } from './ui';
   import {
     proxyReasonLabel,
     type VideoGateState,
@@ -36,7 +37,7 @@
           这个文件可能已损坏，或它的编码同样不受支持。换一份能播放的视频作为监看画面即可。
         </span>
         <div class="gate-actions">
-          <button class="gate-btn primary" onclick={onimport}>换一个监看视频</button>
+          <MacButton variant="primary" size="md" onclick={onimport}>换一个监看视频</MacButton>
         </div>
       {:else}
         <b>无法显示这个视频的画面</b>
@@ -44,16 +45,19 @@
           {proxyReasonLabel(reason)}。压一份 480p 监看代理后，就能在核对台正常预览和拖动。
         </span>
         <div class="gate-actions">
-          <button
-            class="gate-btn primary"
+          <MacButton
+            variant="primary"
+            size="md"
             onclick={onstart}
             disabled={busy}
             aria-busy={busy}
           >
             {busy ? '正在压制…' : '压制代理'}
-          </button>
+          </MacButton>
           {#if !busy}
-            <button class="gate-btn quiet" onclick={onimport}>指定监看视频</button>
+            <MacButton variant="ghost" size="sm" class="gate-quiet" onclick={onimport}>
+              指定监看视频
+            </MacButton>
           {/if}
         </div>
       {/if}
@@ -78,13 +82,13 @@
     pointer-events: auto;
     width: min(400px, 90%);
     padding: var(--sp-4) var(--sp-5) 15px;
-    border-radius: 10px;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    background: rgba(16, 18, 22, 0.84);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
-    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
-    color: #fff;
+    border-radius: var(--rad-card);
+    border: 1px solid var(--hud-border);
+    background: var(--hud-bg);
+    backdrop-filter: var(--hud-blur);
+    -webkit-backdrop-filter: var(--hud-blur);
+    box-shadow: var(--hud-shadow);
+    color: var(--hud-ink);
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -107,7 +111,7 @@
   .gate-body {
     font-size: 12.5px;
     line-height: 1.55;
-    color: rgba(255, 255, 255, 0.68);
+    color: var(--hud-ink-2);
   }
 
   .gate-actions {
@@ -118,50 +122,11 @@
     margin-top: 7px;
   }
 
-  .gate-btn {
-    appearance: none;
-    font: inherit;
-    cursor: default;
-    border-radius: 6px;
-    height: 29px;
-    padding: 0 15px;
-    font-size: 12.5px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    transition:
-      background-color 140ms ease,
-      border-color 140ms ease,
-      color 140ms ease;
+  .gate-actions :global(.gate-quiet) {
+    color: var(--hud-ink-2);
   }
-
-  .gate-btn.primary {
-    border: 1px solid transparent;
-    background: var(--accent);
-    color: var(--on-accent);
-    font-weight: 500;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
-  }
-  .gate-btn.primary:hover:not(:disabled) {
-    background: var(--accent-hover);
-  }
-  .gate-btn.primary:disabled {
-    background: rgba(255, 255, 255, 0.14);
-    border-color: transparent;
-    color: rgba(255, 255, 255, 0.6);
-    box-shadow: none;
-  }
-
-  .gate-btn.quiet {
-    border: 0;
-    background: transparent;
-    color: rgba(255, 255, 255, 0.62);
-    height: 22px;
-    padding: 0 6px;
-    font-size: 12px;
-  }
-  .gate-btn.quiet:hover {
-    color: #fff;
-    background: rgba(255, 255, 255, 0.07);
+  .gate-actions :global(.gate-quiet:hover:not(:disabled)) {
+    color: var(--hud-ink);
+    background: rgba(255, 255, 255, 0.08);
   }
 </style>

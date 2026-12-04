@@ -73,7 +73,9 @@
     mergeTargetsFor,
     rangeSelection,
     stepSelection,
+    waveHitZone,
   } from '../lib/selection';
+  import { reviewDragPrefs } from '../lib/reviewDragPrefs.svelte';
   import {
     captionLinesAt,
     cueDisplayText,
@@ -94,6 +96,7 @@
   } from '../lib/timelineView';
   import { roundRect } from '../lib/waveformDraw';
   import { binsForWidth, paintReviewCanvas } from '../lib/waveformCanvas';
+  import { appearance } from '../lib/appearanceState.svelte';
   import {
     cachedPeaks,
     peakCacheKey,
@@ -189,6 +192,7 @@
   const RESIZE_H = 6; // 最底部的波形高度把手
   const EDGE = 6; // 字幕块左右端的抓取宽度（px）
   const PLAYHEAD_GRAB = 8; // 播放头两侧的抓取宽度（px）
+  const HIT_ZONES = { rulerH: RULER_H, laneH: LANE_H, resizeH: RESIZE_H, playheadGrab: PLAYHEAD_GRAB };
   const CLICK_SLOP = 4; // 按下后移动超过它才算框选，否则算单击跳转
 
   // 光标与高亮（悬停/拖动的字幕块用 key 标识，双语同区间的两行算同一块）
@@ -396,7 +400,7 @@
     viewSpan = d || 60;
     preFitView = null;
     snapGuide = null;
-    resetRate(false);
+    untrack(() => resetRate(false));
     selection = null;
     peaks = [];
     peaksFrom = 0;
@@ -495,7 +499,7 @@
     void hoverKey;
     void dragKey;
     void laneSelection;
-    void app.theme;
+    void app.theme, appearance.palette;
     void waveW;
     void snapGuide;
     void play.time;
@@ -586,7 +590,7 @@
 
   function bindVideo(node: HTMLVideoElement) {
     video = node;
-    attachVideo(node);
+    untrack(() => attachVideo(node));
     rafId = requestAnimationFrame(tick);
     return () => {
       cancelAnimationFrame(rafId);
@@ -949,23 +953,23 @@
       seek(drag.start + 0.02);
       return;
     }
-    const changes = drag.indices.map((index) => ({
-      index,
-      start: drag.curStart as number,
-      end: drag.curEnd as number,
-    }));
-    void applyCueTimes(changes);
+    const start = drag.curStart as number;
+    const end = drag.curEnd as number;
+    laneSelection = [`${start}:${end}`];
+    if (reviewDragPrefs.selectAfterDrag && end > start) selection = { start, end };
+    void applyCueTimes(drag.indices.map((index) => ({ index, start, end })));
   }
 
   function updateHover(e: PointerEvent) {
     if (!waveWrap) return;
     const pt = wavePoint(e);
-    if (pt.y <= RULER_H + 1 || Math.abs(pt.x - xOf(play.time)) <= PLAYHEAD_GRAB) {
+    const zone = waveHitZone(pt, xOf(play.time), HIT_ZONES);
+    if (zone === 'ruler' || zone === 'playhead') {
       if (hoverKey) hoverKey = '';
       waveCursor = 'ew-resize';
       return;
     }
-    if (pt.y >= pt.h - RESIZE_H - LANE_H) {
+    if (zone === 'lane') {
       const block = cueBlockAtX(app.cues, pt.x, xOf);
       if (!block) {
         if (hoverKey) hoverKey = '';
@@ -987,6 +991,7 @@
 
   function onWavePointerDown(e: PointerEvent) {
     if (!waveWrap || e.button !== 0) return;
+    e.preventDefault();
     contextMenu = null;
     try {
       (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
@@ -1009,20 +1014,15 @@
       return;
     }
 
-    // 1) 顶部刻度条：专属擦洗带，拖它就只移动播放头，永远不会变成框选
-    if (pt.y <= RULER_H + 1) {
+    const zone = waveHitZone(pt, xOf(play.time), HIT_ZONES);
+    // 1) 顶部刻度条与波形主体的播放头 ±8px：专属擦洗区（底部字幕轨道优先，不被播放头拦截）
+    if (zone === 'ruler' || zone === 'playhead') {
       beginPlayhead(t, e.clientX);
       return;
     }
 
-    // 2) 播放头两侧 8px：随时抓得住（不用精确点到 1px 的线）
-    if (Math.abs(pt.x - xOf(play.time)) <= PLAYHEAD_GRAB) {
-      beginPlayhead(t, e.clientX);
-      return;
-    }
-
-    // 3) 底部字幕轨道：拖块体移动整句，拖两端改时间戳
-    if (pt.y >= pt.h - RESIZE_H - LANE_H) {
+    // 2) 底部字幕轨道：拖块体移动整句，拖两端改时间戳
+    if (zone === 'lane') {
       const block = cueBlockAtX(app.cues, pt.x, xOf);
       if (block) {
         // ⌘ 单击 = 多选（再按一次取消）；⇧ 单击 = 从锚点连选。
@@ -1546,40 +1546,40 @@
       onstartproxy={() => void startProxyJob()}
       onimportproxy={() => void switchMonitorVideo()}
     />
-
-    <ReviewTransport
-      playing={play.playing}
-      time={play.time}
-      {duration}
-      {progressPct}
-      fps={app.media?.video_fps ?? null}
-      rate={transport.rate}
-      {trackDrag}
-      {zoomX}
-      {sliderValue}
-      {follow}
-      {selection}
-      laneSelection={multiKeys}
-      {rangeBusy}
-      ontogglePlay={togglePlay}
-      onresetRate={() => resetRate()}
-      onTrackDown={onTrackPointerDown}
-      onTrackMove={onTrackPointerMove}
-      onTrackUp={onTrackPointerUp}
-      onZoomAt={zoomAt}
-      onZoomSlider={zoomSliderInput}
-      onFit={fit}
-      onFocusPlayhead={focusPlayhead}
-      onToggleFollow={toggleFollow}
-      onDelete={deleteSelectedNow}
-      onTranscribe={transcribeSelection}
-      onFocusSelection={focusSelection}
-      onSendSelection={sendSelectionToTranscribe}
-      onSeekSelection={() => selection && seekTo(selection.start, { stopAt: selection.end, play: true })}
-      onClearLane={() => (laneSelection = [])}
-      onClearSelection={() => (selection = null)}
-    />
   </div>
+
+  <ReviewTransport
+    playing={play.playing}
+    time={play.time}
+    {duration}
+    {progressPct}
+    fps={app.media?.video_fps ?? null}
+    rate={transport.rate}
+    {trackDrag}
+    {zoomX}
+    {sliderValue}
+    {follow}
+    {selection}
+    laneSelection={multiKeys}
+    {rangeBusy}
+    ontogglePlay={togglePlay}
+    onresetRate={() => resetRate()}
+    onTrackDown={onTrackPointerDown}
+    onTrackMove={onTrackPointerMove}
+    onTrackUp={onTrackPointerUp}
+    onZoomAt={zoomAt}
+    onZoomSlider={zoomSliderInput}
+    onFit={fit}
+    onFocusPlayhead={focusPlayhead}
+    onToggleFollow={toggleFollow}
+    onDelete={deleteSelectedNow}
+    onTranscribe={transcribeSelection}
+    onFocusSelection={focusSelection}
+    onSendSelection={sendSelectionToTranscribe}
+    onSeekSelection={() => selection && seekTo(selection.start, { stopAt: selection.end, play: true })}
+    onClearLane={() => (laneSelection = [])}
+    onClearSelection={() => (selection = null)}
+  />
 
   <div class="timeline">
     <ReviewWaveTrack
@@ -1717,7 +1717,7 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
-    background: var(--paper);
+    background: var(--canvas);
   }
 
   /* 时间轴与走带、字幕表共用同一条 16px 页边（Step 4.2 的最大视口原则：

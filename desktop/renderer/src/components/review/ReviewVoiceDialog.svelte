@@ -7,6 +7,7 @@
    * 把 `position: fixed` 带偏（见 lib/portal.ts）。
    */
   import { tick } from 'svelte';
+  import { MacButton } from '../ui';
   import { app, extractTtsVoiceFromCue, toast, tts } from '../../lib/store.svelte';
   import { portal } from '../../lib/portal';
   import { tcShort } from '../../lib/time';
@@ -97,11 +98,13 @@
         : ''}
     </p>
     <div class="vd-actions">
-      <button class="btn mini" onclick={() => (dialog = null)} disabled={busy}>取消</button>
+      <MacButton variant="secondary" size="md" onclick={() => (dialog = null)} disabled={busy}>
+        取消
+      </MacButton>
       <span class="vd-spacer"></span>
-      <button class="btn mini primary" onclick={createVoiceFromCue} disabled={busy}>
+      <MacButton variant="primary" size="md" onclick={createVoiceFromCue} disabled={busy}>
         {busy ? '提取中…' : '提取并保存'}
-      </button>
+      </MacButton>
     </div>
   </div>
 {/if}
@@ -174,9 +177,9 @@
     width: 100%;
     box-sizing: border-box;
     min-height: var(--ctl-h-lg);
-    border: 1px solid var(--line);
+    border: 1px solid var(--well-line);
     border-radius: var(--rad-control);
-    background: var(--raise);
+    background: var(--well);
     color: var(--ink);
     font: inherit;
     font-family: var(--font-cue);
@@ -191,6 +194,7 @@
   .vd-field input:focus,
   .vd-field textarea:focus {
     outline: none;
+    background: var(--well-focus);
     border-color: var(--accent);
     box-shadow: 0 0 0 3px var(--accent-soft);
   }

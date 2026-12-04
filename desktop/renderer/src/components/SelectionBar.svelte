@@ -11,6 +11,7 @@
    * 否则 ⇧ 连选后时间选区会被「该不该显示」的条件藏掉。
    */
   import Icon from './Icon.svelte';
+  import { FloatingPill, MacButton } from './ui';
   import { tcShort } from '../lib/time';
   import { vocalSeparation } from '../lib/vocalSeparation.svelte';
 
@@ -47,127 +48,206 @@
 </script>
 
 {#if laneCount > 1 || selection}
-  <div class="sel-bar">
-    <span class="sel-info">
-      {#if laneCount > 1}
-        <span class="sel-count">已选 {laneCount} 块字幕</span>
-      {/if}
-      {#if selection}
-        <span class="sel-range">{tcShort(selection.start)} → {tcShort(selection.end)}</span>
-        <b>{(selection.end - selection.start).toFixed(2)}s</b>
-      {:else}
-        <b>可一起删除</b>
-      {/if}
-    </span>
-    {#if laneCount > 1}
-      <button class="btn tiny danger" onclick={onDelete} title="删除选中的全部字幕（⌘Z 可撤销）">
-        <Icon name="trash" size={10} />删除
-      </button>
-    {/if}
-    {#if selection}
-      <button class="btn tiny" onclick={onSeekSelection} title="只播放选区">
-        <Icon name="play" size={10} />试听
-      </button>
-      <label
-        class="sel-sep"
-        title="人声分离（强 BGM / 歌曲）：只对本次选区生效；首次会下载约 80MB 权重，分离结果会缓存"
-      >
-        <input type="checkbox" bind:checked={vocalSeparation.enabled} />
-        分离
-      </label>
-      <button class="btn tiny primary" onclick={onTranscribe} disabled={rangeBusy}>
-        {#if rangeBusy}
-          <span class="spin"></span>转写中
-        {:else}
-          <Icon name="wave" size={10} />转写选区
+  <div class="sel-hud-anchor">
+    <FloatingPill class="sel-bar" position="static" ariaLabel="选区操作">
+      <span class="sel-info">
+        {#if laneCount > 1}
+          <span class="sel-count">已选 {laneCount} 块</span>
         {/if}
-      </button>
-      <button
-        class="btn tiny"
-        onclick={onSendSelection}
-        title="把当前起止时间（含在音轨上微调后的结果）填到转写页的局部区间"
-      >
-        同步到转写页
-      </button>
-      <button class="btn tiny" onclick={onFocus} title="放大到选区">聚焦</button>
-    {/if}
-    <div class="tl-spacer"></div>
-    <button class="btn tiny ghost" onclick={clearAll} title="取消选择">
-      <Icon name="close" size={10} />
-    </button>
+        {#if selection}
+          <span class="sel-range">{tcShort(selection.start)} → {tcShort(selection.end)}</span>
+          <b>{(selection.end - selection.start).toFixed(2)}s</b>
+        {:else}
+          <b>可一起删除</b>
+        {/if}
+      </span>
+
+      <span class="hud-sep" aria-hidden="true"></span>
+
+      <div class="hud-actions">
+        {#if laneCount > 1}
+          <MacButton
+            variant="destructive"
+            size="sm"
+            class="hud-btn hud-danger"
+            onclick={onDelete}
+            title="删除选中的全部字幕（⌘Z 可撤销）"
+          >
+            <Icon name="trash" size={11} />删除
+          </MacButton>
+        {/if}
+        {#if selection}
+          <MacButton
+            variant="ghost"
+            size="sm"
+            class="hud-btn"
+            onclick={onSeekSelection}
+            title="只播放选区"
+          >
+            <Icon name="play" size={10} />试听
+          </MacButton>
+          <label
+            class="sel-sep"
+            title="人声分离（强 BGM / 歌曲）：只对本次选区生效；首次会下载约 80MB 权重，分离结果会缓存"
+          >
+            <input type="checkbox" bind:checked={vocalSeparation.enabled} />
+            <span>分离</span>
+          </label>
+          <MacButton
+            variant="primary"
+            size="sm"
+            class="hud-primary"
+            onclick={onTranscribe}
+            disabled={rangeBusy}
+          >
+            {#if rangeBusy}
+              <span class="spin"></span>转写中
+            {:else}
+              <Icon name="wave" size={11} />转写选区
+            {/if}
+          </MacButton>
+          <MacButton
+            variant="ghost"
+            size="sm"
+            class="hud-btn"
+            onclick={onSendSelection}
+            title="把当前起止时间（含在音轨上微调后的结果）填到转写页的局部区间"
+          >
+            同步到转写页
+          </MacButton>
+          <MacButton
+            variant="ghost"
+            size="sm"
+            class="hud-btn"
+            onclick={onFocus}
+            title="放大到选区"
+          >
+            聚焦
+          </MacButton>
+        {/if}
+        <MacButton
+          variant="ghost"
+          size="sm"
+          icon
+          class="hud-btn hud-close"
+          onclick={clearAll}
+          title="取消选择"
+          ariaLabel="取消选择"
+        >
+          <Icon name="close" size={10} />
+        </MacButton>
+      </div>
+    </FloatingPill>
   </div>
 {/if}
 
 <style>
-  /* 组件内的按钮样式：Svelte 的 scoped style 不跨组件，所以这里保留一份与
-     ReviewView 里等价的 .tiny / .spin（`.btn` 本身是 app.css 的全局类）。 */
-  .tl-spacer {
-    flex: 1;
-  }
-  /* 悬浮在工具行上层：出现/消失不能让波形上下跳，
-     否则刚拖完选区的下一次点击会落到别的位置。
-     形态是**一张浮起来的纸条**（纸白 + 1px 发丝线 + popover 阴影），不是一层蓝底：
-     它不是「选中状态」，而是「这段时间现在可以做三件事」的工具条。 */
-  .sel-bar {
-    animation: selIn 140ms var(--ease);
-    display: flex;
-    align-items: center;
-    gap: 5px;
+  /* 悬浮于波形上方（居中在走带条轴线上）：绝对定位不触发任何布局高度跳动 */
+  .sel-hud-anchor {
     position: absolute;
-    inset: 2px;
-    z-index: 2;
-    background: var(--surface);
-    border: 1px solid var(--line);
-    box-shadow: var(--shadow-pop);
-    border-radius: var(--rad-control);
-    padding: 0 var(--sp-2) 0 9px;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    z-index: 30;
+    max-width: calc(100% - var(--sp-4));
+    pointer-events: none;
   }
-  @keyframes selIn {
-    from {
-      opacity: 0;
-    }
+  .sel-hud-anchor :global(.sel-bar) {
+    pointer-events: auto;
+    max-width: 100%;
+    padding: 2px var(--sp-2) 2px 10px;
+    gap: 5px;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
+  .sel-hud-anchor :global(.sel-bar::-webkit-scrollbar) {
+    display: none;
+  }
+
   .sel-info {
     display: inline-flex;
     align-items: center;
     gap: 6px;
     font-size: var(--fs-mono);
     line-height: 16px;
-    color: var(--text-2);
+    color: var(--hud-ink-2);
     font-variant-numeric: tabular-nums;
     font-family: var(--font-mono);
     white-space: nowrap;
   }
   .sel-info b {
-    color: var(--ink);
+    color: var(--hud-ink);
     font-weight: 600;
-    margin-left: 3px;
   }
   .sel-count {
     font-family: var(--font-sans);
+    color: var(--hud-ink);
+    font-weight: 500;
   }
+
+  .hud-sep {
+    width: 1px;
+    height: 14px;
+    flex: 0 0 1px;
+    background: rgba(255, 255, 255, 0.16);
+  }
+
+  .hud-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex: 0 0 auto;
+  }
+
+  .sel-hud-anchor :global(.hud-btn) {
+    color: var(--hud-ink);
+    border-radius: var(--rad-pill);
+    padding: 0 6px;
+  }
+  .sel-hud-anchor :global(.hud-btn:hover:not(:disabled)) {
+    background: rgba(255, 255, 255, 0.14);
+    color: var(--hud-ink);
+  }
+  .sel-hud-anchor :global(.hud-primary) {
+    border-radius: var(--rad-pill);
+    padding: 0 var(--sp-2);
+  }
+  .sel-hud-anchor :global(.hud-danger) {
+    background: rgba(240, 115, 102, 0.16);
+    border-color: rgba(240, 115, 102, 0.32);
+    color: #ff9c92;
+  }
+  .sel-hud-anchor :global(.hud-danger:hover:not(:disabled)) {
+    background: rgba(240, 115, 102, 0.28);
+    border-color: rgba(240, 115, 102, 0.5);
+  }
+  .sel-hud-anchor :global(.hud-close) {
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    color: var(--hud-ink-2);
+  }
+
   .sel-sep {
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
+    height: 24px;
+    padding: 0 6px;
+    border-radius: var(--rad-pill);
     font-size: 11.5px;
-    color: var(--ink-3);
+    color: var(--hud-ink-2);
     white-space: nowrap;
     cursor: default;
+  }
+  .sel-sep:hover {
+    background: rgba(255, 255, 255, 0.08);
+    color: var(--hud-ink);
   }
   .sel-sep input {
     margin: 0;
   }
-  .tiny {
-    height: 24px;
-    font-size: 12px;
-    padding: 0 var(--sp-2);
-    background: var(--raise);
-  }
-  .btn.primary.tiny {
-    background: var(--btn-primary-bg);
-    color: var(--on-accent);
-  }
+
   .spin {
     width: 9px;
     height: 9px;
@@ -182,12 +262,8 @@
     }
   }
   @media (max-width: 1220px) {
-    /* 窄窗口里选区工具条会挤出右边界：只留块数，把时间范围让给按钮 */
     .sel-range {
       display: none;
-    }
-    .sel-sep {
-      font-size: 0;
     }
   }
 </style>

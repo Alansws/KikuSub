@@ -11,6 +11,7 @@
    * 阈值与判定全在 `lib/timelineQa.ts`（纯函数、有单测），组件只渲染与接线。
    */
   import Icon from '../Icon.svelte';
+  import { MacButton, SegmentedControl, type SegmentOption } from '../ui';
   import { app, applyCueTimes, jumpToCue, toast } from '../../lib/store.svelte';
   import { tcShort } from '../../lib/time';
   import {
@@ -46,6 +47,19 @@
   function countOf(kinds: TimelineQaKind[]): number {
     return kinds.reduce((sum, kind) => sum + Number(counts[kind] ?? 0), 0);
   }
+
+  const filterOptions = $derived<SegmentOption[]>(
+    FILTERS.map((item) => {
+      const n = countOf(item.kinds);
+      return {
+        value: item.key,
+        label: item.label,
+        badge: n || undefined,
+        badgeTone: item.key !== 'all' && filter !== item.key ? 'warn' : undefined,
+        title: `只看${item.label}`,
+      };
+    }),
+  );
 
   const shown = $derived.by(() => {
     const active = FILTERS.find((item) => item.key === filter);
@@ -110,31 +124,29 @@
   </div>
 
   {#if app.cues.length}
-    <div class="filters" role="group" aria-label="时间轴问题类型">
-      {#each FILTERS as item (item.key)}
-        <button
-          class:on={filter === item.key}
-          onclick={() => (filter = item.key)}
-          title={`只看${item.label}`}
-        >
-          {item.label}
-          {#if countOf(item.kinds)}
-            <b class:warn={item.key !== 'all' && filter !== item.key}>{countOf(item.kinds)}</b>
-          {/if}
-        </button>
-      {/each}
+    <div class="filters-wrap">
+      <SegmentedControl
+        class="filters"
+        options={filterOptions}
+        bind:value={filter}
+        size="sm"
+        block
+        ariaLabel="时间轴问题类型"
+      />
     </div>
     {#if collideCount > 0 && (filter === 'all' || filter === 'collide')}
       <div class="batch-bar">
         <span class="batch-meta">共 {collideCount} 处碰撞或极短间隙</span>
-        <button
-          class="act primary"
+        <MacButton
+          variant="primary"
+          size="sm"
+          class="act"
           onclick={() => void alignAll()}
           disabled={aligningAll}
           title="将所有碰撞与极短间隙一次性收拢为 0ms 无缝衔接（⌘Z 可撤回）"
         >
           {aligningAll ? '对齐中…' : '一键对齐全部'}
-        </button>
+        </MacButton>
       </div>
     {/if}
   {/if}
@@ -174,9 +186,9 @@
           </button>
           {#if issue.fix === 'align'}
             <div class="acts">
-              <button class="act primary" onclick={() => void align(issue)}>
+              <MacButton variant="primary" size="sm" class="act" onclick={() => void align(issue)}>
                 {issue.kind === 'overlap' ? '收拢重叠' : '贴齐间隙'}
-              </button>
+              </MacButton>
             </div>
           {/if}
         </article>
@@ -187,6 +199,11 @@
 
 <style>
   .tqa {
+    flex: 1 1 0;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: hidden;
     display: flex;
     flex-direction: column;
     min-height: 0;
@@ -198,6 +215,8 @@
     align-items: baseline;
     justify-content: space-between;
     gap: var(--sp-2);
+    min-width: 0;
+    max-width: 100%;
     padding: var(--sp-2) var(--sp-2) 6px;
     flex: 0 0 auto;
   }
@@ -205,57 +224,36 @@
     font-size: 12px;
     font-weight: 600;
     color: var(--ink-2);
+    white-space: nowrap;
   }
   .tqa-meta {
     font-size: 10.5px;
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
-  .filters {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 3px;
+  .filters-wrap {
     padding: 0 var(--sp-2) var(--sp-2);
     flex: 0 0 auto;
+    min-width: 0;
+    max-width: 100%;
   }
-  .filters button {
-    appearance: none;
-    border: 1px solid transparent;
-    background: transparent;
-    color: var(--ink-3);
-    font: inherit;
+  .filters-wrap :global(.ui-seg-item) {
+    padding: 0 var(--sp-1);
+    gap: 3px;
     font-size: 11px;
-    height: 21px;
-    padding: 0 7px;
-    border-radius: var(--rad-control);
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    cursor: default;
-  }
-  .filters button:hover {
-    background: var(--line-2);
-    color: var(--ink);
-  }
-  .filters button.on {
-    background: var(--accent-soft);
-    border-color: var(--accent-line);
-    color: var(--accent-text);
-  }
-  .filters b {
-    font-family: var(--font-mono);
-    font-size: 10px;
-    font-weight: 500;
-    color: var(--ink-3);
-  }
-  .filters b.warn {
-    color: var(--danger);
+    min-width: 0;
   }
   .batch-bar {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-2);
+    min-width: 0;
+    max-width: 100%;
     margin: 0 var(--sp-2) var(--sp-2);
     padding: 5px var(--sp-2);
     border-radius: var(--rad-control);
@@ -266,11 +264,17 @@
     font-size: 11px;
     color: var(--ink-2);
     font-variant-numeric: tabular-nums;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .tqa-body {
     flex: 1;
+    min-width: 0;
     min-height: 0;
     overflow-y: auto;
+    overflow-x: hidden;
     padding: 0 var(--sp-1) var(--sp-3);
     display: flex;
     flex-direction: column;
@@ -279,6 +283,8 @@
   .item {
     display: flex;
     flex-direction: column;
+    min-width: 0;
+    max-width: 100%;
     border-radius: 6px;
     border: 1px solid transparent;
   }
@@ -296,6 +302,8 @@
     font: inherit;
     text-align: left;
     width: 100%;
+    min-width: 0;
+    max-width: 100%;
     padding: 6px var(--sp-2) 5px;
     display: flex;
     flex-direction: column;
@@ -351,44 +359,24 @@
     font-size: 12px;
     line-height: 17px;
     color: var(--ink-2);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
+    max-width: 100%;
   }
   .detail {
     font-size: 10.5px;
     line-height: 14px;
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+    max-width: 100%;
   }
   .acts {
     display: flex;
     padding: 0 var(--sp-2) 6px;
-  }
-  .act {
-    appearance: none;
-    font: inherit;
-    font-size: 11px;
-    height: 22px;
-    padding: 0 9px;
-    border-radius: var(--rad-control);
-    border: 1px solid var(--btn-line);
-    background: var(--btn-bg);
-    color: var(--ink-2);
-    cursor: default;
-  }
-  .act:hover {
-    color: var(--ink);
-    border-color: var(--btn-line-hover);
-  }
-  .act.primary {
-    border-color: transparent;
-    background: var(--accent);
-    color: var(--on-accent);
-    font-weight: 500;
-  }
-  .act.primary:hover {
-    background: var(--accent-hover);
   }
   .tqa-empty {
     padding: 26px 14px;

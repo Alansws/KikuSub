@@ -71,11 +71,12 @@
   }
   .usage-k {
     font-size: var(--fs-label);
-    color: var(--text-2);
+    color: var(--ink-2);
   }
   .usage-v {
     font-size: var(--fs-heading);
     font-weight: 600;
+    color: var(--ink);
     font-variant-numeric: tabular-nums;
     letter-spacing: -0.01em;
   }

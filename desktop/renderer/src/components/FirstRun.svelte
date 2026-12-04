@@ -1,14 +1,7 @@
 <script lang="ts">
-  /**
-   * 首次启动向导。
-   *
-   * 真实用户拿到的是一个空目录：models/ 不存在、settings.json 不存在。模型有
-   * 3–4 GB，不能默认替用户决定放哪儿，所以第一件事是选模型目录。选完后主进程
-   * 才拉起 sidecar，并把 KIKUSUB_MODELS_DIR 指过去——设置页、下载任务、引擎
-   * 安装检测都自然沿用同一个目录。
-   */
   import Icon from './Icon.svelte';
   import EngineSetup from './EngineSetup.svelte';
+  import { InsetGroup, InsetRow, MacButton } from './ui';
 
   let {
     defaultDir,
@@ -28,7 +21,6 @@
   const chosen = $derived(picked || currentDir || defaultDir);
   let busy = $state(false);
   let error = $state('');
-  /** 第二步：选完目录、主进程开始拉 sidecar 后，再让用户勾选要下载的模型。 */
   let step = $state<'dir' | 'engines'>('dir');
 
   async function pick() {
@@ -47,7 +39,6 @@
     busy = true;
     try {
       await window.kikusub.completeSetup(chosen);
-      // 不立刻 ondone：先进入模型配置，sidecar 会在后台启动。
       step = 'engines';
     } catch (err) {
       error = (err as Error).message || '无法使用这个目录';
@@ -65,25 +56,24 @@
     <div class="logo">KikuSub</div>
     <h1>欢迎使用 KikuSub</h1>
     <p class="lead">
-      转写模型体积较大（0.2–4 GB）。请先选择模型的保存位置；下一步会先推荐两个日语主力引擎，
-      中文识别与 OmniVoice 音色克隆收在「更多可选扩展」里，按需展开即可。
-      以后也可以在「设置 → 引擎与模型」里更改。
+      转写模型体积较大（0.2–4 GB），请先选择模型保存位置；稍后可在「设置 → 引擎与模型」随时更改。
     </p>
 
-    <div class="path-box">
-      <div class="path-head">
-        <span>模型目录</span>
-        <button class="btn tiny" onclick={pick} disabled={busy}>选择其他位置</button>
-      </div>
-      <div class="path mono" title={chosen}>{chosen}</div>
-      <div class="path-note">数据与输出目录：<span class="mono">{dataDir}</span></div>
-    </div>
+    <InsetGroup title="存储位置">
+      <InsetRow label="模型目录" sublabel={chosen}>
+        <MacButton variant="secondary" size="sm" onclick={pick} disabled={busy}>
+          选择其他位置
+        </MacButton>
+      </InsetRow>
+      <InsetRow label="数据与输出" sublabel={dataDir} compact />
+    </InsetGroup>
 
     {#if !ffmpeg}
       <div class="warn">
         <Icon name="warn" size={13} />
-        没有检测到 ffmpeg。导入视频前需要先安装它（推荐 <code>brew install ffmpeg</code>），
-        否则抽取音轨会失败。
+        <span>
+          没有检测到 ffmpeg。导入视频前需要先安装它（推荐 <code>brew install ffmpeg</code>），否则抽取音轨会失败。
+        </span>
       </div>
     {/if}
 
@@ -91,10 +81,10 @@
       <div class="error">{error}</div>
     {/if}
 
-    <div class="actions">
-      <button class="btn primary" onclick={start} disabled={busy}>
+    <div class="setup-actions">
+      <MacButton variant="primary" size="lg" onclick={start} disabled={busy}>
         {busy ? '正在准备…' : '使用此位置并继续'}
-      </button>
+      </MacButton>
     </div>
 
     <div class="fine">模型只在本机使用，不会上传。第一次转写前可在设置页按需下载。</div>
@@ -110,74 +100,38 @@
     display: grid;
     place-items: center;
     padding: var(--sp-8);
-    /* 遮罩 = 页面地面（--canvas），卡片 = 抬升层（--raise）。
-       三修前两者都读 --bg-content，于是暗色下卡片直接溶进遮罩里看不见了。 */
     background: var(--canvas);
     -webkit-app-region: drag;
   }
   .setup-card {
     width: min(560px, 100%);
     background: var(--raise);
+    border: 0.5px solid var(--line);
+    border-radius: var(--rad-sheet);
     box-shadow: var(--shadow-pop);
-    border: 1px solid var(--separator);
-    border-radius: 12px;
-    box-shadow: var(--shadow-pop);
-    padding: 28px 30px 22px;
+    padding: var(--sp-6) var(--sp-6) var(--sp-5);
     -webkit-app-region: no-drag;
   }
   .logo {
-    font-size: 12px;
+    font-size: 11.5px;
     font-weight: 600;
     letter-spacing: 0.08em;
-    color: var(--accent);
+    color: var(--accent-text);
     text-transform: uppercase;
   }
   h1 {
     margin: var(--sp-2) 0 var(--sp-2);
-    font-size: 22px;
-    font-weight: 600;
+    font-size: 20px;
+    line-height: 28px;
+    font-weight: 650;
     letter-spacing: -0.02em;
+    color: var(--ink);
   }
   .lead {
-    margin: 0 0 18px;
+    margin: 0 0 var(--sp-4);
     font-size: 12.5px;
     line-height: 1.6;
-    color: var(--text-2);
-  }
-  .path-box {
-    border: 1px solid var(--separator);
-    border-radius: 8px;
-    padding: 11px var(--sp-3);
-    background: var(--fill);
-  }
-  .path-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 10px;
-    font-size: 12px;
-    color: var(--text-3);
-  }
-  .path {
-    margin-top: 7px;
-    font-size: 12px;
-    color: var(--text);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .path-note {
-    margin-top: 6px;
-    font-size: 12px;
-    color: var(--text-3);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .mono {
-    font-family: ui-monospace, 'SF Mono', Menlo, monospace;
-    font-size: 12px;
-    user-select: text;
+    color: var(--ink-2);
   }
   .warn,
   .error {
@@ -185,8 +139,8 @@
     align-items: flex-start;
     gap: 6px;
     margin-top: var(--sp-3);
-    padding: var(--sp-2) 10px;
-    border-radius: 8px;
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--rad-control);
     font-size: 12px;
     line-height: 1.5;
   }
@@ -199,30 +153,21 @@
     background: var(--danger-soft);
   }
   code {
-    font-family: ui-monospace, 'SF Mono', Menlo, monospace;
-    background: var(--fill-strong);
-    border-radius: 4px;
+    font-family: var(--font-mono);
+    background: var(--well);
+    border-radius: var(--rad-xs);
     padding: 0 var(--sp-1);
   }
-  .actions {
+  .setup-actions {
     display: flex;
     justify-content: flex-end;
     gap: var(--sp-2);
     margin-top: var(--sp-5);
   }
-  .actions .btn {
-    height: 30px;
-    padding: 0 14px;
-  }
   .fine {
-    margin-top: 14px;
-    font-size: 12px;
-    color: var(--text-3);
+    margin-top: var(--sp-3);
+    font-size: 11px;
+    color: var(--ink-3);
     text-align: right;
-  }
-  .tiny {
-    height: 20px;
-    font-size: 12px;
-    padding: 0 7px;
   }
 </style>

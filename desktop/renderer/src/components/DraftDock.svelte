@@ -37,6 +37,7 @@
     font-size: 11px;
     line-height: 16px;
     color: var(--text-3);
+    font-variant-numeric: tabular-nums;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;

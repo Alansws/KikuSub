@@ -53,10 +53,16 @@ def test_settings_exposes_whisperseg_asset_and_rejects_unknown(client: TestClien
     data = client.get("/api/settings", headers=AUTH).json()
     assets = {item["key"]: item for item in data["vad_assets"]}
     assert "whisperseg" in assets
+    assert "qwen3_aligner" in assets
     asset = assets["whisperseg"]
     assert asset["approx_bytes"] > 100 * 1024 * 1024
     assert isinstance(asset["installed"], bool)
     assert asset["model_dir"].endswith("whisperseg")
+
+    aligner = assets["qwen3_aligner"]
+    assert aligner["approx_bytes"] > 1024 * 1024 * 1024
+    assert isinstance(aligner["installed"], bool)
+    assert aligner["model_dir"].endswith("qwen3-forced-aligner-0.6b")
 
     resp = client.post("/api/vad/assets/not-a-real-asset/download", headers=AUTH)
     assert resp.status_code == 404

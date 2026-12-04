@@ -16,6 +16,7 @@
    */
   import { onMount, tick } from 'svelte';
   import Icon from '../Icon.svelte';
+  import { MacButton, SegmentedControl, type SegmentOption } from '../ui';
   import ReviewAssistant from './ReviewAssistant.svelte';
   import {
     acceptCueTranslation,
@@ -52,6 +53,21 @@
   const cue = $derived(app.cues[play.selected] ?? null);
   const trackLangs = $derived(Object.keys(app.translations).sort());
   const hasTrack = $derived(Boolean(app.translations[app.trackLang]));
+  const trackModeOptions = $derived<SegmentOption[]>([
+    { value: 'source', label: '原文' },
+    {
+      value: 'target',
+      label: '译文',
+      disabled: !hasTrack,
+      title: hasTrack ? '只显示译文' : '还没有译文',
+    },
+    {
+      value: 'both',
+      label: '双语',
+      disabled: !hasTrack,
+      title: hasTrack ? '原文 + 译文上下两行' : '还没有译文',
+    },
+  ]);
 
   let draft = $state('');
   let draftTr = $state('');
@@ -166,21 +182,14 @@
 </script>
 
 <div class="display-row">
-    <div class="seg">
-      <button class:on={app.track === 'source'} onclick={() => setTrackMode('source')}>原文</button>
-      <button
-        class:on={app.track === 'target'}
-        disabled={!hasTrack}
-        title={hasTrack ? '只显示译文' : '还没有译文'}
-        onclick={() => setTrackMode('target')}>译文</button
-      >
-      <button
-        class:on={app.track === 'both'}
-        disabled={!hasTrack}
-        title={hasTrack ? '原文 + 译文上下两行' : '还没有译文'}
-        onclick={() => setTrackMode('both')}>双语</button
-      >
-    </div>
+    <SegmentedControl
+      class="seg"
+      options={trackModeOptions}
+      value={app.track}
+      size="sm"
+      ariaLabel="字幕显示模式"
+      onchange={(v) => setTrackMode(v as 'source' | 'target' | 'both')}
+    />
     <div class="row-end">
       <select
         class="lang-sel"
@@ -197,14 +206,15 @@
       </select>
     </div>
   </div>
-  <!-- 整轨：一行读数 + 一个入口（低频动作进 ⋯ 菜单）。
-       下面 `.cue-card` 的上边线就是「整轨 / 这一句」的分界。 -->
+  <!-- 整轨：一行读数 + 一个入口（低频动作进 ⋯ 菜单）。 -->
   <TrackBar />
 
 {#snippet translateHeader()}
   <div class="edit-label">
     <span>译文 · {app.trackLang}</span>
-    <button
+    <MacButton
+      variant="ghost"
+      size="sm"
       class="ai-btn"
       onclick={aiTranslate}
       disabled={cueTranslate.busy}
@@ -217,7 +227,7 @@
       {:else}
         AI 补译
       {/if}
-    </button>
+    </MacButton>
   </div>
 {/snippet}
 
@@ -227,8 +237,8 @@
   {:else if aiDraft}
     <div class="ai-draft">
       <span class="ai-tag">AI 草稿 · 未保存{aiModel ? ` · ${aiModel}` : ''}</span>
-      <button class="ai-link" onclick={acceptAiDraft} disabled={cueTranslate.busy}>采纳</button>
-      <button class="ai-link muted" onclick={dismissAiDraft}>收起</button>
+      <MacButton variant="ghost" size="sm" class="ai-link" onclick={acceptAiDraft} disabled={cueTranslate.busy}>采纳</MacButton>
+      <MacButton variant="ghost" size="sm" class="ai-link muted" onclick={dismissAiDraft}>收起</MacButton>
     </div>
   {:else if isTranslationStale(play.selected)}
     <div class="edit-hint">这一条的原文改过了，译文可能需要同步</div>
@@ -237,10 +247,13 @@
   {/if}
 {/snippet}
 
-  <!-- 当前句 = 一张稿纸卡：20/600、白色卡片、2px 蓝左线。它是这一屏最大的字。 -->
+  <!-- 当前句 = --surface 浮层卡片；顶部左时间码、右句号，内部 --well 凹槽编辑框。 -->
   <div class="cue-card">
     {#if cue}
-      <div class="cue-tc">{tc(cue.start)} → {tc(cue.end)} · {(cue.end - cue.start).toFixed(2)}s</div>
+      <div class="cue-tc-row">
+        <span class="cue-tc">{tc(cue.start)} → {tc(cue.end)} · {(cue.end - cue.start).toFixed(2)}s</span>
+        <b class="cue-idx">#{play.selected + 1}</b>
+      </div>
 
       {#if app.track === 'source'}
         <textarea
@@ -303,40 +316,58 @@
   {#if cue}
     <!-- 两行：第一行「听」（原声 + TTS 朗读与音色），第二行「改」。 -->
     <div class="actions">
-      <button
-        class="btn"
+      <MacButton
+        variant="secondary"
+        size="md"
+        class="listen-orig"
         onclick={() => previewRange(cue.start, cue.end)}
         title="试听原片这一句的原声（下方的朗读是 TTS 合成，两者可对照）"
       >
         <Icon name="play" size={11} />试听原声
-      </button>
+      </MacButton>
       <TtsControls index={play.selected} />
     </div>
     <div class="actions edit-row">
-      <button class="btn ghost" onclick={() => focusRange(cue.start, cue.end)} title="在波形上聚焦放大这一句">
+      <MacButton
+        variant="secondary"
+        size="md"
+        onclick={() => focusRange(cue.start, cue.end)}
+        title="在波形上聚焦放大这一句"
+      >
         <Icon name="search" size={11} />聚焦
-      </button>
-      <button
-        class="btn icon ghost"
+      </MacButton>
+      <MacButton
+        variant="ghost"
+        size="md"
+        icon
         data-copy-cue
         onclick={() => copySelectedCue()}
         title={`复制这句的字幕文本与时长（${formatCombo(comboOf('review.copyCue'))}）；再把播放头移到目标位置粘贴`}
-        aria-label="复制这句字幕"
+        ariaLabel="复制这句字幕"
       >
         <Icon name="copy" size={12} />
-      </button>
-      <button class="btn icon ghost danger" onclick={remove} title="删除此句">
+      </MacButton>
+      <MacButton
+        variant="destructive"
+        size="md"
+        icon
+        onclick={remove}
+        title="删除此句"
+        ariaLabel="删除此句"
+      >
         <Icon name="trash" size={12} />
-      </button>
-      <button
-        class="btn primary commit"
+      </MacButton>
+      <MacButton
+        variant="primary"
+        size="md"
+        class="commit"
         onclick={commit}
         disabled={app.track === 'source'
           ? draft === cue.text
           : draft === cue.text && draftTr === translationAt(play.selected)}
       >
         更新此行
-      </button>
+      </MacButton>
     </div>
   {/if}
 
@@ -344,20 +375,25 @@
     <div class="clip-strip" aria-label="字幕剪贴板">
       <Icon name="paste" size={12} />
       <span class="clip-text" title={cueClip.value.text}>{clipSummary(cueClip.value)}</span>
-      <button
-        class="link"
+      <MacButton
+        variant="ghost"
+        size="sm"
+        class="clip-paste"
         data-paste-cue
         onclick={() => pasteCueAtPlayhead()}
         title={`在播放头新建一条（${formatCombo(comboOf('review.pasteCue'))}）`}
-      >粘贴到播放头</button>
-      <button
-        class="btn icon ghost clip-clear"
+      >粘贴到播放头</MacButton>
+      <MacButton
+        variant="ghost"
+        size="sm"
+        icon
+        class="clip-clear"
         onclick={clearCueClip}
         title="清空字幕剪贴板"
-        aria-label="清空字幕剪贴板"
+        ariaLabel="清空字幕剪贴板"
       >
         <Icon name="close" size={10} />
-      </button>
+      </MacButton>
     </div>
   {/if}
 
@@ -370,15 +406,7 @@
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    /* 页签底边已经是一条分隔线，这里不再叠一层 12px 的空白。 */
     margin-top: 0;
-  }
-  /* 分段控件走全局语法（灰槽 + 纯白凸起胶囊 + 深墨文字）。2026-11-25（Step 4.2）
-     删掉了这里原来的「accent-soft 底 + 蓝字」覆盖：同一屏里页签是底下划线、
-     分段是白色凸起胶囊，蓝色只给主操作与计数，选中态不再靠一层半透明蓝。
-     只把字号收 0.5px，让它比页签轻一档。 */
-  .seg button {
-    font-size: 12px;
   }
   .row-end {
     margin-left: auto;
@@ -388,33 +416,33 @@
     min-width: 0;
   }
   .lang-sel {
-    height: var(--ctl-h);
-    border: 1px solid transparent;
+    height: 28px;
+    border: 1px solid var(--well-line);
     border-radius: var(--rad-control);
-    background: var(--well);
+    background: var(--input-bg);
     color: var(--ink);
     font: inherit;
     font-size: 12px;
     padding: 0 7px;
   }
   .lang-sel:focus-visible {
-    border-color: var(--accent);
+    border-color: var(--accent-ui);
     outline: none;
   }
-  /* 当前句：全屏最大的字。2026-11-24（Phase 2）去卡片化——它原来是
-     「白底 + 1px 灰框 + 2px 蓝左线 + 8px 圆角」的一层套娃，检查器里还有三四个
-     同款，叠起来就是「网页表单」。现在**外层**只用一条 1px 上分割线分段，
-     靠字号与留白建立层级。
-     同日二改：套娃层不恢复，但里面的 textarea 恢复成独立输入框——
-     两者不是一回事：外层再套卡会回到「网页表单」，而输入框没有边框
-     就分不清「这行字能不能改」（浅色下字号再大也是正文长相）。 */
+  /* 当前句 = --surface 圆角分组卡，落在 --bg-inspector 上建立景深 */
   .cue-card {
-    margin-top: var(--sp-3);
-    padding: var(--sp-3) 0 0;
-    background: transparent;
+    margin-top: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3) var(--sp-3);
+    background: var(--surface);
     border: 0;
-    border-top: 1px solid var(--line);
-    border-radius: 0;
+    border-radius: var(--rad-card);
+    box-shadow: var(--shadow-card);
+  }
+  .cue-tc-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
   }
   .cue-tc {
     font-family: var(--font-mono);
@@ -425,30 +453,31 @@
     letter-spacing: -0.01em;
     white-space: nowrap;
   }
-  /* 可编辑台词 = 一个**凹陷的输入区**（2026-11-26 第二次重塑）。
-     它是输入框而不是卡片：无边框的极淡中性灰填充，和设置页 / AI 通道的
-     输入框同一个令牌（--well）。聚焦才升成纸白 + 一道蓝须 —— 白色只属于
-     「正在编辑的这一块」，不再常驻一张白框（检查器里白框套白框的那一层）。
-     时间码留在框外上方（.cue-tc），框内只放可编辑的台词。 */
+  .cue-idx {
+    font-family: var(--font-mono);
+    font-weight: 500;
+    font-size: 11px;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
   .cue-text {
     display: block;
     width: 100%;
-    margin-top: var(--sp-2);
+    margin-top: 6px;
     border: 1px solid var(--well-line);
     border-radius: var(--rad-control);
-    background: var(--well);
-    /* rows=2（20/29 × 2 = 58）加上上下内边距与 1px 边框，高度才是整数像素；
-       用 padding 撑而不是靠 rows 硬顶，聚焦时框体不会跳。 */
-    padding: 6px 9px;
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
+    padding: 5px 9px;
     font: inherit;
     font-family: var(--font-cue);
-    font-size: 20px;
-    font-weight: 600;
-    line-height: 29px; /* 20/29：1.45 取整，避免 29.0004 的小数行高 */
-    letter-spacing: -0.01em;
+    font-size: var(--fs-cue-inspector);
+    font-weight: 550;
+    line-height: var(--lh-cue-inspector);
+    letter-spacing: 0.01em;
     color: var(--ink);
     resize: none;
-    min-height: 72px;
+    min-height: 64px;
     user-select: text;
     outline: none;
     transition:
@@ -458,99 +487,65 @@
   }
   .cue-text.sub {
     font-family: var(--font-sans);
-    font-size: 16px;
+    font-size: 15px;
     font-weight: 400;
-    line-height: 24px;
+    line-height: 22px;
     color: var(--ink-2);
-    min-height: 62px;
+    min-height: 52px;
   }
   .cue-text:hover {
-    background: var(--well-hover);
+    background: var(--input-bg-hover);
   }
-  /* 聚焦：升成纸白 + 边框转强调色 + 一圈柔和光晕。用父级 `:focus-within`
-     而不是 `:focus-visible` —— 点进输入框也要亮（那是「现在可以改这一句」），
-     而且焦点落在框内任何位置都成立。 */
   .cue-card:focus-within .cue-text {
-    background: var(--well-focus);
-    border-color: var(--accent);
+    background: var(--input-bg-focus);
+    border-color: var(--accent-ui);
     box-shadow: 0 0 0 3px var(--accent-soft);
   }
   .edit-label {
-    margin: var(--sp-3) 0 0;
+    margin: var(--sp-2) 0 0;
     font-size: 12px;
     line-height: 16px;
     color: var(--ink-3);
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
   }
   .edit-hint {
     margin-top: 6px;
     font-size: 12px;
     color: var(--warn);
   }
-  /* 译文标签行：语种 + 「AI 补译」。做成 flex 才不用另起一行占高度。 */
-  .edit-label {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-  }
-  .ai-btn {
+  .cue-card :global(.ai-btn) {
     margin-left: auto;
-    height: 20px;
-    padding: 0 7px;
-    border: 1px solid var(--btn-line);
-    border-radius: 4px;
-    background: var(--btn-bg);
-    color: var(--ink-2);
-    font: inherit;
-    font-size: 11px;
-    line-height: 18px;
-    cursor: default;
-    white-space: nowrap;
+    height: 22px;
+    font-size: 11.5px;
   }
-  .ai-btn:hover:not(:disabled) {
-    border-color: var(--accent);
-    color: var(--accent);
-  }
-  .ai-btn:disabled {
-    color: var(--text-3);
-    opacity: 0.6;
-    cursor: default;
-  }
-  /* AI 草稿提示：草稿已经在输入框里，这里只说明「还没保存」并给采纳入口。 */
   .ai-draft {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--sp-2);
     margin-top: 6px;
     font-size: 12px;
     line-height: 16px;
   }
   .ai-tag {
-    color: var(--accent);
+    color: var(--accent-text);
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .ai-link {
-    border: 0;
-    background: transparent;
-    color: var(--accent);
-    font: inherit;
+  .cue-card :global(.ai-link) {
+    color: var(--accent-text);
+    height: 20px;
+    padding: 0 var(--sp-1);
     font-size: 12px;
-    padding: 0;
-    cursor: pointer;
-    white-space: nowrap;
   }
-  .ai-link.muted {
+  .cue-card :global(.ai-link.muted) {
     color: var(--text-3);
-  }
-  .ai-link:disabled {
-    color: var(--text-3);
-    opacity: 0.55;
-    cursor: default;
   }
   .cue-empty {
-    padding-top: var(--sp-2);
+    padding-top: var(--sp-1);
     font-size: 12.5px;
     line-height: 1.6;
     color: var(--ink-3);
@@ -560,26 +555,25 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: var(--sp-2);
-    margin-top: var(--sp-4);
+    gap: 6px;
+    margin-top: var(--sp-3);
   }
-  /* 第二行贴紧第一行：它们是一组操作，不是两个区块 */
+  /* 第一行「试听原声」微收内边距，确保与 朗读 / 音色 / ⚙ 同排落在 316px 内 */
+  .actions :global(.listen-orig) {
+    padding: 0 var(--sp-2);
+  }
   .actions.edit-row {
-    margin-top: var(--sp-2);
+    margin-top: 6px;
   }
-  .actions .btn.primary {
+  .actions :global(.commit) {
     flex: 1;
     justify-content: center;
   }
-  .actions .btn.icon {
-    flex: 0 0 28px;
-  }
-  /* 字幕剪贴板：只在复制过之后出现；把「粘贴到播放头」放在一眼能看到的位置。 */
   .clip-strip {
     margin-top: var(--sp-2);
     padding: var(--sp-2) 0;
     border: 0;
-    border-top: 1px solid var(--line-2);
+    border-top: 0.5px solid var(--line-2);
     border-radius: 0;
     background: transparent;
     display: flex;
@@ -595,33 +589,12 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .clip-strip .link {
-    appearance: none;
-    flex: 0 0 auto;
-    border: 0;
-    background: transparent;
-    color: var(--accent);
-    font: inherit;
-    font-size: 12px;
-    padding: 0;
-    cursor: default;
+  .clip-strip :global(.clip-paste) {
+    color: var(--accent-text);
   }
-  .clip-strip .link:hover {
-    text-decoration: underline;
-  }
-  .clip-clear {
+  .clip-strip :global(.clip-clear) {
     flex: 0 0 22px;
     width: 22px;
     height: 22px;
-    padding: 0;
-  }
-  .danger {
-    color: var(--danger);
-  }
-
-  .mini {
-    height: 26px;
-    padding: 0 var(--sp-2);
-    font-size: 12px;
   }
 </style>
