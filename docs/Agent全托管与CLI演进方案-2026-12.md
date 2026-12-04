@@ -1,7 +1,7 @@
 ---
 created: 2026-12-04 18:05
-updated: 2026-12-04 20:10
-status: active
+updated: 2026-12-04 21:00
+status: completed
 ---
 # Agent 全托管与 CLI 演进方案（2026-12）
 
@@ -23,7 +23,7 @@ status: active
 | **Phase 2** | 迭代框选重识闭环、直接写入/应用与人工兜底交接             | 已完成 | 4 / 4 |     |
 | **Phase 3** | 敏感内容零泄露隔离、LM Studio 全模态/短批引擎与人工外带中转 | 已完成 | 5 / 5 |     |
 | **Phase 4** | 全功能 CLI 补齐（媒体导入、转写、章节、词表、导出）        | 已完成 | 4 / 4 |     |
-| **Phase 5** | 全流程 Agent Skill 升级与双模式端到端验收         | 待开始 | 0 / 3 |     |
+| **Phase 5** | 全流程 Agent Skill 升级与双模式端到端验收         | 已完成 | 3 / 3 |     |
 
 ---
 
@@ -350,7 +350,7 @@ Step C：最小人工交接
 ### Phase 5：全流程 Agent Skill 升级与双模式端到端验收
 > **目标**：把上述所有 CLI 原语编排成开箱即用的标准 SOP，让任何接入的顶级 Agent（Antigravity / Claude Code / Codex）拿到 Skill 就能稳定自治跑完整片。
 
-- [ ] **Step 5.1：升级随包 Skill（`desktop/resources/skill/`）并同步本地安装**
+- [x] **Step 5.1：升级随包 Skill（`desktop/resources/skill/`）并同步本地安装**
   - **涉及文件**：`desktop/resources/skill/SKILL.md`（及对应参考文档，同步更新本机 `~/.agents/skills/kikusub-subtitle/SKILL.md`）
   - **改动要点**：
     - 废除旧版「禁止应用、只读外挂」限制，改为**双模式 SOP**：
@@ -358,11 +358,11 @@ Step C：最小人工交接
       - **Sensitive Zero-Leak SOP**：第一时间强制执行 `kikusub mode sensitive` → 盲操调度 `transcribe / scan-gaps / local-llm vision / retry` → 批量归集调 `local-llm polish/translate`（或 `relay export` 暂停让用户手动送 AI Studio 再 `relay import`）→ `export` → `handoff` 汇总；明文红线写死「绝不读取敏感帧原图、绝不让敏感正文出现在对话上下文中」。
   - **验收**：`pytest -q tests/test_docs_health.py` 与 Skill 安装测试通过。
 
-- [ ] **Step 5.2：Standard Mode 端到端静默演练**
+- [x] **Step 5.2：Standard Mode 端到端静默演练**
   - **改动要点**：使用仓库现有测试素材在附着/无窗口验证环境下完整跑通「扫描空洞 → 抽多帧网格图 → 调参重识收敛写入 → 润色翻译直应用 → GUI 实时同步截图取证 → `⌘Z` 一步撤回验证」。
   - **验收**：记录真实耗时、检出漏句数、收敛率与无窗口取证截图路径到第 5 章日志。
 
-- [ ] **Step 5.3：Sensitive Zero-Leak Mode 端到端演练（含 LM Studio 真机实测）**
+- [x] **Step 5.3：Sensitive Zero-Leak Mode 端到端演练（含 LM Studio 真机实测）**
   - **改动要点**：开启 `kikusub mode sensitive`，实测：① CLI 全程零正文、零图片路径泄露到 stdout；② 本机 LM Studio 全模态看图返回脱敏 JSON；③ 短批（10~12 句，4096 档位）连续润色/翻译的实测 Prefill 与生成耗时；④ `relay export → import` 人工外带回填链路畅通。
   - **验收**：记录实测 Prefill 耗时、显存/档位切换次数与零泄露核验结论到第 5 章日志；完成后把本方案归档或更新状态。
 
@@ -387,4 +387,7 @@ Step C：最小人工交接
 | 2026-12-04 | Phase 3 · Step 3.4 | `tools/kikusub/kikusub.py` 新增 `local-llm {status,load,vision,arbitrate,polish,translate,anomaly-scan}` 命令组，支持档位重载、本机脱敏看图、短批润色/翻译/仲裁/异常巡检及 `--apply` 自动前置检查点应用。`tests/test_kikusub_cli.py` 24 passed 全绿。 | `762b352` |
 | 2026-12-04 | Phase 3 · Step 3.5 | 新建纯内核模块 `core/relay.py`（按章/按批导出带提示词、词表与源指纹清单的中转包及空壳输出文件；导入校验条数、序号防错批、409 源指纹过期拦截并彻底丢弃外部时间轴守卫 D-1），在 `server/routes_ai.py` 挂载 `/api/ai/relay/{export,import}` 并接入 `kikusub relay export / import`。`tests/test_relay.py`（4 passed）、`core.smoke` 及全套 `pytest -q -m "not needs_ffmpeg"` 1198 passed 全绿。 | `11b6391` / `ad9ad2f` |
 | 2026-12-04 | Phase 4 · Step 4.1–4.3 | `tools/kikusub/kikusub.py` 补齐 `open`（导入绑定 + 敏感书签脱敏）、`transcribe`（预设反查绑定引擎 / 双引擎 / 人声分离 / 区间 / stderr 实时进度 / 零正文汇总）、`chapters list|set`、`glossary list|add|set`（敏感模式 `--out`/`set --file` 文件读写零 stdout 回显，禁用明文 `add`）与 `export srt|video`（`--plan-only` / 进度轮询 / `srt` 零正文回显）。`tests/test_kikusub_cli.py` 29 passed 全绿。 | `c2a3c2b` |
-| 2026-12-04 | Phase 4 · Step 4.4 | 同步更新 `docs/contracts/ai-proposal.md` §3.7.13 现行 CLI 契约；重打 `build_cli.sh`（1.6M + 19M，冷启动 `--help` 74ms，全部子命令 help 验证通过）与 `build_sidecar.sh`（1.0G），冻结版 `kikusub` 直连冻结版 `sidecar` 无窗口实机冒烟通过；`core.smoke`、`test_docs_health.py`、`test_core_boundary.py` 及全套 `pytest -q -m "not needs_ffmpeg"` 1204 passed 全绿。 | 本次 docs 提交 |
+| 2026-12-04 | Phase 4 · Step 4.4 | 同步更新 `docs/contracts/ai-proposal.md` §3.7.13 现行 CLI 契约；重打 `build_cli.sh`（1.6M + 19M，冷启动 `--help` 74ms，全部子命令 help 验证通过）与 `build_sidecar.sh`（1.0G），冻结版 `kikusub` 直连冻结版 `sidecar` 无窗口实机冒烟通过；`core.smoke`、`test_docs_health.py`、`test_core_boundary.py` 及全套 `pytest -q -m "not needs_ffmpeg"` 1204 passed 全绿。 | `ad32fd3` |
+| 2026-12-04 | Phase 5 · Step 5.1 | 全面升级随包 Skill（`desktop/resources/skill/kikusub-subtitle/SKILL.md`）为附着全托管双模式 SOP（Standard SOP + Sensitive Zero-Leak SOP），新增 `references/cli-reference.md` 全命令参数速查、补充 `proposal.schema.json` 的 `cli` 来源示例与 `desktop/test/skill.test.cjs` 双模式守卫，并通过 `desktop/main/skill.cjs` 同步安装到 `~/.agents/skills/kikusub-subtitle`（保留 `paths.json`）。`skill.test.cjs` 8/8 与 `test_docs_health.py` 6/6 全绿。 | `c587678` |
+| 2026-12-04 | Phase 5 · Step 5.2 | **Standard Mode 端到端静默演练**：使用《言叶之庭》42s 真实片段（`kotonoha-42s.mp4`，预埋 2 处漏句与 2 处错字）在透明无窗口 Electron + 打包版 `kikusub` 附着态下全链路实测。总 CLI 耗时 `14.77s`：`scan-gaps`（535ms）检出 3 处语音空洞（含 `5.86s` `<8s` 盲区）；`probe`（690–704ms）产出 3 张 4 帧带时间戳接触网格图；Qwen `retry` 首轮收敛率 `100%`（3/3，精准补回「制服の裾を濡らす他人の傘」「子供の頃、空はもっと…」）；`propose polish --apply`（91ms，修正 2 处）与 `translate --apply`（90ms，12 条）实时同步至 GUI 双语视图与底栏动态（`Agent：应用 zh-Hans 译文（12 条） ⌘Z 可撤回`），`export srt` 83ms 落盘双语字幕；`⌘Z` 一步撤回 122ms / `⇧⌘Z` 重做 121ms。无窗口取证截图：`/tmp/kikusub-e2e-standard/standard-gui-synced.png`。 | — |
+| 2026-12-04 | Phase 5 · Step 5.3 | **Sensitive Zero-Leak Mode 端到端实测（含 LM Studio 27B 真机）**：演练中同步发现并修复两处真实问题——① `core/ai_client.py` + `core/ai_local_batch.py` 补齐 `assistant_prefill` 并省略冲突的 `response_format` + 容错补全缺失外层 `}`，彻底消除 Qwen3.5 思考链开销（`reasoning_tokens=0`）；② 规范化 `GlossaryEntry` 词表序列化与前缀注入。零泄露审计：24 条 CLI 命令 × 17 项正文/词表/帧路径金丝雀**零字节泄露（`leakCount=0`）**，`probe --frames` / `cue --evidence` 代码层硬拒退。本机 `127.0.0.1` 脱敏看图实测 4 帧 `768×437`（52.6KB）627ms 返回脱敏 JSON 且强制 `onscreen_text=null`（注：本机现装 `qwen3.8-27b-heretic-uncensored-Q6_K.gguf` 未附带 mmproj、`capabilities.vision=false`，已实测优雅拒退且零路径泄露）。真机 `qwen3.8-27b-heretic-uncensored`（27B Q6_K）实测：`4096` 档位单次加载 `3.55s`（显存 `22.53GB`，全程档位切换 `1` 次、连续润色+翻译中途 `0` 次重载），流式 Prefill `2.75s` / 生成 `8.06s`（~22.3 tok/s，227→180 tok），11 句短批润色 `21.39s`（`retries=0`）、11 句短批翻译 `24.81s`（`retries=0`）。`relay export` 95ms → 故意篡改时间戳填回 → `relay import --apply` 80ms（D-1 时间轴零篡改守卫生效）。无窗口取证截图：`/tmp/kikusub-e2e-sensitive/sensitive-gui-synced.png`（底栏「敏感隔离」徽标就绪）；已重打 `sidecar` 并卸载停止 LM Studio。方案全量 24/24 Step 完成，状态更新为 `completed`。 | `cd2ff9a` / `7842ca4` |
