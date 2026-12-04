@@ -604,13 +604,29 @@
   单一入口 / 失效禁用 / 空态卡）、`tools/shots/verify_reshape_flow.mjs`（分段计划冻结）、
   `tools/shots/verify_batch_and_align.mjs`（批次与时间轴对齐）。
 
-#### 3.7.13 外部 CLI 与提案状态轮询（2026-11-21）
+#### 3.7.13 外部 CLI、全生命周期托管与提案状态轮询（2026-11-21；2026-12 升级）
 
-- **CLI 只提交、不应用**：`kikusub propose polish|translate` → `POST /api/ai/proposal`；
+- **纯 stdlib 客户端 + 附着实时同步**：`tools/kikusub/kikusub.py` 保持纯 Python stdlib 客户端定位
+  （不引 `core/` / torch / fastapi），所有请求附带 `X-Kikusub-Actor: cli` 头。后端 `Session`
+  维护单调递增的工作区版本号与分域子版本号（`GET /api/workspace/status`），运行中的桌面端通过
+  `lib/workspaceSync.svelte.ts` 轻量轮询自动增量刷新字幕、译文、QA、章节、词表、第二版与换片状态，
+  并在底栏呈现非阻塞 Agent 动态（绝不覆盖用户正在编辑的文本框）。
+- **默认提案落盘 + `--apply` 检查点直应用（2026-12 升级，取代早期「禁止应用」限制）**：
+  `kikusub propose polish|translate` → `POST /api/ai/proposal`；
   `propose structure` → `POST /api/ai/structure/from-json`（模型只给 `{"ops":[...]}`，
   digest/revision 本地绑定）；`propose reshape` → `POST /api/ai/reshape/proposal`。
-  三个入口都走 `core/ai_proposal` / `core/ai_structure` / `core/reshape` 的既有校验；
-  CLI 不自己算 digest、不调用任何 `/apply`，失败就整份拒绝。
+  所有入口仍走 `core/ai_proposal` / `core/ai_structure` / `core/reshape` 的唯一校验层，
+  失败整份拒绝；默认只提交到审阅队列，显式传入 `--apply` 时先打统一历史检查点（`auto_checkpoint`）
+  再原子应用，支持 `kikusub undo` / `⌘Z` 一步撤回。
+- **全生命周期命令覆盖**：CLI 统一提供媒体与任务（`open`、`transcribe`）、全片三层防漏与探查
+  （`scan-gaps`、`qa`、`diff`、`probe`、`listen`）、迭代框选重识（`retry --dry-run/--apply`）、
+  精细编辑与历史（`edit`、`retime`、`merge`、`split`、`delete`、`insert`、`checkpoint`、`undo`、`redo`、`history`）、
+  工程管理（`chapters`、`glossary`、`handoff`、`translate-gap`）与交付导出（`export srt|video`）。
+- **敏感内容物理零泄露隔离（`mode sensitive`）**：`core/sensitive.py` 按媒体指纹持久化安全模式；
+  开启后 `cues`/`cue`/`diff`/`qa`/`probe`/`listen`/`retry`/`transcribe`/`glossary`/`export srt`
+  在代码层强制脱敏，严禁将敏感台词正文或帧图片路径输出到 stdout；视觉判开口与短批仲裁/润色/翻译/巡检
+  留在 `127.0.0.1` 交由本机 LM Studio 全模态引擎（`kikusub local-llm`）或人工外带中转包
+  （`kikusub relay export / import`，409 源指纹守卫 + D-1 零时间轴篡改）完成。
 - **断句重排也落盘**：`{output_dir}/{stem}.ai-reshape.json`
   `{version, kind:"reshape", entry:"cli", source:{count,digest,range:{from,to,total}}, cues:[...]}`。
   `GET /api/ai/reshape/proposal` 返回 `stale`（digest 与当前字幕不符）、体检与 `text`（SRT），
@@ -622,7 +638,9 @@
   面板打开时刷新；断句重排只提示，由用户点「载入到粘贴框」。轮询失败静默重试，不打扰用户。
 - **来源徽标**：`entry: "cli"` 显示「命令行 Agent」；旧文件方式 `entry: "skill"` 仍显示「Agent 文件」。
 - **验收**：`tests/test_server_proposals.py`（状态 / reshape 提案 / stale）、
-  `tools/shots/verify_external_proposals.mjs`（写提案 → 2 秒内提示并自动载入润色页）。
+  `tests/test_kikusub_cli.py`（全生命周期命令与敏感零泄露守卫）、
+  `tools/shots/verify_external_proposals.mjs`（写提案 → 2 秒内提示并自动载入润色页）、
+  `tools/shots/verify_workspace_sync.mjs`（附着模式 3 秒内自动同步渲染）。
 
 #### 3.7.14 补译批次（gap fill，2026-11-25）
 

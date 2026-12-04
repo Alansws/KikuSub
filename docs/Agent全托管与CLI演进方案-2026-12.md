@@ -1,6 +1,6 @@
 ---
 created: 2026-12-04 18:05
-updated: 2026-12-04 19:55
+updated: 2026-12-04 20:10
 status: active
 ---
 # Agent 全托管与 CLI 演进方案（2026-12）
@@ -22,7 +22,7 @@ status: active
 | **Phase 1** | 全片三层防漏扫描与任意区间多模态探查原语                | 已完成 | 4 / 4 |     |
 | **Phase 2** | 迭代框选重识闭环、直接写入/应用与人工兜底交接             | 已完成 | 4 / 4 |     |
 | **Phase 3** | 敏感内容零泄露隔离、LM Studio 全模态/短批引擎与人工外带中转 | 已完成 | 5 / 5 |     |
-| **Phase 4** | 全功能 CLI 补齐（媒体导入、转写、章节、词表、导出）        | 待开始 | 0 / 4 |     |
+| **Phase 4** | 全功能 CLI 补齐（媒体导入、转写、章节、词表、导出）        | 已完成 | 4 / 4 |     |
 | **Phase 5** | 全流程 Agent Skill 升级与双模式端到端验收         | 待开始 | 0 / 3 |     |
 
 ---
@@ -317,28 +317,28 @@ Step C：最小人工交接
 ### Phase 4：全功能 CLI 补齐（导入、转写、章节、词表、导出）
 > **目标**：把 KikuSub 其余全部核心功能接入 `kikusub` CLI，使 Agent 通过单一 CLI 即可 100% 覆盖「打开影片 → 双引擎转写 → 章节/词表管理 → 交付导出」全生命周期。
 
-- [ ] **Step 4.1：媒体导入与转写任务命令（`open` / `transcribe`）**
+- [x] **Step 4.1：媒体导入与转写任务命令（`open` / `transcribe`）**
   - **涉及文件**：`tools/kikusub/kikusub.py`、`tests/test_kikusub_cli.py`
   - **改动要点**：
     - `kikusub open <media_path>`：调 `POST /api/media` + `POST /api/session/bind`，触发 GUI 自动同步打开影片；
     - `kikusub transcribe [--engine qwen|whisper|...] [--dual whisper] [--preset NAME] [--separate vad_only|to_asr] [--from S --to E] [--apply replace|append|replace_range]`：发起转写、打印实时进度（stderr）并返回汇总报告。
   - **验收**：`pytest -q tests/test_kikusub_cli.py` 全绿。
 
-- [ ] **Step 4.2：章节与词表管理命令（`chapters` / `glossary`）**
+- [x] **Step 4.2：章节与词表管理命令（`chapters` / `glossary`）**
   - **涉及文件**：`tools/kikusub/kikusub.py`、`tests/test_kikusub_cli.py`
   - **改动要点**：
     - `kikusub chapters list | set --file <json>`（对接 `server/routes_chapters.py`）；
     - `kikusub glossary list | add | set --file <json>`（对接 `server/routes_glossary.py`，在 `sensitive` 模式下支持通过本地文件读写而不回显敏感词条）。
   - **验收**：`pytest -q tests/test_kikusub_cli.py` 全绿。
 
-- [ ] **Step 4.3：字幕与成片导出命令（`export`）**
+- [x] **Step 4.3：字幕与成片导出命令（`export`）**
   - **涉及文件**：`tools/kikusub/kikusub.py`、`tests/test_kikusub_cli.py`
   - **改动要点**：
     - `kikusub export srt [--format SRT|VTT|TXT --track source|target|both --lang zh-Hans --from S --to E]`（对接 `/api/cues/export`）；
     - `kikusub export video [--plan-only] [--track both --lang zh-Hans --preset ...]`（对接 `/api/export/plan` 与 `/api/export`，进度轮询直出成品路径）。
   - **验收**：`pytest -q tests/test_kikusub_cli.py` 全绿。
 
-- [ ] **Step 4.4：重打 sidecar & CLI 二进制并验证打包契约**
+- [x] **Step 4.4：重打 sidecar & CLI 二进制并验证打包契约**
   - **涉及文件**：`tools/pack/build_cli.sh`、`tools/pack/build_sidecar.sh`（只验证与必要适配）
   - **改动要点**：
     - 按红线 #9 重打 `build_sidecar.sh` 与 `build_cli.sh`，确保打包出的独立 `kikusub` 二进制所有新子命令与 `--help` 正常运作；
@@ -386,3 +386,5 @@ Step C：最小人工交接
 | 2026-12-04 | Phase 3 · Step 3.3 | 新建纯内核模块 `core/ai_local_batch.py`（token 估算、`<=1200→2048` / `<=3000→4096` / `<=6000→8192` 自动选档、批次前至多一次按需重载、固定词表拼入 `system` 前缀、3 句滚动上下文短批与单批失败严格重试）并挂载 `POST /api/ai/local-batch`（支持 `arbitrate`/`polish`/`translate`/`anomaly_scan`、前置 Checkpoint 自动应用及敏感模式零正文响应）。`tests/test_ai_local_batch.py` 等 19 passed 全绿。 | `6607e2a` |
 | 2026-12-04 | Phase 3 · Step 3.4 | `tools/kikusub/kikusub.py` 新增 `local-llm {status,load,vision,arbitrate,polish,translate,anomaly-scan}` 命令组，支持档位重载、本机脱敏看图、短批润色/翻译/仲裁/异常巡检及 `--apply` 自动前置检查点应用。`tests/test_kikusub_cli.py` 24 passed 全绿。 | `762b352` |
 | 2026-12-04 | Phase 3 · Step 3.5 | 新建纯内核模块 `core/relay.py`（按章/按批导出带提示词、词表与源指纹清单的中转包及空壳输出文件；导入校验条数、序号防错批、409 源指纹过期拦截并彻底丢弃外部时间轴守卫 D-1），在 `server/routes_ai.py` 挂载 `/api/ai/relay/{export,import}` 并接入 `kikusub relay export / import`。`tests/test_relay.py`（4 passed）、`core.smoke` 及全套 `pytest -q -m "not needs_ffmpeg"` 1198 passed 全绿。 | `11b6391` / `ad9ad2f` |
+| 2026-12-04 | Phase 4 · Step 4.1–4.3 | `tools/kikusub/kikusub.py` 补齐 `open`（导入绑定 + 敏感书签脱敏）、`transcribe`（预设反查绑定引擎 / 双引擎 / 人声分离 / 区间 / stderr 实时进度 / 零正文汇总）、`chapters list|set`、`glossary list|add|set`（敏感模式 `--out`/`set --file` 文件读写零 stdout 回显，禁用明文 `add`）与 `export srt|video`（`--plan-only` / 进度轮询 / `srt` 零正文回显）。`tests/test_kikusub_cli.py` 29 passed 全绿。 | `c2a3c2b` |
+| 2026-12-04 | Phase 4 · Step 4.4 | 同步更新 `docs/contracts/ai-proposal.md` §3.7.13 现行 CLI 契约；重打 `build_cli.sh`（1.6M + 19M，冷启动 `--help` 74ms，全部子命令 help 验证通过）与 `build_sidecar.sh`（1.0G），冻结版 `kikusub` 直连冻结版 `sidecar` 无窗口实机冒烟通过；`core.smoke`、`test_docs_health.py`、`test_core_boundary.py` 及全套 `pytest -q -m "not needs_ffmpeg"` 1204 passed 全绿。 | 本次 docs 提交 |
