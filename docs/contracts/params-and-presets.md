@@ -40,7 +40,7 @@ updated: 2026-11-14 20:05
 }
 ```
 
-- `引擎` 必须是 `core/engines.py` 注册表里的 key（`whisper` / `qwen` / `sensevoice` / `firered` / `parakeet`）；
+- `引擎` 必须是 `core/engines.py` 注册表里的 key（`whisper` / `qwen` / `firered` / `parakeet`）；
 - `参数` 的键必须是 `引擎.字段`，并且属于同一个引擎；
 - 保存时会调用 `params.normalize(engine, values)`：补当前默认值、把越界值夹回区间、
   丢掉别的引擎的键。**落盘的是完整快照**，不是「只存改过的键」；
@@ -71,8 +71,7 @@ updated: 2026-11-14 20:05
 | --- | --- | --- |
 | 日语 ASMR：耳语·低底噪（Whisper 默认） | `whisper` | `Jap_test.mp4`：830s 日语成人 ASMR，全片耳语，**无 BGM、母带极安静**；人工精修字幕作参照 |
 | 日语 ASMR：耳语·低底噪（Qwen3 默认） | `qwen` | 同上（两支日语引擎用同一支素材、同一份参照） |
-| 中文短视频：快节奏·带 BGM（SenseVoice 默认） | `sensevoice` | `中文_test_1.mp4`：345s 科技口播短视频，作者剪掉气口、语速快，**持续底噪/BGM**；画面烧字幕 OCR 后人工核对作参照 |
-| 中文短视频：快节奏·带 BGM（FireRed 默认） | `firered` | 同上 |
+| 中文短视频：快节奏·带 BGM（FireRed 默认） | `firered` | `中文_test_1.mp4`：345s 科技口播短视频，作者剪掉气口、语速快，**持续底噪/BGM**；画面烧字幕 OCR 后人工核对作参照 |
 | 英文 / 欧美视频：YouTube 口播（Parakeet 默认） | `parakeet` | 英语与欧洲多语口播/访谈/YouTube 视频；`max_cue_chars=48 / max_cue_dur=5.0 / num_threads=4` |
 | 歌曲 | `whisper` | 40:20–44:24 的强 BGM 歌曲段；`max_segment_s=15 / merge_gap_s=0.5 / min_silence_ms=300`，配合「人声分离」勾选使用 |
 | 日语 ASMR：轻声耳语·Silero 切分 | `whisper` | 同一支耳语素材的「Silero 切分 + 上一句提示」专项：`vad_backend=silero / vad_threshold=0.25 / use_prev_text_prompt=true`（见 §8.1），配合**关闭人声分离**使用。同进程对照：**11.55%**（同配置关提示 15.49%；WhisperSeg 0.45 是 12.11%）。**定位：不宣称 CER 最低**，选它的理由是**时间轴更贴发声**——但要说清来源：紧的是 Silero 的 20s 分窗机制，**不是** `use_prev_text_prompt`（后者只改文本、不动边界，段内静音 4.5% → 4.5% 不变）。实测段内静音 4.5%（WhisperSeg 12.4%）、劈词 11（19）、最长条 4.22s（WhisperSeg 4.48s）；追求字面 CER 最低请直接用默认的 WhisperSeg 0.45（12.11%） |
@@ -119,8 +118,8 @@ from core import params
 names = {
     "whisper": "日语 ASMR：耳语·低底噪（Whisper 默认）",
     "qwen": "日语 ASMR：耳语·低底噪（Qwen3 默认）",
-    "sensevoice": "中文短视频：快节奏·带 BGM（SenseVoice 默认）",
     "firered": "中文短视频：快节奏·带 BGM（FireRed 默认）",
+    "parakeet": "英文 / 欧美视频：YouTube 口播（Parakeet 默认）",
 }
 payload = {"版本": 1, "预设": {}}
 for engine, name in names.items():
@@ -253,7 +252,12 @@ VAD 切分器有两个后端，参数面板里有一部分微调只对其中一�
 | `firered.use_itn` | `true` | 调用纯 Python `core/itn_zh.py` 做中文数字/百分比/时刻归一化（保留高频口语词不误伤） |
 | `firered.strip_trailing_punc` | `false` | 短视频口播排版模式：保留断句依据后去掉每条末尾逗号/句号（保留问号与感叹号） |
 | `firered.num_threads` | `4` | 由 `2` 上调至 `4`，配合 `decode_streams` 4 段批解码提速 |
-| `sensevoice.use_forced_aligner` | `false` | 可选启用 `Qwen3-ForcedAligner-0.6B` 替代 SenseVoice 原生 token 时间戳 |
-| `sensevoice.strip_trailing_punc` | `false` | 同 FireRed 的短视频去句末标点开关 |
 
-`presets.json` 中 `中文短视频：快节奏·带 BGM（FireRed 默认）` 与 `（SenseVoice 默认）` 已同步刷新为上述最新默认快照。
+`presets.json` 中 `中文短视频：快节奏·带 BGM（FireRed 默认）` 已同步刷新为上述最新默认快照；`SenseVoice-Small` 因中文与英文准确率均显著落后于 FireRed / Parakeet，已从注册表、参数表与预设中移除。
+
+## 11. 参数面板两层展示（2026-12-04）
+
+`ParamSpec.tier`（`"basic"` | `"advanced"`）作为展示层级的唯一真源：
+
+- **`basic`（常用选项，每引擎 2–5 项）**：在转写页「参数与预设」顶层直接呈现（如 Whisper 的 VAD 切分器/阈值/响度归一化/喘气剔除/CTC 对齐；FireRed 的强制逐字对齐/标点/ITN/短视频去句末标点/单条字数）；
+- **`advanced`（底层微调）**：默认收进面板底部「底层微调」折叠区并保留原有分组，折叠头实时显示总项数与已修改项数，不丢旧预设与高级调参能力。

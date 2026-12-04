@@ -265,7 +265,7 @@ Homebrew 的 `/opt/homebrew/bin` 不在里面。所以在 Step 7 之前，「下
   pid 不存在就报「旧文件」并继续找下一个候选，不把旧 token 当可用实例。
 - **CLI 产物**：`tools/kikusub/` 是纯 stdlib（urllib/json/pathlib）客户端，PyInstaller **onedir**
   产出 `kikusub` + `kikusub-internal/`（免解压的 CPython 运行时），两者一起装进
-  `Contents/Resources/bin/`（**不能**放 `Contents/MacOS`：APFS 默认大小写不敏感，`MacOS/kikusub` 会解析到主可执行文件 `KikuSub`，装配时会把 Electron 主二进制覆盖成 CLI——`build_app.sh` 现在用「主可执行文件逐字节等于 Electron」硬断言拦住）；设置页「AI 与技能 → 命令行工具」把 `kikusub` 软链到
+  `Contents/Resources/bin/`（**不能**放 `Contents/MacOS`：APFS 默认大小写不敏感，`MacOS/kikusub` 会解析到主可执行文件 `KikuSub`，装配时会把 Electron 主二进制覆盖成 CLI——`build_app.sh` 现在用「主可执行文件逐字节等于 Electron」硬断言拦住）；设置页「Agent 与 AI → 外部 Agent」把 `kikusub` 软链到
   `~/.local/bin/kikusub`（**不覆盖同名普通文件**）。macOS 默认 PATH 不含该目录，设置页同时给
   可复制的 `~/.zshrc` 命令；兜底是 app 内绝对路径。
   **绝不用 onefile**：onefile 每次启动都要把运行时解压到临时目录并重新做签名校验，实测

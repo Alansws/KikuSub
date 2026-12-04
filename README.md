@@ -128,7 +128,7 @@
 - **人声分离（Demucs）**：面对纯歌声或喧闹现场音时，可开启人声分离（默认只用分离人声做断句切分、识别仍听原音以保住日语清辅音；歌声彻底盖过人声时可切换为分离音轨直出识别），长片自动分段控制内存峰值。
 - **双引擎顺序协同**：在 ≥ 12 GB 内存机型上，可在一次任务内先后跑完主副两个引擎，主稿进核对台、副稿进第二列对照，并将主稿漏掉的可信句子自动送入质检队列（最多 50 条）。
 - **区间与续传**：支持只转写指定时间区间并保留原片绝对时间轴（默认「替换选区」，不误删其余字幕）；转写中途取消时已完成片段会落盘为 `*.part_cancelled.srt`。
-- **可选中文引擎**：内置支持 SenseVoice-Small（约 230 MB）与 FireRedASR2-AED（约 1.35 GB，含标点恢复），默认停用、在「设置 → 引擎与模型」按需下载启用；FireRed 默认接入 **Qwen3-ForcedAligner-0.6B（约 1.85 GB，Apple Silicon MPS 加速）**做毫秒级逐字/词强制对齐，并内置中文数字/时刻 ITN 规范化、4 线程批解码提速、短视频去句末标点与中文专名词表校对提示词。
+- **可选中文与欧美多语引擎**：内置中文主力 **FireRedASR2-AED**（约 1.35 GB，含 FireRedPunc 标点恢复）与欧美多语 **Parakeet-TDT v3**（约 670 MB，覆盖英语及 25 种欧洲语言），默认停用、在「设置 → 引擎与模型」按需下载启用；FireRed 默认接入 **Qwen3-ForcedAligner-0.6B（约 1.85 GB，Apple Silicon MPS 加速）**做毫秒级逐字/词强制对齐，并内置中文数字/时刻 ITN 规范化、4 线程批解码提速、短视频去句末标点与中文专名词表校对提示词。
 - 引擎指标口径见 [`core/engines.py`](core/engines.py)，断句与对齐评测工具见 [`tools/eval/score_srt.py`](tools/eval/score_srt.py)。
 
 </details>
@@ -157,10 +157,10 @@
 - **三条车道各管一件事**：「锁轴润色」保条数与时间码 1:1，只改文字；「重排润色」允许重划句长与时间轴；「双语翻译」走平行轨，原文与时间轴都不动。三条车道共用同一套模板库与提案校验，应用之后都回核对台逐句对照。
 - **双通道随意切换**：不配 API Key 时默认落在「外部手动」，支持自动分批复制提示词并在回填时按时间戳智能对齐（不强求网页模型输出完全一致的条数）。
 - **只补待译，不动已核对的译文**：一章逐句过完后，检查器会提示「N 条待译」。点「补译 N 条」只把这几条（带全片条号与前后文）复制给外部模型，粘回后按条号**只写这几条**，其余译文一个字节不改，`⌘Z` 一步撤回整批。
-- **本地密钥安全与判定独立覆盖**：API Key 使用本机主密钥做 AES-256-GCM 加密存储；「设置 → AI 与技能 → 进阶」中可单独为单句判定配置一套本机模型（如 LM Studio / Ollama 的无审查微调模型），并自动校准 `2048 / 4096 / 8192` 上下文档位，与全局润色/翻译配置互不干扰。
-- **Agent 技能包 + 命令行**：支持一键安装技能到 `~/.agents/skills/kikusub-subtitle`；设置页「AI 与技能 → 命令行工具」会把随包 `kikusub` 软链到 `~/.local/bin`。外部 AI 助手可用 `kikusub project / cues / cue / listen` 读工程与逐句证据，用 `kikusub propose` 把锁轴润色 / 双语翻译 / 结构建议 / 重排润色的提案提交到审阅队列；提案提交后界面 2 秒内提示并刷新，应用仍由人点（契约见 [`docs/contracts/ai-proposal.md`](docs/contracts/ai-proposal.md)）。
+- **本地密钥安全与本机模型（LM Studio）**：API Key 使用本机主密钥做 AES-256-GCM 加密存储；「设置 → Agent 与 AI → 本机模型」中可直接配置本机 LM Studio（`127.0.0.1`）与 `2048 / 4096 / 8192` 上下文档位，服务敏感影片零泄露隔离闭环与双引擎单句判定。
+- **外部 Agent 全托管（Skill + CLI）**：在设置页「Agent 与 AI → 外部 Agent」可一键将随包技能装至 `~/.agents/skills/kikusub-subtitle` 并将 `kikusub` 软链至 `~/.local/bin`。Antigravity / Claude Code / Codex 可在附着模式下直接调用 CLI 完成媒体导入、双引擎转写、三层防漏扫描、多帧探查重识、润色翻译直应用与导出，界面实时同步且每步自动前置 Checkpoint（随时 `⌘Z` 撤回）；敏感影片开启 `kikusub mode sensitive` 后由代码层强制脱敏隔离（契约见 [`docs/contracts/ai-proposal.md`](docs/contracts/ai-proposal.md)）。
 
-![设置 → AI 与技能：高级本地判定与上下文配置收于折叠区](docs/images/settings-ai.jpg)
+![设置 → Agent 与 AI：外部 Agent、本机模型与软件内直调三段清晰分流](docs/images/settings-ai.jpg)
 
 </details>
 

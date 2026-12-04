@@ -35,7 +35,7 @@ Gradio 规则（错误的文档比没有文档更可怕）。本页只留**定�
 
 - Anime Whisper：重视自然、连贯的日语对话转写；
 - Qwen3-ASR + CTC：转写后利用自带的 CTC 对齐头取得逐字发声时间，并针对日语分句；
-- SenseVoice-Small / FireRedASR2-AED：两个**可选装**的中文引擎（ONNX / CPU，权重按需下载、默认停用）；
+- FireRedASR2-AED / Parakeet-TDT v3：两个**可选装**的中文与欧美多语引擎（ONNX / CPU，权重按需下载、默认停用；FireRed 默认配 Qwen3-ForcedAligner 逐字对齐与中文 ITN）；
 - WhisperSeg / Silero VAD 分段、可选动态响度归一化、人声分离（整片 / 区间，默认仅 VAD）、双引擎顺序协同（≥12GB 内存）、时间范围转录、原片绝对时间轴、取消后保存已完成字幕；
 - 视频 + 波形核对台、质检待核队列、批量清理标点、SRT/VTT/TXT 导出、参数预设与完整任务报告；
 - AI 提案（润色 / 翻译平行轨）、结构建议、断句重排与随包 Agent 技能。
@@ -87,13 +87,13 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
 | `tools/pack/` | `build_sidecar.sh` + `build_cli.sh` + `build_app.sh` + `rebuild.sh`（重打/构建/装配）+ `fetch_ffmpeg.sh`（sha256 钉死的静态 ffmpeg）。改 Python 先重打 sidecar。 |
 | `core/presets.py` | `presets.json` 的校验、兼容读取与原子写入。 |
 | `core/engines.py` | **引擎注册表**（无 torch 依赖）：名称、语种、用途、HF 仓库、体积、安装检测、`family`、`reviewable`、`file_tag` / `legacy_tags`；设置页与命名都读这张表。 |
-| `core/sherpa_asr.py` | 中文与多语引擎（SenseVoice/FireRed/Parakeet，ONNX CPU）。 |
+| `core/sherpa_asr.py` | 中文与多语引擎（FireRed/Parakeet，ONNX CPU）。 |
 | `core/forced_aligner.py` | Qwen3-ForcedAligner-0.6B 多语逐字对齐（MPS 加速）。 |
 | `core/itn_zh.py` | 纯 Python 中文 ITN（百分比/时刻/日期/单位）。 |
 | `core/text_cues_zh.py` | 中文分句（音节权重/切条/去句末标点）。 |
 | `core/punctuation.py` | FireRedPunc 标点恢复（ONNX CPU）。 |
-| `core/model_fetch.py` | 可选权重 HF 下载入口（直连失败才走镜像）；SenseVoice / FireRed / FireRedPunc 共用。 |
-| `core/params.py` | 可调参数规格表（`whisper.*` / `qwen.*` / `sensevoice.*` / `firered.*`）；`config_kwargs()` 映射界面键到引擎字段。新增参数只改这里。 |
+| `core/model_fetch.py` | 可选权重 HF 下载入口（直连失败才走镜像）；FireRed / FireRedPunc / WhisperSeg / ForcedAligner 共用。 |
+| `core/params.py` | 可调参数规格表（`whisper.*` / `qwen.*` / `firered.*` / `parakeet.*`，含 `tier: basic \| advanced` 两层展示）；`config_kwargs()` 映射界面键到引擎字段。新增参数只改这里。 |
 | `core/settings.py` | 应用级设置（引擎、AI base_url / model / 分块；判定覆盖 / 档位 / 自动判定），原子写 `settings.json`（`KIKUSUB_SETTINGS_PATH` 可覆盖）。**AI Key 不在其中**。 |
 | `server/routes_settings.py` | 设置 / 引擎 / 诊断接口：`/api/settings`、`/api/engines/*`、`/api/log`、`/api/diagnostics*`。 |
 | `core/prompts.py` | 提示词模板库：五分类、`{{SRT_A}}` 占位符、原子读写。 |
