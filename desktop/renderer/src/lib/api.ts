@@ -21,6 +21,13 @@ export interface MediaInfo {
   video_bitrate: number;
   /** 源视频平均帧率；纯音频 / 未知时缺省或 0（前端按 30fps 兜底）。 */
   video_fps?: number;
+  video_rotation?: number;
+  pix_fmt?: string;
+  color_space?: string;
+  color_transfer?: string;
+  color_primaries?: string;
+  is_hdr?: boolean;
+  hdr_format?: string;
   has_video: boolean;
   needs_proxy: boolean;
   proxy_reason: string;
@@ -142,6 +149,14 @@ export interface ExportSourceInfo {
   has_audio: boolean;
   size: number;
   container: string;
+  rotation?: number;
+  fps?: number;
+  pix_fmt?: string;
+  color_space?: string;
+  color_transfer?: string;
+  color_primaries?: string;
+  is_hdr?: boolean;
+  hdr_format?: string;
 }
 
 /** 章节 / 时刻点标记：`end === null` 表示时刻点（结束于下一个标记或片尾）。 */
@@ -185,7 +200,20 @@ export interface ExportPlan {
   chapters?: { start: number; end: number; start_ms: number; end_ms: number; title: string }[];
   /** 片段导出信息；全片时为空对象。 */
   clip?: ClipInfo;
+  aspect?: ExportAspect;
+  fit_mode?: ExportFitMode;
+  codec?: ExportCodec;
+  color_space?: ExportColorSpace;
+  tonemap_hdr?: boolean;
+  performance?: ExportPerformance;
+  aspect_changed?: boolean;
 }
+
+export type ExportAspect = 'source' | '9:16' | '16:9' | '3:4' | '4:5' | '1:1';
+export type ExportFitMode = 'cover' | 'blur' | 'pad';
+export type ExportCodec = 'h264' | 'hevc';
+export type ExportColorSpace = 'auto' | 'bt709' | 'keep';
+export type ExportPerformance = 'quiet' | 'balanced' | 'max';
 
 /** 片段范围（秒，原片时间）。`end <= 0` = 全片。 */
 export interface ClipInfo {
@@ -248,6 +276,11 @@ export interface ExportJobPayload {
   lang?: string;
   resolution: 'source' | '2160p' | '1440p' | '1080p' | '720p' | '480p';
   preset: 'small' | 'balanced' | 'high' | 'ultra';
+  aspect?: ExportAspect;
+  fit_mode?: ExportFitMode;
+  codec?: ExportCodec;
+  color_space?: ExportColorSpace;
+  performance?: ExportPerformance;
   export_srt?: boolean;
   /** 把章节 / 时刻点标记写进容器（默认开启）。 */
   write_chapters?: boolean;
@@ -282,6 +315,12 @@ export interface ExportResult {
   srt_path?: string;
   /** 片段导出信息；全片时为空对象。 */
   clip?: ClipInfo;
+  aspect?: ExportAspect;
+  fit_mode?: ExportFitMode;
+  codec?: ExportCodec;
+  color_space?: ExportColorSpace;
+  tonemap_hdr?: boolean;
+  performance?: ExportPerformance;
 }
 
 export interface ParamSpec {
@@ -1608,6 +1647,11 @@ export const api = {
       modes: { key: string; label: string; hint: string }[];
       presets: { key: string; label: string; factor: number; crf: number; hint: string }[];
       resolutions: { key: string; label: string }[];
+      aspects?: { key: string; label: string; hint: string }[];
+      fit_modes?: { key: string; label: string; hint: string }[];
+      codecs?: { key: string; label: string; hint: string }[];
+      color_spaces?: { key: string; label: string; hint: string }[];
+      performances?: { key: string; label: string; hint: string }[];
     }>('/api/export/options'),
 
   exportStyles: () => req<ExportStyleOptions>('/api/export/styles'),
@@ -1620,6 +1664,8 @@ export const api = {
       text?: string;
       width?: number;
       height?: number;
+      fit_mode?: ExportFitMode;
+      color_space?: ExportColorSpace;
       zoom?: boolean;
       track?: 'source' | 'target' | 'both';
       lang?: string;

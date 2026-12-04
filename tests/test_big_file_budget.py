@@ -83,8 +83,11 @@ SRC = REPO_ROOT / "desktop" / "renderer" / "src"
 #              lib/shortcutKeys.ts（零 runes，node --test 可加载）、监看来源的编排
 #              搬进 lib/monitorFlow.ts（可注入，无头单测覆盖整条链路）。
 #              store 未增长，预算随实测值下调 6 行。
+# 2026-12-04（专业导出升级）：新增画幅/构图/编码/色彩/CPU 档位前，先把样式描述、
+#              画布尺寸换算、服务端快照合并与请求体构造抽进 lib/exportHelpers.ts 与
+#              lib/exportLabels.ts；接线 5 个 setExport* 历史入口后 store 净减至 3151。
 BUDGET = {
-    "lib/store.svelte.ts": 3192,
+    "lib/store.svelte.ts": 3151,
     "views/ReviewView.svelte": 1763,
 }
 
