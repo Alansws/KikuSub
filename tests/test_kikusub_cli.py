@@ -1682,4 +1682,509 @@ def test_local_llm_command_group(server, tmp_path, capsys):
     ]
 
 
+def test_open_imports_binds_and_redacts_sensitive_bookmark(server, tmp_path, capsys):
+    seen: list[tuple[str, dict]] = []
+    media_file = tmp_path / "episode01.mp4"
+    media_file.write_bytes(b"fake")
+
+    def post_media(headers, body):
+        _assert_auth(headers)
+        seen.append(("media", body))
+        return 200, {
+            "id": "m-42",
+            "name": "episode01.mp4",
+            "path": body["path"],
+            "duration": 1425.0,
+        }
+
+    def post_bind(headers, body):
+        _assert_auth(headers)
+        seen.append(("bind", body))
+        return 200, {
+            "id": SESSION,
+            "media": {
+                "id": "m-42",
+                "name": "episode01.mp4",
+                "path": str(media_file.resolve()),
+                "duration": 1425.0,
+            },
+            "review_cleared": True,
+            "alt_review": {"has": True, "count": 120, "engine": "qwen"},
+            "bookmark": {"time": 32.5, "cue_index": 5, "text": "秘密台词不应该泄露"},
+            "mode": "sensitive",
+            "sensitive": True,
+        }
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("POST", "/api/media"): post_media,
+        ("POST", "/api/session/bind"): post_bind,
+    }
+    rt = _runtime(tmp_path, server)
+
+    code = kikusub.main(["open", str(media_file), "--json", "--runtime", str(rt)])
+    assert code == 0
+    raw_out = capsys.readouterr().out
+    assert "秘密台词不应该泄露" not in raw_out
+    out = json.loads(raw_out)
+    assert out["media"]["id"] == "m-42"
+    assert out["review_cleared"] is True
+    assert out["mode"] == "sensitive"
+    assert out["redacted"] is True
+    assert "text" not in out["bookmark"]
+    assert out["bookmark"]["char_count"] == len("秘密台词不应该泄露")
+    assert seen[0] == ("media", {"path": str(media_file.resolve())})
+    assert seen[1] == ("bind", {"media_id": "m-42"})
+
+    # 人类可读输出
+    assert kikusub.main(["open", str(media_file), "--runtime", str(rt)]) == 0
+    txt = capsys.readouterr().out
+    assert "episode01.mp4" in txt
+    assert "敏感零泄露隔离" in txt
+    assert "秘密台词不应该泄露" not in txt
+
+
+def test_transcribe_dual_preset_progress_and_zero_leak(server, tmp_path, capsys):
+    state = {"posted": [], "polls": 0}
+
+    def get_preset(headers, body):
+        _assert_auth(headers)
+        return 200, {
+            "name": "深夜动画",
+            "engine": "qwen",
+            "values": {"qwen.vad_threshold": 0.25},
+        }
+
+    def post_job(headers, body):
+        _assert_auth(headers)
+        state["posted"].append(body)
+        return 201, {"id": "job-tr-1", "status": "running"}
+
+    def get_job(headers, body):
+        state["polls"] += 1
+        if state["polls"] == 1:
+            return 200, {"status": "running", "percent": 35, "stage": "[1/2] 主引擎 · 识别中"}
+        return 200, {
+            "status": "done",
+            "result": {
+                "dual": True,
+                "engine": "qwen",
+                "primary_engine": "qwen",
+                "secondary_engine": "whisper",
+                "cue_count": 18,
+                "primary_cues": 18,
+                "secondary_cues": 17,
+                "ensemble_count": 3,
+                "char_count": 210,
+                "pending_qa": 4,
+                "elapsed": 42.3,
+                "out_path": str(tmp_path / "ep.Qwen3-ASR.srt"),
+                "export_dir": str(tmp_path),
+                "cues": [{"start": 1.0, "end": 2.5, "text": "敏感正文严禁泄露"}],
+                "preview": "敏感正文严禁泄露",
+                "report": {
+                    "quality": {"missed": 1, "ensemble": 3},
+                    "sections": [{"items": [{"text": "敏感正文严禁泄露"}]}],
+                },
+                "summary": "主稿 18 条 / 第二列 17 条 / 新增 3 条补漏建议",
+            },
+        }
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session"): lambda h, b: (
+            200,
+            {"media": {"id": "m1"}, "mode": "sensitive", "sensitive": True},
+        ),
+        ("GET", "/api/session/mode"): lambda h, b: (
+            200,
+            {"mode": "sensitive", "sensitive": True},
+        ),
+        ("GET", "/api/presets"): lambda h, b: (
+            200,
+            {"items": [{"name": "深夜动画", "engine": "qwen"}]},
+        ),
+        ("GET", "/api/presets/%E6%B7%B1%E5%A4%9C%E5%8A%A8%E7%94%BB"): get_preset,
+        ("POST", "/api/jobs"): post_job,
+        ("GET", "/api/jobs/job-tr-1"): get_job,
+    }
+    rt = _runtime(tmp_path, server)
+
+    # 通过 --preset 自动反查绑定引擎 + --dual + --separate + 区间 replace_range
+    code = kikusub.main(
+        [
+            "transcribe",
+            "--preset",
+            "深夜动画",
+            "--dual",
+            "whisper",
+            "--separate",
+            "vad_only",
+            "--from",
+            "10.0",
+            "--to",
+            "120.0",
+            "--apply",
+            "replace_range",
+            "--json",
+            "--runtime",
+            str(rt),
+        ]
+    )
+    assert code == 0
+    captured = capsys.readouterr()
+    assert "[35%] [1/2] 主引擎 · 识别中" in captured.err
+    assert "敏感正文严禁泄露" not in captured.out
+    assert "敏感正文严禁泄露" not in captured.err
+    out = json.loads(captured.out)
+    assert out["dual"] is True
+    assert out["primary_engine"] == "qwen"
+    assert out["secondary_engine"] == "whisper"
+    assert out["primary_cues"] == 18
+    assert out["secondary_cues"] == 17
+    assert out["ensemble_count"] == 3
+    assert out["quality"] == {"missed": 1, "ensemble": 3}
+    assert out["redacted"] is True
+
+    sent = state["posted"][0]
+    assert sent["kind"] == "dual"
+    assert sent["engine"] == "qwen"
+    assert sent["secondary_engine"] == "whisper"
+    assert sent["separate_vocals"] is True
+    assert sent["separate_mode"] == "vad_only"
+    assert sent["apply"] == "replace_range"
+    assert sent["start"] == 10.0 and sent["end"] == 120.0
+    assert sent["params"] == {"qwen.vad_threshold": 0.25}
+
+    # replace_range 缺少 --from 必须拦截
+    assert (
+        kikusub.main(
+            ["transcribe", "--engine", "qwen", "--apply", "replace_range", "--runtime", str(rt)]
+        )
+        == 2
+    )
+    assert "--from" in capsys.readouterr().err
+
+
+def test_chapters_list_and_set(server, tmp_path, capsys):
+    store = {
+        "marks": [
+            {"id": "c1", "start": 0.0, "end": 90.0, "title": "OP"},
+            {"id": "c2", "start": 90.0, "end": None, "title": "A Part"},
+        ]
+    }
+    posted: list[dict] = []
+
+    def get_chapters(headers, body):
+        _assert_auth(headers)
+        return 200, {
+            "marks": store["marks"],
+            "chapters": [
+                {"start": 0.0, "end": 90.0, "start_ms": 0, "end_ms": 90000, "title": "OP"},
+                {"start": 90.0, "end": 600.0, "start_ms": 90000, "end_ms": 600000, "title": "A Part"},
+            ],
+            "count": len(store["marks"]),
+            "duration": 600.0,
+            "media_path": "/tmp/ep.mp4",
+        }
+
+    def post_chapters(headers, body):
+        _assert_auth(headers)
+        posted.append(body)
+        store["marks"] = body["marks"]
+        return 200, {
+            "marks": store["marks"],
+            "chapters": [],
+            "count": len(store["marks"]),
+            "duration": 600.0,
+            "media_path": "/tmp/ep.mp4",
+            "can_undo": True,
+            "can_redo": False,
+        }
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/chapters"): get_chapters,
+        ("POST", "/api/chapters"): post_chapters,
+    }
+    rt = _runtime(tmp_path, server)
+
+    out_file = tmp_path / "chapters_dump.json"
+    assert kikusub.main(["chapters", "list", "--out", str(out_file), "--json", "--runtime", str(rt)]) == 0
+    listed = json.loads(capsys.readouterr().out)
+    assert listed["count"] == 2
+    assert listed["marks"][0]["title"] == "OP"
+    assert out_file.exists()
+    dumped = json.loads(out_file.read_text("utf-8"))
+    assert len(dumped["marks"]) == 2
+
+    # 文本列表
+    assert kikusub.main(["chapters", "list", "--runtime", str(rt)]) == 0
+    txt = capsys.readouterr().out
+    assert "OP" in txt and "时刻点" in txt
+
+    # 从 JSON 文件整表保存
+    new_file = tmp_path / "chapters_new.json"
+    new_file.write_text(
+        json.dumps([{"start": 0, "end": 120, "title": "第一章"}, {"start": 120, "title": "第二章"}]),
+        "utf-8",
+    )
+    assert (
+        kikusub.main(
+            ["chapters", "set", "--file", str(new_file), "--label", "导入章节", "--json", "--runtime", str(rt)]
+        )
+        == 0
+    )
+    saved = json.loads(capsys.readouterr().out)
+    assert saved["count"] == 2
+    assert saved["can_undo"] is True
+    assert posted[0]["label"] == "导入章节"
+    assert posted[0]["marks"][1]["end"] is None
+
+
+def test_glossary_standard_and_sensitive_file_isolation(server, tmp_path, capsys):
+    state = {
+        "sensitive": False,
+        "entries": [{"src": "ミカサ", "dst": "三笠", "note": "人名"}],
+    }
+
+    def get_mode(headers, body):
+        return 200, {
+            "mode": "sensitive" if state["sensitive"] else "standard",
+            "sensitive": state["sensitive"],
+        }
+
+    def get_glossary(headers, body):
+        _assert_auth(headers)
+        return 200, {
+            "entries": list(state["entries"]),
+            "count": len(state["entries"]),
+            "media_path": "/tmp/ep.mp4",
+        }
+
+    def post_glossary(headers, body):
+        _assert_auth(headers)
+        state["entries"] = list(body.get("entries") or [])
+        return 200, {
+            "entries": list(state["entries"]),
+            "count": len(state["entries"]),
+            "media_path": "/tmp/ep.mp4",
+        }
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): get_mode,
+        ("GET", "/api/glossary"): get_glossary,
+        ("POST", "/api/glossary"): post_glossary,
+    }
+    rt = _runtime(tmp_path, server)
+
+    # 常规模式：list & add
+    assert kikusub.main(["glossary", "list", "--json", "--runtime", str(rt)]) == 0
+    g1 = json.loads(capsys.readouterr().out)
+    assert g1["count"] == 1 and g1["entries"][0]["dst"] == "三笠"
+
+    assert kikusub.main(["glossary", "add", "エレン", "艾伦", "--note", "主角", "--json", "--runtime", str(rt)]) == 0
+    g2 = json.loads(capsys.readouterr().out)
+    assert g2["count"] == 2 and g2["added"] is True
+
+    # 敏感模式：写入含敏感词的词表文件 → stdout 零回显；list --out 导出到文件且 stdout 零回显；add 被禁止
+    state["sensitive"] = True
+    secret_term = "極秘ワードXYZ"
+    secret_dst = "绝密译词XYZ"
+    in_file = tmp_path / "secret_glossary.json"
+    in_file.write_text(
+        json.dumps({"entries": [{"src": secret_term, "dst": secret_dst, "note": "内部"}]}, ensure_ascii=False),
+        "utf-8",
+    )
+    assert kikusub.main(["glossary", "set", "--file", str(in_file), "--json", "--runtime", str(rt)]) == 0
+    set_out = capsys.readouterr().out
+    assert secret_term not in set_out and secret_dst not in set_out
+    parsed_set = json.loads(set_out)
+    assert parsed_set["count"] == 1 and parsed_set["redacted"] is True
+    assert "entries" not in parsed_set
+
+    export_file = tmp_path / "exported_glossary.json"
+    assert (
+        kikusub.main(["glossary", "list", "--out", str(export_file), "--json", "--runtime", str(rt)])
+        == 0
+    )
+    list_out = capsys.readouterr().out
+    assert secret_term not in list_out and secret_dst not in list_out
+    parsed_list = json.loads(list_out)
+    assert parsed_list["count"] == 1 and parsed_list["redacted"] is True
+    assert parsed_list["out_file"] == str(export_file.resolve())
+    # 本地文件里完整保存了词表供本机脚本使用
+    file_data = json.loads(export_file.read_text("utf-8"))
+    assert file_data["entries"][0]["src"] == secret_term
+
+    # 敏感模式下禁止命令行明文 add
+    assert kikusub.main(["glossary", "add", "a", "b", "--runtime", str(rt)]) == 2
+    assert "敏感隔离模式" in capsys.readouterr().err
+
+
+def test_export_srt_and_video(server, tmp_path, capsys):
+    seen: list[tuple[str, dict]] = []
+    poll_state = {"polls": 0}
+
+    def post_srt(headers, body):
+        _assert_auth(headers)
+        seen.append(("srt", body))
+        return 200, {
+            "path": str(tmp_path / "ep.reviewed.bilingual.srt"),
+            "name": "ep.reviewed.bilingual.srt",
+            "requested_name": "ep.reviewed.bilingual.srt",
+            "renamed": False,
+            "text": "1\n00:00:01,000 --> 00:00:02,000\n秘密台词绝不能打印\n",
+            "format": body["format"],
+            "count": 2,
+            "track": body["track"],
+            "lang": body["lang"],
+            "clip": "00m10s-01m00s" if body["clip_end"] > 0 else None,
+            "skipped": 0,
+        }
+
+    def post_plan(headers, body):
+        _assert_auth(headers)
+        seen.append(("plan", body))
+        return 200, {
+            "plan": {
+                "width": 1920,
+                "height": 1080,
+                "estimated_mb": 42.5,
+                "warnings": ["HEVC 编码耗时较长"],
+            },
+            "out_dir": str(tmp_path),
+            "fonts_ok": True,
+            "font_error": "",
+        }
+
+    def post_export(headers, body):
+        _assert_auth(headers)
+        seen.append(("video", body))
+        return 201, {"id": "job-exp-1", "status": "running"}
+
+    def get_export_job(headers, body):
+        poll_state["polls"] += 1
+        if poll_state["polls"] == 1:
+            return 200, {"status": "running", "percent": 60, "stage": "编码中 60%"}
+        return 200, {
+            "status": "done",
+            "result": {
+                "path": str(tmp_path / "ep.subbed.mp4"),
+                "name": "ep.subbed.mp4",
+                "size": 15 * 1024 * 1024,
+                "elapsed": 18.4,
+                "srt_path": str(tmp_path / "ep.subbed.bilingual.srt"),
+            },
+        }
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session"): lambda h, b: (200, {"media": {"id": "m1"}}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "sensitive", "sensitive": True}),
+        ("POST", "/api/cues/export"): post_srt,
+        ("POST", "/api/export/plan"): post_plan,
+        ("POST", "/api/export"): post_export,
+        ("GET", "/api/jobs/job-exp-1"): get_export_job,
+    }
+    rt = _runtime(tmp_path, server)
+
+    # 1) export srt（敏感模式零正文泄露 + 片段参数）
+    assert (
+        kikusub.main(
+            [
+                "export",
+                "srt",
+                "--format",
+                "vtt",
+                "--track",
+                "both",
+                "--lang",
+                "zh-Hans",
+                "--from",
+                "10",
+                "--to",
+                "60",
+                "--json",
+                "--runtime",
+                str(rt),
+            ]
+        )
+        == 0
+    )
+    srt_raw = capsys.readouterr().out
+    assert "秘密台词绝不能打印" not in srt_raw
+    srt_out = json.loads(srt_raw)
+    assert srt_out["format"] == "VTT"
+    assert srt_out["track"] == "both" and srt_out["lang"] == "zh-Hans"
+    assert srt_out["redacted"] is True
+    assert "text" not in srt_out and srt_out["char_count"] > 0
+    assert seen[0][1]["clip_start"] == 10.0 and seen[0][1]["clip_end"] == 60.0
+
+    # 2) export video --plan-only
+    assert (
+        kikusub.main(
+            [
+                "export",
+                "video",
+                "--plan-only",
+                "--track",
+                "both",
+                "--lang",
+                "zh-Hans",
+                "--preset",
+                "high",
+                "--codec",
+                "hevc",
+                "--json",
+                "--runtime",
+                str(rt),
+            ]
+        )
+        == 0
+    )
+    plan_out = json.loads(capsys.readouterr().out)
+    assert plan_out["plan_only"] is True
+    assert plan_out["plan"]["estimated_mb"] == 42.5
+    assert seen[1][0] == "plan"
+    assert seen[1][1]["preset"] == "high" and seen[1][1]["codec"] == "hevc"
+
+    # 3) export video 执行编码并轮询完成
+    assert (
+        kikusub.main(
+            [
+                "export",
+                "video",
+                "--track",
+                "both",
+                "--lang",
+                "zh-Hans",
+                "--preset",
+                "balanced",
+                "--out-dir",
+                str(tmp_path),
+                "--json",
+                "--runtime",
+                str(rt),
+            ]
+        )
+        == 0
+    )
+    vid_cap = capsys.readouterr()
+    assert "[60%] 编码中 60%" in vid_cap.err
+    vid_out = json.loads(vid_cap.out)
+    assert vid_out["plan_only"] is False
+    assert vid_out["path"] == str(tmp_path / "ep.subbed.mp4")
+    assert vid_out["srt_path"] == str(tmp_path / "ep.subbed.bilingual.srt")
+    assert seen[2][0] == "video" and seen[2][1]["out_dir"] == str(tmp_path.resolve())
+
+    # 4) track=both 缺 --lang 报错
+    assert kikusub.main(["export", "srt", "--track", "both", "--runtime", str(rt)]) == 2
+    assert "--lang" in capsys.readouterr().err
+
+
+
+
+
 

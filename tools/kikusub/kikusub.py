@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""`kikusub` — 连接正在运行的 KikuSub，读取工程证据、提交审阅提案。
+"""`kikusub` — 连接正在运行的 KikuSub，覆盖全生命周期的纯 stdlib CLI 客户端。
 
 它是**纯 stdlib 客户端**（urllib + json + pathlib），不 import `core/`、不加载
-模型、不读写字幕。端口与 token 来自 sidecar 写的 `runtime.json`（0600）。
+模型、不直接改写字幕文件。端口与 token 来自 sidecar 写的 `runtime.json`（0600）。
 
-三条红线：
+三条核心契约：
 
-1. **只读证据**：`project / cues / cue / qa / listen` 都不改字幕；`listen` 只是
-   用另一个引擎把这一句重听一遍，输出文本，不写回会话。
-2. **提案只提交、不应用**：`propose` 走现有 `/api/ai/proposal`、
-   `/api/ai/structure/from-json`、`/api/ai/reshape/proposal`，digest 校验由
-   服务端完成；应用永远由用户在 KikuSub 里点。
+1. **附着同步 + 检查点兜底**：所有写入命令带 `X-Kikusub-Actor: cli` 头，通过
+   KikuSub Sidecar 落进统一 50 步历史栈并实时同步运行中的 GUI；批量应用自动
+   前置检查点，支持 `kikusub undo` / `⌘Z` 一步撤回。
+2. **敏感内容物理零泄露隔离**：`sensitive` 模式下所有只读/转写/词表/导出命令
+   严禁将敏感台词正文或帧图片路径输出到 stdout，视觉与文本批处理留在
+   `127.0.0.1` 交由本机 LM Studio 或 `relay` 中转包完成。
 3. **不给 Agent 猜路径**：找不到运行中的 App 时直接报清楚，不扫描磁盘、不新建会话。
 """
 
@@ -2252,6 +2253,627 @@ def cmd_relay(client: Client, args) -> dict:
     raise CliError(f"未知的 relay 子命令：{action}")
 
 
+def cmd_open(client: Client, args) -> dict:
+    raw_path = str(args.path or "").strip()
+    if not raw_path:
+        raise CliError("请提供本地媒体文件路径")
+    media_path = str(Path(raw_path).expanduser().resolve())
+    media = client.post("/api/media", {"path": media_path})
+    media_id = str(media.get("id") or "")
+    if not media_id:
+        raise CliError("服务端未返回媒体 id")
+    bound = client.post("/api/session/bind", {"media_id": media_id})
+    mode = str(bound.get("mode") or "standard")
+    sensitive = bool(bound.get("sensitive")) or mode == "sensitive"
+    client._sensitive_cache = sensitive
+
+    bookmark_raw = bound.get("bookmark")
+    bookmark_out = bookmark_raw
+    if sensitive and isinstance(bookmark_raw, dict) and "text" in bookmark_raw:
+        bookmark_out = {k: v for k, v in bookmark_raw.items() if k != "text"}
+        bookmark_out["char_count"] = _redact_text_meta(bookmark_raw.get("text"))
+
+    media_out = bound.get("media") or media
+    payload: dict = {
+        "media": media_out,
+        "review_cleared": bool(bound.get("review_cleared")),
+        "alt_review": bound.get("alt_review"),
+        "bookmark": bookmark_out,
+        "mode": mode,
+        "sensitive": sensitive,
+    }
+    if sensitive:
+        payload["redacted"] = True
+
+    if args.json:
+        _json_out(payload)
+        return payload
+
+    name = media_out.get("name") or Path(media_path).name
+    dur = float(media_out.get("duration") or 0.0)
+    print(f"已打开  {name}  ·  {_tc(dur)}  ·  id {media_id}")
+    print(f"路径    {media_out.get('path') or media_path}")
+    print(f"模式    {mode}" + ("（敏感零泄露隔离）" if sensitive else ""))
+    if payload["review_cleared"]:
+        print("状态    已切换影片并同步工作区（旧字幕已清空）")
+    alt = payload.get("alt_review")
+    if isinstance(alt, dict) and (alt.get("has") or alt.get("count")):
+        print(f"第二版  已恢复 {alt.get('count', 0)} 条（{alt.get('engine') or '—'}）")
+    return payload
+
+
+def _resolve_transcribe_engine_and_params(
+    client: Client,
+    engine_arg: str,
+    preset_arg: str,
+) -> tuple[str, dict]:
+    engine = str(engine_arg or "").strip()
+    preset_name = str(preset_arg or "").strip()
+    params: dict = {}
+
+    if preset_name:
+        if not engine:
+            listed = client.get("/api/presets")
+            matched = [
+                item
+                for item in (listed.get("items") or [])
+                if str(item.get("name") or "") == preset_name
+            ]
+            if not matched:
+                raise CliError(f"未找到预设「{preset_name}」")
+            engine = str(matched[0].get("engine") or "").strip()
+            if not engine:
+                raise CliError(f"预设「{preset_name}」未绑定引擎，请显式传 --engine")
+        encoded_name = urllib.parse.quote(preset_name, safe="")
+        encoded_engine = urllib.parse.quote(engine, safe="")
+        preset_data = client.get(f"/api/presets/{encoded_name}?engine={encoded_engine}")
+        params = dict(preset_data.get("values") or {})
+        return engine, params
+
+    if not engine:
+        try:
+            settings_data = client.get("/api/settings", timeout=5)
+            engine = str(settings_data.get("engine") or "").strip()
+        except CliError as exc:
+            if exc.status != 404:
+                raise
+        engine = engine or "whisper"
+
+    return engine, params
+
+
+def cmd_transcribe(client: Client, args) -> dict:
+    session = client.get("/api/session")
+    media_id = (session.get("media") or {}).get("id") or session.get("media_id") or ""
+    if not media_id:
+        raise CliError("当前会话没有绑定媒体，请先运行 `kikusub open <media_path>`")
+
+    start = float(args.start) if args.start is not None else None
+    end = float(args.end) if args.end is not None else None
+    if start is not None and start < 0:
+        raise CliError(f"起始时间不能为负：{start}")
+    if start is not None and end is not None and end <= start:
+        raise CliError(f"时间窗不合法：--to ({end}) 必须大于 --from ({start})")
+
+    apply_mode = str(args.apply or "replace").strip()
+    if apply_mode == "replace_range" and start is None:
+        raise CliError("`--apply replace_range` 需要填写 `--from` 起始时间")
+
+    engine, params = _resolve_transcribe_engine_and_params(
+        client,
+        str(args.engine or ""),
+        str(args.preset or ""),
+    )
+    dual_engine = str(args.dual or "").strip()
+    if dual_engine and dual_engine == engine:
+        raise CliError(f"主引擎与副引擎不能相同：{engine}")
+
+    kind = "dual" if dual_engine else "transcribe"
+    body: dict = {
+        "media_id": media_id,
+        "kind": kind,
+        "engine": engine,
+        "output_format": str(args.format or "SRT").upper(),
+        "save_beside": bool(getattr(args, "save_beside", False)),
+        "keep_absolute_timeline": True,
+        "apply": apply_mode,
+        "separate_vocals": bool(args.separate),
+        "separate_mode": args.separate or "vad_only",
+        "params": params,
+    }
+    if dual_engine:
+        body["secondary_engine"] = dual_engine
+    if start is not None:
+        body["start"] = start
+    if end is not None:
+        body["end"] = end
+    if bool(getattr(args, "alt_review", False)):
+        body["alt_review"] = True
+    if getattr(args, "label", ""):
+        body["checkpoint_label"] = str(args.label).strip()[:120]
+
+    job = client.post("/api/jobs", body)
+    job_id = str(job.get("id") or "")
+    if not job_id:
+        raise CliError("服务端没有返回任务 id")
+
+    state = _poll_job(
+        client,
+        job_id,
+        timeout=float(args.timeout),
+        quiet=bool(getattr(args, "quiet", False)),
+        action_name="双引擎转写" if dual_engine else "转写",
+    )
+    result = state.get("result") or {}
+    report = result.get("report") if isinstance(result.get("report"), dict) else {}
+    quality = report.get("quality") if isinstance(report.get("quality"), dict) else {}
+    raw_cues = result.get("cues") or []
+    cue_count = (
+        int(result["cue_count"])
+        if result.get("cue_count") is not None
+        else len(raw_cues)
+    )
+    sensitive = client.is_sensitive()
+
+    payload: dict = {
+        "job_id": job_id,
+        "status": state.get("status") or "done",
+        "kind": kind,
+        "engine": result.get("engine") or engine,
+        "dual": bool(dual_engine or result.get("dual")),
+        "apply": apply_mode,
+        "format": body["output_format"],
+        "separate": args.separate or None,
+        "preset": str(args.preset or "").strip() or None,
+        "range": {"start": start, "end": end} if (start is not None or end is not None) else None,
+        "cue_count": cue_count,
+        "char_count": result.get("char_count"),
+        "pending_qa": result.get("pending_qa", 0),
+        "elapsed": result.get("elapsed"),
+        "out_path": result.get("out_path") or None,
+        "export_dir": result.get("export_dir") or None,
+        "quality": quality,
+        "summary": result.get("summary") or result.get("status_summary") or "",
+        "warnings": list(result.get("warnings") or []),
+    }
+    if payload["dual"]:
+        payload["primary_engine"] = result.get("primary_engine") or engine
+        payload["secondary_engine"] = result.get("secondary_engine") or dual_engine
+        payload["primary_cues"] = result.get("primary_cues", cue_count)
+        payload["secondary_cues"] = result.get("secondary_cues")
+        payload["ensemble_count"] = result.get("ensemble_count", 0)
+        if result.get("secondary_error"):
+            payload["secondary_error"] = result["secondary_error"]
+        if result.get("secondary_cancelled"):
+            payload["secondary_cancelled"] = True
+    if sensitive:
+        payload["mode"] = "sensitive"
+        payload["redacted"] = True
+
+    if args.json:
+        _json_out(payload)
+        return payload
+
+    title = (
+        f"双引擎转写完成  {payload['primary_engine']} + {payload['secondary_engine']}"
+        if payload["dual"]
+        else f"转写完成  {payload['engine']}"
+    )
+    elapsed_str = f" · {float(payload['elapsed']):.1f}s" if payload.get("elapsed") is not None else ""
+    print(f"{title}  ·  {cue_count} 条{elapsed_str}" + ("  ·  [敏感脱敏]" if sensitive else ""))
+    if payload.get("range"):
+        r = payload["range"]
+        r_start = _tc(r["start"]) if r["start"] is not None else "00:00"
+        r_end = _tc(r["end"]) if r["end"] is not None else "片尾"
+        print(f"范围    {r_start} → {r_end}  ·  apply={apply_mode}")
+    if payload.get("dual"):
+        print(
+            f"双引擎  主稿 {payload.get('primary_cues', 0)} 条 · "
+            f"第二列 {payload.get('secondary_cues', 0) or 0} 条 · "
+            f"补漏建议 {payload.get('ensemble_count', 0)} 条"
+        )
+        if payload.get("secondary_error"):
+            print(f"副引擎  失败：{payload['secondary_error']}")
+    if quality:
+        q_str = "  ".join(f"{k}={v}" for k, v in quality.items() if v)
+        if q_str:
+            print(f"质检    {q_str}")
+    if payload.get("out_path"):
+        print(f"输出    {payload['out_path']}")
+    if payload.get("summary"):
+        print(f"摘要    {payload['summary']}")
+    return payload
+
+
+def cmd_chapters(client: Client, args) -> dict:
+    action = str(getattr(args, "chapters_action", "") or "").strip()
+
+    if action == "list":
+        payload = client.get("/api/chapters")
+        out_arg = str(getattr(args, "out", "") or "").strip()
+        if out_arg:
+            out_path = Path(out_arg).expanduser().resolve()
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(
+                json.dumps(
+                    {
+                        "marks": payload.get("marks") or [],
+                        "count": payload.get("count", 0),
+                        "duration": payload.get("duration", 0.0),
+                        "media_path": payload.get("media_path") or "",
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            payload = {**payload, "out_file": str(out_path)}
+        if args.json:
+            _json_out(payload)
+            return payload
+        marks = payload.get("marks") or []
+        if not marks:
+            print("章节标记为空")
+            if payload.get("out_file"):
+                print(f"文件    {payload['out_file']}")
+            return payload
+        rows = []
+        for idx, mark in enumerate(marks, start=1):
+            start_s = float(mark.get("start") or 0.0)
+            end_val = mark.get("end")
+            end_str = "—" if end_val is None else _tc(float(end_val))
+            kind_str = "时刻点" if end_val is None else "区间"
+            rows.append([str(idx), _tc(start_s), end_str, kind_str, str(mark.get("title") or "")])
+        print(table(["#", "起点", "终点", "类型", "标题"], rows, max_widths=[4, 8, 8, 6, 48]))
+        print(f"\n共 {len(marks)} 条标记（片长 {_tc(float(payload.get('duration') or 0.0))}）")
+        if payload.get("out_file"):
+            print(f"文件    {payload['out_file']}")
+        return payload
+
+    if action == "set":
+        src_path = Path(args.file).expanduser()
+        if not src_path.exists():
+            raise CliError(f"章节 JSON 文件不存在：{src_path}")
+        try:
+            raw = json.loads(src_path.read_text(encoding="utf-8-sig"))
+        except ValueError as exc:
+            raise CliError(f"不是合法的章节 JSON：{src_path}（{exc}）") from exc
+        raw_marks = raw.get("marks") if isinstance(raw, dict) else raw
+        if not isinstance(raw_marks, list):
+            raise CliError('章节 JSON 需为数组或包含 "marks" 数组的对象')
+        marks: list[dict] = []
+        for idx, item in enumerate(raw_marks, start=1):
+            if not isinstance(item, dict):
+                raise CliError(f"第 {idx} 条章节标记必须是对象")
+            try:
+                start_val = float(item.get("start", 0.0))
+            except (TypeError, ValueError) as exc:
+                raise CliError(f"第 {idx} 条章节 start 不合法：{item.get('start')!r}") from exc
+            if start_val < 0:
+                raise CliError(f"第 {idx} 条章节 start 不能为负：{start_val}")
+            raw_end = item.get("end")
+            end_val: float | None = None
+            if raw_end is not None and raw_end != "":
+                try:
+                    end_val = float(raw_end)
+                except (TypeError, ValueError) as exc:
+                    raise CliError(f"第 {idx} 条章节 end 不合法：{raw_end!r}") from exc
+                if end_val < 0:
+                    raise CliError(f"第 {idx} 条章节 end 不能为负：{end_val}")
+            marks.append(
+                {
+                    "id": str(item.get("id") or "").strip(),
+                    "start": start_val,
+                    "end": end_val,
+                    "title": str(item.get("title") or "").strip(),
+                }
+            )
+        label = str(getattr(args, "label", "") or "").strip()[:120] or f"CLI 更新章节（{len(marks)} 条）"
+        payload = client.post("/api/chapters", {"marks": marks, "label": label})
+        if args.json:
+            _json_out(payload)
+            return payload
+        print(
+            f"已更新章节  共 {payload.get('count', len(marks))} 条标记"
+            f"（可用 kikusub undo 或 ⌘Z 撤回）"
+        )
+        return payload
+
+    raise CliError(f"未知的 chapters 子命令：{action}")
+
+
+def cmd_glossary(client: Client, args) -> dict:
+    action = str(getattr(args, "glossary_action", "") or "").strip()
+    sensitive = client.is_sensitive()
+
+    if action == "list":
+        data = client.get("/api/glossary")
+        entries = list(data.get("entries") or [])
+        out_arg = str(getattr(args, "out", "") or "").strip()
+        out_file = ""
+        if out_arg:
+            out_path = Path(out_arg).expanduser().resolve()
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(
+                json.dumps(
+                    {
+                        "entries": entries,
+                        "count": len(entries),
+                        "media_path": data.get("media_path") or "",
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            out_file = str(out_path)
+
+        if sensitive:
+            payload: dict = {
+                "count": len(entries),
+                "media_path": data.get("media_path") or "",
+                "mode": "sensitive",
+                "redacted": True,
+            }
+            if out_file:
+                payload["out_file"] = out_file
+        else:
+            payload = {**data}
+            if out_file:
+                payload["out_file"] = out_file
+
+        if args.json:
+            _json_out(payload)
+            return payload
+        if sensitive:
+            print(f"专名词表  共 {len(entries)} 条  ·  [敏感脱敏]")
+            if out_file:
+                print(f"已导出    {out_file}（敏感词条未回显到终端）")
+            else:
+                print("提示      敏感模式下不回显词条正文；如需本地读写请传 --out <file> / set --file <file>")
+            return payload
+        if not entries:
+            print("专名词表为空")
+            if out_file:
+                print(f"已导出    {out_file}")
+            return payload
+        rows = [
+            [str(item.get("src") or ""), str(item.get("dst") or ""), str(item.get("note") or "")]
+            for item in entries
+        ]
+        print(table(["原文", "指定写法/译法", "备注"], rows, max_widths=[28, 28, 36]))
+        print(f"\n共 {len(entries)} 条词表")
+        if out_file:
+            print(f"已导出    {out_file}")
+        return payload
+
+    if action == "add":
+        if sensitive:
+            raise CliError(
+                "敏感隔离模式（sensitive）禁止在命令行参数中明文传敏感词条，"
+                "请改用 `kikusub glossary set --file <json>` 本地文件导入"
+            )
+        src = str(args.src or "").strip()
+        dst = str(args.dst or "").strip()
+        note = str(getattr(args, "note", "") or "").strip()
+        if not src or not dst:
+            raise CliError("词条的原文（src）与指定写法/译法（dst）均不能为空")
+        current = client.get("/api/glossary")
+        entries = list(current.get("entries") or [])
+        updated = False
+        for item in entries:
+            if str(item.get("src") or "").strip() == src:
+                item["dst"] = dst
+                if note or "note" not in item:
+                    item["note"] = note
+                updated = True
+                break
+        if not updated:
+            entries.append({"src": src, "dst": dst, "note": note})
+        saved = client.post("/api/glossary", {"entries": entries})
+        payload = {**saved, "added": not updated, "updated": updated, "src": src, "dst": dst}
+        if args.json:
+            _json_out(payload)
+            return payload
+        verb = "已更新词条" if updated else "已添加词条"
+        print(f"{verb}  {src} → {dst}（词表共 {saved.get('count', len(entries))} 条）")
+        return payload
+
+    if action == "set":
+        src_path = Path(args.file).expanduser()
+        if not src_path.exists():
+            raise CliError(f"词表 JSON 文件不存在：{src_path}")
+        try:
+            raw = json.loads(src_path.read_text(encoding="utf-8-sig"))
+        except ValueError as exc:
+            raise CliError(f"不是合法的词表 JSON：{src_path}（{exc}）") from exc
+        raw_entries = raw.get("entries") if isinstance(raw, dict) else raw
+        if not isinstance(raw_entries, list):
+            raise CliError('词表 JSON 需为数组或包含 "entries" 数组的对象')
+        entries: list[dict] = []
+        for idx, item in enumerate(raw_entries, start=1):
+            if not isinstance(item, dict):
+                raise CliError(f"第 {idx} 条词表项必须是对象")
+            src = str(item.get("src") or item.get("source") or "").strip()
+            dst = str(item.get("dst") or item.get("target") or "").strip()
+            note = str(item.get("note") or "").strip()
+            if not src or not dst:
+                raise CliError(f"第 {idx} 条词表项缺少非空的 src/dst")
+            entries.append({"src": src, "dst": dst, "note": note})
+        saved = client.post("/api/glossary", {"entries": entries})
+        if sensitive:
+            payload = {
+                "count": saved.get("count", len(entries)),
+                "media_path": saved.get("media_path") or "",
+                "mode": "sensitive",
+                "redacted": True,
+            }
+        else:
+            payload = saved
+        if args.json:
+            _json_out(payload)
+            return payload
+        tag = " · [敏感脱敏]" if sensitive else ""
+        print(f"已更新专名词表  共 {payload.get('count', len(entries))} 条{tag}")
+        return payload
+
+    raise CliError(f"未知的 glossary 子命令：{action}")
+
+
+def cmd_export(client: Client, args) -> dict:
+    action = str(getattr(args, "export_action", "") or "").strip()
+    track = str(getattr(args, "track", "source") or "source").strip().lower()
+    lang = str(getattr(args, "lang", "") or "").strip()
+    if track in ("target", "both") and not lang:
+        raise CliError("导出译文或双语时必须指定 --lang（如 zh-Hans）")
+
+    start = float(args.start) if getattr(args, "start", None) is not None else None
+    end = float(args.end) if getattr(args, "end", None) is not None else None
+    if start is not None and start < 0:
+        raise CliError(f"起始时间不能为负：{start}")
+    if start is not None and end is not None and end <= start:
+        raise CliError(f"时间窗不合法：--to ({end}) 必须大于 --from ({start})")
+
+    if action == "srt":
+        sensitive = client.is_sensitive()
+        fmt = str(getattr(args, "format", "SRT") or "SRT").strip().upper()
+        body = {
+            "format": fmt,
+            "track": track,
+            "lang": lang,
+            "clip_start": start if start is not None else 0.0,
+            "clip_end": end if end is not None else 0.0,
+            "clip_label": str(getattr(args, "clip_label", "") or "").strip(),
+        }
+        data = client.post("/api/cues/export", body, timeout=60)
+        # 严禁将整份字幕正文回显到 stdout（常规模式防刷屏，敏感模式零泄露）
+        payload: dict = {
+            "path": data.get("path"),
+            "name": data.get("name"),
+            "requested_name": data.get("requested_name"),
+            "renamed": bool(data.get("renamed")),
+            "format": data.get("format") or fmt,
+            "count": data.get("count", 0),
+            "track": data.get("track") or track,
+            "lang": data.get("lang") or lang,
+            "clip": data.get("clip"),
+            "skipped": data.get("skipped", 0),
+            "char_count": len(str(data.get("text") or "")),
+        }
+        if sensitive:
+            payload["mode"] = "sensitive"
+            payload["redacted"] = True
+        if args.json:
+            _json_out(payload)
+            return payload
+        track_desc = f"{payload['track']}/{payload['lang']}" if payload.get("lang") else payload["track"]
+        tag = "  ·  [敏感脱敏]" if sensitive else ""
+        print(
+            f"已导出字幕  {payload['format']}  ·  {track_desc}  ·  {payload['count']} 条{tag}"
+        )
+        print(f"路径    {payload.get('path')}")
+        if payload.get("renamed"):
+            print(f"说明    同名内容不同，已另存为 {payload.get('name')}")
+        if payload.get("skipped"):
+            print(f"跳过    {payload['skipped']} 条空译文")
+        return payload
+
+    if action == "video":
+        session = client.get("/api/session")
+        media_id = (session.get("media") or {}).get("id") or session.get("media_id") or ""
+        if not media_id:
+            raise CliError("当前会话没有绑定媒体，请先运行 `kikusub open <media_path>`")
+        out_dir_raw = str(getattr(args, "out_dir", "") or "").strip()
+        out_dir = str(Path(out_dir_raw).expanduser().resolve()) if out_dir_raw else ""
+        body = {
+            "media_id": media_id,
+            "mode": str(getattr(args, "mode", "burn") or "burn"),
+            "track": track,
+            "lang": lang,
+            "resolution": str(getattr(args, "resolution", "1080p") or "1080p"),
+            "preset": str(getattr(args, "preset", "balanced") or "balanced"),
+            "aspect": str(getattr(args, "aspect", "source") or "source"),
+            "fit_mode": str(getattr(args, "fit_mode", "cover") or "cover"),
+            "codec": str(getattr(args, "codec", "h264") or "h264"),
+            "color_space": str(getattr(args, "color_space", "auto") or "auto"),
+            "performance": str(getattr(args, "performance", "balanced") or "balanced"),
+            "export_srt": not bool(getattr(args, "no_srt", False)),
+            "write_chapters": not bool(getattr(args, "no_chapters", False)),
+            "clip_start": start if start is not None else 0.0,
+            "clip_end": end if end is not None else 0.0,
+            "clip_label": str(getattr(args, "clip_label", "") or "").strip(),
+            "out_dir": out_dir,
+        }
+        if bool(getattr(args, "plan_only", False)):
+            res = client.post("/api/export/plan", body, timeout=60)
+            payload = {"plan_only": True, **res}
+            if args.json:
+                _json_out(payload)
+                return payload
+            plan = res.get("plan") or {}
+            size_str = (
+                f"{plan.get('width')}x{plan.get('height')}"
+                if plan.get("width") and plan.get("height")
+                else body["resolution"]
+            )
+            print(
+                f"导出预案  mode={body['mode']}  ·  track={track}"
+                f"{('/' + lang) if lang else ''}  ·  {size_str}  ·  {body['codec']} / {body['preset']}"
+            )
+            print(f"目录    {res.get('out_dir') or '—'}")
+            if plan.get("estimated_mb") is not None:
+                print(f"预估    约 {float(plan['estimated_mb']):.1f} MB")
+            if not res.get("fonts_ok", True):
+                print(f"字体    警告：{res.get('font_error') or '不可用'}")
+            for warn in plan.get("warnings") or []:
+                print(f"提醒    {warn}")
+            return payload
+
+        job = client.post("/api/export", body, timeout=60)
+        job_id = str(job.get("id") or "")
+        if not job_id:
+            raise CliError("服务端没有返回导出任务 id")
+        state = _poll_job(
+            client,
+            job_id,
+            timeout=float(args.timeout),
+            quiet=bool(getattr(args, "quiet", False)),
+            action_name="成片导出",
+        )
+        result = state.get("result") or {}
+        payload = {
+            "plan_only": False,
+            "job_id": job_id,
+            "status": state.get("status") or "done",
+            "path": result.get("path"),
+            "name": result.get("name"),
+            "size": result.get("size"),
+            "elapsed": result.get("elapsed"),
+            "srt_path": result.get("srt_path"),
+            "mode": body["mode"],
+            "track": track,
+            "lang": lang,
+            "preset": body["preset"],
+            "resolution": body["resolution"],
+            "codec": body["codec"],
+        }
+        if args.json:
+            _json_out(payload)
+            return payload
+        size_mb = float(payload["size"] or 0) / (1024 * 1024) if payload.get("size") else 0.0
+        elapsed_str = f" · {float(payload['elapsed']):.1f}s" if payload.get("elapsed") is not None else ""
+        size_part = f" · {size_mb:.1f} MB" if size_mb > 0 else ""
+        print(f"成片已导出  {payload.get('name') or '—'}{size_part}{elapsed_str}")
+        print(f"路径    {payload.get('path') or '—'}")
+        if payload.get("srt_path"):
+            print(f"附带    {payload['srt_path']}")
+        return payload
+
+    raise CliError(f"未知的 export 子命令：{action}")
+
+
 # --------------------------------------------------------------------------- argparse
 
 
@@ -2268,10 +2890,42 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(
         prog="kikusub",
-        description="连接正在运行的 KikuSub：读工程/证据、提交审阅提案（不改字幕）。",
+        description="连接正在运行的 KikuSub：全流程导入、转写、扫描探查、重识、编辑、本地模型与导出。",
         parents=[common],
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    open_p = sub.add_parser("open", parents=[child], help="导入并绑定媒体（触发 GUI 自动同步打开）")
+    open_p.add_argument("path", help="本地媒体文件路径")
+    open_p.set_defaults(func=cmd_open)
+
+    transcribe_p = sub.add_parser("transcribe", parents=[child], help="发起整片/区间/双引擎/人声分离转写")
+    transcribe_p.add_argument("--engine", default="", help="主引擎 key（如 qwen / whisper / sensevoice）")
+    transcribe_p.add_argument("--dual", default="", help="副引擎 key（如 whisper / qwen，开启双引擎顺序协同）")
+    transcribe_p.add_argument("--preset", default="", help="调参预设名（自动读取绑定引擎与参数）")
+    transcribe_p.add_argument(
+        "--separate",
+        nargs="?",
+        const="vad_only",
+        choices=["vad_only", "to_asr"],
+        default=None,
+        help="开启 Demucs 人声分离（默认 vad_only；可选 to_asr）",
+    )
+    transcribe_p.add_argument("--from", dest="start", type=float, default=None, help="区间起始秒数")
+    transcribe_p.add_argument("--to", dest="end", type=float, default=None, help="区间结束秒数")
+    transcribe_p.add_argument(
+        "--apply",
+        choices=["replace", "append", "replace_range"],
+        default="replace",
+        help="结果写回方式（默认 replace）",
+    )
+    transcribe_p.add_argument("--format", choices=["SRT", "VTT", "TXT"], default="SRT", help="落盘字幕格式")
+    transcribe_p.add_argument("--alt-review", action="store_true", help="结果写入双引擎复核第二列（不覆盖主稿）")
+    transcribe_p.add_argument("--save-beside", action="store_true", help="将字幕落盘在原媒体同目录")
+    transcribe_p.add_argument("--label", default="", help="写入历史检查点说明")
+    transcribe_p.add_argument("--quiet", action="store_true", help="静默，不向 stderr 打印实时进度")
+    transcribe_p.add_argument("--timeout", type=float, default=JOB_TIMEOUT, help="等待秒数")
+    transcribe_p.set_defaults(func=cmd_transcribe)
 
     project = sub.add_parser("project", parents=[child], help="工程概览")
     project.set_defaults(func=cmd_project)
@@ -2592,6 +3246,115 @@ def build_parser() -> argparse.ArgumentParser:
     relay_imp.add_argument("--no-save", action="store_true", help="不落盘标准提案文件")
     relay_imp.add_argument("--label", default="", help="前置检查点说明")
     relay_imp.set_defaults(func=cmd_relay)
+
+    chapters = sub.add_parser("chapters", parents=[child], help="读写工程章节/时刻点标记")
+    chapters_sub = chapters.add_subparsers(dest="chapters_action", required=True)
+
+    ch_list = chapters_sub.add_parser("list", parents=[child], help="查看当前媒体的章节标记")
+    ch_list.add_argument("--out", default="", help="可选：同时导出章节 JSON 到本地文件")
+    ch_list.set_defaults(func=cmd_chapters)
+
+    ch_set = chapters_sub.add_parser("set", parents=[child], help="从 JSON 文件整表保存章节标记（一步可撤回）")
+    ch_set.add_argument("--file", required=True, help='章节 JSON 文件（{"marks":[...]} 或 [...]）')
+    ch_set.add_argument("--label", default="", help="历史操作说明")
+    ch_set.set_defaults(func=cmd_chapters)
+
+    glossary = sub.add_parser("glossary", parents=[child], help="读写项目级专名词表（敏感模式支持文件读写不回显）")
+    glossary_sub = glossary.add_subparsers(dest="glossary_action", required=True)
+
+    gl_list = glossary_sub.add_parser("list", parents=[child], help="查看或导出专名词表")
+    gl_list.add_argument("--out", default="", help="可选：导出词表 JSON 到本地文件（敏感模式不回显 stdout）")
+    gl_list.set_defaults(func=cmd_glossary)
+
+    gl_add = glossary_sub.add_parser("add", parents=[child], help="添加或更新一条专名词条（敏感模式禁用，请改用 set --file）")
+    gl_add.add_argument("src", help="原文术语")
+    gl_add.add_argument("dst", help="指定写法或译法")
+    gl_add.add_argument("--note", default="", help="可选备注")
+    gl_add.set_defaults(func=cmd_glossary)
+
+    gl_set = glossary_sub.add_parser("set", parents=[child], help="从 JSON 文件整表写入专名词表")
+    gl_set.add_argument("--file", required=True, help='词表 JSON 文件（{"entries":[...]} 或 [...]）')
+    gl_set.set_defaults(func=cmd_glossary)
+
+    export = sub.add_parser("export", parents=[child], help="导出单语/双语字幕或压制成片")
+    export_sub = export.add_subparsers(dest="export_action", required=True)
+
+    exp_srt = export_sub.add_parser("srt", parents=[child], help="导出字幕文件（SRT / VTT / TXT / ASS）")
+    exp_srt.add_argument(
+        "--format",
+        type=lambda s: s.upper(),
+        choices=["SRT", "VTT", "TXT", "ASS"],
+        default="SRT",
+        help="导出格式（默认 SRT）",
+    )
+    exp_srt.add_argument(
+        "--track",
+        choices=["source", "target", "both"],
+        default="source",
+        help="导出轨道：source（原文）/ target（译文）/ both（双语）",
+    )
+    exp_srt.add_argument("--lang", default="", help="译文语种（track=target|both 必填，如 zh-Hans）")
+    exp_srt.add_argument("--from", dest="start", type=float, default=None, help="片段起始秒数")
+    exp_srt.add_argument("--to", dest="end", type=float, default=None, help="片段结束秒数")
+    exp_srt.add_argument("--clip-label", default="", help="片段文件名标签")
+    exp_srt.set_defaults(func=cmd_export)
+
+    exp_vid = export_sub.add_parser("video", parents=[child], help="规划或压制带字幕成片")
+    exp_vid.add_argument("--plan-only", action="store_true", help="仅规划导出参数与预估体积，不执行编码")
+    exp_vid.add_argument("--mode", choices=["burn", "soft", "copy"], default="burn", help="字幕封装方式（默认 burn）")
+    exp_vid.add_argument(
+        "--track",
+        choices=["source", "target", "both"],
+        default="source",
+        help="字幕轨道（默认 source）",
+    )
+    exp_vid.add_argument("--lang", default="", help="译文语种（track=target|both 必填，如 zh-Hans）")
+    exp_vid.add_argument(
+        "--preset",
+        choices=["small", "balanced", "high", "ultra"],
+        default="balanced",
+        help="码率画质档位（默认 balanced）",
+    )
+    exp_vid.add_argument(
+        "--resolution",
+        choices=["source", "2160p", "1440p", "1080p", "720p", "480p"],
+        default="1080p",
+        help="输出分辨率（默认 1080p）",
+    )
+    exp_vid.add_argument(
+        "--aspect",
+        choices=["source", "9:16", "16:9", "3:4", "4:5", "1:1"],
+        default="source",
+        help="输出画幅（默认 source）",
+    )
+    exp_vid.add_argument(
+        "--fit-mode",
+        choices=["cover", "blur", "pad"],
+        default="cover",
+        help="画幅适配模式（默认 cover）",
+    )
+    exp_vid.add_argument("--codec", choices=["h264", "hevc"], default="h264", help="视频编码器（默认 h264）")
+    exp_vid.add_argument(
+        "--color-space",
+        choices=["auto", "bt709", "keep"],
+        default="auto",
+        help="色彩空间映射（默认 auto）",
+    )
+    exp_vid.add_argument(
+        "--performance",
+        choices=["quiet", "balanced", "max"],
+        default="balanced",
+        help="CPU 控核性能档位（默认 balanced）",
+    )
+    exp_vid.add_argument("--from", dest="start", type=float, default=None, help="片段起始秒数")
+    exp_vid.add_argument("--to", dest="end", type=float, default=None, help="片段结束秒数")
+    exp_vid.add_argument("--clip-label", default="", help="片段文件名标签")
+    exp_vid.add_argument("--out-dir", default="", help="自定义成片导出目录")
+    exp_vid.add_argument("--no-srt", action="store_true", help="不同时附带导出 SRT")
+    exp_vid.add_argument("--no-chapters", action="store_true", help="不写入章节元数据")
+    exp_vid.add_argument("--quiet", action="store_true", help="静默，不向 stderr 打印编码进度")
+    exp_vid.add_argument("--timeout", type=float, default=JOB_TIMEOUT, help="等待秒数")
+    exp_vid.set_defaults(func=cmd_export)
 
     return parser
 
