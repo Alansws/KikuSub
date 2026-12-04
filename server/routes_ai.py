@@ -29,13 +29,16 @@ from core import ai_polish
 from core import ai_proposal as proposals
 from core import ai_translate
 from core import ai_translate_cue
+from core import ai_vision
+from core import evidence_frames
 from core import glossary as glossary_store
 from core import prompts as prompt_store
+from core import sensitive as sensitive_mode
 from core import settings as settings_store
 from core.subtitles import cues_to_srt
 from core.textio import write_text_atomic
 
-from .deps import get_session, note_actor_activity, settings_path
+from .deps import get_session, media_path as resolve_media_path, note_actor_activity, settings_path
 from .jobs import JobConflict
 from .routes_cues import _media_stem, _snapshot
 from .security import require_token
@@ -71,6 +74,23 @@ class AiTestRequest(BaseModel):
 
 class LocalModelLoadRequest(BaseModel):
     context: int = ai_local_model.DEFAULT_CONTEXT
+    base_url: str = ""
+    model: str = ""
+
+
+class LocalVisionRequest(BaseModel):
+    start: float = Field(ge=0.0)
+    end: float = Field(gt=0.0)
+    frames: int = Field(default=ai_vision.DEFAULT_FRAMES, ge=ai_vision.MIN_FRAMES, le=ai_vision.MAX_FRAMES)
+    question_kind: str = "speech_check"
+    max_width: int = Field(
+        default=ai_vision.DEFAULT_MAX_WIDTH,
+        ge=ai_vision.MIN_EDGE_LIMIT,
+        le=ai_vision.MAX_EDGE_LIMIT,
+    )
+    base_url: str = ""
+    model: str = ""
+    ensure_context: bool = False
 
 
 class ArbitrateHistoryItem(BaseModel):
@@ -359,12 +379,43 @@ def test_ai(payload: AiTestRequest, request: Request) -> dict:
         raise HTTPException(status_code=424, detail=exc.message) from exc
 
 
+def _local_lm_target(
+    settings: dict,
+    *,
+    base_url: str = "",
+    model: str = "",
+) -> tuple[str, str]:
+    """解析本机 LM Studio 目标地址与模型（请求显式参数优先，否则沿用单句判定目标）。"""
+    default_url, default_model, _ = _arbitrate_target(settings)
+    resolved_url = (base_url or "").strip() or default_url
+    resolved_model = (model or "").strip() or default_model
+    return resolved_url, resolved_model
+
+
+def _media_duration_hint(request: Request, session: Session) -> float | None:
+    if not session.media_id:
+        return None
+    record = request.app.state.media.get(session.media_id)
+    if record is None:
+        return None
+    duration = getattr(record, "duration", None)
+    if isinstance(duration, (int, float)) and duration > 0:
+        return float(duration)
+    return None
+
+
 @router.get("/api/ai/local-model/status")
-def local_model_status(request: Request) -> dict:
+def local_model_status(
+    request: Request,
+    base_url: str = "",
+    model: str = "",
+) -> dict:
     """只读探测本机 LM Studio 的模型与 context；远程地址返回 not_local。"""
     settings = _ai_settings(request)
-    base_url, model, _ = _arbitrate_target(settings)
-    return ai_local_model.status(base_url, model)
+    resolved_url, resolved_model = _local_lm_target(
+        settings, base_url=base_url, model=model
+    )
+    return ai_local_model.status(resolved_url, resolved_model)
 
 
 @router.post("/api/ai/local-model/load")
@@ -376,11 +427,133 @@ def local_model_load(payload: LocalModelLoadRequest, request: Request) -> dict:
             detail=f"本地上下文档位只能是 {', '.join(map(str, ai_local_model.CONTEXT_CHOICES))}",
         )
     settings = _ai_settings(request)
-    base_url, model, _ = _arbitrate_target(settings)
+    resolved_url, resolved_model = _local_lm_target(
+        settings, base_url=payload.base_url, model=payload.model
+    )
     try:
-        return ai_local_model.load(base_url, model, payload.context)
+        return ai_local_model.load(resolved_url, resolved_model, payload.context)
     except ai_local_model.LocalModelError as exc:
         raise HTTPException(status_code=422, detail=exc.args[0]) from exc
+
+
+@router.post("/api/ai/local-vision")
+def local_vision_check(
+    payload: LocalVisionRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """本地全模态脱敏看图：在内存中抽多帧网格图（最长边 ≤768px）直发本机 LM Studio。
+
+    零图片路径外泄、零 base64 回传；``sensitive`` 模式下强制清空自由文本 ``onscreen_text``，
+    仅返回经过白名单 Schema 校验的客观结构化结论。
+    """
+    try:
+        question_kind = ai_vision.normalize_question_kind(payload.question_kind)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    start = float(payload.start)
+    end = float(payload.end)
+    if end <= start:
+        raise HTTPException(
+            status_code=422, detail=f"时间区间不合法：{start:.2f}s – {end:.2f}s"
+        )
+
+    media = resolve_media_path(request, session)
+    if not media:
+        raise HTTPException(status_code=409, detail="还没有绑定媒体，先打开一部影片")
+    if not Path(media).exists():
+        raise HTTPException(status_code=409, detail=f"媒体文件已被移走：{media}")
+
+    settings = _ai_settings(request)
+    resolved_url, resolved_model = _local_lm_target(
+        settings, base_url=payload.base_url, model=payload.model
+    )
+    if not ai_client.is_loopback_url(resolved_url):
+        raise HTTPException(
+            status_code=403,
+            detail="本地视觉分析仅允许本机 LM Studio 地址（127.0.0.1 / localhost），已拦截远程调用",
+        )
+    config = ai_client.AiConfig(
+        base_url=resolved_url,
+        model=resolved_model,
+        api_key="",
+        timeout_s=120.0,
+        allow_no_key=True,
+    )
+    try:
+        config.ensure_ready()
+    except ai_client.AiError as exc:
+        raise HTTPException(status_code=422, detail=exc.message) from exc
+
+    if payload.ensure_context:
+        try:
+            st = ai_local_model.status(resolved_url, resolved_model)
+            if st.get("available") and not st.get("loaded"):
+                ai_local_model.load(resolved_url, resolved_model, ai_local_model.DEFAULT_CONTEXT)
+        except ai_local_model.LocalModelError as exc:
+            raise HTTPException(status_code=424, detail=exc.args[0]) from exc
+
+    frames_count = ai_vision.clamp_frames(payload.frames)
+    max_edge = ai_vision.clamp_max_edge(payload.max_width)
+    duration = _media_duration_hint(request, session)
+
+    started = time.perf_counter()
+    try:
+        timestamps, (cols, rows), jpegs = evidence_frames.extract_range_frames(
+            media,
+            start=start,
+            end=end,
+            count=frames_count,
+            grid=True,
+            max_width=max_edge,
+            duration=duration,
+        )
+    except evidence_frames.FrameExtractTimeout as exc:
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
+    except evidence_frames.FrameExtractError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    is_sensitive = session.mode == sensitive_mode.MODE_SENSITIVE
+    try:
+        result = ai_vision.analyze_frames(
+            config,
+            jpegs,
+            question_kind=question_kind,
+            start=start,
+            end=end,
+            frame_count=len(timestamps),
+            timestamps=timestamps,
+            sensitive=is_sensitive,
+            allow_remote=False,
+            max_edge=max_edge,
+        )
+    except ai_client.AiError as exc:
+        raise HTTPException(
+            status_code=403 if exc.status == 403 else 502,
+            detail=exc.message,
+        ) from exc
+    except ai_vision.VisionParseError as exc:
+        raise HTTPException(status_code=502, detail=f"视觉模型返回格式不正确：{exc}") from exc
+
+    note_actor_activity(
+        request,
+        session,
+        f"本地视觉分析 {start:.1f}–{end:.1f}s（{question_kind}）",
+        focus_time=start,
+    )
+    return {
+        **result,
+        "question_kind": question_kind,
+        "start": round(start, 3),
+        "end": round(end, 3),
+        "frames": len(timestamps),
+        "timestamps": timestamps,
+        "grid": {"cols": cols, "rows": rows},
+        "sensitive": is_sensitive,
+        "model": config.model,
+        "elapsed_ms": int((time.perf_counter() - started) * 1000),
+    }
 
 
 @router.post("/api/ai/arbitrate")
