@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from core import ai_arbitrate
 from core import ai_client
 from core import ai_gap
+from core import ai_local_batch
 from core import ai_local_model
 from core import ai_polish
 from core import ai_proposal as proposals
@@ -32,17 +33,18 @@ from core import ai_translate_cue
 from core import ai_vision
 from core import evidence_frames
 from core import glossary as glossary_store
+from core.i18n import merge_translation_texts
 from core import prompts as prompt_store
 from core import sensitive as sensitive_mode
 from core import settings as settings_store
-from core.subtitles import cues_to_srt
+from core.subtitles import SubtitleCue, cues_to_srt
 from core.textio import write_text_atomic
 
 from .deps import get_session, media_path as resolve_media_path, note_actor_activity, settings_path
 from .jobs import JobConflict
 from .routes_cues import _media_stem, _snapshot
 from .security import require_token
-from .sessions import Session
+from .sessions import Session, TranslationTrack
 
 router = APIRouter(tags=["ai"], dependencies=[Depends(require_token)])
 
@@ -91,6 +93,25 @@ class LocalVisionRequest(BaseModel):
     base_url: str = ""
     model: str = ""
     ensure_context: bool = False
+
+
+class LocalBatchRequest(BaseModel):
+    kind: str = "polish"
+    lang: str = "ja"
+    dst_lang: str = "zh-Hans"
+    from_index: int = 1
+    to_index: int | None = None
+    indices: list[int] | None = None
+    batch_size: int = ai_local_batch.DEFAULT_BATCH_SIZE
+    context: int | None = None
+    dual: bool = False
+    hint: str = Field(default="", max_length=ai_arbitrate.MAX_HINT_CHARS)
+    save_proposal: bool = True
+    auto_apply: bool = False
+    checkpoint_label: str = ""
+    base_url: str = ""
+    model: str = ""
+    allow_remote: bool = False
 
 
 class ArbitrateHistoryItem(BaseModel):
@@ -552,6 +573,370 @@ def local_vision_check(
         "grid": {"cols": cols, "rows": rows},
         "sensitive": is_sensitive,
         "model": config.model,
+        "elapsed_ms": int((time.perf_counter() - started) * 1000),
+    }
+
+
+def _aligned_b_refs(cues: list[SubtitleCue], alt_cues: list[SubtitleCue] | None) -> dict[int, str]:
+    """把第二版 B 按时间重叠映射到 A 的 1 基条号，供本地短批参考。"""
+    if not cues or not alt_cues:
+        return {}
+    out: dict[int, str] = {}
+    for idx, cue in enumerate(cues, start=1):
+        hits = [
+            b.text.strip()
+            for b in alt_cues
+            if b.end > cue.start + 0.05 and b.start < cue.end - 0.05 and b.text.strip()
+        ]
+        if hits:
+            out[idx] = " ".join(hits)
+    return out
+
+
+@router.post("/api/ai/local-batch")
+def local_batch_run(
+    payload: LocalBatchRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """本地无审查短批处理引擎：自动选档（2048/4096/8192）+ 单次重载 + 零 Agent 历史。
+
+    ``sensitive`` 模式下强制仅连接本机 loopback，且响应体绝不回传台词明文。
+    """
+    try:
+        kind = ai_local_batch.normalize_kind(payload.kind)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if payload.context is not None and payload.context not in ai_local_model.CONTEXT_CHOICES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"本地上下文档位只能是 {', '.join(map(str, ai_local_model.CONTEXT_CHOICES))}",
+        )
+
+    cues = session.review_cues
+    if not cues:
+        raise HTTPException(status_code=409, detail="当前没有字幕")
+
+    settings = _ai_settings(request)
+    resolved_url, resolved_model = _local_lm_target(
+        settings, base_url=payload.base_url, model=payload.model
+    )
+    is_sensitive = session.mode == sensitive_mode.MODE_SENSITIVE
+    if (is_sensitive or not payload.allow_remote) and not ai_client.is_loopback_url(resolved_url):
+        raise HTTPException(
+            status_code=403,
+            detail="本地短批引擎仅允许本机 LM Studio 地址（127.0.0.1 / localhost），已拦截远程调用",
+        )
+
+    config = ai_client.AiConfig(
+        base_url=resolved_url,
+        model=resolved_model,
+        api_key="",
+        timeout_s=180.0,
+        allow_no_key=True,
+    )
+    try:
+        config.ensure_ready()
+    except ai_client.AiError as exc:
+        raise HTTPException(status_code=422, detail=exc.message) from exc
+
+    all_texts = [cue.text for cue in cues]
+    total = len(all_texts)
+    alt_cues = list(session.alt_review.cues) if session.alt_review else None
+    b_refs = _aligned_b_refs(cues, alt_cues) if (payload.dual or kind == "arbitrate") and alt_cues else None
+
+    glossary_entries = glossary_store.load_glossary(
+        _output_dir(request),
+        session.media_path,
+    )
+
+    started = time.perf_counter()
+
+    if kind == "arbitrate":
+        if payload.indices:
+            target_indices: list[int] = []
+            for raw_i in payload.indices:
+                idx = int(raw_i)
+                if not 1 <= idx <= total:
+                    raise HTTPException(
+                        status_code=422, detail=f"条号 #{idx} 越界（共 {total} 条）"
+                    )
+                if idx not in target_indices:
+                    target_indices.append(idx)
+        else:
+            first, last = _scope_span(total, payload.from_index, payload.to_index)
+            target_indices = list(range(first, last + 1))
+
+        try:
+            items, warnings, stats = ai_local_batch.run_local_arbitrate(
+                all_texts,
+                target_indices,
+                config,
+                lang=(payload.lang or "ja").strip(),
+                b_refs=b_refs,
+                hint=(payload.hint or "").strip(),
+                context=payload.context,
+            )
+        except ai_client.AiError as exc:
+            raise HTTPException(status_code=502, detail=exc.message) from exc
+
+        applied = False
+        if payload.auto_apply and stats["changed"] > 0:
+            cp_label = (payload.checkpoint_label or f"本地仲裁前（{stats['changed']} 处）").strip()[:120]
+            session.checkpoint(cp_label, record=True)
+            updates = {row["i"] - 1: row["after"] for row in items if row["changed"]}
+            new_cues = [
+                SubtitleCue(start=c.start, end=c.end, text=updates.get(pos, c.text))
+                for pos, c in enumerate(cues)
+            ]
+            apply_label = f"本地 AI 仲裁（{len(updates)} 处）"
+            session.replace_review(new_cues, label=apply_label)
+            note_actor_activity(
+                request,
+                session,
+                apply_label,
+                focus_index=target_indices[0] - 1,
+                focus_time=cues[target_indices[0] - 1].start,
+            )
+            applied = True
+
+        out_items = [
+            {
+                "i": row["i"],
+                "changed": row["changed"],
+                "char_count_before": len(row["before"]),
+                "char_count_after": len(row["after"]),
+            }
+            if is_sensitive
+            else row
+            for row in items
+        ]
+        return {
+            "kind": "arbitrate",
+            "sensitive": is_sensitive,
+            "redacted": is_sensitive,
+            "model": config.model,
+            "applied": applied,
+            "warnings": warnings,
+            "items": out_items,
+            **stats,
+            "elapsed_ms": int((time.perf_counter() - started) * 1000),
+        }
+
+    # polish / translate / anomaly_scan 均按范围切片
+    first, last = _scope_span(total, payload.from_index, payload.to_index)
+    cue_span = None if (first, last) == (1, total) else (first, last)
+    scope_texts = all_texts[first - 1 : last]
+    prior_context = all_texts[max(0, first - 1 - ai_local_batch.ROLLING_CONTEXT_CUES) : first - 1]
+
+    if kind == "anomaly_scan":
+        try:
+            anomalies, warnings, stats = ai_local_batch.run_local_anomaly_scan(
+                scope_texts,
+                config,
+                batch_size=payload.batch_size,
+                context=payload.context,
+                cue_span=cue_span,
+                prior_context=prior_context,
+            )
+        except ai_client.AiError as exc:
+            raise HTTPException(status_code=502, detail=exc.message) from exc
+        note_actor_activity(
+            request,
+            session,
+            f"本地短批异常巡检（第 {first}–{last} 条，检出 {len(anomalies)} 处）",
+            focus_index=first - 1,
+        )
+        return {
+            "kind": "anomaly_scan",
+            "sensitive": is_sensitive,
+            "redacted": is_sensitive,
+            "model": config.model,
+            "range": {"from": first, "to": last},
+            "anomalies": anomalies,
+            "warnings": warnings,
+            **stats,
+            "elapsed_ms": int((time.perf_counter() - started) * 1000),
+        }
+
+    if kind == "polish":
+        texts_b = [cue.text for cue in alt_cues] if (payload.dual and alt_cues) else None
+        try:
+            proposal, warnings, stats = ai_local_batch.run_local_polish(
+                scope_texts,
+                config,
+                lang=(payload.lang or "ja").strip(),
+                batch_size=payload.batch_size,
+                context=payload.context,
+                cue_span=cue_span,
+                prior_context=prior_context,
+                glossary=glossary_entries,
+                b_refs=b_refs if payload.dual else None,
+                texts_b=texts_b,
+            )
+        except ai_client.AiError as exc:
+            raise HTTPException(status_code=502, detail=exc.message) from exc
+
+        proposal_path_str: str | None = None
+        if payload.save_proposal:
+            dest = _path_for(request, session, "polish", "")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            write_text_atomic(dest, proposals.dump_proposal(proposal))
+            proposal_path_str = str(dest)
+            session.bump()
+
+        applied = False
+        applied_changed = 0
+        if payload.auto_apply and stats["changed"] > 0:
+            cp_label = (
+                payload.checkpoint_label or f"本地短批润色前（第 {first}–{last} 条）"
+            ).strip()[:120]
+            session.checkpoint(cp_label, record=True)
+            new_cues, applied_changed = proposals.apply_polish_range(
+                cues,
+                list(proposal.get("items") or []),
+                cue_span,
+            )
+            if applied_changed > 0:
+                apply_label = (
+                    f"本地短批润色（第 {first}–{last} 条，{applied_changed} 处）"
+                    if cue_span is not None
+                    else f"本地短批润色（{applied_changed} 处）"
+                )
+                session.replace_review(new_cues, label=apply_label)
+                note_actor_activity(
+                    request,
+                    session,
+                    apply_label,
+                    focus_index=first - 1,
+                    focus_time=cues[first - 1].start,
+                )
+                applied = True
+        elif proposal_path_str:
+            note_actor_activity(
+                request,
+                session,
+                f"本地短批润色提案（第 {first}–{last} 条，{stats['changed']} 处）",
+                focus_index=first - 1,
+            )
+
+        return {
+            "kind": "polish",
+            "sensitive": is_sensitive,
+            "redacted": is_sensitive,
+            "model": config.model,
+            "range": {"from": first, "to": last},
+            "proposal_path": proposal_path_str,
+            "applied": applied,
+            "applied_changed": applied_changed,
+            "warnings": warnings,
+            **stats,
+            "elapsed_ms": int((time.perf_counter() - started) * 1000),
+        }
+
+    # kind == "translate"
+    dst_lang = (payload.dst_lang or "").strip()
+    if not dst_lang:
+        raise HTTPException(status_code=422, detail="本地短批翻译必须指定目标语种 dst_lang")
+    existing_track = session.translations.get(dst_lang)
+    prior_pairs: list[dict[str, str]] = []
+    for pos in range(max(0, first - 1 - ai_local_batch.ROLLING_CONTEXT_CUES), first - 1):
+        dst_text = (
+            existing_track.texts[pos]
+            if existing_track is not None and pos < len(existing_track.texts)
+            else ""
+        )
+        prior_pairs.append({"src": all_texts[pos], "dst": dst_text})
+
+    try:
+        proposal, warnings, stats = ai_local_batch.run_local_translate(
+            scope_texts,
+            config,
+            dst_lang=dst_lang,
+            src_lang=(payload.lang or "ja").strip(),
+            batch_size=payload.batch_size,
+            context=payload.context,
+            cue_span=cue_span,
+            prior_pairs=prior_pairs,
+            glossary=glossary_entries,
+        )
+    except ai_client.AiError as exc:
+        raise HTTPException(status_code=502, detail=exc.message) from exc
+
+    proposal_path_str = None
+    if payload.save_proposal:
+        dest = _path_for(request, session, "translate", dst_lang)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        write_text_atomic(dest, proposals.dump_proposal(proposal))
+        proposal_path_str = str(dest)
+        session.bump()
+
+    applied = False
+    applied_changed = 0
+    if payload.auto_apply and stats["changed"] > 0:
+        cp_label = (
+            payload.checkpoint_label
+            or f"本地短批翻译前（{dst_lang} 第 {first}–{last} 条）"
+        ).strip()[:120]
+        session.checkpoint(cp_label, record=True)
+        updates = {
+            int(item["i"]) - 1: str(item.get("after") or "")
+            for item in proposal.get("items") or []
+        }
+        track = session.translations.get(dst_lang)
+        merged_texts, merged_base, changed_pos, _kept = merge_translation_texts(
+            all_texts,
+            track.texts if track is not None and len(track.texts) == total else None,
+            track.base if track is not None and len(track.base) == total else None,
+            updates,
+            skip_empty=True,
+            sync_unchanged_base=True,
+        )
+        applied_changed = len(changed_pos)
+        apply_label = (
+            f"本地短批翻译 {dst_lang}（第 {first}–{last} 条，{len(updates)} 条）"
+            if cue_span is not None
+            else f"本地短批翻译 {dst_lang}（{len(updates)} 条）"
+        )
+        session.set_translation(
+            TranslationTrack(
+                lang=dst_lang,
+                texts=merged_texts,
+                base=merged_base,
+                created_at=track.created_at if track is not None else time.time(),
+                entry="local-batch",
+            ),
+            label=apply_label,
+        )
+        note_actor_activity(
+            request,
+            session,
+            apply_label,
+            focus_index=first - 1,
+            focus_time=cues[first - 1].start,
+        )
+        applied = True
+    elif proposal_path_str:
+        note_actor_activity(
+            request,
+            session,
+            f"本地短批翻译提案 {dst_lang}（第 {first}–{last} 条，{stats['changed']} 条）",
+            focus_index=first - 1,
+        )
+
+    return {
+        "kind": "translate",
+        "lang": dst_lang,
+        "sensitive": is_sensitive,
+        "redacted": is_sensitive,
+        "model": config.model,
+        "range": {"from": first, "to": last},
+        "proposal_path": proposal_path_str,
+        "applied": applied,
+        "applied_changed": applied_changed,
+        "warnings": warnings,
+        **stats,
         "elapsed_ms": int((time.perf_counter() - started) * 1000),
     }
 
