@@ -27,10 +27,18 @@ class _Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):  # noqa: D401 - 静音
         return
 
-    def _reply(self, status: int, payload: dict) -> None:
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    def _reply(self, status: int, payload, extra_headers: dict | None = None) -> None:
+        if isinstance(payload, (bytes, bytearray)):
+            body = bytes(payload)
+            content_type = (extra_headers or {}).get("Content-Type", "application/octet-stream")
+        else:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+            content_type = "application/json"
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Type", content_type)
+        for key, value in (extra_headers or {}).items():
+            if key.lower() != "content-type":
+                self.send_header(key, str(value))
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -43,8 +51,14 @@ class _Handler(BaseHTTPRequestHandler):
         if handler is None:
             self._reply(404, {"detail": "not found"})
             return
-        status, payload = handler(self.headers, body)
-        self._reply(status, payload)
+        self.last_query = self.path.split("?", 1)[1] if "?" in self.path else ""
+        result = handler(self.headers, body)
+        if isinstance(result, tuple) and len(result) == 3:
+            status, payload, extra_headers = result
+            self._reply(status, payload, extra_headers)
+        else:
+            status, payload = result
+            self._reply(status, payload)
 
     def do_GET(self):
         self._dispatch("GET")
@@ -462,3 +476,452 @@ def test_auto_checkpoint_helper_respects_enabled_flag(server, tmp_path):
     snap = kikusub.auto_checkpoint(client, "前置保护", enabled=True)
     assert snap is not None and snap["can_undo"] is True
     assert hit["count"] == 1
+
+
+def test_scan_gaps_cli_forwards_params_and_renders(server, tmp_path, capsys):
+    seen: list[str] = []
+
+    def gaps(headers, body):
+        _assert_auth(headers)
+        seen.append("called")
+        return 200, {
+            "from": 10.0,
+            "to": 60.0,
+            "duration": 120.0,
+            "track": "vocals",
+            "vocals_cached": True,
+            "count": 1,
+            "items": [
+                {
+                    "start": 24.0,
+                    "end": 25.4,
+                    "dur": 1.4,
+                    "gap_start": 22.0,
+                    "gap_end": 26.0,
+                    "raw_dbfs": -25.1,
+                    "vocals_dbfs": -27.3,
+                    "vad_mean": 0.88,
+                    "vad_max": 0.99,
+                    "score": 1.76,
+                }
+            ],
+        }
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/evidence/gaps"): gaps,
+    }
+    path = _runtime(tmp_path, server)
+    code = kikusub.main(
+        [
+            "scan-gaps",
+            "--from",
+            "10",
+            "--to",
+            "60",
+            "--min-gap",
+            "2.5",
+            "--min-run",
+            "0.6",
+            "--json",
+            "--runtime",
+            str(path),
+        ]
+    )
+    assert code == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["count"] == 1
+    assert out["items"][0]["vad_mean"] == 0.88
+
+    # 人类可读输出
+    code2 = kikusub.main(["scan-gaps", "--runtime", str(path)])
+    assert code2 == 0
+    txt = capsys.readouterr().out
+    assert "空洞扫描" in txt
+    assert "00:24" in txt
+
+
+def test_probe_exports_grid_and_audio_in_standard_mode(server, tmp_path, capsys):
+    def range_metrics(headers, body):
+        _assert_auth(headers)
+        return 200, {
+            "from": 10.0,
+            "to": 14.0,
+            "duration": 120.0,
+            "step": 0.5,
+            "vocals_cached": True,
+            "raw_dbfs": -22.5,
+            "vocals_dbfs": -25.0,
+            "bins": [
+                {"start": 10.0, "end": 10.5, "raw_dbfs": -24.0, "vocals_dbfs": -26.0},
+                {"start": 10.5, "end": 11.0, "raw_dbfs": -21.0, "vocals_dbfs": -24.0},
+            ],
+            "peaks": {"bins": 16, "max": 0.72, "mean": 0.25, "values": [0.1, 0.72]},
+            "cue_indices": [3],
+            "cues": [{"i": 3, "start": 10.2, "end": 12.1, "text": "普通の台詞"}],
+        }
+
+    def range_frames(headers, body):
+        _assert_auth(headers)
+        return (
+            200,
+            b"\xff\xd8\xff\xe0fakegridjpg",
+            {
+                "Content-Type": "image/jpeg",
+                "X-Kikusub-Grid": "2x2",
+                "X-Kikusub-Timestamps": "10.050,11.350,12.650,13.950",
+            },
+        )
+
+    def range_audio(headers, body):
+        _assert_auth(headers)
+        return 200, b"RIFFfakewavdata", {"Content-Type": "audio/wav"}
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("GET", "/api/evidence/range/metrics"): range_metrics,
+        ("GET", "/api/evidence/range/frames"): range_frames,
+        ("GET", "/api/evidence/range/audio"): range_audio,
+    }
+    path = _runtime(tmp_path, server)
+    out_dir = tmp_path / "probe_out"
+    code = kikusub.main(
+        [
+            "probe",
+            "--from",
+            "10",
+            "--to",
+            "14",
+            "--frames",
+            "4",
+            "--grid",
+            "--audio",
+            "--out",
+            str(out_dir),
+            "--json",
+            "--runtime",
+            str(path),
+        ]
+    )
+    assert code == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["cue_indices"] == [3]
+    assert out["exports"]["grid_layout"] == "2x2"
+    assert Path(out["exports"]["grid"]).read_bytes().startswith(b"\xff\xd8")
+    assert Path(out["exports"]["audio"]).read_bytes() == b"RIFFfakewavdata"
+    assert Path(out["exports"]["vocals"]).read_bytes() == b"RIFFfakewavdata"
+
+
+def test_probe_blocks_frame_export_in_sensitive_mode(server, tmp_path, capsys):
+    frame_called = {"n": 0}
+
+    def range_frames(headers, body):
+        frame_called["n"] += 1
+        return 200, b"\xff\xd8fake", {"Content-Type": "image/jpeg"}
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "sensitive", "sensitive": True}),
+        ("GET", "/api/evidence/range/frames"): range_frames,
+    }
+    path = _runtime(tmp_path, server)
+    out_dir = tmp_path / "blocked_out"
+    code = kikusub.main(
+        [
+            "probe",
+            "--from",
+            "10",
+            "--to",
+            "14",
+            "--frames",
+            "4",
+            "--grid",
+            "--out",
+            str(out_dir),
+            "--runtime",
+            str(path),
+        ]
+    )
+    assert code == 2
+    assert frame_called["n"] == 0
+    assert not out_dir.exists()
+    io = capsys.readouterr()
+    assert io.out == ""
+    assert "local-llm vision" in io.err
+
+
+def test_diff_filters_and_sorts_by_similarity(server, tmp_path, capsys):
+    rows = [
+        {"kind": "same", "a_indices": [0], "b_indices": [0], "start": 1.0, "end": 2.0, "ratio": 1.0, "a_text": "同じ", "b_text": "同じ"},
+        {"kind": "diff", "a_indices": [1], "b_indices": [1], "start": 3.0, "end": 4.5, "ratio": 0.82, "a_text": "こんにちは", "b_text": "こんにちは！"},
+        {"kind": "diff", "a_indices": [2], "b_indices": [2], "start": 5.0, "end": 6.5, "ratio": 0.25, "a_text": "黒崎さん", "b_text": "くろさきさん"},
+        {"kind": "only_a", "a_indices": [3], "b_indices": [], "start": 7.0, "end": 8.0, "ratio": 0.0, "a_text": "Aだけ", "b_text": ""},
+        {"kind": "only_b", "a_indices": [], "b_indices": [3], "start": 9.0, "end": 10.0, "ratio": 0.0, "a_text": "", "b_text": "Bだけ"},
+    ]
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("GET", "/api/alt-review"): lambda h, b: (
+            200,
+            {"exists": True, "engine": "qwen", "stats": {"diff": 2, "only_a": 1, "only_b": 1}, "rows": rows},
+        ),
+    }
+    path = _runtime(tmp_path, server)
+
+    # --low-sim 默认阈值 0.7，按相似度升序：only_a (0.0), only_b (0.0), diff (0.25)
+    assert kikusub.main(["diff", "--low-sim", "--json", "--runtime", str(path)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [item["kind"] for item in out["items"]] == ["only_a", "only_b", "diff"]
+    assert out["items"][2]["a_index"] == 3
+    assert out["items"][2]["a_text"] == "黒崎さん"
+
+    # --only-b
+    assert kikusub.main(["diff", "--only-b", "--json", "--runtime", str(path)]) == 0
+    only_b = json.loads(capsys.readouterr().out)
+    assert len(only_b["items"]) == 1
+    assert only_b["items"][0]["b_text"] == "Bだけ"
+
+    # --from 2 --to 3 只取 A 区间 [2, 3]
+    assert kikusub.main(["diff", "--from", "2", "--to", "3", "--json", "--runtime", str(path)]) == 0
+    scoped = json.loads(capsys.readouterr().out)
+    assert [item["a_index"] for item in scoped["items"]] == [3, 2]
+
+
+def test_sensitive_mode_redacts_all_readonly_commands_zero_leak(server, tmp_path, capsys):
+    """Step 1.4 脱敏回归守卫：sensitive 模式下 stdout 零字节出现台词原文与帧图片路径。"""
+    secret_a1 = "秘密台詞アルファ01"
+    secret_a2 = "秘密台詞ベータ02"
+    secret_b1 = "裏バージョン台詞ガンマ03"
+    secret_qa = "検閲対象フレーズデルタ04"
+    secret_listen = "再聴取シークレットイプシロン05"
+    all_secrets = [secret_a1, secret_a2, secret_b1, secret_qa, secret_listen]
+
+    frame_hits = {"cue_frame": 0, "range_frames": 0}
+
+    def cue_frame(headers, body):
+        frame_hits["cue_frame"] += 1
+        return 200, b"\xff\xd8fake", {"Content-Type": "image/jpeg"}
+
+    def range_frames(headers, body):
+        frame_hits["range_frames"] += 1
+        return 200, b"\xff\xd8fake", {"Content-Type": "image/jpeg"}
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "sensitive", "sensitive": True}),
+        ("GET", "/api/session"): lambda h, b: (
+            200,
+            {"media": {"id": "m1"}, "mode": "sensitive", "sensitive": True},
+        ),
+        ("GET", "/api/cues"): lambda h, b: (
+            200,
+            {
+                "count": 2,
+                "digest": "e" * 64,
+                "cues": [
+                    {"start": 0.0, "end": 1.5, "text": secret_a1},
+                    {"start": 2.0, "end": 3.5, "text": secret_a2},
+                ],
+            },
+        ),
+        ("GET", "/api/evidence/cues"): lambda h, b: (
+            200,
+            {
+                "vocals_cached": True,
+                "items": [
+                    {"i": 1, "start": 0.0, "end": 1.5, "text": secret_a1, "raw_dbfs": -28.0, "vocals_dbfs": -30.0},
+                    {"i": 2, "start": 2.0, "end": 3.5, "text": secret_a2, "raw_dbfs": -31.0, "vocals_dbfs": -34.0},
+                ],
+            },
+        ),
+        ("GET", "/api/evidence/cues/1"): lambda h, b: (
+            200,
+            {
+                "i": 1,
+                "start": 0.0,
+                "end": 1.5,
+                "text": secret_a1,
+                "raw_dbfs": -28.0,
+                "vocals_dbfs": -30.0,
+                "vocals_cached": False,
+                "b": {"text": secret_b1, "kind": "diff", "ratio": 0.42},
+            },
+        ),
+        ("GET", "/api/evidence/cues/1/frame"): cue_frame,
+        ("GET", "/api/evidence/cues/1/audio"): lambda h, b: (
+            200,
+            b"RIFFwav",
+            {"Content-Type": "audio/wav"},
+        ),
+        ("GET", "/api/evidence/range/metrics"): lambda h, b: (
+            200,
+            {
+                "from": 0.0,
+                "to": 3.5,
+                "duration": 10.0,
+                "step": 0.5,
+                "vocals_cached": False,
+                "raw_dbfs": -29.0,
+                "vocals_dbfs": None,
+                "bins": [{"start": 0.0, "end": 0.5, "raw_dbfs": -29.0, "vocals_dbfs": None}],
+                "peaks": {"bins": 8, "max": 0.5, "mean": 0.2, "values": [0.2]},
+                "cue_indices": [1, 2],
+                "cues": [
+                    {"i": 1, "start": 0.0, "end": 1.5, "text": secret_a1},
+                    {"i": 2, "start": 2.0, "end": 3.5, "text": secret_a2},
+                ],
+            },
+        ),
+        ("GET", "/api/evidence/range/frames"): range_frames,
+        ("GET", "/api/alt-review"): lambda h, b: (
+            200,
+            {
+                "exists": True,
+                "engine": "qwen",
+                "stats": {"diff": 1, "only_a": 0, "only_b": 0},
+                "rows": [
+                    {
+                        "kind": "diff",
+                        "a_indices": [0],
+                        "b_indices": [0],
+                        "start": 0.0,
+                        "end": 1.5,
+                        "ratio": 0.42,
+                        "a_text": secret_a1,
+                        "b_text": secret_b1,
+                        "char_ops": [{"op": "del", "text": secret_a1}],
+                    }
+                ],
+            },
+        ),
+        ("GET", "/api/qa"): lambda h, b: (
+            200,
+            {
+                "phase": "ready",
+                "engine": "whisper",
+                "detached": False,
+                "items": [
+                    {
+                        "id": "qa-1",
+                        "index": 1,
+                        "start": 0.0,
+                        "end": 1.5,
+                        "kind": "suspect",
+                        "text": secret_qa,
+                        "orig_text": secret_a1,
+                        "b_text": secret_b1,
+                        "reason": f"可疑短句「{secret_qa}」",
+                        "raw_dbfs": -28.0,
+                        "vocals_dbfs": -30.0,
+                    }
+                ],
+            },
+        ),
+        ("POST", "/api/jobs"): lambda h, b: (201, {"id": "job-s1", "status": "running"}),
+        ("GET", "/api/jobs/job-s1"): lambda h, b: (
+            200,
+            {
+                "status": "done",
+                "result": {
+                    "engine": "qwen",
+                    "engine_name": "Qwen3-ASR",
+                    "separate": False,
+                    "elapsed": 1.2,
+                    "texts": [{"index": 0, "text": secret_listen}],
+                },
+            },
+        ),
+    }
+
+    path = _runtime(tmp_path, server)
+    ev_dir = tmp_path / "ev_sensitive"
+
+    def _assert_zero_leak(stdout: str) -> None:
+        for secret in all_secrets:
+            assert secret not in stdout, f"敏感正文泄露到 stdout: {secret}"
+        assert "frame.jpg" not in stdout
+        assert ".jpg" not in stdout
+
+    # 1) cues（JSON 与 表格）
+    assert kikusub.main(["cues", "--with-b", "--json", "--runtime", str(path)]) == 0
+    out_cues_json = capsys.readouterr().out
+    _assert_zero_leak(out_cues_json)
+    parsed = json.loads(out_cues_json)
+    assert parsed["redacted"] is True
+    assert parsed["items"][0]["char_count"] == len(secret_a1)
+    assert parsed["items"][0]["b_char_count"] == len(secret_b1)
+    assert "text" not in parsed["items"][0]
+    assert "b_text" not in parsed["items"][0]
+
+    assert kikusub.main(["cues", "--with-b", "--runtime", str(path)]) == 0
+    _assert_zero_leak(capsys.readouterr().out)
+
+    # 2) cue --with-b --evidence（JSON 与 文本，绝不下载/写入 frame.jpg）
+    assert kikusub.main(["cue", "1", "--with-b", "--evidence", str(ev_dir), "--json", "--runtime", str(path)]) == 0
+    out_cue_json = capsys.readouterr().out
+    _assert_zero_leak(out_cue_json)
+    cue_data = json.loads(out_cue_json)
+    assert cue_data["redacted"] is True
+    assert cue_data["char_count"] == len(secret_a1)
+    assert cue_data["b"]["char_count"] == len(secret_b1)
+    assert "text" not in cue_data
+    assert "text" not in cue_data["b"]
+    assert cue_data["evidence"]["frame_blocked"] is True
+    assert not (ev_dir / "cue-0001" / "frame.jpg").exists()
+
+    assert kikusub.main(["cue", "1", "--with-b", "--evidence", str(ev_dir), "--runtime", str(path)]) == 0
+    _assert_zero_leak(capsys.readouterr().out)
+
+    # 3) diff（JSON 与 表格）
+    assert kikusub.main(["diff", "--json", "--runtime", str(path)]) == 0
+    out_diff_json = capsys.readouterr().out
+    _assert_zero_leak(out_diff_json)
+    diff_data = json.loads(out_diff_json)
+    assert diff_data["redacted"] is True
+    assert diff_data["items"][0]["a_char_count"] == len(secret_a1)
+    assert diff_data["items"][0]["b_char_count"] == len(secret_b1)
+    assert "a_text" not in diff_data["items"][0]
+    assert "b_text" not in diff_data["items"][0]
+
+    assert kikusub.main(["diff", "--runtime", str(path)]) == 0
+    _assert_zero_leak(capsys.readouterr().out)
+
+    # 4) qa（JSON 与 表格，连 reason 内嵌敏感词也脱敏）
+    assert kikusub.main(["qa", "--json", "--runtime", str(path)]) == 0
+    out_qa_json = capsys.readouterr().out
+    _assert_zero_leak(out_qa_json)
+    qa_data = json.loads(out_qa_json)
+    assert qa_data["redacted"] is True
+    assert qa_data["items"][0]["char_count"] == len(secret_qa)
+    assert "text" not in qa_data["items"][0]
+    assert "orig_text" not in qa_data["items"][0]
+    assert "b_text" not in qa_data["items"][0]
+
+    assert kikusub.main(["qa", "--runtime", str(path)]) == 0
+    _assert_zero_leak(capsys.readouterr().out)
+
+    # 5) probe 仅音频能量允许，但重叠字幕脱敏；请求抽帧必被拒绝
+    assert kikusub.main(["probe", "--from", "0", "--to", "3.5", "--json", "--runtime", str(path)]) == 0
+    out_probe_json = capsys.readouterr().out
+    _assert_zero_leak(out_probe_json)
+    probe_data = json.loads(out_probe_json)
+    assert probe_data["redacted"] is True
+    assert "text" not in probe_data["cues"][0]
+
+    assert kikusub.main(["probe", "--from", "0", "--to", "3.5", "--runtime", str(path)]) == 0
+    _assert_zero_leak(capsys.readouterr().out)
+
+    # 6) listen 同样脱敏
+    assert kikusub.main(["listen", "1", "--engine", "qwen", "--json", "--runtime", str(path)]) == 0
+    out_listen_json = capsys.readouterr().out
+    _assert_zero_leak(out_listen_json)
+    listen_data = json.loads(out_listen_json)
+    assert listen_data["redacted"] is True
+    assert listen_data["listen"]["char_count"] == len(secret_listen)
+    assert "text" not in listen_data["cue"]
+    assert "text" not in listen_data["listen"]
+
+    # 确认全程从未请求过服务端抽帧接口
+    assert frame_hits["cue_frame"] == 0
+    assert frame_hits["range_frames"] == 0

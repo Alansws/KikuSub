@@ -17,12 +17,15 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import sys
+import tempfile
 import time
 import unicodedata
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -35,9 +38,10 @@ EXIT_JOB_FAILED = 4
 
 
 class CliError(Exception):
-    def __init__(self, message: str, code: int = EXIT_USAGE) -> None:
+    def __init__(self, message: str, code: int = EXIT_USAGE, *, status: int | None = None) -> None:
         super().__init__(message)
         self.code = code
+        self.status = status
 
 
 # --------------------------------------------------------------------------- 运行期发现
@@ -105,6 +109,7 @@ class Client:
         self.version = str(runtime.get("api_version") or "")
         self.actor = str(actor or os.environ.get("KIKUSUB_ACTOR") or "cli").strip() or "cli"
         self.base = f"http://127.0.0.1:{self.port}"
+        self._sensitive_cache: bool | None = None
 
     def request(
         self,
@@ -146,12 +151,50 @@ class Client:
             message = detail or f"HTTP {exc.code}"
             if errors:
                 message += "\n  - " + "\n  - ".join(errors)
-            raise CliError(message, EXIT_USAGE) from exc
+            raise CliError(message, EXIT_USAGE, status=exc.code) from exc
         except urllib.error.URLError as exc:
             raise CliError(f"连接 KikuSub 失败：{exc.reason}（App 可能刚退出）", EXIT_NOT_RUNNING) from exc
 
     def get(self, path: str, **kwargs):
         return self.request("GET", path, **kwargs)
+
+    def get_raw(self, path: str, *, timeout: float = DEFAULT_TIMEOUT) -> tuple[bytes, dict[str, str]]:
+        """返回 `(body_bytes, lowercased_headers)`，供抽帧等需要读响应头的只读接口使用。"""
+        request = urllib.request.Request(self.base + path, method="GET")
+        request.add_header("Authorization", f"Bearer {self.token}")
+        if self.session_id:
+            request.add_header("X-Kikusub-Session", self.session_id)
+        if self.actor:
+            request.add_header("X-Kikusub-Actor", self.actor)
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                headers = {k.lower(): v for k, v in response.headers.items()}
+                return response.read(), headers
+        except urllib.error.HTTPError as exc:
+            payload = exc.read()
+            detail = ""
+            try:
+                parsed = json.loads(payload.decode("utf-8"))
+                detail = str(parsed.get("detail") or "")
+            except (ValueError, UnicodeDecodeError):
+                detail = payload.decode("utf-8", "replace")[:400]
+            raise CliError(detail or f"HTTP {exc.code}", EXIT_USAGE, status=exc.code) from exc
+        except urllib.error.URLError as exc:
+            raise CliError(f"连接 KikuSub 失败：{exc.reason}（App 可能刚退出）", EXIT_NOT_RUNNING) from exc
+
+    def is_sensitive(self) -> bool:
+        """查询当前会话是否处于 sensitive 零泄露模式（同次 CLI 执行缓存一次）。"""
+        if self._sensitive_cache is not None:
+            return self._sensitive_cache
+        try:
+            data = self.get("/api/session/mode", timeout=5)
+            self._sensitive_cache = bool(data.get("sensitive")) or data.get("mode") == "sensitive"
+        except CliError as exc:
+            if exc.status == 404:
+                self._sensitive_cache = False
+            else:
+                raise
+        return self._sensitive_cache
 
     def post(self, path: str, body: dict | None = None, **kwargs):
         return self.request("POST", path, body=body, **kwargs)
@@ -355,7 +398,49 @@ def _alt_rows(client: Client) -> dict[int, dict]:
     return mapping
 
 
+_QA_SAFE_KEYS = (
+    "id",
+    "index",
+    "kind",
+    "group",
+    "start",
+    "end",
+    "dur",
+    "gap_start",
+    "gap_end",
+    "gap_dur",
+    "status",
+    "resolution",
+    "rule",
+    "reason",
+    "score",
+    "vad_mean",
+    "vad_max",
+    "raw_dbfs",
+    "vocals_dbfs",
+    "ratio",
+)
+
+
+def _redact_qa_item(item: dict) -> dict:
+    raw_text = str(item.get("text") or "")
+    b_text = str(item.get("b_text") or "")
+    orig_text = str(item.get("orig_text") or "")
+    safe = {k: item[k] for k in _QA_SAFE_KEYS if k in item}
+    safe["char_count"] = len(raw_text)
+    if "b_text" in item:
+        safe["b_char_count"] = len(b_text)
+    if isinstance(safe.get("reason"), str) and safe["reason"]:
+        reason = safe["reason"]
+        for secret in (raw_text, b_text, orig_text):
+            if len(secret) >= 2 and secret in reason:
+                reason = reason.replace(secret, "[已脱敏]")
+        safe["reason"] = reason
+    return safe
+
+
 def cmd_cues(client: Client, args) -> dict:
+    sensitive = client.is_sensitive()
     snapshot = client.get("/api/cues")
     cues = snapshot.get("cues") or []
     total = len(cues)
@@ -373,26 +458,38 @@ def cmd_cues(client: Client, args) -> dict:
     items = []
     for cue in window:
         index = cue["i"]
-        item = {
+        text = str(cue.get("text") or "")
+        item: dict = {
             "i": index,
             "start": cue.get("start"),
             "end": cue.get("end"),
-            "text": cue.get("text"),
             "raw_dbfs": (metrics.get(index) or {}).get("raw_dbfs"),
             "vocals_dbfs": (metrics.get(index) or {}).get("vocals_dbfs"),
         }
+        if sensitive:
+            item["char_count"] = _redact_text_meta(text)
+        else:
+            item["text"] = text
         if args.with_b:
             row = alt.get(index)
-            item["b_text"] = (row or {}).get("b_text")
-            item["b_kind"] = (row or {}).get("kind")
+            if sensitive:
+                item["b_char_count"] = _redact_text_meta((row or {}).get("b_text")) if row else 0
+                item["b_kind"] = (row or {}).get("kind")
+                item["b_ratio"] = (row or {}).get("ratio")
+            else:
+                item["b_text"] = (row or {}).get("b_text")
+                item["b_kind"] = (row or {}).get("kind")
         items.append(item)
-    payload = {
+    payload: dict = {
         "total": total,
         "from": start,
         "to": end,
         "vocals_cached": metric_payload["vocals_cached"],
         "items": items,
     }
+    if sensitive:
+        payload["mode"] = "sensitive"
+        payload["redacted"] = True
     if args.json:
         _json_out(payload)
         return payload
@@ -409,28 +506,44 @@ def cmd_cues(client: Client, args) -> dict:
             _db(item["vocals_dbfs"]),
         ]
         if args.with_b:
-            row.append(item.get("b_text") or "—")
-        row.append(item["text"] or "")
+            if sensitive:
+                b_cnt = item.get("b_char_count") or 0
+                row.append(f"[已脱敏 · {b_cnt}字]" if b_cnt else "—")
+            else:
+                row.append(item.get("b_text") or "—")
+        if sensitive:
+            row.append(f"[已脱敏 · {item.get('char_count', 0)}字]")
+        else:
+            row.append(item.get("text") or "")
         rows.append(row)
     print(table(headers, rows, max_widths=[6, 8, 8, 9, 11] + ([40] if args.with_b else []) + [60]))
-    print(f"\n{total} 条 · 显示第 {start}–{end} 条 · 人声缓存 {'有' if payload['vocals_cached'] else '无'}")
+    tag = " · [敏感脱敏]" if sensitive else ""
+    print(f"\n{total} 条 · 显示第 {start}–{end} 条 · 人声缓存 {'有' if payload['vocals_cached'] else '无'}{tag}")
     return payload
 
 
 def cmd_cue(client: Client, args) -> dict:
+    sensitive = client.is_sensitive()
     index = int(args.index)
-    payload = client.get(f"/api/evidence/cues/{index}?with_b={'1' if args.with_b else '0'}")
+    raw_payload = client.get(f"/api/evidence/cues/{index}?with_b={'1' if args.with_b else '0'}")
     evidence: dict = {}
     if args.evidence:
         folder = Path(args.evidence).expanduser() / f"cue-{index:04d}"
         folder.mkdir(parents=True, exist_ok=True)
-        frame = client.get(f"/api/evidence/cues/{index}/frame", raw=True, timeout=90)
-        (folder / "frame.jpg").write_bytes(frame)
-        evidence["frame"] = str(folder / "frame.jpg")
+        if sensitive:
+            evidence["frame_blocked"] = True
+            evidence["frame_hint"] = (
+                "敏感隔离模式（sensitive）下禁止导出画面帧，"
+                f"请改用：kikusub local-llm vision --from {raw_payload.get('start', 0)} --to {raw_payload.get('end', 0)}"
+            )
+        else:
+            frame = client.get(f"/api/evidence/cues/{index}/frame", raw=True, timeout=90)
+            (folder / "frame.jpg").write_bytes(frame)
+            evidence["frame"] = str(folder / "frame.jpg")
         audio = client.get(f"/api/evidence/cues/{index}/audio?track=original", raw=True, timeout=90)
         (folder / "audio-original.wav").write_bytes(audio)
         evidence["audio"] = str(folder / "audio-original.wav")
-        if payload.get("vocals_cached"):
+        if raw_payload.get("vocals_cached"):
             try:
                 vocals = client.get(
                     f"/api/evidence/cues/{index}/audio?track=vocals", raw=True, timeout=90
@@ -439,15 +552,49 @@ def cmd_cue(client: Client, args) -> dict:
                 evidence["vocals"] = str(folder / "audio-vocals.wav")
             except CliError as exc:
                 evidence["vocals_error"] = str(exc)
-    payload["evidence"] = evidence
+
+    if sensitive:
+        b_raw = raw_payload.get("b")
+        b_safe = None
+        if isinstance(b_raw, dict):
+            b_safe = {
+                "char_count": _redact_text_meta(b_raw.get("text")),
+                "kind": b_raw.get("kind"),
+                "ratio": b_raw.get("ratio"),
+            }
+        payload: dict = {
+            "i": raw_payload.get("i", index),
+            "start": raw_payload.get("start"),
+            "end": raw_payload.get("end"),
+            "char_count": _redact_text_meta(raw_payload.get("text")),
+            "raw_dbfs": raw_payload.get("raw_dbfs"),
+            "vocals_dbfs": raw_payload.get("vocals_dbfs"),
+            "vocals_cached": raw_payload.get("vocals_cached"),
+            "b": b_safe,
+            "evidence": evidence,
+            "mode": "sensitive",
+            "redacted": True,
+        }
+    else:
+        payload = {**raw_payload, "evidence": evidence}
+
     if args.json:
         _json_out(payload)
         return payload
-    print(f"第 {index} 句  {_tc(payload['start'])} → {_tc(payload['end'])}")
-    print(f"原文    {payload.get('text') or '—'}")
-    if args.with_b:
-        b = payload.get("b")
-        print(f"B 版    {b.get('text') if b else '—'}")
+    print(
+        f"第 {index} 句  {_tc(payload['start'])} → {_tc(payload['end'])}"
+        + ("  ·  [敏感脱敏]" if sensitive else "")
+    )
+    if sensitive:
+        print(f"原文    [已脱敏 · {payload.get('char_count', 0)}字]")
+        if args.with_b:
+            b = payload.get("b")
+            print(f"B 版    [已脱敏 · {b.get('char_count', 0)}字]" if b else "B 版    —")
+    else:
+        print(f"原文    {payload.get('text') or '—'}")
+        if args.with_b:
+            b = payload.get("b")
+            print(f"B 版    {b.get('text') if b else '—'}")
     print(
         f"电平    raw {_db(payload.get('raw_dbfs'))} dBFS  ·  "
         f"vocals {_db(payload.get('vocals_dbfs'))} dBFS"
@@ -459,36 +606,59 @@ def cmd_cue(client: Client, args) -> dict:
 
 
 def cmd_qa(client: Client, args) -> dict:
+    sensitive = client.is_sensitive()
     payload = client.get("/api/qa")
     items = payload.get("items") or []
     if args.kind:
         items = [item for item in items if (item.get("kind") or "") == args.kind]
     if args.limit:
         items = items[: int(args.limit)]
+    if sensitive:
+        safe_items = [_redact_qa_item(item) for item in items]
+        out_payload = {
+            "phase": payload.get("phase"),
+            "engine": payload.get("engine"),
+            "detached": bool(payload.get("detached")),
+            "total": len(payload.get("items") or []),
+            "items": safe_items,
+            "mode": "sensitive",
+            "redacted": True,
+        }
+    else:
+        safe_items = items
+        out_payload = {**payload, "items": items}
     if args.json:
-        _json_out({**payload, "items": items})
-        return payload
+        _json_out(out_payload)
+        return out_payload
     counts: dict[str, int] = {}
     for item in payload.get("items") or []:
         kind = str(item.get("kind") or "其它")
         counts[kind] = counts.get(kind, 0) + 1
     if counts:
-        print("队列    " + "  ".join(f"{kind} {count}" for kind, count in sorted(counts.items())))
+        print(
+            "队列    "
+            + "  ".join(f"{kind} {count}" for kind, count in sorted(counts.items()))
+            + ("  ·  [敏感脱敏]" if sensitive else "")
+        )
     rows = [
         [
             str(item.get("index") or "—"),
             _tc(float(item.get("start") or 0)),
             str(item.get("kind") or "—"),
-            (item.get("text") or "")[:40],
+            (
+                f"[已脱敏 · {item.get('char_count', 0)}字]"
+                if sensitive
+                else (item.get("text") or "")[:40]
+            ),
             (item.get("reason") or "")[:50],
         ]
-        for item in items
+        for item in safe_items
     ]
     if rows:
         print(table(["#", "时间", "类型", "文本", "原因"], rows, max_widths=[6, 8, 12, 42, 52]))
     else:
         print("队列为空")
-    return payload
+    return out_payload
 
 
 def _default_engine(client: Client) -> str:
@@ -556,28 +726,60 @@ def cmd_listen(client: Client, args) -> dict:
         if int(item.get("index", -1)) == index - 1:
             text = str(item.get("text") or "")
             break
-    payload = {
-        "cue": {
-            "i": index,
-            "start": cue["start"],
-            "end": cue["end"],
-            "text": cue.get("text"),
-        },
-        "listen": {
-            "engine": result.get("engine") or engine,
-            "engine_name": result.get("engine_name") or engine,
-            "separate": bool(result.get("separate")),
-            "text": text,
-            "elapsed": result.get("elapsed"),
-        },
-    }
+    sensitive = client.is_sensitive()
+    if sensitive:
+        payload = {
+            "mode": "sensitive",
+            "redacted": True,
+            "cue": {
+                "i": index,
+                "start": cue["start"],
+                "end": cue["end"],
+                "char_count": _redact_text_meta(cue.get("text")),
+            },
+            "listen": {
+                "engine": result.get("engine") or engine,
+                "engine_name": result.get("engine_name") or engine,
+                "separate": bool(result.get("separate")),
+                "char_count": _redact_text_meta(text),
+                "changed": str(cue.get("text") or "").strip() != text.strip(),
+                "elapsed": result.get("elapsed"),
+            },
+        }
+    else:
+        payload = {
+            "cue": {
+                "i": index,
+                "start": cue["start"],
+                "end": cue["end"],
+                "text": cue.get("text"),
+            },
+            "listen": {
+                "engine": result.get("engine") or engine,
+                "engine_name": result.get("engine_name") or engine,
+                "separate": bool(result.get("separate")),
+                "text": text,
+                "elapsed": result.get("elapsed"),
+            },
+        }
     if args.json:
         _json_out(payload)
         return payload
-    print(f"第 {index} 句  {_tc(cue['start'])} → {_tc(cue['end'])}")
-    print(f"当前    {cue.get('text') or '—'}")
+    print(
+        f"第 {index} 句  {_tc(cue['start'])} → {_tc(cue['end'])}"
+        + ("  ·  [敏感脱敏]" if sensitive else "")
+    )
     mode = "分离人声" if payload["listen"]["separate"] else "原声"
-    print(f"重听    [{payload['listen']['engine_name']} · {mode}] {text or '—'}")
+    if sensitive:
+        print(f"当前    [已脱敏 · {payload['cue']['char_count']}字]")
+        print(
+            f"重听    [{payload['listen']['engine_name']} · {mode}] "
+            f"[已脱敏 · {payload['listen']['char_count']}字 · "
+            f"{'有变化' if payload['listen']['changed'] else '一致'}]"
+        )
+    else:
+        print(f"当前    {cue.get('text') or '—'}")
+        print(f"重听    [{payload['listen']['engine_name']} · {mode}] {text or '—'}")
     return payload
 
 
@@ -636,6 +838,375 @@ def cmd_propose(client: Client, args) -> dict:
         print(f"提醒    {warning}")
     print(summary["next"])
     return summary
+
+
+def cmd_scan_gaps(client: Client, args) -> dict:
+    params: dict[str, str] = {
+        "start": f"{float(args.start):.3f}",
+        "min_gap": f"{float(args.min_gap):.3f}",
+        "min_run": f"{float(args.min_run):.3f}",
+        "max_items": str(max(0, int(args.max_items))),
+        "use_vocals": "0" if args.no_vocals else "1",
+        "per_gap_limit": str(max(0, int(args.per_gap_limit))),
+        "sort": str(args.sort or "score"),
+    }
+    if args.end is not None:
+        params["end"] = f"{float(args.end):.3f}"
+    query = urllib.parse.urlencode(params)
+    payload = client.get(f"/api/evidence/gaps?{query}", timeout=180)
+    if args.json:
+        _json_out(payload)
+        return payload
+    items = payload.get("items") or []
+    track_label = "分离人声" if payload.get("track") == "vocals" else "原声"
+    print(
+        f"空洞扫描  {_tc(payload.get('from', 0))} → {_tc(payload.get('to', 0))}"
+        f"  ·  音轨 {track_label}  ·  命中 {len(items)} 处"
+    )
+    if not items:
+        print("未检出未覆盖语音空洞")
+        return payload
+    rows = []
+    for idx, item in enumerate(items, start=1):
+        rows.append(
+            [
+                str(idx),
+                _tc(float(item.get("start") or 0)),
+                _tc(float(item.get("end") or 0)),
+                f"{float(item.get('dur') or 0):.1f}s",
+                f"{_tc(float(item.get('gap_start') or 0))}–{_tc(float(item.get('gap_end') or 0))}",
+                _db(item.get("raw_dbfs")),
+                _db(item.get("vocals_dbfs")),
+                f"{float(item.get('vad_mean') or 0):.2f}",
+                f"{float(item.get('score') or 0):.2f}",
+            ]
+        )
+    print(
+        table(
+            ["#", "开始", "结束", "时长", "所属间隙", "raw dBFS", "vocals dBFS", "VAD", "分数"],
+            rows,
+            max_widths=[4, 8, 8, 6, 15, 9, 11, 6, 6],
+        )
+    )
+    return payload
+
+
+def _redact_text_meta(text: str | None) -> int:
+    return len(str(text or ""))
+
+
+def cmd_probe(client: Client, args) -> dict:
+    s0 = float(args.start)
+    s1 = float(args.end)
+    if s1 <= s0:
+        raise CliError(f"时间窗不合法：--to ({s1}) 必须大于 --from ({s0})")
+
+    want_grid = bool(args.grid)
+    frame_count = int(args.frames or 0)
+    if want_grid and frame_count <= 0:
+        frame_count = 4
+
+    sensitive = client.is_sensitive()
+    if sensitive and (frame_count > 0 or want_grid):
+        raise CliError(
+            "敏感隔离模式（sensitive）下禁止导出供外部读取的画面帧，"
+            f"请改用：kikusub local-llm vision --from {s0:.2f} --to {s1:.2f}"
+        )
+
+    metrics_query = urllib.parse.urlencode(
+        {
+            "from": f"{s0:.3f}",
+            "to": f"{s1:.3f}",
+            "step": f"{float(args.step):.3f}",
+        }
+    )
+    metrics = client.get(f"/api/evidence/range/metrics?{metrics_query}", timeout=120)
+
+    if sensitive:
+        safe_cues = [
+            {
+                "i": c.get("i"),
+                "start": c.get("start"),
+                "end": c.get("end"),
+                "char_count": _redact_text_meta(c.get("text")),
+            }
+            for c in (metrics.get("cues") or [])
+        ]
+        metrics = {
+            **metrics,
+            "mode": "sensitive",
+            "redacted": True,
+            "cues": safe_cues,
+        }
+
+    exports: dict = {}
+    need_files = (frame_count > 0) or bool(args.audio)
+    if need_files:
+        if args.out:
+            folder = Path(args.out).expanduser()
+        else:
+            folder = Path(tempfile.gettempdir()) / f"kikusub-probe-{s0:.2f}-{s1:.2f}"
+        folder.mkdir(parents=True, exist_ok=True)
+        exports["out_dir"] = str(folder)
+
+        if frame_count > 0:
+            f_query = urllib.parse.urlencode(
+                {
+                    "from": f"{s0:.3f}",
+                    "to": f"{s1:.3f}",
+                    "count": str(frame_count),
+                    "grid": "1" if want_grid else "0",
+                    "max_width": str(int(args.max_width)),
+                }
+            )
+            if want_grid:
+                raw_jpg, headers = client.get_raw(
+                    f"/api/evidence/range/frames?{f_query}", timeout=120
+                )
+                grid_path = folder / "grid.jpg"
+                grid_path.write_bytes(raw_jpg)
+                exports["grid"] = str(grid_path)
+                if headers.get("x-kikusub-grid"):
+                    exports["grid_layout"] = headers["x-kikusub-grid"]
+                if headers.get("x-kikusub-timestamps"):
+                    exports["frame_timestamps"] = [
+                        float(x) for x in headers["x-kikusub-timestamps"].split(",") if x
+                    ]
+            else:
+                res = client.get(f"/api/evidence/range/frames?{f_query}", timeout=120)
+                saved = []
+                for frame in res.get("frames") or []:
+                    idx = int(frame.get("i") or len(saved) + 1)
+                    out_file = folder / f"frame-{idx:02d}.jpg"
+                    out_file.write_bytes(base64.b64decode(frame.get("jpeg_base64") or ""))
+                    saved.append({"i": idx, "at": frame.get("at"), "path": str(out_file)})
+                exports["frames"] = saved
+
+        if args.audio:
+            a_query = urllib.parse.urlencode(
+                {"from": f"{s0:.3f}", "to": f"{s1:.3f}", "track": "original"}
+            )
+            wav_bytes = client.get(f"/api/evidence/range/audio?{a_query}", raw=True, timeout=90)
+            audio_path = folder / "audio-original.wav"
+            audio_path.write_bytes(wav_bytes)
+            exports["audio"] = str(audio_path)
+            if metrics.get("vocals_cached"):
+                try:
+                    v_query = urllib.parse.urlencode(
+                        {"from": f"{s0:.3f}", "to": f"{s1:.3f}", "track": "vocals"}
+                    )
+                    voc_bytes = client.get(
+                        f"/api/evidence/range/audio?{v_query}", raw=True, timeout=90
+                    )
+                    voc_path = folder / "audio-vocals.wav"
+                    voc_path.write_bytes(voc_bytes)
+                    exports["vocals"] = str(voc_path)
+                except CliError as exc:
+                    exports["vocals_error"] = str(exc)
+
+    payload = {**metrics, "exports": exports}
+    if args.json:
+        _json_out(payload)
+        return payload
+
+    print(
+        f"区间探查  {_tc(payload.get('from', s0))} → {_tc(payload.get('to', s1))}"
+        f"  ·  raw {_db(payload.get('raw_dbfs'))} dBFS"
+        f"  ·  vocals {_db(payload.get('vocals_dbfs'))} dBFS"
+        + ("  ·  [敏感脱敏]" if sensitive else "")
+    )
+    peaks = payload.get("peaks") or {}
+    print(
+        f"波形摘要  max={peaks.get('max', 0)}  mean={peaks.get('mean', 0)}"
+        f"  bins={peaks.get('bins', 0)}  ·  重叠字幕 {payload.get('cue_indices') or []}"
+    )
+    bins = payload.get("bins") or []
+    if bins:
+        rows = [
+            [
+                f"{float(b['start']):.2f}–{float(b['end']):.2f}s",
+                _db(b.get("raw_dbfs")),
+                _db(b.get("vocals_dbfs")),
+            ]
+            for b in bins
+        ]
+        print(table(["时段", "raw dBFS", "vocals dBFS"], rows, max_widths=[16, 10, 11]))
+    cues_in = payload.get("cues") or []
+    if cues_in:
+        print("重叠字幕:")
+        for c in cues_in:
+            if sensitive:
+                print(
+                    f"  #{c['i']}  {_tc(c['start'])}–{_tc(c['end'])}  "
+                    f"[已脱敏 · {c.get('char_count', 0)}字]"
+                )
+            else:
+                print(f"  #{c['i']}  {_tc(c['start'])}–{_tc(c['end'])}  {c.get('text') or ''}")
+    if exports:
+        if exports.get("grid"):
+            print(f"网格图    {exports['grid']}")
+        for f in exports.get("frames") or []:
+            print(f"抽帧 #{f['i']}   {f['path']}  (@{f['at']}s)")
+        if exports.get("audio"):
+            print(f"原声音频  {exports['audio']}")
+        if exports.get("vocals"):
+            print(f"人声音频  {exports['vocals']}")
+    return payload
+
+
+def cmd_diff(client: Client, args) -> dict:
+    sensitive = client.is_sensitive()
+    query = urllib.parse.urlencode(
+        {
+            "diff": "1",
+            "ignore_punct": "0" if args.strict_punct else "1",
+            "scope": str(args.scope or "auto"),
+        }
+    )
+    data = client.get(f"/api/alt-review?{query}", timeout=60)
+    if not data.get("exists"):
+        payload = {
+            "exists": False,
+            "total": 0,
+            "items": [],
+            **({"mode": "sensitive", "redacted": True} if sensitive else {}),
+        }
+        if args.json:
+            _json_out(payload)
+            return payload
+        print("当前没有第二版字幕，无法执行双引擎差异比对。")
+        return payload
+
+    raw_rows = list(data.get("rows") or [])
+    from_idx = max(1, int(args.start or 1))
+    to_idx = int(args.end or 0)
+    has_index_filter = from_idx > 1 or to_idx > 0
+    if has_index_filter:
+        upper = to_idx if to_idx > 0 else 10**9
+        matched_times = [
+            (float(r.get("start") or 0.0), float(r.get("end") or 0.0))
+            for r in raw_rows
+            if any(from_idx <= int(i) + 1 <= upper for i in (r.get("a_indices") or []))
+        ]
+        t_lo = min((t[0] for t in matched_times), default=None)
+        t_hi = max((t[1] for t in matched_times), default=None)
+        scoped: list[dict] = []
+        for r in raw_rows:
+            a_idxs = [int(i) + 1 for i in (r.get("a_indices") or [])]
+            if a_idxs:
+                if any(from_idx <= i <= upper for i in a_idxs):
+                    scoped.append(r)
+            elif t_lo is not None and t_hi is not None:
+                st = float(r.get("start") or 0.0)
+                if t_lo - 0.5 <= st <= t_hi + 0.5:
+                    scoped.append(r)
+        raw_rows = scoped
+
+    allowed_kinds: set[str] | None = None
+    if args.only_a or args.only_b:
+        allowed_kinds = set()
+        if args.only_a:
+            allowed_kinds.add("only_a")
+        if args.only_b:
+            allowed_kinds.add("only_b")
+
+    filtered: list[dict] = []
+    for row in raw_rows:
+        kind = str(row.get("kind") or "")
+        if allowed_kinds is not None:
+            if kind not in allowed_kinds:
+                continue
+        elif not args.all and kind == "same":
+            continue
+        if args.low_sim is not None:
+            if kind == "same":
+                continue
+            if float(row.get("ratio") or 0.0) > float(args.low_sim):
+                continue
+        filtered.append(row)
+
+    filtered.sort(key=lambda r: (float(r.get("ratio") or 0.0), float(r.get("start") or 0.0)))
+    total_matched = len(filtered)
+    if args.limit and int(args.limit) > 0:
+        filtered = filtered[: int(args.limit)]
+
+    items: list[dict] = []
+    for row in filtered:
+        a_idxs = [int(i) + 1 for i in (row.get("a_indices") or [])]
+        b_idxs = [int(i) + 1 for i in (row.get("b_indices") or [])]
+        a_text = str(row.get("a_text") or "")
+        b_text = str(row.get("b_text") or "")
+        item = {
+            "kind": row.get("kind"),
+            "a_index": a_idxs[0] if a_idxs else None,
+            "b_index": b_idxs[0] if b_idxs else None,
+            "a_indices": a_idxs,
+            "b_indices": b_idxs,
+            "start": row.get("start"),
+            "end": row.get("end"),
+            "ratio": row.get("ratio"),
+        }
+        if sensitive:
+            item["a_char_count"] = _redact_text_meta(a_text)
+            item["b_char_count"] = _redact_text_meta(b_text)
+        else:
+            item["a_text"] = a_text
+            item["b_text"] = b_text
+        items.append(item)
+
+    payload = {
+        "exists": True,
+        "engine": data.get("engine") or "",
+        "stats": data.get("stats"),
+        "total": total_matched,
+        "shown": len(items),
+        "items": items,
+        **({"mode": "sensitive", "redacted": True} if sensitive else {}),
+    }
+    if args.json:
+        _json_out(payload)
+        return payload
+
+    stats = payload.get("stats") or {}
+    print(
+        f"双引擎差异  B={payload['engine'] or '—'}  ·  匹配 {total_matched} 条"
+        f"（diff {stats.get('diff', 0)} / only_a {stats.get('only_a', 0)} / only_b {stats.get('only_b', 0)}）"
+        + ("  ·  [敏感脱敏]" if sensitive else "")
+    )
+    if not items:
+        print("没有符合条件的差异条目")
+        return payload
+
+    rows_tbl = []
+    for item in items:
+        a_col = (
+            f"[{item['a_char_count']}字]"
+            if sensitive
+            else (item.get("a_text") or "—")
+        )
+        b_col = (
+            f"[{item['b_char_count']}字]"
+            if sensitive
+            else (item.get("b_text") or "—")
+        )
+        rows_tbl.append(
+            [
+                str(item["a_index"] or "—"),
+                _tc(float(item.get("start") or 0)),
+                str(item.get("kind") or "—"),
+                f"{float(item.get('ratio') or 0):.2f}",
+                a_col,
+                b_col,
+            ]
+        )
+    print(
+        table(
+            ["A#", "时间", "类型", "相似度", "主稿 A", "第二版 B"],
+            rows_tbl,
+            max_widths=[6, 8, 8, 6, 36, 36],
+        )
+    )
+    return payload
 
 
 def cmd_status(client: Client, args) -> dict:
@@ -819,6 +1390,47 @@ def build_parser() -> argparse.ArgumentParser:
     qa.add_argument("--kind", default="", help="只显示某一类（missed / suspect / …）")
     qa.add_argument("--limit", type=int, default=0, help="最多显示多少条（0 = 全部）")
     qa.set_defaults(func=cmd_qa)
+
+    scan_gaps = sub.add_parser("scan-gaps", parents=[child], help="全片/区间可调参空洞扫描")
+    scan_gaps.add_argument("--from", dest="start", type=float, default=0.0, help="扫描起始秒数")
+    scan_gaps.add_argument("--to", dest="end", type=float, default=None, help="扫描结束秒数")
+    scan_gaps.add_argument("--min-gap", type=float, default=2.5, help="最小空白间隙（秒，默认 2.5）")
+    scan_gaps.add_argument("--min-run", type=float, default=0.6, help="最短发声时长（秒，默认 0.6）")
+    scan_gaps.add_argument("--max-items", type=int, default=200, help="最多返回条数（0 = 不限）")
+    scan_gaps.add_argument("--per-gap-limit", type=int, default=0, help="单间隙最多保留条数（0 = 不限）")
+    scan_gaps.add_argument("--no-vocals", action="store_true", help="忽略人声分离缓存，强制测原声轨")
+    scan_gaps.add_argument("--sort", choices=["score", "time"], default="score", help="排序方式")
+    scan_gaps.set_defaults(func=cmd_scan_gaps)
+
+    probe = sub.add_parser("probe", parents=[child], help="任意时间窗波形/电平/多帧网格图/音频探查")
+    probe.add_argument("--from", dest="start", type=float, required=True, help="区间起始秒数")
+    probe.add_argument("--to", dest="end", type=float, required=True, help="区间结束秒数")
+    probe.add_argument("--step", type=float, default=0.25, help="分段 RMS 步长（秒，默认 0.25）")
+    probe.add_argument("--frames", type=int, default=0, help="均匀抽取帧数（如 4）")
+    probe.add_argument("--grid", action="store_true", help="将抽帧拼成一张带时间戳水印的接触网格图")
+    probe.add_argument("--max-width", type=int, default=960, help="网格图或单帧最大宽度（默认 960）")
+    probe.add_argument("--audio", action="store_true", help="导出区间 WAV 音频切片")
+    probe.add_argument("--out", default="", help="导出文件目录（缺省落盘至临时目录）")
+    probe.set_defaults(func=cmd_probe)
+
+    diff = sub.add_parser("diff", parents=[child], help="双引擎差异比对（按差异度排序）")
+    diff.add_argument(
+        "--low-sim",
+        nargs="?",
+        const=0.7,
+        type=float,
+        default=None,
+        help="仅显示相似度低于阈值的差异行（不传值默认 0.7）",
+    )
+    diff.add_argument("--only-a", action="store_true", help="仅显示主稿独有行（only_a）")
+    diff.add_argument("--only-b", action="store_true", help="仅显示第二版独有行（only_b）")
+    diff.add_argument("--from", dest="start", type=int, default=1, help="起始 A 条号（1 起）")
+    diff.add_argument("--to", dest="end", type=int, default=0, help="结束 A 条号（含，0 = 全部）")
+    diff.add_argument("--scope", default="auto", help="对照范围（auto / all / b / ch:<id>）")
+    diff.add_argument("--strict-punct", action="store_true", help="严格比对标点与空白")
+    diff.add_argument("--all", action="store_true", help="包含一致行（same）")
+    diff.add_argument("--limit", type=int, default=0, help="最多显示条数（0 = 全部）")
+    diff.set_defaults(func=cmd_diff)
 
     listen = sub.add_parser("listen", parents=[child], help="用另一个引擎只读重听一句")
     listen.add_argument("index", type=int)
