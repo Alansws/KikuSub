@@ -88,7 +88,7 @@ def test_sherpa_params_map_onto_one_config_dataclass():
         )
     )
     assert firered.vad_threshold == 0.30
-    assert firered.num_threads == 2
+    assert firered.num_threads == 4
 
 
 def test_sherpa_params_are_clamped():

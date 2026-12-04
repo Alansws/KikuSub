@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from core import engines
+from core import forced_aligner
 from core import settings as settings_store
 from core import vad as vad_backends
 from core.logging_setup import clear_logs, prune_logs
@@ -193,7 +194,7 @@ def _payload(request: Request, settings: dict) -> dict:
             enabled_keys=settings.get("enabled_engines") or [],
             include_size=True,
         ),
-        "vad_assets": [vad_backends.whisperseg_asset()],
+        "vad_assets": [vad_backends.whisperseg_asset(), forced_aligner.aligner_asset()],
         "paths": _paths(request, settings),
         "runtime": _runtime(request),
         "ffmpeg": _ffmpeg_info(),
@@ -277,8 +278,8 @@ async def download_engine(
 
 @router.get("/api/vad/assets")
 def list_vad_assets() -> dict:
-    """可选 VAD 资产（目前只有 WhisperSeg 切分器）；只读磁盘，不联网。"""
-    return {"assets": [vad_backends.whisperseg_asset()]}
+    """可选辅助权重（WhisperSeg 切分器 + Qwen3 强制对齐器）；只读磁盘，不联网。"""
+    return {"assets": [vad_backends.whisperseg_asset(), forced_aligner.aligner_asset()]}
 
 
 @router.post("/api/vad/assets/{asset_key}/download", status_code=201)
@@ -287,7 +288,7 @@ async def download_vad_asset(
     request: Request,
     session: Session = Depends(get_session),
 ) -> dict:
-    if asset_key != vad_backends.WHISPERSEG_KEY:
+    if asset_key not in {vad_backends.WHISPERSEG_KEY, forced_aligner.ALIGNER_KEY}:
         raise HTTPException(status_code=404, detail=f"未知可选资产：{asset_key}")
     manager: JobManager = request.app.state.jobs
     try:

@@ -6,6 +6,7 @@
       "参数": {
         "whisper.enable_sentence_split": true,
         "whisper.enable_loudnorm": true,
+        "whisper.vad_backend": "whisperseg",
         "whisper.vad_threshold": 0.45,
         "whisper.vad_speech_pad_ms": 250,
         "whisper.vad_onset_pad_ms": 0,
@@ -15,7 +16,10 @@
         "whisper.vad_max_segment_s": 9.0,
         "whisper.vad_min_speech_s": 0.08,
         "whisper.cue_pad_s": 0.02,
+        "whisper.use_prev_text_prompt": false,
         "whisper.strip_nonverbal_edges": true,
+        "whisper.enable_start_repair": true,
+        "whisper.nonverbal_qa": true,
         "whisper.use_ctc_alignment": false,
         "whisper.no_repeat_ngram_size": 5,
         "whisper.repetition_penalty": 1.15
@@ -38,6 +42,7 @@
         "qwen.max_cue_chars": 21,
         "qwen.cue_pad_start_s": 0.2,
         "qwen.cue_pad_end_s": 0.45,
+        "qwen.nonverbal_qa": false,
         "qwen.strip_nonverbal_edges": true
       }
     },
@@ -57,6 +62,8 @@
         "sensevoice.min_pause_s": 0.2,
         "sensevoice.max_cue_dur": 4.3,
         "sensevoice.max_cue_chars": 14,
+        "sensevoice.use_forced_aligner": false,
+        "sensevoice.strip_trailing_punc": false,
         "sensevoice.cue_pad_s": 0.1
       }
     },
@@ -65,7 +72,8 @@
       "参数": {
         "firered.enable_loudnorm": true,
         "firered.use_punc": true,
-        "firered.num_threads": 2,
+        "firered.use_itn": true,
+        "firered.num_threads": 4,
         "firered.vad_threshold": 0.3,
         "firered.vad_min_speech_ms": 100,
         "firered.vad_min_silence_ms": 200,
@@ -75,8 +83,27 @@
         "firered.min_pause_s": 0.24,
         "firered.max_cue_dur": 4.3,
         "firered.max_cue_chars": 14,
+        "firered.use_forced_aligner": true,
+        "firered.strip_trailing_punc": false,
         "firered.energy_align": true,
         "firered.cue_pad_s": 0.1
+      }
+    },
+    "英文 / 欧美视频：YouTube 口播（Parakeet 默认）": {
+      "引擎": "parakeet",
+      "参数": {
+        "parakeet.enable_loudnorm": true,
+        "parakeet.num_threads": 4,
+        "parakeet.vad_threshold": 0.3,
+        "parakeet.vad_min_speech_ms": 100,
+        "parakeet.vad_min_silence_ms": 250,
+        "parakeet.vad_speech_pad_ms": 180,
+        "parakeet.merge_gap_s": 0.5,
+        "parakeet.max_segment_s": 18.0,
+        "parakeet.min_pause_s": 0.25,
+        "parakeet.max_cue_dur": 5.0,
+        "parakeet.max_cue_chars": 48,
+        "parakeet.cue_pad_s": 0.1
       }
     },
     "歌曲": {
@@ -84,7 +111,8 @@
       "参数": {
         "whisper.enable_sentence_split": true,
         "whisper.enable_loudnorm": true,
-        "whisper.vad_threshold": 0.25,
+        "whisper.vad_backend": "whisperseg",
+        "whisper.vad_threshold": 0.45,
         "whisper.vad_speech_pad_ms": 250,
         "whisper.vad_onset_pad_ms": 0,
         "whisper.vad_min_silence_ms": 300,
@@ -93,7 +121,10 @@
         "whisper.vad_max_segment_s": 15.0,
         "whisper.vad_min_speech_s": 0.08,
         "whisper.cue_pad_s": 0.02,
+        "whisper.use_prev_text_prompt": false,
         "whisper.strip_nonverbal_edges": true,
+        "whisper.enable_start_repair": true,
+        "whisper.nonverbal_qa": true,
         "whisper.use_ctc_alignment": false,
         "whisper.no_repeat_ngram_size": 5,
         "whisper.repetition_penalty": 1.15
@@ -121,23 +152,6 @@
         "whisper.use_ctc_alignment": false,
         "whisper.no_repeat_ngram_size": 5,
         "whisper.repetition_penalty": 1.15
-      }
-    },
-    "英文 / 欧美视频：YouTube 口播（Parakeet 默认）": {
-      "引擎": "parakeet",
-      "参数": {
-        "parakeet.enable_loudnorm": true,
-        "parakeet.num_threads": 4,
-        "parakeet.vad_threshold": 0.3,
-        "parakeet.vad_min_speech_ms": 100,
-        "parakeet.vad_min_silence_ms": 250,
-        "parakeet.vad_speech_pad_ms": 180,
-        "parakeet.merge_gap_s": 0.5,
-        "parakeet.max_segment_s": 18.0,
-        "parakeet.min_pause_s": 0.25,
-        "parakeet.max_cue_dur": 5.0,
-        "parakeet.max_cue_chars": 48,
-        "parakeet.cue_pad_s": 0.1
       }
     }
   }

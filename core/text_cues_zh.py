@@ -232,16 +232,57 @@ def build_timed_chars(
     return chars
 
 
+def _char_weights(text: str) -> list[float]:
+    """估算各字符的发音时间权重：
+    - 空白与常见标点符号权重为 0.0（不侵占发音时长）；
+    - 中文/日韩字符权重为 1.0；
+    - 连续拉丁字母/数字词（长度 L）：整词总权重 ``max(1.0, L / 3.5)`` 均分到各字符，
+      避免 `CURRENT CONVERSATION` 之类英文词按字母数把整段中文时间挤偏。
+    """
+    n = len(text)
+    if n == 0:
+        return []
+    weights = [0.0] * n
+    i = 0
+    while i < n:
+        ch = text[i]
+        if ch.isspace() or ch in STRONG_END or ch in WEAK_END or ch in OPENERS or ch in CLOSERS or ch == ".":
+            weights[i] = 0.0
+            i += 1
+        elif _is_latin_word(ch):
+            j = i
+            while j < n and _is_latin_word(text[j]):
+                j += 1
+            length = j - i
+            word_weight = max(1.0, length / 3.5)
+            per_char = word_weight / length
+            for k in range(i, j):
+                weights[k] = per_char
+            i = j
+        else:
+            weights[i] = 1.0
+            i += 1
+    if sum(weights) <= 0.0:
+        return [1.0] * n
+    return weights
+
+
 def spread_text(text: str, seg_start: float, seg_end: float) -> list[TimedChar]:
-    """模型没有时间戳时的退路：按字符数均分片段时间。"""
+    """模型没有时间戳时的退路：按发音权重分配片段时间。"""
     visible = (text or "").strip()
     if not visible or seg_end <= seg_start:
         return []
-    step = (seg_end - seg_start) / len(visible)
-    return [
-        TimedChar(ch, seg_start + step * index, seg_start + step * (index + 1))
-        for index, ch in enumerate(visible)
-    ]
+    weights = _char_weights(visible)
+    total_w = sum(weights)
+    dur = seg_end - seg_start
+    chars: list[TimedChar] = []
+    acc = 0.0
+    for ch, w in zip(visible, weights):
+        begin = seg_start + dur * (acc / total_w)
+        acc += w
+        finish = seg_start + dur * (acc / total_w)
+        chars.append(TimedChar(ch, begin, finish))
+    return chars
 
 
 def voiced_spans(
@@ -328,11 +369,16 @@ def spread_text_voiced(
         last = len(spans) - 1
         return last, seg_start + spans[last][1]
 
-    count = len(visible)
+    weights = _char_weights(visible)
+    total_w = sum(weights)
+    cum = [0.0]
+    for w in weights:
+        cum.append(cum[-1] + w)
+
     chars: list[TimedChar] = []
     for index, ch in enumerate(visible):
-        span_index, begin = locate(index / count)
-        next_span, finish = locate((index + 1) / count)
+        span_index, begin = locate(cum[index] / total_w)
+        next_span, finish = locate(cum[index + 1] / total_w)
         # 跨了停顿就停在当前区间的末尾：把空隙留给「两条字幕之间」，而不是把它
         # 摊到一个字的时长里。否则切开时会切在停顿的**下一个字之后**，正好劈开
         # 「办 / 理」这种词（真实踩过）。
@@ -565,6 +611,17 @@ def _pick_strong_cut(chars: list[TimedChar], start: int) -> int:
     return 0
 
 
+_STRIP_TRAILING_RE_CHARS = "，。、；,"
+
+
+def _strip_trailing_marks(text: str) -> str:
+    """短视频模式去除句末逗号/句号（保留问号、感叹号与配对引号括号）。"""
+    cleaned = text.rstrip()
+    while cleaned and cleaned[-1] in _STRIP_TRAILING_RE_CHARS:
+        cleaned = cleaned[:-1].rstrip()
+    return cleaned
+
+
 def split_cues(
     chars: list[TimedChar],
     *,
@@ -575,6 +632,7 @@ def split_cues(
     min_pause_s: float = 0.20,
     cue_pad_s: float = DEFAULT_PAD,
     min_cue_dur: float = MIN_CUE_DUR,
+    strip_trailing_punc: bool = False,
 ) -> list[CueDraft]:
     """把字符时间轴切成字幕条。
 
@@ -643,6 +701,10 @@ def split_cues(
         end_index = max(start_index + 1, min(end_index, total))
 
         text = "".join(char.ch for char in chars[start_index:end_index]).strip()
+        if strip_trailing_punc and text:
+            stripped = _strip_trailing_marks(text)
+            if stripped:
+                text = stripped
         if text:
             begin = max(seg_start, chars[start_index].start - cue_pad_s)
             finish = min(seg_end, chars[end_index - 1].end + cue_pad_s)
