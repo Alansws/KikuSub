@@ -106,7 +106,7 @@ def test_handoff_api_and_cli_roundtrip(tmp_path: Path, capsys, monkeypatch) -> N
     port = sock.getsockname()[1]
     sock.close()
 
-    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error"))
+    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_config=None))
     thread = threading.Thread(target=srv.run, daemon=True)
     thread.start()
     try:

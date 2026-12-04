@@ -1301,7 +1301,7 @@ def test_propose_apply_and_translate_gap_with_real_server_undo(tmp_path, capsys,
     port = sock.getsockname()[1]
     sock.close()
 
-    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_level="error")
+    config = uvicorn.Config(app, host="127.0.0.1", port=port, log_config=None)
     srv = uvicorn.Server(config)
     thread = threading.Thread(target=srv.run, daemon=True)
     thread.start()
