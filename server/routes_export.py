@@ -53,6 +53,11 @@ class ExportRequest(BaseModel):
     lang: str = ""
     resolution: str = Field(default="1080p", pattern="^(source|2160p|1440p|1080p|720p|480p)$")
     preset: str = Field(default="balanced", pattern="^(small|balanced|high|ultra)$")
+    aspect: str = Field(default="source", pattern="^(source|9:16|16:9|3:4|4:5|1:1)$")
+    fit_mode: str = Field(default="cover", pattern="^(cover|blur|pad)$")
+    codec: str = Field(default="h264", pattern="^(h264|hevc)$")
+    color_space: str = Field(default="auto", pattern="^(auto|bt709|keep)$")
+    performance: str = Field(default="balanced", pattern="^(quiet|balanced|max)$")
     export_srt: bool = True
     # 有章节 / 时刻点标记时写入容器（ffmetadata + -map_chapters）。
     write_chapters: bool = True
@@ -74,8 +79,10 @@ class StylePreviewRequest(BaseModel):
     media_id: str = ""
     at: float | None = None
     text: str = Field(default="", max_length=120)
-    width: int = Field(default=1280, ge=320, le=1920)
-    height: int = Field(default=720, ge=180, le=1080)
+    width: int = Field(default=1280, ge=180, le=1920)
+    height: int = Field(default=720, ge=180, le=1920)
+    fit_mode: str = Field(default="cover", pattern="^(cover|blur|pad)$")
+    color_space: str = Field(default="auto", pattern="^(auto|bt709|keep)$")
     # True 时裁出字幕附近的一条特写，方便看清字重与描边细节。
     zoom: bool = False
     # 预览样本文案跟随导出轨：双语时渲染两行，和成片一致。
@@ -118,6 +125,14 @@ def _source(info) -> video_export.SourceInfo:
         has_audio=bool(info.audio_codec),
         size=int(info.size or 0),
         container=info.suffix,
+        rotation=int(getattr(info, "video_rotation", 0) or 0),
+        fps=float(getattr(info, "video_fps", 0.0) or 0.0),
+        pix_fmt=str(getattr(info, "pix_fmt", "") or ""),
+        color_space=str(getattr(info, "color_space", "") or ""),
+        color_transfer=str(getattr(info, "color_transfer", "") or ""),
+        color_primaries=str(getattr(info, "color_primaries", "") or ""),
+        is_hdr=bool(getattr(info, "is_hdr", False)),
+        hdr_format=str(getattr(info, "hdr_format", "") or ""),
     )
 
 
@@ -137,6 +152,11 @@ def _options(payload: ExportRequest) -> video_export.ExportOptions:
         lang=payload.lang.strip(),
         resolution=payload.resolution,
         preset=payload.preset,
+        aspect=payload.aspect,
+        fit_mode=payload.fit_mode,
+        codec=payload.codec,
+        color_space=payload.color_space,
+        performance=payload.performance,
         export_srt=payload.export_srt,
         write_chapters=payload.write_chapters,
         clip_start=payload.clip_start,
@@ -175,6 +195,26 @@ def export_options() -> dict:
             {"key": "1080p", "label": "1080p"},
             {"key": "720p", "label": "720p"},
             {"key": "480p", "label": "480p"},
+        ],
+        "aspects": [
+            {"key": key, "label": value["label"], "hint": value["hint"]}
+            for key, value in video_export.ASPECT_RATIOS.items()
+        ],
+        "fit_modes": [
+            {"key": key, "label": value["label"], "hint": value["hint"]}
+            for key, value in video_export.FIT_MODES.items()
+        ],
+        "codecs": [
+            {"key": key, "label": value["label"], "hint": value["hint"]}
+            for key, value in video_export.CODECS.items()
+        ],
+        "color_spaces": [
+            {"key": key, "label": value["label"], "hint": value["hint"]}
+            for key, value in video_export.COLOR_SPACES.items()
+        ],
+        "performances": [
+            {"key": key, "label": value["label"], "hint": value["hint"]}
+            for key, value in video_export.PERFORMANCE_PROFILES.items()
         ],
     }
 
@@ -223,10 +263,21 @@ def _prune_preview_cache(directory: Path) -> None:
             pass
 
 
-def _preview_frame(request: Request, media_path: Path, at_s: float, width: int, height: int) -> bytes | None:
-    """取真实画面当预览背景；按「媒体 + mtime + 时间点」缓存成 PNG。
+def _preview_frame(
+    request: Request,
+    media_path: Path,
+    at_s: float,
+    width: int,
+    height: int,
+    *,
+    src_w: int = 0,
+    src_h: int = 0,
+    fit_mode: str = "cover",
+    tonemap_hdr: bool = False,
+) -> bytes | None:
+    """取真实画面当预览背景；按「媒体 + mtime + 时间点 + 构图/色彩」缓存成 PNG。
 
-    预览必须让人一眼看出字在真实画面上够不够清楚，纯色背景判断不了。
+    预览必须让人一眼看出字在真实画面上够不够清楚，同时与成片保持同一画幅构图与色彩映射。
     """
     try:
         stat = media_path.stat()
@@ -238,7 +289,7 @@ def _preview_frame(request: Request, media_path: Path, at_s: float, width: int, 
     except OSError:
         return None
     key = hashlib.sha1(
-        f"{media_path}|{stat.st_mtime_ns}|{stat.st_size}|{at_s:.2f}|{width}x{height}".encode("utf-8")
+        f"{media_path}|{stat.st_mtime_ns}|{stat.st_size}|{at_s:.2f}|{width}x{height}|{fit_mode}|{int(tonemap_hdr)}".encode("utf-8")
     ).hexdigest()[:20]
     cached = cache_dir / f"{key}.png"
     if cached.is_file() and cached.stat().st_size > 1024:
@@ -247,9 +298,16 @@ def _preview_frame(request: Request, media_path: Path, at_s: float, width: int, 
         except OSError:
             return None
     part = cache_dir / f".{key}.part.png"
-    video_filter = (
-        f"scale={width}:{height}:force_original_aspect_ratio=increase,"
-        f"crop={width}:{height}"
+    fc = video_export.compose_video_filter(
+        "0:v",
+        "v",
+        src_w=src_w or width,
+        src_h=src_h or height,
+        dst_w=width,
+        dst_h=height,
+        fit_mode=fit_mode,
+        tonemap_hdr=tonemap_hdr,
+        ensure_yuv420p=False,
     )
     try:
         result = run_command(
@@ -257,7 +315,9 @@ def _preview_frame(request: Request, media_path: Path, at_s: float, width: int, 
                 ffmpeg_bin(), "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
                 "-ss", f"{max(0.0, at_s):.3f}",
                 "-i", str(media_path),
-                "-frames:v", "1", "-vf", video_filter,
+                "-filter_complex", fc,
+                "-map", "[v]",
+                "-frames:v", "1",
                 "-f", "image2", str(part),
             ],
             timeout=25,
@@ -352,7 +412,20 @@ def export_style_preview(
                     if str(cue.text or "").strip():
                         at = max(0.0, cue.start + min(0.6, max(0.0, cue.end - cue.start) / 2))
                         break
-            background = _preview_frame(request, info.path, float(at), payload.width, payload.height)
+            tonemap = bool(
+                getattr(info, "is_hdr", False) and payload.color_space in {"auto", "bt709"}
+            )
+            background = _preview_frame(
+                request,
+                info.path,
+                float(at),
+                payload.width,
+                payload.height,
+                src_w=int(info.video_width or 0),
+                src_h=int(info.video_height or 0),
+                fit_mode=payload.fit_mode,
+                tonemap_hdr=tonemap,
+            )
     try:
         png = video_export.render_preview(
             style,
@@ -425,13 +498,16 @@ async def create_export(
             plan.clip["label"],
         )
     log.info(
-        "成片导出任务 | job=%s | media=%s | mode=%s | track=%s | %sp | %s | out=%s",
+        "成片导出任务 | job=%s | media=%s | mode=%s | track=%s | %s | %s | %s | %s | cpu=%s | out=%s",
         job.id,
         info.name,
         payload.mode,
         payload.track,
+        payload.aspect,
         payload.resolution,
         payload.preset,
+        payload.codec,
+        payload.performance,
         out_dir,
     )
     if plan.chapters:
