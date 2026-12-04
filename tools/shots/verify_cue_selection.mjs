@@ -91,6 +91,70 @@ const EVAL = String.raw`
     await sleep(220);
     out.block = { bar: Boolean(bar()), range: range(), selected: selected() };
 
+    // 5) 播放头正压在字幕条左端时，仍可直接拖动左端（不被播放头抢走），且默认自动弹出选区条
+    document.querySelector('.row[data-i="0"]').click();
+    await sleep(260); // 播放头落在 0.42s（压在 0.4s 左端 ±8px 内）
+    const dragLaneY = rect.bottom - 10;
+    const xStart = rect.left + (0.4 / duration) * rect.width;
+    const xTarget = rect.left + (0.15 / duration) * rect.width;
+    const dragBase = { bubbles: true, cancelable: true, button: 0, clientY: dragLaneY, pointerId: 2, pointerType: 'mouse' };
+    wrap.dispatchEvent(new PointerEvent('pointerdown', { ...dragBase, clientX: xStart }));
+    await sleep(80);
+    wrap.dispatchEvent(new PointerEvent('pointermove', { ...dragBase, clientX: xTarget }));
+    await sleep(80);
+    wrap.dispatchEvent(new PointerEvent('pointerup', { ...dragBase, clientX: xTarget }));
+    await sleep(360);
+    const row0Start = () => document.querySelector('.row[data-i="0"] .c-t')?.textContent.trim() ?? '';
+    out.dragWithPlayhead = {
+      start: row0Start(),
+      bar: Boolean(bar()),
+      range: range(),
+    };
+
+    // 6) 关闭「拖完字幕条后自动弹出选区工具条」后，再拖一次不应自动弹出
+    [...document.querySelectorAll('.sb-item')].pop()?.click();
+    await waitFor(() => document.querySelector('#set-tab-appearance'));
+    document.querySelector('#set-tab-appearance')?.click();
+    await sleep(250);
+    const toggle = document.querySelector('button[aria-label="拖完字幕条后自动弹出选区工具条"]');
+    const wasChecked = toggle?.getAttribute('aria-checked');
+    toggle?.click();
+    await sleep(150);
+    const afterToggle = toggle?.getAttribute('aria-checked');
+    // 回到核对台（⌘3）
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '3', code: 'Digit3', metaKey: true, bubbles: true, cancelable: true }));
+    await waitFor(() => document.querySelector('.wave-wrap'));
+    await sleep(250);
+    const rect2 = document.querySelector('.wave-wrap').getBoundingClientRect();
+    const xFrom2 = rect2.left + (0.15 / duration) * rect2.width;
+    const xTo2 = rect2.left + (0.25 / duration) * rect2.width;
+    const dragBase2 = { bubbles: true, cancelable: true, button: 0, clientY: rect2.bottom - 10, pointerId: 3, pointerType: 'mouse' };
+    document.querySelector('.wave-wrap').dispatchEvent(new PointerEvent('pointerdown', { ...dragBase2, clientX: xFrom2 }));
+    await sleep(80);
+    document.querySelector('.wave-wrap').dispatchEvent(new PointerEvent('pointermove', { ...dragBase2, clientX: xTo2 }));
+    await sleep(80);
+    document.querySelector('.wave-wrap').dispatchEvent(new PointerEvent('pointerup', { ...dragBase2, clientX: xTo2 }));
+    await sleep(360);
+    out.dragAutoOff = {
+      wasChecked,
+      afterToggle,
+      start: row0Start(),
+      bar: Boolean(bar()),
+    };
+
+    // 7) 波形主体（非底部轨道）的播放头位置仍可正常擦洗播放头
+    const timeText = () => document.querySelector('.tp-time')?.textContent.trim() ?? '';
+    const xScrub0 = rect2.left + (0.42 / duration) * rect2.width;
+    const xScrub1 = rect2.left + (1.0 / duration) * rect2.width;
+    const scrubBase = { bubbles: true, cancelable: true, button: 0, clientY: rect2.top + 35, pointerId: 4, pointerType: 'mouse' };
+    document.querySelector('.wave-wrap').dispatchEvent(new PointerEvent('pointerdown', { ...scrubBase, clientX: xScrub0 }));
+    await sleep(80);
+    document.querySelector('.wave-wrap').dispatchEvent(new PointerEvent('pointermove', { ...scrubBase, clientX: xScrub1 }));
+    await sleep(80);
+    document.querySelector('.wave-wrap').dispatchEvent(new PointerEvent('pointerup', { ...scrubBase, clientX: xScrub1 }));
+    await sleep(200);
+    out.playheadScrub = { time: timeText() };
+
     return JSON.stringify(out);
   })()
 `;
@@ -179,6 +243,33 @@ function main() {
 
   check('纯单击底部字幕块也写入选区', data.block?.bar === true);
   check('底部块选区是精确 start→end', data.block?.range === EXPECT.third, data.block?.range);
+
+  check(
+    '播放头压在左端时仍可直接拖左端',
+    data.dragWithPlayhead?.start === '00:00.150',
+    data.dragWithPlayhead?.start,
+  );
+  check('拖完字幕条默认自动弹出选区工具条', data.dragWithPlayhead?.bar === true);
+  check(
+    '自动选区条显示更新后的时间范围',
+    data.dragWithPlayhead?.range === '00:00.150 → 00:01.600',
+    data.dragWithPlayhead?.range,
+  );
+  check(
+    '设置开关默认开启且可关闭',
+    data.dragAutoOff?.wasChecked === 'true' && data.dragAutoOff?.afterToggle === 'false',
+    JSON.stringify(data.dragAutoOff),
+  );
+  check(
+    '关闭开关后拖完字幕条不自动弹出选区条',
+    data.dragAutoOff?.start === '00:00.250' && data.dragAutoOff?.bar === false,
+    JSON.stringify(data.dragAutoOff),
+  );
+  check(
+    '波形主体内播放头擦洗仍正常',
+    data.playheadScrub?.time?.includes('00:01.'),
+    data.playheadScrub?.time,
+  );
 
   const shot = path.join(BASE, 'cue-selection.png');
   if (fs.existsSync(shot)) console.log(`\n截图：${shot}`);

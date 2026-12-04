@@ -12,6 +12,7 @@ import {
   neighborBounds,
   planCueDrag,
   rangeSelection,
+  waveHitZone,
 } from '../renderer/src/lib/selection.ts';
 
 function cue(start, end, text = '') {
@@ -355,4 +356,19 @@ test('isContiguous：去重后逐项 +1 才算连续', () => {
   assert.equal(isContiguous([0, 2]), false);
   assert.equal(isContiguous([1]), false);
   assert.equal(isContiguous([]), false);
+});
+
+test('waveHitZone：底部字幕轨道优先于播放头热区，刻度条始终优先', () => {
+  const zones = { rulerH: 17, laneH: 17, resizeH: 6, playheadGrab: 8 };
+  const h = 80; // laneTop = 80 - 6 - 17 = 57
+  // 刻度条即使不在播放头上也命中 ruler
+  assert.equal(waveHitZone({ x: 100, y: 10, h }, 200, zones), 'ruler');
+  // 底部字幕轨道即使正压在播放头上（x === playheadX）也必须命中 lane
+  assert.equal(waveHitZone({ x: 200, y: 65, h }, 200, zones), 'lane');
+  assert.equal(waveHitZone({ x: 204, y: 57, h }, 200, zones), 'lane');
+  // 波形主体内在播放头 ±8px 内命中 playhead
+  assert.equal(waveHitZone({ x: 200, y: 35, h }, 200, zones), 'playhead');
+  assert.equal(waveHitZone({ x: 208, y: 35, h }, 200, zones), 'playhead');
+  // 波形主体其余位置命中 wave
+  assert.equal(waveHitZone({ x: 209, y: 35, h }, 200, zones), 'wave');
 });

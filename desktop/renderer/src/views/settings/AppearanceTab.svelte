@@ -12,6 +12,7 @@
   import ChapterNaming from '../../components/settings/appearance/ChapterNaming.svelte';
   import CueFontPicker from '../../components/settings/appearance/CueFontPicker.svelte';
   import PalettePicker from '../../components/settings/appearance/PalettePicker.svelte';
+  import ReviewInteractionPrefs from '../../components/settings/appearance/ReviewInteractionPrefs.svelte';
   import TtsPrefList from '../../components/settings/appearance/TtsPrefList.svelte';
   import { app } from '../../lib/store.svelte';
   import {
@@ -75,6 +76,13 @@
     caption="把时刻点补成区间、或框选一段设为章节时，按片中顺序自动起名。自己起过名字的章节不会被改。"
   >
     <ChapterNaming />
+  </SettingsSection>
+
+  <SettingsSection
+    title="核对台交互"
+    caption="自定义核对台时间轴拖动后的默认反馈，修改后立即生效。"
+  >
+    <ReviewInteractionPrefs />
   </SettingsSection>
 
   <SettingsSection

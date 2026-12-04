@@ -73,7 +73,9 @@
     mergeTargetsFor,
     rangeSelection,
     stepSelection,
+    waveHitZone,
   } from '../lib/selection';
+  import { reviewDragPrefs } from '../lib/reviewDragPrefs.svelte';
   import {
     captionLinesAt,
     cueDisplayText,
@@ -190,6 +192,7 @@
   const RESIZE_H = 6; // 最底部的波形高度把手
   const EDGE = 6; // 字幕块左右端的抓取宽度（px）
   const PLAYHEAD_GRAB = 8; // 播放头两侧的抓取宽度（px）
+  const HIT_ZONES = { rulerH: RULER_H, laneH: LANE_H, resizeH: RESIZE_H, playheadGrab: PLAYHEAD_GRAB };
   const CLICK_SLOP = 4; // 按下后移动超过它才算框选，否则算单击跳转
 
   // 光标与高亮（悬停/拖动的字幕块用 key 标识，双语同区间的两行算同一块）
@@ -950,23 +953,23 @@
       seek(drag.start + 0.02);
       return;
     }
-    const changes = drag.indices.map((index) => ({
-      index,
-      start: drag.curStart as number,
-      end: drag.curEnd as number,
-    }));
-    void applyCueTimes(changes);
+    const start = drag.curStart as number;
+    const end = drag.curEnd as number;
+    laneSelection = [`${start}:${end}`];
+    if (reviewDragPrefs.selectAfterDrag && end > start) selection = { start, end };
+    void applyCueTimes(drag.indices.map((index) => ({ index, start, end })));
   }
 
   function updateHover(e: PointerEvent) {
     if (!waveWrap) return;
     const pt = wavePoint(e);
-    if (pt.y <= RULER_H + 1 || Math.abs(pt.x - xOf(play.time)) <= PLAYHEAD_GRAB) {
+    const zone = waveHitZone(pt, xOf(play.time), HIT_ZONES);
+    if (zone === 'ruler' || zone === 'playhead') {
       if (hoverKey) hoverKey = '';
       waveCursor = 'ew-resize';
       return;
     }
-    if (pt.y >= pt.h - RESIZE_H - LANE_H) {
+    if (zone === 'lane') {
       const block = cueBlockAtX(app.cues, pt.x, xOf);
       if (!block) {
         if (hoverKey) hoverKey = '';
@@ -1011,20 +1014,15 @@
       return;
     }
 
-    // 1) 顶部刻度条：专属擦洗带，拖它就只移动播放头，永远不会变成框选
-    if (pt.y <= RULER_H + 1) {
+    const zone = waveHitZone(pt, xOf(play.time), HIT_ZONES);
+    // 1) 顶部刻度条与波形主体的播放头 ±8px：专属擦洗区（底部字幕轨道优先，不被播放头拦截）
+    if (zone === 'ruler' || zone === 'playhead') {
       beginPlayhead(t, e.clientX);
       return;
     }
 
-    // 2) 播放头两侧 8px：随时抓得住（不用精确点到 1px 的线）
-    if (Math.abs(pt.x - xOf(play.time)) <= PLAYHEAD_GRAB) {
-      beginPlayhead(t, e.clientX);
-      return;
-    }
-
-    // 3) 底部字幕轨道：拖块体移动整句，拖两端改时间戳
-    if (pt.y >= pt.h - RESIZE_H - LANE_H) {
+    // 2) 底部字幕轨道：拖块体移动整句，拖两端改时间戳
+    if (zone === 'lane') {
       const block = cueBlockAtX(app.cues, pt.x, xOf);
       if (block) {
         // ⌘ 单击 = 多选（再按一次取消）；⇧ 单击 = 从锚点连选。
