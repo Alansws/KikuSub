@@ -20,6 +20,7 @@ from pathlib import Path
 
 from core.chapters import ChapterMark, load_marks, normalize_marks, save_marks
 from core.review_bookmark import load_bookmark, normalize_bookmark, save_bookmark
+from core.sensitive import MODE_SENSITIVE, MODE_STANDARD, load_mode, normalize_mode, save_mode
 from core.i18n import rebase_punctuation_base, remap_track
 from core.subtitles import SubtitleCue, join_cue_texts
 from core.textio import write_text_atomic
@@ -277,7 +278,128 @@ class Session:
     bookmark: dict = field(default_factory=dict)
     # 断点边车的落盘目录。空串 = 还没绑定媒体，不写盘。
     bookmark_dir: str = ""
+    # 工作区单调递增总版本号与分域子版本号：供附着模式 GUI 轻量轮询增量同步。
+    workspace_revision: int = 0
+    cues_rev: int = 0
+    translations_rev: int = 0
+    qa_rev: int = 0
+    chapters_rev: int = 0
+    glossary_rev: int = 0
+    alt_rev: int = 0
+    # 最近一次外部 CLI / Agent 写入活动态：{source, label, at, focus_index, focus_time}
+    agent_activity: dict | None = None
+    # 项目级安全模式（standard | sensitive），按媒体指纹落盘记忆。
+    mode: str = MODE_STANDARD
+    mode_remembered: bool = False
+    mode_dir: str = ""
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
+
+    # -- 工作区版本号 / 活动态 / 安全模式 -----------------------------------
+
+    def bump(self, *domains: str) -> int:
+        """递增工作区总版本号及指定域子版本号。所有写操作均应经过这里。"""
+        with self.lock:
+            self.workspace_revision += 1
+            for domain in domains:
+                if domain == "cues":
+                    self.cues_rev += 1
+                elif domain == "translations":
+                    self.translations_rev += 1
+                elif domain == "qa":
+                    self.qa_rev += 1
+                elif domain == "chapters":
+                    self.chapters_rev += 1
+                elif domain == "glossary":
+                    self.glossary_rev += 1
+                elif domain == "alt":
+                    self.alt_rev += 1
+            self.updated_at = time.time()
+            return self.workspace_revision
+
+    def revisions(self) -> dict[str, int]:
+        with self.lock:
+            return {
+                "workspace": self.workspace_revision,
+                "cues": self.cues_rev,
+                "translations": self.translations_rev,
+                "qa": self.qa_rev,
+                "chapters": self.chapters_rev,
+                "glossary": self.glossary_rev,
+                "alt": self.alt_rev,
+            }
+
+    def note_activity(
+        self,
+        *,
+        source: str,
+        label: str,
+        focus_index: int | None = None,
+        focus_time: float | None = None,
+    ) -> dict:
+        """记录外部 CLI / Agent 的最近一次有效写操作，供 GUI 展示轻量动态。"""
+        with self.lock:
+            item = {
+                "source": str(source or "cli").strip()[:32] or "cli",
+                "label": str(label or "").strip()[:120] or "外部操作",
+                "at": round(time.time(), 3),
+                "focus_index": int(focus_index) if focus_index is not None else None,
+                "focus_time": round(float(focus_time), 3) if focus_time is not None else None,
+            }
+            self.agent_activity = item
+            self.updated_at = time.time()
+            return dict(item)
+
+    def sync_mode(
+        self,
+        *,
+        media_path: str,
+        output_dir: str | Path,
+        restore: bool = True,
+    ) -> str:
+        """绑定媒体时同步安全模式：从边车恢复该影片记忆的 standard / sensitive。"""
+        with self.lock:
+            self.mode_dir = str(output_dir or "")
+            self.media_path = str(media_path or self.media_path)
+            if restore and self.media_path and output_dir:
+                saved = load_mode(output_dir, self.media_path)
+                self.mode = saved["mode"]
+                self.mode_remembered = bool(saved["remembered"])
+            else:
+                self.mode = MODE_STANDARD
+                self.mode_remembered = False
+            self.updated_at = time.time()
+            return self.mode
+
+    def set_mode(
+        self,
+        mode: str,
+        *,
+        remember: bool = True,
+        output_dir: str | Path = "",
+    ) -> dict:
+        """切换安全模式；remember=True 且已绑定媒体时按指纹落盘记忆。"""
+        normalized = normalize_mode(mode, strict=True)
+        with self.lock:
+            target_dir = str(output_dir or self.mode_dir or "")
+            if target_dir:
+                self.mode_dir = target_dir
+            self.mode = normalized
+            if remember and self.media_path and target_dir:
+                saved_path = save_mode(target_dir, self.media_path, normalized)
+                self.mode_remembered = saved_path is not None
+            elif not remember:
+                self.mode_remembered = False
+            self.bump()
+            return self.mode_state()
+
+    def mode_state(self) -> dict:
+        with self.lock:
+            return {
+                "mode": self.mode,
+                "sensitive": self.mode == MODE_SENSITIVE,
+                "remembered": self.mode_remembered,
+                "media_path": self.media_path,
+            }
 
     # -- 历史 ---------------------------------------------------------------
 
@@ -369,13 +491,16 @@ class Session:
 
             payload = self.qa_payload or empty_audit_payload(Path(self.media_path).name)
             write_audit_payload(self.media_path, payload)
-        self.updated_at = time.time()
+        self.bump("cues", "translations", "qa", "chapters")
 
-    def set_qa_payload(self, payload: str | None) -> None:
+    def set_qa_payload(self, payload: str | None, *, bump: bool = False) -> None:
         """更新质检队列缓存（读盘 / 动作后都走这里）。"""
         with self.lock:
             self.qa_payload = str(payload or "")
-            self.updated_at = time.time()
+            if bump:
+                self.bump("qa")
+            else:
+                self.updated_at = time.time()
 
     def set_client_state(
         self,
@@ -416,6 +541,7 @@ class Session:
                 self.ai_draft = copy.deepcopy(ai_draft)
             if record:
                 self._record(label, coalesce=coalesce)
+                self.bump()
             else:
                 self.updated_at = time.time()
 
@@ -545,6 +671,7 @@ class Session:
         with self.lock:
             self._ensure_baseline()
             previous = self.review_cues
+            had_translations = bool(self.translations)
             self.review_cues = _copy(cues)
             if source is not None:
                 self.review_source = dict(source)
@@ -557,8 +684,10 @@ class Session:
             rebased = self.rebase_translation_base()
             if record:
                 self._record(label)
+            if had_translations or self.translations:
+                self.bump("cues", "translations")
             else:
-                self.updated_at = time.time()
+                self.bump("cues")
             return rebased
 
     def replace_range(
@@ -608,8 +737,11 @@ class Session:
                 self._drop_translation_undo()
             if record and changed:
                 self._record(label)
-            elif changed:
-                self.updated_at = time.time()
+            if changed:
+                if shifted or dropped or self.translations:
+                    self.bump("cues", "translations")
+                else:
+                    self.bump("cues")
             return {
                 "from": start,
                 "to": end,
@@ -744,6 +876,10 @@ class Session:
             self.review_cues[index] = SubtitleCue(start=start, end=end, text=text)
             rebased = self.rebase_translation_base()
             self._record(label or f"修改第 {index + 1} 条")
+            if self.translations:
+                self.bump("cues", "translations")
+            else:
+                self.bump("cues")
             return rebased
 
     def delete_cue(self, index: int, label: str = "") -> bool:
@@ -756,6 +892,10 @@ class Session:
             self._remove_translation_at(index)
             self._drop_translation_undo()
             self._record(label or f"删除第 {index + 1} 条")
+            if self.translations:
+                self.bump("cues", "translations")
+            else:
+                self.bump("cues")
             return True
 
     def delete_cues(self, indices: list[int], label: str = "") -> int:
@@ -774,6 +914,10 @@ class Session:
             self._drop_translation_undo()
             text = label or f"删除选中的 {len(valid)} 条字幕"
             self._record(text)
+            if self.translations:
+                self.bump("cues", "translations")
+            else:
+                self.bump("cues")
             return len(valid)
 
     def insert_cue(
@@ -806,6 +950,10 @@ class Session:
                     track.base[index] = str(item.get("base", track.texts[index]))
             self._drop_translation_undo()
             self._record(label or f"插入第 {index + 1} 条")
+            if self.translations:
+                self.bump("cues", "translations")
+            else:
+                self.bump("cues")
             return True
 
     def split_cue(self, index: int, at: float, min_duration: float = 0.05) -> int:
@@ -837,6 +985,10 @@ class Session:
                 track.base.insert(index + 1, base)
             self._drop_translation_undo()
             self._record(f"切割第 {index + 1} 条字幕")
+            if self.translations:
+                self.bump("cues", "translations")
+            else:
+                self.bump("cues")
             return index + 1
 
     def merge_cues(self, indices: list[int]) -> int:
@@ -870,11 +1022,16 @@ class Session:
                 track.base[first:last + 1] = [join_cue_texts(bases)]
             self._drop_translation_undo()
             self._record(f"合并 {count} 条字幕")
+            if self.translations:
+                self.bump("cues", "translations")
+            else:
+                self.bump("cues")
             return first
 
     def clear_review(self, label: str = "清空全部字幕") -> None:
         with self.lock:
             self._ensure_baseline()
+            had_translations = bool(self.translations)
             self.review_cues = []
             # 字幕清空后旧来源（哪次转写 / 哪个导入文件）已经无意义；
             # 检查器不该继续展示那份报告或参数。
@@ -882,6 +1039,10 @@ class Session:
             self.translations.clear()
             self.translation_undo.clear()
             self._record(label)
+            if had_translations:
+                self.bump("cues", "translations")
+            else:
+                self.bump("cues")
 
     def reset_for_media(self) -> None:
         """换片：清空上一部片的所有字幕、译文、历史与来源，绝不串片。
@@ -901,9 +1062,11 @@ class Session:
             self.ai_draft = {}
             self.chapters = []
             self.bookmark = {}
+            self.mode = MODE_STANDARD
+            self.mode_remembered = False
             self.history = []
             self.history_cursor = -1
-            self.updated_at = time.time()
+            self.bump("cues", "translations", "qa", "chapters", "glossary", "alt")
 
     # -- 章节标记 -----------------------------------------------------------
 
@@ -958,6 +1121,7 @@ class Session:
             text = (label or "编辑章节标记").strip()[:120] or "编辑章节标记"
             self._record(text)
             self._persist_chapters()
+            self.bump("chapters")
             return _copy_chapters(self.chapters)
 
     def _persist_chapters(self) -> None:
@@ -1010,6 +1174,7 @@ class Session:
             text = (label or "设置校对断点").strip()[:120] or "设置校对断点"
             self._record(text)
             self._persist_bookmark()
+            self.bump("cues")
             return copy.deepcopy(self.bookmark)
 
     def _persist_bookmark(self) -> None:
@@ -1106,7 +1271,7 @@ class Session:
                 except OSError:
                     # 落盘失败不能影响本次转写结果：内存里仍然可用，下次转写会再写。
                     pass
-            self.updated_at = time.time()
+            self.bump("alt")
             return alt
 
     def clear_alt_review(
@@ -1127,7 +1292,10 @@ class Session:
                         target.unlink()
                 except OSError:
                     pass
-            self.updated_at = time.time()
+            if existed:
+                self.bump("alt")
+            else:
+                self.updated_at = time.time()
             return existed
 
     def alt_review_summary(self) -> dict:
@@ -1170,8 +1338,7 @@ class Session:
             self.translations[track.lang] = track
             if record:
                 self._record(label)
-            else:
-                self.updated_at = time.time()
+            self.bump("translations")
 
     def undo_translation(self, lang: str) -> bool:
         """把该语种退回到上一版译文；这次退回本身也记一步，⌘Z 可再回来。"""
@@ -1184,6 +1351,7 @@ class Session:
             if not stack:
                 self.translation_undo.pop(lang, None)
             self._record(f"撤回上一版 {lang} 译文")
+            self.bump("translations")
             return True
 
     def patch_translation(self, lang: str, index: int, text: str, label: str = "") -> bool:
@@ -1210,6 +1378,7 @@ class Session:
             if 0 <= index < len(self.review_cues):
                 track.base[index] = self.review_cues[index].text
             self._record(label or f"修改 {lang} 译文第 {index + 1} 条")
+            self.bump("translations")
             return True
 
     def drop_translation(self, lang: str, label: str = "", *, record: bool = True) -> bool:
@@ -1222,8 +1391,7 @@ class Session:
             self.translation_undo.pop(lang, None)
             if record:
                 self._record(label or f"删除 {lang} 译文")
-            else:
-                self.updated_at = time.time()
+            self.bump("translations")
             return True
 
     def stale_translation(self, lang: str) -> list[int]:

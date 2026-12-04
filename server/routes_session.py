@@ -11,8 +11,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from core.audit import load_audit_payload
+from core.sensitive import MODE_SENSITIVE, normalize_mode
 
-from .deps import get_session
+from .deps import get_session, note_actor_activity
 from .security import require_token
 from .sessions import Session
 
@@ -23,6 +24,11 @@ class BindRequest(BaseModel):
     media_id: str
 
 
+class ModeRequest(BaseModel):
+    mode: str
+    remember: bool = True
+
+
 @router.get("/api/session")
 def read_session(request: Request, session: Session = Depends(get_session)) -> dict:
     media = None
@@ -31,6 +37,7 @@ def read_session(request: Request, session: Session = Depends(get_session)) -> d
             media = request.app.state.media.get(session.media_id).to_dict()
         except Exception:
             media = None
+    revs = session.revisions()
     return {
         "id": session.id,
         "media": media,
@@ -42,6 +49,75 @@ def read_session(request: Request, session: Session = Depends(get_session)) -> d
         "export_ui": dict(session.export_ui),
         "ai_draft": dict(session.ai_draft),
         "bookmark": session.bookmark_state(),
+        "mode": session.mode,
+        "sensitive": session.mode == MODE_SENSITIVE,
+        "workspace_revision": revs["workspace"],
+        "revisions": revs,
+        "agent_activity": dict(session.agent_activity) if session.agent_activity else None,
+    }
+
+
+@router.get("/api/workspace/status")
+def workspace_status(request: Request, session: Session = Depends(get_session)) -> dict:
+    """极轻量工作区同步状态：返回版本号、活跃任务、安全模式与最近一次 Agent 动态。"""
+    active = request.app.state.jobs.active()
+    active_job = None
+    if active is not None:
+        active_job = {
+            "id": active.id,
+            "kind": active.kind,
+            "status": active.status,
+            "percent": active.percent,
+            "stage": active.stage,
+        }
+    revs = session.revisions()
+    return {
+        "session_id": session.id,
+        "media_id": session.media_id,
+        "workspace_revision": revs["workspace"],
+        "revisions": revs,
+        "cue_count": len(session.review_cues),
+        "can_undo": session.can_undo,
+        "can_redo": session.can_redo,
+        "undo_label": session.undo_label(),
+        "redo_label": session.redo_label(),
+        "mode": session.mode,
+        "sensitive": session.mode == MODE_SENSITIVE,
+        "active_job": active_job,
+        "agent_activity": dict(session.agent_activity) if session.agent_activity else None,
+    }
+
+
+@router.get("/api/session/mode")
+def read_session_mode(session: Session = Depends(get_session)) -> dict:
+    """查询当前会话的安全模式（standard / sensitive）。"""
+    return {
+        **session.mode_state(),
+        "workspace_revision": session.workspace_revision,
+    }
+
+
+@router.post("/api/session/mode")
+def update_session_mode(
+    payload: ModeRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """切换当前会话的安全模式；remember=True 时按媒体指纹落盘记忆。"""
+    try:
+        normalized = normalize_mode(payload.mode, strict=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    state = session.set_mode(
+        normalized,
+        remember=bool(payload.remember),
+        output_dir=request.app.state.config.output_dir,
+    )
+    label = "切换安全模式：敏感隔离" if normalized == MODE_SENSITIVE else "切换安全模式：常规模式"
+    note_actor_activity(request, session, label)
+    return {
+        **state,
+        "workspace_revision": session.workspace_revision,
     }
 
 
@@ -76,10 +152,18 @@ def bind_media(payload: BindRequest, request: Request, session: Session = Depend
         media_path=session.media_path,
         output_dir=request.app.state.config.output_dir,
     )
+    # 安全模式按媒体指纹记忆：敏感片再次打开自动保持 sensitive，防止误退回 standard。
+    session.sync_mode(
+        media_path=session.media_path,
+        output_dir=request.app.state.config.output_dir,
+    )
+    note_actor_activity(request, session, f"打开媒体：{info.name}")
     return {
         "id": session.id,
         "media": info.to_dict(),
         "review_cleared": changed,
         "alt_review": session.alt_review_summary(),
         "bookmark": session.bookmark_state(),
+        "mode": session.mode,
+        "sensitive": session.mode == MODE_SENSITIVE,
     }

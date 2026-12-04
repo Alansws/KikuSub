@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 from core import glossary as glossary_store
 
-from .deps import get_session
+from .deps import get_session, note_actor_activity
 from .security import require_token
 from .sessions import Session
 
@@ -58,4 +58,6 @@ def save_glossary(
     raw = [item.model_dump() for item in payload.entries]
     glossary_store.save_glossary(_output_dir(request), session.media_path, raw)
     saved = glossary_store.load_glossary(_output_dir(request), session.media_path)
+    session.bump("glossary")
+    note_actor_activity(request, session, f"更新专名词表（{len(saved)} 条）")
     return _payload(saved, session.media_path)

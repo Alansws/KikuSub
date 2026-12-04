@@ -14,7 +14,7 @@ import logging
 import time
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import ai_gap
@@ -23,7 +23,7 @@ from core.ass import ass_to_bilingual
 from core.i18n import merge_translation_texts, pending_indices
 from core.subtitles import SubtitleCue, align_translation_texts, cues_from_subtitle_file, split_bilingual_cues
 
-from .deps import get_session
+from .deps import get_session, note_actor_activity
 from .security import require_token
 from .sessions import Session, TranslationTrack
 
@@ -264,6 +264,7 @@ def _commit_merged(
 @router.post("/api/translations", status_code=201)
 def apply_translation(
     payload: ApplyTranslationRequest,
+    request: Request,
     session: Session = Depends(get_session),
 ) -> dict:
     """应用一版译文。
@@ -349,6 +350,7 @@ def apply_translation(
     result.update({"applied": len(updates), "changed": len(changed), "kept_empty": kept})
     if partial:
         result.update({"partial": True, "range": {"from": first, "to": last}})
+    note_actor_activity(request, session, label)
     return result
 
 
@@ -453,11 +455,20 @@ def patch_translation(
     lang: str,
     index: int,
     payload: PatchTextRequest,
+    request: Request,
     session: Session = Depends(get_session),
 ) -> dict:
     """改某一条译文。核对台「译文 / 双语」模式下直接编辑走这里。"""
     if not session.patch_translation(lang, index, payload.text):
         raise HTTPException(status_code=404, detail="没有这条译文（语种或下标不对）")
+    focus_time = session.review_cues[index].start if 0 <= index < len(session.review_cues) else None
+    note_actor_activity(
+        request,
+        session,
+        f"修改 {lang} 译文第 {index + 1} 条",
+        focus_index=index,
+        focus_time=focus_time,
+    )
     return track_payload(session, lang)
 
 

@@ -163,6 +163,21 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         elapsed = (time.perf_counter() - started) * 1000
         response.headers["X-Request-Id"] = req_id
         path = request.url.path
+        if (
+            request.method in {"POST", "PATCH", "PUT", "DELETE"}
+            and 200 <= response.status_code < 300
+            and path.startswith("/api/")
+            and not getattr(request.state, "activity_noted", False)
+        ):
+            actor = (request.headers.get("x-kikusub-actor") or "").strip().lower()
+            bound_session = getattr(request.state, "session", None)
+            if actor and bound_session is not None:
+                fallback_label = (
+                    (request.headers.get("x-kikusub-actor-label") or "").strip()
+                    or bound_session.undo_label()
+                    or f"{request.method} {path}"
+                )
+                bound_session.note_activity(source=actor, label=fallback_label)
         if path.startswith(("/api", "/media")):
             noisy = path.endswith("/peaks") or path.startswith("/media/")
             important = (

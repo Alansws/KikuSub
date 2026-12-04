@@ -33,7 +33,7 @@ from core.subtitles import (
 )
 from core.textio import next_available_path, write_text_atomic
 
-from .deps import get_session
+from .deps import get_session, note_actor_activity
 
 log = logging.getLogger(__name__)
 from .security import require_token
@@ -309,7 +309,11 @@ def list_cues(session: Session = Depends(get_session)) -> dict:
 
 
 @router.post("/api/cues")
-def replace_cues(payload: CueList, session: Session = Depends(get_session)) -> dict:
+def replace_cues(
+    payload: CueList,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
     """整表替换：导入 SRT、设为基线、追加局部转写都走这里。"""
     cues = []
     for item in payload.cues:
@@ -317,6 +321,7 @@ def replace_cues(payload: CueList, session: Session = Depends(get_session)) -> d
         cues.append(SubtitleCue(start=item.start, end=item.end, text=item.text))
     label = (payload.label or "").strip() or f"替换全部字幕（{len(cues)} 条）"
     rebased = session.replace_review(cues, label=label)
+    note_actor_activity(request, session, label)
     return _snapshot(session, rebased=rebased)
 
 
@@ -605,6 +610,7 @@ def replace_all(
 @router.post("/api/history/checkpoint")
 def history_checkpoint(
     payload: CheckpointRequest,
+    request: Request,
     session: Session = Depends(get_session),
 ) -> dict:
     """把导出设置 / AI 草稿并进统一工作区历史。
@@ -620,6 +626,8 @@ def history_checkpoint(
         coalesce=payload.coalesce,
         record=payload.record,
     )
+    if payload.record:
+        note_actor_activity(request, session, f"检查点：{label}")
     return _snapshot(session, include_client_state=True)
 
 
@@ -654,7 +662,11 @@ def cue_history_jump(
 
 
 @router.post("/api/cues/merge")
-def merge_cues(payload: MergeRequest, session: Session = Depends(get_session)) -> dict:
+def merge_cues(
+    payload: MergeRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
     """合并连续的多条字幕（双语时译文一起拼），一次历史。
 
     前端在音轨上框选两句后右键「合并这 N 句」走这里；时间轴取首尾，
@@ -663,20 +675,38 @@ def merge_cues(payload: MergeRequest, session: Session = Depends(get_session)) -
     index = session.merge_cues(payload.indices)
     if index < 0:
         raise HTTPException(status_code=422, detail="只能合并两条以上、下标连续的字幕")
+    focus_time = session.review_cues[index].start if 0 <= index < len(session.review_cues) else None
+    note_actor_activity(
+        request,
+        session,
+        session.undo_label() or f"合并第 {index + 1} 条附近字幕",
+        focus_index=index,
+        focus_time=focus_time,
+    )
     return {**_snapshot(session), "index": index}
 
 
 @router.post("/api/cues/delete")
-def delete_cues(payload: DeleteManyRequest, session: Session = Depends(get_session)) -> dict:
+def delete_cues(
+    payload: DeleteManyRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
     """批量删除（底部轨道 ⌘ 多选后按删除键）：一次历史、译文轨同步。"""
     removed = session.delete_cues(payload.indices)
     if not removed:
         raise HTTPException(status_code=422, detail="没有可删除的字幕")
+    note_actor_activity(request, session, f"删除 {removed} 条字幕")
     return {**_snapshot(session), "removed": removed}
 
 
 @router.post("/api/cues/{index}/split")
-def split_cue(index: int, payload: SplitRequest, session: Session = Depends(get_session)) -> dict:
+def split_cue(
+    index: int,
+    payload: SplitRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
     """在音频时间轴的当前位置把一条字幕切成两条；两段都保留完整原文。"""
     left = session.review_cues[index] if 0 <= index < len(session.review_cues) else None
     if left is None:
@@ -686,11 +716,23 @@ def split_cue(index: int, payload: SplitRequest, session: Session = Depends(get_
     new_index = session.split_cue(index, payload.at)
     if new_index < 0:
         raise HTTPException(status_code=422, detail="切割点太靠近字幕边缘，至少各留 0.05 秒")
+    note_actor_activity(
+        request,
+        session,
+        f"切割第 {index + 1} 条字幕",
+        focus_index=index,
+        focus_time=payload.at,
+    )
     return {**_snapshot(session), "index": index, "new_index": new_index}
 
 
 @router.patch("/api/cues/{index}")
-def patch_cue(index: int, payload: CuePatch, session: Session = Depends(get_session)) -> dict:
+def patch_cue(
+    index: int,
+    payload: CuePatch,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
     if not 0 <= index < len(session.review_cues):
         raise HTTPException(status_code=404, detail=f"第 {index + 1} 条不存在")
     current = session.review_cues[index]
@@ -708,19 +750,30 @@ def patch_cue(index: int, payload: CuePatch, session: Session = Depends(get_sess
         parts.append("时间")
     label = (payload.label or "").strip()[:120] or f"修改第 {index + 1} 条{'与'.join(parts)}"
     rebased = session.update_cue(index, start, end, text, label=label) or {}
+    note_actor_activity(request, session, label, focus_index=index, focus_time=start)
     return _snapshot(session, rebased=rebased)
 
 
 @router.delete("/api/cues/{index}")
-def delete_cue(index: int, session: Session = Depends(get_session)) -> dict:
+def delete_cue(
+    index: int,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
     """删除一条；同一位置的译文也一起删，后面的轨不会整体错位。"""
     if not session.delete_cue(index):
         raise HTTPException(status_code=404, detail=f"第 {index + 1} 条不存在")
+    note_actor_activity(request, session, f"删除第 {index + 1} 条", focus_index=index)
     return {**_snapshot(session), "removed": 1}
 
 
 @router.post("/api/cues/{index}/insert")
-def insert_cue(index: int, payload: InsertRequest, session: Session = Depends(get_session)) -> dict:
+def insert_cue(
+    index: int,
+    payload: InsertRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
     _validate(payload.start, payload.end)
     target = payload.index if payload.index >= 0 else index
     translations = {
@@ -736,22 +789,31 @@ def insert_cue(index: int, payload: InsertRequest, session: Session = Depends(ge
         translations=translations,
     ):
         raise HTTPException(status_code=422, detail=f"插入位置 {payload.index} 越界")
+    note_actor_activity(
+        request,
+        session,
+        payload.label or f"插入第 {target + 1} 条",
+        focus_index=target,
+        focus_time=payload.start,
+    )
     return {**_snapshot(session), "index": target}
 
 
 @router.post("/api/cues/undo")
-def undo(session: Session = Depends(get_session)) -> dict:
+def undo(request: Request, session: Session = Depends(get_session)) -> dict:
     label = session.undo()
     if label is None:
         raise HTTPException(status_code=409, detail="没有可撤回的操作")
+    note_actor_activity(request, session, f"撤回：{label}")
     return {**_snapshot(session, include_client_state=True), "undone": label}
 
 
 @router.post("/api/cues/redo")
-def redo(session: Session = Depends(get_session)) -> dict:
+def redo(request: Request, session: Session = Depends(get_session)) -> dict:
     label = session.redo()
     if label is None:
         raise HTTPException(status_code=409, detail="没有可重做的操作")
+    note_actor_activity(request, session, f"重做：{label}")
     return {**_snapshot(session, include_client_state=True), "redone": label}
 
 

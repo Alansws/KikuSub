@@ -35,7 +35,7 @@ from core import settings as settings_store
 from core.subtitles import cues_to_srt
 from core.textio import write_text_atomic
 
-from .deps import get_session, settings_path
+from .deps import get_session, note_actor_activity, settings_path
 from .jobs import JobConflict
 from .routes_cues import _media_stem, _snapshot
 from .security import require_token
@@ -1053,6 +1053,12 @@ def save_proposal(
     path = _path_for(request, session, kind, lang)
     path.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(path, proposals.dump_proposal(data))
+    session.bump()
+    note_actor_activity(
+        request,
+        session,
+        f"提交 AI {kind} 提案（{len(data.get('items') or [])} 条）",
+    )
     return {
         "path": str(path),
         "count": len(data.get("items") or []),
@@ -1078,6 +1084,9 @@ def delete_proposal(
             removed = True
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"删除提案失败：{exc}") from exc
+    if removed:
+        session.bump()
+        note_actor_activity(request, session, f"删除 AI {kind} 提案")
     return {"removed": removed, "path": str(path)}
 
 
@@ -1116,6 +1125,12 @@ def import_proposal(
     dest = _path_for(request, session, kind, lang)
     dest.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(dest, proposals.dump_proposal(data))
+    session.bump()
+    note_actor_activity(
+        request,
+        session,
+        f"导入 AI {kind} 提案（{len(data.get('items') or [])} 条）",
+    )
     return {
         "path": str(dest),
         "from": str(src),
@@ -1171,6 +1186,7 @@ def apply_proposal(
             else f"应用 AI 提案（{changed} 处）"
         )
         session.replace_review(new_cues, label=label)
+        note_actor_activity(request, session, label, focus_index=span[0] - 1)
 
     return {
         **_snapshot(session),

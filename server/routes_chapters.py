@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 
 from core import chapters as chapter_store
 
-from .deps import get_session
+from .deps import get_session, note_actor_activity
 from .security import require_token
 from .sessions import Session
 
@@ -102,11 +102,13 @@ def save_chapters(
             restore=False,
             duration=duration,
         )
+    label = payload.label or "编辑章节标记"
     session.set_chapters(
         [mark.model_dump() for mark in payload.marks],
-        label=payload.label or "编辑章节标记",
+        label=label,
         duration=duration,
     )
+    note_actor_activity(request, session, label)
     data = _payload(session, request)
     data.update(
         {

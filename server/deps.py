@@ -20,6 +20,8 @@ from .sessions import Session, SessionStore
 
 SESSION_COOKIE = "kikusub_sid"
 SESSION_HEADER = "x-kikusub-session"
+ACTOR_HEADER = "x-kikusub-actor"
+ACTOR_LABEL_HEADER = "x-kikusub-actor-label"
 
 
 def session_store(request: Request) -> SessionStore:
@@ -44,7 +46,37 @@ def get_session(request: Request, response: Response) -> Session:
             samesite="lax",
             path="/",
         )
+    # 供中间件在写操作完成后兜底记录外部 Actor 活动态
+    request.state.session = session
     return session
+
+
+def request_actor(request: Request) -> str:
+    """读取请求来源标识（例如 CLI 附带的 ``X-Kikusub-Actor: cli``）。"""
+    return (request.headers.get(ACTOR_HEADER) or "").strip().lower()
+
+
+def note_actor_activity(
+    request: Request,
+    session: Session,
+    label: str,
+    *,
+    focus_index: int | None = None,
+    focus_time: float | None = None,
+) -> dict | None:
+    """仅当请求携带外部 Actor 请求头时记录活动态，不干扰前端自身操作。"""
+    actor = request_actor(request)
+    if not actor:
+        return None
+    header_label = (request.headers.get(ACTOR_LABEL_HEADER) or "").strip()
+    effective_label = (label or header_label or "外部操作").strip()[:120]
+    request.state.activity_noted = True
+    return session.note_activity(
+        source=actor,
+        label=effective_label,
+        focus_index=focus_index,
+        focus_time=focus_time,
+    )
 
 
 def media_path(request: Request, session: Session) -> str:

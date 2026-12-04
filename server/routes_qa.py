@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from core import qa
 from core.audit import empty_audit_payload, load_audit_payload
 
-from .deps import get_session
+from .deps import get_session, note_actor_activity
 from .security import require_token
 from .sessions import Session
 
@@ -159,6 +159,14 @@ def post_qa_action(
             # 先只换字幕，不压历史；下面统一记一步，把字幕与质检状态放在同一条快照。
             session.replace_review(res.cues, label=label, record=False)
         session.record(label)
+        session.bump("qa")
+        focus_time = None
+        if isinstance(res.focus, dict) and res.focus.get("start") is not None:
+            try:
+                focus_time = float(res.focus["start"])
+            except (TypeError, ValueError):
+                focus_time = None
+        note_actor_activity(request, session, label, focus_time=focus_time)
 
     return {
         "ok": res.ok,

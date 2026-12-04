@@ -1374,7 +1374,7 @@ class JobManager:
             if apply != "replace_range" and getattr(request, "write_audit", False):
                 audit_payload = str(job_result.get("audit_payload") or "")
                 if audit_payload:
-                    session.set_qa_payload(audit_payload)
+                    session.set_qa_payload(audit_payload, bump=True)
             source = None
             if apply != "replace_range" and job is not None:
                 source = {
