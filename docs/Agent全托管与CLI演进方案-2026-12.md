@@ -1,6 +1,6 @@
 ---
 created: 2026-12-04 18:05
-updated: 2026-12-04 19:35
+updated: 2026-12-04 19:55
 status: active
 ---
 # Agent 全托管与 CLI 演进方案（2026-12）
@@ -21,7 +21,7 @@ status: active
 | **Phase 0** | GUI 实时同步底座、自动 Checkpoint 与安全模式开关    | 已完成 | 4 / 4 |     |
 | **Phase 1** | 全片三层防漏扫描与任意区间多模态探查原语                | 已完成 | 4 / 4 |     |
 | **Phase 2** | 迭代框选重识闭环、直接写入/应用与人工兜底交接             | 已完成 | 4 / 4 |     |
-| **Phase 3** | 敏感内容零泄露隔离、LM Studio 全模态/短批引擎与人工外带中转 | 待开始 | 0 / 5 |     |
+| **Phase 3** | 敏感内容零泄露隔离、LM Studio 全模态/短批引擎与人工外带中转 | 已完成 | 5 / 5 |     |
 | **Phase 4** | 全功能 CLI 补齐（媒体导入、转写、章节、词表、导出）        | 待开始 | 0 / 4 |     |
 | **Phase 5** | 全流程 Agent Skill 升级与双模式端到端验收         | 待开始 | 0 / 3 |     |
 
@@ -270,7 +270,7 @@ Step C：最小人工交接
 ### Phase 3：敏感内容零泄露隔离、LM Studio 全模态/短批引擎与人工外带中转
 > **目标**：彻底打通「本地无审查全模态模型（LM Studio）短批处理 + KV Cache 控 Prefill + 人工外带中转接力」，让敏感影片在零封号风险下也能高质量全自动或半自动完成。
 
-- [ ] **Step 3.1：`core/ai_client.py` 扩展本地 Vision 多模态与 Prefix Cache 友好请求**
+- [x] **Step 3.1：`core/ai_client.py` 扩展本地 Vision 多模态与 Prefix Cache 友好请求**
   - **涉及文件**：`core/ai_client.py`、`tests/test_ai_client.py`
   - **改动要点**：
     - 新增 `chat_vision_json()`：支持 OpenAI 兼容的 `image_url`（`data:image/jpeg;base64,...`），专为本机 LM Studio 全模态模型设计（限制只向 loopback 或显式允许地址发送本地帧）；
@@ -278,7 +278,7 @@ Step C：最小人工交接
     - 严守红线：不引入 `openai` SDK，继续纯 `urllib`。
   - **验收**：`pytest -q tests/test_ai_client.py` 覆盖多模态 payload 构造、JSON 解析与严格重问。
 
-- [ ] **Step 3.2：后端本地 Vision 脱敏看图接口 `/api/ai/local-vision`**
+- [x] **Step 3.2：后端本地 Vision 脱敏看图接口 `/api/ai/local-vision`**
   - **涉及文件**：`core/ai_vision.py`（新建纯提示词与脱敏解析模块）、`server/routes_ai.py`
   - **改动要点**：
     - 新增 `POST /api/ai/local-vision`（输入 `start`、`end`、`frames` 数量、`question_kind: speech_check|scene_text|speaker_switch`）；
@@ -286,7 +286,7 @@ Step C：最小人工交接
     - 解析结果强制收敛为**安全脱敏 JSON Schema**：`{"mouth_moving": bool, "speech_likely": bool, "scene_changed": bool, "has_onscreen_text": bool, "onscreen_text": str|null, "confidence": float}`（`sensitive` 模式下自动清空可能露骨的自由文本字段）。
   - **验收**：mock LM Studio 响应的 pytest 验证脱敏 schema 校验与 `core` 边界守卫。
 
-- [ ] **Step 3.3：本地无审查短批处理引擎（自动分档 2048/4096/8192 + 批量归集）**
+- [x] **Step 3.3：本地无审查短批处理引擎（自动分档 2048/4096/8192 + 批量归集）**
   - **涉及文件**：`core/ai_local_batch.py`（新建纯分批、token 估算、档位选择与滚动摘要模块）、`server/routes_ai.py`
   - **改动要点**：
     - 实现按字符/token 预算自动选档逻辑（`<=1200 tok → 2048`、`<=3000 tok → 4096`、`<=6000 tok → 8192`），配合 `core/ai_local_model.py` 在批次开始前**只执行一次**按需加载/重载；
@@ -294,7 +294,7 @@ Step C：最小人工交接
     - 支持将批量结果直接落成标准提案（甚至按 `auto_apply=true` 打 Checkpoint 后直接应用），并向调用方仅返回进度、改动条数、警告与耗时统计（`sensitive` 模式下不回传正文）。
   - **验收**：pytest 验证分批切割、3 句滚动上下文、单次重载不反复卸载、失败单批重试与零正文泄露。
 
-- [ ] **Step 3.4：CLI `local-llm` 命令组**
+- [x] **Step 3.4：CLI `local-llm` 命令组**
   - **涉及文件**：`tools/kikusub/kikusub.py`、`tests/test_kikusub_cli.py`
   - **改动要点**：
     - `kikusub local-llm status` / `kikusub local-llm load --context 2048|4096|8192`；
@@ -304,7 +304,7 @@ Step C：最小人工交接
     - `kikusub local-llm translate --lang zh-Hans --from N --to M [--batch-size 12 --context 4096 --apply]`。
   - **验收**：`pytest -q tests/test_kikusub_cli.py` 全绿。
 
-- [ ] **Step 3.5：人工外带中转接力（`kikusub relay export / import`）**
+- [x] **Step 3.5：人工外带中转接力（`kikusub relay export / import`）**
   - **涉及文件**：`core/relay.py`（新建纯分批导出/解析/校验模块）、`server/routes_ai.py`、`tools/kikusub/kikusub.py`
   - **改动要点**：
     - 当用户不想用本地模型而想把敏感字幕手动放到外部平台（如 AI Studio）时：
@@ -381,3 +381,8 @@ Step C：最小人工交接
 | 2026-12-04 | Phase 2 · Step 2.1 | 扩展 `core/pipeline.py`（`dry_run` 不落盘文件/空结果不报错、`segment_stats["short_clip_fallback"]` 命中标记）、`server/routes_jobs.py`（`apply="dry_run"`、`short_clip_fallback` 显式透传、短参数别名展开、`checkpoint_label`）与 `server/jobs.py`（只读 `_dry_run_summary`、区间相似度与外部 Actor 活动态记录）。`tests/test_server_jobs.py`、`tests/test_core_boundary.py`（22 passed）与 `core.smoke` 全绿。 | `38bff1c` |
 | 2026-12-04 | Phase 2 · Step 2.2 & 2.3 | `kikusub` CLI 抽取通用 `_poll_job`，新增 `retry`（`--engine`/`--vad`/`--threshold`/`--separate`/`--whole-clip`/`--dry-run`/`--apply` 及敏感脱敏）、精细编辑命令组（`edit`/`retime`/`merge`/`split`/`delete`/`insert`，敏感模式禁止命令行明文写文本）、`propose polish/translate/structure/reshape --apply`（自动前置 Checkpoint）与 `translate-gap --apply`，并补齐后端结构/重排/补译 Actor 动态记录。真实 FastAPI 会话下编辑/合并/拆分/提案直应用及一步 `undo` 回归全部通过（`tests/test_kikusub_cli.py` 23 passed）。 | `17cd847` / `63b44cf` |
 | 2026-12-04 | Phase 2 · Step 2.4 | 新建纯内核模块 `core/handoff.py`（按媒体指纹原子落盘 `{stem}.{key}.handoff.json`）、新增 `server/routes_handoff.py` 挂载 `/api/handoff` 并接入 `kikusub handoff add/list/resolve/delete/clear`。`tests/test_handoff.py`、`tests/test_core_boundary.py`、`core.smoke` 及全套 `pytest -q -m "not needs_ffmpeg"` 1164 passed 全绿。 | `ff499a1` / `6741fdd` / `83cf538` |
+| 2026-12-04 | Phase 3 · Step 3.1 | 扩展 `core/ai_client.py`（纯 `urllib` 零 SDK）：新增 `is_loopback_url()`、`should_no_think()`、`chat_vision_json()`（OpenAI 兼容 `image_url` base64、默认仅允许 loopback、固定 `system` 与 `/no_think` / `seed` / `max_tokens` / `assistant_prefill` 命中 KV Prefix Cache、失败严格重问一次）。`tests/test_ai_client.py`、`test_core_boundary.py`（51 passed）与 `core.smoke` 全绿。 | `fb4e6c2` |
+| 2026-12-04 | Phase 3 · Step 3.2 | 新建纯内核模块 `core/ai_vision.py`（固定 Prefix Cache 提示词、最长边 ≤768px 缩放、强脱敏白名单 Schema 解析，敏感模式强制清空 `onscreen_text`）并在 `server/routes_ai.py` 挂载 `POST /api/ai/local-vision`（内存抽网格图直发本机 LM Studio、远程 403 拦截）。`tests/test_ai_vision.py`、`test_server_ai.py` 与 `test_core_boundary.py` 66 passed 全绿。 | `7bf504e` |
+| 2026-12-04 | Phase 3 · Step 3.3 | 新建纯内核模块 `core/ai_local_batch.py`（token 估算、`<=1200→2048` / `<=3000→4096` / `<=6000→8192` 自动选档、批次前至多一次按需重载、固定词表拼入 `system` 前缀、3 句滚动上下文短批与单批失败严格重试）并挂载 `POST /api/ai/local-batch`（支持 `arbitrate`/`polish`/`translate`/`anomaly_scan`、前置 Checkpoint 自动应用及敏感模式零正文响应）。`tests/test_ai_local_batch.py` 等 19 passed 全绿。 | `6607e2a` |
+| 2026-12-04 | Phase 3 · Step 3.4 | `tools/kikusub/kikusub.py` 新增 `local-llm {status,load,vision,arbitrate,polish,translate,anomaly-scan}` 命令组，支持档位重载、本机脱敏看图、短批润色/翻译/仲裁/异常巡检及 `--apply` 自动前置检查点应用。`tests/test_kikusub_cli.py` 24 passed 全绿。 | `762b352` |
+| 2026-12-04 | Phase 3 · Step 3.5 | 新建纯内核模块 `core/relay.py`（按章/按批导出带提示词、词表与源指纹清单的中转包及空壳输出文件；导入校验条数、序号防错批、409 源指纹过期拦截并彻底丢弃外部时间轴守卫 D-1），在 `server/routes_ai.py` 挂载 `/api/ai/relay/{export,import}` 并接入 `kikusub relay export / import`。`tests/test_relay.py`（4 passed）、`core.smoke` 及全套 `pytest -q -m "not needs_ffmpeg"` 1198 passed 全绿。 | `11b6391` / `ad9ad2f` |
