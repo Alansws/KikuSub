@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import base64
 import ipaddress
 import json
 import logging
@@ -21,7 +22,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlparse
 
 log = logging.getLogger(__name__)
@@ -63,6 +64,47 @@ class AiConfig:
             raise AiError("还没有填写模型名")
         if not self.api_key.strip() and not self.allow_no_key:
             raise AiError("还没有配置 API Key", status=401)
+
+
+# 严格重问默认提醒（内容非 JSON 或校验失败时追加到 user 末尾，保持 system 字节不变以命中 KV Prefix Cache）
+DEFAULT_STRICT_JSON_HINT = (
+    "\n\n上一次输出不符合 JSON 格式要求。请只返回一个合法的 JSON 对象，"
+    "不要输出任何解释、不要使用 markdown 代码块。"
+)
+
+
+def is_loopback_url(base_url: str) -> bool:
+    """这个地址是否指向本机 loopback（127.0.0.1 / localhost / ::1）。
+
+    本地多模态看图默认只允许发往 loopback，防止敏感帧在无意中通过远程 API 泄露。
+    """
+    try:
+        host = (urlparse((base_url or "").strip()).hostname or "").lower()
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return bool(ipaddress.ip_address(host).is_loopback)
+    except ValueError:
+        return False
+
+
+def should_no_think(model: str) -> bool:
+    """判断模型名是否属于需要 `/no_think` 软开关的推理系模型（如 Qwen3 / Think 系列）。"""
+    lower = (model or "").strip().lower()
+    return "qwen" in lower or "think" in lower
+
+
+def _apply_no_think(text: str, enabled: bool) -> str:
+    cleaned = (text or "").rstrip()
+    if not enabled:
+        return cleaned
+    if cleaned.endswith("/no_think"):
+        return cleaned
+    return f"{cleaned}\n\n/no_think" if cleaned else "/no_think"
 
 
 def is_local_url(base_url: str) -> bool:
@@ -237,38 +279,43 @@ def _extract_content(body: str) -> str:
 # --------------------------------------------------------------------------- 对外
 
 
-def chat_json(
+def _dispatch_json(
     cfg: AiConfig,
-    system: str,
-    user: str,
+    messages: list[dict[str, Any]],
     *,
     cancel=None,
     retries: int = 2,
     temperature: float = 0.2,
     assistant_prefill: str = "",
+    max_tokens: int | None = None,
+    seed: int | None = None,
+    use_response_format: bool = True,
+    prompt_chars: int = 0,
+    image_count: int = 0,
 ) -> dict:
-    """发一次对话请求并要求返回 JSON 对象。
+    """统一发送 chat/completions 请求并解析为 JSON 对象。
 
-    ``retries`` 只覆盖**传输层**失败（429 / 5xx / 网络）。JSON 结构不对属于内容问题，
-    由调用方决定要不要重问（`core.ai_polish` 会带上更严格的提醒重试一次）。
+    日志只记录 host / model / 耗时 / 字符数 / 图片数，绝不记录密钥、正文或图片字节。
     """
     cfg.ensure_ready()
     url = endpoint(cfg.base_url)
-    messages: list[dict[str, str]] = [
-        {"role": "system", "content": system},
-        {"role": "user", "content": user},
-    ]
+    final_messages = list(messages)
     if assistant_prefill:
         # 本地 Qwen 一类推理模型在“自由生成”时会把答案全写进 reasoning_content，
         # content 为空；用 assistant 前缀把回复钉死在 JSON 上，模型会直接续写。
-        messages.append({"role": "assistant", "content": assistant_prefill})
+        final_messages.append({"role": "assistant", "content": assistant_prefill})
     payload: dict[str, Any] = {
         "model": cfg.model,
-        "messages": messages,
+        "messages": final_messages,
         "temperature": temperature,
         "stream": False,
-        "response_format": {"type": "json_object"},
     }
+    if use_response_format:
+        payload["response_format"] = {"type": "json_object"}
+    if max_tokens is not None and int(max_tokens) > 0:
+        payload["max_tokens"] = int(max_tokens)
+    if seed is not None:
+        payload["seed"] = int(seed)
 
     started = time.perf_counter()
     last: AiError | None = None
@@ -320,16 +367,166 @@ def chat_json(
         if assistant_prefill and not content.lstrip().startswith(("{", "[")):
             content = assistant_prefill + content
         parsed = json_from_text(content)
-        log.info(
-            "AI 调用成功 | host=%s | model=%s | %.1fs | prompt=%d 字",
-            _host(cfg.base_url),
-            cfg.model,
-            time.perf_counter() - started,
-            len(system) + len(user),
-        )
+        if image_count > 0:
+            log.info(
+                "AI 视觉调用成功 | host=%s | model=%s | %.1fs | prompt=%d 字 | images=%d",
+                _host(cfg.base_url),
+                cfg.model,
+                time.perf_counter() - started,
+                prompt_chars,
+                image_count,
+            )
+        else:
+            log.info(
+                "AI 调用成功 | host=%s | model=%s | %.1fs | prompt=%d 字",
+                _host(cfg.base_url),
+                cfg.model,
+                time.perf_counter() - started,
+                prompt_chars,
+            )
         return parsed
 
     raise last or AiError("AI 调用失败")
+
+
+def chat_json(
+    cfg: AiConfig,
+    system: str,
+    user: str,
+    *,
+    cancel=None,
+    retries: int = 2,
+    temperature: float = 0.2,
+    assistant_prefill: str = "",
+    no_think: bool = False,
+    max_tokens: int | None = None,
+    seed: int | None = None,
+    use_response_format: bool = True,
+) -> dict:
+    """发一次对话请求并要求返回 JSON 对象。
+
+    ``retries`` 只覆盖**传输层**失败（429 / 5xx / 网络）。JSON 结构不对属于内容问题，
+    由调用方决定要不要重问（`core.ai_polish` 会带上更严格的提醒重试一次）。
+    保持 ``system`` 原样不变以利于本机 LM Studio 命中 KV Prefix Cache。
+    """
+    final_user = _apply_no_think(user, no_think)
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": system},
+        {"role": "user", "content": final_user},
+    ]
+    return _dispatch_json(
+        cfg,
+        messages,
+        cancel=cancel,
+        retries=retries,
+        temperature=temperature,
+        assistant_prefill=assistant_prefill,
+        max_tokens=max_tokens,
+        seed=seed,
+        use_response_format=use_response_format,
+        prompt_chars=len(system) + len(final_user),
+    )
+
+
+def chat_vision_json(
+    cfg: AiConfig,
+    system: str,
+    user_text: str,
+    images: list[bytes] | tuple[bytes, ...],
+    *,
+    mime_type: str = "image/jpeg",
+    image_detail: str = "auto",
+    allow_remote: bool = False,
+    cancel=None,
+    retries: int = 1,
+    temperature: float = 0.1,
+    assistant_prefill: str = "",
+    no_think: bool = False,
+    max_tokens: int | None = None,
+    seed: int | None = None,
+    use_response_format: bool = True,
+    strict_retry: bool = True,
+    strict_hint: str = "",
+    validator: Callable[[dict], Any] | None = None,
+) -> dict:
+    """发一次本地多模态（Vision）对话请求并要求返回 JSON 对象。
+
+    - **安全门**：默认只允许发往本机 loopback 地址（127.0.0.1 / localhost / ::1），
+      防止敏感帧误发远程 API；仅在调用方显式传入 ``allow_remote=True`` 时放行非本机地址。
+    - **Prefix Cache 友好**：固定 ``system`` 字节不变，且将文本指令放在图片块之前、
+      重问提示追加在 user 文本末尾。
+    - **严格重问**：``strict_retry=True`` 时，若首次回复不是合法 JSON 或未通过
+      ``validator`` 校验，自动附加 ``strict_hint`` 严格重问一次；若仍失败则抛出异常。
+    """
+    cfg.ensure_ready()
+    if not allow_remote and not is_loopback_url(cfg.base_url):
+        raise AiError(
+            "本地视觉分析仅允许连接本机地址（127.0.0.1 / localhost），已拦截发往远程地址的帧数据",
+            status=403,
+        )
+    if not images:
+        raise AiError("缺少待分析的图片数据")
+
+    image_parts: list[dict[str, Any]] = []
+    safe_mime = (mime_type or "image/jpeg").strip() or "image/jpeg"
+    for raw in images:
+        if not isinstance(raw, (bytes, bytearray)) or not raw:
+            raise AiError("图片数据为空或格式不正确")
+        encoded = base64.b64encode(bytes(raw)).decode("ascii")
+        img_obj: dict[str, Any] = {"url": f"data:{safe_mime};base64,{encoded}"}
+        if image_detail:
+            img_obj["detail"] = image_detail
+        image_parts.append({"type": "image_url", "image_url": img_obj})
+
+    base_text = (user_text or "").rstrip()
+    hint = strict_hint or DEFAULT_STRICT_JSON_HINT
+    attempts = 2 if strict_retry else 1
+    last_exc: Exception | None = None
+
+    for attempt in range(attempts):
+        text_for_try = base_text if attempt == 0 else (base_text + hint)
+        final_text = _apply_no_think(text_for_try, no_think)
+        user_content: list[dict[str, Any]] = [
+            {"type": "text", "text": final_text},
+            *image_parts,
+        ]
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": system},
+            {"role": "user", "content": user_content},
+        ]
+        try:
+            parsed = _dispatch_json(
+                cfg,
+                messages,
+                cancel=cancel,
+                retries=retries,
+                temperature=temperature,
+                assistant_prefill=assistant_prefill,
+                max_tokens=max_tokens,
+                seed=seed,
+                use_response_format=use_response_format,
+                prompt_chars=len(system) + len(final_text),
+                image_count=len(image_parts),
+            )
+            if validator is not None:
+                validator(parsed)
+            return parsed
+        except AiCancelled:
+            raise
+        except AiError as exc:
+            # HTTP 4xx/5xx 或网络错误属于传输/服务层问题，不走内容层严格重问
+            if exc.status != 0 or exc.retryable:
+                raise
+            last_exc = exc
+        except ValueError as exc:
+            last_exc = exc
+
+        if attempt + 1 < attempts:
+            log.warning("视觉模型输出未通过解析/校验，准备严格重问一次：%s", last_exc)
+
+    if isinstance(last_exc, AiError):
+        raise last_exc
+    raise AiError(f"视觉模型输出不符合要求：{last_exc}") from last_exc
 
 
 def test_connection(cfg: AiConfig) -> dict:
