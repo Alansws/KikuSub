@@ -16,6 +16,9 @@
 from __future__ import annotations
 
 import io
+import math
+import os
+import platform
 import queue
 import re
 import subprocess
@@ -62,42 +65,135 @@ RESOLUTIONS: dict[str, int] = {
     "480p": 480,
 }
 
-PRESETS: dict[str, dict] = {
-    "small": {
-        "label": "小",
-        "factor": 0.55,
-        "crf": 25,
-        "hint": "文件最小，适合发群/传网盘；细节会有可接受的损失。",
+# 画幅比例：对标短视频平台与常规影视分发；ratio=None 表示保持原片方向与比例。
+ASPECT_RATIOS: dict[str, dict] = {
+    "source": {
+        "label": "原比例",
+        "ratio": None,
+        "hint": "保持原片画幅比例与横竖方向",
+    },
+    "9:16": {
+        "label": "9:16 竖屏",
+        "ratio": (9, 16),
+        "hint": "抖音 / 小红书 / Reels / Shorts 标准竖屏",
+    },
+    "16:9": {
+        "label": "16:9 横屏",
+        "ratio": (16, 9),
+        "hint": "B站 / YouTube 标准横屏",
+    },
+    "3:4": {
+        "label": "3:4 竖图",
+        "ratio": (3, 4),
+        "hint": "小红书常见 3:4 信息流竖屏",
+    },
+    "4:5": {
+        "label": "4:5 竖屏",
+        "ratio": (4, 5),
+        "hint": "Instagram / 信息流竖屏",
+    },
+    "1:1": {
+        "label": "1:1 方形",
+        "ratio": (1, 1),
+        "hint": "社交媒体方形画幅",
+    },
+}
+
+FIT_MODES: dict[str, dict] = {
+    "cover": {
+        "label": "居中裁切",
+        "hint": "等比放大并居中裁切，画面满屏无留边",
+    },
+    "blur": {
+        "label": "模糊背景",
+        "hint": "保留完整主画面，空隙用原画高斯模糊柔焦填充",
+    },
+    "pad": {
+        "label": "黑边保留",
+        "hint": "保留完整主画面，空隙填纯黑（影院信箱）",
+    },
+}
+
+CODECS: dict[str, dict] = {
+    "h264": {
+        "label": "H.264",
+        "hint": "全平台最高兼容（抖音 / 小红书 / B站 / 微信 / 剪辑软件通吃）",
+    },
+    "hevc": {
+        "label": "H.265 (HEVC)",
+        "hint": "同画质体积小约 30%，4K 导出推荐（Apple 与主流平台原生支持）",
+    },
+}
+
+COLOR_SPACES: dict[str, dict] = {
+    "auto": {
+        "label": "自动（HDR 转 Rec.709）",
+        "hint": "普通 SDR 原样保留；检测到 iPhone HLG / HDR 自动色调映射为 Rec.709 防偏色",
+    },
+    "bt709": {
+        "label": "转 Rec.709 (SDR)",
+        "hint": "统一输出标准 Rec.709 SDR，全平台与网页播放器色彩一致",
+    },
+    "keep": {
+        "label": "保持原色彩",
+        "hint": "不做 HDR 色调映射（保留原色域/曲线，HDR 源建议配合 H.265）",
+    },
+}
+
+PERFORMANCE_PROFILES: dict[str, dict] = {
+    "quiet": {
+        "label": "后台流畅",
+        "hint": "仅占约 15% CPU 并降低进程优先级，导出时照常办公 / 看视频不卡顿",
+        "nice": 15,
     },
     "balanced": {
-        "label": "甜点",
+        "label": "平衡",
+        "hint": "约占 25–30% CPU，速度与系统流畅度兼顾（默认）",
+        "nice": 5,
+    },
+    "max": {
+        "label": "性能拉满",
+        "hint": "不限线程全力冲刺，人不在电脑旁时最快出片",
+        "nice": 0,
+    },
+}
+
+PRESETS: dict[str, dict] = {
+    "small": {
+        "label": "轻量分享",
+        "factor": 0.56,
+        "crf": 24,
+        "hint": "体积更小（1080p 约 5 Mbps），适合发群 / 传网盘。",
+    },
+    "balanced": {
+        "label": "平台推荐",
         "factor": 1.0,
-        "crf": 21,
-        "hint": "速度、画质、体积的平衡点，绝大多数场景直接选它。",
+        "crf": 20,
+        "hint": "对标抖音 / 小红书 / B站抗二压甜点（1080p 约 9 Mbps、4K 约 30 Mbps）。",
     },
     "high": {
-        "label": "高",
-        "factor": 1.6,
-        "crf": 18,
-        "hint": "保留更多纹理与暗部细节，文件明显变大。",
+        "label": "高画质",
+        "factor": 1.67,
+        "crf": 17,
+        "hint": "保留更多纹理与暗部细节（1080p 约 15 Mbps、4K 约 48 Mbps）。",
     },
     "ultra": {
-        "label": "极高",
-        "factor": 2.4,
-        "crf": 15,
-        "hint": "接近源画质的收藏档；编码更慢、文件最大。",
+        "label": "母版收藏",
+        "factor": 2.67,
+        "crf": 14,
+        "hint": "接近源画质的收藏 / 剪辑二创档（1080p 约 24 Mbps、4K 约 75 Mbps）。",
     },
 }
 
 MODES = {"burn", "soft", "copy"}
 
-# 码率基准（H.264 1080p 甜点约 4.5 Mbps）。按输出高度取最近档。
+# 基准码率（H.264 30fps，按等价 16:9 像素高度连续插值；1080p 推荐 9 Mbps，4K 30 Mbps）。
 _BITRATE_LADDER = (
-    (480, 1_200_000),
-    (720, 2_500_000),
-    (1080, 4_500_000),
-    (1440, 8_000_000),
-    (2160, 14_000_000),
+    (480, 2_400_000),
+    (720, 5_000_000),
+    (1080, 9_000_000),
+    (1440, 16_000_000),
+    (2160, 30_000_000),
 )
 
 # --------------------------------------------------------------------------- 字幕样式
@@ -462,6 +558,15 @@ class SourceInfo:
     has_audio: bool = False
     size: int = 0
     container: str = ""
+    # 显示矩阵旋转角（例如 iPhone 竖屏为 -90 / 90）；width/height 已经是转正后的真实显示尺寸。
+    rotation: int = 0
+    fps: float = 0.0
+    pix_fmt: str = ""
+    color_space: str = ""
+    color_transfer: str = ""
+    color_primaries: str = ""
+    is_hdr: bool = False
+    hdr_format: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -476,6 +581,14 @@ class SourceInfo:
             "has_audio": self.has_audio,
             "size": self.size,
             "container": self.container,
+            "rotation": self.rotation,
+            "fps": self.fps,
+            "pix_fmt": self.pix_fmt,
+            "color_space": self.color_space,
+            "color_transfer": self.color_transfer,
+            "color_primaries": self.color_primaries,
+            "is_hdr": self.is_hdr,
+            "hdr_format": self.hdr_format,
         }
 
 
@@ -486,6 +599,15 @@ class ExportOptions:
     lang: str = ""
     resolution: str = "1080p"
     preset: str = "balanced"
+    # 画幅比例（source / 9:16 / 16:9 / 3:4 / 4:5 / 1:1）与构图填充（cover / blur / pad）
+    aspect: str = "source"
+    fit_mode: str = "cover"
+    # 编码格式（h264 / hevc）
+    codec: str = "h264"
+    # 色彩空间（auto = HDR 自动转 Rec.709；bt709 = 强制 Rec.709；keep = 保持原色彩）
+    color_space: str = "auto"
+    # CPU / 资源占用档位（quiet / balanced / max；默认 balanced）
+    performance: str = "balanced"
     burn_subtitles: bool = True
     export_srt: bool = True
     # 有标记时默认写入章节（导出页的开关走 setExportChapters，进统一历史）
@@ -514,6 +636,16 @@ class ExportOptions:
             raise ExportError(f"未知分辨率：{self.resolution}")
         if self.preset not in PRESETS:
             raise ExportError(f"未知码率档位：{self.preset}")
+        if self.aspect not in ASPECT_RATIOS:
+            raise ExportError(f"未知画幅比例：{self.aspect}")
+        if self.fit_mode not in FIT_MODES:
+            raise ExportError(f"未知构图填充方式：{self.fit_mode}")
+        if self.codec not in CODECS:
+            raise ExportError(f"未知视频编码：{self.codec}")
+        if self.color_space not in COLOR_SPACES:
+            raise ExportError(f"未知色彩空间策略：{self.color_space}")
+        if self.performance not in PERFORMANCE_PROFILES:
+            raise ExportError(f"未知性能档位：{self.performance}")
         self.window()
         self.style.validate()
         if self.track != "source" and not self.lang.strip():
@@ -541,6 +673,13 @@ class ExportPlan:
     chapters: list[dict] = field(default_factory=list)
     # 片段导出信息；全片时是空 dict。
     clip: dict = field(default_factory=dict)
+    aspect: str = "source"
+    fit_mode: str = "cover"
+    codec: str = "h264"
+    color_space: str = "auto"
+    tonemap_hdr: bool = False
+    performance: str = "balanced"
+    aspect_changed: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -561,10 +700,95 @@ class ExportPlan:
             "style": self.style,
             "chapters": self.chapters,
             "clip": self.clip,
+            "aspect": self.aspect,
+            "fit_mode": self.fit_mode,
+            "codec": self.codec,
+            "color_space": self.color_space,
+            "tonemap_hdr": self.tonemap_hdr,
+            "performance": self.performance,
+            "aspect_changed": self.aspect_changed,
         }
 
 
 # --------------------------------------------------------------------------- 探测 / 规划
+
+
+def extract_rotation(stream: dict) -> int:
+    """从 ffprobe 视频流读取旋转角度（Display Matrix side_data 优先，其次 tags.rotate）。"""
+    for item in stream.get("side_data_list") or []:
+        if not isinstance(item, dict):
+            continue
+        raw = item.get("rotation")
+        if raw is not None and str(raw).strip() != "":
+            try:
+                return int(round(float(raw)))
+            except (TypeError, ValueError):
+                pass
+    tags = stream.get("tags") or {}
+    if isinstance(tags, dict):
+        raw_tag = tags.get("rotate")
+        if raw_tag is not None and str(raw_tag).strip() != "":
+            try:
+                return int(round(float(raw_tag)))
+            except (TypeError, ValueError):
+                pass
+    return 0
+
+
+def display_dimensions(coded_w: int, coded_h: int, rotation: int) -> tuple[int, int]:
+    """根据旋转矩阵计算人类观看时的真实显示宽高（±90° / ±270° 时宽高互换）。"""
+    w = max(0, int(coded_w or 0))
+    h = max(0, int(coded_h or 0))
+    if abs(int(rotation or 0)) % 180 == 90:
+        return h, w
+    return w, h
+
+
+def is_hdr_stream(
+    color_transfer: str = "",
+    color_primaries: str = "",
+    color_space: str = "",
+    pix_fmt: str = "",
+) -> bool:
+    """识别 HLG / PQ / BT.2020 等 HDR 视频流（iPhone 杜比视界/HLG、HDR10 均命中）。"""
+    trc = str(color_transfer or "").strip().lower()
+    pri = str(color_primaries or "").strip().lower()
+    spc = str(color_space or "").strip().lower()
+    if trc in {"arib-std-b67", "smpte2084", "smpte428"}:
+        return True
+    if pri == "bt2020" or spc.startswith("bt2020"):
+        return True
+    _ = pix_fmt
+    return False
+
+
+def hdr_format_label(color_transfer: str = "", color_primaries: str = "", color_space: str = "") -> str:
+    """面向界面提示的 HDR 类型简称；SDR 返回空串。"""
+    trc = str(color_transfer or "").strip().lower()
+    if trc == "arib-std-b67":
+        return "HLG"
+    if trc == "smpte2084":
+        return "PQ / HDR10"
+    if is_hdr_stream(color_transfer, color_primaries, color_space):
+        return "BT.2020 HDR"
+    return ""
+
+
+def _parse_fps(raw: object) -> float:
+    text = str(raw or "").strip()
+    if not text:
+        return 0.0
+    try:
+        if "/" in text:
+            num, den = text.split("/", 1)
+            val = float(num) / float(den) if float(den) else 0.0
+        else:
+            val = float(text)
+    except (TypeError, ValueError, ZeroDivisionError):
+        return 0.0
+    if not (1.0 <= val <= 240.0):
+        return 0.0
+    return round(val, 4)
 
 
 def probe_source(path: Path) -> SourceInfo:
@@ -577,7 +801,10 @@ def probe_source(path: Path) -> SourceInfo:
                 ffprobe_bin(),
                 "-v", "error",
                 "-show_entries",
-                "format=duration,bit_rate,size,format_name:stream=codec_type,codec_name,width,height,bit_rate",
+                "format=duration,bit_rate,size,format_name:"
+                "stream=codec_type,codec_name,width,height,bit_rate,avg_frame_rate,r_frame_rate,"
+                "pix_fmt,color_space,color_transfer,color_primaries:"
+                "stream_tags=rotate:stream_side_data=rotation",
                 "-of", "json",
                 str(path),
             ],
@@ -607,9 +834,22 @@ def probe_source(path: Path) -> SourceInfo:
         if kind == "video" and not info.has_video:
             info.has_video = True
             info.video_codec = str(stream.get("codec_name") or "")
+            info.rotation = extract_rotation(stream)
+            info.fps = _parse_fps(stream.get("avg_frame_rate")) or _parse_fps(stream.get("r_frame_rate"))
+            info.pix_fmt = str(stream.get("pix_fmt") or "")
+            info.color_space = str(stream.get("color_space") or "")
+            info.color_transfer = str(stream.get("color_transfer") or "")
+            info.color_primaries = str(stream.get("color_primaries") or "")
+            info.is_hdr = is_hdr_stream(
+                info.color_transfer, info.color_primaries, info.color_space, info.pix_fmt
+            )
+            info.hdr_format = hdr_format_label(
+                info.color_transfer, info.color_primaries, info.color_space
+            )
             try:
-                info.width = int(stream.get("width") or 0)
-                info.height = int(stream.get("height") or 0)
+                raw_w = int(stream.get("width") or 0)
+                raw_h = int(stream.get("height") or 0)
+                info.width, info.height = display_dimensions(raw_w, raw_h, info.rotation)
                 stream_rate = int(stream.get("bit_rate") or 0)
                 if stream_rate > 0:
                     info.video_bitrate = stream_rate
@@ -629,13 +869,190 @@ def _even(value: int) -> int:
     return max(2, int(value) // 2 * 2)
 
 
-def _base_bitrate(height: int) -> int:
-    last = _BITRATE_LADDER[0][1]
-    for limit, value in _BITRATE_LADDER:
-        if height <= limit:
-            return value
-        last = value
-    return last
+def _ratios_close(w1: int, h1: int, w2: int, h2: int) -> bool:
+    if w1 <= 0 or h1 <= 0 or w2 <= 0 or h2 <= 0:
+        return True
+    r1 = w1 / h1
+    r2 = w2 / h2
+    return abs(r1 - r2) / max(r1, r2) < 0.015
+
+
+def compute_target_dimensions(
+    src_w: int,
+    src_h: int,
+    resolution: str,
+    aspect: str = "source",
+) -> tuple[int, int, bool, bool]:
+    """计算目标偶数宽高 `(width, height, aspect_changed, clamped_to_source)`。
+
+    分辨率一律按**短边**定档（横屏 1080p = 1920×1080，竖屏 9:16 1080p = 1080×1920），
+    且当源片短边低于目标档位时不作无意义放大。
+    """
+    src_w = max(2, int(src_w))
+    src_h = max(2, int(src_h))
+    src_short = min(src_w, src_h)
+    target_short = RESOLUTIONS.get(resolution, 1080)
+    clamped = resolution != "source" and target_short > src_short
+    spec = ASPECT_RATIOS.get(aspect) or ASPECT_RATIOS["source"]
+    ratio = spec["ratio"]
+
+    if ratio is None:
+        if resolution == "source" or target_short <= 0 or target_short >= src_short:
+            return _even(src_w), _even(src_h), False, clamped
+        eff_short = target_short
+        if src_w >= src_h:
+            height = _even(eff_short)
+            width = _even(round(src_w * height / max(1, src_h)))
+        else:
+            width = _even(eff_short)
+            height = _even(round(src_h * width / max(1, src_w)))
+        return width, height, False, False
+
+    rw, rh = ratio
+    eff_short = src_short if (resolution == "source" or target_short <= 0) else min(target_short, src_short)
+    if rw <= rh:
+        width = _even(eff_short)
+        height = _even(round(width * rh / rw))
+    else:
+        height = _even(eff_short)
+        width = _even(round(height * rw / rh))
+    aspect_changed = not _ratios_close(src_w, src_h, width, height)
+    return width, height, aspect_changed, clamped
+
+
+def _base_bitrate_for_pixels(width: int, height: int) -> int:
+    """按等价 16:9 像素高度连续插值基准码率（竖屏 1080×1920 与横屏 1920×1080 同档）。"""
+    eq_h = math.sqrt(max(1, int(width) * int(height)) * 9.0 / 16.0)
+    if eq_h <= _BITRATE_LADDER[0][0]:
+        return _BITRATE_LADDER[0][1]
+    for idx in range(1, len(_BITRATE_LADDER)):
+        h0, b0 = _BITRATE_LADDER[idx - 1]
+        h1, b1 = _BITRATE_LADDER[idx]
+        if eq_h <= h1:
+            t = (eq_h - h0) / max(1.0, h1 - h0)
+            return int(round(b0 + (b1 - b0) * t))
+    return _BITRATE_LADDER[-1][1]
+
+
+def compute_video_bitrate(
+    width: int,
+    height: int,
+    preset: str,
+    *,
+    codec: str = "h264",
+    fps: float = 0.0,
+    source_bitrate: int = 0,
+    source_codec: str = "",
+) -> int:
+    """计算目标视频码率（综合像素面积、质量档位、高帧率补偿、编码效率与源码率上限）。"""
+    factor = float(PRESETS[preset]["factor"])
+    base = _base_bitrate_for_pixels(width, height)
+    fps_mul = 1.65 if fps > 90.0 else (1.35 if fps > 45.0 else 1.0)
+    codec_mul = 0.72 if codec == "hevc" else 1.0
+    target = int(round(base * factor * fps_mul * codec_mul))
+    if source_bitrate > 0:
+        # 源片是高效 HEVC/AV1 转 H.264 时，同画质通常需要略高码率，放宽上限避免压糊
+        transcode_boost = 1.35 if (codec == "h264" and source_codec in {"hevc", "av1", "vp9"}) else 1.0
+        cap_factor = (1.35 if preset in ("high", "ultra") else 1.15) * transcode_boost
+        target = min(target, int(source_bitrate * cap_factor))
+    return max(300_000, target)
+
+
+def performance_budget(profile: str) -> tuple[int, int]:
+    """返回 `(threads, nice_level)`；`threads == 0` 表示 FFmpeg 自动全核。"""
+    key = profile if profile in PERFORMANCE_PROFILES else "balanced"
+    cores = max(2, os.cpu_count() or 4)
+    if key == "quiet":
+        return 2, int(PERFORMANCE_PROFILES["quiet"]["nice"])
+    if key == "max":
+        return 0, int(PERFORMANCE_PROFILES["max"]["nice"])
+    # balanced：约占 1/3 核（4–6 核机器 2 核，10–14 核机器 4 核），配合 nice +5
+    return max(2, min(4, cores // 3)), int(PERFORMANCE_PROFILES["balanced"]["nice"])
+
+
+@lru_cache(maxsize=8)
+def _ffmpeg_filters_text(binary: str) -> str:
+    try:
+        proc = run_command([binary, "-hide_banner", "-filters"], timeout=10)
+        return proc.stdout or ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def ffmpeg_has_filter(name: str, binary: str | None = None) -> bool:
+    """探测当前 ffmpeg 是否编入了指定滤镜（按可执行文件路径缓存）。"""
+    exe = binary or ffmpeg_bin()
+    text = _ffmpeg_filters_text(exe)
+    return bool(re.search(rf"(?m)^\s*[A-Z.]+[\s]+{re.escape(name)}\s", text))
+
+
+def hdr_tonemap_filter(binary: str | None = None) -> str:
+    """返回把 HLG / PQ HDR 映射到标准 Rec.709 SDR 的滤镜链。"""
+    if ffmpeg_has_filter("zscale", binary) and ffmpeg_has_filter("tonemap", binary):
+        return (
+            "zscale=t=linear:npl=100,format=gbrpf32le,"
+            "zscale=p=bt709,tonemap=tonemap=hable:desat=0,"
+            "zscale=t=bt709:m=bt709:r=tv,format=yuv420p"
+        )
+    if ffmpeg_has_filter("colorspace", binary):
+        return "colorspace=all=bt709:iall=bt2020:fast=0,format=yuv420p"
+    return "format=yuv420p"
+
+
+def compose_video_filter(
+    in_label: str,
+    out_label: str,
+    *,
+    src_w: int,
+    src_h: int,
+    dst_w: int,
+    dst_h: int,
+    fit_mode: str = "cover",
+    tonemap_hdr: bool = False,
+    ensure_yuv420p: bool = True,
+    binary: str | None = None,
+) -> str:
+    """生成视频缩放、画幅构图（裁切 / 模糊背景 / 黑边）与色彩空间转换的 filter_complex 段。"""
+    color_tail = ""
+    if tonemap_hdr:
+        color_tail = "," + hdr_tonemap_filter(binary)
+    elif ensure_yuv420p:
+        color_tail = ",format=yuv420p"
+
+    same_ratio = _ratios_close(src_w, src_h, dst_w, dst_h)
+    if same_ratio:
+        return (
+            f"[{in_label}]setpts=PTS-STARTPTS,"
+            f"scale={dst_w}:{dst_h}:flags=lanczos,setsar=1{color_tail}[{out_label}]"
+        )
+    if fit_mode == "pad":
+        return (
+            f"[{in_label}]setpts=PTS-STARTPTS,"
+            f"scale={dst_w}:{dst_h}:force_original_aspect_ratio=decrease:flags=lanczos,"
+            f"pad={dst_w}:{dst_h}:(ow-iw)/2:(oh-ih)/2:black,setsar=1{color_tail}[{out_label}]"
+        )
+    if fit_mode == "blur":
+        # 背景先降采样到 1/4 分辨率再模糊压暗最后放大，画质更柔和且速度比全分辨率模糊快 ~10×
+        bw = _even(max(120, dst_w // 4))
+        bh = _even(max(120, dst_h // 4))
+        fg_src = f"{out_label}_fgsrc"
+        bg_src = f"{out_label}_bgsrc"
+        fg_tag = f"{out_label}_fg"
+        bg_tag = f"{out_label}_bg"
+        return (
+            f"[{in_label}]setpts=PTS-STARTPTS{color_tail},split=2[{fg_src}][{bg_src}];"
+            f"[{bg_src}]scale={bw}:{bh}:force_original_aspect_ratio=increase:flags=bilinear,"
+            f"crop={bw}:{bh},boxblur=10:2,eq=brightness=-0.12:saturation=0.92,"
+            f"scale={dst_w}:{dst_h}:flags=bilinear,setsar=1[{bg_tag}];"
+            f"[{fg_src}]scale={dst_w}:{dst_h}:force_original_aspect_ratio=decrease:flags=lanczos,setsar=1[{fg_tag}];"
+            f"[{bg_tag}][{fg_tag}]overlay=(W-w)/2:(H-h)/2:shortest=1[{out_label}]"
+        )
+    # 默认 cover：居中裁切满屏
+    return (
+        f"[{in_label}]setpts=PTS-STARTPTS,"
+        f"scale={dst_w}:{dst_h}:force_original_aspect_ratio=increase:flags=lanczos,"
+        f"crop={dst_w}:{dst_h},setsar=1{color_tail}[{out_label}]"
+    )
 
 
 def _copy_container(source: SourceInfo) -> tuple[str, str]:
@@ -705,6 +1122,8 @@ def plan_export(
         if container == "mkv":
             warnings.append("源编码组合不适合 MP4，输出 MKV；画质无损，但 QuickTime 可能打不开。")
         warnings.append("仅封装不重编码：视频/音频原样复制，几秒完成，体积与源接近。")
+        if options.aspect != "source":
+            warnings.append("仅封装不重编码：所选画幅比例不会生效，需更改画幅请选「烧录硬字幕」或「软字幕」。")
         if window is not None:
             warnings.append(
                 "仅封装按关键帧切片：起点会对齐到最近的关键帧，首尾可能多出或短路几秒；"
@@ -727,39 +1146,51 @@ def plan_export(
             source=source,
             chapters=chapters,
             clip=clip_info,
+            aspect="source",
+            fit_mode=options.fit_mode,
+            codec=source.video_codec or options.codec,
+            color_space="keep",
+            tonemap_hdr=False,
+            performance=options.performance,
+            aspect_changed=False,
         )
 
-    target_height = RESOLUTIONS.get(options.resolution, 1080)
-    if options.resolution == "source" or target_height <= 0:
-        height = _even(source.height)
-    else:
-        height = _even(min(target_height, source.height))
-    width = _even(round(source.width * height / max(1, source.height)))
-    if width <= 0:
-        width = _even(source.width)
-    if height <= 0:
-        height = _even(source.height)
+    width, height, aspect_changed, clamped = compute_target_dimensions(
+        source.width, source.height, options.resolution, options.aspect
+    )
+    tonemap_hdr = bool(source.is_hdr and options.color_space in {"auto", "bt709"})
 
-    factor = float(PRESETS[options.preset]["factor"])
-    video_bitrate = int(_base_bitrate(height) * factor)
-    if source.video_bitrate > 0:
-        cap_factor = 1.25 if options.preset in ("high", "ultra") else 1.0
-        video_bitrate = min(video_bitrate, int(source.video_bitrate * cap_factor))
-    video_bitrate = max(250_000, video_bitrate)
-    audio_bitrate = (192_000 if height >= 720 else 128_000) if source.has_audio else 0
+    video_bitrate = compute_video_bitrate(
+        width,
+        height,
+        options.preset,
+        codec=options.codec,
+        fps=source.fps,
+        source_bitrate=source.video_bitrate,
+        source_codec=source.video_codec,
+    )
+    short_side = min(width, height)
+    audio_bitrate = (192_000 if short_side >= 720 else 128_000) if source.has_audio else 0
     if not source.has_audio:
         warnings.append("源文件没有音轨，成片将没有声音。")
     if timeline > 0:
         estimated = int((video_bitrate + audio_bitrate) * timeline / 8 * 1.01)
     else:
         estimated = 0
-    speed = {"small": 2.6, "balanced": 2.2, "high": 1.5, "ultra": 0.9}[options.preset]
-    estimated_seconds = max(2.0, timeline / speed) if timeline else 0.0
 
-    if source.video_bitrate > 0 and video_bitrate < source.video_bitrate * 0.7:
-        warnings.append("目标码率低于源文件，暗部/纹理会有可见损失；在意画质可选「高」或「极高」。")
-    if options.resolution != "source" and target_height > source.height:
-        warnings.append("源分辨率低于目标值，已按源尺寸输出，不做无意义放大。")
+    perf_speed = {"quiet": 2.0, "balanced": 2.9, "max": 3.8}[options.performance]
+    if tonemap_hdr:
+        perf_speed *= 0.8
+    if max(width, height) >= 2160:
+        perf_speed *= 0.65
+    estimated_seconds = max(2.0, timeline / max(0.4, perf_speed)) if timeline else 0.0
+
+    if source.is_hdr and options.color_space == "keep" and options.codec == "h264":
+        warnings.append("HDR 原片保持原色彩且使用 8-bit H.264 可能在部分平台偏色；建议开启「转 Rec.709 (SDR)」或改用 H.265。")
+    if source.video_bitrate > 0 and video_bitrate < source.video_bitrate * 0.55 and options.codec == source.video_codec:
+        warnings.append("目标码率明显低于源文件，暗部/纹理会有可见损失；在意画质可选「高画质」或「母版收藏」。")
+    if clamped:
+        warnings.append("源分辨率低于目标值，已按源短边尺寸输出，不做无意义放大。")
 
     container = "mp4"
     ext = ".mp4"
@@ -780,6 +1211,13 @@ def plan_export(
         source=source,
         chapters=chapters,
         clip=clip_info,
+        aspect=options.aspect,
+        fit_mode=options.fit_mode,
+        codec=options.codec,
+        color_space=options.color_space,
+        tonemap_hdr=tonemap_hdr,
+        performance=options.performance,
+        aspect_changed=aspect_changed,
     )
 
 
@@ -1007,9 +1445,19 @@ class StyleMetrics:
     margin_px: int
 
 
-def style_metrics(style: SubtitleStyle, height: int, *, lines: int = 2, scale: float = 1.0) -> StyleMetrics:
+def style_metrics(
+    style: SubtitleStyle,
+    height: int,
+    *,
+    width: int = 0,
+    lines: int = 2,
+    scale: float = 1.0,
+) -> StyleMetrics:
     height = max(2, int(round(height * scale)))
-    font_px = int(round(height * FONT_BASE_RATIO * float(style.size)))
+    scaled_w = max(2, int(round(width * scale))) if width > 0 else 0
+    # 竖屏（如 1080×1920）按短边算字号，避免按 1920 高度放大 1.8 倍导致字幕撑爆画面。
+    ref_h = min(height, scaled_w) if (scaled_w > 0 and height > scaled_w) else height
+    font_px = int(round(ref_h * FONT_BASE_RATIO * float(style.size)))
     font_px = max(12, min(240, font_px))
     outline_px = max(0, int(round(font_px * OUTLINE_RATIO * float(style.outline))))
     shadow_px = max(1, int(round(font_px * SHADOW_RATIO))) if style.shadow else 0
@@ -1176,7 +1624,7 @@ def _render_sprite(
     scale = max(0.4, min(1.0, float(scale)))
     out_w = max(2, int(round(out_w * scale)))
     out_h = max(2, int(round(out_h * scale)))
-    metrics = style_metrics(style, out_h, lines=lines_per_cue)
+    metrics = style_metrics(style, out_h, width=out_w, lines=lines_per_cue)
     block_h = metrics.block_h
     count = batch_end - batch_start
     sprite = Image.new("RGBA", (out_w, block_h * (count + 1)), (0, 0, 0, 0))
@@ -1231,8 +1679,8 @@ def render_preview(
     """
     from PIL import Image
 
-    width = max(320, min(1920, int(width)))
-    height = max(180, min(1080, int(height)))
+    width = max(180, min(1920, int(width)))
+    height = max(180, min(1920, int(height)))
     if background:
         try:
             image = Image.open(io.BytesIO(background)).convert("RGBA")
@@ -1242,7 +1690,7 @@ def render_preview(
     else:
         image = _gradient_background(width, height)
 
-    metrics = style_metrics(style, height, lines=2)
+    metrics = style_metrics(style, height, width=width, lines=2)
     layer = _text_layer(
         text, out_w=width, metrics=metrics, style=style, max_lines=2, bilingual=bilingual
     )
@@ -1289,7 +1737,14 @@ def _seconds_from_hhmmss(value: str) -> float:
         return 0.0
 
 
-def _progress_reader(cmd: list[str], duration: float, on_progress, cancel_event):
+def _progress_reader(
+    cmd: list[str],
+    duration: float,
+    on_progress,
+    cancel_event,
+    *,
+    nice_level: int = 0,
+):
     """跑一次 ffmpeg，解析 ``-progress pipe:1``；失败时返回 stderr。
 
     为什么用读线程 + 队列而不是直接 ``readline()``：进度流在 ffmpeg 输出前
@@ -1305,6 +1760,17 @@ def _progress_reader(cmd: list[str], duration: float, on_progress, cancel_event)
     last_emit = 0.0
     last_pct = -1
     lines: "queue.Queue[str | None]" = queue.Queue()
+    preexec = None
+    if nice_level > 0 and hasattr(os, "nice"):
+        level = int(nice_level)
+
+        def _lower_priority() -> None:
+            try:
+                os.nice(level)
+            except OSError:
+                pass
+
+        preexec = _lower_priority
     try:
         with SPAWN_LOCK:
             if is_shutting_down():
@@ -1315,6 +1781,7 @@ def _progress_reader(cmd: list[str], duration: float, on_progress, cancel_event)
                 stderr=err_file,
                 text=True,
                 bufsize=1,
+                preexec_fn=preexec,
             )
             register_process(proc)
         if is_shutting_down():
@@ -1408,24 +1875,65 @@ def _progress_reader(cmd: list[str], duration: float, on_progress, cancel_event)
             pass
 
 
-def _encoder_args(bitrate: int) -> list[list[str]]:
-    """返回依次尝试的编码参数：先硬件、后 CPU。"""
-    maxrate = max(400_000, int(bitrate * 1.35))
-    bufsize = max(800_000, int(bitrate * 2.5))
+def _encoder_args(
+    bitrate: int,
+    *,
+    codec: str = "h264",
+    tag_bt709: bool = True,
+    keep_10bit_hdr: bool = False,
+) -> list[list[str]]:
+    """返回依次尝试的编码参数：先硬件 VideoToolbox、后 CPU 软编。"""
+    maxrate = max(500_000, int(bitrate * 1.45))
+    bufsize = max(1_000_000, int(bitrate * 2.5))
+    color_flags = (
+        ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"]
+        if tag_bt709
+        else []
+    )
+    if codec == "hevc":
+        pix_hw = "p010le" if keep_10bit_hdr else "yuv420p"
+        pix_sw = "yuv420p10le" if keep_10bit_hdr else "yuv420p"
+        hardware = [
+            "-c:v", "hevc_videotoolbox",
+            "-tag:v", "hvc1",
+            "-b:v", str(bitrate),
+            "-maxrate", str(maxrate),
+            "-bufsize", str(bufsize),
+            "-allow_sw", "1",
+            "-pix_fmt", pix_hw,
+            *color_flags,
+        ]
+        software = [
+            "-c:v", "libx265",
+            "-tag:v", "hvc1",
+            "-preset", "medium",
+            "-b:v", str(bitrate),
+            "-maxrate", str(maxrate),
+            "-bufsize", str(bufsize),
+            "-pix_fmt", pix_sw,
+            *color_flags,
+        ]
+        return [hardware, software]
+
     hardware = [
         "-c:v", "h264_videotoolbox",
+        "-profile:v", "high",
         "-b:v", str(bitrate),
         "-maxrate", str(maxrate),
         "-bufsize", str(bufsize),
         "-allow_sw", "1",
+        "-pix_fmt", "yuv420p",
+        *color_flags,
     ]
     software = [
         "-c:v", "libx264",
+        "-profile:v", "high",
         "-preset", "medium",
         "-b:v", str(bitrate),
         "-maxrate", str(maxrate),
         "-bufsize", str(bufsize),
         "-pix_fmt", "yuv420p",
+        *color_flags,
     ]
     return [hardware, software]
 
@@ -1507,14 +2015,17 @@ def run_export(
     stem = media_path.stem
     suffix = _suffix_for(options.track, options.lang)
     ext = ".mkv" if options.mode == "copy" and plan.container == "mkv" else ".mp4"
-    # 文件名用**实际输出高度**：源片是 360p 时选 1080p 不会放大，名字也不该骗人。
+    # 文件名用**实际输出短边**：源片是 360p 时选 1080p 不会放大，竖屏 1080×1920 写 1080p，不骗人。
+    actual_short = min(plan.width, plan.height)
     res_tag = options.resolution
-    if options.resolution != "source" and plan.height != RESOLUTIONS.get(options.resolution):
-        res_tag = f"{plan.height}p"
+    if options.resolution != "source" and actual_short != RESOLUTIONS.get(options.resolution):
+        res_tag = f"{actual_short}p"
+    aspect_part = f".{options.aspect.replace(':', 'x')}" if (options.mode != "copy" and options.aspect != "source") else ""
+    codec_part = f".{options.codec}" if (options.mode != "copy" and options.codec != "h264") else ""
     tag = _clip_file_tag(options, window)
     tag_part = f".{tag}" if tag else ""
     out_path = _unique_path(
-        out_dir / f"{stem}{suffix}{tag_part}.{res_tag}.{options.preset}{ext}"
+        out_dir / f"{stem}{suffix}{tag_part}{aspect_part}.{res_tag}.{options.preset}{codec_part}{ext}"
     )
 
     track_cues, skipped = _subtitle_cues(cues, options.track, translation_texts)
@@ -1526,44 +2037,71 @@ def run_export(
     tmpdir = Path(tempfile.mkdtemp(prefix="kikusub-export-"))
     started = time.time()
     chapter_intervals = plan.chapters
+    threads, nice_level = performance_budget(options.performance)
+    use_hw_decode = platform.system() == "Darwin" and options.mode != "copy"
     try:
         srt_path = tmpdir / "subtitles.srt"
         srt_path.write_text(cues_to_srt(track_cues), encoding="utf-8")
-        cmd = [
-            ffmpeg_bin(), "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
-            # 没有 -progress 时 ffmpeg 的 stdout 是空的，读线程会一直阻塞：
-            # 进度停在 0%、取消也收不到。这个参数是进度与取消能工作的前提。
-            "-nostats", "-progress", "pipe:1",
-        ]
-        if window is not None:
-            # 输入前 seek：解码丢弃到精确起点（重编码 = 帧级精确），输出时间戳从 0 起，
-            # 硬字幕精灵与软字幕轨的 0 起点因此与画面严格对齐。
-            cmd += ["-ss", f"{window.start:.3f}"]
-        cmd += ["-i", str(media_path)]
+
+        def build_prefix(hw_decode: bool) -> tuple[list[str], list[str]]:
+            base_cmd = [
+                ffmpeg_bin(), "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+                # 没有 -progress 时 ffmpeg 的 stdout 是空的，读线程会一直阻塞：
+                # 进度停在 0%、取消也收不到。这个参数是进度与取消能工作的前提。
+                "-nostats", "-progress", "pipe:1",
+            ]
+            if threads > 0 and options.mode != "copy":
+                base_cmd += [
+                    "-threads", str(threads),
+                    "-filter_threads", str(threads),
+                    "-filter_complex_threads", str(threads),
+                ]
+            if hw_decode:
+                base_cmd += ["-hwaccel", "videotoolbox"]
+            if window is not None:
+                # 输入前 seek：解码丢弃到精确起点（重编码 = 帧级精确），输出时间戳从 0 起，
+                # 硬字幕精灵与软字幕轨的 0 起点因此与画面严格对齐。
+                base_cmd += ["-ss", f"{window.start:.3f}"]
+            base_cmd += ["-i", str(media_path)]
+            return base_cmd, []
+
         extra_inputs: list[Path] = []
         filter_complex = ""
         map_args: list[str] = []
         stage = "正在准备导出…"
         burn_base = 0.0
         sprite_scale = 1.0
+        keep_10bit_hdr = bool(
+            info.is_hdr and not plan.tonemap_hdr and options.codec == "hevc" and options.mode == "soft"
+        )
+        sprite_fps = f"{info.fps:.3f}".rstrip("0").rstrip(".") if info.fps > 1.0 else "30"
 
         if options.mode == "burn":
             # 双语也只按两行排版：源/译各一行，长句由 _fit_lines 自动缩字号。
             lines_per_cue = 2
-            metrics = style_metrics(options.style, plan.height, lines=lines_per_cue)
+            metrics = style_metrics(options.style, plan.height, width=plan.width, lines=lines_per_cue)
             block_h = metrics.block_h
-            # 4K/2K 用半分辨率精灵再放大，内存占用降到 1/4；1080p 以下保持原尺寸。
-            if plan.height > 1440:
+            # 仅 4K（短边 > 1440）用半分辨率精灵再放大以控内存；1080p 及以下直接按输出尺寸渲染，
+            # 跳过每帧 scale 滤镜节点，大幅降低 CPU 占用。
+            if min(plan.width, plan.height) > 1440:
                 sprite_scale = 0.5
-            elif plan.height > 1080:
-                sprite_scale = 0.75
             batch = _batch_size(
                 max(2, int(round(plan.width * sprite_scale))),
                 max(28, int(round(block_h * sprite_scale))),
             )
             chunks = [track_cues[i : i + batch] for i in range(0, len(track_cues), batch)]
             filter_parts = [
-                f"[0:v]setpts=PTS-STARTPTS,scale={plan.width}:{plan.height}:flags=lanczos,setsar=1[base0]"
+                compose_video_filter(
+                    "0:v",
+                    "base0",
+                    src_w=info.width,
+                    src_h=info.height,
+                    dst_w=plan.width,
+                    dst_h=plan.height,
+                    fit_mode=options.fit_mode,
+                    tonemap_hdr=plan.tonemap_hdr,
+                    ensure_yuv420p=True,
+                )
             ]
             prev = "base0"
             # 画精灵要花时间（4K 长片尤其明显），把它算进前 10%，否则进度条在
@@ -1600,16 +2138,19 @@ def run_export(
                     )
                 input_index = index + 1
                 label = f"sub{index}"
-                scaled_label = f"subs{index}"
                 out_label = f"base{index + 1}"
                 sprite_w = max(2, int(round(plan.width * sprite_scale)))
                 plan_block = max(28, int(round(actual_block / sprite_scale)))
                 filter_parts.append(
                     f"[{input_index}:v]crop={sprite_w}:{actual_block}:0:'{expr}'[{label}]"
                 )
-                filter_parts.append(
-                    f"[{label}]scale={plan.width}:{plan_block}:flags=lanczos[{scaled_label}]"
-                )
+                overlay_src = label
+                if sprite_scale < 0.999:
+                    scaled_label = f"subs{index}"
+                    filter_parts.append(
+                        f"[{label}]scale={plan.width}:{plan_block}:flags=bilinear[{scaled_label}]"
+                    )
+                    overlay_src = scaled_label
                 enable_start = chunk[0].start
                 enable_end = chunk[-1].end
                 margin_px = max(0, int(round(plan.height * float(options.style.margin) / 100.0)))
@@ -1618,7 +2159,8 @@ def run_export(
                 else:
                     y = plan.height - plan_block - margin_px
                 filter_parts.append(
-                    f"[{prev}][{scaled_label}]overlay=0:{max(0, y)}:enable='between(t,{enable_start:.3f},{enable_end:.3f})'[{out_label}]"
+                    f"[{prev}][{overlay_src}]overlay=0:{max(0, y)}:shortest=1:"
+                    f"enable='between(t,{enable_start:.3f},{enable_end:.3f})'[{out_label}]"
                 )
                 prev = out_label
                 if on_progress is not None:
@@ -1632,19 +2174,22 @@ def run_export(
             map_args = ["-map", f"[{prev}]", "-map", "0:a:0?"]
             stage = "正在烧录字幕并编码…"
         elif options.mode == "soft":
-            cmd += ["-i", str(srt_path)]
-            filter_complex = (
-                f"[0:v]setpts=PTS-STARTPTS,scale={plan.width}:{plan.height}:flags=lanczos,setsar=1[v]"
+            filter_complex = compose_video_filter(
+                "0:v",
+                "v",
+                src_w=info.width,
+                src_h=info.height,
+                dst_w=plan.width,
+                dst_h=plan.height,
+                fit_mode=options.fit_mode,
+                tonemap_hdr=plan.tonemap_hdr,
+                ensure_yuv420p=not keep_10bit_hdr,
             )
             map_args = ["-map", "[v]", "-map", "0:a:0?", "-map", "1:s:0"]
             stage = "正在封装软字幕并编码…"
         else:  # copy
-            cmd += ["-i", str(srt_path)]
             map_args = ["-map", "0:v:0", "-map", "0:a:0?", "-map", "1:s:0"]
             stage = "正在复制视频流并封装软字幕…"
-
-        for sprite in extra_inputs:
-            cmd += ["-loop", "1", "-i", str(sprite)]
 
         # 章节：burn 输出没有字幕流，可以在同一次封装里写；soft / copy 不行——
         # mov_text 字幕与 MP4 章节文本轨同一次封装会写坏章节头（ffmpeg 9.0.2 实测：
@@ -1657,16 +2202,22 @@ def run_export(
             write_ffmetadata(chapter_meta, clip_chapters, plan.duration)
             if options.mode == "burn":
                 chapter_input = 1 + len(extra_inputs)
-                cmd += ["-i", str(chapter_meta)]
                 map_args += ["-map_chapters", str(chapter_input)]
             else:
                 stage = "正在编码（章节随后写入）…"
-        if filter_complex:
-            cmd += ["-filter_complex", filter_complex]
 
-        # 把命令拆成「前缀 / 编码段 / 后缀」，硬件失败时只替换编码段重试，
-        # 不能靠字符串切片改命令（很容易把 -c:a 之类的参数顺序弄乱）。
-        prefix = list(cmd) + list(map_args)
+        def assemble_prefix(hw_decode: bool) -> list[str]:
+            cmd_line, _ = build_prefix(hw_decode)
+            if options.mode in ("soft", "copy"):
+                cmd_line += ["-i", str(srt_path)]
+            for sprite in extra_inputs:
+                cmd_line += ["-loop", "1", "-r", sprite_fps, "-i", str(sprite)]
+            if chapter_meta is not None and options.mode == "burn":
+                cmd_line += ["-i", str(chapter_meta)]
+            if filter_complex:
+                cmd_line += ["-filter_complex", filter_complex]
+            return cmd_line + list(map_args)
+
         tail_args: list[str] = []
         if options.mode == "copy":
             tail_args += ["-c:v", "copy", "-c:a", "copy"]
@@ -1690,10 +2241,22 @@ def run_export(
         partial = out_path.with_name(f".{out_path.stem}.part{out_path.suffix}")
         tail_args += [str(partial)]
 
+        tag_bt709 = plan.tonemap_hdr or (not info.is_hdr)
         if options.mode == "copy":
-            variants = [prefix + tail_args]
+            variants = [assemble_prefix(False) + tail_args]
         else:
-            variants = [prefix + enc + tail_args for enc in _encoder_args(plan.video_bitrate)]
+            encoders = _encoder_args(
+                plan.video_bitrate,
+                codec=options.codec,
+                tag_bt709=tag_bt709,
+                keep_10bit_hdr=keep_10bit_hdr,
+            )
+            variants = []
+            if use_hw_decode:
+                # 首选：硬解 + 硬编；若某格式不支持硬解，退回软解 + 硬编，最后软解 + 软编
+                variants.append(assemble_prefix(True) + encoders[0] + tail_args)
+            for enc in encoders:
+                variants.append(assemble_prefix(False) + enc + tail_args)
 
         # 进度基线：烧录模式的前 10% 已经花在字幕图层上，编码从 10% 起算；
         # 软字幕/仅封装的准备阶段很短，从 2% 起算即可。
@@ -1736,13 +2299,15 @@ def run_export(
                     {"out_s": out_s},
                 )
 
-            return _progress_reader(remux_cmd, plan.duration, chapter_progress, cancel_event)
+            return _progress_reader(
+                remux_cmd, plan.duration, chapter_progress, cancel_event, nice_level=nice_level
+            )
 
         last_error = ""
         for attempt, run_cmd in enumerate(variants):
             try:
                 returncode, stderr = _progress_reader(
-                    run_cmd, plan.duration, progress, cancel_event
+                    run_cmd, plan.duration, progress, cancel_event, nice_level=nice_level
                 )
             except CommandCancelled:
                 for leftover in (partial,):
@@ -1810,6 +2375,12 @@ def run_export(
             "resolution": options.resolution,
             "actual_resolution": res_tag,
             "preset": options.preset,
+            "aspect": plan.aspect,
+            "fit_mode": plan.fit_mode,
+            "codec": plan.codec,
+            "color_space": plan.color_space,
+            "tonemap_hdr": plan.tonemap_hdr,
+            "performance": plan.performance,
             "container": plan.container,
             "subtitle_count": len(track_cues),
             "chapters": len(chapter_intervals),

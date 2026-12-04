@@ -1,12 +1,15 @@
 <script lang="ts">
   /**
-   * 交付页（Preview-First + Inspector）：
-   * - 左侧主舞台（~58%）：暗室成片预览（整帧 / 字体特写）+ 顶部导出范围胶囊 + 底部规格与任务卡片
-   * - 右侧检查器（356px）：顶部分段 [导出成片 | 字幕样式 | 字幕文件] + InsetGroup 参数 + 底部独立主按钮
+   * 交付页（Pro Monitor + Waveform Trim + Inspector）：
+   * - 左侧主舞台：互动视频监看（实时按目标画幅构图 + 精渲/特写切换 + 安全区参考线）
+   *   + 波形入点/出点（In/Out）可视化裁切时间轴 + 规格与进度卡片
+   * - 右侧检查器（364px）：[导出成片 | 字幕样式 | 字幕文件] + 画幅/填充/分辨率/码率/编码/色彩/CPU 档位
    */
-  import { onMount } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import Icon from '../components/Icon.svelte';
   import ClipScopePicker from '../components/ClipScopePicker.svelte';
+  import ExportMonitor, { type MonitorMode } from '../components/export/ExportMonitor.svelte';
+  import ExportTrimTimeline from '../components/export/ExportTrimTimeline.svelte';
   import {
     InfoTooltip,
     InsetGroup,
@@ -15,8 +18,28 @@
     SegmentedControl,
     type SegmentOption,
   } from '../components/ui';
-  import type { SubtitleStylePayload } from '../lib/api';
+  import type {
+    ExportAspect,
+    ExportCodec,
+    ExportColorSpace,
+    ExportFitMode,
+    ExportPerformance,
+    SubtitleStylePayload,
+  } from '../lib/api';
+  import { chapters } from '../lib/chapters.svelte';
+  import { chapterCount } from '../lib/chapters.svelte';
+  import {
+    FULL_CLIP,
+    MIN_CLIP_S,
+    clipLength,
+    clipSpan,
+    customScope,
+    formatRange,
+    normalizeClip,
+    type ClipScope,
+  } from '../lib/clipRange';
   import { pickVideoExportDir } from '../lib/mediaPath';
+  import { monitorSrc } from '../lib/monitorSource';
   import {
     app,
     applyExportStylePreset,
@@ -31,14 +54,21 @@
     resetExportStyle,
     scheduleExportPlan,
     scheduleStylePreview,
+    setExportAspect,
     setExportChapters,
+    setExportClip,
+    setExportCodec,
+    setExportColorSpace,
+    setExportFitMode,
     setExportLang,
     setExportMode,
     setExportOutDir,
+    setExportPerformance,
     setExportQuality,
     setExportResolution,
     setExportSrt,
     setExportTrack,
+    setPreviewAt,
     setPreviewText,
     setPreviewZoom,
     setView,
@@ -46,19 +76,26 @@
     toast,
     updateExportStyle,
   } from '../lib/store.svelte';
-  import { chapterCount } from '../lib/chapters.svelte';
-  import { clipLength, clipSpan, formatRange } from '../lib/clipRange';
   import { formatBytes, formatDuration, tcShort } from '../lib/time';
+  import { isTypingTarget } from '../lib/typing';
 
   type InspectorTab = 'video' | 'style' | 'subtitle';
 
   let inspectorTab = $state<InspectorTab>('video');
+  let monitorMode = $state<MonitorMode>('video');
+  let safeGuide = $state(false);
   let subFormat = $state<'SRT' | 'ASS' | 'VTT' | 'TXT'>('SRT');
   let subTrack = $state<'source' | 'target' | 'both'>('source');
   let subLang = $state('zh-Hans');
   let lastSubtitle = $state('');
   let subBusy = $state(false);
   let mounted = false;
+
+  // 互动视频播放器状态
+  let videoNode = $state<HTMLVideoElement | null>(null);
+  let playing = $state(false);
+  let playTime = $state(0);
+  let loopSelection = $state(false);
 
   const translationLangs = $derived(Object.keys(app.translations).sort());
   const hasTranslations = $derived(translationLangs.length > 0);
@@ -68,6 +105,20 @@
     exporter.track === 'source' ? null : (app.translations[exporter.lang] ?? null),
   );
 
+  const duration = $derived(app.media?.duration || 0);
+  const mediaFps = $derived(app.media?.video_fps && app.media.video_fps > 1 ? app.media.video_fps : 30);
+  const videoSrc = $derived(monitorSrc(app.media));
+
+  const sourceSummary = $derived.by(() => {
+    const m = app.media;
+    if (!m || !m.has_video) return '';
+    const orient = m.video_height > m.video_width ? '竖屏' : m.video_width > m.video_height ? '横屏' : '方形';
+    const parts = [`${m.video_width}×${m.video_height} ${orient}`];
+    if (m.video_fps && m.video_fps > 1) parts.push(`${Math.round(m.video_fps)}fps`);
+    if (m.is_hdr) parts.push(m.hdr_format || 'HDR');
+    return parts.join(' · ');
+  });
+
   function setMode(key: string) {
     setExportMode(key as 'burn' | 'soft' | 'copy');
   }
@@ -76,6 +127,21 @@
   }
   function setPreset(key: string) {
     setExportQuality(key as 'small' | 'balanced' | 'high' | 'ultra');
+  }
+  function setAspect(key: string) {
+    setExportAspect(key as ExportAspect);
+  }
+  function setFitMode(key: string) {
+    setExportFitMode(key as ExportFitMode);
+  }
+  function setCodec(key: string) {
+    setExportCodec(key as ExportCodec);
+  }
+  function setColorSpace(key: string) {
+    setExportColorSpace(key as ExportColorSpace);
+  }
+  function setPerformance(key: string) {
+    setExportPerformance(key as ExportPerformance);
   }
 
   const plan = $derived(exporter.plan);
@@ -88,26 +154,213 @@
   );
   const presetCards = $derived(
     exporter.options?.presets ?? [
-      { key: 'small', label: '小', factor: 0.55, crf: 25, hint: '文件最小，适合发群或传网盘。' },
-      { key: 'balanced', label: '甜点', factor: 1, crf: 21, hint: '速度、画质、体积的平衡点。' },
-      { key: 'high', label: '高', factor: 1.6, crf: 18, hint: '保留更多纹理与暗部细节。' },
-      { key: 'ultra', label: '极高', factor: 2.4, crf: 15, hint: '接近源画质的收藏档。' },
+      { key: 'small', label: '轻量分享', factor: 0.56, crf: 24, hint: '体积更小，适合发群或传网盘。' },
+      { key: 'balanced', label: '平台推荐', factor: 1, crf: 20, hint: '短视频平台抗二压甜点。' },
+      { key: 'high', label: '高画质', factor: 1.67, crf: 17, hint: '保留更多纹理与暗部细节。' },
+      { key: 'ultra', label: '母版收藏', factor: 2.67, crf: 14, hint: '接近源画质的收藏档。' },
     ],
   );
   const resolutionList = $derived(
     exporter.options?.resolutions ?? [
       { key: 'source', label: '原始' },
+      { key: '2160p', label: '4K' },
+      { key: '1440p', label: '2K' },
       { key: '1080p', label: '1080p' },
       { key: '720p', label: '720p' },
       { key: '480p', label: '480p' },
     ],
   );
-  const activePresetHint = $derived(
-    presetCards.find((p) => p.key === exporter.preset)?.hint ?? '',
+  const aspectList = $derived(
+    exporter.options?.aspects ?? [
+      { key: 'source', label: '原比例', hint: '保持原片画幅比例与横竖方向' },
+      { key: '9:16', label: '9:16 竖屏', hint: '抖音 / 小红书 / Reels / Shorts' },
+      { key: '16:9', label: '16:9 横屏', hint: 'B站 / YouTube 标准横屏' },
+      { key: '3:4', label: '3:4 竖图', hint: '小红书常见 3:4 竖屏' },
+      { key: '4:5', label: '4:5 竖屏', hint: 'Instagram 信息流竖屏' },
+      { key: '1:1', label: '1:1 方形', hint: '社交媒体方形画幅' },
+    ],
   );
+  const fitModeList = $derived(
+    exporter.options?.fit_modes ?? [
+      { key: 'cover', label: '居中裁切', hint: '等比放大满屏无留边' },
+      { key: 'blur', label: '模糊背景', hint: '完整主画面 + 高斯模糊背景' },
+      { key: 'pad', label: '黑边保留', hint: '完整主画面 + 纯黑留边' },
+    ],
+  );
+  const codecList = $derived(
+    exporter.options?.codecs ?? [
+      { key: 'h264', label: 'H.264', hint: '全平台最高兼容' },
+      { key: 'hevc', label: 'H.265', hint: '同画质体积小约 30%，4K 推荐' },
+    ],
+  );
+  const colorSpaceList = $derived(
+    exporter.options?.color_spaces ?? [
+      { key: 'auto', label: '自动（HDR 转 Rec.709）', hint: 'HDR 自动映射为标准 Rec.709' },
+      { key: 'bt709', label: '转 Rec.709 (SDR)', hint: '统一输出标准 Rec.709' },
+      { key: 'keep', label: '保持原色彩', hint: '不做色调映射' },
+    ],
+  );
+  const perfList = $derived(
+    exporter.options?.performances ?? [
+      { key: 'quiet', label: '后台流畅', hint: '约 15% CPU，边导出边办公不卡顿' },
+      { key: 'balanced', label: '平衡', hint: '约 25–30% CPU，速度与流畅度兼顾' },
+      { key: 'max', label: '性能拉满', hint: '全核冲刺，最快出片' },
+    ],
+  );
+
+  const activePresetHint = $derived(presetCards.find((p) => p.key === exporter.preset)?.hint ?? '');
+  const activePerfHint = $derived(perfList.find((p) => p.key === exporter.performance)?.hint ?? '');
+  const activeCodecHint = $derived(codecList.find((c) => c.key === exporter.codec)?.hint ?? '');
+  const activeColorHint = $derived(
+    colorSpaceList.find((c) => c.key === exporter.colorSpace)?.hint ?? '',
+  );
+
+  // 当前播放时刻命中的实时字幕（供互动画面叠层显示）
+  const liveCaptionLines = $derived.by(() => {
+    const t = playTime;
+    const cues = app.cues;
+    if (!cues.length) return [];
+    let hitIdx = -1;
+    for (let i = 0; i < cues.length; i++) {
+      if (t >= cues[i].start && t <= cues[i].end) {
+        hitIdx = i;
+        break;
+      }
+    }
+    if (hitIdx < 0) return [];
+    const src = (cues[hitIdx].text || '').trim().replace(/\n+/g, ' ');
+    const tr =
+      exporter.track !== 'source'
+        ? (app.translations[exporter.lang]?.texts[hitIdx] || '').trim().replace(/\n+/g, ' ')
+        : '';
+    if (exporter.track === 'target') return tr ? [tr] : [];
+    if (exporter.track === 'both') return tr ? [src, tr] : src ? [src] : [];
+    return src ? [src] : [];
+  });
+
+  function seekTo(t: number) {
+    const clamped = Math.max(0, Math.min(duration || 0, t));
+    playTime = clamped;
+    if (videoNode) {
+      videoNode.currentTime = clamped;
+    }
+    if (monitorMode !== 'video') {
+      setPreviewAt(clamped);
+      scheduleStylePreview(160);
+    }
+  }
+
+  function scrubTo(t: number) {
+    const clamped = Math.max(0, Math.min(duration || 0, t));
+    playTime = clamped;
+    if (videoNode) {
+      if (!videoNode.paused) {
+        videoNode.pause();
+        playing = false;
+      }
+      videoNode.currentTime = clamped;
+    }
+  }
+
+  function togglePlay() {
+    if (!videoNode) return;
+    if (monitorMode !== 'video') {
+      monitorMode = 'video';
+      setPreviewZoom(false);
+    }
+    if (videoNode.paused) {
+      if (loopSelection && scoped && (videoNode.currentTime < exporter.clip.start || videoNode.currentTime >= exporter.clip.end - 0.03)) {
+        videoNode.currentTime = exporter.clip.start;
+        playTime = exporter.clip.start;
+      }
+      void videoNode.play().catch(() => {});
+    } else {
+      videoNode.pause();
+    }
+  }
+
+  function stepFrame(delta: number) {
+    if (videoNode && !videoNode.paused) videoNode.pause();
+    const step = 1 / Math.max(1, mediaFps);
+    seekTo(playTime + delta * step);
+  }
+
+  function markIn() {
+    if (exporter.running || !(duration > 0)) return;
+    const currentEnd = scoped ? exporter.clip.end : duration;
+    const nextStart = Math.max(0, Math.min(duration - MIN_CLIP_S, playTime));
+    const nextEnd = currentEnd - nextStart >= MIN_CLIP_S ? currentEnd : duration;
+    const next =
+      nextStart <= 0.05 && nextEnd >= duration - 0.05
+        ? FULL_CLIP
+        : normalizeClip(customScope(nextStart, nextEnd), duration);
+    setExportClip(next);
+  }
+
+  function markOut() {
+    if (exporter.running || !(duration > 0)) return;
+    const currentStart = scoped ? exporter.clip.start : 0;
+    const nextEnd = Math.max(MIN_CLIP_S, Math.min(duration, playTime));
+    const nextStart = nextEnd - currentStart >= MIN_CLIP_S ? currentStart : 0;
+    const next =
+      nextStart <= 0.05 && nextEnd >= duration - 0.05
+        ? FULL_CLIP
+        : normalizeClip(customScope(nextStart, nextEnd), duration);
+    setExportClip(next);
+  }
+
+  function onKeydown(e: KeyboardEvent) {
+    if (app.view !== 'export' || !app.media) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (isTypingTarget()) return;
+    const k = e.key.toLowerCase();
+    if (e.code === 'Space') {
+      e.preventDefault();
+      togglePlay();
+    } else if (k === 'i') {
+      e.preventDefault();
+      markIn();
+    } else if (k === 'o') {
+      e.preventDefault();
+      markOut();
+    } else if (k === 'x') {
+      e.preventDefault();
+      if (scoped && !exporter.running) setExportClip(FULL_CLIP);
+    } else if (e.key === '[') {
+      e.preventDefault();
+      seekTo(scoped ? exporter.clip.start : 0);
+    } else if (e.key === ']') {
+      e.preventDefault();
+      seekTo(scoped ? exporter.clip.end : duration);
+    } else if (e.key === ',') {
+      e.preventDefault();
+      stepFrame(-1);
+    } else if (e.key === '.') {
+      e.preventDefault();
+      stepFrame(1);
+    }
+  }
+
+  function handleMonitorMode(next: MonitorMode) {
+    if (next !== 'video' && videoNode && !videoNode.paused) {
+      videoNode.pause();
+    }
+    monitorMode = next;
+    setPreviewAt(playTime > 0 ? playTime : null);
+    setPreviewZoom(next === 'zoom');
+    if (next !== 'video') scheduleStylePreview(0);
+  }
+
+  function handleTabChange(next: string) {
+    inspectorTab = next as InspectorTab;
+    if (inspectorTab === 'style' && showStyleEditor && monitorMode === 'video') {
+      handleMonitorMode('render');
+    }
+  }
 
   onMount(() => {
     mounted = true;
+    window.addEventListener('keydown', onKeydown);
     void loadExportOptions();
     void loadExportStyles().then(() => scheduleStylePreview(80));
     void loadTranslations();
@@ -125,7 +378,12 @@
     subLang = exporter.lang;
     return () => {
       mounted = false;
+      window.removeEventListener('keydown', onKeydown);
     };
+  });
+
+  onDestroy(() => {
+    if (videoNode && !videoNode.paused) videoNode.pause();
   });
 
   $effect(() => {
@@ -141,6 +399,11 @@
     void exporter.track;
     void exporter.resolution;
     void exporter.preset;
+    void exporter.aspect;
+    void exporter.fitMode;
+    void exporter.codec;
+    void exporter.colorSpace;
+    void exporter.performance;
     void exporter.clip.start;
     void exporter.clip.end;
     if (mounted && app.connected) scheduleExportPlan();
@@ -151,10 +414,15 @@
     void exporter.mode;
     void exporter.track;
     void exporter.lang;
+    void exporter.aspect;
+    void exporter.fitMode;
+    void exporter.colorSpace;
+    void exporter.plan?.width;
+    void exporter.plan?.height;
     void exporter.stylesLoaded;
     void subFormat;
     if (mounted && app.connected && showStyleEditor && exporter.stylesLoaded) {
-      scheduleStylePreview(140);
+      scheduleStylePreview(160);
     }
   });
 
@@ -169,7 +437,7 @@
   const outLabel = $derived(
     exporter.mode === 'copy'
       ? '不重编码 · 原始画质'
-      : `${plan?.width ?? '—'}×${plan?.height ?? '—'} · ${((plan?.video_bitrate ?? 0) / 1_000_000).toFixed(1)} Mbps`,
+      : `${plan?.width ?? '—'}×${plan?.height ?? '—'} · ${((plan?.video_bitrate ?? 0) / 1_000_000).toFixed(1)} Mbps · ${exporter.codec === 'hevc' ? 'H.265' : 'H.264'}${plan?.tonemap_hdr ? ' · Rec.709' : ''}`,
   );
   const dockSummary = $derived.by(() => {
     if (inspectorTab === 'subtitle') {
@@ -184,7 +452,7 @@
     const spec =
       exporter.mode === 'copy'
         ? '无损封装'
-        : `${plan?.width ? `${plan.height}p` : exporter.resolution} · ${presetCards.find((p) => p.key === exporter.preset)?.label ?? exporter.preset}`;
+        : `${plan?.width ? `${plan.width}×${plan.height}` : exporter.resolution} · ${presetCards.find((p) => p.key === exporter.preset)?.label ?? exporter.preset}`;
     return `${modeLabel} · ${trackLabel} · ${spec}${plan ? ` · ≈ ${estimated}` : ''}`;
   });
 
@@ -262,7 +530,7 @@
       return;
     }
     if (scoped && !scopeSpan.count) {
-      toast('这个导出范围里没有字幕：换一个章节或时间点', 'warn');
+      toast('这个导出范围里没有字幕：换一个章节或调整入/出点', 'warn');
       return;
     }
     subBusy = true;
@@ -300,11 +568,6 @@
     { id: 'exp-tab-subtitle', value: 'subtitle', label: '字幕文件' },
   ];
 
-  const zoomOptions: SegmentOption[] = [
-    { value: 'frame', label: '整帧' },
-    { value: 'zoom', label: '字体特写' },
-  ];
-
   const modeOptions = $derived<SegmentOption[]>(
     modesList.map((m) => ({
       value: m.key,
@@ -333,16 +596,35 @@
     { value: 'TXT', label: 'TXT' },
   ];
 
-  const resolutionOptions = $derived<SegmentOption[]>(
-    resolutionList.map((r) => ({
-      value: r.key,
-      label: r.label,
+  const fitModeOptions = $derived<SegmentOption[]>(
+    fitModeList.map((f) => ({
+      value: f.key,
+      label: f.label,
+      title: f.hint,
       disabled: exporter.running || exporter.mode === 'copy',
     })),
   );
 
   const presetOptions = $derived<SegmentOption[]>(
     presetCards.map((p) => ({
+      value: p.key,
+      label: p.label,
+      title: p.hint,
+      disabled: exporter.running || exporter.mode === 'copy',
+    })),
+  );
+
+  const codecOptions = $derived<SegmentOption[]>(
+    codecList.map((c) => ({
+      value: c.key,
+      label: c.key === 'hevc' ? 'H.265' : 'H.264',
+      title: c.hint,
+      disabled: exporter.running || exporter.mode === 'copy',
+    })),
+  );
+
+  const perfOptions = $derived<SegmentOption[]>(
+    perfList.map((p) => ({
       value: p.key,
       label: p.label,
       title: p.hint,
@@ -365,14 +647,20 @@
 
   const rangeHintText = $derived(
     scoped
-      ? `只导出 ${formatRange(exporter.clip)}，字幕与章节自动平移到 0 起。`
-      : '全片导出 · 可选章节或起止时间仅导出该片段。',
+      ? `只导出 ${formatRange(exporter.clip)}，字幕与章节自动平移到 0 起。可按 I / O 或拖波形把手微调。`
+      : '全片导出 · 播放视频时按 I 设入点、O 设出点，或直接拖动下方波形把手裁切导出范围。',
   );
   const modeInfoText = $derived(modesList.map((m) => `${m.label}：${m.hint}`).join('；'));
+  const showFitRow = $derived(Boolean(plan?.aspect_changed || exporter.aspect !== 'source'));
+  const previewMetaText = $derived(
+    `${styleFonts.find((font) => font.key === exporter.style.font)?.label ?? '—'} · ${
+      styleWeights.find((weight) => weight.key === exporter.style.weight)?.label ?? ''
+    }`,
+  );
 </script>
 
 <div class="export-view">
-  <!-- 左侧主舞台（Preview-First） -->
+  <!-- 左侧主舞台：互动视频监看 + 波形入/出点裁切台 -->
   <section class="export-stage">
     <div class="stage-bar range-row">
       <div class="range-left">
@@ -383,77 +671,76 @@
         <InfoTooltip text={rangeHintText} placement="bottom" label="导出范围说明" />
       </div>
       <div class="stage-nav">
+        {#if sourceSummary}
+          <span class="source-pill mono" class:hdr={app.media?.is_hdr} title="原片真实显示规格（已按旋转矩阵转正）">
+            {sourceSummary}
+          </span>
+        {/if}
         <MacButton variant="ghost" size="sm" onclick={() => setView('review')}>
           <Icon name="listcheck" size={12} />回到核对台
         </MacButton>
       </div>
     </div>
 
-    <div class="stage-monitor">
-      <div class="monitor-top">
-        <span class="monitor-title">成片预览</span>
-        <span class="monitor-spec mono">
-          {#if plan}
-            {plan.width}×{plan.height} · {estimated}
-          {:else if app.media}
-            正在估算…
-          {:else}
-            未导入媒体
-          {/if}
-        </span>
-        <div class="monitor-zoom">
-          <SegmentedControl
-            size="sm"
-            value={exporter.previewZoom ? 'zoom' : 'frame'}
-            options={zoomOptions}
-            ariaLabel="预览视图"
-            onchange={(v) => setPreviewZoom(v === 'zoom')}
-          />
-        </div>
-      </div>
+    <ExportMonitor
+      {videoSrc}
+      hasMedia={Boolean(app.media)}
+      mediaWidth={app.media?.video_width || 1280}
+      mediaHeight={app.media?.video_height || 720}
+      planWidth={plan?.width || 0}
+      planHeight={plan?.height || 0}
+      aspect={exporter.aspect}
+      fitMode={exporter.fitMode}
+      aspectChanged={Boolean(plan?.aspect_changed)}
+      mode={monitorMode}
+      showBurnStyle={showStyleEditor}
+      style={exporter.style}
+      stylePreviewUrl={exporter.stylePreviewUrl}
+      stylePreviewBusy={exporter.stylePreviewBusy}
+      previewText={exporter.previewText}
+      previewMeta={previewMetaText}
+      {liveCaptionLines}
+      specText={plan ? `${plan.width}×${plan.height} · ${estimated}` : ''}
+      {safeGuide}
+      {playing}
+      currentTime={playTime}
+      {duration}
+      fps={mediaFps}
+      clipStart={exporter.clip.start}
+      clipEnd={exporter.clip.end}
+      {loopSelection}
+      disabled={exporter.running}
+      onvideo={(node) => (videoNode = node)}
+      onmodechange={handleMonitorMode}
+      onsafeguidechange={(on) => (safeGuide = on)}
+      onpreviewtext={setPreviewText}
+      ontoggleplay={togglePlay}
+      onstepframe={stepFrame}
+      onmarkin={markIn}
+      onmarkout={markOut}
+      onjumpin={() => seekTo(scoped ? exporter.clip.start : 0)}
+      onjumpout={() => seekTo(scoped ? exporter.clip.end : duration)}
+      onresetclip={() => setExportClip(FULL_CLIP)}
+      onloopchange={(on) => (loopSelection = on)}
+      onimport={() => setView('import')}
+      ontimeupdate={(t) => (playTime = t)}
+      onplaystate={(p) => (playing = p)}
+    />
 
-      <div class="preview-frame" class:busy={exporter.stylePreviewBusy} class:zoomed={exporter.previewZoom}>
-        {#if !app.media}
-          <div class="preview-empty-box">
-            <Icon name="film" size={24} />
-            <div class="preview-empty">先导入视频并完成转写，即可预览并导出成片。</div>
-            <MacButton variant="primary" size="sm" onclick={() => setView('import')}>去导入</MacButton>
-          </div>
-        {:else if !showStyleEditor}
-          <div class="preview-empty">
-            {exporter.mode === 'copy'
-              ? '仅封装模式保留原始画面与封装字幕轨'
-              : '软字幕模式由播放器控制字体与样式'}
-          </div>
-        {:else if exporter.stylePreviewUrl}
-          <img src={exporter.stylePreviewUrl} alt="烧录字幕样式预览" />
-        {:else}
-          <div class="preview-empty">正在准备预览…</div>
-        {/if}
-
-        {#if exporter.stylePreviewBusy && showStyleEditor && app.media}
-          <span class="preview-badge">渲染中…</span>
-        {/if}
-      </div>
-
-      {#if showStyleEditor && app.media}
-        <div class="monitor-foot">
-          <input
-            class="preview-text"
-            type="text"
-            maxlength="120"
-            placeholder="预览文字（留空用当前字幕第一条）"
-            value={exporter.previewText}
-            oninput={(e) => setPreviewText(e.currentTarget.value)}
-            disabled={exporter.running}
-          />
-          <span class="preview-meta">
-            {styleFonts.find((font) => font.key === exporter.style.font)?.label ?? '—'}
-            · {styleWeights.find((weight) => weight.key === exporter.style.weight)?.label ?? ''}
-          </span>
-        </div>
-      {/if}
-    </div>
+    {#if app.media}
+      <ExportTrimTimeline
+        mediaId={app.media.id}
+        {duration}
+        cues={app.cues}
+        chapters={chapters.marks}
+        {playTime}
+        clip={exporter.clip}
+        disabled={exporter.running}
+        onseek={seekTo}
+        onscrub={scrubTo}
+        oncommitclip={(scope: ClipScope) => setExportClip(scope)}
+      />
+    {/if}
 
     <div class="stage-foot">
       {#if exporter.stylePreviewError}
@@ -472,7 +759,7 @@
           </div>
           {#if scoped}
             <div class="spec-item">
-              <span class="spec-k">片段时长</span>
+              <span class="spec-k">裁切范围</span>
               <b class="spec-v mono">
                 {formatDuration(Math.max(0, exporter.clip.end - exporter.clip.start))} ·
                 {tcShort(exporter.clip.start)} → {tcShort(exporter.clip.end)}
@@ -558,7 +845,7 @@
         value={inspectorTab}
         options={inspectorTabOptions}
         ariaLabel="导出配置分类"
-        onchange={(v) => (inspectorTab = v as InspectorTab)}
+        onchange={handleTabChange}
       />
     </div>
 
@@ -589,7 +876,7 @@
             <div class="clip-copy-hint">
               <Icon name="warn" size={12} />
               <span>
-                仅封装按关键帧切片，精切（严格 {formatDuration(scopeLength)}）请改用「烧录硬字幕」或「软字幕 MP4」。
+                仅封装按关键帧切片，精切（严格 {formatDuration(scopeLength)}）请改用「烧录硬字幕」或「软字幕」。
               </span>
             </div>
           {/if}
@@ -650,51 +937,122 @@
           </InsetRow>
         </InsetGroup>
 
-        <InsetGroup title="画质与规格">
+        <InsetGroup title="画幅与画质">
           <div class:dim={exporter.mode === 'copy'}>
-            <InsetRow label="分辨率">
-              {#if resolutionList.length <= 4}
+            <InsetRow
+              label="画幅比例"
+              info="对标短视频平台发布规格；原比例会自动尊重 iPhone 竖屏旋转方向，绝不强拉横屏。"
+            >
+              <span class="insp-select-wrap">
+                <select
+                  class="insp-select"
+                  value={exporter.aspect}
+                  disabled={exporter.running || exporter.mode === 'copy'}
+                  onchange={(e) => setAspect(e.currentTarget.value)}
+                  aria-label="画幅比例"
+                >
+                  {#each aspectList as item (item.key)}
+                    <option value={item.key}>{item.label}</option>
+                  {/each}
+                </select>
+                <span class="insp-select-chev"><Icon name="chevron-down" size={10} /></span>
+              </span>
+            </InsetRow>
+
+            {#if showFitRow}
+              <InsetRow
+                label="构图填充"
+                info="当目标画幅与原片不同时的适配方式：居中裁切满屏 / 原画模糊背景 / 黑边保留。"
+              >
                 <SegmentedControl
                   size="sm"
-                  value={exporter.resolution}
-                  options={resolutionOptions}
-                  ariaLabel="分辨率"
-                  onchange={setResolution}
+                  value={exporter.fitMode}
+                  options={fitModeOptions}
+                  ariaLabel="构图填充"
+                  onchange={setFitMode}
                 />
-              {:else}
-                <span class="insp-select-wrap">
-                  <select
-                    class="insp-select"
-                    value={exporter.resolution}
-                    disabled={exporter.running || exporter.mode === 'copy'}
-                    onchange={(e) => setResolution(e.currentTarget.value)}
-                    aria-label="分辨率"
-                  >
-                    {#each resolutionList as res (res.key)}
-                      <option value={res.key}>{res.label}</option>
-                    {/each}
-                  </select>
-                  <span class="insp-select-chev"><Icon name="chevron-down" size={10} /></span>
-                </span>
-              {/if}
+              </InsetRow>
+            {/if}
+
+            <InsetRow
+              label="分辨率"
+              info="按短边定档：9:16 竖屏选 1080p 输出 1080×1920，选 4K 输出 2160×3840。"
+            >
+              <span class="insp-select-wrap">
+                <select
+                  class="insp-select"
+                  value={exporter.resolution}
+                  disabled={exporter.running || exporter.mode === 'copy'}
+                  onchange={(e) => setResolution(e.currentTarget.value)}
+                  aria-label="分辨率"
+                >
+                  {#each resolutionList as res (res.key)}
+                    <option value={res.key}>{res.label}</option>
+                  {/each}
+                </select>
+                <span class="insp-select-chev"><Icon name="chevron-down" size={10} /></span>
+              </span>
             </InsetRow>
 
             <InsetRow
-              label="码率档位"
+              label="画质码率"
               info={exporter.mode === 'copy' ? '仅封装保持源画质' : activePresetHint}
             >
               <SegmentedControl
                 size="sm"
                 value={exporter.preset}
                 options={presetOptions}
-                ariaLabel="码率档位"
+                ariaLabel="画质码率"
                 onchange={setPreset}
               />
+            </InsetRow>
+
+            <InsetRow label="编码格式" info={activeCodecHint}>
+              <SegmentedControl
+                size="sm"
+                value={exporter.codec}
+                options={codecOptions}
+                ariaLabel="视频编码格式"
+                onchange={setCodec}
+              />
+            </InsetRow>
+
+            <InsetRow
+              label="色彩空间"
+              sublabel={app.media?.is_hdr ? `检测到 ${app.media.hdr_format || 'HDR'}` : undefined}
+              info={activeColorHint}
+            >
+              <span class="insp-select-wrap">
+                <select
+                  class="insp-select"
+                  value={exporter.colorSpace}
+                  disabled={exporter.running || exporter.mode === 'copy'}
+                  onchange={(e) => setColorSpace(e.currentTarget.value)}
+                  aria-label="色彩空间"
+                >
+                  {#each colorSpaceList as cs (cs.key)}
+                    <option value={cs.key}>{cs.label}</option>
+                  {/each}
+                </select>
+                <span class="insp-select-chev"><Icon name="chevron-down" size={10} /></span>
+              </span>
             </InsetRow>
           </div>
         </InsetGroup>
 
-        <InsetGroup title="输出位置">
+        <InsetGroup title="性能与输出">
+          <div class:dim={exporter.mode === 'copy'}>
+            <InsetRow label="CPU 占用" info={activePerfHint}>
+              <SegmentedControl
+                size="sm"
+                value={exporter.performance}
+                options={perfOptions}
+                ariaLabel="导出 CPU 占用策略"
+                onchange={setPerformance}
+              />
+            </InsetRow>
+          </div>
+
           <InsetRow label="目录">
             <span class="out-path mono" title={exporter.outDir}>{exporter.outDir || '—'}</span>
             <MacButton variant="secondary" size="sm" onclick={chooseOutDir} disabled={exporter.running}>
@@ -995,14 +1353,14 @@
     background: var(--canvas);
   }
 
-  /* 左侧预览主舞台 */
+  /* 左侧主舞台 */
   .export-stage {
     flex: 1 1 58%;
     min-width: 0;
     display: flex;
     flex-direction: column;
     gap: var(--sp-3);
-    padding: var(--sp-4) var(--sp-5);
+    padding: var(--sp-3) var(--sp-5) var(--sp-4);
     overflow-y: auto;
   }
   .stage-bar {
@@ -1029,129 +1387,23 @@
   .stage-nav {
     display: flex;
     align-items: center;
-    gap: var(--sp-1);
-    flex: 0 0 auto;
-  }
-
-  .stage-monitor {
-    flex: 1 1 auto;
-    min-height: 280px;
-    display: flex;
-    flex-direction: column;
     gap: var(--sp-2);
-    padding: var(--sp-3);
-    border-radius: var(--rad-card);
-    background: var(--stage-bg);
-    box-shadow:
-      inset 0 0 0 1px var(--stage-frame),
-      var(--shadow-video);
-  }
-  .monitor-top {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    min-width: 0;
-  }
-  .monitor-title {
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--hud-ink);
-    white-space: nowrap;
-  }
-  .monitor-spec {
-    font-size: 11px;
-    color: var(--hud-ink-2);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .monitor-zoom {
-    margin-left: auto;
     flex: 0 0 auto;
   }
-  .preview-frame {
-    position: relative;
-    flex: 1 1 auto;
-    min-height: 200px;
-    aspect-ratio: 16 / 9;
-    max-height: 100%;
-    width: 100%;
-    border-radius: var(--rad-control);
-    overflow: hidden;
-    background: var(--stage-bg);
-    display: grid;
-    place-items: center;
-  }
-  .preview-frame.zoomed {
-    aspect-ratio: auto;
-    min-height: 140px;
-  }
-  .preview-frame img {
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-    display: block;
-    transition: opacity var(--dur) var(--ease);
-  }
-  .preview-frame.busy img {
-    opacity: 0.65;
-  }
-  .preview-empty-box {
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: var(--sp-3);
-    color: var(--hud-ink-2);
-    padding: var(--sp-4);
-    text-align: center;
-  }
-  .preview-empty {
-    font-size: 12px;
-    color: var(--hud-ink-2);
-    text-align: center;
-    padding: var(--sp-3);
-  }
-  .preview-badge {
-    position: absolute;
-    right: var(--sp-2);
-    top: var(--sp-2);
+  .source-pill {
     font-size: 11px;
-    padding: 2px var(--sp-2);
+    color: var(--ink-2);
+    background: var(--well);
+    border: 1px solid var(--well-line);
     border-radius: var(--rad-pill);
-    background: var(--hud-bg);
-    border: 1px solid var(--hud-border);
-    color: var(--hud-ink);
-  }
-  .monitor-foot {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-  }
-  .preview-text {
-    flex: 1 1 auto;
-    min-width: 0;
-    border: 1px solid var(--hud-border);
-    border-radius: var(--rad-control);
-    background: rgba(255, 255, 255, 0.06);
-    color: var(--hud-ink);
-    font: inherit;
-    font-size: 12px;
-    height: 26px;
-    padding: 0 var(--sp-2);
-    outline: none;
-  }
-  .preview-text::placeholder {
-    color: var(--hud-ink-2);
-  }
-  .preview-text:focus {
-    border-color: var(--accent);
-  }
-  .preview-meta {
-    font-size: 11px;
-    color: var(--hud-ink-2);
+    padding: 2px var(--sp-2);
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
+  }
+  .source-pill.hdr {
+    border-color: var(--accent-line);
+    background: var(--accent-soft);
+    color: var(--accent-text);
   }
 
   .stage-foot {
@@ -1197,8 +1449,8 @@
 
   /* 右侧 Inspector 检查器 */
   .export-inspector {
-    width: 356px;
-    flex: 0 0 356px;
+    width: 368px;
+    flex: 0 0 368px;
     background: var(--bg-inspector);
     border-left: 1px solid var(--line);
     display: flex;
@@ -1217,7 +1469,7 @@
     padding: var(--sp-3);
     display: flex;
     flex-direction: column;
-    gap: var(--sp-4);
+    gap: var(--sp-3);
   }
   .inspector-foot {
     flex: 0 0 auto;
@@ -1300,7 +1552,7 @@
     font-size: 12px;
     height: 26px;
     padding: 0 22px 0 var(--sp-2);
-    max-width: 180px;
+    max-width: 185px;
   }
 
   .chk {
@@ -1316,7 +1568,7 @@
   }
 
   .out-path {
-    flex: 1 1 100px;
+    flex: 1 1 90px;
     min-width: 0;
     font-weight: 400;
     font-size: 11.5px;

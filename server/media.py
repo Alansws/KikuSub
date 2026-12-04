@@ -14,7 +14,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from core import audio_cache, proxy
+from core import audio_cache, proxy, video_export
 from core.paths import OUTPUT_DIR, ffprobe_bin
 from core.procutil import CommandCancelled, CommandTimeout, run_command
 
@@ -57,6 +57,14 @@ class MediaInfo:
     video_bitrate: int = 0
     # 源视频平均帧率（avg_frame_rate 优先，r_frame_rate 兜底）。纯音频 / 未知为 0。
     video_fps: float = 0.0
+    # 旋转角（Display Matrix / tags.rotate）；video_width / video_height 为转正后的显示尺寸。
+    video_rotation: int = 0
+    pix_fmt: str = ""
+    color_space: str = ""
+    color_transfer: str = ""
+    color_primaries: str = ""
+    is_hdr: bool = False
+    hdr_format: str = ""
     has_video: bool = False
     # 是否已经存在压好的 480p 监看代理。由 MediaStore 在探测时刷新。
     proxy_ready: bool = False
@@ -111,6 +119,13 @@ class MediaInfo:
             "video_height": self.video_height,
             "video_bitrate": self.video_bitrate,
             "video_fps": self.video_fps,
+            "video_rotation": self.video_rotation,
+            "pix_fmt": self.pix_fmt,
+            "color_space": self.color_space,
+            "color_transfer": self.color_transfer,
+            "color_primaries": self.color_primaries,
+            "is_hdr": self.is_hdr,
+            "hdr_format": self.hdr_format,
             "has_video": self.has_video,
             "needs_proxy": self.needs_proxy,
             "proxy_reason": self.proxy_reason,
@@ -134,7 +149,9 @@ def _ffprobe_json(path: Path) -> dict:
                 ffprobe_bin(), "-v", "error",
                 "-show_entries",
                 "format=duration,bit_rate:"
-                "stream=codec_type,codec_name,width,height,bit_rate,avg_frame_rate,r_frame_rate",
+                "stream=codec_type,codec_name,width,height,bit_rate,avg_frame_rate,r_frame_rate,"
+                "pix_fmt,color_space,color_transfer,color_primaries:"
+                "stream_tags=rotate:stream_side_data=rotation",
                 "-of", "json", str(path),
             ],
             timeout=FFPROBE_TIMEOUT_S,
@@ -245,9 +262,23 @@ class MediaStore:
                 info.video_fps = _parse_frame_rate(
                     stream.get("avg_frame_rate")
                 ) or _parse_frame_rate(stream.get("r_frame_rate"))
+                info.video_rotation = video_export.extract_rotation(stream)
+                info.pix_fmt = str(stream.get("pix_fmt") or "")
+                info.color_space = str(stream.get("color_space") or "")
+                info.color_transfer = str(stream.get("color_transfer") or "")
+                info.color_primaries = str(stream.get("color_primaries") or "")
+                info.is_hdr = video_export.is_hdr_stream(
+                    info.color_transfer, info.color_primaries, info.color_space, info.pix_fmt
+                )
+                info.hdr_format = video_export.hdr_format_label(
+                    info.color_transfer, info.color_primaries, info.color_space
+                )
                 try:
-                    info.video_width = int(stream.get("width") or 0)
-                    info.video_height = int(stream.get("height") or 0)
+                    raw_w = int(stream.get("width") or 0)
+                    raw_h = int(stream.get("height") or 0)
+                    info.video_width, info.video_height = video_export.display_dimensions(
+                        raw_w, raw_h, info.video_rotation
+                    )
                 except (TypeError, ValueError):
                     pass
                 try:

@@ -22,7 +22,7 @@ export function exportTrackLabel(track: string): string {
 }
 
 export function exportResolutionLabel(resolution: string): string {
-  return resolution === 'source' ? '原始' : resolution;
+  return ({ source: '原始', '2160p': '4K', '1440p': '2K' } as Record<string, string>)[resolution] ?? resolution;
 }
 
 export function exportQualityLabel(
@@ -31,7 +31,46 @@ export function exportQualityLabel(
 ): string {
   return (
     presets.find((item) => item.key === preset)?.label ??
-    ({ small: '小', balanced: '甜点', high: '高', ultra: '极高' } as Record<string, string>)[preset] ??
+    ({ small: '轻量分享', balanced: '平台推荐', high: '高画质', ultra: '母版收藏' } as Record<string, string>)[preset] ??
     preset
+  );
+}
+
+export function exportAspectLabel(aspect: string): string {
+  return (
+    ({
+      source: '原比例',
+      '9:16': '9:16 竖屏',
+      '16:9': '16:9 横屏',
+      '3:4': '3:4 竖图',
+      '4:5': '4:5 竖屏',
+      '1:1': '1:1 方形',
+    } as Record<string, string>)[aspect] ?? aspect
+  );
+}
+
+export function exportFitModeLabel(fitMode: string): string {
+  return (
+    ({ cover: '居中裁切', blur: '模糊背景', pad: '黑边保留' } as Record<string, string>)[fitMode] ?? fitMode
+  );
+}
+
+export function exportCodecLabel(codec: string): string {
+  return ({ h264: 'H.264', hevc: 'H.265 (HEVC)' } as Record<string, string>)[codec] ?? codec;
+}
+
+export function exportColorSpaceLabel(colorSpace: string): string {
+  return (
+    ({
+      auto: '自动（HDR 转 Rec.709）',
+      bt709: '转 Rec.709 (SDR)',
+      keep: '保持原色彩',
+    } as Record<string, string>)[colorSpace] ?? colorSpace
+  );
+}
+
+export function exportPerformanceLabel(perf: string): string {
+  return (
+    ({ quiet: '后台流畅', balanced: '平衡', max: '性能拉满' } as Record<string, string>)[perf] ?? perf
   );
 }

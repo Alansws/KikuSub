@@ -1,0 +1,244 @@
+/**
+ * 成片导出的纯计算与文案辅助（无 runes / 无 DOM 依赖）。
+ *
+ * 从 `store.svelte.ts` 拆出，守住大文件预算（红线 #11），同时方便 `node --test` 单测覆盖。
+ */
+
+import type {
+  ExportAspect,
+  ExportCodec,
+  ExportColorSpace,
+  ExportFitMode,
+  ExportJobPayload,
+  ExportPerformance,
+  ExportStyleOptions,
+  SubtitleStylePayload,
+} from './api';
+import { normalizeClip, type ClipScope } from './clipRange';
+
+export interface ExportUiState {
+  mode: 'burn' | 'soft' | 'copy';
+  track: 'source' | 'target' | 'both';
+  lang: string;
+  resolution: 'source' | '2160p' | '1440p' | '1080p' | '720p' | '480p';
+  preset: 'small' | 'balanced' | 'high' | 'ultra';
+  aspect: ExportAspect;
+  fitMode: ExportFitMode;
+  codec: ExportCodec;
+  colorSpace: ExportColorSpace;
+  performance: ExportPerformance;
+  exportSrt: boolean;
+  writeChapters: boolean;
+  outDir: string;
+  style: SubtitleStylePayload;
+  clip: ClipScope;
+}
+
+export const VALID_MODES = ['burn', 'soft', 'copy'] as const;
+export const VALID_TRACKS = ['source', 'target', 'both'] as const;
+export const VALID_RESOLUTIONS = ['source', '2160p', '1440p', '1080p', '720p', '480p'] as const;
+export const VALID_PRESETS = ['small', 'balanced', 'high', 'ultra'] as const;
+export const VALID_ASPECTS = ['source', '9:16', '16:9', '3:4', '4:5', '1:1'] as const;
+export const VALID_FIT_MODES = ['cover', 'blur', 'pad'] as const;
+export const VALID_CODECS = ['h264', 'hevc'] as const;
+export const VALID_COLOR_SPACES = ['auto', 'bt709', 'keep'] as const;
+export const VALID_PERFORMANCES = ['quiet', 'balanced', 'max'] as const;
+
+export function exportUiStatesEqual(a: ExportUiState, b: ExportUiState): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+export function sameStyleValue(a: unknown, b: unknown): boolean {
+  if (typeof a === 'number' && typeof b === 'number') return Math.abs(a - b) < 0.0005;
+  return a === b;
+}
+
+export function exportStylePresetLabel(preset: string, styles: ExportStyleOptions | null): string {
+  return styles?.presets.find((item) => item.key === preset)?.label ?? preset;
+}
+
+function styleFontLabel(font: string, styles: ExportStyleOptions | null): string {
+  return styles?.fonts.find((item) => item.key === font)?.label ?? font;
+}
+
+function styleWeightLabel(weight: string, styles: ExportStyleOptions | null): string {
+  return (
+    styles?.weights.find((item) => item.key === weight)?.label ??
+    ({ regular: '常规', medium: '中等', bold: '粗体' } as Record<string, string>)[weight] ??
+    weight
+  );
+}
+
+function stylePositionLabel(position: string): string {
+  return position === 'top' ? '顶部' : '底部';
+}
+
+/** 一次改动可能同时动多个样式字段（恢复默认 / 套预设），逐个翻成可读历史说明。 */
+export function describeStyleChange(
+  from: SubtitleStylePayload,
+  to: SubtitleStylePayload,
+  keys: (keyof SubtitleStylePayload)[],
+  styles: ExportStyleOptions | null,
+): string {
+  const parts: string[] = [];
+  for (const key of keys) {
+    if (sameStyleValue(from[key], to[key])) continue;
+    switch (key) {
+      case 'font':
+        parts.push(`字体 ${styleFontLabel(from.font, styles)} → ${styleFontLabel(to.font, styles)}`);
+        break;
+      case 'weight':
+        parts.push(`字重 ${styleWeightLabel(from.weight, styles)} → ${styleWeightLabel(to.weight, styles)}`);
+        break;
+      case 'size':
+        parts.push(`字号 ${Math.round(from.size * 100)}% → ${Math.round(to.size * 100)}%`);
+        break;
+      case 'outline':
+        parts.push(`描边 ${Math.round(from.outline * 100)}% → ${Math.round(to.outline * 100)}%`);
+        break;
+      case 'margin':
+        parts.push(`边距 ${from.margin.toFixed(1)}% → ${to.margin.toFixed(1)}%`);
+        break;
+      case 'shadow':
+        parts.push(`阴影 ${from.shadow ? '开' : '关'} → ${to.shadow ? '开' : '关'}`);
+        break;
+      case 'position':
+        parts.push(`位置 ${stylePositionLabel(from.position)} → ${stylePositionLabel(to.position)}`);
+        break;
+      case 'fill':
+        parts.push(`文字色 ${from.fill} → ${to.fill}`);
+        break;
+      case 'outline_color':
+        parts.push(`描边色 ${from.outline_color} → ${to.outline_color}`);
+        break;
+      case 'secondary_scale':
+        parts.push(
+          `原文比例 ${Math.round((from.secondary_scale ?? 0.78) * 100)}% → ${Math.round((to.secondary_scale ?? 0.78) * 100)}%`,
+        );
+        break;
+      case 'secondary_fill':
+        parts.push(`原文色 ${from.secondary_fill ?? '#E6E6E6'} → ${to.secondary_fill ?? '#E6E6E6'}`);
+        break;
+      case 'preset':
+        parts.push('自定义样式');
+        break;
+    }
+  }
+  return parts.length ? parts.join('、') : '调整字幕样式';
+}
+
+/**
+ * 结合目标成片宽高（或源片宽高 + 画幅比例），计算样式预览接口要请求的 PNG 尺寸。
+ * 保持长边约 960–1280px，横屏 16:9 → 1280×720，竖屏 9:16 → 540×960，所见即所得。
+ */
+export function previewCanvasSize(
+  planWidth: number,
+  planHeight: number,
+  sourceWidth = 1280,
+  sourceHeight = 720,
+  aspect: ExportAspect = 'source',
+): { width: number; height: number } {
+  let w = planWidth > 0 && planHeight > 0 ? planWidth : sourceWidth;
+  let h = planWidth > 0 && planHeight > 0 ? planHeight : sourceHeight;
+  if (!(planWidth > 0 && planHeight > 0) && aspect !== 'source') {
+    const map: Record<string, [number, number]> = {
+      '9:16': [9, 16],
+      '16:9': [16, 9],
+      '3:4': [3, 4],
+      '4:5': [4, 5],
+      '1:1': [1, 1],
+    };
+    const pair = map[aspect];
+    if (pair) {
+      w = pair[0] * 100;
+      h = pair[1] * 100;
+    }
+  }
+  if (w <= 0 || h <= 0) return { width: 1280, height: 720 };
+  const ratio = w / h;
+  const maxLong = ratio < 1 ? 960 : 1280;
+  let outW: number;
+  let outH: number;
+  if (ratio >= 1) {
+    outW = maxLong;
+    outH = Math.round(maxLong / ratio);
+  } else {
+    outH = maxLong;
+    outW = Math.round(maxLong * ratio);
+  }
+  outW = Math.max(240, Math.min(1920, Math.floor(outW / 2) * 2));
+  outH = Math.max(240, Math.min(1920, Math.floor(outH / 2) * 2));
+  return { width: outW, height: outH };
+}
+
+/** 计算给定画幅（或源尺寸）的数值宽高比，用于监看画框精确塑形。 */
+export function targetAspectRatio(
+  aspect: ExportAspect,
+  srcW: number,
+  srcH: number,
+  planW = 0,
+  planH = 0,
+): number {
+  if (planW > 0 && planH > 0) return planW / planH;
+  const map: Record<string, number> = {
+    '9:16': 9 / 16,
+    '16:9': 16 / 9,
+    '3:4': 3 / 4,
+    '4:5': 4 / 5,
+    '1:1': 1,
+  };
+  if (aspect !== 'source' && map[aspect]) return map[aspect];
+  if (srcW > 0 && srcH > 0) return srcW / srcH;
+  return 16 / 9;
+}
+
+/** 把服务端回放的导出面板快照安全合并到本地状态对象（纯赋值逻辑）。 */
+export function patchExportFromServer(
+  target: ExportUiState,
+  raw: Record<string, any> | null | undefined,
+  duration = 0,
+): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  if ((VALID_MODES as readonly string[]).includes(raw.mode)) target.mode = raw.mode;
+  if ((VALID_TRACKS as readonly string[]).includes(raw.track)) target.track = raw.track;
+  if (typeof raw.lang === 'string' && raw.lang) target.lang = raw.lang;
+  if ((VALID_RESOLUTIONS as readonly string[]).includes(raw.resolution)) target.resolution = raw.resolution;
+  if ((VALID_PRESETS as readonly string[]).includes(raw.preset)) target.preset = raw.preset;
+  if ((VALID_ASPECTS as readonly string[]).includes(raw.aspect)) target.aspect = raw.aspect;
+  if ((VALID_FIT_MODES as readonly string[]).includes(raw.fitMode)) target.fitMode = raw.fitMode;
+  if ((VALID_CODECS as readonly string[]).includes(raw.codec)) target.codec = raw.codec;
+  if ((VALID_COLOR_SPACES as readonly string[]).includes(raw.colorSpace)) target.colorSpace = raw.colorSpace;
+  if ((VALID_PERFORMANCES as readonly string[]).includes(raw.performance)) target.performance = raw.performance;
+  if (typeof raw.exportSrt === 'boolean') target.exportSrt = raw.exportSrt;
+  if (typeof raw.writeChapters === 'boolean') target.writeChapters = raw.writeChapters;
+  if (typeof raw.outDir === 'string') target.outDir = raw.outDir;
+  if (raw.style && typeof raw.style === 'object') target.style = { ...target.style, ...raw.style };
+  if (raw.clip && typeof raw.clip === 'object') {
+    target.clip = normalizeClip({ ...target.clip, ...raw.clip }, duration);
+  }
+  return true;
+}
+
+/** 构造 `/api/export/plan` 与 `/api/export` 共用的请求体。 */
+export function buildExportJobPayload(mediaId: string, state: ExportUiState): ExportJobPayload {
+  return {
+    media_id: mediaId,
+    mode: state.mode,
+    track: state.track,
+    lang: state.track === 'source' ? '' : state.lang,
+    resolution: state.resolution,
+    preset: state.preset,
+    aspect: state.aspect,
+    fit_mode: state.fitMode,
+    codec: state.codec,
+    color_space: state.colorSpace,
+    performance: state.performance,
+    export_srt: state.exportSrt,
+    write_chapters: state.writeChapters,
+    clip_start: state.clip.start,
+    clip_end: state.clip.end,
+    clip_label: state.clip.label,
+    out_dir: state.outDir,
+    style: state.style,
+  };
+}

@@ -14,7 +14,11 @@ import {
   type CueHistoryItem,
   type CueSnapshot,
   type EngineInfo,
-  type ExportJobPayload,
+  type ExportAspect,
+  type ExportCodec,
+  type ExportColorSpace,
+  type ExportFitMode,
+  type ExportPerformance,
   type ExportPlan,
   type ExportResult,
   type ExportStyleOptions,
@@ -49,12 +53,27 @@ import {
 } from './downloadState';
 import { clipCaption, isFullClip, normalizeClip, type ClipScope } from './clipRange';
 import {
+  exportAspectLabel,
+  exportCodecLabel,
+  exportColorSpaceLabel,
+  exportFitModeLabel,
   exportModeLabel,
+  exportPerformanceLabel,
   exportQualityLabel,
   exportResolutionLabel,
   exportTrackLabel,
   shortPath,
 } from './exportLabels';
+import {
+  buildExportJobPayload,
+  describeStyleChange,
+  exportStylePresetLabel,
+  exportUiStatesEqual,
+  patchExportFromServer,
+  previewCanvasSize,
+  type ExportUiState,
+} from './exportHelpers';
+export type { ExportUiState } from './exportHelpers';
 import {
   DEFAULT_EXPORT_STYLE,
   readSavedExportStyle,
@@ -969,12 +988,22 @@ export const exporter = $state({
     modes: { key: string; label: string; hint: string }[];
     presets: { key: string; label: string; factor: number; crf: number; hint: string }[];
     resolutions: { key: string; label: string }[];
+    aspects?: { key: string; label: string; hint: string }[];
+    fit_modes?: { key: string; label: string; hint: string }[];
+    codecs?: { key: string; label: string; hint: string }[];
+    color_spaces?: { key: string; label: string; hint: string }[];
+    performances?: { key: string; label: string; hint: string }[];
   },
   mode: 'burn' as 'burn' | 'soft' | 'copy',
   track: 'source' as 'source' | 'target' | 'both',
   lang: 'zh-Hans',
   resolution: '1080p' as 'source' | '2160p' | '1440p' | '1080p' | '720p' | '480p',
   preset: 'balanced' as 'small' | 'balanced' | 'high' | 'ultra',
+  aspect: 'source' as ExportAspect,
+  fitMode: 'cover' as ExportFitMode,
+  codec: 'h264' as ExportCodec,
+  colorSpace: 'auto' as ExportColorSpace,
+  performance: 'balanced' as ExportPerformance,
   outDir: '',
   exportSrt: true,
   /** 有章节 / 时刻点标记时是否写进输出容器（默认开启）。 */
@@ -987,6 +1016,8 @@ export const exporter = $state({
   stylesLoaded: false,
   styleError: '',
   previewText: initialPreviewText,
+  /** 样式预览取帧时刻（秒）；null 时后端自动挑第一句有效字幕处。 */
+  previewAt: null as number | null,
   /** 预览模式：false=整帧，true=字幕区域特写（看得清字重/描边）。 */
   previewZoom: false,
   stylePreviewUrl: '',
@@ -1511,7 +1542,7 @@ export function applyExportStylePreset(key: string) {
   if (!preset) return;
   editExportUi(
     'style.preset',
-    (from, to) => `套用样式「${exportStylePresetLabel(to.style.preset)}」`,
+    (_from, to) => `套用样式「${exportStylePresetLabel(to.style.preset, exporter.styles)}」`,
     () => {
       exporter.style = { ...preset.style };
       saveExportStyle();
@@ -1525,7 +1556,7 @@ export function updateExportStyle(patch: Partial<SubtitleStylePayload>) {
   const keys = Object.keys(patch) as (keyof SubtitleStylePayload)[];
   editExportUi(
     keys.length === 1 ? `style.${keys[0]}` : 'style.multi',
-    (from, to) => describeStyleChange(from.style, to.style, keys),
+    (from, to) => describeStyleChange(from.style, to.style, keys, exporter.styles),
     () => {
       exporter.style = { ...exporter.style, ...patch, preset: patch.preset ?? 'custom' };
       saveExportStyle();
@@ -1552,32 +1583,9 @@ export function resetExportStyle() {
   );
 }
 
-/**
- * 导出面板的完整可编辑状态。
- *
- * 它不再单独维护撤销栈：每次改动通过 `/api/history/checkpoint` 记进服务端的
- * **统一工作区时间线**，与字幕 / 译文 / 质检 / AI 草稿共用一个 cursor。
- */
-export type ExportUiState = {
-  mode: 'burn' | 'soft' | 'copy';
-  track: 'source' | 'target' | 'both';
-  lang: string;
-  resolution: 'source' | '2160p' | '1440p' | '1080p' | '720p' | '480p';
-  preset: 'small' | 'balanced' | 'high' | 'ultra';
-  exportSrt: boolean;
-  writeChapters: boolean;
-  outDir: string;
-  style: SubtitleStylePayload;
-  clip: ClipScope;
-};
-
 /** 同一根滑杆 / 颜色盘连续输入多久算「一次调整」。 */
 const UI_COALESCE_SECONDS = 1.2;
 
-/**
- * 本地「拖动起点」快照：滑杆连续 input 时，历史说明要写成
- * 「字号 42 → 48」而不是「字号 47 → 48」。服务端按 coalesce 键合并步骤。
- */
 let exportCoalesce: { kind: string; base: ExportUiState; at: number } | null = null;
 
 export function currentExportUiState(): ExportUiState {
@@ -1587,6 +1595,11 @@ export function currentExportUiState(): ExportUiState {
     lang: exporter.lang,
     resolution: exporter.resolution,
     preset: exporter.preset,
+    aspect: exporter.aspect,
+    fitMode: exporter.fitMode,
+    codec: exporter.codec,
+    colorSpace: exporter.colorSpace,
+    performance: exporter.performance,
     exportSrt: exporter.exportSrt,
     writeChapters: exporter.writeChapters,
     outDir: exporter.outDir,
@@ -1595,29 +1608,9 @@ export function currentExportUiState(): ExportUiState {
   };
 }
 
-function exportUiStatesEqual(a: ExportUiState, b: ExportUiState): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
-}
-
 /** 撤销 / 重做 / 历史跳转时恢复导出面板；只写状态，不再压历史。 */
 function applyServerExportUi(raw: Record<string, any> | null | undefined) {
-  if (!raw || typeof raw !== 'object') return;
-  if (['burn', 'soft', 'copy'].includes(raw.mode)) exporter.mode = raw.mode;
-  if (['source', 'target', 'both'].includes(raw.track)) exporter.track = raw.track;
-  if (typeof raw.lang === 'string' && raw.lang) exporter.lang = raw.lang;
-  if (['source', '2160p', '1440p', '1080p', '720p', '480p'].includes(raw.resolution)) {
-    exporter.resolution = raw.resolution;
-  }
-  if (['small', 'balanced', 'high', 'ultra'].includes(raw.preset)) exporter.preset = raw.preset;
-  if (typeof raw.exportSrt === 'boolean') exporter.exportSrt = raw.exportSrt;
-  if (typeof raw.writeChapters === 'boolean') exporter.writeChapters = raw.writeChapters;
-  if (typeof raw.outDir === 'string') exporter.outDir = raw.outDir;
-  if (raw.style && typeof raw.style === 'object') {
-    exporter.style = { ...exporter.style, ...raw.style };
-  }
-  if (raw.clip && typeof raw.clip === 'object') {
-    exporter.clip = normalizeClip({ ...exporter.clip, ...raw.clip }, app.media?.duration || 0);
-  }
+  if (!patchExportFromServer(exporter, raw, app.media?.duration || 0)) return;
   exportCoalesce = null;
   saveExportStyle();
   scheduleStylePreview(0);
@@ -1780,76 +1773,54 @@ export function setExportOutDir(path: string) {
   );
 }
 
-function exportStylePresetLabel(preset: string): string {
-  return (
-    exporter.styles?.presets.find((item) => item.key === preset)?.label ?? preset
+export function setExportAspect(aspect: ExportAspect) {
+  editExportUi(
+    'aspect',
+    (from, to) => `画幅比例 ${exportAspectLabel(from.aspect)} → ${exportAspectLabel(to.aspect)}`,
+    () => {
+      exporter.aspect = aspect;
+    },
   );
 }
 
-function styleFontLabel(font: string): string {
-  return exporter.styles?.fonts.find((item) => item.key === font)?.label ?? font;
-}
-
-function styleWeightLabel(weight: string): string {
-  return (
-    exporter.styles?.weights.find((item) => item.key === weight)?.label ??
-    ({ regular: '常规', medium: '中等', bold: '粗体' } as Record<string, string>)[weight] ??
-    weight
+export function setExportFitMode(fitMode: ExportFitMode) {
+  editExportUi(
+    'fitMode',
+    (from, to) => `构图填充 ${exportFitModeLabel(from.fitMode)} → ${exportFitModeLabel(to.fitMode)}`,
+    () => {
+      exporter.fitMode = fitMode;
+    },
   );
 }
 
-function stylePositionLabel(position: string): string {
-  return position === 'top' ? '顶部' : '底部';
+export function setExportCodec(codec: ExportCodec) {
+  editExportUi(
+    'codec',
+    (from, to) => `视频编码 ${exportCodecLabel(from.codec)} → ${exportCodecLabel(to.codec)}`,
+    () => {
+      exporter.codec = codec;
+    },
+  );
 }
 
-/** 一次改动可能同时动多个字段（恢复默认 / 套预设），逐个翻成可读文字。 */
-function describeStyleChange(
-  from: SubtitleStylePayload,
-  to: SubtitleStylePayload,
-  keys: (keyof SubtitleStylePayload)[],
-): string {
-  const parts: string[] = [];
-  for (const key of keys) {
-    if (sameStyleValue(from[key], to[key])) continue;
-    switch (key) {
-      case 'font':
-        parts.push(`字体 ${styleFontLabel(from.font)} → ${styleFontLabel(to.font)}`);
-        break;
-      case 'weight':
-        parts.push(`字重 ${styleWeightLabel(from.weight)} → ${styleWeightLabel(to.weight)}`);
-        break;
-      case 'size':
-        parts.push(`字号 ${Math.round(from.size * 100)}% → ${Math.round(to.size * 100)}%`);
-        break;
-      case 'outline':
-        parts.push(`描边 ${Math.round(from.outline * 100)}% → ${Math.round(to.outline * 100)}%`);
-        break;
-      case 'margin':
-        parts.push(`边距 ${from.margin.toFixed(1)}% → ${to.margin.toFixed(1)}%`);
-        break;
-      case 'shadow':
-        parts.push(`阴影 ${from.shadow ? '开' : '关'} → ${to.shadow ? '开' : '关'}`);
-        break;
-      case 'position':
-        parts.push(`位置 ${stylePositionLabel(from.position)} → ${stylePositionLabel(to.position)}`);
-        break;
-      case 'fill':
-        parts.push(`文字色 ${from.fill} → ${to.fill}`);
-        break;
-      case 'outline_color':
-        parts.push(`描边色 ${from.outline_color} → ${to.outline_color}`);
-        break;
-      case 'preset':
-        parts.push('自定义样式');
-        break;
-    }
-  }
-  return parts.length ? parts.join('、') : '调整字幕样式';
+export function setExportColorSpace(colorSpace: ExportColorSpace) {
+  editExportUi(
+    'colorSpace',
+    (from, to) => `色彩空间 ${exportColorSpaceLabel(from.colorSpace)} → ${exportColorSpaceLabel(to.colorSpace)}`,
+    () => {
+      exporter.colorSpace = colorSpace;
+    },
+  );
 }
 
-function sameStyleValue(a: unknown, b: unknown): boolean {
-  if (typeof a === 'number' && typeof b === 'number') return Math.abs(a - b) < 0.0005;
-  return a === b;
+export function setExportPerformance(performance: ExportPerformance) {
+  editExportUi(
+    'performance',
+    (from, to) => `CPU 占用 ${exportPerformanceLabel(from.performance)} → ${exportPerformanceLabel(to.performance)}`,
+    () => {
+      exporter.performance = performance;
+    },
+  );
 }
 
 let stylePreviewTimer: number | undefined;
@@ -1871,13 +1842,23 @@ export async function refreshStylePreview() {
   stylePreviewAbort = controller;
   exporter.stylePreviewBusy = true;
   exporter.stylePreviewError = '';
+  const { width, height } = previewCanvasSize(
+    exporter.plan?.width ?? 0,
+    exporter.plan?.height ?? 0,
+    app.media?.video_width ?? 1280,
+    app.media?.video_height ?? 720,
+    exporter.aspect,
+  );
   try {
     const blob = await api.exportStylePreview(
       {
         media_id: app.media?.id || '',
+        at: exporter.previewAt ?? undefined,
         text: exporter.previewText,
-        width: 1280,
-        height: 720,
+        width,
+        height,
+        fit_mode: exporter.fitMode,
+        color_space: exporter.colorSpace,
         zoom: exporter.previewZoom,
         track: exporter.track,
         lang: exporter.track === 'source' ? '' : exporter.lang,
@@ -1904,6 +1885,10 @@ export function setPreviewText(text: string) {
   scheduleStylePreview(320);
 }
 
+export function setPreviewAt(at: number | null) {
+  exporter.previewAt = at;
+}
+
 export function setPreviewZoom(zoom: boolean) {
   if (exporter.previewZoom === zoom) return;
   exporter.previewZoom = zoom;
@@ -1923,21 +1908,7 @@ export async function refreshExportPlan() {
   exporter.planLoading = true;
   exporter.planError = '';
   try {
-    const res = await api.exportPlan({
-      media_id: app.media.id,
-      mode: exporter.mode,
-      track: exporter.track,
-      lang: exporter.track === 'source' ? '' : exporter.lang,
-      resolution: exporter.resolution,
-      preset: exporter.preset,
-      export_srt: exporter.exportSrt,
-      write_chapters: exporter.writeChapters,
-      clip_start: exporter.clip.start,
-      clip_end: exporter.clip.end,
-      clip_label: exporter.clip.label,
-      out_dir: exporter.outDir,
-      style: exporter.style,
-    });
+    const res = await api.exportPlan(buildExportJobPayload(app.media.id, currentExportUiState()));
     if (seq !== exportPlanSeq) return;
     exporter.plan = res.plan;
     if (!exporter.outDir) exporter.outDir = res.out_dir;
@@ -1968,11 +1939,17 @@ export function resetExportPanel(options: { record?: boolean; keepOutDir?: boole
     exporter.mode = 'burn';
     exporter.resolution = '1080p';
     exporter.preset = 'balanced';
+    exporter.aspect = 'source';
+    exporter.fitMode = 'cover';
+    exporter.codec = 'h264';
+    exporter.colorSpace = 'auto';
+    exporter.performance = 'balanced';
     exporter.exportSrt = true;
     exporter.writeChapters = true;
     exporter.clip = { start: 0, end: 0, label: '' };
     exporter.style = { ...DEFAULT_EXPORT_STYLE };
     exporter.previewText = '';
+    exporter.previewAt = null;
     exporter.previewZoom = false;
     exporter.stylePreviewError = '';
     if (exporter.stylePreviewUrl) URL.revokeObjectURL(exporter.stylePreviewUrl);
@@ -2009,21 +1986,7 @@ export async function startExport() {
   exporter.speed = '';
   exporter.stage = '正在创建导出任务…';
   try {
-    const job = await api.createExport({
-      media_id: app.media.id,
-      mode: exporter.mode,
-      track: exporter.track,
-      lang: exporter.track === 'source' ? '' : exporter.lang,
-      resolution: exporter.resolution,
-      preset: exporter.preset,
-      export_srt: exporter.exportSrt,
-      write_chapters: exporter.writeChapters,
-      clip_start: exporter.clip.start,
-      clip_end: exporter.clip.end,
-      clip_label: exporter.clip.label,
-      out_dir: exporter.outDir,
-      style: exporter.style,
-    });
+    const job = await api.createExport(buildExportJobPayload(app.media.id, currentExportUiState()));
     exporter.jobId = job.id;
     watchJob(job, 'export');
   } catch (err) {
