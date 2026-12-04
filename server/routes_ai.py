@@ -666,10 +666,13 @@ def local_batch_run(
     alt_cues = list(session.alt_review.cues) if session.alt_review else None
     b_refs = _aligned_b_refs(cues, alt_cues) if (payload.dual or kind == "arbitrate") and alt_cues else None
 
-    glossary_entries = glossary_store.load_glossary(
-        _output_dir(request),
-        session.media_path,
-    )
+    glossary_entries = [
+        entry.to_dict()
+        for entry in glossary_store.load_glossary(
+            _output_dir(request),
+            session.media_path,
+        )
+    ]
 
     started = time.perf_counter()
 
@@ -972,10 +975,13 @@ def export_relay(
     if not cues:
         raise HTTPException(status_code=409, detail="当前没有字幕，无法导出中转包")
     alt_cues = list(session.alt_review.cues) if session.alt_review else None
-    glossary_entries = glossary_store.load_glossary(
-        _output_dir(request),
-        session.media_path,
-    )
+    glossary_entries = [
+        entry.to_dict()
+        for entry in glossary_store.load_glossary(
+            _output_dir(request),
+            session.media_path,
+        )
+    ]
     media_name = Path(session.media_path).name if session.media_path else ""
     try:
         meta = relay_store.export_relay_bundle(

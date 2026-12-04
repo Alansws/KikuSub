@@ -173,22 +173,36 @@ def plan_batches(
     return out
 
 
+def _normalize_glossary(glossary: list | None) -> list[dict[str, str]]:
+    """兼容 dict 与 GlossaryEntry 对象，统一产出可 JSON 序列化的词表列表。"""
+    if not glossary:
+        return []
+    out: list[dict[str, str]] = []
+    for item in glossary[:MAX_GLOSSARY_ITEMS]:
+        if isinstance(item, dict):
+            src = str(item.get("src") or "").strip()
+            dst = str(item.get("dst") or "").strip()
+        else:
+            src = str(getattr(item, "src", "") or "").strip()
+            dst = str(getattr(item, "dst", "") or "").strip()
+        if src and dst:
+            out.append({"src": src, "dst": dst})
+    return out
+
+
 def format_fixed_glossary(
-    glossary: list[dict] | None,
+    glossary: list | None,
     *,
     kind: str,
 ) -> str:
     """把项目词表格式化为稳定字节前缀，拼入固定 system 以最大化命中 KV Prefix Cache。"""
-    if not glossary:
+    entries = _normalize_glossary(glossary)
+    if not entries:
         return ""
     lines: list[str] = []
-    for item in glossary[:MAX_GLOSSARY_ITEMS]:
-        if not isinstance(item, dict):
-            continue
-        src = str(item.get("src") or "").strip()
-        dst = str(item.get("dst") or "").strip()
-        if not src or not dst:
-            continue
+    for item in entries:
+        src = item["src"]
+        dst = item["dst"]
         if kind == "translate":
             lines.append(f"- {src} -> {dst}")
         else:
@@ -669,7 +683,7 @@ def run_local_translate(
         items=items,
         model=cfg.model,
         entry="local-batch",
-        glossary=glossary or [],
+        glossary=_normalize_glossary(glossary),
         chunks=len(batches),
         source_path=source_path,
         cue_span=cue_span,
