@@ -435,6 +435,7 @@ def run_local_polish(
     )
 
     no_think = client.should_no_think(cfg.model)
+    prefill = '{"items": [' if (no_think and client.is_loopback_url(cfg.base_url)) else ""
     merged: dict[int, dict[str, str]] = {}
     rolling_before = list(seed_before)
     batch_stats: list[dict[str, Any]] = []
@@ -456,6 +457,7 @@ def run_local_polish(
                     cancel=cancel,
                     retries=1,
                     temperature=0.1,
+                    assistant_prefill=prefill,
                     no_think=no_think,
                     seed=0,
                 )
@@ -589,6 +591,7 @@ def run_local_translate(
     )
 
     no_think = client.should_no_think(cfg.model)
+    prefill = '{"items": [' if (no_think and client.is_loopback_url(cfg.base_url)) else ""
     merged: dict[int, dict[str, str]] = {}
     rolling_pairs = list(seed_pairs)
     batch_stats: list[dict[str, Any]] = []
@@ -610,6 +613,7 @@ def run_local_translate(
                     cancel=cancel,
                     retries=1,
                     temperature=0.15,
+                    assistant_prefill=prefill,
                     no_think=no_think,
                     seed=0,
                 )
@@ -727,6 +731,7 @@ def run_local_anomaly_scan(
     )
 
     no_think = client.should_no_think(cfg.model)
+    prefill = '{"anomalies": [' if (no_think and client.is_loopback_url(cfg.base_url)) else ""
     anomalies: list[dict[str, Any]] = []
     rolling_before = list(seed_before)
     batch_stats: list[dict[str, Any]] = []
@@ -748,6 +753,7 @@ def run_local_anomaly_scan(
                     cancel=cancel,
                     retries=1,
                     temperature=0.0,
+                    assistant_prefill=prefill,
                     no_think=no_think,
                     seed=0,
                 )

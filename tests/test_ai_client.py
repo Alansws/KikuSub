@@ -335,6 +335,45 @@ def test_chat_json_assistant_prefill_is_sent_and_joined(monkeypatch):
     )
     assert out == {"text": "もっと", "note": "理由"}
     assert seen[0]["messages"][-1] == {"role": "assistant", "content": '{"text": "'}
+    assert "response_format" not in seen[0]
+
+
+def test_chat_json_assistant_prefill_joins_array_element_continuation(monkeypatch):
+    def fake(url, payload, conf):
+        body = json.dumps(
+            {
+                "choices": [
+                    {"message": {"content": '{"i": 1, "text": "校对01", "note": ""}] }'}}
+                ]
+            },
+            ensure_ascii=False,
+        )
+        return 200, body
+
+    monkeypatch.setattr(client, "_post", fake)
+    out = client.chat_json(
+        local_cfg(), "sys", "user", assistant_prefill='{"items": ['
+    )
+    assert out == {"items": [{"i": 1, "text": "校对01", "note": ""}]}
+
+
+def test_chat_json_assistant_prefill_recovers_missing_outer_brace(monkeypatch):
+    def fake(url, payload, conf):
+        body = json.dumps(
+            {
+                "choices": [
+                    {"message": {"content": '{"i": 1, "text": "校对01", "note": ""}]'}}
+                ]
+            },
+            ensure_ascii=False,
+        )
+        return 200, body
+
+    monkeypatch.setattr(client, "_post", fake)
+    out = client.chat_json(
+        local_cfg(), "sys", "user", assistant_prefill='{"items": ['
+    )
+    assert out == {"items": [{"i": 1, "text": "校对01", "note": ""}]}
 
 
 # --------------------------------------------------------------------------- 本地 Vision 与 Prefix Cache

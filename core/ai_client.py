@@ -310,7 +310,7 @@ def _dispatch_json(
         "temperature": temperature,
         "stream": False,
     }
-    if use_response_format:
+    if use_response_format and not assistant_prefill:
         payload["response_format"] = {"type": "json_object"}
     if max_tokens is not None and int(max_tokens) > 0:
         payload["max_tokens"] = int(max_tokens)
@@ -364,9 +364,25 @@ def _dispatch_json(
             )
 
         content = _extract_content(body)
-        if assistant_prefill and not content.lstrip().startswith(("{", "[")):
-            content = assistant_prefill + content
-        parsed = json_from_text(content)
+        if assistant_prefill:
+            stripped = content.lstrip()
+            if stripped.startswith(assistant_prefill.lstrip()):
+                parsed = json_from_text(content)
+            else:
+                joined = assistant_prefill + content
+                try:
+                    parsed = json_from_text(joined)
+                except AiError:
+                    # 本地模型在 `{"items": [` 前缀续写较长数组时，偶发闭合 `]` 后漏掉外层 `}`
+                    if assistant_prefill.lstrip().startswith("{") and joined.rstrip().endswith("]"):
+                        try:
+                            parsed = json_from_text(joined.rstrip() + "}")
+                        except AiError:
+                            parsed = json_from_text(content)
+                    else:
+                        parsed = json_from_text(content)
+        else:
+            parsed = json_from_text(content)
         if image_count > 0:
             log.info(
                 "AI 视觉调用成功 | host=%s | model=%s | %.1fs | prompt=%d 字 | images=%d",
