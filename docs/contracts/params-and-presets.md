@@ -244,3 +244,16 @@ VAD 切分器有两个后端，参数面板里有一部分微调只对其中一�
 - 后端判定取同一个引擎里 `*.vad_backend` 的当前值；缺这个键的引擎（中文两个）不显示限定。
 - 新增「只对某后端生效」的参数时，必须同时在代码路径上真的门控它，并加一条测试；
   只改 UI 置灰、后端仍生效属于欺骗。
+
+## 10. 中文强制对齐、ITN 与短视频排版参数（2026-12-04）
+
+| 键 | 默认 | 作用 |
+| --- | --- | --- |
+| `firered.use_forced_aligner` | `true` | 调用 `Qwen3-ForcedAligner-0.6B`（`core/forced_aligner.py`，约 1.85 GB，MPS 加速）为 FireRed 输出逐字/词时间戳；离线或异常自动回退能量对齐 |
+| `firered.use_itn` | `true` | 调用纯 Python `core/itn_zh.py` 做中文数字/百分比/时刻归一化（保留高频口语词不误伤） |
+| `firered.strip_trailing_punc` | `false` | 短视频口播排版模式：保留断句依据后去掉每条末尾逗号/句号（保留问号与感叹号） |
+| `firered.num_threads` | `4` | 由 `2` 上调至 `4`，配合 `decode_streams` 4 段批解码提速 |
+| `sensevoice.use_forced_aligner` | `false` | 可选启用 `Qwen3-ForcedAligner-0.6B` 替代 SenseVoice 原生 token 时间戳 |
+| `sensevoice.strip_trailing_punc` | `false` | 同 FireRed 的短视频去句末标点开关 |
+
+`presets.json` 中 `中文短视频：快节奏·带 BGM（FireRed 默认）` 与 `（SenseVoice 默认）` 已同步刷新为上述最新默认快照。

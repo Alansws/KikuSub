@@ -33,7 +33,7 @@
     拖动选区手柄时，若当前是多选状态，块高亮按新的时间选区重算（`keysInRange`），
     避免工具条上的块数与波形对不上。
   - 表格行 `mousedown` 在 ⇧ 时 `preventDefault`，否则跨行连选会顺带选中一片文字。
-- **擦洗区**：顶部 `RULER_H=17px` 和播放头两侧 `PLAYHEAD_GRAB=8px` 是专属 scrub；
+- **擦洗区**：顶部 `RULER_H=17px` 和波形主体内播放头两侧 `PLAYHEAD_GRAB=8px` 是专属 scrub（由 `selection.waveHitZone()` 判定：**底部字幕轨道优先于播放头热区**，避免播放头停在字幕端附近时拦截字幕端拖拽）；
   `createScrubber()`（`lib/scrub.ts`）负责暂停、16ms 节流写 `video.currentTime`、松手
   恢复原播放状态。视频进度条复用同一套（禁止再写独立的 click-to-seek），三者共同保证
   拖动时能逐帧预览。指针压到左右缘会继续滚动，见 §3.4.6「拖到边缘自动滚动」。
@@ -42,7 +42,8 @@
   命中判定用的是整条轨道（`h - RESIZE_H - LANE_H` 往上，含底部 6px 把手），
   `selection.cueBlockAtX()` 按 `(start, end)` 把同区间的双语/三语行聚合成一块。
   拖块体整体平移、拖两端单独改起止；提交走 `applyCueTimes()`（整表替换，服务端只压一次
-  历史，⌘Z 一次能退回整块）。波形高度默认 80px（`localStorage['kikusub.waveHeight']`，
+  历史，⌘Z 一次能退回整块）。拖完松手默认自动按新范围弹出选区悬浮条（`SelectionBar`），
+  由 `kikusub.selectAfterCueDrag`（设置 → 外观与朗读 → 核对台交互）控制开关。波形高度默认 80px（`localStorage['kikusub.waveHeight']`，
   下限 72；用户拖过的值优先）。
 - **同步**：`cueIndex` 变化时（点波形、拖播放头、播放中）表格 `revealRow()` 且
   `play.selected` 跟到该块；用户点的行若已在当前块内则保留其选择，不能被“块内第一条”

@@ -215,6 +215,15 @@
   （分窗 VAD 是最大收益；内存建议已修正）。
 - 中文两个引擎：[转录标定-中文-2026-11.md](../archive/转录标定-中文-2026-11.md)
   （四处修复；脚本在 `tune/zh`）。
+
+### 中文强制对齐与 ITN 落地（2026-12-04）
+
+- **第一层（通用强制对齐）**：`core/forced_aligner.py` 接入 `Qwen/Qwen3-ForcedAligner-0.6B-hf`（`transformers` 原生 `Qwen3ASRForTokenClassification`，MPS 加速），标点与空格零时长附着以完整保留停顿空隙；并在设置页「辅助权重（切分器 / 强制对齐）」暴露状态与下载入口。
+- **第二层（无对齐器兜底修复）**：`core/text_cues_zh.py` 改为按音节/字符权重分配（标点空格 `0`、英文词 `max(1, len/3.5)`），降级路径接入 `core/timing_repair.py` 段首静音拉回。
+- **第三/四层（ITN、提速与 AI 校对）**：新增纯 Python `core/itn_zh.py`；`core/ai_polish.py` 新增中文/词表专用系统提示词；FireRed 默认 `num_threads=4` + `decode_streams` 批解码，新增 `strip_trailing_punc` 短视频去句末标点开关。
+- **真机实测**：
+  - `中文_test_1.mp4`（对比 `中文_test_1_ref.srt`）：CER `5.91% → 5.57%`，块均准确率 `19.8% → 35.8%`（+16.0pt），总耗时 `97.88s`（含加载 1.85 GB 对齐模型，仍快于原 2 线程 `102–104s`）；
+  - `IMG_3939.MOV`（234s 口播）：20/20 段 100% 对齐，总耗时 `69.65s`，锚点相对 SenseVoice 偏移由原先 `±0.7–1.1s` 收敛到 `±0.02–0.08s`，ITN 正确规范化 `9% / 90% / 11:39 / 39K`。
 - **四引擎标定完成**：默认参数固化为引擎绑定预设，旧预设已删除；见
   [预设契约](params-and-presets.md)。
 - **通用对齐层已落地**（`core/align_layer.py`）：借 Qwen 的 acoustic-only CTC 头给任意

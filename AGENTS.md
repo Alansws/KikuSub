@@ -1,6 +1,6 @@
 ---
 created: 2026-11-12 21:26
-updated: 2026-11-30 18:10
+updated: 2026-12-04 15:00
 ---
 # AGENTS.md — 日语影片字幕转录工作台开发指南
 
@@ -87,9 +87,11 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
 | `tools/pack/` | `build_sidecar.sh` + `build_cli.sh` + `build_app.sh` + `rebuild.sh`（重打/构建/装配）+ `fetch_ffmpeg.sh`（sha256 钉死的静态 ffmpeg）。改 Python 先重打 sidecar。 |
 | `core/presets.py` | `presets.json` 的校验、兼容读取与原子写入。 |
 | `core/engines.py` | **引擎注册表**（无 torch 依赖）：名称、语种、用途、HF 仓库、体积、安装检测、`family`、`reviewable`、`file_tag` / `legacy_tags`；设置页与命名都读这张表。 |
-| `core/sherpa_asr.py` | 两个中文引擎推理外壳（sherpa-onnx · ONNX · CPU）。**顶层不 import sherpa_onnx**，只在 `load()` 延迟导入；权重不随包，`ensure_model()` 只下 int8 与 tokens。 |
-| `core/text_cues_zh.py` | 中文分句唯一实现（纯函数）：token→字符时间轴、标点 / 停顿 / 字数切条；改口径先改这里。 |
-| `core/punctuation.py` | FireRedPunc 标点恢复（ONNX Runtime / CPU）：只在完全无句读时补，按字符偏移插回原文。权重随 FireRed 下到 `<引擎目录>/punc/`。 |
+| `core/sherpa_asr.py` | 中文与多语引擎（SenseVoice/FireRed/Parakeet，ONNX CPU）。 |
+| `core/forced_aligner.py` | Qwen3-ForcedAligner-0.6B 多语逐字对齐（MPS 加速）。 |
+| `core/itn_zh.py` | 纯 Python 中文 ITN（百分比/时刻/日期/单位）。 |
+| `core/text_cues_zh.py` | 中文分句（音节权重/切条/去句末标点）。 |
+| `core/punctuation.py` | FireRedPunc 标点恢复（ONNX CPU）。 |
 | `core/model_fetch.py` | 可选权重 HF 下载入口（直连失败才走镜像）；SenseVoice / FireRed / FireRedPunc 共用。 |
 | `core/params.py` | 可调参数规格表（`whisper.*` / `qwen.*` / `sensevoice.*` / `firered.*`）；`config_kwargs()` 映射界面键到引擎字段。新增参数只改这里。 |
 | `core/settings.py` | 应用级设置（引擎、AI base_url / model / 分块；判定覆盖 / 档位 / 自动判定），原子写 `settings.json`（`KIKUSUB_SETTINGS_PATH` 可覆盖）。**AI Key 不在其中**。 |
