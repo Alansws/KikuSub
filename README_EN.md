@@ -61,9 +61,11 @@ Plenty of tools turn speech into text, but they tend to stall in three places wh
 
 ![Export: subtitles only, burned-in hard subs or soft-subtitle packaging, with six built-in styles previewed live on the video](docs/images/export.jpg)
 
-- **Real bilingual output and ready-made styles**: six built-in font presets (fansub standard, anime rounded, Japanese broadcast, film serif and more) previewed directly on the current video frame. Bilingual SRT follows the standard layout — source and translation as two cues over the same timeline — so re-importing never mashes them into one line.
-- **No need to open an editor to burn subs**: burn in hard subtitles, package a soft-subtitle MP4 you can toggle, or remux in seconds without re-encoding. Chapters and cue points you set in the review desk are written into the container, so IINA and similar players can jump by chapter.
-- **Download and go, no command line**: the packaged app includes every audio/video component it needs — no Homebrew, no environment setup. On first launch, pick a Japanese model and start.
+- **Interactive monitor & waveform In/Out trimming**: scrub video and audio waveforms directly in Export, press `I` / `O` or drag trim handles to cut heads and tails cleanly, with portrait safe-zone guides and live hard-sub previews.
+- **Short-video publishing ready**: automatically honors portrait rotation metadata (never stretching vertical iPhone footage into landscape), supports 9:16 / 16:9 / 3:4 / 4:5 / 1:1 aspect ratios with crop / blurred background / letterbox fit modes, short-side resolution targeting, automatic HLG/HDR-to-Rec.709 tone mapping, and modern H.264 / H.265 bitrate ladders.
+- **Selectable CPU budget — keep using your Mac while exporting**: hardware VideoToolbox decode/encode by default with three CPU profiles (`Quiet` ~15% CPU / `Balanced` / `Max`), alongside burned-in hard subs, soft-subtitle MP4, fast lossless remux, and container chapters.
+- **Real bilingual output and ready-made styles**: six built-in font presets previewed directly on the current video frame; bilingual SRT writes source and translation as separate cues on the same timeline so re-importing never merges them.
+- **Download and go, no command line**: the packaged app bundles all required audio/video components — no Homebrew or manual ffmpeg setup needed.
 
 ---
 
@@ -71,7 +73,7 @@ Plenty of tools turn speech into text, but they tend to stall in three places wh
 
 | 1. Import | 2. Transcribe | 3. Review & translate | 4. Export |
 | --- | --- | --- | --- |
-| Drag in video, audio or existing subtitles. For MKV / HEVC files the browser engine cannot play, one click in the black frame builds a lightweight viewing proxy | Pick "Japanese natural dialogue" or "Per-syllable precise timeline", and enable "strong BGM / song vocal separation" or just transcribe a range as needed. Detailed parameters stay in a drawer at the bottom until you need them | Drag the waveform in the review desk to adjust timing, or switch to dual-engine review and the three AI lanes (locked-axis polish / re-segment polish / bilingual translation) for proofreading, re-segmentation and Chinese translation | Export SRT / VTT / TXT, or render a finished video at your chosen resolution and bitrate with bilingual subtitles and chapters |
+| Drag in video, audio or existing subtitles. For MKV / HEVC files the browser engine cannot play, one click in the black frame builds a lightweight viewing proxy | Pick "Japanese natural dialogue" or "Per-syllable precise timeline", and enable "strong BGM / song vocal separation" or just transcribe a range as needed. Detailed parameters stay in a drawer at the bottom until you need them | Drag the waveform in the review desk to adjust timing, or switch to dual-engine review and the three AI lanes (locked-axis polish / re-segment polish / bilingual translation) for proofreading, re-segmentation and Chinese translation | Trim In/Out on video & waveform, pick aspect ratio, short-side resolution, H.264/H.265, HDR-to-Rec.709 and CPU budget, and export finished video or subtitles |
 
 ![Translate: the translation rides a parallel track, leaving the source and timeline untouched; accept it and proofread line by line in the review desk](docs/images/translate-view.jpg)
 

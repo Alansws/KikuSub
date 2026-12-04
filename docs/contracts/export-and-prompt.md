@@ -36,13 +36,40 @@
   libass/freetype（本机 9.0.2 实测没有）。硬字幕走 Pillow 透明精灵 + ffmpeg
   `crop` 时间表达式 + 单个 `overlay`；每批最多 60 句（240 句时 FFmpeg 会报
   `Failed to configure input pad`），块高固定，第 0 块是空白。
-- 输出文件名用**实际高度**（源 360p 选 1080p 不会放大，名字写 `360p`），不要
-  用用户选的档位骗人。
+- **方向与色彩探测（2026-12 修复）**：`server/media.py::_probe()` 与 `core/video_export.py::probe_source()`
+  统一读取 `side_data_list` 中的 Display Matrix `rotation`（及旧容器 `tags.rotate`），
+  用 `display_dimensions()` 得出转正后的真实显示宽高（例如 iPhone 4K 竖屏编码 `3840×2160` + `rotation=-90`
+  统一按 `2160×3840` 竖屏处理，彻底避免被 FFmpeg autorotate 后再强拉成横屏）。同时探测
+  `pix_fmt / color_space / color_transfer / color_primaries / is_hdr / hdr_format`。
+- **画幅比例、构图填充与按短边定档（2026-12 新增）**：
+  - `aspect` 支持 `source / 9:16 / 16:9 / 3:4 / 4:5 / 1:1`；非原比例时支持 `fit_mode` =
+    `cover`（居中裁切满屏）/ `blur`（完整主画面 + 1/4 降采样高斯模糊背景）/ `pad`（黑边保留）。
+  - 分辨率按**短边**定档（9:16 竖屏 `1080p` = `1080×1920`，`4K` = `2160×3840`），源短边更小时仍不无意义放大；
+    文件名按实际输出短边落字，不骗人（非原画幅追加 `.9x16` 等标签，HEVC 追加 `.hevc`）。
+  - `style_metrics()` 对竖屏以短边为字号参考，避免竖屏字幕过度膨胀。
+- **HDR → Rec.709 SDR 色彩空间转换（2026-12 新增）**：`color_space` 支持 `auto`（默认：HDR 自动映射
+  为标准 Rec.709 SDR，SDR 原样保留）/ `bt709` / `keep`。运行时探测 FFmpeg 滤镜能力：内置静态 FFmpeg 9.1
+  带 `zscale` 时走 `zscale + tonemap=hable`，Homebrew FFmpeg 缺 `zscale` 时自动回退 `colorspace=all=bt709`，
+  并显式写入标准 `bt709` 元数据，杜绝 8-bit 视频残留 `bt2020/arib-std-b67` 标签导致偏色发灰。
+- **现代码率引擎与编码格式（2026-12 升级）**：`compute_video_bitrate()` 按**有效像素面积**（横竖屏同档，
+  修复竖屏 1080×1920 误套 4K 码率）、帧率（>45fps ×1.35）与编码效率（`codec` 支持 `h264` / `hevc`，
+  HEVC 约 ×0.72 且带 `-tag:v hvc1`）计算；四档基准升级至短视频平台抗二次压缩标准（1080p@30fps H.264：
+  轻量 5M / 平台推荐 9M / 高画质 15M / 母版 24M；4K 平台推荐约 30M）。
+- **硬字幕性能优化与 CPU 占用三档（2026-12 新增）**：
+  - macOS 重编码默认优先 `-hwaccel videotoolbox` 硬解 + `h264_videotoolbox` / `hevc_videotoolbox` 硬编
+    （失败依次回退软解+硬编、软解+`libx264/libx265`）；`overlay` 前统一 `format=yuv420p` 避开 10-bit 软混合；
+    1080p 及以下精灵免每帧 `scale`，4K 精灵改 `bilinear`，输入对齐源帧率并加 `shortest=1`。
+  - `performance` 提供三档 CPU 策略（默认 `balanced`）：`quiet`（后台流畅：`threads=2, nice +15`，
+    约 ~15% CPU，办公不卡）、`balanced`（平衡：`threads=min(4, max(2, cores//3)), nice +5`，约 ~25–30% CPU）、
+    `max`（性能拉满：不限线程 `nice 0`）。**禁止**混用 `taskpolicy -b` 锁 E 核（实测 `zscale` 掉速 10 倍）。
+- **互动监看与波形入/出点裁切台（2026-12 新增）**：导出页左侧集成 `ExportMonitor`（实时视频播放 +
+  画幅构图预览 + `字幕精渲`/`字体特写` 切换 + 竖屏平台安全区参考线）与 `ExportTrimTimeline`
+  （复用 `/api/media/{id}/peaks` 音频波形、可拖拽 IN/OUT 把手实时 scrub 画面、支持滚轮缩放与 `I / O / Space / [ / ] / , / . / X` 快捷键），
+  与 `exporter.clip` 双向同步并进统一历史。
 - 三种模式：`burn`（重编码 + 烧录）、`soft`（重编码 + `mov_text` 软字幕）、
-  `copy`（`-c copy` + 软字幕，MP4 不兼容时退回 MKV）。`copy` 模式忽略分辨率/
+  `copy`（`-c copy` + 软字幕，MP4 不兼容时退回 MKV）。`copy` 模式忽略画幅/分辨率/
   码率，规划里要明确告诉用户。
-- 编码先试 `h264_videotoolbox`，失败回退 `libx264`；音频 AAC（≥720p 192k，
-  否则 128k）；写 `.part` 再原子 rename；`JobManager` 单槽，kind=`export`。
+- 音频 AAC（短边 ≥720p 192k，否则 128k）；写 `.part` 再原子 rename；`JobManager` 单槽，kind=`export`。
 - **进度与取消（2026-11 修复）**：ffmpeg 命令必须带 `-nostats -progress pipe:1`，
   `core/video_export._progress_reader` 用读线程 + 队列轮询，每 150ms 检查取消令牌。
   旧实现没有 `-progress`，stdout 永远没有数据：进度停在 0%，取消也要等 ffmpeg 自己跑完。
@@ -122,7 +149,8 @@
 - **导出完成闭环**：`.done-card` 给「在访达中显示 / 打开所在文件夹 / 回到核对台 /
   再导一份」，交付完不用再回侧栏找路。
 - 依赖：`Pillow>=10` 必须进 `requirements.txt`；`plan_export` 在缺 Pillow 时
-  直接给「改用软字幕」的可读错误。`tests/test_export.py` 覆盖 burn/soft/copy。
+  直接给「改用软字幕」的可读错误。`tests/test_export.py` 覆盖 burn/soft/copy，
+  `tests/test_export_pro.py` 覆盖旋转竖屏、9:16 模糊背景、HDR→Rec.709、HEVC、现代码率与三档 CPU 策略。
 
 #### 3.8.3 手动代理
 

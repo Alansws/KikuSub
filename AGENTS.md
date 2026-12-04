@@ -1,6 +1,6 @@
 ---
 created: 2026-11-12 21:26
-updated: 2026-12-04 15:00
+updated: 2026-12-04 16:20
 ---
 # AGENTS.md — 日语影片字幕转录工作台开发指南
 
@@ -98,7 +98,7 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
 | `server/routes_settings.py` | 设置 / 引擎 / 诊断接口：`/api/settings`、`/api/engines/*`、`/api/log`、`/api/diagnostics*`。 |
 | `core/prompts.py` | 提示词模板库：五分类、`{{SRT_A}}` 占位符、原子读写。 |
 | `server/routes_prompts.py` | 提示词模板接口：`/api/prompts`（增删改 / 恢复内置）。 |
-| `core/video_export.py` | 成片导出：探测、分辨率 / 码率规划、Pillow 精灵 + ffmpeg 硬字幕、软字幕 / 仅封装；片段导出按 `clip_range` 归零。 |
+| `core/video_export.py` | 成片导出：旋转/HDR 探测、画幅/填充、HDR→709、HEVC、三档 CPU 控核与 `clip_range` 归零。 |
 | `core/clip_range.py` | 片段范围纯函数（`clip_window` / `select_cues_in_range` / `shift_*` / `clip_tag`），润色 / 翻译 / 导出共用。 |
 | `core/chapters.py` / `server/routes_chapters.py` | 章节 / 时刻点：衔接防重叠、按媒体指纹落盘、`ffmetadata_text`；`/api/chapters` 整表保存 = 一步历史。 |
 | `server/routes_export.py` | 成片导出接口：`/api/export/options`、`/api/export/plan`、`/api/export`。 |
@@ -136,16 +136,15 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
    缩放步进 `duration/69`——改回去等于复活旧 bug。
 7. **主题只走令牌**：色板 = `app.css` 两块 `html[data-palette][data-theme]` + 注册表一条；
    组件不写主题分支，分隔线不许退回 5% 灰。
-8. **导出设置必须进历史**：一律走 `setExportMode / setExportTrack / setExportResolution /
-   setExportQuality / setExportSrt / setExportOutDir / updateExportStyle / applyExportStylePreset /
-   resetExportStyle`，禁止直接写 `exporter.*`。
+8. **导出设置必须进历史**：一律走 `setExport*`（Mode/Track/Resolution/Quality/Aspect/FitMode/Codec/
+   ColorSpace/Performance/Chapters/Clip/Srt/OutDir）与 `*ExportStyle*`，禁止直接写 `exporter.*`。
 9. **改 Python 就先重打 sidecar**：`bash tools/pack/build_sidecar.sh`（或 `tools/pack/rebuild.sh`）；
    `build_app.sh` 会因为 sidecar 比源码旧直接退出，这是有意的。改 `tools/kikusub/` 后重打 `build_cli.sh`。
 10. **改前端必须真验证，但不许开窗**：`cd desktop && npm run build && npm run check:svelte`，
     再用 `--screenshot` + `KIKUSUB_DEV_EVAL` 静默断言实际页面（单击跳转、抖动单击不建选区、缩放、保存），
     或跑 `node tools/shots/verify_reshape_flow.mjs` / `verify_review_transport.mjs`；
     只看编译通过不算验证。**「手点一遍」不许成为打开窗口的理由**（§0.5）。
-11. **两个大文件只许变短**（`lib/store.svelte.ts` 3217 / `views/ReviewView.svelte` 1769 行）：
+11. **两个大文件只许变短**（`lib/store.svelte.ts` 3151 / `views/ReviewView.svelte` 1763 行）：
     改它们前先把**这次要用到的**纯逻辑抽到 `lib/`（单独 commit，行为不变）再接线；
     守卫 `tests/test_big_file_budget.py`，抽完把预算下调。
 12. **新增引擎只改两处**：元信息进 `core/engines.py`（含 `family` / `file_tag` / `reviewable`），推理对象与分派进 `core/pipeline.py`；
