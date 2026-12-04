@@ -10,6 +10,11 @@
   import DraftDock from './DraftDock.svelte';
   import { app, qa, toggleQaPanel } from '../lib/store.svelte';
   import { mediaResolution } from '../lib/stagePrefs';
+  import {
+    focusAgentActivity,
+    flushDeferredSync,
+    workspaceSync,
+  } from '../lib/workspaceSync.svelte';
 
   let { engine = '' }: { engine?: string } = $props();
 
@@ -47,6 +52,31 @@
   {/if}
 
   <span class="grow"></span>
+
+  {#if workspaceSync.sensitive}
+    <span class="st-badge sensitive" title="敏感内容零泄露隔离模式已开启：CLI 输出自动脱敏且禁止外泄帧图">
+      敏感隔离
+    </span>
+  {/if}
+  {#if workspaceSync.deferredRefresh}
+    <button
+      class="st-action warn"
+      onclick={() => void flushDeferredSync()}
+      title="外部修改了工作区，为避免覆盖你正在输入的内容已暂缓刷新；点击立即同步"
+    >
+      外部已更新 · 刷新
+    </button>
+  {:else if workspaceSync.activity && workspaceSync.activityVisible}
+    <button
+      class="st-action activity"
+      onclick={focusAgentActivity}
+      title={`最近一次外部动态：${workspaceSync.activity.label}（可按 ⌘Z 撤回）`}
+    >
+      <i class="act-dot" aria-hidden="true"></i>
+      <span class="act-text">Agent：{workspaceSync.activity.label}</span>
+      <span class="act-undo">⌘Z 可撤回</span>
+    </button>
+  {/if}
 
   {#if app.view === 'review' && app.cues.length}
     <DraftDock />
@@ -115,6 +145,68 @@
     height: 11px;
     flex: 0 0 1px;
     background: var(--line);
+  }
+  .st-badge {
+    display: inline-flex;
+    align-items: center;
+    height: 17px;
+    padding: 0 6px;
+    border-radius: var(--rad-pill);
+    font-size: 10.5px;
+    font-weight: 500;
+  }
+  .st-badge.sensitive {
+    background: var(--warn-soft);
+    color: var(--warn);
+    border: 1px solid color-mix(in srgb, var(--warn) 28%, transparent);
+  }
+  .st-action {
+    appearance: none;
+    border: 1px solid transparent;
+    background: transparent;
+    font: inherit;
+    font-size: 11px;
+    height: 18px;
+    padding: 0 7px;
+    border-radius: var(--rad-pill);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 280px;
+    cursor: pointer;
+  }
+  .st-action.warn {
+    background: var(--warn-soft);
+    color: var(--warn);
+    border-color: color-mix(in srgb, var(--warn) 32%, transparent);
+  }
+  .st-action.warn:hover {
+    filter: brightness(0.96);
+  }
+  .st-action.activity {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    border-color: var(--accent-line);
+  }
+  .st-action.activity:hover {
+    background: color-mix(in srgb, var(--accent-ui) 15%, transparent);
+  }
+  .act-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex: 0 0 5px;
+  }
+  .act-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .act-undo {
+    color: var(--text-3);
+    font-size: 10px;
+    flex: 0 0 auto;
   }
   .qa {
     appearance: none;

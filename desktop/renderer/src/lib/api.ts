@@ -2238,7 +2238,66 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ entries }),
     }),
+
+  // ---- 工作区实时同步与安全模式 ---------------------------------------------
+  workspaceStatus: () => req<WorkspaceStatus>('/api/workspace/status'),
+
+  getSessionMode: () => req<SessionModeState>('/api/session/mode'),
+
+  setSessionMode: (mode: 'standard' | 'sensitive', remember = true) =>
+    req<SessionModeState>('/api/session/mode', {
+      method: 'POST',
+      body: JSON.stringify({ mode, remember }),
+    }),
 };
+
+export interface WorkspaceRevisions {
+  workspace: number;
+  cues: number;
+  translations: number;
+  qa: number;
+  chapters: number;
+  glossary: number;
+  alt: number;
+}
+
+export interface AgentActivity {
+  source: string;
+  label: string;
+  at: number;
+  focus_index: number | null;
+  focus_time: number | null;
+}
+
+export interface WorkspaceStatus {
+  session_id: string;
+  media_id: string | null;
+  workspace_revision: number;
+  revisions: WorkspaceRevisions;
+  cue_count: number;
+  can_undo: boolean;
+  can_redo: boolean;
+  undo_label: string;
+  redo_label: string;
+  mode: 'standard' | 'sensitive';
+  sensitive: boolean;
+  active_job: {
+    id: string;
+    kind: string;
+    status: string;
+    percent: number;
+    stage: string;
+  } | null;
+  agent_activity: AgentActivity | null;
+}
+
+export interface SessionModeState {
+  mode: 'standard' | 'sensitive';
+  sensitive: boolean;
+  remembered: boolean;
+  media_path: string;
+  workspace_revision: number;
+}
 
 export interface GlossaryEntry {
   src: string;
