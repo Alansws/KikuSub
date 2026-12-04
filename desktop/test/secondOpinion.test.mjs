@@ -117,7 +117,7 @@ test('pickReviewEngine 只从已启用且已下载的引擎里挑', () => {
         { key: 'whisper', label: 'Anime Whisper', enabled: false, installed: true },
         { key: 'qwen', label: 'Qwen3-ASR + CTC', enabled: true, installed: true },
       ],
-      'sensevoice',
+      'firered',
       'whisper',
     ),
     'qwen',

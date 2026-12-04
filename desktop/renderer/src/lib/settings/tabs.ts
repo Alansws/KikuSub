@@ -35,9 +35,9 @@ export const SETTINGS_TABS: SettingsTabSpec[] = [
   },
   {
     id: 'ai',
-    label: 'AI 与技能',
+    label: 'Agent 与 AI',
     icon: 'sparkle',
-    hint: 'AI 接口、密钥与 Agent 技能',
+    hint: '外部 Agent、本机模型与直调接口',
   },
   {
     id: 'env',

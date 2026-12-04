@@ -77,7 +77,7 @@
     <span class="chev" class:open aria-hidden="true">
       <Icon name="chevron-right" size={11} />
     </span>
-    <span class="expert-title">专家参数与预设 · VAD / 分句阈值</span>
+    <span class="expert-title">参数与预设</span>
     <span class="expert-meta">
       {#if deletablePreset}
         当前预设：{deletablePreset}{#if changedCount} · 已改 {changedCount} 项{/if}

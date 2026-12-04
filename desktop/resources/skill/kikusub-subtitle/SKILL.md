@@ -26,7 +26,7 @@ JSON Schema 见 [references/digest.md](references/digest.md) 与
 
 ### 0.1 定位 CLI 并附着运行中的 App
 
-优先使用 PATH 中的 `kikusub`（设置页「AI 与技能 → 命令行工具」可一键软链到 `~/.local/bin`）：
+优先使用 PATH 中的 `kikusub`（设置页「Agent 与 AI → 外部 Agent 全托管」可一键配置到 `~/.local/bin`）：
 
 ```bash
 command -v kikusub || ls -l ~/.local/bin/kikusub
@@ -65,7 +65,12 @@ kikusub mode --json
 
 ```bash
 kikusub open "/path/to/video.mp4" --json
+# 日语推荐双引擎对照：
 kikusub transcribe --engine qwen --dual whisper --separate vad_only --json
+# 中文主力（FireRed 默认开启强制逐字对齐 + 标点 + 中文 ITN；短视频可加 --param strip_trailing_punc=true）：
+kikusub transcribe --engine firered --json
+# 英语 / 欧美多语：
+kikusub transcribe --engine parakeet --json
 ```
 
 - 已有主稿只需补第二引擎对照时：`kikusub transcribe --engine whisper --alt-review --json`。

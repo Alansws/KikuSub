@@ -15,7 +15,7 @@
 | `kikusub status` | `--json` | 工作区版本号、活跃任务、Agent 动态、提案状态 | 正常返回（零正文） |
 | `kikusub mode` | `[standard\|sensitive] [--no-remember]` | 查询或切换安全模式（默认按媒体指纹记忆） | 物理隔离开关 |
 | `kikusub open` | `<media_path>` | 导入并绑定媒体（同步 GUI 切过去） | 书签备注脱敏 |
-| `kikusub transcribe` | `[--engine E] [--dual E2] [--preset P] [--separate [vad_only\|to_asr]] [--from S --to E] [--apply replace\|append\|replace_range] [--alt-review] [--label L]` | 发起整片/区间/双引擎/人声分离转写并跟踪进度 | 仅回统计数字，零正文 |
+| `kikusub transcribe` | `[--engine E] [--dual E2] [--preset P] [--param K=V]... [--separate [vad_only\|to_asr]] [--from S --to E] [--apply replace\|append\|replace_range] [--alt-review] [--label L]` | 发起整片/区间/双引擎/人声分离转写并跟踪进度（支持 `qwen`/`whisper`/`firered`/`parakeet`） | 仅回统计数字，零正文 |
 
 ## 2. 全片防漏、探查与重识
 

@@ -333,6 +333,7 @@ export interface ParamSpec {
   /** 枚举值的友好文案（值 → 展示）；缺省时直接用值。 */
   choice_labels?: Record<string, string> | null;
   group: string;
+  tier?: 'basic' | 'advanced';
   min: number | null;
   max: number | null;
   step: number | null;
@@ -355,7 +356,7 @@ export interface Cue {
 /** 当前核对表的来源。kind=transcription 才能引用该次转写的报告与质检。 */
 export interface ReviewSource {
   kind: 'transcription' | 'import' | 'draft' | string;
-  /** 产生这一版稿的引擎 key（whisper / qwen / sensevoice / firered）。 */
+  /** 产生这一版稿的引擎 key（whisper / qwen / firered / parakeet）。 */
   engine?: string;
   name?: string;
   path?: string;
