@@ -109,6 +109,11 @@ def test_bilingual_burn_preview_renders_with_secondary_style() -> None:
         from PIL import Image  # noqa: F401
     except ImportError:
         pytest.skip("Pillow not installed")
+    from core import video_export
+
+    ok, _ = video_export.font_status()
+    if not ok:
+        pytest.skip("需要 macOS 中文字体（硬字幕预览）")
     style = SubtitleStyle(secondary_scale=0.72, secondary_fill="#FFE89E")
     png = render_preview(
         style,
