@@ -12,14 +12,15 @@
 
 from __future__ import annotations
 
+import base64
 import io
 import tempfile
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 
-from core import audio_cache, audio_metrics, dual_review
+from core import audio_cache, audio_metrics, coverage, dual_review, evidence_frames
 from core.paths import ffmpeg_bin
 from core.procutil import CommandTimeout, run_command
 
@@ -56,6 +57,109 @@ def _vocals_path(media: str, duration: float) -> Path | None:
     if candidate.exists() and candidate.stat().st_size > 44:
         return candidate
     return None
+
+
+def _load_coverage_vad():
+    """延迟加载 Silero VAD 用于空洞扫描（不放 import 期，且便于单测替身注入）。"""
+    from core import vad
+
+    try:
+        return vad._load_silero()
+    except vad.VadBackendError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@router.get("/api/evidence/gaps")
+def evidence_gaps(
+    request: Request,
+    start: float = Query(default=0.0, ge=0.0),
+    end: float | None = Query(default=None, gt=0.0),
+    min_gap: float = Query(default=2.5, ge=0.2),
+    min_run: float = Query(default=0.6, ge=0.1),
+    max_items: int = Query(default=200, ge=0),
+    use_vocals: bool = Query(default=True),
+    per_gap_limit: int = Query(default=0, ge=0),
+    min_vad_mean: float = Query(default=coverage.DEFAULT_MIN_LOCAL_VAD_MEAN, ge=0.0, le=1.0),
+    min_vad_max: float = Query(default=coverage.DEFAULT_MIN_LOCAL_VAD_MAX, ge=0.0, le=1.0),
+    energy_percentile: float = Query(default=coverage.DEFAULT_ENERGY_PERCENTILE, ge=0.0, le=99.0),
+    sort: str = Query(default="score", pattern="^(score|time)$"),
+    session=Depends(get_session),
+) -> dict:
+    """可调参全片/区间空洞扫描：补齐现有 QA <8s 间隙与 20 条上限盲区。"""
+    media, duration = _media_or_409(request, session)
+    scan_start = float(start)
+    scan_end = duration if end is None else min(float(end), duration)
+    if scan_start >= duration or scan_end <= scan_start:
+        raise HTTPException(
+            status_code=422,
+            detail=f"扫描区间不合法：{scan_start:.2f}s – {scan_end:.2f}s（片长 {duration:.2f}s）",
+        )
+
+    raw_wav = audio_cache.ensure_wav(media, loudnorm=False)
+    vocals_wav = _vocals_path(media, duration)
+    track = "vocals" if (use_vocals and vocals_wav is not None) else "original"
+    scan_wav = vocals_wav if track == "vocals" else raw_wav
+
+    try:
+        audio_16k, actual_start = coverage.read_mono_16k_window(
+            scan_wav, scan_start, scan_end
+        )
+    except (OSError, RuntimeError) as exc:
+        raise HTTPException(status_code=422, detail=f"读取音频失败：{exc}") from exc
+
+    vad_model = _load_coverage_vad()
+    max_candidates = 16 if per_gap_limit != 1 else coverage.DEFAULT_MAX_CANDIDATES_PER_GAP
+    spans = coverage.find_coverage_spans(
+        audio_16k,
+        session.review_cues,
+        vad_model,
+        time_offset=actual_start,
+        min_gap_s=min_gap,
+        min_run_s=min_run,
+        energy_percentile=energy_percentile,
+        max_candidates_per_gap=max_candidates,
+        min_local_vad_mean=min_vad_mean,
+        min_local_vad_max=min_vad_max,
+        max_items=max_items,
+        per_gap_limit=per_gap_limit,
+        gap_local_threshold=True,
+    )
+
+    items = []
+    for span in spans:
+        s0 = float(span["start"])
+        s1 = float(span["end"])
+        items.append(
+            {
+                **span,
+                "raw_dbfs": audio_metrics.segment_dbfs(raw_wav, s0, s1),
+                "vocals_dbfs": (
+                    audio_metrics.segment_dbfs(vocals_wav, s0, s1)
+                    if vocals_wav is not None
+                    else None
+                ),
+            }
+        )
+    if sort == "time":
+        items.sort(key=lambda item: (float(item["start"]), float(item["end"])))
+
+    return {
+        "from": round(scan_start, 3),
+        "to": round(scan_end, 3),
+        "duration": round(duration, 3),
+        "track": track,
+        "vocals_cached": vocals_wav is not None,
+        "params": {
+            "min_gap": min_gap,
+            "min_run": min_run,
+            "max_items": max_items,
+            "per_gap_limit": per_gap_limit,
+            "use_vocals": use_vocals,
+            "sort": sort,
+        },
+        "count": len(items),
+        "items": items,
+    }
 
 
 def _items(request: Request, session, *, start: int, end: int) -> dict:
@@ -228,6 +332,203 @@ def evidence_audio(
         except Exception as exc:  # noqa: BLE001
             raise HTTPException(status_code=422, detail=f"切片失败：{exc}") from exc
         data = Path(wav).read_bytes()
+    if not data:
+        raise HTTPException(status_code=422, detail="这段没有可导出的音频")
+    return Response(
+        content=data,
+        media_type="audio/wav",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+def _resolve_range(
+    from_s: float,
+    to_s: float,
+    duration: float,
+    *,
+    max_span: float = 600.0,
+) -> tuple[float, float]:
+    s0 = float(from_s)
+    s1 = min(float(to_s), float(duration))
+    if s0 < 0 or s0 >= duration or s1 <= s0:
+        raise HTTPException(
+            status_code=422,
+            detail=f"时间窗不合法：{s0:.2f}s – {to_s:.2f}s（片长 {duration:.2f}s）",
+        )
+    if s1 - s0 > max_span:
+        raise HTTPException(
+            status_code=422,
+            detail=f"单次探查时间窗不能超过 {int(max_span)} 秒（当前 {s1 - s0:.1f} 秒）",
+        )
+    return s0, s1
+
+
+@router.get("/api/evidence/range/metrics")
+def evidence_range_metrics(
+    request: Request,
+    from_s: float = Query(..., alias="from", ge=0.0),
+    to_s: float = Query(..., alias="to", gt=0.0),
+    step: float = Query(default=0.25, ge=0.05, le=10.0),
+    bins: int | None = Query(default=None, ge=8, le=512),
+    session=Depends(get_session),
+) -> dict:
+    """任意时间窗的逐格 RMS dBFS（raw + vocals）、波形 peaks 摘要与区间内已有字幕。"""
+    media, duration = _media_or_409(request, session)
+    s0, s1 = _resolve_range(from_s, to_s, duration)
+
+    raw_wav = audio_cache.ensure_wav(media, loudnorm=False)
+    vocals_wav = _vocals_path(media, duration)
+
+    raw_bins = audio_metrics.window_step_dbfs(raw_wav, s0, s1, step=step)
+    vocals_bins = (
+        audio_metrics.window_step_dbfs(vocals_wav, s0, s1, step=step)
+        if vocals_wav is not None
+        else []
+    )
+    merged_bins = []
+    for idx, item in enumerate(raw_bins):
+        v_dbfs = (
+            vocals_bins[idx]["dbfs"]
+            if idx < len(vocals_bins)
+            else None
+        )
+        merged_bins.append(
+            {
+                "start": item["start"],
+                "end": item["end"],
+                "raw_dbfs": item["dbfs"],
+                "vocals_dbfs": v_dbfs,
+            }
+        )
+
+    peak_bins = bins if bins is not None else min(240, max(16, len(merged_bins) * 2))
+    _dur, peak_values = audio_cache.peaks_window(raw_wav, s0, s1, peak_bins)
+    peak_max = round(max(peak_values, default=0.0), 3)
+    peak_mean = round(
+        (sum(peak_values) / len(peak_values)) if peak_values else 0.0,
+        3,
+    )
+
+    overlapping_indices: list[int] = []
+    overlapping_cues: list[dict] = []
+    for pos, cue in enumerate(session.review_cues, start=1):
+        if float(cue.end) > s0 and float(cue.start) < s1:
+            overlapping_indices.append(pos)
+            overlapping_cues.append(
+                {
+                    "i": pos,
+                    "start": round(float(cue.start), 3),
+                    "end": round(float(cue.end), 3),
+                    "text": cue.text,
+                }
+            )
+
+    return {
+        "from": round(s0, 3),
+        "to": round(s1, 3),
+        "duration": round(duration, 3),
+        "step": round(float(step), 3),
+        "vocals_cached": vocals_wav is not None,
+        "raw_dbfs": audio_metrics.segment_dbfs(raw_wav, s0, s1),
+        "vocals_dbfs": (
+            audio_metrics.segment_dbfs(vocals_wav, s0, s1)
+            if vocals_wav is not None
+            else None
+        ),
+        "bins": merged_bins,
+        "peaks": {
+            "bins": len(peak_values),
+            "max": peak_max,
+            "mean": peak_mean,
+            "values": peak_values,
+        },
+        "cue_indices": overlapping_indices,
+        "cues": overlapping_cues,
+    }
+
+
+@router.get("/api/evidence/range/frames")
+def evidence_range_frames(
+    request: Request,
+    from_s: float = Query(..., alias="from", ge=0.0),
+    to_s: float = Query(..., alias="to", gt=0.0),
+    count: int = Query(default=4, ge=1, le=16),
+    grid: int = Query(default=1, ge=0, le=1),
+    max_width: int = Query(default=960, ge=160, le=1920),
+    session=Depends(get_session),
+) -> Response:
+    """任意时间窗均匀抽帧：`grid=1` 返回带时间戳水印的接触网格图 JPEG；`grid=0` 返回单帧列表 JSON。"""
+    media, duration = _media_or_409(request, session)
+    s0, s1 = _resolve_range(from_s, to_s, duration)
+
+    try:
+        timestamps, (cols, rows), jpegs = evidence_frames.extract_range_frames(
+            media,
+            start=s0,
+            end=s1,
+            count=count,
+            grid=bool(grid),
+            max_width=max_width,
+            duration=duration,
+        )
+    except evidence_frames.FrameExtractTimeout as exc:
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
+    except evidence_frames.FrameExtractError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    if grid:
+        return Response(
+            content=jpegs[0],
+            media_type="image/jpeg",
+            headers={
+                "Cache-Control": "no-store",
+                "X-Kikusub-Timestamps": ",".join(f"{t:.3f}" for t in timestamps),
+                "X-Kikusub-Grid": f"{cols}x{rows}",
+            },
+        )
+    return JSONResponse(
+        content={
+            "from": round(s0, 3),
+            "to": round(s1, 3),
+            "count": len(jpegs),
+            "grid": False,
+            "frames": [
+                {
+                    "i": idx,
+                    "at": ts,
+                    "jpeg_base64": base64.b64encode(raw).decode("ascii"),
+                }
+                for idx, (ts, raw) in enumerate(zip(timestamps, jpegs), start=1)
+            ],
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.get("/api/evidence/range/audio")
+def evidence_range_audio(
+    request: Request,
+    from_s: float = Query(..., alias="from", ge=0.0),
+    to_s: float = Query(..., alias="to", gt=0.0),
+    track: str = Query(default="original", pattern="^(original|vocals)$"),
+    session=Depends(get_session),
+) -> Response:
+    """导出任意时间窗 WAV 切片；`track=vocals` 依赖已存在的人声分离缓存。"""
+    media, duration = _media_or_409(request, session)
+    s0, s1 = _resolve_range(from_s, to_s, duration)
+
+    if track == "vocals":
+        vocals = _vocals_path(media, duration)
+        if vocals is None:
+            raise HTTPException(
+                status_code=409,
+                detail="这部片还没有分离人声缓存：先在核对台对这一段做一次人声分离",
+            )
+        data = _wav_slice(vocals, s0, s1)
+    else:
+        raw_wav = audio_cache.ensure_wav(media, loudnorm=False)
+        data = _wav_slice(raw_wav, s0, s1)
+
     if not data:
         raise HTTPException(status_code=422, detail="这段没有可导出的音频")
     return Response(

@@ -25,6 +25,7 @@ from __future__ import annotations
 import logging
 import math
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -174,6 +175,50 @@ def _score_with_vad(audio: np.ndarray, model, sample_rate: int) -> tuple[float, 
     return float(arr.mean()), float(arr.max())
 
 
+def read_mono_16k_window(
+    wav_path: str | Path,
+    start: float = 0.0,
+    end: float | None = None,
+    *,
+    target_rate: int = SAMPLE_RATE,
+) -> tuple[np.ndarray, float]:
+    """只读取 wav 的 `[start, end]` 区间并转为 16kHz float32 单声道数组。
+
+    用于空洞巡检按区间直读原始 16k wav 或 44.1k 立体声分离人声 wav，
+    避免把整部 2 小时影片一次全部解码进内存。
+    """
+    import soundfile as sf
+
+    path = Path(wav_path)
+    with sf.SoundFile(str(path)) as handle:
+        rate = int(handle.samplerate or 0)
+        total = int(handle.frames)
+        if rate <= 0 or total <= 0:
+            return np.zeros(0, dtype=np.float32), max(0.0, float(start))
+        duration = float(total) / float(rate)
+        win_start = max(0.0, min(float(start), duration))
+        win_end = duration if end is None else max(win_start, min(float(end), duration))
+        lo = max(0, int(round(win_start * rate)))
+        hi = min(total, int(round(win_end * rate)))
+        if hi <= lo:
+            return np.zeros(0, dtype=np.float32), win_start
+        handle.seek(lo)
+        data = handle.read(hi - lo, dtype="float32", always_2d=True)
+
+    if data.size == 0:
+        return np.zeros(0, dtype=np.float32), win_start
+    mono = data.mean(axis=1) if data.shape[1] > 1 else data[:, 0]
+    mono = np.asarray(mono, dtype=np.float32)
+
+    if rate != target_rate and mono.size >= 2:
+        out_len = max(1, int(round(mono.size * float(target_rate) / float(rate))))
+        src_x = np.linspace(0.0, 1.0, mono.size, endpoint=False)
+        dst_x = np.linspace(0.0, 1.0, out_len, endpoint=False)
+        mono = np.interp(dst_x, src_x, mono).astype(np.float32)
+
+    return mono, win_start
+
+
 def find_coverage_spans(
     audio: np.ndarray,
     cues,
@@ -188,9 +233,18 @@ def find_coverage_spans(
     max_candidates_per_gap: int = DEFAULT_MAX_CANDIDATES_PER_GAP,
     min_local_vad_mean: float = DEFAULT_MIN_LOCAL_VAD_MEAN,
     min_local_vad_max: float = DEFAULT_MIN_LOCAL_VAD_MAX,
-    max_items: int = DEFAULT_MAX_ITEMS,
+    max_items: int | None = DEFAULT_MAX_ITEMS,
+    per_gap_limit: int = 1,
+    gap_local_threshold: bool = False,
 ) -> list[dict]:
-    """返回按优先级排序的未覆盖语音段；失败/无候选时返回 []。"""
+    """返回按优先级排序的未覆盖语音段；失败/无候选时返回 []。
+
+    默认参数与原有转写覆盖审计逐字节一致（`min_gap_s=8.0`、`min_run_s=1.5`、
+    `max_items=20`、`per_gap_limit=1`、`gap_local_threshold=False`）。
+    面向 Agent 高召回巡检时可调低 `min_gap_s` / `min_run_s`、设 `per_gap_limit=0`
+    （同一大段空白保留多句）、`max_items=0` 或 `None`（不截断）及
+    `gap_local_threshold=True`（在高密度对白片里用间隙内底噪标定阈值）。
+    """
     if audio is None or getattr(audio, "size", 0) == 0 or vad_model is None:
         return []
     try:
@@ -232,14 +286,27 @@ def find_coverage_spans(
         frame_s = win_samples / float(sample_rate)
         # 只用全片分位会在“几乎恒定底噪”的间隙里把随机波动当成声音；
         # 再压一道底噪倍数，保证候选至少比本地底噪高 2.5 倍。
-        threshold = max(
+        global_threshold = max(
             float(np.percentile(rms, energy_percentile)),
             float(np.percentile(rms, 20)) * 2.5,
         )
+        threshold = global_threshold
+        if gap_local_threshold:
+            all_gap_mask = np.zeros(times.shape, dtype=bool)
+            for gap_start, gap_end in gaps:
+                all_gap_mask |= (times >= gap_start) & (times < gap_end)
+            gap_rms = rms[all_gap_mask]
+            if gap_rms.size > 0:
+                gap_floor = float(np.percentile(gap_rms, 20)) * 2.5
+                gap_p = float(np.percentile(gap_rms, energy_percentile))
+                local_threshold = max(gap_p, gap_floor, 1e-4)
+                if np.isfinite(local_threshold) and local_threshold > 0:
+                    threshold = min(global_threshold, local_threshold)
         if not np.isfinite(threshold) or threshold <= 0:
             return []
 
         best: list[CoverageSpan] = []
+        limit_per_gap = int(per_gap_limit or 0)
         for gap_start, gap_end in gaps:
             lo = int(max(0.0, gap_start) * sample_rate)
             hi = int(min(duration, gap_end) * sample_rate)
@@ -271,7 +338,7 @@ def find_coverage_spans(
             candidates.sort(key=lambda item: item[2], reverse=True)
             candidates = candidates[: max(1, int(max_candidates_per_gap))]
 
-            gap_best: CoverageSpan | None = None
+            gap_hits: list[CoverageSpan] = []
             for start, end, _, peak in candidates:
                 a0 = int(max(0.0, start) * sample_rate)
                 a1 = int(min(duration, end) * sample_rate)
@@ -281,26 +348,32 @@ def find_coverage_spans(
                     continue
                 rms_val = float(np.sqrt(np.mean(seg.astype(np.float64) ** 2))) if seg.size else 0.0
                 gap_dur = max(0.1, (gap_end - gap_start))
-                candidate = CoverageSpan(
-                    start=start + float(time_offset),
-                    end=end + float(time_offset),
-                    gap_start=gap_start + float(time_offset),
-                    gap_end=gap_end + float(time_offset),
-                    peak=peak,
-                    rms=rms_val,
-                    vad_mean=vad_mean,
-                    vad_max=vad_max,
-                    # 长空白 + 强局部 VAD 优先：用户更该先听 20s 空白里的 3s 声音，
-                    # 而不是 8s 空白里的 6s 喘息。
-                    score=vad_mean * math.sqrt(gap_dur),
+                gap_hits.append(
+                    CoverageSpan(
+                        start=start + float(time_offset),
+                        end=end + float(time_offset),
+                        gap_start=gap_start + float(time_offset),
+                        gap_end=gap_end + float(time_offset),
+                        peak=peak,
+                        rms=rms_val,
+                        vad_mean=vad_mean,
+                        vad_max=vad_max,
+                        # 长空白 + 强局部 VAD 优先：用户更该先听 20s 空白里的 3s 声音，
+                        # 而不是 8s 空白里的 6s 喘息。
+                        score=vad_mean * math.sqrt(gap_dur),
+                    )
                 )
-                if gap_best is None or candidate.score > gap_best.score:
-                    gap_best = candidate
-            if gap_best is not None:
-                best.append(gap_best)
+            if gap_hits:
+                gap_hits.sort(key=lambda span: (-span.score, -span.vad_mean, -span.vad_max))
+                if limit_per_gap > 0:
+                    best.extend(gap_hits[:limit_per_gap])
+                else:
+                    best.extend(gap_hits)
 
         best.sort(key=lambda span: (-span.score, -span.vad_mean, -span.vad_max))
-        return [span.to_dict() for span in best[: max(1, int(max_items))]]
+        if max_items is None or int(max_items) <= 0:
+            return [span.to_dict() for span in best]
+        return [span.to_dict() for span in best[: int(max_items)]]
     except Exception:
         log.debug("覆盖审计失败（不影响转写）", exc_info=True)
         return []
