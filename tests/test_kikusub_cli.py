@@ -99,6 +99,7 @@ def _cues(count: int = 2):
 def _assert_auth(headers) -> None:
     assert headers.get("Authorization") == f"Bearer {TOKEN}"
     assert headers.get("X-Kikusub-Session") == SESSION
+    assert headers.get("X-Kikusub-Actor") == "cli"
 
 
 def test_project_json(server, tmp_path, capsys):
@@ -318,3 +319,146 @@ def test_propose_structure_sends_text(server, tmp_path, capsys):
     path = _runtime(tmp_path, server)
     assert kikusub.main(["propose", "structure", "--file", str(ops), "--runtime", str(path)]) == 0
     assert json.loads(seen["text"])["ops"][0]["op"] == "delete"
+
+
+def test_mode_get_and_set(server, tmp_path, capsys):
+    seen = {}
+
+    def get_mode(headers, body):
+        _assert_auth(headers)
+        return 200, {"mode": "standard", "sensitive": False, "remembered": False}
+
+    def post_mode(headers, body):
+        _assert_auth(headers)
+        seen["body"] = body
+        return 200, {
+            "mode": body["mode"],
+            "sensitive": body["mode"] == "sensitive",
+            "remembered": bool(body.get("remember")),
+            "workspace_revision": 4,
+        }
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): get_mode,
+        ("POST", "/api/session/mode"): post_mode,
+    }
+    path = _runtime(tmp_path, server)
+    assert kikusub.main(["mode", "--json", "--runtime", str(path)]) == 0
+    assert json.loads(capsys.readouterr().out)["mode"] == "standard"
+
+    assert kikusub.main(["mode", "sensitive", "--json", "--runtime", str(path)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["mode"] == "sensitive"
+    assert out["sensitive"] is True
+    assert seen["body"] == {"mode": "sensitive", "remember": True}
+
+    assert kikusub.main(["mode", "standard", "--no-remember", "--runtime", str(path)]) == 0
+    assert seen["body"] == {"mode": "standard", "remember": False}
+    assert "常规模式" in capsys.readouterr().out
+
+
+def test_checkpoint_undo_redo_and_history(server, tmp_path, capsys):
+    calls: list[tuple[str, dict | None]] = []
+
+    def post_checkpoint(headers, body):
+        _assert_auth(headers)
+        calls.append(("checkpoint", body))
+        return 200, {
+            "count": 12,
+            "can_undo": True,
+            "can_redo": False,
+            "undo_label": body["label"],
+            "redo_label": "",
+        }
+
+    def post_undo(headers, body):
+        _assert_auth(headers)
+        calls.append(("undo", body))
+        return 200, {
+            "undone": "批改前备份",
+            "count": 12,
+            "can_undo": False,
+            "can_redo": True,
+            "undo_label": "",
+            "redo_label": "批改前备份",
+        }
+
+    def post_redo(headers, body):
+        _assert_auth(headers)
+        calls.append(("redo", body))
+        return 200, {
+            "redone": "批改前备份",
+            "count": 12,
+            "can_undo": True,
+            "can_redo": False,
+            "undo_label": "批改前备份",
+            "redo_label": "",
+        }
+
+    def get_history(headers, body):
+        _assert_auth(headers)
+        return 200, {
+            "cursor": 1,
+            "can_undo": True,
+            "can_redo": False,
+            "items": [
+                {"id": 0, "label": "起始状态", "at": 1.0, "state": "past", "cue_count": 12},
+                {"id": 1, "label": "批改前备份", "at": 2.0, "state": "current", "cue_count": 12},
+            ],
+        }
+
+    def post_jump(headers, body):
+        _assert_auth(headers)
+        calls.append(("jump", body))
+        return 200, {"index": body["index"], "label": "起始状态", "count": 12, "can_undo": False, "can_redo": True}
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("POST", "/api/history/checkpoint"): post_checkpoint,
+        ("POST", "/api/cues/undo"): post_undo,
+        ("POST", "/api/cues/redo"): post_redo,
+        ("GET", "/api/cues/history"): get_history,
+        ("POST", "/api/cues/history/jump"): post_jump,
+    }
+    path = _runtime(tmp_path, server)
+
+    assert kikusub.main(["checkpoint", "批改前备份", "--json", "--runtime", str(path)]) == 0
+    cp = json.loads(capsys.readouterr().out)
+    assert cp["label"] == "批改前备份"
+    assert cp["can_undo"] is True
+
+    assert kikusub.main(["undo", "--json", "--runtime", str(path)]) == 0
+    assert json.loads(capsys.readouterr().out)["undone"] == "批改前备份"
+
+    assert kikusub.main(["redo", "--json", "--runtime", str(path)]) == 0
+    assert json.loads(capsys.readouterr().out)["redone"] == "批改前备份"
+
+    assert kikusub.main(["history", "--json", "--runtime", str(path)]) == 0
+    hist = json.loads(capsys.readouterr().out)
+    assert hist["total"] == 2
+    assert hist["items"][1]["state"] == "current"
+
+    assert kikusub.main(["history", "--jump", "0", "--json", "--runtime", str(path)]) == 0
+    assert json.loads(capsys.readouterr().out)["jumped_to"] == 0
+    assert ("jump", {"index": 0}) in calls
+
+
+def test_auto_checkpoint_helper_respects_enabled_flag(server, tmp_path):
+    hit = {"count": 0}
+
+    def post_cp(headers, body):
+        _assert_auth(headers)
+        hit["count"] += 1
+        return 200, {"count": 1, "can_undo": True, "can_redo": False}
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("POST", "/api/history/checkpoint"): post_cp,
+    }
+    client = kikusub.connect(str(_runtime(tmp_path, server)))
+    assert kikusub.auto_checkpoint(client, "不记录", enabled=False) is None
+    assert hit["count"] == 0
+    snap = kikusub.auto_checkpoint(client, "前置保护", enabled=True)
+    assert snap is not None and snap["can_undo"] is True
+    assert hit["count"] == 1

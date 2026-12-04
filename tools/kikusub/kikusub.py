@@ -97,12 +97,13 @@ def _pid_alive(pid: int) -> bool:
 
 
 class Client:
-    def __init__(self, runtime: dict) -> None:
+    def __init__(self, runtime: dict, *, actor: str | None = None) -> None:
         self.port = int(runtime.get("port") or 0)
         self.token = str(runtime.get("token") or "")
         self.session_id = str(runtime.get("session_id") or "")
         self.pid = int(runtime.get("pid") or 0)
         self.version = str(runtime.get("api_version") or "")
+        self.actor = str(actor or os.environ.get("KIKUSUB_ACTOR") or "cli").strip() or "cli"
         self.base = f"http://127.0.0.1:{self.port}"
 
     def request(
@@ -113,12 +114,17 @@ class Client:
         body: dict | None = None,
         timeout: float = DEFAULT_TIMEOUT,
         raw: bool = False,
+        actor_label: str = "",
     ):
         data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
         request = urllib.request.Request(self.base + path, data=data, method=method)
         request.add_header("Authorization", f"Bearer {self.token}")
         if self.session_id:
             request.add_header("X-Kikusub-Session", self.session_id)
+        if self.actor:
+            request.add_header("X-Kikusub-Actor", self.actor)
+        if actor_label:
+            request.add_header("X-Kikusub-Actor-Label", actor_label[:120])
         if data is not None:
             request.add_header("Content-Type", "application/json")
         try:
@@ -147,8 +153,22 @@ class Client:
     def get(self, path: str, **kwargs):
         return self.request("GET", path, **kwargs)
 
-    def post(self, path: str, body: dict, **kwargs):
+    def post(self, path: str, body: dict | None = None, **kwargs):
         return self.request("POST", path, body=body, **kwargs)
+
+    def patch(self, path: str, body: dict | None = None, **kwargs):
+        return self.request("PATCH", path, body=body, **kwargs)
+
+    def delete(self, path: str, **kwargs):
+        return self.request("DELETE", path, **kwargs)
+
+
+def auto_checkpoint(client: Client, label: str, *, enabled: bool = True) -> dict | None:
+    """写操作前置统一检查点：供后续直改/批量应用命令复用，确保 ⌘Z / undo 一键回退。"""
+    if not enabled:
+        return None
+    clean = str(label or "").strip()[:120] or "CLI 自动检查点"
+    return client.post("/api/history/checkpoint", {"label": clean, "record": True})
 
 
 def connect(explicit: str | None) -> Client:
@@ -269,6 +289,9 @@ def cmd_project(client: Client, args) -> dict:
             "digest": cues.get("digest"),
             "source": source,
         },
+        "mode": session.get("mode") or "standard",
+        "sensitive": bool(session.get("sensitive")),
+        "workspace_revision": session.get("workspace_revision", 0),
         "proposals": proposals.get("items") or [],
         "output_dir": config.get("output_dir"),
         "export_dir": config.get("export_dir"),
@@ -289,6 +312,7 @@ def cmd_project(client: Client, args) -> dict:
         f"  ·  {source.get('name') or '—'}"
     )
     print(f"指纹    {cues.get('digest') or '—'}")
+    print(f"模式    {payload['mode']}" + ("（敏感零泄露隔离）" if payload["sensitive"] else ""))
     items = payload["proposals"]
     if items:
         print("提案    " + "、".join(f"{item['kind']}{('/' + item['lang']) if item.get('lang') else ''}" for item in items))
@@ -616,12 +640,141 @@ def cmd_propose(client: Client, args) -> dict:
 
 def cmd_status(client: Client, args) -> dict:
     payload = client.get("/api/proposals/status")
+    workspace = None
+    try:
+        workspace = client.get("/api/workspace/status")
+    except CliError:
+        workspace = None
+    if workspace is not None:
+        payload = {**payload, "workspace": workspace}
     if args.json:
         _json_out(payload)
         return payload
+    if workspace is not None:
+        print(
+            f"工作区版本  r{workspace.get('workspace_revision', 0)}  ·  模式 {workspace.get('mode', 'standard')}"
+        )
+        act = workspace.get("agent_activity")
+        if isinstance(act, dict) and act.get("label"):
+            print(f"最近动态    [{act.get('source') or 'cli'}] {act['label']}")
     print(f"提案版本  {payload.get('revision') or '—'}")
     for item in payload.get("items") or []:
         print(f"  {item['kind']:<10} {item.get('lang') or '':<8} {item['path']}")
+    return payload
+
+
+def cmd_mode(client: Client, args) -> dict:
+    target = getattr(args, "target", None)
+    if target:
+        payload = client.post(
+            "/api/session/mode",
+            {"mode": target, "remember": not bool(getattr(args, "no_remember", False))},
+        )
+    else:
+        payload = client.get("/api/session/mode")
+    if args.json:
+        _json_out(payload)
+        return payload
+    mode = payload.get("mode") or "standard"
+    desc = "敏感零泄露隔离" if mode == "sensitive" else "常规模式"
+    rem = "已按影片记忆" if payload.get("remembered") else "仅本次会话"
+    print(f"安全模式  {mode}（{desc} · {rem}）")
+    return payload
+
+
+def cmd_checkpoint(client: Client, args) -> dict:
+    label = str(args.label or "").strip()
+    if not label:
+        raise CliError("检查点说明不能为空")
+    snap = auto_checkpoint(client, label, enabled=True) or {}
+    payload = {
+        "label": label,
+        "count": snap.get("count", 0),
+        "can_undo": bool(snap.get("can_undo")),
+        "can_redo": bool(snap.get("can_redo")),
+        "undo_label": snap.get("undo_label") or "",
+        "redo_label": snap.get("redo_label") or "",
+    }
+    if args.json:
+        _json_out(payload)
+        return payload
+    print(f"已打检查点  {label}（{payload['count']} 条字幕，可用 kikusub undo 或 ⌘Z 撤回）")
+    return payload
+
+
+def cmd_undo(client: Client, args) -> dict:
+    snap = client.post("/api/cues/undo", {})
+    payload = {
+        "undone": snap.get("undone") or "",
+        "count": snap.get("count", 0),
+        "can_undo": bool(snap.get("can_undo")),
+        "can_redo": bool(snap.get("can_redo")),
+        "undo_label": snap.get("undo_label") or "",
+        "redo_label": snap.get("redo_label") or "",
+    }
+    if args.json:
+        _json_out(payload)
+        return payload
+    print(f"已撤回  {payload['undone']}（当前 {payload['count']} 条字幕）")
+    return payload
+
+
+def cmd_redo(client: Client, args) -> dict:
+    snap = client.post("/api/cues/redo", {})
+    payload = {
+        "redone": snap.get("redone") or "",
+        "count": snap.get("count", 0),
+        "can_undo": bool(snap.get("can_undo")),
+        "can_redo": bool(snap.get("can_redo")),
+        "undo_label": snap.get("undo_label") or "",
+        "redo_label": snap.get("redo_label") or "",
+    }
+    if args.json:
+        _json_out(payload)
+        return payload
+    print(f"已重做  {payload['redone']}（当前 {payload['count']} 条字幕）")
+    return payload
+
+
+def cmd_history(client: Client, args) -> dict:
+    jump_id = getattr(args, "jump", None)
+    if jump_id is not None:
+        snap = client.post("/api/cues/history/jump", {"index": int(jump_id)})
+        payload = {
+            "jumped_to": int(jump_id),
+            "label": snap.get("label") or "",
+            "count": snap.get("count", 0),
+            "can_undo": bool(snap.get("can_undo")),
+            "can_redo": bool(snap.get("can_redo")),
+        }
+        if args.json:
+            _json_out(payload)
+            return payload
+        print(f"已跳转至历史 #{payload['jumped_to']}  {payload['label']}（{payload['count']} 条字幕）")
+        return payload
+
+    data = client.get("/api/cues/history")
+    items = list(data.get("items") or [])
+    limit = int(getattr(args, "limit", 0) or 0)
+    shown = items[-limit:] if limit > 0 else items
+    payload = {**data, "items": shown, "total": len(items)}
+    if args.json:
+        _json_out(payload)
+        return payload
+    if not shown:
+        print("历史为空")
+        return payload
+    state_labels = {"current": "当前", "past": "可撤回", "undone": "已撤回"}
+    rows = [
+        [
+            str(item.get("id", "")),
+            state_labels.get(str(item.get("state") or ""), str(item.get("state") or "")),
+            str(item.get("cue_count", 0)),
+            str(item.get("label") or ""),
+        ]
+        for item in shown
+    ]
+    print(table(["#", "状态", "条数", "操作说明"], rows, max_widths=[4, 8, 6, 56]))
     return payload
 
 
@@ -696,8 +849,28 @@ def build_parser() -> argparse.ArgumentParser:
     reshape.add_argument("--to", dest="end", type=int, default=None)
     reshape.set_defaults(func=cmd_propose)
 
-    status = sub.add_parser("status", parents=[child], help="提案文件版本（轮询用）")
+    status = sub.add_parser("status", parents=[child], help="工作区与提案版本状态")
     status.set_defaults(func=cmd_status)
+
+    mode = sub.add_parser("mode", parents=[child], help="查询或切换会话安全模式（standard / sensitive）")
+    mode.add_argument("target", nargs="?", choices=["standard", "sensitive"], help="目标模式（省略则只查询）")
+    mode.add_argument("--no-remember", action="store_true", help="仅改当前会话内存，不按媒体指纹落盘记忆")
+    mode.set_defaults(func=cmd_mode)
+
+    checkpoint = sub.add_parser("checkpoint", parents=[child], help="在统一历史栈打一个命名检查点")
+    checkpoint.add_argument("label", help="检查点说明（如：润色前备份）")
+    checkpoint.set_defaults(func=cmd_checkpoint)
+
+    undo = sub.add_parser("undo", parents=[child], help="撤回上一步工作区操作（对应 ⌘Z）")
+    undo.set_defaults(func=cmd_undo)
+
+    redo = sub.add_parser("redo", parents=[child], help="重做下一步工作区操作（对应 ⇧⌘Z）")
+    redo.set_defaults(func=cmd_redo)
+
+    history = sub.add_parser("history", parents=[child], help="查看统一历史栈或跳转到指定步骤")
+    history.add_argument("--limit", type=int, default=0, help="只显示最近 N 条（0 = 全部）")
+    history.add_argument("--jump", type=int, default=None, help="直接跳转到指定历史编号")
+    history.set_defaults(func=cmd_history)
     return parser
 
 
