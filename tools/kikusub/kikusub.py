@@ -1378,6 +1378,116 @@ def cmd_insert(client: Client, args) -> dict:
     return payload
 
 
+def cmd_handoff(client: Client, args) -> dict:
+    action = args.handoff_action
+    if action == "add":
+        s0 = float(args.start)
+        s1 = float(args.end)
+        if s0 < 0 or s1 <= s0:
+            raise CliError(f"时间区间不合法：{s0} → {s1}")
+        attempts: list = []
+        for raw in args.tried or []:
+            text = str(raw or "").strip()
+            if not text:
+                continue
+            if text.startswith("{"):
+                try:
+                    parsed = json.loads(text)
+                    if isinstance(parsed, dict):
+                        attempts.append(parsed)
+                        continue
+                except ValueError:
+                    pass
+            attempts.append(text)
+        body: dict = {
+            "start": s0,
+            "end": s1,
+            "reason": str(args.reason or "").strip(),
+            "tried_attempts": attempts,
+            "raw_dbfs": args.raw_dbfs,
+            "vocals_dbfs": args.vocals_dbfs,
+        }
+        payload = client.post("/api/handoff", body)
+        if args.json:
+            _json_out(payload)
+            return payload
+        item = payload.get("item") or {}
+        print(
+            f"已登记人耳交接  #{item.get('id')}  {_tc(s0)} → {_tc(s1)}"
+            f"  ·  待核 {payload.get('pending', 0)} 条  ·  {item.get('reason') or ''}"
+        )
+        return payload
+
+    if action == "list":
+        status_key = str(args.status or "all").strip().lower()
+        query = urllib.parse.urlencode({"status": status_key})
+        payload = client.get(f"/api/handoff?{query}")
+        if args.json:
+            _json_out(payload)
+            return payload
+        items = payload.get("items") or []
+        print(
+            f"人耳交接队列  待核 {payload.get('pending', 0)} / 已解决 {payload.get('resolved', 0)}"
+            f"（共 {payload.get('total', 0)} 条）"
+        )
+        if not items:
+            print("队列为空")
+            return payload
+        rows = []
+        for item in items:
+            tried_cnt = len(item.get("tried_attempts") or [])
+            rows.append(
+                [
+                    str(item.get("id") or ""),
+                    str(item.get("status") or ""),
+                    f"{_tc(float(item.get('start') or 0))}–{_tc(float(item.get('end') or 0))}",
+                    _db(item.get("raw_dbfs")),
+                    f"{tried_cnt} 次",
+                    str(item.get("reason") or ""),
+                ]
+            )
+        print(table(["ID", "状态", "时间窗", "raw dBFS", "已试", "原因"], rows, max_widths=[10, 8, 15, 9, 6, 48]))
+        return payload
+
+    if action == "resolve":
+        item_id = str(args.id or "").strip()
+        if not item_id:
+            raise CliError("请提供交接条目 ID")
+        target_status = "pending" if bool(args.reopen) else "resolved"
+        body = {"status": target_status}
+        if args.note is not None:
+            body["resolution"] = str(args.note).strip()
+        payload = client.patch(f"/api/handoff/{urllib.parse.quote(item_id, safe='')}", body)
+        if args.json:
+            _json_out(payload)
+            return payload
+        verb = "已重开" if target_status == "pending" else "已解决"
+        print(f"{verb}  #{item_id}（剩余待核 {payload.get('pending', 0)} 条）")
+        return payload
+
+    if action == "delete":
+        item_id = str(args.id or "").strip()
+        if not item_id:
+            raise CliError("请提供交接条目 ID")
+        payload = client.delete(f"/api/handoff/{urllib.parse.quote(item_id, safe='')}")
+        if args.json:
+            _json_out(payload)
+            return payload
+        print(f"已删除  #{item_id}（剩余 {payload.get('total', 0)} 条）")
+        return payload
+
+    if action == "clear":
+        query = urllib.parse.urlencode({"only_resolved": "1" if args.only_resolved else "0"})
+        payload = client.delete(f"/api/handoff?{query}")
+        if args.json:
+            _json_out(payload)
+            return payload
+        print(f"已清理  {payload.get('removed', 0)} 条（剩余 {payload.get('total', 0)} 条）")
+        return payload
+
+    raise CliError(f"不支持的 handoff 子命令：{action}")
+
+
 def cmd_scan_gaps(client: Client, args) -> dict:
     params: dict[str, str] = {
         "start": f"{float(args.start):.3f}",
@@ -2066,6 +2176,36 @@ def build_parser() -> argparse.ArgumentParser:
     insert_p.add_argument("--text", default="", help="字幕正文（sensitive 模式禁止明文传参）")
     insert_p.add_argument("--label", default="", help="历史操作说明")
     insert_p.set_defaults(func=cmd_insert)
+
+    handoff = sub.add_parser("handoff", parents=[child], help="人耳物理边界交接队列（登记/查看/解决/清空）")
+    handoff_sub = handoff.add_subparsers(dest="handoff_action", required=True)
+
+    ho_add = handoff_sub.add_parser("add", parents=[child], help="登记无法收敛的人耳兜底片段")
+    ho_add.add_argument("--from", dest="start", type=float, required=True, help="起始秒数")
+    ho_add.add_argument("--to", dest="end", type=float, required=True, help="结束秒数")
+    ho_add.add_argument("--reason", default="", help="无法收敛的原因（如：极轻耳语被强噪盖住）")
+    ho_add.add_argument("--tried", action="append", default=[], help="已尝试的引擎/参数记录（可重复传入）")
+    ho_add.add_argument("--raw-dbfs", type=float, default=None, help="原声轨平均电平 dBFS")
+    ho_add.add_argument("--vocals-dbfs", type=float, default=None, help="人声轨平均电平 dBFS")
+    ho_add.set_defaults(func=cmd_handoff)
+
+    ho_list = handoff_sub.add_parser("list", parents=[child], help="查看当前影片的人耳交接清单")
+    ho_list.add_argument("--status", choices=["all", "pending", "resolved"], default="all", help="按状态筛选")
+    ho_list.set_defaults(func=cmd_handoff)
+
+    ho_res = handoff_sub.add_parser("resolve", parents=[child], help="标记某条交接记录为已解决（或 --reopen 重开）")
+    ho_res.add_argument("id", help="交接条目 ID")
+    ho_res.add_argument("--note", default=None, help="处理备注")
+    ho_res.add_argument("--reopen", action="store_true", help="重新标记为 pending")
+    ho_res.set_defaults(func=cmd_handoff)
+
+    ho_del = handoff_sub.add_parser("delete", parents=[child], help="删除单条交接记录")
+    ho_del.add_argument("id", help="交接条目 ID")
+    ho_del.set_defaults(func=cmd_handoff)
+
+    ho_clr = handoff_sub.add_parser("clear", parents=[child], help="清空交接队列")
+    ho_clr.add_argument("--only-resolved", action="store_true", help="仅清除已解决项")
+    ho_clr.set_defaults(func=cmd_handoff)
 
     status = sub.add_parser("status", parents=[child], help="工作区与提案版本状态")
     status.set_defaults(func=cmd_status)
