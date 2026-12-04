@@ -1,18 +1,17 @@
-"""SenseVoice-Small / FireRedASR2-AED / Parakeet-TDT v3 转写引擎（sherpa-onnx · ONNX Runtime · CPU）。
+"""FireRedASR2-AED / Parakeet-TDT v3 转写引擎（sherpa-onnx · ONNX Runtime · CPU）。
 
-为什么是这两个：仓库原本只有日语引擎（Anime Whisper / Qwen3-ASR）。中文需求有两条
-互相独立的路线——SenseVoice-Small 体积小、多语种（中英日韩粤）、CPU 很快；FireRedASR2
-（小红书）中文精度更高、覆盖 20 多种方言，但权重约 1.2 GB。两个都作为**可选引擎**
-注册，权重不随包分发，用户在设置页自己点下载。
+为什么是这两个：仓库原本只有日语引擎（Anime Whisper / Qwen3-ASR）。中文主力选用
+FireRedASR2-AED（小红书，高精度 + 20 多种方言，配合 FireRedPunc 标点与 Qwen3 强制对齐），
+欧美多语主力选用 Parakeet-TDT v3（NVIDIA FastConformer-TDT，原生词级时间戳与标点）。
+两者都作为**可选引擎**注册，权重不随包分发，用户在设置页自己点下载。
 
-为什么不直接用 FunASR / FireRedASR2S 的原生 PyTorch 实现：
+为什么不直接用原生 PyTorch 实现：
 
-- 原实现要求把仓库 clone 下来（不在 PyPI），`firederasr2s` 还依赖 kaldi 那套原生库，
+- 原实现要求把仓库 clone 下来（不在 PyPI），`fireredasr2s` 还依赖 kaldi 那套原生库，
   PyInstaller sidecar 几乎没法稳定打包；
-- sherpa-onnx 已经提供同一份权重的 ONNX 转写（SenseVoice int8 228MB、
-  FireRedASR2-AED int8 约 1.2GB），且**不需要 torch**，CPU 上就是目标形态；
-- 它返回的是 token + 时间戳，与 Qwen 的 CTC 对齐结果同一层级，可以直接喂给
-  `core/text_cues_zh.py` 分句，不必为中文再造一套断句 DP。
+- sherpa-onnx 已经提供同一份权重的 ONNX 转写（FireRedASR2-AED int8 约 1.2GB、
+  Parakeet-TDT v3 int8 约 0.67GB），且**不需要 torch**，CPU 上就是目标形态；
+- 它返回的文本与时间戳可以直接喂给 `core/text_cues_zh.py` 分句，不必再造一套断句 DP。
 
 硬约束（与 `core/qwen_ctc.py` 一致）：
 
@@ -62,7 +61,6 @@ from .transcribe import (
 
 log = logging.getLogger(__name__)
 
-SENSEVOICE_REPO = "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17"
 FIRERED_REPO = "csukuangfj2/sherpa-onnx-fire-red-asr2-zh_en-int8-2026-02-26"
 PARAKEET_REPO = "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
 _LOAD_LOCK = threading.Lock()
@@ -705,26 +703,6 @@ class _SherpaEngine:
         if self.supports_itn and cfg.use_itn and text:
             text = normalize_zh_text(text)
         return text.strip()
-
-
-class SenseVoiceEngine(_SherpaEngine):
-    key = "sensevoice"
-    label = "SenseVoice-Small"
-    repo_id = SENSEVOICE_REPO
-    dir_name = "sensevoice-small"
-    env_var = "KIKUSUB_SENSEVOICE_MODEL"
-    allow_patterns = ("model.int8.onnx", "tokens.txt", "LICENSE", "README.md")
-    required_files = ("model.int8.onnx", "tokens.txt")
-    approx_label = "约 230 MB"
-
-    def _create_recognizer(self, sherpa_onnx, cfg: SherpaAsrConfig):
-        return sherpa_onnx.OfflineRecognizer.from_sense_voice(
-            model=str(self.model_dir / "model.int8.onnx"),
-            tokens=str(self.model_dir / "tokens.txt"),
-            num_threads=int(cfg.num_threads),
-            use_itn=bool(cfg.use_itn),
-            language=str(cfg.language or "auto"),
-        )
 
 
 class FireRedAsrEngine(_SherpaEngine):

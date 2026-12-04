@@ -250,7 +250,7 @@ def test_nonverbal_spans_reach_audit_payload_and_report(media, tmp_path, monkeyp
     assert "start_repair" in section_ids
 
 
-def test_sensevoice_uses_sherpa_dispatch_and_own_suffix(media, tmp_path, monkeypatch):
+def test_firered_uses_sherpa_dispatch_and_own_suffix(media, tmp_path, monkeypatch):
     """中文引擎走 sherpa 分支：只拿 config，不拿 qwen 的 use_alignment。"""
     _patch_dirs(monkeypatch, tmp_path)
     from core.sherpa_asr import SherpaAsrConfig
@@ -259,7 +259,7 @@ def test_sensevoice_uses_sherpa_dispatch_and_own_suffix(media, tmp_path, monkeyp
     result = pipeline.run_transcription(
         pipeline.TranscribeRequest(
             media_path=media,
-            engine_key="sensevoice",
+            engine_key="firered",
             sherpa_config=SherpaAsrConfig(max_cue_chars=16),
         ),
         output_dir=tmp_path,
@@ -268,20 +268,20 @@ def test_sensevoice_uses_sherpa_dispatch_and_own_suffix(media, tmp_path, monkeyp
 
     assert engine.received["config"].max_cue_chars == 16
     assert "use_alignment" not in engine.received
-    assert result.out_filename == "episode.SenseVoice-Small.srt"
+    assert result.out_filename == "episode.FireRedASR2-AED.srt"
     assert result.report_data["quality"]["engine_family"] == "sherpa"
-    assert "SenseVoice-Small" in result.report_text
+    assert "FireRedASR2-AED" in result.report_text
 
 
-def test_firered_output_gets_its_own_suffix(media, tmp_path, monkeypatch):
+def test_parakeet_output_gets_its_own_suffix(media, tmp_path, monkeypatch):
     _patch_dirs(monkeypatch, tmp_path)
     result = pipeline.run_transcription(
-        pipeline.TranscribeRequest(media_path=media, engine_key="firered"),
+        pipeline.TranscribeRequest(media_path=media, engine_key="parakeet"),
         output_dir=tmp_path,
         engine=_FakeEngine(),
     )
-    assert result.out_filename == "episode.FireRedASR2-AED.srt"
-    assert "FireRedASR2-AED" in result.report_text
+    assert result.out_filename == "episode.Parakeet-v3.srt"
+    assert "Parakeet-TDT v3" in result.report_text
 
 
 def test_engine_family_comes_from_registry(media, tmp_path, monkeypatch):

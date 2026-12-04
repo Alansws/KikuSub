@@ -392,7 +392,7 @@ def test_params_endpoint_exposes_groups_and_defaults(client: TestClient) -> None
 
     engines = {e["key"]: e for e in data["engines"]}
     assert set(engines) == set(param_specs.ENGINES)
-    assert {"sensevoice", "firered"} <= set(engines)
+    assert {"firered", "parakeet"} <= set(engines)
     keys = {p["key"] for p in engines["whisper"]["groups"][0]["params"]}
     assert "whisper.vad_threshold" in {
         p["key"] for g in engines["whisper"]["groups"] for p in g["params"]

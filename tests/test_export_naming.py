@@ -61,7 +61,8 @@ def test_engine_inference_accepts_new_and_legacy_tags():
     assert engine_from_filename("episode.Qwen3-ASR.srt") == "qwen"
     assert engine_from_filename("episode.qwen.srt") == "qwen"
     assert engine_from_filename("episode_00m10s-01m05s.qwen.srt") == "qwen"
-    assert engine_from_filename("episode.SenseVoice-Small.reviewed.srt") == "sensevoice"
+    assert engine_from_filename("episode.FireRedASR2-AED.reviewed.srt") == "firered"
+    assert engine_from_filename("episode.Parakeet-v3.reviewed.srt") == "parakeet"
     assert engine_from_filename("episode.firered.srt") == "firered"
     assert engine_from_filename("episode.srt") == ""
 

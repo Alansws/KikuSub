@@ -46,27 +46,6 @@
         "qwen.strip_nonverbal_edges": true
       }
     },
-    "中文短视频：快节奏·带 BGM（SenseVoice 默认）": {
-      "引擎": "sensevoice",
-      "参数": {
-        "sensevoice.language": "auto",
-        "sensevoice.enable_loudnorm": true,
-        "sensevoice.use_itn": true,
-        "sensevoice.num_threads": 2,
-        "sensevoice.vad_threshold": 0.3,
-        "sensevoice.vad_min_speech_ms": 100,
-        "sensevoice.vad_min_silence_ms": 200,
-        "sensevoice.vad_speech_pad_ms": 150,
-        "sensevoice.merge_gap_s": 0.5,
-        "sensevoice.max_segment_s": 10.0,
-        "sensevoice.min_pause_s": 0.2,
-        "sensevoice.max_cue_dur": 4.3,
-        "sensevoice.max_cue_chars": 14,
-        "sensevoice.use_forced_aligner": false,
-        "sensevoice.strip_trailing_punc": false,
-        "sensevoice.cue_pad_s": 0.1
-      }
-    },
     "中文短视频：快节奏·带 BGM（FireRed 默认）": {
       "引擎": "firered",
       "参数": {

@@ -407,18 +407,13 @@ def param_pairs(
         scheme = (
             "Parakeet-TDT v3（sherpa-onnx · ONNX · CPU）"
             if engine_key == "parakeet"
-            else "SenseVoice-Small / FireRedASR2-AED（sherpa-onnx · ONNX · CPU）"
+            else "FireRedASR2-AED（sherpa-onnx · ONNX · CPU）"
         )
         char_unit = "字符" if engine_key == "parakeet" else "字"
         return [
             ("识别方案", scheme),
             ("动态响度归一化 (enable_loudnorm)", "启用" if getattr(config, "enable_loudnorm", True) else "停用"),
             ("CPU 线程数 (num_threads)", str(getattr(config, "num_threads", 2))),
-            *(
-                [("识别语种 (language)", str(getattr(config, "language", "auto")))]
-                if engine_key == "sensevoice"
-                else []
-            ),
             *(
                 [
                     (

@@ -16,11 +16,10 @@ from dataclasses import dataclass
 
 WHISPER = "whisper"
 QWEN = "qwen"
-SENSEVOICE = "sensevoice"
 FIRERED = "firered"
 PARAKEET = "parakeet"
 
-ENGINES = (WHISPER, QWEN, SENSEVOICE, FIRERED, PARAKEET)
+ENGINES = (WHISPER, QWEN, FIRERED, PARAKEET)
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,6 +46,8 @@ class ParamSpec:
     backend_notes: dict[str, str] | None = None
     # 按兄弟枚举值给出的推荐数值；前端据此提供「采用推荐值」一键校准。
     backend_recommended: dict[str, float] | None = None
+    # 展示层级：basic（常用选项，默认常显）/ advanced（底层微调，收进折叠区）。
+    tier: str = "advanced"
 
     def to_dict(self) -> dict:
         return {
@@ -58,6 +59,7 @@ class ParamSpec:
             "choices": list(self.choices) if self.choices else None,
             "choice_labels": dict(self.choice_labels) if self.choice_labels else None,
             "group": self.group,
+            "tier": self.tier,
             "min": self.minimum,
             "max": self.maximum,
             "step": self.step,
@@ -80,13 +82,13 @@ SPECS: tuple[ParamSpec, ...] = (
     ),
     ParamSpec(
         "whisper.enable_loudnorm", "动态响度归一化", WHISPER, "bool", True,
-        group="基础", config_field="enable_loudnorm",
+        group="基础", config_field="enable_loudnorm", tier="basic",
         help="弱人声增强（dynaudnorm）。安静母带（整片峰值 < 0.1）不开会把大段台词识别成"
         "空段；实测开着能同时降低错字与漏句。",
     ),
     ParamSpec(
         "whisper.vad_backend", "VAD 切分器", WHISPER, "enum", "whisperseg",
-        group="VAD", config_field="vad_backend",
+        group="VAD", config_field="vad_backend", tier="basic",
         choices=("whisperseg", "silero"),
         choice_labels={
             "whisperseg": "WhisperSeg（推荐）",
@@ -98,7 +100,7 @@ SPECS: tuple[ParamSpec, ...] = (
     ),
     ParamSpec(
         "whisper.vad_threshold", "VAD 判定阈值", WHISPER, "float", 0.45,
-        group="VAD", minimum=0.05, maximum=0.80, step=0.01, config_field="threshold",
+        group="VAD", minimum=0.05, maximum=0.80, step=0.01, config_field="threshold", tier="basic",
         help="调小对耳语更灵敏；调大抗噪更强、能过滤背景音乐。两个切分器的概率刻度"
         "不同：WhisperSeg 标定推荐 0.45，Silero 20s 推荐 0.25。旧预设里的 0.25 在 "
         "WhisperSeg 上偏松（ASMR 实测 0.25/0.35/0.45 为 12.11%/18.59%/12.11%，0.25 的"
@@ -170,7 +172,7 @@ SPECS: tuple[ParamSpec, ...] = (
     ),
     ParamSpec(
         "whisper.strip_nonverbal_edges", "剔除句首尾喘气/笑声", WHISPER, "bool", True,
-        group="字幕", config_field="strip_nonverbal_edges",
+        group="字幕", config_field="strip_nonverbal_edges", tier="basic",
         help="模型会如实转写「んふふ」「えへへ」这类非台词发声，它们几乎不该进字幕。"
         "开着只删句首尾、句中不动；整条只剩促音/长音符的碎片也不会占一条字幕。"
         "动画里角色的笑声算内容时，关掉即可原样保留。",
@@ -191,7 +193,7 @@ SPECS: tuple[ParamSpec, ...] = (
     ),
     ParamSpec(
         "whisper.use_ctc_alignment", "CTC 逐字对齐（借 Qwen 对齐头）", WHISPER, "bool", False,
-        group="字幕", config_field="use_ctc_alignment",
+        group="字幕", config_field="use_ctc_alignment", tier="basic",
         help="Anime Whisper 自己的时间靠字符比例猜，起点误差 p90 约 1.2s。打开后借用 Qwen "
         "引擎的 CTC 对齐头（要先装好 Qwen3-ASR 权重）拿逐字时间，切点落在真实发声上。"
         "代价是多常驻一份 Qwen 权重（实测峰值 5.1GB），低配机器别开。",
@@ -209,12 +211,12 @@ SPECS: tuple[ParamSpec, ...] = (
     # ---------------- Qwen3-ASR ----------------
     ParamSpec(
         "qwen.enable_loudnorm", "动态响度归一化", QWEN, "bool", True,
-        group="基础", config_field="enable_loudnorm",
+        group="基础", config_field="enable_loudnorm", tier="basic",
         help="弱人声强化。",
     ),
     ParamSpec(
         "qwen.use_alignment", "逐字 CTC 对齐", QWEN, "bool", True,
-        group="基础",
+        group="基础", tier="basic",
         help="用 CTC 头取逐字发声帧，句内时间精确到 ~40ms。关掉则按字数比例分配。",
     ),
     ParamSpec(
@@ -268,7 +270,7 @@ SPECS: tuple[ParamSpec, ...] = (
     ),
     ParamSpec(
         "qwen.max_cue_chars", "单条最多字数", QWEN, "int", 21,
-        group="断句与字幕", minimum=8, maximum=35, step=1, config_field="max_cue_chars",
+        group="断句与字幕", minimum=8, maximum=35, step=1, config_field="max_cue_chars", tier="basic",
         help="超出后按日语助词边界平滑折断。",
     ),
     # 起点与终点分开：人工核验版的惯例是「提前 0.2s 出现、句尾多停 0.45s」，
@@ -296,107 +298,12 @@ SPECS: tuple[ParamSpec, ...] = (
     ),
     ParamSpec(
         "qwen.strip_nonverbal_edges", "剔除句首尾喘气/笑声", QWEN, "bool", True,
-        group="断句与字幕", config_field="strip_nonverbal_edges",
+        group="断句与字幕", config_field="strip_nonverbal_edges", tier="basic",
         help="模型会如实转写「んふふ」「えへへ」这类非台词发声，人工整理版通常不留。"
         "开着只删句首尾、句中不动，并在对齐前就剔掉——字幕起点直接落在第一个真字上。"
         "动画里角色的笑声算内容时，关掉即可原样保留。",
     ),
-    # ---------------- 中文：SenseVoice-Small ----------------
-    ParamSpec(
-        "sensevoice.language", "识别语种", SENSEVOICE, "enum", "auto",
-        group="基础", config_field="language",
-        choices=("auto", "zh", "en", "ja", "ko", "yue"),
-        choice_labels={
-            "auto": "自动检测",
-            "zh": "中文",
-            "en": "英语",
-            "ja": "日语",
-            "ko": "韩语",
-            "yue": "粤语",
-        },
-        help="默认自动检测。遇到口音、背景音导致语种误判或中英混排时可手动锁定；"
-        "转纯英文建议将「单条最多字数」调到 42–56，或直接选用 Parakeet-TDT v3。",
-    ),
-    ParamSpec(
-        "sensevoice.enable_loudnorm", "动态响度归一化", SENSEVOICE, "bool", True,
-        group="基础", config_field="enable_loudnorm",
-        help="弱人声增强；会多花一次 ffmpeg 解码。",
-    ),
-    ParamSpec(
-        "sensevoice.use_itn", "标点与数字归一化", SENSEVOICE, "bool", True,
-        group="基础", config_field="use_itn",
-        help="打开后输出带标点、数字转阿拉伯写法；关闭则是一串无标点的字。",
-    ),
-    ParamSpec(
-        "sensevoice.num_threads", "CPU 线程数", SENSEVOICE, "int", 2,
-        group="基础", minimum=1, maximum=8, step=1, config_field="num_threads",
-        help="2–4 在 Apple Silicon 上性价比最高，再高收益递减。",
-    ),
-    ParamSpec(
-        "sensevoice.vad_threshold", "VAD 判定阈值", SENSEVOICE, "float", 0.30,
-        group="VAD", minimum=0.05, maximum=0.80, step=0.01, config_field="vad_threshold",
-        help="调小对低声耳语更灵敏；调大抗噪更强。",
-    ),
-    ParamSpec(
-        "sensevoice.vad_min_speech_ms", "最短语音 (ms)", SENSEVOICE, "int", 100,
-        group="VAD", minimum=0, maximum=500, step=10, config_field="vad_min_speech_ms",
-        help="调小可捕获短叹词；调大过滤短促爆音。",
-    ),
-    ParamSpec(
-        "sensevoice.vad_min_silence_ms", "判定停顿静音 (ms)", SENSEVOICE, "int", 200,
-        group="VAD", minimum=50, maximum=600, step=10, config_field="vad_min_silence_ms",
-        help="调小会频繁切成短句；调大连贯保留长句。",
-    ),
-    ParamSpec(
-        "sensevoice.vad_speech_pad_ms", "首尾留白 (ms)", SENSEVOICE, "int", 150,
-        group="VAD", minimum=0, maximum=400, step=10, config_field="vad_speech_pad_ms",
-        help="调大防止句首辅音或句尾被切断。耳语片句首常被削掉半个词，250ms 与 Whisper 侧一致。",
-    ),
-    ParamSpec(
-        "sensevoice.merge_gap_s", "合并间隔 (s)", SENSEVOICE, "float", 0.50,
-        group="VAD", minimum=0.1, maximum=1.5, step=0.05, config_field="merge_gap_s",
-        help="调大把相邻语音段合并成连贯大段送模。",
-    ),
-    ParamSpec(
-        "sensevoice.max_segment_s", "送模音频窗口 (s)", SENSEVOICE, "float", 10.0,
-        group="VAD", minimum=5.0, maximum=25.0, step=1.0, config_field="max_segment_s",
-        help="实测 10s 一档在中文 vlog 上兼顾文本与切分（8–16s 的 CER 差在 0.5pt 噪声内）；"
-        "窗口越长越省时间，但段边界吃字的概率越高。",
-    ),
-    ParamSpec(
-        "sensevoice.min_pause_s", "断句停顿 (s)", SENSEVOICE, "float", 0.20,
-        group="断句与字幕", minimum=0.05, maximum=0.60, step=0.01, config_field="min_pause_s",
-        help="无标点时靠它判断「这里可以换一条字幕」。",
-    ),
-    ParamSpec(
-        "sensevoice.max_cue_dur", "单条目标时长 (s)", SENSEVOICE, "float", 4.3,
-        group="断句与字幕", minimum=2.0, maximum=8.0, step=0.1, config_field="max_cue_dur",
-        help="调小字幕切换紧凑；调大长句整体展示。",
-    ),
-    ParamSpec(
-        "sensevoice.max_cue_chars", "单条最多字数", SENSEVOICE, "int", 14,
-        group="断句与字幕", minimum=8, maximum=84, step=1, config_field="max_cue_chars",
-        help="参考片作者字幕的中位长度是 10 字；14 字与它的 p90 对齐，切点优先落在标点/"
-        "停顿/词首，不会把「办理」劈成「办 / 理」。英文视频可拉高到 42–56。",
-    ),
-    ParamSpec(
-        "sensevoice.use_forced_aligner", "强制逐字对齐 (Qwen3)", SENSEVOICE, "bool", False,
-        group="断句与字幕", config_field="use_forced_aligner",
-        help="可选用 Qwen3-ForcedAligner-0.6B（约 1.85 GB，MPS 加速）替代原生时间戳，"
-        "适合长句或中英混排进一步精修边界；默认关闭。",
-    ),
-    ParamSpec(
-        "sensevoice.strip_trailing_punc", "去除句末标点（短视频）", SENSEVOICE, "bool", False,
-        group="断句与字幕", config_field="strip_trailing_punc",
-        help="短视频/口播排版模式：去掉每条字幕末尾的逗号、句号和顿号（保留问号与感叹号）。",
-    ),
-    ParamSpec(
-        "sensevoice.cue_pad_s", "字幕前后留白 (s)", SENSEVOICE, "float", 0.10,
-        group="断句与字幕", minimum=0.0, maximum=0.30, step=0.01, config_field="cue_pad_s",
-        help="字幕在画面上停留的舒适缓冲。",
-    ),
     # ---------------- 中文：FireRedASR2-AED ----------------
-    # 与 SenseVoice 同一套配置 dataclass 字段，只是不做 ITN/语种选择（模型不支持）。
     ParamSpec(
         "firered.enable_loudnorm", "动态响度归一化", FIRERED, "bool", True,
         group="基础", config_field="enable_loudnorm",
@@ -404,13 +311,13 @@ SPECS: tuple[ParamSpec, ...] = (
     ),
     ParamSpec(
         "firered.use_punc", "标点恢复 (FireRedPunc)", FIRERED, "bool", True,
-        group="基础", config_field="use_punc",
+        group="基础", config_field="use_punc", tier="basic",
         help="FireRed 的原始输出没有标点；开启后用 FireRedPunc 在切字幕前补齐句读。"
         "首次启用会在下载引擎时一并下载标点模型（约 160 MB）。",
     ),
     ParamSpec(
         "firered.use_itn", "中文数字规范化 (ITN)", FIRERED, "bool", True,
-        group="基础", config_field="use_itn",
+        group="基础", config_field="use_itn", tier="basic",
         help="将中文数字、百分比与时刻转为阿拉伯数字（如 百分之九 → 9%、十一点三十九 → 11:39），"
         "同时保留「一个/一般/十分」等高频口语词不被误伤。",
     ),
@@ -462,18 +369,18 @@ SPECS: tuple[ParamSpec, ...] = (
     ),
     ParamSpec(
         "firered.max_cue_chars", "单条最多字数", FIRERED, "int", 14,
-        group="断句与字幕", minimum=8, maximum=35, step=1, config_field="max_cue_chars",
-        help="与 SenseVoice 同口径：14 字对齐参考片作者节奏，切点优先标点/停顿/词首。",
+        group="断句与字幕", minimum=8, maximum=35, step=1, config_field="max_cue_chars", tier="basic",
+        help="14 字对齐口播节奏，切点优先标点/停顿/词首。",
     ),
     ParamSpec(
         "firered.use_forced_aligner", "强制逐字对齐 (Qwen3)", FIRERED, "bool", True,
-        group="断句与字幕", config_field="use_forced_aligner",
+        group="断句与字幕", config_field="use_forced_aligner", tier="basic",
         help="用 Qwen3-ForcedAligner-0.6B（约 1.85 GB，MPS 加速）为 FireRed 输出毫秒级逐字/词时间戳，"
         "解决无原生时间戳导致的卡点漂移；未下载时自动拉取，离线或异常自动回退能量对齐。",
     ),
     ParamSpec(
         "firered.strip_trailing_punc", "去除句末标点（短视频）", FIRERED, "bool", False,
-        group="断句与字幕", config_field="strip_trailing_punc",
+        group="断句与字幕", config_field="strip_trailing_punc", tier="basic",
         help="短视频/口播排版模式：去掉每条字幕末尾的逗号、句号和顿号（保留问号与感叹号）。",
     ),
     ParamSpec(
@@ -490,7 +397,7 @@ SPECS: tuple[ParamSpec, ...] = (
     # ---------------- 英语与欧洲多语：Parakeet-TDT v3 ----------------
     ParamSpec(
         "parakeet.enable_loudnorm", "动态响度归一化", PARAKEET, "bool", True,
-        group="基础", config_field="enable_loudnorm",
+        group="基础", config_field="enable_loudnorm", tier="basic",
         help="弱人声增强；会多花一次 ffmpeg 解码。",
     ),
     ParamSpec(
@@ -540,7 +447,7 @@ SPECS: tuple[ParamSpec, ...] = (
     ),
     ParamSpec(
         "parakeet.max_cue_chars", "单条最多字符", PARAKEET, "int", 48,
-        group="断句与字幕", minimum=20, maximum=84, step=2, config_field="max_cue_chars",
+        group="断句与字幕", minimum=20, maximum=84, step=2, config_field="max_cue_chars", tier="basic",
         help="英文字母按字符计数，48 字符约等于单行/短双行舒适宽度，且保证不在单词中间断开。",
     ),
     ParamSpec(
