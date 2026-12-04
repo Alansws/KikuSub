@@ -35,6 +35,7 @@ from core import evidence_frames
 from core import glossary as glossary_store
 from core.i18n import merge_translation_texts
 from core import prompts as prompt_store
+from core import relay as relay_store
 from core import sensitive as sensitive_mode
 from core import settings as settings_store
 from core.subtitles import SubtitleCue, cues_to_srt
@@ -112,6 +113,25 @@ class LocalBatchRequest(BaseModel):
     base_url: str = ""
     model: str = ""
     allow_remote: bool = False
+
+
+class RelayExportRequest(BaseModel):
+    kind: str = "translate"
+    lang: str = ""
+    src_lang: str = "ja"
+    mode: str = "single"
+    out_dir: str = Field(min_length=1)
+    by_chapters: bool = False
+    batch_size: int = relay_store.DEFAULT_BATCH_SIZE
+    from_index: int | None = None
+    to_index: int | None = None
+
+
+class RelayImportRequest(BaseModel):
+    dir: str = Field(min_length=1)
+    save_proposal: bool = True
+    apply: bool = False
+    checkpoint_label: str = ""
 
 
 class ArbitrateHistoryItem(BaseModel):
@@ -938,6 +958,187 @@ def local_batch_run(
         "warnings": warnings,
         **stats,
         "elapsed_ms": int((time.perf_counter() - started) * 1000),
+    }
+
+
+@router.post("/api/ai/relay/export", status_code=201)
+def export_relay(
+    payload: RelayExportRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """导出人工外带中转包（批次输入文件 + 空壳输出文件 + 源指纹清单），零正文回传。"""
+    cues = session.review_cues
+    if not cues:
+        raise HTTPException(status_code=409, detail="当前没有字幕，无法导出中转包")
+    alt_cues = list(session.alt_review.cues) if session.alt_review else None
+    glossary_entries = glossary_store.load_glossary(
+        _output_dir(request),
+        session.media_path,
+    )
+    media_name = Path(session.media_path).name if session.media_path else ""
+    try:
+        meta = relay_store.export_relay_bundle(
+            payload.out_dir,
+            cues,
+            kind=payload.kind,
+            lang=payload.lang,
+            src_lang=payload.src_lang,
+            mode=payload.mode,
+            alt_cues=alt_cues,
+            glossary=glossary_entries,
+            chapters=session.chapters,
+            by_chapters=payload.by_chapters,
+            batch_size=payload.batch_size,
+            range_from=payload.from_index,
+            range_to=payload.to_index,
+            media_name=media_name,
+            settings_path=settings_path(request),
+        )
+    except relay_store.RelayError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+    note_actor_activity(
+        request,
+        session,
+        f"导出人工中转包（{meta['kind']} · {meta['batch_count']} 批）",
+    )
+    is_sensitive = session.mode == sensitive_mode.MODE_SENSITIVE
+    return {
+        **meta,
+        "sensitive": is_sensitive,
+        "redacted": is_sensitive,
+    }
+
+
+@router.post("/api/ai/relay/import")
+def import_relay(
+    payload: RelayImportRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """导入人工填回的中转包，校验条数/序号/源指纹，落标准提案并按需打检查点一步应用。"""
+    cues = session.review_cues
+    if not cues:
+        raise HTTPException(status_code=409, detail="当前没有字幕，无法导入中转包")
+    alt_cues = list(session.alt_review.cues) if session.alt_review else None
+    try:
+        proposal, warnings, meta = relay_store.import_relay_bundle(
+            payload.dir,
+            cues,
+            alt_cues=alt_cues,
+        )
+    except relay_store.RelayError as exc:
+        raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+
+    kind = meta["kind"]
+    lang = meta["lang"]
+    first = int(meta["range"]["from"])
+    last = int(meta["range"]["to"])
+    total = len(cues)
+    cue_span = None if (first, last) == (1, total) else (first, last)
+
+    proposal_path_str: str | None = None
+    if payload.save_proposal:
+        dest = _path_for(request, session, kind, lang if kind == "translate" else "")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        write_text_atomic(dest, proposals.dump_proposal(proposal))
+        proposal_path_str = str(dest)
+        session.bump()
+
+    applied = False
+    applied_changed = 0
+    if payload.apply:
+        if kind == "polish":
+            new_cues, applied_changed = proposals.apply_polish_range(
+                cues,
+                list(proposal.get("items") or []),
+                cue_span,
+            )
+            if applied_changed > 0:
+                cp_label = (
+                    payload.checkpoint_label or f"导入中转润色前（第 {first}–{last} 条）"
+                ).strip()[:120]
+                session.checkpoint(cp_label, record=True)
+                apply_label = (
+                    f"导入人工中转润色（第 {first}–{last} 条，{applied_changed} 处）"
+                    if cue_span is not None
+                    else f"导入人工中转润色（{applied_changed} 处）"
+                )
+                session.replace_review(new_cues, label=apply_label)
+                note_actor_activity(
+                    request,
+                    session,
+                    apply_label,
+                    focus_index=first - 1,
+                    focus_time=cues[first - 1].start,
+                )
+                applied = True
+        else:
+            updates = {
+                int(item["i"]) - 1: str(item.get("after") or "")
+                for item in proposal.get("items") or []
+            }
+            track = session.translations.get(lang)
+            if track is not None and len(track.texts) != total:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"{lang} 译文轨与原文条数不一致（{len(track.texts)} / {total}），无法应用",
+                )
+            all_texts = [c.text for c in cues]
+            merged_texts, merged_base, changed_pos, _kept = merge_translation_texts(
+                all_texts,
+                track.texts if track is not None else None,
+                track.base if track is not None else None,
+                updates,
+                skip_empty=True,
+                sync_unchanged_base=True,
+            )
+            applied_changed = len(changed_pos)
+            cp_label = (
+                payload.checkpoint_label or f"导入中转翻译前（{lang} 第 {first}–{last} 条）"
+            ).strip()[:120]
+            session.checkpoint(cp_label, record=True)
+            apply_label = (
+                f"导入人工中转翻译 {lang}（第 {first}–{last} 条，{len(updates)} 条）"
+                if cue_span is not None
+                else f"导入人工中转翻译 {lang}（{len(updates)} 条）"
+            )
+            session.set_translation(
+                TranslationTrack(
+                    lang=lang,
+                    texts=merged_texts,
+                    base=merged_base,
+                    created_at=track.created_at if track is not None else time.time(),
+                    entry="relay",
+                ),
+                label=apply_label,
+            )
+            note_actor_activity(
+                request,
+                session,
+                apply_label,
+                focus_index=first - 1,
+                focus_time=cues[first - 1].start,
+            )
+            applied = True
+    elif proposal_path_str:
+        note_actor_activity(
+            request,
+            session,
+            f"导入人工中转提案（{kind} · {meta['total_items']} 条）",
+            focus_index=first - 1,
+        )
+
+    is_sensitive = session.mode == sensitive_mode.MODE_SENSITIVE
+    return {
+        **meta,
+        "proposal_path": proposal_path_str,
+        "applied": applied,
+        "applied_changed": applied_changed,
+        "warnings": warnings,
+        "sensitive": is_sensitive,
+        "redacted": is_sensitive,
     }
 
 
