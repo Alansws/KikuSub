@@ -2179,6 +2179,79 @@ def cmd_local_llm(client: Client, args) -> dict:
     raise CliError(f"未知的 local-llm 子命令：{action}")
 
 
+def cmd_relay(client: Client, args) -> dict:
+    action = str(getattr(args, "relay_action", "") or "").strip()
+
+    if action == "export":
+        out_dir = str(Path(args.out).expanduser().resolve())
+        body: dict = {
+            "kind": str(args.kind),
+            "lang": str(getattr(args, "lang", "") or ""),
+            "src_lang": str(getattr(args, "src_lang", "ja") or "ja"),
+            "mode": "dual" if bool(getattr(args, "dual", False)) else "single",
+            "out_dir": out_dir,
+            "by_chapters": bool(getattr(args, "by_chapters", False)),
+            "batch_size": int(getattr(args, "batch_size", 150) or 150),
+            "from_index": getattr(args, "start", None),
+            "to_index": getattr(args, "end", None),
+        }
+        payload = client.post("/api/ai/relay/export", body, timeout=60)
+        if args.json:
+            _json_out(payload)
+            return payload
+        span = payload.get("range") or {}
+        print(
+            f"已导出人工外带中转包  {payload.get('dir')}\n"
+            f"  类型 {payload.get('kind')}"
+            f"{(' · ' + payload['lang']) if payload.get('lang') else ''}  ·  "
+            f"第 {span.get('from', 1)}–{span.get('to', '?')} 条（共 {payload.get('scope_count', 0)} 条）  ·  "
+            f"共 {payload.get('batch_count', 0)} 批"
+        )
+        for batch in payload.get("batches") or []:
+            print(
+                f"  [{batch['index']:02d}] {batch['input_file']} → {batch['output_file']}  "
+                f"(#{batch['from']}–#{batch['to']}, {batch['count']} 条 · {batch.get('label') or ''})"
+            )
+        print(
+            f"请将各 batch-XX-input.txt 粘贴到外部平台处理并填回对应 batch-XX-output.txt，"
+            f"完成后运行：\n  kikusub relay import --dir \"{payload.get('dir')}\" --apply"
+        )
+        return payload
+
+    if action == "import":
+        relay_dir = str(Path(args.dir).expanduser().resolve())
+        body = {
+            "dir": relay_dir,
+            "save_proposal": not bool(getattr(args, "no_save", False)),
+            "apply": bool(getattr(args, "apply", False)),
+            "checkpoint_label": str(getattr(args, "label", "") or ""),
+        }
+        payload = client.post("/api/ai/relay/import", body, timeout=120)
+        if args.json:
+            _json_out(payload)
+            return payload
+        span = payload.get("range") or {}
+        applied_str = (
+            f"已打检查点并一步应用（变动 {payload.get('applied_changed', 0)} 条，可 undo）"
+            if payload.get("applied")
+            else "已校验并落标准提案（未应用，可加 --apply 直接生效）"
+        )
+        print(
+            f"中转包导入成功  {payload.get('kind')}"
+            f"{(' · ' + payload['lang']) if payload.get('lang') else ''}  ·  "
+            f"{payload.get('batch_count', 0)} 批 · 第 {span.get('from', 1)}–{span.get('to', '?')} 条"
+            f"（共 {payload.get('total_items', 0)} 条）\n"
+            f"  状态  {applied_str}"
+        )
+        if payload.get("proposal_path"):
+            print(f"  提案  {payload['proposal_path']}")
+        for warn in payload.get("warnings") or []:
+            print(f"  提醒  {warn}")
+        return payload
+
+    raise CliError(f"未知的 relay 子命令：{action}")
+
+
 # --------------------------------------------------------------------------- argparse
 
 
@@ -2493,6 +2566,32 @@ def build_parser() -> argparse.ArgumentParser:
     llm_scan.add_argument("--base-url", default="", help="覆盖本机 LM Studio 地址")
     llm_scan.add_argument("--model", default="", help="覆盖模型标识")
     llm_scan.set_defaults(func=cmd_local_llm)
+
+    relay = sub.add_parser(
+        "relay",
+        parents=[child],
+        help="人工外带中转接力（零 stdout 正文泄露，支持分批导出与校验回填）",
+    )
+    relay_sub = relay.add_subparsers(dest="relay_action", required=True)
+
+    relay_exp = relay_sub.add_parser("export", parents=[child], help="导出分批输入文件、空壳输出文件与源指纹清单")
+    relay_exp.add_argument("--kind", choices=["polish", "translate"], required=True, help="中转任务类型")
+    relay_exp.add_argument("--lang", default="", help="翻译目标语种（translate 必填，如 zh-Hans）")
+    relay_exp.add_argument("--src-lang", default="ja", help="原文语种（默认 ja）")
+    relay_exp.add_argument("--dual", action="store_true", help="润色时附带第二版 B 对照参考")
+    relay_exp.add_argument("--by-chapters", action="store_true", help="优先按工程区间章节切分批次")
+    relay_exp.add_argument("--batch-size", type=int, default=150, help="每批最大句数（默认 150）")
+    relay_exp.add_argument("--from", dest="start", type=int, default=None, help="片段起始条号（1 起）")
+    relay_exp.add_argument("--to", dest="end", type=int, default=None, help="片段结束条号（含）")
+    relay_exp.add_argument("--out", required=True, help="导出目录路径")
+    relay_exp.set_defaults(func=cmd_relay)
+
+    relay_imp = relay_sub.add_parser("import", parents=[child], help="校验人工填回的结果文件，组装标准提案并可选一键应用")
+    relay_imp.add_argument("--dir", required=True, help="中转包目录路径")
+    relay_imp.add_argument("--apply", action="store_true", help="校验通过后自动前置检查点并一步应用")
+    relay_imp.add_argument("--no-save", action="store_true", help="不落盘标准提案文件")
+    relay_imp.add_argument("--label", default="", help="前置检查点说明")
+    relay_imp.set_defaults(func=cmd_relay)
 
     return parser
 
