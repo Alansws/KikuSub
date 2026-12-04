@@ -1,6 +1,6 @@
 ---
 created: 2026-12-04 18:05
-updated: 2026-12-04 18:59
+updated: 2026-12-04 19:14
 status: active
 ---
 # Agent 全托管与 CLI 演进方案（2026-12）
@@ -10,20 +10,20 @@ status: active
 > **跨会话接手规则（必读）**：
 > 1. 每次新开会话，先读本页「当前进度总览」与下一个未勾选的 `Step X.Y`，再读对应分域契约（见 [../AGENTS.md](../AGENTS.md) §3）。
 > 2. **严格按顺序逐个 Step 推进**；每完成一个 Step，跑完该 Step 指定的验证命令，确认变绿后再将 `- [ ]` 改为 `- [x]`，并在文末「第 5 章：执行日志」追加日期、提交哈希与实测摘要。
-> 3. **严守仓库红线**：全程遵循**无窗口铁律**（禁止弹出 Electron 窗口，界面验证只走 `--screenshot` / 静默脚本）；日常开发按 [release.md](release.md) 切到 `app/macos` 分支执行，勿直接在 `main` 上提交业务代码；改 Python 同步重打 sidecar / CLI。
+> 3. **严守仓库红线**：全程遵循**无窗口铁律**（禁止弹出 Electron 窗口，界面验证只走 `--screenshot` / 静默脚本）；日常开发按 [release.md](release.md) 切到 `feat/agent-cli-evolution` 分支执行，勿直接在 `main` 上提交业务代码；改 Python 同步重打 sidecar / CLI。
 
 ---
 
 ## 当前进度总览
 
-| 阶段 | 主题 | 状态 | 进度 |
-| :--- | :--- | :--- | :---: |
-| **Phase 0** | GUI 实时同步底座、自动 Checkpoint 与安全模式开关 | 已完成 | 4 / 4 |
-| **Phase 1** | 全片三层防漏扫描与任意区间多模态探查原语 | 待开始 | 0 / 4 |
-| **Phase 2** | 迭代框选重识闭环、直接写入/应用与人工兜底交接 | 待开始 | 0 / 4 |
-| **Phase 3** | 敏感内容零泄露隔离、LM Studio 全模态/短批引擎与人工外带中转 | 待开始 | 0 / 5 |
-| **Phase 4** | 全功能 CLI 补齐（媒体导入、转写、章节、词表、导出） | 待开始 | 0 / 4 |
-| **Phase 5** | 全流程 Agent Skill 升级与双模式端到端验收 | 待开始 | 0 / 3 |
+| 阶段          | 主题                                  | 状态  |  进度   |     |
+| :---------- | :---------------------------------- | :-- | :---: | --- |
+| **Phase 0** | GUI 实时同步底座、自动 Checkpoint 与安全模式开关    | 已完成 | 4 / 4 |     |
+| **Phase 1** | 全片三层防漏扫描与任意区间多模态探查原语                | 已完成 | 4 / 4 |     |
+| **Phase 2** | 迭代框选重识闭环、直接写入/应用与人工兜底交接             | 待开始 | 0 / 4 |     |
+| **Phase 3** | 敏感内容零泄露隔离、LM Studio 全模态/短批引擎与人工外带中转 | 待开始 | 0 / 5 |     |
+| **Phase 4** | 全功能 CLI 补齐（媒体导入、转写、章节、词表、导出）        | 待开始 | 0 / 4 |     |
+| **Phase 5** | 全流程 Agent Skill 升级与双模式端到端验收         | 待开始 | 0 / 3 |     |
 
 ---
 
@@ -198,7 +198,7 @@ Step C：最小人工交接
 ### Phase 1：全片三层防漏扫描与任意区间多模态探查原语
 > **目标**：彻底补齐现有 QA `<8s` 间隙与 20 条上限的盲区，并让 Agent 能按**任意时间窗 `[start, end]`** 看高清波形能量、多帧网格图与双引擎差异。
 
-- [ ] **Step 1.1：可调参全片空洞扫描接口 `/api/evidence/gaps`**
+- [x] **Step 1.1：可调参全片空洞扫描接口 `/api/evidence/gaps`**
   - **涉及文件**：`core/coverage.py`、`server/routes_evidence.py`
   - **改动要点**：
     - 复用 `core/coverage.py`（不破坏默认转写质检参数，守卫评测基线），暴露面向 Agent 巡检的扫描接口 `GET /api/evidence/gaps`；
@@ -206,7 +206,7 @@ Step C：最小人工交接
     - 每条空洞返回精确 `[start, end]`、所属间隙 `[gap_start, gap_end]`、`raw_dbfs`、`vocals_dbfs`、`vad_mean`、`vad_max`、`score`。
   - **验收**：pytest 验证 3 秒漏句空白能被检出、且不改变原有默认 `find_coverage_spans()` 行为。
 
-- [ ] **Step 1.2：任意时间窗多模态证据接口 `/api/evidence/range`**
+- [x] **Step 1.2：任意时间窗多模态证据接口 `/api/evidence/range`**
   - **涉及文件**：`server/routes_evidence.py`（必要时在 `core/` 抽纯图片拼图辅助函数，零 FastAPI 依赖）
   - **改动要点**：
     - `GET /api/evidence/range/metrics?from=&to=&step=0.25`：返回区间内逐格 RMS dBFS（raw + vocals）、波形 peaks 摘要、该区间内已落有的字幕条号；
@@ -214,7 +214,7 @@ Step C：最小人工交接
     - `GET /api/evidence/range/audio?from=&to=&track=original|vocals`：导出任意时间窗 WAV。
   - **验收**：pytest（含 ffmpeg 样例）验证 metrics、网格图 JPEG 合法性、audio 切片时长准确。
 
-- [ ] **Step 1.3：CLI `scan-gaps`、`probe` 与 `diff` 命令**
+- [x] **Step 1.3：CLI `scan-gaps`、`probe` 与 `diff` 命令**
   - **涉及文件**：`tools/kikusub/kikusub.py`、`tests/test_kikusub_cli.py`
   - **改动要点**：
     - `kikusub scan-gaps [--from S --to E --min-gap 2.5 --min-run 0.6]`；
@@ -222,7 +222,7 @@ Step C：最小人工交接
     - `kikusub diff [--low-sim --only-a --only-b --from N --to M]`（调用 `/api/alt-review?diff=1` 按差异度排序，直出专名/整句分歧点）。
   - **验收**：`pytest -q tests/test_kikusub_cli.py` 全绿。
 
-- [ ] **Step 1.4：敏感模式下只读命令的硬脱敏拦截**
+- [x] **Step 1.4：敏感模式下只读命令的硬脱敏拦截**
   - **涉及文件**：`tools/kikusub/kikusub.py`、`tests/test_kikusub_cli.py`
   - **改动要点**：
     - 当 `session.mode == "sensitive"` 时，`cues`、`cue`、`diff`、`qa` 自动剥离台词明文 `text`/`b_text`，仅输出脱敏结构化字段（条号、起止时间、字符数、`raw_dbfs`、`vocals_dbfs`、`ratio`、`kind`），并附带提示 `"redacted": true`；
@@ -376,3 +376,5 @@ Step C：最小人工交接
 | 2026-12-04 | Phase 0 · Step 0.1 & 0.2 | 新增 `Session` 单调工作区版本号（总版本 + 6 域子版本）、`X-Kikusub-Actor` 活动态、`GET /api/workspace/status`、`core/sensitive.py` 及 `/api/session/mode` 按媒体指纹落盘记忆。`core.smoke`、`test_core_boundary.py` 与 `pytest -q -m "not needs_ffmpeg"` 1138 passed 全绿。 | `470490b` |
 | 2026-12-04 | Phase 0 · Step 0.3 | 新增 `workspaceSync.svelte.ts`（1.5s 轻量轮询 + 窗口不可见暂停 + 按域增量刷新 + 编辑态防覆盖暂缓刷新）与底栏 Agent 动态 / 敏感隔离提示（`store.svelte.ts` 零增行）。`npm run check`、`check:svelte`（0/0）、`build` 全绿；无窗口脚本 `verify_workspace_sync.mjs` 7/7 通过，外部改字幕 1055ms 自动渲染。 | `7f5869c` |
 | 2026-12-04 | Phase 0 · Step 0.4 | `kikusub` CLI 默认附带 `X-Kikusub-Actor: cli` 请求头，新增 `mode`、`checkpoint`、`undo`、`redo`、`history`（含 `--jump`）及统一 `auto_checkpoint()` 辅助函数。`pytest -q tests/test_kikusub_cli.py` 与全部 Phase 0 守卫 24 passed 全绿。 | `d11cbba` |
+| 2026-12-04 | Phase 1 · Step 1.1 & 1.2 | 扩展 `core/coverage.py`（可调 `min_gap`/`min_run`/`per_gap_limit`/`max_items=0`、间隙局部阈值与 44.1k→16k 重采样窗口读取，默认行为零变化），新增 `GET /api/evidence/gaps`；扩展 `core/audio_metrics.py` 逐格电平与新建 `core/evidence_frames.py`（均匀抽帧 + 时间戳水印 + `ffmpeg tile` 网格图），新增 `/api/evidence/range/{metrics,frames,audio}`。`core.smoke`、`test_core_boundary.py`、`test_coverage.py` 与 `test_server_evidence.py`（含真实 ffmpeg 样片 2×2 网格图与 WAV 精确切片）23 passed 全绿。 | `2ecc311` |
+| 2026-12-04 | Phase 1 · Step 1.3 & 1.4 | `kikusub` CLI 新增 `scan-gaps`、`probe`（支持 `--frames`/`--grid`/`--audio`/`--out`）与 `diff`（支持 `--low-sim`/`--only-a`/`--only-b`/`--from`/`--to` 按相似度升序）；全面落地 `sensitive` 模式只读硬脱敏（`cues`/`cue`/`diff`/`qa`/`probe`/`listen` 剥离全部正文并标 `redacted: true`，`probe` 与 `cue --evidence` 禁止抽帧与暴露帧路径）。`tests/test_kikusub_cli.py` 18 passed（含零字节正文/帧路径泄露回归守卫），全套 `pytest -q -m "not needs_ffmpeg"` 1154 passed 全绿。 | `35ecef2` |
