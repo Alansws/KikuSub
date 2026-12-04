@@ -121,8 +121,8 @@
 
   {#if vadAssets.length}
     <SettingsSection
-      title="切分器权重"
-      caption="供 Anime Whisper 选用的语音切分模型；Silero 20s 已内置，无需下载。"
+      title="辅助权重（切分器 / 强制对齐）"
+      caption="WhisperSeg 供 Anime Whisper 切分使用；Qwen3-ForcedAligner-0.6B 为中文与多语提供逐字毫秒级强制对齐。"
     >
       {#each vadAssets as asset (asset.key)}
         <VadAssetCard
