@@ -8,6 +8,7 @@
 | 文档 | 什么时候看 |
 | --- | --- |
 | [contracts/ai-proposal.md](contracts/ai-proposal.md) | 改 AI 提案 / 润色 / 翻译 / 结构建议 / 断句重排 / 技能之前必读：AI 这条线的**唯一现行契约**，含冻结决定 D-1～D-6 与验收断言 A1–A10。 |
+| [Agent全托管与CLI演进方案-2026-12.md](Agent全托管与CLI演进方案-2026-12.md) | **Agent 全托管与 CLI 演进主台账（2026-12）**：附着模式实时可见、自动 Checkpoint 直改直用、全片三层防漏自循环、敏感内容物理级零泄露隔离（LM Studio 本地全模态/短批 + 人工外带中转）与 Phase 0–5 跨会话执行 Checklist。 |
 | [../DESIGN.md](../DESIGN.md) | **设计系统（v2 · macOS Native Pro Studio）**：双主题语义 Token、物理质感组件原语、排版密度与 11 视图骨架规范；改 UI 前必读。 |
 | [UI_REFACTOR_PLAN.md](UI_REFACTOR_PLAN.md) | **全站 macOS 原生质感重构计划（Phase 1–5）**：工程防线、分阶段文件清单、验收 Checklist 与《功能零丢失迁移对照表》。 |
 | [../PRODUCT.md](../PRODUCT.md) | **产品事实**：用户、定位、运行上下文、能力与约束、产品原则。 |
