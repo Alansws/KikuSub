@@ -22,7 +22,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, field_validator
 
-from .deps import get_session
+from .deps import get_session, request_actor
 from .jobs import TERMINAL_EVENTS, JobConflict, JobManager, JobNotFound
 from .security import require_token, token_ok
 from .sessions import Session
@@ -56,8 +56,13 @@ class TranscribeJobRequest(BaseModel):
     start: float | None = None
     end: float | None = None
     keep_absolute_timeline: bool = True
-    # 结果如何进入核对台：整片覆盖 / 合并追加 / 只替换该区间（局部重转）
-    apply: str = Field(default="replace", pattern="^(replace|append|replace_range)$")
+    # 结果如何进入核对台：整片覆盖 / 合并追加 / 只替换该区间（局部重转）/ 试探不落盘
+    apply: str = Field(default="replace", pattern="^(replace|append|replace_range|dry_run)$")
+    # 短选区轻声兜底开关：None 表示按旧语义（replace_range 默认开，其余默认关）；
+    # 显式传 True/False 时以调用方为准（支持 dry_run 试探开轻声兜底）。
+    short_clip_fallback: bool | None = None
+    # 外部 CLI / Agent 写入时可附带的自定义历史检查点标签（仍保持原子一步撤销）。
+    checkpoint_label: str | None = None
     # 引擎参数直接透传给 dataclass；字段名以 WhisperVadConfig / QwenCtcConfig 为准
     params: dict = Field(default_factory=dict)
     # kind=compare 时用它；每条一个字幕窗口，最多 core.second_opinion.MAX_WINDOWS 条
@@ -88,6 +93,24 @@ def _manager(request: Request) -> JobManager:
     return request.app.state.jobs
 
 
+def _expand_param_aliases(engine_key: str, values: dict) -> dict:
+    """支持无前缀短键（如 `threshold` / `vad_backend`）映射到 `core.params` 规范键。"""
+    from core import params as param_specs
+
+    expanded = dict(values or {})
+    if "threshold" in expanded:
+        canonical = f"{engine_key}.vad_threshold"
+        if canonical in param_specs.BY_KEY and canonical not in expanded:
+            expanded[canonical] = expanded["threshold"]
+    for key, raw in list(expanded.items()):
+        if "." in key:
+            continue
+        canonical = f"{engine_key}.{key}"
+        if canonical in param_specs.BY_KEY and canonical not in expanded:
+            expanded[canonical] = raw
+    return expanded
+
+
 def _engine_config(engine_key: str, family: str, values: dict):
     """按引擎族构造配置 dataclass。转写与复核共用这一份，避免两处默认值分裂。"""
     # 延迟导入：core.pipeline 会拉起 torch（约 7 s），只有真的要跑片时才付这个代价
@@ -96,12 +119,13 @@ def _engine_config(engine_key: str, family: str, values: dict):
     from core.sherpa_asr import SherpaAsrConfig
     from core.transcribe import build_whisper_config
 
+    resolved = _expand_param_aliases(engine_key, values)
     try:
         if family == "qwen":
-            return QwenCtcConfig(**param_specs.config_kwargs("qwen", values))
+            return QwenCtcConfig(**param_specs.config_kwargs("qwen", resolved))
         if family == "sherpa":
-            return SherpaAsrConfig(**param_specs.config_kwargs(engine_key, values))
-        return build_whisper_config(**param_specs.config_kwargs("whisper", values))
+            return SherpaAsrConfig(**param_specs.config_kwargs(engine_key, resolved))
+        return build_whisper_config(**param_specs.config_kwargs("whisper", resolved))
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=f"引擎参数不合法：{exc}") from exc
 
@@ -176,7 +200,7 @@ def _build_request(
     from core import settings as settings_store
 
     engine_key = str(engine_key or payload.engine)
-    values = dict(payload.params if values is None else values)
+    values = _expand_param_aliases(engine_key, dict(payload.params if values is None else values))
 
     try:
         info = request.app.state.media.get(payload.media_id)
@@ -233,16 +257,22 @@ def _build_request(
         use_alignment=bool(extra.get("use_alignment", True)),
         separate_vocals=payload.separate_vocals,
         separate_mode=payload.separate_mode,
-        # 只有核对台里的「单句/选区修正」保留原队列；转写页的整片或区间任务
+        # 只有核对台里的「单句/选区修正」与「试探重识」保留原队列；转写页的整片或区间任务
         # 都是一次新的转写，报告里会出现质检统计，队列必须同步落盘——否则
         # 报告显示「漏句 1、短句 4」而质检面板是 0 条。
         write_audit=(
-            payload.apply != "replace_range" if write_audit is None else bool(write_audit)
+            payload.apply not in {"replace_range", "dry_run"}
+            if write_audit is None
+            else bool(write_audit)
         ),
-        # 短选区轻声兜底只给核对台的人工短选区：`replace_range` 就是「转写选区 /
-        # 重转此句 / 质检补录」三种入口的共同语义。整片与追加任务保持 False，
-        # 全局 VAD 默认值与整片「空结果」的防线因此都不动。
-        short_clip_fallback=payload.apply == "replace_range",
+        # 短选区轻声兜底只给核对台的人工短选区或显式请求（如 dry_run 试探开启）。
+        # 未显式指定时，replace_range 默认 True，整片与追加保持 False。
+        short_clip_fallback=(
+            bool(payload.short_clip_fallback)
+            if payload.short_clip_fallback is not None
+            else payload.apply == "replace_range"
+        ),
+        dry_run=payload.apply == "dry_run",
         param_values=dict(values),
     )
 
@@ -261,26 +291,30 @@ async def create_job(
     # 请求层直接拦掉，不允许这种静默降级成整片覆盖。
     if (
         payload.kind in {"transcribe", "dual"}
-        and payload.apply == "replace_range"
+        and payload.apply in {"replace_range", "dry_run"}
         and payload.start is None
     ):
-        raise HTTPException(
-            status_code=422,
-            detail="「替换选区」需要填写起始时间；整片转写请选「覆盖」",
+        detail = (
+            "「试探重识」需要填写起始时间"
+            if payload.apply == "dry_run"
+            else "「替换选区」需要填写起始时间；整片转写请选「覆盖」"
         )
+        raise HTTPException(status_code=422, detail=detail)
 
     # 会话与媒体显式绑定：`/api/qa` 按媒体落盘，抢在转写前绑好，
-    # 任务完成时才能把结果写回同一个会话。
-    if payload.kind != "compare":
-        # 复核不改会话里的字幕，也就不应该把会话的「当前媒体」绑到这次请求上。
+    # 任务完成时才能把结果写回同一个会话。dry_run 与 compare 绝不改写会话状态。
+    if payload.kind != "compare" and payload.apply != "dry_run":
+        # 复核与试探不改会话里的字幕，也就不应该把会话的「当前媒体」绑到这次请求上。
         session.media_id = payload.media_id
+
+    actor = request_actor(request)
 
     try:
         if payload.kind == "dual":
-            if payload.apply == "append":
+            if payload.apply in {"append", "dry_run"}:
                 raise HTTPException(
                     status_code=422,
-                    detail="双引擎协同只支持整片覆盖或替换区间，不支持追加",
+                    detail="双引擎协同只支持整片覆盖或替换区间，不支持追加或试探模式",
                 )
             _validate_dual(payload)
             primary_request = _build_request(request, payload)
@@ -351,10 +385,10 @@ async def create_job(
             # 第二版不再限定整片：`set_alt_review(replace_range=…)` 会按区间合并
             # （逐章转录的核心路径），`alt_review_range` 决定整列替换还是只换该段。
             # 追加与第二版互斥：B 是一份独立的整表，无法按时间合并进来。
-            if payload.alt_review and payload.apply == "append":
+            if payload.alt_review and payload.apply in {"append", "dry_run"}:
                 raise HTTPException(
                     status_code=422,
-                    detail="第二版不支持「追加」：它是一份独立的对照稿，请选覆盖或替换选区",
+                    detail="第二版不支持「追加」或试探模式：请选覆盖或替换选区",
                 )
             # 主稿为空时不允许走第二版——否则会被静默降级成写核对台。
             if payload.alt_review and not session.review_cues:
@@ -374,6 +408,8 @@ async def create_job(
                 apply=payload.apply,
                 session_id=session.id,
                 loop=loop,
+                checkpoint_label=payload.checkpoint_label,
+                actor=actor,
             )
     except JobConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

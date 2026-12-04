@@ -178,6 +178,9 @@ class TranscribeRequest:
     # 走 `core.short_clip` 的轻声兜底（0.05 阈值 → ≤12s 整段送模）。
     # **整片转写必须保持 False**，否则 VAD 挡幻觉的那道防线会被绕过。
     short_clip_fallback: bool = False
+    # 试探模式（CLI `kikusub retry --dry-run`）：只跑识别并返回候选字幕，
+    # 不写字幕文件、不写漏句报告、不改质检队列，空结果直接返回 0 条而非报错。
+    dry_run: bool = False
     # 本次任务的原始参数值（写进第二版边车，复核页展示「参数来源」）。
     param_values: dict = field(default_factory=dict)
 
@@ -434,6 +437,7 @@ def run_transcription(
         req.sherpa_config if is_sherpa else req.qwen_config if is_qwen else req.whisper_config
     )
     cues = _run_engine(active_config)
+    short_clip_hit = False
     if not cues and req.short_clip_fallback:
         # 核对台人工短选区专用：VAD 在轻声道白上切不出段时，按 short_clip 的
         # 降级链静默重试。整片转写（short_clip_fallback=False）绝不走这里。
@@ -472,6 +476,7 @@ def run_transcription(
             ),
         )
         if cues:
+            short_clip_hit = True
             log.info(
                 "短选区轻声兜底命中 | engine=%s | %.2fs-%.2fs | cues=%s",
                 req.engine_key,
@@ -489,6 +494,8 @@ def run_transcription(
     missed_spans = list(getattr(engine, "last_missed_spans", []) or [])
     coverage_spans = list(getattr(engine, "last_coverage_spans", []) or [])
     segment_stats = dict(getattr(engine, "last_segment_stats", {}) or {})
+    if short_clip_hit:
+        segment_stats["short_clip_fallback"] = True
     align_stats = dict(getattr(engine, "last_align_stats", {}) or {})
     if req.separate_vocals:
         # 只做记录，不加报告 section：VAD stats 里的切分数字已经反映收益，
@@ -510,30 +517,36 @@ def run_transcription(
     if not cues:
         if is_interrupted:
             raise RuntimeError("转录已取消，尚未生成有效字幕。")
-        raise RuntimeError(
-            "未检测到有效语音。请尝试调低 VAD 阈值（如 0.20）或开启「动态响度归一化」后再试。"
-        )
+        if not req.dry_run:
+            raise RuntimeError(
+                "未检测到有效语音。请尝试调低 VAD 阈值（如 0.20）或开启「动态响度归一化」后再试。"
+            )
 
     text, ext = render_subtitles(cues, req.output_format)
     tag = output_suffix(req.engine_key)
     interrupted_tag = ".part_cancelled" if is_interrupted else ""
     out_filename = f"{media_path.stem}{slice_tag}{tag}{interrupted_tag}{ext}"
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / out_filename
-    write_text_atomic(out_path, text)
+    if req.dry_run:
+        out_path = Path("")
+        out_filename = ""
+    else:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_path = out_dir / out_filename
+        write_text_atomic(out_path, text)
 
-    if req.save_beside:
-        beside = media_path.with_name(out_filename)
-        try:
-            beside.parent.mkdir(parents=True, exist_ok=True)
-            write_text_atomic(beside, text)
-            out_path = beside
-        except OSError:
-            pass
+        if req.save_beside:
+            beside = media_path.with_name(out_filename)
+            try:
+                beside.parent.mkdir(parents=True, exist_ok=True)
+                write_text_atomic(beside, text)
+                out_path = beside
+            except OSError:
+                pass
 
     char_count = sum(len(c.text) for c in cues)
-    write_missed_report(media_path, slice_tag, req.engine_key, missed_spans)
+    if not req.dry_run:
+        write_missed_report(media_path, slice_tag, req.engine_key, missed_spans)
     report_data = build_report_data(
         media_name=media_path.name,
         out_filename=out_filename,
@@ -607,7 +620,7 @@ def run_transcription(
         scanned=scanned,
         transcribed_at=time.time(),
     )
-    if req.write_audit:
+    if req.write_audit and not req.dry_run:
         audit_path = write_audit_payload(media_path, audit_payload)
         log.info(
             "质检队列已写入 | path=%s | items=%s | pending=%s",

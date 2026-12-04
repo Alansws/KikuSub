@@ -14,6 +14,7 @@ WS，中间有几十毫秒），新订阅者必须先收到一条快照，否则
 from __future__ import annotations
 
 import asyncio
+import difflib
 import logging
 import threading
 import time
@@ -52,6 +53,28 @@ def _range_replaces_cue(cue, start_s: float, limit: float) -> bool:
     cue_dur = max(0.001, float(cue.end) - float(cue.start))
     midpoint = (float(cue.start) + float(cue.end)) / 2.0
     return overlap / cue_dur >= 0.5 or (start_s <= midpoint <= limit)
+
+
+def _range_similarity(
+    old_cues,
+    fresh_cues,
+    start_s: float | None,
+    end_s: float | None,
+) -> tuple[int, float | None]:
+    """比较旧字幕区间与本次新识别字幕的覆盖条数和文本相似度（不改写会话）。"""
+    if start_s is None:
+        return 0, None
+    limit = end_s if end_s is not None else float("inf")
+    old_in_range = [cue for cue in old_cues if _range_replaces_cue(cue, start_s, limit)]
+    old_text = "".join(str(cue.text or "").strip() for cue in old_in_range)
+    new_text = "".join(str(cue.text or "").strip() for cue in fresh_cues)
+    if not old_text and not new_text:
+        ratio = 1.0
+    elif not old_text or not new_text:
+        ratio = 0.0
+    else:
+        ratio = round(difflib.SequenceMatcher(None, old_text, new_text).ratio(), 4)
+    return len(old_in_range), ratio
 
 
 def merge_replace_range(review_cues, fresh, start_s: float, end_s: float | None):
@@ -184,9 +207,19 @@ class JobManager:
         apply: str = "replace",
         session_id: str = "",
         loop: asyncio.AbstractEventLoop | None = None,
+        checkpoint_label: str | None = None,
+        actor: str = "",
     ) -> JobRecord:
         job = self._launch("transcribe", str(request.media_path.name), session_id, loop)
-        self._spawn(self._run_transcribe, job, request, session, apply)
+        self._spawn(
+            self._run_transcribe,
+            job,
+            request,
+            session,
+            apply,
+            checkpoint_label,
+            actor,
+        )
         return job
 
     def start_dual(
@@ -968,7 +1001,15 @@ class JobManager:
         job.stage = str(event.get("stage") or job.stage)
         self._emit(job, {"type": "progress", **event, "job_percent": job.percent})
 
-    def _run_transcribe(self, job: JobRecord, request, session=None, apply: str = "replace") -> None:
+    def _run_transcribe(
+        self,
+        job: JobRecord,
+        request,
+        session=None,
+        apply: str = "replace",
+        checkpoint_label: str | None = None,
+        actor: str = "",
+    ) -> None:
         job.status = "running"
         job.started_at = time.time()
         self._emit(job, {"type": "start", "job": job.snapshot()})
@@ -1003,11 +1044,24 @@ class JobManager:
             job.result["export_dir"] = str(out_dir)
             # 会话是服务端唯一真源：任务跑完必须把字幕写回去，否则前端
             # `/api/cues` 永远是空的（表现为「转写完成但核对台没有字幕」）。
-            if session is not None:
+            # `dry_run` 是只读试探：返回候选字幕与元数据，绝不改动会话状态。
+            if apply == "dry_run":
+                job.result.update(self._dry_run_summary(session, request, result.cues, job))
+            elif session is not None:
                 if getattr(request, "alt_review", False):
                     job.result.update(self._apply_alt_review(session, request, result.cues, job))
                 else:
-                    job.result.update(self._apply_cues(session, request, result.cues, apply, job))
+                    job.result.update(
+                        self._apply_cues(
+                            session,
+                            request,
+                            result.cues,
+                            apply,
+                            job,
+                            checkpoint_label=checkpoint_label,
+                            actor=actor,
+                        )
+                    )
             # 终态必须在 result 填完之后才发布：轮询方看到 status=done 就会去读
             # result，先置 done 会让它读到缺了 alt_review / cues 的中间态。
             # 2026-11-26 CI 上 `test_alt_review_does_not_touch_primary` 偶发
@@ -1333,7 +1387,49 @@ class JobManager:
         finally:
             self._registry.finish(job.token)
 
-    def _apply_cues(self, session, request, cues, apply: str, job=None) -> dict:
+    def _dry_run_summary(self, session, request, cues, job=None) -> dict:
+        """试探重识摘要：只读取原区间对照计算指标，绝不写回或推进工作区版本。"""
+        from core.cues import _unique_sorted_cues
+
+        fresh = _unique_sorted_cues(cues)
+        start_s = getattr(request, "start_s", None)
+        end_s = getattr(request, "end_s", None)
+        would_replace = 0
+        similarity: float | None = None
+        session_cue_count = 0
+        if session is not None:
+            with session.lock:
+                session_cue_count = len(session.review_cues)
+                would_replace, similarity = _range_similarity(
+                    session.review_cues, fresh, start_s, end_s
+                )
+        job_result = getattr(job, "result", None) or {}
+        seg_stats = job_result.get("segment_stats") or {}
+        return {
+            "applied": "dry_run",
+            "dry_run": True,
+            "engine": str(getattr(request, "engine_key", "") or ""),
+            "range": {"start": start_s, "end": end_s},
+            "cues": [{"start": c.start, "end": c.end, "text": c.text} for c in fresh],
+            "cue_count": len(fresh),
+            "char_count": sum(len(c.text) for c in fresh),
+            "would_replace": would_replace,
+            "similarity": similarity,
+            "short_clip_fallback": bool(seg_stats.get("short_clip_fallback", False)),
+            "session_cue_count": session_cue_count,
+        }
+
+    def _apply_cues(
+        self,
+        session,
+        request,
+        cues,
+        apply: str,
+        job=None,
+        *,
+        checkpoint_label: str | None = None,
+        actor: str = "",
+    ) -> dict:
         """把一次转写的结果合并进会话。返回给前端的状态摘要。
 
         三种语义（对应转写页的「结果处理」与核对台的局部重转）：
@@ -1354,6 +1450,9 @@ class JobManager:
         with session.lock:
             session.latest_cues = list(fresh)
             before = len(session.review_cues)
+            similarity: float | None = None
+            if apply == "replace_range" and start_s is not None:
+                _, similarity = _range_similarity(session.review_cues, fresh, start_s, end_s)
             if apply == "append":
                 merged = _unique_sorted_cues([*session.review_cues, *fresh])
             elif apply == "replace_range" and start_s is not None:
@@ -1362,12 +1461,19 @@ class JobManager:
                 merged = fresh
             if apply == "replace_range" and start_s is not None:
                 limit = end_s if end_s is not None else float("inf")
-                label = f"局部转写 {start_s:.1f}s–{limit:.1f}s" if end_s is not None else f"局部转写 {start_s:.1f}s 起"
+                default_label = (
+                    f"局部转写 {start_s:.1f}s–{limit:.1f}s"
+                    if end_s is not None
+                    else f"局部转写 {start_s:.1f}s 起"
+                )
             elif apply == "append":
-                label = f"追加转写（{len(fresh)} 条）"
+                default_label = f"追加转写（{len(fresh)} 条）"
             else:
-                label = f"整片转写（{len(merged)} 条）"
+                default_label = f"整片转写（{len(merged)} 条）"
+            custom_label = str(checkpoint_label or "").strip()[:120]
+            label = custom_label or default_label
             job_result = getattr(job, "result", None) or {}
+            seg_stats = job_result.get("segment_stats") or {}
             # 整片 / 追加转写会写一份新的质检队列；在压历史之前先把新 payload
             # 放进会话，重做这一步时才能把「同一份待核清单」一起恢复。
             # 局部修正（replace_range）刻意保留原队列，不能覆盖。
@@ -1401,14 +1507,27 @@ class JobManager:
             target_index = None
             if apply == "replace_range" and start_s is not None:
                 target_index = target_cue_index(merged, fresh, start_s, end_s)
+            if actor:
+                session.note_activity(
+                    source=actor,
+                    label=label,
+                    focus_index=target_index,
+                    focus_time=start_s,
+                )
             return {
                 "applied": apply,
+                "engine": str(getattr(request, "engine_key", "") or ""),
+                "checkpoint_label": label,
                 "cue_count": len(merged),
+                "fresh_count": len(fresh),
+                "char_count": sum(len(c.text) for c in fresh),
                 "added": max(0, len(merged) - before),
                 # 被本区间替换掉的旧条数：前端据此区分「新增」与「更新」
                 "removed": max(0, before + len(fresh) - len(merged)),
                 # 这次应在核对台选中的第一条新字幕（0 基）；无结果时 None
                 "target_index": target_index,
+                "similarity": similarity,
+                "short_clip_fallback": bool(seg_stats.get("short_clip_fallback", False)),
             }
 
     def _apply_alt_review(self, session, request, cues, job=None) -> dict:
