@@ -2184,6 +2184,66 @@ def test_export_srt_and_video(server, tmp_path, capsys):
     assert "--lang" in capsys.readouterr().err
 
 
+def test_transcribe_param_overrides(server, tmp_path: Path, capsys):
+    """`kikusub transcribe --param KEY=VAL` 支持省略前缀并按类型解析覆盖参数。"""
+    captured: list[dict] = []
+
+    def post_job(_headers, body):
+        captured.append(dict(body or {}))
+        return 201, {"id": "job-param-1", "status": "done"}
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda _h, _b: (200, {"ok": True}),
+        ("GET", "/api/session"): lambda _h, _b: (
+            200,
+            {"media": {"id": "m1", "name": "demo.mp4"}, "mode": "standard", "sensitive": False},
+        ),
+        ("GET", "/api/session/mode"): lambda _h, _b: (
+            200,
+            {"mode": "standard", "sensitive": False},
+        ),
+        ("POST", "/api/jobs"): post_job,
+        ("GET", "/api/jobs/job-param-1"): lambda _h, _b: (
+            200,
+            {"status": "done", "result": {"engine": "firered", "cue_count": 3, "char_count": 30}},
+        ),
+    }
+    rt = _runtime(tmp_path, server)
+    rc = kikusub.main(
+        [
+            "transcribe",
+            "--engine",
+            "firered",
+            "--param",
+            "strip_trailing_punc=true",
+            "--param",
+            "firered.max_cue_chars=18",
+            "--param",
+            "vad_threshold=0.25",
+            "--quiet",
+            "--json",
+            "--runtime",
+            str(rt),
+        ]
+    )
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["engine"] == "firered"
+    assert captured[0]["params"] == {
+        "firered.strip_trailing_punc": True,
+        "firered.max_cue_chars": 18,
+        "firered.vad_threshold": 0.25,
+    }
+
+    # 缺少 = 号直接拒退
+    bad_rc = kikusub.main(
+        ["transcribe", "--engine", "firered", "--param", "broken_arg", "--runtime", str(rt)]
+    )
+    assert bad_rc != 0
+    assert "KEY=VAL" in capsys.readouterr().err
+
+
+
 
 
 

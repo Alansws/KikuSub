@@ -680,8 +680,6 @@ def _current_engine_key(session: dict) -> str:
     raw = str((session.get("review_source") or {}).get("engine") or "").strip().lower()
     if "qwen" in raw:
         return "qwen"
-    if "sensevoice" in raw:
-        return "sensevoice"
     if "firered" in raw:
         return "firered"
     if "parakeet" in raw:
@@ -2342,6 +2340,39 @@ def _resolve_transcribe_engine_and_params(
     return engine, params
 
 
+def _parse_param_value(raw: str):
+    text = raw.strip()
+    low = text.lower()
+    if low == "true":
+        return True
+    if low == "false":
+        return False
+    try:
+        if text and (text.isdigit() or (text[0] in "+-" and text[1:].isdigit())):
+            return int(text)
+    except ValueError:
+        pass
+    try:
+        return float(text)
+    except ValueError:
+        return text
+
+
+def _parse_param_overrides(engine: str, raw_items: list[str] | None) -> dict:
+    overrides: dict = {}
+    for item in raw_items or []:
+        text = str(item or "").strip()
+        if "=" not in text:
+            raise CliError(f"`--param` 格式应为 KEY=VAL：{item!r}")
+        key, val = text.split("=", 1)
+        key = key.strip()
+        if not key:
+            raise CliError(f"`--param` 缺少参数名：{item!r}")
+        full_key = key if "." in key else f"{engine}.{key}"
+        overrides[full_key] = _parse_param_value(val)
+    return overrides
+
+
 def cmd_transcribe(client: Client, args) -> dict:
     session = client.get("/api/session")
     media_id = (session.get("media") or {}).get("id") or session.get("media_id") or ""
@@ -2364,6 +2395,9 @@ def cmd_transcribe(client: Client, args) -> dict:
         str(args.engine or ""),
         str(args.preset or ""),
     )
+    overrides = _parse_param_overrides(engine, getattr(args, "param", None))
+    if overrides:
+        params = {**params, **overrides}
     dual_engine = str(args.dual or "").strip()
     if dual_engine and dual_engine == engine:
         raise CliError(f"主引擎与副引擎不能相同：{engine}")
@@ -2900,9 +2934,16 @@ def build_parser() -> argparse.ArgumentParser:
     open_p.set_defaults(func=cmd_open)
 
     transcribe_p = sub.add_parser("transcribe", parents=[child], help="发起整片/区间/双引擎/人声分离转写")
-    transcribe_p.add_argument("--engine", default="", help="主引擎 key（如 qwen / whisper / sensevoice）")
+    transcribe_p.add_argument("--engine", default="", help="主引擎 key（如 qwen / whisper / firered / parakeet）")
     transcribe_p.add_argument("--dual", default="", help="副引擎 key（如 whisper / qwen，开启双引擎顺序协同）")
     transcribe_p.add_argument("--preset", default="", help="调参预设名（自动读取绑定引擎与参数）")
+    transcribe_p.add_argument(
+        "--param",
+        action="append",
+        default=[],
+        metavar="KEY=VAL",
+        help="临时覆盖单个引擎参数，可重复（支持省略引擎前缀，如 strip_trailing_punc=true）",
+    )
     transcribe_p.add_argument(
         "--separate",
         nargs="?",
