@@ -71,6 +71,7 @@
     "entry": {
       "type": "string",
       "examples": [
+        "cli",
         "skill",
         "in-app",
         "manual"

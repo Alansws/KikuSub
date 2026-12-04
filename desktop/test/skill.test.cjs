@@ -24,8 +24,15 @@ function tmpdir() {
 test('随包技能目录是完整的', () => {
   const files = listFiles(SOURCE);
   assert.ok(files.includes('SKILL.md'), '缺 SKILL.md');
+  assert.ok(files.includes('references/cli-reference.md'), '缺 cli-reference.md');
   assert.ok(files.includes('references/digest.md'), '缺 digest.md');
   assert.ok(files.includes('references/proposal.schema.json'), '缺 schema');
+
+  const skillDoc = fs.readFileSync(path.join(SOURCE, 'SKILL.md'), 'utf8');
+  assert.ok(skillDoc.includes('Standard Mode SOP'), '缺少 Standard Mode SOP');
+  assert.ok(skillDoc.includes('Sensitive Zero-Leak Mode SOP'), '缺少 Sensitive Zero-Leak Mode SOP');
+  assert.ok(skillDoc.includes('kikusub mode sensitive'), '缺少强制敏感隔离命令');
+  assert.ok(skillDoc.includes('绝不读取敏感帧原图'), '缺少零泄露红线声明');
 });
 
 test('默认目标根是 DSH 会扫描的 ~/.agents/skills', () => {
