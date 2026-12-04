@@ -27,7 +27,7 @@ from core import reshape
 from core.subtitles import SubtitleCue, cues_to_srt
 from core.textio import write_text_atomic
 
-from .deps import get_session, settings_path
+from .deps import get_session, note_actor_activity, settings_path
 from .routes_cues import _media_stem, _snapshot
 from .security import require_token
 from .sessions import Session
@@ -246,6 +246,7 @@ def reshape_from_text(
 @router.post("/api/ai/reshape/apply")
 def reshape_apply(
     payload: ApplyReshapeRequest,
+    request: Request,
     session: Session = Depends(get_session),
 ) -> dict:
     """整段覆盖：锚点是原稿索引区间，不是模型的时间边界。"""
@@ -271,6 +272,8 @@ def reshape_apply(
         result = session.replace_range(start, end, block, label)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if result.get("changed"):
+        note_actor_activity(request, session, label, focus_index=start - 1)
     return {**_snapshot(session), "replace": result}
 
 

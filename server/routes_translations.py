@@ -397,6 +397,7 @@ def replace_translation_texts(
 @router.post("/api/translations/gap", status_code=201)
 def apply_gap(
     payload: GapApplyRequest,
+    request: Request,
     session: Session = Depends(get_session),
 ) -> dict:
     """补译回填：**只写显式列出的下标**，其余条目一个字节不动。
@@ -426,6 +427,7 @@ def apply_gap(
     except ai_gap.GapError as exc:
         raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
 
+    gap_label = f"补译 {lang} 译文（{len(updates)} 条）"
     result, changed, kept_empty = _commit_merged(
         session,
         lang,
@@ -433,8 +435,9 @@ def apply_gap(
         updates,
         skip_empty=True,
         sync_unchanged_base=True,
-        label=f"补译 {lang} 译文（{len(updates)} 条）",
+        label=gap_label,
     )
+    note_actor_activity(request, session, gap_label)
     result.update(
         {
             "gap": True,

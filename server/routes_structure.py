@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field
 from core import ai_structure as structure
 from core.textio import write_text_atomic
 
-from .deps import get_session
+from .deps import get_session, note_actor_activity
 from .routes_cues import _media_stem, _snapshot
 from .security import require_token
 from .sessions import Session
@@ -222,7 +222,9 @@ def structure_apply(
 
     changed = not _same_cues(cues, new_cues)
     if changed:
-        session.replace_review(new_cues, label=f"应用结构建议（{applied} 项）")
+        label = f"应用结构建议（{applied} 项）"
+        session.replace_review(new_cues, label=label)
+        note_actor_activity(request, session, label)
     # 应用后剩余 ops 的旧下标已不可信：整份丢弃，下一轮重新粘贴。
     try:
         path.unlink()
