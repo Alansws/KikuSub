@@ -1,6 +1,6 @@
 ---
 created: 2026-12-04 18:05
-updated: 2026-12-04 19:14
+updated: 2026-12-04 19:35
 status: active
 ---
 # Agent 全托管与 CLI 演进方案（2026-12）
@@ -20,7 +20,7 @@ status: active
 | :---------- | :---------------------------------- | :-- | :---: | --- |
 | **Phase 0** | GUI 实时同步底座、自动 Checkpoint 与安全模式开关    | 已完成 | 4 / 4 |     |
 | **Phase 1** | 全片三层防漏扫描与任意区间多模态探查原语                | 已完成 | 4 / 4 |     |
-| **Phase 2** | 迭代框选重识闭环、直接写入/应用与人工兜底交接             | 待开始 | 0 / 4 |     |
+| **Phase 2** | 迭代框选重识闭环、直接写入/应用与人工兜底交接             | 已完成 | 4 / 4 |     |
 | **Phase 3** | 敏感内容零泄露隔离、LM Studio 全模态/短批引擎与人工外带中转 | 待开始 | 0 / 5 |     |
 | **Phase 4** | 全功能 CLI 补齐（媒体导入、转写、章节、词表、导出）        | 待开始 | 0 / 4 |     |
 | **Phase 5** | 全流程 Agent Skill 升级与双模式端到端验收         | 待开始 | 0 / 3 |     |
@@ -234,14 +234,14 @@ Step C：最小人工交接
 ### Phase 2：迭代框选重识闭环、直接写入/应用与人工兜底交接
 > **目标**：把核对台最强的「框选重转 + 轻声兜底 + 换引擎/换 VAD/人声分离」交给 CLI，实现 `试探 → 对比 → 直接落盘` 的自循环，并把极少数未收敛的人耳硬骨头沉淀为极简人工交接队列。
 
-- [ ] **Step 2.1：任意区间可调参试探重识后端支持（`dry_run` + `short_clip`）**
+- [x] **Step 2.1：任意区间可调参试探重识后端支持（`dry_run` + `short_clip`）**
   - **涉及文件**：`server/routes_jobs.py`、`server/jobs.py`
   - **改动要点**：
     - 扩展 `POST /api/jobs`：允许区间转写任务在 `apply="dry_run"` 模式下完整执行 `transcribe`（含可选 `short_clip_fallback=True`、`separate_vocals`、`separate_mode`、自定义 `params` 如 `threshold`/`vad_backend`），**返回候选字幕列表与元数据但不改写当前会话**；
     - `apply="replace_range"` 保持原有原子替换 + 一步撤销行为，并在外部 CLI 调用时支持附带 `checkpoint_label`。
   - **验收**：pytest 验证 `apply="dry_run"` 不改 `session.review_cues`，`apply="replace_range"` 正确替换且一步 `undo` 完整恢复。
 
-- [ ] **Step 2.2：CLI `retry` 命令（迭代自循环核心手）**
+- [x] **Step 2.2：CLI `retry` 命令（迭代自循环核心手）**
   - **涉及文件**：`tools/kikusub/kikusub.py`、`tests/test_kikusub_cli.py`
   - **改动要点**：
     - 新增 `kikusub retry --from S --to E [--engine whisper|qwen] [--vad whisperseg|silero] [--threshold 0.05] [--separate vad_only|to_asr] [--whole-clip] [--dry-run | --apply]`；
@@ -249,7 +249,7 @@ Step C：最小人工交接
     - 在 `sensitive` 模式下隐藏识别正文，仅返回识别条数、字符数、是否命中轻声兜底、与原区间文本相似度及落盘状态。
   - **验收**：`pytest -q tests/test_kikusub_cli.py` 全绿。
 
-- [ ] **Step 2.3：CLI 精细编辑命令组与提案直应用（`--apply`）**
+- [x] **Step 2.3：CLI 精细编辑命令组与提案直应用（`--apply`）**
   - **涉及文件**：`tools/kikusub/kikusub.py`、`tests/test_kikusub_cli.py`
   - **改动要点**：
     - 对接 `server/routes_cues.py` 新增：`kikusub edit <index> [--text ... --start ... --end ...]`、`kikusub merge <i1> <i2> ...`、`kikusub split <index> --at <sec>`、`kikusub delete <i1> [i2...]`、`kikusub insert --after <index> --start S --end E --text ...`、`kikusub retime <index> --start S --end E`；
@@ -257,7 +257,7 @@ Step C：最小人工交接
     - 在 `sensitive` 模式下，涉及写入文本的操作优先通过本地提案/中转文件导入应用，避免在命令行参数中明文传敏感词。
   - **验收**：pytest 覆盖编辑、合并、拆分、提案直应用及一步撤销回归。
 
-- [ ] **Step 2.4：人耳物理边界交接队列（`handoff`）**
+- [x] **Step 2.4：人耳物理边界交接队列（`handoff`）**
   - **涉及文件**：`core/handoff.py`（新建纯模块，按媒体指纹落盘 `{stem}.{key}.handoff.json`）、`server/routes_bookmark.py`（或新增 `server/routes_handoff.py` 挂载到 `server/app.py`）、`tools/kikusub/kikusub.py`
   - **改动要点**：
     - 支持登记 Agent 经过多轮试探仍无法收敛的片段（`start`、`end`、`reason`、`tried_attempts`、`raw_dbfs`、`status: pending|resolved`）；
@@ -378,3 +378,6 @@ Step C：最小人工交接
 | 2026-12-04 | Phase 0 · Step 0.4 | `kikusub` CLI 默认附带 `X-Kikusub-Actor: cli` 请求头，新增 `mode`、`checkpoint`、`undo`、`redo`、`history`（含 `--jump`）及统一 `auto_checkpoint()` 辅助函数。`pytest -q tests/test_kikusub_cli.py` 与全部 Phase 0 守卫 24 passed 全绿。 | `d11cbba` |
 | 2026-12-04 | Phase 1 · Step 1.1 & 1.2 | 扩展 `core/coverage.py`（可调 `min_gap`/`min_run`/`per_gap_limit`/`max_items=0`、间隙局部阈值与 44.1k→16k 重采样窗口读取，默认行为零变化），新增 `GET /api/evidence/gaps`；扩展 `core/audio_metrics.py` 逐格电平与新建 `core/evidence_frames.py`（均匀抽帧 + 时间戳水印 + `ffmpeg tile` 网格图），新增 `/api/evidence/range/{metrics,frames,audio}`。`core.smoke`、`test_core_boundary.py`、`test_coverage.py` 与 `test_server_evidence.py`（含真实 ffmpeg 样片 2×2 网格图与 WAV 精确切片）23 passed 全绿。 | `2ecc311` |
 | 2026-12-04 | Phase 1 · Step 1.3 & 1.4 | `kikusub` CLI 新增 `scan-gaps`、`probe`（支持 `--frames`/`--grid`/`--audio`/`--out`）与 `diff`（支持 `--low-sim`/`--only-a`/`--only-b`/`--from`/`--to` 按相似度升序）；全面落地 `sensitive` 模式只读硬脱敏（`cues`/`cue`/`diff`/`qa`/`probe`/`listen` 剥离全部正文并标 `redacted: true`，`probe` 与 `cue --evidence` 禁止抽帧与暴露帧路径）。`tests/test_kikusub_cli.py` 18 passed（含零字节正文/帧路径泄露回归守卫），全套 `pytest -q -m "not needs_ffmpeg"` 1154 passed 全绿。 | `35ecef2` |
+| 2026-12-04 | Phase 2 · Step 2.1 | 扩展 `core/pipeline.py`（`dry_run` 不落盘文件/空结果不报错、`segment_stats["short_clip_fallback"]` 命中标记）、`server/routes_jobs.py`（`apply="dry_run"`、`short_clip_fallback` 显式透传、短参数别名展开、`checkpoint_label`）与 `server/jobs.py`（只读 `_dry_run_summary`、区间相似度与外部 Actor 活动态记录）。`tests/test_server_jobs.py`、`tests/test_core_boundary.py`（22 passed）与 `core.smoke` 全绿。 | `38bff1c` |
+| 2026-12-04 | Phase 2 · Step 2.2 & 2.3 | `kikusub` CLI 抽取通用 `_poll_job`，新增 `retry`（`--engine`/`--vad`/`--threshold`/`--separate`/`--whole-clip`/`--dry-run`/`--apply` 及敏感脱敏）、精细编辑命令组（`edit`/`retime`/`merge`/`split`/`delete`/`insert`，敏感模式禁止命令行明文写文本）、`propose polish/translate/structure/reshape --apply`（自动前置 Checkpoint）与 `translate-gap --apply`，并补齐后端结构/重排/补译 Actor 动态记录。真实 FastAPI 会话下编辑/合并/拆分/提案直应用及一步 `undo` 回归全部通过（`tests/test_kikusub_cli.py` 23 passed）。 | `17cd847` / `63b44cf` |
+| 2026-12-04 | Phase 2 · Step 2.4 | 新建纯内核模块 `core/handoff.py`（按媒体指纹原子落盘 `{stem}.{key}.handoff.json`）、新增 `server/routes_handoff.py` 挂载 `/api/handoff` 并接入 `kikusub handoff add/list/resolve/delete/clear`。`tests/test_handoff.py`、`tests/test_core_boundary.py`、`core.smoke` 及全套 `pytest -q -m "not needs_ffmpeg"` 1164 passed 全绿。 | `ff499a1` / `6741fdd` / `83cf538` |
