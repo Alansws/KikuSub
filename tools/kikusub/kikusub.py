@@ -752,6 +752,11 @@ def _parse_qa_ids(raw_values: list[str] | None) -> list[str]:
 
 def cmd_qa(client: Client, args) -> dict:
     action = str(getattr(args, "qa_action", None) or "list").strip().lower()
+    chapter_arg = str(getattr(args, "chapter", "") or "").strip()
+    start_arg = getattr(args, "start", None)
+    end_arg = getattr(args, "end", None)
+    all_scopes = bool(getattr(args, "all_scopes", False))
+
     if action in {"adopt", "sync", "mark", "skip"}:
         ids = _parse_qa_ids(getattr(args, "ids", None))
         if action in {"mark", "skip"} and not ids:
@@ -764,7 +769,14 @@ def cmd_qa(client: Client, args) -> dict:
             "clean_only": not bool(getattr(args, "include_weak", False)),
             "skip_noisy": bool(getattr(args, "skip_noisy", False)),
             "label": str(getattr(args, "label", None) or "").strip(),
+            "all_scopes": all_scopes,
         }
+        if chapter_arg:
+            body["chapter"] = chapter_arg
+        if start_arg is not None:
+            body["start"] = float(start_arg)
+        if end_arg is not None:
+            body["end"] = float(end_arg)
         payload = client.post("/api/qa/batch", body)
         if args.json:
             _json_out(payload)
@@ -777,7 +789,17 @@ def cmd_qa(client: Client, args) -> dict:
         return payload
 
     sensitive = client.is_sensitive()
-    payload = client.get("/api/qa")
+    qparams: dict[str, str] = {}
+    if chapter_arg:
+        qparams["chapter"] = chapter_arg
+    if start_arg is not None:
+        qparams["start"] = f"{float(start_arg):.3f}"
+    if end_arg is not None:
+        qparams["end"] = f"{float(end_arg):.3f}"
+    if all_scopes:
+        qparams["all_scopes"] = "1"
+    qa_url = f"/api/qa?{urllib.parse.urlencode(qparams)}" if qparams else "/api/qa"
+    payload = client.get(qa_url)
     items = payload.get("items") or []
     statuses = payload.get("statuses") or {}
     status_filter = str(getattr(args, "status", None) or "").strip().lower()
@@ -811,6 +833,10 @@ def cmd_qa(client: Client, args) -> dict:
             "mode": "sensitive",
             "redacted": True,
         }
+        if payload.get("scope") is not None:
+            out_payload["scope"] = payload.get("scope")
+        if payload.get("total_all") is not None:
+            out_payload["total_all"] = payload.get("total_all")
     else:
         safe_items = items
         out_payload = {**payload, "items": items}
@@ -1037,6 +1063,8 @@ def cmd_retry(client: Client, args) -> dict:
             "keep_absolute_timeline": True,
             "apply": mode_str,
             "short_clip_fallback": bool(args.whole_clip),
+            "write_audit": False,
+            "persist_files": bool(getattr(args, "save_file", False)) if mode_str != "dry_run" else False,
             "separate_vocals": bool(args.separate),
             "separate_mode": args.separate or "vad_only",
             "params": params,
@@ -1790,7 +1818,6 @@ def cmd_handoff(client: Client, args) -> dict:
 
 def cmd_scan_gaps(client: Client, args) -> dict:
     params: dict[str, str] = {
-        "start": f"{float(args.start):.3f}",
         "min_gap": f"{float(args.min_gap):.3f}",
         "min_run": f"{float(args.min_run):.3f}",
         "max_items": str(max(0, int(args.max_items))),
@@ -1798,8 +1825,15 @@ def cmd_scan_gaps(client: Client, args) -> dict:
         "per_gap_limit": str(max(0, int(args.per_gap_limit))),
         "sort": str(args.sort or "score"),
     }
-    if args.end is not None:
+    if getattr(args, "start", None) is not None:
+        params["start"] = f"{float(args.start):.3f}"
+    if getattr(args, "end", None) is not None:
         params["end"] = f"{float(args.end):.3f}"
+    chapter_arg = str(getattr(args, "chapter", "") or "").strip()
+    if chapter_arg:
+        params["chapter"] = chapter_arg
+    if bool(getattr(args, "all_scopes", False)):
+        params["all_scopes"] = "1"
     query = urllib.parse.urlencode(params)
     payload = client.get(f"/api/evidence/gaps?{query}", timeout=180)
     for item in payload.get("items") or []:
@@ -1861,6 +1895,8 @@ def cmd_scan_gaps(client: Client, args) -> dict:
                 f"  {cl.get('range_tc')}  {cl.get('dur')}s  "
                 f"b={cl.get('b_cue_count', 0)}条/{cl.get('b_char_count', 0)}字"
             )
+    if payload.get("recommended_next"):
+        print(f"\n建议下一步  {payload['recommended_next']}")
     return payload
 
 
@@ -2376,16 +2412,24 @@ def cmd_diag(client: Client, args) -> dict:
         runs = payload.get("runs") or []
         print(f"Agent 运行诊断场次  共 {payload.get('total_runs', 0)} 场  ·  目录 {payload.get('root')}")
         for r in runs:
+            scope_tag = f"  scope={r['scope_label']}" if r.get("scope_label") else ""
             print(
-                f"  {r.get('name')}  [{r.get('mode')}]  events={r.get('event_count', 0)}"
+                f"  {r.get('name')}  [{r.get('mode')}]{scope_tag}  events={r.get('event_count', 0)}"
                 f"  wall={r.get('wall_s', 0)}s  alerts={r.get('anomaly_count', 0)}"
             )
         return payload
 
     run_name = str(getattr(args, "run", "latest") or "latest").strip()
     include_events = bool(getattr(args, "events", False))
+    day_aggregate = bool(getattr(args, "day", False))
     max_events = max(1, int(getattr(args, "max_events", 120) or 120))
-    query = urllib.parse.urlencode({"events": "1" if include_events else "0", "max_events": str(max_events)})
+    q_dict: dict[str, str] = {
+        "events": "1" if include_events else "0",
+        "max_events": str(max_events),
+    }
+    if day_aggregate:
+        q_dict["day"] = "1"
+    query = urllib.parse.urlencode(q_dict)
     payload = client.get(f"/api/diagnostics/runs/{urllib.parse.quote(run_name, safe='')}?{query}", timeout=30)
     digest = payload.get("digest") or {}
     if bool(getattr(args, "anomalies", False)):
@@ -3000,10 +3044,14 @@ def cmd_transcribe(client: Client, args) -> dict:
         "save_beside": bool(getattr(args, "save_beside", False)),
         "keep_absolute_timeline": True,
         "apply": apply_mode,
+        "write_audit": True,
+        "persist_files": True,
         "separate_vocals": bool(args.separate),
         "separate_mode": args.separate or "vad_only",
         "params": params,
     }
+    if apply_mode == "replace_range":
+        body["short_clip_fallback"] = False
     if dual_engine:
         body["secondary_engine"] = dual_engine
     if start is not None:
@@ -3610,12 +3658,18 @@ def build_parser() -> argparse.ArgumentParser:
     qa.add_argument("--resolution", default="", help="mark 时的解决标签（filled / kept / not-speech / checked / handoff）")
     qa.add_argument("--include-weak", action="store_true", help="adopt 时放宽质量过滤（默认仅采纳 clean）")
     qa.add_argument("--skip-noisy", action="store_true", help="adopt 时顺便将纯拟声/复读的 ensemble 项标为 not-speech")
+    qa.add_argument("--chapter", default="", help="按章节名或 ID 限定质检范围")
+    qa.add_argument("--from", dest="start", type=parse_timecode, default=None, help="按起始时间限定质检范围（秒或 MM:SS）")
+    qa.add_argument("--to", dest="end", type=parse_timecode, default=None, help="按结束时间限定质检范围（秒或 MM:SS）")
+    qa.add_argument("--all", dest="all_scopes", action="store_true", help="忽略会话锁定作用域，查看/操作全片质检项")
     qa.add_argument("--label", default="", help="写入历史检查点说明")
     qa.set_defaults(func=cmd_qa)
 
     scan_gaps = sub.add_parser("scan-gaps", parents=[child], help="全片/区间可调参空洞扫描")
-    scan_gaps.add_argument("--from", dest="start", type=parse_timecode, default=0.0, help="扫描起始时间（秒或 MM:SS）")
+    scan_gaps.add_argument("--chapter", default="", help="按章节名或 ID 限定空洞扫描区间")
+    scan_gaps.add_argument("--from", dest="start", type=parse_timecode, default=None, help="扫描起始时间（秒或 MM:SS；缺省继承会话作用域或 0）")
     scan_gaps.add_argument("--to", dest="end", type=parse_timecode, default=None, help="扫描结束时间（秒或 MM:SS）")
+    scan_gaps.add_argument("--all", dest="all_scopes", action="store_true", help="忽略会话锁定作用域，扫描全片")
     scan_gaps.add_argument("--min-gap", type=float, default=2.5, help="最小空白间隙（秒，默认 2.5）")
     scan_gaps.add_argument("--min-run", type=float, default=0.6, help="最短发声时长（秒，默认 0.6）")
     scan_gaps.add_argument("--max-items", type=int, default=200, help="最多返回条数（0 = 不限）")
@@ -3685,6 +3739,7 @@ def build_parser() -> argparse.ArgumentParser:
     retry_mode = retry.add_mutually_exclusive_group()
     retry_mode.add_argument("--dry-run", action="store_true", help="试探重识，不改写会话（默认）")
     retry_mode.add_argument("--apply", action="store_true", help="原子替换该区间并写入会话（支持一步撤销）")
+    retry.add_argument("--save-file", action="store_true", help="可选：同时在 outputs/ 落盘独立 SRT 与漏句报告（默认不产生碎片文件）")
     retry.add_argument("--label", default="", help="写入时的检查点操作说明")
     retry.add_argument("--timeout", type=float, default=JOB_TIMEOUT, help="等待秒数")
     retry.set_defaults(func=cmd_retry)
@@ -3936,6 +3991,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     diag_p = sub.add_parser("diag", parents=[child], help="面向 Agent 复盘的结构化诊断摘要（零正文泄露）")
     diag_p.add_argument("--run", default="latest", help="场次名称（默认 latest）")
+    diag_p.add_argument("--day", action="store_true", help="聚合全天同片全部场次（默认只汇总当前会话/最近一轮）")
     diag_p.add_argument("--list", dest="list_runs", action="store_true", help="列出近期所有诊断场次")
     diag_p.add_argument("--limit", type=int, default=20, help="--list 最多显示条数")
     diag_p.add_argument("--anomalies", action="store_true", help="只看自动检出的反模式/耗时告警")
