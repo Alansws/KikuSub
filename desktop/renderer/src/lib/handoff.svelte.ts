@@ -35,6 +35,8 @@ export interface HandoffItem {
   resolution: string;
   created_at: number;
   updated_at: number;
+  chapter_id?: string;
+  chapter_title?: string;
   between_cues?: HandoffBetweenCues;
 }
 

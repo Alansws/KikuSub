@@ -7,6 +7,7 @@
    */
   import Icon from '../Icon.svelte';
   import { MacButton, SegmentedControl, type SegmentOption } from '../ui';
+  import { chapters } from '../../lib/chapters.svelte';
   import { app, focusRange, setView } from '../../lib/store.svelte';
   import {
     clearResolvedHandoffs,
@@ -19,32 +20,86 @@
 
   type Filter = 'pending' | 'resolved' | 'all';
   let filter = $state<Filter>('pending');
+  let chapterFilter = $state<string>('all');
   let busyId = $state<string>('');
+
+  interface ChapterPill {
+    id: string;
+    title: string;
+    start: number;
+    end: number;
+    count: number;
+  }
+
+  const chapterPills = $derived.by<ChapterPill[]>(() => {
+    const marks = chapters.marks ?? [];
+    if (!marks.length) return [];
+    const dur = Number(app.media?.duration ?? 0);
+    const ordered = [...marks].sort((a, b) => Number(a.start) - Number(b.start));
+    return ordered.map((m, idx) => {
+      const s0 = Number(m.start || 0);
+      let s1 = m.end !== null && m.end !== undefined ? Number(m.end) : 0;
+      if (m.end === null || m.end === undefined) {
+        const next = ordered.slice(idx + 1).find((n) => Number(n.start) > s0);
+        s1 = next ? Number(next.start) : dur > s0 ? dur : s0 + 1;
+      }
+      const count = handoff.items.filter((it) => {
+        if (it.chapter_id) return it.chapter_id === m.id;
+        return Number(it.end) > s0 && Number(it.start) < s1;
+      }).length;
+      return {
+        id: m.id,
+        title: m.title || `章节 ${idx + 1}`,
+        start: s0,
+        end: s1,
+        count,
+      };
+    });
+  });
+
+  $effect(() => {
+    if (chapterFilter !== 'all' && !chapterPills.some((c) => c.id === chapterFilter)) {
+      chapterFilter = 'all';
+    }
+  });
+
+  const chapterScoped = $derived.by(() => {
+    if (chapterFilter === 'all') return handoff.items;
+    const ch = chapterPills.find((c) => c.id === chapterFilter);
+    if (!ch) return handoff.items;
+    return handoff.items.filter((it) => {
+      if (it.chapter_id) return it.chapter_id === ch.id;
+      return Number(it.end) > ch.start && Number(it.start) < ch.end;
+    });
+  });
+
+  const scopedPending = $derived(chapterScoped.filter((it) => it.status === 'pending').length);
+  const scopedResolved = $derived(chapterScoped.filter((it) => it.status === 'resolved').length);
 
   const filterOptions = $derived<SegmentOption[]>([
     {
       value: 'pending',
       label: '待核',
-      badge: handoff.pending || undefined,
-      badgeTone: handoff.pending && filter !== 'pending' ? 'warn' : undefined,
+      badge: scopedPending || undefined,
+      badgeTone: scopedPending && filter !== 'pending' ? 'warn' : undefined,
       title: '等待人耳听音确认的片段',
     },
     {
       value: 'resolved',
       label: '已解决',
-      badge: handoff.resolved || undefined,
+      badge: scopedResolved || undefined,
       title: '已处理完成的片段',
     },
     {
       value: 'all',
       label: '全部',
-      badge: handoff.total || undefined,
+      badge: chapterScoped.length || undefined,
       title: '查看全部交接记录',
     },
   ]);
 
   const ordered = $derived(
-    [...handoff.items].sort((a, b) => {
+    [...chapterScoped].sort((a, b) => {
       const sa = a.status === 'pending' ? 0 : 1;
       const sb = b.status === 'pending' ? 0 : 1;
       if (sa !== sb) return sa - sb;
@@ -119,6 +174,29 @@
   </div>
 
   {#if app.media}
+    {#if chapterPills.length > 0 && handoff.total > 0}
+      <div class="chapter-pills" role="group" aria-label="按章节筛选人耳交接">
+        <button
+          type="button"
+          class="ch-pill"
+          class:active={chapterFilter === 'all'}
+          onclick={() => (chapterFilter = 'all')}
+        >
+          全部 ({handoff.total})
+        </button>
+        {#each chapterPills as ch (ch.id)}
+          <button
+            type="button"
+            class="ch-pill"
+            class:active={chapterFilter === ch.id}
+            onclick={() => (chapterFilter = ch.id)}
+            title={`${ch.title} (${ch.count})`}
+          >
+            {ch.title} ({ch.count})
+          </button>
+        {/each}
+      </div>
+    {/if}
     <div class="filters-wrap">
       <SegmentedControl
         class="filters"
@@ -199,6 +277,9 @@
               <i class="dot" aria-hidden="true"></i>
               <span class="time">{item.range_tc || `${item.start_tc}–${item.end_tc}`}</span>
               <span class="dur">{Number(item.dur || 0).toFixed(1)}s</span>
+              {#if chapterFilter === 'all' && item.chapter_title}
+                <span class="ch-tag">{item.chapter_title}</span>
+              {/if}
               {#if item.between_cues?.label}
                 <span class="between">{item.between_cues.label}</span>
               {/if}
@@ -302,6 +383,51 @@
     flex: 0 0 auto;
     min-width: 0;
     max-width: 100%;
+  }
+  .chapter-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 0 var(--sp-2) 6px;
+    flex: 0 0 auto;
+  }
+  .ch-pill {
+    appearance: none;
+    border: 1px solid var(--line);
+    background: var(--fill);
+    color: var(--text-2);
+    border-radius: var(--rad-sm);
+    padding: 2px 7px;
+    font-size: 10.5px;
+    line-height: 1.4;
+    cursor: pointer;
+    font-variant-numeric: tabular-nums;
+    max-width: 140px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  }
+  .ch-pill:hover {
+    border-color: var(--line-2);
+    color: var(--ink);
+  }
+  .ch-pill.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .ch-tag {
+    font-size: 10px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--accent-soft);
+    color: var(--accent);
+    max-width: 96px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .filters-wrap :global(.ui-seg-item) {
     padding: 0 var(--sp-1);

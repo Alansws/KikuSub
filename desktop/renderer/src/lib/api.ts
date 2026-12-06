@@ -1738,6 +1738,8 @@ export const api = {
         resolution: string;
         created_at: number;
         updated_at: number;
+        chapter_id?: string;
+        chapter_title?: string;
         between_cues?: {
           prev?: { i: number; end: number; end_tc: string } | null;
           next?: { i: number; start: number; start_tc: string } | null;
@@ -1745,12 +1747,15 @@ export const api = {
         };
       }>;
       total: number;
+      total_all?: number;
       shown: number;
       pending: number;
+      pending_all?: number;
       resolved: number;
+      resolved_all?: number;
       media_path: string;
       path: string;
-    }>(`/api/handoff?status=${encodeURIComponent(status)}`),
+    }>(`/api/handoff?status=${encodeURIComponent(status)}&all_scopes=1`),
 
   patchHandoff: (
     id: string,
