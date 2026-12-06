@@ -30,7 +30,7 @@ from core import dual_review, dual_scope, export_naming
 from core.cues import _unique_sorted_cues
 from core.subtitles import cues_from_subtitle_file
 
-from .deps import get_session, media_path as _media_path
+from .deps import get_session, media_path as _media_path, resolve_scope
 from .routes_cues import _BILINGUAL_FILE_RE, _snapshot
 from .security import require_token
 from .sessions import AltReview, Session
@@ -246,6 +246,10 @@ def get_alt_review(
     diff: bool = False,
     ignore_punct: bool = True,
     scope: str = "",
+    start: float | None = None,
+    end: float | None = None,
+    chapter: str = "",
+    all_scopes: bool = False,
     session: Session = Depends(get_session),
 ) -> dict:
     """第二版摘要 + 全量 cues + 当前对照范围的对齐结果。
@@ -277,6 +281,40 @@ def get_alt_review(
     # 2026-11-26：对齐先按对照范围切片。统计与徽标只算当前范围，
     # 不再拿范围外的章节凑出几百个假差异。
     focus = _focus_payload(request, session, alt, scope)
+    has_explicit_time = bool(chapter.strip()) or start is not None or end is not None
+    auto_or_empty = str(scope or "").strip() in {"", "auto"}
+    if not all_scopes and (has_explicit_time or (auto_or_empty and session.get_active_scope() is not None)):
+        resolved_scope = resolve_scope(
+            session,
+            request=request,
+            chapter=chapter or None,
+            from_time=start,
+            to_time=end,
+            all_scopes=False,
+            use_active_scope=True,
+        )
+        if resolved_scope is not None:
+            s0 = float(resolved_scope["start"])
+            s1 = float(resolved_scope["end"])
+            a_hits, _ = dual_scope.cues_in_window(session.review_cues, s0, s1)
+            b_hits, _ = dual_scope.cues_in_window(alt.cues, s0, s1)
+            focus = {
+                **focus,
+                "kind": resolved_scope.get("kind") or "range",
+                "key": (
+                    f"{dual_scope.CHAPTER_PREFIX}{resolved_scope['chapter_id']}"
+                    if resolved_scope.get("chapter_id")
+                    else "range"
+                ),
+                "start": s0,
+                "end": s1,
+                "label": resolved_scope.get("label") or focus.get("label") or "",
+                "range_label": resolved_scope.get("range_tc") or focus.get("range_label") or "",
+                "chapter_id": resolved_scope.get("chapter_id") or "",
+                "chapter_title": resolved_scope.get("label") if resolved_scope.get("kind") == "chapter" else "",
+                "hidden_a": max(0, len(session.review_cues) - len(a_hits)),
+                "hidden_b": max(0, len(alt.cues) - len(b_hits)),
+            }
     review = _review_payload(
         session, alt, focus, diff=diff, ignore_punct=ignore_punct
     )

@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from core.audit import load_audit_payload
 from core.sensitive import MODE_SENSITIVE, normalize_mode
 
-from .deps import get_session, note_actor_activity
+from .deps import get_session, note_actor_activity, resolve_scope
 from .routes_ai import active_local_batch
 from .security import require_token
 from .sessions import Session
@@ -28,6 +28,19 @@ class BindRequest(BaseModel):
 class ModeRequest(BaseModel):
     mode: str
     remember: bool = True
+
+
+class ScopeSetRequest(BaseModel):
+    chapter: str = ""
+    start: float | None = None
+    end: float | None = None
+    label: str = ""
+
+
+def _active_scope_payload(request: Request, session: Session) -> dict | None:
+    if session.get_active_scope() is None:
+        return None
+    return resolve_scope(session, request=request, use_active_scope=True)
 
 
 @router.get("/api/session")
@@ -54,6 +67,7 @@ def read_session(request: Request, session: Session = Depends(get_session)) -> d
         "sensitive": session.mode == MODE_SENSITIVE,
         "workspace_revision": revs["workspace"],
         "revisions": revs,
+        "active_scope": _active_scope_payload(request, session),
         "agent_activity": dict(session.agent_activity) if session.agent_activity else None,
     }
 
@@ -138,7 +152,73 @@ def workspace_status(request: Request, session: Session = Depends(get_session)) 
         "last_anomaly_scan": last_anom_summary,
         "active_job": active_job,
         "active_local_batch": local_batch,
+        "active_scope": _active_scope_payload(request, session),
         "agent_activity": dict(session.agent_activity) if session.agent_activity else None,
+    }
+
+
+@router.get("/api/workspace/scope")
+def get_workspace_scope(request: Request, session: Session = Depends(get_session)) -> dict:
+    """查询当前会话活跃作用域锁。"""
+    return {
+        "active_scope": _active_scope_payload(request, session),
+        "workspace_revision": session.workspace_revision,
+    }
+
+
+@router.put("/api/workspace/scope")
+def set_workspace_scope(
+    payload: ScopeSetRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """设置会话活跃作用域锁（按章节名/ID 或时间区间）。"""
+    chapter_q = str(payload.chapter or "").strip()
+    if not chapter_q and (payload.start is None and payload.end is None):
+        raise HTTPException(
+            status_code=422,
+            detail="设置作用域必须提供 chapter 或 start/end 时间区间",
+        )
+    if not chapter_q and payload.start is None:
+        raise HTTPException(status_code=422, detail="按时间设置作用域必须同时提供 start 与 end")
+    resolved = resolve_scope(
+        session,
+        request=request,
+        chapter=chapter_q or None,
+        from_time=payload.start,
+        to_time=payload.end,
+        use_active_scope=False,
+    )
+    if resolved is None:
+        raise HTTPException(status_code=422, detail="无法解析作用域")
+    if str(payload.label or "").strip():
+        resolved["label"] = str(payload.label).strip()[:80]
+    saved = session.set_active_scope(resolved)
+    live = _active_scope_payload(request, session) or saved
+    note_actor_activity(
+        request,
+        session,
+        f"锁定工作作用域：{live.get('label') or live.get('range_tc') or ''}",
+        focus_time=live.get("start"),
+    )
+    return {
+        "active_scope": live,
+        "workspace_revision": session.workspace_revision,
+    }
+
+
+@router.delete("/api/workspace/scope")
+def clear_workspace_scope(
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """清除会话活跃作用域锁。"""
+    session.set_active_scope(None)
+    note_actor_activity(request, session, "解除工作作用域锁定")
+    return {
+        "active_scope": None,
+        "cleared": True,
+        "workspace_revision": session.workspace_revision,
     }
 
 

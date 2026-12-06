@@ -36,6 +36,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
+from .dual_scope import format_clock
+
 CHAPTERS_VERSION = 1
 # 一次最多多少条标记：够长片分场景，也不至于把 ffmetadata 撑爆。
 MAX_MARKS = 500
@@ -58,6 +60,19 @@ class ChapterMark:
     title: str = ""
 
     def to_dict(self) -> dict:
+        start_tc = format_clock(self.start)
+        end_tc = format_clock(self.end) if self.end is not None else None
+        return {
+            "id": self.id,
+            "start": self.start,
+            "end": self.end,
+            "title": self.title,
+            "start_tc": start_tc,
+            "end_tc": end_tc,
+            "range_tc": f"{start_tc}–{end_tc}" if end_tc is not None else start_tc,
+        }
+
+    def to_storage_dict(self) -> dict:
         return {"id": self.id, "start": self.start, "end": self.end, "title": self.title}
 
     @classmethod
@@ -94,12 +109,17 @@ class Chapter:
         return int(round(self.end * 1000))
 
     def to_dict(self) -> dict:
+        start_tc = format_clock(self.start)
+        end_tc = format_clock(self.end)
         return {
             "start": round(self.start, 3),
             "end": round(self.end, 3),
             "start_ms": self.start_ms,
             "end_ms": self.end_ms,
             "title": self.title,
+            "start_tc": start_tc,
+            "end_tc": end_tc,
+            "range_tc": f"{start_tc}–{end_tc}",
         }
 
 
@@ -164,7 +184,7 @@ def save_marks(
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "version": CHAPTERS_VERSION,
-        "marks": [mark.to_dict() for mark in normalize_marks(list(marks))],
+        "marks": [mark.to_storage_dict() for mark in normalize_marks(list(marks))],
     }
     text = json.dumps(payload, ensure_ascii=False, indent=2)
     tmp = path.with_name(f".{path.name}.{id(payload)}.part")
@@ -306,3 +326,127 @@ def write_ffmetadata(
 
 def has_chapters(marks: Iterable[ChapterMark], duration: float = 0.0) -> bool:
     return bool(layout_chapters(marks, duration))
+
+
+def effective_mark_end(
+    ordered: list[ChapterMark], index: int, duration: float = 0.0
+) -> float:
+    """解析第 index 条标记的有效终点（时刻点取下一条起点或片尾）。"""
+    mark = ordered[index]
+    d = max(0.0, _safe_float(duration))
+    if mark.end is not None:
+        end = max(float(mark.start), float(mark.end))
+        return round(min(end, d) if d > 0 else end, 3)
+    for later in ordered[index + 1 :]:
+        if later.start > mark.start:
+            end = float(later.start)
+            return round(min(end, d) if d > 0 else end, 3)
+    if d > 0 and d > mark.start:
+        return round(d, 3)
+    return round(float(mark.start) + 1.0, 3)
+
+
+def find_chapter(
+    marks: Iterable[ChapterMark], query: str, duration: float = 0.0
+) -> dict:
+    """按章节 ID 或标题解析章节区间，附带可读时间码。"""
+    raw = str(query or "").strip()
+    if raw.startswith("ch:"):
+        raw = raw[3:].strip()
+    if not raw:
+        raise ValueError("章节名或 ID 不能为空")
+    ordered = normalize_marks(marks, duration)
+    if not ordered:
+        raise ValueError("当前影片还没有章节标记")
+
+    q_low = raw.casefold()
+    matched_idx: int | None = None
+
+    # 1. 精确 ID 匹配
+    for idx, mark in enumerate(ordered):
+        if mark.id == raw:
+            matched_idx = idx
+            break
+
+    # 2. 精确标题匹配
+    if matched_idx is None:
+        exact_title = [
+            idx for idx, mark in enumerate(ordered) if mark.title.strip().casefold() == q_low
+        ]
+        if len(exact_title) == 1:
+            matched_idx = exact_title[0]
+        elif len(exact_title) > 1:
+            raise ValueError(f"存在多个同名章节「{raw}」，请改用章节 ID：{', '.join(ordered[i].id for i in exact_title)}")
+
+    # 3. 唯一子串匹配
+    if matched_idx is None:
+        sub = [
+            idx for idx, mark in enumerate(ordered) if q_low in mark.title.strip().casefold()
+        ]
+        if len(sub) == 1:
+            matched_idx = sub[0]
+        elif len(sub) > 1:
+            names = ", ".join(f"{ordered[i].title or ordered[i].id}({ordered[i].id})" for i in sub[:6])
+            raise ValueError(f"章节关键字「{raw}」匹配到多个章节：{names}")
+
+    if matched_idx is None:
+        avail = ", ".join(
+            f"{m.title or m.id}({m.id})" for m in ordered[:8]
+        )
+        raise ValueError(f"找不到章节「{query}」（当前可用：{avail}）")
+
+    mark = ordered[matched_idx]
+    s0 = round(float(mark.start), 3)
+    s1 = effective_mark_end(ordered, matched_idx, duration)
+    start_tc = format_clock(s0)
+    end_tc = format_clock(s1)
+    return {
+        "id": mark.id,
+        "title": mark.title or mark.id,
+        "start": s0,
+        "end": s1,
+        "start_tc": start_tc,
+        "end_tc": end_tc,
+        "range_tc": f"{start_tc}–{end_tc}",
+    }
+
+
+def chapter_for_interval(
+    marks: Iterable[ChapterMark],
+    start: float,
+    end: float,
+    duration: float = 0.0,
+) -> dict | None:
+    """找出与给定时间区间最匹配的章节（优先中点命中，其次最大重叠）。"""
+    ordered = normalize_marks(marks, duration)
+    if not ordered:
+        return None
+    s0 = float(start)
+    s1 = max(s0, float(end))
+    mid = (s0 + s1) / 2.0
+    best: tuple[float, dict] | None = None
+    for idx, mark in enumerate(ordered):
+        c0 = float(mark.start)
+        c1 = effective_mark_end(ordered, idx, duration)
+        if c1 <= c0:
+            continue
+        if c0 <= mid <= c1:
+            return {
+                "id": mark.id,
+                "title": mark.title or mark.id,
+                "start": round(c0, 3),
+                "end": round(c1, 3),
+            }
+        overlap = min(s1, c1) - max(s0, c0)
+        if overlap > 0:
+            if best is None or overlap > best[0]:
+                best = (
+                    overlap,
+                    {
+                        "id": mark.id,
+                        "title": mark.title or mark.id,
+                        "start": round(c0, 3),
+                        "end": round(c1, 3),
+                    },
+                )
+    return best[1] if best else None

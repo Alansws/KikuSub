@@ -16,7 +16,7 @@ from core import handoff as handoff_store
 from core import qa as qa_core
 from core.audit import load_audit_payload
 
-from .deps import get_session, media_path, note_actor_activity
+from .deps import chapter_for_time, get_session, media_path, note_actor_activity, resolve_scope
 from .security import require_token
 from .sessions import Session
 
@@ -102,10 +102,45 @@ def _neighbor_cues(cues, start: float, end: float) -> dict[str, Any]:
     return {"prev": prev_hit, "next": next_hit, "label": label}
 
 
-def _enrich_item(item: handoff_store.HandoffItem, cues=None) -> dict[str, Any]:
+def _enrich_item(
+    item: handoff_store.HandoffItem,
+    cues=None,
+    session: Session | None = None,
+    request: Request | None = None,
+) -> dict[str, Any]:
     data = item.to_dict()
     data["between_cues"] = _neighbor_cues(cues or [], item.start, item.end)
+    if session is not None:
+        ch_id, ch_title = chapter_for_time(request, session, item.start, item.end)
+        data["chapter_id"] = ch_id
+        data["chapter_title"] = ch_title
     return data
+
+
+def _verify_attempts(
+    session: Session, start: float, end: float, tried_attempts: list[Any]
+) -> tuple[list[Any], list[dict], list[str]]:
+    """对比当前会话近期真实试探记录：空时自动回填，虚假声称给出 unverified_claims。"""
+    verified = session.attempts_for_range(start, end)
+    effective = list(tried_attempts or [])
+    if not effective and verified:
+        effective = [v["summary"] for v in verified if v.get("summary")]
+
+    has_to_asr = any(
+        (v.get("details") or {}).get("separate_mode") == "to_asr"
+        and bool((v.get("details") or {}).get("separate_vocals"))
+        for v in verified
+    )
+    has_vision = any(v.get("kind") == "vision" for v in verified)
+
+    unverified: list[str] = []
+    for entry in effective:
+        txt = str(entry).lower()
+        if "to_asr" in txt and not has_to_asr:
+            unverified.append("声称已执行 separate=to_asr，但本会话近期无该区间 to_asr 重识记录")
+        if ("vision" in txt or "local_vision" in txt or "视觉" in txt) and not has_vision:
+            unverified.append("声称已执行本地视觉判断，但本会话近期无该区间 local_vision 调用记录")
+    return effective, verified, list(dict.fromkeys(unverified))
 
 
 def _summary(
@@ -115,7 +150,14 @@ def _summary(
     mpath: str,
     status_filter: str = "all",
     cues=None,
+    all_items: list[handoff_store.HandoffItem] | None = None,
+    scope: dict | None = None,
+    session: Session | None = None,
+    request: Request | None = None,
 ) -> dict:
+    full_list = all_items if all_items is not None else items
+    pending_all = sum(1 for it in full_list if it.status == handoff_store.STATUS_PENDING)
+    resolved_all = sum(1 for it in full_list if it.status == handoff_store.STATUS_RESOLVED)
     pending = sum(1 for it in items if it.status == handoff_store.STATUS_PENDING)
     resolved = sum(1 for it in items if it.status == handoff_store.STATUS_RESOLVED)
     if status_filter in handoff_store.VALID_STATUSES:
@@ -123,11 +165,15 @@ def _summary(
     else:
         shown = items
     return {
-        "items": [_enrich_item(it, cues) for it in shown],
+        "items": [_enrich_item(it, cues, session, request) for it in shown],
         "total": len(items),
+        "total_all": len(full_list),
         "shown": len(shown),
         "pending": pending,
+        "pending_all": pending_all,
         "resolved": resolved,
+        "resolved_all": resolved_all,
+        "scope": scope,
         "media_path": mpath,
         "path": str(handoff_store.store_path(output_dir, mpath)),
     }
@@ -137,6 +183,10 @@ def _summary(
 def list_handoffs(
     request: Request,
     status: str = Query(default="all"),
+    start: float | None = Query(default=None, ge=0.0),
+    end: float | None = Query(default=None, gt=0.0),
+    chapter: str = Query(default=""),
+    all_scopes: bool = Query(default=False),
     session: Session = Depends(get_session),
 ) -> dict:
     status_key = (status or "all").strip().lower()
@@ -144,13 +194,32 @@ def list_handoffs(
         raise HTTPException(status_code=422, detail=f"不支持的状态筛选：{status}")
     out_dir = _output_dir(request)
     mpath = media_path(request, session)
-    items = handoff_store.load_handoffs(out_dir, mpath)
+    all_items = handoff_store.load_handoffs(out_dir, mpath)
+    resolved_scope = resolve_scope(
+        session,
+        request=request,
+        chapter=chapter or None,
+        from_time=start,
+        to_time=end,
+        all_scopes=all_scopes,
+        use_active_scope=True,
+    )
+    if resolved_scope is not None:
+        s0 = float(resolved_scope["start"])
+        s1 = float(resolved_scope["end"])
+        scoped_items = [it for it in all_items if float(it.end) > s0 and float(it.start) < s1]
+    else:
+        scoped_items = all_items
     return _summary(
-        items,
+        scoped_items,
         output_dir=out_dir,
         mpath=mpath,
         status_filter=status_key,
         cues=session.review_cues,
+        all_items=all_items,
+        scope=resolved_scope,
+        session=session,
+        request=request,
     )
 
 
@@ -162,6 +231,9 @@ def create_handoff(
 ) -> dict:
     out_dir = _output_dir(request)
     mpath = media_path(request, session)
+    effective_attempts, verified_attempts, unverified_claims = _verify_attempts(
+        session, payload.start, payload.end, payload.tried_attempts
+    )
     try:
         item, items = handoff_store.add_handoff(
             out_dir,
@@ -169,7 +241,7 @@ def create_handoff(
             start=payload.start,
             end=payload.end,
             reason=payload.reason,
-            tried_attempts=payload.tried_attempts,
+            tried_attempts=effective_attempts,
             raw_dbfs=payload.raw_dbfs,
             vocals_dbfs=payload.vocals_dbfs,
         )
@@ -184,9 +256,11 @@ def create_handoff(
         focus_time=item.start,
     )
     return {
-        "item": _enrich_item(item, session.review_cues),
+        "item": _enrich_item(item, session.review_cues, session, request),
         "qa_synced": qa_synced,
-        **_summary(items, output_dir=out_dir, mpath=mpath, cues=session.review_cues),
+        "verified_attempts": verified_attempts,
+        "unverified_claims": unverified_claims,
+        **_summary(items, output_dir=out_dir, mpath=mpath, cues=session.review_cues, session=session, request=request),
     }
 
 
@@ -204,12 +278,18 @@ def create_handoffs_batch(
         return {
             "added": 0,
             "qa_synced": 0,
-            **_summary(items, output_dir=out_dir, mpath=mpath, cues=session.review_cues),
+            "unverified_claims": [],
+            **_summary(items, output_dir=out_dir, mpath=mpath, cues=session.review_cues, session=session, request=request),
         }
     added_items: list[handoff_store.HandoffItem] = []
     qa_synced_total = 0
     all_items: list[handoff_store.HandoffItem] = []
+    all_unverified: list[str] = []
     for entry in payload.items:
+        effective_attempts, _verified, unverified = _verify_attempts(
+            session, entry.start, entry.end, entry.tried_attempts
+        )
+        all_unverified.extend(unverified)
         try:
             item, all_items = handoff_store.add_handoff(
                 out_dir,
@@ -217,7 +297,7 @@ def create_handoffs_batch(
                 start=entry.start,
                 end=entry.end,
                 reason=entry.reason,
-                tried_attempts=entry.tried_attempts,
+                tried_attempts=effective_attempts,
                 raw_dbfs=entry.raw_dbfs,
                 vocals_dbfs=entry.vocals_dbfs,
             )
@@ -235,7 +315,8 @@ def create_handoffs_batch(
     return {
         "added": len(added_items),
         "qa_synced": qa_synced_total,
-        **_summary(all_items, output_dir=out_dir, mpath=mpath, cues=session.review_cues),
+        "unverified_claims": list(dict.fromkeys(all_unverified)),
+        **_summary(all_items, output_dir=out_dir, mpath=mpath, cues=session.review_cues, session=session, request=request),
     }
 
 

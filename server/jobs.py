@@ -1098,6 +1098,30 @@ class JobManager:
             # result，先置 done 会让它读到缺了 alt_review / cues 的中间态。
             # 2026-11-26 CI 上 `test_alt_review_does_not_touch_primary` 偶发
             # `KeyError: 'alt_review'` 就是这个竞态——本机快一档时窗口太小没撞上。
+            if session is not None and apply in {"dry_run", "replace_range"} and getattr(request, "start_s", None) is not None:
+                s0 = float(request.start_s)
+                s1 = float(request.end_s) if getattr(request, "end_s", None) is not None else s0 + 5.0
+                eng = str(getattr(request, "engine_key", "") or "")
+                sep = bool(getattr(request, "separate_vocals", False))
+                sep_mode = str(getattr(request, "separate_mode", "vad_only") or "vad_only")
+                qual = (job.result or {}).get("quality") if isinstance(job.result, dict) else {}
+                q_flag = (qual or {}).get("quality_flag") if isinstance(qual, dict) else ""
+                sep_tag = f" separate={sep_mode}" if sep else ""
+                session.record_attempt(
+                    "retry",
+                    s0,
+                    s1,
+                    f"{eng}{sep_tag} ({apply}, {len(result.cues)}条{f', {q_flag}' if q_flag else ''})",
+                    {
+                        "engine": eng,
+                        "apply": apply,
+                        "separate_vocals": sep,
+                        "separate_mode": sep_mode if sep else "",
+                        "short_clip_fallback": bool(getattr(request, "short_clip_fallback", False)),
+                        "cue_count": len(result.cues),
+                        "quality_flag": q_flag,
+                    },
+                )
             job.status = "done"
             job.finished_at = time.time()
             self._emit(job, {"type": "done", "job": job.snapshot()})

@@ -34,6 +34,7 @@ from core import ai_trace
 from core import ai_translate
 from core import ai_translate_cue
 from core import ai_vision
+from core import chapters as chapter_store
 from core.dual_scope import format_clock
 from core import evidence_frames
 from core import glossary as glossary_store
@@ -45,7 +46,7 @@ from core import settings as settings_store
 from core.subtitles import SubtitleCue, cues_to_srt
 from core.textio import write_text_atomic
 
-from .deps import get_session, media_path as resolve_media_path, note_actor_activity, settings_path
+from .deps import get_session, media_duration, media_path as resolve_media_path, note_actor_activity, resolve_scope, settings_path
 from .jobs import JobConflict
 from .routes_cues import _media_stem, _snapshot
 from .security import require_token
@@ -104,8 +105,13 @@ class LocalBatchRequest(BaseModel):
     kind: str = "polish"
     lang: str = "ja"
     dst_lang: str = "zh-Hans"
-    from_index: int = 1
+    from_index: int | None = None
     to_index: int | None = None
+    chapter: str = ""
+    from_time: float | None = None
+    to_time: float | None = None
+    all_scopes: bool = False
+    force_overwrite: bool = False
     indices: list[int] | None = None
     only_missing: bool = False
     only_stale: bool = False
@@ -705,6 +711,13 @@ def local_vision_check(
         f"本地视觉分析 {range_tc}（{question_kind}）",
         focus_time=start,
     )
+    session.record_attempt(
+        "vision",
+        start,
+        end,
+        f"local_vision ({question_kind}, speech_likely={result.get('speech_likely')})",
+        {"question_kind": question_kind, "speech_likely": result.get("speech_likely")},
+    )
     request.state.diag_op = "local_vision"
     request.state.diag_params = {"range_tc": range_tc, "frames": len(timestamps), "question_kind": question_kind}
     request.state.diag_metrics = {
@@ -771,6 +784,142 @@ def local_batch_run(
     if not cues:
         raise HTTPException(status_code=409, detail="当前没有字幕")
 
+    total = len(cues)
+    explicit_index_range = (
+        payload.from_index is not None and (int(payload.from_index) > 1 or payload.to_index is not None)
+    ) or (payload.to_index is not None)
+    resolved_scope = resolve_scope(
+        session,
+        request=request,
+        chapter=payload.chapter or None,
+        from_time=payload.from_time,
+        to_time=payload.to_time,
+        from_index=payload.from_index if explicit_index_range else None,
+        to_index=payload.to_index if explicit_index_range else None,
+        all_scopes=payload.all_scopes,
+        use_active_scope=True,
+    )
+
+    if resolved_scope is not None and resolved_scope.get("cue_count", 0) == 0:
+        raise HTTPException(
+            status_code=409,
+            detail=f"作用域「{resolved_scope.get('label') or resolved_scope.get('range_tc')}」内暂无字幕",
+        )
+
+    if resolved_scope is not None and resolved_scope.get("cue_from") is not None and resolved_scope.get("cue_to") is not None:
+        first, last = int(resolved_scope["cue_from"]), int(resolved_scope["cue_to"])
+    else:
+        first, last = _scope_span(total, payload.from_index or 1, payload.to_index)
+
+    # 护栏 0：arbitrate 指定条号时，不允许越界改到 active_scope 之外的章节
+    if (
+        kind == "arbitrate"
+        and payload.indices
+        and resolved_scope is not None
+        and not payload.all_scopes
+        and not payload.force_overwrite
+        and resolved_scope.get("cue_from") is not None
+        and resolved_scope.get("cue_to") is not None
+    ):
+        s_lo, s_hi = int(resolved_scope["cue_from"]), int(resolved_scope["cue_to"])
+        outside = [int(i) for i in payload.indices if not (s_lo <= int(i) <= s_hi)]
+        if outside:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    f"仲裁条号 {outside[:8]} 超出当前作用域「{resolved_scope.get('label')}」"
+                    f"（#{s_lo}–#{s_hi}）；请改用 --all 或 --force-overwrite 放行。"
+                ),
+            )
+
+    # 护栏 1：翻译防误覆硬护栏（已有有效译文 + 同时存在待译条目时拦截全量覆盖）
+    if (
+        kind == "translate"
+        and not payload.only_missing
+        and not payload.only_stale
+        and not payload.indices
+        and not payload.force_overwrite
+    ):
+        dst_lang = (payload.dst_lang or "").strip()
+        existing_track = session.translations.get(dst_lang) if dst_lang else None
+        if existing_track is not None and len(existing_track.texts) == total:
+            valid_count = 0
+            missing_indices: list[int] = []
+            for idx in range(first, last + 1):
+                pos = idx - 1
+                tr = (existing_track.texts[pos] or "").strip()
+                if not tr:
+                    missing_indices.append(idx)
+                else:
+                    base_t = existing_track.base[pos] if pos < len(existing_track.base) else ""
+                    if base_t == cues[pos].text:
+                        valid_count += 1
+            if valid_count > 0 and missing_indices:
+                ch_hint = ""
+                first_miss = cues[missing_indices[0] - 1]
+                hit_ch = chapter_store.chapter_for_interval(
+                    session.chapters, first_miss.start, first_miss.end, media_duration(request, session)
+                )
+                if hit_ch and hit_ch.get("title"):
+                    ch_hint = f'--chapter "{hit_ch["title"]}" / '
+                raise HTTPException(
+                    status_code=409,
+                    detail=(
+                        f"检测到范围内已有 {valid_count} 条有效译文、{len(missing_indices)} 条待译"
+                        f"（#{missing_indices[0]}–#{missing_indices[-1]}）；已拦截全量覆盖。"
+                        f"请使用 {ch_hint}--from {missing_indices[0]} / --only-missing --only-stale，或显式传 --force-overwrite。"
+                    ),
+                )
+
+    # 护栏 2：跨章润色防误覆（未传范围且跨越多章、且已有前序章节存在完整译文轨时拦截）
+    if (
+        kind == "polish"
+        and not payload.force_overwrite
+        and not payload.indices
+        and not payload.from_anomalies
+        and resolved_scope is None
+        and first == 1
+        and last == total
+        and session.translations
+    ):
+        duration = media_duration(request, session)
+        laid = chapter_store.layout_chapters(session.chapters, duration, pad_start=False)
+        if len(laid) >= 2:
+            primary_lang = "zh-Hans" if "zh-Hans" in session.translations else next(iter(session.translations))
+            tr_track = session.translations[primary_lang]
+            if len(tr_track.texts) == total:
+                done_chapters: list[tuple[str, int]] = []
+                pending_chapters: list[tuple[str, int]] = []
+                for ch in laid:
+                    ch_indices = [
+                        pos
+                        for pos, cue in enumerate(cues, start=1)
+                        if float(cue.end) > ch.start and float(cue.start) < ch.end
+                    ]
+                    if not ch_indices:
+                        continue
+                    valid_in_ch = sum(
+                        1
+                        for pos in ch_indices
+                        if (tr_track.texts[pos - 1] or "").strip()
+                        and (tr_track.base[pos - 1] if pos - 1 < len(tr_track.base) else "") == cues[pos - 1].text
+                    )
+                    if valid_in_ch >= max(1, int(len(ch_indices) * 0.8)):
+                        done_chapters.append((ch.title, valid_in_ch))
+                    else:
+                        pending_chapters.append((ch.title, ch_indices[0]))
+                if done_chapters and pending_chapters:
+                    done_title, done_cnt = done_chapters[0]
+                    target_title, suggest_from = pending_chapters[0]
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            f"检测到未限定范围的润色跨越多个章节（其中「{done_title}」已有 {done_cnt} 条有效译文，"
+                            f"全量重润色会导致前序章节译文过期 stale）。"
+                            f"请使用 --chapter \"{target_title}\" / --from {suggest_from} 限定当前章节，或显式传 --force-overwrite。"
+                        ),
+                    )
+
     settings = _ai_settings(request)
     resolved_url, resolved_model = _local_lm_target(
         settings, base_url=payload.base_url, model=payload.model
@@ -835,8 +984,9 @@ def local_batch_run(
     trace_hook = recorder.make_hook(kind=kind)
     request.state.diag_op = f"local_batch.{kind}"
     request.state.diag_params = {
-        "from": payload.from_index,
-        "to": payload.to_index,
+        "from": first,
+        "to": last,
+        "scope_label": (resolved_scope or {}).get("label", ""),
         "batch_size": payload.batch_size,
         "context": payload.context,
         "dual": bool(payload.dual),
@@ -861,6 +1011,9 @@ def local_batch_run(
             trace_hook=trace_hook,
             on_progress=_on_progress,
             cancel_ev=cancel_ev,
+            resolved_first=first,
+            resolved_last=last,
+            resolved_scope=resolved_scope,
         )
         request.state.diag_metrics = {
             "batch_count": result.get("batch_count", 0),
@@ -892,6 +1045,9 @@ def _execute_local_batch(
     trace_hook,
     on_progress,
     cancel_ev: threading.Event | None = None,
+    resolved_first: int = 1,
+    resolved_last: int | None = None,
+    resolved_scope: dict | None = None,
 ) -> dict:
     cues = session.review_cues
     all_texts = [cue.text for cue in cues]
@@ -923,7 +1079,8 @@ def _execute_local_batch(
                 if idx not in target_indices:
                     target_indices.append(idx)
         else:
-            first, last = _scope_span(total, payload.from_index, payload.to_index)
+            first = resolved_first
+            last = resolved_last if resolved_last is not None else total
             target_indices = list(range(first, last + 1))
 
         try:
@@ -998,6 +1155,7 @@ def _execute_local_batch(
             "sensitive": is_sensitive,
             "redacted": is_sensitive,
             "model": config.model,
+            "scope": resolved_scope,
             "applied": applied,
             "warnings": warnings,
             "trace_html": str(recorder.html_path),
@@ -1007,7 +1165,8 @@ def _execute_local_batch(
         }
 
     # polish / translate / anomaly_scan 均按范围切片
-    first, last = _scope_span(total, payload.from_index, payload.to_index)
+    first = resolved_first
+    last = resolved_last if resolved_last is not None else total
     cue_span = None if (first, last) == (1, total) else (first, last)
     scope_texts = all_texts[first - 1 : last]
     prior_context = all_texts[max(0, first - 1 - ai_local_batch.ROLLING_CONTEXT_CUES) : first - 1]
@@ -1033,6 +1192,7 @@ def _execute_local_batch(
                 "redacted": is_sensitive,
                 "model": config.model,
                 "range": {"from": first, "to": last},
+                "scope": resolved_scope,
                 "anomalies": [],
                 "anomaly_indices": [],
                 "cancelled": True,
@@ -1065,6 +1225,7 @@ def _execute_local_batch(
             "redacted": is_sensitive,
             "model": config.model,
             "range": {"from": first, "to": last},
+            "scope": resolved_scope,
             "total_anomalies": len(anomalies),
             "anomaly_indices": anomaly_indices,
             "anomalies": anomalies,
@@ -1095,6 +1256,7 @@ def _execute_local_batch(
                     "redacted": is_sensitive,
                     "model": config.model,
                     "range": {"from": first, "to": last},
+                    "scope": resolved_scope,
                     "skipped": True,
                     "reason": "no_cached_anomalies",
                     "applied": False,
@@ -1118,6 +1280,7 @@ def _execute_local_batch(
                 "redacted": is_sensitive,
                 "model": config.model,
                 "range": {"from": first, "to": last},
+                "scope": resolved_scope,
                 "skipped": True,
                 "reason": "empty_target_indices",
                 "applied": False,
@@ -1157,6 +1320,7 @@ def _execute_local_batch(
                 "redacted": is_sensitive,
                 "model": config.model,
                 "range": {"from": first, "to": last},
+                "scope": resolved_scope,
                 "applied": False,
                 "applied_changed": 0,
                 "cancelled": True,
@@ -1221,6 +1385,7 @@ def _execute_local_batch(
             "redacted": is_sensitive,
             "model": config.model,
             "range": {"from": first, "to": last},
+            "scope": resolved_scope,
             "proposal_path": proposal_path_str,
             "applied": applied,
             "applied_changed": applied_changed,
@@ -1274,6 +1439,7 @@ def _execute_local_batch(
             "redacted": is_sensitive,
             "model": config.model,
             "range": {"from": first, "to": last},
+            "scope": resolved_scope,
             "skipped": True,
             "reason": "all_up_to_date",
             "applied": False,
@@ -1323,6 +1489,7 @@ def _execute_local_batch(
             "redacted": is_sensitive,
             "model": config.model,
             "range": {"from": first, "to": last},
+            "scope": resolved_scope,
             "applied": False,
             "applied_changed": 0,
             "cancelled": True,
@@ -1409,6 +1576,7 @@ def _execute_local_batch(
         "redacted": is_sensitive,
         "model": config.model,
         "range": {"from": first, "to": last},
+        "scope": resolved_scope,
         "proposal_path": proposal_path_str,
         "applied": applied,
         "applied_changed": applied_changed,

@@ -288,6 +288,14 @@ class Session:
     alt_rev: int = 0
     # 最近一次外部 CLI / Agent 写入活动态：{source, label, at, focus_index, focus_time}
     agent_activity: dict | None = None
+    # 会话级活跃作用域锁：{kind, chapter_id, label, start, end, start_tc, end_tc, range_tc}
+    active_scope: dict | None = None
+    # 本轮诊断场次 ID（换片或切换 active_scope 时轮转，防止不同任务混桶）
+    diag_run_id: str = field(
+        default_factory=lambda: f"{time.strftime('%H%M%S')}-{uuid.uuid4().hex[:4]}"
+    )
+    # 近期真实试探记录（retry / local_vision），供 handoff add 回填与诚实性校核
+    recent_attempts: list[dict] = field(default_factory=list)
     # 项目级安全模式（standard | sensitive），按媒体指纹落盘记忆。
     mode: str = MODE_STANDARD
     mode_remembered: bool = False
@@ -348,6 +356,73 @@ class Session:
             self.agent_activity = item
             self.updated_at = time.time()
             return dict(item)
+
+    def get_active_scope(self) -> dict | None:
+        with self.lock:
+            return dict(self.active_scope) if isinstance(self.active_scope, dict) else None
+
+    def set_active_scope(self, scope: dict | None) -> dict | None:
+        with self.lock:
+            prev_key = (
+                (self.active_scope.get("kind"), self.active_scope.get("chapter_id"), self.active_scope.get("label"))
+                if isinstance(self.active_scope, dict)
+                else None
+            )
+            if scope is None:
+                self.active_scope = None
+                next_key = None
+            else:
+                self.active_scope = {
+                    "kind": str(scope.get("kind") or "range"),
+                    "chapter_id": str(scope.get("chapter_id") or ""),
+                    "label": str(scope.get("label") or ""),
+                    "start": round(float(scope.get("start") or 0.0), 3),
+                    "end": round(float(scope.get("end") or 0.0), 3),
+                    "start_tc": str(scope.get("start_tc") or ""),
+                    "end_tc": str(scope.get("end_tc") or ""),
+                    "range_tc": str(scope.get("range_tc") or ""),
+                }
+                next_key = (
+                    self.active_scope["kind"],
+                    self.active_scope["chapter_id"],
+                    self.active_scope["label"],
+                )
+            if next_key != prev_key:
+                self.diag_run_id = f"{time.strftime('%H%M%S')}-{uuid.uuid4().hex[:4]}"
+            self.bump()
+            return dict(self.active_scope) if self.active_scope else None
+
+    def record_attempt(
+        self,
+        kind: str,
+        start: float,
+        end: float,
+        summary: str,
+        details: dict | None = None,
+    ) -> dict:
+        with self.lock:
+            entry = {
+                "kind": str(kind or "").strip(),
+                "start": round(float(start), 3),
+                "end": round(float(end), 3),
+                "summary": str(summary or "").strip()[:160],
+                "details": dict(details or {}),
+                "at": round(time.time(), 3),
+            }
+            self.recent_attempts.append(entry)
+            if len(self.recent_attempts) > 200:
+                del self.recent_attempts[: len(self.recent_attempts) - 200]
+            return dict(entry)
+
+    def attempts_for_range(self, start: float, end: float, *, tol: float = 2.0) -> list[dict]:
+        with self.lock:
+            lo = float(start) - tol
+            hi = float(end) + tol
+            return [
+                dict(it)
+                for it in self.recent_attempts
+                if float(it.get("end", 0.0)) >= lo and float(it.get("start", 0.0)) <= hi
+            ]
 
     def sync_mode(
         self,
@@ -1058,6 +1133,9 @@ class Session:
             self.translation_undo.clear()
             self.review_source = {}
             self.qa_payload = ""
+            self.active_scope = None
+            self.recent_attempts.clear()
+            self.diag_run_id = f"{time.strftime('%H%M%S')}-{uuid.uuid4().hex[:4]}"
             self.export_ui = {}
             self.ai_draft = {}
             self.chapters = []

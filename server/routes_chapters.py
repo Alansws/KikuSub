@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 
@@ -18,6 +19,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import chapters as chapter_store
+from core import handoff as handoff_store
+from core.audit import load_audit_payload
 
 from .deps import get_session, note_actor_activity
 from .security import require_token
@@ -56,13 +59,140 @@ def _duration(request: Request, session: Session) -> float:
     return float(getattr(info, "duration", 0.0) or 0.0)
 
 
+def _coverage_for_window(
+    session: Session,
+    start: float,
+    end: float,
+    handoffs: list,
+    qa_items: list[dict],
+    qa_statuses: dict,
+) -> dict:
+    """计算单个章节时间窗在当前会话中的字幕、译文、人耳交接与质检覆盖摘要。"""
+    s0 = float(start)
+    s1 = float(end)
+    cues = session.review_cues
+    total = len(cues)
+    hit_indices: list[int] = []
+    for pos, cue in enumerate(cues, start=1):
+        if float(cue.end) > s0 and float(cue.start) < s1:
+            hit_indices.append(pos)
+
+    cue_from = hit_indices[0] if hit_indices else None
+    cue_to = hit_indices[-1] if hit_indices else None
+    cue_count = len(hit_indices)
+
+    translations_meta: dict[str, dict[str, int]] = {}
+    for lang, track in (session.translations or {}).items():
+        if len(track.texts) != total:
+            translations_meta[lang] = {"translated": 0, "missing": cue_count, "stale": 0}
+            continue
+        tr_cnt = 0
+        miss_cnt = 0
+        stale_cnt = 0
+        for pos in hit_indices:
+            idx0 = pos - 1
+            tr = (track.texts[idx0] or "").strip()
+            if not tr:
+                miss_cnt += 1
+            else:
+                tr_cnt += 1
+                base_t = track.base[idx0] if idx0 < len(track.base) else ""
+                if base_t != cues[idx0].text:
+                    stale_cnt += 1
+        translations_meta[lang] = {
+            "translated": tr_cnt,
+            "missing": miss_cnt,
+            "stale": stale_cnt,
+        }
+
+    if translations_meta:
+        primary_lang = "zh-Hans" if "zh-Hans" in translations_meta else next(iter(translations_meta))
+        primary_stats = translations_meta[primary_lang]
+        translated_count = primary_stats["translated"]
+        missing_count = primary_stats["missing"]
+        stale_count = primary_stats["stale"]
+    else:
+        translated_count = 0
+        missing_count = cue_count
+        stale_count = 0
+
+    handoff_pending = sum(
+        1
+        for item in handoffs
+        if item.status == handoff_store.STATUS_PENDING
+        and float(item.end) > s0
+        and float(item.start) < s1
+    )
+
+    qa_pending = 0
+    for item in qa_items:
+        item_id = str(item.get("id") or "")
+        st_rec = qa_statuses.get(item_id)
+        st = str(st_rec.get("status") if isinstance(st_rec, dict) else (st_rec or item.get("status") or "pending"))
+        if st != "pending":
+            continue
+        it_s = float(item.get("start") or 0.0)
+        it_e = float(item.get("end") or 0.0)
+        if it_e > s0 and it_s < s1:
+            qa_pending += 1
+
+    return {
+        "cue_from": cue_from,
+        "cue_to": cue_to,
+        "cue_count": cue_count,
+        "translated_count": translated_count,
+        "missing_count": missing_count,
+        "stale_count": stale_count,
+        "translations": translations_meta,
+        "handoff_pending": handoff_pending,
+        "qa_pending": qa_pending,
+    }
+
+
 def _payload(session: Session, request: Request) -> dict:
     duration = _duration(request, session)
     laid_out = chapter_store.layout_chapters(session.chapters, duration)
+    out_dir = _output_dir(request)
+    handoffs = (
+        handoff_store.load_handoffs(out_dir, session.media_path)
+        if session.media_path
+        else []
+    )
+    qa_items: list[dict] = []
+    qa_statuses: dict = {}
+    review_kind = str((session.review_source or {}).get("kind") or "")
+    if session.media_path and review_kind != "import":
+        raw_qa = session.qa_payload or load_audit_payload(session.media_path)
+        try:
+            parsed_qa = json.loads(raw_qa or "{}")
+            if isinstance(parsed_qa, dict):
+                qa_items = [it for it in (parsed_qa.get("items") or []) if isinstance(it, dict)]
+                qa_statuses = dict(parsed_qa.get("statuses") or {})
+        except ValueError:
+            pass
+
+    ordered_marks = list(session.chapters)
+    marks_out: list[dict] = []
+    for idx, mark in enumerate(ordered_marks):
+        eff_end = chapter_store.effective_mark_end(ordered_marks, idx, duration)
+        m_dict = mark.to_dict()
+        m_dict["coverage"] = _coverage_for_window(
+            session, mark.start, eff_end, handoffs, qa_items, qa_statuses
+        )
+        marks_out.append(m_dict)
+
+    chapters_out: list[dict] = []
+    for chapter in laid_out:
+        c_dict = chapter.to_dict()
+        c_dict["coverage"] = _coverage_for_window(
+            session, chapter.start, chapter.end, handoffs, qa_items, qa_statuses
+        )
+        chapters_out.append(c_dict)
+
     return {
-        "marks": [mark.to_dict() for mark in session.chapters],
+        "marks": marks_out,
         # 导出/播放器实际会看到的区间：前端用它显示「写入后是这几段」
-        "chapters": [chapter.to_dict() for chapter in laid_out],
+        "chapters": chapters_out,
         "count": len(session.chapters),
         "duration": duration,
         "media_path": session.media_path,

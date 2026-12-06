@@ -12,9 +12,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from fastapi import Request, Response
+from fastapi import HTTPException, Request, Response
 
+from core import chapters as chapter_store
 from core import settings as settings_store
+from core.dual_scope import format_clock
 
 from .sessions import Session, SessionStore
 
@@ -99,3 +101,188 @@ def settings_path(request: Request) -> Path:
     三份实现必须永远一致（见 docs/contracts/engineering-practice.md「重复实现」）。
     """
     return Path(getattr(request.app.state, "settings_path", settings_store.SETTINGS_PATH))
+
+
+def media_duration(request: Request | None, session: Session) -> float:
+    """当前绑定媒体的时长（秒）；取不到时按字幕末句或章节末点兜底。"""
+    if request is not None and session.media_id:
+        try:
+            info = request.app.state.media.get(session.media_id)
+            dur = float(getattr(info, "duration", 0.0) or 0.0)
+            if dur > 0:
+                return dur
+        except Exception:  # noqa: BLE001
+            pass
+    cue_max = max((float(c.end) for c in (session.review_cues or [])), default=0.0)
+    ch_max = max(
+        (float(m.end if m.end is not None else m.start) for m in (session.chapters or [])),
+        default=0.0,
+    )
+    return max(cue_max, ch_max)
+
+
+def _ensure_chapters_synced(request: Request | None, session: Session, duration: float) -> None:
+    if request is None or not session.media_path or session.chapters_dir:
+        return
+    out_dir = Path(getattr(request.app.state.config, "output_dir", "."))
+    session.sync_chapters(
+        media_path=session.media_path,
+        output_dir=out_dir,
+        duration=duration,
+    )
+
+
+def _cues_in_time_window(session: Session, start: float, end: float | None) -> tuple[int | None, int | None, int]:
+    cues = session.review_cues
+    if not cues:
+        return None, None, 0
+    s0 = float(start)
+    s1 = float(end) if end is not None else float("inf")
+    hits = [
+        pos
+        for pos, cue in enumerate(cues, start=1)
+        if float(cue.end) > s0 and float(cue.start) < s1
+    ]
+    if not hits:
+        return None, None, 0
+    return hits[0], hits[-1], len(hits)
+
+
+def resolve_scope(
+    session: Session,
+    *,
+    request: Request | None = None,
+    chapter: str | None = None,
+    from_time: float | None = None,
+    to_time: float | None = None,
+    from_index: int | None = None,
+    to_index: int | None = None,
+    all_scopes: bool = False,
+    use_active_scope: bool = True,
+) -> dict | None:
+    """统一作用域解析器：按章节名/ID、时间区间、条号区间或会话 active_scope 解析范围。"""
+    if all_scopes:
+        return None
+
+    duration = media_duration(request, session)
+    _ensure_chapters_synced(request, session, duration)
+
+    chapter_q = str(chapter or "").strip()
+    if chapter_q:
+        try:
+            ch = chapter_store.find_chapter(session.chapters, chapter_q, duration)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        cue_from, cue_to, cue_count = _cues_in_time_window(session, ch["start"], ch["end"])
+        return {
+            "kind": "chapter",
+            "source": "explicit",
+            "chapter_id": ch["id"],
+            "label": ch["title"],
+            "start": ch["start"],
+            "end": ch["end"],
+            "start_tc": ch["start_tc"],
+            "end_tc": ch["end_tc"],
+            "range_tc": ch["range_tc"],
+            "cue_from": cue_from,
+            "cue_to": cue_to,
+            "cue_count": cue_count,
+        }
+
+    if from_time is not None or to_time is not None:
+        s0 = max(0.0, float(from_time or 0.0))
+        if to_time is not None:
+            s1 = float(to_time)
+        elif duration > s0:
+            s1 = duration
+        else:
+            s1 = max(
+                s0 + 1.0,
+                max((float(c.end) for c in session.review_cues), default=s0 + 1.0),
+            )
+        if s1 <= s0:
+            raise HTTPException(status_code=422, detail=f"时间范围不合法：{s0:.2f}s – {s1:.2f}s")
+        s0_r = round(s0, 3)
+        s1_r = round(s1, 3)
+        cue_from, cue_to, cue_count = _cues_in_time_window(session, s0_r, s1_r)
+        start_tc = format_clock(s0_r)
+        end_tc = format_clock(s1_r)
+        return {
+            "kind": "range",
+            "source": "explicit",
+            "chapter_id": "",
+            "label": f"{start_tc}–{end_tc}",
+            "start": s0_r,
+            "end": s1_r,
+            "start_tc": start_tc,
+            "end_tc": end_tc,
+            "range_tc": f"{start_tc}–{end_tc}",
+            "cue_from": cue_from,
+            "cue_to": cue_to,
+            "cue_count": cue_count,
+        }
+
+    if from_index is not None or to_index is not None:
+        total = len(session.review_cues)
+        if total == 0:
+            raise HTTPException(status_code=409, detail="当前没有字幕")
+        first = max(1, int(from_index or 1))
+        last = min(total, int(to_index)) if to_index is not None else total
+        if first > last:
+            raise HTTPException(
+                status_code=422, detail=f"条号范围不合法：第 {first}–{last} 条（共 {total} 条）"
+            )
+        s0_r = round(float(session.review_cues[first - 1].start), 3)
+        s1_r = round(float(session.review_cues[last - 1].end), 3)
+        start_tc = format_clock(s0_r)
+        end_tc = format_clock(s1_r)
+        return {
+            "kind": "indices",
+            "source": "explicit",
+            "chapter_id": "",
+            "label": f"#{first}–#{last}",
+            "start": s0_r,
+            "end": s1_r,
+            "start_tc": start_tc,
+            "end_tc": end_tc,
+            "range_tc": f"{start_tc}–{end_tc}",
+            "cue_from": first,
+            "cue_to": last,
+            "cue_count": last - first + 1,
+        }
+
+    if use_active_scope:
+        get_scope = getattr(session, "get_active_scope", None)
+        active = get_scope() if callable(get_scope) else getattr(session, "active_scope", None)
+        if isinstance(active, dict):
+            s0_r = round(float(active.get("start") or 0.0), 3)
+            s1_r = round(float(active.get("end") or 0.0), 3)
+            cue_from, cue_to, cue_count = _cues_in_time_window(session, s0_r, s1_r)
+            start_tc = str(active.get("start_tc") or format_clock(s0_r))
+            end_tc = str(active.get("end_tc") or format_clock(s1_r))
+            return {
+                **active,
+                "source": "active_scope",
+                "start": s0_r,
+                "end": s1_r,
+                "start_tc": start_tc,
+                "end_tc": end_tc,
+                "range_tc": f"{start_tc}–{end_tc}",
+                "cue_from": cue_from,
+                "cue_to": cue_to,
+                "cue_count": cue_count,
+            }
+
+    return None
+
+
+def chapter_for_time(
+    request: Request | None, session: Session, start: float, end: float
+) -> tuple[str, str]:
+    """返回区间最匹配的 (chapter_id, chapter_title)，未匹配时返回 ('', '')。"""
+    duration = media_duration(request, session)
+    _ensure_chapters_synced(request, session, duration)
+    hit = chapter_store.chapter_for_interval(session.chapters, start, end, duration)
+    if not hit:
+        return "", ""
+    return str(hit.get("id") or ""), str(hit.get("title") or "")
