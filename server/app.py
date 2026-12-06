@@ -17,6 +17,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from core import agent_diag
 from core.paths import MODELS_DIR, ensure_usable_cwd
 from core.presets import PresetStore
 from core.procutil import reset_shutdown, terminate_all_processes
@@ -102,6 +103,69 @@ async def _lifespan(app: FastAPI):
             pass
 
 
+def _session_diag_snapshot(session) -> dict:
+    if session is None:
+        return {}
+    cues = getattr(session, "review_cues", None) or []
+    total = len(cues)
+    tr_parts: list[str] = []
+    for lang, track in (getattr(session, "translations", None) or {}).items():
+        if len(track.texts) == total:
+            filled = sum(1 for t in track.texts if (t or "").strip())
+            tr_parts.append(f"{lang}:{filled}/{total}")
+        else:
+            tr_parts.append(f"{lang}:misaligned")
+    return {
+        "cue_count": total,
+        "alt_cue_count": len(session.alt_review.cues) if getattr(session, "alt_review", None) else 0,
+        "workspace_revision": getattr(session, "workspace_revision", 0),
+        "mode": getattr(session, "mode", "standard"),
+        "translations_summary": ",".join(tr_parts) if tr_parts else "",
+    }
+
+
+def _infer_diag_op(method: str, path: str, cli_cmd: str) -> str:
+    if cli_cmd:
+        return cli_cmd
+    if path == "/api/evidence/gaps":
+        return "scan_gaps"
+    if path == "/api/evidence/range/metrics":
+        return "probe"
+    if path == "/api/jobs" and method == "POST":
+        return "job.submit"
+    if path == "/api/ai/local-vision":
+        return "local_vision"
+    if path == "/api/ai/local-model/load":
+        return "local_model.load"
+    if path == "/api/session/mode" and method == "POST":
+        return "mode.set"
+    if path == "/api/export/srt":
+        return "export.srt"
+    return f"{method.lower()}:{path}"
+
+
+def _should_record_diag(method: str, path: str, actor: str, status_code: int, explicit_op: str) -> bool:
+    if not path.startswith("/api/"):
+        return False
+    if path in {"/api/health", "/api/config", "/api/log"} or path.startswith("/api/diagnostics/runs"):
+        return False
+    if path.endswith("/peaks"):
+        return False
+    if status_code >= 400 and (actor == "cli" or explicit_op):
+        return True
+    if explicit_op:
+        return True
+    if actor != "cli":
+        return False
+    # 跳过纯轮询接口，避免事件流膨胀
+    if method == "GET" and (
+        path in {"/api/workspace/status", "/api/session", "/api/session/mode", "/api/ai/local-model/status", "/api/ai/local-traces"}
+        or path.startswith("/api/jobs/")
+    ):
+        return False
+    return True
+
+
 def create_app(config: ServerConfig | None = None) -> FastAPI:
     config = config or ServerConfig()
 
@@ -154,6 +218,17 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
 
         req_id = uuid.uuid4().hex[:8]
         request.state.req_id = req_id
+        actor_hdr = (request.headers.get("x-kikusub-actor") or "").strip().lower()
+        sid_hdr = (
+            request.headers.get("x-kikusub-session", "")
+            or request.cookies.get("kikusub_sid", "")
+        ).strip()
+        pre_session = (
+            app.state.sessions.get(sid_hdr)
+            if sid_hdr and hasattr(app.state, "sessions")
+            else None
+        )
+        state_before = _session_diag_snapshot(pre_session) if actor_hdr == "cli" else {}
         started = time.perf_counter()
         try:
             response = await call_next(request)
@@ -164,6 +239,34 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         elapsed = (time.perf_counter() - started) * 1000
         response.headers["X-Request-Id"] = req_id
         path = request.url.path
+        explicit_op = str(getattr(request.state, "diag_op", "") or "")
+        if _should_record_diag(request.method, path, actor_hdr, response.status_code, explicit_op):
+            try:
+                bound_s = getattr(request.state, "session", None) or pre_session
+                media_p = getattr(bound_s, "media_path", "") if bound_s is not None else ""
+                stem = Path(media_p).stem if media_p else "session"
+                if not getattr(app.state, "_agent_runs_pruned", False):
+                    app.state._agent_runs_pruned = True
+                    agent_diag.prune_old_runs(app.state.config.output_dir)
+                cli_cmd = (request.headers.get("x-kikusub-command") or "").strip()[:64]
+                diag_op = explicit_op or _infer_diag_op(request.method, path, cli_cmd)
+                recorder = agent_diag.AgentRunRecorder(app.state.config.output_dir, media_stem=stem)
+                recorder.record(
+                    op=diag_op,
+                    actor=actor_hdr or "gui",
+                    method=request.method,
+                    path=path,
+                    http_status=response.status_code,
+                    ok=200 <= response.status_code < 400,
+                    elapsed_ms=int(elapsed),
+                    req_id=req_id,
+                    params=getattr(request.state, "diag_params", None),
+                    state_before=state_before,
+                    state_after=_session_diag_snapshot(bound_s),
+                    metrics=getattr(request.state, "diag_metrics", None),
+                )
+            except Exception:  # noqa: BLE001
+                log.debug("记录 Agent 诊断事件失败", exc_info=True)
         if (
             request.method in {"POST", "PATCH", "PUT", "DELETE"}
             and 200 <= response.status_code < 300

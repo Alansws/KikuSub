@@ -34,6 +34,7 @@ RESOLUTION_MESSAGES = {
     "confirmed": "✓ 已确认删除。",
     "not-speech": "✓ 已标记为不是台词。",
     "skipped": "⏭ 已跳过。",
+    "handoff": "🎧 已转入人耳交接队列。",
 }
 
 
@@ -313,6 +314,279 @@ def apply_action(
         previous=previous,
         focus=focus,
         sync=force_table_sync,
+    )
+
+
+def _clamp_cue_to_neighbors(
+    existing: list[SubtitleCue],
+    cue: SubtitleCue,
+    *,
+    min_dur: float = 0.08,
+) -> SubtitleCue | None:
+    """将单条待插入字幕的起止时间夹紧到前后已有字幕之间，避免碰撞重叠。"""
+    s, e = float(cue.start), float(cue.end)
+    for other in existing:
+        # 已完全覆盖或高度重叠：不强插
+        if other.start <= s + 0.05 and other.end >= e - 0.05:
+            return None
+        if other.end > s and other.start < s:
+            s = max(s, float(other.end))
+        if other.start < e and other.end > e:
+            e = min(e, float(other.start))
+    if e - s < min_dur:
+        return None
+    return SubtitleCue(round(s, 3), round(e, 3), cue.text)
+
+
+def reconcile_qa_range(
+    qa_payload: str | None,
+    media_file,
+    start: float,
+    end: float,
+    *,
+    status: str = "done",
+    resolution: str = "filled",
+    kinds: set[str] | None = None,
+    tol: float = 0.15,
+    cue_count: int | None = None,
+) -> tuple[str, int]:
+    """将与 ``[start, end]`` 时间重叠的 ``pending`` 质检项自动标记为指定状态。
+
+    用于 ``retry --apply`` 补录成功或 ``handoff add`` 转交人耳时联动消项，
+    避免右侧质检面板长期悬挂已处理的过期 pending。
+    """
+    payload = _parse_audit_payload(qa_payload)
+    items = [dict(item) for item in (payload.get("items") or []) if isinstance(item, dict)]
+    if not items:
+        return qa_payload or empty_audit_payload(), 0
+
+    statuses = dict(payload.get("statuses") or {})
+    target_status = status if status in VALID_STATUSES else "done"
+    lo = float(start) - tol
+    hi = float(end) + tol
+    updated = 0
+    for item in items:
+        item_id = str(item.get("id") or "")
+        if not item_id:
+            continue
+        cur = statuses.get(item_id)
+        if isinstance(cur, dict) and str(cur.get("status") or "pending") != "pending":
+            continue
+        if kinds is not None and str(item.get("kind") or "") not in kinds:
+            continue
+        it_s = float(item.get("start", 0.0) or 0.0)
+        it_e = float(item.get("end", 0.0) or 0.0)
+        if it_e > lo and it_s < hi:
+            statuses[item_id] = {"status": target_status, "resolution": resolution}
+            updated += 1
+
+    if updated == 0:
+        return qa_payload or empty_audit_payload(), 0
+
+    media_name = str(payload.get("media") or (Path(media_file).name if media_file else ""))
+    revision = int(payload.get("revision") or 0) + 1
+    new_payload = make_audit_payload(
+        media_name,
+        items,
+        statuses,
+        cue_count if cue_count is not None else (payload.get("latest_cue_count") or 0),
+        payload.get("hidden_missed") or 0,
+        revision,
+        {
+            "id": "",
+            "action": "reconcile",
+            "seq": revision,
+            "auto_advance": False,
+            "message": RESOLUTION_MESSAGES.get(resolution, f"已自动联动标记 {updated} 条质检项"),
+        },
+        engine=payload.get("engine") or "",
+        phase=payload.get("phase") or "done",
+        scanned=payload.get("scanned") or {},
+        transcribed_at=payload.get("transcribed_at") or 0.0,
+    )
+    if media_file:
+        write_audit_payload(media_file, new_payload)
+    return new_payload, updated
+
+
+def batch_adopt_or_mark(
+    *,
+    action: str,
+    review_cues,
+    media_file,
+    qa_payload: str | None,
+    ids: list[str] | None = None,
+    status: str = "done",
+    resolution: str = "",
+    clean_only: bool = True,
+    skip_noisy: bool = False,
+) -> tuple[QaActionResult, dict]:
+    """批量操作质检队列（单步历史、零正文泄漏友好）：
+
+    - ``action="adopt"``：针对 ``pending`` 的 ``ensemble``（双引擎补漏）项，按
+      ``retry_quality.assess_retry_cues`` 逐条质检并做邻居边界夹紧后直接采纳进核对台；
+      若 ``skip_noisy=True``，纯拟声/复读项同步标为 ``skipped (not-speech)``。
+    - ``action="sync"``：把已被现有字幕时间覆盖的 ``pending`` 漏检项批量标为 ``done (filled)``。
+    - ``action="mark"`` / ``"skip"``：按 ``ids`` 批量修改状态。
+    """
+    from .retry_quality import assess_retry_cues
+
+    existing = _unique_sorted_cues(review_cues)
+    previous = list(existing)
+    payload = _parse_audit_payload(qa_payload)
+    items = [dict(item) for item in (payload.get("items") or []) if isinstance(item, dict)]
+    if not items:
+        return (
+            _result(existing, "⚠️ 质检队列为空。", ok=False, payload=qa_payload or empty_audit_payload()),
+            {"updated": 0, "adopted": 0, "skipped_noisy": 0, "skipped_overlap": 0},
+        )
+
+    statuses = dict(payload.get("statuses") or {})
+    id_filter = {str(x) for x in ids} if ids else None
+    updated = 0
+    adopted = 0
+    skipped_noisy = 0
+    skipped_overlap = 0
+    touched_ids: list[str] = []
+    cues_changed = False
+
+    if action == "adopt":
+        for item in items:
+            item_id = str(item.get("id") or "")
+            if not item_id:
+                continue
+            if id_filter is not None and item_id not in id_filter:
+                continue
+            if str(item.get("kind") or "") != "ensemble":
+                continue
+            cur = statuses.get(item_id)
+            if isinstance(cur, dict) and str(cur.get("status") or "pending") != "pending":
+                continue
+
+            raw_cues = [c for c in (item.get("cues") or []) if isinstance(c, dict)]
+            if not raw_cues:
+                txt = str(item.get("text") or "").strip()
+                if txt:
+                    raw_cues = [{"start": float(item.get("start") or 0.0), "end": float(item.get("end") or 0.0), "text": txt}]
+            qual = assess_retry_cues(raw_cues)
+            q_flag = str(qual.get("quality_flag") or "empty")
+            if clean_only and q_flag != "clean":
+                if skip_noisy and q_flag in {"noisy_sfx", "repetitive", "empty"}:
+                    statuses[item_id] = {"status": "skipped", "resolution": "not-speech"}
+                    skipped_noisy += 1
+                    updated += 1
+                    touched_ids.append(item_id)
+                continue
+
+            # 逐条做邻居碰撞检测与边界夹紧，不再因为整簇边缘沾到一句而整簇丢弃
+            added_here: list[SubtitleCue] = []
+            for rc in raw_cues:
+                txt = " ".join(str(rc.get("text") or "").split())
+                if not txt:
+                    continue
+                s = float(rc.get("start") or 0.0)
+                e = float(rc.get("end") or (s + 0.2))
+                if e <= s:
+                    e = s + 0.2
+                clamped = _clamp_cue_to_neighbors(existing, SubtitleCue(s, e, txt))
+                if clamped is not None:
+                    added_here.append(clamped)
+                    existing = _unique_sorted_cues([*existing, clamped])
+            if added_here:
+                statuses[item_id] = {"status": "done", "resolution": "kept"}
+                adopted += len(added_here)
+                updated += 1
+                cues_changed = True
+                touched_ids.append(item_id)
+            else:
+                # 已完全被现有字幕覆盖：直接消项为 filled，不再留在待核里
+                statuses[item_id] = {"status": "done", "resolution": "filled"}
+                skipped_overlap += 1
+                updated += 1
+                touched_ids.append(item_id)
+
+    elif action == "sync":
+        miss_kinds = {"coverage", "missed", "ensemble"}
+        for item in items:
+            item_id = str(item.get("id") or "")
+            if not item_id:
+                continue
+            if id_filter is not None and item_id not in id_filter:
+                continue
+            if str(item.get("kind") or "") not in miss_kinds:
+                continue
+            cur = statuses.get(item_id)
+            if isinstance(cur, dict) and str(cur.get("status") or "pending") != "pending":
+                continue
+            it_s = float(item.get("start", 0.0) or 0.0)
+            it_e = float(item.get("end", 0.0) or 0.0)
+            if any(c.end > it_s + 0.05 and c.start < it_e - 0.05 for c in existing):
+                statuses[item_id] = {"status": "done", "resolution": "filled"}
+                updated += 1
+                touched_ids.append(item_id)
+
+    elif action in {"mark", "skip"}:
+        target_status = "skipped" if action == "skip" else (status if status in VALID_STATUSES else "done")
+        target_res = "skipped" if action == "skip" else (resolution or ("checked" if target_status == "done" else ""))
+        for item in items:
+            item_id = str(item.get("id") or "")
+            if not item_id:
+                continue
+            if id_filter is not None and item_id not in id_filter:
+                continue
+            if target_status == "pending":
+                if item_id in statuses:
+                    statuses.pop(item_id, None)
+                    updated += 1
+                    touched_ids.append(item_id)
+            else:
+                statuses[item_id] = {"status": target_status, "resolution": target_res}
+                updated += 1
+                touched_ids.append(item_id)
+    else:
+        return (
+            _result(existing, f"⚠️ 不支持的批量质检动作：{action}", ok=False, payload=qa_payload or empty_audit_payload()),
+            {"updated": 0, "adopted": 0, "skipped_noisy": 0, "skipped_overlap": 0},
+        )
+
+    if updated == 0:
+        return (
+            _result(existing, "没有需要更新的质检项。", ok=True, changed=False, payload=qa_payload or empty_audit_payload()),
+            {"updated": 0, "adopted": 0, "skipped_noisy": 0, "skipped_overlap": 0, "ids": []},
+        )
+
+    media_name = str(payload.get("media") or (Path(media_file).name if media_file else ""))
+    revision = int(payload.get("revision") or 0) + 1
+    msg = (
+        f"🧩 批量采纳 {adopted} 条补漏，共更新 {updated} 条质检项"
+        if action == "adopt"
+        else f"✅ 批量更新 {updated} 条质检项"
+    )
+    new_payload = make_audit_payload(
+        media_name,
+        items,
+        statuses,
+        len(existing),
+        payload.get("hidden_missed") or 0,
+        revision,
+        {"id": "", "action": f"batch_{action}", "seq": revision, "auto_advance": False, "message": msg},
+        engine=payload.get("engine") or "",
+        phase=payload.get("phase") or "done",
+        scanned=payload.get("scanned") or {},
+        transcribed_at=payload.get("transcribed_at") or 0.0,
+    )
+    if media_file:
+        write_audit_payload(media_file, new_payload)
+
+    return (
+        _result(existing, msg, ok=True, changed=cues_changed, payload=new_payload, previous=previous, sync=cues_changed),
+        {
+            "updated": updated,
+            "adopted": adopted,
+            "skipped_noisy": skipped_noisy,
+            "skipped_overlap": skipped_overlap,
+            "ids": touched_ids,
+        },
     )
 
 

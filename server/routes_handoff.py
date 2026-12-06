@@ -13,6 +13,8 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from core import handoff as handoff_store
+from core import qa as qa_core
+from core.audit import load_audit_payload
 
 from .deps import get_session, media_path, note_actor_activity
 from .security import require_token
@@ -30,6 +32,33 @@ class HandoffAddRequest(BaseModel):
     vocals_dbfs: float | None = None
 
 
+class HandoffBatchAddRequest(BaseModel):
+    items: list[HandoffAddRequest] = Field(default_factory=list)
+
+
+def _reconcile_qa_for_handoff(session: Session, mpath: str, start: float, end: float) -> int:
+    """登记人耳交接后，联动将时间重叠的 pending 质检项标为 skipped (handoff)。"""
+    try:
+        kind = str((session.review_source or {}).get("kind") or "")
+        if kind in {"import", "draft"}:
+            return 0
+        cur_qa = session.qa_payload or load_audit_payload(mpath)
+        new_qa, updated = qa_core.reconcile_qa_range(
+            cur_qa,
+            mpath,
+            start,
+            end,
+            status="skipped",
+            resolution="handoff",
+            cue_count=len(session.review_cues),
+        )
+        if updated > 0:
+            session.set_qa_payload(new_qa, bump=False)
+        return updated
+    except Exception:  # noqa: BLE001 - QA 联动绝不阻断 handoff 落盘
+        return 0
+
+
 class HandoffPatchRequest(BaseModel):
     status: str | None = None
     resolution: str | None = Field(default=None, max_length=handoff_store.MAX_RESOLUTION)
@@ -40,12 +69,52 @@ def _output_dir(request: Request) -> Path:
     return Path(getattr(request.app.state.config, "output_dir", "."))
 
 
+def _neighbor_cues(cues, start: float, end: float) -> dict[str, Any]:
+    """计算交接区间紧邻的前后字幕条号（1 基）与 MM:SS 时间点，便于在软件列表定位。"""
+    if not cues:
+        return {"prev": None, "next": None, "label": ""}
+    prev_hit = None
+    next_hit = None
+    for idx, cue in enumerate(cues, start=1):
+        if cue.end <= start + 0.05:
+            prev_hit = {
+                "i": idx,
+                "end": round(float(cue.end), 3),
+                "end_tc": handoff_store.format_clock_precise(cue.end),
+            }
+        if next_hit is None and cue.start >= end - 0.05:
+            next_hit = {
+                "i": idx,
+                "start": round(float(cue.start), 3),
+                "start_tc": handoff_store.format_clock_precise(cue.start),
+            }
+    if prev_hit and next_hit:
+        label = f"位于 #{prev_hit['i']} 与 #{next_hit['i']} 之间"
+    elif prev_hit:
+        label = f"位于 #{prev_hit['i']} 之后"
+    elif next_hit:
+        label = f"位于 #{next_hit['i']} 之前"
+    else:
+        overlapping = [
+            idx for idx, cue in enumerate(cues, start=1) if cue.start < end and cue.end > start
+        ]
+        label = f"覆盖 #{overlapping[0]}–#{overlapping[-1]}" if overlapping else ""
+    return {"prev": prev_hit, "next": next_hit, "label": label}
+
+
+def _enrich_item(item: handoff_store.HandoffItem, cues=None) -> dict[str, Any]:
+    data = item.to_dict()
+    data["between_cues"] = _neighbor_cues(cues or [], item.start, item.end)
+    return data
+
+
 def _summary(
     items: list[handoff_store.HandoffItem],
     *,
     output_dir: Path,
     mpath: str,
     status_filter: str = "all",
+    cues=None,
 ) -> dict:
     pending = sum(1 for it in items if it.status == handoff_store.STATUS_PENDING)
     resolved = sum(1 for it in items if it.status == handoff_store.STATUS_RESOLVED)
@@ -54,7 +123,7 @@ def _summary(
     else:
         shown = items
     return {
-        "items": [it.to_dict() for it in shown],
+        "items": [_enrich_item(it, cues) for it in shown],
         "total": len(items),
         "shown": len(shown),
         "pending": pending,
@@ -76,7 +145,13 @@ def list_handoffs(
     out_dir = _output_dir(request)
     mpath = media_path(request, session)
     items = handoff_store.load_handoffs(out_dir, mpath)
-    return _summary(items, output_dir=out_dir, mpath=mpath, status_filter=status_key)
+    return _summary(
+        items,
+        output_dir=out_dir,
+        mpath=mpath,
+        status_filter=status_key,
+        cues=session.review_cues,
+    )
 
 
 @router.post("/api/handoff", status_code=201)
@@ -100,16 +175,67 @@ def create_handoff(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    qa_synced = _reconcile_qa_for_handoff(session, mpath, item.start, item.end)
     session.bump("qa")
     note_actor_activity(
         request,
         session,
-        f"登记人耳交接 {item.start:.1f}s–{item.end:.1f}s",
+        f"登记人耳交接 {handoff_store.format_clock(item.start)}–{handoff_store.format_clock(item.end)}",
         focus_time=item.start,
     )
     return {
-        "item": item.to_dict(),
-        **_summary(items, output_dir=out_dir, mpath=mpath),
+        "item": _enrich_item(item, session.review_cues),
+        "qa_synced": qa_synced,
+        **_summary(items, output_dir=out_dir, mpath=mpath, cues=session.review_cues),
+    }
+
+
+@router.post("/api/handoff/batch", status_code=201)
+def create_handoffs_batch(
+    payload: HandoffBatchAddRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """批量登记人耳交接记录（避免在 shell 循环里反复发起 HTTP 与编码踩坑）。"""
+    out_dir = _output_dir(request)
+    mpath = media_path(request, session)
+    if not payload.items:
+        items = handoff_store.load_handoffs(out_dir, mpath)
+        return {
+            "added": 0,
+            "qa_synced": 0,
+            **_summary(items, output_dir=out_dir, mpath=mpath, cues=session.review_cues),
+        }
+    added_items: list[handoff_store.HandoffItem] = []
+    qa_synced_total = 0
+    all_items: list[handoff_store.HandoffItem] = []
+    for entry in payload.items:
+        try:
+            item, all_items = handoff_store.add_handoff(
+                out_dir,
+                mpath,
+                start=entry.start,
+                end=entry.end,
+                reason=entry.reason,
+                tried_attempts=entry.tried_attempts,
+                raw_dbfs=entry.raw_dbfs,
+                vocals_dbfs=entry.vocals_dbfs,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        added_items.append(item)
+        qa_synced_total += _reconcile_qa_for_handoff(session, mpath, item.start, item.end)
+    session.bump("qa")
+    note_actor_activity(
+        request,
+        session,
+        f"批量登记人耳交接（{len(added_items)} 处）",
+        focus_time=added_items[0].start if added_items else None,
+    )
+    return {
+        "added": len(added_items),
+        "qa_synced": qa_synced_total,
+        **_summary(all_items, output_dir=out_dir, mpath=mpath, cues=session.review_cues),
     }
 
 
@@ -143,8 +269,8 @@ def patch_handoff(
         focus_time=updated.start,
     )
     return {
-        "item": updated.to_dict(),
-        **_summary(items, output_dir=out_dir, mpath=mpath),
+        "item": _enrich_item(updated, session.review_cues),
+        **_summary(items, output_dir=out_dir, mpath=mpath, cues=session.review_cues),
     }
 
 
@@ -164,7 +290,7 @@ def remove_handoff(
     return {
         "removed": True,
         "id": item_id,
-        **_summary(items, output_dir=out_dir, mpath=mpath),
+        **_summary(items, output_dir=out_dir, mpath=mpath, cues=session.review_cues),
     }
 
 
@@ -189,5 +315,5 @@ def clear_handoff_queue(
     return {
         "removed": removed,
         "only_resolved": bool(only_resolved),
-        **_summary(items, output_dir=out_dir, mpath=mpath),
+        **_summary(items, output_dir=out_dir, mpath=mpath, cues=session.review_cues),
     }

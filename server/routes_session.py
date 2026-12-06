@@ -14,6 +14,7 @@ from core.audit import load_audit_payload
 from core.sensitive import MODE_SENSITIVE, normalize_mode
 
 from .deps import get_session, note_actor_activity
+from .routes_ai import active_local_batch
 from .security import require_token
 from .sessions import Session
 
@@ -70,20 +71,73 @@ def workspace_status(request: Request, session: Session = Depends(get_session)) 
             "percent": active.percent,
             "stage": active.stage,
         }
+    local_batch = active_local_batch(request.app)
+    if active_job is None and local_batch is not None:
+        active_job = {
+            "id": local_batch.get("id", ""),
+            "kind": local_batch.get("kind", "local_batch"),
+            "status": local_batch.get("status", "running"),
+            "percent": local_batch.get("percent", 0),
+            "stage": local_batch.get("stage", ""),
+        }
     revs = session.revisions()
+    cues = session.review_cues
+    total_cues = len(cues)
+    translations_summary: dict[str, dict] = {}
+    for lang, track in (session.translations or {}).items():
+        aligned = len(track.texts) == total_cues
+        missing_idx: list[int] = []
+        stale_idx: list[int] = []
+        translated_cnt = 0
+        if aligned:
+            for pos, cue in enumerate(cues):
+                tr = (track.texts[pos] or "").strip()
+                if not tr:
+                    missing_idx.append(pos + 1)
+                else:
+                    translated_cnt += 1
+                    base_t = track.base[pos] if pos < len(track.base) else ""
+                    if base_t != cue.text:
+                        stale_idx.append(pos + 1)
+        translations_summary[lang] = {
+            "total": total_cues,
+            "aligned": aligned,
+            "translated": translated_cnt,
+            "missing": len(missing_idx) if aligned else total_cues,
+            "stale": len(stale_idx),
+            "missing_indices": missing_idx[:100],
+            "stale_indices": stale_idx[:100],
+        }
+    last_anom = getattr(session, "_last_anomaly_scan", None)
+    last_anom_summary = (
+        {
+            "revision": last_anom.get("revision"),
+            "current": last_anom.get("revision") == revs["workspace"],
+            "range": last_anom.get("range"),
+            "count": last_anom.get("count", 0),
+            "indices": list(last_anom.get("indices") or [])[:100],
+            "updated_at": last_anom.get("updated_at"),
+        }
+        if isinstance(last_anom, dict)
+        else None
+    )
     return {
         "session_id": session.id,
         "media_id": session.media_id,
         "workspace_revision": revs["workspace"],
         "revisions": revs,
-        "cue_count": len(session.review_cues),
+        "cue_count": total_cues,
+        "alt_cue_count": len(session.alt_review.cues) if session.alt_review else 0,
         "can_undo": session.can_undo,
         "can_redo": session.can_redo,
         "undo_label": session.undo_label(),
         "redo_label": session.redo_label(),
         "mode": session.mode,
         "sensitive": session.mode == MODE_SENSITIVE,
+        "translations": translations_summary,
+        "last_anomaly_scan": last_anom_summary,
         "active_job": active_job,
+        "active_local_batch": local_batch,
         "agent_activity": dict(session.agent_activity) if session.agent_activity else None,
     }
 

@@ -14,7 +14,9 @@ M1 只做「提案 → 双栏 diff → 应用」这一层，**不调用任何模
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
+import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -28,9 +30,11 @@ from core import ai_local_batch
 from core import ai_local_model
 from core import ai_polish
 from core import ai_proposal as proposals
+from core import ai_trace
 from core import ai_translate
 from core import ai_translate_cue
 from core import ai_vision
+from core.dual_scope import format_clock
 from core import evidence_frames
 from core import glossary as glossary_store
 from core.i18n import merge_translation_texts
@@ -103,12 +107,16 @@ class LocalBatchRequest(BaseModel):
     from_index: int = 1
     to_index: int | None = None
     indices: list[int] | None = None
+    only_missing: bool = False
+    only_stale: bool = False
+    from_anomalies: bool = False
     batch_size: int = ai_local_batch.DEFAULT_BATCH_SIZE
     context: int | None = None
     dual: bool = False
     hint: str = Field(default="", max_length=ai_arbitrate.MAX_HINT_CHARS)
     save_proposal: bool = True
     auto_apply: bool = False
+    save_partial_on_cancel: bool = True
     checkpoint_label: str = ""
     base_url: str = ""
     model: str = ""
@@ -445,13 +453,105 @@ def _media_duration_hint(request: Request, session: Session) -> float | None:
     return None
 
 
+_LOCAL_BATCH_INIT_LOCK = threading.Lock()
+
+
+def _local_batch_runtime(app) -> tuple[threading.Lock, dict]:
+    """每个 FastAPI app 实例独立的本地批处理互斥锁与实时进度快照。"""
+    lock = getattr(app.state, "_local_batch_lock", None)
+    state = getattr(app.state, "_local_batch_state", None)
+    if lock is not None and state is not None:
+        return lock, state
+    with _LOCAL_BATCH_INIT_LOCK:
+        lock = getattr(app.state, "_local_batch_lock", None)
+        state = getattr(app.state, "_local_batch_state", None)
+        if lock is None:
+            lock = threading.Lock()
+            app.state._local_batch_lock = lock
+        if state is None:
+            state = {}
+            app.state._local_batch_state = state
+        return lock, state
+
+
+def active_local_batch(app) -> dict | None:
+    """供 `/api/workspace/status` 查询当前是否有本地批处理在运行。"""
+    _lock, state = _local_batch_runtime(app)
+    current = state.get("active")
+    if not isinstance(current, dict):
+        return None
+    out = dict(current)
+    started_at = out.get("started_at")
+    if isinstance(started_at, (int, float)):
+        out["elapsed_s"] = round(max(0.0, time.time() - started_at), 1)
+    return out
+
+
+def _release_idle_asr(request: Request, reason: str) -> list[str]:
+    """进入本地 LM Studio 推理前立即释放处于空闲倒计时的 ASR 权重，减少统一内存换页。"""
+    jobs = getattr(request.app.state, "jobs", None)
+    idle = getattr(jobs, "idle", None)
+    if idle is None or not hasattr(idle, "release_now"):
+        return []
+    try:
+        return list(idle.release_now(reason))
+    except Exception:  # noqa: BLE001 - 释放失败不阻断本地模型调用
+        return []
+
+
+def _make_trace_recorder(request: Request, session: Session | None) -> ai_trace.LocalTraceRecorder:
+    out_dir = _output_dir(request)
+    if not getattr(request.app.state, "_traces_pruned", False):
+        request.app.state._traces_pruned = True
+        ai_trace.prune_old_traces(out_dir)
+    stem = _media_stem(request, session) if session is not None else "session"
+    actor = (request.headers.get("x-kikusub-actor") or "gui").strip().lower() or "gui"
+    return ai_trace.LocalTraceRecorder(out_dir, media_stem=stem, actor=actor)
+
+
+def cancel_active_local_batch(app) -> dict:
+    """触发当前正在运行的本地短批取消令牌，返回当前进度快照。"""
+    _lock, state = _local_batch_runtime(app)
+    cancel_ev = state.get("cancel")
+    current = active_local_batch(app)
+    if cancel_ev is None or current is None:
+        return {"cancelled": False, "reason": "no_active_batch", "active": None}
+    cancel_ev.set()
+    if isinstance(state.get("active"), dict):
+        state["active"] = {**state["active"], "status": "cancelling"}
+    return {
+        "cancelled": True,
+        "id": current.get("id"),
+        "kind": current.get("kind"),
+        "stage": current.get("stage"),
+        "done_batches": current.get("done_batches", 0),
+        "total_batches": current.get("total_batches", 0),
+        "elapsed_s": current.get("elapsed_s", 0.0),
+    }
+
+
+@router.post("/api/ai/local-batch/cancel")
+def local_batch_cancel(request: Request) -> dict:
+    """协作取消当前正在运行的本地短批任务（会在当前批完成后安全停下并保存已完成批次）。"""
+    request.state.diag_op = "local_batch.cancel"
+    res = cancel_active_local_batch(request.app)
+    request.state.diag_metrics = {"cancelled": bool(res.get("cancelled")), "kind": res.get("kind")}
+    return res
+
+
+@router.get("/api/ai/local-traces")
+def list_local_traces(request: Request, limit: int = 30) -> dict:
+    """只返回本地 LM Studio 留痕的目录与统计元数据（零台词正文），供用户定位回放页。"""
+    return ai_trace.list_trace_sessions(_output_dir(request), limit=limit)
+
+
 @router.get("/api/ai/local-model/status")
 def local_model_status(
     request: Request,
     base_url: str = "",
     model: str = "",
 ) -> dict:
-    """只读探测本机 LM Studio 的模型与 context；远程地址返回 not_local。"""
+    """只读探测本机 LM Studio 的模型、context 与视觉能力；远程地址返回 not_local。"""
     settings = _ai_settings(request)
     resolved_url, resolved_model = _local_lm_target(
         settings, base_url=base_url, model=model
@@ -461,7 +561,7 @@ def local_model_status(
 
 @router.post("/api/ai/local-model/load")
 def local_model_load(payload: LocalModelLoadRequest, request: Request) -> dict:
-    """按档位卸载并重载本机 LM Studio 模型；不参与单句判定请求。"""
+    """按档位卸载并重载本机 LM Studio 模型；加载前先释放空闲 ASR 权重腾出显存。"""
     if payload.context not in ai_local_model.CONTEXT_CHOICES:
         raise HTTPException(
             status_code=422,
@@ -471,8 +571,12 @@ def local_model_load(payload: LocalModelLoadRequest, request: Request) -> dict:
     resolved_url, resolved_model = _local_lm_target(
         settings, base_url=payload.base_url, model=payload.model
     )
+    released_asr = _release_idle_asr(request, "加载本地大模型前让出显存")
     try:
-        return ai_local_model.load(resolved_url, resolved_model, payload.context)
+        result = ai_local_model.load(resolved_url, resolved_model, payload.context)
+        if released_asr:
+            result = {**result, "released_asr": released_asr}
+        return result
     except ai_local_model.LocalModelError as exc:
         raise HTTPException(status_code=422, detail=exc.args[0]) from exc
 
@@ -527,10 +631,22 @@ def local_vision_check(
     except ai_client.AiError as exc:
         raise HTTPException(status_code=422, detail=exc.message) from exc
 
+    # 先探测视觉能力，避免对纯文本模型抽帧后盲撞 LM Studio 400
+    lm_status = ai_local_model.status(resolved_url, resolved_model)
+    if lm_status.get("available") and lm_status.get("vision") is False:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"当前本地模型 {resolved_model} 不支持视觉输入（缺少 mmproj 视觉头）。"
+                "请换用带 mmproj 的多模态模型，或改走音频 dBFS + VAD + 双引擎降级路径。"
+            ),
+        )
+
+    _release_idle_asr(request, "本地视觉分析前让出显存")
+
     if payload.ensure_context:
         try:
-            st = ai_local_model.status(resolved_url, resolved_model)
-            if st.get("available") and not st.get("loaded"):
+            if lm_status.get("available") and not lm_status.get("loaded"):
                 ai_local_model.load(resolved_url, resolved_model, ai_local_model.DEFAULT_CONTEXT)
         except ai_local_model.LocalModelError as exc:
             raise HTTPException(status_code=424, detail=exc.args[0]) from exc
@@ -556,6 +672,8 @@ def local_vision_check(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     is_sensitive = session.mode == sensitive_mode.MODE_SENSITIVE
+    range_tc = f"{format_clock(start)}–{format_clock(end)}"
+    recorder = _make_trace_recorder(request, session)
     try:
         result = ai_vision.analyze_frames(
             config,
@@ -568,6 +686,10 @@ def local_vision_check(
             sensitive=is_sensitive,
             allow_remote=False,
             max_edge=max_edge,
+            on_exchange=recorder.make_hook(
+                kind="vision",
+                extra={"range_tc": range_tc, "question_kind": question_kind},
+            ),
         )
     except ai_client.AiError as exc:
         raise HTTPException(
@@ -580,19 +702,30 @@ def local_vision_check(
     note_actor_activity(
         request,
         session,
-        f"本地视觉分析 {start:.1f}–{end:.1f}s（{question_kind}）",
+        f"本地视觉分析 {range_tc}（{question_kind}）",
         focus_time=start,
     )
+    request.state.diag_op = "local_vision"
+    request.state.diag_params = {"range_tc": range_tc, "frames": len(timestamps), "question_kind": question_kind}
+    request.state.diag_metrics = {
+        "mouth_moving": result.get("mouth_moving"),
+        "speech_likely": result.get("speech_likely"),
+        "confidence": result.get("confidence"),
+    }
     return {
         **result,
         "question_kind": question_kind,
         "start": round(start, 3),
         "end": round(end, 3),
+        "start_tc": format_clock(start),
+        "end_tc": format_clock(end),
+        "range_tc": range_tc,
         "frames": len(timestamps),
         "timestamps": timestamps,
         "grid": {"cols": cols, "rows": rows},
         "sensitive": is_sensitive,
         "model": config.model,
+        "trace_html": str(recorder.html_path),
         "elapsed_ms": int((time.perf_counter() - started) * 1000),
     }
 
@@ -661,6 +794,106 @@ def local_batch_run(
     except ai_client.AiError as exc:
         raise HTTPException(status_code=422, detail=exc.message) from exc
 
+    batch_lock, batch_state = _local_batch_runtime(request.app)
+    if not batch_lock.acquire(blocking=False):
+        cur = active_local_batch(request.app) or {}
+        stage_desc = cur.get("stage") or cur.get("kind") or "local-batch"
+        elapsed_s = cur.get("elapsed_s")
+        elapsed_note = f"，已运行 {elapsed_s:.0f}s" if isinstance(elapsed_s, (int, float)) else ""
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"已有本地批处理任务正在进行中（{stage_desc}{elapsed_note}），"
+                "请等待其完成或用 kikusub status --json 查看进度，切勿重复并发启动。"
+            ),
+        )
+
+    cancel_ev = threading.Event()
+    batch_id = f"lb-{uuid.uuid4().hex[:8]}"
+    batch_state["cancel"] = cancel_ev
+    batch_state["active"] = {
+        "id": batch_id,
+        "kind": f"local_{kind}",
+        "status": "running",
+        "percent": 0,
+        "stage": f"准备本地 {kind}…",
+        "started_at": time.time(),
+    }
+
+    def _on_progress(done: int, total_batches: int, stage: str) -> None:
+        pct = int(round((done / max(1, total_batches)) * 100)) if total_batches > 0 else 0
+        batch_state["active"] = {
+            **batch_state.get("active", {}),
+            "percent": min(99, max(0, pct)),
+            "stage": stage,
+            "done_batches": done,
+            "total_batches": total_batches,
+        }
+        note_actor_activity(request, session, stage)
+
+    recorder = _make_trace_recorder(request, session)
+    trace_hook = recorder.make_hook(kind=kind)
+    request.state.diag_op = f"local_batch.{kind}"
+    request.state.diag_params = {
+        "from": payload.from_index,
+        "to": payload.to_index,
+        "batch_size": payload.batch_size,
+        "context": payload.context,
+        "dual": bool(payload.dual),
+        "apply": bool(payload.auto_apply),
+        "only_missing": bool(payload.only_missing),
+        "only_stale": bool(payload.only_stale),
+        "from_anomalies": bool(payload.from_anomalies),
+        "indices_count": len(payload.indices or []),
+        "incremental": bool(payload.indices or payload.only_missing or payload.only_stale or payload.from_anomalies),
+    }
+
+    try:
+        _release_idle_asr(request, f"本地短批 {kind} 前让出显存")
+        result = _execute_local_batch(
+            payload=payload,
+            kind=kind,
+            request=request,
+            session=session,
+            config=config,
+            is_sensitive=is_sensitive,
+            recorder=recorder,
+            trace_hook=trace_hook,
+            on_progress=_on_progress,
+            cancel_ev=cancel_ev,
+        )
+        request.state.diag_metrics = {
+            "batch_count": result.get("batch_count", 0),
+            "completed_batches": result.get("completed_batches", result.get("batch_count", 0)),
+            "total_items": result.get("total_items", 0),
+            "changed": result.get("changed", 0),
+            "applied": bool(result.get("applied")),
+            "cancelled": bool(result.get("cancelled")),
+            "skipped": bool(result.get("skipped")),
+            "reloaded": bool(result.get("reloaded")),
+            "context_length": result.get("context_length"),
+        }
+        return result
+    finally:
+        batch_state.pop("active", None)
+        batch_state.pop("cancel", None)
+        batch_lock.release()
+
+
+def _execute_local_batch(
+    *,
+    payload: LocalBatchRequest,
+    kind: str,
+    request: Request,
+    session: Session,
+    config: ai_client.AiConfig,
+    is_sensitive: bool,
+    recorder: ai_trace.LocalTraceRecorder,
+    trace_hook,
+    on_progress,
+    cancel_ev: threading.Event | None = None,
+) -> dict:
+    cues = session.review_cues
     all_texts = [cue.text for cue in cues]
     total = len(all_texts)
     alt_cues = list(session.alt_review.cues) if session.alt_review else None
@@ -675,6 +908,8 @@ def local_batch_run(
     ]
 
     started = time.perf_counter()
+
+    allow_partial = bool(payload.save_partial_on_cancel)
 
     if kind == "arbitrate":
         if payload.indices:
@@ -700,7 +935,29 @@ def local_batch_run(
                 b_refs=b_refs,
                 hint=(payload.hint or "").strip(),
                 context=payload.context,
+                cancel=cancel_ev,
+                allow_partial=allow_partial,
+                on_exchange=trace_hook,
+                on_progress=on_progress,
             )
+        except ai_client.AiCancelled:
+            return {
+                "kind": "arbitrate",
+                "sensitive": is_sensitive,
+                "redacted": is_sensitive,
+                "model": config.model,
+                "applied": False,
+                "cancelled": True,
+                "completed_batches": 0,
+                "batch_count": len(target_indices),
+                "total_items": 0,
+                "changed": 0,
+                "changed_indices": [],
+                "items": [],
+                "warnings": ["本地仲裁在完成任何条目之前已取消"],
+                "trace_html": str(recorder.html_path),
+                "elapsed_ms": int((time.perf_counter() - started) * 1000),
+            }
         except ai_client.AiError as exc:
             raise HTTPException(status_code=502, detail=exc.message) from exc
 
@@ -713,7 +970,8 @@ def local_batch_run(
                 SubtitleCue(start=c.start, end=c.end, text=updates.get(pos, c.text))
                 for pos, c in enumerate(cues)
             ]
-            apply_label = f"本地 AI 仲裁（{len(updates)} 处）"
+            cancel_tag = "，已中断保留" if stats.get("cancelled") else ""
+            apply_label = f"本地 AI 仲裁（{len(updates)} 处{cancel_tag}）"
             session.replace_review(new_cues, label=apply_label)
             note_actor_activity(
                 request,
@@ -742,6 +1000,7 @@ def local_batch_run(
             "model": config.model,
             "applied": applied,
             "warnings": warnings,
+            "trace_html": str(recorder.html_path),
             "items": out_items,
             **stats,
             "elapsed_ms": int((time.perf_counter() - started) * 1000),
@@ -762,9 +1021,38 @@ def local_batch_run(
                 context=payload.context,
                 cue_span=cue_span,
                 prior_context=prior_context,
+                cancel=cancel_ev,
+                allow_partial=allow_partial,
+                on_exchange=trace_hook,
+                on_progress=on_progress,
             )
+        except ai_client.AiCancelled:
+            return {
+                "kind": "anomaly_scan",
+                "sensitive": is_sensitive,
+                "redacted": is_sensitive,
+                "model": config.model,
+                "range": {"from": first, "to": last},
+                "anomalies": [],
+                "anomaly_indices": [],
+                "cancelled": True,
+                "completed_batches": 0,
+                "warnings": ["本地异常巡检已取消"],
+                "trace_html": str(recorder.html_path),
+                "elapsed_ms": int((time.perf_counter() - started) * 1000),
+            }
         except ai_client.AiError as exc:
             raise HTTPException(status_code=502, detail=exc.message) from exc
+        anomaly_indices = [int(a["i"]) for a in anomalies]
+        # 在会话上缓存零正文异常索引，供 status 读取与 polish --from-anomalies 复用（避免重复跑巡检）
+        session._last_anomaly_scan = {
+            "revision": session.workspace_revision,
+            "range": {"from": first, "to": last},
+            "count": len(anomalies),
+            "indices": anomaly_indices,
+            "anomalies": anomalies,
+            "updated_at": round(time.time(), 3),
+        }
         note_actor_activity(
             request,
             session,
@@ -777,13 +1065,72 @@ def local_batch_run(
             "redacted": is_sensitive,
             "model": config.model,
             "range": {"from": first, "to": last},
+            "total_anomalies": len(anomalies),
+            "anomaly_indices": anomaly_indices,
             "anomalies": anomalies,
             "warnings": warnings,
+            "trace_html": str(recorder.html_path),
             **stats,
             "elapsed_ms": int((time.perf_counter() - started) * 1000),
         }
 
     if kind == "polish":
+        polish_targets: list[int] | None = None
+        if payload.indices:
+            polish_targets = []
+            for raw_i in payload.indices:
+                idx = int(raw_i)
+                if not 1 <= idx <= total:
+                    raise HTTPException(
+                        status_code=422, detail=f"条号 #{idx} 越界（共 {total} 条）"
+                    )
+                if first <= idx <= last and idx not in polish_targets:
+                    polish_targets.append(idx)
+        elif payload.from_anomalies:
+            cached = getattr(session, "_last_anomaly_scan", None)
+            if not isinstance(cached, dict) or not cached.get("indices"):
+                return {
+                    "kind": "polish",
+                    "sensitive": is_sensitive,
+                    "redacted": is_sensitive,
+                    "model": config.model,
+                    "range": {"from": first, "to": last},
+                    "skipped": True,
+                    "reason": "no_cached_anomalies",
+                    "applied": False,
+                    "applied_changed": 0,
+                    "total_items": 0,
+                    "changed": 0,
+                    "changed_indices": [],
+                    "batch_count": 0,
+                    "warnings": ["没有缓存的异常巡检条号，已跳过"],
+                    "trace_html": str(recorder.html_path),
+                    "elapsed_ms": int((time.perf_counter() - started) * 1000),
+                }
+            polish_targets = sorted(
+                {int(i) for i in cached["indices"] if first <= int(i) <= last}
+            )
+
+        if polish_targets is not None and not polish_targets:
+            return {
+                "kind": "polish",
+                "sensitive": is_sensitive,
+                "redacted": is_sensitive,
+                "model": config.model,
+                "range": {"from": first, "to": last},
+                "skipped": True,
+                "reason": "empty_target_indices",
+                "applied": False,
+                "applied_changed": 0,
+                "total_items": 0,
+                "changed": 0,
+                "changed_indices": [],
+                "batch_count": 0,
+                "warnings": [],
+                "trace_html": str(recorder.html_path),
+                "elapsed_ms": int((time.perf_counter() - started) * 1000),
+            }
+
         texts_b = [cue.text for cue in alt_cues] if (payload.dual and alt_cues) else None
         try:
             proposal, warnings, stats = ai_local_batch.run_local_polish(
@@ -793,11 +1140,34 @@ def local_batch_run(
                 batch_size=payload.batch_size,
                 context=payload.context,
                 cue_span=cue_span,
+                target_indices=polish_targets,
                 prior_context=prior_context,
                 glossary=glossary_entries,
                 b_refs=b_refs if payload.dual else None,
                 texts_b=texts_b,
+                cancel=cancel_ev,
+                allow_partial=allow_partial,
+                on_exchange=trace_hook,
+                on_progress=on_progress,
             )
+        except ai_client.AiCancelled:
+            return {
+                "kind": "polish",
+                "sensitive": is_sensitive,
+                "redacted": is_sensitive,
+                "model": config.model,
+                "range": {"from": first, "to": last},
+                "applied": False,
+                "applied_changed": 0,
+                "cancelled": True,
+                "completed_batches": 0,
+                "total_items": 0,
+                "changed": 0,
+                "changed_indices": [],
+                "warnings": ["本地润色在完成第 1 批前已取消"],
+                "trace_html": str(recorder.html_path),
+                "elapsed_ms": int((time.perf_counter() - started) * 1000),
+            }
         except ai_client.AiError as exc:
             raise HTTPException(status_code=502, detail=exc.message) from exc
 
@@ -812,6 +1182,7 @@ def local_batch_run(
         applied = False
         applied_changed = 0
         if payload.auto_apply and stats["changed"] > 0:
+            cancel_tag = "，已中断保留" if stats.get("cancelled") else ""
             cp_label = (
                 payload.checkpoint_label or f"本地短批润色前（第 {first}–{last} 条）"
             ).strip()[:120]
@@ -823,9 +1194,9 @@ def local_batch_run(
             )
             if applied_changed > 0:
                 apply_label = (
-                    f"本地短批润色（第 {first}–{last} 条，{applied_changed} 处）"
+                    f"本地短批润色（第 {first}–{last} 条，{applied_changed} 处{cancel_tag}）"
                     if cue_span is not None
-                    else f"本地短批润色（{applied_changed} 处）"
+                    else f"本地短批润色（{applied_changed} 处{cancel_tag}）"
                 )
                 session.replace_review(new_cues, label=apply_label)
                 note_actor_activity(
@@ -854,6 +1225,7 @@ def local_batch_run(
             "applied": applied,
             "applied_changed": applied_changed,
             "warnings": warnings,
+            "trace_html": str(recorder.html_path),
             **stats,
             "elapsed_ms": int((time.perf_counter() - started) * 1000),
         }
@@ -863,11 +1235,64 @@ def local_batch_run(
     if not dst_lang:
         raise HTTPException(status_code=422, detail="本地短批翻译必须指定目标语种 dst_lang")
     existing_track = session.translations.get(dst_lang)
+    track_aligned = existing_track is not None and len(existing_track.texts) == total
+    existing_scope_texts = (
+        list(existing_track.texts[first - 1 : last]) if track_aligned else None
+    )
+
+    translate_targets: list[int] | None = None
+    if payload.indices:
+        translate_targets = []
+        for raw_i in payload.indices:
+            idx = int(raw_i)
+            if not 1 <= idx <= total:
+                raise HTTPException(
+                    status_code=422, detail=f"条号 #{idx} 越界（共 {total} 条）"
+                )
+            if first <= idx <= last and idx not in translate_targets:
+                translate_targets.append(idx)
+    elif payload.only_missing or payload.only_stale:
+        translate_targets = []
+        for idx in range(first, last + 1):
+            pos = idx - 1
+            if not track_aligned:
+                if payload.only_missing:
+                    translate_targets.append(idx)
+                continue
+            cur_tr = (existing_track.texts[pos] or "").strip()
+            is_missing = not cur_tr
+            base_text = existing_track.base[pos] if pos < len(existing_track.base) else ""
+            is_stale = bool(cur_tr) and (base_text != all_texts[pos])
+            if (payload.only_missing and is_missing) or (payload.only_stale and is_stale):
+                translate_targets.append(idx)
+
+    if translate_targets is not None and not translate_targets:
+        return {
+            "kind": "translate",
+            "lang": dst_lang,
+            "sensitive": is_sensitive,
+            "redacted": is_sensitive,
+            "model": config.model,
+            "range": {"from": first, "to": last},
+            "skipped": True,
+            "reason": "all_up_to_date",
+            "applied": False,
+            "applied_changed": 0,
+            "incremental": True,
+            "batch_count": 0,
+            "total_items": 0,
+            "changed": 0,
+            "changed_indices": [],
+            "warnings": [],
+            "trace_html": str(recorder.html_path),
+            "elapsed_ms": int((time.perf_counter() - started) * 1000),
+        }
+
     prior_pairs: list[dict[str, str]] = []
     for pos in range(max(0, first - 1 - ai_local_batch.ROLLING_CONTEXT_CUES), first - 1):
         dst_text = (
             existing_track.texts[pos]
-            if existing_track is not None and pos < len(existing_track.texts)
+            if track_aligned and pos < len(existing_track.texts)
             else ""
         )
         prior_pairs.append({"src": all_texts[pos], "dst": dst_text})
@@ -881,9 +1306,34 @@ def local_batch_run(
             batch_size=payload.batch_size,
             context=payload.context,
             cue_span=cue_span,
+            target_indices=translate_targets,
+            existing_translations=existing_scope_texts,
             prior_pairs=prior_pairs,
             glossary=glossary_entries,
+            cancel=cancel_ev,
+            allow_partial=allow_partial,
+            on_exchange=trace_hook,
+            on_progress=on_progress,
         )
+    except ai_client.AiCancelled:
+        return {
+            "kind": "translate",
+            "lang": dst_lang,
+            "sensitive": is_sensitive,
+            "redacted": is_sensitive,
+            "model": config.model,
+            "range": {"from": first, "to": last},
+            "applied": False,
+            "applied_changed": 0,
+            "cancelled": True,
+            "completed_batches": 0,
+            "total_items": 0,
+            "changed": 0,
+            "changed_indices": [],
+            "warnings": ["本地翻译在完成第 1 批前已取消"],
+            "trace_html": str(recorder.html_path),
+            "elapsed_ms": int((time.perf_counter() - started) * 1000),
+        }
     except ai_client.AiError as exc:
         raise HTTPException(status_code=502, detail=exc.message) from exc
 
@@ -898,14 +1348,17 @@ def local_batch_run(
     applied = False
     applied_changed = 0
     if payload.auto_apply and stats["changed"] > 0:
+        cancel_tag = "，已中断保留" if stats.get("cancelled") else ""
         cp_label = (
             payload.checkpoint_label
             or f"本地短批翻译前（{dst_lang} 第 {first}–{last} 条）"
         ).strip()[:120]
         session.checkpoint(cp_label, record=True)
+        changed_set = set(stats.get("changed_indices") or [])
         updates = {
             int(item["i"]) - 1: str(item.get("after") or "")
             for item in proposal.get("items") or []
+            if (not changed_set or int(item["i"]) in changed_set) and str(item.get("after") or "").strip()
         }
         track = session.translations.get(dst_lang)
         merged_texts, merged_base, changed_pos, _kept = merge_translation_texts(
@@ -917,10 +1370,11 @@ def local_batch_run(
             sync_unchanged_base=True,
         )
         applied_changed = len(changed_pos)
+        inc_tag = "增量" if stats.get("incremental") else ""
         apply_label = (
-            f"本地短批翻译 {dst_lang}（第 {first}–{last} 条，{len(updates)} 条）"
+            f"本地短批{inc_tag}翻译 {dst_lang}（第 {first}–{last} 条，{len(updates)} 条{cancel_tag}）"
             if cue_span is not None
-            else f"本地短批翻译 {dst_lang}（{len(updates)} 条）"
+            else f"本地短批{inc_tag}翻译 {dst_lang}（{len(updates)} 条{cancel_tag}）"
         )
         session.set_translation(
             TranslationTrack(
@@ -959,6 +1413,7 @@ def local_batch_run(
         "applied": applied,
         "applied_changed": applied_changed,
         "warnings": warnings,
+        "trace_html": str(recorder.html_path),
         **stats,
         "elapsed_ms": int((time.perf_counter() - started) * 1000),
     }
@@ -1211,6 +1666,14 @@ def arbitrate_cue(payload: ArbitrateRequest, request: Request) -> dict:
     # 本地推理模型（尤其 Qwen3 系）用 assistant 前缀把输出钉成 JSON；云端模型
     # 走正常 JSON 模式，避免个别网关不接受 assistant 预填。
     prefill = '{"text": "' if ai_client.is_local_url(base_url) else ""
+    trace_hook = None
+    if ai_client.is_loopback_url(base_url):
+        _release_idle_asr(request, "本地单句判定前让出显存")
+        bound_session = getattr(request.state, "session", None)
+        trace_hook = _make_trace_recorder(request, bound_session).make_hook(
+            kind="arbitrate",
+            extra={"batch_label": "GUI 单句判定"},
+        )
     started = time.perf_counter()
     try:
         data = ai_client.chat_json(
@@ -1220,6 +1683,7 @@ def arbitrate_cue(payload: ArbitrateRequest, request: Request) -> dict:
             retries=1,
             temperature=0.1,
             assistant_prefill=prefill,
+            on_exchange=trace_hook,
         )
         try:
             result = ai_arbitrate.parse_result(data)
@@ -1231,6 +1695,7 @@ def arbitrate_cue(payload: ArbitrateRequest, request: Request) -> dict:
                 retries=1,
                 temperature=0.1,
                 assistant_prefill=prefill,
+                on_exchange=trace_hook,
             )
             result = ai_arbitrate.parse_result(data)
     except ai_client.AiError as exc:

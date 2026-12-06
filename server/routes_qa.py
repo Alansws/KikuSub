@@ -42,6 +42,16 @@ class QaActionRequest(BaseModel):
     resolution: str | None = None
 
 
+class QaBatchRequest(BaseModel):
+    action: str = Field(pattern="^(adopt|sync|mark|skip)$")
+    ids: list[str] | None = None
+    status: str = "done"
+    resolution: str = ""
+    clean_only: bool = True
+    skip_noisy: bool = False
+    label: str = ""
+
+
 def _review_source(session: Session) -> dict:
     return dict(session.review_source or {})
 
@@ -97,6 +107,7 @@ def _qa_label(payload: QaActionRequest) -> str:
             "restored": "恢复",
             "deleted": "删除",
             "skipped": "跳过",
+            "handoff": "转入人耳交接",
         }.get(payload.resolution or "", "标记已核对")
         return f"质检：{resolution}"
     return "质检：更新"
@@ -182,4 +193,75 @@ def post_qa_action(
         "redo_label": session.redo_label(),
         "review_source": dict(session.review_source),
         "qa": _parse(res.qa_payload or payload_text),
+    }
+
+
+@router.post("/api/qa/batch")
+def post_qa_batch(
+    payload: QaBatchRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """批量质检动作（单步历史、敏感模式零正文友好）：支持 adopt / sync / mark / skip。"""
+    path = _media_path(request, session)
+    if _is_detached(session):
+        raise HTTPException(
+            status_code=409,
+            detail=_detached_reason(session) or "当前字幕不是转写结果，质检队列不可用",
+        )
+    payload_text = load_audit_payload(path)
+    session.set_qa_payload(payload_text)
+    session.ensure_baseline()
+
+    res, stats = qa.batch_adopt_or_mark(
+        action=payload.action,
+        review_cues=session.review_cues,
+        media_file=path,
+        qa_payload=payload_text,
+        ids=payload.ids,
+        status=payload.status,
+        resolution=payload.resolution,
+        clean_only=bool(payload.clean_only),
+        skip_noisy=bool(payload.skip_noisy),
+    )
+    session.set_qa_payload(res.qa_payload or payload_text)
+
+    if res.ok and stats.get("updated", 0) > 0:
+        default_label = {
+            "adopt": f"质检批量采纳补漏（+{stats.get('adopted', 0)} 条）",
+            "sync": f"质检状态同步（{stats.get('updated', 0)} 项）",
+            "skip": f"质检批量跳过（{stats.get('updated', 0)} 项）",
+            "mark": f"质检批量标记（{stats.get('updated', 0)} 项）",
+        }.get(payload.action, "质检批量更新")
+        label = (payload.label or default_label).strip()[:120]
+        if res.cues_changed:
+            session.replace_review(
+                res.cues,
+                label=label,
+                record=False,
+                keep_translations=True,
+            )
+        session.record(label)
+        session.bump("qa")
+        note_actor_activity(request, session, label)
+
+    qa_parsed = _parse(res.qa_payload or payload_text)
+    is_sensitive = getattr(session, "mode", "standard") == "sensitive"
+    return {
+        "ok": res.ok,
+        "action": payload.action,
+        "message": res.message,
+        "cues_changed": res.cues_changed,
+        "cue_count": len(session.review_cues),
+        "updated": stats.get("updated", 0),
+        "adopted": stats.get("adopted", 0),
+        "skipped_noisy": stats.get("skipped_noisy", 0),
+        "skipped_overlap": stats.get("skipped_overlap", 0),
+        "ids": stats.get("ids", []),
+        "counts": qa_parsed.get("counts") or {},
+        "redacted": is_sensitive,
+        "can_undo": session.can_undo,
+        "can_redo": session.can_redo,
+        "undo_label": session.undo_label(),
+        "redo_label": session.redo_label(),
     }

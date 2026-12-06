@@ -20,9 +20,25 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .dual_scope import format_clock
 from .textio import write_text_atomic
 
 log = logging.getLogger(__name__)
+
+
+def format_clock_precise(seconds: float) -> str:
+    """``588.614`` → ``09:48.614``；超过一小时 ``1:02:03.450``。"""
+    total = max(0.0, float(seconds or 0.0))
+    whole = int(total)
+    ms = int(round((total - whole) * 1000))
+    if ms >= 1000:
+        whole += 1
+        ms = 0
+    hours, rest = divmod(whole, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}.{ms:03d}"
+    return f"{minutes:02d}:{secs:02d}.{ms:03d}"
 
 HANDOFF_VERSION = 1
 STATUS_PENDING = "pending"
@@ -114,11 +130,17 @@ class HandoffItem:
     updated_at: float = field(default_factory=lambda: round(time.time(), 3))
 
     def to_dict(self) -> dict[str, Any]:
+        s0 = round(float(self.start), 3)
+        s1 = round(float(self.end), 3)
         return {
             "id": self.id,
-            "start": round(float(self.start), 3),
-            "end": round(float(self.end), 3),
-            "dur": round(max(0.0, float(self.end) - float(self.start)), 3),
+            "start": s0,
+            "end": s1,
+            "start_tc": format_clock_precise(s0),
+            "end_tc": format_clock_precise(s1),
+            "range_tc": f"{format_clock(s0)}–{format_clock(s1)}",
+            "range_tc_precise": f"{format_clock_precise(s0)}–{format_clock_precise(s1)}",
+            "dur": round(max(0.0, s1 - s0), 3),
             "reason": self.reason,
             "tried_attempts": list(self.tried_attempts),
             "raw_dbfs": self.raw_dbfs,

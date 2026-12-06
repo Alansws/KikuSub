@@ -115,8 +115,18 @@ def _loaded_context(row: dict) -> tuple[bool, int | None]:
     return True, None
 
 
+def _vision_capability(row: dict) -> bool | None:
+    """从 LM Studio `/api/v1/models` 条目读取视觉能力（无字段时返回 None）。"""
+    caps = row.get("capabilities")
+    if isinstance(caps, dict) and isinstance(caps.get("vision"), bool):
+        return caps["vision"]
+    if isinstance(row.get("vision"), bool):
+        return row["vision"]
+    return None
+
+
 def status(base_url: str, model: str) -> dict:
-    """只读探测：是否 LM Studio、模型是否已加载、当前 context。"""
+    """只读探测：是否 LM Studio、模型是否已加载、当前 context 与视觉能力。"""
     if not is_loopback(base_url):
         return {"available": False, "reason": "not_local"}
     try:
@@ -139,6 +149,7 @@ def status(base_url: str, model: str) -> dict:
         "loaded": loaded,
         "context_length": context_length,
         "max_context_length": max_context if isinstance(max_context, int) else None,
+        "vision": _vision_capability(row),
     }
 
 

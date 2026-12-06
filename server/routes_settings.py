@@ -20,6 +20,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
+from core import agent_diag
 from core import engines
 from core import forced_aligner
 from core import settings as settings_store
@@ -399,3 +400,30 @@ def diagnostics_log(request: Request, lines: int = 300) -> dict:
         "lines": len(text.splitlines()) if text else 0,
         "text": text,
     }
+
+
+@router.get("/api/diagnostics/runs")
+def diagnostics_runs(request: Request, limit: int = 20) -> dict:
+    """列出面向 Agent 复盘的结构化运行诊断场次（零正文泄露）。"""
+    out_dir = Path(request.app.state.config.output_dir)
+    return agent_diag.list_diagnostic_runs(out_dir, limit=max(1, min(100, int(limit))))
+
+
+@router.get("/api/diagnostics/runs/{run_name}")
+def diagnostics_run_detail(
+    run_name: str,
+    request: Request,
+    events: bool = False,
+    max_events: int = 120,
+) -> dict:
+    """读取单场 Agent 运行的紧凑诊断摘要（digest.json + summary.md，可选事件流，零正文）。"""
+    out_dir = Path(request.app.state.config.output_dir)
+    result = agent_diag.read_diagnostic_run(
+        out_dir,
+        run_name,
+        include_events=bool(events),
+        max_events=max_events,
+    )
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"未找到诊断场次：{run_name}")
+    return result

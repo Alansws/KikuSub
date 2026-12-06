@@ -228,6 +228,58 @@ def _strip_code_fences(text: str) -> str:
     return re.sub(r"```\s*$", "", cleaned)
 
 
+_TRAILING_COMMA_RE = re.compile(r",\s*([\]}])")
+
+
+def _parse_prefilled_json(assistant_prefill: str, content: str) -> dict:
+    """把 assistant 前缀与模型续写拼接并解析为 JSON 对象。
+
+    真实本地模型在 ``{"items":[`` 或 ``{"edits":[`` 前缀下续写紧凑嵌套数组
+    ``[[i,"译文"],...]`` 时，偶发出现以下确定性收尾残缺：
+    - 闭合内层 ``]`` 后直接写了 ``}``，漏掉外层数组闭合 ``]``（``...]}`` 而非 ``...]]}``）；
+    - 闭合外层 ``]`` 后漏掉外层 ``}``（``...]]`` 或 ``...]``）；
+    - 末项之后多了一个尾随逗号（``,]}``）。
+
+    这里只做严格可验证的结构收尾补全（必须通过 ``json.loads`` 校验且为 ``dict``），
+    绝不猜测性改写正文内容。
+    """
+    stripped = content.lstrip()
+    prefill_l = assistant_prefill.lstrip()
+    if prefill_l and stripped.startswith(prefill_l):
+        return json_from_text(content)
+
+    joined = assistant_prefill + content
+    candidates: list[str] = [joined]
+    no_comma = _TRAILING_COMMA_RE.sub(r"\1", joined)
+    if no_comma != joined:
+        candidates.append(no_comma)
+
+    if prefill_l.startswith("{"):
+        for base in list(candidates):
+            r = base.rstrip()
+            if r.endswith("]}"):
+                # 嵌套数组收尾漏了一个外层 `]`：`{"items":[[1,"a"],[2,"b"]}` → `...]]}`
+                candidates.append(r[:-1] + "]}")
+            elif r.endswith("]"):
+                candidates.append(r + "}")
+                candidates.append(r + "]}")
+            elif r.endswith("}"):
+                # 括号计数明确差一个 `]`（例如 `{"items":[...}`）
+                if r.count("[") == r.count("]") + 1:
+                    candidates.append(r[:-1] + "]}")
+
+    seen: set[str] = set()
+    for cand in candidates:
+        if cand in seen:
+            continue
+        seen.add(cand)
+        try:
+            return json_from_text(cand)
+        except AiError:
+            continue
+    return json_from_text(content)
+
+
 def json_from_text(text: str) -> dict:
     """从模型输出里取出 JSON 对象。
 
@@ -251,7 +303,7 @@ def json_from_text(text: str) -> dict:
     return data
 
 
-def _extract_content(body: str) -> str:
+def _extract_response_parts(body: str) -> tuple[str, str, dict | None]:
     try:
         data = json.loads(body)
     except ValueError as exc:
@@ -260,20 +312,39 @@ def _extract_content(body: str) -> str:
     if not choices:
         raise AiError("模型服务没有返回 choices", detail=body)
     message = choices[0].get("message") or {}
-    content = message.get("content")
-    if isinstance(content, list):  # 少数网关把内容拆成 parts
-        content = "".join(
-            part.get("text", "") for part in content if isinstance(part, dict)
+    raw_content = message.get("content")
+    if isinstance(raw_content, list):  # 少数网关把内容拆成 parts
+        raw_content = "".join(
+            part.get("text", "") for part in raw_content if isinstance(part, dict)
         )
-    if not isinstance(content, str) or not content.strip():
+    reasoning = message.get("reasoning_content")
+    reasoning_str = reasoning if isinstance(reasoning, str) else ""
+    content = raw_content if isinstance(raw_content, str) else ""
+    if not content.strip() and reasoning_str.strip():
         # 少数推理模型（Qwen3 / R1 一类）把最终答案也写进 reasoning_content，
         # content 留空。这里兜底读一次；如果里面没有 JSON，上层仍会重问/报错。
-        reasoning = message.get("reasoning_content")
-        if isinstance(reasoning, str) and reasoning.strip():
-            content = reasoning
-    if not isinstance(content, str) or not content.strip():
+        content = reasoning_str
+    if not content.strip():
         raise AiError("模型返回了空内容")
+    usage = data.get("usage") if isinstance(data.get("usage"), dict) else None
+    return content, reasoning_str, usage
+
+
+def _extract_content(body: str) -> str:
+    content, _reasoning, _usage = _extract_response_parts(body)
     return content
+
+
+def _emit_exchange(
+    on_exchange: Callable[[dict[str, Any]], None] | None,
+    record: dict[str, Any],
+) -> None:
+    if on_exchange is None:
+        return
+    try:
+        on_exchange(record)
+    except Exception:  # noqa: BLE001 - 观察者回调异常绝不影响主链路
+        log.warning("AI 交互留痕回调异常", exc_info=True)
 
 
 # --------------------------------------------------------------------------- 对外
@@ -292,10 +363,15 @@ def _dispatch_json(
     use_response_format: bool = True,
     prompt_chars: int = 0,
     image_count: int = 0,
+    on_exchange: Callable[[dict[str, Any]], None] | None = None,
+    images_bytes: list[bytes] | tuple[bytes, ...] | None = None,
+    trace_meta: dict[str, Any] | None = None,
 ) -> dict:
     """统一发送 chat/completions 请求并解析为 JSON 对象。
 
     日志只记录 host / model / 耗时 / 字符数 / 图片数，绝不记录密钥、正文或图片字节。
+    若调用方显式传入 ``on_exchange``（仅用于本机 LM Studio 留痕），则把单次完整往返
+    移交给留痕器，仍绝不传递 ``api_key``。
     """
     cfg.ensure_ready()
     url = endpoint(cfg.base_url)
@@ -321,6 +397,40 @@ def _dispatch_json(
     last: AiError | None = None
     plain_tried = False
 
+    def _trace(
+        *,
+        ok: bool,
+        attempt_idx: int,
+        http_status: int | None = None,
+        raw_content: str = "",
+        reasoning_content: str = "",
+        parsed_obj: dict | None = None,
+        usage: dict | None = None,
+        error: str = "",
+    ) -> None:
+        _emit_exchange(
+            on_exchange,
+            {
+                "host": _host(cfg.base_url),
+                "model": cfg.model,
+                "messages": final_messages,
+                "assistant_prefill": assistant_prefill,
+                "temperature": temperature,
+                "max_tokens": max_tokens,
+                "http_status": http_status,
+                "ok": ok,
+                "attempt": attempt_idx,
+                "elapsed_ms": int((time.perf_counter() - started) * 1000),
+                "raw_content": raw_content,
+                "reasoning_content": reasoning_content,
+                "parsed": parsed_obj,
+                "usage": usage,
+                "error": error,
+                "images_bytes": list(images_bytes) if images_bytes else [],
+                "trace_meta": dict(trace_meta or {}),
+            },
+        )
+
     for attempt in range(retries + 1):
         _check_cancel(cancel)
         try:
@@ -328,6 +438,7 @@ def _dispatch_json(
         except AiError as exc:
             last = exc
             if not exc.retryable or attempt >= retries:
+                _trace(ok=False, attempt_idx=attempt, http_status=exc.status or None, error=exc.message)
                 raise
             _wait(RETRY_BACKOFF[min(attempt, len(RETRY_BACKOFF) - 1)], cancel)
             continue
@@ -354,35 +465,56 @@ def _dispatch_json(
                 f"模型服务暂时不可用（{status}）", status=status, retryable=True, detail=body
             )
             if attempt >= retries:
+                _trace(ok=False, attempt_idx=attempt, http_status=status, raw_content=body, error=last.message)
                 raise last
             _wait(RETRY_BACKOFF[min(attempt, len(RETRY_BACKOFF) - 1)], cancel)
             continue
 
         if status >= 400:
-            raise AiError(
+            err = AiError(
                 f"模型服务拒绝了请求（{status}）", status=status, detail=body
             )
+            _trace(
+                ok=False,
+                attempt_idx=attempt,
+                http_status=status,
+                raw_content=body,
+                error=f"{err.message}{('：' + err.detail) if err.detail else ''}",
+            )
+            raise err
 
-        content = _extract_content(body)
-        if assistant_prefill:
-            stripped = content.lstrip()
-            if stripped.startswith(assistant_prefill.lstrip()):
-                parsed = json_from_text(content)
+        try:
+            content, reasoning_content, usage = _extract_response_parts(body)
+        except AiError as exc:
+            _trace(ok=False, attempt_idx=attempt, http_status=status, raw_content=body, error=exc.message)
+            raise
+
+        try:
+            if assistant_prefill:
+                parsed = _parse_prefilled_json(assistant_prefill, content)
             else:
-                joined = assistant_prefill + content
-                try:
-                    parsed = json_from_text(joined)
-                except AiError:
-                    # 本地模型在 `{"items": [` 前缀续写较长数组时，偶发闭合 `]` 后漏掉外层 `}`
-                    if assistant_prefill.lstrip().startswith("{") and joined.rstrip().endswith("]"):
-                        try:
-                            parsed = json_from_text(joined.rstrip() + "}")
-                        except AiError:
-                            parsed = json_from_text(content)
-                    else:
-                        parsed = json_from_text(content)
-        else:
-            parsed = json_from_text(content)
+                parsed = json_from_text(content)
+        except AiError as exc:
+            _trace(
+                ok=False,
+                attempt_idx=attempt,
+                http_status=status,
+                raw_content=content,
+                reasoning_content=reasoning_content,
+                usage=usage,
+                error=exc.message,
+            )
+            raise
+
+        _trace(
+            ok=True,
+            attempt_idx=attempt,
+            http_status=status,
+            raw_content=content,
+            reasoning_content=reasoning_content,
+            parsed_obj=parsed,
+            usage=usage,
+        )
         if image_count > 0:
             log.info(
                 "AI 视觉调用成功 | host=%s | model=%s | %.1fs | prompt=%d 字 | images=%d",
@@ -418,6 +550,8 @@ def chat_json(
     max_tokens: int | None = None,
     seed: int | None = None,
     use_response_format: bool = True,
+    on_exchange: Callable[[dict[str, Any]], None] | None = None,
+    trace_meta: dict[str, Any] | None = None,
 ) -> dict:
     """发一次对话请求并要求返回 JSON 对象。
 
@@ -441,6 +575,8 @@ def chat_json(
         seed=seed,
         use_response_format=use_response_format,
         prompt_chars=len(system) + len(final_user),
+        on_exchange=on_exchange,
+        trace_meta=trace_meta,
     )
 
 
@@ -464,6 +600,8 @@ def chat_vision_json(
     strict_retry: bool = True,
     strict_hint: str = "",
     validator: Callable[[dict], Any] | None = None,
+    on_exchange: Callable[[dict[str, Any]], None] | None = None,
+    trace_meta: dict[str, Any] | None = None,
 ) -> dict:
     """发一次本地多模态（Vision）对话请求并要求返回 JSON 对象。
 
@@ -523,6 +661,9 @@ def chat_vision_json(
                 use_response_format=use_response_format,
                 prompt_chars=len(system) + len(final_text),
                 image_count=len(image_parts),
+                on_exchange=on_exchange,
+                images_bytes=images,
+                trace_meta=trace_meta,
             )
             if validator is not None:
                 validator(parsed)

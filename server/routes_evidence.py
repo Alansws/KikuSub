@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 
 from core import audio_cache, audio_metrics, coverage, dual_review, evidence_frames
+from core.dual_scope import format_clock
 from core.paths import ffmpeg_bin
 from core.procutil import CommandTimeout, run_command
 
@@ -143,6 +144,85 @@ def evidence_gaps(
     if sort == "time":
         items.sort(key=lambda item: (float(item["start"]), float(item["end"])))
 
+    # 补充两项零正文覆盖盲区提示：
+    # 1) large_gaps: 区间内 >=15s 的长字幕空档（即便 Silero 阈值漏掉也能一眼看见）
+    # 2) only_b_clusters: 第二轨独有但主轨未覆盖的台词簇（按 <=6s 间隔聚合）
+    alt_cues = list(session.alt_review.cues) if session.alt_review else []
+    in_cues = sorted(
+        [c for c in session.review_cues if float(c.end) > scan_start and float(c.start) < scan_end],
+        key=lambda c: (float(c.start), float(c.end)),
+    )
+    large_gaps: list[dict] = []
+    only_b_clusters: list[dict] = []
+
+    if in_cues:
+        cursor = scan_start
+        boundaries: list[tuple[float, float]] = []
+        for c in in_cues:
+            cs = max(scan_start, float(c.start))
+            ce = min(scan_end, float(c.end))
+            if cs - cursor >= 15.0:
+                boundaries.append((cursor, cs))
+            cursor = max(cursor, ce)
+        if scan_end - cursor >= 15.0:
+            boundaries.append((cursor, scan_end))
+        for g0, g1 in boundaries[:30]:
+            b_hits = [b for b in alt_cues if float(b.end) > g0 + 0.1 and float(b.start) < g1 - 0.1]
+            large_gaps.append(
+                {
+                    "start": round(g0, 3),
+                    "end": round(g1, 3),
+                    "dur": round(g1 - g0, 2),
+                    "range_tc": f"{format_clock(g0)}–{format_clock(g1)}",
+                    "raw_dbfs": audio_metrics.segment_dbfs(raw_wav, g0, g1),
+                    "vocals_dbfs": audio_metrics.segment_dbfs(vocals_wav, g0, g1) if vocals_wav is not None else None,
+                    "only_b_count": len(b_hits),
+                    "only_b_chars": sum(len(b.text.strip()) for b in b_hits),
+                }
+            )
+        large_gaps.sort(key=lambda g: (g["only_b_count"] > 0, g["dur"]), reverse=True)
+
+    if alt_cues:
+        b_uncovered = [
+            b
+            for b in alt_cues
+            if float(b.end) > scan_start
+            and float(b.start) < scan_end
+            and b.text.strip()
+            and not any(float(c.end) > float(b.start) + 0.1 and float(c.start) < float(b.end) - 0.1 for c in in_cues)
+        ]
+        b_uncovered.sort(key=lambda b: float(b.start))
+        clusters: list[list] = []
+        for b in b_uncovered:
+            if clusters and float(b.start) - float(clusters[-1][-1].end) <= 6.0:
+                clusters[-1].append(b)
+            else:
+                clusters.append([b])
+        for cl in clusters:
+            c0 = max(scan_start, float(cl[0].start))
+            c1 = min(scan_end, float(cl[-1].end))
+            b_chars = sum(len(x.text.strip()) for x in cl)
+            if len(cl) >= 2 or b_chars >= 6:
+                only_b_clusters.append(
+                    {
+                        "start": round(c0, 3),
+                        "end": round(c1, 3),
+                        "dur": round(c1 - c0, 2),
+                        "range_tc": f"{format_clock(c0)}–{format_clock(c1)}",
+                        "b_cue_count": len(cl),
+                        "b_char_count": b_chars,
+                    }
+                )
+        only_b_clusters.sort(key=lambda x: (-x["b_cue_count"], -x["b_char_count"]))
+
+    request.state.diag_op = "scan_gaps"
+    request.state.diag_params = {"from": round(scan_start, 1), "to": round(scan_end, 1), "min_gap": min_gap, "min_run": min_run}
+    request.state.diag_metrics = {
+        "gap_count": len(items),
+        "large_gap_count": len(large_gaps),
+        "only_b_cluster_count": len(only_b_clusters),
+    }
+
     return {
         "from": round(scan_start, 3),
         "to": round(scan_end, 3),
@@ -159,6 +239,8 @@ def evidence_gaps(
         },
         "count": len(items),
         "items": items,
+        "large_gaps": large_gaps,
+        "only_b_clusters": only_b_clusters[:50],
     }
 
 

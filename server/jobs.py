@@ -77,13 +77,36 @@ def _range_similarity(
     return len(old_in_range), ratio
 
 
+def _clamp_fresh_to_kept(kept, fresh, *, min_dur: float = 0.05):
+    """将局部重识出的新句边界夹紧到邻近保留句之间，消除零散补漏插出的时间重叠。"""
+    from core.subtitles import SubtitleCue
+
+    if not kept or not fresh:
+        return list(fresh)
+    out = []
+    for cue in fresh:
+        s, e = float(cue.start), float(cue.end)
+        for other in kept:
+            # 左邻句尾巴轻微探入新句开头
+            if float(other.end) > s and float(other.start) < s and float(other.end) < e:
+                s = float(other.end)
+            # 右邻句开头轻微探入新句结尾
+            if float(other.start) < e and float(other.end) > e and float(other.start) > s:
+                e = float(other.start)
+        if e - s < min_dur:
+            e = s + min_dur
+        out.append(SubtitleCue(round(s, 3), round(e, 3), cue.text))
+    return out
+
+
 def merge_replace_range(review_cues, fresh, start_s: float, end_s: float | None):
-    """``replace_range`` 的纯函数版本：只替换真正被区间覆盖的旧字幕。"""
+    """``replace_range`` 的纯函数版本：只替换真正被区间覆盖的旧字幕，并对新句做邻句边界避让。"""
     from core.cues import _unique_sorted_cues
 
     limit = end_s if end_s is not None else float("inf")
     kept = [cue for cue in review_cues if not _range_replaces_cue(cue, start_s, limit)]
-    return _unique_sorted_cues([*kept, *fresh])
+    clamped = _clamp_fresh_to_kept(kept, fresh)
+    return _unique_sorted_cues([*kept, *clamped])
 
 
 def first_cue_in_range(cues, start_s: float, end_s: float | None) -> int | None:
@@ -108,11 +131,20 @@ def target_cue_index(merged, fresh, start_s: float, end_s: float | None) -> int 
     fresh_hit = first_cue_in_range(fresh, start_s, end_s)
     if fresh_hit is not None:
         wanted = fresh[fresh_hit]
+        limit = end_s if end_s is not None else float("inf")
         for index, cue in enumerate(merged):
             if (
                 cue.start == wanted.start
                 and cue.end == wanted.end
                 and cue.text == wanted.text
+            ):
+                return index
+        # 若新句经过邻句边界夹紧，起止时间会微调，按文本 + 区间命中定位
+        for index, cue in enumerate(merged):
+            if (
+                cue.text == wanted.text
+                and float(cue.end) > start_s
+                and float(cue.start) < limit
             ):
                 return index
     return first_cue_in_range(merged, start_s, end_s)
@@ -1069,6 +1101,51 @@ class JobManager:
             job.status = "done"
             job.finished_at = time.time()
             self._emit(job, {"type": "done", "job": job.snapshot()})
+            if actor == "cli":
+                try:
+                    from core import agent_diag
+
+                    media_p = (
+                        getattr(session, "media_path", "")
+                        if session is not None
+                        else str(getattr(request, "media_path", "") or "")
+                    )
+                    stem = Path(media_p).stem if media_p else "session"
+                    op_name = "retry" if apply in {"dry_run", "replace_range"} else "transcribe"
+                    qual = (job.result or {}).get("quality") if isinstance(job.result, dict) else None
+                    rec = agent_diag.AgentRunRecorder(self.output_dir, media_stem=stem)
+                    rec.record(
+                        op=op_name,
+                        actor=actor,
+                        method="JOB",
+                        path=f"/api/jobs/{job.id}",
+                        http_status=200,
+                        ok=True,
+                        elapsed_ms=int(max(0.0, (job.finished_at - job.started_at) * 1000)),
+                        params={
+                            "engine": str(getattr(request, "engine_key", "") or ""),
+                            "apply": apply,
+                            "from": getattr(request, "start_s", None),
+                            "to": getattr(request, "end_s", None),
+                            "whole_clip": bool(getattr(request, "short_clip_fallback", False)),
+                        },
+                        state_after={
+                            "cue_count": len(session.review_cues) if session is not None else 0,
+                            "workspace_revision": getattr(session, "workspace_revision", 0) if session is not None else 0,
+                            "mode": getattr(session, "mode", "standard") if session is not None else "standard",
+                        },
+                        metrics={
+                            "applied": apply != "dry_run",
+                            "fresh_count": len(result.cues),
+                            "added": (job.result or {}).get("added", 0) if isinstance(job.result, dict) else 0,
+                            "quality_flag": (qual or {}).get("quality_flag") if isinstance(qual, dict) else None,
+                            "effective_char_count": (qual or {}).get("effective_char_count") if isinstance(qual, dict) else None,
+                            "sfx_moan_ratio": (qual or {}).get("sfx_moan_ratio") if isinstance(qual, dict) else None,
+                            "repeat_cue_ratio": (qual or {}).get("repeat_cue_ratio") if isinstance(qual, dict) else None,
+                        },
+                    )
+                except Exception:  # noqa: BLE001
+                    log.debug("记录 CLI 任务诊断事件失败", exc_info=True)
             # 空闲计时已由上面的 `hold` 退出时刷新，这里不再重复 touch。
             log.info(
                 "任务完成 | job=%s | cues=%s | apply=%s | session=%s",
@@ -1390,8 +1467,10 @@ class JobManager:
     def _dry_run_summary(self, session, request, cues, job=None) -> dict:
         """试探重识摘要：只读取原区间对照计算指标，绝不写回或推进工作区版本。"""
         from core.cues import _unique_sorted_cues
+        from core.retry_quality import assess_retry_cues
 
         fresh = _unique_sorted_cues(cues)
+        quality = assess_retry_cues(fresh)
         start_s = getattr(request, "start_s", None)
         end_s = getattr(request, "end_s", None)
         would_replace = 0
@@ -1413,6 +1492,7 @@ class JobManager:
             "cues": [{"start": c.start, "end": c.end, "text": c.text} for c in fresh],
             "cue_count": len(fresh),
             "char_count": sum(len(c.text) for c in fresh),
+            "quality": quality,
             "would_replace": would_replace,
             "similarity": similarity,
             "short_clip_fallback": bool(seg_stats.get("short_clip_fallback", False)),
@@ -1443,8 +1523,10 @@ class JobManager:
         修正保留原来的来源，右侧报告才能继续对应整片那次任务。
         """
         from core.cues import _unique_sorted_cues
+        from core.retry_quality import assess_retry_cues
 
         fresh = _unique_sorted_cues(cues)
+        quality = assess_retry_cues(fresh)
         start_s = getattr(request, "start_s", None)
         end_s = getattr(request, "end_s", None)
         with session.lock:
@@ -1477,6 +1559,34 @@ class JobManager:
             # 整片 / 追加转写会写一份新的质检队列；在压历史之前先把新 payload
             # 放进会话，重做这一步时才能把「同一份待核清单」一起恢复。
             # 局部修正（replace_range）刻意保留原队列，不能覆盖。
+            # 局部修正（replace_range）保留原队列，但若成功补进了新字幕，自动把与该区间
+            # 重叠的 pending 漏检项（coverage / missed / ensemble）联动标为 done (filled)，
+            # 并随同本次 replace_review 写入同一条撤销快照。
+            qa_synced = 0
+            if apply == "replace_range" and start_s is not None and fresh:
+                media_p = session.media_path or str(getattr(request, "media_path", "") or "")
+                review_kind = str((session.review_source or {}).get("kind") or "")
+                if media_p and review_kind not in {"import", "draft"}:
+                    try:
+                        from core import qa as qa_core
+                        from core.audit import load_audit_payload
+
+                        cur_qa = session.qa_payload or load_audit_payload(media_p)
+                        hi = float(end_s) if end_s is not None else max(float(c.end) for c in fresh)
+                        new_qa, qa_synced = qa_core.reconcile_qa_range(
+                            cur_qa,
+                            media_p,
+                            float(start_s),
+                            hi,
+                            status="done",
+                            resolution="filled",
+                            kinds={"coverage", "missed", "ensemble"},
+                            cue_count=len(merged),
+                        )
+                        if qa_synced > 0:
+                            session.set_qa_payload(new_qa, bump=True)
+                    except Exception:  # noqa: BLE001 - QA 联动绝不阻断补录写回
+                        log.debug("局部补录联动更新 QA 队列失败", exc_info=True)
             if apply != "replace_range" and getattr(request, "write_audit", False):
                 audit_payload = str(job_result.get("audit_payload") or "")
                 if audit_payload:
@@ -1521,7 +1631,9 @@ class JobManager:
                 "cue_count": len(merged),
                 "fresh_count": len(fresh),
                 "char_count": sum(len(c.text) for c in fresh),
+                "quality": quality,
                 "added": max(0, len(merged) - before),
+                "qa_synced": qa_synced,
                 # 被本区间替换掉的旧条数：前端据此区分「新增」与「更新」
                 "removed": max(0, before + len(fresh) - len(merged)),
                 # 这次应在核对台选中的第一条新字幕（0 基）；无结果时 None

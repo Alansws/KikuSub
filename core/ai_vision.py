@@ -236,6 +236,8 @@ def analyze_frames(
     allow_remote: bool = False,
     max_edge: int = MAX_EDGE_LIMIT,
     cancel=None,
+    on_exchange=None,
+    trace_meta: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """将内存中的多帧/网格图 JPEG 发往本机 LM Studio 并返回脱敏后的结构化结论。"""
     kind = normalize_question_kind(question_kind)
@@ -253,6 +255,9 @@ def analyze_frames(
     def _validate(raw: dict) -> None:
         parsed_holder["result"] = parse_vision_result(raw, sensitive=sensitive)
 
+    no_think = client.should_no_think(cfg.model)
+    prefill = '{"mouth_moving": ' if (no_think and client.is_loopback_url(cfg.base_url)) else ""
+
     raw_response = client.chat_vision_json(
         cfg,
         system,
@@ -262,12 +267,15 @@ def analyze_frames(
         cancel=cancel,
         retries=1,
         temperature=0.0,
-        no_think=client.should_no_think(cfg.model),
-        max_tokens=220,
+        assistant_prefill=prefill,
+        no_think=no_think,
+        max_tokens=320,
         seed=0,
         strict_retry=True,
         strict_hint=STRICT_HINT,
         validator=_validate,
+        on_exchange=on_exchange,
+        trace_meta=trace_meta,
     )
     if "result" in parsed_holder:
         return parsed_holder["result"]
