@@ -109,6 +109,7 @@ class Client:
         self.pid = int(runtime.get("pid") or 0)
         self.version = str(runtime.get("api_version") or "")
         self.actor = str(actor or os.environ.get("KIKUSUB_ACTOR") or "cli").strip() or "cli"
+        self.command = ""
         self.base = f"http://127.0.0.1:{self.port}"
         self._sensitive_cache: bool | None = None
 
@@ -129,6 +130,8 @@ class Client:
             request.add_header("X-Kikusub-Session", self.session_id)
         if self.actor:
             request.add_header("X-Kikusub-Actor", self.actor)
+        if self.command:
+            request.add_header("X-Kikusub-Command", self.command[:64])
         if actor_label:
             request.add_header("X-Kikusub-Actor-Label", actor_label[:120])
         if data is not None:
@@ -296,6 +299,38 @@ def _tc(seconds: float) -> str:
     if hours:
         return f"{hours}:{minutes:02d}:{secs:02d}"
     return f"{minutes:02d}:{secs:02d}"
+
+
+def parse_timecode(raw: str) -> float:
+    """解析秒数或 MM:SS(.mmm) / HH:MM:SS(.mmm)（兼容 SRT 逗号毫秒）。"""
+    text = str(raw or "").strip().rstrip("sS").replace(",", ".")
+    if not text:
+        raise argparse.ArgumentTypeError("时间不能为空")
+    if ":" not in text:
+        try:
+            val = float(text)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(f"无法解析时间：{raw!r}") from exc
+        if val < 0:
+            raise argparse.ArgumentTypeError(f"时间不能为负：{raw!r}")
+        return val
+    parts = text.split(":")
+    if len(parts) not in (2, 3):
+        raise argparse.ArgumentTypeError(f"无效时间码格式：{raw!r}（应为 MM:SS 或 HH:MM:SS）")
+    try:
+        if len(parts) == 2:
+            hours = 0
+            minutes = int(parts[0])
+            secs = float(parts[1])
+        else:
+            hours = int(parts[0])
+            minutes = int(parts[1])
+            secs = float(parts[2])
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"无法解析时间码：{raw!r}") from exc
+    if hours < 0 or minutes < 0 or secs < 0 or secs >= 60 or (len(parts) == 3 and minutes >= 60):
+        raise argparse.ArgumentTypeError(f"时间码数值越界：{raw!r}")
+    return round(hours * 3600 + minutes * 60 + secs, 3)
 
 
 def _db(value) -> str:
@@ -606,21 +641,73 @@ def cmd_cue(client: Client, args) -> dict:
     return payload
 
 
+def _parse_qa_ids(raw_values: list[str] | None) -> list[str]:
+    out: list[str] = []
+    for raw in raw_values or []:
+        for part in str(raw or "").split(","):
+            token = part.strip()
+            if token and token not in out:
+                out.append(token)
+    return out
+
+
 def cmd_qa(client: Client, args) -> dict:
+    action = str(getattr(args, "qa_action", None) or "list").strip().lower()
+    if action in {"adopt", "sync", "mark", "skip"}:
+        ids = _parse_qa_ids(getattr(args, "ids", None))
+        if action in {"mark", "skip"} and not ids:
+            raise CliError(f"kikusub qa {action} 需要通过 --ids 指定至少一个条目标识")
+        body: dict = {
+            "action": action,
+            "ids": ids or None,
+            "status": str(getattr(args, "status", None) or "done"),
+            "resolution": str(getattr(args, "resolution", None) or ""),
+            "clean_only": not bool(getattr(args, "include_weak", False)),
+            "skip_noisy": bool(getattr(args, "skip_noisy", False)),
+            "label": str(getattr(args, "label", None) or "").strip(),
+        }
+        payload = client.post("/api/qa/batch", body)
+        if args.json:
+            _json_out(payload)
+            return payload
+        print(
+            f"{payload.get('message') or '已更新质检队列'}  ·  "
+            f"当前字幕 {payload.get('cue_count', 0)} 条  ·  "
+            f"剩余待核 {(payload.get('counts') or {}).get('pending', 0)} 项"
+        )
+        return payload
+
     sensitive = client.is_sensitive()
     payload = client.get("/api/qa")
     items = payload.get("items") or []
+    statuses = payload.get("statuses") or {}
+    status_filter = str(getattr(args, "status", None) or "").strip().lower()
     if args.kind:
         items = [item for item in items if (item.get("kind") or "") == args.kind]
+    if status_filter in {"pending", "done", "skipped"}:
+        items = [
+            item
+            for item in items
+            if str((statuses.get(str(item.get("id") or "")) or {}).get("status") or item.get("status") or "pending")
+            == status_filter
+        ]
     if args.limit:
         items = items[: int(args.limit)]
     if sensitive:
-        safe_items = [_redact_qa_item(item) for item in items]
+        safe_items = []
+        for item in items:
+            redacted = _redact_qa_item(item)
+            st_obj = statuses.get(str(item.get("id") or ""))
+            if isinstance(st_obj, dict):
+                redacted["status"] = st_obj.get("status") or redacted.get("status") or "pending"
+                redacted["resolution"] = st_obj.get("resolution") or redacted.get("resolution") or ""
+            safe_items.append(redacted)
         out_payload = {
             "phase": payload.get("phase"),
             "engine": payload.get("engine"),
             "detached": bool(payload.get("detached")),
             "total": len(payload.get("items") or []),
+            "counts": payload.get("counts") or {},
             "items": safe_items,
             "mode": "sensitive",
             "redacted": True,
@@ -831,6 +918,8 @@ def cmd_retry(client: Client, args) -> dict:
 
     engine = (args.engine or "").strip() or _current_engine_key(session)
     apply_write = bool(args.apply)
+    reject_noisy = bool(getattr(args, "reject_noisy", False))
+    reject_weak = bool(getattr(args, "reject_weak", False))
     apply_mode = "replace_range" if apply_write else "dry_run"
 
     params: dict = {}
@@ -839,36 +928,56 @@ def cmd_retry(client: Client, args) -> dict:
     if args.threshold is not None:
         params[f"{engine}.vad_threshold"] = float(args.threshold)
 
-    body: dict = {
-        "media_id": media_id,
-        "kind": "transcribe",
-        "engine": engine,
-        "start": s0,
-        "end": s1,
-        "keep_absolute_timeline": True,
-        "apply": apply_mode,
-        "short_clip_fallback": bool(args.whole_clip),
-        "separate_vocals": bool(args.separate),
-        "separate_mode": args.separate or "vad_only",
-        "params": params,
-    }
-    if apply_write:
-        body["checkpoint_label"] = (
-            str(args.label or "").strip()[:120]
-            or f"CLI 局部重识 {s0:.1f}s–{s1:.1f}s ({engine})"
-        )
+    def _run_retry_job(mode_str: str) -> dict:
+        body: dict = {
+            "media_id": media_id,
+            "kind": "transcribe",
+            "engine": engine,
+            "start": s0,
+            "end": s1,
+            "keep_absolute_timeline": True,
+            "apply": mode_str,
+            "short_clip_fallback": bool(args.whole_clip),
+            "separate_vocals": bool(args.separate),
+            "separate_mode": args.separate or "vad_only",
+            "params": params,
+        }
+        if mode_str == "replace_range":
+            body["checkpoint_label"] = (
+                str(args.label or "").strip()[:120]
+                or f"CLI 局部重识 {s0:.1f}s–{s1:.1f}s ({engine})"
+            )
+        job = client.post("/api/jobs", body)
+        job_id = str(job.get("id") or "")
+        if not job_id:
+            raise CliError("服务端没有返回任务 id")
+        return _poll_job(
+            client,
+            job_id,
+            timeout=float(args.timeout),
+            quiet=bool(args.json),
+            action_name="区间重识",
+        ), body
 
-    job = client.post("/api/jobs", body)
-    job_id = str(job.get("id") or "")
-    if not job_id:
-        raise CliError("服务端没有返回任务 id")
-    state = _poll_job(
-        client,
-        job_id,
-        timeout=float(args.timeout),
-        quiet=bool(args.json),
-        action_name="区间重识",
-    )
+    rejected_reason: str | None = None
+    if apply_write and (reject_noisy or reject_weak):
+        probe_state, body = _run_retry_job("dry_run")
+        probe_res = probe_state.get("result") or {}
+        probe_quality = probe_res.get("quality") if isinstance(probe_res.get("quality"), dict) else {}
+        q_flag = str(probe_quality.get("quality_flag") or "clean")
+        blocked = {"empty", "noisy_sfx", "repetitive"}
+        if reject_weak:
+            blocked.add("weak")
+        if q_flag in blocked:
+            state = probe_state
+            apply_write = False
+            apply_mode = "dry_run"
+            rejected_reason = q_flag
+        else:
+            state, body = _run_retry_job("replace_range")
+    else:
+        state, body = _run_retry_job(apply_mode)
+
     result = state.get("result") or {}
     raw_cues = list(result.get("cues") or [])
     sensitive = client.is_sensitive()
@@ -877,6 +986,10 @@ def cmd_retry(client: Client, args) -> dict:
         if result.get("char_count") is not None
         else sum(len(str(c.get("text") or "")) for c in raw_cues)
     )
+    quality = dict(result["quality"]) if isinstance(result.get("quality"), dict) else None
+    if quality is not None and "flag" not in quality and quality.get("quality_flag"):
+        # 同时保留 quality_flag 与 flag 别名，避免外部脚本猜错字段名
+        quality["flag"] = quality["quality_flag"]
     seg_stats = result.get("segment_stats") or {}
     fallback_hit = bool(
         result.get("short_clip_fallback") or seg_stats.get("short_clip_fallback")
@@ -910,15 +1023,20 @@ def cmd_retry(client: Client, args) -> dict:
         "whole_clip": bool(args.whole_clip),
         "cue_count": len(raw_cues),
         "char_count": char_count,
+        "quality": quality,
+        "quality_flag": (quality or {}).get("quality_flag"),
         "short_clip_fallback": fallback_hit,
         "similarity": result.get("similarity"),
         "elapsed": result.get("elapsed"),
         "cues": out_cues,
     }
+    if rejected_reason:
+        payload["rejected_reason"] = rejected_reason
     if apply_write:
         payload["session_cue_count"] = result.get("cue_count")
         payload["added"] = result.get("added", 0)
         payload["removed"] = result.get("removed", 0)
+        payload["qa_synced"] = result.get("qa_synced", 0)
         payload["target_index"] = result.get("target_index")
         payload["checkpoint_label"] = result.get("checkpoint_label") or body.get("checkpoint_label")
     else:
@@ -932,12 +1050,17 @@ def cmd_retry(client: Client, args) -> dict:
         _json_out(payload)
         return payload
 
-    status_tag = "已写入" if apply_write else "试探未落盘"
+    status_tag = (
+        f"已拦截未落盘（{rejected_reason}）"
+        if rejected_reason
+        else ("已写入" if apply_write else "试探未落盘")
+    )
     sim_text = "—" if payload["similarity"] is None else f"{float(payload['similarity']):.2f}"
     fb_text = "命中" if fallback_hit else "未触发"
+    qf_text = f"  ·  质量 {payload['quality_flag']}" if payload.get("quality_flag") else ""
     print(
         f"区间重识  {_tc(s0)} → {_tc(s1)}  ·  {status_tag}  ·  引擎 {payload['engine']}"
-        f"  ·  {len(raw_cues)} 条 / {char_count} 字  ·  相似度 {sim_text}  ·  轻声兜底 {fb_text}"
+        f"  ·  {len(raw_cues)} 条 / {char_count} 字{qf_text}  ·  相似度 {sim_text}  ·  轻声兜底 {fb_text}"
         + ("  ·  [敏感脱敏]" if sensitive else "")
     )
     if out_cues:
@@ -1377,9 +1500,67 @@ def cmd_insert(client: Client, args) -> dict:
     return payload
 
 
+def _parse_handoff_time(value) -> float:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return parse_timecode(str(value))
+
+
 def cmd_handoff(client: Client, args) -> dict:
     action = args.handoff_action
     if action == "add":
+        batch_file = str(getattr(args, "file", None) or "").strip()
+        if batch_file:
+            path = Path(batch_file).expanduser()
+            if not path.is_file():
+                raise CliError(f"找不到批量交接文件：{path}")
+            try:
+                raw_data = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise CliError(f"读取批量交接 JSON 失败：{exc}") from exc
+            raw_items = raw_data.get("items") if isinstance(raw_data, dict) else raw_data
+            if not isinstance(raw_items, list):
+                raise CliError("批量交接 JSON 必须为数组或包含 items 数组的对象")
+            entries: list[dict] = []
+            for idx, entry in enumerate(raw_items, start=1):
+                if not isinstance(entry, dict):
+                    raise CliError(f"第 {idx} 项不是对象")
+                raw_s = entry.get("start") if "start" in entry else entry.get("from")
+                raw_e = entry.get("end") if "end" in entry else entry.get("to")
+                if raw_s is None or raw_e is None:
+                    raise CliError(f"第 {idx} 项缺少 start/from 或 end/to")
+                try:
+                    s0 = _parse_handoff_time(raw_s)
+                    s1 = _parse_handoff_time(raw_e)
+                except argparse.ArgumentTypeError as exc:
+                    raise CliError(f"第 {idx} 项时间码无效：{exc}") from exc
+                if s0 < 0 or s1 <= s0:
+                    raise CliError(f"第 {idx} 项时间区间不合法：{s0} → {s1}")
+                tried = entry.get("tried_attempts") if "tried_attempts" in entry else entry.get("tried")
+                tried_list = list(tried) if isinstance(tried, list) else ([str(tried)] if tried else [])
+                entries.append(
+                    {
+                        "start": s0,
+                        "end": s1,
+                        "reason": str(entry.get("reason") or "").strip(),
+                        "tried_attempts": tried_list,
+                        "raw_dbfs": entry.get("raw_dbfs"),
+                        "vocals_dbfs": entry.get("vocals_dbfs"),
+                    }
+                )
+            payload = client.post("/api/handoff/batch", {"items": entries})
+            if args.json:
+                _json_out(payload)
+                return payload
+            print(
+                f"已批量登记人耳交接 {payload.get('added', 0)} 处"
+                f"  ·  待核 {payload.get('pending', 0)} 条"
+                f"  ·  联动消项 QA {payload.get('qa_synced', 0)} 条"
+            )
+            return payload
+
+        if args.start is None or args.end is None:
+            raise CliError("请提供 --from 与 --to，或使用 --file 批量导入 JSON")
         s0 = float(args.start)
         s1 = float(args.end)
         if s0 < 0 or s1 <= s0:
@@ -1435,17 +1616,26 @@ def cmd_handoff(client: Client, args) -> dict:
         rows = []
         for item in items:
             tried_cnt = len(item.get("tried_attempts") or [])
+            range_str = item.get("range_tc") or f"{_tc(float(item.get('start') or 0))}–{_tc(float(item.get('end') or 0))}"
+            between = (item.get("between_cues") or {}).get("label") or "—"
             rows.append(
                 [
                     str(item.get("id") or ""),
                     str(item.get("status") or ""),
-                    f"{_tc(float(item.get('start') or 0))}–{_tc(float(item.get('end') or 0))}",
+                    range_str,
+                    between,
                     _db(item.get("raw_dbfs")),
                     f"{tried_cnt} 次",
                     str(item.get("reason") or ""),
                 ]
             )
-        print(table(["ID", "状态", "时间窗", "raw dBFS", "已试", "原因"], rows, max_widths=[10, 8, 15, 9, 6, 48]))
+        print(
+            table(
+                ["ID", "状态", "时间窗", "定位", "raw dBFS", "已试", "原因"],
+                rows,
+                max_widths=[10, 8, 15, 22, 9, 6, 44],
+            )
+        )
         return payload
 
     if action == "resolve":
@@ -1501,6 +1691,15 @@ def cmd_scan_gaps(client: Client, args) -> dict:
         params["end"] = f"{float(args.end):.3f}"
     query = urllib.parse.urlencode(params)
     payload = client.get(f"/api/evidence/gaps?{query}", timeout=180)
+    for item in payload.get("items") or []:
+        if isinstance(item, dict):
+            if "start" in item and "end" in item:
+                item.setdefault("range_tc", f"{_tc(float(item['start']))}–{_tc(float(item['end']))}")
+            if "gap_start" in item and "gap_end" in item:
+                item.setdefault(
+                    "gap_range_tc",
+                    f"{_tc(float(item['gap_start']))}–{_tc(float(item['gap_end']))}",
+                )
     if args.json:
         _json_out(payload)
         return payload
@@ -1535,6 +1734,22 @@ def cmd_scan_gaps(client: Client, args) -> dict:
             max_widths=[4, 8, 8, 6, 15, 9, 11, 6, 6],
         )
     )
+    large_gaps = payload.get("large_gaps") or []
+    if large_gaps:
+        print(f"\n长字幕空档（≥15s，共 {len(large_gaps)} 处）：")
+        for g in large_gaps[:10]:
+            print(
+                f"  {g.get('range_tc')}  {g.get('dur')}s  raw={_db(g.get('raw_dbfs'))}  "
+                f"only_b={g.get('only_b_count', 0)}条/{g.get('only_b_chars', 0)}字"
+            )
+    b_clusters = payload.get("only_b_clusters") or []
+    if b_clusters:
+        print(f"\n第二轨独有台词簇（共 {len(b_clusters)} 处）：")
+        for cl in b_clusters[:10]:
+            print(
+                f"  {cl.get('range_tc')}  {cl.get('dur')}s  "
+                f"b={cl.get('b_cue_count', 0)}条/{cl.get('b_char_count', 0)}字"
+            )
     return payload
 
 
@@ -1871,7 +2086,14 @@ def cmd_status(client: Client, args) -> dict:
     if workspace is not None:
         print(
             f"工作区版本  r{workspace.get('workspace_revision', 0)}  ·  模式 {workspace.get('mode', 'standard')}"
+            f"  ·  字幕 {workspace.get('cue_count', 0)} 条"
         )
+        tr_map = workspace.get("translations") or {}
+        for lang, info in tr_map.items():
+            print(
+                f"译文轨[{lang}]  已译 {info.get('translated', 0)}/{info.get('total', 0)}"
+                f"  ·  缺译 {info.get('missing', 0)}  ·  过期 {info.get('stale', 0)}"
+            )
         act = workspace.get("agent_activity")
         if isinstance(act, dict) and act.get("label"):
             print(f"最近动态    [{act.get('source') or 'cli'}] {act['label']}")
@@ -1996,10 +2218,102 @@ def cmd_history(client: Client, args) -> dict:
     return payload
 
 
+def _parse_indices_spec(spec: str | None) -> list[int]:
+    """解析逗号/空格/区间格式的 1 基条号列表（如 ``1,5,10-14``）。"""
+    if not spec:
+        return []
+    out: list[int] = []
+    for raw in str(spec).replace(",", " ").split():
+        tok = raw.strip()
+        if not tok:
+            continue
+        if "-" in tok:
+            parts = tok.split("-", 1)
+            try:
+                lo, hi = int(parts[0]), int(parts[1])
+            except ValueError as exc:
+                raise CliError(f"不合法的条号区间：{tok}") from exc
+            if lo < 1 or hi < lo:
+                raise CliError(f"不合法的条号区间：{tok}")
+            out.extend(range(lo, hi + 1))
+        else:
+            try:
+                val = int(tok)
+            except ValueError as exc:
+                raise CliError(f"不合法的条号：{tok}") from exc
+            if val < 1:
+                raise CliError(f"条号必须 >= 1：{tok}")
+            out.append(val)
+    return sorted(set(out))
+
+
+def cmd_diag(client: Client, args) -> dict:
+    if bool(getattr(args, "list_runs", False)):
+        limit = max(1, int(getattr(args, "limit", 20) or 20))
+        payload = client.get(f"/api/diagnostics/runs?limit={limit}", timeout=15)
+        if args.json:
+            _json_out(payload)
+            return payload
+        runs = payload.get("runs") or []
+        print(f"Agent 运行诊断场次  共 {payload.get('total_runs', 0)} 场  ·  目录 {payload.get('root')}")
+        for r in runs:
+            print(
+                f"  {r.get('name')}  [{r.get('mode')}]  events={r.get('event_count', 0)}"
+                f"  wall={r.get('wall_s', 0)}s  alerts={r.get('anomaly_count', 0)}"
+            )
+        return payload
+
+    run_name = str(getattr(args, "run", "latest") or "latest").strip()
+    include_events = bool(getattr(args, "events", False))
+    max_events = max(1, int(getattr(args, "max_events", 120) or 120))
+    query = urllib.parse.urlencode({"events": "1" if include_events else "0", "max_events": str(max_events)})
+    payload = client.get(f"/api/diagnostics/runs/{urllib.parse.quote(run_name, safe='')}?{query}", timeout=30)
+    digest = payload.get("digest") or {}
+    if bool(getattr(args, "anomalies", False)):
+        out = {
+            "run_name": digest.get("run_name"),
+            "anomaly_count": digest.get("anomaly_count", 0),
+            "anomalies": digest.get("anomalies") or [],
+        }
+        if args.json:
+            _json_out(out)
+            return out
+        print(f"告警清单 · {out['run_name']}（共 {out['anomaly_count']} 条）")
+        for a in out["anomalies"]:
+            print(f"  [{str(a.get('severity', 'info')).upper()}] {a.get('code')}: {a.get('detail')}")
+        if not out["anomalies"]:
+            print("  （无告警）")
+        return out
+
+    if args.json:
+        out_json = {"digest": digest}
+        if include_events:
+            out_json["events"] = payload.get("events") or []
+        _json_out(out_json)
+        return out_json
+
+    print(payload.get("summary_md") or "")
+    return payload
+
+
 def cmd_local_llm(client: Client, args) -> dict:
     action = str(getattr(args, "local_llm_action", "") or "").strip()
     base_url = str(getattr(args, "base_url", "") or "").strip()
     model = str(getattr(args, "model", "") or "").strip()
+
+    if action == "cancel":
+        payload = client.post("/api/ai/local-batch/cancel", {}, timeout=15)
+        if args.json:
+            _json_out(payload)
+            return payload
+        if payload.get("cancelled"):
+            print(
+                f"已发送取消信号  {payload.get('kind')}（{payload.get('stage') or '进行中'}，"
+                f"已完成 {payload.get('done_batches', 0)}/{payload.get('total_batches', 0)} 批）"
+            )
+        else:
+            print("当前没有正在运行的本地短批任务")
+        return payload
 
     if action == "status":
         params: dict[str, str] = {}
@@ -2022,7 +2336,22 @@ def cmd_local_llm(client: Client, args) -> dict:
         ctx_str = f"context={ctx}" if ctx else "context=—"
         if max_ctx:
             ctx_str += f" / max={max_ctx}"
-        print(f"本地模型  {payload.get('model') or '—'}  ·  {state}  ·  {ctx_str}")
+        vis = payload.get("vision")
+        vis_str = "视觉=支持" if vis is True else ("视觉=不支持（缺 mmproj）" if vis is False else "视觉=未知")
+        print(f"本地模型  {payload.get('model') or '—'}  ·  {state}  ·  {ctx_str}  ·  {vis_str}")
+        return payload
+
+    if action == "traces":
+        limit = max(1, int(getattr(args, "limit", 30) or 30))
+        payload = client.get(f"/api/ai/local-traces?limit={limit}", timeout=15)
+        if args.json:
+            _json_out(payload)
+            return payload
+        print(
+            f"本地模型交互留痕  共 {payload.get('total_sessions', 0)} 个场次  ·  总览页 {payload.get('index_html') or '—'}"
+        )
+        for sess in payload.get("sessions") or []:
+            print(f"  {sess.get('name')}  ({sess.get('count', 0)} 次调用)  {sess.get('html_path')}")
         return payload
 
     if action == "load":
@@ -2133,46 +2462,67 @@ def cmd_local_llm(client: Client, args) -> dict:
             "batch_size": int(getattr(args, "batch_size", 12) or 12),
             "save_proposal": not bool(getattr(args, "no_save", False)),
             "auto_apply": bool(getattr(args, "apply", False)),
+            "save_partial_on_cancel": not bool(getattr(args, "no_partial_save", False)),
             "checkpoint_label": str(getattr(args, "label", "") or ""),
         }
         if getattr(args, "context", None) is not None:
             body["context"] = int(args.context)
+        parsed_indices = _parse_indices_spec(getattr(args, "indices", None))
+        if parsed_indices:
+            body["indices"] = parsed_indices
         if kind == "polish":
             body["lang"] = str(getattr(args, "lang", "ja") or "ja")
             body["dual"] = bool(getattr(args, "dual", False))
+            if bool(getattr(args, "from_anomalies", False)):
+                body["from_anomalies"] = True
         elif kind == "translate":
             body["dst_lang"] = str(getattr(args, "lang", "") or "")
             body["lang"] = str(getattr(args, "src_lang", "ja") or "ja")
+            if bool(getattr(args, "only_missing", False)):
+                body["only_missing"] = True
+            if bool(getattr(args, "only_stale", False)):
+                body["only_stale"] = True
         if base_url:
             body["base_url"] = base_url
         if model:
             body["model"] = model
         payload = client.post("/api/ai/local-batch", body, timeout=JOB_TIMEOUT)
+        out_file = str(getattr(args, "out", "") or "").strip()
+        if out_file:
+            Path(out_file).expanduser().write_text(
+                json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+            )
         if args.json:
             _json_out(payload)
             return payload
         span = payload.get("range") or {}
         span_str = f"第 {span.get('from', 1)}–{span.get('to', '?')} 条"
+        if payload.get("skipped"):
+            print(f"本地短批 {kind}  {span_str} · 无需处理（{payload.get('reason') or 'skipped'}）")
+            return payload
         reloaded_str = "已重载" if payload.get("reloaded") else "复用已载实例"
+        cancel_str = " · [已中断]" if payload.get("cancelled") else ""
         if kind == "anomaly_scan":
             anomalies = payload.get("anomalies") or []
             print(
                 f"本地异常巡检  {span_str} · {payload.get('batch_count', 0)} 批 · "
                 f"context={payload.get('context_length')}（{reloaded_str}）· "
-                f"检出 {len(anomalies)} 处 · {payload.get('elapsed_ms', 0)}ms"
+                f"检出 {len(anomalies)} 处{cancel_str} · {payload.get('elapsed_ms', 0)}ms"
             )
             for item in anomalies:
                 print(f"  #{item.get('i')}  [{item.get('severity')}] {item.get('kind')}")
             return payload
         applied_str = "已自动应用（可 undo）" if payload.get("applied") else "已保存提案（未应用）"
         print(
-            f"本地短批 {kind}  {span_str} · {payload.get('batch_count', 0)} 批 · "
+            f"本地短批 {kind}  {span_str} · {payload.get('completed_batches', payload.get('batch_count', 0))}/{payload.get('batch_count', 0)} 批 · "
             f"变动 {payload.get('changed', 0)}/{payload.get('total_items', 0)} 条 · "
             f"context={payload.get('context_length')}（{reloaded_str}）· "
-            f"{applied_str} · {payload.get('elapsed_ms', 0)}ms"
+            f"{applied_str}{cancel_str} · {payload.get('elapsed_ms', 0)}ms"
         )
         if payload.get("proposal_path"):
             print(f"  提案文件  {payload['proposal_path']}")
+        if payload.get("trace_html"):
+            print(f"  交互回放  {payload['trace_html']}")
         return payload
 
     raise CliError(f"未知的 local-llm 子命令：{action}")
@@ -2952,8 +3302,8 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="开启 Demucs 人声分离（默认 vad_only；可选 to_asr）",
     )
-    transcribe_p.add_argument("--from", dest="start", type=float, default=None, help="区间起始秒数")
-    transcribe_p.add_argument("--to", dest="end", type=float, default=None, help="区间结束秒数")
+    transcribe_p.add_argument("--from", dest="start", type=parse_timecode, default=None, help="区间起始时间（秒或 MM:SS / HH:MM:SS）")
+    transcribe_p.add_argument("--to", dest="end", type=parse_timecode, default=None, help="区间结束时间（秒或 MM:SS / HH:MM:SS）")
     transcribe_p.add_argument(
         "--apply",
         choices=["replace", "append", "replace_range"],
@@ -2984,14 +3334,27 @@ def build_parser() -> argparse.ArgumentParser:
     cue.add_argument("--evidence", default="", help="导出目录（生成 frame.jpg / audio-original.wav）")
     cue.set_defaults(func=cmd_cue)
 
-    qa = sub.add_parser("qa", parents=[child], help="质检待核队列")
-    qa.add_argument("--kind", default="", help="只显示某一类（missed / suspect / …）")
+    qa = sub.add_parser("qa", parents=[child], help="质检待核队列（查看 / 批量采纳 / 同步 / 标记）")
+    qa.add_argument(
+        "qa_action",
+        nargs="?",
+        choices=["list", "adopt", "sync", "mark", "skip"],
+        default="list",
+        help="子动作（默认 list；可选 adopt=采纳干净B轨补漏 / sync=同步已覆盖项 / mark / skip）",
+    )
+    qa.add_argument("--kind", default="", help="list 时只显示某一类（coverage / ensemble / suspect / …）")
+    qa.add_argument("--status", default="", help="list 时按状态筛选（pending/done/skipped）；mark 时设为目标状态")
     qa.add_argument("--limit", type=int, default=0, help="最多显示多少条（0 = 全部）")
+    qa.add_argument("--ids", action="append", default=[], help="批量操作条目标识（支持逗号分隔或重复传入）")
+    qa.add_argument("--resolution", default="", help="mark 时的解决标签（filled / kept / not-speech / checked / handoff）")
+    qa.add_argument("--include-weak", action="store_true", help="adopt 时放宽质量过滤（默认仅采纳 clean）")
+    qa.add_argument("--skip-noisy", action="store_true", help="adopt 时顺便将纯拟声/复读的 ensemble 项标为 not-speech")
+    qa.add_argument("--label", default="", help="写入历史检查点说明")
     qa.set_defaults(func=cmd_qa)
 
     scan_gaps = sub.add_parser("scan-gaps", parents=[child], help="全片/区间可调参空洞扫描")
-    scan_gaps.add_argument("--from", dest="start", type=float, default=0.0, help="扫描起始秒数")
-    scan_gaps.add_argument("--to", dest="end", type=float, default=None, help="扫描结束秒数")
+    scan_gaps.add_argument("--from", dest="start", type=parse_timecode, default=0.0, help="扫描起始时间（秒或 MM:SS）")
+    scan_gaps.add_argument("--to", dest="end", type=parse_timecode, default=None, help="扫描结束时间（秒或 MM:SS）")
     scan_gaps.add_argument("--min-gap", type=float, default=2.5, help="最小空白间隙（秒，默认 2.5）")
     scan_gaps.add_argument("--min-run", type=float, default=0.6, help="最短发声时长（秒，默认 0.6）")
     scan_gaps.add_argument("--max-items", type=int, default=200, help="最多返回条数（0 = 不限）")
@@ -3001,8 +3364,8 @@ def build_parser() -> argparse.ArgumentParser:
     scan_gaps.set_defaults(func=cmd_scan_gaps)
 
     probe = sub.add_parser("probe", parents=[child], help="任意时间窗波形/电平/多帧网格图/音频探查")
-    probe.add_argument("--from", dest="start", type=float, required=True, help="区间起始秒数")
-    probe.add_argument("--to", dest="end", type=float, required=True, help="区间结束秒数")
+    probe.add_argument("--from", dest="start", type=parse_timecode, required=True, help="区间起始时间（秒或 MM:SS）")
+    probe.add_argument("--to", dest="end", type=parse_timecode, required=True, help="区间结束时间（秒或 MM:SS）")
     probe.add_argument("--step", type=float, default=0.25, help="分段 RMS 步长（秒，默认 0.25）")
     probe.add_argument("--frames", type=int, default=0, help="均匀抽取帧数（如 4）")
     probe.add_argument("--grid", action="store_true", help="将抽帧拼成一张带时间戳水印的接触网格图")
@@ -3038,8 +3401,8 @@ def build_parser() -> argparse.ArgumentParser:
     listen.set_defaults(func=cmd_listen)
 
     retry = sub.add_parser("retry", parents=[child], help="任意区间可调参试探/写回重识")
-    retry.add_argument("--from", dest="start", type=float, required=True, help="区间起始秒数")
-    retry.add_argument("--to", dest="end", type=float, required=True, help="区间结束秒数")
+    retry.add_argument("--from", dest="start", type=parse_timecode, required=True, help="区间起始时间（秒或 MM:SS）")
+    retry.add_argument("--to", dest="end", type=parse_timecode, required=True, help="区间结束时间（秒或 MM:SS）")
     retry.add_argument("--engine", default="", help="引擎 key（如 whisper / qwen；默认沿用当前主稿引擎）")
     retry.add_argument("--vad", choices=["whisperseg", "silero"], default="", help="VAD 切分器")
     retry.add_argument("--threshold", type=float, default=None, help="VAD 判定阈值（如 0.15 / 0.05）")
@@ -3052,6 +3415,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="开启 Demucs 人声分离（默认 vad_only；可选 to_asr）",
     )
     retry.add_argument("--whole-clip", action="store_true", help="开启短选区轻声兜底链（含整段送模）")
+    retry.add_argument("--reject-noisy", action="store_true", help="配合 --apply：若质量判定为纯拟声/复读/空则拦截不写入（不误拦真实短句）")
+    retry.add_argument("--reject-weak", action="store_true", help="配合 --apply：同时拦截质量判定为 weak 的极弱片段")
     retry_mode = retry.add_mutually_exclusive_group()
     retry_mode.add_argument("--dry-run", action="store_true", help="试探重识，不改写会话（默认）")
     retry_mode.add_argument("--apply", action="store_true", help="原子替换该区间并写入会话（支持一步撤销）")
@@ -3094,15 +3459,15 @@ def build_parser() -> argparse.ArgumentParser:
     edit_p = sub.add_parser("edit", parents=[child], help="修改单条字幕的文本或起止时间（1 起）")
     edit_p.add_argument("index", type=int, help="字幕条号（1 起）")
     edit_p.add_argument("--text", default=None, help="新正文（sensitive 模式禁止明文传参）")
-    edit_p.add_argument("--start", type=float, default=None, help="新起始秒数")
-    edit_p.add_argument("--end", type=float, default=None, help="新结束秒数")
+    edit_p.add_argument("--start", type=parse_timecode, default=None, help="新起始时间（秒或 MM:SS）")
+    edit_p.add_argument("--end", type=parse_timecode, default=None, help="新结束时间（秒或 MM:SS）")
     edit_p.add_argument("--label", default="", help="历史操作说明")
     edit_p.set_defaults(func=cmd_edit)
 
     retime_p = sub.add_parser("retime", parents=[child], help="调整单条字幕的起止时间（1 起）")
     retime_p.add_argument("index", type=int, help="字幕条号（1 起）")
-    retime_p.add_argument("--start", type=float, default=None, help="新起始秒数")
-    retime_p.add_argument("--end", type=float, default=None, help="新结束秒数")
+    retime_p.add_argument("--start", type=parse_timecode, default=None, help="新起始时间（秒或 MM:SS）")
+    retime_p.add_argument("--end", type=parse_timecode, default=None, help="新结束时间（秒或 MM:SS）")
     retime_p.add_argument("--label", default="", help="历史操作说明")
     retime_p.set_defaults(func=cmd_retime)
 
@@ -3110,9 +3475,9 @@ def build_parser() -> argparse.ArgumentParser:
     merge_p.add_argument("indices", type=int, nargs="+", help="连续条号（如：12 13）")
     merge_p.set_defaults(func=cmd_merge)
 
-    split_p = sub.add_parser("split", parents=[child], help="在指定秒数处拆分一条字幕（1 起）")
+    split_p = sub.add_parser("split", parents=[child], help="在指定时间点处拆分一条字幕（1 起）")
     split_p.add_argument("index", type=int, help="字幕条号（1 起）")
-    split_p.add_argument("--at", type=float, required=True, help="切分时间点（秒）")
+    split_p.add_argument("--at", type=parse_timecode, required=True, help="切分时间点（秒或 MM:SS）")
     split_p.set_defaults(func=cmd_split)
 
     delete_p = sub.add_parser("delete", parents=[child], help="删除一条或多条字幕（1 起，一步可撤回）")
@@ -3121,8 +3486,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     insert_p = sub.add_parser("insert", parents=[child], help="插入一条新字幕（默认按起始时间自动排序定位）")
     insert_p.add_argument("--after", type=int, default=None, help="插在第 N 条之后（0 = 插在最前；省略按 --start 自动定位）")
-    insert_p.add_argument("--start", type=float, required=True, help="起始秒数")
-    insert_p.add_argument("--end", type=float, required=True, help="结束秒数")
+    insert_p.add_argument("--start", type=parse_timecode, required=True, help="起始时间（秒或 MM:SS）")
+    insert_p.add_argument("--end", type=parse_timecode, required=True, help="结束时间（秒或 MM:SS）")
     insert_p.add_argument("--text", default="", help="字幕正文（sensitive 模式禁止明文传参）")
     insert_p.add_argument("--label", default="", help="历史操作说明")
     insert_p.set_defaults(func=cmd_insert)
@@ -3130,9 +3495,10 @@ def build_parser() -> argparse.ArgumentParser:
     handoff = sub.add_parser("handoff", parents=[child], help="人耳物理边界交接队列（登记/查看/解决/清空）")
     handoff_sub = handoff.add_subparsers(dest="handoff_action", required=True)
 
-    ho_add = handoff_sub.add_parser("add", parents=[child], help="登记无法收敛的人耳兜底片段")
-    ho_add.add_argument("--from", dest="start", type=float, required=True, help="起始秒数")
-    ho_add.add_argument("--to", dest="end", type=float, required=True, help="结束秒数")
+    ho_add = handoff_sub.add_parser("add", parents=[child], help="登记无法收敛的人耳兜底片段（支持 --file 批量导入）")
+    ho_add.add_argument("--from", dest="start", type=parse_timecode, default=None, help="起始时间（秒或 MM:SS）")
+    ho_add.add_argument("--to", dest="end", type=parse_timecode, default=None, help="结束时间（秒或 MM:SS）")
+    ho_add.add_argument("--file", default="", help="批量登记 JSON 文件路径（数组或 {\"items\":[...]}，UTF-8 编码）")
     ho_add.add_argument("--reason", default="", help="无法收敛的原因（如：极轻耳语被强噪盖住）")
     ho_add.add_argument("--tried", action="append", default=[], help="已尝试的引擎/参数记录（可重复传入）")
     ho_add.add_argument("--raw-dbfs", type=float, default=None, help="原声轨平均电平 dBFS")
@@ -3199,8 +3565,8 @@ def build_parser() -> argparse.ArgumentParser:
     llm_load.set_defaults(func=cmd_local_llm)
 
     llm_vision = llm_sub.add_parser("vision", parents=[child], help="本机全模态脱敏看图（最长边 ≤768px）")
-    llm_vision.add_argument("--from", dest="start", type=float, required=True, help="起始秒数")
-    llm_vision.add_argument("--to", dest="end", type=float, required=True, help="结束秒数")
+    llm_vision.add_argument("--from", dest="start", type=parse_timecode, required=True, help="起始时间（秒或 MM:SS）")
+    llm_vision.add_argument("--to", dest="end", type=parse_timecode, required=True, help="结束时间（秒或 MM:SS）")
     llm_vision.add_argument("--frames", type=int, default=4, help="均匀抽帧数量（1–9，默认 4）")
     llm_vision.add_argument(
         "--kind",
@@ -3225,29 +3591,38 @@ def build_parser() -> argparse.ArgumentParser:
     llm_arb.add_argument("--model", default="", help="覆盖模型标识")
     llm_arb.set_defaults(func=cmd_local_llm)
 
-    llm_polish = llm_sub.add_parser("polish", parents=[child], help="本地无审查短批润色（自动分档 + 3 句滚动上文）")
+    llm_polish = llm_sub.add_parser("polish", parents=[child], help="本地无审查短批润色（稀疏 diff + 3 句滚动上文 + 支持增量条号）")
     llm_polish.add_argument("--from", dest="start", type=int, default=1, help="起始条号（1 起）")
     llm_polish.add_argument("--to", dest="end", type=int, default=None, help="结束条号（含，省略到末尾）")
+    llm_polish.add_argument("--indices", default="", help="增量模式：只润色指定条号（如 12,35,40-48）")
+    llm_polish.add_argument("--from-anomalies", action="store_true", help="增量模式：直接润色最近一次 anomaly-scan 检出的异常条号")
     llm_polish.add_argument("--lang", default="ja", help="原文语种（默认 ja）")
     llm_polish.add_argument("--batch-size", type=int, default=12, help="每批句数（默认 12）")
     llm_polish.add_argument("--context", type=int, choices=[2048, 4096, 8192], default=None, help="指定上下文档位（默认自动）")
     llm_polish.add_argument("--dual", action="store_true", help="附带第二版 B 对齐参考")
     llm_polish.add_argument("--apply", action="store_true", help="自动前置检查点并一步应用到核对台")
+    llm_polish.add_argument("--no-partial-save", action="store_true", help="被 cancel 中断时不保存已完成批次")
     llm_polish.add_argument("--no-save", action="store_true", help="不落盘提案文件")
+    llm_polish.add_argument("--out", default="", help="可选：把完整 JSON 落盘到文件避免终端截断")
     llm_polish.add_argument("--label", default="", help="前置检查点说明")
     llm_polish.add_argument("--base-url", default="", help="覆盖本机 LM Studio 地址")
     llm_polish.add_argument("--model", default="", help="覆盖模型标识")
     llm_polish.set_defaults(func=cmd_local_llm)
 
-    llm_trans = llm_sub.add_parser("translate", parents=[child], help="本地无审查短批翻译（写入平行译文轨）")
+    llm_trans = llm_sub.add_parser("translate", parents=[child], help="本地无审查短批翻译（紧凑输出 + 支持增量补译）")
     llm_trans.add_argument("--lang", required=True, help="目标语种（如 zh-Hans）")
     llm_trans.add_argument("--src-lang", default="ja", help="源语种（默认 ja）")
     llm_trans.add_argument("--from", dest="start", type=int, default=1, help="起始条号（1 起）")
     llm_trans.add_argument("--to", dest="end", type=int, default=None, help="结束条号（含，省略到末尾）")
+    llm_trans.add_argument("--indices", default="", help="增量模式：只翻译指定条号（如 12,35,40-48）")
+    llm_trans.add_argument("--only-missing", action="store_true", help="增量模式：只补译译文为空的条目")
+    llm_trans.add_argument("--only-stale", action="store_true", help="增量模式：只重译原文已改动的过期条目")
     llm_trans.add_argument("--batch-size", type=int, default=12, help="每批句数（默认 12）")
     llm_trans.add_argument("--context", type=int, choices=[2048, 4096, 8192], default=None, help="指定上下文档位（默认自动）")
     llm_trans.add_argument("--apply", action="store_true", help="自动前置检查点并一步应用到译文轨")
+    llm_trans.add_argument("--no-partial-save", action="store_true", help="被 cancel 中断时不保存已完成批次")
     llm_trans.add_argument("--no-save", action="store_true", help="不落盘提案文件")
+    llm_trans.add_argument("--out", default="", help="可选：把完整 JSON 落盘到文件避免终端截断")
     llm_trans.add_argument("--label", default="", help="前置检查点说明")
     llm_trans.add_argument("--base-url", default="", help="覆盖本机 LM Studio 地址")
     llm_trans.add_argument("--model", default="", help="覆盖模型标识")
@@ -3258,9 +3633,26 @@ def build_parser() -> argparse.ArgumentParser:
     llm_scan.add_argument("--to", dest="end", type=int, default=None, help="结束条号（含，省略到末尾）")
     llm_scan.add_argument("--batch-size", type=int, default=15, help="每批句数（默认 15）")
     llm_scan.add_argument("--context", type=int, choices=[2048, 4096, 8192], default=None, help="指定上下文档位（默认自动）")
+    llm_scan.add_argument("--out", default="", help="可选：把完整 JSON 落盘到文件避免终端截断")
     llm_scan.add_argument("--base-url", default="", help="覆盖本机 LM Studio 地址")
     llm_scan.add_argument("--model", default="", help="覆盖模型标识")
     llm_scan.set_defaults(func=cmd_local_llm)
+
+    llm_cancel = llm_sub.add_parser("cancel", parents=[child], help="协作取消当前正在运行的本地短批任务（默认保留已完成批次）")
+    llm_cancel.set_defaults(func=cmd_local_llm)
+
+    llm_traces = llm_sub.add_parser("traces", parents=[child], help="查看本地 LM Studio 完整交互留痕回放页路径（零正文）")
+    llm_traces.add_argument("--limit", type=int, default=30, help="最多列出最近 N 个场次")
+    llm_traces.set_defaults(func=cmd_local_llm)
+
+    diag_p = sub.add_parser("diag", parents=[child], help="面向 Agent 复盘的结构化诊断摘要（零正文泄露）")
+    diag_p.add_argument("--run", default="latest", help="场次名称（默认 latest）")
+    diag_p.add_argument("--list", dest="list_runs", action="store_true", help="列出近期所有诊断场次")
+    diag_p.add_argument("--limit", type=int, default=20, help="--list 最多显示条数")
+    diag_p.add_argument("--anomalies", action="store_true", help="只看自动检出的反模式/耗时告警")
+    diag_p.add_argument("--events", action="store_true", help="附带最近事件流（零正文）")
+    diag_p.add_argument("--max-events", type=int, default=120, help="--events 最多附带条数")
+    diag_p.set_defaults(func=cmd_diag)
 
     relay = sub.add_parser(
         "relay",
@@ -3335,8 +3727,8 @@ def build_parser() -> argparse.ArgumentParser:
         help="导出轨道：source（原文）/ target（译文）/ both（双语）",
     )
     exp_srt.add_argument("--lang", default="", help="译文语种（track=target|both 必填，如 zh-Hans）")
-    exp_srt.add_argument("--from", dest="start", type=float, default=None, help="片段起始秒数")
-    exp_srt.add_argument("--to", dest="end", type=float, default=None, help="片段结束秒数")
+    exp_srt.add_argument("--from", dest="start", type=parse_timecode, default=None, help="片段起始时间（秒或 MM:SS）")
+    exp_srt.add_argument("--to", dest="end", type=parse_timecode, default=None, help="片段结束时间（秒或 MM:SS）")
     exp_srt.add_argument("--clip-label", default="", help="片段文件名标签")
     exp_srt.set_defaults(func=cmd_export)
 
@@ -3387,8 +3779,8 @@ def build_parser() -> argparse.ArgumentParser:
         default="balanced",
         help="CPU 控核性能档位（默认 balanced）",
     )
-    exp_vid.add_argument("--from", dest="start", type=float, default=None, help="片段起始秒数")
-    exp_vid.add_argument("--to", dest="end", type=float, default=None, help="片段结束秒数")
+    exp_vid.add_argument("--from", dest="start", type=parse_timecode, default=None, help="片段起始时间（秒或 MM:SS）")
+    exp_vid.add_argument("--to", dest="end", type=parse_timecode, default=None, help="片段结束时间（秒或 MM:SS）")
     exp_vid.add_argument("--clip-label", default="", help="片段文件名标签")
     exp_vid.add_argument("--out-dir", default="", help="自定义成片导出目录")
     exp_vid.add_argument("--no-srt", action="store_true", help="不同时附带导出 SRT")
@@ -3405,6 +3797,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         client = connect(args.runtime)
+        cmd_name = str(getattr(args, "command", "") or "")
+        for sub_attr in ("local_llm_action", "handoff_action", "relay_action", "chapters_action", "glossary_action", "export_action"):
+            sub_val = getattr(args, sub_attr, None)
+            if sub_val:
+                cmd_name = f"{cmd_name}.{sub_val}" if cmd_name else str(sub_val)
+                break
+        client.command = cmd_name
         args.func(client, args)
         return 0
     except CliError as exc:
