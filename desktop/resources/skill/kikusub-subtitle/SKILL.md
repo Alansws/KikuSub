@@ -16,13 +16,13 @@ description: >
 自动 Checkpoint 与 50 步统一历史栈（`kikusub undo` / `⌘Z` 一步撤回）**，无需再用「只提不应用」
 来防呆（仅当用户明确要求「只提提案让我先审阅」时，省略 `--apply` 即可）。
 
-完整命令与参数速查见 [references/cli-reference.md](references/cli-reference.md)；提案源指纹算法与
+完整命令、参数与脱敏 JSON 字段速查见 [references/cli-reference.md](references/cli-reference.md)；提案源指纹算法与
 JSON Schema 见 [references/digest.md](references/digest.md) 与
 [references/proposal.schema.json](references/proposal.schema.json)。
 
 ---
 
-## 0. 启动连接与安全模式门禁（第一步必做）
+## 0. 启动连接、通用防呆与安全模式门禁（第一步必做）
 
 ### 0.1 定位 CLI 并附着运行中的 App
 
@@ -44,16 +44,26 @@ kikusub mode --json
 ```
 
 - 若报「没有找到正在运行的 KikuSub」：让用户先打开 KikuSub，不要猜端口、不要扫磁盘。
-- 若需新开一部影片，直接 `kikusub open "/abs/path/to/video.mp4" --json`，GUI 会自动同步切过去。
+- 若需新开一部影片，执行 `kikusub open "/abs/path/to/video.mp4" --json`，GUI 会自动同步切过去；**若当前工程已绑定同片原片且已有章节/草稿，不要覆盖切去 `web_proxies/*_preview.mp4` 代理文件**。
 
-### 0.2 双安全模式分流门禁（强制执行）
+### 0.2 通用执行防呆纪律（所有模型必须遵守）
+
+1. **绝不依赖阅读 KikuSub 源码**：用户电脑上通常只有打包好的 `KikuSub.app`，没有源码目录；所有命令参数与返回字段均以本 Skill 和 `references/cli-reference.md` 为准（不确定时用 `kikusub <cmd> --help`）。
+2. **时间参数原生支持 `MM:SS` / `HH:MM:SS`**：所有 `--from`、`--to`、`--start`、`--end`、`--at` 均直接接受 `00:10.656`、`14:05.930`、`1:02:03` 或秒数，无需手动换算。
+3. **macOS 环境兼容**：macOS 默认无 GNU `timeout` 命令，**禁止给命令套 `timeout`**，长任务超时一律用 CLI 自带 `--timeout` 参数。
+4. **严守用户指定范围与目标**：
+   - 用户只让做某一章（如「先做章节一：00:10.656–14:05.930」）时，只处理该区间，不要擅自跑整片；若会话已有其他章节字幕则加 `--apply replace_range`，当前会话为空则用 `replace`。
+   - 用户只要求「转录 / 校对」而未提及翻译时，完成转写、补漏与润色后即可交付，**不要擅自启动整段翻译**（在结尾询问是否需要翻译即可）。
+5. **给用户看的所有时间一律用 `MM:SS`（超 1 小时用 `HH:MM:SS`）**：**严禁向用户汇报原始总秒数（如 `588.614–592.494`）**，详见 §5.1。
+
+### 0.3 双安全模式分流门禁（强制执行）
 
 在读取任何字幕正文或抽取任何画面帧**之前**，先判定当前影片的安全模式：
 
 | 模式 | 适用场景 | 判定与动作 |
 | :--- | :--- | :--- |
 | **Standard Mode** | 常规动漫、电影、纪录片、播客、一般剧集 | 保持 `standard`，走 **第 1 节 Standard SOP** |
-| **Sensitive Zero-Leak Mode** | 成人 / 敏感 / 隐私 / 用户提及「敏感片 / 防封号 / 零泄露 / 走本地模型 / 外部中转」 | **立即先执行 `kikusub mode sensitive`**（按媒体指纹持久记忆），严格走 **第 2 节 Sensitive Zero-Leak SOP** |
+| **Sensitive Zero-Leak Mode** | 成人 / 敏感 / 隐私 / 用户提及「敏感片 / 防封号 / 零泄露 / 走本地模型 / 外部中转」 | **立即先执行 `kikusub mode sensitive --json`**（按媒体指纹持久记忆），严格走 **第 2 节 Sensitive Zero-Leak SOP** |
 
 ---
 
@@ -74,7 +84,7 @@ kikusub transcribe --engine parakeet --json
 ```
 
 - 已有主稿只需补第二引擎对照时：`kikusub transcribe --engine whisper --alt-review --json`。
-- 长片或只做局部验证时加 `--from S --to E`。
+- 长片或只做单章时加 `--from 00:10.656 --to 14:05.930`（已有其他章字幕加 `--apply replace_range`）。
 
 ### 1.2 全片三层防漏建池（绝不单靠现有 QA）
 
@@ -87,7 +97,7 @@ kikusub transcribe --engine parakeet --json
 2. **第 2 层 · 质检队列 + 双引擎差异**：
    ```bash
    kikusub qa --json
-   kikusub diff --low-sim --json
+   kikusub diff --low-sim --limit 300 --json
    ```
 3. **第 3 层 · 分章通读连贯性**：
    ```bash
@@ -169,16 +179,26 @@ kikusub handoff list --json
 本模式用于成人 / 敏感 / 隐私类影片，核心目标是**物理级防止任何敏感画面或敏感台词进入外部官方
 Agent API 上下文（零封号风险）**。你在本模式下担任**「盲操调度官」**：只看时间轴、电平 dBFS、
 VAD 得分、字数、相似度与状态码，将视觉理解与文本润色/翻译全部留在 `127.0.0.1` 的本机 LM Studio
-全模态无审查模型，或经 `relay` 暂停交由用户人工外带处理。
+本地模型，或经 `relay` 暂停交由用户人工外带处理。
 
 ### 2.1 零泄露铁律红线（绝对禁止违背）
 
 - ❌ **绝不读取敏感帧原图**：严禁对敏感视频的任何截图/抽帧文件调用 `read_file` 或看图工具；视觉判断一律走 `kikusub local-llm vision`。
-- ❌ **绝不让敏感正文进入外部 Agent 对话上下文**：严禁绕过 CLI 直接读取 `outputs/` 下的 `*.srt`、`*.ai-*.json`、`relay` 导出文件或手动打印敏感字幕正文。
+- ❌ **绝不让敏感正文进入外部 Agent 对话上下文**：严禁绕过 CLI 直接读取或打印 `outputs/` 下的 `*.srt`、`*.ai-*.json`、`relay` 导出文件、参考字幕正文，以及 **`outputs/local_llm_traces/` 下的任何留痕文件**（`local_llm_traces/` 仅供用户本人在本地双击 `index.html` 审计查看）。
 - ❌ **绝不在命令行参数传入敏感明文**：禁止在 `sensitive` 模式下使用 `edit --text`、`insert --text`、`glossary add`。
 - ❌ **绝不尝试绕过脱敏开关**：禁止为了偷看正文临时切回 `standard` 再切回 `sensitive`。
 
-### 2.2 标准盲操执行链路
+### 2.2 本地大模型调用与收敛防呆红线（防止重复跑、二轮返工与不可取消）
+
+- **严格单向阶段门禁（先冻结补漏，再进精修，绝不回头整段返工）**：
+  1. 在进入 `local-llm polish` / `translate` **之前**，必须一次性核查完 `scan-gaps` 返回的 `items`、**`large_gaps`**（≥15s 长空档）与 **`only_b_clusters`**（第二轨独有台词簇），把所有需要补漏的区间一次补齐并冻结字幕条数；
+  2. 一旦开始润色或翻译，若后续确需零星增补条目，**严禁重跑全量 `polish`/`translate`**，必须改用增量参数：`kikusub local-llm polish --indices ... --apply`、`kikusub local-llm translate --lang zh-Hans --only-missing --only-stale --apply`（先看 `kikusub status --json` 的 `workspace.translations` 核对 `missing`/`stale` 计数）。
+- **禁止对重型命令做 `| head`/`| tail` 截断导致重跑**：`local-llm` 任何命令加 `--out /tmp/result.json` 保存完整 JSON 再解析，**严禁为了看顶部字段而重复调用 `anomaly-scan` 或 `polish`**。
+- **直接带 `--apply`，严禁空跑全量再重跑**：`local-llm arbitrate / polish / translate` 全程自动前置 Checkpoint（可 `kikusub undo` 一步撤回），**必须直接加 `--apply`**；若用户中途要求停止，**立即执行 `kikusub local-llm cancel --json`**（服务端会在当前批完成后安全停下并自动保存已完成批次进度，**严禁只杀 CLI 或翻源码/sleep 干等**）。
+- **严禁后台 `nohup` 盲起或并发启动 `local-llm`**：服务端已加单槽互斥锁，并发调用会报 `409`；单批运行期间 `kikusub status --json` 的 `active_job` / `active_local_batch` 会实时展示当前批进度，不要误判挂掉并重复启动！
+- **按档位归集，禁止私自用 `lms load` 乱切档位**：统一通过 `kikusub local-llm load` 管理档位（每次调用本地模型前 KikuSub 会自动卸载空闲的 ASR 引擎释放显存），先集中跑完 `2048` 档位（视觉 + 精选仲裁），再统一切一次 `4096` 档位跑完（稀疏润色 + 按需翻译），避免反复重载 27B 模型。
+
+### 2.3 标准盲操执行链路（严格按序执行）
 
 1. **首步强制开启物理隔离**（必须在一切读操作之前执行）：
    ```bash
@@ -186,44 +206,56 @@ VAD 得分、字数、相似度与状态码，将视觉理解与文本润色/翻
    ```
    确认返回 `"mode": "sensitive"`（按媒体指纹记忆，GUI 底栏自动亮起「敏感隔离」徽标）。开启后，`cues`、`cue`、`diff`、`qa`、`probe`、`listen`、`retry`、`transcribe`、`glossary`、`export srt` 全部在代码层强制脱敏（`redacted: true`，零正文、零帧路径）。
 
-2. **盲操转写与三层扫描**：
+2. **盲操转写与声学/双引擎扫描**：
    ```bash
+   # 全片或指定章节（--from / --to 支持 MM:SS）
    kikusub transcribe --engine qwen --dual whisper --separate vad_only --json
-   kikusub scan-gaps --min-gap 2.5 --min-run 0.6 --json
+   kikusub scan-gaps --min-gap 2.5 --min-run 0.6 --max-items 200 --json
    kikusub qa --json
-   kikusub diff --low-sim --json
-   kikusub local-llm anomaly-scan --batch-size 15 --json   # 仅回异常条号，零正文
+   kikusub diff --low-sim --limit 300 --json
    ```
 
-3. **批量归集 · 本地视觉判开口 + 盲操迭代重识（单点上限 3 轮）**：
-   - 先检查 LM Studio 状态，**集中处理所有视觉判开口前统一加载一次 `2048` 档位**（避免反复卸载重载 27B 模型）：
+3. **探测本机 LM Studio 状态与视觉能力（关键分流）**：
+   ```bash
+   kikusub local-llm status --json
+   ```
+   - 若 `available: false`：提示用户先启动 LM Studio 本地服务（`http://127.0.0.1:1234`），或改走下方「通道 B · 人工外带中转」。
+   - 检查返回的 **`vision` 字段**：
+     - **`vision: true`（支持视觉）**：执行一次 `kikusub local-llm load --context 2048 --json`，对空洞/可疑区间结合 `probe` 波形与 `kikusub local-llm vision --from T1 --to T2 --frames 4 --kind speech_check --json` 判断是否开口。
+     - **`vision: false`（当前模型不支持视觉 / 缺 `mmproj`）**：**跳过所有 `local-llm vision` 调用（不要反复试错）**，走标准声学降级路径：仅凭 `probe` 波形 `raw_dbfs`/`vocals_dbfs` + `scan-gaps` VAD 峰值 + `diff` 双引擎对照来驱动重识，并在最终交付报告中向用户说明「本机模型未启用视觉头，视觉通道已跳过」。
+
+4. **盲操补漏迭代重识（原生 QA 采纳优先 + 单点上限 3 轮 + 质量护栏）**：
+   - **第一步：先用原生 `qa adopt` 零成本收割 Whisper 副稿干净补漏（绝不要手写脚本把 B 轨聚成 15s 大簇重跑上百次 Whisper）**：
      ```bash
-     kikusub local-llm status --json
-     kikusub local-llm load --context 2048 --json
+     kikusub qa adopt --skip-noisy --json
      ```
-   - 对可疑区间：先用 `kikusub probe --from T1 --to T2 --json` 拿波形与 RMS（代码层禁止导出裸图），再调本机全模态脱敏看图：
-     ```bash
-     kikusub local-llm vision --from T1 --to T2 --frames 4 --kind speech_check --json
-     ```
-     仅返回客观脱敏 JSON（`mouth_moving`、`speech_likely`、`scene_changed`、`has_onscreen_text`、`confidence`，无露骨描述）。
-   - 用 `kikusub retry --from T1 --to T2 ... --dry-run --json` 试探（换引擎 / 降阈值 / `--whole-clip` / `--separate`），根据返回的条数、字符数、轻声兜底命中标记与旧稿相似度判定是否收敛；收敛后加 `--apply` 落盘，3 轮未收敛登记 `kikusub handoff add`。
+     服务端会在本地用 `retry_quality` 逐条筛查待核 `ensemble`（B 轨独有）条目，仅采纳 `clean` 台词并自动做邻居边界避让写回，同时把纯拟声/复读标为 `not-speech`、联动更新右侧质检列表（全程零正文泄露、一步 `⌘Z` 可撤回）。
+   - **第二步：再查剩余空洞与未覆盖区间**：用 `scan-gaps`（务必传章节 `--from / --to`，不要扫整部 3 小时影片）与 `kikusub qa --status pending --json` 汇总剩余候选区间。
+   - **第三步：阶梯试探与原子写回**：对剩余空洞先 `probe` 看电平，再 `retry --from T1 --to T2 ... --dry-run --json` 试探（轮次 1：`--engine whisper --vad silero`；轮次 2：`--threshold 0.05 --whole-clip`；轮次 3：`--separate to_asr --whole-clip`）。确认 `quality_flag == "clean"` 后改 `--apply --reject-noisy` 写回（服务端会自动做邻居边界避让并联动消除右侧 QA 待核项）。
+   - **第四步：批量登记人耳交接 + 同步 QA 队列 + 冻结条数**：
+     - 连续 3 轮仍未收敛的片段，推荐先汇总成 UTF-8 JSON 数组文件再用 `kikusub handoff add --file /tmp/handoffs.json --json` 一次性批量登记（避免在 shell 循环里拼接中文参数踩编码坑；登记时服务端自动将重叠 QA 项标为「已转人耳」）；
+     - 补漏全部结束后执行一次 `kikusub qa sync --json`，确保软件右侧「听写质检」列表里不再残留已被字幕覆盖的过期待核项，**至此冻结字幕条数，禁止在仲裁/润色之前再跳过补漏**。
 
-4. **润色与翻译（二选一零泄露通道）**：
+5. **本地模型批量归集精修（二选一零泄露通道）**：
 
-   - **通道 A · 本机 LM Studio 全自动短批闭环（默认首选）**
-     - 严格遵守**批量归集 + 固定前缀命中 KV Cache + 短批控 Prefill**：
-       1. 先把需要双引擎仲裁的条号归集到一次 `2048` 档位调用：
-          ```bash
-          kikusub local-llm arbitrate 12 37 89 --context 2048 --apply --json
-          ```
-       2. 统一切一次 `4096` 档位，连续跑完短批润色与短批翻译（默认 10~12 句/批 + 固定词表前缀 + 3 句滚动上文，**零外部 Agent 对话历史**；仅在强耦合长对话时按需切 `8192`）：
-          ```bash
-          kikusub local-llm load --context 4096 --json
-          kikusub local-llm polish --batch-size 12 --context 4096 --dual --apply --json
-          kikusub local-llm translate --lang zh-Hans --batch-size 12 --context 4096 --apply --json
-          ```
+   - **通道 A · 本机 LM Studio 全自动短批闭环（默认首选，必须在第 4 步冻结字幕条数之后执行）**
+     1. **2048 档位 · 高危分歧精选仲裁（`arbitrate`，控制上限 ≤30 条）**：
+        在补漏冻结后重新跑一次 `kikusub diff --low-sim 0.35 --limit 200 --json`，挑选**最严重且有效字数 ≥4 字**的 `kind == "diff"` 条号（最多 25–30 条，避免把仲裁名额浪费在 1–2 字拟声/语气词上；其余普通分歧由下方 `polish --dual` 批量处理），**直接带 `--apply`** 送审：
+        ```bash
+        kikusub local-llm arbitrate 12 37 89 --context 2048 --apply --label "双引擎高危仲裁" --json
+        ```
+     2. **统一切一次 4096 档位 · 稀疏短批润色（→ 按需紧凑翻译）**：
+        ```bash
+        kikusub local-llm load --context 4096 --json
+        # (a) 整段稀疏短批润色（仅输出需改条目，--dual 附带 B 轨对照 + 固定词表前缀 + 3 句滚动上文；直接 --apply；单批异常自动二分自愈）
+        kikusub local-llm polish --batch-size 12 --context 4096 --dual --apply --out /tmp/kikusub-polish.json --label "本地短批润色" --json
+        # (b) 仅当用户明确要求翻译时执行（紧凑单行输出，内置括号容错与单批自动二分自愈；后续增量补译用 --only-missing --only-stale）
+        kikusub local-llm translate --lang zh-Hans --batch-size 12 --context 4096 --apply --out /tmp/kikusub-translate.json --label "本地短批翻译" --json
+        ```
+        > **避免冗余**：若已准备执行整段 `polish --dual`，无需再前置跑全量 `anomaly-scan`；`anomaly-scan` 仅用于「先快速体检再 `polish --from-anomalies --apply` 精准局部精修」的轻量路径（结果自动缓存于会话，绝不重复跑）。
+        > **中断与增量**：用户喊停时立刻 `kikusub local-llm cancel --json`（自动保留已完成批次）；后续补译只跑 `kikusub local-llm translate --lang zh-Hans --only-missing --only-stale --apply --json`。
 
-   - **通道 B · 人工外带中转接力（用户希望手动丢给 AI Studio 等外部平台时）**
+   - **通道 B · 人工外带中转接力（用户希望手动丢给外部平台或本机无 LM Studio 时）**
      1. 导出中转包（CLI 只输出目录与批次数，**严禁读取导出文件内容**）：
         ```bash
         kikusub relay export --kind translate --lang zh-Hans --by-chapters --out /tmp/kikusub-relay --json
@@ -234,9 +266,15 @@ VAD 得分、字数、相似度与状态码，将视觉理解与文本润色/翻
         kikusub relay import --dir /tmp/kikusub-relay --apply --json
         ```
 
-5. **词表、导出与人工交接**：
-   - 词表走文件不回显：`kikusub glossary list --out /tmp/glossary.json --json` / `kikusub glossary set --file /tmp/glossary.json --json`（同样严禁读取其中敏感词进对话）。
-   - 导出与交接：`kikusub export srt --track both --lang zh-Hans --json`、`kikusub export video ...`、`kikusub handoff list --json`。
+6. **词表、导出、人工交接与留痕路径**：
+   - 词表走文件不回显：`kikusub glossary list --out /tmp/glossary.json --json` / `kikusub glossary set --file /tmp/glossary.json --json`（严禁读取其中敏感词进对话）。
+   - 导出与汇总：
+     ```bash
+     kikusub export srt --track source --json          # 仅原文字幕；有译文轨时改 --track both --lang zh-Hans
+     kikusub handoff list --json
+     kikusub local-llm traces --limit 5 --json         # 仅取本地回放页 HTML 路径供用户自行查看，严禁读正文
+     kikusub diag --anomalies --json                   # 可选：检查本次运行是否触发耗时/重复告警（零正文）
+     ```
 
 ---
 
@@ -289,19 +327,24 @@ assert all(it["note"] for it in items if it["after"] != it["before"])
 
 ## 5. 交付汇报与常见问题
 
-### 5.1 交付给用户的收尾摘要
+### 5.1 交付给用户的收尾摘要（强制时间格式规范）
 
-完成整片或阶段任务后，简明汇报 4 项（不要贴整份 JSON 或长段字幕；`sensitive` 模式严禁出现任何台词正文）：
+完成整片或阶段任务后，简明汇报 5 项（不要贴整份 JSON 或长段字幕；`sensitive` 模式严禁出现任何台词正文）：
 
-1. **安全模式与执行路径**：Standard / Sensitive（本机 LM Studio 或 Relay 中转）；
-2. **补漏与修订数字**：检出空洞/冲突数、重识收敛写回数、润色修改条数、翻译覆盖率；
+1. **安全模式与执行路径**：Standard / Sensitive（本机 LM Studio 或 Relay 中转；若本地模型不支持视觉需如实说明）；
+2. **补漏与修订数字**：检出空洞/冲突数、重识收敛写回数、仲裁与润色修改条数、翻译覆盖率（若执行了翻译）；
 3. **导出与撤销保障**：已落盘的字幕/成片路径，以及已在 KikuSub 内实时生效（可随时 `⌘Z` 或 `kikusub history` 回退）；
-4. **人工兜底清单（若有）**：列出 `kikusub handoff list` 的精确起止秒数与已试参数，让用户只需集中复核这几秒。
+4. **人工兜底清单（若有）——硬性时间格式**：
+   - **严禁输出原始总秒数（如 `588.614–592.494`）**！所有汇报给用户的时间区间与时间点一律使用 **`MM:SS`（超过 1 小时用 `HH:MM:SS`）**；
+   - 直接引用 `kikusub handoff list --json` 返回的 `range_tc`（或 `range_tc_precise`）与 `between_cues.label`（例：**`09:48–09:52`（精确 `09:48.614–09:52.494`，位于 #162 与 #163 之间）**），加上原因与已试参数，并告知用户可在软件右侧 **「质检待核 → 人耳交接」** 页签中一键跳转试听与标记解决；
+5. **本地模型交互回放页（若走了本机 LM Studio）**：附上 `trace_html`（来自 `local-llm` 返回或 `kikusub local-llm traces --json`），方便用户自行双击打开浏览器核查发给本机模型的完整上下文与输出。
 
 ### 5.2 常见问题
 
 - **报「没有找到正在运行的 KikuSub」**：App 未启动或尚未建立会话；请用户先打开 KikuSub 主窗口。
+- **报 409「已有本地批处理任务正在进行中」**：上一批 `local-llm` 仍在跑，用 `kikusub status --json` 看 `active_local_batch` 进度并等待其结束，切勿重复启动。
 - **报 409「源文本已变化 / 字幕已变化」**：用户或前序步骤修改了字幕；重新取 `project` 与 `cues` 后重试。
+- **报 422「当前本地模型不支持视觉输入（缺少 mmproj）」**：当前 LM Studio 模型为纯文本版；跳过 `local-llm vision` 改走声学/VAD/双引擎降级路径，并在收尾摘要中告知用户。
 - **报 422「条数不符」**：润色/翻译合并或遗漏了条目；逐条按 1-based 条号重新生成。
 - **`local-llm` 报连不上或 403**：确认 LM Studio 已启动本地服务（默认 `http://127.0.0.1:1234/v1`）且目标地址为本机 loopback；`local-llm vision` 与 `local-batch` 拒绝向非 loopback 远程地址发送敏感数据。
 - **GUI 没看到改动**：用户正在输入框编辑时会暂缓覆盖并在底栏弹出「外部已更新 · 刷新」按钮，点一下或移出焦点即可拉齐。

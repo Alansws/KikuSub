@@ -1719,6 +1719,74 @@ export const api = {
 
   getQa: () => req<Record<string, any>>('/api/qa'),
 
+  getHandoffs: (status: 'all' | 'pending' | 'resolved' = 'all') =>
+    req<{
+      items: Array<{
+        id: string;
+        start: number;
+        end: number;
+        start_tc: string;
+        end_tc: string;
+        range_tc: string;
+        range_tc_precise: string;
+        dur: number;
+        reason: string;
+        tried_attempts: Array<{ summary?: string; [k: string]: any }>;
+        raw_dbfs: number | null;
+        vocals_dbfs: number | null;
+        status: 'pending' | 'resolved';
+        resolution: string;
+        created_at: number;
+        updated_at: number;
+        between_cues?: {
+          prev?: { i: number; end: number; end_tc: string } | null;
+          next?: { i: number; start: number; start_tc: string } | null;
+          label?: string;
+        };
+      }>;
+      total: number;
+      shown: number;
+      pending: number;
+      resolved: number;
+      media_path: string;
+      path: string;
+    }>(`/api/handoff?status=${encodeURIComponent(status)}`),
+
+  patchHandoff: (
+    id: string,
+    body: { status?: 'pending' | 'resolved'; resolution?: string; reason?: string },
+  ) =>
+    req<{
+      item: Record<string, any>;
+      items: Array<Record<string, any>>;
+      total: number;
+      pending: number;
+      resolved: number;
+    }>(`/api/handoff/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  deleteHandoff: (id: string) =>
+    req<{
+      removed: boolean;
+      id: string;
+      items: Array<Record<string, any>>;
+      total: number;
+      pending: number;
+      resolved: number;
+    }>(`/api/handoff/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  clearHandoffs: (onlyResolved = true) =>
+    req<{
+      removed: number;
+      only_resolved: boolean;
+      items: Array<Record<string, any>>;
+      total: number;
+      pending: number;
+      resolved: number;
+    }>(`/api/handoff?only_resolved=${onlyResolved ? '1' : '0'}`, { method: 'DELETE' }),
+
   /** 「一键复制提示词」：服务端用同一份 cues_to_srt 组好整段提示词 */
   getAiPrompt: (
     kind: 'translate' | 'polish' = 'translate',

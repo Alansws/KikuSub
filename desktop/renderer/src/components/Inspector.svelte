@@ -33,8 +33,10 @@
     setInspectorTab,
   } from '../lib/store.svelte';
   import { chapterCount } from '../lib/chapters.svelte';
+  import { handoff, refreshHandoff } from '../lib/handoff.svelte';
 
   const qaPending = $derived(Number(qa.payload?.counts?.pending ?? 0));
+  const qaTotalBadge = $derived(qaPending + handoff.pending);
   const chaptersTotal = $derived(chapterCount());
 
   const tabOptions = $derived<SegmentOption[]>([
@@ -42,9 +44,9 @@
     {
       value: 'qa',
       label: '质检待核',
-      title: '质检待核队列',
-      badge: qaPending || undefined,
-      badgeTone: qaPending ? 'danger' : undefined,
+      title: `质检待核队列（听写 ${qaPending} · 人耳交接 ${handoff.pending}）`,
+      badge: qaTotalBadge || undefined,
+      badgeTone: qaPending ? 'danger' : handoff.pending ? 'warn' : undefined,
       badgeClass: 'tab-badge',
     },
     {
@@ -62,6 +64,7 @@
       void refreshDraftInfo();
       void loadTranslations();
       void loadTtsVoices();
+      void refreshHandoff();
     }
   });
 </script>

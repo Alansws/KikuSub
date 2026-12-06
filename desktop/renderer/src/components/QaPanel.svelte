@@ -12,6 +12,7 @@
    */
   import Icon from './Icon.svelte';
   import TimelineQaList from './review/TimelineQaList.svelte';
+  import HandoffList from './review/HandoffList.svelte';
   import { MacButton, SegmentedControl, type SegmentOption } from './ui';
 
   function popIn(_node: Element, { duration = 160 } = {}) {
@@ -45,6 +46,7 @@
   import { jobBusy } from '../lib/jobState';
   import { tcShort } from '../lib/time';
   import { timelineQaCounts, timelineQaIssues } from '../lib/timelineQa';
+  import { handoff, refreshHandoff } from '../lib/handoff.svelte';
   import { cubicOut } from 'svelte/easing';
   import { untrack } from 'svelte';
 
@@ -253,25 +255,35 @@
   );
 
   /**
-   * 质检的两个来源（2026-11-27）：
+   * 质检的三个来源：
    * - `listen`：听写质检（服务端队列，查模型有没有听错）；
-   * - `timeline`：时间轴体检（从当前字幕表实时派生，查观众能不能看清）。
+   * - `timeline`：时间轴体检（从当前字幕表实时派生，查观众能不能看清）；
+   * - `handoff`：人耳交接（Agent 多轮试探仍无法收敛、交由人耳兜底的片段）。
    * 用同一个面板承载，不新增独立主页面；来源记在 localStorage 里。
    */
   const SOURCE_KEY = 'kikusub.qaSource';
-  let source = $state<'listen' | 'timeline'>(
-    (typeof localStorage !== 'undefined' && localStorage.getItem(SOURCE_KEY)) === 'timeline'
-      ? 'timeline'
-      : 'listen',
+  type QaSource = 'listen' | 'timeline' | 'handoff';
+  const savedSource = typeof localStorage !== 'undefined' ? localStorage.getItem(SOURCE_KEY) : null;
+  let source = $state<QaSource>(
+    savedSource === 'timeline' || savedSource === 'handoff' ? savedSource : 'listen',
   );
-  function setSource(next: 'listen' | 'timeline') {
+  function setSource(next: QaSource) {
     source = next;
+    if (next === 'handoff') void refreshHandoff();
     try {
       localStorage.setItem(SOURCE_KEY, next);
     } catch {
       /* 记住偏好是锦上添花 */
     }
   }
+  $effect(() => {
+    void app.connected;
+    void app.media?.id;
+    void qa.payload?.revision;
+    if (app.connected && app.media) {
+      void refreshHandoff();
+    }
+  });
   const timelineCount = $derived(
     timelineQaCounts(
       timelineQaIssues(app.cues, { fps: app.media?.video_fps }),
@@ -291,10 +303,17 @@
     },
     {
       value: 'timeline',
-      label: '时间轴体检',
+      label: '时间轴',
       badge: timelineCount || undefined,
       badgeTone: timelineCount ? 'warn' : undefined,
       title: '时间轴体检：阅读速度、闪轴死轴、碰撞与极短间隙（实时计算）',
+    },
+    {
+      value: 'handoff',
+      label: '人耳交接',
+      badge: handoff.pending || undefined,
+      badgeTone: handoff.pending ? 'warn' : undefined,
+      title: '人耳交接：Agent 多轮重识仍未收敛，留给人耳兜底确认的时间段',
     },
   ]);
 
@@ -330,6 +349,7 @@
     confirmed: '已确认删除',
     'not-speech': '不是台词',
     skipped: '已跳过',
+    handoff: '已转人耳',
   };
 
   const KIND_LABEL: Record<string, string> = {
@@ -492,6 +512,8 @@
         <span class="meta">
           {#if source === 'timeline'}
             {timelineCount ? `${timelineCount} 处 · 随字幕实时更新` : '通过 · 没有物理时间轴问题'}
+          {:else if source === 'handoff'}
+            {handoff.total ? `${handoff.pending} 待核 · ${handoff.resolved} 已解决` : '没有待交接的人耳片段'}
           {:else if detached}
             已暂停 · 字幕不是转写结果
           {:else if total}
@@ -514,6 +536,17 @@
           <Icon name="play" size={10} />
         </MacButton>
         <MacButton variant="ghost" size="sm" icon onclick={() => refreshQa()} title="刷新队列" ariaLabel="刷新队列">
+          <Icon name="undo" size={11} />
+        </MacButton>
+      {:else if source === 'handoff'}
+        <MacButton
+          variant="ghost"
+          size="sm"
+          icon
+          onclick={() => void refreshHandoff()}
+          title="刷新人耳交接队列"
+          ariaLabel="刷新人耳交接队列"
+        >
           <Icon name="undo" size={11} />
         </MacButton>
       {/if}
@@ -570,12 +603,14 @@
         size="sm"
         block
         ariaLabel="质检来源"
-        onchange={(v) => setSource(v as 'listen' | 'timeline')}
+        onchange={(v) => setSource(v as QaSource)}
       />
     </div>
 
     {#if source === 'timeline'}
       <div class="tqa-host"><TimelineQaList /></div>
+    {:else if source === 'handoff'}
+      <div class="tqa-host"><HandoffList /></div>
     {:else if !detached && items.length}
       <div class="progress" aria-hidden="true">
         <i style="width:{viewTotal ? (viewDone / viewTotal) * 100 : 0}%"></i>
@@ -599,7 +634,7 @@
       </div>
     {/if}
 
-    {#if source !== 'timeline'}
+    {#if source === 'listen'}
     <div class="qa-body">
       {#if detached}
         <div class="empty">
@@ -863,6 +898,12 @@
     min-width: 0;
     max-width: 100%;
     overflow: hidden;
+  }
+  .source-tabs-wrap :global(.ui-seg-item) {
+    padding: 0 5px;
+    gap: 3px;
+    font-size: 11px;
+    min-width: 0;
   }
   .tqa-host {
     flex: 1;

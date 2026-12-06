@@ -1,0 +1,477 @@
+<script lang="ts">
+  /**
+   * 「人耳交接（Handoff）」列表 —— 质检待核面板的第三个来源。
+   *
+   * 展示 Agent 多轮试探仍无法收敛（极轻气声、耳语、强噪覆盖或拟声边界）的时间段。
+   * 人类最后只需聚焦这里：点击任意一条即可跳到对应波形选区试听、手动补录后标为已解决。
+   */
+  import Icon from '../Icon.svelte';
+  import { MacButton, SegmentedControl, type SegmentOption } from '../ui';
+  import { app, focusRange, setView } from '../../lib/store.svelte';
+  import {
+    clearResolvedHandoffs,
+    handoff,
+    refreshHandoff,
+    removeHandoffItem,
+    setHandoffStatus,
+    type HandoffItem,
+  } from '../../lib/handoff.svelte';
+
+  type Filter = 'pending' | 'resolved' | 'all';
+  let filter = $state<Filter>('pending');
+  let busyId = $state<string>('');
+
+  const filterOptions = $derived<SegmentOption[]>([
+    {
+      value: 'pending',
+      label: '待核',
+      badge: handoff.pending || undefined,
+      badgeTone: handoff.pending && filter !== 'pending' ? 'warn' : undefined,
+      title: '等待人耳听音确认的片段',
+    },
+    {
+      value: 'resolved',
+      label: '已解决',
+      badge: handoff.resolved || undefined,
+      title: '已处理完成的片段',
+    },
+    {
+      value: 'all',
+      label: '全部',
+      badge: handoff.total || undefined,
+      title: '查看全部交接记录',
+    },
+  ]);
+
+  const ordered = $derived(
+    [...handoff.items].sort((a, b) => {
+      const sa = a.status === 'pending' ? 0 : 1;
+      const sb = b.status === 'pending' ? 0 : 1;
+      if (sa !== sb) return sa - sb;
+      return Number(a.start) - Number(b.start);
+    }),
+  );
+
+  const shown = $derived(
+    ordered.filter((item) => {
+      if (filter === 'pending') return item.status === 'pending';
+      if (filter === 'resolved') return item.status === 'resolved';
+      return true;
+    }),
+  );
+
+  function locate(item: HandoffItem) {
+    setView('review');
+    focusRange(Number(item.start), Number(item.end));
+  }
+
+  function advance(justHandledId: string) {
+    const next = ordered.find((it) => it.id !== justHandledId && it.status === 'pending');
+    if (next) locate(next);
+  }
+
+  async function toggleStatus(item: HandoffItem) {
+    if (busyId) return;
+    busyId = item.id;
+    try {
+      const nextStatus = item.status === 'pending' ? 'resolved' : 'pending';
+      const ok = await setHandoffStatus(item.id, nextStatus);
+      if (ok && nextStatus === 'resolved') {
+        advance(item.id);
+      }
+    } finally {
+      busyId = '';
+    }
+  }
+
+  async function removeItem(item: HandoffItem) {
+    if (busyId) return;
+    busyId = item.id;
+    try {
+      await removeHandoffItem(item.id);
+    } finally {
+      busyId = '';
+    }
+  }
+
+  function attemptLabel(entry: { summary?: string; [k: string]: unknown }): string {
+    if (entry.summary) return String(entry.summary);
+    const parts = Object.entries(entry)
+      .filter(([, v]) => v !== null && v !== undefined && v !== '')
+      .slice(0, 3)
+      .map(([k, v]) => `${k}=${String(v)}`);
+    return parts.join('·') || '重识尝试';
+  }
+</script>
+
+<div class="ho">
+  <div class="ho-head">
+    <span class="ho-title">人耳兜底交接</span>
+    <span class="ho-meta">
+      {#if !app.media}
+        还没有媒体
+      {:else if handoff.total}
+        {handoff.pending} 待核 · {handoff.resolved} 已解决
+      {:else}
+        暂无待交接片段
+      {/if}
+    </span>
+  </div>
+
+  {#if app.media}
+    <div class="filters-wrap">
+      <SegmentedControl
+        class="filters"
+        options={filterOptions}
+        bind:value={filter}
+        size="sm"
+        block
+        ariaLabel="人耳交接筛选"
+      />
+    </div>
+    {#if handoff.resolved > 0 || handoff.error}
+      <div class="batch-bar">
+        <span class="batch-meta">
+          {handoff.error ? handoff.error : `已有 ${handoff.resolved} 条标记完成`}
+        </span>
+        <div class="batch-acts">
+          <MacButton
+            variant="ghost"
+            size="sm"
+            class="act"
+            onclick={() => void refreshHandoff()}
+            disabled={handoff.loading}
+          >
+            刷新
+          </MacButton>
+          {#if handoff.resolved > 0}
+            <MacButton
+              variant="ghost"
+              size="sm"
+              class="act"
+              onclick={() => void clearResolvedHandoffs()}
+              title="清除所有已解决的交接记录"
+            >
+              清空已解决
+            </MacButton>
+          {/if}
+        </div>
+      </div>
+    {/if}
+  {/if}
+
+  <div class="ho-body">
+    {#if !app.media}
+      <div class="ho-empty">
+        <div class="ho-empty-icon"><Icon name="wave" size={18} /></div>
+        <div class="ho-empty-title">还没有打开媒体</div>
+        <div class="ho-empty-sub">导入影片后，Agent 登记的人耳兜底时间点会在这里按时间轴顺序列出。</div>
+      </div>
+    {:else if !shown.length}
+      <div class="ho-empty">
+        <div class="ho-empty-icon"><Icon name="check" size={18} /></div>
+        <div class="ho-empty-title">
+          {#if !handoff.total}
+            没有需要人耳兜底的片段
+          {:else if filter === 'pending'}
+            所有交接片段都已处理完
+          {:else}
+            当前筛选下没有记录
+          {/if}
+        </div>
+        <div class="ho-empty-sub">
+          {#if !handoff.total}
+            当 Agent 连续多轮重识仍无法收敛（极轻气声、耳语或强噪覆盖）时，会把精确时间段和已试参数登记到这里。
+          {:else}
+            可以切换到「全部」回顾已处理记录，或继续在波形上核对字幕。
+          {/if}
+        </div>
+      </div>
+    {:else}
+      {#each shown as item (item.id)}
+        <article class="item" class:resolved={item.status === 'resolved'}>
+          <button
+            class="main"
+            onclick={() => locate(item)}
+            title={`定位到 ${item.range_tc_precise} 试听`}
+          >
+            <span class="line1">
+              <i class="dot" aria-hidden="true"></i>
+              <span class="time">{item.range_tc || `${item.start_tc}–${item.end_tc}`}</span>
+              <span class="dur">{Number(item.dur || 0).toFixed(1)}s</span>
+              {#if item.between_cues?.label}
+                <span class="between">{item.between_cues.label}</span>
+              {/if}
+            </span>
+            {#if item.reason}
+              <span class="reason">{item.reason}</span>
+            {/if}
+            {#if item.resolution}
+              <span class="resolution">备注：{item.resolution}</span>
+            {/if}
+            {#if item.tried_attempts?.length || item.raw_dbfs !== null}
+              <span class="chips">
+                {#if item.raw_dbfs !== null}
+                  <span class="chip">raw {Number(item.raw_dbfs).toFixed(1)} dB</span>
+                {/if}
+                {#if item.vocals_dbfs !== null}
+                  <span class="chip">人声 {Number(item.vocals_dbfs).toFixed(1)} dB</span>
+                {/if}
+                {#each item.tried_attempts.slice(0, 3) as att}
+                  <span class="chip">{attemptLabel(att)}</span>
+                {/each}
+              </span>
+            {/if}
+          </button>
+          <div class="acts">
+            <MacButton
+              variant={item.status === 'pending' ? 'primary' : 'ghost'}
+              size="sm"
+              class="act"
+              disabled={busyId === item.id}
+              onclick={() => void toggleStatus(item)}
+            >
+              {item.status === 'pending' ? '标记已解决' : '重新待核'}
+            </MacButton>
+            <MacButton
+              variant="ghost"
+              size="sm"
+              class="act"
+              disabled={busyId === item.id}
+              onclick={() => locate(item)}
+            >
+              定位试听
+            </MacButton>
+            <MacButton
+              variant="ghost"
+              size="sm"
+              class="act"
+              disabled={busyId === item.id}
+              onclick={() => void removeItem(item)}
+              title="删除这条交接记录"
+            >
+              移除
+            </MacButton>
+          </div>
+        </article>
+      {/each}
+    {/if}
+  </div>
+</div>
+
+<style>
+  .ho {
+    flex: 1 1 0;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: hidden;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    height: 100%;
+    color: var(--ink);
+  }
+  .ho-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    min-width: 0;
+    max-width: 100%;
+    padding: var(--sp-2) var(--sp-2) 6px;
+    flex: 0 0 auto;
+  }
+  .ho-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink-2);
+    white-space: nowrap;
+  }
+  .ho-meta {
+    font-size: 10.5px;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .filters-wrap {
+    padding: 0 var(--sp-2) var(--sp-2);
+    flex: 0 0 auto;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .filters-wrap :global(.ui-seg-item) {
+    padding: 0 var(--sp-1);
+    gap: 3px;
+    font-size: 11px;
+    min-width: 0;
+  }
+  .batch-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: var(--sp-1) var(--sp-2) var(--sp-2);
+    flex: 0 0 auto;
+    box-shadow: inset 0 -1px 0 var(--separator-soft);
+  }
+  .batch-meta {
+    font-size: 11px;
+    color: var(--text-3);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .batch-acts {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    flex: 0 0 auto;
+  }
+  .ho-body {
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: var(--sp-1) var(--sp-2) var(--sp-2);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .item {
+    border: 1px solid var(--line);
+    border-radius: var(--rad-md);
+    background: var(--surface);
+    padding: var(--sp-2) 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+  }
+  .item:hover {
+    border-color: var(--line-2);
+  }
+  .item.resolved {
+    opacity: 0.65;
+  }
+  .main {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    margin: 0;
+    text-align: left;
+    color: inherit;
+    cursor: pointer;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+  .line1 {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    min-width: 0;
+  }
+  .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--warn);
+    flex: 0 0 6px;
+  }
+  .item.resolved .dot {
+    background: var(--ok);
+  }
+  .time {
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--text);
+  }
+  .dur {
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-3);
+    background: var(--fill);
+    padding: 1px 5px;
+    border-radius: 4px;
+  }
+  .between {
+    font-size: 10.5px;
+    color: var(--accent);
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .reason {
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--text-2);
+    word-break: break-word;
+  }
+  .resolution {
+    font-size: 11px;
+    color: var(--ok);
+    word-break: break-word;
+  }
+  .chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+    margin-top: 2px;
+  }
+  .chip {
+    font-size: 10px;
+    line-height: 1.3;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--fill);
+    color: var(--text-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .acts {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    flex-wrap: wrap;
+    padding-top: 2px;
+  }
+  .ho-empty {
+    padding: var(--sp-6) var(--sp-4);
+    text-align: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+  }
+  .ho-empty-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    background: var(--fill);
+    color: var(--text-3);
+    display: grid;
+    place-items: center;
+    margin-bottom: 2px;
+  }
+  .ho-empty-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text-2);
+  }
+  .ho-empty-sub {
+    font-size: 11.5px;
+    line-height: 1.5;
+    color: var(--text-3);
+    max-width: 240px;
+  }
+</style>
