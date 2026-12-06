@@ -167,16 +167,17 @@ PY
 | `tests/test_server_api.py::test_preset_roundtrip` | HTTP 层 404 / 409 / 422 与过滤 |
 | `core/smoke.py` 第 4 段 | 内核在干净解释器里仍能完成 CRUD 与引擎校验 |
 
-## 8. P0 新增参数（2026-11-20）
+## 8. P0/Phase 3 日语引擎参数（2026-11-20，2026-12-07 校准）
 
 | 键 | 默认 | 作用 |
 | --- | --- | --- |
 | `whisper.vad_backend` | whisperseg | 切分器：`whisperseg`（推荐，首次使用下载约 114MB）/ `silero`（Silero 20s，无需权重）。旧值 `auto`/`silero20`/`silero10` 会回落到默认；已否决的 TEN 不再可选 |
-| `whisper.enable_start_repair` | true | 保留 end，只把 Anime Whisper 段首的底噪/长静音按音频证据向右收；关闭 = 旧时间轴逐字节一致 |
-| `whisper.nonverbal_qa` | true | 纯喘息/笑声/拟声被字幕剔除后进质检队列（最多 20 条），不静默消失 |
-| `qwen.nonverbal_qa` | false | 同上；Qwen 对呼吸声敏感，默认关闭避免长片一次多出二十条待核，需要时手动打开；CTC 时间轴不变 |
+| `qwen.vad_backend` | whisperseg | 与 Whisper 同源的切分器开关（2026-12-07 接入）：三套日语素材 31 组消融实测全面优于 Silero，默认阈值同步校准为 `0.45`（Silero 推荐 `0.30`），无权重时平滑回退 Silero 并留痕 |
+| `whisper.enable_start_repair` | true | 保留 end，只把 Silero 段首的底噪/长静音按音频证据向右收；`backend_only="silero"`，WhisperSeg 下自动跳过不再全片空算 RMS |
+| `whisper.nonverbal_qa` | false | 纯喘息/笑声/拟声被字幕剔除后进质检队列（最多 20 条）；2026-12-07 起与 Qwen 统一默认关闭，避免双引擎长片刷屏，需要时手动打开 |
+| `qwen.nonverbal_qa` | false | 同上；Qwen 对呼吸声敏感，默认关闭，需要时手动打开；CTC 时间轴不变 |
 
-老预设没有这三个键时，`params.normalize()` 补当前默认值；保存时写完整快照。
+老预设没有新键时，`params.normalize()` 补当前默认值（如 `qwen.vad_backend="whisperseg"`，同时保留旧预设里显式存过的 `qwen.vad_threshold=0.30`，前端凭 `backend_recommended` 提示一键校准到 `0.45`）；保存时写完整快照。
 它们都不改变引擎绑定、不新增引擎 key，因此不触发跨引擎 409 规则。
 
 ## 8.1 反幻觉开关：`whisper.use_prev_text_prompt`（2026-11-22）
@@ -232,9 +233,9 @@ VAD 切分器有两个后端，参数面板里有一部分微调只对其中一�
 
 | 字段 | 含义 | 现在的用法 |
 | --- | --- | --- |
-| `backend_only` | 只对某个兄弟枚举值生效（值是那个枚举的 value） | `whisper.vad_onset_pad_ms` → `silero`：它补偿的是 Silero 的起点系统性偏晚；WhisperSeg 的帧级概率已贴合句首，`core/transcribe.py` 按**实际使用的后端**把它置 0，并在 `segment_stats["onset_pad_ignored_backend"]` 留痕（报告显示「仅 Silero 生效」）。`whisper.use_prev_text_prompt` → `silero`：WhisperSeg 上会明显退化（§8.1），门在 `prev_text_prompt_enabled()` |
-| `backend_notes` | 按兄弟枚举值给出的校准文案 | `whisper.vad_threshold`：WhisperSeg 0.45 / Silero 0.25（2026-11-22 由 0.35 上调，见 §8.1） |
-| `backend_recommended` | 按兄弟枚举值给出的推荐数值，前端提供「用 0.45」一击校准 | 同上；WhisperSeg 也已随默认值上调到 0.45 |
+| `backend_only` | 只对某个兄弟枚举值生效（值是那个枚举的 value） | `whisper.vad_onset_pad_ms`、`qwen.vad_onset_pad_ms`、`whisper.enable_start_repair`、`whisper.use_prev_text_prompt` → 均标为 `silero`：它们只在 Silero 下有收益；WhisperSeg 下执行层按**实际使用的后端**直接跳过/置 0 并在 `segment_stats` 留痕，面板按同一口径置灰 |
+| `backend_notes` | 按兄弟枚举值给出的校准文案 | `whisper.vad_threshold`（WhisperSeg 0.45 / Silero 0.25）；`qwen.vad_threshold`（WhisperSeg 0.45 / Silero 0.30） |
+| `backend_recommended` | 按兄弟枚举值给出的推荐数值，前端提供「采用」一击校准 | 同上：`whisper` 为 `0.45 / 0.25`，`qwen` 为 `0.45 / 0.30` |
 
 约束：
 
@@ -259,5 +260,5 @@ VAD 切分器有两个后端，参数面板里有一部分微调只对其中一�
 
 `ParamSpec.tier`（`"basic"` | `"advanced"`）作为展示层级的唯一真源：
 
-- **`basic`（常用选项，每引擎 2–5 项）**：在转写页「参数与预设」顶层直接呈现（如 Whisper 的 VAD 切分器/阈值/响度归一化/喘气剔除/CTC 对齐；FireRed 的强制逐字对齐/标点/ITN/短视频去句末标点/单条字数）；
+- **`basic`（常用选项，每引擎 2–6 项）**：在转写页「参数与预设」顶层直接呈现（双日语引擎高度对称：`enable_loudnorm` / `vad_backend` / `vad_threshold` / `strip_nonverbal_edges` + Qwen 专属 `use_alignment` / `max_cue_chars`；`whisper.use_ctc_alignment` 折叠进 `advanced`；FireRed 为强制逐字对齐/标点/ITN/短视频去句末标点/单条字数）；
 - **`advanced`（底层微调）**：默认收进面板底部「底层微调」折叠区并保留原有分组，折叠头实时显示总项数与已修改项数，不丢旧预设与高级调参能力。

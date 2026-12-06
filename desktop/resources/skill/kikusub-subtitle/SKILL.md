@@ -75,8 +75,8 @@ kikusub mode --json
 
 ```bash
 kikusub open "/path/to/video.mp4" --json
-# 日语推荐双引擎对照：
-kikusub transcribe --engine qwen --dual whisper --separate vad_only --json
+# 日语推荐双引擎对照（双引擎均默认 WhisperSeg 切分，无需默认跑 Demucs；仅强 BGM 盖人声时再显式加 --separate vad_only）：
+kikusub transcribe --engine qwen --dual whisper --json
 # 中文主力（FireRed 默认开启强制逐字对齐 + 标点 + 中文 ITN；短视频可加 --param strip_trailing_punc=true）：
 kikusub transcribe --engine firered --json
 # 英语 / 欧美多语：
@@ -208,8 +208,8 @@ VAD 得分、字数、相似度与状态码，将视觉理解与文本润色/翻
 
 2. **盲操转写与声学/双引擎扫描**：
    ```bash
-   # 全片或指定章节（--from / --to 支持 MM:SS）
-   kikusub transcribe --engine qwen --dual whisper --separate vad_only --json
+   # 全片或指定章节（--chapter / --from / --to 支持 MM:SS；默认关闭 Demucs，仅极端 BGM 盖人声时再显式加 --separate）
+   kikusub transcribe --engine qwen --dual whisper --json
    kikusub scan-gaps --min-gap 2.5 --min-run 0.6 --max-items 200 --json
    kikusub qa --json
    kikusub diff --low-sim --limit 300 --json
