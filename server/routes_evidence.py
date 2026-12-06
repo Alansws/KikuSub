@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import tempfile
 from pathlib import Path
 
@@ -21,11 +22,12 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 
 from core import audio_cache, audio_metrics, coverage, dual_review, evidence_frames
+from core.audit import load_audit_payload
 from core.dual_scope import format_clock
 from core.paths import ffmpeg_bin
 from core.procutil import CommandTimeout, run_command
 
-from .deps import get_session, media_path
+from .deps import get_session, media_path, resolve_scope
 from .security import require_token
 
 router = APIRouter(tags=["evidence"], dependencies=[Depends(require_token)])
@@ -73,8 +75,10 @@ def _load_coverage_vad():
 @router.get("/api/evidence/gaps")
 def evidence_gaps(
     request: Request,
-    start: float = Query(default=0.0, ge=0.0),
+    start: float | None = Query(default=None, ge=0.0),
     end: float | None = Query(default=None, gt=0.0),
+    chapter: str = Query(default=""),
+    all_scopes: bool = Query(default=False),
     min_gap: float = Query(default=2.5, ge=0.2),
     min_run: float = Query(default=0.6, ge=0.1),
     max_items: int = Query(default=200, ge=0),
@@ -86,10 +90,22 @@ def evidence_gaps(
     sort: str = Query(default="score", pattern="^(score|time)$"),
     session=Depends(get_session),
 ) -> dict:
-    """可调参全片/区间空洞扫描：补齐现有 QA <8s 间隙与 20 条上限盲区。"""
+    """可调参全片/区间空洞扫描：补齐现有 QA <8s 间隙与 20 条上限盲区，支持章节/活跃作用域聚焦。"""
     media, duration = _media_or_409(request, session)
-    scan_start = float(start)
-    scan_end = duration if end is None else min(float(end), duration)
+    scope = resolve_scope(
+        session,
+        request=request,
+        chapter=chapter or None,
+        from_time=start,
+        to_time=end,
+        all_scopes=all_scopes,
+    )
+    if scope is not None:
+        scan_start = max(0.0, float(scope["start"]))
+        scan_end = min(duration, float(scope["end"]))
+    else:
+        scan_start = 0.0
+        scan_end = duration
     if scan_start >= duration or scan_end <= scan_start:
         raise HTTPException(
             status_code=422,
@@ -215,18 +231,70 @@ def evidence_gaps(
                 )
         only_b_clusters.sort(key=lambda x: (-x["b_cue_count"], -x["b_char_count"]))
 
+    pending_ensemble_count = 0
+    try:
+        from .routes_qa import is_qa_detached
+
+        if not is_qa_detached(session, media):
+            raw_qa = session.qa_payload or load_audit_payload(media)
+            qa_data = json.loads(raw_qa) if raw_qa else {}
+            qa_statuses = qa_data.get("statuses") or {}
+            for qit in qa_data.get("items") or []:
+                if str(qit.get("kind") or "") != "ensemble":
+                    continue
+                qid = str(qit.get("id") or "")
+                st_rec = qa_statuses.get(qid)
+                if isinstance(st_rec, dict):
+                    st = str(st_rec.get("status") or "pending")
+                elif isinstance(st_rec, str) and st_rec:
+                    st = st_rec
+                else:
+                    st = str(qit.get("status") or "pending")
+                if st != "pending":
+                    continue
+                qs = float(qit.get("start", 0.0) or 0.0)
+                qe = float(qit.get("end", qs) or qs)
+                if qe > scan_start and qs < scan_end:
+                    pending_ensemble_count += 1
+    except Exception:  # noqa: BLE001
+        pending_ensemble_count = 0
+
+    recommended_next: str | None = None
+    if only_b_clusters and pending_ensemble_count > 0:
+        if scope and scope.get("kind") == "chapter" and scope.get("label"):
+            recommended_next = f'kikusub qa adopt --chapter "{scope["label"]}" --skip-noisy --json'
+        elif scope and scope.get("start_tc") and scope.get("end_tc"):
+            recommended_next = (
+                f'kikusub qa adopt --from {scope["start_tc"]} --to {scope["end_tc"]} --skip-noisy --json'
+            )
+        else:
+            recommended_next = "kikusub qa adopt --skip-noisy --json"
+
     request.state.diag_op = "scan_gaps"
-    request.state.diag_params = {"from": round(scan_start, 1), "to": round(scan_end, 1), "min_gap": min_gap, "min_run": min_run}
+    request.state.diag_params = {
+        "from": round(scan_start, 1),
+        "to": round(scan_end, 1),
+        "scope_label": (scope or {}).get("label", ""),
+        "min_gap": min_gap,
+        "min_run": min_run,
+    }
     request.state.diag_metrics = {
         "gap_count": len(items),
         "large_gap_count": len(large_gaps),
         "only_b_cluster_count": len(only_b_clusters),
+        "pending_ensemble_count": pending_ensemble_count,
     }
 
+    from_tc = format_clock(scan_start)
+    to_tc = format_clock(scan_end)
     return {
         "from": round(scan_start, 3),
         "to": round(scan_end, 3),
+        "from_tc": from_tc,
+        "to_tc": to_tc,
+        "range_tc": f"{from_tc}–{to_tc}",
         "duration": round(duration, 3),
+        "scope": scope,
         "track": track,
         "vocals_cached": vocals_wav is not None,
         "params": {
@@ -237,6 +305,14 @@ def evidence_gaps(
             "use_vocals": use_vocals,
             "sort": sort,
         },
+        "summary": {
+            "vad_gaps": len(items),
+            "large_gaps": len(large_gaps),
+            "only_b_clusters": len(only_b_clusters),
+            "pending_ensemble": pending_ensemble_count,
+        },
+        "pending_ensemble_count": pending_ensemble_count,
+        "recommended_next": recommended_next,
         "count": len(items),
         "items": items,
         "large_gaps": large_gaps,

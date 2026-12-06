@@ -58,9 +58,15 @@ class TranscribeJobRequest(BaseModel):
     keep_absolute_timeline: bool = True
     # 结果如何进入核对台：整片覆盖 / 合并追加 / 只替换该区间（局部重转）/ 试探不落盘
     apply: str = Field(default="replace", pattern="^(replace|append|replace_range|dry_run)$")
-    # 短选区轻声兜底开关：None 表示按旧语义（replace_range 默认开，其余默认关）；
+    # 短选区轻声兜底开关：None 表示按旧语义（短选区 replace_range 默认开，正式转写默认关）；
     # 显式传 True/False 时以调用方为准（支持 dry_run 试探开轻声兜底）。
     short_clip_fallback: bool | None = None
+    # 是否写质检队列：None 表示自动（整片/追加/dual 为 True；单引擎短选区 replace_range 为 False；
+    # 正式分章单引擎 replace_range 由调用方显式传 True）。
+    write_audit: bool | None = None
+    # 是否向 outputs/ 落盘独立字幕文件与 .missed.json：None 表示自动（dry_run 与短选区 retry 为 False，
+    # 正式整片/分章转写为 True；显式传 True/False 时以调用方为准）。
+    persist_files: bool | None = None
     # 外部 CLI / Agent 写入时可附带的自定义历史检查点标签（仍保持原子一步撤销）。
     checkpoint_label: str | None = None
     # 引擎参数直接透传给 dataclass；字段名以 WhisperVadConfig / QwenCtcConfig 为准
@@ -238,6 +244,28 @@ def _build_request(
         Path(request.app.state.config.output_dir),
     )
 
+    if write_audit is not None:
+        effective_write_audit = bool(write_audit)
+    elif payload.apply == "dry_run":
+        effective_write_audit = False
+    elif payload.write_audit is not None:
+        effective_write_audit = bool(payload.write_audit)
+    elif payload.kind == "dual":
+        effective_write_audit = True
+    else:
+        effective_write_audit = payload.apply not in {"replace_range", "dry_run"}
+
+    if payload.apply == "dry_run":
+        effective_persist_files = False
+    elif payload.persist_files is not None:
+        effective_persist_files = bool(payload.persist_files)
+    elif payload.kind == "dual":
+        effective_persist_files = True
+    elif payload.apply == "replace_range" and not effective_write_audit:
+        effective_persist_files = False
+    else:
+        effective_persist_files = True
+
     return pipeline.TranscribeRequest(
         media_path=info.path,
         media_id=payload.media_id,
@@ -257,20 +285,19 @@ def _build_request(
         use_alignment=bool(extra.get("use_alignment", True)),
         separate_vocals=payload.separate_vocals,
         separate_mode=payload.separate_mode,
-        # 只有核对台里的「单句/选区修正」与「试探重识」保留原队列；转写页的整片或区间任务
-        # 都是一次新的转写，报告里会出现质检统计，队列必须同步落盘——否则
-        # 报告显示「漏句 1、短句 4」而质检面板是 0 条。
-        write_audit=(
-            payload.apply not in {"replace_range", "dry_run"}
-            if write_audit is None
-            else bool(write_audit)
+        write_audit=effective_write_audit,
+        merge_audit_range=bool(
+            effective_write_audit
+            and payload.apply == "replace_range"
+            and payload.start is not None
         ),
+        persist_files=effective_persist_files,
         # 短选区轻声兜底只给核对台的人工短选区或显式请求（如 dry_run 试探开启）。
-        # 未显式指定时，replace_range 默认 True，整片与追加保持 False。
+        # 未显式指定时，短选区 replace_range 默认 True，正式分章/整片/追加保持 False。
         short_clip_fallback=(
             bool(payload.short_clip_fallback)
             if payload.short_clip_fallback is not None
-            else payload.apply == "replace_range"
+            else (payload.apply == "replace_range" and not effective_write_audit)
         ),
         dry_run=payload.apply == "dry_run",
         param_values=dict(values),

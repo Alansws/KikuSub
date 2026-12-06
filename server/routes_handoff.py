@@ -39,8 +39,9 @@ class HandoffBatchAddRequest(BaseModel):
 def _reconcile_qa_for_handoff(session: Session, mpath: str, start: float, end: float) -> int:
     """登记人耳交接后，联动将时间重叠的 pending 质检项标为 skipped (handoff)。"""
     try:
-        kind = str((session.review_source or {}).get("kind") or "")
-        if kind in {"import", "draft"}:
+        from .routes_qa import is_qa_detached
+
+        if is_qa_detached(session, mpath):
             return 0
         cur_qa = session.qa_payload or load_audit_payload(mpath)
         new_qa, updated = qa_core.reconcile_qa_range(

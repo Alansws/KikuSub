@@ -17,22 +17,21 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
 from core import qa
-from core.audit import empty_audit_payload, load_audit_payload
+from core.audit import _audit_counts, empty_audit_payload, load_audit_payload
 
-from .deps import get_session, note_actor_activity
+from .deps import get_session, note_actor_activity, resolve_scope
 from .security import require_token
 from .sessions import Session
 
 router = APIRouter(tags=["qa"], dependencies=[Depends(require_token)])
 
-# 只有「这张表是转写结果」时，媒体同名的 .qa.json 才对得上。
-# 导入字幕 / 恢复草稿都会整表换掉内容，旧队列的 item id 与当前字幕不再对应，
-# 继续允许操作会删错句、补错区间——所以这两类来源一律暂停队列。
-_DETACHED_KINDS = {"import", "draft"}
+# 外部导入字幕（import）与本媒体的转写质检队列彻底无关，一律脱离。
+# 自动保存草稿（draft）若源自同一影片且当前进程已有同媒体的有效 .qa.json，则允许附着。
+_DETACHED_KINDS = {"import"}
 
 
 class QaActionRequest(BaseModel):
@@ -50,6 +49,10 @@ class QaBatchRequest(BaseModel):
     clean_only: bool = True
     skip_noisy: bool = False
     label: str = ""
+    chapter: str = ""
+    start: float | None = None
+    end: float | None = None
+    all_scopes: bool = False
 
 
 def _review_source(session: Session) -> dict:
@@ -67,8 +70,56 @@ def _detached_reason(session: Session) -> str:
     return ""
 
 
-def _is_detached(session: Session) -> bool:
-    return str(_review_source(session).get("kind") or "") in _DETACHED_KINDS
+def is_qa_detached(session: Session, media_path: str | None = None) -> bool:
+    """判断当前会话的核对表是否与媒体质检队列脱离。
+
+    - ``import``（外部导入字幕）：始终脱离；
+    - ``draft``（暂存草稿）：若存在当前进程同媒体的有效 ``.qa.json``（且草稿属于该媒体或
+      转写晚于草稿恢复），允许附着，不再因为「先恢复草稿再分章转写」误判脱离。
+    """
+    source = _review_source(session)
+    kind = str(source.get("kind") or "")
+    if kind in _DETACHED_KINDS:
+        return True
+    if kind != "draft":
+        return False
+    if not media_path:
+        return True
+    parsed = _parse(load_audit_payload(media_path))
+    if str(parsed.get("phase") or "idle") != "done" and session.qa_payload:
+        parsed = _parse(session.qa_payload)
+    if str(parsed.get("phase") or "idle") != "done":
+        return True
+    media_name = Path(media_path).name
+    media_stem = Path(media_path).stem
+    qa_media = str(parsed.get("media") or "")
+    if qa_media and qa_media != media_name:
+        return True
+    draft_name = str(source.get("name") or "")
+    draft_at = float(source.get("at") or 0.0)
+    transcribed_at = float(parsed.get("transcribed_at") or 0.0)
+    same_media_draft = bool(media_stem and draft_name.startswith(media_stem))
+    if transcribed_at > 0 and transcribed_at >= draft_at - 1.0:
+        return False
+    if same_media_draft:
+        return False
+    return True
+
+
+def _is_detached(session: Session, media_path: str | None = None) -> bool:
+    return is_qa_detached(session, media_path)
+
+
+def _filter_qa_items(items: list[dict], start_s: float, end_s: float) -> list[dict]:
+    lo = float(start_s)
+    hi = float(end_s)
+    out: list[dict] = []
+    for item in items:
+        it_s = float(item.get("start", 0.0) or 0.0)
+        it_e = float(item.get("end", it_s) or it_s)
+        if it_e > lo and it_s < hi:
+            out.append(item)
+    return out
 
 
 def _detached_payload(session: Session, media_path: str) -> dict:
@@ -121,22 +172,47 @@ def _parse(text: str) -> dict:
 
 
 @router.get("/api/qa")
-def get_qa(request: Request, session: Session = Depends(get_session)) -> dict:
+def get_qa(
+    request: Request,
+    start: float | None = Query(default=None, ge=0.0),
+    end: float | None = Query(default=None, gt=0.0),
+    chapter: str = Query(default=""),
+    all_scopes: bool = Query(default=False),
+    session: Session = Depends(get_session),
+) -> dict:
     """读当前媒体的质检队列（从磁盘 payload 恢复，跨请求一致）。
 
-    当前核对表不是转写结果时（导入字幕 / 恢复草稿），旧队列与字幕已经对不上，
-    返回一份带 ``detached`` 标记的空态，由界面说明原因；不把 item 交给前端。
+    支持按 ``chapter`` / ``start`` / ``end`` 或会话 ``active_scope`` 过滤；
+    传入 ``all_scopes=true`` 时返回整片全部质检项。
     """
     if not session.media_id:
         return _parse(empty_audit_payload())
     path = _media_path(request, session)
-    if _is_detached(session):
+    if _is_detached(session, path):
         return _detached_payload(session, path)
     payload_text = load_audit_payload(path)
     # 缓存到会话：之后任何一步字幕 / 译文 / 导出操作的工作区快照都要带上
     # 当时的质检状态，⌘Z 才能把「删除此句」和它的待核状态一起退回。
     session.set_qa_payload(payload_text)
-    return _parse(payload_text)
+    parsed = _parse(payload_text)
+    scope = resolve_scope(
+        session,
+        request=request,
+        chapter=chapter or None,
+        from_time=start,
+        to_time=end,
+        all_scopes=all_scopes,
+    )
+    if scope is not None:
+        all_items = list(parsed.get("items") or [])
+        all_counts = dict(parsed.get("counts") or _audit_counts(all_items))
+        scoped_items = _filter_qa_items(all_items, scope["start"], scope["end"])
+        parsed["items"] = scoped_items
+        parsed["counts"] = _audit_counts(scoped_items)
+        parsed["total_all"] = len(all_items)
+        parsed["counts_all"] = all_counts
+        parsed["scope"] = scope
+    return parsed
 
 
 @router.post("/api/qa/action")
@@ -146,7 +222,7 @@ def post_qa_action(
     session: Session = Depends(get_session),
 ) -> dict:
     path = _media_path(request, session)
-    if _is_detached(session):
+    if _is_detached(session, path):
         raise HTTPException(
             status_code=409,
             detail=_detached_reason(session) or "当前字幕不是转写结果，质检队列不可用",
@@ -202,13 +278,21 @@ def post_qa_batch(
     request: Request,
     session: Session = Depends(get_session),
 ) -> dict:
-    """批量质检动作（单步历史、敏感模式零正文友好）：支持 adopt / sync / mark / skip。"""
+    """批量质检动作（单步历史、敏感模式零正文友好）：支持 adopt / sync / mark / skip 及章节作用域隔离。"""
     path = _media_path(request, session)
-    if _is_detached(session):
+    if _is_detached(session, path):
         raise HTTPException(
             status_code=409,
             detail=_detached_reason(session) or "当前字幕不是转写结果，质检队列不可用",
         )
+    scope = resolve_scope(
+        session,
+        request=request,
+        chapter=payload.chapter or None,
+        from_time=payload.start,
+        to_time=payload.end,
+        all_scopes=payload.all_scopes,
+    )
     payload_text = load_audit_payload(path)
     session.set_qa_payload(payload_text)
     session.ensure_baseline()
@@ -223,6 +307,8 @@ def post_qa_batch(
         resolution=payload.resolution,
         clean_only=bool(payload.clean_only),
         skip_noisy=bool(payload.skip_noisy),
+        start_s=(scope["start"] if scope is not None else None),
+        end_s=(scope["end"] if scope is not None else None),
     )
     session.set_qa_payload(res.qa_payload or payload_text)
 
@@ -246,8 +332,16 @@ def post_qa_batch(
         note_actor_activity(request, session, label)
 
     qa_parsed = _parse(res.qa_payload or payload_text)
+    all_counts = qa_parsed.get("counts") or {}
+    if scope is not None:
+        scoped_items = _filter_qa_items(
+            list(qa_parsed.get("items") or []), scope["start"], scope["end"]
+        )
+        counts_out = _audit_counts(scoped_items)
+    else:
+        counts_out = all_counts
     is_sensitive = getattr(session, "mode", "standard") == "sensitive"
-    return {
+    out = {
         "ok": res.ok,
         "action": payload.action,
         "message": res.message,
@@ -258,10 +352,14 @@ def post_qa_batch(
         "skipped_noisy": stats.get("skipped_noisy", 0),
         "skipped_overlap": stats.get("skipped_overlap", 0),
         "ids": stats.get("ids", []),
-        "counts": qa_parsed.get("counts") or {},
+        "counts": counts_out,
+        "scope": scope,
         "redacted": is_sensitive,
         "can_undo": session.can_undo,
         "can_redo": session.can_redo,
         "undo_label": session.undo_label(),
         "redo_label": session.redo_label(),
     }
+    if scope is not None:
+        out["counts_all"] = all_counts
+    return out

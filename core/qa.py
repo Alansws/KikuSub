@@ -420,6 +420,8 @@ def batch_adopt_or_mark(
     resolution: str = "",
     clean_only: bool = True,
     skip_noisy: bool = False,
+    start_s: float | None = None,
+    end_s: float | None = None,
 ) -> tuple[QaActionResult, dict]:
     """批量操作质检队列（单步历史、零正文泄漏友好）：
 
@@ -428,6 +430,7 @@ def batch_adopt_or_mark(
       若 ``skip_noisy=True``，纯拟声/复读项同步标为 ``skipped (not-speech)``。
     - ``action="sync"``：把已被现有字幕时间覆盖的 ``pending`` 漏检项批量标为 ``done (filled)``。
     - ``action="mark"`` / ``"skip"``：按 ``ids`` 批量修改状态。
+    - 传入 ``start_s`` / ``end_s`` 时，仅操作时间上落在该作用域区间内的条目，绝不越界触碰其他章节。
     """
     from .retry_quality import assess_retry_cues
 
@@ -440,6 +443,17 @@ def batch_adopt_or_mark(
             _result(existing, "⚠️ 质检队列为空。", ok=False, payload=qa_payload or empty_audit_payload()),
             {"updated": 0, "adopted": 0, "skipped_noisy": 0, "skipped_overlap": 0},
         )
+
+    def _in_scope(item: dict) -> bool:
+        if start_s is None and end_s is None:
+            return True
+        it_s = float(item.get("start", 0.0) or 0.0)
+        it_e = float(item.get("end", it_s) or it_s)
+        if start_s is not None and it_e <= float(start_s):
+            return False
+        if end_s is not None and it_s >= float(end_s):
+            return False
+        return True
 
     statuses = dict(payload.get("statuses") or {})
     id_filter = {str(x) for x in ids} if ids else None
@@ -456,6 +470,8 @@ def batch_adopt_or_mark(
             if not item_id:
                 continue
             if id_filter is not None and item_id not in id_filter:
+                continue
+            if not _in_scope(item):
                 continue
             if str(item.get("kind") or "") != "ensemble":
                 continue
@@ -513,6 +529,8 @@ def batch_adopt_or_mark(
                 continue
             if id_filter is not None and item_id not in id_filter:
                 continue
+            if not _in_scope(item):
+                continue
             if str(item.get("kind") or "") not in miss_kinds:
                 continue
             cur = statuses.get(item_id)
@@ -533,6 +551,8 @@ def batch_adopt_or_mark(
             if not item_id:
                 continue
             if id_filter is not None and item_id not in id_filter:
+                continue
+            if not _in_scope(item):
                 continue
             if target_status == "pending":
                 if item_id in statuses:

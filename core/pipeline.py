@@ -25,7 +25,13 @@ from typing import Callable
 
 from . import engines as engine_registry
 from . import short_clip
-from .audit import build_audit_items, make_audit_payload, write_audit_payload
+from .audit import (
+    build_audit_items,
+    load_audit_payload,
+    make_audit_payload,
+    merge_audit_payload_range,
+    write_audit_payload,
+)
 from .cues import cues_to_table
 from .paths import OUTPUT_DIR, ensure_usable_cwd
 from .report import (
@@ -152,8 +158,13 @@ class TranscribeRequest:
     repetition_penalty: float = 1.15
     use_alignment: bool = True
     # 局部转写不该覆盖整片的质检队列：否则「重转这一句」会把用户刚核对完的
-    # 待核进度全部冲掉。服务层在区间任务里置 False。
+    # 待核进度全部冲掉。短选区重试置 False；分章正式转写置 True + merge_audit_range=True。
     write_audit: bool = True
+    # 分章正式 replace_range 转写：落盘 .qa.json 前按 [start_s, end_s] 合并而非整表覆盖。
+    merge_audit_range: bool = False
+    # 是否向 outputs/ 落盘独立字幕文件与 .missed.json：
+    # 短选区 retry 与 dry_run 置 False，避免产生大量碎片文件污染 outputs/。
+    persist_files: bool = True
     # 强 BGM / 歌曲：先对「本次转写范围」做 Demucs 人声分离。
     # 整片任务（start_s/end_s 都为 None）= 0..media_duration_s；只填一端时另一端
     # 取片头/片尾。分离结果由 audio_cache 复用，换引擎重转不重复跑。
@@ -524,7 +535,7 @@ def run_transcription(
     interrupted_tag = ".part_cancelled" if is_interrupted else ""
     out_filename = f"{media_path.stem}{slice_tag}{tag}{interrupted_tag}{ext}"
 
-    if req.dry_run:
+    if req.dry_run or not req.persist_files:
         out_path = Path("")
         out_filename = ""
     else:
@@ -542,7 +553,7 @@ def run_transcription(
                 pass
 
     char_count = sum(len(c.text) for c in cues)
-    if not req.dry_run:
+    if not req.dry_run and req.persist_files:
         write_missed_report(media_path, slice_tag, req.engine_key, missed_spans)
     report_data = build_report_data(
         media_name=media_path.name,
@@ -618,6 +629,14 @@ def run_transcription(
         transcribed_at=time.time(),
     )
     if req.write_audit and not req.dry_run:
+        if req.merge_audit_range and req.start_s is not None:
+            existing_qa = load_audit_payload(media_path)
+            audit_payload = merge_audit_payload_range(
+                existing_qa,
+                audit_payload,
+                float(req.start_s),
+                req.end_s,
+            )
         audit_path = write_audit_payload(media_path, audit_payload)
         log.info(
             "质检队列已写入 | path=%s | items=%s | pending=%s",

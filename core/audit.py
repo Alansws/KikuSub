@@ -221,6 +221,92 @@ def merge_ensemble_items(
     return out
 
 
+def _audit_item_in_range(item: dict, start_s: float, end_s: float | None) -> bool:
+    """判断一条质检项是否落在 ``[start_s, end_s]`` 区间内（用于分章替换而非误伤邻章）。"""
+    lo = float(start_s)
+    hi = float(end_s) if end_s is not None else float("inf")
+    it_s = float(item.get("start", 0.0) or 0.0)
+    it_e = float(item.get("end", it_s) or it_s)
+    mid = (it_s + it_e) / 2.0
+    if lo <= mid <= hi:
+        return True
+    overlap = min(it_e, hi) - max(it_s, lo)
+    dur = max(0.001, it_e - it_s)
+    return overlap > 0 and (overlap / dur) >= 0.5
+
+
+def merge_audit_payload_range(
+    existing_payload: str | None,
+    fresh_payload: str | None,
+    start_s: float,
+    end_s: float | None,
+    *,
+    cue_count: int | None = None,
+) -> str:
+    """将局部/分章正式转写产出的质检队列按时间区间合并进已有队列。
+
+    - 保留 ``[start_s, end_s]`` 之外的已有质检项与其核对状态（绝不冲掉前序章节）；
+    - 用本次新产出的质检项替换 ``[start_s, end_s]`` 内的旧项。
+    """
+    existing = _parse_audit_payload(existing_payload)
+    fresh = _parse_audit_payload(fresh_payload)
+    existing_items = [dict(it) for it in (existing.get("items") or []) if isinstance(it, dict)]
+    fresh_items = [dict(it) for it in (fresh.get("items") or []) if isinstance(it, dict)]
+    existing_statuses = dict(existing.get("statuses") or {})
+    fresh_statuses = dict(fresh.get("statuses") or {})
+
+    kept_items = [
+        it for it in existing_items if not _audit_item_in_range(it, start_s, end_s)
+    ]
+    fresh_ids = {str(it.get("id") or "") for it in fresh_items if it.get("id")}
+    merged_items: list[dict] = [
+        it for it in kept_items if str(it.get("id") or "") not in fresh_ids
+    ]
+    merged_items.extend(fresh_items)
+    merged_items.sort(
+        key=lambda item: (
+            float(item.get("start", 0.0) or 0.0),
+            AUDIT_KIND_ORDER.get(str(item.get("kind") or ""), 9),
+        )
+    )
+
+    kept_ids = {str(it.get("id") or "") for it in kept_items if it.get("id")} - fresh_ids
+    merged_statuses: dict = {}
+    for item_id in kept_ids:
+        if item_id in existing_statuses:
+            merged_statuses[item_id] = existing_statuses[item_id]
+    for item_id in fresh_ids:
+        if item_id in fresh_statuses:
+            merged_statuses[item_id] = fresh_statuses[item_id]
+
+    media_name = str(fresh.get("media") or existing.get("media") or "")
+    engine = str(fresh.get("engine") or existing.get("engine") or "")
+    phase = str(fresh.get("phase") or existing.get("phase") or "done")
+    scanned = dict(fresh.get("scanned") or existing.get("scanned") or {})
+    transcribed_at = float(fresh.get("transcribed_at") or existing.get("transcribed_at") or time.time())
+    revision = max(int(existing.get("revision") or 0), int(fresh.get("revision") or 0)) + 1
+    latest_count = (
+        int(cue_count)
+        if cue_count is not None
+        else int(fresh.get("latest_cue_count") or existing.get("latest_cue_count") or 0)
+    )
+    hidden_missed = int(fresh.get("hidden_missed") or 0)
+
+    return make_audit_payload(
+        media_name,
+        merged_items,
+        merged_statuses,
+        latest_count,
+        hidden_missed,
+        revision,
+        None,
+        engine=engine,
+        phase=phase,
+        scanned=scanned,
+        transcribed_at=transcribed_at,
+    )
+
+
 def build_audit_items(
     missed_spans: list[dict] | None,
     segment_stats: dict | None,

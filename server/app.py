@@ -115,12 +115,15 @@ def _session_diag_snapshot(session) -> dict:
             tr_parts.append(f"{lang}:{filled}/{total}")
         else:
             tr_parts.append(f"{lang}:misaligned")
+    active_scope = getattr(session, "active_scope", None)
     return {
         "cue_count": total,
         "alt_cue_count": len(session.alt_review.cues) if getattr(session, "alt_review", None) else 0,
         "workspace_revision": getattr(session, "workspace_revision", 0),
         "mode": getattr(session, "mode", "standard"),
         "translations_summary": ",".join(tr_parts) if tr_parts else "",
+        "scope_label": str(active_scope.get("label") or "") if isinstance(active_scope, dict) else "",
+        "session_run_id": str(getattr(session, "diag_run_id", "") or ""),
     }
 
 
@@ -250,7 +253,15 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                     agent_diag.prune_old_runs(app.state.config.output_dir)
                 cli_cmd = (request.headers.get("x-kikusub-command") or "").strip()[:64]
                 diag_op = explicit_op or _infer_diag_op(request.method, path, cli_cmd)
-                recorder = agent_diag.AgentRunRecorder(app.state.config.output_dir, media_stem=stem)
+                run_id = str(getattr(bound_s, "diag_run_id", "") or "") if bound_s is not None else ""
+                active_scope = getattr(bound_s, "active_scope", None) if bound_s is not None else None
+                scope_label = str(active_scope.get("label") or "") if isinstance(active_scope, dict) else ""
+                recorder = agent_diag.AgentRunRecorder(
+                    app.state.config.output_dir,
+                    media_stem=stem,
+                    run_id=run_id,
+                    scope_label=scope_label,
+                )
                 recorder.record(
                     op=diag_op,
                     actor=actor_hdr or "gui",
@@ -264,6 +275,8 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                     state_before=state_before,
                     state_after=_session_diag_snapshot(bound_s),
                     metrics=getattr(request.state, "diag_metrics", None),
+                    session_run_id=run_id,
+                    scope_label=scope_label,
                 )
             except Exception:  # noqa: BLE001
                 log.debug("记录 Agent 诊断事件失败", exc_info=True)

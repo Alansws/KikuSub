@@ -68,9 +68,32 @@ def is_disabled() -> bool:
     return raw in {"1", "true", "yes", "on"}
 
 
+_RUN_FOLDER_SEG_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2})_(\d{6}-[0-9a-fA-F]{4}|\d{4,6})_(.+)$"
+)
+_RUN_FOLDER_DAY_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_(.+)$")
+
+
 def _safe_stem(media_stem: str) -> str:
     cleaned = _SAFE_NAME_RE.sub("_", str(media_stem or "").strip()).strip("._-")
     return (cleaned or "session")[:64]
+
+
+def _safe_run_id(run_id: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9-]+", "", str(run_id or "").strip())
+    return cleaned[:24]
+
+
+def _parse_run_folder_name(name: str) -> tuple[str, str, str]:
+    """解析运行目录名，返回 ``(day, run_id, media_stem)``。"""
+    text = str(name or "").strip()
+    m = _RUN_FOLDER_SEG_RE.match(text)
+    if m:
+        return m.group(1), m.group(2), m.group(3)
+    m2 = _RUN_FOLDER_DAY_RE.match(text)
+    if m2:
+        return m2.group(1), "", m2.group(2)
+    return "", "", text
 
 
 def _chmod_private(path: Path) -> None:
@@ -91,8 +114,17 @@ def runs_root(output_dir: str | Path) -> Path:
     return Path(output_dir) / RUNS_DIR_NAME
 
 
-def run_dir(output_dir: str | Path, media_stem: str, *, day: str | None = None) -> Path:
+def run_dir(
+    output_dir: str | Path,
+    media_stem: str,
+    *,
+    day: str | None = None,
+    run_id: str | None = None,
+) -> Path:
     date_tag = day or datetime.datetime.now().strftime("%Y-%m-%d")
+    safe_rid = _safe_run_id(run_id or "")
+    if safe_rid:
+        return runs_root(output_dir) / f"{date_tag}_{safe_rid}_{_safe_stem(media_stem)}"
     return runs_root(output_dir) / f"{date_tag}_{_safe_stem(media_stem)}"
 
 
@@ -418,8 +450,40 @@ def detect_anomalies(
             and int(ev["metrics"].get("total_items") or 0) >= 30
         ]
         if len(full_runs) >= 2:
+            parsed_ranges: list[tuple[int, int, str]] = []
+            for ev in full_runs:
+                p = ev.get("params") if isinstance(ev.get("params"), dict) else {}
+                tot = int((ev.get("metrics") or {}).get("total_items") or 0)
+                f_raw = p.get("from")
+                t_raw = p.get("to")
+                lo = int(f_raw) if isinstance(f_raw, (int, float)) and int(f_raw) >= 1 else 1
+                if isinstance(t_raw, (int, float)) and int(t_raw) >= lo:
+                    hi = int(t_raw)
+                else:
+                    hi = lo + max(1, tot) - 1
+                scope_lbl = str(p.get("scope_label") or ev.get("scope_label") or "").strip()
+                label = f"{lo}-{hi}" + (f"({scope_lbl})" if scope_lbl else "")
+                parsed_ranges.append((lo, hi, label))
+
+            # 若两轮处理的区间完全不相交（例如先处理章节一 1-291，再处理章节二 292-676），
+            # 属于分章推进而非整段返工，不误报。
+            has_overlap = False
+            for idx_a in range(len(parsed_ranges)):
+                lo_a, hi_a, _ = parsed_ranges[idx_a]
+                for idx_b in range(idx_a + 1, len(parsed_ranges)):
+                    lo_b, hi_b, _ = parsed_ranges[idx_b]
+                    if lo_a <= hi_b and lo_b <= hi_a:
+                        has_overlap = True
+                        break
+                if has_overlap:
+                    break
+            if not has_overlap:
+                continue
+
             extra_s = round(sum(int(e.get("elapsed_ms") or 0) for e in full_runs[1:]) / 1000.0, 1)
             cue_progression = [int(e["metrics"].get("total_items") or 0) for e in full_runs]
+            range_progression = [item[2] for item in parsed_ranges]
+            range_seq = " → ".join(range_progression)
             alerts.append(
                 {
                     "code": "FULL_RERUN_AFTER_LATE_EDIT",
@@ -427,7 +491,12 @@ def detect_anomalies(
                     "op": op_name,
                     "runs": len(full_runs),
                     "extra_s": extra_s,
-                    "detail": f"{op_name} 整段全量重跑了 {len(full_runs)} 轮（条数序列 {cue_progression}），额外耗时 {extra_s}s；应改用增量模式（--indices / --only-missing / --only-stale）或前置冻结补漏",
+                    "ranges": range_progression,
+                    "detail": (
+                        f"{op_name} 整段全量重跑了 {len(full_runs)} 轮"
+                        f"（范围变化 {range_seq}，条数序列 {cue_progression}），"
+                        f"额外耗时 {extra_s}s；应改用增量模式（--indices / --only-missing / --only-stale）或前置冻结补漏"
+                    ),
                 }
             )
 
@@ -562,6 +631,8 @@ def build_digest(
     *,
     output_dir: str | Path | None = None,
     media_stem: str = "",
+    day_aggregated: bool = False,
+    included_runs: list[str] | None = None,
 ) -> dict[str, Any]:
     """根据事件流与同场次本地模型留痕构建面向 Agent 的紧凑诊断 JSON。"""
     op_stats: dict[str, dict[str, Any]] = {}
@@ -571,28 +642,55 @@ def build_digest(
     last_epoch = float(events[-1].get("epoch") or 0.0) if events else 0.0
     wall_s = round(max(0.0, last_epoch - first_epoch), 1) if len(events) >= 2 else 0.0
 
-    trace_folder = (
-        traces_root(output_dir) / folder.name if output_dir is not None else folder.parent.parent / "local_llm_traces" / folder.name
+    day_part, folder_run_id, folder_stem = _parse_run_folder_name(folder.name)
+    effective_stem = (
+        media_stem
+        if (media_stem and media_stem != folder.name)
+        else (folder_stem or folder.name)
     )
+    t_root = (
+        traces_root(output_dir)
+        if output_dir is not None
+        else folder.parent.parent / "local_llm_traces"
+    )
+    trace_folder = t_root / folder.name
+    if not (trace_folder / "traces.jsonl").exists() and day_part and effective_stem:
+        cand = t_root / f"{day_part}_{_safe_stem(effective_stem)}"
+        if (cand / "traces.jsonl").exists():
+            trace_folder = cand
     trace_jsonl = trace_folder / "traces.jsonl"
     trace_html = trace_folder / "index.html"
-    # 按本次会话事件时间窗过滤 traces.jsonl，避免同一天同片多次运行串台
+    # 按本次会话事件时间窗（扣除首个长请求自身耗时）过滤 traces.jsonl，避免同天多次运行串台
+    start_epochs = [
+        float(e.get("epoch") or 0.0) - max(0.0, float(e.get("elapsed_ms") or 0.0)) / 1000.0
+        for e in events
+        if float(e.get("epoch") or 0.0) > 0
+    ]
+    min_trace_epoch = (min(start_epochs) - 5.0) if start_epochs else None
+    max_trace_epoch = (last_epoch + 5.0) if last_epoch > 0 else None
     trace_stats = aggregate_trace_metrics(
         trace_jsonl,
-        min_epoch=(first_epoch - 60.0) if first_epoch > 0 else None,
-        max_epoch=(last_epoch + 60.0) if last_epoch > 0 else None,
+        min_epoch=min_trace_epoch,
+        max_epoch=max_trace_epoch,
     )
 
     total_active_ms = 0
     cue_trajectory: list[int] = []
     latest_state: dict[str, Any] = {}
     mode_seen = "standard"
+    session_run_id = folder_run_id
+    scope_label = ""
 
     for ev in events:
         op = str(ev.get("op") or ev.get("path") or "op")
         el = max(0, int(ev.get("elapsed_ms") or 0))
         ok = bool(ev.get("ok", True))
         total_active_ms += el
+
+        if ev.get("session_run_id"):
+            session_run_id = str(ev["session_run_id"])
+        if ev.get("scope_label"):
+            scope_label = str(ev["scope_label"])
 
         st = op_stats.setdefault(op, {"calls": 0, "ok": 0, "errors": 0, "total_ms": 0, "max_ms": 0})
         st["calls"] += 1
@@ -608,6 +706,10 @@ def build_digest(
             latest_state = st_after
             if st_after.get("mode"):
                 mode_seen = str(st_after["mode"])
+            if st_after.get("scope_label"):
+                scope_label = str(st_after["scope_label"])
+            if st_after.get("session_run_id") and not session_run_id:
+                session_run_id = str(st_after["session_run_id"])
             cc = st_after.get("cue_count")
             if isinstance(cc, int) and (not cue_trajectory or cue_trajectory[-1] != cc):
                 cue_trajectory.append(cc)
@@ -627,10 +729,14 @@ def build_digest(
     alerts = detect_anomalies(events, trace_stats)
     timeline = _compress_timeline(events)
 
-    return {
+    out_digest: dict[str, Any] = {
         "schema_version": 1,
         "run_name": folder.name,
-        "media_stem": media_stem or folder.name,
+        "day": day_part,
+        "session_run_id": session_run_id,
+        "scope_label": scope_label,
+        "day_aggregated": bool(day_aggregated),
+        "media_stem": effective_stem,
         "zero_plaintext": True,
         "mode": mode_seen,
         "started_at": first_ts,
@@ -653,14 +759,23 @@ def build_digest(
             "trace_jsonl": str(trace_jsonl) if trace_jsonl.exists() else None,
         },
     }
+    if included_runs is not None:
+        out_digest["included_runs"] = list(included_runs)
+    return out_digest
 
 
 def render_summary_markdown(digest: dict[str, Any]) -> str:
     """把 ``digest`` 渲染为 <1500 token 的 Agent 专用速览 Markdown 报告。"""
+    scope_info = ""
+    if digest.get("scope_label"):
+        scope_info += f" | Scope: `{digest['scope_label']}`"
+    if digest.get("day_aggregated"):
+        runs_cnt = len(digest.get("included_runs") or [])
+        scope_info += f" | Day Aggregated ({runs_cnt} runs)"
     lines: list[str] = [
         f"# KikuSub Agent Run Digest · {digest.get('run_name', '')}",
         "",
-        f"- **Mode**: `{digest.get('mode', 'standard')}` (zero-plaintext diagnostic)",
+        f"- **Mode**: `{digest.get('mode', 'standard')}` (zero-plaintext diagnostic){scope_info}",
         f"- **Window**: `{digest.get('started_at') or '-'}` → `{digest.get('updated_at') or '-'}` | Wall: **{digest.get('wall_s', 0)}s** | Active API: **{digest.get('active_api_s', 0)}s** | Events: **{digest.get('event_count', 0)}**",
         f"- **Cue Trajectory**: `{' -> '.join(map(str, digest.get('cue_trajectory') or [])) or '-'}`",
     ]
@@ -773,10 +888,14 @@ class AgentRunRecorder:
         *,
         media_stem: str = "",
         day: str | None = None,
+        run_id: str = "",
+        scope_label: str = "",
     ) -> None:
         self.output_dir = Path(output_dir)
         self.media_stem = media_stem or "session"
-        self.folder = run_dir(self.output_dir, self.media_stem, day=day)
+        self.run_id = _safe_run_id(run_id)
+        self.scope_label = str(scope_label or "").strip()[:80]
+        self.folder = run_dir(self.output_dir, self.media_stem, day=day, run_id=self.run_id)
         self.events_path = self.folder / "events.jsonl"
         self.digest_path = self.folder / "digest.json"
         self.summary_path = self.folder / "summary.md"
@@ -798,6 +917,8 @@ class AgentRunRecorder:
         state_after: dict[str, Any] | None = None,
         metrics: dict[str, Any] | None = None,
         error: str = "",
+        session_run_id: str = "",
+        scope_label: str = "",
         refresh_digest: bool = True,
     ) -> dict[str, Any] | None:
         if is_disabled():
@@ -805,6 +926,8 @@ class AgentRunRecorder:
         try:
             now_ts = time.time()
             ts_str = datetime.datetime.fromtimestamp(now_ts).strftime("%Y-%m-%d %H:%M:%S")
+            eff_run_id = _safe_run_id(session_run_id or self.run_id)
+            eff_scope = str(scope_label or self.scope_label or "").strip()[:80]
             entry: dict[str, Any] = {
                 "id": uuid.uuid4().hex[:10],
                 "timestamp": ts_str,
@@ -823,6 +946,10 @@ class AgentRunRecorder:
                 "metrics": _sanitize_value(metrics or {}) if metrics else {},
                 "error": str(error or "")[:160],
             }
+            if eff_run_id:
+                entry["session_run_id"] = eff_run_id
+            if eff_scope:
+                entry["scope_label"] = eff_scope
 
             with _LOCK:
                 root = runs_root(self.output_dir)
@@ -850,6 +977,8 @@ class AgentRunRecorder:
                     latest_meta = {
                         "run_name": self.folder.name,
                         "media_stem": self.media_stem,
+                        "session_run_id": eff_run_id,
+                        "scope_label": eff_scope or digest.get("scope_label") or "",
                         "updated_at": ts_str,
                         "epoch": round(now_ts, 3),
                         "digest_json": str(self.digest_path),
@@ -870,6 +999,7 @@ def list_diagnostic_runs(output_dir: str | Path, *, limit: int = 20) -> dict[str
     """列出全部 Agent 运行诊断场次（零正文、零台词）。"""
     root = runs_root(output_dir)
     runs: list[dict[str, Any]] = []
+    known_day_stems: set[tuple[str, str]] = set()
     if root.exists():
         for child in root.iterdir():
             if not child.is_dir():
@@ -885,10 +1015,17 @@ def list_diagnostic_runs(output_dir: str | Path, *, limit: int = 20) -> dict[str
                     digest_meta = json.loads(digest_p.read_text(encoding="utf-8", errors="replace"))
             except (OSError, ValueError):
                 continue
+            day_p, rid_p, stem_p = _parse_run_folder_name(child.name)
+            m_stem = str(digest_meta.get("media_stem") or stem_p or child.name)
+            if day_p and m_stem:
+                known_day_stems.add((day_p, _safe_stem(m_stem)))
             runs.append(
                 {
                     "name": child.name,
-                    "media_stem": digest_meta.get("media_stem") or child.name,
+                    "day": day_p,
+                    "session_run_id": digest_meta.get("session_run_id") or rid_p,
+                    "scope_label": digest_meta.get("scope_label") or "",
+                    "media_stem": m_stem,
                     "mode": digest_meta.get("mode") or "unknown",
                     "updated_at": round(stat.st_mtime, 3),
                     "wall_s": digest_meta.get("wall_s", 0.0),
@@ -907,6 +1044,9 @@ def list_diagnostic_runs(output_dir: str | Path, *, limit: int = 20) -> dict[str
         for child in t_root.iterdir():
             if not child.is_dir() or child.name in known:
                 continue
+            day_p, _rid_p, stem_p = _parse_run_folder_name(child.name)
+            if day_p and stem_p and (day_p, _safe_stem(stem_p)) in known_day_stems:
+                continue
             t_jsonl = child / "traces.jsonl"
             if not t_jsonl.exists():
                 continue
@@ -917,7 +1057,10 @@ def list_diagnostic_runs(output_dir: str | Path, *, limit: int = 20) -> dict[str
             runs.append(
                 {
                     "name": child.name,
-                    "media_stem": child.name,
+                    "day": day_p,
+                    "session_run_id": "",
+                    "scope_label": "",
+                    "media_stem": stem_p or child.name,
                     "mode": "trace_only",
                     "updated_at": round(stat.st_mtime, 3),
                     "wall_s": 0.0,
@@ -929,12 +1072,29 @@ def list_diagnostic_runs(output_dir: str | Path, *, limit: int = 20) -> dict[str
                 }
             )
 
-    runs.sort(key=lambda r: r["updated_at"], reverse=True)
+    runs.sort(key=lambda r: (r["updated_at"], r["name"]), reverse=True)
     return {
         "root": str(root),
         "total_runs": len(runs),
         "runs": runs[: max(1, int(limit))],
     }
+
+
+def _resolve_latest_run_name(output_dir: str | Path) -> str | None:
+    root = runs_root(output_dir)
+    latest_p = root / "latest.json"
+    if latest_p.exists():
+        try:
+            meta = json.loads(latest_p.read_text(encoding="utf-8", errors="replace"))
+            rn = str(meta.get("run_name") or "").strip()
+            if rn and (root / rn).is_dir():
+                return rn
+        except (OSError, ValueError):
+            pass
+    listed = list_diagnostic_runs(output_dir, limit=1)
+    if not listed["runs"]:
+        return None
+    return str(listed["runs"][0]["name"])
 
 
 def read_diagnostic_run(
@@ -943,15 +1103,16 @@ def read_diagnostic_run(
     *,
     include_events: bool = False,
     max_events: int = 120,
+    day_aggregate: bool = False,
 ) -> dict[str, Any] | None:
-    """读取指定场次的诊断报告；若只有 traces.jsonl 也会即时合成紧凑诊断摘要。"""
+    """读取指定场次的诊断报告；默认仅汇总单次会话/作用域，``day_aggregate=True`` 时聚合全天同片全部场次。"""
     root = runs_root(output_dir)
     target_name = str(name or "latest").strip()
     if target_name == "latest":
-        listed = list_diagnostic_runs(output_dir, limit=1)
-        if not listed["runs"]:
+        resolved = _resolve_latest_run_name(output_dir)
+        if not resolved:
             return None
-        target_name = listed["runs"][0]["name"]
+        target_name = resolved
 
     # 防止路径穿越
     if "/" in target_name or "\\" in target_name or target_name in {".", ".."}:
@@ -963,9 +1124,64 @@ def read_diagnostic_run(
     if not folder.exists() and not trace_p.exists():
         return None
 
+    day_p, _rid_p, stem_p = _parse_run_folder_name(target_name)
+    digest_meta_stem = ""
+    digest_p = folder / "digest.json"
+    if digest_p.exists():
+        try:
+            dm = json.loads(digest_p.read_text(encoding="utf-8", errors="replace"))
+            digest_meta_stem = str(dm.get("media_stem") or "")
+        except (OSError, ValueError):
+            pass
+    media_stem = digest_meta_stem or stem_p or target_name
+
+    if day_aggregate and day_p and media_stem:
+        target_stem_safe = _safe_stem(media_stem)
+        combined_events: list[dict[str, Any]] = []
+        included_runs: list[str] = []
+        if root.exists():
+            for child in sorted(root.iterdir(), key=lambda p: p.name):
+                if not child.is_dir():
+                    continue
+                c_day, _c_rid, c_stem = _parse_run_folder_name(child.name)
+                if c_day != day_p or _safe_stem(c_stem) != target_stem_safe:
+                    continue
+                ev_file = child / "events.jsonl"
+                if not ev_file.exists():
+                    continue
+                included_runs.append(child.name)
+                combined_events.extend(_read_events(ev_file))
+        combined_events.sort(
+            key=lambda e: (float(e.get("epoch") or 0.0), str(e.get("timestamp") or ""))
+        )
+        day_folder = root / f"{day_p}_{target_stem_safe}"
+        digest = build_digest(
+            day_folder,
+            combined_events,
+            output_dir=output_dir,
+            media_stem=media_stem,
+            day_aggregated=True,
+            included_runs=included_runs or [target_name],
+        )
+        out: dict[str, Any] = {
+            "digest": digest,
+            "summary_md": render_summary_markdown(digest),
+        }
+        if include_events:
+            limit = max(1, min(1000, int(max_events)))
+            out["events"] = combined_events[-limit:]
+        return out
+
     events = _read_events(events_p) if events_p.exists() else []
-    digest = build_digest(folder, events, output_dir=output_dir, media_stem=target_name)
-    out: dict[str, Any] = {
+    # 若旧版单目录 events.jsonl 内混有多个 session_run_id，默认只取最近一轮，加 --day 看全天
+    if not day_aggregate and events:
+        run_ids = [str(e.get("session_run_id") or "") for e in events if e.get("session_run_id")]
+        if len(set(run_ids)) > 1:
+            last_rid = run_ids[-1]
+            events = [e for e in events if str(e.get("session_run_id") or "") == last_rid]
+
+    digest = build_digest(folder, events, output_dir=output_dir, media_stem=media_stem)
+    out = {
         "digest": digest,
         "summary_md": render_summary_markdown(digest),
     }

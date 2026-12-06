@@ -1135,9 +1135,25 @@ class JobManager:
                         else str(getattr(request, "media_path", "") or "")
                     )
                     stem = Path(media_p).stem if media_p else "session"
-                    op_name = "retry" if apply in {"dry_run", "replace_range"} else "transcribe"
+                    is_formal_rng = (
+                        apply == "replace_range"
+                        and bool(getattr(request, "write_audit", False))
+                    )
+                    op_name = (
+                        "retry"
+                        if (apply == "dry_run" or (apply == "replace_range" and not is_formal_rng))
+                        else "transcribe"
+                    )
                     qual = (job.result or {}).get("quality") if isinstance(job.result, dict) else None
-                    rec = agent_diag.AgentRunRecorder(self.output_dir, media_stem=stem)
+                    run_id = str(getattr(session, "diag_run_id", "") or "") if session is not None else ""
+                    active_scope = getattr(session, "active_scope", None) if session is not None else None
+                    scope_label = str(active_scope.get("label") or "") if isinstance(active_scope, dict) else ""
+                    rec = agent_diag.AgentRunRecorder(
+                        self.output_dir,
+                        media_stem=stem,
+                        run_id=run_id,
+                        scope_label=scope_label,
+                    )
                     rec.record(
                         op=op_name,
                         actor=actor,
@@ -1157,6 +1173,8 @@ class JobManager:
                             "cue_count": len(session.review_cues) if session is not None else 0,
                             "workspace_revision": getattr(session, "workspace_revision", 0) if session is not None else 0,
                             "mode": getattr(session, "mode", "standard") if session is not None else "standard",
+                            "scope_label": scope_label,
+                            "session_run_id": run_id,
                         },
                         metrics={
                             "applied": apply != "dry_run",
@@ -1167,6 +1185,8 @@ class JobManager:
                             "sfx_moan_ratio": (qual or {}).get("sfx_moan_ratio") if isinstance(qual, dict) else None,
                             "repeat_cue_ratio": (qual or {}).get("repeat_cue_ratio") if isinstance(qual, dict) else None,
                         },
+                        session_run_id=run_id,
+                        scope_label=scope_label,
                     )
                 except Exception:  # noqa: BLE001
                     log.debug("记录 CLI 任务诊断事件失败", exc_info=True)
@@ -1383,31 +1403,41 @@ class JobManager:
             final = result_a.to_dict()
             final.update(apply_info)
             payload_raw = str(final.get("audit_payload") or "")
-            if suggestions and payload_raw:
+            base_raw = (
+                str(session.qa_payload or "")
+                if (session is not None and apply == "replace_range" and session.qa_payload)
+                else payload_raw
+            )
+            if suggestions and base_raw:
                 try:
-                    parsed = json.loads(payload_raw)
+                    parsed = json.loads(base_raw)
                     items = merge_ensemble_items(
                         list(parsed.get("items") or []),
                         suggestions,
                         result_a.cues,
                     )
+                    cue_total = (
+                        len(session.review_cues)
+                        if (session is not None and apply == "replace_range")
+                        else int(parsed.get("latest_cue_count") or len(result_a.cues))
+                    )
                     merged = make_audit_payload(
                         str(parsed.get("media") or ""),
                         items,
                         parsed.get("statuses") or {},
-                        int(parsed.get("latest_cue_count") or len(result_a.cues)),
+                        cue_total,
                         int(parsed.get("hidden_missed") or 0),
                         int(parsed.get("revision") or 0) + 1,
                         None,
                         engine=str(parsed.get("engine") or primary_key),
                         phase=str(parsed.get("phase") or "done"),
                         scanned=parsed.get("scanned") or {},
-                        transcribed_at=parsed.get("transcribed_at") or 0.0,
+                        transcribed_at=parsed.get("transcribed_at") or time.time(),
                     )
                     final["audit_payload"] = merged
                     write_audit_payload(primary_request.media_path, merged)
                     if session is not None:
-                        session.set_qa_payload(merged)
+                        session.set_qa_payload(merged, bump=True)
                 except Exception:  # noqa: BLE001 - 建议整理失败不应毁掉主稿
                     log.exception("合并 ensemble 质检项失败")
 
@@ -1580,17 +1610,25 @@ class JobManager:
             label = custom_label or default_label
             job_result = getattr(job, "result", None) or {}
             seg_stats = job_result.get("segment_stats") or {}
-            # 整片 / 追加转写会写一份新的质检队列；在压历史之前先把新 payload
-            # 放进会话，重做这一步时才能把「同一份待核清单」一起恢复。
-            # 局部修正（replace_range）刻意保留原队列，不能覆盖。
-            # 局部修正（replace_range）保留原队列，但若成功补进了新字幕，自动把与该区间
-            # 重叠的 pending 漏检项（coverage / missed / ensemble）联动标为 done (filled)，
-            # 并随同本次 replace_review 写入同一条撤销快照。
+            # 区分「正式分章/区间转写」（write_audit=True 或 dual 任务）与「短选区局部补漏重试」：
+            # - 短选区补漏（retry）：保留原队列，只把区间内被补齐的 pending 漏检项联动标为 done (filled)；
+            # - 正式分章转写（replace_range + write_audit/dual）：按区间合并新产出的 QA 队列
+            #   （保留其他章节旧项、替换本区间项）并将 draft/空来源升级为 transcription，解除 QA 脱离。
+            is_formal_range = (
+                apply == "replace_range"
+                and start_s is not None
+                and (
+                    bool(getattr(request, "write_audit", False))
+                    or (job is not None and getattr(job, "kind", "") == "dual")
+                )
+            )
+            media_p = session.media_path or str(getattr(request, "media_path", "") or "")
+            review_kind = str((session.review_source or {}).get("kind") or "")
             qa_synced = 0
-            if apply == "replace_range" and start_s is not None and fresh:
-                media_p = session.media_path or str(getattr(request, "media_path", "") or "")
-                review_kind = str((session.review_source or {}).get("kind") or "")
-                if media_p and review_kind not in {"import", "draft"}:
+            if apply == "replace_range" and start_s is not None and fresh and not is_formal_range:
+                from .routes_qa import is_qa_detached
+
+                if media_p and not is_qa_detached(session, media_p):
                     try:
                         from core import qa as qa_core
                         from core.audit import load_audit_payload
@@ -1611,12 +1649,38 @@ class JobManager:
                             session.set_qa_payload(new_qa, bump=True)
                     except Exception:  # noqa: BLE001 - QA 联动绝不阻断补录写回
                         log.debug("局部补录联动更新 QA 队列失败", exc_info=True)
-            if apply != "replace_range" and getattr(request, "write_audit", False):
+            if is_formal_range:
+                audit_payload = str(job_result.get("audit_payload") or "")
+                if audit_payload:
+                    try:
+                        from core.audit import (
+                            load_audit_payload,
+                            merge_audit_payload_range,
+                            write_audit_payload,
+                        )
+
+                        cur_qa = session.qa_payload or (load_audit_payload(media_p) if media_p else "")
+                        merged_qa = merge_audit_payload_range(
+                            cur_qa,
+                            audit_payload,
+                            float(start_s),
+                            end_s,
+                            cue_count=len(merged),
+                        )
+                        if media_p:
+                            write_audit_payload(media_p, merged_qa)
+                        session.set_qa_payload(merged_qa, bump=True)
+                    except Exception:  # noqa: BLE001 - QA 区间合并不阻断主稿写回
+                        log.debug("分章转写区间合并 QA 队列失败", exc_info=True)
+            elif apply != "replace_range" and getattr(request, "write_audit", False):
                 audit_payload = str(job_result.get("audit_payload") or "")
                 if audit_payload:
                     session.set_qa_payload(audit_payload, bump=True)
             source = None
-            if apply != "replace_range" and job is not None:
+            if (
+                apply != "replace_range"
+                or (is_formal_range and review_kind != "import")
+            ) and job is not None:
                 source = {
                     "kind": "transcription",
                     "engine": str(getattr(request, "engine_key", "") or ""),

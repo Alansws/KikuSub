@@ -415,14 +415,16 @@ def diagnostics_run_detail(
     request: Request,
     events: bool = False,
     max_events: int = 120,
+    day: bool = False,
 ) -> dict:
-    """读取单场 Agent 运行的紧凑诊断摘要（digest.json + summary.md，可选事件流，零正文）。"""
+    """读取单场 Agent 运行的紧凑诊断摘要（digest.json + summary.md，可选事件流或按天聚合，零正文）。"""
     out_dir = Path(request.app.state.config.output_dir)
     result = agent_diag.read_diagnostic_run(
         out_dir,
         run_name,
         include_events=bool(events),
         max_events=max_events,
+        day_aggregate=bool(day),
     )
     if result is None:
         raise HTTPException(status_code=404, detail=f"未找到诊断场次：{run_name}")
