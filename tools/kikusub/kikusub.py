@@ -371,6 +371,7 @@ def cmd_project(client: Client, args) -> dict:
         "mode": session.get("mode") or "standard",
         "sensitive": bool(session.get("sensitive")),
         "workspace_revision": session.get("workspace_revision", 0),
+        "active_scope": session.get("active_scope"),
         "proposals": proposals.get("items") or [],
         "output_dir": config.get("output_dir"),
         "export_dir": config.get("export_dir"),
@@ -392,6 +393,14 @@ def cmd_project(client: Client, args) -> dict:
     )
     print(f"指纹    {cues.get('digest') or '—'}")
     print(f"模式    {payload['mode']}" + ("（敏感零泄露隔离）" if payload["sensitive"] else ""))
+    scope_info = payload.get("active_scope")
+    if isinstance(scope_info, dict):
+        cue_span = (
+            f" · #{scope_info['cue_from']}–#{scope_info['cue_to']} ({scope_info.get('cue_count', 0)} 条)"
+            if scope_info.get("cue_from") is not None
+            else ""
+        )
+        print(f"作用域  {scope_info.get('label') or '已锁定'} ({scope_info.get('range_tc') or ''}){cue_span}")
     items = payload["proposals"]
     if items:
         print("提案    " + "、".join(f"{item['kind']}{('/' + item['lang']) if item.get('lang') else ''}" for item in items))
@@ -475,16 +484,105 @@ def _redact_qa_item(item: dict) -> dict:
     return safe
 
 
+def _resolve_cli_scope_cues(
+    client: Client,
+    cues: list[dict],
+    *,
+    chapter: str = "",
+    from_time: float | None = None,
+    to_time: float | None = None,
+    from_index: int | None = None,
+    to_index: int | None = None,
+    all_scopes: bool = False,
+) -> tuple[int, int, dict | None]:
+    """将 CLI 的 --chapter / --from-time / --from / active_scope 统一解析为 (start_idx, end_idx, scope_meta)。"""
+    total = len(cues)
+    if total == 0:
+        return 1, 0, None
+    if all_scopes:
+        return 1, total, None
+
+    scope_meta: dict | None = None
+    if chapter:
+        s0, s1, mark = _resolve_cli_chapter_window(client, chapter)
+        hits = [
+            pos
+            for pos, cue in enumerate(cues, start=1)
+            if float(cue.get("end") or 0.0) > s0 and float(cue.get("start") or 0.0) < s1
+        ]
+        if not hits:
+            raise CliError(f"章节「{mark.get('title') or chapter}」内暂无字幕")
+        scope_meta = {
+            "kind": "chapter",
+            "chapter_id": str(mark.get("id") or ""),
+            "label": str(mark.get("title") or mark.get("id") or ""),
+            "start": round(s0, 3),
+            "end": round(s1, 3),
+            "start_tc": _tc(s0),
+            "end_tc": _tc(s1),
+            "range_tc": f"{_tc(s0)}–{_tc(s1)}",
+            "cue_from": hits[0],
+            "cue_to": hits[-1],
+            "cue_count": len(hits),
+        }
+        return hits[0], hits[-1], scope_meta
+
+    if from_time is not None or to_time is not None:
+        s0 = max(0.0, float(from_time or 0.0))
+        s1 = float(to_time) if to_time is not None else float("inf")
+        if s1 <= s0:
+            raise CliError(f"时间范围不合法：{s0:.2f}s – {s1:.2f}s")
+        hits = [
+            pos
+            for pos, cue in enumerate(cues, start=1)
+            if float(cue.get("end") or 0.0) > s0 and float(cue.get("start") or 0.0) < s1
+        ]
+        if not hits:
+            raise CliError(f"时间范围 {_tc(s0)}–{_tc(s1) if to_time is not None else '片尾'} 内暂无字幕")
+        scope_meta = {
+            "kind": "range",
+            "label": f"{_tc(s0)}–{_tc(s1) if to_time is not None else '片尾'}",
+            "start": round(s0, 3),
+            "end": round(s1, 3) if to_time is not None else None,
+            "cue_from": hits[0],
+            "cue_to": hits[-1],
+            "cue_count": len(hits),
+        }
+        return hits[0], hits[-1], scope_meta
+
+    if from_index is not None or to_index is not None:
+        start = max(1, int(from_index or 1))
+        end = min(total, int(to_index)) if to_index else total
+        if start > end:
+            raise CliError(f"范围不合法：第 {start}–{end} 条（共 {total} 条）")
+        return start, end, None
+
+    # 继承会话 active_scope
+    try:
+        sc = (client.get("/api/workspace/scope") or {}).get("active_scope")
+    except CliError:
+        sc = None
+    if isinstance(sc, dict) and sc.get("cue_from") is not None and sc.get("cue_to") is not None:
+        return int(sc["cue_from"]), int(sc["cue_to"]), sc
+    return 1, total, None
+
+
 def cmd_cues(client: Client, args) -> dict:
     sensitive = client.is_sensitive()
     snapshot = client.get("/api/cues")
     cues = snapshot.get("cues") or []
     total = len(cues)
-    start = max(1, int(args.start))
-    end = min(total, int(args.end)) if args.end else total
-    if start > end:
-        raise CliError(f"范围不合法：第 {start}–{end} 条（共 {total} 条）")
-    window = cues[start - 1 : end]
+    start, end, scope_meta = _resolve_cli_scope_cues(
+        client,
+        cues,
+        chapter=str(getattr(args, "chapter", "") or "").strip(),
+        from_time=getattr(args, "from_time", None),
+        to_time=getattr(args, "to_time", None),
+        from_index=getattr(args, "start", None),
+        to_index=getattr(args, "end", None),
+        all_scopes=bool(getattr(args, "all_scopes", False)),
+    )
+    window = cues[start - 1 : end] if total > 0 and start <= end else []
     for offset, cue in enumerate(window, start=start):
         cue["i"] = offset
 
@@ -520,6 +618,7 @@ def cmd_cues(client: Client, args) -> dict:
         "total": total,
         "from": start,
         "to": end,
+        "scope": scope_meta,
         "vocals_cached": metric_payload["vocals_cached"],
         "items": items,
     }
@@ -1600,15 +1699,27 @@ def cmd_handoff(client: Client, args) -> dict:
 
     if action == "list":
         status_key = str(args.status or "all").strip().lower()
-        query = urllib.parse.urlencode({"status": status_key})
+        params: dict[str, str] = {"status": status_key}
+        if getattr(args, "chapter", ""):
+            params["chapter"] = str(args.chapter).strip()
+        if getattr(args, "start", None) is not None:
+            params["start"] = f"{float(args.start):.3f}"
+        if getattr(args, "end", None) is not None:
+            params["end"] = f"{float(args.end):.3f}"
+        if bool(getattr(args, "all_scopes", False)):
+            params["all_scopes"] = "1"
+        query = urllib.parse.urlencode(params)
         payload = client.get(f"/api/handoff?{query}")
         if args.json:
             _json_out(payload)
             return payload
         items = payload.get("items") or []
+        scope_tag = ""
+        if isinstance(payload.get("scope"), dict) and payload["scope"].get("label"):
+            scope_tag = f"  ·  作用域「{payload['scope']['label']}」"
         print(
-            f"人耳交接队列  待核 {payload.get('pending', 0)} / 已解决 {payload.get('resolved', 0)}"
-            f"（共 {payload.get('total', 0)} 条）"
+            f"人耳交接队列{scope_tag}  待核 {payload.get('pending', 0)} / 已解决 {payload.get('resolved', 0)}"
+            f"（当前 {payload.get('total', 0)} 条 / 整片累计 {payload.get('total_all', payload.get('total', 0))} 条）"
         )
         if not items:
             print("队列为空")
@@ -1918,13 +2029,20 @@ def cmd_probe(client: Client, args) -> dict:
 
 def cmd_diff(client: Client, args) -> dict:
     sensitive = client.is_sensitive()
-    query = urllib.parse.urlencode(
-        {
-            "diff": "1",
-            "ignore_punct": "0" if args.strict_punct else "1",
-            "scope": str(args.scope or "auto"),
-        }
-    )
+    params: dict[str, str] = {
+        "diff": "1",
+        "ignore_punct": "0" if args.strict_punct else "1",
+        "scope": str(args.scope or "auto"),
+    }
+    if getattr(args, "chapter", ""):
+        params["chapter"] = str(args.chapter).strip()
+    if getattr(args, "from_time", None) is not None:
+        params["start"] = f"{float(args.from_time):.3f}"
+    if getattr(args, "to_time", None) is not None:
+        params["end"] = f"{float(args.to_time):.3f}"
+    if bool(getattr(args, "all_scopes", False)):
+        params["all_scopes"] = "1"
+    query = urllib.parse.urlencode(params)
     data = client.get(f"/api/alt-review?{query}", timeout=60)
     if not data.get("exists"):
         payload = {
@@ -2019,6 +2137,7 @@ def cmd_diff(client: Client, args) -> dict:
     payload = {
         "exists": True,
         "engine": data.get("engine") or "",
+        "scope": data.get("scope"),
         "stats": data.get("stats"),
         "total": total_matched,
         "shown": len(items),
@@ -2424,7 +2543,14 @@ def cmd_local_llm(client: Client, args) -> dict:
             "dual": True,
             "auto_apply": bool(getattr(args, "apply", False)),
             "checkpoint_label": str(getattr(args, "label", "") or ""),
+            "chapter": str(getattr(args, "chapter", "") or "").strip(),
+            "all_scopes": bool(getattr(args, "all_scopes", False)),
+            "force_overwrite": bool(getattr(args, "force_overwrite", False)),
         }
+        if getattr(args, "from_time", None) is not None:
+            body["from_time"] = float(args.from_time)
+        if getattr(args, "to_time", None) is not None:
+            body["to_time"] = float(args.to_time)
         if getattr(args, "context", None) is not None:
             body["context"] = int(args.context)
         if base_url:
@@ -2457,14 +2583,21 @@ def cmd_local_llm(client: Client, args) -> dict:
         kind = "anomaly_scan" if action == "anomaly-scan" else action
         body = {
             "kind": kind,
-            "from_index": int(getattr(args, "start", 1) or 1),
+            "from_index": getattr(args, "start", None),
             "to_index": getattr(args, "end", None),
+            "chapter": str(getattr(args, "chapter", "") or "").strip(),
+            "all_scopes": bool(getattr(args, "all_scopes", False)),
+            "force_overwrite": bool(getattr(args, "force_overwrite", False)),
             "batch_size": int(getattr(args, "batch_size", 12) or 12),
             "save_proposal": not bool(getattr(args, "no_save", False)),
             "auto_apply": bool(getattr(args, "apply", False)),
             "save_partial_on_cancel": not bool(getattr(args, "no_partial_save", False)),
             "checkpoint_label": str(getattr(args, "label", "") or ""),
         }
+        if getattr(args, "from_time", None) is not None:
+            body["from_time"] = float(args.from_time)
+        if getattr(args, "to_time", None) is not None:
+            body["to_time"] = float(args.to_time)
         if getattr(args, "context", None) is not None:
             body["context"] = int(args.context)
         parsed_indices = _parse_indices_spec(getattr(args, "indices", None))
@@ -2723,6 +2856,109 @@ def _parse_param_overrides(engine: str, raw_items: list[str] | None) -> dict:
     return overrides
 
 
+def _resolve_cli_chapter_window(client: Client, chapter_query: str) -> tuple[float, float, dict]:
+    """根据章节名或 ID 从 /api/chapters 解析出 (start, end, mark_dict)。"""
+    q = str(chapter_query or "").strip()
+    if q.startswith("ch:"):
+        q = q[3:].strip()
+    if not q:
+        raise CliError("章节名或 ID 不能为空")
+    data = client.get("/api/chapters")
+    marks = list(data.get("marks") or [])
+    if not marks:
+        raise CliError("当前影片还没有章节标记")
+    duration = float(data.get("duration") or 0.0)
+    q_low = q.casefold()
+    matched_idx: int | None = None
+    for idx, m in enumerate(marks):
+        if str(m.get("id") or "") == q:
+            matched_idx = idx
+            break
+    if matched_idx is None:
+        exact = [idx for idx, m in enumerate(marks) if str(m.get("title") or "").strip().casefold() == q_low]
+        if len(exact) == 1:
+            matched_idx = exact[0]
+        elif len(exact) > 1:
+            raise CliError(f"存在多个同名章节「{q}」，请改用章节 ID")
+    if matched_idx is None:
+        sub = [idx for idx, m in enumerate(marks) if q_low in str(m.get("title") or "").strip().casefold()]
+        if len(sub) == 1:
+            matched_idx = sub[0]
+        elif len(sub) > 1:
+            raise CliError(f"章节关键字「{q}」匹配到多个章节，请提供更精确的名称或 ID")
+    if matched_idx is None:
+        avail = ", ".join(str(m.get("title") or m.get("id") or "") for m in marks[:6])
+        raise CliError(f"找不到章节「{chapter_query}」（可用：{avail}）")
+    mark = marks[matched_idx]
+    s0 = float(mark.get("start") or 0.0)
+    end_raw = mark.get("end")
+    if end_raw is not None:
+        s1 = float(end_raw)
+    else:
+        s1 = duration if duration > s0 else s0 + 1.0
+        for later in marks[matched_idx + 1 :]:
+            ls = float(later.get("start") or 0.0)
+            if ls > s0:
+                s1 = ls
+                break
+    return s0, s1, mark
+
+
+def cmd_scope(client: Client, args) -> dict:
+    action = str(getattr(args, "scope_action", "show") or "show").strip().lower()
+    if action == "show":
+        payload = client.get("/api/workspace/scope")
+        if args.json:
+            _json_out(payload)
+            return payload
+        sc = payload.get("active_scope")
+        if not sc:
+            print("当前未锁定作用域（默认覆盖整片）")
+            return payload
+        cue_span = (
+            f"  ·  #{sc['cue_from']}–#{sc['cue_to']} ({sc.get('cue_count', 0)} 条)"
+            if sc.get("cue_from") is not None
+            else "  ·  暂无字幕"
+        )
+        print(f"当前作用域  [{sc.get('kind')}] {sc.get('label')}  ·  {sc.get('range_tc')}{cue_span}")
+        return payload
+
+    if action == "clear":
+        payload = client.delete("/api/workspace/scope")
+        if args.json:
+            _json_out(payload)
+            return payload
+        print("已解除工作作用域锁定（恢复整片视图）")
+        return payload
+
+    if action == "set":
+        chapter = str(getattr(args, "chapter", "") or "").strip()
+        start = getattr(args, "start", None)
+        end = getattr(args, "end", None)
+        label = str(getattr(args, "label", "") or "").strip()
+        if not chapter and (start is None or end is None):
+            raise CliError("kikusub scope set 需要提供 --chapter，或同时提供 --from 与 --to")
+        body: dict = {"chapter": chapter, "label": label}
+        if start is not None:
+            body["start"] = float(start)
+        if end is not None:
+            body["end"] = float(end)
+        payload = client.put("/api/workspace/scope", body)
+        if args.json:
+            _json_out(payload)
+            return payload
+        sc = payload.get("active_scope") or {}
+        cue_span = (
+            f"  ·  #{sc['cue_from']}–#{sc['cue_to']} ({sc.get('cue_count', 0)} 条)"
+            if sc.get("cue_from") is not None
+            else ""
+        )
+        print(f"已锁定作用域  {sc.get('label')}  ·  {sc.get('range_tc')}{cue_span}")
+        return payload
+
+    raise CliError(f"未知的 scope 子命令：{action}")
+
+
 def cmd_transcribe(client: Client, args) -> dict:
     session = client.get("/api/session")
     media_id = (session.get("media") or {}).get("id") or session.get("media_id") or ""
@@ -2731,6 +2967,9 @@ def cmd_transcribe(client: Client, args) -> dict:
 
     start = float(args.start) if args.start is not None else None
     end = float(args.end) if args.end is not None else None
+    chapter_arg = str(getattr(args, "chapter", "") or "").strip()
+    if chapter_arg and (start is None and end is None):
+        start, end, _ = _resolve_cli_chapter_window(client, chapter_arg)
     if start is not None and start < 0:
         raise CliError(f"起始时间不能为负：{start}")
     if start is not None and end is not None and end <= start:
@@ -2906,10 +3145,27 @@ def cmd_chapters(client: Client, args) -> dict:
         for idx, mark in enumerate(marks, start=1):
             start_s = float(mark.get("start") or 0.0)
             end_val = mark.get("end")
-            end_str = "—" if end_val is None else _tc(float(end_val))
+            end_str = "—" if end_val is None else (mark.get("end_tc") or _tc(float(end_val)))
             kind_str = "时刻点" if end_val is None else "区间"
-            rows.append([str(idx), _tc(start_s), end_str, kind_str, str(mark.get("title") or "")])
-        print(table(["#", "起点", "终点", "类型", "标题"], rows, max_widths=[4, 8, 8, 6, 48]))
+            cov = mark.get("coverage") or {}
+            if cov.get("cue_count"):
+                cue_str = f"#{cov.get('cue_from')}–#{cov.get('cue_to')} ({cov.get('cue_count')})"
+                tr_str = f"{cov.get('translated_count', 0)}/{cov.get('cue_count', 0)}"
+            else:
+                cue_str = "0"
+                tr_str = "—"
+            rows.append(
+                [
+                    str(idx),
+                    mark.get("start_tc") or _tc(start_s),
+                    end_str,
+                    kind_str,
+                    cue_str,
+                    tr_str,
+                    str(mark.get("title") or ""),
+                ]
+            )
+        print(table(["#", "起点", "终点", "类型", "字幕条号", "已译", "标题"], rows, max_widths=[4, 9, 9, 6, 16, 8, 44]))
         print(f"\n共 {len(marks)} 条标记（片长 {_tc(float(payload.get('duration') or 0.0))}）")
         if payload.get("out_file"):
             print(f"文件    {payload['out_file']}")
@@ -3302,6 +3558,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="开启 Demucs 人声分离（默认 vad_only；可选 to_asr）",
     )
+    transcribe_p.add_argument("--chapter", default="", help="按章节名或 ID 锁定转写时间区间")
     transcribe_p.add_argument("--from", dest="start", type=parse_timecode, default=None, help="区间起始时间（秒或 MM:SS / HH:MM:SS）")
     transcribe_p.add_argument("--to", dest="end", type=parse_timecode, default=None, help="区间结束时间（秒或 MM:SS / HH:MM:SS）")
     transcribe_p.add_argument(
@@ -3322,8 +3579,12 @@ def build_parser() -> argparse.ArgumentParser:
     project.set_defaults(func=cmd_project)
 
     cues = sub.add_parser("cues", parents=[child], help="字幕表 + 电平证据")
-    cues.add_argument("--from", dest="start", type=int, default=1, help="起始条号（1 起）")
-    cues.add_argument("--to", dest="end", type=int, default=0, help="结束条号（含）")
+    cues.add_argument("--from", dest="start", type=int, default=None, help="起始字幕条号（1-based 序号，非时间码；按时间请用 --from-time）")
+    cues.add_argument("--to", dest="end", type=int, default=None, help="结束字幕条号（1-based 序号，含）")
+    cues.add_argument("--chapter", default="", help="按章节名或 ID 筛选字幕")
+    cues.add_argument("--from-time", type=parse_timecode, default=None, help="按时间码筛选起点（秒或 MM:SS / HH:MM:SS）")
+    cues.add_argument("--to-time", type=parse_timecode, default=None, help="按时间码筛选终点（秒或 MM:SS / HH:MM:SS）")
+    cues.add_argument("--all", dest="all_scopes", action="store_true", help="忽略会话锁定作用域，查看全片全部字幕")
     cues.add_argument("--with-b", action="store_true", help="附带第二版文本")
     cues.add_argument("--no-metrics", action="store_true", help="不查 raw/vocals dBFS")
     cues.set_defaults(func=cmd_cues)
@@ -3387,6 +3648,10 @@ def build_parser() -> argparse.ArgumentParser:
     diff.add_argument("--only-b", action="store_true", help="仅显示第二版独有行（only_b）")
     diff.add_argument("--from", dest="start", type=int, default=1, help="起始 A 条号（1 起）")
     diff.add_argument("--to", dest="end", type=int, default=0, help="结束 A 条号（含，0 = 全部）")
+    diff.add_argument("--chapter", default="", help="按章节名或 ID 限定差异比对范围")
+    diff.add_argument("--from-time", type=parse_timecode, default=None, help="按时间码限定起点（秒或 MM:SS）")
+    diff.add_argument("--to-time", type=parse_timecode, default=None, help="按时间码限定终点（秒或 MM:SS）")
+    diff.add_argument("--all-scopes", action="store_true", help="忽略会话作用域锁")
     diff.add_argument("--scope", default="auto", help="对照范围（auto / all / b / ch:<id>）")
     diff.add_argument("--strict-punct", action="store_true", help="严格比对标点与空白")
     diff.add_argument("--all", action="store_true", help="包含一致行（same）")
@@ -3507,6 +3772,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     ho_list = handoff_sub.add_parser("list", parents=[child], help="查看当前影片的人耳交接清单")
     ho_list.add_argument("--status", choices=["all", "pending", "resolved"], default="all", help="按状态筛选")
+    ho_list.add_argument("--chapter", default="", help="按章节名或 ID 筛选")
+    ho_list.add_argument("--from", dest="start", type=parse_timecode, default=None, help="按时间码筛选起点（秒或 MM:SS）")
+    ho_list.add_argument("--to", dest="end", type=parse_timecode, default=None, help="按时间码筛选终点（秒或 MM:SS）")
+    ho_list.add_argument("--all", dest="all_scopes", action="store_true", help="忽略会话作用域锁，查看整片全部交接")
     ho_list.set_defaults(func=cmd_handoff)
 
     ho_res = handoff_sub.add_parser("resolve", parents=[child], help="标记某条交接记录为已解决（或 --reopen 重开）")
@@ -3584,6 +3853,11 @@ def build_parser() -> argparse.ArgumentParser:
     llm_arb.add_argument("indices", type=int, nargs="+", help="字幕条号（1 起，可多个归集）")
     llm_arb.add_argument("--lang", default="ja", help="原文语种（默认 ja）")
     llm_arb.add_argument("--hint", default="", help="听音线索（仅单句时生效）")
+    llm_arb.add_argument("--chapter", default="", help="限定章节名或 ID")
+    llm_arb.add_argument("--from-time", type=parse_timecode, default=None, help="限定时间起点（秒或 MM:SS）")
+    llm_arb.add_argument("--to-time", type=parse_timecode, default=None, help="限定时间终点（秒或 MM:SS）")
+    llm_arb.add_argument("--all", dest="all_scopes", action="store_true", help="忽略会话作用域锁")
+    llm_arb.add_argument("--force-overwrite", action="store_true", help="允许跨作用域覆盖")
     llm_arb.add_argument("--context", type=int, choices=[2048, 4096, 8192], default=None, help="强制上下文档位")
     llm_arb.add_argument("--apply", action="store_true", help="自动前置检查点并直接写回核对台")
     llm_arb.add_argument("--label", default="", help="前置检查点说明")
@@ -3592,8 +3866,13 @@ def build_parser() -> argparse.ArgumentParser:
     llm_arb.set_defaults(func=cmd_local_llm)
 
     llm_polish = llm_sub.add_parser("polish", parents=[child], help="本地无审查短批润色（稀疏 diff + 3 句滚动上文 + 支持增量条号）")
-    llm_polish.add_argument("--from", dest="start", type=int, default=1, help="起始条号（1 起）")
-    llm_polish.add_argument("--to", dest="end", type=int, default=None, help="结束条号（含，省略到末尾）")
+    llm_polish.add_argument("--from", dest="start", type=int, default=None, help="起始字幕条号（1-based 序号，非时间码）")
+    llm_polish.add_argument("--to", dest="end", type=int, default=None, help="结束字幕条号（1-based 序号，含）")
+    llm_polish.add_argument("--chapter", default="", help="按章节名或 ID 限定润色范围")
+    llm_polish.add_argument("--from-time", type=parse_timecode, default=None, help="按时间码限定起点（秒或 MM:SS / HH:MM:SS）")
+    llm_polish.add_argument("--to-time", type=parse_timecode, default=None, help="按时间码限定终点（秒或 MM:SS / HH:MM:SS）")
+    llm_polish.add_argument("--all", dest="all_scopes", action="store_true", help="忽略会话作用域锁，覆盖全片")
+    llm_polish.add_argument("--force-overwrite", action="store_true", help="允许跨已有译文章节全量重润色")
     llm_polish.add_argument("--indices", default="", help="增量模式：只润色指定条号（如 12,35,40-48）")
     llm_polish.add_argument("--from-anomalies", action="store_true", help="增量模式：直接润色最近一次 anomaly-scan 检出的异常条号")
     llm_polish.add_argument("--lang", default="ja", help="原文语种（默认 ja）")
@@ -3612,8 +3891,13 @@ def build_parser() -> argparse.ArgumentParser:
     llm_trans = llm_sub.add_parser("translate", parents=[child], help="本地无审查短批翻译（紧凑输出 + 支持增量补译）")
     llm_trans.add_argument("--lang", required=True, help="目标语种（如 zh-Hans）")
     llm_trans.add_argument("--src-lang", default="ja", help="源语种（默认 ja）")
-    llm_trans.add_argument("--from", dest="start", type=int, default=1, help="起始条号（1 起）")
-    llm_trans.add_argument("--to", dest="end", type=int, default=None, help="结束条号（含，省略到末尾）")
+    llm_trans.add_argument("--from", dest="start", type=int, default=None, help="起始字幕条号（1-based 序号，非时间码）")
+    llm_trans.add_argument("--to", dest="end", type=int, default=None, help="结束字幕条号（1-based 序号，含）")
+    llm_trans.add_argument("--chapter", default="", help="按章节名或 ID 限定翻译范围")
+    llm_trans.add_argument("--from-time", type=parse_timecode, default=None, help="按时间码限定起点（秒或 MM:SS / HH:MM:SS）")
+    llm_trans.add_argument("--to-time", type=parse_timecode, default=None, help="按时间码限定终点（秒或 MM:SS / HH:MM:SS）")
+    llm_trans.add_argument("--all", dest="all_scopes", action="store_true", help="忽略会话作用域锁，覆盖全片")
+    llm_trans.add_argument("--force-overwrite", action="store_true", help="确认允许覆盖已有未过期译文")
     llm_trans.add_argument("--indices", default="", help="增量模式：只翻译指定条号（如 12,35,40-48）")
     llm_trans.add_argument("--only-missing", action="store_true", help="增量模式：只补译译文为空的条目")
     llm_trans.add_argument("--only-stale", action="store_true", help="增量模式：只重译原文已改动的过期条目")
@@ -3629,8 +3913,13 @@ def build_parser() -> argparse.ArgumentParser:
     llm_trans.set_defaults(func=cmd_local_llm)
 
     llm_scan = llm_sub.add_parser("anomaly-scan", parents=[child], help="本地短批语义异常巡检（零正文，仅返回异常条号）")
-    llm_scan.add_argument("--from", dest="start", type=int, default=1, help="起始条号（1 起）")
-    llm_scan.add_argument("--to", dest="end", type=int, default=None, help="结束条号（含，省略到末尾）")
+    llm_scan.add_argument("--from", dest="start", type=int, default=None, help="起始字幕条号（1-based 序号，非时间码）")
+    llm_scan.add_argument("--to", dest="end", type=int, default=None, help="结束字幕条号（1-based 序号，含）")
+    llm_scan.add_argument("--chapter", default="", help="按章节名或 ID 限定巡检范围")
+    llm_scan.add_argument("--from-time", type=parse_timecode, default=None, help="按时间码限定起点（秒或 MM:SS / HH:MM:SS）")
+    llm_scan.add_argument("--to-time", type=parse_timecode, default=None, help="按时间码限定终点（秒或 MM:SS / HH:MM:SS）")
+    llm_scan.add_argument("--all", dest="all_scopes", action="store_true", help="忽略会话作用域锁，覆盖全片")
+    llm_scan.add_argument("--force-overwrite", action="store_true", help="预留参数（兼容统一 CLI 口径）")
     llm_scan.add_argument("--batch-size", type=int, default=15, help="每批句数（默认 15）")
     llm_scan.add_argument("--context", type=int, choices=[2048, 4096, 8192], default=None, help="指定上下文档位（默认自动）")
     llm_scan.add_argument("--out", default="", help="可选：把完整 JSON 落盘到文件避免终端截断")
@@ -3691,6 +3980,22 @@ def build_parser() -> argparse.ArgumentParser:
     ch_set.add_argument("--file", required=True, help='章节 JSON 文件（{"marks":[...]} 或 [...]）')
     ch_set.add_argument("--label", default="", help="历史操作说明")
     ch_set.set_defaults(func=cmd_chapters)
+
+    scope_p = sub.add_parser("scope", parents=[child], help="锁定/查看/解除会话级活跃作用域（章节或时间区间）")
+    scope_sub = scope_p.add_subparsers(dest="scope_action", required=True)
+
+    sc_set = scope_sub.add_parser("set", parents=[child], help="锁定当前作用域到指定章节或时间区间")
+    sc_set.add_argument("--chapter", default="", help="章节名或 ID")
+    sc_set.add_argument("--from", dest="start", type=parse_timecode, default=None, help="起始时间（秒或 MM:SS / HH:MM:SS）")
+    sc_set.add_argument("--to", dest="end", type=parse_timecode, default=None, help="结束时间（秒或 MM:SS / HH:MM:SS）")
+    sc_set.add_argument("--label", default="", help="自定义作用域标签")
+    sc_set.set_defaults(func=cmd_scope)
+
+    sc_show = scope_sub.add_parser("show", parents=[child], help="查看当前会话活跃作用域")
+    sc_show.set_defaults(func=cmd_scope)
+
+    sc_clear = scope_sub.add_parser("clear", parents=[child], help="清除活跃作用域锁定")
+    sc_clear.set_defaults(func=cmd_scope)
 
     glossary = sub.add_parser("glossary", parents=[child], help="读写项目级专名词表（敏感模式支持文件读写不回显）")
     glossary_sub = glossary.add_subparsers(dest="glossary_action", required=True)
