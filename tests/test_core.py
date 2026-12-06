@@ -187,21 +187,31 @@ def test_refine_bounds_uses_the_pause_between_laughter_and_speech():
 
     from core.transcribe import _refine_bounds_by_pauses
 
-    # 4s：1s 笑声 + 1s 停顿 + 2s 台词（512/16000 = 32ms 一帧，共 125 帧）
-    probs = [0.9] * 31 + [0.01] * 31 + [0.9] * 63
+    # 4s：0.5s 笑声 + 0.5s 停顿 + 3s 台词（512/16000 = 32ms 一帧，共 125 帧；偏移 ~1.0s <= 1.2s 上限）
+    probs = [0.9] * 16 + [0.01] * 16 + [0.9] * 93
     head, tail = _refine_bounds_by_pauses(
         np.zeros(16000 * 4, dtype=np.float32), _FakeVad(probs), head_removed=True, tail_removed=False
     )
-    assert 1.9 <= head <= 2.1, head
+    assert 0.95 <= head <= 1.15, head
     assert tail == 4.0
 
-    # 句尾喘气：3s 台词 + 1s 低概率
+    # 句尾喘气：3s 台词 + 1s 低概率（回退 1.0s <= 1.2s 上限）
     probs = [0.9] * 94 + [0.01] * 31
     head, tail = _refine_bounds_by_pauses(
         np.zeros(16000 * 4, dtype=np.float32), _FakeVad(probs), head_removed=False, tail_removed=True
     )
     assert head == 0.0
     assert 2.9 <= tail <= 3.1, tail
+
+    # 超过 max_shift_s=1.2s 的句中停顿（如 8.7s 段落里 4.6s 处的换气）绝不能把起点硬推 4.6s
+    probs = [0.9] * 130 + [0.01] * 14 + [0.9] * 128  # 约 8.7s，停顿结束在 ~4.6s
+    head, tail = _refine_bounds_by_pauses(
+        np.zeros(16000 * 8 + 11200, dtype=np.float32),
+        _FakeVad(probs),
+        head_removed=True,
+        tail_removed=False,
+    )
+    assert head == 0.0, head
 
     # 段内没有可信停顿时不改边界（宁可字幕长一点，也不猜着切）
     probs = [0.9] * 125
@@ -229,12 +239,13 @@ def test_refine_bounds_resets_stateful_vad_before_probing():
     from core.transcribe import _refine_bounds_by_pauses
 
     chunk = np.zeros(16000 * 4, dtype=np.float32)
-    probs = [0.9] * 31 + [0.01] * 31 + [0.9] * 63
+    probs = [0.9] * 16 + [0.01] * 16 + [0.9] * 93
     vad = _StatefulFakeVad(probs)
     first = _refine_bounds_by_pauses(chunk, vad, head_removed=True, tail_removed=False)
     second = _refine_bounds_by_pauses(chunk, vad, head_removed=True, tail_removed=False)
     assert vad.resets == 2, vad.resets
     assert first == second
+    assert 0.95 <= first[0] <= 1.15
 
 
 def test_merge_fragmented_cues_joins_half_sentences_only():

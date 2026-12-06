@@ -28,16 +28,43 @@ warnings.filterwarnings("ignore", message=".*Passing `generation_config` togethe
 
 
 class _TransformersLogFilter(logging.Filter):
+    _SUPPRESSED = (
+        "processor_kwargs",
+        "Kwargs passed to `processor.__call__`",
+        "Passing `generation_config`",
+        "WhisperTimeStampLogitsProcessor",
+        "Whisper did not predict an ending timestamp",
+    )
+
     def filter(self, record: logging.LogRecord) -> bool:
         msg = record.getMessage()
-        if "processor_kwargs" in msg or "Kwargs passed to `processor.__call__`" in msg:
-            return False
-        if "Passing `generation_config`" in msg:
-            return False
-        return True
+        return not any(token in msg for token in self._SUPPRESSED)
 
 
-logging.getLogger("transformers").addFilter(_TransformersLogFilter())
+_TRANSFORMERS_FILTER = _TransformersLogFilter()
+
+
+def _install_transformers_log_filter() -> None:
+    """把过滤器挂到 transformers 及其子 logger 与 handler 上。
+
+    Python logging 的 logger filter 不拦截从子 logger 冒泡上来的记录，必须挂到
+    具体子 logger 或 handler 上才能真正拦住 transformers 5.x 的已知噪声告警。
+    """
+    for name in (
+        "transformers",
+        "transformers.generation.utils",
+        "transformers.models.whisper.tokenization_whisper",
+        "transformers.models.whisper.generation_whisper",
+    ):
+        logger = logging.getLogger(name)
+        if _TRANSFORMERS_FILTER not in logger.filters:
+            logger.addFilter(_TRANSFORMERS_FILTER)
+        for handler in logger.handlers:
+            if _TRANSFORMERS_FILTER not in handler.filters:
+                handler.addFilter(_TRANSFORMERS_FILTER)
+
+
+_install_transformers_log_filter()
 
 import numpy as np
 import soundfile as sf
@@ -205,18 +232,31 @@ ONSET_RELATIVE_PEAK = 0.08
 # 该进字幕：句首尾挂着「んふふ」「えへへ」会让整条字幕读起来像噪声。只在**端点**
 # 删（句中不动），且不删「あー」「うー」这类可能是台词本身的感叹（人工整理版里
 # 「あー…すっごい…」是保留的）。
+#
+# 2026-12 收紧规则：
+# 1. 不允许 `[ふはへほひ]{2,}` 跨假名混拼（防止误删「ひふが痛い」等正常词）；
+# 2. 句首/句尾均要求紧邻标点、空白或字符串边界（防止误删「ははが来た」「ほほを染める」「ほほえむ」）；
+# 3. 保护带问号的独立感叹（如「はぁ？何それ」「はぁ！？」「んー？」表示疑问，不当喘气删）。
 _NONVERBAL_UNIT = (
-    r"(?:ん|ン)?[ふフはハへヘほホひヒ][ふフはハへヘほホひヒ]+"
-    r"|くすくす|あはは|うふふ|はぁ|んー+|ふー+|ちゅっ"
-    # 「えへへへ」这种：正则下面那条要求首字就是呼气字，'え' 会剩下来。
-    r"|え[へヘ][へヘ]+"
+    r"(?:ん|ン)?(?:ふ{2,}|フ{2,}|は{2,}|ハ{2,}|へ{2,}|ヘ{2,}|ほ{2,}|ホ{2,}|ひ{2,}|ヒ{2,})"
+    r"|[あア][はハ]{2,}|[うウ][ふフ]{2,}|[えエ][へヘ]{2,}|[おオ][ほホ]{2,}|[いイ][ひヒ]{2,}"
+    r"|くすくす|クスクス|はぁ|ハァ|ふぅ|フゥ|んー+|ンー+|ふー+|フー+|ちゅっ|チュッ"
 )
-_EDGE_LEAD_RE = re.compile(
-    r"^(?:[、。…！？!?ー~〜っッ♪\s]*(?:" + _NONVERBAL_UNIT + r"))+[、。…！？!?ー~〜っッ♪\s]*"
+_LEAD_NONVERBAL_BLOCK = (
+    r"[、。…！!ー~〜っッ♪\s]*"
+    r"(?:" + _NONVERBAL_UNIT + r")"
+    r"(?![ー~〜っッ！!…\s]*[？?])"
+    r"[ー~〜っッ]*"
+    r"(?:[、。…！!♪\s]+|$)"
 )
-_EDGE_TAIL_RE = re.compile(
-    r"(?:(?:" + _NONVERBAL_UNIT + r")[、。…！？!?ー~〜っッ♪\s]*)+$"
+_EDGE_LEAD_RE = re.compile(r"^(?:" + _LEAD_NONVERBAL_BLOCK + r")+")
+_TAIL_NONVERBAL_BLOCK = (
+    r"(?:(?<=^)|(?<=[、。…！？!?ー~〜っッ♪\s]))"
+    r"(?:" + _NONVERBAL_UNIT + r")"
+    r"(?![ー~〜っッ！!…\s]*[？?])"
+    r"[、。…！!ー~〜っッ♪\s]*"
 )
+_EDGE_TAIL_RE = re.compile(r"(?:" + _TAIL_NONVERBAL_BLOCK + r")+$")
 # 整条只剩发声/单个假名碎片（「っ」「へ」「ー」）——不值得占一条字幕
 _NONVERBAL_ONLY_RE = re.compile(r"^[ふフはハへヘほホひヒんンっッー~〜…、。！？!?♪\s]*$")
 
@@ -374,11 +414,10 @@ class WhisperVadConfig:
     # 闸门只在 A/B 里切换（不入参数面板）：none / snr / snr_cap。
     onset_gate: str = ONSET_GATE_NONE
     # P0：音频感知的句首静音拉回（保留 end，只把段首静音拉掉）。
-    # 关闭时行为与旧版逐字节一致，供 A/B 与用户手动关。
+    # 仅对 Silero 生效；WhisperSeg 下实测 0 条变动，执行层直接跳过不再全片空算 RMS。
     enable_start_repair: bool = True
-    # P0：纯喘息/笑声/拟声不再静默删除，而是进质检队列（`nonverbal` kind）。
-    # 只影响队列可见性，不影响字幕文本。
-    nonverbal_qa: bool = True
+    # P0：纯喘息/笑声/拟声进质检队列（`nonverbal` kind）。默认关闭，与 Qwen 统一。
+    nonverbal_qa: bool = False
     # 反幻觉：把上一条已定稿字幕的文本作为 `prompt_ids` 送给下一条。
     # 只补语义上下文，不改音频边界（对比「多截一段音频再裁回」那条路：没有对齐头
     # 就裁不回来，会串句）。默认关：它改变解码结果，需要按素材 A/B 后再开。
@@ -1021,6 +1060,15 @@ def _low_prob_runs(
     return runs
 
 
+def refine_bounds_enabled(used_backend: str) -> bool:
+    """`_refine_bounds_by_pauses` 仅在 Silero 后端启用。
+
+    WhisperSeg 已具备帧级边界贴合，再用 Silero RNN 逐帧二次推边界反而会在长句中
+    把句中停顿误当笑声间隔（实测把 40 字台词起点硬推 +4.6s 留下漏句空白）。
+    """
+    return str(used_backend or "") == "silero"
+
+
 def _refine_bounds_by_pauses(
     chunk: np.ndarray,
     vad,
@@ -1030,6 +1078,7 @@ def _refine_bounds_by_pauses(
     sample_rate: int = SAMPLE_RATE,
     low: float = 0.15,
     min_pause_s: float = 0.15,
+    max_shift_s: float = 1.2,
 ) -> tuple[float, float]:
     """句首/句尾发声被删掉后，把字幕边界挪到段内的停顿处。
 
@@ -1040,6 +1089,7 @@ def _refine_bounds_by_pauses(
     按能量裁会把笑声留下、把轻声台词裁掉（2026-11-13 实测：段首笑声 RMS 0.24、
     台词峰值 0.35，相对能量法整段裁错）。
 
+    安全上限 `max_shift_s`（默认 1.2s）：绝不允许把起点硬推数秒压扁后续台词。
     返回 (head_s, tail_s)，表示相对切片起点保留的起止秒数；找不到可信停顿就返回
     整段（即不改边界）——宁可字幕长一点，也不要靠猜把台词切掉。
     """
@@ -1055,25 +1105,31 @@ def _refine_bounds_by_pauses(
     reset = getattr(vad, "reset_states", None)
     if callable(reset):
         reset()
-    probs = [
-        float(vad(torch.from_numpy(chunk[i : i + window]), sample_rate))
-        for i in range(0, chunk.size - window + 1, window)
-    ]
+    with torch.no_grad():
+        probs: list[float] = []
+        for i in range(0, chunk.size - window + 1, window):
+            val = vad(torch.from_numpy(chunk[i : i + window]), sample_rate)
+            probs.append(float(val.item()) if hasattr(val, "item") else float(val))
     if not probs:
         return head, tail
     frame_s = window / sample_rate
     runs = [r for r in _low_prob_runs(probs, frame_s, low) if r[1] - r[0] >= min_pause_s]
+    limit = float(max_shift_s) if max_shift_s is not None and max_shift_s > 0 else None
 
     if head_removed:
-        # 只认「前半段里最后一次停顿」：它是笑声/喘气与台词之间那道缝。
-        # 收得太松会把句中换气当成句首，起点一挪就吃字（cps 飙到 16 的那种）。
+        # 只认「前半段里最后一次停顿」且偏移不超过安全上限 max_shift_s：
+        # 避免把句中换气当成句首笑声间隔而硬推 4.6 秒压扁台词。
         candidates = [r for r in runs if dur * 0.08 < r[1] < dur * 0.6]
+        if limit is not None:
+            candidates = [r for r in candidates if r[1] <= limit]
         if candidates:
             head = max(r[1] for r in candidates)
 
     if tail_removed:
-        # 对称：只认「后半段里第一次停顿」，且必须离新的起点还有一段话
+        # 对称：只认「后半段里第一次停顿」，且离起点足够远且偏移不超过安全上限
         candidates = [r for r in runs if r[0] > max(dur * 0.55, head + 0.5)]
+        if limit is not None:
+            candidates = [r for r in candidates if (dur - r[0]) <= limit]
         if candidates:
             tail = min(r[0] for r in candidates)
 
@@ -1153,6 +1209,15 @@ def prompt_text_for(
     if not re.search(r"[^\W_]", compact) or REPEATED_CHUNK_RE.search(compact):
         return ""
     return compact[-PROMPT_MAX_CHARS:]
+
+
+def start_repair_enabled(enable_start_repair: bool, used_backend: str) -> bool:
+    """`whisper.enable_start_repair` 按实际切分器门控：仅 Silero 生效。
+
+    2026-12 实测（W1 vs W6，139 条字幕）WhisperSeg 下句首拉回变动数为 0，
+    仅白算全片 RMS；因此非 Silero 后端直接跳过，面板按 `backend_only="silero"` 同步置灰。
+    """
+    return bool(enable_start_repair) and str(used_backend or "") == "silero"
 
 
 def prev_text_prompt_enabled(use_prev_text_prompt: bool, used_backend: str) -> bool:
@@ -1557,6 +1622,7 @@ class AnimeWhisperEngine:
 
             from transformers import pipeline
 
+            _install_transformers_log_filter()
             self._vad = load_silero_vad()
             pipe_kwargs = dict(
                 model=str(MODEL_DIR),
@@ -1645,21 +1711,26 @@ class AnimeWhisperEngine:
         抽出来是为了让「窗口直送」（`transcribe_window`）与整片转写走**同一条**解码路径：
         P0-2 那次 probe 只做了 qwen，就是因为 Whisper 的这层参数藏在闭包里，
         另拷一份等于第二份真相。
+
+        repetition_penalty / no_repeat_ngram_size 已直接写入 model.generation_config，
+        不再在 generate_kwargs 中重复传参，避免触发 transformers 的弃用告警。
         """
+        has_gen_cfg = False
         for target in (
             getattr(self._pipe, "generation_config", None),
             getattr(getattr(self._pipe, "model", None), "generation_config", None),
         ):
             if target is not None:
-                if ngram_val is not None:
-                    target.no_repeat_ngram_size = ngram_val
+                has_gen_cfg = True
+                target.no_repeat_ngram_size = int(ngram_val) if ngram_val is not None else 0
                 target.repetition_penalty = penalty_val
                 target.forced_decoder_ids = None
-        kwargs = {"language": "Japanese", "task": "transcribe"}
-        if ngram_val is not None:
-            kwargs["no_repeat_ngram_size"] = ngram_val
-        if penalty_val > 1.0:
-            kwargs["repetition_penalty"] = penalty_val
+        kwargs: dict = {"language": "Japanese", "task": "transcribe"}
+        if not has_gen_cfg:
+            if ngram_val is not None:
+                kwargs["no_repeat_ngram_size"] = ngram_val
+            if penalty_val > 1.0:
+                kwargs["repetition_penalty"] = penalty_val
         return kwargs
 
     def _decode_chunk(
@@ -1966,14 +2037,16 @@ class AnimeWhisperEngine:
             self.last_stats = VadStats(audio_s=len(audio) / SAMPLE_RATE)
             return []
 
-        # P0：句首静音拉回。底噪只在全片算一次（10ms RMS 的 20 分位），
-        # 每个 VAD 段再用段内 RMS 找首个可信发声帧；关闭时不做任何额外计算。
+        # P0：句首静音拉回（仅 Silero 生效）。WhisperSeg 下跳过全片 RMS 估计与拉回。
+        start_repair_on = start_repair_enabled(bool(cfg.enable_start_repair), used_backend)
+        if cfg.enable_start_repair and not start_repair_on:
+            self.last_segment_stats["start_repair_ignored_backend"] = used_backend
         start_repair_stats = timing_repair.empty_stats(
-            enabled=bool(cfg.enable_start_repair)
+            enabled=start_repair_on
         )
         noise_floor = (
             timing_repair.estimate_noise_floor(audio, SAMPLE_RATE)
-            if cfg.enable_start_repair
+            if start_repair_on
             else 0.0
         )
 
@@ -2079,9 +2152,9 @@ class AnimeWhisperEngine:
                 elif _is_blank(text):
                     reason = "empty-after-retry"
 
-            # 删掉了句首/句尾的发声，就把字幕边界挪到段内的停顿处：
-            # 否则「んふふ」占了 2 秒，字幕会提前两秒空着出现（用户报障过）。
-            if (head_removed or tail_removed) and not _is_blank(text):
+            # 删掉了句首/句尾的发声，仅在 Silero 下尝试按停顿收边界：
+            # WhisperSeg 自身已是帧级边界，再用 Silero 逐帧推边界只会把句中停顿误推数秒。
+            if refine_bounds_enabled(used_backend) and (head_removed or tail_removed) and not _is_blank(text):
                 head_off, tail_off = _refine_bounds_by_pauses(
                     chunk,
                     self._vad,
@@ -2167,9 +2240,9 @@ class AnimeWhisperEngine:
             # 可疑但保留待复核的句子不当下一句的上下文：那等于把幻觉坐实成提示。
             prev_suspicious = bool(rule)
 
-            # P0：保留 end，只把段首静音拉掉。CTC 对齐路径不做——
+            # P0：保留 end，只把段首静音拉掉（仅 Silero 生效）。CTC 对齐路径不做——
             # 对齐层会自己给出逐字时间，改 offset 反而会破坏对齐。
-            if cfg.enable_start_repair and not cfg.use_ctc_alignment:
+            if start_repair_on and not cfg.use_ctc_alignment:
                 lead_s = timing_repair.leading_silence_seconds(
                     chunk, SAMPLE_RATE, noise_floor=noise_floor
                 )

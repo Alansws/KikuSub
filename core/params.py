@@ -179,21 +179,21 @@ SPECS: tuple[ParamSpec, ...] = (
     ),
     ParamSpec(
         "whisper.enable_start_repair", "句首静音自动拉回", WHISPER, "bool", True,
-        group="字幕", config_field="enable_start_repair",
-        help="保留字幕终点，只把句首的底噪/长静音按音频证据向右收；"
-        "单/双假名、「…」开头的短叹词、纯笑声与已挪过边界的句子会自动跳过；"
-        "三字以上的「…」句仍按音频证据拉回（省略号保留）。"
-        "关闭后时间轴与旧版逐字节一致，便于 A/B。",
+        group="字幕", config_field="enable_start_repair", backend_only="silero",
+        help="保留字幕终点，只把 Silero 段首的底噪/长静音按音频证据向右收；"
+        "WhisperSeg 自身已帧级贴合，此项仅 Silero 生效（WhisperSeg 下自动跳过，不再全片空算 RMS）。"
+        "单/双假名、「…」开头的短叹词、纯笑声与已挪过边界的句子会自动跳过。",
     ),
     ParamSpec(
-        "whisper.nonverbal_qa", "纯拟声/喘息进质检", WHISPER, "bool", True,
+        "whisper.nonverbal_qa", "纯拟声/喘息进质检", WHISPER, "bool", False,
         group="字幕", config_field="nonverbal_qa",
         help="整条只有喘息/笑声/拟声、已被字幕剔除的段，不再静默消失，"
-        "而是进质检队列（最多 20 条）让你保留或确认删除。只影响队列，不改字幕。",
+        "而是进质检队列（最多 20 条）让你保留或确认删除。只影响队列，不改字幕。"
+        "默认关闭（与 Qwen 统一，避免双引擎长片刷屏）；需要逐条筛拟声时再打开。",
     ),
     ParamSpec(
         "whisper.use_ctc_alignment", "CTC 逐字对齐（借 Qwen 对齐头）", WHISPER, "bool", False,
-        group="字幕", config_field="use_ctc_alignment", tier="basic",
+        group="字幕", config_field="use_ctc_alignment",
         help="Anime Whisper 自己的时间靠字符比例猜，起点误差 p90 约 1.2s。打开后借用 Qwen "
         "引擎的 CTC 对齐头（要先装好 Qwen3-ASR 权重）拿逐字时间，切点落在真实发声上。"
         "代价是多常驻一份 Qwen 权重（实测峰值 5.1GB），低配机器别开。",
@@ -220,9 +220,27 @@ SPECS: tuple[ParamSpec, ...] = (
         help="用 CTC 头取逐字发声帧，句内时间精确到 ~40ms。关掉则按字数比例分配。",
     ),
     ParamSpec(
-        "qwen.vad_threshold", "VAD 判定阈值", QWEN, "float", 0.30,
-        group="VAD", minimum=0.05, maximum=0.80, step=0.01, config_field="vad_threshold",
-        help="调小对低声耳语极灵敏；调大抗噪更强。",
+        "qwen.vad_backend", "VAD 切分器", QWEN, "enum", "whisperseg",
+        group="VAD", config_field="vad_backend", tier="basic",
+        choices=("whisperseg", "silero"),
+        choice_labels={
+            "whisperseg": "WhisperSeg（推荐）",
+            "silero": "Silero 20s（兼容）",
+        },
+        help="WhisperSeg 对轻声、BGM 与环境音切分更稳，三套日语素材实测召回显著提升、CER 更低、转写更快；"
+        "首次使用需下载约 114MB 权重，可在「设置 → 引擎与模型」预下载。"
+        "Silero 20s 不需要额外权重，适合离线或想保持旧行为的场景。",
+    ),
+    ParamSpec(
+        "qwen.vad_threshold", "VAD 判定阈值", QWEN, "float", 0.45,
+        group="VAD", minimum=0.05, maximum=0.80, step=0.01, config_field="vad_threshold", tier="basic",
+        help="调小对低声耳语更灵敏；调大抗噪更强。两个切分器的概率刻度不同："
+        "WhisperSeg 标定推荐 0.45（三套日语素材全面最优），Silero 20s 推荐 0.30。",
+        backend_notes={
+            "whisperseg": "WhisperSeg 标定推荐 0.45",
+            "silero": "Silero 20s 推荐 0.30",
+        },
+        backend_recommended={"whisperseg": 0.45, "silero": 0.30},
     ),
     # 这两个旧界面没暴露，但 dataclass 里有、预设文件里也在用——
     # 补上之后「预设里的键必须都能在规格表找到」这条测试才成立。
@@ -244,9 +262,10 @@ SPECS: tuple[ParamSpec, ...] = (
     ParamSpec(
         "qwen.vad_onset_pad_ms", "句首提前 (ms)", QWEN, "int", 400,
         group="VAD", minimum=0, maximum=600, step=20, config_field="vad_onset_pad_ms",
-        help="把 VAD 段起点整体向左扩，救回被吞的句首。默认 400 ms 来自 2026-11-13 的 A/B"
-        "（Test 二 CER −1.95pt、句首缺字 −80%；Test 一 −0.75pt；长片不劣化）。"
-        "0 = 回到旧行为。与 Whisper 侧同一条实现（transcribe.extend_segment_onsets）。",
+        backend_only="silero",
+        help="把 VAD 段起点整体向左扩，救回 Silero 切分下被吞的句首（Silero 默认 400 ms）。"
+        "WhisperSeg 自身已帧级贴合句首，此项对它不生效（执行层强制 0，避免多左扩 400ms）。"
+        "0 = 关闭。与 Whisper 侧同一条实现（transcribe.extend_segment_onsets）。",
     ),
     ParamSpec(
         "qwen.merge_gap_s", "合并间隔 (s)", QWEN, "float", 0.50,

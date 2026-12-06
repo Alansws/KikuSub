@@ -58,7 +58,7 @@ def test_config_kwargs_maps_field_names():
     assert kwargs["threshold"] == 0.25
     assert kwargs["enable_sentence_split"] is True
     assert kwargs["enable_start_repair"] is True
-    assert kwargs["nonverbal_qa"] is True
+    assert kwargs["nonverbal_qa"] is False
     # 透传参数不应出现在 dataclass 参数里
     assert "no_repeat_ngram_size" not in kwargs
 
@@ -171,7 +171,7 @@ def test_schema_shape():
         tiers = {p["tier"] for p in all_params}
         assert tiers <= {"basic", "advanced"}
         basics = [p for p in all_params if p["tier"] == "basic"]
-        assert 1 <= len(basics) <= 5, engine_entry["key"]
+        assert 1 <= len(basics) <= 6, engine_entry["key"]
 
 
 @pytest.mark.parametrize("engine", params.ENGINES)

@@ -19,7 +19,7 @@
         "whisper.use_prev_text_prompt": false,
         "whisper.strip_nonverbal_edges": true,
         "whisper.enable_start_repair": true,
-        "whisper.nonverbal_qa": true,
+        "whisper.nonverbal_qa": false,
         "whisper.use_ctc_alignment": false,
         "whisper.no_repeat_ngram_size": 5,
         "whisper.repetition_penalty": 1.15
@@ -30,7 +30,8 @@
       "参数": {
         "qwen.enable_loudnorm": true,
         "qwen.use_alignment": true,
-        "qwen.vad_threshold": 0.3,
+        "qwen.vad_backend": "whisperseg",
+        "qwen.vad_threshold": 0.45,
         "qwen.vad_min_speech_ms": 100,
         "qwen.vad_min_silence_ms": 200,
         "qwen.vad_speech_pad_ms": 250,
@@ -103,7 +104,7 @@
         "whisper.use_prev_text_prompt": false,
         "whisper.strip_nonverbal_edges": true,
         "whisper.enable_start_repair": true,
-        "whisper.nonverbal_qa": true,
+        "whisper.nonverbal_qa": false,
         "whisper.use_ctc_alignment": false,
         "whisper.no_repeat_ngram_size": 5,
         "whisper.repetition_penalty": 1.15
@@ -127,7 +128,7 @@
         "whisper.use_prev_text_prompt": true,
         "whisper.strip_nonverbal_edges": true,
         "whisper.enable_start_repair": true,
-        "whisper.nonverbal_qa": true,
+        "whisper.nonverbal_qa": false,
         "whisper.use_ctc_alignment": false,
         "whisper.no_repeat_ngram_size": 5,
         "whisper.repetition_penalty": 1.15

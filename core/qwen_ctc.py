@@ -78,6 +78,7 @@ from .transcribe import (
     gate_stamps_by_energy,
     load_audio_for_transcription,
     merge_vad_segments,
+    resolve_backend,
     split_text_into_cues,
     VOCAL_GATE_DBFS,
 )
@@ -636,9 +637,8 @@ def _cue_confidence(chars: list["AlignedChar"], group: list[int]) -> CueConfiden
 
 @dataclass
 class QwenCtcConfig:
-    # 与 Whisper 侧保持一致（transcribe.VAD_THRESHOLD = 0.30）。两引擎共用同一套
-    # Silero VAD 与合并逻辑，默认值分裂只会让「换个引擎结果差一截」无法归因。
-    vad_threshold: float = 0.30
+    # 与 Whisper 侧保持一致（WhisperSeg 标定推荐 0.45；回退/切换 Silero 推荐 0.30）。
+    vad_threshold: float = 0.45
     vad_min_speech_ms: int = 100
     vad_min_silence_ms: int = 200
     vad_speech_pad_ms: int = 250
@@ -658,18 +658,17 @@ class QwenCtcConfig:
     strip_nonverbal_edges: bool = True
     # P0：纯喘息/笑声/拟声不再静默删除，而是进质检队列（`nonverbal` kind）。
     # 只影响队列可见性，不影响字幕文本。Qwen 对呼吸声尤其敏感，默认关闭，
-    # 由参数面板按需打开；Whisper 侧仍默认开启。
+    # 由参数面板按需打开。
     nonverbal_qa: bool = False
     cue_pad_start_s: float = 0.20
     cue_pad_end_s: float = 0.45
     max_new_tokens: int = 440
-    # VAD 切分器：Qwen 固定 Silero 20s。WhisperSeg 在 Qwen 上 CER 反而 +1.1pt
-    # （Test 二），所以不开放这个组合，也不跟 Whisper 的默认值联动。
-    vad_backend: str = "silero"
-    # 句首补回：把 VAD 块起点向左扩多少毫秒（0 = 关闭，与旧行为逐字节一致）。
+    # VAD 切分器：默认 WhisperSeg（0.45），无权重时自动回退 Silero 20s；
+    # 2026-12 三套日语素材 31 组消融实测全面优于 Silero（召回 +22.8pt、ASMR CER -3.32pt、提速 24–38%）。
+    vad_backend: str = "whisperseg"
+    # 句首补回：把 VAD 块起点向左扩多少毫秒（仅 Silero 生效；WhisperSeg 下执行层强制 0）。
     # 与 Whisper 侧同一条实现（transcribe.extend_segment_onsets），别在这里再写一份。
-    # 默认 400 与 core/params.py 的 `qwen.vad_onset_pad_ms` 保持一致：产品走参数表，
-    # 但测试与外部脚本常直接构造本 dataclass，两边默认值分裂过一次（见路线文档 P0-2）。
+    # 默认 400 与 core/params.py 的 `qwen.vad_onset_pad_ms` 保持一致（切回 Silero 时自动生效）。
     vad_onset_pad_ms: int = 400
     # 闸门只在 A/B 里切换（不入参数面板）：none / snr / snr_cap。
     onset_gate: str = "none"
@@ -1137,9 +1136,10 @@ class QwenCtcEngine:
             if candidate.size:
                 vad_ref = candidate
         speech_pad_ms = int(cfg.vad_speech_pad_ms)
-        # 分窗跑 VAD：整段一次跑会因 Silero 隐状态漂移漏掉整条台词，而这个文件
-        # 之前一直没跟 Whisper 侧的修复（detect_speech_stamps）。830s 耳语素材上
-        # 实测整段一次跑漏 19/77 条人工台词（含 461.8s 那段），分窗后 0 条。
+        backend = resolve_backend(getattr(cfg, "vad_backend", None))
+        vad_meta: dict = {}
+        # 默认使用 WhisperSeg（无权重时平滑回退 Silero 20s 并记录 vad_meta），
+        # 与 Whisper 侧共用同一套 core.vad.detect_speech_stamps 实现。
         stamps = detect_speech_stamps(
             vad_ref,
             self._vad,
@@ -1147,8 +1147,16 @@ class QwenCtcEngine:
             min_speech_ms=int(cfg.vad_min_speech_ms),
             min_silence_ms=int(cfg.vad_min_silence_ms),
             speech_pad_ms=speech_pad_ms,
-            backend=str(getattr(cfg, "vad_backend", "silero") or "silero"),
+            backend=backend,
+            fallback_backend="silero",
+            backend_stats=vad_meta,
+            progress_cb=(
+                (lambda ratio, message: progress_cb(0.02 + 0.04 * ratio, message))
+                if progress_cb
+                else None
+            ),
         )
+        self.last_segment_stats["vad_backend"] = vad_meta
         # 门控看未归一化的真实电平；原声路径不传 level 音频，行为不变。
         if vad_ref is not audio and vad_level_audio is not None:
             gate_dbfs = getattr(cfg, "vocal_gate_dbfs", VOCAL_GATE_DBFS)
@@ -1174,11 +1182,17 @@ class QwenCtcEngine:
             audio=audio,
             snap_stats=self.last_segment_stats,
         )
-        # 与 Whisper 侧同一个实现：左扩在合并之后，`0` 时原样返回。
+        # 与 Whisper 侧保持一致的后端硬门控：句首左扩只补偿 Silero 的起点偏晚；
+        # WhisperSeg 帧级边界已贴合真实发声，非 silero 时强制置 0 并留痕。
+        onset_pad_ms = int(getattr(cfg, "vad_onset_pad_ms", 0) or 0)
+        used_backend = str(vad_meta.get("used") or backend)
+        if onset_pad_ms and used_backend != "silero":
+            self.last_segment_stats["onset_pad_ignored_backend"] = used_backend
+            onset_pad_ms = 0
         segments = extend_segment_onsets(
             segments,
             audio,
-            pad_ms=int(getattr(cfg, "vad_onset_pad_ms", 0) or 0),
+            pad_ms=onset_pad_ms,
             gate=str(getattr(cfg, "onset_gate", "none") or "none"),
             stats=self.last_segment_stats,
         )

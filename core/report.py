@@ -142,6 +142,9 @@ def _onset_summary(stats: dict | None) -> str:
 
 def _start_repair_summary(stats: dict | None) -> str:
     """【句首静音拉回】一行：拉了几段、平均/最大多少、跳过了多少段。"""
+    ignored = str((stats or {}).get("start_repair_ignored_backend") or "")
+    if ignored:
+        return f"当前切分器 {ignored} 不使用句首静音拉回（仅 Silero 生效）"
     data = (stats or {}).get("start_repair") or {}
     if not data:
         return "未启用"
@@ -438,7 +441,7 @@ def param_pairs(
     if is_qwen:
         return [
             ("识别方案", "Qwen3-ASR (JA Anime/Galgame) + CTC 对齐"),
-            ("VAD 语音检测阈值 (vad_threshold)", getattr(config, "vad_threshold", 0.30)),
+            ("VAD 语音检测阈值 (vad_threshold)", getattr(config, "vad_threshold", 0.45)),
             ("最短语音长度 (vad_min_speech_ms)", f"{getattr(config, 'vad_min_speech_ms', 100)} ms"),
             ("判定为停顿的静音 (vad_min_silence_ms)", f"{getattr(config, 'vad_min_silence_ms', 200)} ms"),
             ("切片首尾留白缓冲 (vad_speech_pad_ms)", f"{getattr(config, 'vad_speech_pad_ms', 150)} ms"),
@@ -457,7 +460,7 @@ def param_pairs(
         ("识别方案", "Anime Whisper (litagin/anime-whisper)"),
         ("智能句级分切 (enable_sentence_split)", "启用" if getattr(config, "enable_sentence_split", True) else "停用"),
         ("动态响度归一化 (enable_loudnorm)", "启用" if getattr(config, "enable_loudnorm", False) else "停用"),
-        ("VAD 语音判定阈值 (threshold)", getattr(config, "threshold", 0.30)),
+        ("VAD 语音判定阈值 (threshold)", getattr(config, "threshold", 0.45)),
         ("最短语音片段 (min_speech_ms)", f"{getattr(config, 'min_speech_ms', 120)} ms"),
         ("判定停顿静音 (min_silence_ms)", f"{getattr(config, 'min_silence_ms', 150)} ms"),
         ("首尾留白缓冲 (speech_pad_ms)", f"{getattr(config, 'speech_pad_ms', 200)} ms"),
@@ -469,7 +472,7 @@ def param_pairs(
         ("重复惩罚因子 (repetition_penalty)", str(penalty)),
         *_onset_param_pair(config, "onset_pad_ms"),
         ("句首静音拉回 (enable_start_repair)", "启用" if getattr(config, "enable_start_repair", True) else "停用"),
-        ("纯发声待核 (nonverbal_qa)", "启用" if getattr(config, "nonverbal_qa", True) else "停用"),
+        ("纯发声待核 (nonverbal_qa)", "启用" if getattr(config, "nonverbal_qa", False) else "停用"),
     ]
 
 
