@@ -3603,6 +3603,42 @@ def cmd_job(client: Client, args) -> dict:
     raise CliError(f"未知的 job 子命令：{action}")
 
 
+def _resolve_chapter_mark(marks: list[dict], query: str) -> tuple[int, dict]:
+    """在 `/api/chapters` 返回的 marks 中按 ID → 精确标题 → 唯一子串解析章节。"""
+    raw = str(query or "").strip()
+    if raw.startswith("ch:"):
+        raw = raw[3:].strip()
+    if not raw:
+        raise CliError("章节名或 ID 不能为空")
+    if not marks:
+        raise CliError("当前影片还没有章节标记")
+    q_low = raw.casefold()
+    for idx, m in enumerate(marks):
+        if str(m.get("id") or "") == raw:
+            return idx, m
+    exact = [idx for idx, m in enumerate(marks) if str(m.get("title") or "").strip().casefold() == q_low]
+    if len(exact) == 1:
+        return exact[0], marks[exact[0]]
+    if len(exact) > 1:
+        ids = ", ".join(str(marks[i].get("id") or "") for i in exact)
+        raise CliError(f"存在多个同名章节「{raw}」，请改用章节 ID：{ids}")
+    sub = [idx for idx, m in enumerate(marks) if q_low in str(m.get("title") or "").strip().casefold()]
+    if len(sub) == 1:
+        return sub[0], marks[sub[0]]
+    if len(sub) > 1:
+        names = ", ".join(f"{marks[i].get('title') or marks[i].get('id')}({marks[i].get('id')})" for i in sub[:6])
+        raise CliError(f"章节关键字「{raw}」匹配到多个章节：{names}")
+    avail = ", ".join(f"{m.get('title') or m.get('id')}({m.get('id')})" for m in marks[:8])
+    raise CliError(f"找不到章节「{query}」（当前可用：{avail}）")
+
+
+def _parse_cli_time(raw: str, label: str) -> float:
+    try:
+        return _parse_handoff_time(raw)
+    except Exception as exc:
+        raise CliError(f"{label} 时间格式不合法：{raw!r}（{exc}）") from exc
+
+
 def cmd_chapters(client: Client, args) -> dict:
     action = str(getattr(args, "chapters_action", "") or "").strip()
 
@@ -3662,8 +3698,145 @@ def cmd_chapters(client: Client, args) -> dict:
             )
         print(table(["#", "起点", "终点", "类型", "字幕条号", "已译", "标题"], rows, max_widths=[4, 9, 9, 6, 16, 8, 44]))
         print(f"\n共 {len(marks)} 条标记（片长 {_tc(float(payload.get('duration') or 0.0))}）")
+        if payload.get("out_of_order_numbers"):
+            print("提示    检测到章节模板编号顺序倒挂，可执行 `kikusub chapters renumber` 按时间重排")
+        gaps = payload.get("uncovered_gaps") or []
+        if gaps and any(m.get("end") is not None for m in marks):
+            gap_preview = "、".join(str(g.get("range_tc") or "") for g in gaps[:3])
+            print(f"空档    {len(gaps)} 段未划章（{gap_preview}{'…' if len(gaps) > 3 else ''}）")
         if payload.get("out_file"):
             print(f"文件    {payload['out_file']}")
+        return payload
+
+    if action == "add":
+        start_val = _parse_cli_time(args.start, "--from")
+        end_val = _parse_cli_time(args.end, "--to") if getattr(args, "end", None) is not None else None
+        if end_val is not None and end_val - start_val < 0.2:
+            raise CliError(f"终点 {_tc(end_val)} 必须至少晚于起点 {_tc(start_val)} 0.2 秒")
+        body: dict = {
+            "start": start_val,
+            "end": end_val,
+            "title": str(getattr(args, "title", "") or "").strip(),
+        }
+        if getattr(args, "auto_renumber", None) is not None:
+            body["auto_renumber"] = bool(args.auto_renumber)
+        payload = client.post("/api/chapters/add", body)
+        if args.json:
+            _json_out(payload)
+            return payload
+        added = payload.get("added") or {}
+        kind_str = "章节" if added.get("end") is not None else "时刻点"
+        print(
+            f"已添加{kind_str}  {added.get('title') or added.get('id')}  "
+            f"({added.get('range_tc') or _tc(start_val)})  ·  共 {payload.get('count', 0)} 条"
+            + ("  ·  已同步活跃作用域" if payload.get("scope_refreshed") else "")
+            + "（可用 kikusub undo 或 ⌘Z 撤回）"
+        )
+        return payload
+
+    if action == "rename":
+        new_title = str(getattr(args, "to", "") or "").strip()
+        if not new_title:
+            raise CliError("--to 新标题不能为空")
+        cur = client.get("/api/chapters")
+        marks = list(cur.get("marks") or [])
+        idx, target = _resolve_chapter_mark(marks, args.target)
+        old_title = str(target.get("title") or target.get("id") or "")
+        next_marks = [
+            {
+                "id": str(m.get("id") or ""),
+                "start": float(m.get("start") or 0.0),
+                "end": None if m.get("end") is None else float(m.get("end")),
+                "title": new_title if i == idx else str(m.get("title") or ""),
+            }
+            for i, m in enumerate(marks)
+        ]
+        payload = client.post(
+            "/api/chapters",
+            {"marks": next_marks, "label": f"重命名章节 {old_title} → {new_title}"},
+        )
+        if args.json:
+            _json_out(payload)
+            return payload
+        print(
+            f"已重命名章节  {old_title} → {new_title}"
+            + ("  ·  已同步活跃作用域" if payload.get("scope_refreshed") else "")
+            + "（可用 kikusub undo 或 ⌘Z 撤回）"
+        )
+        return payload
+
+    if action == "remove":
+        cur = client.get("/api/chapters")
+        marks = list(cur.get("marks") or [])
+        idx, target = _resolve_chapter_mark(marks, args.target)
+        removed_title = str(target.get("title") or target.get("id") or "")
+        next_marks = [
+            {
+                "id": str(m.get("id") or ""),
+                "start": float(m.get("start") or 0.0),
+                "end": None if m.get("end") is None else float(m.get("end")),
+                "title": str(m.get("title") or ""),
+            }
+            for i, m in enumerate(marks)
+            if i != idx
+        ]
+        auto_renum = getattr(args, "auto_renumber", None)
+        if auto_renum is None:
+            try:
+                cfg = (client.get("/api/settings") or {}).get("settings") or {}
+                auto_renum = bool(cfg.get("chapter_auto_renumber", True))
+            except Exception:
+                auto_renum = False
+        payload = client.post(
+            "/api/chapters",
+            {
+                "marks": next_marks,
+                "label": f"删除章节 {removed_title}",
+                "auto_renumber": bool(auto_renum) and target.get("end") is not None,
+            },
+        )
+        if args.json:
+            _json_out(payload)
+            return payload
+        print(
+            f"已删除章节  {removed_title}  ·  剩余 {payload.get('count', len(next_marks))} 条"
+            + ("  ·  已同步活跃作用域" if payload.get("scope_refreshed") else "")
+            + "（可用 kikusub undo 或 ⌘Z 撤回）"
+        )
+        return payload
+
+    if action == "renumber":
+        only_auto = not bool(getattr(args, "all", False))
+        payload = client.post("/api/chapters/renumber", {"only_auto": only_auto})
+        if args.json:
+            _json_out(payload)
+            return payload
+        changed = int(payload.get("changed") or 0)
+        if changed == 0:
+            print("章节编号已按时间有序，无需重排")
+        else:
+            print(
+                f"已按时间重排章节编号  更新 {changed} 章"
+                + ("  ·  已同步活跃作用域" if payload.get("scope_refreshed") else "")
+                + "（可用 kikusub undo 或 ⌘Z 撤回）"
+            )
+        return payload
+
+    if action == "split":
+        split_at = _parse_cli_time(args.at, "--at")
+        body = {"target": str(args.target), "at": split_at}
+        if getattr(args, "auto_renumber", None) is not None:
+            body["auto_renumber"] = bool(args.auto_renumber)
+        payload = client.post("/api/chapters/split", body)
+        if args.json:
+            _json_out(payload)
+            return payload
+        tgt = payload.get("split_target") or {}
+        print(
+            f"已拆分章节  {tgt.get('title') or args.target} @ {_tc(split_at)}  ·  共 {payload.get('count', 0)} 条"
+            + ("  ·  已同步活跃作用域" if payload.get("scope_refreshed") else "")
+            + "（可用 kikusub undo 或 ⌘Z 撤回）"
+        )
         return payload
 
     if action == "set":
@@ -4646,6 +4819,51 @@ def build_parser() -> argparse.ArgumentParser:
     ch_set.add_argument("--file", required=True, help='章节 JSON 文件（{"marks":[...]} 或 [...]）')
     ch_set.add_argument("--label", default="", help="历史操作说明")
     ch_set.set_defaults(func=cmd_chapters)
+
+    ch_add = chapters_sub.add_parser("add", parents=[child], help="原子新增一条区间章节或时刻点（单步可撤回）")
+    ch_add.add_argument("--from", dest="start", required=True, help="起点时间（秒或 MM:SS / HH:MM:SS）")
+    ch_add.add_argument("--to", dest="end", default=None, help="可选：终点时间；不传则创建时刻点")
+    ch_add.add_argument("--title", default="", help="可选：章节标题；留空按模板自动命名")
+    ch_add.add_argument(
+        "--auto-renumber",
+        dest="auto_renumber",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="插入后是否按时间自动重排模板编号（默认跟随系统设置）",
+    )
+    ch_add.set_defaults(func=cmd_chapters)
+
+    ch_rename = chapters_sub.add_parser("rename", parents=[child], help="重命名指定章节并自动同步活跃作用域（单步可撤回）")
+    ch_rename.add_argument("target", help="章节 ID 或标题（支持唯一子串）")
+    ch_rename.add_argument("--to", required=True, help="新标题")
+    ch_rename.set_defaults(func=cmd_chapters)
+
+    ch_rm = chapters_sub.add_parser("remove", parents=[child], help="删除指定章节或时刻点（单步可撤回）")
+    ch_rm.add_argument("target", help="章节 ID 或标题（支持唯一子串）")
+    ch_rm.add_argument(
+        "--auto-renumber",
+        dest="auto_renumber",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="删除后是否按时间自动重排模板编号（默认跟随系统设置）",
+    )
+    ch_rm.set_defaults(func=cmd_chapters)
+
+    ch_renum = chapters_sub.add_parser("renumber", parents=[child], help="按时间顺序重排章节模板编号（单步可撤回）")
+    ch_renum.add_argument("--all", action="store_true", help="连同用户自定义名称的区间章节一并按模板重排")
+    ch_renum.set_defaults(func=cmd_chapters)
+
+    ch_split = chapters_sub.add_parser("split", parents=[child], help="在指定时间点将区间章节一分为二（单步可撤回）")
+    ch_split.add_argument("target", help="章节 ID 或标题（支持唯一子串）")
+    ch_split.add_argument("--at", required=True, help="拆分时间点（秒或 MM:SS / HH:MM:SS）")
+    ch_split.add_argument(
+        "--auto-renumber",
+        dest="auto_renumber",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="拆分后是否按时间自动重排模板编号（默认跟随系统设置）",
+    )
+    ch_split.set_defaults(func=cmd_chapters)
 
     scope_p = sub.add_parser("scope", parents=[child], help="锁定/查看/解除会话级活跃作用域（章节或时间区间）")
     scope_sub = scope_p.add_subparsers(dest="scope_action", required=True)

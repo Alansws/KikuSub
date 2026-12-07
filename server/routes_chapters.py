@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import logging
+import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -22,6 +23,7 @@ from core import chapters as chapter_store
 from core import handoff as handoff_store
 from core import settings as settings_store
 from core.audit import load_audit_payload
+from core.dual_scope import format_clock
 
 from .deps import get_session, note_actor_activity, settings_path
 from .security import require_token
@@ -43,6 +45,20 @@ class ChaptersRequest(BaseModel):
     # 上限在 core 里也有一份（MAX_MARKS），这里只是把明显超量的请求挡在解析层
     marks: list[ChapterMarkPayload] = Field(default_factory=list, max_length=chapter_store.MAX_MARKS)
     label: str = Field(default="", max_length=120)
+    auto_renumber: bool = False
+
+
+class AddChapterRequest(BaseModel):
+    start: float = Field(..., ge=0.0)
+    end: float | None = Field(default=None, ge=0.0)
+    title: str = Field(default="", max_length=chapter_store.MAX_TITLE)
+    auto_renumber: bool | None = None
+
+
+class SplitChapterRequest(BaseModel):
+    target: str = Field(..., min_length=1, max_length=160)
+    at: float = Field(..., ge=0.0)
+    auto_renumber: bool | None = None
 
 
 class RenumberChaptersRequest(BaseModel):
@@ -50,9 +66,15 @@ class RenumberChaptersRequest(BaseModel):
     template: str | None = Field(default=None, max_length=64)
 
 
-def _chapter_template(request: Request) -> str:
+def _chapter_settings(request: Request) -> tuple[str, bool]:
     cfg = settings_store.load_settings(settings_path(request))
-    return settings_store.normalize_chapter_template(cfg.get("chapter_name_template"))
+    template = settings_store.normalize_chapter_template(cfg.get("chapter_name_template"))
+    auto_renumber = bool(cfg.get("chapter_auto_renumber", True))
+    return template, auto_renumber
+
+
+def _chapter_template(request: Request) -> str:
+    return _chapter_settings(request)[0]
 
 
 def _output_dir(request: Request) -> Path:
@@ -265,8 +287,12 @@ def save_chapters(
         )
     label = payload.label or "编辑章节标记"
     prev_scope = session.get_active_scope()
+    incoming = [chapter_store.ChapterMark.from_mapping(mark.model_dump()) for mark in payload.marks]
+    if payload.auto_renumber:
+        template = _chapter_template(request)
+        incoming = chapter_store.renumber_marks_by_time(incoming, template, only_auto=True)
     session.set_chapters(
-        [mark.model_dump() for mark in payload.marks],
+        incoming,
         label=label,
         duration=duration,
     )
@@ -275,6 +301,132 @@ def save_chapters(
     data = _payload(session, request)
     data.update(
         {
+            "scope_refreshed": scope_refreshed,
+            "can_undo": bool(session.can_undo),
+            "can_redo": bool(session.can_redo),
+            "undo_label": session.undo_label(),
+            "redo_label": session.redo_label(),
+        }
+    )
+    return data
+
+
+@router.post("/api/chapters/add")
+def add_chapter(
+    payload: AddChapterRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """原子新增一条区间章节或时刻点（自动命名 + 可选自动重排，单步可撤回）。"""
+    if not session.media_path:
+        raise HTTPException(status_code=409, detail="还没有导入媒体：章节标记需要绑定一部影片")
+    duration = _duration(request, session)
+    if not session.chapters_dir:
+        session.sync_chapters(
+            media_path=session.media_path,
+            output_dir=_output_dir(request),
+            restore=False,
+            duration=duration,
+        )
+    start = round(float(payload.start), 3)
+    end = None if payload.end is None else round(float(payload.end), 3)
+    if duration > 0:
+        start = min(start, duration)
+        if end is not None:
+            end = min(end, duration)
+    if end is not None and end - start < chapter_store.MIN_CHAPTER_SPAN_S:
+        raise HTTPException(
+            status_code=422,
+            detail=f"章节时长过短（至少 {chapter_store.MIN_CHAPTER_SPAN_S:.1f} 秒）",
+        )
+
+    template, default_auto = _chapter_settings(request)
+    eff_auto = default_auto if payload.auto_renumber is None else bool(payload.auto_renumber)
+    existing = list(session.chapters)
+    existing_ids = {m.id for m in existing}
+    new_id = f"ch-{uuid.uuid4().hex[:8]}"
+    while new_id in existing_ids:
+        new_id = f"ch-{uuid.uuid4().hex[:8]}"
+
+    candidate = chapter_store.ChapterMark(id=new_id, start=start, end=end, title="")
+    raw_title = (payload.title or "").strip()[: chapter_store.MAX_TITLE]
+    if raw_title:
+        candidate.title = raw_title
+    elif end is not None:
+        candidate.title = chapter_store.auto_chapter_name(template, existing, candidate)
+    else:
+        candidate.title = f"时刻点 {format_clock(start)}"
+
+    next_marks = chapter_store.normalize_marks(existing + [candidate], duration)
+    if eff_auto and end is not None:
+        next_marks = chapter_store.renumber_marks_by_time(next_marks, template, only_auto=True)
+
+    added_mark = next((m for m in next_marks if m.id == new_id), candidate)
+    kind_label = "新建章节" if end is not None else "添加时刻点"
+    label = f"{kind_label} {added_mark.title}"
+    prev_scope = session.get_active_scope()
+    session.set_chapters(next_marks, label=label, duration=duration)
+    scope_refreshed = session.get_active_scope() != prev_scope
+    note_actor_activity(request, session, label)
+    data = _payload(session, request)
+    data.update(
+        {
+            "added": added_mark.to_dict(),
+            "scope_refreshed": scope_refreshed,
+            "can_undo": bool(session.can_undo),
+            "can_redo": bool(session.can_redo),
+            "undo_label": session.undo_label(),
+            "redo_label": session.redo_label(),
+        }
+    )
+    return data
+
+
+@router.post("/api/chapters/split")
+def split_chapter(
+    payload: SplitChapterRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """在指定时间点拆分一条区间章节（单步可撤回 + 可选自动重排）。"""
+    if not session.media_path:
+        raise HTTPException(status_code=409, detail="还没有导入媒体：章节标记需要绑定一部影片")
+    duration = _duration(request, session)
+    if not session.chapters_dir:
+        session.sync_chapters(
+            media_path=session.media_path,
+            output_dir=_output_dir(request),
+            restore=False,
+            duration=duration,
+        )
+    try:
+        found = chapter_store.find_chapter(session.chapters, payload.target, duration)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    template, default_auto = _chapter_settings(request)
+    eff_auto = default_auto if payload.auto_renumber is None else bool(payload.auto_renumber)
+    try:
+        next_marks = chapter_store.split_mark(
+            session.chapters,
+            found["id"],
+            payload.at,
+            duration=duration,
+            template=template,
+            auto_renumber=eff_auto,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    label = f"拆分章节 {found['title']}"
+    prev_scope = session.get_active_scope()
+    session.set_chapters(next_marks, label=label, duration=duration)
+    scope_refreshed = session.get_active_scope() != prev_scope
+    note_actor_activity(request, session, label)
+    data = _payload(session, request)
+    data.update(
+        {
+            "split_target": found,
             "scope_refreshed": scope_refreshed,
             "can_undo": bool(session.can_undo),
             "can_redo": bool(session.can_redo),
