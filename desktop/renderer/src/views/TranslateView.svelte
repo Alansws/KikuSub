@@ -699,6 +699,8 @@
   replaceWarning={Boolean(ai.proposal)}
   showStrictCount={true}
   bind:strictCount={ai.strictCount}
+  showFlattenNewlines={true}
+  bind:flattenNewlines={ai.flattenNewlines}
   onParse={parsePaste}
   onImportFile={importAiProposal}
 />

@@ -115,6 +115,8 @@ export const reshape = $state({
   batchTo: 0,
   batchManual: false,
   batchSize: DEFAULT_BATCH_SIZE,
+  /** 粘贴解析时默认自动折叠口语单条内多余硬换行（>7s 多行提示卡保留）。 */
+  flattenNewlines: true,
 });
 
 /** 计划版本号：只在 buildPlan 里自增，模块级、不进 $state。 */
@@ -665,7 +667,7 @@ export async function parseReshapeText(text?: string): Promise<boolean> {
     : { from: segment.from, to: segment.to };
   reshape.parsing = true;
   try {
-    const draft = await api.parseReshape(raw, range.from, range.to);
+    const draft = await api.parseReshape(raw, range.from, range.to, reshape.flattenNewlines);
     const issues: Record<number, string> = {};
     for (const issue of draft.diagnostics.issues) issues[issue.index] = issue.label;
     reshape.drafts[segmentKey(segment)] = {
@@ -679,8 +681,11 @@ export async function parseReshapeText(text?: string): Promise<boolean> {
     reshape.errors = [];
     reshape.text = '';
     reshape.pasteOpen = false;
+    const flatHint = draft.flattened_newlines
+      ? `，已合为单行 ${draft.flattened_newlines} 条`
+      : '';
     toast(
-      `已解析 ${draft.diagnostics.count} 条（原 ${draft.diagnostics.count_before} 条），扫一眼再覆盖`,
+      `已解析 ${draft.diagnostics.count} 条（原 ${draft.diagnostics.count_before} 条${flatHint}），扫一眼再覆盖`,
     );
     return true;
   } catch (err) {

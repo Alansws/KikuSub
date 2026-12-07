@@ -2086,6 +2086,8 @@ export const api = {
     mode?: 'single' | 'dual';
     /** 翻译：false = 允许条数不同，按时间轴区间交集对齐（默认页面行为）。 */
     strict_count?: boolean;
+    /** 解析时是否自动折叠口语单条内多余硬换行（默认 true）。 */
+    flatten_newlines?: boolean;
   }) =>
     req<{
       proposal: AiProposal;
@@ -2376,10 +2378,15 @@ export const api = {
     return req<ReshapePromptPayload>(`/api/ai/reshape/prompt?${query.toString()}`);
   },
 
-  parseReshape: (text: string, from: number, to: number | null) =>
-    req<ReshapeDraft>('/api/ai/reshape/from-text', {
+  parseReshape: (text: string, from: number, to: number | null, flattenNewlines = true) =>
+    req<ReshapeDraft & { flattened_newlines?: number }>('/api/ai/reshape/from-text', {
       method: 'POST',
-      body: JSON.stringify({ text, from_index: from, to_index: to }),
+      body: JSON.stringify({
+        text,
+        from_index: from,
+        to_index: to,
+        flatten_newlines: flattenNewlines,
+      }),
     }),
 
   applyReshape: (payload: {

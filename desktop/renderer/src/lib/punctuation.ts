@@ -92,6 +92,8 @@ export interface CleanOptions {
   lang?: string;
   /** `target` 档的细分口径。 */
   target?: TargetOptions;
+  /** 是否把单条字幕内的硬换行合为单行（默认 `false`，保持历史多行逐行清理行为）。 */
+  flattenNewlines?: boolean;
 }
 
 export interface CleanedLine {
@@ -102,6 +104,8 @@ export interface CleanedLine {
   mid: number;
   /** 清完无实义内容，已回退成原文。 */
   reverted: boolean;
+  /** 被合并的句内硬换行数（仅开启 `flattenNewlines` 且命中换行时大于 0）。 */
+  newlines?: number;
 }
 
 export interface CleanPlan {
@@ -115,7 +119,12 @@ export interface CleanPlan {
   endMarks: number;
   /** 句中处理多少处（面板上的「句中 N 处」）。 */
   midMarks: number;
+  /** 合并的句内硬换行总处数。 */
+  newlines: number;
 }
+
+/** 超过该秒数的多行字幕视为静态画面提示卡（如片头标题/双声道提示），批量清理默认跳过合行。 */
+export const LONG_CARD_DURATION = 7.0;
 
 const HALF = ' ';
 const FULL = '\u3000';
@@ -183,6 +192,42 @@ const MID_HALF = new RegExp(`([ \\u3000]*)[,.]([ \\u3000]*)`, 'g');
  * 覆盖 `3.14`、`1,000`、`1,000.50`、`No.1`、`v2.0`、`A.I.`。
  */
 const ALNUM_DOT = /(?<=[0-9A-Za-z])[,.]|[,.](?=[0-9A-Za-z])/g;
+
+function needsJoinSpace(left: string, right: string): boolean {
+  if (!left || !right) return false;
+  const lc = left[left.length - 1];
+  const rc = right[0];
+  if (ALNUM.test(lc) || ALNUM.test(rc)) return true;
+  if (lc.charCodeAt(0) < 0x80 && rc.charCodeAt(0) < 0x80) return true;
+  if (right.startsWith('- ')) return true;
+  return false;
+}
+
+/**
+ * 把单条字幕内的硬换行合并为单行（与 Python `core/punctuation_clean.py::flatten_newlines` 逐字一致）。
+ *
+ * CJK / 假名 / 汉字 / 全角标点之间直接拼接不留怪异空格；紧邻英文字母、数字、
+ * 双侧 ASCII 符号或双人对话破折号 `- ` 时补单个半角空格。
+ */
+export function flattenNewlines(text: string): { text: string; newlines: number } {
+  const raw = String(text ?? '');
+  if (!raw.includes('\n') && !raw.includes('\r')) return { text: raw, newlines: 0 };
+  const normalized = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  let breaks = 0;
+  for (const ch of normalized) if (ch === '\n') breaks += 1;
+  if (breaks <= 0) return { text: raw, newlines: 0 };
+  const nonEmpty = normalized
+    .split('\n')
+    .map((part) => part.replace(/^[ \t\u3000]+|[ \t\u3000]+$/gu, ''))
+    .filter((part) => part.length > 0);
+  if (!nonEmpty.length) return { text: raw, newlines: 0 };
+  let acc = nonEmpty[0];
+  for (let i = 1; i < nonEmpty.length; i += 1) {
+    const part = nonEmpty[i];
+    acc = needsJoinSpace(acc, part) ? `${acc} ${part}` : `${acc}${part}`;
+  }
+  return { text: acc, newlines: breaks };
+}
 
 /** 数一段文本里「算被删掉的标点」有几个：全角标记、半角 `,` `.`、以及待落空格。 */
 function countMarks(chunk: string): number {
@@ -480,7 +525,16 @@ function markBySubsequence(original: string, cleaned: string): { text: string; h
   for (let i = 0; i < original.length; i += 1) {
     const ch = original[i];
     const cur = cursor < cleaned.length ? cleaned[cursor] : '';
-    if (
+    if (ch === '\n') {
+      if (cur === '\n') {
+        push(ch, false);
+        cursor += 1;
+      } else {
+        // 句内硬换行被折叠为单行：用可见 `↵` 标红
+        push('↵', true);
+        if (cur === ' ' && original[i + 1] !== ' ') cursor += 1;
+      }
+    } else if (
       ch === '…' &&
       original[i + 1] !== '…' &&
       original[i - 1] !== '…' &&
@@ -620,8 +674,20 @@ export function cleanLine(line: string, opts: CleanOptions = {}): CleanedLine {
   return { text: s, end, mid, reverted: false };
 }
 
-/** 清理一条字幕（可能有多行，逐行处理并保留原有 `\n`）。 */
+/** 清理一条字幕（默认逐行处理并保留 `\n`；`opts.flattenNewlines` 为真时先合为单行再清理）。 */
 export function cleanCueText(text: string, opts: CleanOptions = {}): CleanedLine {
+  if (opts.flattenNewlines && (text.includes('\n') || text.includes('\r'))) {
+    const flat = flattenNewlines(text);
+    const one = cleanLine(flat.text, opts);
+    if (one.reverted) return { text, end: 0, mid: 0, reverted: true, newlines: 0 };
+    return {
+      text: one.text,
+      end: one.end,
+      mid: one.mid,
+      reverted: false,
+      newlines: flat.newlines,
+    };
+  }
   if (!text.includes('\n')) return cleanLine(text, opts);
   const parts = text.split('\n');
   const out: string[] = [];
@@ -640,24 +706,36 @@ export function cleanCueText(text: string, opts: CleanOptions = {}): CleanedLine
 
 /**
  * 整轨预演：算好每一条会变成什么，以及统计数字。
+ *
+ * `extra.skipFlattenIndices` 用于在开启 `flattenNewlines` 时跳过长驻多行画面提示卡。
  */
-export function planClean(texts: string[], opts: CleanOptions = {}): CleanPlan {
+export function planClean(
+  texts: string[],
+  opts: CleanOptions = {},
+  extra?: { skipFlattenIndices?: ReadonlySet<number> },
+): CleanPlan {
   const out: string[] = [];
   const changed: number[] = [];
   const skipped: number[] = [];
   let endMarks = 0;
   let midMarks = 0;
+  let newlines = 0;
 
   texts.forEach((text, index) => {
-    const one = cleanCueText(text, opts);
+    const lineOpts =
+      opts.flattenNewlines && extra?.skipFlattenIndices?.has(index)
+        ? { ...opts, flattenNewlines: false }
+        : opts;
+    const one = cleanCueText(text, lineOpts);
     out.push(one.text);
     endMarks += one.end;
     midMarks += one.mid;
+    newlines += one.newlines ?? 0;
     if (one.reverted) skipped.push(index);
     else if (one.text !== text) changed.push(index);
   });
 
-  return { texts: out, changed, skipped, endMarks, midMarks };
+  return { texts: out, changed, skipped, endMarks, midMarks, newlines };
 }
 
 /**
@@ -668,9 +746,12 @@ export function markedSpans(
   opts: CleanOptions = {},
 ): { text: string; hit: boolean }[] {
   if ((opts.flavor ?? 'ja') === 'target') {
-    return markBySubsequence(text, cleanTargetLine(text, opts).text);
+    const normalized = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+    return markBySubsequence(normalized, cleanCueText(normalized, opts).text);
   }
   const ellMode: EllipsisMode = opts.ellipsis ?? 'trailing';
+  const flatten = Boolean(opts.flattenNewlines);
+  const src = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const out: { text: string; hit: boolean }[] = [];
   const push = (chunk: string, hit: boolean) => {
     if (!chunk) return;
@@ -680,28 +761,39 @@ export function markedSpans(
   };
 
   let i = 0;
-  while (i < text.length) {
-    const rest = text.slice(i);
+  while (i < src.length) {
+    if (src[i] === '\n') {
+      push(flatten ? '↵' : '\n', flatten);
+      i += 1;
+      continue;
+    }
+    const rest = src.slice(i);
     const ell = ELLIPSIS_AT.exec(rest);
     if (ell) {
-      const atTail = TAIL_ONLY.test(text.slice(i + ell[0].length));
-      const atHead = /^[ \u3000]*$/u.test(text.slice(0, i));
+      const afterSlice = flatten
+        ? src.slice(i + ell[0].length).replace(/\n/g, '')
+        : src.slice(i + ell[0].length);
+      const beforeSlice = flatten ? src.slice(0, i).replace(/\n/g, '') : src.slice(0, i);
+      const atTail = TAIL_ONLY.test(afterSlice);
+      const atHead = /^[ \u3000]*$/u.test(beforeSlice);
       push(ell[0], ellMode === 'all' || (ellMode === 'trailing' && (atTail || atHead)));
       i += ell[0].length;
       continue;
     }
-    const dash = /^[—―–]+/u.exec(text.slice(i));
+    const dash = /^[—―–]+/u.exec(src.slice(i));
     if (dash) {
-      const after = text.slice(i + dash[0].length);
+      const after = flatten
+        ? src.slice(i + dash[0].length).replace(/\n/g, '')
+        : src.slice(i + dash[0].length);
       push(dash[0], /^[ \u3000]*$/u.test(after));
       i += dash[0].length;
       continue;
     }
-    const ch = text[i];
+    const ch = src[i];
     const protectedHalf =
       (ch === ',' || ch === '.') &&
-      !/^[ \u3000]*$/.test(text.slice(i + 1)) &&
-      (ALNUM.test(text[i - 1] ?? '') || ALNUM.test(text[i + 1] ?? ''));
+      !/^[ \u3000]*$/.test(src.slice(i + 1)) &&
+      (ALNUM.test(src[i - 1] ?? '') || ALNUM.test(src[i + 1] ?? ''));
     push(ch, !protectedHalf && (FULL_MARKS.includes(ch) || ch === ',' || ch === '.'));
     i += 1;
   }

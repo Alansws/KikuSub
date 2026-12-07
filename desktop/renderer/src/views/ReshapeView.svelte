@@ -1325,6 +1325,8 @@
   parsing={isOps ? structure.parsing : reshape.parsing}
   parseLabel={isOps ? '解析改动' : '解析并预检'}
   acceptExt={isOps ? '.json' : '.srt'}
+  showFlattenNewlines={!isOps}
+  bind:flattenNewlines={reshape.flattenNewlines}
   hint={isOps ? '只收 ops JSON · ⌘Enter 解析' : '必须带时间码 · 支持拖入 .srt'}
   onParse={parsePaste}
   onclose={() => setPasteOpen(false)}

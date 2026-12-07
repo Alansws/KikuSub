@@ -4,7 +4,13 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { cleanCueText, cleanLine, markedSpans, planClean } from '../renderer/src/lib/punctuation.ts';
+import {
+  cleanCueText,
+  cleanLine,
+  flattenNewlines,
+  markedSpans,
+  planClean,
+} from '../renderer/src/lib/punctuation.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const GOLDEN_PATH = path.resolve(__dirname, '../../tests/fixtures/punctuation_golden.json');
@@ -426,4 +432,57 @@ test('markedSpans：引号内省略号不该被标成「这次要删」', () => 
   assert.deepEqual(hits('「…就让你」'), []);
   // 真·行首的省略号才标红
   assert.deepEqual(hits('…「就让你」'), ['…']);
+});
+
+test('跨前后端 flattenNewlines 黄金测试集（与 core/punctuation_clean.py 逐项一致且幂等）', () => {
+  const golden = JSON.parse(fs.readFileSync(GOLDEN_PATH, 'utf8'));
+  assert.ok(Array.isArray(golden.flatten_cases) && golden.flatten_cases.length >= 6);
+  for (const c of golden.flatten_cases) {
+    const res = flattenNewlines(c.input);
+    assert.equal(res.text, c.expected, `[flatten text] ${c.name}`);
+    assert.equal(res.newlines, c.newlines, `[flatten count] ${c.name}`);
+    const twice = flattenNewlines(res.text);
+    assert.equal(twice.text, res.text, `[flatten idempotent] ${c.name}`);
+    assert.equal(twice.newlines, 0);
+  }
+});
+
+test('cleanCueText + planClean 支持 flattenNewlines 与跳过长驻提示卡', () => {
+  const ja = cleanCueText('あの…\n吐いて、\nもう一回。', { flattenNewlines: true });
+  assert.equal(ja.text, 'あの…吐いてもう一回');
+  assert.equal(ja.newlines, 2);
+
+  const zh = cleanCueText('来，\n乖乖听话。', {
+    flavor: 'target',
+    lang: 'zh-Hans',
+    flattenNewlines: true,
+  });
+  assert.equal(zh.text, '来 乖乖听话');
+  assert.equal(zh.newlines, 1);
+
+  // 第 0 条是 >7s 视觉提示卡（放入 skipFlattenIndices），第 1 条是口语换行
+  const plan = planClean(
+    ['片头标题\n双声道录音', '我要让你\n变得更舒服哦'],
+    { flavor: 'target', lang: 'zh-Hans', flattenNewlines: true },
+    { skipFlattenIndices: new Set([0]) },
+  );
+  assert.deepEqual(plan.texts, ['片头标题\n双声道录音', '我要让你变得更舒服哦']);
+  assert.deepEqual(plan.changed, [1]);
+  assert.equal(plan.newlines, 1);
+
+  // 预览着色会把被折掉的换行标为可见的 ↵
+  const spansJa = markedSpans('脳みそが\n求め出してる', { flattenNewlines: true });
+  assert.deepEqual(
+    spansJa.filter((s) => s.hit).map((s) => s.text),
+    ['↵'],
+  );
+  const spansZh = markedSpans('我要让你\n变得更舒服哦', {
+    flavor: 'target',
+    lang: 'zh-Hans',
+    flattenNewlines: true,
+  });
+  assert.deepEqual(
+    spansZh.filter((s) => s.hit).map((s) => s.text),
+    ['↵'],
+  );
 });

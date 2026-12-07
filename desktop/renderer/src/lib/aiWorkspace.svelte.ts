@@ -104,6 +104,8 @@ export const ai = $state({
   batchSize: DEFAULT_BATCH_SIZE,
   /** 翻译页：严格要求粘贴条数与复制出去的一致；默认关闭（按时间轴对齐）。 */
   strictCount: false,
+  /** 粘贴解析时默认自动折叠口语单条内多余硬换行（>7s 多行视觉提示卡不受影响）。 */
+  flattenNewlines: true,
   /**
    * 当前执行通道；`channelTouched` 记住用户是否自己选过（不再被自动改写）。
    * 初值取**永远可用**的外部手动：`loadAiSetup()` 探到本机 API 就绪时才切到自动。
@@ -813,6 +815,7 @@ export async function parseAiPastedSrt() {
       mode: ai.kind === 'polish' ? ai.mode : 'single',
       // 润色恒为严格 1:1；翻译才允许按时间轴对齐（默认关闭严格模式）。
       strict_count: ai.kind === 'translate' ? ai.strictCount : true,
+      flatten_newlines: ai.flattenNewlines,
     });
     let proposal = res.proposal;
     if (segment && ai.proposal && ai.proposal.items.length === proposal.items.length) {

@@ -24,7 +24,9 @@
     punctPanel,
     punctPlans,
     setPunctEllipsis,
+    setPunctFlattenNewlines,
     setPunctMid,
+    setPunctSkipLongCards,
     setPunctTargetCollapse,
     setPunctTargetEllipsis,
     setPunctTargetPause,
@@ -116,19 +118,28 @@
     plan: { changed: number[]; texts: string[] } | null,
     texts: string[],
     opts: CleanOptions,
+    skipFlatten: ReadonlySet<number>,
   ): PreviewLine[] {
     if (!plan) return [];
-    return plan.changed.slice(0, PREVIEW_LINES).map((index) => ({
-      index,
-      before: texts[index] ?? '',
-      after: plan.texts[index] ?? '',
-      marks: markedSpans(texts[index] ?? '', opts),
-    }));
+    return plan.changed.slice(0, PREVIEW_LINES).map((index) => {
+      const lineOpts =
+        opts.flattenNewlines && skipFlatten.has(index)
+          ? { ...opts, flattenNewlines: false }
+          : opts;
+      return {
+        index,
+        before: texts[index] ?? '',
+        after: plan.texts[index] ?? '',
+        marks: markedSpans(texts[index] ?? '', lineOpts),
+      };
+    });
   }
 
-  const sourcePreview = $derived(previewOf(plans.source, plans.sourceTexts, punctOptions()));
+  const sourcePreview = $derived(
+    previewOf(plans.source, plans.sourceTexts, punctOptions(), plans.skipFlattenIndices),
+  );
   const targetPreview = $derived(
-    previewOf(plans.target, plans.targetTexts, targetOptions()),
+    previewOf(plans.target, plans.targetTexts, targetOptions(), plans.skipFlattenIndices),
   );
 
   /** 把一行文本切成「普通 / 命中」的片段，供 `{#each}` 上色。 */
@@ -209,6 +220,39 @@
           ariaLabel="清理哪一轨"
           onchange={(v) => setPunctTracks(v as 'source' | 'target' | 'both')}
         />
+      </div>
+    </div>
+
+    <div class="pp-row pp-check-row">
+      <span class="pp-label">句内换行</span>
+      <div class="pp-checks">
+        <label
+          class="pp-chk"
+          title="把单条字幕内的硬换行合并为单行（CJK 直接拼接，英文补空格）；与标点清理同步一步 ⌘Z"
+        >
+          <input
+            type="checkbox"
+            checked={punctPanel.flattenNewlines}
+            onchange={(e) => setPunctFlattenNewlines(e.currentTarget.checked)}
+          />
+          <span>合并为单行</span>
+          {#if plans.multilineTotal > 0}
+            <span class="pp-badge">{plans.multilineTotal}</span>
+          {/if}
+        </label>
+        {#if punctPanel.flattenNewlines}
+          <label
+            class="pp-chk pp-chk-sub"
+            title="超过 7 秒的多行静态提示卡（如片头标题、双声道说明）保持原换行不变"
+          >
+            <input
+              type="checkbox"
+              checked={punctPanel.skipLongCards}
+              onchange={(e) => setPunctSkipLongCards(e.currentTarget.checked)}
+            />
+            <span>跳过 &gt;7s 提示卡{#if plans.multilineLongCards > 0}（{plans.multilineLongCards}）{/if}</span>
+          </label>
+        {/if}
       </div>
     </div>
 
@@ -296,13 +340,17 @@
     {#if plans.source}
       <div class="pp-stat">
         <span><b>{sourceCount}</b> 条原文会改 / 共 {app.cues.length} 条</span>
-        <span class="pp-sub">行尾 {plans.source.endMarks} 处 · 句中 {plans.source.midMarks} 处</span>
+        <span class="pp-sub">
+          行尾 {plans.source.endMarks} 处 · 句中 {plans.source.midMarks} 处{#if plans.source.newlines > 0}{' · '}换行 {plans.source.newlines} 处{/if}
+        </span>
       </div>
     {/if}
     {#if plans.target}
       <div class="pp-stat">
         <span><b>{targetCount}</b> 条译文会改 / 共 {trackLen} 条</span>
-        <span class="pp-sub">行尾 {plans.target.endMarks} 处 · 句中 {plans.target.midMarks} 处</span>
+        <span class="pp-sub">
+          行尾 {plans.target.endMarks} 处 · 句中 {plans.target.midMarks} 处{#if plans.target.newlines > 0}{' · '}换行 {plans.target.newlines} 处{/if}
+        </span>
       </div>
     {/if}
 
@@ -443,6 +491,39 @@
   .pp-seg-wrap {
     flex: 1 1 auto;
     min-width: 0;
+  }
+  .pp-check-row {
+    align-items: flex-start;
+  }
+  .pp-checks {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+  }
+  .pp-chk {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 12px;
+    color: var(--text);
+    cursor: default;
+    user-select: none;
+  }
+  .pp-chk-sub {
+    font-size: 11px;
+    color: var(--text-2);
+  }
+  .pp-badge {
+    font-size: 10.5px;
+    line-height: 15px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--warn-soft);
+    color: var(--warn);
+    font-variant-numeric: tabular-nums;
   }
   .pp-stat {
     display: flex;

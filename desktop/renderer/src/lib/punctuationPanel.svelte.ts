@@ -12,6 +12,7 @@
  */
 
 import {
+  LONG_CARD_DURATION,
   planClean,
   type CleanOptions,
   type CleanPlan,
@@ -47,6 +48,8 @@ interface PunctPrefs {
   targetEllipsis?: EllipsisMode;
   targetCollapse?: boolean;
   targetPause?: PauseStyle;
+  flattenNewlines?: boolean;
+  skipLongCards?: boolean;
 }
 
 function normalizeTracks(value: unknown): CleanTracks | undefined {
@@ -82,6 +85,8 @@ function readPrefs(): PunctPrefs {
         targetEllipsis: normalizePrefTargetEllipsis(p.targetEllipsis),
         targetCollapse: typeof p.targetCollapse === 'boolean' ? p.targetCollapse : undefined,
         targetPause: normalizePrefTargetPause(p.targetPause),
+        flattenNewlines: typeof p.flattenNewlines === 'boolean' ? p.flattenNewlines : undefined,
+        skipLongCards: typeof p.skipLongCards === 'boolean' ? p.skipLongCards : undefined,
       };
     }
     // 迁移 v2：只有原文口径，且它的含义与现在一致。
@@ -122,6 +127,10 @@ export const punctPanel = $state({
   targetCollapse: prefs.targetCollapse ?? true,
   /** 译文轨：句中停顿逗号替换风格，默认 half（单半角空格，对齐官方 SRT）。 */
   targetPause: (prefs.targetPause ?? 'half') as PauseStyle,
+  /** 是否把单条字幕内的硬换行合为单行（默认关闭；勾选后与标点清理一步 ⌘Z 同步完成）。 */
+  flattenNewlines: prefs.flattenNewlines ?? false,
+  /** 合并句内换行时是否默认跳过 >7s 的多行静态画面提示卡（如片头标题 / 双声道提示）。 */
+  skipLongCards: prefs.skipLongCards ?? true,
   busy: false,
 });
 
@@ -136,6 +145,8 @@ function persist() {
         targetEllipsis: punctPanel.targetEllipsis,
         targetCollapse: punctPanel.targetCollapse,
         targetPause: punctPanel.targetPause,
+        flattenNewlines: punctPanel.flattenNewlines,
+        skipLongCards: punctPanel.skipLongCards,
       }),
     );
   } catch {
@@ -176,6 +187,25 @@ export function setPunctTracks(tracks: CleanTracks) {
   persist();
 }
 
+export function setPunctFlattenNewlines(value: boolean) {
+  punctPanel.flattenNewlines = value;
+  persist();
+}
+
+export function setPunctSkipLongCards(value: boolean) {
+  punctPanel.skipLongCards = value;
+  persist();
+}
+
+/** 超过 7s 的长驻提示卡下标集合（用于跳过多行画面提示卡）。 */
+export function longCardIndices(): ReadonlySet<number> {
+  const out = new Set<number>();
+  app.cues.forEach((cue, index) => {
+    if (cue.end - cue.start > LONG_CARD_DURATION) out.add(index);
+  });
+  return out;
+}
+
 /**
  * 当前语种下有没有**可逐条对齐**的译文轨。
  * 条数对不上时不给清（服务端也会拒绝）：宁可禁用入口，也不发一份错位的数组。
@@ -195,7 +225,11 @@ export function effectiveTracks(): CleanTracks {
 
 /** 原文轨口径（`ja`）。组件与预演读同一份，避免「面板说 A、结果按 B 算」。 */
 export function punctOptions(): CleanOptions {
-  return { mid: punctPanel.mid, ellipsis: punctPanel.ellipsis };
+  return {
+    mid: punctPanel.mid,
+    ellipsis: punctPanel.ellipsis,
+    flattenNewlines: punctPanel.flattenNewlines,
+  };
 }
 
 /** 译文轨口径（`target`）：语种决定英文缩写 / 空格怎么处理。 */
@@ -203,6 +237,7 @@ export function targetOptions(): CleanOptions {
   return {
     flavor: 'target',
     lang: app.trackLang,
+    flattenNewlines: punctPanel.flattenNewlines,
     target: {
       ellipsis: punctPanel.targetEllipsis,
       collapse: punctPanel.targetCollapse,
@@ -217,6 +252,9 @@ export interface PunctPlans {
   target: CleanPlan | null;
   sourceTexts: string[];
   targetTexts: string[];
+  skipFlattenIndices: ReadonlySet<number>;
+  multilineTotal: number;
+  multilineLongCards: number;
 }
 
 /**
@@ -233,12 +271,28 @@ export function punctPlans(): PunctPlans {
   const targetTexts = sourceTexts.map((_text, index) => String(rawTarget[index] ?? ''));
   const wantSource = tracks !== 'target';
   const wantTarget = tracks !== 'source' && hasTranslationTrack();
+  const longCards = longCardIndices();
+  const skipFlattenIndices = punctPanel.skipLongCards ? longCards : new Set<number>();
+  let multilineTotal = 0;
+  let multilineLongCards = 0;
+  for (let i = 0; i < sourceTexts.length; i += 1) {
+    const hasNl =
+      (wantSource && sourceTexts[i].includes('\n')) ||
+      (wantTarget && targetTexts[i].includes('\n'));
+    if (!hasNl) continue;
+    multilineTotal += 1;
+    if (longCards.has(i)) multilineLongCards += 1;
+  }
+  const extra = { skipFlattenIndices };
   return {
     tracks,
-    source: wantSource ? planClean(sourceTexts, punctOptions()) : null,
-    target: wantTarget ? planClean(targetTexts, targetOptions()) : null,
+    source: wantSource ? planClean(sourceTexts, punctOptions(), extra) : null,
+    target: wantTarget ? planClean(targetTexts, targetOptions(), extra) : null,
     sourceTexts,
     targetTexts,
+    skipFlattenIndices,
+    multilineTotal,
+    multilineLongCards,
   };
 }
 
