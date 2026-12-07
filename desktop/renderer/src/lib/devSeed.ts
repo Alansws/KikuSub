@@ -23,6 +23,7 @@ import {
   type TtsVoiceInfo,
 } from './api';
 import { loadChapters } from './chapters.svelte';
+import { openHandoffPanel, refreshHandoff } from './handoff.svelte';
 import { transcribeTask } from './transcribeTask.svelte';
 import { applyDevAgentCockpit } from './workspaceSync.svelte';
 import {
@@ -105,6 +106,16 @@ export async function applyDevSeed(seed: {
     drawerOpen?: boolean;
     latestTraceHtml?: string;
   } | null;
+  /** 仅开发截图 / 无窗口视觉验收用：批量灌入人耳交接记录，并可选直接打开交接页签。 */
+  handoffs?: Array<{
+    start: number;
+    end: number;
+    reason?: string;
+    tried_attempts?: Array<string | Record<string, any>>;
+    raw_dbfs?: number | null;
+    vocals_dbfs?: number | null;
+  }>;
+  openHandoff?: boolean;
 }) {
   if (!seed?.mediaPath) return;
   try {
@@ -230,6 +241,13 @@ export async function applyDevSeed(seed: {
       } as JobSnapshot;
     }
     setView('review');
+    if (seed.handoffs?.length) {
+      await api.createHandoffsBatch(seed.handoffs);
+      await refreshHandoff();
+      if (seed.openHandoff !== false) {
+        openHandoffPanel();
+      }
+    }
   } catch (err) {
     toast(`种子注入失败：${(err as Error).message}`, 'error');
   }

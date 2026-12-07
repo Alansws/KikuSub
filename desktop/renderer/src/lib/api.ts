@@ -1161,6 +1161,62 @@ async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
+export interface LocalVisionOcrSegment {
+  start: number;
+  end: number;
+  start_tc: string;
+  end_tc: string;
+  range_tc: string;
+  text_kind: 'title_card' | 'notice' | 'hardsub' | 'sign' | 'none';
+  language: string;
+  char_count: number;
+  line_count: number;
+  confidence: number;
+  applied?: boolean;
+  cue_index?: number | null;
+  text?: string;
+  lines?: string[];
+}
+
+export interface LocalVisionOcrRequest {
+  start: number;
+  end: number;
+  apply?: boolean;
+  prefix?: string;
+  max_vlm_calls?: number;
+  max_edge?: number;
+  step_s?: number;
+  resolve_handoff?: boolean;
+  handoff_id?: string;
+  ensure_context?: boolean;
+}
+
+export interface LocalVisionOcrResponse {
+  start: number;
+  end: number;
+  start_tc: string;
+  end_tc: string;
+  range_tc: string;
+  mode: string;
+  thumbnails_sampled: number;
+  candidates_detected: number;
+  candidates_checked: number;
+  vlm_calls: number;
+  skipped_collisions: number;
+  found: number;
+  inserted: number;
+  applied: boolean;
+  handoff_resolved: number;
+  handoff_resolved_ids: string[];
+  segments: LocalVisionOcrSegment[];
+  sensitive: boolean;
+  redacted: boolean;
+  model: string;
+  trace_html: string;
+  elapsed_ms: number;
+  cue_count: number;
+}
+
 export const api = {
   health: () => req<{ ok: boolean; version: string }>('/api/health'),
 
@@ -1791,6 +1847,27 @@ export const api = {
       pending: number;
       resolved: number;
     }>(`/api/handoff?only_resolved=${onlyResolved ? '1' : '0'}`, { method: 'DELETE' }),
+
+  localVisionOcr: (body: LocalVisionOcrRequest) =>
+    req<LocalVisionOcrResponse>('/api/ai/local-vision/ocr', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  createHandoffsBatch: (
+    items: Array<{
+      start: number;
+      end: number;
+      reason?: string;
+      tried_attempts?: Array<string | Record<string, any>>;
+      raw_dbfs?: number | null;
+      vocals_dbfs?: number | null;
+    }>,
+  ) =>
+    req<{ added: number; items: Array<Record<string, any>>; total: number; pending: number; resolved: number }>(
+      '/api/handoff/batch',
+      { method: 'POST', body: JSON.stringify({ items }) },
+    ),
 
   /** 「一键复制提示词」：服务端用同一份 cues_to_srt 组好整段提示词 */
   getAiPrompt: (

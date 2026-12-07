@@ -14,6 +14,7 @@
   import { FloatingPill, MacButton } from './ui';
   import { tcShort } from '../lib/time';
   import { vocalSeparation } from '../lib/vocalSeparation.svelte';
+  import { extractVisualTextRange, handoff } from '../lib/handoff.svelte';
 
   let {
     selection = null,
@@ -44,6 +45,11 @@
   function clearAll() {
     onClearLane();
     if (selection) onClearSelection();
+  }
+
+  function extractSelectionOcr() {
+    if (!selection || handoff.ocrBusy) return;
+    void extractVisualTextRange(selection.start, selection.end);
   }
 </script>
 
@@ -104,6 +110,20 @@
               <span class="spin"></span>转写中
             {:else}
               <Icon name="wave" size={11} />转写选区
+            {/if}
+          </MacButton>
+          <MacButton
+            variant="ghost"
+            size="sm"
+            class="hud-btn"
+            onclick={extractSelectionOcr}
+            disabled={handoff.ocrBusy || rangeBusy}
+            title="调用本机多模态模型提取选区内的屏幕提示卡/标题卡文字并安全入轨（可 ⌘Z 撤回）"
+          >
+            {#if handoff.ocrBusy && handoff.ocrBusyId === '__selection__'}
+              <span class="spin"></span>识别中
+            {:else}
+              <Icon name="sparkle" size={11} />画面文字
             {/if}
           </MacButton>
           <MacButton

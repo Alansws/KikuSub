@@ -11,7 +11,9 @@
   import { app, focusRange, setView } from '../../lib/store.svelte';
   import {
     clearResolvedHandoffs,
+    extractVisualTextRange,
     handoff,
+    isVisualTextHint,
     refreshHandoff,
     removeHandoffItem,
     setHandoffStatus,
@@ -140,12 +142,22 @@
   }
 
   async function removeItem(item: HandoffItem) {
-    if (busyId) return;
+    if (busyId || handoff.ocrBusy) return;
     busyId = item.id;
     try {
       await removeHandoffItem(item.id);
     } finally {
       busyId = '';
+    }
+  }
+
+  async function extractOcr(item: HandoffItem) {
+    if (busyId || handoff.ocrBusy) return;
+    const res = await extractVisualTextRange(Number(item.start), Number(item.end), {
+      handoffId: item.id,
+    });
+    if (res && res.inserted > 0) {
+      advance(item.id);
     }
   }
 
@@ -267,6 +279,9 @@
       </div>
     {:else}
       {#each shown as item (item.id)}
+        {@const visualHint = isVisualTextHint(item)}
+        {@const ocrRunning = handoff.ocrBusy && handoff.ocrBusyId === item.id}
+        {@const itemBusy = busyId === item.id || ocrRunning}
         <article class="item" class:resolved={item.status === 'resolved'}>
           <button
             class="main"
@@ -277,6 +292,9 @@
               <i class="dot" aria-hidden="true"></i>
               <span class="time">{item.range_tc || `${item.start_tc}–${item.end_tc}`}</span>
               <span class="dur">{Number(item.dur || 0).toFixed(1)}s</span>
+              {#if visualHint && item.status === 'pending'}
+                <span class="ocr-tag" title="视觉初筛或交接备注提示含画面文字/提示卡">画面文字</span>
+              {/if}
               {#if chapterFilter === 'all' && item.chapter_title}
                 <span class="ch-tag">{item.chapter_title}</span>
               {/if}
@@ -305,11 +323,27 @@
             {/if}
           </button>
           <div class="acts">
+            {#if item.status === 'pending'}
+              <MacButton
+                variant={visualHint ? 'primary' : 'ghost'}
+                size="sm"
+                class="act"
+                disabled={itemBusy || handoff.ocrBusy}
+                onclick={() => void extractOcr(item)}
+                title="调用本机多模态模型定位并识别该区间的画面文字/提示卡，安全插入字幕轨（可 ⌘Z 撤回）"
+              >
+                {#if ocrRunning}
+                  <span class="mini-spin" aria-hidden="true"></span>提取中…
+                {:else}
+                  <Icon name="sparkle" size={11} />提取画面文字
+                {/if}
+              </MacButton>
+            {/if}
             <MacButton
-              variant={item.status === 'pending' ? 'primary' : 'ghost'}
+              variant={item.status === 'pending' && !visualHint ? 'primary' : 'ghost'}
               size="sm"
               class="act"
-              disabled={busyId === item.id}
+              disabled={itemBusy}
               onclick={() => void toggleStatus(item)}
             >
               {item.status === 'pending' ? '标记已解决' : '重新待核'}
@@ -318,7 +352,7 @@
               variant="ghost"
               size="sm"
               class="act"
-              disabled={busyId === item.id}
+              disabled={itemBusy}
               onclick={() => locate(item)}
             >
               定位试听
@@ -327,7 +361,7 @@
               variant="ghost"
               size="sm"
               class="act"
-              disabled={busyId === item.id}
+              disabled={itemBusy}
               onclick={() => void removeItem(item)}
               title="删除这条交接记录"
             >
@@ -428,6 +462,29 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .ocr-tag {
+    font-size: 10px;
+    font-weight: 500;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--warn-soft, var(--accent-soft));
+    color: var(--warn);
+    white-space: nowrap;
+  }
+  .mini-spin {
+    display: inline-block;
+    width: 9px;
+    height: 9px;
+    border-radius: 50%;
+    border: 1.5px solid currentColor;
+    border-top-color: transparent;
+    animation: ho-spin 650ms linear infinite;
+  }
+  @keyframes ho-spin {
+    to {
+      transform: rotate(360deg);
+    }
   }
   .filters-wrap :global(.ui-seg-item) {
     padding: 0 var(--sp-1);
