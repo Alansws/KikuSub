@@ -78,15 +78,21 @@
   ];
 
   const targetEllipsisOptions: SegmentOption[] = [
-    { value: 'del', label: '删', title: '行尾的 … / ... 一起清掉（句中的语气省略号无论如何都保留）' },
-    { value: 'keep', label: '留', title: '行尾省略号也保留，只清句读' },
+    { value: 'trailing', label: '行尾删', title: '清行首/行尾及行尾 ！？!? 前省略号；中文句中单 … 规范为 ……' },
+    { value: 'all', label: '全部删', title: '连句中的省略号一起清掉' },
+    { value: 'keep', label: '保留', title: '省略号全部保留，只清句读' },
   ];
 
   const targetPauseOptions: SegmentOption[] = [
     {
+      value: 'half',
+      label: '半角空格',
+      title: '把句中停顿逗号换成单个半角空格（默认，对齐官方 SRT 风格；千分位、小数与英文逗号不动）',
+    },
+    {
       value: 'wide',
       label: '宽空格',
-      title: '把句中换气停顿的逗号换成两个全角空格（中文排字幕的常见做法；千分位、小数与英文逗号不动）',
+      title: '把句中停顿逗号换成两个全角空格（更宽的视觉间隔）',
     },
     { value: 'keep', label: '保留', title: '句中逗号原样保留' },
   ];
@@ -242,16 +248,16 @@
     {#if tracks !== 'source' && hasTrack}
       <div class="pp-split">译文 · {app.trackLang}</div>
       <div class="pp-row">
-        <span class="pp-label">行尾省略号</span>
+        <span class="pp-label">省略号</span>
         <div class="pp-seg-wrap">
           <SegmentedControl
             class="pp-seg"
             options={targetEllipsisOptions}
-            value={punctPanel.targetEllipsis ? 'del' : 'keep'}
+            value={punctPanel.targetEllipsis}
             size="sm"
             block
-            ariaLabel="译文行尾省略号处理方式"
-            onchange={(v) => setPunctTargetEllipsis(v === 'del')}
+            ariaLabel="译文省略号处理方式"
+            onchange={(v) => setPunctTargetEllipsis(v as 'trailing' | 'all' | 'keep')}
           />
         </div>
       </div>
@@ -262,11 +268,11 @@
           <SegmentedControl
             class="pp-seg"
             options={targetPauseOptions}
-            value={punctPanel.targetPause ? 'wide' : 'keep'}
+            value={punctPanel.targetPause}
             size="sm"
             block
             ariaLabel="译文句中停顿逗号处理方式"
-            onchange={(v) => setPunctTargetPause(v === 'wide')}
+            onchange={(v) => setPunctTargetPause(v as 'half' | 'wide' | 'keep')}
           />
         </div>
       </div>

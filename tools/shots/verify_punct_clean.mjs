@@ -57,13 +57,14 @@ const EXPECT = {
   fullSpaceAfter: '吐いて　もう一回',
   /** 切「全部删」后 `あの…そう` 也进统计。 */
   allCount: 5,
-  /** 译文默认：3 条会改（折叠 1 + 行尾 2），问号感叹号不动。 */
+  /** 译文默认：3 条会改（折叠 1 + 行尾 2 + 孤立单 … 规范为 …… + 停顿逗号 2），问号感叹号不动。 */
   targetCount: 3,
-  // 2026-11-27：句中「重复折叠 1 + 停顿逗号 2」都记在句中
-  targetSub: '行尾 2 处 · 句中 3 处',
-  targetAfter: ['啊　　别', '呼…刚刚好舒服'],
+  // 2026-12-07：句中「重复折叠 1 + 孤立单 … 规范 1 + 停顿逗号 2」= 4 处；默认 half 单半角空格
+  targetSub: '行尾 2 处 · 句中 4 处',
+  targetAfter: ['啊 别', '呼……刚刚好舒服'],
+  targetWideAfter: '啊\u3000\u3000别',
   totalBoth: 7,
-  /** 译文「重复标点：不动」后仍有 3 条会改（停顿逗号仍换成宽空格 + 两条行尾）。 */
+  /** 译文「重复标点：不动」后仍有 3 条会改（停顿逗号仍换成空格 + 两条行尾）。 */
   targetNoCollapse: 3,
   prefsKey: 'kikusub.punctClean.v3',
 };
@@ -125,7 +126,14 @@ const EVAL = String.raw`
     pick('省略号处理方式', 0);
     await sleep(200);
 
-    // 译文：重复标点「不动」→ 只剩两条行尾
+    // 译文：句中逗号切「宽空格」→ 预览应出现双全角空格，再切回默认「半角空格」
+    pick('译文句中停顿逗号处理方式', 1);
+    await sleep(200);
+    out.targetWide = { previews: previews() };
+    pick('译文句中停顿逗号处理方式', 0);
+    await sleep(200);
+
+    // 译文：重复标点「不动」→ 仍有 3 条会改
     pick('译文重复标点处理方式', 1);
     await sleep(200);
     out.targetNoCollapse = { stats: stats() };
@@ -141,7 +149,7 @@ const EVAL = String.raw`
     out.back = { stats: stats(), previews: previews() };
 
     // 应用：两轨一次提交
-    document.querySelector('.pp-foot button.primary').click();
+    document.querySelector('.pp-foot button.ui-btn-primary, .pp-foot button.primary').click();
     await until(() => (toast() ?? '').includes('已清理'));
     out.applyToast = toast();
     await sleep(700);
@@ -287,22 +295,24 @@ function main() {
     has(data.stats?.[1], `${EXPECT.targetCount} 条译文`),
     data.stats,
   );
-  check('译文统计含「行尾 2 处 · 句中 3 处」', has(data.stats?.[1], EXPECT.targetSub), data.stats?.[1]);
+  check('译文统计含「行尾 2 处 · 句中 4 处」', has(data.stats?.[1], EXPECT.targetSub), data.stats?.[1]);
   const previewList = data.previews ?? [];
   const previewOf = (text) => previewList.find((item) => item.before === text);
   const fold = previewOf(ZH[0]);
   const trail = previewOf(ZH[1]);
   check(
-    '译文预览：重复标点折叠成宽空格、行尾句号清掉',
+    '译文预览：重复标点折叠成半角空格、单省略号规范为双省略号、行尾句号清掉',
     fold?.after === EXPECT.targetAfter[0] &&
       fold?.hit === '，，' &&
       trail?.after === EXPECT.targetAfter[1] &&
-      trail?.hit === '。',
+      trail?.hit === '…。',
     { fold, trail },
   );
+  const wideFold = (data.targetWide?.previews ?? []).find((item) => item.before === ZH[0]);
+  check('译文切「宽空格」档位：生成双全角空格', wideFold?.after === EXPECT.targetWideAfter, wideFold);
   check(
-    '译文预览：句中省略号与 ！ 不动',
-    (trail?.after || '').includes('…') &&
+    '译文预览：句中省略号规范为 …… 且 ！ 不动',
+    (trail?.after || '').includes('……') &&
       previewList.every((item) => item.before !== ZH[3]),
     previewList,
   );
@@ -349,9 +359,9 @@ function main() {
     prefs?.mid === 'delete' &&
       prefs?.ellipsis === 'trailing' &&
       prefs?.tracks === 'both' &&
-      prefs?.targetEllipsis === true &&
+      prefs?.targetEllipsis === 'trailing' &&
       prefs?.targetCollapse === true &&
-      prefs?.targetPause === true,
+      prefs?.targetPause === 'half',
     data.prefs,
   );
   check('不再写 v1 键', data.legacyPrefs === null, data.legacyPrefs);

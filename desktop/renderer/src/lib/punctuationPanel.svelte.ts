@@ -17,6 +17,7 @@ import {
   type CleanPlan,
   type EllipsisMode,
   type MidStyle,
+  type PauseStyle,
 } from './punctuation';
 import { api } from './api';
 import {
@@ -43,20 +44,34 @@ interface PunctPrefs {
   mid?: MidStyle;
   ellipsis?: EllipsisMode;
   tracks?: CleanTracks;
-  targetEllipsis?: boolean;
+  targetEllipsis?: EllipsisMode;
   targetCollapse?: boolean;
-  targetPause?: boolean;
+  targetPause?: PauseStyle;
 }
 
 function normalizeTracks(value: unknown): CleanTracks | undefined {
   return value === 'source' || value === 'target' || value === 'both' ? value : undefined;
 }
 
+function normalizePrefTargetEllipsis(value: unknown): EllipsisMode | undefined {
+  if (value === 'trailing' || value === 'all' || value === 'keep') return value;
+  if (value === true) return 'trailing';
+  if (value === false) return 'keep';
+  return undefined;
+}
+
+function normalizePrefTargetPause(value: unknown): PauseStyle | undefined {
+  if (value === 'half' || value === 'wide' || value === 'keep') return value;
+  // 旧布尔 false 表示用户显式关掉逗号替换；旧布尔 true 曾是唯一默认档，升级回新默认 half
+  if (value === false) return 'keep';
+  return undefined;
+}
+
 function readPrefs(): PunctPrefs {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      const p = JSON.parse(raw) as PunctPrefs;
+      const p = JSON.parse(raw) as Record<string, unknown>;
       return {
         mid: p.mid === 'half' || p.mid === 'full' || p.mid === 'delete' ? p.mid : undefined,
         ellipsis:
@@ -64,9 +79,9 @@ function readPrefs(): PunctPrefs {
             ? p.ellipsis
             : undefined,
         tracks: normalizeTracks(p.tracks),
-        targetEllipsis: typeof p.targetEllipsis === 'boolean' ? p.targetEllipsis : undefined,
+        targetEllipsis: normalizePrefTargetEllipsis(p.targetEllipsis),
         targetCollapse: typeof p.targetCollapse === 'boolean' ? p.targetCollapse : undefined,
-        targetPause: typeof p.targetPause === 'boolean' ? p.targetPause : undefined,
+        targetPause: normalizePrefTargetPause(p.targetPause),
       };
     }
     // 迁移 v2：只有原文口径，且它的含义与现在一致。
@@ -101,12 +116,12 @@ export const punctPanel = $state({
   tracksTouched: prefs.tracks !== undefined,
   mid: (prefs.mid ?? 'delete') as MidStyle,
   ellipsis: (prefs.ellipsis ?? 'trailing') as EllipsisMode,
-  /** 译文轨：行尾省略号默认也清（与原文一致），可在面板里保留。 */
-  targetEllipsis: prefs.targetEllipsis ?? true,
+  /** 译文轨：省略号默认行尾删（含行尾 ！？!? 前省略号，中文档句中单 … 规范为 ……）。 */
+  targetEllipsis: (prefs.targetEllipsis ?? 'trailing') as EllipsisMode,
   /** 译文轨：折叠连续重复标点，默认开。 */
   targetCollapse: prefs.targetCollapse ?? true,
-  /** 译文轨：句中停顿逗号换成双全角空格，默认开（2026-11-27 用户口径）。 */
-  targetPause: prefs.targetPause ?? true,
+  /** 译文轨：句中停顿逗号替换风格，默认 half（单半角空格，对齐官方 SRT）。 */
+  targetPause: (prefs.targetPause ?? 'half') as PauseStyle,
   busy: false,
 });
 
@@ -138,8 +153,9 @@ export function setPunctEllipsis(mode: EllipsisMode) {
   persist();
 }
 
-export function setPunctTargetEllipsis(value: boolean) {
-  punctPanel.targetEllipsis = value;
+export function setPunctTargetEllipsis(value: EllipsisMode | boolean) {
+  punctPanel.targetEllipsis =
+    typeof value === 'boolean' ? (value ? 'trailing' : 'keep') : value;
   persist();
 }
 
@@ -148,8 +164,9 @@ export function setPunctTargetCollapse(value: boolean) {
   persist();
 }
 
-export function setPunctTargetPause(value: boolean) {
-  punctPanel.targetPause = value;
+export function setPunctTargetPause(value: PauseStyle | boolean) {
+  punctPanel.targetPause =
+    typeof value === 'boolean' ? (value ? 'half' : 'keep') : value;
   persist();
 }
 
