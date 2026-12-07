@@ -2891,6 +2891,69 @@ def cmd_structure_check(client: Client, args) -> dict:
     return payload
 
 
+def cmd_clean_punct(client: Client, args) -> dict:
+    if bool(getattr(args, "dry_run", False)) and bool(getattr(args, "apply", False)):
+        raise CliError("--dry-run 与 --apply 不能同时使用")
+    dry_run = not bool(getattr(args, "apply", False))
+    body: dict = {
+        "chapter": str(getattr(args, "chapter", "") or "").strip(),
+        "start": getattr(args, "from_time", None),
+        "end": getattr(args, "to_time", None),
+        "from_index": getattr(args, "start", None),
+        "to_index": getattr(args, "end", None),
+        "all_scopes": bool(getattr(args, "all_scopes", False)),
+        "tracks": str(getattr(args, "tracks", "both") or "both").strip(),
+        "lang": str(getattr(args, "lang", "") or "").strip(),
+        "mid": str(getattr(args, "mid", "delete") or "delete").strip(),
+        "ellipsis": str(getattr(args, "ellipsis", "trailing") or "trailing").strip(),
+        "target_ellipsis": str(getattr(args, "target_ellipsis", "trailing") or "trailing").strip(),
+        "target_pause": str(getattr(args, "pause", "half") or "half").strip(),
+        "target_collapse": not bool(getattr(args, "no_collapse", False)),
+        "dry_run": dry_run,
+        "label": str(getattr(args, "label", "") or "").strip(),
+    }
+    payload = client.post("/api/cues/clean-punct", body, timeout=60)
+    if args.json:
+        _json_out(payload)
+        return payload
+
+    span = payload.get("range") or {}
+    mode_tag = "已应用" if payload.get("applied") else ("预览" if payload.get("dry_run") else "无变化")
+    print(
+        f"标点清理（{mode_tag}）  第 {span.get('from', 1)}–{span.get('to', '?')} 条"
+        f"（共 {payload.get('total_in_scope', 0)} 条）· tracks={payload.get('tracks')}"
+    )
+    print(
+        f"  变动    原文 {payload.get('changed_source', 0)} 条 · 译文 {payload.get('changed_target', 0)} 条"
+        f"  （行尾 {payload.get('end_marks', 0)} 处 · 句中 {payload.get('mid_marks', 0)} 处 · 跳过 {payload.get('skipped', 0)} 条）"
+    )
+    if payload.get("lang"):
+        print(
+            f"  译文轨  {payload['lang']} · pause={payload.get('options', {}).get('target_pause', 'half')}"
+            f" · stale={payload.get('stale_count', 0)}"
+        )
+    if payload.get("applied"):
+        print(f"  历史    {payload.get('label') or '已写入统一历史栈'}（kikusub undo 可一步撤回）")
+    elif payload.get("dry_run") and (
+        payload.get("changed_source", 0) or payload.get("changed_target", 0)
+    ):
+        print("  提示    当前为预览模式，加 --apply 写入工作区。")
+    if not payload.get("redacted"):
+        samples = payload.get("samples") or []
+        if samples:
+            rows = [
+                [
+                    f"#{s.get('index')}",
+                    "原文" if s.get("track") == "source" else "译文",
+                    str(s.get("before") or ""),
+                    str(s.get("after") or ""),
+                ]
+                for s in samples[:8]
+            ]
+            print(table(["条号", "轨道", "清理前", "清理后"], rows))
+    return payload
+
+
 def cmd_relay(client: Client, args) -> dict:
     action = str(getattr(args, "relay_action", "") or "").strip()
 
@@ -4384,6 +4447,54 @@ def build_parser() -> argparse.ArgumentParser:
     struct_chk.add_argument("--all", dest="all_scopes", action="store_true", help="忽略会话作用域锁，扫描全片")
     struct_chk.add_argument("--batch-size", type=int, default=18, help="建议结构整理窗口大小（默认 18）")
     struct_chk.set_defaults(func=cmd_structure_check)
+
+    clean_p = sub.add_parser(
+        "clean-punct",
+        parents=[child],
+        help="批量清理原文/译文标点（支持章节作用域锁、三档中文停顿空格与一步撤回）",
+    )
+    clean_p.add_argument("--chapter", default="", help="按章节名或 ID 限定清理范围")
+    clean_p.add_argument("--from", dest="start", type=int, default=None, help="起始字幕条号（1-based 序号）")
+    clean_p.add_argument("--to", dest="end", type=int, default=None, help="结束字幕条号（1-based 序号，含）")
+    clean_p.add_argument("--from-time", type=parse_timecode, default=None, help="按时间码限定起点（秒或 MM:SS / HH:MM:SS）")
+    clean_p.add_argument("--to-time", type=parse_timecode, default=None, help="按时间码限定终点（秒或 MM:SS / HH:MM:SS）")
+    clean_p.add_argument("--all", dest="all_scopes", action="store_true", help="忽略会话作用域锁，覆盖全片")
+    clean_p.add_argument(
+        "--tracks",
+        choices=["source", "target", "both"],
+        default="both",
+        help="清理轨道（source / target / both，默认 both，无译文轨时自动仅清原文）",
+    )
+    clean_p.add_argument("--lang", default="", help="目标译文轨语种（默认优先 zh-Hans）")
+    clean_p.add_argument(
+        "--mid",
+        choices=["delete", "half", "full"],
+        default="delete",
+        help="原文句中标点处理（默认 delete）",
+    )
+    clean_p.add_argument(
+        "--ellipsis",
+        choices=["trailing", "all", "keep"],
+        default="trailing",
+        help="原文省略号处理（默认 trailing）",
+    )
+    clean_p.add_argument(
+        "--target-ellipsis",
+        choices=["trailing", "all", "keep"],
+        default="trailing",
+        help="译文省略号处理（默认 trailing：清行首尾及行尾 ！？!? 前，句中单 … 规范为 ……）",
+    )
+    clean_p.add_argument(
+        "--pause",
+        choices=["half", "wide", "keep"],
+        default="half",
+        help="中文译文句中停顿逗号风格（默认 half 单半角空格；wide 双全角空格；keep 保留）",
+    )
+    clean_p.add_argument("--no-collapse", action="store_true", help="译文不折叠连续重复标点")
+    clean_p.add_argument("--dry-run", action="store_true", help="仅预演统计，不写回工作区（未传 --apply 时默认预览）")
+    clean_p.add_argument("--apply", action="store_true", help="应用标点清理并单步压入统一历史栈（可 undo）")
+    clean_p.add_argument("--label", default="", help="自定义历史栈操作说明")
+    clean_p.set_defaults(func=cmd_clean_punct)
 
     diag_p = sub.add_parser("diag", parents=[child], help="面向 Agent 复盘的结构化诊断摘要（零正文泄露）")
     diag_p.add_argument("--run", default="latest", help="场次名称（默认 latest）")
