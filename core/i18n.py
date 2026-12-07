@@ -123,7 +123,7 @@ def pending_indices(cues: list[SubtitleCue], texts: list[str] | None) -> list[in
 # 与空白不算语义；加字、删字、改假名 / 汉字 / 数字一定会判定成「原文改过」。
 # ---------------------------------------------------------------------------
 
-PUNCT_NOISE = "、，。．｡､,.…⋯‥"
+PUNCT_NOISE = "、，。．｡､,.…⋯‥—―–"
 
 
 def punctuation_signature(text: str) -> str:

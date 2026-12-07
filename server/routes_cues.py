@@ -17,11 +17,17 @@ from pydantic import BaseModel, Field
 
 from core import ai_proposal as proposals
 from core import export_naming
+from core import sensitive as sensitive_mode
 from core import settings as settings_store
 from core.ass import ass_to_bilingual, cues_to_ass
 from core.audit import load_audit_payload
 from core.clip_range import clip_tag, clip_window, safe_label, select_cues_in_range, shift_cues_to_clip
 from core.i18n import bilingual_entries, merge_translation_texts, target_cues
+from core.punctuation_clean import (
+    clean_cue_text,
+    normalize_pause_style,
+    normalize_target_ellipsis,
+)
 from core.subtitles import (
     SubtitleCue,
     cues_from_subtitle_file,
@@ -33,7 +39,7 @@ from core.subtitles import (
 )
 from core.textio import next_available_path, write_text_atomic
 
-from .deps import get_session, note_actor_activity
+from .deps import get_session, note_actor_activity, resolve_scope
 
 log = logging.getLogger(__name__)
 from .security import require_token
@@ -119,6 +125,26 @@ class ReplaceAllRequest(BaseModel):
     cues: list[Cue] | None = None
     lang: str = ""
     texts: list[str] | None = None
+
+
+class CleanPunctRequest(BaseModel):
+    """后端/CLI 统一标点清理请求（支持章节/时间/条号作用域锁与双轨原子清理）。"""
+
+    chapter: str = ""
+    start: float | None = None
+    end: float | None = None
+    from_index: int | None = None
+    to_index: int | None = None
+    all_scopes: bool = False
+    tracks: str = "both"  # "source" | "target" | "both"
+    lang: str = ""  # 默认当前活跃译文轨（优先 zh-Hans）
+    mid: str = "delete"  # "delete" | "half" | "full"
+    ellipsis: str = "trailing"  # "trailing" | "all" | "keep"
+    target_ellipsis: str | bool = "trailing"  # "trailing" | "all" | "keep" | bool
+    target_pause: str | bool = "half"  # "half" | "wide" | "keep" | bool
+    target_collapse: bool = True
+    dry_run: bool = False
+    label: str = ""
 
 
 class ExportRequest(BaseModel):
@@ -598,6 +624,264 @@ def replace_all(
         )
     session.record(label)
     return _snapshot(session, rebased=rebased)
+
+
+@router.post("/api/cues/clean-punct")
+def clean_punct(
+    payload: CleanPunctRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """内核化标点清理：支持作用域锁、双轨原子清理、译文 base 同步与敏感模式零正文回显。"""
+    tracks_req = str(payload.tracks or "both").strip().lower()
+    if tracks_req not in {"source", "target", "both"}:
+        raise HTTPException(status_code=422, detail=f"无效的 tracks 参数：{payload.tracks}")
+
+    mid_style = str(payload.mid or "delete").strip().lower()
+    if mid_style not in {"delete", "half", "full"}:
+        raise HTTPException(status_code=422, detail=f"无效的 mid 参数：{payload.mid}")
+
+    ell_mode = str(payload.ellipsis or "trailing").strip().lower()
+    if ell_mode not in {"trailing", "all", "keep"}:
+        raise HTTPException(status_code=422, detail=f"无效的 ellipsis 参数：{payload.ellipsis}")
+
+    if isinstance(payload.target_ellipsis, str):
+        t_ell_raw = payload.target_ellipsis.strip().lower()
+        if t_ell_raw not in {"trailing", "all", "keep"}:
+            raise HTTPException(
+                status_code=422, detail=f"无效的 target_ellipsis 参数：{payload.target_ellipsis}"
+            )
+    t_ell = normalize_target_ellipsis(payload.target_ellipsis)
+
+    if isinstance(payload.target_pause, str):
+        t_pause_raw = payload.target_pause.strip().lower()
+        if t_pause_raw not in {"half", "wide", "keep"}:
+            raise HTTPException(
+                status_code=422, detail=f"无效的 target_pause 参数：{payload.target_pause}"
+            )
+    t_pause = normalize_pause_style(payload.target_pause)
+
+    total = len(session.review_cues)
+    if total == 0:
+        raise HTTPException(status_code=409, detail="当前没有可清理的字幕")
+
+    resolved_scope = resolve_scope(
+        session,
+        request=request,
+        chapter=payload.chapter or None,
+        from_time=payload.start,
+        to_time=payload.end,
+        from_index=payload.from_index,
+        to_index=payload.to_index,
+        all_scopes=payload.all_scopes,
+        use_active_scope=True,
+    )
+    if resolved_scope is not None:
+        if resolved_scope.get("cue_count", 0) == 0 or resolved_scope.get("cue_from") is None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"作用域「{resolved_scope.get('label') or resolved_scope.get('range_tc')}」内暂无字幕",
+            )
+        lo = int(resolved_scope["cue_from"]) - 1
+        hi = int(resolved_scope["cue_to"]) - 1
+    else:
+        lo = 0
+        hi = total - 1
+
+    req_lang = str(payload.lang or "").strip()
+    if req_lang:
+        active_lang = req_lang
+    elif "zh-Hans" in session.translations:
+        active_lang = "zh-Hans"
+    elif session.translations:
+        active_lang = sorted(session.translations.keys())[0]
+    else:
+        active_lang = "zh-Hans"
+
+    track = session.translations.get(active_lang)
+    track_usable = track is not None and len(track.texts) == total
+    if tracks_req == "target":
+        if track is None:
+            raise HTTPException(status_code=404, detail=f"没有 {active_lang} 译文轨")
+        if not track_usable:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{active_lang} 译文轨与原文条数不一致（{len(track.texts)} / {total}）",
+            )
+
+    want_source = tracks_req in {"source", "both"}
+    want_target = tracks_req in {"target", "both"} and track_usable
+    effective_tracks = (
+        "both" if (want_source and want_target) else ("target" if want_target else "source")
+    )
+
+    is_sensitive = session.mode == sensitive_mode.MODE_SENSITIVE
+
+    new_cues = [SubtitleCue(c.start, c.end, c.text) for c in session.review_cues]
+    changed_source: list[int] = []
+    skipped_source: list[int] = []
+    source_end_marks = 0
+    source_mid_marks = 0
+    samples: list[dict] = []
+
+    if want_source:
+        for idx in range(lo, hi + 1):
+            old_text = new_cues[idx].text
+            cleaned = clean_cue_text(
+                old_text,
+                flavor="ja",
+                mid=mid_style,  # type: ignore[arg-type]
+                ellipsis=ell_mode,  # type: ignore[arg-type]
+            )
+            source_end_marks += cleaned.end
+            source_mid_marks += cleaned.mid
+            if cleaned.reverted:
+                skipped_source.append(idx)
+            elif cleaned.text != old_text:
+                changed_source.append(idx)
+                if not is_sensitive and len(samples) < 5:
+                    samples.append(
+                        {
+                            "index": idx + 1,
+                            "track": "source",
+                            "before": old_text,
+                            "after": cleaned.text,
+                        }
+                    )
+                new_cues[idx] = SubtitleCue(
+                    start=new_cues[idx].start,
+                    end=new_cues[idx].end,
+                    text=cleaned.text,
+                )
+
+    new_target_texts: list[str] = list(track.texts) if (want_target and track is not None) else []
+    changed_target: list[int] = []
+    skipped_target: list[int] = []
+    target_end_marks = 0
+    target_mid_marks = 0
+    target_samples = 0
+
+    if want_target and track is not None:
+        for idx in range(lo, hi + 1):
+            old_t = new_target_texts[idx]
+            if not old_t.strip():
+                continue
+            cleaned = clean_cue_text(
+                old_t,
+                flavor="target",
+                lang=active_lang,
+                target_ellipsis=t_ell,
+                target_collapse=bool(payload.target_collapse),
+                target_pause=t_pause,
+            )
+            target_end_marks += cleaned.end
+            target_mid_marks += cleaned.mid
+            if cleaned.reverted:
+                skipped_target.append(idx)
+            elif cleaned.text != old_t:
+                changed_target.append(idx)
+                if not is_sensitive and target_samples < 5:
+                    samples.append(
+                        {
+                            "index": idx + 1,
+                            "track": "target",
+                            "before": old_t,
+                            "after": cleaned.text,
+                        }
+                    )
+                    target_samples += 1
+                new_target_texts[idx] = cleaned.text
+
+    applied = False
+    rebased: dict[str, list[int]] = {}
+    label = ""
+
+    if not payload.dry_run and (changed_source or changed_target):
+        parts: list[str] = []
+        if changed_source:
+            parts.append(f"原文 {len(changed_source)} 条")
+        if changed_target:
+            parts.append(f"译文 {len(changed_target)} 条")
+        scope_label = str((resolved_scope or {}).get("label") or "").strip()
+        scope_prefix = f"{scope_label}：" if scope_label else ""
+        default_label = f"清理标点（{scope_prefix}{' · '.join(parts)}）"
+        label = (payload.label or "").strip()[:120] or default_label
+
+        session.ensure_baseline()
+        if changed_source:
+            rebased = session.replace_review(new_cues, label=label, record=False)
+        if changed_target and track is not None:
+            # 沿用 replace_review 已 rebase 过的 base，既不把刚译好的标成 stale，
+            # 也不抹掉此前真正改字引起的 stale 标记。
+            cur_track = session.translations.get(active_lang) or track
+            session.set_translation(
+                TranslationTrack(
+                    lang=active_lang,
+                    texts=new_target_texts,
+                    base=list(cur_track.base),
+                    created_at=cur_track.created_at,
+                    entry=cur_track.entry,
+                ),
+                label=label,
+                record=False,
+                remember=False,
+            )
+        session.record(label)
+        applied = True
+        note_actor_activity(
+            request,
+            session,
+            label,
+            category="edit",
+            stage="polish",
+            scope_label=scope_label,
+            delta=" · ".join(parts),
+        )
+
+    stale_after = (
+        len(session.stale_translation(active_lang))
+        if active_lang in session.translations
+        else 0
+    )
+
+    resp: dict = {
+        "applied": applied,
+        "dry_run": bool(payload.dry_run),
+        "tracks": effective_tracks,
+        "requested_tracks": tracks_req,
+        "lang": active_lang if (want_target or active_lang in session.translations) else "",
+        "options": {
+            "mid": mid_style,
+            "ellipsis": ell_mode,
+            "target_ellipsis": t_ell,
+            "target_pause": t_pause,
+            "target_collapse": bool(payload.target_collapse),
+        },
+        "scope": resolved_scope,
+        "range": {"from": lo + 1, "to": hi + 1},
+        "total_in_scope": hi - lo + 1,
+        "changed_source": len(changed_source),
+        "changed_target": len(changed_target),
+        "end_marks": source_end_marks + target_end_marks,
+        "mid_marks": source_mid_marks + target_mid_marks,
+        "source_end_marks": source_end_marks,
+        "source_mid_marks": source_mid_marks,
+        "target_end_marks": target_end_marks,
+        "target_mid_marks": target_mid_marks,
+        "skipped": len(skipped_source) + len(skipped_target),
+        "skipped_source": len(skipped_source),
+        "skipped_target": len(skipped_target),
+        "rebased_count": sum(len(v) for v in rebased.values()),
+        "stale_count": stale_after,
+        "can_undo": session.can_undo,
+        "undo_label": session.undo_label(),
+        "label": label,
+        "sensitive": is_sensitive,
+        "redacted": is_sensitive,
+    }
+    if not is_sensitive:
+        resp["samples"] = samples
+    return resp
 
 
 # ---------------------------------------------------------------------------

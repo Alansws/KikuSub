@@ -29,6 +29,7 @@ CORE_MODULES = [
     "core.cues",
     "core.textio",
     "core.pipeline",
+    "core.punctuation_clean",
 ]
 
 
