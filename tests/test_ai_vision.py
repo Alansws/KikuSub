@@ -43,17 +43,174 @@ def test_parse_vision_result_whitelists_and_redacts_in_sensitive_mode():
         "scene_changed": False,
         "has_onscreen_text": True,
         "onscreen_text": "SENSITIVE_EXPLICIT_CAPTION",
+        "text_frames": [],
         "speaker_switched": False,
         "confidence": 0.912,
     }
     assert "description" not in std and "reasoning" not in std
 
+    raw_with_frames = {**raw, "text_frames": [3, "2", "#2", 99, 0, True]}
+    parsed_frames = ai_vision.parse_vision_result(raw_with_frames, sensitive=True, frame_count=4)
+    assert parsed_frames["text_frames"] == [2, 3]
+    assert parsed_frames["onscreen_text"] is None
+
+    no_text = ai_vision.parse_vision_result(
+        {**raw, "has_onscreen_text": False, "text_frames": [1, 2]},
+        sensitive=False,
+    )
+    assert no_text["text_frames"] == []
+
     sens = ai_vision.parse_vision_result(raw, sensitive=True)
     assert sens["has_onscreen_text"] is True
     assert sens["onscreen_text"] is None
+    assert sens["text_frames"] == []
     serialized = json.dumps(sens, ensure_ascii=False)
     assert "SENSITIVE_EXPLICIT_CAPTION" not in serialized
     assert "SHOULD_NOT_LEAK" not in serialized
+
+
+def test_should_recommend_ocr():
+    assert ai_vision.should_recommend_ocr({"has_onscreen_text": True, "speech_likely": False}) is True
+    assert ai_vision.should_recommend_ocr({"has_onscreen_text": True, "speech_likely": True}) is False
+    assert ai_vision.should_recommend_ocr({"has_onscreen_text": False, "speech_likely": False}) is False
+
+
+def test_parse_ocr_result_and_redact_zero_leak():
+    raw = {
+        "has_meaningful_text": True,
+        "text_kind": "notice",
+        "lines": ["  この作品はバイノーラル録音で収録されています。 ", "ヘッドホン等でお楽しみください。"],
+        "language": "ja",
+        "confidence": 0.96,
+        "scene_description": "NEVER_ALLOWED",
+    }
+    parsed = ai_vision.parse_ocr_result(raw)
+    assert parsed == {
+        "has_meaningful_text": True,
+        "text_kind": "notice",
+        "lines": [
+            "この作品はバイノーラル録音で収録されています。",
+            "ヘッドホン等でお楽しみください。",
+        ],
+        "text": "この作品はバイノーラル録音で収録されています。 ヘッドホン等でお楽しみください。",
+        "language": "ja",
+        "confidence": 0.96,
+    }
+    assert "scene_description" not in parsed
+
+    # 无效 / 水印 / 空行自动收敛为 none
+    watermark = ai_vision.parse_ocr_result(
+        {
+            "has_meaningful_text": True,
+            "text_kind": "none",
+            "lines": ["CHANNEL LOGO"],
+            "language": "en",
+            "confidence": 0.8,
+        }
+    )
+    assert watermark["has_meaningful_text"] is False
+    assert watermark["text_kind"] == "none"
+    assert watermark["lines"] == []
+    assert watermark["text"] == ""
+
+    empty_lines = ai_vision.parse_ocr_result(
+        {
+            "has_meaningful_text": True,
+            "text_kind": "title_card",
+            "lines": ["   "],
+            "language": "ja",
+            "confidence": 0.7,
+        }
+    )
+    assert empty_lines["has_meaningful_text"] is False
+    assert empty_lines["text_kind"] == "none"
+
+    with pytest.raises(ai_vision.VisionParseError):
+        ai_vision.parse_ocr_result(
+            {
+                "has_meaningful_text": True,
+                "text_kind": "invalid_kind",
+                "lines": ["abc"],
+                "language": "en",
+                "confidence": 0.8,
+            }
+        )
+
+    redacted = ai_vision.redact_ocr_segment(
+        {
+            **parsed,
+            "start": 32.5,
+            "end": 46.4,
+            "start_tc": "00:32.50",
+            "end_tc": "00:46.40",
+            "range_tc": "00:32.50–00:46.40",
+            "applied": True,
+            "cue_index": 2,
+            "raw_text": "SECRET",
+        }
+    )
+    assert redacted == {
+        "start": 32.5,
+        "end": 46.4,
+        "text_kind": "notice",
+        "language": "ja",
+        "char_count": len(parsed["text"]),
+        "line_count": 2,
+        "confidence": 0.96,
+        "start_tc": "00:32.50",
+        "end_tc": "00:46.40",
+        "range_tc": "00:32.50–00:46.40",
+        "applied": True,
+        "cue_index": 2,
+    }
+    dump = json.dumps(redacted, ensure_ascii=False)
+    assert "バイノーラル" not in dump
+    assert "SECRET" not in dump
+
+
+def test_extract_frame_text_preserves_1280_and_strict_reasks(monkeypatch):
+    PIL = pytest.importorskip("PIL")
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (1920, 1080), color=(20, 20, 20)).save(buf, format="JPEG")
+    seen = []
+
+    def fake_post(url, payload, conf):
+        seen.append(payload)
+        if len(seen) == 1:
+            return 200, _envelope({"has_meaningful_text": "maybe"})
+        return 200, _envelope(
+            {
+                "has_meaningful_text": True,
+                "text_kind": "notice",
+                "lines": ["テスト提示"],
+                "language": "ja",
+                "confidence": 0.94,
+            }
+        )
+
+    monkeypatch.setattr(ai_client, "_post", fake_post)
+    cfg = ai_client.AiConfig(
+        base_url="http://127.0.0.1:1234/v1",
+        model="qwen3-vl-8b",
+        allow_no_key=True,
+    )
+    out = ai_vision.extract_frame_text(cfg, buf.getvalue(), at=39.4, max_edge=1280)
+    assert out["has_meaningful_text"] is True
+    assert out["text_kind"] == "notice"
+    assert out["text"] == "テスト提示"
+    assert len(seen) == 2
+    assert seen[0]["messages"][0]["content"] == ai_vision.OCR_SYSTEM_PROMPT
+    assert seen[1]["messages"][0]["content"] == ai_vision.OCR_SYSTEM_PROMPT
+    # 验证发送的 JPEG 确实保留了 >768 的高分辨率（1280px）
+    import base64
+
+    user_parts = seen[0]["messages"][1]["content"]
+    img_part = next(p for p in user_parts if p.get("type") == "image_url")
+    b64 = img_part["image_url"]["url"].split(",", 1)[1]
+    with Image.open(io.BytesIO(base64.b64decode(b64))) as sent_img:
+        assert max(sent_img.size) == 1280
 
 
 def test_parse_vision_result_rejects_missing_required_booleans():

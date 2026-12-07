@@ -10,11 +10,14 @@
 from __future__ import annotations
 
 import math
+import re
 import tempfile
 from pathlib import Path
 
 from .paths import ffmpeg_bin
 from .procutil import CommandTimeout, run_command
+
+_SHOWINFO_PTS_RE = re.compile(r"pts_time:(-?\d+(?:\.\d+)?)")
 
 
 class FrameExtractError(RuntimeError):
@@ -271,3 +274,190 @@ def extract_range_frames(
                 f"拼接网格图失败：{detail[-1] if detail else 'ffmpeg tile 未产出 JPEG'}"
             )
         return timestamps, (cols, rows), [grid_out.read_bytes()]
+
+
+def extract_single_frame_jpeg(
+    media: str | Path,
+    at: float,
+    *,
+    max_edge: int = 1280,
+    duration: float | None = None,
+    timeout: float = 30.0,
+) -> bytes:
+    """在 ``at`` 时刻抽取单张无水印高清 JPEG，专供画面文字 OCR 使用。
+
+    与 :func:`extract_range_frames` 不同，此函数**不叠加时间戳水印**且保留高分辨率
+    （默认最长边 ≤1280px，`-q:v 2`），避免水印遮挡或低清糊字影响中日文识别。
+    """
+    media_str = str(media)
+    ts = max(0.0, float(at))
+    if duration is not None and duration > 0:
+        ts = min(ts, max(0.0, float(duration) - 0.04))
+    edge = max(320, min(1920, int(max_edge)))
+    edge = (edge // 2) * 2
+    scale_expr = (
+        f"scale='if(gte(iw,ih),min(iw,{edge}),-2)':'if(gte(iw,ih),-2,min(ih,{edge}))'"
+    )
+
+    def _run_one(seek_at: float, out_path: Path) -> None:
+        cmd = [
+            ffmpeg_bin(),
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            f"{max(0.0, seek_at):.3f}",
+            "-i",
+            media_str,
+            "-frames:v",
+            "1",
+            "-vf",
+            scale_expr,
+            "-q:v",
+            "2",
+            "-y",
+            str(out_path),
+        ]
+        try:
+            res = run_command(cmd, timeout=timeout)
+        except CommandTimeout as exc:
+            raise FrameExtractTimeout("高清单帧抽取超时") from exc
+        if res.returncode != 0 or not out_path.exists() or out_path.stat().st_size == 0:
+            detail = (res.stderr or "").strip().splitlines()
+            raise FrameExtractError(
+                f"高清单帧抽取失败：{detail[-1] if detail else 'ffmpeg 没有产出 JPEG'}"
+            )
+
+    with tempfile.TemporaryDirectory(prefix="kikusub-ocr-frame-") as tmp:
+        out = Path(tmp) / "frame.jpg"
+        try:
+            _run_one(ts, out)
+        except FrameExtractError:
+            _run_one(max(0.0, ts - 0.15), out)
+        return out.read_bytes()
+
+
+def parse_pgm_frame(data: bytes) -> tuple[int, int, bytes]:
+    """解析二进制灰度 PGM（P5）帧，返回 ``(width, height, luma_bytes)``。"""
+    if not data or not data.startswith(b"P5"):
+        raise ValueError("不是合法的二进制 P5 PGM 数据")
+    idx = 2
+    n = len(data)
+    tokens: list[bytes] = []
+    while len(tokens) < 3 and idx < n:
+        ch = data[idx : idx + 1]
+        if ch in b" \t\r\n":
+            idx += 1
+            continue
+        if ch == b"#":
+            nl = data.find(b"\n", idx)
+            if nl < 0:
+                break
+            idx = nl + 1
+            continue
+        end = idx
+        while end < n and data[end : end + 1] not in b" \t\r\n#":
+            end += 1
+        tokens.append(data[idx:end])
+        idx = end
+    if len(tokens) < 3:
+        raise ValueError("PGM 头部字段不完整")
+    width = int(tokens[0])
+    height = int(tokens[1])
+    maxval = int(tokens[2])
+    if width <= 0 or height <= 0 or maxval <= 0 or maxval > 255:
+        raise ValueError(f"不支持的 PGM 尺寸或位深：{width}x{height} maxval={maxval}")
+    # P5 规范：maxval 后紧跟单个空白字符，随后即为原始字节
+    if idx < n and data[idx : idx + 1] in b" \t\r\n":
+        idx += 1
+    expected = width * height
+    payload = data[idx : idx + expected]
+    if len(payload) < expected:
+        raise ValueError(f"PGM 像素字节不足：{len(payload)} < {expected}")
+    return width, height, payload
+
+
+def sample_thumbnails(
+    media: str | Path,
+    start: float,
+    end: float,
+    *,
+    step_s: float = 0.5,
+    width: int = 160,
+    max_frames: int = 60,
+    duration: float | None = None,
+    timeout: float = 30.0,
+) -> tuple[list[float], list[bytes]]:
+    """一次 ffmpeg 管道批量抽取 ``[start, end]`` 内的低清灰度缩略图（PGM P5）。
+
+    长区间自动放宽步长以保证输出帧数 ≤ ``max_frames``（默认 60 帧，耗时通常 < 0.8s）。
+    返回 ``(timestamps, pgm_bytes_list)``。
+    """
+    s0 = max(0.0, float(start))
+    s1 = max(s0, float(end))
+    if duration is not None and duration > 0:
+        s1 = min(s1, float(duration))
+    span = s1 - s0
+    if span <= 0.05:
+        return [], []
+
+    cap_frames = max(2, min(240, int(max_frames)))
+    eff_step = max(0.1, float(step_s))
+    if span / eff_step > cap_frames:
+        eff_step = span / float(cap_frames)
+    fps = 1.0 / eff_step
+    target_w = max(64, min(320, (int(width) // 2) * 2))
+
+    with tempfile.TemporaryDirectory(prefix="kikusub-thumbs-") as tmp:
+        tmp_dir = Path(tmp)
+        pattern = tmp_dir / "thumb_%04d.pgm"
+        cmd = [
+            ffmpeg_bin(),
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "info",
+            "-ss",
+            f"{s0:.3f}",
+            "-t",
+            f"{span:.3f}",
+            "-i",
+            str(media),
+            "-an",
+            "-sn",
+            "-dn",
+            "-vf",
+            f"fps={fps:.6f},scale={target_w}:-2,format=gray,showinfo",
+            "-frames:v",
+            str(cap_frames + 2),
+            "-y",
+            str(pattern),
+        ]
+        try:
+            res = run_command(cmd, timeout=timeout)
+        except CommandTimeout as exc:
+            raise FrameExtractTimeout("批量缩略图采样超时") from exc
+
+        files = sorted(tmp_dir.glob("thumb_*.pgm"))
+        if res.returncode != 0 and not files:
+            detail = (res.stderr or "").strip().splitlines()
+            raise FrameExtractError(
+                f"批量缩略图采样失败：{detail[-1] if detail else 'ffmpeg 未产出缩略图'}"
+            )
+
+        pts_matches = [float(m.group(1)) for m in _SHOWINFO_PTS_RE.finditer(res.stderr or "")]
+        timestamps: list[float] = []
+        frames: list[bytes] = []
+        for idx, path in enumerate(files):
+            raw = path.read_bytes()
+            if not raw:
+                continue
+            if idx < len(pts_matches):
+                ts = s0 + max(0.0, pts_matches[idx])
+            else:
+                ts = s0 + (idx + 0.5) * eff_step
+            ts = round(min(s1, max(s0, ts)), 3)
+            timestamps.append(ts)
+            frames.append(raw)
+        return timestamps, frames
