@@ -5,7 +5,7 @@
  * 数据真源是服务端 `/api/handoff`（按媒体指纹落盘的 `*.handoff.json`）。
  */
 import { api } from './api';
-import { app, toast } from './store.svelte';
+import { app, qa, toast } from './store.svelte';
 
 export interface HandoffAttempt {
   summary?: string;
@@ -48,6 +48,7 @@ export const handoff = $state<{
   loading: boolean;
   error: string;
   mediaId: string;
+  openTrigger: number;
 }>({
   items: [],
   total: 0,
@@ -56,7 +57,18 @@ export const handoff = $state<{
   loading: false,
   error: '',
   mediaId: '',
+  openTrigger: 0,
 });
+
+/** 切换到核对台的「质检 → 人耳交接」页签（不膨胀 store.svelte.ts）。 */
+export function openHandoffPanel(): void {
+  app.view = 'review';
+  app.inspectorOpen = true;
+  app.inspectorTab = 'qa';
+  qa.open = true;
+  handoff.openTrigger += 1;
+  void refreshHandoff();
+}
 
 function applyPayload(payload: {
   items?: Array<Record<string, any>>;

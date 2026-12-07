@@ -2314,7 +2314,27 @@ export const api = {
     }),
 
   // ---- 工作区实时同步与安全模式 ---------------------------------------------
-  workspaceStatus: () => req<WorkspaceStatus>('/api/workspace/status'),
+  workspaceStatus: (opts?: { timelineLimit?: number; timelineSince?: number | null }) => {
+    const params = new URLSearchParams();
+    if (opts?.timelineLimit) params.set('timeline_limit', String(opts.timelineLimit));
+    if (opts?.timelineSince != null && opts.timelineSince > 0) {
+      params.set('timeline_since', String(opts.timelineSince));
+    }
+    const qs = params.toString();
+    return req<WorkspaceStatus>(`/api/workspace/status${qs ? `?${qs}` : ''}`);
+  },
+
+  cancelLocalBatch: () =>
+    req<{
+      cancelled: boolean;
+      reason?: string;
+      id?: string;
+      kind?: string;
+      stage?: string;
+      done_batches?: number;
+      total_batches?: number;
+      elapsed_s?: number;
+    }>('/api/ai/local-batch/cancel', { method: 'POST' }),
 
   getSessionMode: () => req<SessionModeState>('/api/session/mode'),
 
@@ -2335,12 +2355,84 @@ export interface WorkspaceRevisions {
   alt: number;
 }
 
+export type AgentCategory =
+  | 'transcribe'
+  | 'scan'
+  | 'retry'
+  | 'qa'
+  | 'local_llm'
+  | 'edit'
+  | 'export'
+  | 'checkpoint';
+
 export interface AgentActivity {
+  id?: number;
   source: string;
+  category?: AgentCategory;
   label: string;
+  stage?: string;
+  scope_label?: string;
+  delta?: string;
   at: number;
   focus_index: number | null;
   focus_time: number | null;
+}
+
+export interface AgentTimelineEntry {
+  id: number;
+  at: number;
+  source: string;
+  category: AgentCategory;
+  label: string;
+  stage: string;
+  scope_label: string;
+  delta: string;
+  focus_index: number | null;
+  focus_time: number | null;
+}
+
+export interface ActiveScope {
+  kind: 'chapter' | 'range' | 'indices';
+  source?: string;
+  chapter_id: string;
+  label: string;
+  start: number;
+  end: number;
+  start_tc: string;
+  end_tc: string;
+  range_tc: string;
+  cue_from?: number | null;
+  cue_to?: number | null;
+  cue_count?: number;
+}
+
+export interface ActiveJobTelemetry {
+  id: string;
+  kind: string;
+  status: string;
+  percent: number;
+  stage: string;
+  elapsed_s?: number;
+  eta_s?: number | null;
+  rate_label?: string;
+  scope_label?: string;
+  model?: string;
+  context_length?: number | null;
+  cancelable?: boolean;
+}
+
+export interface ActiveLocalBatchTelemetry extends ActiveJobTelemetry {
+  started_at?: number;
+  done_batches?: number;
+  total_batches?: number;
+  current_range?: string;
+  total_items?: number;
+  done_items?: number;
+  changed_so_far?: number;
+  split_recoveries?: number;
+  last_batch_s?: number | null;
+  avg_batch_s?: number | null;
+  trace_html?: string;
 }
 
 export interface WorkspaceStatus {
@@ -2349,20 +2441,19 @@ export interface WorkspaceStatus {
   workspace_revision: number;
   revisions: WorkspaceRevisions;
   cue_count: number;
+  alt_cue_count?: number;
   can_undo: boolean;
   can_redo: boolean;
   undo_label: string;
   redo_label: string;
   mode: 'standard' | 'sensitive';
   sensitive: boolean;
-  active_job: {
-    id: string;
-    kind: string;
-    status: string;
-    percent: number;
-    stage: string;
-  } | null;
+  active_job: ActiveJobTelemetry | null;
+  active_local_batch?: ActiveLocalBatchTelemetry | null;
+  active_scope?: ActiveScope | null;
   agent_activity: AgentActivity | null;
+  agent_timeline?: AgentTimelineEntry[];
+  trace_html?: string;
 }
 
 export interface SessionModeState {

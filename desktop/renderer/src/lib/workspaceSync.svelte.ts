@@ -1,21 +1,25 @@
 /**
- * 工作区实时同步观察器（Phase 0 · Step 0.3）：
+ * 工作区实时同步观察器（Phase 0 · Step 0.3 + Phase 4 · Step 4.2）：
  *
  * 附着模式下，外部 CLI / Agent 直接修改后端 Session（字幕、译文、QA、章节、词表、
- * 第二版或安全模式）时，前端以 1.5 秒轻量轮询 `/api/workspace/status` 感知版本号
- * 推进，并按域增量拉取最新快照，实现「开着应用就能实时看到 Agent 改片」。
+ * 第二版或安全模式）或发起转写 / 本地批处理任务时，前端以 1.5 秒轻量轮询
+ * `/api/workspace/status` 感知版本号推进、任务遥测与 80 条环形活动时间线。
  *
  * 三条交互底线：
  * 1. 窗口不可见时自动暂停轮询，回到前台或获焦时立刻拉一次；
  * 2. 若用户此刻正在文本框内打字，绝不强行覆盖当前输入，改为在底栏展示非阻塞
  *    「外部已更新 · 刷新」按钮，由用户点一下或离开编辑态后手动拉齐；
- * 3. Agent 活动态只以底栏轻量提示条呈现（含操作摘要与可撤回提示），绝不弹窗、
- *    绝不抢焦点；点击可按需跳转到对应句或时间点。
+ * 3. Agent 实时进度与时间线常驻底栏胶囊 + 可折叠监视抽屉，绝不主动弹窗、绝不抢焦点；
+ *    运行中任务永不因 45 秒计时自动隐藏。
  */
 
 import {
   api,
+  type ActiveJobTelemetry,
+  type ActiveLocalBatchTelemetry,
+  type ActiveScope,
   type AgentActivity,
+  type AgentTimelineEntry,
   type Cue,
   type WorkspaceRevisions,
   type WorkspaceStatus,
@@ -34,7 +38,7 @@ import {
 } from './store.svelte';
 
 const POLL_MS = 1500;
-const ACTIVITY_TTL_MS = 45_000;
+const TIMELINE_CAP = 80;
 
 export const workspaceSync = $state({
   mode: 'standard' as 'standard' | 'sensitive',
@@ -42,18 +46,72 @@ export const workspaceSync = $state({
   revision: 0,
   activity: null as AgentActivity | null,
   activityVisible: false,
+  activeScope: null as ActiveScope | null,
+  activeJob: null as ActiveJobTelemetry | null,
+  activeLocalBatch: null as ActiveLocalBatchTelemetry | null,
+  timeline: [] as AgentTimelineEntry[],
+  drawerOpen: false,
+  latestTraceHtml: '',
+  cancelling: false,
   deferredRefresh: false,
   deferredDomains: [] as string[],
   lastSyncedAt: 0,
 });
 
 let timer: number | undefined;
-let hideTimer: number | undefined;
 let started = false;
 let polling = false;
 let seenRevs: WorkspaceRevisions | null = null;
 let seenMediaId: string | null = null;
 let seenActivityAt = 0;
+let devOverride = false;
+
+export function formatDurationShort(seconds: number | null | undefined): string {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return '';
+  const s = Math.round(seconds);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  if (m < 60) return rem > 0 ? `${m}m${String(rem).padStart(2, '0')}s` : `${m}m`;
+  const h = Math.floor(m / 60);
+  const rm = m % 60;
+  return `${h}h${String(rm).padStart(2, '0')}m`;
+}
+
+export function agentTaskLabel(kind: string): string {
+  switch (kind) {
+    case 'local_translate':
+      return '本地翻译';
+    case 'local_polish':
+      return '本地润色';
+    case 'local_arbitrate':
+      return '本地仲裁';
+    case 'local_anomaly_scan':
+      return '本地巡检';
+    case 'dual':
+      return '双引擎转写';
+    case 'transcribe':
+      return '转写';
+    case 'export':
+      return '导出成片';
+    case 'proxy':
+      return '压制代理';
+    case 'compare':
+      return '另一引擎复核';
+    default:
+      return kind || '后台任务';
+  }
+}
+
+export function isAgentTaskRunning(): boolean {
+  const lb = workspaceSync.activeLocalBatch;
+  if (lb && (lb.status === 'running' || lb.status === 'cancelling')) return true;
+  const job = workspaceSync.activeJob;
+  if (job && (job.status === 'running' || job.status === 'queued' || job.status === 'cancelling')) {
+    return true;
+  }
+  return false;
+}
 
 function isUserEditingText(): boolean {
   const el = document.activeElement as HTMLElement | null;
@@ -81,20 +139,28 @@ function cuesEqual(a: Cue[], b: Cue[]): boolean {
   return true;
 }
 
-function scheduleHideActivity(): void {
-  if (hideTimer !== undefined) window.clearTimeout(hideTimer);
-  hideTimer = window.setTimeout(() => {
-    workspaceSync.activityVisible = false;
-  }, ACTIVITY_TTL_MS);
+function mergeTimeline(incoming: AgentTimelineEntry[] | undefined): void {
+  if (!Array.isArray(incoming)) return;
+  if (incoming.length === 0) return;
+  const byId = new Map<number, AgentTimelineEntry>();
+  for (const row of workspaceSync.timeline) {
+    byId.set(row.id, row);
+  }
+  for (const row of incoming) {
+    byId.set(row.id, row);
+  }
+  const merged = Array.from(byId.values()).sort((a, b) => a.id - b.id);
+  workspaceSync.timeline =
+    merged.length > TIMELINE_CAP ? merged.slice(merged.length - TIMELINE_CAP) : merged;
 }
 
 function recordActivity(activity: AgentActivity | null): void {
   if (!activity || !activity.at) return;
-  if (activity.at <= seenActivityAt) return;
-  seenActivityAt = activity.at;
-  workspaceSync.activity = activity;
-  workspaceSync.activityVisible = true;
-  scheduleHideActivity();
+  if (activity.at > seenActivityAt || !workspaceSync.activity) {
+    seenActivityAt = Math.max(seenActivityAt, activity.at);
+    workspaceSync.activity = activity;
+    workspaceSync.activityVisible = true;
+  }
 }
 
 async function syncCuesIfChanged(editing: boolean): Promise<boolean> {
@@ -123,6 +189,10 @@ async function syncMediaSwitch(mediaId: string): Promise<void> {
   } catch {
     return;
   }
+  workspaceSync.timeline = [];
+  workspaceSync.activity = null;
+  workspaceSync.activityVisible = false;
+  seenActivityAt = 0;
   const snap = await api.getCues();
   applyCueSnapshot(snap);
   await Promise.allSettled([
@@ -135,15 +205,37 @@ async function syncMediaSwitch(mediaId: string): Promise<void> {
 }
 
 async function applyStatus(status: WorkspaceStatus): Promise<void> {
+  if (devOverride) return;
   workspaceSync.mode = status.mode;
   workspaceSync.sensitive = Boolean(status.sensitive);
   workspaceSync.revision = status.workspace_revision;
+  workspaceSync.activeScope = status.active_scope ?? null;
+  workspaceSync.activeJob = status.active_job ?? null;
+  workspaceSync.activeLocalBatch = status.active_local_batch ?? null;
+  if (!isAgentTaskRunning()) {
+    workspaceSync.cancelling = false;
+  }
+  if (typeof status.trace_html === 'string' && status.trace_html) {
+    workspaceSync.latestTraceHtml = status.trace_html;
+  } else if (status.active_local_batch?.trace_html) {
+    workspaceSync.latestTraceHtml = status.active_local_batch.trace_html;
+  }
+  if (Array.isArray(status.agent_timeline)) {
+    if (status.agent_timeline.length === 0 && !status.agent_activity) {
+      workspaceSync.timeline = [];
+    } else {
+      mergeTimeline(status.agent_timeline);
+    }
+  }
 
   if (seenRevs === null) {
     seenRevs = { ...status.revisions };
     seenMediaId = status.media_id ?? null;
-    if (status.agent_activity && Date.now() / 1000 - status.agent_activity.at < 30) {
+    if (status.agent_activity) {
       recordActivity(status.agent_activity);
+    }
+    if (isAgentTaskRunning() || workspaceSync.timeline.length > 0 || workspaceSync.activeScope) {
+      workspaceSync.activityVisible = true;
     }
     // 首次同步时若服务端字幕条数与本地不同（例如打开前 CLI 已经写入），立即对齐一次。
     if (status.cue_count !== app.cues.length && !isUserEditingText()) {
@@ -153,6 +245,9 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
   }
 
   recordActivity(status.agent_activity);
+  if (isAgentTaskRunning()) {
+    workspaceSync.activityVisible = true;
+  }
 
   const prev = seenRevs;
   const next = status.revisions;
@@ -227,10 +322,10 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
 }
 
 export async function pollWorkspaceOnce(): Promise<void> {
-  if (!app.connected || polling) return;
+  if (!app.connected || polling || devOverride) return;
   polling = true;
   try {
-    const status = await api.workspaceStatus();
+    const status = await api.workspaceStatus({ timelineLimit: 40 });
     await applyStatus(status);
   } catch {
     /* 单次轮询失败静默跳过，下个周期重试 */
@@ -258,23 +353,109 @@ export async function flushDeferredSync(): Promise<void> {
   }
 }
 
+export function toggleAgentDrawer(open?: boolean): void {
+  workspaceSync.drawerOpen = open ?? !workspaceSync.drawerOpen;
+}
+
 export function dismissAgentActivity(): void {
-  workspaceSync.activityVisible = false;
-  if (hideTimer !== undefined) window.clearTimeout(hideTimer);
-  hideTimer = undefined;
+  if (!isAgentTaskRunning()) {
+    workspaceSync.activityVisible = false;
+  }
+  workspaceSync.drawerOpen = false;
+}
+
+export function focusTimelineEntry(entry: {
+  focus_index: number | null;
+  focus_time: number | null;
+}): void {
+  if (entry.focus_index !== null && entry.focus_index >= 0 && entry.focus_index < app.cues.length) {
+    app.view = 'review';
+    jumpToCue(entry.focus_index, { seek: true });
+    return;
+  }
+  if (entry.focus_time !== null && entry.focus_time >= 0) {
+    app.view = 'review';
+    seekTo(entry.focus_time);
+  }
 }
 
 /** 点击底栏 Agent 动态芯片时跳转到其影响的句或时间点。 */
 export function focusAgentActivity(): void {
   const act = workspaceSync.activity;
   if (!act) return;
-  if (act.focus_index !== null && act.focus_index >= 0 && act.focus_index < app.cues.length) {
-    jumpToCue(act.focus_index, { seek: true });
+  focusTimelineEntry(act);
+}
+
+/** 安全中断当前正在运行的本地模型短批或转写重任务。 */
+export async function cancelActiveAgentTask(): Promise<boolean> {
+  if (workspaceSync.cancelling) return false;
+  const lb = workspaceSync.activeLocalBatch;
+  const job = workspaceSync.activeJob;
+  if (!lb && !job) return false;
+  workspaceSync.cancelling = true;
+  try {
+    if (lb && lb.status === 'running') {
+      const res = await api.cancelLocalBatch();
+      if (res.cancelled) {
+        toast('已发出停止指令，将在当前批结束后保存已完成批次');
+      } else {
+        toast('当前没有正在运行的本地批处理任务');
+      }
+      void pollWorkspaceOnce();
+      return Boolean(res.cancelled);
+    }
+    if (job && (job.status === 'running' || job.status === 'queued')) {
+      const res = await api.cancelJob(job.id);
+      if (res.cancelled) {
+        toast('已发出取消指令，正在安全收尾');
+      } else {
+        toast('任务已结束或不可取消');
+      }
+      void pollWorkspaceOnce();
+      return Boolean(res.cancelled);
+    }
+    return false;
+  } catch (err) {
+    toast(`中断失败：${(err as Error).message}`, 'error');
+    workspaceSync.cancelling = false;
+    return false;
+  }
+}
+
+export function openLatestTraceHtml(): void {
+  const target = workspaceSync.latestTraceHtml;
+  if (!target) {
+    toast('当前还没有可打开的本地模型回放页');
     return;
   }
-  if (act.focus_time !== null && act.focus_time >= 0) {
-    seekTo(act.focus_time);
+  void window.kikusub?.openPath(target);
+}
+
+/** 仅开发/无窗口视觉回归用：注入确定性驾驶舱态（不触碰产品轮询逻辑）。 */
+export function applyDevAgentCockpit(seed: {
+  sensitive?: boolean;
+  activeScope?: ActiveScope | null;
+  activeJob?: ActiveJobTelemetry | null;
+  activeLocalBatch?: ActiveLocalBatchTelemetry | null;
+  timeline?: AgentTimelineEntry[];
+  drawerOpen?: boolean;
+  latestTraceHtml?: string;
+}): void {
+  devOverride = true;
+  if (typeof seed.sensitive === 'boolean') {
+    workspaceSync.sensitive = seed.sensitive;
+    workspaceSync.mode = seed.sensitive ? 'sensitive' : 'standard';
   }
+  workspaceSync.activeScope = seed.activeScope ?? null;
+  workspaceSync.activeLocalBatch = seed.activeLocalBatch ?? null;
+  workspaceSync.activeJob = seed.activeJob ?? seed.activeLocalBatch ?? null;
+  workspaceSync.timeline = Array.isArray(seed.timeline) ? [...seed.timeline] : [];
+  workspaceSync.activity = workspaceSync.timeline.length
+    ? workspaceSync.timeline[workspaceSync.timeline.length - 1]
+    : null;
+  workspaceSync.activityVisible = true;
+  workspaceSync.drawerOpen = Boolean(seed.drawerOpen);
+  workspaceSync.latestTraceHtml = seed.latestTraceHtml ?? '';
 }
 
 export function startWorkspaceSync(): void {
@@ -291,10 +472,9 @@ export function startWorkspaceSync(): void {
 
 export function stopWorkspaceSync(): void {
   if (timer !== undefined) window.clearInterval(timer);
-  if (hideTimer !== undefined) window.clearTimeout(hideTimer);
   timer = undefined;
-  hideTimer = undefined;
   started = false;
+  devOverride = false;
   seenRevs = null;
   seenMediaId = null;
   seenActivityAt = 0;

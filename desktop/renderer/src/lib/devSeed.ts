@@ -9,9 +9,22 @@
  * 打包后 `getDevSeed()` 恒为 null，不会调用这里。
  */
 
-import { api, type ChapterMark, type Cue, type JobSnapshot, type ReportData, type ReviewSource, type TtsVoiceInfo } from './api';
+import {
+  api,
+  type ActiveJobTelemetry,
+  type ActiveLocalBatchTelemetry,
+  type ActiveScope,
+  type AgentTimelineEntry,
+  type ChapterMark,
+  type Cue,
+  type JobSnapshot,
+  type ReportData,
+  type ReviewSource,
+  type TtsVoiceInfo,
+} from './api';
 import { loadChapters } from './chapters.svelte';
 import { transcribeTask } from './transcribeTask.svelte';
+import { applyDevAgentCockpit } from './workspaceSync.svelte';
 import {
   app,
   loadTranslations,
@@ -82,6 +95,16 @@ export async function applyDevSeed(seed: {
     system?: string[];
     custom?: { name: string; duration?: number }[];
   } | null;
+  /** 仅开发截图 / 无窗口视觉验收用：注入 Agent 驾驶舱（活跃作用域 + 批处理遥测 + 时间线 + 抽屉展开态）。 */
+  agentCockpit?: {
+    sensitive?: boolean;
+    activeScope?: ActiveScope | null;
+    activeJob?: ActiveJobTelemetry | null;
+    activeLocalBatch?: ActiveLocalBatchTelemetry | null;
+    timeline?: AgentTimelineEntry[];
+    drawerOpen?: boolean;
+    latestTraceHtml?: string;
+  } | null;
 }) {
   if (!seed?.mediaPath) return;
   try {
@@ -115,6 +138,9 @@ export async function applyDevSeed(seed: {
       qa.payload = seed.qa;
       qa.open = seed.qaOpen !== false;
       if (qa.open) app.inspectorTab = 'qa';
+    }
+    if (seed.agentCockpit) {
+      applyDevAgentCockpit(seed.agentCockpit);
     }
     if (seed.secondOpinion) {
       // 动态 import：store 不能静态依赖 secondOpinion（后者反过来依赖 store）。

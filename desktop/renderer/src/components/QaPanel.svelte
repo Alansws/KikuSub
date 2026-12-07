@@ -284,6 +284,11 @@
       void refreshHandoff();
     }
   });
+  $effect(() => {
+    if (handoff.openTrigger > 0) {
+      setSource('handoff');
+    }
+  });
   const timelineCount = $derived(
     timelineQaCounts(
       timelineQaIssues(app.cues, { fps: app.media?.video_fps }),

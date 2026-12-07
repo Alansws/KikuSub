@@ -1,18 +1,21 @@
 <script lang="ts">
   /**
-   * 底栏：24px，只读状态。
+   * 底栏：24px，只读状态 + 轻量可展开 Agent 进度胶囊。
    *
-   * 设计约束（DESIGN.md / HIG `windows.md › Desktop (macOS)`）：底栏不放关键动作。
-   * 这里只有「引擎是否就绪 / 这份稿有多大 / 这一屏的静态规格 / 任务进度 /
-   * 草稿时间 / 质检计数」——全部是读数。暂存、导出、切换都各有自己的位置。
+   * 设计约束（DESIGN.md / HIG `windows.md › Desktop (macOS)`）：底栏不放关键破坏动作。
+   * 这里呈现「引擎是否就绪 / 这份稿有多大 / 这一屏的静态规格 / Agent 实时进度胶囊 /
+   * 草稿时间 / 质检计数」；点击 Agent 胶囊可展开/收起可折叠监视抽屉。
    */
   import Icon from './Icon.svelte';
   import DraftDock from './DraftDock.svelte';
   import { app, qa, toggleQaPanel } from '../lib/store.svelte';
   import { mediaResolution } from '../lib/stagePrefs';
   import {
-    focusAgentActivity,
+    agentTaskLabel,
     flushDeferredSync,
+    formatDurationShort,
+    isAgentTaskRunning,
+    toggleAgentDrawer,
     workspaceSync,
   } from '../lib/workspaceSync.svelte';
 
@@ -35,6 +38,70 @@
     if (m.video_fps && m.video_fps > 0) parts.push(`${m.video_fps.toFixed(3)} fps`);
     return parts.filter(Boolean).join(' · ');
   });
+
+  const agentRunning = $derived(isAgentTaskRunning());
+  const activeBatch = $derived(
+    workspaceSync.activeLocalBatch &&
+      (workspaceSync.activeLocalBatch.status === 'running' ||
+        workspaceSync.activeLocalBatch.status === 'cancelling')
+      ? workspaceSync.activeLocalBatch
+      : null,
+  );
+  const activeTask = $derived(activeBatch ?? (agentRunning ? workspaceSync.activeJob : null));
+  const showAgentCapsule = $derived(
+    Boolean(
+      agentRunning ||
+        workspaceSync.drawerOpen ||
+        workspaceSync.timeline.length > 0 ||
+        workspaceSync.activeScope ||
+        (workspaceSync.activity && workspaceSync.activityVisible),
+    ),
+  );
+
+  const capsuleText = $derived.by(() => {
+    const scopePrefix = workspaceSync.activeScope?.label
+      ? `[${workspaceSync.activeScope.label}] `
+      : '';
+    if (activeTask) {
+      const name = agentTaskLabel(activeTask.kind);
+      const batchPart =
+        activeBatch && activeBatch.total_batches && activeBatch.total_batches > 0
+          ? ` ${activeBatch.done_batches ?? 0}/${activeBatch.total_batches} 批`
+          : '';
+      const pctPart = ` · ${activeTask.percent}%`;
+      const eta = formatDurationShort(activeTask.eta_s);
+      const etaPart = eta ? ` · 剩 ~${eta}` : '';
+      return `${scopePrefix}${name}${batchPart}${pctPart}${etaPart}`;
+    }
+    const count = workspaceSync.timeline.length;
+    if (count > 1) {
+      const scopeSuffix = workspaceSync.activeScope?.label
+        ? ` · ${workspaceSync.activeScope.label}`
+        : '';
+      return `Agent：已完成 ${count} 项操作${scopeSuffix}`;
+    }
+    if (count === 1 && workspaceSync.activity) {
+      return `Agent：${workspaceSync.activity.label}`;
+    }
+    if (workspaceSync.activeScope?.label) {
+      return `Agent：锁定 ${workspaceSync.activeScope.label}`;
+    }
+    return workspaceSync.activity ? `Agent：${workspaceSync.activity.label}` : 'Agent 动态';
+  });
+
+  const capsuleTitle = $derived.by(() => {
+    if (activeTask) {
+      return `${activeTask.stage || capsuleText}（点击展开 Agent 监视抽屉）`;
+    }
+    if (workspaceSync.activity) {
+      return `最近操作：${workspaceSync.activity.label}（点击展开 Agent 监视抽屉，可按 ⌘Z 撤回）`;
+    }
+    return '点击展开 Agent 监视抽屉';
+  });
+
+  const showSeparateJobBadge = $derived(
+    app.job?.status === 'running' && (!activeTask || activeTask.id !== app.job.id),
+  );
 </script>
 
 <footer class="statusbar">
@@ -66,15 +133,28 @@
     >
       外部已更新 · 刷新
     </button>
-  {:else if workspaceSync.activity && workspaceSync.activityVisible}
+  {:else if showAgentCapsule}
     <button
       class="st-action activity"
-      onclick={focusAgentActivity}
-      title={`最近一次外部动态：${workspaceSync.activity.label}（可按 ⌘Z 撤回）`}
+      class:running={agentRunning}
+      class:open={workspaceSync.drawerOpen}
+      onclick={() => toggleAgentDrawer()}
+      aria-expanded={workspaceSync.drawerOpen}
+      data-testid="agent-status-capsule"
+      title={capsuleTitle}
     >
-      <i class="act-dot" aria-hidden="true"></i>
-      <span class="act-text">Agent：{workspaceSync.activity.label}</span>
-      <span class="act-undo">⌘Z 可撤回</span>
+      <i class="act-dot" class:live={agentRunning} aria-hidden="true"></i>
+      <span class="act-text">{capsuleText}</span>
+      {#if !activeTask && workspaceSync.activity}
+        <span class="act-undo">⌘Z</span>
+      {/if}
+      {#if activeTask}
+        <span
+          class="act-progress"
+          style:width={`${Math.max(4, Math.min(100, activeTask.percent))}%`}
+          aria-hidden="true"
+        ></span>
+      {/if}
     </button>
   {/if}
 
@@ -82,7 +162,7 @@
     <DraftDock />
     <span class="sb-sep" aria-hidden="true"></span>
   {/if}
-  {#if app.job?.status === 'running'}
+  {#if showSeparateJobBadge && app.job}
     <span class="st-item" title="后台任务进度">
       {app.job.kind === 'proxy' ? '压制代理' : app.job.kind === 'export' ? '导出成片' : '转写'}
       {app.job.percent}%
@@ -161,18 +241,20 @@
     border: 1px solid color-mix(in srgb, var(--warn) 28%, transparent);
   }
   .st-action {
+    position: relative;
+    overflow: hidden;
     appearance: none;
     border: 1px solid transparent;
     background: transparent;
     font: inherit;
     font-size: 11px;
     height: 18px;
-    padding: 0 7px;
+    padding: 0 8px;
     border-radius: var(--rad-pill);
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    max-width: 280px;
+    max-width: 360px;
     cursor: pointer;
   }
   .st-action.warn {
@@ -188,8 +270,9 @@
     color: var(--accent-text);
     border-color: var(--accent-line);
   }
-  .st-action.activity:hover {
-    background: color-mix(in srgb, var(--accent-ui) 15%, transparent);
+  .st-action.activity:hover,
+  .st-action.activity.open {
+    background: color-mix(in srgb, var(--accent-ui) 16%, transparent);
   }
   .act-dot {
     width: 5px;
@@ -197,6 +280,9 @@
     border-radius: 50%;
     background: var(--accent);
     flex: 0 0 5px;
+  }
+  .act-dot.live {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent);
   }
   .act-text {
     overflow: hidden;
@@ -207,6 +293,15 @@
     color: var(--text-3);
     font-size: 10px;
     flex: 0 0 auto;
+  }
+  .act-progress {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 2px;
+    background: var(--accent);
+    transition: width 240ms var(--ease);
+    pointer-events: none;
   }
   .qa {
     appearance: none;

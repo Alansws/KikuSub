@@ -4,6 +4,7 @@
   import Sidebar from './components/Sidebar.svelte';
   import Toolbar from './components/Toolbar.svelte';
   import StatusBar from './components/StatusBar.svelte';
+  import AgentMonitorDrawer from './components/AgentMonitorDrawer.svelte';
   import Inspector from './components/Inspector.svelte';
   import QaPanel from './components/QaPanel.svelte';
   import ArbitrationDialog from './components/ArbitrationDialog.svelte';
@@ -804,6 +805,7 @@
         {/if}
       </div>
 
+      <AgentMonitorDrawer />
       <StatusBar {engine} />
     </div>
   </div>
