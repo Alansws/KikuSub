@@ -301,6 +301,42 @@ def _tc(seconds: float) -> str:
     return f"{minutes:02d}:{secs:02d}"
 
 
+def _fmt_dur(seconds: float | None) -> str:
+    if seconds is None:
+        return ""
+    try:
+        s = int(round(max(0.0, float(seconds))))
+    except (TypeError, ValueError):
+        return ""
+    if s < 60:
+        return f"{s}s"
+    m, rem = divmod(s, 60)
+    if m < 60:
+        return f"{m}m{rem:02d}s" if rem else f"{m}m"
+    h, rm = divmod(m, 60)
+    return f"{h}h{rm:02d}m"
+
+
+def _range_with_tc(start: float | None, end: float | None) -> dict:
+    start_tc = _tc(start) if start is not None else None
+    end_tc = _tc(end) if end is not None else None
+    if start_tc and end_tc:
+        range_tc = f"{start_tc}–{end_tc}"
+    elif start_tc:
+        range_tc = f"{start_tc}–"
+    elif end_tc:
+        range_tc = f"00:00–{end_tc}"
+    else:
+        range_tc = ""
+    return {
+        "start": round(float(start), 3) if start is not None else None,
+        "end": round(float(end), 3) if end is not None else None,
+        "start_tc": start_tc,
+        "end_tc": end_tc,
+        "range_tc": range_tc,
+    }
+
+
 def parse_timecode(raw: str) -> float:
     """解析秒数或 MM:SS(.mmm) / HH:MM:SS(.mmm)（兼容 SRT 逗号毫秒）。"""
     text = str(raw or "").strip().rstrip("sS").replace(",", ".")
@@ -597,6 +633,8 @@ def cmd_cues(client: Client, args) -> dict:
             "i": index,
             "start": cue.get("start"),
             "end": cue.get("end"),
+            "start_tc": _tc(cue.get("start") or 0.0),
+            "end_tc": _tc(cue.get("end") or 0.0),
             "raw_dbfs": (metrics.get(index) or {}).get("raw_dbfs"),
             "vocals_dbfs": (metrics.get(index) or {}).get("vocals_dbfs"),
         }
@@ -899,6 +937,28 @@ def _current_engine_key(session: dict) -> str:
     return "whisper"
 
 
+def _format_job_progress_line(state: dict, *, fallback_elapsed: float = 0.0) -> str:
+    pct = state.get("percent")
+    stage = str(state.get("stage") or "").strip() or "处理中…"
+    prefix = f"… [{int(pct)}%] " if pct is not None and int(pct) > 0 else "… "
+    parts = [f"{prefix}{stage}"]
+    rate_label = str(state.get("rate_label") or "").strip()
+    if rate_label:
+        parts.append(rate_label)
+    elapsed_val = state.get("elapsed_s")
+    if elapsed_val is None:
+        elapsed_val = state.get("elapsed")
+    if elapsed_val is None or float(elapsed_val or 0.0) <= 0.0:
+        elapsed_val = fallback_elapsed
+    elapsed_str = _fmt_dur(elapsed_val)
+    if elapsed_str and float(elapsed_val or 0.0) >= 1.0:
+        parts.append(f"已用 {elapsed_str}")
+    eta_val = state.get("eta_s")
+    if isinstance(eta_val, (int, float)) and float(eta_val) > 0.0:
+        parts.append(f"预计还剩 {_fmt_dur(eta_val)}")
+    return " · ".join(parts)
+
+
 def _poll_job(
     client: Client,
     job_id: str,
@@ -910,17 +970,27 @@ def _poll_job(
 ) -> dict:
     started = time.time()
     last_stage = ""
+    last_pct = -1
+    last_print_at = 0.0
     while True:
-        if time.time() - started > float(timeout):
+        now = time.time()
+        if now - started > float(timeout):
             raise CliError(f"{action_name}超时（{timeout:.0f}s），任务仍在跑：{job_id}", EXIT_JOB_FAILED)
         state = client.get(f"/api/jobs/{job_id}", timeout=15)
         status = state.get("status")
         stage = str(state.get("stage") or "")
-        if stage and stage != last_stage and not quiet:
-            pct = state.get("percent")
-            prefix = f"… [{pct}%] " if pct is not None and pct > 0 else "… "
-            print(f"{prefix}{stage}", file=sys.stderr)
+        pct = int(state.get("percent") or 0)
+        should_print = bool(stage) and (
+            stage != last_stage
+            or pct != last_pct
+            or (now - last_print_at >= 10.0)
+        )
+        if should_print and not quiet:
+            line = _format_job_progress_line(state, fallback_elapsed=now - started)
+            print(line, file=sys.stderr, flush=True)
             last_stage = stage
+            last_pct = pct
+            last_print_at = now
         if status in {"done", "error", "cancelled"}:
             break
         time.sleep(poll_interval)
@@ -1127,6 +1197,8 @@ def cmd_retry(client: Client, args) -> dict:
             {
                 "start": c.get("start"),
                 "end": c.get("end"),
+                "start_tc": _tc(c.get("start") or 0.0),
+                "end_tc": _tc(c.get("end") or 0.0),
                 "char_count": _redact_text_meta(c.get("text")),
             }
             for c in raw_cues
@@ -1136,16 +1208,22 @@ def cmd_retry(client: Client, args) -> dict:
             {
                 "start": c.get("start"),
                 "end": c.get("end"),
+                "start_tc": _tc(c.get("start") or 0.0),
+                "end_tc": _tc(c.get("end") or 0.0),
                 "text": str(c.get("text") or ""),
             }
             for c in raw_cues
         ]
 
+    rng_info = _range_with_tc(s0, s1)
     payload: dict = {
         "applied": apply_write,
         "apply_mode": apply_mode,
         "engine": result.get("engine") or engine,
-        "range": {"start": s0, "end": s1},
+        "range": rng_info,
+        "start_tc": rng_info["start_tc"],
+        "end_tc": rng_info["end_tc"],
+        "range_tc": rng_info["range_tc"],
         "separate": args.separate or None,
         "whole_clip": bool(args.whole_clip),
         "cue_count": len(raw_cues),
@@ -1937,6 +2015,8 @@ def cmd_probe(client: Client, args) -> dict:
                 "i": c.get("i"),
                 "start": c.get("start"),
                 "end": c.get("end"),
+                "start_tc": _tc(c.get("start") or 0.0),
+                "end_tc": _tc(c.get("end") or 0.0),
                 "char_count": _redact_text_meta(c.get("text")),
             }
             for c in (metrics.get("cues") or [])
@@ -1946,6 +2026,18 @@ def cmd_probe(client: Client, args) -> dict:
             "mode": "sensitive",
             "redacted": True,
             "cues": safe_cues,
+        }
+    else:
+        metrics = {
+            **metrics,
+            "cues": [
+                {
+                    **c,
+                    "start_tc": _tc(c.get("start") or 0.0),
+                    "end_tc": _tc(c.get("end") or 0.0),
+                }
+                for c in (metrics.get("cues") or [])
+            ],
         }
 
     exports: dict = {}
@@ -2013,7 +2105,17 @@ def cmd_probe(client: Client, args) -> dict:
                 except CliError as exc:
                     exports["vocals_error"] = str(exc)
 
-    payload = {**metrics, "exports": exports}
+    probe_rng = _range_with_tc(
+        float(metrics.get("from", s0)),
+        float(metrics.get("to", s1)),
+    )
+    payload = {
+        **metrics,
+        "from_tc": probe_rng["start_tc"],
+        "to_tc": probe_rng["end_tc"],
+        "range_tc": probe_rng["range_tc"],
+        "exports": exports,
+    }
     if args.json:
         _json_out(payload)
         return payload
@@ -3068,6 +3170,32 @@ def cmd_transcribe(client: Client, args) -> dict:
     if not job_id:
         raise CliError("服务端没有返回任务 id")
 
+    rng_info = _range_with_tc(start, end) if (start is not None or end is not None) else None
+    if bool(getattr(args, "run_async", False)):
+        async_payload: dict = {
+            "job_id": job_id,
+            "status": job.get("status") or "queued",
+            "kind": kind,
+            "engine": engine,
+            "dual": bool(dual_engine),
+            "apply": apply_mode,
+            "format": body["output_format"],
+            "separate": args.separate or None,
+            "range": rng_info,
+            "start_tc": rng_info["start_tc"] if rng_info else None,
+            "end_tc": rng_info["end_tc"] if rng_info else None,
+            "range_tc": rng_info["range_tc"] if rng_info else "",
+            "next_cmd": f"kikusub job wait {job_id} --json",
+        }
+        if dual_engine:
+            async_payload["secondary_engine"] = dual_engine
+        if args.json:
+            _json_out(async_payload)
+            return async_payload
+        print(f"已提交后台任务  {job_id}  ·  {kind} ({engine}{(' + ' + dual_engine) if dual_engine else ''})")
+        print(f"等待完成：{async_payload['next_cmd']}")
+        return async_payload
+
     state = _poll_job(
         client,
         job_id,
@@ -3096,7 +3224,10 @@ def cmd_transcribe(client: Client, args) -> dict:
         "format": body["output_format"],
         "separate": args.separate or None,
         "preset": str(args.preset or "").strip() or None,
-        "range": {"start": start, "end": end} if (start is not None or end is not None) else None,
+        "range": rng_info,
+        "start_tc": rng_info["start_tc"] if rng_info else None,
+        "end_tc": rng_info["end_tc"] if rng_info else None,
+        "range_tc": rng_info["range_tc"] if rng_info else "",
         "cue_count": cue_count,
         "char_count": result.get("char_count"),
         "pending_qa": result.get("pending_qa", 0),
@@ -3154,6 +3285,111 @@ def cmd_transcribe(client: Client, args) -> dict:
     if payload.get("summary"):
         print(f"摘要    {payload['summary']}")
     return payload
+
+
+def cmd_job(client: Client, args) -> dict:
+    """查看、阻塞等待或取消后台重任务（替代多路 sleep 轮询）。"""
+    action = str(getattr(args, "job_action", "") or "").strip()
+    job_id = str(getattr(args, "job_id", "") or "").strip()
+
+    if action == "status":
+        if job_id:
+            snap = client.get(f"/api/jobs/{job_id}", timeout=15)
+            payload = {
+                "job": {k: v for k, v in snap.items() if k != "result"},
+                "has_result": snap.get("result") is not None,
+            }
+        else:
+            active_res = client.get("/api/jobs", timeout=15)
+            ws = client.get("/api/workspace/status", timeout=15)
+            active = active_res.get("active")
+            payload = {
+                "active_job": {k: v for k, v in active.items() if k != "result"}
+                if isinstance(active, dict)
+                else None,
+                "active_local_batch": ws.get("active_local_batch"),
+                "active_scope": ws.get("active_scope"),
+            }
+        if args.json:
+            _json_out(payload)
+            return payload
+        cur = payload.get("job") or payload.get("active_job") or payload.get("active_local_batch")
+        if not cur:
+            print("当前没有正在运行的后台任务")
+            return payload
+        print(
+            f"任务 {cur.get('id', '—')}  ·  {cur.get('kind', '—')}  ·  {cur.get('status', '—')}  ·  "
+            f"{_format_job_progress_line(cur)}"
+        )
+        return payload
+
+    if action == "wait":
+        if not job_id:
+            active_res = client.get("/api/jobs", timeout=15)
+            active = active_res.get("active")
+            if not isinstance(active, dict) or not active.get("id"):
+                raise CliError("当前没有正在运行的后台任务；请指定 <job_id>")
+            job_id = str(active["id"])
+        state = _poll_job(
+            client,
+            job_id,
+            timeout=float(getattr(args, "timeout", JOB_TIMEOUT)),
+            quiet=bool(getattr(args, "quiet", False)),
+            action_name="后台任务",
+            poll_interval=max(0.2, float(getattr(args, "interval", 0.5))),
+        )
+        result = state.get("result") if isinstance(state.get("result"), dict) else {}
+        sensitive = client.is_sensitive()
+        summary_result = {
+            k: v
+            for k, v in result.items()
+            if k not in {"cues", "texts", "srt_text"}
+        }
+        payload = {
+            "job_id": job_id,
+            "kind": state.get("kind"),
+            "status": state.get("status") or "done",
+            "percent": state.get("percent", 100),
+            "stage": state.get("stage", ""),
+            "elapsed_s": state.get("elapsed_s", state.get("elapsed", 0.0)),
+            "cue_count": result.get("cue_count"),
+            "result": summary_result,
+        }
+        if sensitive:
+            payload["mode"] = "sensitive"
+            payload["redacted"] = True
+        if args.json:
+            _json_out(payload)
+            return payload
+        print(
+            f"任务完成  {job_id}  ·  {payload.get('kind') or 'job'}  ·  "
+            f"耗时 {_fmt_dur(payload.get('elapsed_s')) or '0s'}"
+            + (f"  ·  {payload['cue_count']} 条" if payload.get("cue_count") is not None else "")
+        )
+        return payload
+
+    if action == "cancel":
+        if not job_id:
+            active_res = client.get("/api/jobs", timeout=15)
+            active = active_res.get("active")
+            if isinstance(active, dict) and active.get("id"):
+                job_id = str(active["id"])
+            else:
+                res = client.post("/api/ai/local-batch/cancel", {}, timeout=15)
+                if args.json:
+                    _json_out(res)
+                    return res
+                print("已发送本地批处理停止指令" if res.get("cancelled") else "当前没有正在运行的任务")
+                return res
+        res = client.delete(f"/api/jobs/{job_id}", timeout=15)
+        payload = {"job_id": job_id, "cancelled": bool(res.get("cancelled"))}
+        if args.json:
+            _json_out(payload)
+            return payload
+        print(f"已发送取消指令：{job_id}" if payload["cancelled"] else f"任务 {job_id} 已结束或不可取消")
+        return payload
+
+    raise CliError(f"未知的 job 子命令：{action}")
 
 
 def cmd_chapters(client: Client, args) -> dict:
@@ -3419,10 +3655,14 @@ def cmd_export(client: Client, args) -> dict:
 
     start = float(args.start) if getattr(args, "start", None) is not None else None
     end = float(args.end) if getattr(args, "end", None) is not None else None
+    chapter_arg = str(getattr(args, "chapter", "") or "").strip()
+    if chapter_arg and (start is None and end is None):
+        start, end, _ = _resolve_cli_chapter_window(client, chapter_arg)
     if start is not None and start < 0:
         raise CliError(f"起始时间不能为负：{start}")
     if start is not None and end is not None and end <= start:
         raise CliError(f"时间窗不合法：--to ({end}) 必须大于 --from ({start})")
+    export_rng = _range_with_tc(start, end) if (start is not None or end is not None) else None
 
     if action == "srt":
         sensitive = client.is_sensitive()
@@ -3447,6 +3687,10 @@ def cmd_export(client: Client, args) -> dict:
             "track": data.get("track") or track,
             "lang": data.get("lang") or lang,
             "clip": data.get("clip"),
+            "range": export_rng,
+            "start_tc": export_rng["start_tc"] if export_rng else None,
+            "end_tc": export_rng["end_tc"] if export_rng else None,
+            "range_tc": export_rng["range_tc"] if export_rng else "",
             "skipped": data.get("skipped", 0),
             "char_count": len(str(data.get("text") or "")),
         }
@@ -3543,6 +3787,10 @@ def cmd_export(client: Client, args) -> dict:
             "mode": body["mode"],
             "track": track,
             "lang": lang,
+            "range": export_rng,
+            "start_tc": export_rng["start_tc"] if export_rng else None,
+            "end_tc": export_rng["end_tc"] if export_rng else None,
+            "range_tc": export_rng["range_tc"] if export_rng else "",
             "preset": body["preset"],
             "resolution": body["resolution"],
             "codec": body["codec"],
@@ -3619,9 +3867,28 @@ def build_parser() -> argparse.ArgumentParser:
     transcribe_p.add_argument("--alt-review", action="store_true", help="结果写入双引擎复核第二列（不覆盖主稿）")
     transcribe_p.add_argument("--save-beside", action="store_true", help="将字幕落盘在原媒体同目录")
     transcribe_p.add_argument("--label", default="", help="写入历史检查点说明")
+    transcribe_p.add_argument("--async", dest="run_async", action="store_true", help="提交任务后立即返回 job_id，配合 `kikusub job wait` 等待")
     transcribe_p.add_argument("--quiet", action="store_true", help="静默，不向 stderr 打印实时进度")
     transcribe_p.add_argument("--timeout", type=float, default=JOB_TIMEOUT, help="等待秒数")
     transcribe_p.set_defaults(func=cmd_transcribe)
+
+    job_p = sub.add_parser("job", parents=[child], help="查看、等待或取消后台长任务（严禁多路 sleep 轮询）")
+    job_sub = job_p.add_subparsers(dest="job_action", required=True)
+
+    job_st = job_sub.add_parser("status", parents=[child], help="查看当前活跃任务或指定 job_id 的实时状态与 ETA")
+    job_st.add_argument("job_id", nargs="?", default="", help="可选：任务 ID（省略则查当前活跃任务）")
+    job_st.set_defaults(func=cmd_job)
+
+    job_wait = job_sub.add_parser("wait", parents=[child], help="单路阻塞等待任务完成并在 stderr 持续输出速率与 ETA")
+    job_wait.add_argument("job_id", nargs="?", default="", help="可选：任务 ID（省略则等待当前活跃任务）")
+    job_wait.add_argument("--timeout", type=float, default=JOB_TIMEOUT, help="最长等待秒数")
+    job_wait.add_argument("--interval", type=float, default=0.5, help="轮询间隔秒数（默认 0.5）")
+    job_wait.add_argument("--quiet", action="store_true", help="静默，不向 stderr 打印实时进度")
+    job_wait.set_defaults(func=cmd_job)
+
+    job_cancel = job_sub.add_parser("cancel", parents=[child], help="安全取消指定或当前活跃任务")
+    job_cancel.add_argument("job_id", nargs="?", default="", help="可选：任务 ID（省略则取消当前活跃任务）")
+    job_cancel.set_defaults(func=cmd_job)
 
     project = sub.add_parser("project", parents=[child], help="工程概览")
     project.set_defaults(func=cmd_project)
@@ -4088,6 +4355,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="导出轨道：source（原文）/ target（译文）/ both（双语）",
     )
     exp_srt.add_argument("--lang", default="", help="译文语种（track=target|both 必填，如 zh-Hans）")
+    exp_srt.add_argument("--chapter", default="", help="按章节名或 ID 导出片段字幕")
     exp_srt.add_argument("--from", dest="start", type=parse_timecode, default=None, help="片段起始时间（秒或 MM:SS）")
     exp_srt.add_argument("--to", dest="end", type=parse_timecode, default=None, help="片段结束时间（秒或 MM:SS）")
     exp_srt.add_argument("--clip-label", default="", help="片段文件名标签")
@@ -4140,6 +4408,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="balanced",
         help="CPU 控核性能档位（默认 balanced）",
     )
+    exp_vid.add_argument("--chapter", default="", help="按章节名或 ID 导出片段成片")
     exp_vid.add_argument("--from", dest="start", type=parse_timecode, default=None, help="片段起始时间（秒或 MM:SS）")
     exp_vid.add_argument("--to", dest="end", type=parse_timecode, default=None, help="片段结束时间（秒或 MM:SS）")
     exp_vid.add_argument("--clip-label", default="", help="片段文件名标签")
@@ -4159,7 +4428,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         client = connect(args.runtime)
         cmd_name = str(getattr(args, "command", "") or "")
-        for sub_attr in ("local_llm_action", "handoff_action", "relay_action", "chapters_action", "glossary_action", "export_action"):
+        for sub_attr in ("job_action", "scope_action", "local_llm_action", "handoff_action", "relay_action", "chapters_action", "glossary_action", "export_action"):
             sub_val = getattr(args, sub_attr, None)
             if sub_val:
                 cmd_name = f"{cmd_name}.{sub_val}" if cmd_name else str(sub_val)
