@@ -1,40 +1,38 @@
 <script lang="ts">
   /**
-   * 右侧检查器的「当前条目」页：显示模式行、译文轨信息、稿纸卡（原文 / 译文编辑）、
-   * 操作行（试听原声 / TTS 朗读 / 聚焦 / 复制 / 删除 / 更新此行）、字幕剪贴板。
+   * 右侧检查器的「当前条目」页（Phase 4 重构版）：
    *
-   * 2026-11-21 从 Inspector.svelte 抽出来（Step 3）：那一个文件已经 2200 行，而
-   * 「当前条目」是核对期间真正一直要用的那一块，改它的排版不该先读完整份检查器。
-   *
-   * TTS 只有一个图标按钮 + 音色下拉常驻在操作行里（`TtsControls`）；语速、上传 /
-   * 截取 / 音色库 / 管理收进它自己按需展开的面板——原来的底部「TTS 对照」大卡片
-   * 在标准窗口高度下会被底部保存栏截断，用户得滚动才看得见。
-   *
-   * 2026-11-25（Step 4.2.1）：显示模式行与「#1 单句编辑」之间的整轨读数与三个裸链接
-   * 压成一条单行的 `TrackBar`（读在左、入口在右、删除进菜单），下方用一条发丝线
-   * 把「整轨」与「这一句」分开。整轨逻辑全在那个组件里，这里只剩显示模式与单句编辑。
+   * 1. 顶部 32px 单行轨控条：`[ 原文 | 译文 | 双语 ]` + `TrackBar`（隐藏单轨 `zh-Hans`，
+   *    全同步时静默，仅在待译/原文已改时显轻胶囊，其余收进 `⋯` 菜单）；
+   * 2. 当前句编辑卡片：点击时间码或「微调」可展开起止 ±0.1s / 设为播放头 / 贴齐邻句；
+   *    原文/译文角标实时展示字数与 CPS，检测到 `\n` 自动浮现「合为单行」；
+   *    常态隐藏大号灰掉的「更新此行」按钮，仅 dirty 时浮现轻量「保存 ⌘↵ / 还原」条；
+   * 3. 单行高频操作栏：试听 / 聚焦 / 切分 / 复制 / 删除 + 轻量 TTS 朗读控件；
+   * 4. 底部纠偏助手默认收折为 36px 紧凑条，有 B 版差异或 AI 判定记录时自动展开。
    */
   import { onMount, tick } from 'svelte';
   import Icon from '../Icon.svelte';
   import { MacButton, SegmentedControl, type SegmentOption } from '../ui';
   import ReviewAssistant from './ReviewAssistant.svelte';
+  import TtsControls from './TtsControls.svelte';
+  import TrackBar from './TrackBar.svelte';
   import {
     acceptCueTranslation,
     clearCueTranslate,
     cueTranslate,
     requestCueTranslation,
   } from '../../lib/cueTranslate.svelte';
-  import TtsControls from './TtsControls.svelte';
-  import TrackBar from './TrackBar.svelte';
   import {
     app,
+    applyCueTimes,
     deleteCue,
     focusRange,
     isTranslationStale,
     play,
     previewRange,
-    setTrackLang,
     setTrackMode,
+    splitCueAt,
+    toast,
     translationAt,
     updateCue,
     updateTranslation,
@@ -46,13 +44,25 @@
     pasteCueAtPlayhead,
   } from '../../lib/cueClipboard.svelte';
   import { clipSummary } from '../../lib/cueClip';
-  import { tc } from '../../lib/time';
+  import { alignCueEnd, alignCueStart } from '../../lib/cueEdit';
+  import {
+    cueInlineMetrics,
+    nudgeCueEnd,
+    nudgeCueStart,
+    snapCueEndToNext,
+    snapCueStartToPrev,
+    trackLangLabel,
+  } from '../../lib/cueTimeNudge';
+  import { flattenNewlines } from '../../lib/punctuation';
+  import { chooseSplitTime } from '../../lib/timelineQa';
+  import { tc, tcShort } from '../../lib/time';
   import { comboOf, formatCombo } from '../../lib/shortcuts.svelte';
   import { registerCueDraftCommit } from '../../lib/cueDraftCommit';
 
   const cue = $derived(app.cues[play.selected] ?? null);
-  const trackLangs = $derived(Object.keys(app.translations).sort());
+  const cueDuration = $derived(cue ? Math.max(0, cue.end - cue.start) : 0);
   const hasTrack = $derived(Boolean(app.translations[app.trackLang]));
+  const langName = $derived(trackLangLabel(app.trackLang));
   const trackModeOptions = $derived<SegmentOption[]>([
     { value: 'source', label: '原文' },
     {
@@ -72,17 +82,23 @@
   let draft = $state('');
   let draftTr = $state('');
   let editingIndex = $state(-1);
-  /** 非空 = 输入框里是 AI 刚填的草稿（还没采纳），提示条据此显示。 */
   let aiDraft = $state('');
   let aiModel = $state('');
-  /** 同步键：换了选中行 / 语种 / 显示模式 / 换了一版译文，才重新灌编辑框 */
   let syncKey = $state('');
+  let timeNudgeOpen = $state(false);
   let sourceEl = $state<HTMLTextAreaElement | null>(null);
   let targetEl = $state<HTMLTextAreaElement | null>(null);
 
-  // 右键「添加字幕」后把光标直接放进文本框，用户不用再点一下。
-  // 只在 nonce **变化**时聚焦：切页重挂载时如果直接读旧 nonce，
-  // 每次回到核对页都会把整段文本选中，用户按空格试听就把字幕替换成空格了。
+  const sourceDirty = $derived(Boolean(cue && app.track !== 'target' && draft !== cue.text));
+  const targetDirty = $derived(
+    Boolean(cue && app.track !== 'source' && draftTr !== translationAt(play.selected)),
+  );
+  const isDirty = $derived(sourceDirty || targetDirty);
+
+  const srcMetrics = $derived(cueInlineMetrics(draft, cueDuration));
+  const trMetrics = $derived(cueInlineMetrics(draftTr, cueDuration, app.trackLang));
+  const canSplit = $derived(Boolean(cue && chooseSplitTime(cue.start, cue.end, play.time) !== null));
+
   let seenEditNonce = play.editNonce;
   $effect(() => {
     const nonce = play.editNonce;
@@ -95,14 +111,10 @@
     });
   });
 
-  // 选中行 / 语种 / 模式 / 译文版本变化时，把文本灌进编辑框。
-  // 不用 `editingIndex` 单判：切到译文模式时同一行也要换内容。
   $effect(() => {
     const idx = play.selected;
     const c = app.cues[idx];
     if (!c) return;
-    // 撤销 / 历史跳转 / 删除 / 切割 / 合并后，cue 与译文都会重新拉取：
-    // 只用 created_at 当版本号时，⌘Z 恢复了原文、右侧编辑框却还是空白的。
     const key = `${idx}:${app.track}:${app.trackLang}:${app.cuesRevision}:${app.translationsRevision}`;
     if (key === syncKey) return;
     syncKey = key;
@@ -113,7 +125,6 @@
     aiModel = '';
   });
 
-  /** 只提交当前显示模式里真正可见的那几个框。 */
   async function commit() {
     if (!cue) return;
     const index = play.selected;
@@ -130,8 +141,6 @@
       if (targetChanged) await updateTranslation(index, nextTarget);
       return;
     }
-    // 双语：两个框都能改。必须先落原文再落译文——服务端在改译文时会用
-    // 当前原文刷新 base，顺序反了会让「原文改过了」的提示永远消不掉。
     if (sourceChanged) await updateCue(index, { text: nextSource });
     if (targetChanged) {
       await updateTranslation(index, nextTarget);
@@ -140,8 +149,14 @@
     }
   }
 
-  // 快捷键复制 / 粘贴前也要先提交文本框里的草稿；注册到共享桥，App.svelte
-  // 与检查器按钮走同一条等待逻辑。
+  function revertDraft() {
+    if (!cue) return;
+    draft = cue.text;
+    draftTr = translationAt(play.selected);
+    aiDraft = '';
+    aiModel = '';
+  }
+
   onMount(() => registerCueDraftCommit(commit));
 
   function remove() {
@@ -150,14 +165,112 @@
     play.selected = Math.max(0, play.selected - 1);
   }
 
-  /**
-   * 请本地单句模型翻这一条，结果直接填进译文输入框（可改）。
-   * 只有点「采纳」（或 ⌘↵ / 更新此行）才落轨——AI 草稿绝不留进历史。
-   */
+  async function splitCurrentCue() {
+    if (!cue) return;
+    await commit();
+    const fresh = app.cues[play.selected];
+    if (!fresh) return;
+    const cutAt = chooseSplitTime(fresh.start, fresh.end, play.time);
+    if (cutAt === null) {
+      toast('这条字幕太短（不足 0.12 秒），无法切分', 'warn');
+      return;
+    }
+    const atPlayhead =
+      play.time > fresh.start + 0.05 &&
+      play.time < fresh.end - 0.05 &&
+      Math.abs(cutAt - play.time) < 0.02;
+    await splitCueAt(play.selected, cutAt);
+    if (!atPlayhead) {
+      toast(`播放头不在本句内，已按中点 ${tc(cutAt)} 切分（⌘Z 可撤回）`);
+    }
+  }
+
+  async function applyTimeAdjust(
+    result: { ok: true; start: number; end: number } | { ok: false; reason: string },
+    label: string,
+  ) {
+    if (!result.ok) {
+      toast(result.reason, 'warn');
+      return;
+    }
+    await applyCueTimes([{ index: play.selected, start: result.start, end: result.end }], label);
+  }
+
+  async function nudgeStart(delta: number) {
+    if (!cue) return;
+    const res = nudgeCueStart(cue, delta, Number(app.media?.duration ?? 0));
+    await applyTimeAdjust(
+      res,
+      `微调第 #${play.selected + 1} 句起点（${delta > 0 ? '+' : ''}${delta.toFixed(1)}s）`,
+    );
+  }
+
+  async function nudgeEnd(delta: number) {
+    if (!cue) return;
+    const res = nudgeCueEnd(cue, delta, Number(app.media?.duration ?? 0));
+    await applyTimeAdjust(
+      res,
+      `微调第 #${play.selected + 1} 句终点（${delta > 0 ? '+' : ''}${delta.toFixed(1)}s）`,
+    );
+  }
+
+  async function setStartToPlayhead() {
+    if (!cue) return;
+    const res = alignCueStart(cue, play.time, Number(app.media?.duration ?? 0));
+    if (!res.ok) {
+      toast(res.reason, 'warn');
+      return;
+    }
+    await applyTimeAdjust(
+      { ok: true, start: res.time, end: cue.end },
+      `第 #${play.selected + 1} 句起点对齐播放头`,
+    );
+  }
+
+  async function setEndToPlayhead() {
+    if (!cue) return;
+    const res = alignCueEnd(cue, play.time, Number(app.media?.duration ?? 0));
+    if (!res.ok) {
+      toast(res.reason, 'warn');
+      return;
+    }
+    await applyTimeAdjust(
+      { ok: true, start: cue.start, end: res.time },
+      `第 #${play.selected + 1} 句终点对齐播放头`,
+    );
+  }
+
+  async function snapStartPrev() {
+    const res = snapCueStartToPrev(app.cues, play.selected);
+    await applyTimeAdjust(res, `第 #${play.selected + 1} 句起点贴齐前句`);
+  }
+
+  async function snapEndNext() {
+    const res = snapCueEndToNext(app.cues, play.selected);
+    await applyTimeAdjust(res, `第 #${play.selected + 1} 句终点贴齐后句`);
+  }
+
+  async function flattenSource() {
+    if (!cue) return;
+    const flat = flattenNewlines(draft);
+    if (!flat.newlines || flat.text === draft) return;
+    draft = flat.text;
+    await updateCue(play.selected, { text: flat.text });
+    toast('原文已合为单行（⌘Z 可撤回）');
+  }
+
+  async function flattenTarget() {
+    if (!cue) return;
+    const flat = flattenNewlines(draftTr);
+    if (!flat.newlines || flat.text === draftTr) return;
+    draftTr = flat.text;
+    await updateTranslation(play.selected, flat.text);
+    toast('译文已合为单行（⌘Z 可撤回）');
+  }
+
   async function aiTranslate() {
     const index = play.selected;
     const text = await requestCueTranslation(index, app.trackLang);
-    // 请求期间可能已经换了句：草稿只归发起时那一条，不许写进别的输入框。
     if (!text || play.selected !== index) return;
     draftTr = text;
     aiDraft = text;
@@ -178,56 +291,92 @@
     aiModel = '';
     clearCueTranslate();
   }
-
 </script>
 
+<!-- 顶部 32px 单行轨控条：左显示模式、右轨状态与操作（隐藏单轨 zh-Hans 下拉） -->
 <div class="display-row">
-    <SegmentedControl
-      class="seg"
-      options={trackModeOptions}
-      value={app.track}
-      size="sm"
-      ariaLabel="字幕显示模式"
-      onchange={(v) => setTrackMode(v as 'source' | 'target' | 'both')}
-    />
-    <div class="row-end">
-      <select
-        class="lang-sel"
-        value={app.trackLang}
-        title="译文语种"
-        onchange={(e) => setTrackLang(e.currentTarget.value)}
-      >
-        {#each trackLangs as lang (lang)}
-          <option value={lang}>{lang}</option>
-        {/each}
-        {#if !trackLangs.length}
-          <option value={app.trackLang}>{app.trackLang}</option>
-        {/if}
-      </select>
+  <SegmentedControl
+    class="seg"
+    options={trackModeOptions}
+    value={app.track}
+    size="sm"
+    ariaLabel="字幕显示模式"
+    onchange={(v) => setTrackMode(v as 'source' | 'target' | 'both')}
+  />
+  <TrackBar />
+</div>
+
+{#snippet sourceHeader()}
+  <div class="edit-label first">
+    <span>原文</span>
+    <div class="edit-metrics">
+      {#if srcMetrics.chars > 0}
+        <span
+          class="metric-pill"
+          class:warn={srcMetrics.tone === 'warn'}
+          class:error={srcMetrics.tone === 'error'}
+          title={`阅读速度 ${srcMetrics.cps.toFixed(1)} 字/秒（推荐上限 ${srcMetrics.warnLimit}，明显超速 ${srcMetrics.errorLimit}）`}
+        >
+          {srcMetrics.chars}字 · {srcMetrics.cps.toFixed(1)}字/s
+        </span>
+      {/if}
+      {#if srcMetrics.hasNewline}
+        <button
+          type="button"
+          class="flat-btn"
+          onmousedown={(e) => e.preventDefault()}
+          onclick={flattenSource}
+          title="去掉句内硬换行合并为单行（⌘Z 可撤回）"
+        >
+          合为单行
+        </button>
+      {/if}
     </div>
   </div>
-  <!-- 整轨：一行读数 + 一个入口（低频动作进 ⋯ 菜单）。 -->
-  <TrackBar />
+{/snippet}
 
-{#snippet translateHeader()}
-  <div class="edit-label">
-    <span>译文 · {app.trackLang}</span>
-    <MacButton
-      variant="ghost"
-      size="sm"
-      class="ai-btn"
-      onclick={aiTranslate}
-      disabled={cueTranslate.busy}
-      title="用本地单句模型翻这一条：只填草稿，点「采纳」才保存（可 ⌘Z 撤回）"
-    >
-      {#if cueTranslate.busy && cueTranslate.index === play.selected}
-        正在译…
-      {:else if translationAt(play.selected)}
-        AI 重译
-      {:else}
-        AI 补译
+{#snippet translateHeader(isFirst: boolean)}
+  <div class="edit-label" class:first={isFirst}>
+    <span>译文 · {langName}</span>
+    <div class="edit-metrics">
+      {#if trMetrics.chars > 0}
+        <span
+          class="metric-pill"
+          class:warn={trMetrics.tone === 'warn'}
+          class:error={trMetrics.tone === 'error'}
+          title={`译文阅读速度 ${trMetrics.cps.toFixed(1)} 字/秒（推荐上限 ${trMetrics.warnLimit}，明显超速 ${trMetrics.errorLimit}）`}
+        >
+          {trMetrics.chars}字 · {trMetrics.cps.toFixed(1)}字/s
+        </span>
       {/if}
-    </MacButton>
+      {#if trMetrics.hasNewline}
+        <button
+          type="button"
+          class="flat-btn"
+          onmousedown={(e) => e.preventDefault()}
+          onclick={flattenTarget}
+          title="去掉译文句内硬换行合并为单行（⌘Z 可撤回）"
+        >
+          合为单行
+        </button>
+      {/if}
+      <MacButton
+        variant="ghost"
+        size="sm"
+        class="ai-btn"
+        onclick={aiTranslate}
+        disabled={cueTranslate.busy}
+        title="用本地单句模型翻这一条：只填草稿，点「采纳」才保存（可 ⌘Z 撤回）"
+      >
+        {#if cueTranslate.busy && cueTranslate.index === play.selected}
+          正在译…
+        {:else if translationAt(play.selected)}
+          AI 重译
+        {:else}
+          AI 补译
+        {/if}
+      </MacButton>
+    </div>
   </div>
 {/snippet}
 
@@ -237,8 +386,18 @@
   {:else if aiDraft}
     <div class="ai-draft">
       <span class="ai-tag">AI 草稿 · 未保存{aiModel ? ` · ${aiModel}` : ''}</span>
-      <MacButton variant="ghost" size="sm" class="ai-link" onclick={acceptAiDraft} disabled={cueTranslate.busy}>采纳</MacButton>
-      <MacButton variant="ghost" size="sm" class="ai-link muted" onclick={dismissAiDraft}>收起</MacButton>
+      <MacButton
+        variant="ghost"
+        size="sm"
+        class="ai-link"
+        onclick={acceptAiDraft}
+        disabled={cueTranslate.busy}
+      >
+        采纳
+      </MacButton>
+      <MacButton variant="ghost" size="sm" class="ai-link muted" onclick={dismissAiDraft}>
+        收起
+      </MacButton>
     </div>
   {:else if isTranslationStale(play.selected)}
     <div class="edit-hint">这一条的原文改过了，译文可能需要同步</div>
@@ -247,189 +406,256 @@
   {/if}
 {/snippet}
 
-  <!-- 当前句 = --surface 浮层卡片；顶部左时间码、右句号，内部 --well 凹槽编辑框。 -->
-  <div class="cue-card">
-    {#if cue}
-      <div class="cue-tc-row">
-        <span class="cue-tc">{tc(cue.start)} → {tc(cue.end)} · {(cue.end - cue.start).toFixed(2)}s</span>
-        <b class="cue-idx">#{play.selected + 1}</b>
-      </div>
-
-      {#if app.track === 'source'}
-        <textarea
-          class="cue-text"
-          bind:this={sourceEl}
-          bind:value={draft}
-          onblur={commit}
-          onkeydown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) commit();
-          }}
-          spellcheck="false"
-          rows="2"
-        ></textarea>
-      {:else if app.track === 'target'}
-        {@render translateHeader()}
-        <textarea
-          class="cue-text sub"
-          bind:this={targetEl}
-          bind:value={draftTr}
-          onblur={commit}
-          onkeydown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) commit();
-          }}
-          spellcheck="false"
-          rows="2"
-        ></textarea>
-        {@render translateFooter()}
-      {:else}
-        <div class="edit-label">原文</div>
-        <textarea
-          class="cue-text"
-          bind:this={sourceEl}
-          bind:value={draft}
-          onblur={commit}
-          onkeydown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) commit();
-          }}
-          spellcheck="false"
-          rows="2"
-        ></textarea>
-        {@render translateHeader()}
-        <textarea
-          class="cue-text sub"
-          bind:this={targetEl}
-          bind:value={draftTr}
-          onblur={commit}
-          onkeydown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) commit();
-          }}
-          spellcheck="false"
-          rows="2"
-        ></textarea>
-        {@render translateFooter()}
-      {/if}
-    {:else}
-      <div class="cue-empty">还没有字幕。到「转写」跑一次，或在音轨上右键添加一条。</div>
-    {/if}
-  </div>
-
+<!-- 当前句卡片：可展开时间微调 + 实时字数/CPS/换行提示 + 脏态保存还原条 -->
+<div class="cue-card">
   {#if cue}
-    <!-- 两行：第一行「听」（原声 + TTS 朗读与音色），第二行「改」。 -->
-    <div class="actions">
-      <MacButton
-        variant="secondary"
-        size="md"
-        class="listen-orig"
-        onclick={() => previewRange(cue.start, cue.end)}
-        title="试听原片这一句的原声（下方的朗读是 TTS 合成，两者可对照）"
+    <div class="cue-tc-row">
+      <b class="cue-idx">#{play.selected + 1}</b>
+      <button
+        type="button"
+        class="cue-tc-btn"
+        onclick={() => (timeNudgeOpen = !timeNudgeOpen)}
+        title={`${tc(cue.start)} → ${tc(cue.end)} · ${cueDuration.toFixed(2)}s（点击展开或收起起止时间微调条）`}
+        aria-expanded={timeNudgeOpen}
       >
-        <Icon name="play" size={11} />试听原声
+        <span class="cue-tc">
+          {cue.end >= 3600 ? tc(cue.start) : tcShort(cue.start)} → {cue.end >= 3600
+            ? tc(cue.end)
+            : tcShort(cue.end)} · {cueDuration.toFixed(2)}s
+        </span>
+      </button>
+      <MacButton
+        variant="ghost"
+        size="sm"
+        active={timeNudgeOpen}
+        class="tc-toggle"
+        onclick={() => (timeNudgeOpen = !timeNudgeOpen)}
+        title="展开起止时间微调（±0.1s / 对齐播放头 / 贴齐邻句）"
+        ariaExpanded={timeNudgeOpen}
+      >
+        微调
       </MacButton>
+    </div>
+
+    {#if timeNudgeOpen}
+      <div class="tc-nudge" role="group" aria-label="起止时间微调">
+        <div class="tc-nudge-row">
+          <span class="tc-nudge-lbl">起点</span>
+          <button type="button" class="tc-chip" onclick={() => nudgeStart(-0.1)} title="起点提前 0.1 秒">−0.1s</button>
+          <button type="button" class="tc-chip" onclick={() => nudgeStart(0.1)} title="起点延后 0.1 秒">+0.1s</button>
+          <button type="button" class="tc-chip" onclick={setStartToPlayhead} title="把起点设为当前播放头位置">播放头</button>
+          <button type="button" class="tc-chip" onclick={snapStartPrev} title="把起点无缝贴齐到前一句终点">贴前句</button>
+        </div>
+        <div class="tc-nudge-row">
+          <span class="tc-nudge-lbl">终点</span>
+          <button type="button" class="tc-chip" onclick={() => nudgeEnd(-0.1)} title="终点提前 0.1 秒">−0.1s</button>
+          <button type="button" class="tc-chip" onclick={() => nudgeEnd(0.1)} title="终点延后 0.1 秒">+0.1s</button>
+          <button type="button" class="tc-chip" onclick={setEndToPlayhead} title="把终点设为当前播放头位置">播放头</button>
+          <button type="button" class="tc-chip" onclick={snapEndNext} title="把终点无缝贴齐到后一句起点">贴后句</button>
+        </div>
+      </div>
+    {/if}
+
+    {#if app.track === 'source'}
+      {@render sourceHeader()}
+      <textarea
+        class="cue-text"
+        bind:this={sourceEl}
+        bind:value={draft}
+        onblur={commit}
+        onkeydown={(e) => {
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            void commit();
+          }
+        }}
+        spellcheck="false"
+        rows="2"
+      ></textarea>
+    {:else if app.track === 'target'}
+      {@render translateHeader(true)}
+      <textarea
+        class="cue-text sub"
+        bind:this={targetEl}
+        bind:value={draftTr}
+        onblur={commit}
+        onkeydown={(e) => {
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            void commit();
+          }
+        }}
+        spellcheck="false"
+        rows="2"
+      ></textarea>
+      {@render translateFooter()}
+    {:else}
+      {@render sourceHeader()}
+      <textarea
+        class="cue-text"
+        bind:this={sourceEl}
+        bind:value={draft}
+        onblur={commit}
+        onkeydown={(e) => {
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            void commit();
+          }
+        }}
+        spellcheck="false"
+        rows="2"
+      ></textarea>
+      {@render translateHeader(false)}
+      <textarea
+        class="cue-text sub"
+        bind:this={targetEl}
+        bind:value={draftTr}
+        onblur={commit}
+        onkeydown={(e) => {
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            void commit();
+          }
+        }}
+        spellcheck="false"
+        rows="2"
+      ></textarea>
+      {@render translateFooter()}
+    {/if}
+
+    {#if isDirty && !aiDraft}
+      <div class="dirty-bar" role="status">
+        <span class="dirty-note">未保存</span>
+        <div class="dirty-acts">
+          <MacButton
+            variant="ghost"
+            size="sm"
+            class="dirty-revert"
+            onmousedown={(e) => e.preventDefault()}
+            onclick={revertDraft}
+            title="放弃未提交修改，恢复当前已保存文本"
+          >
+            还原
+          </MacButton>
+          <MacButton
+            variant="primary"
+            size="sm"
+            class="commit"
+            onmousedown={(e) => e.preventDefault()}
+            onclick={commit}
+            title="保存修改并写入历史（失焦或 ⌘↵ 也会自动保存）"
+          >
+            保存 ⌘↵
+          </MacButton>
+        </div>
+      </div>
+    {/if}
+  {:else}
+    <div class="cue-empty">还没有字幕。到「转写」跑一次，或在音轨上右键添加一条。</div>
+  {/if}
+</div>
+
+{#if cue}
+  <!-- 单行高频操作栏：试听 / 聚焦 / 切分 / 复制 / 删除 + 轻量 TTS 触发器 -->
+  <div class="cue-actions">
+    <MacButton
+      variant="secondary"
+      size="sm"
+      class="listen-orig"
+      onclick={() => previewRange(cue.start, cue.end)}
+      title="试听原片这一句的原声（右侧喇叭为 TTS 朗读）"
+    >
+      <Icon name="play" size={11} /><span>试听</span>
+    </MacButton>
+    <MacButton
+      variant="secondary"
+      size="sm"
+      class="focus-cue"
+      onclick={() => focusRange(cue.start, cue.end)}
+      title="在波形上聚焦放大这一句（69×）"
+    >
+      <Icon name="search" size={11} /><span>聚焦</span>
+    </MacButton>
+    <MacButton
+      variant="secondary"
+      size="sm"
+      class="split-cue"
+      onclick={splitCurrentCue}
+      disabled={!canSplit}
+      title="在播放头位置把本句一分为二（播放头不在本句内时按中点切分，⌘Z 可撤回）"
+    >
+      <Icon name="split" size={11} /><span>切分</span>
+    </MacButton>
+    <MacButton
+      variant="ghost"
+      size="sm"
+      icon
+      data-copy-cue
+      onclick={() => copySelectedCue()}
+      title={`复制这句的字幕文本与时长（${formatCombo(comboOf('review.copyCue'))}）`}
+      ariaLabel="复制这句字幕"
+    >
+      <Icon name="copy" size={12} />
+    </MacButton>
+    <MacButton
+      variant="destructive"
+      size="sm"
+      icon
+      onclick={remove}
+      title="删除此句"
+      ariaLabel="删除此句"
+    >
+      <Icon name="trash" size={12} />
+    </MacButton>
+    <div class="tts-slot">
       <TtsControls index={play.selected} />
     </div>
-    <div class="actions edit-row">
-      <MacButton
-        variant="secondary"
-        size="md"
-        onclick={() => focusRange(cue.start, cue.end)}
-        title="在波形上聚焦放大这一句"
-      >
-        <Icon name="search" size={11} />聚焦
-      </MacButton>
-      <MacButton
-        variant="ghost"
-        size="md"
-        icon
-        data-copy-cue
-        onclick={() => copySelectedCue()}
-        title={`复制这句的字幕文本与时长（${formatCombo(comboOf('review.copyCue'))}）；再把播放头移到目标位置粘贴`}
-        ariaLabel="复制这句字幕"
-      >
-        <Icon name="copy" size={12} />
-      </MacButton>
-      <MacButton
-        variant="destructive"
-        size="md"
-        icon
-        onclick={remove}
-        title="删除此句"
-        ariaLabel="删除此句"
-      >
-        <Icon name="trash" size={12} />
-      </MacButton>
-      <MacButton
-        variant="primary"
-        size="md"
-        class="commit"
-        onclick={commit}
-        disabled={app.track === 'source'
-          ? draft === cue.text
-          : draft === cue.text && draftTr === translationAt(play.selected)}
-      >
-        更新此行
-      </MacButton>
-    </div>
-  {/if}
+  </div>
+{/if}
 
-  {#if cueClip.value}
-    <div class="clip-strip" aria-label="字幕剪贴板">
-      <Icon name="paste" size={12} />
-      <span class="clip-text" title={cueClip.value.text}>{clipSummary(cueClip.value)}</span>
-      <MacButton
-        variant="ghost"
-        size="sm"
-        class="clip-paste"
-        data-paste-cue
-        onclick={() => pasteCueAtPlayhead()}
-        title={`在播放头新建一条（${formatCombo(comboOf('review.pasteCue'))}）`}
-      >粘贴到播放头</MacButton>
-      <MacButton
-        variant="ghost"
-        size="sm"
-        icon
-        class="clip-clear"
-        onclick={clearCueClip}
-        title="清空字幕剪贴板"
-        ariaLabel="清空字幕剪贴板"
-      >
-        <Icon name="close" size={10} />
-      </MacButton>
-    </div>
-  {/if}
+{#if cueClip.value}
+  <div class="clip-strip" aria-label="字幕剪贴板">
+    <Icon name="paste" size={12} />
+    <span class="clip-text" title={cueClip.value.text}>{clipSummary(cueClip.value)}</span>
+    <MacButton
+      variant="ghost"
+      size="sm"
+      class="clip-paste"
+      data-paste-cue
+      onclick={() => pasteCueAtPlayhead()}
+      title={`在播放头新建一条（${formatCombo(comboOf('review.pasteCue'))}）`}
+    >
+      粘贴到播放头
+    </MacButton>
+    <MacButton
+      variant="ghost"
+      size="sm"
+      icon
+      class="clip-clear"
+      onclick={clearCueClip}
+      title="清空字幕剪贴板"
+      ariaLabel="清空字幕剪贴板"
+    >
+      <Icon name="close" size={10} />
+    </MacButton>
+  </div>
+{/if}
 
-  {#if cue}
-    <ReviewAssistant index={play.selected} text={cue.text} />
-  {/if}
+{#if cue}
+  <ReviewAssistant index={play.selected} text={cue.text} />
+{/if}
 
 <style>
+  /* 顶部 32px 单行轨控条 */
   .display-row {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
+    min-height: 32px;
     margin-top: 0;
   }
-  .row-end {
-    margin-left: auto;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-  }
-  .lang-sel {
-    height: 28px;
-    border: 1px solid var(--well-line);
-    border-radius: var(--rad-control);
-    background: var(--input-bg);
-    color: var(--ink);
-    font: inherit;
-    font-size: 12px;
-    padding: 0 7px;
-  }
-  .lang-sel:focus-visible {
-    border-color: var(--accent-ui);
-    outline: none;
-  }
-  /* 当前句 = --surface 圆角分组卡，落在 --bg-inspector 上建立景深 */
+
+  /* 当前句 = --surface 圆角分组卡 */
   .cue-card {
     margin-top: var(--sp-2);
     padding: var(--sp-2) var(--sp-3) var(--sp-3);
@@ -441,8 +667,34 @@
   .cue-tc-row {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-2);
+    gap: 6px;
+    min-width: 0;
+  }
+  .cue-idx {
+    flex: 0 0 auto;
+    font-family: var(--font-mono);
+    font-weight: 600;
+    font-size: 11px;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .cue-tc-btn {
+    flex: 1 1 auto;
+    min-width: 0;
+    appearance: none;
+    border: 0;
+    background: transparent;
+    padding: 2px var(--sp-1);
+    border-radius: 4px;
+    text-align: left;
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    transition: background var(--dur-fast) var(--ease);
+  }
+  .cue-tc-btn:hover {
+    background: var(--fill);
   }
   .cue-tc {
     font-family: var(--font-mono);
@@ -450,20 +702,121 @@
     line-height: 16px;
     color: var(--ink-2);
     font-variant-numeric: tabular-nums;
-    letter-spacing: -0.01em;
+    letter-spacing: -0.02em;
     white-space: nowrap;
   }
-  .cue-idx {
-    font-family: var(--font-mono);
-    font-weight: 500;
+  .cue-tc-row :global(.tc-toggle) {
+    flex: 0 0 auto;
+    height: 22px;
+    padding: 0 6px;
     font-size: 11px;
     color: var(--ink-3);
-    font-variant-numeric: tabular-nums;
   }
+
+  /* 可展开起止时间微调条 */
+  .tc-nudge {
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 0.5px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+  }
+  .tc-nudge-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+  .tc-nudge-lbl {
+    flex: 0 0 28px;
+    font-size: 11px;
+    color: var(--ink-3);
+    font-weight: 500;
+  }
+  .tc-chip {
+    flex: 1 1 0;
+    min-width: 0;
+    height: 22px;
+    padding: 0 var(--sp-1);
+    border: 1px solid var(--well-line);
+    border-radius: 4px;
+    background: var(--well);
+    color: var(--ink-2);
+    font: inherit;
+    font-size: 11px;
+    font-variant-numeric: tabular-nums;
+    cursor: pointer;
+    white-space: nowrap;
+    transition:
+      background var(--dur-fast) var(--ease),
+      border-color var(--dur-fast) var(--ease),
+      color var(--dur-fast) var(--ease);
+  }
+  .tc-chip:hover {
+    background: var(--well-hover);
+    border-color: var(--line);
+    color: var(--ink);
+  }
+
+  .edit-label {
+    margin: var(--sp-2) 0 0;
+    font-size: 11.5px;
+    line-height: 16px;
+    color: var(--ink-3);
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+  .edit-label.first {
+    margin-top: 6px;
+  }
+  .edit-metrics {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+  .metric-pill {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    line-height: 16px;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .metric-pill.warn {
+    color: var(--warn);
+    font-weight: 600;
+  }
+  .metric-pill.error {
+    color: var(--danger);
+    font-weight: 600;
+  }
+  .flat-btn {
+    appearance: none;
+    border: 1px solid color-mix(in srgb, var(--warn) 36%, transparent);
+    background: var(--warn-soft);
+    color: var(--warn);
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 4px;
+    font: inherit;
+    font-size: 10.5px;
+    font-weight: 500;
+    line-height: 16px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .flat-btn:hover {
+    background: color-mix(in srgb, var(--warn) 22%, transparent);
+  }
+
   .cue-text {
     display: block;
     width: 100%;
-    margin-top: 6px;
+    margin-top: var(--sp-1);
     border: 1px solid var(--well-line);
     border-radius: var(--rad-control);
     background: var(--input-bg);
@@ -477,7 +830,7 @@
     letter-spacing: 0.01em;
     color: var(--ink);
     resize: none;
-    min-height: 64px;
+    min-height: 60px;
     user-select: text;
     outline: none;
     transition:
@@ -491,34 +844,25 @@
     font-weight: 400;
     line-height: 22px;
     color: var(--ink-2);
-    min-height: 52px;
+    min-height: 50px;
   }
   .cue-text:hover {
     background: var(--input-bg-hover);
   }
-  .cue-card:focus-within .cue-text {
+  .cue-text:focus {
     background: var(--input-bg-focus);
     border-color: var(--accent-ui);
     box-shadow: 0 0 0 3px var(--accent-soft);
   }
-  .edit-label {
-    margin: var(--sp-2) 0 0;
-    font-size: 12px;
-    line-height: 16px;
-    color: var(--ink-3);
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-  }
   .edit-hint {
     margin-top: 6px;
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--warn);
   }
   .cue-card :global(.ai-btn) {
-    margin-left: auto;
-    height: 22px;
-    font-size: 11.5px;
+    height: 20px;
+    padding: 0 5px;
+    font-size: 11px;
   }
   .ai-draft {
     display: flex;
@@ -544,6 +888,35 @@
   .cue-card :global(.ai-link.muted) {
     color: var(--text-3);
   }
+
+  /* 仅 dirty 时浮现的保存 / 还原条 */
+  .dirty-bar {
+    margin-top: var(--sp-2);
+    padding-top: 6px;
+    border-top: 0.5px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+  }
+  .dirty-note {
+    font-size: 11px;
+    color: var(--accent-text);
+    font-weight: 500;
+  }
+  .dirty-acts {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+  .dirty-bar :global(.dirty-revert) {
+    color: var(--ink-3);
+    font-size: 11.5px;
+  }
+  .dirty-bar :global(.commit) {
+    font-size: 11.5px;
+  }
+
   .cue-empty {
     padding-top: var(--sp-1);
     font-size: 12.5px;
@@ -551,24 +924,29 @@
     color: var(--ink-3);
   }
 
-  .actions {
+  /* 单行高频操作栏：全员一行落在 316px 内，绝不折行 */
+  .cue-actions {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-top: var(--sp-3);
+    gap: var(--sp-1);
+    margin-top: var(--sp-2);
+    min-width: 0;
   }
-  /* 第一行「试听原声」微收内边距，确保与 朗读 / 音色 / ⚙ 同排落在 316px 内 */
-  .actions :global(.listen-orig) {
-    padding: 0 var(--sp-2);
+  .cue-actions :global(.listen-orig),
+  .cue-actions :global(.focus-cue),
+  .cue-actions :global(.split-cue) {
+    padding: 0 7px;
+    gap: var(--sp-1);
+    white-space: nowrap;
   }
-  .actions.edit-row {
-    margin-top: 6px;
+  .tts-slot {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    flex: 0 0 auto;
+    position: relative;
   }
-  .actions :global(.commit) {
-    flex: 1;
-    justify-content: center;
-  }
+
   .clip-strip {
     margin-top: var(--sp-2);
     padding: var(--sp-2) 0;

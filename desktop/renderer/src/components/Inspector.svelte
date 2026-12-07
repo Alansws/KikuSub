@@ -22,7 +22,6 @@
   import QaPanel from './QaPanel.svelte';
   import ChaptersPanel from './ChaptersPanel.svelte';
   import CuePane from './inspector/CuePane.svelte';
-  import InspectorMeta from './inspector/InspectorMeta.svelte';
   import { MacButton, SegmentedControl, type SegmentOption } from './ui';
   import {
     app,
@@ -36,6 +35,14 @@
   import { handoff, refreshHandoff } from '../lib/handoff.svelte';
   import { timelineQaIssues } from '../lib/timelineQa';
   import { dismissedSetFor, mediaDismissKey } from '../lib/timelineQaDismiss.svelte';
+
+  let qaMounted = $state(app.inspectorTab === 'qa');
+  let chaptersMounted = $state(app.inspectorTab === 'chapters');
+
+  $effect(() => {
+    if (app.inspectorTab === 'qa') qaMounted = true;
+    if (app.inspectorTab === 'chapters') chaptersMounted = true;
+  });
 
   const qaDetached = $derived(
     qa.payload?.detached === true ||
@@ -59,7 +66,7 @@
     timelineActive.filter((it) => it.severity === 'error').length,
   );
   const mustPending = $derived(qaPending + handoff.pending);
-  const qaTotalBadge = $derived(mustPending || timelineCount);
+  const qaTotalBadge = $derived(mustPending + timelineCount);
   const chaptersTotal = $derived(chapterCount());
 
   const tabOptions = $derived<SegmentOption[]>([
@@ -121,15 +128,19 @@
       <Icon name="close" size={11} />
     </MacButton>
   </div>
-  {#if app.inspectorTab === 'chapters'}
-    <ChaptersPanel />
-  {:else if app.inspectorTab === 'cue'}
-    <div class="ins-scroll">
-      <CuePane />
-      <InspectorMeta />
+  <!-- 三页签按需挂载后保活：切换页签不销毁子树，保留子页签、筛选与滚动位置。 -->
+  <div class="insp-pane ins-scroll" class:pane-hidden={app.inspectorTab !== 'cue'}>
+    <CuePane />
+  </div>
+  {#if qaMounted && !qa.floating}
+    <div class="insp-pane" class:pane-hidden={app.inspectorTab !== 'qa'}>
+      <QaPanel mode="docked" />
     </div>
-  {:else}
-    <QaPanel mode="docked" />
+  {/if}
+  {#if chaptersMounted}
+    <div class="insp-pane" class:pane-hidden={app.inspectorTab !== 'chapters'}>
+      <ChaptersPanel />
+    </div>
   {/if}
 </aside>
 
@@ -149,18 +160,21 @@
     transition: width var(--dur-panel) var(--ease), flex-basis var(--dur-panel) var(--ease),
       opacity 140ms var(--ease);
   }
-  /* 左右各 16：台词框拿到 316px，比 20 多 8px；三版对照的长句少折一行。
-     纵向 flex：让 InspectorMeta 的 `margin-top: auto` 把它钉在检查器底缘，
-     内容短的时候空白落在中间而不是底部（2026-11-26 真机反馈）。 */
-  .ins-scroll {
+  .insp-pane {
     flex: 1;
     min-width: 0;
     min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .insp-pane.pane-hidden {
+    display: none;
+  }
+  /* 左右各 16：台词框拿到 316px，比 20 多 8px；三版对照的长句少折一行。 */
+  .ins-scroll {
     overflow-y: auto;
     overflow-x: hidden;
     padding: var(--sp-3) var(--sp-4) var(--sp-4);
-    display: flex;
-    flex-direction: column;
   }
   .insp-tabs {
     flex: 0 0 44px;

@@ -14,6 +14,7 @@
   import PalettePicker from '../../components/settings/appearance/PalettePicker.svelte';
   import ReviewInteractionPrefs from '../../components/settings/appearance/ReviewInteractionPrefs.svelte';
   import TtsPrefList from '../../components/settings/appearance/TtsPrefList.svelte';
+  import TtsVoiceManager from '../../components/tts/TtsVoiceManager.svelte';
   import { app } from '../../lib/store.svelte';
   import {
     appearance,
@@ -87,9 +88,10 @@
 
   <SettingsSection
     title="朗读"
-    caption="决定核对台「朗读」默认用哪一层声音；切换后立即生效。"
+    caption="决定核对台「朗读」默认用哪一层声音，并管理克隆音色库与本地克隆模型。"
   >
     <TtsPrefList />
+    <TtsVoiceManager mode="settings" />
   </SettingsSection>
 </div>
 

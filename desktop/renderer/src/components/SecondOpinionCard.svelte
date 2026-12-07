@@ -52,7 +52,11 @@
     takeAutoArbitrationKey,
   } from '../lib/arbitration.svelte';
 
-  let { index, text }: { index: number; text: string } = $props();
+  let {
+    index,
+    text,
+    embedded = false,
+  }: { index: number; text: string; embedded?: boolean } = $props();
 
   const altText = $derived(alternativeText(index));
   const has = $derived(hasAlternative(index));
@@ -177,7 +181,7 @@
   }
 </script>
 
-<section class="second-opinion" aria-label="三版对照">
+<section class="second-opinion" class:embedded aria-label="三版对照">
   {#if !readyEngine && !has && !running}
     <!-- 未启用第二引擎：收敛为一行简洁入口 + 设置直达，消除大段灰色占位说明书 -->
     <div class="so-head so-collapsed">
@@ -408,6 +412,14 @@
     border-radius: var(--rad-card);
     background: var(--surface);
     box-shadow: var(--shadow-card);
+  }
+  .second-opinion.embedded {
+    margin-top: 0;
+    padding: var(--sp-2) var(--sp-3) var(--sp-3);
+    border-top: 0.5px solid var(--line);
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
   }
 
   .so-head {
