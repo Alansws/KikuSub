@@ -12,25 +12,27 @@
 
 | 命令 | 常用参数 | 说明 | `sensitive` 模式行为 |
 | :--- | :--- | :--- | :--- |
-| `kikusub project` | `--json` | 工程概览（媒体、条数、digest、模式、提案） | 正常返回（零正文） |
-| `kikusub status` | `--json` | 工作区版本号、活跃任务（含 `active_local_batch` 进度）、译文轨覆盖统计（`translations` 含 `missing`/`stale`）、`last_anomaly_scan`、Agent 动态、提案状态 | 正常返回（零正文） |
-| `kikusub diag` | `[--run latest\|NAME] [--list] [--anomalies] [--events]` | 面向 Agent 复盘的结构化运行诊断摘要（耗时拆解、本地 LLM 吞吐/产率、自动反模式告警） | 物理零正文，全模式可读 |
+| `kikusub project` | `--json` | 工程概览（媒体、条数、digest、模式、`active_scope`、提案） | 正常返回（零正文） |
+| `kikusub status` | `--json` | 工作区版本号、活跃任务（含 `active_job` / `active_local_batch` ETA 与速率）、`active_scope`、`agent_timeline`、`trace_html`、译文轨覆盖统计（`translations` 含 `missing`/`stale`）、`last_anomaly_scan` | 正常返回（零正文） |
+| `kikusub scope` | `{set --chapter C \| set --from T1 --to T2 [--label L] \| show \| clear}` | 锁定/查看/解除会话级活跃作用域；锁定后 `scan-gaps`/`qa`/`diff`/`cues`/`local-llm`/`handoff` 默认聚焦该章 | 正常返回（零正文） |
+| `kikusub job` | `{status [ID] \| wait [ID] [--timeout S] [--interval S] \| cancel [ID]}` | 查看、单路阻塞等待（stderr 实时输出速率与 ETA）或取消后台长任务（**严禁多路 `sleep` 轮询**） | 脱敏剥离 `cues`，零正文 |
+| `kikusub diag` | `[--run latest\|NAME] [--day] [--list] [--anomalies] [--events]` | 面向 Agent 复盘的结构化运行诊断摘要（默认按当前场次隔离，`--day` 聚合全天同片；含耗时拆解、吞吐与反模式告警） | 物理零正文，全模式可读 |
 | `kikusub mode` | `[standard\|sensitive] [--no-remember]` | 查询或切换安全模式（默认按媒体指纹记忆） | 物理隔离开关 |
 | `kikusub open` | `<media_path>` | 导入并绑定媒体（同步 GUI 切过去） | 书签备注脱敏 |
-| `kikusub transcribe` | `[--engine E] [--dual E2] [--preset P] [--param K=V]... [--separate [vad_only\|to_asr]] [--from T1 --to T2] [--apply replace\|append\|replace_range] [--alt-review] [--label L] [--timeout S]` | 发起整片/区间/双引擎/人声分离转写并跟踪进度（支持 `qwen`/`whisper`/`firered`/`parakeet`） | 仅回统计数字，零正文 |
+| `kikusub transcribe` | `[--engine E] [--dual E2] [--chapter C] [--from T1 --to T2] [--preset P] [--param K=V]... [--separate [vad_only\|to_asr]] [--apply replace\|append\|replace_range] [--async] [--alt-review] [--label L] [--timeout S]` | 发起整片/分章/双引擎转写（默认关闭 Demucs，stderr 输出实测速率与 ETA；`--async` 立即返回 `job_id` 供 `job wait` 等待；返回含 `start_tc`/`end_tc`/`range_tc`） | 仅回统计数字，零正文 |
 
 ## 2. 全片防漏、探查与重识
 
 | 命令 | 常用参数 | 说明 | `sensitive` 模式行为 |
 | :--- | :--- | :--- | :--- |
-| `kikusub scan-gaps` | `[--from T1 --to T2] [--min-gap 2.5] [--min-run 0.6] [--max-items 200] [--per-gap-limit N] [--no-vocals] [--sort score\|time]` | 高召回空洞扫描，同步返回 `large_gaps`（≥15s 长空档）与 `only_b_clusters`（第二轨独有台词簇） | 仅回时间/dBFS/VAD/条数，零正文 |
-| `kikusub qa` | `[list\|adopt\|sync\|mark\|skip] [--kind K] [--status S] [--ids ID,...] [--skip-noisy] [--include-weak] [--limit N]` | 质检待核队列读写：`adopt --skip-noisy` 一步采纳干净 B 轨补漏并过滤拟声，`sync` 同步消除已被字幕覆盖的过期 pending | 脱敏剥离正文，`redacted: true` |
-| `kikusub diff` | `[--low-sim\|--only-a\|--only-b] [--from N --to M] [--scope S] [--limit N]` | 双引擎 A/B 差异比对（按相似度升序） | 剥离 `text`/`b_text`，留 `a_index`/`b_index`/`ratio`/`a_char_count`/`b_char_count` |
-| `kikusub cues` | `[--from N --to M] [--with-b] [--no-metrics]` | 字幕表 + `raw_dbfs`/`vocals_dbfs`（查 B 对照须加 `--with-b`） | 剥离正文，留条号/时间/字数/电平 |
+| `kikusub scan-gaps` | `[--chapter C] [--from T1 --to T2] [--all] [--min-gap 2.5] [--min-run 0.6] [--max-items 200] [--per-gap-limit N] [--no-vocals] [--sort score\|time]` | 高召回空洞扫描（支持 `--chapter` 与 `active_scope` 继承），同步返回 `large_gaps`、`only_b_clusters` 与 `recommended_next`（存在待核 B 轨时推荐 `qa adopt`） | 仅回时间/dBFS/VAD/条数，零正文 |
+| `kikusub qa` | `[list\|adopt\|sync\|mark\|skip] [--chapter C] [--from T1 --to T2] [--all] [--kind K] [--status S] [--ids ID,...] [--skip-noisy] [--include-weak] [--limit N]` | 质检待核队列读写：`adopt --chapter C --skip-noisy` 一步采纳本章干净 B 轨补漏并过滤拟声，`sync` 同步消除已被覆盖的过期 pending | 脱敏剥离正文，`redacted: true` |
+| `kikusub diff` | `[--chapter C] [--from-time T1 --to-time T2] [--all] [--low-sim\|--only-a\|--only-b] [--from N --to M] [--scope S] [--limit N]` | 双引擎 A/B 差异比对（按相似度升序；支持 `--chapter` 与活跃作用域隔离） | 剥离 `text`/`b_text`，留 `a_index`/`b_index`/`ratio`/`a_char_count`/`b_char_count` |
+| `kikusub cues` | `[--chapter C] [--from-time T1 --to-time T2] [--from N --to M] [--all] [--with-b] [--no-metrics]` | 字幕表 + `raw_dbfs`/`vocals_dbfs` + `start_tc`/`end_tc`（注意 `--from/--to` 是 1-based 条号，按时间请用 `--from-time/--to-time` 或 `--chapter`） | 剥离正文，留条号/时间码/字数/电平 |
 | `kikusub cue` | `<index> [--with-b] [--evidence DIR]` | 单句详情与单帧/音频导出 | 剥离正文，禁止导出可读帧路径 |
-| `kikusub probe` | `--from T1 --to T2 [--step 0.25] [--frames 4 --grid] [--max-width 960] [--audio] [--out DIR]` | 任意时间窗波形 RMS、多帧网格图与 WAV 切片 | 禁止导出帧路径，提示走 `local-llm vision` |
+| `kikusub probe` | `--from T1 --to T2 [--step 0.25] [--frames 4 --grid] [--max-width 960] [--audio] [--out DIR]` | 任意时间窗波形 RMS、多帧网格图与 WAV 切片（返回同时含 `from_tc`/`to_tc`/`range_tc`） | 禁止导出帧路径，提示走 `local-llm vision` |
 | `kikusub listen` | `<index> [--engine E] [--separate]` | 另一引擎只读重听单句 | 剥离重听正文，仅回状态与字数 |
-| `kikusub retry` | `--from T1 --to T2 [--engine E] [--vad whisperseg\|silero] [--threshold T] [--separate [vad_only\|to_asr]] [--whole-clip] [--dry-run\|--apply] [--reject-noisy] [--reject-weak] [--label L]` | 任意区间可调参试探或原子替换写回重识（写回自动做邻句边界避让并联动消除重叠 QA）；`--reject-noisy` 拦截纯拟声/复读/空（不误伤真实短句） | 隐藏候选正文，返回 `quality_flag` 与零正文 `quality` 指标 |
+| `kikusub retry` | `--from T1 --to T2 [--engine E] [--vad whisperseg\|silero] [--threshold T] [--separate [vad_only\|to_asr]] [--whole-clip] [--dry-run\|--apply] [--save-file] [--reject-noisy] [--reject-weak] [--label L]` | 任意区间可调参试探或原子替换写回重识（默认零碎片不向 `outputs/` 写独立 SRT；自动邻句避让并联动消除重叠 QA；返回含 `start_tc`/`end_tc`/`range_tc`） | 隐藏候选正文，返回 `quality_flag` 与零正文 `quality` 指标 |
 
 ## 3. 精细编辑、提案应用与历史安全网
 
@@ -57,10 +59,10 @@
 | `kikusub local-llm status` | `[--base-url U] [--model M]` | 探测本机 LM Studio 模型、上下文档位与 **`vision` 布尔能力** |
 | `kikusub local-llm load` | `--context {2048\|4096\|8192} [--base-url U] [--model M]` | 按需卸载并重载到目标上下文档位（同步释放空闲 ASR 显存） |
 | `kikusub local-llm vision` | `--from T1 --to T2 [--frames 4] [--kind speech_check\|scene_text\|speaker_switch] [--max-width 768] [--ensure-context]` | 服务端内存抽网格图直发本机 LM Studio，只回脱敏结构化 JSON（纯文本模型前置返回 422 提示） |
-| `kikusub local-llm arbitrate` | `<i1> [i2 ...] [--lang ja] [--hint H] [--context 2048] [--apply] [--label L]` | 归集单句/多句深度仲裁（推荐 `2048` 档位，直接 `--apply`） |
-| `kikusub local-llm polish` | `[--from N --to M] [--indices 1,5,10-14] [--from-anomalies] [--batch-size 12] [--context 4096] [--dual] [--apply] [--no-partial-save] [--out F] [--label L]` | 稀疏 diff 短批润色（仅输出改后条目，提速 6–10×；支持增量条号与中断保存已完成批次） |
-| `kikusub local-llm translate` | `--lang zh-Hans [--src-lang ja] [--from N --to M] [--indices ...] [--only-missing] [--only-stale] [--batch-size 12] [--context 4096] [--apply] [--no-partial-save] [--out F] [--label L]` | 紧凑单行短批翻译并写入平行译文轨（支持 `--only-missing` / `--only-stale` 增量补译与中断保存） |
-| `kikusub local-llm anomaly-scan` | `[--from N --to M] [--batch-size 15] [--context 4096] [--out F]` | 本地短批语义异常巡检（结果自动缓存在会话，供 `polish --from-anomalies` 复用，零正文） |
+| `kikusub local-llm arbitrate` | `<i1> [i2 ...] [--chapter C] [--lang ja] [--hint H] [--context 2048] [--apply] [--label L]` | 归集单句/多句深度仲裁（推荐 `2048` 档位，直接 `--apply`） |
+| `kikusub local-llm polish` | `[--chapter C] [--from-time T1 --to-time T2] [--from N --to M] [--indices 1,5,10-14] [--from-anomalies] [--all] [--force-overwrite] [--batch-size 12] [--context 4096] [--dual] [--apply] [--no-partial-save] [--out F] [--label L]` | 稀疏 diff 短批润色（支持 `--chapter` 与跨章 409 防误覆护栏；自动实时推送进度计数器/ETA 到 GUI 抽屉） |
+| `kikusub local-llm translate` | `--lang zh-Hans [--chapter C] [--from-time T1 --to-time T2] [--src-lang ja] [--from N --to M] [--indices ...] [--only-missing] [--only-stale] [--all] [--force-overwrite] [--batch-size 12] [--context 4096] [--apply] [--no-partial-save] [--out F] [--label L]` | 紧凑单行短批翻译并写入平行译文轨（默认推荐 `--chapter` + `--only-missing --only-stale`；裸覆盖已有译文会被 409 硬拦截） |
+| `kikusub local-llm anomaly-scan` | `[--chapter C] [--from-time T1 --to-time T2] [--from N --to M] [--all] [--batch-size 15] [--context 4096] [--out F]` | 本地短批语义异常巡检（结果自动缓存在会话，供 `polish --from-anomalies` 复用，零正文） |
 | `kikusub local-llm cancel` | `[--json]` | 协作取消当前运行中的本地短批任务（当前批结束后立即停下并默认保存已完成批次） |
 | `kikusub local-llm traces` | `[--limit 30]` | 列出本地 LM Studio 完整交互留痕回放页 `index.html` 路径与统计（零正文） |
 
@@ -70,17 +72,18 @@
 | :--- | :--- | :--- |
 | `kikusub relay export` | `--kind {polish\|translate} [--lang zh-Hans] [--dual] [--by-chapters\|--batch-size 150] [--from N --to M] --out DIR` | 导出分批输入与空壳输出文件 + 源指纹清单（零 stdout 正文） |
 | `kikusub relay import` | `--dir DIR [--apply] [--no-save] [--label L]` | 校验用户填回文件（条数/序号/409 指纹/零时间轴篡改）并导入应用 |
-| `kikusub handoff` | `{add\|list\|resolve\|delete\|clear}`（`add --from T1 --to T2 --reason R [--tried T]...` 或 `add --file batch.json`） | 登记/查看/解决人耳兜底片段（软件右侧「质检待核 → 人耳交接」可见，登记时自动联动重叠 QA 项为「已转人耳」）；`list --json` 直接返回 `range_tc`、`range_tc_precise` 与 `between_cues.label` |
-| `kikusub chapters` | `{list\|set --file F [--label L]}` | 读写工程章节边界（一步可撤） |
+| `kikusub handoff` | `{add\|list\|resolve\|delete\|clear}`（`list [--chapter C] [--from T1 --to T2] [--all]`；`add --from T1 --to T2 --reason R [--tried T]...` 或 `add --file batch.json`） | 登记/查看/解决人耳兜底片段（支持按章节过滤，返回 `shown` 与 `total_all`、`chapter_title`、`range_tc`、`range_tc_precise` 与 `between_cues.label`；自动校核真实试探记录） |
+| `kikusub chapters` | `{list\|set --file F [--label L]}` | 读写工程章节边界（`list --json` 自带 `start_tc`/`end_tc`/`range_tc` 及实时 `coverage`：`cue_from`/`cue_to`/`cue_count`/`translated_count`/`missing_count`/`handoff_pending`/`qa_pending`） |
 | `kikusub glossary` | `{list [--out F] \| add SRC DST [--note N] \| set --file F}` | 读写专名词表（敏感模式用 `list --out` 与 `set --file`，禁用 `add`） |
-| `kikusub export srt` | `[--format SRT\|VTT\|TXT\|ASS] [--track source\|target\|both] [--lang zh-Hans] [--from T1 --to T2]` | 导出字幕文件（敏感模式零正文回显） |
-| `kikusub export video` | `[--plan-only] [--mode burn\|soft\|copy] [--track source\|target\|both] [--lang zh-Hans] [--preset P] [--resolution R] [--codec h264\|hevc] [--from T1 --to T2]` | 规划或压制带字幕成片 |
+| `kikusub export srt` | `[--chapter C] [--format SRT\|VTT\|TXT\|ASS] [--track source\|target\|both] [--lang zh-Hans] [--from T1 --to T2]` | 导出字幕文件（敏感模式零正文回显；返回含 `start_tc`/`end_tc`/`range_tc`） |
+| `kikusub export video` | `[--plan-only] [--chapter C] [--mode burn\|soft\|copy] [--track source\|target\|both] [--lang zh-Hans] [--preset P] [--resolution R] [--codec h264\|hevc] [--from T1 --to T2]` | 规划或压制带字幕成片 |
 
 ## 6. 脱敏模式核心命令 `--json` 字段速查（勿猜键名）
 
 - **`kikusub local-llm status --json`**：`available`, `loaded`, `model`, `context_length`, `max_context_length`, **`vision`**（`true` / `false` / `null`）
-- **`kikusub status --json`**：`workspace.cue_count`, `workspace.alt_cue_count`, `workspace.workspace_revision`, `workspace.mode`, **`workspace.translations[lang]`**（`total`/`translated`/`missing`/`stale`/`missing_indices`/`stale_indices`）, `workspace.last_anomaly_scan`, `workspace.active_job`, `workspace.active_local_batch`
-- **`kikusub retry --json`**：`cue_count`, `char_count`, **`quality_flag`**（`clean`/`noisy_sfx`/`repetitive`/`weak`/`empty`）, **`quality`**（`effective_char_count`/`punct_only_count`/`sfx_moan_ratio`/`dup_adjacent_count`/`repeat_cue_ratio`）, `short_clip_fallback`, `similarity`, `rejected_reason`
+- **`kikusub status --json`**：`workspace.cue_count`, `workspace.alt_cue_count`, `workspace.workspace_revision`, `workspace.mode`, `workspace.active_scope`, **`workspace.translations[lang]`**（`total`/`translated`/`missing`/`stale`/`missing_indices`/`stale_indices`）, `workspace.last_anomaly_scan`, `workspace.active_job`（含 `elapsed_s`/`eta_s`/`rate_label`/`scope_label`/`model`/`cancelable`）, `workspace.active_local_batch`（含 `done_batches`/`total_batches`/`current_range`/`changed_so_far`/`split_recoveries`/`eta_s`）, `workspace.agent_timeline[]`, `workspace.trace_html`
+- **`kikusub chapters list --json`**：`marks[]` / `chapters[]` 均含 `id`、`title`、`start`、`end`、**`start_tc`**、**`end_tc`**、**`range_tc`** 与 `coverage`（`cue_from`/`cue_to`/`cue_count`/`translated_count`/`missing_count`/`stale_count`/`handoff_pending`/`qa_pending`）
+- **`kikusub retry --json`**：`range`（含 `start_tc`/`end_tc`/`range_tc`）, `cue_count`, `char_count`, **`quality_flag`**（`clean`/`noisy_sfx`/`repetitive`/`weak`/`empty`）, **`quality`**（`effective_char_count`/`punct_only_count`/`sfx_moan_ratio`/`dup_adjacent_count`/`repeat_cue_ratio`）, `short_clip_fallback`, `similarity`, `rejected_reason`
 - **`kikusub diff --low-sim --limit 300 --json`**：`stats`（`a_count`, `b_count`, `same`, `diff`, `only_a`, `only_b`）；`items[]` 含 `kind`（`diff`/`only_a`/`only_b`）、`a_index`、`b_index`、`start`、`end`、`ratio`、`a_char_count`、`b_char_count`
 - **`kikusub cues --with-b --json`**：`items[]` 含 `i`、`start`、`end`、`raw_dbfs`、`vocals_dbfs`、`char_count`；**加 `--with-b` 才含 `b_char_count`、`b_kind`、`b_ratio`**
 - **`kikusub scan-gaps --json`**：`items[]`（含 `range_tc`/`vad_mean`/`raw_dbfs`/`score`）、**`large_gaps[]`**（≥15s 长空档含 `only_b_count`/`only_b_chars`）、**`only_b_clusters[]`**（第二轨独有台词簇）

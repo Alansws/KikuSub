@@ -51,10 +51,20 @@ kikusub mode --json
 1. **绝不依赖阅读 KikuSub 源码**：用户电脑上通常只有打包好的 `KikuSub.app`，没有源码目录；所有命令参数与返回字段均以本 Skill 和 `references/cli-reference.md` 为准（不确定时用 `kikusub <cmd> --help`）。
 2. **时间参数原生支持 `MM:SS` / `HH:MM:SS`**：所有 `--from`、`--to`、`--start`、`--end`、`--at` 均直接接受 `00:10.656`、`14:05.930`、`1:02:03` 或秒数，无需手动换算。
 3. **macOS 环境兼容**：macOS 默认无 GNU `timeout` 命令，**禁止给命令套 `timeout`**，长任务超时一律用 CLI 自带 `--timeout` 参数。
-4. **严守用户指定范围与目标**：
-   - 用户只让做某一章（如「先做章节一：00:10.656–14:05.930」）时，只处理该区间，不要擅自跑整片；若会话已有其他章节字幕则加 `--apply replace_range`，当前会话为空则用 `replace`。
+4. **严守用户指定范围与目标（章节任务首步强制锁定作用域）**：
+   - 用户只让做某一章（如「只处理章节二」）时，**开工第一步立刻锁定会话级作用域**：
+     ```bash
+     kikusub chapters list --json                     # 直接读 start_tc/end_tc/range_tc 与 cue_from/cue_to，绝不自己换算总秒数
+     kikusub scope set --chapter "章节二" --json      # 锁定后 scan-gaps/qa/diff/cues/local-llm/handoff 自动聚焦本章
+     ```
+   - 后续 `transcribe / scan-gaps / qa / diff / local-llm / handoff / export` 全程显式带 `--chapter "章节二"`（或由 `active_scope` 自动聚焦）；若会话已有前序章节字幕，转写用 `--apply replace_range`；交付前用 `kikusub handoff list --chapter "章节二" --json` 汇报**本章独有**交接清单（严禁把前序章节的旧交接混进来）。
    - 用户只要求「转录 / 校对」而未提及翻译时，完成转写、补漏与润色后即可交付，**不要擅自启动整段翻译**（在结尾询问是否需要翻译即可）。
-5. **给用户看的所有时间一律用 `MM:SS`（超 1 小时用 `HH:MM:SS`）**：**严禁向用户汇报原始总秒数（如 `588.614–592.494`）**，详见 §5.1。
+5. **严禁多路 `sleep` 后台轮询**：
+   - 长任务（转写 / 压制导出）一律直接同步运行 `kikusub transcribe ...`（stderr 会实时输出段进度、速率与预计剩余 ETA），或用 `kikusub transcribe ... --async --json` 提交后**单路**执行 `kikusub job wait <job_id> --json` / `kikusub job status --json`；
+   - **绝对禁止**并发创建多个 `sleep 120 / 240 / 600 ...` 后台作业轮询同一任务。
+6. **诚实记录试探步骤（严禁虚报）**：
+   - 登记 `kikusub handoff add` 或撰写最终交付汇报时，**只允许写实际执行过的引擎、参数与步骤**；若未实际调用过 `local-llm vision` 或未跑过 `--separate to_asr`，严禁在 `tried_attempts` 或汇报中声称已执行（服务端会自动留痕并校核真实试探记录）。
+7. **给用户看的所有时间一律用 `MM:SS`（超 1 小时用 `HH:MM:SS`）**：**严禁向用户汇报原始总秒数（如 `588.614–592.494`）**，所有返回时间区间的 CLI 命令已直接提供 `start_tc` / `end_tc` / `range_tc`，直接引用即可，详见 §5.1。
 
 ### 0.3 双安全模式分流门禁（强制执行）
 
@@ -75,7 +85,11 @@ kikusub mode --json
 
 ```bash
 kikusub open "/path/to/video.mp4" --json
-# 日语推荐双引擎对照（双引擎均默认 WhisperSeg 切分，无需默认跑 Demucs；仅强 BGM 盖人声时再显式加 --separate vad_only）：
+# 若只做指定章节，先锁定作用域再按章转写：
+kikusub scope set --chapter "<章名>" --json
+# 日语推荐双引擎对照（双引擎均默认 WhisperSeg 切分，默认关闭 Demucs；仅极强 BGM 盖人声时才显式加 --separate vad_only）：
+kikusub transcribe --engine qwen --dual whisper --chapter "<章名>" --apply replace_range --json
+# 整片首次转写（会话为空）：
 kikusub transcribe --engine qwen --dual whisper --json
 # 中文主力（FireRed 默认开启强制逐字对齐 + 标点 + 中文 ITN；短视频可加 --param strip_trailing_punc=true）：
 kikusub transcribe --engine firered --json
@@ -84,7 +98,7 @@ kikusub transcribe --engine parakeet --json
 ```
 
 - 已有主稿只需补第二引擎对照时：`kikusub transcribe --engine whisper --alt-review --json`。
-- 长片或只做单章时加 `--from 00:10.656 --to 14:05.930`（已有其他章字幕加 `--apply replace_range`）。
+- 长任务如需异步提交：`kikusub transcribe ... --async --json` 后单路等待 `kikusub job wait <job_id> --json`（严禁开多路 `sleep`）。
 
 ### 1.2 全片三层防漏建池（绝不单靠现有 QA）
 
@@ -206,13 +220,16 @@ VAD 得分、字数、相似度与状态码，将视觉理解与文本润色/翻
    ```
    确认返回 `"mode": "sensitive"`（按媒体指纹记忆，GUI 底栏自动亮起「敏感隔离」徽标）。开启后，`cues`、`cue`、`diff`、`qa`、`probe`、`listen`、`retry`、`transcribe`、`glossary`、`export srt` 全部在代码层强制脱敏（`redacted: true`，零正文、零帧路径）。
 
-2. **盲操转写与声学/双引擎扫描**：
+2. **盲操锁定作用域、转写与声学/双引擎扫描**：
    ```bash
-   # 全片或指定章节（--chapter / --from / --to 支持 MM:SS；默认关闭 Demucs，仅极端 BGM 盖人声时再显式加 --separate）
-   kikusub transcribe --engine qwen --dual whisper --json
-   kikusub scan-gaps --min-gap 2.5 --min-run 0.6 --max-items 200 --json
-   kikusub qa --json
-   kikusub diff --low-sim --limit 300 --json
+   # 分章任务首步必做：先看章节时间码并锁定作用域
+   kikusub chapters list --json
+   kikusub scope set --chapter "<章名>" --json
+   # 双引擎默认均用 WhisperSeg 切分，不默认开 Demucs（仅极端 BGM 盖人声时才显式加 --separate vad_only）
+   kikusub transcribe --engine qwen --dual whisper --chapter "<章名>" --apply replace_range --json
+   kikusub scan-gaps --chapter "<章名>" --min-gap 2.5 --min-run 0.6 --max-items 200 --json
+   kikusub qa --chapter "<章名>" --json
+   kikusub diff --chapter "<章名>" --low-sim --limit 300 --json
    ```
 
 3. **探测本机 LM Studio 状态与视觉能力（关键分流）**：
@@ -224,33 +241,34 @@ VAD 得分、字数、相似度与状态码，将视觉理解与文本润色/翻
      - **`vision: true`（支持视觉）**：执行一次 `kikusub local-llm load --context 2048 --json`，对空洞/可疑区间结合 `probe` 波形与 `kikusub local-llm vision --from T1 --to T2 --frames 4 --kind speech_check --json` 判断是否开口。
      - **`vision: false`（当前模型不支持视觉 / 缺 `mmproj`）**：**跳过所有 `local-llm vision` 调用（不要反复试错）**，走标准声学降级路径：仅凭 `probe` 波形 `raw_dbfs`/`vocals_dbfs` + `scan-gaps` VAD 峰值 + `diff` 双引擎对照来驱动重识，并在最终交付报告中向用户说明「本机模型未启用视觉头，视觉通道已跳过」。
 
-4. **盲操补漏迭代重识（原生 QA 采纳优先 + 单点上限 3 轮 + 质量护栏）**：
-   - **第一步：先用原生 `qa adopt` 零成本收割 Whisper 副稿干净补漏（绝不要手写脚本把 B 轨聚成 15s 大簇重跑上百次 Whisper）**：
+4. **盲操补漏迭代重识（原生 `qa adopt` 优先 + 必查 `large_gaps` 与 `only_b_clusters` + 单点上限 3 轮）**：
+   - **第一步：先用原生 `qa adopt` 零成本收割 Whisper 副稿干净补漏（绝不要绕过 `qa adopt` 去手写几十次 `retry`）**：
      ```bash
-     kikusub qa adopt --skip-noisy --json
+     kikusub qa adopt --chapter "<章名>" --skip-noisy --json
      ```
-     服务端会在本地用 `retry_quality` 逐条筛查待核 `ensemble`（B 轨独有）条目，仅采纳 `clean` 台词并自动做邻居边界避让写回，同时把纯拟声/复读标为 `not-speech`、联动更新右侧质检列表（全程零正文泄露、一步 `⌘Z` 可撤回）。
-   - **第二步：再查剩余空洞与未覆盖区间**：用 `scan-gaps`（务必传章节 `--from / --to`，不要扫整部 3 小时影片）与 `kikusub qa --status pending --json` 汇总剩余候选区间。
-   - **第三步：阶梯试探与原子写回**：对剩余空洞先 `probe` 看电平，再 `retry --from T1 --to T2 ... --dry-run --json` 试探（轮次 1：`--engine whisper --vad silero`；轮次 2：`--threshold 0.05 --whole-clip`；轮次 3：`--separate to_asr --whole-clip`）。确认 `quality_flag == "clean"` 后改 `--apply --reject-noisy` 写回（服务端会自动做邻居边界避让并联动消除右侧 QA 待核项）。
-   - **第四步：批量登记人耳交接 + 同步 QA 队列 + 冻结条数**：
-     - 连续 3 轮仍未收敛的片段，推荐先汇总成 UTF-8 JSON 数组文件再用 `kikusub handoff add --file /tmp/handoffs.json --json` 一次性批量登记（避免在 shell 循环里拼接中文参数踩编码坑；登记时服务端自动将重叠 QA 项标为「已转人耳」）；
-     - 补漏全部结束后执行一次 `kikusub qa sync --json`，确保软件右侧「听写质检」列表里不再残留已被字幕覆盖的过期待核项，**至此冻结字幕条数，禁止在仲裁/润色之前再跳过补漏**。
+     分章 `replace_range` 转写已自动区间合并 QA 队列且不再脱离；服务端会在本地用 `retry_quality` 逐条筛查待核 `ensemble`（B 轨独有）条目，仅采纳 `clean` 台词并自动做邻居边界避让写回，同时把纯拟声/复读标为 `not-speech`、联动更新右侧质检列表（全程零正文泄露、一步 `⌘Z` 可撤回）。
+   - **第二步：必查 `scan-gaps` 的三类结果（`items` + `large_gaps` + `only_b_clusters`）与剩余 `qa`**：
+     - 除 `items` 外，**必须逐一核查 `large_gaps`（≥15s 长空档）与剩余 `only_b_clusters`**；若 `recommended_next` 提示仍可走 `qa adopt`，优先采纳再重识。
+   - **第三步：阶梯试探与原子写回（零碎片文件污染）**：对剩余空洞先 `probe` 看电平，再 `retry --from T1 --to T2 ... --dry-run --json` 试探（轮次 1：`--engine whisper --vad silero`；轮次 2：`--threshold 0.05 --whole-clip`；轮次 3：`--separate to_asr --whole-clip`）。确认 `quality_flag == "clean"` 后改 `--apply --reject-noisy` 写回（短选区 `retry` 默认不向 `outputs/` 写入碎片 SRT，服务端自动做邻句边界避让并联动消除右侧 QA 待核项）。
+   - **第四步：诚实登记人耳交接 + 同步 QA 队列 + 冻结条数**：
+     - 连续 3 轮仍未收敛的片段，先汇总成 UTF-8 JSON 数组文件再用 `kikusub handoff add --file /tmp/handoffs.json --json` 一次性批量登记（**`tried` 必须如实填写实际跑过的轮次，绝不编造未执行的参数或视觉调用**）；
+     - 补漏全部结束后执行一次 `kikusub qa sync --chapter "<章名>" --json`，确保软件右侧「听写质检」列表里不再残留已被字幕覆盖的过期待核项，**至此冻结字幕条数，禁止在仲裁/润色之前再跳过补漏**。
 
 5. **本地模型批量归集精修（二选一零泄露通道）**：
 
    - **通道 A · 本机 LM Studio 全自动短批闭环（默认首选，必须在第 4 步冻结字幕条数之后执行）**
-     1. **2048 档位 · 高危分歧精选仲裁（`arbitrate`，控制上限 ≤30 条）**：
-        在补漏冻结后重新跑一次 `kikusub diff --low-sim 0.35 --limit 200 --json`，挑选**最严重且有效字数 ≥4 字**的 `kind == "diff"` 条号（最多 25–30 条，避免把仲裁名额浪费在 1–2 字拟声/语气词上；其余普通分歧由下方 `polish --dual` 批量处理），**直接带 `--apply`** 送审：
+     1. **2048 档位 · 高危分歧精选仲裁（`arbitrate`，限定本章且控制上限 ≤30 条）**：
+        在补漏冻结后重新跑一次 `kikusub diff --chapter "<章名>" --low-sim 0.35 --limit 200 --json`，挑选**本章内最严重且有效字数 ≥4 字**的 `kind == "diff"` 条号（最多 25–30 条，避免把仲裁名额浪费在 1–2 字拟声/语气词上，也绝不越界动前序章节），**直接带 `--apply`** 送审：
         ```bash
-        kikusub local-llm arbitrate 12 37 89 --context 2048 --apply --label "双引擎高危仲裁" --json
+        kikusub local-llm arbitrate 312 337 389 --chapter "<章名>" --context 2048 --apply --label "双引擎高危仲裁" --json
         ```
-     2. **统一切一次 4096 档位 · 稀疏短批润色（→ 按需紧凑翻译）**：
+     2. **统一切一次 4096 档位 · 本章稀疏短批润色（→ 按需增量翻译）**：
         ```bash
         kikusub local-llm load --context 4096 --json
-        # (a) 整段稀疏短批润色（仅输出需改条目，--dual 附带 B 轨对照 + 固定词表前缀 + 3 句滚动上文；直接 --apply；单批异常自动二分自愈）
-        kikusub local-llm polish --batch-size 12 --context 4096 --dual --apply --out /tmp/kikusub-polish.json --label "本地短批润色" --json
-        # (b) 仅当用户明确要求翻译时执行（紧凑单行输出，内置括号容错与单批自动二分自愈；后续增量补译用 --only-missing --only-stale）
-        kikusub local-llm translate --lang zh-Hans --batch-size 12 --context 4096 --apply --out /tmp/kikusub-translate.json --label "本地短批翻译" --json
+        # (a) 限定本章稀疏短批润色（绝不重跑已完工的前序章节；服务端有 409 跨章防误覆护栏）
+        kikusub local-llm polish --chapter "<章名>" --batch-size 12 --context 4096 --dual --apply --out /tmp/kikusub-polish.json --label "本地短批润色" --json
+        # (b) 仅当用户明确要求翻译时执行：默认加 --chapter 与 --only-missing --only-stale，严禁覆盖前序已完成译文（裸跑全量会被服务端 409 硬拦截）
+        kikusub local-llm translate --chapter "<章名>" --lang zh-Hans --only-missing --only-stale --batch-size 12 --context 4096 --apply --out /tmp/kikusub-translate.json --label "本地短批翻译" --json
         ```
         > **避免冗余**：若已准备执行整段 `polish --dual`，无需再前置跑全量 `anomaly-scan`；`anomaly-scan` 仅用于「先快速体检再 `polish --from-anomalies --apply` 精准局部精修」的轻量路径（结果自动缓存于会话，绝不重复跑）。
         > **中断与增量**：用户喊停时立刻 `kikusub local-llm cancel --json`（自动保留已完成批次）；后续补译只跑 `kikusub local-llm translate --lang zh-Hans --only-missing --only-stale --apply --json`。
@@ -268,12 +286,12 @@ VAD 得分、字数、相似度与状态码，将视觉理解与文本润色/翻
 
 6. **词表、导出、人工交接与留痕路径**：
    - 词表走文件不回显：`kikusub glossary list --out /tmp/glossary.json --json` / `kikusub glossary set --file /tmp/glossary.json --json`（严禁读取其中敏感词进对话）。
-   - 导出与汇总：
+   - 导出与汇总（分章任务务必按章筛选交接清单）：
      ```bash
-     kikusub export srt --track source --json          # 仅原文字幕；有译文轨时改 --track both --lang zh-Hans
-     kikusub handoff list --json
-     kikusub local-llm traces --limit 5 --json         # 仅取本地回放页 HTML 路径供用户自行查看，严禁读正文
-     kikusub diag --anomalies --json                   # 可选：检查本次运行是否触发耗时/重复告警（零正文）
+     kikusub export srt --chapter "<章名>" --track both --lang zh-Hans --json  # 仅原文改 --track source；整片省略 --chapter
+     kikusub handoff list --chapter "<章名>" --json                             # 只看本章交接（顶层同时给 shown 与 total_all）
+     kikusub local-llm traces --limit 5 --json                                  # 仅取本地回放页 HTML 路径供用户自行查看，严禁读正文
+     kikusub diag --anomalies --json                                            # 默认按当前场次隔离汇总（加 --day 看全天），检查反模式告警
      ```
 
 ---
