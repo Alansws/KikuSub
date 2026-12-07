@@ -1118,6 +1118,7 @@ def cmd_retry(client: Client, args) -> dict:
     apply_write = bool(args.apply)
     reject_noisy = bool(getattr(args, "reject_noisy", False))
     reject_weak = bool(getattr(args, "reject_weak", False))
+    drop_noisy = bool(getattr(args, "drop_noisy", False))
     apply_mode = "replace_range" if apply_write else "dry_run"
 
     params: dict = {}
@@ -1126,59 +1127,48 @@ def cmd_retry(client: Client, args) -> dict:
     if args.threshold is not None:
         params[f"{engine}.vad_threshold"] = float(args.threshold)
 
-    def _run_retry_job(mode_str: str) -> dict:
-        body: dict = {
-            "media_id": media_id,
-            "kind": "transcribe",
-            "engine": engine,
-            "start": s0,
-            "end": s1,
-            "keep_absolute_timeline": True,
-            "apply": mode_str,
-            "short_clip_fallback": bool(args.whole_clip),
-            "write_audit": False,
-            "persist_files": bool(getattr(args, "save_file", False)) if mode_str != "dry_run" else False,
-            "separate_vocals": bool(args.separate),
-            "separate_mode": args.separate or "vad_only",
-            "params": params,
-        }
-        if mode_str == "replace_range":
-            body["checkpoint_label"] = (
-                str(args.label or "").strip()[:120]
-                or f"CLI 局部重识 {s0:.1f}s–{s1:.1f}s ({engine})"
-            )
-        job = client.post("/api/jobs", body)
-        job_id = str(job.get("id") or "")
-        if not job_id:
-            raise CliError("服务端没有返回任务 id")
-        return _poll_job(
-            client,
-            job_id,
-            timeout=float(args.timeout),
-            quiet=bool(args.json),
-            action_name="区间重识",
-        ), body
-
-    rejected_reason: str | None = None
-    if apply_write and (reject_noisy or reject_weak):
-        probe_state, body = _run_retry_job("dry_run")
-        probe_res = probe_state.get("result") or {}
-        probe_quality = probe_res.get("quality") if isinstance(probe_res.get("quality"), dict) else {}
-        q_flag = str(probe_quality.get("quality_flag") or "clean")
-        blocked = {"empty", "noisy_sfx", "repetitive"}
-        if reject_weak:
-            blocked.add("weak")
-        if q_flag in blocked:
-            state = probe_state
-            apply_write = False
-            apply_mode = "dry_run"
-            rejected_reason = q_flag
-        else:
-            state, body = _run_retry_job("replace_range")
-    else:
-        state, body = _run_retry_job(apply_mode)
+    body: dict = {
+        "media_id": media_id,
+        "kind": "transcribe",
+        "engine": engine,
+        "start": s0,
+        "end": s1,
+        "keep_absolute_timeline": True,
+        "apply": apply_mode,
+        "short_clip_fallback": bool(args.whole_clip),
+        "write_audit": False,
+        "persist_files": bool(getattr(args, "save_file", False)) if apply_mode != "dry_run" else False,
+        "separate_vocals": bool(args.separate),
+        "separate_mode": args.separate or "vad_only",
+        "reject_noisy": reject_noisy if apply_write else False,
+        "reject_weak": reject_weak if apply_write else False,
+        "drop_noisy_cues": drop_noisy,
+        "params": params,
+    }
+    if apply_mode == "replace_range":
+        body["checkpoint_label"] = (
+            str(args.label or "").strip()[:120]
+            or f"CLI 局部重识 {s0:.1f}s–{s1:.1f}s ({engine})"
+        )
+    job = client.post("/api/jobs", body)
+    job_id = str(job.get("id") or "")
+    if not job_id:
+        raise CliError("服务端没有返回任务 id")
+    state = _poll_job(
+        client,
+        job_id,
+        timeout=float(args.timeout),
+        quiet=bool(args.json),
+        action_name="区间重识",
+    )
 
     result = state.get("result") or {}
+    rejected_reason: str | None = (
+        str(result["rejected_reason"]) if result.get("rejected_reason") else None
+    )
+    if rejected_reason or (apply_write and bool(result.get("dry_run"))):
+        apply_write = False
+        apply_mode = "dry_run"
     raw_cues = list(result.get("cues") or [])
     sensitive = client.is_sensitive()
     char_count = (
@@ -1234,6 +1224,8 @@ def cmd_retry(client: Client, args) -> dict:
         "quality": quality,
         "quality_flag": (quality or {}).get("quality_flag"),
         "short_clip_fallback": fallback_hit,
+        "clipped_to_gap": bool(result.get("clipped_to_gap", False)),
+        "dropped_noisy": int(result.get("dropped_noisy") or 0),
         "similarity": result.get("similarity"),
         "elapsed": result.get("elapsed"),
         "cues": out_cues,
@@ -4006,6 +3998,7 @@ def build_parser() -> argparse.ArgumentParser:
     retry.add_argument("--whole-clip", action="store_true", help="开启短选区轻声兜底链（含整段送模）")
     retry.add_argument("--reject-noisy", action="store_true", help="配合 --apply：若质量判定为纯拟声/复读/空则拦截不写入（不误拦真实短句）")
     retry.add_argument("--reject-weak", action="store_true", help="配合 --apply：同时拦截质量判定为 weak 的极弱片段")
+    retry.add_argument("--drop-noisy", action="store_true", help="按条筛除结果中的纯喘息/纯拟声与长静音拉伸幻觉后再评估或写入")
     retry_mode = retry.add_mutually_exclusive_group()
     retry_mode.add_argument("--dry-run", action="store_true", help="试探重识，不改写会话（默认）")
     retry_mode.add_argument("--apply", action="store_true", help="原子替换该区间并写入会话（支持一步撤销）")
