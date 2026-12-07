@@ -14,9 +14,11 @@ P2 的顺序协同不是把两稿直接混在一起，而是：
 
 from __future__ import annotations
 
+import re
 import unicodedata
 
-from .dual_review import build_review, normalize_text, text_similarity
+from .dual_review import build_review, compare_key, fold_kana, normalize_text, text_similarity
+from .retry_quality import is_sfx_text
 from .subtitles import SubtitleCue
 
 #: 少于两个字或短于这个时长的候选，多半是呼吸/切分碎片，不进队列。
@@ -29,6 +31,8 @@ DUPLICATE_SIMILARITY = 0.85
 #: 只在候选句前后这个邻域里比对主稿相似句：长片里「はい」这类短句会重复出现，
 #: 全片比对会把后面真正的新漏句误杀。
 LOCAL_DEDUPE_S = 5.0
+#: 紧邻主稿前后 2 秒内，若候选归一文本是主稿邻句的尾缀或子串，视为切分漂移重复。
+ADJACENT_CONTAIN_S = 2.0
 #: 与主稿任何字幕的时间交集达到「候选时长的 20%」或「0.15s」就绝不作为补漏：
 #: 否则采纳后会在核对台产生重叠双字幕，应该留在 DualView 里当断句差异看。
 PRIMARY_OVERLAP_RATIO = 0.20
@@ -36,32 +40,17 @@ PRIMARY_OVERLAP_MIN_S = 0.15
 #: 纯发声碎片（喘息/笑声/拟声）不进补漏队列：它们属于 nonverbal 质检，
 #: 作为台词插回核对台只会制造噪声。保守地只识别「ん/ふ/っ/ー/…」这类无实义音。
 _VOCALIZATION_CHARS = set("んふっッー〜~…、。！？!? 　")
-#: 动漫/ASMR 里常见的拟声词标记；只有全假名（无汉字）时才据此判纯发声。
-_NONVERBAL_MARKERS = (
-    "ぺろ",
-    "はむ",
-    "んふ",
-    "んっ",
-    "ふぅ",
-    "はぁ",
-    "すぅ",
-    "ちゅ",
-    "ぱく",
-    "ごく",
-    "くちゅ",
-    "ずぷ",
-    "ぷちゅ",
-    "ぬちゅ",
-)
+_EXTRA_TRIM_RE = re.compile(r"[\.\-—―~～♪♫\"'`]+")
+
+
+def _clean_key(text: str) -> str:
+    """轻量文本归一：去标点空白 + 片假名转平假名，用于邻句去重与尾缀/子串包含判重。"""
+    return _EXTRA_TRIM_RE.sub("", fold_kana(compare_key(text, ignore_punct=True)))
 
 
 def _content_chars(text: str) -> int:
     """只数字母/数字/假名/汉字；标点、省略号、空白不算「有台词」。"""
     return sum(1 for ch in str(text or "") if unicodedata.category(ch)[0] in {"L", "N"})
-
-
-def _has_kanji(text: str) -> bool:
-    return any("\u4e00" <= ch <= "\u9fff" for ch in text)
 
 
 def _is_vocalization_only(text: str) -> bool:
@@ -70,9 +59,8 @@ def _is_vocalization_only(text: str) -> bool:
         return True
     if len(compact) <= 4 and all(ch in _VOCALIZATION_CHARS for ch in compact):
         return True
-    # 「ぺろっ」「はむぅ…」「んっ…んんっ…」这类全假名拟声不是台词；
-    # 一旦带汉字（「必要だね」）就交回正常文本判断，避免误杀。
-    return not _has_kanji(compact) and any(mark in compact for mark in _NONVERBAL_MARKERS)
+    # 拟声/喘息判定统一复用 core.retry_quality.is_sfx_text，避免维护两份词表漏掉 すー/はー 等喘息。
+    return is_sfx_text(text)
 
 
 def _nearest_text(cue: SubtitleCue, cues: list[SubtitleCue]) -> str:
@@ -112,17 +100,30 @@ def _similar_nearby_in_primary(
     primary: list[SubtitleCue],
     *,
     window_s: float = LOCAL_DEDUPE_S,
+    contain_window_s: float = ADJACENT_CONTAIN_S,
 ) -> bool:
-    """只在候选句 ±window_s 内找主稿相似句，避免全片比对误杀重复短句。"""
+    """只在候选句 ±window_s 内找主稿相似句，并在 ±contain_window_s 内拦截尾缀/子串漂移重复。"""
     target = normalize_text(text)
-    if not target:
+    target_key = _clean_key(text)
+    if not target or not target_key:
         return True
+    cue_s = float(cue.start)
+    cue_e = float(cue.end)
     for other in primary:
-        if float(other.end) < float(cue.start) - window_s:
+        other_s = float(other.start)
+        other_e = float(other.end)
+        if other_e < cue_s - window_s:
             continue
-        if float(other.start) > float(cue.end) + window_s:
+        if other_s > cue_e + window_s:
             continue
-        if text_similarity(target, other.text) >= DUPLICATE_SIMILARITY:
+        other_key = _clean_key(other.text)
+        if (
+            text_similarity(target, other.text) >= DUPLICATE_SIMILARITY
+            or (other_key and text_similarity(target_key, other_key) >= DUPLICATE_SIMILARITY)
+        ):
+            return True
+        gap = max(0.0, cue_s - other_e, other_s - cue_e)
+        if gap <= contain_window_s and len(target_key) >= 2 and other_key and target_key in other_key:
             return True
     return False
 
@@ -155,7 +156,7 @@ def build_ensemble_suggestions(
             continue
         cue = secondary[int(indices[0])]
         text = str(cue.text or "").strip()
-        normalized = normalize_text(text)
+        normalized = _clean_key(text) or normalize_text(text)
         duration = max(0.0, float(cue.end) - float(cue.start))
         if (
             _content_chars(text) < MIN_TEXT_CHARS

@@ -56,6 +56,18 @@ def normalize_text(text: str) -> str:
     return _WS_RE.sub("", str(text or "")).lower()
 
 
+def fold_kana(text: str) -> str:
+    """将片假名（ァ–ヶ，U+30A1–U+30F6）折为对应平假名（ぁ–ゖ），保留长音符与其它字符。"""
+    out: list[str] = []
+    for ch in str(text or ""):
+        code = ord(ch)
+        if 0x30A1 <= code <= 0x30F6:
+            out.append(chr(code - 0x60))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def compare_key(text: str, *, ignore_punct: bool = True) -> str:
     """「算不算同一句话」用的归一化。
 

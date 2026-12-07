@@ -69,6 +69,11 @@ class TranscribeJobRequest(BaseModel):
     persist_files: bool | None = None
     # 外部 CLI / Agent 写入时可附带的自定义历史检查点标签（仍保持原子一步撤销）。
     checkpoint_label: str | None = None
+    # 短选区单趟门控：推理后先经 _clamp_fresh_to_kept + assess_retry_cues 判定，
+    # 不通过则自动退化为 dry_run 返回 rejected_reason，彻底消除 dry_run + apply 双次推理。
+    reject_noisy: bool = False
+    reject_weak: bool = False
+    drop_noisy_cues: bool = False
     # 引擎参数直接透传给 dataclass；字段名以 WhisperVadConfig / QwenCtcConfig 为准
     params: dict = Field(default_factory=dict)
     # kind=compare 时用它；每条一个字幕窗口，最多 core.second_opinion.MAX_WINDOWS 条
@@ -438,6 +443,9 @@ async def create_job(
                 loop=loop,
                 checkpoint_label=payload.checkpoint_label,
                 actor=actor,
+                reject_noisy=bool(payload.reject_noisy),
+                reject_weak=bool(payload.reject_weak),
+                drop_noisy_cues=bool(payload.drop_noisy_cues),
             )
     except JobConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

@@ -275,16 +275,37 @@ def test_draft_restore_then_dual_replace_range_qa_attached_and_chapter_scoped_ad
     assert resp.status_code == 201, resp.text
     snap = _wait_job(client, resp.json()["id"])
     assert snap["status"] == "done", snap
-    assert snap["result"]["ensemble_count"] == 50
+    # Phase 2 Step 2.1：ensemble 与 retry_quality 共用拟声判定，5 条纯拟声在源头直接拦下
+    assert snap["result"]["ensemble_count"] == 45
 
     # 3) 验证 review_source 已升级且 /api/qa 不再 detached
     assert session.review_source["kind"] == "transcription"
     qa_ch2 = client.get("/api/qa?chapter=章节二", headers=AUTH).json()
     assert not qa_ch2.get("detached")
     ch2_ensembles = [it for it in qa_ch2["items"] if it["kind"] == "ensemble"]
-    assert len(ch2_ensembles) == 50
-    assert qa_ch2["total_all"] == 52  # 章节一 1 条 + 章节二 (1 coverage + 50 ensemble)
+    assert len(ch2_ensembles) == 45
+    assert qa_ch2["total_all"] == 47  # 章节一 1 条 + 章节二 (1 coverage + 45 ensemble)
     assert all(it["start"] >= 6652.0 for it in qa_ch2["items"])
+
+    # 额外注入 5 条章节二历史残留的纯拟声 ensemble 项，验证 qa/batch --skip-noisy 兜底防线依然有效
+    cur_qa_data = json.loads(session.qa_payload)
+    for i in range(5):
+        s_t = 7500.0 + i * 10.0
+        cur_qa_data["items"].append(
+            {
+                "id": f"ensemble:{int(s_t * 1000)}:{int((s_t + 2.0) * 1000)}",
+                "kind": "ensemble",
+                "group": "miss",
+                "start": s_t,
+                "end": s_t + 2.0,
+                "dur": 2.0,
+                "text": "じゅるっ、じゅるるっ…",
+                "cues": [{"start": s_t, "end": s_t + 2.0, "text": "じゅるっ、じゅるるっ…"}],
+            }
+        )
+    updated_qa = json.dumps(cur_qa_data, ensure_ascii=False)
+    audit.write_audit_payload(str(media), updated_qa)
+    session.set_qa_payload(updated_qa)
 
     # 4) 章节二一键 adopt --skip-noisy：只采纳章节二 45 条干净补漏，跳过 5 条拟声，绝不碰章节一
     adopt_resp = client.post(
@@ -716,3 +737,206 @@ def test_cli_phase2_parsers_and_request_payloads(monkeypatch):
     # diag --day
     ns_diag = parser.parse_args(["diag", "--day", "--json"])
     assert ns_diag.day is True
+
+
+# ---------------------------------------------------------------------------
+# 第四轮 Phase 2 Step 2.2：_clamp_fresh_to_kept 防尾音泄露/幽灵条 + 音频窗夹紧
+# ---------------------------------------------------------------------------
+
+
+def test_clamp_fresh_to_kept_blocks_333_377_422_regressions():
+    """精确复现第四轮实测的 #332+#333、#376+#377、#422（58ms 幽灵条）及邻句无侵入去重。"""
+    from server.jobs import _clamp_fresh_to_kept, merge_replace_range
+
+    # 1) #332+#333：retry 切入前句尾部，Whisper 吐出尾缀「気持ちいいの…」
+    kept_332 = [SubtitleCue(8506.5, 8509.192, "私の手まんこで気持ちいいの?")]
+    fresh_333 = [SubtitleCue(8507.98, 8511.662, "気持ちいいの…")]
+    assert _clamp_fresh_to_kept(kept_332, fresh_333) == []
+
+    # 2) #376+#377：前句末尾「我慢して…」被切入 0.65s，Whisper 变形出 3 字「そして…」
+    kept_376 = [SubtitleCue(8699.2, 8701.652, "我慢して…")]
+    fresh_377 = [SubtitleCue(8700.98, 8703.574, "そして…")]
+    assert _clamp_fresh_to_kept(kept_376, fresh_377) == []
+
+    # 3) #422：被夹紧后只剩 58ms（<0.25s 且被吃掉 >60%），必须直接丢弃而非强撑成幽灵条
+    kept_421 = [SubtitleCue(8861.0, 8862.712, "ずっと待ってた")]
+    fresh_422 = [SubtitleCue(8861.5, 8862.770, "けどね…")]
+    assert _clamp_fresh_to_kept(kept_421, fresh_422) == []
+
+    # 4) 未发生时间侵入但紧邻 <=0.5s 的完全重复或 >=3 字尾缀也应丢弃
+    kept_adj = [SubtitleCue(100.0, 102.0, "今日もすごい気持ちいい…")]
+    fresh_adj_dup = [
+        SubtitleCue(102.2, 103.5, "気持ちいい…"),
+        SubtitleCue(104.0, 105.5, "本当にすごかったね"),
+    ]
+    kept_after = _clamp_fresh_to_kept(kept_adj, fresh_adj_dup)
+    assert [c.text for c in kept_after] == ["本当にすごかったね"]
+
+    # 5) 真正的空档新句完整保留
+    merged = merge_replace_range(
+        kept_332,
+        [SubtitleCue(8512.0, 8514.2, "ほら、もっと声出して")],
+        8508.0,
+        8520.0,
+    )
+    assert [c.text for c in merged] == [
+        "私の手まんこで気持ちいいの?",
+        "ほら、もっと声出して",
+    ]
+
+
+def test_retry_request_clips_audio_window_to_safe_gap(tmp_path: Path):
+    """短选区 retry 若起点轻微切入前句尾部且空档 >=0.6s，送入 ASR 的窗自动内缩并标记 clipped_to_gap=True。"""
+    seen_ranges: list[tuple[float, float]] = []
+
+    class _CaptureRunner:
+        def __call__(self, request, *, on_progress, cancel_event, output_dir):
+            seen_ranges.append((float(request.start_s), float(request.end_s)))
+            out = tmp_path / "cap.srt"
+            out.write_text("", encoding="utf-8")
+            return TranscribeResult(
+                cues=[SubtitleCue(8702.5, 8705.0, "ちゃんと聞こえてるよ")],
+                out_path=out,
+                out_filename=out.name,
+                elapsed=0.1,
+                char_count=10,
+                interrupted=False,
+                report_text="",
+                audit_payload="{}",
+                pending_qa=0,
+                status_summary="ok",
+                final_progress="ok",
+                preview="",
+                table=[],
+            )
+
+    app = create_app(ServerConfig(token=TOKEN, output_dir=tmp_path))
+    app.state.jobs = JobManager(tmp_path, runner=_CaptureRunner())
+    client = TestClient(app)
+
+    media = tmp_path / "demo.mp4"
+    media.write_bytes(b"fake")
+    media_id = client.post("/api/media", headers=AUTH, json={"path": str(media)}).json()["id"]
+    client.post("/api/session/bind", headers=AUTH, json={"media_id": media_id})
+    session = app.state.sessions.get("s-phase2")
+    session.replace_review(
+        [
+            SubtitleCue(8699.2, 8701.652, "我慢して…"),
+            SubtitleCue(8714.622, 8716.8, "次いくよ"),
+        ],
+        label="初始",
+    )
+
+    # 请求 8701.0–8714.8 轻微切入左右两句尾巴（未被 _range_replaces_cue 判定替换）
+    resp = client.post(
+        "/api/jobs",
+        headers=AUTH,
+        json={
+            "media_id": media_id,
+            "kind": "transcribe",
+            "engine": "whisper",
+            "start": 8701.0,
+            "end": 8714.8,
+            "apply": "replace_range",
+            "write_audit": False,
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    snap = _wait_job(client, resp.json()["id"])
+    assert snap["status"] == "done", snap
+    assert snap["result"]["clipped_to_gap"] is True
+    assert seen_ranges == [(8701.702, 8714.572)]
+    assert [c.text for c in session.review_cues] == [
+        "我慢して…",
+        "ちゃんと聞こえてるよ",
+        "次いくよ",
+    ]
+
+
+def test_scan_gaps_returns_precise_safe_retry_bounds_for_items_and_large_gaps(
+    tmp_path: Path, monkeypatch
+):
+    """回归 Step 2.4：scan-gaps 为 items 与 large_gaps 返回毫秒级内缩 0.05s 的 safe_start/safe_end 与区分窗。"""
+    from core import audio_cache, audio_metrics
+    from server import routes_evidence
+
+    wav_path = tmp_path / "demo.wav"
+    _write_silence_wav(wav_path, seconds=60.0)
+    media = tmp_path / "demo.mp4"
+    media.write_bytes(b"fake")
+
+    monkeypatch.setattr(audio_cache, "ensure_wav", lambda *a, **kw: wav_path)
+    monkeypatch.setattr(audio_metrics, "wav_duration", lambda _p: 9000.0)
+    monkeypatch.setattr(audio_metrics, "segment_dbfs", lambda *_a, **_kw: -32.0)
+    monkeypatch.setattr(routes_evidence, "_vocals_path", lambda *_a, **_kw: None)
+    monkeypatch.setattr(routes_evidence, "_load_coverage_vad", lambda: object())
+    monkeypatch.setattr(
+        coverage,
+        "read_mono_16k_window",
+        lambda _p, s, e: (__import__("numpy").zeros(1600, dtype="float32"), float(s)),
+    )
+    # 模拟 #376 止于 8701.652、#378 始于 8714.622，空档内局部语音窗为 8703.200–8705.400
+    monkeypatch.setattr(
+        coverage,
+        "find_coverage_spans",
+        lambda *a, **kw: [
+            {
+                "start": 8703.2,
+                "end": 8705.4,
+                "dur": 2.2,
+                "gap_start": 8701.652,
+                "gap_end": 8714.622,
+                "gap_dur": 12.97,
+                "peak": 0.4,
+                "rms": 0.08,
+                "vad_mean": 0.65,
+                "vad_max": 0.92,
+                "score": 2.34,
+            }
+        ],
+    )
+
+    app = create_app(ServerConfig(token=TOKEN, output_dir=tmp_path))
+    client = TestClient(app)
+    media_id = client.post("/api/media", headers=AUTH, json={"path": str(media)}).json()["id"]
+    client.post("/api/session/bind", headers=AUTH, json={"media_id": media_id})
+    session = app.state.sessions.get("s-phase2")
+    session.media_path = str(media)
+    session.replace_review(
+        [
+            SubtitleCue(8699.0, 8701.652, "我慢して…"),
+            SubtitleCue(8714.622, 8716.0, "次いくよ"),
+            SubtitleCue(8740.250, 8742.0, "大空档之后"),
+        ],
+        label="初始",
+    )
+
+    resp = client.get(
+        "/api/evidence/gaps?start=8695&end=8750",
+        headers=AUTH,
+    )
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+
+    # 1) items：局部语音窗与所属大空档区分清晰，safe_* 精确内缩 0.05s
+    assert len(data["items"]) == 1
+    it = data["items"][0]
+    assert it["safe_start"] == pytest.approx(8701.702, abs=1e-3)
+    assert it["safe_end"] == pytest.approx(8714.572, abs=1e-3)
+    assert it["safe_start_tc"] == "2:25:01.702"
+    assert it["safe_end_tc"] == "2:25:14.572"
+    assert it["safe_range_tc"] == "2:25:01.702–2:25:14.572"
+    assert it["voice_window"]["start"] == pytest.approx(8703.2, abs=1e-3)
+    assert it["voice_window"]["end"] == pytest.approx(8705.4, abs=1e-3)
+    assert it["gap_window"]["start"] == pytest.approx(8701.652, abs=1e-3)
+    assert it["gap_window"]["end"] == pytest.approx(8714.622, abs=1e-3)
+
+    # 2) large_gaps（8716.0–8740.250，24.25s >= 15s）同样返回精确 safe_*
+    assert len(data["large_gaps"]) == 1
+    lg = data["large_gaps"][0]
+    assert lg["gap_start"] == pytest.approx(8716.0, abs=1e-3)
+    assert lg["gap_end"] == pytest.approx(8740.25, abs=1e-3)
+    assert lg["safe_start"] == pytest.approx(8716.05, abs=1e-3)
+    assert lg["safe_end"] == pytest.approx(8740.2, abs=1e-3)
+    assert lg["safe_start_tc"] == "2:25:16.050"
+    assert lg["safe_end_tc"] == "2:25:40.200"

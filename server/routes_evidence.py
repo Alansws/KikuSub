@@ -24,6 +24,7 @@ from fastapi.responses import JSONResponse, Response
 from core import audio_cache, audio_metrics, coverage, dual_review, evidence_frames
 from core.audit import load_audit_payload
 from core.dual_scope import format_clock
+from core.handoff import format_clock_precise
 from core.paths import ffmpeg_bin
 from core.procutil import CommandTimeout, run_command
 
@@ -31,6 +32,15 @@ from .deps import get_session, media_path, note_actor_activity, resolve_scope
 from .security import require_token
 
 router = APIRouter(tags=["evidence"], dependencies=[Depends(require_token)])
+
+
+def _safe_gap_bounds(lo: float, hi: float, *, pad_s: float = 0.05) -> tuple[float, float]:
+    """对字幕空档两端内缩 pad_s（默认 0.05s），给出不侵占前后邻句的精确安全重试边界。"""
+    a = float(lo)
+    b = float(hi)
+    if b - a > 2.0 * pad_s:
+        return round(a + pad_s, 3), round(b - pad_s, 3)
+    return round(a, 3), round(max(a, b), 3)
 
 
 def _media_or_409(request: Request, session) -> tuple[str, float]:
@@ -146,9 +156,33 @@ def evidence_gaps(
     for span in spans:
         s0 = float(span["start"])
         s1 = float(span["end"])
+        g0 = float(span.get("gap_start", s0))
+        g1 = float(span.get("gap_end", s1))
+        safe_s, safe_e = _safe_gap_bounds(g0, g1, pad_s=0.05)
+        safe_s_tc = format_clock_precise(safe_s)
+        safe_e_tc = format_clock_precise(safe_e)
         items.append(
             {
                 **span,
+                "range_tc": f"{format_clock(s0)}–{format_clock(s1)}",
+                "gap_range_tc": f"{format_clock(g0)}–{format_clock(g1)}",
+                "voice_window": {
+                    "start": round(s0, 3),
+                    "end": round(s1, 3),
+                    "start_tc": format_clock_precise(s0),
+                    "end_tc": format_clock_precise(s1),
+                },
+                "gap_window": {
+                    "start": round(g0, 3),
+                    "end": round(g1, 3),
+                    "start_tc": format_clock_precise(g0),
+                    "end_tc": format_clock_precise(g1),
+                },
+                "safe_start": safe_s,
+                "safe_end": safe_e,
+                "safe_start_tc": safe_s_tc,
+                "safe_end_tc": safe_e_tc,
+                "safe_range_tc": f"{safe_s_tc}–{safe_e_tc}",
                 "raw_dbfs": audio_metrics.segment_dbfs(raw_wav, s0, s1),
                 "vocals_dbfs": (
                     audio_metrics.segment_dbfs(vocals_wav, s0, s1)
@@ -184,12 +218,24 @@ def evidence_gaps(
             boundaries.append((cursor, scan_end))
         for g0, g1 in boundaries[:30]:
             b_hits = [b for b in alt_cues if float(b.end) > g0 + 0.1 and float(b.start) < g1 - 0.1]
+            safe_s, safe_e = _safe_gap_bounds(g0, g1, pad_s=0.05)
+            safe_s_tc = format_clock_precise(safe_s)
+            safe_e_tc = format_clock_precise(safe_e)
+            gap_tc = f"{format_clock(g0)}–{format_clock(g1)}"
             large_gaps.append(
                 {
                     "start": round(g0, 3),
                     "end": round(g1, 3),
+                    "gap_start": round(g0, 3),
+                    "gap_end": round(g1, 3),
                     "dur": round(g1 - g0, 2),
-                    "range_tc": f"{format_clock(g0)}–{format_clock(g1)}",
+                    "range_tc": gap_tc,
+                    "gap_range_tc": gap_tc,
+                    "safe_start": safe_s,
+                    "safe_end": safe_e,
+                    "safe_start_tc": safe_s_tc,
+                    "safe_end_tc": safe_e_tc,
+                    "safe_range_tc": f"{safe_s_tc}–{safe_e_tc}",
                     "raw_dbfs": audio_metrics.segment_dbfs(raw_wav, g0, g1),
                     "vocals_dbfs": audio_metrics.segment_dbfs(vocals_wav, g0, g1) if vocals_wav is not None else None,
                     "only_b_count": len(b_hits),

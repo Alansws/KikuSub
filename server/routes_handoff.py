@@ -71,36 +71,51 @@ def _output_dir(request: Request) -> Path:
 
 
 def _neighbor_cues(cues, start: float, end: float) -> dict[str, Any]:
-    """计算交接区间紧邻的前后字幕条号（1 基）与 MM:SS 时间点，便于在软件列表定位。"""
+    """计算交接区间紧邻的前后字幕条号（1 基）及区间内已有字幕，便于在软件列表定位。"""
     if not cues:
-        return {"prev": None, "next": None, "label": ""}
+        return {"prev": None, "next": None, "inside": [], "label": ""}
     prev_hit = None
     next_hit = None
+    inside_indices: list[int] = []
     for idx, cue in enumerate(cues, start=1):
-        if cue.end <= start + 0.05:
+        cs = float(cue.start)
+        ce = float(cue.end)
+        if ce <= start + 0.05:
             prev_hit = {
                 "i": idx,
-                "end": round(float(cue.end), 3),
-                "end_tc": handoff_store.format_clock_precise(cue.end),
+                "end": round(ce, 3),
+                "end_tc": handoff_store.format_clock_precise(ce),
             }
-        if next_hit is None and cue.start >= end - 0.05:
-            next_hit = {
-                "i": idx,
-                "start": round(float(cue.start), 3),
-                "start_tc": handoff_store.format_clock_precise(cue.start),
-            }
+        elif cs >= end - 0.05:
+            if next_hit is None:
+                next_hit = {
+                    "i": idx,
+                    "start": round(cs, 3),
+                    "start_tc": handoff_store.format_clock_precise(cs),
+                }
+        else:
+            inside_indices.append(idx)
+
     if prev_hit and next_hit:
-        label = f"位于 #{prev_hit['i']} 与 #{next_hit['i']} 之间"
+        anchor = f"位于 #{prev_hit['i']} 与 #{next_hit['i']} 之间"
     elif prev_hit:
-        label = f"位于 #{prev_hit['i']} 之后"
+        anchor = f"位于 #{prev_hit['i']} 之后"
     elif next_hit:
-        label = f"位于 #{next_hit['i']} 之前"
+        anchor = f"位于 #{next_hit['i']} 之前"
     else:
-        overlapping = [
-            idx for idx, cue in enumerate(cues, start=1) if cue.start < end and cue.end > start
-        ]
-        label = f"覆盖 #{overlapping[0]}–#{overlapping[-1]}" if overlapping else ""
-    return {"prev": prev_hit, "next": next_hit, "label": label}
+        anchor = ""
+
+    if inside_indices:
+        if len(inside_indices) == 1:
+            inside_tag = f"#{inside_indices[0]}"
+        elif inside_indices[-1] - inside_indices[0] + 1 == len(inside_indices):
+            inside_tag = f"#{inside_indices[0]}–#{inside_indices[-1]}"
+        else:
+            inside_tag = ", ".join(f"#{i}" for i in inside_indices)
+        label = f"包含 {inside_tag}（{anchor}）" if anchor else f"包含 {inside_tag}"
+    else:
+        label = anchor
+    return {"prev": prev_hit, "next": next_hit, "inside": inside_indices, "label": label}
 
 
 def _enrich_item(

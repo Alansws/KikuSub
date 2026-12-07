@@ -186,3 +186,39 @@ def test_handoff_api_and_cli_roundtrip(tmp_path: Path, capsys, monkeypatch) -> N
     finally:
         srv.should_exit = True
         thread.join(timeout=5)
+
+
+def test_neighbor_cues_reports_inside_cues_instead_of_skipping_numbers() -> None:
+    """回归 Step 2.4：区间内已存在字幕（如 #424）必须明确写出「包含 #424（位于 #423 与 #425 之间）」。"""
+    pytest.importorskip("fastapi")
+    from core.subtitles import SubtitleCue
+    from server.routes_handoff import _neighbor_cues
+
+    cues = [
+        SubtitleCue(10.0, 12.0, "第一句"),
+        SubtitleCue(15.0, 17.0, "中间已有字幕"),
+        SubtitleCue(20.0, 22.0, "第三句"),
+        SubtitleCue(30.0, 32.0, "第四句"),
+    ]
+
+    # 1) 区间内无字幕：保持「位于 #1 与 #2 之间」
+    between_empty = _neighbor_cues(cues, 12.1, 14.9)
+    assert between_empty["inside"] == []
+    assert between_empty["label"] == "位于 #1 与 #2 之间"
+
+    # 2) 区间内包含单条 #2：明确提示「包含 #2（位于 #1 与 #3 之间）」
+    with_single = _neighbor_cues(cues, 12.1, 19.9)
+    assert with_single["inside"] == [2]
+    assert with_single["prev"]["i"] == 1
+    assert with_single["next"]["i"] == 3
+    assert with_single["label"] == "包含 #2（位于 #1 与 #3 之间）"
+
+    # 3) 区间内包含连续多条 #2–#3：明确提示「包含 #2–#3（位于 #1 与 #4 之间）」
+    with_multi = _neighbor_cues(cues, 12.1, 29.9)
+    assert with_multi["inside"] == [2, 3]
+    assert with_multi["label"] == "包含 #2–#3（位于 #1 与 #4 之间）"
+
+    # 4) 全覆盖无前后锚点
+    all_covered = _neighbor_cues(cues[:2], 0.0, 20.0)
+    assert all_covered["inside"] == [1, 2]
+    assert all_covered["label"] == "包含 #1–#2"

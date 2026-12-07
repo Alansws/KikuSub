@@ -80,35 +80,164 @@ def _range_similarity(
     return len(old_in_range), ratio
 
 
-def _clamp_fresh_to_kept(kept, fresh, *, min_dur: float = 0.05):
-    """将局部重识出的新句边界夹紧到邻近保留句之间，消除零散补漏插出的时间重叠。"""
+_CLAMP_TRIM_RE = re.compile(r"[\.\-—―~～♪♫\"'`]+")
+
+
+def _clean_text_key(text: str) -> str:
+    """轻量文本归一：去标点空白 + 片假名转平假名，用于邻句泄露与去重比对。"""
+    from core.dual_review import compare_key, fold_kana
+
+    return _CLAMP_TRIM_RE.sub("", fold_kana(compare_key(text, ignore_punct=True)))
+
+
+def _clip_retry_request_to_gap(
+    review_cues,
+    start_s: float,
+    end_s: float,
+    *,
+    pad_s: float = 0.05,
+    min_gap_s: float = 0.6,
+) -> tuple[float, float, bool]:
+    """短选区 retry 音频窗安全边界保护。
+
+    当请求 `[start_s, end_s]` 轻微切入未被 `_range_replaces_cue` 判定替换的邻句、
+    且内部剩余空档 >= `min_gap_s` 时，将送入 ASR 的实际起止夹紧到
+    `[left.end + pad_s, right.start - pad_s]`，从源头杜绝引擎听到邻句尾巴。
+    """
+    if not review_cues or end_s <= start_s:
+        return start_s, end_s, False
+    kept = [cue for cue in review_cues if not _range_replaces_cue(cue, start_s, end_s)]
+    new_s = float(start_s)
+    new_e = float(end_s)
+    left_clips = [
+        float(c.end) for c in kept if float(c.start) < start_s < float(c.end)
+    ]
+    if left_clips:
+        new_s = max(left_clips) + pad_s
+    right_clips = [
+        float(c.start) for c in kept if float(c.start) < end_s < float(c.end)
+    ]
+    if right_clips:
+        new_e = min(right_clips) - pad_s
+    if (new_s > start_s or new_e < end_s) and (new_e - new_s) >= min_gap_s:
+        return round(new_s, 3), round(new_e, 3), True
+    return start_s, end_s, False
+
+
+def _clamp_fresh_to_kept(
+    kept,
+    fresh,
+    *,
+    min_dur: float = 0.25,
+    max_eaten_ratio: float = 0.60,
+    strict: bool = True,
+):
+    """将局部重识出的新句边界夹紧到邻近保留句之间，并拦截残片/邻句尾音泄露/邻句重复。
+
+    三道安全护栏（`strict=True` 时生效，面向短选区补漏，不影响整章正式转写）：
+    1. **夹紧过量丢弃**：若夹紧后 `e - s < min_dur`（默认 0.25s）、`s >= e` 或被左右
+       `kept` 吃掉比例 > 60%，直接丢弃碎片，不再反向拉长制造 50ms 幽灵条；
+    2. **跨界文本泄露拦截**：若原始区间侵入左/右 `kept` 邻句超过 0.05s，且归一化文本
+       与被侵入邻句相似度 >= 0.55、为其前缀/尾缀、或仅为 <=3 字短句，判为泄露并丢弃；
+    3. **邻句严格去重**：即使未发生时间侵入，若夹紧后与紧邻 `kept` 间隔 <= 0.5s 且
+       归一化文本完全一致或为其 >=3 字前缀/尾缀，丢弃。
+    """
     from core.subtitles import SubtitleCue
 
     if not kept or not fresh:
         return list(fresh)
+    effective_min_dur = float(min_dur) if strict else 0.05
     out = []
     for cue in fresh:
-        s, e = float(cue.start), float(cue.end)
+        s0, e0 = float(cue.start), float(cue.end)
+        orig_dur = max(0.0, e0 - s0)
+        s, e = s0, e0
+        covered = False
+        invaded_neighbors = []
         for other in kept:
-            # 左邻句尾巴轻微探入新句开头
-            if float(other.end) > s and float(other.start) < s and float(other.end) < e:
-                s = float(other.end)
-            # 右邻句开头轻微探入新句结尾
-            if float(other.start) < e and float(other.end) > e and float(other.start) > s:
-                e = float(other.start)
-        if e - s < min_dur:
-            e = s + min_dur
+            os, oe = float(other.start), float(other.end)
+            # 完全落入某条保留句内部
+            if os <= s0 and oe >= e0:
+                covered = True
+                break
+            # 左邻句尾巴探入新句开头
+            if oe > s and os < s:
+                if s0 < oe - 0.05:
+                    invaded_neighbors.append(other)
+                s = oe
+            # 右邻句开头探入新句结尾
+            if os < e and oe > e:
+                if e0 > os + 0.05:
+                    invaded_neighbors.append(other)
+                e = os
+        if covered or s >= e:
+            continue
+
+        clamped_dur = e - s
+        if clamped_dur < effective_min_dur:
+            continue
+        if strict and orig_dur > 0.0 and (orig_dur - clamped_dur) / orig_dur > max_eaten_ratio:
+            continue
+
+        if strict:
+            fk = _clean_text_key(cue.text)
+            if invaded_neighbors:
+                leaked = False
+                for nb in invaded_neighbors:
+                    nk = _clean_text_key(nb.text)
+                    if not fk:
+                        leaked = True
+                        break
+                    if len(fk) <= 3:
+                        leaked = True
+                        break
+                    if nk:
+                        sim = difflib.SequenceMatcher(None, fk, nk, autojunk=False).ratio()
+                        if (
+                            sim >= 0.55
+                            or nk.endswith(fk)
+                            or nk.startswith(fk)
+                            or fk.endswith(nk)
+                            or fk.startswith(nk)
+                        ):
+                            leaked = True
+                            break
+                if leaked:
+                    continue
+
+            if fk:
+                dup = False
+                for other in kept:
+                    gap = max(0.0, s - float(other.end), float(other.start) - e)
+                    if gap > 0.5:
+                        continue
+                    nk = _clean_text_key(other.text)
+                    if not nk:
+                        continue
+                    if fk == nk or (len(fk) >= 3 and (nk.endswith(fk) or nk.startswith(fk))):
+                        dup = True
+                        break
+                if dup:
+                    continue
+
         out.append(SubtitleCue(round(s, 3), round(e, 3), cue.text))
     return out
 
 
-def merge_replace_range(review_cues, fresh, start_s: float, end_s: float | None):
+def merge_replace_range(
+    review_cues,
+    fresh,
+    start_s: float,
+    end_s: float | None,
+    *,
+    strict_clamp: bool = True,
+):
     """``replace_range`` 的纯函数版本：只替换真正被区间覆盖的旧字幕，并对新句做邻句边界避让。"""
     from core.cues import _unique_sorted_cues
 
     limit = end_s if end_s is not None else float("inf")
     kept = [cue for cue in review_cues if not _range_replaces_cue(cue, start_s, limit)]
-    clamped = _clamp_fresh_to_kept(kept, fresh)
+    clamped = _clamp_fresh_to_kept(kept, fresh, strict=strict_clamp)
     return _unique_sorted_cues([*kept, *clamped])
 
 
@@ -299,6 +428,9 @@ class JobManager:
         checkpoint_label: str | None = None,
         actor: str = "",
         scope_label: str = "",
+        reject_noisy: bool = False,
+        reject_weak: bool = False,
+        drop_noisy_cues: bool = False,
     ) -> JobRecord:
         from core import engines as engine_registry
 
@@ -323,6 +455,9 @@ class JobManager:
             apply,
             checkpoint_label,
             actor,
+            reject_noisy,
+            reject_weak,
+            drop_noisy_cues,
         )
         return job
 
@@ -1158,6 +1293,9 @@ class JobManager:
         apply: str = "replace",
         checkpoint_label: str | None = None,
         actor: str = "",
+        reject_noisy: bool = False,
+        reject_weak: bool = False,
+        drop_noisy_cues: bool = False,
     ) -> None:
         job.status = "running"
         job.started_at = time.time()
@@ -1172,6 +1310,25 @@ class JobManager:
             engine_key = str(getattr(request, "engine_key", "") or "")
             if engine_key:
                 self._idle.release_others(engine_key, reason="整片任务开始")
+            # 短选区 retry 音频窗安全边界保护：若请求起止轻微切入保留邻句且空档 >= 0.6s，
+            # 自动内缩到 [left.end + 0.05, right.start - 0.05]，从源头杜绝引擎听到邻句尾巴。
+            clipped_to_gap = False
+            if (
+                session is not None
+                and not getattr(request, "alt_review", False)
+                and apply in {"dry_run", "replace_range"}
+                and not bool(getattr(request, "write_audit", False))
+                and getattr(request, "start_s", None) is not None
+                and getattr(request, "end_s", None) is not None
+            ):
+                with session.lock:
+                    existing_cues = list(session.review_cues)
+                eff_s, eff_e, clipped_to_gap = _clip_retry_request_to_gap(
+                    existing_cues, float(request.start_s), float(request.end_s)
+                )
+                if clipped_to_gap:
+                    request.start_s = eff_s
+                    request.end_s = eff_e
             # 字幕的落盘目录由设置里的「导出文件夹」决定；漏句清单 / 质检队列 /
             # 代理缓存仍然留在 output_dir（运行数据与用户交付物分开）。
             out_dir = Path(getattr(request, "export_dir", None) or self._output_dir)
@@ -1191,11 +1348,20 @@ class JobManager:
             job.result = result.to_dict()
             job.result["media_id"] = request.media_id
             job.result["export_dir"] = str(out_dir)
+            job.result["clipped_to_gap"] = clipped_to_gap
             # 会话是服务端唯一真源：任务跑完必须把字幕写回去，否则前端
             # `/api/cues` 永远是空的（表现为「转写完成但核对台没有字幕」）。
             # `dry_run` 是只读试探：返回候选字幕与元数据，绝不改动会话状态。
             if apply == "dry_run":
-                job.result.update(self._dry_run_summary(session, request, result.cues, job))
+                job.result.update(
+                    self._dry_run_summary(
+                        session,
+                        request,
+                        result.cues,
+                        job,
+                        drop_noisy_cues=drop_noisy_cues,
+                    )
+                )
             elif session is not None:
                 if getattr(request, "alt_review", False):
                     job.result.update(self._apply_alt_review(session, request, result.cues, job))
@@ -1209,12 +1375,20 @@ class JobManager:
                             job,
                             checkpoint_label=checkpoint_label,
                             actor=actor,
+                            reject_noisy=reject_noisy,
+                            reject_weak=reject_weak,
+                            drop_noisy_cues=drop_noisy_cues,
                         )
                     )
             # 终态必须在 result 填完之后才发布：轮询方看到 status=done 就会去读
             # result，先置 done 会让它读到缺了 alt_review / cues 的中间态。
             # 2026-11-26 CI 上 `test_alt_review_does_not_touch_primary` 偶发
             # `KeyError: 'alt_review'` 就是这个竞态——本机快一档时窗口太小没撞上。
+            effective_apply = (
+                "dry_run"
+                if (apply == "dry_run" or bool((job.result or {}).get("dry_run")))
+                else apply
+            )
             if session is not None and apply in {"dry_run", "replace_range"} and getattr(request, "start_s", None) is not None:
                 s0 = float(request.start_s)
                 s1 = float(request.end_s) if getattr(request, "end_s", None) is not None else s0 + 5.0
@@ -1224,19 +1398,21 @@ class JobManager:
                 qual = (job.result or {}).get("quality") if isinstance(job.result, dict) else {}
                 q_flag = (qual or {}).get("quality_flag") if isinstance(qual, dict) else ""
                 sep_tag = f" separate={sep_mode}" if sep else ""
+                effective_cues_cnt = len((job.result or {}).get("cues") or []) if isinstance(job.result, dict) else len(result.cues)
                 session.record_attempt(
                     "retry",
                     s0,
                     s1,
-                    f"{eng}{sep_tag} ({apply}, {len(result.cues)}条{f', {q_flag}' if q_flag else ''})",
+                    f"{eng}{sep_tag} ({effective_apply}, {effective_cues_cnt}条{f', {q_flag}' if q_flag else ''})",
                     {
                         "engine": eng,
-                        "apply": apply,
+                        "apply": effective_apply,
                         "separate_vocals": sep,
                         "separate_mode": sep_mode if sep else "",
                         "short_clip_fallback": bool(getattr(request, "short_clip_fallback", False)),
-                        "cue_count": len(result.cues),
+                        "cue_count": effective_cues_cnt,
                         "quality_flag": q_flag,
+                        "rejected_reason": (job.result or {}).get("rejected_reason") if isinstance(job.result, dict) else None,
                     },
                 )
             job.status = "done"
@@ -1294,8 +1470,8 @@ class JobManager:
                             "session_run_id": run_id,
                         },
                         metrics={
-                            "applied": apply != "dry_run",
-                            "fresh_count": len(result.cues),
+                            "applied": effective_apply != "dry_run",
+                            "fresh_count": len((job.result or {}).get("cues") or []) if isinstance(job.result, dict) else len(result.cues),
                             "added": (job.result or {}).get("added", 0) if isinstance(job.result, dict) else 0,
                             "quality_flag": (qual or {}).get("quality_flag") if isinstance(qual, dict) else None,
                             "effective_char_count": (qual or {}).get("effective_char_count") if isinstance(qual, dict) else None,
@@ -1636,24 +1812,46 @@ class JobManager:
         finally:
             self._registry.finish(job.token)
 
-    def _dry_run_summary(self, session, request, cues, job=None) -> dict:
+    def _dry_run_summary(
+        self,
+        session,
+        request,
+        cues,
+        job=None,
+        *,
+        drop_noisy_cues: bool = False,
+    ) -> dict:
         """试探重识摘要：只读取原区间对照计算指标，绝不写回或推进工作区版本。"""
         from core.cues import _unique_sorted_cues
-        from core.retry_quality import assess_retry_cues
+        from core.retry_quality import assess_retry_cues, filter_noisy_cues
 
-        fresh = _unique_sorted_cues(cues)
-        quality = assess_retry_cues(fresh)
+        raw_fresh = _unique_sorted_cues(cues)
         start_s = getattr(request, "start_s", None)
         end_s = getattr(request, "end_s", None)
         would_replace = 0
         similarity: float | None = None
         session_cue_count = 0
+        dropped_noisy = 0
+        fresh = raw_fresh
         if session is not None:
             with session.lock:
                 session_cue_count = len(session.review_cues)
+                if start_s is not None:
+                    limit = end_s if end_s is not None else float("inf")
+                    kept = [
+                        cue
+                        for cue in session.review_cues
+                        if not _range_replaces_cue(cue, start_s, limit)
+                    ]
+                    fresh = _clamp_fresh_to_kept(kept, raw_fresh, strict=True)
+                if drop_noisy_cues:
+                    fresh, dropped_noisy = filter_noisy_cues(fresh)
                 would_replace, similarity = _range_similarity(
                     session.review_cues, fresh, start_s, end_s
                 )
+        elif drop_noisy_cues:
+            fresh, dropped_noisy = filter_noisy_cues(fresh)
+        quality = assess_retry_cues(fresh)
         job_result = getattr(job, "result", None) or {}
         seg_stats = job_result.get("segment_stats") or {}
         return {
@@ -1668,6 +1866,8 @@ class JobManager:
             "would_replace": would_replace,
             "similarity": similarity,
             "short_clip_fallback": bool(seg_stats.get("short_clip_fallback", False)),
+            "clipped_to_gap": bool(job_result.get("clipped_to_gap", False)),
+            "dropped_noisy": dropped_noisy,
             "session_cue_count": session_cue_count,
         }
 
@@ -1681,6 +1881,9 @@ class JobManager:
         *,
         checkpoint_label: str | None = None,
         actor: str = "",
+        reject_noisy: bool = False,
+        reject_weak: bool = False,
+        drop_noisy_cues: bool = False,
     ) -> dict:
         """把一次转写的结果合并进会话。返回给前端的状态摘要。
 
@@ -1695,24 +1898,81 @@ class JobManager:
         修正保留原来的来源，右侧报告才能继续对应整片那次任务。
         """
         from core.cues import _unique_sorted_cues
-        from core.retry_quality import assess_retry_cues
+        from core.retry_quality import assess_retry_cues, filter_noisy_cues
 
-        fresh = _unique_sorted_cues(cues)
-        quality = assess_retry_cues(fresh)
+        raw_fresh = _unique_sorted_cues(cues)
         start_s = getattr(request, "start_s", None)
         end_s = getattr(request, "end_s", None)
+        is_formal_range = (
+            apply == "replace_range"
+            and start_s is not None
+            and (
+                bool(getattr(request, "write_audit", False))
+                or (job is not None and getattr(job, "kind", "") == "dual")
+            )
+        )
+        dropped_noisy = 0
         with session.lock:
-            session.latest_cues = list(fresh)
             before = len(session.review_cues)
             similarity: float | None = None
-            if apply == "replace_range" and start_s is not None:
-                _, similarity = _range_similarity(session.review_cues, fresh, start_s, end_s)
+            would_replace = 0
             if apply == "append":
+                fresh = raw_fresh
                 merged = _unique_sorted_cues([*session.review_cues, *fresh])
             elif apply == "replace_range" and start_s is not None:
-                merged = merge_replace_range(session.review_cues, fresh, start_s, end_s)
+                limit = end_s if end_s is not None else float("inf")
+                kept = [
+                    cue
+                    for cue in session.review_cues
+                    if not _range_replaces_cue(cue, start_s, limit)
+                ]
+                fresh = _clamp_fresh_to_kept(kept, raw_fresh, strict=not is_formal_range)
+                if not is_formal_range and drop_noisy_cues:
+                    fresh, dropped_noisy = filter_noisy_cues(fresh)
+                would_replace, similarity = _range_similarity(session.review_cues, fresh, start_s, end_s)
+                merged = _unique_sorted_cues([*kept, *fresh])
             else:
+                fresh = raw_fresh
                 merged = fresh
+            quality = assess_retry_cues(fresh)
+            job_result = getattr(job, "result", None) or {}
+            seg_stats = job_result.get("segment_stats") or {}
+
+            # 单趟门控：短选区 replace_range 若触发 reject_noisy / reject_weak，
+            # 自动退化为 dry_run，绝不写回会话或推进历史栈。
+            if (
+                apply == "replace_range"
+                and start_s is not None
+                and not is_formal_range
+                and (reject_noisy or reject_weak)
+            ):
+                blocked: set[str] = set()
+                if reject_noisy:
+                    blocked.update({"empty", "noisy_sfx", "repetitive"})
+                if reject_weak:
+                    blocked.update({"empty", "weak"})
+                q_flag = str(quality.get("quality_flag") or "clean")
+                if q_flag in blocked:
+                    return {
+                        "applied": "dry_run",
+                        "dry_run": True,
+                        "rejected_reason": q_flag,
+                        "engine": str(getattr(request, "engine_key", "") or ""),
+                        "range": {"start": start_s, "end": end_s},
+                        "cues": [{"start": c.start, "end": c.end, "text": c.text} for c in fresh],
+                        "cue_count": len(fresh),
+                        "fresh_count": len(fresh),
+                        "char_count": sum(len(c.text) for c in fresh),
+                        "quality": quality,
+                        "would_replace": would_replace,
+                        "similarity": similarity,
+                        "short_clip_fallback": bool(seg_stats.get("short_clip_fallback", False)),
+                        "clipped_to_gap": bool(job_result.get("clipped_to_gap", False)),
+                        "dropped_noisy": dropped_noisy,
+                        "session_cue_count": before,
+                    }
+
+            session.latest_cues = list(fresh)
             if apply == "replace_range" and start_s is not None:
                 limit = end_s if end_s is not None else float("inf")
                 default_label = (
@@ -1726,20 +1986,10 @@ class JobManager:
                 default_label = f"整片转写（{len(merged)} 条）"
             custom_label = str(checkpoint_label or "").strip()[:120]
             label = custom_label or default_label
-            job_result = getattr(job, "result", None) or {}
-            seg_stats = job_result.get("segment_stats") or {}
             # 区分「正式分章/区间转写」（write_audit=True 或 dual 任务）与「短选区局部补漏重试」：
             # - 短选区补漏（retry）：保留原队列，只把区间内被补齐的 pending 漏检项联动标为 done (filled)；
             # - 正式分章转写（replace_range + write_audit/dual）：按区间合并新产出的 QA 队列
             #   （保留其他章节旧项、替换本区间项）并将 draft/空来源升级为 transcription，解除 QA 脱离。
-            is_formal_range = (
-                apply == "replace_range"
-                and start_s is not None
-                and (
-                    bool(getattr(request, "write_audit", False))
-                    or (job is not None and getattr(job, "kind", "") == "dual")
-                )
-            )
             media_p = session.media_path or str(getattr(request, "media_path", "") or "")
             review_kind = str((session.review_source or {}).get("kind") or "")
             qa_synced = 0
@@ -1844,6 +2094,7 @@ class JobManager:
                 "applied": apply,
                 "engine": str(getattr(request, "engine_key", "") or ""),
                 "checkpoint_label": label,
+                "cues": [{"start": c.start, "end": c.end, "text": c.text} for c in fresh],
                 "cue_count": len(merged),
                 "fresh_count": len(fresh),
                 "char_count": sum(len(c.text) for c in fresh),
@@ -1856,6 +2107,8 @@ class JobManager:
                 "target_index": target_index,
                 "similarity": similarity,
                 "short_clip_fallback": bool(seg_stats.get("short_clip_fallback", False)),
+                "clipped_to_gap": bool(job_result.get("clipped_to_gap", False)),
+                "dropped_noisy": dropped_noisy,
             }
 
     def _apply_alt_review(self, session, request, cues, job=None) -> dict:
