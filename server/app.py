@@ -146,6 +146,8 @@ def _infer_diag_op(method: str, path: str, cli_cmd: str) -> str:
         return "job.submit"
     if path == "/api/ai/local-vision":
         return "local_vision"
+    if path == "/api/ai/local-vision/ocr":
+        return "local_vision_ocr"
     if path == "/api/ai/local-model/load":
         return "local_model.load"
     if path == "/api/session/mode" and method == "POST":

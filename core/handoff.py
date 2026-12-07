@@ -330,6 +330,76 @@ def delete_handoff(
     return True, kept
 
 
+_VISUAL_OR_SILENT_HINTS = (
+    "画面",
+    "屏幕",
+    "文字",
+    "提示",
+    "字幕卡",
+    "标题",
+    "告示",
+    "onscreen",
+    "has_onscreen_text",
+    "视觉",
+    "无开口",
+    "未开口",
+    "speech_likely=false",
+    "speech_likely: false",
+    "静音",
+    "无声",
+    "空白",
+    "卡片",
+)
+
+
+def _is_visual_or_silent_handoff(item: HandoffItem) -> bool:
+    blob = [item.reason.lower()]
+    for att in item.tried_attempts:
+        try:
+            blob.append(json.dumps(att, ensure_ascii=False).lower())
+        except Exception:
+            blob.append(str(att).lower())
+    text = " ".join(blob)
+    return any(tok in text for tok in _VISUAL_OR_SILENT_HINTS)
+
+
+def resolve_handoffs_in_range(
+    output_dir: str | Path,
+    media_path: str | Path,
+    *,
+    start: float,
+    end: float,
+    resolution: str,
+    only_visual_or_silent: bool = True,
+    target_id: str = "",
+    pad_s: float = 0.5,
+) -> tuple[list[HandoffItem], list[HandoffItem]]:
+    """把区间内（或指定 ID）待核的人耳交接自动标记为已解决并原子落盘。"""
+    s0 = max(0.0, float(start)) - max(0.0, float(pad_s))
+    s1 = float(end) + max(0.0, float(pad_s))
+    explicit = str(target_id or "").strip()
+    note = str(resolution or "").strip()[:MAX_RESOLUTION]
+    items = load_handoffs(output_dir, media_path)
+    now = round(time.time(), 3)
+    resolved_now: list[HandoffItem] = []
+    for item in items:
+        if item.status != STATUS_PENDING:
+            continue
+        is_target = bool(explicit and item.id == explicit)
+        overlaps = float(item.end) > s0 and float(item.start) < s1
+        if not is_target and not overlaps:
+            continue
+        if not is_target and only_visual_or_silent and not _is_visual_or_silent_handoff(item):
+            continue
+        item.status = STATUS_RESOLVED
+        item.resolution = note
+        item.updated_at = now
+        resolved_now.append(item)
+    if resolved_now:
+        save_handoffs(output_dir, media_path, items)
+    return resolved_now, items
+
+
 def clear_handoffs(
     output_dir: str | Path,
     media_path: str | Path,

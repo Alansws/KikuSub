@@ -40,6 +40,7 @@ from core import chapters as chapter_store
 from core.dual_scope import format_clock
 from core import evidence_frames
 from core import glossary as glossary_store
+from core import handoff as handoff_store
 from core.i18n import merge_translation_texts
 from core import prompts as prompt_store
 from core import relay as relay_store
@@ -47,6 +48,7 @@ from core import sensitive as sensitive_mode
 from core import settings as settings_store
 from core.subtitles import SubtitleCue, cues_to_srt
 from core.textio import write_text_atomic
+from core import visual_ocr
 
 from .deps import get_session, media_duration, media_path as resolve_media_path, note_actor_activity, resolve_scope, settings_path
 from .jobs import JobConflict
@@ -98,6 +100,31 @@ class LocalVisionRequest(BaseModel):
         ge=ai_vision.MIN_EDGE_LIMIT,
         le=ai_vision.MAX_EDGE_LIMIT,
     )
+    base_url: str = ""
+    model: str = ""
+    ensure_context: bool = False
+
+
+class LocalVisionOcrRequest(BaseModel):
+    start: float = Field(ge=0.0)
+    end: float = Field(gt=0.0)
+    apply: bool = False
+    prefix: str = Field(default="", max_length=32)
+    max_vlm_calls: int = Field(
+        default=visual_ocr.DEFAULT_MAX_VLM_CALLS,
+        ge=1,
+        le=12,
+    )
+    max_edge: int = Field(
+        default=ai_vision.OCR_DEFAULT_MAX_EDGE,
+        ge=ai_vision.OCR_MIN_EDGE_LIMIT,
+        le=ai_vision.OCR_MAX_EDGE_LIMIT,
+    )
+    step_s: float = Field(default=visual_ocr.DEFAULT_STEP_S, ge=0.2, le=2.0)
+    resolve_handoff: bool = True
+    handoff_id: str = Field(default="", max_length=32)
+    text_frames_hint: list[int] | None = None
+    hint_timestamps: list[float] | None = None
     base_url: str = ""
     model: str = ""
     ensure_context: bool = False
@@ -739,6 +766,7 @@ def local_vision_check(
     }
     return {
         **result,
+        "ocr_recommended": ai_vision.should_recommend_ocr(result),
         "question_kind": question_kind,
         "start": round(start, 3),
         "end": round(end, 3),
@@ -752,6 +780,248 @@ def local_vision_check(
         "model": config.model,
         "trace_html": str(recorder.html_path),
         "elapsed_ms": int((time.perf_counter() - started) * 1000),
+    }
+
+
+@router.post("/api/ai/local-vision/ocr")
+def local_vision_ocr(
+    payload: LocalVisionOcrRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """本地视觉画面文字（On-Screen Text）定位、高清 OCR 与可选安全入轨。
+
+    全程仅限本机 LM Studio（127.0.0.1 / localhost）闭环执行：
+    - Stage 1 帧差切出静态文字卡平台（动态画面自动回退单趟加密网格定位）；
+    - Stage 2 抽无水印 1280px 代表帧执行专职 OCR 并过滤台标/水印/背景杂字；
+    - ``apply=True`` 时以单步统一历史栈安全插入 ``session.review_cues``（不覆盖已有口语、
+      保持译文轨索引对齐），并联动将区间内待核视觉/静音人耳交接标为 ``resolved``；
+    - ``sensitive`` 模式下响应严格脱敏，零正文、零图片路径、零 base64 外泄。
+    """
+    start = float(payload.start)
+    end = float(payload.end)
+    if end <= start:
+        raise HTTPException(
+            status_code=422, detail=f"时间区间不合法：{start:.2f}s – {end:.2f}s"
+        )
+    if end - start > visual_ocr.HARD_MAX_RANGE_S:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"单次视觉画面文字提取区间过长（{end - start:.1f}s > "
+                f"{visual_ocr.HARD_MAX_RANGE_S:.0f}s），请分段执行"
+            ),
+        )
+
+    media = resolve_media_path(request, session)
+    if not media:
+        raise HTTPException(status_code=409, detail="还没有绑定媒体，先打开一部影片")
+    if not Path(media).exists():
+        raise HTTPException(status_code=409, detail=f"媒体文件已被移走：{media}")
+
+    settings = _ai_settings(request)
+    resolved_url, resolved_model = _local_lm_target(
+        settings, base_url=payload.base_url, model=payload.model
+    )
+    if not ai_client.is_loopback_url(resolved_url):
+        raise HTTPException(
+            status_code=403,
+            detail="本地视觉文字提取仅允许本机 LM Studio 地址（127.0.0.1 / localhost），已拦截远程调用",
+        )
+    config = ai_client.AiConfig(
+        base_url=resolved_url,
+        model=resolved_model,
+        api_key="",
+        timeout_s=120.0,
+        allow_no_key=True,
+    )
+    try:
+        config.ensure_ready()
+    except ai_client.AiError as exc:
+        raise HTTPException(status_code=422, detail=exc.message) from exc
+
+    lm_status = ai_local_model.status(resolved_url, resolved_model)
+    if lm_status.get("available") and lm_status.get("vision") is False:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"当前本地模型 {resolved_model} 不支持视觉输入（缺少 mmproj 视觉头）。"
+                "请换用带 mmproj 的多模态模型后再提取画面文字。"
+            ),
+        )
+
+    _release_idle_asr(request, "本地视觉文字提取前让出显存")
+
+    if payload.ensure_context:
+        try:
+            if lm_status.get("available") and not lm_status.get("loaded"):
+                ai_local_model.load(resolved_url, resolved_model, ai_local_model.DEFAULT_CONTEXT)
+        except ai_local_model.LocalModelError as exc:
+            raise HTTPException(status_code=424, detail=exc.args[0]) from exc
+
+    duration = _media_duration_hint(request, session)
+    range_tc = f"{format_clock(start)}–{format_clock(end)}"
+    recorder = _make_trace_recorder(request, session)
+    started = time.perf_counter()
+
+    try:
+        ocr_out = visual_ocr.extract_onscreen_text_segments(
+            config,
+            media,
+            start=start,
+            end=end,
+            existing_cues=list(session.review_cues),
+            duration=duration,
+            step_s=float(payload.step_s),
+            max_vlm_calls=int(payload.max_vlm_calls),
+            max_edge=int(payload.max_edge),
+            prefix=str(payload.prefix or ""),
+            allow_remote=False,
+            text_frames_hint=payload.text_frames_hint,
+            hint_timestamps=payload.hint_timestamps,
+            on_exchange=recorder.make_hook(
+                kind="vision_ocr",
+                extra={"range_tc": range_tc},
+            ),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except evidence_frames.FrameExtractTimeout as exc:
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
+    except evidence_frames.FrameExtractError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except ai_client.AiError as exc:
+        raise HTTPException(
+            status_code=403 if exc.status == 403 else 502,
+            detail=exc.message,
+        ) from exc
+    except ai_vision.VisionParseError as exc:
+        raise HTTPException(status_code=502, detail=f"视觉 OCR 模型返回格式不正确：{exc}") from exc
+
+    raw_segments: list[dict] = list(ocr_out.get("segments") or [])
+    applied = False
+    inserted_count = 0
+    inserted_indices: dict[int, int] = {}
+    handoff_resolved_ids: list[str] = []
+
+    if payload.apply and raw_segments:
+        existing = list(session.review_cues)
+        tagged: list[tuple[SubtitleCue, int | None]] = [(cue, None) for cue in existing]
+        for seg_idx, seg in enumerate(raw_segments):
+            tagged.append(
+                (
+                    SubtitleCue(
+                        start=float(seg["start"]),
+                        end=float(seg["end"]),
+                        text=str(seg["text"]),
+                    ),
+                    seg_idx,
+                )
+            )
+        tagged.sort(key=lambda pair: (float(pair[0].start), float(pair[0].end)))
+        merged_cues = [pair[0] for pair in tagged]
+        for pos, (_cue, seg_idx) in enumerate(tagged, start=1):
+            if seg_idx is not None:
+                inserted_indices[seg_idx] = pos
+        session.replace_review(
+            merged_cues,
+            label=f"视觉提取画面文字 {range_tc}（{len(raw_segments)} 条）",
+            keep_translations=True,
+        )
+        applied = True
+        inserted_count = len(raw_segments)
+
+        if payload.resolve_handoff:
+            out_dir = Path(getattr(request.app.state.config, "output_dir", "."))
+            resolved_items, _all_items = handoff_store.resolve_handoffs_in_range(
+                out_dir,
+                media,
+                start=start,
+                end=end,
+                resolution=f"已视觉提取画面文字（{inserted_count} 条）",
+                only_visual_or_silent=True,
+                target_id=payload.handoff_id,
+            )
+            if resolved_items:
+                handoff_resolved_ids = [item.id for item in resolved_items]
+                session.bump("qa")
+
+    is_sensitive = session.mode == sensitive_mode.MODE_SENSITIVE
+    formatted_segments: list[dict] = []
+    for seg_idx, seg in enumerate(raw_segments):
+        s0 = round(float(seg["start"]), 3)
+        s1 = round(float(seg["end"]), 3)
+        enriched = {
+            **seg,
+            "start": s0,
+            "end": s1,
+            "start_tc": format_clock(s0),
+            "end_tc": format_clock(s1),
+            "range_tc": f"{format_clock(s0)}–{format_clock(s1)}",
+            "applied": applied,
+            "cue_index": inserted_indices.get(seg_idx),
+        }
+        if is_sensitive:
+            formatted_segments.append(ai_vision.redact_ocr_segment(enriched))
+        else:
+            formatted_segments.append(enriched)
+
+    action_label = (
+        f"视觉提取画面文字 {range_tc}（入轨 {inserted_count} 条）"
+        if applied
+        else f"视觉探测画面文字 {range_tc}（发现 {len(raw_segments)} 条）"
+    )
+    note_actor_activity(request, session, action_label, focus_time=start)
+    session.record_attempt(
+        "vision_ocr",
+        start,
+        end,
+        f"local_vision_ocr (mode={ocr_out.get('mode')}, found={len(raw_segments)}, applied={applied})",
+        {
+            "mode": ocr_out.get("mode"),
+            "found": len(raw_segments),
+            "inserted": inserted_count,
+            "applied": applied,
+        },
+    )
+    request.state.diag_op = "local_vision_ocr"
+    request.state.diag_params = {
+        "range_tc": range_tc,
+        "apply": bool(payload.apply),
+        "max_vlm_calls": int(payload.max_vlm_calls),
+    }
+    request.state.diag_metrics = {
+        "mode": ocr_out.get("mode"),
+        "found": len(raw_segments),
+        "inserted": inserted_count,
+        "vlm_calls": ocr_out.get("vlm_calls", 0),
+        "skipped_collisions": ocr_out.get("skipped_collisions", 0),
+        "handoff_resolved": len(handoff_resolved_ids),
+    }
+    return {
+        "start": round(start, 3),
+        "end": round(end, 3),
+        "start_tc": format_clock(start),
+        "end_tc": format_clock(end),
+        "range_tc": range_tc,
+        "mode": ocr_out.get("mode"),
+        "thumbnails_sampled": ocr_out.get("thumbnails_sampled", 0),
+        "candidates_detected": ocr_out.get("candidates_detected", 0),
+        "candidates_checked": ocr_out.get("candidates_checked", 0),
+        "vlm_calls": ocr_out.get("vlm_calls", 0),
+        "skipped_collisions": ocr_out.get("skipped_collisions", 0),
+        "found": len(raw_segments),
+        "inserted": inserted_count,
+        "applied": applied,
+        "handoff_resolved": len(handoff_resolved_ids),
+        "handoff_resolved_ids": handoff_resolved_ids,
+        "segments": formatted_segments,
+        "sensitive": is_sensitive,
+        "redacted": is_sensitive,
+        "model": config.model,
+        "trace_html": str(recorder.html_path),
+        "elapsed_ms": int((time.perf_counter() - started) * 1000),
+        "cue_count": len(session.review_cues),
     }
 
 
