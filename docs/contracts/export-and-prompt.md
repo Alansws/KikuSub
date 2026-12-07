@@ -29,6 +29,10 @@
 - **润色也能走手动通道（2026-11）**：`GET /api/ai/prompt?kind=polish` 返回内置润色提示词
   （`core.ai_polish.build_manual_prompt`，带 SRT），`POST /api/ai/from-srt` 的 `kind=polish`
   只按顺序取文本、时间轴仍用当前 cue。润色不要求 API Key，也不绑定「AI 优化」开关。
+- **单条禁硬换行与拟声区分（2026-12-07）**：内置断句重排模板（`RESHAPE_SINGLE_CONTENT` /
+  `RESHAPE_DUAL_CONTENT`）与翻译模板（`core/prompts.py` + `core/ai_translate.py`）明确规定
+  每条口语字幕必须为单行、禁止行内 `\n`（超长句拆条而非折行），并区分口语语气词与纯口腔/舔舐拟声独立条；
+  入轨解析与 API 译文链路默认开启可关闭的句内换行折叠（跳过 `>7s` 静态多行提示卡）。
 
 #### 3.8.2 成片导出
 
@@ -36,6 +40,10 @@
   libass/freetype（本机 9.0.2 实测没有）。硬字幕走 Pillow 透明精灵 + ffmpeg
   `crop` 时间表达式 + 单个 `overlay`；每批最多 60 句（240 句时 FFmpeg 会报
   `Failed to configure input pad`），块高固定，第 0 块是空白。
+- **双语硬字幕烧录专用分隔协议（2026-12-07 加固）**：`core/i18n.py` 提供 `BILINGUAL_SEP`（`\x1f`）
+  与 `bilingual_burn_cues()` / `pack_bilingual_text()` / `split_bilingual_text()`，`core/video_export.py`
+  经 `resolve_bilingual_burn_lines()` 解析双语主/副行——严禁把原文与译文用普通 `\n` 拼接后再
+  `splitlines()`，彻底杜绝「原文带 `\n` 时下半句日文串入底部中文主行」与「未翻译多行提示卡被误劈为双语」。
 - **方向与色彩探测（2026-12 修复）**：`server/media.py::_probe()` 与 `core/video_export.py::probe_source()`
   统一读取 `side_data_list` 中的 Display Matrix `rotation`（及旧容器 `tags.rotate`），
   用 `display_dimensions()` 得出转正后的真实显示宽高（例如 iPhone 4K 竖屏编码 `3840×2160` + `rotation=-90`

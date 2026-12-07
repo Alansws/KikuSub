@@ -1523,3 +1523,32 @@
 - **回归**：`desktop/test/selection.test.mjs`（本轮新增 7 条：`neighborBounds` 1 +
   `clampCueDrag` 4 + `planCueDrag` 2）、`verify_review_2026_11_27.mjs`
   （右缘 / 左缘 / 整体平移 + 拖动中与落盘一致 + ⌘Z）。
+
+#### 3.4.30 右侧检查器重构、质检流水线升级与纯拟声过滤（2026-12-07）
+
+> 触发：第六次长片双语验收实测中暴露出质检子页签乱跳、时间轴漏扫平行译文轨且缺少原地切分/忽略闭环、
+> 单条口语硬换行串行破坏双语烧录、纯口腔拟声词表割裂以及右侧检查器顶部/操作行/底部噪音偏高五大类问题。
+
+- **顶层三页签保活与精准徽章（`Inspector.svelte`）**：
+  - `当前条目` / `质检待核` / `章节` 首次访问后按 CSS `display:none` 保活（浮窗态除外），切页不再销毁子树或丢失子页签/筛选/滚动位置；
+  - 顶层 `质检待核` 徽章汇总必核项（听写补漏 + 人耳交接）与有效时间轴项（排除已忽略项），并按严重级别区分色阶（仅存在建议级时间轴项时不误亮红/琥珀告警）；
+  - 彻底移除底部冗余 `InspectorMeta.svelte`（任务报告走侧栏与顶栏入口）。
+- **32px 单行轨控条（`CuePane.svelte` + `TrackBar.svelte`）**：
+  - 0 或 1 条译文轨时隐藏语种 `<select>`，界面统一用 `lib/cueTimeNudge.ts` 的 `trackLangLabel()` 展示人类可读中文名（`zh-Hans` → `简体中文`、`zh-Hant` → `繁體中文`、`en` → `英文`），仅 ≥2 条译文轨时才渲染切换器；
+  - 整轨全部同步时安静不占位，仅在存在待译/原文已改时显轻胶囊；完整轨读数与导入/补译/撤销/删除收进 `⋯` 菜单。
+- **当前句卡片与高频操作栏（`CuePane.svelte` + `lib/cueTimeNudge.ts`）**：
+  - 时间码行（1 小时内用 `MM:SS.mmm` 避免 348px 窄栏截断，悬停看完整 `HH:MM:SS.mmm`）点击或点「微调」可展开起止微调条（`±0.1s` / 设为播放头 / 贴齐前或后句），全部走 `applyCueTimes()` 一步 ⌘Z 历史；
+  - 原文与译文角标实时展示字数与 CPS（与 `timelineQa.ts` 同口径），检测到 `\n` 自动浮现「合为单行」一键清理；
+  - 取消常驻灰掉的大号「更新此行」按钮，常态零占位，仅 `dirty` 时浮现「保存 ⌘↵ / 还原」条（失焦与 `⌘↵` 自动提交不变）；
+  - 操作行收敛为单行：`试听` / `聚焦` / `切分`（调用 `chooseSplitTime()` + `splitCueAt()`）/ `复制` / `删除` + 右侧轻量 TTS 组合键 `[🔊|▾]`。
+- **TTS 瘦身与纠偏助手默认收折**：
+  - `TtsControls.svelte` 从 1,195 行瘦身至 325 行（瘦身 72.8%），核对台仅留朗读触发器与音色/语速轻弹出层；重型音色库 CRUD、上传参考音、截取建音色与 3.3GB 模型下载抽进 `components/tts/TtsVoiceManager.svelte`，复用在「设置 → 外观与朗读」与核对台独立小窗 `TtsManagerModal.svelte`（`portal` 挂 `body`）；
+  - `ReviewAssistant.svelte` 默认收折为 36px 紧凑快捷栏（`✦ 纠偏助手 | 重听 | AI判定 | ▾`），当本句已有 B 版结果、正在运行或已有 AI 判定记录时自动展开，`SecondOpinionCard` 支持 `embedded` 避免卡套卡。
+- **质检待核统一流水线（`lib/qaView.svelte.ts` / `lib/timelineQa.ts` / `lib/timelineQaDismiss.svelte.ts` / `QaPanel.svelte` / `TimelineQaList.svelte`）**：
+  - 停靠态砍掉 44px 重复 `.qa-head` 标题栏（保留右侧刷新与弹出浮窗微图标），子页签顺序定为「人耳交接 | 时间轴 | 听写补漏」，`handoff.openTrigger` 改为消费式游标（`consumeHandoffOpenTrigger()`），切页永不乱跳；
+  - 听写补漏删去前端硬编码的 `draft` 脱离判断（信任后端 `qa.payload.detached`），补齐统一章节胶囊筛选，且 `low` 组为 0 时隐藏冗余二级分组栏；
+  - 时间轴体检补齐平行译文轨 CPS 检测、新增 `newline` 句内硬换行规则（默认跳过 `>7s` 静态卡）、日语闪轴放宽至 `0.35s / 0.2s`、明确「单条超时（>7s）」，支持按媒体指纹持久化「忽略 / 恢复」与卡片原地 `切分 / 快编 / 合为单行 / 一键清理换行`；
+  - 标点批量清理与重排/翻译入轨默认支持「合并/折叠句内换行」（`flatten_newlines` / `flattenNewlines`），跳过 `>7s` 提示卡且双轨一步 ⌘Z 零 stale。
+- **纯口腔/舔舐拟声单一真源（`core/nonverbal.py`）**：
+  - 收拢原 `core/transcribe.py` 与 `core/retry_quality.py` 割裂词表，区分 Tier A（主转写安全静默剔除独立条及句首尾标点附着，保护句中口语、疑问句与单字感叹，联动 `nonverbal_qa`）与 Tier B（`retry_quality` / `ensemble` 补漏严格筛查）。
+- **回归**：`tests/test_nonverbal_filter.py`（85 条）、`desktop/test/timelineQa.test.mjs`（25 条）、`desktop/test/cueTimeNudge.test.mjs`（5 条）、`tools/shots/verify_phase1_newlines.mjs`、`verify_phase3_qa.mjs`、`verify_phase4_inspector.mjs`。
