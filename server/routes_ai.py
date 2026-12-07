@@ -1229,15 +1229,16 @@ def _execute_local_batch(
 
         applied = False
         if payload.auto_apply and stats["changed"] > 0:
-            cp_label = (payload.checkpoint_label or f"本地仲裁前（{stats['changed']} 处）").strip()[:120]
-            session.checkpoint(cp_label, record=True)
             updates = {row["i"] - 1: row["after"] for row in items if row["changed"]}
             new_cues = [
                 SubtitleCue(start=c.start, end=c.end, text=updates.get(pos, c.text))
                 for pos, c in enumerate(cues)
             ]
             cancel_tag = "，已中断保留" if stats.get("cancelled") else ""
-            apply_label = f"本地 AI 仲裁（{len(updates)} 处{cancel_tag}）"
+            apply_label = (
+                (payload.checkpoint_label or "").strip()[:120]
+                or f"本地 AI 仲裁（{len(updates)} 处{cancel_tag}）"
+            )
             session.replace_review(new_cues, label=apply_label)
             note_actor_activity(
                 request,
@@ -1619,10 +1620,6 @@ def _execute_local_batch(
         applied_changed = 0
         if payload.auto_apply and stats["changed"] > 0:
             cancel_tag = "，已中断保留" if stats.get("cancelled") else ""
-            cp_label = (
-                payload.checkpoint_label or f"本地短批润色前（第 {first}–{last} 条）"
-            ).strip()[:120]
-            session.checkpoint(cp_label, record=True)
             new_cues, applied_changed = proposals.apply_polish_range(
                 cues,
                 list(proposal.get("items") or []),
@@ -1630,9 +1627,12 @@ def _execute_local_batch(
             )
             if applied_changed > 0:
                 apply_label = (
-                    f"本地短批润色（第 {first}–{last} 条，{applied_changed} 处{cancel_tag}）"
-                    if cue_span is not None
-                    else f"本地短批润色（{applied_changed} 处{cancel_tag}）"
+                    (payload.checkpoint_label or "").strip()[:120]
+                    or (
+                        f"本地短批润色（第 {first}–{last} 条，{applied_changed} 处{cancel_tag}）"
+                        if cue_span is not None
+                        else f"本地短批润色（{applied_changed} 处{cancel_tag}）"
+                    )
                 )
                 session.replace_review(new_cues, label=apply_label)
                 note_actor_activity(
@@ -1797,11 +1797,6 @@ def _execute_local_batch(
     applied_changed = 0
     if payload.auto_apply and stats["changed"] > 0:
         cancel_tag = "，已中断保留" if stats.get("cancelled") else ""
-        cp_label = (
-            payload.checkpoint_label
-            or f"本地短批翻译前（{dst_lang} 第 {first}–{last} 条）"
-        ).strip()[:120]
-        session.checkpoint(cp_label, record=True)
         changed_set = set(stats.get("changed_indices") or [])
         updates = {
             int(item["i"]) - 1: str(item.get("after") or "")
@@ -1820,9 +1815,12 @@ def _execute_local_batch(
         applied_changed = len(changed_pos)
         inc_tag = "增量" if stats.get("incremental") else ""
         apply_label = (
-            f"本地短批{inc_tag}翻译 {dst_lang}（第 {first}–{last} 条，{len(updates)} 条{cancel_tag}）"
-            if cue_span is not None
-            else f"本地短批{inc_tag}翻译 {dst_lang}（{len(updates)} 条{cancel_tag}）"
+            (payload.checkpoint_label or "").strip()[:120]
+            or (
+                f"本地短批{inc_tag}翻译 {dst_lang}（第 {first}–{last} 条，{len(updates)} 条{cancel_tag}）"
+                if cue_span is not None
+                else f"本地短批{inc_tag}翻译 {dst_lang}（{len(updates)} 条{cancel_tag}）"
+            )
         )
         session.set_translation(
             TranslationTrack(
@@ -1974,14 +1972,13 @@ def import_relay(
                 cue_span,
             )
             if applied_changed > 0:
-                cp_label = (
-                    payload.checkpoint_label or f"导入中转润色前（第 {first}–{last} 条）"
-                ).strip()[:120]
-                session.checkpoint(cp_label, record=True)
                 apply_label = (
-                    f"导入人工中转润色（第 {first}–{last} 条，{applied_changed} 处）"
-                    if cue_span is not None
-                    else f"导入人工中转润色（{applied_changed} 处）"
+                    (payload.checkpoint_label or "").strip()[:120]
+                    or (
+                        f"导入人工中转润色（第 {first}–{last} 条，{applied_changed} 处）"
+                        if cue_span is not None
+                        else f"导入人工中转润色（{applied_changed} 处）"
+                    )
                 )
                 session.replace_review(new_cues, label=apply_label)
                 note_actor_activity(
@@ -2013,14 +2010,13 @@ def import_relay(
                 sync_unchanged_base=True,
             )
             applied_changed = len(changed_pos)
-            cp_label = (
-                payload.checkpoint_label or f"导入中转翻译前（{lang} 第 {first}–{last} 条）"
-            ).strip()[:120]
-            session.checkpoint(cp_label, record=True)
             apply_label = (
-                f"导入人工中转翻译 {lang}（第 {first}–{last} 条，{len(updates)} 条）"
-                if cue_span is not None
-                else f"导入人工中转翻译 {lang}（{len(updates)} 条）"
+                (payload.checkpoint_label or "").strip()[:120]
+                or (
+                    f"导入人工中转翻译 {lang}（第 {first}–{last} 条，{len(updates)} 条）"
+                    if cue_span is not None
+                    else f"导入人工中转翻译 {lang}（{len(updates)} 条）"
+                )
             )
             session.set_translation(
                 TranslationTrack(

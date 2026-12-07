@@ -151,14 +151,15 @@ def test_handoff_timecodes_and_cli_parse_timecode():
 
     item_hr = handoff.HandoffItem(id="hr1", start=3661.25, end=3665.0)
     d_hr = item_hr.to_dict()
-    assert d_hr["start_tc"] == "1:01:01.250"
-    assert d_hr["range_tc"] == "1:01:01–1:01:05"
+    assert d_hr["start_tc"] == "01:01:01.250"
+    assert d_hr["range_tc"] == "01:01:01–01:01:05"
 
     assert kikusub.parse_timecode("588.614") == pytest.approx(588.614)
     assert kikusub.parse_timecode("09:48") == pytest.approx(588.0)
     assert kikusub.parse_timecode("09:48.614") == pytest.approx(588.614)
     assert kikusub.parse_timecode("14:05,930") == pytest.approx(845.93)
     assert kikusub.parse_timecode("1:02:03.5") == pytest.approx(3723.5)
+    assert kikusub.parse_timecode("02:21:48") == pytest.approx(8508.0)
     with pytest.raises(Exception):
         kikusub.parse_timecode("-5")
     with pytest.raises(Exception):

@@ -116,17 +116,17 @@ def test_chapters_enriched_with_tc_and_coverage(chapter_client):
     assert len(marks) == 2
 
     m1, m2 = marks[0], marks[1]
-    assert m1["start_tc"] == "1:20:54"
-    assert m1["end_tc"] == "1:50:38"
-    assert m1["range_tc"] == "1:20:54–1:50:38"
+    assert m1["start_tc"] == "01:20:54"
+    assert m1["end_tc"] == "01:50:38"
+    assert m1["range_tc"] == "01:20:54–01:50:38"
     assert m1["coverage"]["cue_from"] == 1
     assert m1["coverage"]["cue_to"] == 291
     assert m1["coverage"]["cue_count"] == 291
     assert m1["coverage"]["translated_count"] == 291
     assert m1["coverage"]["missing_count"] == 0
 
-    assert m2["start_tc"] == "1:50:52"
-    assert m2["end_tc"] == "2:18:42"
+    assert m2["start_tc"] == "01:50:52"
+    assert m2["end_tc"] == "02:18:42"
     assert m2["coverage"]["cue_from"] == 292
     assert m2["coverage"]["cue_to"] == 676
     assert m2["coverage"]["cue_count"] == 385

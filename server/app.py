@@ -127,7 +127,15 @@ def _session_diag_snapshot(session) -> dict:
     }
 
 
+_AUX_METADATA_GET_PATHS = frozenset(
+    {"/api/chapters", "/api/settings", "/api/presets", "/api/engines", "/api/projects/recent"}
+)
+_HEAVY_CLI_CMDS = frozenset({"transcribe", "retry", "export", "local-llm", "clean-punct"})
+
+
 def _infer_diag_op(method: str, path: str, cli_cmd: str) -> str:
+    if method == "GET" and path in _AUX_METADATA_GET_PATHS and cli_cmd in _HEAVY_CLI_CMDS:
+        return f"get:{path}"
     if cli_cmd:
         return cli_cmd
     if path == "/api/evidence/gaps":

@@ -27,7 +27,7 @@ log = logging.getLogger(__name__)
 
 
 def format_clock_precise(seconds: float) -> str:
-    """``588.614`` → ``09:48.614``；超过一小时 ``1:02:03.450``。"""
+    """``588.614`` → ``09:48.614``；超过一小时用两位小时 ``01:02:03.450``。"""
     total = max(0.0, float(seconds or 0.0))
     whole = int(total)
     ms = int(round((total - whole) * 1000))
@@ -37,7 +37,7 @@ def format_clock_precise(seconds: float) -> str:
     hours, rest = divmod(whole, 3600)
     minutes, secs = divmod(rest, 60)
     if hours:
-        return f"{hours}:{minutes:02d}:{secs:02d}.{ms:03d}"
+        return f"{hours:02d}:{minutes:02d}:{secs:02d}.{ms:03d}"
     return f"{minutes:02d}:{secs:02d}.{ms:03d}"
 
 HANDOFF_VERSION = 1

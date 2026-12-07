@@ -450,6 +450,20 @@ async def create_job(
     except JobConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+    if actor == "cli":
+        active_scope = session.get_active_scope() or {}
+        request.state.diag_op = "job.submit"
+        request.state.diag_params = {
+            "job_id": job.id,
+            "kind": payload.kind,
+            "engine": payload.engine or "",
+            "apply": payload.apply,
+            "start": payload.start,
+            "end": payload.end,
+            "from": payload.start,
+            "to": payload.end,
+            "chapter": str(active_scope.get("label") or "") or None,
+        }
     return job.snapshot()
 
 

@@ -22,6 +22,7 @@ from core import settings as settings_store
 from core.ass import ass_to_bilingual, cues_to_ass
 from core.audit import load_audit_payload
 from core.clip_range import clip_tag, clip_window, safe_label, select_cues_in_range, shift_cues_to_clip
+from core.dual_scope import format_clock
 from core.i18n import bilingual_entries, merge_translation_texts, target_cues
 from core.punctuation_clean import (
     clean_cue_text,
@@ -153,10 +154,12 @@ class ExportRequest(BaseModel):
     # source = 只导原文（默认，行为与历史一致）；target = 只导译文；both = 双语（一条两行）
     track: str = "source"
     lang: str = ""
-    # 片段范围（0 / 0 = 全片）：导出平移归零后的这一段字幕，文件名带范围标签。
+    # 片段范围（0 / 0 = 全片）：默认导出平移归零后的这一段字幕（配单章切片视频）；
+    # keep_absolute_timeline=True 时保留原片绝对时间轴（方便直接挂全片播放器校对）。
     clip_start: float = 0.0
     clip_end: float = 0.0
     clip_label: str = ""
+    keep_absolute_timeline: bool = False
     # ASS 导出可选携带字体/字号/颜色/双语主副行样式
     style: dict | None = None
 
@@ -1164,30 +1167,42 @@ def export_cues(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     clip_label = ""
+    timeline = "absolute"
     if window is not None:
         selected = select_cues_in_range(cues, window.start, window.end)
         if not selected.count:
             raise HTTPException(status_code=409, detail="这个片段范围内没有字幕")
-        if transcriptions is None:
-            cues, shifted_texts = shift_cues_to_clip(
-                selected.cues, None, window.start, window.end
-            )
+        if payload.keep_absolute_timeline:
+            cues = list(selected.cues)
+            if transcriptions is not None:
+                transcriptions = [
+                    transcriptions[index] if index < len(transcriptions) else ""
+                    for index in selected.indices
+                ]
+            timeline = "absolute"
         else:
-            picked_texts = [
-                transcriptions[index] if index < len(transcriptions) else ""
-                for index in selected.indices
-            ]
-            cues, shifted_texts = shift_cues_to_clip(
-                selected.cues, picked_texts, window.start, window.end
-            )
-            transcriptions = shifted_texts
+            if transcriptions is None:
+                cues, shifted_texts = shift_cues_to_clip(
+                    selected.cues, None, window.start, window.end
+                )
+            else:
+                picked_texts = [
+                    transcriptions[index] if index < len(transcriptions) else ""
+                    for index in selected.indices
+                ]
+                cues, shifted_texts = shift_cues_to_clip(
+                    selected.cues, picked_texts, window.start, window.end
+                )
+                transcriptions = shifted_texts
+            timeline = "clip_relative"
         clip_label = clip_tag(
             window.start, window.end, safe_label(payload.clip_label)
         )
 
+    span_cues = cues
     if fmt == "ASS":
         if track == "target":
-            _, skipped = target_cues(cues, transcriptions or [])
+            span_cues, skipped = target_cues(cues, transcriptions or [])
             suffix = f".{lang}"
             if not any((t or "").strip() for t in (transcriptions or [])):
                 raise HTTPException(status_code=409, detail="译文全是空的，没有可导出的内容")
@@ -1227,12 +1242,16 @@ def export_cues(
                 suffix = ".bilingual"
             if not cues:
                 raise HTTPException(status_code=409, detail="译文全是空的，没有可导出的内容")
+        span_cues = cues
         if clip_label:
             # 片段字幕必须与整片交付稿区分开，不能互相覆盖。
             suffix = f".{clip_label}{suffix}"
 
         assert render is not None
         text = render(cues)
+
+    first_cue_tc = format_clock(span_cues[0].start) if span_cues else None
+    last_cue_tc = format_clock(span_cues[-1].end) if span_cues else None
 
     stem = _media_stem(request, session) or "subtitles"
     current = settings_store.load_settings(
@@ -1276,5 +1295,8 @@ def export_cues(
         "track": track,
         "lang": lang,
         "clip": clip_label or None,
+        "timeline": timeline,
+        "first_cue_tc": first_cue_tc,
+        "last_cue_tc": last_cue_tc,
         "skipped": skipped,
     }

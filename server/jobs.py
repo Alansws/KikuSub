@@ -1456,10 +1456,14 @@ class JobManager:
                         ok=True,
                         elapsed_ms=int(max(0.0, (job.finished_at - job.started_at) * 1000)),
                         params={
+                            "job_id": job.id,
                             "engine": str(getattr(request, "engine_key", "") or ""),
                             "apply": apply,
+                            "start": getattr(request, "start_s", None),
+                            "end": getattr(request, "end_s", None),
                             "from": getattr(request, "start_s", None),
                             "to": getattr(request, "end_s", None),
+                            "chapter": scope_label or None,
                             "whole_clip": bool(getattr(request, "short_clip_fallback", False)),
                         },
                         state_after={

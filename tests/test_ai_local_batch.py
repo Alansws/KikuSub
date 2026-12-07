@@ -667,3 +667,102 @@ def test_local_batch_structure_route_zero_leak_single_undo_and_preserves_other_c
     assert undo_res.status_code == 200
     cues_restored = client.get("/api/cues", headers=AUTH).json()["cues"]
     assert [c["text"] for c in cues_restored] == [c["text"] for c in orig_cues]
+
+
+def test_local_batch_arbitrate_polish_translate_each_push_single_history_entry(
+    batch_app, monkeypatch
+):
+    """Step 5.2：local-llm arbitrate / polish / translate 应用时各只占 1 格历史栈，单次 undo 即干净回退。"""
+    from core import ai_local_batch
+
+    # 1) arbitrate
+    batch_app.post(
+        "/api/cues",
+        headers=AUTH,
+        json={
+            "cues": [
+                {"start": 0.0, "end": 2.0, "text": "元の台詞一"},
+                {"start": 2.0, "end": 4.0, "text": "元の台詞二"},
+            ],
+            "label": "初始稿",
+        },
+    )
+    monkeypatch.setattr(
+        ai_local_batch,
+        "ensure_local_context",
+        lambda *_a, **_kw: {"checked": True, "reloaded": False, "context_length": 4096},
+    )
+
+    def fake_arb_post(_url, _payload, _cfg):
+        body = '{"text":"仲裁後の台詞一","note":"采信"}'
+        return 200, json.dumps(
+            {
+                "choices": [{"message": {"content": body}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 80, "completion_tokens": 15},
+            }
+        )
+
+    monkeypatch.setattr(ai_client, "_post", fake_arb_post)
+    h0 = batch_app.get("/api/cues/history", headers=AUTH).json()
+    arb_res = batch_app.post(
+        "/api/ai/local-batch",
+        headers=AUTH,
+        json={"kind": "arbitrate", "indices": [1], "auto_apply": True},
+    )
+    assert arb_res.status_code == 200, arb_res.text
+    assert arb_res.json()["applied"] is True
+    h1 = batch_app.get("/api/cues/history", headers=AUTH).json()
+    assert h1["cursor"] == h0["cursor"] + 1, "arbitrate 只应压入 1 步历史"
+    assert len(h1["items"]) == h1["cursor"] + 1
+    assert batch_app.post("/api/cues/undo", headers=AUTH).status_code == 200
+    assert batch_app.get("/api/cues", headers=AUTH).json()["cues"][0]["text"] == "元の台詞一"
+
+    # 2) polish
+    def fake_polish_post(_url, _payload, _cfg):
+        body = '{"edits":[{"i":1,"t":"潤色後の台詞一","n":"修"}]}'
+        return 200, json.dumps(
+            {
+                "choices": [{"message": {"content": body}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+            }
+        )
+
+    monkeypatch.setattr(ai_client, "_post", fake_polish_post)
+    hp0 = batch_app.get("/api/cues/history", headers=AUTH).json()
+    pol_res = batch_app.post(
+        "/api/ai/local-batch",
+        headers=AUTH,
+        json={"kind": "polish", "auto_apply": True},
+    )
+    assert pol_res.status_code == 200, pol_res.text
+    assert pol_res.json()["applied"] is True
+    hp1 = batch_app.get("/api/cues/history", headers=AUTH).json()
+    assert hp1["cursor"] == hp0["cursor"] + 1, "polish 只应压入 1 步历史"
+    assert len(hp1["items"]) == hp1["cursor"] + 1
+    assert batch_app.post("/api/cues/undo", headers=AUTH).status_code == 200
+    assert batch_app.get("/api/cues", headers=AUTH).json()["cues"][0]["text"] == "元の台詞一"
+
+    # 3) translate
+    def fake_tr_post(_url, _payload, _cfg):
+        body = '{"items":[[1,"中文译文一"],[2,"中文译文二"]]}'
+        return 200, json.dumps(
+            {
+                "choices": [{"message": {"content": body}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 100, "completion_tokens": 20},
+            }
+        )
+
+    monkeypatch.setattr(ai_client, "_post", fake_tr_post)
+    ht0 = batch_app.get("/api/cues/history", headers=AUTH).json()
+    tr_res = batch_app.post(
+        "/api/ai/local-batch",
+        headers=AUTH,
+        json={"kind": "translate", "dst_lang": "zh-Hans", "auto_apply": True},
+    )
+    assert tr_res.status_code == 200, tr_res.text
+    assert tr_res.json()["applied"] is True
+    ht1 = batch_app.get("/api/cues/history", headers=AUTH).json()
+    assert ht1["cursor"] == ht0["cursor"] + 1, "translate 只应压入 1 步历史"
+    assert len(ht1["items"]) == ht1["cursor"] + 1
+    assert batch_app.post("/api/cues/undo", headers=AUTH).status_code == 200
+    assert batch_app.get("/api/translations", headers=AUTH).json()["items"] == []

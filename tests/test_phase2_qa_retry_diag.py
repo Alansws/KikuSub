@@ -923,9 +923,9 @@ def test_scan_gaps_returns_precise_safe_retry_bounds_for_items_and_large_gaps(
     it = data["items"][0]
     assert it["safe_start"] == pytest.approx(8701.702, abs=1e-3)
     assert it["safe_end"] == pytest.approx(8714.572, abs=1e-3)
-    assert it["safe_start_tc"] == "2:25:01.702"
-    assert it["safe_end_tc"] == "2:25:14.572"
-    assert it["safe_range_tc"] == "2:25:01.702–2:25:14.572"
+    assert it["safe_start_tc"] == "02:25:01.702"
+    assert it["safe_end_tc"] == "02:25:14.572"
+    assert it["safe_range_tc"] == "02:25:01.702–02:25:14.572"
     assert it["voice_window"]["start"] == pytest.approx(8703.2, abs=1e-3)
     assert it["voice_window"]["end"] == pytest.approx(8705.4, abs=1e-3)
     assert it["gap_window"]["start"] == pytest.approx(8701.652, abs=1e-3)
@@ -938,5 +938,5 @@ def test_scan_gaps_returns_precise_safe_retry_bounds_for_items_and_large_gaps(
     assert lg["gap_end"] == pytest.approx(8740.25, abs=1e-3)
     assert lg["safe_start"] == pytest.approx(8716.05, abs=1e-3)
     assert lg["safe_end"] == pytest.approx(8740.2, abs=1e-3)
-    assert lg["safe_start_tc"] == "2:25:16.050"
-    assert lg["safe_end_tc"] == "2:25:40.200"
+    assert lg["safe_start_tc"] == "02:25:16.050"
+    assert lg["safe_end_tc"] == "02:25:40.200"

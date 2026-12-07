@@ -406,6 +406,10 @@ def detect_anomalies(
     alerts: list[dict[str, Any]] = []
 
     # 1. 同一修订号上的重复重型调用（例如连跑 3 次 anomaly-scan）
+    # 将 range（start/end/from/to/chapter）与 job_id 纳入判重口径：
+    # - 跳过 transcribe 附带的辅助 GET（如 GET /api/chapters、GET /api/settings）；
+    # - 同一 job_id 的提交 + 轮询/完成归并计为 1 次执行；
+    # - 不同区间/章节或不同引擎的 transcribe 不互相误判为重复。
     rev_op_counts: dict[tuple[str, Any, str], list[dict[str, Any]]] = collections.defaultdict(list)
     heavy_ops = {
         "local_batch.anomaly_scan",
@@ -418,24 +422,54 @@ def detect_anomalies(
         op = str(ev.get("op") or "")
         if op not in heavy_ops:
             continue
+        method = str(ev.get("method") or "").upper()
+        if op == "transcribe" and method == "GET":
+            continue
         st_b = ev.get("state_before") if isinstance(ev.get("state_before"), dict) else {}
         params = ev.get("params") if isinstance(ev.get("params"), dict) else {}
-        scope_key = f"{params.get('from')}-{params.get('to')}-{params.get('only_missing')}-{params.get('only_stale')}"
+        r_from = params.get("from") if params.get("from") is not None else params.get("start")
+        r_to = params.get("to") if params.get("to") is not None else params.get("end")
+        chapter = params.get("chapter") or params.get("scope_label") or st_b.get("scope_label") or ""
+        if op == "transcribe":
+            eng = params.get("engine") or ""
+            apply_m = params.get("apply") or ""
+            scope_key = f"{chapter or '*'}:{r_from}-{r_to}:{eng}:{apply_m}"
+        else:
+            base_key = f"{r_from}-{r_to}-{params.get('only_missing')}-{params.get('only_stale')}"
+            scope_key = f"{chapter}:{base_key}" if chapter else base_key
         rev = st_b.get("workspace_revision")
         if rev is not None:
             rev_op_counts[(op, rev, scope_key)].append(ev)
 
     for (op, rev, scope_key), evs in rev_op_counts.items():
-        if len(evs) >= 2:
-            wasted_s = round(sum(int(e.get("elapsed_ms") or 0) for e in evs[1:]) / 1000.0, 1)
+        # 同一 job_id 的多条事件（如 POST 提交 + JOB 完成）归并计为 1 次执行
+        deduped: list[dict[str, Any]] = []
+        seen_job_ids: set[str] = set()
+        for e in evs:
+            p = e.get("params") if isinstance(e.get("params"), dict) else {}
+            m = e.get("metrics") if isinstance(e.get("metrics"), dict) else {}
+            ev_path = str(e.get("path") or "")
+            jid = str(
+                p.get("job_id")
+                or m.get("job_id")
+                or (ev_path.split("/api/jobs/", 1)[1].split("/", 1)[0] if "/api/jobs/" in ev_path else "")
+                or ""
+            ).strip()
+            if jid:
+                if jid in seen_job_ids:
+                    continue
+                seen_job_ids.add(jid)
+            deduped.append(e)
+        if len(deduped) >= 2:
+            wasted_s = round(sum(int(e.get("elapsed_ms") or 0) for e in deduped[1:]) / 1000.0, 1)
             alerts.append(
                 {
                     "code": "DUPLICATE_HEAVY_CALL",
                     "severity": "high",
                     "op": op,
-                    "count": len(evs),
+                    "count": len(deduped),
                     "wasted_s": wasted_s,
-                    "detail": f"{op} 在同一修订 rev={rev}（范围 {scope_key}）重复执行 {len(evs)} 次，浪费约 {wasted_s}s",
+                    "detail": f"{op} 在同一修订 rev={rev}（范围 {scope_key}）重复执行 {len(deduped)} 次，浪费约 {wasted_s}s",
                 }
             )
 
