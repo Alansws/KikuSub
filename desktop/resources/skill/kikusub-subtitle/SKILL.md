@@ -250,11 +250,22 @@ VAD 得分、字数、相似度与状态码，将视觉理解与文本润色/翻
    - **第二步：必查 `scan-gaps` 的三类结果（`items` + `large_gaps` + `only_b_clusters`）与剩余 `qa`**：
      - 除 `items` 外，**必须逐一核查 `large_gaps`（≥15s 长空档）与剩余 `only_b_clusters`**；若 `recommended_next` 提示仍可走 `qa adopt`，优先采纳再重识。
    - **第三步：阶梯试探与原子写回（零碎片文件污染）**：对剩余空洞先 `probe` 看电平，再 `retry --from T1 --to T2 ... --dry-run --json` 试探（轮次 1：`--engine whisper --vad silero`；轮次 2：`--threshold 0.05 --whole-clip`；轮次 3：`--separate to_asr --whole-clip`）。确认 `quality_flag == "clean"` 后改 `--apply --reject-noisy` 写回（短选区 `retry` 默认不向 `outputs/` 写入碎片 SRT，服务端自动做邻句边界避让并联动消除右侧 QA 待核项）。
-   - **第四步：诚实登记人耳交接 + 同步 QA 队列 + 冻结条数**：
+   - **第四步：诚实登记人耳交接 + 同步 QA 队列 + 冻结补漏**：
      - 连续 3 轮仍未收敛的片段，先汇总成 UTF-8 JSON 数组文件再用 `kikusub handoff add --file /tmp/handoffs.json --json` 一次性批量登记（**`tried` 必须如实填写实际跑过的轮次，绝不编造未执行的参数或视觉调用**）；
-     - 补漏全部结束后执行一次 `kikusub qa sync --chapter "<章名>" --json`，确保软件右侧「听写质检」列表里不再残留已被字幕覆盖的过期待核项，**至此冻结字幕条数，禁止在仲裁/润色之前再跳过补漏**。
+     - 补漏全部结束后执行一次 `kikusub qa sync --chapter "<章名>" --json`，确保软件右侧「听写质检」列表里不再残留已被字幕覆盖的过期待核项，**至此冻结补漏，禁止在仲裁/润色之前再跳过补漏**。
 
-5. **本地模型批量归集精修（二选一零泄露通道）**：
+5. **可选/推荐结构收口步（补漏冻结之后、仲裁/润色之前；零碎片直接跳过）**：
+   - 先执行零 LLM 成本、零正文的纯规则快速体检：
+     ```bash
+     kikusub structure-check --chapter "<章名>" --json
+     ```
+   - 若返回 `issue_count == 0`：直接零耗时跳过，进入下一步精修；
+   - 若 `issue_count > 0`（检出 `zero_gap_fragment` / `adjacent_dup` / `sliver_cue`）：使用本地 `4096` 档位仅对可疑窗口做安全局部结构整理（只放行 `merge` / `delete` / `replace_text`，单步原子写回可 `undo`）：
+     ```bash
+     kikusub local-llm structure --chapter "<章名>" --context 4096 --apply --label "局部结构收口" --json
+     ```
+
+6. **本地模型批量归集精修（二选一零泄露通道）**：
 
    - **通道 A · 本机 LM Studio 全自动短批闭环（默认首选，必须在第 4 步冻结字幕条数之后执行）**
      1. **2048 档位 · 高危分歧精选仲裁（`arbitrate`，限定本章且控制上限 ≤30 条）**：
@@ -284,7 +295,7 @@ VAD 得分、字数、相似度与状态码，将视觉理解与文本润色/翻
         kikusub relay import --dir /tmp/kikusub-relay --apply --json
         ```
 
-6. **词表、导出、人工交接与留痕路径**：
+7. **词表、导出、人工交接与留痕路径**：
    - 词表走文件不回显：`kikusub glossary list --out /tmp/glossary.json --json` / `kikusub glossary set --file /tmp/glossary.json --json`（严禁读取其中敏感词进对话）。
    - 导出与汇总（分章任务务必按章筛选交接清单）：
      ```bash
