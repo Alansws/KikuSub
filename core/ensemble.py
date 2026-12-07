@@ -18,7 +18,7 @@ import re
 import unicodedata
 
 from .dual_review import build_review, compare_key, fold_kana, normalize_text, text_similarity
-from .retry_quality import is_sfx_text
+from .nonverbal import is_sfx_text
 from .subtitles import SubtitleCue
 
 #: 少于两个字或短于这个时长的候选，多半是呼吸/切分碎片，不进队列。
@@ -59,7 +59,7 @@ def _is_vocalization_only(text: str) -> bool:
         return True
     if len(compact) <= 4 and all(ch in _VOCALIZATION_CHARS for ch in compact):
         return True
-    # 拟声/喘息判定统一复用 core.retry_quality.is_sfx_text，避免维护两份词表漏掉 すー/はー 等喘息。
+    # 拟声/喘息判定统一复用 core.nonverbal.is_sfx_text 单一真源，拦截口腔拟声/长音喘息/假名循环。
     return is_sfx_text(text)
 
 

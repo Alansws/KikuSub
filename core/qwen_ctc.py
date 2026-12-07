@@ -52,6 +52,7 @@ from silero_vad import load_silero_vad
 
 from .coverage import find_coverage_spans
 from .report import align_progress_note
+from .nonverbal import is_nonverbal_only, strip_edge_nonverbal_ex
 from .procutil import CommandCancelled
 
 from .transcribe import (
@@ -72,8 +73,6 @@ from .transcribe import (
     chunk_level_stats,
     clamp_stamps_to_audio,
     detect_device,
-    is_nonverbal_only,
-    strip_edge_nonverbal_ex,
     detect_speech_stamps,
     extend_segment_onsets,
     forbidden_cut_positions,
@@ -1371,13 +1370,15 @@ class QwenCtcEngine:
                 text, audio_features = self._transcribe(
                     _retry_gain(chunk), cfg, capture_audio=use_alignment
                 )
-                raw_text = text
+                if not _is_blank(text):
+                    raw_text = text
                 if cfg.strip_nonverbal_edges and not _is_blank(text):
                     cleaned = strip_edge_nonverbal_ex(text)[0]
                     stripped_to_empty = _is_blank(cleaned)
                     text = cleaned
                 if not _is_blank(text) and _retry_suspicious(text, seg_dur_s, prev_text):
                     text, reason = "", "retry-suspicious"
+                    stripped_to_empty = False
                 elif _is_blank(text) and not stripped_to_empty:
                     reason = "empty-after-retry"
 

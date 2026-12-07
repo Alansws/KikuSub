@@ -73,6 +73,11 @@ from silero_vad import load_silero_vad
 
 from . import audio_cache
 from . import timing_repair
+from .nonverbal import (  # noqa: F401 - single source of truth, re-exported for callers/tests
+    is_nonverbal_only,
+    strip_edge_nonverbal,
+    strip_edge_nonverbal_ex,
+)
 from .vad import (  # noqa: F401 - re-export for sherpa_asr
     VOCAL_GATE_DBFS,
     detect_speech_stamps,
@@ -228,37 +233,9 @@ ONSET_SNR_DB = 6.0
 ONSET_CAP_DB = 18.0
 ONSET_RELATIVE_PEAK = 0.08
 
-# 非台词发声（笑声 / 喘气 / 亲吻声）。模型会如实转写这些东西，但它们几乎从不
-# 该进字幕：句首尾挂着「んふふ」「えへへ」会让整条字幕读起来像噪声。只在**端点**
-# 删（句中不动），且不删「あー」「うー」这类可能是台词本身的感叹（人工整理版里
-# 「あー…すっごい…」是保留的）。
-#
-# 2026-12 收紧规则：
-# 1. 不允许 `[ふはへほひ]{2,}` 跨假名混拼（防止误删「ひふが痛い」等正常词）；
-# 2. 句首/句尾均要求紧邻标点、空白或字符串边界（防止误删「ははが来た」「ほほを染める」「ほほえむ」）；
-# 3. 保护带问号的独立感叹（如「はぁ？何それ」「はぁ！？」「んー？」表示疑问，不当喘气删）。
-_NONVERBAL_UNIT = (
-    r"(?:ん|ン)?(?:ふ{2,}|フ{2,}|は{2,}|ハ{2,}|へ{2,}|ヘ{2,}|ほ{2,}|ホ{2,}|ひ{2,}|ヒ{2,})"
-    r"|[あア][はハ]{2,}|[うウ][ふフ]{2,}|[えエ][へヘ]{2,}|[おオ][ほホ]{2,}|[いイ][ひヒ]{2,}"
-    r"|くすくす|クスクス|はぁ|ハァ|ふぅ|フゥ|んー+|ンー+|ふー+|フー+|ちゅっ|チュッ"
-)
-_LEAD_NONVERBAL_BLOCK = (
-    r"[、。…！!ー~〜っッ♪\s]*"
-    r"(?:" + _NONVERBAL_UNIT + r")"
-    r"(?![ー~〜っッ！!…\s]*[？?])"
-    r"[ー~〜っッ]*"
-    r"(?:[、。…！!♪\s]+|$)"
-)
-_EDGE_LEAD_RE = re.compile(r"^(?:" + _LEAD_NONVERBAL_BLOCK + r")+")
-_TAIL_NONVERBAL_BLOCK = (
-    r"(?:(?<=^)|(?<=[、。…！？!?ー~〜っッ♪\s]))"
-    r"(?:" + _NONVERBAL_UNIT + r")"
-    r"(?![ー~〜っッ！!…\s]*[？?])"
-    r"[、。…！!ー~〜っッ♪\s]*"
-)
-_EDGE_TAIL_RE = re.compile(r"(?:" + _TAIL_NONVERBAL_BLOCK + r")+$")
-# 整条只剩发声/单个假名碎片（「っ」「へ」「ー」）——不值得占一条字幕
-_NONVERBAL_ONLY_RE = re.compile(r"^[ふフはハへヘほホひヒんンっッー~〜…、。！？!?♪\s]*$")
+# 非台词发声（笑声 / 喘气 / 口腔舔舐拟声）的词表与分级过滤统一定义在 core/nonverbal.py，
+# 本模块在顶部原样 re-export `strip_edge_nonverbal` / `strip_edge_nonverbal_ex` /
+# `is_nonverbal_only`，避免多处维护词表产生漏网。
 
 # ==============================================================================
 # 日语断句语言学资产：两条引擎共用（Whisper 分句兜底 / Qwen 断句 DP）
@@ -1021,28 +998,6 @@ def extend_segment_onsets(
     return out
 
 
-def strip_edge_nonverbal(text: str) -> str:
-    """删掉句首/句尾的非台词发声（笑声、喘气、亲吻声），句中一律不动。"""
-    return strip_edge_nonverbal_ex(text)[0]
-
-
-def strip_edge_nonverbal_ex(text: str) -> tuple[str, bool, bool]:
-    """同 `strip_edge_nonverbal`，另外告诉调用方「句首/句尾是否真的删掉了东西」。
-
-    这两个布尔是给时间轴用的：删掉句首的「んふふ」以后，如果字幕起点还停在笑声
-    开始的位置，观众会先看到一条两秒空着的字幕（真踩过）。调用方据此把起点挪到
-    真正开始说话的位置（见 `_speech_bounds`）。
-    """
-    if not text:
-        return text, False, False
-    lead = _EDGE_LEAD_RE.sub("", text)
-    head_removed = len(lead) != len(text)
-    out = _EDGE_TAIL_RE.sub("", lead)
-    tail_removed = len(out) != len(lead)
-    # 只清掉句读与空白；句尾的「…」是语义，不能跟着发声一起删
-    return out.strip("、。 　"), head_removed, tail_removed
-
-
 def _low_prob_runs(
     probs: list[float],
     frame_s: float,
@@ -1139,27 +1094,6 @@ def _refine_bounds_by_pauses(
     if tail - head < 0.6:
         return 0.0, dur
     return head, tail
-
-
-_MEANINGLESS_CHARS = set("っッー〜~・、。…！？!?♪「」『』（） ")
-
-
-def is_nonverbal_only(text: str, dur_s: float = 0.0) -> bool:
-    """整条只剩发声/纯符号碎片时返回 True。
-
-    注意：**单个假名不算碎片**。「え？」「ん…」在动画里是正常台词，丢了就是漏句；
-    只有内容全是符号/促音/长音符这类没有语义的东西才丢。
-    例外是「一个假名却占了 2 秒以上」——那是 VAD 把一段呼吸/杂音判成了语音，
-    真实的一句「え？」不会拖这么久。
-    """
-    compact = (text or "").strip("　 ")
-    if not compact:
-        return True
-    core = _EDGE_TAIL_RE.sub("", _EDGE_LEAD_RE.sub("", compact))
-    core = "".join(ch for ch in core if ch not in _MEANINGLESS_CHARS)
-    if not core:
-        return True
-    return len(core) <= 1 and dur_s > 2.0
 
 
 def _retry_gain(chunk: np.ndarray) -> np.ndarray:
@@ -2136,9 +2070,13 @@ class AnimeWhisperEngine:
             )
 
             text = _decode(chunk)
+            raw_text = text
             head_removed = tail_removed = False
-            if cfg.strip_nonverbal_edges:
-                text, head_removed, tail_removed = strip_edge_nonverbal_ex(text)
+            stripped_to_empty = False
+            if cfg.strip_nonverbal_edges and not _is_blank(text):
+                cleaned, head_removed, tail_removed = strip_edge_nonverbal_ex(text)
+                stripped_to_empty = _is_blank(cleaned)
+                text = cleaned
             reason = ""
             if _is_blank(text):
                 if cancel_event and cancel_event.is_set():
@@ -2146,13 +2084,19 @@ class AnimeWhisperEngine:
                     if progress_cb:
                         progress_cb(0.99, f"🛑 用户已中途取消，正在保存前 {len(cues)} 条字幕…")
                     break
-                text = _decode(_retry_gain(chunk))
+                retry_text = _decode(_retry_gain(chunk))
+                if not _is_blank(retry_text):
+                    raw_text = retry_text
+                text = retry_text
                 head_removed = tail_removed = False
-                if cfg.strip_nonverbal_edges:
-                    text, head_removed, tail_removed = strip_edge_nonverbal_ex(text)
+                if cfg.strip_nonverbal_edges and not _is_blank(text):
+                    cleaned, head_removed, tail_removed = strip_edge_nonverbal_ex(text)
+                    stripped_to_empty = _is_blank(cleaned)
+                    text = cleaned
                 if not _is_blank(text) and _retry_suspicious(text, seg_dur_s, prev_text):
                     text, reason = "", "retry-suspicious"
-                elif _is_blank(text):
+                    stripped_to_empty = False
+                elif _is_blank(text) and not stripped_to_empty:
                     reason = "empty-after-retry"
 
             # 删掉了句首/句尾的发声，仅在 Silero 下尝试按停顿收边界：
@@ -2168,18 +2112,20 @@ class AnimeWhisperEngine:
                 seg_end_s = (start / SAMPLE_RATE) + tail_off + time_offset
                 seg_dur_s = max(0.05, tail_off - head_off)
 
-            # 纯喘气/笑声：不论「剔除句首尾发声」开关是否打开，都先判定一次。
+            # 纯喘气/笑声/口腔拟声：不论「剔除句首尾发声」开关是否打开，都先判定一次。
             # 开关关闭时它仍作为字幕保留（用户要笑声），但下面的句首拉回会跳过它，
             # 避免把笑声的起音当成静音拉掉。
-            nonverbal_only = (not _is_blank(text)) and is_nonverbal_only(text, seg_dur_s)
+            nonverbal_only = stripped_to_empty or (
+                (not _is_blank(text)) and is_nonverbal_only(text, seg_dur_s)
+            )
             if cfg.strip_nonverbal_edges and nonverbal_only:
-                # 纯喘气/笑声：删掉端点的发声后什么都不剩，不该占一条字幕，
-                # 也不该进漏句清单（它本来就不是台词）。现在改成进质检待核：
-                # 字幕行为完全不变，只是用户能在队列里一键保留/确认删除。
+                # 纯喘气/笑声/口腔拟声：删掉端点的发声后什么都不剩，不该占一条字幕，
+                # 也不该进漏句清单（它本来就不是台词）。开启 nonverbal_qa 时记入质检队列。
                 nonverbal_skips += 1
+                candidate = (raw_text if stripped_to_empty else text).strip()
                 if (
                     cfg.nonverbal_qa
-                    and len(text.strip()) >= 2
+                    and len(candidate) >= 2
                     and seg_dur_s >= 0.6
                     and len(nonverbal_spans) < 50
                 ):
@@ -2187,11 +2133,11 @@ class AnimeWhisperEngine:
                         "start": round(seg_start_s, 3),
                         "end": round(seg_end_s, 3),
                         "dur": round(seg_dur_s, 2),
-                        "text": text.strip()[:120],
+                        "text": candidate[:120],
                         "rule": "sound-only",
                         **chunk_level_stats(chunk),
                     })
-                log.debug("跳过非台词发声段 | %.2fs | %r", seg_dur_s, text[:40])
+                log.debug("跳过非台词发声段 | %.2fs | %r", seg_dur_s, candidate[:40])
                 continue
 
             rule = hallucination_risk_reason(text, seg_dur_s) if not _is_blank(text) else ""

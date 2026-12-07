@@ -12,109 +12,15 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable
 
-from .dual_review import fold_kana
+from .nonverbal import (
+    PUNCT_SPACE_RE as _PUNCT_SPACE_RE,
+    TIER_B_SFX_TOKENS as _SFX_TOKENS,
+    clean_nonverbal_text as _clean_text,
+    is_sfx_part as _is_sfx_part,
+    is_sfx_text,
+)
 
-_PUNCT_SPACE_RE = re.compile(r"[\s…\.\-—―~～、。，．！？!?♪♫・『』「」()（）【】\"'`]+")
-# 连续重复 2–4 个假名音节（如 れろれろれろ、ぴくぴく、カリカリカリ、しこしこしこ、はぁはぁ）
-# 或单假名重复 ≥3 次（如 あああ、んんんっ），且尾部仅允许拖长音/促音，避免误伤「いいよ」「おおきい」「ここだよ」。
-_KANA_LOOP_RE = re.compile(
-    r"^(?:([ぁ-んァ-ヶーっッ]{2,4})\1+|([ぁ-んァ-ヶ])\2{2,})[ーっッぁぃぅぇぉァィゥェォ]*$"
-)
-_TAIL_ELONG_RE = re.compile(r"[ーっッぁぃぅぇぉァィゥェォ]+$")
-_SINGLE_KANA_FILLER = frozenset("んあいうえおはふうすっぁぃぅぇぉンアイウエオハフウスッ")
 _KANJI_OR_DIGIT_RE = re.compile(r"[\u4e00-\u9fff0-9０-９]")
-# 常见纯拟声/喘息/气声短词（去标点后完全匹配或以空格/逗号拼接）
-_SFX_TOKENS = frozenset(
-    {
-        "ん",
-        "んん",
-        "んっ",
-        "んー",
-        "んむ",
-        "んむぅ",
-        "んんっ",
-        "んふ",
-        "んふっ",
-        "あ",
-        "あっ",
-        "あぁ",
-        "ああ",
-        "あー",
-        "あむ",
-        "あむぅ",
-        "はぁ",
-        "はぁっ",
-        "はあ",
-        "はっ",
-        "はー",
-        "はむ",
-        "はむぅ",
-        "ふぅ",
-        "ふぅっ",
-        "ふう",
-        "ふっ",
-        "ふー",
-        "すぅ",
-        "すぅっ",
-        "すう",
-        "すっ",
-        "すー",
-        "ちゅ",
-        "ちゅっ",
-        "ちゅぅ",
-        "ちゅう",
-        "ちゅぱ",
-        "ちゅぷ",
-        "ちゅぷっ",
-        "ちゅる",
-        "ちゅるっ",
-        "ちゅるる",
-        "ちゅるるっ",
-        "くちゅ",
-        "ぐちゅ",
-        "ぷちゅ",
-        "ぷちゅっ",
-        "ぬちゅ",
-        "ぬちゅっ",
-        "ずぷ",
-        "ずぷっ",
-        "ぴちゃ",
-        "びちゃ",
-        "ぴく",
-        "れろ",
-        "れろっ",
-        "れろぉ",
-        "ぺろ",
-        "ぺろっ",
-        "ぱく",
-        "ぱくっ",
-        "ごく",
-        "ごくっ",
-        "じゅる",
-        "じゅるっ",
-        "じゅるる",
-        "じゅるるっ",
-        "ぢゅぷ",
-        "ぢゅぷっ",
-        "ぢゅる",
-        "ぢゅるる",
-        "ぢゅるるっ",
-        "くちゅる",
-        "くちゅるっ",
-        "しこ",
-        "しゅこ",
-        "かり",
-        "カリ",
-        "クリ",
-        "えっ",
-        "うっ",
-        "うぅ",
-        "うー",
-        "くっ",
-        "ひゃっ",
-        "やっ",
-    }
-)
 
 
 def _cue_text(cue: Any) -> str:
@@ -138,54 +44,15 @@ def _cue_duration(cue: Any) -> float | None:
         return None
 
 
-def _clean_text(text: str) -> str:
-    return _PUNCT_SPACE_RE.sub("", str(text or "")).strip()
-
-
 def _is_stretched_hallucination(cleaned: str, dur: float | None) -> bool:
     """单条非拟声文本 <=2 字却拉伸 >=2.5s，属典型 Whisper 长静音幻觉（如 #410「輪…」5s）。"""
     return bool(cleaned) and dur is not None and len(cleaned) <= 2 and dur >= 2.5
 
 
-def _is_sfx_part(part: str) -> bool:
-    if not part:
-        return True
-    folded = fold_kana(part)
-    if part in _SFX_TOKENS or folded in _SFX_TOKENS or bool(_KANA_LOOP_RE.match(part)):
-        return True
-    base = _TAIL_ELONG_RE.sub("", part)
-    base_folded = fold_kana(base)
-    if base and (
-        base in _SFX_TOKENS
-        or base_folded in _SFX_TOKENS
-        or bool(_KANA_LOOP_RE.match(base))
-    ):
-        return True
-    # 仅将单个假名语气/气声（含拖长音如 すー / はー / ふーっ）视作拟声，
-    # 绝不误伤 2 字真实短词（如 なに? / ダメ… / いい）
-    if len(base) == 1 and base in _SINGLE_KANA_FILLER:
-        return True
-    if len(part) == 1 and part in _SINGLE_KANA_FILLER:
-        return True
-    return False
-
-
 def _is_sfx_or_moan(raw_text: str, cleaned: str) -> bool:
     if not cleaned:
         return True
-    if _is_sfx_part(cleaned):
-        return True
-    # 按标点切段后若每一小段都是拟声/假名循环，无论总字数多长均判为纯拟声
-    parts = [p for p in _PUNCT_SPACE_RE.split(raw_text) if p]
-    if parts and all(_is_sfx_part(p) for p in parts):
-        return True
-    return False
-
-
-def is_sfx_text(text: str) -> bool:
-    """判断单句文本是否属于纯拟声词/喘息/空白。"""
-    cleaned = _clean_text(text)
-    return _is_sfx_or_moan(str(text or ""), cleaned)
+    return is_sfx_text(raw_text)
 
 
 def _has_lexical_anchor(cleaned: str) -> bool:
