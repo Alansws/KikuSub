@@ -383,8 +383,8 @@
     z-index: 60;
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 10px 12px;
+    gap: var(--sp-2);
+    padding: 10px var(--sp-3);
     border-radius: var(--rad-sheet);
     border: 1px solid var(--line);
     background: color-mix(in srgb, var(--surface) 92%, transparent);
@@ -400,7 +400,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
+    gap: var(--sp-2);
   }
   .ad-title-row {
     display: inline-flex;
@@ -459,7 +459,7 @@
     display: flex;
     align-items: center;
     gap: 5px;
-    padding: 5px 8px;
+    padding: 5px var(--sp-2);
     border-radius: var(--rad-control);
     background: var(--accent-soft);
     border: 1px solid var(--accent-line);
@@ -533,7 +533,7 @@
     display: flex;
     flex-direction: column;
     gap: 5px;
-    padding: 8px 10px;
+    padding: var(--sp-2) 10px;
     border-radius: var(--rad-card);
     background: var(--paper);
     border: 1px solid var(--line);
@@ -542,7 +542,7 @@
     display: flex;
     align-items: baseline;
     justify-content: space-between;
-    gap: 8px;
+    gap: var(--sp-2);
   }
   .ad-task-name {
     font-weight: 600;
@@ -591,7 +591,7 @@
   .ad-task-tags {
     display: flex;
     flex-wrap: wrap;
-    gap: 4px;
+    gap: var(--sp-1);
     margin-top: 1px;
   }
   .ad-tag {
@@ -653,7 +653,7 @@
     background: var(--btn-bg);
     color: var(--ink-2);
     height: 24px;
-    padding: 0 8px;
+    padding: 0 var(--sp-2);
     border-radius: var(--rad-control);
     font: inherit;
     font-size: 11px;
@@ -666,7 +666,7 @@
   .ad-timeline-wrap {
     display: flex;
     flex-direction: column;
-    gap: 4px;
+    gap: var(--sp-1);
     min-height: 0;
     flex: 1 1 auto;
   }
@@ -682,7 +682,7 @@
     opacity: 0.85;
   }
   .ad-empty {
-    padding: 18px 8px;
+    padding: 18px var(--sp-2);
     text-align: center;
     color: var(--ink-3);
     font-size: 11.5px;
@@ -708,7 +708,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 4px 6px;
+    padding: var(--sp-1) 6px;
     border-radius: var(--rad-xs);
     text-align: left;
     font: inherit;
@@ -769,7 +769,7 @@
     justify-content: center;
     gap: 5px;
     height: 26px;
-    padding: 0 8px;
+    padding: 0 var(--sp-2);
     border-radius: var(--rad-control);
     border: 1px solid var(--btn-line);
     background: var(--btn-bg);
@@ -791,7 +791,7 @@
   .ad-foot-badge {
     min-width: 15px;
     height: 15px;
-    padding: 0 4px;
+    padding: 0 var(--sp-1);
     border-radius: var(--rad-pill);
     background: var(--warn);
     color: var(--on-accent);

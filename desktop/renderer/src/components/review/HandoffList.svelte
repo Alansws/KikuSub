@@ -387,7 +387,7 @@
   .chapter-pills {
     display: flex;
     flex-wrap: wrap;
-    gap: 4px;
+    gap: var(--sp-1);
     padding: 0 var(--sp-2) 6px;
     flex: 0 0 auto;
   }

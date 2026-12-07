@@ -249,7 +249,7 @@
     font: inherit;
     font-size: 11px;
     height: 18px;
-    padding: 0 8px;
+    padding: 0 var(--sp-2);
     border-radius: var(--rad-pill);
     display: inline-flex;
     align-items: center;
