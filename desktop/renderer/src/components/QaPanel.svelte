@@ -45,9 +45,21 @@
   } from '../lib/secondOpinion.svelte';
   import { jobBusy } from '../lib/jobState';
   import { tcShort } from '../lib/time';
-  import { timelineQaCounts, timelineQaIssues } from '../lib/timelineQa';
-  import { handoff, refreshHandoff } from '../lib/handoff.svelte';
-  import { cubicOut } from 'svelte/easing';
+  import { timelineQaIssues } from '../lib/timelineQa';
+  import { dismissedSetFor, mediaDismissKey } from '../lib/timelineQaDismiss.svelte';
+  import { chapters } from '../lib/chapters.svelte';
+  import {
+    buildQaChapterRanges,
+    qaView,
+    setQaChapter,
+    setQaSource,
+    spanInChapter,
+    syncQaViewMedia,
+    type ListenFilter,
+    type ListenGroup,
+    type QaSource,
+  } from '../lib/qaView.svelte';
+  import { consumeHandoffOpenTrigger, handoff, refreshHandoff } from '../lib/handoff.svelte';
   import { untrack } from 'svelte';
 
   let { mode = 'docked' }: { mode?: 'docked' | 'floating' } = $props();
@@ -218,21 +230,21 @@
   });
 
   /**
-   * 当前核对表不是转写结果时（导入字幕 / 恢复草稿），媒体同名的质检队列
-   * 与这张表已经对不上。服务端会返回 detached 空态，这里再按前端来源兜一层，
-   * 避免刷新队列完成前的旧 item 被误点。
+   * 听写质检脱离判定（Bug 4 修复）：
+   * 服务端 `is_qa_detached` 会在暂存草稿存在同媒体有效 `.qa.json` 时返回 `detached: false`，
+   * 前端不再硬编码把 `draft` 强行判成脱离；仅在服务端明确返回 `detached: true` 或
+   * 首次响应尚未到达且来源为外部导入时暂停队列。
    */
   const detached = $derived(
     qa.payload?.detached === true ||
-      app.reviewSource?.kind === 'import' ||
-      app.reviewSource?.kind === 'draft',
+      (qa.payload === null && app.reviewSource?.kind === 'import'),
   );
   const detachedReason = $derived.by(() => {
     const fromServer = String(qa.payload?.detached_reason ?? '').trim();
     if (fromServer) return fromServer;
     const name = app.reviewSource?.name || '外部字幕';
     if (app.reviewSource?.kind === 'draft') {
-      return `当前核对表来自暂存草稿「${name}」，不与这次转写的质检队列对应。`;
+      return `当前核对表来自暂存草稿「${name}」，尚未找到对应的转写质检记录。`;
     }
     return `当前核对表来自导入的「${name}」，这次转写的质检队列只对应转写结果。`;
   });
@@ -254,28 +266,18 @@
       Number(app.report?.quality?.low_confidence ?? 0),
   );
 
-  /**
-   * 质检的三个来源：
-   * - `listen`：听写质检（服务端队列，查模型有没有听错）；
-   * - `timeline`：时间轴体检（从当前字幕表实时派生，查观众能不能看清）；
-   * - `handoff`：人耳交接（Agent 多轮试探仍无法收敛、交由人耳兜底的片段）。
-   * 用同一个面板承载，不新增独立主页面；来源记在 localStorage 里。
-   */
-  const SOURCE_KEY = 'kikusub.qaSource';
-  type QaSource = 'listen' | 'timeline' | 'handoff';
-  const savedSource = typeof localStorage !== 'undefined' ? localStorage.getItem(SOURCE_KEY) : null;
-  let source = $state<QaSource>(
-    savedSource === 'timeline' || savedSource === 'handoff' ? savedSource : 'listen',
-  );
-  function setSource(next: QaSource) {
-    source = next;
+  const mediaKey = $derived(mediaDismissKey(app.media));
+
+  $effect(() => {
+    syncQaViewMedia(mediaKey);
+  });
+
+  function switchSource(next: QaSource) {
+    setQaSource(next);
     if (next === 'handoff') void refreshHandoff();
-    try {
-      localStorage.setItem(SOURCE_KEY, next);
-    } catch {
-      /* 记住偏好是锦上添花 */
-    }
+    if (next === 'listen') void refreshQa();
   }
+
   $effect(() => {
     void app.connected;
     void app.media?.id;
@@ -284,35 +286,34 @@
       void refreshHandoff();
     }
   });
+
+  // 消费式一次性触发器：避免顶层页签切换重建时被旧版本号反复强制拉回人耳交接（Bug 1 修复）
   $effect(() => {
-    if (handoff.openTrigger > 0) {
-      setSource('handoff');
+    void handoff.openTrigger;
+    const consumed = consumeHandoffOpenTrigger();
+    if (consumed.triggered) {
+      setQaSource('handoff');
+      if (consumed.chapterId) setQaChapter(consumed.chapterId);
     }
   });
+
+  const activeTrack = $derived(app.translations[app.trackLang]);
+  const translationTexts = $derived(
+    activeTrack && activeTrack.texts.length === app.cues.length ? activeTrack.texts : undefined,
+  );
+  const dismissedTimeline = $derived(dismissedSetFor(mediaKey));
   const timelineCount = $derived(
-    timelineQaCounts(
-      timelineQaIssues(app.cues, { fps: app.media?.video_fps }),
-    ).total,
+    timelineQaIssues(app.cues, {
+      fps: app.media?.video_fps,
+      translations: translationTexts,
+      targetLang: app.trackLang,
+    }).filter((it) => !dismissedTimeline.has(it.id)).length,
   );
 
-  let filter = $state<'pending' | 'all' | 'done'>('pending');
-  type GroupFilter = 'miss' | 'low' | 'all';
-  let group = $state<GroupFilter>('miss');
+  const listenPendingTotal = $derived(detached ? 0 : Number(counts.pending ?? 0));
 
+  /** Q1=A：子页签顺序「人耳交接 | 时间轴 | 听写补漏」，优先高频验收并严格记忆用户选择。 */
   const sourceOptions = $derived<SegmentOption[]>([
-    {
-      value: 'listen',
-      label: '听写质检',
-      badge: Number(counts.pending ?? 0) || undefined,
-      title: '听写质检：模型可能听错 / 漏句的地方（服务端队列）',
-    },
-    {
-      value: 'timeline',
-      label: '时间轴',
-      badge: timelineCount || undefined,
-      badgeTone: timelineCount ? 'warn' : undefined,
-      title: '时间轴体检：阅读速度、闪轴死轴、碰撞与极短间隙（实时计算）',
-    },
     {
       value: 'handoff',
       label: '人耳交接',
@@ -320,17 +321,66 @@
       badgeTone: handoff.pending ? 'warn' : undefined,
       title: '人耳交接：Agent 多轮重识仍未收敛，留给人耳兜底确认的时间段',
     },
+    {
+      value: 'timeline',
+      label: '时间轴',
+      badge: timelineCount || undefined,
+      badgeTone: timelineCount ? 'warn' : undefined,
+      title: '时间轴体检：阅读速度（含译文）、单条超时、闪轴、碰撞与句内硬换行（实时计算）',
+    },
+    {
+      value: 'listen',
+      label: '听写补漏',
+      badge: listenPendingTotal || undefined,
+      badgeTone: listenPendingTotal ? 'danger' : undefined,
+      title: '听写补漏：未覆盖空白与双引擎补漏队列（服务端落盘）',
+    },
   ]);
 
   const byGroup = $derived<Record<string, number>>(counts.by_group ?? {});
   const groupOf = (item: any): string =>
-    item.group ?? (item.kind === 'coverage' ? 'miss' : 'low');
+    item.group ?? (item.kind === 'coverage' || item.kind === 'ensemble' ? 'miss' : 'low');
+
+  const chapterRanges = $derived(
+    buildQaChapterRanges(chapters.marks ?? [], Number(app.media?.duration ?? 0)),
+  );
+  const listenChapterPills = $derived(
+    chapterRanges.map((ch) => ({
+      ...ch,
+      count: items.filter((it) => spanInChapter(Number(it.start), Number(it.end), ch)).length,
+    })),
+  );
+
+  $effect(() => {
+    if (qaView.chapterId !== 'all' && !chapterRanges.some((c) => c.id === qaView.chapterId)) {
+      setQaChapter('all');
+    }
+  });
+
+  const activeChapter = $derived(
+    qaView.chapterId === 'all'
+      ? null
+      : (chapterRanges.find((c) => c.id === qaView.chapterId) ?? null),
+  );
+
+  const scopedListenItems = $derived(
+    activeChapter
+      ? items.filter((it) => spanInChapter(Number(it.start), Number(it.end), activeChapter))
+      : items,
+  );
+
   const missCount = $derived(
-    Number(byGroup.miss ?? items.filter((item) => groupOf(item) === 'miss').length),
+    activeChapter
+      ? scopedListenItems.filter((item) => groupOf(item) === 'miss').length
+      : Number(byGroup.miss ?? items.filter((item) => groupOf(item) === 'miss').length),
   );
   const lowCount = $derived(
-    Number(byGroup.low ?? items.filter((item) => groupOf(item) === 'low').length),
+    activeChapter
+      ? scopedListenItems.filter((item) => groupOf(item) === 'low').length
+      : Number(byGroup.low ?? items.filter((item) => groupOf(item) === 'low').length),
   );
+  const hasLowGroup = $derived(lowCount > 0);
+  const effectiveGroup = $derived<ListenGroup>(hasLowGroup ? qaView.listenGroup : 'miss');
 
   const busy = $derived(
     app.job?.status === 'queued' ||
@@ -368,7 +418,7 @@
 
   /** 待核的排前面；同组按时间。 */
   const ordered = $derived(
-    [...items].sort((a, b) => {
+    [...scopedListenItems].sort((a, b) => {
       const sa = statusOf(a.id) === 'pending' ? 0 : 1;
       const sb = statusOf(b.id) === 'pending' ? 0 : 1;
       if (sa !== sb) return sa - sb;
@@ -381,31 +431,28 @@
 
   const shown = $derived(
     ordered.filter((item) => {
-      if (group !== 'all' && groupOf(item) !== group) return false;
+      if (effectiveGroup !== 'all' && groupOf(item) !== effectiveGroup) return false;
       const st = statusOf(item.id);
-      if (filter === 'pending') return st === 'pending';
-      if (filter === 'done') return st !== 'pending';
+      if (qaView.listenFilter === 'pending') return st === 'pending';
+      if (qaView.listenFilter === 'done') return st !== 'pending';
       return true;
     }),
   );
 
   const total = $derived(Number(counts.total ?? 0));
-  const doneCount = $derived(Number(counts.done ?? 0) + Number(counts.skipped ?? 0));
   const groupItems = $derived(
-    ordered.filter((item) => group === 'all' || groupOf(item) === group),
+    ordered.filter((item) => effectiveGroup === 'all' || groupOf(item) === effectiveGroup),
   );
-  const viewTotal = $derived(group === 'all' ? total : groupItems.length);
+  const viewTotal = $derived(groupItems.length);
   const viewDone = $derived(
-    group === 'all'
-      ? doneCount
-      : groupItems.filter((item) => statusOf(item.id) !== 'pending').length,
+    groupItems.filter((item) => statusOf(item.id) !== 'pending').length,
   );
   const viewPending = $derived(
-    group === 'all' ? Number(counts.pending ?? 0) : groupItems.filter((item) => statusOf(item.id) === 'pending').length,
+    groupItems.filter((item) => statusOf(item.id) === 'pending').length,
   );
   const groupOptions = $derived<SegmentOption[]>([
-    { value: 'miss', label: '漏检', badge: missCount },
-    { value: 'low', label: '低置信', badge: lowCount },
+    { value: 'miss', label: '漏检', badge: missCount || undefined },
+    { value: 'low', label: '低置信', badge: lowCount || undefined },
     { value: 'all', label: '全部' },
   ]);
   const filterOptions = $derived<SegmentOption[]>([
@@ -431,7 +478,7 @@
 
   /** 处理完一条后，自动定位到下一条待核——「逐项核对」的手感全靠这一下。 */
   function inGroup(item: any): boolean {
-    return group === 'all' || groupOf(item) === group;
+    return effectiveGroup === 'all' || groupOf(item) === effectiveGroup;
   }
 
   function advance(justHandled: string) {
@@ -497,65 +544,62 @@
     aria-label="质检待核队列"
     in:popIn={mode === 'floating' && motion ? { duration: 220 } : { duration: 0 }}
   >
-    <header
-      class="qa-head"
-      class:bare={detached || !items.length}
-      class:grabbable={mode === 'floating'}
-      role="group"
-      aria-label={mode === 'floating' ? '质检浮窗标题栏，可拖动' : '质检面板标题栏'}
-      title={mode === 'floating'
-        ? '拖动标题栏移动浮窗；双击恢复默认位置和大小'
-        : '质检队列停靠在右侧检查器'}
-      onpointerdown={mode === 'floating' ? onHeadPointerDown : undefined}
-      ondblclick={onHeaderDblClick}
-    >
-      <span class="qa-mark" class:off={detached}>
-        <Icon name={detached ? 'doc' : 'search'} size={12} />
-      </span>
-      <div class="qa-title">
-        <span class="title">质检待核</span>
-        <span class="meta">
-          {#if source === 'timeline'}
-            {timelineCount ? `${timelineCount} 处 · 随字幕实时更新` : '通过 · 没有物理时间轴问题'}
-          {:else if source === 'handoff'}
-            {handoff.total ? `${handoff.pending} 待核 · ${handoff.resolved} 已解决` : '没有待交接的人耳片段'}
-          {:else if detached}
-            已暂停 · 字幕不是转写结果
-          {:else if total}
-            {viewDone} / {viewTotal} 已核对 · {viewPending} 待核
-          {:else}
-            还没有可核对的结果
-          {/if}
+    {#if mode === 'floating'}
+      <header
+        class="qa-head grabbable"
+        class:bare={detached || !items.length}
+        role="group"
+        aria-label="质检浮窗标题栏，可拖动"
+        title="拖动标题栏移动浮窗；双击恢复默认位置和大小"
+        onpointerdown={onHeadPointerDown}
+        ondblclick={onHeaderDblClick}
+      >
+        <span class="qa-mark" class:off={detached}>
+          <Icon name={detached ? 'doc' : 'search'} size={12} />
         </span>
-      </div>
-      {#if source === 'listen'}
-        <MacButton
-          variant="ghost"
-          size="sm"
-          icon
-          onclick={jumpNext}
-          disabled={!viewPending || detached}
-          title="定位到下一条待核"
-          ariaLabel="定位到下一条待核"
-        >
-          <Icon name="play" size={10} />
-        </MacButton>
-        <MacButton variant="ghost" size="sm" icon onclick={() => refreshQa()} title="刷新队列" ariaLabel="刷新队列">
-          <Icon name="undo" size={11} />
-        </MacButton>
-      {:else if source === 'handoff'}
-        <MacButton
-          variant="ghost"
-          size="sm"
-          icon
-          onclick={() => void refreshHandoff()}
-          title="刷新人耳交接队列"
-          ariaLabel="刷新人耳交接队列"
-        >
-          <Icon name="undo" size={11} />
-        </MacButton>
-      {/if}
-      {#if mode === 'floating'}
+        <div class="qa-title">
+          <span class="title">质检待核</span>
+          <span class="meta">
+            {#if qaView.source === 'timeline'}
+              {timelineCount ? `${timelineCount} 处 · 随字幕实时更新` : '通过 · 没有物理时间轴问题'}
+            {:else if qaView.source === 'handoff'}
+              {handoff.total ? `${handoff.pending} 待核 · ${handoff.resolved} 已解决` : '没有待交接的人耳片段'}
+            {:else if detached}
+              已暂停 · 字幕不是转写结果
+            {:else if total}
+              {viewDone} / {viewTotal} 已核对 · {viewPending} 待核
+            {:else}
+              还没有可核对的结果
+            {/if}
+          </span>
+        </div>
+        {#if qaView.source === 'listen'}
+          <MacButton
+            variant="ghost"
+            size="sm"
+            icon
+            onclick={jumpNext}
+            disabled={!viewPending || detached}
+            title="定位到下一条待核"
+            ariaLabel="定位到下一条待核"
+          >
+            <Icon name="play" size={10} />
+          </MacButton>
+          <MacButton variant="ghost" size="sm" icon onclick={() => refreshQa()} title="刷新队列" ariaLabel="刷新队列">
+            <Icon name="refresh" size={11} />
+          </MacButton>
+        {:else if qaView.source === 'handoff'}
+          <MacButton
+            variant="ghost"
+            size="sm"
+            icon
+            onclick={() => void refreshHandoff()}
+            title="刷新人耳交接队列"
+            ariaLabel="刷新人耳交接队列"
+          >
+            <Icon name="refresh" size={11} />
+          </MacButton>
+        {/if}
         <MacButton
           variant="ghost"
           size="sm"
@@ -576,70 +620,142 @@
         >
           <Icon name="target" size={11} />
         </MacButton>
-      {:else}
         <MacButton
           variant="ghost"
           size="sm"
           icon
-          onclick={() => setQaFloating(true)}
-          title="弹出为浮窗（可拖到任意位置）"
-          ariaLabel="弹出为浮窗"
+          onclick={() => toggleQaPanel(false)}
+          title="关闭浮窗（Esc）"
+          ariaLabel="关闭质检浮窗"
         >
-          <Icon name="export" size={11} />
+          <Icon name="close" size={11} />
         </MacButton>
-      {/if}
-      <MacButton
-        variant="ghost"
-        size="sm"
-        icon
-        onclick={() => toggleQaPanel(false)}
-        title={mode === 'floating' ? '关闭浮窗（Esc）' : '收起（Esc）'}
-        ariaLabel={mode === 'floating' ? '关闭质检浮窗' : '收起质检面板'}
-      >
-        <Icon name="close" size={11} />
-      </MacButton>
-    </header>
+      </header>
+    {/if}
 
-    <div class="source-tabs-wrap">
-      <SegmentedControl
-        class="source-tabs"
-        options={sourceOptions}
-        value={source}
-        size="sm"
-        block
-        ariaLabel="质检来源"
-        onchange={(v) => setSource(v as QaSource)}
-      />
+    <div class="source-tabs-wrap" class:docked-bar={mode === 'docked'}>
+      <div class="source-seg-wrap">
+        <SegmentedControl
+          class="source-tabs"
+          options={sourceOptions}
+          value={qaView.source}
+          size="sm"
+          block
+          ariaLabel="质检来源"
+          onchange={(v) => switchSource(v as QaSource)}
+        />
+      </div>
+      {#if mode === 'docked'}
+        <div class="source-tools">
+          {#if qaView.source === 'handoff'}
+            <MacButton
+              variant="ghost"
+              size="sm"
+              icon
+              onclick={() => void refreshHandoff()}
+              title="刷新人耳交接队列"
+              ariaLabel="刷新人耳交接队列"
+            >
+              <Icon name="refresh" size={11} />
+            </MacButton>
+          {:else if qaView.source === 'listen'}
+            <MacButton
+              variant="ghost"
+              size="sm"
+              icon
+              onclick={() => refreshQa()}
+              title="刷新听写补漏队列"
+              ariaLabel="刷新听写补漏队列"
+            >
+              <Icon name="refresh" size={11} />
+            </MacButton>
+          {/if}
+          <MacButton
+            variant="ghost"
+            size="sm"
+            icon
+            onclick={() => setQaFloating(true)}
+            title="弹出为浮窗（可拖到任意位置）"
+            ariaLabel="弹出为浮窗"
+          >
+            <Icon name="export" size={11} />
+          </MacButton>
+        </div>
+      {/if}
     </div>
 
-    {#if source === 'timeline'}
+    {#if qaView.source === 'timeline'}
       <div class="tqa-host"><TimelineQaList /></div>
-    {:else if source === 'handoff'}
+    {:else if qaView.source === 'handoff'}
       <div class="tqa-host"><HandoffList /></div>
     {:else if !detached && items.length}
+      {#if listenChapterPills.length > 0}
+        <div class="chapter-pills" role="group" aria-label="按章节筛选听写补漏">
+          <button
+            type="button"
+            class="ch-pill"
+            class:active={qaView.chapterId === 'all'}
+            onclick={() => setQaChapter('all')}
+          >
+            全部 ({items.length})
+          </button>
+          {#each listenChapterPills as ch (ch.id)}
+            <button
+              type="button"
+              class="ch-pill"
+              class:active={qaView.chapterId === ch.id}
+              onclick={() => setQaChapter(ch.id)}
+              title={`${ch.title} (${ch.count})`}
+            >
+              {ch.title} ({ch.count})
+            </button>
+          {/each}
+        </div>
+      {/if}
+
       <div class="progress" aria-hidden="true">
         <i style="width:{viewTotal ? (viewDone / viewTotal) * 100 : 0}%"></i>
       </div>
 
       <div class="filters">
-        <SegmentedControl
-          class="groups"
-          options={groupOptions}
-          bind:value={group}
-          size="sm"
-          ariaLabel="问题类型"
-        />
+        {#if hasLowGroup}
+          <SegmentedControl
+            class="groups"
+            options={groupOptions}
+            value={qaView.listenGroup}
+            size="sm"
+            ariaLabel="问题类型"
+            onchange={(v) => {
+              qaView.listenGroup = v as ListenGroup;
+            }}
+          />
+        {/if}
         <SegmentedControl
           class="tabs"
           options={filterOptions}
-          bind:value={filter}
+          value={qaView.listenFilter}
           size="sm"
           ariaLabel="核对状态"
+          onchange={(v) => {
+            qaView.listenFilter = v as ListenFilter;
+          }}
         />
+        {#if viewPending > 0}
+          <MacButton
+            variant="ghost"
+            size="sm"
+            icon
+            onclick={jumpNext}
+            title="定位到下一条待核"
+            ariaLabel="定位到下一条待核"
+          >
+            <Icon name="play" size={10} />
+          </MacButton>
+        {/if}
       </div>
     {/if}
 
-    {#if source === 'listen'}
+    {#if qaView.source === 'listen'}
     <div class="qa-body">
       {#if detached}
         <div class="empty">
@@ -686,20 +802,22 @@
         </div>
       {:else if !shown.length}
         <div class="empty">
-          <div class="empty-icon"><Icon name={group === 'miss' ? 'search' : 'check'} size={18} /></div>
+          <div class="empty-icon"><Icon name={effectiveGroup === 'miss' ? 'search' : 'check'} size={18} /></div>
           <div class="empty-title">
-            {#if group === 'miss' && missCount === 0}
+            {#if effectiveGroup === 'miss' && missCount === 0}
               没有未覆盖空白
-            {:else if group === 'low' && lowCount === 0}
+            {:else if effectiveGroup === 'low' && lowCount === 0}
               没有低置信条目
             {:else}
-              {filter === 'pending' ? '所有条目都已核对' : '这一栏没有条目'}
+              {qaView.listenFilter === 'pending' ? '所有条目都已核对' : '这一栏没有条目'}
             {/if}
           </div>
           <div class="empty-sub">
-            {#if group === 'miss' && missCount === 0}
-              主 VAD 的切片里没有发现新的空白语音；可切到「低置信」查看切片内异常。
-            {:else if group === 'low' && lowCount === 0}
+            {#if effectiveGroup === 'miss' && missCount === 0}
+              {hasLowGroup
+                ? '主 VAD 切片里没有发现新的空白语音；可切到「低置信」查看切片内异常。'
+                : '当前范围没有未覆盖空白或双引擎补漏项。'}
+            {:else if effectiveGroup === 'low' && lowCount === 0}
               切片内没有空结果 / 短句 / 误删。
             {:else}
               可以切到「全部」回看已处理的记录。
@@ -898,17 +1016,68 @@
   }
 
   .source-tabs-wrap {
-    padding: 0 var(--sp-3) var(--sp-2);
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    padding: 0 var(--sp-2) var(--sp-2);
     flex: 0 0 auto;
     min-width: 0;
     max-width: 100%;
     overflow: hidden;
   }
+  .source-tabs-wrap.docked-bar {
+    padding: var(--sp-2) var(--sp-2) 6px;
+  }
+  .source-seg-wrap {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .source-tools {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex: 0 0 auto;
+  }
   .source-tabs-wrap :global(.ui-seg-item) {
-    padding: 0 5px;
+    padding: 0 var(--sp-1);
     gap: 3px;
     font-size: 11px;
     min-width: 0;
+  }
+  .chapter-pills {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+    padding: 0 var(--sp-2) 6px;
+    flex: 0 0 auto;
+  }
+  .ch-pill {
+    appearance: none;
+    border: 1px solid var(--line);
+    background: var(--fill);
+    color: var(--text-2);
+    border-radius: var(--rad-sm);
+    padding: 2px 7px;
+    font-size: 10.5px;
+    line-height: 1.4;
+    cursor: pointer;
+    font-variant-numeric: tabular-nums;
+    max-width: 140px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease),
+      color var(--dur-fast) var(--ease);
+  }
+  .ch-pill:hover {
+    border-color: var(--line-2);
+    color: var(--ink);
+  }
+  .ch-pill.active {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
   }
   .tqa-host {
     flex: 1;

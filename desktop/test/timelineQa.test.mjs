@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  KIND_META,
   LANG_PROFILES,
+  chooseSplitTime,
   detectLang,
   minGapMs,
   plainLength,
@@ -12,6 +14,13 @@ import {
   timelineQaIssues,
   weightedLength,
 } from '../renderer/src/lib/timelineQa.ts';
+import {
+  addDismissedId,
+  clearMediaDismissed,
+  parseDismissStore,
+  removeDismissedId,
+  serializeDismissStore,
+} from '../renderer/src/lib/timelineQaDismiss.ts';
 
 function cue(start, end, text = '') {
   return { start, end, text };
@@ -70,8 +79,11 @@ test('阈值：按原声转写与观影舒适度设定', () => {
   assert.equal(LANG_PROFILES.en.cps, 22);
   assert.equal(LANG_PROFILES.en.cpsHard, 28);
   assert.equal(LANG_PROFILES.zh.minDur, 0.7);
-  assert.equal(LANG_PROFILES.ja.minDur, 0.5);
+  assert.equal(LANG_PROFILES.ja.minDur, 0.35);
+  assert.equal(LANG_PROFILES.ja.minDurHard, 0.2);
   assert.equal(LANG_PROFILES.zh.maxDur, 7);
+  assert.equal(KIND_META.ghost.label, '单条超时（>7s）');
+  assert.equal(KIND_META.newline.label, '句内硬换行');
 });
 
 test('detectLang：假名优先日文，纯汉字中文，其余英文', () => {
@@ -137,13 +149,19 @@ test('阅读速度：0 时长按 1ms 保护，不抛 Infinity', () => {
   assert.ok(Number.isFinite(Number(cps.detail.split(' ')[0])));
 });
 
-test('闪轴：不到语种最短时长才报，空字幕不报', () => {
+test('闪轴：不到语种最短时长才报，日文放宽至 0.35s 减少正常短回应误报', () => {
   // 中文最短 0.7s：0.3s → error；0.6s → warn
   assert.equal(timelineQaIssues([cue(0, 0.3, '好')])[0].severity, 'error');
   assert.equal(timelineQaIssues([cue(0, 0.6, '好')])[0].severity, 'warn');
   assert.deepEqual(timelineQaIssues([cue(0, 0.3, '')]), []);
-  // 日文最短 0.5s：0.45s 才报（只用 1 个字，免得同时超出 4 cps 的阅读上限）
-  assert.deepEqual(kinds(timelineQaIssues([cue(0, 0.45, 'は')])), ['flash']);
+  // 日文最短 0.35s（严重 0.2s）：0.45s 的正常短回应不误报
+  assert.deepEqual(kinds(timelineQaIssues([cue(0, 0.45, 'そう')])), []);
+  const jaWarn = timelineQaIssues([cue(0, 0.3, 'は')]);
+  assert.deepEqual(kinds(jaWarn), ['flash']);
+  assert.equal(jaWarn[0].severity, 'warn');
+  const jaErr = timelineQaIssues([cue(0, 0.18, 'は')]);
+  assert.deepEqual(kinds(jaErr), ['flash']);
+  assert.equal(jaErr[0].severity, 'error');
 });
 
 test('死轴：单条空挂超过 7 秒报「该切了」', () => {
@@ -240,4 +258,81 @@ test('planAllTimelineFixes：完全包住无法收拢时计入 skipped 而不破
   const plan = planAllTimelineFixes(cues, { fps: 24 });
   assert.equal(plan.skipped, 1);
   assert.equal(plan.changes.length, 0);
+});
+
+test('平行译文轨 CPS：日文原文合规但中文译文超速时准确报警并标明译文', () => {
+  const cues = [cue(0, 1.0, 'あいうえお')]; // 5 字/秒（日文合规）
+  const translations = ['一二三四五六七八九十十一十二十三']; // 16 字 > 12（warn）
+  const issues = timelineQaIssues(cues, { translations, targetLang: 'zh-Hans' });
+  assert.deepEqual(kinds(issues), ['cps']);
+  assert.equal(issues[0].track, 'target');
+  assert.equal(issues[0].severity, 'warn');
+  assert.match(issues[0].detail, /^译文 · 16\.0 字\/秒 · 中文上限 12/);
+
+  // 译文超 16 → error
+  const hard = timelineQaIssues(cues, {
+    translations: ['一二三四五六七八九十十一十二十三十四'],
+    targetLang: 'zh-Hans',
+  });
+  assert.equal(hard[0].severity, 'error');
+  assert.equal(hard[0].track, 'target');
+});
+
+test('句内硬换行（newline）：检测口语硬换行，默认跳过 >7s 静态画面提示卡', () => {
+  const cues = [
+    cue(0.14, 10.39, 'タイトルカード\n第二行'), // 10.25s 静态提示卡：只报 ghost，不重复报 newline
+    cue(100.0, 103.5, 'ちんぽのことしか\n考えられなかったんじゃない？'), // 口语硬换行
+    cue(105.0, 108.0, '気持ちいいよ'), // 原文单行，但译文含硬换行
+  ];
+  const translations = [
+    '片头标题卡\n第二行',
+    '满脑子是不是\n全都在想那种事啊？',
+    '好舒服\n真的好舒服',
+  ];
+  const issues = timelineQaIssues(cues, { translations, targetLang: 'zh-Hans' });
+  const nlIssues = issues.filter((it) => it.kind === 'newline');
+  assert.equal(nlIssues.length, 2);
+  assert.equal(nlIssues[0].cue_index, 1);
+  assert.equal(nlIssues[0].track, 'both');
+  assert.equal(nlIssues[0].fix, 'flatten');
+  assert.equal(nlIssues[0].dismissible, true);
+  assert.equal(nlIssues[1].cue_index, 2);
+  assert.equal(nlIssues[1].track, 'target');
+
+  // >7s 卡片走 ghost 且允许忽略；碰撞 overlap 不允许忽略
+  const ghost = issues.find((it) => it.kind === 'ghost');
+  assert.ok(ghost);
+  assert.equal(ghost.dismissible, true);
+  const overlap = timelineQaIssues([cue(0, 2, 'a'), cue(1, 3, 'b')]).find((it) => it.kind === 'overlap');
+  assert.ok(overlap);
+  assert.equal(overlap.dismissible, false);
+
+  // 关闭 checkNewlines 时不报 newline
+  const noNl = timelineQaIssues(cues, { translations, checkNewlines: false });
+  assert.equal(noNl.filter((it) => it.kind === 'newline').length, 0);
+});
+
+test('chooseSplitTime：播放头在句内用播放头，句外自动回退中点，过短返回 null', () => {
+  assert.equal(chooseSplitTime(10.0, 20.0, 14.321), 14.321);
+  assert.equal(chooseSplitTime(10.0, 20.0, 5.0), 15.0);
+  assert.equal(chooseSplitTime(10.0, 20.0, 10.02), 15.0);
+  assert.equal(chooseSplitTime(10.0, 10.08, 10.04), null);
+});
+
+test('timelineQaDismiss：按媒体指纹持久化忽略、去重、单条恢复与清空', () => {
+  let store = parseDismissStore(null);
+  store = addDismissedId(store, '/movies/a.mp4', 'ghost:0.14:10.39');
+  store = addDismissedId(store, '/movies/a.mp4', 'ghost:0.14:10.39'); // 去重
+  store = addDismissedId(store, '/movies/a.mp4', 'ghost:32.77:46.14');
+  store = addDismissedId(store, '/movies/b.mp4', 'cps:1:2');
+
+  const roundtrip = parseDismissStore(serializeDismissStore(store));
+  assert.deepEqual(roundtrip['/movies/a.mp4'], ['ghost:0.14:10.39', 'ghost:32.77:46.14']);
+  assert.deepEqual(roundtrip['/movies/b.mp4'], ['cps:1:2']);
+
+  const removed = removeDismissedId(roundtrip, '/movies/a.mp4', 'ghost:0.14:10.39');
+  assert.deepEqual(removed['/movies/a.mp4'], ['ghost:32.77:46.14']);
+  const cleared = clearMediaDismissed(removed, '/movies/a.mp4');
+  assert.equal(cleared['/movies/a.mp4'], undefined);
+  assert.deepEqual(cleared['/movies/b.mp4'], ['cps:1:2']);
 });

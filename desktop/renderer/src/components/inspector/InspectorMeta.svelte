@@ -14,15 +14,19 @@
    */
   import Icon from '../Icon.svelte';
   import { MacButton } from '../ui';
-  import { app, setView } from '../../lib/store.svelte';
+  import { app, qa, setView } from '../../lib/store.svelte';
 
   /**
    * 当前核对表的来源决定右侧信息能不能引用「最近一次转写」：
    * - transcription：报告/参数/质检都属于这张表；
-   * - import / draft：换了一版字幕，旧报告已经对不上，不能再展示它的数字。
+   * - import：换了外部字幕，旧报告已经对不上；
+   * - draft：以服务端 `qa.payload.detached` 为准（同媒体草稿允许附着）。
    */
   const source = $derived(app.reviewSource);
-  const imported = $derived(source?.kind === 'import' || source?.kind === 'draft');
+  const imported = $derived(
+    source?.kind === 'import' ||
+      (source?.kind === 'draft' && qa.payload?.detached === true),
+  );
   const sourceLabel = $derived(
     source?.kind === 'import'
       ? '手动导入'

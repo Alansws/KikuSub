@@ -8,6 +8,13 @@
   import Icon from '../Icon.svelte';
   import { MacButton, SegmentedControl, type SegmentOption } from '../ui';
   import { chapters } from '../../lib/chapters.svelte';
+  import {
+    buildQaChapterRanges,
+    qaView,
+    setQaChapter,
+    spanInChapter,
+    type HandoffFilter,
+  } from '../../lib/qaView.svelte';
   import { app, focusRange, setView } from '../../lib/store.svelte';
   import {
     clearResolvedHandoffs,
@@ -20,66 +27,34 @@
     type HandoffItem,
   } from '../../lib/handoff.svelte';
 
-  type Filter = 'pending' | 'resolved' | 'all';
-  let filter = $state<Filter>('pending');
-  let chapterFilter = $state<string>('all');
   let busyId = $state<string>('');
 
-  interface ChapterPill {
-    id: string;
-    title: string;
-    start: number;
-    end: number;
-    count: number;
-  }
-
-  const chapterPills = $derived.by<ChapterPill[]>(() => {
-    const marks = chapters.marks ?? [];
-    if (!marks.length) return [];
-    const dur = Number(app.media?.duration ?? 0);
-    const ordered = [...marks].sort((a, b) => Number(a.start) - Number(b.start));
-    return ordered.map((m, idx) => {
-      const s0 = Number(m.start || 0);
-      let s1 = m.end !== null && m.end !== undefined ? Number(m.end) : 0;
-      if (m.end === null || m.end === undefined) {
-        const next = ordered.slice(idx + 1).find((n) => Number(n.start) > s0);
-        s1 = next ? Number(next.start) : dur > s0 ? dur : s0 + 1;
-      }
-      const count = handoff.items.filter((it) => {
-        if (it.chapter_id) return it.chapter_id === m.id;
-        return Number(it.end) > s0 && Number(it.start) < s1;
-      }).length;
-      return {
-        id: m.id,
-        title: m.title || `章节 ${idx + 1}`,
-        start: s0,
-        end: s1,
-        count,
-      };
-    });
-  });
+  const chapterRanges = $derived(
+    buildQaChapterRanges(chapters.marks ?? [], Number(app.media?.duration ?? 0)),
+  );
+  const chapterPills = $derived(
+    chapterRanges.map((ch) => ({
+      ...ch,
+      count: handoff.items.filter((it) => {
+        if (it.chapter_id) return it.chapter_id === ch.id;
+        return spanInChapter(Number(it.start), Number(it.end), ch);
+      }).length,
+    })),
+  );
 
   $effect(() => {
-    void handoff.openTrigger;
-    if (handoff.preferredChapterId) {
-      chapterFilter = handoff.preferredChapterId;
-      handoff.preferredChapterId = '';
-    }
-  });
-
-  $effect(() => {
-    if (chapterFilter !== 'all' && !chapterPills.some((c) => c.id === chapterFilter)) {
-      chapterFilter = 'all';
+    if (qaView.chapterId !== 'all' && !chapterRanges.some((c) => c.id === qaView.chapterId)) {
+      setQaChapter('all');
     }
   });
 
   const chapterScoped = $derived.by(() => {
-    if (chapterFilter === 'all') return handoff.items;
-    const ch = chapterPills.find((c) => c.id === chapterFilter);
+    if (qaView.chapterId === 'all') return handoff.items;
+    const ch = chapterRanges.find((c) => c.id === qaView.chapterId);
     if (!ch) return handoff.items;
     return handoff.items.filter((it) => {
       if (it.chapter_id) return it.chapter_id === ch.id;
-      return Number(it.end) > ch.start && Number(it.start) < ch.end;
+      return spanInChapter(Number(it.start), Number(it.end), ch);
     });
   });
 
@@ -91,7 +66,7 @@
       value: 'pending',
       label: '待核',
       badge: scopedPending || undefined,
-      badgeTone: scopedPending && filter !== 'pending' ? 'warn' : undefined,
+      badgeTone: scopedPending && qaView.handoffFilter !== 'pending' ? 'warn' : undefined,
       title: '等待人耳听音确认的片段',
     },
     {
@@ -119,8 +94,8 @@
 
   const shown = $derived(
     ordered.filter((item) => {
-      if (filter === 'pending') return item.status === 'pending';
-      if (filter === 'resolved') return item.status === 'resolved';
+      if (qaView.handoffFilter === 'pending') return item.status === 'pending';
+      if (qaView.handoffFilter === 'resolved') return item.status === 'resolved';
       return true;
     }),
   );
@@ -180,27 +155,14 @@
 </script>
 
 <div class="ho">
-  <div class="ho-head">
-    <span class="ho-title">人耳兜底交接</span>
-    <span class="ho-meta">
-      {#if !app.media}
-        还没有媒体
-      {:else if handoff.total}
-        {handoff.pending} 待核 · {handoff.resolved} 已解决
-      {:else}
-        暂无待交接片段
-      {/if}
-    </span>
-  </div>
-
   {#if app.media}
     {#if chapterPills.length > 0 && handoff.total > 0}
       <div class="chapter-pills" role="group" aria-label="按章节筛选人耳交接">
         <button
           type="button"
           class="ch-pill"
-          class:active={chapterFilter === 'all'}
-          onclick={() => (chapterFilter = 'all')}
+          class:active={qaView.chapterId === 'all'}
+          onclick={() => setQaChapter('all')}
         >
           全部 ({handoff.total})
         </button>
@@ -208,8 +170,8 @@
           <button
             type="button"
             class="ch-pill"
-            class:active={chapterFilter === ch.id}
-            onclick={() => (chapterFilter = ch.id)}
+            class:active={qaView.chapterId === ch.id}
+            onclick={() => setQaChapter(ch.id)}
             title={`${ch.title} (${ch.count})`}
           >
             {ch.title} ({ch.count})
@@ -221,10 +183,13 @@
       <SegmentedControl
         class="filters"
         options={filterOptions}
-        bind:value={filter}
+        value={qaView.handoffFilter}
         size="sm"
         block
         ariaLabel="人耳交接筛选"
+        onchange={(v) => {
+          qaView.handoffFilter = v as HandoffFilter;
+        }}
       />
     </div>
     {#if handoff.resolved > 0 || handoff.error}
@@ -271,7 +236,7 @@
         <div class="ho-empty-title">
           {#if !handoff.total}
             没有需要人耳兜底的片段
-          {:else if filter === 'pending'}
+          {:else if qaView.handoffFilter === 'pending'}
             所有交接片段都已处理完
           {:else}
             当前筛选下没有记录
@@ -303,7 +268,7 @@
               {#if visualHint && item.status === 'pending'}
                 <span class="ocr-tag" title="视觉初筛或交接备注提示含画面文字/提示卡">画面文字</span>
               {/if}
-              {#if chapterFilter === 'all' && item.chapter_title}
+              {#if qaView.chapterId === 'all' && item.chapter_title}
                 <span class="ch-tag">{item.chapter_title}</span>
               {/if}
               {#if item.between_cues?.label}
@@ -394,31 +359,6 @@
     min-height: 0;
     height: 100%;
     color: var(--ink);
-  }
-  .ho-head {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: var(--sp-2);
-    min-width: 0;
-    max-width: 100%;
-    padding: var(--sp-2) var(--sp-2) 6px;
-    flex: 0 0 auto;
-  }
-  .ho-title {
-    font-size: 12px;
-    font-weight: 600;
-    color: var(--ink-2);
-    white-space: nowrap;
-  }
-  .ho-meta {
-    font-size: 10.5px;
-    color: var(--ink-3);
-    font-variant-numeric: tabular-nums;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .filters-wrap {
     padding: 0 var(--sp-2) var(--sp-2);

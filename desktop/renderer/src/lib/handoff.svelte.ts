@@ -5,7 +5,8 @@
  * 数据真源是服务端 `/api/handoff`（按媒体指纹落盘的 `*.handoff.json`）。
  */
 import { api, type LocalVisionOcrResponse } from './api';
-import { app, loadTranslations, qa, refreshCues, toast } from './store.svelte';
+import { openQaPanel } from './qaView.svelte';
+import { app, loadTranslations, refreshCues, toast } from './store.svelte';
 
 export interface HandoffAttempt {
   summary?: string;
@@ -82,14 +83,30 @@ export function isVisualTextHint(item: HandoffItem): boolean {
   return false;
 }
 
+let consumedOpenTrigger = 0;
+
+/**
+ * 消费一次性「跳转人耳交接」触发器：同一版本号最多返回一次 `triggered: true`，
+ * 防止 QaPanel 因顶层页签切换重建时被旧版本号反复强制拉回人耳交接。
+ */
+export function consumeHandoffOpenTrigger(): { triggered: boolean; chapterId: string } {
+  if (handoff.openTrigger <= consumedOpenTrigger) {
+    return { triggered: false, chapterId: '' };
+  }
+  consumedOpenTrigger = handoff.openTrigger;
+  const chapterId = handoff.preferredChapterId;
+  handoff.preferredChapterId = '';
+  return { triggered: true, chapterId };
+}
+
 /** 切换到核对台的「质检 → 人耳交接」页签（可选定位到指定章节筛选）。 */
 export function openHandoffPanel(chapterId = ''): void {
-  app.view = 'review';
-  app.inspectorOpen = true;
-  app.inspectorTab = 'qa';
-  qa.open = true;
+  openQaPanel('handoff', chapterId);
   handoff.preferredChapterId = chapterId;
   handoff.openTrigger += 1;
+  // 已由 openQaPanel 直接落地目标子页签与章节，同步推进已消费游标，避免重复触发
+  consumedOpenTrigger = handoff.openTrigger;
+  handoff.preferredChapterId = '';
   void refreshHandoff();
 }
 

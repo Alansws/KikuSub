@@ -41,7 +41,8 @@
     scopeForChapter,
   } from '../lib/clipRange';
   import { openHandoffPanel } from '../lib/handoff.svelte';
-  import { exporter, play, setExportClip, toast } from '../lib/store.svelte';
+  import { openQaPanel } from '../lib/qaView.svelte';
+  import { exporter, play, refreshQa, setExportClip, toast } from '../lib/store.svelte';
   import { formatDuration, parseTimeInput, tcShort } from '../lib/time';
 
   let title = $state('');
@@ -637,7 +638,17 @@
                       </button>
                     {/if}
                     {#if cov.qa_pending > 0}
-                      <span class="pill muted">质检 {cov.qa_pending}</span>
+                      <button
+                        type="button"
+                        class="pill qa-link"
+                        onclick={() => {
+                          openQaPanel('listen', mark.id);
+                          void refreshQa();
+                        }}
+                        title="点击跳转到听写补漏并筛选此章节"
+                      >
+                        质检 {cov.qa_pending}
+                      </button>
                     {/if}
                   {/if}
                 </div>
@@ -1121,6 +1132,20 @@
 
   .pill.handoff:hover {
     background: color-mix(in srgb, var(--warn) 22%, transparent);
+  }
+
+  .pill.qa-link {
+    background: var(--fill);
+    color: var(--text-2);
+    font-weight: 600;
+    cursor: pointer;
+    border: 1px solid var(--line);
+  }
+
+  .pill.qa-link:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: var(--accent-soft);
   }
 
   .row-actions {
