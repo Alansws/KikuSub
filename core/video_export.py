@@ -29,7 +29,15 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
-from .i18n import bilingual_cues, bilingual_entries, target_cues
+from .i18n import (
+    BILINGUAL_SEP,
+    bilingual_burn_cues,
+    bilingual_cues,
+    bilingual_entries,
+    split_bilingual_text,
+    target_cues,
+)
+from .punctuation_clean import flatten_newlines
 from .paths import ffmpeg_bin, ffprobe_bin
 from .procutil import (
     CommandCancelled,
@@ -1486,6 +1494,24 @@ def _hex_rgba(value: str, alpha: int = 255) -> tuple[int, int, int, int]:
     return (red, green, blue, max(0, min(255, int(alpha))))
 
 
+def resolve_bilingual_burn_lines(text: str) -> tuple[str, str] | None:
+    """将双语烧录文本拆分为 ``(上行原文, 下行译文)``，单语或缺失译文时返回 ``None``。
+
+    使用 ``core.i18n.split_bilingual_text`` 隔离原文块与译文块，再对各自内部的
+    ``\\n`` 做 CJK 友好展平：
+    1. 原文带 ``\\n`` 时绝不会串入底部中文主行；
+    2. ``_fit_lines(..., max_lines=1)`` 不会在内部 ``\\n`` 处把后半句截断成省略号。
+    """
+    sec_raw, pri_raw = split_bilingual_text(text)
+    if not sec_raw or not pri_raw:
+        return None
+    sec_flat, _ = flatten_newlines(sec_raw)
+    pri_flat, _ = flatten_newlines(pri_raw)
+    if not sec_flat or not pri_flat:
+        return None
+    return sec_flat, pri_flat
+
+
 def _text_layer(
     text: str,
     *,
@@ -1497,8 +1523,8 @@ def _text_layer(
 ):
     """把一句字幕画成 width × block_h 的透明图层（含描边与阴影）。
 
-    ``bilingual=True`` 且包含换行时，第 1 行原文按 ``secondary_scale`` /
-    ``secondary_fill`` 绘制，第 2 行译文按主样式绘制。
+    ``bilingual=True`` 时优先按 ``BILINGUAL_SEP``（兼容 ``\\n``）拆出上行原文与
+    下行译文：原文按 ``secondary_scale`` / ``secondary_fill`` 绘制，译文按主样式绘制。
     """
     from PIL import Image, ImageDraw, ImageFilter
 
@@ -1507,11 +1533,10 @@ def _text_layer(
     if not text:
         return layer
 
-    if bilingual and "\n" in text:
-        parts = [p.strip() for p in text.splitlines() if p.strip()]
-        if len(parts) >= 2:
-            sec_text = parts[0]
-            pri_text = " ".join(parts[1:])
+    if bilingual:
+        resolved = resolve_bilingual_burn_lines(text)
+        if resolved is not None:
+            sec_text, pri_text = resolved
             sec_px = max(12, int(round(metrics.font_px * style.secondary_scale)))
             sec_outline = (
                 max(1, int(round(metrics.outline_px * style.secondary_scale)))
@@ -1558,6 +1583,12 @@ def _text_layer(
                 stroke_fill=_hex_rgba(style.outline_color, 245),
             )
             return layer
+        if BILINGUAL_SEP in text:
+            # 双语轨中某条缺译文（或仅译文）：剥离控制符后按单语多行正常排版
+            sec_only, pri_only = split_bilingual_text(text)
+            text = sec_only or pri_only
+            if not text:
+                return layer
 
     font, lines = _fit_lines(
         text,
@@ -2033,6 +2064,17 @@ def run_export(
     track_cues = [cue for cue in track_cues if str(cue.text or "").strip()]
     if not track_cues:
         raise ExportError("当前字幕轨没有文本可导出")
+    # 硬字幕双语烧录改走 BILINGUAL_SEP 显式隔离，避免原文自带 \n 时串入底部中文主行；
+    # 软字幕与随片 SRT 仍走纯文本（绝不把控制符写进任何字幕文件）。
+    burn_cues = (
+        [
+            cue
+            for cue in bilingual_burn_cues(cues, translation_texts or [])
+            if str(cue.text or "").replace(BILINGUAL_SEP, "").strip()
+        ]
+        if (options.mode == "burn" and options.track == "both")
+        else track_cues
+    )
 
     tmpdir = Path(tempfile.mkdtemp(prefix="kikusub-export-"))
     started = time.time()
@@ -2089,7 +2131,7 @@ def run_export(
                 max(2, int(round(plan.width * sprite_scale))),
                 max(28, int(round(block_h * sprite_scale))),
             )
-            chunks = [track_cues[i : i + batch] for i in range(0, len(track_cues), batch)]
+            chunks = [burn_cues[i : i + batch] for i in range(0, len(burn_cues), batch)]
             filter_parts = [
                 compose_video_filter(
                     "0:v",
@@ -2116,7 +2158,7 @@ def run_export(
                 end_index = start_index + len(chunk)
                 sprite_path = tmpdir / f"subs_{index:03d}.png"
                 actual_block = _render_sprite(
-                    track_cues,
+                    burn_cues,
                     batch_start=start_index,
                     batch_end=end_index,
                     out_w=plan.width,

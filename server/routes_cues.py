@@ -25,6 +25,7 @@ from core.clip_range import clip_tag, clip_window, safe_label, select_cues_in_ra
 from core.dual_scope import format_clock
 from core.i18n import bilingual_entries, merge_translation_texts, target_cues
 from core.punctuation_clean import (
+    LONG_CARD_DURATION,
     clean_cue_text,
     normalize_pause_style,
     normalize_target_ellipsis,
@@ -144,6 +145,8 @@ class CleanPunctRequest(BaseModel):
     target_ellipsis: str | bool = "trailing"  # "trailing" | "all" | "keep" | bool
     target_pause: str | bool = "half"  # "half" | "wide" | "keep" | bool
     target_collapse: bool = True
+    flatten_newlines: bool = False
+    skip_long_cards: bool = True
     dry_run: bool = False
     label: str = ""
 
@@ -725,19 +728,26 @@ def clean_punct(
     skipped_source: list[int] = []
     source_end_marks = 0
     source_mid_marks = 0
+    source_newlines = 0
     samples: list[dict] = []
 
     if want_source:
         for idx in range(lo, hi + 1):
             old_text = new_cues[idx].text
+            do_flatten = bool(payload.flatten_newlines) and not (
+                payload.skip_long_cards
+                and (float(new_cues[idx].end) - float(new_cues[idx].start)) > LONG_CARD_DURATION
+            )
             cleaned = clean_cue_text(
                 old_text,
                 flavor="ja",
                 mid=mid_style,  # type: ignore[arg-type]
                 ellipsis=ell_mode,  # type: ignore[arg-type]
+                flatten_newlines_opt=do_flatten,
             )
             source_end_marks += cleaned.end
             source_mid_marks += cleaned.mid
+            source_newlines += cleaned.newlines
             if cleaned.reverted:
                 skipped_source.append(idx)
             elif cleaned.text != old_text:
@@ -762,6 +772,7 @@ def clean_punct(
     skipped_target: list[int] = []
     target_end_marks = 0
     target_mid_marks = 0
+    target_newlines = 0
     target_samples = 0
 
     if want_target and track is not None:
@@ -769,6 +780,10 @@ def clean_punct(
             old_t = new_target_texts[idx]
             if not old_t.strip():
                 continue
+            do_flatten = bool(payload.flatten_newlines) and not (
+                payload.skip_long_cards
+                and (float(new_cues[idx].end) - float(new_cues[idx].start)) > LONG_CARD_DURATION
+            )
             cleaned = clean_cue_text(
                 old_t,
                 flavor="target",
@@ -776,9 +791,11 @@ def clean_punct(
                 target_ellipsis=t_ell,
                 target_collapse=bool(payload.target_collapse),
                 target_pause=t_pause,
+                flatten_newlines_opt=do_flatten,
             )
             target_end_marks += cleaned.end
             target_mid_marks += cleaned.mid
+            target_newlines += cleaned.newlines
             if cleaned.reverted:
                 skipped_target.append(idx)
             elif cleaned.text != old_t:
@@ -859,6 +876,8 @@ def clean_punct(
             "target_ellipsis": t_ell,
             "target_pause": t_pause,
             "target_collapse": bool(payload.target_collapse),
+            "flatten_newlines": bool(payload.flatten_newlines),
+            "skip_long_cards": bool(payload.skip_long_cards),
         },
         "scope": resolved_scope,
         "range": {"from": lo + 1, "to": hi + 1},
@@ -867,6 +886,7 @@ def clean_punct(
         "changed_target": len(changed_target),
         "end_marks": source_end_marks + target_end_marks,
         "mid_marks": source_mid_marks + target_mid_marks,
+        "newlines": source_newlines + target_newlines,
         "source_end_marks": source_end_marks,
         "source_mid_marks": source_mid_marks,
         "target_end_marks": target_end_marks,

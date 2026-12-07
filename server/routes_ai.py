@@ -232,6 +232,8 @@ class PasteSrtRequest(BaseModel):
     # 翻译：默认允许带时间轴的译文条数与原文不同（按时间轴区间交集对齐）；
     # 打开后保持旧的「等条数强校验」行为。润色恒为严格模式，不受此开关影响。
     strict_count: bool = True
+    # 解析时自动折叠口语单条内多余硬换行（超过 7s 且原文多行的视觉提示卡不受影响）。
+    flatten_newlines: bool = True
 
 
 class ImportRequest(BaseModel):
@@ -2868,6 +2870,7 @@ def proposal_from_pasted_srt(
                 texts_b=texts_b if mode == "dual" else None,
                 range_from=first,
                 range_to=last,
+                flatten_newlines=payload.flatten_newlines,
             )
         else:
             proposal, warnings, alignment = ai_translate.proposal_from_srt_ex(
@@ -2879,6 +2882,7 @@ def proposal_from_pasted_srt(
                 range_from=first,
                 range_to=last,
                 strict_count=payload.strict_count,
+                flatten_newlines=payload.flatten_newlines,
             )
     except ai_client.AiError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

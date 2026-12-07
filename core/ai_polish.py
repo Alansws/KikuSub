@@ -446,6 +446,7 @@ def proposal_from_srt(
     texts_b: list[str] | None = None,
     range_from: int | None = None,
     range_to: int | None = None,
+    flatten_newlines: bool = True,
 ) -> tuple[dict, list[str]]:
     """把模型回吐的修正版 SRT 变成 polish 提案。
 
@@ -463,6 +464,7 @@ def proposal_from_srt(
     只按顺序取文本，所以两种写法都能安全映射回 k..m；只要**条数**对得上。
     """
     from .proposal_srt import align_model_srt
+    from .punctuation_clean import LONG_CARD_DURATION, flatten_newlines as _flatten_newlines
 
     source_texts = [c.text for c in cues]
     total = len(source_texts)
@@ -491,7 +493,15 @@ def proposal_from_srt(
     )
     overrides: dict[int, str] = {}
     for offset, (_before, after) in enumerate(pairs):
-        overrides[start + offset] = after
+        text_val = after
+        if flatten_newlines and ("\n" in text_val or "\r" in text_val):
+            src_cue = slice_cues[offset]
+            if not (
+                "\n" in str(src_cue.text or "")
+                and (float(src_cue.end) - float(src_cue.start)) > LONG_CARD_DURATION
+            ):
+                text_val, _ = _flatten_newlines(text_val)
+        overrides[start + offset] = text_val
     items = [
         {
             "i": first + offset,

@@ -29,6 +29,7 @@ from dataclasses import dataclass, field
 from typing import Iterable
 
 from . import ai_proposal as proposals
+from .punctuation_clean import LONG_CARD_DURATION, flatten_newlines as _flatten_newlines
 from .subtitles import SubtitleCue, srt_to_cues
 
 #: 单条正文超过这个字数就提示（建议值在提示词里写 18 字，这里只抓明显超长）。
@@ -75,11 +76,36 @@ def has_timecode(text: str) -> bool:
     return bool(_TIME_LINE_RE.search(text or ""))
 
 
-def parse_draft(text: str) -> list[SubtitleCue]:
+def flatten_draft_newlines(
+    cues: list[SubtitleCue],
+    *,
+    skip_long_cards: bool = True,
+) -> int:
+    """原地把重排新稿中口语单条内的硬换行折叠为单行，返回发生折叠的条数。
+
+    默认跳过时长超过 ``LONG_CARD_DURATION``（7 秒）的多行静态画面提示卡，避免误伤片头卡。
+    """
+    flattened = 0
+    for cue in cues:
+        text = str(cue.text or "")
+        if "\n" not in text and "\r" not in text:
+            continue
+        if skip_long_cards and (float(cue.end) - float(cue.start)) > LONG_CARD_DURATION:
+            continue
+        new_text, breaks = _flatten_newlines(text)
+        if breaks > 0 and new_text != text:
+            cue.text = new_text
+            flattened += 1
+    return flattened
+
+
+def parse_draft(text: str, *, flatten_newlines: bool = True) -> list[SubtitleCue]:
     """把粘贴内容解析成一份新字幕；不接受纯文本。
 
     「缺少时间码」与「有时间码但格式坏了」要给不同的提示：前者是用户贴错了
     东西（或模型没按 SRT 输出），后者是 SRT 本身被写坏了。
+    ``flatten_newlines=True``（默认）时自动折叠口语单条内多余硬换行（超过 7s 的多行
+    静态提示卡自动保留）。
     """
     raw = _clean(text)
     if not raw:
@@ -94,6 +120,8 @@ def parse_draft(text: str) -> list[SubtitleCue]:
         raise ReshapeError("这份 SRT 里没有解析到字幕：检查是否漏了时间码行或正文行")
     for cue in cues:
         cue.text = str(cue.text).strip()
+    if flatten_newlines:
+        flatten_draft_newlines(cues, skip_long_cards=True)
     validate_block(cues)
     return cues
 

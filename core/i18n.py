@@ -16,17 +16,51 @@ from __future__ import annotations
 from .subtitles import SubtitleCue
 
 
+#: 双语硬字幕烧录专用的原文/译文记录分隔符（ASCII Unit Separator，绝不出现在字幕正文中）。
+BILINGUAL_SEP = "\x1f"
+
+
 def _text_at(texts: list[str], index: int) -> str:
     if 0 <= index < len(texts):
         return str(texts[index] or "").strip()
     return ""
 
 
+def pack_bilingual_text(source: str, target: str) -> str:
+    """打包双语硬字幕烧录文本：用 ``BILINGUAL_SEP`` 严格隔离原文块与译文块。
+
+    绝不用 ``\\n`` 糊成一根字符串再 ``splitlines()``——一旦原文带硬换行（如多行画面
+    提示卡或漏清的口语换行），按 ``\\n`` 拆行会把原文后半句串入底部中文主行。
+    即使译文为空也保留分隔符，让烧录层明确区分「单语多行」与「双语上下行」。
+    """
+    src = str(source or "").strip()
+    tgt = str(target or "").strip()
+    if not src and not tgt:
+        return ""
+    return f"{src}{BILINGUAL_SEP}{tgt}"
+
+
+def split_bilingual_text(text: str) -> tuple[str, str]:
+    """解包双语烧录文本为 ``(原文, 译文)``。
+
+    - 含 ``BILINGUAL_SEP``：严格按控制符一分为二，原文内部任意 ``\\n`` 绝不串入译文；
+    - 不含 ``BILINGUAL_SEP``（兼容旧调用方 / 预览手动输入）：按 ``\\n`` 拆成首行与余下部分。
+    """
+    raw = str(text or "")
+    if BILINGUAL_SEP in raw:
+        src, tgt = raw.split(BILINGUAL_SEP, 1)
+        return src.strip(), tgt.strip()
+    parts = [p.strip() for p in raw.splitlines() if p.strip()]
+    if len(parts) >= 2:
+        return parts[0], " ".join(parts[1:])
+    return "", raw.strip()
+
+
 def bilingual_cues(cues: list[SubtitleCue], texts: list[str]) -> list[SubtitleCue]:
     """原文在上、译文在下；译文缺失的条目退化成单行，不产出空行。
 
-    只给「一块画面里排两行」的场景用（烧录硬字幕、画面叠加层）。
-    **字幕文件导出请用 :func:`bilingual_entries`。**
+    只给「一块画面里排两行」的场景用（软字幕轨、兼容文本层）。
+    **硬字幕精灵烧录请用 :func:`bilingual_burn_cues`，字幕文件导出请用 :func:`bilingual_entries`。**
     """
     out: list[SubtitleCue] = []
     for index, cue in enumerate(cues):
@@ -37,6 +71,25 @@ def bilingual_cues(cues: list[SubtitleCue], texts: list[str]) -> list[SubtitleCu
                 start=cue.start,
                 end=cue.end,
                 text=f"{source}\n{target}" if target else source,
+            )
+        )
+    return out
+
+
+def bilingual_burn_cues(cues: list[SubtitleCue], texts: list[str]) -> list[SubtitleCue]:
+    """硬字幕烧录专用的双语 cue 构造：以 ``BILINGUAL_SEP`` 隔离原文与译文。
+
+    彻底杜绝「原文带 ``\\n`` 时下半句日文串进底部中文主行」以及「未翻译多行提示卡被误劈成双语」问题。
+    """
+    out: list[SubtitleCue] = []
+    for index, cue in enumerate(cues):
+        source = cue.text.strip()
+        target = _text_at(texts, index)
+        out.append(
+            SubtitleCue(
+                start=cue.start,
+                end=cue.end,
+                text=pack_bilingual_text(source, target),
             )
         )
     return out

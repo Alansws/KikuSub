@@ -11,6 +11,7 @@ from core.punctuation_clean import (
     WIDE_PAUSE,
     clean_cue_text,
     clean_line,
+    flatten_newlines,
     plan_clean,
 )
 
@@ -104,3 +105,46 @@ def test_empty_and_symbol_only_guard() -> None:
     unchanged = clean_line("？", flavor="target", lang="zh-Hans")
     assert unchanged.text == "？"
     assert unchanged.reverted is False
+
+
+def _load_flatten_golden() -> list[dict]:
+    data = json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))
+    return list(data["flatten_cases"])
+
+
+@pytest.mark.parametrize("case", _load_flatten_golden(), ids=lambda c: c["name"])
+def test_flatten_golden_cases_match_exactly(case: dict) -> None:
+    text, breaks = flatten_newlines(case["input"])
+    assert text == case["expected"]
+    assert breaks == case["newlines"]
+    # 幂等
+    twice, breaks2 = flatten_newlines(text)
+    assert twice == text
+    assert breaks2 == 0
+
+
+def test_clean_cue_text_flatten_newlines_combines_with_punct_rules() -> None:
+    # 日文：先合行再清标点，保留句中省略号、删掉句中顿号与行尾句号
+    res_ja = clean_cue_text("あの…\n吐いて、\nもう一回。", flatten_newlines_opt=True)
+    assert res_ja.text == "あの…吐いてもう一回"
+    assert res_ja.newlines == 2
+    assert res_ja.end == 1
+    assert res_ja.mid == 1
+
+    # 中文译文：先合行再清标点，首行末尾逗号变成句中逗号 → 替换为单半角空格
+    res_zh = clean_cue_text(
+        "来，\n乖乖听话。",
+        flavor="target",
+        lang="zh-Hans",
+        flatten_newlines_opt=True,
+    )
+    assert res_zh.text == "来 乖乖听话"
+    assert res_zh.newlines == 1
+    assert res_zh.end == 1
+    assert res_zh.mid == 1
+
+    plan = plan_clean(["一行\n二行", "正常单行"], flatten_newlines_opt=True)
+    assert plan.texts == ["一行二行", "正常单行"]
+    assert plan.changed == [0]
+    assert plan.newlines == 1
+

@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from core import settings as settings_store
 from core import video_export
+from core.i18n import pack_bilingual_text
 from core.paths import ffmpeg_bin
 from core.procutil import run_command
 
@@ -352,22 +353,26 @@ def _sample_text(session: Session, requested: str, track: str = "source", lang: 
     translations = session.translations.get(lang) if track != "source" and lang else None
     best = ""
     for index, cue in enumerate(session.review_cues):
-        source = str(cue.text or "").strip().replace("\n", " ")
+        source = str(cue.text or "").strip()
         target = ""
         if translations is not None and index < len(translations.texts):
-            target = str(translations.texts[index] or "").strip().replace("\n", " ")
+            target = str(translations.texts[index] or "").strip()
         if track == "target":
-            candidate = target
+            candidate = target.replace("\n", " ")[:120]
         elif track == "both":
-            candidate = f"{source}\n{target}" if target else source
+            candidate = (
+                pack_bilingual_text(source[:58], target[:58])
+                if target
+                else source.replace("\n", " ")[:120]
+            )
         else:
-            candidate = source
+            candidate = source.replace("\n", " ")[:120]
         if not candidate:
             continue
         best = best or candidate
         if len(candidate) >= 8:
-            return candidate[:120]
-    return best[:120] or "这是一句示例字幕，用来预览字体效果。"
+            return candidate
+    return best or "这是一句示例字幕，用来预览字体效果。"
 
 
 @router.get("/api/export/styles")

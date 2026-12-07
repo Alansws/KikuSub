@@ -19,6 +19,7 @@ from . import ai_client as client
 from . import ai_proposal as proposals
 from . import glossary as glossary_store
 from .ai_polish import MAX_CHUNKS, STRICT_HINT, collect_chunk, plan_chunks
+from .punctuation_clean import LONG_CARD_DURATION, flatten_newlines as _flatten_newlines
 
 log = logging.getLogger(__name__)
 
@@ -39,7 +40,7 @@ SYSTEM_PROMPT = """你是日语影视字幕翻译。把给定的日语字幕逐�
 
 要求：
 - 一条原文对应一条译文，条数必须相同，i 必须与输入一致
-- 译文要能在单行内显示：中文不超过 18 个全角字，超长时压缩措辞，绝不拆条
+- 每条译文必须为单行，严禁在单条内插入换行符；中文不超过 18 个全角字，超长时压缩措辞，绝不拆条
 - 保留人物称呼与敬语层级；人名按术语表统一
 - 不加解释、不加括号补充、不音译外来语原文
 - 参考 context_before / context_after 理解语境，但只为 items 输出译文
@@ -207,15 +208,21 @@ def run_translate(
     report(1.0, "校验译文")
 
     base = int(cue_span[0]) if cue_span is not None else 1
-    items = [
-        {
-            "i": base + idx - 1,
-            "before": texts[idx - 1],
-            "after": merged[idx]["text"],
-            "note": merged[idx]["note"],
-        }
-        for idx in range(1, len(texts) + 1)
-    ]
+    items = []
+    for idx in range(1, len(texts) + 1):
+        before_text = texts[idx - 1]
+        after_text = merged[idx]["text"]
+        # 原文为单行口语时，API 偶尔漏出的行内硬换行自动合为单行；原文自带换行的画面提示卡不动。
+        if ("\n" in after_text or "\r" in after_text) and "\n" not in before_text:
+            after_text, _ = _flatten_newlines(after_text)
+        items.append(
+            {
+                "i": base + idx - 1,
+                "before": before_text,
+                "after": after_text,
+                "note": merged[idx]["note"],
+            }
+        )
 
     proposal = proposals.build_proposal(
         kind="translate",
@@ -247,7 +254,7 @@ def run_translate(
 
 MANUAL_PROMPT = """请将以下 SRT 日语字幕翻译为__LANG__：
 风格要求：综合全片先理解整部影片的风格，例如语气是温柔撒娇还是粗俗轻视，然后再结合上下文翻译。
-格式要求：严格保留原 SRT 的序号和时间戳不变。
+格式要求：严格保留原 SRT 的序号和时间戳不变；每条字幕必须为单行，严禁在单条字幕内插入换行符。
 仅输出翻译后的__LANG__内容，不要解释、不要 markdown 代码块。
 内容如下：
 <subtitles>
@@ -273,6 +280,7 @@ def proposal_from_srt(
     to_index: int | None = None,
     range_from: int | None = None,
     range_to: int | None = None,
+    flatten_newlines: bool = True,
 ) -> tuple[dict, list[str]]:
     """把模型回吐的 SRT 变成 translate 提案（**严格等条数**，旧入口）。
 
@@ -289,6 +297,7 @@ def proposal_from_srt(
         range_from=range_from,
         range_to=range_to,
         strict_count=True,
+        flatten_newlines=flatten_newlines,
     )
     return proposal, warnings
 
@@ -304,6 +313,7 @@ def proposal_from_srt_ex(
     range_from: int | None = None,
     range_to: int | None = None,
     strict_count: bool = True,
+    flatten_newlines: bool = True,
 ) -> tuple[dict, list[str], dict | None]:
     """把模型回吐的 SRT 变成 translate 提案，返回 ``(提案, 警告, 对齐信息)``。
 
@@ -378,6 +388,19 @@ def proposal_from_srt_ex(
             0,
             f"条数不同（原文 {expected} 条 / 粘贴 {len(parsed)} 条），已按时间轴对齐",
         )
+
+    if flatten_newlines:
+        for slot, after_text in list(overrides.items()):
+            if "\n" not in after_text and "\r" not in after_text:
+                continue
+            src_cue = cues[slot - 1]
+            # 超过 7s 且原文刻意多行的视觉提示卡保留换行；口语单条一律折叠为单行
+            if "\n" in str(src_cue.text or "") and (
+                float(src_cue.end) - float(src_cue.start)
+            ) > LONG_CARD_DURATION:
+                continue
+            flat, _ = _flatten_newlines(after_text)
+            overrides[slot] = flat
 
     items = [
         {

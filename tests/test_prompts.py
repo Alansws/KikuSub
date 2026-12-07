@@ -194,3 +194,18 @@ def test_templates_are_isolated_by_category(client: TestClient) -> None:
 def test_library_file_is_written_next_to_settings(client: TestClient, tmp_path: Path) -> None:
     client.post("/api/prompts", headers=AUTH, json={"name": "x", "content": "y"})
     assert (tmp_path / "prompts.json").exists()
+
+
+def test_builtin_reshape_and_translate_prompts_forbid_inline_newlines() -> None:
+    for content in (
+        prompts.RESHAPE_SINGLE_CONTENT,
+        prompts.RESHAPE_DUAL_CONTENT,
+        prompts.LEGACY_CONTENT,
+        prompts.LOCALIZATION_CONTENT,
+    ):
+        assert "必须为单行" in content
+        assert "严禁在单条字幕内插入换行符" in content
+    for content in (prompts.RESHAPE_SINGLE_CONTENT, prompts.RESHAPE_DUAL_CONTENT):
+        assert "拆分成两条独立字幕" in content
+        assert "每行正文建议不超过" not in content
+

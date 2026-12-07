@@ -307,3 +307,62 @@ def test_cli_clean_punct_parser_and_command():
     ns_bad = parser.parse_args(["clean-punct", "--dry-run", "--apply"])
     with pytest.raises(cli.CliError):
         cli.cmd_clean_punct(stub, ns_bad)
+
+    # --flatten-newlines 与 --include-long-cards 透传
+    ns_flat = parser.parse_args(
+        ["clean-punct", "--flatten-newlines", "--include-long-cards", "--apply", "--json"]
+    )
+    cli.cmd_clean_punct(stub, ns_flat)
+    assert stub.calls[-1][1]["flatten_newlines"] is True
+    assert stub.calls[-1][1]["skip_long_cards"] is False
+
+
+def test_clean_punct_flatten_newlines_skips_long_cards_and_keeps_zero_stale(tmp_path: Path):
+    app = create_app(ServerConfig(token=TOKEN, output_dir=tmp_path))
+    client = TestClient(app)
+    client.post(
+        "/api/cues",
+        headers=AUTH,
+        json={
+            "cues": [
+                {"start": 0.0, "end": 10.5, "text": "作品タイトル\nバイノーラル録音"},
+                {"start": 12.0, "end": 15.0, "text": "脳みそが気持ちいいこと\n求め出してる"},
+            ]
+        },
+    )
+    client.post(
+        "/api/translations",
+        headers=AUTH,
+        json={
+            "lang": "zh-Hans",
+            "texts": ["作品标题\n双声道录音", "我要让你\n变得更舒服哦"],
+        },
+    )
+    res = client.post(
+        "/api/cues/clean-punct",
+        headers=AUTH,
+        json={"tracks": "both", "flatten_newlines": True, "skip_long_cards": True},
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["applied"] is True
+    assert data["changed_source"] == 1
+    assert data["changed_target"] == 1
+    assert data["newlines"] == 2
+    assert data["stale_count"] == 0
+
+    cues_snap = client.get("/api/cues", headers=AUTH).json()
+    assert cues_snap["cues"][0]["text"] == "作品タイトル\nバイノーラル録音"
+    assert cues_snap["cues"][1]["text"] == "脳みそが気持ちいいこと求め出してる"
+    assert _tr_texts(client, "zh-Hans") == ["作品标题\n双声道录音", "我要让你变得更舒服哦"]
+
+    # 关闭 skip_long_cards 时连 >7s 提示卡也合行
+    res_all = client.post(
+        "/api/cues/clean-punct",
+        headers=AUTH,
+        json={"tracks": "both", "flatten_newlines": True, "skip_long_cards": False},
+    )
+    assert res_all.status_code == 200
+    assert client.get("/api/cues", headers=AUTH).json()["cues"][0]["text"] == "作品タイトルバイノーラル録音"
+    assert _tr_texts(client, "zh-Hans")[0] == "作品标题双声道录音"
+

@@ -272,5 +272,55 @@
       "mid": 0,
       "reverted": false
     }
+  ],
+  "flatten_cases": [
+    {
+      "name": "ja: 口语 CJK 句内硬换行直接拼接不留空格",
+      "input": "脳みそが気持ちいいこと\n求め出してる",
+      "expected": "脳みそが気持ちいいこと求め出してる",
+      "newlines": 1
+    },
+    {
+      "name": "zh: 中文译文硬换行直接拼接不留空格",
+      "input": "我要让你\n变得更舒服哦",
+      "expected": "我要让你变得更舒服哦",
+      "newlines": 1
+    },
+    {
+      "name": "en: 英文词间换行补半角空格",
+      "input": "Hello,\nworld",
+      "expected": "Hello, world",
+      "newlines": 1
+    },
+    {
+      "name": "mixed: 日英混排紧邻拉丁字母补半角空格",
+      "input": "Thank you\nまたね",
+      "expected": "Thank you またね",
+      "newlines": 1
+    },
+    {
+      "name": "mixed: 日文后接英文缩写补半角空格",
+      "input": "はい\nOK",
+      "expected": "はい OK",
+      "newlines": 1
+    },
+    {
+      "name": "crlf: 多余空行与两侧空白一并收净",
+      "input": "おはよう \r\n\r\n ございます",
+      "expected": "おはようございます",
+      "newlines": 2
+    },
+    {
+      "name": "dialogue: 双人对话破折号保留半角间隔",
+      "input": "- はい\n- いいえ",
+      "expected": "- はい - いいえ",
+      "newlines": 1
+    },
+    {
+      "name": "single: 无换行原样返回",
+      "input": "そのまま単行",
+      "expected": "そのまま単行",
+      "newlines": 0
+    }
   ]
 }

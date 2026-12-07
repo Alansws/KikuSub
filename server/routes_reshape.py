@@ -39,6 +39,7 @@ class PasteReshapeRequest(BaseModel):
     text: str = Field(min_length=1, description="模型返回的整份 SRT（必须带时间码）")
     from_index: int = 1
     to_index: int | None = None
+    flatten_newlines: bool = True
 
 
 class ReshapeCue(BaseModel):
@@ -54,6 +55,7 @@ class SaveReshapeProposalRequest(BaseModel):
     from_index: int = 1
     to_index: int | None = None
     digest: str = Field(default="", description="解析时看到的原稿指纹；对不上拒绝")
+    flatten_newlines: bool = True
 
 
 class ApplyReshapeRequest(BaseModel):
@@ -211,9 +213,14 @@ def reshape_from_text(
     start, end = _span(session, payload.from_index, payload.to_index)
     full = (start, end) == (1, total)
     try:
-        block = reshape.parse_draft(payload.text)
+        block = reshape.parse_draft(payload.text, flatten_newlines=False)
     except reshape.ReshapeError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    flattened_newlines = (
+        reshape.flatten_draft_newlines(block, skip_long_cards=True)
+        if payload.flatten_newlines
+        else 0
+    )
     try:
         reshape.validate_block(block)
     except reshape.ReshapeError as exc:
@@ -225,13 +232,17 @@ def reshape_from_text(
         range_start=None if full else cues[start - 1].start,
         range_end=None if full else cues[end - 1].end,
     )
+    notes = reshape.summary_notes(
+        diag, range_label="" if full else f"只覆盖第 {start}–{end} 条"
+    )
+    if flattened_newlines > 0:
+        notes.append({"text": f"已合为单行 {flattened_newlines} 条", "level": "plain"})
     return {
         "format": "srt",
         "cues": [{"start": cue.start, "end": cue.end, "text": cue.text} for cue in block],
         "diagnostics": diag.to_dict(),
-        "notes": reshape.summary_notes(
-            diag, range_label="" if full else f"只覆盖第 {start}–{end} 条"
-        ),
+        "notes": notes,
+        "flattened_newlines": flattened_newlines,
         "digest": reshape.digest_of(cues),
         "range": {
             "from": start,
@@ -298,7 +309,7 @@ def save_reshape_proposal(
         )
     start, end = _span(session, payload.from_index, payload.to_index)
     try:
-        block = reshape.parse_draft(payload.text)
+        block = reshape.parse_draft(payload.text, flatten_newlines=payload.flatten_newlines)
         reshape.validate_block(block)
     except reshape.ReshapeError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

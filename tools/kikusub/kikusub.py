@@ -2973,6 +2973,8 @@ def cmd_clean_punct(client: Client, args) -> dict:
         "target_ellipsis": str(getattr(args, "target_ellipsis", "trailing") or "trailing").strip(),
         "target_pause": str(getattr(args, "pause", "half") or "half").strip(),
         "target_collapse": not bool(getattr(args, "no_collapse", False)),
+        "flatten_newlines": bool(getattr(args, "flatten_newlines", False)),
+        "skip_long_cards": not bool(getattr(args, "include_long_cards", False)),
         "dry_run": dry_run,
         "label": str(getattr(args, "label", "") or "").strip(),
     }
@@ -4767,6 +4769,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="中文译文句中停顿逗号风格（默认 half 单半角空格；wide 双全角空格；keep 保留）",
     )
     clean_p.add_argument("--no-collapse", action="store_true", help="译文不折叠连续重复标点")
+    clean_p.add_argument(
+        "--flatten-newlines",
+        action="store_true",
+        help="将单条口语字幕内的硬换行合并为单行（CJK 直接拼接，英文补空格；默认跳过 >7s 画面提示卡）",
+    )
+    clean_p.add_argument(
+        "--include-long-cards",
+        action="store_true",
+        help="配合 --flatten-newlines 使用：连 >7s 的多行画面提示卡一并合为单行",
+    )
     clean_p.add_argument("--dry-run", action="store_true", help="仅预演统计，不写回工作区（未传 --apply 时默认预览）")
     clean_p.add_argument("--apply", action="store_true", help="应用标点清理并单步压入统一历史栈（可 undo）")
     clean_p.add_argument("--label", default="", help="自定义历史栈操作说明")

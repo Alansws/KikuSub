@@ -31,6 +31,8 @@ PauseStyle = Literal["half", "wide", "keep"]
 HALF_PAUSE = " "
 FULL_SPACE = "\u3000"
 WIDE_PAUSE = "\u3000\u3000"
+#: 超过该秒数的多行字幕视为静态画面提示卡（如片头标题/双声道提示），批量合行默认跳过。
+LONG_CARD_DURATION = 7.0
 
 FULL_MARKS = "、，。．｡､"
 FULL_MARK_CLASS = f"[{FULL_MARKS}]"
@@ -117,6 +119,7 @@ class CleanedLine:
     end: int = 0
     mid: int = 0
     reverted: bool = False
+    newlines: int = 0
 
 
 @dataclass(frozen=True)
@@ -126,6 +129,51 @@ class CleanPlan:
     skipped: list[int]
     end_marks: int
     mid_marks: int
+    newlines: int = 0
+
+
+def _needs_join_space(left: str, right: str) -> bool:
+    """判断合并行内换行时，前后两段之间是否需要补单个半角空格。
+
+    - 紧邻英文字母 / 数字（`Thank you\\nまたね`、`はい\\nOK`、`Hello\\nworld`）：补空格；
+    - 两侧均为 ASCII 可见字符（`Hello!\\n"Wait"`）：补空格；
+    - 后段以双人对话破折号 `- ` 开头：补空格；
+    - 其余 CJK / 假名 / 汉字 / 全角标点之间直接拼接，不留怪异空格。
+    """
+    if not left or not right:
+        return False
+    lc = left[-1]
+    rc = right[0]
+    if _ALNUM.match(lc) or _ALNUM.match(rc):
+        return True
+    if ord(lc) < 0x80 and ord(rc) < 0x80:
+        return True
+    if right.startswith("- "):
+        return True
+    return False
+
+
+def flatten_newlines(text: str) -> tuple[str, int]:
+    """把单条字幕内的硬换行合并为单行，返回 ``(合并后文本, 折叠的换行数)``。
+
+    纯函数，与前端 `desktop/renderer/src/lib/punctuation.ts::flattenNewlines` 保持逐字一致。
+    空串或仅含空白/换行的输入原样返回，避免抹掉内容。
+    """
+    raw = str(text or "")
+    if "\n" not in raw and "\r" not in raw:
+        return raw, 0
+    normalized = raw.replace("\r\n", "\n").replace("\r", "\n")
+    breaks = normalized.count("\n")
+    if breaks <= 0:
+        return raw, 0
+    parts = [part.strip(" \t\u3000") for part in normalized.split("\n")]
+    non_empty = [part for part in parts if part]
+    if not non_empty:
+        return raw, 0
+    acc = non_empty[0]
+    for part in non_empty[1:]:
+        acc = f"{acc} {part}" if _needs_join_space(acc, part) else f"{acc}{part}"
+    return acc, breaks
 
 
 def _has_content(text: str) -> bool:
@@ -523,8 +571,30 @@ def clean_cue_text(
     target_ellipsis: EllipsisMode | bool = "trailing",
     target_collapse: bool = True,
     target_pause: PauseStyle | bool = "half",
+    flatten_newlines_opt: bool = False,
 ) -> CleanedLine:
-    """清理一条字幕（支持多行，逐行处理并保留 `\\n`）。"""
+    """清理一条字幕（默认逐行处理并保留 `\\n`；``flatten_newlines_opt=True`` 时先合为单行再清理）。"""
+    if flatten_newlines_opt and ("\n" in text or "\r" in text):
+        flat, breaks = flatten_newlines(text)
+        one = clean_line(
+            flat,
+            mid=mid,
+            ellipsis=ellipsis,
+            flavor=flavor,
+            lang=lang,
+            target_ellipsis=target_ellipsis,
+            target_collapse=target_collapse,
+            target_pause=target_pause,
+        )
+        if one.reverted:
+            return CleanedLine(text=text, end=0, mid=0, reverted=True, newlines=0)
+        return CleanedLine(
+            text=one.text,
+            end=one.end,
+            mid=one.mid,
+            reverted=False,
+            newlines=breaks,
+        )
     if "\n" not in text:
         return clean_line(
             text,
@@ -570,6 +640,7 @@ def plan_clean(
     target_ellipsis: EllipsisMode | bool = "trailing",
     target_collapse: bool = True,
     target_pause: PauseStyle | bool = "half",
+    flatten_newlines_opt: bool = False,
 ) -> CleanPlan:
     """整轨预演：逐条计算清理结果与统计数字（纯计算，不改入参）。"""
     out: list[str] = []
@@ -577,6 +648,7 @@ def plan_clean(
     skipped: list[int] = []
     end_marks = 0
     mid_marks = 0
+    newlines = 0
     for index, text in enumerate(texts):
         one = clean_cue_text(
             text,
@@ -587,10 +659,12 @@ def plan_clean(
             target_ellipsis=target_ellipsis,
             target_collapse=target_collapse,
             target_pause=target_pause,
+            flatten_newlines_opt=flatten_newlines_opt,
         )
         out.append(one.text)
         end_marks += one.end
         mid_marks += one.mid
+        newlines += one.newlines
         if one.reverted:
             skipped.append(index)
         elif one.text != text:
@@ -601,4 +675,5 @@ def plan_clean(
         skipped=skipped,
         end_marks=end_marks,
         mid_marks=mid_marks,
+        newlines=newlines,
     )
