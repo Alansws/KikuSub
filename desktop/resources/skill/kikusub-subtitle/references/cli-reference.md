@@ -78,7 +78,7 @@
 | `kikusub handoff` | `{add\|list\|resolve\|delete\|clear}`（`list [--chapter C] [--from T1 --to T2] [--all]`；`add --from T1 --to T2 --reason R [--tried T]...` 或 `add --file batch.json`） | 登记/查看/解决人耳兜底片段（支持按章节过滤，返回 `shown` 与 `total_all`、`chapter_title`、`range_tc`、`range_tc_precise` 与 `between_cues.label`；自动校核真实试探记录） |
 | `kikusub chapters` | `{list\|set --file F [--label L]}` | 读写工程章节边界（`list --json` 自带 `start_tc`/`end_tc`/`range_tc` 及实时 `coverage`：`cue_from`/`cue_to`/`cue_count`/`translated_count`/`missing_count`/`handoff_pending`/`qa_pending`） |
 | `kikusub glossary` | `{list [--out F] \| add SRC DST [--note N] \| set --file F}` | 读写专名词表（敏感模式用 `list --out` 与 `set --file`，禁用 `add`） |
-| `kikusub export srt` | `[--chapter C] [--format SRT\|VTT\|TXT\|ASS] [--track source\|target\|both] [--lang zh-Hans] [--from T1 --to T2]` | 导出字幕文件（敏感模式零正文回显；返回含 `start_tc`/`end_tc`/`range_tc`） |
+| `kikusub export srt` | `[--chapter C] [--format SRT\|VTT\|TXT\|ASS] [--track source\|target\|both] [--lang zh-Hans] [--from T1 --to T2] [--keep-absolute]` | 导出字幕文件（分章/片段默认归零 `timeline=clip_relative` 配切片视频，加 `--keep-absolute` 保留原片绝对时间轴；敏感模式零正文回显；返回含 `timeline`/`first_cue_tc`/`last_cue_tc`/`start_tc`/`end_tc`/`range_tc`） |
 | `kikusub export video` | `[--plan-only] [--chapter C] [--mode burn\|soft\|copy] [--track source\|target\|both] [--lang zh-Hans] [--preset P] [--resolution R] [--codec h264\|hevc] [--from T1 --to T2]` | 规划或压制带字幕成片 |
 
 ## 6. 脱敏模式核心命令 `--json` 字段速查（勿猜键名）
@@ -92,4 +92,5 @@
 - **`kikusub scan-gaps --json`**：`items[]`（含 `range_tc`/`vad_mean`/`raw_dbfs`/`score`）、**`large_gaps[]`**（≥15s 长空档含 `only_b_count`/`only_b_chars`）、**`only_b_clusters[]`**（第二轨独有台词簇）
 - **`kikusub diag --json`**：`digest`（含 `wall_s`/`active_api_s`/`cue_trajectory`/`ops_breakdown`/`local_llm`/`anomalies`/`timeline`/`files`），零正文
 - **`kikusub clean-punct --apply --json`**：`applied`, `dry_run`, `tracks`, `lang`, `range`, `total_in_scope`, `changed_source`, `changed_target`, `end_marks`, `mid_marks`, `skipped`, `rebased_count`, `stale_count`, `redacted`（敏感模式省略 `samples`，物理零正文）
-- **`kikusub handoff list --json`**：`items[]` 含 `id`、`status`、**`range_tc`**（如 `"09:48–09:52"`）、**`range_tc_precise`**（如 `"09:48.614–09:52.494"`）、**`between_cues.label`**（如 `"位于 #162 与 #163 之间"`）、`reason`、`tried_attempts`
+- **`kikusub export srt --json`**：`path`, `name`, `format`, `count`, `track`, `lang`, `clip`, **`timeline`**（`clip_relative` / `absolute`）, **`first_cue_tc`**, **`last_cue_tc`**, `start_tc`, `end_tc`, `range_tc`
+- **`kikusub handoff list --json`**：`items[]` 含 `id`、`status`、**`range_tc`**（如 `"09:48–09:52"` 或长片 `"02:21:48–02:22:00"`）、**`range_tc_precise`**（如 `"09:48.614–09:52.494"`）、**`between_cues.label`**（如 `"位于 #162 与 #163 之间"` 或 `"包含 #424（位于 #423 与 #425 之间）"`）、`reason`、`tried_attempts`
