@@ -59,7 +59,13 @@
   import { markBookmark, gotoBookmark } from './lib/reviewBookmark.svelte';
   import { revealMonitorFile, switchMonitorVideo } from './lib/proxySwitch.svelte';
   import { refreshAltReview } from './lib/dualReview.svelte';
-  import { cancelChapterDraft, loadChapters, setChapterDraftEdge } from './lib/chapters.svelte';
+  import {
+    cancelChapterDraft,
+    chapters,
+    loadChapters,
+    saveChapterDraft,
+    setChapterDraftEdge,
+  } from './lib/chapters.svelte';
   import { startProposalWatcher } from './lib/externalProposals.svelte';
   import { startWorkspaceSync } from './lib/workspaceSync.svelte';
   import { applyDevSeed } from './lib/devSeed';
@@ -470,10 +476,10 @@
         void alignSelectedCueEnd();
         return;
       case 'review.chapterStart':
-        setChapterDraftEdge('start', play.time);
+        if (app.view === 'review' && app.media) setChapterDraftEdge('start', play.time);
         return;
       case 'review.chapterEnd':
-        setChapterDraftEdge('end', play.time);
+        if (app.view === 'review' && app.media) setChapterDraftEdge('end', play.time);
         return;
       case 'review.splitAtPlayhead':
         void splitSelectedAtPlayhead();
@@ -681,6 +687,22 @@
         target.isContentEditable);
     if (app.view === 'review' && arrowNav && !nativeArrowConsumer) {
       e.preventDefault();
+    }
+
+    // 章节草稿激活且未在输入框打字时：Enter 直接保存章节（优先于默认 Enter 删除当前字幕）。
+    if (
+      app.view === 'review' &&
+      !typing &&
+      !shortcuts.open &&
+      !mod &&
+      !e.altKey &&
+      !e.shiftKey &&
+      e.key === 'Enter' &&
+      chapters.draft
+    ) {
+      e.preventDefault();
+      void saveChapterDraft();
+      return;
     }
 
     // 用户自定义的快捷键：输入框聚焦时只有 allowInTyping 的动作生效。

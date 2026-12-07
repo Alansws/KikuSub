@@ -51,6 +51,7 @@ export const handoff = $state<{
   error: string;
   mediaId: string;
   openTrigger: number;
+  preferredChapterId: string;
 }>({
   items: [],
   total: 0,
@@ -62,6 +63,7 @@ export const handoff = $state<{
   error: '',
   mediaId: '',
   openTrigger: 0,
+  preferredChapterId: '',
 });
 
 const VISUAL_TEXT_RE =
@@ -80,12 +82,13 @@ export function isVisualTextHint(item: HandoffItem): boolean {
   return false;
 }
 
-/** 切换到核对台的「质检 → 人耳交接」页签（不膨胀 store.svelte.ts）。 */
-export function openHandoffPanel(): void {
+/** 切换到核对台的「质检 → 人耳交接」页签（可选定位到指定章节筛选）。 */
+export function openHandoffPanel(chapterId = ''): void {
   app.view = 'review';
   app.inspectorOpen = true;
   app.inspectorTab = 'qa';
   qa.open = true;
+  handoff.preferredChapterId = chapterId;
   handoff.openTrigger += 1;
   void refreshHandoff();
 }

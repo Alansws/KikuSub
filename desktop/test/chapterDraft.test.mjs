@@ -4,8 +4,10 @@ import test from 'node:test';
 import {
   MIN_CHAPTER_SPAN,
   beginDraft,
+  beginFreeDraft,
   pendingEdge,
   readyError,
+  setDraftTitle,
   setEdge,
   span,
   toMarkTimes,
@@ -105,4 +107,39 @@ test('落库时间四舍五入到毫秒', () => {
   assert.deepEqual(times, { start: 10.4, end: 846.283 });
   assert.equal(toMarkTimes({ from: 'a', title: '', start: null, end: 10 }), null);
   assert.equal(toMarkTimes({ from: 'a', title: '', start: 10, end: 10.05 }), null);
+});
+
+test('剪辑级自由草稿（from=null）：随时 I/O 启动、重复微调、先 O 后 I 自动摆正', () => {
+  // 1. 直接按 I 启动自由草稿
+  const d1 = beginFreeDraft({ edge: 'start', time: 23.67, duration: 3600 });
+  assert.equal(d1.from, null);
+  assert.equal(d1.start, 23.67);
+  assert.equal(d1.end, null);
+  assert.equal(pendingEdge(d1), 'end');
+
+  // 2. 只有一端时允许再次按 I 覆盖入点位置
+  const reposition = setEdge(d1, 'start', 20.5, 3600);
+  assert.equal(reposition.error, '');
+  assert.equal(reposition.draft.start, 20.5);
+  assert.equal(reposition.draft.end, null);
+
+  // 3. 按 O 设出点
+  const withEnd = setEdge(reposition.draft, 'end', 854.69, 3600);
+  assert.equal(withEnd.error, '');
+  assert.deepEqual(toMarkTimes(withEnd.draft), { start: 20.5, end: 854.69 });
+
+  // 4. 先按 O（854s）再按 I 到更晚位置（900s）：自动翻转为 [854, 900]
+  const endFirst = beginFreeDraft({ edge: 'end', time: 854, duration: 3600 });
+  const swapped = setEdge(endFirst, 'start', 900, 3600);
+  assert.equal(swapped.error, '');
+  assert.deepEqual(toMarkTimes(swapped.draft), { start: 854, end: 900 });
+
+  // 5. 间距不足 0.2 秒时拒绝并保持原草稿不变
+  const tooShort = setEdge(endFirst, 'start', 854.1, 3600);
+  assert.notEqual(tooShort.error, '');
+  assert.equal(tooShort.draft.start, null);
+
+  // 6. 草稿标题可独立修改
+  const titled = setDraftTitle(withEnd.draft, '片头双声道提示');
+  assert.equal(titled.title, '片头双声道提示');
 });

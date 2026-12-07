@@ -60,6 +60,14 @@
   });
 
   $effect(() => {
+    void handoff.openTrigger;
+    if (handoff.preferredChapterId) {
+      chapterFilter = handoff.preferredChapterId;
+      handoff.preferredChapterId = '';
+    }
+  });
+
+  $effect(() => {
     if (chapterFilter !== 'all' && !chapterPills.some((c) => c.id === chapterFilter)) {
       chapterFilter = 'all';
     }

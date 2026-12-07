@@ -21,6 +21,7 @@
     matchedChapterId,
     normalizeClip,
     scopeForChapter,
+    type ChapterScopeOption,
     type ClipScope,
   } from '../lib/clipRange';
   import { app, exporter, setExportClip } from '../lib/store.svelte';
@@ -66,6 +67,14 @@
   const selectValue = $derived(
     !(scope.end > 0) ? 'full' : activeId ? `chapter:${activeId}` : 'custom',
   );
+
+  function optionCaption(option: ChapterScopeOption): string {
+    const base = `${option.title} · ${formatClock(option.start)} → ${formatClock(option.end)}`;
+    const cov = option.coverage;
+    if (!cov || !cov.cue_count) return base;
+    const tr = cov.translated_count > 0 ? ` · 已译 ${cov.translated_count}` : '';
+    return `${base}（${cov.cue_count} 条${tr}）`;
+  }
 
   function applySelect(value: string) {
     if (disabled) return;
@@ -126,7 +135,7 @@
       <option value="full">全片</option>
       {#each options as option (option.id)}
         <option value={`chapter:${option.id}`}>
-          {option.title} · {formatClock(option.start)} → {formatClock(option.end)}
+          {optionCaption(option)}
         </option>
       {/each}
       <option value="custom">自定义起止时间</option>
@@ -213,7 +222,7 @@
     font-size: 12px;
     font-weight: 500;
     height: 26px;
-    max-width: 240px;
+    max-width: 300px;
     padding: 0 var(--sp-6) 0 10px;
     border-radius: var(--rad-control);
     border: 1px solid var(--btn-line);

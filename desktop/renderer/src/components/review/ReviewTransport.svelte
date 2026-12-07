@@ -12,6 +12,7 @@
    * - 缩放步进 `duration/69` 由 `lib/timelineView.ts` 决定，这里只调 `onZoomAt`。
    */
   import Icon from '../Icon.svelte';
+  import ChapterDraftBar from '../ChapterDraftBar.svelte';
   import SelectionBar from '../SelectionBar.svelte';
   import { MacButton } from '../ui';
   import { formatDuration, tc } from '../../lib/time';
@@ -190,6 +191,8 @@
   >
     <i></i>{follow ? '跟随中' : '跟随'}
   </MacButton>
+
+  <ChapterDraftBar />
 
   <SelectionBar
     {selection}

@@ -1753,6 +1753,11 @@ export function setExportClip(scope: ClipScope) {
   );
 }
 
+export function syncExportClipSilent(scope: ClipScope) {
+  exporter.clip = isFullClip(scope) ? { start: 0, end: 0, label: '' } : normalizeClip(scope, app.media?.duration || 0);
+  void syncClientState(false);
+}
+
 export function setExportSrt(enabled: boolean) {
   editExportUi(
     'exportSrt',
@@ -3069,12 +3074,7 @@ export async function loadSettings(force = false) {
   }
 }
 
-export async function updateSettings(patch: {
-  enabled_engines?: string[];
-  export_dir?: string;
-  video_export_dir?: string;
-  chapter_name_template?: string;
-}) {
+export async function updateSettings(patch: Parameters<typeof api.patchSettings>[0]) {
   try {
     const data = await api.patchSettings(patch);
     settings.data = data;

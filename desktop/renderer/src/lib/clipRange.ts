@@ -17,6 +17,8 @@ export interface ClipScope {
   end: number;
   /** 人类可读标签（章节标题）；自定义范围时为空。 */
   label: string;
+  /** 可选：关联的章节 ID（重命名 / 重排 / 改时后精确联动）。 */
+  chapterId?: string;
 }
 
 export interface ChapterScopeOption {
@@ -25,6 +27,7 @@ export interface ChapterScopeOption {
   start: number;
   end: number;
   label: string;
+  coverage?: ChapterMark['coverage'];
 }
 
 /** 全片：导出 / 润色 / 翻译都按整片处理。 */
@@ -50,17 +53,19 @@ export function normalizeClip(scope: ClipScope, duration = 0): ClipScope {
   const total = Math.max(0, duration);
   const start = Math.max(0, Math.min(scope.start, total || scope.start));
   const end = Math.max(start, Math.min(scope.end, total || scope.end));
-  return { start, end, label: scope.label };
+  return scope.chapterId ? { start, end, label: scope.label, chapterId: scope.chapterId } : { start, end, label: scope.label };
 }
 
-/** `mm:ss` / `h:mm:ss`；与核对台时间码同一读法。 */
+/** `mm:ss` / `HH:MM:SS`（超过 1 小时补两位小时，与全局时间码规范一致）。 */
 export function formatClock(seconds: number): string {
   const total = Math.max(0, seconds);
   const h = Math.floor(total / 3600);
   const m = Math.floor((total % 3600) / 60);
   const s = Math.floor(total % 60);
   const ss = String(s).padStart(2, '0');
-  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+  return h > 0
+    ? `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${ss}`
+    : `${m}:${ss}`;
 }
 
 /** 范围摘要：`0:10 → 24:22`；全片返回空串。 */
@@ -159,6 +164,7 @@ export function chapterScopeOptions(marks: ChapterMark[], duration = 0): Chapter
         start,
         end: Math.max(start, end),
         label: mark.title || formatRange({ start, end, label: '' }),
+        ...(mark.coverage ? { coverage: mark.coverage } : {}),
       };
     })
     .filter((option) => option.end - option.start >= MIN_CLIP_S)
@@ -167,12 +173,16 @@ export function chapterScopeOptions(marks: ChapterMark[], duration = 0): Chapter
 
 /** 章节 → 处理范围。 */
 export function scopeForChapter(option: ChapterScopeOption): ClipScope {
-  return { start: option.start, end: option.end, label: option.title };
+  return { start: option.start, end: option.end, label: option.title, chapterId: option.id };
 }
 
 /** 当前范围命中哪个章节选项（用于下拉框回显）；没有命中返回空串。 */
 export function matchedChapterId(scope: ClipScope, options: ChapterScopeOption[]): string {
   if (isFullClip(scope)) return '';
+  if (scope.chapterId) {
+    const byId = options.find((option) => option.id === scope.chapterId);
+    if (byId) return byId.id;
+  }
   const hit = options.find(
     (option) =>
       Math.abs(option.start - scope.start) < 0.05 && Math.abs(option.end - scope.end) < 0.05,

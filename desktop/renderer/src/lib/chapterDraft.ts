@@ -15,9 +15,9 @@
 export type DraftEdge = 'start' | 'end';
 
 export interface ChapterDraft {
-  /** 源标记 id：保存时按 id 原地把时刻点升级成区间，不动其它标记。 */
-  from: string;
-  /** 沿用源标记的标题（保存时用户仍可在列表里改）。 */
+  /** 源标记 id：非空 = 原地把时刻点升级成区间；null = 剪辑级 I/O 新建章节草稿。 */
+  from: string | null;
+  /** 标题（新建草稿可留空，保存时自动按模板命名）。 */
   title: string;
   /** 已经落位的端点（秒）；null = 待定，预览时用播放头。 */
   start: number | null;
@@ -55,7 +55,37 @@ export function beginDraft(input: {
 }
 
 /**
+ * 剪辑级全局 `I` / `O` 新建章节草稿（不依赖任何已有时刻点）。
+ *
+ * `edge` 可为 `'start'` / `'end'`（直接落位该端），或 `null`（开启空草稿等待按 I/O）。
+ */
+export function beginFreeDraft(input: {
+  edge?: DraftEdge | null;
+  time?: number;
+  duration?: number;
+  title?: string;
+}): ChapterDraft {
+  const max = input.duration && input.duration > 0 ? input.duration : Number.POSITIVE_INFINITY;
+  const t = round3(Math.max(0, Math.min(max, input.time ?? 0)));
+  return {
+    from: null,
+    title: input.title ?? '',
+    start: input.edge === 'start' ? t : null,
+    end: input.edge === 'end' ? t : null,
+  };
+}
+
+/** 更新草稿标题（纯函数）。 */
+export function setDraftTitle(draft: ChapterDraft, title: string): ChapterDraft {
+  return { ...draft, title };
+}
+
+/**
  * 用播放头时间落一端。
+ *
+ * - 时刻点升级草稿（`from !== null`）：保留锚点保护，不许误按覆盖唯一已定锚点，越界时拒绝；
+ * - 自由新建草稿（`from === null`）：允许重复按 `I`/`O` 覆盖微调；若先按 `O` 再把 `I`
+ *   落到更晚（或先按 `I` 再把 `O` 落到更早），只要间距 ≥ 0.2s 就自动取 `[min, max]` 摆正。
  *
  * 返回新的草稿与一句错误文案（`''` = 成功）；失败时草稿原样不动。
  */
@@ -67,6 +97,28 @@ export function setEdge(
 ): { draft: ChapterDraft; error: string } {
   const max = duration > 0 ? duration : Number.POSITIVE_INFINITY;
   const t = round3(Math.max(0, Math.min(max, time)));
+
+  if (draft.from === null) {
+    if (edge === 'start') {
+      if (draft.end === null) return { draft: { ...draft, start: t }, error: '' };
+      if (Math.abs(draft.end - t) < MIN_CHAPTER_SPAN) {
+        return { draft, error: '章节太短（至少 0.2 秒）' };
+      }
+      if (t > draft.end) {
+        return { draft: { ...draft, start: draft.end, end: t }, error: '' };
+      }
+      return { draft: { ...draft, start: t }, error: '' };
+    }
+    if (draft.start === null) return { draft: { ...draft, end: t }, error: '' };
+    if (Math.abs(t - draft.start) < MIN_CHAPTER_SPAN) {
+      return { draft, error: '章节太短（至少 0.2 秒）' };
+    }
+    if (t < draft.start) {
+      return { draft: { ...draft, start: t, end: draft.start }, error: '' };
+    }
+    return { draft: { ...draft, end: t }, error: '' };
+  }
+
   // 另一端还没落位时，这一端就是用户辛苦找到的锚点：不许被误按覆盖，
   // 否则「14:06 是章末」这条信息会静默丢掉。
   const pending = pendingEdge(draft);

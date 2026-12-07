@@ -72,6 +72,8 @@ export interface AppSettings {
   video_export_dir: string;
   /** 章节自动命名模板：`{num}` 中文数字 / `{n}` 阿拉伯数字，默认 `章节{num}`。 */
   chapter_name_template?: string;
+  /** 插删章节时是否自动按时间顺序重排模板编号（默认 true）。 */
+  chapter_auto_renumber?: boolean;
 }
 
 export interface VadAsset {
@@ -159,21 +161,69 @@ export interface ExportSourceInfo {
   hdr_format?: string;
 }
 
+export interface ChapterCoverage {
+  cue_from: number | null;
+  cue_to: number | null;
+  cue_count: number;
+  translated_count: number;
+  missing_count: number;
+  stale_count: number;
+  translations?: Record<string, { translated: number; missing: number; stale: number }>;
+  handoff_pending: number;
+  qa_pending: number;
+}
+
+export interface ChapterGap {
+  start: number;
+  end: number;
+  duration: number;
+  start_tc?: string;
+  end_tc?: string;
+  range_tc?: string;
+}
+
+export interface ActiveScopeInfo {
+  kind: string;
+  chapter_id?: string;
+  label?: string;
+  start: number;
+  end: number;
+  start_tc?: string;
+  end_tc?: string;
+  range_tc?: string;
+}
+
 /** 章节 / 时刻点标记：`end === null` 表示时刻点（结束于下一个标记或片尾）。 */
 export interface ChapterMark {
   id: string;
   start: number;
   end: number | null;
   title: string;
+  start_tc?: string;
+  end_tc?: string | null;
+  range_tc?: string;
+  coverage?: ChapterCoverage;
 }
 
 export interface ChaptersPayload {
   marks: ChapterMark[];
   /** 实际写进容器的区间（已排序、已衔接 / 防重叠）。 */
-  chapters: { start: number; end: number; start_ms: number; end_ms: number; title: string }[];
+  chapters: {
+    start: number;
+    end: number;
+    start_ms: number;
+    end_ms: number;
+    title: string;
+    coverage?: ChapterCoverage;
+  }[];
   count: number;
   duration: number;
   media_path: string;
+  out_of_order_numbers?: boolean;
+  uncovered_gaps?: ChapterGap[];
+  active_scope?: ActiveScopeInfo | null;
+  scope_refreshed?: boolean;
+  changed?: number;
   can_undo?: boolean;
   can_redo?: boolean;
   undo_label?: string;
@@ -1427,8 +1477,22 @@ export const api = {
   getChapters: () => req<ChaptersPayload>('/api/chapters'),
 
   /** 整表保存章节（一步历史）。label 决定历史面板里显示「做了什么」。 */
-  saveChapters: (body: { marks: ChapterMark[]; label: string }) =>
+  saveChapters: (body: { marks: ChapterMark[]; label: string; auto_renumber?: boolean }) =>
     req<ChaptersPayload>('/api/chapters', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  /** 按时间顺序重排章节模板编号（单步历史）。 */
+  renumberChapters: (body: { only_auto?: boolean; template?: string } = {}) =>
+    req<ChaptersPayload>('/api/chapters/renumber', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  /** 在指定时间点拆分一条区间章节（单步历史）。 */
+  splitChapter: (body: { target: string; at: number; auto_renumber?: boolean }) =>
+    req<ChaptersPayload>('/api/chapters/split', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -1607,6 +1671,7 @@ export const api = {
     export_dir?: string;
     video_export_dir?: string;
     chapter_name_template?: string;
+    chapter_auto_renumber?: boolean;
   }) =>
     req<SettingsPayload>('/api/settings', {
       method: 'PATCH',
