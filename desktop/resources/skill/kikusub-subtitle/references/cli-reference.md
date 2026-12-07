@@ -45,6 +45,7 @@
 | `kikusub split` | `<index> --at <T>` | 在指定时间点拆分一条字幕 | 正常可用 |
 | `kikusub delete` | `<i1> [i2 ...]` | 删除一条或多条字幕（一步可撤） | 正常可用 |
 | `kikusub insert` | `[--after N] --start T1 --end T2 [--text T] [--label L]` | 插入新字幕 | 禁止 `--text` 明文传参 |
+| `kikusub clean-punct` | `[--chapter C] [--from N --to M] [--from-time T1 --to-time T2] [--all] [--tracks source\|target\|both] [--lang zh-Hans] [--mid delete\|half\|full] [--ellipsis trailing\|all\|keep] [--target-ellipsis trailing\|all\|keep] [--pause half\|wide\|keep] [--no-collapse] [--dry-run\|--apply] [--label L]` | 内核化双轨标点清理（`--pause` 默认 `half` 单半角空格对齐官方 SRT；清行尾 `！？!?` 前省略号、中文半角问叹转全角、句中单 `…` 规范为 `……`；双轨单步可撤且译文 `stale == 0`） | 物理零正文回显，仅回统计计数（`redacted: true`） |
 | `kikusub propose` | `{polish\|translate\|structure\|reshape} --file F [--lang L] [--from N --to M] [--apply]` | 提交提案；加 `--apply` 自动打检查点并直接生效 | 建议改走 `local-llm` 或 `relay` |
 | `kikusub translate-gap` | `--lang L --file F [--apply]` | 补译回填（只写显式条号，不动已核对译文） | 建议改走 `local-llm` 或 `relay` |
 | `kikusub checkpoint` | `<label>` | 在统一历史栈打命名检查点 | 正常可用 |
@@ -90,4 +91,5 @@
 - **`kikusub cues --with-b --json`**：`items[]` 含 `i`、`start`、`end`、`raw_dbfs`、`vocals_dbfs`、`char_count`；**加 `--with-b` 才含 `b_char_count`、`b_kind`、`b_ratio`**
 - **`kikusub scan-gaps --json`**：`items[]`（含 `range_tc`/`vad_mean`/`raw_dbfs`/`score`）、**`large_gaps[]`**（≥15s 长空档含 `only_b_count`/`only_b_chars`）、**`only_b_clusters[]`**（第二轨独有台词簇）
 - **`kikusub diag --json`**：`digest`（含 `wall_s`/`active_api_s`/`cue_trajectory`/`ops_breakdown`/`local_llm`/`anomalies`/`timeline`/`files`），零正文
+- **`kikusub clean-punct --apply --json`**：`applied`, `dry_run`, `tracks`, `lang`, `range`, `total_in_scope`, `changed_source`, `changed_target`, `end_marks`, `mid_marks`, `skipped`, `rebased_count`, `stale_count`, `redacted`（敏感模式省略 `samples`，物理零正文）
 - **`kikusub handoff list --json`**：`items[]` 含 `id`、`status`、**`range_tc`**（如 `"09:48–09:52"`）、**`range_tc_precise`**（如 `"09:48.614–09:52.494"`）、**`between_cues.label`**（如 `"位于 #162 与 #163 之间"`）、`reason`、`tried_attempts`

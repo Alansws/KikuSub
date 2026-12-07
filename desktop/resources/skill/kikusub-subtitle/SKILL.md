@@ -79,7 +79,7 @@ kikusub mode --json
 
 ## 1. Standard Mode SOP（常规影片全托管闭环）
 
-标准流程：`open/project → transcribe(dual) → 三层防漏建池 → probe + retry(≤3轮) 自循环 → chapters/glossary → polish/translate --apply → export → handoff 汇总`。
+标准流程：`open/project → transcribe(dual) → 三层防漏建池 → probe + retry(≤3轮) 自循环 → chapters/glossary → polish/translate --apply → clean-punct --apply → export → handoff 汇总`。
 
 ### 1.1 导入与双引擎转写（若尚未转写）
 
@@ -175,9 +175,11 @@ kikusub propose reshape --file /tmp/new.srt --from 1 --to 150 --apply --json
 kikusub translate-gap --lang zh-Hans --file /tmp/gap.json --apply --json
 ```
 
-### 1.6 交付导出与人工兜底汇总
+### 1.6 标点收尾、交付导出与人工兜底汇总
 
 ```bash
+# 导出前固定执行一次标点收尾（默认 --pause half 单半角空格对齐官方 SRT；若未翻译改 --tracks source；整片省略 --chapter）
+kikusub clean-punct --chapter "<章名>" --tracks both --apply --json
 kikusub export srt --format SRT --track both --lang zh-Hans --json
 # 若用户需要压制成片，先规划再执行：
 kikusub export video --plan-only --track both --lang zh-Hans --json
@@ -218,7 +220,7 @@ VAD 得分、字数、相似度与状态码，将视觉理解与文本润色/翻
    ```bash
    kikusub mode sensitive --json
    ```
-   确认返回 `"mode": "sensitive"`（按媒体指纹记忆，GUI 底栏自动亮起「敏感隔离」徽标）。开启后，`cues`、`cue`、`diff`、`qa`、`probe`、`listen`、`retry`、`transcribe`、`glossary`、`export srt` 全部在代码层强制脱敏（`redacted: true`，零正文、零帧路径）。
+   确认返回 `"mode": "sensitive"`（按媒体指纹记忆，GUI 底栏自动亮起「敏感隔离」徽标）。开启后，`cues`、`cue`、`diff`、`qa`、`probe`、`listen`、`retry`、`transcribe`、`clean-punct`、`glossary`、`export srt` 全部在代码层强制脱敏（`redacted: true`，零正文、零帧路径）。
 
 2. **盲操锁定作用域、转写与声学/双引擎扫描**：
    ```bash
@@ -295,7 +297,11 @@ VAD 得分、字数、相似度与状态码，将视觉理解与文本润色/翻
         kikusub relay import --dir /tmp/kikusub-relay --apply --json
         ```
 
-7. **词表、导出、人工交接与留痕路径**：
+7. **标点收尾、词表、导出、人工交接与留痕路径**：
+   - **导出前固定标点清理**（润色/翻译完成后、导出 SRT 之前执行；单步压入统一历史栈、译文自动保持 `stale == 0`、敏感模式零正文回显；若未翻译改 `--tracks source`，整片省略 `--chapter`）：
+     ```bash
+     kikusub clean-punct --chapter "<章名>" --tracks both --apply --json
+     ```
    - 词表走文件不回显：`kikusub glossary list --out /tmp/glossary.json --json` / `kikusub glossary set --file /tmp/glossary.json --json`（严禁读取其中敏感词进对话）。
    - 导出与汇总（分章任务务必按章筛选交接清单）：
      ```bash
@@ -361,7 +367,7 @@ assert all(it["note"] for it in items if it["after"] != it["before"])
 完成整片或阶段任务后，简明汇报 5 项（不要贴整份 JSON 或长段字幕；`sensitive` 模式严禁出现任何台词正文）：
 
 1. **安全模式与执行路径**：Standard / Sensitive（本机 LM Studio 或 Relay 中转；若本地模型不支持视觉需如实说明）；
-2. **补漏与修订数字**：检出空洞/冲突数、重识收敛写回数、仲裁与润色修改条数、翻译覆盖率（若执行了翻译）；
+2. **补漏与修订数字**：检出空洞/冲突数、重识收敛写回数、仲裁与润色修改条数、翻译覆盖率（若执行了翻译），以及标点清理条数（原文 / 译文）；
 3. **导出与撤销保障**：已落盘的字幕/成片路径，以及已在 KikuSub 内实时生效（可随时 `⌘Z` 或 `kikusub history` 回退）；
 4. **人工兜底清单（若有）——硬性时间格式**：
    - **严禁输出原始总秒数（如 `588.614–592.494`）**！所有汇报给用户的时间区间与时间点一律使用 **`MM:SS`（超过 1 小时用 `HH:MM:SS`）**；
