@@ -19,7 +19,14 @@ from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from core.chapters import ChapterMark, load_marks, normalize_marks, save_marks
+from core.chapters import (
+    ChapterMark,
+    effective_mark_end,
+    load_marks,
+    normalize_marks,
+    save_marks,
+)
+from core.dual_scope import format_clock
 from core.review_bookmark import load_bookmark, normalize_bookmark, save_bookmark
 from core.sensitive import MODE_SENSITIVE, MODE_STANDARD, load_mode, normalize_mode, save_mode
 from core.i18n import rebase_punctuation_base, remap_track
@@ -690,6 +697,7 @@ class Session:
         self.bookmark = copy.deepcopy(state.bookmark)
         # 撤销 / 重做也要把章节与断点写回磁盘：否则重启后看到的是撤销前的那一版。
         self._persist_chapters()
+        self._sync_active_scope_with_chapters()
         self._persist_bookmark()
         if self.media_path and self.qa_payload != previous_qa:
             # 质检状态也属于工作区：撤销一次「删除此句」时，待核列表必须跟着回去。
@@ -1332,8 +1340,60 @@ class Session:
             text = (label or "编辑章节标记").strip()[:120] or "编辑章节标记"
             self._record(text)
             self._persist_chapters()
+            self._sync_active_scope_with_chapters(duration=duration)
             self.bump("chapters")
             return _copy_chapters(self.chapters)
+
+    def _sync_active_scope_with_chapters(self, duration: float = 0.0) -> bool:
+        """章节改名 / 重排 / 改时后，自动刷新绑定的 `active_scope.label` 与起止区间。"""
+        scope = self.active_scope
+        if not isinstance(scope, dict) or not self.chapters:
+            return False
+        cid = str(scope.get("chapter_id") or "").strip()
+        s_start = float(scope.get("start") or 0.0)
+        s_end = float(scope.get("end") or 0.0)
+
+        matched_idx: int | None = None
+        if cid:
+            for idx, mark in enumerate(self.chapters):
+                if mark.id == cid:
+                    matched_idx = idx
+                    break
+        if matched_idx is None:
+            for idx, mark in enumerate(self.chapters):
+                if mark.end is None:
+                    continue
+                eff_e = effective_mark_end(self.chapters, idx, duration)
+                if abs(float(mark.start) - s_start) <= 0.05 and abs(eff_e - s_end) <= 0.05:
+                    matched_idx = idx
+                    break
+        if matched_idx is None:
+            return False
+
+        mark = self.chapters[matched_idx]
+        next_start = round(float(mark.start), 3)
+        next_end = effective_mark_end(self.chapters, matched_idx, duration) if mark.end is not None else round(s_end, 3)
+        next_label = (mark.title or mark.id).strip()
+        start_tc = format_clock(next_start)
+        end_tc = format_clock(next_end)
+        next_range = f"{start_tc}–{end_tc}"
+
+        changed = (
+            scope.get("label") != next_label
+            or scope.get("chapter_id") != mark.id
+            or abs(float(scope.get("start") or 0.0) - next_start) > 1e-3
+            or abs(float(scope.get("end") or 0.0) - next_end) > 1e-3
+        )
+        if not changed:
+            return False
+        scope["chapter_id"] = mark.id
+        scope["label"] = next_label
+        scope["start"] = next_start
+        scope["end"] = next_end
+        scope["start_tc"] = start_tc
+        scope["end_tc"] = end_tc
+        scope["range_tc"] = next_range
+        return True
 
     def _persist_chapters(self) -> None:
         """把当前章节写到边车文件；没有绑定媒体 / 目录时静默跳过。"""

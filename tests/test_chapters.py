@@ -161,3 +161,114 @@ def test_save_writes_versioned_json(tmp_path: Path):
     raw = json.loads(chapters.store_path(tmp_path, media).read_text(encoding="utf-8"))
     assert raw["version"] == chapters.CHAPTERS_VERSION
     assert raw["marks"][0]["title"] == "x"
+
+
+def test_chinese_number_and_template_matching():
+    assert chapters.chinese_number(1) == "一"
+    assert chapters.chinese_number(10) == "十"
+    assert chapters.chinese_number(11) == "十一"
+    assert chapters.chinese_number(20) == "二十"
+    assert chapters.chinese_number(105) == "一百零五"
+    assert chapters.chinese_number(110) == "一百一十"
+    assert chapters.chinese_number(1000) == "1000"
+
+    assert chapters.format_chapter_name("章节{num}", 4) == "章节四"
+    assert chapters.format_chapter_name("Scene {n}", 3) == "Scene 3"
+    assert chapters.format_chapter_name("{num}·{n}", 2) == "二·2"
+
+    assert chapters.matches_chapter_template("章节四", "章节{num}") is True
+    assert chapters.matches_chapter_template("章节十二", "章节{num}") is True
+    assert chapters.matches_chapter_template("章节零", "章节{num}") is False
+    assert chapters.matches_chapter_template("开场访谈", "章节{num}") is False
+    assert chapters.matches_chapter_template("章节一 访谈", "章节{num}") is False
+    assert chapters.matches_chapter_template("Scene 3", "Scene {n}") is True
+    assert chapters.matches_chapter_template("章节一", "Scene {n}") is False
+    assert chapters.matches_chapter_template("二·2", "{num}·{n}") is True
+    assert chapters.matches_chapter_template("二·3", "{num}·{n}") is False
+
+    assert chapters.is_auto_chapter_title("", "章节{num}") is True
+    assert chapters.is_auto_chapter_title("时刻点 14:06", "章节{num}") is True
+    assert chapters.is_auto_chapter_title("场景 00:10–14:06", "章节{num}") is True
+    assert chapters.is_auto_chapter_title("章节四", "章节{num}") is True
+    assert chapters.is_auto_chapter_title("开场访谈", "章节{num}") is False
+
+
+def test_out_of_order_detection_and_renumber_by_time():
+    marks = [
+        mark(23.67, 854.69, "章节四", id="m-head"),
+        mark(4854.0, 6652.0, "章节一", id="m-1"),
+        mark(6652.0, 8325.0, "章节二", id="m-2"),
+        mark(8325.0, 9600.0, "章节三", id="m-3"),
+        mark(100.0, None, "重要时刻点", id="p-1"),
+    ]
+    assert chapters.has_out_of_order_auto_numbers(marks, "章节{num}") is True
+
+    renumbered = chapters.renumber_marks_by_time(marks, "章节{num}", only_auto=True)
+    assert [(m.id, m.title) for m in renumbered] == [
+        ("m-head", "章节一"),
+        ("p-1", "重要时刻点"),
+        ("m-1", "章节二"),
+        ("m-2", "章节三"),
+        ("m-3", "章节四"),
+    ]
+    assert chapters.has_out_of_order_auto_numbers(renumbered, "章节{num}") is False
+
+
+def test_renumber_preserves_custom_titles_unless_only_auto_false():
+    marks = [
+        mark(0, 60, "开场访谈", id="c1"),
+        mark(60, 120, "章节三", id="a1"),
+        mark(120, 180, "高潮段", id="c2"),
+        mark(180, 240, "章节一", id="a2"),
+    ]
+    assert chapters.has_out_of_order_auto_numbers(marks, "章节{num}") is True
+
+    keep_custom = chapters.renumber_marks_by_time(marks, "章节{num}", only_auto=True)
+    assert [m.title for m in keep_custom] == ["开场访谈", "章节一", "高潮段", "章节二"]
+
+    all_renum = chapters.renumber_marks_by_time(marks, "章节{num}", only_auto=False)
+    assert [m.title for m in all_renum] == ["章节一", "章节二", "章节三", "章节四"]
+
+
+def test_split_mark_auto_and_custom_titles():
+    import pytest
+
+    marks = [
+        mark(0, 100, "章节一", id="c1"),
+        mark(100, 200, "章节二", id="c2"),
+    ]
+    split_auto = chapters.split_mark(marks, "c1", 40.0, duration=300, template="章节{num}", auto_renumber=True)
+    assert len(split_auto) == 3
+    assert [(m.start, m.end, m.title) for m in split_auto] == [
+        (0.0, 40.0, "章节一"),
+        (40.0, 100.0, "章节二"),
+        (100.0, 200.0, "章节三"),
+    ]
+    assert split_auto[0].id == "c1"
+    assert split_auto[2].id == "c2"
+
+    custom_marks = [mark(0, 100, "开场访谈", id="k1")]
+    split_custom = chapters.split_mark(custom_marks, "k1", 50.0, duration=100, template="章节{num}", auto_renumber=True)
+    assert [(m.start, m.end, m.title) for m in split_custom] == [
+        (0.0, 50.0, "开场访谈"),
+        (50.0, 100.0, "开场访谈（续）"),
+    ]
+
+    with pytest.raises(ValueError, match="太近"):
+        chapters.split_mark(marks, "c1", 0.1, duration=300)
+    with pytest.raises(ValueError, match="时刻点"):
+        chapters.split_mark([mark(10, None, "时刻点", id="p1")], "p1", 15.0, duration=100)
+
+
+def test_find_uncovered_gaps():
+    marks = [
+        mark(100, 200, "章节一", id="c1"),
+        mark(210, 300, "章节二", id="c2"),  # 10s 小空隙低于 30s 阈值
+        mark(150, None, "内部时刻点", id="p1"),
+    ]
+    gaps = chapters.find_uncovered_gaps(marks, duration=400.0, min_gap_s=30.0)
+    assert [(g["start"], g["end"], g["duration"]) for g in gaps] == [
+        (0.0, 100.0, 100.0),
+        (300.0, 400.0, 100.0),
+    ]
+    assert gaps[0]["range_tc"] == "00:00–01:40"

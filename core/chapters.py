@@ -32,11 +32,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
 from .dual_scope import format_clock
+from .settings import DEFAULT_CHAPTER_TEMPLATE, normalize_chapter_template
 
 CHAPTERS_VERSION = 1
 # 一次最多多少条标记：够长片分场景，也不至于把 ffmetadata 撑爆。
@@ -44,6 +47,14 @@ MAX_MARKS = 500
 MAX_TITLE = 120
 # 章节最短长度（秒）：更短的区间在播放器里点不中，直接丢弃。
 MIN_CHAPTER_S = 0.001
+# 拆分 / 创建区间章节的最小可用时长（秒），与前端 `chapterDraft.ts` 同口径。
+MIN_CHAPTER_SPAN_S = 0.2
+
+_CHINESE_DIGITS = ("零", "一", "二", "三", "四", "五", "六", "七", "八", "九")
+_AUTO_POINT_RE = re.compile(r"^时刻点 \d{1,2}:\d{2}(?::\d{2})?$")
+_AUTO_SCENE_RE = re.compile(
+    r"^场景 \d{1,2}:\d{2}(?::\d{2})?[–-]\d{1,2}:\d{2}(?::\d{2})?$"
+)
 
 FFMETADATA_HEADER = ";FFMETADATA1"
 # 与 ffmpeg 的 ffmetaenc 一致：这些字符出现在值里必须反斜杠转义
@@ -450,3 +461,315 @@ def chapter_for_interval(
                     },
                 )
     return best[1] if best else None
+
+
+# --------------------------------------------------------------------------- 模板命名、重排、拆分与空档
+
+
+def chinese_number(n: int) -> str:
+    """1 → 一、10 → 十、11 → 十一、20 → 二十、105 → 一百零五；超出 999 用阿拉伯数字。
+
+    与前端 `desktop/renderer/src/lib/chapterNaming.ts` 保持逐字一致。
+    """
+    v = abs(int(n))
+    if v < 10:
+        return _CHINESE_DIGITS[v]
+    if v < 20:
+        return "十" if v == 10 else f"十{_CHINESE_DIGITS[v - 10]}"
+    if v < 100:
+        tens, ones = divmod(v, 10)
+        return f"{_CHINESE_DIGITS[tens]}十{_CHINESE_DIGITS[ones] if ones else ''}"
+    if v < 1000:
+        hundreds, rest = divmod(v, 100)
+        if rest == 0:
+            return f"{_CHINESE_DIGITS[hundreds]}百"
+        if rest < 10:
+            return f"{_CHINESE_DIGITS[hundreds]}百零{_CHINESE_DIGITS[rest]}"
+        middle = "一" if rest // 10 == 1 else ""
+        return f"{_CHINESE_DIGITS[hundreds]}百{middle}{chinese_number(rest)}"
+    return str(v)
+
+
+_CHINESE_TO_INT: dict[str, int] = {chinese_number(i): i for i in range(1, 1000)}
+
+
+def _parse_chinese_ordinal(token: str) -> int | None:
+    if token in _CHINESE_TO_INT:
+        return _CHINESE_TO_INT[token]
+    if token.isdigit():
+        val = int(token)
+        return val if val >= 1000 else None
+    return None
+
+
+def format_chapter_name(template: str | None, ordinal: int) -> str:
+    """将模板占位符替换为章节序号（`{num}` 中文数字 / `{n}` 阿拉伯数字）。"""
+    safe = normalize_chapter_template(template)
+    safe_ord = max(1, int(ordinal))
+    return safe.replace("{num}", chinese_number(safe_ord)).replace("{n}", str(safe_ord))
+
+
+def parse_chapter_template_ordinal(title: str | None, template: str | None = None) -> int | None:
+    """若标题严格命中给定模板，返回其 1-based 序号；否则返回 None。"""
+    text = str(title or "").strip()
+    if not text:
+        return None
+    safe = normalize_chapter_template(template)
+    tokens: list[str] = []
+    parts: list[str] = []
+    i = 0
+    while i < len(safe):
+        if safe.startswith("{num}", i):
+            tokens.append("num")
+            parts.append(r"([一二三四五六七八九十百零]+|\d+)")
+            i += 5
+        elif safe.startswith("{n}", i):
+            tokens.append("n")
+            parts.append(r"(\d+)")
+            i += 3
+        else:
+            parts.append(re.escape(safe[i]))
+            i += 1
+    if not tokens:
+        return None
+    match = re.fullmatch("".join(parts), text)
+    if not match:
+        return None
+    resolved: int | None = None
+    for kind, raw_val in zip(tokens, match.groups()):
+        val = _parse_chinese_ordinal(raw_val) if kind == "num" else (int(raw_val) if raw_val.isdigit() else None)
+        if val is None or val < 1:
+            return None
+        if resolved is None:
+            resolved = val
+        elif resolved != val:
+            return None
+    if resolved is None or format_chapter_name(safe, resolved) != text:
+        return None
+    return resolved
+
+
+def matches_chapter_template(title: str | None, template: str | None = None) -> bool:
+    """判断标题是否属于按当前模板生成的序号名（如 `章节四`、`Scene 3`）。"""
+    return parse_chapter_template_ordinal(title, template) is not None
+
+
+def is_auto_chapter_title(title: str | None, template: str | None = None) -> bool:
+    """判断是否属于系统自动生成的标题（空 / 时刻点 / 场景 / 命中当前模板序号名）。"""
+    text = str(title or "").strip()
+    if not text:
+        return True
+    if _AUTO_POINT_RE.match(text) or _AUTO_SCENE_RE.match(text):
+        return True
+    return matches_chapter_template(text, template)
+
+
+def auto_chapter_name(
+    template: str | None,
+    marks: Iterable[ChapterMark],
+    candidate: ChapterMark,
+) -> str:
+    """按候选章节的时间顺位生成不与已有标题撞名的模板名。"""
+    safe = normalize_chapter_template(template)
+    items = list(marks)
+    taken = {
+        (m.title or "").strip()
+        for m in items
+        if m.id != candidate.id
+    }
+    ordinal = (
+        sum(
+            1
+            for m in items
+            if m.id != candidate.id and m.end is not None and m.start <= candidate.start
+        )
+        + 1
+    )
+    name = format_chapter_name(safe, ordinal)
+    while name in taken and ordinal < 999:
+        ordinal += 1
+        name = format_chapter_name(safe, ordinal)
+    return name
+
+
+def has_out_of_order_auto_numbers(
+    marks: Iterable[ChapterMark],
+    template: str | None = None,
+) -> bool:
+    """检测时间顺序排列的区间章节中，命中模板的编号是否出现倒挂（如 章节四 排在 章节一 之前）。"""
+    safe = normalize_chapter_template(template)
+    ordered = sorted(
+        (m for m in marks if m.end is not None),
+        key=lambda item: float(item.start),
+    )
+    ordinals: list[int] = []
+    for mark in ordered:
+        ord_val = parse_chapter_template_ordinal(mark.title, safe)
+        if ord_val is not None:
+            ordinals.append(ord_val)
+    for idx in range(1, len(ordinals)):
+        if ordinals[idx] <= ordinals[idx - 1]:
+            return True
+    return False
+
+
+def renumber_marks_by_time(
+    marks: Iterable[ChapterMark],
+    template: str | None = None,
+    *,
+    only_auto: bool = True,
+) -> list[ChapterMark]:
+    """按 `start` 升序为区间章节重新编号，保留各自 id / start / end。
+
+    - `only_auto=True`（默认）：只重排命中自动标题（空/时刻点/场景/模板序号名）的区间章节，
+      用户自定义名（如 `开场访谈`、`高潮段`）原样保留；
+    - `only_auto=False`：对全部区间章节按时间顺序重排编号；
+    - 时刻点（`end is None`）始终原样保留。
+    """
+    safe = normalize_chapter_template(template)
+    ordered = sorted(
+        (
+            ChapterMark(id=m.id, start=m.start, end=m.end, title=m.title)
+            for m in marks
+        ),
+        key=lambda item: float(item.start),
+    )
+
+    def should_renumber(mark: ChapterMark) -> bool:
+        if mark.end is None:
+            return False
+        if not only_auto:
+            return True
+        return is_auto_chapter_title(mark.title, safe)
+
+    taken = {
+        (m.title or "").strip()
+        for m in ordered
+        if not should_renumber(m) and (m.title or "").strip()
+    }
+    ordinal = 1
+    result: list[ChapterMark] = []
+    for mark in ordered:
+        if not should_renumber(mark):
+            result.append(mark)
+            continue
+        name = format_chapter_name(safe, ordinal)
+        while name in taken and ordinal < 999:
+            ordinal += 1
+            name = format_chapter_name(safe, ordinal)
+        taken.add(name)
+        ordinal += 1
+        result.append(ChapterMark(id=mark.id, start=mark.start, end=mark.end, title=name))
+    return result
+
+
+def split_mark(
+    marks: Iterable[ChapterMark],
+    target_id: str,
+    at: float,
+    duration: float = 0.0,
+    *,
+    template: str | None = None,
+    auto_renumber: bool = False,
+) -> list[ChapterMark]:
+    """在 `at` 秒处将指定区间章节一分为二；左右两段均不得短于 0.2s。"""
+    ordered = normalize_marks(marks, duration)
+    target_idx: int | None = None
+    for idx, mark in enumerate(ordered):
+        if mark.id == target_id:
+            target_idx = idx
+            break
+    if target_idx is None:
+        raise ValueError(f"找不到要拆分的章节：{target_id}")
+    target = ordered[target_idx]
+    if target.end is None:
+        raise ValueError("只能拆分区间章节（当前目标是时刻点）")
+
+    split_at = round(float(at), 3)
+    if split_at - target.start < MIN_CHAPTER_SPAN_S or target.end - split_at < MIN_CHAPTER_SPAN_S:
+        raise ValueError(
+            f"拆分位置 {format_clock(split_at)} 离章节起止太近（每段至少保留 {MIN_CHAPTER_SPAN_S:.1f} 秒）"
+        )
+
+    existing_ids = {m.id for m in ordered}
+    new_id = f"ch-{uuid.uuid4().hex[:8]}"
+    while new_id in existing_ids:
+        new_id = f"ch-{uuid.uuid4().hex[:8]}"
+
+    safe_tpl = normalize_chapter_template(template or DEFAULT_CHAPTER_TEMPLATE)
+    left = ChapterMark(id=target.id, start=target.start, end=split_at, title=target.title)
+    right = ChapterMark(id=new_id, start=split_at, end=target.end, title="")
+
+    next_marks = ordered[:target_idx] + [left, right] + ordered[target_idx + 1 :]
+    if is_auto_chapter_title(target.title, safe_tpl):
+        right.title = auto_chapter_name(safe_tpl, next_marks, right)
+    else:
+        base_title = target.title.strip()
+        suffix = "（续）"
+        right.title = (base_title[: MAX_TITLE - len(suffix)] + suffix) if base_title else auto_chapter_name(safe_tpl, next_marks, right)
+
+    normalized = normalize_marks(next_marks, duration)
+    if auto_renumber:
+        normalized = renumber_marks_by_time(normalized, safe_tpl, only_auto=True)
+    return normalized
+
+
+def find_uncovered_gaps(
+    marks: Iterable[ChapterMark],
+    duration: float,
+    min_gap_s: float = 30.0,
+) -> list[dict]:
+    """找出影片时长内尚未被任何区间章节覆盖的空白段（长度 ≥ min_gap_s）。"""
+    d = max(0.0, _safe_float(duration))
+    min_g = max(MIN_CHAPTER_SPAN_S, _safe_float(min_gap_s))
+    if d < min_g:
+        return []
+
+    intervals: list[tuple[float, float]] = []
+    for mark in marks:
+        if mark.end is None:
+            continue
+        s = max(0.0, min(d, float(mark.start)))
+        e = max(s, min(d, float(mark.end)))
+        if e - s >= MIN_CHAPTER_S:
+            intervals.append((s, e))
+    intervals.sort(key=lambda pair: pair[0])
+
+    merged: list[tuple[float, float]] = []
+    for s, e in intervals:
+        if not merged or s > merged[-1][1] + 0.05:
+            merged.append((s, e))
+        else:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+
+    gaps: list[dict] = []
+    cursor = 0.0
+    for s, e in merged:
+        if s - cursor >= min_g:
+            g0, g1 = round(cursor, 3), round(s, 3)
+            s_tc, e_tc = format_clock(g0), format_clock(g1)
+            gaps.append(
+                {
+                    "start": g0,
+                    "end": g1,
+                    "duration": round(g1 - g0, 3),
+                    "start_tc": s_tc,
+                    "end_tc": e_tc,
+                    "range_tc": f"{s_tc}–{e_tc}",
+                }
+            )
+        cursor = max(cursor, e)
+    if d - cursor >= min_g:
+        g0, g1 = round(cursor, 3), round(d, 3)
+        s_tc, e_tc = format_clock(g0), format_clock(g1)
+        gaps.append(
+            {
+                "start": g0,
+                "end": g1,
+                "duration": round(g1 - g0, 3),
+                "start_tc": s_tc,
+                "end_tc": e_tc,
+                "range_tc": f"{s_tc}–{e_tc}",
+            }
+        )
+    return gaps

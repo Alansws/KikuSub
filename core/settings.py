@@ -14,6 +14,8 @@
 - `chapter_name_template`：章节自动命名模板。`{num}` = 中文数字（一、二、…），
   `{n}` = 阿拉伯数字；默认 `章节{num}`。模板里没有占位符时自动补 ` {num}`，否则
   每个新章节都会叫同一个名字。
+- `chapter_auto_renumber`：插删章节时是否自动按时间顺序重排模板编号（默认 `True`；
+  仅重排命中模板的自动名章节，用户自定义名称永不动）。
 """
 
 from __future__ import annotations
@@ -44,6 +46,8 @@ DEFAULTS: dict = {
     "export_dir": "",
     "video_export_dir": "",
     "chapter_name_template": "章节{num}",
+    # 插删章节时自动按时间顺序重排模板编号（只动模板自动名，绝不改用户自定义名）。
+    "chapter_auto_renumber": True,
     # ---- AI（实验功能）----
     # 密钥**不在这里**：它由桌面端 `desktop/main/aikey.cjs` 用本机主密钥做 AES-256-GCM
     # 加密后存在 `preferences.json` 的 `aik1:` 密文里（主密钥 `{dataDir}/.ai-key`，0600），
@@ -84,6 +88,9 @@ def _normalize(raw: dict | None) -> dict:
     template = raw.get("chapter_name_template")
     if isinstance(template, str):
         data["chapter_name_template"] = normalize_chapter_template(template)
+    auto_renumber = raw.get("chapter_auto_renumber")
+    if isinstance(auto_renumber, bool):
+        data["chapter_auto_renumber"] = auto_renumber
 
     if isinstance(raw.get("ai_enabled"), bool):
         data["ai_enabled"] = raw["ai_enabled"]
@@ -201,6 +208,8 @@ def save_settings(patch: dict, path: Path | None = None) -> dict:
         merged["video_export_dir"] = patch.get("video_export_dir") or ""
     if "chapter_name_template" in patch:
         merged["chapter_name_template"] = patch.get("chapter_name_template") or ""
+    if "chapter_auto_renumber" in patch:
+        merged["chapter_auto_renumber"] = patch.get("chapter_auto_renumber")
     for key in (
         "ai_enabled",
         "ai_base_url",

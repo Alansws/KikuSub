@@ -20,9 +20,10 @@ from pydantic import BaseModel, Field
 
 from core import chapters as chapter_store
 from core import handoff as handoff_store
+from core import settings as settings_store
 from core.audit import load_audit_payload
 
-from .deps import get_session, note_actor_activity
+from .deps import get_session, note_actor_activity, settings_path
 from .security import require_token
 from .sessions import Session
 
@@ -42,6 +43,16 @@ class ChaptersRequest(BaseModel):
     # 上限在 core 里也有一份（MAX_MARKS），这里只是把明显超量的请求挡在解析层
     marks: list[ChapterMarkPayload] = Field(default_factory=list, max_length=chapter_store.MAX_MARKS)
     label: str = Field(default="", max_length=120)
+
+
+class RenumberChaptersRequest(BaseModel):
+    only_auto: bool = True
+    template: str | None = Field(default=None, max_length=64)
+
+
+def _chapter_template(request: Request) -> str:
+    cfg = settings_store.load_settings(settings_path(request))
+    return settings_store.normalize_chapter_template(cfg.get("chapter_name_template"))
 
 
 def _output_dir(request: Request) -> Path:
@@ -189,6 +200,14 @@ def _payload(session: Session, request: Request) -> dict:
         )
         chapters_out.append(c_dict)
 
+    template = _chapter_template(request)
+    out_of_order = chapter_store.has_out_of_order_auto_numbers(ordered_marks, template)
+    uncovered_gaps = (
+        chapter_store.find_uncovered_gaps(ordered_marks, duration)
+        if duration > 0
+        else []
+    )
+
     return {
         "marks": marks_out,
         # 导出/播放器实际会看到的区间：前端用它显示「写入后是这几段」
@@ -196,6 +215,9 @@ def _payload(session: Session, request: Request) -> dict:
         "count": len(session.chapters),
         "duration": duration,
         "media_path": session.media_path,
+        "out_of_order_numbers": out_of_order,
+        "uncovered_gaps": uncovered_gaps,
+        "active_scope": session.get_active_scope(),
     }
 
 
@@ -203,7 +225,16 @@ def _payload(session: Session, request: Request) -> dict:
 def get_chapters(request: Request, session: Session = Depends(get_session)) -> dict:
     """当前媒体的全部标记。没有媒体时返回空表（不报错，界面据此显示空态）。"""
     if not session.media_path:
-        return {"marks": [], "chapters": [], "count": 0, "duration": 0.0, "media_path": ""}
+        return {
+            "marks": [],
+            "chapters": [],
+            "count": 0,
+            "duration": 0.0,
+            "media_path": "",
+            "out_of_order_numbers": False,
+            "uncovered_gaps": [],
+            "active_scope": session.get_active_scope(),
+        }
     # 同一会话里可能刚被别的路径改过边车：内存是唯一真源，这里只补一次绑定。
     if not session.chapters_dir:
         session.sync_chapters(
@@ -233,15 +264,65 @@ def save_chapters(
             duration=duration,
         )
     label = payload.label or "编辑章节标记"
+    prev_scope = session.get_active_scope()
     session.set_chapters(
         [mark.model_dump() for mark in payload.marks],
         label=label,
         duration=duration,
     )
+    scope_refreshed = session.get_active_scope() != prev_scope
     note_actor_activity(request, session, label)
     data = _payload(session, request)
     data.update(
         {
+            "scope_refreshed": scope_refreshed,
+            "can_undo": bool(session.can_undo),
+            "can_redo": bool(session.can_redo),
+            "undo_label": session.undo_label(),
+            "redo_label": session.redo_label(),
+        }
+    )
+    return data
+
+
+@router.post("/api/chapters/renumber")
+def renumber_chapters(
+    payload: RenumberChaptersRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """按时间升序重排章节模板编号：单步统一历史 + 原子落盘 + 同步 active_scope.label。"""
+    if not session.media_path:
+        raise HTTPException(status_code=409, detail="还没有导入媒体：章节标记需要绑定一部影片")
+    duration = _duration(request, session)
+    if not session.chapters_dir:
+        session.sync_chapters(
+            media_path=session.media_path,
+            output_dir=_output_dir(request),
+            restore=False,
+            duration=duration,
+        )
+    template = settings_store.normalize_chapter_template(
+        payload.template if payload.template is not None else _chapter_template(request)
+    )
+    before = list(session.chapters)
+    before_titles = {m.id: m.title for m in before}
+    renumbered = chapter_store.renumber_marks_by_time(
+        before, template, only_auto=bool(payload.only_auto)
+    )
+    changed = sum(1 for m in renumbered if before_titles.get(m.id) != m.title)
+    prev_scope = session.get_active_scope()
+    if changed > 0:
+        range_count = sum(1 for m in renumbered if m.end is not None)
+        label = f"按时间重排章节编号（共 {range_count} 章）"
+        session.set_chapters(renumbered, label=label, duration=duration)
+        note_actor_activity(request, session, label)
+    scope_refreshed = session.get_active_scope() != prev_scope
+    data = _payload(session, request)
+    data.update(
+        {
+            "changed": changed,
+            "scope_refreshed": scope_refreshed,
             "can_undo": bool(session.can_undo),
             "can_redo": bool(session.can_redo),
             "undo_label": session.undo_label(),
