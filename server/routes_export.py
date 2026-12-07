@@ -19,7 +19,7 @@ from core import video_export
 from core.paths import ffmpeg_bin
 from core.procutil import run_command
 
-from .deps import get_session, settings_path
+from .deps import get_session, request_actor, settings_path
 from .jobs import JobConflict, JobManager
 from .media import MediaError
 from .security import require_token
@@ -474,6 +474,7 @@ async def create_export(
     out_dir = _out_dir(request, payload.out_dir)
     manager: JobManager = request.app.state.jobs
     loop = asyncio.get_running_loop()
+    active_scope = session.get_active_scope() or {}
     try:
         job = manager.start_export(
             media_path=info.path,
@@ -483,6 +484,9 @@ async def create_export(
             translation_texts=texts,
             chapters=list(session.chapters) if payload.write_chapters else [],
             out_dir=out_dir,
+            session=session,
+            actor=request_actor(request),
+            scope_label=str(active_scope.get("label") or ""),
             session_id=session.id,
             loop=loop,
         )

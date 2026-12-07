@@ -27,7 +27,7 @@ from core.dual_scope import format_clock
 from core.paths import ffmpeg_bin
 from core.procutil import CommandTimeout, run_command
 
-from .deps import get_session, media_path, resolve_scope
+from .deps import get_session, media_path, note_actor_activity, resolve_scope
 from .security import require_token
 
 router = APIRouter(tags=["evidence"], dependencies=[Depends(require_token)])
@@ -287,6 +287,17 @@ def evidence_gaps(
 
     from_tc = format_clock(scan_start)
     to_tc = format_clock(scan_end)
+    note_actor_activity(
+        request,
+        session,
+        f"扫描空洞：VAD {len(items)} 处 / 大空白 {len(large_gaps)} 处 / B 轨 {len(only_b_clusters)} 处",
+        category="scan",
+        stage="scan",
+        scope_label=(scope or {}).get("label", ""),
+        delta=f"{len(items) + len(large_gaps)} 处",
+        focus_time=scan_start,
+    )
+
     return {
         "from": round(scan_start, 3),
         "to": round(scan_end, 3),

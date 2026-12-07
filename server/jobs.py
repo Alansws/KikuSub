@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import difflib
 import logging
+import re
 import threading
 import time
 import uuid
@@ -35,6 +36,8 @@ JOB_RETENTION = 64
 
 # 终态事件：订阅者收到这些就可以关掉连接了。
 TERMINAL_EVENTS = {"done", "error", "cancelled"}
+_PROGRESS_SEG_RE = re.compile(r"(\d+)\s*/\s*(\d+)\s*(段|条|批|窗)")
+_PASS_PREFIX_RE = re.compile(r"(\[\d+/\d+\])")
 
 
 def _range_replaces_cue(cue, start_s: float, limit: float) -> bool:
@@ -171,6 +174,13 @@ class JobRecord:
     created_at: float = field(default_factory=time.time)
     started_at: float = 0.0
     finished_at: float = 0.0
+    scope_label: str = ""
+    model: str = ""
+    cancelable: bool = True
+    eta_s: float | None = None
+    rate_label: str = ""
+    _seg_key: str = field(default="", repr=False)
+    _seg_samples: deque = field(default_factory=lambda: deque(maxlen=10), repr=False)
     token: CancelToken | None = None
     events: deque = field(default_factory=lambda: deque(maxlen=EVENT_HISTORY))
     # 订阅者 = (队列, 该订阅者所在的事件循环)。必须逐订阅者记录循环：
@@ -178,7 +188,50 @@ class JobRecord:
     subscribers: list[tuple[asyncio.Queue, asyncio.AbstractEventLoop]] = field(default_factory=list)
     loop: asyncio.AbstractEventLoop | None = None
 
+    def update_telemetry(self, ratio: float, stage: str, *, now: float | None = None) -> None:
+        """按阶段内段/条数滑动窗口（兜底比例）推算吞吐速率与剩余时间 ETA。"""
+        ts = float(now if now is not None else time.time())
+        elapsed = max(0.0, ts - self.started_at) if self.started_at else 0.0
+        m = _PROGRESS_SEG_RE.search(str(stage or ""))
+        if m:
+            done = int(m.group(1))
+            total = int(m.group(2))
+            unit = m.group(3)
+            pm = _PASS_PREFIX_RE.search(str(stage or ""))
+            pass_tag = pm.group(1) if pm else ""
+            key = f"{pass_tag}:{total}:{unit}"
+            if key != self._seg_key:
+                self._seg_key = key
+                self._seg_samples.clear()
+                if done >= 0:
+                    self._seg_samples.append((ts, done))
+            elif not self._seg_samples or done > self._seg_samples[-1][1]:
+                self._seg_samples.append((ts, done))
+            if len(self._seg_samples) >= 2 and total > 0:
+                dt = self._seg_samples[-1][0] - self._seg_samples[0][0]
+                dd = self._seg_samples[-1][1] - self._seg_samples[0][1]
+                if dt > 0.05 and dd > 0:
+                    rate = dd / dt
+                    self.rate_label = (
+                        f"{rate:.1f} {unit}/秒" if rate >= 0.5 else f"{rate * 60.0:.1f} {unit}/分"
+                    )
+                    rem = max(0, total - done)
+                    if pass_tag == "[1/2]":
+                        self.eta_s = round((rem + total) / rate, 1)
+                    else:
+                        self.eta_s = round(rem / rate, 1)
+                    return
+        if ratio > 0.03 and ratio < 1.0 and elapsed >= 2.0:
+            self.eta_s = round(min(36000.0, elapsed * (1.0 - ratio) / ratio), 1)
+        elif ratio >= 1.0:
+            self.eta_s = 0.0
+
     def snapshot(self) -> dict:
+        elapsed_s = (
+            round(max(0.0, (self.finished_at or time.time()) - self.started_at), 2)
+            if self.started_at
+            else 0.0
+        )
         return {
             "id": self.id,
             "kind": self.kind,
@@ -190,9 +243,13 @@ class JobRecord:
             "created_at": self.created_at,
             "started_at": self.started_at,
             "finished_at": self.finished_at,
-            "elapsed": round((self.finished_at or time.time()) - self.started_at, 2)
-            if self.started_at
-            else 0.0,
+            "elapsed": elapsed_s,
+            "elapsed_s": elapsed_s,
+            "eta_s": 0.0 if self.finished_at else self.eta_s,
+            "rate_label": self.rate_label,
+            "scope_label": self.scope_label,
+            "model": self.model,
+            "cancelable": bool(self.cancelable and not self.finished_at and self.status in {"queued", "running"}),
             "result": self.result,
         }
 
@@ -241,8 +298,23 @@ class JobManager:
         loop: asyncio.AbstractEventLoop | None = None,
         checkpoint_label: str | None = None,
         actor: str = "",
+        scope_label: str = "",
     ) -> JobRecord:
-        job = self._launch("transcribe", str(request.media_path.name), session_id, loop)
+        from core import engines as engine_registry
+
+        eng_key = str(getattr(request, "engine_key", "") or "")
+        eng_label = engine_registry.get(eng_key).short_label if eng_key in engine_registry.KEYS else eng_key
+        eff_scope = str(scope_label or "").strip()
+        if not eff_scope and session is not None and isinstance(getattr(session, "active_scope", None), dict):
+            eff_scope = str(session.active_scope.get("label") or "").strip()
+        job = self._launch(
+            "transcribe",
+            str(request.media_path.name),
+            session_id,
+            loop,
+            scope_label=eff_scope,
+            model=eng_label,
+        )
         self._spawn(
             self._run_transcribe,
             job,
@@ -263,14 +335,26 @@ class JobManager:
         apply: str = "replace",
         session_id: str = "",
         loop: asyncio.AbstractEventLoop | None = None,
+        actor: str = "",
+        scope_label: str = "",
     ) -> JobRecord:
         """一个 job 内顺序跑两个引擎：Pass A 主稿，Pass B 第二列只读。"""
         from core import engines as engine_registry
 
         primary = engine_registry.get(primary_request.engine_key).short_label
         secondary = engine_registry.get(secondary_request.engine_key).short_label
-        job = self._launch("dual", f"{primary} → {secondary}", session_id, loop)
-        self._spawn(self._run_dual, job, primary_request, secondary_request, session, apply)
+        eff_scope = str(scope_label or "").strip()
+        if not eff_scope and session is not None and isinstance(getattr(session, "active_scope", None), dict):
+            eff_scope = str(session.active_scope.get("label") or "").strip()
+        job = self._launch(
+            "dual",
+            f"{primary} → {secondary}",
+            session_id,
+            loop,
+            scope_label=eff_scope,
+            model=f"{primary} → {secondary}",
+        )
+        self._spawn(self._run_dual, job, primary_request, secondary_request, session, apply, actor)
         return job
 
     def start_compare(
@@ -349,11 +433,21 @@ class JobManager:
         translation_texts: list[str] | None,
         out_dir: Path,
         chapters: list | None = None,
+        session=None,
+        actor: str = "",
+        scope_label: str = "",
         session_id: str = "",
         loop: asyncio.AbstractEventLoop | None = None,
     ) -> JobRecord:
         """导出带字幕的成片。与转写共用单槽：编码会吃满 CPU/GPU。"""
-        job = self._launch("export", Path(media_path).name, session_id, loop)
+        job = self._launch(
+            "export",
+            Path(media_path).name,
+            session_id,
+            loop,
+            scope_label=str(scope_label or "").strip(),
+            model=str(getattr(options, "codec", "") or "ffmpeg"),
+        )
         self._spawn(
             self._run_export,
             job,
@@ -364,6 +458,8 @@ class JobManager:
             list(translation_texts or []),
             Path(out_dir),
             list(chapters or []),
+            session,
+            actor,
         )
         return job
 
@@ -377,6 +473,8 @@ class JobManager:
         translation_texts: list[str],
         out_dir: Path,
         chapters: list | None = None,
+        session=None,
+        actor: str = "",
     ) -> None:
         from core import video_export
 
@@ -419,6 +517,15 @@ class JobManager:
             job.result = result
             job.status = "done"
             job.finished_at = time.time()
+            if actor and session is not None:
+                session.note_activity(
+                    source=actor,
+                    label=f"导出成片完成：{result.get('name') or Path(media_path).name}",
+                    category="export",
+                    stage="export",
+                    scope_label=job.scope_label,
+                    delta=f"{float(result.get('size') or 0) / 1024**2:.1f} MB",
+                )
             self._emit(job, {"type": "done", "job": job.snapshot()})
             log.info(
                 "成片导出完成 | job=%s | %s | %.1f MB | %.1fs",
@@ -821,6 +928,9 @@ class JobManager:
         label: str,
         session_id: str,
         loop: asyncio.AbstractEventLoop | None,
+        *,
+        scope_label: str = "",
+        model: str = "",
     ) -> JobRecord:
         # 先释放 TTS 再占单槽：即使后面 JobBusy 失败，提前卸载也不会有副作用。
         if self._on_heavy_job is not None and kind in {
@@ -838,7 +948,14 @@ class JobManager:
             token = self._registry.start(session_id or "api", label=label)
         except JobBusy as exc:
             raise JobConflict(str(exc)) from exc
-        job = JobRecord(id=uuid.uuid4().hex[:12], kind=kind, token=token, loop=loop)
+        job = JobRecord(
+            id=uuid.uuid4().hex[:12],
+            kind=kind,
+            token=token,
+            loop=loop,
+            scope_label=scope_label,
+            model=model,
+        )
         with self._lock:
             self._jobs[job.id] = job
             self._prune_locked()
@@ -1224,6 +1341,7 @@ class JobManager:
         secondary_request,
         session=None,
         apply: str = "replace",
+        actor: str = "",
     ) -> None:
         """顺序跑两个引擎：A 写主稿，B 写第二列；B 取消/失败都不影响 A。"""
         import gc
@@ -1274,7 +1392,7 @@ class JobManager:
             apply_info: dict = {}
             if session is not None:
                 apply_info = self._apply_cues(
-                    session, primary_request, result_a.cues, apply, job
+                    session, primary_request, result_a.cues, apply, job, actor=actor
                 )
                 job.result.update(apply_info)
 
@@ -1706,9 +1824,19 @@ class JobManager:
             if apply == "replace_range" and start_s is not None:
                 target_index = target_cue_index(merged, fresh, start_s, end_s)
             if actor:
+                is_short_retry = (
+                    apply == "replace_range"
+                    and not bool(getattr(request, "write_audit", False))
+                )
+                added_cnt = max(0, len(merged) - before)
+                delta_str = f"+{added_cnt} 条" if added_cnt > 0 else f"{len(fresh)} 条"
                 session.note_activity(
                     source=actor,
                     label=label,
+                    category="retry" if is_short_retry else "transcribe",
+                    stage="retry" if is_short_retry else "transcribe",
+                    scope_label=getattr(job, "scope_label", "") if job is not None else "",
+                    delta=delta_str,
                     focus_index=target_index,
                     focus_time=start_s,
                 )
@@ -1780,9 +1908,21 @@ class JobManager:
         job.ratio = ratio
         job.percent = int(ratio * 100)
         job.stage = stage
+        job.update_telemetry(ratio, stage)
+        elapsed_s = (
+            round(max(0.0, time.time() - job.started_at), 2) if job.started_at else 0.0
+        )
         self._emit(
             job,
-            {"type": "progress", "ratio": round(ratio, 4), "percent": job.percent, "stage": stage},
+            {
+                "type": "progress",
+                "ratio": round(ratio, 4),
+                "percent": job.percent,
+                "stage": stage,
+                "elapsed_s": elapsed_s,
+                "eta_s": job.eta_s,
+                "rate_label": job.rate_label,
+            },
         )
 
     def cancel(self, job_id: str) -> bool:

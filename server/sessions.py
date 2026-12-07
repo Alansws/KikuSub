@@ -15,6 +15,7 @@ import json
 import threading
 import time
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -34,6 +35,79 @@ UNDO_LIMIT = HISTORY_LIMIT
 COALESCE_SECONDS = 1.2
 # 会话空闲多久回收（秒）。桌面端通常只有一个会话，这里防的是频繁开关窗口。
 SESSION_TTL_S = 12 * 3600
+# Agent 活动时间线环形队列容量（保留最近 80 条结构化动态，零正文）。
+AGENT_TIMELINE_LIMIT = 80
+ACTIVITY_CATEGORIES = frozenset(
+    {"transcribe", "scan", "retry", "qa", "local_llm", "edit", "export", "checkpoint"}
+)
+
+
+def infer_activity_category(
+    label: str,
+    *,
+    path: str = "",
+    explicit_category: str = "",
+    explicit_stage: str = "",
+) -> tuple[str, str]:
+    """根据显式指定、路由路径与操作摘要推断 `(category, stage)`。
+
+    - `category`: `transcribe` / `scan` / `retry` / `qa` / `local_llm` / `edit` / `export` / `checkpoint`
+    - `stage`: 对应 GUI 6 阶段指示器 `transcribe` / `scan` / `retry` / `polish` / `translate` / `export` / `""`
+    """
+    text = str(label or "")
+    p = str(path or "").lower()
+    cat = str(explicit_category or "").strip().lower()
+    stg = str(explicit_stage or "").strip().lower()
+
+    if cat not in ACTIVITY_CATEGORIES:
+        if "/api/export" in p or "导出" in text:
+            cat = "export"
+        elif "/api/evidence/gaps" in p or "扫漏" in text or "扫描空洞" in text or "异常巡检" in text:
+            cat = "scan"
+        elif "检查点" in text or "/checkpoint" in p or "锁定工作作用域" in text or "解除工作作用域" in text:
+            cat = "checkpoint"
+        elif (
+            "/api/ai/" in p
+            or "本地" in text
+            or "润色" in text
+            or "翻译" in text
+            or "译文" in text
+            or "仲裁" in text
+            or "提案" in text
+            or "/api/translations" in p
+        ):
+            cat = "local_llm"
+        elif "/api/qa" in p or "/api/handoff" in p or "质检" in text or "人耳交接" in text or "采纳" in text:
+            cat = "qa"
+        elif "补漏" in text or "重转" in text or "重识" in text or "替换选区" in text:
+            cat = "retry"
+        elif "/api/jobs" in p or "转写" in text or "双引擎" in text:
+            cat = "transcribe"
+        else:
+            cat = "edit"
+
+    if not stg:
+        if cat == "export":
+            stg = "export"
+        elif cat == "transcribe":
+            stg = "transcribe"
+        elif cat == "scan":
+            stg = "scan"
+        elif cat == "retry":
+            stg = "retry"
+        elif cat == "qa":
+            stg = "retry" if ("采纳" in text or "补漏" in text) else "scan"
+        elif cat == "local_llm":
+            if "翻译" in text or "译文" in text or "/api/translations" in p:
+                stg = "translate"
+            elif "异常巡检" in text:
+                stg = "scan"
+            else:
+                stg = "polish"
+        else:
+            stg = ""
+
+    return cat, stg
 
 
 def _copy(cues: list[SubtitleCue]) -> list[SubtitleCue]:
@@ -286,8 +360,15 @@ class Session:
     chapters_rev: int = 0
     glossary_rev: int = 0
     alt_rev: int = 0
-    # 最近一次外部 CLI / Agent 写入活动态：{source, label, at, focus_index, focus_time}
+    # 最近一次外部 CLI / Agent 写入活动态：{id, source, category, label, stage, scope_label, delta, at, focus_index, focus_time}
     agent_activity: dict | None = None
+    # Agent 活动时间线环形队列（最多 80 条，零台词正文，仅供驾驶舱实时观测）
+    agent_timeline: deque[dict] = field(
+        default_factory=lambda: deque(maxlen=AGENT_TIMELINE_LIMIT), repr=False
+    )
+    _timeline_seq: int = 0
+    # 最近一次本地模型留痕回放页路径（`local_llm_traces/.../index.html`）
+    last_trace_html: str = ""
     # 会话级活跃作用域锁：{kind, chapter_id, label, start, end, start_tc, end_tc, range_tc}
     active_scope: dict | None = None
     # 本轮诊断场次 ID（换片或切换 active_scope 时轮转，防止不同任务混桶）
@@ -341,21 +422,71 @@ class Session:
         *,
         source: str,
         label: str,
+        category: str = "",
+        stage: str = "",
+        scope_label: str = "",
+        delta: str = "",
+        path: str = "",
+        replace_key: str = "",
         focus_index: int | None = None,
         focus_time: float | None = None,
     ) -> dict:
-        """记录外部 CLI / Agent 的最近一次有效写操作，供 GUI 展示轻量动态。"""
+        """记录外部 CLI / Agent 的有效操作，同步追加到环形时间线（零台词正文）。"""
+        clean_label = " ".join(str(label or "").split()).strip()[:120] or "外部操作"
+        clean_delta = " ".join(str(delta or "").split()).strip()[:48]
+        cat, stg = infer_activity_category(
+            clean_label,
+            path=path,
+            explicit_category=category,
+            explicit_stage=stage,
+        )
         with self.lock:
-            item = {
-                "source": str(source or "cli").strip()[:32] or "cli",
-                "label": str(label or "").strip()[:120] or "外部操作",
+            eff_scope = str(scope_label or "").strip()[:80]
+            if not eff_scope and isinstance(self.active_scope, dict):
+                eff_scope = str(self.active_scope.get("label") or "").strip()[:80]
+            self._timeline_seq += 1
+            public_item = {
+                "id": self._timeline_seq,
                 "at": round(time.time(), 3),
+                "source": str(source or "cli").strip()[:32] or "cli",
+                "category": cat,
+                "label": clean_label,
+                "stage": stg,
+                "scope_label": eff_scope,
+                "delta": clean_delta,
                 "focus_index": int(focus_index) if focus_index is not None else None,
                 "focus_time": round(float(focus_time), 3) if focus_time is not None else None,
             }
-            self.agent_activity = item
+            stored = dict(public_item)
+            if replace_key:
+                stored["_replace_key"] = str(replace_key)
+                if (
+                    self.agent_timeline
+                    and self.agent_timeline[-1].get("_replace_key") == stored["_replace_key"]
+                ):
+                    self.agent_timeline[-1] = stored
+                else:
+                    self.agent_timeline.append(stored)
+            else:
+                self.agent_timeline.append(stored)
+            self.agent_activity = dict(public_item)
             self.updated_at = time.time()
-            return dict(item)
+            return dict(public_item)
+
+    def timeline_snapshot(
+        self,
+        *,
+        limit: int = 30,
+        since_id: int | None = None,
+    ) -> list[dict]:
+        """返回最近 ``limit`` 条 Agent 活动记录（按 id 升序，去除内部键）。"""
+        cap = max(1, min(AGENT_TIMELINE_LIMIT, int(limit or 30)))
+        with self.lock:
+            rows = list(self.agent_timeline)
+        if since_id is not None:
+            rows = [r for r in rows if int(r.get("id") or 0) > int(since_id)]
+        rows = rows[-cap:]
+        return [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows]
 
     def get_active_scope(self) -> dict | None:
         with self.lock:
@@ -1134,6 +1265,8 @@ class Session:
             self.review_source = {}
             self.qa_payload = ""
             self.active_scope = None
+            self.agent_activity = None
+            self.agent_timeline.clear()
             self.recent_attempts.clear()
             self.diag_run_id = f"{time.strftime('%H%M%S')}-{uuid.uuid4().hex[:4]}"
             self.export_ui = {}

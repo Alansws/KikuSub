@@ -17,6 +17,7 @@ import asyncio
 import threading
 import time
 import uuid
+from collections import deque
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -480,6 +481,14 @@ def _local_batch_runtime(app) -> tuple[threading.Lock, dict]:
         return lock, state
 
 
+def _format_batch_rate(avg_batch_s: float | None, *, unit: str = "批") -> str:
+    if not isinstance(avg_batch_s, (int, float)) or avg_batch_s <= 0:
+        return ""
+    if avg_batch_s < 1.0:
+        return f"{1.0 / avg_batch_s:.1f} {unit}/秒"
+    return f"{60.0 / avg_batch_s:.1f} {unit}/分"
+
+
 def active_local_batch(app) -> dict | None:
     """供 `/api/workspace/status` 查询当前是否有本地批处理在运行。"""
     _lock, state = _local_batch_runtime(app)
@@ -490,6 +499,7 @@ def active_local_batch(app) -> dict | None:
     started_at = out.get("started_at")
     if isinstance(started_at, (int, float)):
         out["elapsed_s"] = round(max(0.0, time.time() - started_at), 1)
+    out.setdefault("cancelable", out.get("status") == "running")
     return out
 
 
@@ -959,6 +969,20 @@ def local_batch_run(
 
     cancel_ev = threading.Event()
     batch_id = f"lb-{uuid.uuid4().hex[:8]}"
+    recorder = _make_trace_recorder(request, session)
+    session.last_trace_html = str(recorder.html_path)
+    trace_hook = recorder.make_hook(kind=kind)
+
+    raw_scope_label = str((resolved_scope or {}).get("label") or "").strip()
+    range_tag = f"#{first}–#{last}"
+    if raw_scope_label and raw_scope_label != range_tag:
+        scope_display = f"{raw_scope_label} ({range_tag})"
+    else:
+        scope_display = raw_scope_label or range_tag
+    batch_stage_name = "translate" if kind == "translate" else ("scan" if kind == "anomaly_scan" else "polish")
+    unit_label = "条" if kind == "arbitrate" else "批"
+    recent_durations: deque[float] = deque(maxlen=6)
+
     batch_state["cancel"] = cancel_ev
     batch_state["active"] = {
         "id": batch_id,
@@ -967,6 +991,23 @@ def local_batch_run(
         "percent": 0,
         "stage": f"准备本地 {kind}…",
         "started_at": time.time(),
+        "elapsed_s": 0.0,
+        "eta_s": None,
+        "rate_label": "",
+        "scope_label": scope_display,
+        "model": config.model,
+        "context_length": payload.context,
+        "cancelable": True,
+        "done_batches": 0,
+        "total_batches": 0,
+        "current_range": range_tag,
+        "total_items": len(payload.indices) if payload.indices else max(0, last - first + 1),
+        "done_items": 0,
+        "changed_so_far": 0,
+        "split_recoveries": 0,
+        "last_batch_s": None,
+        "avg_batch_s": None,
+        "trace_html": str(recorder.html_path),
     }
 
     def _on_progress(done: int, total_batches: int, stage: str) -> None:
@@ -978,10 +1019,51 @@ def local_batch_run(
             "done_batches": done,
             "total_batches": total_batches,
         }
-        note_actor_activity(request, session, stage)
+        note_actor_activity(
+            request,
+            session,
+            stage,
+            category="local_llm",
+            stage=batch_stage_name,
+            scope_label=raw_scope_label or scope_display,
+            replace_key=f"local_batch:{batch_id}",
+        )
 
-    recorder = _make_trace_recorder(request, session)
-    trace_hook = recorder.make_hook(kind=kind)
+    def _on_metrics(meta: dict) -> None:
+        cur = dict(batch_state.get("active") or {})
+        if not cur:
+            return
+        done_b = int(meta.get("done_batches", cur.get("done_batches", 0)) or 0)
+        total_b = int(meta.get("total_batches", cur.get("total_batches", 0)) or 0)
+        last_s = meta.get("last_batch_s")
+        if isinstance(last_s, (int, float)) and last_s > 0:
+            recent_durations.append(float(last_s))
+            cur["last_batch_s"] = round(float(last_s), 2)
+        if recent_durations:
+            avg_s = sum(recent_durations) / len(recent_durations)
+            cur["avg_batch_s"] = round(avg_s, 2)
+            remaining = max(0, total_b - done_b)
+            cur["eta_s"] = round(avg_s * remaining, 1) if remaining > 0 else 0.0
+            cur["rate_label"] = _format_batch_rate(avg_s, unit=unit_label)
+        pct = int(round((done_b / max(1, total_b)) * 100)) if total_b > 0 else cur.get("percent", 0)
+        cur.update(
+            {
+                "percent": min(99, max(0, pct)),
+                "done_batches": done_b,
+                "total_batches": total_b,
+                "current_range": str(meta.get("current_range") or cur.get("current_range") or ""),
+                "total_items": int(meta.get("total_items", cur.get("total_items", 0)) or 0),
+                "done_items": int(meta.get("done_items", cur.get("done_items", 0)) or 0),
+                "changed_so_far": int(meta.get("changed_so_far", cur.get("changed_so_far", 0)) or 0),
+                "split_recoveries": int(meta.get("split_recoveries", cur.get("split_recoveries", 0)) or 0),
+            }
+        )
+        if meta.get("context_length"):
+            cur["context_length"] = int(meta["context_length"])
+        if meta.get("stage"):
+            cur["stage"] = str(meta["stage"])
+        batch_state["active"] = cur
+
     request.state.diag_op = f"local_batch.{kind}"
     request.state.diag_params = {
         "from": first,
@@ -1010,10 +1092,12 @@ def local_batch_run(
             recorder=recorder,
             trace_hook=trace_hook,
             on_progress=_on_progress,
+            on_metrics=_on_metrics,
             cancel_ev=cancel_ev,
             resolved_first=first,
             resolved_last=last,
             resolved_scope=resolved_scope,
+            replace_key=f"local_batch:{batch_id}",
         )
         request.state.diag_metrics = {
             "batch_count": result.get("batch_count", 0),
@@ -1044,10 +1128,12 @@ def _execute_local_batch(
     recorder: ai_trace.LocalTraceRecorder,
     trace_hook,
     on_progress,
+    on_metrics=None,
     cancel_ev: threading.Event | None = None,
     resolved_first: int = 1,
     resolved_last: int | None = None,
     resolved_scope: dict | None = None,
+    replace_key: str = "",
 ) -> dict:
     cues = session.review_cues
     all_texts = [cue.text for cue in cues]
@@ -1096,6 +1182,7 @@ def _execute_local_batch(
                 allow_partial=allow_partial,
                 on_exchange=trace_hook,
                 on_progress=on_progress,
+                on_metrics=on_metrics,
             )
         except ai_client.AiCancelled:
             return {
@@ -1184,6 +1271,7 @@ def _execute_local_batch(
                 allow_partial=allow_partial,
                 on_exchange=trace_hook,
                 on_progress=on_progress,
+                on_metrics=on_metrics,
             )
         except ai_client.AiCancelled:
             return {
@@ -1312,6 +1400,7 @@ def _execute_local_batch(
                 allow_partial=allow_partial,
                 on_exchange=trace_hook,
                 on_progress=on_progress,
+                on_metrics=on_metrics,
             )
         except ai_client.AiCancelled:
             return {
@@ -1367,6 +1456,10 @@ def _execute_local_batch(
                     request,
                     session,
                     apply_label,
+                    category="local_llm",
+                    stage="polish",
+                    delta=f"改 {applied_changed} 处",
+                    replace_key=replace_key,
                     focus_index=first - 1,
                     focus_time=cues[first - 1].start,
                 )
@@ -1376,6 +1469,10 @@ def _execute_local_batch(
                 request,
                 session,
                 f"本地短批润色提案（第 {first}–{last} 条，{stats['changed']} 处）",
+                category="local_llm",
+                stage="polish",
+                delta=f"{stats['changed']} 处",
+                replace_key=replace_key,
                 focus_index=first - 1,
             )
 
@@ -1480,6 +1577,7 @@ def _execute_local_batch(
             allow_partial=allow_partial,
             on_exchange=trace_hook,
             on_progress=on_progress,
+            on_metrics=on_metrics,
         )
     except ai_client.AiCancelled:
         return {
@@ -1557,6 +1655,10 @@ def _execute_local_batch(
             request,
             session,
             apply_label,
+            category="local_llm",
+            stage="translate",
+            delta=f"+{len(updates)} 条译文",
+            replace_key=replace_key,
             focus_index=first - 1,
             focus_time=cues[first - 1].start,
         )
@@ -1566,6 +1668,10 @@ def _execute_local_batch(
             request,
             session,
             f"本地短批翻译提案 {dst_lang}（第 {first}–{last} 条，{stats['changed']} 条）",
+            category="local_llm",
+            stage="translate",
+            delta=f"{stats['changed']} 条",
+            replace_key=replace_key,
             focus_index=first - 1,
         )
 

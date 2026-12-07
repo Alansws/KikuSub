@@ -7,9 +7,12 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
+from core import ai_trace
 from core.audit import load_audit_payload
 from core.sensitive import MODE_SENSITIVE, normalize_mode
 
@@ -72,18 +75,54 @@ def read_session(request: Request, session: Session = Depends(get_session)) -> d
     }
 
 
+def _latest_trace_html(request: Request, session: Session) -> str:
+    """返回最新本地模型留痕回放页路径（存在时），供驾驶舱一键打开。"""
+    cand = str(getattr(session, "last_trace_html", "") or "").strip()
+    if cand and Path(cand).exists():
+        return cand
+    out_dir = getattr(getattr(request.app.state, "config", None), "output_dir", None)
+    if not out_dir:
+        return ""
+    try:
+        listing = ai_trace.list_trace_sessions(out_dir, limit=1)
+        sessions_list = listing.get("sessions") or []
+        if sessions_list:
+            html_path = str(sessions_list[0].get("html_path") or "")
+            if html_path and Path(html_path).exists():
+                return html_path
+        idx_path = str(listing.get("index_html") or "")
+        if idx_path and Path(idx_path).exists():
+            return idx_path
+    except Exception:  # noqa: BLE001
+        return ""
+    return ""
+
+
 @router.get("/api/workspace/status")
-def workspace_status(request: Request, session: Session = Depends(get_session)) -> dict:
-    """极轻量工作区同步状态：返回版本号、活跃任务、安全模式与最近一次 Agent 动态。"""
+def workspace_status(
+    request: Request,
+    session: Session = Depends(get_session),
+    timeline_limit: int = Query(default=30, ge=1, le=80),
+    timeline_since: int | None = Query(default=None, ge=0),
+) -> dict:
+    """极轻量工作区同步状态：返回版本号、活跃任务、时间线、安全模式与最近一次 Agent 动态。"""
     active = request.app.state.jobs.active()
     active_job = None
     if active is not None:
+        snap = active.snapshot()
         active_job = {
-            "id": active.id,
-            "kind": active.kind,
-            "status": active.status,
-            "percent": active.percent,
-            "stage": active.stage,
+            "id": snap["id"],
+            "kind": snap["kind"],
+            "status": snap["status"],
+            "percent": snap["percent"],
+            "stage": snap["stage"],
+            "elapsed_s": snap.get("elapsed_s", snap.get("elapsed", 0.0)),
+            "eta_s": snap.get("eta_s"),
+            "rate_label": snap.get("rate_label", ""),
+            "scope_label": snap.get("scope_label", ""),
+            "model": snap.get("model", ""),
+            "context_length": snap.get("context_length"),
+            "cancelable": bool(snap.get("cancelable", True)),
         }
     local_batch = active_local_batch(request.app)
     if active_job is None and local_batch is not None:
@@ -93,6 +132,13 @@ def workspace_status(request: Request, session: Session = Depends(get_session)) 
             "status": local_batch.get("status", "running"),
             "percent": local_batch.get("percent", 0),
             "stage": local_batch.get("stage", ""),
+            "elapsed_s": local_batch.get("elapsed_s", 0.0),
+            "eta_s": local_batch.get("eta_s"),
+            "rate_label": local_batch.get("rate_label", ""),
+            "scope_label": local_batch.get("scope_label", ""),
+            "model": local_batch.get("model", ""),
+            "context_length": local_batch.get("context_length"),
+            "cancelable": bool(local_batch.get("cancelable", True)),
         }
     revs = session.revisions()
     cues = session.review_cues
@@ -154,6 +200,11 @@ def workspace_status(request: Request, session: Session = Depends(get_session)) 
         "active_local_batch": local_batch,
         "active_scope": _active_scope_payload(request, session),
         "agent_activity": dict(session.agent_activity) if session.agent_activity else None,
+        "agent_timeline": session.timeline_snapshot(
+            limit=timeline_limit,
+            since_id=timeline_since,
+        ),
+        "trace_html": _latest_trace_html(request, session),
     }
 
 

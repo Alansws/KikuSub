@@ -294,7 +294,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
                     or bound_session.undo_label()
                     or f"{request.method} {path}"
                 )
-                bound_session.note_activity(source=actor, label=fallback_label)
+                bound_session.note_activity(source=actor, label=fallback_label, path=path)
         if path.startswith(("/api", "/media")):
             noisy = path.endswith("/peaks") or path.startswith("/media/")
             important = (

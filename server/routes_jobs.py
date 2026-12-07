@@ -361,6 +361,7 @@ async def create_job(
                 apply=payload.apply,
                 session_id=session.id,
                 loop=loop,
+                actor=actor,
             )
         elif payload.kind == "compare":
             from core import engines as engine_registry

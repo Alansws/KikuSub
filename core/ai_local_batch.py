@@ -541,6 +541,7 @@ def run_local_polish(
     allow_partial: bool = False,
     on_exchange: Callable[[dict[str, Any]], None] | None = None,
     on_progress: Callable[[int, int, str], None] | None = None,
+    on_metrics: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[dict[str, Any], list[str], dict[str, Any]]:
     """本地短批润色：稀疏 diff 输出 + 支持增量 ``target_indices`` + 可中断保留已完成批次。"""
     if not texts:
@@ -610,6 +611,10 @@ def run_local_polish(
 
     pending_queue: list[list[int]] = [list(idxs) for idxs in index_batches]
     total_planned = len(pending_queue)
+    total_target_items = sum(len(idxs) for idxs in pending_queue)
+    done_items_so_far = 0
+    changed_so_far = 0
+    ctx_effective = load_info.get("context_length") or chosen_ctx
     b_num = 0
 
     while pending_queue:
@@ -621,11 +626,27 @@ def run_local_polish(
         idxs = pending_queue.pop(0)
         b_num += 1
         first_i, last_i = idxs[0], idxs[-1]
+        stage_text = f"本地短批润色第 {b_num}/{max(total_planned, b_num)} 批（#{first_i}–#{last_i}）"
         if on_progress is not None:
             on_progress(
                 min(b_num - 1, total_planned),
                 max(total_planned, b_num),
-                f"本地短批润色第 {b_num}/{max(total_planned, b_num)} 批（#{first_i}–#{last_i}）",
+                stage_text,
+            )
+        if on_metrics is not None:
+            on_metrics(
+                {
+                    "phase": "batch_start",
+                    "done_batches": len(batch_stats),
+                    "total_batches": max(total_planned, b_num),
+                    "current_range": f"#{first_i}–#{last_i}",
+                    "total_items": total_target_items,
+                    "done_items": done_items_so_far,
+                    "changed_so_far": changed_so_far,
+                    "split_recoveries": split_recoveries,
+                    "context_length": ctx_effective,
+                    "stage": stage_text,
+                }
             )
         ctx_before = _context_before_idx(first_i, rolling_before, prev_last)
         user_msg = _build_polish_user_for_indices(orig_map, idxs, ctx_before, b_refs=b_refs)
@@ -693,6 +714,20 @@ def run_local_polish(
                 total_planned += 1
                 split_recoveries += 1
                 b_num -= 1
+                if on_metrics is not None:
+                    on_metrics(
+                        {
+                            "phase": "split_recovery",
+                            "done_batches": len(batch_stats),
+                            "total_batches": max(total_planned, len(batch_stats) + len(pending_queue)),
+                            "current_range": f"#{first_i}–#{last_i}",
+                            "total_items": total_target_items,
+                            "done_items": done_items_so_far,
+                            "changed_so_far": changed_so_far,
+                            "split_recoveries": split_recoveries,
+                            "context_length": ctx_effective,
+                        }
+                    )
                 continue
             # 单条仍失败：润色允许保留原句并记录告警，绝不炸毁前面已完成批次
             if batch_stats or allow_partial:
@@ -707,17 +742,36 @@ def run_local_polish(
         batch_outputs = [got[i]["text"] for i in idxs if got[i]["text"].strip()]
         rolling_before = (ctx_before + batch_outputs)[-ROLLING_CONTEXT_CUES:]
         prev_last = last_i
+        batch_changed = sum(1 for i in idxs if got[i]["text"] != orig_map[i])
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        done_items_so_far += len(idxs)
+        changed_so_far += batch_changed
         batch_stats.append(
             {
                 "batch": b_num,
                 "from": first_i,
                 "to": last_i,
                 "count": len(idxs),
-                "changed": sum(1 for i in idxs if got[i]["text"] != orig_map[i]),
+                "changed": batch_changed,
                 "retries": retries_used,
-                "elapsed_ms": int((time.perf_counter() - t0) * 1000),
+                "elapsed_ms": elapsed_ms,
             }
         )
+        if on_metrics is not None:
+            on_metrics(
+                {
+                    "phase": "batch_done",
+                    "done_batches": len(batch_stats),
+                    "total_batches": max(total_planned, len(batch_stats)),
+                    "current_range": f"#{first_i}–#{last_i}",
+                    "total_items": total_target_items,
+                    "done_items": done_items_so_far,
+                    "changed_so_far": changed_so_far,
+                    "split_recoveries": split_recoveries,
+                    "last_batch_s": round(elapsed_ms / 1000.0, 2),
+                    "context_length": ctx_effective,
+                }
+            )
 
     items = [
         {
@@ -787,6 +841,7 @@ def run_local_translate(
     allow_partial: bool = False,
     on_exchange: Callable[[dict[str, Any]], None] | None = None,
     on_progress: Callable[[int, int, str], None] | None = None,
+    on_metrics: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[dict[str, Any], list[str], dict[str, Any]]:
     """本地短批翻译：紧凑单行输出 + 支持增量 ``target_indices`` + 可中断保留已完成批次。"""
     if not texts:
@@ -874,6 +929,10 @@ def run_local_translate(
 
     pending_queue: list[list[int]] = [list(idxs) for idxs in index_batches]
     total_planned = len(pending_queue)
+    total_target_items = sum(len(idxs) for idxs in pending_queue)
+    done_items_so_far = 0
+    changed_so_far = 0
+    ctx_effective = load_info.get("context_length") or chosen_ctx
     b_num = 0
 
     while pending_queue:
@@ -885,11 +944,27 @@ def run_local_translate(
         idxs = pending_queue.pop(0)
         b_num += 1
         first_i, last_i = idxs[0], idxs[-1]
+        stage_text = f"本地短批翻译第 {b_num}/{max(total_planned, b_num)} 批（#{first_i}–#{last_i}）"
         if on_progress is not None:
             on_progress(
                 min(b_num - 1, total_planned),
                 max(total_planned, b_num),
-                f"本地短批翻译第 {b_num}/{max(total_planned, b_num)} 批（#{first_i}–#{last_i}）",
+                stage_text,
+            )
+        if on_metrics is not None:
+            on_metrics(
+                {
+                    "phase": "batch_start",
+                    "done_batches": len(batch_stats),
+                    "total_batches": max(total_planned, b_num),
+                    "current_range": f"#{first_i}–#{last_i}",
+                    "total_items": total_target_items,
+                    "done_items": done_items_so_far,
+                    "changed_so_far": changed_so_far,
+                    "split_recoveries": split_recoveries,
+                    "context_length": ctx_effective,
+                    "stage": stage_text,
+                }
             )
         ctx_pairs = _pairs_before_idx(first_i, rolling_pairs, prev_last)
         user_msg = _build_translate_user_for_indices(orig_map, idxs, ctx_pairs)
@@ -957,6 +1032,20 @@ def run_local_translate(
                 total_planned += 1
                 split_recoveries += 1
                 b_num -= 1
+                if on_metrics is not None:
+                    on_metrics(
+                        {
+                            "phase": "split_recovery",
+                            "done_batches": len(batch_stats),
+                            "total_batches": max(total_planned, len(batch_stats) + len(pending_queue)),
+                            "current_range": f"#{first_i}–#{last_i}",
+                            "total_items": total_target_items,
+                            "done_items": done_items_so_far,
+                            "changed_so_far": changed_so_far,
+                            "split_recoveries": split_recoveries,
+                            "context_length": ctx_effective,
+                        }
+                    )
                 continue
             if allow_partial and batch_stats:
                 log.warning("本地短批翻译单条 #%d 仍失败，留空待 --only-missing 补译：%s", first_i, last_exc)
@@ -970,6 +1059,10 @@ def run_local_translate(
         new_pairs = [{"src": orig_map[i], "dst": got[i]["text"]} for i in idxs if got[i]["text"].strip()]
         rolling_pairs = (ctx_pairs + new_pairs)[-ROLLING_CONTEXT_CUES:]
         prev_last = last_i
+        batch_translated = sum(1 for i in idxs if got[i]["text"].strip())
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        done_items_so_far += len(idxs)
+        changed_so_far += batch_translated
         batch_stats.append(
             {
                 "batch": b_num,
@@ -977,9 +1070,24 @@ def run_local_translate(
                 "to": last_i,
                 "count": len(idxs),
                 "retries": retries_used,
-                "elapsed_ms": int((time.perf_counter() - t0) * 1000),
+                "elapsed_ms": elapsed_ms,
             }
         )
+        if on_metrics is not None:
+            on_metrics(
+                {
+                    "phase": "batch_done",
+                    "done_batches": len(batch_stats),
+                    "total_batches": max(total_planned, len(batch_stats)),
+                    "current_range": f"#{first_i}–#{last_i}",
+                    "total_items": total_target_items,
+                    "done_items": done_items_so_far,
+                    "changed_so_far": changed_so_far,
+                    "split_recoveries": split_recoveries,
+                    "last_batch_s": round(elapsed_ms / 1000.0, 2),
+                    "context_length": ctx_effective,
+                }
+            )
 
     items = [
         {
@@ -1046,6 +1154,7 @@ def run_local_anomaly_scan(
     allow_partial: bool = False,
     on_exchange: Callable[[dict[str, Any]], None] | None = None,
     on_progress: Callable[[int, int, str], None] | None = None,
+    on_metrics: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
     """本地短批语义异常巡检（敏感模式第 3 层防漏）：仅输出异常条号与分类，零正文。"""
     if not texts:
@@ -1078,17 +1187,35 @@ def run_local_anomaly_scan(
     batch_stats: list[dict[str, Any]] = []
     cancelled = False
 
+    ctx_effective = load_info.get("context_length") or chosen_ctx
+    done_items_so_far = 0
     for batch in batches:
         if cancel is not None and cancel.is_set():
             if allow_partial and batch_stats:
                 cancelled = True
                 break
             raise client.AiCancelled()
+        stage_text = f"本地异常巡检第 {batch.batch_index}/{len(batches)} 批（#{batch.first_i}–#{batch.last_i}）"
         if on_progress is not None:
             on_progress(
                 batch.batch_index - 1,
                 len(batches),
-                f"本地异常巡检第 {batch.batch_index}/{len(batches)} 批（#{batch.first_i}–#{batch.last_i}）",
+                stage_text,
+            )
+        if on_metrics is not None:
+            on_metrics(
+                {
+                    "phase": "batch_start",
+                    "done_batches": len(batch_stats),
+                    "total_batches": len(batches),
+                    "current_range": f"#{batch.first_i}–#{batch.last_i}",
+                    "total_items": len(texts),
+                    "done_items": done_items_so_far,
+                    "changed_so_far": len(anomalies),
+                    "split_recoveries": 0,
+                    "context_length": ctx_effective,
+                    "stage": stage_text,
+                }
             )
         user_msg = _build_anomaly_user(texts, batch, rolling_before)
         t0 = time.perf_counter()
@@ -1134,6 +1261,8 @@ def run_local_anomaly_scan(
         anomalies.extend(found)
         batch_texts = [texts[offset] for offset in range(batch.start, batch.end) if texts[offset].strip()]
         rolling_before = (rolling_before + batch_texts)[-ROLLING_CONTEXT_CUES:]
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        done_items_so_far += batch.end - batch.start
         batch_stats.append(
             {
                 "batch": batch.batch_index,
@@ -1141,9 +1270,24 @@ def run_local_anomaly_scan(
                 "to": batch.last_i,
                 "anomalies": len(found),
                 "retries": retries_used,
-                "elapsed_ms": int((time.perf_counter() - t0) * 1000),
+                "elapsed_ms": elapsed_ms,
             }
         )
+        if on_metrics is not None:
+            on_metrics(
+                {
+                    "phase": "batch_done",
+                    "done_batches": len(batch_stats),
+                    "total_batches": len(batches),
+                    "current_range": f"#{batch.first_i}–#{batch.last_i}",
+                    "total_items": len(texts),
+                    "done_items": done_items_so_far,
+                    "changed_so_far": len(anomalies),
+                    "split_recoveries": 0,
+                    "last_batch_s": round(elapsed_ms / 1000.0, 2),
+                    "context_length": ctx_effective,
+                }
+            )
 
     stats = {
         "context_length": load_info.get("context_length") or chosen_ctx,
@@ -1174,6 +1318,7 @@ def run_local_arbitrate(
     allow_partial: bool = False,
     on_exchange: Callable[[dict[str, Any]], None] | None = None,
     on_progress: Callable[[int, int, str], None] | None = None,
+    on_metrics: Callable[[dict[str, Any]], None] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
     """本地单句/批量归集仲裁：2048 档位优先，逐条复用 ``core/ai_arbitrate.py``。"""
     if not target_indices:
@@ -1214,17 +1359,35 @@ def run_local_arbitrate(
     results: list[dict[str, Any]] = []
     batch_stats: list[dict[str, Any]] = []
     cancelled = False
+    ctx_effective = load_info.get("context_length") or chosen_ctx
+    changed_so_far = 0
     for pos_in_batch, (idx, text_a, _text_b, system, user) in enumerate(prepared, start=1):
         if cancel is not None and cancel.is_set():
             if allow_partial and results:
                 cancelled = True
                 break
             raise client.AiCancelled()
+        stage_text = f"本地仲裁第 {pos_in_batch}/{len(prepared)} 条（#{idx}）"
         if on_progress is not None:
             on_progress(
                 pos_in_batch - 1,
                 len(prepared),
-                f"本地仲裁第 {pos_in_batch}/{len(prepared)} 条（#{idx}）",
+                stage_text,
+            )
+        if on_metrics is not None:
+            on_metrics(
+                {
+                    "phase": "batch_start",
+                    "done_batches": len(results),
+                    "total_batches": len(prepared),
+                    "current_range": f"#{idx}",
+                    "total_items": len(prepared),
+                    "done_items": len(results),
+                    "changed_so_far": changed_so_far,
+                    "split_recoveries": 0,
+                    "context_length": ctx_effective,
+                    "stage": stage_text,
+                }
             )
         t0 = time.perf_counter()
         retries_used = 0
@@ -1271,6 +1434,9 @@ def run_local_arbitrate(
 
         after_text = parsed["text"]
         changed = after_text != text_a
+        if changed:
+            changed_so_far += 1
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
         results.append(
             {
                 "i": idx,
@@ -1286,9 +1452,24 @@ def run_local_arbitrate(
                 "from": idx,
                 "to": idx,
                 "retries": retries_used,
-                "elapsed_ms": int((time.perf_counter() - t0) * 1000),
+                "elapsed_ms": elapsed_ms,
             }
         )
+        if on_metrics is not None:
+            on_metrics(
+                {
+                    "phase": "batch_done",
+                    "done_batches": len(results),
+                    "total_batches": len(prepared),
+                    "current_range": f"#{idx}",
+                    "total_items": len(prepared),
+                    "done_items": len(results),
+                    "changed_so_far": changed_so_far,
+                    "split_recoveries": 0,
+                    "last_batch_s": round(elapsed_ms / 1000.0, 2),
+                    "context_length": ctx_effective,
+                }
+            )
 
     changed_indices = [row["i"] for row in results if row["changed"]]
     stats = {

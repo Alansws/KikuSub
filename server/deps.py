@@ -63,6 +63,11 @@ def note_actor_activity(
     session: Session,
     label: str,
     *,
+    category: str = "",
+    stage: str = "",
+    scope_label: str = "",
+    delta: str = "",
+    replace_key: str = "",
     focus_index: int | None = None,
     focus_time: float | None = None,
 ) -> dict | None:
@@ -76,6 +81,12 @@ def note_actor_activity(
     return session.note_activity(
         source=actor,
         label=effective_label,
+        category=category,
+        stage=stage,
+        scope_label=scope_label,
+        delta=delta,
+        path=request.url.path,
+        replace_key=replace_key,
         focus_index=focus_index,
         focus_time=focus_time,
     )
