@@ -35,7 +35,7 @@ export interface ScopeLike extends SpanLike {
   replace_count: number;
 }
 
-/** `2133.4` → `35:33`；超过一小时 `1:02:03`。与 `core/dual_scope.format_clock` 同口径。 */
+/** `2133.4` → `35:33`；超过一小时用两位小时 `01:02:03`。与 `core/dual_scope.format_clock` 同口径。 */
 export function clockOf(seconds: number): string {
   const total = Math.max(0, Math.floor(Number(seconds) || 0));
   const hours = Math.floor(total / 3600);
@@ -44,7 +44,7 @@ export function clockOf(seconds: number): string {
   const secs = rest % 60;
   const mm = String(minutes).padStart(2, '0');
   const ss = String(secs).padStart(2, '0');
-  return hours ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
+  return hours ? `${String(hours).padStart(2, '0')}:${mm}:${ss}` : `${mm}:${ss}`;
 }
 
 /** 范围在页头那一小段里的名字：`章节三` / `B 所在区间` / `全片`。 */
