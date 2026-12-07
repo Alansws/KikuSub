@@ -80,10 +80,30 @@ def compare_key(text: str, *, ignore_punct: bool = True) -> str:
 
 
 
-def text_similarity(a: str, b: str) -> float:
-    left, right = normalize_text(a), normalize_text(b)
-    if not left and not right:
+def text_similarity(
+    a: str,
+    b: str,
+    *,
+    ignore_punct: bool = True,
+    fold_kana_script: bool = True,
+) -> float:
+    """计算两句字幕的文本相似度。
+
+    默认去标点空白并折叠片/平假名（``シコシコ…`` vs ``しこしこ、しこしこ…`` → ``1.0``），
+    避免把纯假名写法差异误报为 ``0.00`` 低相似度冲突。
+    """
+    raw_left, raw_right = normalize_text(a), normalize_text(b)
+    if not raw_left and not raw_right:
         return 1.0
+    if not raw_left or not raw_right:
+        return 0.0
+    left = compare_key(a, ignore_punct=ignore_punct)
+    right = compare_key(b, ignore_punct=ignore_punct)
+    if fold_kana_script:
+        left = fold_kana(left)
+        right = fold_kana(right)
+    if not left and not right:
+        return 1.0 if (raw_left == raw_right or ignore_punct) else 0.0
     if not left or not right:
         return 0.0
     if left == right:
@@ -213,12 +233,25 @@ def build_review(
 
         cur_a, cur_b = a[i], b[j]
         if _pair_ok(cur_a, cur_b, gap):
-            ratio = text_similarity(cur_a.text, cur_b.text)
-            same = compare_key(cur_a.text, ignore_punct=ignore_punct) == compare_key(
-                cur_b.text, ignore_punct=ignore_punct
+            ratio = text_similarity(
+                cur_a.text,
+                cur_b.text,
+                ignore_punct=ignore_punct,
+                fold_kana_script=True,
             )
+            key_a = compare_key(cur_a.text, ignore_punct=ignore_punct)
+            key_b = compare_key(cur_b.text, ignore_punct=ignore_punct)
+            same = key_a == key_b
             # 文本「真的不一样」，但去掉标点后一致 → 记 punct_only，界面可解释。
             punct_only = same and normalize_text(cur_a.text) != normalize_text(cur_b.text)
+            # 去掉标点后仍因片/平假名写法不同而判 diff，但折叠假名后完全一致 → 记 kana_only，
+            # 保留在 diff 里可供人眼挑写法，但默认不进高危低相似度仲裁池。
+            kana_only = (
+                ignore_punct
+                and not same
+                and bool(key_a)
+                and fold_kana(key_a) == fold_kana(key_b)
+            )
             row = _row(
                 cur_a,
                 cur_b,
@@ -229,6 +262,8 @@ def build_review(
             )
             if punct_only:
                 row["punct_only"] = True
+            if kana_only:
+                row["kana_only"] = True
             rows.append(row)
             i += 1
             j += 1
@@ -269,6 +304,8 @@ def build_review(
         "b_count": len(b),
         # ``ignore_punct`` 滤掉的那部分：界面写「已忽略 N 处仅标点差异」用。
         "punct_only": sum(1 for row in rows if row.get("punct_only")),
+        # 去标点且折叠假名后一致、仅片/平假名写法不同的 diff 行数（不进高危仲裁池）。
+        "kana_only": sum(1 for row in rows if row.get("kana_only")),
         # 徽标只统计文本差异行（Q8）；+ / − 在页内单独展示。
         # 2026-11-21 起 ``diff`` 已排除「仅标点不同」，徽标跟着降。
         "badge": diff,

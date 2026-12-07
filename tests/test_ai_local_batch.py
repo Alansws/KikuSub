@@ -363,3 +363,307 @@ def test_local_batch_blocks_remote_even_with_allow_remote_in_sensitive_mode(batc
         },
     )
     assert res.status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 Step 3.2：仲裁读音防脑补守卫 + 邻句吃句/重复拦截 + Prompt 增强
+# ---------------------------------------------------------------------------
+
+
+def test_arbitrate_rejects_hallucination_when_a_and_b_share_sound(monkeypatch):
+    """#368 现场：A=シコシコシコシコ… B=しこしこ、しこしこ… 模型脑补成 しごいてあげる → 拒收保 A。"""
+    monkeypatch.setattr(
+        ai_client,
+        "_post",
+        lambda u, p, c: (200, _envelope({"text": "しごいてあげる", "note": "脑补"})),
+    )
+    cfg = ai_client.AiConfig(
+        base_url="http://127.0.0.1:1234/v1",
+        model="qwen3-27b",
+        allow_no_key=True,
+    )
+    results, warnings, stats = ai_local_batch.run_local_arbitrate(
+        ["前句", "シコシコシコシコ…", "後句"],
+        [2],
+        cfg,
+        b_refs={2: "しこしこ、しこしこ…"},
+        ensure_context=False,
+    )
+    assert stats["rejected_hallucinations"] == 1
+    assert stats["changed"] == 0
+    assert results[0]["after"] == "シコシコシコシコ…"
+    assert results[0]["changed"] is False
+    assert results[0]["rejected_reason"] == "hallucination"
+    assert any("#2" in w for w in warnings)
+
+
+def test_arbitrate_allows_same_sound_kana_choice_and_blocks_neighbor_dup(monkeypatch):
+    """允许从 A/B 中择一写法（如改平假名），但拦截把 #2 改得与 #1 完全重复（#332+#333 现场）。"""
+    responses = iter(
+        [
+            {"text": "しこしこしこしこ…", "note": "选平假名"},
+            {"text": "私の手まんこで気持ちいいの?", "note": "误复制上句"},
+        ]
+    )
+    monkeypatch.setattr(
+        ai_client,
+        "_post",
+        lambda u, p, c: (200, _envelope(next(responses))),
+    )
+    cfg = ai_client.AiConfig(
+        base_url="http://127.0.0.1:1234/v1",
+        model="qwen3-27b",
+        allow_no_key=True,
+    )
+    texts = [
+        "シコシコシコシコ…",
+        "私の手まんこで気持ちいいの?",
+        "気持ちいいの…",
+    ]
+    results, warnings, stats = ai_local_batch.run_local_arbitrate(
+        texts,
+        [1, 3],
+        cfg,
+        b_refs={1: "しこしこ、しこしこ…", 3: "私の手まんこで気持ちいいの?"},
+        ensure_context=False,
+    )
+    # #1 合法择一写法 → 放行
+    assert results[0]["after"] == "しこしこしこしこ…"
+    assert results[0]["changed"] is True
+    # #3 被改得与 #2 完全一致 → 拦截保留原稿
+    assert results[1]["after"] == "気持ちいいの…"
+    assert results[1]["changed"] is False
+    assert results[1]["rejected_reason"] == "neighbor_dup"
+    assert stats["rejected_hallucinations"] == 0
+    assert stats["rejected_neighbor_dup"] == 1
+    assert stats["changed"] == 1
+    assert any("#3" in w for w in warnings)
+
+
+def test_polish_rejects_swallowing_next_cue_and_keeps_valid_edits(monkeypatch):
+    """#441–442 现场：润色把 #1 改成吞并 #2（見て…ここ…）的句子 → 拒收 #1，合法修改仍放行。"""
+    def fake_post(url, payload, conf):
+        return 200, _envelope(
+            {
+                "edits": [
+                    {"i": 1, "t": "そう…いっぱい見て、ここ…", "n": "误吃下句"},
+                    {"i": 3, "t": "しゅこしゅこ…", "n": "近音拟声"},
+                ]
+            }
+        )
+
+    monkeypatch.setattr(ai_client, "_post", fake_post)
+    cfg = ai_client.AiConfig(
+        base_url="http://127.0.0.1:1234/v1",
+        model="qwen3-27b",
+        allow_no_key=True,
+    )
+    texts = ["そう…いっぱい…", "見て…ここ…", "しかしか…"]
+    proposal, warnings, stats = ai_local_batch.run_local_polish(
+        texts,
+        cfg,
+        b_refs={3: "しゅこしゅこ…"},
+        ensure_context=False,
+    )
+    assert stats["rejected_neighbor_dup"] == 1
+    assert stats["rejected_neighbor_dup_indices"] == [1]
+    assert proposal["items"][0]["after"] == "そう…いっぱい…"
+    assert proposal["items"][1]["after"] == "見て…ここ…"
+    assert proposal["items"][2]["after"] == "しゅこしゅこ…"
+    assert stats["changed"] == 1
+    assert any("#1" in w for w in warnings)
+
+
+def test_polish_and_translate_system_prompts_include_phase3_guidance():
+    polish_sys = ai_local_batch.build_batch_system("polish", lang="ja", dual=True)
+    assert "しゅこしゅこ" in polish_sys
+    assert "不得合并相邻条的文字进同一条" in polish_sys
+
+    trans_sys = ai_local_batch.build_batch_system("translate", dst_lang="zh-Hans")
+    assert "省略号衔接" in trans_sys
+    assert "不要把原文句尾的「…」机械复制成中文句尾「……」" in trans_sys
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 Step 3.3：本地模型局部结构整理（local-llm structure）
+# ---------------------------------------------------------------------------
+
+
+def test_run_local_structure_skips_with_zero_llm_calls_when_clean(monkeypatch):
+    from core.subtitles import SubtitleCue
+
+    called = {"n": 0}
+
+    def fail_post(*args, **kwargs):
+        called["n"] += 1
+        raise AssertionError("零碎片时不该调用本地模型")
+
+    monkeypatch.setattr(ai_client, "_post", fail_post)
+    cfg = ai_client.AiConfig(
+        base_url="http://127.0.0.1:1234/v1",
+        model="qwen3-27b",
+        allow_no_key=True,
+    )
+    cues = [
+        SubtitleCue(0.0, 2.0, "おはよう、元気？"),
+        SubtitleCue(3.0, 5.0, "今日はいい天気だね"),
+    ]
+    res, warnings, stats = ai_local_batch.run_local_structure(
+        cues, cfg, ensure_context=False
+    )
+    assert res["skipped"] is True
+    assert res["reason"] == "no_structure_issues"
+    assert called["n"] == 0
+    assert stats["batch_count"] == 0
+    assert len(res["new_scope_cues"]) == 2
+
+
+def test_run_local_structure_filters_unsafe_ops_and_applies_via_ai_structure(monkeypatch):
+    from core.subtitles import SubtitleCue
+
+    seen_contexts: list[int] = []
+    monkeypatch.setattr(
+        ai_local_model,
+        "status",
+        lambda u, m: {"available": True, "loaded": True, "context_length": 2048},
+    )
+
+    def fake_load(u, m, ctx):
+        seen_contexts.append(ctx)
+        return {"ok": True, "reloaded": True, "model": m, "context_length": ctx}
+
+    monkeypatch.setattr(ai_local_model, "load", fake_load)
+
+    def fake_post(url, payload, conf):
+        # 故意混入被禁用的 insert/retime，验证白名单会安全丢弃
+        return 200, _envelope(
+            {
+                "ops": [
+                    {"op": "merge", "from": 11, "to": 12, "text": "キルスレの音…", "reason": "零间隙碎片"},
+                    {"op": "delete", "i": 14, "reason": "紧邻重复"},
+                    {"op": "insert", "after": 12, "start": 3.0, "end": 3.5, "text": "禁止新增"},
+                    {"op": "retime", "i": 13, "start": 0.0, "end": 1.0},
+                ]
+            }
+        )
+
+    monkeypatch.setattr(ai_client, "_post", fake_post)
+    cfg = ai_client.AiConfig(
+        base_url="http://127.0.0.1:1234/v1",
+        model="qwen3-27b",
+        allow_no_key=True,
+    )
+    cues = [
+        SubtitleCue(0.0, 1.5, "キルスレの"),
+        SubtitleCue(1.5, 2.2, "音…"),
+        SubtitleCue(4.0, 6.0, "気持ちいい…"),
+        SubtitleCue(6.2, 7.5, "気持ちいい…"),
+    ]
+    res, warnings, stats = ai_local_batch.run_local_structure(
+        cues, cfg, cue_span=(11, 14), ensure_context=True
+    )
+    # 默认至少切到 4096 档位
+    assert seen_contexts == [4096]
+    assert stats["context_length"] == 4096
+    assert stats["dropped_unsafe_ops"] == 2
+    assert stats["ops_count"] == 2
+    assert stats["op_counts"] == {"merge": 1, "delete": 1, "replace_text": 0}
+    assert [c.text for c in res["new_scope_cues"]] == ["キルスレの音…", "気持ちいい…"]
+    assert res["new_scope_cues"][0].start == 0.0 and res["new_scope_cues"][0].end == 2.2
+
+
+def test_local_batch_structure_route_zero_leak_single_undo_and_preserves_other_chapter_tr(
+    tmp_path: Path, monkeypatch
+):
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text(
+        json.dumps(
+            {
+                "ai_arbitrate_base_url": "http://127.0.0.1:1234/v1",
+                "ai_arbitrate_model": "qwen3-27b",
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        ai_local_model,
+        "status",
+        lambda u, m: {"available": True, "loaded": True, "context_length": 4096},
+    )
+    app = create_app(
+        ServerConfig(token=TOKEN, output_dir=tmp_path, settings_path=settings_file)
+    )
+    client = TestClient(app)
+    media = tmp_path / "ep.mp4"
+    media.write_bytes(b"v")
+    mid = client.post("/api/media", headers=AUTH, json={"path": str(media)}).json()["id"]
+    client.post("/api/session/bind", headers=AUTH, json={"media_id": mid})
+    orig_cues = [
+        {"start": 0.0, "end": 2.0, "text": "CH1_SECRET_LINE"},
+        {"start": 10.0, "end": 11.5, "text": "CH2_SECRET_の"},
+        {"start": 11.5, "end": 12.2, "text": "音"},
+        {"start": 15.0, "end": 15.08, "text": "CH2_SLIVER_SECRET"},
+    ]
+    client.post("/api/cues", headers=AUTH, json={"cues": orig_cues})
+    # 给第 1 条（第一章）挂上译文，第二章（#2–#4）留空：第二章结构合并不能破坏第一章译文
+    session = next(iter(app.state.sessions._sessions.values()))
+    from server.sessions import TranslationTrack
+
+    session.translations["zh-Hans"] = TranslationTrack(
+        lang="zh-Hans",
+        texts=["第一章译文", "", "", ""],
+        base=["CH1_SECRET_LINE", "CH2_SECRET_の", "音", "CH2_SLIVER_SECRET"],
+    )
+    client.post("/api/session/mode", headers=AUTH, json={"mode": "sensitive", "remember": False})
+
+    monkeypatch.setattr(
+        ai_client,
+        "_post",
+        lambda u, p, c: (
+            200,
+            _envelope(
+                {
+                    "ops": [
+                        {"op": "merge", "from": 2, "to": 3, "text": "MERGED_SECRET_TEXT", "reason": "零间隙"},
+                        {"op": "delete", "i": 4, "reason": "超短碎片"},
+                    ]
+                }
+            ),
+        ),
+    )
+
+    res = client.post(
+        "/api/ai/local-batch",
+        headers=AUTH,
+        json={
+            "kind": "structure",
+            "from_index": 2,
+            "to_index": 4,
+            "context": 4096,
+            "auto_apply": True,
+        },
+    )
+    assert res.status_code == 200, res.text
+    for secret in ("CH1_SECRET", "CH2_SECRET", "CH2_SLIVER", "MERGED_SECRET"):
+        assert secret not in res.text
+    data = res.json()
+    assert data["sensitive"] is True
+    assert data["redacted"] is True
+    assert data["applied"] is True
+    assert data["input_count"] == 3
+    assert data["output_count"] == 1
+    assert data["total_cues_after"] == 2
+    assert Path(data["trace_html"]).exists()
+
+    # 第一章原句与译文完好保留，第二章 3 条合并/清理为 1 条
+    cues_now = client.get("/api/cues", headers=AUTH).json()["cues"]
+    assert [c["text"] for c in cues_now] == ["CH1_SECRET_LINE", "MERGED_SECRET_TEXT"]
+    tr_now = client.get("/api/translations", headers=AUTH).json()["items"][0]
+    assert tr_now["texts"][0] == "第一章译文"
+    assert len(tr_now["texts"]) == 2
+
+    # 一步 undo 完整撤回
+    undo_res = client.post("/api/cues/undo", headers=AUTH)
+    assert undo_res.status_code == 200
+    cues_restored = client.get("/api/cues", headers=AUTH).json()["cues"]
+    assert [c["text"] for c in cues_restored] == [c["text"] for c in orig_cues]

@@ -175,3 +175,16 @@ def test_hint_is_capped_in_prompt():
     )
     assert "あ" * (arb.MAX_HINT_CHARS + 1) not in user
     assert "あ" * arb.MAX_HINT_CHARS in user
+
+
+def test_dual_prompt_includes_same_sound_no_hallucination_guard():
+    system, _ = arb.build_prompt(
+        lang="ja",
+        text_a="シコシコシコシコ…",
+        text_b="しこしこ、しこしこ…",
+        before=["このまま続けて"],
+        after=["気持ちいい"],
+    )
+    assert "读音基本一致" in system
+    assert "严禁脱离 A/B 原读音改写成其他词句" in system
+    assert "不得凭前文惯性编造" in system

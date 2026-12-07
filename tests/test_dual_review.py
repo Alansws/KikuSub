@@ -180,3 +180,44 @@ def test_ignore_punct_keeps_counts_invariant():
     assert stats["b_count"] == stats["paired"] + stats["only_b"]
     assert stats["punct_only"] == 2
     assert stats["diff"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Phase 3 Step 3.1：片/平假名归一化与 kana_only 标记（根治 #368 假 0.00 冲突）
+# ---------------------------------------------------------------------------
+
+
+def test_fold_kana_and_text_similarity_katakana_vs_hiragana():
+    """#368 现场：シコシコシコシコ… vs しこしこ、しこしこ… 相似度应恢复为 1.00。"""
+    from core.dual_review import fold_kana
+
+    assert fold_kana("シコシコ、アーッ") == "しこしこ、あーっ"
+    assert text_similarity("シコシコシコシコ…", "しこしこ、しこしこ…") == 1.0
+    # 显式关闭假名折叠时回到字面比对
+    assert text_similarity("シコシコ", "しこしこ", fold_kana_script=False) == 0.0
+
+
+def test_build_review_marks_kana_only_and_keeps_ratio_high():
+    a = [
+        C(0.0, 2.0, "シコシコシコシコ…"),
+        C(2.5, 4.0, "今日は雨だ"),
+    ]
+    b = [
+        C(0.0, 2.0, "しこしこ、しこしこ…"),
+        C(2.5, 4.0, "今日は飴だ"),
+    ]
+    review = build_review(a, b)
+    row_368, row_real = review["rows"]
+    assert row_368["kind"] == "diff"
+    assert row_368["ratio"] == 1.0
+    assert row_368["kana_only"] is True
+    assert row_real["kind"] == "diff"
+    assert "kana_only" not in row_real
+    assert review["stats"]["kana_only"] == 1
+    assert review["stats"]["a_count"] == review["stats"]["paired"] + review["stats"]["only_a"]
+    assert review["stats"]["b_count"] == review["stats"]["paired"] + review["stats"]["only_b"]
+
+    # ignore_punct=False 严格比对时不打 kana_only
+    strict = build_review(a[:1], b[:1], ignore_punct=False)
+    assert "kana_only" not in strict["rows"][0]
+    assert strict["stats"]["kana_only"] == 0

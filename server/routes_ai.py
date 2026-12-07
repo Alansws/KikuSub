@@ -31,6 +31,7 @@ from core import ai_local_batch
 from core import ai_local_model
 from core import ai_polish
 from core import ai_proposal as proposals
+from core import ai_structure
 from core import ai_trace
 from core import ai_translate
 from core import ai_translate_cue
@@ -117,6 +118,7 @@ class LocalBatchRequest(BaseModel):
     only_missing: bool = False
     only_stale: bool = False
     from_anomalies: bool = False
+    scan_all: bool = False
     batch_size: int = ai_local_batch.DEFAULT_BATCH_SIZE
     context: int | None = None
     dual: bool = False
@@ -754,16 +756,30 @@ def local_vision_check(
 
 
 def _aligned_b_refs(cues: list[SubtitleCue], alt_cues: list[SubtitleCue] | None) -> dict[int, str]:
-    """把第二版 B 按时间重叠映射到 A 的 1 基条号，供本地短批参考。"""
+    """把第二版 B 按时间重叠映射到 A 的 1 基条号，供本地短批参考。
+
+    只采纳与当前 A 重叠覆盖率 >= 0.25 或 B 轨中点落入 A 轨区间的条目，
+    杜绝上一句 B 轨擦边 0.1–0.2s 渗入下一句仲裁。
+    """
     if not cues or not alt_cues:
         return {}
     out: dict[int, str] = {}
     for idx, cue in enumerate(cues, start=1):
-        hits = [
-            b.text.strip()
-            for b in alt_cues
-            if b.end > cue.start + 0.05 and b.start < cue.end - 0.05 and b.text.strip()
-        ]
+        cue_dur = max(0.001, float(cue.end) - float(cue.start))
+        hits: list[str] = []
+        for b in alt_cues:
+            text = b.text.strip()
+            if not text:
+                continue
+            overlap = min(float(cue.end), float(b.end)) - max(float(cue.start), float(b.start))
+            if overlap <= 0.0:
+                continue
+            b_dur = max(0.001, float(b.end) - float(b.start))
+            coverage = overlap / max(0.001, min(cue_dur, b_dur))
+            b_mid = 0.5 * (float(b.start) + float(b.end))
+            mid_in_a = float(cue.start) <= b_mid <= float(cue.end)
+            if coverage >= 0.25 or mid_in_a:
+                hits.append(text)
         if hits:
             out[idx] = " ".join(hits)
     return out
@@ -979,8 +995,12 @@ def local_batch_run(
         scope_display = f"{raw_scope_label} ({range_tag})"
     else:
         scope_display = raw_scope_label or range_tag
-    batch_stage_name = "translate" if kind == "translate" else ("scan" if kind == "anomaly_scan" else "polish")
-    unit_label = "条" if kind == "arbitrate" else "批"
+    batch_stage_name = (
+        "translate"
+        if kind == "translate"
+        else ("scan" if kind == "anomaly_scan" else ("structure" if kind == "structure" else "polish"))
+    )
+    unit_label = "条" if kind == "arbitrate" else ("窗" if kind == "structure" else "批")
     recent_durations: deque[float] = deque(maxlen=6)
 
     batch_state["cancel"] = cancel_ev
@@ -1104,6 +1124,8 @@ def local_batch_run(
             "completed_batches": result.get("completed_batches", result.get("batch_count", 0)),
             "total_items": result.get("total_items", 0),
             "changed": result.get("changed", 0),
+            "rejected_hallucinations": result.get("rejected_hallucinations", 0),
+            "rejected_neighbor_dup": result.get("rejected_neighbor_dup", 0),
             "applied": bool(result.get("applied")),
             "cancelled": bool(result.get("cancelled")),
             "skipped": bool(result.get("skipped")),
@@ -1232,6 +1254,11 @@ def _execute_local_batch(
                 "changed": row["changed"],
                 "char_count_before": len(row["before"]),
                 "char_count_after": len(row["after"]),
+                **(
+                    {"rejected_reason": row["rejected_reason"]}
+                    if row.get("rejected_reason")
+                    else {}
+                ),
             }
             if is_sensitive
             else row
@@ -1257,6 +1284,7 @@ def _execute_local_batch(
     cue_span = None if (first, last) == (1, total) else (first, last)
     scope_texts = all_texts[first - 1 : last]
     prior_context = all_texts[max(0, first - 1 - ai_local_batch.ROLLING_CONTEXT_CUES) : first - 1]
+    following_context = all_texts[last : last + 1]
 
     if kind == "anomaly_scan":
         try:
@@ -1317,6 +1345,160 @@ def _execute_local_batch(
             "total_anomalies": len(anomalies),
             "anomaly_indices": anomaly_indices,
             "anomalies": anomalies,
+            "warnings": warnings,
+            "trace_html": str(recorder.html_path),
+            **stats,
+            "elapsed_ms": int((time.perf_counter() - started) * 1000),
+        }
+
+    if kind == "structure":
+        scope_cues = cues[first - 1 : last]
+        # 只把「本范围内已有非空译文」的语种纳入译文条数保护；其它章节的译文由 replace_range 自动平移保留
+        scope_translation_langs = [
+            lang_key
+            for lang_key, track in session.translations.items()
+            if any(
+                str(track.texts[pos] or "").strip()
+                for pos in range(first - 1, min(last, len(track.texts)))
+            )
+        ]
+        if payload.force_overwrite:
+            scope_translation_langs = []
+        try:
+            struct_res, warnings, stats = ai_local_batch.run_local_structure(
+                scope_cues,
+                config,
+                lang=(payload.lang or "ja").strip(),
+                batch_size=payload.batch_size,
+                context=payload.context,
+                cue_span=cue_span,
+                prior_context=prior_context,
+                following_context=following_context,
+                scan_all=bool(payload.scan_all),
+                translation_langs=scope_translation_langs,
+                cancel=cancel_ev,
+                allow_partial=allow_partial,
+                on_exchange=trace_hook,
+                on_progress=on_progress,
+                on_metrics=on_metrics,
+            )
+        except ai_client.AiCancelled:
+            return {
+                "kind": "structure",
+                "sensitive": is_sensitive,
+                "redacted": is_sensitive,
+                "model": config.model,
+                "range": {"from": first, "to": last},
+                "scope": resolved_scope,
+                "applied": False,
+                "cancelled": True,
+                "completed_batches": 0,
+                "batch_count": 0,
+                "total_items": 0,
+                "changed": 0,
+                "ops_count": 0,
+                "ops": [],
+                "warnings": ["本地结构整理已取消"],
+                "trace_html": str(recorder.html_path),
+                "elapsed_ms": int((time.perf_counter() - started) * 1000),
+            }
+        except ai_client.AiError as exc:
+            raise HTTPException(status_code=502, detail=exc.message) from exc
+
+        if struct_res.get("skipped"):
+            return {
+                "kind": "structure",
+                "sensitive": is_sensitive,
+                "redacted": is_sensitive,
+                "model": config.model,
+                "range": {"from": first, "to": last},
+                "scope": resolved_scope,
+                "skipped": True,
+                "reason": struct_res.get("reason") or "no_structure_issues",
+                "applied": False,
+                "input_count": len(scope_cues),
+                "output_count": len(scope_cues),
+                "ops": [],
+                "heuristics": struct_res.get("heuristics"),
+                "warnings": warnings,
+                "trace_html": str(recorder.html_path),
+                **stats,
+                "elapsed_ms": int((time.perf_counter() - started) * 1000),
+            }
+
+        global_ops = list(struct_res.get("global_ops") or [])
+        new_scope_cues = list(struct_res.get("new_scope_cues") or scope_cues)
+        proposal_path_str: str | None = None
+        if payload.save_proposal and global_ops and not payload.auto_apply:
+            dest = ai_structure.structure_path(
+                _output_dir(request), _media_stem(request, session) or "subtitles"
+            )
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            prop_data = ai_structure.build_proposal(cues, global_ops, revision=uuid.uuid4().hex)
+            write_text_atomic(dest, ai_structure.dump_proposal(prop_data))
+            proposal_path_str = str(dest)
+            session.bump()
+
+        applied = False
+        applied_info: dict | None = None
+        if payload.auto_apply and global_ops:
+            cancel_tag = "，已中断保留" if stats.get("cancelled") else ""
+            apply_label = (
+                payload.checkpoint_label.strip()[:120]
+                if (payload.checkpoint_label or "").strip()
+                else f"本地结构整理（第 {first}–{last} 条，{len(global_ops)} 项{cancel_tag}）"
+            )
+            applied_info = session.replace_range(
+                first,
+                last,
+                new_scope_cues,
+                label=apply_label,
+            )
+            applied = bool(applied_info.get("changed"))
+            if applied:
+                note_actor_activity(
+                    request,
+                    session,
+                    apply_label,
+                    category="local_llm",
+                    stage="structure",
+                    delta=f"{len(scope_cues)}→{len(new_scope_cues)} 条",
+                    replace_key=replace_key,
+                    focus_index=first - 1,
+                    focus_time=cues[first - 1].start,
+                )
+
+        raw_summaries = list(struct_res.get("op_summaries") or [])
+        out_ops = [
+            {
+                "id": item["id"],
+                "op": item["op"],
+                "index_label": item["index_label"],
+                "from_index": item["from_index"],
+                "to_index": item["to_index"],
+                "i": item["i"],
+                "char_count_before": item["char_count_before"],
+                "char_count_after": item["char_count_after"],
+            }
+            if is_sensitive
+            else item
+            for item in raw_summaries
+        ]
+        return {
+            "kind": "structure",
+            "sensitive": is_sensitive,
+            "redacted": is_sensitive,
+            "model": config.model,
+            "range": {"from": first, "to": last},
+            "scope": resolved_scope,
+            "proposal_path": proposal_path_str,
+            "applied": applied,
+            "input_count": len(scope_cues),
+            "output_count": len(new_scope_cues),
+            "total_cues_after": len(session.review_cues),
+            "shifted_translations": (applied_info or {}).get("shifted_translations", []),
+            "ops": out_ops,
+            "heuristics": struct_res.get("heuristics"),
             "warnings": warnings,
             "trace_html": str(recorder.html_path),
             **stats,
@@ -1393,6 +1575,7 @@ def _execute_local_batch(
                 cue_span=cue_span,
                 target_indices=polish_targets,
                 prior_context=prior_context,
+                following_context=following_context,
                 glossary=glossary_entries,
                 b_refs=b_refs if payload.dual else None,
                 texts_b=texts_b,

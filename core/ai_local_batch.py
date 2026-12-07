@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
@@ -26,11 +27,20 @@ from . import ai_client as client
 from . import ai_local_model as local_model
 from . import ai_polish
 from . import ai_proposal as proposals
+from . import ai_structure
 from . import ai_translate
+from . import dual_review
+from . import structure_heuristics
+from .subtitles import SubtitleCue
 
 log = logging.getLogger(__name__)
 
-BATCH_KINDS = ("arbitrate", "polish", "translate", "anomaly_scan")
+BATCH_KINDS = ("arbitrate", "polish", "translate", "anomaly_scan", "structure")
+SAFE_LOCAL_STRUCTURE_OPS = ("merge", "delete", "replace_text")
+DEFAULT_STRUCTURE_BATCH_SIZE = 18
+STRUCTURE_CONTEXT_CUES = 2
+MAX_LOCAL_MERGE_SPAN = 4
+MAX_LOCAL_MERGE_DUR_S = 6.5
 DEFAULT_BATCH_SIZE = 12
 MIN_BATCH_SIZE = 1
 MAX_BATCH_SIZE = 40
@@ -50,7 +60,8 @@ ANOMALY_SEVERITIES = ("high", "medium", "low")
 _LOCAL_POLISH_SYSTEM_JA = """你是日语影视字幕校对员。请仔细逐条核对输入 items 中的 ASR 识别文本，修正以下明显错误：
 1. 同音/近音错词、不通顺的汉字误拆、假名粘连或口语音变误拼（如把实词听成无意义汉字、把「精子/我慢汁/四階」听成「せーし/ガモン汁/4回」等）；
 2. 助词、动词活用、专有名词与标点明显错误；
-3. 结合 context_before 判断语境连贯性，不要把明显不通顺的乱词草率放过。
+3. 结合 context_before 判断语境连贯性，不要把明显不通顺的乱词草率放过；
+4. 若主稿出现无义重复假名且双源参考 b 或前文动词明确指向近音拟声词（如 b 为「しゅこしゅこ」、主稿误为「しかしか」），可按语境修正；但不得合并相邻条的文字进同一条，也不得把紧邻条目的词重复抄进当前条。
 严禁改写口语风格、增删或合并拆分条目、翻译或加解释；本来就准确通顺的条目不要输出。
 context_before 仅供理解语境，不要输出 context_before。
 只输出**确实需要修改**的条目；若本批全部准确则返回 {"edits":[]}。
@@ -68,6 +79,8 @@ _LOCAL_TRANSLATE_SYSTEM = """你是日语影视字幕翻译员。把 items 中�
 要求：
 - 严格 1:1 对应，条数与序号 i 必须和输入完全一致，绝不合并或拆条；
 - 译文自然口语化，结合 context_before 准确还原日语日常与亲密语境词汇（避免机械直译），人名与术语遵守固定词表；
+- 相邻以省略号衔接的短句须结合上下文按完整句意连贯翻译（不要孤立直译单条）；
+- 中文字幕简洁自然，不要把原文句尾的「…」机械复制成中文句尾「……」。
 - context_before 仅供衔接上下文，不要输出 context_before；
 - 不加解释、不加括号注释、不要输出 note。
 输出要求：单行紧凑 JSON，不要换行缩进。
@@ -102,6 +115,110 @@ _STRICT_ANOMALY_HINT = (
     '{"anomalies":[{"i":1,"kind":"garbled","severity":"medium"}]} '
     "或 {\"anomalies\":[]}，严禁包含台词正文或 markdown 代码块。"
 )
+
+_LOCAL_STRUCTURE_SYSTEM_JA = """你是日语影视字幕的结构整理员。你会收到一小段连续字幕 items（附带只读的 context_before / context_after 与规则检出的可疑条号 suspects）。
+你的任务是只修复明显的结构碎裂或冗余问题：
+1. merge：合并被硬切碎的零间隙相邻条（如悬空助词「…の|音…」、悬空副词「もっと|パンパンに…」、极短残片）；合并后语义连贯且不超过约 24 字；
+2. delete：删除紧邻的完全重复条、尾缀漂移重复条或无意义的超短碎片（<0.25s）；
+3. replace_text：把上一条句末标点后错挂的 1–2 个孤字移到下一条开头（需分别对这两条输出 replace_text 调整边界字）。
+
+硬性限制：
+- 只允许输出 merge / delete / replace_text 三类操作，严禁输出 insert / retime / split；
+- 只能修改 items 中的条号，严禁修改 context_before 或 context_after；
+- 所有条号 i / from / to 必须是输入中的原始全局条号，不要重算下标，且同一条不得被多个操作同时命中；
+- 没有明显结构问题时返回 {"ops":[]}，切勿为了普通润色改写正常字幕。
+输出要求：单行紧凑 JSON，不要换行缩进，不要 markdown 代码块。
+格式：{"ops":[{"op":"merge","from":12,"to":13,"text":"合并后文本","reason":"零间隙碎切"},{"op":"delete","i":15,"reason":"紧邻重复"},{"op":"replace_text","i":18,"after":"修正后文本","reason":"孤尾回迁"}]}"""
+
+_STRICT_STRUCTURE_HINT = (
+    "\n\n上一次输出不符合格式要求。只返回严格合法的单行紧凑 JSON："
+    '{"ops":[...]} 或 {"ops":[]}，只允许 merge / delete / replace_text 三类操作，'
+    "不要解释，不要 markdown 代码块。"
+)
+
+
+ARBITRATE_SAME_SOUND_SIM = 0.75
+ARBITRATE_HALLUCINATION_MAX_SIM = 0.35
+_GUARD_EXTRA_PUNCT_RE = re.compile(r"[\s\-~〜～'\"`.,]+")
+
+
+def _guard_key(text: str) -> str:
+    """防毁稿守卫用的归一化键：去标点空白 + 片假名折平假名。"""
+    return _GUARD_EXTRA_PUNCT_RE.sub(
+        "",
+        dual_review.fold_kana(dual_review.compare_key(text, ignore_punct=True)),
+    )
+
+
+def is_arbitrate_hallucination(text_a: str, text_b: str, after: str) -> bool:
+    """判定仲裁输出是否属于「A/B 读音一致但模型越权脑补改写成无关词句」（根治 #368）。"""
+    if not str(text_a or "").strip() or not str(text_b or "").strip():
+        return False
+    key_a, key_b = _guard_key(text_a), _guard_key(text_b)
+    if not key_a or not key_b:
+        return False
+    sim_ab = dual_review.text_similarity(
+        text_a, text_b, ignore_punct=True, fold_kana_script=True
+    )
+    if sim_ab < ARBITRATE_SAME_SOUND_SIM:
+        return False
+    sim_a = dual_review.text_similarity(
+        after, text_a, ignore_punct=True, fold_kana_script=True
+    )
+    sim_b = dual_review.text_similarity(
+        after, text_b, ignore_punct=True, fold_kana_script=True
+    )
+    return (
+        sim_a < ARBITRATE_HALLUCINATION_MAX_SIM
+        and sim_b < ARBITRATE_HALLUCINATION_MAX_SIM
+    )
+
+
+def is_neighbor_dup_or_swallow(
+    before: str,
+    after: str,
+    prev_text: str = "",
+    next_text: str = "",
+) -> bool:
+    """判定润色/仲裁修改是否造成与邻句完全重复或吞并邻句文本（根治 #441–442 / #444–445 / #333）。"""
+    bk = _guard_key(before)
+    ak = _guard_key(after)
+    if not ak or ak == bk:
+        return False
+    pk = _guard_key(prev_text) if prev_text else ""
+    nk = _guard_key(next_text) if next_text else ""
+
+    if pk and ak == pk and bk != pk:
+        return True
+    if nk and ak == nk and bk != nk:
+        return True
+
+    if nk:
+        if (
+            len(nk) >= 3
+            and nk in ak
+            and nk not in bk
+            and (len(ak) >= len(bk) + 2 or (ak.endswith(nk) and len(ak) > len(bk)))
+        ):
+            return True
+        if (
+            len(nk) == 2
+            and ak.endswith(nk)
+            and nk not in bk
+            and len(ak) >= len(bk) + len(nk)
+        ):
+            return True
+
+    if pk:
+        if (
+            len(pk) >= 3
+            and ak.startswith(pk)
+            and pk not in bk
+            and len(ak) >= len(bk) + 2
+        ):
+            return True
+
+    return False
 
 
 @dataclass(frozen=True)
@@ -253,6 +370,8 @@ def build_batch_system(
         base = _LOCAL_TRANSLATE_SYSTEM.replace("__LANG__", ai_translate.lang_name(dst_lang))
     elif k == "anomaly_scan":
         base = _LOCAL_ANOMALY_SYSTEM
+    elif k == "structure":
+        base = _LOCAL_STRUCTURE_SYSTEM_JA
     else:
         return ""
     return base + format_fixed_glossary(glossary, kind=k)
@@ -532,6 +651,7 @@ def run_local_polish(
     cue_span: tuple[int, int] | None = None,
     target_indices: list[int] | None = None,
     prior_context: list[str] | None = None,
+    following_context: list[str] | None = None,
     glossary: list[dict] | None = None,
     b_refs: dict[int, str] | None = None,
     texts_b: list[str] | None = None,
@@ -773,6 +893,47 @@ def run_local_polish(
                 }
             )
 
+    # 防吃句/邻句重复守卫：修改前不重复、修改后反而与邻句完全一致或吞并后一句时拒收
+    seed_after = [t for t in (following_context or []) if t]
+    rejected_neighbor_dup = 0
+    rejected_neighbor_dup_indices: list[int] = []
+    accepted_texts: dict[int, str] = {}
+    for idx_offset in range(len(texts)):
+        gi = base_i + idx_offset
+        if gi not in merged:
+            accepted_texts[gi] = orig_map[gi]
+            continue
+        before_t = orig_map[gi]
+        cand_t = merged[gi]["text"]
+        if cand_t == before_t:
+            accepted_texts[gi] = before_t
+            continue
+        if (gi - 1) in orig_map:
+            prev_orig = orig_map[gi - 1]
+            prev_curr = accepted_texts.get(gi - 1, prev_orig)
+        elif gi == base_i and seed_before:
+            prev_orig = prev_curr = seed_before[-1]
+        else:
+            prev_orig = prev_curr = ""
+        if (gi + 1) in orig_map:
+            next_orig = orig_map[gi + 1]
+            next_curr = merged[gi + 1]["text"] if (gi + 1) in merged else next_orig
+        elif gi == base_i + len(texts) - 1 and seed_after:
+            next_orig = next_curr = seed_after[0]
+        else:
+            next_orig = next_curr = ""
+        if is_neighbor_dup_or_swallow(before_t, cand_t, prev_curr, next_orig) or (
+            (prev_orig != prev_curr or next_curr != next_orig)
+            and is_neighbor_dup_or_swallow(before_t, cand_t, prev_orig, next_curr)
+        ):
+            merged[gi] = {"text": before_t, "note": ""}
+            accepted_texts[gi] = before_t
+            rejected_neighbor_dup += 1
+            rejected_neighbor_dup_indices.append(gi)
+            extra_warnings.append(f"#{gi} 润色输出与邻句重复或吞并邻句，已拒收并保留原稿")
+        else:
+            accepted_texts[gi] = cand_t
+
     items = [
         {
             "i": base_i + idx,
@@ -817,6 +978,8 @@ def run_local_polish(
         "scope_items": len(texts),
         "changed": len(changed_indices),
         "changed_indices": changed_indices,
+        "rejected_neighbor_dup": rejected_neighbor_dup,
+        "rejected_neighbor_dup_indices": rejected_neighbor_dup_indices,
         "batch_stats": batch_stats,
     }
     return proposal, [*check.warnings, *extra_warnings], stats
@@ -1358,6 +1521,10 @@ def run_local_arbitrate(
 
     results: list[dict[str, Any]] = []
     batch_stats: list[dict[str, Any]] = []
+    guard_warnings: list[str] = []
+    working_texts = list(all_texts)
+    rejected_hallucinations = 0
+    rejected_neighbor_dup = 0
     cancelled = False
     ctx_effective = load_info.get("context_length") or chosen_ctx
     changed_so_far = 0
@@ -1433,19 +1600,44 @@ def run_local_arbitrate(
             raise client.AiError(f"第 #{idx} 条仲裁输出不合法：{exc}") from exc
 
         after_text = parsed["text"]
+        note_text = parsed["note"]
+        rejected_reason = ""
+        pos = idx - 1
+        if after_text != text_a:
+            if is_arbitrate_hallucination(text_a, _text_b, after_text):
+                after_text = text_a
+                note_text = ""
+                rejected_hallucinations += 1
+                rejected_reason = "hallucination"
+                guard_warnings.append(f"#{idx} 仲裁输出偏离 A/B 共同读音，已拒收并保留原稿")
+            else:
+                prev_orig = all_texts[pos - 1] if pos > 0 else ""
+                prev_curr = working_texts[pos - 1] if pos > 0 else ""
+                next_orig = all_texts[pos + 1] if pos + 1 < total else ""
+                if is_neighbor_dup_or_swallow(text_a, after_text, prev_curr, next_orig) or (
+                    prev_orig != prev_curr
+                    and is_neighbor_dup_or_swallow(text_a, after_text, prev_orig, next_orig)
+                ):
+                    after_text = text_a
+                    note_text = ""
+                    rejected_neighbor_dup += 1
+                    rejected_reason = "neighbor_dup"
+                    guard_warnings.append(f"#{idx} 仲裁输出与邻句重复或吞并邻句，已拒收并保留原稿")
+        working_texts[pos] = after_text
         changed = after_text != text_a
         if changed:
             changed_so_far += 1
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
-        results.append(
-            {
-                "i": idx,
-                "before": text_a,
-                "after": after_text,
-                "changed": changed,
-                "note": parsed["note"],
-            }
-        )
+        row_result: dict[str, Any] = {
+            "i": idx,
+            "before": text_a,
+            "after": after_text,
+            "changed": changed,
+            "note": note_text,
+        }
+        if rejected_reason:
+            row_result["rejected_reason"] = rejected_reason
+        results.append(row_result)
         batch_stats.append(
             {
                 "batch": pos_in_batch,
@@ -1483,6 +1675,459 @@ def run_local_arbitrate(
         "total_items": len(results),
         "changed": len(changed_indices),
         "changed_indices": changed_indices,
+        "rejected_hallucinations": rejected_hallucinations,
+        "rejected_neighbor_dup": rejected_neighbor_dup,
         "batch_stats": batch_stats,
     }
-    return results, [], stats
+    return results, guard_warnings, stats
+
+
+def _build_structure_user(
+    cues_by_i: dict[int, SubtitleCue],
+    w_from: int,
+    w_to: int,
+    context_before: list[str],
+    context_after: list[str],
+    suspects: list[int],
+) -> str:
+    items_payload: list[dict[str, Any]] = []
+    prev_end: float | None = None
+    for gi in range(w_from, w_to + 1):
+        cue = cues_by_i[gi]
+        gap_prev = round(max(0.0, float(cue.start) - prev_end), 3) if prev_end is not None else None
+        items_payload.append(
+            {
+                "i": gi,
+                "s": round(float(cue.start), 3),
+                "e": round(float(cue.end), 3),
+                "dur": round(max(0.0, float(cue.end) - float(cue.start)), 3),
+                "gap_prev": gap_prev,
+                "text": cue.text,
+            }
+        )
+        prev_end = float(cue.end)
+    payload: dict[str, Any] = {
+        "context_before": context_before[-STRUCTURE_CONTEXT_CUES:],
+        "items": items_payload,
+        "context_after": context_after[:STRUCTURE_CONTEXT_CUES],
+        "suspects": [i for i in suspects if w_from <= i <= w_to],
+    }
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def _parse_local_structure_ops(
+    data: dict[str, Any],
+    cues_by_i: dict[int, SubtitleCue],
+    w_from: int,
+    w_to: int,
+    *,
+    batch_index: int = 1,
+) -> tuple[list[dict[str, Any]], int]:
+    """严格白名单解析本地结构整理 ops：仅放行窗口内的安全 merge / delete / replace_text。"""
+    raw_ops = data.get("ops")
+    if not isinstance(raw_ops, list):
+        raise client.AiError(f"第 {batch_index} 批：模型没有返回 ops 数组")
+    accepted: list[dict[str, Any]] = []
+    dropped = 0
+    for item in raw_ops:
+        if not isinstance(item, dict):
+            dropped += 1
+            continue
+        op = str(item.get("op") or "").strip().lower()
+        if op not in SAFE_LOCAL_STRUCTURE_OPS:
+            dropped += 1
+            continue
+        reason = str(item.get("reason") or "").strip()[:40]
+        if op == "merge":
+            f_idx = item.get("from")
+            t_idx = item.get("to")
+            if (
+                isinstance(f_idx, bool)
+                or isinstance(t_idx, bool)
+                or not isinstance(f_idx, int)
+                or not isinstance(t_idx, int)
+            ):
+                dropped += 1
+                continue
+            if not (w_from <= f_idx < t_idx <= w_to):
+                dropped += 1
+                continue
+            if (t_idx - f_idx + 1) > MAX_LOCAL_MERGE_SPAN:
+                dropped += 1
+                continue
+            merged_dur = float(cues_by_i[t_idx].end) - float(cues_by_i[f_idx].start)
+            if merged_dur > MAX_LOCAL_MERGE_DUR_S:
+                dropped += 1
+                continue
+            entry: dict[str, Any] = {"op": "merge", "from": f_idx, "to": t_idx, "reason": reason}
+            raw_text = item.get("text")
+            if isinstance(raw_text, str) and raw_text.strip():
+                entry["text"] = raw_text.strip()
+            accepted.append(entry)
+        elif op == "delete":
+            idx = item.get("i")
+            if isinstance(idx, bool) or not isinstance(idx, int) or not (w_from <= idx <= w_to):
+                dropped += 1
+                continue
+            accepted.append({"op": "delete", "i": idx, "reason": reason})
+        elif op == "replace_text":
+            idx = item.get("i")
+            after = item.get("after")
+            if (
+                isinstance(idx, bool)
+                or not isinstance(idx, int)
+                or not (w_from <= idx <= w_to)
+                or not isinstance(after, str)
+                or not after.strip()
+            ):
+                dropped += 1
+                continue
+            cleaned_after = after.strip()
+            if cleaned_after == cues_by_i[idx].text.strip():
+                continue
+            accepted.append(
+                {"op": "replace_text", "i": idx, "after": cleaned_after, "reason": reason}
+            )
+    return accepted, dropped
+
+
+def _shift_structure_op(op: dict[str, Any], delta: int) -> dict[str, Any]:
+    out = dict(op)
+    kind = out.get("op")
+    if kind == "merge":
+        out["from"] = int(out["from"]) + delta
+        out["to"] = int(out["to"]) + delta
+    elif kind in ("delete", "replace_text", "retime"):
+        out["i"] = int(out["i"]) + delta
+    elif kind == "insert":
+        out["after"] = int(out["after"]) + delta
+    return out
+
+
+def run_local_structure(
+    scope_cues: list[SubtitleCue],
+    cfg: client.AiConfig,
+    *,
+    lang: str = "ja",
+    batch_size: int = DEFAULT_STRUCTURE_BATCH_SIZE,
+    context: int | None = None,
+    cue_span: tuple[int, int] | None = None,
+    prior_context: list[str] | None = None,
+    following_context: list[str] | None = None,
+    windows: list[tuple[int, int]] | None = None,
+    scan_all: bool = False,
+    translation_langs: list[str] | None = None,
+    ensure_context: bool = True,
+    cancel=None,
+    allow_partial: bool = False,
+    on_exchange: Callable[[dict[str, Any]], None] | None = None,
+    on_progress: Callable[[int, int, str], None] | None = None,
+    on_metrics: Callable[[dict[str, Any]], None] | None = None,
+) -> tuple[dict[str, Any], list[str], dict[str, Any]]:
+    """本地模型局部结构整理：仅对可疑窗口调用 4096 档位，只允许安全 merge/delete/replace_text。
+
+    严格复用 ``core/ai_structure.py`` 的唯一校验与原子应用层，确保时间轴与下标不越界、无冲突。
+    """
+    cues = list(scope_cues or [])
+    if not cues:
+        raise client.AiError("没有可整理结构的字幕")
+
+    base_i = int(cue_span[0]) if cue_span is not None else 1
+    last_i = base_i + len(cues) - 1
+    bsize = max(4, min(30, int(batch_size or DEFAULT_STRUCTURE_BATCH_SIZE)))
+    heuristics = structure_heuristics.scan_structure_issues(
+        cues,
+        base_index=base_i,
+        batch_size=bsize,
+        pad=STRUCTURE_CONTEXT_CUES,
+    )
+
+    if windows is not None:
+        target_windows = [
+            (max(base_i, int(w[0])), min(last_i, int(w[1])))
+            for w in windows
+            if int(w[0]) <= int(w[1]) and int(w[1]) >= base_i and int(w[0]) <= last_i
+        ]
+    elif scan_all:
+        target_windows = [
+            (pos, min(last_i, pos + bsize - 1))
+            for pos in range(base_i, last_i + 1, bsize)
+        ]
+    else:
+        target_windows = [
+            (int(w["from"]), int(w["to"])) for w in heuristics.get("windows") or []
+        ]
+
+    if not target_windows:
+        empty_result = {
+            "skipped": True,
+            "reason": "no_structure_issues",
+            "global_ops": [],
+            "op_summaries": [],
+            "new_scope_cues": list(cues),
+            "heuristics": heuristics,
+            "input_count": len(cues),
+            "output_count": len(cues),
+        }
+        empty_stats = {
+            "context_length": context or 4096,
+            "reloaded": False,
+            "estimated_max_tokens": 0,
+            "cancelled": False,
+            "completed_batches": 0,
+            "batch_count": 0,
+            "batch_size": bsize,
+            "total_items": 0,
+            "scope_items": len(cues),
+            "changed": 0,
+            "ops_count": 0,
+            "dropped_unsafe_ops": 0,
+            "skipped_conflicts": 0,
+            "batch_stats": [],
+        }
+        return empty_result, [], empty_stats
+
+    cues_by_i = {base_i + pos: cue for pos, cue in enumerate(cues)}
+    seed_before = [t for t in (prior_context or []) if t][-STRUCTURE_CONTEXT_CUES:]
+    seed_after = [t for t in (following_context or []) if t][:STRUCTURE_CONTEXT_CUES]
+    suspects = list(heuristics.get("suspect_indices") or [])
+
+    def _window_contexts(w_from: int, w_to: int) -> tuple[list[str], list[str]]:
+        ctx_b: list[str] = []
+        for gi in range(w_from - STRUCTURE_CONTEXT_CUES, w_from):
+            if gi in cues_by_i:
+                ctx_b.append(cues_by_i[gi].text)
+        if not ctx_b and w_from == base_i:
+            ctx_b = list(seed_before)
+        ctx_a: list[str] = []
+        for gi in range(w_to + 1, w_to + 1 + STRUCTURE_CONTEXT_CUES):
+            if gi in cues_by_i:
+                ctx_a.append(cues_by_i[gi].text)
+        if not ctx_a and w_to == last_i:
+            ctx_a = list(seed_after)
+        return ctx_b, ctx_a
+
+    system = build_batch_system("structure", lang=lang)
+    max_est = estimate_tokens(system)
+    for w_from, w_to in target_windows:
+        ctx_b, ctx_a = _window_contexts(w_from, w_to)
+        sample_user = _build_structure_user(cues_by_i, w_from, w_to, ctx_b, ctx_a, suspects)
+        max_est = max(max_est, estimate_tokens(system) + estimate_tokens(sample_user))
+
+    # 局部结构整理默认至少 4096 档位，确保多条带时间戳上下文与 JSON 输出空间充足
+    if context is not None:
+        chosen_ctx = select_context_tier(max_est, requested_context=context)
+    else:
+        chosen_ctx = max(4096, select_context_tier(max_est))
+
+    load_info = (
+        ensure_local_context(cfg.base_url, cfg.model, chosen_ctx, explicit=context is not None)
+        if ensure_context
+        else {"checked": False, "reloaded": False, "context_length": chosen_ctx}
+    )
+
+    no_think = client.should_no_think(cfg.model)
+    prefill = '{"ops":[' if (no_think and client.is_loopback_url(cfg.base_url)) else ""
+    ctx_effective = load_info.get("context_length") or chosen_ctx
+
+    collected_global_ops: list[dict[str, Any]] = []
+    dropped_unsafe_ops = 0
+    batch_stats: list[dict[str, Any]] = []
+    extra_warnings: list[str] = []
+    cancelled = False
+    total_window_items = sum(w_to - w_from + 1 for w_from, w_to in target_windows)
+    done_items_so_far = 0
+
+    for w_idx, (w_from, w_to) in enumerate(target_windows, start=1):
+        if cancel is not None and cancel.is_set():
+            if allow_partial and batch_stats:
+                cancelled = True
+                break
+            raise client.AiCancelled()
+        stage_text = f"本地结构整理第 {w_idx}/{len(target_windows)} 窗（#{w_from}–#{w_to}）"
+        if on_progress is not None:
+            on_progress(w_idx - 1, len(target_windows), stage_text)
+        if on_metrics is not None:
+            on_metrics(
+                {
+                    "phase": "batch_start",
+                    "done_batches": len(batch_stats),
+                    "total_batches": len(target_windows),
+                    "current_range": f"#{w_from}–#{w_to}",
+                    "total_items": total_window_items,
+                    "done_items": done_items_so_far,
+                    "changed_so_far": len(collected_global_ops),
+                    "split_recoveries": 0,
+                    "context_length": ctx_effective,
+                    "stage": stage_text,
+                }
+            )
+        ctx_b, ctx_a = _window_contexts(w_from, w_to)
+        user_msg = _build_structure_user(cues_by_i, w_from, w_to, ctx_b, ctx_a, suspects)
+        t0 = time.perf_counter()
+        last_exc: Exception | None = None
+        parsed_ops: list[dict[str, Any]] | None = None
+        batch_dropped = 0
+        retries_used = 0
+        batch_meta = {
+            "batch_label": f"第 {w_idx}/{len(target_windows)} 窗（#{w_from}–#{w_to}）",
+            "context_length": ctx_effective,
+        }
+        try:
+            for attempt in range(2):
+                try:
+                    data = client.chat_json(
+                        cfg,
+                        system,
+                        user_msg if attempt == 0 else (user_msg + _STRICT_STRUCTURE_HINT),
+                        cancel=cancel,
+                        retries=1,
+                        temperature=0.0,
+                        assistant_prefill=prefill,
+                        no_think=no_think,
+                        seed=0,
+                        on_exchange=on_exchange,
+                        trace_meta=batch_meta,
+                    )
+                    parsed_ops, batch_dropped = _parse_local_structure_ops(
+                        data, cues_by_i, w_from, w_to, batch_index=w_idx
+                    )
+                    retries_used = attempt
+                    break
+                except client.AiCancelled:
+                    raise
+                except client.AiError as exc:
+                    if exc.status != 0 or exc.retryable:
+                        raise
+                    last_exc = exc
+        except client.AiCancelled:
+            if allow_partial and batch_stats:
+                cancelled = True
+                break
+            raise
+
+        if parsed_ops is None:
+            if batch_stats or allow_partial:
+                extra_warnings.append(f"#{w_from}–#{w_to} 结构整理响应不合规，已跳过该窗")
+                parsed_ops = []
+            else:
+                raise last_exc or client.AiError(f"第 {w_idx} 窗结构整理失败")
+
+        collected_global_ops.extend(parsed_ops)
+        dropped_unsafe_ops += batch_dropped
+        elapsed_ms = int((time.perf_counter() - t0) * 1000)
+        done_items_so_far += w_to - w_from + 1
+        batch_stats.append(
+            {
+                "batch": w_idx,
+                "from": w_from,
+                "to": w_to,
+                "count": w_to - w_from + 1,
+                "ops": len(parsed_ops),
+                "dropped": batch_dropped,
+                "retries": retries_used,
+                "elapsed_ms": elapsed_ms,
+            }
+        )
+        if on_metrics is not None:
+            on_metrics(
+                {
+                    "phase": "batch_done",
+                    "done_batches": len(batch_stats),
+                    "total_batches": len(target_windows),
+                    "current_range": f"#{w_from}–#{w_to}",
+                    "total_items": total_window_items,
+                    "done_items": done_items_so_far,
+                    "changed_so_far": len(collected_global_ops),
+                    "split_recoveries": 0,
+                    "last_batch_s": round(elapsed_ms / 1000.0, 2),
+                    "context_length": ctx_effective,
+                }
+            )
+
+    # 通过 core/ai_structure.py 唯一校验层校验与过滤冲突操作
+    offset = base_i - 1
+    local_ops = [_shift_structure_op(op, -offset) for op in collected_global_ops]
+    if local_ops:
+        preview = ai_structure.preview(
+            cues, local_ops, translation_langs=translation_langs
+        )
+        valid_ids = [view["id"] for view in preview.views if not view["conflict"]]
+        skipped_conflicts = len(preview.views) - len(valid_ids)
+        if skipped_conflicts:
+            extra_warnings.append(
+                f"已自动跳过 {skipped_conflicts} 条存在区间/译文冲突的结构操作"
+            )
+        if valid_ids:
+            new_scope_cues, applied_ops_count = ai_structure.apply_selected(
+                cues, local_ops, valid_ids, translation_langs=translation_langs
+            )
+            accepted_global_ops = [collected_global_ops[i] for i in valid_ids]
+            accepted_views = [preview.views[i] for i in valid_ids]
+        else:
+            new_scope_cues = list(cues)
+            applied_ops_count = 0
+            accepted_global_ops = []
+            accepted_views = []
+    else:
+        skipped_conflicts = 0
+        new_scope_cues = list(cues)
+        applied_ops_count = 0
+        accepted_global_ops = []
+        accepted_views = []
+
+    op_summaries: list[dict[str, Any]] = []
+    for new_id, (g_op, view) in enumerate(zip(accepted_global_ops, accepted_views)):
+        kind_op = g_op["op"]
+        if kind_op == "merge":
+            idx_label = f"#{g_op['from']}–#{g_op['to']}"
+        else:
+            idx_label = f"#{g_op['i']}"
+        op_summaries.append(
+            {
+                "id": new_id,
+                "op": kind_op,
+                "index_label": idx_label,
+                "from_index": g_op.get("from"),
+                "to_index": g_op.get("to"),
+                "i": g_op.get("i"),
+                "before": view.get("before", ""),
+                "after": view.get("after", ""),
+                "char_count_before": len(str(view.get("before") or "")),
+                "char_count_after": len(str(view.get("after") or "")),
+                "reason": g_op.get("reason", ""),
+            }
+        )
+
+    counts_by_op = {name: 0 for name in SAFE_LOCAL_STRUCTURE_OPS}
+    for op in accepted_global_ops:
+        counts_by_op[op["op"]] += 1
+
+    result = {
+        "skipped": False,
+        "global_ops": accepted_global_ops,
+        "op_summaries": op_summaries,
+        "new_scope_cues": new_scope_cues,
+        "heuristics": heuristics,
+        "input_count": len(cues),
+        "output_count": len(new_scope_cues),
+        "op_counts": counts_by_op,
+    }
+    stats = {
+        "context_length": ctx_effective,
+        "reloaded": bool(load_info.get("reloaded")),
+        "estimated_max_tokens": max_est,
+        "cancelled": cancelled,
+        "completed_batches": len(batch_stats),
+        "batch_count": len(target_windows),
+        "batch_size": bsize,
+        "total_items": total_window_items,
+        "scope_items": len(cues),
+        "changed": applied_ops_count,
+        "ops_count": applied_ops_count,
+        "op_counts": counts_by_op,
+        "dropped_unsafe_ops": dropped_unsafe_ops,
+        "skipped_conflicts": skipped_conflicts,
+        "batch_stats": batch_stats,
+    }
+    return result, extra_warnings, stats
