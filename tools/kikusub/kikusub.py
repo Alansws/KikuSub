@@ -203,6 +203,9 @@ class Client:
     def post(self, path: str, body: dict | None = None, **kwargs):
         return self.request("POST", path, body=body, **kwargs)
 
+    def put(self, path: str, body: dict | None = None, **kwargs):
+        return self.request("PUT", path, body=body, **kwargs)
+
     def patch(self, path: str, body: dict | None = None, **kwargs):
         return self.request("PATCH", path, body=body, **kwargs)
 
