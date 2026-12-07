@@ -280,8 +280,8 @@ def test_phase5_end_to_end_fourth_round_acceptance(
         assert code == 0, err
         scope_res = json.loads(out)
         assert scope_res["active_scope"]["label"] == "章节二"
-        assert scope_res["active_scope"]["start_tc"] == "1:50:52"
-        assert scope_res["active_scope"]["end_tc"] == "2:18:42"
+        assert scope_res["active_scope"]["start_tc"] == "01:50:52"
+        assert scope_res["active_scope"]["end_tc"] == "02:18:42"
 
         # 2) 双引擎无 Demucs 转写章节二（Qwen+WhisperSeg + Whisper+WhisperSeg）
         code, out, err = _run_cli(
@@ -304,8 +304,8 @@ def test_phase5_end_to_end_fourth_round_acceptance(
         tr_res = json.loads(out)
         assert tr_res["dual"] is True
         assert tr_res["separate"] is None
-        assert tr_res["start_tc"] == "1:50:52"
-        assert tr_res["end_tc"] == "2:18:42"
+        assert tr_res["start_tc"] == "01:50:52"
+        assert tr_res["end_tc"] == "02:18:42"
         # 核对默认走 WhisperSeg 且未触发 Demucs
         assert len(recorded_requests) == 2
         assert recorded_requests[0]["engine"] == "qwen"

@@ -300,7 +300,7 @@ def _tc(seconds: float) -> str:
     hours, rest = divmod(int(total), 3600)
     minutes, secs = divmod(rest, 60)
     if hours:
-        return f"{hours}:{minutes:02d}:{secs:02d}"
+        return f"{hours:02d}:{minutes:02d}:{secs:02d}"
     return f"{minutes:02d}:{secs:02d}"
 
 
@@ -1148,7 +1148,7 @@ def cmd_retry(client: Client, args) -> dict:
     if apply_mode == "replace_range":
         body["checkpoint_label"] = (
             str(args.label or "").strip()[:120]
-            or f"CLI 局部重识 {s0:.1f}s–{s1:.1f}s ({engine})"
+            or f"CLI 局部重识 {_tc(s0)}–{_tc(s1)} ({engine})"
         )
     job = client.post("/api/jobs", body)
     job_id = str(job.get("id") or "")
@@ -3814,6 +3814,7 @@ def cmd_export(client: Client, args) -> dict:
     if action == "srt":
         sensitive = client.is_sensitive()
         fmt = str(getattr(args, "format", "SRT") or "SRT").strip().upper()
+        keep_abs = bool(getattr(args, "keep_absolute", False))
         body = {
             "format": fmt,
             "track": track,
@@ -3821,8 +3822,17 @@ def cmd_export(client: Client, args) -> dict:
             "clip_start": start if start is not None else 0.0,
             "clip_end": end if end is not None else 0.0,
             "clip_label": str(getattr(args, "clip_label", "") or "").strip(),
+            "keep_absolute_timeline": keep_abs,
         }
         data = client.post("/api/cues/export", body, timeout=60)
+        timeline = str(
+            data.get("timeline")
+            or (
+                "absolute"
+                if (start is None and end is None) or keep_abs
+                else "clip_relative"
+            )
+        )
         # 严禁将整份字幕正文回显到 stdout（常规模式防刷屏，敏感模式零泄露）
         payload: dict = {
             "path": data.get("path"),
@@ -3834,6 +3844,9 @@ def cmd_export(client: Client, args) -> dict:
             "track": data.get("track") or track,
             "lang": data.get("lang") or lang,
             "clip": data.get("clip"),
+            "timeline": timeline,
+            "first_cue_tc": data.get("first_cue_tc"),
+            "last_cue_tc": data.get("last_cue_tc"),
             "range": export_rng,
             "start_tc": export_rng["start_tc"] if export_rng else None,
             "end_tc": export_rng["end_tc"] if export_rng else None,
@@ -3853,6 +3866,13 @@ def cmd_export(client: Client, args) -> dict:
             f"已导出字幕  {payload['format']}  ·  {track_desc}  ·  {payload['count']} 条{tag}"
         )
         print(f"路径    {payload.get('path')}")
+        tl_label = "片段归零" if timeline == "clip_relative" else "原片绝对时间轴"
+        span_desc = (
+            f"  ({payload['first_cue_tc']}–{payload['last_cue_tc']})"
+            if payload.get("first_cue_tc") and payload.get("last_cue_tc")
+            else ""
+        )
+        print(f"时间轴  {tl_label} ({timeline}){span_desc}")
         if payload.get("renamed"):
             print(f"说明    同名内容不同，已另存为 {payload.get('name')}")
         if payload.get("skipped"):
@@ -4599,6 +4619,11 @@ def build_parser() -> argparse.ArgumentParser:
     exp_srt.add_argument("--from", dest="start", type=parse_timecode, default=None, help="片段起始时间（秒或 MM:SS）")
     exp_srt.add_argument("--to", dest="end", type=parse_timecode, default=None, help="片段结束时间（秒或 MM:SS）")
     exp_srt.add_argument("--clip-label", default="", help="片段文件名标签")
+    exp_srt.add_argument(
+        "--keep-absolute",
+        action="store_true",
+        help="分章或片段导出时保留原片绝对时间轴（默认归零为片段相对时间，配单章切片视频）",
+    )
     exp_srt.set_defaults(func=cmd_export)
 
     exp_vid = export_sub.add_parser("video", parents=[child], help="规划或压制带字幕成片")
