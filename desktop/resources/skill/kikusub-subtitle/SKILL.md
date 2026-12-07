@@ -131,6 +131,11 @@ kikusub transcribe --engine parakeet --json
    ```
    - 同时看逐格 `raw_dbfs` / `vocals_dbfs` 波形能量与生成的 4 帧带时间戳接触网格图（查看人物是否开口、有无镜头切换或画面字幕）。
    - 明显低于 `-65 dBFS` 往往是静音幻觉，但 `-30 dBFS` 左右的喘息/轻声需结合画面与重听确认。
+   - **顺带提取画面文字（On-Screen Text）**：若静音空档中存在有效画面提示卡/标题卡/硬字幕（或 `local-llm vision` 返回 `has_onscreen_text: true` 且 `speech_likely: false` / `ocr_recommended: true`），在补漏冻结之前顺带跑一步：
+     ```bash
+     kikusub local-llm vision-ocr --from T1 --to T2 --apply --json
+     ```
+     默认保留干净纯文本（可选 `--prefix "【画面】"`），自动避让已有口语字幕、保持译文轨索引对齐且单步可撤；成功入轨后无需登记人耳交接，若返回 `inserted: 0`（确认仅水印/杂字）且无开口则直接跳过。
 2. **假设与阶梯试探（默认 `--dry-run` 不改会话）**：
    - **轮次 1（换引擎 / 换 VAD）**：
      `kikusub retry --from T1 --to T2 --engine whisper --vad silero --dry-run --json`
@@ -243,6 +248,11 @@ VAD 得分、字数、相似度与状态码，将视觉理解与文本润色/翻
    - 若 `available: false`：提示用户先启动 LM Studio 本地服务（`http://127.0.0.1:1234`），或改走下方「通道 B · 人工外带中转」。
    - 检查返回的 **`vision` 字段**：
      - **`vision: true`（支持视觉）**：执行一次 `kikusub local-llm load --context 2048 --json`，对空洞/可疑区间结合 `probe` 波形与 `kikusub local-llm vision --from T1 --to T2 --frames 4 --kind speech_check --json` 判断是否开口。
+       - **画面文字按需顺带提取（物理零泄露闭环）**：当 `local-llm vision` 返回 `has_onscreen_text: true` 且 `speech_likely: false`（`ocr_recommended: true`）时，在冻结补漏前**顺带执行一步**：
+         ```bash
+         kikusub local-llm vision-ocr --from T1 --to T2 --apply --json
+         ```
+         本机 Sidecar ↔ 本机 LM Studio 闭环完成帧差精定位、1280px 高清单帧 OCR 与安全入轨（不覆盖已有口语、保持译文保序、单步可撤，敏感模式响应严格零正文，仅返时间段/类别/字数/置信度）。若 `inserted > 0`，无需再把纯提示卡/标题卡写进「待人耳听音」队列，改在交付摘要中单列「自动提取画面文字 N 条（时间段）」（且会顺着后续 `clean-punct` / `translate` 一并收口）；若 `inserted == 0`（确认是台标水印/无有效文字）且无开口，直接判定静音过场跳过。
      - **`vision: false`（当前模型不支持视觉 / 缺 `mmproj`）**：**跳过所有 `local-llm vision` 调用（不要反复试错）**，走标准声学降级路径：仅凭 `probe` 波形 `raw_dbfs`/`vocals_dbfs` + `scan-gaps` VAD 峰值 + `diff` 双引擎对照来驱动重识，并在最终交付报告中向用户说明「本机模型未启用视觉头，视觉通道已跳过」。
 
 4. **盲操补漏迭代重识（原生 `qa adopt` 优先 + 必查 `large_gaps` 与 `only_b_clusters` + 单点上限 3 轮）**：
@@ -369,7 +379,7 @@ assert all(it["note"] for it in items if it["after"] != it["before"])
 完成整片或阶段任务后，简明汇报 5 项（不要贴整份 JSON 或长段字幕；`sensitive` 模式严禁出现任何台词正文）：
 
 1. **安全模式与执行路径**：Standard / Sensitive（本机 LM Studio 或 Relay 中转；若本地模型不支持视觉需如实说明）；
-2. **补漏与修订数字**：检出空洞/冲突数、重识收敛写回数、仲裁与润色修改条数、翻译覆盖率（若执行了翻译），以及标点清理条数（原文 / 译文）；
+2. **补漏与修订数字**：检出空洞/冲突数、重识收敛写回数、自动提取画面文字条数与时间段（若有）、仲裁与润色修改条数、翻译覆盖率（若执行了翻译），以及标点清理条数（原文 / 译文）；
 3. **导出与撤销保障**：已落盘的字幕/成片路径（分章导出 `export srt --chapter` 默认归零为片段相对时间 `clip_relative` 配单章切片视频；如需直接挂全片播放器校对可加 `--keep-absolute` 保留原片绝对时间轴，并在汇报中写明 `timeline` 与 `first_cue_tc`–`last_cue_tc`），以及已在 KikuSub 内实时生效（可随时 `⌘Z` 或 `kikusub history` 回退）；
 4. **人工兜底清单（若有）——硬性时间格式**：
    - **严禁输出原始总秒数（如 `588.614–592.494`）**！所有汇报给用户的时间区间与时间点一律使用 **`MM:SS`（超过 1 小时必须使用完整两位小时 `HH:MM:SS`）**；

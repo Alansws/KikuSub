@@ -2672,10 +2672,74 @@ def cmd_local_llm(client: Client, args) -> dict:
             f"confidence={payload.get('confidence')}"
         )
         if payload.get("has_onscreen_text"):
+            frames_hint = payload.get("text_frames") or []
+            frames_note = f"  text_frames={frames_hint}" if frames_hint else ""
             if payload.get("sensitive") or not payload.get("onscreen_text"):
-                print("  onscreen_text=（敏感模式已脱敏）")
+                print(f"  onscreen_text=（敏感模式已脱敏）{frames_note}")
             else:
-                print(f"  onscreen_text={payload.get('onscreen_text')}")
+                print(f"  onscreen_text={payload.get('onscreen_text')}{frames_note}")
+        if payload.get("ocr_recommended"):
+            print(
+                f"  ocr_recommended=True  →  kikusub local-llm vision-ocr "
+                f"--from {_tc(start)} --to {_tc(end)} --apply"
+            )
+        return payload
+
+    if action == "vision-ocr":
+        start = float(args.start)
+        end = float(args.end)
+        if end <= start:
+            raise CliError(f"时间区间不合法：{start} – {end}")
+        body = {
+            "start": start,
+            "end": end,
+            "apply": bool(getattr(args, "apply", False)),
+            "prefix": str(getattr(args, "prefix", "") or ""),
+            "max_vlm_calls": int(getattr(args, "max_vlm_calls", 6)),
+            "max_edge": int(getattr(args, "max_edge", 1280)),
+            "step_s": float(getattr(args, "step_s", 0.5)),
+            "resolve_handoff": not bool(getattr(args, "no_resolve_handoff", False)),
+            "handoff_id": str(getattr(args, "handoff_id", "") or ""),
+            "ensure_context": bool(getattr(args, "ensure_context", False)),
+        }
+        if base_url:
+            body["base_url"] = base_url
+        if model:
+            body["model"] = model
+        payload = client.post("/api/ai/local-vision/ocr", body, timeout=300)
+        redacted = bool(payload.get("redacted") or payload.get("sensitive"))
+        if redacted and isinstance(payload.get("segments"), list):
+            # 纵深防御：敏感模式下 CLI 侧也绝不向外输出 text / lines 字段
+            safe_segs = []
+            for seg in payload["segments"]:
+                if isinstance(seg, dict):
+                    safe_segs.append(
+                        {k: v for k, v in seg.items() if k not in ("text", "lines", "raw_text")}
+                    )
+            payload = {**payload, "segments": safe_segs}
+        if args.json:
+            _json_out(payload)
+            return payload
+        applied_tag = f"已入轨 {payload.get('inserted', 0)} 条" if payload.get("applied") else "仅预览（未写入）"
+        print(
+            f"视觉画面文字  {_tc(start)}–{_tc(end)}（{payload.get('mode') or '—'} · "
+            f"发现 {payload.get('found', 0)} 条 · {applied_tag} · "
+            f"VLM {payload.get('vlm_calls', 0)} 次 · {payload.get('elapsed_ms', 0)}ms）"
+        )
+        if payload.get("handoff_resolved"):
+            print(f"  已自动消化人耳交接：{payload.get('handoff_resolved')} 项")
+        for seg in payload.get("segments") or []:
+            tc_label = seg.get("range_tc") or f"{_tc(float(seg.get('start', 0)))}–{_tc(float(seg.get('end', 0)))}"
+            idx_tag = f"  #{seg['cue_index']}" if seg.get("cue_index") else ""
+            meta_tag = f"[{seg.get('text_kind', 'none')}/{seg.get('language', 'unknown')}]"
+            if redacted:
+                print(
+                    f"  {tc_label}{idx_tag}  {meta_tag}  "
+                    f"{seg.get('char_count', 0)} 字 / {seg.get('line_count', 0)} 行  "
+                    f"conf={seg.get('confidence', 0)}  [敏感模式已脱敏]"
+                )
+            else:
+                print(f"  {tc_label}{idx_tag}  {meta_tag}  {seg.get('text', '')}")
         return payload
 
     if action == "arbitrate":
@@ -4343,6 +4407,25 @@ def build_parser() -> argparse.ArgumentParser:
     llm_vision.add_argument("--base-url", default="", help="覆盖本机 LM Studio 地址")
     llm_vision.add_argument("--model", default="", help="覆盖模型标识")
     llm_vision.set_defaults(func=cmd_local_llm)
+
+    llm_ocr = llm_sub.add_parser(
+        "vision-ocr",
+        parents=[child],
+        help="本机高清单帧画面文字（On-Screen Text）边界定位与 OCR 入轨",
+    )
+    llm_ocr.add_argument("--from", dest="start", type=parse_timecode, required=True, help="起始时间（秒或 MM:SS）")
+    llm_ocr.add_argument("--to", dest="end", type=parse_timecode, required=True, help="结束时间（秒或 MM:SS）")
+    llm_ocr.add_argument("--apply", action="store_true", help="将识别出的画面文字安全插入字幕轨（单步可撤销，译文保序）")
+    llm_ocr.add_argument("--prefix", default="", help="可选条目前缀（默认留空纯文本，如 '【画面】'）")
+    llm_ocr.add_argument("--max-calls", dest="max_vlm_calls", type=int, default=6, help="最大本机 VLM 调用次数（1–12，默认 6）")
+    llm_ocr.add_argument("--max-edge", type=int, default=1280, help="单帧高清 OCR 最长边像素（320–1920，默认 1280）")
+    llm_ocr.add_argument("--step", dest="step_s", type=float, default=0.5, help="帧差缩略图采样步长（秒，默认 0.5）")
+    llm_ocr.add_argument("--no-resolve-handoff", action="store_true", help="入轨时不自动消化重叠的视觉/静音人耳交接项")
+    llm_ocr.add_argument("--handoff-id", default="", help="指定一并消化的人耳交接条目 ID")
+    llm_ocr.add_argument("--ensure-context", action="store_true", help="未加载时先按 2048 档位加载")
+    llm_ocr.add_argument("--base-url", default="", help="覆盖本机 LM Studio 地址")
+    llm_ocr.add_argument("--model", default="", help="覆盖模型标识")
+    llm_ocr.set_defaults(func=cmd_local_llm)
 
     llm_arb = llm_sub.add_parser("arbitrate", parents=[child], help="本地模型单句/批量仲裁（1 起）")
     llm_arb.add_argument("indices", type=int, nargs="+", help="字幕条号（1 起，可多个归集）")
