@@ -266,6 +266,7 @@ _NONVERBAL_ONLY_RE = re.compile(r"^[ふフはハへヘほホひヒんンっッ�
 
 SMALL_KANA = set("っッゃゅょャュョぁぃぅぇぉァィゥェォゎヮヵヶ")
 PROLONGED_SOUNDS = set("ー〜～")
+CENSOR_MARKS = set("○〇◯")
 JAPANESE_PARTICLES = set("は が を に で へ と も から まで より ね よ わ か の".split())
 HONORIFIC_PREFIXES = set("おご御")
 
@@ -316,6 +317,8 @@ def forbidden_cut_positions(text: str) -> bytearray:
             or ("\u30a0" <= prev_ch <= "\u30ff" and "\u30a0" <= next_ch <= "\u30ff")
             or (_is_kanji(prev_ch) and _is_kanji(next_ch))
             or (prev_ch in HONORIFIC_PREFIXES and _is_kanji(next_ch))
+            or (prev_ch in CENSOR_MARKS and (_is_kana(next_ch) or _is_kanji(next_ch) or next_ch in CENSOR_MARKS))
+            or (next_ch in CENSOR_MARKS and (_is_kana(prev_ch) or _is_kanji(prev_ch)))
             or (prev_ch == "ま" and next_ch in ("す", "せ", "し"))
             or (prev_ch in "こそことのほもろよごぞどぼぽ" and next_ch == "う")
         ):
