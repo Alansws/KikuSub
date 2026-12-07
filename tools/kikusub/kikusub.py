@@ -2223,6 +2223,7 @@ def cmd_diff(client: Client, args) -> dict:
         if args.only_b:
             allowed_kinds.add("only_b")
 
+    include_kana_only = bool(getattr(args, "include_kana_only", False))
     filtered: list[dict] = []
     for row in raw_rows:
         kind = str(row.get("kind") or "")
@@ -2234,7 +2235,10 @@ def cmd_diff(client: Client, args) -> dict:
         if args.low_sim is not None:
             if kind == "same":
                 continue
-            if float(row.get("ratio") or 0.0) > float(args.low_sim):
+            if row.get("kana_only"):
+                if not include_kana_only:
+                    continue
+            elif float(row.get("ratio") or 0.0) > float(args.low_sim):
                 continue
         filtered.append(row)
 
@@ -2259,6 +2263,8 @@ def cmd_diff(client: Client, args) -> dict:
             "end": row.get("end"),
             "ratio": row.get("ratio"),
         }
+        if row.get("kana_only"):
+            item["kana_only"] = True
         if sensitive:
             item["a_char_count"] = _redact_text_meta(a_text)
             item["b_char_count"] = _redact_text_meta(b_text)
@@ -2720,8 +2726,9 @@ def cmd_local_llm(client: Client, args) -> dict:
                 print(f"  #{row.get('i')} {flag} {row.get('after', '')}{note}")
         return payload
 
-    if action in ("polish", "translate", "anomaly-scan"):
+    if action in ("polish", "translate", "anomaly-scan", "structure"):
         kind = "anomaly_scan" if action == "anomaly-scan" else action
+        default_bs = 18 if kind == "structure" else (15 if kind == "anomaly_scan" else 12)
         body = {
             "kind": kind,
             "from_index": getattr(args, "start", None),
@@ -2729,7 +2736,7 @@ def cmd_local_llm(client: Client, args) -> dict:
             "chapter": str(getattr(args, "chapter", "") or "").strip(),
             "all_scopes": bool(getattr(args, "all_scopes", False)),
             "force_overwrite": bool(getattr(args, "force_overwrite", False)),
-            "batch_size": int(getattr(args, "batch_size", 12) or 12),
+            "batch_size": int(getattr(args, "batch_size", default_bs) or default_bs),
             "save_proposal": not bool(getattr(args, "no_save", False)),
             "auto_apply": bool(getattr(args, "apply", False)),
             "save_partial_on_cancel": not bool(getattr(args, "no_partial_save", False)),
@@ -2756,6 +2763,10 @@ def cmd_local_llm(client: Client, args) -> dict:
                 body["only_missing"] = True
             if bool(getattr(args, "only_stale", False)):
                 body["only_stale"] = True
+        elif kind == "structure":
+            body["lang"] = str(getattr(args, "lang", "ja") or "ja")
+            if bool(getattr(args, "full", False)):
+                body["scan_all"] = True
         if base_url:
             body["base_url"] = base_url
         if model:
@@ -2786,6 +2797,30 @@ def cmd_local_llm(client: Client, args) -> dict:
             for item in anomalies:
                 print(f"  #{item.get('i')}  [{item.get('severity')}] {item.get('kind')}")
             return payload
+        if kind == "structure":
+            ops = payload.get("ops") or []
+            applied_str = "已自动应用（可 undo）" if payload.get("applied") else "仅预览（未写入）"
+            print(
+                f"本地结构整理  {span_str} · {payload.get('completed_batches', payload.get('batch_count', 0))}/{payload.get('batch_count', 0)} 窗 · "
+                f"操作 {len(ops)} 项（{payload.get('input_count', 0)}→{payload.get('output_count', 0)} 条）· "
+                f"context={payload.get('context_length')}（{reloaded_str}）· "
+                f"{applied_str}{cancel_str} · {payload.get('elapsed_ms', 0)}ms"
+            )
+            redacted = bool(payload.get("redacted") or payload.get("sensitive"))
+            for op in ops:
+                if redacted:
+                    print(
+                        f"  {op.get('index_label')}  [{op.get('op')}]  "
+                        f"chars={op.get('char_count_before', 0)}→{op.get('char_count_after', 0)}  [敏感模式已脱敏]"
+                    )
+                else:
+                    reason = f"（{op.get('reason')}）" if op.get("reason") else ""
+                    print(f"  {op.get('index_label')}  [{op.get('op')}]  {op.get('after') or '—'}{reason}")
+            if payload.get("proposal_path"):
+                print(f"  结构提案  {payload['proposal_path']}")
+            if payload.get("trace_html"):
+                print(f"  交互回放  {payload['trace_html']}")
+            return payload
         applied_str = "已自动应用（可 undo）" if payload.get("applied") else "已保存提案（未应用）"
         print(
             f"本地短批 {kind}  {span_str} · {payload.get('completed_batches', payload.get('batch_count', 0))}/{payload.get('batch_count', 0)} 批 · "
@@ -2800,6 +2835,60 @@ def cmd_local_llm(client: Client, args) -> dict:
         return payload
 
     raise CliError(f"未知的 local-llm 子命令：{action}")
+
+
+def cmd_structure_check(client: Client, args) -> dict:
+    params: dict[str, str] = {}
+    if getattr(args, "chapter", ""):
+        params["chapter"] = str(args.chapter).strip()
+    if getattr(args, "from_time", None) is not None:
+        params["start"] = f"{float(args.from_time):.3f}"
+    if getattr(args, "to_time", None) is not None:
+        params["end"] = f"{float(args.to_time):.3f}"
+    if getattr(args, "start", None) is not None:
+        params["from_index"] = str(int(args.start))
+    if getattr(args, "end", None) is not None:
+        params["to_index"] = str(int(args.end))
+    if bool(getattr(args, "all_scopes", False)):
+        params["all_scopes"] = "1"
+    if getattr(args, "batch_size", None) is not None:
+        params["batch_size"] = str(int(args.batch_size))
+    query = f"?{urllib.parse.urlencode(params)}" if params else ""
+    payload = client.get(f"/api/ai/structure/check{query}", timeout=30)
+    if args.json:
+        _json_out(payload)
+        return payload
+    span = payload.get("range") or {}
+    counts = payload.get("counts") or {}
+    print(
+        f"结构快速体检  第 {span.get('from', 0)}–{span.get('to', 0)} 条（共 {payload.get('total_cues', 0)} 条）· "
+        f"检出 {payload.get('issue_count', 0)} 处"
+        f"（zero_gap_fragment={counts.get('zero_gap_fragment', 0)}, "
+        f"adjacent_dup={counts.get('adjacent_dup', 0)}, "
+        f"sliver_cue={counts.get('sliver_cue', 0)}）"
+    )
+    issues = payload.get("issues") or []
+    if not issues:
+        print("未检出可疑结构碎片，可直接跳过 local-llm structure。")
+        return payload
+    rows = []
+    for item in issues:
+        idxs = item.get("indices") or []
+        idx_str = f"#{idxs[0]}–#{idxs[-1]}" if len(idxs) > 1 else f"#{idxs[0]}"
+        gap_v = item.get("gap")
+        gap_str = f"{float(gap_v):.3f}s" if gap_v is not None else "—"
+        rows.append(
+            [
+                idx_str,
+                str(item.get("kind") or ""),
+                str(item.get("reason_code") or ""),
+                f"{float(item.get('duration') or 0):.2f}s",
+                gap_str,
+                ",".join(str(c) for c in (item.get("char_counts") or [])),
+            ]
+        )
+    print(table(["条号", "类型", "原因码", "时长", "间隙", "字数"], rows))
+    return payload
 
 
 def cmd_relay(client: Client, args) -> dict:
@@ -3958,7 +4047,12 @@ def build_parser() -> argparse.ArgumentParser:
         const=0.7,
         type=float,
         default=None,
-        help="仅显示相似度低于阈值的差异行（不传值默认 0.7）",
+        help="仅显示相似度低于阈值的差异行（不传值默认 0.7，默认跳过仅假名写法不同的 kana_only 项）",
+    )
+    diff.add_argument(
+        "--include-kana-only",
+        action="store_true",
+        help="配合 --low-sim：包含仅片/平假名写法不同的 kana_only 行",
     )
     diff.add_argument("--only-a", action="store_true", help="仅显示主稿独有行（only_a）")
     diff.add_argument("--only-b", action="store_true", help="仅显示第二版独有行（only_b）")
@@ -4245,12 +4339,51 @@ def build_parser() -> argparse.ArgumentParser:
     llm_scan.add_argument("--model", default="", help="覆盖模型标识")
     llm_scan.set_defaults(func=cmd_local_llm)
 
+    llm_struct = llm_sub.add_parser(
+        "structure",
+        parents=[child],
+        help="本地模型局部结构整理（仅对可疑窗口执行安全 merge/delete/replace_text）",
+    )
+    llm_struct.add_argument("--from", dest="start", type=int, default=None, help="起始字幕条号（1-based 序号）")
+    llm_struct.add_argument("--to", dest="end", type=int, default=None, help="结束字幕条号（1-based 序号，含）")
+    llm_struct.add_argument("--chapter", default="", help="按章节名或 ID 限定结构整理范围")
+    llm_struct.add_argument("--from-time", type=parse_timecode, default=None, help="按时间码限定起点（秒或 MM:SS / HH:MM:SS）")
+    llm_struct.add_argument("--to-time", type=parse_timecode, default=None, help="按时间码限定终点（秒或 MM:SS / HH:MM:SS）")
+    llm_struct.add_argument("--all", dest="all_scopes", action="store_true", help="忽略会话作用域锁，覆盖全片")
+    llm_struct.add_argument("--full", action="store_true", help="强制扫描范围内全部短批（默认仅扫描 structure-check 检出的可疑窗口）")
+    llm_struct.add_argument("--force-overwrite", action="store_true", help="忽略本范围内译文条数保护")
+    llm_struct.add_argument("--lang", default="ja", help="原文语种（默认 ja）")
+    llm_struct.add_argument("--batch-size", type=int, default=18, help="每窗句数（默认 18）")
+    llm_struct.add_argument("--context", type=int, choices=[2048, 4096, 8192], default=None, help="指定上下文档位（默认至少 4096）")
+    llm_struct.add_argument("--apply", action="store_true", help="通过唯一结构校验层并单步原子写回（可 undo）")
+    llm_struct.add_argument("--no-partial-save", action="store_true", help="被 cancel 中断时不保存已完成窗口")
+    llm_struct.add_argument("--no-save", action="store_true", help="预览模式不落盘 .ai-structure.json")
+    llm_struct.add_argument("--out", default="", help="可选：把完整 JSON 落盘到文件避免终端截断")
+    llm_struct.add_argument("--label", default="", help="统一历史栈操作说明")
+    llm_struct.add_argument("--base-url", default="", help="覆盖本机 LM Studio 地址")
+    llm_struct.add_argument("--model", default="", help="覆盖模型标识")
+    llm_struct.set_defaults(func=cmd_local_llm)
+
     llm_cancel = llm_sub.add_parser("cancel", parents=[child], help="协作取消当前正在运行的本地短批任务（默认保留已完成批次）")
     llm_cancel.set_defaults(func=cmd_local_llm)
 
     llm_traces = llm_sub.add_parser("traces", parents=[child], help="查看本地 LM Studio 完整交互留痕回放页路径（零正文）")
     llm_traces.add_argument("--limit", type=int, default=30, help="最多列出最近 N 个场次")
     llm_traces.set_defaults(func=cmd_local_llm)
+
+    struct_chk = sub.add_parser(
+        "structure-check",
+        parents=[child],
+        help="纯规则字幕结构快速体检（零 LLM 成本、零正文泄露）",
+    )
+    struct_chk.add_argument("--chapter", default="", help="按章节名或 ID 限定体检范围")
+    struct_chk.add_argument("--from", dest="start", type=int, default=None, help="起始字幕条号（1-based 序号）")
+    struct_chk.add_argument("--to", dest="end", type=int, default=None, help="结束字幕条号（1-based 序号，含）")
+    struct_chk.add_argument("--from-time", type=parse_timecode, default=None, help="按时间码限定起点（秒或 MM:SS / HH:MM:SS）")
+    struct_chk.add_argument("--to-time", type=parse_timecode, default=None, help="按时间码限定终点（秒或 MM:SS / HH:MM:SS）")
+    struct_chk.add_argument("--all", dest="all_scopes", action="store_true", help="忽略会话作用域锁，扫描全片")
+    struct_chk.add_argument("--batch-size", type=int, default=18, help="建议结构整理窗口大小（默认 18）")
+    struct_chk.set_defaults(func=cmd_structure_check)
 
     diag_p = sub.add_parser("diag", parents=[child], help="面向 Agent 复盘的结构化诊断摘要（零正文泄露）")
     diag_p.add_argument("--run", default="latest", help="场次名称（默认 latest）")
