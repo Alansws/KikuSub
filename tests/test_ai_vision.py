@@ -169,7 +169,7 @@ def test_parse_ocr_result_and_redact_zero_leak():
 
 
 def test_extract_frame_text_preserves_1280_and_strict_reasks(monkeypatch):
-    PIL = pytest.importorskip("PIL")
+    pytest.importorskip("PIL")
     from PIL import Image
 
     buf = io.BytesIO()
@@ -260,7 +260,7 @@ def test_analyze_frames_strict_reasks_once_and_keeps_system_fixed(monkeypatch):
 
 
 def test_downscale_jpeg_max_edge_clamps_portrait_and_landscape():
-    PIL = pytest.importorskip("PIL")
+    pytest.importorskip("PIL")
     from PIL import Image
 
     buf = io.BytesIO()

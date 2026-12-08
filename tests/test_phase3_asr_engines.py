@@ -304,7 +304,8 @@ def test_whisper_generation_kwargs_avoids_duplicate_generation_config_args():
 
 def test_transformers_log_filter_suppresses_known_whisper_noise():
     flt = transcribe._TransformersLogFilter()
-    make_rec = lambda msg: logging.LogRecord("transformers", logging.WARNING, "", 0, msg, (), None)
+    def make_rec(msg):
+        return logging.LogRecord("transformers", logging.WARNING, "", 0, msg, (), None)
     assert flt.filter(make_rec("Passing `generation_config` together with generation-related arguments")) is False
     assert flt.filter(make_rec("Whisper did not predict an ending timestamp. Also make sure WhisperTimeStampLogitsProcessor was used")) is False
     assert flt.filter(make_rec("Real unexpected warning")) is True

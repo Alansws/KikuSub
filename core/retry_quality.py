@@ -13,10 +13,7 @@ import re
 from typing import Any, Iterable
 
 from .nonverbal import (
-    PUNCT_SPACE_RE as _PUNCT_SPACE_RE,
-    TIER_B_SFX_TOKENS as _SFX_TOKENS,
     clean_nonverbal_text as _clean_text,
-    is_sfx_part as _is_sfx_part,
     is_sfx_text,
 )
 

@@ -284,7 +284,6 @@ def test_active_scope_lock_auto_focuses_and_blocks_cross_scope_arbitrate(chapter
 
 
 def test_handoff_and_diff_chapter_isolation_and_honest_attempts(chapter_client):
-    from server.sessions import AltReview
 
     client, _app, session, tmp_path = chapter_client
     headers = {**AUTH, "X-Kikusub-Session": session.id}

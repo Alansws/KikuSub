@@ -10,7 +10,7 @@ import pytest
 pytest.importorskip("fastapi")
 from fastapi.testclient import TestClient  # noqa: E402
 
-from core import ai_client, ai_vision, evidence_frames, visual_ocr  # noqa: E402
+from core import ai_client, evidence_frames, visual_ocr  # noqa: E402
 from server.app import create_app  # noqa: E402
 from server.config import ServerConfig  # noqa: E402
 

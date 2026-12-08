@@ -12,7 +12,6 @@ from pathlib import Path
 import pytest
 
 from core import agent_diag, ai_client, ai_local_batch, ai_local_model, retry_quality
-from core.subtitles import SubtitleCue
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 

@@ -9,7 +9,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import pytest
@@ -287,7 +286,7 @@ def test_toggle_uncertain_via_api_and_snapshot(tmp_path):
 def test_uncertain_toggle_is_one_undo_step(tmp_path):
     client = make_client(tmp_path)
     open_media(client, tmp_path)
-    data = put_cues(client, [{"start": 0, "end": 1, "text": "一"}, {"start": 1, "end": 2, "text": "二"}])
+    put_cues(client, [{"start": 0, "end": 1, "text": "一"}, {"start": 1, "end": 2, "text": "二"}])
     assert client.post("/api/cues/uncertain", headers=auth(), json={"index": 0}).status_code == 200
     # 标一次 + 撤销一次 = 回到没有标记的状态，且字幕原样
     undone = client.post("/api/cues/undo", headers=auth()).json()
@@ -336,7 +335,7 @@ def test_flag_follows_edit_and_split_and_merge(tmp_path):
 
     # 1) 改文本：标记跟着同一句（id 不变）
     edited = client.patch(
-        f"/api/cues/0", headers=auth(), json={"text": "改过的台词"}
+        "/api/cues/0", headers=auth(), json={"text": "改过的台词"}
     ).json()
     assert edited["cues"][0]["id"] == first_id
     assert [item["id"] for item in edited["uncertain"]] == [first_id]
@@ -356,7 +355,7 @@ def test_flag_follows_edit_and_split_and_merge(tmp_path):
 def test_delete_removes_its_flag(tmp_path):
     client = make_client(tmp_path)
     open_media(client, tmp_path)
-    data = put_cues(
+    put_cues(
         client,
         [{"start": 0, "end": 1, "text": "一"}, {"start": 1, "end": 2, "text": "二"}],
     )

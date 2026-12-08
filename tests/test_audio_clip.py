@@ -8,7 +8,6 @@ ffmpeg 抽取（时长 / 采样率 / 声道 / 无音轨 / 越界 / 半成品清�
 from __future__ import annotations
 
 import subprocess
-import sys
 import wave
 from pathlib import Path
 
