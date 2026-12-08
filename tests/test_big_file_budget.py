@@ -94,8 +94,13 @@ SRC = REPO_ROOT / "desktop" / "renderer" / "src"
 #              ReviewView 1763 → 1776（净 +13，全是接线）；store 3151 → 3157
 #              （+6：`uncertain` 状态一行 + 快照回填一行 + 注释）。都按实测值下调
 #              没有放宽，见下面两条预算。
+# 2026-12-09（疑难条改零高度 + 断点铅笔修 bug + toast 带动作）：先抽再接线——
+#              疑难入口整块重写成表头里的 `components/review/UncertainCueBar.svelte`、
+#              断点目标句的算法搬到 `lib/reviewBookmarkPlan.ts`（附 10 条单测）、
+#              toast 的计时与动作执行搬进 `lib/toast.ts`。store 3169 → 3160（净 +3：
+#              两次接线），ReviewView 不动 1776。
 BUDGET = {
-    "lib/store.svelte.ts": 3157,
+    "lib/store.svelte.ts": 3160,
     "views/ReviewView.svelte": 1776,
 }
 

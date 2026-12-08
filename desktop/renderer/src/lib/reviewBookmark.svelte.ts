@@ -24,10 +24,10 @@ import { flushCueDraft } from './cueDraftCommit';
 import {
   bookmarkFromCue,
   bookmarkFromPlayhead,
-  planMarkBookmark,
   resolveBookmarkIndex,
   resumeHint,
 } from './reviewBookmark';
+import { planMarkBookmark } from './reviewBookmarkPlan';
 
 const STORE_KEY = 'kikusub.reviewBookmarks';
 const MAX_ENTRIES = 50;
@@ -104,19 +104,20 @@ export function bookmarkIndex(): number {
 }
 
 /**
- * 标记 / 推进断点。
+ * 标记 / 更新断点（铅笔、⌘B）。
  *
- * - 断点不在当前句：标在当前句（入点）；
- * - 断点已经在这一句上：推进到下一句（连续按就能一路往前标）；
- * - 还没有字幕：标在播放头。
+ * 语义（2026-12-09 修）：**光标在哪，断点就在哪**。
  *
- * 「当前句」= `play.selected`，**不是**播放头附近、也不是检查器里还没失焦的草稿。
- * 用户在 Cue 文本框里选到别的句子再按 ⌘B，断点必须落到那个当前选中句
- * （`planMarkBookmark` 固定这条语义，单测在 `desktop/test/reviewBookmark.test.mjs`）。
- * 焦点在文本框里时 `blocksShortcut` 会让 ⌘B 让位给原生编辑行为——不让位就会
- * 打断用户在框里选词；需要标断点时先按 Esc / 点一下行即可。
+ * - 播放头落在某句里 → 标到那一句；
+ * - 播放头落在两句之间的空隙 → 标到「起点在它之前、离它最近」的那句
+ *   （用户刚看完的那句），**不再无脑 +1**；
+ * - 断点已经在那里 → 什么都不改，只提示「已经在这里」；
+ * - 想往后推进一句 → `advance=true`（⇧ 点铅笔）：在目标句上 +1，跨空隙也稳定。
+ *
+ * 旧实现在空隙里点一下就会 +1，连续点还会在两句之间来回横跳；根因是它只判断
+ * 「断点是否在当前选中句上」，没看光标与断点的前后关系。
  */
-export async function markBookmark() {
+export async function markBookmark(advance = false) {
   if (!app.media) {
     toast('请先导入媒体', 'warn');
     return;
@@ -129,13 +130,18 @@ export async function markBookmark() {
   // 草稿提交掉，否则断点快照里的 text / cue_end 还是旧值，撤销回来会对不上。
   await flushCueDraft();
   const at = Date.now() / 1000;
-  let payload;
-  const plan = planMarkBookmark(app.cues, app.bookmark, play.selected, play.time);
+  const plan = planMarkBookmark(app.cues, app.bookmark, play.selected, play.time, advance);
   const cueIndex = plan.cue_index;
-  payload =
+  const payload =
     cueIndex >= 0 && app.cues[cueIndex]
       ? bookmarkFromCue(app.cues[cueIndex], cueIndex, at)
       : bookmarkFromPlayhead(play.time, at);
+
+  if (plan.onCurrent) {
+    // 断点已经在这里：不压历史、不发请求，只说明怎么推进。
+    toast(`校对断点已经停在第 ${cueIndex + 1} 句（要往后推进一句：⇧ 再点铅笔）`);
+    return;
+  }
   const label =
     cueIndex >= 0 ? `标记校对断点到第 ${cueIndex + 1} 句` : '标记校对断点';
   try {
@@ -144,7 +150,7 @@ export async function markBookmark() {
     syncBookmarkCache();
     toast(
       cueIndex >= 0
-        ? `已把校对断点标在第 ${cueIndex + 1} 句（⌘Z 可撤回）`
+        ? `校对断点已${plan.advanced ? '推进' : '更新'}到第 ${cueIndex + 1} 句（⌘Z 可撤回）`
         : '已把校对断点标在播放头位置（⌘Z 可撤回）',
     );
   } catch (err) {

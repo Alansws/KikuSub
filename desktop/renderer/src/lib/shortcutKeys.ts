@@ -343,6 +343,16 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
     note: '记在当前句入点；已在这一句时推进到下一句，⌘Z 可撤回',
   },
   {
+    id: 'review.advanceBookmark',
+    label: '推进校对断点到下一句',
+    group: '核对台',
+    scope: 'review',
+    def: 'mod+alt+b',
+    // ⇧⌘B 已经占作「跳回」，所以推进单独给 ⌥⌘B：一次严格 +1，与光标位置无关。
+    allowInTyping: true,
+    note: '断点往后挪一句，跨空隙也稳定；⌘Z 可撤回',
+  },
+  {
     id: 'review.gotoBookmark',
     label: '跳回校对断点',
     group: '核对台',

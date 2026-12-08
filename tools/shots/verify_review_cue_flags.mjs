@@ -137,6 +137,56 @@ const EVAL = String.raw`
     await sleep(600);
     out.chipAfterUpdate = text(document.querySelector('.bk-wrap .bk-label'));
     out.chipUpdated = out.chipAfterUpdate !== out.chipAfterMark;
+    // ③ 回归 Bug：光标停在两句之间的空隙，点铅笔不得 +1（必须回退到前一句）
+    //    种子 4 条：0.5-3.0 / 3.5-6.0 / 6.5-9.0 / 9.5-12.0，空隙 3.0-3.5 等。
+    const video = () => document.querySelector('video');
+    // 用「点波形」这条真实路径改播放头：play.time 只在播放中才由 video.currentTime
+    // 驱动，暂停时直接写 currentTime 不会同步（这正是一开始复现不出来的原因）。
+    const seekByWaveClick = async (ratio) => {
+      const wrap = document.querySelector('.wave-wrap') || document.querySelector('.wave');
+      const canvas = wrap?.querySelector('canvas') || wrap;
+      const r = canvas.getBoundingClientRect();
+      const x = r.left + r.width * ratio;
+      const y = r.top + r.height * 0.55;
+      const opts = { bubbles: true, cancelable: true, button: 0, clientX: x, clientY: y,
+        pointerId: 1, pointerType: 'mouse', isPrimary: true };
+      canvas.dispatchEvent(new PointerEvent('pointerdown', opts));
+      canvas.dispatchEvent(new PointerEvent('pointerup', opts));
+      await sleep(420);
+    };
+    // 先把断点放在第 3 句（索引 2）
+    rows()[2].click();
+    await sleep(200);
+    document.querySelector('.bk-wrap .bk-mark')?.click();
+    await sleep(500);
+    out.bugBeforeLabel = text(document.querySelector('.bk-wrap .bk-label'));
+    // 光标移到第 2 句与第 3 句之间的空隙（3.0 ~ 3.5，整片 15s → 比例约 .21），
+    // 选中行仍停在 index 2（点波形不会改选中行）。
+    await seekByWaveClick(0.215);
+    out.playheadInGap = Math.round((video()?.currentTime ?? 0) * 10) / 10;
+    out.playTimeInGap = (document.querySelector('.tp-time')?.textContent ?? '').trim();
+    out.selectedInGap = document.querySelector('.row.row-sel')?.getAttribute('data-i') ?? '';
+    document.querySelector('.bk-wrap .bk-mark')?.click();
+    await sleep(600);
+    out.bugAfterGapLabel = text(document.querySelector('.bk-wrap .bk-label'));
+    // 期望：落到「光标之前最近的那一句」= 第 1 句（0.5–3.0，索引 0），
+    // 而不是旧行为的 2+1 = 第 4 句。判据：绝不能是「第 4 句」。
+    out.bugGapNotAdvanced =
+      /第 1 句/.test(out.bugAfterGapLabel ?? '') &&
+      !/第 4 句/.test(out.bugAfterGapLabel ?? '');
+
+    // ④ 再点一次（光标没动）必须幂等，不得来回横跳
+    document.querySelector('.bk-wrap .bk-mark')?.click();
+    await sleep(500);
+    out.bugIdempotent = text(document.querySelector('.bk-wrap .bk-label')) === out.bugAfterGapLabel;
+
+    // ⑤ Shift 点铅笔 = 严格 +1（与光标无关）
+    document.querySelector('.bk-wrap .bk-mark')?.dispatchEvent(
+      new MouseEvent('click', { bubbles: true, shiftKey: true }),
+    );
+    await sleep(600);
+    out.advanceLabel = text(document.querySelector('.bk-wrap .bk-label'));
+
     // × 清除
     document.querySelector('.bk-wrap .bk-clear')?.click();
     await sleep(500);
@@ -150,7 +200,7 @@ const EVAL = String.raw`
     document.querySelector('[data-flag-toggle]')?.click();
     await sleep(600);
     out.flagBarVisible = Boolean(document.querySelector('[data-flag-bar]'));
-    out.flagBarLabel = text(document.querySelector('[data-flag-bar] .fb-label'));
+    out.flagBarLabel = text(document.querySelector('[data-flag-bar] .fg-num'));
     out.flagMarkOnRow = Boolean(document.querySelectorAll('.row .cue-flag').length);
     out.flagTogglePressed = document.querySelector('[data-flag-toggle]')?.getAttribute('aria-pressed');
 
@@ -159,36 +209,40 @@ const EVAL = String.raw`
     await sleep(220);
     document.querySelector('[data-flag-toggle]')?.click();
     await sleep(600);
-    out.flagBarLabelTwo = text(document.querySelector('[data-flag-bar] .fb-label'));
+    out.flagBarLabelTwo = text(document.querySelector('[data-flag-bar] .fg-num'));
     out.flagCountTwo = (document.querySelectorAll('.row .cue-flag').length) === 2;
 
     // 只看疑难：表格只剩两行，且行号是真实下标
-    const filterBtn = [...document.querySelectorAll('[data-flag-bar] button')].find((b) => (b.textContent ?? '').includes('只看疑难'));
+    const filterBtn = document.querySelector('[data-flag-filter]');
     filterBtn?.click();
     await sleep(500);
     out.filteredRowCount = rows().length;
     out.filteredRowIndices = rows().map((r) => r.getAttribute('data-i'));
     out.filteredTexts = rows().map((r) => (r.querySelector('.c-text')?.textContent ?? '').trim());
     // 退出筛选回到全量
-    const exitBtn = [...document.querySelectorAll('[data-flag-bar] button')].find((b) => (b.textContent ?? '').includes('退出筛选'));
-    exitBtn?.click();
+    document.querySelector('[data-flag-filter]')?.click();
     await sleep(450);
     out.rowsAfterExitFilter = rows().length;
 
-    // 下一条疑难句：从第 1 句（未标记）出发 → 第一个标记行；再按一次 → 下一个标记行
-    const nextBtn = [...document.querySelectorAll('[data-flag-bar] button')].filter((b) => b.getAttribute('title') === '下一条疑难句')[0];
-    rows()[0].click();
-    await sleep(220);
-    nextBtn?.click();
+    // 上一条 / 下一条：新设计里只在**筛选态**出现（平时 0px，不占表头以外任何空间）。
+    // 进入筛选后逐个跳，并验证环形。
+    document.querySelector('[data-flag-filter]')?.click();
     await sleep(450);
-    out.nextFlagRow = document.querySelector('.row.row-sel')?.getAttribute('data-i') ?? '';
+    const nextBtn = [...document.querySelectorAll('[data-flag-bar] button')].find((b) =>
+      (b.getAttribute('title') ?? '').startsWith('下一条疑难句'),
+    );
+    out.hasStepButtonsInFilter = Boolean(nextBtn);
+    out.nextFlagRowStart = document.querySelector('.row.row-sel')?.getAttribute('data-i') ?? '';
     nextBtn?.click();
     await sleep(450);
     out.nextFlagRow2 = document.querySelector('.row.row-sel')?.getAttribute('data-i') ?? '';
-    // 环形：从最后一条再按一次回到第一条
+    // 环形：再按一次应回到第 1 个标记行
     nextBtn?.click();
     await sleep(450);
     out.nextFlagWrapRow = document.querySelector('.row.row-sel')?.getAttribute('data-i') ?? '';
+    // 退出筛选，回到全量继续后面的步骤
+    document.querySelector('[data-flag-filter]')?.click();
+    await sleep(400);
 
     // 取消标记：计数归零，筛选条消失
     const flagRow = rows().find((r) => r.querySelector('.cue-flag'));
@@ -196,7 +250,7 @@ const EVAL = String.raw`
     await sleep(220);
     document.querySelector('[data-flag-toggle]')?.click();
     await sleep(650);
-    out.flagBarAfterUnmark = text(document.querySelector('[data-flag-bar] .fb-label')) ?? null;
+    out.flagBarAfterUnmark = text(document.querySelector('[data-flag-bar] .fg-num')) ?? null;
     out.flagMarksLeft = document.querySelectorAll('.row .cue-flag').length;
 
     // 回到干净默认态供截图复核：把 0 基下标 1 与 3 两句**确定地**标上
@@ -314,19 +368,29 @@ function main() {
   check('点徽章能跳回断点所在句', data.gotoSelectedRow === '1', { row: data.gotoSelectedRow, label: data.bookmarkLabel });
   check('点铅笔把断点更新到当前句', data.chipUpdated === true, data.chipAfterUpdate);
   check('× 能清除断点', data.chipCleared === true, data.chipAfterClear);
+  check(
+    '回归：光标停在两句之间的空隙里点铅笔 → 回退到前一句，不是无脑 +1',
+    data.bugGapNotAdvanced === true,
+    { before: data.bugBeforeLabel, after: data.bugAfterGapLabel, playhead: data.playheadInGap },
+  );
+  check('回归：光标不动时重复点铅笔 → 断点不动（不再来回横跳）', data.bugIdempotent === true, data);
+  check('Shift 点铅笔 = 严格推进一句', /第 2 句/.test(data.advanceLabel ?? ''), data.advanceLabel);
 
   check('没有标记时不显示筛选条', data.flagBarInitiallyHidden === true, data.flagBarInitiallyHidden);
-  check('标记一句后筛选条出现并显示计数', data.flagBarVisible === true && /疑难 1/.test(data.flagBarLabel ?? ''), data.flagBarLabel);
+  check('标记一句后表头出现疑难胶囊并显示计数', data.flagBarVisible === true && /1/.test(data.flagBarLabel ?? ''), data.flagBarLabel);
   check('表格页边出现疑难小旗', data.flagMarkOnRow === true, data.flagMarkOnRow);
-  check('再标一句后计数变 2', /疑难 2/.test(data.flagBarLabelTwo ?? '') && data.flagCountTwo === true, data.flagBarLabelTwo);
+  check('再标一句后计数变 2', /2/.test(data.flagBarLabelTwo ?? '') && data.flagCountTwo === true, data.flagBarLabelTwo);
   check('「只看疑难」只留下被标记的行', data.filteredRowCount === 2, { count: data.filteredRowCount, texts: data.filteredTexts });
   check('筛选后行号仍是真实下标（1 与 3）', JSON.stringify(data.filteredRowIndices) === JSON.stringify(['1', '3']), data.filteredRowIndices);
   check('退出筛选回到全量表', data.rowsAfterExitFilter >= 4, data.rowsAfterExitFilter);
-  check('「下一条疑难句」从非标记行跳到第一个标记行', data.nextFlagRow === '1', data.nextFlagRow);
-  check('再按一次跳到下一个标记行', data.nextFlagRow2 === '3', data.nextFlagRow2);
-  check('标记之间环形跳转（最后一条再按回到第一条）', data.nextFlagWrapRow === '1', data.nextFlagWrapRow);
+  check('筛选态才出现上一条 / 下一条（平时不占位）', data.hasStepButtonsInFilter === true, data.hasStepButtonsInFilter);
+  check(
+    '筛选后「下一条」在标记行之间跳（3 → 1 环形）',
+    data.nextFlagRow2 === '1' && data.nextFlagWrapRow === '3',
+    { start: data.nextFlagRowStart, step1: data.nextFlagRow2, wrap: data.nextFlagWrapRow },
+  );
   check('收尾态：恰好两句有疑难小旗（截图用的干净状态）', data.finalFlagCount === 2, data.finalFlagCount);
-  check('取消标记后计数减少且小旗消失', /疑难 1/.test(data.flagBarAfterUnmark ?? '') && data.flagMarksLeft === 1, { label: data.flagBarAfterUnmark, left: data.flagMarksLeft });
+  check('取消标记后计数减少且小旗消失', data.flagBarAfterUnmark === '1' && data.flagMarksLeft === 1, { label: data.flagBarAfterUnmark, left: data.flagMarksLeft });
 
   console.log(`\n截图：${shotPath}`);
   if (failures.length) {

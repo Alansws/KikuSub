@@ -152,8 +152,6 @@
 </script>
 
 <div class="table-area cue-sheet">
-  <!-- 疑难句筛选条：只在有标记时出现（卡片自己读 store，不用父组件再传一遍）。 -->
-  <UncertainCueBar />
   {#if find.open}
     <div class="find-bar">
       <Icon name="search" size={12} />
@@ -282,8 +280,12 @@
     <div class="c-dur">时长</div>
     <div class="c-text">字幕文本</div>
     <div class="c-acts"></div>
-    <!-- 校对断点：台本纸表头右端的进度徽章（未设置时只有一枚铅笔按钮）。 -->
-    <ReviewBookmarkChip />
+    <!-- 表头右端的一簇（绝对定位，与行网格无关）：疑难句入口 + 校对断点徽章。
+         疑难入口在 0 条标记时**什么都不渲染**，不占任何纵向空间。 -->
+    <div class="hdr-tools">
+      <UncertainCueBar />
+      <ReviewBookmarkChip />
+    </div>
   </div>
 
   <div
@@ -464,6 +466,17 @@
     display: grid;
     grid-template-columns: var(--cue-margin-w) 84px 84px 46px minmax(0, 1fr) 44px;
     align-items: center;
+  }
+  /* 表头右端的一簇：从右缘往左排，断点徽章贴右、疑难入口在它左边。
+     两者都只在「有内容」时出现，任何状态都不额外增加表头高度。 */
+  .hdr-tools {
+    position: absolute;
+    right: 46px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
   }
   .thead {
     position: relative;

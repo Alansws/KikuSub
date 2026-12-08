@@ -4,25 +4,25 @@
    *
    * 隐喻：校对员停笔时把一支蓝铅笔横压在台本某一行下面。全片只有**一条**水位线。
    *
-   * 2026-12-08 起三个动作**分开呈现**，各自只做一件事（用户报障「再点铅笔又回到
-   * 旧点」，那正是以前徽章本体同时承担跳回与更新造成的）：
+   * 三个动作**分开呈现**，各自只做一件事：
    *
    * - 徽章本体「第 N 句 · 时间码」= 跳回断点（⇧⌘B）；
-   * - 铅笔按钮 = 设置 / 更新到当前句 / 推进到下一句（⌘B，复用 `markBookmark()`）；
+   * - 铅笔 = **光标在哪，断点就放到哪**（⌘B）；按住 ⇧ 点它 = 往后推进一句；
    * - × = 清除断点。
    *
-   * 未设置时这里只留一枚 24px 铅笔按钮（几乎零占用）。
+   * 2026-12-09 修 bug：铅笔以前只看「断点是否在当前选中句上」，没看光标与断点的
+   * 前后关系 —— 光标停在两句之间的空隙里点一下会无脑 +1，连续点还会来回横跳。
+   * 规则与纯计算现在都在 `lib/reviewBookmarkPlan.ts`（附单测），这里只渲染。
    *
-   * 状态在 `app.bookmark`（服务端会话快照，随统一历史回滚），动作在
-   * `lib/reviewBookmark.svelte.ts`，纯计算在 `lib/reviewBookmark.ts` /
-   * `lib/reviewBookmarkActions.ts`。组件自己 import store，
+   * 状态在 `app.bookmark`（服务端会话快照，随统一历史回滚），动作用
+   * `lib/reviewBookmark.svelte.ts`。组件自己 import store，
    * 不给 `ReviewView.svelte` 增加行数预算（红线 11）。
    */
   import Icon from '../Icon.svelte';
   import { MacButton } from '../ui';
   import { app, play } from '../../lib/store.svelte';
-  import { bookmarkLabel, resolveBookmarkIndex } from '../../lib/reviewBookmark';
-  import { gotoHintFor, markHintFor } from '../../lib/reviewBookmarkActions';
+  import { bookmarkLabel } from '../../lib/reviewBookmark';
+  import { markHintFor as planHintFor } from '../../lib/reviewBookmarkPlan';
   import {
     clearBookmark,
     gotoBookmark,
@@ -39,14 +39,12 @@
 
   const label = $derived(bookmarkLabel(app.bookmark, undefined, app.cues));
   const hasBookmark = $derived(Boolean(app.bookmark && label));
-  /** 断点是否就落在当前这一句（决定铅笔是「推进」还是「更新」）。 */
-  const onCurrent = $derived(
-    Boolean(app.bookmark) &&
-      play.selected >= 0 &&
-      resolveBookmarkIndex(app.cues, app.bookmark) === play.selected,
-  );
-  const hint = $derived(markHintFor(hasBookmark, onCurrent, play.selected));
-  const gotoHint = $derived(gotoHintFor(label));
+  /** 铅笔这一次按下去会做什么（纯计算，含「已经在这里，不会动」的状态）。 */
+  const hint = $derived(planHintFor(app.cues, app.bookmark, play.selected, play.time));
+  const gotoHint = $derived({
+    title: `跳回校对断点：${label}（⇧⌘B）。旁边的铅笔才是「更新 / 推进」`,
+    ariaLabel: `跳回校对断点：${label}`,
+  });
 </script>
 
 <div class="bk-wrap">
@@ -66,7 +64,7 @@
       size="sm"
       icon
       class="bk-mark"
-      onclick={() => void markBookmark()}
+      onclick={(e) => void markBookmark(e.shiftKey)}
       title={hint.title}
       ariaLabel={hint.ariaLabel}
     >
@@ -89,7 +87,7 @@
       size="sm"
       icon
       class="bk-ghost"
-      onclick={() => void markBookmark()}
+      onclick={(e) => void markBookmark(e.shiftKey)}
       title={hint.title}
       ariaLabel={hint.ariaLabel}
     >

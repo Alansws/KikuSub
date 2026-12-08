@@ -6,7 +6,8 @@
  * 1. 问服务端要「夹好的范围 + 建议文件名」（`/api/audio-clip/plan`）；
  * 2. 用原生保存对话框让用户选位置（默认落在上次用过的目录 / 音乐文件夹，
  *    **绝不默认写进不可见缓存**——方案 §4 的明确要求）；
- * 3. 抽 WAV 并落盘，然后把落盘路径显示出来，可一键在访达里定位。
+ * 3. 抽 WAV 并落盘，用一条**一次性** toast 回报文件名与时长（可点「在访达中显示」）。
+ *    **不**在检查器里留常驻卡片：导出是低频动作，常驻一行会一直吃掉纵向空间。
  *
  * 用户取消对话框时什么都不发生（不发请求、不 toast）。抽取失败由服务端返回
  * 可读 detail（无音轨 / 越界 / 片段太短 / ffmpeg 失败），这里原样透出。
@@ -124,8 +125,13 @@ export async function exportCueAudioClip(index = -1, pad = 0.5): Promise<boolean
     clipResult.pad = result.pad;
     clipResult.index = result.index;
     rememberClipDir(result.path);
+    // 成功反馈走**一次性**的 toast，不再在检查器里挂一张常驻卡片：
+    // 落盘路径本来就已经由保存对话框给用户看过，再占一行纯属浪费纵向空间。
+    // 「在访达中显示」放在 toast 里做一次性动作，看完就消失。
     toast(
-      `已导出第 ${(result.index >= 0 ? result.index : cueIndex) + 1} 句的音频片段（${clipSummaryLabel(result.duration, result.pad)}）`,
+      `已导出第 ${(result.index >= 0 ? result.index : cueIndex) + 1} 句 · ${result.filename}（${clipSummaryLabel(result.duration, result.pad)}）· 在访达中显示`,
+      'info',
+      { label: '在访达中显示', run: () => revealClip(result.path) },
     );
     return true;
   } catch (err) {

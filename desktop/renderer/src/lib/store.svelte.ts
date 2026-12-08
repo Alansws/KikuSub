@@ -40,6 +40,7 @@ import {
 } from './api';
 import { aiBridge } from './aiBridge';
 import { applyRebasedBases } from './translationBase';
+import { createToast } from './toast';
 import { countPending, cueIsStale } from './translationStatus';
 import type { SliceRequest } from './transcribeSlice';
 import {
@@ -204,6 +205,8 @@ export const app = $state({
   // 提示
   toast: '',
   toastKind: 'info' as 'info' | 'warn' | 'error',
+  /** toast 上的可选动作按钮（例如「在访达中显示」）。空 = 纯文字提示。 */
+  toastAction: null as null | { label: string; run: () => void },
   busy: false,
 });
 
@@ -1069,8 +1072,6 @@ export const reviewDraft = $state({
   restoring: false,
 });
 
-let toastTimer: number | undefined;
-
 // 核对草稿的防抖/串行写入状态（saveDraft / scheduleDraftSave 共用）
 let draftTimer: number | undefined;
 let draftInFlight: Promise<void> | null = null;
@@ -1078,24 +1079,26 @@ let draftAgain = false;
 // 读取草稿状态的请求序号：避免较早发出的 GET 在保存完成之后才回来，把新状态盖掉
 let draftInfoSeq = 0;
 
-/** 旧内核的提示语带 ✅⚠️🔎 这类 emoji；桌面端视觉规范是零 emoji。 */
+// 提示状态机在 `lib/toast.ts`；旧内核提示带 emoji，桌面端零 emoji。
 const EMOJI_RE = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/gu;
+const cleanToast = (m: string) =>
+  String(m ?? '').replace(EMOJI_RE, '').replace(/\s{2,}/g, ' ').trim();
+const toastCtl = createToast(
+  app,
+  (fn, ms) => window.setTimeout(fn, ms),
+  (id) => id !== undefined && clearTimeout(id),
+  cleanToast,
+);
 
-function plain(message: string): string {
-  return String(message ?? '')
-    .replace(EMOJI_RE, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
-}
+/** 一条一次性提示；`action` = 可选按钮（「在访达中显示」这类一次性动作）。 */
+export const toast = (
+  message: string,
+  kind: 'info' | 'warn' | 'error' = 'info',
+  action: { label: string; run: () => void } | null = null,
+) => toastCtl.show(message, kind, action);
 
-export function toast(message: string, kind: 'info' | 'warn' | 'error' = 'info') {
-  app.toast = plain(message);
-  app.toastKind = kind;
-  clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => {
-    app.toast = '';
-  }, kind === 'error' ? 6000 : 3200);
-}
+/** 点了 toast 上的动作按钮：先执行动作，再立刻收掉提示。 */
+export const runToastAction = () => toastCtl.runAction();
 
 // ---------------------------------------------------------------------------
 // 启动

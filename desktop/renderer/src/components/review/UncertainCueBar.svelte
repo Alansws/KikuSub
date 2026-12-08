@@ -1,17 +1,21 @@
 <script lang="ts">
   /**
-   * 疑难句筛选条（2026-12-08）。
+   * 疑难句的**零高度**入口（2026-12-09 重做）。
    *
-   * 一条 28px 的安静横条，只在有标记时出现：计数 + 上一条 / 下一条 + 只看疑难 +
-   * 清除全部。它挂在字幕表上方（表格自己管滚动，筛选条不能跟着虚拟列表滚）。
+   * 上一版把它做成表格上方一条 26px 的常驻横条，用户当场否掉了：疑难句是低频的
+   * 个人待办，不该长期吃掉纵向空间（1360×838 下那等于少一整行字幕）。
    *
-   * 筛选是**视图投影**（`lib/reviewFlagTable.ts`），不改字幕表、不新增历史：
-   * 关掉筛选就回到全量列表，标记本身不受影响。
+   * 现在它只活在**表头右端那一簇**里（断点徽章的左边），高度 0：
+   *
+   * - 没有疑难句：**什么都不渲染**（不是灰态、不是占位，是彻底不存在）；
+   * - 有疑难句、没在筛选：一枚「⚑ 3」胶囊，点它进入筛选；
+   * - 正在筛选：同一位置换成「3/3 ‹ › 只看 ✓」，再点「只看」退出。
+   *
+   * 筛选是**视图投影**（`lib/reviewFlagTable.ts`），不改字幕表、不进历史。
+   * 组件自己读 store，不给父组件加行数（红线 11）。
    */
   import Icon from '../Icon.svelte';
-  import { MacButton } from '../ui';
   import { app, play } from '../../lib/store.svelte';
-  import { exportCueAudioClip, clipBusy } from '../../lib/audioClip.svelte';
   import {
     clearAllFlags,
     currentFlagCount,
@@ -19,107 +23,119 @@
     stepFlag,
     toggleFlagFilter,
   } from '../../lib/reviewFlags.svelte';
-  import { flagCountLabel, flaggedRows } from '../../lib/reviewFlags';
+  import { flaggedRows } from '../../lib/reviewFlags';
   import { flagPosition } from '../../lib/reviewFlagTable';
 
   const count = $derived(currentFlagCount());
   const rows = $derived(flaggedRows(app.cues, app.uncertain));
   const position = $derived(flagPosition(rows, play.selected));
+  /** 筛选态里的「第 k / N 条」；当前句不是疑难句时只显示总数。 */
+  const posLabel = $derived(position >= 0 ? `${position + 1}/${count}` : `${count}`);
 </script>
 
 {#if count > 0}
-  <div class="flag-bar" data-flag-bar>
-    <span class="fb-label">{flagCountLabel(count, position)}</span>
-    <div class="fb-sep"></div>
-    <MacButton
-      variant="ghost"
-      size="sm"
-      icon
-      onclick={() => stepFlag(-1)}
-      title="上一条疑难句"
-      ariaLabel="上一条疑难句"
-    >
-      <Icon name="chevron-left" size={11} />
-    </MacButton>
-    <MacButton
-      variant="ghost"
-      size="sm"
-      icon
-      onclick={() => stepFlag(1)}
-      title="下一条疑难句"
-      ariaLabel="下一条疑难句"
-    >
-      <Icon name="chevron-right" size={11} />
-    </MacButton>
-    <MacButton
-      variant={flagFilter.only ? 'secondary' : 'ghost'}
-      size="sm"
-      active={flagFilter.only}
-      ariaPressed={flagFilter.only}
+  <div class="fg" data-flag-bar>
+    <button
+      type="button"
+      class="fg-count"
+      class:on={flagFilter.only}
       onclick={toggleFlagFilter}
-      title={
-        flagFilter.only
-          ? '回到全量字幕列表（标记仍在）'
-          : '只看被标记的疑难句'
-      }
+      title={flagFilter.only
+        ? `正在只看疑难句（${count} 条）：点这里回到全量字幕列表`
+        : `全片 ${count} 条疑难句：点这里只看它们`}
+      aria-pressed={flagFilter.only}
+      aria-label={flagFilter.only ? '退出疑难筛选' : '只看疑难句'}
+      data-flag-filter
     >
-      {flagFilter.only ? '退出筛选' : '只看疑难'}
-    </MacButton>
-    <div class="fb-spacer"></div>
-    <MacButton
-      variant="ghost"
-      size="sm"
-      class="fb-export"
-      onclick={() => void exportCueAudioClip(play.selected)}
-      disabled={position < 0 || clipBusy.index >= 0}
-      title="导出当前疑难句的音频片段（无损 WAV，前后各留 0.5 秒）"
-    >
-      {clipBusy.index >= 0 ? '导出中…' : '导出片段'}
-    </MacButton>
-    <MacButton
-      variant="ghost"
-      size="sm"
-      icon
-      onclick={() => void clearAllFlags()}
-      title="清除全部疑难标记（一次 ⌘Z 可撤回）"
-      ariaLabel="清除全部疑难标记"
-    >
-      <Icon name="close" size={10} />
-    </MacButton>
+      <Icon name="flag" size={10} />
+      <span class="fg-num">{posLabel}</span>
+    </button>
+    {#if flagFilter.only}
+      <button
+        type="button"
+        class="fg-step"
+        onclick={() => stepFlag(-1)}
+        title="上一条疑难句（⌥⌘↑）"
+        aria-label="上一条疑难句"
+      >
+        <Icon name="chevron-left" size={10} />
+      </button>
+      <button
+        type="button"
+        class="fg-step"
+        onclick={() => stepFlag(1)}
+        title="下一条疑难句（⌥⌘↓）"
+        aria-label="下一条疑难句"
+      >
+        <Icon name="chevron-right" size={10} />
+      </button>
+      <button
+        type="button"
+        class="fg-step"
+        onclick={() => void clearAllFlags()}
+        title="清除全部疑难标记（一次 ⌘Z 可撤回）"
+        aria-label="清除全部疑难标记"
+      >
+        <Icon name="close" size={9} />
+      </button>
+    {/if}
   </div>
 {/if}
 
 <style>
-  .flag-bar {
-    display: flex;
+  /* 表头里的一簇，高度 = 表头行高，不额外占纵向空间。 */
+  .fg {
+    display: inline-flex;
     align-items: center;
-    gap: var(--sp-1);
-    min-height: 26px;
-    padding: 0 var(--sp-3);
-    border-bottom: 0.5px solid var(--line-2);
-    background: var(--warn-soft);
-    color: var(--ink-2);
-    font-size: 10.5px;
-    line-height: 1;
+    gap: 1px;
     flex: 0 0 auto;
   }
-  .fb-label {
+  .fg-count {
+    appearance: none;
+    height: 18px;
+    padding: 0 5px;
+    border: 1px solid transparent;
+    border-radius: var(--rad-pill);
+    background: transparent;
     color: var(--warn);
+    font: inherit;
+    font-size: 10px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    cursor: pointer;
     white-space: nowrap;
   }
-  .fb-sep {
-    width: 1px;
-    height: 12px;
-    background: var(--line-2);
-    margin: 0 2px;
+  .fg-count:hover {
+    background: var(--warn-soft);
+    border-color: color-mix(in srgb, var(--warn) 26%, transparent);
   }
-  .fb-spacer {
-    flex: 1 1 auto;
+  /* 筛选态：实心一点的胶囊，让人一眼看出「列表被筛过」。 */
+  .fg-count.on {
+    background: var(--warn-soft);
+    border-color: color-mix(in srgb, var(--warn) 34%, transparent);
   }
-  .flag-bar :global(.fb-export) {
-    font-size: 10.5px;
-    white-space: nowrap;
+  .fg-num {
+    letter-spacing: 0;
+  }
+  .fg-step {
+    appearance: none;
+    width: 15px;
+    height: 18px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--ink-3);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .fg-step:hover {
+    background: var(--fill);
+    color: var(--ink);
   }
 </style>

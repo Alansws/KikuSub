@@ -407,26 +407,6 @@
       </MacButton>
     </div>
 
-    {#if currentFlagCount() > 0}
-      <div class="flag-hint" data-flag-hint>
-        <span class="flag-dot" aria-hidden="true"></span>
-        <span>
-          全片 {currentFlagCount()} 条疑难句
-          {#if currentIsFlagged()}（这一条已标记）{/if}
-        </span>
-        <MacButton
-          variant="ghost"
-          size="sm"
-          class="flag-export"
-          onclick={() => void exportCueAudioClip(play.selected)}
-          disabled={!currentIsFlagged() || clipBusy.index >= 0}
-          title="把这一句的音频（含前后 0.5 秒留白）导出成无损 WAV 片段"
-        >
-          {clipBusy.index === play.selected ? '导出中…' : '导出片段'}
-        </MacButton>
-      </div>
-    {/if}
-
     {#if app.track === 'source'}
       {@render sourceHeader()}
       <textarea
@@ -557,6 +537,24 @@
     >
       <Icon name="split" size={11} /><span>切分</span>
     </MacButton>
+    <!-- 导出这一句的音频片段：**任意字幕**都能导，与是否疑难无关（它只是最常用在疑难句上）。
+         放图标而不是带文字的按钮：这一行已经够挤，且这是低频动作。 -->
+    <MacButton
+      variant="ghost"
+      size="sm"
+      icon
+      data-export-clip
+      onclick={() => void exportCueAudioClip(play.selected)}
+      disabled={clipBusy.index >= 0}
+      title="导出这一句的音频片段（无损 WAV，前后各留 0.5 秒；默认存到上次的目录）"
+      ariaLabel="导出这一句的音频片段"
+    >
+      {#if clipBusy.index === play.selected}
+        <span class="clip-spin" aria-hidden="true"></span>
+      {:else}
+        <Icon name="speaker" size={12} />
+      {/if}
+    </MacButton>
     <MacButton
       variant="ghost"
       size="sm"
@@ -584,24 +582,6 @@
   </div>
 {/if}
 
-{#if clipResult.path}
-  <!-- 刚导出的音频片段：显示落盘路径，可一键在访达里定位（不自动上传任何地方）。 -->
-  <div class="clip-file" aria-label="已导出的音频片段" data-clip-result>
-    <Icon name="speaker" size={12} />
-    <span class="clip-file-text" title={clipResult.path}>
-      已导出 {clipResult.filename} · {clipSummaryLabel(clipResult.duration, clipResult.pad)}
-    </span>
-    <MacButton
-      variant="ghost"
-      size="sm"
-      class="clip-reveal"
-      onclick={() => revealClip()}
-      title={`在访达中显示：${clipResult.path}`}
-    >
-      在访达中显示
-    </MacButton>
-  </div>
-{/if}
 
 {#if cueClip.value}
   <div class="clip-strip" aria-label="字幕剪贴板">
@@ -871,64 +851,19 @@
     position: relative;
   }
 
-  /* 疑难标记条：一像素细线 + 一枚安静的点，不抢「当前句」的朱线。 */
-  .flag-hint {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    margin-top: 6px;
-    padding: var(--sp-1) 2px 0;
-    font-size: 10.5px;
-    line-height: 1.3;
-    color: var(--ink-3);
-    border-top: 0.5px solid var(--line-2);
-  }
-  .flag-dot {
-    width: 5px;
-    height: 5px;
-    flex: 0 0 auto;
+  /* 导出片段的空闲态提示：导出时按钮里转一圈，不额外占一行。 */
+  .clip-spin {
+    width: 10px;
+    height: 10px;
     border-radius: 50%;
-    background: var(--warn);
+    border: 1.5px solid color-mix(in srgb, var(--ink-3) 40%, transparent);
+    border-top-color: var(--ink-3);
+    animation: clipspin 700ms linear infinite;
   }
-  .flag-hint :global(.flag-export) {
-    margin-left: auto;
-    font-size: 10.5px;
-    padding: 0 6px;
-    white-space: nowrap;
-  }
-  .cue-tc-row :global(.flag-toggle) {
-    flex: 0 0 auto;
-    color: var(--ink-3);
-  }
-  .cue-tc-row :global(.flag-toggle.on) {
-    color: var(--warn);
-    border-color: var(--warn-soft);
-    background: var(--warn-soft);
-  }
-
-  .clip-file {
-    margin-top: var(--sp-2);
-    padding: var(--sp-2) 0;
-    border-top: 0.5px solid var(--line-2);
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    font-size: 11px;
-    color: var(--ink-3);
-    min-width: 0;
-  }
-  .clip-file-text {
-    flex: 1 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-family: var(--font-mono);
-    font-size: 10.5px;
-  }
-  .clip-file :global(.clip-reveal) {
-    flex: 0 0 auto;
-    white-space: nowrap;
+  @keyframes clipspin {
+    to {
+      transform: rotate(360deg);
+    }
   }
 
   .clip-strip {

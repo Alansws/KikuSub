@@ -48,6 +48,7 @@
     setView,
     startProxyJob,
     toast,
+    runToastAction,
     toggleCueHistory,
     toggleQaPanel,
     undo,
@@ -538,6 +539,9 @@
       case 'review.gotoBookmark':
         if (app.view === 'review') gotoBookmark();
         return;
+      case 'review.advanceBookmark':
+        if (app.view === 'review') void markBookmark(true);
+        return;
       case 'review.toggleFlag':
         if (app.view === 'review') void toggleCurrentFlag();
         return;
@@ -897,7 +901,10 @@
 
 {#if app.toast}
   <div class="toast" class:warn={app.toastKind === 'warn'} class:error={app.toastKind === 'error'}>
-    {app.toast}
+    <span class="toast-text">{app.toast}</span>
+    {#if app.toastAction}
+      <button type="button" class="toast-act" onclick={runToastAction}>{app.toastAction.label}</button>
+    {/if}
   </div>
 {/if}
 
@@ -1004,6 +1011,29 @@
     z-index: 250;
     max-width: 70vw;
     text-align: center;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  .toast-text {
+    min-width: 0;
+  }
+  /* toast 上的动作（「在访达中显示」）：一次性，不占版面。 */
+  .toast-act {
+    appearance: none;
+    flex: 0 0 auto;
+    border: 1px solid var(--hud-border);
+    background: rgba(255, 255, 255, 0.14);
+    color: inherit;
+    font: inherit;
+    font-size: 11.5px;
+    padding: 2px var(--sp-2);
+    border-radius: var(--rad-pill);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .toast-act:hover {
+    background: rgba(255, 255, 255, 0.24);
   }
   @keyframes toastIn {
     from {
