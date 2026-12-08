@@ -478,9 +478,11 @@
       </MacButton>
       <!-- 疑难标记：人工「待回听 / 低把握」。不改文本、不冒充模型置信度，
            只是用户自己的回顾待办；再点一次取消（⌘Z 可撤回）。 -->
+      <!-- 只放图标：时间码行就那么宽，带「标记」两个字会把时间码挤成省略号。 -->
       <MacButton
         variant={currentIsFlagged() ? 'secondary' : 'ghost'}
         size="sm"
+        icon
         class="flag-toggle"
         active={currentIsFlagged()}
         onclick={() => void toggleCurrentFlag()}
@@ -491,7 +493,6 @@
         data-flag-toggle
       >
         <Icon name="flag" size={11} />
-        <span>{currentIsFlagged() ? '疑难' : '标记'}</span>
       </MacButton>
     </div>
 
@@ -1070,9 +1071,7 @@
     white-space: nowrap;
   }
   .cue-tc-row :global(.flag-toggle) {
-    padding: 0 6px;
-    gap: var(--sp-1);
-    white-space: nowrap;
+    flex: 0 0 auto;
     color: var(--ink-3);
   }
   .cue-tc-row :global(.flag-toggle.on) {

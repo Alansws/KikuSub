@@ -1497,6 +1497,119 @@
 - **回归**：`desktop/test/reviewBookmark.test.mjs`（7 条）、`tests/test_review_bookmark.py`
   （纯函数 + 一步历史 + 撤销写盘 + 重启恢复 + 换片清空）、`verify_review_2026_11_27.mjs`。
 
+##### 指针焦点让位：编辑后点波形，空格立刻播（2026-12-08）
+
+> 触发：在「当前条目」改完一句原文，直接用鼠标点波形想接着用空格播/暂停——
+> 空格却把字打进了字幕框。
+
+- **根因不是空格动作失效**：`review.togglePlay` 本来就没有 `allowInTyping`，快捷键解析
+  按设计让位给文本输入；而鼠标点在 `<canvas>` 上不会让 `<textarea>` 失焦，浏览器仍认为
+  用户在打字。所以修法是**指针动作负责移走焦点**，不是让空格无视文本框（那会让打字时
+  误触播放）。
+- **触发点只有三处画布**：波形主体（含底部字幕轨道）、顶部刻度/播放头擦洗区、
+  视频进度条。三处在 `pointerdown` 的最前面调同一行
+  `takeCanvasFocus(e, document.activeElement, flushCueDraftForCanvas)`——判定是纯函数
+  `lib/reviewFocus.ts`（`isTextEntryElement` / `shouldFlushOnCanvasPointer`），接线在
+  `ReviewView.svelte` 的 `canvasFocus()`。
+- **先提交、后失焦，但不 await**：`flushCueDraft()` 发起 PATCH 后立刻 `blur()` 并返回，
+  原来的 seek / 选句同步执行——等待网络回来的那几帧会把 pointerup/click 吞掉，用户看到
+  的是「点波形没反应」。`blur()` 还会同步触发 textarea 自己的 `onblur={commit}`，两条
+  路径按「文本是否变化」短路；`CuePane.commitSource` 用 `id:text` 锁住同一份草稿，
+  回包前不重复提交，保证**一次编辑 = 一步历史**。
+- **不许扩大范围**：不使用全局 `window.blur()`，不监听全站 `pointerdown`。点在浮层里的
+  输入框（选区悬浮条、查找框）上时 `takeCanvasFocus` 直接返回 false——那属于编辑动作
+  本身，抢焦点会让刚点的输入框立刻失焦；检查器内部「换到另一个输入框」仍走原生 blur
+  提交语义。
+- **不改变既有契约**：4px 单击/框选阈值、拖动选择、字幕轨道命中优先级、`pending` →
+  `select` 升级都在原处，指针动作的顺序只是「先让位，再判定」。
+- **回归**：`desktop/test/reviewFocus.test.mjs`（4 条纯判定）、
+  `tools/shots/verify_review_cue_flags.mjs` 的 A 段（真实界面：焦点在文本框 → 点波形
+  → 播放头跳转 + 文本已提交且没多出空格 + 空格能播/暂停）。
+
+##### 校对断点徽章：跳回 / 更新 / 清除三个独立动作（2026-12-08 改）
+
+> 触发：用户报「已经有断点了，再点铅笔又回到旧点」——那正是旧徽章同时承担跳回与
+> 更新造成的。
+
+- **分工固定**（`lib/reviewBookmarkActions.ts` 算动作与文案，组件只渲染）：
+  - **徽章本体**「第 N 句 · 时间码」= **跳回**（`gotoBookmark()`，⇧⌘B）；
+  - **铅笔**（紧跟徽章）= **设置 / 更新 / 推进**（`markBookmark()`，⌘B）；
+  - **×** = 清除（`clearBookmark()`）。
+- **铅笔文案随真实动作变**：无断点 → 「标记校对断点」；断点在别的句子上 →
+  「更新校对断点到当前句（覆盖旧水位线）」；断点就在当前句 → 「推进校对断点到下一句」。
+  徽章的 `aria-label` **永远是「跳回校对断点：…」**，绝不自称更新。
+- **句号按当前表就近解析**：徽章调用 `bookmarkLabel(bookmark, undefined, app.cues)`，
+  显示的句号与「跳回会落在哪一句」是同一份 `resolveBookmarkIndex()` 结果。中间删过
+  一句之后，快照里的 `cue_index` 只是当时的身份，界面不能照抄它。
+- **语义与历史不变**：仍然是全片唯一一条水位线；标记 / 推进 / 清除各一步 ⌘Z，
+  撤销后边车同步写回磁盘；点铅笔前仍先 `flushCueDraft()`，水位线不会绑到旧文本上。
+- **回归**：`desktop/test/reviewBookmarkActions.test.mjs`（7 条）、
+  `verify_review_cue_flags.mjs` 的 B 段（真实界面：标记 → 换句 → 点徽章跳回 →
+  铅笔更新 → × 清除）。
+
+##### 疑难句标记与音频片段导出（2026-12-08）
+
+> 触发：专业字幕组交片前会有一批「这句先用近似文本占位、之后要回听」的句子。
+> 现有质检待核 / 双引擎差异 / 校对断点都不是这种**人工回顾待办**。
+
+- **语义固定**：`uncertain` 是用户自己按下的「待回听 / 低把握」。它**不改字幕文本**、
+  不宣称识别置信度、不自动重转，也不与质检队列混用。页边记号与质检的三枚记号
+  （朱点待核 / 打勾已核 / 蓝铅笔有译文）并存，是「我自己的待办」那一层。
+- **数据与身份**：`SubtitleCue.id` 是稳定身份（`core/review_flags.py` 按
+  「起止毫秒 + 归一化文本」算确定性 id；同内容重复条目加盐）。旧数据没有 id 时由
+  `assign_missing_ids` 补号，所以同一份 SRT 读两次得到同一组 id。标记存
+  `{id, start, end, text, at}`，`id` 是主身份、后三项只在「整表被外部替换、id 全换」
+  时做一次唯一匹配的兜底。
+- **继承规则**：
+
+  | 编辑 | 标记怎么走 |
+  | --- | --- |
+  | 改文字 / 改时间（id 不变） | 保留，锚点文本与时间刷新 |
+  | 切成两句 | **两句都继承**（疑点静默丢失比多标一句更糟） |
+  | 合并多句（任一有标记） | 合并后的句子保留标记（只留一条） |
+  | 删除标记句 | 标记随之消失 |
+  | 整表替换（导入 / 整片重转） | 只在 id 或「唯一锚点」能匹配时保留，否则清除 |
+  | 撤销 / 重做 / 历史跳转 | 随历史快照一起回滚 |
+
+- **历史只有一条线**：`HistoryState.uncertain` 与 cues 在**同一份** `WorkspaceState`
+  里，标记 / 取消各是一步 ⌘Z。禁止给标记单独建撤销栈，也禁止只写 `localStorage`
+  （那样跨重开与撤销都不可靠）。
+- **落盘**：`{output_dir}/bookmarks/{stem}.{路径+大小+mtime 指纹}.uncertain.json`，
+  原子写；与断点同一套指纹，同名换版本 / 同名不同目录都不串台。写不进去不挡编辑。
+- **API**：`GET/POST/PUT /api/cues/uncertain`（`index` 或 `cue_id` 二选一；
+  `on` 省略 = 切换；PUT 按 id 整组替换）。快照（`_snapshot`）总是带 `uncertain`。
+- **界面**：
+  - 检查器「当前条目」时间码行右端一枚**图标按钮**（有标记时 `active`，`aria-pressed`
+    同步）——只放图标，带文字会把时间码挤成省略号；
+  - 有标记时其下出现一行计数条「全片 N 条疑难句（这一条已标记）+ 导出片段」；
+  - 字幕表上方一条 26px 筛选条（只在有标记时出现）：`疑难 N · 第 k 条` + 上/下一条
+    + 只看疑难 + 导出片段 + 清除全部；
+  - 表格页边最左缘一枚 10px 小旗（绝对定位，不占句号列宽，`pointer-events:none`）。
+- **筛选是视图投影**（`lib/reviewFlagTable.ts`）：筛掉的是**渲染行**，不是字幕表。
+  行号仍取 `app.cues` 的真实下标（表格用 `view.rowIndices[k]`，不再自己按
+  `rowStart + k` 推算——否则筛选后行号整体错位）。关闭筛选即回全量列表，标记不受影响，
+  筛选开关也不进历史（`lib/reviewFlags.svelte.ts` 的 `flagFilter`）。
+- **快捷键**：`⌥⌘U` 标记/取消当前句、`⌥⌘↑` / `⌥⌘↓` 上/下一条疑难句（环形跳转）。
+- **音频片段导出**（`core/audio_clip.py` + `server/routes_audio_clip.py`）：
+  - 范围 = 该句 `start–end`，前后各留 **0.5s**（可调 0–5s），加完留白**再夹一次**到
+    `[0, media.duration]`；`0 ≤ start < end ≤ duration` 先校验，短于 0.05s / 超过 30 分钟
+    / 无音轨都返回可读中文错误；
+  - 输出**无损 PCM WAV**，保留源采样率与声道（`-vn -map 0:a:0 -acodec pcm_s16le`），
+    不做格式面板；
+  - 保存位置来自**原生保存对话框**（`window.kikusub.pickSavePath`，主进程
+    `pickSavePath()`），默认上次用过的目录，其次音乐文件夹——**绝不默认写进不可见
+    缓存目录**；CLI 不传位置时落 `{output_dir}/clips/`；
+  - 同名文件自动编号（`name (2).wav`），绝不覆盖；写 `*.part.wav` 再原子 rename，
+    任何失败路径都删掉半成品；
+  - ffmpeg / ffprobe 一律走 `core.paths.ffmpeg_bin()` / `ffprobe_bin()` 与
+    `core.procutil.run_command()`（红线 3）；
+  - 导出不进历史（导出不是编辑），也**不自动上传任何地方**；元数据批量打包首版不做。
+- **回归**：`tests/test_review_flags.py`（25 条）、`tests/test_audio_clip.py`（17 条，
+  含真实 ffmpeg 抽取的采样率/声道/时长与半成品清理）、`desktop/test/reviewFlags.test.mjs`
+  （11 条）、`desktop/test/reviewFlagTable.test.mjs`、`verify_review_cue_flags.mjs` 的
+  C 段（真实界面：标记 → 计数 → 小旗 → 只看疑难 → 行号仍是真实下标 → 上下一条环形
+  → 取消）。
+
 ##### 波形 ⌘ 多选右键「合并」
 
 - 右键菜单的合并目标只有一处判定（`ReviewView.mergeTargets()`）：

@@ -332,14 +332,15 @@
               {/if}
             </span>
             <span class="c-idx">{i + 1}</span>
-            <!-- 疑难句记号：页边最外侧一枚小旗，与质检待核朱点 / 已核打勾 / 蓝铅笔
-                 互不覆盖——那是「机器与质检」的语言，这是「我自己的待办」。 -->
-            {#if flagged}
-              <span class="cue-flag" title="人工标记「待回听 / 低把握」">
-                <Icon name="flag" size={9} />
-              </span>
-            {/if}
           </div>
+          <!-- 疑难句记号：页边最外侧一枚小旗（绝对定位，不挤句号列），与质检待核
+               朱点 / 已核打勾 / 蓝铅笔互不覆盖——那是「机器与质检」的语言，
+               这是「我自己的待办」。 -->
+          {#if flagged}
+            <span class="cue-flag" title="人工标记「待回听 / 低把握」">
+              <Icon name="flag" size={10} />
+            </span>
+          {/if}
           <div class="c-t">{tcShort(cue.start)}</div>
           <div class="c-t">{tcShort(cue.end)}</div>
           <div class="c-dur">{(cue.end - cue.start).toFixed(2)}s</div>
@@ -528,15 +529,18 @@
     background: var(--danger);
   }
 
-  /* 疑难标记：页边最外侧一枚 9px 小旗（人工「待回听」），
-     不铺底色、不加粗——它只是页边的一个记号，不能盖过字幕文本。 */
+  /* 疑难标记：页边最左缘一枚 10px 小旗（人工「待回听」）。绝对定位在页边内，
+     不占句号列的宽度、不铺底色、不加粗——它只是页边的一个记号。 */
   .cue-flag {
+    position: absolute;
+    left: 3px;
+    top: 50%;
+    transform: translateY(-50%);
     display: inline-flex;
     align-items: center;
-    justify-content: center;
-    flex: 0 0 auto;
     color: var(--warn);
-    opacity: 0.85;
+    opacity: 0.8;
+    pointer-events: none;
   }
   .row-flag .c-idx {
     color: var(--warn);

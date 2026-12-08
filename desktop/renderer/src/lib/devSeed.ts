@@ -41,6 +41,8 @@ import {
 export async function applyDevSeed(seed: {
   mediaPath: string;
   cues?: Cue[];
+  /** 仅开发截图用：把这几条字幕（0 基下标）预置成疑难句标记。 */
+  uncertainIndices?: number[];
   /** 仅开发截图用：导入一版字幕，验证「换字幕后右侧信息跟着换」。 */
   subtitlePath?: string;
   /** 仅开发截图用：灌一份假报告，验证旧报告不会配到新字幕上。 */
@@ -124,6 +126,14 @@ export async function applyDevSeed(seed: {
     await openMedia(seed.mediaPath, { restoreDraft: false });
     if (seed.cues?.length) {
       await api.replaceCues(seed.cues);
+      await refreshCues();
+    }
+    // 疑难句标记：按**新表的 id** 标上（种子只给 index 列表，方便脚本写）。
+    if (seed.uncertainIndices?.length) {
+      const ids = seed.uncertainIndices
+        .map((index) => app.cues[index]?.id ?? '')
+        .filter(Boolean);
+      if (ids.length) await api.setUncertain({ cue_ids: ids, label: '开发种子：疑难句标记' });
       await refreshCues();
     }
     if (seed.chapters?.length) {
