@@ -87,10 +87,8 @@ const EVAL = String.raw`
     document.querySelector('.tb-backdrop')?.click();
     await sleep(120);
 
-    // 2. 彻底移除底部 InspectorMeta，且时间码不截断
+    // 2. 彻底移除底部 InspectorMeta（时间码不截断移到第 7 步，按新的只读读数判定）
     out.hasInspectorMeta = Boolean(document.querySelector('.inspector .meta-foot'));
-    const tcBtn = document.querySelector('.cue-card .cue-tc-btn');
-    out.tcNotTruncated = tcBtn ? tcBtn.scrollWidth <= tcBtn.clientWidth + 1 : false;
 
     // 3. 纠偏助手默认收折为 ~36px 紧凑条，且可手动展开再收起
     const assistantEl = document.querySelector('.assistant');
@@ -145,22 +143,19 @@ const EVAL = String.raw`
     await sleep(120);
     out.revertedBackToOrig = srcArea.value === origSrc && !document.querySelector('.cue-card .dirty-bar');
 
-    // 7. 展开时间微调条 & 终点 +0.1s 生效
+    // 7. 时间微调条已整块移除（2026-12-09）：时间码是读数，起止直接在波形上拖
     rows()[2].click();
     await sleep(220);
-    out.nudgeInitiallyHidden = !document.querySelector('.cue-card .tc-nudge');
-    const tcBefore = text(document.querySelector('.cue-card .cue-tc'));
-    document.querySelector('.cue-card .tc-toggle')?.click();
-    await sleep(160);
+    out.nudgeRemoved = !document.querySelector('.cue-card .tc-nudge');
+    out.nudgeToggleRemoved = !document.querySelector('.cue-card .tc-toggle');
     out.nudgeChipCount = document.querySelectorAll('.cue-card .tc-chip').length;
-    const endPlusBtn = [...document.querySelectorAll('.tc-nudge-row')[1].querySelectorAll('.tc-chip')][1];
-    endPlusBtn?.click();
-    await until(() => text(document.querySelector('.cue-card .cue-tc')) !== tcBefore, 5000);
-    await sleep(150);
-    out.tcBefore = tcBefore;
-    out.tcAfter = text(document.querySelector('.cue-card .cue-tc'));
-    document.querySelector('.cue-card .tc-toggle')?.click();
-    await sleep(120);
+    out.tcIsNotButton = !document.querySelector('.cue-card .cue-tc-btn');
+    const tcEl = document.querySelector('.cue-card .cue-tc');
+    out.tcText = text(tcEl);
+    // 读数不截断：没有 text-overflow: ellipsis，且没有被压成「⋯」
+    out.tcNotTruncatedText = Boolean(out.tcText) && !out.tcText.includes('…') && !out.tcText.includes('...');
+    out.tcFitsOrWraps = tcEl ? tcEl.scrollWidth <= tcEl.clientWidth + 1 || tcEl.scrollHeight > tcEl.clientHeight : false;
+    out.tcTitle = tcEl?.getAttribute('title') ?? '';
 
     // 8. 轻量 TTS 弹出层 + 独立音色管理小窗
     document.querySelector('.tts-slot .tts-more')?.click();
@@ -299,18 +294,19 @@ function main() {
   check('顶部轨控条为 ≤36px 单行且无单轨 zh-Hans 下拉框', data.displayRowHeight <= 36 && data.hasLangSelectOnSingleTrack === false, data);
   check('译文标题显示可读中文名「译文 · 简体中文」且检查器无裸 zh-Hans', data.targetHeaderLabel === '译文 · 简体中文' && data.hasRawZhHansInCuePane === false, data);
   check('⋯ 菜单展示完整轨读数与操作项', (data.trackMenuHead ?? '').includes('简体中文') && (data.trackMenuHead ?? '').includes('全部同步') && (data.trackMenuItems ?? []).includes('删除译文'), data.trackMenuHead);
-  check('底部冗余 InspectorMeta (.meta-foot) 已彻底移除且时间码零截断', data.hasInspectorMeta === false && data.tcNotTruncated === true, data);
+  check('底部冗余 InspectorMeta (.meta-foot) 已彻底移除', data.hasInspectorMeta === false, data);
   check('纠偏助手默认收折为 ≤40px 紧凑条，手动展开/收起正常', data.assistantCollapsedHeight <= 40 && data.assistantExpandedHasCard === true && data.assistantRecollapsedHeight <= 40, data);
   check('高频操作行全员单行且不溢出检查器右缘', data.actionRowCount === 7 && data.actionRowSingleLine === true && data.actionRowFitsInspector === true, data);
   check('实时字数/CPS 角标与「合为单行」按钮生效', data.cue0FlatBtnCount === 2 && data.cue0FlatBtnAfterSourceFlatten === 1 && !data.cue0SourceAfterFlatten.includes('\n'), data);
   check('超速中文译文角标高亮告警色', data.cue1TargetMetricAlert === true && (data.cue1TargetMetricText ?? '').includes('字/s'), data);
   check('常态隐藏保存条、dirty 时浮现并支持一键还原', data.dirtyBarInitiallyHidden === true && data.dirtyBarShownWhenEdited === true && data.revertedBackToOrig === true, data);
-  check('点击「微调」展开 8 个时间微调键且终点 +0.1s 生效', data.nudgeInitiallyHidden === true && data.nudgeChipCount === 8 && data.tcBefore !== data.tcAfter, data);
+  check('起止时间微调条与「微调」按钮已整块移除', data.nudgeRemoved === true && data.nudgeToggleRemoved === true && data.nudgeChipCount === 0, data);
+  check('时间码是不可点的读数、不被截成省略号，并带完整时间悬停提示', data.tcIsNotButton === true && data.tcNotTruncatedText === true && /时长/.test(data.tcTitle ?? ''), data);
   check('轻量 TTS 弹出层与独立音色管理小窗开关正常', data.ttsPopOpened === true && data.ttsModalOpened === true && data.ttsModalClosed === true, data);
   check('高频操作行「切分」按钮可将字幕一分为二', data.rowsAfterSplit === data.rowsBeforeSplit + 1, data);
   check('顶层三页签切换保活，质检子页签严格停留在「时间轴」', (data.qaSourceKeptAlive ?? '').includes('时间轴'), data.qaSourceKeptAlive);
 
-  // 补拍暗色主题截图（同时展开时间微调条以便检查暗色细节）
+  // 补拍暗色主题截图
   const darkEval = String.raw`
     (async () => {
       const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -323,8 +319,6 @@ function main() {
       await sleep(250);
       document.documentElement.dataset.theme = 'dark';
       try { localStorage.setItem('kikusub.appearance', 'dark'); } catch {}
-      await sleep(250);
-      document.querySelector('.cue-card .tc-toggle')?.click();
       await sleep(250);
       return JSON.stringify({ ok: true, theme: document.documentElement.dataset.theme });
     })()

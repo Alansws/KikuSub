@@ -4,10 +4,6 @@ import test from 'node:test';
 import {
   compactTrackBadge,
   cueInlineMetrics,
-  nudgeCueEnd,
-  nudgeCueStart,
-  snapCueEndToNext,
-  snapCueStartToPrev,
   trackLangLabel,
 } from '../renderer/src/lib/cueTimeNudge.ts';
 
@@ -43,60 +39,6 @@ test('cueInlineMetrics 实时计算字数、CPS、告警级别与句内换行', 
   const empty = cueInlineMetrics('   ', 2.0);
   assert.equal(empty.chars, 0);
   assert.equal(empty.hasNewline, false);
-});
-
-test('nudgeCueStart / nudgeCueEnd 夹在媒体范围与最短 0.05s 时长内', () => {
-  assert.deepEqual(nudgeCueStart({ start: 2.0, end: 4.0 }, -0.1, 10), {
-    ok: true,
-    start: 1.9,
-    end: 4.0,
-  });
-  assert.deepEqual(nudgeCueStart({ start: 0.05, end: 2.0 }, -0.1, 10), {
-    ok: true,
-    start: 0,
-    end: 2.0,
-  });
-  assert.equal(nudgeCueStart({ start: 0, end: 2.0 }, -0.1, 10).ok, false);
-  assert.deepEqual(nudgeCueStart({ start: 1.92, end: 2.0 }, 0.1, 10), {
-    ok: true,
-    start: 1.95,
-    end: 2.0,
-  });
-
-  assert.deepEqual(nudgeCueEnd({ start: 2.0, end: 4.0 }, 0.1, 10), {
-    ok: true,
-    start: 2.0,
-    end: 4.1,
-  });
-  assert.deepEqual(nudgeCueEnd({ start: 2.0, end: 9.96 }, 0.1, 10), {
-    ok: true,
-    start: 2.0,
-    end: 10.0,
-  });
-  assert.equal(nudgeCueEnd({ start: 2.0, end: 10.0 }, 0.1, 10).ok, false);
-});
-
-test('snapCueStartToPrev / snapCueEndToNext 正确跳过同区间行并保护最短时长', () => {
-  const cues = [
-    { start: 0.5, end: 1.8, text: 'a' },
-    { start: 2.0, end: 3.5, text: 'b1' },
-    { start: 2.0, end: 3.5, text: 'b2' },
-    { start: 3.8, end: 5.0, text: 'c' },
-  ];
-
-  assert.deepEqual(snapCueStartToPrev(cues, 1), { ok: true, start: 1.8, end: 3.5 });
-  assert.deepEqual(snapCueStartToPrev(cues, 2), { ok: true, start: 1.8, end: 3.5 });
-  assert.equal(snapCueStartToPrev(cues, 0).ok, false);
-
-  assert.deepEqual(snapCueEndToNext(cues, 1), { ok: true, start: 2.0, end: 3.8 });
-  assert.deepEqual(snapCueEndToNext(cues, 2), { ok: true, start: 2.0, end: 3.8 });
-  assert.equal(snapCueEndToNext(cues, 3).ok, false);
-
-  const overlap = [
-    { start: 1.0, end: 3.98, text: 'prev' },
-    { start: 2.0, end: 4.0, text: 'cur' },
-  ];
-  assert.equal(snapCueStartToPrev(overlap, 1).ok, false);
 });
 
 test('compactTrackBadge 全同步时返回空串，有待处理时返回紧凑文案', () => {

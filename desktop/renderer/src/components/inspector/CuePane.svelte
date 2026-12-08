@@ -24,7 +24,6 @@
   } from '../../lib/cueTranslate.svelte';
   import {
     app,
-    applyCueTimes,
     deleteCue,
     focusRange,
     isTranslationStale,
@@ -44,15 +43,7 @@
     pasteCueAtPlayhead,
   } from '../../lib/cueClipboard.svelte';
   import { clipSummary } from '../../lib/cueClip';
-  import { alignCueEnd, alignCueStart } from '../../lib/cueEdit';
-  import {
-    cueInlineMetrics,
-    nudgeCueEnd,
-    nudgeCueStart,
-    snapCueEndToNext,
-    snapCueStartToPrev,
-    trackLangLabel,
-  } from '../../lib/cueTimeNudge';
+  import { cueInlineMetrics, trackLangLabel } from '../../lib/cueTimeNudge';
   import { flattenNewlines } from '../../lib/punctuation';
   import { chooseSplitTime } from '../../lib/timelineQa';
   import { tc, tcShort } from '../../lib/time';
@@ -98,7 +89,6 @@
   let aiDraft = $state('');
   let aiModel = $state('');
   let syncKey = $state('');
-  let timeNudgeOpen = $state(false);
   let sourceEl = $state<HTMLTextAreaElement | null>(null);
   let targetEl = $state<HTMLTextAreaElement | null>(null);
   /** 上一次原文提交还没回包时记下 `id:text`，避免 blur 与 flush 双触发重复 PATCH。 */
@@ -224,71 +214,6 @@
     if (!atPlayhead) {
       toast(`播放头不在本句内，已按中点 ${tc(cutAt)} 切分（⌘Z 可撤回）`);
     }
-  }
-
-  async function applyTimeAdjust(
-    result: { ok: true; start: number; end: number } | { ok: false; reason: string },
-    label: string,
-  ) {
-    if (!result.ok) {
-      toast(result.reason, 'warn');
-      return;
-    }
-    await applyCueTimes([{ index: play.selected, start: result.start, end: result.end }], label);
-  }
-
-  async function nudgeStart(delta: number) {
-    if (!cue) return;
-    const res = nudgeCueStart(cue, delta, Number(app.media?.duration ?? 0));
-    await applyTimeAdjust(
-      res,
-      `微调第 #${play.selected + 1} 句起点（${delta > 0 ? '+' : ''}${delta.toFixed(1)}s）`,
-    );
-  }
-
-  async function nudgeEnd(delta: number) {
-    if (!cue) return;
-    const res = nudgeCueEnd(cue, delta, Number(app.media?.duration ?? 0));
-    await applyTimeAdjust(
-      res,
-      `微调第 #${play.selected + 1} 句终点（${delta > 0 ? '+' : ''}${delta.toFixed(1)}s）`,
-    );
-  }
-
-  async function setStartToPlayhead() {
-    if (!cue) return;
-    const res = alignCueStart(cue, play.time, Number(app.media?.duration ?? 0));
-    if (!res.ok) {
-      toast(res.reason, 'warn');
-      return;
-    }
-    await applyTimeAdjust(
-      { ok: true, start: res.time, end: cue.end },
-      `第 #${play.selected + 1} 句起点对齐播放头`,
-    );
-  }
-
-  async function setEndToPlayhead() {
-    if (!cue) return;
-    const res = alignCueEnd(cue, play.time, Number(app.media?.duration ?? 0));
-    if (!res.ok) {
-      toast(res.reason, 'warn');
-      return;
-    }
-    await applyTimeAdjust(
-      { ok: true, start: cue.start, end: res.time },
-      `第 #${play.selected + 1} 句终点对齐播放头`,
-    );
-  }
-
-  async function snapStartPrev() {
-    const res = snapCueStartToPrev(app.cues, play.selected);
-    await applyTimeAdjust(res, `第 #${play.selected + 1} 句起点贴齐前句`);
-  }
-
-  async function snapEndNext() {
-    const res = snapCueEndToNext(app.cues, play.selected);
-    await applyTimeAdjust(res, `第 #${play.selected + 1} 句终点贴齐后句`);
   }
 
   async function flattenSource() {
@@ -450,35 +375,21 @@
 <!-- 当前句卡片：可展开时间微调 + 实时字数/CPS/换行提示 + 脏态保存还原条 -->
 <div class="cue-card">
   {#if cue}
+    <!-- 时间码是读数，不是按钮：起止时间直接在波形上拖字幕块两端改。
+         窄栏时允许折行，绝不截成「⋯」——被截断的时间码等于没有读数。 -->
     <div class="cue-tc-row">
       <b class="cue-idx">#{play.selected + 1}</b>
-      <button
-        type="button"
-        class="cue-tc-btn"
-        onclick={() => (timeNudgeOpen = !timeNudgeOpen)}
-        title={`${tc(cue.start)} → ${tc(cue.end)} · ${cueDuration.toFixed(2)}s（点击展开或收起起止时间微调条）`}
-        aria-expanded={timeNudgeOpen}
+      <span
+        class="cue-tc"
+        title={`${tc(cue.start)} → ${tc(cue.end)} · 时长 ${cueDuration.toFixed(2)}s`}
+        data-cue-time
       >
-        <span class="cue-tc">
-          {cue.end >= 3600 ? tc(cue.start) : tcShort(cue.start)} → {cue.end >= 3600
-            ? tc(cue.end)
-            : tcShort(cue.end)} · {cueDuration.toFixed(2)}s
-        </span>
-      </button>
-      <MacButton
-        variant="ghost"
-        size="sm"
-        active={timeNudgeOpen}
-        class="tc-toggle"
-        onclick={() => (timeNudgeOpen = !timeNudgeOpen)}
-        title="展开起止时间微调（±0.1s / 对齐播放头 / 贴齐邻句）"
-        ariaExpanded={timeNudgeOpen}
-      >
-        微调
-      </MacButton>
+        {cue.end >= 3600 ? tc(cue.start) : tcShort(cue.start)} → {cue.end >= 3600
+          ? tc(cue.end)
+          : tcShort(cue.end)} · {cueDuration.toFixed(2)}s
+      </span>
       <!-- 疑难标记：人工「待回听 / 低把握」。不改文本、不冒充模型置信度，
            只是用户自己的回顾待办；再点一次取消（⌘Z 可撤回）。 -->
-      <!-- 只放图标：时间码行就那么宽，带「标记」两个字会把时间码挤成省略号。 -->
       <MacButton
         variant={currentIsFlagged() ? 'secondary' : 'ghost'}
         size="sm"
@@ -513,25 +424,6 @@
         >
           {clipBusy.index === play.selected ? '导出中…' : '导出片段'}
         </MacButton>
-      </div>
-    {/if}
-
-    {#if timeNudgeOpen}
-      <div class="tc-nudge" role="group" aria-label="起止时间微调">
-        <div class="tc-nudge-row">
-          <span class="tc-nudge-lbl">起点</span>
-          <button type="button" class="tc-chip" onclick={() => nudgeStart(-0.1)} title="起点提前 0.1 秒">−0.1s</button>
-          <button type="button" class="tc-chip" onclick={() => nudgeStart(0.1)} title="起点延后 0.1 秒">+0.1s</button>
-          <button type="button" class="tc-chip" onclick={setStartToPlayhead} title="把起点设为当前播放头位置">播放头</button>
-          <button type="button" class="tc-chip" onclick={snapStartPrev} title="把起点无缝贴齐到前一句终点">贴前句</button>
-        </div>
-        <div class="tc-nudge-row">
-          <span class="tc-nudge-lbl">终点</span>
-          <button type="button" class="tc-chip" onclick={() => nudgeEnd(-0.1)} title="终点提前 0.1 秒">−0.1s</button>
-          <button type="button" class="tc-chip" onclick={() => nudgeEnd(0.1)} title="终点延后 0.1 秒">+0.1s</button>
-          <button type="button" class="tc-chip" onclick={setEndToPlayhead} title="把终点设为当前播放头位置">播放头</button>
-          <button type="button" class="tc-chip" onclick={snapEndNext} title="把终点无缝贴齐到后一句起点">贴后句</button>
-        </div>
       </div>
     {/if}
 
@@ -776,84 +668,18 @@
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
   }
-  .cue-tc-btn {
+  /* 时间码是读数不是按钮：不截断、不省略号，窄了就折行（时间码被截断等于没有读数）。
+     起止时间直接在波形上拖字幕块两端改，这里只负责显示。 */
+  .cue-tc {
     flex: 1 1 auto;
     min-width: 0;
-    appearance: none;
-    border: 0;
-    background: transparent;
-    padding: 2px var(--sp-1);
-    border-radius: 4px;
-    text-align: left;
-    cursor: pointer;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    transition: background var(--dur-fast) var(--ease);
-  }
-  .cue-tc-btn:hover {
-    background: var(--fill);
-  }
-  .cue-tc {
     font-family: var(--font-mono);
     font-size: var(--fs-mono);
     line-height: 16px;
     color: var(--ink-2);
     font-variant-numeric: tabular-nums;
     letter-spacing: -0.02em;
-    white-space: nowrap;
-  }
-  .cue-tc-row :global(.tc-toggle) {
-    flex: 0 0 auto;
-    height: 22px;
-    padding: 0 6px;
-    font-size: 11px;
-    color: var(--ink-3);
-  }
-
-  /* 可展开起止时间微调条 */
-  .tc-nudge {
-    margin-top: 6px;
-    padding-top: 6px;
-    border-top: 0.5px solid var(--line);
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
-  }
-  .tc-nudge-row {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-1);
-  }
-  .tc-nudge-lbl {
-    flex: 0 0 28px;
-    font-size: 11px;
-    color: var(--ink-3);
-    font-weight: 500;
-  }
-  .tc-chip {
-    flex: 1 1 0;
-    min-width: 0;
-    height: 22px;
-    padding: 0 var(--sp-1);
-    border: 1px solid var(--well-line);
-    border-radius: 4px;
-    background: var(--well);
-    color: var(--ink-2);
-    font: inherit;
-    font-size: 11px;
-    font-variant-numeric: tabular-nums;
-    cursor: pointer;
-    white-space: nowrap;
-    transition:
-      background var(--dur-fast) var(--ease),
-      border-color var(--dur-fast) var(--ease),
-      color var(--dur-fast) var(--ease);
-  }
-  .tc-chip:hover {
-    background: var(--well-hover);
-    border-color: var(--line);
-    color: var(--ink);
+    overflow-wrap: anywhere;
   }
 
   .edit-label {

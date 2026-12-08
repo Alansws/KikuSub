@@ -1650,7 +1650,8 @@
   - 0 或 1 条译文轨时隐藏语种 `<select>`，界面统一用 `lib/cueTimeNudge.ts` 的 `trackLangLabel()` 展示人类可读中文名（`zh-Hans` → `简体中文`、`zh-Hant` → `繁體中文`、`en` → `英文`），仅 ≥2 条译文轨时才渲染切换器；
   - 整轨全部同步时安静不占位，仅在存在待译/原文已改时显轻胶囊；完整轨读数与导入/补译/撤销/删除收进 `⋯` 菜单。
 - **当前句卡片与高频操作栏（`CuePane.svelte` + `lib/cueTimeNudge.ts`）**：
-  - 时间码行（1 小时内用 `MM:SS.mmm` 避免 348px 窄栏截断，悬停看完整 `HH:MM:SS.mmm`）点击或点「微调」可展开起止微调条（`±0.1s` / 设为播放头 / 贴齐前或后句），全部走 `applyCueTimes()` 一步 ⌘Z 历史；
+  - 时间码行是**读数，不是按钮**（2026-12-09 改）：1 小时内用 `MM:SS.mmm`，悬停看完整 `HH:MM:SS.mmm` 与时长。**禁止**再做成可点击 / 可展开的控件，也**禁止**让它被 `text-overflow: ellipsis` 截成「⋯」——被截断的时间码等于没有读数，窄栏时允许折行（`overflow-wrap: anywhere`）。
+  - 起止时间**只在波形上改**：拖底部字幕块两端（`cueBlockAtX` 命中 → `beginCueDrag` 的 `start` / `end` 边）或改时间选区手柄，提交走 `applyCueTimes()` 一步 ⌘Z。原来的「微调」按钮与展开后的 8 个灰色方块（`±0.1s` / 播放头 / 贴前句 / 贴后句）与配套纯函数 `nudgeCueStart` / `nudgeCueEnd` / `snapCueStartToPrev` / `snapCueEndToNext` 已整块删除：两个入口做同一件事，而按钮版既占宽度又不如直接拖准，还会把时间码挤成省略号。
   - 原文与译文角标实时展示字数与 CPS（与 `timelineQa.ts` 同口径），检测到 `\n` 自动浮现「合为单行」一键清理；
   - 取消常驻灰掉的大号「更新此行」按钮，常态零占位，仅 `dirty` 时浮现「保存 ⌘↵ / 还原」条（失焦与 `⌘↵` 自动提交不变）；
   - 操作行收敛为单行：`试听` / `聚焦` / `切分`（调用 `chooseSplitTime()` + `splitCueAt()`）/ `复制` / `删除` + 右侧轻量 TTS 组合键 `[🔊|▾]`。

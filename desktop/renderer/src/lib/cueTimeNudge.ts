@@ -2,13 +2,14 @@
  * 右侧「当前条目」卡片的纯计算工具（零运行时依赖，`node --test` 可直接加载）。
  *
  * 1. `trackLangLabel`：把技术代号（`zh-Hans` / `zh-Hant` / `en` 等）转为人类可读中文名；
- * 2. `cueInlineMetrics`：实时字数、CPS 与句内硬换行检测（阈值与 `timelineQa.ts` 同口径）；
- * 3. `nudgeCueStart` / `nudgeCueEnd` / `snapCueStartToPrev` / `snapCueEndToNext`：
- *    起止时间 ±0.1s 微调与无缝贴齐邻句，全部保证 `end - start >= 0.05s` 并夹在媒体范围内。
+ * 2. `cueInlineMetrics`：实时字数、CPS 与句内硬换行检测（阈值与 `timelineQa.ts` 同口径）。
+ *
+ * **起止时间不在卡片里微调（2026-12-09）**：原来的 ±0.1s / 对齐播放头 / 贴齐邻句
+ * 四个灰色小按钮整块删掉了——用户直接在波形上拖字幕块两端改，比点按钮准。对应的
+ * `nudgeCueStart` / `nudgeCueEnd` / `snapCueStartToPrev` / `snapCueEndToNext` 与
+ * `MIN_CUE_DURATION` 一并删除，不留没有使用者的半套实现（`docs/contracts/engineering-practice.md`）。
  */
 import type { Cue } from './api';
-
-export const MIN_CUE_DURATION = 0.05;
 
 const round3 = (value: number) => Math.round(value * 1000) / 1000;
 
@@ -168,99 +169,6 @@ export function cueInlineMetrics(
     warnLimit: limits.warn,
     errorLimit: limits.error,
   };
-}
-
-export type TimeNudgeResult =
-  | { ok: true; start: number; end: number }
-  | { ok: false; reason: string };
-
-function clampMedia(time: number, duration: number): number {
-  const t = Math.max(0, time);
-  return duration > 0 ? Math.min(t, duration) : t;
-}
-
-/** 起点微调 ±deltaSec 秒。 */
-export function nudgeCueStart(
-  cue: Pick<Cue, 'start' | 'end'>,
-  deltaSec: number,
-  mediaDuration = 0,
-): TimeNudgeResult {
-  const maxStart = round3(cue.end - MIN_CUE_DURATION);
-  const target = round3(clampMedia(cue.start + deltaSec, mediaDuration));
-  const next = Math.min(target, maxStart);
-  if (Math.abs(next - round3(cue.start)) < 0.0005) {
-    return { ok: false, reason: '起点已到达边界' };
-  }
-  return { ok: true, start: next, end: round3(cue.end) };
-}
-
-/** 终点微调 ±deltaSec 秒。 */
-export function nudgeCueEnd(
-  cue: Pick<Cue, 'start' | 'end'>,
-  deltaSec: number,
-  mediaDuration = 0,
-): TimeNudgeResult {
-  const minEnd = round3(cue.start + MIN_CUE_DURATION);
-  const target = round3(clampMedia(cue.end + deltaSec, mediaDuration));
-  const next = Math.max(target, minEnd);
-  if (Math.abs(next - round3(cue.end)) < 0.0005) {
-    return { ok: false, reason: '终点已到达边界' };
-  }
-  return { ok: true, start: round3(cue.start), end: next };
-}
-
-/** 起点无缝贴齐前一条字幕的终点（跳过同区间多语行）。 */
-export function snapCueStartToPrev(
-  cues: readonly Pick<Cue, 'start' | 'end'>[],
-  index: number,
-): TimeNudgeResult {
-  const cur = cues[index];
-  if (!cur) return { ok: false, reason: '没有选中的字幕' };
-  const curStart = round3(cur.start);
-  const curEnd = round3(cur.end);
-
-  let prevEnd: number | null = null;
-  for (let i = index - 1; i >= 0; i -= 1) {
-    const c = cues[i];
-    if (round3(c.start) === curStart && round3(c.end) === curEnd) continue;
-    prevEnd = round3(c.end);
-    break;
-  }
-  if (prevEnd === null) return { ok: false, reason: '前面没有上一条字幕' };
-  if (prevEnd > curEnd - MIN_CUE_DURATION) {
-    return { ok: false, reason: '前句终点太靠近本句终点，无法贴齐' };
-  }
-  if (Math.abs(prevEnd - curStart) < 0.0005) {
-    return { ok: false, reason: '起点已经贴齐前句' };
-  }
-  return { ok: true, start: prevEnd, end: curEnd };
-}
-
-/** 终点无缝贴齐后一条字幕的起点（跳过同区间多语行）。 */
-export function snapCueEndToNext(
-  cues: readonly Pick<Cue, 'start' | 'end'>[],
-  index: number,
-): TimeNudgeResult {
-  const cur = cues[index];
-  if (!cur) return { ok: false, reason: '没有选中的字幕' };
-  const curStart = round3(cur.start);
-  const curEnd = round3(cur.end);
-
-  let nextStart: number | null = null;
-  for (let i = index + 1; i < cues.length; i += 1) {
-    const c = cues[i];
-    if (round3(c.start) === curStart && round3(c.end) === curEnd) continue;
-    nextStart = round3(c.start);
-    break;
-  }
-  if (nextStart === null) return { ok: false, reason: '后面没有下一条字幕' };
-  if (nextStart < curStart + MIN_CUE_DURATION) {
-    return { ok: false, reason: '后句起点太靠近本句起点，无法贴齐' };
-  }
-  if (Math.abs(nextStart - curEnd) < 0.0005) {
-    return { ok: false, reason: '终点已经贴齐后句' };
-  }
-  return { ok: true, start: curStart, end: nextStart };
 }
 
 /** 顶部极简轨控条的待处理摘要胶囊（全同步时返回空串，安静不占位）。 */
