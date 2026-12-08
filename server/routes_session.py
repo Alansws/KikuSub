@@ -66,6 +66,7 @@ def read_session(request: Request, session: Session = Depends(get_session)) -> d
         "export_ui": dict(session.export_ui),
         "ai_draft": dict(session.ai_draft),
         "bookmark": session.bookmark_state(),
+        "uncertain": session.uncertain_state(),
         "mode": session.mode,
         "sensitive": session.mode == MODE_SENSITIVE,
         "workspace_revision": revs["workspace"],
@@ -337,6 +338,11 @@ def bind_media(payload: BindRequest, request: Request, session: Session = Depend
         media_path=session.media_path,
         output_dir=request.app.state.config.output_dir,
     )
+    # 疑难句标记同理（按字幕稳定 id 存，同一部片重开还在）。
+    session.sync_uncertain(
+        media_path=session.media_path,
+        output_dir=request.app.state.config.output_dir,
+    )
     # 安全模式按媒体指纹记忆：敏感片再次打开自动保持 sensitive，防止误退回 standard。
     session.sync_mode(
         media_path=session.media_path,
@@ -349,6 +355,7 @@ def bind_media(payload: BindRequest, request: Request, session: Session = Depend
         "review_cleared": changed,
         "alt_review": session.alt_review_summary(),
         "bookmark": session.bookmark_state(),
+        "uncertain": session.uncertain_state(),
         "mode": session.mode,
         "sensitive": session.mode == MODE_SENSITIVE,
     }
