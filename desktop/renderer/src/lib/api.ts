@@ -401,6 +401,25 @@ export interface Cue {
   start: number;
   end: number;
   text: string;
+  /**
+   * 稳定身份（2026-12-08）：疑难句标记按它跟随字幕，切割 / 合并 / 编辑后不会
+   * 整体错位。服务端总会回传；旧响应缺这个字段时前端只当「没有身份」处理。
+   */
+  id?: string;
+}
+
+/**
+ * 疑难句标记：人工写下的「这句先放近似文本，之后要回听」。
+ *
+ * 它不是模型置信度，也不覆盖字幕文本——只是用户自己的回顾待办。`id` 是主身份，
+ * 后三项是锚点快照（整表被外部替换、id 全换掉时的兜底匹配依据）。
+ */
+export interface UncertainFlag {
+  id: string;
+  start: number;
+  end: number;
+  text: string;
+  at: number;
 }
 
 /** 当前核对表的来源。kind=transcription 才能引用该次转写的报告与质检。 */
@@ -453,6 +472,8 @@ export interface CueSnapshot {
   rebased?: Record<string, number[]>;
   /** 当前会话的校对断点；`null` / 缺省 = 还没设置。随历史一起回滚。 */
   bookmark?: ReviewBookmark | null;
+  /** 疑难句标记（人工「待回听」）。与 cues 同一条 50 步历史。 */
+  uncertain?: UncertainFlag[];
 }
 
 /** 历史时间线上的一步。past=可点回去；current=当前状态；undone=可重做。 */
@@ -1583,6 +1604,74 @@ export const api = {
 
   /** 清除断点（同样进历史，可 ⌘Z 撤回）。 */
   clearBookmark: () => req<CueSnapshot>('/api/bookmark', { method: 'DELETE' }),
+
+  // ---- 疑难句标记（人工「待回听 / 低把握」）----
+  /** 切换某一句的标记（`on` 省略 = 切换）；一次操作 = 一步 ⌘Z。 */
+  toggleUncertain: (body: { index?: number; cue_id?: string; on?: boolean; label?: string }) =>
+    req<CueSnapshot & { flagged: boolean; index: number }>('/api/cues/uncertain', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  /** 按 id 整组替换标记（「清除全部」/ 批量标记）。 */
+  setUncertain: (body: { cue_ids: string[]; label?: string }) =>
+    req<CueSnapshot & { count: number }>('/api/cues/uncertain', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  getUncertain: () =>
+    req<{ uncertain: UncertainFlag[]; count: number }>('/api/cues/uncertain'),
+
+  // ---- 音频片段导出 ----
+  /** 只算不抽：拿夹好的范围与建议文件名，给原生保存对话框填默认值。 */
+  planAudioClip: (body: {
+    media_id?: string;
+    start: number;
+    end: number;
+    pad?: number;
+    cue_index?: number;
+  }) =>
+    req<{
+      start: number;
+      end: number;
+      duration: number;
+      pad: number;
+      media_duration: number;
+      has_audio: boolean;
+      filename: string;
+      index: number;
+    }>('/api/audio-clip/plan', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  /** 抽 WAV 片段并落盘（`path` 来自原生保存对话框）。 */
+  exportAudioClip: (body: {
+    media_id?: string;
+    start: number;
+    end: number;
+    pad?: number;
+    path?: string;
+    target_dir?: string;
+    filename?: string;
+    cue_index?: number;
+    overwrite?: boolean;
+  }) =>
+    req<{
+      path: string;
+      filename: string;
+      size: number;
+      start: number;
+      end: number;
+      duration: number;
+      pad: number;
+      index: number;
+      media_name: string;
+    }>('/api/audio-clip', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
 
   /** 双语「全部替换」：原文 + 译文一次提交，只压一步历史。 */
   replaceAll: (body: {

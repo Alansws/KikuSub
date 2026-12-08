@@ -33,6 +33,7 @@ import {
   type TrackMode,
   type TranslationTrack,
   type TtsDownloadStatus,
+  type UncertainFlag,
   type TtsEngineInfo,
   type TtsVoiceInfo,
   ttsAudioUrl,
@@ -176,6 +177,8 @@ export const app = $state({
   report: null as ReportData | null,
   /** 校对断点（全片唯一的水位线）。随每次字幕快照一起回滚，⌘Z 能退回上一处。 */
   bookmark: null as ReviewBookmark | null,
+  /** 疑难句标记（人工「待回听 / 低把握」）。随 50 步历史一起回滚。 */
+  uncertain: [] as UncertainFlag[],
   /** 最近一次转写自动落盘的字幕路径；转写页/详情页据此提供「打开导出文件夹」。 */
   lastSavedPath: '' as string,
   /** 最近一次从核对台导出的交付文件；侧栏与详情页共用。 */
@@ -273,6 +276,8 @@ export function applyCueSnapshot(data: CueSnapshot, opts: { applyClientState?: b
   if (data.review_source !== undefined) app.reviewSource = data.review_source;
   // 断点跟字幕 / 译文 / 质检同一条时间线：撤销一次编辑时它也要跟着回去。
   if (data.bookmark !== undefined) app.bookmark = data.bookmark ?? null;
+  // 疑难标记与 cues 同一条时间线：撤销 / 导入 / 切割都会带着新的一份回来。
+  if (data.uncertain !== undefined) app.uncertain = data.uncertain ?? [];
   // 不是每个接口都返回标签（例如旧版 QA 响应）：缺省时保留上一次的值，
   // 不要用空串把工具栏提示抹掉。
   if (data.undo_label !== undefined) app.undoLabel = data.undo_label;
@@ -301,6 +306,7 @@ export function jumpToCue(index: number, opts: { seek?: boolean } = {}) {
   if (opts.seek !== false) seekTo(cue.start + 0.02);
   play.selectNonce += 1;
 }
+
 
 /** 20 步可回溯历史列表（工具栏下拉用）。 */
 export const cueHistory = $state({

@@ -48,10 +48,14 @@
   import { chapters, loadChapters, seekToMark } from '../lib/chapters.svelte';
   import { switchMonitorVideo } from '../lib/proxySwitch.svelte';
   import { cueMarks } from '../lib/reviewMargin';
+  import { flagFilter } from '../lib/reviewFlags.svelte';
+  import { tableProjection } from '../lib/reviewFlagTable';
   import { resolveBookmarkIndex } from '../lib/reviewBookmark';
   import { jobBusy, proxyJobBusy } from '../lib/jobState';
   import { tcShort } from '../lib/time';
   import { isTypingTarget } from '../lib/typing';
+  import { flushCueDraftForCanvas } from '../lib/cueDraftCommit';
+  import { takeCanvasFocus } from '../lib/reviewFocus';
   import {
     BLANK_FRAME_TIMEOUT_MS,
     hasDecodedFrame,
@@ -314,7 +318,10 @@
   );
   const rowStart = $derived(vwin.start);
   const rowEnd = $derived(vwin.end);
-  const visibleCues = $derived(app.cues.slice(rowStart, rowEnd));
+  /** 表格行投影：虚拟窗口 + 疑难筛选 + 页边记号，一次算完（`lib/reviewFlagTable.ts`）。 */
+  const rows = $derived(
+    tableProjection(app.cues, app.uncertain, flagFilter.only, rowStart, rowEnd, rowHeight),
+  );
 
   const zoomX = $derived(duration > 0 ? Math.max(1, duration / Math.max(viewSpan, 0.001)) : 1);
   const progressPct = $derived(
@@ -760,6 +767,10 @@
     else video.pause();
   }
 
+  /** 指针按在画布上：先 flush 草稿 + 移走文本焦点，否则空格仍被当成打字（见 lib/reviewFocus.ts）。 */
+  const canvasFocus = (e: PointerEvent) =>
+    takeCanvasFocus(e, document.activeElement as HTMLElement | null, flushCueDraftForCanvas);
+
   function seek(time: number) {
     // 外部定位打断在途擦洗，且不把播放重新拉起来
     scrub.cancel(time);
@@ -777,6 +788,7 @@
   function onTrackPointerDown(e: PointerEvent) {
     if (e.button !== 0 || duration <= 0) return;
     e.preventDefault();
+    canvasFocus(e);
     trackDrag = true;
     try {
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -992,6 +1004,7 @@
   function onWavePointerDown(e: PointerEvent) {
     if (!waveWrap || e.button !== 0) return;
     e.preventDefault();
+    canvasFocus(e);
     contextMenu = null;
     try {
       (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
@@ -1634,17 +1647,19 @@
   <ReviewTable
     view={{
       track: app.track,
-      rows: visibleCues,
+      rows: rows.rows,
       rowStart,
       rowEnd,
-      total: app.cues.length,
+      rowIndices: rows.indices,
+      total: rows.total,
       rowHeight,
-      padTop: rowStart * rowHeight,
-      padBottom: Math.max(0, (app.cues.length - rowEnd) * rowHeight),
+      padTop: rows.padTop,
+      padBottom: rows.padBottom,
       selected: play.selected,
       multiKeys,
       activeKey,
       marks,
+      flaggedRows: rows.flagged,
       bookmarkRow: resolveBookmarkIndex(app.cues, app.bookmark),
       matchedSet: find.matchedCues,
       findCue: find.current?.cue ?? -1,

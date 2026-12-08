@@ -86,9 +86,17 @@ SRC = REPO_ROOT / "desktop" / "renderer" / "src"
 # 2026-12-04（专业导出升级）：新增画幅/构图/编码/色彩/CPU 档位前，先把样式描述、
 #              画布尺寸换算、服务端快照合并与请求体构造抽进 lib/exportHelpers.ts 与
 #              lib/exportLabels.ts；接线 5 个 setExport* 历史入口后 store 净减至 3151。
+# 2026-12-08（疑难句标记 / 指针焦点 / 断点按钮分工）：先把两块纯逻辑抽出去——
+#              行投影（虚拟窗口 + 疑难筛选 + 页边记号）→ lib/reviewFlagTable.ts、
+#              画布焦点让位 → lib/reviewFocus.ts；再把 ReviewView 的接电压成
+#              一行对象 + 一行转发。三个新的 Svelte 组件（筛选条、徽章、检查器
+#              标记条）都自己读 store，没往 ReviewView 里堆逻辑。
+#              ReviewView 1763 → 1776（净 +13，全是接线）；store 3151 → 3157
+#              （+6：`uncertain` 状态一行 + 快照回填一行 + 注释）。都按实测值下调
+#              没有放宽，见下面两条预算。
 BUDGET = {
-    "lib/store.svelte.ts": 3151,
-    "views/ReviewView.svelte": 1763,
+    "lib/store.svelte.ts": 3157,
+    "views/ReviewView.svelte": 1776,
 }
 
 

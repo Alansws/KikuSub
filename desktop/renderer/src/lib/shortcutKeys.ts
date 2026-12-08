@@ -268,6 +268,35 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
     note: '新建一条；起点=播放头，不改邻句时间轴',
   },
   {
+    id: 'review.toggleFlag',
+    label: '标记 / 取消疑难句',
+    group: '核对台',
+    scope: 'review',
+    def: 'mod+alt+u',
+    // 疑难标记是人工回顾状态，与「打勾已核」无关。⌥ 前缀避免和 ⌘U（下划线）冲突；
+    // 在文本框里也放行：改到一半顺手标一句是主要用法（不会打断文字输入）。
+    allowInTyping: true,
+    note: '把当前句标为「待回听 / 低把握」，再按取消；⌘Z 可撤回',
+  },
+  {
+    id: 'review.nextFlag',
+    label: '下一条疑难句',
+    group: '核对台',
+    scope: 'review',
+    def: 'mod+alt+arrowdown',
+    allowOnControls: true,
+    note: '在标记过的句子之间环形跳转',
+  },
+  {
+    id: 'review.prevFlag',
+    label: '上一条疑难句',
+    group: '核对台',
+    scope: 'review',
+    def: 'mod+alt+arrowup',
+    allowOnControls: true,
+    note: '在标记过的句子之间环形跳转',
+  },
+  {
     id: 'review.find',
     label: '查找与替换',
     group: '核对台',

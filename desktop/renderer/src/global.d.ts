@@ -80,6 +80,15 @@ declare global {
       /** TTS 克隆音色的参考音频（wav/mp3/…），返回绝对路径。 */
       pickAudio(defaultDir?: string): Promise<string[]>;
       pickProposal(defaultDir?: string): Promise<string | null>;
+      /**
+       * 原生保存对话框（核对台「导出音频片段」）。返回用户确认的完整路径，
+       * 取消返回 null。`filters` 与 Electron `dialog.showSaveDialog` 同形状。
+       */
+      pickSavePath(
+        defaultPath?: string,
+        filters?: { name: string; extensions: string[] }[],
+        title?: string,
+      ): Promise<string | null>;
       skill: {
         status(): Promise<{
           ok: boolean;

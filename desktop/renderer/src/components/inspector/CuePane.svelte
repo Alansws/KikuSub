@@ -58,6 +58,19 @@
   import { tc, tcShort } from '../../lib/time';
   import { comboOf, formatCombo } from '../../lib/shortcuts.svelte';
   import { registerCueDraftCommit } from '../../lib/cueDraftCommit';
+  import {
+    clipBusy,
+    clipResult,
+    exportCueAudioClip,
+    revealClip,
+  } from '../../lib/audioClip.svelte';
+  import {
+    currentFlagCount,
+    currentIsFlagged,
+    flagFilter,
+    toggleCurrentFlag,
+  } from '../../lib/reviewFlags.svelte';
+  import { clipSummaryLabel, flagTitle } from '../../lib/reviewFlags';
 
   const cue = $derived(app.cues[play.selected] ?? null);
   const cueDuration = $derived(cue ? Math.max(0, cue.end - cue.start) : 0);
@@ -88,6 +101,8 @@
   let timeNudgeOpen = $state(false);
   let sourceEl = $state<HTMLTextAreaElement | null>(null);
   let targetEl = $state<HTMLTextAreaElement | null>(null);
+  /** 上一次原文提交还没回包时记下 `id:text`，避免 blur 与 flush 双触发重复 PATCH。 */
+  let pendingSourceKey = '';
 
   const sourceDirty = $derived(Boolean(cue && app.track !== 'target' && draft !== cue.text));
   const targetDirty = $derived(
@@ -134,19 +149,45 @@
     const targetChanged = nextTarget !== translationAt(index);
 
     if (app.track === 'source') {
-      if (sourceChanged) await updateCue(index, { text: nextSource });
+      if (sourceChanged) await commitSource(index, nextSource);
       return;
     }
     if (app.track === 'target') {
       if (targetChanged) await updateTranslation(index, nextTarget);
       return;
     }
-    if (sourceChanged) await updateCue(index, { text: nextSource });
+    if (sourceChanged) await commitSource(index, nextSource);
     if (targetChanged) {
       await updateTranslation(index, nextTarget);
       aiDraft = '';
       aiModel = '';
     }
+  }
+
+  /**
+   * 提交原文。
+   *
+   * 2026-12-08：点波形时的「先提交后失焦」会同时触发两条路径——`blur()` 让
+   * textarea 自己 `onblur={commit}`，以及 `flushCueDraft()` 直接调 `commit()`。
+   * 两次按「文本是否变化」都能短路，但第一次的 `updateCue` 还没回包时 `cue.text`
+   * 仍是旧值，第二次就会再发一遍 PATCH（一次编辑两步历史）。这里按「同一句的
+   * 同一份文本」锁一次，回包前不重复提交；锁在回包后清掉，用户真的又改一版时
+   * 仍然能提交。
+   */
+  async function commitSource(index: number, text: string) {
+    const key = `${cueIdAt(index)}:${text}`;
+    if (pendingSourceKey === key) return;
+    pendingSourceKey = key;
+    try {
+      await updateCue(index, { text });
+    } finally {
+      if (pendingSourceKey === key) pendingSourceKey = '';
+    }
+  }
+
+  function cueIdAt(index: number): string {
+    const c = app.cues[index];
+    return c && c.id ? c.id : `#${index}`;
   }
 
   function revertDraft() {
@@ -435,7 +476,44 @@
       >
         微调
       </MacButton>
+      <!-- 疑难标记：人工「待回听 / 低把握」。不改文本、不冒充模型置信度，
+           只是用户自己的回顾待办；再点一次取消（⌘Z 可撤回）。 -->
+      <MacButton
+        variant={currentIsFlagged() ? 'secondary' : 'ghost'}
+        size="sm"
+        class="flag-toggle"
+        active={currentIsFlagged()}
+        onclick={() => void toggleCurrentFlag()}
+        disabled={flagFilter.busy}
+        title={flagTitle(currentIsFlagged())}
+        ariaPressed={currentIsFlagged()}
+        ariaLabel={currentIsFlagged() ? '取消疑难标记' : '标记为待回听'}
+        data-flag-toggle
+      >
+        <Icon name="flag" size={11} />
+        <span>{currentIsFlagged() ? '疑难' : '标记'}</span>
+      </MacButton>
     </div>
+
+    {#if currentFlagCount() > 0}
+      <div class="flag-hint" data-flag-hint>
+        <span class="flag-dot" aria-hidden="true"></span>
+        <span>
+          全片 {currentFlagCount()} 条疑难句
+          {#if currentIsFlagged()}（这一条已标记）{/if}
+        </span>
+        <MacButton
+          variant="ghost"
+          size="sm"
+          class="flag-export"
+          onclick={() => void exportCueAudioClip(play.selected)}
+          disabled={!currentIsFlagged() || clipBusy.index >= 0}
+          title="把这一句的音频（含前后 0.5 秒留白）导出成无损 WAV 片段"
+        >
+          {clipBusy.index === play.selected ? '导出中…' : '导出片段'}
+        </MacButton>
+      </div>
+    {/if}
 
     {#if timeNudgeOpen}
       <div class="tc-nudge" role="group" aria-label="起止时间微调">
@@ -610,6 +688,25 @@
     <div class="tts-slot">
       <TtsControls index={play.selected} />
     </div>
+  </div>
+{/if}
+
+{#if clipResult.path}
+  <!-- 刚导出的音频片段：显示落盘路径，可一键在访达里定位（不自动上传任何地方）。 -->
+  <div class="clip-file" aria-label="已导出的音频片段" data-clip-result>
+    <Icon name="speaker" size={12} />
+    <span class="clip-file-text" title={clipResult.path}>
+      已导出 {clipResult.filename} · {clipSummaryLabel(clipResult.duration, clipResult.pad)}
+    </span>
+    <MacButton
+      variant="ghost"
+      size="sm"
+      class="clip-reveal"
+      onclick={() => revealClip()}
+      title={`在访达中显示：${clipResult.path}`}
+    >
+      在访达中显示
+    </MacButton>
   </div>
 {/if}
 
@@ -945,6 +1042,68 @@
     align-items: center;
     flex: 0 0 auto;
     position: relative;
+  }
+
+  /* 疑难标记条：一像素细线 + 一枚安静的点，不抢「当前句」的朱线。 */
+  .flag-hint {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+    padding: var(--sp-1) 2px 0;
+    font-size: 10.5px;
+    line-height: 1.3;
+    color: var(--ink-3);
+    border-top: 0.5px solid var(--line-2);
+  }
+  .flag-dot {
+    width: 5px;
+    height: 5px;
+    flex: 0 0 auto;
+    border-radius: 50%;
+    background: var(--warn);
+  }
+  .flag-hint :global(.flag-export) {
+    margin-left: auto;
+    font-size: 10.5px;
+    padding: 0 6px;
+    white-space: nowrap;
+  }
+  .cue-tc-row :global(.flag-toggle) {
+    padding: 0 6px;
+    gap: var(--sp-1);
+    white-space: nowrap;
+    color: var(--ink-3);
+  }
+  .cue-tc-row :global(.flag-toggle.on) {
+    color: var(--warn);
+    border-color: var(--warn-soft);
+    background: var(--warn-soft);
+  }
+
+  .clip-file {
+    margin-top: var(--sp-2);
+    padding: var(--sp-2) 0;
+    border-top: 0.5px solid var(--line-2);
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    font-size: 11px;
+    color: var(--ink-3);
+    min-width: 0;
+  }
+  .clip-file-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+  }
+  .clip-file :global(.clip-reveal) {
+    flex: 0 0 auto;
+    white-space: nowrap;
   }
 
   .clip-strip {

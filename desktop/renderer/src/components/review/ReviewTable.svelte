@@ -19,6 +19,7 @@
   import Icon from '../Icon.svelte';
   import { MacButton } from '../ui';
   import ReviewBookmarkChip from './ReviewBookmarkChip.svelte';
+  import UncertainCueBar from './UncertainCueBar.svelte';
   import { tcShort } from '../../lib/time';
   import { cueMarkTitle, type CueMark } from '../../lib/reviewMargin';
   import type { Cue } from '../../lib/api';
@@ -51,6 +52,14 @@
     rows: Cue[];
     rowStart: number;
     rowEnd: number;
+    /**
+     * 每行的**真实下标**（与 `rows` 一一对应）。
+     *
+     * 全量模式下由父组件按 `rowStart + k` 填好；「只看疑难句」筛选时是筛选结果在
+     * `app.cues` 里的真实下标（`lib/reviewFlagTable.ts` 的投影）。表格不再自己
+     * 从 `rowStart` 推算，否则筛选后行号会整体错位。
+     */
+    rowIndices: number[];
     total: number;
     rowHeight: number;
     padTop: number;
@@ -62,6 +71,8 @@
     marks: Map<number, CueMark>;
     /** 校对断点落在第几行（`-1` = 未设置 / 落不到任何一句）。 */
     bookmarkRow: number;
+    /** 疑难句标记的行集合（人工「待回听」）；与质检页边记号是两套语义。 */
+    flaggedRows: Set<number>;
     matchedSet: Set<number>;
     findCue: number;
     busy: boolean;
@@ -141,6 +152,8 @@
 </script>
 
 <div class="table-area cue-sheet">
+  <!-- 疑难句筛选条：只在有标记时出现（卡片自己读 store，不用父组件再传一遍）。 -->
+  <UncertainCueBar />
   {#if find.open}
     <div class="find-bar">
       <Icon name="search" size={12} />
@@ -282,12 +295,14 @@
       <div class="empty-rows">还没有字幕。到「转写」跑一次，或导入 SRT。</div>
     {:else}
       <div style="height:{view.padTop}px"></div>
-      {#each view.rows as cue, k (view.rowStart + k)}
-        {@const i = view.rowStart + k}
+      {#each view.rows as cue, k (view.rowIndices[k] ?? k)}
+        {@const i = view.rowIndices[k] ?? -1}
         {@const mark = view.marks.get(i)}
+        {@const flagged = view.flaggedRows.has(i)}
         <div
           class="row"
           class:dual={view.track === 'both'}
+          class:row-flag={flagged}
           class:row-sel={isSelected(cue, i)}
           class:row-match={view.matchedSet.has(i)}
           class:row-cur={view.findCue === i}
@@ -317,6 +332,13 @@
               {/if}
             </span>
             <span class="c-idx">{i + 1}</span>
+            <!-- 疑难句记号：页边最外侧一枚小旗，与质检待核朱点 / 已核打勾 / 蓝铅笔
+                 互不覆盖——那是「机器与质检」的语言，这是「我自己的待办」。 -->
+            {#if flagged}
+              <span class="cue-flag" title="人工标记「待回听 / 低把握」">
+                <Icon name="flag" size={9} />
+              </span>
+            {/if}
           </div>
           <div class="c-t">{tcShort(cue.start)}</div>
           <div class="c-t">{tcShort(cue.end)}</div>
@@ -504,6 +526,20 @@
     bottom: 0;
     width: 2px;
     background: var(--danger);
+  }
+
+  /* 疑难标记：页边最外侧一枚 9px 小旗（人工「待回听」），
+     不铺底色、不加粗——它只是页边的一个记号，不能盖过字幕文本。 */
+  .cue-flag {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    color: var(--warn);
+    opacity: 0.85;
+  }
+  .row-flag .c-idx {
+    color: var(--warn);
   }
 
   .row {

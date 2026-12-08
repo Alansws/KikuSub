@@ -2,18 +2,27 @@
   /**
    * 核对进度徽章（校对断点）。
    *
-   * 隐喻：校对员停笔时把一支蓝铅笔横压在台本某一行下面。全片只有**一条**水位线，
-   * 未设置时这里只留一枚 24px 的铅笔按钮（几乎零占用）；设置后显示
-   * 「第 N 句 · 时间码」，点一下跳回、点 × 清除。
+   * 隐喻：校对员停笔时把一支蓝铅笔横压在台本某一行下面。全片只有**一条**水位线。
+   *
+   * 2026-12-08 起三个动作**分开呈现**，各自只做一件事（用户报障「再点铅笔又回到
+   * 旧点」，那正是以前徽章本体同时承担跳回与更新造成的）：
+   *
+   * - 徽章本体「第 N 句 · 时间码」= 跳回断点（⇧⌘B）；
+   * - 铅笔按钮 = 设置 / 更新到当前句 / 推进到下一句（⌘B，复用 `markBookmark()`）；
+   * - × = 清除断点。
+   *
+   * 未设置时这里只留一枚 24px 铅笔按钮（几乎零占用）。
    *
    * 状态在 `app.bookmark`（服务端会话快照，随统一历史回滚），动作在
-   * `lib/reviewBookmark.svelte.ts`，纯计算在 `lib/reviewBookmark.ts`。
-   * 组件自己 import store，不给 `ReviewView.svelte` 增加行数预算（红线 11）。
+   * `lib/reviewBookmark.svelte.ts`，纯计算在 `lib/reviewBookmark.ts` /
+   * `lib/reviewBookmarkActions.ts`。组件自己 import store，
+   * 不给 `ReviewView.svelte` 增加行数预算（红线 11）。
    */
   import Icon from '../Icon.svelte';
   import { MacButton } from '../ui';
-  import { app } from '../../lib/store.svelte';
-  import { bookmarkLabel } from '../../lib/reviewBookmark';
+  import { app, play } from '../../lib/store.svelte';
+  import { bookmarkLabel, resolveBookmarkIndex } from '../../lib/reviewBookmark';
+  import { gotoHintFor, markHintFor } from '../../lib/reviewBookmarkActions';
   import {
     clearBookmark,
     gotoBookmark,
@@ -28,26 +37,41 @@
     syncBookmarkCache();
   });
 
-  const label = $derived(bookmarkLabel(app.bookmark));
-  const hint = $derived(
-    app.bookmark && label
-      ? `校对断点：${label}。点击跳回（⇧⌘B）；⌘B 重新标记 / 推进到下一句`
-      : `标记校对断点（⌘B）：把当前这一句记成全片的校对进度水位线`,
+  const label = $derived(bookmarkLabel(app.bookmark, undefined, app.cues));
+  const hasBookmark = $derived(Boolean(app.bookmark && label));
+  /** 断点是否就落在当前这一句（决定铅笔是「推进」还是「更新」）。 */
+  const onCurrent = $derived(
+    Boolean(app.bookmark) &&
+      play.selected >= 0 &&
+      resolveBookmarkIndex(app.cues, app.bookmark) === play.selected,
   );
+  const hint = $derived(markHintFor(hasBookmark, onCurrent, play.selected));
+  const gotoHint = $derived(gotoHintFor(label));
 </script>
 
 <div class="bk-wrap">
-  {#if app.bookmark && label}
+  {#if hasBookmark}
     <button
       class="bk-chip"
       onclick={() => gotoBookmark()}
-      title={hint}
-      aria-label={`跳回校对断点：${label}`}
+      title={gotoHint.title}
+      aria-label={gotoHint.ariaLabel}
     >
       <span class="bk-rule" aria-hidden="true"></span>
-      <Icon name="pencil" size={10} />
       <span class="bk-label">{label}</span>
     </button>
+    <!-- 铅笔 = 更新 / 推进（不跳回）；图标从徽章本体里独立出来，避免两件事共用一个热区 -->
+    <MacButton
+      variant="ghost"
+      size="sm"
+      icon
+      class="bk-mark"
+      onclick={() => void markBookmark()}
+      title={hint.title}
+      ariaLabel={hint.ariaLabel}
+    >
+      <Icon name="pencil" size={10} />
+    </MacButton>
     <MacButton
       variant="ghost"
       size="sm"
@@ -66,8 +90,8 @@
       icon
       class="bk-ghost"
       onclick={() => void markBookmark()}
-      title={hint}
-      ariaLabel="标记校对断点"
+      title={hint.title}
+      ariaLabel={hint.ariaLabel}
     >
       <Icon name="pencil" size={11} />
     </MacButton>
@@ -111,7 +135,7 @@
     line-height: 1;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
-    cursor: default;
+    cursor: pointer;
   }
   .bk-chip:hover {
     border-color: var(--accent);
@@ -126,10 +150,17 @@
     font-family: var(--font-mono);
     letter-spacing: -0.01em;
   }
+  /* 铅笔与 × 是 18px 的安静图标按钮：比徽章再低一档，只有悬停才浮起来。 */
+  .bk-wrap :global(.bk-mark),
   .bk-wrap :global(.bk-clear) {
     width: 18px;
     height: 18px;
     border-radius: var(--rad-pill);
     color: var(--ink-3);
+  }
+  .bk-wrap :global(.bk-mark:hover),
+  .bk-wrap :global(.bk-clear:hover) {
+    background: var(--accent-soft);
+    color: var(--accent);
   }
 </style>

@@ -1384,6 +1384,44 @@ async function pickAudio(defaultDir) {
   return result.filePaths;
 }
 
+/**
+ * 保存对话框：核对台「导出音频片段」用。
+ *
+ * 返回用户确认的**完整路径**（含文件名），取消返回 null。默认文件名由渲染层
+ * 按「片名 + 句号 + 起止时间码」算好传进来；默认目录是上次用过的目录，其次
+ * 音频文件夹——绝不默认落到用户找不到的缓存目录（方案 §4 的明确要求）。
+ */
+async function pickSavePath(defaultPath, filters, title) {
+  if (!win) return null;
+  let initial = typeof defaultPath === 'string' && defaultPath.trim() ? defaultPath.trim() : '';
+  try {
+    if (initial && !fs.existsSync(initial)) initial = path.dirname(initial);
+  } catch {
+    initial = '';
+  }
+  if (!initial) {
+    try {
+      initial = app.getPath('music');
+    } catch {
+      initial = app.getPath('home');
+    }
+  }
+  const list = Array.isArray(filters) && filters.length
+    ? filters.map((item) => ({
+        name: String(item?.name || '文件'),
+        extensions: Array.isArray(item?.extensions) ? item.extensions.map(String) : ['*'],
+      }))
+    : [{ name: 'WAV 音频', extensions: ['wav'] }];
+  const result = await dialog.showSaveDialog(win, {
+    title: typeof title === 'string' && title.trim() ? title.trim() : '保存音频片段',
+    defaultPath: initial,
+    filters: list,
+    properties: ['createDirectory', 'showOverwriteConfirmation'],
+  });
+  if (result.canceled || !result.filePath) return null;
+  return result.filePath;
+}
+
 /** 通用目录选择：设置页切换导出文件夹。 */
 async function pickDirectory(title, defaultPath) {
   if (!win) return null;
@@ -1446,6 +1484,10 @@ ipcMain.handle('dialog:pick-subtitle', (_e, defaultDir, title) =>
     pickSubtitle(defaultDir, title),
   );
 ipcMain.handle('dialog:pick-audio', (_e, defaultDir) => pickAudio(defaultDir));
+// 核对台「导出音频片段」的原生保存对话框（返回完整路径，取消为 null）
+ipcMain.handle('dialog:save-path', (_e, defaultPath, filters, title) =>
+  pickSavePath(defaultPath, filters, title),
+);
 ipcMain.handle('dialog:pick-proposal', (_e, defaultDir) => pickProposal(defaultDir));
 
 // ---- AI 密钥 ----

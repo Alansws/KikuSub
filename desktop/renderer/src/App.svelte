@@ -57,6 +57,7 @@
   import { toggleAppearance } from './lib/appearanceState.svelte';
   import { openPunctPanel } from './lib/punctuationPanel.svelte';
   import { markBookmark, gotoBookmark } from './lib/reviewBookmark.svelte';
+  import { stepFlag, toggleCurrentFlag } from './lib/reviewFlags.svelte';
   import { revealMonitorFile, switchMonitorVideo } from './lib/proxySwitch.svelte';
   import { refreshAltReview } from './lib/dualReview.svelte';
   import {
@@ -536,6 +537,15 @@
         return;
       case 'review.gotoBookmark':
         if (app.view === 'review') gotoBookmark();
+        return;
+      case 'review.toggleFlag':
+        if (app.view === 'review') void toggleCurrentFlag();
+        return;
+      case 'review.nextFlag':
+        if (app.view === 'review') stepFlag(1);
+        return;
+      case 'review.prevFlag':
+        if (app.view === 'review') stepFlag(-1);
         return;
       case 'review.toggleQa':
         void toggleQaPanel();

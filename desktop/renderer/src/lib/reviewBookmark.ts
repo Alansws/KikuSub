@@ -123,10 +123,14 @@ export function bookmarkOnCue(
 export function bookmarkLabel(
   bookmark: ReviewBookmark | BookmarkAnchor | null | undefined,
   timeText: (seconds: number) => string = shortTime,
+  cues?: readonly Cue[],
 ): string {
   if (!bookmark) return '';
   const parts: string[] = [];
-  const index = Number(bookmark.cue_index);
+  // 徽章上的句号必须和「跳回会落在哪一句」一致：中间删过一句之后，快照里的
+  // cue_index 只是当时的身份，真正落点是 `resolveBookmarkIndex` 重新算出来的那个。
+  const index =
+    cues && cues.length ? resolveBookmarkIndex(cues, bookmark) : Number(bookmark.cue_index);
   const text = normText(bookmark.text);
   if (Number.isInteger(index) && index >= 0) parts.push(`第 ${index + 1} 句`);
   else if (text) parts.push('手写位置');
