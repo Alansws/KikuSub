@@ -28,6 +28,7 @@ from .config import ServerConfig
 from .jobs import JobManager
 from .media import MediaError, MediaStore
 from .routes_ai import router as ai_router
+from .routes_audio_clip import router as audio_clip_router
 from .routes_bookmark import router as bookmark_router
 from .routes_alt_review import router as alt_review_router
 from .routes_chapters import router as chapters_router
@@ -357,6 +358,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
 
     app.include_router(media_router)
     app.include_router(cues_router)
+    app.include_router(audio_clip_router)
     app.include_router(chapters_router)
     app.include_router(bookmark_router)
     app.include_router(export_router)

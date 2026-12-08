@@ -28,6 +28,19 @@ from core.chapters import (
 )
 from core.dual_scope import format_clock
 from core.review_bookmark import load_bookmark, normalize_bookmark, save_bookmark
+from core.review_flags import (
+    UncertainFlag,
+    assign_missing_ids,
+    load_uncertain,
+    save_uncertain,
+    drop_flags,
+    fresh_id_for,
+    merge_flags,
+    normalize_flags,
+    rebuild_flags,
+    split_flag,
+    toggle_flag,
+)
 from core.sensitive import MODE_SENSITIVE, MODE_STANDARD, load_mode, normalize_mode, save_mode
 from core.i18n import rebase_punctuation_base, remap_track
 from core.subtitles import SubtitleCue, join_cue_texts
@@ -118,7 +131,18 @@ def infer_activity_category(
 
 
 def _copy(cues: list[SubtitleCue]) -> list[SubtitleCue]:
-    return [SubtitleCue(start=c.start, end=c.end, text=c.text) for c in cues]
+    """历史快照 / 整表替换用的深拷贝：**id 必须一起带过去**（2026-12-08）。
+
+    疑难句标记按 id 跟随字幕；快照里丢掉 id 会让「撤销一次编辑」后标记全部失效。
+    缺 id 的旧数据在这里统一补号（`core.review_flags.assign_missing_ids`），
+    所以任何拿到 cues 的地方都不必再关心「有没有 id」。
+    """
+    return assign_missing_ids(
+        [
+            SubtitleCue(start=c.start, end=c.end, text=c.text, confidence=c.confidence, id=c.id)
+            for c in cues
+        ]
+    )
 
 
 def _table_signature(cues: list[SubtitleCue]) -> tuple[tuple[float, float, str], ...]:
@@ -310,6 +334,9 @@ class HistoryState:
     chapters: list[ChapterMark] = field(default_factory=list)
     # 校对断点（进度水位线）：同样进统一时间线，⌘Z 能退回上一个水位线。
     bookmark: dict = field(default_factory=dict)
+    # 疑难句标记（人工「待回听 / 低把握」，按字幕稳定 id）：与 cues 同一条时间线，
+    # 一次 ⌘Z 同时退回字幕与标记，不会只退一半。
+    uncertain: list[dict] = field(default_factory=list)
     coalesce: str = ""
 
 
@@ -359,6 +386,11 @@ class Session:
     bookmark: dict = field(default_factory=dict)
     # 断点边车的落盘目录。空串 = 还没绑定媒体，不写盘。
     bookmark_dir: str = ""
+    # 疑难句标记：人工「待回听 / 低把握」的字幕 id 列表（带锚点快照）。
+    # 与字幕同一份历史快照，按媒体身份落盘到 `{output_dir}/bookmarks/…uncertain.json`。
+    uncertain: list[dict] = field(default_factory=list)
+    # 标记边车的落盘目录（与断点共用一个目录）。空串 = 还没绑定媒体，不写盘。
+    uncertain_dir: str = ""
     # 工作区单调递增总版本号与分域子版本号：供附着模式 GUI 轻量轮询增量同步。
     workspace_revision: int = 0
     cues_rev: int = 0
@@ -628,6 +660,7 @@ class Session:
             ai_draft=copy.deepcopy(self.ai_draft),
             chapters=_copy_chapters(self.chapters),
             bookmark=copy.deepcopy(self.bookmark),
+            uncertain=copy.deepcopy(self.uncertain),
             coalesce=coalesce,
         )
 
@@ -695,10 +728,12 @@ class Session:
         self.ai_draft = copy.deepcopy(state.ai_draft)
         self.chapters = _copy_chapters(state.chapters)
         self.bookmark = copy.deepcopy(state.bookmark)
+        self.uncertain = normalize_flags(state.uncertain)
         # 撤销 / 重做也要把章节与断点写回磁盘：否则重启后看到的是撤销前的那一版。
         self._persist_chapters()
         self._sync_active_scope_with_chapters()
         self._persist_bookmark()
+        self._persist_uncertain()
         if self.media_path and self.qa_payload != previous_qa:
             # 质检状态也属于工作区：撤销一次「删除此句」时，待核列表必须跟着回去。
             from core.audit import empty_audit_payload, write_audit_payload
@@ -881,12 +916,17 @@ class Session:
 
         返回 ``{语种: 被对齐的下标}``，路由把它放进快照，渲染层据此就地更新本地
         base（不能靠重拉全量轨：那会把正在编辑的输入框回灌）。
+
+        疑难句标记（2026-12-08）：整表替换只在 id 能匹配时保留标记。按内容补出的
+        确定性 id 让「导入同一份 SRT 再撤销」这类操作保留标记；真正换了一版稿
+        （id 全换、文本也变）时标记会被清除，路由据 ``uncertain_dropped`` 提示用户。
         """
         with self.lock:
             self._ensure_baseline()
             previous = self.review_cues
             had_translations = bool(self.translations)
             self.review_cues = _copy(cues)
+            self._rebuild_uncertain()
             if source is not None:
                 self.review_source = dict(source)
             if keep_translations and self.translations:
@@ -944,6 +984,9 @@ class Session:
                 else []
             )
             self.review_cues = merged
+            # 重排换掉的这一段：标记跟着 id 走（区间外条目 untouched，区间内旧 id
+            # 已经消失 → 它的标记一并清掉，避免指向不存在的句子）。
+            self._rebuild_uncertain()
             dropped = sorted(self.translations)
             self._drop_misaligned_translations()
             dropped = [lang for lang in dropped if lang not in self.translations]
@@ -966,6 +1009,7 @@ class Session:
                 "changed": changed,
                 "dropped_translations": dropped,
                 "shifted_translations": shifted,
+                "uncertain": copy.deepcopy(self.uncertain),
             }
 
     def _remap_translations(self, old_cues: list[SubtitleCue]) -> None:
@@ -1087,7 +1131,11 @@ class Session:
             if not 0 <= index < len(self.review_cues):
                 return None
             self._ensure_baseline()
-            self.review_cues[index] = SubtitleCue(start=start, end=end, text=text)
+            # 改文字 / 改时间但 id 不变：疑难标记继续跟着这一句（锚点刷新）。
+            self.review_cues[index] = SubtitleCue(
+                start=start, end=end, text=text, id=self.review_cues[index].id
+            )
+            self._rebuild_uncertain()
             rebased = self.rebase_translation_base()
             self._record(label or f"修改第 {index + 1} 条")
             if self.translations:
@@ -1102,9 +1150,12 @@ class Session:
             if not 0 <= index < len(self.review_cues):
                 return False
             self._ensure_baseline()
+            gone = self.review_cues[index].id
             del self.review_cues[index]
             self._remove_translation_at(index)
             self._drop_translation_undo()
+            # 删掉的那句话没了：指向它的疑难标记一并消失（不留悬空 id）。
+            self.uncertain = drop_flags(self.uncertain, [gone])
             self._record(label or f"删除第 {index + 1} 条")
             if self.translations:
                 self.bump("cues", "translations")
@@ -1122,10 +1173,12 @@ class Session:
             if not valid:
                 return 0
             self._ensure_baseline()
+            gone = [self.review_cues[index].id for index in valid]
             for index in valid:
                 del self.review_cues[index]
                 self._remove_translation_at(index)
             self._drop_translation_undo()
+            self.uncertain = drop_flags(self.uncertain, gone)
             text = label or f"删除选中的 {len(valid)} 条字幕"
             self._record(text)
             if self.translations:
@@ -1153,7 +1206,15 @@ class Session:
             if not 0 <= index <= len(self.review_cues):
                 return False
             self._ensure_baseline()
-            self.review_cues.insert(index, SubtitleCue(start=start, end=end, text=text))
+            self.review_cues.insert(
+                index,
+                SubtitleCue(
+                    start=start,
+                    end=end,
+                    text=text,
+                    id=fresh_id_for(start, end, text, self.review_cues),
+                ),
+            )
             self._insert_translation_at(index)
             for lang, item in (translations or {}).items():
                 track = self.translations.get(lang)
@@ -1188,10 +1249,18 @@ class Session:
             if point - cue.start < min_duration or cue.end - point < min_duration:
                 return -1
             self._ensure_baseline()
-            left = SubtitleCue(start=cue.start, end=round(point, 3), text=cue.text)
-            right = SubtitleCue(start=round(point, 3), end=cue.end, text=cue.text)
+            # 前半段留住原 id（它的起点没变）；后半段拿新 id。
+            right_id = fresh_id_for(point, cue.end, cue.text, self.review_cues)
+            left = SubtitleCue(
+                start=cue.start, end=round(point, 3), text=cue.text, id=cue.id
+            )
+            right = SubtitleCue(
+                start=round(point, 3), end=cue.end, text=cue.text, id=right_id
+            )
             self.review_cues[index] = left
             self.review_cues.insert(index + 1, right)
+            # 疑点静默丢失比多标一句更糟：两段都继承标记。
+            self.uncertain = split_flag(self.uncertain, cue, right, at=time.time())
             for track in self.translations.values():
                 text = track.texts[index] if 0 <= index < len(track.texts) else ""
                 track.texts.insert(index + 1, text)
@@ -1226,8 +1295,12 @@ class Session:
                 start=span[0].start,
                 end=span[-1].end,
                 text=join_cue_texts([cue.text for cue in span]),
+                id=span[0].id,
             )
             self.review_cues[first:last + 1] = [merged]
+            self.uncertain = merge_flags(
+                self.uncertain, span, merged, at=time.time()
+            )
             count = last - first + 1
             for track in self.translations.values():
                 texts = track.texts[first:last + 1]
@@ -1252,6 +1325,8 @@ class Session:
             self.review_source = {}
             self.translations.clear()
             self.translation_undo.clear()
+            # 疑难标记指向的句子已经没了，一起清空。
+            self.uncertain = []
             self._record(label)
             if had_translations:
                 self.bump("cues", "translations")
@@ -1281,6 +1356,7 @@ class Session:
             self.ai_draft = {}
             self.chapters = []
             self.bookmark = {}
+            self.uncertain = []
             self.mode = MODE_STANDARD
             self.mode_remembered = False
             self.history = []
@@ -1456,6 +1532,109 @@ class Session:
 
     def bookmark_state(self) -> dict:
         return copy.deepcopy(self.bookmark)
+
+    # -- 疑难句标记（人工「待回听 / 低把握」）--------------------------------
+
+    def sync_uncertain(
+        self,
+        *,
+        media_path: str,
+        output_dir: str | Path,
+        restore: bool = True,
+    ) -> list[dict]:
+        """绑定媒体时同步疑难标记：清内存后从边车恢复（与断点同一套语义）。"""
+        with self.lock:
+            self.uncertain_dir = str(output_dir or "")
+            self.media_path = str(media_path or self.media_path)
+            self.uncertain = (
+                load_uncertain(output_dir, media_path)
+                if (restore and media_path and output_dir)
+                else []
+            )
+            self.updated_at = time.time()
+            return copy.deepcopy(self.uncertain)
+
+    def _persist_uncertain(self) -> None:
+        """把标记列表写到边车；没有绑定媒体 / 目录时静默跳过。"""
+        if not (self.uncertain_dir and self.media_path):
+            return
+        save_uncertain(self.uncertain_dir, self.media_path, self.uncertain)
+
+    def _rebuild_uncertain(self) -> None:
+        """整表变化之后，把标记按 id / 锚点重新对齐到当前表。
+
+        调用方必须已持有锁。对不上的标记会被丢掉——它们指向的句子已经不存在，
+        留着只会在筛选列表里出现一条跳不动的空行。
+        """
+        self.uncertain = rebuild_flags(self.uncertain, self.review_cues)
+
+    def set_uncertain(
+        self,
+        cue_ids: list[str],
+        *,
+        label: str = "",
+        record: bool = True,
+    ) -> list[dict]:
+        """按 id 列表整组替换疑难标记（渲染层一次改多条时用）。"""
+        with self.lock:
+            wanted = {str(cue_id or "") for cue_id in cue_ids}
+            wanted.discard("")
+            by_id = {cue.id: cue for cue in self.review_cues}
+            kept: list[dict] = []
+            now = time.time()
+            for cue_id in wanted:
+                cue = by_id.get(cue_id)
+                if cue is None:
+                    continue
+                kept.append(
+                    UncertainFlag(
+                        id=cue.id,
+                        start=cue.start,
+                        end=cue.end,
+                        text=cue.text,
+                        at=now,
+                    ).to_dict()
+                )
+            self.uncertain = normalize_flags(kept)
+            self._persist_uncertain()
+            if record:
+                self.ensure_baseline()
+                self._record((label or "更新疑难句标记").strip()[:120])
+                self.bump("cues")
+            else:
+                self.updated_at = time.time()
+            return copy.deepcopy(self.uncertain)
+
+    def toggle_uncertain(
+        self,
+        index: int,
+        *,
+        on: bool | None = None,
+        label: str = "",
+    ) -> list[dict] | None:
+        """切换某一句的疑难标记；越界返回 ``None``。
+
+        这是「标记句 + 一步历史」的最小单位：标记与字幕共用同一条 50 步时间线，
+        ⌘Z 一次就能撤回，不需要单独一条撤销栈。
+        """
+        with self.lock:
+            if not 0 <= index < len(self.review_cues):
+                return None
+            cue = self.review_cues[index]
+            self.ensure_baseline()
+            was = cue.id in {item.get("id") for item in self.uncertain}
+            self.uncertain = toggle_flag(self.uncertain, cue, on=on, at=time.time())
+            now = cue.id in {item.get("id") for item in self.uncertain}
+            verb = "标记为疑难句" if now else "取消疑难标记"
+            default_label = f"{verb}：第 {index + 1} 句" if was != now else "刷新疑难标记"
+            self._record((label or default_label).strip()[:120])
+            self._persist_uncertain()
+            self.bump("cues")
+            return copy.deepcopy(self.uncertain)
+
+    def uncertain_state(self) -> list[dict]:
+        with self.lock:
+            return copy.deepcopy(self.uncertain)
 
     # -- 第二版本（alt_review）---------------------------------------------
 

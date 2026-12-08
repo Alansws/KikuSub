@@ -1,0 +1,183 @@
+"""核对台「导出音频片段」路由（2026-12-08）。
+
+只做三件事：校验请求 → 用 `core/audio_clip.py` 抽 WAV → 回传落盘路径。
+保存位置由桌面端的原生保存对话框给出（渲染层先弹框，再把绝对路径传进来），
+所以这里**不写任何隐藏缓存目录**：用户在对话框里看到的就是最终文件。
+
+与视频导出（`server/routes_export.py`）完全分开：片段抽取不启动任务、
+不占 `JobRegistry` 单槽、不改成片导出设置，也不进历史（导出不是编辑）。
+"""
+
+from __future__ import annotations
+
+import logging
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from core.audio_clip import (
+    DEFAULT_PAD_S,
+    AudioClipError,
+    clamp_pad,
+    clip_filename,
+    extract_wav,
+    plan_clip_range,
+    unique_target,
+)
+
+from .deps import get_session, note_actor_activity
+from .routes_media import _info_or_400
+from .security import require_token
+from .sessions import Session
+
+log = logging.getLogger(__name__)
+
+router = APIRouter(tags=["audio-clip"], dependencies=[Depends(require_token)])
+
+
+class AudioClipRequest(BaseModel):
+    """抽一条字幕的音轨片段。
+
+    ``target_dir`` + ``filename`` 来自原生保存对话框；两者都省略时落在
+    运行数据目录的 `clips/` 下（CLI / 外部 agent 的用法）。
+    """
+
+    media_id: str = ""
+    start: float
+    end: float
+    # 前后留白（秒），默认 0.5，上限 5；边界由服务层夹到媒体范围内。
+    pad: float | None = Field(default=DEFAULT_PAD_S, ge=0.0, le=5.0)
+    # 原生保存对话框选定的**完整路径**（含文件名）。优先级最高。
+    path: str = ""
+    # 或者只给目录 + 文件名（渲染层自己拼文件名时用）。
+    target_dir: str = ""
+    filename: str = ""
+    # 文件名里用的句号（0 基）。缺省时按起止时间在会话字幕里反查。
+    cue_index: int = -1
+    # 同名文件已存在时自动编号（默认 true）。用户明确要覆盖才传 false。
+    overwrite: bool = False
+
+
+def _media_for(request: Request, session: Session, media_id: str):
+    """解析当前会话绑定的媒体；``media_id`` 只在调用方显式给了时才用来校验。"""
+    bound = str(getattr(session, "media_id", "") or "")
+    target = media_id or bound
+    if not target:
+        raise HTTPException(status_code=409, detail="还没有导入媒体，无法导出音频片段")
+    info = _info_or_400(request, target)
+    try:
+        path = Path(str(info.path))
+    except OSError:
+        path = Path()
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail=f"媒体文件已经不在了：{info.path}")
+    return info
+
+
+def _cue_index_for(session: Session, start: float, end: float) -> int:
+    """按起止时间反查句号（容差 1 毫秒），找不到返回 -1。"""
+    for index, cue in enumerate(session.review_cues):
+        if abs(cue.start - float(start)) <= 1e-3 and abs(cue.end - float(end)) <= 1e-3:
+            return index
+    return -1
+
+
+@router.post("/api/audio-clip/plan")
+def plan_audio_clip(
+    payload: AudioClipRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """只算不抽：把夹好的范围、建议文件名、是否有音轨告诉渲染层。
+
+    渲染层用它给原生保存对话框填默认文件名与默认目录，用户改完再调 ``POST /api/audio-clip``。
+    """
+    info = _media_for(request, session, payload.media_id)
+    try:
+        clip = plan_clip_range(payload.start, payload.end, info.duration, pad=payload.pad)
+    except AudioClipError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    index = payload.cue_index
+    if index < 0:
+        index = _cue_index_for(session, payload.start, payload.end)
+    from core.audio_clip import probe_audio_stream
+
+    return {
+        "start": clip.start,
+        "end": clip.end,
+        "duration": round(clip.duration, 3),
+        "pad": clip.pad,
+        "media_duration": round(float(info.duration or 0.0), 3),
+        "has_audio": probe_audio_stream(info.path),
+        "filename": clip_filename(info.name or Path(str(info.path)).stem, max(0, index), clip.start, clip.end),
+        "index": index,
+    }
+
+
+@router.post("/api/audio-clip")
+def export_audio_clip(
+    payload: AudioClipRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """抽一条字幕的无损 PCM WAV 片段并落盘。"""
+    info = _media_for(request, session, payload.media_id)
+    try:
+        clip = plan_clip_range(payload.start, payload.end, info.duration, pad=payload.pad)
+    except AudioClipError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    index = payload.cue_index
+    if index < 0:
+        index = _cue_index_for(session, payload.start, payload.end)
+
+    explicit = str(payload.path or "").strip()
+    if explicit:
+        requested = Path(explicit).expanduser()
+        if requested.suffix.lower() != ".wav":
+            requested = requested.with_suffix(".wav")
+    else:
+        directory = str(payload.target_dir or "").strip()
+        if not directory:
+            # 没给保存位置（CLI / 外部 agent）：落在运行数据目录的 clips/ 下，
+            # 仍然是用户看得见、找得到的路径，不写隐藏缓存。
+            directory = str(Path(request.app.state.config.output_dir) / "clips")
+        name = str(payload.filename or "").strip()
+        if not name:
+            name = clip_filename(
+                info.name or Path(str(info.path)).stem,
+                max(0, index),
+                clip.start,
+                clip.end,
+            )
+        if not name.lower().endswith(".wav"):
+            name = f"{name}.wav"
+        requested = Path(directory).expanduser() / Path(name).name
+
+    target = requested if payload.overwrite else unique_target(requested)
+    try:
+        written = extract_wav(info.path, target, clip)
+    except AudioClipError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except OSError as exc:  # pragma: no cover - 磁盘满 / 权限在外层兜底
+        log.warning("音频片段落盘失败 | %s", target, exc_info=True)
+        raise HTTPException(status_code=500, detail=f"保存音频片段失败：{exc}") from exc
+
+    label = f"导出音频片段：第 {index + 1} 句" if index >= 0 else "导出音频片段"
+    note_actor_activity(request, session, label)
+    try:
+        size = written.stat().st_size
+    except OSError:
+        size = 0
+    return {
+        "path": str(written),
+        "filename": written.name,
+        "size": size,
+        "start": clip.start,
+        "end": clip.end,
+        "duration": round(clip.duration, 3),
+        "pad": clamp_pad(payload.pad),
+        "index": index,
+        "media_name": info.name,
+    }

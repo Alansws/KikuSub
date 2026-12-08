@@ -54,6 +54,9 @@ class Cue(BaseModel):
     start: float
     end: float
     text: str = ""
+    # 稳定身份（2026-12-08）：疑难句标记按它跟随字幕。缺省空串 = 由服务层补号，
+    # 所以旧客户端 / 旧脚本不带这个字段也照样能用。
+    id: str = ""
 
 
 class CueList(BaseModel):
@@ -172,7 +175,8 @@ class ImportPathRequest(BaseModel):
 
 
 def _to_dicts(cues: list[SubtitleCue]) -> list[dict]:
-    return [{"start": c.start, "end": c.end, "text": c.text} for c in cues]
+    # id 必须回传：渲染层的疑难标记按它定位，缺了这个字段标记会立刻失效。
+    return [{"start": c.start, "end": c.end, "text": c.text, "id": c.id} for c in cues]
 
 
 def _cache_disk_qa(session: Session) -> None:
@@ -210,6 +214,8 @@ def _snapshot(
         "review_source": dict(session.review_source),
         # 校对断点是工作区状态：撤销 / 重做 / 历史跳转必须一起回滚。
         "bookmark": session.bookmark_state(),
+        # 疑难句标记（人工「待回听 / 低把握」）同理：与 cues 同一条时间线。
+        "uncertain": session.uncertain_state(),
     }
     if include_client_state:
         # 只有撤销 / 重做 / 历史跳转才回传渲染层本地状态；普通编辑的响应
@@ -220,6 +226,11 @@ def _snapshot(
         # 「只动句读」的改动被静默对齐的下标：渲染层只就地改本地 base。
         data["rebased"] = {lang: list(idx) for lang, idx in rebased.items()}
     return data
+
+
+def _cue_from(item: Cue) -> SubtitleCue:
+    """请求体 → 内核字幕对象：id 原样带过去（空串由 `_copy` 统一补号）。"""
+    return SubtitleCue(start=item.start, end=item.end, text=item.text, id=item.id)
 
 
 def _validate(start: float, end: float) -> None:
@@ -350,7 +361,7 @@ def replace_cues(
     cues = []
     for item in payload.cues:
         _validate(item.start, item.end)
-        cues.append(SubtitleCue(start=item.start, end=item.end, text=item.text))
+        cues.append(_cue_from(item))
     label = (payload.label or "").strip() or f"替换全部字幕（{len(cues)} 条）"
     rebased = session.replace_review(cues, label=label)
     note_actor_activity(request, session, label)
@@ -572,7 +583,7 @@ def replace_all(
         new_cues = []
         for item in payload.cues:
             _validate(item.start, item.end)
-            new_cues.append(SubtitleCue(start=item.start, end=item.end, text=item.text))
+            new_cues.append(_cue_from(item))
 
     lang = ""
     track = None
@@ -1104,6 +1115,88 @@ def insert_cue(
         focus_time=payload.start,
     )
     return {**_snapshot(session), "index": target}
+
+
+# ---------------------------------------------------------------------------
+# 疑难句标记（人工「待回听 / 低把握」）
+#
+# 与校对断点同一套语义：状态在会话里、随 cues 一起进 50 步统一历史、按媒体身份
+# 落盘边车。区别是它可以有**多条**——用户标的是「这句我要回听」，不是进度水位线。
+# ---------------------------------------------------------------------------
+
+
+class UncertainRequest(BaseModel):
+    """切换某一句的疑难标记。``on`` 省略 = 切换；``cue_id`` 优先于 ``index``。"""
+
+    index: int = -1
+    cue_id: str = ""
+    on: bool | None = None
+    label: str = ""
+
+
+class UncertainSetRequest(BaseModel):
+    """整组替换（例如「清除筛选里的全部标记」）。"""
+
+    cue_ids: list[str] = Field(default_factory=list)
+    label: str = ""
+
+
+def _index_for_cue_id(session: Session, cue_id: str) -> int:
+    if not cue_id:
+        return -1
+    for index, cue in enumerate(session.review_cues):
+        if cue.id == cue_id:
+            return index
+    return -1
+
+
+@router.get("/api/cues/uncertain")
+def list_uncertain(session: Session = Depends(get_session)) -> dict:
+    """当前疑难标记（渲染层通常直接用快照里的那份，这里给 CLI / 外部 agent 用）。"""
+    return {
+        "uncertain": session.uncertain_state(),
+        "count": len(session.uncertain_state()),
+    }
+
+
+@router.post("/api/cues/uncertain")
+def toggle_uncertain(
+    payload: UncertainRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """标记 / 取消标记一条字幕的「待回听」状态。"""
+    index = payload.index
+    if payload.cue_id:
+        index = _index_for_cue_id(session, payload.cue_id)
+    if not 0 <= index < len(session.review_cues):
+        raise HTTPException(status_code=404, detail="这句字幕不在当前表里")
+    flags = session.toggle_uncertain(index, on=payload.on, label=payload.label)
+    if flags is None:
+        raise HTTPException(status_code=404, detail="这句字幕不在当前表里")
+    cue = session.review_cues[index]
+    flagged = any(item.get("id") == cue.id for item in flags)
+    note_actor_activity(
+        request,
+        session,
+        ("标记疑难句" if flagged else "取消疑难标记") + f"：第 {index + 1} 句",
+        focus_index=index,
+        focus_time=cue.start,
+    )
+    return {**_snapshot(session), "flagged": flagged, "index": index}
+
+
+@router.put("/api/cues/uncertain")
+def set_uncertain(
+    payload: UncertainSetRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """按 id 列表整组替换疑难标记（一次历史）。"""
+    label = (payload.label or "").strip()[:120] or "更新疑难句标记"
+    flags = session.set_uncertain(payload.cue_ids, label=label)
+    note_actor_activity(request, session, label)
+    return {**_snapshot(session), "count": len(flags)}
 
 
 @router.post("/api/cues/undo")
