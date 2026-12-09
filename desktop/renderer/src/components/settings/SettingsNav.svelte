@@ -39,7 +39,17 @@
 </nav>
 
 <style>
+  /* `overflow-x: auto` 是极窄场景的兜底（2026-12-09 加第 5 页签时补的）：
+     `FloatingPreferencesWindow` 的 `minW` 提到 600 之后，5 项在 600px 下余
+     4.6px；但用户仍可能把窗口拖到更窄（或系统字号更大），那时轨道要能横向滚，
+     而不是把「个人词库」压成两行。兜底只加在这一层，不动 `SegmentedControl`
+     的通用行为——它被全站几十处复用。 */
   .set-nav {
     min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .set-nav::-webkit-scrollbar {
+    height: 0;
   }
 </style>

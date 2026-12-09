@@ -23,6 +23,7 @@
   import { cueRangeForAdd } from '../../lib/cueInsertPlan';
   import { clipBusy, exportCueAudioClip } from '../../lib/audioClip.svelte';
   import { isCueFlagged } from '../../lib/reviewFlags';
+  import { openLexiconCapture } from '../../lib/lexicon.svelte';
 
   interface ContextMenuState {
     x: number;
@@ -155,6 +156,23 @@
     void toggleCurrentFlag();
   }
 
+  /**
+   * 右键「收入个人词库」（2026-12-09）：直开 `LexiconCaptureSheet`。
+   *
+   * 文案**不带尾部省略号**（`test_ui_label_hygiene.py` 的全站口径：`…` 只留给
+   * 「正在进行」与「内容被截断」）；`检查器当前句的操作行` 里不加按钮（那一行已有
+   * 6 个元素，348px 检查器宽度塞不下），入口就这两个：本菜单与收录面板本身。
+   *
+   * 示例会带上**这一句**的 JP / ZH（而不是当前选中句）：用户在表格行上右键哪句，
+   * 想记的就是哪句。
+   */
+  function captureLexiconHere() {
+    const index = menu?.index ?? -1;
+    menu = null;
+    if (index < 0) return;
+    openLexiconCapture({ index });
+  }
+
   /** 右键「导出这一句的音频片段」：任意字幕都能导，与是否疑难无关。 */
   function exportClipHere() {
     const index = menu?.index ?? -1;
@@ -274,6 +292,19 @@
       <button class="ctx-item" onclick={audition} role="menuitem">
         <Icon name="play" size={12} />
         <span class="ctx-label">试听这句原声</span>
+      </button>
+      <div class="ctx-sep"></div>
+      <!-- 收录发生在「正在听这一句」的时刻，所以入口距「试听」只有一条分隔线 -->
+      <button
+        class="ctx-item"
+        onclick={captureLexiconHere}
+        role="menuitem"
+        data-ctx-lexicon
+        title="把这一句里的词连同原文 / 译文例句收进跨片个人词库（速查：⌘⇧Y）"
+      >
+        <Icon name="book" size={12} />
+        <span class="ctx-label">收入个人词库</span>
+        <span class="ctx-hint">错写与语块</span>
       </button>
       <div class="ctx-sep"></div>
     {/if}

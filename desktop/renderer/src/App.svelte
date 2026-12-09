@@ -59,7 +59,10 @@
   import { handleRescueKey } from './lib/audioRescue.svelte';
   import { openPunctPanel } from './lib/punctuationPanel.svelte';
   import { openFillerPanel } from './lib/fillerClean.svelte';
+  import { openLexiconLookup } from './lib/lexicon.svelte';
   import FillerCleanSheet from './components/review/FillerCleanSheet.svelte';
+  import LexiconCaptureSheet from './components/review/LexiconCaptureSheet.svelte';
+  import LexiconLookupPopover from './components/review/LexiconLookupPopover.svelte';
   import { markBookmark, gotoBookmark } from './lib/reviewBookmark.svelte';
   import { stepFlag, toggleCurrentFlag } from './lib/reviewFlags.svelte';
   import { revealMonitorFile, switchMonitorVideo } from './lib/proxySwitch.svelte';
@@ -533,6 +536,11 @@
       case 'review.cleanFillers':
         openFillerPanel();
         return;
+      case 'review.lexicon':
+        // ⌘⇧Y：不切页、不动当前句——速查是「我隐约记得那个音」，
+        // 逼用户先切到核对台就丢了这个入口的意义。
+        openLexiconLookup();
+        return;
       case 'review.findPrev':
         if (app.view === 'review') review?.api_findStep(-1);
         return;
@@ -912,6 +920,13 @@
      Toolbar 有 backdrop-filter，那会给 position:fixed 的后代另造一个包含块，
      模态浮窗会被夹在 48px 标题栏里（实测顶部直接被裁掉）。 -->
 <FillerCleanSheet />
+
+<!-- 个人词库：收录面板与速查浮层同样必须挂在 App 根上。
+     `Toolbar` 有 backdrop-filter，会给 position: fixed 的后代另造一个包含块
+     ——Phase 1 的 FillerCleanSheet 就是这么被夹进 48px 标题栏的（实测顶部被裁）。
+     速查浮层的定位锚点也在这里，`PopoverControl` 内部再 `portal` 到 body。 -->
+<LexiconCaptureSheet />
+<LexiconLookupPopover />
 <ShortcutsDialog />
 
 {#if app.toast}

@@ -325,6 +325,17 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
     allowInTyping: true,
   },
   {
+    id: 'review.lexicon',
+    label: '个人词库速查',
+    group: '核对台',
+    // ⌘⇧Y 在 macOS 上没有系统级语义，且与 ⌘⇧J（清理句首语气词）同一排。
+    // 从任意页面都能弹出：用户是「隐约记得那个音」，不该先逼他切到核对台。
+    // 它**不切页、不动当前句**——那正是它与收录面板的分工。
+    scope: 'global',
+    def: 'mod+shift+y',
+    allowInTyping: true,
+  },
+  {
     id: 'review.findPrev',
     label: '查找：上一处',
     group: '查找',

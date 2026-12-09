@@ -14,9 +14,13 @@
   import { closeSettings, settingsNav } from '../../lib/settings/nav.svelte';
 
   const STORAGE_KEY = 'kikusub.prefsWindow.v1';
+  // minW 从 540 提到 600（2026-12-09）：设置页那时加了第 5 个页签「个人词库」，
+  // 540 下任何 5 项组合都会挤（现状 4 页签在 540 也已经差 4px，属于既有隐患，
+  // 顺手收口）。600 下前两项缩成「引擎」「外观」后余 4.6px，720（默认）余 22.6px。
+  // 更窄的情况由 `.set-nav` 的 `overflow-x: auto` 兜底。详见执行方案 §2.4。
   const BOX_OPTIONS: FloatBoxOptions = {
     margin: 16,
-    minW: 540,
+    minW: 600,
     minH: 440,
     preferredW: 720,
     preferredH: 620,
@@ -29,7 +33,7 @@
 
   function centeredBox(): FloatBox {
     const vp = viewport();
-    const w = Math.min(720, Math.max(540, vp.w - 32));
+    const w = Math.min(720, Math.max(600, vp.w - 32));
     const h = Math.min(620, Math.max(440, vp.h - 64));
     return clampFloatBox(
       {

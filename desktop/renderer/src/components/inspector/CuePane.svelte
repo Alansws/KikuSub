@@ -57,6 +57,21 @@
     toggleCurrentFlag,
   } from '../../lib/reviewFlags.svelte';
   import { clipSummaryLabel, flagTitle } from '../../lib/reviewFlags';
+  import { rememberSelection } from '../../lib/lexicon.svelte';
+
+  /**
+   * 记一次非空选区（个人词库收录面板要用它预填「词条」）。
+   *
+   * **必须提前记**：面板是被按钮 / 右键菜单打开的，那一刻焦点已经离开 `textarea`，
+   * 再去读 `document.activeElement.selectionStart` 读到的永远是空。所以在这里
+   * （`mouseup` / `keyup`）留一份 5 分钟内有效的快照；空选区的 `mouseup` 不清掉
+   * 上一次的快照——用户可能先划词、再去点菜单。
+   */
+  function noteSelection(el: HTMLTextAreaElement | null) {
+    if (!el) return;
+    const picked = el.value.slice(el.selectionStart ?? 0, el.selectionEnd ?? 0);
+    if (picked.trim()) rememberSelection(picked);
+  }
 
   const cue = $derived(app.cues[play.selected] ?? null);
   const cueDuration = $derived(cue ? Math.max(0, cue.end - cue.start) : 0);
@@ -388,6 +403,8 @@
         bind:this={sourceEl}
         bind:value={draft}
         onblur={commit}
+        onmouseup={(e) => noteSelection(e.currentTarget)}
+        onkeyup={(e) => noteSelection(e.currentTarget)}
         onkeydown={(e) => {
           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
@@ -404,6 +421,8 @@
         bind:this={targetEl}
         bind:value={draftTr}
         onblur={commit}
+        onmouseup={(e) => noteSelection(e.currentTarget)}
+        onkeyup={(e) => noteSelection(e.currentTarget)}
         onkeydown={(e) => {
           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
@@ -421,6 +440,8 @@
         bind:this={sourceEl}
         bind:value={draft}
         onblur={commit}
+        onmouseup={(e) => noteSelection(e.currentTarget)}
+        onkeyup={(e) => noteSelection(e.currentTarget)}
         onkeydown={(e) => {
           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();
@@ -436,6 +457,8 @@
         bind:this={targetEl}
         bind:value={draftTr}
         onblur={commit}
+        onmouseup={(e) => noteSelection(e.currentTarget)}
+        onkeyup={(e) => noteSelection(e.currentTarget)}
         onkeydown={(e) => {
           if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
             e.preventDefault();

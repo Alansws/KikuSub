@@ -74,6 +74,8 @@ export interface AppSettings {
   chapter_name_template?: string;
   /** 插删章节时是否自动按时间顺序重排模板编号（默认 true）。 */
   chapter_auto_renumber?: boolean;
+  /** 个人词库注入档位：`off`（默认）/ `polish`（只在锁轴润色时注入）。 */
+  lexicon_inject?: 'off' | 'polish';
 }
 
 export interface VadAsset {
@@ -518,6 +520,51 @@ export interface FillersPayload {
   builtin?: { safe_count: number; sensitive_count: number };
   sensitive?: boolean;
   redacted?: boolean;
+}
+
+// ---- 个人词库（跨片，`/api/lexicon*`）-----------------------------------------
+
+/** 一张个人词库卡（跨片知识：错写 / 语块 / 专名都能记在一张卡上）。 */
+export interface LexiconCard {
+  id: string;
+  /** 正确写法。 */
+  term: string;
+  /** 假名；空时由后端用罗马音自动补。 */
+  reading: string;
+  romaji: string;
+  meaning: string;
+  /** 惯用译法（「提示」不是「法条」，与本片词表的 dst 不是一回事）。 */
+  preferred_zh: string;
+  /** 错写形态数组；匹配时每一项都做假名折叠。 */
+  wrong_forms: string[];
+  kind: 'mishearing' | 'chunk' | 'term';
+  tags: string[];
+  examples: { jp: string; zh: string; source: string }[];
+  note: string;
+  created_at: number;
+  updated_at: number;
+  /** 速查 / 匹配命中次数（只在内存累加，随下一次真实写盘合并）。 */
+  hits: number;
+}
+
+export interface LexiconPayload {
+  cards: LexiconCard[];
+  count: number;
+  fillers: { extra: string[]; muted: string[] };
+  limits: { max_cards: number; max_prompt_hits: number; min_match_len: number };
+  sensitive: boolean;
+  redacted: boolean;
+}
+
+/** `/api/lexicon/match` 的一项：命中项带「实际命中的形态」与「本批出现几次」。 */
+export interface LexiconMatchItem {
+  id: string;
+  term: string;
+  matched: string;
+  kind: LexiconCard['kind'];
+  count: number;
+  /** sensitive 模式下服务端会去掉这个字段。 */
+  preferred_zh?: string;
 }
 
 /** 历史时间线上的一步。past=可点回去；current=当前状态；undone=可重做。 */
@@ -1867,6 +1914,7 @@ export const api = {
     video_export_dir?: string;
     chapter_name_template?: string;
     chapter_auto_renumber?: boolean;
+    lexicon_inject?: 'off' | 'polish';
   }) =>
     req<SettingsPayload>('/api/settings', {
       method: 'PATCH',
@@ -2689,6 +2737,67 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
+
+  // ---- 个人词库 -------------------------------------------------------------
+  /** 全量卡片（≤5000，不分页）+ 句首词表两段 + 位置上限。 */
+  lexicon: () => req<LexiconPayload>('/api/lexicon'),
+
+  /** 新增或按 `id` / 同 `term` 更新一张卡（`reading` 空时后端用罗马音自动补）。 */
+  saveLexiconCard: (card: Partial<LexiconCard>) =>
+    req<{ ok: boolean; card: LexiconCard; count: number }>('/api/lexicon/cards', {
+      method: 'POST',
+      body: JSON.stringify({ card }),
+    }),
+
+  /** 批量 upsert（走一次读写；返回张数，不回卡片）。 */
+  saveLexiconCards: (cards: Partial<LexiconCard>[]) =>
+    req<{ ok: boolean; count: number; written: number }>('/api/lexicon/cards', {
+      method: 'POST',
+      body: JSON.stringify({ cards }),
+    }),
+
+  deleteLexiconCard: (id: string) =>
+    req<{ ok: boolean; deleted: string; count: number }>(
+      `/api/lexicon/cards/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    ),
+
+  /** 整表导入：`payload`（JSON 数组 / `{cards}`）或 `text`（Tab 分隔纯文本）。 */
+  importLexicon: (body: { payload?: unknown; text?: string }) =>
+    req<{ imported: number; skipped: number; count: number }>('/api/lexicon/import', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  /**
+   * 导出到**文件**：响应里只有路径 / 条数 / 字节数，没有词条正文。
+   * `out` 必须是绝对路径（原生保存对话框给的那个）。
+   */
+  exportLexicon: (body: { format: 'json' | 'csv'; out: string }) => {
+    const params = new URLSearchParams({ format: body.format, out: body.out });
+    return req<{
+      path: string;
+      format: string;
+      count: number;
+      bytes: number;
+      sensitive: boolean;
+      redacted: boolean;
+    }>(`/api/lexicon/export?${params.toString()}`);
+  },
+
+  /** 人用的搜索（多字段子串、长尾）：规则只在 `core/lexicon.py`。 */
+  searchLexicon: (body: { query: string; kind?: string; tags?: string[]; limit?: number }) =>
+    req<{ items: LexiconCard[]; total: number; query: string }>('/api/lexicon/search', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  /** 按当前批次字幕预匹配（只认 `term` 与 `wrong_forms`）。 */
+  matchLexicon: (body: { texts: string[]; limit?: number }) =>
+    req<{ items: LexiconMatchItem[]; count: number; total: number; sensitive?: boolean }>(
+      '/api/lexicon/match',
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
 
   // ---- 工作区实时同步与安全模式 ---------------------------------------------
   workspaceStatus: (opts?: { timelineLimit?: number; timelineSince?: number | null }) => {

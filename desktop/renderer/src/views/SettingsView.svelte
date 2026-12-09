@@ -1,14 +1,19 @@
 <script lang="ts">
   /**
    * 设置：居中 640px 的 macOS System Settings 分组流。
-   * 顶部凹槽四页签（引擎与模型 / 外观与朗读 / AI 与技能 / 环境与诊断），
+   * 顶部凹槽页签（引擎 / 外观 / Agent 与 AI / 环境与诊断 / 个人词库），
    * 消除与顶栏重复的页内标题与左侧二级导航栏。
+   *
+   * `label` 是 2–4 字的短标签，完整说法在 `SETTINGS_TABS` 的 `hint` 里（读屏与
+   * InfoTooltip 仍在）。第 5 页「个人词库」是 2026-12-09 加的，加它的同时把前两项
+   * 缩短并给 `.set-nav` 加了横向滚动兜底，详见执行方案 §2.4 的宽度实测表。
    */
   import SettingsNav from '../components/settings/SettingsNav.svelte';
   import EngineTab from './settings/EngineTab.svelte';
   import AppearanceTab from './settings/AppearanceTab.svelte';
   import AiTab from './settings/AiTab.svelte';
   import EnvironmentTab from './settings/EnvironmentTab.svelte';
+  import LexiconTab from './settings/LexiconTab.svelte';
   import { app, loadSettings, loadTtsVoices, settings, tts } from '../lib/store.svelte';
   import { type SettingsTabId } from '../lib/settings/tabs';
   import { selectSettingsTab, settingsNav } from '../lib/settings/nav.svelte';
@@ -76,6 +81,10 @@
     {:else if tab === 'ai'}
       <div id="set-pane-ai" class="pane" role="tabpanel" aria-labelledby="set-tab-ai">
         <AiTab />
+      </div>
+    {:else if tab === 'lexicon'}
+      <div id="set-pane-lexicon" class="pane" role="tabpanel" aria-labelledby="set-tab-lexicon">
+        <LexiconTab />
       </div>
     {:else}
       <div id="set-pane-env" class="pane" role="tabpanel" aria-labelledby="set-tab-env">
