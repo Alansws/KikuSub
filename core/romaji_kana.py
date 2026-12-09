@@ -207,3 +207,229 @@ def candidate_line(hint: str) -> str:
     """提示词里那一行候选；不可靠时返回空串（宁可不给，别误导模型）。"""
     result = to_kana(hint)
     return result.text if result else ""
+
+
+# =========================================================================== 反向：假名 → 罗马音
+
+#: 五十音表（平假名 → 赫本式罗马音）。罗列而不是由 :data:`_TABLE` 反推：
+#: 那张表里 `si` / `shi` 是同一个「し」，反推只能挑一个，挑谁是隐式约定。
+#: 这里把约定写明白——`し → shi`、`ち → chi`、`つ → tsu`、`ふ → fu`、`じ → ji`。
+_ROWS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("あいうえお", ("a", "i", "u", "e", "o")),
+    ("かきくけこ", ("ka", "ki", "ku", "ke", "ko")),
+    ("がぎぐげご", ("ga", "gi", "gu", "ge", "go")),
+    ("さしすせそ", ("sa", "shi", "su", "se", "so")),
+    ("ざじずぜぞ", ("za", "ji", "zu", "ze", "zo")),
+    ("たちつてと", ("ta", "chi", "tsu", "te", "to")),
+    ("だぢづでど", ("da", "ji", "zu", "de", "do")),
+    ("なにぬねの", ("na", "ni", "nu", "ne", "no")),
+    ("はひふへほ", ("ha", "hi", "fu", "he", "ho")),
+    ("ばびぶべぼ", ("ba", "bi", "bu", "be", "bo")),
+    ("ぱぴぷぺぽ", ("pa", "pi", "pu", "pe", "po")),
+    ("まみむめも", ("ma", "mi", "mu", "me", "mo")),
+    ("やゆよ", ("ya", "yu", "yo")),
+    ("らりるれろ", ("ra", "ri", "ru", "re", "ro")),
+    ("わをん", ("wa", "o", "n")),
+    ("ゐゑ", ("i", "e")),
+    ("ぁぃぅぇぉ", ("a", "i", "u", "e", "o")),
+    ("ゎゕゖ", ("wa", "ka", "ke")),
+)
+
+_BASE_ROMAJI: dict[str, str] = {}
+for _chars, _sounds in _ROWS:
+    for _ch, _sound in zip(_chars, _sounds):
+        _BASE_ROMAJI.setdefault(_ch, _sound)
+
+#: 两字符组合（拗音 + 外来音）。**显式列表而不是推导**：赫本式里 `しゃ` 是 `sha`
+#: 不是 `shya`、`じゃ` 是 `ja` 不是 `jya`，推导规则每次都要特判，不如把约定写下来。
+_COMBO_ROMAJI: dict[str, str] = {
+    # 拗音
+    "きゃ": "kya", "きゅ": "kyu", "きょ": "kyo",
+    "ぎゃ": "gya", "ぎゅ": "gyu", "ぎょ": "gyo",
+    "しゃ": "sha", "しゅ": "shu", "しょ": "sho",
+    "じゃ": "ja", "じゅ": "ju", "じょ": "jo",
+    "ちゃ": "cha", "ちゅ": "chu", "ちょ": "cho",
+    "ぢゃ": "ja", "ぢゅ": "ju", "ぢょ": "jo",
+    "にゃ": "nya", "にゅ": "nyu", "にょ": "nyo",
+    "ひゃ": "hya", "ひゅ": "hyu", "ひょ": "hyo",
+    "びゃ": "bya", "びゅ": "byu", "びょ": "byo",
+    "ぴゃ": "pya", "ぴゅ": "pyu", "ぴょ": "pyo",
+    "みゃ": "mya", "みゅ": "myu", "みょ": "myo",
+    "りゃ": "rya", "りゅ": "ryu", "りょ": "ryo",
+    "ゔゃ": "vya", "ゔゅ": "vyu", "ゔょ": "vyo",
+    # 外来音
+    "ふぁ": "fa", "ふぃ": "fi", "ふぇ": "fe", "ふぉ": "fo", "ふゅ": "fyu",
+    "てぃ": "ti", "てゅ": "tyu", "でぃ": "di", "でゅ": "dyu",
+    "うぃ": "wi", "うぇ": "we", "うぉ": "wo",
+    "ゔぁ": "va", "ゔぃ": "vi", "ゔぇ": "ve", "ゔぉ": "vo",
+    "しぇ": "she", "じぇ": "je", "ちぇ": "che", "いぇ": "ye",
+    "きぇ": "kye", "ぎぇ": "gye", "にぇ": "nye", "ひぇ": "hye",
+    "びぇ": "bye", "ぴぇ": "pye", "みぇ": "mye", "りぇ": "rye",
+    "とぅ": "tu", "どぅ": "du", "すぃ": "si", "ずぃ": "zi",
+}
+
+_VOWELS = "aiueo"
+#: 长音符。片假名写作 `ー`，平假名偶尔也用；两种都按长音处理。
+_CHOON = "ー"
+#: 原样保留的标点：它们是语块的停顿标记，删掉用户就分不清「一段还是两段」。
+_KEEP_CHARS = frozenset("・、。！？「」『』（）,.!?…〜~-")
+
+
+#: 能被确定性转写的全部假名字符（单字 + 组合里的第二个字 + 促音 / 长音）。
+_KANA_CHARS = (
+    frozenset(_BASE_ROMAJI)
+    | frozenset(ch for combo in _COMBO_ROMAJI for ch in combo)
+    | frozenset("っー")
+)
+
+
+def fold_script(text: str) -> str:
+    """片假名折成平假名（长音符 `ー` 原样保留，它在两种写法里都是长音）。
+
+    公开别名：个人词库要用它把「片假名词条 ⇒ 平假名假名」补齐
+    （`ギンギン` 的 `reading` 是 `ぎんぎん`，不是它自己）。
+    """
+    out: list[str] = []
+    for ch in text:
+        code = ord(ch)
+        out.append(chr(code - 0x60) if 0x30A1 <= code <= 0x30F6 else ch)
+    return "".join(out)
+
+
+def _sokuon(rest: str) -> str:
+    """`っ` 单独占的那个辅音：`gakkou` 的 `k`、`matcha` 的 `t`。
+
+    只返回辅音本身——后面的音节由主循环照常输出，两处都写就会变成 `gakkokou`。
+    """
+    if not rest:
+        return ""
+    if rest.startswith("ch"):
+        return "t"
+    if rest[0] in _VOWELS:
+        return "'"
+    return rest[0]
+
+
+def _rest_romaji(text: str, start: int) -> str:
+    """`start` 起那个**音节**的罗马音（含拗音 / 外来音，只探一步不递归）。"""
+    if start >= len(text):
+        return ""
+    pair = text[start : start + 2]
+    if len(pair) == 2 and pair in _COMBO_ROMAJI:
+        return _COMBO_ROMAJI[pair]
+    return _BASE_ROMAJI.get(text[start], "")
+
+
+def to_romaji(kana: str) -> RomajiKana:
+    """把假名转成赫本式罗马音（**纯本地、零延迟**，不查词典、不调模型）。
+
+    为什么需要它（2026-12-09 用户报障）：收录面板里录 `ぐちゅぐちゅ` 这种纯假名
+    词条时，用户不该再手打一遍 `guchuguchu`——两个字段重复描述同一个读音。
+    反向的 :func:`to_kana` 早就有（罗马音 → 假名），这里补上对称的一半。
+
+    口径（与 :func:`to_kana` 对称的两条）：
+
+    - **只做确定性的逐音转换**：平/片假名、促音 `っ`、长音 `ー`、拗音、外来音；
+      汉字一律跳过并计入 `unknown`，绝不猜读音（猜读音是 AI 补全那一路的事）；
+    - **切不出来就返回空**：`confidence` 是「被认出来的字符占比」，任何调用方都能
+      据此决定「补还是不补」——宁可空着让用户写，也不填一串半截罗马音。
+
+    ``text`` 里保留原有空格与中点：它们常常是语块的停顿标记，删掉就丢失了信息。
+    """
+    raw = str(kana or "").strip()
+    if not raw:
+        return RomajiKana("", 0.0, 0)
+    text = fold_script(raw)
+    out: list[str] = []
+    consumed = 0
+    unknown = 0
+    i = 0
+    total = len(text)
+
+    while i < total:
+        ch = text[i]
+        rest = _rest_romaji(text, i + 1)
+        # 促音：把后一个音节的起音再写一遍（`がっこう` → gakkou、`まっちゃ` → matcha）。
+        if ch == "っ":
+            if rest:
+                out.append(_sokuon(rest))
+                consumed += 1
+            else:
+                unknown += 1
+            i += 1
+            continue
+        # 长音：重复上一个词的收尾元音（`らーめん` → raamen）。
+        if ch == _CHOON:
+            if rest and rest[0] in _VOWELS:
+                out.append(rest)
+                consumed += 1
+                i += 1
+                continue
+            tail = next(
+                (c for ch_out in reversed(out) for c in reversed(ch_out) if c in _VOWELS), ""
+            )
+            if tail:
+                out.append(tail)
+                consumed += 1
+            i += 1
+            continue
+        # 拗音 / 外来音：两字符组合优先于单字（`きゃ` 不能先被「き」吃掉）。
+        combo = _COMBO_ROMAJI.get(text[i : i + 2])
+        if combo:
+            out.append(combo)
+            consumed += 2
+            i += 2
+            continue
+        base = _BASE_ROMAJI.get(ch)
+        if base:
+            # ん 后面接元音 / y 时写撇号（`しんよう` → shin'you），否则会读串。
+            if base == "n" and rest and (rest[0] in _VOWELS or rest[0] == "y"):
+                base = "n'"
+            out.append(base)
+            consumed += 1
+            i += 1
+            continue
+        # 非假名：标点与空格原样保留（停顿标记），其余（汉字、拉丁）跳过并计入 unknown。
+        if ch.isspace() or ch in _KEEP_CHARS:
+            out.append(ch)
+        else:
+            unknown += 1
+        i += 1
+
+    result = "".join(out).strip()
+    if not result:
+        return RomajiKana("", 0.0, unknown)
+    confidence = max(0.0, min(1.0, consumed / total)) if total else 0.0
+    return RomajiKana(result, confidence, unknown)
+
+
+def kana_romaji(kana: str) -> str:
+    """只要罗马音字符串的薄封装（前端预览与 CLI 的默认出口）。"""
+    return to_romaji(kana).text
+
+
+def kana_ratio(kana: str) -> float:
+    """假名占比（= :func:`to_romaji` 的 `confidence`，同一口径算一次）。
+
+    调用方据此判断「这串够不够纯，值得自动补罗马音」：`ぐちゅぐちゅ` 是 1.0，
+    `気持ちよく` 只有 0.6（汉字那部分认不出来），后者应该走 AI 补全。
+    """
+    return to_romaji(kana).confidence
+
+
+def is_kana_only(kana: str, *, allow_space: bool = True) -> bool:
+    """整串是不是纯假名（含促音 / 长音，可选允许空格）。
+
+    收录面板的「实时补全」用它当闸门：只有纯假名才敢零延迟地补罗马音；
+    带汉字的一律留给用户或 AI 补全按钮。
+    """
+    text = fold_script(str(kana or "").strip())
+    if not text:
+        return False
+    for ch in text:
+        if ch in _KANA_CHARS:
+            continue
+        if allow_space and ch.isspace():
+            continue
+        return False
+    return True
