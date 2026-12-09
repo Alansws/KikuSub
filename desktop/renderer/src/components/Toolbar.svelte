@@ -16,7 +16,7 @@
   import Icon from './Icon.svelte';
   import EngineSwitch from './EngineSwitch.svelte';
   import SidebarToggle from './SidebarToggle.svelte';
-  import { MacButton } from './ui';
+  import { MacButton, PopoverControl } from './ui';
   import { sidebarPrefs } from '../lib/sidebarPrefs.svelte';
   import PunctCleanPanel from './PunctCleanPanel.svelte';
   import { openFillerPanel } from '../lib/fillerClean.svelte';
@@ -313,9 +313,11 @@
       >
         <Icon name="pencil" size={12} /><span class="act-label">锁轴润色</span>
       </MacButton>
+      <!-- 「导出」不再带 `toolbarEmph`（2026-12-10 用户报障：它单独加粗发白，
+           在「清理标点 / 锁轴润色 / 导出」三连里看着像误激活态）。三枚按钮现在
+           共用同一套字重、文字色与 Hover。 -->
       <MacButton
         variant="toolbar"
-        toolbarEmph
         size="sm"
         class="top-act"
         onclick={() => setView('export')}
@@ -325,26 +327,36 @@
         <Icon name="export" size={12} /><span class="act-label">导出</span>
       </MacButton>
 
-      <div class="more-wrap">
-        <MacButton
-          variant="toolbar"
-          size="sm"
-          icon
-          active={moreOpen}
-          class="more {moreOpen ? 'on' : ''}"
-          ariaLabel="更多"
-          ariaExpanded={moreOpen}
-          title="更多：代理 / 原文轨 / 译文轨"
-          onclick={() => (moreOpen = !moreOpen)}
-          >⋯</MacButton
-        >
-        {#if moreOpen}
-          <button
-            class="menu-backdrop"
-            aria-label="关闭更多菜单"
-            onclick={() => (moreOpen = false)}
-          ></button>
-          <div class="more-menu" role="menu" aria-label="更多操作">
+      <!-- 「⋯ 更多」菜单（2026-12-10）：从手写 absolute 弹层迁到 `PopoverControl`。
+           旧实现挂在 `.more-wrap` 里，而祖先 `header.titlebar` 有 `backdrop-filter`，
+           会给 `position: fixed` 后代另造包含块——这条谱系已经坏过两次
+           （FillerCleanSheet / 速查浮层，见 App.svelte 的挂载注释）。 -->
+      <PopoverControl
+        bind:open={moreOpen}
+        align="right"
+        width={232}
+        variant="menu"
+        panelClass="more-menu"
+        ariaLabel="更多操作"
+        onclose={() => (moreOpen = false)}
+      >
+        {#snippet trigger({ open: isMoreOpen, toggle })}
+          <MacButton
+            variant="toolbar"
+            size="sm"
+            icon
+            active={isMoreOpen}
+            class="more {isMoreOpen ? 'on' : ''}"
+            ariaLabel="更多"
+            ariaExpanded={isMoreOpen}
+            title="更多：代理 / 原文轨 / 译文轨"
+            onclick={toggle}
+            >⋯</MacButton
+          >
+        {/snippet}
+
+        {#snippet children()}
+          <div class="more-menu-inner" role="menu" aria-label="更多操作">
             <button
               class="menu-item"
               role="menuitem"
@@ -435,8 +447,8 @@
               <span class="mi-sub">{hasTranslation ? app.trackLang : '当前语种无译文'}</span>
             </button>
           </div>
-        {/if}
-      </div>
+        {/snippet}
+      </PopoverControl>
 
       <span class="tb-sep"></span>
     {/if}
@@ -464,27 +476,33 @@
       <Icon name="redo" size={14} />
     </MacButton>
 
-    <div class="history-wrap">
-      <MacButton
-        variant="ghost"
-        size="sm"
-        icon
-        active={cueHistory.open}
-        ariaPressed={cueHistory.open}
-        onclick={() => toggleCueHistory()}
-        title="撤销 / 重做历史（所有操作共用一条时间线，可点任意一步跳回）"
-        ariaLabel="撤销历史"
-      >
-        <Icon name="history" size={14} />
-      </MacButton>
+    <!-- 撤销历史（2026-12-10）：同样迁到 `PopoverControl`，理由见上面「⋯ 更多」的注释。 -->
+    <PopoverControl
+      open={cueHistory.open}
+      align="right"
+      width={310}
+      variant="menu"
+      panelClass="hist-panel"
+      ariaLabel="撤销与重做历史"
+      onclose={() => toggleCueHistory(false)}
+    >
+      {#snippet trigger({ open: isHistOpen, toggle })}
+        <MacButton
+          variant="ghost"
+          size="sm"
+          icon
+          active={isHistOpen}
+          ariaPressed={isHistOpen}
+          onclick={toggle}
+          title="撤销 / 重做历史（所有操作共用一条时间线，可点任意一步跳回）"
+          ariaLabel="撤销历史"
+        >
+          <Icon name="history" size={14} />
+        </MacButton>
+      {/snippet}
 
-      {#if cueHistory.open}
-        <button
-          class="hist-backdrop"
-          aria-label="关闭历史列表"
-          onclick={() => toggleCueHistory(false)}
-        ></button>
-        <div class="hist-panel" role="dialog" aria-label="撤销与重做历史">
+      {#snippet children()}
+        <div class="hist-panel-inner" role="dialog" aria-label="撤销与重做历史">
           <div class="hist-head">
             <span>撤销 / 重做历史</span>
             <span class="hist-sub">全部操作 {cueSteps}/50</span>
@@ -526,8 +544,8 @@
           </div>
           <div class="hist-foot">点任意一步回到该状态；⌘Z 撤回最近一次操作</div>
         </div>
-      {/if}
-    </div>
+      {/snippet}
+    </PopoverControl>
 
     <MacButton
       variant="ghost"
@@ -710,46 +728,20 @@
     color: var(--ink-2);
   }
 
-  .more-wrap,
-  .punct-wrap,
-  .history-wrap {
+  /* 「清理标点」的触发按钮还在这条 flex 里；面板本身已经 portal 出去了
+     （`PunctCleanPanel` 用 `use:anchorPopover`）。
+     「⋯ 更多」与「撤销历史」的触发器和面板都由 `PopoverControl` 包住，
+     不再需要 `.more-wrap` / `.history-wrap` 这两层 relative 包裹。 */
+  .punct-wrap {
     position: relative;
     display: flex;
     align-items: center;
   }
-  .menu-backdrop,
-  .hist-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 60;
-    border: 0;
-    padding: 0;
-    background: transparent;
-    cursor: default;
-    -webkit-app-region: no-drag;
-  }
-  .more-menu {
-    position: absolute;
-    top: calc(100% + 7px);
-    right: 0;
-    z-index: 61;
-    width: 232px;
-    padding: var(--sp-1);
+  .more-menu-inner {
     display: flex;
     flex-direction: column;
     gap: 1px;
-    background: var(--raise);
-    border: 1px solid var(--line);
-    border-radius: var(--rad-sheet);
-    box-shadow: var(--shadow-pop);
     -webkit-app-region: no-drag;
-    animation: menuIn 120ms var(--ease);
-  }
-  @keyframes menuIn {
-    from {
-      opacity: 0;
-      transform: translateY(-3px);
-    }
   }
   .menu-item {
     appearance: none;
@@ -793,28 +785,15 @@
     background: var(--line-2);
   }
 
-  .hist-panel {
-    animation: histIn 140ms var(--ease);
-    position: absolute;
-    top: calc(100% + 7px);
-    right: 0;
-    z-index: 61;
+  /* 位置 / 层级 / 外框由 `PopoverControl` 给；这里只排内容。 */
+  .hist-panel-inner {
     width: 310px;
+    max-width: 100%;
     max-height: min(420px, 64vh);
     display: flex;
     flex-direction: column;
-    background: var(--raise);
-    border: 1px solid var(--line);
-    border-radius: var(--rad-sheet);
-    box-shadow: var(--shadow-pop);
     overflow: hidden;
     -webkit-app-region: no-drag;
-  }
-  @keyframes histIn {
-    from {
-      opacity: 0;
-      transform: translateY(-4px);
-    }
   }
   .hist-head {
     display: flex;
