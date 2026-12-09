@@ -67,8 +67,12 @@ const EVAL = String.raw`
       );
     const card = () => document.querySelector('.gap-card');
     const cardStat = () => text(card()?.querySelector('.gap-stat'));
-    const gapButtons = () => [...(card()?.querySelectorAll('button') ?? [])];
-    const byText = (part) => gapButtons().find((b) => b.textContent.includes(part));
+    /**
+     * 补译的按钮不全在 .gap-card 里（2026-12 · P8-1：面板改成 Sheet 之后，
+     * 「解析并回填」「应用补译」都在 portal 出去的 Sheet 里）。所以全文档找。
+     */
+    const gapButtons = () => [...document.querySelectorAll('button')];
+    const byText = (part) => gapButtons().find((b) => (b.textContent || '').includes(part));
     const setArea = (el, value) => {
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
       setter.call(el, value);
@@ -94,12 +98,24 @@ const EVAL = String.raw`
     byText('复制待译')?.click();
     const copied = await until(() => toastHas('已复制'));
     out.copyToast = copied ? toast() : null;
+    // P8-1（2026-12）：补译改成 Sheet 模态之后，摘要条上只有「粘贴补译」，
+    // 点它才浮出 Sheet；再点 Sheet 里的「粘贴补译」才展开 textarea。
+    if (!(await until(() => document.querySelector('.gap-box')))) {
+      byText('粘贴补译')?.click();
+    }
     const pasteBox = await until(() => document.querySelector('.gap-box'));
-    out.pasteOpen = Boolean(pasteBox);
-    if (!pasteBox) return JSON.stringify({ ...out, error: '粘贴框没展开' });
+    if (!pasteBox) {
+      // Sheet 已开着但粘贴框收着：再点一次
+      [...document.querySelectorAll('.ui-sheet button')]
+        .find((b) => (b.textContent || '').includes('粘贴补译'))
+        ?.click();
+    }
+    const box2 = await until(() => document.querySelector('.gap-box'));
+    out.pasteOpen = Boolean(box2);
+    if (!box2) return JSON.stringify({ ...out, error: '粘贴框没展开' });
 
     // ---- 3) 粘回两条，取消勾选第 2 条 → 只写一条
-    setArea(pasteBox, ${JSON.stringify(REPLY)});
+    setArea(box2, ${JSON.stringify(REPLY)});
     await sleep(150);
     byText('解析并回填')?.click();
     const list = await until(() => document.querySelectorAll('.gap-item').length === 2);

@@ -7,6 +7,7 @@
    * 收起时是一条摘要（有译文轨且范围内有缺口才出现），展开后才占地方。
    */
   import Icon from './Icon.svelte';
+  import { ModalSheet, ToggleSwitch } from './ui';
   import { app, exporter } from '../lib/store.svelte';
   import {
     applyGapFill,
@@ -54,22 +55,42 @@
 </script>
 
 {#if canShow}
-  <section class="gap-card" class:open={gapFill.open} aria-label="补译待译">
+  <!--
+    P8-1 / P8-3：原来「补译」面板是**内联展开**的，一展开霸占上半屏 240px，
+    把双语对照表挤成半屏。现在改成 **Sheet 模态**（复用 ModalSheet）——
+    主画布永远 100% 展示双语对照表，点「补译」才浮出一张居中的 Sheet。
+    「收起」和「收起粘贴」两个相距不到 40px 的按钮也随之消失（面板本身不再内联）。
+
+    P8-2：三个复制按钮收敛 —— 摘要条只留**一个**「复制待译」（主按钮），
+    删掉「重新复制本批」（复制按钮本身就是重新复制）。
+  -->
+  <section class="gap-card" aria-label="补译待译">
     <div class="gap-head">
       <span class="gap-title">
         <Icon name="sparkle" size={12} />
         补译
       </span>
       <span class="gap-scope">{scopeLabel}</span>
+      <!--
+        P8-4：口径统一。原来标题写「已译 858 / 858」，下面就写「复制出去的是这 2 条，
+        其余 858 条保留」，自相矛盾。现在**所有数字都从同一份 gapCountsNow() 派生**，
+        只在一处说清：`已译 856 / 858 · 待译 2 条`。
+      -->
       <span class="gap-stat">
-        {#if counts.pending}<b class="todo">{counts.pending}</b> 条待译{/if}
+        已译 <b>{counts.translated}</b> / {counts.total}
+        {#if counts.pending}
+          <span class="dot">·</span>
+          <b class="todo">{counts.pending}</b> 条待译
+        {/if}
         {#if counts.stale}
-          {#if counts.pending}<span class="dot">·</span>{/if}
+          <span class="dot">·</span>
           <b class="warn">{counts.stale}</b> 条原文已改
         {/if}
-        {#if !counts.pending && !counts.stale}<b class="ok">全部同步</b>{/if}
+        {#if !counts.pending && !counts.stale}
+          <span class="dot">·</span>
+          <b class="ok">全部同步</b>
+        {/if}
       </span>
-      <span class="gap-meta">已译 {counts.translated} / {counts.total}</span>
       <div class="gap-actions">
         <button
           class="btn tiny primary"
@@ -79,99 +100,110 @@
         >
           {gapFill.stage === 'copying' ? '准备中…' : `复制待译${wanted ? `（${wanted}）` : ''}`}
         </button>
-        {#if gapFill.open}
-          <button class="btn tiny" onclick={closeGapFill} title="收起补译卡片">收起</button>
-        {:else}
-          <button class="btn tiny" onclick={() => void openGapFill(false)}>展开</button>
-        {/if}
+        <button
+          class="btn tiny"
+          onclick={() => void openGapFill(false)}
+          disabled={!counts.pending && !counts.stale}
+          title={counts.pending || counts.stale ? '打开补译 Sheet：粘贴外部模型回复并逐条确认' : '当前没有待译条目'}
+        >
+          粘贴补译
+        </button>
       </div>
     </div>
+  </section>
 
-    {#if gapFill.open}
-      <div class="gap-body">
-        <div class="gap-hint">
-          复制出去的是按<b>全片条号</b>编号的这 {gapFill.indices.length || wanted} 条；回填时按条号落位，
-          只写这些条目，其余 {counts.translated} 条已有译文原样保留。
-        </div>
+  <ModalSheet
+    bind:open={gapFill.open}
+    title="补译待译"
+    subtitle={`${scopeLabel} · 已译 ${counts.translated} / ${counts.total}${counts.pending ? ` · 待译 ${counts.pending} 条` : ''}`}
+    width={720}
+    onclose={closeGapFill}
+  >
+    <div class="gap-sheet">
+      <div class="gap-hint">
+        复制出去的是按<b>全片条号</b>编号的这 {gapFill.indices.length || wanted} 条；回填时按条号落位，
+        只写这些条目，其余 {counts.translated} 条已有译文原样保留。
+      </div>
 
-        <div class="gap-row">
-          <label class="chk" class:off={!counts.stale}>
-            <input
-              type="checkbox"
-              checked={gapFill.includeStale}
-              disabled={!counts.stale}
-              onchange={(e) => setGapIncludeStale(e.currentTarget.checked)}
-            />
+      <div class="gap-row">
+        {#if counts.stale}
+          <ToggleSwitch
+            size="sm"
+            checked={gapFill.includeStale}
+            ariaLabel="同时补原文已改的条目"
+            onclick={() => setGapIncludeStale(!gapFill.includeStale)}
+          />
+          <span class="gap-row-label">
             同时补「原文已改」的 {counts.stale} 条（会覆盖这些条的现有译文）
-          </label>
-          <button class="link" onclick={() => void copyGapPrompt()} disabled={busy}>
-            重新复制本批
-          </button>
-          <button
-            class="link"
-            onclick={() => (gapFill.pasteOpen = !gapFill.pasteOpen)}
-            disabled={busy || !gapFill.indices.length}
-            title={gapFill.indices.length ? '粘贴外部模型返回的 SRT' : '先点「复制待译」'}
-          >
-            {gapFill.pasteOpen ? '收起粘贴' : '粘贴补译'}
-          </button>
+          </span>
+        {/if}
+        <div class="aiw-spacer"></div>
+        <button
+          class="link"
+          onclick={() => (gapFill.pasteOpen = !gapFill.pasteOpen)}
+          disabled={busy || !gapFill.indices.length}
+          title={gapFill.indices.length ? '粘贴外部模型返回的 SRT' : '先点「复制待译」'}
+        >
+          {gapFill.pasteOpen ? '收起粘贴框' : '粘贴补译'}
+        </button>
+      </div>
+
+      {#if gapFill.error}
+        <div class="gap-note err"><Icon name="warn" size={11} /><span>{gapFill.error}</span></div>
+      {/if}
+      {#if gapFill.warnings.length}
+        <div class="gap-note warn">
+          <Icon name="warn" size={11} /><span>{gapFill.warnings.join('；')}</span>
         </div>
+      {/if}
 
-        {#if gapFill.error}
-          <div class="gap-note err"><Icon name="warn" size={11} /><span>{gapFill.error}</span></div>
-        {/if}
-        {#if gapFill.warnings.length}
-          <div class="gap-note warn">
-            <Icon name="warn" size={11} /><span>{gapFill.warnings.join('；')}</span>
+      {#if gapFill.pasteOpen}
+        <div class="gap-paste">
+          <textarea
+            class="gap-box"
+            bind:value={gapFill.pasteText}
+            spellcheck="false"
+            aria-label="粘贴外部模型返回的补译 SRT"
+            placeholder={'2\n00:00:01,000 --> 00:00:02,000\n今天下雨了\n\n4\n…'}
+          ></textarea>
+          <div class="gap-paste-foot">
+            <span class="gap-note-text">
+              条数必须与复制出去的一致（{gapFill.indices.length} 条）；序号不同也能按顺序对位。
+            </span>
+            <button
+              class="btn tiny primary"
+              disabled={busy || !gapFill.pasteText.trim()}
+              onclick={() => void parseGapReply()}
+            >
+              {gapFill.stage === 'parsing' ? '解析中…' : '解析并回填'}
+            </button>
           </div>
-        {/if}
+        </div>
+      {/if}
 
-        {#if gapFill.pasteOpen}
-          <div class="gap-paste">
-            <textarea
-              class="gap-box"
-              bind:value={gapFill.pasteText}
-              spellcheck="false"
-              aria-label="粘贴外部模型返回的补译 SRT"
-              placeholder={'2\n00:00:01,000 --> 00:00:02,000\n今天下雨了\n\n4\n…'}
-            ></textarea>
-            <div class="gap-paste-foot">
-              <span class="gap-note-text">
-                条数必须与复制出去的一致（{gapFill.indices.length} 条）；序号不同也能按顺序对位。
-              </span>
+      {#if gapFill.items.length}
+        <div class="gap-list" role="table" aria-label="补译条目">
+          <div class="gap-list-head" role="row">
+            <span></span>
+            <span>条号</span>
+            <span>原文（只读）</span>
+            <span>新译文（可改）</span>
+          </div>
+          {#each gapFill.items as item (item.i)}
+            <div class="gap-item" class:off={!item.accepted} role="row">
               <button
-                class="btn tiny primary"
-                disabled={busy || !gapFill.pasteText.trim()}
-                onclick={() => void parseGapReply()}
+                class="pin"
+                class:on={item.accepted}
+                aria-pressed={item.accepted}
+                aria-label={item.accepted ? '取消写入这一条' : '写入这一条'}
+                title={item.accepted ? '取消写入这一条' : '写入这一条'}
+                onclick={() => toggleGapAccepted(item.i)}
               >
-                {gapFill.stage === 'parsing' ? '解析中…' : '解析并回填'}
+                <Icon name="check" size={10} />
               </button>
-            </div>
-          </div>
-        {/if}
-
-        {#if gapFill.items.length}
-          <div class="gap-list" role="table" aria-label="补译条目">
-            <div class="gap-list-head" role="row">
-              <span></span>
-              <span>条号</span>
-              <span>原文（只读）</span>
-              <span>新译文（可改）</span>
-            </div>
-            {#each gapFill.items as item (item.i)}
-              <div class="gap-item" class:off={!item.accepted} role="row">
-                <button
-                  class="pin"
-                  class:on={item.accepted}
-                  aria-pressed={item.accepted}
-                  aria-label={item.accepted ? '取消写入这一条' : '写入这一条'}
-                  title={item.accepted ? '取消写入这一条' : '写入这一条'}
-                  onclick={() => toggleGapAccepted(item.i)}
-                >
-                  <Icon name="check" size={10} />
-                </button>
-                <span class="gap-idx">#{item.i}</span>
-                <span class="gap-before" title={item.before}>{item.before}</span>
+              <span class="gap-idx" title={`全片第 ${item.i} 条`}>#{item.i}</span>
+              <span class="gap-before">{item.before}</span>
+              <div class="gap-after">
                 <input
                   class="gap-input"
                   value={item.after}
@@ -179,31 +211,33 @@
                   oninput={(e) => updateGapItem(item.i, e.currentTarget.value)}
                 />
               </div>
-            {/each}
-          </div>
-          <div class="gap-apply">
-            <span class="gap-note-text">
-              将写入 <b>{accepted.length}</b> 条；其余 <b>{untouched}</b> 条（含本批未勾选的）
-              一个字节都不动。⌘Z 一步撤回本批。
-            </span>
-            <button
-              class="btn tiny primary"
-              disabled={!accepted.length || busy}
-              onclick={() => void applyGapFill()}
-            >
-              {gapFill.stage === 'applying' ? '应用中…' : `应用补译（${accepted.length} 条）`}
-            </button>
-          </div>
-        {:else if !gapFill.pasteOpen}
-          <div class="gap-empty">
-            点「复制待译」把这几条拿去外部模型；回来点「粘贴补译」把回复贴回来。
-          </div>
-        {/if}
-      </div>
-    {/if}
-  </section>
-{/if}
+            </div>
+          {/each}
+        </div>
+      {:else if !gapFill.pasteOpen}
+        <div class="gap-empty">
+          点「复制待译」把这几条拿去外部模型；回来点「粘贴补译」把回复贴回来。
+        </div>
+      {/if}
+    </div>
 
+    {#snippet footer()}
+      <span class="gap-note-text">
+        将写入 <b>{accepted.length}</b> 条；其余 <b>{untouched}</b> 条（含本批未勾选的）
+        一个字节都不动。⌘Z 一步撤回本批。
+      </span>
+      <div class="aiw-spacer"></div>
+      <button class="btn tiny" onclick={closeGapFill}>取消</button>
+      <button
+        class="btn tiny primary"
+        disabled={!accepted.length || busy}
+        onclick={() => void applyGapFill()}
+      >
+        {gapFill.stage === 'applying' ? '应用中…' : `应用补译（${accepted.length} 条）`}
+      </button>
+    {/snippet}
+  </ModalSheet>
+{/if}
 <style>
   .gap-card {
     flex: 0 0 auto;
@@ -211,10 +245,6 @@
     background: transparent;
     font-size: 12px;
     color: var(--ink-2);
-  }
-  .gap-card.open {
-    background: var(--surface);
-    border-bottom: 1px solid var(--line);
   }
   .gap-head {
     display: flex;
@@ -270,12 +300,17 @@
     align-items: center;
     gap: var(--sp-1);
   }
-  .gap-body {
+  /* P8-1：内联展开改成 Sheet 之后，这里只留 Sheet 内部的容器。 */
+  .gap-sheet {
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
-    padding: 0 var(--sp-6) 10px;
-    border-top: 1px solid var(--separator-soft);
+  }
+  /* 摘要条里 ToggleSwitch 与它的说明文字并排。 */
+  .gap-row-label {
+    font-size: 12px;
+    color: var(--text-2);
+    line-height: 16px;
   }
   .gap-hint,
   .gap-note-text {
@@ -354,20 +389,9 @@
     border-color: var(--accent);
     box-shadow: 0 0 0 3px var(--accent-soft);
   }
-  .gap-paste-foot,
-  .gap-apply {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-  }
-  .gap-paste-foot .gap-note-text,
-  .gap-apply .gap-note-text {
+  .gap-paste-foot .gap-note-text {
     flex: 1;
     min-width: 0;
-  }
-  .gap-apply b {
-    color: var(--text);
-    font-variant-numeric: tabular-nums;
   }
   .gap-list {
     display: flex;
