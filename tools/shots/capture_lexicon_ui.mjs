@@ -2,12 +2,13 @@
 /**
  * 个人词库三个新界面的双主题取证截图（2026-12-09）。
  *
- * 六张图，全部走 `--screenshot` 静默路径（透明窗口 + capturePage + app.exit）：
+ * 五张图，全部走 `--screenshot` 静默路径（透明窗口 + capturePage + app.exit）：
  *
- *   1. `LexiconCaptureSheet`：收录面板（预填当前句 JP / ZH 例句）
- *   2. `LexiconLookupPopover`：⌘⇧Y 速查浮层（罗马音命中）
- *   3. 设置窗「个人词库」页签 @ 720px（默认宽度）
- *   4. 设置窗「个人词库」页签 @ 600px（`minW`，5 页签最紧的一档）
+ *   1. `LexiconCaptureSheet`：收录面板（顶部原句槽 + 划选取词 + 已自动补的读音）
+ *   2. `LexiconCaptureSheet` 的**编辑模式**：从设置页点开一张已有卡（回填 + AI 补全）
+ *   3. `LexiconImportSheet`：批量导入弹窗（Tab 文本 + 并入 / 整表替换）
+ *   4. 设置窗「个人词库」页签 @ 720px（默认宽度，含一张**展开态**卡片）
+ *   5. `LexiconLookupPopover`：⌘⇧Y 速查浮层（行尾「编辑」）
  *
  * 每张都跑 Light 与 Pro Dark 两遍。**这个脚本只出图，不做断言**
  * （断言在 `verify_lexicon.mjs`）；出来的 PNG 用 `read_image` 人工审阅：
@@ -216,6 +217,83 @@ function openSettingsTab(width) {
 `;
 }
 
+/** 从设置页列表点开一张卡的「编辑」弹窗（回填 + 一行 AI 补全）。 */
+const OPEN_EDIT = String.raw`
+  (async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const until = async (fn, ms = 10000) => {
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        const hit = fn();
+        if (hit) return hit;
+        await sleep(80);
+      }
+      return null;
+    };
+    const text = (el) => (el ? el.textContent.trim() : null);
+    const card = [...document.querySelectorAll('[data-lx-card]')].find(
+      (el) => text(el.querySelector('.lx-row-term')) === '気持ちよくしてあげる',
+    );
+    card?.querySelector('[data-lx-edit]')?.click();
+    const ok = Boolean(await until(() => document.querySelector('.ui-sheet [data-lx-term]')));
+    await sleep(420);
+    return JSON.stringify({ ok, title: text(document.querySelector('.ui-sheet-title')) });
+  })()
+`;
+
+/** 批量导入弹窗：填一段 Tab 文本（真实内容，不是 lorem）。 */
+const OPEN_IMPORT = String.raw`
+  (async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const until = async (fn, ms = 10000) => {
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        const hit = fn();
+        if (hit) return hit;
+        await sleep(80);
+      }
+      return null;
+    };
+    document.querySelector('[data-lx-import-open]')?.click();
+    await until(() => document.querySelector('[data-lx-import]'));
+    const tab = String.fromCharCode(9);
+    const lines = [
+      ['コスコス', 'kosukosu', '蹭蹭'],
+      ['おまんこ', 'omanko', '女性器'],
+      ['ぬるぬる', 'nurunuru', '滑溜溜'],
+    ].map((cells) => cells.join(tab)).join('\n');
+    const el = document.querySelector('[data-lx-import]');
+    const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+    setter.call(el, lines);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    await sleep(420);
+    return JSON.stringify({ ok: Boolean(el), len: el?.value?.length });
+  })()
+`;
+
+/** 设置页：单击一张卡展开详情（截图里要看到展开态）。 */
+const EXPAND_CARD = String.raw`
+  (async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const until = async (fn, ms = 10000) => {
+      const end = Date.now() + ms;
+      while (Date.now() < end) {
+        const hit = fn();
+        if (hit) return hit;
+        await sleep(80);
+      }
+      return null;
+    };
+    const text = (el) => (el ? el.textContent.trim() : null);
+    const card = [...document.querySelectorAll('[data-lx-card]')].find(
+      (el) => text(el.querySelector('.lx-row-term')) === 'ギンギン',
+    );
+    card?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await sleep(420);
+    return JSON.stringify({ ok: Boolean(card?.querySelector('.lx-detail')) });
+  })()
+`;
+
 function ensureMedia() {
   if (fs.existsSync(MEDIA)) return;
   fs.mkdirSync(BASE, { recursive: true });
@@ -302,11 +380,24 @@ ensureSeed();
 fs.rmSync(OUT, { recursive: true, force: true });
 fs.mkdirSync(OUT, { recursive: true });
 
+/**
+ * 把几段 IIFE 串成**顺序执行**的一段。
+ *
+ * 直接拼 `A;
+B` 是错的：两个 `(async () => …)()` 同时起跑，B 在设置页还没弹出来
+ * 时就去点 `[data-lx-edit]`，于是截图里既没有弹窗也没有展开态（实测踩过）。
+ */
+function chain(...steps) {
+  const body = steps.map((step, i) => `const r${i} = await (${step});`).join('\n');
+  return `(async () => {\n${body}\nreturn r${steps.length - 1};\n})()`;
+}
+
 for (const theme of THEMES) {
   shoot('capture-sheet', theme, OPEN_CAPTURE);
+  shoot('edit-sheet', theme, chain(openSettingsTab(0), OPEN_EDIT));
+  shoot('import-sheet', theme, chain(openSettingsTab(0), OPEN_IMPORT));
+  shoot('settings-720', theme, chain(openSettingsTab(0), EXPAND_CARD));
   shoot('lookup-popover', theme, OPEN_LOOKUP);
-  shoot('settings-720', theme, openSettingsTab(0));
-  shoot('settings-600', theme, openSettingsTab(600));
 }
 
 console.log(`\n全部落到：${OUT}`);

@@ -532,8 +532,10 @@ node tools/shots/verify_lexicon.mjs
 覆盖：右键「收入个人词库」预填当前句 JP / ZH → 存一张卡 → 「保存并继续收录」保留例句、
 清空其余字段 → 同一句再录第二个词 → `⌘⇧Y` 用**罗马音**（`guchuguchu`）与**错写**
 （`kingking`）两条路径都能搜到，且**都不切走当前句** → 浮层底部「+ 收录当前句」直达
-收录面板 → 设置第 5 页签列表 / 过滤 / 导出（响应里没有正文）→ 注入开关切到「仅润色」
-后浮层底部那份同步。截图在系统临时目录的 `kikusub-lexicon-verify/`。
+核对台右键收录 → **顶部原句槽划选取词**（纯假名自动出罗马音）→「整句填入」→
+设置页「+ 新建词条」（不绑字幕）→ 筛选「待补全」→ 单击展开 / 右键「编辑词条」
+补错写与释义并保存（同一条不新增）→ 批量导入弹窗（默认「并入」）→ ⌘⇧Y 速查浮层
+行尾「编辑」。截图在系统临时目录的 `kikusub-lexicon-verify/`。
 
 双主题四界面取证（只出图，断言在上面那个脚本里）：
 
@@ -542,6 +544,7 @@ node tools/shots/capture_lexicon_ui.mjs
 # 沙箱 / CI：KIKUSUB_SHOT_ELECTRON_ARGS=--no-sandbox node tools/shots/capture_lexicon_ui.mjs
 ```
 
-出 8 张（Light / Pro Dark × 收录面板 / 速查浮层 / 设置 720px / 设置 600px），落在
-系统临时目录的 `kikusub-lexicon-shots/shots/`。契约口径见
+出 10 张（Light / Pro Dark × 收录面板 / **编辑弹窗** / **批量导入弹窗** /
+设置 720px（含展开态卡片）/ 速查浮层），落在系统临时目录的
+`kikusub-lexicon-shots/shots/`。契约口径见
 `docs/contracts/review-console.md` §3.4.32。
