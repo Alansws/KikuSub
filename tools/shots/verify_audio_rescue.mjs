@@ -201,6 +201,19 @@ const EVAL = String.raw`
       emptyRows: emptyRows(),
       baseline: baselineText(),
       more: moreLabels(),
+      // 导出入口（2026-12-10）：四条候选各一颗 + 「当前稿」一颗。
+      // 只断言「在不在、可不可用」——真点会弹原生保存对话框，无窗口回归里
+      // 没有人去点它，脚本会卡在那里。
+      exportIds: [...document.querySelectorAll('[data-rescue-export]')].map((el) =>
+        el.getAttribute('data-rescue-export'),
+      ),
+      exportTitles: [...document.querySelectorAll('[data-rescue-export]')].map((el) =>
+        (el.getAttribute('title') || '').trim(),
+      ),
+      exportEnabled: [...document.querySelectorAll('[data-rescue-export]')].every(
+        (el) => !el.disabled,
+      ),
+      exportIconCount: document.querySelectorAll('[data-rescue-export] svg').length,
     };
 
     // 4) ↓ 切换高亮
@@ -416,6 +429,22 @@ check('「当前稿」对照行显示现有稿文字', r.opened.baseline.join(''
 check('↓ 切换高亮到 B', r.afterDown === 'R', r.afterDown);
 check('再 ↓ 到 C', r.afterDown2 === 'M_lvl', r.afterDown2);
 check('↑ 回到 B', r.afterUp === 'R', r.afterUp);
+// 导出入口（2026-12-10）：四条候选各一颗 + 「当前稿」一颗，都用令牌形态寻址。
+check(
+  '每条候选都有导出按钮，外加「当前稿」对照一颗',
+  JSON.stringify(r.opened.exportIds) === JSON.stringify(['L', 'R', 'M_lvl', 'M', 'base']),
+  r.opened.exportIds,
+);
+check(
+  '导出按钮有图标且在有音频时可用',
+  r.opened.exportEnabled === true && r.opened.exportIconCount === 5,
+  { enabled: r.opened.exportEnabled, icons: r.opened.exportIconCount },
+);
+check(
+  '导出按钮的 title 说清「不写字幕」',
+  r.opened.exportTitles.every((t) => t.includes('不写字幕')),
+  r.opened.exportTitles,
+);
 check('Space 试听高亮条目', r.playingId === 'R', { playing: r.playingId, active: r.afterUp });
 check('再按 Space 停止试听', r.playingAfterStop === '', r.playingAfterStop);
 check('Esc 关闭候选条', r.afterEsc.bar === false);

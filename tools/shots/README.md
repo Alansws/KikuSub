@@ -286,6 +286,10 @@ node tools/shots/verify_chapter_edge.mjs
 # 点表格行 / 点底部字幕块 → 选区工具条；Esc 只清选区、不丢当前行
 node tools/shots/verify_cue_selection.mjs
 
+# 按删除删的是「播放头当前那一句」，不是上一次点过的那一句（2026-12-10 用户报障）
+# 同时验真·多选（≥2 块）仍然整批删除
+node tools/shots/verify_delete_follows_playhead.mjs
+
 # A/B + 第三版卡片：徽章、理由、朗读、采用按钮（dev seed，不加载模型）
 node tools/shots/verify_arbitration.mjs
 
