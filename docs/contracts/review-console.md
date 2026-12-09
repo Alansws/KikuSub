@@ -1822,3 +1822,54 @@
 - **纯口腔/舔舐拟声单一真源（`core/nonverbal.py`）**：
   - 收拢原 `core/transcribe.py` 与 `core/retry_quality.py` 割裂词表，区分 Tier A（主转写安全静默剔除独立条及句首尾标点附着，保护句中口语、疑问句与单字感叹，联动 `nonverbal_qa`）与 Tier B（`retry_quality` / `ensemble` 补漏严格筛查）。
 - **回归**：`tests/test_nonverbal_filter.py`（85 条）、`desktop/test/timelineQa.test.mjs`（25 条）、`desktop/test/cueTimeNudge.test.mjs`（5 条）、`tools/shots/verify_phase1_newlines.mjs`、`verify_phase3_qa.mjs`、`verify_phase4_inspector.mjs`。
+
+#### 3.4.31 句首语气词清理：可审查剥离 + 一条历史（2026-12-09）
+
+> 触发：用户精校日语成人影片时，转写句首老是带「あっ」「あー」「んっ」。需求不是
+> ASR 层静默过滤（那会丢原始证据），而是**先看命中、再决定删**。执行方案：
+> `docs/个人词库与句首语气词清理-执行方案-2026-12.md` §3。
+
+- **三层防线各管一段，互不引用**：L1 转写期是 `core/nonverbal.py` 的 Tier A（默认开，
+  本次一行没改）；L2 校对期是本节的 `core/filler_clean.py`（只在人 / Agent 显式触发）；
+  L3 润色期是 `core/prompts.py` 的四条内置模板补的一条口径。**L2 绝不复用 Tier A 的
+  判定**——`is_sfx_part("そうそう")` / `("だめだめ")` / `("ぎんぎん")` 实测全部返回
+  `True`（那是给「整条补漏质检」设计的），拿来当句首词表会把用户要保留的实词删掉。
+  回归：`tests/test_filler_clean.py::test_does_not_reuse_nonverbal_tier_a`。
+- **规则只有一份，前端一行都不写**：`POST /api/cues/clean-fillers` 的 `dry_run` 预览与
+  `indices` 提交都走 `core.filler_clean.plan_clean()`，所以「面板上看到的 11 条」与
+  「真跑出来的 11 条」在结构上不可能漂开。前端 `lib/fillerClean.svelte.ts` 只做四件事：
+  发请求、勾选、记住偏好、`seq` 丢弃旧回包（连点分段控件只发最后一个）。
+- **提交必须原样回传 `cue.id`**：`id` 由（起止时间 + 文本）算出，改文本必然换号，
+  而疑难句标记 / 第二版对齐 / 校对断点都按 id 与时间锚点跟随。服务端构造
+  `SubtitleCue(start=…, end=…, text=新文本, id=旧id)` 在 `server/routes_filler.py`
+  里完成（§5 BUG-1 的落地），一次 `replace_review(record=True)` = 一步统一历史。
+  **禁止**让 `plan_clean()` 自己管 id——它只产出文本。
+- **时间码一条不动**：V1 是产品取舍，不是技术限制。`あっ…` 可能是 0.15s 也可能是拖长的
+  1.2s，按字数比例推起点一定会切字，而「字幕晚出半秒」比「早出 0.3 秒」难受得多。
+  真要补走 `_refine_bounds_by_pauses()` 的语义（Silero 概率曲线 + 1.2s 硬上限），
+  **不是** ForcedAligner、更不是按字数比例。V2 触发线写死在方案 §3.5（>3% 条数）。
+- **分词表后果自负的那一半交给用户**：`fillers.extra`（一律归安全档，没有 `tier` 字段）
+  与 `fillers.muted`（优先级最高，先于一切判定）。面板行尾「以后别删「あー」」写的
+  就是 `muted`，加完**立刻用 `dry_run` 重算整表**而不是本地过滤——否则用户连着加第二个
+  词时，命中集合会和后端不一致（`ん、ふぅ…はぁ…ん、だす` 加掉一个词之后整条会消失）。
+  多词命中的按钮显示「以后别删（N 个词）」，点开在该行下方展开每个词一枚 `+ 别删「ん」`。
+- **形态是模态 `ModalSheet`（宽 720），不是下拉浮层**：这个操作的核心是逐条看命中，
+  浮层塞不下十一条前后对照。**必须挂在 `App.svelte` 根上**——挂在 `Toolbar.svelte`
+  里会被它的 `backdrop-filter` 另造一个 `position: fixed` 包含块，浮窗被夹进 48px
+  标题栏（实测顶部直接裁掉）。
+- **命中列表铺在 `--well` 凹槽里**：Light 与 Dark 下 `well < surface` 都成立，所以
+  「已勾选 = `--surface` 浮起」在两种主题里是同一个方向；直接铺在 ModalSheet 的
+  `--raise` 上会反（Dark 的 `surface` 比 `raise` 暗）。未勾选只把正文压到 `--ink-3`，
+  **不整行降透明度**——否则「以后别删」按钮和条号会一起糊掉。
+- **入口两个，都不在核对台顶栏主排**（那里已有 4 组，DESIGN §3.4 预算 3~4）：顶栏
+  `⋯` 菜单第一组「清理句首语气词」与 `⌘⇧J`（`review.cleanFillers`，与 `⌘⇧L` 相邻）。
+  动作标签**不带尾部省略号**（守卫 `tests/test_ui_label_hygiene.py`）。
+- **sensitive 模式零正文回显**：`hits` 只留 `{index, removed_count}`，`samples` 整块
+  不出现，快照也整块省略（`cues_omitted: true`）。`GET/POST /api/fillers` 同理只回
+  条数；`kikusub fillers add` 的明文参数被直接拒绝（照抄 `glossary add` 的守卫）。
+- **不改 `store.svelte.ts` 与 `ReviewView.svelte`**（红线 11，预算仍 3118 / 1771）。
+- **回归**：`tests/test_filler_clean.py`（22 条用例 + golden 16 条）、
+  `tests/test_server_filler.py`（21 条，含 sensitive 双路径零泄露、`indices` 子集、
+  §7.2 的 11 / 16 命中数、标记与断点存活、⌘Z 全退）、`tests/test_kikusub_cli.py`
+  （含一条真 TestClient 桥的端到端）、`tools/shots/verify_filler_clean.mjs`
+  （22 条静默断言 + `KIKUSUB_FILLER_THEME=dark` / `KIKUSUB_FILLER_FINAL=multiword` 两版取证）。
