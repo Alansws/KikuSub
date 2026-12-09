@@ -231,6 +231,9 @@ def _snapshot(
         "bookmark": session.bookmark_state(),
         # 疑难句标记（人工「待回听 / 低把握」）同理：与 cues 同一条时间线。
         "uncertain": session.uncertain_state(),
+        # 上一次整表替换因 id 对不上而丢掉的标记条数（BUG-2：docstring 承诺过但没实现）。
+        # 只有真正丢过才出现，避免每个响应都多一个恒为 0 的字段。
+        **({"uncertain_dropped": session.last_uncertain_dropped} if session.last_uncertain_dropped else {}),
     }
     if include_client_state:
         # 只有撤销 / 重做 / 历史跳转才回传渲染层本地状态；普通编辑的响应

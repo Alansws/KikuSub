@@ -27,7 +27,12 @@ from core.chapters import (
     save_marks,
 )
 from core.dual_scope import format_clock
-from core.review_bookmark import load_bookmark, normalize_bookmark, save_bookmark
+from core.review_bookmark import (
+    SAME_CUE_SLOP,
+    load_bookmark,
+    normalize_bookmark,
+    save_bookmark,
+)
 from core.review_flags import (
     UncertainFlag,
     assign_missing_ids,
@@ -391,6 +396,10 @@ class Session:
     uncertain: list[dict] = field(default_factory=list)
     # 标记边车的落盘目录（与断点共用一个目录）。空串 = 还没绑定媒体，不写盘。
     uncertain_dir: str = ""
+    # 最近一次 replace_review 因 id 对不上而丢掉的标记条数（BUG-2）。
+    # 只给路由提示用户用，**不进历史快照**：它是「这次操作发生了什么」的说明，
+    # 不是工作区状态，⌘Z 之后不该还留着上一次的提示。
+    last_uncertain_dropped: int = 0
     # 工作区单调递增总版本号与分域子版本号：供附着模式 GUI 轻量轮询增量同步。
     workspace_revision: int = 0
     cues_rev: int = 0
@@ -926,7 +935,11 @@ class Session:
             previous = self.review_cues
             had_translations = bool(self.translations)
             self.review_cues = _copy(cues)
+            before_flags = len(self.uncertain)
             self._rebuild_uncertain()
+            self._refresh_bookmark_text()
+            # 丢弃条数是「本次操作的说明」，不进历史；路由读它在提示里说清楚。
+            self.last_uncertain_dropped = max(0, before_flags - len(self.uncertain))
             if source is not None:
                 self.review_source = dict(source)
             if keep_translations and self.translations:
@@ -1565,8 +1578,43 @@ class Session:
 
         调用方必须已持有锁。对不上的标记会被丢掉——它们指向的句子已经不存在，
         留着只会在筛选列表里出现一条跳不动的空行。
+
+        ``last_uncertain_dropped`` 是「本次操作丢了 N 条」的说明，默认清零；
+        只有 :meth:`replace_review` 会在调用后再填上差值（它才有「整表替换」
+        这个需要提示用户的语义）。
         """
+        self.last_uncertain_dropped = 0
         self.uncertain = rebuild_flags(self.uncertain, self.review_cues)
+
+    def _refresh_bookmark_text(self) -> None:
+        """整表替换后刷新断点缓存的原文锚点。
+
+        断点靠 `cue_start` 定位，**文本变了也不会丢**；但 `text` 里存的是落点那一刻
+        的原文快照，`resumeHint()` 会拿它显示「上次停在这里：<旧文本>」。清理标点 /
+        句首语气词之后若不刷新，用户看到的就是已经清理前的句子。
+
+        只在 `cue_index` 仍指向同一句（起点在容差内）时同步；表被整批换掉时不动它，
+        那种情形交给 `resolveBookmarkIndex()` 的就近兜底。
+        """
+        if not isinstance(self.bookmark, dict) or not self.bookmark:
+            return
+        try:
+            index = int(self.bookmark.get("cue_index", -1))
+        except (TypeError, ValueError):
+            return
+        if not (0 <= index < len(self.review_cues)):
+            return
+        cue = self.review_cues[index]
+        try:
+            anchor_start = float(self.bookmark.get("cue_start", self.bookmark.get("time", -1.0)))
+        except (TypeError, ValueError):
+            return
+        if abs(float(cue.start) - anchor_start) > SAME_CUE_SLOP:
+            return
+        self.bookmark["text"] = str(cue.text or "").strip()[:200]
+        self.bookmark["cue_start"] = round(float(cue.start), 3)
+        self.bookmark["cue_end"] = round(float(cue.end), 3)
+        self._persist_bookmark()
 
     def set_uncertain(
         self,
