@@ -130,3 +130,76 @@ def test_route_is_read_only(client, sample_token):
     client.get(f"/media/rescue/{sample_token}?token={token}")
     after = (path.stat().st_mtime_ns, path.read_bytes())
     assert before == after
+
+
+# ---------------------------------------------------------------------------
+# 导出候选（2026-12-10）
+# ---------------------------------------------------------------------------
+
+
+def test_export_requires_token(client):
+    res = client.post("/api/rescue/export", json={"token": "0123456789abcdef", "path": "/tmp/x.wav"})
+    assert res.status_code == 401
+
+
+def test_export_copies_candidate_bytes(client, sample_token, tmp_path):
+    """导出**不重编码**：落盘内容必须与候选文件逐字节相同。"""
+    token = client.token  # type: ignore[attr-defined]
+    source = store.path_for_token(sample_token)
+    assert source is not None
+    target = tmp_path / "out" / "candidate.wav"
+    res = client.post(
+        "/api/rescue/export",
+        json={"token": sample_token, "path": str(target)},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["filename"] == "candidate.wav"
+    assert Path(body["path"]).read_bytes() == source.read_bytes()
+    assert body["token"] == sample_token
+
+
+def test_export_never_overwrites(client, sample_token, tmp_path):
+    token = client.token  # type: ignore[attr-defined]
+    target = tmp_path / "dup.wav"
+    target.write_bytes(b"existing")
+    res = client.post(
+        "/api/rescue/export",
+        json={"token": sample_token, "path": str(target)},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert res.status_code == 200
+    # 原文件一个字节都不动，新文件自动编号
+    assert target.read_bytes() == b"existing"
+    assert Path(res.json()["path"]).name == "dup (2).wav"
+
+
+def test_export_rejects_unknown_or_traversal_token(client, tmp_path):
+    token = client.token  # type: ignore[attr-defined]
+    for bad in ("0123456789abcdef", "../../etc/passwd"):
+        res = client.post(
+            "/api/rescue/export",
+            json={"token": bad, "path": str(tmp_path / "x.wav")},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert res.status_code == 404, bad
+
+
+def test_export_builds_readable_default_name(client, sample_token, tmp_path):
+    """没给 path 时落在 `clips/` 下，文件名带片名 / 标签 / 时间码。"""
+    token = client.token  # type: ignore[attr-defined]
+    res = client.post(
+        "/api/rescue/export",
+        json={
+            "token": sample_token,
+            "target_dir": str(tmp_path),
+            "media_name": "测试片.mkv",
+            "label": "候选L",
+        },
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert res.status_code == 200, res.text
+    name = res.json()["filename"]
+    assert name.startswith("测试片.mkv - 候选L ")
+    assert name.endswith(".wav")

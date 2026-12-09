@@ -290,3 +290,24 @@ def test_audio_clip_route_without_media_is_conflict(tmp_path: Path):
     client = _client(tmp_path)
     resp = client.post("/api/audio-clip", headers=AUTH, json={"start": 0, "end": 1})
     assert resp.status_code == 409
+
+
+# ---------------------------------------------------------------------------
+# 急救候选的默认文件名（2026-12-10）
+# ---------------------------------------------------------------------------
+
+
+def test_rescue_filename_uses_label_instead_of_cue_number():
+    from core.audio_clip import rescue_filename
+
+    name = rescue_filename("测试用_言叶之庭.mkv", 3.48, 5.12, "候选L")
+    # 急救候选不一定对应现有稿里的某一句，所以用短标签而不是「#第几句」。
+    assert name == "测试用_言叶之庭.mkv - 候选L 00m03.480s-00m05.120s.wav"
+
+
+def test_rescue_filename_falls_back_to_default_label():
+    from core.audio_clip import rescue_filename
+
+    assert rescue_filename("片名", 0, 1, "").startswith("片名 - 候选 ")
+    # 片名里的路径分隔符同样被替换
+    assert "/" not in rescue_filename("a/b", 0, 1, "原始")

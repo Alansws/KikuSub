@@ -196,6 +196,28 @@ def clip_filename(
     return f"{stem} - #{number:04d} {time_tag(start)}-{time_tag(end)}{suffix}"
 
 
+def rescue_filename(
+    media_name: str,
+    start: float,
+    end: float,
+    label: str = "",
+    *,
+    suffix: str = ".wav",
+) -> str:
+    """急救候选的默认文件名：``{片名} - 候选A 00m03.480s-00m05.120s.wav``。
+
+    为什么与 :func:`clip_filename` 分开：那一份的编号是「第几句」，而候选音频
+    **不一定**对应现有稿里的某一句（急救恰恰是「现有稿听不清」的时候），硬塞一个
+    句号反而是假信息。所以这里用一个短标签（`候选A` / `原始`）替代句号。
+
+    标签不能省略：用户导出的往往是 A / B 两条对照听，文件名里没有标签就分不清
+    哪份是哪条。
+    """
+    stem = _safe_stem(media_name)
+    tag = _safe_stem(label, limit=16) if str(label or '').strip() else '候选'
+    return f"{stem} - {tag} {time_tag(start)}-{time_tag(end)}{suffix}"
+
+
 def unique_target(path: Path) -> Path:
     """同名已存在就编号（``name (2).wav``），**绝不覆盖**已有文件。"""
     target = Path(path)
