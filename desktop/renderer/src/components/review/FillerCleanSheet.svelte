@@ -212,7 +212,7 @@
                   title="这一条被连续剥掉了几个词，点开按词选择要保留哪个"
                   onclick={() => toggleFillerExpanded(hit.index)}
                 >
-                  以后别删…（{hit.removed.length}）
+                  以后别删（{hit.removed.length} 个词）
                 </MacButton>
               {/if}
             </div>

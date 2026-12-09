@@ -193,7 +193,7 @@ const EVAL = String.raw`
     out.all = { stat: sheetStat(), hits: hitRows().length };
     // ---- 多词命中：展开一条，看「以后别删」按词拆开的横排
     const multiRow = [...(sheet()?.querySelectorAll('.fc-hit') ?? [])].find((row) =>
-      ((row.querySelector('.fc-actions button')?.textContent) ?? '').includes('以后别删…'),
+      ((row.querySelector('.fc-actions button')?.textContent) ?? '').includes('以后别删（'),
     );
     multiRow?.querySelector('.fc-actions button')?.click();
     await sleep(250);
@@ -282,7 +282,7 @@ const EVAL = String.raw`
       pick('词表档位', 1);
       await sleep(900);
       const expandable = [...(sheet()?.querySelectorAll('.fc-hit') ?? [])].find((row) =>
-        ((row.querySelector('.fc-actions button')?.textContent) ?? '').includes('以后别删…'),
+        ((row.querySelector('.fc-actions button')?.textContent) ?? '').includes('以后别删（'),
       );
       expandable?.querySelector('.fc-actions button')?.click();
       await sleep(500);
@@ -415,7 +415,7 @@ function main() {
   // ---- 多词命中：展开后按词拆开，点哪个加哪个
   check(
     '多词命中折叠时按钮报出词数',
-    has(data.multiword?.collapsedLabel, '以后别删…'),
+    has(data.multiword?.collapsedLabel, '以后别删（') && has(data.multiword?.collapsedLabel, '个词'),
     data.multiword?.collapsedLabel,
   );
   check(

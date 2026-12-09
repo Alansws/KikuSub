@@ -344,7 +344,7 @@
               title="清理句首的「あっ」「あー」「んっ」（先看命中再决定删；只改文字，时间码不动；⌘⇧J）"
             >
               <Icon name="filler" size={12} />
-              <span class="mi-label">清理句首语气词…</span>
+              <span class="mi-label">清理句首语气词</span>
               <span class="mi-sub">⌘⇧J</span>
             </button>
 
