@@ -412,20 +412,57 @@ node tools/shots/capture_transcribe_states.mjs --theme dark --size 1440x960
 KIKUSUB_SHOT_ELECTRON_ARGS=--no-sandbox node tools/shots/capture_transcribe_states.mjs
 ```
 
-## 朗读 ⚙ 面板在 348px 检查器里不溢出（2026-11-26 真机报障）
+## 弹层裁切：运行期几何断言（2026-12-10 真机报障，系统性根治）
 
-`verify_tts_panel_fit.mjs`。真机有 OmniVoice 克隆音色时点开 `朗读 ⚙`，面板 363px 撑出
-348px 检查器右缘被裁掉（最右按钮只剩半截）。根因是 `.tts-panel` 的 `flex: 1 0 100%`
-遇上了 flex 项的自动最小尺寸（min-content），修复是 `min-width: 0` + 动作按钮拆两行。
+**现场**：B4 把 TTS 按钮挪到检查器操作行第 2 位后，点开朗读弹层，它向左展开，
+被 `aside.inspector` 的 `overflow: hidden` + `.ins-scroll` 的 `overflow-y: auto`
+切掉左半边（只剩半个下拉框和 `x | 1.2x`、管理音色）。
 
-脚本在 1080×680（最小窗口）下断言：`scrollWidth <= clientWidth`（面板 / 检查器 / 滚动区
-三处）、面板内每个按钮与下拉框的 boundingBox 都在检查器左右缘内、
-「音色库 1」「管理」真的可见、「4.7s 参考 · 克隆 · 音量已对齐」没被截成「音量已…」。
+**根因不是边距**：只要弹层挂在有 `overflow: hidden/auto/scroll/clip`、
+`backdrop-filter`、`transform` 或窄容器的祖先里，`position: absolute` 就注定被裁。
+所以口径定死：触发器锚定的浮层一律
+- 同组件触发器 → `components/ui/PopoverControl.svelte`（portal 到 body + `computePopoverPosition` 翻转/夹紧）；
+- 触发器在别的组件 → `lib/popoverAnchor.ts` 的 `use:anchorPopover`（同一份夹紧公式）。
+
+两道防线：
+
+| 防线 | 位置 | 守什么 |
+| --- | --- | --- |
+| 静态 | `desktop/test/popover-portal-guard.test.cjs` | 业务组件里不许再手写「`z-index ≥ 20` 的 absolute/fixed 弹层」；白名单只许减不许加 |
+| 运行期 | `tools/shots/verify_popover_clip.mjs` | 弹层真的挂在 `body` 下、四边在视口内、尺寸未坍缩、祖先里没有会裁它的 `overflow` |
+
+```bash
+(cd desktop && node --test test/popover-portal-guard.test.cjs)
+KIKUSUB_SHOT_ELECTRON_ARGS=--no-sandbox node tools/shots/verify_popover_clip.mjs
+```
+
+`verify_popover_clip.mjs` 覆盖 TTS 朗读弹层、译文轨菜单、清理标点、引擎列表、
+顶栏「⋯」、撤销历史、右键菜单，并在 1080×680（最小窗口）与 1360×838 两个尺寸、
+Light/Dark 两套主题下各跑一遍。**7 个弹层 × 4 组配置全绿**。
+
+## 朗读 ▾ 弹层在 348px 检查器里不溢出（2026-11-26 真机报障 → 2026-12-10 重写）
+
+`verify_tts_panel_fit.mjs`。这一屏的产品级断言：检查器固定 348px 时，
+弹层里的**音色名标题、引擎标签、音色下拉框、`0.8×/1.0×/1.2×` 三档、两个底部动作**
+都真的可见、宽度 > 0、且都落在弹层矩形内；弹层本身 portal 到 body 并完整在视口内。
 种子只往 `tts` 里灌一个假克隆音色——真建一个要装 3.3GB OmniVoice 权重。
 
 ```bash
 node tools/shots/verify_tts_panel_fit.mjs
 KIKUSUB_SHOT_ELECTRON_ARGS=--no-sandbox node tools/shots/verify_tts_panel_fit.mjs
+```
+
+## 双主题取证：TTS 弹层 + 顶栏三按钮（2026-12-10）
+
+`capture_tts_popover.mjs`。一次拍 Light/Dark 两张，同一屏里既有展开的 TTS 弹层，
+也有顶栏「清理标点 / 锁轴润色 / 导出」三连。顺手断言：
+
+- 三枚按钮的 `font-weight` 与 `color` **完全一致**（「导出」不再单独加粗发白）；
+- 弹层挂在 body 下、完整在视口内、内部控件没有越界。
+
+```bash
+node tools/shots/capture_tts_popover.mjs --out /tmp/tts-shot
+KIKUSUB_SHOT_ELECTRON_ARGS=--no-sandbox node tools/shots/capture_tts_popover.mjs
 ```
 
 ## 核对台检查器取证（徽标 / 朗读面板 / 底部收尾区）

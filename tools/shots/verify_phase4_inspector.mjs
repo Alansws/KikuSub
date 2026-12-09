@@ -84,7 +84,9 @@ const EVAL = String.raw`
     await sleep(150);
     out.trackMenuHead = text(document.querySelector('.tb-menu .tb-menu-head'));
     out.trackMenuItems = [...document.querySelectorAll('.tb-menu button[role="menuitem"]')].map((b) => text(b));
-    document.querySelector('.tb-backdrop')?.click();
+    // 菜单关闭：面板现在由 PopoverControl 管，透明 backdrop 已经删掉；
+    // 再点一次触发器就是关（原语的 toggle 语义）。
+    document.querySelector('.track-bar .tb-more')?.click();
     await sleep(120);
 
     // 2. 彻底移除底部 InspectorMeta（时间码不截断移到第 7 步，按新的只读读数判定）
