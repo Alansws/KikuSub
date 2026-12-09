@@ -10,7 +10,7 @@
    */
   import { tick } from 'svelte';
   import Icon from '../Icon.svelte';
-  import { MacButton } from '../ui';
+  import { MacButton, PopoverControl } from '../ui';
   import {
     app,
     importTranslationFromExport,
@@ -49,12 +49,6 @@
   let triggerEl = $state<HTMLButtonElement | null>(null);
   let menuEl = $state<HTMLDivElement | null>(null);
 
-  async function show() {
-    open = true;
-    await tick();
-    menuEl?.querySelector('button')?.focus();
-  }
-
   function hide(refocus = false) {
     if (!open) return;
     open = false;
@@ -65,6 +59,15 @@
     hide(false);
     action();
   }
+
+  // 打开后把焦点放到第一项（原来是自己的 `show()` 里 await tick；现在开合由
+  // `PopoverControl` 的绑定负责，焦点仍归这个组件管）。
+  $effect(() => {
+    if (!open) return;
+    void tick().then(() => {
+      if (open) menuEl?.querySelector<HTMLButtonElement>('button')?.focus();
+    });
+  });
 
   function onMenuKey(e: KeyboardEvent) {
     if (!open) return;
@@ -125,7 +128,7 @@
         <button
           type="button"
           class="tb-pill warn"
-          onclick={() => (open ? hide(false) : void show())}
+          onclick={() => (open ? hide(false) : (open = true))}
           title={`${langName} · ${statusText}（「原文已改」= 原文调整后译文可能需要同步）`}
         >
           {badgeText}
@@ -133,20 +136,81 @@
       {/if}
     {/if}
 
-    <MacButton
-      variant="ghost"
-      size="sm"
-      icon
-      class="tb-more"
-      bind:el={triggerEl}
-      onclick={() => (open ? hide(false) : void show())}
-      title={`${langName} · ${statusText}（点击查看译文轨操作）`}
+    <!--
+      译文轨菜单（2026-12-10）：从「手写 absolute 弹层」迁到 `PopoverControl`。
+      旧实现挂在 `.track-bar` 里（`position: absolute; top: 28px; right: 0`），
+      祖先 `aside.inspector` 的 `overflow: hidden` 与 `.ins-scroll` 的 `overflow-y: auto`
+      会把它裁掉——与 TTS 弹层同一类隐患，只是宽度够窄时还没露馅。
+      选择器 `.tb-menu` / 结构类名保持不变，`verify_phase4_inspector.mjs` 继续可用。
+    -->
+    <PopoverControl
+      bind:open
+      align="right"
+      width={176}
+      variant="menu"
+      panelClass="tb-menu"
       ariaLabel="译文轨操作"
-      ariaHaspopup="menu"
-      ariaExpanded={open}
+      onclose={() => hide(false)}
     >
-      <Icon name="more" size={14} />
-    </MacButton>
+      {#snippet trigger({ open: isOpen, toggle })}
+        <MacButton
+          variant="ghost"
+          size="sm"
+          icon
+          class="tb-more"
+          bind:el={triggerEl}
+          active={isOpen}
+          onclick={toggle}
+          title={`${langName} · ${statusText}（点击查看译文轨操作）`}
+          ariaLabel="译文轨操作"
+          ariaHaspopup="menu"
+          ariaExpanded={isOpen}
+        >
+          <Icon name="more" size={14} />
+        </MacButton>
+      {/snippet}
+
+      {#snippet children()}
+        <!-- 内层再包一个本组件作用域的类：`panelClass` 落在外层 `.ui-pop` 上（那是
+             `PopoverControl` 的作用域），只有这一层里的选择器能被本组件的 `<style>` 命中。
+             脚本仍按 `.tb-menu …` 取元素，结构不变。 -->
+        <div
+          class="tb-menu-inner"
+          role="menu"
+          tabindex="-1"
+          bind:this={menuEl}
+          onkeydown={onMenuKey}
+        >
+          <div class="tb-menu-head" title={`${langName} · ${statusText}`}>
+            <span class="tb-menu-lang">{langName}</span>
+            <span class="tb-status">{statusText}</span>
+          </div>
+          <div class="tb-sep" role="separator"></div>
+          {#if gapCount > 0}
+            <button role="menuitem" onclick={() => run(() => void openGapFill(true))}>
+              补译待译条目（{gapCount}）
+            </button>
+          {/if}
+          <button
+            role="menuitem"
+            onclick={() => run(() => importTranslationFromExport())}
+            disabled={!app.cues.length}
+          >
+            导入译文
+          </button>
+          <button role="menuitem" onclick={() => run(() => undoTranslation())}>撤销译文</button>
+          <div class="tb-sep" role="separator"></div>
+          <button
+            class="danger"
+            role="menuitem"
+            onclick={() => run(() => removeTranslationTrack())}
+            title="删除整条译文轨；原文与时间轴不受影响，⌘Z 可撤回"
+          >
+            删除译文
+          </button>
+        </div>
+      {/snippet}
+    </PopoverControl>
   {:else}
     <MacButton
       variant="ghost"
@@ -158,44 +222,6 @@
     >
       导入译文
     </MacButton>
-  {/if}
-
-  {#if open}
-    <button
-      type="button"
-      class="tb-backdrop"
-      aria-label="关闭译文轨菜单"
-      onclick={() => hide(false)}
-    ></button>
-    <div class="tb-menu" role="menu" tabindex="-1" bind:this={menuEl} onkeydown={onMenuKey}>
-      <div class="tb-menu-head" title={`${langName} · ${statusText}`}>
-        <span class="tb-menu-lang">{langName}</span>
-        <span class="tb-status">{statusText}</span>
-      </div>
-      <div class="tb-sep" role="separator"></div>
-      {#if gapCount > 0}
-        <button role="menuitem" onclick={() => run(() => void openGapFill(true))}>
-          补译待译条目（{gapCount}）
-        </button>
-      {/if}
-      <button
-        role="menuitem"
-        onclick={() => run(() => importTranslationFromExport())}
-        disabled={!app.cues.length}
-      >
-        导入译文
-      </button>
-      <button role="menuitem" onclick={() => run(() => undoTranslation())}>撤销译文</button>
-      <div class="tb-sep" role="separator"></div>
-      <button
-        class="danger"
-        role="menuitem"
-        onclick={() => run(() => removeTranslationTrack())}
-        title="删除整条译文轨；原文与时间轴不受影响，⌘Z 可撤回"
-      >
-        删除译文
-      </button>
-    </div>
   {/if}
 </div>
 
@@ -277,25 +303,10 @@
     color: var(--ink);
   }
 
-  .tb-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 20;
-    border: 0;
-    background: transparent;
-    cursor: default;
-  }
-  .tb-menu {
-    position: absolute;
-    top: 28px;
-    right: 0;
-    z-index: 21;
-    min-width: 176px;
-    padding: var(--sp-1);
-    border: 1px solid var(--line);
-    border-radius: 6px;
-    background: var(--raise);
-    box-shadow: var(--shadow-pop);
+  /* 菜单本体（`.tb-menu`）与关闭逻辑都归 `PopoverControl`：
+     旧的手写 backdrop（`.tb-backdrop`）已随之删除——那个类只在被替换掉的
+     `{#if open}` 块里用过，留下一份只会让下一个人以为还有两条关闭路径。 */
+  .tb-menu-inner {
     display: flex;
     flex-direction: column;
   }
@@ -319,7 +330,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .tb-menu button {
+  .tb-menu-inner button {
     appearance: none;
     border: 0;
     background: transparent;
@@ -334,22 +345,22 @@
     cursor: pointer;
     white-space: nowrap;
   }
-  .tb-menu button:hover:not(:disabled),
-  .tb-menu button:focus-visible {
+  .tb-menu-inner button:hover:not(:disabled),
+  .tb-menu-inner button:focus-visible {
     background: var(--accent);
     color: var(--on-accent);
     outline: none;
   }
-  .tb-menu button:disabled {
+  .tb-menu-inner button:disabled {
     color: var(--ink-muted);
     opacity: 0.6;
     cursor: default;
   }
-  .tb-menu button.danger {
+  .tb-menu-inner button.danger {
     color: var(--danger);
   }
-  .tb-menu button.danger:hover,
-  .tb-menu button.danger:focus-visible {
+  .tb-menu-inner button.danger:hover,
+  .tb-menu-inner button.danger:focus-visible {
     color: var(--on-accent);
   }
   .tb-sep {

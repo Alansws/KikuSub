@@ -34,6 +34,7 @@
     targetOptions,
   } from '../lib/punctuationPanel.svelte';
   import { markedSpans, type CleanOptions } from '../lib/punctuation';
+  import { anchorPopover } from '../lib/popoverAnchor';
   import { app } from '../lib/store.svelte';
 
   const PREVIEW_LINES = 3;
@@ -160,27 +161,24 @@
    */
   const newSegments = (text: string) => segments(text, (ch) => ch === ' ' || ch === '\u3000');
 
-  // 浮层打开期间：点空白处关闭、Esc 关闭、Enter 直接应用（不落到「删除当前字幕」上）。
+  /**
+   * 面板的定位锚点：顶栏那枚「清理标点」按钮（用 `data-punct-trigger` 认）。
+   *
+   * 触发器在 `Toolbar.svelte`、面板在这里，所以不能直接用 `PopoverControl`
+   * （它要求触发器与面板同组件）。改用 `lib/popoverAnchor.ts` 的 action——
+   * 同样 portal 到 body、同样走 `computePopoverPosition()` 的翻转与夹紧。
+   */
+  function resolveAnchor(): HTMLElement | null {
+    return document.querySelector<HTMLElement>('[data-punct-trigger]');
+  }
+
+  // 浮层打开期间：Enter 直接应用（不落到「删除当前字幕」上）。
   // 用捕获阶段拦住，否则 App 的全局 Enter = 删除当前句会抢先跑掉。
+  // 点外部 / Esc 的关闭由 `use:anchorPopover` 回调，不再单独挂裸 backdrop。
   $effect(() => {
     if (!punctPanel.open) return;
 
-    const onDown = (e: PointerEvent) => {
-      const target = e.target as HTMLElement | null;
-      if (!target) return;
-      if (panelEl?.contains(target)) return;
-      // 触发器自己会 toggle，别在这里先关一次再被它打开
-      if (target.closest('[data-punct-trigger]')) return;
-      closePunctPanel();
-    };
-
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        e.stopPropagation();
-        closePunctPanel();
-        return;
-      }
       if (e.key !== 'Enter' || e.metaKey || e.ctrlKey || e.altKey) return;
       // 焦点在浮层里就交给按钮 / 复选框自己处理
       const target = e.target as HTMLElement | null;
@@ -190,17 +188,26 @@
       void applyPunctClean();
     };
 
-    window.addEventListener('pointerdown', onDown, true);
     window.addEventListener('keydown', onKey, true);
-    return () => {
-      window.removeEventListener('pointerdown', onDown, true);
-      window.removeEventListener('keydown', onKey, true);
-    };
+    return () => window.removeEventListener('keydown', onKey, true);
   });
 </script>
 
 {#if punctPanel.open}
-  <div class="punct-panel" role="dialog" aria-label="清理标点" bind:this={panelEl}>
+  <div
+    class="punct-panel"
+    role="dialog"
+    aria-label="清理标点"
+    bind:this={panelEl}
+    use:anchorPopover={{
+      anchor: resolveAnchor,
+      align: 'right',
+      width: 340,
+      onOutside: closePunctPanel,
+      onEscape: closePunctPanel,
+      onDetach: closePunctPanel,
+    }}
+  >
     <div class="pp-head">
       <span>清理标点</span>
       <MacButton variant="ghost" size="sm" icon class="pp-x" onclick={closePunctPanel} title="关闭（Esc）" ariaLabel="关闭">
@@ -418,12 +425,15 @@
 {/if}
 
 <style>
+  /* 位置、层级、portal 全由 `use:anchorPopover` 给（内联样式）。
+     这里只留外观：写 `position` / `top` / `right` / `z-index` 会跟内联样式打架，
+     守卫见 desktop/test/popover-portal-guard.test.cjs。 */
   .punct-panel {
-    position: absolute;
-    top: calc(100% + 7px);
-    right: 0;
-    z-index: 61;
     width: 340px;
+    max-width: calc(100vw - var(--sp-4));
+    /* 上限 640px，且必须给「触发器 + 翻转间隙」留出空间：内容再长也不许长到
+       顶穿标题栏（`verify_popover_clip.mjs` 断言弹层不盖住触发器）。
+       留 90px = 标题栏 48px + 间距 + 底部呼吸。 */
     max-height: min(640px, calc(100vh - 90px));
     overflow-y: auto;
     padding: var(--sp-3);

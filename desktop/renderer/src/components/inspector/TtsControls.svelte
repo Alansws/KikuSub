@@ -6,9 +6,19 @@
    * - 点 `🔊` 直接朗读 / 停止当前句；点 `▾` 弹出轻量音色 + 语速浮层；
    * - 重型音色库 CRUD、上传参考音、截取建音色、3.3GB 模型下载已迁入
    *   `TtsVoiceManager`（同时常驻「设置 → 外观与朗读」，也可从此处一键弹独立小窗）。
+   *
+   * ## 2026-12-10：弹层改走 `PopoverControl`（portal + 视口夹紧）
+   *
+   * 旧实现是 `position: absolute; right: 0` 挂在 `.tts-split` 上。B4 把 TTS 按钮挪到
+   * 操作行第 2 位后，弹层向左展开，被 `aside.inspector` 的 `overflow: hidden` 与
+   * `.ins-scroll` 的 `overflow-y: auto` 一起切掉了左半边——真机上只剩半个下拉框和
+   * `x | 1.2x`、`管理音色`。边距再怎么调都治不了根：**弹层挂在会被裁的容器里**。
+   *
+   * 现在挂到 `body`（`lib/portal.ts`）并由 `computePopoverPosition()` 做上下翻转与
+   * 视口夹紧。无窗口回归：`tools/shots/verify_popover_clip.mjs`。
    */
   import Icon from '../Icon.svelte';
-  import { MacButton, SegmentedControl, type SegmentOption } from '../ui';
+  import { MacButton, PopoverControl, SegmentedControl, type SegmentOption } from '../ui';
   import TtsManagerModal from '../tts/TtsManagerModal.svelte';
   import {
     app,
@@ -80,59 +90,53 @@
     modalAction = action;
     modalOpen = true;
   }
-
-  function onPopKey(e: KeyboardEvent) {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
-      popOpen = false;
-    }
-  }
 </script>
 
-<div class="tts-split">
-  <MacButton
-    variant="secondary"
-    size="sm"
-    icon
-    active={playingThis}
-    class="tts-listen {playingThis ? 'playing' : ''}"
-    onclick={() => speakCue(index)}
-    disabled={!cue || blocked}
-    title={playTitle}
-    ariaLabel={playingThis ? '停止朗读' : '朗读当前句'}
-  >
-    {#if loadingThis}
-      <span class="spin"></span>
-    {:else if playingThis}
-      <Icon name="stop" size={10} />
-    {:else}
-      <Icon name="speaker" size={12} />
-    {/if}
-  </MacButton>
-  <MacButton
-    variant="ghost"
-    size="sm"
-    icon
-    active={popOpen}
-    class="tts-more {popOpen ? 'on' : ''}"
-    onclick={() => (popOpen = !popOpen)}
-    ariaExpanded={popOpen}
-    title="切换朗读音色、语速或管理克隆音色"
-    ariaLabel="朗读音色与语速"
-  >
-    <Icon name="chevron-down" size={10} />
-  </MacButton>
-</div>
+<PopoverControl
+  bind:open={popOpen}
+  align="right"
+  width={248}
+  panelClass="tts-pop"
+  ariaLabel="朗读音色与语速"
+>
+  {#snippet trigger({ open: isOpen, toggle })}
+    <div class="tts-split">
+      <MacButton
+        variant="secondary"
+        size="sm"
+        icon
+        active={playingThis}
+        class="tts-listen {playingThis ? 'playing' : ''}"
+        onclick={() => speakCue(index)}
+        disabled={!cue || blocked}
+        title={playTitle}
+        ariaLabel={playingThis ? '停止朗读' : '朗读当前句'}
+      >
+        {#if loadingThis}
+          <span class="spin"></span>
+        {:else if playingThis}
+          <Icon name="stop" size={10} />
+        {:else}
+          <Icon name="speaker" size={12} />
+        {/if}
+      </MacButton>
+      <MacButton
+        variant="ghost"
+        size="sm"
+        icon
+        active={isOpen}
+        class="tts-more {isOpen ? 'on' : ''}"
+        onclick={toggle}
+        ariaExpanded={isOpen}
+        title="切换朗读音色、语速或管理克隆音色"
+        ariaLabel="朗读音色与语速"
+      >
+        <Icon name="chevron-down" size={10} />
+      </MacButton>
+    </div>
+  {/snippet}
 
-{#if popOpen}
-  <button
-    type="button"
-    class="tts-backdrop"
-    aria-label="关闭朗读设置"
-    onclick={() => (popOpen = false)}
-  ></button>
-  <div class="tts-pop" role="dialog" aria-label="朗读音色与语速" tabindex="-1" onkeydown={onPopKey}>
+  {#snippet children()}
     <!-- P3-2：标题直接写音色名 + 引擎，点开就知道现在用的是谁。 -->
     <div class="tts-pop-head">
       <span class="tts-pop-title">{voiceLabel}</span>
@@ -200,8 +204,8 @@
         <Icon name="gear" size={11} /><span>管理音色</span>
       </MacButton>
     </div>
-  </div>
-{/if}
+  {/snippet}
+</PopoverControl>
 
 <TtsManagerModal
   open={modalOpen}
@@ -226,34 +230,16 @@
     padding: 0;
   }
 
-  .tts-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 24;
-    border: 0;
-    background: transparent;
-    cursor: default;
-  }
-  .tts-pop {
-    position: absolute;
-    top: 30px;
-    right: 0;
-    z-index: 25;
-    width: 248px;
-    padding: var(--sp-3);
-    border: 1px solid var(--line);
-    border-radius: var(--rad-card);
-    background: var(--raise);
-    box-shadow: var(--shadow-pop);
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-  }
+  /* 弹层本体（.tts-pop）的外框、阴影、z-index 由 `PopoverControl` 统一给，
+     这里只留内容排版——它已经不在检查器的裁切范围内了。
+     注意这些子节点来自本组件的 snippet，因此能吃到本组件的作用域哈希；
+     外层 `.ui-pop` 属于 `PopoverControl`，不要试图从这边给它写样式。 */
   .tts-pop-head {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-2);
+    margin-bottom: var(--sp-2);
   }
   .tts-pop-title {
     font-size: 12px;
@@ -274,6 +260,10 @@
     font-size: 11px;
     color: var(--ink-3);
   }
+  .tts-pop-field + .tts-pop-field,
+  .tts-pop-head + .tts-pop-field {
+    margin-top: var(--sp-2);
+  }
   .tts-select-wrap {
     position: relative;
     display: flex;
@@ -289,6 +279,7 @@
     width: 100%;
     height: 100%;
     border: 0;
+    border-radius: var(--rad-control);
     background: transparent;
     color: var(--ink);
     font: inherit;
@@ -303,6 +294,7 @@
     color: var(--ink-3);
   }
   .tts-pop-foot {
+    margin-top: var(--sp-2);
     padding-top: 6px;
     border-top: 0.5px solid var(--line);
     display: flex;
