@@ -288,10 +288,11 @@ def autofill_card(
     """
     is_sensitive = _is_sensitive(session)
     settings = settings_store.load_settings(settings_path(request))
+    # Key 只有一跳：渲染层已经按「判定覆盖优先、否则全局」算好 effective key
+    # （与 `lib/arbitration.svelte.ts` 同一口径），这里不重算，避免「发到 A 却被
+    # 当成给 B 的 Key」。`x-ai-arbitrate-key` 只是兼容 Agent / CLI 直连的写法。
     api_key = (
-        request.headers.get("x-ai-arbitrate-key" if settings.get("ai_arbitrate_base_url") else "x-ai-key")
-        or request.headers.get("x-ai-key")
-        or ""
+        request.headers.get("x-ai-key") or request.headers.get("x-ai-arbitrate-key") or ""
     ).strip()
     try:
         result = lexicon_autofill.suggest(

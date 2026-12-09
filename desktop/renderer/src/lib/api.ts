@@ -76,6 +76,15 @@ export interface AppSettings {
   chapter_auto_renumber?: boolean;
   /** 个人词库注入档位：`off`（默认）/ `polish`（只在锁轴润色时注入）。 */
   lexicon_inject?: 'off' | 'polish';
+  /**
+   * 单句判定模型的地址 / 模型名覆盖（空串 = 沿用全局 AI 配置）。
+   *
+   * 服务层早就在读写这两个字段（`core/settings.py`、`server/routes_ai.py` 的
+   * `_arbitrate_target`），只是类型没跟上；词库的「AI 补全」也按同一优先级取
+   * 地址与 Key，所以这里补全声明。
+   */
+  ai_arbitrate_base_url?: string;
+  ai_arbitrate_model?: string;
 }
 
 export interface VadAsset {

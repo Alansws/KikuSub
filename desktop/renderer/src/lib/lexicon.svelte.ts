@@ -32,7 +32,7 @@
 
 import { api, type LexiconCard, type LexiconPayload } from './api';
 import { kanaToRomaji, suggestFromTerm } from './lexiconKana';
-import { app, play, toast, translationAt } from './store.svelte';
+import { app, play, settings, toast, translationAt } from './store.svelte';
 
 /** 选区快照的有效期：5 分钟（执行方案 §2.4 的「最近一次非空选区」）。 */
 export const SELECTION_TTL_MS = 5 * 60 * 1000;
@@ -460,10 +460,17 @@ export async function autofillLexiconDraft(): Promise<boolean> {
   }
   lexicon.autofilling = true;
   try {
-    const key =
-      (await window.kikusub?.aiKey?.get?.('arbitrate').catch(() => '')) ||
-      (await window.kikusub?.aiKey?.get?.('global').catch(() => '')) ||
-      '';
+    // Key 的取法与 `lib/arbitration.svelte.ts` / `lib/cueTranslate.svelte.ts` 一致：
+    // 设置了「单句判定模型覆盖」就优先用判定 Key，否则用全局 Key。服务端解析
+    // base_url 用的是同一份优先级（`core.lexicon_autofill.resolve_target`），
+    // 两边必须对着来，否则会出现「发到 A 却被当成给 B 的 Key」。
+    const cfg = settings.data?.settings;
+    const override = Boolean(cfg?.ai_arbitrate_base_url || cfg?.ai_arbitrate_model);
+    const globalKey = (await window.kikusub?.aiKey?.get?.('global')) || '';
+    const arbitrateKey = override
+      ? (await window.kikusub?.aiKey?.get?.('arbitrate')) || ''
+      : '';
+    const key = override ? arbitrateKey || globalKey : globalKey;
     const data = await api.autofillLexicon({
       term,
       example_jp: draft.exampleJp.trim(),
