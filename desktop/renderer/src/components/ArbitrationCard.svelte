@@ -507,7 +507,7 @@
     flex: 0 0 auto;
     height: 17px;
     padding: 0 6px;
-    border-radius: 999px;
+    border-radius: var(--rad-pill);
     font-size: 10px;
     line-height: 17px;
     font-weight: 600;

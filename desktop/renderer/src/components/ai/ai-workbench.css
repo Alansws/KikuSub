@@ -203,7 +203,12 @@ button.aiw-chip:hover {
   gap: 5px;
   min-width: 0;
   overflow-x: auto;
-  scrollbar-width: thin;
+  /* N4（2026-12）：不再单独写 scrollbar-width:thin —— 走 app.css 的
+     全局 overlay 滚动条（8px / 透明轨道 / 圆角滑块），与全站一致。 */
+  scrollbar-width: none;
+}
+.aiw-rail::-webkit-scrollbar {
+  display: none;
 }
 .aiw-rail-item {
   display: flex;

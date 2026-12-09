@@ -49,7 +49,9 @@
     overflow-x: auto;
     scrollbar-width: none;
   }
+  /* N4（2026-12）：三处浮层的隐藏写法原来三种（height:0 / display:none /
+     scrollbar-width:none 各写各的），统一成 display:none + scrollbar-width:none。 */
   .set-nav::-webkit-scrollbar {
-    height: 0;
+    display: none;
   }
 </style>

@@ -250,8 +250,9 @@
 
 <!-- 顶部 32px 单行轨控条：左显示模式、右轨状态与操作（隐藏单轨 zh-Hans 下拉） -->
 <div class="display-row">
+  <!-- §7 #7：旧的 `class="seg"` 挂在这里完全无效（app.css 的 `.seg` 只服务
+       旧版 `.seg button`，而 SegmentedControl 用的是 `.ui-seg`）—— 一处历史残留，删掉。 -->
   <SegmentedControl
-    class="seg"
     options={trackModeOptions}
     value={app.track}
     size="sm"

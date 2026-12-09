@@ -520,7 +520,7 @@
     font-size: 10.5px;
     line-height: 15px;
     padding: 0 5px;
-    border-radius: 999px;
+    border-radius: var(--rad-pill);
     background: var(--warn-soft);
     color: var(--warn);
     font-variant-numeric: tabular-nums;

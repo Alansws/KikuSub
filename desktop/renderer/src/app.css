@@ -728,175 +728,18 @@ body {
 
 /* ---------- 通用控件 ---------- */
 
-.btn {
-  appearance: none;
-  /* 按钮是**抬升层**：暗色 #313135 之上再加一道极淡顶边高光，
-     于是它在炭黑板面里读成「凸起的一颗键」，而不是一块灰贴纸。
-     亮色里它是纸白 + 0.14 黑细边：白键落在白台面上仍有形状，
-     不再需要灰底衬托（那正是「灰底白框」的来源）。 */
-  border: 1px solid var(--btn-line);
-  height: var(--ctl-h);
-  padding: 0 10px;
-  border-radius: var(--rad-control);
-  font: inherit;
-  font-size: var(--fs-control);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  cursor: default;
-  background: var(--btn-bg);
-  box-shadow: var(--shadow-btn);
-  color: var(--text);
-  transition:
-    background var(--dur) var(--ease),
-    border-color var(--dur) var(--ease),
-    color var(--dur) var(--ease);
-  white-space: nowrap;
-}
-.btn:hover:not(:disabled) {
-  background: var(--btn-bg-hover);
-  border-color: var(--btn-line-hover);
-}
-.btn:active:not(:disabled) {
-  transform: translateY(0.5px);
-}
-.btn:disabled {
-  opacity: 0.45;
-}
-/* 禁用态明确退成灰，不留一层淡 accent */
-.btn.primary:disabled {
-  background: var(--fill);
-  border-color: transparent;
-  color: var(--ink-muted);
-  opacity: 1;
-}
-.btn.ghost:disabled {
-  color: var(--ink-muted);
-}
-.btn.primary {
-  background: var(--btn-primary-bg);
-  border-color: var(--btn-primary-bg);
-  box-shadow: none;
-  color: var(--on-accent);
-  font-weight: 500;
-}
-.btn.primary:hover:not(:disabled) {
-  background: var(--btn-primary-hover);
-  border-color: var(--btn-primary-hover);
-}
-.btn.ghost {
-  background: transparent;
-  border-color: transparent;
-  color: var(--text-2);
-}
-.btn.ghost:hover:not(:disabled) {
-  background: var(--fill);
-  border-color: transparent;
-  color: var(--text);
-}
-/* 次级动作的**标准小按钮**（Tinted / Soft）：
-   台面上的一块淡灰填充，无描边、无投影。孤立的「去双语翻译」「管理引擎…」
-   这类入口用它，而不是把一段裸蓝字飘在行末。 */
-.btn.soft {
-  background: var(--well);
-  border-color: transparent;
-  box-shadow: none;
-  color: var(--text-2);
-}
-.btn.soft:hover:not(:disabled) {
-  background: var(--well-hover);
-  border-color: transparent;
-  color: var(--text);
-}
-.btn.soft.accent {
-  color: var(--accent-text);
-}
-.btn.icon {
-  width: var(--ctl-h);
-  padding: 0;
-  justify-content: center;
-}
-/* 行内小号动作：只缩高度与内边距，不缩字号（操作文字不低于 13px） */
-.btn.sm,
-.btn.tiny {
-  height: 24px;
-  padding: 0 var(--sp-2);
-}
-.btn.danger {
-  color: var(--danger);
-}
-/* 主操作：一屏一个，36px */
-.btn.lg {
-  height: var(--ctl-h-xl);
-  padding: 0 var(--sp-3);
-  font-weight: 600;
-}
+/*
+  N5（2026-12 前端优化）：旧的 `.btn` 家族（primary/ghost/soft/icon/sm/danger/lg）
+  与 `.seg` 家族在这里**整体删除**。
 
-/* 分段：macOS HIG 物理凹槽语法（DESIGN.md §4.3） */
-.seg {
-  display: inline-flex;
-  padding: 2px;
-  background: var(--seg-track);
-  border: 0;
-  border-radius: var(--rad-seg);
-  gap: 2px;
-  height: var(--seg-h);
-}
-.seg button {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: var(--seg-ink);
-  font: inherit;
-  font-size: 12.5px;
-  padding: 0 10px;
-  height: 24px;
-  border-radius: 5px;
-  cursor: default;
-  transition:
-    background var(--dur) var(--ease),
-    color var(--dur) var(--ease),
-    box-shadow var(--dur) var(--ease);
-  white-space: nowrap;
-}
-.seg button:hover:not(:disabled) {
-  color: var(--text);
-}
-.seg button.on {
-  background: var(--seg-thumb);
-  color: var(--seg-ink-on);
-  box-shadow: var(--seg-thumb-shadow);
-  font-weight: 550;
-}
-.seg button:disabled {
-  opacity: 0.42;
-}
+  它们与 `components/ui/MacButton.svelte` / `SegmentedControl.svelte` 功能重复，
+  是「每个地方单独实现一套样式」的残留（DESIGN.md §4 要求所有基础原语统一
+  沉淀于 `components/ui/`）。
 
-/* 紧凑版：分区标题右侧的小切换 */
-.seg.compact {
-  height: 24px;
-  padding: 1px;
-  gap: 1px;
-  background: var(--seg-track);
-}
-.seg.compact button {
-  width: 26px;
-  height: 22px;
-  padding: 0;
-  display: grid;
-  place-items: center;
-  color: var(--seg-ink);
-}
-.seg.compact button.on {
-  background: var(--seg-thumb);
-  color: var(--seg-ink-on);
-  box-shadow: var(--seg-thumb-shadow);
-}
-
-.seg button:focus-visible {
-  outline: 2px solid var(--accent-ring);
-  outline-offset: 1px;
-}
+  删除前的实际引用点只剩两处 `.btn tiny`（GapFillCard / ArbitrationDialog），
+  已迁到 MacButton；`.seg` 唯一一处挂在 CuePane 上还是**无效 class**（见 §7 #7）。
+  `test/style-drift.test.cjs` 的共享类名基线同步下调。
+*/
 
 .field {
   height: var(--ctl-h-lg);

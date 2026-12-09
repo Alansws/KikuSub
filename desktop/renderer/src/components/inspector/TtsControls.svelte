@@ -264,7 +264,7 @@
     font-size: 10.5px;
     color: var(--ink-3);
     padding: 1px 6px;
-    border-radius: 999px;
+    border-radius: var(--rad-pill);
     background: var(--fill);
   }
   .tts-pop-field {

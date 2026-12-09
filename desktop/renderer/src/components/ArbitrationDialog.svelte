@@ -363,7 +363,7 @@
       {#if stale}
         <div class="dlg-stale">
           <p>这一句的时间或文本已改动，之前的对话已失效。</p>
-          <button class="btn ghost mini" onclick={reset}>重置对话</button>
+          <MacButton variant="ghost" size="sm" onclick={reset}>重置对话</MacButton>
         </div>
       {/if}
 

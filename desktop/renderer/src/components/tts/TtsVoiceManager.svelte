@@ -513,7 +513,7 @@
     gap: 5px;
     height: 22px;
     padding: 0 var(--sp-2);
-    border-radius: 999px;
+    border-radius: var(--rad-pill);
     background: var(--fill);
     color: var(--ink-2);
     font-size: 11px;

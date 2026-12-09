@@ -7,7 +7,7 @@
    * 收起时是一条摘要（有译文轨且范围内有缺口才出现），展开后才占地方。
    */
   import Icon from './Icon.svelte';
-  import { ModalSheet, ToggleSwitch } from './ui';
+  import { MacButton, ModalSheet, ToggleSwitch } from './ui';
   import { app, exporter } from '../lib/store.svelte';
   import {
     applyGapFill,
@@ -92,22 +92,24 @@
         {/if}
       </span>
       <div class="gap-actions">
-        <button
-          class="btn tiny primary"
+        <MacButton
+          variant="primary"
+          size="sm"
           disabled={!wanted || busy}
           onclick={() => void copyGapPrompt()}
           title="只复制当前范围里还没有译文的条目；外部模型只翻这几条"
         >
           {gapFill.stage === 'copying' ? '准备中…' : `复制待译${wanted ? `（${wanted}）` : ''}`}
-        </button>
-        <button
-          class="btn tiny"
+        </MacButton>
+        <MacButton
+          variant="secondary"
+          size="sm"
           onclick={() => void openGapFill(false)}
           disabled={!counts.pending && !counts.stale}
           title={counts.pending || counts.stale ? '打开补译 Sheet：粘贴外部模型回复并逐条确认' : '当前没有待译条目'}
         >
           粘贴补译
-        </button>
+        </MacButton>
       </div>
     </div>
   </section>
@@ -170,13 +172,14 @@
             <span class="gap-note-text">
               条数必须与复制出去的一致（{gapFill.indices.length} 条）；序号不同也能按顺序对位。
             </span>
-            <button
-              class="btn tiny primary"
+            <MacButton
+              variant="primary"
+              size="sm"
               disabled={busy || !gapFill.pasteText.trim()}
               onclick={() => void parseGapReply()}
             >
               {gapFill.stage === 'parsing' ? '解析中…' : '解析并回填'}
-            </button>
+            </MacButton>
           </div>
         </div>
       {/if}
@@ -227,14 +230,15 @@
         一个字节都不动。⌘Z 一步撤回本批。
       </span>
       <div class="aiw-spacer"></div>
-      <button class="btn tiny" onclick={closeGapFill}>取消</button>
-      <button
-        class="btn tiny primary"
+      <MacButton variant="ghost" size="sm" onclick={closeGapFill}>取消</MacButton>
+      <MacButton
+        variant="primary"
+        size="sm"
         disabled={!accepted.length || busy}
         onclick={() => void applyGapFill()}
       >
         {gapFill.stage === 'applying' ? '应用中…' : `应用补译（${accepted.length} 条）`}
-      </button>
+      </MacButton>
     {/snippet}
   </ModalSheet>
 {/if}

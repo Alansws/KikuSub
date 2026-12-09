@@ -249,14 +249,21 @@
     border-radius: var(--rad-pill);
     padding: 0 var(--sp-2);
   }
+  /**
+   * S2（2026-12 前端优化）：危险动作用**令牌**，不再硬编码 `#ff9c92`。
+   *
+   * 旧写法是亮色主题的固定值 —— 在暗色主题下碰巧合适，浅色主题（HUD 仍是
+   * 暗底，但 --danger 是浅色主题的 #C43828）会显得突兀。现在走 `--danger`
+   * 再用 color-mix 提亮，两套主题都对。
+   */
   .sel-hud-anchor :global(.hud-danger) {
-    background: rgba(240, 115, 102, 0.16);
-    border-color: rgba(240, 115, 102, 0.32);
-    color: #ff9c92;
+    background: color-mix(in srgb, var(--danger) 16%, transparent);
+    border-color: color-mix(in srgb, var(--danger) 32%, transparent);
+    color: color-mix(in srgb, var(--danger) 78%, white);
   }
   .sel-hud-anchor :global(.hud-danger:hover:not(:disabled)) {
-    background: rgba(240, 115, 102, 0.28);
-    border-color: rgba(240, 115, 102, 0.5);
+    background: color-mix(in srgb, var(--danger) 28%, transparent);
+    border-color: color-mix(in srgb, var(--danger) 50%, transparent);
   }
   .sel-hud-anchor :global(.hud-close) {
     width: 22px;

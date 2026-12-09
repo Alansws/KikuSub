@@ -1167,14 +1167,14 @@
     height: 3px;
     flex: 0 0 3px;
     margin: 0 var(--sp-3);
-    border-radius: 999px;
+    border-radius: var(--rad-pill);
     background: var(--fill);
     overflow: hidden;
   }
   .progress i {
     display: block;
     height: 100%;
-    border-radius: 999px;
+    border-radius: var(--rad-pill);
     background: linear-gradient(
       90deg,
       color-mix(in srgb, var(--accent) 68%, var(--on-accent)),
@@ -1299,7 +1299,7 @@
     font-size: 11.5px;
     line-height: 16px;
     padding: 2px var(--sp-2);
-    border-radius: 999px;
+    border-radius: var(--rad-pill);
     background: var(--accent-soft);
     color: var(--accent);
     font-variant-numeric: tabular-nums;
@@ -1389,7 +1389,7 @@
     font-size: 11.5px;
     line-height: 16px;
     padding: 1px 7px;
-    border-radius: 999px;
+    border-radius: var(--rad-pill);
     background: var(--fill);
     color: var(--text-2);
     white-space: nowrap;
