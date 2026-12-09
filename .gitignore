@@ -68,6 +68,8 @@ outputs/
 settings.json
 prompts.json
 preferences.json
+# 跨影片个人词库（卡片 + 句首词表，0600；含 NSFW 词条与例句，绝不入库）
+lexicon.json
 # AI 密钥的本机主密钥（0600，开发模式落在仓库根）
 .ai-key
 *.part_cancelled.srt

@@ -47,6 +47,9 @@ PRESETS_PATH = _env_path("KIKUSUB_PRESETS_PATH", ROOT / "presets.json")
 # 应用级设置（启用的引擎、AI 参数等）。和 presets.json 同级，打包后落在
 # ~/Library/Application Support/KikuSub/settings.json。
 SETTINGS_PATH = _env_path("KIKUSUB_SETTINGS_PATH", OUTPUT_DIR.parent / "settings.json")
+# 跨影片个人词库（卡片 + 句首词表）。与 settings.json 同级、同样 0600、同样不进仓库：
+# 开发期落在仓库根 lexicon.json，打包后落在 ~/Library/Application Support/KikuSub/。
+LEXICON_PATH = _env_path("KIKUSUB_LEXICON_PATH", OUTPUT_DIR.parent / "lexicon.json")
 STATIC_DIR = _env_path("KIKUSUB_STATIC_DIR", ROOT / "static")
 
 
