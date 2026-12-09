@@ -1562,6 +1562,13 @@ def run_local_arbitrate(
             "context_length": load_info.get("context_length") or chosen_ctx,
             "dual": bool(_text_b),
         }
+        # 单条判定才带 hint：批量时那一条线索只属于其中一句，不能套给整批。
+        _parse_kwargs = {
+            "lang": lang,
+            "text_a": text_a,
+            "text_b": _text_b,
+            "hint": hint if len(target_indices) == 1 else "",
+        }
         try:
             data = client.chat_json(
                 cfg,
@@ -1575,7 +1582,26 @@ def run_local_arbitrate(
                 trace_meta=item_meta,
             )
             try:
-                parsed = ai_arbitrate.parse_result(data)
+                parsed = ai_arbitrate.parse_result(data, **_parse_kwargs)
+            except ai_arbitrate.ScriptMismatch:
+                # 罗马音回吐：定向重问一次；仍不行就保留原稿，绝不把拉丁串写进字幕
+                # （批次车道不能因为一条坏输出把整批判失败）。
+                retries_used = 1
+                data = client.chat_json(
+                    cfg,
+                    system + ai_arbitrate.STRICT_SCRIPT_HINT,
+                    user,
+                    cancel=cancel,
+                    retries=1,
+                    temperature=0.1,
+                    assistant_prefill=prefill,
+                    on_exchange=on_exchange,
+                    trace_meta=item_meta,
+                )
+                try:
+                    parsed = ai_arbitrate.parse_result(data, **_parse_kwargs)
+                except ai_arbitrate.ScriptMismatch:
+                    parsed = {"text": text_a, "note": "模型只回吐了罗马音，保留原稿"}
             except ai_arbitrate.ArbitrationError:
                 retries_used = 1
                 data = client.chat_json(
@@ -1589,7 +1615,7 @@ def run_local_arbitrate(
                     on_exchange=on_exchange,
                     trace_meta=item_meta,
                 )
-                parsed = ai_arbitrate.parse_result(data)
+                parsed = ai_arbitrate.parse_result(data, **_parse_kwargs)
         except client.AiCancelled:
             if allow_partial and results:
                 cancelled = True
