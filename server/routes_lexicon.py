@@ -1,0 +1,336 @@
+"""跨影片个人词库接口（卡片 CRUD / 导入导出 / 速查 / 批匹配）。
+
+与 `routes_glossary.py` 同构，但作用域与隔离口径是**另一套**：
+
+- `glossary` 是「本片专名必须严格统一」（按媒体指纹、上限 200、一条法条）；
+- 本模块是「我的语言知识」（跨片、长期、可搜、含例句，是**提示**不是法条），
+  落盘在 `lexicon.json` 的用户数据目录（0600），**不进仓库**。
+
+三条与其它路由不同的地方，都是踩过的：
+
+1. **导出只落文件、不回正文**。`GET /api/lexicon/export` 回答的是「写到哪了、几条」，
+   正文永远只在磁盘上。这样即使请求来自外部 Agent / CLI，词条也不会经 HTTP 回到
+   终端；敏感片源下这条是硬要求（对齐 `routes_glossary.py` 的 `list --out` 口径）。
+2. **`match` 与 `search` 是两个口径，不在前端重算**。`match` 只认 `term` 与
+   `wrong_forms`（宁缺勿滥，注入错一条就是污染），`search` 给人翻找（多字段、
+   长尾、子串）。两条规则都在 `core/lexicon.py`，这里只做参数收敛与脱敏。
+3. **sensitive 模式仍回全量给本机 GUI**（零外网请求，GUI 不是泄露面），但 `match`
+   的返回里去掉 `preferred_zh`：那个字段是本机之外的语义信息，注入侧另有
+   `core.lexicon.format_prompt_block(sensitive=True)` 兜底，这里再少给一份。
+"""
+
+from __future__ import annotations
+
+import csv
+import io
+import json
+import logging
+import time
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, Field
+
+from core import lexicon as lexicon_store
+from core import sensitive as sensitive_mode
+from core.paths import OUTPUT_DIR
+from core.textio import write_text_atomic
+
+from .deps import get_session, note_actor_activity
+from .security import require_token
+from .sessions import Session
+
+log = logging.getLogger(__name__)
+
+router = APIRouter(tags=["lexicon"], dependencies=[Depends(require_token)])
+
+#: 单次匹配最多收多少条字幕文本（够覆盖任意批次，又挡住畸形载荷）。
+MAX_MATCH_TEXTS = 5000
+#: 导入体上限（字符）：5000 张满字段卡约 2.5MB，留一倍余量。
+MAX_IMPORT_TEXT = 8_000_000
+#: `GET /api/lexicon/export` 允许的格式。
+EXPORT_FORMATS = ("json", "csv")
+
+#: CSV 的表头固定，顺序与 `Card.to_dict()` 的字段语义一致（错写与例句压成一行）。
+CSV_COLUMNS = (
+    "id",
+    "term",
+    "reading",
+    "romaji",
+    "meaning",
+    "preferred_zh",
+    "wrong_forms",
+    "kind",
+    "tags",
+    "example_jp",
+    "example_zh",
+    "note",
+    "hits",
+    "updated_at",
+)
+
+
+class CardsRequest(BaseModel):
+    """新增或按 `id` / 同 `term` 更新一张卡（`upsert`）。"""
+
+    card: dict = Field(default_factory=dict)
+    #: 批量 upsert（一次读、一次写）；与 `card` 二选一，两者都给时以 `cards` 为准。
+    cards: list[dict] | None = None
+
+
+class ImportRequest(BaseModel):
+    """整表导入：JSON 卡数组 / `{"cards": [...]}` / 每行 `原文<TAB>错写<TAB>释义`。"""
+
+    payload: object | None = None
+    text: str = Field(default="", max_length=MAX_IMPORT_TEXT)
+
+
+class SearchRequest(BaseModel):
+    query: str = Field(default="", max_length=200)
+    tags: list[str] = Field(default_factory=list, max_length=32)
+    kind: str = Field(default="", max_length=32)
+    limit: int = Field(default=0, ge=0, le=lexicon_store.MAX_CARDS)
+
+
+class MatchRequest(BaseModel):
+    """按当前批次字幕做预匹配（给提示词注入 / Agent 看会命中哪些卡）。"""
+
+    texts: list[str] = Field(default_factory=list, max_length=MAX_MATCH_TEXTS)
+    limit: int = Field(default=lexicon_store.MAX_PROMPT_HITS, ge=1, le=lexicon_store.MAX_CARDS)
+
+
+def _is_sensitive(session: Session) -> bool:
+    return session.mode == sensitive_mode.MODE_SENSITIVE
+
+
+def _card_payload(cards: list[lexicon_store.Card]) -> list[dict]:
+    return [card.to_dict() for card in cards]
+
+
+def _export_dir(request: Request) -> Path:
+    """导出默认目录：`{output_dir}/exports`（本机数据目录内，不写用户的临时目录）。"""
+    return Path(getattr(request.app.state.config, "output_dir", OUTPUT_DIR)) / "exports"
+
+
+def _write_export(path: Path, fmt: str, cards: list[lexicon_store.Card]) -> None:
+    """原子写导出文件，并 0600 收权限（词条本身是内容）。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if fmt == "csv":
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        writer.writerow(CSV_COLUMNS)
+        for card in cards:
+            example = card.examples[0] if card.examples else {}
+            writer.writerow(
+                [
+                    card.id,
+                    card.term,
+                    card.reading,
+                    card.romaji,
+                    card.meaning,
+                    card.preferred_zh,
+                    " / ".join(card.wrong_forms),
+                    card.kind,
+                    " / ".join(card.tags),
+                    str(example.get("jp") or ""),
+                    str(example.get("zh") or ""),
+                    card.note,
+                    card.hits,
+                    f"{card.updated_at:.3f}",
+                ]
+            )
+        body = buffer.getvalue()
+    else:
+        body = json.dumps(
+            {
+                "version": lexicon_store.LEXICON_VERSION,
+                "exported_at": round(time.time(), 3),
+                "cards": _card_payload(cards),
+            },
+            ensure_ascii=False,
+            indent=2,
+        ) + "\n"
+    write_text_atomic(path, body)
+    lexicon_store.chmod_private(path)
+
+# --------------------------------------------------------------------------- 读写
+
+
+@router.get("/api/lexicon")
+def get_lexicon(session: Session = Depends(get_session)) -> dict:
+    """全量卡片 + 句首词表（本机 GUI 直读；≤5000 张，不做分页）。
+
+    刻意**不做分页**：执行方案 §2.5 实测 5000 张满字段卡约 2.5MB JSON，本机 sidecar
+    与一次 `structuredClone` 都扛得住；分页反而让「速查」要处理翻页状态。
+    sensitive 模式照常返回全量——本机 GUI 不是泄露面，页面上不给任何联网入口即可。
+    """
+    cards = lexicon_store.load_cards()
+    fillers = lexicon_store.load_fillers()
+    return {
+        "cards": _card_payload(cards),
+        "count": len(cards),
+        "fillers": fillers,
+        "limits": {
+            "max_cards": lexicon_store.MAX_CARDS,
+            "max_prompt_hits": lexicon_store.MAX_PROMPT_HITS,
+            "min_match_len": lexicon_store.MIN_MATCH_LEN,
+        },
+        "sensitive": _is_sensitive(session),
+        "redacted": False,
+    }
+
+
+@router.post("/api/lexicon/cards")
+def save_card(
+    payload: CardsRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """新增 / 更新一张卡（或一批）。`reading` 为空且有 `romaji` 时自动补假名。"""
+    if payload.cards is not None:
+        items = [item for item in payload.cards if isinstance(item, dict)]
+        if not items:
+            raise HTTPException(status_code=422, detail="cards 不能为空")
+        for index, item in enumerate(items, start=1):
+            if not str(item.get("term") or "").strip():
+                raise HTTPException(status_code=422, detail=f"第 {index} 张卡缺少 term")
+        total = lexicon_store.upsert_cards(items)
+        note_actor_activity(
+            request, session, f"导入个人词库（{len(items)} 张）", category="edit"
+        )
+        # 批量写只回张数：前端本来就有这份 JSON，回一团 5000 张卡纯属浪费带宽。
+        return {"ok": True, "count": total, "written": len(items)}
+
+    card_raw = payload.card if isinstance(payload.card, dict) else {}
+    try:
+        card = lexicon_store.upsert_card(card_raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    # 只在日志里记条数，不记词条本身（敏感片源下日志也是外泄面）。
+    log.info("lexicon upsert term_len=%d", len(str(card.get("term") or "")))
+    note_actor_activity(request, session, "收录个人词库 1 张", category="edit")
+    return {"ok": True, "card": card, "count": len(lexicon_store.load_cards())}
+
+
+@router.delete("/api/lexicon/cards/{card_id}")
+def delete_card(
+    card_id: str,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """删一张卡；返回删除后的剩余张数（不存在也算成功，幂等）。"""
+    remaining = lexicon_store.delete_card(card_id)
+    note_actor_activity(request, session, "删除个人词库 1 张", category="edit")
+    return {"ok": True, "deleted": card_id, "count": remaining}
+
+
+@router.post("/api/lexicon/import")
+def import_cards(
+    payload: ImportRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """整表导入（JSON 卡数组 / 纯文本 Tab），返回 `{imported, skipped, count}`。
+
+    纯文本走 `core.lexicon.parse_bulk_text`（Tab 是硬分隔，释义里可以有空格）；
+    JSON 既接受裸数组，也接受 `{"cards": [...]}` 与整份 `lexicon.json`。
+    """
+    raw: object = payload.payload
+    if raw is None and payload.text.strip():
+        raw = payload.text
+    if raw is None:
+        raise HTTPException(status_code=422, detail="payload 与 text 至少给一个")
+    try:
+        result = lexicon_store.import_payload(raw)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    total = len(lexicon_store.load_cards())
+    note_actor_activity(
+        request,
+        session,
+        f"导入个人词库（{result.get('imported', 0)} 张）",
+        category="edit",
+    )
+    return {**result, "count": total}
+
+
+@router.get("/api/lexicon/export")
+def export_cards(
+    request: Request,
+    format: str = "json",  # noqa: A002 - 查询参数名与方案口径一致
+    out: str = "",
+    session: Session = Depends(get_session),
+) -> dict:
+    """导出到**文件**，响应只回「写到哪、几条」。
+
+    `out` 为空时落到 `{output_dir}/exports/lexicon-<时间戳>.<fmt>`。无论哪种模式，
+    正文都不会出现在响应里——这是与 `routes_glossary.py` 的 `list --out` 同一条
+    隔离口径：**读出口只有磁盘，没有 HTTP**。
+    """
+    fmt = str(format or "json").strip().lower()
+    if fmt not in EXPORT_FORMATS:
+        raise HTTPException(status_code=422, detail=f"不支持的导出格式：{format}")
+    cards = lexicon_store.load_cards()
+    if out.strip():
+        target = Path(out).expanduser()
+        if not target.is_absolute():
+            raise HTTPException(status_code=422, detail="out 必须是绝对路径")
+    else:
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        target = _export_dir(request) / f"lexicon-{stamp}.{fmt}"
+    try:
+        _write_export(target, fmt, cards)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"导出失败：{exc}") from exc
+    is_sensitive = _is_sensitive(session)
+    if is_sensitive:
+        # 敏感模式：只记一条审计（导出到 --out 之外的路径也要留痕）。
+        log.info("lexicon_export sensitive=true count=%d format=%s", len(cards), fmt)
+    note_actor_activity(
+        request, session, f"导出个人词库（{len(cards)} 张）", category="export"
+    )
+    return {
+        "path": str(target),
+        "format": fmt,
+        "count": len(cards),
+        "bytes": target.stat().st_size if target.exists() else 0,
+        "sensitive": is_sensitive,
+        "redacted": is_sensitive,
+    }
+
+
+@router.post("/api/lexicon/search")
+def search_cards(payload: SearchRequest, session: Session = Depends(get_session)) -> dict:
+    """人用的搜索：多字段子串、长尾、允许很散（规则全在 `core.lexicon`）。"""
+    result = lexicon_store.search_cards(
+        payload.query,
+        tags=payload.tags,
+        kind=payload.kind,
+        limit=payload.limit,
+    )
+    return {**result, "query": lexicon_store.normalize_query(payload.query)}
+
+
+@router.post("/api/lexicon/match")
+def match_cards(payload: MatchRequest, session: Session = Depends(get_session)) -> dict:
+    """按当前批次字幕预匹配（**只认 `term` 与 `wrong_forms`**）。
+
+    sensitive 模式下额外去掉 `preferred_zh`：它是语义字段，注入侧本来也会被
+    `format_prompt_block(sensitive=True)` 挡掉，这里不再多给一份。
+    """
+    result = lexicon_store.match_cards(payload.texts, limit=payload.limit)
+    is_sensitive = _is_sensitive(session)
+    if is_sensitive:
+        result = {
+            **result,
+            "items": [
+                {key: value for key, value in item.items() if key != "preferred_zh"}
+                for item in result.get("items") or []
+            ],
+            "sensitive": True,
+        }
+        log.info("lexicon_inject blocked_fields=semantic")
+    return result
+
+
+__all__ = ["router", "MAX_MATCH_TEXTS", "EXPORT_FORMATS", "CSV_COLUMNS"]

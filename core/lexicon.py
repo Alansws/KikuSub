@@ -88,14 +88,22 @@ def _target(path: str | Path | None) -> Path:
     return Path(path) if path else default_path()
 
 
-def _chmod_private(path: Path) -> None:
-    """0600 落盘；与 `server/runtime_file.py` 同口径（umask 与既有文件都可能让 0600 落空）。"""
+def chmod_private(path: Path) -> None:
+    """0600 落盘；与 `server/runtime_file.py` 同口径（umask 与既有文件都可能让 0600 落空）。
+
+    公开别名（`_chmod_private` 保留给内部与旧测试）：导出接口写的是**用户数据目录之外**
+    的文件，但同样是词条正文，权限口径必须一致。
+    """
     import os
 
     try:
         os.chmod(path, 0o600)
     except OSError:
         pass
+
+
+#: 兼容旧名（`tests/test_lexicon.py` 与早期实现用过）。
+_chmod_private = chmod_private
 
 
 # --------------------------------------------------------------------------- 归一化
@@ -331,7 +339,7 @@ def _write_payload(path: Path, cards: list[Card], fillers: dict[str, list[str]])
         },
     }
     write_text_atomic(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
-    _chmod_private(path)
+    chmod_private(path)
 
 
 # --------------------------------------------------------------------------- 读
@@ -836,6 +844,7 @@ __all__ = [
     "MAX_PROMPT_HITS",
     "Card",
     "default_path",
+    "chmod_private",
     "normalize_query",
     "normalize_cards",
     "load_cards",
