@@ -766,3 +766,57 @@ def test_local_batch_arbitrate_polish_translate_each_push_single_history_entry(
     assert len(ht1["items"]) == ht1["cursor"] + 1
     assert batch_app.post("/api/cues/undo", headers=AUTH).status_code == 200
     assert batch_app.get("/api/translations", headers=AUTH).json()["items"] == []
+
+
+def test_local_arbitrate_keeps_original_when_model_echoes_romaji(monkeypatch):
+    """模型只回吐罗马音时，批次车道保留原稿，绝不把拉丁串写进字幕。
+
+    2026-12-09 用户报障：核对台里给罗马音线索，模型回
+    `Hola, Kong Na Ji Su Lu No`，采纳后污染 A 版并拖垮下一轮。
+    """
+    calls = {"n": 0}
+
+    def fake_post(url, payload, conf):
+        calls["n"] += 1
+        return 200, _envelope({"text": "Hola, Kong Na Ji Su Lu No", "note": "回吐线索"})
+
+    monkeypatch.setattr(ai_client, "_post", fake_post)
+
+    cfg = ai_client.AiConfig(
+        base_url="http://127.0.0.1:1234/v1", model="qwen3-local", allow_no_key=True
+    )
+    items, warnings, stats = ai_local_batch.run_local_arbitrate(
+        ["ほら、こんなに…するの"],
+        [1],
+        cfg,
+        lang="ja",
+        hint="hola kong na ji su lu no",
+        ensure_context=False,
+    )
+    # 定向重问一次后仍回吐 → 保留原稿，标记未改动。
+    assert calls["n"] == 2
+    assert items[0]["after"] == "ほら、こんなに…するの"
+    assert items[0]["changed"] is False
+    assert "罗马音" in items[0]["note"]
+
+
+def test_local_arbitrate_accepts_japanese_answer_for_romaji_hint(monkeypatch):
+    """正常路径：给了罗马音线索，模型给出日语表记就照常采纳。"""
+
+    def fake_post(url, payload, conf):
+        return 200, _envelope({"text": "ほら、こんなに…するの", "note": "空耳还原"})
+
+    monkeypatch.setattr(ai_client, "_post", fake_post)
+    cfg = ai_client.AiConfig(
+        base_url="http://127.0.0.1:1234/v1", model="qwen3-local", allow_no_key=True
+    )
+    items, _warnings, _stats = ai_local_batch.run_local_arbitrate(
+        [""],
+        [1],
+        cfg,
+        lang="ja",
+        hint="hola kong na ji su lu no",
+        ensure_context=False,
+    )
+    assert items[0]["after"] == "ほら、こんなに…するの"
+    assert items[0]["changed"] is True

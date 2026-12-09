@@ -2411,7 +2411,32 @@ def arbitrate_cue(payload: ArbitrateRequest, request: Request) -> dict:
             on_exchange=trace_hook,
         )
         try:
-            result = ai_arbitrate.parse_result(data)
+            result = ai_arbitrate.parse_result(
+                data,
+                lang=payload.lang,
+                text_a=text_a,
+                text_b=text_b,
+                hint=hint,
+            )
+        except ai_arbitrate.ScriptMismatch:
+            # 模型把读音线索原样交了回来：这是「任务没做对」，不是格式错，
+            # 用定向提示重问一次，别让它以为只是 JSON 写歪了。
+            data = ai_client.chat_json(
+                config,
+                system + ai_arbitrate.STRICT_SCRIPT_HINT,
+                user,
+                retries=1,
+                temperature=0.1,
+                assistant_prefill=prefill,
+                on_exchange=trace_hook,
+            )
+            result = ai_arbitrate.parse_result(
+                data,
+                lang=payload.lang,
+                text_a=text_a,
+                text_b=text_b,
+                hint=hint,
+            )
         except ai_arbitrate.ArbitrationError:
             data = ai_client.chat_json(
                 config,
@@ -2422,7 +2447,13 @@ def arbitrate_cue(payload: ArbitrateRequest, request: Request) -> dict:
                 assistant_prefill=prefill,
                 on_exchange=trace_hook,
             )
-            result = ai_arbitrate.parse_result(data)
+            result = ai_arbitrate.parse_result(
+                data,
+                lang=payload.lang,
+                text_a=text_a,
+                text_b=text_b,
+                hint=hint,
+            )
     except ai_client.AiError as exc:
         # 上游鉴权失败与网络/服务失败分开说，但不回显 Key 或请求体。
         detail = (

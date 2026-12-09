@@ -15,6 +15,7 @@ import { api, type AiConfig } from './api';
 import { alternativeText, currentEngineKey } from './secondOpinion.svelte';
 import {
   MAX_HINT_CHARS,
+  arbitrationLangCode,
   contextFor,
   cueThreadKey,
   hasThreadResult,
@@ -81,11 +82,16 @@ export function arbitrateModelName(cfg: AiConfig | null): string {
     : cfg.model;
 }
 
-/** 当前句的主语种（ja / zh）；注册表没有时按日语处理。 */
+/**
+ * 当前句的主语种（ja / zh）；注册表没有时按日语处理。
+ *
+ * 语种码归一在纯函数 `arbitrationLangCode()`（`lib/arbitration.ts`），这里只负责
+ * 从当前引擎取出注册表里的语种。
+ */
 export function arbitrationLang(): string {
   const key = currentEngineKey();
   const engine = app.config?.engines?.find((item) => item.key === key);
-  return engine?.languages?.[0] || 'ja';
+  return arbitrationLangCode(engine?.languages?.[0]);
 }
 
 export async function loadArbitrationConfig(force = false): Promise<AiConfig | null> {

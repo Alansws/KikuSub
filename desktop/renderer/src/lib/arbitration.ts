@@ -58,6 +58,22 @@ export const MAX_HISTORY_ROUNDS = 6;
 export const MAX_HISTORY_MESSAGE_CHARS = 260;
 export const MAX_HISTORY_CHARS = 400;
 
+/**
+ * 把引擎注册表里的语种（展示名「日语」/ 代码「ja」）归一成单句判定用的语种码。
+ *
+ * 注册表 `languages` 是给人看的中文（`("日语",)`），旧实现直接把它当 `lang` 发给
+ * 服务端，`normalize_lang()` 只认 `ja` 前缀，于是核对台的单句判定一直落到通用模板，
+ * 丢掉了「只输出日语表记」这条最关键的约束（2026-12-09 用户报障）。
+ */
+export function arbitrationLangCode(language: string | undefined): string {
+  const value = String(language ?? '').trim().toLowerCase();
+  if (!value) return 'ja';
+  if (value.startsWith('ja') || value.startsWith('日语')) return 'ja';
+  if (value.startsWith('zh') || value.startsWith('中文') || value.startsWith('汉语')) return 'zh';
+  // 其余语种原样返回：服务端 normalize_lang 会走通用模板，不做错误猜测。
+  return value;
+}
+
 /** 单次判定的来源：首次 / 用户追加追问 / 清空历史后重判 / 自动判定。 */
 export type ArbitrationRequestMode = 'initial' | 'followup' | 'rejudge' | 'auto';
 

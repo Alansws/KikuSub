@@ -14,11 +14,20 @@
 
 模型输出按语言分开提示：日语素材不要被中文校对规则改写，中文素材也不要被
 日语语法（助词/活用）带偏。解析失败只允许上层重问一次，绝不产出半份结果。
+
+**听音线索 = 空耳任务**（2026-12-09 用户报障）：线索多半是拉丁罗马音或中文谐音，
+描述的是**读音**而不是成品文本。旧提示词只说「线索只用来定位发音，不要照抄线索里的
+中文」，既没定义「该转成什么表记」，也没有任何输出闸门，结果模型直接把
+``Hola, Kong Na Ji Su Lu No`` 当答案交出来、用户采纳后污染 A 版，下一轮又因为
+「以已识别版本为骨架」而越发改不动。现在这条车道明确要求：线索 → 日语表记，
+并用 ``core/romaji_kana`` 给出确定性候选、用 ``parse_result`` 的文字系统闸门兜底。
 """
 
 from __future__ import annotations
 
 import re
+
+from .romaji_kana import candidate_line, is_latin_hint
 
 MAX_CONTEXT_CUES = 3
 MAX_TEXT_CHARS = 300
@@ -47,11 +56,17 @@ class ArbitrationError(ValueError):
 
 
 def normalize_lang(lang: str) -> str:
-    """把引擎语种收成提示词分支；未知语种走通用模板。"""
+    """把引擎语种收成提示词分支；未知语种走通用模板。
+
+    只按 ``ja`` / ``zh`` 前缀判断是不够的：引擎注册表把语种写成展示名
+    （``languages=("日语",)``），前端曾把这个展示名原样当 ``lang`` 发过来，于是
+    核对台的单句判定一直落到通用模板（`/no_think` 语种约束全丢）。这里同时认
+    中日文明写；``generic`` 只留给真正未知的语种。
+    """
     value = str(lang or "").strip().lower()
-    if value.startswith("ja"):
+    if value.startswith("ja") or value.startswith("日语"):
         return "ja"
-    if value.startswith("zh"):
+    if value.startswith("zh") or value.startswith("中文") or value.startswith("汉语"):
         return "zh"
     return "generic"
 
@@ -171,9 +186,22 @@ def _materials_mode(text_a: str, text_b: str) -> str:
 
 
 def _system_prompt(
-    lang: str, *, mode: str, has_hint: bool, has_history: bool
+    lang: str,
+    *,
+    mode: str,
+    has_hint: bool,
+    has_history: bool,
+    hint_is_soundalike: bool = False,
+    candidate: str = "",
+    ab_is_foreign: bool = False,
 ) -> str:
-    """按语种与材料组合组织 system prompt；输出契约始终是同一份 JSON。"""
+    """按语种与材料组合组织 system prompt；输出契约始终是同一份 JSON。
+
+    ``hint_is_soundalike`` 表示线索是「读音」（罗马音 / 空耳 / 中文谐音），
+    ``ab_is_foreign`` 表示 A/B 本身已经不是日语表记（多半是上一轮被拉丁串污染）。
+    这两种情况都要放开「只许在原文本上小改」的约束——否则「ほら、こんなに…」相对
+    一个拉丁串就是「整句重写」，模型会被自己的规则拦住，只能继续输出拉丁串。
+    """
     if lang == "ja":
         base = (
             "你是日语字幕校对员。用户正在核对一段日语音频，ASR 引擎没有完整听清，"
@@ -184,6 +212,10 @@ def _system_prompt(
 - 不要因为某一版更通顺就选它，以日语口语的实际发音和上下文为准；
 - 不要按中文语序重写，也不要翻译成中文。"""
         target = "日语"
+        script_rule = (
+            "- 输出必须是日语表记（平假名 / 片假名 / 汉字混写）；"
+            "**严禁**输出罗马音、拉丁字母或英文，**严禁**输出中文。"
+        )
     elif lang == "zh":
         base = (
             "你是中文字幕校对员。用户正在核对一段中文音频，ASR 引擎没有完整听清，"
@@ -194,6 +226,7 @@ def _system_prompt(
 - 不要按日语语法或日语语序改中文，也不要把口语改写成书面语；
 - 以中文口语的实际发音和上下文为准。"""
         target = "中文"
+        script_rule = "- 输出必须是简体中文；不要输出拼音、拉丁字母或日语假名。"
     else:
         base = (
             "你是字幕校对员。用户正在核对一段音频，ASR 引擎没有完整听清，"
@@ -203,6 +236,7 @@ def _system_prompt(
 - ASR 常见错误是同音词、断词、口语省略和发音相近的词；
 - 以实际发音和上下文为准，不要为了通顺补写没有依据的内容。"""
         target = "与材料相同语言"
+        script_rule = "- 输出的表记必须与前后文一致；不要把读音线索原样当作字幕文本。"
 
     mode_line = {
         "dual": "两个 ASR 引擎给出了 A 和 B 两个不一致的版本。",
@@ -222,23 +256,48 @@ def _system_prompt(
             "不得凭前文惯性编造 A/B 均未出现的句子。"
         )
     )
+    # A/B 已经是拉丁串等非日语表记时，这条「只许择一写法」的护栏会反过来锁死正确行为：
+    # 正确还原相对污染文本必然是整句重写。此时让位给「线索优先」。
+    if ab_is_foreign:
+        dual_same_sound_guard = (
+            "A/B 里出现的是罗马音或拉丁串，不是可用的日语表记；"
+            "此时以听音线索为准整句还原成日语，不受「只许择一写法」限制。"
+        )
+
     mode_guard = {
         "dual": f"两版各有对错时可以合并成一句最自然的{{target}}；{dual_same_sound_guard}",
         "same": "两版一致时优先保留原文；只有上下文或线索明确指向另一句时才改。",
-        "single": "以已识别到的一版为骨架，只改有明显发音依据的错误，不要整句重写成无关内容。",
+        "single": (
+            "以已识别到的一版为骨架，只改有明显发音依据的错误，不要整句重写成无关内容。"
+            if not ab_is_foreign
+            else "已识别到的一版不是日语表记（罗马音 / 拉丁串），"
+            "不要以它为骨架；请根据听音线索与上下文整句还原成日语。"
+        ),
         "blind": "线索与上下文不足时，给出最可能的还原，并在 note 里写明不确定。",
     }[mode].format(target=target)
 
     guidance: list[str] = []
-    if has_hint:
+    if has_hint and hint_is_soundalike:
+        # 这是「空耳 → 日语表记」这条任务的定义，缺了它模型只会把线索复述一遍。
         guidance.append(
-            "用户提供了听音线索（可能是中文音译、罗马音、空耳或不完整描述）；"
-            "线索只用来定位发音，不是最终文本，不要照抄线索里的中文。"
+            "用户给的是**读音线索**（听音线索：罗马音 / 空耳 / 中文谐音），不是成品字幕文本。"
+            "你的任务是把这个读音还原成最可能的日语表记，再结合前后文与 A/B 校正；"
+            "线索里的拉丁字母和中文只是发音提示，绝不能出现在输出里。"
+        )
+    elif has_hint:
+        guidance.append(
+            "用户提供了听音线索（可能是描述、补字或对上一轮的纠正）；"
+            "线索用来定位发音与用词，不是最终文本，不要照抄线索里的原话。"
+        )
+    if candidate:
+        guidance.append(
+            f"按罗马音机械切出的参考假名是「{candidate}」：它只保证读音对得上，"
+            "断词、汉字和助词都可能是错的，请结合上下文改写为正确的日语。"
         )
     if has_history:
         guidance.append(
-            "这是多轮追问：结合之前的问答，保留已经确认的信息，不要重复提问，"
-            "也不要忽略用户最新的补充。"
+            "这是多轮追问：之前的「AI」回复是前几轮你自己给出的**未确认草稿**，"
+            "不是用户认可的事实；若本轮线索或上下文与之冲突，以本轮材料为准。"
         )
     if mode != "blind":
         guidance.append("有前后文时，保持人物称呼、口吻与话题连贯。")
@@ -251,6 +310,7 @@ def _system_prompt(
 {rules}
 {mode_guard}
 {guidance_text}
+{script_rule}
 - 文本可能很短（一个词或一句口头禅）；不要为了通顺补写没有依据的内容。
 - 只输出这一句的{target}文本：不要时间码、不要解释、不要翻译、不要补句号、不要输出前后文。
 严格输出 JSON，不要 markdown 代码块：{{"text": "...", "note": "不超过 40 字的判断理由"}}"""
@@ -263,6 +323,42 @@ def _user_prefix(mode: str) -> str:
         "single": "以下是同一句音频目前唯一识别到的文本与它的上下文。请按系统要求补全或纠错这一句。",
         "blind": "两个引擎都没有识别到这一句的文本。请根据上下文与听音线索，只还原这一句。",
     }[mode]
+
+
+#: 罗马音 / 拉丁串里「明显不像日语表记」的证据：连续 3 个拉丁字母。
+_FOREIGN_RUN_RE = re.compile(r"[A-Za-z]{3,}")
+
+
+def looks_like_romaji(text: str) -> bool:
+    """这段文本是罗马音 / 拉丁串而不是日语表记（用来识别被污染的 A/B）。"""
+    value = str(text or "")
+    if not value.strip():
+        return False
+    if not _FOREIGN_RUN_RE.search(value):
+        return False
+    kana = len(re.findall(r"[\u3040-\u30ff]", value))
+    return kana == 0
+
+
+def expects_japanese_script(*, lang: str, hint: str) -> bool:
+    """这次判定是否应该要求「输出必须是日语表记」。
+
+    **只看用户给了什么线索，不看 A/B 长什么样。** 两个理由：
+
+    - 日语片里整句是英文的场景真实存在（OP 歌词、主角喊「OK」「STOP」、外来语标题卡），
+      按「A/B 是拉丁字母」开闸门会把这些正常台词一并判失败；
+    - 「A/B 被拉丁串污染」这件事本身已经由提示词侧处理（``ab_is_foreign`` 放开
+      「整句重写」的限制），不需要在结果侧再猜一次。
+
+    真正的判据是**任务形态**：用户给的是读音线索（罗马音 / 空耳 / 中文谐音）时，
+    任务就是「读音 → 日语表记」，此时输出拉丁字母一定是没做对。
+    """
+    if normalize_lang(lang) != "ja":
+        return False
+    clue = _clean_text(hint)
+    if not clue:
+        return False
+    return is_latin_hint(clue) or bool(re.search(r"[\u4e00-\u9fff]", clue))
 
 
 def build_prompt(
@@ -281,6 +377,9 @@ def build_prompt(
     ``no_think=True`` 会在 user 末尾追加 Qwen3 的 ``/no_think`` 软开关。本地
     Qwen 推理模型（如 LM Studio 里的 Qwen3.8）默认只把推理写进
     ``reasoning_content``、content 为空；关掉思考后才会稳定输出最终 JSON。
+
+    听音线索若是读音（罗马音 / 空耳 / 中文谐音），会额外带上一段确定性假名候选，
+    把「开放生成」压成「受限改写」；候选不可靠时宁可不给。
     """
     code = normalize_lang(lang)
     a = _clean_text(text_a)[:MAX_TEXT_CHARS]
@@ -292,9 +391,19 @@ def build_prompt(
     has_context = bool(before_texts or after_texts)
     messages = _clean_history(history)
 
+    # 空耳任务只在日语车道启用：中文素材的读音线索不是这条链路要解决的问题，
+    # 硬加一条「必须输出假名」的规则会反伤中文稿。
+    hint_is_soundalike = bool(clue) and code == "ja" and (
+        is_latin_hint(clue) or bool(re.search(r"[\u4e00-\u9fff]", clue))
+    )
+    candidate = candidate_line(clue) if (clue and code == "ja") else ""
+    if candidate and candidate in (a, b):
+        candidate = ""  # 候选等于 A/B 时没有信息量，只会挤占预算
+    ab_is_foreign = code == "ja" and (looks_like_romaji(a) or looks_like_romaji(b))
+
     # 先扣掉当前材料与标题开销，再把剩余预算分给追问记录和上下文：有上下文时
     # 历史最多拿一半，剩下给前后文；没有上下文时历史可拿满，避免多轮对话被截空。
-    fixed = len(a) + len(b) + len(clue)
+    fixed = len(a) + len(b) + len(clue) + len(candidate)
     available = max(0, MAX_USER_CHARS - fixed - 140)
     history_budget = min(MAX_HISTORY_CHARS, available // 2 if has_context else available)
     messages = _fit_history(messages, history_budget)
@@ -319,10 +428,16 @@ def build_prompt(
         lines = ["【之前的追问（越靠后越新）】"]
         for item in messages:
             label = "用户：" if item["role"] == "user" else "AI："
-            lines.append(label + item["text"])
+            prefix = "AI（未确认草稿）：" if item["role"] == "assistant" else label
+            lines.append(prefix + item["text"])
         sections.append("\n".join(lines))
     if clue:
-        sections.append("【听音线索（用户最新补充）】\n" + clue)
+        hint_title = "【听音线索（用户最新补充）】" if not hint_is_soundalike else "【听音线索（用户最新补充的读音）】"
+        sections.append(hint_title + "\n" + clue)
+    if candidate:
+        sections.append(
+            "【按罗马音机械切出的假名候选（仅供参考，断词与汉字可能错）】\n" + candidate
+        )
     if after_texts:
         sections.append("【后文】\n" + "\n".join(after_texts))
 
@@ -334,6 +449,9 @@ def build_prompt(
         mode=mode,
         has_hint=bool(clue),
         has_history=bool(messages),
+        hint_is_soundalike=hint_is_soundalike,
+        candidate=candidate,
+        ab_is_foreign=ab_is_foreign,
     )
     return system, user
 
@@ -344,9 +462,42 @@ STRICT_HINT = (
     "text 不能为空，不能含时间码，不能输出解释或 markdown 代码块。"
 )
 
+#: 输出是罗马音 / 拉丁串时的定向重问（与格式问题分开，避免模型以为只是格式错）。
+STRICT_SCRIPT_HINT = (
+    "\n\n上一次输出是罗马音或拉丁字母，不是日语表记。"
+    "请把读音还原成正确的日语（平假名 / 片假名 / 汉字混写）后重新输出同一个 JSON："
+    '{"text": "日语表记的句子", "note": "不超过 40 字的理由"}；'
+    "text 里不许出现任何拉丁字母，也不许照抄线索原文。"
+)
 
-def parse_result(data: object) -> dict:
-    """校验模型结果，返回 ``{"text": ..., "note": ...}``。"""
+
+class ScriptMismatch(ArbitrationError):
+    """模型把读音线索原样交了回来（罗马音 / 拉丁串），不是可用字幕。
+
+    单独成类是为了让上层选「定向重问」（``STRICT_SCRIPT_HINT``）而不是通用格式重问，
+    也便于批次车道把它降级成「保留原稿」而不是整批失败。
+    """
+
+
+def parse_result(
+    data: object,
+    *,
+    lang: str = "",
+    text_a: str = "",
+    text_b: str = "",
+    hint: str = "",
+) -> dict:
+    """校验模型结果，返回 ``{"text": ..., "note": ...}``。
+
+    传入 ``text_a`` / ``text_b`` / ``hint`` 时多一道文字系统闸门（见
+    :func:`expects_japanese_script`）：模型把读音线索原样交回来时判失败，交给上层
+    定向重问。这是「空耳 → 日语」链路的最后一道防线——没有它，
+    ``Hola, Kong Na Ji Su Lu No`` 会被当成合法结果写进字幕，采纳后污染 A 版，
+    下一轮再也改不动（2026-12-09 用户报障）。
+
+    闸门只在「用户给了读音线索」或「A/B 已被拉丁串污染」时生效：日语片里整句是
+    英文的正常场景（OP 歌词、喊 OK）仍然放行。
+    """
     if not isinstance(data, dict):
         raise ArbitrationError("模型应返回一个 JSON 对象")
     raw_text = data.get("text")
@@ -359,6 +510,8 @@ def parse_result(data: object) -> dict:
         raise ArbitrationError("模型返回的文本太长")
     if _ARROW_RE.search(text) or _SRT_TIME_RE.search(text):
         raise ArbitrationError("模型返回的文本里带了时间码")
+    if looks_like_romaji(text) and expects_japanese_script(lang=lang, hint=hint):
+        raise ScriptMismatch("模型返回的是罗马音 / 拉丁字母，不是日语表记")
 
     note = _clean_text(data.get("note"))
     if len(note) > MAX_NOTE_CHARS:
