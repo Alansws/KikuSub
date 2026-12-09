@@ -206,7 +206,9 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     # TTS 的引擎是懒加载的：这里只建管理器，不 import torch、不占显存。
     app.state.tts = TTSManager(config.output_dir, model_dir=config.tts_model_dir)
     app.state.jobs = JobManager(
-        config.output_dir, on_heavy_job=app.state.tts.release
+        config.output_dir,
+        on_heavy_job=app.state.tts.release,
+        settings_path=config.settings_path,
     )
 
     # 渲染进程可能以 file:// 或 vite dev server 为 origin 发请求；真正的门是 token，

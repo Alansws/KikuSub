@@ -13,6 +13,7 @@ M1 只做「提案 → 双栏 diff → 应用」这一层，**不调用任何模
 
 from __future__ import annotations
 
+import logging
 import asyncio
 import threading
 import time
@@ -40,6 +41,7 @@ from core import chapters as chapter_store
 from core.dual_scope import format_clock
 from core import evidence_frames
 from core import glossary as glossary_store
+from core import lexicon as lexicon_store
 from core import handoff as handoff_store
 from core.i18n import merge_translation_texts
 from core import prompts as prompt_store
@@ -57,6 +59,8 @@ from .security import require_token
 from .sessions import Session, TranslationTrack
 
 router = APIRouter(tags=["ai"], dependencies=[Depends(require_token)])
+
+log = logging.getLogger("kikusub.server.ai")
 
 
 class SaveProposalRequest(BaseModel):
@@ -269,6 +273,48 @@ def _output_dir(request: Request) -> Path:
 
 def _ai_settings(request: Request) -> dict:
     return settings_store.load_settings(settings_path(request))
+
+
+def _lexicon_block(texts: list[str], *, settings: dict, session: Session) -> str:
+    """本批次命中 → 个人词库提示词块（**只有开关为 `polish` 时**才产出）。
+
+    三件事都在这里收口，别的调用点只拿字符串：
+
+    1. **按需注入**：先 `match_cards()` 只匹配 `term` / `wrong_forms`（上限 30 条），
+       没命中就返回空串——绝不把 5000 张卡塞进提示词（撑爆上下文 + 串题材）；
+    2. **sensitive 只发听写信息**：`format_prompt_block(sensitive=True)` 只输出
+       「错写 → 正确写法」，`meaning` / `preferred_zh` / `examples` 一律不出
+       （后者等于把台词内容发出去）；同时记一条 `lexicon_inject blocked_fields=semantic`
+       便于事后审计；
+    3. **与 glossary 的块分开命名**：标题是「个人词库（仅供参考）」，不是
+       「专名词表（必须严格统一）」。混在一起模型会把提示当法条执行。
+    """
+    if str(settings.get("lexicon_inject") or "off") == "off":
+        return ""
+    if not texts:
+        return ""
+    hits = lexicon_store.match_cards(texts).get("items") or []
+    if not hits:
+        return ""
+    # `match_cards` 只回摘要（id / term / matched / count），块需要完整卡片：
+    # 按 id 取回本批次命中的那几张，避免再算一次匹配。
+    wanted = {str(item.get("id") or "") for item in hits}
+    cards = {card.id: card for card in lexicon_store.load_cards()}
+    full = [
+        {"card": cards[str(item.get("id"))].to_dict(), "count": item.get("count")}
+        for item in hits
+        if str(item.get("id") or "") in cards
+    ]
+    if not full:
+        return ""
+    sensitive = session.mode == sensitive_mode.MODE_SENSITIVE
+    block = lexicon_store.format_prompt_block(full, sensitive=sensitive)
+    log.info(
+        "lexicon_inject count=%d sensitive=%s",
+        len(full),
+        sensitive,
+    )
+    return block
 
 
 def _arbitrate_target(settings: dict) -> tuple[str, str, bool]:
@@ -2712,6 +2758,17 @@ def get_manual_prompt(
         session.media_path,
     )
     glossary_block = glossary_store.format_prompt_block(glossary_entries, kind=kind)
+    # 个人词库：只按**当前批次命中**注入，且只有 `lexicon_inject=polish` 时才有内容。
+    # 翻译请求（kind=translate）不注入——那是执行方案 §2.6 D-3 的硬边界。
+    lexicon_block = (
+        _lexicon_block(
+            [str(cue.text or "") for cue in cues[start - 1 : end]],
+            settings=_ai_settings(request),
+            session=session,
+        )
+        if kind == "polish"
+        else ""
+    )
 
     # 补译批次（2026-11-25）：只复制「待译」的 N 条，而不是整段。
     # 序号用全片条号，回填才能按条号落位；模板仍然用用户当前选中的那一个。
@@ -2812,6 +2869,8 @@ def get_manual_prompt(
             template = {"id": "builtin-polish", "name": "内置润色提示词", "category": category}
         if glossary_block:
             prompt = prompt.rstrip() + "\n\n" + glossary_block
+        if lexicon_block:
+            prompt = prompt.rstrip() + "\n\n" + lexicon_block
         return {
             "prompt": prompt,
             "count": end - start + 1,
@@ -2819,6 +2878,7 @@ def get_manual_prompt(
             "lang": "",
             "chars": len(prompt),
             "glossary_count": len(glossary_entries),
+            "lexicon_count": lexicon_block.count("\n- ") if lexicon_block else 0,
             "mode": mode,
             "from": start,
             "to": end,

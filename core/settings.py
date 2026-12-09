@@ -16,6 +16,10 @@
   每个新章节都会叫同一个名字。
 - `chapter_auto_renumber`：插删章节时是否自动按时间顺序重排模板编号（默认 `True`；
   仅重排命中模板的自动名章节，用户自定义名称永不动）。
+- `lexicon_inject`：个人词库要不要注入**锁轴润色**的提示词。只有两档
+  （`off` / `polish`，默认 `off`）：翻译最怕串题材，而润色只需要「错写 → 正确写法」
+  这一条信息，污染面小得多。将来要开 `all` 必须同时改 `core/ai_translate.py`
+  并补单测——那是一个独立的改动，不要顺手加（执行方案 §2.6 D-3）。
 """
 
 from __future__ import annotations
@@ -40,6 +44,10 @@ CONTEXT_RANGE = (0, 30)
 # 本地 LM Studio 的上下文档位；默认 2048，省内存且对单句判定足够。
 LOCAL_CONTEXT_CHOICES = (2048, 4096, 8192)
 DEFAULT_LOCAL_CONTEXT = 2048
+
+#: 个人词库注入档位：只允许两档，`polish` = 只在锁轴润色 / 重排润色时注入。
+LEXICON_INJECT_CHOICES = ("off", "polish")
+DEFAULT_LEXICON_INJECT = "off"
 
 DEFAULTS: dict = {
     "enabled_engines": list(engines.DEFAULT_ENABLED),
@@ -67,6 +75,10 @@ DEFAULTS: dict = {
     "ai_local_context": DEFAULT_LOCAL_CONTEXT,
     # 两版不一致时自动触发一次单句判定；默认关闭，避免无形消耗额度。
     "ai_auto_arbitrate": False,
+    # ---- 个人词库 ----
+    # 只注入「本批次命中」的那几条，且只有两档。默认关：个人库是提示不是法条，
+    # 没人主动开就不该出现在任何提示词里。
+    "lexicon_inject": DEFAULT_LEXICON_INJECT,
 }
 
 def _normalize(raw: dict | None) -> dict:
@@ -113,6 +125,9 @@ def _normalize(raw: dict | None) -> dict:
     auto_arbitrate = raw.get("ai_auto_arbitrate")
     if isinstance(auto_arbitrate, bool):
         data["ai_auto_arbitrate"] = auto_arbitrate
+    inject = raw.get("lexicon_inject")
+    if isinstance(inject, str) and inject.strip().lower() in LEXICON_INJECT_CHOICES:
+        data["lexicon_inject"] = inject.strip().lower()
     for key, low, high in (
         ("ai_max_chunk_cues", *CHUNK_RANGE),
         ("ai_translate_chunk_cues", *CHUNK_RANGE),
@@ -221,6 +236,7 @@ def save_settings(patch: dict, path: Path | None = None) -> dict:
         "ai_arbitrate_model",
         "ai_local_context",
         "ai_auto_arbitrate",
+        "lexicon_inject",
     ):
         if key in patch:
             merged[key] = patch[key]

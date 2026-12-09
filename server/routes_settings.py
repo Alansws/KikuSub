@@ -66,6 +66,8 @@ class SettingsPatch(BaseModel):
     chapter_name_template: str | None = None
     # 插删章节时是否自动按时间顺序重排模板编号。
     chapter_auto_renumber: bool | None = None
+    # 个人词库注入档位（off / polish）：只注入本批次命中的那几条，默认 off。
+    lexicon_inject: str | None = None
 
 
 class ClientLog(BaseModel):
@@ -226,6 +228,13 @@ def patch_settings(payload: SettingsPatch, request: Request) -> dict:
         patch["chapter_name_template"] = payload.chapter_name_template
     if payload.chapter_auto_renumber is not None:
         patch["chapter_auto_renumber"] = payload.chapter_auto_renumber
+    if payload.lexicon_inject is not None:
+        if payload.lexicon_inject not in settings_store.LEXICON_INJECT_CHOICES:
+            raise HTTPException(
+                status_code=422,
+                detail="lexicon_inject 只支持 off / polish（翻译注入是独立改动，本次不做）",
+            )
+        patch["lexicon_inject"] = payload.lexicon_inject
     if not patch:
         raise HTTPException(status_code=422, detail="没有需要更新的字段")
 
