@@ -8,7 +8,6 @@
   let {
     variant = 'secondary',
     destructiveSolid = false,
-    toolbarEmph = false,
     size = 'md',
     icon = false,
     active = false,
@@ -27,8 +26,6 @@
   }: {
     variant?: Variant;
     destructiveSolid?: boolean;
-    /** `variant="toolbar"` 的强调态（更深一档的文字色 + 500 字重）。 */
-    toolbarEmph?: boolean;
     size?: Size;
     icon?: boolean;
     active?: boolean;
@@ -53,7 +50,6 @@
   class:ui-btn-icon={icon}
   class:ui-btn-active={active}
   class:ui-btn-destructive-solid={variant === 'destructive' && destructiveSolid}
-  class:ui-btn-toolbar-emph={variant === 'toolbar' && toolbarEmph}
   {disabled}
   {title}
   aria-label={ariaLabel}
@@ -178,7 +174,10 @@
      这是顶栏三个高频动作（清理标点 / 锁轴润色 / 导出）与 `⋯` 的统一皮肤——
      旧代码在 Toolbar.svelte 里用 `.top-act` 私写了一套，和全站其它次级按钮
      长得不一样（G6）。
-     `toolbar-emph` 是强调态：文字更深一档，用来标出「这一屏最重要的动作」。 */
+
+     2026-12-10：删掉 `toolbar-emph` 强调态。它当年只给「导出」用（文字更深一档 +
+     550 字重），真机上「清理标点 / 锁轴润色 / 导出」三连里只有「导出」加粗发白，
+     看着像误激活态。三枚按钮现在字重、文字色、Hover 表现完全一致。 */
   .ui-btn-toolbar {
     height: 26px;
     padding: 0 var(--sp-2);
@@ -192,10 +191,6 @@
   .ui-btn-toolbar:hover:not(:disabled) {
     background: var(--fill);
     color: var(--ink);
-  }
-  .ui-btn-toolbar.ui-btn-toolbar-emph {
-    color: var(--ink);
-    font-weight: 550;
   }
   .ui-btn-toolbar.ui-btn-active {
     background: var(--accent-soft);
