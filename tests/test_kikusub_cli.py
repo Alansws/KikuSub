@@ -2248,3 +2248,496 @@ def test_transcribe_param_overrides(server, tmp_path: Path, capsys):
 
 
 
+
+
+# ---------------------------------------------------------------------------
+# 句首语气词清理（`clean-fillers`）与词表（`fillers`）：2026-12-09
+# ---------------------------------------------------------------------------
+
+
+def _filler_hits() -> list[dict]:
+    return [
+        {
+            "index": 4,
+            "before": "あー、そうそうそうそうそう",
+            "after": "そうそうそうそうそう",
+            "removed": ["あー"],
+        },
+        {
+            "index": 6,
+            "before": "あー、ダメダメ",
+            "after": "ダメダメ",
+            "removed": ["あー"],
+        },
+        {
+            "index": 7,
+            "before": "あー、ちょっと我慢して…",
+            "after": "ちょっと我慢して…",
+            "removed": ["あー"],
+        },
+    ]
+
+
+def _filler_response(**overrides) -> dict:
+    base = {
+        "applied": False,
+        "dry_run": True,
+        "tier": "safe",
+        "range": {"from": 1, "to": 291},
+        "total_in_scope": 291,
+        "count": 291,
+        "changed": [4, 6, 7],
+        "applied_indices": [],
+        "removed": 3,
+        "label": "",
+        "can_undo": True,
+        "undo_label": "导入字幕",
+        "words": {"extra": 1, "muted": 1},
+        "scope": None,
+        "hits": _filler_hits(),
+        "samples": [
+            {
+                "index": item["index"] + 1,
+                "before": item["before"],
+                "after": item["after"],
+                "removed": item["removed"],
+            }
+            for item in _filler_hits()
+        ],
+        "sensitive": False,
+        "redacted": False,
+    }
+    base.update(overrides)
+    return base
+
+
+def test_clean_fillers_preview_is_default_and_forwards_tier(server, tmp_path, capsys):
+    calls: list[dict] = []
+
+    def clean(headers, body):
+        _assert_auth(headers)
+        calls.append(body)
+        return 200, _filler_response()
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("POST", "/api/cues/clean-fillers"): clean,
+    }
+    rt = _runtime(tmp_path, server)
+
+    assert kikusub.main(["clean-fillers", "--json", "--runtime", str(rt)]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    # 未传 --apply = 预览；`indices` 不传 = 全量（不塞这个字段，别让后端以为「一条都不选」）
+    assert calls[0]["dry_run"] is True
+    assert calls[0]["tier"] == "safe"
+    assert "indices" not in calls[0]
+    assert payload["dry_run"] is True
+    assert payload["hit_count"] == 3
+    assert payload["removed_count"] == 3
+    assert payload["hits"][0]["removed"] == ["あー"]
+    assert payload["redacted"] is False
+    assert payload["mode"] == "standard"
+
+    # --tier all 原样透传
+    assert kikusub.main(["clean-fillers", "--tier", "all", "--json", "--runtime", str(rt)]) == 0
+    capsys.readouterr()
+    assert calls[1]["tier"] == "all"
+
+    # --apply 才写回
+    assert kikusub.main(["clean-fillers", "--apply", "--json", "--runtime", str(rt)]) == 0
+    capsys.readouterr()
+    assert calls[2]["dry_run"] is False
+
+
+def test_clean_fillers_indices_are_one_based_in_cli(server, tmp_path, capsys):
+    """CLI 的条号是 1 基（用户看到的那一列），接口收 0 基下标。"""
+    seen: list[dict] = []
+
+    def clean(headers, body):
+        _assert_auth(headers)
+        seen.append(body)
+        return 200, _filler_response(applied=True, dry_run=False, applied_indices=[11, 39, 40, 41])
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("POST", "/api/cues/clean-fillers"): clean,
+    }
+    rt = _runtime(tmp_path, server)
+    assert (
+        kikusub.main(
+            ["clean-fillers", "--indices", "12,40-44", "--apply", "--json", "--runtime", str(rt)]
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    # 12 → 11；40-44 含端点 → 39,40,41,42,43
+    assert seen[0]["indices"] == [11, 39, 40, 41, 42, 43]
+    assert seen[0]["dry_run"] is False
+    # 回给人看的还是 1 基
+    assert payload["requested_indices"] == [12, 40, 41, 42, 43, 44]
+
+
+def test_clean_fillers_dry_run_and_apply_are_mutually_exclusive(server, tmp_path, capsys):
+    _Handler.routes = {("GET", "/api/health"): lambda h, b: (200, {"ok": True})}
+    rt = _runtime(tmp_path, server)
+    rc = kikusub.main(
+        ["clean-fillers", "--dry-run", "--apply", "--runtime", str(rt)]
+    )
+    assert rc != 0
+    assert "--dry-run 与 --apply" in capsys.readouterr().err
+
+
+def test_clean_fillers_bad_indices_are_rejected_locally(server, tmp_path, capsys):
+    """条号写错就本地拒掉，不发请求（少一次把整片清错的机会）。"""
+    called: list[str] = []
+
+    def clean(headers, body):
+        called.append("hit")
+        return 200, _filler_response()
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("POST", "/api/cues/clean-fillers"): clean,
+    }
+    rt = _runtime(tmp_path, server)
+    rc = kikusub.main(["clean-fillers", "--indices", "0", "--runtime", str(rt)])
+    assert rc != 0
+    assert "条号必须 >= 1" in capsys.readouterr().err
+    assert called == []
+
+
+def test_clean_fillers_sensitive_only_returns_counts(server, tmp_path, capsys):
+    """sensitive 模式：JSON 里连 hits / samples 都不给，只留结构与统计。"""
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "sensitive", "sensitive": True}),
+        ("POST", "/api/cues/clean-fillers"): lambda h, b: (
+            200,
+            _filler_response(
+                sensitive=True,
+                redacted=True,
+                hits=[{"index": 4, "removed_count": 1}],
+                samples=[],
+            ),
+        ),
+    }
+    rt = _runtime(tmp_path, server)
+    assert kikusub.main(["clean-fillers", "--json", "--runtime", str(rt)]) == 0
+    out = capsys.readouterr().out
+    payload = json.loads(out)
+    assert payload["redacted"] is True
+    assert payload["mode"] == "sensitive"
+    assert payload["hit_count"] == 3
+    assert "hits" not in payload and "samples" not in payload
+    for forbidden in ("あー", "ダメダメ", "そうそう", "気持ちいい"):
+        assert forbidden not in out
+
+    # 人眼路径也不能回显正文
+    assert kikusub.main(["clean-fillers", "--runtime", str(rt)]) == 0
+    cap = capsys.readouterr().out
+    assert "敏感隔离" in cap
+    for forbidden in ("あー", "ダメダメ", "そうそう"):
+        assert forbidden not in cap
+
+
+def test_fillers_list_standard_shows_words(server, tmp_path, capsys):
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("GET", "/api/fillers"): lambda h, b: (
+            200,
+            {
+                "extra": ["うぅ"],
+                "muted": ["あー"],
+                "extra_count": 1,
+                "muted_count": 1,
+                "builtin": {"safe_count": 32, "sensitive_count": 12},
+                "redacted": False,
+            },
+        ),
+    }
+    rt = _runtime(tmp_path, server)
+    assert kikusub.main(["fillers", "list", "--json", "--runtime", str(rt)]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["extra"] == ["うぅ"]
+    assert payload["muted"] == ["あー"]
+    assert payload["builtin"]["safe_count"] == 32
+    assert payload["redacted"] is False
+
+    assert kikusub.main(["fillers", "list", "--runtime", str(rt)]) == 0
+    out = capsys.readouterr().out
+    assert "自加 1 条" in out and "别删 1 条" in out
+    assert "うぅ" in out and "あー" in out
+
+
+def test_fillers_list_sensitive_hides_words(server, tmp_path, capsys):
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "sensitive", "sensitive": True}),
+        ("GET", "/api/fillers"): lambda h, b: (
+            200,
+            {
+                "extra": [],
+                "muted": [],
+                "extra_count": 2,
+                "muted_count": 3,
+                "builtin": {"safe_count": 32, "sensitive_count": 12},
+                "redacted": True,
+            },
+        ),
+    }
+    rt = _runtime(tmp_path, server)
+    assert kikusub.main(["fillers", "list", "--json", "--runtime", str(rt)]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["extra"] == [] and payload["muted"] == []
+    assert payload["extra_count"] == 2 and payload["muted_count"] == 3
+    assert payload["mode"] == "sensitive"
+
+    assert kikusub.main(["fillers", "list", "--runtime", str(rt)]) == 0
+    out = capsys.readouterr().out
+    assert "敏感脱敏" in out
+    assert "自加 2 条" in out and "别删 3 条" in out
+
+
+def test_fillers_add_has_no_tier_and_joins_safe_list(server, tmp_path, capsys):
+    """`add` 没有 `--tier`：新加的词一律进 `extra`（= 安全档）。"""
+    saved: list[dict] = []
+
+    def post_fillers(headers, body):
+        _assert_auth(headers)
+        saved.append(body)
+        return 200, {
+            "extra": list(body.get("extra") or []),
+            "muted": list(body.get("muted") or []),
+            "extra_count": len(body.get("extra") or []),
+            "muted_count": len(body.get("muted") or []),
+            "builtin": {"safe_count": 32, "sensitive_count": 12},
+            "redacted": False,
+        }
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("GET", "/api/fillers"): lambda h, b: (
+            200,
+            {
+                "extra": ["うぅ"],
+                "muted": [],
+                "extra_count": 1,
+                "muted_count": 0,
+                "builtin": {"safe_count": 32, "sensitive_count": 12},
+                "redacted": False,
+            },
+        ),
+        ("POST", "/api/fillers"): post_fillers,
+    }
+    rt = _runtime(tmp_path, server)
+    assert kikusub.main(["fillers", "add", "あむ", "--json", "--runtime", str(rt)]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["term"] == "あむ"
+    assert payload["tier"] == "safe"
+    assert payload["added"] is True
+    # 新增的是追加，不是整段替换掉既有词
+    assert saved[0] == {"extra": ["うぅ", "あむ"]}
+
+    # `--tier` 在这个子命令上不存在（schema 里没有 tier 字段，命令行也不该有）
+    with pytest.raises(SystemExit):
+        kikusub.main(["fillers", "add", "え", "--tier", "safe", "--runtime", str(rt)])
+
+
+def test_fillers_add_rejected_in_sensitive_mode(server, tmp_path, capsys):
+    """sensitive 模式禁止明文传词条（照抄 `glossary add` 的既有守卫）。"""
+    called: list[str] = []
+
+    def post_fillers(headers, body):
+        called.append("hit")
+        return 200, {}
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "sensitive", "sensitive": True}),
+        ("POST", "/api/fillers"): post_fillers,
+    }
+    rt = _runtime(tmp_path, server)
+    rc = kikusub.main(["fillers", "add", "うぅ", "--runtime", str(rt)])
+    assert rc != 0
+    assert "敏感隔离模式" in capsys.readouterr().err
+    assert called == []
+
+
+def test_fillers_mute_moves_word_out_of_extra(server, tmp_path, capsys):
+    """`mute` 把词从 `extra` 挪进 `muted`：既留 extra 又留 muted 会让面板一直显示可删。"""
+    saved: list[dict] = []
+
+    def post_fillers(headers, body):
+        _assert_auth(headers)
+        saved.append(body)
+        return 200, {
+            "extra": list(body.get("extra") or []),
+            "muted": list(body.get("muted") or []),
+            "extra_count": len(body.get("extra") or []),
+            "muted_count": len(body.get("muted") or []),
+            "redacted": False,
+        }
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("GET", "/api/fillers"): lambda h, b: (
+            200,
+            {
+                "extra": ["あー", "うぅ"],
+                "muted": [],
+                "extra_count": 2,
+                "muted_count": 0,
+                "builtin": {"safe_count": 32, "sensitive_count": 12},
+                "redacted": False,
+            },
+        ),
+        ("POST", "/api/fillers"): post_fillers,
+    }
+    rt = _runtime(tmp_path, server)
+    assert kikusub.main(["fillers", "mute", "あー", "--json", "--runtime", str(rt)]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["action"] == "mute"
+    assert saved[0] == {"muted": ["あー"], "extra": ["うぅ"]}
+    assert payload["muted_count"] == 1
+
+    # unmute 只动 muted，不碰 extra
+    assert kikusub.main(["fillers", "unmute", "あー", "--json", "--runtime", str(rt)]) == 0
+    capsys.readouterr()
+    assert saved[1] == {"muted": []}
+
+    # remove 两个列表都清
+    assert kikusub.main(["fillers", "remove", "うぅ", "--json", "--runtime", str(rt)]) == 0
+    capsys.readouterr()
+    assert saved[2] == {"extra": ["あー"], "muted": []}
+
+
+def test_clean_fillers_and_fillers_against_real_server(tmp_path, capsys, monkeypatch):
+    """真 sidecar（TestClient 桥）跑一遍：预览 → 加词 → 命中减少 → 应用 → 一步撤回。
+
+    打桩只能证明「CLI 发的字段对」，这条证明「字段对而且真的改变了工作区」。
+    """
+    import http.server
+    import threading
+
+    from fastapi.testclient import TestClient
+
+    from server.app import create_app
+    from server.config import ServerConfig
+
+    monkeypatch.setenv("KIKUSUB_LEXICON_PATH", str(tmp_path / "lexicon.json"))
+    token = "cli-filler-tok"
+    app = create_app(
+        ServerConfig(token=token, output_dir=tmp_path, settings_path=tmp_path / "settings.json")
+    )
+    media = tmp_path / "movie.mp4"
+    media.write_bytes(b"fake-video")
+    session = app.state.sessions.get("cli-filler-session")
+    session.media_path = str(media)
+    test_client = TestClient(app)
+    # CLI 会带 X-Kikusub-Session，播种时必须用同一个 sessionId，否则种到另一个会话里去了。
+    auth = {"Authorization": f"Bearer {token}", "X-Kikusub-Session": session.id}
+    test_client.post(
+        "/api/cues",
+        headers=auth,
+        json={
+            "cues": [
+                {"start": 0.0, "end": 1.2, "text": "あー、ダメダメ"},
+                {"start": 1.5, "end": 2.7, "text": "あー、そうそう"},
+                {"start": 3.0, "end": 4.2, "text": "はぁ、マゾせーし…"},
+                {"start": 4.5, "end": 5.7, "text": "あーそうだよね"},
+            ]
+        },
+    )
+
+    class _Bridge(http.server.BaseHTTPRequestHandler):
+        def _proxy(self, method: str) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length > 0 else b""
+            hdrs = {
+                k: v for k, v in self.headers.items() if k.lower() not in {"host", "content-length"}
+            }
+            resp = test_client.request(method, self.path, content=body, headers=hdrs)
+            self.send_response(resp.status_code)
+            self.send_header("Content-Type", resp.headers.get("content-type", "application/json"))
+            self.send_header("Content-Length", str(len(resp.content)))
+            self.end_headers()
+            self.wfile.write(resp.content)
+
+        def do_GET(self):
+            self._proxy("GET")
+
+        def do_POST(self):
+            self._proxy("POST")
+
+        def log_message(self, *args):
+            return
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Bridge)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    rt = tmp_path / "runtime-live.json"
+    rt.write_text(
+        json.dumps(
+            {
+                "app": "KikuSub",
+                "port": srv.server_address[1],
+                "token": token,
+                "pid": os.getpid(),
+                "session_id": session.id,
+                "api_version": "9.9.9",
+            }
+        ),
+        encoding="utf-8",
+    )
+    try:
+        # 1. 预览：安全档命中 3 条（第 4 条 `あーそう` 无边界，不动）
+        assert kikusub.main(["clean-fillers", "--json", "--runtime", str(rt)]) == 0
+        preview = json.loads(capsys.readouterr().out)
+        assert preview["hit_count"] == 3
+        assert preview["changed"] == [0, 1, 2]
+        assert preview["hits"][0]["after"] == "ダメダメ"
+
+        # 2. 「以后别删 はぁ」→ 命中从 3 条掉到 2 条，且那条不再出现在 changed 里
+        assert kikusub.main(["fillers", "mute", "はぁ", "--json", "--runtime", str(rt)]) == 0
+        after_mute = json.loads(capsys.readouterr().out)
+        assert after_mute["action"] == "mute"
+        assert kikusub.main(["clean-fillers", "--json", "--runtime", str(rt)]) == 0
+        narrowed = json.loads(capsys.readouterr().out)
+        assert narrowed["changed"] == [0, 1]
+        assert narrowed["hit_count"] == 2
+
+        # 3. 应用（只应用第 2 条，模拟人审取消勾选其余命中）
+        assert (
+            kikusub.main(
+                ["clean-fillers", "--indices", "2", "--apply", "--json", "--runtime", str(rt)]
+            )
+            == 0
+        )
+        applied = json.loads(capsys.readouterr().out)
+        assert applied["applied"] is True
+        assert applied["applied_indices"] == [1]
+        cues = test_client.get("/api/cues", headers=auth).json()["cues"]
+        assert cues[1]["text"] == "そうそう"
+        assert cues[0]["text"] == "あー、ダメダメ"  # 没勾的那条原样
+        assert cues[2]["text"] == "はぁ、マゾせーし…"  # muted 的一条原样
+        # 时间码一条不动
+        assert (cues[1]["start"], cues[1]["end"]) == (1.5, 2.7)
+
+        # 4. 一步撤回
+        assert kikusub.main(["undo", "--json", "--runtime", str(rt)]) == 0
+        capsys.readouterr()
+        cues = test_client.get("/api/cues", headers=auth).json()["cues"]
+        assert cues[1]["text"] == "あー、そうそう"
+
+        # 5. fillers list 读回来（本机 sidecar 是 standard 模式）
+        assert kikusub.main(["fillers", "list", "--json", "--runtime", str(rt)]) == 0
+        listed = json.loads(capsys.readouterr().out)
+        assert listed["muted"] == ["はぁ"]
+    finally:
+        srv.shutdown()
+        srv.server_close()

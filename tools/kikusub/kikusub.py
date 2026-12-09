@@ -3020,6 +3020,239 @@ def cmd_clean_punct(client: Client, args) -> dict:
     return payload
 
 
+def cmd_clean_fillers(client: Client, args) -> dict:
+    """句首语气词清理：未传 `--apply` 即预览，`--indices` 只应用勾选的条号。
+
+    语义与 `cmd_clean_punct` 五条一致：预览 = 「dry_run 走同一个内核函数」；`--apply`
+    一步压入统一历史；sensitive 模式只回统计与命中数、不回正文；`--indices` 与
+    「作用域锁」可以叠加（作用域先夹一遍，再看条号）。
+    """
+    if bool(getattr(args, "dry_run", False)) and bool(getattr(args, "apply", False)):
+        raise CliError("--dry-run 与 --apply 不能同时使用")
+    dry_run = not bool(getattr(args, "apply", False))
+    sensitive = client.is_sensitive()
+
+    indices: list[int] | None = None
+    spec = str(getattr(args, "indices", "") or "").strip()
+    if spec:
+        # CLI 的条号是 1 基（用户看到的那一列），接口收的是 0 基下标。
+        indices = [value - 1 for value in _parse_indices_spec(spec)]
+        if not indices:
+            raise CliError(f"--indices 没有解析出任何条号：{spec}")
+
+    body: dict = {
+        "chapter": str(getattr(args, "chapter", "") or "").strip(),
+        "start": getattr(args, "from_time", None),
+        "end": getattr(args, "to_time", None),
+        "from_index": getattr(args, "start", None),
+        "to_index": getattr(args, "end", None),
+        "all_scopes": bool(getattr(args, "all_scopes", False)),
+        "tier": str(getattr(args, "tier", "safe") or "safe").strip(),
+        "dry_run": dry_run,
+        "label": str(getattr(args, "label", "") or "").strip(),
+    }
+    if indices is not None:
+        body["indices"] = indices
+
+    payload = client.post("/api/cues/clean-fillers", body, timeout=60)
+    if args.json:
+        _json_out(_filler_cli_payload(payload, sensitive=sensitive, cli_indices=indices))
+        return payload
+
+    span = payload.get("range") or {}
+    hits = payload.get("changed") or []
+    applied = payload.get("applied_indices") or []
+    mode_tag = "已应用" if payload.get("applied") else ("预览" if payload.get("dry_run") else "无变化")
+    print(
+        f"句首语气词（{mode_tag}）  第 {span.get('from', 1)}–{span.get('to', '?')} 条"
+        f"（共 {payload.get('total_in_scope', 0)} 条）· tier={payload.get('tier')}"
+    )
+    print(
+        f"  命中    {len(hits)} 条"
+        f"  ·  剥掉 {payload.get('removed', 0)} 个词"
+        f"  ·  本次写回 {len(applied)} 条"
+    )
+    if payload.get("words"):
+        words = payload["words"]
+        print(f"  词表    自加 {words.get('extra', 0)} 条  ·  别删 {words.get('muted', 0)} 条")
+    if payload.get("applied"):
+        print(f"  历史    {payload.get('label') or '已写入统一历史栈'}（kikusub undo 可一步撤回）")
+    elif payload.get("dry_run") and hits:
+        print("  提示    当前为预览模式，加 --apply 写入工作区（或用 --indices 12,40-44 只应用选中条号）。")
+    if sensitive:
+        print("  模式    敏感隔离（只回条数，不回显字幕正文）")
+    else:
+        samples = payload.get("samples") or []
+        if samples:
+            rows = [
+                [
+                    f"#{item.get('index')}",
+                    " / ".join(str(w) for w in (item.get("removed") or [])),
+                    str(item.get("before") or ""),
+                    str(item.get("after") or ""),
+                ]
+                for item in samples[:8]
+            ]
+            print(table(["条号", "剥掉", "清理前", "清理后"], rows, max_widths=[6, 18, 34, 34]))
+            if len(hits) > len(samples):
+                print(f"…另 {len(hits) - len(samples)} 条命中（--json 可看全部）")
+    return payload
+
+
+def _filler_cli_payload(payload: dict, *, sensitive: bool, cli_indices: list[int] | None) -> dict:
+    """CLI 的 `--json` 载荷：Agent 要能直接拿去拼提示词，所以字段固定下来。
+
+    sensitive 模式把 `hits` / `samples`（都是正文片段）整块去掉，只留结构，
+    与 `clean-punct` 的脱敏口径一致。
+    """
+    out: dict = {
+        "applied": bool(payload.get("applied")),
+        "dry_run": bool(payload.get("dry_run")),
+        "tier": payload.get("tier") or "safe",
+        "range": payload.get("range") or {},
+        "total_in_scope": payload.get("total_in_scope", 0),
+        "hit_count": len(payload.get("changed") or []),
+        "changed": list(payload.get("changed") or []),
+        "applied_indices": list(payload.get("applied_indices") or []),
+        "removed_count": payload.get("removed", 0),
+        "label": payload.get("label") or "",
+        "can_undo": bool(payload.get("can_undo")),
+        "words": payload.get("words") or {"extra": 0, "muted": 0},
+        "scope": payload.get("scope"),
+        "redacted": bool(sensitive),
+        "mode": "sensitive" if sensitive else "standard",
+    }
+    if cli_indices is not None:
+        out["requested_indices"] = [value + 1 for value in cli_indices]
+    if not sensitive:
+        out["hits"] = list(payload.get("hits") or [])
+        out["samples"] = list(payload.get("samples") or [])
+    return out
+
+
+def cmd_fillers(client: Client, args) -> dict:
+    """句首词表读改：`list` / `add`（归安全档）/ `mute` / `unmute` / `remove`。
+
+    与 `cmd_glossary` 同一条守卫：sensitive 模式下不回显词条正文，也不接受
+    `add` 的明文参数（词条本身就是内容）。`add` 没有 `--tier`——「加了但不删」
+    用 `mute`，这条必须与 ``{"extra": [], "muted": []}`` 的 schema 严格一致。
+    """
+    action = str(getattr(args, "fillers_action", "") or "").strip()
+    sensitive = client.is_sensitive()
+
+    if action == "list":
+        data = client.get("/api/fillers")
+        builtin = data.get("builtin") or {}
+        extra = list(data.get("extra") or [])
+        muted = list(data.get("muted") or [])
+        payload: dict = {
+            "extra": extra,
+            "muted": muted,
+            "extra_count": data.get("extra_count", len(extra)),
+            "muted_count": data.get("muted_count", len(muted)),
+            "builtin": builtin,
+            "redacted": bool(data.get("redacted") or sensitive),
+        }
+        if sensitive:
+            payload.update({"extra": [], "muted": [], "mode": "sensitive"})
+            if args.json:
+                _json_out(payload)
+                return payload
+            print(
+                f"句首词表  自加 {payload['extra_count']} 条  ·  "
+                f"别删 {payload['muted_count']} 条  ·  [敏感脱敏]"
+            )
+            print(
+                f"内置档    安全档 {builtin.get('safe_count', 0)} 个字面  ·  "
+                f"敏感档 {builtin.get('sensitive_count', 0)} 个字面"
+            )
+            print("提示      敏感模式下不回显词条正文；增删仍可用（本机侧已脱敏）")
+            return payload
+        if args.json:
+            _json_out(payload)
+            return payload
+        print(
+            f"句首词表  自加 {payload['extra_count']} 条  ·  别删 {payload['muted_count']} 条  ·  "
+            f"内置安全档 {builtin.get('safe_count', 0)} 个字面 / 敏感档 {builtin.get('sensitive_count', 0)} 个字面"
+        )
+        if extra:
+            print(f"\n自加（一律归安全档）：{' '.join(extra)}")
+        if muted:
+            print(f"别删（优先级最高）：{' '.join(muted)}")
+        if not extra and not muted:
+            print("\n还没有自加词与别删词。加词用 `kikusub fillers add うぅ`，别删用 `kikusub fillers mute ん`。")
+        return payload
+
+    if action == "add":
+        if sensitive:
+            raise CliError(
+                "敏感隔离模式（sensitive）禁止在命令行参数中明文传词条，"
+                "请改用 `kikusub fillers mute <词>` 屏蔽，或先在常规模式下加词"
+            )
+        term = str(getattr(args, "term", "") or "").strip()
+        if not term:
+            raise CliError("要加入句首词表的词不能为空")
+        current = client.get("/api/fillers")
+        extra = list(current.get("extra") or [])
+        if term not in extra:
+            extra.append(term)
+        saved = client.post("/api/fillers", {"extra": extra})
+        payload = {
+            "added": term not in (current.get("extra") or []),
+            "term": term,
+            "extra_count": saved.get("extra_count", len(extra)),
+            "muted_count": saved.get("muted_count", 0),
+            "tier": "safe",
+        }
+        if args.json:
+            _json_out(payload)
+            return payload
+        verb = "已加入安全档" if payload["added"] else "已在安全档里"
+        print(f"{verb}  {term}（自加 {payload['extra_count']} 条）")
+        return payload
+
+    if action in {"mute", "unmute", "remove"}:
+        term = str(getattr(args, "term", "") or "").strip()
+        if not term:
+            raise CliError("要处理的词不能为空")
+        current = client.get("/api/fillers")
+        extra = list(current.get("extra") or [])
+        muted = list(current.get("muted") or [])
+        if action == "mute":
+            if term not in muted:
+                muted.append(term)
+            body: dict = {"muted": muted}
+            # 「别再删这个词」与「我自加过它」是互斥的：留着 extra 会让面板一直显示它可删。
+            if term in extra:
+                extra = [item for item in extra if item != term]
+                body["extra"] = extra
+        elif action == "unmute":
+            muted = [item for item in muted if item != term]
+            body = {"muted": muted}
+        else:
+            extra = [item for item in extra if item != term]
+            muted = [item for item in muted if item != term]
+            body = {"extra": extra, "muted": muted}
+        saved = client.post("/api/fillers", body)
+        payload = {
+            "action": action,
+            "term": term,
+            "extra_count": saved.get("extra_count", len(extra)),
+            "muted_count": saved.get("muted_count", len(muted)),
+        }
+        if args.json:
+            _json_out(payload)
+            return payload
+        verb = {"mute": "已设为不再删", "unmute": "已恢复可删", "remove": "已移除"}[action]
+        print(
+            f"{verb}  {term}（自加 {payload['extra_count']} 条 · "
+            f"别删 {payload['muted_count']} 条）"
+        )
+        return payload
+
+    raise CliError(f"未知的 fillers 子命令：{action}")
+
+
 def cmd_relay(client: Client, args) -> dict:
     action = str(getattr(args, "relay_action", "") or "").strip()
 
@@ -4783,6 +5016,59 @@ def build_parser() -> argparse.ArgumentParser:
     clean_p.add_argument("--apply", action="store_true", help="应用标点清理并单步压入统一历史栈（可 undo）")
     clean_p.add_argument("--label", default="", help="自定义历史栈操作说明")
     clean_p.set_defaults(func=cmd_clean_punct)
+
+    clean_f = sub.add_parser(
+        "clean-fillers",
+        parents=[child],
+        help="清理句首语气词（あっ / あー / んっ；支持敏感档、条号子集与一步撤回）",
+    )
+    clean_f.add_argument("--chapter", default="", help="按章节名或 ID 限定清理范围")
+    clean_f.add_argument("--from", dest="start", type=int, default=None, help="起始字幕条号（1-based 序号）")
+    clean_f.add_argument("--to", dest="end", type=int, default=None, help="结束字幕条号（1-based 序号，含）")
+    clean_f.add_argument("--from-time", type=parse_timecode, default=None, help="按时间码限定起点（秒或 MM:SS / HH:MM:SS）")
+    clean_f.add_argument("--to-time", type=parse_timecode, default=None, help="按时间码限定终点（秒或 MM:SS / HH:MM:SS）")
+    clean_f.add_argument("--all", dest="all_scopes", action="store_true", help="忽略会话作用域锁，覆盖全片")
+    clean_f.add_argument(
+        "--tier",
+        choices=["safe", "all"],
+        default="safe",
+        help="词表档位（safe 只删纯气声，all 含 うん / いや 等可能有实义的词；默认 safe）",
+    )
+    clean_f.add_argument(
+        "--indices",
+        default="",
+        help="只应用这些条号（如 12,40-44；人审勾选后用），不传则作用域内全量",
+    )
+    clean_f.add_argument("--dry-run", action="store_true", help="仅预演命中，不写回工作区（未传 --apply 时默认预览）")
+    clean_f.add_argument("--apply", action="store_true", help="应用清理并单步压入统一历史栈（可 undo）")
+    clean_f.add_argument("--label", default="", help="自定义历史栈操作说明")
+    clean_f.set_defaults(func=cmd_clean_fillers)
+
+    fillers_p = sub.add_parser("fillers", parents=[child], help="读写用户句首词表（自加 / 别删）")
+    fillers_sub = fillers_p.add_subparsers(dest="fillers_action", required=True)
+
+    fillers_list = fillers_sub.add_parser("list", parents=[child], help="查看自加词与别删词")
+    fillers_list.set_defaults(func=cmd_fillers)
+
+    fillers_add = fillers_sub.add_parser(
+        "add",
+        parents=[child],
+        help="加一个句首词（一律归入安全档；要「加了但不删」用 mute）",
+    )
+    fillers_add.add_argument("term", help="要加入的词（如 うぅ）")
+    fillers_add.set_defaults(func=cmd_fillers)
+
+    fillers_mute = fillers_sub.add_parser("mute", parents=[child], help="设为「以后别删这个词」（优先级最高）")
+    fillers_mute.add_argument("term", help="不再删的词（如 あー）")
+    fillers_mute.set_defaults(func=cmd_fillers)
+
+    fillers_unmute = fillers_sub.add_parser("unmute", parents=[child], help="取消「以后别删」，恢复可删")
+    fillers_unmute.add_argument("term", help="恢复可删的词")
+    fillers_unmute.set_defaults(func=cmd_fillers)
+
+    fillers_rm = fillers_sub.add_parser("remove", parents=[child], help="从自加 / 别删两个列表里都移除")
+    fillers_rm.add_argument("term", help="要移除的词")
+    fillers_rm.set_defaults(func=cmd_fillers)
 
     diag_p = sub.add_parser("diag", parents=[child], help="面向 Agent 复盘的结构化诊断摘要（零正文泄露）")
     diag_p.add_argument("--run", default="latest", help="场次名称（默认 latest）")
