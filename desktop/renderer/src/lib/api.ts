@@ -2762,9 +2762,17 @@ export const api = {
       { method: 'DELETE' },
     ),
 
-  /** 整表导入：`payload`（JSON 数组 / `{cards}`）或 `text`（Tab 分隔纯文本）。 */
-  importLexicon: (body: { payload?: unknown; text?: string }) =>
-    req<{ imported: number; skipped: number; count: number }>('/api/lexicon/import', {
+  /**
+   * 导入：`payload`（JSON 数组 / `{cards}`）或 `text`（Tab 分隔纯文本）。
+   *
+   * `mode` 两档：`merge`（界面默认，并入现有词库）/ `replace`（整表替换，恢复备份）。
+   */
+  importLexicon: (body: {
+    payload?: unknown;
+    text?: string;
+    mode?: 'merge' | 'replace';
+  }) =>
+    req<{ imported: number; skipped: number; count: number; mode: string }>('/api/lexicon/import', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -2790,6 +2798,28 @@ export const api = {
     req<{ items: LexiconCard[]; total: number; query: string }>('/api/lexicon/search', {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+
+  /**
+   * AI 补全：给一个词条，回建议的读音 / 罗马音 / 释义（**只回建议，不落盘**）。
+   *
+   * 三条口径：①敏感模式下服务端只许发往本机回环地址，云端会被 422 `remote_blocked`
+   * 挡在发请求之前；②失败回 `{code, message}` 的结构化 detail，界面按 `code` 给
+   * 文案；③返回里的 `saved` 恒为 false —— 填进表单等用户核对。
+   */
+  autofillLexicon: (body: { term: string; example_jp?: string; kind?: string; key?: string }) =>
+    req<{
+      ok: boolean;
+      reading: string;
+      romaji: string;
+      meaning: string;
+      term: string;
+      sensitive: boolean;
+      saved: boolean;
+    }>('/api/lexicon/autofill', {
+      method: 'POST',
+      body: JSON.stringify({ term: body.term, example_jp: body.example_jp ?? '', kind: body.kind ?? 'mishearing' }),
+      headers: body.key ? { 'X-AI-Key': body.key } : {},
     }),
 
   /** 按当前批次字幕预匹配（只认 `term` 与 `wrong_forms`）。 */
