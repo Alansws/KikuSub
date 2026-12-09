@@ -58,6 +58,8 @@
   import { toggleAppearance } from './lib/appearanceState.svelte';
   import { handleRescueKey } from './lib/audioRescue.svelte';
   import { openPunctPanel } from './lib/punctuationPanel.svelte';
+  import { openFillerPanel } from './lib/fillerClean.svelte';
+  import FillerCleanSheet from './components/review/FillerCleanSheet.svelte';
   import { markBookmark, gotoBookmark } from './lib/reviewBookmark.svelte';
   import { stepFlag, toggleCurrentFlag } from './lib/reviewFlags.svelte';
   import { revealMonitorFile, switchMonitorVideo } from './lib/proxySwitch.svelte';
@@ -528,6 +530,9 @@
       case 'review.cleanPunct':
         openPunctPanel();
         return;
+      case 'review.cleanFillers':
+        openFillerPanel();
+        return;
       case 'review.findPrev':
         if (app.view === 'review') review?.api_findStep(-1);
         return;
@@ -903,6 +908,10 @@
 
 <FloatingPreferencesWindow />
 
+<!-- 清理句首语气词：必须挂在 App 根上，不能像 PunctCleanPanel 那样挂在 Toolbar 里。
+     Toolbar 有 backdrop-filter，那会给 position:fixed 的后代另造一个包含块，
+     模态浮窗会被夹在 48px 标题栏里（实测顶部直接被裁掉）。 -->
+<FillerCleanSheet />
 <ShortcutsDialog />
 
 {#if app.toast}

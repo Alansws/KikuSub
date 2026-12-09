@@ -476,6 +476,50 @@ export interface CueSnapshot {
   uncertain?: UncertainFlag[];
 }
 
+/** 句首语气词清理的一条命中（`/api/cues/clean-fillers`）。 */
+export interface FillerHit {
+  index: number;
+  /** 服务端 redacted（敏感模式）时为空串，只剩 `removed` 的条数。 */
+  before: string;
+  after: string;
+  removed: string[];
+}
+
+/**
+ * 清理结果。`changed` 是**作用域内全部命中**（「命中 N 条」），
+ * `applied_indices` 才是本次真正写回的（「已选 M 条」）。
+ */
+export interface FillerCleanResult extends Partial<CueSnapshot> {
+  applied: boolean;
+  dry_run: boolean;
+  tier: 'safe' | 'all';
+  range: { from: number; to: number };
+  total: number;
+  total_in_scope: number;
+  changed: number[];
+  applied_indices: number[];
+  removed: number;
+  label: string;
+  hits: FillerHit[];
+  samples?: FillerHit[];
+  words: { extra: number; muted: number };
+  sensitive: boolean;
+  redacted: boolean;
+  /** sensitive 模式下快照整块省略，前端据此知道别指望 `cues`。 */
+  cues_omitted?: boolean;
+}
+
+/** 用户句首词表：`extra` 归安全档（没有 tier 字段）/ `muted` 优先级最高。 */
+export interface FillersPayload {
+  extra: string[];
+  muted: string[];
+  extra_count: number;
+  muted_count: number;
+  builtin?: { safe_count: number; sensitive_count: number };
+  sensitive?: boolean;
+  redacted?: boolean;
+}
+
 /** 历史时间线上的一步。past=可点回去；current=当前状态；undone=可重做。 */
 export interface CueHistoryItem {
   id: number;
@@ -2611,6 +2655,39 @@ export const api = {
     }>('/api/glossary', {
       method: 'POST',
       body: JSON.stringify({ entries }),
+    }),
+
+  // ---- 句首语气词清理与用户词表 ---------------------------------------------
+  /**
+   * 句首语气词清理：`dry_run: true` 预览，`indices` 只提交勾选的子集。
+   *
+   * 规则全在 `core/filler_clean.py`，前端不写第二份（预览与提交因此不可能漂开）。
+   */
+  cleanFillers: (body: {
+    chapter?: string;
+    start?: number;
+    end?: number;
+    from_index?: number;
+    to_index?: number;
+    all_scopes?: boolean;
+    tier?: 'safe' | 'all';
+    /** 不传 = 作用域内全量；传空数组 = 一条都不选。 */
+    indices?: number[];
+    dry_run?: boolean;
+    label?: string;
+  }) =>
+    req<FillerCleanResult>('/api/cues/clean-fillers', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  fillers: () => req<FillersPayload>('/api/fillers'),
+
+  /** 只传要改的那一段（另一端保持不动）。 */
+  saveFillers: (body: { extra?: string[]; muted?: string[] }) =>
+    req<FillersPayload>('/api/fillers', {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
 
   // ---- 工作区实时同步与安全模式 ---------------------------------------------

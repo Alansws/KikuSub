@@ -315,6 +315,16 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
     allowInTyping: true,
   },
   {
+    id: 'review.cleanFillers',
+    label: '清理句首语气词',
+    group: '核对台',
+    // 与 ⌘⇧L（清理标点）相邻好记；同样从任意页面直接切到核对台并展开面板。
+    // ⌘⇧J 在 macOS 上没有系统级语义（不像 ⌘⇧P 会被打印面板抢走）。
+    scope: 'global',
+    def: 'mod+shift+j',
+    allowInTyping: true,
+  },
+  {
     id: 'review.findPrev',
     label: '查找：上一处',
     group: '查找',

@@ -19,6 +19,7 @@
   import { MacButton } from './ui';
   import { sidebarPrefs } from '../lib/sidebarPrefs.svelte';
   import PunctCleanPanel from './PunctCleanPanel.svelte';
+  import { openFillerPanel } from '../lib/fillerClean.svelte';
   import {
     app,
     clearOriginalTrack,
@@ -332,6 +333,23 @@
             onclick={() => (moreOpen = false)}
           ></button>
           <div class="more-menu" role="menu" aria-label="更多操作">
+            <button
+              class="menu-item"
+              role="menuitem"
+              onclick={() => {
+                moreOpen = false;
+                openFillerPanel();
+              }}
+              disabled={jobBusy || !app.cues.length}
+              title="清理句首的「あっ」「あー」「んっ」（先看命中再决定删；只改文字，时间码不动；⌘⇧J）"
+            >
+              <Icon name="filler" size={12} />
+              <span class="mi-label">清理句首语气词…</span>
+              <span class="mi-sub">⌘⇧J</span>
+            </button>
+
+            <div class="mi-sep" role="separator"></div>
+
             <button
               class="menu-item"
               role="menuitem"
