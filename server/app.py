@@ -44,6 +44,7 @@ from .routes_evidence import router as evidence_router
 from .routes_prompts import router as prompts_router
 from .routes_qa import router as qa_router
 from .routes_report import router as report_router
+from .routes_rescue import router as rescue_router
 from .routes_session import router as session_router
 from .routes_settings import router as settings_router
 from .routes_reshape import router as reshape_router
@@ -370,6 +371,8 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     app.include_router(evidence_router)
     app.include_router(jobs_router)
     app.include_router(report_router)
+    # 音频急救候选音频走 /media/rescue/*（?token= 鉴权），必须在 media 路由之后也不冲突
+    app.include_router(rescue_router)
     app.include_router(qa_router)
     app.include_router(session_router)
     app.include_router(settings_router)

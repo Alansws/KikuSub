@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -20,6 +21,8 @@ from .deps import get_session, note_actor_activity, resolve_scope
 from .routes_ai import active_local_batch
 from .security import require_token
 from .sessions import Session
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(tags=["session"], dependencies=[Depends(require_token)])
 
@@ -314,9 +317,20 @@ def bind_media(payload: BindRequest, request: Request, session: Session = Depend
     except Exception as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     changed = session.media_id != info.id
+    previous_media_path = str(session.media_path or "")
     session.media_id = info.id
     session.media_path = str(info.path)
     if changed:
+        # 音频急救候选是一次性试听素材（几秒钟的 wav），换片要清掉**上一部片**的
+        # 候选（方案 §2.6 生命周期）。只清属于旧媒体指纹的那些：候选目录是进程级
+        # 共享的，另一个窗口可能正在看别的片子。
+        try:
+            from core.rescue import store as rescue_store
+
+            if previous_media_path:
+                rescue_store.clear_for_media(previous_media_path)
+        except Exception:  # noqa: BLE001 - 清理失败不能挡住换片
+            log.debug("清理急救候选目录失败", exc_info=True)
         # 换片必须清空上一部片的字幕 / 译文 / 历史：否则新片核对台会继续
         # 显示上一部的原文字幕，而译文轨还会永远占着，软件看起来彻底不可用。
         session.reset_for_media()

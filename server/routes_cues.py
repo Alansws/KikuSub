@@ -132,6 +132,21 @@ class ReplaceAllRequest(BaseModel):
     texts: list[str] | None = None
 
 
+class ApplyRangeRequest(BaseModel):
+    """把一段候选字幕写进 `[start, end]` 区间（音频急救「采纳」的唯一入口）。
+
+    语义与核对台「转写选区」完全一致：只替换真正被区间覆盖的旧字幕，其余原样
+    保留，邻句边界自动避让（复用 `server.jobs.merge_replace_range`，它是纯函数
+    且已经处理这些事情）。**一步历史**，`\u2318Z` 可退。
+    """
+
+    start: float
+    end: float | None = None
+    cues: list[Cue] = Field(default_factory=list)
+    # 历史列表里显示的操作说明；留空回落到「替换选区 …」。
+    label: str = ""
+
+
 class CleanPunctRequest(BaseModel):
     """后端/CLI 统一标点清理请求（支持章节/时间/条号作用域锁与双轨原子清理）。"""
 
@@ -641,6 +656,87 @@ def replace_all(
         )
     session.record(label)
     return _snapshot(session, rebased=rebased)
+
+
+@router.post("/api/cues/apply-range")
+def apply_range(
+    payload: ApplyRangeRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """把一段候选字幕写进 `[start, end]`：只替换区间内的旧句，一步历史。
+
+    音频急救的「采纳」走这里（方案 §1 阶段 B）：用户听完点「采纳 A」，
+    整轨候选的**全部字幕**一次性写进区间，`\u2318Z` 一步可退。
+
+    为什么复用 `merge_replace_range()` 而不是自己合并：它是纯函数、有单测，
+    而且已经处理了「区间外的字幕一条不动」与「新句不得越过邻句边界」。
+    """
+    if not session.review_cues:
+        raise HTTPException(status_code=409, detail="当前没有字幕")
+    start = float(payload.start)
+    end = float(payload.end) if payload.end is not None else None
+    if end is not None and end <= start:
+        raise HTTPException(status_code=422, detail="选区终点必须大于起点")
+    if start < 0:
+        raise HTTPException(status_code=422, detail="起始时间不能为负")
+
+    fresh: list[SubtitleCue] = []
+    for item in payload.cues:
+        _validate(item.start, item.end)
+        if not str(item.text or "").strip():
+            # 空文本不是「删掉这句」，是「这条轨什么都没听出来」——交回给调用方
+            # 决定要不要采纳一条空轨（采纳空轨的语义是删掉区间内字幕，风险太大，
+            # 这里直接拒绝并在界面上禁用按钮）。
+            raise HTTPException(status_code=422, detail="候选里有空字幕，不能采纳")
+        fresh.append(_cue_from(item))
+    if not fresh:
+        raise HTTPException(status_code=422, detail="没有可写入的候选字幕")
+
+    from .jobs import merge_replace_range, target_cue_index
+    from core.cues import _unique_sorted_cues
+
+    raw = _unique_sorted_cues(fresh)
+    with session.lock:
+        before = len(session.review_cues)
+        merged = merge_replace_range(session.review_cues, raw, start, end)
+        label = (payload.label or "").strip()[:120] or (
+            f"音频急救：采纳候选（{len(raw)} 条）"
+        )
+        session.replace_review(
+            merged,
+            label=label,
+            # 与「转写选区」同一语义：区间外条目的译文一条不动，新条目留空待译。
+            keep_translations=True,
+        )
+        session.latest_cues = list(raw)
+        target = target_cue_index(merged, raw, start, end)
+        removed = max(0, before + len(raw) - len(merged))
+    note_actor_activity(
+        request,
+        session,
+        label,
+        focus_index=target,
+        focus_time=start,
+    )
+    log.info(
+        "采纳候选字幕 | %.2fs-%.2fs | 写入 %s 条 | 替换 %s 条 | 共 %s 条",
+        start,
+        end if end is not None else -1.0,
+        len(raw),
+        removed,
+        len(session.review_cues),
+    )
+    return {
+        **_snapshot(session),
+        "applied": "apply_range",
+        "label": label,
+        "start": round(start, 3),
+        "end": round(end, 3) if end is not None else None,
+        "inserted": len(raw),
+        "removed": removed,
+        "target_index": target,
+    }
 
 
 @router.post("/api/cues/clean-punct")

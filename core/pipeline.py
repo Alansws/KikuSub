@@ -134,6 +134,53 @@ def output_suffix(engine_key: str) -> str:
     return f".{key}" if key else ""
 
 
+def _run_rescue_branch(
+    req,
+    *,
+    engine,
+    family: str,
+    config,
+    media_path: Path,
+    cancel_event,
+    on_progress: ProgressCb,
+):
+    """音频急救分支：生成候选轨并把进度映射到 0.05–0.9 这一段。
+
+    独立函数而不是内联，是因为它要拿一批只在 `run_transcription` 里才存在的
+    局部变量（引擎、family、配置、解码后的媒体路径），内联会让那个函数再长 30 行。
+    这里**只生成、不写字幕**：返回值由服务层放进 `job.result`，会话一个字都不动
+    （方案 §1「生成与写入彻底分离」）。
+    """
+    from . import rescue as rescue_mod
+
+    try:
+        return rescue_mod.run_rescue(
+            media_path,
+            float(req.start_s),
+            float(req.end_s if req.end_s is not None else req.start_s + 5.0),
+            engine,
+            config,
+            family=family,
+            # 现有稿在选区里的字幕：候选条要按句显示多条文本，用现有边界切出来的
+            # 条数才和用户框选的句数一致（方案 §4「按整段候选选择，不逐句对齐」）。
+            cues=list(req.rescue_cues or []),
+            cancel_event=cancel_event,
+            progress=lambda ratio, message: on_progress(
+                0.05 + 0.85 * max(0.0, min(1.0, ratio)), message
+            ),
+            window_kwargs=(
+                {}
+                if family in {"qwen", "sherpa"}
+                else {
+                    "no_repeat_ngram_size": req.no_repeat_ngram_size,
+                    "repetition_penalty": req.repetition_penalty,
+                }
+            ),
+        )
+    except rescue_mod.RescueError as exc:
+        raise RuntimeError(f"音频急救失败：{exc}") from exc
+
+
 @dataclass(slots=True)
 class TranscribeRequest:
     media_path: Path
@@ -189,6 +236,18 @@ class TranscribeRequest:
     # 试探模式（CLI `kikusub retry --dry-run`）：只跑识别并返回候选字幕，
     # 不写字幕文件、不写漏句报告、不改质检队列，空结果直接返回 0 条而非报错。
     dry_run: bool = False
+    # 音频急救（2026-12-09）：从原始**立体声**取音，生成 4 条候选轨并逐轨送 ASR，
+    # 结果只进 `job.result["rescue"]`，**绝不写字幕**——用户点「采纳」才写入。
+    #
+    # 三个硬约束（见 `docs/contracts/review-console.md`「劣质音频急救」）：
+    # - 只对**有明确起止时间**的选区生效；整片（`start_s is None`）即使误传也忽略；
+    # - 与旧 `short_clip` 兜底**平级互斥**，是独立分支，不追加到 `run_fallbacks()`
+    #   链尾（那里「第一个非空就 return」，有字就永远走不到急救）；
+    # - 为 False 时整条代码路径与今天逐字节一致（不新增任何解码 / 调用）。
+    audio_rescue: bool = False
+    # 急救切窗用的现有稿字幕（只读）。由服务层从会话里取该区间的条目传进来，
+    # 用来让候选条按句显示多条文本、采纳时条数与框选句数一致。
+    rescue_cues: list = field(default_factory=list)
     # 本次任务的原始参数值（写进第二版边车，复核页展示「参数来源」）。
     param_values: dict = field(default_factory=dict)
 
@@ -223,6 +282,9 @@ class TranscribeResult:
     align_stats: dict = field(default_factory=dict)
     slice_tag: str = ""
     time_slice_desc: str = ""
+    # 音频急救的候选产物（`core.rescue.RescueResult`）。None = 没勾开关。
+    # **只进 job.result，不进会话**：候选不是字幕，采纳与否由用户在候选条里点。
+    rescue: object | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -247,6 +309,8 @@ class TranscribeResult:
             "align_stats": self.align_stats,
             "slice_tag": self.slice_tag,
             "time_slice_desc": self.time_slice_desc,
+            # 没勾急救时不出现这个键，前端据 `result.rescue` 判空。
+            **({"rescue": self.rescue.to_dict()} if self.rescue is not None else {}),
         }
 
 
@@ -446,7 +510,26 @@ def run_transcription(
     )
     cues = _run_engine(active_config)
     short_clip_hit = False
-    if not cues and req.short_clip_fallback:
+    rescue_result = None
+    if req.audio_rescue and req.start_s is not None:
+        # 音频急救分支（方案 §2.1）：**无条件执行**，不看原来有没有字。
+        #
+        # 为什么不能写成 `if not cues and req.short_clip_fallback and req.audio_rescue`：
+        # ① `short_clip_fallback` 在某些请求配置下是 False（例如显式传 False 的
+        #    dry_run 试探），与运算会让勾了开关也进不来；
+        # ② 急救要救的恰恰是「有字但内容全错」的句子（S321 原声 CER 78%），
+        #    用「结果为空」当门槛会把最需要救的那类漏掉。
+        # 所以这里与旧兜底分支**平级互斥**：勾了就只走急救，不再叠加旧链。
+        rescue_result = _run_rescue_branch(
+            req,
+            engine=engine,
+            family=family,
+            config=active_config,
+            media_path=media_path,
+            cancel_event=cancel_event,
+            on_progress=cb,
+        )
+    elif not cues and req.short_clip_fallback:
         # 核对台人工短选区专用：VAD 在轻声道白上切不出段时，按 short_clip 的
         # 降级链静默重试。整片转写（short_clip_fallback=False）绝不走这里。
         def _cancelled() -> bool:
@@ -525,7 +608,15 @@ def run_transcription(
     if not cues:
         if is_interrupted:
             raise RuntimeError("转录已取消，尚未生成有效字幕。")
-        if not req.dry_run:
+        if rescue_result is not None:
+            # 急救分支：原声这条路没转出字，恰恰是最需要看候选的情形。
+            # 候选条会显示四条轨各自听到了什么（可能全都空），这本身是有效答案。
+            log.info(
+                "音频急救：原声轨无字，候选已生成 %s 条 | %s",
+                len(rescue_result.candidates),
+                Path(str(req.media_path)).name,
+            )
+        elif not req.dry_run:
             raise RuntimeError(
                 "未检测到有效语音。请尝试调低 VAD 阈值（如 0.20）或开启「动态响度归一化」后再试。"
             )
@@ -686,4 +777,5 @@ def run_transcription(
         align_stats=align_stats,
         slice_tag=slice_tag,
         time_slice_desc=time_slice_desc,
+        rescue=rescue_result,
     )

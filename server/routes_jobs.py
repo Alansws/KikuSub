@@ -87,6 +87,10 @@ class TranscribeJobRequest(BaseModel):
     # 分离人声的用途：vad_only（默认）= 只用干净人声切分，识别仍听原声；
     # to_asr = 分离人声直接送识别（旧行为，人声被彻底盖死时才用）。
     separate_mode: str = Field(default="vad_only", pattern="^(vad_only|to_asr)$")
+    # 音频急救（2026-12-09）：从原始立体声取音生成 4 条候选轨，**只生成不写字幕**。
+    # 只对「有明确起止时间的选区」生效；整片（start=None）即使误传也忽略。
+    # 结果进 `job.result.rescue`，用户点「采纳」才走 `/api/cues/apply-range` 写入。
+    audio_rescue: bool = False
 
     @field_validator("engine", "secondary_engine")
     @classmethod
@@ -196,6 +200,54 @@ def _validate_dual(payload: TranscribeJobRequest) -> None:
             )
 
 
+def _rescue_enabled(payload: TranscribeJobRequest) -> bool:
+    """急救只在「dry_run + 有起点的选区」下生效。
+
+    为什么必须钉死在 dry_run：急救的语义是**只生成候选、不写字幕**（方案 §1）。
+    允许 `replace_range` + 急救会让「勾了开关」变成「静默覆盖现有字幕」，
+    那正是这套设计要避免的。整片（`start is None`）即使误传也忽略。
+    """
+    return bool(
+        payload.audio_rescue
+        and payload.apply == "dry_run"
+        and payload.start is not None
+    )
+
+
+def _rescue_cues(session, payload: TranscribeJobRequest) -> list:
+    """急救切窗用的现有稿字幕（只读）：选区时间上真正重叠的那些条目。
+
+    候选条按「该轨的全部文本（多条时按换行列出）」展示，所以窗口边界要跟现有稿
+    对齐，采纳时写进区间的条数才和用户框选的句数一致（方案 §4）。
+    会话/区间缺失时返回空列表，`plan_windows` 会退回整段一个窗口。
+    """
+    if session is None or payload.start is None:
+        return []
+    try:
+        cues = list(getattr(session, "review_cues", None) or [])
+    except Exception:  # noqa: BLE001 - 只读辅助，读不到就退回整段
+        return []
+    lo = float(payload.start)
+    hi = float(payload.end) if payload.end is not None else float("inf")
+    # 与 `server/jobs._range_replaces_cue` 同口径的「中等重叠」：中点落在区间内，
+    # 或者重叠超过一半。只在边缘蹭到的邻句不该成为候选条里的一行。
+    hits = []
+    for cue in cues:
+        try:
+            cue_start = float(cue.start)
+            cue_end = float(cue.end)
+        except (TypeError, ValueError):
+            continue
+        overlap = min(cue_end, hi) - max(cue_start, lo)
+        if overlap <= 0:
+            continue
+        duration = max(0.001, cue_end - cue_start)
+        midpoint = (cue_start + cue_end) / 2.0
+        if overlap / duration >= 0.5 or lo <= midpoint <= hi:
+            hits.append(cue)
+    return hits[:24]
+
+
 def _build_request(
     request: Request,
     payload: TranscribeJobRequest,
@@ -203,6 +255,7 @@ def _build_request(
     engine_key: str | None = None,
     values: dict | None = None,
     write_audit: bool | None = None,
+    session=None,
 ):
     # 延迟导入：core.pipeline 会拉起 torch（约 7 s），只有真的要转写时才付这个代价
     from core import engines as engine_registry
@@ -305,6 +358,10 @@ def _build_request(
             else (payload.apply == "replace_range" and not effective_write_audit)
         ),
         dry_run=payload.apply == "dry_run",
+        # 音频急救：只对选区生效，且必须配 dry_run（只生成候选、绝不写字幕）。
+        # 非选区 / 非 dry_run 时一律置 False，请求层下面的 grep 会解释为什么。
+        audio_rescue=_rescue_enabled(payload),
+        rescue_cues=_rescue_cues(session, payload),
         param_values=dict(values),
     )
 
@@ -333,6 +390,21 @@ async def create_job(
         )
         raise HTTPException(status_code=422, detail=detail)
 
+    # 音频急救只接受「dry_run + 显式选区」：它的语义是**只生成候选、绝不写字幕**。
+    # 允许 replace_range + 急救会让「勾了开关」变成「静默覆盖现有字幕」，
+    # 那正是这套设计要避免的（方案 §1「生成与写入彻底分离」）。
+    if payload.audio_rescue and payload.apply != "dry_run":
+        raise HTTPException(
+            status_code=422,
+            detail="音频急救只生成候选、不写字幕：请用 apply=\"dry_run\" 提交，"
+            "试听后再调 /api/cues/apply-range 采纳",
+        )
+    if payload.audio_rescue and payload.kind not in {"transcribe"}:
+        raise HTTPException(
+            status_code=422,
+            detail="音频急救只支持单引擎转写任务（不支持双引擎 / 复核 / 代理）",
+        )
+
     # 会话与媒体显式绑定：`/api/qa` 按媒体落盘，抢在转写前绑好，
     # 任务完成时才能把结果写回同一个会话。dry_run 与 compare 绝不改写会话状态。
     if payload.kind != "compare" and payload.apply != "dry_run":
@@ -349,13 +421,14 @@ async def create_job(
                     detail="双引擎协同只支持整片覆盖或替换区间，不支持追加或试探模式",
                 )
             _validate_dual(payload)
-            primary_request = _build_request(request, payload)
+            primary_request = _build_request(request, payload, session=session)
             secondary_request = _build_request(
                 request,
                 payload,
                 engine_key=payload.secondary_engine,
                 values=payload.secondary_params,
                 write_audit=False,
+                session=session,
             )
             secondary_request.alt_review = True
             secondary_request.alt_review_range = payload.apply == "replace_range"
@@ -414,7 +487,7 @@ async def create_job(
                 loop=loop,
             )
         else:
-            transcribe_request = _build_request(request, payload)
+            transcribe_request = _build_request(request, payload, session=session)
             # 第二版不再限定整片：`set_alt_review(replace_range=…)` 会按区间合并
             # （逐章转录的核心路径），`alt_review_range` 决定整列替换还是只换该段。
             # 追加与第二版互斥：B 是一份独立的整表，无法按时间合并进来。

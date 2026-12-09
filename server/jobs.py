@@ -1360,6 +1360,7 @@ class JobManager:
                         result.cues,
                         job,
                         drop_noisy_cues=drop_noisy_cues,
+                        rescue=getattr(result, "rescue", None),
                     )
                 )
             elif session is not None:
@@ -1816,6 +1817,28 @@ class JobManager:
         finally:
             self._registry.finish(job.token)
 
+    @staticmethod
+    def _rescue_baseline_text(session, start_s, end_s) -> str:
+        """急救候选条里「当前稿」那一行：选区里现有字幕的**原文**（只读）。
+
+        它只是对照，不是推荐依据。文字与音频分开给：音频是「原样（16k 单声道 +
+        dynaudnorm）解码」的试听件，文字是当前稿——两者对应同一段但来源不同，
+        用户才能判断「候选比现在这句好多少」。
+        """
+        if session is None or start_s is None:
+            return ""
+        limit = float(end_s) if end_s is not None else float("inf")
+        try:
+            with session.lock:
+                cues = [
+                    cue
+                    for cue in session.review_cues
+                    if _range_replaces_cue(cue, float(start_s), limit)
+                ]
+        except Exception:  # noqa: BLE001 - 对照文字读不到不影响候选
+            return ""
+        return "\n".join(str(cue.text or "").strip() for cue in cues if str(cue.text or "").strip())
+
     def _dry_run_summary(
         self,
         session,
@@ -1824,6 +1847,7 @@ class JobManager:
         job=None,
         *,
         drop_noisy_cues: bool = False,
+        rescue=None,
     ) -> dict:
         """试探重识摘要：只读取原区间对照计算指标，绝不写回或推进工作区版本。"""
         from core.cues import _unique_sorted_cues
@@ -1858,7 +1882,7 @@ class JobManager:
         quality = assess_retry_cues(fresh)
         job_result = getattr(job, "result", None) or {}
         seg_stats = job_result.get("segment_stats") or {}
-        return {
+        summary = {
             "applied": "dry_run",
             "dry_run": True,
             "engine": str(getattr(request, "engine_key", "") or ""),
@@ -1874,6 +1898,16 @@ class JobManager:
             "dropped_noisy": dropped_noisy,
             "session_cue_count": session_cue_count,
         }
+        if rescue is not None:
+            # 音频急救：候选与「当前稿对照文字」一起给。**绝不进会话**——
+            # 渲染层拿它弹候选条，用户点「采纳」才走 /api/cues/apply-range 写入。
+            payload = rescue.to_dict()
+            payload["baseline"]["text"] = self._rescue_baseline_text(
+                session, start_s, end_s
+            )
+            summary["rescue"] = payload
+            summary["dry_run"] = True
+        return summary
 
     def _apply_cues(
         self,
