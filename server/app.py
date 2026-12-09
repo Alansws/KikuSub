@@ -34,6 +34,7 @@ from .routes_alt_review import router as alt_review_router
 from .routes_chapters import router as chapters_router
 from .routes_cues import router as cues_router
 from .routes_export import router as export_router
+from .routes_filler import router as filler_router
 from .routes_glossary import router as glossary_router
 from .routes_handoff import router as handoff_router
 from .routes_jobs import router as jobs_router
@@ -363,6 +364,8 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     app.include_router(chapters_router)
     app.include_router(bookmark_router)
     app.include_router(export_router)
+    # 句首语气词清理（预览 / 提交同一函数）与用户词表读写
+    app.include_router(filler_router)
     app.include_router(glossary_router)
     app.include_router(handoff_router)
     app.include_router(presets_router)
