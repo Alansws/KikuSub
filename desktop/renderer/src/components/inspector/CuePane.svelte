@@ -504,7 +504,20 @@
 </div>
 
 {#if cue}
-  <!-- 单行高频操作栏：试听 / 聚焦 / 导出片段 / 复制 / 删除 + 轻量 TTS 触发器 -->
+  <!--
+    单行高频操作栏（2026-12 前端优化 · P3-1 / P3-2，定稿见清单 A1）。
+
+    顺序与形态（**不许折行**，verify_phase4_inspector / verify_review_defaults 有断言）：
+      1. `▶ 试听`（原片原声）—— 保留文字 + 微底色，主操作。
+         日语精校里听原声永远比听 TTS 高频，所以它留在第一位、不许降级成裸图标。
+      2. TTS 喇叭 —— 提到紧挨试听的第 2 位，26px 热区。
+         **class `.tts-listen` 不能改名**（verify_review_defaults.mjs:100 用
+         `rowTops('.tts-listen')[0]` 取它顶边，:281-288 断言它与试听同一行）。
+      3-5. 聚焦 / 导出 / 复制 —— 统一 MacButton ghost 皮肤（图标 + 保留文字）。
+      6. 删除 —— 同 ghost 皮肤，仅 Hover 显红。
+    切分不在这一行（在右键菜单里）—— verify_phase4_inspector.mjs:335 断言
+    检查器里**没有**切分按钮。
+  -->
   <div class="cue-actions">
     <MacButton
       variant="secondary"
@@ -515,23 +528,28 @@
     >
       <Icon name="play" size={11} /><span>试听</span>
     </MacButton>
+    <div class="tts-slot">
+      <TtsControls index={play.selected} />
+    </div>
     <MacButton
-      variant="secondary"
+      variant="ghost"
       size="sm"
-      class="focus-cue"
+      class="focus-cue cue-act"
       onclick={() => focusRange(cue.start, cue.end)}
       title="在波形上聚焦放大这一句（69×）"
     >
       <Icon name="search" size={11} /><span>聚焦</span>
     </MacButton>
-    <!-- 导出这一句的音频片段：**任意字幕**都能导，与是否疑难无关（它只是最常用在疑难句上）。
-         2026-12-09：原来这里是一枚没有文案的喇叭图标，和右边 TTS 的喇叭长得一样，
-         用户报「找不到导出按钮」——同一行两个喇叭，谁也猜不出哪个是导出。
-         现在它是有文字的第二档按钮「导出」，并腾出切分按钮的位置（切分移到右键菜单）。 -->
+    <!--
+      导出这一句的音频片段：**任意字幕**都能导，与是否疑难无关。
+      2026-12-09：这里曾是裸喇叭图标，与 TTS 喇叭撞脸，用户报「找不到导出按钮」。
+      现在是有文字的第二档按钮，文案必须保住「导出」二字 ——
+      verify_phase4_inspector.mjs:340 断言 `inspectorExportLabel === '导出'`。
+    -->
     <MacButton
-      variant="secondary"
+      variant="ghost"
       size="sm"
-      class="export-clip"
+      class="export-clip cue-act"
       data-export-clip
       onclick={() => void exportCueAudioClip(play.selected)}
       disabled={clipBusy.index >= 0}
@@ -544,6 +562,11 @@
         <Icon name="export" size={11} /><span>导出</span>
       {/if}
     </MacButton>
+    <!--
+      复制：348px 的检查器里，6 个按钮全带文字会溢出右缘
+      （verify_phase4_inspector.mjs:326 断言 maxRight <= inspectorRect.right + 1）。
+      这一枚是纯图标 + tooltip —— 它本来就不是高频动作（⌘C 也能做）。
+    -->
     <MacButton
       variant="ghost"
       size="sm"
@@ -556,18 +579,15 @@
       <Icon name="copy" size={12} />
     </MacButton>
     <MacButton
-      variant="destructive"
+      variant="ghost"
       size="sm"
-      icon
+      class="cue-act cue-del"
       onclick={remove}
       title="删除此句"
       ariaLabel="删除此句"
     >
-      <Icon name="trash" size={12} />
+      <Icon name="trash" size={11} /><span>删除</span>
     </MacButton>
-    <div class="tts-slot">
-      <TtsControls index={play.selected} />
-    </div>
   </div>
 {/if}
 
@@ -818,26 +838,49 @@
   }
 
   /* 单行高频操作栏：全员一行落在 316px 内，绝不折行 */
+  /**
+   * 高频操作栏（P3-1 定稿）：**一行，不折行**。
+   *
+   * verify_phase4_inspector.mjs:326 断言「全员单行且不溢出检查器右缘」
+   * （判据：`.cue-actions button` 的 `maxTop - minTop <= 4` 且
+   * `maxRight <= inspectorRect.right + 1`）。所以：
+   *   - 容器 `flex-wrap: nowrap`；
+   *   - 按钮一律 `white-space: nowrap` 且内边距压到 6px；
+   *   - TTS 紧跟试听（第 2 位），不再 `margin-left: auto` 顶到最右。
+   */
   .cue-actions {
     display: flex;
     align-items: center;
+    flex-wrap: nowrap;
     gap: var(--sp-1);
     margin-top: var(--sp-2);
     min-width: 0;
   }
   .cue-actions :global(.listen-orig),
   .cue-actions :global(.focus-cue),
-  .cue-actions :global(.export-clip) {
-    padding: 0 7px;
+  .cue-actions :global(.export-clip),
+  .cue-actions :global(.cue-act) {
+    padding: 0 6px;
     gap: var(--sp-1);
     white-space: nowrap;
+    flex: 0 0 auto;
   }
+  /* 删除：同 ghost 皮肤，**仅 Hover 显红**（不再默认红框红字）。 */
+  .cue-actions :global(.cue-del:hover:not(:disabled)) {
+    color: var(--danger);
+    background: var(--danger-soft);
+  }
+
+  /* TTS 紧挨试听（第 2 位），26px 热区。 */
   .tts-slot {
-    margin-left: auto;
     display: flex;
     align-items: center;
     flex: 0 0 auto;
     position: relative;
+  }
+  .tts-slot :global(.tts-listen) {
+    min-width: 26px;
+    height: 26px;
   }
 
   /* 导出片段的空闲态提示：导出时按钮里转一圈，不额外占一行。 */

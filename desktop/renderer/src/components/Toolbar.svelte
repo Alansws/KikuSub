@@ -201,7 +201,14 @@
    * 引擎胶囊只属于「要选识别引擎」的两页：转写与核对台。
    * 其余页面与引擎无关，胶囊在那儿只是常驻杂音。
    */
-  const engineVisible = $derived(app.view === 'transcribe' || app.view === 'review');
+  /**
+   * 引擎胶囊（P2-1）：**只在核对台显示**。
+   *
+   * 转写页有一份自己的「识别引擎」列表（`TranscribeView` 的引擎选择卡），
+   * 那里能显示就绪状态、内存门槛（≥12GB）、语种，比顶栏这枚胶囊信息更全。
+   * 顶栏再放一份就成了「同一个事实有两个入口」。
+   */
+  const engineVisible = $derived(app.view === 'review');
 </script>
 
 <header class="titlebar">

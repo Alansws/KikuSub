@@ -392,7 +392,13 @@
           : `把这一句送给 ${readyLabel} 再听一遍（换引擎约 20–40 秒）`}
       >
         <Icon name="speaker" size={12} />
-        <span>{failed ? '重试' : `用 ${readyShort} 再听一遍`}</span>
+        <!--
+          P3-3：文案改成「重新听写」。
+          旧文案是「用 Qwen3 再听一遍」，而上面的下拉框已经选了引擎 ——
+          文案与控件重复且自相矛盾（选了 Whisper，按钮却写着 Qwen3）。
+          引擎名只出现在 tooltip 里。
+        -->
+        <span>{failed ? '重试' : '重新听写'}</span>
       </MacButton>
     {/if}
   {/if}

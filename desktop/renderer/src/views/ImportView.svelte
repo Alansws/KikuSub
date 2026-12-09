@@ -9,11 +9,10 @@
   import { formatBytes, formatDuration } from '../lib/time';
   import { bookmarkForPath } from '../lib/reviewBookmark.svelte';
   import {
-    formatRecentProgress,
+    excludeCurrentProject,
     MAX_RECENTS,
     migrateLocalMediaState,
-    recentAssetSpecs,
-    recentBookmarkSummary,
+    recentRowMeta,
     relinkRecentEntries,
     type RecentItem,
     type RecentStatusItem,
@@ -42,6 +41,41 @@
    * `<img>` 的 URL 里带 `?token=`；内核还没 ready 时 TOKEN 是空串，请求必然 401。
    */
   const thumbsReady = $derived(app.connected);
+
+  /**
+   * P1-1（2026-12 前端优化）：「最近打开」**不重复说当前已打开的工程**。
+   *
+   * 旧界面上「当前工程」卡与「最近打开 #1」是同一文件、同一缩略图、同一时刻 ——
+   * 同一件事说两遍。现在按 path 比对剔掉它。
+   *
+   * **但列表不能因此空掉**：如果剔完一条不剩（用户只开过这一部片），
+   * 就把当前工程这一行**留着并标「当前」** —— 列表空着比重复更让人困惑
+   * （会以为历史记录丢了）。
+   */
+  const currentPath = $derived(String(app.media?.path ?? ''));
+  const withoutCurrent = $derived(excludeCurrentProject(recents, currentPath));
+  const onlyCurrentLeft = $derived(!withoutCurrent.length && recents.length > 0);
+  const visibleRecents = $derived(onlyCurrentLeft ? recents.slice(0, 1) : withoutCurrent);
+
+  /**
+   * P1-3：列表视图与画廊视图**共用一份派生结果**。
+   *
+   * 旧代码两处各算一遍 `{@const specs}` / `progressText` / `bm` / `missing`，
+   * 改一处忘一处是必然的。现在按 path 建一张表，模板只读。
+   */
+  const recentMetaByPath = $derived.by(() => {
+    const map = new Map<
+      string,
+      ReturnType<typeof recentRowMeta>
+    >();
+    for (const r of visibleRecents) {
+      map.set(
+        r.path,
+        recentRowMeta(r, recentStatus[r.path], bookmarkForPath(r.path)),
+      );
+    }
+    return map;
+  });
 
   function persistRecents(next: Recent[]) {
     recents = next;
@@ -336,14 +370,27 @@
             <Icon name="plus" size={12} />打开文件
           </MacButton>
         </div>
+      {:else if !visibleRecents.length}
+        <!--
+          P1-1：有历史记录，但它们全是当前这一个工程（已被过滤掉）。
+          这时显示一句「没有其他工程」，而不是留一片空白让人以为列表坏了。
+        -->
+        <div class="library-empty">
+          <span class="empty-ico"><Icon name="film" size={22} /></span>
+          <div class="empty-title">没有其他工程</div>
+          <div class="empty-sub">当前打开的就是最近用的那一个；换一部片或导入另一份字幕试试</div>
+          <MacButton variant="primary" size="md" onclick={pick}>
+            <Icon name="plus" size={12} />打开文件
+          </MacButton>
+        </div>
       {:else if recentView === 'list'}
         <div class="recent-card">
-          {#each recents as r (r.path)}
-            {@const status = recentStatus[r.path]}
-            {@const specs = recentAssetSpecs(status)}
-            {@const progressText = formatRecentProgress(status)}
-            {@const bm = recentBookmarkSummary(bookmarkForPath(r.path), status?.draft_count)}
-            {@const missing = status?.exists === false}
+          {#each visibleRecents as r (r.path)}
+            {@const meta = recentMetaByPath.get(r.path)}
+            {@const specs = meta?.specs ?? []}
+            {@const progressText = meta?.progressText ?? ''}
+            {@const bm = meta?.bookmark ?? null}
+            {@const missing = meta?.missing === true}
             <div class="recent-row" oncontextmenu={(e) => openRecentMenu(e, r)}>
               <button class="recent-main" onclick={() => openMedia(r.path)} title={r.path}>
                 <span class="ri">
@@ -416,12 +463,12 @@
         </div>
       {:else}
         <div class="gallery">
-          {#each recents as r, index (r.path)}
-            {@const status = recentStatus[r.path]}
-            {@const specs = recentAssetSpecs(status)}
-            {@const progressText = formatRecentProgress(status)}
-            {@const bm = recentBookmarkSummary(bookmarkForPath(r.path), status?.draft_count)}
-            {@const missing = status?.exists === false}
+          {#each visibleRecents as r, index (r.path)}
+            {@const meta = recentMetaByPath.get(r.path)}
+            {@const specs = meta?.specs ?? []}
+            {@const progressText = meta?.progressText ?? ''}
+            {@const bm = meta?.bookmark ?? null}
+            {@const missing = meta?.missing === true}
             <div class="gcard" style={`--i:${index}`} oncontextmenu={(e) => openRecentMenu(e, r)}>
               <button class="gcard-main" onclick={() => openMedia(r.path)} title={r.path}>
                 <span class="cover">

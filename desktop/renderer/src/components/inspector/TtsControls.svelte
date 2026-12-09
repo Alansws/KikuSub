@@ -49,9 +49,13 @@
       return '克隆模型还没下载：点右侧箭头进入音色管理下载，或改用系统语音';
     }
     if (playingThis) return '停止朗读';
+    // P3-2：一眼看到**当前音色名 · 引擎 · 速度**，不用点开弹层才知道用的是什么。
     const voiceName = selectedTts ? ttsDisplayName(selectedTts) : '系统语音';
-    return `TTS 朗读当前句（${voiceName} · ${tts.speed}×）`;
+    return `TTS 朗读当前句（${voiceName} · ${engineLabel} · ${tts.speed}×）`;
   });
+
+  /** P3-2：弹层标题直接写**音色名**（不再是「朗读对照」这种泛称）。 */
+  const voiceLabel = $derived(selectedTts ? ttsDisplayName(selectedTts) : '系统语音');
 
   const speedOptions: SegmentOption[] = [
     { value: '0.8', label: '0.8×' },
@@ -129,8 +133,9 @@
     onclick={() => (popOpen = false)}
   ></button>
   <div class="tts-pop" role="dialog" aria-label="朗读音色与语速" tabindex="-1" onkeydown={onPopKey}>
+    <!-- P3-2：标题直接写音色名 + 引擎，点开就知道现在用的是谁。 -->
     <div class="tts-pop-head">
-      <span class="tts-pop-title">朗读对照</span>
+      <span class="tts-pop-title">{voiceLabel}</span>
       <span class="tts-pop-engine">{engineLabel}</span>
     </div>
 
