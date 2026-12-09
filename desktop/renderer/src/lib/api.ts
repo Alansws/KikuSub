@@ -1171,6 +1171,21 @@ export function ttsAudioUrl(filename: string) {
   return `${BASE}/media/tts/${encodeURIComponent(filename)}?${q}`;
 }
 
+/**
+ * 音频急救候选地址。
+ *
+ * 服务端给的是 `/media/rescue/<token>.wav`（形如 `/media/rescue/3f9a2c1d.wav`），
+ * 这里补上 BASE 与 `?token=`——`<audio>` 与 `<video>` 同一套 `?token=` 鉴权
+ * （浏览器内核发不了自定义头）。已经是绝对地址时原样返回，方便测试注入。
+ */
+export function rescueAudioUrl(url: string) {
+  const raw = String(url || '').trim();
+  if (!raw) return '';
+  if (/^https?:|^data:/.test(raw)) return raw;
+  const q = new URLSearchParams({ token: TOKEN });
+  return `${BASE}${raw}${raw.includes('?') ? '&' : '?'}${q}`;
+}
+
 class ApiError extends Error {
   constructor(
     message: string,
@@ -1436,6 +1451,8 @@ export const api = {
     separate_vocals?: boolean;
     separate_mode?: 'vad_only' | 'to_asr';
     params?: Record<string, unknown>;
+    /** 音频急救：只有 `apply='dry_run'` + 选区时服务端才认（见 createRescueJob）。 */
+    audio_rescue?: boolean;
   }) =>
     req<JobSnapshot>('/api/jobs', {
       method: 'POST',
@@ -1446,6 +1463,51 @@ export const api = {
         // 默认只给 VAD 用分离人声；高级档才把分离人声送去识别。
         separate_mode: payload.separate_mode ?? vocalSeparation.mode,
       }),
+    }),
+
+  /**
+   * 音频急救（阶段 A）：只为选区**生成候选**，绝不写字幕。
+   *
+   * 语义就是现有的 `dry_run`（只读试探、不改会话状态），只是多带
+   * `audio_rescue=true`。候选音频由 `/media/rescue/<token>` 提供试听。
+   */
+  createRescueJob: (payload: {
+    media_id: string;
+    engine: string;
+    start: number;
+    end: number;
+    params?: Record<string, unknown>;
+  }) =>
+    req<JobSnapshot>('/api/jobs', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...payload,
+        kind: 'transcribe',
+        apply: 'dry_run',
+        audio_rescue: true,
+      }),
+    }),
+
+  /**
+   * 音频急救（阶段 B）：把一条候选的**全部字幕**写进 `[start, end]`，一步历史。
+   *
+   * 服务端复用 `merge_replace_range()`：只替换真正被区间覆盖的旧句、邻句自动避让，
+   * 区间外的字幕一条不动。
+   */
+  applyRange: (body: { start: number; end: number; cues: Cue[]; label?: string }) =>
+    req<
+      CueSnapshot & {
+        applied: string;
+        label: string;
+        start: number;
+        end: number | null;
+        inserted: number;
+        removed: number;
+        target_index: number | null;
+      }
+    >('/api/cues/apply-range', {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
 
   /** 用另一个引擎把若干字幕窗口各听一遍；服务端只回文本、不落盘。 */

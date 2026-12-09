@@ -56,6 +56,7 @@
   } from './lib/store.svelte';
   import { resolveShortcut, shortcuts } from './lib/shortcuts.svelte';
   import { toggleAppearance } from './lib/appearanceState.svelte';
+  import { handleRescueKey } from './lib/audioRescue.svelte';
   import { openPunctPanel } from './lib/punctuationPanel.svelte';
   import { markBookmark, gotoBookmark } from './lib/reviewBookmark.svelte';
   import { stepFlag, toggleCurrentFlag } from './lib/reviewFlags.svelte';
@@ -602,6 +603,11 @@
   function onKey(e: KeyboardEvent) {
     // 日语输入法组合中不抢键（否则 J/K/L、[ / ]、数字键会被当成命令）。
     if (e.isComposing || e.keyCode === 229) return;
+
+    // 音频急救候选条：浮层打开时 ↑↓ / Space / ⏎ / Esc 归它。
+    // **必须在最前面**：候选条是浮层，焦点通常还在页面上，Space 会被下面的
+    // 「播放 / 暂停」先吃掉，组件自己的 keydown 永远收不到（2026-12-09 实测）。
+    if (handleRescueKey(e)) return;
 
     // ⌘, 是 macOS 的「设置…」惯例。菜单里也绑了同一条，但菜单快捷键在
     // 输入框聚焦时会被输入法/文本框吃掉，这里再兜一层。

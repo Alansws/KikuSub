@@ -14,6 +14,7 @@
   import { FloatingPill, MacButton } from './ui';
   import { tcShort } from '../lib/time';
   import { vocalSeparation } from '../lib/vocalSeparation.svelte';
+  import { audioRescue, rescueBar, rescueRange } from '../lib/audioRescue.svelte';
   import { extractVisualTextRange, handoff } from '../lib/handoff.svelte';
 
   let {
@@ -41,6 +42,12 @@
   } = $props();
 
   const laneCount = $derived(laneSelection.length);
+
+  /** 勾了「急救」时按同一个选区生成候选（只读，不写字幕）。 */
+  function rescueSelection() {
+    if (!selection) return;
+    void rescueRange(selection.start, selection.end);
+  }
 
   function clearAll() {
     onClearLane();
@@ -99,17 +106,27 @@
             <input type="checkbox" bind:checked={vocalSeparation.enabled} />
             <span>分离</span>
           </label>
+          <label
+            class="sel-sep sel-rescue"
+            title="音频急救：从原始立体声取音，生成 4 条候选轨（左声道 / 右声道 / 单声道 / 单声道+局部电平归一化）供逐条试听。勾上后「转写选区」只生成候选、不写字幕；听完点「采纳」才写入（一步 ⌘Z 可退）。"
+          >
+            <input type="checkbox" bind:checked={audioRescue.enabled} />
+            <span>急救</span>
+          </label>
           <MacButton
             variant="primary"
             size="sm"
             class="hud-primary"
-            onclick={onTranscribe}
-            disabled={rangeBusy}
+            onclick={audioRescue.enabled ? rescueSelection : onTranscribe}
+            disabled={rangeBusy || rescueBar.running}
+            title={audioRescue.enabled
+              ? '只生成 4 条候选轨供试听，不写字幕；听完点「采纳」才写入'
+              : '按当前参数转写选区并写入'}
           >
-            {#if rangeBusy}
-              <span class="spin"></span>转写中
+            {#if rangeBusy || rescueBar.running}
+              <span class="spin"></span>{audioRescue.enabled ? '生成中' : '转写中'}
             {:else}
-              <Icon name="wave" size={11} />转写选区
+              <Icon name="wave" size={11} />{audioRescue.enabled ? '生成候选' : '转写选区'}
             {/if}
           </MacButton>
           <MacButton

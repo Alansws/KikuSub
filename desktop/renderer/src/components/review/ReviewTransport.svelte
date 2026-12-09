@@ -14,6 +14,7 @@
   import Icon from '../Icon.svelte';
   import ChapterDraftBar from '../ChapterDraftBar.svelte';
   import SelectionBar from '../SelectionBar.svelte';
+  import AudioRescueBar from './AudioRescueBar.svelte';
   import { MacButton } from '../ui';
   import { formatDuration, tc } from '../../lib/time';
 
@@ -193,6 +194,8 @@
   </MacButton>
 
   <ChapterDraftBar />
+
+  <AudioRescueBar />
 
   <SelectionBar
     {selection}

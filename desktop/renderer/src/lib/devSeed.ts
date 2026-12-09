@@ -53,6 +53,26 @@ export async function applyDevSeed(seed: {
   qaOpen?: boolean;
   /** 仅开发截图用：灌一份假的「另一引擎复核」结果，避免为看卡片真跑模型。 */
   secondOpinion?: { engine?: string; index?: number; text?: string };
+  /**
+   * 仅开发截图 / 无窗口回归用：灌一份假的「音频急救候选」，避免为看候选条
+   * 真跑一次 4 轨识别。字段与 `job.result.rescue` 一致。
+   */
+  rescue?: {
+    range?: { start: number; end: number };
+    elapsed?: number;
+    channels?: number;
+    active?: number;
+    candidates?: {
+      id: string;
+      label?: string;
+      recipe?: string;
+      text?: string;
+      cues?: { start: number; end: number; text: string }[];
+      quality?: Record<string, any>;
+      audio_url?: string;
+    }[];
+    baseline?: { text?: string; audio_url?: string };
+  };
   /** 仅开发截图用：灌一份假的「单句 AI 判定」结果，避免为看卡片真加载本地模型。 */
   arbitration?: {
     index?: number;
@@ -168,6 +188,14 @@ export async function applyDevSeed(seed: {
       // 这条路径只在 KIKUSUB_DEV_SEED 存在时执行。
       const { applyDevSecondOpinion } = await import('./secondOpinion.svelte');
       applyDevSecondOpinion(seed.secondOpinion);
+    }
+    if (seed.rescue) {
+      const { applyDevRescue } = await import('./audioRescue.svelte');
+      applyDevRescue(seed.rescue as any, { open: Boolean((seed.rescue as any).open) });
+      // 无窗口回归要在「框选 + 勾开关」之后才弹候选条，所以留一个可重复调用的钩子：
+      // 脚本 `window.__kikusubDevRescue()` 即打开（正常构建路径没有这段）。
+      (window as any).__kikusubDevRescue = () =>
+        applyDevRescue(seed.rescue as any, { open: true });
     }
     if (seed.arbitration) {
       const { applyDevArbitration } = await import('./arbitration.svelte');
