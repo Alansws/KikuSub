@@ -21,6 +21,7 @@
     captureFromLookup,
     closeLexiconLookup,
     lexicon,
+    openLexiconEdit,
     readingLabel,
     searchLexicon,
     wrongFormsLabel,
@@ -148,7 +149,7 @@
           </div>
         {:else}
           {#each lexicon.lookupItems as card (card.id)}
-            <div class="lx-hit" role="listitem">
+            <div class="lx-hit" role="listitem" data-lx-hit={card.id}>
               <div class="lx-hit-main">
                 <span class="lx-hit-term">{card.term}</span>
                 {#if readingLabel(card)}
@@ -157,6 +158,22 @@
                 {#if card.kind !== 'mishearing'}
                   <span class="lx-hit-kind">{card.kind === 'chunk' ? '语块' : '专名'}</span>
                 {/if}
+                <!--
+                  行尾「编辑」：查到一张已有的卡，最常想做的事是**补错写或补释义**
+                  （用户原话：「查到它了，但我当初忘了记它错在哪」）。所以这一枚
+                  直接打开同一个通用弹窗，不必先收起浮层再跑一趟设置页。
+                  浮层不关：编辑完用户可以接着查下一条。
+                -->
+                <button
+                  type="button"
+                  class="lx-hit-edit"
+                  title="编辑这条词条（补错写或释义）"
+                  aria-label={`编辑「${card.term}」`}
+                  data-lx-hit-edit={card.id}
+                  onclick={() => openLexiconEdit(card)}
+                >
+                  <Icon name="pencil" size={10} />编辑
+                </button>
               </div>
               {#if wrongFormsLabel(card)}
                 <div class="lx-hit-wrong">
@@ -306,6 +323,7 @@
     color: var(--ink-3);
   }
   .lx-hit {
+    position: relative;
     display: flex;
     flex-direction: column;
     gap: 1px;
@@ -320,6 +338,9 @@
     align-items: baseline;
     gap: var(--sp-2);
     min-width: 0;
+    /* 行尾要放「编辑」：不预留位置的话它会把 `キンキン` 挤得跟假名粘在一起
+       （第一版截图里显示成「キンキンぎんぎん」）。 */
+    padding-right: 42px;
   }
   /* 词条按字幕字体排：它是日语，和核对台正文同一族，认读更快 */
   .lx-hit-term {
@@ -333,9 +354,37 @@
     color: var(--ink-2);
   }
   .lx-hit-kind {
-    margin-left: auto;
     font-size: 10.5px;
     color: var(--ink-3);
+  }
+  /* 行尾「编辑」：**常驻**但压到最弱的墨色，Hover / 焦点才提亮。
+     这里与设置页列表（Hover 才浮现）刻意不同：浮层是「顺手改一句」的场景，
+     Hover 才出现的按钮在小浮层里基本等于没有（用户不会去悬停找它）。 */
+  .lx-hit-edit {
+    position: absolute;
+    right: 2px;
+    top: 2px;
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 5px;
+    border: 0;
+    border-radius: var(--rad-control);
+    background: transparent;
+    color: var(--ink-3);
+    font-size: 10.5px;
+    cursor: default;
+    opacity: 0.5;
+    transition: opacity var(--dur-fast) var(--ease);
+  }
+  .lx-hit:hover .lx-hit-edit,
+  .lx-hit-edit:focus-visible {
+    opacity: 1;
+  }
+  .lx-hit-edit:hover {
+    background: var(--fill);
+    color: var(--ink);
   }
   .lx-hit-wrong {
     font-size: 11px;

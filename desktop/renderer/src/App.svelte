@@ -62,6 +62,7 @@
   import { openLexiconLookup } from './lib/lexicon.svelte';
   import FillerCleanSheet from './components/review/FillerCleanSheet.svelte';
   import LexiconCaptureSheet from './components/review/LexiconCaptureSheet.svelte';
+  import LexiconImportSheet from './components/review/LexiconImportSheet.svelte';
   import LexiconLookupPopover from './components/review/LexiconLookupPopover.svelte';
   import { markBookmark, gotoBookmark } from './lib/reviewBookmark.svelte';
   import { stepFlag, toggleCurrentFlag } from './lib/reviewFlags.svelte';
@@ -926,6 +927,9 @@
      ——Phase 1 的 FillerCleanSheet 就是这么被夹进 48px 标题栏的（实测顶部被裁）。
      速查浮层的定位锚点也在这里，`PopoverControl` 内部再 `portal` 到 body。 -->
 <LexiconCaptureSheet />
+<!-- 批量导入：从设置页第 5 页签搬出来的大块粘贴框。与上面两张同一条挂载口径——
+     `Toolbar` 的 `backdrop-filter` 会给 `position: fixed` 的后代另造包含块。 -->
+<LexiconImportSheet />
 <!-- 速查浮层的定位锚点：一个 fixed 的 1×1 包裹层，落在顶栏下方居中。
      为什么要包裹层而不是让锚点自己 fixed：`PopoverControl` 的 `.ui-pop-wrap`
      才是它量 rect 的对象，锚点自己 fixed 时包裹层仍是 0×0，会被当成「触发器
