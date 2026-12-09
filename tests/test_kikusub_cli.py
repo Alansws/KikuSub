@@ -2741,3 +2741,524 @@ def test_clean_fillers_and_fillers_against_real_server(tmp_path, capsys, monkeyp
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+# ---------------------------------------------------------------------------
+# 个人词库（`lexicon`）：2026-12-09
+# ---------------------------------------------------------------------------
+
+
+def _lexicon_card(**overrides) -> dict:
+    card = {
+        "id": "lex_3f9a1c02",
+        "term": "ギンギン",
+        "reading": "ぎんぎん",
+        "romaji": "gingin",
+        "meaning": "硬邦邦的",
+        "preferred_zh": "涨得好硬",
+        "wrong_forms": ["kingking", "キンキン"],
+        "kind": "mishearing",
+        "examples": [],
+    }
+    card.update(overrides)
+    return card
+
+
+def test_lexicon_search_standard_prints_table(server, tmp_path, capsys):
+    calls: list[dict] = []
+
+    def search(headers, body):
+        _assert_auth(headers)
+        calls.append(body)
+        return 200, {"items": [_lexicon_card()], "total": 1}
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("POST", "/api/lexicon/search"): search,
+    }
+    rt = _runtime(tmp_path, server)
+
+    assert kikusub.main(["lexicon", "search", "ギンギン", "--json", "--runtime", str(rt)]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert calls[0]["query"] == "ギンギン"
+    assert payload["total"] == 1
+    assert payload["items"][0]["term"] == "ギンギン"
+    assert payload["items"][0]["wrong_forms"] == ["kingking", "キンキン"]
+
+    assert kikusub.main(["lexicon", "search", "ギンギン", "--runtime", str(rt)]) == 0
+    out = capsys.readouterr().out
+    assert "ギンギン" in out and "kingking" in out
+    assert "共 1 张命中" in out
+
+
+def test_lexicon_search_sensitive_returns_counts_and_ids_only(server, tmp_path, capsys):
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "sensitive", "sensitive": True}),
+        ("POST", "/api/lexicon/search"): lambda h, b: (
+            200,
+            {"items": [_lexicon_card()], "total": 1},
+        ),
+    }
+    rt = _runtime(tmp_path, server)
+
+    assert kikusub.main(["lexicon", "search", "ギンギン", "--json", "--runtime", str(rt)]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["redacted"] is True
+    assert payload["mode"] == "sensitive"
+    assert payload["ids"] == ["lex_3f9a1c02"]
+    assert payload["count"] == 1
+    assert "items" not in payload
+
+    assert kikusub.main(["lexicon", "search", "ギンギン", "--runtime", str(rt)]) == 0
+    cap = capsys.readouterr()
+    assert "敏感脱敏" in cap.out
+    for forbidden in ("ギンギン", "kingking", "硬邦邦"):
+        assert forbidden not in cap.out
+
+
+def test_lexicon_search_out_writes_file_and_hides_body(server, tmp_path, capsys):
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "sensitive", "sensitive": True}),
+        ("POST", "/api/lexicon/search"): lambda h, b: (
+            200,
+            {"items": [_lexicon_card()], "total": 1},
+        ),
+    }
+    rt = _runtime(tmp_path, server)
+    out = tmp_path / "hits.json"
+    assert (
+        kikusub.main(
+            ["lexicon", "search", "ギンギン", "--out", str(out), "--runtime", str(rt)]
+        )
+        == 0
+    )
+    cap = capsys.readouterr()
+    assert "ギンギン" not in cap.out
+    saved = json.loads(out.read_text(encoding="utf-8"))
+    assert saved["items"][0]["term"] == "ギンギン"
+
+
+def test_lexicon_add_posts_card(server, tmp_path, capsys):
+    calls: list[dict] = []
+
+    def add_card(headers, body):
+        _assert_auth(headers)
+        calls.append(body)
+        card = {"id": "lex_1", **body["card"], "reading": "ぎんぎん"}
+        return 200, {"ok": True, "card": card, "count": 3}
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("POST", "/api/lexicon/cards"): add_card,
+    }
+    rt = _runtime(tmp_path, server)
+    assert (
+        kikusub.main(
+            [
+                "lexicon",
+                "add",
+                "--term",
+                "ギンギン",
+                "--romaji",
+                "gingin",
+                "--meaning",
+                "硬邦邦的",
+                "--wrong",
+                "kingking,キンキン",
+                "--example",
+                "変態ちんぽ　ギンギンしてる",
+                "--source",
+                "DASS-657 01:23:41",
+                "--json",
+                "--runtime",
+                str(rt),
+            ]
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    body = calls[0]["card"]
+    assert body["term"] == "ギンギン"
+    assert body["wrong_forms"] == ["kingking", "キンキン"]
+    assert body["examples"][0]["source"] == "DASS-657 01:23:41"
+    assert body["kind"] == "mishearing"
+    assert payload["id"] == "lex_1"
+    assert payload["reading"] == "ぎんぎん"
+    assert payload["count"] == 3
+
+
+def test_lexicon_add_rejected_in_sensitive_mode(server, tmp_path, capsys):
+    called = {"n": 0}
+
+    def add_card(headers, body):
+        called["n"] += 1
+        return 200, {"ok": True, "card": {}, "count": 0}
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "sensitive", "sensitive": True}),
+        ("POST", "/api/lexicon/cards"): add_card,
+    }
+    rt = _runtime(tmp_path, server)
+    rc = kikusub.main(
+        ["lexicon", "add", "--term", "ギンギン", "--meaning", "硬邦邦的", "--runtime", str(rt)]
+    )
+    assert rc == 2
+    assert called["n"] == 0
+    io = capsys.readouterr()
+    assert io.out == ""
+    assert "敏感隔离" in io.err
+    assert "フィ" not in io.err
+
+
+def test_lexicon_add_file_imports_cards(server, tmp_path, capsys):
+    posts: list[dict] = []
+
+    def import_cards(headers, body):
+        _assert_auth(headers)
+        posts.append(body)
+        return 200, {"imported": 2, "skipped": 1, "count": 5}
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "sensitive", "sensitive": True}),
+        ("POST", "/api/lexicon/import"): import_cards,
+    }
+    rt = _runtime(tmp_path, server)
+    src = tmp_path / "cards.json"
+    src.write_text(
+        json.dumps({"cards": [_lexicon_card(), {"term": "ぐちゅぐちゅ"}]}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    assert (
+        kikusub.main(["lexicon", "add", "--file", str(src), "--json", "--runtime", str(rt)]) == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert posts[0]["payload"]["cards"][0]["term"] == "ギンギン"
+    assert payload["imported"] == 2
+    assert payload["skipped"] == 1
+    assert payload["count"] == 5
+    assert payload["redacted"] is True
+
+
+def test_lexicon_export_requires_out_and_reports_path(server, tmp_path, capsys):
+    target = tmp_path / "lex.json"
+
+    def export(headers, body):
+        _assert_auth(headers)
+        return 200, {
+            "path": str(target),
+            "format": "json",
+            "count": 7,
+            "bytes": 1234,
+            "redacted": False,
+        }
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("GET", "/api/lexicon/export"): export,
+    }
+    rt = _runtime(tmp_path, server)
+
+    # 不给 --out 是本地的用法错误：CLI 先拦，不发请求
+    assert kikusub.main(["lexicon", "export", "--runtime", str(rt)]) == 2
+    err = capsys.readouterr().err
+    assert "--out" in err
+
+    assert (
+        kikusub.main(["lexicon", "export", "--out", str(target), "--json", "--runtime", str(rt)])
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["path"] == str(target)
+    assert payload["count"] == 7
+    assert payload["bytes"] == 1234
+    assert payload["redacted"] is False
+
+
+def test_lexicon_export_sensitive_reports_no_body(server, tmp_path, capsys):
+    target = tmp_path / "lex.csv"
+
+    def export(headers, body):
+        return 200, {
+            "path": str(target),
+            "format": "csv",
+            "count": 2,
+            "bytes": 99,
+            "redacted": True,
+        }
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "sensitive", "sensitive": True}),
+        ("GET", "/api/lexicon/export"): export,
+    }
+    rt = _runtime(tmp_path, server)
+    assert (
+        kikusub.main(
+            [
+                "lexicon",
+                "export",
+                "--out",
+                str(target),
+                "--format",
+                "csv",
+                "--runtime",
+                str(rt),
+            ]
+        )
+        == 0
+    )
+    out = capsys.readouterr().out
+    assert "敏感脱敏" in out
+    assert "未回显到终端" in out
+
+
+def test_lexicon_match_reads_cues_in_span(server, tmp_path, capsys):
+    calls: list[dict] = []
+
+    def match(headers, body):
+        _assert_auth(headers)
+        calls.append(body)
+        return 200, {
+            "count": 1,
+            "total": 1,
+            "items": [
+                {
+                    "id": "lex_3f9a1c02",
+                    "term": "ギンギン",
+                    "matched": "kingking",
+                    "kind": "mishearing",
+                    "count": 2,
+                    "preferred_zh": "涨得好硬",
+                }
+            ],
+        }
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("GET", "/api/cues"): lambda h, b: (
+            200,
+            {
+                "count": 3,
+                "cues": [
+                    {"start": 0.0, "end": 1.0, "text": "一"},
+                    {"start": 1.0, "end": 2.0, "text": "kingking してる"},
+                    {"start": 2.0, "end": 3.0, "text": "三"},
+                ],
+            },
+        ),
+        ("POST", "/api/lexicon/match"): match,
+    }
+    rt = _runtime(tmp_path, server)
+    assert (
+        kikusub.main(
+            ["lexicon", "match", "--from", "2", "--to", "3", "--json", "--runtime", str(rt)]
+        )
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert calls[0]["texts"] == ["kingking してる", "三"]
+    assert payload["count"] == 1
+    assert payload["items"][0]["matched"] == "kingking"
+    assert payload["items"][0]["preferred_zh"] == "涨得好硬"
+    assert payload["redacted"] is False
+
+
+def test_lexicon_match_file_bypasses_cues(server, tmp_path, capsys):
+    calls: list[dict] = []
+
+    def match(headers, body):
+        calls.append(body)
+        return 200, {"count": 0, "total": 0, "items": []}
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("POST", "/api/lexicon/match"): match,
+    }
+    rt = _runtime(tmp_path, server)
+    src = tmp_path / "lines.txt"
+    src.write_text("行一\n\n行二\n", encoding="utf-8")
+    assert (
+        kikusub.main(["lexicon", "match", "--file", str(src), "--json", "--runtime", str(rt)]) == 0
+    )
+    assert calls[0]["texts"] == ["行一", "行二"]
+
+
+def test_lexicon_match_sensitive_hides_terms(server, tmp_path, capsys):
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "sensitive", "sensitive": True}),
+        ("POST", "/api/lexicon/match"): lambda h, b: (
+            200,
+            {
+                "count": 1,
+                "total": 1,
+                "items": [
+                    {
+                        "id": "lex_1",
+                        "term": "ギンギン",
+                        "matched": "kingking",
+                        "kind": "mishearing",
+                        "count": 2,
+                    }
+                ],
+            },
+        ),
+    }
+    rt = _runtime(tmp_path, server)
+    src = tmp_path / "lines.txt"
+    src.write_text("kingking してる\n", encoding="utf-8")
+    assert (
+        kikusub.main(["lexicon", "match", "--file", str(src), "--json", "--runtime", str(rt)]) == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["redacted"] is True
+    assert payload["items"][0]["term"] == ""
+    assert payload["items"][0]["matched"] == ""
+    assert payload["items"][0]["id"] == "lex_1"
+
+    assert (
+        kikusub.main(["lexicon", "match", "--file", str(src), "--runtime", str(rt)]) == 0
+    )
+    out = capsys.readouterr().out
+    assert "ギンギン" not in out and "kingking" not in out
+    assert "敏感脱敏" in out
+
+
+def test_lexicon_against_real_server(tmp_path, capsys, monkeypatch):
+    """真 sidecar（TestClient 桥）：收录 → 罗马音搜到 → match 命中 → 导出落文件。"""
+    import http.server
+    import threading
+
+    from fastapi.testclient import TestClient
+
+    from server.app import create_app
+    from server.config import ServerConfig
+
+    monkeypatch.setenv("KIKUSUB_LEXICON_PATH", str(tmp_path / "lexicon.json"))
+    token = "cli-lexicon-tok"
+    app = create_app(
+        ServerConfig(token=token, output_dir=tmp_path, settings_path=tmp_path / "settings.json")
+    )
+    media = tmp_path / "movie.mp4"
+    media.write_bytes(b"fake-video")
+    session = app.state.sessions.get("cli-lexicon-session")
+    session.media_path = str(media)
+    test_client = TestClient(app)
+    auth = {"Authorization": f"Bearer {token}", "X-Kikusub-Session": session.id}
+    test_client.post(
+        "/api/cues",
+        headers=auth,
+        json={
+            "cues": [
+                {"start": 0.0, "end": 1.2, "text": "変態ちんぽ　ギンギンしてる"},
+                {"start": 1.5, "end": 2.7, "text": "あの kingking やばい"},
+            ]
+        },
+    )
+
+    class _Bridge(http.server.BaseHTTPRequestHandler):
+        def _proxy(self, method: str) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            body = self.rfile.read(length) if length > 0 else b""
+            hdrs = {
+                k: v for k, v in self.headers.items() if k.lower() not in {"host", "content-length"}
+            }
+            resp = test_client.request(method, self.path, content=body, headers=hdrs)
+            self.send_response(resp.status_code)
+            self.send_header("Content-Type", resp.headers.get("content-type", "application/json"))
+            self.send_header("Content-Length", str(len(resp.content)))
+            self.end_headers()
+            self.wfile.write(resp.content)
+
+        def do_GET(self):
+            self._proxy("GET")
+
+        def do_POST(self):
+            self._proxy("POST")
+
+        def log_message(self, *args):
+            return
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Bridge)
+    thread = threading.Thread(target=srv.serve_forever, daemon=True)
+    thread.start()
+    rt = tmp_path / "runtime-live.json"
+    rt.write_text(
+        json.dumps(
+            {
+                "app": "KikuSub",
+                "port": srv.server_address[1],
+                "token": token,
+                "pid": os.getpid(),
+                "session_id": session.id,
+                "api_version": "9.9.9",
+            }
+        ),
+        encoding="utf-8",
+    )
+    try:
+        # 1. 收录：假名由罗马音自动补（前端不重复维护映射表）
+        assert (
+            kikusub.main(
+                [
+                    "lexicon",
+                    "add",
+                    "--term",
+                    "ギンギン",
+                    "--romaji",
+                    "gingin",
+                    "--meaning",
+                    "硬邦邦的",
+                    "--wrong",
+                    "kingking,キンキン",
+                    "--json",
+                    "--runtime",
+                    str(rt),
+                ]
+            )
+            == 0
+        )
+        added = json.loads(capsys.readouterr().out)
+        assert added["reading"] == "ぎんぎん"
+        assert added["count"] == 1
+
+        # 2. 罗马音能搜到同一张卡
+        assert kikusub.main(["lexicon", "search", "gingin", "--json", "--runtime", str(rt)]) == 0
+        found = json.loads(capsys.readouterr().out)
+        assert found["total"] == 1
+        assert found["items"][0]["term"] == "ギンギン"
+
+        # 3. match 只按错写命中：本批次出现 1 次
+        assert kikusub.main(["lexicon", "match", "--json", "--runtime", str(rt)]) == 0
+        matched = json.loads(capsys.readouterr().out)
+        assert matched["count"] == 1
+        assert matched["items"][0]["matched"] == "kingking"
+        # 第 1 条是 term 命中、第 2 条是错写命中：`count` 是本批次的总出现次数
+        assert matched["items"][0]["count"] == 2
+        assert matched["items"][0]["preferred_zh"] == ""
+
+        # 4. 导出落在指定文件，响应里没有正文
+        out_file = tmp_path / "export" / "lex.json"
+        assert (
+            kikusub.main(
+                ["lexicon", "export", "--out", str(out_file), "--json", "--runtime", str(rt)]
+            )
+            == 0
+        )
+        exported = json.loads(capsys.readouterr().out)
+        assert exported["count"] == 1
+        assert "ギンギン" not in json.dumps(exported, ensure_ascii=False)
+        saved = json.loads(out_file.read_text(encoding="utf-8"))
+        assert saved["cards"][0]["term"] == "ギンギン"
+    finally:
+        srv.shutdown()
+        srv.server_close()

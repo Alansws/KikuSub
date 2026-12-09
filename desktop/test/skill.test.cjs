@@ -67,6 +67,40 @@ test('SOP 里有句首语气词收尾这一步', () => {
   assert.ok(cliRef.includes('没有 `--tier`'), 'cli-reference 没写清 fillers add 没有 --tier');
 });
 
+/**
+ * 个人词库的 CLI 必须写进技能（2026-12-09）。
+ *
+ * `lexicon` 与 `glossary` 的边界是这套技能里最容易讲混的一处：一个是「本片专名必须
+ * 统一」的法条，一个是跨片的提示。文档两边都写清之后，再加一条断言把「四个子命令、
+ * 两个口径、敏感模式只走文件」钉住——改技能时漏掉任意一条，模型就会把个人词库
+ * 当成自动替换表用，或把 `--term` 的明文参数发进 shell history。
+ */
+test('SOP 里有个人词库这一步，且与 glossary 分得清', () => {
+  const skillDoc = fs.readFileSync(path.join(SOURCE, 'SKILL.md'), 'utf8');
+  assert.ok(skillDoc.includes('kikusub lexicon add'), 'SOP 缺少 lexicon add');
+  assert.ok(skillDoc.includes('kikusub lexicon search'), 'SOP 缺少 lexicon search');
+  assert.ok(skillDoc.includes('kikusub lexicon match'), 'SOP 缺少 lexicon match');
+  assert.ok(skillDoc.includes('kikusub lexicon export --out'), 'SOP 缺少 lexicon export 的文件口径');
+  // 两个口径：search 给人翻找、match 只认 term 与 wrong_forms
+  assert.ok(skillDoc.includes('是两个口径'), 'SOP 没写清 search 与 match 是两个口径');
+  assert.ok(skillDoc.includes('只认 `term` 与 `wrong_forms`'), 'SOP 没写清 match 只认哪些字段');
+  // 与 glossary 的边界：一个法条、一个提示
+  assert.ok(skillDoc.includes('不是法条'), 'SOP 没写清个人词库是提示不是法条');
+  // 敏感模式：add 只许 --file
+  assert.ok(
+    skillDoc.includes('kikusub lexicon add --file'),
+    'SOP 没写敏感模式下 lexicon add 只走 --file',
+  );
+
+  const cliRef = fs.readFileSync(path.join(SOURCE, 'references', 'cli-reference.md'), 'utf8');
+  assert.ok(cliRef.includes('`kikusub lexicon`'), 'cli-reference 表格缺 lexicon 一行');
+  assert.ok(cliRef.includes('kikusub lexicon export --json'), 'cli-reference 缺 lexicon export 的字段清单');
+  assert.ok(
+    cliRef.includes('只回条数与 id 摘要'),
+    'cli-reference 没写清敏感模式下 lexicon 的脱敏口径',
+  );
+});
+
 test('默认目标根是 DSH 会扫描的 ~/.agents/skills', () => {
   const home = path.join(os.tmpdir(), 'kikusub-home');
   const target = defaultTargetDir({ home });

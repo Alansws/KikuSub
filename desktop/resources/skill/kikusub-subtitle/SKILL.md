@@ -82,6 +82,7 @@ kikusub mode --json
 ## 1. Standard Mode SOP（常规影片全托管闭环）
 
 标准流程：`open/project → transcribe(dual) → 三层防漏建池 → probe + retry(≤3轮) 自循环 → chapters/glossary → polish/translate --apply → clean-punct --apply → clean-fillers --apply → export → handoff 汇总`。
+跨片积累的听写纠错与语块走 `kikusub lexicon`（与本片专名词表 `glossary` 是两回事，见 §1.4）。
 
 ### 1.1 导入与双引擎转写（若尚未转写）
 
@@ -163,6 +164,29 @@ kikusub glossary list --json
 kikusub glossary add "原文专名" "固定写法/译名" --note "角色名" --json
 ```
 
+**两个词表不是一回事，别混**：`glossary` 是「本片专名必须严格统一」（按媒体指纹隔离、
+上限 200 条、是法条）；个人词库是「我的语言知识」（跨片、长期、可搜、含例句，是**提示**
+不是法条），走 `kikusub lexicon`：
+
+```bash
+# 收录一张卡（假名留空会自动用罗马音补：gingin → ぎんぎん）
+kikusub lexicon add --term ギンギン --romaji gingin --meaning "硬邦邦的" \
+  --wrong "kingking,キンキン" --example "変態ちんぽ　ギンギンしてる" \
+  --source "DASS-657 01:23:41" --json
+# 按假名 / 罗马音 / 错写 / 释义任一路径都能翻到同一张卡
+kikusub lexicon search gingin --json
+kikusub lexicon search "ギンギン" --json
+# 看当前区间会命中哪些卡（只认 term 与 wrong_forms，给提示词 / Agent 用）
+kikusub lexicon match --chapter "<章名>" --json
+# 导出整份词库到本地文件（这是唯一的读出口，响应里只有路径与条数）
+kikusub lexicon export --out /tmp/lexicon.json --json
+```
+
+> **`search` 与 `match` 是两个口径**：`search` 是人翻找（多字段子串、长尾）；
+> `match` 只认 `term` 与 `wrong_forms`（最短长度 ≥2、ASCII 词边界、Top 30 固定排序），
+> 因为它喂给提示词，注入错一条就是污染。**别把释义写进 `--tier` 能删的词表**——
+> 个人词库从不做自动全局替换，只做「提示 + 一键采纳」。
+
 ### 1.5 润色、翻译、结构与重排直应用
 
 所有提案仍由 KikuSub 服务端唯一校验层把关；通过 `--apply` 会自动前置 Checkpoint 并直接生效（若用户要求「只提提案先看」，去掉 `--apply` 即可）：
@@ -231,7 +255,7 @@ VAD 得分、字数、相似度与状态码，将视觉理解与文本润色/翻
    ```bash
    kikusub mode sensitive --json
    ```
-   确认返回 `"mode": "sensitive"`（按媒体指纹记忆，GUI 底栏自动亮起「敏感隔离」徽标）。开启后，`cues`、`cue`、`diff`、`qa`、`probe`、`listen`、`retry`、`transcribe`、`clean-punct`、`clean-fillers`、`fillers`、`glossary`、`export srt` 全部在代码层强制脱敏（`redacted: true`，零正文、零帧路径）。
+   确认返回 `"mode": "sensitive"`（按媒体指纹记忆，GUI 底栏自动亮起「敏感隔离」徽标）。开启后，`cues`、`cue`、`diff`、`qa`、`probe`、`listen`、`retry`、`transcribe`、`clean-punct`、`clean-fillers`、`fillers`、`glossary`、`lexicon`、`export srt` 全部在代码层强制脱敏（`redacted: true`，零正文、零帧路径）。
 
 2. **盲操锁定作用域、转写与声学/双引擎扫描**：
    ```bash
@@ -329,6 +353,9 @@ VAD 得分、字数、相似度与状态码，将视觉理解与文本润色/翻
      反复出现的坑用词表收口：`kikusub fillers mute あー`（以后别删）、`kikusub fillers add うぅ`（归安全档）。
      敏感模式下 `clean-fillers` 与 `fillers` 都只回条数；`fillers add` 的明文参数会被直接拒绝。
    - 词表走文件不回显：`kikusub glossary list --out /tmp/glossary.json --json` / `kikusub glossary set --file /tmp/glossary.json --json`（严禁读取其中敏感词进对话）。
+   - 个人词库同样只走文件：`kikusub lexicon add --file /tmp/cards.json --json`、`kikusub lexicon export --out /tmp/lexicon.json --json`；
+     `search` / `match` / `export` 只回条数与 id 摘要（`redacted: true`），`add` 的明文参数（`--term` / `--meaning` / `--wrong` …）
+     会被直接拒绝——命令行参数会进 shell history 与进程列表，那两处都不是本机隔离的一部分。**严禁把 `--out` 文件里的词条读进对话**。
    - 导出与汇总（分章任务务必按章筛选交接清单）：
      ```bash
      kikusub export srt --chapter "<章名>" --track both --lang zh-Hans --json  # 仅原文改 --track source；整片省略 --chapter

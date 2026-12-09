@@ -21,6 +21,7 @@ import argparse
 import base64
 import json
 import os
+import re
 import sys
 import tempfile
 import time
@@ -3253,6 +3254,312 @@ def cmd_fillers(client: Client, args) -> dict:
     raise CliError(f"未知的 fillers 子命令：{action}")
 
 
+def cmd_lexicon(client: Client, args) -> dict:
+    """个人词库四子命令：`search` / `add` / `export` / `match`。
+
+    与 `cmd_glossary` / `cmd_fillers` 同一条敏感隔离守卫，逐条对齐（不另发明）：
+
+    - `search` / `match` / `export` 三个读出口在 sensitive 模式下**只回条数、id 摘要
+      与命中数**（`redacted: true`）。正文只在 `export --out` 落的那份文件里；
+    - `add` 的明文参数（`--term` / `--meaning` / `--wrong` / `--example` …）在
+      sensitive 模式下**直接拒绝**，只允许 `--file` 本地文件导入——与
+      `glossary add` 被拒、必须走 `glossary set --file` 是同一条理由：命令行参数会进
+      shell history 与进程列表，那两处都不是本机隔离的一部分；
+    - 四个子命令都**不写工作区**（词库是跨片的知识，不属于任何一部片子的历史栈），
+      所以不打 Checkpoint，也不进 `localStorage`。
+
+    `search` 与 `match` 是两个口径（见 `core/lexicon.py` 的模块 docstring）：
+    前者给人翻找（多字段子串、长尾），后者给提示词 / Agent（只认 `term` 与
+    `wrong_forms`、最短长度 ≥2、ASCII 词边界、Top 30 固定排序）。
+    """
+    action = str(getattr(args, "lexicon_action", "") or "").strip()
+    sensitive = client.is_sensitive()
+
+    if action == "search":
+        query = str(getattr(args, "query", "") or "").strip()
+        rows = client.post(
+            "/api/lexicon/search",
+            {
+                "query": query,
+                "kind": str(getattr(args, "kind", "") or "").strip(),
+                "limit": int(getattr(args, "limit", 0) or 0),
+            },
+            timeout=30,
+        )
+        items = list(rows.get("items") or [])
+        out_arg = str(getattr(args, "out", "") or "").strip()
+        out_file = ""
+        if out_arg:
+            out_path = Path(out_arg).expanduser().resolve()
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(
+                json.dumps(
+                    {"query": query, "items": items, "total": rows.get("total", len(items))},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            out_file = str(out_path)
+
+        if sensitive:
+            payload: dict = {
+                "query_len": len(query),
+                "count": len(items),
+                "total": rows.get("total", len(items)),
+                "ids": [str(item.get("id") or "") for item in items],
+                "mode": "sensitive",
+                "redacted": True,
+            }
+            if out_file:
+                payload["out_file"] = out_file
+            if args.json:
+                _json_out(payload)
+                return payload
+            print(f"个人词库速查  命中 {payload['total']} 张  ·  [敏感脱敏]")
+            if out_file:
+                print(f"已导出    {out_file}（敏感词条未回显到终端）")
+            else:
+                print("提示      敏感模式下不回显词条正文；如需本地查看请传 --out <file>")
+            return payload
+
+        payload = {"query": query, "items": items, "total": rows.get("total", len(items))}
+        if out_file:
+            payload["out_file"] = out_file
+        if args.json:
+            _json_out(payload)
+            return payload
+        if not items:
+            print(f"没有匹配「{query}」的词条（共 {payload['total']} 张）")
+            return payload
+        print(table(_lexicon_columns(), [_lexicon_row(item) for item in items], max_widths=_lexicon_widths()))
+        print(f"\n共 {payload['total']} 张命中")
+        if out_file:
+            print(f"已导出    {out_file}")
+        return payload
+
+    if action == "add":
+        file_arg = str(getattr(args, "file", "") or "").strip()
+        plain = [
+            name
+            for name in ("term", "reading", "romaji", "meaning", "wrong", "example", "example_zh", "preferred")
+            if str(getattr(args, name, "") or "").strip()
+        ]
+        if sensitive and plain:
+            raise CliError(
+                "敏感隔离模式（sensitive）禁止在命令行参数中明文传敏感词条，"
+                "请改用 `kikusub lexicon add --file <json>` 本地文件导入"
+            )
+        if file_arg:
+            src = Path(file_arg).expanduser()
+            if not src.exists():
+                raise CliError(f"卡片 JSON 文件不存在：{src}")
+            try:
+                raw = json.loads(src.read_text(encoding="utf-8-sig"))
+            except ValueError as exc:
+                raise CliError(f"不是合法的卡片 JSON：{src}（{exc}）") from exc
+            cards = raw.get("cards") if isinstance(raw, dict) else raw
+            if not isinstance(cards, list):
+                raise CliError('卡片 JSON 需为数组或包含 "cards" 数组的对象')
+            result = client.post("/api/lexicon/import", {"payload": {"cards": cards}}, timeout=60)
+            payload = {
+                "imported": result.get("imported", 0),
+                "skipped": result.get("skipped", 0),
+                "count": result.get("count", 0),
+                "source": str(src),
+            }
+            if sensitive:
+                payload.update({"mode": "sensitive", "redacted": True})
+            if args.json:
+                _json_out(payload)
+                return payload
+            tag = " · [敏感脱敏]" if sensitive else ""
+            print(
+                f"已导入个人词库  新增 {payload['imported']} 张"
+                f" · 跳过 {payload['skipped']} 张 · 共 {payload['count']} 张{tag}"
+            )
+            return payload
+
+        term = str(getattr(args, "term", "") or "").strip()
+        if not term:
+            raise CliError("要收录的词条不能为空（--term 或 --file）")
+        wrong = _split_words(str(getattr(args, "wrong", "") or ""))
+        example_jp = str(getattr(args, "example", "") or "").strip()
+        card: dict = {
+            "term": term,
+            "reading": str(getattr(args, "reading", "") or "").strip(),
+            "romaji": str(getattr(args, "romaji", "") or "").strip(),
+            "meaning": str(getattr(args, "meaning", "") or "").strip(),
+            "preferred_zh": str(getattr(args, "preferred", "") or "").strip(),
+            "wrong_forms": wrong,
+            "kind": str(getattr(args, "kind", "mishearing") or "mishearing").strip(),
+        }
+        if example_jp:
+            card["examples"] = [
+                {
+                    "jp": example_jp,
+                    "zh": str(getattr(args, "example_zh", "") or "").strip(),
+                    "source": str(getattr(args, "source", "") or "").strip(),
+                }
+            ]
+        saved = client.post("/api/lexicon/cards", {"card": card}, timeout=30)
+        saved_card = saved.get("card") or {}
+        payload = {
+            "id": saved_card.get("id", ""),
+            "term": saved_card.get("term", term),
+            "reading": saved_card.get("reading", ""),
+            "romaji": saved_card.get("romaji", ""),
+            "wrong_forms": list(saved_card.get("wrong_forms") or []),
+            "kind": saved_card.get("kind", card["kind"]),
+            "count": saved.get("count", 0),
+        }
+        if args.json:
+            _json_out(payload)
+            return payload
+        reading = f"（{payload['reading']}）" if payload["reading"] else ""
+        print(f"已收录  {payload['term']}{reading}（词库共 {payload['count']} 张）")
+        if payload["wrong_forms"]:
+            print(f"  错写    {' / '.join(payload['wrong_forms'])}")
+        return payload
+
+    if action == "export":
+        fmt = str(getattr(args, "format", "json") or "json").strip().lower()
+        out_arg = str(getattr(args, "out", "") or "").strip()
+        if not out_arg:
+            raise CliError("export 必须传 --out <file>：这是唯一的读出口（响应里不回正文）")
+        params = {"format": fmt, "out": str(Path(out_arg).expanduser().resolve())}
+        data = client.get("/api/lexicon/export?" + urllib.parse.urlencode(params), timeout=60)
+        payload = {
+            "path": data.get("path", ""),
+            "format": data.get("format", fmt),
+            "count": data.get("count", 0),
+            "bytes": data.get("bytes", 0),
+            "mode": "sensitive" if sensitive else "standard",
+            "redacted": bool(data.get("redacted") or sensitive),
+        }
+        if args.json:
+            _json_out(payload)
+            return payload
+        tag = " · [敏感脱敏]" if sensitive else ""
+        print(f"已导出个人词库  {payload['path']}")
+        print(f"  条数    {payload['count']} 张  ·  {payload['bytes']} 字节  ·  {payload['format']}{tag}")
+        if sensitive:
+            print("  提示    敏感模式下词条正文只在这份文件里，未回显到终端")
+        return payload
+
+    if action == "match":
+        sensitive = client.is_sensitive()
+        texts: list[str] = []
+        file_arg = str(getattr(args, "file", "") or "").strip()
+        if file_arg:
+            src = Path(file_arg).expanduser()
+            if not src.exists():
+                raise CliError(f"文本文件不存在：{src}")
+            texts = [
+                line.strip()
+                for line in src.read_text(encoding="utf-8-sig").splitlines()
+                if line.strip()
+            ]
+        else:
+            start, end, scope_meta = _lexicon_match_span(client, args)
+            snapshot = client.get("/api/cues")
+            cues = list(snapshot.get("cues") or [])
+            window = cues[start - 1 : end] if cues and start <= end else []
+            texts = [str(cue.get("text") or "") for cue in window]
+            if not texts:
+                raise CliError("当前区间没有字幕可用于匹配（用 --file 直接给文本）")
+        result = client.post("/api/lexicon/match", {"texts": texts}, timeout=30)
+        items = list(result.get("items") or [])
+        payload: dict = {
+            "count": result.get("count", len(items)),
+            "total": result.get("total", len(items)),
+            "items": [
+                {
+                    "id": str(item.get("id") or ""),
+                    "term": str(item.get("term") or "") if not sensitive else "",
+                    "matched": str(item.get("matched") or "") if not sensitive else "",
+                    "kind": str(item.get("kind") or ""),
+                    "count": int(item.get("count") or 0),
+                }
+                for item in items
+            ],
+            "mode": "sensitive" if sensitive else "standard",
+            "redacted": sensitive,
+        }
+        if not sensitive:
+            for row, item in zip(payload["items"], items):
+                if "preferred_zh" in item:
+                    row["preferred_zh"] = str(item.get("preferred_zh") or "")
+        if args.json:
+            _json_out(payload)
+            return payload
+        if sensitive:
+            print(f"个人词库匹配  命中 {payload['count']} 张  ·  [敏感脱敏]")
+            for row in payload["items"]:
+                print(f"  {row['id']}  ·  {row['kind']}  ·  本批 {row['count']} 次")
+            print("提示      敏感模式下不回显词条与命中的原文")
+            return payload
+        if not items:
+            print("这批字幕没有命中任何已收录的错写")
+            return payload
+        for row in payload["items"]:
+            print(
+                f"  {row['term']}  ← {row['matched']}"
+                f"  ·  {row['kind']}  ·  本批 {row['count']} 次"
+            )
+        print(f"\n共命中 {payload['count']} 张（候选 {payload['total']} 张）")
+        return payload
+
+    raise CliError(f"未知的 lexicon 子命令：{action}")
+
+
+def _split_words(raw: str) -> list[str]:
+    """把 `kingking,キンキン，king king` 拆成列表（半角/全角逗号与空白都认）。"""
+    out: list[str] = []
+    for token in re.split(r"[,，、\s]+", str(raw or "")):
+        word = token.strip()
+        if word and word not in out:
+            out.append(word)
+    return out
+
+
+def _lexicon_columns() -> list[str]:
+    return ["词条", "假名", "罗马音", "错写", "释义"]
+
+
+def _lexicon_widths() -> list[int]:
+    return [22, 18, 14, 22, 30]
+
+
+def _lexicon_row(item: dict) -> list[str]:
+    return [
+        str(item.get("term") or ""),
+        str(item.get("reading") or ""),
+        str(item.get("romaji") or ""),
+        " / ".join(str(w) for w in (item.get("wrong_forms") or [])),
+        str(item.get("meaning") or ""),
+    ]
+
+
+def _lexicon_match_span(client: Client, args) -> tuple[int, int, dict | None]:
+    """`match` 的区间：与 `cues` 同一套作用域解析（章节 / 时间窗 / 条号 / --all）。"""
+    snapshot = client.get("/api/cues")
+    cues = list(snapshot.get("cues") or [])
+    if not cues:
+        return 1, 0, None
+    return _resolve_cli_scope_cues(
+        client,
+        cues,
+        chapter=str(getattr(args, "chapter", "") or "").strip(),
+        from_time=getattr(args, "from_time", None),
+        to_time=getattr(args, "to_time", None),
+        from_index=getattr(args, "start", None),
+        to_index=getattr(args, "end", None),
+        all_scopes=bool(getattr(args, "all_scopes", False)),
+    )
+
+
 def cmd_relay(client: Client, args) -> dict:
     action = str(getattr(args, "relay_action", "") or "").strip()
 
@@ -5195,6 +5502,72 @@ def build_parser() -> argparse.ArgumentParser:
     gl_set = glossary_sub.add_parser("set", parents=[child], help="从 JSON 文件整表写入专名词表")
     gl_set.add_argument("--file", required=True, help='词表 JSON 文件（{"entries":[...]} 或 [...]）')
     gl_set.set_defaults(func=cmd_glossary)
+
+    lexicon_p = sub.add_parser(
+        "lexicon",
+        parents=[child],
+        help="跨影片个人词库：速查 / 收录 / 导出 / 批匹配（敏感模式只回计数或落文件）",
+    )
+    lexicon_sub = lexicon_p.add_subparsers(dest="lexicon_action", required=True)
+
+    lx_search = lexicon_sub.add_parser("search", parents=[child], help="按假名 / 罗马音 / 错写 / 释义翻找（多字段子串）")
+    lx_search.add_argument("query", nargs="?", default="", help="查询串（空 = 最近更新的 20 张）")
+    lx_search.add_argument("--kind", default="", help="只保留某类：mishearing / chunk / term")
+    lx_search.add_argument("--limit", type=int, default=0, help="最多返回几张（默认 20）")
+    lx_search.add_argument("--out", default="", help="可选：导出命中 JSON 到本地文件（敏感模式不回显 stdout）")
+    lx_search.set_defaults(func=cmd_lexicon)
+
+    lx_add = lexicon_sub.add_parser(
+        "add",
+        parents=[child],
+        help="收录一张卡（敏感模式禁用明文参数，请改用 --file）",
+    )
+    lx_add.add_argument("--term", default="", help="正确写法（如 ギンギン）")
+    lx_add.add_argument("--reading", default="", help="假名（空则用罗马音自动补）")
+    lx_add.add_argument("--romaji", default="", help="罗马音（如 gingin）")
+    lx_add.add_argument("--meaning", default="", help="中文释义")
+    lx_add.add_argument("--preferred", default="", help="惯用译法")
+    lx_add.add_argument("--wrong", default="", help="错写形态，逗号分隔（如 kingking,キンキン）")
+    lx_add.add_argument("--example", default="", help="例句原文")
+    lx_add.add_argument("--example-zh", dest="example_zh", default="", help="例句译文")
+    lx_add.add_argument("--source", default="", help="例句出处（片名 + 时间码，不存绝对路径）")
+    lx_add.add_argument(
+        "--kind",
+        choices=["mishearing", "chunk", "term"],
+        default="mishearing",
+        help="卡片类型（只影响默认排序与徽标，不影响搜索；默认 mishearing）",
+    )
+    lx_add.add_argument("--file", default="", help='卡片 JSON 文件（数组或 {"cards":[…]}）；敏感模式唯一入口')
+    lx_add.set_defaults(func=cmd_lexicon)
+
+    lx_export = lexicon_sub.add_parser("export", parents=[child], help="导出整份词库到本地文件（唯一的读出口）")
+    lx_export.add_argument(
+        "--out",
+        default="",
+        help="导出文件路径（必须给：响应里不回正文，所以没有默认值）",
+    )
+    lx_export.add_argument(
+        "--format",
+        type=lambda s: s.lower(),
+        choices=["json", "csv"],
+        default="json",
+        help="导出格式（默认 json）",
+    )
+    lx_export.set_defaults(func=cmd_lexicon)
+
+    lx_match = lexicon_sub.add_parser(
+        "match",
+        parents=[child],
+        help="看当前区间会命中哪些卡（只认 term 与 wrong_forms，给提示词 / Agent 用）",
+    )
+    lx_match.add_argument("--chapter", default="", help="按章节名或 ID 限定区间")
+    lx_match.add_argument("--from", dest="start", type=int, default=None, help="起始字幕条号（1-based）")
+    lx_match.add_argument("--to", dest="end", type=int, default=None, help="结束字幕条号（1-based，含）")
+    lx_match.add_argument("--from-time", type=parse_timecode, default=None, help="按时间码限定起点")
+    lx_match.add_argument("--to-time", type=parse_timecode, default=None, help="按时间码限定终点")
+    lx_match.add_argument("--all", dest="all_scopes", action="store_true", help="忽略会话作用域锁，覆盖全片")
+    lx_match.add_argument("--file", default="", help="直接给一批文本（每行一条），不读当前字幕表")
+    lx_match.set_defaults(func=cmd_lexicon)
 
     export = sub.add_parser("export", parents=[child], help="导出单语/双语字幕或压制成片")
     export_sub = export.add_subparsers(dest="export_action", required=True)
