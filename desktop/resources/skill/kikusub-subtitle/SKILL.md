@@ -81,7 +81,7 @@ kikusub mode --json
 
 ## 1. Standard Mode SOP（常规影片全托管闭环）
 
-标准流程：`open/project → transcribe(dual) → 三层防漏建池 → probe + retry(≤3轮) 自循环 → chapters/glossary → polish/translate --apply → clean-punct --apply → export → handoff 汇总`。
+标准流程：`open/project → transcribe(dual) → 三层防漏建池 → probe + retry(≤3轮) 自循环 → chapters/glossary → polish/translate --apply → clean-punct --apply → clean-fillers --apply → export → handoff 汇总`。
 
 ### 1.1 导入与双引擎转写（若尚未转写）
 
@@ -187,6 +187,10 @@ kikusub translate-gap --lang zh-Hans --file /tmp/gap.json --apply --json
 ```bash
 # 导出前固定执行一次标点收尾（默认 --pause half 单半角空格对齐官方 SRT；若未翻译改 --tracks source；整片省略 --chapter）
 kikusub clean-punct --chapter "<章名>" --tracks both --apply --json
+# 紧接一句句首语气词收尾：只删「あっ / あー / んっ」这类没有实义的气声，
+# 删完起点不动（时间码一条不改），第一步先 --dry-run 看命中再 --apply
+kikusub clean-fillers --chapter "<章名>" --dry-run --json
+kikusub clean-fillers --chapter "<章名>" --apply --json
 kikusub export srt --format SRT --track both --lang zh-Hans --json
 # 若用户需要压制成片，先规划再执行：
 kikusub export video --plan-only --track both --lang zh-Hans --json
@@ -227,7 +231,7 @@ VAD 得分、字数、相似度与状态码，将视觉理解与文本润色/翻
    ```bash
    kikusub mode sensitive --json
    ```
-   确认返回 `"mode": "sensitive"`（按媒体指纹记忆，GUI 底栏自动亮起「敏感隔离」徽标）。开启后，`cues`、`cue`、`diff`、`qa`、`probe`、`listen`、`retry`、`transcribe`、`clean-punct`、`glossary`、`export srt` 全部在代码层强制脱敏（`redacted: true`，零正文、零帧路径）。
+   确认返回 `"mode": "sensitive"`（按媒体指纹记忆，GUI 底栏自动亮起「敏感隔离」徽标）。开启后，`cues`、`cue`、`diff`、`qa`、`probe`、`listen`、`retry`、`transcribe`、`clean-punct`、`clean-fillers`、`fillers`、`glossary`、`export srt` 全部在代码层强制脱敏（`redacted: true`，零正文、零帧路径）。
 
 2. **盲操锁定作用域、转写与声学/双引擎扫描**：
    ```bash
@@ -314,6 +318,16 @@ VAD 得分、字数、相似度与状态码，将视觉理解与文本润色/翻
      ```bash
      kikusub clean-punct --chapter "<章名>" --tracks both --apply --json
      ```
+   - **句首语气词收尾**（标点清理之后、导出之前；同样单步可撤、同样零正文）：
+     ```bash
+     kikusub clean-fillers --chapter "<章名>" --dry-run --json   # 先看命中条数与统计
+     kikusub clean-fillers --chapter "<章名>" --apply --json     # 再写回
+     ```
+     **句首语气词不是台词，删完起点不动**（V1 只改文本，不挪 `start`/`end`——按删掉的字数比例推起点一定会切字）。
+     默认只走安全档（`あっ / あー / んっ / ちゅ…` 这类纯气声）；`--tier all` 会连 `あ / ん / うん / いや / あの`
+     一起删，那些可能是应答或实义，**没有人工确认不要加**。人审时用 `--indices 12,40-44` 只应用选中的条号。
+     反复出现的坑用词表收口：`kikusub fillers mute あー`（以后别删）、`kikusub fillers add うぅ`（归安全档）。
+     敏感模式下 `clean-fillers` 与 `fillers` 都只回条数；`fillers add` 的明文参数会被直接拒绝。
    - 词表走文件不回显：`kikusub glossary list --out /tmp/glossary.json --json` / `kikusub glossary set --file /tmp/glossary.json --json`（严禁读取其中敏感词进对话）。
    - 导出与汇总（分章任务务必按章筛选交接清单）：
      ```bash

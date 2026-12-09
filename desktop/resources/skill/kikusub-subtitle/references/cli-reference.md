@@ -46,6 +46,8 @@
 | `kikusub delete` | `<i1> [i2 ...]` | 删除一条或多条字幕（一步可撤） | 正常可用 |
 | `kikusub insert` | `[--after N] --start T1 --end T2 [--text T] [--label L]` | 插入新字幕 | 禁止 `--text` 明文传参 |
 | `kikusub clean-punct` | `[--chapter C] [--from N --to M] [--from-time T1 --to-time T2] [--all] [--tracks source\|target\|both] [--lang zh-Hans] [--mid delete\|half\|full] [--ellipsis trailing\|all\|keep] [--target-ellipsis trailing\|all\|keep] [--pause half\|wide\|keep] [--no-collapse] [--dry-run\|--apply] [--label L]` | 内核化双轨标点清理（`--pause` 默认 `half` 单半角空格对齐官方 SRT；清行尾 `！？!?` 前省略号、中文半角问叹转全角、句中单 `…` 规范为 `……`；双轨单步可撤且译文 `stale == 0`） | 物理零正文回显，仅回统计计数（`redacted: true`） |
+| `kikusub clean-fillers` | `[--chapter C] [--from N --to M] [--from-time T1 --to-time T2] [--all] [--tier safe\|all] [--indices 12,40-44] [--dry-run\|--apply] [--label L]` | 句首语气词清理（只删 `あっ / あー / んっ / ちゅ…` 这类没有实义的气声；**时间码一条不动**，V1 只改文本；一步压入统一历史栈；`--indices` 是 1-based，供人审后只应用选中条号） | 零正文回显，`--json` 只回结构与统计，不回 `hits` / `samples` |
+| `kikusub fillers` | `{list\|add\|mute\|unmute\|remove} [term]` | 用户句首词表读写：`add` **没有 `--tier`**（新加的词一律归安全档），要「加了但不删」用 `mute` | `list` 只回条数；`add` 明文参数被拒（与 `glossary add` 同守卫） |
 | `kikusub propose` | `{polish\|translate\|structure\|reshape} --file F [--lang L] [--from N --to M] [--apply]` | 提交提案；加 `--apply` 自动打检查点并直接生效 | 建议改走 `local-llm` 或 `relay` |
 | `kikusub translate-gap` | `--lang L --file F [--apply]` | 补译回填（只写显式条号，不动已核对译文） | 建议改走 `local-llm` 或 `relay` |
 | `kikusub checkpoint` | `<label>` | 在统一历史栈打命名检查点 | 正常可用 |
@@ -95,5 +97,7 @@
 - **`kikusub scan-gaps --json`**：`items[]`（含 `range_tc`/`vad_mean`/`raw_dbfs`/`score`）、**`large_gaps[]`**（≥15s 长空档含 `only_b_count`/`only_b_chars`）、**`only_b_clusters[]`**（第二轨独有台词簇）
 - **`kikusub diag --json`**：`digest`（含 `wall_s`/`active_api_s`/`cue_trajectory`/`ops_breakdown`/`local_llm`/`anomalies`/`timeline`/`files`），零正文
 - **`kikusub clean-punct --apply --json`**：`applied`, `dry_run`, `tracks`, `lang`, `range`, `total_in_scope`, `changed_source`, `changed_target`, `end_marks`, `mid_marks`, `skipped`, `rebased_count`, `stale_count`, `redacted`（敏感模式省略 `samples`，物理零正文）
+- **`kikusub clean-fillers --json`**：`applied`, `dry_run`, `tier`, `range`, `total_in_scope`, `hit_count`, `changed[]`, `applied_indices[]`, `removed_count`, `requested_indices[]`（只在传了 `--indices` 时出现，1-based）, `label`, `can_undo`, `words`（`extra`/`muted` 条数）, `mode`, `redacted`；常规模式另含 `hits[]`（`index`/`before`/`after`/`removed`）与 `samples[]`，敏感模式这两个字段整块省略
+- **`kikusub fillers list --json`**：`extra[]`, `muted[]`, `extra_count`, `muted_count`, `builtin`（`safe_count`/`sensitive_count`）, `redacted`；敏感模式下两个数组恒为空、只留计数
 - **`kikusub export srt --json`**：`path`, `name`, `format`, `count`, `track`, `lang`, `clip`, **`timeline`**（`clip_relative` / `absolute`）, **`first_cue_tc`**, **`last_cue_tc`**, `start_tc`, `end_tc`, `range_tc`
 - **`kikusub handoff list --json`**：`items[]` 含 `id`、`status`、**`range_tc`**（如 `"09:48–09:52"` 或长片 `"02:21:48–02:22:00"`）、**`range_tc_precise`**（如 `"09:48.614–09:52.494"`）、**`between_cues.label`**（如 `"位于 #162 与 #163 之间"` 或 `"包含 #424（位于 #423 与 #425 之间）"`）、`reason`、`tried_attempts`

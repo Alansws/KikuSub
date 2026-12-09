@@ -35,6 +35,38 @@ test('随包技能目录是完整的', () => {
   assert.ok(skillDoc.includes('绝不读取敏感帧原图'), '缺少零泄露红线声明');
 });
 
+/**
+ * 句首语气词收尾必须写进 SOP（2026-12-09）。
+ *
+ * 为什么值得一条测试：`clean-fillers` 是在 `clean-punct` 之后、`export` 之前的那一步，
+ * 忘掉它不会报错——只是交付的字幕里继续留着「あっ」「あー」。改技能时最容易漏掉
+ * 这种「不加也不炸」的步骤，所以在这里钉死命令与两条口径。
+ */
+test('SOP 里有句首语气词收尾这一步', () => {
+  const skillDoc = fs.readFileSync(path.join(SOURCE, 'SKILL.md'), 'utf8');
+  assert.ok(skillDoc.includes('kikusub clean-fillers'), 'SOP 缺少 clean-fillers 命令');
+  assert.ok(
+    skillDoc.includes('kikusub clean-fillers --chapter "<章名>" --apply --json'),
+    'SOP 缺少 clean-fillers 的应用式（带作用域锁）',
+  );
+  // 两条口径：默认安全档（不连带删有实义的词）、删完起点不动
+  assert.ok(skillDoc.includes('--tier all'), 'SOP 没有说明 --tier all 的风险');
+  assert.ok(skillDoc.includes('删完起点不动'), 'SOP 没有说明「只改文本、时间码不动」');
+  // 顺序：clean-punct → clean-fillers → export
+  const punctAt = skillDoc.indexOf('kikusub clean-punct --chapter "<章名>" --tracks both --apply --json');
+  const fillerAt = skillDoc.indexOf('kikusub clean-fillers --chapter "<章名>" --apply --json');
+  const exportAt = skillDoc.indexOf('kikusub export srt --format SRT --track both --lang zh-Hans --json');
+  assert.ok(punctAt >= 0 && fillerAt >= 0 && exportAt >= 0, '三条命令没有同时出现在 1.6');
+  assert.ok(punctAt < fillerAt, 'clean-fillers 必须在 clean-punct 之后');
+  assert.ok(fillerAt < exportAt, 'clean-fillers 必须在 export 之前');
+
+  const cliRef = fs.readFileSync(path.join(SOURCE, 'references', 'cli-reference.md'), 'utf8');
+  assert.ok(cliRef.includes('`kikusub clean-fillers`'), 'cli-reference 表格缺 clean-fillers 一行');
+  assert.ok(cliRef.includes('`kikusub fillers`'), 'cli-reference 表格缺 fillers 一行');
+  // add 没有 --tier 这条最容易写错，文档里必须明写
+  assert.ok(cliRef.includes('没有 `--tier`'), 'cli-reference 没写清 fillers add 没有 --tier');
+});
+
 test('默认目标根是 DSH 会扫描的 ~/.agents/skills', () => {
   const home = path.join(os.tmpdir(), 'kikusub-home');
   const target = defaultTargetDir({ home });
