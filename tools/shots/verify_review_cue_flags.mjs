@@ -201,16 +201,31 @@ const EVAL = String.raw`
     await sleep(600);
     out.flagBarVisible = Boolean(document.querySelector('[data-flag-bar]'));
     out.flagBarLabel = text(document.querySelector('[data-flag-bar] .fg-num'));
-    out.flagMarkOnRow = Boolean(document.querySelectorAll('.row .cue-flag').length);
+    out.flagMarkOnRow = Boolean(document.querySelectorAll('.row .cue-flag.on').length);
     out.flagTogglePressed = document.querySelector('[data-flag-toggle]')?.getAttribute('aria-pressed');
 
-    // 再标一句（第 4 句），计数变 2
+    // 再标一句（第 4 句）——这次走**右键菜单**这条新入口（表格行右键），
+    // 顺带验证「表格行 undefined / 波形字幕条都能标记」这一条。
     rows()[3].click();
     await sleep(220);
-    document.querySelector('[data-flag-toggle]')?.click();
-    await sleep(600);
+    const r4 = rows()[3];
+    r4.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 500, clientY: 700 }));
+    await sleep(320);
+    out.ctxMenuFlag = Boolean(document.querySelector('[data-ctx-flag]'));
+    out.ctxMenuClip = Boolean(document.querySelector('[data-ctx-clip]'));
+    out.ctxMenuLabelBefore = text(document.querySelector('[data-ctx-flag] .ctx-label'));
+    document.querySelector('[data-ctx-flag]')?.click();
+    await sleep(700);
+    out.ctxMenuLabelAfter = (() => {
+      rows()[3].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 500, clientY: 700 }));
+      return null;
+    })();
+    await sleep(320);
+    out.ctxMenuLabelNow = text(document.querySelector('[data-ctx-flag] .ctx-label'));
+    document.querySelector('.ctx-backdrop')?.click();
+    await sleep(200);
     out.flagBarLabelTwo = text(document.querySelector('[data-flag-bar] .fg-num'));
-    out.flagCountTwo = (document.querySelectorAll('.row .cue-flag').length) === 2;
+    out.flagCountTwo = (document.querySelectorAll('.row .cue-flag.on').length) === 2;
 
     // 只看疑难：表格只剩两行，且行号是真实下标
     const filterBtn = document.querySelector('[data-flag-filter]');
@@ -245,13 +260,13 @@ const EVAL = String.raw`
     await sleep(400);
 
     // 取消标记：计数归零，筛选条消失
-    const flagRow = rows().find((r) => r.querySelector('.cue-flag'));
+    const flagRow = rows().find((r) => r.querySelector('.cue-flag.on'));
     flagRow?.click();
     await sleep(220);
     document.querySelector('[data-flag-toggle]')?.click();
     await sleep(650);
     out.flagBarAfterUnmark = text(document.querySelector('[data-flag-bar] .fg-num')) ?? null;
-    out.flagMarksLeft = document.querySelectorAll('.row .cue-flag').length;
+    out.flagMarksLeft = document.querySelectorAll('.row .cue-flag.on').length;
 
     // 回到干净默认态供截图复核：把 0 基下标 1 与 3 两句**确定地**标上
     // （按 aria-pressed 决定是否需要点，不依赖前序步骤留下的状态）。
@@ -269,7 +284,7 @@ const EVAL = String.raw`
     await setFlag(3, true);
     await setFlag(0, false);
     await setFlag(2, false);
-    out.finalFlagCount = document.querySelectorAll('.row .cue-flag').length;
+    out.finalFlagCount = document.querySelectorAll('.row .cue-flag.on').length;
     rows()[3]?.click();
     await sleep(250);
 
@@ -380,6 +395,12 @@ function main() {
   check('标记一句后表头出现疑难胶囊并显示计数', data.flagBarVisible === true && /1/.test(data.flagBarLabel ?? ''), data.flagBarLabel);
   check('表格页边出现疑难小旗', data.flagMarkOnRow === true, data.flagMarkOnRow);
   check('再标一句后计数变 2', /2/.test(data.flagBarLabelTwo ?? '') && data.flagCountTwo === true, data.flagBarLabelTwo);
+  check('表格行右键菜单同时带「标记疑难句」与「导出音频片段」', data.ctxMenuFlag === true && data.ctxMenuClip === true, data);
+  check(
+    '右键标记后菜单文案翻转为「取消疑难标记」',
+    data.ctxMenuLabelBefore === '标记为疑难句' && data.ctxMenuLabelNow === '取消疑难标记',
+    { before: data.ctxMenuLabelBefore, after: data.ctxMenuLabelNow },
+  );
   check('「只看疑难」只留下被标记的行', data.filteredRowCount === 2, { count: data.filteredRowCount, texts: data.filteredTexts });
   check('筛选后行号仍是真实下标（1 与 3）', JSON.stringify(data.filteredRowIndices) === JSON.stringify(['1', '3']), data.filteredRowIndices);
   check('退出筛选回到全量表', data.rowsAfterExitFilter >= 4, data.rowsAfterExitFilter);

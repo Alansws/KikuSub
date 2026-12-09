@@ -7,8 +7,10 @@
    * 2. 当前句编辑卡片：点击时间码或「微调」可展开起止 ±0.1s / 设为播放头 / 贴齐邻句；
    *    原文/译文角标实时展示字数与 CPS，检测到 `\n` 自动浮现「合为单行」；
    *    常态隐藏大号灰掉的「更新此行」按钮，仅 dirty 时浮现轻量「保存 ⌘↵ / 还原」条；
-   * 3. 单行高频操作栏：试听 / 聚焦 / 切分 / 复制 / 删除 + 轻量 TTS 朗读控件；
-   * 4. 底部纠偏助手默认收折为 36px 紧凑条，有 B 版差异或 AI 判定记录时自动展开。
+   * 3. 单行高频操作栏：试听 / 聚焦 / 导出片段 / 复制 / 删除 + 轻量 TTS 朗读控件
+   *    （2026-12-09：切分按钮从这里撤掉——它与右键菜单里那条「切割字幕」重复，
+   *    而且占掉了这一行最该给「导出片段」的位置，那个功能因此一直找不到入口）；
+   * 4. 底部纠偏助手**默认展开**（2026-12-09），布局改为「标题条 + 可扫读的三版证据」。
    */
   import { onMount, tick } from 'svelte';
   import Icon from '../Icon.svelte';
@@ -30,7 +32,6 @@
     play,
     previewRange,
     setTrackMode,
-    splitCueAt,
     toast,
     translationAt,
     updateCue,
@@ -45,16 +46,10 @@
   import { clipSummary } from '../../lib/cueClip';
   import { cueInlineMetrics, trackLangLabel } from '../../lib/cueTimeNudge';
   import { flattenNewlines } from '../../lib/punctuation';
-  import { chooseSplitTime } from '../../lib/timelineQa';
   import { tc, tcShort } from '../../lib/time';
   import { comboOf, formatCombo } from '../../lib/shortcuts.svelte';
   import { registerCueDraftCommit } from '../../lib/cueDraftCommit';
-  import {
-    clipBusy,
-    clipResult,
-    exportCueAudioClip,
-    revealClip,
-  } from '../../lib/audioClip.svelte';
+  import { clipBusy, exportCueAudioClip } from '../../lib/audioClip.svelte';
   import {
     currentFlagCount,
     currentIsFlagged,
@@ -102,7 +97,6 @@
 
   const srcMetrics = $derived(cueInlineMetrics(draft, cueDuration));
   const trMetrics = $derived(cueInlineMetrics(draftTr, cueDuration, app.trackLang));
-  const canSplit = $derived(Boolean(cue && chooseSplitTime(cue.start, cue.end, play.time) !== null));
 
   let seenEditNonce = play.editNonce;
   $effect(() => {
@@ -194,26 +188,6 @@
     if (!cue) return;
     deleteCue(play.selected);
     play.selected = Math.max(0, play.selected - 1);
-  }
-
-  async function splitCurrentCue() {
-    if (!cue) return;
-    await commit();
-    const fresh = app.cues[play.selected];
-    if (!fresh) return;
-    const cutAt = chooseSplitTime(fresh.start, fresh.end, play.time);
-    if (cutAt === null) {
-      toast('这条字幕太短（不足 0.12 秒），无法切分', 'warn');
-      return;
-    }
-    const atPlayhead =
-      play.time > fresh.start + 0.05 &&
-      play.time < fresh.end - 0.05 &&
-      Math.abs(cutAt - play.time) < 0.02;
-    await splitCueAt(play.selected, cutAt);
-    if (!atPlayhead) {
-      toast(`播放头不在本句内，已按中点 ${tc(cutAt)} 切分（⌘Z 可撤回）`);
-    }
   }
 
   async function flattenSource() {
@@ -507,7 +481,7 @@
 </div>
 
 {#if cue}
-  <!-- 单行高频操作栏：试听 / 聚焦 / 切分 / 复制 / 删除 + 轻量 TTS 触发器 -->
+  <!-- 单行高频操作栏：试听 / 聚焦 / 导出片段 / 复制 / 删除 + 轻量 TTS 触发器 -->
   <div class="cue-actions">
     <MacButton
       variant="secondary"
@@ -527,22 +501,14 @@
     >
       <Icon name="search" size={11} /><span>聚焦</span>
     </MacButton>
+    <!-- 导出这一句的音频片段：**任意字幕**都能导，与是否疑难无关（它只是最常用在疑难句上）。
+         2026-12-09：原来这里是一枚没有文案的喇叭图标，和右边 TTS 的喇叭长得一样，
+         用户报「找不到导出按钮」——同一行两个喇叭，谁也猜不出哪个是导出。
+         现在它是有文字的第二档按钮「导出」，并腾出切分按钮的位置（切分移到右键菜单）。 -->
     <MacButton
       variant="secondary"
       size="sm"
-      class="split-cue"
-      onclick={splitCurrentCue}
-      disabled={!canSplit}
-      title="在播放头位置把本句一分为二（播放头不在本句内时按中点切分，⌘Z 可撤回）"
-    >
-      <Icon name="split" size={11} /><span>切分</span>
-    </MacButton>
-    <!-- 导出这一句的音频片段：**任意字幕**都能导，与是否疑难无关（它只是最常用在疑难句上）。
-         放图标而不是带文字的按钮：这一行已经够挤，且这是低频动作。 -->
-    <MacButton
-      variant="ghost"
-      size="sm"
-      icon
+      class="export-clip"
       data-export-clip
       onclick={() => void exportCueAudioClip(play.selected)}
       disabled={clipBusy.index >= 0}
@@ -550,9 +516,9 @@
       ariaLabel="导出这一句的音频片段"
     >
       {#if clipBusy.index === play.selected}
-        <span class="clip-spin" aria-hidden="true"></span>
+        <span class="clip-spin" aria-hidden="true"></span><span>导出中</span>
       {:else}
-        <Icon name="speaker" size={12} />
+        <Icon name="export" size={11} /><span>导出</span>
       {/if}
     </MacButton>
     <MacButton
@@ -838,7 +804,7 @@
   }
   .cue-actions :global(.listen-orig),
   .cue-actions :global(.focus-cue),
-  .cue-actions :global(.split-cue) {
+  .cue-actions :global(.export-clip) {
     padding: 0 7px;
     gap: var(--sp-1);
     white-space: nowrap;

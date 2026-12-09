@@ -49,6 +49,7 @@
   import { switchMonitorVideo } from '../lib/proxySwitch.svelte';
   import { cueMarks } from '../lib/reviewMargin';
   import { flagFilter } from '../lib/reviewFlags.svelte';
+  import { exportRowClip, toggleRowFlag } from '../lib/reviewRowActions.svelte';
   import { tableProjection } from '../lib/reviewFlagTable';
   import { resolveBookmarkIndex } from '../lib/reviewBookmark';
   import { jobBusy, proxyJobBusy } from '../lib/jobState';
@@ -82,6 +83,7 @@
   import { reviewDragPrefs } from '../lib/reviewDragPrefs.svelte';
   import {
     captionLinesAt,
+    clampMenuPoint,
     cueDisplayText,
     cueIndexAtTimeExclusive,
   } from '../lib/reviewCues';
@@ -1148,35 +1150,31 @@
     };
   });
 
-  /** 右键：菜单出现在光标处；越靠近窗口边缘越往回收，避免被裁掉。 */
+  /** 右键菜单落点：贴光标、不越窗（夹取口径在 `lib/reviewCues.ts`，两边共用）。 */
+  function menuAt(e: MouseEvent, t: number, index: number) {
+    const plan = mergeTargetsFor(app.cues, laneSelection, selection);
+    const { x, y } = clampMenuPoint(e.clientX, e.clientY, {
+      width: window.innerWidth,
+      height: window.innerHeight,
+    });
+    contextMenu = { x, y, t, index, merge: plan.indices, mergeBlocked: plan.reason };
+  }
+
+  /** 波形区右键：按时间命中字幕，命中就顺带选中它。 */
   function onWaveContextMenu(e: MouseEvent) {
     e.preventDefault();
     const t = Math.max(0, Math.min(duration || Number.POSITIVE_INFINITY, timeAt(e.clientX)));
     const hit = cueIndexAtTime(app.cues, t);
     if (hit >= 0) play.selected = hit;
-    const plan = mergeTargetsFor(app.cues, laneSelection, selection);
-    const x = Math.min(e.clientX, window.innerWidth - 236);
-    const y = Math.min(e.clientY, window.innerHeight - 190);
-    contextMenu = { x, y, t, index: hit, merge: plan.indices, mergeBlocked: plan.reason };
+    menuAt(e, t, hit);
   }
 
-  /** 字幕表整行右键：选中这一行，并提供「以此句音频新建音色」。 */
+  /** 字幕表整行右键：选中这一行。 */
   function onCueContextMenu(e: MouseEvent, index: number) {
     e.preventDefault();
     e.stopPropagation();
     play.selected = index;
-    const cue = app.cues[index];
-    const plan = mergeTargetsFor(app.cues, laneSelection, selection);
-    const x = Math.min(e.clientX, window.innerWidth - 236);
-    const y = Math.min(e.clientY, window.innerHeight - 190);
-    contextMenu = {
-      x,
-      y,
-      t: cue?.start ?? timeAt(e.clientX),
-      index,
-      merge: plan.indices,
-      mergeBlocked: plan.reason,
-    };
+    menuAt(e, app.cues[index]?.start ?? timeAt(e.clientX), index);
   }
 
   async function deleteSelectedNow() {
@@ -1710,6 +1708,8 @@
     rowcontext={onCueContextMenu}
     rowaudition={(i) => previewRange(app.cues[i].start, app.cues[i].end)}
     rowretranscribe={retranscribeRow}
+    rowflag={toggleRowFlag}
+    rowclip={exportRowClip}
     onrows={(node) => (rowsEl = node)}
     findInput={find.bindInput}
   />

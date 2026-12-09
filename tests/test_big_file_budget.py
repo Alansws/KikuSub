@@ -99,6 +99,11 @@ SRC = REPO_ROOT / "desktop" / "renderer" / "src"
 #              断点目标句的算法搬到 `lib/reviewBookmarkPlan.ts`（附 10 条单测）、
 #              toast 的计时与动作执行搬进 `lib/toast.ts`。store 3169 → 3160（净 +3：
 #              两次接线），ReviewView 不动 1776。
+# 2026-12-09（行内疑难 / 导出入口 + 右键菜单夹取）：行内两枚按钮的动作搬进
+#              `lib/reviewRowActions.svelte.ts`、右键菜单的「贴光标不越窗」夹取
+#              搬进 `lib/reviewCues.ts` 的 `clampMenuPoint()`（两份魔数合一）。
+#              ReviewView 先 +12（接线两个回调）再 −12（抽走），净 1776 不变；
+#              预算不动，仍是 1776。
 BUDGET = {
     "lib/store.svelte.ts": 3160,
     "views/ReviewView.svelte": 1776,

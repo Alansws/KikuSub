@@ -97,11 +97,14 @@
 </div>
 
 <style>
+  /* 2026-12-09 修 bug：这里原本是 `position:absolute; right:52px`，于是它完全
+     脱离父级 `.hdr-tools` 的 flex 流——父级只量到疑难胶囊的宽度，断点徽章又被
+     绝对定位钉在同一个右缘上，两者直接**叠在一起**（用户截图里小旗、铅笔、
+     「2/2」糊成一团）。表头右端这一簇的定位归 `.hdr-tools` 统一管，这里只做
+     流内的一格：宽高由内容决定，永远和左边的疑难胶囊并排、不重叠。 */
   .bk-wrap {
-    position: absolute;
-    right: 52px;
-    top: 50%;
-    transform: translateY(-50%);
+    position: relative;
+    flex: 0 0 auto;
     display: flex;
     align-items: center;
     gap: 2px;

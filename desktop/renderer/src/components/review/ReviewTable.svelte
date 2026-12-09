@@ -22,6 +22,7 @@
   import UncertainCueBar from './UncertainCueBar.svelte';
   import { tcShort } from '../../lib/time';
   import { cueMarkTitle, type CueMark } from '../../lib/reviewMargin';
+  import { clipBusy } from '../../lib/audioClip.svelte';
   import type { Cue } from '../../lib/api';
 
   /** 查找栏要用的一整组状态与动作（父组件持有）。 */
@@ -98,6 +99,8 @@
     rowcontext,
     rowaudition,
     rowretranscribe,
+    rowflag,
+    rowclip,
     onrows,
     findInput,
   }: {
@@ -108,12 +111,19 @@
     rowcontext: (e: MouseEvent, index: number) => void;
     rowaudition: (index: number) => void;
     rowretranscribe: (index: number) => void;
+    /** 切换这一行的疑难标记（人工「待回听 / 低把握」）。 */
+    rowflag: (index: number) => void;
+    /** 导出这一行的音频片段（任意一句都能导，不限疑难句）。 */
+    rowclip: (index: number) => void;
     onrows: (node: HTMLDivElement) => void;
     findInput: (node: HTMLInputElement) => void;
   } = $props();
 
   let rowsNode = $state<HTMLDivElement | null>(null);
   let findNode = $state<HTMLInputElement | null>(null);
+
+  /** 正在导出片段的那一句（`-1` = 空闲）：导出中把行内按钮禁用，避免重复落盘。 */
+  const clipBusyIndex = $derived(clipBusy.index);
 
   $effect(() => {
     if (rowsNode) onrows(rowsNode);
@@ -334,15 +344,17 @@
               {/if}
             </span>
             <span class="c-idx">{i + 1}</span>
-          </div>
-          <!-- 疑难句记号：页边最外侧一枚小旗（绝对定位，不挤句号列），与质检待核
-               朱点 / 已核打勾 / 蓝铅笔互不覆盖——那是「机器与质检」的语言，
-               这是「我自己的待办」。 -->
-          {#if flagged}
-            <span class="cue-flag" title="人工标记「待回听 / 低把握」">
-              <Icon name="flag" size={10} />
+            <!-- 疑难句记号：页边**最右**一格的一枚小旗，与质检记号（朱点 / 打勾 /
+                 蓝铅笔）各占一格。2026-12-09 修 bug：它原来是绝对定位在页边左缘的
+                 浮层，正好压在质检记号上面——页边同时有质检与人工两种记号时，
+                 两个图形会叠成一团（用户截图里那个糊掉的图标就是它）。
+                 现在它参与 flex 排布、排在序号右边，并且**这一格永远占位**
+                 （没标记时只是不可见）：否则有旗的行会把序号挤左 14px，
+                 整张表的句号列就歪成锯齿了。 -->
+            <span class="cue-flag" class:on={flagged} title={flagged ? '人工标记「待回听 / 低把握」' : ''}>
+              {#if flagged}<Icon name="flag" size={10} />{/if}
             </span>
-          {/if}
+          </div>
           <div class="c-t">{tcShort(cue.start)}</div>
           <div class="c-t">{tcShort(cue.end)}</div>
           <div class="c-dur">{(cue.end - cue.start).toFixed(2)}s</div>
@@ -418,6 +430,35 @@
             {/if}
           </div>
           <div class="c-acts">
+            <!-- 疑难标记与导出片段：两个入口从右键菜单「提」到行内，
+                 鼠标用户不必先右键才能看见（右键仍是完整入口）。 -->
+            <button
+              class="row-btn row-flag-btn"
+              class:on={flagged}
+              onclick={(e) => {
+                e.stopPropagation();
+                rowflag(i);
+              }}
+              title={flagged
+                ? '取消这一句的疑难标记（⌘Z 可撤回）'
+                : '标为待回听 / 低把握：不改字幕文本，只是你自己的待办'}
+              aria-label={flagged ? '取消疑难标记' : '标记为疑难句'}
+              aria-pressed={flagged}
+            >
+              <Icon name="flag" size={10} />
+            </button>
+            <button
+              class="row-btn row-clip-btn"
+              onclick={(e) => {
+                e.stopPropagation();
+                rowclip(i);
+              }}
+              disabled={clipBusyIndex >= 0}
+              title="导出这一句的音频片段（无损 WAV，前后各留 0.5 秒）"
+              aria-label="导出这一句的音频片段"
+            >
+              <Icon name="export" size={10} />
+            </button>
             <button
               class="row-btn"
               onclick={(e) => {
@@ -464,14 +505,14 @@
   .thead,
   .row {
     display: grid;
-    grid-template-columns: var(--cue-margin-w) 84px 84px 46px minmax(0, 1fr) 44px;
+    grid-template-columns: var(--cue-margin-w) 84px 84px 46px minmax(0, 1fr) 84px;
     align-items: center;
   }
   /* 表头右端的一簇：从右缘往左排，断点徽章贴右、疑难入口在它左边。
      两者都只在「有内容」时出现，任何状态都不额外增加表头高度。 */
   .hdr-tools {
     position: absolute;
-    right: 46px;
+    right: 88px;
     top: 50%;
     transform: translateY(-50%);
     display: inline-flex;
@@ -517,7 +558,7 @@
     display: flex;
     align-items: center;
     gap: 2px;
-    padding: 0 6px 0 var(--sp-1);
+    padding: 0 4px 0 var(--sp-1);
     border-right: 1px solid var(--rule);
     min-width: 0;
     overflow: hidden;
@@ -542,18 +583,21 @@
     background: var(--danger);
   }
 
-  /* 疑难标记：页边最左缘一枚 10px 小旗（人工「待回听」）。绝对定位在页边内，
-     不占句号列的宽度、不铺底色、不加粗——它只是页边的一个记号。 */
+  /* 疑难标记：页边里固定的一格，装一枚 10px 小旗（人工「待回听」）。
+     **永远占位**（10px 宽），没标记时只是没有图形——句号列因此不会随标记左右跳。
+     46px 的页边刚好放下「12 记号 + 句号 + 10 旗」三格。 */
   .cue-flag {
-    position: absolute;
-    left: 3px;
-    top: 50%;
-    transform: translateY(-50%);
+    flex: 0 0 10px;
+    width: 10px;
+    height: 12px;
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     color: var(--warn);
-    opacity: 0.8;
     pointer-events: none;
+  }
+  .cue-flag.on {
+    opacity: 0.85;
   }
   .row-flag .c-idx {
     color: var(--warn);
@@ -716,7 +760,7 @@
     border: 0;
     background: transparent;
     color: var(--text-3);
-    width: 19px;
+    width: 18px;
     height: 19px;
     border-radius: 4px;
     display: grid;
@@ -735,6 +779,15 @@
   }
   .row-btn:disabled {
     opacity: 0.35;
+  }
+  /* 行内的疑难小旗：已标记时常亮朱色并压在一条淡朱底上，未标记时只在悬停出现。
+     它与页边那枚 `.cue-flag` 不冲突——页边的是「记号」，这里是「开关」。 */
+  .row-btn.row-flag-btn.on {
+    color: var(--warn);
+    background: var(--warn-soft);
+  }
+  .row-btn.row-clip-btn:hover {
+    color: var(--accent-text);
   }
 
   .empty-rows {
@@ -824,14 +877,14 @@
     /* 1360 默认窗口：时间码各让 6px 给字幕文本 */
     .thead,
     .row {
-      grid-template-columns: var(--cue-margin-w) 78px 78px 46px minmax(0, 1fr) 40px;
+      grid-template-columns: var(--cue-margin-w) 78px 78px 46px minmax(0, 1fr) 84px;
     }
   }
 
   @media (max-width: 1220px) {
     .thead,
     .row {
-      grid-template-columns: var(--cue-margin-w) 72px 72px 44px minmax(0, 1fr) 34px;
+      grid-template-columns: var(--cue-margin-w) 72px 72px 44px minmax(0, 1fr) 76px;
     }
     .c-t,
     .c-dur {

@@ -90,17 +90,24 @@ const EVAL = String.raw`
     // 2. 彻底移除底部 InspectorMeta（时间码不截断移到第 7 步，按新的只读读数判定）
     out.hasInspectorMeta = Boolean(document.querySelector('.inspector .meta-foot'));
 
-    // 3. 纠偏助手默认收折为 ~36px 紧凑条，且可手动展开再收起
+    // 3. 纠偏助手**默认展开**（2026-12-09 用户要求），且可手动收起再展开
     const assistantEl = document.querySelector('.assistant');
-    out.assistantCollapsedHeight = assistantEl ? Math.round(assistantEl.getBoundingClientRect().height) : 0;
-    out.assistantQuickButtons = [...document.querySelectorAll('.assistant .ra-acts button')].map((b) => text(b));
+    out.assistantDefaultExpanded =
+      Boolean(assistantEl?.classList.contains('expanded')) &&
+      Boolean(document.querySelector('.assistant .second-opinion'));
+    out.assistantExpandedHeight = assistantEl ? Math.round(assistantEl.getBoundingClientRect().height) : 0;
+    out.assistantStatus = text(document.querySelector('.assistant .ra-status'));
     document.querySelector('.assistant .ra-toggle')?.click();
     await sleep(200);
-    out.assistantExpandedHasCard = Boolean(document.querySelector('.assistant .second-opinion'));
-    out.assistantExpandedHeight = assistantEl ? Math.round(assistantEl.getBoundingClientRect().height) : 0;
+    out.assistantCollapsedHasCard = Boolean(document.querySelector('.assistant .second-opinion'));
+    out.assistantCollapsedHeight = assistantEl ? Math.round(assistantEl.getBoundingClientRect().height) : 0;
+    // 收折态保留两个快捷动作（重听 / AI判定）
+    out.assistantQuickButtons = [...document.querySelectorAll('.assistant .ra-acts button')]
+      .map((b) => text(b))
+      .filter(Boolean);
     document.querySelector('.assistant .ra-toggle')?.click();
-    await sleep(150);
-    out.assistantRecollapsedHeight = assistantEl ? Math.round(assistantEl.getBoundingClientRect().height) : 0;
+    await sleep(180);
+    out.assistantReexpanded = Boolean(document.querySelector('.assistant.second-opinion, .assistant.expanded .second-opinion'));
 
     // 4. 操作行全员单行且不溢出右侧检查器
     const actBtns = [...document.querySelectorAll('.cue-actions button')].filter(
@@ -168,13 +175,26 @@ const EVAL = String.raw`
     await sleep(150);
     out.ttsModalClosed = !document.querySelector('.tts-modal-card');
 
-    // 9. 一键「切分」把第 3 句一分为二
-    const rowsBeforeSplit = rows().length;
-    document.querySelector('.cue-actions .split-cue')?.click();
-    await until(() => rows().length === rowsBeforeSplit + 1, 5000);
+    // 9. 检查器操作行：切分已撤掉，导出片段是**有文字**的按钮（原来是无文案喇叭图标）
+    out.inspectorHasSplitBtn = Boolean(document.querySelector('.cue-actions .split-cue'));
+    const clipBtn = document.querySelector('.cue-actions [data-export-clip]');
+    out.inspectorExportLabel = text(clipBtn);
+    out.inspectorExportTitle = clipBtn?.getAttribute('title') ?? '';
+    // 切分仍在右键菜单里（不是消失，只是不再占用检查器的高频操作行）。
+    // 2026-12-09 同时修了「表格行右键时切分项不出现」的老 bug（判据原本拿的是
+    // 这句的起点）。这里直接从表格行右键，不许先挪播放头。
+    document.querySelectorAll('.row')[2].dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 400, clientY: 400 }),
+    );
+    await sleep(320);
+    out.menuHasSplit = [...document.querySelectorAll('.ctx-menu .ctx-item')].some((b) =>
+      (b.textContent ?? '').includes('切割字幕'),
+    );
+    out.menuHasFlag = Boolean(document.querySelector('[data-ctx-flag]'));
+    out.menuHasClip = Boolean(document.querySelector('[data-ctx-clip]'));
+    out.menuLabels = [...document.querySelectorAll('.ctx-menu .ctx-item')].map((b) => text(b));
+    document.querySelector('.ctx-backdrop')?.click();
     await sleep(200);
-    out.rowsBeforeSplit = rowsBeforeSplit;
-    out.rowsAfterSplit = rows().length;
 
     // 10. 顶层页签保活验证（切去质检→时间轴→章节→质检→当前条目）
     findInspTab('质检待核')?.click();
@@ -295,15 +315,32 @@ function main() {
   check('译文标题显示可读中文名「译文 · 简体中文」且检查器无裸 zh-Hans', data.targetHeaderLabel === '译文 · 简体中文' && data.hasRawZhHansInCuePane === false, data);
   check('⋯ 菜单展示完整轨读数与操作项', (data.trackMenuHead ?? '').includes('简体中文') && (data.trackMenuHead ?? '').includes('全部同步') && (data.trackMenuItems ?? []).includes('删除译文'), data.trackMenuHead);
   check('底部冗余 InspectorMeta (.meta-foot) 已彻底移除', data.hasInspectorMeta === false, data);
-  check('纠偏助手默认收折为 ≤40px 紧凑条，手动展开/收起正常', data.assistantCollapsedHeight <= 40 && data.assistantExpandedHasCard === true && data.assistantRecollapsedHeight <= 40, data);
-  check('高频操作行全员单行且不溢出检查器右缘', data.actionRowCount === 7 && data.actionRowSingleLine === true && data.actionRowFitsInspector === true, data);
+  check(
+    '纠偏助手默认展开，可手动收起（≤40px）再展开，收折态保留快捷动作',
+    data.assistantDefaultExpanded === true &&
+      data.assistantCollapsedHasCard === false &&
+      data.assistantCollapsedHeight <= 40 &&
+      data.assistantReexpanded === true,
+    data,
+  );
+  check('高频操作行全员单行且不溢出检查器右缘', data.actionRowSingleLine === true && data.actionRowFitsInspector === true, data);
   check('实时字数/CPS 角标与「合为单行」按钮生效', data.cue0FlatBtnCount === 2 && data.cue0FlatBtnAfterSourceFlatten === 1 && !data.cue0SourceAfterFlatten.includes('\n'), data);
   check('超速中文译文角标高亮告警色', data.cue1TargetMetricAlert === true && (data.cue1TargetMetricText ?? '').includes('字/s'), data);
   check('常态隐藏保存条、dirty 时浮现并支持一键还原', data.dirtyBarInitiallyHidden === true && data.dirtyBarShownWhenEdited === true && data.revertedBackToOrig === true, data);
   check('起止时间微调条与「微调」按钮已整块移除', data.nudgeRemoved === true && data.nudgeToggleRemoved === true && data.nudgeChipCount === 0, data);
   check('时间码是不可点的读数、不被截成省略号，并带完整时间悬停提示', data.tcIsNotButton === true && data.tcNotTruncatedText === true && /时长/.test(data.tcTitle ?? ''), data);
   check('轻量 TTS 弹出层与独立音色管理小窗开关正常', data.ttsPopOpened === true && data.ttsModalOpened === true && data.ttsModalClosed === true, data);
-  check('高频操作行「切分」按钮可将字幕一分为二', data.rowsAfterSplit === data.rowsBeforeSplit + 1, data);
+  check(
+    '切分已从检查器操作行撤掉，但右键菜单里仍在',
+    data.inspectorHasSplitBtn === false && data.menuHasSplit === true,
+    data,
+  );
+  check(
+    '导出片段在检查器里是有文字的按钮（不再是找不到的无文案喇叭）',
+    data.inspectorExportLabel === '导出' && /导出这一句的音频片段/.test(data.inspectorExportTitle ?? ''),
+    { label: data.inspectorExportLabel, title: data.inspectorExportTitle },
+  );
+  check('右键菜单带疑难标记与音频片段两个入口', data.menuHasFlag === true && data.menuHasClip === true, data.menuLabels);
   check('顶层三页签切换保活，质检子页签严格停留在「时间轴」', (data.qaSourceKeptAlive ?? '').includes('时间轴'), data.qaSourceKeptAlive);
 
   // 补拍暗色主题截图

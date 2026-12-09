@@ -104,7 +104,7 @@
   --inspector-w: 348px;
   --row-h: 30px;
   /* 签名动作：台本页边。状态、导航、校对记号都在这一列里 */
-  --cue-margin-w: 44px;
+  --cue-margin-w: 46px;
   --cue-mark: 12px;
   --wave-h: 84px;
   /* 系统红绿灯的安全区：19（右缘起点）+ 52（三颗 12px 灯 + 2×8 间距）+ 16（呼吸）= 87px。
