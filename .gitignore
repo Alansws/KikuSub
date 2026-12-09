@@ -115,3 +115,6 @@ docs/images/shots/current-ai/
 
 # 开发期 sidecar 的 pid / stdout（含一次性 token，绝不入库）
 .runtime/
+
+# 设计探索期的本地原型与截图（不入库；实现依据是 docs/前端界面优化执行清单-2026-12.md）
+.oil-ui/
