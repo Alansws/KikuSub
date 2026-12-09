@@ -32,11 +32,13 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import lexicon as lexicon_store
+from core import lexicon_autofill
 from core import sensitive as sensitive_mode
+from core import settings as settings_store
 from core.paths import OUTPUT_DIR
 from core.textio import write_text_atomic
 
-from .deps import get_session, note_actor_activity
+from .deps import get_session, note_actor_activity, settings_path
 from .security import require_token
 from .sessions import Session
 
@@ -79,10 +81,15 @@ class CardsRequest(BaseModel):
 
 
 class ImportRequest(BaseModel):
-    """整表导入：JSON 卡数组 / `{"cards": [...]}` / 每行 `原文<TAB>错写<TAB>释义`。"""
+    """导入：JSON 卡数组 / `{"cards": [...]}` / 每行 `原文<TAB>错写<TAB>释义`。
+
+    `mode` 两档：`merge`（默认，并入现有词库）与 `replace`（整表替换，恢复备份用）。
+    界面上的批量导入走 `merge`——贴几行新词不该把整份词库冲掉。
+    """
 
     payload: object | None = None
     text: str = Field(default="", max_length=MAX_IMPORT_TEXT)
+    mode: str = Field(default="merge", max_length=16)
 
 
 class SearchRequest(BaseModel):
@@ -97,6 +104,14 @@ class MatchRequest(BaseModel):
 
     texts: list[str] = Field(default_factory=list, max_length=MAX_MATCH_TEXTS)
     limit: int = Field(default=lexicon_store.MAX_PROMPT_HITS, ge=1, le=lexicon_store.MAX_CARDS)
+
+
+class AutofillRequest(BaseModel):
+    """AI 补全：给一个词条，回建议的读音 / 罗马音 / 释义（**不落盘**）。"""
+
+    term: str = Field(min_length=1, max_length=80)
+    example_jp: str = Field(default="", max_length=240)
+    kind: str = Field(default="mishearing", max_length=32)
 
 
 def _is_sensitive(session: Session) -> bool:
@@ -230,10 +245,11 @@ def import_cards(
     request: Request,
     session: Session = Depends(get_session),
 ) -> dict:
-    """整表导入（JSON 卡数组 / 纯文本 Tab），返回 `{imported, skipped, count}`。
+    """导入（JSON 卡数组 / 纯文本 Tab），返回 `{imported, skipped, count, mode}`。
 
     纯文本走 `core.lexicon.parse_bulk_text`（Tab 是硬分隔，释义里可以有空格）；
     JSON 既接受裸数组，也接受 `{"cards": [...]}` 与整份 `lexicon.json`。
+    `mode=merge`（界面默认）并入现有词库，`replace` 整表替换（恢复备份）。
     """
     raw: object = payload.payload
     if raw is None and payload.text.strip():
@@ -241,17 +257,61 @@ def import_cards(
     if raw is None:
         raise HTTPException(status_code=422, detail="payload 与 text 至少给一个")
     try:
-        result = lexicon_store.import_payload(raw)
+        result = lexicon_store.import_payload(raw, mode=payload.mode)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     total = len(lexicon_store.load_cards())
     note_actor_activity(
         request,
         session,
-        f"导入个人词库（{result.get('imported', 0)} 张）",
+        f"导入个人词库（{result.get('imported', 0)} 张 · {result.get('mode', 'merge')}）",
         category="edit",
     )
     return {**result, "count": total}
+
+
+@router.post("/api/lexicon/autofill")
+def autofill_card(
+    payload: AutofillRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """AI 补全读音 / 罗马音 / 释义；**只回建议，绝不落盘**。
+
+    三条口径（契约 §3.4.32）：
+
+    1. **sensitive 只许本机回环**：闸门在 `core.lexicon_autofill.resolve_target`，
+       在发请求**之前**就拒绝（不是发完再过滤），错误码 `remote_blocked`；
+    2. **失败也回结构化错误码**：前端按 `code` 给一句人话（`not_configured` /
+       `ai_disabled` / `model_error` / `bad_response`），不解析 message；
+    3. **不回显提示词、不记词条正文**：日志只记长度与布尔量。
+    """
+    is_sensitive = _is_sensitive(session)
+    settings = settings_store.load_settings(settings_path(request))
+    api_key = (
+        request.headers.get("x-ai-arbitrate-key" if settings.get("ai_arbitrate_base_url") else "x-ai-key")
+        or request.headers.get("x-ai-key")
+        or ""
+    ).strip()
+    try:
+        result = lexicon_autofill.suggest(
+            payload.term,
+            example_jp=payload.example_jp,
+            kind=payload.kind,
+            settings=settings,
+            sensitive=is_sensitive,
+            api_key=api_key,
+        )
+    except lexicon_autofill.AutofillError as exc:
+        # 期望内的失败（没配模型 / 敏感拦截 / 模型乱答）：422 而不是 500，
+        # 因为它要求用户去改配置或改个词再试，不是服务端故障。
+        log.info("lexicon autofill %s sensitive=%s", exc.code, is_sensitive)
+        raise HTTPException(
+            status_code=422,
+            detail={"code": exc.code, "message": exc.message},
+        ) from exc
+    note_actor_activity(request, session, "AI 补全个人词库 1 张", category="edit")
+    return {"ok": True, **result, "sensitive": is_sensitive, "saved": False}
 
 
 @router.get("/api/lexicon/export")

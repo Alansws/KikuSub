@@ -460,3 +460,238 @@ def test_requires_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None
     anon = TestClient(app)
     assert anon.get("/api/lexicon").status_code == 401
     assert anon.post("/api/lexicon/match", json={"texts": []}).status_code == 401
+
+
+# --------------------------------------------------------------------------- AI 补全
+#
+# 2026-12-09 加：带汉字的词条（`気持ちよくしてあげる`）没法用规则表算读音，所以给
+# 收录面板一枚「AI 补全」按钮。这一组守三件事：
+#
+# 1. **只回建议、不落盘**：接口不许悄悄写进 `lexicon.json`（词库是用户的知识）；
+# 2. **sensitive 只许本机回环**：云端地址在发请求前就被拒，且模型客户端零调用；
+# 3. **失败有码**：没配模型 / AI 关闭 / 模型乱答分别有不同的 `code`。
+
+
+def _patch_chat(monkeypatch: pytest.MonkeyPatch, reply: dict | None = None) -> list[dict]:
+    """替掉 `ai_client.chat_json`，返回调用记录（用来断言「一次都没发」）。"""
+    from core import ai_client
+
+    calls: list[dict] = []
+
+    def fake(cfg, system, user, **kwargs):  # noqa: ANN001 - 与 chat_json 同签名
+        calls.append({"cfg": cfg, "system": system, "user": user, **kwargs})
+        if reply is not None:
+            return reply
+        return {
+            "reading": "きもちよくしてあげる",
+            "romaji": "kimochiyokushiteageru",
+            "meaning": "让你舒服",
+        }
+
+    monkeypatch.setattr(ai_client, "chat_json", fake)
+    return calls
+
+
+def _enable_ai(client: TestClient, tmp_path: Path, **overrides) -> None:
+    """把设置切成「AI 开着 + 本机 LM Studio」。"""
+    from core import settings as settings_store
+
+    path = tmp_path / "settings.json"
+    data = settings_store.load_settings(path)
+    data.update(
+        {
+            "ai_enabled": True,
+            "ai_base_url": "http://127.0.0.1:1234/v1",
+            "ai_model": "local-model",
+            "ai_arbitrate_base_url": "",
+            "ai_arbitrate_model": "",
+        }
+    )
+    data.update(overrides)
+    settings_store.save_settings(data, path)
+
+
+def test_autofill_returns_suggestion_without_saving(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _enable_ai(client, tmp_path)
+    calls = _patch_chat(monkeypatch)
+    res = client.post(
+        "/api/lexicon/autofill",
+        headers=AUTH,
+        json={"term": "気持ちよくしてあげる", "kind": "chunk"},
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["ok"] is True
+    assert data["reading"] == "きもちよくしてあげる"
+    assert data["romaji"] == "kimochiyokushiteageru"
+    assert data["meaning"] == "让你舒服"
+    assert data["saved"] is False
+    assert len(calls) == 1
+    # 只回建议：词库还是空的
+    assert client.get("/api/lexicon", headers=AUTH).json()["count"] == 0
+
+
+def test_autofill_sensitive_blocks_cloud_before_request(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """sensitive + 云端地址：422 `remote_blocked`，模型客户端零调用。"""
+    _enable_ai(client, tmp_path, ai_base_url="https://api.example.com/v1")
+    calls = _patch_chat(monkeypatch)
+    client.post("/api/session/mode", headers=AUTH, json={"mode": "sensitive", "remember": False})
+    res = client.post(
+        "/api/lexicon/autofill",
+        headers={**AUTH, "X-AI-Key": "sk-should-never-be-used"},
+        json={"term": "ギンギン"},
+    )
+    assert res.status_code == 422, res.text
+    detail = res.json()["detail"]
+    assert detail["code"] == "remote_blocked"
+    assert "本机" in detail["message"] or "回环" in detail["message"]
+    assert calls == [], "敏感模式下不许发出任何请求"
+
+
+def test_autofill_sensitive_allows_loopback(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _enable_ai(client, tmp_path)
+    calls = _patch_chat(monkeypatch)
+    client.post("/api/session/mode", headers=AUTH, json={"mode": "sensitive", "remember": False})
+    res = client.post("/api/lexicon/autofill", headers=AUTH, json={"term": "気持ちよくしてあげる"})
+    assert res.status_code == 200, res.text
+    assert res.json()["sensitive"] is True
+    assert calls[0]["cfg"].base_url.startswith("http://127.0.0.1")
+
+
+def test_autofill_standard_mode_allows_cloud_with_key(
+    client: TestClient, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _enable_ai(client, tmp_path, ai_base_url="https://api.example.com/v1")
+    calls = _patch_chat(monkeypatch)
+    res = client.post(
+        "/api/lexicon/autofill",
+        headers={**AUTH, "X-AI-Key": "sk-test"},
+        json={"term": "ギンギン"},
+    )
+    assert res.status_code == 200, res.text
+    assert calls[0]["cfg"].api_key == "sk-test"
+
+
+def test_autofill_disabled_ai_has_code(client: TestClient, tmp_path: Path) -> None:
+    from core import settings as settings_store
+
+    path = tmp_path / "settings.json"
+    data = settings_store.load_settings(path)
+    data["ai_enabled"] = False
+    settings_store.save_settings(data, path)
+    res = client.post("/api/lexicon/autofill", headers=AUTH, json={"term": "ギンギン"})
+    assert res.status_code == 422
+    assert res.json()["detail"]["code"] == "ai_disabled"
+
+
+def test_autofill_unconfigured_has_code(client: TestClient, tmp_path: Path, monkeypatch) -> None:
+    _enable_ai(client, tmp_path, ai_base_url="", ai_model="")
+    _patch_chat(monkeypatch)
+    res = client.post("/api/lexicon/autofill", headers=AUTH, json={"term": "ギンギン"})
+    assert res.status_code == 422
+    assert res.json()["detail"]["code"] == "not_configured"
+
+
+def test_autofill_empty_term_is_422(client: TestClient) -> None:
+    res = client.post("/api/lexicon/autofill", headers=AUTH, json={"term": ""})
+    assert res.status_code == 422
+
+
+def test_autofill_requires_token(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KIKUSUB_LEXICON_PATH", str(tmp_path / "lexicon.json"))
+    app = create_app(ServerConfig(token=TOKEN, output_dir=tmp_path))
+    anon = TestClient(app)
+    assert anon.post("/api/lexicon/autofill", json={"term": "x"}).status_code == 401
+
+
+# --------------------------------------------------------------------------- 编辑保例句
+
+
+def test_edit_by_id_keeps_examples_and_wrong_forms(client: TestClient) -> None:
+    """按 `id` upsert（编辑）必须保住原有例句、错误形态与命中计数。
+
+    这是「设置页点开一张卡改释义」的真实路径：前端把整张卡回传，服务端合并。
+    """
+    card = _add(client)
+    edited = {
+        **card,
+        "meaning": "改过的释义",
+        "wrong_forms": [*card["wrong_forms"], "きんきんぎん"],
+        "examples": [*card["examples"], {"jp": "またギンギン", "zh": "又硬了", "source": "media 00:09"}],
+    }
+    res = client.post("/api/lexicon/cards", headers=AUTH, json={"card": edited})
+    assert res.status_code == 200, res.text
+    saved = res.json()["card"]
+    assert saved["id"] == card["id"]
+    assert saved["meaning"] == "改过的释义"
+    assert len(saved["examples"]) == 2
+    assert saved["examples"][0]["source"] == "DASS-657 01:23:41"
+    assert "きんきんぎん" in saved["wrong_forms"]
+    assert saved["created_at"] == card["created_at"]
+
+
+def test_edit_can_remove_an_example(client: TestClient) -> None:
+    """编辑模式下允许删例句：回传的 `examples` 就是最终值。"""
+    card = _add(client)
+    res = client.post(
+        "/api/lexicon/cards",
+        headers=AUTH,
+        json={"card": {**card, "examples": []}},
+    )
+    assert res.json()["card"]["examples"] == []
+
+
+def test_new_card_without_example_is_allowed(client: TestClient) -> None:
+    """设置页「新建词条」允许自由录入、不绑字幕：没有例句也能存。"""
+    res = client.post(
+        "/api/lexicon/cards",
+        headers=AUTH,
+        json={"card": {"term": "ぐちゅぐちゅ", "kind": "mishearing"}},
+    )
+    assert res.status_code == 200, res.text
+    card = res.json()["card"]
+    assert card["examples"] == []
+    assert card["reading"] == "ぐちゅぐちゅ"
+    assert card["romaji"] == "guchuguchu", "纯假名词条应自动补罗马音"
+
+
+def test_import_default_mode_is_merge(client: TestClient) -> None:
+    """界面默认并入：贴几行新词不该把整份词库冲掉（实测事故的回归）。"""
+    _add(client)
+    res = client.post(
+        "/api/lexicon/import",
+        headers=AUTH,
+        json={"text": "コスコス\tkosukosu\t蹭蹭\n"},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["mode"] == "merge"
+    terms = {card["term"] for card in client.get("/api/lexicon", headers=AUTH).json()["cards"]}
+    assert terms == {"ギンギン", "コスコス"}
+
+
+def test_import_replace_mode_is_explicit(client: TestClient) -> None:
+    _add(client)
+    res = client.post(
+        "/api/lexicon/import",
+        headers=AUTH,
+        json={"text": "コスコス\tkosukosu\t蹭蹭\n", "mode": "replace"},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["mode"] == "replace"
+    terms = [card["term"] for card in client.get("/api/lexicon", headers=AUTH).json()["cards"]]
+    assert terms == ["コスコス"]
+
+
+def test_import_unknown_mode_is_422(client: TestClient) -> None:
+    res = client.post(
+        "/api/lexicon/import",
+        headers=AUTH,
+        json={"text": "x\ty\n", "mode": "append"},
+    )
+    assert res.status_code == 422

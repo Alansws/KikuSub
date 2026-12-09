@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Iterable, Literal
 
 from .dual_review import fold_kana
-from .romaji_kana import to_kana
+from .romaji_kana import fold_script, is_kana_only, to_kana, to_romaji
 from .textio import write_text_atomic
 
 log = logging.getLogger(__name__)
@@ -241,15 +241,28 @@ def _new_id(term: str, existing: set[str]) -> str:
 
 
 def _fill_reading(card: Card) -> Card:
-    """罗马音能补假名时自动补（`gingin → ぎんぎん`）；绝不覆盖用户已填的值。"""
-    if card.reading or not card.romaji:
-        return card
+    """两个方向都自动补，**绝不覆盖用户已填的值**。
+
+    - `reading` 空、`romaji` 有 → 罗马音补假名（`gingin → ぎんぎん`）；
+    - `romaji` 空、`term` 是纯假名 → 假名补罗马音（`ぐちゅぐちゅ → guchuguchu`，
+      2026-12-09 加）。第二个方向不在前端做：CLI、Agent、批量导入都走同一条路，
+      前端再写一份映射表就一定会跟这里漂开。
+    """
     try:
-        kana = to_kana(card.romaji)
+        if not card.reading and card.romaji:
+            kana = to_kana(card.romaji)
+            if kana.text:
+                card.reading = kana.text[:MAX_TERM]
+        if is_kana_only(card.term):
+            # 纯假名：词条本身就是读音，假名与罗马音都从它推（片假名词条要折成平假名）。
+            if not card.reading:
+                card.reading = fold_script(card.term)[:MAX_TERM]
+            if not card.romaji:
+                romaji = to_romaji(card.term)
+                if romaji.text:
+                    card.romaji = romaji.text[:MAX_ROMANJI]
     except Exception:  # noqa: BLE001 - 补全失败绝不该影响收录
         return card
-    if kana.text:
-        card.reading = kana.text[:MAX_TERM]
     return card
 
 
@@ -812,8 +825,34 @@ def parse_bulk_text(text: str) -> list[Card]:
     return cards
 
 
-def import_payload(payload: Any, *, path: str | Path | None = None) -> dict:
-    """整表导入（JSON 卡数组 / 纯文本 Tab），返回 `{imported, skipped}`。"""
+#: `import_payload` 的两种口径。
+IMPORT_REPLACE = "replace"
+IMPORT_MERGE = "merge"
+IMPORT_MODES = (IMPORT_REPLACE, IMPORT_MERGE)
+DEFAULT_IMPORT_MODE = IMPORT_REPLACE
+
+
+def import_payload(
+    payload: Any,
+    *,
+    path: str | Path | None = None,
+    mode: str = DEFAULT_IMPORT_MODE,
+) -> dict:
+    """导入卡片（JSON 卡数组 / 纯文本 Tab），返回 `{imported, skipped, mode}`。
+
+    两种口径，**默认仍是整表替换**（恢复备份的语义，2026-12-09 前的唯一行为）：
+
+    - ``replace`` —— 整表替换。给「我在表格里改完导回来」「恢复备份」用；
+    - ``merge`` —— 并入现有词库（按 `id` / `term` upsert，冲突时以导入的为准）。
+      给「手边攒了十几行新词，加进去」用。
+
+    为什么不能只有 replace：导入是**不可撤销**的跨片删除。原来设置页只有一个「导入」
+    按钮，用户贴三行新词点一下，整份词库就没了（实测：导入 1 条新词后列表剩 0 条，
+    因为那行文本自己都没解析成功）。界面默认走 `merge`，`replace` 要显式选。
+    """
+    normalized = str(mode or DEFAULT_IMPORT_MODE).strip().lower()
+    if normalized not in IMPORT_MODES:
+        raise ValueError(f"不支持的导入方式：{mode}（仅支持 replace / merge）")
     if isinstance(payload, str):
         incoming: list[Any] = parse_bulk_text(payload)
     elif isinstance(payload, dict):
@@ -829,13 +868,20 @@ def import_payload(payload: Any, *, path: str | Path | None = None) -> dict:
         for item in incoming
         if isinstance(item, (dict, Card)) and Card.from_mapping(item).term
     ]
-    replace_all(kept, path)
+    if normalized == IMPORT_MERGE:
+        upsert_cards(kept, path)
+    else:
+        replace_all(kept, path)
     added_keys = {
         _fold_key(Card.from_mapping(item).term)
         for item in kept
         if _fold_key(Card.from_mapping(item).term) not in before
     }
-    return {"imported": len(added_keys), "skipped": len(incoming) - len(kept)}
+    return {
+        "imported": len(added_keys),
+        "skipped": len(incoming) - len(kept),
+        "mode": normalized,
+    }
 
 
 __all__ = [
@@ -859,4 +905,6 @@ __all__ = [
     "format_prompt_block",
     "parse_bulk_text",
     "import_payload",
+    "IMPORT_MODES",
+    "DEFAULT_IMPORT_MODE",
 ]

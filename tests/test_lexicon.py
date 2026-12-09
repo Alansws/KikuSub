@@ -333,7 +333,7 @@ def test_parse_bulk_text_tab_separated(store: Path) -> None:
 
 def test_import_payload_counts_new_cards(store: Path) -> None:
     result = lexicon.import_payload("ギンギン\tkingking\nギンギン\tkingking\n")
-    assert result == {"imported": 1, "skipped": 0}
+    assert result == {"imported": 1, "skipped": 0, "mode": "replace"}
     assert lexicon.import_payload("ギンギン\tkingking\n")["imported"] == 0
 
 
@@ -404,3 +404,43 @@ def test_concurrent_card_and_filler_writes_do_not_clobber(store: Path) -> None:
     assert not errors, errors
     assert len(lexicon.load_cards()) == 50
     assert len(lexicon.load_fillers()["extra"]) == 10
+
+
+# --------------------------------------------------------------------------- 导入两档
+
+
+def test_import_merge_keeps_existing_cards(store: Path) -> None:
+    """`merge` 必须保住原有词条——这是「贴几行新词」不该删库的唯一保证。
+
+    2026-12-09 实测事故：设置页只有一个「导入」按钮，默认口径是整表替换，
+    用户贴一行新词点一下，整份词库就只剩那一行（而且那行还解析失败，于是空了）。
+    """
+    lexicon.upsert_card(_sample())
+    lexicon.upsert_card({"term": "別のカード", "meaning": "原有释义"})
+    result = lexicon.import_payload("コスコス\tkosukosu\t蹭蹭\n", mode="merge")
+    assert result["imported"] == 1
+    assert result["mode"] == "merge"
+    terms = {card.term for card in lexicon.load_cards()}
+    assert terms == {"ギンギン", "別のカード", "コスコス"}
+
+
+def test_import_merge_updates_same_term_in_place(store: Path) -> None:
+    """并入同一词条时是更新（保留 id），不是再插一张。"""
+    first = lexicon.upsert_card(_sample())
+    lexicon.import_payload("ギンギン\tkingking\t新的释义\n", mode="merge")
+    cards = lexicon.load_cards()
+    assert len(cards) == 1
+    assert cards[0].id == first["id"]
+    assert cards[0].meaning == "新的释义"
+
+
+def test_import_replace_still_replaces(store: Path) -> None:
+    """恢复备份的语义保留：显式 `replace` 才是整表替换。"""
+    lexicon.upsert_card(_sample())
+    lexicon.import_payload([{"term": "だけ"}], mode="replace")
+    assert [card.term for card in lexicon.load_cards()] == ["だけ"]
+
+
+def test_import_rejects_unknown_mode(store: Path) -> None:
+    with pytest.raises(ValueError):
+        lexicon.import_payload([{"term": "x"}], mode="append")
