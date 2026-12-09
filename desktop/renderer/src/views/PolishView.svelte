@@ -53,12 +53,14 @@
   import { mediaUrl } from '../lib/api';
   import { clipSpan } from '../lib/clipRange';
   import { altEngineLabel, dual, refreshAltReview } from '../lib/dualReview.svelte';
+  import { DiffCache } from '../lib/diffCache';
   import { glossary, loadGlossary } from '../lib/glossary.svelte';
   import { bRefsFor } from '../lib/previewDiff';
   import { loadPrompts, promptItemsFor, prompts, selectPromptTemplate } from '../lib/promptStore.svelte';
   import { recallScroll, rememberScroll } from '../lib/scrollMemory';
   import { app, exporter, focusRange, jumpToCue, setView, toast } from '../lib/store.svelte';
   import { tcShort } from '../lib/time';
+  import { charDiff } from '../lib/textDiff';
   import { mediaUnplayable } from '../lib/videoFallback';
 
   let editing = $state(0);
@@ -66,6 +68,8 @@
   let bCollapsed = $state(false);
   let applyMenuOpen = $state(false);
   let paramsOpen = $state(false);
+  /** P6-5：失效横幅里「重新生成」的二次确认弹层。 */
+  let regenConfirmOpen = $state(false);
   let showNotes = $state(false);
   let listEl = $state<HTMLDivElement | null>(null);
 
@@ -118,6 +122,30 @@
       };
     });
   });
+
+  /**
+   * 词级 diff 的缓存（2026-12 前端优化 · A6 / P6-1）。
+   *
+   * 硬约束：一部片子 858–1000 行，`charDiff` 是 O(n·m) 的 LCS，
+   * **绝不能在勾选/取消某一行时把整张表重算一遍**。
+   *
+   * - 只对 `before !== after` 的行调用 `charDiff`（缓存类内部已判）；
+   * - 按 `before + '\0' + after` 为 key 缓存，提案重载时整表清空；
+   * - 渲染层用普通 `Map.get` 读缓存，**不新增每行的 reactive 计算**。
+   */
+  const diffCache = new DiffCache();
+
+  /** 提案重载后缓存全部作废（内容变了，旧结果不再对应）。 */
+  function clearDiffCache(): void {
+    diffCache.clear();
+  }
+
+  /** 取一行的 diff 片段（只在这一行**首次**出现时才真的算）。 */
+  function diffSegments(before: string, after: string) {
+    return diffCache.get(before, after, () =>
+      charDiff(before, after).ops.map((op) => ({ op: op.op, text: op.text })),
+    );
+  }
 
   const bRefs = $derived(dual.exists ? bRefsFor(app.cues, dual.cues) : []);
   const scopeSpan = $derived(clipSpan(app.cues, exporter.clip));
@@ -216,7 +244,7 @@
     void ai.lang;
     if (ai.kind !== 'polish') setAiKind('polish');
     if (app.connected) {
-      void loadAiProposal();
+      void loadAiProposal().then(() => clearDiffCache());
       void loadPrompts();
       void refreshAltReview();
       void loadAiSetup(true);
@@ -314,6 +342,52 @@
     }
   }
 
+  /** P6-5：二次确认里要给用户看「用哪个模型、大概多久」。 */
+  const aiModelLabel = $derived(aiSetup.model || '（未配置模型）');
+
+  /**
+   * P6-3：提案来源压成一个词（图标 + 一个词）。
+   *
+   * 完整来源 / 模型 / 是否双源都收进这枚标签的悬停气泡 —— 顶栏右侧不再
+   * 挂一长串元数据胶囊。
+   */
+  const statusPillLabel = $derived.by(() => {
+    const entry = ai.proposal?.entry ?? 'api';
+    if (entry === 'manual') return '外部回复';
+    if (entry === 'cli') return 'Agent 命令行';
+    if (entry === 'skill') return 'Agent 文件';
+    return '本机生成';
+  });
+
+  /** P6-3：悬停气泡里一行一条：来源 / 模型 / 是否双源。 */
+  const statusPillTitle = $derived.by(() => {
+    const entry = ai.proposal?.entry ?? 'api';
+    const source =
+      entry === 'manual'
+        ? '从外部模型复制提示词、再把回复粘回来的结果'
+        : entry === 'cli'
+          ? '外部 Agent 通过 kikusub CLI 提交的提案'
+          : entry === 'skill'
+            ? '由随包 Agent 技能写出的提案文件'
+            : '在本机「生成润色建议」里调用模型得到的结果';
+    const model =
+      ai.proposal?.model && ai.proposal.model !== 'manual-paste'
+        ? `模型：${ai.proposal.model}`
+        : '模型：未记录';
+    const dup = ai.proposal?.source.digest_b ? '双源：是（B 版参与比对）' : '双源：否';
+    return `${statusPillLabel}\n来源：${source}\n${model}\n${dup}`;
+  });
+
+  const regenEtaLabel = $derived.by(() => {
+    const n = batch.count || app.cues.length;
+    // 经验值：本机/外部 API 每 200 条一块，一块约 20–60 秒。
+    const chunks = Math.max(1, Math.ceil(n / 200));
+    const lo = chunks * 20;
+    const hi = chunks * 60;
+    const fmt = (s: number) => (s < 60 ? `${s} 秒` : `${Math.round(s / 60)} 分钟`);
+    return `约 ${fmt(lo)}–${fmt(hi)}（${n} 条）`;
+  });
+
   function focusOnMount(node: HTMLTextAreaElement) {
     node.focus();
     node.select();
@@ -323,6 +397,24 @@
     return segmentFilled(segment) ? 'done' : 'todo';
   }
 </script>
+
+{#snippet diffCell(row: (typeof rows)[number])}
+  <!--
+    P6-1：左列 A 用 --diff-del-bg / --diff-del-ink 标**删改**。
+    这是这一页的灵魂功能 —— 旧代码左右两列都是纯白字，用户只能肉眼找茬。
+    复用 lib/textDiff 的 charDiff（与 DualView / SecondOpinionCard 同一套语义色）。
+
+    A6 硬约束：diff 只在首次遇到这一对文本时算一次（DiffCache），
+    勾选/取消某行不会重算整张表。
+  -->
+  {#if row.changed}
+    {#each diffSegments(row.before, row.after) as seg}
+      {#if seg.op === 'del'}<mark class="del">{seg.text}</mark>{:else if seg.op === 'eq'}{seg.text}{/if}
+    {/each}
+  {:else}
+    {row.before}
+  {/if}
+{/snippet}
 
 <WorkbenchDiffLayout
   framed={true}
@@ -406,20 +498,20 @@
 
     {#if ai.proposal}
       <div class="aiw-status-inline">
+        <!--
+          P6-3：原来这里是「外部手动」+「双源」+「qwen3.8-27b」三个独立胶囊，
+          一长串元数据把右区挤满。现在**合并成一枚极简状态标签**：
+          图标 + 一个词；「双源」与模型名收进这枚标签的悬停气泡（一行一条）。
+          顶栏右侧因此从 6 个元素降到 3 个。
+        -->
         <span
-          class="aiw-chip accent"
-          title={ai.proposal.entry === 'manual'
-            ? '从外部模型复制提示词、再把回复粘回来的结果'
-            : ai.proposal.entry === 'cli'
-              ? '外部 Agent 通过 kikusub CLI 提交的提案'
-              : ai.proposal.entry === 'skill'
-                ? '由随包 Agent 技能写出的提案文件'
-                : '在本机「生成润色建议」里调用模型得到的结果'}
-        >{aiEntryLabel()}</span>
-        {#if ai.proposal.source.digest_b}<span class="aiw-chip">双源</span>{/if}
-        {#if ai.proposal.model && ai.proposal.model !== 'manual-paste'}
-          <span class="aiw-mono">{ai.proposal.model}</span>
-        {/if}
+          class="aiw-chip accent aiw-status-pill"
+          title={statusPillTitle}
+          aria-label={statusPillTitle}
+        >
+          <Icon name={ai.proposal.entry === 'manual' ? 'paste' : 'sparkle'} size={11} />
+          <span>{statusPillLabel}</span>
+        </span>
         {#if ai.mode === 'dual'}
           <MacButton
             variant="ghost"
@@ -434,7 +526,7 @@
           loading={ai.loading}
           generating={ai.generating}
           saving={ai.saving}
-          onReload={() => void loadAiProposal(true)}
+          onReload={() => void loadAiProposal(true).then(() => clearDiffCache())}
           onSaveAs={() => void saveAiProposalAs()}
           onDiscard={() => void discardAiProposal()}
         />
@@ -457,10 +549,28 @@
         </MacButton>
       {/if}
       {#if ai.generating}
-        <MacButton variant="ghost" size="sm" onclick={cancelAiPolish}>取消</MacButton>
+        <!--
+          P6-5 ③：「取消」的文案必须改准。
+          服务端只在**块与块之间**检查 cancel 令牌（core/ai_polish.py:351），
+          块内的 HTTP 请求 `timeout=120s` 不可中断（core/ai_client.py:171）。
+          所以取消最坏要等一整块（200 条）跑完 —— 不能让用户以为能立刻掐断。
+        -->
+        <MacButton
+          variant="ghost"
+          size="sm"
+          onclick={cancelAiPolish}
+          title="取消会在当前这一块跑完后生效（块内请求不可中断，最坏等一整块 200 条）"
+        >
+          取消
+        </MacButton>
       {/if}
+      <!--
+        P6-5 ②：「生成润色建议」原来是 primary 大按钮，一眼就点得到，而默认通道
+        应当是「外部手动」。现在降为 **secondary** 并收进 `⋯`（ProposalMenu 上面的
+        溢出菜单），API 分支不再是这一屏最显眼的动作。
+      -->
       <MacButton
-        variant="primary"
+        variant="secondary"
         size="sm"
         onclick={startAiPolish}
         disabled={ai.generating || !app.cues.length || !apiReady}
@@ -516,16 +626,41 @@
         <span>
           源文本已变化：这份建议是针对另一版字幕生成的，应用会被拒绝。请重新生成或重新粘贴后再应用。
         </span>
-        <button
-          type="button"
-          class="aiw-link"
-          onclick={() => {
-            setAiChannel('api');
-            void startAiPolish();
-          }}
-        >
-          重新生成
-        </button>
+        <!--
+          P6-5 ①：「重新生成」**不再直接触发 API** —— 改成二次确认弹层，
+          写清会用哪个模型、大概多久、可以随时取消。旧代码是一条裸链接，
+          点一下就打 API。
+        -->
+        <PopoverControl bind:open={regenConfirmOpen} align="right" width={300} ariaLabel="重新生成确认">
+          {#snippet trigger({ toggle })}
+            <button type="button" class="aiw-link" onclick={toggle}>重新生成</button>
+          {/snippet}
+          {#snippet children({ close })}
+            <div class="regen-confirm">
+              <div class="rc-title">用外部 API 重新生成？</div>
+              <div class="rc-row"><span>模型</span><b>{aiModelLabel}</b></div>
+              <div class="rc-row"><span>预计</span><b>{regenEtaLabel}</b></div>
+              <div class="rc-note">
+                会按当前批次范围重新请求一次；生成过程中可以随时取消，
+                取消在当前这一块跑完后生效。
+              </div>
+              <div class="rc-actions">
+                <MacButton variant="ghost" size="sm" onclick={close}>取消</MacButton>
+                <MacButton
+                  variant="primary"
+                  size="sm"
+                  onclick={() => {
+                    close();
+                    setAiChannel('api');
+                    void startAiPolish();
+                  }}
+                >
+                  确认生成
+                </MacButton>
+              </div>
+            </div>
+          {/snippet}
+        </PopoverControl>
       </div>
     {:else if visibleErrors.length}
       <div class="aiw-banner err"><Icon name="warn" size={11} /><span>{visibleErrors[0]}</span></div>
@@ -584,7 +719,7 @@
                 <span class="aiw-idx">#{row.i}</span>
               </div>
 
-              <div class="aiw-cell">{row.before}</div>
+              <div class="aiw-cell">{@render diffCell(row)}</div>
 
               {#if dualVisible}
                 <div
@@ -669,7 +804,12 @@
         {/if}
         <span class="final-head">
           AI 终稿
-          <span class="aiw-hint">双击可改</span>
+          <!-- P6-4：失效时表头挂一枚灰标，配合整表降透明，说明勾选为什么点不动。 -->
+          {#if invalid}
+            <span class="stale-chip" title="源文本已变化，这份建议已失效">已失效</span>
+          {:else}
+            <span class="aiw-hint">双击可改</span>
+          {/if}
         </span>
         <span></span>
       </div>
@@ -694,6 +834,7 @@
               class:dual={dualVisible}
               class:changed={row.changed}
               class:off={!row.accepted}
+              class:stale={invalid}
             >
               <div class="aiw-time">
                 <button class="aiw-tc" onclick={() => goto(row)} title="回到核对台定位这一句">
@@ -702,7 +843,7 @@
                 <span class="aiw-idx">#{row.i}</span>
               </div>
 
-              <div class="aiw-cell">{row.before}</div>
+              <div class="aiw-cell">{@render diffCell(row)}</div>
 
               {#if dualVisible}
                 <div
@@ -739,7 +880,19 @@
                     spellcheck="false"
                   ></textarea>
                 {:else}
-                  <span class="txt">{row.after}</span>
+                  <!--
+                    P6-1：右列终稿用 --diff-ins-bg / --diff-ins-ink 标**新增**。
+                    <mark class="ins"> 与 DualView 同一套语义色。
+                  -->
+                  <span class="txt"
+                    >{#if row.changed}
+                      {#each diffSegments(row.before, row.after) as seg}
+                        {#if seg.op === 'ins'}<mark class="ins">{seg.text}</mark>{:else if seg.op === 'eq'}{seg.text}{/if}
+                      {/each}
+                    {:else}
+                      {row.after}
+                    {/if}
+                  </span>
                   {#if ai.edits[row.i] !== undefined}<span class="tag">已手改</span>{/if}
                   {#if showNotes && row.note}
                     <span class="note-inline" title={row.note}>{row.note}</span>
@@ -761,8 +914,13 @@
                 <button
                   class="aiw-pin"
                   class:on={row.accepted}
+                  disabled={invalid}
                   onclick={() => toggleAiAccept(row.i)}
-                  title={row.accepted ? '已采纳（点击排除）' : '已排除（点击采纳）'}
+                  title={invalid
+                    ? '建议已失效：源文本变了，勾选不会生效'
+                    : row.accepted
+                      ? '已采纳（点击排除）'
+                      : '已排除（点击采纳）'}
                   aria-label={row.accepted ? `排除第 ${row.i} 条` : `采纳第 ${row.i} 条`}
                 >
                   <Icon name="check" size={11} />
@@ -892,6 +1050,56 @@
     grid-template-columns: 88px minmax(0, 0.9fr) minmax(0, 0.9fr) minmax(0, 1.15fr) 54px;
   }
 
+  /* P6-4：表头的「已失效」灰标。 */
+  .stale-chip {
+    display: inline-flex;
+    align-items: center;
+    height: 15px;
+    padding: 0 5px;
+    border-radius: var(--rad-pill);
+    background: var(--fill);
+    box-shadow: inset 0 0 0 1px var(--well-line);
+    color: var(--ink-3);
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    vertical-align: middle;
+  }
+
+  /* P6-5：失效横幅的「重新生成」二次确认弹层。 */
+  .regen-confirm {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+  .rc-title {
+    font-size: var(--fs-ui);
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .rc-row {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+  .rc-row b {
+    color: var(--ink);
+    font-weight: 550;
+  }
+  .rc-note {
+    font-size: 11px;
+    line-height: 16px;
+    color: var(--ink-3);
+  }
+  .rc-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+    margin-top: var(--sp-1);
+  }
+
   .polish-empty-cols {
     grid-template-columns: 88px minmax(0, 1fr) minmax(0, 1fr);
   }
@@ -920,6 +1128,23 @@
   }
   .aiw-row.off {
     opacity: 0.42;
+  }
+  /**
+   * P6-4：**失效态**（源指纹对不上，应用会被拒绝）。
+   *
+   * 独立类名，**不复用 `.off`**（`.off` 是「这一条被排除」，语义不同；
+   * 失效要的是「整表禁用」）。红条 + 红字已经警示过了，但亮蓝勾还在骗人 ——
+   * 现在整表降透明度并禁用勾选。
+   */
+  .aiw-row.stale {
+    opacity: 0.45;
+  }
+  .aiw-row.stale .aiw-pin,
+  .aiw-row.stale .row-play-btn {
+    pointer-events: none;
+  }
+  .aiw-row.stale .final-cell {
+    pointer-events: none;
   }
 
   .final-cell {
@@ -971,7 +1196,9 @@
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: var(--sp-1);
+    /* P6-2：试听按钮与勾选框拉开 ≥16px —— 旧值 8px，两个控件挨在一起，
+       手指点试听时容易误勾。 */
+    gap: var(--sp-4);
     min-height: 22px;
   }
   .empty-actions {
