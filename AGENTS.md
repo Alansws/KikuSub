@@ -37,7 +37,7 @@ Gradio 规则（错误的文档比没有文档更可怕）。本页只留**定�
 - Qwen3-ASR + CTC：转写后利用自带的 CTC 对齐头取得逐字发声时间，并针对日语分句；
 - FireRedASR2-AED / Parakeet-TDT v3：两个**可选装**的中文与欧美多语引擎（ONNX / CPU，权重按需下载、默认停用；FireRed 默认配 Qwen3-ForcedAligner 逐字对齐与中文 ITN）；
 - WhisperSeg / Silero VAD 分段、可选动态响度归一化、人声分离（整片 / 区间，默认仅 VAD）、双引擎顺序协同（≥12GB 内存）、时间范围转录、原片绝对时间轴、取消后保存已完成字幕；
-- 视频 + 波形核对台、质检待核队列、批量清理标点、SRT/VTT/TXT 导出、参数预设与完整任务报告；
+- 视频 + 波形核对台、质检待核队列、人工疑难句标记/筛选与单句音频导出、批量清理标点、SRT/VTT/TXT 导出、参数预设与完整任务报告；
 - AI 提案（润色 / 翻译平行轨）、结构建议、断句重排与随包 Agent 技能。
 
 **主入口是 `desktop/`。** `app.py` 与 `static/` 已从仓库移除；旧 Gradio 界面归档在 Git 标签 `v0.9-gradio`，不再随本仓库演进。
@@ -76,7 +76,7 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
 | `core/i18n.py` | 双语排版唯一构造：`bilingual_cues()`（一条两行）与 `bilingual_entries()`（每语种一条）。 |
 | `core/transcribe.py` | 字幕结构 / 格式、时间解析、FFmpeg 抽取、Anime Whisper 与启发式分句；VAD 在 `core/vad.py`（WhisperSeg 默认 / Silero 20s），句首静音拉回在 `core/timing_repair.py`。 |
 | `core/qwen_ctc.py` | Qwen3-ASR 模型推理、CTC 对齐头、日语断句动态规划、字幕劈词修复、编码特征复用。 |
-| `core/short_clip.py` | 核对台短选区「轻声兜底」：降阈值重试 → 整段送引擎（只服务人工框选 / 单句重转）。 |
+| `core/rescue/` | **音频急救**：立体声取音 → 4 条候选轨 → 逐轨 ASR，只出候选不写字幕；`pipeline` 独立分支。 |
 | `core/audio_cache.py` | 16k wav 解码缓存（`cache_key` / `ensure_wav` / `peaks` / `prune`），转写与核对台共用一次解码；`KIKUSUB_AUDIO_CACHE=0` 关闭。 |
 | `core/jobs.py` / `server/jobs.py` | 进程内单槽任务注册表与 `CancelToken`：同时只允许一个重任务，取消只能由发起会话发出；双引擎两 pass 顺序协同在 `server/jobs.py`，中间过 `core/memory.py` 的内存闸门，副稿补漏筛选取 `core/ensemble.py`。 |
 | `core/procutil.py` | 可取消、带超时的子进程执行器（Popen + 读线程 + terminate/kill）；ffmpeg/ffprobe 统一走这里。 |
@@ -144,7 +144,7 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
     再用 `--screenshot` + `KIKUSUB_DEV_EVAL` 静默断言实际页面（单击跳转、抖动单击不建选区、缩放、保存），
     或跑 `node tools/shots/verify_reshape_flow.mjs` / `verify_review_transport.mjs`；
     只看编译通过不算验证。**「手点一遍」不许成为打开窗口的理由**（§0.5）。
-11. **两个大文件只许变短**（`lib/store.svelte.ts` 3151 / `views/ReviewView.svelte` 1763 行）：
+11. **两个大文件只许变短**（预算：`lib/store.svelte.ts` 3160 / `views/ReviewView.svelte` 1776 行）：
     改它们前先把**这次要用到的**纯逻辑抽到 `lib/`（单独 commit，行为不变）再接线；
     守卫 `tests/test_big_file_budget.py`，抽完把预算下调。
 12. **新增引擎只改两处**：元信息进 `core/engines.py`（含 `family` / `file_tag` / `reviewable`），推理对象与分派进 `core/pipeline.py`；

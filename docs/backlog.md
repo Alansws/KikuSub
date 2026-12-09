@@ -31,7 +31,7 @@
 | --- | --- | --- | --- |
 | 1 | 布局语义块合并：`.actions` 6 份、`.empty` 6 份、`.sec-head` 3 份、`.sec` 3 份 | `desktop/test/style-baseline.json` | 每合并一处就把基线数字调小，最终到 1。**⏸ 暂缓（2026-11-13）：动正在跑的界面，需单独一轮 + 截图 PSNR + 手点** |
 | 2 | 主题色裸值 → 令牌：`ExportView.svelte:1029` `#8fa6ff`、`:1281` `#14161c`，以及 `themes.ts` 的 swatch 与 `app.css` 双写 | 审计 P2-3 | `style-drift.test.cjs` 增加"组件内不得出现 hex"规则并绿。**⏸ 暂缓（2026-11-13）：同上** |
-| 3 | 大文件：`store.svelte.ts` 3315 行、`ReviewView.svelte` 3877 行（`SettingsView.svelte` 149、`main.cjs` 1581） | engineering-practice §5 | **不做一次性大重构**（动正在跑的核对台，风险高）。改成"随功能抽"：`tests/test_big_file_budget.py` 冻结行数，只能变短——加功能前先把这次要用的纯逻辑抽到 `lib/`。`SettingsView` 已拆到 149 行、不再需要预算；`main.cjs` 暂不设预算，等它真被改到再说 |
+| 3 | 大文件预算：`store.svelte.ts`（3160 行）与 `ReviewView.svelte`（1776 行） | `tests/test_big_file_budget.py`、engineering-practice §5 | **不做一次性大重构**。改成“随功能抽”：预算只许下调；新增功能前先把本次要用的纯逻辑抽到 `lib/`。`SettingsView` 已拆分，不再列入预算；主进程暂不设预算 |
 | 4 | 机械化测试清理：81 个单断言用例抽检过，多数合理 | 审计 P2-… | 扫一遍删掉"删了没人疼"的用例 |
 | 5 | **中文术语表 / ITN 后处理**：FireRed 把 eSIM 写成 `E SIM`、`10月3号` 写成 `十月三号`；SenseVoice 把 eSIM 听成「一信」。这是词表问题，不是参数问题（[标定文档](archive/转录标定-中文-2026-11.md) §2） | 2026-11-14 中文引擎标定：剩余错误集中在专名与数字写法 | 用户可编辑的热词表（术语 → 规范写法）生效后，同一素材的 CER 再降 ≥1pt，且不影响未被映射的句子；与日语侧 P1-3 词表共用一套界面 |
 | 6 | **润色页分段与断句重排统一到同一套 `reshapePlan` 模型**（2026-11-15 顺查结论：**不是**同一类 bug，但同一机制） | 断句重排修复时的顺查 | 润色页**没有**「组件重建清空进度」问题：`resetAi()` 全仓库没有调用点，`ai.segments` / `ai.filled` / `ai.pasteText` 都在模块级 `$state`；`planAiSegments()` 每次 `cuesRevision` 变化都重算，但润色是 1:1 车道（`apply_polish()` 逐条保条数与时间轴），重算结果逐段相同，所以安全。**残留盲区**：在核对台做结构编辑（删 / 并 / 插）后回来，分段会变成另一套，`ai.filled` 的旧 key 变孤儿 →「已回填 x/y」静默归零；此时按旧段号粘回的稿子会被 422 拦下（条数校验），**不会**错位覆盖。要做的是：段身份换成原稿起条号 + 已开工不静默重切 + 失效横幅，与断句重排共用一个模块 |
