@@ -15,17 +15,26 @@
  *    `POST /api/cues/apply-range`，服务端复用 `merge_replace_range()` 一步写入、
  *    一步历史，`⌘Z` 可退。
  *
+ * 另有一个与「采纳」无关的旁路：**导出候选音频**（`exportCandidateAudio()`，
+ * 2026-12-10）。用户常把 A / B 两条拿到音频编辑器或外部模型里再听，而试听只在
+ * 应用里响一次。导出是复制已经生成好的候选 WAV（不重编码），所以导出听到的与
+ * 刚才试听的逐字节相同。
+ *
  * **不采纳 = 一个字都不写。** 换媒体 / 关候选条 / 取消任务都只清本地状态，
  * 绝不留下半截字幕。
  */
 import { api, rescueAudioUrl } from './api';
 import type { JobSnapshot } from './api';
 import { app, refreshCues, toast } from './store.svelte';
+import { lastClipDir, rememberClipDir, revealClip } from './audioClip.svelte';
 import {
   adoptPayload,
   canAdopt,
+  candidateSpan,
+  rescueExportName,
   rescueLead,
   rescueShortcut,
+  tokenFromUrl,
   type RescueCandidate,
   type RescuePayload,
   stepCandidate,
@@ -49,6 +58,8 @@ export const rescueBar = $state({
   payload: null as RescuePayload | null,
   /** 采纳中（按钮禁用，防连点写两次）。 */
   adopting: false,
+  /** 正在导出哪条候选（候选 id；空串 = 空闲）。 */
+  exporting: '',
 });
 
 /** 候选音频元素：懒创建、不挂 DOM（与 `lib/audition.svelte.ts` 同一手法）。 */
@@ -87,6 +98,8 @@ export function closeRescueBar() {
   rescueBar.active = -1;
   rescueBar.payload = null;
   rescueBar.adopting = false;
+  // 导出中的那一条随候选条一起消失：payload 都清了，转圈再也没有落点。
+  rescueBar.exporting = '';
   app.jobMeta = null;
 }
 
@@ -115,6 +128,7 @@ export function applyDevRescue(
   rescueBar.running = false;
   rescueBar.adopting = false;
   rescueBar.playing = '';
+  rescueBar.exporting = '';
 }
 
 /** 换媒体 / 断线时清空：候选是一次性试听素材，跨片没有意义。 */
@@ -235,6 +249,7 @@ export async function rescueRange(start: number, end: number): Promise<boolean> 
   rescueBar.open = false;
   rescueBar.active = -1;
   rescueBar.payload = null;
+  rescueBar.exporting = '';
   try {
     const job = await api.createRescueJob({
       media_id: app.media.id,
@@ -329,6 +344,98 @@ export async function adoptCandidate(index?: number): Promise<boolean> {
     return false;
   } finally {
     rescueBar.adopting = false;
+  }
+}
+
+/**
+ * 导出一条候选音频（`2026-12-10`，用户要求）。
+ *
+ * 与「采纳」完全解耦：导出**不改任何字幕**，所以它可以在采纳前后随时点、也可以
+ * 一次导好几条（A / B 拿去对比听是真实用法）。
+ *
+ * 三步与 `exportCueAudioClip()` 同一套约定：
+ *
+ * 1. 原生保存对话框拿位置（默认落在上次用过的目录，其次「音乐」）；
+ * 2. `POST /api/rescue/export` 把候选 WAV **复制**过去（不重编码，导出听到的
+ *    与刚才试听的逐字节相同）；
+ * 3. 一次性 toast 报文件名，并带「在访达中显示」。
+ *
+ * `slot` 让「当前稿」对照音频也走同一条路径（`-1` + `'__baseline__'`）：用户做
+ * A/B 判断时最需要的正是把「处理前 / 处理后」两份一起交出去。
+ *
+ * 用户取消对话框时什么都不发生（不发请求、不 toast）。
+ */
+export async function exportCandidateAudio(
+  index?: number,
+  slot = '',
+): Promise<boolean> {
+  const payload = rescueBar.payload;
+  const baseline = slot === '__baseline__';
+  const list = payload?.candidates ?? [];
+  const target = typeof index === 'number' ? index : rescueBar.active;
+  const candidate = baseline ? null : list[target];
+  const audioUrl = baseline ? (payload?.baseline?.audio_url ?? '') : (candidate?.audio_url ?? '');
+  const id = baseline ? '__baseline__' : (candidate?.id ?? '');
+  const name = baseline ? '当前稿' : (candidate?.id ?? '');
+  if (!baseline && !candidate) {
+    toast('先选一条候选，再导出它的音频', 'warn');
+    return false;
+  }
+  const token = tokenFromUrl(audioUrl);
+  if (!token) {
+    toast(
+      baseline
+        ? '这次急救没有对照音频，重新点一次「急救」再试'
+        : '这条候选没有可导出的音频，重新点一次「急救」再试',
+      'warn',
+    );
+    return false;
+  }
+  if (rescueBar.exporting) return false;
+  const bridge = typeof window !== 'undefined' ? window.kikusub : undefined;
+  if (!bridge?.pickSavePath) {
+    toast('当前环境不支持原生保存对话框（请用桌面版导出）', 'error');
+    return false;
+  }
+  rescueBar.exporting = id;
+  stopRescueAudio();
+  try {
+    // 默认文件名用候选**实际覆盖的**区间（与采纳同一条边界），而不是用户框选的
+    // 范围——多句选区时两者多半相同，但候选因夹边少覆盖半句时后者才是真话。
+    const span = baseline
+      ? null
+      : candidateSpan(candidate, payload?.range ?? null);
+    const suggested = rescueExportName(
+      baseline ? '原始' : `候选${name}`,
+      app.media?.name ?? '',
+      span?.start,
+      span?.end,
+    );
+    const dir = lastClipDir();
+    const picked = await bridge.pickSavePath(
+      dir ? `${dir}/${suggested}` : suggested,
+      [{ name: 'WAV 音频', extensions: ['wav'] }],
+      `导出急救${baseline ? '对照' : `候选 ${name}`}（无损 PCM WAV）`,
+    );
+    if (!picked) return false;
+    const res = await api.exportRescueAudio({
+      token,
+      path: picked,
+      media_name: app.media?.name ?? '',
+      label: baseline ? '原始' : `候选${name}`,
+    });
+    rememberClipDir(res.path);
+    toast(
+      `已导出${baseline ? '当前稿对照' : `候选 ${name}`} · ${res.filename} · 在访达中显示`,
+      'info',
+      { label: '在访达中显示', run: () => revealClip(res.path) },
+    );
+    return true;
+  } catch (err) {
+    toast(`导出候选音频失败：${(err as Error).message}`, 'error');
+    return false;
+  } finally {
+    rescueBar.exporting = '';
   }
 }
 

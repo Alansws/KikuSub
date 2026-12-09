@@ -157,6 +157,57 @@ export function rescueTitle(lead: string, count: number): string {
 }
 
 /**
+ * 候选音频地址 → 令牌（`/media/rescue/<16 位十六进制>.wav` 里取中间那段）。
+ *
+ * 抽出成纯函数是因为导出接口只认令牌、**不接受路径**：取不到令牌时必须在渲染层
+ * 就拦住（提示「这条候选没有可导出的音频」），而不是发一次注定 404 的请求。
+ * 令牌形态与 `core/rescue/store.py` 的 `TOKEN_RE` 是同一条（16 位十六进制），
+ * 这里放宽到允许大小写：服务端会先 `lower()` 再匹配。
+ */
+export function tokenFromUrl(url: string): string {
+  const match = /\/media\/rescue\/([0-9a-fA-F]{16})/.exec(String(url ?? ''));
+  return match ? match[1].toLowerCase() : '';
+}
+
+/**
+ * 导出对话框的默认文件名。
+ *
+ * 与后端 `core/audio_clip.rescue_filename()` **同口径**（渲染层只用来给原生
+ * 保存对话框填默认值；最终以服务端返回的落盘路径为准）：
+ * `{片名} - 候选A {起}-{止}.wav`。
+ *
+ * `start` / `end` 传候选实际覆盖的区间（`adoptPayload()` 已经算过同一套边界），
+ * 省略时退化成不带时间码的名字——对话框里仍然有可读的默认值，不会给出一个
+ * 空文件名让保存对话框落到系统默认位置。
+ */
+export function rescueExportName(
+  label: string,
+  mediaName = '',
+  start?: number,
+  end?: number,
+): string {
+  const tag = String(label ?? '')
+    .replace(/[/\\:*?"<>|\n\r\t]/g, '_')
+    .trim() || '候选';
+  const stem = String(mediaName ?? '')
+    .replace(/[/\\:*?"<>|\n\r\t]/g, '_')
+    .trim();
+  const span =
+    typeof start === 'number' && typeof end === 'number' && Number.isFinite(start) && Number.isFinite(end)
+      ? `${timeTag(start)}-${timeTag(end)} `
+      : '';
+  return `${stem ? `${stem} - ` : ''}${tag} ${span}`.trimEnd() + '.wav';
+}
+
+/** 文件名时间码，与 `core/audio_clip.time_tag()` 同口径（`00m03.480s`）。 */
+function timeTag(seconds: number): string {
+  const value = Math.max(0, Number(seconds) || 0);
+  const minutes = Math.floor(value / 60);
+  const rest = value - minutes * 60;
+  return `${String(minutes).padStart(2, '0')}m${rest.toFixed(3).padStart(6, '0')}s`;
+}
+
+/**
  * 采纳请求体：把整轨候选的全部字幕写进 `[start, end]`。
  *
  * 空文本条目必须过滤掉——服务端会 422 拒绝，而用户看到的是「点了没反应」。
@@ -185,8 +236,35 @@ export function adoptPayload(
   };
 }
 
-/** `↑` / `↓` 在候选列表里环形移动（停在首尾也不回绕到空）。 */
-export function stepCandidate(current: number, delta: number, count: number): number {
+/**
+ * 候选实际覆盖的起点 / 终点（**不看** `cues` 的文本，只看时间）。
+ *
+ * 与 `adoptPayload()` 的边界同源，但不要求文本非空：整轨没转出字时仍然有音频，
+ * 用户照样可能想把它导出来听「这条轨到底有没有声音」，所以导出用的边界不能
+ * 因为「没字」就退回用户框选的范围。
+ *
+ * 没有可用 cue 时退回 `fallback`（通常是 `payload.range`）。
+ */
+export function candidateSpan(
+  candidate: RescueCandidate | null | undefined,
+  fallback?: { start: number; end: number } | null,
+): { start: number; end: number } {
+  const spans = (candidate?.cues ?? [])
+    .map((cue) => ({ start: Number(cue.start), end: Number(cue.end) }))
+    .filter((cue) => Number.isFinite(cue.start) && Number.isFinite(cue.end) && cue.end > cue.start);
+  if (spans.length) {
+    return {
+      start: Math.min(...spans.map((cue) => cue.start)),
+      end: Math.max(...spans.map((cue) => cue.end)),
+    };
+  }
+  if (fallback && Number.isFinite(fallback.start) && Number.isFinite(fallback.end)) {
+    return { start: Number(fallback.start), end: Number(fallback.end) };
+  }
+  return { start: 0, end: 0 };
+}
+
+/** `↑` / `↓` 在候选列表里环形移动（停在首尾也不回绕到空）。 */export function stepCandidate(current: number, delta: number, count: number): number {
   if (count <= 0) return -1;
   const base = Number.isFinite(current) && current >= 0 ? Math.floor(current) : 0;
   const next = base + Math.sign(delta || 0);

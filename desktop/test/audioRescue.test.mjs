@@ -16,11 +16,14 @@ import {
   candidateLetter,
   candidateMoreLabel,
   candidatePreview,
+  candidateSpan,
   normalizeText,
   qualityHint,
+  rescueExportName,
   rescueLead,
   rescueTitle,
   stepCandidate,
+  tokenFromUrl,
 } from '../renderer/src/lib/audioRescue.ts';
 
 const cue = (start, end, text) => ({ start, end, text });
@@ -201,4 +204,50 @@ test('选区对不上任何字幕时退回「选区」，不编句号', () => {
 test('只碰到边缘（重叠为 0）不算命中', () => {
   // 1.4 是第 1 条的终点：闭区间接触不算重叠
   assert.equal(rescueLead(CUES, 1.4, 1.5), '选区');
+});
+
+// ---------------------------------------------------------------------------
+// 导出候选音频（2026-12-10）：令牌解析 + 默认文件名 + 区间
+// ---------------------------------------------------------------------------
+
+test('tokenFromUrl：从 /media/rescue/<token>.wav 取令牌', () => {
+  assert.equal(tokenFromUrl('/media/rescue/0123456789abcdef.wav'), '0123456789abcdef');
+  assert.equal(tokenFromUrl('/media/rescue/0123456789abcdef'), '0123456789abcdef');
+  // 大写也认（服务端会先 lower()）；带查询串不影响
+  assert.equal(tokenFromUrl('/media/rescue/ABCDEF0123456789.wav?token=t'), 'abcdef0123456789');
+});
+
+test('tokenFromUrl：形态不对时返回空串，绝不把路径当令牌', () => {
+  for (const bad of ['', null, undefined, '/media/rescue/../../etc/passwd', '/media/rescue/abc.wav', 'http://x/y.wav']) {
+    assert.equal(tokenFromUrl(bad), '', String(bad));
+  }
+});
+
+test('rescueExportName：带片名、标签与时间码，口径和后端一致', () => {
+  assert.equal(
+    rescueExportName('候选L', '测试用_言叶之庭.mkv', 3.48, 5.12),
+    '测试用_言叶之庭.mkv - 候选L 00m03.480s-00m05.120s.wav',
+  );
+  // 没有片名 / 区间时仍然给出可读名字，不给空文件名
+  assert.equal(rescueExportName('原始'), '原始.wav');
+  assert.equal(rescueExportName(''), '候选.wav');
+});
+
+test('rescueExportName：路径分隔符与控制字符被替换', () => {
+  const name = rescueExportName('候选/A', 'x:y', 0, 1);
+  assert.ok(!name.includes('/'));
+  assert.ok(name.startsWith('x_y - '), name);
+});
+
+test('candidateSpan：取候选实际覆盖的区间，不看文本是否为空', () => {
+  // 两条 cue 的文本都是空串（「整轨没转出字」），区间仍然要算出来：
+  // 用户照样可能想导出来听「这条轨到底有没有声音」。
+  const c = candidate('L', [cue(1.5, 2.9, ''), cue(3.0, 4.6, '')]);
+  assert.deepEqual(candidateSpan(c, { start: 1.5, end: 4.6 }), { start: 1.5, end: 4.6 });
+});
+
+test('candidateSpan：没有可用 cue 时退回 fallback', () => {
+  const empty = candidate('M', []);
+  assert.deepEqual(candidateSpan(empty, { start: 2, end: 5 }), { start: 2, end: 5 });
+  assert.deepEqual(candidateSpan(null, null), { start: 0, end: 0 });
 });

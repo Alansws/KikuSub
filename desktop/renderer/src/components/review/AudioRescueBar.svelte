@@ -30,6 +30,7 @@
     auditionBaseline,
     auditionCandidate,
     closeRescueBar,
+    exportCandidateAudio,
     rescueBar,
     rescueLeadLabel,
   } from '../../lib/audioRescue.svelte';
@@ -140,6 +141,30 @@
               >
                 <Icon name={rescueBar.playing === candidate.id ? 'pause' : 'play'} size={10} />
               </MacButton>
+              <!--
+                导出这条候选（2026-12-10）：把已经生成好的候选 WAV 原样复制到用户
+                选的位置。与「采纳」解耦——导出不改任何字幕，A / B 两条可以都导出来
+                拿去音频编辑器里对比。按钮在试听键右边、同一行，不额外占高度。
+              -->
+              <MacButton
+                variant="ghost"
+                size="sm"
+                icon
+                class="hud-btn rescue-export"
+                data-rescue-export={candidate.id}
+                onclick={() => void exportCandidateAudio(index)}
+                disabled={rescueBar.exporting !== '' || !candidate.audio_url}
+                title={candidate.audio_url
+                  ? `导出候选 ${candidate.id} 的音频（无损 WAV，用系统保存对话框选位置；不写字幕）`
+                  : '这条候选没有可导出的音频'}
+                ariaLabel={`导出候选 ${candidate.id} 的音频`}
+              >
+                {#if rescueBar.exporting === candidate.id}
+                  <span class="spin" aria-hidden="true"></span>
+                {:else}
+                  <Icon name="export" size={10} />
+                {/if}
+              </MacButton>
             </li>
           {/each}
         </ul>
@@ -171,6 +196,29 @@
             ariaLabel="试听当前稿"
           >
             <Icon name={rescueBar.playing === '__baseline__' ? 'pause' : 'play'} size={10} />
+          </MacButton>
+          <!--
+            「原样」对照也允许导出：用户做 A/B 判断时，最需要的是把「处理前」与
+            「处理后」一起交给音频编辑器或外部模型，而不是只能在应用里各听一遍。
+          -->
+          <MacButton
+            variant="ghost"
+            size="sm"
+            icon
+            class="hud-btn rescue-export"
+            data-rescue-export="base"
+            onclick={() => void exportCandidateAudio(-1, '__baseline__')}
+            disabled={rescueBar.exporting !== '' || !payload.baseline.audio_url}
+            title={payload.baseline.audio_url
+              ? '导出「原样」对照音频（无损 WAV，用系统保存对话框选位置；不写字幕）'
+              : '这次急救没有对照音频'}
+            ariaLabel="导出当前稿对照音频"
+          >
+            {#if rescueBar.exporting === '__baseline__'}
+              <span class="spin" aria-hidden="true"></span>
+            {:else}
+              <Icon name="export" size={10} />
+            {/if}
           </MacButton>
         </div>
 
@@ -371,6 +419,34 @@
   }
   .rescue-hud-anchor :global(.rescue-play.on) {
     color: #8fd6ff;
+  }
+
+  /* 导出键与试听键同尺寸、同位置规则（一行两个图标，靠 gap 分开）。 */
+  .rescue-hud-anchor :global(.rescue-export) {
+    flex: 0 0 auto;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    color: var(--hud-ink-2);
+    border-radius: var(--rad-pill);
+    opacity: 0.72;
+  }
+  /* 悬停 / 键盘聚焦才提亮：默认压暗一点，免得两个按钮抢走「试听」的视线。 */
+  .rescue-hud-anchor :global(.rescue-export:hover:not(:disabled)) {
+    background: rgba(255, 255, 255, 0.16);
+    color: var(--hud-ink);
+    opacity: 1;
+  }
+  .rescue-hud-anchor :global(.rescue-export:focus-visible) {
+    opacity: 1;
+  }
+  .rescue-hud-anchor :global(.rescue-export:disabled) {
+    opacity: 0.35;
+  }
+  /* 导出中的小转圈比采纳按钮的更小：22px 的按钮里塞 9px 就够。 */
+  .rescue-hud-anchor :global(.rescue-export .spin) {
+    width: 9px;
+    height: 9px;
   }
 
   .rescue-foot {

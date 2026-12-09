@@ -1835,6 +1835,31 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
+  /**
+   * 导出一条「音频急救」候选（复制候选 WAV，不重编码）。
+   *
+   * 与 `exportAudioClip` 分开：那条是「按字幕区间现抽一段」，这条是「把已经
+   * 生成好、刚才试听过的那个文件原样交出」。`path` 同样来自原生保存对话框。
+   */
+  exportRescueAudio: (body: {
+    token: string;
+    path?: string;
+    target_dir?: string;
+    filename?: string;
+    media_name?: string;
+    label?: string;
+    overwrite?: boolean;
+  }) =>
+    req<{
+      path: string;
+      filename: string;
+      size: number;
+      token: string;
+    }>('/api/rescue/export', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
   /** 双语「全部替换」：原文 + 译文一次提交，只压一步历史。 */
   replaceAll: (body: {
     label?: string;
