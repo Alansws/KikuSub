@@ -75,7 +75,7 @@ status: Phase 5 与四套双模高质感色板重构已完成（已通过全部�
 
 ### 2.1 目标与设计落点
 落实 `DESIGN.md` §5 骨架 C（`settings`）与骨架 A 视觉反转（`export`），作为全站视觉质感与组件复用的“样板间”先行验收。
-- **设置页**：改为 macOS System Settings 居中 `640px` 分组流；删除页内左侧二级导航栏与顶栏重复副标题，顶部改为凹槽 `SegmentedControl` 四页签；全面使用 `InsetGroup` / `InsetRow`；长段灰色说明移入 `InfoTooltip`；修复 `HardwareMetrics.svelte` 中 ffmpeg 路径溢出并增加点击复制。
+- **设置页**：改为 macOS System Settings 居中 `640px` 分组流；删除页内左侧二级导航栏与顶栏重复副标题，顶部改为凹槽 `SegmentedControl`（2026-12-09 起五项：引擎 / 外观 / Agent 与 AI / 环境与诊断 / 个人词库）；全面使用 `InsetGroup` / `InsetRow`；长段灰色说明移入 `InfoTooltip`；修复 `HardwareMetrics.svelte` 中 ffmpeg 路径溢出并增加点击复制。
 - **导出页**：左侧 `55%–60%` 暗色成片预览主舞台（整帧/字体特写实时预览 + 顶部导出范围 `ClipScopePicker` 胶囊 + 底部极简预览文字与体积/耗时估算）；右侧 `340px–360px` Inspector，顶部 `SegmentedControl` 分 `[ 字幕文件 | 导出成片 | 字幕样式 ]` 三栏；**彻底移除底部网页风 `.export-dock` sticky bar**，导出主按钮收敛进右侧 Inspector 底部操作区。
 
 ### 2.2 涉及文件清单

@@ -59,7 +59,7 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
 
 | 路径 | 职责 |
 | --- | --- |
-| `desktop/` | **桌面端（主入口）**。`main/` 是 Electron 主进程：窗口/菜单/单实例、sidecar 生命周期、首启向导、退出清理、AI 密钥（`aikey.cjs`）、技能安装（`skill.cjs`）；`files.cjs` 可被 `node --test` 覆盖。`renderer/src/` 是 Svelte 5 渲染层：`views/` 11 个页面，`lib/store.svelte.ts` 工作区、`lib/aiWorkspace.svelte.ts` 提案/双源、`lib/api.ts` 客户端。 |
+| `desktop/` | **桌面端（主入口）**。`main/` 是 Electron 主进程：窗口/菜单/单实例、sidecar 生命周期、退出清理、AI 密钥（`aikey.cjs`）、技能安装（`skill.cjs`）；`files.cjs` 可被 `node --test` 覆盖。`renderer/src/` 是 Svelte 5 渲染层：`views/` 11 页、`lib/store.svelte.ts`、`lib/aiWorkspace.svelte.ts`、`lib/api.ts`。 |
 | `desktop/resources/skill/` | 随包 Agent 技能，构建时复制进 app，设置页「一键配置」装到 `~/.agents/skills/`。 |
 | `desktop/main/windowmode.cjs` | **窗口可见性判定（纯函数）**：截图 / `KIKUSUB_NO_WINDOW` / 开发模式默认拒绝 / 显式允许 / 打包版；单测在 `desktop/test/window-mode.test.cjs`。 |
 | `core/` | **算法内核包**（无 UI 依赖）。`paths.py` 是运行期路径中枢；`python -m core.smoke` 与 `tests/test_core_boundary.py` 看守边界。**禁止在 `core/` 内 import gradio / fastapi。** |
@@ -78,7 +78,7 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
 | `core/qwen_ctc.py` | Qwen3-ASR 模型推理、CTC 对齐头、日语断句动态规划、字幕劈词修复、编码特征复用。 |
 | `core/rescue/` | **音频急救**：立体声取音 → 4 条候选轨 → 逐轨 ASR，只出候选不写字幕；`pipeline` 独立分支。 |
 | `core/audio_cache.py` | 16k wav 解码缓存（`cache_key` / `ensure_wav` / `peaks` / `prune`），转写与核对台共用一次解码；`KIKUSUB_AUDIO_CACHE=0` 关闭。 |
-| `core/jobs.py` / `server/jobs.py` | 进程内单槽任务注册表与 `CancelToken`：同时只允许一个重任务，取消只能由发起会话发出；双引擎两 pass 顺序协同在 `server/jobs.py`，中间过 `core/memory.py` 的内存闸门，副稿补漏筛选取 `core/ensemble.py`。 |
+| `core/jobs.py` / `server/jobs.py` | 单槽任务注册表与 `CancelToken`：同时只允许一个重任务，取消归发起会话；双引擎两 pass 协同、`core/memory.py` 内存闸门、`core/ensemble.py` 副稿补漏。 |
 | `core/procutil.py` | 可取消、带超时的子进程执行器（Popen + 读线程 + terminate/kill）；ffmpeg/ffprobe 统一走这里。 |
 | `core/logging_setup.py` | 日志落盘（`outputs/logs/kikusub.log`，5MB × 3 轮转）、14 天 / 64MB 保留清理、后台 excepthook。 |
 | `tests/` | pytest 回归；重依赖用例在轻量 CI 中自动 skip。 |
@@ -97,6 +97,7 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
 | `core/settings.py` | 应用级设置（引擎、AI base_url / model / 分块；判定覆盖 / 档位 / 自动判定），原子写 `settings.json`（`KIKUSUB_SETTINGS_PATH` 可覆盖）。**AI Key 不在其中**。 |
 | `server/routes_settings.py` | 设置 / 引擎 / 诊断接口：`/api/settings`、`/api/engines/*`、`/api/log`、`/api/diagnostics*`。 |
 | `core/prompts.py` | 提示词模板库：五分类、`{{SRT_A}}` 占位符、原子读写。 |
+| `core/lexicon.py` | **跨片个人词库**（≠ `glossary.py`）：卡片 / `search` / `match` / 提示词块 / 0600 落盘。契约 §3.4.32。 |
 | `server/routes_prompts.py` | 提示词模板接口：`/api/prompts`（增删改 / 恢复内置）。 |
 | `core/video_export.py` | 成片导出：旋转/HDR 探测、画幅/填充、HDR→709、HEVC、三档 CPU 控核与 `clip_range` 归零。 |
 | `core/clip_range.py` | 片段范围纯函数（`clip_window` / `select_cues_in_range` / `shift_*` / `clip_tag`），润色 / 翻译 / 导出共用。 |

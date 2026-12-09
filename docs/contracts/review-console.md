@@ -1873,3 +1873,75 @@
   §7.2 的 11 / 16 命中数、标记与断点存活、⌘Z 全退）、`tests/test_kikusub_cli.py`
   （含一条真 TestClient 桥的端到端）、`tools/shots/verify_filler_clean.mjs`
   （22 条静默断言 + `KIKUSUB_FILLER_THEME=dark` / `KIKUSUB_FILLER_FINAL=multiword` 两版取证）。
+
+#### 3.4.32 个人词库：跨片知识、按需注入、三个入口（2026-12-09）
+
+> 触发：用户精校日语成人影片时，「下次听到类似的声音，我确实能回去找」——需要一份
+> **跨片**积累的听写纠错与语块库。它与本片专名词表是两个东西。执行方案：
+> `docs/个人词库与句首语气词清理-执行方案-2026-12.md` §2。
+
+- **两个词表不许合并**：`core/glossary.py` 是「本片专名必须严格统一」（按媒体指纹隔离、
+  上限 200、是**法条**）；`core/lexicon.py` 是「我的语言知识」（跨片、长期、可搜、含例句、
+  是**提示**）。提示词里两个块也分开命名（「【专名词表（必须严格统一）」vs
+  「【个人词库（本片命中，仅供参考）」），混在一起模型会把提示当法条执行。
+- **`search` 与 `match` 是两个口径，不许合成一套实现**：`search` 给人翻找（`term` /
+  `reading` / `romaji` / `wrong_forms` / `meaning` / `preferred_zh` / `examples[].jp`
+  多字段子串、长尾）；`match` 只认 `term` 与 `wrong_forms`（宁缺勿滥——注入错一条就是
+  污染），并有三条硬规则：折叠假名并去空白后 **< 2 的词条不参与**、**纯 ASCII 错写要
+  左右非字母边界**（`kingking` 不许命中 `askingking` 中段）、**Top 30 截断排序写死**
+  （wrong_forms > term → 命中长度降序 → 频次降序 → hits 降序 → term 字典序）。
+- **`hits` 只在内存累加**：模块级 `_HIT_DELTAS`，随**下一次真实写盘**合并进卡片
+  （`_write_payload` 里 `pop` + `clear`）。每命中一次就写盘会让打字卡顿——一次
+  `$derived` 重算可能几十次命中。**禁止**改成「重读文件再覆盖」：那会把内存里累加的
+  计数冲掉。
+- **`lexicon.json` 一个文件两个区段**（`cards` + `fillers`），落盘 0600（`chmod_private`，
+  与 `server/runtime_file.py` 同口径）、不进仓库。所有「读 → 改 → 写」整段持
+  `threading.RLock`——两个区段耦合在同一文件里，只锁写会让 A 线程读到的旧 `fillers`
+  覆盖 B 线程刚写进去的 `cards`。
+- **读出口只有磁盘**：`GET /api/lexicon/export` 的响应只有「写到哪、几条、多少字节」，
+  **正文一个字段都不回**（对齐 `glossary list --out` 的隔离口径）；`kikusub lexicon
+  export` 同样必须给 `--out`。sensitive 模式下 `search` / `match` / `export` 只回条数与
+  id 摘要，`add` 的明文参数被拒、只许 `--file`。
+- **`match` 的 sensitive 追加一条**：除了 `format_prompt_block(sensitive=True)` 只输出
+  「错写 → 正确写法」，`/api/lexicon/match` 的响应还要去掉 `preferred_zh` 并记
+  `lexicon_inject blocked_fields=semantic`。理由：错写对照是纯听写信息，语义信息才是
+  「内容」；后者发到云端等于把台词内容漏出去。
+- **注入默认关，且只有两档**：`lexicon_inject: "off" | "polish"`（默认 `off`）。`polish`
+  只在**锁轴润色 / 重排润色**注入，**翻译恒不注入**（D-3：翻译最怕串题材）。要做 `all`
+  必须同时改 `core/ai_translate.py` 并补单测——独立改动，不要顺手加。
+- **只注入本批次命中的那几条**：`_lexicon_block()` 先 `match_cards()`（上限 30 条），
+  没命中返回空串。手动提示词按**当前处理范围**切片再匹配，自动任务用本次要处理的
+  `texts`——「文件里有一万条」与「这批字幕命中三条」是两件事。
+- **词库块附在 JSON 载荷之后，不塞进 JSON 键**：`core/ai_polish.py` 的
+  `LEXICON_HEADER` 是拼块与切块共用的唯一判据。放进 `glossary` 键会让模型把提示当法条；
+  新开一个 JSON 键又会被当成「要按这里改写」的 schema 字段。
+- **罗马音补假名只有后端一份**：`core/romaji_kana.to_kana()` 在 `Card` 归一化时补齐，
+  CLI 与前端都**不维护第二份映射表**（`gingin → ぎんぎん`、`guchuguchu → ぐちゅぐちゅ`）。
+- **三个入口，都在不收行数预算的文件里**：收录是 `ModalSheet` 640（`LexiconCaptureSheet`，
+  JP 例句锁定、ZH 可改、「保存并继续收录」保留例句清空其余字段）；速查是
+  `PopoverControl` 挂 body（`LexiconLookupPopover`，`⌘⇧Y` = `review.lexicon`，
+  **不切页不动当前句**）；管理是设置页第 5 页签（`LexiconTab`：注入开关 / 导入 / 列表 /
+  导出）。右键「收入个人词库」**不带尾部省略号**（`test_ui_label_hygiene.py`）。
+- **选区快照要提前记**：收录面板预填「词条」用 `lib/lexicon.svelte.ts` 里 5 分钟有效的
+  `{text, at}`，由 `CuePane` 的 `onmouseup` / `onkeyup` 写入。**不能**在打开面板时才读
+  `document.activeElement.selectionStart`——那一刻焦点已经跑到按钮 / 菜单项上，读到的
+  永远是空。
+- **浮层锚点必须非零尺寸、但自己不能 `position: fixed`**：`PopoverControl` 用
+  `.ui-pop-wrap` 的 `getBoundingClientRect()` 定位，rect 是 0×0 时会被判定成「触发器已
+  卸载」并立刻关掉面板。真正的位置由 `App.svelte` 根上一个 fixed 的 1×1 包裹层给
+  （实测踩过：锚点自己 fixed 时包裹层仍然是 0×0）。
+- **设置页第 5 页签的宽度是靠量出来的，不是估的**：DOM 实测 720 / 680 / 640 / 600px
+  四档下 5 个页签都没有溢出（`scrollWidth == clientWidth`、高度恒 26px 不折行）。
+  这是「前两项标签缩成『引擎』『外观』」的结果；`hint` 保留完整说法，站内 6 处
+  「设置 → 引擎与模型」的指路语**不改**（那是「去哪找」，说长一点更好懂）。
+  `FloatingPreferencesWindow` 的 `minW` 540 → 600，`.set-nav` 加 `overflow-x: auto`
+  作为更窄场景的兜底（只加这一层，不动 `SegmentedControl` 的通用行为）。
+- **不改 `store.svelte.ts` 与 `ReviewView.svelte`**（红线 11，预算仍 3118 / 1771）：
+  新状态全在 `lib/lexicon.svelte.ts`，选区记录只给 `CuePane` 加了两个事件绑定。
+- **回归**：`tests/test_lexicon.py`（38 条：schema / 0600 / hits 内存累加 / search 四条
+  路径 / match 三规则 / 提示词块）, `tests/test_server_lexicon.py`（32 条，含导出零正文
+  回显与 0600、sensitive 两条路径）, `tests/test_ai_polish.py`（词库块在 JSON 之外、
+  与 glossary 分开、每块都带）、`tests/test_server_ai.py`（默认 off、范围过滤、翻译不
+  注入、sensitive 字段过滤、自动任务三种开关状态）、`tests/test_kikusub_cli.py`
+  （12 条，含真 TestClient 桥）, `tools/shots/verify_lexicon.mjs`（36 条静默断言）,
+  `tools/shots/capture_lexicon_ui.mjs`（Light / Dark 各四张取证图）。
