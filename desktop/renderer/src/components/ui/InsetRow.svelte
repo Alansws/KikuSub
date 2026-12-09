@@ -10,6 +10,7 @@
     compact = false,
     align = 'center',
     clickable = false,
+    nowrap = false,
     onclick = undefined,
     leading = undefined,
     children,
@@ -21,6 +22,16 @@
     compact?: boolean;
     align?: 'center' | 'start';
     clickable?: boolean;
+    /**
+     * 强制单行（2026-12 前端优化 · A4）。
+     *
+     * **默认 false**：全局保持 `flex-wrap: wrap` 兜底 —— 宁可折行也不裁切。
+     * `InsetRow` 全站有 73 处使用，设置窗最窄 600px，一刀切成 nowrap 会让
+     * 某些行**向右裁切溢出**。
+     *
+     * 只给「文案已经收窄、确认能单行」的行开 —— 目前只有导出页那几行。
+     */
+    nowrap?: boolean;
     onclick?: (e: MouseEvent) => void;
     leading?: Snippet;
     children?: Snippet;
@@ -32,6 +43,7 @@
     type="button"
     class="ui-row ui-row-btn ui-row-{align}"
     class:ui-row-compact={compact}
+    class:ui-row-nowrap={nowrap}
     {onclick}
   >
     <div class="ui-row-left">
@@ -50,7 +62,7 @@
     </div>
   </button>
 {:else}
-  <div class="ui-row ui-row-{align}" class:ui-row-compact={compact}>
+  <div class="ui-row ui-row-{align}" class:ui-row-compact={compact} class:ui-row-nowrap={nowrap}>
     <div class="ui-row-left">
       {#if leading}
         <div class="ui-row-leading">{@render leading()}</div>
@@ -162,5 +174,24 @@
     flex: 1 1 auto;
     min-width: 0;
     max-width: 100%;
+  }
+
+  /**
+   * 单行模式（A4）：只给「文案已收窄、确认能单行」的行开。
+   *
+   * 全局默认仍是 `flex-wrap: wrap` 兜底 —— 宁可折行也不向右裁切。
+   */
+  .ui-row-nowrap .ui-row-left,
+  .ui-row-nowrap .ui-row-right {
+    flex-wrap: nowrap;
+  }
+  .ui-row-nowrap .ui-row-left {
+    flex: 0 1 auto;
+  }
+  .ui-row-nowrap .ui-row-right {
+    flex: 0 0 auto;
+  }
+  .ui-row-nowrap .ui-row-label {
+    white-space: nowrap;
   }
 </style>

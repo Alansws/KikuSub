@@ -32,12 +32,20 @@
     label = '处理范围',
     showCounts = true,
     disabled = false,
+    onDark = false,
   }: {
     /** 紧凑版：润色 / 翻译页顶栏用（单行、无大边框）。 */
     compact?: boolean;
     label?: string;
     showCounts?: boolean;
     disabled?: boolean;
+    /**
+     * 放在**暗色舞台**上时开（2026-12 · P4-2：导出页把它搬进了监看卡的卡片头）。
+     *
+     * 卡片头是深色底，而本组件默认用 `--text-3` / `--ink-3`（浅色主题下是深灰），
+     * 深底浅色主题下会**看不见**。开了这个开关改用 HUD 墨色。
+     */
+    onDark?: boolean;
   } = $props();
 
   const duration = $derived(app.media?.duration || 0);
@@ -120,7 +128,7 @@
   }
 </script>
 
-<div class="clip-scope" class:compact class:on={scope.end > 0} aria-label={label || '处理范围'}>
+<div class="clip-scope" class:compact class:on={scope.end > 0} class:on-dark={onDark} aria-label={label || '处理范围'}>
   {#if label}
     <span class="clip-label">{label}</span>
   {/if}
@@ -197,17 +205,27 @@
   }
   .clip-scope.compact {
     gap: 6px;
+    /* 紧凑版是**一行**（导出页卡片头 / 润色页顶栏都是单行布局）：
+       窄窗时不要把「标签 + 下拉 + 计数」折成三行。 */
+    flex-wrap: nowrap;
   }
   .clip-label {
     font-size: 12px;
     color: var(--text-3);
     white-space: nowrap;
+    /* 空间不够时**标签先让位**：下拉框（当前值）比标签重要，不能被裁掉。 */
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .clip-select-wrap {
     position: relative;
     display: inline-flex;
     align-items: center;
     min-width: 0;
+    /* 下拉框不缩：它是当前值，必须完整可读。 */
+    flex: 0 0 auto;
   }
   .clip-select-wrap > :global(svg) {
     position: absolute;
@@ -277,6 +295,10 @@
     color: var(--text-3);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .clip-count b {
     color: var(--text);
@@ -288,5 +310,27 @@
     font-size: 11.5px;
     color: var(--danger);
     white-space: nowrap;
+  }
+
+  /**
+   * 暗底变体（`onDark`）：卡片头是深色舞台，浅色主题下的深灰标签看不见。
+   *
+   * 只改**墨色**，不改控件皮肤（下拉框仍是浅底，这正是它该有的样子 ——
+   * 一个浅色输入控件放在深底上是可读的）。
+   */
+  .clip-scope.on-dark .clip-label {
+    color: var(--hud-ink-2);
+  }
+  .clip-scope.on-dark .clip-count {
+    color: var(--hud-ink-2);
+  }
+  .clip-scope.on-dark .clip-count b {
+    color: var(--hud-ink);
+  }
+  .clip-scope.on-dark .clip-warn {
+    color: var(--danger);
+  }
+  .clip-scope.on-dark .clip-select-wrap > :global(svg) {
+    color: var(--ink-3);
   }
 </style>

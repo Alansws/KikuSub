@@ -16,6 +16,8 @@
     InsetRow,
     MacButton,
     SegmentedControl,
+    SelectControl,
+    ToggleSwitch,
     type SegmentOption,
   } from '../components/ui';
   import type {
@@ -214,6 +216,29 @@
       { key: 'max', label: '性能拉满', hint: '全核冲刺，最快出片' },
     ],
   );
+
+  /**
+   * 行内**短标签**（2026-12 前端优化 · P4-5 ②③④）。
+   *
+   * 完整说明留在 tooltip 里 —— 右栏只有 348px，长文案会把这一行挤成两行
+   * （锯齿）。这里只把「同一个意思」压缩成 2–4 个字。
+   *
+   * 注意：这是**显示层**的压缩，不改服务端返回的 `label`（A5：选项表的 fallback
+   * 保留兜底，去重是另记的后端任务）。
+   */
+  const SHORT_LABELS: Record<string, string> = {
+    auto: '自动',
+    bt709: 'Rec.709',
+    keep: '保持原色彩',
+    quiet: '低',
+    balanced: '平衡',
+    max: '高',
+  };
+
+  /** 取短标签；服务端没给这个 key 时回落到原 label。 */
+  function shortLabel(key: string, fallback: string): string {
+    return SHORT_LABELS[key] ?? fallback;
+  }
 
   const activePresetHint = $derived(presetCards.find((p) => p.key === exporter.preset)?.hint ?? '');
   const activePerfHint = $derived(perfList.find((p) => p.key === exporter.performance)?.hint ?? '');
@@ -454,14 +479,11 @@
       return `${subFormat} · ${trk} · ${cnt}`;
     }
     if (!app.media) return '字幕文件可随时导出 · 成片需先导入媒体';
-    const modeLabel = modesList.find((m) => m.key === exporter.mode)?.label ?? '导出成片';
-    const trackLabel =
-      exporter.track === 'both' ? '双语' : exporter.track === 'target' ? '译文' : '原文';
-    const spec =
-      exporter.mode === 'copy'
-        ? '无损封装'
-        : `${planSpec.resolution || exporter.resolution} · ${presetCards.find((p) => p.key === exporter.preset)?.label ?? exporter.preset}`;
-    return `${modeLabel} · ${trackLabel} · ${spec}${plan ? ` · ≈ ${estimated}` : ''}`;
+    // P4-4：摘要**只留核心预估**。原来这里是
+    // `烧录硬字幕 · 原文 · 640×360 · 平台推荐 · ≈ 740 KB · 7s` ——
+    // 分辨率 / 平台推荐 / 体积耗时三样都已经在别处说了（左下规格卡），
+    // 这里是第四份。压缩成 `预计 740 KB · 约 7 秒`。
+    return planSpec.estimated ? `预计 ${planSpec.estimated}` : '正在估算输出…';
   });
 
   const stylePresets = $derived(exporter.styles?.presets ?? []);
@@ -668,29 +690,25 @@
 </script>
 
 <div class="export-view">
-  <!-- 左侧主舞台：互动视频监看 + 波形入/出点裁切台 -->
-  <section class="export-stage">
-    <div class="stage-bar range-row">
-      <div class="range-left">
-        <ClipScopePicker compact label="导出范围" showCounts={false} disabled={exporter.running} />
-        <span class="cue-count">
-          {scoped ? `${scopeSpan.count} / ${app.cues.length} 条` : `${app.cues.length} 条`}
-        </span>
-        <InfoTooltip text={rangeHintText} placement="bottom" label="导出范围说明" />
-      </div>
-      <div class="stage-nav">
-        {#if sourceSummary}
-          <span class="source-pill mono" class:hdr={app.media?.is_hdr} title="原片真实显示规格（已按旋转矩阵转正）">
-            {sourceSummary}
-          </span>
-        {/if}
-        <MacButton variant="ghost" size="sm" onclick={() => setView('review')}>
-          <Icon name="listcheck" size={12} />回到核对台
-        </MacButton>
-      </div>
-    </div>
+  <!--
+    左侧主舞台：互动视频监看 + 波形入/出点裁切台。
 
-    <ExportMonitor
+    2026-12 前端优化 · P4-2：**原来那条独立的子工具栏整条删掉**
+    （导出范围 / 源片规格胶囊 / 回到核对台），因为它和预览卡的卡片头信息重叠。
+    现在：
+      - 「导出范围」并进预览卡卡片头左上角（与「成片监看」同一行）；
+      - 「回到核对台」并进卡片头右上角（与交互模式分段同一行）；
+      - 源片规格胶囊也删了 —— 规格在全站只留在顶栏片名的悬停气泡（G1/G2）。
+    预览画面因此再大一圈。
+  -->
+  <section class="export-stage">
+    <!--
+      P4-9：舞台合并成一个滚动上下文 —— 监视器 + 规格卡在 `.stage-scroll` 里滚，
+      裁切台固定在舞台底部（`flex: 0 0 auto`）。原来舞台与裁切台各滚一次，
+      窗口一矮就两条滚动条。
+    -->
+    <div class="stage-scroll">
+      <ExportMonitor
       {videoSrc}
       hasMedia={Boolean(app.media)}
       mediaWidth={app.media?.video_width || 1280}
@@ -708,7 +726,6 @@
       previewText={exporter.previewText}
       previewMeta={previewMetaText}
       {liveCaptionLines}
-      specText={plan ? `${planSpec.resolution} · ${planSpec.estimated}` : ''}
       {safeGuide}
       {playing}
       currentTime={playTime}
@@ -733,22 +750,26 @@
       onimport={() => setView('import')}
       ontimeupdate={(t) => (playTime = t)}
       onplaystate={(p) => (playing = p)}
-    />
-
-    {#if app.media}
-      <ExportTrimTimeline
-        mediaId={app.media.id}
-        {duration}
-        cues={app.cues}
-        chapters={chapters.marks}
-        {playTime}
-        clip={exporter.clip}
-        disabled={exporter.running}
-        onseek={seekTo}
-        onscrub={scrubTo}
-        oncommitclip={(scope: ClipScope) => setExportClip(scope)}
-      />
-    {/if}
+    >
+      {#snippet headExtra()}
+        <!--
+          P4-8：命中条数改用 `ClipScopePicker` **自带的**计数（`showCounts`），
+          删掉页面手写的那份 `.cue-count` —— 同一个数算两遍、且格式不一致。
+        -->
+        <ClipScopePicker
+          compact
+          label="导出范围"
+          showCounts
+          onDark
+          disabled={exporter.running}
+        />
+      {/snippet}
+      {#snippet headRight()}
+        <MacButton variant="ghost" size="sm" onclick={() => setView('review')}>
+          <Icon name="listcheck" size={12} />回到核对台
+        </MacButton>
+      {/snippet}
+    </ExportMonitor>
 
     <div class="stage-foot">
       {#if exporter.stylePreviewError}
@@ -756,6 +777,13 @@
       {/if}
 
       {#if plan}
+        <!--
+          P4-3 + §7 #2：规格**只在这一处**。
+            - 「成片监看」卡片头那行 `640×360 · 740 KB · 7s` 已删；
+            - 「裁切范围」这一行也删 —— 裁切台头部与走带时钟已经各说了一次，
+              这里是第三份（同一件事说三遍）。
+          下面两行读的都是 G1 的同一个 `planSpec` 对象。
+        -->
         <div class="spec-well metrics">
           <div class="spec-item">
             <span class="spec-k">输出规格</span>
@@ -765,15 +793,6 @@
             <span class="spec-k">预计体积与耗时</span>
             <b class="spec-v mono">{estimated}</b>
           </div>
-          {#if scoped}
-            <div class="spec-item">
-              <span class="spec-k">裁切范围</span>
-              <b class="spec-v mono">
-                {formatDuration(Math.max(0, exporter.clip.end - exporter.clip.start))} ·
-                {tcShort(exporter.clip.start)} → {tcShort(exporter.clip.end)}
-              </b>
-            </div>
-          {/if}
         </div>
         {#if plan.container === 'mkv' || plan.warnings.length}
           <div class="plan-warns">
@@ -843,6 +862,27 @@
         </div>
       {/if}
     </div>
+    </div>
+
+    <!--
+      P4-9 + A4 硬约束：裁切台**固定在舞台底部**（`flex: 0 0 auto` + 不缩），
+      监视器吃掉剩余高度。规格卡同理有 `flex-shrink: 0` 保底 ——
+      在最小窗 1080×680 下绝不被视频区压扁或挤出视口。
+    -->
+    {#if app.media}
+      <ExportTrimTimeline
+        mediaId={app.media.id}
+        {duration}
+        cues={app.cues}
+        chapters={chapters.marks}
+        {playTime}
+        clip={exporter.clip}
+        disabled={exporter.running}
+        onseek={seekTo}
+        onscrub={scrubTo}
+        oncommitclip={(scope: ClipScope) => setExportClip(scope)}
+      />
+    {/if}
   </section>
 
   <!-- 右侧固定宽度 macOS Inspector -->
@@ -869,7 +909,10 @@
       {/if}
 
       {#if inspectorTab === 'video'}
-        <InsetGroup title="封装与字幕">
+        <InsetGroup
+          title="封装与字幕"
+          description="章节标记按起点排序写入容器，IINA 等播放器可直接跳转（可在核对台右侧「章节」页签添加）。"
+        >
           <InsetRow label="形式" info={modeInfoText}>
             <SegmentedControl
               size="sm"
@@ -900,71 +943,73 @@
           </InsetRow>
 
           {#if exporter.track !== 'source'}
-            <InsetRow label="译文语种">
-              <span class="insp-select-wrap">
-                <select
-                  class="insp-select"
-                  value={exporter.lang}
-                  onchange={(e) => setExportLang(e.currentTarget.value)}
-                  title="选择译文语种"
-                >
-                  {#each translationLangs as lang (lang)}
-                    <option value={lang}>{lang}</option>
-                  {/each}
-                </select>
-                <span class="insp-select-chev"><Icon name="chevron-down" size={10} /></span>
-              </span>
+            <InsetRow label="译文语种" nowrap>
+              <!-- N2：统一外壳的原生 select；保留 `.insp-select` 作兼容钩子。 -->
+              <SelectControl
+                selectClass="insp-select"
+                value={exporter.lang}
+                onchange={(e) => setExportLang((e.currentTarget as HTMLSelectElement).value)}
+                ariaLabel="译文语种"
+                title="选择译文语种"
+              >
+                {#each translationLangs as lang (lang)}
+                  <option value={lang}>{lang}</option>
+                {/each}
+              </SelectControl>
             </InsetRow>
           {/if}
 
           <InsetRow
             label="章节标记"
             sublabel={chapterCount() ? `${chapterCount()} 个` : '暂无'}
-            info="按起点排序写入容器；IINA 等播放器可直接跳转。可在核对台右侧「章节」页签添加。"
           >
-            <label class="chk">
-              <input
-                type="checkbox"
-                checked={exporter.writeChapters && chapterCount() > 0}
-                disabled={!chapterCount() || exporter.running}
-                onchange={(e) => setExportChapters(e.currentTarget.checked)}
-              />
-              <span class="chk-text">写入章节标记</span>
-            </label>
+            <!--
+              P4-6：换 `ui/ToggleSwitch`，**右边只留开关**。
+              原来左边写「章节标记」、右边又写「☑ 写入章节标记」—— 同一句话说两遍。
+            -->
+            <ToggleSwitch
+              size="sm"
+              checked={exporter.writeChapters && chapterCount() > 0}
+              disabled={!chapterCount() || exporter.running}
+              ariaLabel="写入章节标记"
+              title="按起点排序写入容器；IINA 等播放器可直接跳转"
+              onclick={() => setExportChapters(!exporter.writeChapters)}
+            />
           </InsetRow>
 
           <InsetRow label="随片字幕">
-            <label class="chk">
-              <input
-                type="checkbox"
-                checked={exporter.exportSrt}
-                onchange={(e) => setExportSrt(e.currentTarget.checked)}
-              />
-              <span class="chk-text">同时导出 SRT</span>
-            </label>
+            <ToggleSwitch
+              size="sm"
+              checked={exporter.exportSrt}
+              ariaLabel="同时导出 SRT"
+              title="除成片外，另存一份与当前时间轴一致的 SRT 字幕文件"
+              onclick={() => setExportSrt(!exporter.exportSrt)}
+            />
           </InsetRow>
         </InsetGroup>
 
-        <InsetGroup title="画幅与画质">
+        <!--
+          P4-7：原来右栏 12 行每行一个 ⓘ 圆圈问号，一屏一片问号。
+          现在改成**段落级说明**（`InsetGroup.description`），行内只保留真需要
+          单条解释的 1–2 个（构图填充、画质码率）。
+        -->
+        <InsetGroup
+          title="画幅与画质"
+          description="对标短视频平台发布规格；原比例会自动尊重 iPhone 竖屏旋转方向，绝不强拉横屏。分辨率按短边定档：9:16 竖屏选 1080p 输出 1080×1920。"
+        >
           <div class:dim={exporter.mode === 'copy'}>
-            <InsetRow
-              label="画幅比例"
-              info="对标短视频平台发布规格；原比例会自动尊重 iPhone 竖屏旋转方向，绝不强拉横屏。"
-            >
-              <span class="insp-select-wrap">
-                <select
-                  class="insp-select"
-                  value={exporter.aspect}
-                  disabled={exporter.running || exporter.mode === 'copy'}
-                  onchange={(e) => setAspect(e.currentTarget.value)}
-                  aria-label="画幅比例"
-                >
-                  {#each aspectList as item (item.key)}
-                    <option value={item.key}>{item.label}</option>
-                  {/each}
-                </select>
-                <span class="insp-select-chev"><Icon name="chevron-down" size={10} /></span>
-              </span>
+            <InsetRow label="画幅比例" nowrap>
+              <SelectControl
+                selectClass="insp-select"
+                value={exporter.aspect}
+                disabled={exporter.running || exporter.mode === 'copy'}
+                onchange={(e) => setAspect((e.currentTarget as HTMLSelectElement).value)}
+                ariaLabel="画幅比例"
+              >
+                {#each aspectList as item (item.key)}
+                  <option value={item.key}>{item.label}</option>
+                {/each}
+              </SelectControl>
             </InsetRow>
 
             {#if showFitRow}
@@ -984,38 +1029,46 @@
 
             <InsetRow
               label="分辨率"
-              info="按短边定档：9:16 竖屏选 1080p 输出 1080×1920，选 4K 输出 2160×3840。"
+              nowrap
             >
-              <span class="insp-select-wrap">
-                <select
-                  class="insp-select"
-                  value={exporter.resolution}
-                  disabled={exporter.running || exporter.mode === 'copy'}
-                  onchange={(e) => setResolution(e.currentTarget.value)}
-                  aria-label="分辨率"
-                >
-                  {#each resolutionList as res (res.key)}
-                    <option value={res.key}>{res.label}</option>
-                  {/each}
-                </select>
-                <span class="insp-select-chev"><Icon name="chevron-down" size={10} /></span>
-              </span>
+              <SelectControl
+                selectClass="insp-select"
+                value={exporter.resolution}
+                disabled={exporter.running || exporter.mode === 'copy'}
+                onchange={(e) => setResolution((e.currentTarget as HTMLSelectElement).value)}
+                ariaLabel="分辨率"
+              >
+                {#each resolutionList as res (res.key)}
+                  <option value={res.key}>{res.label}</option>
+                {/each}
+              </SelectControl>
             </InsetRow>
 
             <InsetRow
               label="画质码率"
               info={exporter.mode === 'copy' ? '仅封装保持源画质' : activePresetHint}
+              nowrap
             >
-              <SegmentedControl
-                size="sm"
+              <!--
+                P4-5 ①：「画质码率」原来是一个 4 项的分段控件（轻量分享 / 平台推荐 /
+                高画质 / 母版收藏），宽度把这一行挤成两行（锯齿）。改成**原生下拉**，
+                与相邻的分辨率 / 画幅比例一致。
+              -->
+              <SelectControl
+                selectClass="insp-select"
                 value={exporter.preset}
-                options={presetOptions}
+                disabled={exporter.running || exporter.mode === 'copy'}
+                onchange={(e) => setPreset((e.currentTarget as HTMLSelectElement).value)}
                 ariaLabel="画质码率"
-                onchange={setPreset}
-              />
+                title={activePresetHint}
+              >
+                {#each presetCards as preset (preset.key)}
+                  <option value={preset.key}>{preset.label}</option>
+                {/each}
+              </SelectControl>
             </InsetRow>
 
-            <InsetRow label="编码格式" info={activeCodecHint}>
+            <InsetRow label="编码格式" info={activeCodecHint} nowrap>
               <SegmentedControl
                 size="sm"
                 value={exporter.codec}
@@ -1029,35 +1082,44 @@
               label="色彩空间"
               sublabel={app.media?.is_hdr ? `检测到 ${app.media.hdr_format || 'HDR'}` : undefined}
               info={activeColorHint}
+              nowrap
             >
-              <span class="insp-select-wrap">
-                <select
-                  class="insp-select"
-                  value={exporter.colorSpace}
-                  disabled={exporter.running || exporter.mode === 'copy'}
-                  onchange={(e) => setColorSpace(e.currentTarget.value)}
-                  aria-label="色彩空间"
-                >
-                  {#each colorSpaceList as cs (cs.key)}
-                    <option value={cs.key}>{cs.label}</option>
-                  {/each}
-                </select>
-                <span class="insp-select-chev"><Icon name="chevron-down" size={10} /></span>
-              </span>
+              <!-- P4-5 ②：「自动（HDR 转 Rec.709）」收窄成「自动」（完整说明在 tooltip 里）。 -->
+              <SelectControl
+                selectClass="insp-select"
+                value={exporter.colorSpace}
+                disabled={exporter.running || exporter.mode === 'copy'}
+                onchange={(e) => setColorSpace((e.currentTarget as HTMLSelectElement).value)}
+                ariaLabel="色彩空间"
+                title={activeColorHint}
+              >
+                {#each colorSpaceList as cs (cs.key)}
+                  <option value={cs.key}>{shortLabel(cs.key, cs.label)}</option>
+                {/each}
+              </SelectControl>
             </InsetRow>
           </div>
         </InsetGroup>
 
-        <InsetGroup title="性能与输出">
+        <InsetGroup
+          title="性能与输出"
+          description="CPU 档位决定编码占用的核心数：低档约 15%、平衡约 25–30%、高档全核冲刺。越高的档位越快，也越影响你同时做别的事。"
+        >
           <div class:dim={exporter.mode === 'copy'}>
-            <InsetRow label="CPU 占用" info={activePerfHint}>
-              <SegmentedControl
-                size="sm"
+            <InsetRow label="CPU 占用" info={activePerfHint} nowrap>
+              <!-- P4-5 ④：「后台流畅 / 平衡 / 性能拉满」收窄成「低 / 平衡 / 高」。 -->
+              <SelectControl
+                selectClass="insp-select"
                 value={exporter.performance}
-                options={perfOptions}
-                ariaLabel="导出 CPU 占用策略"
-                onchange={setPerformance}
-              />
+                disabled={exporter.running || exporter.mode === 'copy'}
+                onchange={(e) => setPerformance((e.currentTarget as HTMLSelectElement).value)}
+                ariaLabel="CPU 占用"
+                title={activePerfHint}
+              >
+                {#each perfList as p (p.key)}
+                  <option value={p.key}>{shortLabel(p.key, p.label)}</option>
+                {/each}
+              </SelectControl>
             </InsetRow>
           </div>
 
@@ -1113,23 +1175,20 @@
         </InsetGroup>
 
         <InsetGroup title="字体与排版">
-          <InsetRow label="字体" compact>
-            <span class="insp-select-wrap">
-              <select
-                id="style-font"
-                class="insp-select"
-                value={exporter.style.font}
-                onchange={(e) => updateExportStyle({ font: e.currentTarget.value })}
-                disabled={exporter.running}
-              >
-                {#each styleFonts as font (font.key)}
-                  <option value={font.key} disabled={!font.available}>
-                    {font.label}{font.available ? '' : '（不可用）'}
-                  </option>
-                {/each}
-              </select>
-              <span class="insp-select-chev"><Icon name="chevron-down" size={10} /></span>
-            </span>
+          <InsetRow label="字体" compact nowrap>
+            <SelectControl
+              selectClass="insp-select"
+              value={exporter.style.font}
+              onchange={(e) => updateExportStyle({ font: (e.currentTarget as HTMLSelectElement).value })}
+              disabled={exporter.running}
+              ariaLabel="字幕字体"
+            >
+              {#each styleFonts as font (font.key)}
+                <option value={font.key} disabled={!font.available}>
+                  {font.label}{font.available ? '' : '（不可用）'}
+                </option>
+              {/each}
+            </SelectControl>
           </InsetRow>
 
           <InsetRow label="字重" compact>
@@ -1292,15 +1351,17 @@
           </InsetRow>
 
           {#if subTrack !== 'source'}
-            <InsetRow label="译文语种">
-              <span class="insp-select-wrap">
-                <select class="insp-select" bind:value={subLang} title="字幕译文语种">
-                  {#each translationLangs as lang (lang)}
-                    <option value={lang}>{lang}</option>
-                  {/each}
-                </select>
-                <span class="insp-select-chev"><Icon name="chevron-down" size={10} /></span>
-              </span>
+            <InsetRow label="译文语种" nowrap>
+              <SelectControl
+                selectClass="insp-select"
+                bind:value={subLang}
+                ariaLabel="字幕译文语种"
+                title="字幕译文语种"
+              >
+                {#each translationLangs as lang (lang)}
+                  <option value={lang}>{lang}</option>
+                {/each}
+              </SelectControl>
             </InsetRow>
           {/if}
 
@@ -1369,56 +1430,37 @@
     flex-direction: column;
     gap: var(--sp-3);
     padding: var(--sp-3) var(--sp-5) var(--sp-4);
+    /*
+      P4-9：左舞台原来有**两层独立滚动区**（`.export-stage` 自己滚 +
+      `ExportTrimTimeline` 内部也滚），窗口一矮就同时出现两条滚动条。
+      现在合并成一个滚动上下文：舞台整体滚，裁切台固定在舞台底部、
+      监视器吃掉剩余高度。
+    */
+    overflow: hidden;
+  }
+  /**
+   * 舞台里可滚的那一段（监视器 + 规格卡）。
+   *
+   * P4-9：舞台合并成一个滚动上下文 —— 监视器 + 规格卡在这里滚，
+   * 裁切台固定在舞台底部（`flex: 0 0 auto`）。原来舞台与裁切台各滚一次，
+   * 窗口一矮就两条滚动条。
+   */
+  .stage-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
     overflow-y: auto;
-  }
-  .stage-bar {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: var(--sp-2);
-    min-width: 0;
-  }
-  .range-left {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    flex-wrap: wrap;
-    min-width: 0;
-  }
-  .cue-count {
-    font-size: 11.5px;
-    color: var(--ink-3);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-  }
-  .stage-nav {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    flex: 0 0 auto;
-  }
-  .source-pill {
-    font-size: 11px;
-    color: var(--ink-2);
-    background: var(--well);
-    border: 1px solid var(--well-line);
-    border-radius: var(--rad-pill);
-    padding: 2px var(--sp-2);
-    white-space: nowrap;
-    font-variant-numeric: tabular-nums;
-  }
-  .source-pill.hdr {
-    border-color: var(--accent-line);
-    background: var(--accent-soft);
-    color: var(--accent-text);
   }
 
   .stage-foot {
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
+    /* A4 硬约束：规格卡有 `flex-shrink: 0` 保底，绝不被视频区压扁或挤出视口。 */
     flex: 0 0 auto;
+    flex-shrink: 0;
   }
   .spec-well {
     display: flex;
@@ -1457,8 +1499,12 @@
 
   /* 右侧 Inspector 检查器 */
   .export-inspector {
-    width: 368px;
-    flex: 0 0 368px;
+    /* P3-5：统一到全站 `--inspector-w`（348px）。原来这里是 368px，
+       与核对台的 348px 对不齐 —— 同一窗口左右两栏宽度差 20px。
+       **这会少 20px**，所以必须配合 P4-5 的文案缩短一起做，并在
+       1080×680 最小窗验「每行 scrollWidth <= clientWidth」。 */
+    width: var(--inspector-w);
+    flex: 0 0 var(--inspector-w);
     background: var(--bg-inspector);
     border-left: 1px solid var(--line);
     display: flex;
@@ -1534,45 +1580,6 @@
 
   .dim {
     opacity: 0.55;
-  }
-
-  .insp-select-wrap {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-  }
-  .insp-select-chev {
-    position: absolute;
-    right: 7px;
-    display: grid;
-    place-items: center;
-    color: var(--ink-3);
-    pointer-events: none;
-  }
-  .insp-select {
-    appearance: none;
-    border: 1px solid var(--btn-line);
-    border-radius: var(--rad-control);
-    background: var(--raise);
-    box-shadow: var(--shadow-btn);
-    color: var(--ink);
-    font: inherit;
-    font-size: 12px;
-    height: 26px;
-    padding: 0 22px 0 var(--sp-2);
-    max-width: 185px;
-  }
-
-  .chk {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 12px;
-    color: var(--ink-2);
-    cursor: default;
-  }
-  .chk-text {
-    white-space: nowrap;
   }
 
   .out-path {

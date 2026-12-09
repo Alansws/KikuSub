@@ -10,6 +10,7 @@
   import type { ExportAspect, ExportFitMode, SubtitleStylePayload } from '../../lib/api';
   import { targetAspectRatio } from '../../lib/exportHelpers';
   import { tcShort } from '../../lib/time';
+  import type { Snippet } from 'svelte';
 
   export type MonitorMode = 'video' | 'render' | 'zoom';
 
@@ -31,7 +32,6 @@
     previewText = '',
     previewMeta = '',
     liveCaptionLines = [],
-    specText = '',
     safeGuide = false,
     playing = false,
     currentTime = 0,
@@ -56,6 +56,8 @@
     onimport,
     ontimeupdate,
     onplaystate,
+    headExtra = undefined,
+    headRight = undefined,
   }: {
     videoSrc?: string;
     hasMedia?: boolean;
@@ -74,7 +76,6 @@
     previewText?: string;
     previewMeta?: string;
     liveCaptionLines?: string[];
-    specText?: string;
     safeGuide?: boolean;
     playing?: boolean;
     currentTime?: number;
@@ -99,6 +100,10 @@
     onimport?: () => void;
     ontimeupdate?: (time: number) => void;
     onplaystate?: (playing: boolean) => void;
+    /** 卡片头左侧插槽：导出范围（2026-12 · P4-2，子工具栏删掉后搬进这里）。 */
+    headExtra?: Snippet;
+    /** 卡片头右侧插槽：回到核对台（P4-2）。 */
+    headRight?: Snippet;
   } = $props();
 
   let videoEl = $state<HTMLVideoElement | null>(null);
@@ -154,8 +159,21 @@
 
 <div class="stage-monitor">
   <div class="monitor-top">
+    <!--
+      2026-12 前端优化 · P4-2：原来导出页有一条独立的子工具栏（导出范围 /
+      源片规格 / 回到核对台），和这张预览卡的卡片头信息重叠。现在**整条子工具栏
+      删掉**，两个入口搬进卡片头：
+        - 左：导出范围（`headExtra` 插槽）
+        - 右：回到核对台（`headRight` 插槽）
+    -->
+    {#if headExtra}
+      <div class="monitor-head-extra">{@render headExtra()}</div>
+    {/if}
     <span class="monitor-title">成片监看</span>
-    <span class="monitor-spec mono">{specText || (hasMedia ? '正在估算…' : '未导入媒体')}</span>
+    <!--
+      P4-3：规格**只留在底部规格卡一处**（G1 的 planSpec）。这里原来还有一行
+      `640×360 · 740 KB · 7s`，和底部规格卡说的是同一件事。
+    -->
     <div class="monitor-tools">
       {#if hasMedia && isPortrait && mode !== 'zoom'}
         <button
@@ -175,6 +193,9 @@
         ariaLabel="监看视图"
         onchange={(v) => onmodechange?.(v as MonitorMode)}
       />
+      {#if headRight}
+        {@render headRight()}
+      {/if}
     </div>
   </div>
 
@@ -393,6 +414,18 @@
     font-weight: 600;
     color: var(--hud-ink);
     white-space: nowrap;
+    flex: 0 0 auto;
+  }
+  /* P4-2：卡片头左侧的「导出范围」入口（原是独立子工具栏）。 */
+  .monitor-head-extra {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    min-width: 0;
+    flex: 0 1 auto;
+    overflow: hidden;
+    /* 与右边的「成片监看」拉开一点，避免两段读数贴成一串。 */
+    padding-right: var(--sp-2);
   }
   .monitor-spec {
     font-size: 11px;
@@ -434,11 +467,23 @@
     color: var(--accent-text);
   }
 
+  /**
+   * 视频容器自适应撑满卡片高度（2026-12 前端优化 · P4-1）。
+   *
+   * 旧写法 `.viewport-stage { min-height:210px; max-height:46vh }` + `.canvas-box`
+   * 的 `aspect-ratio`，两者叠在一起会在视频下方留一条**纯黑死区**（实测 70px）：
+   * 舞台按 46vh 封顶，但画面按自己的宽高比居中，多出来的就是死地。
+   *
+   * 现在：舞台 `flex: 1 1 auto` 吃掉剩余高度（不再有 max-height），画面用
+   * `height:100%` + `object-fit: contain`，横屏时不再因 aspect-ratio 留 letterbox。
+   *
+   * **硬约束（A4）**：底部裁切台（`ExportTrimTimeline`，`flex: 0 0 auto`）与规格卡
+   * 必须有 `flex-shrink: 0` 保底 —— 在最小窗 1080×680 下绝不被视频区压扁或挤出视口。
+   */
   .viewport-stage {
     position: relative;
     flex: 1 1 auto;
     min-height: 210px;
-    max-height: 46vh;
     width: 100%;
     display: flex;
     align-items: center;
@@ -453,6 +498,10 @@
   }
   .canvas-box {
     position: relative;
+    /* 横屏：画框**撑满舞台**（宽高都 100%），画面在框内按比例缩放。
+       旧写法是 `height: auto` + aspect-ratio —— 舞台比画面高，多出来的就是
+       画面下方那条纯黑死区。 */
+    width: 100%;
     height: 100%;
     max-width: 100%;
     max-height: 100%;
@@ -463,10 +512,10 @@
     align-items: center;
     justify-content: center;
   }
-  .canvas-box:not(.portrait) {
-    width: 100%;
-    height: auto;
-    max-height: 100%;
+  /* 竖屏：画框是**窄高**的一条（按目标画幅比例算宽），居中摆在舞台里。 */
+  .canvas-box.portrait {
+    width: auto;
+    height: 100%;
   }
   .canvas-box.blur-bg {
     background: radial-gradient(circle at 50% 45%, #2b3140 0%, #12151c 75%, #090b0f 100%);
@@ -477,6 +526,10 @@
     height: 100%;
     display: block;
     transition: opacity var(--dur) var(--ease);
+  }
+  .canvas-box video {
+    /* 横屏时按比例缩满、不裁切；竖屏时铺满画框（构图由成片画幅决定）。 */
+    object-fit: contain;
   }
   .canvas-box img {
     object-fit: contain;

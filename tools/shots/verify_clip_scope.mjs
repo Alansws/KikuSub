@@ -71,7 +71,15 @@ const EVAL = String.raw`
     const buttonByText = (root, text) =>
       [...(root?.querySelectorAll('button') ?? [])].find((el) => (el.textContent || '').includes(text));
     const text = (el) => (el?.textContent || '').replace(/\s+/g, ' ').trim();
-    const picker = () => document.querySelector('.range-row .clip-select');
+    /**
+     * 「导出范围」选择器。
+     *
+     * 2026-12 前端优化 · P4-2：它从导出页那条独立的子工具栏搬进了预览卡的
+     * **卡片头**（.monitor-head-extra）。这里两处都认，免得下次再搬一次就断。
+     */
+    const picker = () =>
+      document.querySelector('.monitor-head-extra .clip-select') ??
+      document.querySelector('.range-row .clip-select');
     const pickChapter = async () => {
       const sel = picker();
       const option = [...sel.options].find((item) => (item.textContent || '').includes('章节1'));
