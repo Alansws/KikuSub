@@ -2,12 +2,13 @@
   import type { Snippet } from 'svelte';
   import type { HTMLButtonAttributes } from 'svelte/elements';
 
-  type Variant = 'primary' | 'secondary' | 'ghost' | 'destructive';
+  type Variant = 'primary' | 'secondary' | 'ghost' | 'destructive' | 'toolbar';
   type Size = 'sm' | 'md' | 'lg';
 
   let {
     variant = 'secondary',
     destructiveSolid = false,
+    toolbarEmph = false,
     size = 'md',
     icon = false,
     active = false,
@@ -26,6 +27,8 @@
   }: {
     variant?: Variant;
     destructiveSolid?: boolean;
+    /** `variant="toolbar"` 的强调态（更深一档的文字色 + 500 字重）。 */
+    toolbarEmph?: boolean;
     size?: Size;
     icon?: boolean;
     active?: boolean;
@@ -50,6 +53,7 @@
   class:ui-btn-icon={icon}
   class:ui-btn-active={active}
   class:ui-btn-destructive-solid={variant === 'destructive' && destructiveSolid}
+  class:ui-btn-toolbar-emph={variant === 'toolbar' && toolbarEmph}
   {disabled}
   {title}
   aria-label={ariaLabel}
@@ -168,6 +172,34 @@
   }
   .ui-btn-destructive.ui-btn-destructive-solid:hover:not(:disabled) {
     filter: brightness(0.94);
+  }
+
+  /* 标题栏动作（`toolbar`）：26px 高、无边框、Hover 浮现灰底圆角。
+     这是顶栏三个高频动作（清理标点 / 锁轴润色 / 导出）与 `⋯` 的统一皮肤——
+     旧代码在 Toolbar.svelte 里用 `.top-act` 私写了一套，和全站其它次级按钮
+     长得不一样（G6）。
+     `toolbar-emph` 是强调态：文字更深一档，用来标出「这一屏最重要的动作」。 */
+  .ui-btn-toolbar {
+    height: 26px;
+    padding: 0 var(--sp-2);
+    gap: 5px;
+    font-size: 12px;
+    color: var(--ink-2);
+    background: transparent;
+    border: 1px solid transparent;
+    box-shadow: none;
+  }
+  .ui-btn-toolbar:hover:not(:disabled) {
+    background: var(--fill);
+    color: var(--ink);
+  }
+  .ui-btn-toolbar.ui-btn-toolbar-emph {
+    color: var(--ink);
+    font-weight: 550;
+  }
+  .ui-btn-toolbar.ui-btn-active {
+    background: var(--accent-soft);
+    color: var(--accent-text);
   }
 
   .ui-btn:active:not(:disabled) {

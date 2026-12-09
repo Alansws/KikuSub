@@ -305,11 +305,16 @@ const EVAL = String.raw`
     const bar = document.querySelector('.statusbar');
     const barBg = bar ? getComputedStyle(bar).backgroundColor : '';
     const specNode = document.querySelector('.statusbar .st-spec');
-    const specInk = specNode ? getComputedStyle(specNode).color : '';
+    // 底栏读数墨色：规格删掉后改量 .st-item（继承底栏的 --text-3）。
+    const statusInkNode = document.querySelector('.statusbar .st-item');
+    const statusInkColor = statusInkNode ? getComputedStyle(statusInkNode).color : '';
+    const docNode = document.querySelector('.titlebar .doc');
     const relocated = {
       statusSpec: (specNode?.textContent || '').trim(),
+      // 规格的新唯一出口：顶栏片名的悬停气泡。
+      docTitle: (docNode?.getAttribute('title') || '').trim(),
       toolbarProxy: (document.querySelector('.titlebar .proxy-state')?.textContent || '').trim(),
-      statusInk: barBg && specInk ? ratio(specInk, token('--paper')) : 0,
+      statusInk: barBg && statusInkColor ? ratio(statusInkColor, token('--paper')) : 0,
     };
 
     return JSON.stringify({
@@ -428,8 +433,13 @@ check(
 check('底栏 24px', light.expanded.statusbarH === 24, light.expanded.statusbarH);
 check('底栏里没有 .btn（关键动作进菜单 / 标题栏）', light.expanded.statusbarButtons === 0, light.expanded.statusbarButtons);
 check(
-  '媒体规格在底栏（分辨率 · fps）',
-  /\d+×\d+/.test(light.relocated.statusSpec) && /fps/i.test(light.relocated.statusSpec),
+  '媒体规格已从底栏搬走（底栏不再复述规格）',
+  light.relocated.statusSpec === '',
+  light.relocated,
+);
+check(
+  '媒体规格收进顶栏片名的悬停气泡（分辨率 · 帧率）',
+  /\d+×\d+/.test(light.relocated.docTitle) && /fps/i.test(light.relocated.docTitle),
   light.relocated,
 );
 check('代理状态在标题栏文件信息旁', light.relocated.toolbarProxy.length > 0, light.relocated);

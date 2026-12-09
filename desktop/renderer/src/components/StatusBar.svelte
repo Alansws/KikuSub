@@ -9,7 +9,6 @@
   import Icon from './Icon.svelte';
   import DraftDock from './DraftDock.svelte';
   import { app, qa, toggleQaPanel } from '../lib/store.svelte';
-  import { mediaResolution } from '../lib/stagePrefs';
   import {
     agentTaskLabel,
     flushDeferredSync,
@@ -30,14 +29,15 @@
     return found?.label ?? (key || '—');
   });
   const pendingQa = $derived<number>(qa.payload?.counts?.pending ?? 0);
-  /** 静态媒体规格：分辨率 · fps。 */
-  const spec = $derived.by(() => {
-    const m = app.media;
-    if (!m) return '';
-    const parts = [mediaResolution(m)];
-    if (m.video_fps && m.video_fps > 0) parts.push(`${m.video_fps.toFixed(3)} fps`);
-    return parts.filter(Boolean).join(' · ');
-  });
+  /**
+   * 底栏**不再显示视频规格**（2026-12 前端优化 · G2 · 决策 #1）。
+   *
+   * 旧代码这里有 `1920×1080 · H264 · 29.970 fps`，而顶栏片名旁边还有一份，
+   * 导出页还有三份 —— 同一件事在同屏出现 3–5 遍。现在规格只在**顶栏片名的
+   * 悬停气泡**里读一次（`lib/mediaSpec.ts` 的 `mediaSpecLine`）。
+   *
+   * 底栏是全站唯一的**常驻读数位**，留的是全片读数：条数与字数。
+   */
 
   const agentRunning = $derived(isAgentTaskRunning());
   const activeBatch = $derived(
@@ -113,9 +113,6 @@
   <span class="st-item">{engineLabel}</span>
   {#if app.media}
     <span class="st-item"><b>{app.cues.length}</b> 条 · <b>{chars}</b> 字</span>
-    {#if spec}
-      <span class="st-item st-spec" title="源视频分辨率 · 帧率">{spec}</span>
-    {/if}
   {/if}
 
   <span class="grow"></span>
@@ -213,12 +210,6 @@
   }
   .grow {
     flex: 1;
-  }
-  .st-spec {
-    color: var(--text-3);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 240px;
   }
   .sb-sep {
     width: 1px;

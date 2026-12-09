@@ -77,6 +77,8 @@
     updateExportStyle,
   } from '../lib/store.svelte';
   import { formatBytes, formatDuration, tcShort } from '../lib/time';
+  import { exportSpec, exportSpecLabel } from '../lib/exportSpec';
+  import { mediaSpec } from '../lib/mediaSpec';
   import { isTypingTarget } from '../lib/typing';
 
   type InspectorTab = 'video' | 'style' | 'subtitle';
@@ -109,12 +111,17 @@
   const mediaFps = $derived(app.media?.video_fps && app.media.video_fps > 1 ? app.media.video_fps : 30);
   const videoSrc = $derived(monitorSrc(app.media));
 
+  /**
+   * 源片规格（2026-12 · G1）：统一走 `lib/mediaSpec.ts`。
+   *
+   * 旧代码在这里自己拼 `1920×1080 横屏 · 30fps`（`Math.round`），而顶栏与底栏
+   * 用的是 `29.970 fps` —— 同屏两个帧率。现在全站只有一种帧率写法。
+   */
   const sourceSummary = $derived.by(() => {
     const m = app.media;
     if (!m || !m.has_video) return '';
-    const orient = m.video_height > m.video_width ? '竖屏' : m.video_width > m.video_height ? '横屏' : '方形';
-    const parts = [`${m.video_width}×${m.video_height} ${orient}`];
-    if (m.video_fps && m.video_fps > 1) parts.push(`${Math.round(m.video_fps)}fps`);
+    const spec = mediaSpec(m);
+    const parts = [spec.resolution, spec.orientation, spec.fpsLabel].filter(Boolean);
     if (m.is_hdr) parts.push(m.hdr_format || 'HDR');
     return parts.join(' · ');
   });
@@ -431,14 +438,15 @@
   const showBilingualStyle = $derived(
     exporter.track === 'both' || (subFormat === 'ASS' && subTrack === 'both'),
   );
-  const estimated = $derived(
-    plan ? `${formatBytes(plan.estimated_bytes)} · ${formatDuration(plan.estimated_seconds)}` : '—',
-  );
-  const outLabel = $derived(
-    exporter.mode === 'copy'
-      ? '不重编码 · 原始画质'
-      : `${plan?.width ?? '—'}×${plan?.height ?? '—'} · ${((plan?.video_bitrate ?? 0) / 1_000_000).toFixed(1)} Mbps · ${exporter.codec === 'hevc' ? 'H.265' : 'H.264'}${plan?.tonemap_hdr ? ' · Rec.709' : ''}`,
-  );
+  /**
+   * 导出规格的**单一对象**（2026-12 · G1）。
+   *
+   * 旧代码在这里有 `outLabel` / `dockSummary` / 监视器 `specText` / 规格卡四份拼法，
+   * 于是「640×360」在同屏出现四次。现在全部渲染 `planSpec` 这一个对象。
+   */
+  const planSpec = $derived(exportSpec(plan, exporter.codec));
+  const estimated = $derived(planSpec.estimated || '—');
+  const outLabel = $derived(exportSpecLabel(plan, exporter.codec, exporter.mode));
   const dockSummary = $derived.by(() => {
     if (inspectorTab === 'subtitle') {
       const trk = subTrack === 'both' ? '双语' : subTrack === 'target' ? '译文' : '原文';
@@ -452,7 +460,7 @@
     const spec =
       exporter.mode === 'copy'
         ? '无损封装'
-        : `${plan?.width ? `${plan.width}×${plan.height}` : exporter.resolution} · ${presetCards.find((p) => p.key === exporter.preset)?.label ?? exporter.preset}`;
+        : `${planSpec.resolution || exporter.resolution} · ${presetCards.find((p) => p.key === exporter.preset)?.label ?? exporter.preset}`;
     return `${modeLabel} · ${trackLabel} · ${spec}${plan ? ` · ≈ ${estimated}` : ''}`;
   });
 
@@ -700,7 +708,7 @@
       previewText={exporter.previewText}
       previewMeta={previewMetaText}
       {liveCaptionLines}
-      specText={plan ? `${plan.width}×${plan.height} · ${estimated}` : ''}
+      specText={plan ? `${planSpec.resolution} · ${planSpec.estimated}` : ''}
       {safeGuide}
       {playing}
       currentTime={playTime}
