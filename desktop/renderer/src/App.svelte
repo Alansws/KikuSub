@@ -926,7 +926,13 @@
      ——Phase 1 的 FillerCleanSheet 就是这么被夹进 48px 标题栏的（实测顶部被裁）。
      速查浮层的定位锚点也在这里，`PopoverControl` 内部再 `portal` 到 body。 -->
 <LexiconCaptureSheet />
-<LexiconLookupPopover />
+<!-- 速查浮层的定位锚点：一个 fixed 的 1×1 包裹层，落在顶栏下方居中。
+     为什么要包裹层而不是让锚点自己 fixed：`PopoverControl` 的 `.ui-pop-wrap`
+     才是它量 rect 的对象，锚点自己 fixed 时包裹层仍是 0×0，会被当成「触发器
+     已卸载」立刻关掉面板（实测）。 -->
+<div class="lexicon-anchor-wrap">
+  <LexiconLookupPopover />
+</div>
 <ShortcutsDialog />
 
 {#if app.toast}
@@ -939,6 +945,16 @@
 {/if}
 
 <style>
+  .lexicon-anchor-wrap {
+    position: fixed;
+    top: calc(var(--topbar-h) + var(--sp-2));
+    left: 50%;
+    width: 1px;
+    height: 1px;
+    z-index: 60;
+    pointer-events: none;
+    -webkit-app-region: no-drag;
+  }
   .overlay {
     position: fixed;
     inset: 0;

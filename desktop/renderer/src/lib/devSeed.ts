@@ -24,6 +24,7 @@ import {
 } from './api';
 import { loadChapters } from './chapters.svelte';
 import { openHandoffPanel, refreshHandoff } from './handoff.svelte';
+import { loadLexicon } from './lexicon.svelte';
 import { transcribeTask } from './transcribeTask.svelte';
 import { applyDevAgentCockpit } from './workspaceSync.svelte';
 import {
@@ -138,6 +139,12 @@ export async function applyDevSeed(seed: {
     vocals_dbfs?: number | null;
   }>;
   openHandoff?: boolean;
+  /**
+   * 仅开发截图 / 无窗口回归用：挂一个走产品 `api` 客户端的窄接口
+   * （`window.__kikusubDevApi`）。截图脚本用它准备夹具，而不必自己拼 token、
+   * 会话头与错误翻译——那些正是产品代码已经做对的部分。
+   */
+  devApi?: boolean;
 }) {
   if (!seed?.mediaPath) return;
   try {
@@ -188,6 +195,22 @@ export async function applyDevSeed(seed: {
       // 这条路径只在 KIKUSUB_DEV_SEED 存在时执行。
       const { applyDevSecondOpinion } = await import('./secondOpinion.svelte');
       applyDevSecondOpinion(seed.secondOpinion);
+    }
+    // 无窗口回归用的窄接口（只有种子里带了 `devApi` 才会挂）：
+    // 给截图脚本一个「走产品同一套 api 客户端」的出口，这样 token / 会话头 /
+    // 错误翻译都不用脚本自己再拼一遍。不经过它的功能路径照常走 UI。
+    if (seed.devApi) {
+      (window as any).__kikusubDevApi = {
+        saveLexiconCard: (card: Record<string, unknown>) => api.saveLexiconCard(card as never),
+        // 夹具写好之后要让界面的全量列表看到它（`lexicon.loaded` 已经为 true，
+        // `loadLexicon()` 默认会早退，所以这里显式 force）。
+        reloadLexicon: () => loadLexicon(true),
+        searchLexicon: (body: { query: string }) => api.searchLexicon(body),
+        exportLexicon: (body: { format: 'json' | 'csv'; out: string }) => api.exportLexicon(body),
+        importLexicon: (body: { payload?: unknown; text?: string }) => api.importLexicon(body),
+        deleteLexiconCard: (id: string) => api.deleteLexiconCard(id),
+        api,
+      };
     }
     if (seed.rescue) {
       const { applyDevRescue } = await import('./audioRescue.svelte');

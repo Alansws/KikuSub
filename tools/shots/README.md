@@ -516,3 +516,32 @@ CHAPTERS_FINAL_VIEW=export node tools/shots/verify_chapters.mjs
 
 截图落在 `kikusub-chapters/chapters-review.png` 与 `chapters-export.png`。
 契约口径见 `docs/contracts/review-console.md` §3.4.9 与 `export-and-prompt.md` §3.8.2。
+
+## 个人词库回归（三个入口）
+
+2026-12-09 加的个人词库跨三个界面：收录面板 / `⌘⇧Y` 速查浮层 / 设置第 5 页签。
+脚本用一条真实种子（一句 `ぐちゅぐちゅ言ってる` 带译文、一句带 `kingking`）跑完用户
+会手点的六步，36 条断言：
+
+```bash
+node tools/shots/verify_lexicon.mjs
+# 沙箱 / CI：KIKUSUB_SHOT_ELECTRON_ARGS=--no-sandbox node tools/shots/verify_lexicon.mjs
+# 深色取证：KIKUSUB_LEXICON_THEME=dark node tools/shots/verify_lexicon.mjs
+```
+
+覆盖：右键「收入个人词库」预填当前句 JP / ZH → 存一张卡 → 「保存并继续收录」保留例句、
+清空其余字段 → 同一句再录第二个词 → `⌘⇧Y` 用**罗马音**（`guchuguchu`）与**错写**
+（`kingking`）两条路径都能搜到，且**都不切走当前句** → 浮层底部「+ 收录当前句」直达
+收录面板 → 设置第 5 页签列表 / 过滤 / 导出（响应里没有正文）→ 注入开关切到「仅润色」
+后浮层底部那份同步。截图在系统临时目录的 `kikusub-lexicon-verify/`。
+
+双主题四界面取证（只出图，断言在上面那个脚本里）：
+
+```bash
+node tools/shots/capture_lexicon_ui.mjs
+# 沙箱 / CI：KIKUSUB_SHOT_ELECTRON_ARGS=--no-sandbox node tools/shots/capture_lexicon_ui.mjs
+```
+
+出 8 张（Light / Pro Dark × 收录面板 / 速查浮层 / 设置 720px / 设置 600px），落在
+系统临时目录的 `kikusub-lexicon-shots/shots/`。契约口径见
+`docs/contracts/review-console.md` §3.4.32。

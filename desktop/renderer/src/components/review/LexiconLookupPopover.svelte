@@ -19,11 +19,11 @@
   import { MacButton, PopoverControl, SegmentedControl } from '../ui';
   import {
     captureFromLookup,
-    cardAliases,
-    cardSummary,
     closeLexiconLookup,
     lexicon,
+    readingLabel,
     searchLexicon,
+    wrongFormsLabel,
   } from '../../lib/lexicon.svelte';
   import { app, play, settings, updateSettings } from '../../lib/store.svelte';
 
@@ -77,10 +77,14 @@
 >
   <!--
     触发器是一枚**纯定位锚点**（1×1、透明、不进 Tab 序、不进读屏树）：
-    浮层的唯一入口是 ⌘⇧Y（以及核对台 ⋯ 菜单里的同名项），顶栏不放常驻按钮
+    浮层的唯一入口是 ⌘⇧Y，顶栏不放常驻按钮
     （`DESIGN.md` §3.4 的首屏控件预算是 3~4 组，这里不占）。
-    为什么还要留一个非零尺寸的元素：`PopoverControl` 用它的
-    `getBoundingClientRect()` 算位置，0×0 会被当成「触发器已卸载」直接关掉面板。
+
+    两条都必须守住：
+    1. 它要**非零尺寸**——`PopoverControl` 用 `wrapEl.getBoundingClientRect()` 定位，
+       rect 是 0×0 时会被判定成「触发器已卸载」并立刻关掉面板（实测踩过）；
+    2. 它**不能自己 `position: fixed`**——那样 `.ui-pop-wrap` 仍是 0×0，
+       同样会被当成已卸载。真正的定位由 `App.svelte` 根上一个 fixed 的包裹层负责。
   -->
   {#snippet trigger({ toggle })}
     <button
@@ -147,18 +151,17 @@
             <div class="lx-hit" role="listitem">
               <div class="lx-hit-main">
                 <span class="lx-hit-term">{card.term}</span>
-                {#if card.reading && card.reading !== card.term}
-                  <span class="lx-hit-reading">{card.reading}</span>
+                {#if readingLabel(card)}
+                  <span class="lx-hit-reading">{readingLabel(card)}</span>
                 {/if}
                 {#if card.kind !== 'mishearing'}
                   <span class="lx-hit-kind">{card.kind === 'chunk' ? '语块' : '专名'}</span>
                 {/if}
               </div>
-              {#if cardSummary(card) !== card.term}
-                <div class="lx-hit-sum">{cardSummary(card)}</div>
-              {/if}
-              {#if cardAliases(card).length}
-                <div class="lx-hit-alias">{cardAliases(card).join(' · ')}</div>
+              {#if wrongFormsLabel(card)}
+                <div class="lx-hit-wrong">
+                  <span class="lx-hit-wrong-tag">错写</span>{wrongFormsLabel(card)}
+                </div>
               {/if}
               {#if card.preferred_zh || card.meaning}
                 <div class="lx-hit-mean">{card.preferred_zh || card.meaning}</div>
@@ -197,15 +200,13 @@
 </PopoverControl>
 
 <style>
-  /* 纯定位锚点：贴在顶栏下方居中，浮层从它下面展开。
-     `opacity: 0` 而不是 `display: none`——后者会让 rect 变成 0×0，
-     `PopoverControl` 会判定「触发器已卸载」并关掉面板。 */
+  /* 纯定位锚点：位置来自 App 根上那个 fixed 包裹层，这里只占 1×1 的实心盒子。
+     `opacity: 0` + `pointer-events: none`（而不是 `display: none` / 0 尺寸）——
+     后两者都会让 rect 归零，`PopoverControl` 会判定「触发器已卸载」并关掉面板。 */
   .lx-anchor {
-    position: fixed;
-    top: calc(var(--topbar-h) + var(--sp-2));
-    left: 50%;
     width: 1px;
     height: 1px;
+    margin: 0;
     padding: 0;
     border: 0;
     background: transparent;
@@ -336,13 +337,18 @@
     font-size: 10.5px;
     color: var(--ink-3);
   }
-  .lx-hit-sum,
-  .lx-hit-alias {
+  .lx-hit-wrong {
     font-size: 11px;
     color: var(--ink-3);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  /* 「错写」两字是标签，退到最弱的墨色；具体形态用次文字色，便于扫读 */
+  .lx-hit-wrong-tag {
+    margin-right: var(--sp-1);
+    color: var(--ink-3);
+    opacity: 0.72;
   }
   .lx-hit-mean {
     font-size: 12px;

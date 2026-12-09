@@ -385,19 +385,25 @@ export async function exportLexicon(format: 'json' | 'csv' = 'json'): Promise<st
   }
 }
 
-/** 速查浮层里的一行摘要（`wrong_forms` 与例句只显示存在的那部分）。 */
-export function cardSummary(card: LexiconCard): string {
-  const wrong = (card.wrong_forms ?? []).join(' / ');
-  if (wrong && card.term) return `${wrong} → ${card.term}`;
-  return card.term || card.reading || card.romaji || '';
+/**
+ * 速查浮层里的「错写」一行：只列错写形态本身。
+ *
+ * 刻意**不再拼 `→ 词条`**：词条就在上一行，重复一遍只是噪音（第一版实测截图里
+ * 同一张卡出现了两行几乎一样的内容）。没有错写就返回空串，让调用方整行省略。
+ */
+export function wrongFormsLabel(card: LexiconCard): string {
+  return (card.wrong_forms ?? []).join(' / ');
 }
 
-/** 一个词条能被搜到的所有写法（速查浮层用它解释「为什么这条命中了」）。 */
-export function cardAliases(card: LexiconCard): string[] {
-  const out: string[] = [];
-  for (const item of [card.reading, card.romaji, ...(card.wrong_forms ?? [])]) {
-    const value = String(item || '').trim();
-    if (value && !out.includes(value)) out.push(value);
-  }
-  return out;
+/**
+ * 发音路径（假名 · 罗马音），速查浮层显示在词条旁边。
+ *
+ * 这是「为什么我搜 gingin 能搜到它」的唯一可见线索，所以留着；错写形态不进来
+ * ——它们已经在下面那一行单独展示。
+ */
+export function readingLabel(card: LexiconCard): string {
+  const reading = String(card.reading || '').trim();
+  const romaji = String(card.romaji || '').trim();
+  if (reading && romaji && reading !== romaji) return `${reading} · ${romaji}`;
+  return reading || romaji;
 }
