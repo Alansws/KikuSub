@@ -13,6 +13,7 @@
   import { api } from '../../lib/api';
   import { chapters } from '../../lib/chapters.svelte';
   import { flattenNewlines } from '../../lib/punctuation';
+  import { cuesWithIds } from '../../lib/replaceAllCues';
   import {
     buildQaChapterRanges,
     qaView,
@@ -222,12 +223,15 @@
       const targetIdxSet = new Set(issue.indices);
       let srcChanged = 0;
       let trChanged = 0;
-      const nextCues = app.cues.map((c, idx) => {
-        if (!targetIdxSet.has(idx)) return { start: c.start, end: c.end, text: c.text };
-        const flat = flattenNewlines(c.text);
-        if (flat.newlines > 0 && flat.text !== c.text) srcChanged += 1;
-        return { start: c.start, end: c.end, text: flat.text };
-      });
+      const nextCues = cuesWithIds(
+        app.cues,
+        app.cues.map((c, idx) => {
+          if (!targetIdxSet.has(idx)) return c.text;
+          const flat = flattenNewlines(c.text);
+          if (flat.newlines > 0 && flat.text !== c.text) srcChanged += 1;
+          return flat.text;
+        }),
+      );
       let nextTexts: string[] | undefined;
       if (translationTexts) {
         const mapped = translationTexts.map((t, idx) => {
@@ -277,12 +281,15 @@
     }
     let srcChanged = 0;
     let trChanged = 0;
-    const nextCues = app.cues.map((c, idx) => {
-      if (!targetIndices.has(idx)) return { start: c.start, end: c.end, text: c.text };
-      const flat = flattenNewlines(c.text);
-      if (flat.newlines > 0 && flat.text !== c.text) srcChanged += 1;
-      return { start: c.start, end: c.end, text: flat.text };
-    });
+    const nextCues = cuesWithIds(
+      app.cues,
+      app.cues.map((c, idx) => {
+        if (!targetIndices.has(idx)) return c.text;
+        const flat = flattenNewlines(c.text);
+        if (flat.newlines > 0 && flat.text !== c.text) srcChanged += 1;
+        return flat.text;
+      }),
+    );
     let nextTexts: string[] | undefined;
     if (translationTexts) {
       const mapped = translationTexts.map((t, idx) => {
@@ -387,10 +394,11 @@
       if (trChanged) {
         const nextCues =
           srcTextChanged || timeChanged
-            ? app.cues.map((c, idx) =>
-                idx === issue.cue_index
-                  ? { start: editStart, end: editEnd, text: editSource }
-                  : { start: c.start, end: c.end, text: c.text },
+            ? cuesWithIds(
+                app.cues.map((c, idx) =>
+                  idx === issue.cue_index ? { ...c, start: editStart, end: editEnd, text: editSource } : c,
+                ),
+                app.cues.map((c, idx) => (idx === issue.cue_index ? editSource : c.text)),
               )
             : undefined;
         const nextTexts = translationTexts!.map((t, idx) =>

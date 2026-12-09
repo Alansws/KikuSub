@@ -72,6 +72,19 @@ const EXPECT = {
 const EVAL = String.raw`
   (async () => {
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    if (!window.__kikusubCalls) {
+      window.__kikusubCalls = [];
+      const origFetch = window.fetch;
+      window.fetch = function (input, init) {
+        try {
+          const url = typeof input === 'string' ? input : input?.url ?? '';
+          if (url.includes('/api/cues/replace-all') && init?.body) {
+            window.__kikusubCalls.push({ url, body: JSON.parse(init.body) });
+          }
+        } catch { /* 记录失败不影响请求本身 */ }
+        return origFetch.apply(this, arguments);
+      };
+    }
     const until = async (fn, ms = 10000) => {
       const end = Date.now() + ms;
       while (Date.now() < end) {
@@ -148,12 +161,38 @@ const EVAL = String.raw`
     await sleep(250);
     out.back = { stats: stats(), previews: previews() };
 
+    // BUG-1 的 UI 侧取证：先标一条疑难句，再清理。清完标记必须还在
+    // （前端不回传 cue.id 时，这里会变成 0 条——2026-12-09 修的就是这一条）。
+    document.querySelector('[data-punct-trigger]').click();
+    await sleep(250);
+    rows()[1].click();
+    await sleep(200);
+    const flagBtn = [...document.querySelectorAll('button')].find(
+      (b) => (b.getAttribute('aria-label') ?? '').includes('疑难') ||
+             (b.getAttribute('title') ?? '').includes('疑难'),
+    );
+    flagBtn?.click();
+    await until(() => document.querySelector('[data-flag-filter]'));
+    out.flagBefore = text(document.querySelector('[data-flag-filter]'));
+    document.querySelector('[data-punct-trigger]').click();
+    await sleep(250);
+
     // 应用：两轨一次提交
     document.querySelector('.pp-foot button.ui-btn-primary, .pp-foot button.primary').click();
     await until(() => (toast() ?? '').includes('已清理'));
     out.applyToast = toast();
     await sleep(700);
     out.afterApply = { src: [srcLine(0), srcLine(1)], sub: [subLine(0), subLine(1)] };
+    out.flagAfter = text(document.querySelector('[data-flag-filter]'));
+    // 诊断：抓 /api/cues/replace-all 的请求体与响应，确认前端有没有回传 id。
+    const calls = (window.__kikusubCalls || []).filter((c) => c.url.includes('replace-all'));
+    out.replaceAllCall = calls.length
+      ? {
+          hasId: calls[calls.length - 1].body?.cues?.[0]?.id !== undefined,
+          sampleId: calls[calls.length - 1].body?.cues?.[0]?.id ?? null,
+          keys: Object.keys(calls[calls.length - 1].body?.cues?.[0] ?? {}),
+        }
+      : null;
 
     // 撤销：一步退回两轨
     const undo = [...document.querySelectorAll('button')].find((b) =>
@@ -338,6 +377,18 @@ function main() {
       has(data.applyToast, `译文 ${EXPECT.targetCount} 条`),
     data.applyToast,
   );
+  // ---- BUG-1：清理标点不许丢疑难句标记（2026-12-09）
+  check(
+    '清理前已标上 1 条疑难句',
+    Boolean(data.flagBefore),
+    data.flagBefore,
+  );
+  check(
+    '清理标点后疑难句标记仍在（BUG-1 回归）',
+    Boolean(data.flagAfter),
+    { before: data.flagBefore, after: data.flagAfter, call: data.replaceAllCall },
+  );
+
   check(
     '两轨都落盘',
     data.afterApply?.src?.[0] === EXPECT.after[0] &&

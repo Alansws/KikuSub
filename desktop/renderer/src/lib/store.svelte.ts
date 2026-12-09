@@ -54,6 +54,7 @@ import {
   type DownloadProgress,
 } from './downloadState';
 import { clipCaption, isFullClip, normalizeClip, type ClipScope } from './clipRange';
+import { cuesWithIds, type ReplaceAllCue } from './replaceAllCues';
 import {
   exportAspectLabel,
   exportCodecLabel,
@@ -511,17 +512,16 @@ export async function replaceAllInTracks(
   /** 正则 replacer 的倒数第二个参数是本次命中的起点（无捕获组时就是第 2 个）。 */
   const matchStart = (args: unknown[]) => Number(args[args.length - 2]);
   let sourceCount = 0;
-  let nextCues: Cue[] | undefined;
+  let nextCues: ReplaceAllCue[] | undefined;
   if (tracks.includes('source')) {
-    nextCues = app.cues.map((cue, index) => {
-      const text = cue.text.replace(pattern(), (match, ...args) => {
+    const texts = app.cues.map((cue, index) =>
+      cue.text.replace(pattern(), (match, ...args) => {
         if (skip?.has(`${index}:source:${matchStart(args)}`)) return match;
         sourceCount += 1;
         return replacement;
-      });
-      return { start: cue.start, end: cue.end, text };
-    });
-    if (!sourceCount) nextCues = undefined;
+      }),
+    );
+    nextCues = sourceCount ? cuesWithIds(app.cues, texts) : undefined;  // id 必传，见 replaceAllCues.ts
   }
   let targetCount = 0;
   let nextTexts: string[] | undefined;

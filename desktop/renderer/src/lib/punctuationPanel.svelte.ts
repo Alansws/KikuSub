@@ -21,6 +21,7 @@ import {
   type PauseStyle,
 } from './punctuation';
 import { api } from './api';
+import { cuesWithIds, type ReplaceAllCue } from './replaceAllCues';
 import {
   app,
   applyCueSnapshot,
@@ -344,17 +345,16 @@ export async function applyPunctClean(): Promise<number> {
       .join(' / ');
     const body: {
       label: string;
-      cues?: { start: number; end: number; text: string }[];
+      cues?: ReplaceAllCue[];
       lang?: string;
       texts?: string[];
     } = { label: `清理标点（${label}）` };
 
     if (plans.source && sourceTotal) {
-      body.cues = app.cues.map((cue, index) => ({
-        start: cue.start,
-        end: cue.end,
-        text: plans.source!.texts[index],
-      }));
+      // 必须回传 `cue.id`（2026-12-09 BUG-1）：id 由（起止时间 + 文本）算出，改文本
+      // 必然换号，而疑难句标记按 id 跟随。不回传 = 清一次标点就静默丢标记。
+      // id 的搬运统一走 `cuesWithIds`——`planClean` 只产出文本。
+      body.cues = cuesWithIds(app.cues, plans.source.texts);
     }
     if (plans.target && targetTotal) {
       body.lang = app.trackLang;
