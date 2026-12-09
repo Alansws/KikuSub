@@ -557,51 +557,9 @@ export async function replaceAllInTracks(
   }
 }
 
-/**
- * 在时间轴某处插入一条 0.8 秒空字幕，并直接把光标放进右侧文本框。
- * 用于气声 / 模型识别为空 / 只想手打一个「啊」的场景。
- */
-export async function insertCueAt(center: number): Promise<number> {
-  if (!app.media) {
-    toast('请先导入媒体', 'warn');
-    return -1;
-  }
-  const duration = app.media.duration || 0;
-  const LENGTH = 0.8;
-  let start = Math.max(0, center - LENGTH / 2);
-  let end = start + LENGTH;
-  if (duration > 0 && end > duration) {
-    end = duration;
-    start = Math.max(0, end - LENGTH);
-  }
-  start = Math.round(start * 1000) / 1000;
-  end = Math.round(end * 1000) / 1000;
-  if (end - start < 0.05) {
-    toast('这里太靠近片尾，放不下 0.8 秒字幕', 'warn');
-    return -1;
-  }
-  let index = app.cues.findIndex((cue) => cue.start > start);
-  if (index < 0) index = app.cues.length;
-  try {
-    const data = await api.insertCue(index, { start, end, text: '' });
-    applyCueSnapshot(data);
-    await loadTranslations();
-    scheduleDraftSave();
-    // 空字幕一定是日文原文；切回原文模式，并确保右侧检查器可见，
-    // 否则 editNonce 找不到 textarea，用户还得自己再点开一次。
-    app.inspectorOpen = true;
-    setTrackMode('source');
-    play.selected = index;
-    seekTo(start + 0.02);
-    play.selectNonce += 1;
-    play.editNonce += 1;
-    toast('已插入 0.8 秒空字幕，直接输入文本即可');
-    return index;
-  } catch (err) {
-    toast(`插入字幕失败：${(err as Error).message}`, 'error');
-    return -1;
-  }
-}
+// 「添加空字幕」的动作搬到了独立文件（落点判定 + 请求 + 焦点），这里只再导出，
+// 既有调用方（App.svelte 的 ⌘↩、右键菜单）不必改 import 路径。
+export { insertCueAt } from './cueInsert.svelte';
 
 // ---------------------------------------------------------------------------
 // 本机 TTS：系统 say（零显存兜底）+ OmniVoice 零样本克隆

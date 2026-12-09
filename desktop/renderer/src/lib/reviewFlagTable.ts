@@ -96,6 +96,13 @@ export function flagPosition(flaggedRowList: readonly number[], selected: number
 export interface TableProjection extends RowProjection {
   /** 疑难句的行集合（表格页边画小旗用）。 */
   flagged: Set<number>;
+  /**
+   * 这一份投影**实际**是不是筛选结果。
+   *
+   * 不能拿 `flagFilter.only` 当判据：一条标记都没有时投影退回全量（`only &&
+   * flagged.size > 0`），此时滚动仍按真实下标算。用错了会把列表滚到空处。
+   */
+  filtered: boolean;
 }
 
 /**
@@ -127,5 +134,38 @@ export function tableProjection(
     ? Array.from(flagged).sort((a, b) => a - b).map((i) => cues[i])
     : cues.slice(rowStart, rowEnd);
   const projection = projectRows(cues, rows, rowStart, rowH, filtered);
-  return { ...projection, flagged };
+  return { ...projection, flagged, filtered };
 }
+
+/**
+ * 「要滚到第 i 句」在**当前表格的滚动坐标**里是第几行（`-1` = 完全落不到表里）。
+ *
+ * 表头的疑难筛选是行号投影：筛选态下表格只渲染标记句，第 520 句可能正好是筛选结果
+ * 里的第 3 行。调用方必须用这个行位置算滚动偏移，不能直接拿 `app.cues` 的真实下标当
+ * 行号——真实下标会把列表滚到筛选结果的外面，表现就是「点波形跳转到某句，表格纹丝
+ * 不动」，用户 2026-12-09 报的正是这个。
+ *
+ * 全量模式下投影就是整张表，真实下标 = 滚动行号（与改动前的口径完全一致）。
+ *
+ * 筛选态里目标句没被标记时（`indices` 里找不到），落到**行号最接近**的那条标记句：
+ * 用户点的是波形上的某一处，列表至少应该跟到附近，而不是原地不动。
+ */
+export function scrollRowFor(projection: RowProjection, index: number, filtered: boolean): number {
+  if (index < 0) return -1;
+  if (!filtered) return index;
+  const { indices } = projection;
+  if (!indices.length) return -1;
+  const at = indices.indexOf(index);
+  if (at >= 0) return at;
+  let best = 0;
+  let bestDelta = Number.POSITIVE_INFINITY;
+  for (let k = 0; k < indices.length; k += 1) {
+    const delta = Math.abs(indices[k] - index);
+    if (delta < bestDelta) {
+      best = k;
+      bestDelta = delta;
+    }
+  }
+  return best;
+}
+

@@ -20,6 +20,7 @@
   import { portal } from '../../lib/portal';
   import { tcShort } from '../../lib/time';
   import { currentFlagCount, flagFilter, toggleCurrentFlag } from '../../lib/reviewFlags.svelte';
+  import { cueRangeForAdd } from '../../lib/cueInsertPlan';
   import { clipBusy, exportCueAudioClip } from '../../lib/audioClip.svelte';
   import { isCueFlagged } from '../../lib/reviewFlags';
 
@@ -98,10 +99,26 @@
     void mergeCuesAt(indices);
   }
 
+  /**
+   * 「添加字幕」的落点（2026-12-09 修）：**有时间选区就按选区铺一条**，
+   * 没有才在光标处居中插 0.8 秒。
+   *
+   * 旧实现永远走 `insertCueAt(t)`，把用户框好的一段时间丢在一边——用户必须先加
+   * 一条 0.8 秒、再手动把字幕条拉到选区上重新对齐。判定（落点是否在选区内、
+   * 选区是否只是「点了一条已有字幕」）在 `lib/cueInsertPlan.ts` 的
+   * `cueRangeForAdd()`，纯函数有单测。
+   */
+  const addRange = $derived.by(() => {
+    const m = menu;
+    if (!m) return null;
+    return cueRangeForAdd(selection, app.cues, m.t);
+  });
+
   async function addCueHere() {
     const t = menu?.t ?? play.time;
+    const range = addRange;
     menu = null;
-    await insertCueAt(t);
+    await insertCueAt(t, range);
   }
 
   /** 右键「以此句音频新建音色」：先给角色起名，再让后端精确切片。 */
@@ -165,7 +182,11 @@
     <div class="ctx-head">
       <span>{tcShort(menu.t)}</span>
       <span class="ctx-hint">
-        {menu.index >= 0 ? `第 ${menu.index + 1} 句` : '0.8 秒'}
+        {menu.index >= 0
+          ? `第 ${menu.index + 1} 句`
+          : addRange
+            ? `选区 ${(addRange.end - addRange.start).toFixed(2)} 秒`
+            : '0.8 秒'}
       </span>
     </div>
     {#if menu.merge.length >= 2}
@@ -256,10 +277,14 @@
       </button>
       <div class="ctx-sep"></div>
     {/if}
-    <button class="ctx-item" onclick={addCueHere} role="menuitem">
+    <button class="ctx-item" onclick={addCueHere} role="menuitem" data-ctx-add-cue>
       <Icon name="plus" size={12} />
       <span class="ctx-label">添加字幕</span>
-      <span class="ctx-hint">在光标处居中插入空字幕</span>
+      <span class="ctx-hint">
+        {addRange
+          ? `按选区铺 ${(addRange.end - addRange.start).toFixed(2)} 秒`
+          : '在光标处居中插入空字幕'}
+      </span>
     </button>
   </div>
 {/if}

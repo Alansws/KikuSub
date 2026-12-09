@@ -48,9 +48,10 @@
   import { chapters, loadChapters, seekToMark } from '../lib/chapters.svelte';
   import { switchMonitorVideo } from '../lib/proxySwitch.svelte';
   import { cueMarks } from '../lib/reviewMargin';
-  import { flagFilter } from '../lib/reviewFlags.svelte';
+  import { flagFilter, refocusAfterFlagFilter } from '../lib/reviewFlags.svelte';
   import { exportRowClip, toggleRowFlag } from '../lib/reviewRowActions.svelte';
-  import { tableProjection } from '../lib/reviewFlagTable';
+  import { scrollRowFor, tableProjection } from '../lib/reviewFlagTable';
+  import { scrollRowIntoView } from '../lib/reviewScroll';
   import { resolveBookmarkIndex } from '../lib/reviewBookmark';
   import { jobBusy, proxyJobBusy } from '../lib/jobState';
   import { tcShort } from '../lib/time';
@@ -1362,38 +1363,19 @@
     toast('已把时间选区同步到转写页，可直接开始局部转写');
   }
 
-  let revealRaf = 0;
-
+  /**
+   * 把某一句滚进视野。
+   *
+   * 注意传进来的 `i` 是**真实下标**（`app.cues` 里的位置），而疑难筛选会把表格投影
+   * 成只剩标记行：此时第 520 句在列表里可能是第 3 行，直接拿 520 算偏移会把列表
+   * 滚到筛选结果之外（表现就是「点波形跳过去了，表格纹丝不动」）。
+   * 行位置换算走 `scrollRowFor()`，滚动动画本身在 `lib/reviewScroll.ts`。
+   */
   function revealRow(i: number) {
     if (!rowsEl) return;
-    // 判定与目标位置都是纯计算（lib/reviewTable.ts），这里只负责滚动动画
-    const target = revealScrollTop({
-      index: i,
-      scrollTop: rowsEl.scrollTop,
-      viewH: rowsEl.clientHeight,
-      rowH: rowHeight,
-    });
-    if (target === null) return;
-    cancelAnimationFrame(revealRaf);
-    // 播放中必须瞬时：平滑滚动会被后台窗口节流，让人以为表格没跟上。
-    // 暂停时的跳转用 120ms 自己滚，手感比浏览器自带 smooth（约 300ms）干脆。
-    if (play.playing || matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      rowsEl.scrollTop = target;
-      return;
-    }
-    const from = rowsEl.scrollTop;
-    const dist = target - from;
-    if (Math.abs(dist) < 2) {
-      rowsEl.scrollTop = target;
-      return;
-    }
-    const t0 = performance.now();
-    const step = (now: number) => {
-      const k = Math.min(1, (now - t0) / 120);
-      if (rowsEl) rowsEl.scrollTop = from + dist * (1 - Math.pow(1 - k, 3)); // 导入新媒体时视图可能已卸载
-      if (k < 1) revealRaf = requestAnimationFrame(step);
-    };
-    revealRaf = requestAnimationFrame(step);
+    const row = scrollRowFor(rows, i, rows.filtered);
+    if (row < 0) return;
+    scrollRowIntoView(rowsEl, row, { rowHeight, instant: play.playing });
   }
 
   /**
@@ -1420,6 +1402,12 @@
     if (first === lastRevealed) return;
     lastRevealed = first;
     if (isTypingTarget()) return;
+    // 筛选态下播放头那句多半不在表里：别把选中行拖到看不见的行上（那会把
+    // 「退出筛选回不到原句」变成另一个版本），只把列表滚到最近的标记句。
+    if (rows.filtered && !rows.flagged.has(first)) {
+      revealRow(first);
+      return;
+    }
     if (!selectedInBlock && play.selected !== first) play.selected = first;
     revealRow(selectedInBlock ? play.selected : first);
   });
@@ -1448,6 +1436,13 @@
     const keys = new Set(app.cues.map((cue) => `${cue.start}:${cue.end}`));
     const next = laneSelection.filter((key) => keys.has(key));
     if (next.length !== laneSelection.length) laneSelection = next;
+  });
+
+  // 疑难筛选进出后重新定位（作废滚动去重锚点 + 选中最近的一句），逻辑在 lib。
+  $effect(() => {
+    void flagFilter.only;
+    lastRevealed = -1;
+    void nextTick().then(refocusAfterFlagFilter);
   });
 
   // 切回「原文 / 译文 / 双语」时，表格要滚到当前时间对应的那一句。
