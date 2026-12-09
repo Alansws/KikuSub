@@ -104,9 +104,15 @@ SRC = REPO_ROOT / "desktop" / "renderer" / "src"
 #              搬进 `lib/reviewCues.ts` 的 `clampMenuPoint()`（两份魔数合一）。
 #              ReviewView 先 +12（接线两个回调）再 −12（抽走），净 1776 不变；
 #              预算不动，仍是 1776。
+# 2026-12-09（按选区添加字幕 + 疑难筛选回位修 bug）：先抽再接线——
+#              「添加空字幕」的动作（落点判定 + 请求 + 焦点）整块搬到
+#              `lib/cueInsert.svelte.ts`，store 只留一行再导出，3160 → 3118；
+#              表格滚动动画搬到 `lib/reviewScroll.ts`、筛选回位算法搬到
+#              `lib/reviewFlags.svelte.ts` 的 `refocusAfterFlagFilter()`，
+#              ReviewView 1776 → 1771。两处都按实测值下调，没有放宽。
 BUDGET = {
-    "lib/store.svelte.ts": 3160,
-    "views/ReviewView.svelte": 1776,
+    "lib/store.svelte.ts": 3118,
+    "views/ReviewView.svelte": 1771,
 }
 
 

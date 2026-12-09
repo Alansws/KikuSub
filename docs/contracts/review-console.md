@@ -184,12 +184,26 @@
   `reseatSkippedAfterReplaceAll()` 平移剩余锚点；双语下仍只压一步历史。
   快捷键 `review.findPrev` / `review.findNext` 的 `scope` 是 `'find'`，只在查找栏打开时
   参与匹配（默认 ⌘G / ⇧⌘G），避免用户改键后把方向键从正文编辑里抢走。
-- **右键手动补字幕**：音轨 `contextmenu` → 「添加字幕」→ `insertCueAt(t)` 在光标处居中插入
-  **0.8 秒空字幕**（贴片尾时自动前移），随后 `play.editNonce` 让右侧检查器文本框拿到焦点。
-  这是给气声 / 模型识别为空 / 只想手打「啊」的场景用的，不要试图自动跑识别。
-  **右键菜单与新建音色浮层必须用 `portal` 挂到 `body`**：`.view-enter.animated` 的切页动画
-  `fill-mode: both` 会让计算后的 transform 变成 identity matrix，从而成为 `position: fixed`
-  的包含块；留在里面会把菜单整体推偏「侧栏 + 工具栏」的距离（用户报过「离鼠标太远」）。
+- **右键手动补字幕（2026-12-09 改为「有选区就按选区」）**：音轨 / 波形 `contextmenu` →
+  「添加字幕」→ `insertCueAt(t, range)`。这是给气声 / 模型识别为空 / 只想手打「啊」的
+  场景用的，不要试图自动跑识别。
+  - **有时间选区时，起止就是选区两端**（`planCueInRange()`）；没有选区才回到
+    「光标处居中插 0.8 秒、贴片尾自动前移」（`planCueAt()`）。两个落点判定都在
+    `lib/cueInsertPlan.ts`（纯函数 + 单测 `desktop/test/cueInsertPlan.test.mjs`），
+    动作层在 `lib/cueInsert.svelte.ts`，`store.svelte.ts` 只再导出。
+  - **为什么改**：2026-12-09 用户报障「框选一段时间选区后右键添加波形，应该直接按
+    刚才的选区添加字幕，不是固定添加一个 0.8s 的字幕条，搞得我还得手动去拉字幕条
+    重新对齐」。旧实现完全不看选区。
+  - **三个条件同时成立才用选区**（`cueRangeForAdd()`）：有选区、右键落点在选区内、
+    选区**不等于某条已存在的字幕块**。第三条是因为「单击字幕块」也会留下同区间的
+    选区，那时按选区插会立刻叠出一条完全重叠的空条。
+  - 菜单项右侧如实写出落点（「按选区铺 N 秒」/「在光标处居中插入空字幕」），
+    别让用户猜条是从哪来的。插入后 `play.editNonce` 让右侧检查器文本框拿到焦点，
+    `label` 分别是 `按选区添加字幕 mm:ss.mmm` / `在 mm:ss.mmm 添加空字幕`（一步 ⌘Z）。
+  - **右键菜单与新建音色浮层必须用 `portal` 挂到 `body`**：`.view-enter.animated` 的
+    切页动画 `fill-mode: both` 会让计算后的 transform 变成 identity matrix，从而成为
+    `position: fixed` 的包含块；留在里面会把菜单整体推偏「侧栏 + 工具栏」的距离
+    （用户报过「离鼠标太远」）。
 - **复制 / 粘贴字幕（2026-11-17 新增）**：给气声 / 极轻的「吸って」「入って」这类
   局部转写常常空结果的句子用——只要有一处转对了，就把它原样搬到第二处、第三处。
   - **剪贴板内容**：原文 + 原时长 + 各语种译文（`{lang: {text, base}}`）。`base` 必须
@@ -820,9 +834,9 @@
 
 #### 3.4.15 设置改成居中偏好浮层（2026-11-24 方案 A）— **已作废，见 §3.4.18**
 
-> ⚠️ 本节描述的是「820×580 居中偏好浮层」那一版，**已被用户否决并整体回退**
-> （2026-11-24，设置退回整页形态，见 §3.4.18）。保留原文只为记录当时为什么这么改，
-> **不要照它改代码**。
+> ⚠️ 本节描述的是「820×580 居中偏好浮层」那一版，**已被用户否决并整体回退**。
+> 设置后来（2026-11-30）又变成**独立悬空可拖动浮窗**，现行实现在 §3.4.18。
+> 保留原文只为记录当时为什么这么改，**不要照它改代码**。
 
 §3.4.14 那一版把设置做成了「应用侧栏 + 应用顶栏 + 设置类别栏」的三栏同屏，
 读起来是网页而不是偏好窗。当日按方案 A 重做，**§3.4.14 的结构描述作废**，
@@ -937,31 +951,39 @@
   `user-data-dir`），等于一直在量亮色；现在 `run(..., theme)` 会把主题注入渲染进程，
   并断言 `activeTheme === 'dark'`。
 
-#### 3.4.18 设置页回到整页形态（2026-11-24，用户决定）
+#### 3.4.18 设置：整页 ⇄ 悬空浮窗的两次往返（2026-11-24 → 2026-11-30）— **现行是悬空浮窗**
 
-> 触发：用户说「设置变成弹出来的形式，界面太小、总体效果还是太差」，要求**只把设置页**
-> 退回「不是弹出来」的最后一版，其余改动一律不动，然后重新打包。
+> 这一节记的是一段**来回改过两次**的历史，别只读前半段就动手。
+>
+> 1. **2026-11-24**：用户说「设置变成弹出来的形式，界面太小、总体效果还是太差」，
+>    要求把设置退回**整页形态**（`app.view === 'settings'`），其余改动不动。
+> 2. **2026-11-30**：又升级为**独立悬空、可拖动 / 可缩放的偏好设置窗**
+>    （`components/settings/FloatingPreferencesWindow.svelte`，默认 720×620，
+>    单 BrowserWindow 内的浮层，不带全屏遮罩）。
 
-- **设置重新成为一页**：`app.view === 'settings'` 是 `App.svelte` 视图分支里的正常一页，
-  侧栏「设置」用 `class:active={app.view === 'settings'}` + `setView('settings')`。
-  `lib/settingsOverlay.svelte.ts` **已删除**——不要为了「保留一条旧路径」把它留着。
-- **§3.4.15 原方案 A（820×580 居中偏好浮层）整个作废**：遮罩、`--sheet-*` 令牌、
-  `container-type: inline-size` + `@container sheet` 断点、38px 标题栏、竖排 API Key 控件
-  全部撤回。设置子树的 `@media` 断点恢复成**问视口**（1120 / 900），因为整页形态下
-  内容栏宽度确实跟着视口走。
-- **保住的东西**（与「浮层还是整页」无关的结论，不许一并回退）：
+- **现行实现**（改设置页之前先认这个）：
+  - 状态在 `lib/settings/nav.svelte.ts` 的 `settingsNav`（`open` + `tab`），
+    由 `openSettings()` / `closeSettings()` / `toggleSettings()` 驱动；
+    `App.svelte` 顶层挂 `<FloatingPreferencesWindow />`，`settingsNav.open` 为真时 `portal` 到 body。
+  - 侧栏「设置」调 `toggleSettings()`（`isActive('settings')` 读 `settingsNav.open`），
+    菜单 `settings` 项与 ⌘, 调 `openSettings()`；`Esc` 在 `settingsNav.open` 时关闭浮窗。
+  - 浮窗位置 / 尺寸持久化在 `localStorage['kikusub.prefsWindow.v1']`，
+    夹取与最小尺寸是 `lib/floatBox.ts` 的纯函数（`clampFloatBox` / `parseFloatBox`）。
+  - **没有** `lib/settingsOverlay.svelte.ts`（2026-11-24 删掉后没再复活）；
+    别再按 §3.4.15 那一版的 820×580 居中遮罩层去改。
+- **两次往返都保住的结论**（与「整页还是浮窗」无关，不许一并回退）：
   - §3.4.14 的**类别列表 + 分组卡片**：左侧 176px 竖向类别列表、`.set-group` / `.set-row`
     的 Inset 分组、彩色小图标；
   - §3.4.16 的**flex 折行修法**：`.set-row { flex-wrap: wrap; row-gap: 6px }`、
     `.set-row-main { flex: 1 1 240px }`、`.set-row-ctl { flex: 1 1 auto; flex-wrap: wrap;
     min-width: 0; margin-left: auto }`、`.set-path { flex: 1 1 auto }`、VoiceClonePanel
-    两行网格。它防的是「说明列被压成 9–11 行竖条」，在整页里同样会犯。
+    两行网格。它防的是「说明列被压成 9–11 行竖条」，浮窗里更容易犯。
   - `set-tab-*` / `set-pane-*` DOM ID 与 `.settings` 作为滚动容器的角色，
     `capture_settings_*.sh`、`verify_settings_*.mjs` 都不用改选择器。
-- **`setView('settings')` 不再有特殊分支**：它就是一个普通的 `app.view` 赋值。
-  菜单 `menu:settings`、⌘,、5 处「去设置」按钮全部照旧工作，因为入口一直是它。
-- **回归**：`verify_settings_layout.mjs` 的滚动容器从 `.set-content` 改成 `.settings`
-  （整页形态下内容列不自己滚），断言三条不变量不变。
+  - 浮窗内视口宽度不等于应用视口：媒体查询要问**浮窗自身**（`@container` 或容器宽度），
+    不要再按应用视口写 1120 / 900 的断点。
+- **回归**：`verify_settings_layout.mjs` 的滚动容器是 `.settings`（内容列自己不滚），
+  `verify_settings_ai_fold.mjs` 守 AI 页签折叠态。
 
 #### 3.4.19 200% 页面缩放不在支持范围（2026-11-24 用户决定，永久生效）
 
@@ -1612,6 +1634,29 @@
   行号仍取 `app.cues` 的真实下标（表格用 `view.rowIndices[k]`，不再自己按
   `rowStart + k` 推算——否则筛选后行号整体错位）。关闭筛选即回全量列表，标记不受影响，
   筛选开关也不进历史（`lib/reviewFlags.svelte.ts` 的 `flagFilter`）。
+- **筛选进出必须重新定位（2026-12-09 修用户报障）**：报障原话是「点黄色铅笔退出疑难句
+  状态，就回不到原本那个字幕条了，默认从第一条字幕开始」，以及「退出后哪怕在时间波形上
+  点刚刚那个字幕条，底部字幕也不跳转，必须先点旁边那条再点回来」。
+  - **根因两层**，都在「行号投影换血」：
+    1. 筛选开 / 关把表格的**行号映射整个换掉**，退出后 `scrollTop` 还停在筛选列表的
+       位置，没有任何人重新定位——看到的就是顶部第 1 条；
+    2. 视图的 `lastRevealed` 去重锚点还记着旧投影下的那一句，之后播放头落到同一句时
+       `first === lastRevealed` 直接 return，滚动被静默吞掉，于是「必须先点旁边一条
+       再点回来」。
+  - **修法**：`refocusAfterFlagFilter()`（`lib/reviewFlags.svelte.ts`）在筛选切换后把
+    当前句重新选中并 `play.selectNonce += 1`；进筛选时钉住「原来那一句」
+    （`enableFlagFilter()` 写 `pinnedCue`），**退出筛选才消费**——否则退出时拿到的是
+    筛选态里那个最近标记句，回不到原句。视图的 `$effect` 同时作废 `lastRevealed`。
+  - **滚动行号必须换算**：`revealRow(i)` 里的 `i` 是真实下标，筛选态要经
+    `scrollRowFor(rows, i, rows.filtered)` 换成投影里的行位置再乘行高。判据读
+    `rows.filtered` 而**不是** `flagFilter.only`：一条标记都没有时投影会退回全量，
+    用错会把列表滚到空处。目标句没被标记时落到行号最近的那条标记句。
+  - **筛选态不改选中行**：播放头落在一条没被标记的字幕上时，`cueIndex` 的 effect 只把
+    列表滚到最近的标记句，**不**把 `play.selected` 拖到看不见的行上——那会把
+    「退出筛选回不到原句」换成另一个版本。
+  - 回归：`desktop/test/reviewFlagScroll.test.mjs`（6 条）、
+    `tools/shots/verify_cue_add_and_flag_return.mjs` 的 B 段（真实界面：深度位置 →
+    进筛选 → 退出 → 回到原句且真实滚到位 → 波形点击同一条仍能跟随）。
 - **快捷键**：`⌥⌘U` 标记/取消当前句、`⌥⌘↑` / `⌥⌘↓` 上/下一条疑难句（环形跳转）。
 - **音频片段导出**（`core/audio_clip.py` + `server/routes_audio_clip.py`）——
   **对任意字幕可用，与是否疑难标记无关**（它只是最常用在疑难句上）：
