@@ -52,3 +52,20 @@ export function saveExportStyleLocal(style: SubtitleStylePayload): void {
     /* 存储不可用时忽略：样式本来也只是一次性的界面偏好 */
   }
 }
+
+/**
+ * 「恢复默认样式」要落到哪一份：优先匹配 `default.preset` 命名的预设，
+ * 没有预设就退回后端给的 default，两者都缺返回 null。
+ *
+ * 纯函数，从 `store.svelte.ts` 抽出来（那里有行数预算，只许变短）。
+ */
+export function resolveDefaultStyle(
+  styles: { presets?: { key: string; style: SubtitleStylePayload }[]; default?: SubtitleStylePayload } | null,
+): SubtitleStylePayload | null {
+  const fallback = styles?.default;
+  const preset = styles?.presets?.find(
+    (item) => item.key === (fallback?.preset ?? 'fansub'),
+  );
+  if (preset) return { ...preset.style };
+  return fallback ? { ...fallback } : null;
+}

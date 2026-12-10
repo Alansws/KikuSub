@@ -114,8 +114,9 @@ BUDGET = {
     # 2026-12-10（导出重构 Phase 3）：后台抽帧样式预览整块删除——`scheduleStylePreview` /
     #              `refreshStylePreview` / `previewAt` / `previewZoom` / `stylePreview*` 状态与
     #              定时器全部下线，监看区改用 `lib/exportStyleRender.ts` 做前端 1:1 叠字。
-    #              实测 3090 → 2997，预算同步下调（只降不升）。
-    "lib/store.svelte.ts": 2997,
+    #              实测 3090 → 2997；同轮把「恢复默认样式」的预设解析抽成
+    #              `lib/exportStorage.ts::resolveDefaultStyle()`，再降到 2995，预算按实测记录。
+    "lib/store.svelte.ts": 2995,
     "views/ReviewView.svelte": 1771,
 }
 

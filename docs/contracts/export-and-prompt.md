@@ -115,6 +115,33 @@
     （`keep_absolute_timeline` 仍保留原片绝对时间）。
   - 回归：`tests/test_export_segments.py`（相邻归并、跨章拼接重排、copy 拼接、按章拆分、
     重名不覆盖、字幕多段导出）。
+- **右侧检查器 2 页签与底部 Dock（2026-12 重做，D2）**：右栏只有「导出成片 | 导出字幕」，
+  **不再有「字幕样式」平级页签**——字幕样式是 burn / ASS 的子配置，由
+  `components/export/ExportStyleInline.svelte` 内联展开（6 预设网格 + 字号/边距 + 详情折叠，
+  原生 checkbox 一律用 `ToggleSwitch`）。
+  - **导出成片页**三层结构：核心导出（形式 / 字幕轨 / 规格 / 章节 / 随片 SRT）常驻展开；
+    画幅 / 编码 / 色彩 / 性能收进「高级设置」折叠区，折叠头一行实时摘要
+    （`原比例 · H.265 · 自动色彩 · 平衡`，HDR 原片加徽标）。`copy` 模式收起全部画质参数，
+    只留一行「无损原画复制」。选 `soft` 且未改画质时给一条可点提示：「只需加字幕不改画质？
+    改用『仅封装』」。
+  - **导出字幕页**：格式 / 轨道 / 译文语种 / 时间轴坐标（归零 ↔ 保持原片，对接
+    `keep_absolute_timeline`）/ 最近导出；`ASS` 时挂同一个 `ExportStyleInline`。
+  - **底部 Dock 永不滚出首屏**：目录行（截断 + 更改 + 打开）、单行摘要、语义化主按钮
+    （`开始导出` / `导出本段成片` / `合并导出 N 个章节` / `按章导出 N 个文件` / `导出字幕`）。
+    摘要多章时写明「N 个章节 · 合并为 1 个成片」或「按章拆分 N 个文件」。
+  - **范围胶囊文案只有一处实现**：`lib/exportSegments.ts::scopeChipLabel()`，
+    形如 `全片 · 982 条` / `章节二 · 320 条` / `2 个章节（合并） · 512 条` /
+    `2 个章节（分章） · 512 条` / `自定义 37:02 → 2:12:30 · 512 条`。弹层、波形、主按钮
+    都读同一份状态，禁止各拼一套。
+  - **弹层必须 portal**：`.scope-panel` 用 `lib/popoverAnchor.ts` 的 `anchorPopover`
+    挂到 body，组件内**不许再写 `position` / `z-index`**（卡片头在 `overflow:hidden`
+    的舞台里，绝对定位会被裁；守卫是 `desktop/test/popover-portal-guard.test.cjs`）。
+  - **回归**：`tools/shots/verify_export_layout.mjs`（几何：无手输时间框、2 页签、
+    无横向溢出、最小窗 1080×680 下裁切台与规格卡不出视口）与
+    `tools/shots/verify_export_interactions.mjs`（交互：缩放等效倍率、多章四处同步、
+    拖选同步、叠字随样式实时变化、全模式可看、显隐开关）；纯逻辑单测在
+    `desktop/test/exportSegments.test.mjs`（含「normalizeClip 必须保留 segments」）与
+    `desktop/test/exportStyleRender.test.mjs`（含前后端比例常量对账）。
 - **监看与波形裁切台（2026-12 重做）**：导出页左侧是**唯一**的画面监看区，
   不再有「成片监看」标签与「互动画面 / 字幕精渲 / 字体特写」切换；**所有模式**都实时叠字
   （`burn` 1:1 复刻字体/字重/字号/描边/阴影/边距/双语副行，`soft`/`copy` 用清爽默认样式），

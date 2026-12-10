@@ -35,6 +35,7 @@ import {
   type TranslationTrack,
   type TtsDownloadStatus,
   type UncertainFlag,
+  type CueExportOptions,
   type TtsEngineInfo,
   type TtsVoiceInfo,
   ttsAudioUrl,
@@ -83,6 +84,7 @@ export type { ExportUiState } from './exportHelpers';
 import {
   DEFAULT_EXPORT_STYLE,
   readSavedExportStyle,
+  resolveDefaultStyle,
   saveExportStyleLocal,
 } from './exportStorage';
 import { optimisticTranscribeJob, rangeDoneText } from './transcribeJob';
@@ -1524,19 +1526,12 @@ export function updateExportStyle(patch: Partial<SubtitleStylePayload>) {
 
 /** 恢复出厂样式（预设优先，缺省回后端给的 default）。 */
 export function resetExportStyle() {
-  const fallback = exporter.styles?.default;
-  const preset = exporter.styles?.presets?.find(
-    (item) => item.key === (fallback?.preset ?? 'fansub'),
-  );
-  if (!preset && !fallback) return;
-  editExportUi(
-    'style.reset',
-    () => '恢复默认样式',
-    () => {
-      exporter.style = { ...(preset ? preset.style : fallback!) };
-      saveExportStyle();
-    },
-  );
+  const next = resolveDefaultStyle(exporter.styles);
+  if (!next) return;
+  editExportUi('style.reset', () => '恢复默认样式', () => {
+    exporter.style = next;
+    saveExportStyle();
+  });
 }
 
 /** 同一根滑杆 / 颜色盘连续输入多久算「一次调整」。 */
@@ -2206,15 +2201,7 @@ export async function restoreDraft(opts: { auto?: boolean } = {}) {
  */
 export async function exportCues(
   format: 'SRT' | 'ASS' | 'VTT' | 'TXT' = 'SRT',
-  opts: {
-    track?: TrackMode;
-    lang?: string;
-    clipStart?: number;
-    clipEnd?: number;
-    clipLabel?: string;
-    segments?: { start: number; end: number; label?: string; chapterId?: string }[];
-    keepAbsolute?: boolean;
-  } = {},
+  opts: CueExportOptions = {},
 ) {
   if (!app.cues.length) {
     toast('当前没有可导出的字幕', 'warn');

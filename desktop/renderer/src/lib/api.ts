@@ -333,6 +333,20 @@ export interface ExportStyleOptions {
   font_error: string;
 }
 
+/** 独立字幕导出的选项（成片导出与字幕导出共用同一套片段/多段口径）。 */
+export interface CueExportOptions {
+  track?: 'source' | 'target' | 'both';
+  lang?: string;
+  clipStart?: number;
+  clipEnd?: number;
+  clipLabel?: string;
+  /** 多选章节：多段窗口（服务端按累计偏移重排）。 */
+  segments?: { start: number; end: number; label?: string; chapterId?: string }[];
+  /** 片段导出时保留原片绝对时间轴（不归零）。 */
+  keepAbsolute?: boolean;
+  style?: SubtitleStylePayload;
+}
+
 export interface ExportJobPayload {
   media_id: string;
   mode: 'burn' | 'soft' | 'copy';
@@ -1932,18 +1946,7 @@ export const api = {
 
   exportCues: (
     format: 'SRT' | 'ASS' | 'VTT' | 'TXT',
-    opts: {
-      track?: TrackMode;
-      lang?: string;
-      clipStart?: number;
-      clipEnd?: number;
-      clipLabel?: string;
-      /** 多选章节：与成片导出同一口径的多段窗口（服务端按累计偏移重排）。 */
-      segments?: { start: number; end: number; label?: string; chapterId?: string }[];
-      /** 片段导出时保留原片绝对时间轴（不归零）。 */
-      keepAbsolute?: boolean;
-      style?: SubtitleStylePayload;
-    } = {},
+    opts: CueExportOptions = {},
   ) =>
     req<{
       path: string;
