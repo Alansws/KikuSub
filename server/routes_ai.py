@@ -1306,7 +1306,6 @@ def local_batch_run(
     cancel_ev = threading.Event()
     batch_id = f"lb-{uuid.uuid4().hex[:8]}"
     recorder = _make_trace_recorder(request, session)
-    session.last_trace_html = str(recorder.html_path)
     trace_hook = recorder.make_hook(kind=kind)
 
     raw_scope_label = str((resolved_scope or {}).get("label") or "").strip()

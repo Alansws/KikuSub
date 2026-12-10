@@ -19,6 +19,7 @@ from core.sensitive import MODE_SENSITIVE, normalize_mode
 
 from .deps import get_session, note_actor_activity, resolve_scope
 from .routes_ai import active_local_batch
+from .routes_cues import _media_stem
 from .security import require_token
 from . import workspace as workspace_store
 from .sessions import Session, media_cache_key
@@ -81,25 +82,40 @@ def read_session(request: Request, session: Session = Depends(get_session)) -> d
 
 
 def _latest_trace_html(request: Request, session: Session) -> str:
-    """返回最新本地模型留痕回放页路径（存在时），供驾驶舱一键打开。"""
-    cand = str(getattr(session, "last_trace_html", "") or "").strip()
-    if cand and Path(cand).exists():
-        return cand
+    """返回最新本地模型留痕回放页路径（存在时），供驾驶舱一键打开。
+
+    「最新」一律按**磁盘场次**算，不信任何会话内缓存：会话里那份路径只在
+    「启动本地短批」时写过，视觉探测 / OCR / Job 内的 AI hook 都不会更新它，
+    只要旧 index.html 还在，缓存就会永久压住更新的场次（现场「点了还是打开
+    上一部片」就是这么来的）。
+
+    顺序：
+    1. 当前媒体最新场次（`index.html` 仍存在）；
+    2. 当前媒体还没有留痕时，退回全局总览页（总览页列出所有场次，不会指错片）；
+    3. 未绑定媒体时取磁盘上最新的场次，再否则总览页。
+    """
     out_dir = getattr(getattr(request.app.state, "config", None), "output_dir", None)
     if not out_dir:
         return ""
+    stem = _media_stem(request, session)
     try:
-        listing = ai_trace.list_trace_sessions(out_dir, limit=1)
-        sessions_list = listing.get("sessions") or []
-        if sessions_list:
-            html_path = str(sessions_list[0].get("html_path") or "")
+        listing = ai_trace.list_trace_sessions(out_dir, limit=8, media_stem=stem)
+        for row in listing.get("sessions") or []:
+            html_path = str(row.get("html_path") or "")
             if html_path and Path(html_path).exists():
                 return html_path
+        if not stem:
+            # 没绑定媒体：任意媒体的最新场次都能看，取一条即可。
+            newest = ai_trace.list_trace_sessions(out_dir, limit=1).get("sessions") or []
+            if newest:
+                html_path = str(newest[0].get("html_path") or "")
+                if html_path and Path(html_path).exists():
+                    return html_path
         idx_path = str(listing.get("index_html") or "")
         if idx_path and Path(idx_path).exists():
             return idx_path
-    except Exception:  # noqa: BLE001
-        return ""
+    except Exception:  # noqa: BLE001 - 回放页路径取不到不能拖垮 status
+        log.debug("解析最新留痕回放页失败", exc_info=True)
     return ""
 
 

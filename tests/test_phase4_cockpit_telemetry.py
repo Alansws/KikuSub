@@ -383,3 +383,74 @@ def test_cli_non_mutating_writes_stay_out_of_timeline(tmp_path: Path) -> None:
     )
     fresh = client.get("/api/workspace/status", headers=auth()).json()["agent_timeline"]
     assert fresh[-1]["label"] == "修补第 2 句"
+
+
+# -- 回归：回放页路径按磁盘最新场次算，不看会话缓存 ------------------------
+
+
+def write_trace_session(
+    tmp_path: Path, folder: str, *, mtime: float, kind: str = "translate"
+) -> Path:
+    folder_path = tmp_path / "local_llm_traces" / folder
+    folder_path.mkdir(parents=True, exist_ok=True)
+    jsonl = folder_path / "traces.jsonl"
+    jsonl.write_text('{"kind":"%s"}\n' % kind, encoding="utf-8")
+    html = folder_path / "index.html"
+    html.write_text("<html></html>", encoding="utf-8")
+    os.utime(jsonl, (mtime, mtime))
+    return html
+
+
+def test_trace_html_follows_disk_newest_session(tmp_path: Path) -> None:
+    """旧场次 index.html 还在时，不能压住磁盘上更新的场次。"""
+    client = make_client(tmp_path)
+    seed_session(client, tmp_path, "ep20.mp4")
+    write_trace_session(tmp_path, "2026-12-09_ep20", mtime=1000.0, kind="translate")
+    newest = write_trace_session(tmp_path, "2026-12-10_ep20", mtime=2000.0, kind="vision")
+
+    st = client.get("/api/workspace/status", headers=auth()).json()
+    assert st["trace_html"] == str(newest)
+
+
+def test_trace_html_ignores_sessions_of_other_media(tmp_path: Path) -> None:
+    """换片后不能把上一部片的场次当成「最新」。"""
+    client = make_client(tmp_path)
+    seed_session(client, tmp_path, "ep21.mp4")
+    mine = write_trace_session(tmp_path, "2026-12-10_ep21", mtime=1000.0)
+    # 另一部片的场次更新，但当前会话绑定的是 ep21
+    write_trace_session(tmp_path, "2026-12-11_ep22", mtime=5000.0)
+
+    st = client.get("/api/workspace/status", headers=auth()).json()
+    assert st["trace_html"] == str(mine)
+
+
+def test_trace_html_falls_back_to_overview_when_media_has_no_trace(tmp_path: Path) -> None:
+    """当前媒体没有留痕时退回总览页，而不是别人的场次。"""
+    client = make_client(tmp_path)
+    seed_session(client, tmp_path, "ep23.mp4")
+    write_trace_session(tmp_path, "2026-12-11_ep24", mtime=5000.0)
+    overview = tmp_path / "local_llm_traces" / "index.html"
+    overview.write_text("<html></html>", encoding="utf-8")
+
+    st = client.get("/api/workspace/status", headers=auth()).json()
+    assert st["trace_html"] == str(overview)
+
+
+def test_list_trace_sessions_filters_by_media_stem_exactly(tmp_path: Path) -> None:
+    """`ep02` 不能误中 `my_ep02` 的场次。"""
+    from core import ai_trace
+
+    write_trace_session(tmp_path, "2026-12-10_ep02", mtime=1000.0)
+    write_trace_session(tmp_path, "2026-12-10_my_ep02", mtime=2000.0)
+
+    listing = ai_trace.list_trace_sessions(tmp_path, media_stem="ep02")
+    assert [row["name"] for row in listing["sessions"]] == ["2026-12-10_ep02"]
+    assert listing["sessions"][0]["media_stem"] == "ep02"
+    assert listing["total_sessions"] == 1
+
+    every = ai_trace.list_trace_sessions(tmp_path)
+    assert every["total_sessions"] == 2
+    assert [row["name"] for row in every["sessions"]] == [
+        "2026-12-10_my_ep02",
+        "2026-12-10_ep02",
+    ]

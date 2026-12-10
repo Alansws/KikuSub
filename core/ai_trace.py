@@ -607,9 +607,29 @@ class LocalTraceRecorder:
         return _hook
 
 
-def list_trace_sessions(output_dir: str | Path, *, limit: int = 30) -> dict[str, Any]:
-    """只返回留痕目录与统计元数据（零正文、零台词），可供 CLI 安全查询路径。"""
+def session_dir_media_stem(name: str) -> str:
+    """从 `YYYY-MM-DD_<safe_stem>` 目录名里取出媒体片段（不合命名时返回空串）。"""
+    head, sep, tail = str(name or "").partition("_")
+    if sep and len(head) == 10 and head[4] == "-" and head[7] == "-":
+        return tail
+    return ""
+
+
+def list_trace_sessions(
+    output_dir: str | Path,
+    *,
+    limit: int = 30,
+    media_stem: str = "",
+) -> dict[str, Any]:
+    """只返回留痕目录与统计元数据（零正文、零台词），可供 CLI 安全查询路径。
+
+    `media_stem` 非空时只返回该媒体的场次：留痕目录名是
+    `{日期}_{媒体主干名}`，按目录名精确比对（不做后缀匹配，
+    否则 `ep02` 会误中 `my_ep02`）。过滤在排序切片**之前**，
+    所以 limit 永远作用在同一媒体的场次上。
+    """
     root = traces_root(output_dir)
+    want_stem = _safe_stem(media_stem) if str(media_stem or "").strip() else ""
     sessions: list[dict[str, Any]] = []
     if root.exists():
         for child in root.iterdir():
@@ -617,6 +637,9 @@ def list_trace_sessions(output_dir: str | Path, *, limit: int = 30) -> dict[str,
                 continue
             jsonl = child / "traces.jsonl"
             if not jsonl.exists():
+                continue
+            stem_part = session_dir_media_stem(child.name)
+            if want_stem and stem_part != want_stem:
                 continue
             try:
                 stat = jsonl.stat()
@@ -630,6 +653,7 @@ def list_trace_sessions(output_dir: str | Path, *, limit: int = 30) -> dict[str,
             sessions.append(
                 {
                     "name": child.name,
+                    "media_stem": stem_part,
                     "count": count,
                     "updated_at": round(stat.st_mtime, 3),
                     "html_path": str(child / "index.html"),

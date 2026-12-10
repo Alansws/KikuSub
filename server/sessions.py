@@ -416,8 +416,6 @@ class Session:
         default_factory=lambda: deque(maxlen=AGENT_TIMELINE_LIMIT), repr=False
     )
     _timeline_seq: int = 0
-    # 最近一次本地模型留痕回放页路径（`local_llm_traces/.../index.html`）
-    last_trace_html: str = ""
     # 会话级活跃作用域锁：{kind, chapter_id, label, start, end, start_tc, end_tc, range_tc}
     active_scope: dict | None = None
     # 本轮诊断场次 ID（换片或切换 active_scope 时轮转，防止不同任务混桶）
