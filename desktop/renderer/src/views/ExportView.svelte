@@ -414,6 +414,9 @@ import { estimateState } from '../lib/estimateState.svelte';
     void exporter.performance;
     void exporter.clip.start;
     void exporter.clip.end;
+    // 分章开关会改变 plan.output_count / plan.segments：不放进依赖里，切「分章」
+    // 之后 plan 永远停在上一次的 output_count=1，主按钮就一直写「合并导出」。
+    void exporter.splitByChapter;
     if (mounted && app.connected) scheduleExportPlan();
   });
 
@@ -473,16 +476,26 @@ import { estimateState } from '../lib/estimateState.svelte';
     batchLabel(exporter.run.batchIndex, exporter.run.batchTotal, exporter.run.batchLabel),
   );
   const segmentCount = $derived(exporter.clip.segments?.length ?? 0);
-  /** 产物数只认后端；plan 未回来时先按段数乐观显示，回来后以 output_count 为准。 */
-  const plannedOutputs = $derived(plan?.output_count ?? segmentCount);
+  /**
+   * 产物数只认后端，但**只认「这次真的是多段」的那份 plan**。
+   *
+   * 切「合并 / 分章」的瞬间 plan 还是上一次的（`output_count=1`、`segments=[]`），
+   * 直接读它会把主按钮从「按章导出 N 个文件」压回「合并导出 N 个章节」——
+   * 2026-12-10 的 `verify_export_scope_chip.mjs` 抓到的就是这个。所以：plan 明确
+   * 报了多段时以 `output_count` 为准，否则先按段数乐观显示。
+   */
+  const planSplitCount = $derived(
+    (plan?.segments?.length ?? 0) >= 2 ? plan?.output_count ?? 0 : 0,
+  );
+  const plannedOutputs = $derived(planSplitCount > 0 ? planSplitCount : segmentCount);
   const splitMode = $derived(
     segmentCount >= 2 && exporter.splitByChapter && plannedOutputs > 1,
   );
   const mergeMode = $derived(segmentCount >= 2 && !splitMode);
-  /** 兜底：用户开了分章，但后端判定为单段（理论上修完不会再出现）。 */
-  const splitDowngraded = $derived(
-    segmentCount >= 2 && exporter.splitByChapter && plan?.output_count === 1,
-  );
+  /** 兜底：用户开了分章，但后端判定只能出 1 个成片（理论上修完不会再出现）。
+   *  读后端的 `split_downgraded`，**不拿 `output_count === 1` 去猜**——切开关的
+   *  瞬间 plan 还是上一次的，猜出来会闪一条假警告。 */
+  const splitDowngraded = $derived(segmentCount >= 2 && Boolean(plan?.split_downgraded));
   const primaryLabel = $derived.by(() => {
     if (exporter.running) return '导出中…';
     if (exporter.result) return '重新导出';

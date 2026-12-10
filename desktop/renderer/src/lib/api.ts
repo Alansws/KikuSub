@@ -270,6 +270,8 @@ export interface ExportPlan {
   aspect_changed?: boolean;
   segments?: ClipInfo[];
   output_count?: number;
+  /** 开了「按章拆分」但后端判定只能出 1 个成片（段被归一化成一段）。 */
+  split_downgraded?: boolean;
   pipeline_hint?: string;
   /** 码控两态：quality = 恒定质量（体积随画面浮动）；bitrate = 平均码率。 */
   rate_control?: ExportRateControl;

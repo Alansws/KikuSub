@@ -771,6 +771,10 @@ class ExportPlan:
     # 多段导出：规划后的物理段（已归并）与预期产物数（合并 = 1，拆章 = 段数）。
     segments: list[dict] = field(default_factory=list)
     output_count: int = 1
+    # 用户开了「按章拆分」但后端判定只能出 1 个成片（段被归一化成一段）。
+    # 这是**后端自己的判断**，不让前端拿 `output_count == 1` 去猜——切开关的瞬间
+    # plan 还是上一次的，猜出来的结果会闪一条假警告。
+    split_downgraded: bool = False
     # 实际会走的编码管线（供界面显示「硬件零拷贝 / 硬件加速 / 无损直切 / 多核加速」）。
     pipeline_hint: str = ""
     aspect: str = "source"
@@ -813,6 +817,7 @@ class ExportPlan:
             "clip": self.clip,
             "segments": self.segments,
             "output_count": self.output_count,
+            "split_downgraded": self.split_downgraded,
             "pipeline_hint": self.pipeline_hint,
             "aspect": self.aspect,
             "fit_mode": self.fit_mode,
@@ -1317,6 +1322,9 @@ def plan_export(
     seg_payload = [seg.to_dict() for seg in seg_list]
     # 分章不归并（见 plans_segments），产物数 = 段数；合并导出恒为 1。
     output_count = len(seg_list) if (seg_list and options.split_by_chapter) else 1
+    # 用户开了分章、也确实选了段，但归一化后只剩一段：产物只能 1 个。
+    # 前端据此给一条明确提示，而不是照旧写「N 个文件」。
+    split_downgraded = bool(options.split_by_chapter and options.segments and not seg_list)
     # 章节在规划里就要算好：导出页要显示「写入后是这几段」，编码阶段不再改口径。
     chapters = (
         [chapter.to_dict() for chapter in layout_chapters(clip_marks, timeline)]
@@ -1390,6 +1398,7 @@ def plan_export(
             clip=clip_info,
             segments=seg_payload,
             output_count=output_count,
+            split_downgraded=split_downgraded,
             pipeline_hint="无损直切" if (window is not None or seg_list) else "无损复制",
             aspect="source",
             fit_mode=options.fit_mode,
@@ -1473,6 +1482,7 @@ def plan_export(
         clip=clip_info,
         segments=seg_payload,
         output_count=output_count,
+        split_downgraded=split_downgraded,
         pipeline_hint=pipeline_hint,
         aspect=options.aspect,
         fit_mode=options.fit_mode,

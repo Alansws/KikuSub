@@ -7,10 +7,10 @@
  *
  *   - **码控切换**：画质优先 ↔ 码率优先切过去，控件跟着换（滑杆 ↔ 码率输入框），
  *     不是只换一句文案；
- *   - **画质真的进规划**：拖到 90 之后，规格卡从 `CQ 84` 变成 `CQ 90`，
+ *   - **画质真的进规划**：拖到 90 之后，任务条从 `CQ 84` 变成 `CQ 90`，
  *     等效刻度从 `RF 21.6 · CQ 61` 变成 `RF 19.5 · CQ 66`（说明请求打到了后端）；
  *   - **体积试算**：点「试算」会真编样片并回填 `≈ x MB（±20%）`；
- *   - **平均码率**：填 8000 后规格卡变 `8.0 Mbps`、预计体积跟着算出来；
+ *   - **平均码率**：填 8000 后任务条变 `8.0 Mbps`、预计体积跟着算出来；
  *   - **字幕配色在首层**：两个 `input[type=color]` 不展开「详细样式」也可见
  *     （用户报障过「找不到设置字体颜色的地方」，就是因为它曾被藏在折叠里）。
  *
@@ -76,22 +76,22 @@ const EVAL = String.raw`
       result.rateRow = text(rateRow?.querySelector('.ui-row-right'));
       result.chips = [...document.querySelectorAll('.quality-block .chip')].map((b) => text(b));
       result.slider = document.querySelector('.quality-block .slider')?.value ?? null;
-      result.native = text(document.querySelector('.quality-block .native'));
-      result.specQuality = text(document.querySelector('.spec-well'));
+      result.native = text(document.querySelector('.quality-block .meta-pill'));
+      result.specQuality = text(document.querySelector('.stage-status'));
 
       // ---- 2. 字幕配色在首层可见 ----
       const colors = [...document.querySelectorAll('.inspector-body input[type="color"]')];
       result.colorCount = colors.length;
       result.colorVisible = colors.filter((el) => el.getBoundingClientRect().height > 0).length;
 
-      // ---- 3. 拖画质到 90，规格卡与等效刻度都要跟上 ----
+      // ---- 3. 拖画质到 90，任务条与等效刻度都要跟上 ----
       const slider = document.querySelector('.quality-block .slider');
       slider.value = '90';
       slider.dispatchEvent(new Event('input', { bubbles: true }));
       await sleep(1200);
       result.sliderAfter = document.querySelector('.quality-block .slider')?.value ?? null;
-      result.nativeAfter = text(document.querySelector('.quality-block .native'));
-      result.specAfter = text(document.querySelector('.spec-well'));
+      result.nativeAfter = text(document.querySelector('.quality-block .meta-pill'));
+      result.specAfter = text(document.querySelector('.stage-status'));
 
       // ---- 4. 试算体积（画质优先下唯一诚实的体积口径）----
       buttonByText(document.querySelector('.inspector-body'), '试算')?.click();
@@ -112,13 +112,13 @@ const EVAL = String.raw`
         await sleep(1200);
         result.bitrateValue = input.value;
         result.bitrateEstimate = rowValue('预计体积');
-        result.specBitrate = text(document.querySelector('.spec-well'));
+        result.specBitrate = text(document.querySelector('.stage-status'));
       }
 
       // ---- 6. 切回画质优先，状态是连续的（不是重置）----
       buttonByText(rateRow, '画质优先')?.click();
       await sleep(700);
-      result.backToQuality = text(document.querySelector('.quality-block .native'));
+      result.backToQuality = text(document.querySelector('.quality-block .meta-pill'));
       return { ok: true, ...result };
     } catch (err) {
       return { ok: false, error: String(err && err.stack ? err.stack : err) };
@@ -210,14 +210,14 @@ check('码控行有「画质优先 / 码率优先」两个选项', /画质优先
 check('四个快捷档都在', res.chips.length === 4, res.chips.join(' / '));
 check('默认画质 = 84', res.slider === '84', res.slider);
 check('等效刻度照实显示 RF 与硬编 CQ', /RF 21\.6/.test(res.native) && /CQ 61/.test(res.native), res.native);
-check('规格卡说 CQ 而不是编一个码率', /CQ 84/.test(res.specQuality), res.specQuality);
+check('任务条说 CQ 而不是编一个码率', /CQ 84/.test(res.specQuality), res.specQuality);
 check('两个色块不展开折叠也可见', res.colorVisible >= 2, `count=${res.colorCount} visible=${res.colorVisible}`);
 check('拖到 90 后滑杆读数跟上', res.sliderAfter === '90', res.sliderAfter);
 check('拖到 90 后等效刻度变成 RF 19.5 / CQ 66', /RF 19\.5/.test(res.nativeAfter) && /CQ 66/.test(res.nativeAfter), res.nativeAfter);
-check('拖到 90 后规格卡变 CQ 90', /CQ 90/.test(res.specAfter), res.specAfter);
+check('拖到 90 后任务条变 CQ 90', /CQ 90/.test(res.specAfter), res.specAfter);
 check('试算体积回填了 ≈ 数值', /≈ .*(MB|GB)/.test(res.estimateRow), res.estimateRow);
 check('码率优先有输入框', res.bitrateInput === true, String(res.bitrateInput));
-check('填 8000 后规格卡变 8.0 Mbps', /8\.0 Mbps/.test(res.specBitrate || ''), res.specBitrate);
+check('填 8000 后任务条变 8.0 Mbps', /8\.0 Mbps/.test(res.specBitrate || ''), res.specBitrate);
 check('填 8000 后预计体积有值', /≈ .*(MB|GB)/.test(res.bitrateEstimate || ''), res.bitrateEstimate);
 check('切回画质优先时画质值不丢', /RF 19\.5/.test(res.backToQuality), res.backToQuality);
 
