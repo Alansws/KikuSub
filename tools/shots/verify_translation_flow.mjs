@@ -76,13 +76,31 @@ const EVAL = String.raw`
     // 提交按钮在检查器的脏态条里（.dirty-bar .commit）；.actions 那一版
     // 在检查器重构时就没了，旧选择器会让脚本静默不提交。
     const commitBtn = () => document.querySelector('.dirty-bar .commit');
+    /** 检查器当前条目编号（#N），用来确认「点了这一行」真的已经同步过来。 */
+    const cueIdx = () => text(document.querySelector('.cue-idx'));
+    /**
+     * 点表格某一行并等检查器真的切过去。
+     *
+     * **不能只 sleep**：同步是 $effect + tick() 完成的，机器一忙就会晚一拍；
+     * 这之后往 textarea 里写字会被同步覆盖掉，表现为「提交了但什么都没发生」——
+     * 2026-12-11 跑连片回归时就是这么偶发红的（真改字那条断言时有时无）。
+     */
+    const pickRow = async (i) => {
+      rows()[i].click();
+      await until(() => cueIdx() === '#' + (i + 1), 5000);
+      await sleep(120);
+    };
+    /** 等脏态条真的浮出来（说明 draft 已经落进组件状态），再点提交。 */
+    const waitDirty = async () => {
+      await until(() => commitBtn(), 3000);
+      await sleep(80);
+    };
 
     // ---- 1) 只改标点：base 静默对齐，不出现「原文已改」
-    rows()[0].click();
-    await sleep(200);
+    await pickRow(0);
     const src = document.querySelector('.cue-card textarea:not(.sub)');
     setVal(src, 'よう久しぶり');
-    await sleep(120);
+    await waitDirty();
     out.commitEnabled = !commitBtn()?.disabled;
     commitBtn()?.click();
     await sleep(900);
@@ -90,19 +108,17 @@ const EVAL = String.raw`
     out.afterPunctStale = document.querySelectorAll('.row .line.sub.stale').length;
 
     // ---- 2) 真改字：这一条才该进「原文已改」
-    rows()[2].click();
-    await sleep(250);
+    await pickRow(2);
     const src2 = document.querySelector('.cue-card textarea:not(.sub)');
     setVal(src2, 'ここで待っていたんだよ、ずっと待ってた。');
-    await sleep(120);
+    await waitDirty();
     commitBtn()?.click();
     await sleep(1100);
     out.afterSemanticMeta = meta();
     out.staleRows = document.querySelectorAll('.row .line.sub.stale').length;
 
     // ---- 3) 待译句：AI 补译 → **结果直接落轨**（2026-12-11 起不再有草稿条与「采纳」）
-    rows()[1].click();
-    await sleep(250);
+    await pickRow(1);
     out.translateButton = text(document.querySelector('.ai-btn'));
     out.gapHint = text(document.querySelector('.cue-card .edit-hint'));
     const errs = [];
@@ -136,8 +152,7 @@ const EVAL = String.raw`
     out.afterUndoSub = subLine(1);
 
     // ---- 4) 再补译另一条待译句，停在「补译完成」态截图（不再有草稿态）
-    rows()[3].click();
-    await sleep(300);
+    await pickRow(3);
     document.querySelector('.ai-btn').click();
     await until(() => (subBox()?.value ?? '') === ${JSON.stringify(FAKE_TEXT[1])}, 8000);
     await sleep(1200);
