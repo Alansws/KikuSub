@@ -508,11 +508,13 @@
     grid-template-columns: var(--cue-margin-w) 84px 84px 46px minmax(0, 1fr) 84px;
     align-items: center;
   }
-  /* 表头右端的一簇：从右缘往左排，断点徽章贴右、疑难入口在它左边。
-     两者都只在「有内容」时出现，任何状态都不额外增加表头高度。 */
+  /* 表头右端的一簇：贴表格右缘顶格（`--sp-2` = 8px），断点徽章永远钉在最右上角，
+     疑难入口向左伸展——所以展开成「3/3 ‹ › ×」时只有左边缘在动，断点不跳。
+     2026-12-11 修：原来是 `right: 88px`，那是照着**数据行**的 84px 操作列硬留的空，
+     但表头这一列本来就是空的，结果整簇悬在半中间。 */
   .hdr-tools {
     position: absolute;
-    right: 88px;
+    right: var(--sp-2);
     top: 50%;
     transform: translateY(-50%);
     display: inline-flex;
@@ -538,6 +540,18 @@
     font-size: var(--fs-label);
     line-height: 16px;
     font-weight: 500;
+    /* 窄窗口下右端工具簇会压到「字幕文本」这一格：给标签留一条省略线，
+       宁可截断也不让两个字压在胶囊上。 */
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  /* 疑难入口与断点徽章同时出现时，中间一道 1px 细线（`--line-2`，不是 5% 灰）。 */
+  .hdr-tools :global(.fg + .bk-wrap) {
+    margin-left: 3px;
+    padding-left: var(--sp-2);
+    border-left: 1px solid var(--line-2);
   }
   .rows {
     flex: 1;

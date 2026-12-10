@@ -13,7 +13,6 @@
   import AppearanceTab from './settings/AppearanceTab.svelte';
   import AiTab from './settings/AiTab.svelte';
   import EnvironmentTab from './settings/EnvironmentTab.svelte';
-  import LexiconTab from './settings/LexiconTab.svelte';
   import { app, loadSettings, loadTtsVoices, settings, tts } from '../lib/store.svelte';
   import { type SettingsTabId } from '../lib/settings/tabs';
   import { selectSettingsTab, settingsNav } from '../lib/settings/nav.svelte';
@@ -81,10 +80,6 @@
     {:else if tab === 'ai'}
       <div id="set-pane-ai" class="pane" role="tabpanel" aria-labelledby="set-tab-ai">
         <AiTab />
-      </div>
-    {:else if tab === 'lexicon'}
-      <div id="set-pane-lexicon" class="pane" role="tabpanel" aria-labelledby="set-tab-lexicon">
-        <LexiconTab />
       </div>
     {:else}
       <div id="set-pane-env" class="pane" role="tabpanel" aria-labelledby="set-tab-env">

@@ -11,6 +11,7 @@
   import { app, setView } from '../lib/store.svelte';
   import { sidebarPrefs } from '../lib/sidebarPrefs.svelte';
   import { dual } from '../lib/dualReview.svelte';
+  import { lexicon } from '../lib/lexicon.svelte';
   import { NAV_GROUPS, UTILITY_ITEMS } from '../lib/viewMeta';
   import { settingsNav, toggleSettings } from '../lib/settings/nav.svelte';
   import appIcon from '../assets/app-icon.png';
@@ -19,6 +20,7 @@
   function countOf(view: string): string {
     if (view === 'review' && app.cues.length) return String(app.cues.length);
     if (view === 'dual' && dual.exists) return String(dual.stats?.badge ?? 0);
+    if (view === 'lexicon' && lexicon.cards.length) return String(lexicon.cards.length);
     return '';
   }
 
@@ -107,7 +109,11 @@
       >
         <span class="ico"><Icon name={item.icon} /></span>
         <span class="sb-text">{item.label}</span>
-        <kbd class="sb-key" aria-hidden="true">{item.key}</kbd>
+        {#if countOf(item.view)}
+          <span class="sb-count" title="词库里的词条数">{countOf(item.view)}</span>
+        {:else}
+          <kbd class="sb-key" aria-hidden="true">{item.key}</kbd>
+        {/if}
       </button>
     {/each}
   </nav>

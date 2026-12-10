@@ -14,6 +14,7 @@
   import { MacButton, WindowDropOverlay } from './components/ui';
   import ImportView from './views/ImportView.svelte';
   import TranscribeView from './views/TranscribeView.svelte';
+  import LexiconView from './views/LexiconView.svelte';
   import ReviewView from './views/ReviewView.svelte';
   import DualView from './views/DualView.svelte';
   import AiPolishPage from './views/AiPolishPage.svelte';
@@ -602,6 +603,9 @@
       case 'view.export':
         setView('export');
         return;
+      case 'view.lexicon':
+        setView('lexicon');
+        return;
     }
   }
 
@@ -850,6 +854,9 @@
           {/if}
           {#if visitedViews.has('report')}
             <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'report'}><ReportView /></div>
+          {/if}
+          {#if visitedViews.has('lexicon')}
+            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'lexicon'}><LexiconView /></div>
           {/if}
         </section>
 

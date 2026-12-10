@@ -51,14 +51,14 @@
 <ModalSheet
   bind:open={lexicon.importOpen}
   title="批量导入词库"
-  subtitle="每行一条，用 Tab 分隔原文 / 错写 / 释义；也可以粘贴整份 JSON"
+  subtitle="每行一条，用 Tab 分隔词条 / 罗马音 / 释义；也可以粘贴整份 JSON"
   width={720}
   onclose={closeLexiconImport}
 >
   <div class="lx-import">
     <div class="lx-import-legend">
-      <span class="lx-legend-item"><b>原文</b>必填</span>
-      <span class="lx-legend-item"><b>错写</b>选填，多个用逗号</span>
+      <span class="lx-legend-item"><b>词条</b>必填</span>
+      <span class="lx-legend-item"><b>罗马音</b>选填（空着保存时会自动补）</span>
       <span class="lx-legend-item"><b>释义</b>选填</span>
       <span class="lx-legend-note">同一张词条重复导入不会变成两条</span>
     </div>
@@ -67,7 +67,7 @@
       bind:value={importText}
       class="lx-import-box"
       rows="10"
-      placeholder={'ギンギン\tkingking\t硬邦邦的\n気持ちよくしてあげる\t\t让你舒服\n\n也可以粘贴：\n[{"term": "ぐちゅぐちゅ", "wrong_forms": ["guchuguchu"]}]'}
+      placeholder={'ギンギン\tgingin\t硬邦邦的\n気持ちよくしてあげる\tkimochi yoku shite ageru\t让你舒服\n\n也可以粘贴 JSON：\n[{"term": "ぐちゅぐちゅ", "romaji": "guchuguchu"}]'}
       aria-label="粘贴要导入的词库内容"
       data-lx-import
       spellcheck="false"

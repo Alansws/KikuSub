@@ -22,7 +22,7 @@ SIZE="1360x838"
 DELAY=4500
 COMPARE=""
 MEDIA="${KIKUSUB_SHOT_MEDIA:-/tmp/kikusub-shot-media.mp4}"
-STATES="import transcribe review dual polish reshape translate prompts export settings"
+STATES="import transcribe review dual polish reshape translate prompts export settings lexicon"
 # 种子文件：默认 12 条演示字幕（时间从 0 开始）。README 的成品图另有一份
 # `tools/shots/readme-seed.json`——时间落在《言叶之庭》那座桥约 1:58 处，
 # 首屏截图才不会是一块黑画面。
@@ -84,6 +84,9 @@ fi
 
 [ -f "$SEED_FILE" ] || { echo "缺少种子文件：$SEED_FILE" >&2; exit 2; }
 SEED="$(mktemp -t kikusub-shot-seed).json"
+# 词库截图用一份固定种子（6 条真实形态的词条），落盘不碰用户真实词库。
+LEX_SEED="$(mktemp -t kikusub-shot-lexicon).json"
+cp "$REPO_ROOT/tools/shots/lexicon-seed.json" "$LEX_SEED"
 python3 - "$SEED_FILE" "$MEDIA" "$SEED" <<'PY'
 import json, sys
 src, media, dst = sys.argv[1:4]
@@ -99,7 +102,8 @@ shot() {  # $1=状态名 $2=dev-eval $3=是否用 seed
   rm -rf "$base"; mkdir -p "$base/out" "$base/data" "$base/profile"
   local envs=(KIKUSUB_ALLOW_MULTIPLE=1 "KIKUSUB_WIN_SIZE=$SIZE" "KIKUSUB_SHOT_DELAY=$DELAY"
               "KIKUSUB_OUTPUT_DIR=$base/out" "KIKUSUB_DATA_DIR=$base/data"
-              "KIKUSUB_PREFERENCES_PATH=$base/prefs.json")
+              "KIKUSUB_PREFERENCES_PATH=$base/prefs.json"
+              "KIKUSUB_LEXICON_PATH=$LEX_SEED")
   [ -n "$seed" ] && envs+=("KIKUSUB_DEV_SEED=$SEED")
   # 主题要单独判一次：`review` 这类状态没有自己的 eval，过去 `[ -n "$eval" ]`
   # 直接把 theme_eval 一起吞掉了——`--theme dark --states review` 截出来的
@@ -150,6 +154,8 @@ for st in $STATES; do
     # 断句重排现在不是侧栏一级项（并进 AI 润色页的双模式），沿用旧索引会点到别处。
     reshape)    shot reshape "const n=[...document.querySelectorAll('.sb-item')].find((e)=>(e.getAttribute('aria-label')||'').startsWith('AI 润色')); n && n.click()" "" ;;
     dual)       shot dual "const n=[...document.querySelectorAll('.sb-item')].find((e)=>(e.getAttribute('aria-label')||'').startsWith('双引擎')); n && n.click()" "" ;;
+    # 个人词库 2026-12-11 迁出一级页面（侧栏底部工具区，⌘9）。
+    lexicon)    shot lexicon "const n=[...document.querySelectorAll('.sb-item')].find((e)=>(e.getAttribute('aria-label')||'').startsWith('个人词库')); n && n.click()" "" ;;
     *) echo "未知状态：$st" >&2; exit 2 ;;
   esac
 done

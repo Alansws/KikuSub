@@ -1,127 +1,104 @@
 /**
- * 个人词库的前端状态与动作（2026-12-09）。
+ * 个人词库的前端状态与动作（2026-12-11 极简重构）。
  *
- * 为什么不写进 `lib/store.svelte.ts`：那是有行数预算的预算文件（红线 11，只许变短），
- * 而这块状态只服务个人词库的三处界面（收录面板 / 速查浮层 / 设置页第 5 页签）。
- * 结构照 `lib/glossary.svelte.ts` 抄，但多两件它没有的东西：
+ * 与上一版（2026-12-09「错写 / 语块 / 专名」四段式）相比，这一版把内核边界收窄成
+ * **一张词汇卡**：日语词条 + 自动罗马音 + 我的中文释义，例句与备注降到折叠附注。
+ * `reading` / `wrong_forms` / `preferred_zh` / `kind` 在磁盘与接口里仍被兼容读取
+ * （老数据一条不丢），但不再出现在主流程与表单里。
  *
- * 1. **最近一次非空选区的快照**（`selection`）：收录面板要在「打开时」预填用户在字幕
- *    正文 / 译文里划选的那一段。**不能**在打开面板时才去读
- *    `document.activeElement.selectionStart`——那一刻焦点已经跑到按钮 / 菜单项上，
- *    读到的永远是空。所以由 `CuePane` 的 `onmouseup` / `onkeyup` 提前存一份，
- *    5 分钟内有效（`SELECTION_TTL_MS`）。
- * 2. **速查浮层的打开态与查询**：`⌘⇧Y` 从任意页面都能弹，所以它是一份全局状态，
- *    而不是落在某个组件的 `$state` 里。
+ * 三条硬约束（执行方案 §2）：
  *
- * 2026-12-09 交互升级（用户实际打开新版 .app 后的四条报障）把这一层扩成了
- * 「个人词库的完整编辑闭环」，所以文件里现在有五块：草稿 / 编辑弹窗、导入弹窗、
- * 搜索与筛选、实时读音补全、右键菜单。**所有状态都在这里**，组件只负责渲染
- * ——`store.svelte.ts` 与 `ReviewView.svelte` 有行数预算（红线 11），一行都没加。
+ * - 搜索口径只有后端一份（`POST /api/lexicon/search`），前端不重算排序与命中；
+ * - **导出只落文件**：响应里没有词条，拿到路径后只 toast；
+ * - 收录面板预填的是「最近一次非空选区的快照」——打开面板那一刻焦点已经跑到按钮上，
+ *   现场读 `selectionStart` 永远是空串，所以由 `CuePane` 提前存一份（5 分钟有效）。
  *
- * 三条硬约束（都来自执行方案 §2）：
+ * 罗马音自动生成走后端 `POST /api/lexicon/romaji`（macOS 系统分词器，带汉字也能出）：
+ * 纯假名的快路径先在本地算（零延迟），汉字词条 150ms 防抖后再问服务端；用户手动改过
+ * 的字段永不被自动值覆盖（`romajiTouched`）。
  *
- * - 搜索口径只有后端一份（`POST /api/lexicon/search`），前端不重算排序与折叠；
- * - **导出只落文件**：`/api/lexicon/export` 的响应里没有词条，前端拿到路径后
- *   用 toast 报出来，绝不把正文渲染回界面（那是多余的泄露面）；
- * - 不做自动全局替换：命中只提供「提示 + 一键采纳」，改字幕永远要用户点。
- *
- * 2026-12-09 再加一条：**读音自动补全只补「空着且用户没手动改过」的字段**
- * （`readingTouched` / `romajiTouched`）。用户改过的值被自动逻辑抢回去，比不补
- * 更让人恼火——这一点在 `lib/lexiconKana.ts` 的 `suggestFromTerm()` 里有单测。
+ * 为什么所有状态都在这里而不是组件里：`store.svelte.ts` 与 `ReviewView.svelte`
+ * 有行数预算（红线 11），这一层一行都不加它们。
  */
 
 import { api, type LexiconCard, type LexiconPayload } from './api';
-import { kanaToRomaji, suggestFromTerm } from './lexiconKana';
-import { app, play, settings, toast, translationAt } from './store.svelte';
+import { isKanaOnly, kanaToRomaji } from './lexiconKana';
+import { app, play, toast, translationAt } from './store.svelte';
 
-/** 选区快照的有效期：5 分钟（执行方案 §2.4 的「最近一次非空选区」）。 */
+/** 选区快照的有效期：5 分钟（执行方案 §2.4）。 */
 export const SELECTION_TTL_MS = 5 * 60 * 1000;
 
-/**
- * 收录面板 / 编辑弹窗的字段。
- *
- * 三种打开模式共用这一份结构（契约 §3.4.32 的「三个入口」）：
- *
- * 1. `cue` —— 从核对台收录当前句（例句锁定为当前句原文）；
- * 2. `new` —— 设置页「新建词条」（不绑字幕，例句可空、可自由填）；
- * 3. `edit` —— 从设置页列表或速查浮层点「编辑」（按 `id` 回填全部字段）。
- */
+/** 收录面板 / 编辑弹窗的字段（2026-12-11 起只有这些）。 */
 export interface LexiconDraft {
   term: string;
-  reading: string;
   romaji: string;
   meaning: string;
-  preferred_zh: string;
-  wrong: string;
   exampleJp: string;
   exampleZh: string;
   source: string;
   note: string;
-  kind: LexiconCard['kind'];
 }
 
-/** 草稿从哪来的（决定标题、例句是否锁定、有没有「保存并继续」）。 */
 export type LexiconMode = 'cue' | 'new' | 'edit';
+
+/** 页内筛选：全部 / 待补释义 / 最近 7 天（执行方案 §3.2 的三个胶囊）。 */
+export type LexiconFilter = 'all' | 'incomplete' | 'recent';
+/** 排序口径：与后端 `core.lexicon.SEARCH_SORTS` 一致。 */
+export type LexiconSort = 'updated_desc' | 'created_desc' | 'romaji_asc' | 'missing_meaning_first';
+/** 展示模式：卡片网格 / 紧凑列表。 */
+export type LexiconViewMode = 'grid' | 'list';
+/** 背诵遮罩：正常 / 遮中文 / 遮日语。 */
+export type LexiconMask = 'off' | 'meaning' | 'term';
 
 function emptyDraft(): LexiconDraft {
   return {
     term: '',
-    reading: '',
     romaji: '',
     meaning: '',
-    preferred_zh: '',
-    wrong: '',
     exampleJp: '',
     exampleZh: '',
     source: '',
     note: '',
-    kind: 'mishearing',
   };
 }
 
 interface LexiconState {
-  /** 全量卡片（≤5000，服务端不分页；**不要在 `$derived` 里对它做全表重算**）。 */
+  /** 全量卡片（≤5000，服务端不分页）。 */
   cards: LexiconCard[];
   loaded: boolean;
   loading: boolean;
   saving: boolean;
-  /** 收录 / 编辑面板（同一个通用弹窗）。 */
+  /** 收录 / 编辑面板。 */
   captureOpen: boolean;
   draft: LexiconDraft;
-  /** `cue` 收录 / `new` 空白新建 / `edit` 编辑已有。 */
   mode: LexiconMode;
-  /** 编辑模式下的原始卡（按 `id` upsert 用；新建为 null）。 */
   editing: LexiconCard | null;
-  /** 例句原文是不是锁定的（`cue` 模式锁，其余可改）。 */
+  /** 例句原文是否锁定（`cue` 模式锁成当前句）。 */
   exampleLocked: boolean;
-  /** 用户手动改过读音 / 罗马音了吗（改过就不再自动覆盖）。 */
-  readingTouched: boolean;
+  /** 自动补罗马音时用户是否手改过（改过就不再覆盖）。 */
   romajiTouched: boolean;
-  /** 「AI 补全」进行中。 */
-  autofilling: boolean;
+  /** 折叠区「例句与备注」是否展开。 */
+  examplesOpen: boolean;
   /** 批量导入弹窗。 */
   importOpen: boolean;
-  /** 设置页当前展开的卡片 id（同一时刻只展开一张）。 */
-  expandedId: string;
   /** 速查浮层。 */
   lookupOpen: boolean;
   lookupQuery: string;
   lookupItems: LexiconCard[];
   lookupTotal: number;
   lookupBusy: boolean;
-  /** 位置限制（`/api/lexicon` 的 limits）。 */
+  /** 位置限制。 */
   maxCards: number;
-  /** 服务端当前是否 sensitive（只用于显示「本机不外发」的提示，不是闸门）。 */
   sensitive: boolean;
-  /** 导出进行中。 */
   exporting: boolean;
-  /** 设置页筛选分段：全部 / 错听 / 语块 / 待补全。 */
-  filter: 'all' | 'mishearing' | 'chunk' | 'incomplete';
-  /** 设置页搜索框（走服务端 search，不是本地字符串包含）。 */
+  /** 页内筛选 / 搜索 / 排序。 */
+  filter: LexiconFilter;
+  sort: LexiconSort;
   query: string;
-  /** 服务端搜索命中的 id 顺序；空串查询时为 null（表示用全量）。 */
   hits: string[] | null;
   searching: boolean;
+  /** 首次进入页面后是否已经拉过全量（用于「不闪空态」）。 */
+  ready: boolean;
 }
 
 export const lexicon = $state<LexiconState>({
@@ -134,11 +111,9 @@ export const lexicon = $state<LexiconState>({
   mode: 'cue',
   editing: null,
   exampleLocked: false,
-  readingTouched: false,
   romajiTouched: false,
-  autofilling: false,
+  examplesOpen: false,
   importOpen: false,
-  expandedId: '',
   lookupOpen: false,
   lookupQuery: '',
   lookupItems: [],
@@ -148,27 +123,24 @@ export const lexicon = $state<LexiconState>({
   sensitive: false,
   exporting: false,
   filter: 'all',
+  sort: 'updated_desc',
   query: '',
   hits: null,
   searching: false,
+  ready: false,
 });
 
-/**
- * 最近一次非空选区的快照（`{text, at}`）。
- *
- * 存在独立对象里而不是 `lexicon` 上：它不需要触发任何渲染，改动它也不该让
- * 速查浮层重算。
- */
+/* ---------------------------------------------------------------- 选区快照 */
+
+/** 最近一次非空选区（`{text, at}`）；不进 `$state`，它不该触发渲染。 */
 const selection: { text: string; at: number } = { text: '', at: 0 };
 
-/** 记一次选区（由 `CuePane` 的 `onmouseup` / `onkeyup` 调）。空串是合法输入。 */
 export function rememberSelection(text: string, now = Date.now()) {
   const value = String(text || '').trim();
   selection.text = value;
   selection.at = value ? now : 0;
 }
 
-/** 取有效选区（超过 5 分钟视为过期，返回空串）。 */
 export function recentSelection(now = Date.now()): string {
   if (!selection.text) return '';
   if (now - selection.at > SELECTION_TTL_MS) return '';
@@ -180,9 +152,14 @@ export function clearRecentSelection() {
   selection.at = 0;
 }
 
+/* ---------------------------------------------------------------- 读取 */
+
 /** 全量卡片（首次调用时拉一次；`force=true` 强制刷新）。 */
 export async function loadLexicon(force = false): Promise<LexiconPayload | null> {
-  if (lexicon.loaded && !force) return null;
+  if (lexicon.loaded && !force) {
+    lexicon.ready = true;
+    return null;
+  }
   lexicon.loading = true;
   try {
     const data = await api.lexicon();
@@ -190,6 +167,7 @@ export async function loadLexicon(force = false): Promise<LexiconPayload | null>
     lexicon.maxCards = Number(data.limits?.max_cards ?? 5000);
     lexicon.sensitive = Boolean(data.sensitive);
     lexicon.loaded = true;
+    lexicon.ready = true;
     return data;
   } catch (err) {
     toast((err as Error).message, 'error');
@@ -213,34 +191,15 @@ export function exampleSource(index = play.selected): string {
   return `${stem} ${pad(h)}:${pad(m)}:${pad(s)}`;
 }
 
-/**
- * 打开收录面板：预填当前句 JP / ZH 与「最近一次选区」。
- *
- * 预填规则（执行方案 §2.4）：
- * - `term` 优先填选中的那段文字（用户是「划选了才想收录」），没有就用整句，
- *   但整句往往太长——所以超过 40 字时只留前 40 字，并让用户自己改；
- * - `exampleJp` **锁成当前句原文**（它是这次收录的证据，不可改）；
- * - `exampleZh` 自动带当前句译文，可改。
- */
-/**
- * 整句预填进「词条」的上限：超过就不是「一个词」，而是「一句要拆的台词」。
- *
- * 8 个假名大致是「一个词 + 一个助词」的长度（`ぐちゅぐちゅ` 6、`言ってる` 4、
- * `ぐちゅぐちゅ言ってる` 10）。超过就该让用户划选，而不是先帮他填好再让他删。
- */
+/** 整句预填进「词条」的上限：超过就不是「一个词」，而是「一句要拆的台词」。 */
 export const WHOLE_CUE_TERM_LIMIT = 8;
 
+/** 打开收录面板：预填当前句与「最近一次选区」。 */
 export function openLexiconCapture(opts: { term?: string; index?: number } = {}) {
   const index = opts.index ?? play.selected;
   const cue = app.cues[index];
   const picked = (opts.term ?? recentSelection()).trim();
   const draft = emptyDraft();
-  // 有划选就用划选；没划选时**只有短句**才整句预填。
-  //
-  // 2026-12-09 修：原来无条件把整句塞进「词条」，用户看到的是
-  // `ぐちゅぐちゅ言ってる`，于是「点划取词」根本没有下手的地方——想取中间那个词
-  // 还得先手动清空。现在长句留空（例句与当前句处处都在，不影响收录），用户直接
-  // 在上面划一段点「选区填入词条」，或点「整句填入」收固定句式。
   const whole = (cue?.text ?? '').trim();
   draft.term = (picked || (whole.length <= WHOLE_CUE_TERM_LIMIT ? whole : '')).slice(0, 80);
   draft.exampleJp = (cue?.text || '').slice(0, 240);
@@ -249,56 +208,46 @@ export function openLexiconCapture(opts: { term?: string; index?: number } = {})
   lexicon.draft = draft;
   lexicon.mode = 'cue';
   lexicon.editing = null;
-  // 收录模式的例句是「我为什么收录这个词」的证据，锁成当前句原文。
   lexicon.exampleLocked = Boolean(cue);
-  lexicon.readingTouched = false;
   lexicon.romajiTouched = false;
+  lexicon.examplesOpen = false;
   lexicon.captureOpen = true;
 }
 
-/** 设置页「+ 新建词条」：不绑字幕，所有字段自由填（例句可选）。 */
+/** 「+ 新建词条」：不绑字幕，只有词条必填。 */
 export function openLexiconNew() {
   lexicon.draft = emptyDraft();
   lexicon.mode = 'new';
   lexicon.editing = null;
   lexicon.exampleLocked = false;
-  lexicon.readingTouched = false;
   lexicon.romajiTouched = false;
+  lexicon.examplesOpen = false;
   lexicon.captureOpen = true;
 }
 
-/**
- * 从一张已有卡打开编辑弹窗（设置页列表 / 速查浮层共用）。
- *
- * 例句回填**全部**条目（`MAX_EXAMPLES` 张以内），不是只回第一条：编辑时允许
- * 增删已有例句，只带一条就会在保存时把其余条目悄悄删掉。
- */
+/** 从一张已有卡打开编辑弹窗（大页面 / 速查浮层共用）。 */
 export function openLexiconEdit(card: LexiconCard | null | undefined) {
   if (!card?.id) return;
-  const draft = emptyDraft();
-  draft.term = card.term ?? '';
-  draft.reading = card.reading ?? '';
-  draft.romaji = card.romaji ?? '';
-  draft.meaning = card.meaning ?? '';
-  draft.preferred_zh = card.preferred_zh ?? '';
-  draft.wrong = (card.wrong_forms ?? []).join(', ');
-  draft.note = card.note ?? '';
-  draft.kind = card.kind ?? 'mishearing';
   const first = card.examples?.[0];
-  draft.exampleJp = first?.jp ?? '';
-  draft.exampleZh = first?.zh ?? '';
-  draft.source = first?.source ?? '';
-  lexicon.draft = draft;
+  lexicon.draft = {
+    ...emptyDraft(),
+    term: card.term ?? '',
+    romaji: card.romaji ?? '',
+    meaning: card.meaning ?? '',
+    exampleJp: first?.jp ?? '',
+    exampleZh: first?.zh ?? '',
+    source: first?.source ?? '',
+    note: card.note ?? '',
+  };
   lexicon.mode = 'edit';
   lexicon.editing = card;
   lexicon.exampleLocked = false;
-  // 编辑模式下两个读音字段都算「用户填过」：自动补全不许改它。
-  lexicon.readingTouched = Boolean(card.reading);
   lexicon.romajiTouched = Boolean(card.romaji);
+  lexicon.examplesOpen = Boolean(first?.jp || card.note);
   lexicon.captureOpen = true;
 }
 
-/** 「保存并继续收录下一词」：保留例句，清空其余字段，焦点回到「词条」。 */
+/** 「保存并继续收录下一词」：保留例句与出处，清空其余字段。 */
 export function prepareNextCapture() {
   const keep = lexicon.draft;
   lexicon.draft = {
@@ -306,9 +255,7 @@ export function prepareNextCapture() {
     exampleJp: keep.exampleJp,
     exampleZh: keep.exampleZh,
     source: keep.source,
-    kind: keep.kind,
   };
-  lexicon.readingTouched = false;
   lexicon.romajiTouched = false;
 }
 
@@ -316,38 +263,79 @@ export function closeLexiconCapture() {
   lexicon.captureOpen = false;
   lexicon.editing = null;
   lexicon.exampleLocked = false;
-  lexicon.autofilling = false;
 }
 
-/** 错写形态：`kingking,キンキン` → `['kingking','キンキン']`（半角/全角逗号都认）。 */
-export function splitWrongForms(raw: string): string[] {
-  const out: string[] = [];
-  for (const token of String(raw || '').split(/[,，、\s]+/)) {
-    const word = token.trim();
-    if (word && !out.includes(word)) out.push(word);
-  }
-  return out;
-}
+/* ---------------------------------------------------------------- 罗马音 */
 
 /**
- * 把草稿变成接口要的卡片形状（空字段不传，让内核决定默认值）。
- *
- * `id` 必须带上：服务端按 `id` 优先合并（`_CardIndex.find`），不带的话会退化成
- * 「按 term 匹配」——用户改了词条文字再保存就会**新建一张**，原卡留在原地。
+ * 本地即时补全：纯假名立刻出罗马音；带汉字先留空，等 150ms 防抖后的服务端结果。
+ * 只补「空着且用户没改过」的字段。
+ */
+export function autofillFromTerm(): boolean {
+  const draft = lexicon.draft;
+  if (lexicon.romajiTouched || draft.romaji.trim()) return false;
+  const term = draft.term.trim();
+  // 纯假名在本地一步转完（零延迟）；带汉字的交给防抖后的服务端（requestRomaji）。
+  if (!isKanaOnly(term)) return false;
+  const romaji = kanaToRomaji(term);
+  if (!romaji) return false;
+  draft.romaji = romaji;
+  return true;
+}
+
+/** 手改罗马音：之后的自动补全不再覆盖它。 */
+export function markRomajiTouched(): void {
+  lexicon.romajiTouched = true;
+}
+
+let romajiSeq = 0;
+
+/**
+ * 服务端补全（带汉字）：150ms 防抖由调用方做，这里只按序号丢弃过期回包。
+ * `target` 默认给收录面板；空格则用本地表兜底，绝不把「算不出来」写进字段。
+ */
+export async function requestRomaji(term: string): Promise<string | null> {
+  const value = String(term || '').trim();
+  const seq = ++romajiSeq;
+  const draft = lexicon.draft;
+  if (!value || draft.romaji.trim() || lexicon.romajiTouched) return null;
+  // 纯假名不必问服务端：本地表就是唯一实现，少一次往返。
+  if (isKanaOnly(value)) {
+    const local = kanaToRomaji(value.normalize('NFKC'));
+    if (local) {
+      draft.romaji = local;
+      return local;
+    }
+  }
+  try {
+    const data = await api.lexiconRomaji(value);
+    if (seq !== romajiSeq) return null;
+    if (draft.term.trim() !== value || draft.romaji.trim() || lexicon.romajiTouched) return null;
+    if (data.romaji) {
+      draft.romaji = data.romaji;
+      return data.romaji;
+    }
+    return null;
+  } catch {
+    // 读音补全是锦上添花：服务端出错就安静地留空，不打断录入。
+    return null;
+  }
+}
+
+
+
+/* ---------------------------------------------------------------- 保存 */
+
+/**
+ * 把草稿变成接口要的卡片形状（空字段不传：服务端会保留旧值）。
+ * `id` 必须带上，否则改词条文字会新建一张卡。
  */
 export function draftToCard(draft: LexiconDraft, id = ''): Partial<LexiconCard> {
-  const card: Partial<LexiconCard> = {
-    term: draft.term.trim(),
-    kind: draft.kind,
-  };
+  const card: Partial<LexiconCard> = { term: draft.term.trim() };
   if (id) card.id = id;
-  if (draft.reading.trim()) card.reading = draft.reading.trim();
   if (draft.romaji.trim()) card.romaji = draft.romaji.trim();
   if (draft.meaning.trim()) card.meaning = draft.meaning.trim();
-  if (draft.preferred_zh.trim()) card.preferred_zh = draft.preferred_zh.trim();
   if (draft.note.trim()) card.note = draft.note.trim();
-  const wrong = splitWrongForms(draft.wrong);
-  if (wrong.length) card.wrong_forms = wrong;
   if (draft.exampleJp.trim()) {
     card.examples = [
       {
@@ -357,18 +345,13 @@ export function draftToCard(draft: LexiconDraft, id = ''): Partial<LexiconCard> 
       },
     ];
   } else if (id) {
-    // 编辑模式清空例句 = 明确要删掉它。不传字段会被后端当成「没提这件事」而保留。
+    // 编辑模式清空例句 = 明确要删掉它（不传字段会被后端当成「没提这件事」而保留）。
     card.examples = [];
   }
   return card;
 }
 
-/**
- * 保存当前草稿。
- *
- * @param keepOpen 「保存并继续收录下一词」= true（存完保留例句、清空其余字段）
- * @returns 落盘后的卡；失败返回 null（已 toast）
- */
+/** 保存当前草稿（`keepOpen` = 保存并继续收录下一词）。 */
 export async function saveLexiconDraft(keepOpen = false): Promise<LexiconCard | null> {
   if (lexicon.saving) return null;
   const editing = lexicon.editing;
@@ -378,13 +361,15 @@ export async function saveLexiconDraft(keepOpen = false): Promise<LexiconCard | 
     toast('先填一个词条再保存', 'warn');
     return null;
   }
+  const wasLoaded = lexicon.loaded;
   lexicon.saving = true;
   try {
     const data = await api.saveLexiconCard(card);
     const saved = data.card as LexiconCard;
     if (saved) {
       patchCard(saved);
-      lexicon.loaded = true;
+      // 冷启动后只存了一条时，内存里可能只有这一条：悄悄拉回全量（2026-12-11 报障）。
+      if (!wasLoaded) void loadLexicon(true);
     }
     if (keepOpen && !wasEdit) {
       prepareNextCapture();
@@ -407,7 +392,45 @@ export async function saveLexiconDraft(keepOpen = false): Promise<LexiconCard | 
   }
 }
 
-/** 把一张落盘后的卡同步进内存里的三处列表（全量 / 速查 / 搜索命中）。 */
+/** 顶部内联速记条：只填词条时也允许直接落盘（释义可以以后补）。 */
+export async function addQuickEntry(input: {
+  term: string;
+  romaji?: string;
+  meaning?: string;
+}): Promise<boolean> {
+  const term = String(input.term || '').trim();
+  if (!term) return false;
+  if (lexicon.saving) return false;
+  const card: Partial<LexiconCard> = { term };
+  if (input.romaji?.trim()) card.romaji = input.romaji.trim();
+  if (input.meaning?.trim()) card.meaning = input.meaning.trim();
+  lexicon.saving = true;
+  try {
+    const data = await api.saveLexiconCard(card);
+    if (data.card) patchCard(data.card as LexiconCard);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  } finally {
+    lexicon.saving = false;
+  }
+}
+
+/** 原地改释义：只发 `{id, meaning}`，后端会保留其余字段。 */
+export async function saveInlineMeaning(card: LexiconCard, meaning: string): Promise<boolean> {
+  const value = String(meaning || '').trim();
+  try {
+    const data = await api.saveLexiconCard({ id: card.id, term: card.term, meaning: value });
+    if (data.card) patchCard(data.card as LexiconCard);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/** 把一张落盘后的卡同步进内存里的两处列表（全量 / 速查）。 */
 function patchCard(saved: LexiconCard): void {
   const at = lexicon.cards.findIndex((item) => item.id === saved.id);
   if (at >= 0) lexicon.cards[at] = saved;
@@ -416,103 +439,7 @@ function patchCard(saved: LexiconCard): void {
   if (lookupAt >= 0) lexicon.lookupItems[lookupAt] = { ...saved };
 }
 
-/**
- * 实时读音补全：词条变动时补空的假名 / 罗马音。
- *
- * 由编辑弹窗在 `input` 时调（**不是** `$effect`：用户手动改读音字段也会触发
- * effect，那样改完立刻被抢回去）。规则见 `lib/lexiconKana.ts` 的
- * `suggestFromTerm()`：只补空着且没被手动改过的字段。
- */
-export function autofillFromTerm(): boolean {
-  const draft = lexicon.draft;
-  const suggestion = suggestFromTerm(draft.term, draft, {
-    reading: lexicon.readingTouched,
-    romaji: lexicon.romajiTouched,
-  });
-  if (!suggestion.filled) return false;
-  if (suggestion.reading) draft.reading = suggestion.reading;
-  if (suggestion.romaji) draft.romaji = suggestion.romaji;
-  return true;
-}
-
-/** 手动改读音 / 罗马音：标记「用户填过」，之后的自动补全不再覆盖它。 */
-export function markReadingTouched(field: 'reading' | 'romaji'): void {
-  if (field === 'reading') lexicon.readingTouched = true;
-  else lexicon.romajiTouched = true;
-}
-
-/**
- * 「AI 补全」：给带汉字的短语猜读音 / 罗马音 / 释义。
- *
- * 三条纪律：
- *
- * 1. **只填空字段**：用户已经写的字一个都不改（建议而已，不是权威）；
- * 2. **绝不自动保存**：填进表单后等用户核对、点保存；
- * 3. 失败按服务端给的 `code` 报一句人话（敏感模式拦截 / 没配模型 / 模型乱答）。
- */
-export async function autofillLexiconDraft(): Promise<boolean> {
-  if (lexicon.autofilling) return false;
-  const draft = lexicon.draft;
-  const term = draft.term.trim();
-  if (!term) {
-    toast('先填一个词条再让 AI 补全', 'warn');
-    return false;
-  }
-  lexicon.autofilling = true;
-  try {
-    // Key 的取法与 `lib/arbitration.svelte.ts` / `lib/cueTranslate.svelte.ts` 一致：
-    // 设置了「单句判定模型覆盖」就优先用判定 Key，否则用全局 Key。服务端解析
-    // base_url 用的是同一份优先级（`core.lexicon_autofill.resolve_target`），
-    // 两边必须对着来，否则会出现「发到 A 却被当成给 B 的 Key」。
-    const cfg = settings.data?.settings;
-    const override = Boolean(cfg?.ai_arbitrate_base_url || cfg?.ai_arbitrate_model);
-    const globalKey = (await window.kikusub?.aiKey?.get?.('global')) || '';
-    const arbitrateKey = override
-      ? (await window.kikusub?.aiKey?.get?.('arbitrate')) || ''
-      : '';
-    const key = override ? arbitrateKey || globalKey : globalKey;
-    const data = await api.autofillLexicon({
-      term,
-      example_jp: draft.exampleJp.trim(),
-      kind: draft.kind,
-      key,
-    });
-    let filled = 0;
-    if (data.reading && !draft.reading.trim()) {
-      draft.reading = data.reading;
-      lexicon.readingTouched = false;
-      filled += 1;
-    }
-    if (data.romaji && !draft.romaji.trim()) {
-      draft.romaji = data.romaji;
-      lexicon.romajiTouched = false;
-      filled += 1;
-    }
-    if (data.meaning && !draft.meaning.trim()) {
-      draft.meaning = data.meaning;
-      filled += 1;
-    }
-    toast(
-      filled
-        ? `已填入 ${filled} 个空字段 · 核对后再保存`
-        : '这几个字段都已经填好了，AI 没有覆盖你的内容',
-      filled ? 'info' : 'warn',
-    );
-    return filled > 0;
-  } catch (err) {
-    toast((err as Error).message, 'error');
-    return false;
-  } finally {
-    lexicon.autofilling = false;
-  }
-}
-
-/** 展开 / 收起一张卡的详情（设置页单击卡片）。 */
-export function toggleLexiconExpanded(id: string): void {
-  lexicon.expandedId = lexicon.expandedId === id ? '' : id;
-}
-
-/** 删一张卡（设置页列表行尾）。 */
+/** 删一张卡。 */
 export async function deleteLexiconCard(id: string): Promise<boolean> {
   if (!id) return false;
   try {
@@ -520,7 +447,6 @@ export async function deleteLexiconCard(id: string): Promise<boolean> {
     lexicon.cards = lexicon.cards.filter((item) => item.id !== id);
     lexicon.lookupItems = lexicon.lookupItems.filter((item) => item.id !== id);
     if (lexicon.hits) lexicon.hits = lexicon.hits.filter((hit) => hit !== id);
-    if (lexicon.expandedId === id) lexicon.expandedId = '';
     toast(`已删除 1 张（剩 ${Number(data.count ?? lexicon.cards.length)} 张）`);
     return true;
   } catch (err) {
@@ -529,17 +455,8 @@ export async function deleteLexiconCard(id: string): Promise<boolean> {
   }
 }
 
-/* ---------------------------------------------------------------- 设置页搜索与筛选 */
+/* ---------------------------------------------------------------- 页面：搜索 / 筛选 / 统计 */
 
-/**
- * 设置页搜索：**直接复用完整搜索能力**（`POST /api/lexicon/search`）。
- *
- * 之前这里是自己写的 `toLowerCase().includes()`，所以「假名折叠 / 罗马音 / 错写 /
- * 释义」在设置页全都不灵，页面上还挂着一行「精确搜索走 ⌘⇧Y」的免责声明——把
- * 用户赶去另一个界面，是这次要消掉的问题之一。
- *
- * 回包按 `seq` 丢弃旧的：连打三个字会发三次请求，慢的那个后到不该覆盖新的。
- */
 let searchSeq = 0;
 
 export async function searchLexiconCards(query: string): Promise<void> {
@@ -553,7 +470,7 @@ export async function searchLexiconCards(query: string): Promise<void> {
   }
   lexicon.searching = true;
   try {
-    const data = await api.searchLexicon({ query: needle, limit: 200 });
+    const data = await api.searchLexicon({ query: needle, limit: 500, sort: lexicon.sort });
     if (seq !== searchSeq) return;
     lexicon.hits = (data.items ?? []).map((card) => card.id);
   } catch (err) {
@@ -563,40 +480,114 @@ export async function searchLexiconCards(query: string): Promise<void> {
   }
 }
 
-/** 筛选分段：全部 / 错听 / 语块 / 待补全（释义或读数为空，见片时先速记、事后补齐）。 */
-export function setLexiconFilter(value: LexiconState['filter']): void {
+export function setLexiconFilter(value: LexiconFilter): void {
   lexicon.filter = value;
 }
 
-/**
- * 当前该显示哪些卡（**纯函数，给组件算 `$derived`**）。
- *
- * 顺序：搜索命中的 id 顺序 > 全量顺序；再用筛选分段收窄。`待补全` 的口径是
- * 「释义或读音为空」——这两个字段正是「看片时来不及写、事后要统一补」的部分。
- */
+export function setLexiconSort(value: LexiconSort): void {
+  lexicon.sort = value;
+}
+
+/** 当前该显示哪些卡（纯函数，给组件算 `$derived`）。 */
 export function visibleLexiconCards(): LexiconCard[] {
   const base = lexicon.hits
     ? (lexicon.hits
         .map((id) => lexicon.cards.find((card) => card.id === id))
         .filter(Boolean) as LexiconCard[])
-    : lexicon.cards;
-  if (lexicon.filter === 'all') return base;
-  if (lexicon.filter === 'incomplete') {
-    return base.filter(
-      (card) => !String(card.meaning ?? '').trim() || !String(card.reading ?? '').trim(),
-    );
+    : [...lexicon.cards];
+  const filtered =
+    lexicon.filter === 'all'
+      ? base
+      : lexicon.filter === 'incomplete'
+        ? base.filter(isIncomplete)
+        : base.filter((card) => Date.now() / 1000 - Number(card.created_at || 0) <= 7 * 86400);
+  if (lexicon.hits) return filtered;
+  // 没有搜索时前端排序（搜索结果的顺序是后端的相关性顺序，不能重排）。
+  return [...filtered].sort(sortKey(lexicon.sort));
+}
+
+function sortKey(sort: LexiconSort): (a: LexiconCard, b: LexiconCard) => number {
+  if (sort === 'created_desc') return (a, b) => Number(b.created_at) - Number(a.created_at);
+  if (sort === 'romaji_asc') {
+    return (a, b) => {
+      const left = a.romaji?.trim() ?? '';
+      const right = b.romaji?.trim() ?? '';
+      if (!left || !right) return Number(Boolean(!left)) - Number(Boolean(!right));
+      return left.localeCompare(right, 'en');
+    };
   }
-  return base.filter((card) => card.kind === lexicon.filter);
+  if (sort === 'missing_meaning_first') {
+    return (a, b) =>
+      Number(Boolean(a.meaning?.trim())) - Number(Boolean(b.meaning?.trim())) ||
+      Number(b.updated_at) - Number(a.updated_at);
+  }
+  return (a, b) => Number(b.updated_at) - Number(a.updated_at);
 }
 
-/** 一张卡是否「待补全」（列表行上给一个小标）。 */
+/** 一张卡是否「待补释义」。 */
 export function isIncomplete(card: LexiconCard): boolean {
-  return !String(card.meaning ?? '').trim() || !String(card.reading ?? '').trim();
+  return !String(card.meaning ?? '').trim();
 }
 
-/* ---------------------------------------------------------------- 导入弹窗与复制 */
+export interface LexiconStats {
+  total: number;
+  with_meaning: number;
+  missing_meaning: number;
+  added_7d: number;
+  added_30d: number;
+  sources_count: number;
+  top_sources: { source: string; count: number }[];
+}
 
-/** 打开批量导入弹窗（大块文本框从设置页搬到这里，契约 §3.4.31 的挂载口径）。 */
+/** 与 `core.lexicon.lexicon_stats` 同口径的本地版（编辑完立刻刷新页头数字）。 */
+export function lexiconStats(cards: LexiconCard[] = lexicon.cards, now = Date.now() / 1000): LexiconStats {
+  const sources: Record<string, number> = {};
+  let withMeaning = 0;
+  let added7d = 0;
+  let added30d = 0;
+  for (const card of cards) {
+    if (String(card.meaning ?? '').trim()) withMeaning += 1;
+    const created = Number(card.created_at || 0);
+    if (created && now - created <= 7 * 86400) added7d += 1;
+    if (created && now - created <= 30 * 86400) added30d += 1;
+    for (const example of card.examples ?? []) {
+      const source = String(example.source || '').trim();
+      if (source) sources[source] = (sources[source] ?? 0) + 1;
+    }
+  }
+  const top = Object.entries(sources)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 5)
+    .map(([source, count]) => ({ source, count }));
+  return {
+    total: cards.length,
+    with_meaning: withMeaning,
+    missing_meaning: cards.length - withMeaning,
+    added_7d: added7d,
+    added_30d: added30d,
+    sources_count: Object.keys(sources).length,
+    top_sources: top,
+  };
+}
+
+/** 自动换算「有 N 条罗马音空着」并一键补齐。 */
+export async function backfillRomaji(): Promise<void> {
+  try {
+    const data = await api.lexiconBackfillRomaji();
+    await loadLexicon(true);
+    toast(
+      data.updated
+        ? `已补齐 ${data.updated} 条罗马音${data.missing ? ` · 还有 ${data.missing} 条需要手填` : ''}`
+        : '没有需要补齐的罗马音',
+      data.missing ? 'warn' : 'info',
+    );
+  } catch (err) {
+    toast((err as Error).message, 'error');
+  }
+}
+
+/* ---------------------------------------------------------------- 导入 / 导出 / 复制 */
+
 export function openLexiconImport(): void {
   lexicon.importOpen = true;
 }
@@ -605,7 +596,6 @@ export function closeLexiconImport(): void {
   lexicon.importOpen = false;
 }
 
-/** 复制词条到剪贴板（右键菜单「复制词条」）。 */
 export async function copyLexiconTerm(card: LexiconCard | null | undefined): Promise<void> {
   const text = String(card?.term ?? '').trim();
   if (!text) return;
@@ -624,45 +614,7 @@ export async function copyLexiconTerm(card: LexiconCard | null | undefined): Pro
   }
 }
 
-/** 速查：走服务端的唯一搜索实现（前端不重算命中与排序）。 */
-export async function searchLexicon(query: string): Promise<void> {
-  lexicon.lookupQuery = query;
-  lexicon.lookupBusy = true;
-  try {
-    const data = await api.searchLexicon({ query, limit: 40 });
-    // 回包可能比用户下一次输入慢：只认最后一次查询
-    if (lexicon.lookupQuery !== query) return;
-    lexicon.lookupItems = Array.isArray(data.items) ? data.items : [];
-    lexicon.lookupTotal = Number(data.total ?? data.items?.length ?? 0);
-  } catch (err) {
-    if (lexicon.lookupQuery === query) toast((err as Error).message, 'error');
-  } finally {
-    if (lexicon.lookupQuery === query) lexicon.lookupBusy = false;
-  }
-}
-
-/** `⌘⇧Y`：打开速查浮层（**不切页、不动当前句**——这正是它与收录面板的分工）。 */
-export function openLexiconLookup() {
-  lexicon.lookupOpen = true;
-  if (!lexicon.loaded) void loadLexicon();
-  if (!lexicon.lookupQuery && !lexicon.lookupItems.length) void searchLexicon('');
-}
-
-export function closeLexiconLookup() {
-  lexicon.lookupOpen = false;
-}
-
-/** 从速查浮层跳到收录面板：沿用当前句的例句（不传 term = 用整句预填）。 */
-export function captureFromLookup(term = '') {
-  lexicon.lookupOpen = false;
-  openLexiconCapture({ term });
-}
-
-/**
- * 导入：纯文本每行 `原文<TAB>错写<TAB>释义`，或整份 JSON。
- *
- * 走服务端 `POST /api/lexicon/import`（解析规则只有一份）；成功后刷新全量。
- */
+/** 导入：Tab 文本 `词条<TAB>罗马音<TAB>释义`，或整份 JSON。 */
 export async function importLexicon(
   text: string,
   mode: 'merge' | 'replace' = 'merge',
@@ -690,17 +642,10 @@ export async function importLexicon(
   }
 }
 
-/** 导出目录的默认落点（只给对话框做默认位置，不是最终路径）。 */
 let lastExportDir = '';
 
-/**
- * 导出：先问原生保存对话框拿绝对路径，再让服务端把文件写在那里。
- *
- * **刻意不让服务端自己挑默认路径**：用户得知道自己的词库写到了哪，
- * 而 `{output_dir}/exports` 是应用内部目录，找起来并不直观。
- * 响应里只有路径与条数，词条正文永远不回到界面。
- */
-export async function exportLexicon(format: 'json' | 'csv' = 'json'): Promise<string | null> {
+/** 导出：原生保存对话框拿绝对路径 → 服务端写文件 → 只回路径与条数。 */
+export async function exportLexicon(format: 'json' | 'csv' | 'md' = 'json'): Promise<string | null> {
   if (lexicon.exporting) return null;
   const bridge = typeof window !== 'undefined' ? window.kikusub : undefined;
   if (!bridge?.pickSavePath) {
@@ -708,11 +653,8 @@ export async function exportLexicon(format: 'json' | 'csv' = 'json'): Promise<st
     return null;
   }
   const suggested = lastExportDir ? `${lastExportDir}/lexicon.${format}` : `lexicon.${format}`;
-  const picked = await bridge.pickSavePath(
-    suggested,
-    [{ name: format === 'csv' ? 'CSV 表格' : 'JSON 词库', extensions: [format] }],
-    '导出个人词库',
-  );
+  const label = format === 'csv' ? 'CSV 表格' : format === 'md' ? 'Markdown 表格' : 'JSON 词库';
+  const picked = await bridge.pickSavePath(suggested, [{ name: label, extensions: [format] }], '导出个人词库');
   if (!picked) return null;
   lexicon.exporting = true;
   try {
@@ -734,25 +676,70 @@ export async function exportLexicon(format: 'json' | 'csv' = 'json'): Promise<st
   }
 }
 
-/**
- * 速查浮层里的「错写」一行：只列错写形态本身。
- *
- * 刻意**不再拼 `→ 词条`**：词条就在上一行，重复一遍只是噪音（第一版实测截图里
- * 同一张卡出现了两行几乎一样的内容）。没有错写就返回空串，让调用方整行省略。
- */
-export function wrongFormsLabel(card: LexiconCard): string {
-  return (card.wrong_forms ?? []).join(' / ');
+/* ---------------------------------------------------------------- 速查浮层 */
+
+/** 速查：走服务端的唯一搜索实现。 */
+export async function searchLexicon(query: string): Promise<void> {
+  lexicon.lookupQuery = query;
+  lexicon.lookupBusy = true;
+  try {
+    const data = await api.searchLexicon({ query, limit: 40, sort: 'updated_desc' });
+    if (lexicon.lookupQuery !== query) return;
+    lexicon.lookupItems = Array.isArray(data.items) ? data.items : [];
+    lexicon.lookupTotal = Number(data.total ?? data.items?.length ?? 0);
+  } catch (err) {
+    if (lexicon.lookupQuery === query) toast((err as Error).message, 'error');
+  } finally {
+    if (lexicon.lookupQuery === query) lexicon.lookupBusy = false;
+  }
 }
 
-/**
- * 发音路径（假名 · 罗马音），速查浮层显示在词条旁边。
- *
- * 这是「为什么我搜 gingin 能搜到它」的唯一可见线索，所以留着；错写形态不进来
- * ——它们已经在下面那一行单独展示。
- */
+export function openLexiconLookup() {
+  lexicon.lookupOpen = true;
+  if (!lexicon.loaded) void loadLexicon();
+  if (!lexicon.lookupQuery && !lexicon.lookupItems.length) void searchLexicon('');
+}
+
+export function closeLexiconLookup() {
+  lexicon.lookupOpen = false;
+}
+
+/** 从速查浮层跳到收录面板：沿用当前句的例句。 */
+export function captureFromLookup(term = '') {
+  lexicon.lookupOpen = false;
+  openLexiconCapture({ term });
+}
+
+/** 词条旁的读音标签（假名 · 罗马音；老数据可能有假名，新数据只有罗马音）。 */
 export function readingLabel(card: LexiconCard): string {
   const reading = String(card.reading || '').trim();
   const romaji = String(card.romaji || '').trim();
   if (reading && romaji && reading !== romaji) return `${reading} · ${romaji}`;
   return reading || romaji;
+}
+
+/** 兼容导出：老组件不再展示错写，但外部脚本仍可能引用。 */
+export function wrongFormsLabel(card: LexiconCard): string {
+  return (card.wrong_forms ?? []).join(' / ');
+}
+
+/* ---------------------------------------------------------------- 内联速记的本地读音 */
+
+/** 纯假名的零延迟读音（带汉字返回空串：交给 `fetchRomaji` 防抖问服务端）。 */
+export function localRomaji(term: string): string {
+  const text = String(term || '').trim();
+  if (!text || !isKanaOnly(text)) return '';
+  return kanaToRomaji(text);
+}
+
+/** 服务端读音（带汉字走 macOS 系统分词器）；失败返回空串，绝不抛给输入框。 */
+export async function fetchRomaji(term: string): Promise<string> {
+  const text = String(term || '').trim();
+  if (!text) return '';
+  try {
+    const data = await api.lexiconRomaji(text);
+    return data.romaji || '';
+  } catch {
+    return '';
+  }
 }

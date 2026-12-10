@@ -9,7 +9,7 @@
  * 见 docs/contracts/review-console.md §3.4.18）。
  */
 
-export type SettingsTabId = 'engines' | 'appearance' | 'ai' | 'env' | 'lexicon';
+export type SettingsTabId = 'engines' | 'appearance' | 'ai' | 'env';
 
 export interface SettingsTabSpec {
   id: SettingsTabId;
@@ -51,12 +51,6 @@ export const SETTINGS_TABS: SettingsTabSpec[] = [
     label: '环境与诊断',
     icon: 'gauge',
     hint: '硬件、路径与日志',
-  },
-  {
-    id: 'lexicon',
-    label: '个人词库',
-    icon: 'book',
-    hint: '跨片积累的错写与语块；导入导出与提示词注入开关',
   },
 ];
 

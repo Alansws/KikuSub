@@ -79,6 +79,8 @@ export const NAV_GROUPS: NavGroup[] = [
 
 /** 不属于四段的辅助页：放在侧栏底部或标题栏里，不占段号。 */
 export const UTILITY_ITEMS: NavItem[] = [
+  // 个人词库是一级页面（2026-12-11 从设置页第 5 页签迁出）：⌘9 不影响 ⌘1–⌘8。
+  { view: 'lexicon', icon: 'book', label: '个人词库', key: '⌘9' },
   { view: 'settings', icon: 'gear', label: '设置', key: '⌘,' },
 ];
 
@@ -94,6 +96,7 @@ const LABELS: Record<View, string> = {
   prompts: '提示词库',
   report: '任务详报',
   settings: '设置',
+  lexicon: '个人词库',
 };
 
 /** 页面的展示名（标题栏面包屑、空态文案、无障碍名都读它）。 */

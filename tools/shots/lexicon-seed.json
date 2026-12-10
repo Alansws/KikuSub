@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "cards": [
+    {
+      "id": "lex_seed1",
+      "term": "耳元で",
+      "romaji": "mimimoto de",
+      "meaning": "在耳边",
+      "examples": [{"jp": "耳元で囁いて", "zh": "在耳边低语", "source": "DMOW-132 00:12:41"}],
+      "note": "",
+      "created_at": 1796880000.0,
+      "updated_at": 1796880000.0,
+      "hits": 0
+    },
+    {
+      "id": "lex_seed2",
+      "term": "聞こえてる",
+      "romaji": "kikoeteru",
+      "meaning": "听得见吧",
+      "examples": [],
+      "note": "",
+      "created_at": 1796890000.0,
+      "updated_at": 1796890000.0,
+      "hits": 0
+    },
+    {
+      "id": "lex_seed3",
+      "term": "気持ちよくしてあげる",
+      "romaji": "kimochi yoku shite ageru",
+      "meaning": "会让你舒服",
+      "examples": [],
+      "note": "",
+      "created_at": 1796900000.0,
+      "updated_at": 1796900000.0,
+      "hits": 0
+    },
+    {
+      "id": "lex_seed4",
+      "term": "手まんこ",
+      "romaji": "te manko",
+      "meaning": "",
+      "examples": [],
+      "note": "",
+      "created_at": 1796910000.0,
+      "updated_at": 1796910000.0,
+      "hits": 0
+    },
+    {
+      "id": "lex_seed5",
+      "term": "興奮",
+      "romaji": "koufun",
+      "meaning": "兴奋",
+      "examples": [],
+      "note": "",
+      "created_at": 1796915000.0,
+      "updated_at": 1796915000.0,
+      "hits": 0
+    },
+    {
+      "id": "lex_seed6",
+      "term": "金玉も",
+      "romaji": "kingyoku mo",
+      "meaning": "",
+      "examples": [{"jp": "金玉も縮こまってる", "zh": "", "source": "DMOW-132 00:21:03"}],
+      "note": "口语读 kintama，可手改",
+      "created_at": 1796920000.0,
+      "updated_at": 1796920000.0,
+      "hits": 0
+    }
+  ],
+  "fillers": {"extra": [], "muted": []}
+}

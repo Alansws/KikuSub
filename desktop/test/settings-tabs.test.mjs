@@ -20,20 +20,16 @@ function fakeStorage(initial = {}) {
   };
 }
 
-test('页签顺序固定：引擎 → 外观 → AI → 环境 → 个人词库', () => {
-  // 第 5 项是 2026-12-09 加的。前两项的**可见标签**同时缩成 2 字（「引擎」「外观」），
-  // 否则 720px 默认宽度下 5 个页签只剩 1.6px 余量（执行方案 §2.4 的实测表）；
-  // 完整说法仍在 `hint` 里，读屏与 InfoTooltip 不受影响。
+test('页签顺序固定：引擎 → 外观 → AI → 环境', () => {
+  // 2026-12-11：个人词库从设置页迁出成一级页面（⌘9），设置页回到 4 页签。
   assert.deepEqual(
     SETTINGS_TABS.map((tab) => tab.id),
-    ['engines', 'appearance', 'ai', 'env', 'lexicon'],
+    ['engines', 'appearance', 'ai', 'env'],
   );
   assert.deepEqual(
     SETTINGS_TABS.map((tab) => tab.label),
-    ['引擎', '外观', 'Agent 与 AI', '环境与诊断', '个人词库'],
+    ['引擎', '外观', 'Agent 与 AI', '环境与诊断'],
   );
-  // 新页签用 `book` 图标：全站零 emoji，图标一律走 Icon.svelte 的 STROKE 表
-  assert.equal(SETTINGS_TABS[4].icon, 'book');
   assert.equal(DEFAULT_SETTINGS_TAB, 'engines');
   // 每个页签都要有图标与提示语，否则 UI 会退化成纯文字
   for (const tab of SETTINGS_TABS) {
@@ -73,15 +69,15 @@ test('写页签：只接受合法 id，写失败不影响流程', () => {
 test('←/→ 到头绕回另一端', () => {
   assert.equal(stepSettingsTab('engines', 1), 'appearance');
   assert.equal(stepSettingsTab('appearance', 1), 'ai');
-  assert.equal(stepSettingsTab('lexicon', 1), 'engines');
-  assert.equal(stepSettingsTab('engines', -1), 'lexicon');
+  assert.equal(stepSettingsTab('env', 1), 'engines');
+  assert.equal(stepSettingsTab('engines', -1), 'env');
   assert.equal(stepSettingsTab('ai', -2), 'engines');
-  assert.equal(stepSettingsTab('engines', 5), 'engines', '整圈应回到原位');
+  assert.equal(stepSettingsTab('engines', 4), 'engines', '整圈应回到原位');
 });
 
-test('isSettingsTabId 只认这五个 id', () => {
+test('isSettingsTabId 只认这四个 id（个人词库不再是页签）', () => {
   assert.equal(isSettingsTabId('engines'), true);
-  assert.equal(isSettingsTabId('lexicon'), true);
+  assert.equal(isSettingsTabId('lexicon'), false);
   assert.equal(isSettingsTabId('settings'), false);
   assert.equal(isSettingsTabId(null), false);
 });

@@ -52,8 +52,6 @@ const ALLOWED = new Map([
   ['components/review/ReviewContextMenu.svelte::.ctx-backdrop', '右键菜单遮罩（70），与菜单同一个 portal'],
   ['views/ImportView.svelte::.ctx-menu', '导入页右键菜单（71）：use:portal + clampMenuPoint'],
   ['views/ImportView.svelte::.ctx-backdrop', '导入页右键菜单遮罩（70）'],
-  ['views/settings/LexiconTab.svelte::.lx-menu', '词库右键菜单（401）：use:portal + clampMenuPoint'],
-  ['views/settings/LexiconTab.svelte::.lx-menu-backdrop', '词库右键菜单遮罩（400）'],
   ['components/tts/TtsManagerModal.svelte::.tts-modal-root', '音色库独立小窗（60）：use:portal 挂在 body，居中模态'],
   ['components/settings/FloatingPreferencesWindow.svelte::.pref-window', '可拖动 / 可缩放的偏好小窗（120）：portal + clampFloatBox'],
   // ---- 模态 / 全屏遮罩（作用就是铺满视口，不是贴着触发器展开） ----

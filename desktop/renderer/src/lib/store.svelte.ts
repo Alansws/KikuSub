@@ -117,7 +117,7 @@ export type View =
   | 'prompts'
   | 'export'
   | 'report'
-  | 'settings';
+  | 'settings' | 'lexicon';
 
 export interface AppConfig {
   version: string;
@@ -2056,7 +2056,7 @@ export async function mergeCuesAt(indices: number[]) {
  *
  * 双语字幕的日/中两行共享同一个 (start, end)，在波形上拖动字幕块时它们必须
  * 一起移动；如果逐条 PATCH，撤回栈会被拆成好几步，用户按一次 ⌘Z 只回退一行。
- * 这里走整表替换（服务端只压一次历史），索引与文本都不变。
+ * 这里走整表替换（服务端只压一次历史）；索引、文本与 `id` 都不变——id 是标记的唯一身份。
  */
 export async function applyCueTimes(
   changes: { index: number; start: number; end: number }[],
@@ -2064,7 +2064,7 @@ export async function applyCueTimes(
 ) {
   if (!changes.length) return;
   try {
-    const next = app.cues.map((c) => ({ start: c.start, end: c.end, text: c.text }));
+    const next = app.cues.map((c) => ({ id: c.id, start: c.start, end: c.end, text: c.text }));
     for (const ch of changes) {
       const target = next[ch.index];
       if (target) {

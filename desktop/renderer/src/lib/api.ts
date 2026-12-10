@@ -629,9 +629,21 @@ export interface LexiconCard {
   hits: number;
 }
 
+/** 词库统计（页头统计条与 `GET /api/lexicon` 共用一份口径）。 */
+export interface LexiconStats {
+  total: number;
+  with_meaning: number;
+  missing_meaning: number;
+  added_7d: number;
+  added_30d: number;
+  sources_count: number;
+  top_sources: { source: string; count: number }[];
+}
+
 export interface LexiconPayload {
   cards: LexiconCard[];
   count: number;
+  stats?: LexiconStats;
   fillers: { extra: string[]; muted: string[] };
   limits: { max_cards: number; max_prompt_hits: number; min_match_len: number };
   sensitive: boolean;
@@ -2941,7 +2953,7 @@ export const api = {
    * 导出到**文件**：响应里只有路径 / 条数 / 字节数，没有词条正文。
    * `out` 必须是绝对路径（原生保存对话框给的那个）。
    */
-  exportLexicon: (body: { format: 'json' | 'csv'; out: string }) => {
+  exportLexicon: (body: { format: 'json' | 'csv' | 'md'; out: string }) => {
     const params = new URLSearchParams({ format: body.format, out: body.out });
     return req<{
       path: string;
@@ -2954,11 +2966,31 @@ export const api = {
   },
 
   /** 人用的搜索（多字段子串、长尾）：规则只在 `core/lexicon.py`。 */
-  searchLexicon: (body: { query: string; kind?: string; tags?: string[]; limit?: number }) =>
-    req<{ items: LexiconCard[]; total: number; query: string }>('/api/lexicon/search', {
+  searchLexicon: (body: {
+    query: string;
+    kind?: string;
+    tags?: string[];
+    limit?: number;
+    sort?: 'updated_desc' | 'created_desc' | 'romaji_asc' | 'missing_meaning_first';
+  }) =>
+    req<{ items: LexiconCard[]; total: number; query: string; sort?: string }>(
+      '/api/lexicon/search',
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+
+  /** 词条 → 罗马音（纯本地、无状态、不写盘；带汉字走 macOS 系统分词器）。 */
+  lexiconRomaji: (term: string) =>
+    req<{ term: string; romaji: string; source: string }>('/api/lexicon/romaji', {
       method: 'POST',
-      body: JSON.stringify(body),
+      body: JSON.stringify({ term }),
     }),
+
+  /** 一键补齐历史词条的空白罗马音（只补空字段）。 */
+  lexiconBackfillRomaji: () =>
+    req<{ ok: boolean; updated: number; total: number; missing: number }>(
+      '/api/lexicon/backfill-romaji',
+      { method: 'POST' },
+    ),
 
   /**
    * AI 补全：给一个词条，回建议的读音 / 罗马音 / 释义（**只回建议，不落盘**）。

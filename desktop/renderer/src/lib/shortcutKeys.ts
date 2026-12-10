@@ -447,6 +447,14 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
     allowInTyping: true,
   },
   {
+    id: 'view.lexicon',
+    label: '个人词库',
+    group: '视图',
+    scope: 'view',
+    def: 'mod+9',
+    allowInTyping: true,
+  },
+  {
     id: 'view.export',
     label: '导出',
     group: '视图',
