@@ -83,7 +83,9 @@
     pauseSpeed,
     resetRate,
     speedDown,
+    speedDownCoarse,
     speedUp,
+    speedUpCoarse,
     stepFrames,
     stepSeconds,
   } from './lib/transport.svelte';
@@ -514,11 +516,17 @@
       case 'review.speedDown':
         speedDown();
         return;
+      case 'review.speedDownCoarse':
+        speedDownCoarse();
+        return;
       case 'review.speedPause':
         pauseSpeed();
         return;
       case 'review.speedUp':
         speedUp();
+        return;
+      case 'review.speedUpCoarse':
+        speedUpCoarse();
         return;
       case 'review.speedReset':
         resetRate();
@@ -618,8 +626,10 @@
     'review.toggleSnap',
     'review.toggleFit',
     'review.speedDown',
+    'review.speedDownCoarse',
     'review.speedPause',
     'review.speedUp',
+    'review.speedUpCoarse',
     'review.speedReset',
   ]);
 

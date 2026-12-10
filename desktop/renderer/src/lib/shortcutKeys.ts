@@ -205,11 +205,19 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   },
   {
     id: 'review.speedDown',
-    label: '降一档倍速并播放',
+    label: '降一点倍速并播放',
     group: '核对台',
     scope: 'review',
     def: '1',
-    note: '0.5× / 1× / 1.5× / 2×，到头停住',
+    note: '0.25×–4×，单步 0.1；⇧ 为 0.5',
+  },
+  {
+    id: 'review.speedDownCoarse',
+    label: '粗调降倍速并播放',
+    group: '核对台',
+    scope: 'review',
+    def: 'shift+1',
+    note: '单次 −0.5',
   },
   {
     id: 'review.speedPause',
@@ -221,11 +229,19 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   },
   {
     id: 'review.speedUp',
-    label: '升一档倍速并播放',
+    label: '升一点倍速并播放',
     group: '核对台',
     scope: 'review',
     def: '3',
-    note: '0.5× / 1× / 1.5× / 2×，到头停住',
+    note: '0.25×–4×，单步 0.1；⇧ 为 0.5',
+  },
+  {
+    id: 'review.speedUpCoarse',
+    label: '粗调升倍速并播放',
+    group: '核对台',
+    scope: 'review',
+    def: 'shift+3',
+    note: '单次 +0.5',
   },
   {
     id: 'review.speedReset',

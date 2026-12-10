@@ -91,7 +91,7 @@
   import { collectSnapTargets, snapCueTimes, snapThreshold } from '../lib/cueSnap';
   import { createScrubber, createScrubPan } from '../lib/scrub';
   import { snapPrefs } from '../lib/snapPrefs.svelte';
-  import { attachVideo, detachVideo, resetRate, transport } from '../lib/transport.svelte';
+  import { attachVideo, detachVideo, resetRate } from '../lib/transport.svelte';
   import {
     clampTimelineView,
     focusTimelineSpan,
@@ -1560,7 +1560,6 @@
     {duration}
     {progressPct}
     fps={app.media?.video_fps ?? null}
-    rate={transport.rate}
     {trackDrag}
     {zoomX}
     {sliderValue}
@@ -1569,7 +1568,6 @@
     laneSelection={multiKeys}
     {rangeBusy}
     ontogglePlay={togglePlay}
-    onresetRate={() => resetRate()}
     onTrackDown={onTrackPointerDown}
     onTrackMove={onTrackPointerMove}
     onTrackUp={onTrackPointerUp}
