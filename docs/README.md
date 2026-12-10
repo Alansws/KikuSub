@@ -26,7 +26,7 @@
 | [双引擎复核与工作流-需求-2026-11.md](双引擎复核与工作流-需求-2026-11.md) | Q1–Q12 拍板与 S1–S4 落地记录。行为以契约为准，这里留「为什么这么定」。 |
 | [sprints/2026-12-job-slots/plan.md](sprints/2026-12-job-slots/plan.md) | **未实施**：把全局单槽拆成 compute / io。两处开放决策还没拍板，不要按这份方案改代码。 |
 | [sprints/2026-12-ai-batch-and-header-redesign/plan.md](sprints/2026-12-ai-batch-and-header-redesign/plan.md) | **已实施**：AI 外发分批工作流（`aiChunkPlan` 唯一引擎，根治改条数死锁与三套分批系统冲突）与润色/翻译顶栏信息架构重构（压成单条 44px 工作条）。§5 四项取舍按方案 A 落地，结论见 §7。 |
-| [sprints/2026-12-review-console-fixes/plan.md](sprints/2026-12-review-console-fixes/plan.md) | **未实施**：无极倍速（0.25×–4× 连续）、添加空字幕 / 急救采纳不再踢回原文模式、AI 补译直接落轨。含行号索引与验收命令。 |
+| [sprints/2026-12-review-console-fixes/plan.md](sprints/2026-12-review-console-fixes/plan.md) | **已实施**：无极倍速（0.25×–4× 连续 + 常驻胶囊 + 对数滑杆）、添加空字幕 / 急救采纳不再踢回原文模式、AI 补译直接落轨。含行号索引、验收命令与 §9 落地结论（含三处偏差与一处待办）。 |
 | [backlog.md](backlog.md) | **待办唯一入口**。发现的问题写这里；完成时移到「已完成」并留 commit。 |
 | [review.md](review.md) | 合入 `main` 前的自审清单。 |
 | [release.md](release.md) | 发版四步、版本号、分支模型、回滚。 |
