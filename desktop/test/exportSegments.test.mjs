@@ -117,7 +117,15 @@ test('scopeSummary 给弹层与 tooltip：段数 · 时长 · 条数', () => {
     scopeSummary(scopeForChapterSelection(MARKS, ['ch-2', 'ch-3']), { marks: MARKS }),
     '2 章 · 13s · 5 条',
   );
-  assert.equal(scopeSummary({ start: 0, end: 0, label: '' }, { cueCount: 982 }), '整部影片 · 982 条');
+  // 有段落时不许拿整片条数冒充本段条数。
+  assert.equal(
+    scopeSummary(scopeForChapterSelection(MARKS, ['ch-2']), { marks: MARKS, cueCount: 982 }),
+    '第二章 · 7s · 3 条',
+  );
+  assert.equal(
+    scopeSummary({ start: 0, end: 0, label: '' }, { cueCount: 982, duration: 3600 }),
+    '整部影片 · 60:00 · 982 条',
+  );
 });
 
 test('clipSpan 与后端同口径：多段命中不重复计同一句', () => {

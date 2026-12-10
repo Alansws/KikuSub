@@ -35,7 +35,14 @@
   );
   const available = $derived(chaptersWithCues(chapters.marks));
   const chipLabel = $derived(scopeChipLabel(exporter.clip, { formatClock }));
-  const chipTitle = $derived(scopeSummary(exporter.clip, { marks: chapters.marks, formatClock }));
+  const chipTitle = $derived(
+    scopeSummary(exporter.clip, {
+      marks: chapters.marks,
+      cueCount: app.cues.length,
+      duration: app.media?.duration ?? 0,
+      formatClock,
+    }),
+  );
   const segCount = $derived(exporter.clip.segments?.length ?? 0);
   const isCustom = $derived(!isFullClip(exporter.clip) && segCount === 0);
   const hasScope = $derived(!isFullClip(exporter.clip) || segCount > 0);
@@ -203,7 +210,7 @@
     gap: 6px;
     height: 26px;
     min-width: 0;
-    padding: 0 5px 0 8px;
+    padding: 0 5px 0 var(--sp-2);
     border: 0;
     border-radius: 6px;
     background: transparent;
@@ -232,7 +239,7 @@
   .scope-sep {
     width: 1px;
     height: 14px;
-    margin: 0 4px 0 1px;
+    margin: 0 var(--sp-1) 0 1px;
     background: var(--hud-border);
     flex: 0 0 auto;
   }

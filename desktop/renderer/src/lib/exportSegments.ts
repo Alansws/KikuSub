@@ -82,30 +82,35 @@ export function scopeChipLabel(
 }
 
 /**
- * 范围摘要：`2 章 · 95:44 · 982 条`。
+ * 范围摘要：`2 章 · 95:44 · 982 条` / `整部影片 · 2:12:45 · 982 条`。
  *
  * 只给弹层头部和胶囊的 `title` 用——胶囊本身放不下，也不该放。
+ *
+ * `cueCount` 是**整片**条数，只在没有段落时使用；有段落时按各段 coverage 累加，
+ * 否则多选两章会报出全片的条数（2026-12-10 修正）。
  */
 export function scopeSummary(
   scope: ClipScope,
   opts: {
     marks?: ChapterMark[];
     cueCount?: number;
+    duration?: number;
     formatClock?: (seconds: number) => string;
   } = {},
 ): string {
   const segments = scope.segments ?? [];
   const clock = opts.formatClock ?? defaultClock;
-  const total = opts.cueCount ?? segmentCueCount(opts.marks ?? [], segments);
+  const total = segments.length ? segmentCueCount(opts.marks ?? [], segments) : (opts.cueCount ?? 0);
   const parts: string[] = [];
   if (segments.length) {
-    parts.push(segments.length === 1 ? (segments[0].label || '1 章') : `${segments.length} 章`);
+    parts.push(segments.length === 1 ? segments[0].label || '1 章' : `${segments.length} 章`);
     parts.push(formatDuration(totalSegmentDuration(segments)));
   } else if (scope.end > 0) {
     parts.push(`${clock(scope.start)} → ${clock(scope.end)}`);
     parts.push(formatDuration(Math.max(0, scope.end - scope.start)));
   } else {
     parts.push('整部影片');
+    if (opts.duration && opts.duration > 0) parts.push(formatDuration(opts.duration));
   }
   if (total > 0) parts.push(`${total} 条`);
   return parts.join(' · ');
