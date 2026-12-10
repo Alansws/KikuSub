@@ -25,7 +25,7 @@
 | [日语引擎优化路线-2026-11.md](日语引擎优化路线-2026-11.md) | 句首补回、置信度质检、第二引擎复核的排序、验收与止损线。 |
 | [双引擎复核与工作流-需求-2026-11.md](双引擎复核与工作流-需求-2026-11.md) | Q1–Q12 拍板与 S1–S4 落地记录。行为以契约为准，这里留「为什么这么定」。 |
 | [sprints/2026-12-job-slots/plan.md](sprints/2026-12-job-slots/plan.md) | **未实施**：把全局单槽拆成 compute / io。两处开放决策还没拍板，不要按这份方案改代码。 |
-| [sprints/2026-12-ai-batch-and-header-redesign/plan.md](sprints/2026-12-ai-batch-and-header-redesign/plan.md) | **实施中**：AI 外发分批工作流（根治改条数死锁与三套分批系统冲突）与润色/翻译顶栏信息架构重构。§5 四项取舍已定稿（全部按方案 A）。 |
+| [sprints/2026-12-ai-batch-and-header-redesign/plan.md](sprints/2026-12-ai-batch-and-header-redesign/plan.md) | **已实施**：AI 外发分批工作流（`aiChunkPlan` 唯一引擎，根治改条数死锁与三套分批系统冲突）与润色/翻译顶栏信息架构重构（压成单条 44px 工作条）。§5 四项取舍按方案 A 落地，结论见 §7。 |
 | [backlog.md](backlog.md) | **待办唯一入口**。发现的问题写这里；完成时移到「已完成」并留 commit。 |
 | [review.md](review.md) | 合入 `main` 前的自审清单。 |
 | [release.md](release.md) | 发版四步、版本号、分支模型、回滚。 |

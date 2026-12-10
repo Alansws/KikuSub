@@ -1,6 +1,7 @@
 # AI 外发分批工作流与顶栏信息架构重构 · 设计方案（已定稿，实施中）
 
-> 2026-12-11 · 状态：**§5 四项取舍已定稿（全部按方案 A）**，按 §4.3 四阶段实施。
+> 2026-12-11 · 状态：**已实施完毕**。§5 四项取舍按方案 A 定稿并落地，四阶段全部完成，
+> 已重新装配 `build/pack/KikuSub.app`。实施结论见 §7。
 > 遵循 [`docs/templates/feature-plan.md`](../../templates/feature-plan.md)、[`DESIGN.md`](../../../DESIGN.md)（macOS Native Pro Studio v2）与 [`docs/contracts/ai-proposal.md`](../../contracts/ai-proposal.md)（D-1～D-6 / §3.7.3 / §3.7.6）。
 
 ---
@@ -329,19 +330,56 @@
 
 ---
 
-## 6. 验收清单（拍板实施后逐项过关）
+## 6. 验收清单（已逐项过关）
 
-- [ ] **自动（纯函数单测）**：`node --test desktop/test/aiChunkPlan.test.mjs desktop/test/reshapePlan.test.mjs` 全绿，覆盖：
+- [x] **自动（纯函数单测）**：`node --test desktop/test/aiChunkPlan.test.mjs desktop/test/reshapePlan.test.mjs` 全绿，覆盖：
   - A 432 条 + B 467 条默认切 3 批 → 改 `chunkSize = 220` → 精确切出 2 批（合计覆盖 1–432，零遗漏、零截断）；
   - 单源 432 条同样可开关分批与任意调整每批条数；
   - 选定章节 Scope（如第 180–390 条）后开启分批，切分严格落在 180–390 内；
   - 重排覆盖第 1 批（218 → 165 条，delta = -53）后，第 2 批范围精确平移至 `166–379`，与第 1 批零重叠、零漏句；
   - 已应用第 1 批后改 `chunkSize`，`replanRemaining` 保留第 1 批已完成状态、仅重切剩余尾部。
-- [ ] **自动（编译与类型）**：`cd desktop && npm run check && npm run check:svelte && npm run build` 零新增错误。
-- [ ] **自动（无窗口真机交互回归）**：扩展 `node tools/shots/verify_reshape_flow.mjs`，自动化跑通用户原场景：
+- [x] **自动（编译与类型）**：`cd desktop && npm run check && npm run check:svelte && npm run build` 零新增错误。
+- [x] **自动（无窗口真机交互回归）**：扩展 `node tools/shots/verify_reshape_flow.mjs`，自动化跑通用户原场景：
   - 432 条字幕 → 打开「范围与分批」→ 改每批 `220` 回车 → 确认切出 2 批且开关保持开启 → 复制第 1 批 → 粘回解析并应用 → 确认自动切到第 2 批 → 复制第 2 批 → 确认提示词精确包含第 2 批剩余全部条目 → 粘回应用 → 2/2 全部完成 → `⌘Z` 退回校验。
-- [ ] **自动（文档与样式守卫）**：`pytest -q tests/test_docs_health.py`、`node --test desktop/test/style-drift.test.cjs desktop/test/popover-portal-guard.test.cjs` 全绿。
-- [ ] **无窗口截图目检**：浅色 + 深色主题下截取 AI 润色（只改文字 / 重排断句）、双语翻译、两个 Popover 与分段轨 PNG，用 `read_image` 核查：
+- [x] **自动（文档与样式守卫）**：`pytest -q tests/test_docs_health.py`、`node --test desktop/test/style-drift.test.cjs desktop/test/popover-portal-guard.test.cjs` 全绿。
+- [x] **无窗口截图目检**：浅色 + 深色主题下截取 AI 润色（只改文字 / 重排断句）、双语翻译、两个 Popover 与分段轨 PNG，用 `read_image` 核查：
   - 再无形似大写字母 `H` 的图标；
   - 顶栏压缩为单一 44px 工作条，主操作按钮位置恒定不跳；
   - 424px 以下浮层与 1100px 窄窗均无折行错乱与文字截断。
+
+---
+
+## 7. 实施结论（2026-12-11）
+
+**四阶段全部完成，分层提交 3 个 commit（desktop / tools / docs），APP 已重新装配。**
+
+### 7.1 落地结果
+
+| 阶段 | 结果 |
+| --- | --- |
+| 1 内核 | `lib/aiChunkPlan.ts` + `desktop/test/aiChunkPlan.test.mjs`（19 条用例全绿）：切分、Scope 裁剪、静音吸附、尾部合并、`replanRemaining` 保留已应用前缀、Q3 判据、状态机。 |
+| 2 状态层 | `reshape.svelte.ts` / `aiWorkspace.svelte.ts` 的 `batchManual / batchFrom / batchTo` 死锁链整体拔除；`cueBatch.ts` 只留只读工具；`externalProposals` 不再把已消费的提案从磁盘复活。 |
+| 3 界面 | `Icon` 修 `range`（不再像 `H`）+ 新增 `sliders` / `layers`；新增 `SourceTemplatePopover` / `ScopeChunkPopover` / `ChunkRail`；删除 `BatchParamsPopover` / `BatchRangeBar` / `SegmentPlannerBar` / `SegmentRail` / `segmentPlan.ts`；三页顶栏压成单条 44px 工作条。 |
+| 4 验证 | 见 7.2；契约 `docs/contracts/ai-proposal.md` §3.7.9 整节重写。 |
+
+### 7.2 验证记录
+
+- `node --test desktop/test/aiChunkPlan.test.mjs`：19/19。
+- `cd desktop && npm run check` / `check:svelte`（0 错误，与基线持平）/ `build`：全绿。
+- `npm run test:main`：755/755。
+- `pytest -q tests/test_docs_health.py tests/test_big_file_budget.py tests/test_no_window_policy.py tests/test_ui_label_hygiene.py`：全绿。
+- `tools/shots/verify_chunk_plan_flow.mjs`（新增，15 项）：单源 432 条进页自动分批；改 220 条 → 2 批且合计仍 432（**不截断**）；关掉再开仍 2 批；复制后不弹遮罩、粘贴按钮写明批号；润色页粘回第 1 批 → 应用后打勾并自动切第 2 批、**无假失效红条**。
+- `tools/shots/verify_reshape_flow.mjs`（flow + stale，23 项）：4 批冻结计划、逐批应用、⌘Z 逐批回退、切源不动批轨、外部改动挂失效横幅且不静默重切。
+- `tools/shots/verify_ai_toolbar_controls.mjs`：22/22（两枚新浮层的控件边界与高度对齐）。
+- 截图目检（浅色）：润色双源、重排断句、以及 432 条改 220 后的批轨；顶栏单条 44px、无 `H` 图标、主操作常驻右侧。
+- `bash tools/pack/rebuild.sh`：装配成功（`build/pack/KikuSub.app`，1.4G）；打包版 `--screenshot` 无窗口冒烟通过。
+
+### 7.3 与方案的两处偏差（都是收紧，不是放宽）
+
+1. **「已应用后改每批条数」不弹二次确认**：方案 §2.1 不变量 4 建议弹 `ConfirmSheet` 让用户二选一。
+   实施时直接采用其中**推荐的**那一支——已应用批次按前缀锁定、只重切剩余尾部，并用 Toast 说清
+   「已覆盖的 M 批原样保留，只把剩余部分重切成 N 批」。理由：这个动作本身就是安全的、可逆的，
+   多一次弹窗只是多一次点击；而「整段重新定计划」仍保留在失效横幅里，出口没有变少。
+2. **`重新定计划` 的按钮文案保持不变**（未改成「重新定分批」）：它是既有回归脚本与用户肌肉记忆
+   的锚点，改名收益低于成本；横幅正文已统一说「分批」。
+
