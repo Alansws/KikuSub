@@ -116,6 +116,13 @@
   侧栏 `--bg-sidebar` 必须足够不透明（亮色 74% `--paper`、暗色 90% `--paper`，由
   `color-mix(in srgb, var(--paper) …, transparent)` 派生），否则浅色系统下会透成灰白。
   `main.ts` 在挂载前先应用 localStorage 里的主题，避免冷启动闪一下浅色。
+- **核心视图 Keep-Alive（2026-12 K-3 / P4）**：`App.svelte` 按 `visitedViews` 保活访问过的视图，
+  切页只切 `.view-hidden`（`display:none`），不再用 `{#key app.view}` 销毁重建。核对台 `<video>`、
+  波形、表格滚动与 AI 页面草稿留在原节点；离开核对台且仍在播放时必须暂停。AI 润色的
+  `polish` / `reshape` 两个兼容路由由 `AiPolishPage` 同时挂载、按模式显示。
+- **确认不用原生阻塞框（2026-12 P4）**：破坏性动作统一 `await confirmSheet(...)`，宿主
+  `components/ConfirmSheetHost.svelte` 独立挂载，复用 `ModalSheet`；Esc / 取消 / 关闭返回
+  `false`，确认返回 `true`，宿主未就绪时也必须返回 `false`（不得静默放行）。
 - 修改后必须 `cd desktop && npm run build`，并至少实际验证：单击跳转、抖动单击不建选区、
   刻度/播放头/进度条拖动、字幕块整体与两端拖动、⌘Z 一次回退整块、播放头同步表格与检查器。
 

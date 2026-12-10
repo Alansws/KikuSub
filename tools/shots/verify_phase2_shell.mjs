@@ -173,6 +173,19 @@ const EVAL = String.raw`
         const [r, g, b] = [srgb[1], srgb[2], srgb[3]].map((n) => Math.round(Number(n) * 255));
         value = 'rgba(' + r + ', ' + g + ', ' + b + ', ' + (srgb[4] ?? 1) + ')';
       }
+      if (/^oklch\(/i.test(value)) {
+        // getComputedStyle 在部分 Chromium 版本保留 OKLCH；用 Canvas 的 sRGB 像素读回。
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 1;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        if (ctx) {
+          ctx.clearRect(0, 0, 1, 1);
+          ctx.fillStyle = value;
+          ctx.fillRect(0, 0, 1, 1);
+          const pixel = ctx.getImageData(0, 0, 1, 1).data;
+          value = 'rgba(' + pixel[0] + ', ' + pixel[1] + ', ' + pixel[2] + ', ' + (pixel[3] / 255) + ')';
+        }
+      }
       return value;
     };
     const token = (name) => resolveColor(css.getPropertyValue(name).trim());
@@ -183,10 +196,22 @@ const EVAL = String.raw`
         const parts = rgb[1].split(',').map((s) => parseFloat(s.trim()));
         return { r: parts[0], g: parts[1], b: parts[2], a: parts.length > 3 ? parts[3] : 1 };
       }
-      let h = text.replace('#', '');
-      if (h.length === 3) h = h.split('').map((c) => c + c).join('');
-      const n = parseInt(h, 16);
-      return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255, a: 1 };
+      if (/^#[\da-f]{3}(?:[\da-f]{3})?$/i.test(text)) {
+        let h = text.replace('#', '');
+        if (h.length === 3) h = h.split('').map((c) => c + c).join('');
+        const n = parseInt(h, 16);
+        return { r: (n >> 16) & 255, g: (n >> 8) & 255, b: n & 255, a: 1 };
+      }
+      // OKLCH / color(oklch …)：交给浏览器探针转 sRGB，绝不把 NaN 当通过。
+      const probe = document.createElement('span');
+      probe.style.color = text;
+      probe.style.display = 'none';
+      document.body.appendChild(probe);
+      const resolved = getComputedStyle(probe).color;
+      probe.remove();
+      const normalized = resolveColor(resolved);
+      if (normalized !== text) return parseColor(normalized);
+      return { r: NaN, g: NaN, b: NaN, a: 1 };
     };
     const composite = (fg, bg) => {
       const f = parseColor(fg);
@@ -449,7 +474,7 @@ check('舞台上没有自己的状态条', light.stage.hasPinfo === false, light
 // ---- 3) 舞台与对比度（亮色） ----
 check('舞台画面是真 16:9（不拉伸）', Math.abs(light.stage.ratio - 16 / 9) < 0.02, light.stage);
 check('舞台画面保持 640px 设计宽（默认态）', light.stage.frameW === 640, light.stage);
-check('亮色：底盘为 #F5F5F7（非纯白）', light.themes.canvas === 'rgb(245, 245, 247)', light.themes.canvas);
+check('亮色：底盘为 #F5F7F9（非纯白）', light.themes.canvas === 'rgb(245, 247, 249)', light.themes.canvas);
 check('亮色：舞台保持强制暗室底座（亮度 <0.1）', light.themes.stageLum < 0.1, light.themes);
 check(
   '亮色：画面两侧留白对称（画面在舞台里居中）',

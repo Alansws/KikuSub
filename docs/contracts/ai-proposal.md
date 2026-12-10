@@ -85,7 +85,9 @@
   `ai_client` 里带 key 的 `AiConfig` **只能作为线程参数**，绝不能塞进 `JobRecord`。
 - 结构不合规（缺条 / 非 JSON）只**重问一次**（附 `STRICT_HINT`）；仍失败就整份放弃，
   绝不产出"半份提案"。改动率超 40% 会出现在 `warnings` 里，界面据此提示。
-- 取消只能落在**分块之间**（urllib 阻塞不可中断），这是已知限制，不要假装能秒停。
+- **取消（2026-12 K-2 修订）**：`_post_cancelable()` 用 `http.client` 持连接句柄 + 100ms 轮询，
+  取消时 `shutdown(SHUT_RDWR)` 主动断 socket；分块间取消仍保留，块内取消也必须生效。
+  取消不销毁已完成分块，服务端写部分提案，未完成条目标「未完成（已停止）」。
 
 #### 3.7.2 译文平行轨（2026-11 M3）
 
@@ -591,36 +593,37 @@
   `tools/shots/verify_batch_and_align.mjs`（选择范围 → 越界警告 → 覆盖 → 条数 6→5、
   尾部译文平移 toast）。
 
-#### 3.7.12 三页统一工作条与「执行通道」（2026-11-21）
+#### 3.7.12 三页统一工作台与「执行通道」（2026-12 K-3 修订）
 
-翻译 / 润色 / 断句重排共用 `components/ai/AiBatchToolbar.svelte`，头部固定**两行**：
+旧 `components/ai/AiBatchToolbar.svelte` 已删除：它全仓无引用，且依赖不存在的 CSS 类。
+现行骨架是 `WorkbenchDiffLayout.svelte` + `BatchParamsPopover.svelte`，三页统一为三段：
 
-- 第 1 行「处理什么」：标题 + 页内模式（断句重排的做法 / 翻译的目标语种）+ 模板 +
-  处理范围 + 右侧状态（来源徽标、⋯ 菜单、提示词库入口）。
-- 第 2 行「怎么跑」：`[ 自动 API | 外部手动 ]` **二选一分段开关** + 该通道的动作链 + 本次批次。
-- 长片的智能分段轨只在**多段**时以紧凑单行（`SegmentRail compact`）出现，已覆盖计数挂在轨头；
-  单段不额外占一行。
-- 模板 / 范围 / 批次仍复用既有组件，状态仍由 `aiWorkspace` / `reshape` 持有；低频的
-  重新加载 / 另存 / 丢弃收进 `components/ai/ProposalMenu.svelte`，两页不再各写一份。
+1. **顶部单行工具栏**：`[范围与分批] · [方式：手动/API 或翻译语种] · [设置] · [1–2 个主动作]`。
+   动词只允许 **复制提示词 / 粘贴结果 / API 生成 / 应用到核对台**；空态不再重复铺同一套动作。
+2. **中间主画布**：仅分批开启时出现一条时间锚定分段胶囊轨；重排的 Agent `ops` 从一级切换
+   降级为二级「导入 / 粘贴 Agent 结构提案」，普通用户只走「选范围 → 粘贴重排稿 → 体检 → 应用」。
+3. **底部唯一提交栏**：三页都用 `AiApplyBar`，左状态摘要、右「丢弃 + 应用到核对台」。
+   锁轴页不再保留「更多应用 · 忽略采纳 / 整列应用 · 无视采纳」危险菜单，需求由全选/全不选覆盖。
 
-「自动 API」与「外部手动」是两条**互斥**的工作流：切换后只显示选中通道的动作，不再把
-「生成建议」和「复制提示词」并排挤在同一行。断句重排没有 in-app 生成接口，它的「自动 API」
-明确置灰并给说明，只能走外部手动。
-
+- **锁轴 / 重排是单页双模式**：`views/AiPolishPage.svelte` 同时保活两个子视图，侧栏只留
+  「AI 润色」；`polish` / `reshape` 路由 key 与 ⌘5 / ⌘6 继续兼容，切模式不换心智模型。
+  「提示词库」退出常驻导航，从模板设置进入。
+- **告警单槽化**：`components/ai/StatusStrip.svelte` 按 err > warn > info 只显示最高优先级一条，
+  其余进「详情 N 条」；任何时刻同屏最多一条主提示，文案必须说人话并带动作。
+- **补译并入范围**：双语页范围选择增加「仅待译与过期（N 条）」，选中后复制 / API 生成 /
+  粘贴回填走同一套按钮与对照表；`GapFillCard` 不再占据顶部横幅，仅保留范围入口里的高级补译 Sheet。
+- **分段**：润色 / 翻译用 `lib/segmentPlan.ts` 的时间锚定计划；重排用 `SegmentPlannerBar`
+  桥接自己的冻结计划与 `currentRangeFor()`，应用仍带 `draft.digest` + `replace_range`，
+  不得照抄润色的 1:1 语义。旧自由条号只留在折叠「高级」，不再是主路径。
 - **通道状态**：`lib/aiWorkspace.svelte.ts` 的 `ai.channel` / `setAiChannel()`。
   `loadAiSetup()` 探到本机 AI 没启用 / 没 Key 时默认落在**能用**的外部手动；用户自己切过
-  （`channelTouched`）之后不再自动改写。
-- **来源徽标**：不再用「外部粘贴」（和按钮「粘贴回复」撞语义），统一 `aiEntryLabel()`：
-  本机生成 / 命令行 Agent（`entry=cli`）/ Agent 文件 / 外部回复。
-- **digest 失效禁用应用**：`ai.digestMatch === false` 时，`components/ai/AiApplyBar.svelte`
-  的主按钮与「更多应用」一律禁用，告警与按钮旁都写「请先重新生成」。禁止一边红字告警、
-  一边留着可点的红色主提交键。
-- **空态引导**：无提案时按当前通道给 1–2 步引导卡（`.aiw-blank-*`），翻译页不再是一片空白；
-  本机 API 未就绪时柔和引导「去设置」或「改用外部手动」。断句重排的「只改几处」在粘稿前
-  也用同一套引导块说明第 3 步，而不是一行小字。
-- **回归**：`tools/shots/capture_ai_toolbar.mjs`（三页两行头 / 第 1 行不折行 / 翻译模板
-  单一入口 / 失效禁用 / 空态卡）、`tools/shots/verify_reshape_flow.mjs`（分段计划冻结）、
-  `tools/shots/verify_batch_and_align.mjs`（批次与时间轴对齐）。
+  （`channelTouched`）之后不再自动改写。付费 API 发起前统一确认（K-2，见 §3.7.1）。
+- **来源徽标**：统一 `aiEntryLabel()`：本机生成 / 命令行 Agent（`entry=cli`）/ Agent 文件 / 外部回复。
+- **digest 失效禁用应用**：`ai.digestMatch === false` 时 `AiApplyBar` 主按钮禁用；先更新建议再应用。
+  禁止一边红字告警、一边留着可点的提交键。
+- **回归**：`tools/shots/verify_global_improvements.mjs`（单入口 / 双模式 / 离线接力 / 异步确认）、
+  `verify_segment_plan.mjs`（时间锚定）、`verify_reshape_flow.mjs`（冻结计划）、
+  `verify_gap_fill.mjs`（补译范围与显式下标保护）。
 
 #### 3.7.13 外部 CLI、全生命周期托管与提案状态轮询（2026-11-21；2026-12 升级）
 
