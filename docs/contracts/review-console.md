@@ -179,6 +179,18 @@
     的默认导出设置写进基线，但不要记成一次编辑。
   - 工具栏历史面板只有**一组**条目（不再分「字幕编辑 / 导出设置」）；`undo_at/redo_at`
     仍随快照返回，但只用于显示，**禁止**再拿它做“谁更近”的分域判断。
+  - **历史面板的 `open` 必须是 `bind:open`（2026-12-11 用户报障）**：面板从手写弹层迁到
+    `PopoverControl` 时写成了单向 `open={cueHistory.open}` + 触发器用原语内部的 `toggle`，
+    点击只翻转原语自己的局部 open，store 的 `cueHistory.open` 恒为 false，于是
+    `toggleCueHistory() / loadCueHistory()` 从未被调用——面板一直显示「还没有可回溯的操作 ·
+    全部操作 0/50」，而服务端时间线有 37 步（用户以为 Agent 的转录没进历史）。
+    同时 `if (cueHistory.open) void loadCueHistory()` 这类刷新钩子全部失效。
+    守卫：`desktop/test/popover-open-binding.test.cjs`（静态禁止单向 open）+
+    `tools/shots/verify_undo_history.mjs`（点了必须发 `GET /api/cues/history`、列表必须渲染）。
+    空态也不许把「请求失败」显示成「没有历史」：`cueHistory.error` 必须显式展示并可重试。
+  - 历史只活在 sidecar 进程内存里（`SessionStore`），内核重启 / 退出即清零。这是设计，
+    但排查「历史突然没了」时先分清是**进程重启**还是**面板没拉数据**：前者服务端也空，
+    后者 `GET /api/cues/history` 有 items 而面板空。
   - 文本框内保留原生逐字撤销；提交（失焦 / ⌘↩）后由 `updateCue` 记一步。⌘Z 在滑杆 /
     复选框聚焦时也要生效（`App.svelte` 的 `onKey` 对滑杆放行）。
 - **聚焦倍率固定 69×**：`ReviewView` 的 `FOCUS_ZOOM=69`，工具栏「聚焦」、选区「聚焦」、

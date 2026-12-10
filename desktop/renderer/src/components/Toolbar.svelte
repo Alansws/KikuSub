@@ -25,6 +25,7 @@
     clearOriginalTrack,
     cueHistory,
     jumpCueHistory,
+    loadCueHistory,
     redo,
     removeTranslationTrack,
     setView,
@@ -476,9 +477,14 @@
       <Icon name="redo" size={14} />
     </MacButton>
 
-    <!-- 撤销历史（2026-12-10）：同样迁到 `PopoverControl`，理由见上面「⋯ 更多」的注释。 -->
+    <!-- 撤销历史（2026-12-10）：同样迁到 `PopoverControl`，理由见上面「⋯ 更多」的注释。
+         2026-12-11 修：这里原来写的是单向 `open={cueHistory.open}` + 触发器的 `onclick={toggle}`，
+         于是点击只翻转了原语自己的局部 open，`cueHistory.open` 永远是 false ——
+         `toggleCueHistory()` / `loadCueHistory()` 从未被调用，面板一直显示空态
+         （「还没有可回溯的操作」），而服务端其实记满了 50 步。必须 `bind:open`，
+         并且触发器回调要走 store 的 `toggleCueHistory()`，否则打开时不会拉取。 -->
     <PopoverControl
-      open={cueHistory.open}
+      bind:open={cueHistory.open}
       align="right"
       width={310}
       variant="menu"
@@ -486,14 +492,14 @@
       ariaLabel="撤销与重做历史"
       onclose={() => toggleCueHistory(false)}
     >
-      {#snippet trigger({ open: isHistOpen, toggle })}
+      {#snippet trigger({ open: isHistOpen })}
         <MacButton
           variant="ghost"
           size="sm"
           icon
           active={isHistOpen}
           ariaPressed={isHistOpen}
-          onclick={toggle}
+          onclick={() => toggleCueHistory()}
           title="撤销 / 重做历史（所有操作共用一条时间线，可点任意一步跳回）"
           ariaLabel="撤销历史"
         >
@@ -508,7 +514,15 @@
             <span class="hist-sub">全部操作 {cueSteps}/50</span>
           </div>
           <div class="hist-list">
-            {#if !cueHistory.items.length}
+            <!-- 空态分三种，绝不混为一谈：读取中 / 读取失败（可重试）/ 真的没有历史。
+                 2026-12-11 的 bug 就是「请求根本没发」被显示成「还没有可回溯的操作」，
+                 把服务端 37 步说成 0 步，所以错误必须显式暴露出来。 -->
+            {#if cueHistory.error}
+              <div class="hist-empty hist-error">
+                <span>读取历史失败：{cueHistory.error}</span>
+                <button class="hist-retry" onclick={() => void loadCueHistory()}>重试</button>
+              </div>
+            {:else if !cueHistory.items.length}
               <div class="hist-empty">
                 {cueHistory.loading ? '正在读取历史…' : '还没有可回溯的操作'}
               </div>
@@ -877,6 +891,29 @@
     text-align: center;
     font-size: 12.5px;
     color: var(--ink-3);
+  }
+  /* 读取失败：文案要能换行（带服务端 detail），重试按钮贴着它 */
+  .hist-error {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--sp-2);
+    color: var(--danger);
+    overflow-wrap: anywhere;
+  }
+  .hist-retry {
+    appearance: none;
+    border: 1px solid var(--line);
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: 11.5px;
+    padding: 3px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+  .hist-retry:hover {
+    background: var(--row-hover);
   }
   .hist-foot {
     padding: var(--sp-2) var(--sp-3) 9px;

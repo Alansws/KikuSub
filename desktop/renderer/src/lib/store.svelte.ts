@@ -321,7 +321,7 @@ export function jumpToCue(index: number, opts: { seek?: boolean } = {}) {
 }
 
 
-/** 20 步可回溯历史列表（工具栏下拉用）。 */
+/** 50 步可回溯历史列表（工具栏下拉用）。 */
 export const cueHistory = $state({
   open: false,
   items: [] as CueHistoryItem[],
