@@ -35,7 +35,7 @@
 | **A8** | API Key 不出现在任何日志、`settings.json`、WS 快照里 | 人工 grep 日志 + 代码审查 |
 | **A9** | 双源提案应用后 `(start, end)` 仍逐条浮点精确相等 | `tests/test_ai_dual.py` |
 | **A10** | 双源提案只改 B 的 digest → 409，字幕零变化 | `tests/test_ai_dual.py` |
-| **A11** | 手动分批时复制 / 回填只含本批；润色条数不符仍 422，翻译严格开关关闭时按时间轴对齐 | `tests/test_translation_align.py`、`desktop/test/cueBatch.test.mjs` |
+| **A11** | 分批时复制 / 回填只含本批；改每批条数绝不截断处理范围；润色条数不符仍 422，翻译严格开关关闭时按时间轴对齐 | `tests/test_translation_align.py`、`desktop/test/aiChunkPlan.test.mjs` |
 | **A12** | 断句重排局部替换只动本段，范围外尾部译文随条数平移；⌘Z 一次退回 | `tests/test_reshape.py` |
 | **A13** | 补译只写显式下标：名单外的译文逐字节不变，`before` 不符 409 零写入，一步 ⌘Z 退整批 | `tests/test_ai_gap.py` |
 | **A14** | 译文标点清理只改真正变过的条目 base，未改的「原文已改」标记保留；两轨一次提交一步撤销 | `desktop/test/punctuation.test.mjs`、`tools/shots/verify_punct_clean.mjs` |
@@ -528,27 +528,50 @@
   `tools/shots/verify_clip_scope.mjs`（三页共用范围、表格只剩 4 行、一键带入）。
 
 
-#### 3.7.9 手动自由分批（条号子范围，2026-11-20）
+#### 3.7.9 分批发送：Scope × ChunkPlan 唯一模型（2026-12-11 重写）
 
-在「处理范围」（全片 / 区间章节 / 自定义时间，§3.7.8）之上，润色页 / 翻译页 / 断句重排页
-再叠一层**本次处理批次**：
+在「处理范围」（全片 / 区间章节 / 自定义时间，§3.7.8）之上，三页共用**唯一**的分批引擎
+`desktop/renderer/src/lib/aiChunkPlan.ts`（纯函数，`desktop/test/aiChunkPlan.test.mjs`）。
+两个概念**严格正交**，不许再混：
 
-- **默认等于整个处理范围**（例如章节命中 `1 ~ 291`）；不碰批次控件时请求与旧行为一致。
-- 用户可以输入起始 / 结束条号，或用「每批 N 条」+「上一批 / 下一批」步进。批次永远夹在
-  处理范围内（`desktop/renderer/src/lib/cueBatch.ts` 纯函数，`desktop/test/cueBatch.test.mjs`）。
-- **复制提示词、粘贴回填、应用只作用于当前批次**：批次激活时提案的 `source.range` 就是这批，
-  `items` 的 `i` 仍是全片序号；范围外条目一个字节都不动。
-- **润色恒为严格 1:1**：复制出去几条，粘回来必须几条，否则整批 422。翻译页的宽严由下面的
-  开关决定，开关不作用于润色。
-- **批次基于实时索引切片**：表格直接按当前 `rows` 的 `[from-1, to)` 切片，批次指纹只含
-  媒体 / 范围 / 批次 / 总条数、不含文本。所以中途改前面某句的文字不会让批次失效或漂移；
-  处理范围变小时批次跟着夹紧。
-- **手动批次优先于自动智能分段**：一旦进入手动批次，`planAiSegments()` 不再切段、也不把
-  页面锁回 150 条一段；点「整段」回到自动分段。断句重排同理：局部范围 / 批次就是这一轮的
-  工作单元，不再叠加自动分段。
-- **界面**：`desktop/renderer/src/components/ai/BatchRangeBar.svelte` 三页共用；状态分别在
-  `desktop/renderer/src/lib/aiWorkspace.svelte.ts`（润色 / 翻译）与
-  `desktop/renderer/src/lib/reshape.svelte.ts`（断句重排）。
+- **Scope（处理范围）**：唯一真源仍是 `exporter.clip`，回答「处理整片的哪一块」。
+- **ChunkPlan（分批计划）**：`enabled` / `chunkSize` / `chunks[]`，回答「这一块拆不拆、怎么拆」。
+  `chunks` 恒严格覆盖 `[scopeFrom, scopeTo]`：不重叠、不漏句。
+
+**五条硬不变量（2026-12-11 死锁事故的正解，改之前先读）：**
+
+1. **改「每批条数」只重切批次，绝不截断范围**。旧实现把 `setReshapeBatchSize(220)` 接成了
+   `resizeBatch + setReshapeBatch(1, 220)`，于是「每段切多大」变成「把工作范围截断成 1–220」，
+   随后 `canSegment` 变 false、分批复选框当场取消且再也勾不上 —— 用户被永久困在第 1–220 条。
+2. **单源 / 双源 / 任意条数都能自由开关分批**。旧的门禁 `dual.exists && A+B > 600` 已删除。
+3. **默认值只作用于初始化（Q3 定稿）**：Scope 内单源 > 250 条、或双源 `A + 范围内 B` > 400 条、
+   或总字符 > 60,000 → 进页默认 `enabled = true`、`chunkSize = 150`。用户点过开关之后
+   （`chunkTouched`）不再被默认值改写。判据是 `shouldRecommendChunking()`，纯函数可单测。
+4. **切点按「目标条数 + 静音间隙最大处」**：在理想切点前后 `±min(20, 15%·chunkSize)` 内找
+   间隙最大处断开（单源看 A 间隙，双源综合 `gapA + 0.7·gapB`）；末尾剩余
+   `<= chunkSize + tolerance` 并入末批，不甩小尾巴。
+5. **批次冻结在原稿 1 基坐标**：重排覆盖某批后条数会变，后续各批靠已覆盖批的 `delta` 平移
+   （`reshapePlan.shiftFor()`，§3.7.6 不动）。已有成果在重切时必须保留：
+   `replanRemaining()` 只重切「第一个未完成批之后」的尾部。
+
+**界面与交互：**
+
+- 主工作条上是两枚直白按钮，不再是一枚装五种参数的黑盒：
+  `[⚙ 来源与模板]`（`SourceTemplatePopover.svelte`）与 `[≡ 范围与分批]`（`ScopeChunkPopover.svelte`）。
+  原来的 `range` 图标在 12px 下就是个大写字母 `H`，已重绘为区间括号 + 双向箭头。
+- 批轨 `ChunkRail.svelte` 只在 `enabled && chunks.length >= 2` 时渲染一条 34px 轨道：
+  `第 2/3 批 · 08:42–15:10 · 152 条` + 可点胶囊（`✓` 已应用 / `●` 当前 / 琥珀 待应用 / 虚线 已复制）
+  + 最右「每批 N 条」与「不拆批」两个出口 —— **任何状态下都有路可走，不存在死锁**。
+- **Q1**：点「复制提示词」**不自动弹粘贴遮罩**，只发 Toast（带批号）并把「粘贴结果」升级为
+  Primary 且写明「待粘第 k 批」。
+- **Q4**：应用单批 = 写入核对台（1 步历史）→ 该批打 `✓` → 清掉该批已消费的提案（绝不留旧提案
+  触发 `invalid` 假红条）→ 自动切到下一个未完成批。同时兼容「连续粘多批再一次性应用」：
+  分批开启时 `parseAiPastedSrt()` 按区间合并，保留批外的提案与手改勾选。
+- 复制 / 回填 / 应用只作用于当前批：提案 `source.range` 就是这批，`items.i` 仍是全片序号，
+  范围外条目一个字节都不动。润色恒为严格 1:1；翻译的宽严由 §3.7.10 的开关决定。
+- **回归**：`desktop/test/aiChunkPlan.test.mjs`（切分 / 不截断 / Scope 内 / 重切保留前缀）、
+  `tools/shots/verify_chunk_plan_flow.mjs`（432 条改 220 → 2 批且合计仍 432、关再开仍 2 批、
+  复制后不弹遮罩）、`tools/shots/verify_reshape_flow.mjs`（冻结计划 + 逐批推进 + ⌘Z）。
 
 #### 3.7.10 翻译的时间轴对齐（2026-11-20）
 
@@ -597,22 +620,23 @@
 
 1. **顶部单行工具栏**：`[范围与分批] · [方式：手动/API 或翻译语种] · [设置] · [1–2 个主动作]`。
    动词只允许 **复制提示词 / 粘贴结果 / API 生成 / 应用到核对台**；空态不再重复铺同一套动作。
-2. **中间主画布**：仅分批开启时出现一条时间锚定分段胶囊轨；重排的 Agent `ops` 从一级切换
+2. **中间主画布**：仅分批开启且批数 ≥ 2 时出现一条 34px 批轨（`ChunkRail`）；重排的 Agent `ops` 从一级切换
    降级为二级「导入 / 粘贴 Agent 结构提案」，普通用户只走「选范围 → 粘贴重排稿 → 体检 → 应用」。
 3. **底部唯一提交栏**：三页都用 `AiApplyBar`，左状态摘要、右「丢弃 + 应用到核对台」。
    锁轴页不再保留「更多应用 · 忽略采纳 / 整列应用 · 无视采纳」危险菜单，需求由全选/全不选覆盖。
 
 - **锁轴 / 重排是单页双模式**：`views/AiPolishPage.svelte` 同时保活两个子视图（`view !== 'polish'` / `view !== 'reshape'` 分别隐藏），侧栏只留
   「AI 润色」；`polish` / `reshape` 路由 key 与 ⌘5 / ⌘6 继续兼容，切模式不换心智模型。
-  「提示词库」退出常驻导航，可通过 `BatchParamsPopover` 底部的「管理模板」及设置 → Agent 与 AI 的「管理提示词模板」进入。
+  「提示词库」退出常驻导航，可通过 `SourceTemplatePopover` 底部的「管理提示词模板 →」及设置 → Agent 与 AI 的「管理提示词模板」进入。
   `PolishView` 与 `TranslateView` 的生命周期 `$effect` 与弹窗（`SrtPasteSheet` / `AiConfirmSheet`）均按 `app.view` 激活门控，防止 Keep-Alive 后台实例互抢共享 `ai` 上下文。
 - **告警单槽化**：三页统一使用 `components/ai/StatusStrip.svelte`，按 err > warn > info 只显示最高优先级一条，
   其余进「详情 N 条」；任何时刻同屏最多一条主提示，文案必须说人话并带动作（如「更新建议」「定位第 1 处」「重新定计划」「丢弃」）。
 - **补译并入范围**：双语页范围选择增加「仅待译与过期（N 条）」，选中后复制提示词 / API 生成（`POST /api/ai/jobs` 传入 `indices` 仅翻译指定条号、回传 `gap_items` 且不覆写 `*.ai-translate.json`）/
   粘贴回填与主表对照走同一套按钮与 `apply.gap` 通道；`GapFillCard` 不再占据顶部横幅，仅保留范围入口与检查器唤起的高级补译 Sheet。
-- **分段**：润色 / 翻译用 `lib/segmentPlan.ts` 的时间锚定计划；重排用 `SegmentPlannerBar`
-  桥接自己的冻结计划与 `currentRangeFor()`，应用仍带 `draft.digest` + `replace_range`，
-  不得照抄润色的 1:1 语义。旧自由条号只留在折叠「高级」，不再是主路径。
+- **分批**：三页共用 `lib/aiChunkPlan.ts`（§3.7.9）。重排的批在应用后靠 `delta` 平移
+  （`currentRangeFor()`），应用仍带 `draft.digest` + `replace_range`，不得照抄润色的 1:1 语义。
+  旧的 `BatchParamsPopover` / `BatchRangeBar` / `SegmentPlannerBar` / `SegmentRail` /
+  `lib/segmentPlan.ts` 已整体退场，不留兼容壳。
 - **通道状态**：`lib/aiWorkspace.svelte.ts` 的 `ai.channel` / `setAiChannel()`。
   `loadAiSetup()` 探到本机 AI 没启用 / 没 Key 时默认落在**能用**的外部手动；用户自己切过
   （`channelTouched`）之后不再自动改写。付费 API 发起前统一确认（K-2，见 §3.7.1）。
@@ -620,7 +644,7 @@
 - **digest 失效禁用应用**：`ai.digestMatch === false` 时 `AiApplyBar` 主按钮禁用；先更新建议再应用。
   禁止一边红字告警、一边留着可点的提交键。
 - **回归**：`tools/shots/verify_global_improvements.mjs`（单入口 / 双模式 / 离线接力 / 异步确认）、
-  `verify_segment_plan.mjs`（时间锚定）、`verify_reshape_flow.mjs`（冻结计划）、
+  `verify_chunk_plan_flow.mjs`（改条数不锁死）、`verify_reshape_flow.mjs`（冻结计划）、
   `verify_gap_fill.mjs`（补译范围与显式下标保护）。
 
 #### 3.7.13 外部 CLI、全生命周期托管与提案状态轮询（2026-11-21；2026-12 升级）
