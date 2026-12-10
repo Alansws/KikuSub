@@ -605,13 +605,14 @@
 3. **底部唯一提交栏**：三页都用 `AiApplyBar`，左状态摘要、右「丢弃 + 应用到核对台」。
    锁轴页不再保留「更多应用 · 忽略采纳 / 整列应用 · 无视采纳」危险菜单，需求由全选/全不选覆盖。
 
-- **锁轴 / 重排是单页双模式**：`views/AiPolishPage.svelte` 同时保活两个子视图，侧栏只留
+- **锁轴 / 重排是单页双模式**：`views/AiPolishPage.svelte` 同时保活两个子视图（`view !== 'polish'` / `view !== 'reshape'` 分别隐藏），侧栏只留
   「AI 润色」；`polish` / `reshape` 路由 key 与 ⌘5 / ⌘6 继续兼容，切模式不换心智模型。
-  「提示词库」退出常驻导航，从模板设置进入。
-- **告警单槽化**：`components/ai/StatusStrip.svelte` 按 err > warn > info 只显示最高优先级一条，
-  其余进「详情 N 条」；任何时刻同屏最多一条主提示，文案必须说人话并带动作。
-- **补译并入范围**：双语页范围选择增加「仅待译与过期（N 条）」，选中后复制 / API 生成 /
-  粘贴回填走同一套按钮与对照表；`GapFillCard` 不再占据顶部横幅，仅保留范围入口里的高级补译 Sheet。
+  「提示词库」退出常驻导航，可通过 `BatchParamsPopover` 底部的「管理模板」及设置 → Agent 与 AI 的「管理提示词模板」进入。
+  `PolishView` 与 `TranslateView` 的生命周期 `$effect` 与弹窗（`SrtPasteSheet` / `AiConfirmSheet`）均按 `app.view` 激活门控，防止 Keep-Alive 后台实例互抢共享 `ai` 上下文。
+- **告警单槽化**：三页统一使用 `components/ai/StatusStrip.svelte`，按 err > warn > info 只显示最高优先级一条，
+  其余进「详情 N 条」；任何时刻同屏最多一条主提示，文案必须说人话并带动作（如「更新建议」「定位第 1 处」「重新定计划」「丢弃」）。
+- **补译并入范围**：双语页范围选择增加「仅待译与过期（N 条）」，选中后复制提示词 / API 生成（`POST /api/ai/jobs` 传入 `indices` 仅翻译指定条号、回传 `gap_items` 且不覆写 `*.ai-translate.json`）/
+  粘贴回填与主表对照走同一套按钮与 `apply.gap` 通道；`GapFillCard` 不再占据顶部横幅，仅保留范围入口与检查器唤起的高级补译 Sheet。
 - **分段**：润色 / 翻译用 `lib/segmentPlan.ts` 的时间锚定计划；重排用 `SegmentPlannerBar`
   桥接自己的冻结计划与 `currentRangeFor()`，应用仍带 `draft.digest` + `replace_range`，
   不得照抄润色的 1:1 语义。旧自由条号只留在折叠「高级」，不再是主路径。
@@ -692,14 +693,14 @@
   真正要清空一条译文仍走逐条 `PATCH`（空文本）。
 - **逐条取消采纳生效**：`/api/translations` 接受 `accept`（全片 1 基序号），只写被勾选的
   条目；翻译页的 pin 不再是「点了没反应」。
-- **入口两个、状态一份**：检查器译文轨行的「补译 N 条」（一键复制并切到翻译页）与翻译页
-  顶部的补译卡片；状态在 `desktop/renderer/src/lib/gapFill.svelte.ts`，待译集合由
+- **API 补译通道**：`POST /api/ai/jobs`（`kind="translate"`）支持可选 `indices: int[]`（经 `ai_gap.normalize_indices` 与当前处理范围校验）；只送入这些条号的原文翻译并回传 `{gap: true, indices, items, ...}`，**不写盘也不覆写 `*.ai-translate.json`**。
+- **入口收敛、状态一份**：检查器译文轨行的「补译 N 条」（打开高级补译 Sheet）与翻译页「批次与参数 → 处理范围 → 仅待译与过期」共用同一份状态（`desktop/renderer/src/lib/gapFill.svelte.ts`），待译集合由
   `desktop/renderer/src/lib/gapBatch.ts`（零运行时 import，有 parity 单测）计算，
-  默认范围 = 当前处理范围（章节），「原文已改」要显式勾选才纳入。
-- **四道锁**：① 只复制 / 解析这 N 条；② 按全片条号落位、不做时间轴猜测；
+  默认范围 = 当前处理范围（章节）；主表模式下「仅待译与过期」包含待译与原文已改条目，高级 Sheet 里「原文已改」需显式勾选。
+- **四道锁**：① 只复制 / API 生成 / 解析这 N 条；② 按全片条号落位、不做时间轴猜测；
   ③ 服务端只接受显式下标（不是前端裁剪）；④ `before` 校验 + 空值不覆盖 + 一步历史，
   toast 报「写入 N / 保留 M」。
-- **回归**：`tests/test_ai_gap.py`（纯函数 / prompt / 解析 / 只写名单 / 409 / 一步历史 /
+- **回归**：`tests/test_ai_gap.py`（纯函数 / prompt / 解析 / `/api/ai/jobs` `indices` 补译与越界校验 / 只写名单 / 409 / 一步历史 /
   空槽位保护 / accept）、`tests/test_i18n.py`（merge 口径）、
-  `tools/shots/verify_gap_fill.mjs`（真实界面：复制 → 少翻一条报错 → 取消勾选只写一条 →
-  补最后一条 → 已核对译文不变）。
+  `tools/shots/verify_gap_fill.mjs`（真实界面：处理范围勾选仅待译与过期 → 复制提示词 → 主表解析取消勾选只写一条 →
+  高级 Sheet 补最后一条 → 已核对译文不变）。
