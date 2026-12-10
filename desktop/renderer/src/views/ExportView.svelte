@@ -745,9 +745,14 @@ import { estimateState } from '../lib/estimateState.svelte';
         <ExportScopePopover />
       {/snippet}
       {#snippet headRight()}
-        <MacButton variant="ghost" size="sm" onclick={() => setView('review')}>
+        <!--
+          这是**页面导航**，不是预览工具：它长在深色舞台卡片头上，所以不能再用
+          `MacButton variant="ghost"` —— 那套皮肤取的是浅色主题的 `--ink-2`（深灰），
+          画在近黑底上对比度约 1.6:1，实际看不见（2026-12-10 截图里那行几乎消失）。
+        -->
+        <button type="button" class="stage-nav" onclick={() => setView('review')}>
           <Icon name="listcheck" size={12} />回到核对台
-        </MacButton>
+        </button>
       {/snippet}
     </ExportMonitor>
 
@@ -1030,6 +1035,34 @@ import { estimateState } from '../lib/estimateState.svelte';
     /* A4 硬约束：规格卡有 `flex-shrink: 0` 保底，绝不被视频区压扁或挤出视口。 */
     flex: 0 0 auto;
     flex-shrink: 0;
+  }
+  /**
+   * 舞台卡片头里的**页面导航**按钮（回到核对台）。
+   *
+   * 不用 `MacButton`：那套皮肤读 `--ink-2`（浅色主题的深灰），画在近黑底上
+   * 对比度约 1.6:1，等于没字。这里与 `.guide-btn` 同皮肤（`--hud-*`），
+   * 高度对齐 22px，和左边的「字幕 / 安全区」在同一基线上。
+   */
+  .stage-nav {
+    appearance: none;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    height: 22px;
+    padding: 0 8px;
+    border: 1px solid var(--hud-border);
+    border-radius: var(--rad-control);
+    background: rgba(255, 255, 255, 0.06);
+    color: var(--hud-ink-2);
+    font: inherit;
+    font-size: 11px;
+    cursor: default;
+    white-space: nowrap;
+  }
+  .stage-nav:hover {
+    color: var(--hud-ink);
+    background: rgba(255, 255, 255, 0.12);
+    border-color: var(--hud-border);
   }
   .spec-well {
     display: flex;

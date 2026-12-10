@@ -182,23 +182,41 @@
       `640×360 · 740 KB · 7s`，和底部规格卡说的是同一件事。
     -->
     <div class="monitor-tools">
-      {#if hasMedia && isPortrait}
+      <!--
+        安全区按钮**常驻**（横屏时 disabled 而不是消失）：否则切画幅时右侧整排
+        按钮会平移一格，鼠标底下的东西换了位置。
+      -->
+      {#if hasMedia}
         <button
           type="button"
           class="guide-btn"
-          class:on={safeGuide}
+          class:on={safeGuide && isPortrait}
+          disabled={!isPortrait}
           onclick={() => onsafeguidechange?.(!safeGuide)}
-          title="显示抖音 / 小红书竖屏安全区参考线（仅预览辅助，不会烧进成片）"
+          title={isPortrait
+            ? '显示抖音 / 小红书竖屏安全区参考线（仅预览辅助，不会烧进成片）'
+            : '安全区参考线只在竖屏画幅下有意义'}
         >
           <Icon name="grid" size={11} />安全区
         </button>
-      {/if}
-      {#if hasMedia}
-        <button type="button" class="guide-btn" aria-pressed={captionsVisible} onclick={() => (captionsVisible = !captionsVisible)}>
+        <!--
+          「字幕」是**显隐开关**，必须有可见的开/关状态：旧版只写了 aria-pressed、
+          没写 class:on，开与关长得一模一样；而且 eye / eye-off 两个图标在
+          Icon.svelte 里根本不存在，按钮上只剩两个字。
+        -->
+        <button
+          type="button"
+          class="guide-btn"
+          class:on={captionsVisible}
+          aria-pressed={captionsVisible}
+          onclick={() => (captionsVisible = !captionsVisible)}
+          title={captionsVisible ? '隐藏监看画面上的字幕（不影响成片）' : '显示监看画面上的字幕'}
+        >
           <Icon name={captionsVisible ? 'eye' : 'eye-off'} size={12} />字幕
         </button>
       {/if}
       {#if headRight}
+        <span class="tools-sep" aria-hidden="true"></span>
         {@render headRight()}
       {/if}
     </div>
@@ -431,10 +449,22 @@
     color: var(--hud-ink);
     background: rgba(255, 255, 255, 0.12);
   }
+  .guide-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
   .guide-btn.on {
     border-color: var(--accent);
     background: var(--accent-soft);
     color: var(--accent-text);
+  }
+  /* 预览辅助（字幕 / 安全区）与页面导航（核对台）之间的一条竖分隔。 */
+  .tools-sep {
+    width: 1px;
+    height: 16px;
+    margin: 0 2px;
+    background: var(--hud-border);
+    flex: 0 0 auto;
   }
 
   /**
