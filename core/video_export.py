@@ -660,7 +660,8 @@ class ExportOptions:
     # 文件名里的安全标签（章节标题 + 时间范围），避免覆盖整片成片。
     clip_label: str = ""
     # 多段导出（多选章节）：有序的原片窗口。为空时退回 [clip_start, clip_end]。
-    # 相邻 / 间隔 ≤ 0.5s 的段会在规划阶段归并成单段直切，避免多余拼接。
+    # 相邻 / 间隔 ≤ 0.5s 的段在规划阶段归并成单段直切（**仅合并导出**；
+    # split_by_chapter=True 时不归并，首尾相接的两章各出一个文件）。
     segments: list[ClipSegment] = field(default_factory=list)
     # 按章拆分为多个文件（仅当段数 ≥ 2 时生效）：逐段输出独立成片与字幕。
     split_by_chapter: bool = False
@@ -670,7 +671,11 @@ class ExportOptions:
         """片段窗口；`None` = 全片。非法范围抛 :class:`ExportError`。"""
         if self.segments:
             # 多段模式不返回单一窗口：单段退化成窗口，多段由 segments() 消费。
-            merged = coalesce_adjacent_segments(normalize_segments(self.segments, duration))
+            # 归并口径与 plans_segments() 一致：分章时不能归并，否则会返回一个
+            # 「合并窗口」的假象（首尾相接的两章被并成一段）。
+            merged = normalize_segments(self.segments, duration)
+            if not self.split_by_chapter:
+                merged = coalesce_adjacent_segments(merged)
             if len(merged) == 1:
                 return ClipWindow(start=merged[0].start, end=merged[0].end)
             return None
@@ -680,14 +685,21 @@ class ExportOptions:
             raise ExportError(str(exc)) from exc
 
     def plans_segments(self, duration: float = 0.0) -> list[ClipSegment]:
-        """规划阶段的多段窗口：归一化 → 相邻归并。为空表示「全片 / 单段旧口径」。"""
+        """规划阶段的多段窗口。为空表示「全片 / 单段旧口径」。
+
+        **相邻归并只服务「合并导出」**：`split_by_chapter=True` 时，首尾相接的两章
+        也必须各出一个文件，所以跳过 `coalesce_adjacent_segments`，只做
+        `normalize_segments` 的重叠合并。
+        """
         if not self.segments:
             return []
-        merged = coalesce_adjacent_segments(normalize_segments(self.segments, duration))
-        if len(merged) < 2:
-            # 只有一段（或相邻段被归并成一段）：退回单段直切管线，零拼接开销。
+        base = normalize_segments(self.segments, duration)
+        if not self.split_by_chapter:
+            base = coalesce_adjacent_segments(base)
+        if len(base) < 2:
+            # 只有一段：退回单段直切（不生成「1 个文件的批量」）。
             return []
-        return merged
+        return base
 
     def validate(self) -> None:
         if self.mode not in MODES:
@@ -1302,6 +1314,7 @@ def plan_export(
             else {}
         )
     seg_payload = [seg.to_dict() for seg in seg_list]
+    # 分章不归并（见 plans_segments），产物数 = 段数；合并导出恒为 1。
     output_count = len(seg_list) if (seg_list and options.split_by_chapter) else 1
     # 章节在规划里就要算好：导出页要显示「写入后是这几段」，编码阶段不再改口径。
     chapters = (

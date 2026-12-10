@@ -4,7 +4,8 @@
 退出码，而是用 `ffprobe` / `ffmpeg -f srt` 读回**容器里真实存在的**时长、字幕与章节，
 逐项核对重排后的时间轴：
 
-- 相邻两章（间隔 ≤ 0.5s）必须被归并成一段直切，产物时长 = 两段之和；
+- 相邻两章（间隔 ≤ 0.5s）在**合并导出**时必须被归并成一段直切，产物时长 = 两段之和；
+  但在**按章拆分**时禁止归并（首尾相接也要各出一个文件）；
 - 跨章（第 1 + 第 3 章）必须逐段编码后无损拼接，字幕时间按累计偏移顺延、章节同步平移；
 - 按章拆分必须产出 N 个独立成片 + N 份 SRT，且每份字幕都从 0 起算。
 """
@@ -214,6 +215,7 @@ def test_plan_reports_segment_count_and_outputs(ctx) -> None:
 
 
 def test_plan_coalesces_adjacent_chapters_into_single_segment(ctx) -> None:
+    """相邻归并**只服务合并导出**：显式 split_by_chapter=False 才归并。"""
     client, media, _ = ctx
     res = client.post(
         "/api/export/plan",
@@ -225,12 +227,36 @@ def test_plan_coalesces_adjacent_chapters_into_single_segment(ctx) -> None:
                 {"start": 0.0, "end": 4.0, "label": "第一章", "chapter_id": "ch1"},
                 {"start": 4.0, "end": 8.0, "label": "第二章", "chapter_id": "ch2"},
             ],
+            "split_by_chapter": False,
         },
     )
     assert res.status_code == 200, res.text
     plan = res.json()["plan"]
     # 相邻两章被归并：规划里不再有 2 段，走单段直切的零拼接开销路径。
     assert plan["segments"] == []
+    assert plan["duration"] == pytest.approx(8.0, abs=0.05)
+
+
+def test_plan_split_reports_two_outputs_for_adjacent(ctx) -> None:
+    """首尾相接的两章 + 按章拆分 → 规划必须报 2 段 / 2 个产物。"""
+    client, media, _ = ctx
+    res = client.post(
+        "/api/export/plan",
+        headers=AUTH,
+        json={
+            "media_id": media["id"],
+            "mode": "soft",
+            "segments": [
+                {"start": 0.0, "end": 4.0, "label": "第一章", "chapter_id": "ch1"},
+                {"start": 4.0, "end": 8.0, "label": "第二章", "chapter_id": "ch2"},
+            ],
+            "split_by_chapter": True,
+        },
+    )
+    assert res.status_code == 200, res.text
+    plan = res.json()["plan"]
+    assert len(plan["segments"]) == 2
+    assert plan["output_count"] == 2
     assert plan["duration"] == pytest.approx(8.0, abs=0.05)
 
 
@@ -314,6 +340,31 @@ def test_split_by_chapter_writes_one_file_per_chapter(ctx) -> None:
     third = _srt_entries(outputs[1]["path"])
     assert third[0][0] == pytest.approx(0.5, abs=0.12)
     assert third[0][2] == "第三章第一句"
+
+
+def test_split_by_chapter_keeps_adjacent_chapters_separate(ctx) -> None:
+    """首尾相接的两章按章拆分：必须出 2 个文件，各 4s，SRT 各自从 0 起算。"""
+    client, media, _ = ctx
+    result = _export(
+        client,
+        media,
+        "soft",
+        segments=[
+            {"start": 0.0, "end": 4.0, "label": "第一章", "chapter_id": "ch1"},
+            {"start": 4.0, "end": 8.0, "label": "第二章", "chapter_id": "ch2"},
+        ],
+        split_by_chapter=True,
+    )
+    outputs = result["outputs"]
+    assert len(outputs) == 2
+    assert result["output_count"] == 2
+    assert [item["label"] for item in outputs] == ["第一章", "第二章"]
+    for item in outputs:
+        assert _probe_duration(item["path"]) == pytest.approx(4.0, abs=0.2)
+        assert Path(item["srt_path"]).is_file()
+    second = _srt_entries(outputs[1]["path"])
+    assert second[0][0] == pytest.approx(0.5, abs=0.12)
+    assert second[0][2] == "第二章第一句"
 
 
 def test_split_by_chapter_names_do_not_overwrite(ctx) -> None:
