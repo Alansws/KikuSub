@@ -46,6 +46,7 @@ from .deps import get_session, note_actor_activity, resolve_scope
 log = logging.getLogger(__name__)
 from .security import require_token
 from .sessions import Session, TranslationTrack
+from . import workspace as workspace_store
 
 router = APIRouter(tags=["cues"], dependencies=[Depends(require_token)])
 
@@ -278,17 +279,25 @@ def _draft_stem(stem: str) -> str:
 
 
 def _draft_path(request: Request, session: Session) -> Path:
-    """工作草稿放在运行数据目录，绝不占用导出文件夹里的交付文件名。
+    """工作区快照的落盘路径：`{output_dir}/{stem}.{media_cache_key}.workspace.json`。
 
-    文件名沿用旧界面的 `{stem}.autosave_draft.srt`：两个界面共用同一份草稿，
-    用户在桌面版里接着 Legacy 的进度核对时不会出现两套互相覆盖的备份。
+    按媒体指纹分段，是因为旧草稿只用 `{stem}`：两个文件夹里的 `01.mp4` 会
+    直接互相覆盖字幕和译文（清单 §3.1 缺陷 5）。未绑定媒体时退回旧命名，
+    保证「还没导入片子」这类边缘情况不会拿到一个空路径。
     """
     stem = _draft_stem(_media_stem(request, session))
-    return Path(request.app.state.config.output_dir) / f"{stem}.autosave_draft.srt"
+    key = str(session.media_key or "")
+    output_dir = Path(request.app.state.config.output_dir)
+    if not key:
+        return output_dir / f"{stem}.autosave_draft.srt"
+    return workspace_store.workspace_path(output_dir, session.media_path or stem, key)
 
 
 def _draft_i18n_path(request: Request, session: Session) -> Path:
-    """译文轨的暂存文件：与 SRT 草稿同名，独立一份，避免破坏 SRT 的通用性。"""
+    """旧版译文暂存文件路径：**只读**用（迁移与「最近项目」探测）。
+
+    新写入永远进 `.workspace.json`；这个函数留着是为了不给旧数据挖坑。
+    """
     stem = _draft_stem(_media_stem(request, session))
     return Path(request.app.state.config.output_dir) / f"{stem}.autosave_draft.i18n.json"
 
@@ -322,26 +331,48 @@ def _load_companion_i18n(i18n_path: Path, cue_count: int) -> list[TranslationTra
     return matched
 
 
-def _draft_info(path: Path) -> dict:
+def _draft_info(
+    path: Path,
+    *,
+    request: Request | None = None,
+    session: Session | None = None,
+) -> dict:
+    """工作区快照的概况。新格式直接读 JSON；旧格式按 SRT 兜底探测。
+
+    返回的字段名字沿用旧接口（`exists` / `path` / `count` / `saved_at` /
+    `translation_langs`），只多一个 `source` 说明这份草稿是新快照还是旧文件，
+    渲染层据此决定要不要提示「已自动对齐恢复」。
+    """
+    empty = {
+        "exists": False,
+        "path": str(path),
+        "count": 0,
+        "saved_at": 0.0,
+        "translation_langs": [],
+        "source": "none",
+    }
+    # 优先看新快照：当前媒体的指纹路径。
+    if session is not None and request is not None:
+        output_dir = request.app.state.config.output_dir
+        located = workspace_store.locate_for_media(session, output_dir)
+        if located is not None:
+            snapshot, snapshot_path = located
+            translations = snapshot.get("translations") or {}
+            return {
+                "exists": True,
+                "path": str(snapshot_path),
+                "count": len(snapshot.get("cues") or []),
+                "saved_at": float(snapshot.get("saved_at") or 0.0),
+                "translation_langs": sorted(str(k) for k in translations),
+                "source": "workspace",
+            }
     if not path.exists():
-        return {
-            "exists": False,
-            "path": str(path),
-            "count": 0,
-            "saved_at": 0.0,
-            "translation_langs": [],
-        }
+        return empty
     try:
         stat = path.stat()
         cues = srt_to_cues(path.read_text(encoding="utf-8-sig", errors="replace"))
     except OSError:
-        return {
-            "exists": False,
-            "path": str(path),
-            "count": 0,
-            "saved_at": 0.0,
-            "translation_langs": [],
-        }
+        return empty
     i18n_path = path.with_name(f"{path.stem}.i18n.json")
     tracks = _load_companion_i18n(i18n_path, len(cues))
     return {
@@ -350,6 +381,7 @@ def _draft_info(path: Path) -> dict:
         "count": len(cues),
         "saved_at": stat.st_mtime,
         "translation_langs": sorted(t.lang for t in tracks),
+        "source": "legacy",
     }
 
 
@@ -495,88 +527,90 @@ def import_cues(
 
 @router.get("/api/cues/draft")
 def get_draft(request: Request, session: Session = Depends(get_session)) -> dict:
-    """查询当前媒体的工作草稿是否存在、多少条、最后写入时间。"""
-    return _draft_info(_draft_path(request, session))
+    """查询当前媒体的工作区快照：是否存在、多少条、最后写入时间。"""
+    return _draft_info(_draft_path(request, session), request=request, session=session)
 
 
 @router.post("/api/cues/draft")
 def save_draft(request: Request, session: Session = Depends(get_session)) -> dict:
-    """把核对台**全部**字幕写进工作草稿。
+    """立刻把核对台全量存成工作区快照（不等待防抖）。
 
-    这是核对精修期间的防丢备份：只写运行数据目录里的 `*.autosave_draft.srt`，
-    不改导出文件夹里的交付文件，也不进入撤回栈（保存本身不是一次编辑）。
+    从 2026-12 的 K-1 起，日常保存**不再依赖这个接口**：`Session.bump()` 之后
+    会自己防抖落盘，GUI / CLI / Agent / 本地批处理一视同仁。这个接口保留给
+    「用户按 ⌘S，要求立刻得到确认」和「退出前显式 Flush」两条路径。
+
+    写的是单文件 `.workspace.json`（无损、原子、按媒体指纹分段），
+    不再写 SRT + `.i18n.json` 那对**有损**文件——后者会把空文本条过滤掉，
+    条数差一条就让整条译文轨被静默丢弃。
     """
     if not session.review_cues:
         raise HTTPException(status_code=409, detail="当前没有可暂存的字幕")
-    path = _draft_path(request, session)
-    write_text_atomic(path, cues_to_srt(session.review_cues))
-
-    # 译文轨一起存：否则重开应用后译文全丢（开发文档 §6.5）
-    i18n_path = _draft_i18n_path(request, session)
-    tracks = {lang: track.to_dict() for lang, track in session.translations.items()}
-    write_text_atomic(
-        i18n_path,
-        json.dumps({"version": 1, "tracks": tracks}, ensure_ascii=False, indent=2) + "\n",
-    )
-
+    output_dir = request.app.state.config.output_dir
+    if not session.media_key:
+        # 还没绑定媒体：没有指纹可分段，退回「纯 SRT 草稿」这唯一一种能写的形态。
+        # 这不是真源路径——一旦绑定了片子，保存立刻切到 `.workspace.json`。
+        path = workspace_store.write_compat_srt(session, output_dir)
+        if not path:
+            raise HTTPException(status_code=500, detail="暂存失败：没有可写的工作目录")
+        return {
+            "exists": True,
+            "path": path,
+            "count": len(session.review_cues),
+            "saved_at": Path(path).stat().st_mtime,
+            "translations": sorted(session.translations),
+            "source": "legacy",
+        }
+    saved = workspace_store.save_now(session, output_dir)
+    path = saved["path"]
+    if not saved["ok"]:
+        raise HTTPException(status_code=500, detail=f"暂存失败：{saved.get('error') or '未知错误'}")
+    # 慢路径兼容：老界面 / 手工排查还认得这份 SRT。它只是副产物，读回来永远走快照。
+    workspace_store.write_compat_srt(session, request.app.state.config.output_dir)
     return {
         "exists": True,
-        "path": str(path),
+        "path": path,
         "count": len(session.review_cues),
-        "saved_at": path.stat().st_mtime,
+        "saved_at": Path(path).stat().st_mtime if path else 0.0,
+        "translations": sorted(session.translations),
     }
 
 
 @router.post("/api/cues/draft/restore")
 def restore_draft(request: Request, session: Session = Depends(get_session)) -> dict:
-    """用工作草稿覆盖核对台（压入撤回栈，⌘Z 可一步退回）。"""
-    path = _draft_path(request, session)
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="还没有可恢复的暂存草稿")
-    try:
-        cues = srt_to_cues(path.read_text(encoding="utf-8-sig", errors="replace"))
-    except OSError as exc:
-        raise HTTPException(status_code=400, detail=f"读取暂存草稿失败：{exc}") from exc
-    if not cues:
-        raise HTTPException(status_code=422, detail="暂存草稿里没有解析出字幕")
-    _cache_disk_qa(session)
-    session.replace_review(
-        cues,
-        label="恢复暂存草稿",
-        source={
-            "kind": "draft",
-            "name": path.name,
-            "path": str(path),
-            "job_id": "",
-            "at": time.time(),
-        },
-        record=False,
-    )
+    """用工作区快照覆盖核对台（压入撤回栈，⌘Z 可一步退回）。
 
+    恢复走 `load_for_session`，它先读无损快照，读不到才只读迁移旧版草稿；
+    条数对不上时按时间锚点对齐并**在响应里如实报告**（`aligned` / `dropped`），
+    不再「只在日志里打一行 warning 就把几百句译文清空」。
+    """
+    output_dir = request.app.state.config.output_dir
+    target = _draft_path(request, session)
+    report = workspace_store.load_for_session(session, output_dir)
+    if not report.get("restored"):
+        raise HTTPException(status_code=404, detail="还没有可恢复的暂存草稿")
+    cues = list(session.review_cues)
+    # 来源口径：这张表现在来自「暂存草稿」，检查器据此与上一版转写报告解耦
+    # （否则会拿另一版字幕的质检数字来删句）。
+    session.review_source = {
+        "kind": "draft",
+        "name": target.name,
+        "path": str(target),
+        "job_id": "",
+        "at": time.time(),
+    }
     # 换了整张表，任何条数对不上的旧轨都已经无法对齐，先丢掉（不留一份错位的轨）
     for lang in list(session.translations):
         if len(session.translations[lang].texts) != len(cues):
             session.drop_translation(lang, record=False)
             log.info("恢复草稿时丢弃错位的译文轨 | lang=%s", lang)
-
-    # 译文轨跟着恢复；文件不存在/损坏就跳过（不允许挡住字幕恢复）
-    restored_langs: list[str] = []
-    i18n_path = _draft_i18n_path(request, session)
-    for track in _load_companion_i18n(i18n_path, len(cues)):
-        # 「恢复草稿」已经在 replace_review 里记了一步；这里只写轨，
-        # 不再为每个语种各压一步。
-        session.set_translation(track, record=False, remember=False)
-        restored_langs.append(track.lang)
-
-    # 上一版留下的「只动了标点」的 base 在这里一次清掉：用户重开工程时不该再看到
-    # 一整列其实没问题的「原文已改」。
+    # 上一版留下的「只动了标点」的 base 在这里一次清掉。
     rebased = session.rebase_translation_base()
-    # 字幕 + 被丢弃的错位轨 + 恢复的译文轨都落定后，再压唯一的一步历史。
     session.record("恢复暂存草稿")
     return {
         **_snapshot(session, rebased=rebased),
-        "source": str(path),
-        "translations": sorted(restored_langs),
+        "source": str(target),
+        "translations": sorted(session.translations),
+        "workspace": report,
     }
 
 

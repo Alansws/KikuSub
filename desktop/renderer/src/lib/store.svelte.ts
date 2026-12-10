@@ -22,6 +22,7 @@ import {
   type ExportPlan,
   type ExportResult,
   type ExportStyleOptions,
+  type DraftInfo,
   type JobSnapshot,
   type MediaInfo,
   type ParamSpec,
@@ -42,6 +43,8 @@ import { aiBridge } from './aiBridge';
 import { applyRebasedBases } from './translationBase';
 import { createToast } from './toast';
 import { countPending, cueIsStale } from './translationStatus';
+import { describeRestoreReport, makeOfflineRecord } from './sessionResume';
+import * as ttsPrefs from './ttsPrefs';
 import type { SliceRequest } from './transcribeSlice';
 import {
   dualSelectionError,
@@ -151,6 +154,8 @@ export const app = $state({
   config: null as AppConfig | null,
   settings: null as AppSettings | null,
   media: null as MediaInfo | null,
+  /** 上次工程打不开（盘拔出 / NAS 掉线）：不删记录，导入页给「离线」卡片（K-1 §3.2-5）。 */
+  lastSessionOffline: null as { path: string; at: number } | null,
   cues: [] as Cue[],
   /** 每次服务端字幕快照落地都自增：检查器据此刷新编辑框（撤销后不会停在旧文本）。 */
   cuesRevision: 0,
@@ -565,34 +570,15 @@ export { insertCueAt } from './cueInsert.svelte';
 // 本机 TTS：系统 say（零显存兜底）+ OmniVoice 零样本克隆
 // ---------------------------------------------------------------------------
 
-const clampSpeed = (value: number) =>
-  Number.isFinite(value) ? Math.max(0.5, Math.min(2.0, Math.round(value * 10) / 10)) : 1.0;
-
-/** 旧版本按 say 的 100–260 语速存 ttsRate，这里迁移成倍速。 */
-function initialTtsSpeed(): number {
-  const saved = Number(localStorage.getItem('kikusub.ttsSpeed') || 0);
-  if (saved) return clampSpeed(saved);
-  const legacyRate = Number(localStorage.getItem('kikusub.ttsRate') || 0);
-  if (legacyRate) return clampSpeed(legacyRate / 175);
-  return 1.0;
-}
-
-/** 旧版本存的是 say 音色名，迁移成 `system:<name>`。 */
-function initialTtsVoiceId(): string {
-  const saved = localStorage.getItem('kikusub.ttsVoiceId') || '';
-  if (saved) return saved;
-  const legacy = localStorage.getItem('kikusub.ttsVoice') || '';
-  return legacy ? `system:${legacy}` : '';
-}
-
-/** 默认朗读偏好：系统语音（零显存）或克隆音色。 */
-function initialTtsDefaultKind(): 'system' | 'clone' {
-  return localStorage.getItem('kikusub.ttsDefaultKind') === 'clone' ? 'clone' : 'system';
-}
-
-function initialTtsDefaultVoiceId(): string {
-  return localStorage.getItem('kikusub.ttsDefaultVoiceId') || '';
-}
+// 朗读偏好的初始化与迁移在 `lib/ttsPrefs.ts`（纯函数，可脱浏览器测试）。
+const prefs = {
+  getItem: (key: string) => (typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null),
+};
+const initialTtsSpeed = () => ttsPrefs.initialTtsSpeed(prefs);
+const initialTtsVoiceId = () => ttsPrefs.initialTtsVoiceId(prefs);
+const initialTtsDefaultKind = () => ttsPrefs.initialTtsDefaultKind(prefs);
+const initialTtsDefaultVoiceId = () => ttsPrefs.initialTtsDefaultVoiceId(prefs);
+const clampSpeed = ttsPrefs.clampSpeed;
 
 export const tts = $state({
   loaded: false,
@@ -1118,12 +1104,7 @@ export async function refreshConfig() {
   }
 }
 
-/**
- * 主进程开始退出（⌘Q / 关窗）。
- *
- * 退出时必须杀掉 sidecar，随后到来的 `sidecar:down` 不是“内核崩溃”。没有这个标记，
- * 界面会弹「正在启动转写内核…」遮罩、清空会话并提示自动重启——退出反而像卡死了。
- */
+/** 主进程开始退出：随后到来的 `sidecar:down` 是收尾不是崩溃，别弹重启遮罩。 */
 export function markQuitting() {
   app.quitting = true;
 }
@@ -1223,12 +1204,12 @@ export function setView(view: View) {
 /** 内核未就绪时双击/拖入的媒体：握手完成后自动补导入，不丢用户的操作。 */
 let pendingMediaPath = '';
 
-/** 切换影片前把还没落盘的草稿与当前轨偏好同步写完，避免最后几句丢失。 */
+/** 换片前把轨偏好写回、把未落盘的草稿刷一次（服务端也有自动保存，这里只是快一步）。 */
 async function flushDraftBeforeSwitch(nextPath: string) {
   const prevPath = app.media?.path || '';
   if (prevPath && prevPath !== nextPath) {
     writeMediaTrackPref(prevPath, { track: app.track, lang: app.trackLang });
-    if (app.cues.length > 0 && (draftTimer || draftInFlight || draftAgain || !reviewDraft.exists)) {
+    if (app.cues.length > 0 && (draftTimer || draftInFlight || draftAgain)) {
       await saveDraft({ silent: true });
     }
   }
@@ -1248,9 +1229,22 @@ export async function restoreLastSession() {
   const path = readLastMedia();
   if (!path) return;
   await openMedia(path, { restoreDraft: true });
-  if (!app.media) {
-    try { localStorage.removeItem(LAST_MEDIA_KEY); } catch { /* 忽略 */ }
+  // 不删指针（K-1 §3.2-5）：盘接回来还能续接，导入页给「上次工程离线」卡片。
+  if (!app.media) app.lastSessionOffline = makeOfflineRecord(path);
+}
+
+/** 用户重新定位了离线工程的文件：清掉离线态并照常导入。 */
+export async function relinkOfflineSession(newPath: string) {
+  const offline = app.lastSessionOffline;
+  if (!offline || !newPath) return;
+  try {
+    await api.relinkMedia(offline.path, newPath);
+  } catch {
+    // 迁移失败不挡住导入：老路径已经不可用时，能打开新文件才是用户要的。
   }
+  app.lastSessionOffline = null;
+  rememberLastMedia(newPath);
+  await openMedia(newPath, { restoreDraft: true });
 }
 
 export async function openMedia(
@@ -1272,7 +1266,11 @@ export async function openMedia(
   try {
     const info = await api.importMedia(path);
     app.media = info;
-    await api.bindSession(info.id);
+    // 服务端 bind 时已把工作区快照（字幕/译文/章节/断点/轨偏好）恢复进会话，
+    // 这里只把「有对齐或丢弃」的异常如实说出来（正常恢复不打扰）。
+    const restored = (await api.bindSession(info.id)).workspace;
+    const restoreNote = describeRestoreReport(restored);
+    if (restoreNote) toast(`已恢复上次工程${restoreNote}`, 'warn');
     resetExportPanel({ record: false });
     exporter.outDir = pickVideoExportDir(app.config);
     void syncClientState(false);
@@ -1295,11 +1293,14 @@ export async function openMedia(
     play.focus = null;
     rememberLastMedia(info.path);
 
+    // 服务端已恢复出字幕时不要再走「回退上次导入的字幕」，否则会拿旧稿覆盖无损快照。
+    const restoredCues = Boolean(restored?.restored && app.cues.length);
+
     if (!app.cues.length) {
       app.view = 'transcribe';
       app.inspectorOpen = false;
     }
-    if (shouldRestore && !app.cues.length) {
+    if (shouldRestore && !app.cues.length && !restoredCues) {
       if (reviewDraft.exists) await restoreDraft({ auto: true });
       if (!app.cues.length) {
         const saved = savedLastSubtitle();
@@ -2167,12 +2168,7 @@ export async function applyCueTimes(
 // 核对草稿（临时全量保存）与导出
 // ---------------------------------------------------------------------------
 
-function applyDraftInfo(info: {
-  exists: boolean;
-  path: string;
-  count: number;
-  saved_at: number;
-}) {
+function applyDraftInfo(info: DraftInfo) {
   reviewDraft.exists = info.exists;
   reviewDraft.path = info.path;
   reviewDraft.count = info.count;
@@ -2197,7 +2193,9 @@ export async function refreshDraftInfo() {
  * 旧 Gradio 核对台每次改表格都会写 `*.autosave_draft.srt`；桌面版也保持同样的
  * 兜底节奏，但用 0.9 秒防抖，避免拖一次字幕块就发一串请求。
  */
-export function scheduleDraftSave(delay = 900) {
+/** 兼容入口：**自 2026-12 起不再是持久化的必要条件**（主权归服务端 `Session.bump`）。
+ *  保留是为了「改完立刻看到『已暂存』」；漏调不会丢数据。1.5s 让服务端先手。 */
+export function scheduleDraftSave(delay = 1500) {
   if (!app.connected || !app.cues.length) return;
   clearTimeout(draftTimer);
   draftTimer = window.setTimeout(() => {
@@ -2206,10 +2204,8 @@ export function scheduleDraftSave(delay = 900) {
 }
 
 /**
- * 立即把核对台的**全部**字幕写进工作草稿。
- *
- * `silent` 用于自动暂存：失败不弹 toast，避免打断正在进行的核对；手动点击时
- * 必须给出明确反馈。草稿路径由服务端按媒体主干名决定，绝不覆盖导出交付文件。
+ * 立即把核对台**全部**字幕 + 译文写进工作区快照（无损单文件，绝不覆盖导出交付文件）。
+ * `silent` 用于自动暂存：失败不弹 toast，避免打断核对。
  */
 export async function saveDraft(opts: { silent?: boolean } = {}) {
   if (!app.connected) {
@@ -2222,8 +2218,7 @@ export async function saveDraft(opts: { silent?: boolean } = {}) {
   }
   clearTimeout(draftTimer);
   if (draftInFlight) {
-    // 上一次写入还在路上：标记一下，等它落地后再补一次最新快照
-    draftAgain = true;
+    draftAgain = true; // 上一次还在路上：落地后再补一次最新快照
     return;
   }
   reviewDraft.saving = true;
@@ -2268,7 +2263,12 @@ export async function restoreDraft(opts: { auto?: boolean } = {}) {
     await refreshDraftInfo();
     await refreshQa();
     const trTag = langs.length ? '（含译文）' : '';
-    toast(opts.auto ? `已恢复上次进度：${res.count} 条${trTag}` : `已恢复暂存草稿：${res.count} 条${trTag}（⌘Z 可撤回）`);
+    // 条数有偏差但按时间救回来的轨必须**说出来**（以前只在日志里打一行 warning）。
+    const note = describeRestoreReport(res.workspace);
+    const head = opts.auto
+      ? `已恢复上次进度：${res.count} 条${trTag}`
+      : `已恢复暂存草稿：${res.count} 条${trTag}（⌘Z 可撤回）`;
+    toast(`${head}${note}`, note ? 'warn' : 'info');
   } catch (err) {
     toast(`恢复暂存失败：${(err as Error).message}`, 'error');
   } finally {

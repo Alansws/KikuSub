@@ -48,11 +48,28 @@
 - **同步**：`cueIndex` 变化时（点波形、拖播放头、播放中）表格 `revealRow()` 且
   `play.selected` 跟到该块；用户点的行若已在当前块内则保留其选择，不能被“块内第一条”
   规则抢回去。
-- **核对期保存**：`暂存进度` 调 `POST /api/cues/draft`，只写运行数据目录的
-  `{stem}.autosave_draft.srt`（与旧 Gradio 同名共用），不覆盖导出交付文件；编辑成功后由
-  `scheduleDraftSave()` 0.9s 防抖自动写一次。`导出` 调 `POST /api/cues/export` 写
-  `settings.json` 的 `export_dir`。两者语义不同：草稿是防丢备份，导出是交付文件；即使
-  没有任务报告（重开应用后手动导入字幕）也必须能导出。
+- **核对期保存（2026-12 K-1 改口径，旧行为已作废）**：
+  - **真源是单文件无损快照** `{output_dir}/{stem}.{media_cache_key}.workspace.json`，
+    原子写（tmp + replace）并保留上一版 `.bak`。单文件同时包含 `cues`（带稳定 `id`、
+    **允许空文本**）、`translations`（按等长索引 + `base` 双重锚定）、`review_source`、
+    `track_pref`、`playhead`、`chapters`、`bookmark`、`uncertain`、`schema_version`。
+    实现：`core/workspace_snapshot.py`（编码/对齐/落盘）+ `server/workspace.py`（装配）。
+  - **落盘主权在服务端**：`Session.bump("cues"|"translations"|"chapters")` 之后由
+    `WorkspacePersister` 防抖（500ms）落盘。GUI / CLI / Agent / 后端本地批处理
+    **任何写入方都走这条路**，所以不存在「CLI 写了译文但没落盘」。
+    渲染层的 `scheduleDraftSave()` 降级为「让用户更快看到『已暂存』」的体验优化，
+    漏调它不再丢数据。
+  - `暂存进度` 调 `POST /api/cues/draft`（立刻落盘 + 附一份人类可读的
+    `{stem}.autosave_draft.srt` 副产物），**不再**写 `.autosave_draft.i18n.json`。
+  - **退出两阶段 Flush**：主进程 `before-quit` 先 `POST /api/session/flush`（硬超时
+    1.5s）再 `stopSidecar()`；sidecar 的 lifespan shutdown 里还有一次
+    `SessionStore.flush_all()` 兜底（取消任务前后各一次，取消后那次收「已完成字幕」）。
+  - **旧格式只读迁移**：读到老的 `.autosave_draft.srt + .i18n.json` 时按 cue id /
+    时间容差对齐恢复，并在响应里 `aligned` / `dropped` 如实报告，**绝不**再出现
+    「条数差一条就静默丢掉整条译文轨」。
+  - `导出` 调 `POST /api/cues/export` 写 `settings.json` 的 `export_dir`。两者语义
+    不同：草稿是防丢备份，导出是交付文件；即使没有任务报告（重开应用后手动导入字幕）
+    也必须能导出。
   **入口位置（2026-11-24 Phase 1 变更）**：暂存与导出不再共用一张卡片，也不再待在右侧
   检查器底部——`components/DraftDock.svelte` 常驻**底栏右侧**（只在核对屏且有字幕时
   出现，状态文案「尚未暂存 / 已暂存 时间 · N 条」+ 恢复 + 暂存）；导出走顶栏「导出」

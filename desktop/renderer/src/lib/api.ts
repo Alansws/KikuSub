@@ -685,6 +685,18 @@ export interface DraftInfo {
   count: number;
   saved_at: number;
   translation_langs?: string[];
+  /** `workspace` = 新的无损快照；`legacy` = 旧版 SRT 草稿；`none` = 没有。 */
+  source?: 'workspace' | 'legacy' | 'none';
+}
+
+/** 恢复工作区时服务端的如实报告：对齐救回了几条、哪条轨整份拒绝了。 */
+export interface WorkspaceRestoreReport {
+  restored: boolean;
+  cues: number;
+  translations: Record<string, number>;
+  aligned: Record<string, { matched: number; total: number }>;
+  dropped: string[];
+  source: 'workspace' | 'legacy' | 'none' | string;
 }
 
 /** AI 提案里的一条：只有序号与文本，**没有时间码**（见开发文档 D-1）。 */
@@ -1519,10 +1531,31 @@ export const api = {
 
   // ---- 会话 ----
   bindSession: (mediaId: string) =>
-    req<{ id: string; media: MediaInfo }>('/api/session/bind', {
-      method: 'POST',
-      body: JSON.stringify({ media_id: mediaId }),
-    }),
+    req<{ id: string; media: MediaInfo; workspace?: WorkspaceRestoreReport }>(
+      '/api/session/bind',
+      {
+        method: 'POST',
+        body: JSON.stringify({ media_id: mediaId }),
+      },
+    ),
+
+  /**
+   * 退出第二阶段 Flush：主进程在 `before-quit` 里阻塞等它回 200。
+   *
+   * 这是 K-1 的握手点——没有它，⌘Q 会把最后 900ms 防抖里的改动直接蒸发。
+   */
+  flushSession: (reason = 'quit', stop = false) =>
+    req<{ ok: boolean; cues: number; translations: string[]; path: string }>(
+      '/api/session/flush',
+      { method: 'POST', body: JSON.stringify({ reason, stop }) },
+    ),
+
+  /** 记录显示轨道与播放头（属于工作区状态，不进历史）。 */
+  setTrackPref: (body: { track_pref?: { track: string; lang: string }; playhead?: number }) =>
+    req<{ track_pref: { track: string; lang: string }; playhead: number }>(
+      '/api/session/track-pref',
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
 
   session: () =>
     req<{
@@ -1934,7 +1967,13 @@ export const api = {
   saveDraft: () => req<DraftInfo>('/api/cues/draft', { method: 'POST' }),
 
   restoreDraft: () =>
-    req<CueSnapshot & { source: string; translations?: string[] }>('/api/cues/draft/restore', {
+    req<
+      CueSnapshot & {
+        source: string;
+        translations?: string[];
+        workspace?: WorkspaceRestoreReport;
+      }
+    >('/api/cues/draft/restore', {
       method: 'POST',
     }),
 

@@ -18,6 +18,7 @@ import uuid
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from core.chapters import (
     ChapterMark,
@@ -429,12 +430,24 @@ class Session:
     mode: str = MODE_STANDARD
     mode_remembered: bool = False
     mode_dir: str = ""
+    # 当前媒体的指纹（`media_cache_key`）。工作区快照按它分段，同名不同片不互相覆盖。
+    media_key: str = ""
+    # 核对台的显示轨道偏好与播放头：属于工作区状态，退出重开要原样回来。
+    track_pref: dict = field(default_factory=dict)
+    playhead: float = 0.0
+    # 工作区自动保存器（`server/workspace.py`）。绑定媒体后挂上；未挂时 bump 不落盘。
+    persister: Any = field(default=None, repr=False)
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
 
     # -- 工作区版本号 / 活动态 / 安全模式 -----------------------------------
 
     def bump(self, *domains: str) -> int:
-        """递增工作区总版本号及指定域子版本号。所有写操作均应经过这里。"""
+        """递增工作区总版本号及指定域子版本号。所有写操作均应经过这里。
+
+        **持久化主权在这里**（清单 §3.2-1）：任何写入方（GUI / CLI / Agent /
+        后端批处理）走的都是同一条 `bump`，所以只要挂上 persister，防抖落盘就
+        不会漏。渲染层不再需要自己记得调 `scheduleDraftSave()`。
+        """
         with self.lock:
             self.workspace_revision += 1
             for domain in domains:
@@ -451,6 +464,11 @@ class Session:
                 elif domain == "alt":
                     self.alt_rev += 1
             self.updated_at = time.time()
+            persister = self.persister
+            if persister is not None:
+                # 只有「真的存进快照的域」才值得落盘：质检 / 词表 / 第二版各自有边车。
+                if any(d in ("cues", "translations", "chapters") for d in domains):
+                    persister.schedule()
             return self.workspace_revision
 
     def revisions(self) -> dict[str, int]:
@@ -1936,6 +1954,32 @@ class SessionStore:
     def peek(self, session_id: str) -> Session | None:
         with self._lock:
             return self._sessions.get(session_id)
+
+    def all(self) -> list[Session]:
+        """当前活着的会话快照（退出 Flush 用）。"""
+        with self._lock:
+            return list(self._sessions.values())
+
+    def flush_all(self, *, stop: bool = False) -> int:
+        """把所有会话的脏工作区同步刷盘。返回成功写入的文件数。
+
+        退出路径（lifecycle lifespan / `POST /api/session/flush`）唯一入口：
+        漏掉任何一个会话都是「最后一秒的改动丢了」。``stop=True`` 顺手停掉
+        防抖计时器，避免进程退出后还有线程去碰磁盘。
+        """
+        written = 0
+        for session in self.all():
+            persister = getattr(session, "persister", None)
+            if persister is None:
+                continue
+            try:
+                if persister.flush():
+                    written += 1
+                if stop:
+                    persister.stop(flush=False)
+            except Exception:  # noqa: BLE001 - 一个会话失败不能拖累其它会话
+                continue
+        return written
 
     def drop(self, session_id: str) -> None:
         with self._lock:

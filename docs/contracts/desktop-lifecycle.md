@@ -92,6 +92,11 @@
   与 `outputs/web_proxies/*.mp4`，通过 `quit:prompt` 交给渲染进程逐个勾选。
 - **默认全部不勾选，不勾选即删除**；勾选才保留。面板没有可询问的窗口时宁可保留文件，
   绝不无人确认就删。没有候选时不弹空面板，直接退出。
+- **退出两阶段 Flush（2026-12 K-1 新增，顺序不可交换）**：`beginQuitTeardown()` →
+  `flushWorkspaceBeforeQuit()`（`POST /api/session/flush`，硬超时 1500ms）→
+  `stopSidecarAndWait()` → 删临时文件。刷盘必须**在**杀 sidecar 之前：反了就是请求发出去时
+  进程已经在收尸，最后 500ms 防抖里的改动照样蒸发。超时不算失败——内核 lifespan shutdown
+  里还有一次 `SessionStore.flush_all()` 兜底。
 - 删除前必须 `stopSidecarAndWait()`，避免和正在写的 `.part.mp4` / SRT 抢文件；删除只允许
   操作主进程捕获的候选路径，渲染进程传别的路径不得生效。
 - 确认/清理期间用 `quitConfirming` 阻断重复的 `before-quit`/`close`；取消退出时必须清掉

@@ -20,7 +20,8 @@ from core.sensitive import MODE_SENSITIVE, normalize_mode
 from .deps import get_session, note_actor_activity, resolve_scope
 from .routes_ai import active_local_batch
 from .security import require_token
-from .sessions import Session
+from . import workspace as workspace_store
+from .sessions import Session, media_cache_key
 
 log = logging.getLogger(__name__)
 
@@ -363,6 +364,27 @@ def bind_media(payload: BindRequest, request: Request, session: Session = Depend
         output_dir=request.app.state.config.output_dir,
     )
     note_actor_activity(request, session, f"打开媒体：{info.name}")
+    # 工作区自动保存：换片时先让上一部片的保存器把脏数据刷盘并停掉，
+    # 再给新片挂一个新的。顺序不能反，否则上一部片最后一秒的改动会写进新片的快照。
+    from .workspace import WorkspacePersister, load_for_session
+
+    output_dir = request.app.state.config.output_dir
+    previous = getattr(session, "persister", None)
+    if previous is not None and getattr(previous, "_session", None) is session:
+        previous.stop()
+    session.media_key = media_cache_key(session.media_path)
+    session.persister = WorkspacePersister(session, output_dir)
+    # 无损快照优先；没有就只读迁移旧版 `.autosave_draft.srt + .i18n.json`。
+    # 它在边车恢复之后执行，因为快照里还带着章节 / 断点 / 疑难标记。
+    workspace = load_for_session(session, output_dir)
+    if workspace.get("restored"):
+        log.info(
+            "工作区已恢复 | source=%s | cues=%d | tracks=%s",
+            workspace.get("source"),
+            workspace.get("cues", 0),
+            sorted((workspace.get("translations") or {}).keys()),
+        )
+    note_actor_activity(request, session, f"打开媒体：{info.name}")
     return {
         "id": session.id,
         "media": info.to_dict(),
@@ -372,4 +394,75 @@ def bind_media(payload: BindRequest, request: Request, session: Session = Depend
         "uncertain": session.uncertain_state(),
         "mode": session.mode,
         "sensitive": session.mode == MODE_SENSITIVE,
+        "workspace": workspace,
     }
+
+
+class FlushRequest(BaseModel):
+    """退出 Flush 的请求体：`reason` 只用于日志，别的字段都是可选开关。"""
+
+    reason: str = "quit"
+    stop: bool = False
+
+
+@router.post("/api/session/flush")
+def flush_workspace(
+    payload: FlushRequest | None = None,
+    request: Request = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    """**同步**把工作区落盘，供主进程在 `before-quit` 里阻塞等待。
+
+    这是 K-1「退出两阶段 Flush」的握手点：主进程发起后要拿到 200 才继续退出，
+    最多等 1.5 秒（见 `desktop/main/main.cjs`）。即使这个请求丢了，
+    sidecar 的 lifespan shutdown 里还有一次 `flush_all()` 兜底。
+
+    `stop=true` 会顺手停掉防抖计时器，供「确定要退出了」时使用。
+    """
+    output_dir = request.app.state.config.output_dir if request is not None else ""
+    saved = workspace_store.save_now(session, output_dir or ".") if output_dir else {"ok": False}
+    stopped = 0
+    if payload is not None and payload.stop:
+        stopped = request.app.state.sessions.flush_all(stop=True)
+    persister = getattr(session, "persister", None)
+    if persister is not None and payload is not None and payload.stop:
+        persister.stop(flush=False)
+    return {
+        "ok": bool(saved.get("ok")) or not session.review_cues,
+        "flushed_sessions": stopped,
+        "cues": len(session.review_cues),
+        "translations": sorted(session.translations),
+        "path": saved.get("path", ""),
+        "reason": payload.reason if payload is not None else "manual",
+    }
+
+
+@router.post("/api/session/track-pref")
+def set_track_pref(
+    payload: dict,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """记录核对台的显示轨道 / 播放头（属于工作区状态，退出重开要回来）。
+
+    这两个值不压历史：来回切个「仅看译文」不该占一格 ⌘Z。
+    但下一次工作区落盘会带上它们，所以重开能原样恢复。
+    """
+    pref = payload.get("track_pref")
+    if isinstance(pref, dict):
+        session.track_pref = {
+            "track": str(pref.get("track") or ""),
+            "lang": str(pref.get("lang") or ""),
+        }
+    try:
+        playhead = float(payload.get("playhead"))
+    except (TypeError, ValueError):
+        playhead = None
+    if playhead is not None:
+        session.playhead = max(0.0, playhead)
+    persister = getattr(session, "persister", None)
+    if persister is not None:
+        persister.flush()
+    return {"track_pref": dict(session.track_pref), "playhead": session.playhead}
+
+

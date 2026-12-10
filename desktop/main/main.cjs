@@ -24,6 +24,7 @@ const {
 } = require('electron');
 const { spawn, spawnSync } = require('node:child_process');
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const aikey = require('./aikey.cjs');
@@ -889,6 +890,74 @@ function stopSidecarAndWait(timeoutMs = 5000) {
   });
 }
 
+/**
+ * 退出第一阶段：让内核把工作区**同步**刷盘，再允许进程消失。
+ *
+ * 这是 K-1「退出两阶段 Flush」的主进程一侧。没有它，⌘Q 会在 900ms 防抖窗口
+ * 里直接杀掉 sidecar，刚应用完的译文跟着进程蒸发。
+ *
+ * 三个约束，缺一个就会变成「⌘Q 卡住」：
+ *  - 只在**已经握手成功**时发：`--port 0` 下没拿到 port 就没法发请求；
+ *  - 硬超时 1500ms：内核侧在 lifespan shutdown 里还有一次 `flush_all()` 兜底，
+ *    所以这里超时也不算丢数据，只是这一次请求没赶上；
+ *  - 任何异常都 resolve，退出流程绝不能被它卡死。
+ */
+function flushWorkspaceBeforeQuit(timeoutMs = 1500) {
+  return new Promise((resolve) => {
+    if (!sidecar || !sidecar.port || !sidecar.token) {
+      resolve(false);
+      return;
+    }
+    let settled = false;
+    const done = (ok) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(ok);
+    };
+    const payload = Buffer.from(JSON.stringify({ reason: 'quit', stop: true }));
+    let req = null;
+    try {
+      req = http.request(
+        {
+          host: '127.0.0.1',
+          port: sidecar.port,
+          path: '/api/session/flush',
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'Content-Length': payload.length,
+            Authorization: `Bearer ${sidecar.token}`,
+          },
+        },
+        (res) => {
+          res.resume();
+          done(res.statusCode >= 200 && res.statusCode < 300);
+        },
+      );
+    } catch (err) {
+      mainLog(`[flush] request failed ${err && err.message ? err.message : err}`);
+      done(false);
+      return;
+    }
+    req.on('error', (err) => {
+      mainLog(`[flush] error ${err && err.message ? err.message : err}`);
+      done(false);
+    });
+    req.setTimeout(timeoutMs, () => {
+      try {
+        req.destroy();
+      } catch {
+        /* 已结束 */
+      }
+      done(false);
+    });
+    req.write(payload);
+    req.end();
+    const timer = setTimeout(() => done(false), timeoutMs);
+  });
+}
+
 /** 改了模型目录后重启内核；渲染进程会收到 sidecar:down → sidecar:ready 并重新握手。 */
 function restartSidecar() {
   if (quitting || firstRunPending) {
@@ -1122,8 +1191,15 @@ function finishQuit() {
   quitConfirming = false;
   beginQuitTeardown();
   quitFlow = null;
-  stopSidecar();
-  app.quit();
+  // 用户在退出面板点完「确认」后走这里：同样先刷盘再杀 sidecar。
+  // 不 await 到底也行（`app.quit()` 之后 `before-quit` 里 allowQuit 为真会直接
+  // stopSidecar），但显式串起来读代码的人不会误以为这里没管落盘。
+  flushWorkspaceBeforeQuit()
+    .catch(() => false)
+    .then(() => {
+      stopSidecar();
+      app.quit();
+    });
 }
 
 /**
@@ -1854,10 +1930,14 @@ if (!app.requestSingleInstanceLock()) {
       event.preventDefault();
       quitConfirming = true;
       beginQuitTeardown();
-      stopSidecarAndWait(5000).finally(() => {
-        allowQuit = true;
-        app.quit();
-      });
+      // 先让内核刷盘，再等它退出：顺序反了，刷盘请求发出去时进程已经在收尸。
+      flushWorkspaceBeforeQuit()
+        .catch(() => false)
+        .then(() => stopSidecarAndWait(5000))
+        .finally(() => {
+          allowQuit = true;
+          app.quit();
+        });
       return;
     }
     event.preventDefault();

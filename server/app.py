@@ -91,14 +91,27 @@ async def _lifespan(app: FastAPI):
     try:
         yield
     finally:
-        # 退出收尾：先让任务拿到取消信号，再杀掉仍在跑的 ffmpeg。
-        # 顺序不能反：反了会让 worker 在清理之后又 spawn 一个子进程。
+        # 退出收尾：**先把工作区刷盘**，再取消任务、杀 ffmpeg。
+        # 顺序不能反：反了会让 worker 在清理之后又 spawn 一个子进程；而刷盘放在
+        # 最前面，是因为它必须拿到「任务被取消之前」的最后一份完整状态。
+        # 这是 K-1 的「退出两阶段 Flush」在内核一侧的那一半（另一半在主进程
+        # `before-quit` 里发 `/api/session/flush` 并等确认）。
+        try:
+            app.state.sessions.flush_all()
+        except Exception:  # noqa: BLE001
+            pass
         try:
             app.state.jobs.cancel_all(reason="应用正在退出，任务已取消")
         except Exception:  # noqa: BLE001
             pass
         try:
             app.state.tts.close()
+        except Exception:  # noqa: BLE001
+            pass
+        # 取消之后再刷一次：worker 可能在收到取消信号后回写「已完成的字幕」，
+        # 那一份也该落盘（K-1 验收要求「取消后保存已完成字幕」不被退出吃掉）。
+        try:
+            app.state.sessions.flush_all()
         except Exception:  # noqa: BLE001
             pass
         try:

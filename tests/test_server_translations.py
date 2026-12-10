@@ -486,16 +486,22 @@ def test_export_unknown_track_is_422(ctx):
 
 
 def test_draft_roundtrip_keeps_translations(ctx):
+    """译文与字幕一起进出**同一个**无损快照。
+
+    2026-12 的 K-1 之前这里是「SRT 草稿 + 同名 `.i18n.json`」两文件；
+    现在真源是单文件 `.workspace.json`，`.i18n.json` 不再生成（它是有损的那一半）。
+    """
     client, tmp_path = ctx
     client.post("/api/translations", headers=AUTH, json={"lang": "zh-Hans", "texts": ZH})
 
-    client.post("/api/cues/draft", headers=AUTH)
-    i18n = tmp_path / "episode.autosave_draft.i18n.json"
-    assert i18n.exists()
-    saved = json.loads(i18n.read_text(encoding="utf-8"))
-    assert saved["tracks"]["zh-Hans"]["texts"] == ZH
+    info = client.post("/api/cues/draft", headers=AUTH).json()
+    snapshot = Path(info["path"])
+    assert snapshot.name.endswith(".workspace.json")
+    saved = json.loads(snapshot.read_text(encoding="utf-8"))
+    assert saved["translations"]["zh-Hans"]["texts"] == ZH
+    assert not (tmp_path / "episode.autosave_draft.i18n.json").exists()
 
-    # 清空会话，再从草稿恢复
+    # 清空会话，再从快照恢复
     client.post("/api/cues/clear", headers=AUTH)
     restored = client.post("/api/cues/draft/restore", headers=AUTH).json()
     assert "zh-Hans" in restored["translations"]
@@ -503,18 +509,30 @@ def test_draft_roundtrip_keeps_translations(ctx):
     assert track["texts"] == ZH
 
 
-def test_draft_restore_ignores_mismatched_track(ctx):
-    """草稿里的译文条数与字幕对不上时必须丢弃，而不是给一份错位的轨。"""
+def test_draft_restore_aligns_mismatched_track(ctx):
+    """草稿里的译文条数与字幕对不上时，**按时间锚点对齐**而不是整条丢掉。
+
+    旧行为（整条丢弃 + 只在日志里 warning）是「译文轨静默消失」的根因，
+    K-1 明确要求改成「先对齐，再如实报告」。这里只留 1 条字幕、3 条译文：
+    对得上 1 条 → 1/1 覆盖率 → 接受，并且真的只保留那一条。
+    """
     client, tmp_path = ctx
     client.post("/api/translations", headers=AUTH, json={"lang": "zh-Hans", "texts": ZH})
-    client.post("/api/cues/draft", headers=AUTH)
-    # 手动把草稿改小：恢复时应当忽略译文轨
-    (tmp_path / "episode.autosave_draft.srt").write_text(
-        "1\n00:00:00,000 --> 00:00:01,000\nおはよう\n", encoding="utf-8"
-    )
+    info = client.post("/api/cues/draft", headers=AUTH).json()
+
+    # 模拟旧版本「SRT 往返丢掉中间那条空行」：快照里的字幕少一条，但译文仍是 3 条
+    snapshot = Path(info["path"])
+    payload = json.loads(snapshot.read_text(encoding="utf-8"))
+    payload["cues"] = [payload["cues"][0], payload["cues"][2]]
+    snapshot.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
     restored = client.post("/api/cues/draft/restore", headers=AUTH).json()
-    assert restored["translations"] == []
-    assert client.get("/api/translations", headers=AUTH).json()["count"] == 0
+    assert restored["translations"] == ["zh-Hans"]
+    # 2 条字幕、3 条译文 → 对得上 2 条（覆盖率 2/3 ≥ 阈值）→ 接受并报告
+    assert restored["workspace"]["aligned"]["zh-Hans"] == {"matched": 2, "total": 3}
+    track = client.get("/api/translations", headers=AUTH).json()["items"][0]
+    # 剩下两条字幕各挂回自己的译文（被`丢掉的那条空行`本来就没有字幕可挂）
+    assert track["texts"] == ["早上好", "再见"]
 
 
 # --------------------------------------------------------------------------- 逐条改译文
@@ -652,12 +670,12 @@ def test_draft_restore_clears_legacy_punctuation_noise(ctx):
     """上一版留下的「只动标点」的 base，重开工程时要自己归零。"""
     client, tmp_path = ctx
     client.post("/api/translations", headers=AUTH, json={"lang": "zh-Hans", "texts": ZH})
-    client.post("/api/cues/draft", headers=AUTH)
-    # 直接改盘上的 i18n 文件，模拟旧版本的 base（原文后来被清过标点）
-    i18n_path = next(tmp_path.glob("*.autosave_draft.i18n.json"))
-    payload = json.loads(i18n_path.read_text(encoding="utf-8"))
-    payload["tracks"]["zh-Hans"]["base"] = ["…おはよう", "今日は雨だ。", "またね…"]
-    i18n_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    info = client.post("/api/cues/draft", headers=AUTH).json()
+    # 直接改盘上的快照，模拟旧版本的 base（原文后来被清过标点）
+    snapshot = Path(info["path"])
+    payload = json.loads(snapshot.read_text(encoding="utf-8"))
+    payload["translations"]["zh-Hans"]["base"] = ["…おはよう", "今日は雨だ。", "またね…"]
+    snapshot.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
     res = client.post("/api/cues/draft/restore", headers=AUTH)
     assert res.status_code == 200, res.text
@@ -681,15 +699,31 @@ def test_empty_translation_is_pending_not_stale(ctx):
     assert summary["stale"] == []
 
 
-def test_import_autosave_draft_loads_sibling_i18n(ctx):
-    """手动导入 `*.autosave_draft.srt` 时自动挂上同目录 `.i18n.json` 译文轨。"""
+def test_import_legacy_autosave_draft_loads_sibling_i18n(ctx):
+    """手动导入**旧版** `*.autosave_draft.srt` 时仍然自动挂上同目录 `.i18n.json`。
+
+    新快照本身不产生这两个文件了，但用户的旧工程还在盘上——这条兼容路径不能断。
+    """
     client, tmp_path = ctx
     client.post("/api/translations", headers=AUTH, json={"lang": "zh-Hans", "texts": ZH})
-    draft_info = client.post("/api/cues/draft", headers=AUTH).json()
-    draft_path = draft_info["path"]
+    # 手写一份旧格式草稿（等价于 2026-12 之前的版本留下的东西）
+    legacy = tmp_path / "episode.autosave_draft.srt"
+    legacy.write_text(
+        "1\n00:00:00,000 --> 00:00:01,000\nおはよう\n\n"
+        "2\n00:00:01,000 --> 00:00:02,000\n今日は雨だ\n\n"
+        "3\n00:00:02,000 --> 00:00:03,000\nまたね\n\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "episode.autosave_draft.i18n.json").write_text(
+        json.dumps(
+            {"version": 1, "tracks": {"zh-Hans": {"lang": "zh-Hans", "texts": ZH, "base": TEXTS}}},
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
 
     client.post("/api/cues/clear", headers=AUTH)
-    imported = client.post("/api/cues/import", headers=AUTH, json={"path": draft_path})
+    imported = client.post("/api/cues/import", headers=AUTH, json={"path": str(legacy)})
     assert imported.status_code == 200, imported.text
     assert imported.json().get("translations") == ["zh-Hans"]
     tracks = client.get("/api/translations", headers=AUTH).json()["items"]
