@@ -170,27 +170,9 @@ const EVAL = String.raw`
       target: document.querySelector('.cue-card textarea.sub')?.value ?? null,
     };
 
-    // 给这条新句打上原文再继续：空文本的条会被服务端的 _unique_sorted_cues()
-    // 在**任何** replace-range 里顺手丢掉（它过滤 not text 的行），那是另一个
-    // 待定问题（见 docs/backlog.md），不该混进「模式保持」这条断言里。
-    const setVal = (el, value) => {
-      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
-      setter.call(el, value);
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-    };
-    const srcEl = document.querySelector('.cue-card textarea:not(.sub)');
-    if (srcEl) {
-      setVal(srcEl, 'ちょっと待って。');
-      await sleep(200);
-      document.querySelector('.dirty-bar .commit')?.click();
-      await sleep(900);
-    }
-    out.newRowSrcAfterCommit = text(
-      document.querySelector('.row.row-sel')?.querySelector('.line:not(.sub)'),
-    );
-    out.rowsAfterCommit = rows().length;
-
-    // 插入后、采纳前的完整快照（⌘Z 之后要逐步比回来）
+    // 这条空字幕**故意不打字**：它要一路活到采纳之后（2026-12-11 顺查的第二个 bug——
+    // merge_replace_range 拿一个过滤空文本的函数收尾，于是插了空条之后，任何一次
+    // 不相干的区间写回都会把它静默删掉）。
     const beforeAdopt = snapshot();
     out.beforeAdopt = beforeAdopt;
 
@@ -340,18 +322,12 @@ check(
 );
 
 // ---- 1) 添加空字幕：模式不许动 ----
-check('插入 + 打上原文之后仍是 7 条', result.beforeAdopt.length === 7, result.beforeAdopt.length);
-check(
-  '新句原文已经落盘（空文本会被 replace-range 过滤掉，先打字）',
-  result.newRowSrcAfterCommit === 'ちょっと待って。',
-  result.newRowSrcAfterCommit,
-);
 check(
   '右键「添加字幕」的说明是「在光标处居中插入空字幕」',
   String(result.addHint ?? '').includes('光标处居中'),
   result.addHint,
 );
-check('插入后是 7 条', result.rowsAfterInsert === 7, result.rowsAfterInsert);
+check('插入后是 7 条（含那条空占位条）', result.rowsAfterInsert === 7, result.rowsAfterInsert);
 check(
   '插入空字幕后段控仍是「双语」（不再被踢回原文）',
   result.modeAfterInsert === '双语',
@@ -418,8 +394,8 @@ for (const [src, sub] of OUTSIDE) {
   );
 }
 check(
-  '插入的那条（区间外）采纳后仍在',
-  subOf(result.afterAdopt, 'ちょっと待って。') !== null,
+  '那条空占位条（区间外）采纳后仍在，且仍是「待译」',
+  result.afterAdopt.some((row) => row.src === '' && row.sub === '待译'),
   result.afterAdopt.map((row) => row.src),
 );
 check(
