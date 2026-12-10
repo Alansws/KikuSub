@@ -1,9 +1,16 @@
 <script lang="ts">
   /**
-   * 交付页（Pro Monitor + Waveform Trim + Inspector）：
-   * - 左侧主舞台：互动视频监看（实时按目标画幅构图 + 精渲/特写切换 + 安全区参考线）
-   *   + 波形入点/出点（In/Out）可视化裁切时间轴 + 规格与进度卡片
-   * - 右侧检查器（364px）：[导出成片 | 字幕样式 | 字幕文件] + 画幅/填充/分辨率/码率/编码/色彩/CPU 档位
+   * 交付页（Pro Monitor + Waveform Trim + Inspector，2026-12 重构）。
+   *
+   * - 左侧主舞台：**唯一**的画面监看区（实时按目标画幅构图 + 全模式实时叠字 +
+   *   竖屏安全区参考线）+ 波形裁切台（连续缩放 / 章节色条 / 直接拖选）+ 规格与进度卡片；
+   * - 右侧检查器（`--inspector-w` 348px）：只有「导出成片 | 导出字幕」2 个页签
+   *   （清单 D2）。字幕样式在 burn / ASS 时由 `ExportStyleInline` 内联展开，
+   *   画幅 / 编码 / 色彩 / 性能档位收进 `ExportVideoPanel` 的「高级设置」折叠区；
+   * - 底部 Dock 固定：目录行 + 单行摘要 + 语义化主按钮，永不滚出首屏。
+   *
+   * 组件分工见 `components/export/`：`ExportMonitor` / `ExportTrimTimeline` /
+   * `ExportScopePopover` / `ExportVideoPanel` / `ExportStyleInline` / `ExportSubtitlePanel`。
    */
   import { onDestroy, onMount } from 'svelte';
   import Icon from '../components/Icon.svelte';
