@@ -14,6 +14,12 @@
 
 ---
 
+## P0：会咬人（用户已经在报）
+
+| # | 项 | 出处 / 为什么 | 验收 |
+| --- | --- | --- | --- |
+| 1 | **核对台三处交互修正**（无极倍速 / 添加空字幕不再踢回原文 / AI 补译直接落轨）。方案与行号索引：[sprints/2026-12-review-console-fixes/plan.md](sprints/2026-12-review-console-fixes/plan.md) | 2026-12-11 用户报障：①「1.5 倍和 2 倍不够用」——档位是 `lib/playbackRate.ts` 里写死的四档，且 1× 时界面上没有倍速入口；②③「双语下加空字幕 / 右键添加字幕 → 急救采纳后跳到原文」——根因是 `lib/cueInsert.svelte.ts:64` 的 `setTrackMode('source')`，它还会把该片的 `mediaTrackPrefs` 写成原文，**下次打开仍是原文**；④「AI 补译要再点一次采纳」——检查器的 `AI 草稿 · 未保存` 中间态 | `node tools/shots/verify_review_transport.mjs`（3 → 1.1×、滑杆到 2×、预设 4×、⇧2 归 1×）、`node tools/shots/verify_bilingual_insert_and_adopt.mjs`（新增：插入 / 采纳后段控仍是双语、`mediaTrackPrefs` 未被写坏、区间外译文不错位）、`node tools/shots/verify_translation_flow.mjs`（补译直接落轨、无 `.ai-draft`、⌘Z 一步退回）；契约 `review-console.md` §3.4.6 / §3.4.20 同步改写 |
+
 ## P1：结构缺口
 
 | # | 项 | 出处 / 为什么 | 验收 |
