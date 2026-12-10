@@ -475,12 +475,20 @@ import { estimateState } from '../lib/estimateState.svelte';
     batchLabel(exporter.run.batchIndex, exporter.run.batchTotal, exporter.run.batchLabel),
   );
   const segmentCount = $derived(exporter.clip.segments?.length ?? 0);
-  const splitMode = $derived(segmentCount >= 2 && exporter.splitByChapter);
-  const mergeMode = $derived(segmentCount >= 2 && !exporter.splitByChapter);
+  /** 产物数只认后端；plan 未回来时先按段数乐观显示，回来后以 output_count 为准。 */
+  const plannedOutputs = $derived(plan?.output_count ?? segmentCount);
+  const splitMode = $derived(
+    segmentCount >= 2 && exporter.splitByChapter && plannedOutputs > 1,
+  );
+  const mergeMode = $derived(segmentCount >= 2 && !splitMode);
+  /** 兜底：用户开了分章，但后端判定为单段（理论上修完不会再出现）。 */
+  const splitDowngraded = $derived(
+    segmentCount >= 2 && exporter.splitByChapter && plan?.output_count === 1,
+  );
   const primaryLabel = $derived.by(() => {
     if (exporter.running) return '导出中…';
     if (exporter.result) return '再导一份';
-    if (splitMode) return `按章导出 ${segmentCount} 个文件`;
+    if (splitMode) return `按章导出 ${plannedOutputs} 个文件`;
     if (mergeMode) return `合并导出 ${segmentCount} 个章节`;
     if (scoped) return '导出本段成片';
     return '开始导出';
@@ -492,7 +500,7 @@ import { estimateState } from '../lib/estimateState.svelte';
       return `${subFormat} · ${trk} · ${cnt}`;
     }
     if (mergeMode) return `${segmentCount} 个章节 · 合并为 1 个成片 · ${planSpec.estimated || '—'}`;
-    if (splitMode) return `按章拆分 ${segmentCount} 个文件 · ${planSpec.estimated || '—'}`;
+    if (splitMode) return `按章拆分 ${plannedOutputs} 个文件 · ${planSpec.estimated || '—'}`;
     if (!app.media) return '字幕文件可随时导出 · 成片需先导入媒体';
     // P4-4：摘要**只留核心预估**。原来这里是
     // `烧录硬字幕 · 原文 · 640×360 · 平台推荐 · ≈ 740 KB · 7s` ——
@@ -775,10 +783,15 @@ import { estimateState } from '../lib/estimateState.svelte';
             <b class="spec-v mono">{estimated}</b>
           </div>
         </div>
-        {#if plan.container === 'mkv' || plan.warnings.length}
+        {#if plan.container === 'mkv' || plan.warnings.length || splitDowngraded}
           <div class="plan-warns">
             {#if plan.container === 'mkv'}
               <span class="warn-text">MKV 容器输出</span>
+            {/if}
+            {#if splitDowngraded}
+              <span class="warn-text">
+                所选的 {segmentCount} 个章节首尾相接，按章拆分不适用，将合并为 1 个成片
+              </span>
             {/if}
             {#each plan.warnings as warning (warning)}
               <span class="warn-text">{warning}</span>
