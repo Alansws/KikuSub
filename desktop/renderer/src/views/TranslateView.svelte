@@ -10,6 +10,7 @@
   import GlossaryDrawer from '../components/ai/GlossaryDrawer.svelte';
   import ProposalMenu from '../components/ai/ProposalMenu.svelte';
   import SrtPasteSheet from '../components/ai/SrtPasteSheet.svelte';
+  import AiConfirmSheet from '../components/ai/AiConfirmSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
   import { InfoTooltip, MacButton, SegmentedControl } from '../components/ui';
@@ -31,9 +32,12 @@
     loadAiProposal,
     loadAiSetup,
     parseAiPastedSrt,
+    rebuildAiPlan,
     resetAiBatch,
     saveAiProposalAs,
+    selectAiSegment,
     setAiBatch,
+    setAiBatchOn,
     setAiBatchSize,
     setAiChannel,
     setAiEdit,
@@ -42,6 +46,7 @@
     setAllAiAccept,
     startAiTranslate,
     stepAiBatch,
+    stepAiSegment,
     syncAiBatchScope,
     toggleAiAccept,
   } from '../lib/aiWorkspace.svelte';
@@ -314,6 +319,18 @@
         onStep: stepAiBatch,
         onSize: setAiBatchSize,
         onReset: resetAiBatch,
+        // K-2a：与润色页同一套时间锚定分段（学一遍，两页全会用）
+        plan: ai.plan,
+        planOn: ai.segmentsOn,
+        planIndex: ai.planIndex,
+        fmt: tcShort,
+        onPlanToggle: (on: boolean) => {
+          setAiBatchOn(on);
+          if (on) rebuildAiPlan();
+        },
+        onPlanSelect: selectAiSegment,
+        onPlanStep: stepAiSegment,
+        onPlanRebuild: rebuildAiPlan,
       }}
       showStrictCount={true}
       bind:strictCount={ai.strictCount}
@@ -379,7 +396,15 @@
         </MacButton>
       {/if}
       {#if ai.generating}
-        <MacButton variant="ghost" size="sm" onclick={cancelAiPolish}>取消</MacButton>
+        <MacButton
+          variant="destructive"
+          size="sm"
+          disabled={ai.cancelling}
+          onclick={cancelAiPolish}
+          title={ai.cancelling ? '正在中断连接…' : '立即停止并断开当前请求'}
+        >
+          {ai.cancelling ? '正在中断…' : '停止'}
+        </MacButton>
       {/if}
       <MacButton
         variant="primary"
@@ -692,6 +717,7 @@
   {/if}
 </WorkbenchDiffLayout>
 
+<AiConfirmSheet />
 <SrtPasteSheet
   bind:open={ai.pasteOpen}
   bind:value={ai.pasteText}

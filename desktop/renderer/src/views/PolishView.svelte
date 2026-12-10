@@ -10,6 +10,7 @@
   import ProposalMenu from '../components/ai/ProposalMenu.svelte';
   import SegmentRail from '../components/ai/SegmentRail.svelte';
   import SrtPasteSheet from '../components/ai/SrtPasteSheet.svelte';
+  import AiConfirmSheet from '../components/ai/AiConfirmSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
   import { InfoTooltip, MacButton, PopoverControl, SegmentedControl } from '../components/ui';
@@ -35,9 +36,12 @@
     loadAiSetup,
     parseAiPastedSrt,
     planAiSegments,
+    rebuildAiPlan,
     resetAiBatch,
+    selectAiSegment,
     saveAiProposalAs,
     setAiBatch,
+    setAiBatchOn,
     setAiBatchSize,
     setAiChannel,
     setAiEdit,
@@ -46,6 +50,7 @@
     setAllAiAccept,
     startAiPolish,
     stepAiBatch,
+    stepAiSegment,
     syncAiBatchScope,
     toggleAiAccept,
     segmentKey,
@@ -473,6 +478,18 @@
         onStep: stepAiBatch,
         onSize: setAiBatchSize,
         onReset: resetAiBatch,
+        // K-2a：时间锚定分段（开关即生效，胶囊代替裸条号）
+        plan: ai.plan,
+        planOn: ai.segmentsOn,
+        planIndex: ai.planIndex,
+        fmt: tcShort,
+        onPlanToggle: (on: boolean) => {
+          setAiBatchOn(on);
+          if (on) rebuildAiPlan();
+        },
+        onPlanSelect: selectAiSegment,
+        onPlanStep: stepAiSegment,
+        onPlanRebuild: rebuildAiPlan,
       }}
     >
       {#snippet footerLink()}
@@ -550,18 +567,18 @@
       {/if}
       {#if ai.generating}
         <!--
-          P6-5 ③：「取消」的文案必须改准。
-          服务端只在**块与块之间**检查 cancel 令牌（core/ai_polish.py:351），
-          块内的 HTTP 请求 `timeout=120s` 不可中断（core/ai_client.py:171）。
-          所以取消最坏要等一整块（200 条）跑完 —— 不能让用户以为能立刻掐断。
+          K-2b（2026-12）：请求层已改成**可秒断**（取消时直接 shutdown socket，
+          实测 <100ms），所以文案不必再写「等这一块跑完」。点一次就置灰，
+          防止用户以为没反应而反复点。
         -->
         <MacButton
-          variant="ghost"
+          variant="destructive"
           size="sm"
+          disabled={ai.cancelling}
           onclick={cancelAiPolish}
-          title="取消会在当前这一块跑完后生效（块内请求不可中断，最坏等一整块 200 条）"
+          title={ai.cancelling ? '正在中断连接…' : '立即停止并断开当前请求'}
         >
-          取消
+          {ai.cancelling ? '正在中断…' : '停止'}
         </MacButton>
       {/if}
       <!--
@@ -1011,6 +1028,7 @@
   {/if}
 </WorkbenchDiffLayout>
 
+<AiConfirmSheet />
 <SrtPasteSheet
   bind:open={ai.pasteOpen}
   bind:value={ai.pasteText}

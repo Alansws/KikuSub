@@ -13,7 +13,7 @@
 
 import { api, type AiProposal } from './api';
 import { aiBridge } from './aiBridge';
-import { needsSegments, planSegments, type AiSegment } from './aiSegments';
+import { needsSegments, planSegments as planDualSegments, type AiSegment } from './aiSegments';
 import { clipSpan, formatRange, isFullClip } from './clipRange';
 import {
   DEFAULT_BATCH_SIZE,
@@ -25,6 +25,13 @@ import {
   resizeBatch,
   type CueSpan,
 } from './cueBatch';
+import {
+  EMPTY_PLAN,
+  planSegments,
+  reprojectPlan,
+  segmentRange,
+  type SegmentPlan,
+} from './segmentPlan';
 import { dual } from './dualReview.svelte';
 import {
   applyCueSnapshot,
@@ -59,6 +66,70 @@ export type AiChannel = 'api' | 'manual';
  * `accept` / `edits` 用普通对象而不是 Set/Map：Svelte 5 的 runes 只追踪对象属性
  * 读写，`Set.add()` 不会触发重渲染，界面会出现"勾了没反应"。
  */
+/**
+ * 发起前确认胶囊的内容：只给用户三个真正要做决定的信息。
+ *
+ * 清单 §2.1 要求「本次范围 / 条数、目标模型、预估请求批数」——多了没人看，
+ * 少了等于没问。
+ */
+export interface AiPreflightConfirm {
+  kind: 'polish' | 'translate';
+  scopeLabel: string;
+  count: number;
+  model: string;
+  chunks: number;
+  /** 本机 loopback：不花钱。 */
+  local: boolean;
+  resolve: (ok: boolean) => void;
+}
+
+/** 本会话是否已经勾过「不再提示」（只有本机模型可勾）。 */
+let confirmMuted = false;
+
+/** 确认胶囊上的「开始 / 取消」。 */
+export function settleAiConfirm(ok: boolean) {
+  const pending = ai.confirm;
+  ai.confirm = null;
+  pending?.resolve(ok);
+}
+
+/** 用户勾了「本会话不再提示」（仅本机模型可勾）。 */
+export function muteAiConfirm() {
+  confirmMuted = true;
+}
+
+/**
+ * 弹确认并等用户决定。`local=true` 且本会话已勾过「不再提示」时直接放行。
+ *
+ * 为什么放在**发请求之前**而不是做成「先发再问」：花钱的动作一旦发出去就已经
+ * 计费了，确认必须在 socket 建立之前完成。
+ */
+async function confirmBeforeSpend(spec: {
+  kind: 'polish' | 'translate';
+  scopeLabel: string;
+  count: number;
+  model: string;
+  chunks: number;
+  local: boolean;
+}): Promise<boolean> {
+  if (spec.local && confirmMuted) return true;
+  return new Promise<boolean>((resolve) => {
+    ai.confirm = { ...spec, resolve };
+  });
+}
+
+/** 这个 base_url 是否指向本机 loopback（不花钱，可免确认）。 */
+export function isLoopbackBase(baseUrl: string): boolean {
+  const raw = String(baseUrl || '').trim().toLowerCase();
+  if (!raw) return false;
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
 export const ai = $state({
   kind: 'polish' as 'polish' | 'translate',
   /** 润色页：single = 只吃 A；dual = 同时参考第二版 B。翻译恒为 single。 */
@@ -86,10 +157,18 @@ export const ai = $state({
   progress: 0,
   stage: '',
   jobId: '',
+  /** 已点停止、正在断连（按钮置灰，防重复点击）。 */
+  cancelling: false,
+  /**
+   * 发起前确认（K-2b）：任何**消耗外部付费 API** 的动作都要先过这一关。
+   * 本地 loopback 模型不需要确认（不花钱、通常也更快）。
+   */
+  confirm: null as AiPreflightConfirm | null,
   /** 已经为哪一份上下文拉过提案，避免 $effect 反复请求 */
   loadedFor: '',
   /** 长片双源：智能分段（A 的全局序号区间）。 */
   segments: [] as AiSegment[],
+  /** 双源长片「智能分段」当前段（与 `planIndex` 是两套东西，见 `segmentPlan.ts`）。 */
   segmentIndex: 0,
   /** 分段是否已回填：key = "from-to"。 */
   filled: {} as Record<string, boolean>,
@@ -102,6 +181,19 @@ export const ai = $state({
   batchTo: 0,
   batchManual: false,
   batchSize: DEFAULT_BATCH_SIZE,
+  /**
+   * 显式开关：「分批处理，每批 N 条」。**选即生效**（K-2a），不再需要敲回车。
+   *
+   * 开启后批次由 `segmentPlan` 的**时间锚定分段**决定，而不是裸条号步进：
+   * 重排第 1 段之后，第 2 段的边界依然是同一个绝对时刻，不会越做越少。
+   */
+  segmentsOn: false,
+  /** 时间锚定分段当前段号（1 基）。**不复用** `segmentIndex`，两者语义不同。 */
+  planIndex: 0,
+  /** 时间锚定分段清单；开关关闭时为空。 */
+  plan: EMPTY_PLAN as SegmentPlan,
+  /** 计划身份：换片 / 改片长 / 改每批条数时才重切。 */
+  planKey: '',
   /** 翻译页：严格要求粘贴条数与复制出去的一致；默认关闭（按时间轴对齐）。 */
   strictCount: false,
   /** 粘贴解析时默认自动折叠口语单条内多余硬换行（>7s 多行视觉提示卡不受影响）。 */
@@ -246,6 +338,12 @@ export function aiScopeLabel(): string {
 export function aiBatchSpan(): CueSpan {
   const span = aiScopeSpan();
   if (span.count <= 0) return { from: 0, to: 0, count: 0 };
+  if (ai.segmentsOn) {
+    // 时间锚定分段：区间是**段的时刻**投影到当前表算出来的，不是用户填的条号。
+    // 所以前面合并 / 拆分之后，这一段仍然指向同一个时间段。
+    const range = clampRange({ from: ai.batchFrom, to: ai.batchTo }, span);
+    return { ...range, count: rangeCount(range) };
+  }
   if (!ai.batchManual) return { ...span };
   const range = clampRange({ from: ai.batchFrom, to: ai.batchTo }, span);
   return { ...range, count: rangeCount(range) };
@@ -256,8 +354,107 @@ export function aiRangeSpan(): CueSpan {
   return aiBatchSpan();
 }
 
+/**
+ * 分批模式是否生效：**显式开关**或旧的「手动条号」任一为真。
+ *
+ * K-2a 之后主入口是开关（选即生效）；手动条号只保留为高级折叠入口，
+ * 两种方式不会同时生效——`setAiBatchOn()` 会关掉旧的手动批次。
+ */
 export function aiBatchActive(): boolean {
-  return ai.batchManual;
+  return ai.segmentsOn || ai.batchManual;
+}
+
+/**
+ * 打开 / 关闭「分批处理」。
+ *
+ * **选即生效**：打开就直接切好段并落在第 1 段，不需要用户再去某个输入框敲回车
+ * （旧版最匪夷所思的一步，清单 §2.2 根因 2）。
+ */
+export function setAiBatchOn(on: boolean) {
+  ai.segmentsOn = Boolean(on);
+  if (!on) {
+    ai.plan = EMPTY_PLAN;
+    ai.planKey = '';
+    ai.planIndex = 0;
+    ai.batchManual = false;
+    const span = aiScopeSpan();
+    ai.batchFrom = span.from;
+    ai.batchTo = span.to;
+    return;
+  }
+  ai.batchManual = false;
+  rebuildAiPlan();
+  ai.planIndex = 1;
+  syncBatchToSegment();
+}
+
+/**
+ * 重切分段（**只在换片 / 改每批条数 / 用户显式重切时调**）。
+ *
+ * 平时条数变化走 `reprojectAiPlan()`：保留段边界，只更新每段包含哪些条目。
+ */
+export function rebuildAiPlan() {
+  const mediaId = app.media?.id ?? '';
+  const duration = app.media?.duration ?? 0;
+  const cues = app.cues.map((cue) => ({ start: cue.start, end: cue.end }));
+  ai.plan = planSegments(cues, duration, ai.batchSize, mediaId);
+  ai.planKey = ai.plan.key;
+}
+
+/**
+ * 条数变了之后重新投影（合并 / 拆分 / 导入都会触发）。
+ *
+ * **绝不**重切：段边界是绝对时刻，重切会让「做到第 3 段」这个进度错位。
+ */
+export function reprojectAiPlan() {
+  if (!ai.segmentsOn || !ai.plan.segments.length) return;
+  const cues = app.cues.map((cue) => ({ start: cue.start, end: cue.end }));
+  ai.plan = reprojectPlan(ai.plan, cues, app.media?.id ?? '');
+}
+
+/** 把当前选中的段同步成请求区间。 */
+export function syncBatchToSegment() {
+  if (!ai.segmentsOn) return;
+  const segment = ai.plan.segments.find((seg) => seg.index === ai.planIndex)
+    ?? ai.plan.segments[0];
+  if (!segment) {
+    ai.batchFrom = 0;
+    ai.batchTo = 0;
+    return;
+  }
+  ai.planIndex = segment.index;
+  const range = segmentRange(segment);
+  ai.batchFrom = range.from;
+  ai.batchTo = range.to;
+}
+
+/** 点分段胶囊：跳到第 n 段。 */
+export function selectAiSegment(index: number) {
+  if (!ai.segmentsOn) return;
+  const target = ai.plan.segments.find((seg) => seg.index === index);
+  if (!target) return;
+  ai.planIndex = target.index;
+  syncBatchToSegment();
+  ai.pasteText = '';
+  ai.pasteOpen = false;
+}
+
+/** 上一段 / 下一段：永远可用（首尾除外），不依赖用户输条号。 */
+export function stepAiSegment(direction: 1 | -1) {
+  if (!ai.segmentsOn) return;
+  const total = ai.plan.segments.length;
+  if (total <= 1) return;
+  const next = Math.min(total, Math.max(1, ai.planIndex + direction));
+  if (next !== ai.planIndex) selectAiSegment(next);
+}
+
+/** 确认胶囊上那句「这次要处理什么范围」：说人话，不暴露条号坐标。 */
+export function aiBatchGateLabel(): string {
+  const span = aiBatchSpan();
+  if (!span.count) return '当前范围里没有字幕';
+  const base = aiScopeLabel() || '全片';
+  if (!ai.batchManual) return base;
+  return `${base}，第 ${span.from}–${span.to} 条`;
 }
 
 /** 批次指纹（滚动位置记忆 / 判断是否同一批）；不含文本，改字不会换指纹。 */
@@ -339,6 +536,8 @@ export function resetAiBatch() {
 
 /** 重算长片分段（进入双源模式 / 换片 / 第二版 / 处理范围变化后调用）。 */
 export function planAiSegments() {
+  // 条数可能变了（合并 / 拆分 / 导入）：时间锚定分段只重新投影，绝不重切。
+  reprojectAiPlan();
   // 手动批次是用户显式选定的工作单元：自动智能分段不得把它强行锁回 150 条一段。
   if (ai.batchManual) {
     ai.segments = [];
@@ -363,7 +562,7 @@ export function planAiSegments() {
   // 表现是页面巨卡、点了分段按钮高亮不动。
   const longMode = cuesA.length > 0 && needsSegments(cuesA, dual.cues);
   const segments = longMode
-    ? planSegments(cuesA, dual.cues).map((segment) => ({
+    ? planDualSegments(cuesA, dual.cues).map((segment) => ({
         ...segment,
         from: segment.from + offset,
         to: segment.to + offset,
@@ -1003,6 +1202,7 @@ function onAiJobEvent(ev: any) {
   }
   if (ev?.type === 'done') {
     ai.generating = false;
+    ai.cancelling = false;
     ai.jobId = '';
     ai.progress = 100;
     aiStream?.();
@@ -1010,16 +1210,20 @@ function onAiJobEvent(ev: any) {
     void loadAiProposal(true);
   } else if (ev?.type === 'error') {
     ai.generating = false;
+    ai.cancelling = false;
     ai.jobId = '';
     aiStream?.();
     aiStream = null;
     toast(ev.message || '生成建议失败', 'error');
   } else if (ev?.type === 'cancelled') {
     ai.generating = false;
+    ai.cancelling = false;
     ai.jobId = '';
     aiStream?.();
     aiStream = null;
-    toast('已取消生成', 'warn');
+    // 已完成的块**保留**：取消不等于整份作废（清单 §2.1 第三条）。
+    toast('已停止：已完成的部分保留，可以先用它', 'warn');
+    void loadAiProposal(true);
   }
 }
 
@@ -1073,7 +1277,25 @@ async function startAiGeneration(kind: 'polish' | 'translate') {
     );
     return;
   }
+  // 付费 API 必须**先确认再发**：确认放在建连接之前，发出去就已经计费了。
+  const local = isLoopbackBase(cfg.base_url);
+  const count = scoped ? span.count : app.cues.length;
+  const chunkSize = Math.max(1, Number(kind === 'translate' ? cfg.translate_chunk_cues : cfg.chunk_cues) || 200);
+  const approved = await confirmBeforeSpend({
+    kind,
+    scopeLabel: aiBatchGateLabel(),
+    count,
+    model: cfg.model || '（未填）',
+    chunks: Math.max(1, Math.ceil(count / chunkSize)),
+    local,
+  });
+  if (!approved) {
+    ai.stage = '';
+    return;
+  }
+
   ai.generating = true;
+  ai.cancelling = false;
   ai.progress = 0;
   ai.stage = scoped ? `正在提交（第 ${span.from}–${span.to} 条）…` : '正在提交…';
   try {
@@ -1101,12 +1323,21 @@ async function startAiGeneration(kind: 'polish' | 'translate') {
   }
 }
 
+/**
+ * 停止生成。
+ *
+ * 自 K-2b 起请求层是**可秒断**的（`core/ai_client._post_cancelable` 在取消时直接
+ * shutdown socket，实测 <100ms），所以这里不必再说「等这一块跑完」。
+ * 按钮立刻置灰并显示「正在中断连接…」，避免用户以为没反应而反复点。
+ */
 export async function cancelAiPolish() {
-  if (!ai.jobId) return;
+  if (!ai.jobId || ai.cancelling) return;
+  ai.cancelling = true;
+  ai.stage = '正在中断连接…';
   try {
     await api.cancelJob(ai.jobId);
-    ai.stage = '正在取消…';
   } catch (err) {
+    ai.cancelling = false;
     toast((err as Error).message, 'error');
   }
 }

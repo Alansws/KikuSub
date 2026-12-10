@@ -4,6 +4,8 @@
   import ClipScopePicker from '../ClipScopePicker.svelte';
   import { InfoTooltip, MacButton, PopoverControl, SegmentedControl } from '../ui';
   import BatchRangeBar from './BatchRangeBar.svelte';
+  import SegmentPlannerBar from './SegmentPlannerBar.svelte';
+  import type { SegmentPlan } from '../../lib/segmentPlan';
   import SourceSwitch from './SourceSwitch.svelte';
   import TemplatePicker from './TemplatePicker.svelte';
   import type { DEFAULT_BATCH_SIZE } from '../../lib/cueBatch';
@@ -45,6 +47,15 @@
     onStep: (direction: 1 | -1) => void;
     onSize: (size: number) => void;
     onReset: () => void;
+    /** K-2a：时间锚定分段（显式开关 + 分段胶囊），优先于旧的自由条号。 */
+    plan?: SegmentPlan;
+    planOn?: boolean;
+    planIndex?: number;
+    fmt?: (sec: number) => string;
+    onPlanToggle?: (on: boolean) => void;
+    onPlanSelect?: (index: number) => void;
+    onPlanStep?: (direction: 1 | -1) => void;
+    onPlanRebuild?: () => void;
   }
 
   let {
@@ -153,7 +164,25 @@
         <div class="bpp-row bpp-row-col">
           <span class="bpp-k">本次批次</span>
           <div class="bpp-v-full">
-            <BatchRangeBar {...batch} />
+            {#if batch.plan}
+              <!-- K-2a：默认给时间锚定分段（开关即生效 + 胶囊）；自由条号收进它的「高级」。
+                   旧 BatchRangeBar 只在没传 plan 时兜底，供尚未迁移的调用方使用。 -->
+              <SegmentPlannerBar
+                enabled={batch.planOn ?? false}
+                plan={batch.plan}
+                index={batch.planIndex ?? 0}
+                size={batch.size}
+                disabled={batch.disabled}
+                fmt={batch.fmt ?? ((sec) => String(Math.floor(sec)))}
+                onToggle={batch.onPlanToggle}
+                onSelect={batch.onPlanSelect}
+                onStep={batch.onPlanStep}
+                onSize={batch.onSize}
+                onRebuild={batch.onPlanRebuild}
+              />
+            {:else}
+              <BatchRangeBar {...batch} />
+            {/if}
           </div>
         </div>
       {/if}

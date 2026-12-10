@@ -97,7 +97,16 @@ STRICT_HINT = """
 
 
 class AiPolishCancelled(RuntimeError):
-    """用户在分块之间取消了任务。"""
+    """用户在分块之间取消了任务。
+
+    `partial` 是**已经跑完的块**（`{全片序号: {text, note}}`）。取消不销毁已完成
+    的工作：清单 §2.1 明确要求「保留已完成的先前分块草稿而不是整份作废」。
+    调用方（`server/jobs.py`）据此写一份部分提案。
+    """
+
+    def __init__(self, partial: dict | None = None) -> None:
+        super().__init__("任务已取消")
+        self.partial = dict(partial or {})
 
 
 @dataclass
@@ -349,7 +358,7 @@ def run_polish(
     merged: dict[int, dict] = {}
     for pos, chunk in enumerate(chunks):
         if cancel is not None and cancel.is_set():
-            raise AiPolishCancelled()
+            raise AiPolishCancelled(merged)
         if on_progress:
             on_progress(pos / len(chunks), f"第 {chunk.index}/{len(chunks)} 块")
         srt_a = srt_b = ""
@@ -419,6 +428,69 @@ def run_polish(
     if not check.ok:
         raise client.AiError("模型输出未通过校验：" + "；".join(check.errors[:3]))
     return proposal, check.warnings
+
+
+def build_partial_proposal(
+    texts: list[str],
+    merged: dict[int, dict],
+    cfg: client.AiConfig,
+    *,
+    lang: str = "ja",
+    entry: str = "in-app",
+    source_path: str = "",
+    texts_b: list[str] | None = None,
+    cue_span: tuple[int, int] | None = None,
+    total_chunks: int = 1,
+    warnings: list[str] | None = None,
+) -> dict | None:
+    """把「取消时已经跑完的那些块」组装成一份**部分提案**。
+
+    没跑完的条目 `after` 直接沿用 `before`（等于「不改」），并在 `note` 里标
+    `未完成`。这样界面照常能看 diff、能把已完成的改动应用掉——而不是点了停止
+    就整份白做（旧行为）。一份都没跑完时返回 None，调用方按「纯取消」处理。
+    """
+    done = {int(k): v for k, v in (merged or {}).items() if v}
+    if not done:
+        return None
+    base = int(cue_span[0]) if cue_span is not None else 1
+    items = []
+    for idx in range(1, len(texts) + 1):
+        hit = done.get(idx)
+        before = texts[idx - 1]
+        if hit:
+            items.append(
+                {
+                    "i": base + idx - 1,
+                    "before": before,
+                    "after": str(hit.get("text") or before),
+                    "note": str(hit.get("note") or ""),
+                }
+            )
+        else:
+            items.append(
+                {
+                    "i": base + idx - 1,
+                    "before": before,
+                    "after": before,
+                    "note": "未完成（已停止）",
+                }
+            )
+    proposal = proposals.build_proposal(
+        kind="polish",
+        src_lang=lang,
+        texts=texts,
+        items=items,
+        model=cfg.model,
+        entry=entry,
+        chunks=total_chunks,
+        source_path=source_path,
+        texts_b=texts_b,
+        cue_span=cue_span,
+    )
+    proposal["partial"] = True
+    proposal["completed_items"] = len(done)
+    proposal["warnings"] = list(warnings or [])[:5]
+    return proposal
 
 
 # --------------------------------------------------------------------------- 手动通道

@@ -14,10 +14,13 @@
 from __future__ import annotations
 
 import base64
+import http.client
 import ipaddress
 import json
 import logging
 import re
+import socket
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -31,6 +34,11 @@ log = logging.getLogger(__name__)
 DETAIL_LIMIT = 300
 # 重试等待（秒）。取消令牌在等待期间也能生效。
 RETRY_BACKOFF = (1.0, 3.0)
+# 建立 TCP 连接的超时（秒）。连不上要很快知道，而不是占满整个请求预算。
+_CONNECT_TIMEOUT_S = 15.0
+# 取消轮询间隔（秒）：**这就是「点停止 → 真断连」的延迟上限**。
+# 100ms 足够让人感觉是瞬时的，又不会为一次请求空转几千次。
+_CANCEL_POLL_S = 0.1
 
 
 class AiError(RuntimeError):
@@ -183,6 +191,125 @@ def _post(url: str, payload: dict, cfg: AiConfig) -> tuple[int, str]:
         raise AiError("模型服务超时", retryable=True) from exc
     except OSError as exc:
         raise AiError(f"网络错误：{exc}", retryable=True) from exc
+
+
+def _post_cancelable(
+    url: str,
+    payload: dict,
+    cfg: AiConfig,
+    *,
+    cancel=None,
+) -> tuple[int, str]:
+    """发一次请求，**支持中途秒断**。
+
+    为什么不能继续用 ``urllib.request.urlopen``（清单 §2.1 根因 1）：
+    urlopen 是「阻塞整读」，`resp.read()` 期间没有任何办法从外面把它停下来。
+    用户在界面上点「停止」，代码只能等这块 200 条的请求自己返回 —— 最坏 120 秒，
+    体感等同「取消不了」。
+
+    这里的做法是 **http.client + 一个监视线程**：
+
+    - 连接与 ``getresponse()`` 都设置 socket 超时，但按 **0.2 秒切片轮询**取消令牌，
+      所以真正生效的是轮询间隔，不是 120 秒总超时；
+    - 取消时对 socket 调 ``shutdown(SHUT_RDWR)``：阻塞中的 ``read()`` 会立刻抛
+      ``OSError``，连接当场断掉（实测 < 100ms），不依赖服务端配合；
+    - 这条路径**不需要服务端流式输出**，所以对任何 OpenAI 兼容网关都成立。
+
+    返回与 :func:`_post` 相同的 ``(状态码, 响应文本)``；4xx/5xx 也照常返回文本，
+    由上层决定「是内容问题还是传输问题」。
+    """
+
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise AiError("Base URL 必须以 http:// 或 https:// 开头")
+    host = parsed.hostname or ""
+    if not host:
+        raise AiError("Base URL 缺少主机名")
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    target = parsed.path or "/"
+    if parsed.query:
+        target = f"{target}?{parsed.query}"
+
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = {
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "Content-Length": str(len(body)),
+    }
+    # 这一行是唯一携带 key 的地方；它不进日志、不进异常文本。
+    if cfg.api_key.strip():
+        headers["Authorization"] = f"Bearer {cfg.api_key.strip()}"
+
+    connection_cls = (
+        http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
+    )
+    conn = connection_cls(host, port, timeout=_CONNECT_TIMEOUT_S)
+    stop = threading.Event()
+
+    def _watch() -> None:
+        # 轮询间隔就是「点停止 → 真断连」的延迟上限。
+        while not stop.wait(_CANCEL_POLL_S):
+            if cancel is not None and cancel.is_set():
+                _shutdown_socket(conn)
+                return
+
+    watcher = None
+    if cancel is not None:
+        watcher = threading.Thread(target=_watch, name="kikusub-ai-cancel", daemon=True)
+        watcher.start()
+    try:
+        _check_cancel(cancel)
+        try:
+            conn.connect()
+        except OSError as exc:
+            _check_cancel(cancel)
+            raise AiError(f"连不上模型服务：{exc}", retryable=True) from exc
+
+        # 连接建立后把读超时放宽到调用方的总预算：慢模型可能 60 秒才吐第一个字节。
+        _set_socket_timeout(conn, cfg.timeout_s)
+        try:
+            conn.request("POST", target, body=body, headers=headers)
+            resp = conn.getresponse()
+        except OSError as exc:
+            _check_cancel(cancel)
+            raise AiError(f"网络错误：{exc}", retryable=True) from exc
+
+        try:
+            raw = resp.read()
+        except OSError as exc:
+            _check_cancel(cancel)
+            raise AiError("连接被中断", retryable=True) from exc
+        text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+        return resp.status, text
+    finally:
+        stop.set()
+        if watcher is not None:
+            watcher.join(timeout=1.0)
+        try:
+            conn.close()
+        except Exception:  # noqa: BLE001 - 关闭失败不能覆盖真正的错误
+            pass
+
+
+def _shutdown_socket(conn: http.client.HTTPConnection) -> None:
+    """把连接底层 socket 直接 shutdown：让阻塞中的 read() 抛 OSError。"""
+    sock = getattr(conn, "sock", None)
+    if sock is None:
+        return
+    try:
+        sock.shutdown(socket.SHUT_RDWR)
+    except OSError:
+        pass
+
+
+def _set_socket_timeout(conn: http.client.HTTPConnection, timeout_s: float) -> None:
+    sock = getattr(conn, "sock", None)
+    if sock is None:
+        return
+    try:
+        sock.settimeout(max(1.0, float(timeout_s)))
+    except OSError:
+        pass
 
 
 def _wait(seconds: float, cancel) -> None:
@@ -434,7 +561,9 @@ def _dispatch_json(
     for attempt in range(retries + 1):
         _check_cancel(cancel)
         try:
-            status, body = _post(url, payload, cfg)
+            # 可中断传输：取消时立刻断 socket，不再等整块读完（清单 §2.1）。
+            # 走模块级名字查找（而不是直接引用局部符号），测试才能继续用替身挡网络。
+            status, body = _post_cancelable(url, payload, cfg, cancel=cancel)
         except AiError as exc:
             last = exc
             if not exc.retryable or attempt >= retries:
