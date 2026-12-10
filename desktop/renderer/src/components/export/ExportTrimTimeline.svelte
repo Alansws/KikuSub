@@ -317,9 +317,15 @@
         const x1 = Math.min(w, xOf(item.end));
         if (x1 < -2 || x0 > w + 2) continue;
         const barW = Math.max(3, x1 - x0 - 2);
-        const picked = selectedSet.has(item.mark.id) || clip.chapterId === item.mark.id;
+        // 全片导出时每一章都在范围内：色条必须整条是强调色，否则「全片」胶囊
+        // 配一条全灰色条，读起来像「什么都没选」。
+        const picked =
+          isFullClip(clip) ||
+          selectedSet.has(item.mark.id) ||
+          clip.chapterId === item.mark.id;
         ctx.fillStyle = picked ? accentCol : sep;
-        ctx.globalAlpha = picked ? 0.55 : 0.35;
+        // 选中要够「实」：0.55 压在浅灰轨道上会洗成淡紫，看起来像禁用态。
+        ctx.globalAlpha = picked ? 0.78 : 0.32;
         roundRectPath(ctx, x0, stripTop + 3, barW, STRIP_H - 6, 3);
         ctx.fill();
       }
@@ -732,7 +738,7 @@
           <button
             type="button"
             class="chapter-hit"
-            class:selected={selectedSet.has(item.mark.id)}
+            class:selected={isFullClip(clip) || selectedSet.has(item.mark.id)}
             style={`left:${Math.max(0, x0)}px;width:${Math.max(4, x1 - x0 - 2)}px`}
             disabled={disabled}
             onclick={(e) => {

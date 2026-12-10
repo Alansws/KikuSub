@@ -11,6 +11,7 @@
    * 不在行间铺灰色小字。`copy` 模式整块收起——那几个下拉在仅封装时本来就不生效。
    */
   import {
+    InfoTooltip,
     InsetGroup,
     InsetRow,
     SegmentedControl,
@@ -18,6 +19,7 @@
     ToggleSwitch,
     type SegmentOption,
   } from '../ui';
+  import ExportModeCards from './ExportModeCards.svelte';
   import ExportStyleInline from './ExportStyleInline.svelte';
   import { chapters } from '../../lib/chapters.svelte';
   import type {
@@ -29,6 +31,7 @@
     ExportRateControl,
   } from '../../lib/api';
   import { estimateState } from '../../lib/estimateState.svelte';
+  import { exportModeHint } from '../../lib/exportLabels';
   import { estimateExportSize } from '../../lib/exportEstimate.svelte';
   import {
     setExportBitrate,
@@ -111,6 +114,7 @@
       value: m.key,
       label: m.key === 'burn' ? '烧录硬字幕' : m.key === 'soft' ? '软字幕' : '仅封装',
       title: m.hint,
+      hint: exportModeHint(m.key),
       disabled: exporter.running,
     })),
   );
@@ -205,18 +209,26 @@
   }
 </script>
 
-<InsetGroup title="导出成片">
-  <InsetRow label="形式" info={modeInfoText}>
-    <SegmentedControl
-      size="sm"
-      value={exporter.mode}
+<InsetGroup title="导出成片" rule>
+  <!--
+    形式 = 三张选项卡（`ExportModeCards`），不是分段控件：
+    348px 下三段文字宽度不等会让选中块乱跳，`InsetRow` 的 flex 布局还会把控件
+    挤到第二行右对齐。这里改成「标签在上、控件占满整行」，结构上不可能换行。
+  -->
+  <div class="mode-field">
+    <div class="field-head">
+      <span class="field-label">形式</span>
+      <InfoTooltip text={modeInfoText} />
+    </div>
+    <ExportModeCards
       options={modeOptions}
-      ariaLabel="导出形式"
+      value={exporter.mode}
+      disabled={exporter.running}
       onchange={(v) => setExportMode(v as 'burn' | 'soft' | 'copy')}
     />
-  </InsetRow>
+  </div>
 
-  <InsetRow label="字幕轨">
+  <InsetRow label="字幕轨" nowrap>
     <SegmentedControl
       size="sm"
       value={exporter.track}
@@ -264,7 +276,7 @@
 </InsetGroup>
 
 {#if !copyMode}
-  <InsetGroup title="画质">
+  <InsetGroup title="画质" rule>
     <InsetRow label="码控" nowrap>
       <SegmentedControl
         size="sm"
@@ -385,7 +397,7 @@
     </button>
 
     {#if advancedOpen}
-      <InsetGroup title="画幅与编码">
+      <InsetGroup title="画幅与编码" rule>
         <InsetRow label="画幅比例" nowrap>
           <SelectControl
             selectClass="insp-select"
@@ -497,6 +509,39 @@
 {/if}
 
 <style>
+  /**
+   * 「形式」字段：标签在上、控件占满整行。
+   *
+   * 与 `InsetRow` 的 padding 对齐（左右 16px），它替代了一行普通 row，
+   * 所以下方第一条 row 的分隔线要自己补（`.ui-row` 的 `::before` 只处理 row 之间）。
+   */
+  .mode-field {
+    position: relative;
+    padding: 8px var(--sp-4) 12px;
+  }
+  .field-head {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding-bottom: var(--sp-2);
+  }
+  .field-label {
+    font-size: var(--fs-ui);
+    font-weight: 450;
+    line-height: 18px;
+    color: var(--ink);
+  }
+  .mode-field + :global(.ui-row)::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: var(--sp-4);
+    right: 0;
+    height: 0.5px;
+    background: var(--line-2);
+    pointer-events: none;
+  }
+
   .quality-block {
     display: flex;
     flex-direction: column;

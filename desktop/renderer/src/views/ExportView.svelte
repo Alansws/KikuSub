@@ -1049,7 +1049,7 @@ import { estimateState } from '../lib/estimateState.svelte';
     align-items: center;
     gap: var(--sp-1);
     height: 22px;
-    padding: 0 8px;
+    padding: 0 var(--sp-2);
     border: 1px solid var(--hud-border);
     border-radius: var(--rad-control);
     background: rgba(255, 255, 255, 0.06);
@@ -1125,7 +1125,8 @@ import { estimateState } from '../lib/estimateState.svelte';
     padding: var(--sp-3);
     display: flex;
     flex-direction: column;
-    gap: var(--sp-3);
+    /* 16px：分组标题是 11.5px 灰字，12px 的组间距会让它像「浮在两块卡片的缝里」。 */
+    gap: var(--sp-4);
   }
   .inspector-foot {
     flex: 0 0 auto;

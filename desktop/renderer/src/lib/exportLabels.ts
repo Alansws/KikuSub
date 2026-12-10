@@ -21,6 +21,24 @@ export function exportTrackLabel(track: string): string {
   return ({ source: '原文', target: '译文', both: '双语' } as Record<string, string>)[track] ?? track;
 }
 
+/**
+ * 形式选项卡里那一行「代价」短句（2026-12-10）。
+ *
+ * 后端的 `hint` 是一整句（`字幕画进画面，任何播放器都能看；需要重新编码。`），
+ * 塞进 348px 检查器的卡片里必然折成两行、末行只剩「编码。」两个孤字。
+ * 所以卡片只显示**三个短语**，完整句子留给 `title` 与 `ⓘ`。
+ * 事实来源仍是后端 `server/routes_export.py::export_options`，这里只做压缩。
+ */
+export function exportModeHint(mode: string): string {
+  return (
+    ({
+      burn: '画进画面 · 全平台通用 · 需重编码',
+      soft: '独立字幕轨 · 可开关 · 仍需编码',
+      copy: '不重编码 · 几秒出片 · 画质不可改',
+    } as Record<string, string>)[mode] ?? ''
+  );
+}
+
 export function exportResolutionLabel(resolution: string): string {
   return ({ source: '原始', '2160p': '4K', '1440p': '2K' } as Record<string, string>)[resolution] ?? resolution;
 }
