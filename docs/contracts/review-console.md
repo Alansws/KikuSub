@@ -236,6 +236,14 @@
   - 菜单项右侧如实写出落点（「按选区铺 N 秒」/「在光标处居中插入空字幕」），
     别让用户猜条是从哪来的。插入后 `play.editNonce` 让右侧检查器文本框拿到焦点，
     `label` 分别是 `按选区添加字幕 mm:ss.mmm` / `在 mm:ss.mmm 添加空字幕`（一步 ⌘Z）。
+  - **插入不得改显示模式（2026-12-11 用户报障）**：旧实现在 `insertCueAt()` 里无条件
+    `setTrackMode('source')`，于是双语模式下加一条空字幕就被踢回原文——而且
+    `setTrackMode()` 会同时写 `localStorage['kikusub.track']` 与该片的
+    `mediaTrackPrefs`，**这部片从此都以原文打开**。现在只在「只显示译文」时才切
+    （有译文轨 → 双语，没有 → 原文），其余模式原地不动：双语下 `app.track === 'both'`，
+    `editNonce` 本来就落在原文框，不需要为了焦点去改模式。
+    守卫：`tools/shots/verify_bilingual_insert_and_adopt.mjs`（右键添加后段控与偏好都
+    不变）。
   - **右键菜单与新建音色浮层必须用 `portal` 挂到 `body`**：`.view-enter.animated` 的
     切页动画 `fill-mode: both` 会让计算后的 transform 变成 identity matrix，从而成为
     `position: fixed` 的包含块；留在里面会把菜单整体推偏「侧栏 + 工具栏」的距离
@@ -1257,14 +1265,25 @@
   人能对照）；其余新句留空（待译）；配不上的旧条目丢弃。整片 / 追加转写仍然整轨丢弃
   （时间轴全换了，搬过去只会张冠李戴）。前端在 job 完成时补一次 `loadTranslations()`，
   否则双语行会整体错位一条。
+- **急救「采纳」必须重拉译文轨（2026-12-11 用户报障）**：`adoptCandidate()` 走
+  `apply-range` 时服务端 `replace_review(keep_translations=True)` 会 `remap_track()`
+  重排译文，回包 `_snapshot()` 却**不含译文**；旧实现只 `refreshCues()`，于是区间内
+  条数一变，双语列就整体错位一条（不报错，只是译文串行）。现在采纳后补一次
+  `loadTranslations()`——与「转写选区」同一条教训（见上一条）。采纳本身**不改显示
+  模式**：用户看到的「采纳后跳到原文」是插入那一刻的 `setTrackMode('source')`。
+  守卫：`tools/shots/verify_bilingual_insert_and_adopt.mjs`（区间外每条译文逐字比对 +
+  ⌘Z 一步退回）。
 - **单句补译**：检查器译文标签行的「AI 补译 / 重译」→ `POST /api/ai/translate-cue`，
   用**单句判定模型**（本机 LM Studio）只翻这一条，材料是前后各 4 条原文 + 邻居已有译文；
   不写轨、不进历史。结果直接填进译文输入框并标「AI 草稿 · 未保存」，「采纳」=
   `updateTranslation()`（一步历史，⌘Z 可退）。请求期间换片 / 改句就丢弃结果。
   接口契约在 `ai-proposal.md` §3.7.2。
-- **回归**：`tools/shots/verify_translation_flow.mjs`（24 条真界面断言：两种计数、
-  待译行、标点不过期、真改字过期、补译草稿进输入框、采纳后落轨、请求材料含邻居译文；
-  假模型跑在独立进程里，不需要 LM Studio）、`desktop/test/translation-status.test.mjs`、
+- **回归**：`tools/shots/verify_bilingual_insert_and_adopt.mjs`（27 条真界面断言：
+  「双语」偏写入档、右键添加空字幕不改模式、焦点落在原文框、采纳后段控与偏好不变、
+  区间外四条译文逐字不变、⌘Z 一步退回 7 条）、`tools/shots/verify_translation_flow.mjs`
+  （24 条真界面断言：两种计数、待译行、标点不过期、真改字过期、补译草稿进输入框、
+  采纳后落轨、请求材料含邻居译文；假模型跑在独立进程里，不需要 LM Studio）、
+  `desktop/test/translation-status.test.mjs`、
   `desktop/test/translation-base.test.mjs`、`tests/test_i18n.py`、
   `tests/test_server_translations.py`、`tests/test_server_jobs_range.py`、
   `tests/test_ai_translate_cue.py`、`tests/test_server_ai.py`。

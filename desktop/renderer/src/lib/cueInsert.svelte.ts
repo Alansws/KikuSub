@@ -58,10 +58,16 @@ export async function insertCueAt(
     applyCueSnapshot(data);
     await loadTranslations();
     scheduleDraftSave();
-    // 空字幕一定是日文原文；切回原文模式，并确保右侧检查器可见，
-    // 否则 editNonce 找不到 textarea，用户还得自己再点开一次。
+    // 空字幕一定是日文原文，但**不改用户当前的显示模式**（2026-12-11 报障：
+    // 双语模式下加一条空字幕会被踢回原文，而且偏好被写死——`setTrackMode()` 会同时
+    // 写 `localStorage['kikusub.track']` 与该片的 `mediaTrackPrefs`，用户下次打开
+    // 这部片还是原文）。只有「只显示译文」时才需要把原文框露出来，否则用户看不到
+    // 自己刚插的那条；双语模式下 `app.track === 'both'`，CuePane 的 `editNonce`
+    // 本来就落在原文框，不需要额外切模式。
     app.inspectorOpen = true;
-    setTrackMode('source');
+    if (app.track === 'target') {
+      setTrackMode(app.translations[app.trackLang] ? 'both' : 'source');
+    }
     play.selected = index;
     seekTo(start + 0.02);
     play.selectNonce += 1;
