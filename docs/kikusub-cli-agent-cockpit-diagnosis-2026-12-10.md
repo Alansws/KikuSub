@@ -155,3 +155,37 @@ python3 -c 'from core.ai_trace import list_trace_sessions; print(list_trace_sess
 ```
 
 > 注意：项目红线要求「不许弹窗」。以上验证全部为 pytest / 构建 / 只读 HTTP 查询；需要看界面时用 `--screenshot` 落盘后再看 PNG。
+
+---
+
+## 4. 落地记录（2026-12-10 修复完成）
+
+分支 `fix/agent-cockpit-timeline-trace`，按层提交（每层可单独回滚）：
+
+| 层 | 内容 | 关键文件 |
+| --- | --- | --- |
+| 1 | 兜底标签去掉 `undo_label()`；只记录 bump 过 `workspace_revision` 的写请求；同类连续操作 `replace_key` 就地合并；`X-Kikusub-Actor-Label` 统一百分号编码 | `server/app.py`、`server/deps.py`、`tools/kikusub/kikusub.py` |
+| 2 | 删掉 `Session.last_trace_html`，`trace_html` 完全按磁盘场次算；`list_trace_sessions(media_stem=…)` 精确过滤 | `server/routes_session.py`、`core/ai_trace.py`、`server/sessions.py`、`server/routes_ai.py` |
+| 3 | 换片清 `latestTraceHtml`；`applyStatus` 允许清空；`shell:open` 对 html 强制浏览器并回错误；渲染层 toast | `desktop/renderer/src/lib/workspaceSync.svelte.ts`、`desktop/main/main.cjs` |
+| 4 | 重打 App（`rebuild.sh` 不带 `--open`） | `tools/pack/rebuild.sh` |
+
+与 §1.4 / §2.3 的两处取舍：
+
+- **问题一采用 1+2+3 一起上**：只改标签来源，探针仍会把 80 条刷满；只跳过探针，真正改工作区的兜底写请求仍会复读旧标签。两条都得改，合并同类只是额外保险。
+- **问题二走「更彻底的做法」**：直接删掉 `Session.last_trace_html`，而不是让所有留痕写入点去同步它——这个缓存字段本身就是缺陷 A 的来源，删掉后 `reset_for_media()` 也不需要补清。
+
+额外发现（报告里没写到的）：`X-Kikusub-Actor-Label` 只能装 latin-1，CLI 直接塞中文会在 `urllib` 里抛 `UnicodeEncodeError`。所以 CLI 侧先 `quote()`、服务端 `deps.actor_label()` 统一 `unquote()`，纯 ASCII 标签行为不变。
+
+验证（全部无窗口）：
+
+```bash
+cd repo && ../.venv/bin/python -m pytest -q \
+  tests/test_phase4_cockpit_telemetry.py tests/test_local_llm_hardening.py \
+  tests/test_ai_local_batch.py tests/test_kikusub_cli.py tests/test_workspace_sync_and_mode.py
+cd desktop && npm run check && npm run check:svelte && npm run build && npm run test:main
+```
+
+`tools/shots/verify_agent_cockpit.mjs` 在本机跑不起来：Electron 的 Chromium 沙箱在当前的
+命令执行环境里无法初始化（`sandbox initialization failed: Operation not permitted`，
+GPU / network service 跟着崩），`--screenshot` 取帧路径同样起不来。界面层因此只由
+`check` / `check:svelte` / `build` / `test:main` 覆盖，未做像素级复核。
