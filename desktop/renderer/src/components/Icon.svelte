@@ -58,6 +58,9 @@
     lock: '<rect x="3.2" y="7" width="9.6" height="6.8" rx="1.6"/><path d="M5.6 7V5.2a2.4 2.4 0 0 1 4.8 0V7"/><path d="M8 9.8v1.6"/>',
     more: '<circle cx="3.3" cy="8" r="1.6" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.6" fill="currentColor" stroke="none"/><circle cx="12.7" cy="8" r="1.6" fill="currentColor" stroke="none"/>',
     'chevron-left': '<path d="M10 3.5 5.5 8 10 12.5"/>',
+    // 「仅播选区」（2026-12-10）：两段圆弧箭头，比文字按钮省 40px。
+    // 导出页走带条在窄窗里只要折行，视频区就矮 26px —— 所以低频动作一律图标化。
+    loop: '<path d="M3 6.5A3.5 3.5 0 0 1 6.5 3H12"/><path d="M9.8 1.2 12.2 3l-2.4 1.8"/><path d="M13 9.5A3.5 3.5 0 0 1 9.5 13H4"/><path d="M6.2 14.8 3.8 13l2.4-1.8"/>',
     'chevron-right': '<path d="M6 3.5 10.5 8 6 12.5"/>',
     'chevron-down': '<path d="M3.5 6 8 10.5 12.5 6"/>',
     'chevrons-up-down': '<path d="M5.2 6.2 8 3.4l2.8 2.8"/><path d="M5.2 9.8 8 12.6l2.8-2.8"/>',

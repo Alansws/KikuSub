@@ -564,6 +564,11 @@
   const phShift = $derived(playX < 34 ? '0%' : playX > width - 34 ? '-100%' : '-50%');
   const zoomRatio = $derived(duration > 0 ? Math.max(1, duration / Math.max(0.1, viewSpan)) : 1);
   const multiCount = $derived(segments.length);
+  /**
+   * 全片态（`isFullClip(clip)` 且无 segments）**不渲染把手**：没有范围可调，
+   * 画在 0 与片尾只会被读成「装饰边」。多段选区本来就不渲染，保持。
+   */
+  const showHandles = $derived(duration > 0 && !multiCount && scoped);
   const stripTopPx = RULER_H + 2;
 </script>
 
@@ -799,8 +804,9 @@
       <div class="range-preview" style={`left:${a}px;width:${Math.max(2, b - a)}px`}></div>
     {/if}
 
-    <!-- 入 / 出点把手：热区 16px，贴边内偏移，绝不裁半 -->
-    {#if duration > 0 && !multiCount}
+    <!-- 入 / 出点把手：热区 16px，贴边内偏移，绝不裁半。
+         全片态没有范围可调：把手画在 0 与片尾只会被读成「给波形镶了两条边」。 -->
+    {#if showHandles}
       {#if inX >= -10 && inX <= width + 10}
         <button
           type="button"
@@ -813,8 +819,6 @@
           aria-label="拖动入点把手"
         >
           <span></span>
-          <i class="ear top"></i>
-          <i class="ear bottom"></i>
         </button>
       {/if}
       {#if outX >= -10 && outX <= width + 10}
@@ -829,8 +833,6 @@
           aria-label="拖动出点把手"
         >
           <span></span>
-          <i class="ear top"></i>
-          <i class="ear bottom"></i>
         </button>
       {/if}
     {/if}
@@ -1121,12 +1123,14 @@
     align-items: center;
     justify-content: center;
   }
+  /* 视觉减重：4px 粗条 + 上下两个「耳朵」→ 2px 细线 + 顶部一个 5px 圆点。
+     热区仍是 16px（手感不变），只是不再像给波形镶了边框。 */
   .trim-handle span {
-    width: 4px;
+    width: 2px;
     height: 100%;
-    border-radius: 2px;
+    border-radius: 1px;
     background: var(--accent);
-    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+    box-shadow: none;
     transition: width 120ms ease;
   }
   .trim-handle.out span {
@@ -1134,23 +1138,20 @@
   }
   .trim-handle:hover span,
   .trim-handle.dragging span {
-    width: 6px;
+    width: 3px;
   }
-  .trim-handle .ear {
+  /* 顶部圆点：告诉人「这里可以抓」，但只有一个点，不是两条耳朵 */
+  .trim-handle::before {
+    content: '';
     position: absolute;
-    width: 10px;
+    top: 3px;
+    width: 5px;
     height: 5px;
-    border-radius: 2px;
+    border-radius: 50%;
     background: var(--accent);
   }
-  .trim-handle.out .ear {
+  .trim-handle.out::before {
     background: var(--warn);
-  }
-  .trim-handle .ear.top {
-    top: 2px;
-  }
-  .trim-handle .ear.bottom {
-    bottom: 2px;
   }
 
   .playhead {

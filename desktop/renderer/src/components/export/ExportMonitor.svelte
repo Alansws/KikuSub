@@ -7,7 +7,7 @@
    * 现在这里只有一件事——实时播视频 + 按目标画幅塑形 + **全模式实时叠字**，
    * 硬字幕/ASS 用 `exportStyleRender.ts` 按后端同一套公式做 1:1 还原
    * （字体 / 字重 / 字号 / 描边 / 阴影 / 边距 / 双语副行），软字幕与仅封装用清爽默认样式。
-   * 顶栏右端只留「字幕显隐」「竖屏安全区」「回到核对台」。
+   * 顶栏右端只留「字幕显隐」+ 分隔线 +「回到核对台」。
    */
   import Icon from '../Icon.svelte';
   import { MacButton } from '../ui';
@@ -30,7 +30,6 @@
     showBurnStyle = true,
     style,
     liveCaptionLines = [],
-    safeGuide = false,
     playing = false,
     currentTime = 0,
     duration = 0,
@@ -40,14 +39,12 @@
     loopSelection = false,
     disabled = false,
     onvideo,
-    onsafeguidechange,
     ontoggleplay,
     onstepframe,
     onmarkin,
     onmarkout,
     onjumpin,
     onjumpout,
-    onresetclip,
     onloopchange,
     onimport,
     ontimeupdate,
@@ -67,7 +64,6 @@
     showBurnStyle?: boolean;
     style: SubtitleStylePayload;
     liveCaptionLines?: string[];
-    safeGuide?: boolean;
     playing?: boolean;
     currentTime?: number;
     duration?: number;
@@ -77,14 +73,12 @@
     loopSelection?: boolean;
     disabled?: boolean;
     onvideo?: (node: HTMLVideoElement | null) => void;
-    onsafeguidechange?: (on: boolean) => void;
     ontoggleplay?: () => void;
     onstepframe?: (delta: number) => void;
     onmarkin?: () => void;
     onmarkout?: () => void;
     onjumpin?: () => void;
     onjumpout?: () => void;
-    onresetclip?: () => void;
     onloopchange?: (on: boolean) => void;
     onimport?: () => void;
     ontimeupdate?: (time: number) => void;
@@ -182,23 +176,12 @@
       `640×360 · 740 KB · 7s`，和底部规格卡说的是同一件事。
     -->
     <div class="monitor-tools">
-      <!--
-        安全区按钮**常驻**（横屏时 disabled 而不是消失）：否则切画幅时右侧整排
-        按钮会平移一格，鼠标底下的东西换了位置。
-      -->
       {#if hasMedia}
-        <button
-          type="button"
-          class="guide-btn"
-          class:on={safeGuide && isPortrait}
-          disabled={!isPortrait}
-          onclick={() => onsafeguidechange?.(!safeGuide)}
-          title={isPortrait
-            ? '显示抖音 / 小红书竖屏安全区参考线（仅预览辅助，不会烧进成片）'
-            : '安全区参考线只在竖屏画幅下有意义'}
-        >
-          <Icon name="grid" size={11} />安全区
-        </button>
+        <!--
+          「安全区」按钮已删（2026-12-10）：它是为 9:16 社媒导出准备的常驻入口，
+          实际 95% 的时间是灰的（只有竖屏有意义），还占着舞台头的位置。
+          以后真要做社媒预设，以「导出预设 = 抖音」的形式带回来，而不是常驻按钮。
+        -->
         <!--
           「字幕」是**显隐开关**，必须有可见的开/关状态：旧版只写了 aria-pressed、
           没写 class:on，开与关长得一模一样；而且 eye / eye-off 两个图标在
@@ -267,14 +250,6 @@
             </div>
           {/if}
 
-        {#if safeGuide && isPortrait}
-          <div class="safe-overlay" aria-hidden="true">
-            <div class="safe-top">顶部状态区</div>
-            <div class="safe-right">互动栏</div>
-            <div class="safe-bottom">底部标题 / 文案避让区</div>
-          </div>
-        {/if}
-
       </div>
     {/if}
   </div>
@@ -336,40 +311,41 @@
           <span class="kbd">O</span>出点
         </button>
         {#if hasRange}
+          <!-- 走带条永远单行（.transport-bar 定高 26px + nowrap）：低频动作图标化，
+               否则出现入/出点后多 4 个按钮，窄窗一折行就把视频区压矮 26px。 -->
           <button
             type="button"
-            class="tr-btn text"
+            class="tr-btn icon"
             onclick={() => onjumpin?.()}
             title="跳到入点（[）"
+            aria-label="跳到入点"
           >
-            [
+            <Icon name="chevron-left" size={12} />
+            <i class="bar" aria-hidden="true"></i>
           </button>
           <button
             type="button"
-            class="tr-btn text"
+            class="tr-btn icon"
             onclick={() => onjumpout?.()}
             title="跳到出点（]）"
+            aria-label="跳到出点"
           >
-            ]
+            <i class="bar" aria-hidden="true"></i>
+            <Icon name="chevron-right" size={12} />
           </button>
           <button
             type="button"
-            class="tr-btn text"
+            class="tr-btn icon"
             class:active={loopSelection}
+            aria-pressed={loopSelection}
             onclick={() => onloopchange?.(!loopSelection)}
             title="仅播选区：播到出点自动停住，方便核对切口"
+            aria-label="仅播选区"
           >
-            仅播选区
+            <Icon name="loop" size={12} />
           </button>
-          <button
-            type="button"
-            class="tr-btn text"
-            onclick={() => onresetclip?.()}
-            {disabled}
-            title="清除入/出点，恢复全片导出（快捷键 X）"
-          >
-            全片
-          </button>
+          <!-- 「全片」按钮已删：裁切台头部已有「重置全片」，作用完全相同，
+               两个入口说的是同一件事（快捷键 X 仍然有效）。 -->
         {/if}
       </div>
     </div>
@@ -462,7 +438,7 @@
     background: var(--accent-soft);
     color: var(--accent-text);
   }
-  /* 预览辅助（字幕 / 安全区）与页面导航（核对台）之间的一条竖分隔。 */
+  /* 预览辅助（字幕）与页面导航（核对台）之间的一条竖分隔。 */
   .tools-sep {
     width: 1px;
     height: 16px;
@@ -587,52 +563,6 @@
     opacity: 0.92;
   }
 
-  /* 抖音 / 小红书竖屏安全区参考线 */
-  .safe-overlay {
-    position: absolute;
-    inset: 0;
-    pointer-events: none;
-    z-index: 2;
-  }
-  .safe-top,
-  .safe-right,
-  .safe-bottom {
-    position: absolute;
-    border: 1px dashed rgba(255, 200, 90, 0.45);
-    background: rgba(255, 190, 60, 0.08);
-    color: rgba(255, 224, 150, 0.75);
-    font-size: 9.5px;
-    display: grid;
-    place-items: center;
-    letter-spacing: 0.02em;
-  }
-  .safe-top {
-    top: 0;
-    left: 0;
-    right: 0;
-    height: 10%;
-    border-top: 0;
-    border-left: 0;
-    border-right: 0;
-  }
-  .safe-right {
-    top: 42%;
-    right: 0;
-    bottom: 20%;
-    width: 16%;
-    border-right: 0;
-    writing-mode: vertical-rl;
-  }
-  .safe-bottom {
-    left: 0;
-    right: 0;
-    bottom: 0;
-    height: 18%;
-    border-bottom: 0;
-    border-left: 0;
-    border-right: 0;
-  }
-
   .preview-empty-box {
     display: flex;
     flex-direction: column;
@@ -706,6 +636,22 @@
     border-color: var(--accent);
     background: var(--accent-soft);
     color: var(--accent-text);
+  }
+  /* 图标化低频动作（跳入点 / 跳出点 / 仅播选区）：22px 方按钮，窄窗也不折行 */
+  .tr-btn.icon {
+    min-width: 22px;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    gap: 0;
+  }
+  /* 入点 / 出点那一小竖线：告诉人「这是边界，不是普通箭头」 */
+  .tr-btn.icon .bar {
+    width: 1.5px;
+    height: 10px;
+    border-radius: 1px;
+    background: currentColor;
+    opacity: 0.75;
   }
   .tr-clock {
     font-size: 11.5px;

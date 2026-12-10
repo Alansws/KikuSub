@@ -64,7 +64,8 @@ const EVAL = String.raw`
     const viewport = box('.viewport-stage');
     const canvas = box('.canvas-box');
     const trim = box('.trim-panel');
-    const spec = box('.spec-well');
+    // 2026-12-10 舞台定高：底部规格卡换成固定 64px 任务条（ExportStageStatus）
+    const spec = box('.stage-status');
     const inspector = box('.export-inspector');
     const monitorTop = box('.monitor-top');
     const headExtra = box('.monitor-head-extra');
@@ -84,7 +85,7 @@ const EVAL = String.raw`
 
     // 规格在同屏出现几次
     const specText = (el) => (el?.textContent || '').trim();
-    const resolutionOccurrences = [...document.querySelectorAll('.export-inspector .ui-row, .spec-well, .foot-summary')]
+    const resolutionOccurrences = [...document.querySelectorAll('.export-inspector .ui-row, .stage-status, .foot-summary')]
       .map(specText)
       .filter((t) => /\d+×\d+/.test(t))
       .map((t) => t.slice(0, 40));
@@ -160,7 +161,7 @@ const EVAL = String.raw`
         .map((el) => (el.textContent || '').trim())
         .filter(Boolean),
       summary: specText(document.querySelector('.foot-summary')),
-      specWell: specText(document.querySelector('.spec-well')),
+      specWell: specText(document.querySelector('.stage-status')),
       backToReview: [...document.querySelectorAll('.monitor-top button')]
         .map((b) => (b.textContent || '').trim())
         .filter((t) => t.includes('回到核对台')).length,
@@ -282,8 +283,8 @@ check(
   { summary: wide.summary },
 );
 check(
-  'P4-3：底部规格卡一处说清输出规格与体积耗时',
-  /输出规格/.test(wide.specWell) && /预计体积与耗时/.test(wide.specWell),
+  'P4-3：底部任务条一处说清输出规格与预计体积耗时',
+  /输出规格/.test(wide.specWell) && /预计/.test(wide.specWell),
   { specWell: wide.specWell },
 );
 check(
@@ -320,7 +321,7 @@ check(
   { trimVisible: narrow.trimVisible, trim: narrow.trim, viewH: narrow.viewH },
 );
 check(
-  'A4：规格卡在视口内',
+  'A4：任务条在视口内',
   narrow.specVisible === true,
   { specVisible: narrow.specVisible, spec: narrow.spec, viewH: narrow.viewH },
 );

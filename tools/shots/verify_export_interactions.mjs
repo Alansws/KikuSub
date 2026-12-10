@@ -249,38 +249,19 @@ const EVAL = String.raw`
       await sleep(320);
       const shownAfterToggle = Boolean(document.querySelector('.live-caption'));
 
-      // ---- 进度卡：ETA 与拆章进度会真正渲染（清单 §4.5）----
-      // 不真跑一次长导出（那要几十秒且占满 CPU），改为直接把后端会发的同形事件喂给
-      // 渲染层之外的状态：这里只验证「DOM 契约存在」——run-eta / run-batch
-      // 的样式与文案模板位于导出页，且完成卡支持多文件清单（done-list）。
+      // ---- 舞台任务条（2026-12-10 · 舞台定高）----
+      // 旧版这里是「规格卡 / 进度卡 / 完成卡」三张卡，本轮合并成一条固定 64px
+      // 的任务条（ExportStageStatus），四态同高。这里只验「空闲态的 DOM 契约」：
+      // 存在、定高、一行回答一件事；进行中 / 完成态（含文件清单弹层）由
+      // verify_export_stage_height.mjs 用真跑一次导出覆盖。
+      const statusEl = document.querySelector('.stage-status');
+      const statusText = (statusEl?.textContent || '').replace(/\s+/g, ' ').trim();
       const progressUi = {
-        hasEtaStyle: [...document.styleSheets].some((sheet) => {
-          try {
-            return [...sheet.cssRules].some((rule) =>
-              (rule.selectorText || '').indexOf('.run-eta') >= 0,
-            );
-          } catch {
-            return false;
-          }
-        }),
-        hasBatchStyle: [...document.styleSheets].some((sheet) => {
-          try {
-            return [...sheet.cssRules].some((rule) =>
-              (rule.selectorText || '').indexOf('.run-batch') >= 0,
-            );
-          } catch {
-            return false;
-          }
-        }),
-        hasDoneListStyle: [...document.styleSheets].some((sheet) => {
-          try {
-            return [...sheet.cssRules].some((rule) =>
-              (rule.selectorText || '').indexOf('.done-list') >= 0,
-            );
-          } catch {
-            return false;
-          }
-        }),
+        hasStatus: Boolean(statusEl),
+        statusHeight: statusEl ? Math.round(statusEl.getBoundingClientRect().height) : null,
+        state: statusEl?.getAttribute('data-state') ?? '',
+        hasSpecLabel: /输出规格/.test(statusText),
+        hasEstimate: /预计/.test(statusText),
       };
 
       // ---- 右侧 2 页签：导出字幕页签与 ASS 内联样式 ----
@@ -474,9 +455,13 @@ check('D2：「导出字幕」页签可打开', result.tabs.subtitlePanel === tr
 check('D2：ASS 时内联出现字幕样式（不是平级页签）', result.tabs.assHasStyle === true, result.tabs);
 
 // ---- §4.5 进度/完成卡 ----
-check('§4.5：进度卡有「预计还剩」样式位（ETA）', result.progressUi.hasEtaStyle === true, result.progressUi);
-check('§4.5：进度卡有「第 N / M 章」样式位', result.progressUi.hasBatchStyle === true, result.progressUi);
-check('§4.5：完成卡有多文件清单样式位', result.progressUi.hasDoneListStyle === true, result.progressUi);
+check('舞台任务条存在且空闲态', result.progressUi.hasStatus && result.progressUi.state === 'idle', result.progressUi);
+check('任务条定高 64px（四态同高，不撑舞台）', result.progressUi.statusHeight === 64, result.progressUi);
+check(
+  '任务条空闲态一行说清「输出规格 + 预计」',
+  result.progressUi.hasSpecLabel && result.progressUi.hasEstimate,
+  result.progressUi,
+);
 
 console.log('');
 console.log(`截图：${SHOT}`);

@@ -95,7 +95,6 @@ import { estimateState } from '../lib/estimateState.svelte';
   type InspectorTab = 'video' | 'subtitle';
 
   let inspectorTab = $state<InspectorTab>('video');
-  let safeGuide = $state(false);
   let subFormat = $state<'SRT' | 'ASS' | 'VTT' | 'TXT'>('SRT');
   let subTrack = $state<'source' | 'target' | 'both'>('source');
   let subLang = $state('zh-Hans');
@@ -739,7 +738,6 @@ import { estimateState } from '../lib/estimateState.svelte';
       showBurnStyle={showStyleEditor}
       style={exporter.style}
       {liveCaptionLines}
-      {safeGuide}
       {playing}
       currentTime={playTime}
       {duration}
@@ -749,14 +747,12 @@ import { estimateState } from '../lib/estimateState.svelte';
       {loopSelection}
       disabled={exporter.running}
       onvideo={(node) => (videoNode = node)}
-      onsafeguidechange={(on) => (safeGuide = on)}
       ontoggleplay={togglePlay}
       onstepframe={stepFrame}
       onmarkin={markIn}
       onmarkout={markOut}
       onjumpin={() => seekTo(scoped ? exporter.clip.start : 0)}
       onjumpout={() => seekTo(scoped ? exporter.clip.end : duration)}
-      onresetclip={() => setExportClip(FULL_CLIP)}
       onloopchange={(on) => (loopSelection = on)}
       onimport={() => setView('import')}
       ontimeupdate={(t) => (playTime = t)}
