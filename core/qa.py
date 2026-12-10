@@ -89,7 +89,7 @@ def apply_action(
 
     `cmd` 可以是 dict 或 JSON 字符串（旧界面传的是隐藏 Textbox 里的 JSON）。
     """
-    existing = _unique_sorted_cues(review_cues)
+    existing = _unique_sorted_cues(review_cues, keep_empty=True)
     payload = _parse_audit_payload(qa_payload)
     items = [dict(item) for item in (payload.get("items") or []) if isinstance(item, dict)]
 
@@ -227,7 +227,7 @@ def apply_action(
                 payload=qa_payload or empty_audit_payload(),
             )
         new_cue = SubtitleCue(round(start, 3), round(max(end, start + 0.1), 3), text)
-        combined = _unique_sorted_cues([*existing, new_cue])
+        combined = _unique_sorted_cues([*existing, new_cue], keep_empty=True)
         if len(combined) == len(existing):
             mark("done", "restored")
             message = "ℹ️ 这句已经在核对台里了，未重复插入。"
@@ -434,7 +434,7 @@ def batch_adopt_or_mark(
     """
     from .retry_quality import assess_retry_cues
 
-    existing = _unique_sorted_cues(review_cues)
+    existing = _unique_sorted_cues(review_cues, keep_empty=True)
     previous = list(existing)
     payload = _parse_audit_payload(qa_payload)
     items = [dict(item) for item in (payload.get("items") or []) if isinstance(item, dict)]
@@ -507,7 +507,7 @@ def batch_adopt_or_mark(
                 clamped = _clamp_cue_to_neighbors(existing, SubtitleCue(s, e, txt))
                 if clamped is not None:
                     added_here.append(clamped)
-                    existing = _unique_sorted_cues([*existing, clamped])
+                    existing = _unique_sorted_cues([*existing, clamped], keep_empty=True)
             if added_here:
                 statuses[item_id] = {"status": "done", "resolution": "kept"}
                 adopted += len(added_here)

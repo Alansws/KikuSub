@@ -44,8 +44,15 @@ def _coerce_cues(raw_cues) -> list[SubtitleCue]:
     return result
 
 
-def _unique_sorted_cues(raw_cues) -> list[SubtitleCue]:
-    """按时间排序去重，同区间条目保持原始行序（双语字幕依赖这条）。"""
+def _unique_sorted_cues(raw_cues, *, keep_empty: bool = False) -> list[SubtitleCue]:
+    """按时间排序去重，同区间条目保持原始行序（双语字幕依赖这条）。
+
+    ``keep_empty``：把**空文本条目也留下**。默认丢弃，因为模型侧的空结果不是字幕
+    （转写 / 导入 / 质检候选都用默认值）；但拿它去合并「会话里已有的表」时必须打开：
+    用户点「添加空字幕」得到的那一条还没打字，它是**占位条**，不是脏数据。
+    2026-12-11 顺查：急救采纳 / 转写选区 / 追加转写都会把旧表过一遍这个函数，
+    于是那条占位条被静默删掉（用户刚插的条，一次不相干的区间操作就没了）。
+    """
     seen: set[tuple[int, int, str]] = set()
     result: list[SubtitleCue] = []
     ordered = list(enumerate(_coerce_cues(raw_cues)))
@@ -54,7 +61,7 @@ def _unique_sorted_cues(raw_cues) -> list[SubtitleCue]:
         start = max(0.0, float(cue.start))
         end = max(start + 0.001, float(cue.end))
         text = cue.text.strip()
-        if not text:
+        if not text and not keep_empty:
             continue
         key = (round(start * 1000), round(end * 1000), text)
         if key not in seen:

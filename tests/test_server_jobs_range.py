@@ -35,6 +35,103 @@ def test_cue_before_range_is_kept():
     assert [cue.text for cue in merged] == ["前句", "新句"]
 
 
+def test_empty_placeholder_outside_range_is_kept():
+    """用户手插的「空字幕」占位条不能被不相干的 replace-range 删掉。
+
+    2026-12-11 顺查：`_unique_sorted_cues()` 会过滤空文本条目，而
+    `merge_replace_range()` 要拿它收尾——插入一条空字幕（还没打字）之后，
+    任何一次区间写回（急救采纳 / 转写选区 / 追加转写）都会把它静默删掉。
+    占位条是用户正在等的东西，不是脏数据。
+    """
+    review = [
+        SubtitleCue(0.0, 1.2, "はじめまして"),
+        SubtitleCue(2.4, 3.8, "今日はいい天気だね"),
+        SubtitleCue(5.7, 6.5, ""),  # 手插的空条，还在等打字
+        SubtitleCue(6.8, 8.0, "駅まで歩くよ"),
+    ]
+    merged = merge_replace_range(review, [SubtitleCue(2.4, 3.8, "今日はいい天気だね。")], 1.9, 5.5)
+    assert len(merged) == 4
+    placeholder = [cue for cue in merged if not cue.text]
+    assert len(placeholder) == 1
+    # 时间也没被挪：用户回去还能接着打字
+    assert (round(placeholder[0].start, 3), round(placeholder[0].end, 3)) == (5.7, 6.5)
+
+
+def test_empty_placeholder_inside_range_follows_the_replace():
+    """区间内的空占位条跟着区间一起换掉——「这段重来」本来就该覆盖它。"""
+    review = [SubtitleCue(1.0, 2.0, ""), SubtitleCue(5.0, 6.0, "後ろ")]
+    merged = merge_replace_range(review, [SubtitleCue(1.0, 2.0, "やり直し")], 0.5, 2.5)
+    assert [cue.text for cue in merged] == ["やり直し", "後ろ"]
+
+
+def test_fresh_empty_cue_is_still_dropped():
+    """模型侧的空结果仍然丢弃：那是「这条轨没听出字」，不是用户的占位条。"""
+    review = [SubtitleCue(1.0, 2.0, "旧"), SubtitleCue(4.0, 5.0, "後ろ")]
+    merged = merge_replace_range(
+        review,
+        [SubtitleCue(1.0, 2.0, "新"), SubtitleCue(3.0, 3.5, "")],
+        0.9,
+        2.1,
+    )
+    assert [cue.text for cue in merged] == ["新", "後ろ"]
+
+
+def test_empty_placeholder_survives_writeback_with_translations(tmp_path):
+    """插入空占位条 → 一次区间写回：占位条与整条译文轨都要原样在位、不错位。"""
+    from types import SimpleNamespace
+
+    from server.jobs import JobManager, JobRecord
+    from server.sessions import Session, TranslationTrack
+
+    manager = JobManager(tmp_path)
+    session = Session(id="s")
+    media = tmp_path / "demo.mkv"
+
+    def job(job_id: str) -> JobRecord:
+        record = JobRecord(id=job_id, kind="transcribe")
+        record.result = {"out_filename": "demo.srt", "out_path": ""}
+        return record
+
+    manager._apply_cues(
+        session,
+        SimpleNamespace(start_s=None, end_s=None, media_path=media),
+        [
+            SubtitleCue(0.0, 1.2, "はじめまして"),
+            SubtitleCue(2.4, 3.8, "今日はいい天気だね"),
+            SubtitleCue(6.8, 8.0, "駅まで歩くよ"),
+        ],
+        "replace",
+        job("full"),
+    )
+    session.set_translation(
+        TranslationTrack(
+            lang="zh-Hans",
+            texts=["初次见面。", "今天天气真好。", "走到车站去。"],
+            base=["はじめまして", "今日はいい天気だね", "駅まで歩くよ"],
+        ),
+        record=False,
+    )
+    # 用户点「添加空字幕」：落在第 2、3 条之间，还没打字
+    assert session.insert_cue(2, 5.7, 6.5, "", label="在 00:05.700 添加空字幕")
+
+    manager._apply_cues(
+        session,
+        SimpleNamespace(start_s=1.9, end_s=5.5, media_path=media),
+        [SubtitleCue(2.4, 3.8, "今日はいい天気だね。")],
+        "replace_range",
+        job("range"),
+    )
+
+    texts = [cue.text for cue in session.review_cues]
+    assert texts == ["はじめまして", "今日はいい天気だね。", "", "駅まで歩くよ"]
+    track = session.translations["zh-Hans"]
+    # 条数与字幕一致（占位条算一条，译文轨也留了一个空位），区间外的译文逐字不动
+    assert len(track.texts) == 4
+    assert track.texts[0] == "初次见面。"
+    assert track.texts[2] == ""  # 占位条：待译
+    assert track.texts[3] == "走到车站去。"
+
+
 def test_first_cue_in_range_skips_padding_gap():
     """选区转写完成后前端要跳到「第一条新句」，不能落在 padding 的空白里。"""
     from core.subtitles import SubtitleCue

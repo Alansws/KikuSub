@@ -238,7 +238,13 @@ def merge_replace_range(
     limit = end_s if end_s is not None else float("inf")
     kept = [cue for cue in review_cues if not _range_replaces_cue(cue, start_s, limit)]
     clamped = _clamp_fresh_to_kept(kept, fresh, strict=strict_clamp)
-    return _unique_sorted_cues([*kept, *clamped])
+    # 空文本分两种，必须区别对待（2026-12-11 顺查）：
+    # - **旧表里的**空条是用户点「添加空字幕」的占位条，还没打字，必须活下来；
+    #   旧实现让它过一遍过滤空文本的函数，于是插一条空字幕之后，任何一次不相干的
+    #   区间操作（急救采纳 / 转写选区 / 追加转写）都会把它静默删掉。
+    # - **新句里的**空文本是「这条轨没听出字」，仍然丢掉——那不是占位条。
+    clamped = [cue for cue in clamped if str(cue.text or "").strip()]
+    return _unique_sorted_cues([*kept, *clamped], keep_empty=True)
 
 
 def first_cue_in_range(cues, start_s: float, end_s: float | None) -> int | None:
@@ -2112,7 +2118,7 @@ class JobManager:
             would_replace = 0
             if apply == "append":
                 fresh = raw_fresh
-                merged = _unique_sorted_cues([*session.review_cues, *fresh])
+                merged = _unique_sorted_cues([*session.review_cues, *fresh], keep_empty=True)
             elif apply == "replace_range" and start_s is not None:
                 limit = end_s if end_s is not None else float("inf")
                 kept = [
@@ -2124,7 +2130,7 @@ class JobManager:
                 if not is_formal_range and drop_noisy_cues:
                     fresh, dropped_noisy = filter_noisy_cues(fresh)
                 would_replace, similarity = _range_similarity(session.review_cues, fresh, start_s, end_s)
-                merged = _unique_sorted_cues([*kept, *fresh])
+                merged = _unique_sorted_cues([*kept, *fresh], keep_empty=True)
             else:
                 fresh = raw_fresh
                 merged = fresh

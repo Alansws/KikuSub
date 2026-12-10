@@ -531,7 +531,7 @@ def _audit_ensure_item_cues(existing, item: dict) -> tuple[list[SubtitleCue], in
 
     if not added:
         return existing, 0
-    return _unique_sorted_cues([*existing, *added]), len(added)
+    return _unique_sorted_cues([*existing, *added], keep_empty=True), len(added)
 
 
 def _audit_counts(items: list[dict]) -> dict:
