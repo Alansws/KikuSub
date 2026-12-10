@@ -394,7 +394,7 @@
     min-width: 0;
     flex: 0 1 auto;
     overflow: hidden;
-    /* 与右边的「成片监看」拉开一点，避免两段读数贴成一串。 */
+    /* 与右侧工具按钮拉开一点，避免两段读数贴成一串。 */
     padding-right: var(--sp-2);
   }
   .monitor-spec {
