@@ -22,6 +22,8 @@
     index = 0,
     size = DEFAULT_BATCH_SIZE,
     disabled = false,
+    compact = false,
+    doneIndexes = undefined,
     fmt,
     onToggle,
     onSelect,
@@ -34,6 +36,8 @@
     index?: number;
     size?: number;
     disabled?: boolean;
+    compact?: boolean;
+    doneIndexes?: number[];
     fmt: (sec: number) => string;
     onToggle?: (on: boolean) => void;
     onSelect?: (index: number) => void;
@@ -53,10 +57,15 @@
   const segments = $derived(plan.segments);
   const total = $derived(segments.length);
   const current = $derived(segments.find((seg) => seg.index === index) ?? segments[0] ?? null);
+  const doneSet = $derived(new Set(doneIndexes ?? []));
   const doneCount = $derived(
-    // 「已完成」由页面回填；这里只显示当前段的位置，避免与真实应用状态说谎。
-    Math.min(Math.max(index - 1, 0), Math.max(total - 1, 0)),
+    doneIndexes !== undefined
+      ? doneIndexes.length
+      : Math.min(Math.max(index - 1, 0), Math.max(total - 1, 0)),
   );
+  function isDone(segIndex: number): boolean {
+    return doneIndexes !== undefined ? doneSet.has(segIndex) : segIndex < index;
+  }
 
   function commitSize() {
     sizeEditing = false;
@@ -70,6 +79,34 @@
   }
 </script>
 
+{#if compact}
+  {#if enabled && segments.length > 1}
+    <div class="compact-rail" role="tablist" aria-label="分段胶囊">
+      <span class="compact-meta">
+        分段 {index || 1}/{total}{#if current} · {segmentClockLabel(current, fmt)} · {current.count} 条{/if}
+      </span>
+      <div class="compact-pills">
+        {#each segments as seg (seg.index)}
+          {@const active = seg.index === index}
+          {@const done = isDone(seg.index)}
+          <button
+            type="button"
+            role="tab"
+            aria-selected={active}
+            class="pill compact-pill"
+            class:active
+            class:done
+            disabled={disabled}
+            onclick={() => onSelect?.(seg.index)}
+            title={`第 ${seg.index} 段 · ${segmentClockLabel(seg, fmt)} · ${seg.count} 条`}
+          >
+            {seg.index}{#if done} ✓{:else if active} ●{/if}
+          </button>
+        {/each}
+      </div>
+    </div>
+  {/if}
+{:else}
 <div class="seg-bar" class:off={!enabled}>
   <label class="toggle" title="开启后按时间段切成固定的几段，前面怎么改都不会让后面的段错位">
     <input
@@ -157,14 +194,15 @@
         aria-selected={seg.index === index}
         class="pill"
         class:active={seg.index === index}
-        class:past={seg.index < index}
+        class:past={isDone(seg.index)}
         onclick={() => onSelect?.(seg.index)}
         title={`第 ${seg.index} 段 · ${segmentClockLabel(seg, fmt)} · ${seg.count} 条`}
       >
-        {seg.index}{#if seg.index < index} ✓{/if}
+        {seg.index}{#if isDone(seg.index)} ✓{/if}
       </button>
     {/each}
   </div>
+{/if}
 {/if}
 
 <style>
@@ -270,5 +308,29 @@
     border-color: var(--accent);
     color: var(--ink);
     background: var(--accent-soft);
+  }
+  .compact-rail {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  .compact-meta {
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .compact-pills {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+  .compact-pill.done:not(.active) {
+    color: var(--success);
+    border-color: color-mix(in srgb, var(--success) 35%, var(--line));
   }
 </style>

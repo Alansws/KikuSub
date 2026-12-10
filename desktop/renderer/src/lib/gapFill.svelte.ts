@@ -40,6 +40,8 @@ export interface GapRow {
 
 export const gapFill = $state({
   open: false,
+  /** K-3：翻译页范围模式（all = 整批/全片；gap = 仅待译与过期条目）。 */
+  scopeMode: 'all' as 'all' | 'gap',
   lang: '',
   /** 本次复制出去的条目（也是回填允许写入的唯一集合）。 */
   indices: [] as number[],
@@ -70,17 +72,40 @@ function trackOf(lang: string) {
 }
 
 /** 当前语种、当前处理范围里的待译 / 原文已改计数。 */
-export function gapCountsNow(): GapCounts {
-  return gapCounts(app.cues, trackOf(app.trackLang), gapScope());
+export function gapCountsNow(lang = app.trackLang): GapCounts {
+  return gapCounts(app.cues, trackOf(lang), gapScope());
 }
 
 /** 按当前勾选重算这次要复制的条号（升序）。 */
-export function gapListNow(): number[] {
-  return gapIndices(app.cues, trackOf(app.trackLang), gapScope(), gapFill.includeStale);
+export function gapListNow(lang = app.trackLang, includeStale = gapFill.includeStale): number[] {
+  return gapIndices(app.cues, trackOf(lang), gapScope(), includeStale);
 }
 
 export function setGapIncludeStale(value: boolean) {
   gapFill.includeStale = value;
+}
+
+export function setGapScopeMode(mode: 'all' | 'gap', lang = app.trackLang) {
+  gapFill.scopeMode = mode;
+  if (mode === 'gap') {
+    gapFill.includeStale = true;
+    gapFill.lang = lang;
+  }
+  gapFill.error = '';
+}
+
+export function setAllGapAccepted(value: boolean) {
+  for (const item of gapFill.items) item.accepted = value;
+}
+
+export function discardGapItems() {
+  gapFill.items = [];
+  gapFill.indices = [];
+  gapFill.digest = '';
+  gapFill.warnings = [];
+  gapFill.error = '';
+  gapFill.pasteText = '';
+  gapFill.pasteOpen = false;
 }
 
 export function closeGapFill() {
@@ -88,14 +113,16 @@ export function closeGapFill() {
   gapFill.stage = '';
   gapFill.pasteOpen = false;
   gapFill.pasteText = '';
-  gapFill.items = [];
   gapFill.error = '';
-  gapFill.warnings = [];
+  if (gapFill.scopeMode !== 'gap') {
+    gapFill.items = [];
+    gapFill.warnings = [];
+  }
 }
 
 /** 面板 / 检查器上的「N 条待译」文案（由组件调用，跟着 state 重算）。 */
-export function gapPendingLabel(): string {
-  const counts = gapCountsNow();
+export function gapPendingLabel(lang = app.trackLang): string {
+  const counts = gapCountsNow(lang);
   if (!counts.pending && !counts.stale) return '全部同步';
   return [
     counts.pending ? `${counts.pending} 条待译` : '',
@@ -114,17 +141,17 @@ async function writeClipboard(text: string): Promise<void> {
 }
 
 /**
- * 打开补译：切到翻译页、展开卡片，默认顺手复制。
+ * 打开补译：切到翻译页、展开高级检查 Sheet，默认顺手复制。
  *
  * 复制是「一键」的那一下——用户正在核对台逐句听，点完就能直接去外部模型。
  */
-export async function openGapFill(copy = true): Promise<boolean> {
-  const track = trackOf(app.trackLang);
+export async function openGapFill(copy = true, lang = app.trackLang): Promise<boolean> {
+  const track = trackOf(lang);
   if (!track) {
     toast('还没有译文轨：先在检查器里「导入译文」或应用一版译文', 'warn');
     return false;
   }
-  const indices = gapListNow();
+  const indices = gapListNow(lang);
   if (!indices.length && copy) {
     toast(
       gapFill.includeStale
@@ -135,30 +162,39 @@ export async function openGapFill(copy = true): Promise<boolean> {
     return false;
   }
   gapFill.open = true;
-  gapFill.lang = app.trackLang;
+  gapFill.lang = lang;
   gapFill.scopeLabel = gapScopeLabel();
-  gapFill.items = [];
-  gapFill.warnings = [];
+  if (copy) {
+    gapFill.items = [];
+    gapFill.warnings = [];
+  }
   gapFill.error = '';
   gapFill.pasteOpen = false;
   gapFill.pasteText = '';
   setView('translate');
-  return copy ? copyGapPrompt() : true;
+  return copy ? copyGapPrompt({ lang }) : true;
 }
 
 /**
  * 复制补译提示词：**只含这些条目**。序号是全片条号，服务端回填按它落位。
  * 模板用翻译页当前选中的那一个（提示词里的批次说明由服务端注入，不改模板）。
  */
-export async function copyGapPrompt(): Promise<boolean> {
+export async function copyGapPrompt(opts: {
+  lang?: string;
+  templateId?: string;
+  openAdvanced?: boolean;
+  includeStale?: boolean;
+} = {}): Promise<boolean> {
   if (gapFill.stage) return false;
-  const lang = app.trackLang;
+  const lang = opts.lang || app.trackLang;
+  const openAdvanced = opts.openAdvanced ?? true;
+  const includeStale = opts.includeStale ?? gapFill.includeStale;
   if (!trackOf(lang)) {
     toast('还没有译文轨：先应用或导入一版译文', 'warn');
     return false;
   }
   const span = gapScope();
-  const indices = gapListNow();
+  const indices = gapListNow(lang, includeStale);
   if (!indices.length) {
     toast('当前处理范围里没有可补译的条目', 'warn');
     return false;
@@ -166,7 +202,7 @@ export async function copyGapPrompt(): Promise<boolean> {
   gapFill.stage = 'copying';
   gapFill.error = '';
   try {
-    const res = await api.getAiPrompt('translate', lang, promptSelectedId('translate'), {
+    const res = await api.getAiPrompt('translate', lang, opts.templateId || promptSelectedId('translate'), {
       indices,
       rangeFrom: span.from,
       rangeTo: span.to,
@@ -178,10 +214,11 @@ export async function copyGapPrompt(): Promise<boolean> {
     gapFill.digest = res.digest ?? '';
     gapFill.items = [];
     gapFill.warnings = [];
-    // 复制成功后自动展开：用户下一步就是粘贴回复，不该再点一次「展开」。
-    gapFill.open = true;
-    gapFill.pasteOpen = true;
-    gapFill.pasteText = '';
+    if (openAdvanced) {
+      gapFill.open = true;
+      gapFill.pasteOpen = true;
+      gapFill.pasteText = '';
+    }
     toast(
       `已复制 ${res.count} 条待译（${gapFill.scopeLabel || '全片'}）：粘到外部模型后，把回复贴回来`,
     );
@@ -196,14 +233,15 @@ export async function copyGapPrompt(): Promise<boolean> {
 }
 
 /** 解析粘贴回来的 SRT：条数必须与复制出去的一致，按序号落位。 */
-export async function parseGapReply(): Promise<boolean> {
-  const text = gapFill.pasteText.trim();
+export async function parseGapReplyText(rawText: string, lang = gapFill.lang || app.trackLang): Promise<boolean> {
+  const text = rawText.trim();
   if (!text) {
     toast('先把外部模型返回的 SRT 粘进来', 'warn');
     return false;
   }
-  if (!gapFill.indices.length) {
-    toast('这批还没有复制过：先点「复制待译」', 'warn');
+  const indices = gapFill.indices.length ? gapFill.indices : gapListNow(lang, true);
+  if (!indices.length) {
+    toast('当前没有待译或过期条目可回填', 'warn');
     return false;
   }
   if (gapFill.stage) return false;
@@ -211,15 +249,18 @@ export async function parseGapReply(): Promise<boolean> {
   gapFill.error = '';
   try {
     const res = await api.gapFromSrt({
-      indices: gapFill.indices,
+      indices,
       text,
       digest: gapFill.digest || undefined,
     });
+    gapFill.lang = lang;
+    gapFill.indices = res.indices ?? indices;
+    gapFill.digest = res.digest || gapFill.digest;
     gapFill.items = res.items.map((item) => ({ ...item, accepted: true }));
     gapFill.warnings = res.warnings ?? [];
     gapFill.pasteOpen = false;
     gapFill.pasteText = '';
-    toast(`已解析 ${res.count} 条补译：确认后点「应用补译」`);
+    toast(`已解析 ${res.count} 条补译：确认后点「应用到核对台」`);
     return true;
   } catch (err) {
     gapFill.error = (err as Error).message;
@@ -228,6 +269,14 @@ export async function parseGapReply(): Promise<boolean> {
   } finally {
     gapFill.stage = '';
   }
+}
+
+export async function parseGapReply(): Promise<boolean> {
+  if (!gapFill.indices.length) {
+    toast('这批还没有复制过：先点「复制提示词」', 'warn');
+    return false;
+  }
+  return parseGapReplyText(gapFill.pasteText, gapFill.lang || app.trackLang);
 }
 
 export function toggleGapAccepted(index: number) {
@@ -243,9 +292,9 @@ export function updateGapItem(index: number, text: string) {
 /**
  * 应用补译：只提交**勾选且非空**的条目；其余条目服务端不写。
  *
- * 成功后回到核对台、切双语、定位到第一条补译——用户接下来的动作就是听一遍。
+ * 默认成功后回到核对台、切双语、定位到第一条补译；在翻译页主表应用时可选留在当前页。
  */
-export async function applyGapFill(): Promise<number> {
+export async function applyGapFill(opts: { stay?: boolean } = {}): Promise<number> {
   if (gapFill.stage) return 0;
   const accepted = gapFill.items.filter((item) => item.accepted && item.after.trim());
   if (!accepted.length) {
@@ -266,12 +315,27 @@ export async function applyGapFill(): Promise<number> {
     setTrackLang(lang);
     setTrackMode('both');
     const first = accepted[0].i;
+    gapFill.items = [];
+    gapFill.indices = [];
+    gapFill.digest = '';
+    gapFill.warnings = [];
+    gapFill.error = '';
+    const leftCounts = gapCountsNow(lang);
+    if (leftCounts.pending + leftCounts.stale === 0) {
+      gapFill.scopeMode = 'all';
+    }
     closeGapFill();
-    setView('review');
-    jumpToCue(first - 1);
+    if (!opts.stay) {
+      setView('review');
+      jumpToCue(first - 1);
+    }
     const written = res.applied ?? accepted.length;
     const kept = res.kept ?? Math.max(0, app.cues.length - written);
-    toast(`已补译 ${written} 条 · 保留 ${kept} 条（⌘Z 一步撤回）`);
+    toast(
+      opts.stay
+        ? `已补译 ${written} 条 · 保留 ${kept} 条（⌘Z 一步撤回），核对台已切到双语`
+        : `已补译 ${written} 条 · 保留 ${kept} 条（⌘Z 一步撤回）`,
+    );
     return written;
   } catch (err) {
     gapFill.error = (err as Error).message;

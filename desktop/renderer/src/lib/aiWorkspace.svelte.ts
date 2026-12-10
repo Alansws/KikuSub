@@ -34,6 +34,12 @@ import {
 } from './segmentPlan';
 import { dual } from './dualReview.svelte';
 import {
+  copyGapPrompt,
+  gapFill,
+  gapListNow,
+  parseGapReplyText,
+} from './gapFill.svelte';
+import {
   applyCueSnapshot,
   applyHistoryMeta,
   app,
@@ -372,6 +378,9 @@ export function aiBatchActive(): boolean {
  */
 export function setAiBatchOn(on: boolean) {
   ai.segmentsOn = Boolean(on);
+  for (const key of Object.keys(ai.filled)) {
+    if (key.startsWith('plan:')) delete ai.filled[key];
+  }
   if (!on) {
     ai.plan = EMPTY_PLAN;
     ai.planKey = '';
@@ -394,11 +403,18 @@ export function setAiBatchOn(on: boolean) {
  * 平时条数变化走 `reprojectAiPlan()`：保留段边界，只更新每段包含哪些条目。
  */
 export function rebuildAiPlan() {
+  for (const key of Object.keys(ai.filled)) {
+    if (key.startsWith('plan:')) delete ai.filled[key];
+  }
   const mediaId = app.media?.id ?? '';
   const duration = app.media?.duration ?? 0;
   const cues = app.cues.map((cue) => ({ start: cue.start, end: cue.end }));
   ai.plan = planSegments(cues, duration, ai.batchSize, mediaId);
   ai.planKey = ai.plan.key;
+  if (ai.segmentsOn) {
+    ai.planIndex = Math.min(Math.max(1, ai.planIndex || 1), Math.max(1, ai.plan.segments.length));
+    syncBatchToSegment();
+  }
 }
 
 /**
@@ -450,10 +466,14 @@ export function stepAiSegment(direction: 1 | -1) {
 
 /** 确认胶囊上那句「这次要处理什么范围」：说人话，不暴露条号坐标。 */
 export function aiBatchGateLabel(): string {
+  if (ai.kind === 'translate' && gapFill.scopeMode === 'gap') {
+    const base = aiScopeLabel() || '全片';
+    return `${base} · 仅待译与过期`;
+  }
   const span = aiBatchSpan();
   if (!span.count) return '当前范围里没有字幕';
   const base = aiScopeLabel() || '全片';
-  if (!ai.batchManual) return base;
+  if (!aiBatchActive()) return base;
   return `${base}，第 ${span.from}–${span.to} 条`;
 }
 
@@ -512,6 +532,7 @@ export function stepAiBatch(direction: 1 | -1) {
 /** 「每批 N 条」预设：以当前批次起点重切一批。 */
 export function setAiBatchSize(size: number) {
   ai.batchSize = Math.max(1, Math.min(5000, Math.floor(size) || DEFAULT_BATCH_SIZE));
+  if (ai.segmentsOn) return;
   const span = aiScopeSpan();
   if (span.count <= 0) return;
   const current = aiBatchSpan();
@@ -576,7 +597,7 @@ export function planAiSegments() {
 /** 当前内容段（手动批次 / 长片分段的当前段 / 整段处理范围）：`from`/`to` 为全片序号。 */
 function aiContentSpan(): { from: number; to: number } {
   const batch = aiBatchSpan();
-  if (ai.batchManual) return { from: batch.from, to: batch.to };
+  if (aiBatchActive()) return { from: batch.from, to: batch.to };
   if (ai.kind === 'polish' && ai.mode === 'dual' && ai.longMode && ai.segments.length) {
     const segment = ai.segments[Math.min(ai.segmentIndex, ai.segments.length - 1)];
     return { from: segment.from, to: segment.to };
@@ -837,6 +858,7 @@ async function applyPolishWith(accept: number[] | null, label: string) {
     });
     applyCueSnapshot(res);
     if (res.changed) {
+      if (ai.segmentsOn && ai.planIndex > 0) ai.filled[`plan:${ai.planIndex}`] = true;
       scheduleDraftSave();
       toast(`${label}：${res.changed} 处修改（⌘Z 可整批撤回）`);
     } else {
@@ -885,6 +907,19 @@ export async function copyAiPrompt() {
     toast(ai.kind === 'translate' ? '当前没有可翻译的字幕' : '当前没有可润色的字幕', 'warn');
     return false;
   }
+  if (ai.kind === 'translate' && gapFill.scopeMode === 'gap') {
+    const ok = await copyGapPrompt({
+      lang: ai.lang,
+      templateId: promptSelectedId('translate'),
+      openAdvanced: false,
+      includeStale: true,
+    });
+    if (ok) {
+      ai.pasteOpen = true;
+      ai.pasteText = '';
+    }
+    return ok;
+  }
   if (ai.kind === 'polish' && ai.mode === 'dual' && !dual.exists) {
     toast('还没有第二版字幕：先在转写页用另一个引擎转一次', 'warn');
     return false;
@@ -892,11 +927,11 @@ export async function copyAiPrompt() {
   planAiSegments();
   const templateId = ai.kind === 'translate' ? promptSelectedId('translate') : '';
   const span = aiRangeSpan();
-  const scoped = ai.batchManual || aiScoped();
+  const scoped = aiBatchActive() || aiScoped();
   if (scoped && !span.count) {
     toast(
-      ai.batchManual
-        ? '这个批次里没有字幕：调整起始 / 结束条号'
+      aiBatchActive()
+        ? '这个批次里没有字幕：调整起始 / 结束条号或分段'
         : '这个处理范围里没有字幕：换一个章节或时间点',
       'warn',
     );
@@ -904,9 +939,9 @@ export async function copyAiPrompt() {
   }
   const content = aiContentSpan();
   const segmented =
-    !ai.batchManual &&
+    !aiBatchActive() &&
     ai.kind === 'polish' && ai.mode === 'dual' && ai.longMode && ai.segments.length > 0;
-  const where = ai.batchManual
+  const where = aiBatchActive()
     ? ` · 本批第 ${content.from}–${content.to} 条`
     : segmented
       ? ` · 第 ${content.from}–${content.to} 段`
@@ -983,21 +1018,34 @@ export async function parseAiPastedSrt() {
     toast('先把模型返回的 SRT 粘进来', 'warn');
     return;
   }
+  if (ai.kind === 'translate' && gapFill.scopeMode === 'gap') {
+    ai.parsing = true;
+    try {
+      const ok = await parseGapReplyText(text, ai.lang);
+      if (ok) {
+        ai.pasteOpen = false;
+        ai.pasteText = '';
+      }
+    } finally {
+      ai.parsing = false;
+    }
+    return;
+  }
   ai.parsing = true;
   try {
     const span = aiRangeSpan();
-    const scoped = ai.batchManual || aiScoped();
+    const scoped = aiBatchActive() || aiScoped();
     if (scoped && !span.count) {
       toast(
-        ai.batchManual
-          ? '这个批次里没有字幕：调整起始 / 结束条号'
+        aiBatchActive()
+          ? '这个批次里没有字幕：调整起始 / 结束条号或分段'
           : '这个处理范围里没有字幕：换一个章节或时间点',
         'warn',
       );
       return;
     }
     const segmented =
-      !ai.batchManual &&
+      !aiBatchActive() &&
       ai.kind === 'polish' && ai.mode === 'dual' && ai.longMode && ai.segments.length > 0;
     const segment = segmented
       ? ai.segments[Math.min(ai.segmentIndex, ai.segments.length - 1)]
@@ -1072,9 +1120,10 @@ export async function parseAiPastedSrt() {
       const position = ai.segments.findIndex((item) => segmentKey(item) === segmentKey(segment)) + 1;
       toast(`第 ${position} 段（第 ${segment.from}–${segment.to} 条）已回填`);
     } else {
+      if (ai.segmentsOn && ai.planIndex > 0) ai.filled[`plan:${ai.planIndex}`] = true;
       ai.pasteOpen = false;
       ai.pasteText = '';
-      const where = ai.batchManual ? `第 ${span.from}–${span.to} 条这批` : '';
+      const where = aiBatchActive() ? `第 ${span.from}–${span.to} 条这批` : '';
       if (ai.kind === 'translate') {
         const counts = res.alignment?.counts;
         const pasted = res.alignment?.pasted ?? 0;
@@ -1141,6 +1190,7 @@ export async function applyAiTranslation() {
     });
     await loadTranslations();
     await loadCueHistory();
+    if (ai.segmentsOn && ai.planIndex > 0) ai.filled[`plan:${ai.planIndex}`] = true;
     setTrackLang(lang);
     setTrackMode('both');
     scheduleDraftSave();
@@ -1207,6 +1257,21 @@ function onAiJobEvent(ev: any) {
     ai.progress = 100;
     aiStream?.();
     aiStream = null;
+    const res = ev.job?.result;
+    if (res?.gap && Array.isArray(res.items)) {
+      gapFill.lang = String(res.dst_lang || ai.lang);
+      gapFill.indices = Array.isArray(res.indices) ? res.indices.map(Number) : [];
+      gapFill.items = res.items.map((item: { i: number; before: string; after: string }) => ({
+        i: Number(item.i),
+        before: String(item.before ?? ''),
+        after: String(item.after ?? ''),
+        accepted: true,
+      }));
+      gapFill.warnings = Array.isArray(res.warnings) ? res.warnings : [];
+      gapFill.error = '';
+      toast(`已生成 ${gapFill.items.length} 条补译建议：确认后点「应用到核对台」`);
+      return;
+    }
     void loadAiProposal(true);
   } else if (ev?.type === 'error') {
     ai.generating = false;
@@ -1266,12 +1331,19 @@ async function startAiGeneration(kind: 'polish' | 'translate') {
     return;
   }
 
+  const isGapMode = kind === 'translate' && gapFill.scopeMode === 'gap';
+  const gapTargets = isGapMode ? gapListNow(ai.lang, true) : [];
+  if (isGapMode && !gapTargets.length) {
+    toast('当前范围里没有待译或原文已改的条目', 'warn');
+    return;
+  }
+
   const span = aiRangeSpan();
-  const scoped = ai.batchManual || aiScoped();
+  const scoped = !isGapMode && (aiBatchActive() || aiScoped());
   if (scoped && !span.count) {
     toast(
-      ai.batchManual
-        ? '这个批次里没有字幕：调整起始 / 结束条号'
+      aiBatchActive()
+        ? '这个批次里没有字幕：调整起始 / 结束条号或分段'
         : '这个处理范围里没有字幕：换一个章节或时间点',
       'warn',
     );
@@ -1279,7 +1351,7 @@ async function startAiGeneration(kind: 'polish' | 'translate') {
   }
   // 付费 API 必须**先确认再发**：确认放在建连接之前，发出去就已经计费了。
   const local = isLoopbackBase(cfg.base_url);
-  const count = scoped ? span.count : app.cues.length;
+  const count = isGapMode ? gapTargets.length : (scoped ? span.count : app.cues.length);
   const chunkSize = Math.max(1, Number(kind === 'translate' ? cfg.translate_chunk_cues : cfg.chunk_cues) || 200);
   const approved = await confirmBeforeSpend({
     kind,
@@ -1297,7 +1369,11 @@ async function startAiGeneration(kind: 'polish' | 'translate') {
   ai.generating = true;
   ai.cancelling = false;
   ai.progress = 0;
-  ai.stage = scoped ? `正在提交（第 ${span.from}–${span.to} 条）…` : '正在提交…';
+  ai.stage = isGapMode
+    ? `正在补译（${gapTargets.length} 条）…`
+    : scoped
+      ? `正在提交（第 ${span.from}–${span.to} 条）…`
+      : '正在提交…';
   try {
     const job = await api.createAiJob(
       {
@@ -1311,6 +1387,7 @@ async function startAiGeneration(kind: 'polish' | 'translate') {
         mode: kind === 'polish' ? ai.mode : 'single',
         from_index: scoped ? span.from : undefined,
         to_index: scoped ? span.to : undefined,
+        indices: isGapMode ? gapTargets : undefined,
       },
       key,
     );

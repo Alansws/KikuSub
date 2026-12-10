@@ -58,7 +58,7 @@
   /** 自定义输入框的草稿；只在「自定义」模式出现。 */
   let startText = $state('');
   let endText = $state('');
-  let editing = $state(false);
+  let focusedField = $state<null | 'start' | 'end'>(null);
 
   $effect(() => {
     // 章节随影片保存：进入任一页面都把它读进来（换片后旧列表会被服务端清掉）。
@@ -67,7 +67,7 @@
   });
 
   $effect(() => {
-    if (editing) return;
+    if (focusedField) return;
     startText = formatClock(scope.start);
     endText = scope.end > 0 ? formatClock(scope.end) : '';
   });
@@ -87,7 +87,7 @@
   function applySelect(value: string) {
     if (disabled) return;
     if (value === 'full') {
-      editing = false;
+      focusedField = null;
       setExportClip(FULL_CLIP);
       return;
     }
@@ -95,12 +95,12 @@
       const id = value.slice('chapter:'.length);
       const option = options.find((item) => item.id === id);
       if (!option) return;
-      editing = false;
+      focusedField = null;
       setExportClip(scopeForChapter(option));
       return;
     }
     // 自定义：以当前范围起手，方便微调；当前是全片就从 0 开始
-    editing = true;
+    focusedField = null;
     const base: ClipScope = scope.end > 0 ? scope : { start: 0, end: Math.min(120, duration || 120), label: '' };
     startText = formatClock(base.start);
     endText = base.end > 0 ? formatClock(base.end) : '';
@@ -113,7 +113,7 @@
     const end = rawEnd === null ? Math.max(start, duration || start) : rawEnd;
     const next = normalizeClip(customScope(start, end), duration);
     if (!(next.end - next.start > 0)) return;
-    editing = false;
+    focusedField = null;
     setExportClip(next);
   }
 
@@ -123,7 +123,7 @@
       commitCustom();
     } else if (event.key === 'Escape') {
       event.preventDefault();
-      editing = false;
+      focusedField = null;
     }
   }
 </script>
@@ -151,14 +151,18 @@
     <Icon name="chevrons-up-down" size={11} />
   </span>
 
-  {#if editing || selectValue === 'custom'}
+  {#if selectValue === 'custom'}
     <span class="clip-custom">
       <input
         class="clip-time"
         type="text"
         bind:value={startText}
+        onfocus={() => (focusedField = 'start')}
         onkeydown={onCustomKey}
-        onblur={commitCustom}
+        onblur={() => {
+          focusedField = null;
+          commitCustom();
+        }}
         title="起点（mm:ss）"
         aria-label="片段起点"
         {disabled}
@@ -168,8 +172,12 @@
         class="clip-time"
         type="text"
         bind:value={endText}
+        onfocus={() => (focusedField = 'end')}
         onkeydown={onCustomKey}
-        onblur={commitCustom}
+        onblur={() => {
+          focusedField = null;
+          commitCustom();
+        }}
         title="终点（mm:ss）；留空 = 片尾"
         aria-label="片段终点"
         {disabled}

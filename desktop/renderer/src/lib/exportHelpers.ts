@@ -29,6 +29,7 @@ export interface ExportUiState {
   performance: ExportPerformance;
   exportSrt: boolean;
   writeChapters: boolean;
+  splitByChapter: boolean;
   outDir: string;
   style: SubtitleStylePayload;
   clip: ClipScope;
@@ -211,6 +212,7 @@ export function patchExportFromServer(
   if ((VALID_PERFORMANCES as readonly string[]).includes(raw.performance)) target.performance = raw.performance;
   if (typeof raw.exportSrt === 'boolean') target.exportSrt = raw.exportSrt;
   if (typeof raw.writeChapters === 'boolean') target.writeChapters = raw.writeChapters;
+  if (typeof raw.splitByChapter === 'boolean') target.splitByChapter = raw.splitByChapter;
   if (typeof raw.outDir === 'string') target.outDir = raw.outDir;
   if (raw.style && typeof raw.style === 'object') target.style = { ...target.style, ...raw.style };
   if (raw.clip && typeof raw.clip === 'object') {
@@ -235,9 +237,16 @@ export function buildExportJobPayload(mediaId: string, state: ExportUiState): Ex
     performance: state.performance,
     export_srt: state.exportSrt,
     write_chapters: state.writeChapters,
+    split_by_chapter: state.splitByChapter,
     clip_start: state.clip.start,
     clip_end: state.clip.end,
     clip_label: state.clip.label,
+    segments: state.clip.segments?.map((segment) => ({
+      start: segment.start,
+      end: segment.end,
+      label: segment.label,
+      chapter_id: segment.chapterId,
+    })),
     out_dir: state.outDir,
     style: state.style,
   };

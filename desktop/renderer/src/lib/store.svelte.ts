@@ -961,6 +961,7 @@ export const exporter = $state({
   exportSrt: true,
   /** 有章节 / 时刻点标记时是否写进输出容器（默认开启）。 */
   writeChapters: true,
+  splitByChapter: false,
   /** 处理 / 导出范围（`end <= 0` = 全片）：润色、翻译、导出三处共用同一份。 */
   clip: { start: 0, end: 0, label: '' } as ClipScope,
   /** 烧录样式（仅 mode='burn' 生效）。 */
@@ -1570,6 +1571,7 @@ export function currentExportUiState(): ExportUiState {
     performance: exporter.performance,
     exportSrt: exporter.exportSrt,
     writeChapters: exporter.writeChapters,
+    splitByChapter: exporter.splitByChapter,
     outDir: exporter.outDir,
     style: { ...exporter.style },
     clip: { ...exporter.clip },
@@ -1702,6 +1704,16 @@ export function setExportChapters(enabled: boolean) {
     (from, to) => `写入章节标记 ${from.writeChapters ? '开' : '关'} → ${to.writeChapters ? '开' : '关'}`,
     () => {
       exporter.writeChapters = enabled;
+    },
+  );
+}
+
+export function setExportSplitByChapter(enabled: boolean) {
+  editExportUi(
+    'splitByChapter',
+    (from, to) => `按章拆分 ${from.splitByChapter ? '开' : '关'} → ${to.splitByChapter ? '开' : '关'}`,
+    () => {
+      exporter.splitByChapter = enabled;
     },
   );
 }

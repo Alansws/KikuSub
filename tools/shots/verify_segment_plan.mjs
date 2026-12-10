@@ -70,8 +70,8 @@ const EVAL = String.raw`
     }
 
     // 进润色页
-    sidebar('锁轴润色')?.click();
-    if (!(await waitFor(() => document.querySelector('.aiw-span-head, .wdl-rail, .aiw-root')))) {
+    sidebar('AI 润色')?.click();
+    if (!(await waitFor(() => document.querySelector('.polish')))) {
       return JSON.stringify({ error: '润色页没打开' });
     }
     await sleep(400);
@@ -79,7 +79,7 @@ const EVAL = String.raw`
     const api = api0;
 
     // 分段控件在参数浮层里：先点开「批次与参数」触发器
-    const trigger = document.querySelector('.wdl-params-btn');
+    const trigger = document.querySelector('.polish .wdl-params-btn');
     if (!trigger) return JSON.stringify({ error: '找不到参数浮层触发器' });
     if (trigger.getAttribute('aria-expanded') !== 'true') {
       trigger.click();

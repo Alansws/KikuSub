@@ -47,8 +47,51 @@ const EVAL = String.raw`
     (el.getAttribute('aria-label') || '').startsWith('AI 润色')).length;
   const promptsNav = [...document.querySelectorAll('.sb-item')].some((el) =>
     (el.getAttribute('aria-label') || '').startsWith('提示词库'));
-  const polishMounted = Boolean(document.querySelector('.polish'));
-  const reshapeMounted = Boolean(document.querySelector('.reshape'));
+  const polishEl = document.querySelector('.polish');
+  const reshapeEl = document.querySelector('.reshape');
+  const polishMounted = Boolean(polishEl);
+  const reshapeMounted = Boolean(reshapeEl);
+  const isShown = (el) => Boolean(el && el.offsetParent !== null && getComputedStyle(el.closest('.mode-body') || el).display !== 'none');
+  const r1DefaultPolishVisible = isShown(polishEl);
+  const r1DefaultReshapeHidden = !isShown(reshapeEl);
+
+  const reshapeTab = [...document.querySelectorAll('.ai-polish-page .mode-row .ui-seg-item')].find((el) =>
+    text(el).includes('重排断句'));
+  reshapeTab?.click();
+  await sleep(250);
+  const r1SwitchedReshapeVisible = isShown(reshapeEl);
+  const r1SwitchedPolishHidden = !isShown(polishEl);
+
+  const polishTab = [...document.querySelectorAll('.ai-polish-page .mode-row .ui-seg-item')].find((el) =>
+    text(el).includes('仅改文字'));
+  polishTab?.click();
+  await sleep(200);
+
+  // R-2: 从参数浮层「管理模板…」打开提示词库
+  document.querySelector('.polish .wdl-params-btn')?.click();
+  const popManageBtn = await until(() =>
+    [...document.querySelectorAll('.ui-pop button')].find((el) => text(el).includes('管理模板')));
+  popManageBtn?.click();
+  const promptsFromPop = Boolean(await until(() =>
+    text(document.querySelector('.split-root .master-title')).includes('提示词库') ? true : null));
+
+  // R-2: 从设置页 → Agent 与 AI →「管理提示词模板…」打开提示词库
+  nav('AI 润色')?.click();
+  await until(() => isShown(document.querySelector('.polish')));
+  nav('设置')?.click();
+  const aiTabBtn = await until(() =>
+    [...document.querySelectorAll('.pref-window .set-nav button')].find((el) => text(el).includes('Agent')));
+  aiTabBtn?.click();
+  const settingsManageBtn = await until(() =>
+    [...document.querySelectorAll('.pref-window button')].find((el) => text(el).includes('管理提示词模板')));
+  settingsManageBtn?.click();
+  const promptsFromSettings = Boolean(await until(() =>
+    !document.querySelector('.pref-window') &&
+    text(document.querySelector('.split-root .master-title')).includes('提示词库')
+      ? true : null));
+
+  nav('AI 润色')?.click();
+  await until(() => isShown(document.querySelector('.polish')));
   const reviewHiddenBeforeLeaving = Boolean(document.querySelector('.view-hidden .review'));
 
   nav('核对台')?.click();
@@ -78,6 +121,9 @@ const EVAL = String.raw`
 
   return JSON.stringify({
     modes, aiNavCount, promptsNav, polishMounted, reshapeMounted,
+    r1DefaultPolishVisible, r1DefaultReshapeHidden,
+    r1SwitchedReshapeVisible, r1SwitchedPolishHidden,
+    promptsFromPop, promptsFromSettings,
     sameVideo, probe, hiddenReview, reviewHiddenBeforeLeaving,
     cardVisible: Boolean(card), cardText, buttons,
     sheetVisible, sheetText, confirmResult: result, nonBlocking,
@@ -140,6 +186,9 @@ const checks = [
   [data.aiNavCount === 1, 'AI 润色导航不是单入口'],
   [data.promptsNav === false, '提示词库仍占常驻导航'],
   [data.polishMounted && data.reshapeMounted, '双模式没有同时保活'],
+  [data.r1DefaultPolishVisible && data.r1DefaultReshapeHidden, 'R-1 回归：默认锁轴模式可见性不对'],
+  [data.r1SwitchedReshapeVisible && data.r1SwitchedPolishHidden, 'R-1 回归：切到重排模式可见性不对'],
+  [data.promptsFromPop && data.promptsFromSettings, 'R-2 回归：提示词库入口未打通'],
   [data.sameVideo && data.probe === 'same-node' && data.reviewHiddenBeforeLeaving, '核对台切页后被销毁/重建'],
   [data.cardVisible && /上次工程离线/.test(data.cardText) && /重新定位文件/.test(data.cardText), '离线接力卡未接线'],
   [data.buttons.includes('稍后再说'), '离线卡缺少稍后入口'],

@@ -6,7 +6,7 @@
    * - 底部集成专业剪辑走带：播放/暂停、逐帧步进、设入点 [I]、设出点 [O]、跳入/出点、仅播选区
    */
   import Icon from '../Icon.svelte';
-  import { MacButton, SegmentedControl, type SegmentOption } from '../ui';
+  import { MacButton } from '../ui';
   import type { ExportAspect, ExportFitMode, SubtitleStylePayload } from '../../lib/api';
   import { targetAspectRatio } from '../../lib/exportHelpers';
   import { tcShort } from '../../lib/time';
@@ -128,11 +128,7 @@
   const isPortrait = $derived(frameRatio < 0.92);
   const hasRange = $derived(clipEnd > 0 && clipEnd > clipStart + 0.05);
 
-  const viewOptions = $derived<SegmentOption[]>([
-    { value: 'video', label: '互动画面' },
-    { value: 'render', label: '字幕精渲', disabled: !showBurnStyle },
-    { value: 'zoom', label: '字体特写', disabled: !showBurnStyle },
-  ]);
+  let captionsVisible = $state(true);
 
   const videoObjectFit = $derived(
     !aspectChanged || fitMode === 'cover' ? 'cover' : 'contain',
@@ -142,7 +138,7 @@
     const pos = style.position === 'top' ? `top:${style.margin}%;bottom:auto;` : `bottom:${style.margin}%;top:auto;`;
     const shadow = style.shadow ? '0 2px 6px rgba(0,0,0,0.85)' : 'none';
     const outlinePx = Math.max(0, Math.round(style.outline * 1.4 * 10) / 10);
-    return `${pos}color:${style.fill};text-shadow:${shadow};-webkit-text-stroke:${outlinePx > 0 ? `${outlinePx}px ${style.outline_color}` : '0'};`;
+    return `${pos}color:${style.fill};font-weight:${style.weight === 'regular' ? 400 : style.weight === 'medium' ? 500 : 700};--caption-scale:${style.size};--caption-secondary-fill:${style.secondary_fill || '#E6E6E6'};--caption-secondary-scale:${style.secondary_scale || 0.78};font-family:${style.font},var(--font-cue);text-shadow:${shadow};-webkit-text-stroke:${outlinePx > 0 ? `${outlinePx}px ${style.outline_color}` : '0'};`;
   });
 
   function handleTimeUpdate() {
@@ -169,13 +165,12 @@
     {#if headExtra}
       <div class="monitor-head-extra">{@render headExtra()}</div>
     {/if}
-    <span class="monitor-title">成片监看</span>
     <!--
       P4-3：规格**只留在底部规格卡一处**（G1 的 planSpec）。这里原来还有一行
       `640×360 · 740 KB · 7s`，和底部规格卡说的是同一件事。
     -->
     <div class="monitor-tools">
-      {#if hasMedia && isPortrait && mode !== 'zoom'}
+      {#if hasMedia && isPortrait}
         <button
           type="button"
           class="guide-btn"
@@ -186,36 +181,23 @@
           <Icon name="grid" size={11} />安全区
         </button>
       {/if}
-      <SegmentedControl
-        size="sm"
-        value={mode}
-        options={viewOptions}
-        ariaLabel="监看视图"
-        onchange={(v) => onmodechange?.(v as MonitorMode)}
-      />
+      {#if hasMedia}
+        <button type="button" class="guide-btn" aria-pressed={captionsVisible} onclick={() => (captionsVisible = !captionsVisible)}>
+          <Icon name={captionsVisible ? 'eye' : 'eye-off'} size={12} />字幕
+        </button>
+      {/if}
       {#if headRight}
         {@render headRight()}
       {/if}
     </div>
   </div>
 
-  <div class="viewport-stage" class:zoomed={mode === 'zoom'}>
+  <div class="viewport-stage">
     {#if !hasMedia}
       <div class="preview-empty-box">
         <Icon name="film" size={24} />
         <div class="preview-empty">先导入视频并完成转写，即可监看画面、打入/出点并导出成片。</div>
         <MacButton variant="primary" size="sm" onclick={() => onimport?.()}>去导入</MacButton>
-      </div>
-    {:else if mode === 'zoom' && showBurnStyle}
-      <div class="zoom-wrap" class:busy={stylePreviewBusy}>
-        {#if stylePreviewUrl}
-          <img src={stylePreviewUrl} alt="烧录字幕字体特写" />
-        {:else}
-          <div class="preview-empty">正在渲染字体特写…</div>
-        {/if}
-        {#if stylePreviewBusy}
-          <span class="preview-badge">渲染中…</span>
-        {/if}
       </div>
     {:else}
       <!-- 成片比例画框：竖屏挺拔居中、横屏舒展铺满，永不被强拉变形 -->
@@ -223,10 +205,8 @@
         class="canvas-box"
         class:portrait={isPortrait}
         class:blur-bg={aspectChanged && fitMode === 'blur'}
-        class:busy={mode === 'render' && stylePreviewBusy}
         style={`aspect-ratio:${frameRatio.toFixed(4)};`}
       >
-        {#if mode === 'video'}
           {#if videoSrc && !videoFailed}
             <video
               bind:this={videoEl}
@@ -243,24 +223,17 @@
             >
               <track kind="captions" />
             </video>
-          {:else if stylePreviewUrl}
-            <img src={stylePreviewUrl} alt="成片画面预览" />
           {:else}
-            <div class="preview-empty">当前编码浏览器无法直播；请切「字幕精渲」或到核对台压制代理。</div>
+            <div class="preview-empty">当前监看视频无法播放；可到核对台压制代理。</div>
           {/if}
 
-          {#if liveCaptionLines.length && showBurnStyle}
+          {#if captionsVisible && liveCaptionLines.length}
             <div class="live-caption" class:portrait={isPortrait} style={captionStyleVars}>
               {#each liveCaptionLines as line, idx (idx)}
                 <span class:secondary={liveCaptionLines.length > 1 && idx === 0}>{line}</span>
               {/each}
             </div>
           {/if}
-        {:else if stylePreviewUrl}
-          <img src={stylePreviewUrl} alt="烧录字幕精渲预览" />
-        {:else}
-          <div class="preview-empty">正在渲染当前帧预览…</div>
-        {/if}
 
         {#if safeGuide && isPortrait}
           <div class="safe-overlay" aria-hidden="true">
@@ -270,9 +243,6 @@
           </div>
         {/if}
 
-        {#if mode === 'render' && stylePreviewBusy}
-          <span class="preview-badge">精渲中…</span>
-        {/if}
       </div>
     {/if}
   </div>
@@ -372,20 +342,6 @@
       </div>
     </div>
 
-    {#if mode !== 'video' && showBurnStyle}
-      <div class="monitor-foot">
-        <input
-          class="preview-text"
-          type="text"
-          maxlength="120"
-          placeholder="自定义预览文字（留空取当前播放位置 / 第一条字幕）"
-          value={previewText}
-          oninput={(e) => onpreviewtext?.(e.currentTarget.value)}
-          {disabled}
-        />
-        <span class="preview-meta">{previewMeta}</span>
-      </div>
-    {/if}
   {/if}
 </div>
 
@@ -567,12 +523,14 @@
     line-height: 1.28;
     pointer-events: none;
     paint-order: stroke fill;
+    transform: scale(var(--caption-scale, 1));
   }
   .live-caption.portrait {
     font-size: clamp(11px, 1.5vw, 15px);
   }
   .live-caption span.secondary {
-    font-size: 0.78em;
+    font-size: calc(1em * var(--caption-secondary-scale, 0.78));
+    color: var(--caption-secondary-fill, #e6e6e6);
     opacity: 0.92;
   }
 

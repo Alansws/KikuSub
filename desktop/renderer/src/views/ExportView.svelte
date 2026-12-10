@@ -7,8 +7,8 @@
    */
   import { onDestroy, onMount } from 'svelte';
   import Icon from '../components/Icon.svelte';
-  import ClipScopePicker from '../components/ClipScopePicker.svelte';
-  import ExportMonitor, { type MonitorMode } from '../components/export/ExportMonitor.svelte';
+  import ExportMonitor from '../components/export/ExportMonitor.svelte';
+  import ExportScopePopover from '../components/export/ExportScopePopover.svelte';
   import ExportTrimTimeline from '../components/export/ExportTrimTimeline.svelte';
   import {
     InfoTooltip,
@@ -55,7 +55,6 @@
     resetExportPanel,
     resetExportStyle,
     scheduleExportPlan,
-    scheduleStylePreview,
     setExportAspect,
     setExportChapters,
     setExportClip,
@@ -70,9 +69,6 @@
     setExportResolution,
     setExportSrt,
     setExportTrack,
-    setPreviewAt,
-    setPreviewText,
-    setPreviewZoom,
     setView,
     startExport,
     toast,
@@ -86,7 +82,6 @@
   type InspectorTab = 'video' | 'style' | 'subtitle';
 
   let inspectorTab = $state<InspectorTab>('video');
-  let monitorMode = $state<MonitorMode>('video');
   let safeGuide = $state(false);
   let subFormat = $state<'SRT' | 'ASS' | 'VTT' | 'TXT'>('SRT');
   let subTrack = $state<'source' | 'target' | 'both'>('source');
@@ -276,10 +271,6 @@
     if (videoNode) {
       videoNode.currentTime = clamped;
     }
-    if (monitorMode !== 'video') {
-      setPreviewAt(clamped);
-      scheduleStylePreview(160);
-    }
   }
 
   function scrubTo(t: number) {
@@ -296,10 +287,6 @@
 
   function togglePlay() {
     if (!videoNode) return;
-    if (monitorMode !== 'video') {
-      monitorMode = 'video';
-      setPreviewZoom(false);
-    }
     if (videoNode.paused) {
       if (loopSelection && scoped && (videoNode.currentTime < exporter.clip.start || videoNode.currentTime >= exporter.clip.end - 0.03)) {
         videoNode.currentTime = exporter.clip.start;
@@ -373,28 +360,15 @@
     }
   }
 
-  function handleMonitorMode(next: MonitorMode) {
-    if (next !== 'video' && videoNode && !videoNode.paused) {
-      videoNode.pause();
-    }
-    monitorMode = next;
-    setPreviewAt(playTime > 0 ? playTime : null);
-    setPreviewZoom(next === 'zoom');
-    if (next !== 'video') scheduleStylePreview(0);
-  }
-
   function handleTabChange(next: string) {
     inspectorTab = next as InspectorTab;
-    if (inspectorTab === 'style' && showStyleEditor && monitorMode === 'video') {
-      handleMonitorMode('render');
-    }
   }
 
   onMount(() => {
     mounted = true;
     window.addEventListener('keydown', onKeydown);
     void loadExportOptions();
-    void loadExportStyles().then(() => scheduleStylePreview(80));
+    void loadExportStyles();
     void loadTranslations();
     if (!exporter.outDir) exporter.outDir = pickVideoExportDir(app.config);
     if (!exporter.plan) void refreshExportPlan();
@@ -453,9 +427,6 @@
     void exporter.plan?.height;
     void exporter.stylesLoaded;
     void subFormat;
-    if (mounted && app.connected && showStyleEditor && exporter.stylesLoaded) {
-      scheduleStylePreview(160);
-    }
   });
 
   const burnMode = $derived(exporter.mode === 'burn');
@@ -682,11 +653,6 @@
   );
   const modeInfoText = $derived(modesList.map((m) => `${m.label}：${m.hint}`).join('；'));
   const showFitRow = $derived(Boolean(plan?.aspect_changed || exporter.aspect !== 'source'));
-  const previewMetaText = $derived(
-    `${styleFonts.find((font) => font.key === exporter.style.font)?.label ?? '—'} · ${
-      styleWeights.find((weight) => weight.key === exporter.style.weight)?.label ?? ''
-    }`,
-  );
 </script>
 
 <div class="export-view">
@@ -718,13 +684,8 @@
       aspect={exporter.aspect}
       fitMode={exporter.fitMode}
       aspectChanged={Boolean(plan?.aspect_changed)}
-      mode={monitorMode}
       showBurnStyle={showStyleEditor}
       style={exporter.style}
-      stylePreviewUrl={exporter.stylePreviewUrl}
-      stylePreviewBusy={exporter.stylePreviewBusy}
-      previewText={exporter.previewText}
-      previewMeta={previewMetaText}
       {liveCaptionLines}
       {safeGuide}
       {playing}
@@ -736,9 +697,7 @@
       {loopSelection}
       disabled={exporter.running}
       onvideo={(node) => (videoNode = node)}
-      onmodechange={handleMonitorMode}
       onsafeguidechange={(on) => (safeGuide = on)}
-      onpreviewtext={setPreviewText}
       ontoggleplay={togglePlay}
       onstepframe={stepFrame}
       onmarkin={markIn}
@@ -752,17 +711,7 @@
       onplaystate={(p) => (playing = p)}
     >
       {#snippet headExtra()}
-        <!--
-          P4-8：命中条数改用 `ClipScopePicker` **自带的**计数（`showCounts`），
-          删掉页面手写的那份 `.cue-count` —— 同一个数算两遍、且格式不一致。
-        -->
-        <ClipScopePicker
-          compact
-          label="导出范围"
-          showCounts
-          onDark
-          disabled={exporter.running}
-        />
+        <ExportScopePopover />
       {/snippet}
       {#snippet headRight()}
         <MacButton variant="ghost" size="sm" onclick={() => setView('review')}>

@@ -13,7 +13,7 @@
 import { api } from './api';
 import { ai, loadAiProposal } from './aiWorkspace.svelte';
 import { loadStructure, structure } from './structure.svelte';
-import { reshape, setReshapeBatch } from './reshape.svelte';
+import { reshape, setMode, setReshapeBatch } from './reshape.svelte';
 import { app, toast } from './store.svelte';
 
 export const externalProposals = $state({
@@ -80,11 +80,12 @@ async function watchRevision(items: { kind: string; lang: string; mtime: number 
         );
       }
     } else if (item.kind === 'structure') {
-      if (structure.open) {
-        await loadStructure(true);
-        messages.push('结构建议已刷新');
+      await loadStructure(true);
+      if (structure.ops.length > 0) {
+        setMode('ops');
+        messages.push('外部 Agent 提交了结构建议，已切到结构提案视图');
       } else {
-        messages.push('外部 Agent 提交了结构建议，到「润色 / 断句重排」页查看');
+        messages.push('外部 Agent 提交了结构建议，到「AI 润色 → 重排断句」查看');
       }
     } else if (item.kind === 'reshape') {
       try {

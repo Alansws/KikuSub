@@ -19,6 +19,14 @@ export interface ClipScope {
   label: string;
   /** 可选：关联的章节 ID（重命名 / 重排 / 改时后精确联动）。 */
   chapterId?: string;
+  segments?: ClipSegment[];
+}
+
+export interface ClipSegment {
+  start: number;
+  end: number;
+  label: string;
+  chapterId?: string;
 }
 
 export interface ChapterScopeOption {
@@ -53,7 +61,19 @@ export function normalizeClip(scope: ClipScope, duration = 0): ClipScope {
   const total = Math.max(0, duration);
   const start = Math.max(0, Math.min(scope.start, total || scope.start));
   const end = Math.max(start, Math.min(scope.end, total || scope.end));
-  return scope.chapterId ? { start, end, label: scope.label, chapterId: scope.chapterId } : { start, end, label: scope.label };
+  const segments = scope.segments?.map((part) => ({
+    start: Math.max(0, Math.min(part.start, total || part.start)),
+    end: Math.max(0, Math.min(part.end, total || part.end)),
+    label: part.label,
+    ...(part.chapterId ? { chapterId: part.chapterId } : {}),
+  }));
+  return {
+    start,
+    end,
+    label: scope.label,
+    ...(scope.chapterId ? { chapterId: scope.chapterId } : {}),
+    ...(segments?.length ? { segments } : {}),
+  };
 }
 
 /** `mm:ss` / `HH:MM:SS`（超过 1 小时补两位小时，与全局时间码规范一致）。 */
@@ -77,6 +97,7 @@ export function formatRange(scope: ClipScope): string {
 /** 界面上的一句话（含章节标题）。 */
 export function clipCaption(scope: ClipScope): string {
   if (isFullClip(scope)) return '全片';
+  if (scope.segments?.length) return `已选 ${scope.segments.length} 段 · ${scope.label || formatRange(scope)}`;
   const title = scope.label ? `${scope.label} · ` : '';
   return `${title}${formatRange(scope)}`;
 }
@@ -126,12 +147,20 @@ export function clipSpan(cues: Cue[], scope: ClipScope): { from: number; to: num
   let first = 0;
   let last = 0;
   let count = 0;
+  const ranges = scope.segments?.length ? scope.segments : [scope];
+  const pickedIndices = new Set<number>();
   for (let index = 0; index < cues.length; index += 1) {
     const cue = cues[index];
-    const overlap = Math.min(cue.end, scope.end) - Math.max(cue.start, scope.start);
-    if (overlap <= 0) continue;
-    const inside = cue.start >= scope.start && cue.end <= scope.end;
-    if (!inside && overlap < MIN_EDGE_OVERLAP_S) continue;
+    const hit = ranges.some((range) => {
+      const overlap = Math.min(cue.end, range.end) - Math.max(cue.start, range.start);
+      if (overlap <= 0) return false;
+      const inside = cue.start >= range.start && cue.end <= range.end;
+      return inside || overlap >= MIN_EDGE_OVERLAP_S;
+    });
+    if (!hit) continue;
+    pickedIndices.add(index);
+  }
+  for (const index of pickedIndices) {
     if (!count) first = index + 1;
     last = index + 1;
     count += 1;

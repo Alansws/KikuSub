@@ -27,10 +27,10 @@
     />
     <span class="mode-hint">先改文字；断句不对时，再切到重排。</span>
   </div>
-  <div class="mode-body" class:mode-hidden={view !== 'reshape'}>
+  <div class="mode-body" class:mode-hidden={view !== 'polish'}>
     <PolishView />
   </div>
-  <div class="mode-body" class:mode-hidden={view !== 'polish'}>
+  <div class="mode-body" class:mode-hidden={view !== 'reshape'}>
     <ReshapeView />
   </div>
 </div>

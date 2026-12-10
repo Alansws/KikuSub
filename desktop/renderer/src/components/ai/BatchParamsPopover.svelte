@@ -83,7 +83,7 @@
     showStrictCount = false,
     strictCount = $bindable(false),
     footerLink = undefined,
-    manageTemplates = false,
+    manageTemplates = true,
   }: {
     open?: boolean;
     summary: string;

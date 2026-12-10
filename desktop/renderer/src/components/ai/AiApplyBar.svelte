@@ -10,9 +10,14 @@
     requireAccepted = true,
     invalid = false,
     changedOnly = true,
-    onChangedOnly,
-    onAll,
+    showChangedOnly = true,
+    showSelectAll = true,
+    applyDisabled = false,
+    applyTitle = '',
+    onChangedOnly = () => {},
+    onAll = () => {},
     onApply,
+    summary,
     extra,
   }: {
     applyLabel: string;
@@ -22,15 +27,22 @@
     requireAccepted?: boolean;
     invalid?: boolean;
     changedOnly?: boolean;
-    onChangedOnly: (value: boolean) => void;
-    onAll: (value: boolean) => void;
+    showChangedOnly?: boolean;
+    showSelectAll?: boolean;
+    applyDisabled?: boolean;
+    applyTitle?: string;
+    onChangedOnly?: (value: boolean) => void;
+    onAll?: (value: boolean) => void;
     onApply: () => void;
+    summary?: Snippet;
     extra?: Snippet;
   } = $props();
 </script>
 
 <div class="aiw-applybar">
-  {#if invalid}
+  {#if summary}
+    {@render summary()}
+  {:else if invalid}
     <span class="aiw-applybar-note danger">已失效 · 请先重新生成</span>
   {:else}
     <span class="aiw-hint">
@@ -40,25 +52,30 @@
     </span>
   {/if}
   <div class="aiw-spacer"></div>
-  <label class="aiw-check">
-    <input
-      type="checkbox"
-      checked={changedOnly}
-      onchange={(event) => onChangedOnly(event.currentTarget.checked)}
-    />
-    只看改动
-  </label>
-  <MacButton variant="ghost" size="sm" onclick={() => onAll(true)}>全选</MacButton>
-  <MacButton variant="ghost" size="sm" onclick={() => onAll(false)}>全不选</MacButton>
+  {#if showChangedOnly}
+    <label class="aiw-check">
+      <input
+        type="checkbox"
+        checked={changedOnly}
+        onchange={(event) => onChangedOnly(event.currentTarget.checked)}
+      />
+      只看改动
+    </label>
+  {/if}
+  {#if showSelectAll}
+    <MacButton variant="ghost" size="sm" onclick={() => onAll(true)}>全选</MacButton>
+    <MacButton variant="ghost" size="sm" onclick={() => onAll(false)}>全不选</MacButton>
+  {/if}
   {@render extra?.()}
   <MacButton
     variant="primary"
     size="md"
     onclick={onApply}
-    disabled={invalid || busy || (requireAccepted && accepted === 0)}
-    title={invalid
-      ? '源文本已变化：重新生成或重新粘贴后才能应用'
-      : '只应用「已采纳且确有差异」的条目；⌘Z 一次全退'}
+    disabled={invalid || busy || applyDisabled || (requireAccepted && accepted === 0)}
+    title={applyTitle ||
+      (invalid
+        ? '源文本已变化：重新生成或重新粘贴后才能应用'
+        : '只应用「已采纳且确有差异」的条目；⌘Z 一次全退')}
   >
     {busy ? '应用中…' : applyLabel}
   </MacButton>

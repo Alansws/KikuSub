@@ -10,6 +10,9 @@
   import { advancedAiMeta } from '../../lib/settings/aiFold';
   import { skillState, skillStatusOk } from '../../lib/settings/skill.svelte';
   import { cliState, cliStatusOk } from '../../lib/settings/cli.svelte';
+  import { InsetGroup, InsetRow, MacButton } from '../../components/ui';
+  import { setView } from '../../lib/store.svelte';
+  import { closeSettings } from '../../lib/settings/nav.svelte';
 
   const agentMeta = $derived.by(() => {
     const cliOk = cliStatusOk(cliState.info);
@@ -50,6 +53,30 @@
     meta={directMeta}
   >
     <AiPanel />
+  </SettingsSection>
+
+  <SettingsSection
+    title="提示词库"
+    caption="管理单源/双源润色、断句重排与翻译使用的提示词模板。"
+  >
+    <InsetGroup>
+      <InsetRow
+        label="提示词模板"
+        labelClass="set-row-title"
+        info="自定义润色、断句重排与翻译提示词，支持恢复内置默认。"
+      >
+        <MacButton
+          variant="secondary"
+          size="sm"
+          onclick={() => {
+            closeSettings();
+            setView('prompts');
+          }}
+        >
+          管理提示词模板
+        </MacButton>
+      </InsetRow>
+    </InsetGroup>
   </SettingsSection>
 </div>
 

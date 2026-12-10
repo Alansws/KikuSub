@@ -474,7 +474,11 @@ check('舞台上没有自己的状态条', light.stage.hasPinfo === false, light
 // ---- 3) 舞台与对比度（亮色） ----
 check('舞台画面是真 16:9（不拉伸）', Math.abs(light.stage.ratio - 16 / 9) < 0.02, light.stage);
 check('舞台画面保持 640px 设计宽（默认态）', light.stage.frameW === 640, light.stage);
-check('亮色：底盘为 #F5F7F9（非纯白）', light.themes.canvas === 'rgb(245, 247, 249)', light.themes.canvas);
+check(
+  '亮色：底盘为 #F5F7F9（非纯白）',
+  /^rgba?\(245,\s*247,\s*249(?:,\s*1)?\)$/.test(light.themes.canvas),
+  light.themes.canvas,
+);
 check('亮色：舞台保持强制暗室底座（亮度 <0.1）', light.themes.stageLum < 0.1, light.themes);
 check(
   '亮色：画面两侧留白对称（画面在舞台里居中）',

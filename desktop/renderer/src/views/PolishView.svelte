@@ -8,7 +8,9 @@
   import BatchParamsPopover from '../components/ai/BatchParamsPopover.svelte';
   import GlossaryDrawer from '../components/ai/GlossaryDrawer.svelte';
   import ProposalMenu from '../components/ai/ProposalMenu.svelte';
+  import SegmentPlannerBar from '../components/ai/SegmentPlannerBar.svelte';
   import SegmentRail from '../components/ai/SegmentRail.svelte';
+  import StatusStrip, { type StatusItem } from '../components/ai/StatusStrip.svelte';
   import SrtPasteSheet from '../components/ai/SrtPasteSheet.svelte';
   import AiConfirmSheet from '../components/ai/AiConfirmSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
@@ -16,7 +18,6 @@
   import { InfoTooltip, MacButton, PopoverControl, SegmentedControl } from '../components/ui';
   import '../components/ai/ai-workbench.css';
   import { openSettings } from '../lib/settings/nav.svelte';
-  import { confirmSheet } from '../lib/confirmSheet.svelte';
   import { untrack } from 'svelte';
   import {
     ai,
@@ -24,11 +25,8 @@
     aiBatchActive,
     aiBatchKey,
     aiBatchSpan,
-    aiEntryLabel,
     aiSetup,
     applyAiAcceptedDiffs,
-    applyAiAllDiffs,
-    applyAiWholeColumn,
     cancelAiPolish,
     copyAiPrompt,
     discardAiProposal,
@@ -72,7 +70,6 @@
   let editing = $state(0);
   let draft = $state('');
   let bCollapsed = $state(false);
-  let applyMenuOpen = $state(false);
   let paramsOpen = $state(false);
   /** P6-5：失效横幅里「重新生成」的二次确认弹层。 */
   let regenConfirmOpen = $state(false);
@@ -245,10 +242,10 @@
   }
 
   $effect(() => {
+    if (app.view !== 'polish') return;
     void app.connected;
     void app.media?.id;
-    void ai.lang;
-    if (ai.kind !== 'polish') setAiKind('polish');
+    if (untrack(() => ai.kind) !== 'polish') setAiKind('polish');
     if (app.connected) {
       void loadAiProposal().then(() => clearDiffCache());
       void loadPrompts();
@@ -259,6 +256,7 @@
   });
 
   $effect(() => {
+    if (app.view !== 'polish') return;
     void exporter.clip.start;
     void exporter.clip.end;
     void exporter.clip.label;
@@ -267,6 +265,7 @@
   });
 
   $effect(() => {
+    if (app.view !== 'polish') return;
     void dual.exists;
     void dual.count;
     void app.cuesRevision;
@@ -402,7 +401,82 @@
   function railStatus(segment: (typeof ai.segments)[number]): 'done' | 'todo' {
     return segmentFilled(segment) ? 'done' : 'todo';
   }
+
+  const donePlanIndexes = $derived(
+    ai.plan.segments
+      .filter((seg) => Boolean(ai.filled[`plan:${seg.index}`]))
+      .map((seg) => seg.index),
+  );
+
+  const statusItems = $derived.by<StatusItem[]>(() => {
+    const items: StatusItem[] = [];
+    if (invalid) {
+      items.push({
+        id: 'invalid',
+        level: 0,
+        tone: 'err',
+        text: '核对台字幕已改动，这份旧建议不能直接写入。',
+        actions: invalidActions,
+      });
+    } else if (visibleErrors.length) {
+      items.push({
+        id: 'err',
+        level: 0,
+        tone: 'err',
+        text: visibleErrors[0],
+      });
+    } else if (rangeMismatch && proposalRange) {
+      items.push({
+        id: 'range-mismatch',
+        level: 1,
+        tone: 'warn',
+        text: `这份建议对应第 ${proposalRange.from}–${proposalRange.to} 条，当前批次是第 ${batch.from}–${batch.to} 条；应用只写回建议范围。`,
+      });
+    }
+    ai.warnings.forEach((warning, idx) => {
+      items.push({
+        id: `warn-${idx}`,
+        level: 2,
+        tone: 'warn',
+        text: warning,
+      });
+    });
+    return items;
+  });
 </script>
+
+{#snippet invalidActions()}
+  <PopoverControl bind:open={regenConfirmOpen} align="right" width={300} ariaLabel="重新生成确认">
+    {#snippet trigger({ toggle })}
+      <button type="button" class="aiw-link" onclick={toggle}>重新生成</button>
+    {/snippet}
+    {#snippet children({ close })}
+      <div class="regen-confirm">
+        <div class="rc-title">用外部 API 重新生成？</div>
+        <div class="rc-row"><span>模型</span><b>{aiModelLabel}</b></div>
+        <div class="rc-row"><span>预计</span><b>{regenEtaLabel}</b></div>
+        <div class="rc-note">
+          会按当前批次范围重新请求一次；生成过程中可随时点击停止中断。
+        </div>
+        <div class="rc-actions">
+          <MacButton variant="ghost" size="sm" onclick={close}>取消</MacButton>
+          <MacButton
+            variant="primary"
+            size="sm"
+            onclick={() => {
+              close();
+              setAiChannel('api');
+              void startAiPolish();
+            }}
+          >
+            确认生成
+          </MacButton>
+        </div>
+      </div>
+    {/snippet}
+  </PopoverControl>
+  <button type="button" class="aiw-link danger" onclick={() => void discardAiProposal()}>丢弃</button>
+{/snippet}
 
 {#snippet diffCell(row: (typeof rows)[number])}
   <!--
@@ -450,6 +524,7 @@
       summary={paramsSummary}
       highlighted={restricted || ai.mode === 'dual'}
       busy={ai.generating || ai.applying}
+      manageTemplates={true}
       source={{
         source: ai.mode,
         hasB: dual.exists,
@@ -555,77 +630,80 @@
   {/snippet}
 
   {#snippet right()}
-    {#if ai.channel === 'api'}
-      {#if !apiReady && aiSetup.loaded}
+    {#if app.cues.length && (ai.proposal || ai.generating)}
+      {#if ai.channel === 'api'}
+        {#if !apiReady && aiSetup.loaded}
+          <MacButton
+            variant="secondary"
+            size="sm"
+            onclick={() => openSettings('ai')}
+            title="设置 → Agent 与 AI 里启用并配置 API Key"
+          >
+            去设置
+          </MacButton>
+        {/if}
+        {#if ai.generating}
+          <MacButton
+            variant="destructive"
+            size="sm"
+            disabled={ai.cancelling}
+            onclick={cancelAiPolish}
+            title={ai.cancelling ? '正在中断连接…' : '立即停止并断开当前请求'}
+          >
+            {ai.cancelling ? '正在中断…' : '停止'}
+          </MacButton>
+        {/if}
         <MacButton
           variant="secondary"
           size="sm"
-          onclick={() => openSettings('ai')}
-          title="设置 → AI 优化里启用并配置 API Key"
+          onclick={startAiPolish}
+          disabled={ai.generating || !app.cues.length || !apiReady}
+          title={apiReady
+            ? '生成一份润色建议（不修改字幕）'
+            : '先在设置 → Agent 与 AI 里启用并配置 API Key'}
         >
-          去设置
+          {ai.generating ? `生成中 ${ai.progress}%` : 'API 生成'}
         </MacButton>
-      {/if}
-      {#if ai.generating}
-        <!--
-          K-2b（2026-12）：请求层已改成**可秒断**（取消时直接 shutdown socket，
-          实测 <100ms），所以文案不必再写「等这一块跑完」。点一次就置灰，
-          防止用户以为没反应而反复点。
-        -->
+      {:else}
         <MacButton
-          variant="destructive"
+          variant="secondary"
           size="sm"
-          disabled={ai.cancelling}
-          onclick={cancelAiPolish}
-          title={ai.cancelling ? '正在中断连接…' : '立即停止并断开当前请求'}
+          onclick={() => void copyAiPrompt()}
+          disabled={!app.cues.length}
+          title={aiBatchActive()
+            ? '复制当前批次或分段的提示词'
+            : ai.longMode
+              ? '复制当前分段的提示词'
+              : '复制提示词；可粘到任意网页版模型，再把回复粘回来'}
         >
-          {ai.cancelling ? '正在中断…' : '停止'}
+          复制提示词
+        </MacButton>
+        <MacButton
+          variant="primary"
+          size="sm"
+          onclick={openPasteSheet}
+          disabled={!app.cues.length}
+          title={aiBatchActive() || ai.longMode ? '粘贴当前分段的模型回复' : '粘贴模型返回的 SRT'}
+        >
+          粘贴结果
         </MacButton>
       {/if}
-      <!--
-        P6-5 ②：「生成润色建议」原来是 primary 大按钮，一眼就点得到，而默认通道
-        应当是「外部手动」。现在降为 **secondary** 并收进 `⋯`（ProposalMenu 上面的
-        溢出菜单），API 分支不再是这一屏最显眼的动作。
-      -->
-      <MacButton
-        variant="secondary"
-        size="sm"
-        onclick={startAiPolish}
-        disabled={ai.generating || !app.cues.length || !apiReady}
-        title={apiReady
-          ? '生成一份润色建议（不修改字幕）'
-          : '先在设置 → AI 优化里启用并配置 API Key'}
-      >
-        {ai.generating ? `生成中 ${ai.progress}%` : '生成润色建议'}
-      </MacButton>
-    {:else}
-      <MacButton
-        variant="secondary"
-        size="sm"
-        onclick={() => void copyAiPrompt()}
-        disabled={!app.cues.length}
-        title={aiBatchActive()
-          ? '复制本批的提示词；只包含这一批的条目'
-          : ai.longMode
-            ? '复制当前分段的提示词'
-            : '复制提示词；可粘到任意网页版模型，再把回复粘回来'}
-      >
-        {aiBatchActive() ? '复制本批提示词' : ai.longMode ? '复制本段提示词' : '复制提示词'}
-      </MacButton>
-      <MacButton
-        variant="primary"
-        size="sm"
-        onclick={openPasteSheet}
-        disabled={!app.cues.length}
-        title={aiBatchActive() || ai.longMode ? '粘贴当前分段的模型回复' : '粘贴模型返回的 SRT'}
-      >
-        粘贴回复
-      </MacButton>
     {/if}
   {/snippet}
 
   {#snippet rail()}
-    {#if ai.mode === 'dual' && ai.longMode && ai.segments.length}
+    {#if ai.segmentsOn && ai.plan.segments.length > 1}
+      <SegmentPlannerBar
+        compact
+        enabled={ai.segmentsOn}
+        plan={ai.plan}
+        index={ai.planIndex}
+        doneIndexes={donePlanIndexes}
+        disabled={ai.generating || ai.applying}
+        fmt={tcShort}
+        onSelect={selectAiSegment}
+      />
+    {:else if ai.mode === 'dual' && ai.longMode && ai.segments.length > 1}
       <SegmentRail
         compact
         label={`长片分段 · 已回填 ${filledCount}/${ai.segments.length}`}
@@ -637,70 +715,9 @@
     {/if}
   {/snippet}
 
-  {#snippet banners()}
-    {#if invalid}
-      <div class="aiw-banner err">
-        <Icon name="warn" size={11} />
-        <span>
-          源文本已变化：这份建议是针对另一版字幕生成的，应用会被拒绝。请重新生成或重新粘贴后再应用。
-        </span>
-        <!--
-          P6-5 ①：「重新生成」**不再直接触发 API** —— 改成二次确认弹层，
-          写清会用哪个模型、大概多久、可以随时取消。旧代码是一条裸链接，
-          点一下就打 API。
-        -->
-        <PopoverControl bind:open={regenConfirmOpen} align="right" width={300} ariaLabel="重新生成确认">
-          {#snippet trigger({ toggle })}
-            <button type="button" class="aiw-link" onclick={toggle}>重新生成</button>
-          {/snippet}
-          {#snippet children({ close })}
-            <div class="regen-confirm">
-              <div class="rc-title">用外部 API 重新生成？</div>
-              <div class="rc-row"><span>模型</span><b>{aiModelLabel}</b></div>
-              <div class="rc-row"><span>预计</span><b>{regenEtaLabel}</b></div>
-              <div class="rc-note">
-                会按当前批次范围重新请求一次；生成过程中可以随时取消，
-                取消在当前这一块跑完后生效。
-              </div>
-              <div class="rc-actions">
-                <MacButton variant="ghost" size="sm" onclick={close}>取消</MacButton>
-                <MacButton
-                  variant="primary"
-                  size="sm"
-                  onclick={() => {
-                    close();
-                    setAiChannel('api');
-                    void startAiPolish();
-                  }}
-                >
-                  确认生成
-                </MacButton>
-              </div>
-            </div>
-          {/snippet}
-        </PopoverControl>
-      </div>
-    {:else if visibleErrors.length}
-      <div class="aiw-banner err"><Icon name="warn" size={11} /><span>{visibleErrors[0]}</span></div>
-    {:else if rangeMismatch && proposalRange}
-      <div class="aiw-banner warn">
-        <Icon name="warn" size={11} />
-        <span>
-          这份建议覆盖第 {proposalRange.from}–{proposalRange.to} 条，当前处理批次是第
-          {batch.from}–{batch.to} 条：应用只写回建议自己的范围，范围外不动。
-        </span>
-      </div>
-    {/if}
-
-    {#if ai.warnings.length}
-      <div class="aiw-banner warn">
-        <Icon name="warn" size={11} />
-        <span>
-          {ai.warnings.slice(0, 3).join('；')}{ai.warnings.length > 3
-            ? ` …另有 ${ai.warnings.length - 3} 条提示`
-            : ''}
-        </span>
-      </div>
+  {#snippet status()}
+    {#if statusItems.length}
+      <StatusStrip items={statusItems} />
     {/if}
   {/snippet}
 
@@ -786,7 +803,7 @@
                     onclick={startAiPolish}
                     disabled={ai.generating}
                   >
-                    {ai.generating ? `生成中 ${ai.progress}%` : '生成建议'}
+                    {ai.generating ? `生成中 ${ai.progress}%` : 'API 生成'}
                   </MacButton>
                 {:else}
                   <MacButton variant="primary" size="md" onclick={() => openSettings('ai')}>
@@ -800,8 +817,8 @@
                 <MacButton variant="primary" size="md" onclick={() => void copyAiPrompt()}>
                   复制提示词
                 </MacButton>
-                <MacButton variant="secondary" size="md" onclick={() => void quickClipboardPaste()}>
-                  ⌘V 粘贴结果
+                <MacButton variant="secondary" size="md" onclick={openPasteSheet}>
+                  粘贴结果
                 </MacButton>
                 <MacButton variant="ghost" size="md" onclick={importAiProposal}>
                   导入建议文件
@@ -951,7 +968,7 @@
     </div>
 
     <AiApplyBar
-      applyLabel={`应用采纳${acceptedCount ? ` · ${acceptedCount}` : ''}`}
+      applyLabel="应用到核对台"
       accepted={acceptedCount}
       changed={changedCount}
       busy={ai.applying}
@@ -968,87 +985,26 @@
             理由
           </label>
         {/if}
-        <PopoverControl bind:open={applyMenuOpen} align="right" width={184} ariaLabel="更多应用方式">
-          {#snippet trigger({ open: isOpen, toggle })}
-            <MacButton
-              variant="ghost"
-              size="sm"
-              active={isOpen}
-              onclick={toggle}
-              disabled={invalid}
-              title={invalid
-                ? '源文本已变化：重新生成后才能应用'
-                : '更多应用方式（会忽略右侧的采纳/排除）'}
-            >
-              <span>更多应用</span>
-              <Icon name="chevron-down" size={10} />
-            </MacButton>
-          {/snippet}
-
-          {#snippet children({ close })}
-            <div class="apply-menu" role="menu">
-              <button
-                type="button"
-                class="apply-menu-item"
-                role="menuitem"
-                onclick={async () => {
-                  close();
-                  if (
-                    await confirmSheet({
-                      title: '应用全部差异？',
-                      message:
-                        '会忽略右侧逐条的采纳/排除，把所有与 A 不同的条目写回核对台。\n⌘Z 可整批退回。',
-                      confirmLabel: '全部应用',
-                      destructive: true,
-                    })
-                  ) {
-                    void applyAiAllDiffs();
-                  }
-                }}
-              >
-                全部差异 · 忽略采纳
-              </button>
-              <button
-                type="button"
-                class="apply-menu-item"
-                role="menuitem"
-                onclick={async () => {
-                  close();
-                  if (
-                    await confirmSheet({
-                      title: '整列应用 AI 终稿？',
-                      message: '会无视右侧的采纳/排除，把整栏写回核对台。\n⌘Z 可整批退回。',
-                      confirmLabel: '整列应用',
-                      destructive: true,
-                    })
-                  ) {
-                    void applyAiWholeColumn();
-                  }
-                }}
-              >
-                整列应用 · 无视采纳
-              </button>
-            </div>
-          {/snippet}
-        </PopoverControl>
       {/snippet}
     </AiApplyBar>
   {/if}
 </WorkbenchDiffLayout>
 
-<AiConfirmSheet />
-<SrtPasteSheet
-  bind:open={ai.pasteOpen}
-  bind:value={ai.pasteText}
-  title={pasteTitle}
-  subtitle={pasteSubtitle}
-  parsing={ai.parsing}
-  parseLabel={aiBatchActive() ? '解析并回填本批' : ai.longMode ? '解析并回填本段' : '解析成建议'}
-  replaceWarning={Boolean(ai.proposal)}
-  hint="条数不符整段拒绝 · ⌘Enter 解析"
-  onParse={parsePaste}
-  onImportFile={importAiProposal}
-/>
+{#if app.view === 'polish'}
+  <AiConfirmSheet />
+  <SrtPasteSheet
+    bind:open={ai.pasteOpen}
+    bind:value={ai.pasteText}
+    title={pasteTitle}
+    subtitle={pasteSubtitle}
+    parsing={ai.parsing}
+    parseLabel={aiBatchActive() ? '解析并回填本批' : ai.longMode ? '解析并回填本段' : '解析成建议'}
+    replaceWarning={Boolean(ai.proposal)}
+    hint="条数不符整段拒绝 · ⌘Enter 解析"
+    onParse={parsePaste}
+    onImportFile={importAiProposal}
+  />
+{/if}
 
 <GlossaryDrawer />
 
@@ -1231,31 +1187,5 @@
     display: flex;
     gap: var(--sp-2);
     margin-top: var(--sp-1);
-  }
-
-  .apply-menu {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    margin: calc(-1 * var(--sp-2));
-    padding: var(--sp-1);
-  }
-  .apply-menu-item {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    color: var(--ink);
-    font: inherit;
-    font-size: 12px;
-    line-height: 18px;
-    text-align: left;
-    padding: 6px var(--sp-2);
-    border-radius: var(--rad-xs);
-    cursor: default;
-    white-space: nowrap;
-  }
-  .apply-menu-item:hover {
-    background: var(--accent-soft);
-    color: var(--accent-text);
   }
 </style>

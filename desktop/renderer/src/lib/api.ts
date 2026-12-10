@@ -268,6 +268,9 @@ export interface ExportPlan {
   tonemap_hdr?: boolean;
   performance?: ExportPerformance;
   aspect_changed?: boolean;
+  segments?: ClipInfo[];
+  output_count?: number;
+  pipeline_hint?: string;
 }
 
 export type ExportAspect = 'source' | '9:16' | '16:9' | '3:4' | '4:5' | '1:1';
@@ -350,6 +353,8 @@ export interface ExportJobPayload {
   clip_end?: number;
   /** 片段标签（章节标题）；空值由服务端按时间范围生成。 */
   clip_label?: string;
+  segments?: { start: number; end: number; label?: string; chapter_id?: string }[];
+  split_by_chapter?: boolean;
   out_dir?: string;
   style?: SubtitleStylePayload;
 }
@@ -382,6 +387,7 @@ export interface ExportResult {
   color_space?: ExportColorSpace;
   tonemap_hdr?: boolean;
   performance?: ExportPerformance;
+  outputs?: ExportResult[];
 }
 
 export interface ParamSpec {
@@ -2610,6 +2616,8 @@ export const api = {
       /** 处理范围（1 基、含两端）：只生成这一段的提案。 */
       from_index?: number;
       to_index?: number;
+      /** 补译范围：仅翻译指定全片 1 基条号。 */
+      indices?: number[];
     },
     key: string,
   ) =>

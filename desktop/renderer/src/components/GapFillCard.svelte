@@ -1,10 +1,6 @@
 <script lang="ts">
   /**
-   * 待译补译卡片（翻译页顶部；检查器的「补译 N 条」也跳到这个流程）。
-   *
-   * 它只做一件事：把「只补这几条」闭环——复制（只含待译）、粘回、只回填。
-   * 所有判断都在 `lib/gapFill.svelte.ts` 与 `lib/gapBatch.ts`；这里只负责画。
-   * 收起时是一条摘要（有译文轨且范围内有缺口才出现），展开后才占地方。
+   * 高级补译检查 Sheet（K-3 起不再在翻译页顶部占一条横幅；由「处理范围 → 仅待译与过期 → 高级：逐条检查补译内容」或检查器打开）。
    */
   import Icon from './Icon.svelte';
   import { MacButton, ModalSheet, ToggleSwitch } from './ui';
@@ -17,20 +13,18 @@
     gapFill,
     gapListNow,
     gapScopeLabel,
-    openGapFill,
     parseGapReply,
     setGapIncludeStale,
     toggleGapAccepted,
     updateGapItem,
   } from '../lib/gapFill.svelte';
 
-  const counts = $derived(gapCountsNow());
+  const activeLang = $derived(gapFill.lang || app.trackLang);
+  const counts = $derived(gapCountsNow(activeLang));
   const scopeLabel = $derived(gapScopeLabel());
-  const hasTrack = $derived(Boolean(app.translations[app.trackLang]));
-  const canShow = $derived(
-    hasTrack && (gapFill.open || counts.pending + counts.stale > 0),
-  );
-  const wanted = $derived(gapListNow().length);
+  const hasTrack = $derived(Boolean(app.translations[activeLang]));
+  const canShow = $derived(hasTrack && gapFill.open);
+  const wanted = $derived(gapListNow(activeLang).length);
   const accepted = $derived(
     gapFill.items.filter((item) => item.accepted && item.after.trim()),
   );
@@ -55,65 +49,6 @@
 </script>
 
 {#if canShow}
-  <!--
-    P8-1 / P8-3：原来「补译」面板是**内联展开**的，一展开霸占上半屏 240px，
-    把双语对照表挤成半屏。现在改成 **Sheet 模态**（复用 ModalSheet）——
-    主画布永远 100% 展示双语对照表，点「补译」才浮出一张居中的 Sheet。
-    「收起」和「收起粘贴」两个相距不到 40px 的按钮也随之消失（面板本身不再内联）。
-
-    P8-2：三个复制按钮收敛 —— 摘要条只留**一个**「复制待译」（主按钮），
-    删掉「重新复制本批」（复制按钮本身就是重新复制）。
-  -->
-  <section class="gap-card" aria-label="补译待译">
-    <div class="gap-head">
-      <span class="gap-title">
-        <Icon name="sparkle" size={12} />
-        补译
-      </span>
-      <span class="gap-scope">{scopeLabel}</span>
-      <!--
-        P8-4：口径统一。原来标题写「已译 858 / 858」，下面就写「复制出去的是这 2 条，
-        其余 858 条保留」，自相矛盾。现在**所有数字都从同一份 gapCountsNow() 派生**，
-        只在一处说清：`已译 856 / 858 · 待译 2 条`。
-      -->
-      <span class="gap-stat">
-        已译 <b>{counts.translated}</b> / {counts.total}
-        {#if counts.pending}
-          <span class="dot">·</span>
-          <b class="todo">{counts.pending}</b> 条待译
-        {/if}
-        {#if counts.stale}
-          <span class="dot">·</span>
-          <b class="warn">{counts.stale}</b> 条原文已改
-        {/if}
-        {#if !counts.pending && !counts.stale}
-          <span class="dot">·</span>
-          <b class="ok">全部同步</b>
-        {/if}
-      </span>
-      <div class="gap-actions">
-        <MacButton
-          variant="primary"
-          size="sm"
-          disabled={!wanted || busy}
-          onclick={() => void copyGapPrompt()}
-          title="只复制当前范围里还没有译文的条目；外部模型只翻这几条"
-        >
-          {gapFill.stage === 'copying' ? '准备中…' : `复制待译${wanted ? `（${wanted}）` : ''}`}
-        </MacButton>
-        <MacButton
-          variant="secondary"
-          size="sm"
-          onclick={() => void openGapFill(false)}
-          disabled={!counts.pending && !counts.stale}
-          title={counts.pending || counts.stale ? '打开补译 Sheet：粘贴外部模型回复并逐条确认' : '当前没有待译条目'}
-        >
-          粘贴补译
-        </MacButton>
-      </div>
-    </div>
-  </section>
-
   <ModalSheet
     bind:open={gapFill.open}
     title="补译待译"
@@ -140,13 +75,22 @@
           </span>
         {/if}
         <div class="aiw-spacer"></div>
+        <MacButton
+          variant="secondary"
+          size="sm"
+          disabled={!wanted || busy}
+          onclick={() => void copyGapPrompt({ lang: activeLang, openAdvanced: true })}
+          title="只复制当前范围里的待译条目"
+        >
+          {gapFill.stage === 'copying' ? '准备中…' : `复制待译（${wanted}）`}
+        </MacButton>
         <button
           class="link"
           onclick={() => (gapFill.pasteOpen = !gapFill.pasteOpen)}
           disabled={busy || !gapFill.indices.length}
           title={gapFill.indices.length ? '粘贴外部模型返回的 SRT' : '先点「复制待译」'}
         >
-          {gapFill.pasteOpen ? '收起粘贴框' : '粘贴补译'}
+          {gapFill.pasteOpen ? '收起粘贴框' : '粘贴结果'}
         </button>
       </div>
 
@@ -243,67 +187,6 @@
   </ModalSheet>
 {/if}
 <style>
-  .gap-card {
-    flex: 0 0 auto;
-    border-bottom: 0.5px solid var(--line-2);
-    background: transparent;
-    font-size: 12px;
-    color: var(--ink-2);
-  }
-  .gap-head {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    padding: 6px var(--sp-4);
-    min-width: 0;
-  }
-  .gap-title {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    font-weight: 500;
-    color: var(--ink);
-    white-space: nowrap;
-  }
-  .gap-scope {
-    color: var(--ink-2);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 30%;
-  }
-  .gap-stat {
-    white-space: nowrap;
-    font-variant-numeric: tabular-nums;
-  }
-  .gap-stat b {
-    font-weight: 600;
-  }
-  .todo {
-    color: var(--accent);
-  }
-  .warn {
-    color: var(--warn);
-  }
-  .ok {
-    color: var(--ink-3);
-    font-weight: 400;
-  }
-  .dot {
-    margin: 0 var(--sp-1);
-    color: var(--ink-3);
-  }
-  .gap-meta {
-    color: var(--ink-3);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-  }
-  .gap-actions {
-    margin-left: auto;
-    display: flex;
-    align-items: center;
-    gap: var(--sp-1);
-  }
   /* P8-1：内联展开改成 Sheet 之后，这里只留 Sheet 内部的容器。 */
   .gap-sheet {
     display: flex;
@@ -330,16 +213,6 @@
     align-items: center;
     gap: var(--sp-2);
     flex-wrap: wrap;
-  }
-  .chk {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    cursor: default;
-    user-select: none;
-  }
-  .chk.off {
-    opacity: 0.45;
   }
   .link {
     appearance: none;
