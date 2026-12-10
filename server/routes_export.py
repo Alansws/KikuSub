@@ -47,6 +47,15 @@ class SubtitleStylePayload(BaseModel):
     secondary_fill: str = Field(default="#E6E6E6", pattern="^#[0-9a-fA-F]{6}$")
 
 
+class SegmentPayload(BaseModel):
+    """多章节导出的一段原片窗口（秒）。`chapter_id` 只用于回显与文件名标签。"""
+
+    start: float = 0.0
+    end: float = 0.0
+    label: str = ""
+    chapter_id: str = ""
+
+
 class ExportRequest(BaseModel):
     media_id: str
     mode: str = Field(default="burn", pattern="^(burn|soft|copy)$")
@@ -67,6 +76,10 @@ class ExportRequest(BaseModel):
     clip_end: float = 0.0
     # 文件名里的范围标签（章节标题）；留空时按时间范围生成。
     clip_label: str = ""
+    # 多选章节：有序的多段原片窗口。为空时回退读 clip_start / clip_end（100% 向后兼容）。
+    segments: list[SegmentPayload] = Field(default_factory=list)
+    # 按章拆分为多个文件（仅当规划出 ≥ 2 段时生效）。
+    split_by_chapter: bool = False
     # 用户可在导出面板里临时换目录；空值跟随设置里的成片目录。
     out_dir: str = ""
     style: SubtitleStylePayload = Field(default_factory=SubtitleStylePayload)
@@ -163,6 +176,16 @@ def _options(payload: ExportRequest) -> video_export.ExportOptions:
         clip_start=payload.clip_start,
         clip_end=payload.clip_end,
         clip_label=payload.clip_label.strip(),
+        segments=[
+            video_export.ClipSegment(
+                start=float(seg.start),
+                end=float(seg.end),
+                label=str(seg.label or "").strip(),
+                chapter_id=str(seg.chapter_id or "").strip(),
+            )
+            for seg in payload.segments
+        ],
+        split_by_chapter=bool(payload.split_by_chapter),
         style=_style(payload.style),
     )
 

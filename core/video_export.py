@@ -25,7 +25,7 @@ import subprocess
 import tempfile
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 
@@ -52,11 +52,17 @@ from .procutil import (
 )
 from .chapters import ChapterMark, layout_chapters, write_ffmetadata
 from .clip_range import (
+    ClipSegment,
     ClipWindow,
     clip_tag,
     clip_window,
+    coalesce_adjacent_segments,
+    normalize_segments,
     safe_label,
+    segments_tag,
+    select_and_shift_cues_for_segments,
     select_cues_in_range,
+    shift_chapters_for_segments,
     shift_chapters_to_clip,
     shift_cues_to_clip,
 )
@@ -64,6 +70,9 @@ from .subtitles import SubtitleCue, cues_to_srt
 from .textio import next_available_path
 
 # --------------------------------------------------------------------------- 预设
+
+# `_run_export_one` 的哨兵：区分「按 options 自己算窗口」与「显式全片（None）」。
+_UNSET = object()
 
 RESOLUTIONS: dict[str, int] = {
     "source": 0,
@@ -627,14 +636,35 @@ class ExportOptions:
     clip_end: float = 0.0
     # 文件名里的安全标签（章节标题 + 时间范围），避免覆盖整片成片。
     clip_label: str = ""
+    # 多段导出（多选章节）：有序的原片窗口。为空时退回 [clip_start, clip_end]。
+    # 相邻 / 间隔 ≤ 0.5s 的段会在规划阶段归并成单段直切，避免多余拼接。
+    segments: list[ClipSegment] = field(default_factory=list)
+    # 按章拆分为多个文件（仅当段数 ≥ 2 时生效）：逐段输出独立成片与字幕。
+    split_by_chapter: bool = False
     style: SubtitleStyle = field(default_factory=default_style)
 
     def window(self, duration: float = 0.0) -> ClipWindow | None:
         """片段窗口；`None` = 全片。非法范围抛 :class:`ExportError`。"""
+        if self.segments:
+            # 多段模式不返回单一窗口：单段退化成窗口，多段由 segments() 消费。
+            merged = coalesce_adjacent_segments(normalize_segments(self.segments, duration))
+            if len(merged) == 1:
+                return ClipWindow(start=merged[0].start, end=merged[0].end)
+            return None
         try:
             return clip_window(self.clip_start, self.clip_end, duration)
         except ValueError as exc:
             raise ExportError(str(exc)) from exc
+
+    def plans_segments(self, duration: float = 0.0) -> list[ClipSegment]:
+        """规划阶段的多段窗口：归一化 → 相邻归并。为空表示「全片 / 单段旧口径」。"""
+        if not self.segments:
+            return []
+        merged = coalesce_adjacent_segments(normalize_segments(self.segments, duration))
+        if len(merged) < 2:
+            # 只有一段（或相邻段被归并成一段）：退回单段直切管线，零拼接开销。
+            return []
+        return merged
 
     def validate(self) -> None:
         if self.mode not in MODES:
@@ -655,7 +685,12 @@ class ExportOptions:
             raise ExportError(f"未知色彩空间策略：{self.color_space}")
         if self.performance not in PERFORMANCE_PROFILES:
             raise ExportError(f"未知性能档位：{self.performance}")
-        self.window()
+        if self.segments:
+            # 多段模式下 window() 只做归并，真正的合法性由归一化后是否还有段决定。
+            if not normalize_segments(self.segments):
+                raise ExportError("所选章节范围都太短或超出片尾，没有可导出的片段")
+        else:
+            self.window()
         self.style.validate()
         if self.track != "source" and not self.lang.strip():
             raise ExportError("导出译文时必须指定语种")
@@ -682,6 +717,11 @@ class ExportPlan:
     chapters: list[dict] = field(default_factory=list)
     # 片段导出信息；全片时是空 dict。
     clip: dict = field(default_factory=dict)
+    # 多段导出：规划后的物理段（已归并）与预期产物数（合并 = 1，拆章 = 段数）。
+    segments: list[dict] = field(default_factory=list)
+    output_count: int = 1
+    # 实际会走的编码管线（供界面显示「硬件零拷贝 / 硬件加速 / 无损直切 / 多核加速」）。
+    pipeline_hint: str = ""
     aspect: str = "source"
     fit_mode: str = "cover"
     codec: str = "h264"
@@ -709,6 +749,9 @@ class ExportPlan:
             "style": self.style,
             "chapters": self.chapters,
             "clip": self.clip,
+            "segments": self.segments,
+            "output_count": self.output_count,
+            "pipeline_hint": self.pipeline_hint,
             "aspect": self.aspect,
             "fit_mode": self.fit_mode,
             "codec": self.codec,
@@ -1030,6 +1073,11 @@ def compose_video_filter(
 
     same_ratio = _ratios_close(src_w, src_h, dst_w, dst_h)
     if same_ratio:
+        # 同尺寸直通：**绝不插入 scale**。旧实现无条件 `scale=dst:dst:flags=lanczos`，
+        # 即使源与目标完全一致也逼每帧做 GPU→CPU 拷贝 + 6-tap 重采样 + 回传，
+        # 这正是软字幕 1080p 只有 ~7× 的主因（清单 F8 / P-B1）。
+        if src_w == dst_w and src_h == dst_h:
+            return f"[{in_label}]setpts=PTS-STARTPTS,setsar=1{color_tail}[{out_label}]"
         return (
             f"[{in_label}]setpts=PTS-STARTPTS,"
             f"scale={dst_w}:{dst_h}:flags=lanczos,setsar=1{color_tail}[{out_label}]"
@@ -1064,6 +1112,18 @@ def compose_video_filter(
     )
 
 
+def _pipeline_hint(options: "ExportOptions", *, same_size: bool) -> str:
+    """规划阶段能给出的管线提示：界面用它显示「硬件零拷贝 / 硬件加速 / 无损直切」。"""
+    if options.mode == "copy":
+        return "无损直切"
+    if platform.system() == "Darwin" and options.mode == "soft" and same_size:
+        # soft 同尺寸在 macOS 走 videotoolbox_vld 零拷贝（见 run_export）。
+        return "硬件零拷贝"
+    if platform.system() == "Darwin":
+        return "硬件加速"
+    return "软件编码"
+
+
 def _copy_container(source: SourceInfo) -> tuple[str, str]:
     """不重编码时的容器：优先 MP4，编解码组合不兼容才退回 MKV。"""
     video_ok = source.video_codec in {"h264", "hevc", "av1"}
@@ -1083,19 +1143,41 @@ def plan_export(
     options.validate()
     marks = list(chapter_marks or [])
     window = options.window(source.duration)
+    # 多段（多选章节）：归并后的物理段。单段 / 全片时为空列表，走原有单段口径。
+    seg_list = options.plans_segments(source.duration)
     # 片段导出：时间轴长度、章节、码率估算都按这一段的时长来算。
-    timeline = window.duration if window is not None else source.duration
-    clip_marks = shift_chapters_to_clip(marks, window.start, window.end) if window else marks
-    clip_info = (
-        {
-            "start": round(window.start, 3),
-            "end": round(window.end, 3),
-            "duration": round(window.duration, 3),
-            "label": options.clip_label or clip_tag(window.start, window.end),
-        }
-        if window is not None
-        else {}
+    timeline = (
+        sum(seg.duration for seg in seg_list)
+        if seg_list
+        else (window.duration if window is not None else source.duration)
     )
+    if seg_list:
+        clip_marks = shift_chapters_for_segments(marks, seg_list)
+    elif window is not None:
+        clip_marks = shift_chapters_to_clip(marks, window.start, window.end)
+    else:
+        clip_marks = marks
+    if seg_list:
+        clip_info = {
+            "start": round(seg_list[0].start, 3),
+            "end": round(seg_list[-1].end, 3),
+            "duration": round(timeline, 3),
+            "label": options.clip_label or segments_tag(seg_list),
+            "segments": len(seg_list),
+        }
+    else:
+        clip_info = (
+            {
+                "start": round(window.start, 3),
+                "end": round(window.end, 3),
+                "duration": round(window.duration, 3),
+                "label": options.clip_label or clip_tag(window.start, window.end),
+            }
+            if window is not None
+            else {}
+        )
+    seg_payload = [seg.to_dict() for seg in seg_list]
+    output_count = len(seg_list) if (seg_list and options.split_by_chapter) else 1
     # 章节在规划里就要算好：导出页要显示「写入后是这几段」，编码阶段不再改口径。
     chapters = (
         [chapter.to_dict() for chapter in layout_chapters(clip_marks, timeline)]
@@ -1113,7 +1195,19 @@ def plan_export(
         _ensure_style_font(options.style)
 
     warnings: list[str] = []
-    if window is not None:
+    if seg_list:
+        warnings.append(
+            f"多章节导出：共 {len(seg_list)} 段 / {_clock_text(timeline)}，"
+            "字幕与章节已按拼接后的时间轴重排到 0 起。"
+        )
+        if options.split_by_chapter:
+            warnings.append(f"按章拆分：将输出 {len(seg_list)} 个独立成片，每章字幕单独归零。")
+        elif options.mode == "copy":
+            warnings.append(
+                "跨章拼接且仅封装：逐段按关键帧切片后无损拼接，接缝处可能有几秒偏差；"
+                "要精确到帧请改用「烧录硬字幕」或「软字幕 MP4」。"
+            )
+    elif window is not None:
         warnings.append(
             f"片段导出：只输出 {_clock_text(window.start)} → {_clock_text(window.end)}"
             f"（{window.duration:.1f}s），字幕与章节已平移到 0 起。"
@@ -1155,6 +1249,9 @@ def plan_export(
             source=source,
             chapters=chapters,
             clip=clip_info,
+            segments=seg_payload,
+            output_count=output_count,
+            pipeline_hint="无损直切" if (window is not None or seg_list) else "无损复制",
             aspect="source",
             fit_mode=options.fit_mode,
             codec=source.video_codec or options.codec,
@@ -1192,7 +1289,11 @@ def plan_export(
         perf_speed *= 0.8
     if max(width, height) >= 2160:
         perf_speed *= 0.65
+    if seg_list:
+        # 跨章拼接要多一轮无损 concat 与一次 remux，规划时就如实加进去。
+        perf_speed *= 0.92
     estimated_seconds = max(2.0, timeline / max(0.4, perf_speed)) if timeline else 0.0
+    pipeline_hint = _pipeline_hint(options, same_size=not aspect_changed and not tonemap_hdr)
 
     if source.is_hdr and options.color_space == "keep" and options.codec == "h264":
         warnings.append("HDR 原片保持原色彩且使用 8-bit H.264 可能在部分平台偏色；建议开启「转 Rec.709 (SDR)」或改用 H.265。")
@@ -1220,6 +1321,9 @@ def plan_export(
         source=source,
         chapters=chapters,
         clip=clip_info,
+        segments=seg_payload,
+        output_count=output_count,
+        pipeline_hint=pipeline_hint,
         aspect=options.aspect,
         fit_mode=options.fit_mode,
         codec=options.codec,
@@ -1913,8 +2017,16 @@ def _encoder_args(
     codec: str = "h264",
     tag_bt709: bool = True,
     keep_10bit_hdr: bool = False,
+    performance: str = "balanced",
+    threads: int = 0,
 ) -> list[list[str]]:
-    """返回依次尝试的编码参数：先硬件 VideoToolbox、后 CPU 软编。"""
+    """返回依次尝试的编码参数：先硬件 VideoToolbox、后 CPU 软编。
+
+    VideoToolbox 的 `Threading capabilities: none`——`-threads` 对硬件编码器无效，
+    三档性能差异必须靠 `-prio_speed` / `-power_efficient` 与软编 `-preset` 拉开
+    （清单 F7 / P-B2）。`-allow_sw 0` 强制真硬件：参数不兼容时显式失败并由外层
+    `variants` 回退到 libx264/libx265，而不是静默降级到极慢的软件实现。
+    """
     maxrate = max(500_000, int(bitrate * 1.45))
     bufsize = max(1_000_000, int(bitrate * 2.5))
     color_flags = (
@@ -1922,6 +2034,16 @@ def _encoder_args(
         if tag_bt709
         else []
     )
+    profile = performance if performance in PERFORMANCE_PROFILES else "balanced"
+    # 软编档位：quiet 走更快的 preset（占用更低），max 走更慢但更高的质量。
+    sw_preset = {"quiet": "faster", "balanced": "medium", "max": "slow"}[profile]
+    # 硬件编码器专属档位参数（仅在 VideoToolbox 上存在，软编不能带）。
+    vt_tuning = {
+        "quiet": ["-power_efficient", "1", "-realtime", "0"],
+        "balanced": ["-realtime", "0"],
+        "max": ["-prio_speed", "1", "-power_efficient", "0", "-realtime", "0"],
+    }[profile]
+    vt_threads = ["-threads", str(threads)] if threads > 0 else []
     if codec == "hevc":
         pix_hw = "p010le" if keep_10bit_hdr else "yuv420p"
         pix_sw = "yuv420p10le" if keep_10bit_hdr else "yuv420p"
@@ -1931,14 +2053,16 @@ def _encoder_args(
             "-b:v", str(bitrate),
             "-maxrate", str(maxrate),
             "-bufsize", str(bufsize),
-            "-allow_sw", "1",
+            "-allow_sw", "0",
+            *vt_tuning,
+            *vt_threads,
             "-pix_fmt", pix_hw,
             *color_flags,
         ]
         software = [
             "-c:v", "libx265",
             "-tag:v", "hvc1",
-            "-preset", "medium",
+            "-preset", sw_preset,
             "-b:v", str(bitrate),
             "-maxrate", str(maxrate),
             "-bufsize", str(bufsize),
@@ -1953,14 +2077,16 @@ def _encoder_args(
         "-b:v", str(bitrate),
         "-maxrate", str(maxrate),
         "-bufsize", str(bufsize),
-        "-allow_sw", "1",
+        "-allow_sw", "0",
+        *vt_tuning,
+        *vt_threads,
         "-pix_fmt", "yuv420p",
         *color_flags,
     ]
     software = [
         "-c:v", "libx264",
         "-profile:v", "high",
-        "-preset", "medium",
+        "-preset", sw_preset,
         "-b:v", str(bitrate),
         "-maxrate", str(maxrate),
         "-bufsize", str(bufsize),
@@ -2019,11 +2145,92 @@ def run_export(
     ``chapters`` 是章节 / 时刻点标记；``options.write_chapters`` 为真且有内容时
     会生成 FFMETADATA 并通过 ``-map_chapters`` 注入输出容器。三种模式
     （burn / soft / copy）都支持——「仅封装」因此能在几秒内产出带章节的片子。
+
+    多章节范围（``options.segments``）分三条路走：
+
+    - 相邻 / 间隔 ≤ 0.5s 的多章 → 规划阶段已归并成单段，直接走单段直切；
+    - 不相邻多章 + `split_by_chapter=False` → 逐段编码后**无损 concat**，字幕与章节
+      按拼接后的时间轴重排（:func:`run_export_batch` 之外的合并路径）；
+    - 不相邻多章 + `split_by_chapter=True` → :func:`run_export_batch` 逐章出独立文件。
     """
     options.validate()
     if not cues:
         raise ExportError("当前没有字幕，先转写或导入一份再导出")
-    window = options.window(info.duration)
+    seg_list = options.plans_segments(info.duration)
+    if seg_list and options.split_by_chapter:
+        return run_export_batch(
+            media_path,
+            cues,
+            info,
+            options,
+            out_dir,
+            translation_texts=translation_texts,
+            chapters=chapters,
+            on_progress=on_progress,
+            cancel_event=cancel_event,
+        )
+    if seg_list:
+        return _run_export_merged(
+            media_path,
+            cues,
+            info,
+            options,
+            out_dir,
+            seg_list=seg_list,
+            translation_texts=translation_texts,
+            chapters=chapters,
+            on_progress=on_progress,
+            cancel_event=cancel_event,
+        )
+    return _run_export_one(
+        media_path,
+        cues,
+        info,
+        options,
+        out_dir,
+        translation_texts=translation_texts,
+        chapters=chapters,
+        on_progress=on_progress,
+        cancel_event=cancel_event,
+    )
+
+
+def _run_export_one(
+    media_path: Path,
+    cues: list[SubtitleCue],
+    info: SourceInfo,
+    options: ExportOptions,
+    out_dir: Path,
+    *,
+    translation_texts: list[str] | None = None,
+    chapters: list[ChapterMark] | None = None,
+    on_progress=None,
+    cancel_event=None,
+    window=_UNSET,
+    out_path: Path | None = None,
+    tag: str | None = None,
+    embed_subtitles: bool = True,
+) -> dict:
+    """单段时间窗口的实际编码实现（多段合并 / 拆章都复用它）。
+
+    ``window`` 传 :data:`_UNSET` 时按 ``options`` 自带的片段范围计算；显式传
+    ``None`` 表示全片。``out_path`` / ``tag`` 由调用方指定时不再推导（逐段产物
+    与按章拆分都要各自定名）。
+    """
+    options.validate()
+    if not cues:
+        raise ExportError("当前没有字幕，先转写或导入一份再导出")
+    resolved_window = options.window(info.duration) if window is _UNSET else window
+    window = resolved_window
+    if window is not None:
+        # 单段口径：把多段字段清空，避免 plan_export 又按多段算一遍时间轴。
+        options = replace(
+            options,
+            segments=[],
+            split_by_chapter=False,
+            clip_start=window.start,
+            clip_end=window.end,
+        )
     # plan_export 自己会把章节搬到片段坐标（导出页预览与实际写盘同一口径）；
     # 这里只额外算一份给 ffmetadata 用，**不要**把平移结果再交给 plan_export。
     clip_chapters = (
@@ -2062,11 +2269,14 @@ def run_export(
         res_tag = f"{actual_short}p"
     aspect_part = f".{options.aspect.replace(':', 'x')}" if (options.mode != "copy" and options.aspect != "source") else ""
     codec_part = f".{options.codec}" if (options.mode != "copy" and options.codec != "h264") else ""
-    tag = _clip_file_tag(options, window)
-    tag_part = f".{tag}" if tag else ""
-    out_path = _unique_path(
-        out_dir / f"{stem}{suffix}{tag_part}{aspect_part}.{res_tag}.{options.preset}{codec_part}{ext}"
-    )
+    file_tag = _clip_file_tag(options, window) if tag is None else tag
+    tag_part = f".{file_tag}" if file_tag else ""
+    if out_path is None:
+        out_path = _unique_path(
+            out_dir / f"{stem}{suffix}{tag_part}{aspect_part}.{res_tag}.{options.preset}{codec_part}{ext}"
+        )
+    else:
+        out_path = Path(out_path)
 
     track_cues, skipped = _subtitle_cues(cues, options.track, translation_texts)
     # 空字幕不烧进画面
@@ -2236,10 +2446,14 @@ def run_export(
                 tonemap_hdr=plan.tonemap_hdr,
                 ensure_yuv420p=not keep_10bit_hdr,
             )
-            map_args = ["-map", "[v]", "-map", "0:a:0?", "-map", "1:s:0"]
+            map_args = ["-map", "[v]", "-map", "0:a:0?"]
+            if embed_subtitles:
+                map_args += ["-map", "1:s:0"]
             stage = "正在封装软字幕并编码…"
         else:  # copy
-            map_args = ["-map", "0:v:0", "-map", "0:a:0?", "-map", "1:s:0"]
+            map_args = ["-map", "0:v:0", "-map", "0:a:0?"]
+            if embed_subtitles:
+                map_args += ["-map", "1:s:0"]
             stage = "正在复制视频流并封装软字幕…"
 
         # 章节：burn 输出没有字幕流，可以在同一次封装里写；soft / copy 不行——
@@ -2259,7 +2473,7 @@ def run_export(
 
         def assemble_prefix(hw_decode: bool) -> list[str]:
             cmd_line, _ = build_prefix(hw_decode)
-            if options.mode in ("soft", "copy"):
+            if options.mode in ("soft", "copy") and embed_subtitles:
                 cmd_line += ["-i", str(srt_path)]
             for sprite in extra_inputs:
                 cmd_line += ["-loop", "1", "-r", sprite_fps, "-i", str(sprite)]
@@ -2272,12 +2486,14 @@ def run_export(
         tail_args: list[str] = []
         if options.mode == "copy":
             tail_args += ["-c:v", "copy", "-c:a", "copy"]
-            tail_args += ["-c:s", "srt" if plan.container == "mkv" else "mov_text"]
-            tail_args += ["-metadata:s:s:0", f"language={_lang_code(options.lang, options.track)}"]
+            if embed_subtitles:
+                tail_args += ["-c:s", "srt" if plan.container == "mkv" else "mov_text"]
+                tail_args += ["-metadata:s:s:0", f"language={_lang_code(options.lang, options.track)}"]
         elif options.mode == "soft":
             tail_args += ["-c:a", "aac", "-b:a", str(plan.audio_bitrate or 128_000)]
-            tail_args += ["-c:s", "mov_text"]
-            tail_args += ["-metadata:s:s:0", f"language={_lang_code(options.lang, options.track)}"]
+            if embed_subtitles:
+                tail_args += ["-c:s", "mov_text"]
+                tail_args += ["-metadata:s:s:0", f"language={_lang_code(options.lang, options.track)}"]
         else:  # burn：字幕已经画进画面，不再生成字幕流
             tail_args += ["-c:a", "aac", "-b:a", str(plan.audio_bitrate or 128_000)]
         if plan.container == "mp4":
@@ -2462,6 +2678,371 @@ def run_export(
             shutil.rmtree(tmpdir, ignore_errors=True)
         except Exception:
             pass
+
+
+def _concat_segments(parts: list[Path], target: Path, cancel_event, nice_level: int = 0) -> tuple[int, str]:
+    """把若干「同编码参数」的分段用 concat demuxer 无损拼成 `target`（`-c copy`）。"""
+    list_file = target.with_name(f".{target.name}.concat.txt")
+    lines = []
+    for part in parts:
+        # concat demuxer 的 file 指令按单引号包裹；路径里的单引号要转义。
+        safe = str(part).replace("'", "'\\''")
+        lines.append(f"file '{safe}'")
+    list_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    cmd = [
+        ffmpeg_bin(), "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+        "-nostats", "-progress", "pipe:1",
+        "-f", "concat", "-safe", "0", "-i", str(list_file),
+        "-map", "0", "-c", "copy",
+    ]
+    if target.suffix.lower() == ".mp4":
+        cmd += ["-movflags", "+faststart"]
+    cmd += [str(target)]
+    try:
+        return _progress_reader(cmd, 0.0, None, cancel_event, nice_level=nice_level)
+    finally:
+        try:
+            list_file.unlink()
+        except OSError:
+            pass
+
+
+def _segment_out_path(
+    media_path: Path,
+    out_dir: Path,
+    options: ExportOptions,
+    plan: ExportPlan,
+    tag: str,
+) -> Path:
+    """单段 / 单章产物的文件名：与 run_export 同一套规则，只换片段标签。"""
+    stem = media_path.stem
+    suffix = _suffix_for(options.track, options.lang)
+    ext = ".mkv" if options.mode == "copy" and plan.container == "mkv" else ".mp4"
+    actual_short = min(plan.width, plan.height)
+    res_tag = options.resolution
+    if options.resolution != "source" and actual_short != RESOLUTIONS.get(options.resolution):
+        res_tag = f"{actual_short}p"
+    aspect_part = (
+        f".{options.aspect.replace(':', 'x')}"
+        if (options.mode != "copy" and options.aspect != "source")
+        else ""
+    )
+    codec_part = f".{options.codec}" if (options.mode != "copy" and options.codec != "h264") else ""
+    tag_part = f".{tag}" if tag else ""
+    return _unique_path(
+        out_dir / f"{stem}{suffix}{tag_part}{aspect_part}.{res_tag}.{options.preset}{codec_part}{ext}"
+    )
+
+
+def _run_export_merged(
+    media_path: Path,
+    cues: list[SubtitleCue],
+    info: SourceInfo,
+    options: ExportOptions,
+    out_dir: Path,
+    *,
+    seg_list: list[ClipSegment],
+    translation_texts: list[str] | None = None,
+    chapters: list[ChapterMark] | None = None,
+    on_progress=None,
+    cancel_event=None,
+) -> dict:
+    """不相邻多章合并成 1 个成片：逐段编码 → 无损 concat → 注入重排后的字幕与章节。
+
+    - 每段只编码自己窗口内的画面，`soft` 段内先嵌本段字幕（时间已归零），
+      拼接后再统一注入「整片重排后」的完整字幕轨，保证跨段边界不会漏句；
+    - `copy` 段用 `-c copy` 快速切，拼接后再 remux 注入字幕与章节；
+    - 任一段失败 / 取消：立即清掉 `.part` 与临时目录，不留半成品。
+    """
+    if not cues:
+        raise ExportError("当前没有字幕，先转写或导入一份再导出")
+    options.validate()
+    if options.mode == "burn" and not _pillow_available():
+        raise ExportError(
+            "当前内核缺少 Pillow，无法烧录硬字幕；请改用「软字幕 MP4 / 仅封装」，"
+            "或重新安装 requirements.txt 依赖。"
+        )
+    if options.mode == "burn":
+        _ensure_style_font(options.style)
+
+    media_path = Path(media_path)
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # 整片重排后的字幕与章节：拼接后的时间轴 = 各段时长之和。
+    merged_cues, merged_texts, _indices = select_and_shift_cues_for_segments(
+        cues, translation_texts or [], seg_list
+    )
+    merged_chapters = shift_chapters_for_segments(list(chapters or []), seg_list)
+    total = sum(seg.duration for seg in seg_list)
+    plan = plan_export(info, options, list(chapters or []))
+    tag = segments_tag(seg_list)
+    out_path = _segment_out_path(media_path, out_dir, options, plan, tag)
+    started = time.time()
+    tmpdir = Path(tempfile.mkdtemp(prefix="kikusub-export-merge-"))
+    total_weight = max(0.001, total)
+
+    def report(ratio: float, stage: str, extra: dict | None = None) -> None:
+        if on_progress is not None:
+            on_progress(max(0.0, min(0.99, ratio)), stage, extra or {})
+
+    try:
+        parts: list[Path] = []
+        done = 0.0
+        for index, seg in enumerate(seg_list):
+            if is_shutting_down() or (cancel_event is not None and cancel_event.is_set()):
+                raise CommandCancelled([ffmpeg_bin()])
+            part = tmpdir / f"seg_{index:02d}.mp4"
+            base = done / total_weight * 0.92
+
+            def seg_progress(ratio: float, stage: str, extra: dict | None = None) -> None:
+                span = seg.duration / total_weight * 0.92
+                report(base + max(0.0, min(1.0, ratio)) * span, f"正在编码第 {index + 1}/{len(seg_list)} 段…", extra)
+
+            one_options = replace(
+                options,
+                segments=[],
+                split_by_chapter=False,
+                clip_start=seg.start,
+                clip_end=seg.end,
+                clip_label=seg.label or "",
+                export_srt=False,
+                write_chapters=False,
+            )
+            _run_export_one(
+                media_path,
+                cues,
+                info,
+                one_options,
+                tmpdir,
+                translation_texts=translation_texts,
+                chapters=[],
+                on_progress=seg_progress,
+                cancel_event=cancel_event,
+                window=ClipWindow(start=seg.start, end=seg.end),
+                out_path=part,
+                tag="",
+                # 段内不嵌字幕：软字幕 / 仅封装整片统一注入一次（避免 mov_text 覆盖与重复）。
+                embed_subtitles=False,
+            )
+            parts.append(part)
+            done += seg.duration
+
+        report(0.94, "正在无损拼接并写入章节…")
+        merged_part = tmpdir / "merged.mp4"
+        code, err = _concat_segments(parts, merged_part, cancel_event)
+        if code != 0 or not merged_part.exists() or merged_part.stat().st_size <= 1024:
+            raise ExportError(f"多段拼接失败：{tail(err, 1600) or f'ffmpeg 退出码 {code}'}")
+
+        # 拼接后统一 remux：注入重排字幕 + 章节，一次 `-c copy` 完成。
+        final_part = out_path.with_name(f".{out_path.stem}.part{out_path.suffix}")
+        remux_cmd = [
+            ffmpeg_bin(), "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+            "-nostats", "-progress", "pipe:1",
+            "-i", str(merged_part),
+        ]
+        srt_path = tmpdir / "merged.srt"
+        chapter_meta: Path | None = None
+        embed = options.mode in ("soft", "copy")
+        if embed:
+            track_cues, skipped = _subtitle_cues(merged_cues, options.track, merged_texts)
+            track_cues = [cue for cue in track_cues if str(cue.text or "").strip()]
+            srt_path.write_text(cues_to_srt(track_cues), encoding="utf-8")
+            remux_cmd += ["-i", str(srt_path)]
+        if plan.chapters and merged_chapters:
+            chapter_meta = tmpdir / "merged.ffmetadata"
+            write_ffmetadata(chapter_meta, merged_chapters, total)
+            remux_cmd += ["-i", str(chapter_meta)]
+        remux_cmd += ["-map", "0"]
+        if embed:
+            remux_cmd += ["-map", "1:s:0", "-c:s", "srt" if plan.container == "mkv" else "mov_text",
+                          "-metadata:s:s:0", f"language={_lang_code(options.lang, options.track)}"]
+        if chapter_meta is not None:
+            remux_cmd += ["-map_chapters", "2" if embed else "1"]
+        remux_cmd += ["-c:v", "copy", "-c:a", "copy"]
+        if plan.container == "mp4":
+            remux_cmd += ["-movflags", "+faststart"]
+        if total > 0:
+            remux_cmd += ["-t", f"{total:.3f}"]
+        remux_cmd += [str(final_part)]
+
+        def remux_progress(out_s: float, pct: int | None, extras: dict | None = None) -> None:
+            report(0.95 + 0.04 * ((pct or 0) / 100.0), "正在无损拼接并写入章节…", {"out_s": out_s})
+
+        code, err = _progress_reader(remux_cmd, total, remux_progress, cancel_event)
+        if code != 0 or not final_part.exists() or final_part.stat().st_size <= 1024:
+            raise ExportError(f"多段拼接后写入字幕/章节失败：{tail(err, 1600) or f'ffmpeg 退出码 {code}'}")
+        final_part.replace(out_path)
+
+        if on_progress is not None:
+            on_progress(1.0, "成片已导出", {})
+        result = {
+            "path": str(out_path),
+            "name": out_path.name,
+            "size": out_path.stat().st_size,
+            "elapsed": round(time.time() - started, 2),
+            "width": plan.width,
+            "height": plan.height,
+            "video_bitrate": plan.video_bitrate,
+            "audio_bitrate": plan.audio_bitrate,
+            "duration": round(total, 3),
+            "mode": options.mode,
+            "track": options.track,
+            "lang": options.lang,
+            "resolution": options.resolution,
+            "actual_resolution": min(plan.width, plan.height),
+            "preset": options.preset,
+            "aspect": plan.aspect,
+            "fit_mode": plan.fit_mode,
+            "codec": plan.codec,
+            "color_space": plan.color_space,
+            "tonemap_hdr": plan.tonemap_hdr,
+            "performance": plan.performance,
+            "container": plan.container,
+            "subtitle_count": len(merged_cues),
+            "chapters": len(plan.chapters),
+            "clip": dict(plan.clip),
+            "segments": [seg.to_dict() for seg in seg_list],
+            "output_count": 1,
+            "skipped": 0,
+            "style": options.style.to_dict() if options.mode == "burn" else {},
+        }
+        if options.export_srt:
+            try:
+                srt_out = _unique_path(out_dir / f"{media_path.stem}{tag and '.' + tag or ''}.srt")
+                srt_cues = (
+                    bilingual_entries(merged_cues, merged_texts)
+                    if options.track == "both"
+                    else merged_cues
+                )
+                srt_out.write_text(cues_to_srt(srt_cues), encoding="utf-8")
+                result["srt_path"] = str(srt_out)
+            except OSError:
+                pass
+        return result
+    finally:
+        try:
+            import shutil
+
+            shutil.rmtree(tmpdir, ignore_errors=True)
+        except Exception:
+            pass
+
+
+def run_export_batch(
+    media_path: Path,
+    cues: list[SubtitleCue],
+    info: SourceInfo,
+    options: ExportOptions,
+    out_dir: Path,
+    *,
+    translation_texts: list[str] | None = None,
+    chapters: list[ChapterMark] | None = None,
+    on_progress=None,
+    cancel_event=None,
+) -> dict:
+    """按章拆分为多个独立文件：逐段调用单段编码，按各章时长加权聚合总进度。
+
+    严格遵守单槽任务纪律——所有子任务都在同一个导出任务内顺序执行；取消时
+    **已完成的整章文件保留落盘**并在结果 `outputs` 里列出，未完成的那一章清掉半成品。
+    """
+    options.validate()
+    if not cues:
+        raise ExportError("当前没有字幕，先转写或导入一份再导出")
+    seg_list = options.plans_segments(info.duration)
+    if len(seg_list) < 2:
+        # 只有一段时退化成普通单段导出（不做无意义的「1 个文件批量」）。
+        return run_export(
+            media_path,
+            cues,
+            info,
+            options,
+            out_dir,
+            translation_texts=translation_texts,
+            chapters=chapters,
+            on_progress=on_progress,
+            cancel_event=cancel_event,
+        )
+    media_path = Path(media_path)
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    plan = plan_export(info, options, list(chapters or []))
+    total_weight = max(0.001, sum(seg.duration for seg in seg_list))
+    started = time.time()
+    outputs: list[dict] = []
+    done_weight = 0.0
+
+    for index, seg in enumerate(seg_list):
+        if is_shutting_down() or (cancel_event is not None and cancel_event.is_set()):
+            raise CommandCancelled([ffmpeg_bin()])
+        label = seg.label or f"第 {index + 1} 章"
+        base = done_weight / total_weight
+        span = seg.duration / total_weight
+
+        def seg_progress(ratio: float, stage: str, extra: dict | None = None) -> None:
+            if on_progress is None:
+                return
+            overall = base + max(0.0, min(1.0, ratio)) * span
+            payload = dict(extra or {})
+            payload.update(
+                batch_index=index + 1,
+                batch_total=len(seg_list),
+                current_label=label,
+            )
+            on_progress(
+                overall,
+                f"第 {index + 1}/{len(seg_list)} 章 · {label}（总进度 {int(overall * 100)}%）",
+                payload,
+            )
+
+        one_options = replace(
+            options,
+            segments=[],
+            split_by_chapter=False,
+            clip_start=seg.start,
+            clip_end=seg.end,
+            clip_label=seg.label or "",
+        )
+        srt_out_dir = out_dir
+        one = _run_export_one(
+            media_path,
+            cues,
+            info,
+            one_options,
+            srt_out_dir,
+            translation_texts=translation_texts,
+            chapters=list(chapters or []),
+            on_progress=seg_progress,
+            cancel_event=cancel_event,
+            window=ClipWindow(start=seg.start, end=seg.end),
+            tag=clip_tag(seg.start, seg.end, seg.label or "") or f"{index + 1:02d}",
+        )
+        one["label"] = label
+        one["batch_index"] = index + 1
+        outputs.append(one)
+        done_weight += seg.duration
+        if on_progress is not None:
+            on_progress(
+                min(1.0, done_weight / total_weight),
+                f"已完成第 {index + 1}/{len(seg_list)} 章",
+                {"batch_index": index + 1, "batch_total": len(seg_list), "current_label": label},
+            )
+
+    first = outputs[0]
+    result = dict(first)
+    result.update(
+        segments=[seg.to_dict() for seg in seg_list],
+        outputs=outputs,
+        output_count=len(outputs),
+        elapsed=round(time.time() - started, 2),
+        size=sum(int(item.get("size") or 0) for item in outputs),
+        subtitle_count=sum(int(item.get("subtitle_count") or 0) for item in outputs),
+        chapters=sum(int(item.get("chapters") or 0) for item in outputs),
+        clip={**dict(first.get("clip") or {}), "split_by_chapter": True},
+        performance=plan.performance,
+    )
+    if on_progress is not None:
+        on_progress(1.0, f"已按章导出 {len(outputs)} 个文件", {})
+    return result
 
 
 def _lang_code(lang: str, track: str) -> str:

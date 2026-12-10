@@ -21,7 +21,17 @@ from core import sensitive as sensitive_mode
 from core import settings as settings_store
 from core.ass import ass_to_bilingual, cues_to_ass
 from core.audit import load_audit_payload
-from core.clip_range import clip_tag, clip_window, safe_label, select_cues_in_range, shift_cues_to_clip
+from core.clip_range import (
+    clip_tag,
+    clip_window,
+    coalesce_adjacent_segments,
+    normalize_segments,
+    safe_label,
+    segments_tag,
+    select_and_shift_cues_for_segments,
+    select_cues_in_range,
+    shift_cues_to_clip,
+)
 from core.dual_scope import format_clock
 from core.i18n import bilingual_entries, merge_translation_texts, target_cues
 from core.punctuation_clean import (
@@ -181,6 +191,8 @@ class ExportRequest(BaseModel):
     clip_start: float = 0.0
     clip_end: float = 0.0
     clip_label: str = ""
+    # 多选章节：有序的多段原片窗口（与成片导出同一口径）。为空时回退读 clip_start / clip_end。
+    segments: list[dict] = Field(default_factory=list)
     keep_absolute_timeline: bool = False
     # ASS 导出可选携带字体/字号/颜色/双语主副行样式
     style: dict | None = None
@@ -1408,12 +1420,48 @@ def export_cues(
             duration = float(request.app.state.media.get(session.media_id).duration or 0.0)
         except Exception:  # noqa: BLE001 - 取不到片长就只按用户给的终点
             duration = 0.0
-    try:
-        window = clip_window(payload.clip_start, payload.clip_end, duration)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    clip_label = ""
-    timeline = "absolute"
+    seg_list = coalesce_adjacent_segments(
+        normalize_segments(payload.segments or [], duration)
+    )
+    if len(seg_list) >= 2:
+        # 多段：先按段选集再按累计偏移重排；保持绝对时间轴时不做任何平移。
+        merged_cues, merged_texts, _indices = select_and_shift_cues_for_segments(
+            cues,
+            transcriptions if transcriptions is not None else [],
+            seg_list,
+        )
+        if not merged_cues:
+            raise HTTPException(status_code=409, detail="所选章节范围内没有字幕")
+        if payload.keep_absolute_timeline:
+            # 绝对时间轴：逐段保住原片时间，按顺序拼成一条不连续但可直接对轴的表。
+            keep_cues: list = []
+            texts_out: list[str] = []
+            for seg in seg_list:
+                selected = select_cues_in_range(cues, seg.start, seg.end)
+                keep_cues.extend(selected.cues)
+                if transcriptions is not None:
+                    texts_out.extend(
+                        transcriptions[i] if i < len(transcriptions) else ""
+                        for i in selected.indices
+                    )
+            cues = keep_cues
+            if transcriptions is not None:
+                transcriptions = texts_out
+            timeline = "absolute"
+        else:
+            cues = merged_cues
+            if transcriptions is not None:
+                transcriptions = merged_texts
+            timeline = "clip_relative"
+        clip_label = safe_label(segments_tag(seg_list))
+        window = None
+    else:
+        try:
+            window = clip_window(payload.clip_start, payload.clip_end, duration)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        clip_label = ""
+        timeline = "absolute"
     if window is not None:
         selected = select_cues_in_range(cues, window.start, window.end)
         if not selected.count:

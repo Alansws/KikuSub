@@ -637,6 +637,10 @@ class JobManager:
                     payload["out_s"] = round(float(extra["out_s"]), 2)
                 if extra.get("speed"):
                     payload["speed"] = str(extra["speed"])
+                # 按章拆分：把当前章号 / 章名透传给进度卡（单文件导出时为空）。
+                for key in ("batch_index", "batch_total", "current_label", "eta_s"):
+                    if extra.get(key) is not None:
+                        payload[key] = extra[key]
                 self._emit(job, payload)
 
             result = video_export.run_export(
@@ -652,14 +656,20 @@ class JobManager:
             )
             job.ratio = 1.0
             job.percent = 100
-            job.stage = "成片已导出"
+            outputs = list(result.get("outputs") or [])
+            job.stage = f"已按章导出 {len(outputs)} 个文件" if len(outputs) > 1 else "成片已导出"
             job.result = result
             job.status = "done"
             job.finished_at = time.time()
             if actor and session is not None:
                 session.note_activity(
                     source=actor,
-                    label=f"导出成片完成：{result.get('name') or Path(media_path).name}",
+                    label=(
+                        f"导出成片完成：{result.get('name') or Path(media_path).name}"
+                        f"（按章拆分 {len(outputs)} 个文件）"
+                        if len(outputs) > 1
+                        else f"导出成片完成：{result.get('name') or Path(media_path).name}"
+                    ),
                     category="export",
                     stage="export",
                     scope_label=job.scope_label,
@@ -667,11 +677,12 @@ class JobManager:
                 )
             self._emit(job, {"type": "done", "job": job.snapshot()})
             log.info(
-                "成片导出完成 | job=%s | %s | %.1f MB | %.1fs",
+                "成片导出完成 | job=%s | %s | %.1f MB | %.1fs%s",
                 job.id,
                 result.get("name"),
                 float(result.get("size") or 0) / 1024**2,
                 float(result.get("elapsed") or 0),
+                f" | 按章拆分 {len(outputs)} 个文件" if len(outputs) > 1 else "",
             )
         except CommandCancelled:
             job.status = "cancelled"
