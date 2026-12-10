@@ -50,7 +50,7 @@
     <div class="cols">
       <label class="f">
         <span class="lb">纠偏备注（选填）</span>
-        <input class="in" bind:value={styleMemory.capture.reason} placeholder="为什么这么改：直白度 / 用词 / 语序…" />
+        <input class="in" bind:value={styleMemory.capture.reason} placeholder="为什么这么改：直白度 / 用词 / 语序" />
       </label>
       <label class="f">
         <span class="lb">词锚（选填，逗号分隔）</span>

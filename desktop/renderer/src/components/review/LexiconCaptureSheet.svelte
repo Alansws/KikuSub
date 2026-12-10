@@ -263,7 +263,7 @@
             <input
               class="lx-input"
               value={lexicon.draft.note}
-              placeholder="读音的细微处、语境…"
+              placeholder="读音的细微处、语境"
               oninput={(e) => (lexicon.draft.note = e.currentTarget.value)}
             />
           </label>
