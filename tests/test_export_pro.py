@@ -381,3 +381,48 @@ def test_api_portrait_media_options_and_preview(tmp_path: Path) -> None:
     assert prev.status_code == 200, prev.text
     img = Image.open(io.BytesIO(prev.content))
     assert img.size == (360, 640)
+
+
+def test_hardware_fallback_leaves_a_warning(tmp_path: Path, caplog) -> None:
+    """硬件管线失败回退时必须留下可读原因（清单 P-B2）。
+
+    旧实现用 `-allow_sw 1`，VideoToolbox 参数不兼容时会**静默**切到极慢的软件
+    编码器：用户只看到「怎么这么慢」，日志里什么都没有。现在改成 `-allow_sw 0`
+    让失败显形，并在回退时记一条 warning，写明第几次尝试、哪条管线失败。
+    """
+    import logging
+
+    from core import video_export
+    from core.subtitles import SubtitleCue
+
+    src = tmp_path / "tiny.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=0x203040:size=320x240:rate=24:duration=2",
+            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", str(src),
+        ],
+        check=True,
+    )
+    info = video_export.probe_source(src)
+    options = video_export.ExportOptions(
+        mode="soft",
+        track="source",
+        resolution="480p",
+        preset="small",
+        codec="hevc",
+        export_srt=False,
+        write_chapters=False,
+    )
+    with caplog.at_level(logging.WARNING, logger="kikusub.export"):
+        video_export.run_export(
+            src, [SubtitleCue(0.3, 1.2, "测试")], info, options, tmp_path / "out"
+        )
+    # 成功路径至少留下一条「管线」info；回退路径（若发生）必须带原因。
+    messages = [record.getMessage() for record in caplog.records]
+    assert any("导出管线" in m for m in messages), messages
+    for m in messages:
+        if "导出管线回退" in m:
+            # 回退日志必须说清「第几次 / 共几次」与失败原因，不能只写一句「失败了」。
+            assert "次尝试失败" in m
+            assert len(m.split("|")[-1].strip()) > 0

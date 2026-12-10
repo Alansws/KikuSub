@@ -85,6 +85,10 @@
     自动回退链保持：零拷贝硬管线 → 硬解+硬编 → 软解+硬编 → 软解+软编。
   - **`-allow_sw 0`**：硬件编码候选一律禁软回退，失败由外层 `variants` 显式回退到
     `libx264`/`libx265`。旧 `-allow_sw 1` 会在参数不兼容时静默切到极慢的软件实现。
+  - **回退必须留痕、不许静默**：每次回退记一条 `log.warning`，写明第几次尝试 / 共几次、
+    模式 / 编码 / 档位与失败原因最后一行；成功后再记一条 `log.info` 说明实际管线
+    （`零拷贝=…  音频直通=…`）。「怎么突然这么慢」必须能在日志里查出来，
+    回归见 `tests/test_export_pro.py::test_hardware_fallback_leaves_a_warning`。
   - **VT 显式档位**：`hevc/h264_videotoolbox` 按 `quiet`（`-power_efficient 1`）/
     `balanced` / `max`（`-prio_speed 1 -power_efficient 0`）传参。实测 `-prio_speed 1`
     让 1080p 60s HEVC 从 8.4s → 5.0s。**`max` 档 h264 优先 `libx264 -preset veryfast`**

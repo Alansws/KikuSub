@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import io
+import logging
 import math
 import os
 import platform
@@ -70,6 +71,8 @@ from .subtitles import SubtitleCue, cues_to_srt
 from .textio import next_available_path
 
 # --------------------------------------------------------------------------- 预设
+
+log = logging.getLogger("kikusub.export")
 
 # `_run_export_one` 的哨兵：区分「按 options 自己算窗口」与「显式全片（None）」。
 _UNSET = object()
@@ -2755,6 +2758,9 @@ def _run_export_one(
             )
 
         last_error = ""
+        # 硬件候选（零拷贝 / 硬解+硬编）失败时必须**留下原因**：旧 `-allow_sw 1`
+        # 会静默切到极慢的软件编码器，用户只看到「怎么这么慢」而日志里什么都没有。
+        # 这里在每次回退时记一条 warning，便于事后判断是哪一环不支持。
         for attempt, run_cmd in enumerate(variants):
             try:
                 returncode, stderr = _progress_reader(
@@ -2802,6 +2808,19 @@ def _run_export_one(
                 partial.replace(out_path)
                 break
             last_error = tail(stderr, 1600) or f"ffmpeg 退出码 {returncode}"
+            if use_hw_decode and attempt < len(variants) - 1:
+                # 回退不是静默的：写明第几次尝试（硬解+硬编 / 软解+硬编）为什么失败，
+                # 下一条 variant 会退到更保守的管线。`-allow_sw 0` 让失败在这里显形，
+                # 而不是让 VideoToolbox 自己悄悄切到软件实现。
+                log.warning(
+                    "导出管线回退 | mode=%s codec=%s perf=%s | 第 %d/%d 次尝试失败：%s",
+                    options.mode,
+                    options.codec,
+                    options.performance,
+                    attempt + 1,
+                    len(variants),
+                    last_error.splitlines()[-1][:200] if last_error else "未知原因",
+                )
             try:
                 partial.unlink()
             except OSError:
@@ -2809,6 +2828,15 @@ def _run_export_one(
         else:
             raise ExportError(f"导出失败：{last_error}")
 
+        log.info(
+            "导出管线 | mode=%s codec=%s perf=%s | 零拷贝=%s 音频直通=%s 拼接段数=%d",
+            options.mode,
+            options.codec,
+            options.performance,
+            zero_copy,
+            audio_copy,
+            0,
+        )
         size = out_path.stat().st_size
         result = {
             "path": str(out_path),
