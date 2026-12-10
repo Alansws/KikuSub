@@ -244,6 +244,14 @@
     `editNonce` 本来就落在原文框，不需要为了焦点去改模式。
     守卫：`tools/shots/verify_bilingual_insert_and_adopt.mjs`（右键添加后段控与偏好都
     不变）。
+  - **空占位条不会被区间写回删掉（2026-12-11 顺查）**：`merge_replace_range()` 收尾
+    用的排序去重函数默认过滤空文本（模型侧的空结果不是字幕），于是用户插入的空条会
+    随**任何一次**区间写回静默消失——急救采纳、转写选区、追加转写都走这条。现在
+    旧表这一侧开 `keep_empty=True` 保留占位条，新句这一侧的空文本仍然丢弃；占位条
+    若落在被替换的区间**内**，仍随区间一起换掉（「这段重来」本来就该覆盖它）。
+    守卫：`tests/test_server_jobs_range.py`（区间外保留 / 区间内替换 / 新句空文本仍丢 /
+    会话级写回含译文轨不错位 4 条）+ 回归脚本
+    `tools/shots/verify_bilingual_insert_and_adopt.mjs`（空条一路活到采纳之后）。
   - **右键菜单与新建音色浮层必须用 `portal` 挂到 `body`**：`.view-enter.animated` 的
     切页动画 `fill-mode: both` 会让计算后的 transform 变成 identity matrix，从而成为
     `position: fixed` 的包含块；留在里面会把菜单整体推偏「侧栏 + 工具栏」的距离
@@ -1265,6 +1273,8 @@
   人能对照）；其余新句留空（待译）；配不上的旧条目丢弃。整片 / 追加转写仍然整轨丢弃
   （时间轴全换了，搬过去只会张冠李戴）。前端在 job 完成时补一次 `loadTranslations()`，
   否则双语行会整体错位一条。
+  区间**外**的条目（含用户手插、还没打字的空占位条）在 `kept` 一侧原样保留，
+  不参与「整条相同 / 时间重叠」的搬运——它们根本没被这次操作碰到。
 - **急救「采纳」必须重拉译文轨（2026-12-11 用户报障）**：`adoptCandidate()` 走
   `apply-range` 时服务端 `replace_review(keep_translations=True)` 会 `remap_track()`
   重排译文，回包 `_snapshot()` 却**不含译文**；旧实现只 `refreshCues()`，于是区间内

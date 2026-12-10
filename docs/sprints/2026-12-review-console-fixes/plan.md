@@ -409,7 +409,8 @@ bash tools/shots/capture_matrix.sh --states "review" --out /tmp/shots-review
 ### 9.2 验证记录
 
 - `python -m core.smoke`：通过（core 可独立冷启动）。
-- `pytest -q -m "not needs_ffmpeg"`：**1920 passed, 1 skipped**（OmniVoice 权重用例跳过）。
+- `pytest -q -m "not needs_ffmpeg"`：**1924 passed, 1 skipped**（OmniVoice 权重用例跳过；
+  含 §9.3.2 那次顺查修复新增的 4 条占位条用例）。
 - `cd desktop`：`npm run test:main` **762/762**（C1 之前 757，倍速单测 4 → 9 条）；
   `npm run check` / `npm run check:svelte`（**0 错，与基线 0/0 持平**）/ `npm run build` 全绿。
 - `pytest -q tests/test_docs_health.py tests/test_big_file_budget.py tests/test_ui_label_hygiene.py`：全绿
@@ -422,7 +423,9 @@ bash tools/shots/capture_matrix.sh --states "review" --out /tmp/shots-review
     证明它抓得住旧代码（不是永真用例）；
   - `verify_translation_flow.mjs`：**27/27**（补译直接落框 + 落轨、无 `.ai-draft`、
     toast 含「已补译」、`⌘Z` 一步回「待译」）；
-  - `verify_cue_add_and_flag_return.mjs` / `verify_audio_rescue.mjs`：既有断言全绿。
+  - `verify_cue_add_and_flag_return.mjs` / `verify_audio_rescue.mjs`：既有断言全绿；
+  - `verify_bilingual_insert_and_adopt.mjs` 在 §9.3.2 修完之后去掉了「先打字」绕行，
+    改成断言那条空占位条一路活到采纳之后（26 条仍然全绿）。
 - 截图目检（`read_image`，无窗口落盘）：`review` 状态时间码右侧常驻 `1×` 胶囊且进度条
   未被挤压；倍速浮层读数 `1.39×` + 对数滑杆 + 九档预设 + 键位提示，全在视口内；
   补译完成态译文已落轨、表格 sub 行显示译文、没有草稿条。
@@ -440,11 +443,14 @@ bash tools/shots/capture_matrix.sh --states "review" --out /tmp/shots-review
    实测它与当前界面 PSNR 只有 **13.97dB**——那张基线停在 2026-11-26，中间隔了检查器重构、
    侧栏分组、TTS 控件等多轮界面改动。只重出这一张会让基线集自相矛盾（review 判 `inf`、
    其余仍 ~14dB），等于把「刚才改坏了什么」这个信号抹掉。要重出就整批重出，另开一单。
-2. **新回归脚本里先给空字幕打一句原文再采纳**。顺查出「**空字幕会被任何 replace-range
-   顺手删掉**」：`core/cues.py::_unique_sorted_cues()` 过滤空文本行，而急救采纳 /
-   转写选区都要经过它——用户刚插、还在等手打的空条会在下一次区间操作里静默消失。
-   这与三处报障无关，且要动 `server/` 语义，已记进 `docs/backlog.md` P1；脚本绕开它，
-   但断言仍完整覆盖「插入不改模式 / 采纳不改模式 / 区间外译文逐字不错位」。
+2. ~~**新回归脚本里先给空字幕打一句原文再采纳**~~：顺查出「**空字幕会被任何
+   replace-range 顺手删掉**」——`core/cues.py::_unique_sorted_cues()` 过滤空文本行，
+   而急救采纳 / 转写选区都要经过它，用户刚插、还在等手打的空条会在下一次区间操作里
+   静默消失。当时先记进 `docs/backlog.md` P1、脚本绕开它；**用户随后要求直接修，
+   已在同一分支修掉**（`_unique_sorted_cues(..., keep_empty=)` + 三处会话合并点 +
+   qa / audit 的四次往返；模型侧空结果仍然丢弃）。守卫是
+   `tests/test_server_jobs_range.py` 的 4 条用例，回归脚本也去掉了「先打字」绕行，
+   改成断言空占位条一路活到采纳之后——原始三处报障的断言一条没少。
 3. **`verify_translation_flow.mjs` 动工前就是红的**：整轨读数早已搬进 `TrackBar` 的「⋯」
    标题（`.tb-status` 只在浮层里），提交按钮早已是 `.dirty-bar .commit`
    （`.actions .commit` 根本不存在，旧选择器让脚本静默不提交）。C4 一并修好两处选择器，
