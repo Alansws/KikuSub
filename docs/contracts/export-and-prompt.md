@@ -63,17 +63,64 @@
   修复竖屏 1080×1920 误套 4K 码率）、帧率（>45fps ×1.35）与编码效率（`codec` 支持 `h264` / `hevc`，
   HEVC 约 ×0.72 且带 `-tag:v hvc1`）计算；四档基准升级至短视频平台抗二次压缩标准（1080p@30fps H.264：
   轻量 5M / 平台推荐 9M / 高画质 15M / 母版 24M；4K 平台推荐约 30M）。
-- **硬字幕性能优化与 CPU 占用三档（2026-12 新增）**：
-  - macOS 重编码默认优先 `-hwaccel videotoolbox` 硬解 + `h264_videotoolbox` / `hevc_videotoolbox` 硬编
-    （失败依次回退软解+硬编、软解+`libx264/libx265`）；`overlay` 前统一 `format=yuv420p` 避开 10-bit 软混合；
-    1080p 及以下精灵免每帧 `scale`，4K 精灵改 `bilinear`，输入对齐源帧率并加 `shortest=1`。
-  - `performance` 提供三档 CPU 策略（默认 `balanced`）：`quiet`（后台流畅：`threads=2, nice +15`，
-    约 ~15% CPU，办公不卡）、`balanced`（平衡：`threads=min(4, max(2, cores//3)), nice +5`，约 ~25–30% CPU）、
-    `max`（性能拉满：不限线程 `nice 0`）。**禁止**混用 `taskpolicy -b` 锁 E 核（实测 `zscale` 掉速 10 倍）。
-- **互动监看与波形入/出点裁切台（2026-12 新增）**：导出页左侧集成 `ExportMonitor`（实时视频播放 +
-  画幅构图预览 + `字幕精渲`/`字体特写` 切换 + 竖屏平台安全区参考线）与 `ExportTrimTimeline`
-  （复用 `/api/media/{id}/peaks` 音频波形、可拖拽 IN/OUT 把手实时 scrub 画面、支持滚轮缩放与 `I / O / Space / [ / ] / , / . / X` 快捷键），
-  与 `exporter.clip` 双向同步并进统一历史。
+- **硬字幕管线：单路 `ffconcat` 透明字幕流（2026-12 重做，取代精灵图）**：
+  - 每句非空字幕各渲染一张紧凑透明 PNG（`ThreadPoolExecutor` 并行，worker 数随性能档位
+    `quiet=2 / balanced=4 / max=min(8,cores)`），按精确起止时间写一份 `ffconcat`
+    （`ffconcat version 1.0` 头 + 空白间隔用 `blank.png` + 末尾补一张兜底帧），
+    FFmpeg 只多挂 **1 个输入** + **1 次 `overlay`**。
+  - **禁止退回**「一批精灵图 + N 路 `-loop 1` PNG 常驻输入 + N 层嵌套 `if(between(...))` 的
+    `crop` + N 级 `overlay`」：即便 `overlay` 带 `enable`，上游 N 路解码与表达式仍持续求值，
+    这是长片 burn 慢的主因。删掉 `ffconcat` 头或末尾兜底帧会让最后一条字幕被截断（实测
+    声明 10s 只出到 3.03s）。
+  - `overlay` 前统一 `format=rgba` 并 `fps` 对齐源帧率、`shortest=1`；逐帧抽检误差 ≤ 1 帧。
+    `burn` 的章节输入序号 = `1 + 精灵/附加输入数 + (concat 流存在则 1)`。
+- **编码管线与性能三档（2026-12 重建，全部有基准数字）**：
+  - **同尺寸同比例绝不插 `scale`**：`compose_video_filter()` 在 `src_w==dst_w && src_h==dst_h`
+    时直接 `setpts + setsar`，跳过 `scale=…:flags=lanczos`。旧实现无条件缩放，逼每帧
+    `GPU→CPU` 拷贝 + 6-tap 重采样 + 回传。
+  - **macOS `soft` 零拷贝**：`platform == Darwin` + `mode == soft` + 非 HDR 映射 +
+    `aspect == source` + 分辨率不变时，加 `-hwaccel videotoolbox -hwaccel_output_format
+    videotoolbox_vld`，**不加 `-pix_fmt`**（加了 FFmpeg 会插 auto_scale 并报
+    "Impossible to convert"），帧全程留在 Apple Media Engine 显存里直入硬编。
+    自动回退链保持：零拷贝硬管线 → 硬解+硬编 → 软解+硬编 → 软解+软编。
+  - **`-allow_sw 0`**：硬件编码候选一律禁软回退，失败由外层 `variants` 显式回退到
+    `libx264`/`libx265`。旧 `-allow_sw 1` 会在参数不兼容时静默切到极慢的软件实现。
+  - **VT 显式档位**：`hevc/h264_videotoolbox` 按 `quiet`（`-power_efficient 1`）/
+    `balanced` / `max`（`-prio_speed 1 -power_efficient 0`）传参。实测 `-prio_speed 1`
+    让 1080p 60s HEVC 从 8.4s → 5.0s。**`max` 档 h264 优先 `libx264 -preset veryfast`**
+    （实测 ~15×，硬编恒为 ~7.4× 且不受任何 VT 选项影响）。
+  - **`-threads N` 禁止用于限速**：它同时钉死解码、滤镜与软编帧线程（实测 `libx264
+    -threads 2/4` 把 3.5s 拖到 7.5s）。三档只收敛 `-filter_threads`，编码器线程交还 FFmpeg，
+    其余靠 `nice`。
+  - **音频直通**：源音轨是 AAC/MP3/AC3/EAC3/ALAC 时 `-c:a copy`，不再整片重编。
+  - **禁止**混用 `taskpolicy -b` 锁 E 核（实测 `zscale` 掉速 10 倍）。
+  - 基准与取舍数字见 `docs/export-benchmark-2026-12.md`；改编码参数必须重跑
+    `tools/eval/bench_export.py` 并同步 `_baseline_speed_x()` 的实测表。
+- **进度回报带实时 ETA（2026-12 新增）**：`_progress_reader` 用指数滑动平均倍速算
+  `eta_s`（0.7 旧 + 0.3 新，避免剩余时间乱跳）与 `avg_speed`，随 `on_progress` 的
+  `extras` 透传；`plan_export()` 的估算改为 `estimate_speed_x()` 按模式/编码/分辨率/HDR
+  逐层打折的实测基准表，不再写死 `{quiet:2.0, balanced:2.9, max:3.8}`。
+- **多章节范围（2026-12 新增，D1）**：`ExportOptions.segments`（`core.clip_range.ClipSegment`）
+  + `split_by_chapter`；`clip_start/clip_end` 100% 向后兼容。
+  - **相邻归并**：`plans_segments()` 先把重叠段合并、再把间隔 ≤ 0.5s 的相邻章节合并成
+    单段直切（零拼接开销），此时 `plan.segments == []`。
+  - **不相邻多章合并**：逐段按同一编码参数切编到 `seg_NN.mp4`（段内不嵌字幕）→
+    `-f concat -safe 0 -i list.txt -c copy` 无损拼接 → 一次 remux 注入重排后的字幕与
+    `ffmetadata` 章节（字幕按各段累计时长 `acc_offset` 顺延）。
+  - **按章拆分**（`split_by_chapter=True`）：单槽任务内逐章调用单段实现，各章独立产物
+    + 独立 SRT；取消时**已完成的整章文件保留**并在 `result.outputs` 列出。
+  - `ExportPlan` 回传 `segments` / `output_count`（合并=1、拆章=N）/ `pipeline_hint`；
+    结果在拆章时带 `outputs: [{path,name,size,duration,label,srt_path,batch_index}]`。
+  - 字幕侧 `POST /api/cues/export` 同样接受 `segments`，多段时按拼接后的时间轴重排
+    （`keep_absolute_timeline` 仍保留原片绝对时间）。
+  - 回归：`tests/test_export_segments.py`（相邻归并、跨章拼接重排、copy 拼接、按章拆分、
+    重名不覆盖、字幕多段导出）。
+- **监看与波形裁切台（2026-12 重做）**：导出页左侧是**唯一**的画面监看区，
+  不再有「成片监看」标签与「互动画面 / 字幕精渲 / 字体特写」切换；**所有模式**都实时叠字
+  （`burn` 1:1 复刻字体/字重/字号/描边/阴影/边距/双语副行，`soft`/`copy` 用清爽默认样式），
+  右上角一键显隐。`ExportTrimTimeline` 复用 `/api/media/{id}/peaks`，滚轮用与核对台相同的
+  `Math.exp(deltaY * …)` 连续缩放 + 对数缩放滑杆 + 视窗动态重采样，波形可直接拖选范围、
+  章节色条可点击多选，`I / O / Space / [ / ] / , / . / X` 快捷键保留。
 - 三种模式：`burn`（重编码 + 烧录）、`soft`（重编码 + `mov_text` 软字幕）、
   `copy`（`-c copy` + 软字幕，MP4 不兼容时退回 MKV）。`copy` 模式忽略画幅/分辨率/
   码率，规划里要明确告诉用户。
