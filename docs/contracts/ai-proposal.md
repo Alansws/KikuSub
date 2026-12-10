@@ -725,3 +725,52 @@
   空槽位保护 / accept）、`tests/test_i18n.py`（merge 口径）、
   `tools/shots/verify_gap_fill.mjs`（真实界面：处理范围勾选仅待译与过期 → 复制提示词 → 主表解析取消勾选只写一条 →
   高级 Sheet 补最后一条 → 已核对译文不变）。
+
+#### 3.7.15 翻译风格记忆库（Style Memory，2026-12-11）
+
+> 触发：用户要求「让外部 AI 与内置 AI 越翻越像我要的味道」。纯文字规则对 LLM 是弱约束；
+> `(原文 | AI 不理想示范 | 我的理想译文)` 是强对比监督信号（Contrastive Few-Shot）。
+> 它与个人词库（`core/lexicon.py`）**完全分离**：个人词库已退出提示词链路，只给人看；
+> 本库只服务翻译出口。
+
+- **落盘**：`core/translation_style.py`，路径 `~/Library/Application Support/KikuSub/
+  translation_style.json`（`paths.STYLE_MEMORY_PATH`，`KIKUSUB_STYLE_MEMORY_PATH`
+  可覆盖），0600 + 非空 `.bak` 滚动备份 + 模块锁 + 原子写。schema v1：
+  `profiles`（id / name / description / max_inject / max_pinned）、`examples`
+  （jp / bad_zh / good_zh / reason / terms / pinned / source / used_count / 时间戳）、
+  `term_prefs`（jp → prefer / avoid[]）、`film_metrics`（media_key + pass_rate）。
+- **采集口径 `ai_initial`**：`Session.TranslationTrack` 新增逐条对齐的 `ai_initial`
+  （与 `texts` 等长；旧快照缺字段时整段丢弃而不是错位）。写入时机：整轨 AI 应用 /
+  粘贴外部译稿（`set_translation(ai_initial=texts)`）、补译回填与提案应用
+  （`ai_indices = 写入下标`）。**人工单句 `patch_translation` 永不覆盖它**；删除 /
+  插入 / 切割 / 合并 / 局部重转（`remap_track`）/ 工作区快照都同步搬移长度。
+- **差异候选**：`extract_diff_candidates(cues, ai_initial, current_texts, existing)`。
+  只改标点 / 空格的不算；已入库的同一对跳过；未译的位置跳过；按「改动幅度 + 可读性」
+  排序，并算本片一次性通过率 `accepted / with_ai`。响应里带 `media_key/name`，
+  收割抽屉入库时一起写 `film_metrics`。
+- **动态召回 `select_for_batch(batch_jp, profile, max_total=12, max_pinned=5,
+  max_chars=1600)`**：① 黄金置顶先占位（默认 ≤5）；② `term_prefs` 假名折叠后命中
+  即进「词汇偏好」小节；③ 其余按「词锚点 5.0 / 汉字·片假名词根重叠 3.0 / 字符 2·3-gram
+  1.5 / 反例丰富度 0.5」打分；④ 全程硬截断条数与字符数，超出时 `truncated=true`。
+- **示范块 `format_style_block()`**：标题「【翻译风格校准示例」+ 词汇偏好行 +
+  编号的 `原文 / ✕ 避免 / ✓ 理想 / 备注`。手动提示词通道支持模板里写
+  `{{STYLE_EXAMPLES}}`；没写占位符时附在提示词末尾（不进 JSON 键）。自动 API 翻译
+  在**每块**的 user 消息后附本块动态召回（`core/ai_translate._run_chunk`），
+  润色出口不注入（不串题材）。
+- **接口** `server/routes_style_memory.py`：`GET /api/style-memory`（全量 + `stats`）、
+  examples / profiles / term-prefs 的增删改与 `/pin`、`POST /import`（三列文本或 JSON 行）、
+  `GET /candidates`、`POST /preview-match`（预览条数 / 字符 / 命中项，**不推进
+  `used_count`**）、`POST /distill-prompt`、`POST /film-metrics`、
+  `GET /export?format=json|tsv|md`（响应只回路径与条数）。
+- **蒸馏 `build_distill_prompt()`**：打包当前分组样本 + 词偏好 + 用户 V1 提示词，
+  要求外部模型输出「硬性用词对照表 / 3–5 条具体避坑规则 / 融合后的 V2 全文」。
+  界面一键复制去外部模型，产出的 V2 存进「提示词库 → 翻译」，完成
+  「单句纠偏 → Few-Shot → 规则蒸馏升级模板 → 下一片通过率跃升」的闭环。
+- **界面入口**：一级页「风格校准」（`views/StyleMemoryView.svelte`，侧栏工具区）、
+  翻译页「风格校准」下拉（`localStorage: kikusub.styleProfile`）+「收割差异」、
+  核对台译文标题栏「记入风格校准」（只在 `hasStyleDiff` 时出现）、
+  全片收割抽屉（`StyleHarvestSheet`）、蒸馏弹窗（`StyleDistillSheet`）。
+- **回归**：`tests/test_translation_style.py`（落盘 / 解析 / 候选 / 召回预算 / 块格式 /
+  蒸馏 / 导出）、`tests/test_server_style_memory.py`（CRUD / 候选 / 注入 / 导出 /
+  通过率）、`tests/test_translation_style.py::test_run_translate_injects_style_block_per_chunk`、
+  `tools/shots/verify_style_memory.mjs`（9 段静默闭环）。

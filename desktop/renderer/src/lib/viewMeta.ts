@@ -81,6 +81,8 @@ export const NAV_GROUPS: NavGroup[] = [
 export const UTILITY_ITEMS: NavItem[] = [
   // 个人词库是一级页面（2026-12-11 从设置页第 5 页签迁出）：⌘9 不影响 ⌘1–⌘8。
   { view: 'lexicon', icon: 'book', label: '个人词库', key: '⌘9' },
+  // 风格校准库：翻译复利飞轮的入口；不占全局键（从「双语翻译」页也有直达入口）。
+  { view: 'style', icon: 'sparkle', label: '风格校准', key: '' },
   { view: 'settings', icon: 'gear', label: '设置', key: '⌘,' },
 ];
 
@@ -97,6 +99,7 @@ const LABELS: Record<View, string> = {
   report: '任务详报',
   settings: '设置',
   lexicon: '个人词库',
+  style: '风格校准',
 };
 
 /** 页面的展示名（标题栏面包屑、空态文案、无障碍名都读它）。 */

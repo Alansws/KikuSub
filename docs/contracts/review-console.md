@@ -1936,139 +1936,82 @@
   （含一条真 TestClient 桥的端到端）、`tools/shots/verify_filler_clean.mjs`
   （22 条静默断言 + `KIKUSUB_FILLER_THEME=dark` / `KIKUSUB_FILLER_FINAL=multiword` 两版取证）。
 
-#### 3.4.32 个人词库：跨片知识、按需注入、三个入口（2026-12-09）
+#### 3.4.32 个人词库：三要素词汇本（2026-12-11 重写）
 
-> 触发：用户精校日语成人影片时，「下次听到类似的声音，我确实能回去找」——需要一份
-> **跨片**积累的听写纠错与语块库。它与本片专名词表是两个东西。
+> 触发：用户报障「记录全没了」（前端 `loaded` 状态 Bug）+「AI 补全」25 秒才返回
+> 422 + 分类（错听/语块/专名）与假名/错写框让「随手记一个词」变成填表。这一版把
+> 词库收回「**日语词 / 语块 + 自动罗马音 + 我的中文释义**」三要素，例句降权为折叠附注。
 
-- **两个词表不许合并**：`core/glossary.py` 是「本片专名必须严格统一」（按媒体指纹隔离、
-  上限 200、是**法条**）；`core/lexicon.py` 是「我的语言知识」（跨片、长期、可搜、含例句、
-  是**提示**）。提示词里两个块也分开命名（「【专名词表（必须严格统一）」vs
-  「【个人词库（本片命中，仅供参考）」），混在一起模型会把提示当法条执行。
-- **`search` 与 `match` 是两个口径，不许合成一套实现**：`search` 给人翻找（`term` /
-  `reading` / `romaji` / `wrong_forms` / `meaning` / `preferred_zh` / `examples[].jp`
-  多字段子串、长尾）；`match` 只认 `term` 与 `wrong_forms`（宁缺勿滥——注入错一条就是
-  污染），并有三条硬规则：折叠假名并去空白后 **< 2 的词条不参与**、**纯 ASCII 错写要
-  左右非字母边界**（`kingking` 不许命中 `askingking` 中段）、**Top 30 截断排序写死**
-  （wrong_forms > term → 命中长度降序 → 频次降序 → hits 降序 → term 字典序）。
-- **`hits` 只在内存累加**：模块级 `_HIT_DELTAS`，随**下一次真实写盘**合并进卡片
-  （`_write_payload` 里 `pop` + `clear`）。每命中一次就写盘会让打字卡顿——一次
-  `$derived` 重算可能几十次命中。**禁止**改成「重读文件再覆盖」：那会把内存里累加的
-  计数冲掉。
-- **`lexicon.json` 一个文件两个区段**（`cards` + `fillers`），落盘 0600（`chmod_private`，
-  与 `server/runtime_file.py` 同口径）、不进仓库。所有「读 → 改 → 写」整段持
-  `threading.RLock`——两个区段耦合在同一文件里，只锁写会让 A 线程读到的旧 `fillers`
-  覆盖 B 线程刚写进去的 `cards`。
-- **读出口只有磁盘**：`GET /api/lexicon/export` 的响应只有「写到哪、几条、多少字节」，
-  **正文一个字段都不回**（对齐 `glossary list --out` 的隔离口径）；`kikusub lexicon
-  export` 同样必须给 `--out`。sensitive 模式下 `search` / `match` / `export` 只回条数与
-  id 摘要，`add` 的明文参数被拒、只许 `--file`。
-- **`match` 的 sensitive 追加一条**：除了 `format_prompt_block(sensitive=True)` 只输出
-  「错写 → 正确写法」，`/api/lexicon/match` 的响应还要去掉 `preferred_zh` 并记
-  `lexicon_inject blocked_fields=semantic`。理由：错写对照是纯听写信息，语义信息才是
-  「内容」；后者发到云端等于把台词内容漏出去。
-- **注入默认关，且只有两档**：`lexicon_inject: "off" | "polish"`（默认 `off`）。`polish`
-  只在**锁轴润色 / 重排润色**注入，**翻译恒不注入**（D-3：翻译最怕串题材）。要做 `all`
-  必须同时改 `core/ai_translate.py` 并补单测——独立改动，不要顺手加。
-- **只注入本批次命中的那几条**：`_lexicon_block()` 先 `match_cards()`（上限 30 条），
-  没命中返回空串。手动提示词按**当前处理范围**切片再匹配，自动任务用本次要处理的
-  `texts`——「文件里有一万条」与「这批字幕命中三条」是两件事。
-- **词库块附在 JSON 载荷之后，不塞进 JSON 键**：`core/ai_polish.py` 的
-  `LEXICON_HEADER` 是拼块与切块共用的唯一判据。放进 `glossary` 键会让模型把提示当法条；
-  新开一个 JSON 键又会被当成「要按这里改写」的 schema 字段。
-- **罗马音补假名只有后端一份**：`core/romaji_kana.to_kana()` 在 `Card` 归一化时补齐，
-  CLI 与前端都**不维护第二份映射表**（`gingin → ぎんぎん`、`guchuguchu → ぐちゅぐちゅ`）。
-- **三个入口，都在不收行数预算的文件里**：收录是 `ModalSheet` 640（`LexiconCaptureSheet`，
-  JP 例句锁定、ZH 可改、「保存并继续收录」保留例句清空其余字段）；速查是
-  `PopoverControl` 挂 body（`LexiconLookupPopover`，`⌘⇧Y` = `review.lexicon`，
-  **不切页不动当前句**）；管理是设置页第 5 页签（`LexiconTab`：注入开关 / 导入 / 列表 /
-  导出）。右键「收入个人词库」**不带尾部省略号**（`test_ui_label_hygiene.py`）。
-- **选区快照要提前记**：收录面板预填「词条」用 `lib/lexicon.svelte.ts` 里 5 分钟有效的
-  `{text, at}`，由 `CuePane` 的 `onmouseup` / `onkeyup` 写入。**不能**在打开面板时才读
-  `document.activeElement.selectionStart`——那一刻焦点已经跑到按钮 / 菜单项上，读到的
-  永远是空。
-- **浮层锚点必须非零尺寸、但自己不能 `position: fixed`**：`PopoverControl` 用
-  `.ui-pop-wrap` 的 `getBoundingClientRect()` 定位，rect 是 0×0 时会被判定成「触发器已
-  卸载」并立刻关掉面板。真正的位置由 `App.svelte` 根上一个 fixed 的 1×1 包裹层给
-  （实测踩过：锚点自己 fixed 时包裹层仍然是 0×0）。
-- **设置页第 5 页签的宽度是靠量出来的，不是估的**：DOM 实测 720 / 680 / 640 / 600px
-  四档下 5 个页签都没有溢出（`scrollWidth == clientWidth`、高度恒 26px 不折行）。
-  这是「前两项标签缩成『引擎』『外观』」的结果；`hint` 保留完整说法，站内 6 处
-  「设置 → 引擎与模型」的指路语**不改**（那是「去哪找」，说长一点更好懂）。
-  `FloatingPreferencesWindow` 的 `minW` 540 → 600，`.set-nav` 加 `overflow-x: auto`
-  作为更窄场景的兜底（只加这一层，不动 `SegmentedControl` 的通用行为）。
-- **不改 `store.svelte.ts` 与 `ReviewView.svelte`**（红线 11，预算仍 3118 / 1771）：
-  新状态全在 `lib/lexicon.svelte.ts`，选区记录只给 `CuePane` 加了两个事件绑定。
-- **回归**：`tests/test_lexicon.py`（38 条：schema / 0600 / hits 内存累加 / search 四条
-  路径 / match 三规则 / 提示词块）, `tests/test_server_lexicon.py`（32 条，含导出零正文
-  回显与 0600、sensitive 两条路径）, `tests/test_ai_polish.py`（词库块在 JSON 之外、
-  与 glossary 分开、每块都带）、`tests/test_server_ai.py`（默认 off、范围过滤、翻译不
-  注入、sensitive 字段过滤、自动任务三种开关状态）、`tests/test_kikusub_cli.py`
-  （12 条，含真 TestClient 桥）, `tools/shots/verify_lexicon.mjs`（36 条静默断言）,
-  `tools/shots/capture_lexicon_ui.mjs`（Light / Dark 各四张取证图）。
+- **字段口径**：主流程只认 `term` / `romaji` / `meaning`（+ 可选 `examples` / `note`）。
+  `reading` / `wrong_forms` / `preferred_zh` / `kind` **降级为静默兼容字段**：旧
+  `lexicon.json` 照读、一条不丢，但不再出现于表单、筛选与主列表；新卡 `kind="chunk"`。
+- **带汉字也能秒出罗马音**：`core/ja_romaji.auto_romaji()` 三级管线——纯假名走
+  `core.romaji_kana`（零开销）；含汉字走 macOS `CoreFoundation.framework` 的
+  `CFStringTokenizer`（`ja_JP`，ctypes，无外部依赖、纯离线、< 1ms）并做促音 / macron
+  / 词间空格规范化（`言ってる→itteru`、`手まんこ→te manko`、`興奮→koufun`）；
+  非 macOS 只转假名片段，**绝不报错、绝不编造**。**保存时只填空字段**，用户手改过的
+  罗马音永远不被覆盖（`_fill_romaji`，有单测钉住）。
+- **落盘与备份**：`lexicon.json`（0600，`KIKUSUB_LEXICON_PATH` 可覆盖）单文件承载
+  `cards` + `fillers`；所有「读→改→写」持模块锁。每次真实写盘前把上一份**非空**库
+  滚动备份到 `lexicon.json.bak`（0600）——空库不备份，避免把唯一有价值的备份挤掉。
+- **状态 Bug 的根本修法**：前端保存后**不再**把 `lexicon.loaded` 置 true；冷启动后
+  保存第一条会触发一次 `loadLexicon(true)` 拉回全量。词库页 `onMount` 永远静默刷新。
+- **搜索口径**：`POST /api/lexicon/search` 匹配 `term` / `romaji`（**忽略空格与
+  连字符**，`te manko` 与 `temanko` 等价）/ `reading` / `wrong_forms`（老数据入口）/
+  `meaning` / `note` / `examples[].jp` / `examples[].source`；支持
+  `sort = updated_desc | created_desc | romaji_asc | missing_meaning_first`；
+  `kind` 不再是打分维度。
+- **统计与补齐**：`GET /api/lexicon` 附带 `stats`（总数 / 有释义 / 待补 / 7 天 / 30 天 /
+  来源片数 / top_sources）；`POST /api/lexicon/romaji` 是无状态纯本地读音；
+  `POST /api/lexicon/backfill-romaji` 一次读写补齐全库空白罗马音。
+- **导出**：`json / csv / md`；CSV 列固定为
+  `term, romaji, meaning, example_jp, example_zh, source, note, created_at, updated_at`；
+  Markdown 是可直接粘进 Obsidian 的四列表格。响应仍只回「路径 / 条数 / 字节数」，
+  正文不出 HTTP（sensitive 下额外留审计日志）。
+- **个人词库退出提示词注入链路**（2026-12-11）：`routes_ai` / `jobs` / `ai_polish`
+  里的注入代码整体删除，`lexicon_inject` 旧键只做向后兼容读取、不再生效、不再出现在
+  设置页；`LEXICON_HEADER` / `_with_lexicon` 一并删除（旧调用方传 `lexicon=` 会
+  TypeError）。它与本片专名词表（`core/glossary.py`，法条）也不合并。
+- **回归**：`tests/test_lexicon.py`、`tests/test_server_lexicon.py`、
+  `tests/test_ja_romaji.py`（macOS 分词器实测 10 个真实词条 + 降级路径）、
+  `tests/test_server_ai.py`（注入已拆的守卫）。
 
-#### 3.4.33 个人词库交互与编辑闭环（2026-12-09 晚）
+#### 3.4.33 个人词库交互：一级页面 + 极简录入（2026-12-11）
 
-> 触发：用户装了新版 .app 实际用了一遍，暴露四个可用性问题：设置页第 5 页签被一块
-> 大文本框占着、词条只能删不能改、速查浮层查到也改不了、录入时假名与罗马音要手打
-> 两遍。这一节只写**这次定下来的口径**，与 §3.4.32 的隔离/注入原则一并生效。
+- **一级独立页 `views/LexiconView.svelte`（侧栏工具区，`⌘9`）**：设置页回到 4 页签
+  （引擎 / 外观 / AI / 环境），`LexiconTab` 删除；侧栏工具区与「风格校准」「设置」并列，
+  条目右侧显示实时词条数。
+- **页头统计条**：`总计 N 条 · 本周 +X · 待补释义 M · 来源 K 部片`；「待补释义」是
+  可点击的筛选入口，不是一句提示。右侧常驻「补齐罗马音（N）」（N=0 时不出现）/
+  导入 / 导出（JSON · CSV · Markdown）/ 新建。
+- **顶部内联速记条**：`[词条] → [罗马音] → [释义（选填）] + 添加 ↵`。词条输入即补
+  读音（纯假名本地零延迟，汉字 150ms 防抖问 `CFStringTokenizer`）；`Enter` 落盘、
+  清空三框、焦点回到词条，可连续速记。
+- **卡片网格（默认）/ 紧凑列表**：卡片主视觉只有三行（大字日语 / 等宽罗马音 / 释义）；
+  释义单击原地编辑、`Enter` 保存；例句与备注只在存在时显示底角折叠入口。
+- **背诵遮罩**：`正常 / 遮中文 / 遮日语`，悬停或点击单卡临时揭晓（`revealed` 按卡记）。
+- **筛选与排序**：`全部 | 待补释义 | 最近 7 天`；`最近更新 / 最近添加 / 罗马音 A–Z /
+  待补释义优先`。搜索保留服务端口径（前端不重算命中）。
+- **收录弹窗（`LexiconCaptureSheet`）**：只有三栏 + 折叠例句。核对台收录时顶部保留
+  当前句凹槽、划选「选区填入」/「整句填入」；`⌘↵` 保存、`⌘⇧↵` 保存并继续。
+  砍掉分类分段 / 假名框 / 错写框 / 「AI 补全」慢按钮（读音已本地即时生成）。
+- **速查浮层（`⌘⇧Y`）**：只显示词条 / 罗马音 / 释义 + 编辑；注入开关、分类徽章、假名
+  全部退出。它是「不切页、不动当前句」的翻找入口。
+- **批量导入**：每行 `词条<TAB>罗马音<TAB>释义`（两列亦可），默认「并入」；整表替换
+  必须显式选。旧「错写」二列格式会被当作罗马音读入——完整老数据请走 JSON 备份。
+- **核对台表头右端顶格（2026-12-11 修）**：`.hdr-tools` 从 `right: 88px` 改为
+  `right: var(--sp-2)`（贴表格右缘），断点徽章固定最右、疑难入口向左伸展；两者同时
+  存在时中间一道 `--line-2` 细竖线；表头文字加省略线防窄窗叠字。
+- **回归**：`tools/shots/verify_lexicon.mjs`（9 段闭环：速记 / 原地改释义 / 遮罩 /
+  列表 / 搜索 / 新建 / 核对台右键收录 / `⌘⇧Y`）、`tools/shots/capture_lexicon_ui.mjs`
+  （双主题四态取证）、`desktop/test/settings-tabs.test.mjs`（4 页签）。
 
-- **设置页只留「列表」**：大块 JSON/Tab 粘贴框搬进 `LexiconImportSheet`（挂在
-  `App.svelte` 根上，理由同 §3.4.31 的 `FillerCleanSheet`——`Toolbar` 的
-  `backdrop-filter` 会给 `position: fixed` 的后代另造包含块）。页头主操作栏是
-  `+ 新建词条`（Primary）/ `批量导入` / `导出`，共 3 组。
-- **导出格式收进一枚按钮的菜单**：第一版把 `导出 CSV` 放在筛选分段右边，截图审阅时
-  它被读成了**第四个分段**（形状与 `SegmentedControl` 太像）。同形状不同语义挨在一起
-  就是误读的来源——收成 `导出 ▾ → JSON / CSV`。
-- **搜索框直接用完整搜索**：走 `POST /api/lexicon/search`（假名折叠 / 罗马音 / 错写 /
-  释义），前端不再自己 `includes`，页面也不再挂「不折叠假名，精确搜索走 ⌘⇧Y」的
-  免责声明。把用户赶去另一个界面不是解决办法。回包按 `seq` 丢弃旧的。
-- **筛选分段 `全部 | 错听 | 语块 | 待补全`**：`待补全` = 释义或读音为空。这是「看片时
-  先速记、事后统一补齐」的真实节奏，所以它必须是一个可筛选的**状态**，不是一句提示。
-- **卡片折叠态一行说清，单击原地展开**：折叠态 = 词条 + `假名 · 罗马音` + 分类标 +
-  `← 错写` + 释义；展开后给完整例句（可多条）/ 出处 / 备注 + `编辑` `删除`。Hover 行尾
-  浮现两枚快捷按钮，右键弹 `编辑词条 / 复制词条 / 删除词条`（不带尾部省略号）。
-  **删除沿用「再点一次确认」**，不弹原生 confirm（原生弹窗在 macOS 上会抢焦点）。
-- **同一个弹窗三种模式**（`LexiconCaptureSheet`）：`cue` 收录 / `new` 空白新建 /
-  `edit` 按 `id` 回填编辑。编辑时 `id` **必须回传**——服务端按 `id` 优先合并，不带就
-  退化成「按 term 匹配」，用户改了词条文字再保存会**新建一张**、原卡留在原地。
-  编辑模式下清空例句 = 明确要删（前端显式送 `examples: []`，不送字段等于「没提这件事」）。
-- **点划取词**：`cue` 模式把当前句铺在顶部 `--well` 凹槽里（`well < surface` 在 Light /
-  Dark 都成立，所以它是下沉的槽而不是浮起的卡），可直接在上面拖选，松手后
-  「选区填入词条」变可用；旁边「整句填入」收固定句式。
-  **长句不预填「词条」**（`WHOLE_CUE_TERM_LIMIT = 8` 个假名以内才预填）：整句塞进去之后
-  用户想取中间那个词还得先手动清空，「划选取词」就没有下手的地方了。
-- **按类型突出该填的字段**：选 `错听` 时 `错写` 拿强调环，选 `语块` 时 `释义` 拿强调环；
-  除词条外全部选填，`⌘↵` 极速保存。占位符里不再出现「后端 romaji_kana」「只在常规模式下
-  进提示词」「速查与匹配都认」这类实现向说法。
-- **读音双向补全，纯本地零延迟**：`core/romaji_kana.to_romaji()` 补上对称的一半（赫本式、
-  促音 / 长音 / 拗音 / 外来音 / `ん` 的撇号），前端 `lib/lexiconKana.ts` 保留同构实现
-  ——每敲一个键发一次 HTTP 是把本地输入变成网络输入。**两份表不许漂开**：
-  `tests/test_romaji_frontend_parity.py` 用同一批样例跑 Python 与 node 逐字比对。
-  只补**空着且用户没手动改过**的字段（`readingTouched` / `romajiTouched`）——改过的值被
-  自动逻辑抢回去比不补更恼人。
-- **落盘归一化仍只有后端一份**：`Card` 归一化补两个方向（`romaji→reading`、
-  纯假名 `term→reading/romaji`），CLI / Agent / 批量导入 / 编辑保存都走这条路。
-- **`POST /api/lexicon/autofill` 专治带汉字的短语**：`{term, example_jp?, kind}` →
-  `{reading, romaji, meaning}`。三条：**只回建议、绝不落盘**（`saved: false`）；
-  **sensitive 只许本机回环**，闸门在 `core/lexicon_autofill.resolve_target()` 里、
-  **发请求之前**就拒（错误码 `remote_blocked`）——不做「悄悄换成全局本地地址」的兜底；
-  失败一律结构化 `{code, message}`（`not_configured` / `ai_disabled` / `remote_blocked` /
-  `model_error` / `bad_response`），界面按码给一句人话。模型给的罗马音只留字母
-  （`guchu-guchu` → `guchuguchu`），假名能本地算就用本地的（确定性 > 模型）。
-- **批量导入默认「并入」**：`mode=merge`（默认）按 `id`/`term` upsert，
-  `replace` 才是整表替换。**这条是事故驱动的**：原来只有一个「导入」按钮且口径是整表
-  替换，用户贴一行新词点一下，整份词库就只剩那一行（实测：导入 1 条后列表剩 0 条）。
-  导入是不可撤销的跨片操作，恢复备份的语义必须显式选。
-- **速查浮层的行尾「编辑」常驻但压到 0.5 透明度**：与设置页列表（Hover 才浮现）
-  刻意不同——浮层是「顺手改一句」的场景，Hover 才出现的按钮在小浮层里基本等于没有。
-  浮层**不关**：编辑完还能接着查下一条。
-- **不改 `store.svelte.ts` 与 `ReviewView.svelte`**（红线 11，预算仍 3118 / 1771）：
-  新状态全在 `lib/lexicon.svelte.ts`，`App.svelte` 只多了 `LexiconImportSheet` 一行。
-- **回归**：`tests/test_lexicon.py`（42 条，含 `import_payload` 两档与「并入保住原有卡」）、
-  `tests/test_server_lexicon.py`（46 条，含 autofill 五条错误码、sensitive 零请求、
-  按 `id` 编辑保例句 / 删例句）、`tests/test_lexicon_autofill.py`（19 条）、
-  `tests/test_romaji_kana.py`（37 条）、`tests/test_romaji_frontend_parity.py`（2 条前后端
-  逐字比对）、`desktop/test/lexiconKana.test.mjs`（9 条）、
-  `tools/shots/verify_lexicon.mjs`（58 条静默断言，Light / Dark 各跑一遍）、
-  `tools/shots/capture_lexicon_ui.mjs`（双主题各五张取证图）。
+#### 3.4.34 翻译风格记忆库（2026-12-11）
+
+> 与个人词库**完全分离**的第二个库：个人词库退出提示词链路，只给人看；风格库只服务
+> 翻译出口。详细契约（schema / 召回算法 / 蒸馏）见
+> [ai-proposal.md §3.7.15](ai-proposal.md)。
+
+- 一级页面「风格校准」（侧栏工具区）与「双语翻译」页的「风格校准」下拉 + 「收割差异」；
+- 核对台单句「记入风格校准」只在「有 AI 初译且与当前译文不同」时出现；
+- 全片收割抽屉列出差异候选并写本片初译通过率（`film_metrics`）。

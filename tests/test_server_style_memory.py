@@ -131,6 +131,9 @@ def test_candidates_track_ai_initial_vs_human(client: TestClient):
     )
     assert patched.status_code == 200, patched.text
 
+    track = client.get("/api/translations", headers=AUTH).json()["items"][0]
+    assert track["ai_initial"] == AI_TEXTS, "AI 初译快照要随轨回给本机 GUI"
+
     body = client.get("/api/style-memory/candidates", headers=AUTH).json()
     assert body["lang"] == "zh-Hans"
     assert body["with_ai"] == 2

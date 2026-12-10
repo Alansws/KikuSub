@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "active_profile": "default",
+  "profiles": [
+    {"id": "default", "name": "通用默认", "description": "", "max_inject": 12, "max_pinned": 5},
+    {"id": "pf_adul", "name": "成人互动", "description": "直白、口语、不委婉", "max_inject": 12, "max_pinned": 5}
+  ],
+  "examples": [
+    {"id": "sty_a1", "profile": "default", "jp": "我慢汁出ちゃってるなの？", "bad_zh": "先走汁都流出来啦？", "good_zh": "前列腺液都流出来了？", "reason": "生理词直译，不用日语汉字直搬", "terms": ["我慢汁"], "pinned": true, "source": "GVH-710", "used_count": 3, "created_at": 1796800000, "updated_at": 1796800000},
+    {"id": "sty_a2", "profile": "default", "jp": "すっごい立ってるわ", "bad_zh": "翘得好厉害呀", "good_zh": "勃起得好厉害", "reason": "直白度对齐", "terms": ["立ってる"], "pinned": true, "source": "", "used_count": 1, "created_at": 1796810000, "updated_at": 1796810000},
+    {"id": "sty_a3", "profile": "default", "jp": "焦らされて怒ってるでしょ", "bad_zh": "被吊着胃口不爽了吧", "good_zh": "被我们这样挑逗，受不了吧", "reason": "保留人称与语序", "terms": [], "pinned": true, "source": "", "used_count": 0, "created_at": 1796820000, "updated_at": 1796820000},
+    {"id": "sty_a4", "profile": "default", "jp": "ちんぽ汁溜まってる?", "bad_zh": "憋了一肚子浓汁吧？", "good_zh": "精液攒了好多吧？", "reason": "", "terms": ["ちんぽ汁"], "pinned": false, "source": "", "used_count": 0, "created_at": 1796830000, "updated_at": 1796830000},
+    {"id": "sty_a5", "profile": "default", "jp": "どうしたの、そんなに見つめて", "bad_zh": "", "good_zh": "怎么了，这么盯着我看", "reason": "", "terms": [], "pinned": false, "source": "", "used_count": 0, "created_at": 1796840000, "updated_at": 1796840000}
+  ],
+  "term_prefs": [
+    {"id": "tp_1", "profile": "default", "jp": "我慢汁", "prefer": "前列腺液", "avoid": ["先走汁"], "updated_at": 1796800000},
+    {"id": "tp_2", "profile": "default", "jp": "ちんぽ汁", "prefer": "精液", "avoid": [], "updated_at": 1796810000}
+  ],
+  "film_metrics": [
+    {"media_key": "k1", "media_name": "GVH-710_restored", "profile": "default", "total_cues": 420, "ai_accepted_as_is": 355, "human_edited": 65, "pass_rate": 0.845, "recorded_at": 1796800000},
+    {"media_key": "k2", "media_name": "DMOW-132", "profile": "default", "total_cues": 380, "ai_accepted_as_is": 340, "human_edited": 40, "pass_rate": 0.895, "recorded_at": 1796810000}
+  ]
+}

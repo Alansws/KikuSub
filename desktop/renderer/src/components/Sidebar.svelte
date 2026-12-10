@@ -12,6 +12,7 @@
   import { sidebarPrefs } from '../lib/sidebarPrefs.svelte';
   import { dual } from '../lib/dualReview.svelte';
   import { lexicon } from '../lib/lexicon.svelte';
+  import { styleMemory } from '../lib/styleMemory.svelte';
   import { NAV_GROUPS, UTILITY_ITEMS } from '../lib/viewMeta';
   import { settingsNav, toggleSettings } from '../lib/settings/nav.svelte';
   import appIcon from '../assets/app-icon.png';
@@ -21,6 +22,7 @@
     if (view === 'review' && app.cues.length) return String(app.cues.length);
     if (view === 'dual' && dual.exists) return String(dual.stats?.badge ?? 0);
     if (view === 'lexicon' && lexicon.cards.length) return String(lexicon.cards.length);
+    if (view === 'style' && styleMemory.examples.length) return String(styleMemory.examples.length);
     return '';
   }
 

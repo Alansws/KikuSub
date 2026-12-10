@@ -207,6 +207,8 @@ export async function applyDevSeed(seed: {
         // 夹具写好之后要让界面的全量列表看到它（`lexicon.loaded` 已经为 true，
         // `loadLexicon()` 默认会早退，所以这里显式 force）。
         reloadLexicon: () => loadLexicon(true),
+        reloadTranslations: () => loadTranslations(),
+        refreshCues: () => refreshCues(),
         searchLexicon: (body: { query: string }) => api.searchLexicon(body),
         exportLexicon: (body: { format: 'json' | 'csv'; out: string }) => api.exportLexicon(body),
         importLexicon: (body: { payload?: unknown; text?: string }) => api.importLexicon(body),

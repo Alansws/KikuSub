@@ -11,9 +11,9 @@
 | [../PRODUCT.md](../PRODUCT.md) | **产品事实**：用户、定位、运行上下文、能力与约束、产品原则。 |
 | [../AGENTS.md](../AGENTS.md) | **索引**：项目定位、仓库结构、红线与改动纪律、契约索引。细节在 `contracts/`，不要把规则写回这一页。 |
 | [contracts/](contracts/) | **分域契约正文**。改哪块先读哪份，见下表。 |
-| [contracts/review-console.md](contracts/review-console.md) | 核对台、编辑历史、质检、校对断点、疑难句、单句音频导出、劣质音频急救、句首语气词、个人词库。 |
+| [contracts/review-console.md](contracts/review-console.md) | 核对台、编辑历史、质检、校对断点、疑难句、单句音频导出、劣质音频急救、句首语气词、个人词库（三要素词汇本 + 独立页）、风格校准库入口。 |
 | [contracts/desktop-lifecycle.md](contracts/desktop-lifecycle.md) | 启动、退出清理、日志、模型目录、快捷键、无窗口模式。 |
-| [contracts/ai-proposal.md](contracts/ai-proposal.md) | AI 提案 / 润色 / 翻译 / 结构建议 / 断句重排 / 技能。冻结决定 D-1～D-6，验收断言 A1–A10。 |
+| [contracts/ai-proposal.md](contracts/ai-proposal.md) | AI 提案 / 润色 / 翻译 / 结构建议 / 断句重排 / 技能 / **翻译风格记忆库（对比三元组 + `ai_initial` + 动态召回 + 蒸馏）**。冻结决定 D-1～D-6，验收断言 A1–A10。 |
 | [contracts/export-and-prompt.md](contracts/export-and-prompt.md) | 提示词模板、成片导出（范围、分章、码控两态、舞台）、手动代理。 |
 | [contracts/params-and-presets.md](contracts/params-and-presets.md) | 参数默认值、预设必须绑定引擎、跨引擎载入 409。 |
 | [contracts/engineering-practice.md](contracts/engineering-practice.md) | 长期项目的护栏、规则如何变成测试、多模型协作。新接手先读这份。 |

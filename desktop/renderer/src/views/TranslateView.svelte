@@ -19,6 +19,13 @@
   import { InfoTooltip, MacButton, SegmentedControl } from '../components/ui';
   import '../components/ai/ai-workbench.css';
   import { openSettings } from '../lib/settings/nav.svelte';
+  import {
+    loadStyleMemory,
+    openStyleHarvest,
+    setStyleProfileChoice,
+    styleMemory,
+    styleProfileChoice,
+  } from '../lib/styleMemory.svelte';
   import { untrack } from 'svelte';
   import {
     ai,
@@ -222,6 +229,7 @@
       void loadPrompts();
       void loadAiSetup(true);
       void loadGlossary(app.media?.path ?? '');
+      void loadStyleMemory();
     }
   });
 
@@ -490,6 +498,34 @@
       {#if glossary.entries.length > 0}
         <span class="aiw-glossary-badge">{glossary.entries.length}</span>
       {/if}
+    </MacButton>
+
+    <!-- 翻译风格校准：按「AI 初译 vs 我的终稿」的对比样本动态注入（关闭时不带） -->
+    <label
+      class="aiw-style-pick"
+      title="翻译风格校准：从对比样本里按本批台词动态召回示范；关闭则不注入"
+    >
+      <Icon name="sparkle" size={10} />
+      <select
+        value={styleProfileChoice.value}
+        aria-label="翻译风格校准分组"
+        data-style-pick
+        onchange={(e) => setStyleProfileChoice(e.currentTarget.value)}
+      >
+        <option value="">风格校准：关闭</option>
+        {#each styleMemory.profiles as profile (profile.id)}
+          <option value={profile.id}>{profile.name}</option>
+        {/each}
+      </select>
+    </label>
+    <MacButton
+      variant="ghost"
+      size="sm"
+      title="从本片收割「AI 初译 vs 我的终稿」的差异句"
+      data-style-harvest-entry
+      onclick={() => void openStyleHarvest()}
+    >
+      收割差异
     </MacButton>
 
     {#if isGapMode}

@@ -12,6 +12,7 @@
  */
 
 import { api, type AiProposal } from './api';
+import { currentStyleProfile } from './styleMemory.svelte';
 import { aiBridge } from './aiBridge';
 import {
   DEFAULT_CHUNK_SIZE,
@@ -945,6 +946,7 @@ export async function copyAiPrompt() {
       to: content.to,
       rangeFrom: scoped ? span.from : undefined,
       rangeTo: scoped ? span.to : undefined,
+      styleProfile: ai.kind === 'translate' ? currentStyleProfile() : '',
     });
     if (window.kikusub?.writeClipboard) {
       await window.kikusub.writeClipboard(res.prompt);
@@ -956,7 +958,9 @@ export async function copyAiPrompt() {
     toast(
       aiBatchActive()
         ? `已复制第 ${ai.chunkIndex}/${ai.chunkPlan.chunks.length} 批提示词（${res.count} 条，${(res.chars / 1000).toFixed(1)}k 字符）：去外部模型处理后点「粘贴结果」`
-        : `已复制「${res.template_name}」${where}：${res.count} 条字幕，${(res.chars / 1000).toFixed(1)}k 字符`,
+        : `已复制「${res.template_name}」${where}：${res.count} 条字幕，${(res.chars / 1000).toFixed(1)}k 字符${
+            res.style_count ? ` · 含 ${res.style_count} 条风格校准（${res.style_profile === 'default' ? '通用默认' : '当前分组'}）` : ''
+          }`,
     );
     ai.pasteText = '';
     return true;
@@ -1393,6 +1397,7 @@ async function startAiGeneration(kind: 'polish' | 'translate') {
         from_index: scoped ? span.from : undefined,
         to_index: scoped ? span.to : undefined,
         indices: isGapMode ? gapTargets : undefined,
+        style_profile: kind === 'translate' ? currentStyleProfile() : '',
       },
       key,
     );

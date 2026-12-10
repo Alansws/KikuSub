@@ -45,6 +45,7 @@
   } from '../../lib/cueClipboard.svelte';
   import { clipSummary } from '../../lib/cueClip';
   import { cueInlineMetrics, trackLangLabel } from '../../lib/cueTimeNudge';
+  import { hasStyleDiff, openStyleCapture } from '../../lib/styleMemory.svelte';
   import { flattenNewlines } from '../../lib/punctuation';
   import { tc, tcShort } from '../../lib/time';
   import { comboOf, formatCombo } from '../../lib/shortcuts.svelte';
@@ -315,6 +316,18 @@
         >
           合为单行
         </button>
+      {/if}
+      {#if hasStyleDiff(play.selected)}
+        <MacButton
+          variant="ghost"
+          size="sm"
+          class="ai-btn"
+          data-style-capture
+          onclick={() => openStyleCapture()}
+          title="把「AI 初译 vs 你改后的译文」记进风格校准库：下次翻译按你的修法对齐"
+        >
+          记入风格校准
+        </MacButton>
       {/if}
       <MacButton
         variant="ghost"

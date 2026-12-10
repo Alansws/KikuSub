@@ -15,6 +15,7 @@
   import ImportView from './views/ImportView.svelte';
   import TranscribeView from './views/TranscribeView.svelte';
   import LexiconView from './views/LexiconView.svelte';
+  import StyleMemoryView from './views/StyleMemoryView.svelte';
   import ReviewView from './views/ReviewView.svelte';
   import DualView from './views/DualView.svelte';
   import AiPolishPage from './views/AiPolishPage.svelte';
@@ -64,6 +65,9 @@
   import LexiconCaptureSheet from './components/review/LexiconCaptureSheet.svelte';
   import LexiconImportSheet from './components/review/LexiconImportSheet.svelte';
   import LexiconLookupPopover from './components/review/LexiconLookupPopover.svelte';
+  import StyleCaptureSheet from './components/review/StyleCaptureSheet.svelte';
+  import StyleHarvestSheet from './components/review/StyleHarvestSheet.svelte';
+  import StyleDistillSheet from './components/review/StyleDistillSheet.svelte';
   import { markBookmark, gotoBookmark } from './lib/reviewBookmark.svelte';
   import { stepFlag, toggleCurrentFlag } from './lib/reviewFlags.svelte';
   import { revealMonitorFile, switchMonitorVideo } from './lib/proxySwitch.svelte';
@@ -858,6 +862,9 @@
           {#if visitedViews.has('lexicon')}
             <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'lexicon'}><LexiconView /></div>
           {/if}
+          {#if visitedViews.has('style')}
+            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'style'}><StyleMemoryView /></div>
+          {/if}
         </section>
 
         {#if app.view === 'review'}
@@ -950,6 +957,10 @@
 <!-- 批量导入：从设置页第 5 页签搬出来的大块粘贴框。与上面两张同一条挂载口径——
      `Toolbar` 的 `backdrop-filter` 会给 `position: fixed` 的后代另造包含块。 -->
 <LexiconImportSheet />
+<!-- 翻译风格库：单句确认 / 全片收割 / 蒸馏三个弹窗都挂在根部（同一套包含块口径）。 -->
+<StyleCaptureSheet />
+<StyleHarvestSheet />
+<StyleDistillSheet />
 <!-- 速查浮层的定位锚点：一个 fixed 的 1×1 包裹层，落在顶栏下方居中。
      为什么要包裹层而不是让锚点自己 fixed：`PopoverControl` 的 `.ui-pop-wrap`
      才是它量 rect 的对象，锚点自己 fixed 时包裹层仍是 0×0，会被当成「触发器
