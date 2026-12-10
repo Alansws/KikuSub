@@ -99,7 +99,7 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
 | `core/prompts.py` | 提示词模板库：五分类、`{{SRT_A}}` 占位符、原子读写。 |
 | `core/lexicon.py` | **跨片个人词库**（≠ `glossary.py`）：卡片 / `search` / `match` / 提示词块 / 0600 落盘。契约 §3.4.32。 |
 | `server/routes_prompts.py` | 提示词模板接口：`/api/prompts`（增删改 / 恢复内置）。 |
-| `core/video_export.py` | 成片导出：旋转/HDR 探测、画幅/填充、HDR→709、HEVC、三档 CPU 控核与 `clip_range` 归零。 |
+| `core/video_export.py` | 成片导出：旋转/HDR 探测、画幅/填充、HDR→709、HEVC、CQ/ABR 码控、CPU 控核、`clip_range`。 |
 | `core/clip_range.py` | 片段范围纯函数（`clip_window` / `select_cues_in_range` / `shift_*` / `clip_tag`），润色 / 翻译 / 导出共用。 |
 | `core/chapters.py` / `server/routes_chapters.py` | 章节 / 时刻点：衔接防重叠、按媒体指纹落盘、`ffmetadata_text`；`/api/chapters` 整表保存 = 一步历史。 |
 | `server/routes_export.py` | 成片导出接口：`/api/export/options`、`/api/export/plan`、`/api/export`。 |

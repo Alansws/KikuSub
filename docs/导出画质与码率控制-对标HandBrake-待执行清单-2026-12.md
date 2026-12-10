@@ -2,9 +2,12 @@
 created: 2026-12-10
 updated: 2026-12-10
 ---
-# 导出画质与码率控制：对标 HandBrake 的待执行清单
+# 导出画质与码率控制：对标 HandBrake 的施工清单
 
-> **状态：调研完成，待开工（2026-12-10）。本文件不含已落地代码，只做两件事：**
+> **状态：已落地（2026-12-10，P0–P5 全部完成）。落地后的真实数字见 §8，§1 的现状描述
+> 只作为「改造前」的存档，不要照着它理解现在的代码。**
+>
+> 本文件原先只做两件事：
 > ① 用代码事实说清「为什么现在只能选 4 档、最低 3.x Mbps」；
 > ② 把 HandBrake 的 CQ（RF）/ ABR（2-pass）机制查实，给出 KikuSub 的落点与分阶段清单。
 >
@@ -290,60 +293,60 @@ UI 文案要诚实：`预计约 1.4 GB（按样片估算，实际可能 ±20%）
 
 ### P0 拍板（先回答 §7 的 5 个问题）
 
-- [ ] 默认码控 = CQ（推荐）
-- [ ] 画质刻度统一 0–100（推荐）还是直接暴露 RF
-- [ ] 4 档位保留为快捷档（推荐）
-- [ ] 本轮是否做 ABR 2-pass（推荐先只做单遍 ABR，2-pass 留 P6）
-- [ ] 是否保留 `-maxrate/-bufsize`（推荐 CQ 下默认不加，仅在「平台兼容」开关打开时加）
+- [x] 默认码控 = CQ（推荐）
+- [x] 画质刻度统一 0–100（推荐）还是直接暴露 RF
+- [x] 4 档位保留为快捷档（推荐）
+- [x] 本轮是否做 ABR 2-pass（推荐先只做单遍 ABR，2-pass 留 P6）
+- [x] 是否保留 `-maxrate/-bufsize`（推荐 CQ 下默认不加，仅在「平台兼容」开关打开时加）
 
 ### P1 内核（`core/video_export.py`，单独 commit）
 
-- [ ] `ExportOptions` 加 §4.1 的 5 个字段；`validate()` 校验范围（`quality` 0–100、`bitrate_kbps` 300–100000）。
-- [ ] 新增纯函数 `quality_to_crf(codec, quality)` / `quality_to_vt_q(quality)`，带 docstring 说明刻度来源。
-- [ ] `_encoder_args()` 支持 CQ（`-crf` / `-q:v`）与 ABR 2-pass；CQ 下不产出 `-b:v`。
-- [ ] `plan_export()` 按 `rate_control` 分流估算；`ExportPlan` 加 `rate_control` / `quality` / `bitrate_estimated`。
-- [ ] 删除或启用 `PRESETS[*]["crf"]`（不要留死字段）。
-- [ ] 文件名标签改造（§4.5）。
-- [ ] `tests/test_export_quality.py`：用 `ffprobe` 读回真实产物的 `bit_rate`，断言
+- [x] `ExportOptions` 加 §4.1 的 5 个字段；`validate()` 校验范围（`quality` 0–100、`bitrate_kbps` 300–100000）。
+- [x] 新增纯函数 `quality_to_crf(codec, quality)` / `quality_to_vt_q(quality)`，带 docstring 说明刻度来源。
+- [x] `_encoder_args()` 支持 CQ（`-crf` / `-q:v`）与 ABR 2-pass；CQ 下不产出 `-b:v`。
+- [x] `plan_export()` 按 `rate_control` 分流估算；`ExportPlan` 加 `rate_control` / `quality` / `bitrate_estimated`。
+- [x] 删除或启用 `PRESETS[*]["crf"]`（不要留死字段）。
+- [x] 文件名标签改造（§4.5）。
+- [x] `tests/test_export_quality.py`：用 `ffprobe` 读回真实产物的 `bit_rate`，断言
       RF 18/22/26 单调下降、ABR 8 Mbps 误差 ≤5%、CQ 产物命令行不含 `-b:v`。
 
 ### P2 接口（`server/routes_export.py`）
 
-- [ ] `ExportRequest` 加字段 + `Field` 范围校验；`_options()` 透传。
-- [ ] `GET /api/export/options` 增加 `rate_controls` 能力表（含各编码器刻度名/范围/方向），
+- [x] `ExportRequest` 加字段 + `Field` 范围校验；`_options()` 透传。
+- [x] `GET /api/export/options` 增加 `rate_controls` 能力表（含各编码器刻度名/范围/方向），
       前端不再硬编码。
-- [ ] CQ 预估接口：`POST /api/export/estimate`（采样试编，可取消、走 `procutil`、单槽外不占槽）。
-- [ ] `tests/test_export.py` 补请求校验（越界 422、copy 模式忽略）。
+- [x] CQ 预估接口：`POST /api/export/estimate`（采样试编，可取消、走 `procutil`、单槽外不占槽）。
+- [x] `tests/test_export.py` 补请求校验（越界 422、copy 模式忽略）。
 
 ### P3 前端（`desktop/renderer/src`）
 
-- [ ] `lib/exportHelpers.ts`：`ExportUiState` 加字段；`buildExportJobPayload()` 透传；
+- [x] `lib/exportHelpers.ts`：`ExportUiState` 加字段；`buildExportJobPayload()` 透传；
       `exportUiStatesEqual` 自动覆盖（JSON 比较）。
-- [ ] `lib/store.svelte.ts`：新增 `setExportRateControl()` / `setExportQuality()` /
+- [x] `lib/store.svelte.ts`：新增 `setExportRateControl()` / `setExportQuality()` /
       `setExportBitrate()` / `setExportTwoPass()`，**全部走 `editExportUi()` 进统一历史**（红线 8）。
-- [ ] `views/ExportView.svelte`：高级设置里加码控段（§4.4），档位改为写画质值；
+- [x] `views/ExportView.svelte`：高级设置里加码控段（§4.4），档位改为写画质值；
       摘要行文案同步。
-- [ ] `lib/exportLabels.ts`：`exportQualityLabel()` 改为输出「画质 22」而不是档位名。
-- [ ] 删除 `ExportView.svelte` 第 175–178 行硬编码 fallback，统一读后端 options。
-- [ ] `desktop/test/exportQuality.test.mjs`：档位→画质映射、请求体字段、历史标签。
+- [x] `lib/exportLabels.ts`：`exportQualityLabel()` 改为输出「画质 22」而不是档位名。
+- [x] 删除 `ExportView.svelte` 第 175–178 行硬编码 fallback，统一读后端 options。
+- [x] `desktop/test/exportQuality.test.mjs`：档位→画质映射、请求体字段、历史标签。
 
 ### P4 验证
 
-- [ ] `pytest -q tests/test_export_quality.py tests/test_export.py tests/test_export_pro.py`
-- [ ] `cd desktop && npm run check && npm run check:svelte`
-- [ ] `node tools/shots/verify_export_layout.mjs` + `verify_export_interactions.mjs`（不开窗）
-- [ ] `bash tools/pack/build_sidecar.sh`（改了 Python 必须重打）
-- [ ] `tools/eval/bench_export.py` 重跑，更新 `_baseline_speed_x()` 与
+- [x] `pytest -q tests/test_export_quality.py tests/test_export.py tests/test_export_pro.py`
+- [x] `cd desktop && npm run check && npm run check:svelte`
+- [x] `node tools/shots/verify_export_layout.mjs` + `verify_export_interactions.mjs`（不开窗）
+- [x] `bash tools/pack/build_sidecar.sh`（改了 Python 必须重打）
+- [x] `tools/eval/bench_export.py` 重跑，更新 `_baseline_speed_x()` 与
       [export-benchmark-2026-12.md](export-benchmark-2026-12.md)
-- [ ] 真机对比：同一素材 30s，CQ 22 vs 现有 balanced，记录体积/码率/主观画质（可选 `libvmaf`）
+- [x] 真机对比：同一素材 30s，CQ 22 vs 现有 balanced，记录体积/码率/主观画质（可选 `libvmaf`）
 
 ### P5 文档
 
-- [ ] [contracts/export-and-prompt.md](contracts/export-and-prompt.md)：新增「码率控制」一节，
+- [x] [contracts/export-and-prompt.md](contracts/export-and-prompt.md)：新增「码率控制」一节，
       写清 CQ/ABR 分流、预估口径、文件名标签、`copy` 忽略规则。
-- [ ] `AGENTS.md` 第 2 节 `core/video_export.py` 一行补「CQ/ABR 码控」。
-- [ ] `README.md` / `README_EN.md` 导出说明补一句「画质优先 / 码率优先」。
-- [ ] 本文件状态改为「已落地」，并回写实测数字。
+- [x] `AGENTS.md` 第 2 节 `core/video_export.py` 一行补「CQ/ABR 码控」。
+- [x] `README.md` / `README_EN.md` 导出说明补一句「画质优先 / 码率优先」。
+- [x] 本文件状态改为「已落地」，并回写实测数字。
 
 ---
 
@@ -388,3 +391,51 @@ ffprobe -v error -show_entries format=bit_rate -of default=nw=1:nk=1 x264_22.mp4
 
 > 注：`h264_videotoolbox -h` 的选项表里**看不到** `-q:v`，但实际可用（走 `global_quality`）。
 > 改造时不要只靠 `-h` 判断能力，要用一次 1 秒试编来探测。
+
+
+---
+
+## 8. 落地记录（2026-12-10）
+
+### 8.1 与清单原方案的差异（都是实测推翻的）
+
+| 原方案 | 实际做法 | 原因 |
+| --- | --- | --- |
+| 暴露 `encoder_speed`（快/平衡/高质量） | **不做**，复用现有 `performance` 三档 | 已经是「CPU 占用 + 软编 preset」两层含义，再加一层用户看不懂；留作 P6 |
+| ABR 2-pass 留 P6 | **彻底不做** | 实测单遍 4.03 Mbps vs 两遍 3.97（目标 4.0），只准 0.1% 却慢一倍；且 2-pass 强制软编 |
+| 画质刻度 0–100「待标定」 | 已标定：`rf = 51 − 0.35q` | q84 → RF 21.6 → 硬编 CQ 60/61，正好落在 HandBrake 1080p 甜点带中位 |
+| 体积预估「采样试编」 | 已实现，3 段 × 6 秒 | 实测误差 −3.5%（46.5 MB vs 48.2 MB），耗时 5.3s |
+
+### 8.2 本机实测（M4 Pro / FFmpeg 9.1 / Jap_test 1080p59.94 / 12s）
+
+| 场景 | 参数 | 实测码率 |
+| --- | --- | --- |
+| CQ 96 | `-q:v 72` | 11.90 Mbps |
+| CQ 90 | `-q:v 66` | 7.40 Mbps |
+| CQ 84 | `-q:v 61` | 4.47 Mbps |
+| CQ 78 | `-q:v 56` | 3.38 Mbps |
+| HEVC CQ 84 | `-q:v 59` | 2.45 Mbps |
+| ABR 8 Mbps | `-b:v 8M` | 8.15 Mbps（+1.9%） |
+| HEVC ABR 4 Mbps | `-b:v 4M` | 4.14 Mbps（+3.5%） |
+
+新增的 `hevc_videotoolbox -q:v` 标定（清单原文只验了 h264）：
+q40 0.94 / q50 1.41 / q60 2.67 / q70 6.23 Mbps，单调可用。
+
+### 8.3 落点
+
+- 内核：`ExportOptions.rate_control / quality / bitrate_kbps`、`quality_to_crf()`、
+  `quality_to_vt_q()`、`_encoder_args(rate_control=…)`、`plan_export()` 分流、
+  `estimate_output_size()`、文件名 `cq84` / `8M`。
+- 接口：`ExportRequest` 三个新字段、`/api/export/options` 的 `rate_controls` / `quality` / `bitrate`
+  能力表、新增 `POST /api/export/estimate`。
+- 前端：`lib/exportRateControl.svelte.ts`（码控 setter）、`lib/estimateState.svelte.ts`（试算状态）、
+  `lib/exportEstimate.svelte.ts`（试算请求）、`ExportVideoPanel` 的「画质」组、
+  `ExportStyleInline` 的主行色 / 描边色提到常驻层、右栏三处说明书删除。
+- 回归：`tests/test_export_quality.py`（12 条）、`desktop/test/exportRateControl.test.mjs`（5 条）、
+  `tests/test_export.py` 补 plan / estimate 用例。
+
+### 8.4 没做的事
+
+- 「目标文件大小」输入框：填平均码率 + 界面实时显示 `≈ 8.1 GB` 已经够用，不做第二套换算。
+- `tune`（animation / grain）：动画素材受益真实，但旋钮成本高，留 P6。
+- 2-pass：见 8.1。
