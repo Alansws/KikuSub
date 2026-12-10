@@ -7,6 +7,12 @@
     value = $bindable(''),
     size = 'md',
     block = false,
+    /**
+     * 皮肤（2026-12-10）：`hud` 给深色舞台上的控件用。
+     * 默认那套读的是 `--well / --raise / --ink`，搬进舞台卡片头会变成
+     * 「浅色胶囊浮在黑底上」——导出范围胶囊里的合并/分章就踩过这个。
+     */
+    tone = 'default',
     ariaLabel = undefined,
     class: extraClass = '',
     itemClass = '',
@@ -16,6 +22,7 @@
     value?: string;
     size?: 'sm' | 'md';
     block?: boolean;
+    tone?: 'default' | 'hud';
     ariaLabel?: string;
     class?: string;
     itemClass?: string;
@@ -58,6 +65,7 @@
   bind:this={trackEl}
   class="ui-seg ui-seg-{size} {extraClass}"
   class:ui-seg-block={block}
+  class:ui-seg-hud={tone === 'hud'}
   role="tablist"
   aria-label={ariaLabel}
 >
@@ -164,6 +172,23 @@
   .ui-seg-item:focus-visible {
     outline: 2px solid var(--accent-ring);
     outline-offset: 1px;
+  }
+
+  /* 深色舞台皮肤：轨道半透明白、选中块提亮，不再用浅色主题的 well/raise。 */
+  .ui-seg-hud {
+    background: rgba(255, 255, 255, 0.07);
+    box-shadow: inset 0 0 0 0.5px var(--hud-border);
+  }
+  .ui-seg-hud .ui-seg-item {
+    color: var(--hud-ink-2);
+  }
+  .ui-seg-hud .ui-seg-item:hover:not(:disabled):not(.active) {
+    color: var(--hud-ink);
+  }
+  .ui-seg-hud .ui-seg-item.active {
+    background: rgba(255, 255, 255, 0.18);
+    color: var(--hud-ink);
+    box-shadow: none;
   }
 
   /**

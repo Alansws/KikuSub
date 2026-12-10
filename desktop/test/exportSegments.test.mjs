@@ -5,6 +5,7 @@ import {
   chaptersWithCues,
   scopeChipLabel,
   scopeForChapterSelection,
+  scopeSummary,
   segmentCueCount,
   toggleChapterSelection,
   totalSegmentDuration,
@@ -85,7 +86,7 @@ test('totalSegmentDuration 是多段之和，不是首尾差', () => {
   assert.equal(scope.end - scope.start, 20);
 });
 
-test('scopeChipLabel 覆盖全片 / 单章 / 合并 / 分章 / 自定义五种文案', () => {
+test('scopeChipLabel 只讲「导哪些章节」：合并/分章与条数都不在胶囊里', () => {
   const clock = (s) => {
     const total = Math.floor(s);
     const h = Math.floor(total / 3600);
@@ -95,29 +96,28 @@ test('scopeChipLabel 覆盖全片 / 单章 / 合并 / 分章 / 自定义五种�
       ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`
       : `${m}:${String(sec).padStart(2, '0')}`;
   };
+  assert.equal(scopeChipLabel({ start: 0, end: 0, label: '' }), '全片');
+  assert.equal(scopeChipLabel(scopeForChapterSelection(MARKS, ['ch-2'])), '第二章');
   assert.equal(
-    scopeChipLabel({ start: 0, end: 0, label: '' }, { cueCount: 982 }),
-    '全片 · 982 条',
+    scopeChipLabel(scopeForChapterSelection(MARKS, ['ch-2', 'ch-3'])),
+    '第二章 + 第三章',
   );
   assert.equal(
-    scopeChipLabel(scopeForChapterSelection(MARKS, ['ch-2']), { marks: MARKS }),
-    '第二章 · 3 条',
+    scopeChipLabel(scopeForChapterSelection(MARKS, ['ch-1', 'ch-2', 'ch-3'])),
+    '第一章 等 3 章',
   );
   assert.equal(
-    scopeChipLabel(scopeForChapterSelection(MARKS, ['ch-2', 'ch-3']), { marks: MARKS }),
-    '2 个章节（合并） · 5 条',
+    scopeChipLabel({ start: 2222, end: 7550, label: '' }, { formatClock: clock }),
+    '自定义 37:02 → 2:05:50',
   );
+});
+
+test('scopeSummary 给弹层与 tooltip：段数 · 时长 · 条数', () => {
   assert.equal(
-    scopeChipLabel(scopeForChapterSelection(MARKS, ['ch-2', 'ch-3']), {
-      marks: MARKS,
-      splitByChapter: true,
-    }),
-    '2 个章节（分章） · 5 条',
+    scopeSummary(scopeForChapterSelection(MARKS, ['ch-2', 'ch-3']), { marks: MARKS }),
+    '2 章 · 13s · 5 条',
   );
-  assert.equal(
-    scopeChipLabel({ start: 2222, end: 7550, label: '' }, { cueCount: 512, formatClock: clock }),
-    '自定义 37:02 → 2:05:50 · 512 条',
-  );
+  assert.equal(scopeSummary({ start: 0, end: 0, label: '' }, { cueCount: 982 }), '整部影片 · 982 条');
 });
 
 test('clipSpan 与后端同口径：多段命中不重复计同一句', () => {

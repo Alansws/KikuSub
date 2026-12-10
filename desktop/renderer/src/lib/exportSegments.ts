@@ -1,6 +1,8 @@
 /** 导出章节多选的纯计算：不依赖 DOM 或 store，可用 node:test 覆盖。 */
 import type { ChapterMark } from './api';
 import type { ClipScope, ClipSegment } from './clipRange';
+// 显式 `.ts`：本模块被 `node --test` 直接加载（见 tsconfig 的 allowImportingTsExtensions）。
+import { formatDuration } from './time.ts';
 
 export function toggleChapterSelection(selected: string[], chapterId: string): string[] {
   return selected.includes(chapterId)
@@ -53,40 +55,60 @@ export function segmentCueCount(marks: ChapterMark[], segments: ClipSegment[]): 
 }
 
 /**
- * 顶栏胶囊文案（清单 §4.2 第 2 条）。
+ * 顶栏胶囊的**短标签**（2026-12-10 重做）。
  *
- * `全片 · 982 条` / `章节二 · 320 条` / `2 个章节（合并）· 512 条` /
- * `2 个章节（分章）· 512 条` / `自定义 37:02 → 2:12:30 · 512 条`。
- * 只在这一处拼文案：胶囊、波形、主按钮都读同一份状态。
+ * 旧版把「选了几个 / 合并还是分章 / 命中几条」全塞进 190px 的胶囊，
+ * 必然截断成 `2 个章节（分章）· 982…`——被吃掉的正好是唯一的量化信息。
+ * 现在胶囊只回答一个问题：**导哪些章节**。
+ * - 合并/分章 → 胶囊内独立的二段控件（行为，不是范围）
+ * - 条数/时长 → 弹层头部摘要 + `title` 悬浮（`scopeSummary`）
+ *
+ * `全片` / `第二章` / `第二章 + 第三章` / `第二章 等 4 章` / `自定义 37:02 → 2:12:45`
  */
 export function scopeChipLabel(
   scope: ClipScope,
+  opts: { formatClock?: (seconds: number) => string } = {},
+): string {
+  const segments = scope.segments ?? [];
+  const clock = opts.formatClock ?? defaultClock;
+  if (segments.length >= 2) {
+    const first = segments[0].label || '章节';
+    if (segments.length === 2) return `${first} + ${segments[1].label || '章节'}`;
+    return `${first} 等 ${segments.length} 章`;
+  }
+  if (segments.length === 1) return segments[0].label || '章节';
+  if (scope.end > 0) return `自定义 ${clock(scope.start)} → ${clock(scope.end)}`;
+  return '全片';
+}
+
+/**
+ * 范围摘要：`2 章 · 95:44 · 982 条`。
+ *
+ * 只给弹层头部和胶囊的 `title` 用——胶囊本身放不下，也不该放。
+ */
+export function scopeSummary(
+  scope: ClipScope,
   opts: {
     marks?: ChapterMark[];
-    splitByChapter?: boolean;
     cueCount?: number;
     formatClock?: (seconds: number) => string;
   } = {},
 ): string {
   const segments = scope.segments ?? [];
-  const marks = opts.marks ?? [];
   const clock = opts.formatClock ?? defaultClock;
-  const total = opts.cueCount ?? segmentCueCount(marks, segments);
-  const suffix = total > 0 ? ` · ${total} 条` : '';
-  if (segments.length >= 2) {
-    const mode = opts.splitByChapter ? '分章' : '合并';
-    return `${segments.length} 个章节（${mode}）${suffix}`;
+  const total = opts.cueCount ?? segmentCueCount(opts.marks ?? [], segments);
+  const parts: string[] = [];
+  if (segments.length) {
+    parts.push(segments.length === 1 ? (segments[0].label || '1 章') : `${segments.length} 章`);
+    parts.push(formatDuration(totalSegmentDuration(segments)));
+  } else if (scope.end > 0) {
+    parts.push(`${clock(scope.start)} → ${clock(scope.end)}`);
+    parts.push(formatDuration(Math.max(0, scope.end - scope.start)));
+  } else {
+    parts.push('整部影片');
   }
-  if (segments.length === 1) {
-    const only = segments[0];
-    const title = only.label || '章节';
-    return `${title}${total > 0 ? ` · ${total} 条` : ''}`;
-  }
-  if (scope.end > 0) {
-    return `自定义 ${clock(scope.start)} → ${clock(scope.end)}${suffix}`;
-  }
-  const all = opts.cueCount ?? 0;
-  return all > 0 ? `全片 · ${all} 条` : '全片';
+  if (total > 0) parts.push(`${total} 条`);
+  return parts.join(' · ');
 }
 
 function defaultClock(seconds: number): string {
