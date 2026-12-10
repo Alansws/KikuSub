@@ -1,0 +1,77 @@
+{
+  "_comment": [
+    "README 成品图用的词库种子：形态与 lexicon-seed.json 一致（6 条），但换成普通日语对话里",
+    "真实会记的词，不掺成人向词条——README 是仓库首页，截图会被陌生人第一眼看到。",
+    "验收/回归仍用 lexicon-seed.json，两份互不影响。"
+  ],
+  "version": 1,
+  "cards": [
+    {
+      "id": "lex_readme1",
+      "term": "耳元で",
+      "romaji": "mimimoto de",
+      "meaning": "在耳边",
+      "examples": [{"jp": "耳元で囁いて", "zh": "在耳边低语", "source": "言叶之庭 00:12:41"}],
+      "note": "",
+      "created_at": 1796880000.0,
+      "updated_at": 1796880000.0,
+      "hits": 0
+    },
+    {
+      "id": "lex_readme2",
+      "term": "聞こえてる",
+      "romaji": "kikoeteru",
+      "meaning": "听得见吧",
+      "examples": [],
+      "note": "",
+      "created_at": 1796890000.0,
+      "updated_at": 1796890000.0,
+      "hits": 0
+    },
+    {
+      "id": "lex_readme3",
+      "term": "気が利く",
+      "romaji": "ki ga kiku",
+      "meaning": "机灵、会来事",
+      "examples": [],
+      "note": "",
+      "created_at": 1796900000.0,
+      "updated_at": 1796900000.0,
+      "hits": 0
+    },
+    {
+      "id": "lex_readme4",
+      "term": "言い淀む",
+      "romaji": "iiyodomu",
+      "meaning": "",
+      "examples": [],
+      "note": "听成「いいよどむ」时查这张卡",
+      "created_at": 1796910000.0,
+      "updated_at": 1796910000.0,
+      "hits": 0
+    },
+    {
+      "id": "lex_readme5",
+      "term": "相槌",
+      "romaji": "aizuchi",
+      "meaning": "附和、搭腔",
+      "examples": [],
+      "note": "",
+      "created_at": 1796915000.0,
+      "updated_at": 1796915000.0,
+      "hits": 0
+    },
+    {
+      "id": "lex_readme6",
+      "term": "雨宿り",
+      "romaji": "amayadori",
+      "meaning": "",
+      "examples": [{"jp": "雨宿りしていこう", "zh": "避会儿雨再走吧", "source": "言叶之庭 00:21:03"}],
+      "note": "名词，不要拆成「雨 + 宿り」",
+      "created_at": 1796920000.0,
+      "updated_at": 1796920000.0,
+      "hits": 0
+    }
+  ],
+  "fillers": {"extra": [], "muted": []}
+}

@@ -374,6 +374,15 @@ const sleep = (ms) => `await new Promise((r) => setTimeout(r, ${ms}));`;
 function evalFor(state, theme) {
   const common = `
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    // 侧栏一律按 aria-label 文案定位，不用下标：2026-12-11 新增「个人词库（⌘9）」
+    // 与「风格校准」两个工具项后，原来的 sb-item[5]/[6] 整体错位——translate 会点到
+    // 导出页，截出来的文件名一直在骗人。
+    const nav = (label) => {
+      const n = [...document.querySelectorAll('.sb-item')]
+        .find((e) => (e.getAttribute('aria-label') || '').startsWith(label));
+      if (n) n.click();
+      return !!n;
+    };
     // mincho 是字幕字体偏好，不是第三套配色（2026-11-25 起）
     if (${JSON.stringify(theme)} === 'mincho') {
       document.documentElement.dataset.cueFont = 'mincho';
@@ -389,7 +398,7 @@ function evalFor(state, theme) {
 
   if (state === 'dual') {
     return `(async () => {${common}
-      document.querySelectorAll('.sb-item')[3]?.click();
+      nav('双引擎');
       ${sleep(1600)}
       ${sleep(500)}
       return 'ok';
@@ -398,7 +407,7 @@ function evalFor(state, theme) {
 
   if (state === 'polish-dual') {
     return `(async () => {${common}
-      document.querySelectorAll('.sb-item')[4]?.click();
+      nav('AI 润色');
       await (async () => {
         const end = Date.now() + 15000;
         while (Date.now() < end && !document.querySelector('.aiw-applybar')) await sleep(120);
@@ -419,7 +428,7 @@ function evalFor(state, theme) {
 
   if (state === 'polish-paste') {
     return `(async () => {${common}
-      document.querySelectorAll('.sb-item')[4]?.click();
+      nav('AI 润色');
       await (async () => {
         const end = Date.now() + 15000;
         while (Date.now() < end && !document.querySelector('.aiw-applybar')) await sleep(120);
@@ -443,7 +452,7 @@ function evalFor(state, theme) {
 
   if (state === 'reshape-paste') {
     return `(async () => {${common}
-      document.querySelectorAll('.sb-item')[4]?.click();
+      nav('AI 润色');
       ${sleep(600)}
       [...document.querySelectorAll('.aiw-lane-wrap .ui-seg-item')]
         .find((el) => el.textContent.includes('重排断句'))?.click();
@@ -463,7 +472,7 @@ function evalFor(state, theme) {
 
   if (state === 'translate-empty') {
     return `(async () => {${common}
-      document.querySelectorAll('.sb-item')[6]?.click();
+      nav('双语翻译');
       await (async () => {
         const end = Date.now() + 15000;
         while (Date.now() < end && !document.querySelector('.aiw-applybar')) await sleep(120);
@@ -480,7 +489,7 @@ function evalFor(state, theme) {
 
   if (state === 'translate-proposal') {
     return `(async () => {${common}
-      document.querySelectorAll('.sb-item')[6]?.click();
+      nav('双语翻译');
       await (async () => {
         const end = Date.now() + 15000;
         while (Date.now() < end && !document.querySelector('.aiw-applybar')) await sleep(120);
@@ -492,7 +501,7 @@ function evalFor(state, theme) {
 
   if (state === 'translate-paste') {
     return `(async () => {${common}
-      document.querySelectorAll('.sb-item')[6]?.click();
+      nav('双语翻译');
       await (async () => {
         const end = Date.now() + 15000;
         while (Date.now() < end && !document.querySelector('.aiw-applybar')) await sleep(120);
@@ -516,7 +525,7 @@ function evalFor(state, theme) {
 
   if (state === 'reshape-draft') {
     return `(async () => {${common}
-      document.querySelectorAll('.sb-item')[4]?.click();
+      nav('AI 润色');
       ${sleep(600)}
       [...document.querySelectorAll('.aiw-lane-wrap .ui-seg-item')]
         .find((el) => el.textContent.includes('重排断句'))?.click();
@@ -526,7 +535,7 @@ function evalFor(state, theme) {
   }
 
   return `(async () => {${common}
-    document.querySelectorAll('.sb-item')[5]?.click();
+    nav('AI 润色');
     ${sleep(800)}
     [...document.querySelectorAll('.wdl-bar button')]
       .find((b) => b.textContent.trim() === '粘贴结果')?.click();

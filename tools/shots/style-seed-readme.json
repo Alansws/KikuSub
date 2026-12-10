@@ -1,0 +1,27 @@
+{
+  "_comment": [
+    "README 成品图用的风格校准库种子：结构与 style-seed.json 相同，只把例句换成普通影视对话，",
+    "不掺成人向词条（仓库首页截图的第一眼观感）。回归/验收仍用 style-seed.json。"
+  ],
+  "version": 1,
+  "active_profile": "default",
+  "profiles": [
+    {"id": "default", "name": "通用默认", "description": "", "max_inject": 12, "max_pinned": 5},
+    {"id": "pf_drama", "name": "日剧口语", "description": "短句、去敬语腔、保留语气", "max_inject": 12, "max_pinned": 5}
+  ],
+  "examples": [
+    {"id": "sty_readme1", "profile": "default", "jp": "そういうことか", "bad_zh": "那样的事情吗", "good_zh": "原来是这么回事", "reason": "口语顺译，不逐词对", "terms": [], "pinned": true, "source": "", "used_count": 4, "created_at": 1796800000, "updated_at": 1796800000},
+    {"id": "sty_readme2", "profile": "default", "jp": "先輩、無理しないで", "bad_zh": "前辈，请不要勉强", "good_zh": "学姐，别硬撑了", "reason": "称呼与语气一起对齐", "terms": ["先輩"], "pinned": true, "source": "", "used_count": 2, "created_at": 1796810000, "updated_at": 1796810000},
+    {"id": "sty_readme3", "profile": "default", "jp": "ちょっと待ってて", "bad_zh": "请稍等", "good_zh": "等我一下", "reason": "去掉敬语腔", "terms": [], "pinned": true, "source": "", "used_count": 3, "created_at": 1796820000, "updated_at": 1796820000},
+    {"id": "sty_readme4", "profile": "default", "jp": "雨、やんだみたい", "bad_zh": "雨好像停了", "good_zh": "雨好像停了", "reason": "", "terms": [], "pinned": false, "source": "", "used_count": 1, "created_at": 1796830000, "updated_at": 1796830000},
+    {"id": "sty_readme5", "profile": "default", "jp": "どうしたの、そんなに見つめて", "bad_zh": "", "good_zh": "怎么了，这么盯着我看", "reason": "", "terms": [], "pinned": false, "source": "", "used_count": 0, "created_at": 1796840000, "updated_at": 1796840000}
+  ],
+  "term_prefs": [
+    {"id": "tp_readme1", "profile": "default", "jp": "先輩", "prefer": "学姐", "avoid": ["前辈"], "updated_at": 1796800000},
+    {"id": "tp_readme2", "profile": "default", "jp": "雨宿り", "prefer": "避雨", "avoid": ["躲雨"], "updated_at": 1796810000}
+  ],
+  "film_metrics": [
+    {"media_key": "k1", "media_name": "言叶之庭_第一场", "profile": "default", "total_cues": 420, "ai_accepted_as_is": 355, "human_edited": 65, "pass_rate": 0.845, "recorded_at": 1796800000},
+    {"media_key": "k2", "media_name": "言叶之庭_第二场", "profile": "default", "total_cues": 380, "ai_accepted_as_is": 340, "human_edited": 40, "pass_rate": 0.895, "recorded_at": 1796810000}
+  ]
+}

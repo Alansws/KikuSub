@@ -32,7 +32,8 @@ KIKUSUB_SHOT_ELECTRON_ARGS=--no-sandbox bash tools/shots/capture_matrix.sh \
 `--theme` 的 `polish / reshape / dual` 拍的是**空态**。带字幕、B 版与提案的 AI 三页基线用
 下一节的专用脚本。
 
-状态名：`import` `transcribe` `review` `dual` `polish` `translate` `export` `settings` `prompts`。
+状态名：`import` `transcribe` `review` `dual` `polish` `reshape` `translate` `export` `settings`
+`prompts` `lexicon` `style`。
 
 ## 专项回归（改对应功能时跑）
 
@@ -52,7 +53,9 @@ KIKUSUB_SHOT_ELECTRON_ARGS=--no-sandbox bash tools/shots/capture_matrix.sh \
 对验收和 README 都没信息量。其余状态靠 `KIKUSUB_DEV_EVAL` 点侧栏切换，截到的是真实页面而不是空壳。
 
 > 早期 `transcribe` 状态其实没有点侧栏，截出来是导入页——文件名一直在骗人。现在每个状态都显式点
-> `.sb-item[n]`；导出页额外等 3 秒，让样式预览取回当前帧，否则会截到「渲染中…」+ 纯色底。
+> `.sb-item`（**按 `aria-label` 文案定位，不用下标**：2026-12-11 侧栏新增「个人词库（⌘9）」与
+> 「风格校准」后下标整体错位过一轮）；导出页额外等 3 秒，让样式预览取回当前帧，否则会截到
+> 「渲染中…」+ 纯色底。
 
 ## README 成品图
 
@@ -66,12 +69,22 @@ KIKUSUB_SHOT_ELECTRON_ARGS=--no-sandbox bash tools/shots/capture_matrix.sh \
   ffmpeg -i 测试用_言叶之庭.mkv -map 0:v:0 -map 0:a:0 -c:v copy -c:a aac -b:a 192k \
     -movflags +faststart /tmp/kikusub-readme-demo.mp4
   ```
-- 主图 `review`、`transcribe`、`translate`、`export` 用上面第 5 条命令，**加 `KIKUSUB_SHOT_MEDIA`
+- 主图 `review`、`transcribe`、`export` 用上面第 5 条命令，**加 `KIKUSUB_SHOT_MEDIA`
   指向转好的 MP4**；双引擎 / 润色 / 断句重排用
   `capture_ai_workbench.mjs --theme light --states "polish-dual,reshape-draft,dual" --size 1440x880`。
+- **导出页要先把播放头挪到有台词的地方**，否则监看区是一整块黑：`KIKUSUB_DEV_EVAL` 里点完侧栏后
+  取「可见的那个 `<video>`」（`getBoundingClientRect().width > 0`；核对台那个是 0×0 的隐藏节点）
+  设 `currentTime` 再 `play()` 几百毫秒，截到的就是带叠字的画面。
+- **翻译页用真实片源 + 真粘贴链路**，不要用 `capture_ai_workbench.mjs` 的 `translate-proposal`：
+  那份夹具的模型名是 `fake-demo`、片源是 20 秒占位片。做法是点「粘贴结果」→ 把与本片时间轴
+  对齐的中文 SRT 灌进 `.ui-sheet .paste-box` → 点「解析成建议」，等提示条自己消失（约 6 秒）再截。
 - 设置页两张（引擎与模型 / AI 与技能折叠态）单独一个脚本——要等引擎注册表落地，否则会截到
   半透明骨架屏：`bash tools/shots/capture_settings_pages.sh docs/images/shots/baseline`
   （加 `KIKUSUB_SHOT_ELECTRON_ARGS=--no-sandbox` 可在沙箱里跑）。
+- 词库 / 风格校准两张（`lexicon.jpg` / `style.jpg`）用 `lexicon-seed-readme.json` 与
+  `style-seed-readme.json`：结构与回归种子相同，只把词条换成普通影视对话——仓库首页不该出现
+  成人向示例。**截图前先给顶部录入框填一句中性示例**（`KIKUSUB_DEV_EVAL` 里给 `input` 赋值并派发
+  `input` 事件），否则占位符会带出产品里自带的示例词。
 - **视口用 1440×880，不要 1440×900**：macOS 可视工作区扣掉菜单栏与 Dock 后通常只有 885pt，
   请求 900 会被系统压回 885，文件名却还写着 900——本项目踩过「文件名一直骗人」的亏。
   设置页脚本已把默认值改成 `1440x880`，可用 `KIKUSUB_SETTINGS_SHOT_SIZE` 覆盖。
