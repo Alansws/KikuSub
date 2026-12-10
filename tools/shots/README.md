@@ -38,6 +38,7 @@ KIKUSUB_SHOT_ELECTRON_ARGS=--no-sandbox bash tools/shots/capture_matrix.sh \
 
 | 脚本 | 守什么 |
 | --- | --- |
+| `verify_export_rate_control.mjs` | 导出码控两态：码控切换真的换控件、画质拖到 90 后规格卡与等效刻度（RF/CQ）跟着变、试算体积回填 `≈`、平均码率填 8000 变 `8.0 Mbps`、字幕配色两个色块不展开折叠也可见。 |
 | `verify_dual_scope.mjs` | 双引擎复核的「对照范围」：多章节主稿 636 条 + 只有章节三的 B 220 条时默认聚焦章节三、统计只算本段、「用 B 替换当前范围」不伤前两章、⌘Z 一次退回。**片源必须长过最后一段**（脚本自带 3400s 的 1fps 占位片）。 |
 | `verify_transcribe_clean.mjs` | 转写页不再有「灰底套白框」（`.others` / `.duo` 背景透明 + 1px 发丝线、下拉与胶囊单层）、页头入口有轮廓且对比度达标、整页无尾省略号。 |
 | `verify_import_page.mjs` / `verify_ai_toolbar_controls.mjs` | 各自页面无尾省略号（全站口径的守卫是 `tests/test_ui_label_hygiene.py`）。 |

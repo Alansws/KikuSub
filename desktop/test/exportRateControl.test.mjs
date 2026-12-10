@@ -3,7 +3,8 @@
  *
  * 只测**没有任何相对导入**的纯模块（`exportSpec` / `exportLabels`）：`node --test`
  * 走原生 ESM，`exportHelpers.ts` 里的 `./clipRange`（无扩展名）在 Node 里解析不了，
- * 所以请求体那三个字段由无窗口真跑一遍的 `tools/shots/verify_cq` 与服务端用例守着。
+ * 所以请求体那三个字段由 `tools/shots/verify_export_rate_control.mjs`（无窗口真跑一遍）
+ * 与服务端用例（`tests/test_export.py`）守着。
  *
  * 这里守的是「界面怎么说话」：
  * 1. 画质优先说 `CQ 84`，绝不编一个假码率；
