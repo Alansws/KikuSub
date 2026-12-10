@@ -151,8 +151,8 @@ const EVAL = String.raw`
       specVisible,
       deadZone,
       viewH,
-      scopeLabel: (document.querySelector('.scope-trigger')?.textContent || '').trim(),
-      scopeCount: (document.querySelector('.scope-trigger .scope-count')?.textContent || '').trim(),
+      scopeLabel: (document.querySelector('.scope-main')?.textContent || '').trim(),
+      scopeCount: (document.querySelector('.scope-main .scope-count')?.textContent || '').trim(),
       // D2：顶栏不许再有「自定义起止时间」的手输框（F4 的根因之一）。
       manualTimeInputs: [...document.querySelectorAll('.monitor-top input[type="text"]')].length,
       // 右侧只剩 2 个页签，且不再有「字幕样式」这个平级页签。

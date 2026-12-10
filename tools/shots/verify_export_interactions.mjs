@@ -125,7 +125,7 @@ const EVAL = String.raw`
       const afterPinch = zoomReading();
 
       // ---- D1：勾选第 2 + 第 3 章，四处同步 ----
-      const popoverTrigger = document.querySelector('.scope-trigger');
+      const popoverTrigger = document.querySelector('.scope-main');
       popoverTrigger?.click();
       await sleep(320);
       const pick = (title) =>
@@ -136,7 +136,7 @@ const EVAL = String.raw`
       await sleep(600);
       pick('第三章')?.click();
       await sleep(900);
-      const mergedChip = text(document.querySelector('.scope-trigger'));
+      const mergedChip = text(document.querySelector('.scope-main'));
       const hitCount = text(document.querySelector('.spec-well'));
       const primaryLabel = text(document.querySelector('.inspector-foot .go-btn'));
       // 波形上的多段高亮（跳选两章 = 两段，而不是一整块）
@@ -152,13 +152,13 @@ const EVAL = String.raw`
       await sleep(260);
 
       // ---- F4：波形拖选 → 顶栏胶囊立即同步 ----
-      document.querySelector('.scope-trigger')?.click();
+      document.querySelector('.scope-main')?.click();
       await sleep(220);
       buttonByText(document.querySelector('.scope-panel'), '重置全片')?.click();
       await sleep(600);
-      document.querySelector('.scope-trigger')?.click();
+      document.querySelector('.scope-main')?.click();
       await sleep(200);
-      const chipFull = text(document.querySelector('.scope-trigger'));
+      const chipFull = text(document.querySelector('.scope-main'));
 
       const trackBox = document.querySelector('.trim-panel .wave-track');
       const rect = trackBox.getBoundingClientRect();
@@ -181,7 +181,7 @@ const EVAL = String.raw`
       }
       pointer('pointerup', rect.width * 0.6);
       await sleep(900);
-      const chipAfterDrag = text(document.querySelector('.scope-trigger'));
+      const chipAfterDrag = text(document.querySelector('.scope-main'));
       const inOutChip = text(document.querySelector('.trim-panel .io-readout'));
 
       // ---- D3：burn 模式下叠字的字号 / 颜色随样式即时变化 ----

@@ -267,6 +267,41 @@
   直接给「改用软字幕」的可读错误。`tests/test_export.py` 覆盖 burn/soft/copy，
   `tests/test_export_pro.py` 覆盖旋转竖屏、9:16 模糊背景、HDR→Rec.709、HEVC、现代码率与三档 CPU 策略。
 
+##### 3.8.2.1 波形色条与时刻点（2026-12-10 修复）
+
+- **`ChapterMark.end === null` 是「时刻点」，不是「画到片尾的章节」**。导出页
+  `ExportTrimTimeline` 曾写 `mark.end ?? duration`，每个时刻点都铺一条从自己到片尾
+  的灰条盖住真章节，色条因此在时刻点处被切断、之后变灰；DOM 层还生成铺到片尾的
+  透明按钮，点「章节三」实际切换的是「后射精点」。
+- 展示规则唯一实现：`desktop/renderer/src/lib/chapterStrip.ts::chapterStripItems()`
+  - 区间章节的 `end` **只**被「下一个区间章节的起点」夹紧，绝不被自己肚子里的时刻点截断；
+  - 时刻点在时间轴上是**零宽标记**（1px 竖线 + 菱形），不参与选中着色；
+  - 与容器层 `core/chapters.py::layout_chapters` 的差异是故意的：容器里章节必须有长度
+    （时刻点要能被播放器跳转就得占一段 t→下一条标记起点），时间轴上它只是「一个点」。
+- 绘制顺序：**先画全部区间，再画全部时刻点**；时刻点热区固定 14px（`POINT_HIT_W`），
+  单击跳转而不是切换选中。全片导出时所有章节都算「在范围内」，色条整条是强调色。
+- 回归：`desktop/test/chapterStrip.test.mjs`（真实 3 章 + 3 点数据、乱序、重叠、零片长）。
+
+##### 3.8.2.2 右栏排版规范（2026-12-10）
+
+- **348px 检查器里不许把控件挤到第二行**。`InsetRow` 左列 `flex: 1 1 160px`，
+  右侧放不下时 `flex-wrap` 会让控件掉到下一行右对齐（「形式」原来就是这样）。
+  - 宽控件（三选一、多选一）→ 用「标签在上、控件占满整行」的字段块
+    （`ExportModeCards` + `.mode-field`），结构上不可能换行；
+  - 窄控件（下拉、开关、两段）→ 给该行加 `nowrap`。
+- **分段控件的三段标签字数必须一致**（5/3/3 会让选中块宽度乱跳）；不一致就改用选项卡。
+- 选项卡的三张卡**都常驻一行「代价」短语**：选之前能横向比较，切换时高度不变，
+  下面的行不会跟着跳。完整说明留在 `title` 与 `ⓘ`（`exportModeHint()` 只做压缩，
+  事实来源是 `server/routes_export.py::export_options` 的 `hint`）。
+- **分组标题**：`InsetGroup` 加 `rule` 后标题右侧补一条 hairline（`--line-2`），
+  解决「标题只有 11.5px 灰字、浮在两块卡片缝里」的拥挤感；组内 6→8px、
+  检查器组间距 12→16px。`rule` 默认关闭，只给导出页三组开启。
+- **深色舞台上的控件不许用浅色主题皮肤**：舞台卡片头里一律 `--hud-*`，
+  `MacButton variant="ghost"`（`--ink-2` 深灰）画在近黑底上对比度约 1.6:1，等于没字；
+  需要浅色皮肤的分段控件传 `SegmentedControl tone="hud"`。
+- **开关必须有可见的开/关状态**：只写 `aria-pressed` 不写 `class:on` 等于没有反馈
+  （「字幕」显隐按钮踩过）；图标名必须在 `Icon.svelte` 里真实存在，否则渲染成空白。
+
 #### 3.8.3 手动代理
 
 - `MediaInfo` 现在带 `video_width/height/bitrate` 与 `proxy_reason`
