@@ -1126,6 +1126,14 @@ export interface JobEvent {
   out_s?: number;
   duration?: number;
   speed?: string;
+  /** 指数平滑后的剩余秒数（后端 `_progress_reader` 算，避免剩余时间乱跳）。 */
+  eta_s?: number;
+  /** 后端实测平均倍速（平滑后）。 */
+  avg_speed?: number;
+  /** 拆章导出：当前第几章 / 共几章 / 章名。 */
+  batch_index?: number;
+  batch_total?: number;
+  current_label?: string;
   note?: string;
   job_percent?: number;
 }

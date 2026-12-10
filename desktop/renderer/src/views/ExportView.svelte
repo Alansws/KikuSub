@@ -88,7 +88,8 @@
     updateExportStyle,
   } from '../lib/store.svelte';
   import { formatBytes, formatDuration, tcShort } from '../lib/time';
-  import { exportSpec, exportSpecLabel } from '../lib/exportSpec';
+  import { batchLabel, etaLabel } from '../lib/exportProgress';
+import { exportSpec, exportSpecLabel } from '../lib/exportSpec';
   import { mediaSpec } from '../lib/mediaSpec';
   import { isTypingTarget } from '../lib/typing';
 
@@ -467,6 +468,11 @@
     setExportClip(scopeForChapterSelection(chapters.marks, nextIds));
   }
 
+  // 进度卡的两段读数：文案格式化在 lib/exportProgress.ts（纯函数，有单测）。
+  const etaText = $derived(etaLabel(exporter.run.etaS));
+  const batchText = $derived(
+    batchLabel(exporter.run.batchIndex, exporter.run.batchTotal, exporter.run.batchLabel),
+  );
   const segmentCount = $derived(exporter.clip.segments?.length ?? 0);
   const splitMode = $derived(segmentCount >= 2 && exporter.splitByChapter);
   const mergeMode = $derived(segmentCount >= 2 && !exporter.splitByChapter);
@@ -799,6 +805,8 @@
           <div class="run-meta">
             <span>已处理 {formatDuration(exporter.outS)} / {formatDuration(plan?.duration ?? 0)}</span>
             {#if exporter.speed}<span>{exporter.speed}</span>{/if}
+            {#if etaText}<span class="run-eta">{etaText}</span>{/if}
+            {#if batchText}<span class="run-batch">{batchText}</span>{/if}
             <div class="spacer"></div>
             <MacButton
               variant="ghost"
@@ -820,7 +828,31 @@
               {exporter.result.elapsed.toFixed(1)}s
             </span>
           </div>
-          <div class="done-path mono" title={exporter.result.path}>{exporter.result.name}</div>
+          <!--
+            清单 §4.5：单文件显示文件名 + 定位；按章拆分时列出**每章一行**
+            （文件名 + 体积 + 单独定位），而不是只给第一个文件让人自己去目录里翻。
+          -->
+          {#if (exporter.result.outputs?.length ?? 0) > 1}
+            <div class="done-list">
+              {#each exporter.result.outputs ?? [] as item (item.path)}
+                <div class="done-row">
+                  <span class="done-row-name mono" title={item.path}>{item.name}</span>
+                  <span class="done-row-size mono">{formatBytes(item.size)}</span>
+                  <button
+                    type="button"
+                    class="done-row-locate"
+                    title={`在访达中显示 ${item.name}`}
+                    aria-label={`在访达中显示 ${item.name}`}
+                    onclick={() => window.kikusub.revealInFinder(item.path)}
+                  >
+                    <Icon name="folder" size={11} />
+                  </button>
+                </div>
+              {/each}
+            </div>
+          {:else}
+            <div class="done-path mono" title={exporter.result.path}>{exporter.result.name}</div>
+          {/if}
           {#if exporter.result.srt_path}
             <div class="done-sub">字幕同时导出了：{exporter.result.srt_path.split('/').pop()}</div>
           {/if}
@@ -1096,6 +1128,46 @@
   }
   .dock-dir :global(button) {
     flex: 0 0 auto;
+  }
+  .done-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 132px;
+    overflow-y: auto;
+    margin: var(--sp-1) 0;
+  }
+  .done-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: var(--sp-2);
+    font-size: 11px;
+  }
+  .done-row-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--ink-2);
+  }
+  .done-row-size {
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .done-row-locate {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--accent);
+    padding: 0 2px;
+    cursor: default;
+    display: inline-flex;
+    align-items: center;
+  }
+  .run-eta,
+  .run-batch {
+    color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
   }
   .foot-summary {
     font-size: 11px;

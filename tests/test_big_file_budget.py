@@ -115,8 +115,11 @@ BUDGET = {
     #              `refreshStylePreview` / `previewAt` / `previewZoom` / `stylePreview*` 状态与
     #              定时器全部下线，监看区改用 `lib/exportStyleRender.ts` 做前端 1:1 叠字。
     #              实测 3090 → 2997；同轮把「恢复默认样式」的预设解析抽成
-    #              `lib/exportStorage.ts::resolveDefaultStyle()`，再降到 2995，预算按实测记录。
-    "lib/store.svelte.ts": 2995,
+    #              `lib/exportStorage.ts::resolveDefaultStyle()`，再降到 2995。
+    # 2026-12-10（导出重构收尾）：进度卡要显示实时 ETA 与拆章批次，先按红线 11
+    #              把整段事件映射抽成 `lib/exportProgress.ts`（11 条单测），再接线，
+    #              实测 2995 → 2986，预算按实测下调。
+    "lib/store.svelte.ts": 2986,
     "views/ReviewView.svelte": 1771,
 }
 

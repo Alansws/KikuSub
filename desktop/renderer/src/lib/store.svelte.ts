@@ -90,6 +90,7 @@ import {
 import { optimisticTranscribeJob, rangeDoneText } from './transcribeJob';
 import type { ThemeId } from './themes';
 import { changedParamValues, mergeParamValues, readSavedTuning } from './tuning';
+import { applyProgressEvent, terminalPatch } from './exportProgress';
 import { markExplicitJump } from './reviewViewport';
 import { isSubtitlePath, pickVideoExportDir } from './mediaPath';
 import {
@@ -977,11 +978,21 @@ export const exporter = $state({
   speed: '',
   stage: '',
   outS: 0,
+  /** 进度卡的附加读数：剩余秒数与拆章批次（后端 extras 透传）。 */
+  run: { etaS: null as number | null, batchIndex: 0, batchTotal: 0, batchLabel: '' },
   result: null as ExportResult | null,
   error: '',
   jobId: '',
   optionsLoaded: false,
 });
+
+/** 清空进度相关字段（续跑 / 重置 / 新建任务三处共用，别各写一遍）。 */
+function resetExportProgress() {
+  exporter.progress = 0;
+  exporter.outS = 0;
+  exporter.speed = '';
+  exporter.run = { etaS: null, batchIndex: 0, batchTotal: 0, batchLabel: '' };
+}
 
 /** 质检队列（浮标面板用）。 */
 export const qa = $state({
@@ -1145,9 +1156,7 @@ export function markSidecarDown() {
   }
   exporter.running = false;
   exporter.jobId = '';
-  exporter.progress = 0;
-  exporter.outS = 0;
-  exporter.speed = '';
+  resetExportProgress();
   play.time = 0;
   play.playing = false;
   play.selected = 0;
@@ -1825,10 +1834,8 @@ export function resetExportPanel(options: { record?: boolean; keepOutDir?: boole
     exporter.plan = null;
     exporter.result = null;
     exporter.error = '';
-    exporter.progress = 0;
     exporter.stage = '';
-    exporter.outS = 0;
-    exporter.speed = '';
+    resetExportProgress();
     exporter.running = false;
     exporter.jobId = '';
     exporter.outDir = options.keepOutDir ? previousOutDir : '';
@@ -1871,9 +1878,7 @@ export async function startExport() {
   exporter.running = true;
   exporter.error = '';
   exporter.result = null;
-  exporter.progress = 0;
-  exporter.outS = 0;
-  exporter.speed = '';
+  resetExportProgress();
   exporter.stage = '正在创建导出任务…';
   try {
     const job = await api.createExport(buildExportJobPayload(app.media.id, currentExportUiState()));
@@ -2407,28 +2412,14 @@ function watchJob(initial: JobSnapshot, kind: 'transcribe' | 'proxy' | 'export')
         };
       }
       if (kind === 'export') {
-        const pct = ev.job_percent ?? ev.percent ?? Math.round((ev.ratio ?? 0) * 100);
-        if (typeof pct === 'number') exporter.progress = Math.max(exporter.progress, pct);
-        if (ev.stage) exporter.stage = ev.stage;
-        if (typeof ev.out_s === 'number') exporter.outS = ev.out_s;
-        if (ev.speed) exporter.speed = String(ev.speed);
+        // 只取需要的四个字段（`exporter` 比 ExportProgressFields 多出很多东西）。
+        const { progress, stage, outS, speed, run } = exporter;
+        const { percent, ...rest } = applyProgressEvent({ percent: progress, stage, outS, speed, run }, ev);
+        Object.assign(exporter, { progress: percent, ...rest }, terminalPatch(ev) ?? {});
         if (ev.type === 'done') {
-          exporter.running = false;
-          exporter.progress = 100;
-          exporter.result = (ev.job?.result ?? null) as ExportResult | null;
-          exporter.error = '';
           toast(
             `成片已导出：${exporter.result?.name ?? ''}${exporter.result?.srt_path ? '（含 SRT）' : ''}`,
           );
-        }
-        if (ev.type === 'error') {
-          exporter.running = false;
-          exporter.error = ev.message || '导出失败';
-        }
-        if (ev.type === 'cancelled') {
-          exporter.running = false;
-          exporter.error = '';
-          exporter.stage = '已取消';
         }
       }
       if (ev.type === 'done') {

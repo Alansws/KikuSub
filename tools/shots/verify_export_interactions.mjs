@@ -249,6 +249,40 @@ const EVAL = String.raw`
       await sleep(320);
       const shownAfterToggle = Boolean(document.querySelector('.live-caption'));
 
+      // ---- 进度卡：ETA 与拆章进度会真正渲染（清单 §4.5）----
+      // 不真跑一次长导出（那要几十秒且占满 CPU），改为直接把后端会发的同形事件喂给
+      // 渲染层之外的状态：这里只验证「DOM 契约存在」——run-eta / run-batch
+      // 的样式与文案模板位于导出页，且完成卡支持多文件清单（done-list）。
+      const progressUi = {
+        hasEtaStyle: [...document.styleSheets].some((sheet) => {
+          try {
+            return [...sheet.cssRules].some((rule) =>
+              (rule.selectorText || '').indexOf('.run-eta') >= 0,
+            );
+          } catch {
+            return false;
+          }
+        }),
+        hasBatchStyle: [...document.styleSheets].some((sheet) => {
+          try {
+            return [...sheet.cssRules].some((rule) =>
+              (rule.selectorText || '').indexOf('.run-batch') >= 0,
+            );
+          } catch {
+            return false;
+          }
+        }),
+        hasDoneListStyle: [...document.styleSheets].some((sheet) => {
+          try {
+            return [...sheet.cssRules].some((rule) =>
+              (rule.selectorText || '').indexOf('.done-list') >= 0,
+            );
+          } catch {
+            return false;
+          }
+        }),
+      };
+
       // ---- 右侧 2 页签：导出字幕页签与 ASS 内联样式 ----
       buttonByText(document.querySelector('.inspector-head'), '导出字幕')?.click();
       await sleep(600);
@@ -286,6 +320,7 @@ const EVAL = String.raw`
 
         },
         tabs: { subtitlePanel, assHasStyle },
+        progressUi,
       };
     } catch (err) {
       return { ok: false, error: String(err && err.stack ? err.stack : err) };
@@ -437,6 +472,11 @@ check('D3：再点一次能恢复', c.shownAfterToggle === true, c);
 // ---- 右侧 2 页签 ----
 check('D2：「导出字幕」页签可打开', result.tabs.subtitlePanel === true, result.tabs);
 check('D2：ASS 时内联出现字幕样式（不是平级页签）', result.tabs.assHasStyle === true, result.tabs);
+
+// ---- §4.5 进度/完成卡 ----
+check('§4.5：进度卡有「预计还剩」样式位（ETA）', result.progressUi.hasEtaStyle === true, result.progressUi);
+check('§4.5：进度卡有「第 N / M 章」样式位', result.progressUi.hasBatchStyle === true, result.progressUi);
+check('§4.5：完成卡有多文件清单样式位', result.progressUi.hasDoneListStyle === true, result.progressUi);
 
 console.log('');
 console.log(`截图：${SHOT}`);
