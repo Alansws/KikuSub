@@ -61,14 +61,14 @@ python -m server --port 0
 | 路径 | 改动入口 |
 | --- | --- |
 | `desktop/main/` | Electron 主进程：窗口、菜单、sidecar 生命周期、首次启动、退出清理、密钥存储、技能安装 |
-| `desktop/renderer/src/` | Svelte 5 渲染层：`views/` 是按工作流排列的七个视图 + 设置，`lib/store.svelte.ts` 是工作区状态、`lib/aiWorkspace.svelte.ts` 是提案与双源润色 |
+| `desktop/renderer/src/` | Svelte 5 渲染层：`views/` 是 13 个视图（四段工作流 + 提示词库 / 任务详报 + 工具区的个人词库与风格校准），`lib/store.svelte.ts` 是工作区状态、`lib/aiWorkspace.svelte.ts` 是提案与双源润色、`lib/aiChunkPlan.ts` 是唯一分批引擎 |
 | `server/` | FastAPI 服务层：`/api/*`、`/media/*`、`/ws/jobs/*`；路由按领域拆在 `routes_*.py` |
 | `core/` | 算法内核（无 UI 依赖）：VAD、引擎、断句、覆盖率、提案、翻译、设置、日志 |
 | `core/ai_proposal.py` | 提案契约：digest、结构校验、`apply_polish()`。**前端不得自己算 digest 或另写校验** |
 
 旧 Gradio 界面（`app.py` / `static/`）已移出仓库，归档在标签 `v0.9-gradio` 与本机 `~/Downloads/kikusub_gardio`；本仓库只维护桌面端。
 
-更细的约束（哪些实现绝对不能改、为什么）写在 [AGENTS.md](AGENTS.md) 与 [docs/contracts/](docs/contracts/) 的分域契约里——AI 这条线是 [ai-proposal.md](docs/contracts/ai-proposal.md)（含冻结决定 D-1～D-6 与验收断言 A1–A8）。
+更细的约束（哪些实现绝对不能改、为什么）写在 [AGENTS.md](AGENTS.md) 与 [docs/contracts/](docs/contracts/) 的分域契约里——AI 这条线是 [ai-proposal.md](docs/contracts/ai-proposal.md)（含冻结决定 D-1～D-6 与验收断言 A1–A10）。
 
 ## 改动约定
 
