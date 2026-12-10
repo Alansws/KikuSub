@@ -381,7 +381,7 @@
   .color-line {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: var(--sp-2);
     height: 26px;
     cursor: default;
   }

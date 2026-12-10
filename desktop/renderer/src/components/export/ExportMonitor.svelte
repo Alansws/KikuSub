@@ -396,6 +396,10 @@
     align-items: center;
     gap: var(--sp-2);
     min-width: 0;
+    /* 舞台定高（契约 §3.8.2.3）：范围胶囊本身就是 28px，这里钉死同一个值，
+       视频区的高度才不会被卡片头内容牵着走。 */
+    flex: 0 0 28px;
+    height: 28px;
   }
   .monitor-title {
     font-size: 12px;
@@ -660,7 +664,11 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    flex-wrap: wrap;
+    /* 舞台定高：永远单行。出现入/出点按钮后窄窗会折成两行，
+       那一折就把视频区压矮 26px —— 折行不是「挤一点」，是几何跳变。 */
+    flex: 0 0 26px;
+    flex-wrap: nowrap;
+    overflow: hidden;
     gap: var(--sp-2);
     padding-top: 2px;
   }

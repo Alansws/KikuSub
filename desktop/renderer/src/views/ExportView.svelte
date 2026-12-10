@@ -16,6 +16,7 @@
   import Icon from '../components/Icon.svelte';
   import ExportMonitor from '../components/export/ExportMonitor.svelte';
   import ExportScopePopover from '../components/export/ExportScopePopover.svelte';
+  import ExportStageStatus from '../components/export/ExportStageStatus.svelte';
   import ExportSubtitlePanel from '../components/export/ExportSubtitlePanel.svelte';
   import ExportVideoPanel from '../components/export/ExportVideoPanel.svelte';
   import ExportTrimTimeline from '../components/export/ExportTrimTimeline.svelte';
@@ -65,7 +66,6 @@
     loadExportStyles,
     loadTranslations,
     refreshExportPlan,
-    resetExportPanel,
     resetExportStyle,
     scheduleExportPlan,
     setExportAspect,
@@ -86,7 +86,6 @@
     toast,
     updateExportStyle,
   } from '../lib/store.svelte';
-  import { formatBytes, formatDuration, tcShort } from '../lib/time';
   import { batchLabel, etaLabel } from '../lib/exportProgress';
 import { estimateState } from '../lib/estimateState.svelte';
   import { exportSpec, exportSpecLabel } from '../lib/exportSpec';
@@ -487,7 +486,7 @@ import { estimateState } from '../lib/estimateState.svelte';
   );
   const primaryLabel = $derived.by(() => {
     if (exporter.running) return '导出中…';
-    if (exporter.result) return '再导一份';
+    if (exporter.result) return '重新导出';
     if (splitMode) return `按章导出 ${plannedOutputs} 个文件`;
     if (mergeMode) return `合并导出 ${segmentCount} 个章节`;
     if (scoped) return '导出本段成片';
@@ -601,18 +600,15 @@ import { estimateState } from '../lib/estimateState.svelte';
     }
   }
 
-  function openResultDir() {
-    const target = exporter.result?.path || exporter.outDir;
-    if (target) void window.kikusub.openPath(target.replace(/\/[^/]+$/, ''));
-  }
-
-  function revealResult() {
-    if (exporter.result?.path) window.kikusub.revealInFinder(exporter.result.path);
-  }
-
-  function again() {
-    resetExportPanel({ record: true, keepOutDir: true });
-    void refreshExportPlan();
+  /** 任务条只留一个定位入口：单文件选中它，多文件打开目录。 */
+  function locateResult() {
+    const result = exporter.result;
+    if (!result) return;
+    if ((result.outputs?.length ?? 0) > 1) {
+      if (exporter.outDir) void window.kikusub.openPath(exporter.outDir);
+    } else {
+      window.kikusub.revealInFinder(result.path);
+    }
   }
 
   const inspectorTabOptions: SegmentOption[] = [
@@ -687,6 +683,23 @@ import { estimateState } from '../lib/estimateState.svelte';
     { value: 'bottom', label: '底部', disabled: exporter.running },
     { value: 'top', label: '顶部', disabled: exporter.running },
   ]);
+
+  /**
+   * 任务条的提示条目：`plan.warnings` + MKV 容器 + 分章降级 + 规划失败。
+   * 全部塞进一颗「⚠ N 条提示」按钮，警告条数变化不再改变舞台高度。
+   */
+  const stageWarnings = $derived.by(() => {
+    if (exporter.planError) return [exporter.planError];
+    if (!plan) return [];
+    const list = [...plan.warnings];
+    if (plan.container === 'mkv') list.unshift('MKV 容器输出');
+    if (splitDowngraded) {
+      list.unshift(
+        `所选的 ${segmentCount} 个章节首尾相接，按章拆分不适用，将合并为 1 个成片`,
+      );
+    }
+    return list;
+  });
 
   const rangeHintText = $derived(
     scoped
@@ -765,122 +778,28 @@ import { estimateState } from '../lib/estimateState.svelte';
     </ExportMonitor>
 
     <div class="stage-foot">
-      {#if plan}
-        <!--
-          P4-3 + §7 #2：规格**只在这一处**。
-            - 「成片监看」卡片头那行 `640×360 · 740 KB · 7s` 已删；
-            - 「裁切范围」这一行也删 —— 裁切台头部与走带时钟已经各说了一次，
-              这里是第三份（同一件事说三遍）。
-          下面两行读的都是 G1 的同一个 `planSpec` 对象。
-        -->
-        <div class="spec-well metrics">
-          <div class="spec-item">
-            <span class="spec-k">输出规格</span>
-            <b class="spec-v mono">{outLabel}</b>
-          </div>
-          <div class="spec-item">
-            <span class="spec-k">预计体积与耗时</span>
-            <b class="spec-v mono">{estimated}</b>
-          </div>
-        </div>
-        {#if plan.container === 'mkv' || plan.warnings.length || splitDowngraded}
-          <div class="plan-warns">
-            {#if plan.container === 'mkv'}
-              <span class="warn-text">MKV 容器输出</span>
-            {/if}
-            {#if splitDowngraded}
-              <span class="warn-text">
-                所选的 {segmentCount} 个章节首尾相接，按章拆分不适用，将合并为 1 个成片
-              </span>
-            {/if}
-            {#each plan.warnings as warning (warning)}
-              <span class="warn-text">{warning}</span>
-            {/each}
-          </div>
-        {/if}
-      {:else if exporter.planLoading}
-        <div class="spec-well muted">正在估算输出…</div>
-      {:else if exporter.planError}
-        <div class="spec-well warn-text">{exporter.planError}</div>
-      {/if}
-
-      {#if exporter.running}
-        <div class="run-card">
-          <div class="run-top">
-            <span class="spin"></span>
-            <b>{exporter.stage || '正在导出…'}</b>
-            <span class="run-pct">{exporter.progress}%</span>
-          </div>
-          <div class="run-bar"><i style="width:{Math.max(2, exporter.progress)}%"></i></div>
-          <div class="run-meta">
-            <span>已处理 {formatDuration(exporter.outS)} / {formatDuration(plan?.duration ?? 0)}</span>
-            {#if exporter.speed}<span>{exporter.speed}</span>{/if}
-            {#if etaText}<span class="run-eta">{etaText}</span>{/if}
-            {#if batchText}<span class="run-batch">{batchText}</span>{/if}
-            <div class="spacer"></div>
-            <MacButton
-              variant="ghost"
-              size="sm"
-              onclick={cancelExport}
-              disabled={exporter.stage === '正在停止导出…'}
-            >
-              {exporter.stage === '正在停止导出…' ? '停止中…' : '取消'}
-            </MacButton>
-          </div>
-        </div>
-      {:else if exporter.result}
-        <div class="done-card">
-          <div class="done-top">
-            <span class="done-ico"><Icon name="check" size={12} /></span>
-            <b>导出完成</b>
-            <span class="done-meta">
-              {formatBytes(exporter.result.size)} · {exporter.result.width}×{exporter.result.height} ·
-              {exporter.result.elapsed.toFixed(1)}s
-            </span>
-          </div>
-          <!--
-            清单 §4.5：单文件显示文件名 + 定位；按章拆分时列出**每章一行**
-            （文件名 + 体积 + 单独定位），而不是只给第一个文件让人自己去目录里翻。
-          -->
-          {#if (exporter.result.outputs?.length ?? 0) > 1}
-            <div class="done-list">
-              {#each exporter.result.outputs ?? [] as item (item.path)}
-                <div class="done-row">
-                  <span class="done-row-name mono" title={item.path}>{item.name}</span>
-                  <span class="done-row-size mono">{formatBytes(item.size)}</span>
-                  <button
-                    type="button"
-                    class="done-row-locate"
-                    title={`在访达中显示 ${item.name}`}
-                    aria-label={`在访达中显示 ${item.name}`}
-                    onclick={() => window.kikusub.revealInFinder(item.path)}
-                  >
-                    <Icon name="folder" size={11} />
-                  </button>
-                </div>
-              {/each}
-            </div>
-          {:else}
-            <div class="done-path mono" title={exporter.result.path}>{exporter.result.name}</div>
-          {/if}
-          {#if exporter.result.srt_path}
-            <div class="done-sub">字幕同时导出了：{exporter.result.srt_path.split('/').pop()}</div>
-          {/if}
-          <div class="done-actions">
-            <MacButton variant="secondary" size="sm" onclick={revealResult}>
-              <Icon name="folder" size={11} />在访达中显示
-            </MacButton>
-            <MacButton variant="ghost" size="sm" onclick={openResultDir}>打开文件夹</MacButton>
-            <MacButton variant="ghost" size="sm" onclick={() => setView('review')}>回到核对台</MacButton>
-            <MacButton variant="ghost" size="sm" onclick={again}>重置</MacButton>
-          </div>
-        </div>
-      {:else if exporter.error}
-        <div class="err-card">
-          <Icon name="warn" size={13} />
-          <span>{exporter.error}</span>
-        </div>
-      {/if}
+      <!--
+        舞台任务条（2026-12-10 · 舞台定高）：**永远 64px、永远在**。
+        旧版这里是「规格卡 + 警告行 + 进度卡 + 完成卡」四块可增可减的内容，
+        任何一块出现都会把上面的视频区挤压一次，于是切模式时黑框上下横跳。
+        现在四态同高，完成清单走弹层，警告合并成一颗按钮。
+      -->
+      <ExportStageStatus
+        {plan}
+        specLabel={plan ? outLabel : exporter.planError ? '规划失败' : '正在估算输出…'}
+        estimateLabel={plan ? estimated : '—'}
+        running={exporter.running}
+        progress={exporter.progress}
+        stageText={exporter.stage}
+        {etaText}
+        {batchText}
+        done={exporter.result}
+        error={exporter.error}
+        outDir={exporter.outDir}
+        warnings={stageWarnings}
+        onCancel={cancelExport}
+        onLocate={locateResult}
+      />
     </div>
     </div>
 
@@ -989,6 +908,7 @@ import { estimateState } from '../lib/estimateState.svelte';
             size="lg"
             class="go-btn"
             onclick={startExport}
+            title={exporter.result ? '会再生成一份带 (2) 的新文件，不覆盖上一份' : undefined}
             disabled={!app.media || exporter.running || !app.cues.length || (scoped && !scopeSpan.count) || (exporter.track !== 'source' && !selectedTranslation)}
           >
             <Icon name="export" size={13} />
@@ -1026,11 +946,13 @@ import { estimateState } from '../lib/estimateState.svelte';
     overflow: hidden;
   }
   /**
-   * 舞台里可滚的那一段（监视器 + 规格卡）。
+   * 舞台里可滚的那一段（监视器 + 任务条）。
    *
-   * P4-9：舞台合并成一个滚动上下文 —— 监视器 + 规格卡在这里滚，
-   * 裁切台固定在舞台底部（`flex: 0 0 auto`）。原来舞台与裁切台各滚一次，
-   * 窗口一矮就两条滚动条。
+   * 2026-12-10 舞台定高：`overflow-y: auto` → `hidden`，舞台不再整段滚
+   * （右栏才是滚动区）。四兄弟节点的定高见契约 §3.8.2.3：
+   *   monitor-top 28 / transport-bar 26 / stage-status 64（组件自带）。
+   * 弹性只留给视频区，所以它的高度只由窗口高度决定，与导出模式、进度、
+   * 完成状态、警告条数**无关**。
    */
   .stage-scroll {
     flex: 1 1 auto;
@@ -1038,14 +960,24 @@ import { estimateState } from '../lib/estimateState.svelte';
     display: flex;
     flex-direction: column;
     gap: var(--sp-3);
-    overflow-y: auto;
+    overflow: hidden;
+  }
+  /* 窄窗堆叠（<960px）时舞台不再定高，必须还原滚动，否则视频会被压成 0。
+     最小窗 1080 不触发这个断点，但别把它删掉。 */
+  @media (max-width: 960px) {
+    .stage-scroll {
+      overflow: visible;
+    }
+    .stage-scroll :global(.stage-monitor) {
+      flex: none;
+    }
   }
 
   .stage-foot {
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
-    /* A4 硬约束：规格卡有 `flex-shrink: 0` 保底，绝不被视频区压扁或挤出视口。 */
+    /* 任务条自带 flex: 0 0 64px，这里只保证不被压扁 */
     flex: 0 0 auto;
     flex-shrink: 0;
   }
@@ -1077,41 +1009,6 @@ import { estimateState } from '../lib/estimateState.svelte';
     background: rgba(255, 255, 255, 0.12);
     border-color: var(--hud-border);
   }
-  .spec-well {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-3);
-    background: var(--surface);
-    box-shadow: var(--shadow-card);
-    border-radius: var(--rad-card);
-    padding: var(--sp-2) var(--sp-4);
-    font-size: 12px;
-  }
-  .spec-well.muted {
-    color: var(--ink-3);
-  }
-  .spec-item {
-    display: flex;
-    align-items: baseline;
-    gap: var(--sp-2);
-  }
-  .spec-k {
-    color: var(--ink-3);
-    font-size: 11.5px;
-  }
-  .spec-v {
-    color: var(--ink);
-    font-weight: 550;
-    font-variant-numeric: tabular-nums;
-  }
-  .plan-warns {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-2);
-  }
-
   /* 右侧 Inspector 检查器 */
   .export-inspector {
     /* P3-5：统一到全站 `--inspector-w`（348px）。原来这里是 368px，
@@ -1165,46 +1062,6 @@ import { estimateState } from '../lib/estimateState.svelte';
   }
   .dock-dir :global(button) {
     flex: 0 0 auto;
-  }
-  .done-list {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    max-height: 132px;
-    overflow-y: auto;
-    margin: var(--sp-1) 0;
-  }
-  .done-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto auto;
-    align-items: center;
-    gap: var(--sp-2);
-    font-size: 11px;
-  }
-  .done-row-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    color: var(--ink-2);
-  }
-  .done-row-size {
-    color: var(--ink-3);
-    font-variant-numeric: tabular-nums;
-  }
-  .done-row-locate {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    color: var(--accent);
-    padding: 0 2px;
-    cursor: default;
-    display: inline-flex;
-    align-items: center;
-  }
-  .run-eta,
-  .run-batch {
-    color: var(--ink-2);
-    font-variant-numeric: tabular-nums;
   }
   .foot-summary {
     font-size: 11px;
@@ -1334,111 +1191,6 @@ import { estimateState } from '../lib/estimateState.svelte';
     text-overflow: ellipsis;
     white-space: nowrap;
     color: var(--accent-text);
-  }
-
-  .warn-text {
-    font-size: 11.5px;
-    color: var(--warn);
-  }
-
-  .run-card,
-  .done-card,
-  .err-card {
-    border-radius: var(--rad-card);
-    padding: var(--sp-3) var(--sp-4);
-    background: var(--surface);
-    box-shadow: var(--shadow-card);
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-  }
-  .done-card {
-    background: var(--success-soft);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--success) 32%, transparent);
-  }
-  .err-card {
-    flex-direction: row;
-    align-items: center;
-    background: var(--danger-soft);
-    color: var(--danger);
-    font-size: 12px;
-  }
-  .run-top,
-  .done-top {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    font-size: 12.5px;
-    color: var(--ink);
-  }
-  .run-pct {
-    margin-left: auto;
-    font-family: var(--font-mono);
-    font-size: 12px;
-    color: var(--accent-text);
-    font-variant-numeric: tabular-nums;
-  }
-  .run-bar {
-    height: 5px;
-    border-radius: 3px;
-    background: var(--well);
-    overflow: hidden;
-  }
-  .run-bar i {
-    display: block;
-    height: 100%;
-    background: var(--accent);
-    transition: width 180ms linear;
-  }
-  .run-meta,
-  .done-meta {
-    font-size: 11px;
-    color: var(--ink-2);
-    font-variant-numeric: tabular-nums;
-  }
-  .run-meta {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-  }
-  .spacer {
-    flex: 1;
-  }
-  .done-ico {
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    display: grid;
-    place-items: center;
-    background: var(--success);
-    color: var(--on-accent);
-  }
-  .done-path {
-    font-size: 12px;
-    color: var(--ink);
-    word-break: break-all;
-  }
-  .done-sub {
-    font-size: 11.5px;
-    color: var(--ink-2);
-  }
-  .done-actions {
-    display: flex;
-    gap: var(--sp-2);
-    flex-wrap: wrap;
-  }
-  .spin {
-    width: 12px;
-    height: 12px;
-    border-radius: 50%;
-    border: 2px solid var(--accent-soft);
-    border-top-color: var(--accent);
-    animation: spin 800ms linear infinite;
-  }
-  @keyframes spin {
-    to {
-      transform: rotate(360deg);
-    }
   }
 
   @media (max-width: 960px) {
