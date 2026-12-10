@@ -1011,15 +1011,20 @@ def compute_video_bitrate(
 
 
 def performance_budget(profile: str) -> tuple[int, int]:
-    """返回 `(threads, nice_level)`；`threads == 0` 表示 FFmpeg 自动全核。"""
+    """返回 `(threads, nice_level)`；`threads == 0` 表示 FFmpeg 自动全核。
+
+    **不要用 `-threads N` 去限速**：它同时钉死了解码线程、滤镜线程与（软编时）
+    x264/x265 的帧线程。本机实测 1080p 60s：`libx264 -threads 2/4` 反而从 3.5s
+    掉到 7.5s（线程被钉死，lookahead 拿不到并行度）。所以三档只在 **滤镜线程**
+    上收敛，`-threads` 一律交给 FFmpeg 自己分配。
+    """
     key = profile if profile in PERFORMANCE_PROFILES else "balanced"
     cores = max(2, os.cpu_count() or 4)
-    if key == "quiet":
-        return 2, int(PERFORMANCE_PROFILES["quiet"]["nice"])
-    if key == "max":
-        return 0, int(PERFORMANCE_PROFILES["max"]["nice"])
-    # balanced：约占 1/3 核（4–6 核机器 2 核，10–14 核机器 4 核），配合 nice +5
-    return max(2, min(4, cores // 3)), int(PERFORMANCE_PROFILES["balanced"]["nice"])
+    return {
+        "quiet": (2, int(PERFORMANCE_PROFILES["quiet"]["nice"])),
+        "balanced": (max(2, min(4, cores // 3)), int(PERFORMANCE_PROFILES["balanced"]["nice"])),
+        "max": (0, int(PERFORMANCE_PROFILES["max"]["nice"])),
+    }[key]
 
 
 @lru_cache(maxsize=8)
@@ -1110,6 +1115,18 @@ def compose_video_filter(
         f"scale={dst_w}:{dst_h}:force_original_aspect_ratio=increase:flags=lanczos,"
         f"crop={dst_w}:{dst_h},setsar=1{color_tail}[{out_label}]"
     )
+
+
+# 可以原样塞进 MP4 的音频编码：已经是这些就不必再解码重编一遍。
+_COPYABLE_AUDIO = {"aac", "mp3", "ac3", "eac3", "alac"}
+
+
+def source_audio_copyable(info: "SourceInfo") -> bool:
+    """源音轨能否 `-c:a copy` 直通（AAC 等 MP4 兼容编码、且有音轨）。"""
+    if not info.has_audio:
+        return False
+    codec = str(info.audio_codec or "").strip().lower()
+    return codec in _COPYABLE_AUDIO
 
 
 def _pipeline_hint(options: "ExportOptions", *, same_size: bool) -> str:
@@ -1284,15 +1301,7 @@ def plan_export(
     else:
         estimated = 0
 
-    perf_speed = {"quiet": 2.0, "balanced": 2.9, "max": 3.8}[options.performance]
-    if tonemap_hdr:
-        perf_speed *= 0.8
-    if max(width, height) >= 2160:
-        perf_speed *= 0.65
-    if seg_list:
-        # 跨章拼接要多一轮无损 concat 与一次 remux，规划时就如实加进去。
-        perf_speed *= 0.92
-    estimated_seconds = max(2.0, timeline / max(0.4, perf_speed)) if timeline else 0.0
+    estimated_seconds = max(2.0, timeline / max(0.4, estimate_speed_x(source, options, plan_size=(width, height)))) if timeline else 0.0
     pipeline_hint = _pipeline_hint(options, same_size=not aspect_changed and not tonemap_hdr)
 
     if source.is_hdr and options.color_space == "keep" and options.codec == "h264":
@@ -1332,6 +1341,46 @@ def plan_export(
         performance=options.performance,
         aspect_changed=aspect_changed,
     )
+
+
+def _baseline_speed_x(mode: str, codec: str, performance: str) -> float:
+    """本机实测基准倍速（M4 Pro / FFmpeg 9.0.2，1080p 同尺寸 SDR）。
+
+    这些数字来自 `tools/eval/bench_export.py` 的复跑结果，不是拍脑袋：改编码参数
+    之后必须重新跑基准并同步这里的表，否则「预计 32 分钟、实测 7 分钟」会再回来。
+    """
+    # 键 = (mode, codec)；值 = [quiet, balanced, max]
+    table = {
+        ("soft", "h264"): (6.0, 7.4, 15.0),
+        ("soft", "hevc"): (6.2, 6.9, 11.5),
+        ("burn", "h264"): (7.3, 6.5, 13.3),
+        ("burn", "hevc"): (6.9, 7.0, 11.5),
+        ("copy", "h264"): (200.0, 200.0, 200.0),
+        ("copy", "hevc"): (200.0, 200.0, 200.0),
+    }
+    row = table.get((mode, codec), (5.0, 5.0, 5.0))
+    index = {"quiet": 0, "balanced": 1, "max": 2}.get(performance, 1)
+    return row[index]
+
+
+def estimate_speed_x(info: "SourceInfo", options: "ExportOptions", *, plan_size: tuple[int, int]) -> float:
+    """估算实际倍速（× 片长），按模式 / 编码 / 分辨率 / HDR 逐层打折。"""
+    speed = _baseline_speed_x(options.mode, options.codec, options.performance)
+    width, height = plan_size
+    short_side = min(width, height) if width > 0 else 1080
+    if short_side >= 2000:
+        speed *= 0.55
+    elif short_side >= 1400:
+        speed *= 0.78
+    elif short_side <= 500:
+        speed *= 1.35
+    elif short_side <= 740:
+        speed *= 1.15
+    if info.is_hdr and options.color_space in {"auto", "bt709"} and options.mode != "copy":
+        speed *= 0.8
+    if options.mode == "copy":
+        speed = 200.0
+    return max(0.4, speed)
 
 
 def _clock_text(seconds: float) -> str:
@@ -1780,6 +1829,97 @@ def _render_sprite(
     return block_h
 
 
+def _render_cue_strip(
+    cues: list[SubtitleCue],
+    *,
+    out_w: int,
+    out_h: int,
+    lines_per_cue: int,
+    style: SubtitleStyle,
+    tmpdir: Path,
+    scale: float = 1.0,
+    bilingual: bool = False,
+    cancel_event=None,
+    performance: str = "balanced",
+    on_progress=None,
+) -> tuple[list[tuple[float, float, Path]], Path, Path, int]:
+    """把每句字幕各画成一张透明 PNG（并行），再拼一段 `ffconcat` 描述文件。
+
+    这是清单 P-B3 的**首选方案**：旧实现把整批字幕画进一张精灵图，再用
+    17 路 `-loop 1` PNG 常驻输入 + 60 层嵌套 `if(between(...))` 的 `crop` 表达式
+    去按时间切块——上游 17 路解码与表达式即便 `overlay` 带 `enable` 也一直在算。
+    改成单路 `-f concat` 之后，FFmpeg 只多挂 1 个输入、只做 1 次 `overlay`。
+
+    返回 `(cues, blank, ffconcat_path)`：调用方按需在 `ffconcat` 里插空白间隔。
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    from PIL import Image
+
+    scale = max(0.4, min(1.0, float(scale)))
+    draw_w = max(2, int(round(out_w * scale)))
+    draw_h = max(2, int(round(out_h * scale)))
+    metrics = style_metrics(style, draw_h, width=draw_w, lines=lines_per_cue)
+    block_h = metrics.block_h
+    blank = tmpdir / "subs_blank.png"
+    Image.new("RGBA", (draw_w, block_h), (0, 0, 0, 0)).save(blank, "PNG")
+    workers = {"quiet": 2, "balanced": 4, "max": min(8, max(2, os.cpu_count() or 4))}.get(
+        performance, 4
+    )
+
+    def render_one(item: tuple[int, SubtitleCue]) -> tuple[int, Path]:
+        index, cue = item
+        path = tmpdir / f"cue_{index:05d}.png"
+        layer = _text_layer(
+            str(cue.text or "").strip(),
+            out_w=draw_w,
+            metrics=metrics,
+            style=style,
+            max_lines=lines_per_cue,
+            bilingual=bilingual,
+        )
+        layer.save(path, "PNG")
+        return index, path
+
+    entries: list[tuple[float, float, Path]] = []
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        futures = [pool.submit(render_one, item) for item in enumerate(cues)]
+        for done, future in enumerate(futures, start=1):
+            if cancel_event is not None and cancel_event.is_set():
+                for pending in futures:
+                    pending.cancel()
+                raise CommandCancelled([ffmpeg_bin()])
+            if is_shutting_down():
+                raise CommandCancelled([ffmpeg_bin()])
+            index, path = future.result()
+            cue = cues[index]
+            entries.append((cue.start, cue.end, path))
+            if on_progress is not None and (done % 8 == 0 or done == len(cues)):
+                on_progress(
+                    0.01 + 0.08 * done / max(1, len(cues)),
+                    f"正在渲染字幕图层 {done}/{len(cues)}",
+                    {},
+                )
+    entries.sort(key=lambda item: item[0])
+    # ffconcat 必须显式给 version；末帧时长短于声明时长，所以末尾再补一张兜底帧，
+    # 否则最后一条字幕会被截断（实测：不补时 10s 声明只出到 3.03s）。
+    concat = tmpdir / "subs.ffconcat"
+    lines = ["ffconcat version 1.0"]
+    cursor = 0.0
+    for start, end, path in entries:
+        gap = max(0.0, start - cursor)
+        if gap > 0.001:
+            lines += [f"file '{blank}'", f"duration {gap:.3f}"]
+        span = max(0.04, end - start)
+        lines += [f"file '{path}'", f"duration {span:.3f}"]
+        cursor = max(cursor, start) + span
+    tail = max(0.1, float(entries[-1][1]) - cursor) if entries else 0.0
+    lines += [f"file '{blank}'", f"duration {tail:.3f}"]
+    lines += [f"file '{blank}'"]
+    concat.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return entries, blank, concat, block_h
+
+
 def _gradient_background(width: int, height: int):
     """预览用的中性深色背景，避免纯黑看不出描边细节。"""
     from PIL import Image, ImageDraw
@@ -1946,6 +2086,9 @@ def _progress_reader(
         )
         reader.start()
 
+        # 实时 ETA：指数滑动平均的倍速，避免 `速度` 抖动导致剩余时间乱跳。
+        ema_speed = 0.0
+        started_at = time.time()
         while True:
             if cancel_event is not None and cancel_event.is_set():
                 terminate_process(proc)
@@ -1985,7 +2128,15 @@ def _progress_reader(
                 pct = None
             last_emit = now
             if on_progress is not None:
-                on_progress(max_out, pct, {"speed": speed})
+                extras: dict = {"speed": speed}
+                elapsed = max(0.001, now - started_at)
+                if max_out > 0.05:
+                    instant = max_out / elapsed
+                    ema_speed = instant if ema_speed <= 0 else ema_speed * 0.7 + instant * 0.3
+                    if duration > 0 and ema_speed > 0:
+                        extras["eta_s"] = max(0.0, (duration - max_out) / ema_speed)
+                    extras["avg_speed"] = round(ema_speed, 3)
+                on_progress(max_out, pct, extras)
         try:
             proc.wait(timeout=15)
         except subprocess.TimeoutExpired:
@@ -2019,6 +2170,7 @@ def _encoder_args(
     keep_10bit_hdr: bool = False,
     performance: str = "balanced",
     threads: int = 0,
+    hardware_input: bool = False,
 ) -> list[list[str]]:
     """返回依次尝试的编码参数：先硬件 VideoToolbox、后 CPU 软编。
 
@@ -2044,6 +2196,37 @@ def _encoder_args(
         "max": ["-prio_speed", "1", "-power_efficient", "0", "-realtime", "0"],
     }[profile]
     vt_threads = ["-threads", str(threads)] if threads > 0 else []
+    # 零拷贝把帧留在 `videotoolbox_vld` 里：此时**绝不能**再传 `-pix_fmt`，
+    # 否则 FFmpeg 会插入一个 auto_scale 想做格式转换 → 直接 "Impossible to convert"。
+    hw_pix = [] if hardware_input else ["-pix_fmt"]
+    # H.264 的 VideoToolbox 编码器在 Apple Silicon 上吞吐恒为 ~7.4×，任何 VT 选项都
+    # 拉不动；而 libx264 veryfast 实测 ~16×。所以 `max` 档的 h264 **优先软编**，
+    # quiet/balanced 仍走硬编（功耗与发热优先）。hevc 相反：硬编 + prio_speed 最快。
+    if codec == "h264" and profile == "max":
+        return [
+            [
+                "-c:v", "libx264",
+                "-profile:v", "high",
+                "-preset", "veryfast",
+                "-b:v", str(bitrate),
+                "-maxrate", str(maxrate),
+                "-bufsize", str(bufsize),
+                "-pix_fmt", "yuv420p",
+                *color_flags,
+            ],
+            [
+                "-c:v", "h264_videotoolbox",
+                "-profile:v", "high",
+                "-b:v", str(bitrate),
+                "-maxrate", str(maxrate),
+                "-bufsize", str(bufsize),
+                "-allow_sw", "0",
+                *vt_tuning,
+                *vt_threads,
+                *hw_pix, *(["yuv420p"] if hw_pix else []),
+                *color_flags,
+            ],
+        ]
     if codec == "hevc":
         pix_hw = "p010le" if keep_10bit_hdr else "yuv420p"
         pix_sw = "yuv420p10le" if keep_10bit_hdr else "yuv420p"
@@ -2056,7 +2239,7 @@ def _encoder_args(
             "-allow_sw", "0",
             *vt_tuning,
             *vt_threads,
-            "-pix_fmt", pix_hw,
+            *hw_pix, *([pix_hw] if hw_pix else []),
             *color_flags,
         ]
         software = [
@@ -2080,7 +2263,7 @@ def _encoder_args(
         "-allow_sw", "0",
         *vt_tuning,
         *vt_threads,
-        "-pix_fmt", "yuv420p",
+        *hw_pix, *(["yuv420p"] if hw_pix else []),
         *color_flags,
     ]
     software = [
@@ -2300,11 +2483,29 @@ def _run_export_one(
     chapter_intervals = plan.chapters
     threads, nice_level = performance_budget(options.performance)
     use_hw_decode = platform.system() == "Darwin" and options.mode != "copy"
+    # macOS `soft` 同尺寸零拷贝：解出的帧全程留在 Apple Media Engine 显存里直入
+    # VideoToolbox（清单 F8 / P-B1）。只有「不改分辨率、不改画幅、不做 HDR 映射、
+    # 不用 blur/pad 构图」才成立——其余情况仍走 CPU 滤镜链，否则滤镜图根本对不上。
+    zero_copy = bool(
+        use_hw_decode
+        and options.mode == "soft"
+        and platform.system() == "Darwin"
+        and not plan.tonemap_hdr
+        and options.aspect == "source"
+        and info.width == plan.width
+        and info.height == plan.height
+    )
+    # 音频免重编：源已是 AAC 且不需要混音 / 改采样率时直接 `-c:a copy`（清单 P-B1 末条）。
+    audio_copy = (
+        source_audio_copyable(info)
+        and options.mode in ("soft", "burn")
+        and plan.audio_bitrate > 0
+    )
     try:
         srt_path = tmpdir / "subtitles.srt"
         srt_path.write_text(cues_to_srt(track_cues), encoding="utf-8")
 
-        def build_prefix(hw_decode: bool) -> tuple[list[str], list[str]]:
+        def build_prefix(hw_decode: bool, *, output_format: str = "") -> list[str]:
             base_cmd = [
                 ffmpeg_bin(), "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
                 # 没有 -progress 时 ffmpeg 的 stdout 是空的，读线程会一直阻塞：
@@ -2312,21 +2513,23 @@ def _run_export_one(
                 "-nostats", "-progress", "pipe:1",
             ]
             if threads > 0 and options.mode != "copy":
-                base_cmd += [
-                    "-threads", str(threads),
-                    "-filter_threads", str(threads),
-                    "-filter_complex_threads", str(threads),
-                ]
+                # 只收敛滤镜线程：`-threads` 会把解码与软编的帧线程也钉死（实测慢一倍）。
+                base_cmd += ["-filter_threads", str(threads)]
+                if filter_complex:
+                    base_cmd += ["-filter_complex_threads", str(threads)]
             if hw_decode:
                 base_cmd += ["-hwaccel", "videotoolbox"]
+                if output_format:
+                    base_cmd += ["-hwaccel_output_format", output_format]
             if window is not None:
                 # 输入前 seek：解码丢弃到精确起点（重编码 = 帧级精确），输出时间戳从 0 起，
                 # 硬字幕精灵与软字幕轨的 0 起点因此与画面严格对齐。
                 base_cmd += ["-ss", f"{window.start:.3f}"]
             base_cmd += ["-i", str(media_path)]
-            return base_cmd, []
+            return base_cmd
 
         extra_inputs: list[Path] = []
+        concat_input: Path | None = None
         filter_complex = ""
         map_args: list[str] = []
         stage = "正在准备导出…"
@@ -2340,116 +2543,80 @@ def _run_export_one(
         if options.mode == "burn":
             # 双语也只按两行排版：源/译各一行，长句由 _fit_lines 自动缩字号。
             lines_per_cue = 2
-            metrics = style_metrics(options.style, plan.height, width=plan.width, lines=lines_per_cue)
-            block_h = metrics.block_h
-            # 仅 4K（短边 > 1440）用半分辨率精灵再放大以控内存；1080p 及以下直接按输出尺寸渲染，
-            # 跳过每帧 scale 滤镜节点，大幅降低 CPU 占用。
+            # 仅 4K（短边 > 1440）用半分辨率图层再放大以控内存；1080p 及以下直接按输出尺寸渲染。
             if min(plan.width, plan.height) > 1440:
                 sprite_scale = 0.5
-            batch = _batch_size(
-                max(2, int(round(plan.width * sprite_scale))),
-                max(28, int(round(block_h * sprite_scale))),
-            )
-            chunks = [burn_cues[i : i + batch] for i in range(0, len(burn_cues), batch)]
-            filter_parts = [
-                compose_video_filter(
-                    "0:v",
-                    "base0",
-                    src_w=info.width,
-                    src_h=info.height,
-                    dst_w=plan.width,
-                    dst_h=plan.height,
-                    fit_mode=options.fit_mode,
-                    tonemap_hdr=plan.tonemap_hdr,
-                    ensure_yuv420p=True,
-                )
-            ]
-            prev = "base0"
-            # 画精灵要花时间（4K 长片尤其明显），把它算进前 10%，否则进度条在
-            # 真正开始编码前会一直停在 0%。
+            # P-B3：单路 `ffconcat` 透明字幕流 + **一个** overlay，取代旧实现
+            # 「17 路 -loop 1 PNG 常驻输入 + 60 层嵌套 if(between(...)) 的 crop + 17 级 overlay」。
             burn_base = 0.10
-            if on_progress is not None:
-                on_progress(0.01, f"正在渲染字幕图层 0/{max(1, len(chunks))}", {})
-            for index, chunk in enumerate(chunks):
-                if is_shutting_down() or (cancel_event is not None and cancel_event.is_set()):
-                    raise CommandCancelled([ffmpeg_bin()])
-                start_index = index * batch
-                end_index = start_index + len(chunk)
-                sprite_path = tmpdir / f"subs_{index:03d}.png"
-                actual_block = _render_sprite(
-                    burn_cues,
-                    batch_start=start_index,
-                    batch_end=end_index,
-                    out_w=plan.width,
-                    out_h=plan.height,
-                    lines_per_cue=lines_per_cue,
-                    style=options.style,
-                    path=sprite_path,
-                    scale=sprite_scale,
-                    bilingual=(options.track == "both"),
-                    cancel_event=cancel_event,
-                )
-                extra_inputs.append(sprite_path)
-                expr = "0"
-                for offset in range(len(chunk) - 1, -1, -1):
-                    cue = chunk[offset]
-                    expr = (
-                        f"if(between(t,{cue.start:.3f},{cue.end:.3f}),"
-                        f"{actual_block * (offset + 1)},{expr})"
-                    )
-                input_index = index + 1
-                label = f"sub{index}"
-                out_label = f"base{index + 1}"
-                sprite_w = max(2, int(round(plan.width * sprite_scale)))
-                plan_block = max(28, int(round(actual_block / sprite_scale)))
-                filter_parts.append(
-                    f"[{input_index}:v]crop={sprite_w}:{actual_block}:0:'{expr}'[{label}]"
-                )
-                overlay_src = label
-                if sprite_scale < 0.999:
-                    scaled_label = f"subs{index}"
-                    filter_parts.append(
-                        f"[{label}]scale={plan.width}:{plan_block}:flags=bilinear[{scaled_label}]"
-                    )
-                    overlay_src = scaled_label
-                enable_start = chunk[0].start
-                enable_end = chunk[-1].end
-                margin_px = max(0, int(round(plan.height * float(options.style.margin) / 100.0)))
-                if options.style.position == "top":
-                    y = margin_px
-                else:
-                    y = plan.height - plan_block - margin_px
-                filter_parts.append(
-                    f"[{prev}][{overlay_src}]overlay=0:{max(0, y)}:shortest=1:"
-                    f"enable='between(t,{enable_start:.3f},{enable_end:.3f})'[{out_label}]"
-                )
-                prev = out_label
-                if on_progress is not None:
-                    done = index + 1
-                    on_progress(
-                        0.01 + (burn_base - 0.01) * done / max(1, len(chunks)),
-                        f"正在渲染字幕图层 {done}/{len(chunks)}",
-                        {},
-                    )
-            filter_complex = ";".join(filter_parts)
-            map_args = ["-map", f"[{prev}]", "-map", "0:a:0?"]
-            stage = "正在烧录字幕并编码…"
-        elif options.mode == "soft":
-            filter_complex = compose_video_filter(
+            _entries, _blank, concat_file, block_h = _render_cue_strip(
+                burn_cues,
+                out_w=plan.width,
+                out_h=plan.height,
+                lines_per_cue=lines_per_cue,
+                style=options.style,
+                tmpdir=tmpdir,
+                scale=sprite_scale,
+                bilingual=(options.track == "both"),
+                cancel_event=cancel_event,
+                performance=options.performance,
+                on_progress=on_progress,
+            )
+            concat_input = concat_file
+            concat_fps = f"{info.fps:.3f}".rstrip("0").rstrip(".") if info.fps > 1.0 else "30"
+            plan_block = max(2, int(round(block_h)))
+            margin_px = max(0, int(round(plan.height * float(options.style.margin) / 100.0)))
+            if options.style.position == "top":
+                overlay_y = margin_px
+            else:
+                overlay_y = plan.height - plan_block - margin_px
+            base_filter = compose_video_filter(
                 "0:v",
-                "v",
+                "base0",
                 src_w=info.width,
                 src_h=info.height,
                 dst_w=plan.width,
                 dst_h=plan.height,
                 fit_mode=options.fit_mode,
                 tonemap_hdr=plan.tonemap_hdr,
-                ensure_yuv420p=not keep_10bit_hdr,
+                ensure_yuv420p=True,
             )
-            map_args = ["-map", "[v]", "-map", "0:a:0?"]
-            if embed_subtitles:
-                map_args += ["-map", "1:s:0"]
-            stage = "正在封装软字幕并编码…"
+            # concat 流是一串静止 PNG 按 duration 排开：先 fps 对齐再缩到输出尺寸，
+            # 保证时间戳与主画面同一基准（实测逐帧误差 ≤ 1 帧）。
+            sub_chain = f"[1:v]fps={concat_fps},scale={plan.width}:{plan_block}:flags=bilinear,format=rgba[sub0]"
+            filter_parts = [
+                base_filter,
+                sub_chain,
+                f"[base0][sub0]overlay=0:{max(0, overlay_y)}:shortest=1:eof_action=pass[vout]",
+            ]
+            filter_complex = ";".join(filter_parts)
+            map_args = ["-map", "[vout]", "-map", "0:a:0?"]
+            stage = "正在烧录字幕并编码…"
+        elif options.mode == "soft":
+            if zero_copy:
+                # 帧本来就是 videotoolbox_vld，**不进 CPU 滤镜图**：不需要 setpts/format，
+                # 硬编直接吃显存帧。这是 1080p 同尺寸软字幕最快的一条路。
+                filter_complex = ""
+                map_args = ["-map", "0:v:0", "-map", "0:a:0?"]
+                if embed_subtitles:
+                    map_args += ["-map", "1:s:0"]
+                stage = "正在零拷贝封装软字幕…"
+            else:
+                filter_complex = compose_video_filter(
+                    "0:v",
+                    "v",
+                    src_w=info.width,
+                    src_h=info.height,
+                    dst_w=plan.width,
+                    dst_h=plan.height,
+                    fit_mode=options.fit_mode,
+                    tonemap_hdr=plan.tonemap_hdr,
+                    ensure_yuv420p=not keep_10bit_hdr,
+                )
+                map_args = ["-map", "[v]", "-map", "0:a:0?"]
+                if embed_subtitles:
+                    map_args += ["-map", "1:s:0"]
+                stage = "正在封装软字幕并编码…"
         else:  # copy
             map_args = ["-map", "0:v:0", "-map", "0:a:0?"]
             if embed_subtitles:
@@ -2466,17 +2633,22 @@ def _run_export_one(
             # 片段导出的章节已经是片段坐标；时长也必须用片段时长，否则末章会被拉到原片尾。
             write_ffmetadata(chapter_meta, clip_chapters, plan.duration)
             if options.mode == "burn":
-                chapter_input = 1 + len(extra_inputs)
+                chapter_input = 1 + len(extra_inputs) + (1 if concat_input is not None else 0)
                 map_args += ["-map_chapters", str(chapter_input)]
             else:
                 stage = "正在编码（章节随后写入）…"
 
         def assemble_prefix(hw_decode: bool) -> list[str]:
-            cmd_line, _ = build_prefix(hw_decode)
+            cmd_line = build_prefix(
+                hw_decode,
+                output_format="videotoolbox_vld" if (hw_decode and zero_copy) else "",
+            )
             if options.mode in ("soft", "copy") and embed_subtitles:
                 cmd_line += ["-i", str(srt_path)]
             for sprite in extra_inputs:
                 cmd_line += ["-loop", "1", "-r", sprite_fps, "-i", str(sprite)]
+            if concat_input is not None:
+                cmd_line += ["-f", "concat", "-safe", "0", "-i", str(concat_input)]
             if chapter_meta is not None and options.mode == "burn":
                 cmd_line += ["-i", str(chapter_meta)]
             if filter_complex:
@@ -2490,12 +2662,20 @@ def _run_export_one(
                 tail_args += ["-c:s", "srt" if plan.container == "mkv" else "mov_text"]
                 tail_args += ["-metadata:s:s:0", f"language={_lang_code(options.lang, options.track)}"]
         elif options.mode == "soft":
-            tail_args += ["-c:a", "aac", "-b:a", str(plan.audio_bitrate or 128_000)]
+            tail_args += (
+                ["-c:a", "copy"]
+                if audio_copy
+                else ["-c:a", "aac", "-b:a", str(plan.audio_bitrate or 128_000)]
+            )
             if embed_subtitles:
                 tail_args += ["-c:s", "mov_text"]
                 tail_args += ["-metadata:s:s:0", f"language={_lang_code(options.lang, options.track)}"]
         else:  # burn：字幕已经画进画面，不再生成字幕流
-            tail_args += ["-c:a", "aac", "-b:a", str(plan.audio_bitrate or 128_000)]
+            tail_args += (
+                ["-c:a", "copy"]
+                if audio_copy
+                else ["-c:a", "aac", "-b:a", str(plan.audio_bitrate or 128_000)]
+            )
         if plan.container == "mp4":
             tail_args += ["-movflags", "+faststart"]
         if window is not None and options.mode == "copy":
@@ -2517,6 +2697,10 @@ def _run_export_one(
                 codec=options.codec,
                 tag_bt709=tag_bt709,
                 keep_10bit_hdr=keep_10bit_hdr,
+                performance=options.performance,
+                threads=0,
+                # 零拷贝变体里帧是 videotoolbox_vld：硬件编码器不能再被要求转 yuv420p。
+                hardware_input=zero_copy,
             )
             variants = []
             if use_hw_decode:
@@ -2539,7 +2723,7 @@ def _run_export_one(
             else:
                 ratio = progress_base + (pct / 100.0) * (0.99 - progress_base)
             payload: dict = {"out_s": out_s}
-            for key in ("speed", "fps"):
+            for key in ("speed", "fps", "eta_s", "avg_speed"):
                 value = (extras or {}).get(key)
                 if value:
                     payload[key] = value

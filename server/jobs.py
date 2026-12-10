@@ -638,7 +638,7 @@ class JobManager:
                 if extra.get("speed"):
                     payload["speed"] = str(extra["speed"])
                 # 按章拆分：把当前章号 / 章名透传给进度卡（单文件导出时为空）。
-                for key in ("batch_index", "batch_total", "current_label", "eta_s"):
+                for key in ("batch_index", "batch_total", "current_label", "eta_s", "avg_speed"):
                     if extra.get(key) is not None:
                         payload[key] = extra[key]
                 self._emit(job, payload)
