@@ -1,13 +1,12 @@
 ---
 created: 2026-11-12 21:26
-updated: 2026-12-10 23:10
+updated: 2026-12-11 04:10
 ---
 # AGENTS.md — 日语影片字幕转录工作台开发指南
 
 本文件面向在此仓库中继续开发的智能体与开发者。**注意：它是索引，不是全文。**
 
-2026-11-13 起领域契约拆到 `docs/contracts/`：原先 65KB 的全文每会话都要读一遍，且留有已删除的
-Gradio 规则（错误的文档比没有文档更可怕）。本页只留**定位、结构、红线、索引**，细节看第 3 节。
+2026-11-13 起领域契约拆到 `docs/contracts/`（错误的文档比没有文档更可怕）。本页只留**定位、结构、红线、索引**，细节看第 3 节。
 
 ## 0. 读法（30 秒）
 
@@ -38,9 +37,10 @@ Gradio 规则（错误的文档比没有文档更可怕）。本页只留**定�
 - FireRedASR2-AED / Parakeet-TDT v3：两个**可选装**的中文与欧美多语引擎（ONNX / CPU，权重按需下载、默认停用；FireRed 默认配 Qwen3-ForcedAligner 逐字对齐与中文 ITN）；
 - WhisperSeg / Silero VAD 分段、可选动态响度归一化、人声分离（整片 / 区间，默认仅 VAD）、双引擎顺序协同（≥12GB 内存）、时间范围转录、原片绝对时间轴、取消后保存已完成字幕；
 - 视频 + 波形核对台、质检待核队列、人工疑难句标记/筛选与单句音频导出、批量清理标点、SRT/VTT/TXT 导出、参数预设与完整任务报告；
-- AI 提案（润色 / 翻译平行轨）、结构建议、断句重排与随包 Agent 技能。
+- AI 提案（润色 / 翻译平行轨）、结构建议、断句重排与随包 Agent 技能；
+- 跨片复利：个人词库（`⌘9`）与翻译风格记忆库（对比三元组 + 蒸馏）。
 
-**主入口是 `desktop/`。** `app.py` 与 `static/` 已从仓库移除；旧 Gradio 界面归档在 Git 标签 `v0.9-gradio`，不再随本仓库演进。
+**主入口是 `desktop/`**；旧 Gradio 界面归档在标签 `v0.9-gradio`，不再演进。
 
 开发模式（安装 `requirements.txt`、`desktop/npm install` 与系统 `ffmpeg` 后）：
 
@@ -59,7 +59,7 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
 
 | 路径 | 职责 |
 | --- | --- |
-| `desktop/` | **桌面端（主入口）**。`main/` 是 Electron 主进程：窗口/菜单/单实例、sidecar 生命周期、退出清理、AI 密钥（`aikey.cjs`）、技能安装（`skill.cjs`）；`files.cjs` 可被 `node --test` 覆盖。`renderer/src/` 是 Svelte 5 渲染层：`views/` 11 页、`lib/store.svelte.ts`、`lib/aiWorkspace.svelte.ts`、`lib/api.ts`。 |
+| `desktop/` | **桌面端（主入口）**。`main/` 是 Electron 主进程：窗口/菜单/单实例、sidecar 生命周期、退出清理、AI 密钥（`aikey.cjs`）、技能安装（`skill.cjs`）；`files.cjs` 可被 `node --test` 覆盖。`renderer/src/` 是 Svelte 5 渲染层：`views/` 13 页、`lib/store.svelte.ts`、`lib/aiWorkspace.svelte.ts`、`lib/aiChunkPlan.ts`（分批引擎）、`lib/api.ts`。 |
 | `desktop/resources/skill/` | 随包 Agent 技能，构建时复制进 app，设置页「一键配置」装到 `~/.agents/skills/`。 |
 | `desktop/main/windowmode.cjs` | **窗口可见性判定（纯函数）**：截图 / `KIKUSUB_NO_WINDOW` / 开发模式默认拒绝 / 显式允许 / 打包版；单测在 `desktop/test/window-mode.test.cjs`。 |
 | `core/` | **算法内核包**（无 UI 依赖）。`paths.py` 是运行期路径中枢；`python -m core.smoke` 与 `tests/test_core_boundary.py` 看守边界。**禁止在 `core/` 内 import gradio / fastapi。** |
@@ -97,7 +97,8 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
 | `core/settings.py` | 应用级设置（引擎、AI base_url / model / 分块；判定覆盖 / 档位 / 自动判定），原子写 `settings.json`（`KIKUSUB_SETTINGS_PATH` 可覆盖）。**AI Key 不在其中**。 |
 | `server/routes_settings.py` | 设置 / 引擎 / 诊断接口：`/api/settings`、`/api/engines/*`、`/api/log`、`/api/diagnostics*`。 |
 | `core/prompts.py` | 提示词模板库：五分类、`{{SRT_A}}` 占位符、原子读写。 |
-| `core/lexicon.py` | **跨片个人词库**（≠ `glossary.py`）：卡片 / `search` / `match` / 提示词块 / 0600 落盘。契约 §3.4.32。 |
+| `core/lexicon.py` | **跨片个人词库**（≠ `glossary.py`）。**不进提示词**。契约 §3.4.32–33。 |
+| `core/translation_style.py` / `server/routes_style_memory.py` | **翻译风格记忆库**：对比三元组、按批召回注入、蒸馏（ai-proposal §3.7.15）。 |
 | `server/routes_prompts.py` | 提示词模板接口：`/api/prompts`（增删改 / 恢复内置）。 |
 | `core/video_export.py` | 成片导出：旋转/HDR 探测、画幅/填充、HDR→709、HEVC、CQ/ABR 码控、CPU 控核、`clip_range`。 |
 | `core/clip_range.py` | 片段范围纯函数（`clip_window` / `select_cues_in_range` / `shift_*` / `clip_tag`），润色 / 翻译 / 导出共用。 |
@@ -144,7 +145,7 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
     再用 `--screenshot` + `KIKUSUB_DEV_EVAL` 静默断言实际页面（单击跳转、抖动单击不建选区、缩放、保存），
     或跑 `node tools/shots/verify_reshape_flow.mjs` / `verify_review_transport.mjs`；
     只看编译通过不算验证。**「手点一遍」不许成为打开窗口的理由**（§0.5）。
-11. **两个大文件只许变短**（预算：`lib/store.svelte.ts` 3118 / `views/ReviewView.svelte` 1771 行）：
+11. **两个大文件只许变短**（预算：`lib/store.svelte.ts` 2984 / `views/ReviewView.svelte` 1769 行）：
     改它们前先把**这次要用到的**纯逻辑抽到 `lib/`（单独 commit，行为不变）再接线；
     守卫 `tests/test_big_file_budget.py`，抽完把预算下调。
 12. **新增引擎只改两处**：元信息进 `core/engines.py`（含 `family` / `file_tag` / `reviewable`），推理对象与分派进 `core/pipeline.py`；

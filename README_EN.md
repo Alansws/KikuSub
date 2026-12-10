@@ -18,6 +18,7 @@
   <a href="https://github.com/Alansws/KikuSub/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Alansws/KikuSub/ci.yml?branch=main&style=flat-square&label=CI" alt="CI"></a>
   <img src="https://img.shields.io/badge/macOS-12%2B-000000?style=flat-square&logo=apple&logoColor=white" alt="macOS 12+">
   <img src="https://img.shields.io/badge/Apple%20Silicon-arm64-555?style=flat-square" alt="Apple Silicon">
+  <img src="https://img.shields.io/badge/version-1.1.0-2f6feb?style=flat-square" alt="v1.1.0">
   <a href="README.md"><img src="https://img.shields.io/badge/Docs-%E4%B8%AD%E6%96%87-lightgrey?style=flat-square" alt="Chinese"></a>
 </p>
 
@@ -25,7 +26,7 @@
 
 > The footage is a *The Garden of Words* demo clip, showing the Japanese source, Chinese translation and frame-by-frame waveform review.
 
-The interface follows a **macOS Native Pro Studio** desktop visual language (**Cue Script**): four navigation stages (Prepare / Review / Source / Deliver) ordered the way the work actually happens, paper-white surfaces over a light studio canvas by day and neutral charcoal by night. **Four dual-mode palettes** (Clear Cobalt / Rose Pine / Everforest / Darkroom Amber) — each tuned independently for light and dark — switch with one click inside the floating Preferences window under Appearance, and the three preference axes are orthogonal: light/dark, palette, and cue font (sans / Mincho).
+The interface follows a **macOS Native Pro Studio** desktop visual language (**Cue Script**): four navigation stages (Prepare / Review / Source / Deliver) ordered the way the work actually happens, plus three utility entries at the bottom of the sidebar — **personal lexicon (`⌘9`)**, **style calibration**, and **settings (`⌘,`)**. Paper-white surfaces over a light studio canvas by day and neutral charcoal by night. **Four dual-mode palettes** (Clear Cobalt / Rose Pine / Everforest / Darkroom Amber) — each tuned independently for light and dark — switch with one click inside the floating Preferences window under Appearance, and the three preference axes are orthogonal: light/dark, palette, and cue font (sans / Mincho).
 
 ---
 
@@ -54,7 +55,8 @@ Plenty of tools turn speech into text, but they tend to stall in three places wh
 ![Locked-axis polish: A is the current review-desk script, B is the other engine's reference, and the AI draft is compared line by line — nothing lands until you accept](docs/images/polish-view.jpg)
 
 - **Lock the axis first, then talk about wording**: "Locked-axis polish" and "Re-segment polish" live as two modes inside the same AI Polish view (`⌘5`/`⌘6`) — locked-axis polish changes text only (cue count and timecodes stay 1:1) and returns you to the review desk line by line; only when the segmentation itself is wrong do you switch to "Re-segment polish", which explicitly allows changing cue count and timecodes; "Bilingual translation" (`⌘7`) rides a parallel track with the source and timeline untouched.
-- **One bar tells you what is being changed**: all three lanes share the same work bar — template, range, time-anchored segmentation, and this batch (`1 ~ 12`, 150 per batch) sit on one line, so which slice and which lines are in play is visible at a glance. Paid API calls confirm before starting and can be cancelled in under a second (preserving partial proposals from completed chunks); the bottom bar always shows "changed N · accepted N", and one `⌘Z` reverts the whole batch.
+- **One bar tells you what is being changed**: all three lanes share the same work bar — template, range, time-anchored segmentation, and this batch all sit on one line (150 lines per batch by default; long films are cut at the target size near the widest silence). **Changing the batch size only re-cuts the batches — it never truncates the processing range.** Paid API calls confirm before starting and can be cancelled in under a second (preserving partial proposals from completed chunks); the bottom bar always shows "changed N · accepted N", and one `⌘Z` reverts the whole batch.
+- **Check before you send**: the translate page's "preview calibration" lists which style examples this batch would carry (pinned / dynamically recalled / term preferences, and the character budget), so you can confirm nothing unwanted travels with the prompt.
 - **It works with no API key**: with no key configured the app defaults to the "External manual" lane — copy the prompt to any web model and paste the reply back; alignment is automatic. Point the whole chain at local LM Studio / Ollama to keep it offline.
 
 ### 4. From subtitles to a chaptered bilingual video in one app
@@ -67,6 +69,16 @@ Plenty of tools turn speech into text, but they tend to stall in three places wh
 - **Selectable CPU budget — keep using your Mac while exporting**: zero-copy hardware VideoToolbox decode/encode by default (with live smoothed ETA) and three CPU profiles (`Quiet` ~15% CPU / `Balanced` / `Max`), alongside burned-in hard subs, soft-subtitle MP4, fast lossless remux, and container chapters.
 - **Real bilingual output and ready-made styles**: six built-in font presets previewed directly on the current video frame; bilingual SRT writes source and translation as separate cues on the same timeline so re-importing never merges them.
 - **Download and go, no command line**: the packaged app bundles all required audio/video components — no Homebrew or manual ffmpeg setup needed.
+
+### 5. It learns your taste: personal lexicon + style calibration
+
+![Personal lexicon: Japanese term or chunk, automatic romaji, and my own Chinese gloss — card and list views](docs/images/lexicon.jpg)
+
+- **The personal lexicon (`⌘9`) is a first-class page, not a settings tab**: misheard forms and recurring chunks you collect across films, kept to three fields — **Japanese term or chunk, automatic romaji, my own gloss**. One inline row at the top ("term → romaji → gloss") saves on `Enter` and can be used back to back; kanji terms get romaji instantly from the macOS tokenizer, with zero network calls. Card and list views, a `normal / hide Chinese / hide Japanese` recall mask, a "missing gloss" filter, and JSON / CSV / Markdown export.
+- **It is for your eyes only — never injected into prompts**: select text in the review desk or right-click a row to add it, and `⌘⇧Y` opens a lookup that finds the same card by kana, romaji, wrong form or Chinese gloss **without moving the current line**. The lexicon never auto-replaces text and is never sent to any AI request; to shape translation taste, use the style library below.
+- **The style library turns "the lines you rewrote" into a hard constraint**: after each AI first-pass translation, the lines you edited become `(source | AI draft | my preferred translation)` contrastive triples (from the review desk's single-line action, the translate page's "harvest differences", or the whole-film harvest sheet). On the next translation, up to 12 are recalled per batch (pinned goldens first, capped at 5, plus a character budget) and injected chunk by chunk. "Distill style rules" then turns those samples into a V2 prompt template, closing the loop: single-line fix → few-shot examples → upgraded rules → higher first-pass acceptance on the next film.
+
+![Style calibration: contrastive triples, term preferences and per-film pass rate, grouped and one click away from a distilled rule set](docs/images/style.jpg)
 
 ---
 
@@ -88,6 +100,7 @@ Plenty of tools turn speech into text, but they tend to stall in three places wh
 | Rescuing an unclear line | Second-engine comparison + misheard-kana hints with context | Slow it down and guess | Edit by hand in a web form |
 | Review experience | Video + zoomable waveform + 50-step unified undo + QA queue | Dated UI, fiddly waveform and video setup | Mostly a plain table; frame-accurate timing is hard |
 | AI polish / translation | Locked-axis polish (keeps cue count and timecodes), re-segment polish (may change the timeline) and bilingual translation as three separate lanes; cloud API, local LLM, or free copy-paste to a web AI | Export the text and wrestle with prompts | Upload your footage / audio to someone's server |
+| Gets better over time | A personal lexicon (`⌘9`) for vocabulary and a style library that records the lines you rewrote and injects them per batch, so the next film lands closer on the first pass | Whatever you happen to remember, or old project files | No memory across films |
 | Interface | Four dual-mode palettes (independently tuned light/dark), orthogonal light/dark and cue-font axes; built for long solo sessions and keyboard-first work | Single theme; dark mode usually bolted on | One fixed web skin |
 | Privacy and cost | Fully local, free and open source; no account, no per-minute billing | Free | Billed per minute; your media leaves your machine |
 
@@ -96,6 +109,8 @@ Plenty of tools turn speech into text, but they tend to stall in three places wh
 ---
 
 ## Download and use
+
+> Current version **v1.1.0** (Apple Silicon / macOS 12+); per-release changes are in [Releases](https://github.com/Alansws/KikuSub/releases).
 
 ### Requirements
 
@@ -135,10 +150,11 @@ If you are a heavy-tuning fansub user, run local LLMs, or want to build from sou
 <summary><b>Review desk productivity (shortcuts, voice-clone read-aloud, chapter markers)</b></summary>
 
 - **Smooth viewing and precise editing**: click to seek; drag more than 4 px to start a selection. Click a table row or a cue block to select its time range; `Esc` clears only the time selection and keeps the current row. Zoom and playhead position are remembered per film (last 50).
-- **Common shortcuts**: `←` / `→` step by frame at the real frame rate, `⌘←` / `⌘→` step by one second, `Q` / `E` set in / out, `W` split the subtitle, `⇧Space` audition the current line, `N` snap to the nearest edge, `⌘F` find and replace, `⌘⇧L` clean up punctuation in bulk, `⌘⇧J` strip leading fillers, `⌘⇧Y` open the personal lexicon, `⌘B` / `⇧⌘B` set / jump to the proofing bookmark, `⌘1`…`⌘8` switch work views, `⌘K` rebinds everything.
+- **Common shortcuts**: `←` / `→` step by frame at the real frame rate, `⌘←` / `⌘→` step by one second, `Q` / `E` set in / out, `W` split the subtitle, `⇧Space` audition the current line, `N` snap to the nearest edge, `⌘F` find and replace, `⌘⇧L` clean up punctuation in bulk, `⌘⇧J` strip leading fillers, `⌘⇧Y` open the personal lexicon, `⌘B` / `⇧⌘B` set / jump to the proofing bookmark, `⌘1`…`⌘8` switch work views, `⌘9` open the lexicon, `⌘,` open settings, `⌘K` rebinds everything.
+- **Stepless playback speed (`1` / `3`)**: a speed capsule sits permanently in the transport bar. `1` / `3` step down / up by 0.1 and start playing, hold `⇧` to move 0.5 at a time (`⇧1` / `⇧3`), `2` pauses while keeping the rate, `⇧2` resets to 1×. Click the capsule for a logarithmic slider and nine presets across 0.25×–4×. 0.7× to catch a breathy word, 1.3× to skim — no more dragging the playhead back and forth.
 - **Punctuation clean-up for the source, the translation, or both**: the Japanese track drops redundant punctuation, leading ellipses and trailing em dashes; the translated track trims line edges, collapses repeats such as `，，`, and replaces **mid-sentence breathing commas with a double ideographic space** (`来，乖乖…` → `来　　乖乖…`, leaving thousands separators, decimals and English commas alone), keeping `!?` intact (the two rule sets never apply to each other). Choosing "both" is one commit, and one `⌘Z` reverts both tracks.
 - **Strip leading fillers (`⌘⇧J`)**: ASR tends to open lines with breathy particles such as あっ / あー / んっ that carry no meaning. Nothing is filtered silently here — the panel **lists every hit with a before/after comparison** and you tick the ones to strip. Only the leading token goes, and **no timecode is touched** (estimating a new start from the character ratio always clips a syllable); one commit is one `⌘Z`. The default tier is "safe" (pure breath and oral clicks only); "include sensitive" additionally covers うん / いや / あの, which may be a real answer or a demonstrative, so that tier is opt-in. If a word should never be stripped, click "never strip 「あー」" on that row.
-- **Personal lexicon (`⌘⇧Y`)**: misheard forms and recurring chunks accumulated across films — a different thing from the per-film glossary. Select text in the review desk, or right-click a table row and pick "Add to personal lexicon": the current line's Japanese source and Chinese translation become the example automatically, so one card records "I heard this / I got it wrong / this is what it means". `⌘⇧Y` opens the lookup from anywhere and finds the same card by kana, romaji (`gingin`), wrong form (`kingking`) or Chinese meaning — **without moving the current line**. It only hints, never auto-replaces: to let it into prompts you must turn on "Polish only" under Settings → Personal lexicon (off by default), and only the cards that **actually match this batch** are sent. On sensitive films only the wrong-form → correct-form pair goes out, never meanings or examples.
+- **Personal lexicon (`⌘9` / `⌘⇧Y`)**: see section 5 above. The page handles entry, filtering, recall practice and export; `⌘⇧Y` is the review-desk lookup that never moves your current line. It only hints, never auto-replaces, and is never sent to an AI request.
 - **Proofing bookmark**: one global "I got this far" watermark per film. `⌘B` marks the current line (press again to advance), leaving a blue-pencil line under the row and a small tick on the ruler; `⇧⌘B` jumps back from anywhere, and the import page's recent list shows "last proofed to line 520 · 00:47:11.640". It lives on the same undo line, and still resolves to the right place after small deletions or splits. The badge itself only **jumps back**; the pencil next to it **moves the watermark to the line under the playhead** (parking in the gap between two lines means the line you just watched — it never runs ahead on its own), and × clears it. To step one line forward, hold Shift while clicking the pencil or press `⌥⌘B`.
 - **Uncertain lines (re-listen later)**: mark one from the cue card, the table or waveform context menu, or press `⌥⌘U`. Flags have their own margin slot beside QA and bookmark marks. The header pill appears only when flags exist; use it to filter, and use ‹ › or `⌥⌘↑` / `⌥⌘↓` to cycle through flagged lines. **Leaving the filter through the same entry returns you to the line you were on** instead of snapping back to line 1. The mark **never edits the text** or poses as model confidence; it is a personal to-do on the shared `⌘Z` history and follows lines through edits, splits and merges.
 - **Hand-adding a line**: drag a time range on the waveform first and pick "Add line" from the right-click menu — the new cue **is exactly the range you selected** (no more adding a 0.8 s stub and dragging it back into place). With no selection, the same menu item / `⌘↩` still inserts a 0.8 s blank cue at the playhead.
@@ -158,8 +174,11 @@ If you are a heavy-tuning fansub user, run local LLMs, or want to build from sou
 ![Polish and comparison: single-source or dual-source three-column comparison, applied in batches](docs/images/polish-view.jpg)
 
 - **Strict timeline protection**: whether proposals come from a built-in API or a web model pasted back in, AI proposals carry no timestamps — the app fills text back by source fingerprint (`digest`) and cue index, so proposals expire automatically once the source subtitles change and can never land in the wrong place. To re-split lines and timing, use the dedicated "Re-segment polish" lane.
-- **Three lanes, three jobs**: "Locked-axis polish" keeps cue count and timecodes 1:1 and changes text only; "Re-segment polish" may redraw cue boundaries and timing; "Bilingual translation" rides a parallel track with the source and timeline untouched. All three share the same template library and proposal validation, and all return you to the review desk after applying.
-- **Switch channels freely**: with no API key configured, the app defaults to "External manual", which batches prompt copying and aligns pasted results by timestamp on the way back (it does not require the web model to return the exact same number of lines).
+- **Three lanes, three jobs**: "Locked-axis polish" keeps cue count and timecodes 1:1 and changes text only; "Re-segment polish" may redraw cue boundaries and timing; "Bilingual translation" rides a parallel track with the source and timeline untouched. All three share the same template library, the same chunking engine and the same proposal validation, and all return you to the review desk after applying.
+- **One chunking engine only**: `lib/aiChunkPlan.ts` is a pure function that answers "does this block get split, and how". Batches always cover the whole range exactly (no overlap, no skipped lines), cut points target the batch size at the widest silence, and a small tail is merged into the last batch. Changing the batch size re-cuts the batches without truncating the range, and the chunk rail always offers "N per batch" and "no split" as exits — there is no dead end.
+- **Switch channels freely**: with no API key configured, the app defaults to "External manual", which batches prompt copying and aligns pasted results by timestamp on the way back (it does not require the web model to return the exact same number of lines). Hit "preview calibration" first to see which style examples this batch would carry.
+- **Only fill the gaps, never touch accepted lines**: after a chapter is proofed, the inspector reports "N untranslated". "Fill N lines" copies only those (with whole-film indices and context) to the external model; on paste, **only those lines are written**, every other translation stays byte-identical, and the result lands straight on the track (one `⌘Z` reverts the batch).
+- **Translation style memory**: contrastive triples built from AI first-pass text versus your edits become style samples that are recalled per batch and injected (pinned goldens first, with line and character budgets); "Distill style rules" turns them into a V2 prompt template saved to the prompt library. Samples, term preferences, groups and per-film pass rates all stay on your machine, written with 0600 permissions and rolling backups.
 - **Local key security and local LLM (LM Studio)**: API keys are encrypted with a local master key using AES-256-GCM. Under Settings → Agent & AI → Local model, configure local LM Studio (`127.0.0.1`) with `2048 / 4096 / 8192` context tiers for sensitive zero-leak processing and single-line judgement.
 - **External Agent integration (Skill + CLI)**: one-click setup under Settings → Agent & AI installs the bundled skill to `~/.agents/skills/kikusub-subtitle` and links `kikusub` to `~/.local/bin`, letting external agents drive import, dual-engine transcription, gap scanning, multimodal probing, iterative retries, polish/translation apply (with automatic checkpoints and `⌘Z` undo), sensitive zero-leak isolation, and export (contract: [`docs/contracts/ai-proposal.md`](docs/contracts/ai-proposal.md)).
 
@@ -173,9 +192,9 @@ If you are a heavy-tuning fansub user, run local LLMs, or want to build from sou
 **Project layout**
 
 ```text
-core/       algorithm core (no UI dependency): VAD, recognition, segmentation, CTC alignment, proposal validation, export
+core/       algorithm core (no UI dependency): VAD, recognition, segmentation, CTC alignment, proposal validation, lexicon and style memory, export
 server/     FastAPI service layer (the Electron sidecar)
-desktop/    Electron main process + Svelte 5 renderer
+desktop/    Electron main process + Svelte 5 renderer (13 views)
 tools/      evaluation harness, packaging scripts (including static ffmpeg fetch and verification), windowless screenshot regression
 docs/       domain contracts and release process
 tests/      pytest regression tests
@@ -209,6 +228,15 @@ source .venv/bin/activate
 pytest -q && ruff check .
 cd desktop && npm run check && npm run check:svelte && npm run test:main
 node tools/shots/verify_reshape_flow.mjs
+node tools/shots/verify_lexicon.mjs
+```
+
+**Regenerate the README screenshots** (windowless; inspect the PNGs afterwards)
+
+```bash
+KIKUSUB_SHOT_ELECTRON_ARGS=--no-sandbox bash tools/shots/capture_matrix.sh \
+  --seed tools/shots/readme-seed.json --delay 12000 --size 1440x880 \
+  --states "review transcribe export"
 ```
 
 </details>

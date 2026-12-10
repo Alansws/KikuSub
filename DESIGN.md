@@ -1,7 +1,7 @@
 ---
 name: KikuSub
 version: "2.0"
-updated: "2026-12-10"
+updated: "2026-12-11"
 description: macOS Native Pro Media Workstation Design System (Light Studio + Pro Dark Studio).
 palette_hues:
   cobalt: 255
@@ -245,7 +245,7 @@ KikuSub 是一款 **macOS 原生专业媒体工作台（Native Pro Media Worksta
 所有基础原语统一沉淀于 `desktop/renderer/src/components/ui/`，Phase 2–5 页面内禁止私写散装按钮与矩形单选框。
 
 1. **Unified Toolbar（`Toolbar.svelte`）**：高度 `48px`（`--topbar-h: 48px`），横跨整窗；`trafficLightPosition: { x: 19, y: 18 }`。左区放侧栏开关与当前文档标题/关键规格；中区放极简上下文标题或视图分段（严禁与页内导航重复）；右区放页面主动作按钮、溢出菜单 `⋯`、撤销/重做/历史、明暗切换、检查器开关。
-2. **Borderless Sidebar（`Sidebar.svelte`）**：展开 `220px` / 收起 `52px`。保留 4 段任务组（`准备`、`核对`、`原文`、`交付`，无 `01–04` 编号前缀）与 `⌘1..⌘8` 绑定。选中态为无边框柔和主题色半透明圆角填充（`--sb-active-bg`：Light `11%` / Dark `18%` `--accent-ui`），文字与图标为高可读 `--accent-text`、字重 `600`。**绝对禁止鼠标点击后残留 `:focus` 边框或 `inset box-shadow`**，仅纯键盘导航 `:focus-visible` 显示焦点提示。
+2. **Borderless Sidebar（`Sidebar.svelte`）**：展开 `220px` / 收起 `52px`。保留 4 段任务组（`准备`、`核对`、`原文`、`交付`，无 `01–04` 编号前缀）与 `⌘1..⌘8` 绑定；底部**工具区**放三件不带段号的东西——个人词库（`⌘9`，条目右侧显示实时词条数）、风格校准（无全局键）、设置（`⌘,`）。选中态为无边框柔和主题色半透明圆角填充（`--sb-active-bg`：Light `11%` / Dark `18%` `--accent-ui`），文字与图标为高可读 `--accent-text`、字重 `600`。**绝对禁止鼠标点击后残留 `:focus` 边框或 `inset box-shadow`**，仅纯键盘导航 `:focus-visible` 显示焦点提示。
 3. **`SegmentedControl.svelte`**：凹槽背景 `--well`，内边距 `2px`，圆角 `7px`。选项高度 `24px`（`sm`）/ `26px`（`md`），未选中透明无边框，选中态为 `--raise` 浮起滑块 + `--shadow-seg` + `--ink` 字重 `550`。
 4. **`InsetGroup.svelte` & `InsetRow.svelte`**：圆角 `10px`，`--surface` 底色 + `--shadow-card`。行最小高度 `40px`（紧凑 `36px`），水平内边距 `16px`，左短标（可选 `InfoTooltip`）+ 右侧对齐控件；行间 `0.5px` `var(--line-2)` 分割线左缩进 `16px`。
 5. **`MacButton.svelte`**：统一按钮原语，4 种变体：`primary`（`--accent` 实心 + 白字）、`secondary`（macOS Push Button：`--raise` + `1px` `--btn-line` + `--shadow-btn`）、`ghost`（透明，Hover 浮现 `--fill`）、`destructive`（`--danger` 文字或危险实心确认）；3 种尺寸：`sm (24px)` / `md (28px)` / `lg (32px)`。
@@ -258,13 +258,13 @@ KikuSub 是一款 **macOS 原生专业媒体工作台（Native Pro Media Worksta
 
 ---
 
-## 5. 页面空间骨架分类（11 视图全映射）
+## 5. 页面空间骨架分类（13 视图全映射）
 
 | 骨架类型 | 适用页面 | 空间结构与核心准则 |
 | :--- | :--- | :--- |
 | **A · Preview-First + Inspector** | `review`（核对台）<br>`export`（导出） | 暗色监看/预览舞台（`--stage-bg`）占视觉主角 + 右侧 `348px–360px` 检查器。导出页**视觉反转**：左侧 55%–60% 实时预览舞台，右侧 Inspector 顶部分段 `[ 字幕文件 | 导出成片 | 字幕样式 ]`，消除 35+ 控件平铺与底部 sticky bar。 |
-| **B · Full-Width Diff Workbench** | `dual`（双引擎复核）<br>`polish`（锁轴润色）<br>`translate`（双语翻译）<br>`reshape`（重排润色） | **严格保留全宽双栏/三栏大画布，绝不缩进侧栏**。顶部收敛为 1 条紧凑 Toolbar（主过滤分段/模式 + `BatchParamsPopover` + 主按钮），`--canvas`（日 `#F5F7F9` / 夜 `#141619`）底盘托起一整张圆角 `--surface` 对照画布；行内操作 Hover 浮现；外部手动走右栏空态引导 + `SrtPasteSheet`（零挖坑 `textarea`）；统一提供行内 Hover 试听 + `AuditionMiniBar` 悬浮胶囊。 |
-| **C · Centered Inset Grouped Flow** | `settings`（独立悬空设置窗）<br>`transcribe`（转写）<br>`import`（导入）<br>`prompts`（提示词库）<br>`report`（任务详报） | `settings` 采用独立悬空可拖动浮窗（`720×620`）承载居中 `640px` 流 + 顶部凹槽四页签 + `InsetGroup`；`transcribe` 去除 `01/02/03` 问卷与底部 sticky bar，改为顶部波形范围缩略条 + `InsetGroup` 参数 + 列表行引擎选择；`import` 去除中央网页虚线框与 480p 技术小作文，转型媒体库启动台；`prompts`/`report` 并入居中 `InsetGroup` 流。 |
+| **B · Full-Width Diff Workbench** | `dual`（双引擎复核）<br>`polish`（锁轴润色）<br>`translate`（双语翻译）<br>`reshape`（重排润色）<br>`style`（风格校准） | **严格保留全宽双栏/三栏大画布，绝不缩进侧栏**。顶部收敛为 1 条紧凑 Toolbar（主过滤分段/模式 + `BatchParamsPopover` + 主按钮），`--canvas`（日 `#F5F7F9` / 夜 `#141619`）底盘托起一整张圆角 `--surface` 对照画布；行内操作 Hover 浮现；外部手动走右栏空态引导 + `SrtPasteSheet`（零挖坑 `textarea`）；统一提供行内 Hover 试听 + `AuditionMiniBar` 悬浮胶囊。`style` 是同一骨架的「对照表」变体：一行一条 `原文 | ✕ 避免 | ✓ 理想 | 备注`，右侧固定置顶与删除。 |
+| **C · Centered Inset Grouped Flow** | `settings`（独立悬空设置窗）<br>`transcribe`（转写）<br>`import`（导入）<br>`prompts`（提示词库）<br>`report`（任务详报）<br>`lexicon`（个人词库） | `settings` 采用独立悬空可拖动浮窗（`720×620`）承载居中 `640px` 流 + 顶部凹槽四页签 + `InsetGroup`；`transcribe` 去除 `01/02/03` 问卷与底部 sticky bar，改为顶部波形范围缩略条 + `InsetGroup` 参数 + 列表行引擎选择；`import` 去除中央网页虚线框与 480p 技术小作文，转型媒体库启动台；`prompts`/`report` 并入居中 `InsetGroup` 流；`lexicon` 用同一条流承载「页头统计 + 内联速记条 + 卡片网格」，卡片主视觉只有三行（日语 / 罗马音 / 释义），例句与备注折叠在底角。 |
 
 ---
 

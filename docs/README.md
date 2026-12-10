@@ -53,6 +53,11 @@
 
 ## 图片
 
-- `images/`：README 用的界面截图。换图走 `desktop` 的自截图机制，见 [desktop/README.md](../desktop/README.md)。日常改文案不要动这些图。
+- `images/`：README 用的界面截图（`workbench` 核对台主图、`transcribe`、`dual-view`、`polish-view`、
+  `reshape-view`、`translate-view`、`export`、`lexicon`、`style`、`settings`、`settings-ai`）。换图走
+  `desktop` 的自截图机制，见 [desktop/README.md](../desktop/README.md) 与
+  [../tools/shots/README.md](../tools/shots/README.md) 的「README 成品图」。日常改文案不要动这些图。
+- 词库 / 风格校准两张图用 `tools/shots/lexicon-seed-readme.json` 与 `style-seed-readme.json`
+  的中性样本（回归仍用不带 `-readme` 的两份），避免仓库首页出现成人向示例。
 - `app-icon.png`：**唯一应用图标源**（1024×1024、RGBA）。README 头部与 `tools/pack/make_icon.swift` 都读它。
 - `social-preview.*`：仓库社交预览卡（1280×640）。`social-preview.svg` 是源，`social-preview.png` 要手工上传到 GitHub 仓库 Settings，改仓库文件不会自动更新。
