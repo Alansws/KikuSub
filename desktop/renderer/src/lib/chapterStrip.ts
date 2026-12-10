@@ -50,3 +50,25 @@ export function chapterStripItems(
 
 /** 时刻点在时间轴上占的像素宽度（固定热区，绝不按时间跨度算）。 */
 export const POINT_HIT_W = 14;
+
+/**
+ * 右端拖拽的上限：下一个**区间章节**的起点；时刻点不设上限。
+ *
+ * 必须与展示口径一致。旧实现取「下一条**标记**」的起点当上限，一旦某个时刻点
+ * 落在章节肚子里（章节二 2221–4253 里的 3430），一抓右端抓手 `hi` 就变成 3430，
+ * `applyTime()` 立刻把 `drag.end` 夹回去 —— 表现为「一抓就缩」。
+ */
+export function nextRangeStart(
+  marks: readonly ChapterMark[],
+  id: string,
+  duration: number,
+): number {
+  const ordered = [...marks].sort((a, b) => a.start - b.start);
+  const index = ordered.findIndex((mark) => mark.id === id);
+  if (index < 0) return duration;
+  const current = ordered[index];
+  for (const later of ordered.slice(index + 1)) {
+    if (later.end !== null && later.start > current.start) return later.start;
+  }
+  return duration;
+}

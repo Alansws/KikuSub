@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { chapterStripItems } from '../renderer/src/lib/chapterStrip.ts';
+import { chapterStripItems, nextRangeStart } from '../renderer/src/lib/chapterStrip.ts';
 
 /**
  * 导出页章节色条的区间计算（2026-12-10）。
@@ -83,4 +83,41 @@ test('片长为 0 时不会算出负区间或 NaN', () => {
 
   const lone = chapterStripItems([{ id: 'y', start: 10, end: 40, title: 'Y' }], 0);
   assert.equal(lone[0].end, 40, '没有下一条也没有片长时，保留自己声明的 end');
+});
+
+/**
+ * 右端拖拽上限（2026-12-10）。
+ *
+ * 只把「显示」改成包住时刻点是不够的：拖拽上限若还取「下一条标记」，
+ * 一抓章节二右端就会被夹回 3430（口射点），表现为「一抓就缩」。
+ */
+test('nextRangeStart 跳过中间的时刻点', () => {
+  assert.equal(
+    nextRangeStart(MARKS, 'c2', DURATION),
+    4253,
+    '章节二(2221.61–4253) 里有个 3430 的时刻点，上限必须是章节三的 4253',
+  );
+});
+
+test('nextRangeStart 没有下一个区间章节时返回片长', () => {
+  assert.equal(nextRangeStart(MARKS, 'c3', DURATION), DURATION);
+});
+
+test('nextRangeStart 末尾只有时刻点时仍返回片长', () => {
+  const marks = [
+    { id: 'a', start: 0, end: 100, title: 'A' },
+    { id: 'p', start: 120, end: null, title: 'P' },
+    { id: 'q', start: 160, end: null, title: 'Q' },
+  ];
+  assert.equal(nextRangeStart(marks, 'a', 300), 300, '时刻点不设上限');
+});
+
+test('nextRangeStart 对未知 id 与乱序输入都安全', () => {
+  assert.equal(nextRangeStart(MARKS, 'nope', DURATION), DURATION);
+  const shuffled = [
+    { id: 'c3', start: 4253, end: DURATION, title: '章节三' },
+    { id: 'c1', start: 0, end: 2221.61, title: '章节一' },
+    { id: 'c2', start: 2221.61, end: 4253, title: '章节二' },
+  ];
+  assert.equal(nextRangeStart(shuffled, 'c1', DURATION), 2221.61);
 });

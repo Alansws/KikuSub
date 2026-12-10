@@ -20,6 +20,7 @@
   import type { ChapterMark } from '../lib/api';
   import { chapters, updateMark } from '../lib/chapters.svelte';
   import { clampEdgeTime, edgeBounds, roundMs } from '../lib/chapterEdge';
+  import { chapterStripItems, nextRangeStart } from '../lib/chapterStrip';
   import { span as draftSpan } from '../lib/chapterDraft';
   import { createScrubPan } from '../lib/scrub';
   import { play } from '../lib/store.svelte';
@@ -100,15 +101,20 @@
 
   const pct = (t: number) => ((t - viewStart) / (viewSpan || 1)) * 100;
 
-  /** 展示用区间：结束时间取自己声明的 end，没有就取下一个标记起点（或片尾）。 */
-  const items = $derived.by((): TrackItem[] => {
-    const ordered = [...marks].sort((a, b) => a.start - b.start);
-    return ordered.map((mark, index) => {
-      const next = ordered[index + 1]?.start ?? duration;
-      const end = mark.end !== null ? Math.min(mark.end, next) : next;
-      return { mark, start: mark.start, end: Math.max(mark.start, end) };
-    });
-  });
+  /**
+   * 展示区间必须与导出页同一口径（`lib/chapterStrip.ts` 的唯一实现）：
+   * 区间章节只被「下一个区间章节」夹紧，时刻点零宽。
+   *
+   * 旧实现 `mark.end ?? next.start` 会让肚子里的时刻点把章节截断
+   * （57:10 处的口射点把章节二从 70:53 砍到 57:10，后面全变灰）。
+   */
+  const items = $derived.by((): TrackItem[] =>
+    chapterStripItems(marks, duration).map((item) => ({
+      mark: item.mark,
+      start: item.start,
+      end: item.end,
+    })),
+  );
 
   /**
    * 只渲染视窗附近（左右各留半屏），整片几百个标记时不至于塞满 DOM。
@@ -140,11 +146,6 @@
     const mm = String(m).padStart(2, '0');
     const ss = String(s).padStart(2, '0');
     return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
-  }
-
-  function nextStartFor(id: string): number {
-    const index = items.findIndex((item) => item.mark.id === id);
-    return items[index + 1]?.start ?? duration;
   }
 
   function timeAtX(clientX: number): number {
@@ -215,7 +216,7 @@
       edge,
       start: item.start,
       end: item.end,
-      nextStart: nextStartFor(item.mark.id),
+      nextStart: nextRangeStart(marks, item.mark.id, duration),
       duration,
     });
     drag = {
@@ -311,9 +312,10 @@
   }
 
   function tooltip(item: TrackItem): string {
-    const kind = item.mark.end === null ? '时刻点' : '章节';
-    const dragHint = item.mark.end === null ? '' : ' · 拖动改起点';
-    return `${item.mark.title || '未命名'}（${kind} ${tc(item.start)} → ${tc(item.end)}）· 单击跳转${dragHint}`;
+    const point = item.mark.end === null;
+    const span = point ? `时刻点 ${tc(item.start)}` : `章节 ${tc(item.start)} → ${tc(item.end)}`;
+    const dragHint = point ? '' : ' · 拖动改起点';
+    return `${item.mark.title || '未命名'}（${span}）· 单击跳转${dragHint}`;
   }
 </script>
 
