@@ -104,6 +104,13 @@
   - **禁止**混用 `taskpolicy -b` 锁 E 核（实测 `zscale` 掉速 10 倍）。
   - 基准与取舍数字见 `docs/export-benchmark-2026-12.md`；改编码参数必须重跑
     `tools/eval/bench_export.py` 并同步 `_baseline_speed_x()` 的实测表。
+- **进度卡与完成卡（2026-12 新增，清单 §4.5）**：
+  - 进度卡：主行 `正在编码… · 52%`，底栏 `已处理 50:00 / 95:27 · 14.5× · 预计还剩 3 分 08 秒`；
+    拆章时再加一段 `第 2 / 3 章 · 章节三`。字段来自进度事件的 `eta_s` / `batch_index` /
+    `batch_total` / `current_label`，映射在 `lib/exportProgress.ts`（纯函数）里做，
+    store 只负责一次赋值——**禁止**把文案拼装散回组件。
+  - 完成卡：单文件显示文件名 + 在访达中显示；按章拆分时**逐行列出每个产物**
+    （文件名 + 体积 + 单独定位），不是只给第一个文件。
 - **进度回报带实时 ETA（2026-12 新增）**：`_progress_reader` 用指数滑动平均倍速算
   `eta_s`（0.7 旧 + 0.3 新，避免剩余时间乱跳）与 `avg_speed`，随 `on_progress` 的
   `extras` 透传；`plan_export()` 的估算改为 `estimate_speed_x()` 按模式/编码/分辨率/HDR
