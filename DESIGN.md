@@ -91,7 +91,7 @@ tokens:
 
 # KikuSub 设计系统（v2 · macOS Native Pro Studio）
 
-> 本文档是 KikuSub 前端 UI/UX 的**唯一设计真理来源**。旧版 v1（Cue Script）已归档至 [docs/archive/DESIGN.v1.md](docs/archive/DESIGN.v1.md)，禁止再按旧版「纯白画布 + 1px 细灰框平铺」思路设计或修改界面。
+> 本文档是 KikuSub 前端 UI/UX 的**唯一设计真理来源**。旧版 v1（Cue Script：纯白画布 + 1px 细灰框平铺）已从仓库删除，禁止再按那套思路设计或修改界面。
 
 ---
 

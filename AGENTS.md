@@ -1,6 +1,6 @@
 ---
 created: 2026-11-12 21:26
-updated: 2026-12-09 16:30
+updated: 2026-12-10 23:10
 ---
 # AGENTS.md — 日语影片字幕转录工作台开发指南
 
@@ -118,7 +118,6 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
 | 提示词模板、成片导出、手动代理、媒体 Range | [docs/contracts/export-and-prompt.md](docs/contracts/export-and-prompt.md) | 导出设置必须走 `setExport*`、代理写 `*.part.mp4` 再 rename |
 | 参数规格、预设、引擎绑定 | [docs/contracts/params-and-presets.md](docs/contracts/params-and-presets.md) | 保存/载入都必须带引擎、跨引擎 409、种子预设 = 当前默认值 |
 | 想理解「为什么这么定规矩」/接手这套流程 | [docs/contracts/engineering-practice.md](docs/contracts/engineering-practice.md) | 五类失控的对照、五道护栏落点、规则→测试的三级升级、多模型协作 |
-| （历史参考）已移除的 Gradio 面板 | [docs/archive/gradio-legacy.md](docs/archive/gradio-legacy.md) | **禁止照它改代码** |
 
 ## 4. 红线（改之前先确认没踩）
 

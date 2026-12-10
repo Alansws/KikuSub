@@ -15,7 +15,7 @@
 | 分支 | 角色 | 规则 |
 | --- | --- | --- |
 | `main` | **主线** | 只接收"已测试"的改动；**只有它能打发版 tag** |
-| `app/macos` | 开发分支 | 日常开发都在这里；`pytest` / CI 绿了才合入 `main` |
+| `feat/*` | 开发分支 | 日常开发都在这里；`pytest` / CI 绿了才合入 `main` |
 
 **版本号唯一来源**是 `desktop/package.json` 的 `version`：
 

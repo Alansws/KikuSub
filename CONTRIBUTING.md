@@ -119,16 +119,16 @@ cd desktop && npm run test:main
 ## 分支与发版
 
 `main` 是**主线**：只接收已经在开发分支上跑过测试的改动，也只有它能打发版 tag。
-日常开发在 `app/macos` 上进行，本地 `pytest -q` 与 CI 都绿了再合入 `main`。
+日常开发在特性分支（如 `feat/*`）上进行，本地 `pytest -q` 与 CI 都绿了再合入 `main`。
 
 ```bash
 # 开发
-git checkout app/macos && git pull
+git checkout -b feat/<topic>
 # …改代码、跑测试…
-git push origin app/macos
+git push origin feat/<topic>
 
 # 合入主线（CI 绿之后）
-git checkout main && git merge --no-ff app/macos && git push origin main
+git checkout main && git merge --no-ff feat/<topic> && git push origin main
 ```
 
 发版（四步流程、版本号规则、回滚口径）见 [docs/release.md](docs/release.md)。

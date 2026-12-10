@@ -2,9 +2,7 @@
 
 > 从 `AGENTS.md` 拆出（2026-11-13）。提案契约、模型调用、译文平行轨、Agent 技能。
 > **本文件是 AI 这条线的唯一现行契约**；总索引见 [AGENTS.md](../../AGENTS.md)。
-> 原始的里程碑拆解与逐阶段执行记录已归档在
-> [docs/archive/AI优化与翻译-开发文档-2026-11.md](../archive/AI优化与翻译-开发文档-2026-11.md)
-> （写于动工前，**禁止照它改代码**，只在需要"为什么当初这么定"时读它）。
+> 里程碑拆解与逐阶段执行记录已从仓库删除，冻结决定与密钥存储理由都写在下面。
 
 ---
 
@@ -23,7 +21,7 @@
 | **D-5** | 应用 = **整批一次**历史（27 处改动也只压一次栈） | 逐条压栈会让人没法用 |
 | **D-6** | 模型输出永远"列满本块全部条目"，不做"只返回改动项" | 校验规则统一、diff 能显示"AI 没动的条" |
 
-### 0.2 验收断言 A1–A8（改 AI 链路后逐条过）
+### 0.2 验收断言 A1–A10（改 AI 链路后逐条过）
 
 | 编号 | 断言 | 验证 |
 | --- | --- | --- |
@@ -72,15 +70,14 @@
 - **密钥只走请求头 `X-AI-Key`**：渲染进程从 `window.kikusub.aiKey.get()`（主进程解出
   明文）取出来，随请求发一次。服务层**不读不写不记**；`settings.json` 里没有也不要加
   `ai_api_key` 字段。日志只允许 host / model / 状态码 / 耗时。
-- **密钥存储不要用 `safeStorage`**（2026-11-11 定稿，三方案对比见归档件 `docs/archive/AI优化与翻译-开发文档-2026-11.md` §11.4）：keychain 条目的
+- **密钥存储不要用 `safeStorage`**（2026-11-11 定稿）：keychain 条目的
   ACL 认的是代码签名要求，而本项目以 DMG 分发、ad-hoc 签名，**每次发版 cdhash 都变，
-  用户升级后 Key 全部失效**，且没有 Developer ID 无从修复。现在用
-  `desktop/main/aikey.cjs`：32 字节主密钥存 `{dataDir}/.ai-key`（0600），
-  `preferences.json` 里只放 `aik1:` 密文。
+  用户升级后 Key 全部失效**，且没有 Developer ID 无从修复。环境变量明文与把 Key 写进
+  `settings.json` 也不用。现在用 `desktop/main/aikey.cjs`：32 字节主密钥存
+  `{dataDir}/.ai-key`（0600），`preferences.json` 里只放 `aik1:` 密文。
   改这块时守住三条：**0600 权限**、**旧 `v10` blob 要能识别并报 `broken`**、
   **绝不把明文写进任何文件或日志**。用例：`node --test desktop/test/aikey.test.cjs`。
-- 只有将来改用 **Developer ID 签名 + 公证** 发布时，才值得切回 `safeStorage`；
-  切之前先读归档件 `docs/archive/AI优化与翻译-开发文档-2026-11.md` §11.4 的三方案对比。
+- 只有将来改用 **Developer ID 签名 + 公证** 发布时，才值得切回 `safeStorage`。
 - 生成走 `JobManager.start_ai_polish()`（与转写共用单槽），进度复用 `/ws/jobs/{id}`。
   `ai_client` 里带 key 的 `AiConfig` **只能作为线程参数**，绝不能塞进 `JobRecord`。
 - 结构不合规（缺条 / 非 JSON）只**重问一次**（附 `STRICT_HINT`）；仍失败就整份放弃，

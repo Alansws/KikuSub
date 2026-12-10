@@ -74,8 +74,7 @@ macOS desktop app
 - `docs/contracts/`：核对台、AI 提案、导出、参数、生命周期契约。
 - `docs/images/shots/baseline/`：1360×838 / 2× 的现有界面基线（11 页 × 三主题的一部分）。
 - `tools/shots/seed.json` / `readme-seed.json`：12 条演示字幕与真实时间轴。
-- `docs/archive/界面设计优化分析-2026-11.md`：20 条已实测的视觉差距与已落地项。
-- 真实素材：工作区 `测试用_言叶之庭.mkv` 等；不要在文档/原型中伪造用户评价、客户或指标。
+- `测试用_言叶之庭.mkv` 等工作区真实素材；不要在文档/原型中伪造用户评价、客户或指标。
 
 ## Product Principles
 

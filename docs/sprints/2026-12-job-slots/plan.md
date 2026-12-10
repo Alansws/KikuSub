@@ -1,9 +1,7 @@
 # 任务槽拆分设计（计算/显存槽 vs 网络/轻 I/O 槽）· 方案稿（待用户拍板，未改代码）
 
 > 2026-12-10 · 状态：**独立立项提案，本轮不实施**。
-> 对应 [`总领性改进待优化执行清单-2026-12.md`](../../总领性改进待优化执行清单-2026-12.md) §4 第 5 条与 §5 P4 行
-> （「4-5 任务槽拆分按设计留待单独立项，本轮不做」）。
-> **这是并发语义变更**，按清单 §4.5 与 [`contracts/engineering-practice.md`](../../contracts/engineering-practice.md)
+> **这是并发语义变更**，按 [`contracts/engineering-practice.md`](../../contracts/engineering-practice.md)
 > ②方案护栏，必须先给方案、由用户拍板再动手；任何实现都另起 commit/分支。
 
 ## 0. 一句话结论

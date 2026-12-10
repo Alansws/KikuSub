@@ -19,8 +19,7 @@
   `desktop/build/icon.icns` 必须由它重新渲染后打包：`tools/pack/make_icon.swift`
   按 macOS 全部尺寸生成 iconset，`build_app.sh` 的 0/7 步先执行它，缺图直接失败——
   绝不允许「沿用上一版 icon.icns」静默装出图标过时的 .app。
-- 旧波形 logo（深色圆角 + 米白声波 + 朱红底线）只作历史资产留在
-  `docs/archive/logo-waveform.*`，**不再参与打包，也不要再被 README 引用**。
+- 旧波形 logo 已从仓库删除，**不要再做一版、也不要再被 README 引用**。
   README / README_EN 头部与仓库社交预览都必须用新图标（蓝紫渐变 K + 播放键 + 胶片）。
 - 装配后删除 Electron 自带的 `Contents/Resources/electron.icns`，避免图标缓存
   误用旧图；`build_app.sh` 末尾会 `touch` + `lsregister -f`。Finder 缓存仍顽固时
