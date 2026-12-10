@@ -11,9 +11,9 @@
  */
 
 import { api } from './api';
-import { ai, loadAiProposal } from './aiWorkspace.svelte';
+import { ai, aiBatchActive, loadAiProposal } from './aiWorkspace.svelte';
 import { loadStructure, structure } from './structure.svelte';
-import { reshape, setMode, setReshapeBatch } from './reshape.svelte';
+import { focusReshapeRange, reshape, setMode } from './reshape.svelte';
 import { app, toast } from './store.svelte';
 
 export const externalProposals = $state({
@@ -42,6 +42,10 @@ function aiDirty(): boolean {
 async function refreshPolish(item: { kind: string; lang: string }): Promise<void> {
   if (item.kind !== ai.kind) return;
   if (item.kind === 'translate' && item.lang !== ai.lang) return;
+  // 分批逐批应用后，本批提案**已被消费**（`ai.proposal === null`）。此时磁盘上那份
+  // 文件是「上一批的结果」；重新载入只会把刚打勾的批又变回待应用，并炸出一条
+  // 「核对台字幕已改动，这份旧建议不能直接写入」的假失效红条。
+  if (aiBatchActive() && !ai.proposal) return;
   if (aiDirty()) {
     toast('外部 Agent 更新了提案，但你还有未应用的修改；已保留当前内容，点「重新加载」查看新版', 'warn');
     return;
@@ -145,8 +149,9 @@ export async function loadExternalReshape(): Promise<boolean> {
     }
     // 先对准提案覆盖的条号区间，再填文本：parseReshapeText 用当前批次范围解析，
     // 不对准就会把整份新稿套到用户此刻停留的另一段上。
-    if (payload.range?.from && payload.range?.to) {
-      setReshapeBatch(payload.range.from, payload.range.to);
+    if (payload.range?.from && payload.range?.to && !focusReshapeRange(payload.range.from, payload.range.to)) {
+      toast('这份提案跨了多个批次：先关掉分批（整段一次）再载入', 'warn');
+      return false;
     }
     reshape.text = payload.text;
     reshape.pasteOpen = true;

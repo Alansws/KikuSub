@@ -1,4 +1,12 @@
 <script lang="ts">
+  /**
+   * 顶栏最右的「···」溢出菜单（润色 / 翻译 / 重排三页共用同一枚）。
+   *
+   * 2026-12-11 起这里是**唯一**的溢出入口：以前重排页在正中放一个只装 ops JSON
+   * 的 `···`，润色页在右侧另放一个 `ProposalMenu`，同一屏出现两个 `···`。
+   * 现在低频动作（重新加载 / 另存 / 导入 / 丢弃 / 去设置配 API）全收在这里。
+   */
+  import type { Snippet } from 'svelte';
   import Icon from '../Icon.svelte';
   import { MacButton, PopoverControl } from '../ui';
 
@@ -6,22 +14,35 @@
     loading = false,
     generating = false,
     saving = false,
+    apiReady = true,
+    showProposal = true,
+    showImport = true,
     onReload,
     onSaveAs,
     onDiscard,
+    onImport,
+    onSettings,
+    extra = undefined,
   }: {
     loading?: boolean;
     generating?: boolean;
     saving?: boolean;
-    onReload: () => void;
-    onSaveAs: () => void;
-    onDiscard: () => void;
+    /** 软件内直调 API 是否就绪；未就绪时给出「配置直调 API…」入口（Q2）。 */
+    apiReady?: boolean;
+    showProposal?: boolean;
+    showImport?: boolean;
+    onReload?: () => void;
+    onSaveAs?: () => void;
+    onDiscard?: () => void;
+    onImport?: () => void;
+    onSettings?: () => void;
+    extra?: Snippet;
   } = $props();
 
   let open = $state(false);
 </script>
 
-<PopoverControl bind:open align="right" width={160} ariaLabel="提案操作">
+<PopoverControl bind:open align="right" width={188} ariaLabel="更多操作">
   {#snippet trigger({ open: isOpen, toggle })}
     <MacButton
       variant="ghost"
@@ -40,42 +61,76 @@
 
   {#snippet children({ close })}
     <div class="pm-menu" role="menu">
-      <button
-        type="button"
-        class="pm-item"
-        role="menuitem"
-        onclick={() => {
-          close();
-          onReload();
-        }}
-        disabled={loading || generating}
-      >
-        重新加载
-      </button>
-      <button
-        type="button"
-        class="pm-item"
-        role="menuitem"
-        onclick={() => {
-          close();
-          onSaveAs();
-        }}
-        disabled={saving}
-      >
-        另存
-      </button>
-      <div class="pm-sep" role="separator"></div>
-      <button
-        type="button"
-        class="pm-item danger"
-        role="menuitem"
-        onclick={() => {
-          close();
-          onDiscard();
-        }}
-      >
-        丢弃
-      </button>
+      {#if showProposal}
+        <button
+          type="button"
+          class="pm-item"
+          role="menuitem"
+          onclick={() => {
+            close();
+            onReload?.();
+          }}
+          disabled={loading || generating}
+        >
+          重新加载建议
+        </button>
+        <button
+          type="button"
+          class="pm-item"
+          role="menuitem"
+          onclick={() => {
+            close();
+            onSaveAs?.();
+          }}
+          disabled={saving}
+        >
+          另存建议
+        </button>
+        {#if showImport}
+          <button
+            type="button"
+            class="pm-item"
+            role="menuitem"
+            onclick={() => {
+              close();
+              onImport?.();
+            }}
+          >
+            导入建议文件
+          </button>
+        {/if}
+        <div class="pm-sep" role="separator"></div>
+      {/if}
+
+      {#if extra}{@render extra()}{/if}
+
+      {#if !apiReady}
+        <button
+          type="button"
+          class="pm-item"
+          role="menuitem"
+          onclick={() => {
+            close();
+            onSettings?.();
+          }}
+        >
+          配置直调 API
+        </button>
+      {/if}
+
+      {#if showProposal}
+        <button
+          type="button"
+          class="pm-item danger"
+          role="menuitem"
+          onclick={() => {
+            close();
+            onDiscard?.();
+          }}
+        >
+          丢弃建议
+        </button>
+      {/if}
     </div>
   {/snippet}
 </PopoverControl>

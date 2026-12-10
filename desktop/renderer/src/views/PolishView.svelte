@@ -3,13 +3,14 @@
    * 锁轴润色页：全宽双栏/三栏比对工作台。
    * 时间轴铁律（D-1）不变：1:1 对齐，所有采用粒度都走 `apply_polish()`，一次 ⌘Z 全退。
    */
+  import type { Snippet } from 'svelte';
   import Icon from '../components/Icon.svelte';
   import AiApplyBar from '../components/ai/AiApplyBar.svelte';
-  import BatchParamsPopover from '../components/ai/BatchParamsPopover.svelte';
+  import ChunkRail from '../components/ai/ChunkRail.svelte';
   import GlossaryDrawer from '../components/ai/GlossaryDrawer.svelte';
   import ProposalMenu from '../components/ai/ProposalMenu.svelte';
-  import SegmentPlannerBar from '../components/ai/SegmentPlannerBar.svelte';
-  import SegmentRail from '../components/ai/SegmentRail.svelte';
+  import ScopeChunkPopover from '../components/ai/ScopeChunkPopover.svelte';
+  import SourceTemplatePopover from '../components/ai/SourceTemplatePopover.svelte';
   import StatusStrip, { type StatusItem } from '../components/ai/StatusStrip.svelte';
   import SrtPasteSheet from '../components/ai/SrtPasteSheet.svelte';
   import AiConfirmSheet from '../components/ai/AiConfirmSheet.svelte';
@@ -25,34 +26,33 @@
     aiBatchActive,
     aiBatchKey,
     aiBatchSpan,
+    aiChunkList,
+    aiChunkPreview,
+    aiCurrentChunk,
+    aiScopeSpan,
     aiSetup,
     applyAiAcceptedDiffs,
     cancelAiPolish,
     copyAiPrompt,
     discardAiProposal,
+    ensureAiChunkPlan,
     importAiProposal,
     loadAiProposal,
     loadAiSetup,
     parseAiPastedSrt,
-    planAiSegments,
-    rebuildAiPlan,
-    resetAiBatch,
-    selectAiSegment,
     saveAiProposalAs,
-    setAiBatch,
-    setAiBatchOn,
-    setAiBatchSize,
+    selectAiChunk,
     setAiChannel,
+    setAiChunkOn,
+    setAiChunkSize,
     setAiEdit,
     setAiKind,
     setAiMode,
     setAllAiAccept,
     startAiPolish,
-    stepAiBatch,
-    stepAiSegment,
-    syncAiBatchScope,
+    stepAiChunk,
+    syncAiChunkScope,
     toggleAiAccept,
-    segmentKey,
   } from '../lib/aiWorkspace.svelte';
   import { mediaUrl } from '../lib/api';
   import { clipSpan } from '../lib/clipRange';
@@ -67,10 +67,13 @@
   import { charDiff } from '../lib/textDiff';
   import { mediaUnplayable } from '../lib/videoFallback';
 
+  let { modeTabs = undefined }: { modeTabs?: Snippet } = $props();
+
   let editing = $state(0);
   let draft = $state('');
   let bCollapsed = $state(false);
-  let paramsOpen = $state(false);
+  let sourceOpen = $state(false);
+  let scopeOpen = $state(false);
   /** P6-5：失效横幅里「重新生成」的二次确认弹层。 */
   let regenConfirmOpen = $state(false);
   let showNotes = $state(false);
@@ -166,53 +169,46 @@
   const visibleErrors = $derived(ai.errors.filter((e) => !/还没有提案/.test(e)));
   const changedCount = $derived(scopedRows.filter((r) => r.changed).length);
   const acceptedCount = $derived(scopedRows.filter((r) => r.changed && r.accepted).length);
-  const activeSegment = $derived(
-    ai.longMode && ai.segments.length
-      ? ai.segments[Math.min(ai.segmentIndex, ai.segments.length - 1)]
-      : null,
-  );
-  const segmentRows = $derived(
-    ai.longMode && activeSegment
-      ? scopedRows.filter(
-          (r) => r.i >= (activeSegment?.from ?? 0) && r.i <= (activeSegment?.to ?? 0),
-        )
-      : scopedRows,
-  );
+  /** 当前批（未分批时为 null）。`scopedRows` 已按 `aiBatchSpan()` 过滤，不再二次筛。 */
+  const activeChunk = $derived(aiBatchActive() ? aiCurrentChunk() : null);
+  const chunkList = $derived(aiChunkList());
+  const segmentRows = $derived(scopedRows);
   const visible = $derived(
     ai.proposal && ai.changedOnly ? segmentRows.filter((r) => r.changed) : segmentRows,
   );
-
-  function segmentFilled(segment: (typeof ai.segments)[number]): boolean {
-    if (ai.filled[segmentKey(segment)]) return true;
-    return Boolean(ai.proposal) && ai.proposal?.entry !== 'manual';
-  }
-  const filledCount = $derived(ai.segments.filter((seg) => segmentFilled(seg)).length);
   const hasAnyNotes = $derived(Boolean(ai.proposal) && rows.some((row) => row.note.trim().length > 0));
   const dualVisible = $derived(ai.mode === 'dual' && !bCollapsed);
   const invalid = $derived(Boolean(ai.proposal) && !ai.digestMatch);
 
-  const paramsSummary = $derived.by(() => {
-    const src = ai.mode === 'dual' ? '双源' : '单源';
-    if (aiBatchActive()) return `${src} · ${batch.from}–${batch.to}`;
-    if (scoped && exporter.clip.label) return `${src} · ${exporter.clip.label}`;
-    if (scoped) return `${src} · ${batch.count} 条`;
-    return `${src} · 全片 ${app.cues.length} 条`;
+  const sourceSummary = $derived(ai.mode === 'dual' ? '双源 A+B' : '单源');
+
+  /** Q1：刚复制完这一批 → 「粘贴结果」升级为蓝色主按钮并写明批号。 */
+  const pendingPaste = $derived(
+    Boolean(aiBatchActive() && activeChunk && ai.chunkCopied[activeChunk.id]),
+  );
+
+  const scopeSummary = $derived.by(() => {
+    const chunks = chunkList.length;
+    if (aiBatchActive()) return `分 ${chunks} 批 · ${batch.count} 条`;
+    if (scoped && exporter.clip.label) return `${exporter.clip.label} · ${batch.count} 条`;
+    if (scoped) return `范围 ${batch.count} 条`;
+    return `全片 ${app.cues.length} 条`;
   });
 
   const pasteTitle = $derived.by(() => {
-    if (aiBatchActive()) return `粘贴润色结果 · 本批第 ${batch.from}–${batch.to} 条`;
-    if (ai.longMode && activeSegment) return `粘贴润色结果 · 第 ${activeSegment.from}–${activeSegment.to} 条`;
+    if (aiBatchActive() && activeChunk) {
+      return `粘贴第 ${activeChunk.index}/${chunkList.length} 批结果 · 对应第 ${batch.from}–${batch.to} 条`;
+    }
     return '粘贴模型返回的润色 SRT';
   });
 
   const pasteSubtitle = $derived.by(() => {
-    if (aiBatchActive()) return '复制出去几条就要粘回几条（润色不允许增减条数）';
-    if (ai.longMode && activeSegment) return '序号可用全局或本段 1 起，解析后只回填当前分段';
+    if (aiBatchActive()) return '复制出去几条就要粘回几条（润色不允许增减条数）；批外已回填的结果会保留';
     return '只取文本，条数必须与当前范围一致；序号与时间码保持核对台不变';
   });
 
   const listKey = $derived(
-    aiBatchKey(`polish:${ai.mode}:${activeSegment ? segmentKey(activeSegment) : 'all'}`),
+    aiBatchKey(`polish:${ai.mode}:${activeChunk ? activeChunk.id : 'all'}`),
   );
   let restoredKey = '';
 
@@ -232,13 +228,6 @@
 
   function onListScroll() {
     if (listEl) rememberScroll(listKey, listEl.scrollTop);
-  }
-
-  function selectSegment(index: number) {
-    if (index === ai.segmentIndex) return;
-    ai.segmentIndex = index;
-    ai.pasteText = '';
-    ai.pasteOpen = false;
   }
 
   $effect(() => {
@@ -261,7 +250,7 @@
     void exporter.clip.end;
     void exporter.clip.label;
     if (!app.connected) return;
-    untrack(() => syncAiBatchScope());
+    untrack(() => syncAiChunkScope());
   });
 
   $effect(() => {
@@ -277,7 +266,7 @@
         setAiMode('single');
         return;
       }
-      planAiSegments();
+      ensureAiChunkPlan();
     }
   });
 
@@ -398,16 +387,6 @@
     node.select();
   }
 
-  function railStatus(segment: (typeof ai.segments)[number]): 'done' | 'todo' {
-    return segmentFilled(segment) ? 'done' : 'todo';
-  }
-
-  const donePlanIndexes = $derived(
-    ai.plan.segments
-      .filter((seg) => Boolean(ai.filled[`plan:${seg.index}`]))
-      .map((seg) => seg.index),
-  );
-
   const statusItems = $derived.by<StatusItem[]>(() => {
     const items: StatusItem[] = [];
     if (invalid) {
@@ -503,28 +482,30 @@
 >
   {#snippet left()}
     <div class="aiw-lane-wrap">
-      <SegmentedControl
-        size="sm"
-        class="aiw-lane-seg"
-        options={channelOptions}
-        value={ai.channel}
-        ariaLabel="执行通道"
-        onchange={(next) => setAiChannel(next as 'api' | 'manual')}
-      />
+      {@render modeTabs?.()}
+      {#if apiReady}
+        <SegmentedControl
+          size="sm"
+          class="aiw-lane-seg"
+          options={channelOptions}
+          value={ai.channel}
+          ariaLabel="执行通道"
+          onchange={(next) => setAiChannel(next as 'api' | 'manual')}
+        />
+      {/if}
       <InfoTooltip
-        text="时间轴锁定：条数与时间码 1:1 不动，应用后回核对台逐句对照。若断句本身有误请去「重排润色」。"
+        text="时间轴锁定：条数与时间码 1:1 不动，应用后回核对台逐句对照。若断句本身有误请切到「重排断句」。"
         placement="bottom"
       />
     </div>
   {/snippet}
 
   {#snippet center()}
-    <BatchParamsPopover
-      bind:open={paramsOpen}
-      summary={paramsSummary}
-      highlighted={restricted || ai.mode === 'dual'}
+    <SourceTemplatePopover
+      bind:open={sourceOpen}
+      summary={sourceSummary}
+      highlighted={ai.mode === 'dual'}
       busy={ai.generating || ai.applying}
-      manageTemplates={true}
       source={{
         source: ai.mode,
         hasB: dual.exists,
@@ -540,40 +521,24 @@
         onchange: (id) =>
           void selectPromptTemplate(id, ai.mode === 'dual' ? 'polish_dual' : 'polish_single'),
       }}
-      batch={{
-        from: batch.from,
-        to: batch.to,
-        spanFrom: scopeSpan.from,
-        spanTo: scopeSpan.to,
-        count: batch.count,
-        total: app.cues.length,
-        size: ai.batchSize,
-        manual: aiBatchActive(),
-        disabled: ai.generating || ai.applying,
-        onApply: setAiBatch,
-        onStep: stepAiBatch,
-        onSize: setAiBatchSize,
-        onReset: resetAiBatch,
-        // K-2a：时间锚定分段（开关即生效，胶囊代替裸条号）
-        plan: ai.plan,
-        planOn: ai.segmentsOn,
-        planIndex: ai.planIndex,
-        fmt: tcShort,
-        onPlanToggle: (on: boolean) => {
-          setAiBatchOn(on);
-          if (on) rebuildAiPlan();
-        },
-        onPlanSelect: selectAiSegment,
-        onPlanStep: stepAiSegment,
-        onPlanRebuild: rebuildAiPlan,
-      }}
-    >
-      {#snippet footerLink()}
-        <button type="button" class="aiw-link" onclick={() => setView('reshape')}>
-          断句本身错了？去重排润色 →
-        </button>
-      {/snippet}
-    </BatchParamsPopover>
+      onManage={() => setView('prompts')}
+    />
+
+    <ScopeChunkPopover
+      bind:open={scopeOpen}
+      summary={scopeSummary}
+      highlighted={scoped || aiBatchActive()}
+      busy={ai.generating || ai.applying}
+      scopeCount={scopeSpan.count}
+      scopeTotal={app.cues.length}
+      chunkOn={ai.chunkOn}
+      chunkSize={ai.chunkSize}
+      preview={aiChunkPreview()}
+      disabled={ai.generating || ai.applying}
+      fmt={tcShort}
+      onToggle={setAiChunkOn}
+      onSize={setAiChunkSize}
+    />
 
     <MacButton
       variant="secondary"
@@ -582,7 +547,7 @@
       onclick={() => (glossary.open = true)}
       title="维护本片人名与术语写法，复制提示词与自动 API 都会自动带入"
     >
-      <Icon name="quote" size={11} />
+      <Icon name="book" size={11} />
       <span>专名词表</span>
       {#if glossary.entries.length > 0}
         <span class="aiw-glossary-badge">{glossary.entries.length}</span>
@@ -591,12 +556,6 @@
 
     {#if ai.proposal}
       <div class="aiw-status-inline">
-        <!--
-          P6-3：原来这里是「外部手动」+「双源」+「qwen3.8-27b」三个独立胶囊，
-          一长串元数据把右区挤满。现在**合并成一枚极简状态标签**：
-          图标 + 一个词；「双源」与模型名收进这枚标签的悬停气泡（一行一条）。
-          顶栏右侧因此从 6 个元素降到 3 个。
-        -->
         <span
           class="aiw-chip accent aiw-status-pill"
           title={statusPillTitle}
@@ -615,14 +574,6 @@
             {bCollapsed ? '展开 B 栏' : '折叠 B 栏'}
           </MacButton>
         {/if}
-        <ProposalMenu
-          loading={ai.loading}
-          generating={ai.generating}
-          saving={ai.saving}
-          onReload={() => void loadAiProposal(true).then(() => clearDiffCache())}
-          onSaveAs={() => void saveAiProposalAs()}
-          onDiscard={() => void discardAiProposal()}
-        />
       </div>
     {:else if ai.loading}
       <span class="aiw-hint">正在读取建议…</span>
@@ -630,7 +581,7 @@
   {/snippet}
 
   {#snippet right()}
-    {#if app.cues.length && (ai.proposal || ai.generating)}
+    <div class="aiw-actions">
       {#if ai.channel === 'api'}
         {#if !apiReady && aiSetup.loaded}
           <MacButton
@@ -666,51 +617,51 @@
         </MacButton>
       {:else}
         <MacButton
-          variant="secondary"
+          variant={pendingPaste ? 'secondary' : 'primary'}
           size="sm"
           onclick={() => void copyAiPrompt()}
           disabled={!app.cues.length}
           title={aiBatchActive()
-            ? '复制当前批次或分段的提示词'
-            : ai.longMode
-              ? '复制当前分段的提示词'
-              : '复制提示词；可粘到任意网页版模型，再把回复粘回来'}
+            ? `复制第 ${ai.chunkIndex}/${chunkList.length} 批的提示词`
+            : '复制提示词；可粘到任意网页版模型，再把回复粘回来'}
         >
           复制提示词
         </MacButton>
         <MacButton
-          variant="primary"
+          variant={pendingPaste ? 'primary' : 'secondary'}
           size="sm"
           onclick={openPasteSheet}
           disabled={!app.cues.length}
-          title={aiBatchActive() || ai.longMode ? '粘贴当前分段的模型回复' : '粘贴模型返回的 SRT'}
+          title={aiBatchActive() ? '粘贴当前批的模型回复' : '粘贴模型返回的 SRT'}
         >
-          粘贴结果
+          {pendingPaste ? `粘贴第 ${ai.chunkIndex} 批结果` : '粘贴结果'}
         </MacButton>
       {/if}
-    {/if}
+      <ProposalMenu
+        loading={ai.loading}
+        generating={ai.generating}
+        saving={ai.saving}
+        apiReady={apiReady}
+        onReload={() => void loadAiProposal(true).then(() => clearDiffCache())}
+        onSaveAs={() => void saveAiProposalAs()}
+        onDiscard={() => void discardAiProposal()}
+        onImport={() => void importAiProposal()}
+        onSettings={() => openSettings('ai')}
+      />
+    </div>
   {/snippet}
 
   {#snippet rail()}
-    {#if ai.segmentsOn && ai.plan.segments.length > 1}
-      <SegmentPlannerBar
-        compact
-        enabled={ai.segmentsOn}
-        plan={ai.plan}
-        index={ai.planIndex}
-        doneIndexes={donePlanIndexes}
+    {#if aiBatchActive()}
+      <ChunkRail
+        chunks={chunkList}
+        active={ai.chunkIndex}
+        chunkSize={ai.chunkSize}
         disabled={ai.generating || ai.applying}
         fmt={tcShort}
-        onSelect={selectAiSegment}
-      />
-    {:else if ai.mode === 'dual' && ai.longMode && ai.segments.length > 1}
-      <SegmentRail
-        compact
-        label={`长片分段 · 已回填 ${filledCount}/${ai.segments.length}`}
-        segments={ai.segments}
-        active={ai.segmentIndex}
-        status={railStatus}
-        onselect={selectSegment}
+        onSelect={selectAiChunk}
+        onEditSize={() => (scopeOpen = true)}
+        onDisable={() => setAiChunkOn(false)}
       />
     {/if}
   {/snippet}
@@ -998,7 +949,7 @@
     title={pasteTitle}
     subtitle={pasteSubtitle}
     parsing={ai.parsing}
-    parseLabel={aiBatchActive() ? '解析并回填本批' : ai.longMode ? '解析并回填本段' : '解析成建议'}
+    parseLabel={aiBatchActive() ? '解析并回填本批' : '解析成建议'}
     replaceWarning={Boolean(ai.proposal)}
     hint="条数不符整段拒绝 · ⌘Enter 解析"
     onParse={parsePaste}

@@ -40,7 +40,7 @@ test('锁轴与重排同页双模式，两个子视图都保留挂载', () => {
   const page = src('views/AiPolishPage.svelte');
   assert.match(page, /<PolishView/);
   assert.match(page, /<ReshapeView/);
-  assert.match(page, /仅改文字（锁轴）/);
+  assert.match(page, /只改文字/);
   assert.match(page, /重排断句/);
   assert.equal((page.match(/class:mode-hidden/g) || []).length, 2);
 });

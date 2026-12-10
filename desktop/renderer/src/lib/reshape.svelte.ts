@@ -5,36 +5,39 @@
  * - ``rewrite``（整份重写）：提示词不要求 1:1，粘回来的**整份 SRT** 覆盖当前段；
  * - ``ops``（只改几处）：沿用 ``structure.svelte.ts`` 的 ops 预览与原子应用。
  *
- * 五条不变量：
- * - 时间码就是模型给的那些（服务端只体检、不改数），这里不做任何时间推算；
- * - 覆盖锚点是原稿的**条目索引区间**：分段计划一旦定下就冻结，之后每段按
- *   「前面已覆盖段的条数差」平移，不随表格条数变化而重切；
- * - **冻结键不含 `source`**：单源/双源只决定提示词里带不带 B，不决定工作单元。
- *   2026-11-15 用户报障的根因就是把 `source` 混进了冻结键——点一下「单源」再切回来，
- *   整页对着**已经覆盖过两段的表**重切成 3 段，在途的第三段草稿再也粘不回去；
- * - **已开工就不再静默重切**：原稿/第二版/字幕真的变了，只挂「计划失效」横幅，
- *   由人决定重新切段还是恢复上一版（`restoreReshapePlan()`）；
- * - 每段各自留一份草稿，切段不丢；覆盖后清空并推进到下一段。
+ * 分批只有一个引擎（`aiChunkPlan.ts`）。2026-12-11 之前这里是三套并存的
+ * `aiSegments` / `cueBatch` / `segmentPlan`，最致命的是 `setReshapeBatchSize()`
+ * 把「每段切多大」误执行成「把工作范围截断成 1–220」，随后 `canSegment` 变 false，
+ * 分批开关当场取消勾选且再也勾不上 —— 用户被永久困在第 1–220 条。
  *
- * 注意「别在 $effect 里自读自写 state」：``ensureReshapePlan()`` 与
- * ``ensurePromptInfo()`` 都可能被页面的 effect 调用，所以两者都只写不读自己写的
- * 那几项（计划身份与提示词缓存放模块变量，不放 $state）。视图侧再用 `untrack()`
- * 把调用包起来，避免把内部读到的 state 变成 effect 的依赖。
+ * 现在的不变量：
+ * - 时间码就是模型给的那些（服务端只体检、不改数），这里不做任何时间推算；
+ * - 覆盖锚点是原稿的**条目索引区间**：批次计划一旦定下就冻结，之后每批按
+ *   「前面已覆盖批的条数差」平移，不随表格条数变化而重切；
+ * - **冻结键不含 `source`**：单源/双源只决定提示词里带不带 B，不决定工作单元；
+ * - **改每批条数绝不截断范围**：只重切批次；已有成果按前缀保留（`replanRemaining`）；
+ * - **已开工就不再静默重切**：原稿/第二版/字幕真的变了，只挂「计划失效」横幅；
+ * - 每批各自留一份草稿，切批不丢；覆盖后清空并自动推进到下一批。
  */
 
 import { api, type ReshapePromptPayload } from './api';
-import { needsSegments, planSegments, type AiSegment, type SegmentOptions } from './aiSegments';
-import { EMPTY_PLAN, type SegmentPlan } from './segmentPlan';
-import { clipSpan, isFullClip } from './clipRange';
 import {
-  DEFAULT_BATCH_SIZE,
-  clampRange,
-  nextBatch,
-  previousBatch,
-  rangeCount,
-  resizeBatch,
-  type CueSpan,
-} from './cueBatch';
+  DEFAULT_CHUNK_SIZE,
+  buildChunkPlan,
+  chunkStatus,
+  clampChunkSize,
+  countChars,
+  countCuesInWindow,
+  nextTodoChunk,
+  replanRemaining,
+  shouldRecommendChunking,
+  type Chunk,
+  type ChunkPlan,
+  type TimedCue,
+} from './aiChunkPlan';
+import type { AiSegment } from './aiSegments';
+import { clipSpan, isFullClip } from './clipRange';
+import type { CueSpan } from './cueBatch';
 import { dual, refreshAltReview } from './dualReview.svelte';
 import { promptSelectedId } from './promptStore.svelte';
 import {
@@ -72,34 +75,31 @@ export {
 export type ReshapeMode = 'rewrite' | 'ops';
 export type ReshapeSource = 'single' | 'dual';
 
-/**
- * 长片分段阈值比润色宽：整份重写不要求逐条回显，600 条 / 6 万字一次吃得下。
- * 超过才切成 150 条一段——分段是兜底，不是常规路径。
- */
-const SEGMENT_OPTIONS: SegmentOptions = {
-  targetCues: 150,
-  toleranceCues: 20,
-  toleranceSeconds: 120,
-  maxCues: 600,
-  maxChars: 60_000,
-};
-
-/** 计划历史留几份：够退回「刚才那套分段」，又不至于让横幅变成历史课本。 */
+/** 计划历史留几份：够退回「刚才那套分批」，又不至于让横幅变成历史课本。 */
 const PLAN_HISTORY = 5;
 
 export const reshape = $state({
   mode: 'rewrite' as ReshapeMode,
   source: 'single' as ReshapeSource,
-  longMode: false,
-  /** K-3：显式分批处理开关（SegmentPlannerBar），与 longMode 同步。 */
-  segmentsOn: false,
+  /** 分批开关（唯一开关，单源双源都适用）。 */
+  chunkOn: false,
+  /** 用户是否亲手点过开关：点过之后 Q3 默认值不再改写它。 */
+  chunkTouched: false,
+  /** 每批目标条数。 */
+  chunkSize: DEFAULT_CHUNK_SIZE,
+  /** 1 基批号（`chunks` 里的 `index`）。 */
+  chunkIndex: 1,
+  /** 当前批的原稿坐标分段（`longMode` 为 false 时是整段那一条）。 */
   segments: [] as AiSegment[],
-  segmentIndex: 0,
-  /** 段 key → 已解析待覆盖的新稿。 */
+  /** 分批是否生效（= 开关开着且真的切出了多批）。 */
+  longMode: false,
+  /** 批 id → 已解析待覆盖的新稿。 */
   drafts: {} as Record<string, ReshapeDraftState>,
-  /** 段 key → 已覆盖标记；段轨据此打勾。 */
+  /** 批 id → 已覆盖标记；批轨据此打勾。 */
   applied: {} as Record<string, AppliedMark>,
-  /** 当前冻结的分段计划（坐标系本体）。 */
+  /** 批 id → 已复制提示词（Q1：驱动「粘贴结果」升级为 Primary）。 */
+  copied: {} as Record<string, boolean>,
+  /** 当前冻结的分批计划（坐标系本体）。 */
   plan: null as ReshapePlan | null,
   /** 可以恢复的历史计划，最新在前。 */
   plans: [] as PlanSnapshot[],
@@ -113,11 +113,6 @@ export const reshape = $state({
   parsing: false,
   applying: false,
   errors: [] as string[],
-  /** 本次处理批次（处理范围之内的条号子范围）；默认等于整个处理范围。 */
-  batchFrom: 1,
-  batchTo: 0,
-  batchManual: false,
-  batchSize: DEFAULT_BATCH_SIZE,
   /** 粘贴解析时默认自动折叠口语单条内多余硬换行（>7s 多行提示卡保留）。 */
   flattenNewlines: true,
 });
@@ -130,7 +125,7 @@ let expectedRevision = 0;
 let reshapeMediaId: string | null = null;
 /** 提示词元信息缓存：刻意不放 $state，避免 effect 自读自写。 */
 let infoCache: { key: string; payload: ReshapePromptPayload } | null = null;
-/** 定计划时用的处理范围 / 批次身份；变化说明换了坐标系，不能静默沿用。 */
+/** 定计划时用的处理范围身份；变化说明换了坐标系，不能静默沿用。 */
 let scopeKeyAtPlan = '';
 
 /** 处理范围命中的全片区间（与润色 / 翻译 / 导出共用 `exporter.clip`）。 */
@@ -138,78 +133,144 @@ export function reshapeScopeSpan(): CueSpan {
   return { ...clipSpan(app.cues, exporter.clip) };
 }
 
-/** 本次处理批次：默认等于处理范围；手动批次永远夹在范围内。 */
-export function reshapeBatchSpan(): CueSpan {
-  const span = reshapeScopeSpan();
-  if (span.count <= 0) return { from: 0, to: 0, count: 0 };
-  if (!reshape.batchManual) return { ...span };
-  const range = clampRange({ from: reshape.batchFrom, to: reshape.batchTo }, span);
-  return { ...range, count: rangeCount(range) };
-}
-
-/** 当前真正会替换的全片区间。 */
+/** 当前真正会替换的全片区间 = 当前批（未分批时就是整个处理范围）。 */
 export function reshapeRange(): CueSpan {
-  return reshapeBatchSpan();
+  return reshapeChunkSpan();
 }
 
-/** 范围身份：只含时间范围与手动批次，不含条数（条数变化是覆盖的结果）。 */
+/** 范围身份：只含时间范围，不含条数（条数变化是覆盖的结果）。 */
 function planScopeKey(): string {
   const scope = exporter.clip;
-  const clip = isFullClip(scope)
+  return isFullClip(scope)
     ? 'full'
     : `${scope.start.toFixed(2)}-${scope.end.toFixed(2)}-${scope.label}`;
-  const batch = reshape.batchManual
-    ? `${reshape.batchFrom}-${reshape.batchTo}`
-    : 'auto';
-  return `${clip}|${batch}`;
 }
 
-/** 设置手动批次（夹进处理范围）；换批时清空粘贴框。 */
-export function setReshapeBatch(from: number, to: number) {
-  const span = reshapeScopeSpan();
-  if (span.count <= 0) return;
-  const range = clampRange({ from, to }, span);
-  reshape.batchManual = true;
-  reshape.batchFrom = range.from;
-  reshape.batchTo = range.to;
-  reshape.text = '';
-  reshape.pasteOpen = false;
-  reshape.errors = [];
+/** 时间轴 + 文本（Q3 判定与切点吸附共用）。 */
+function cuesA(): TimedCue[] {
+  return app.cues.map((cue) => ({ start: cue.start, end: cue.end, text: cue.text }));
 }
 
-/** 上一批 / 下一批（按每批 N 条）。 */
-export function stepReshapeBatch(direction: 1 | -1) {
-  const span = reshapeScopeSpan();
-  if (span.count <= 0) return;
-  const current = reshapeBatchSpan();
-  const next = direction > 0
-    ? nextBatch(current, span, reshape.batchSize)
-    : previousBatch(current, span, reshape.batchSize);
-  setReshapeBatch(next.from, next.to);
+function cuesB(): TimedCue[] {
+  if (reshape.source !== 'dual' || !dual.exists) return [];
+  return dual.cues.map((cue) => ({ start: cue.start, end: cue.end, text: cue.text }));
 }
 
-/** 「每批 N 条」预设：从当前批次起点重切。 */
-export function setReshapeBatchSize(size: number) {
-  reshape.batchSize = Math.max(1, Math.min(5000, Math.floor(size) || DEFAULT_BATCH_SIZE));
-  const span = reshapeScopeSpan();
-  if (span.count <= 0) return;
-  const current = reshapeBatchSpan();
-  const resized = resizeBatch(
-    { from: reshape.batchManual ? current.from : span.from, to: current.to },
-    span,
-    reshape.batchSize,
-  );
-  setReshapeBatch(resized.from, resized.to);
+/** Q3：进页时该不该默认打开分批（只在 `chunkTouched === false` 时问）。 */
+function recommendChunking(scope: CueSpan): boolean {
+  if (scope.count <= 0) return false;
+  const listA = cuesA();
+  const chars = countChars(listA, { from: scope.from, to: scope.to });
+  const dualOn = reshape.source === 'dual' && dual.exists;
+  let dualCount = 0;
+  let dualChars = 0;
+  if (dualOn) {
+    const first = app.cues[scope.from - 1];
+    const last = app.cues[scope.to - 1];
+    const start = first?.start ?? 0;
+    const end = last?.end ?? 0;
+    dualCount = countCuesInWindow(dual.cues, start, end);
+    for (const cue of dual.cues) {
+      if (cue.end > start && cue.start < end) dualChars += cue.text?.length ?? 0;
+    }
+  }
+  return shouldRecommendChunking({
+    scopeCount: scope.count,
+    dual: dualOn,
+    dualCount,
+    chars: chars + dualChars,
+  });
 }
 
-/** 回到整个处理范围。 */
-export function resetReshapeBatch() {
-  const span = reshapeScopeSpan();
-  reshape.batchManual = false;
-  reshape.batchFrom = span.from;
-  reshape.batchTo = span.to;
-  reshape.text = '';
-  reshape.pasteOpen = false;
+/** 当前批在原稿坐标里的分段（`longMode` 为 false 时是整段）。 */
+export function currentSegment(): AiSegment | null {
+  if (!app.cues.length) return null;
+  if (reshape.longMode && reshape.segments.length) {
+    const index = clampIndex(reshape.chunkIndex - 1, reshape.segments.length);
+    return reshape.segments[index] ?? null;
+  }
+  const range = reshapeScopeSpan();
+  if (range.count <= 0 || range.to > app.cues.length) return null;
+  const first = app.cues[range.from - 1];
+  const last = app.cues[range.to - 1];
+  return { from: range.from, to: range.to, start: first.start, end: last.end, count: range.count };
+}
+
+/** 当前批在**当前表**里的 1 基区间（重排覆盖后按 delta 平移）。 */
+export function reshapeChunkSpan(): CueSpan {
+  const segment = currentSegment();
+  if (!segment) return { from: 0, to: 0, count: 0 };
+  const range = reshape.longMode
+    ? currentRangeFor(segment)
+    : { from: segment.from, to: segment.to };
+  const from = Math.max(1, range.from);
+  const to = Math.min(app.cues.length, range.to);
+  return { from, to, count: Math.max(0, to - from + 1) };
+}
+
+/** 兼容旧视图的别名。 */
+export function reshapeBatchSpan(): CueSpan {
+  return reshapeChunkSpan();
+}
+
+/** 批轨要的数据：批号 / 条号 / 时间窗 / 状态。 */
+export interface ReshapeChunkView {
+  id: string;
+  index: number;
+  from: number;
+  to: number;
+  count: number;
+  start: number;
+  end: number;
+  /** 当前表里的条号区间（重排平移之后）。 */
+  liveFrom: number;
+  liveTo: number;
+  status: 'todo' | 'copied' | 'draft' | 'applied';
+}
+
+export function reshapeChunkList(): ReshapeChunkView[] {
+  if (!reshape.segments.length) return [];
+  return reshape.segments.map((segment, i) => {
+    const id = segmentKey(segment);
+    const live = reshape.longMode ? currentRangeFor(segment) : { from: segment.from, to: segment.to };
+    return {
+      id,
+      index: i + 1,
+      from: segment.from,
+      to: segment.to,
+      count: segment.count,
+      start: segment.start,
+      end: segment.end,
+      liveFrom: live.from,
+      liveTo: live.to,
+      status: chunkStatus(id, {
+        applied: reshape.applied,
+        draft: reshape.drafts,
+        copied: reshape.copied,
+      }),
+    };
+  });
+}
+
+/** 给浮层用的计划摘要（Q3 的开关 / 条数 / 批数都在这里）。 */
+export function reshapeChunkPlan(): ChunkPlan {
+  const scope = reshapeScopeSpan();
+  const chunks: Chunk[] = reshape.segments.map((segment, i) => ({
+    id: segmentKey(segment),
+    index: i + 1,
+    from: segment.from,
+    to: segment.to,
+    count: segment.count,
+    start: segment.start,
+    end: segment.end,
+  }));
+  return {
+    enabled: reshape.chunkOn,
+    chunkSize: reshape.chunkSize,
+    scopeFrom: scope.from,
+    scopeTo: scope.to,
+    chunks,
+  };
 }
 
 /** 当前的冻结键：媒体身份 | 做法 | 第二版身份 | 有没有稿。 */
@@ -226,6 +287,7 @@ export function planKey(): string {
 export function resetReshape() {
   reshape.drafts = {};
   reshape.applied = {};
+  reshape.copied = {};
   reshape.plan = null;
   reshape.plans = [];
   reshape.stale = false;
@@ -234,13 +296,12 @@ export function resetReshape() {
   reshape.pasteOpen = false;
   reshape.prompt = null;
   reshape.errors = [];
-  reshape.longMode = false;
-  reshape.segmentsOn = false;
+  reshape.chunkOn = false;
+  reshape.chunkTouched = false;
+  reshape.chunkSize = DEFAULT_CHUNK_SIZE;
   reshape.segments = [];
-  reshape.segmentIndex = 0;
-  reshape.batchManual = false;
-  reshape.batchFrom = 1;
-  reshape.batchTo = 0;
+  reshape.longMode = false;
+  reshape.chunkIndex = 1;
   infoCache = null;
   scopeKeyAtPlan = '';
   expectedRevision = app.cuesRevision;
@@ -251,8 +312,8 @@ export function resetReshape() {
  *
  * 原来这条判断写在视图的 `$effect` 里无条件执行，而切视图会销毁重建组件
  * （`App.svelte` 的 `{#if app.view === 'reshape'}`），于是「复制提示词 → 去核对台
- * 看一眼 → 回来」也会把分段计划、已覆盖勾选和在途草稿全部清掉，再对着已经改过的表
- * 重切一遍。返回 true 表示这次真的换了片。
+ * 看一眼 → 回来」也会把批次计划、已覆盖勾选和在途草稿全部清掉。返回 true 表示
+ * 这次真的换了片。
  */
 export function syncReshapeMedia(): boolean {
   const id = app.media?.id ?? '';
@@ -260,20 +321,6 @@ export function syncReshapeMedia(): boolean {
   reshapeMediaId = id;
   resetReshape();
   return true;
-}
-
-/** 当前段：长片用分段表，短片把整片当成唯一一段，后面所有逻辑只有一条路径。 */
-export function currentSegment(): AiSegment | null {
-  if (!app.cues.length) return null;
-  if (reshape.longMode && reshape.segments.length) {
-    const index = clampIndex(reshape.segmentIndex, reshape.segments.length);
-    return reshape.segments[index] ?? null;
-  }
-  const range = reshapeRange();
-  if (range.count <= 0 || range.to > app.cues.length) return null;
-  const first = app.cues[range.from - 1];
-  const last = app.cues[range.to - 1];
-  return { from: range.from, to: range.to, start: first.start, end: last.end, count: range.count };
 }
 
 export function activeKey(): string {
@@ -289,62 +336,10 @@ export function activeDraft(): ReshapeDraftState | null {
 function clearPlan() {
   reshape.plan = null;
   reshape.longMode = false;
-  reshape.segmentsOn = false;
   reshape.segments = [];
-  reshape.segmentIndex = 0;
+  reshape.chunkIndex = 1;
   reshape.stale = false;
   reshape.staleReason = '';
-}
-
-/**
- * K-3 桥接：把重排自己的冻结计划映射成 `SegmentPlannerBar` 吃的 `SegmentPlan`。
- *
- * 关键：这里**只读** `reshape.segments` / `reshape.plan`，不调用 `buildPlan()` ——
- * 重排的段是「A 的 1 基条号区间」，过一次覆盖后 `currentRangeFor()` 会按已覆盖段
- * 的 delta 平移；`draft.digest` / `applyReshapeDraft()` 的 `replace_range` 语义完全
- * 不动。SegmentPlannerBar 只拿它画胶囊和切段，条号投影仍由重排自己算。
- */
-export function reshapePlanBridge(): SegmentPlan {
-  if (!reshape.plan || !reshape.segments.length) return EMPTY_PLAN;
-  return {
-    key: reshape.plan.key,
-    chunkSize: SEGMENT_OPTIONS.targetCues ?? 150,
-    duration: app.media?.duration ?? 0,
-    segments: reshape.segments.map((seg, i) => ({
-      index: i + 1,
-      start: seg.start,
-      end: seg.end,
-      fromIndex: seg.from - 1,
-      toIndex: seg.to - 1,
-      count: seg.count,
-    })),
-  };
-}
-
-/** 分批处理开关：打开即按当前范围定计划，关闭则清掉计划（不动 draft/digest）。 */
-export function setReshapeSegmentsOn(on: boolean) {
-  if (on === reshape.segmentsOn) return;
-  if (!on) {
-    clearPlan();
-    return;
-  }
-  ensureReshapePlan();
-  if (!reshape.plan && app.cues.length) replanReshapeSegments();
-  reshape.segmentIndex = 0;
-}
-
-/** 胶囊选段：沿用重排自己的 setSegment（清粘贴框），并把 1 基胶囊号转成 0 基。 */
-export function selectReshapeSegment(index: number) {
-  if (!reshape.segmentsOn) return;
-  setSegment(index - 1);
-}
-
-export function stepReshapeSegment(direction: 1 | -1) {
-  if (!reshape.segmentsOn) return;
-  const total = reshape.segments.length;
-  if (total <= 1) return;
-  const next = Math.min(total, Math.max(1, reshape.segmentIndex + 1 + direction));
-  if (next !== reshape.segmentIndex + 1) selectReshapeSegment(next);
 }
 
 /**
@@ -353,13 +348,28 @@ export function stepReshapeSegment(direction: 1 | -1) {
  * （人工、二次确认后）。
  */
 function buildPlan(reason: string) {
-  // 手动选定局部范围 / 批次时，它就是这一轮的工作单元：不再叠加自动智能分段
-  // （否则段轨会把用户刚选的 1–151 又锁回 150 条一段，和页面 1 同一条红线）。
-  const scope = reshapeRange();
-  const local = scope.count > 0 && (scope.from > 1 || scope.to < app.cues.length);
-  const canSegment = dual.exists && !local;
-  const longMode = canSegment && needsSegments(app.cues, dual.cues, SEGMENT_OPTIONS);
-  const segments = longMode ? planSegments(app.cues, dual.cues, SEGMENT_OPTIONS) : [];
+  const scope = reshapeScopeSpan();
+  const listA = cuesA();
+  const listB = cuesB();
+  // Q3：只有用户没亲手碰过开关时，才让默认值说话。
+  const on = reshape.chunkTouched ? reshape.chunkOn : recommendChunking(scope);
+  const chunkPlan = buildChunkPlan(
+    listA,
+    listB,
+    { from: scope.from, to: scope.to },
+    reshape.chunkSize,
+    on && scope.count > 0,
+  );
+  const longMode = chunkPlan.enabled && chunkPlan.chunks.length > 1;
+  const segments: AiSegment[] = chunkPlan.enabled
+    ? chunkPlan.chunks.map((chunk) => ({
+        from: chunk.from,
+        to: chunk.to,
+        start: chunk.start,
+        end: chunk.end,
+        count: chunk.count,
+      }))
+    : [];
   const plan: ReshapePlan = {
     id: (planCounter += 1),
     key: planKey(),
@@ -371,15 +381,16 @@ function buildPlan(reason: string) {
     reason,
   };
   reshape.plan = plan;
+  reshape.chunkOn = chunkPlan.enabled;
   reshape.longMode = longMode;
-  reshape.segmentsOn = longMode;
   reshape.segments = segments;
-  reshape.segmentIndex = clampIndex(reshape.segmentIndex, segments.length);
+  reshape.chunkIndex = longMode ? 1 : 1;
   reshape.stale = false;
   reshape.staleReason = '';
   // 旧坐标系的进度全部作废：草稿的 range 与 digest 都是旧表上的，留着只会 409。
   reshape.applied = {};
   reshape.drafts = {};
+  reshape.copied = {};
   infoCache = null;
   scopeKeyAtPlan = planScopeKey();
   expectedRevision = app.cuesRevision;
@@ -390,8 +401,7 @@ function buildPlan(reason: string) {
  *
  * `revision` / `total` 记的是**进度账最后一次对齐时**的表（`expectedRevision`），
  * 不是此刻的表：失效横幅就是在「此刻的表已经变了」时弹出来的，如果按此刻存档，
- * 恢复校验会误判成「表没变过」，把旧坐标的 delta 搬到新表上——差一两条的平移错误
- * 比报错难查得多。
+ * 恢复校验会误判成「表没变过」，把旧坐标的 delta 搬到新表上。
  */
 function snapshotPlan(reason: string) {
   const plan = reshape.plan;
@@ -413,7 +423,7 @@ function snapshotRestorable(snap: PlanSnapshot): boolean {
   return snap.revision === app.cuesRevision && snap.total === app.cues.length;
 }
 
-/** 横幅上「恢复上一版分段」该恢复的那一份；没有可安全恢复的返回 null。 */
+/** 横幅上「恢复上一版分批」该恢复的那一份；没有可安全恢复的返回 null。 */
 export function latestRestorablePlan(): PlanSnapshot | null {
   return reshape.plans.find(snapshotRestorable) ?? null;
 }
@@ -421,7 +431,7 @@ export function latestRestorablePlan(): PlanSnapshot | null {
 /** 计划失效：只挂标记并留一份快照，绝不静默重切。 */
 function markStale(reason: string) {
   if (reshape.stale) return;
-  snapshotPlan('计划失效前的分段');
+  snapshotPlan('计划失效前的分批');
   reshape.stale = true;
   reshape.staleReason = reason;
 }
@@ -439,11 +449,6 @@ function describeKeyChange(plan: ReshapePlan, key: string): string {
 
 /**
  * ⌘Z 撤掉的正是我们自己做的那次覆盖：把标记一起回退，状态同步回退。
- *
- * 判据有两条，缺一不可：
- * - `redo_label` 是断句重排的标签，且区间与某一段 `wasFrom/wasTo` 对得上；
- * - 按「原稿 + 其余各段 delta」推算的条数，正好等于撤回后的表条数。
- * 第二条是防呆：用户可能在被撤回的那一步之后又在别处改过，条数对不上就绝不猜。
  */
 function rewindUndoneApply(): boolean {
   const plan = reshape.plan;
@@ -457,34 +462,32 @@ function rewindUndoneApply(): boolean {
   delete next[key];
   reshape.applied = next;
   expectedRevision = app.cuesRevision;
-  toast(`已同步撤回第 ${mark.wasFrom}–${mark.wasTo} 条那次覆盖：段轨标记一并退回，可以直接重做这一段`);
+  toast(`已同步撤回第 ${mark.wasFrom}–${mark.wasTo} 条那次覆盖：批轨标记一并退回，可以直接重做这一批`);
   return true;
 }
 
 /**
  * 原稿在别处被改过 / 被 ⌘Z 过：要么同步回退，要么挂失效横幅。
- *
- * 返回 true 表示检测到了漂移。**任何情况下都不会拿脏 delta 继续平移。**
  */
 function detectDrift(): boolean {
   if (app.cuesRevision === expectedRevision) return false;
   if (rewindUndoneApply()) return false;
   if (countApplied(reshape.applied, reshape.plan) === 0) {
     // 还没开始覆盖：无所谓，直接按当前稿重切。
-    buildPlan('原稿在别处改过，按当前稿重新分段');
+    buildPlan('原稿在别处改过，按当前稿重新分批');
     return true;
   }
   markStale(
-    '原稿在别处被改过（⌘Z、核对台编辑，或重新导入／转写了字幕）：原先的分段区间已经对不上现在这张表',
+    '原稿在别处被改过（⌘Z、核对台编辑，或重新导入／转写了字幕）：原先的批次区间已经对不上现在这张表',
   );
   return true;
 }
 
 /**
- * 定下 / 核对分段计划。可以在 effect 里反复调用，幂等。
+ * 定下 / 核对分批计划。可以在 effect 里反复调用，幂等。
  *
  * 只写不读：调用方是 $effect 时，读回刚写的 ``segments`` 会让 Svelte 一直重跑到
- * ``effect_update_depth_exceeded``（润色页踩过一次）。
+ * ``effect_update_depth_exceeded``。
  */
 export function ensureReshapePlan() {
   if (reshape.mode !== 'rewrite' || !app.cues.length) {
@@ -495,14 +498,13 @@ export function ensureReshapePlan() {
   const plan = reshape.plan;
   if (plan && plan.key === key) {
     if (planScopeKey() !== scopeKeyAtPlan) {
-      // 处理范围 / 手动批次变了：坐标系的含义变了。没覆盖过就按新范围重定；
+      // 处理范围变了：坐标系的含义变了。没覆盖过就按新范围重定；
       // 已覆盖过则挂失效横幅（绝不拿旧区间继续覆盖）。
-      // 范围一变，旧计划的快照也失去意义（恢复了也套不到新范围上）。
       reshape.plans = [];
       if (countApplied(reshape.applied, plan) > 0) {
         reshape.stale = true;
         reshape.staleReason =
-          '处理范围或本次批次变了：原先的分段区间对应的是旧范围，不能再沿用';
+          '处理范围变了：原先的批次区间对应的是旧范围，不能再沿用';
         return;
       }
       const hadDrafts = Object.keys(reshape.drafts).length > 0;
@@ -519,7 +521,7 @@ export function ensureReshapePlan() {
     markStale(describeKeyChange(plan, key));
     return;
   }
-  buildPlan(plan ? '原稿或第二版变了，重新分段' : '进页');
+  buildPlan(plan ? '原稿或第二版变了，重新分批' : '进页');
 }
 
 /** 现在能不能把旧计划的覆盖标记按区间挪进新计划（原稿没被外部改过才行）。 */
@@ -527,13 +529,13 @@ export function canKeepProgress(): boolean {
   return app.cuesRevision === expectedRevision;
 }
 
-/** 人工重新分段（必须由界面的二次确认触发；失败时把快照压栈，可恢复）。 */
+/** 人工重新分批（必须由界面的二次确认触发；失败时把快照压栈，可恢复）。 */
 export function replanReshapeSegments({ keepProgress = false } = {}): boolean {
   if (!app.cues.length || reshape.mode !== 'rewrite') return false;
   const hadProgress = countApplied(reshape.applied, reshape.plan) > 0;
-  if (hadProgress) snapshotPlan('重新分段前');
+  if (hadProgress) snapshotPlan('重新分批前');
   const previous = reshape.applied;
-  buildPlan('手动重新分段');
+  buildPlan('手动重新分批');
   if (keepProgress && hadProgress) {
     reshape.applied = remapApplied(reshape.segments, previous);
   }
@@ -546,7 +548,7 @@ export function restoreReshapePlan(at: number): boolean {
   if (!snap) return false;
   if (!snapshotRestorable(snap)) {
     toast(
-      '原稿在存这份分段之后又变过（条数或编辑历史对不上），它的区间已经不能套在现在这张表上，不能直接恢复',
+      '原稿在存这份分批之后又变过（条数或编辑历史对不上），它的区间已经不能套在现在这张表上，不能直接恢复',
       'warn',
     );
     return false;
@@ -555,8 +557,8 @@ export function restoreReshapePlan(at: number): boolean {
   reshape.plan = plan;
   reshape.segments = plan.segments;
   reshape.longMode = plan.longMode;
-  reshape.segmentsOn = plan.longMode;
-  reshape.segmentIndex = clampIndex(reshape.segmentIndex, plan.segments.length);
+  reshape.chunkOn = plan.longMode;
+  reshape.chunkIndex = clampIndex(reshape.chunkIndex - 1, plan.segments.length) + 1;
   reshape.applied = { ...snap.applied };
   reshape.drafts = { ...snap.drafts };
   reshape.plans = reshape.plans.filter((item) => item.at !== at);
@@ -565,16 +567,15 @@ export function restoreReshapePlan(at: number): boolean {
   infoCache = null;
   scopeKeyAtPlan = planScopeKey();
   expectedRevision = app.cuesRevision;
-  toast('已恢复上一版分段：之前复制出去的提示词可以粘回原来的段');
+  toast('已恢复上一版分批：之前复制出去的提示词可以粘回原来的批');
   return true;
 }
 
 /**
- * 段在**当前表**里的索引区间。
+ * 批在**当前表**里的索引区间。
  *
- * 前面每覆盖一段，本条数可能变化；分段计划冻结在原稿的编号上，所以后面各段
- * 要按已覆盖段的条数差平移——这样既不会因为你改过一段就把第二段切错，
- * 也不会让段轨的「1–141」自己跳数字。
+ * 前面每覆盖一批，条数可能变化；分批计划冻结在原稿的编号上，所以后面各批
+ * 要按已覆盖批的条数差平移。
  */
 export function currentRangeFor(segment: AiSegment): { from: number; to: number } {
   return rangeFor(reshape.applied, reshape.plan, segment);
@@ -587,19 +588,17 @@ export function setMode(mode: ReshapeMode) {
   reshape.pasteOpen = false;
   reshape.errors = [];
   reshape.longMode = false;
-  reshape.segmentsOn = false;
   reshape.segments = [];
-  reshape.segmentIndex = 0;
+  reshape.chunkIndex = 1;
   reshape.stale = false;
   reshape.staleReason = '';
   reshape.plan = null;
-  // 计划会在下一个 effect 里按当前稿重定；进度仍保留（同一种做法内切模式本来也没进度可言）。
 }
 
 /**
  * 单源 / 双源：**只换提示词里带不带 B**。
  *
- * 这里不碰 `plan` / `segments` / `applied` / `drafts` / `segmentIndex`——工作单元与
+ * 这里不碰 `plan` / `segments` / `applied` / `drafts` / `chunkIndex`——工作单元与
  * 进度必须原地不动。曾经因为冻结键里含 `source`，这一行切换就把整页重切了。
  */
 export function setSource(source: ReshapeSource) {
@@ -610,12 +609,142 @@ export function setSource(source: ReshapeSource) {
   infoCache = null;
 }
 
-export function setSegment(index: number) {
-  if (index === reshape.segmentIndex) return;
-  reshape.segmentIndex = index;
-  // 粘贴框只有一份：换段时必须清掉，否则会把上一段的回复贴到这一段。
+/**
+ * 分批开关（Q3 的默认值只是初值，用户一点就归用户）。
+ *
+ * 打开时若还没有计划就按当前范围定一份；关闭时回到「整段一次」，
+ * 但**不清已覆盖的批次标记**（关掉再打开还能接着做）。
+ */
+export function setReshapeChunkOn(on: boolean) {
+  reshape.chunkTouched = true;
+  reshape.chunkOn = on;
+  if (!on) {
+    reshape.longMode = false;
+    reshape.segments = [];
+    reshape.chunkIndex = 1;
+    reshape.text = '';
+    reshape.pasteOpen = false;
+    return;
+  }
+  if (!reshape.plan) {
+    buildPlan('打开分批');
+    return;
+  }
+  const listA = cuesA();
+  const listB = cuesB();
+  const scope = reshapeScopeSpan();
+  const chunkPlan = buildChunkPlan(
+    listA,
+    listB,
+    { from: scope.from, to: scope.to },
+    reshape.chunkSize,
+    true,
+  );
+  reshape.segments = chunkPlan.chunks.map((chunk) => ({
+    from: chunk.from,
+    to: chunk.to,
+    start: chunk.start,
+    end: chunk.end,
+    count: chunk.count,
+  }));
+  reshape.longMode = chunkPlan.chunks.length > 1;
+  reshape.chunkIndex = 1;
   reshape.text = '';
   reshape.pasteOpen = false;
+}
+
+/**
+ * 改每批条数。
+ *
+ * **绝不截断范围**，也**绝不清空已有成果**：已经覆盖过的前缀原样保留，
+ * 只把剩余尾部按新条数重切（`replanRemaining`）。这就是 2026-12-11 死锁的正解。
+ */
+export function setReshapeChunkSize(size: number) {
+  const next = clampChunkSize(size);
+  const before = reshape.chunkSize;
+  reshape.chunkSize = next;
+  reshape.chunkTouched = true;
+  if (!app.cues.length) return;
+  if (!reshape.plan) {
+    buildPlan('改每批条数');
+    return;
+  }
+  const listA = cuesA();
+  const listB = cuesB();
+  const scope = reshapeScopeSpan();
+  const current = reshapeChunkPlan();
+  const appliedCountNow = countApplied(reshape.applied, reshape.plan);
+  const nextPlan = appliedCountNow > 0
+    ? replanRemaining(current, (id) => Boolean(reshape.applied[id]), listA, listB, next)
+    : buildChunkPlan(listA, listB, { from: scope.from, to: scope.to }, next, reshape.chunkOn);
+  const segments: AiSegment[] = nextPlan.enabled
+    ? nextPlan.chunks.map((chunk) => ({
+        from: chunk.from,
+        to: chunk.to,
+        start: chunk.start,
+        end: chunk.end,
+        count: chunk.count,
+      }))
+    : [];
+  reshape.segments = segments;
+  reshape.longMode = nextPlan.enabled && segments.length > 1;
+  reshape.chunkOn = nextPlan.enabled;
+  reshape.plan = reshape.plan
+    ? { ...reshape.plan, segments, longMode: reshape.longMode, id: (planCounter += 1) }
+    : null;
+  reshape.chunkIndex = Math.min(Math.max(1, reshape.chunkIndex), Math.max(1, segments.length));
+  reshape.text = '';
+  reshape.pasteOpen = false;
+  infoCache = null;
+  if (appliedCountNow > 0) {
+    toast(
+      `每批改为 ${next} 条：已覆盖的 ${appliedCountNow} 批原样保留，只把剩余部分重切成 ${Math.max(0, segments.length - appliedCountNow)} 批`,
+    );
+  } else if (before !== next) {
+    toast(
+      segments.length > 1
+        ? `每批 ${next} 条：切为 ${segments.length} 批，覆盖全部 ${scope.count} 条`
+        : `每批 ${next} 条：当前范围共 ${scope.count} 条，一批就能做完`,
+    );
+  }
+}
+
+export function setSegment(index: number) {
+  const target = clampIndex(index, Math.max(1, reshape.segments.length)) + 1;
+  if (target === reshape.chunkIndex) return;
+  reshape.chunkIndex = target;
+  // 粘贴框只有一份：换批时必须清掉，否则会把上一批的回复贴到这一批。
+  reshape.text = '';
+  reshape.pasteOpen = false;
+}
+
+/** 胶囊选批（1 基批号）。 */
+export function selectReshapeChunk(index: number) {
+  if (!reshape.longMode) return;
+  setSegment(index - 1);
+}
+
+export function stepReshapeChunk(direction: 1 | -1) {
+  if (!reshape.longMode) return;
+  const total = reshape.segments.length;
+  if (total <= 1) return;
+  const next = Math.min(total, Math.max(1, reshape.chunkIndex + direction));
+  if (next !== reshape.chunkIndex) selectReshapeChunk(next);
+}
+
+/**
+ * 把当前批对准某个**原稿条号区间**（外部 Agent 提案载入时用）。
+ *
+ * 提案带的是它自己算出来的 `range`；分批时用户可能停在别的批上，直接解析会把
+ * 整份新稿套错批。找到完整包含该区间的那一批并切过去；找不到就保持原批并返回
+ * false，由调用方提示「这份提案跨了批，先关分批」。
+ */
+export function focusReshapeRange(from: number, to: number): boolean {
+  if (!reshape.segments.length) return false;
+  const index = reshape.segments.findIndex((seg) => seg.from <= from && seg.to >= to);
+  if (index < 0) return false;
+  setSegment(index);
+  return true;
 }
 
 export function promptCategory(): 'reshape_single' | 'reshape_dual' {
@@ -627,15 +756,13 @@ function activeTemplateId(): string {
 }
 
 /**
- * 取当前段 / 当前源 / 当前模板的提示词元信息。
+ * 取当前批 / 当前源 / 当前模板的提示词元信息。
  *
- * 复制与「约 4.2k 字」都读同一份结果：复制的就是界面上写的那一份。
  * 计划失效时直接返回空——这时候给出的区间是旧表的，复制出去只会得到一份贴不对的稿。
  */
 export async function ensurePromptInfo(force = false): Promise<ReshapePromptPayload | null> {
   if (reshape.mode !== 'rewrite' || !app.connected || !app.cues.length) return null;
   if (reshape.stale) {
-    // 失效由页面上的横幅解释，这里不再往红条里堆一条重复的错误。
     reshape.prompt = null;
     return null;
   }
@@ -680,6 +807,13 @@ async function writeClipboard(text: string) {
   }
 }
 
+/**
+ * 复制提示词。
+ *
+ * Q1 定稿：**不自动弹粘贴弹窗**。用户接下来是切到浏览器发给外部模型，
+ * 切回来时不该被全屏遮罩挡脸；只发 Toast（带批次号），并把「粘贴结果」
+ * 升级为主按钮。
+ */
 export async function copyReshapePrompt(): Promise<boolean> {
   const payload = await ensurePromptInfo(true);
   if (!payload) {
@@ -692,10 +826,16 @@ export async function copyReshapePrompt(): Promise<boolean> {
     toast(`复制失败：${(err as Error).message}`, 'error');
     return false;
   }
-  reshape.pasteOpen = true;
-  reshape.text = '';
+  const segment = currentSegment();
+  const key = segment ? segmentKey(segment) : '';
+  if (key) reshape.copied = { ...reshape.copied, [key]: true };
+  const where = reshape.longMode && segment
+    ? `第 ${reshape.chunkIndex}/${reshape.segments.length} 批（原第 ${segment.from}–${segment.to} 条）`
+    : '';
   toast(
-    `已复制「${payload.template_name}」：${payload.count} 条字幕，${(payload.chars / 1000).toFixed(1)}k 字符`,
+    where
+      ? `已复制第 ${reshape.chunkIndex}/${reshape.segments.length} 批提示词（${payload.count} 条，${(payload.chars / 1000).toFixed(1)}k 字符）：去外部模型处理后点「粘贴结果」`
+      : `已复制「${payload.template_name}」：${payload.count} 条字幕，${(payload.chars / 1000).toFixed(1)}k 字符`,
   );
   return true;
 }
@@ -711,7 +851,7 @@ export function closePaste() {
 export async function parseReshapeText(text?: string): Promise<boolean> {
   if (reshape.parsing) return false;
   if (reshape.stale) {
-    toast('分段计划已失效：先点「重新定计划」，再粘这一段的稿', 'warn');
+    toast('分批计划已失效：先点「重新定计划」，再粘这一批的稿', 'warn');
     return false;
   }
   const raw = (text ?? reshape.text).trim();
@@ -772,7 +912,6 @@ export function removeDraftCue(index: number) {
   const draft = key ? reshape.drafts[key] : null;
   if (!draft) return;
   const cues = draft.cues.filter((_, position) => position !== index - 1);
-  // 删行之后后面所有行号前移：旧的行内标记已经对不上，只保留不带行号的摘要。
   const notes = draft.notes.filter(
     (note) => note.level === 'plain' && !note.text.startsWith('只覆盖'),
   );
@@ -785,20 +924,24 @@ export function discardDraft() {
   const next = { ...reshape.drafts };
   delete next[key];
   reshape.drafts = next;
-  toast('已丢弃这段新稿');
+  toast('已丢弃这一批的新稿');
 }
 
-/** 覆盖当前段；成功后自动推进到下一段还没覆盖的段。 */
+/**
+ * 覆盖当前批；成功后自动推进到下一批还没覆盖的批（Q4 逐批闭环）。
+ */
 export async function applyReshapeDraft(): Promise<boolean> {
   if (reshape.applying) return false;
   if (reshape.stale) {
-    toast('分段计划已失效：先点「重新定计划」，否则会按错位的区间覆盖', 'warn');
+    toast('分批计划已失效：先点「重新定计划」，否则会按错位的区间覆盖', 'warn');
     return false;
   }
   const segment = currentSegment();
   const key = activeKey();
   const draft = key ? reshape.drafts[key] : null;
   if (!segment || !draft || !draft.cues.length) return false;
+  const totalChunks = Math.max(1, reshape.segments.length);
+  const chunkNo = reshape.chunkIndex;
   reshape.applying = true;
   try {
     const res = await api.applyReshape({
@@ -815,7 +958,7 @@ export async function applyReshapeDraft(): Promise<boolean> {
     reshape.applied = { ...reshape.applied, [key]: mark };
     const nextDrafts = { ...reshape.drafts };
     delete nextDrafts[key];
-    // 其它段的草稿是针对「覆盖前」的表格解析的，指纹已经变了：留着只会 409。
+    // 其它批的草稿是针对「覆盖前」的表格解析的，指纹已经变了：留着只会 409。
     const droppedOthers = Object.keys(nextDrafts).length;
     reshape.drafts = nextDrafts;
     expectedRevision = app.cuesRevision;
@@ -827,8 +970,14 @@ export async function applyReshapeDraft(): Promise<boolean> {
     const aligned = shifted.length
       ? `；${shifted.join(' / ')} 译文轨已保持对齐（范围外头部 / 尾部随条数平移）`
       : '';
+    const doneNow = countApplied(reshape.applied, reshape.plan);
+    const advanced = reshape.longMode
+      ? nextTodoChunk(reshapeChunkPlan(), (id) => Boolean(reshape.applied[id]))
+      : 0;
     toast(
-      `已覆盖第 ${replace.from}–${replace.to} 条：${replace.replaced} 条 → ${replace.inserted} 条（⌘Z 可整批撤回）${aligned}`,
+      reshape.longMode
+        ? `已应用第 ${chunkNo}/${totalChunks} 批：${replace.replaced} 条 → ${replace.inserted} 条（⌘Z 可整批撤回）${advanced ? `，已切到第 ${advanced}/${totalChunks} 批` : '，全部批次已完成'}`
+        : `已覆盖第 ${replace.from}–${replace.to} 条：${replace.replaced} 条 → ${replace.inserted} 条（⌘Z 可整批撤回）${aligned}`,
     );
     if (replace.dropped_translations.length) {
       toast(
@@ -837,15 +986,10 @@ export async function applyReshapeDraft(): Promise<boolean> {
       );
     }
     if (droppedOthers) {
-      toast('表格条数变了：其它段未覆盖的新稿已作废，需要重新粘贴', 'warn');
+      toast('表格条数变了：其它批未覆盖的新稿已作废，需要重新粘贴', 'warn');
     }
-    if (reshape.longMode) {
-      const next = reshape.segments.findIndex(
-        (item, position) =>
-          position > reshape.segmentIndex && !reshape.applied[segmentKey(item)],
-      );
-      if (next >= 0) setSegment(next);
-    }
+    if (reshape.longMode && advanced) setSegment(advanced - 1);
+    void doneNow;
     reshape.pasteOpen = false;
     return true;
   } catch (err) {
@@ -856,14 +1000,21 @@ export async function applyReshapeDraft(): Promise<boolean> {
   }
 }
 
-/** 段轨状态：'done' 已覆盖 / 'ready' 有待覆盖的新稿 / 'todo' 还没开始。 */
-export function segmentState(segment: AiSegment): 'done' | 'ready' | 'todo' {
+/** 批轨状态：'done' 已覆盖 / 'ready' 有待覆盖的新稿 / 'copied' 已复制 / 'todo' 还没开始。 */
+export function segmentState(segment: AiSegment): 'done' | 'ready' | 'copied' | 'todo' {
   const key = segmentKey(segment);
   if (reshape.applied[key]) return 'done';
   if (reshape.drafts[key]) return 'ready';
+  if (reshape.copied[key]) return 'copied';
   return 'todo';
 }
 
 export function appliedCount(): number {
   return countApplied(reshape.applied, reshape.plan);
+}
+
+/** 全部批次是否都应用完了（完成态徽标用）。 */
+export function allChunksApplied(): boolean {
+  if (!reshape.longMode || !reshape.segments.length) return false;
+  return reshape.segments.every((segment) => Boolean(reshape.applied[segmentKey(segment)]));
 }

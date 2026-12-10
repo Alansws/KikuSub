@@ -6,11 +6,14 @@
    * 左侧 `312px` 两个清爽 `InsetGroup` 分组卡（步骤操作 + 本段速览），
    * 右侧全宽圆角 `--surface` 对照舞台；粘贴统一走 `SrtPasteSheet`。
    */
+  import type { Snippet } from 'svelte';
   import Icon from '../components/Icon.svelte';
   import AiApplyBar from '../components/ai/AiApplyBar.svelte';
-  import BatchParamsPopover from '../components/ai/BatchParamsPopover.svelte';
+  import ChunkRail from '../components/ai/ChunkRail.svelte';
   import GlossaryDrawer from '../components/ai/GlossaryDrawer.svelte';
-  import SegmentPlannerBar from '../components/ai/SegmentPlannerBar.svelte';
+  import ProposalMenu from '../components/ai/ProposalMenu.svelte';
+  import ScopeChunkPopover from '../components/ai/ScopeChunkPopover.svelte';
+  import SourceTemplatePopover from '../components/ai/SourceTemplatePopover.svelte';
   import StatusStrip, { type StatusItem } from '../components/ai/StatusStrip.svelte';
   import SrtPasteSheet from '../components/ai/SrtPasteSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
@@ -39,25 +42,24 @@
     promptCategory,
     removeDraftCue,
     replanReshapeSegments,
-    resetReshapeBatch,
     reshape,
-    reshapeBatchSpan,
-    reshapePlanBridge,
-    selectReshapeSegment,
-    setReshapeSegmentsOn,
-    stepReshapeSegment,
+    reshapeChunkList,
+    reshapeChunkPlan,
+    reshapeChunkSpan,
     reshapeScopeSpan,
     restoreReshapePlan,
     segmentKey,
     segmentState,
     setMode,
-    setReshapeBatch,
-    setReshapeBatchSize,
+    setReshapeChunkOn,
+    setReshapeChunkSize,
     setSegment,
     setSource,
-    stepReshapeBatch,
+    selectReshapeChunk,
+    stepReshapeChunk,
     syncReshapeMedia,
     updateDraftCue,
+    allChunksApplied,
   } from '../lib/reshape.svelte';
   import {
     applyStructureOps,
@@ -89,11 +91,13 @@
   import { loadAiProposal } from '../lib/aiWorkspace.svelte';
   import { externalProposals, loadExternalReshape } from '../lib/externalProposals.svelte';
 
+  let { modeTabs = undefined }: { modeTabs?: Snippet } = $props();
+
   let editing = $state(0);
   let editingText = $state('');
   let opsPasting = $state(false);
-  let paramsOpen = $state(false);
-  let moreMenuOpen = $state(false);
+  let sourceOpen = $state(false);
+  let scopeOpen = $state(false);
 
   const mediaSrc = $derived(
     app.media ? mediaUrl(app.media.id, Boolean(app.media.proxy_ready), app.media.proxy_version) : '',
@@ -106,10 +110,16 @@
   const isOps = $derived(reshape.mode === 'ops');
 
   const scopeSpan = $derived(reshapeScopeSpan());
-  const batch = $derived(reshapeBatchSpan());
+  const batch = $derived(reshapeChunkSpan());
   const localRange = $derived(
     batch.count > 0 && (batch.from > 1 || batch.to < app.cues.length),
   );
+  const chunkList = $derived(reshapeChunkList());
+  /** Q1：刚复制完这一批 → 「粘贴结果」升级为蓝色主按钮并写明批号。 */
+  const pendingPaste = $derived(
+    Boolean(reshape.longMode && reshape.copied[String(segment?.from ?? '')]),
+  );
+  const chunkTotal = $derived(chunkList.length);
 
   const range = $derived.by(() => {
     if (!segment) return { from: 1, to: 0 };
@@ -133,18 +143,7 @@
     if (localRange) return `第 ${range.from}–${range.to} 条 · 全片 ${app.cues.length} 条`;
     return `全片 ${segment.count} 条`;
   });
-  const segmentNo = $derived(String((reshape.longMode ? reshape.segmentIndex : 0) + 1).padStart(2, '0'));
-
-  const railSegments: AiSegment[] = $derived.by(() => {
-    if (isOps || !app.cues.length || !segment) return [];
-    if (reshape.longMode && reshape.segments.length) {
-      return reshape.segments.map((item) => {
-        const delta = reshape.applied[segmentKey(item)]?.delta ?? 0;
-        return delta ? { ...item, count: item.count + delta } : item;
-      });
-    }
-    return [segment];
-  });
+  const segmentNo = $derived(String(reshape.longMode ? reshape.chunkIndex : 1).padStart(2, '0'));
 
   const step = $derived.by(() => {
     if (isOps) {
@@ -242,12 +241,13 @@
       .filter((idx) => idx > 0),
   );
 
-  const paramsSummary = $derived.by(() => {
-    const src = reshape.source === 'dual' ? '双源 A+B' : '单源';
-    if (isOps) return `${src} · 全片 ${app.cues.length} 条`;
-    if (reshape.batchManual) return `${src} · ${batch.from}–${batch.to}`;
-    if (exporter.clip.end > 0 && exporter.clip.label) return `${src} · ${exporter.clip.label}`;
-    return `${src} · ${rangeLabel}`;
+  const sourceSummary = $derived(reshape.source === 'dual' ? '双源 A+B' : '单源');
+
+  const scopeSummary = $derived.by(() => {
+    if (isOps) return `全片 ${app.cues.length} 条`;
+    if (reshape.longMode) return `分 ${chunkTotal} 批 · ${batch.count} 条`;
+    if (exporter.clip.end > 0 && exporter.clip.label) return `${exporter.clip.label} · ${batch.count} 条`;
+    return rangeLabel;
   });
 
   let pasteOpen = $derived(isOps ? opsPasting : reshape.pasteOpen);
@@ -280,9 +280,6 @@
     void exporter.clip.start;
     void exporter.clip.end;
     void exporter.clip.label;
-    void reshape.batchManual;
-    void reshape.batchFrom;
-    void reshape.batchTo;
     if (!app.connected) return;
     untrack(() => ensureReshapePlan());
   });
@@ -293,14 +290,11 @@
     void dual.exists;
     void reshape.mode;
     void reshape.source;
-    void reshape.segmentIndex;
+    void reshape.chunkIndex;
     void reshape.stale;
     void exporter.clip.start;
     void exporter.clip.end;
     void exporter.clip.label;
-    void reshape.batchManual;
-    void reshape.batchFrom;
-    void reshape.batchTo;
     void prompts.selectedReshapeSingle;
     void prompts.selectedReshapeDual;
     if (app.connected) void ensurePromptInfo();
@@ -545,7 +539,7 @@
       ?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
 
-  function railStatus(item: AiSegment): 'done' | 'ready' | 'todo' {
+  function railStatus(item: AiSegment): 'done' | 'ready' | 'copied' | 'todo' {
     return reshape.longMode ? segmentState(item) : 'todo';
   }
 
@@ -561,9 +555,9 @@
         level: 0,
         tone: 'err',
         text: appliedCount()
-          ? `分段计划已失效：${reshape.staleReason}。已覆盖 ${appliedCount()} 段的成果还在字幕里，但段轨不能再沿用。`
-          : `分段计划已失效：${reshape.staleReason}`,
-        detail: '先点「重新定计划」，再继续粘下一段；之前的粘贴稿需要重新取一次。',
+          ? `分批计划已失效：${reshape.staleReason}。已覆盖 ${appliedCount()} 批的成果还在字幕里，但批轨不能再沿用。`
+          : `分批计划已失效：${reshape.staleReason}`,
+        detail: '先点「重新定计划」，再继续粘下一批；之前的粘贴稿需要重新取一次。',
         actions: staleActions,
       });
     }
@@ -601,7 +595,7 @@
   <button type="button" class="aiw-link" onclick={() => void confirmReplan()}>重新定计划</button>
   {#if restorablePlan}
     <button type="button" class="aiw-link" onclick={() => restorePlan(restorablePlan.at)}>
-      恢复上一版分段
+      恢复上一版分批
     </button>
   {/if}
 {/snippet}
@@ -615,72 +609,62 @@
 <WorkbenchDiffLayout framed={false} class="reshape">
   {#snippet left()}
     <div class="aiw-lane-wrap">
-      <span class="aiw-label">{isOps ? 'Agent 结构提案' : '整段重排'}</span>
+      {@render modeTabs?.()}
+      {#if isOps}
+        <span class="aiw-chip">局部结构修补（JSON）</span>
+        <button type="button" class="aiw-link" onclick={() => switchMode('rewrite')}>
+          返回常规重排
+        </button>
+      {/if}
       <InfoTooltip
-        text="重排润色会改条数与时间码，整段替换前先过体检；如果只是改字不改轴，请去「仅改文字（锁轴）」。"
+        text="重排会改条数与时间码，整批替换前先过体检；如果只是改字不改轴，切到「只改文字」。"
         placement="bottom"
       />
     </div>
   {/snippet}
 
   {#snippet center()}
-    <BatchParamsPopover
-      bind:open={paramsOpen}
-      summary={paramsSummary}
-      highlighted={localRange || reshape.source === 'dual'}
-      busy={reshape.applying}
-      manageTemplates={true}
-      source={{
-        source: reshape.source,
-        hasB: dual.exists,
-        aCount: app.cues.length,
-        bCount: dual.count,
-        bLabel: altEngineLabel(),
-        dualLabel: '双源 A+B',
-        onchange: switchSource,
-        onimport: () => void importB(),
-      }}
-      templates={isOps
-        ? null
-        : {
-            items: templates,
-            value: activeTemplate,
-            title: '断句重排提示词模板',
-            onchange: (id) => void selectPromptTemplate(id, promptCategory()),
-          }}
-      rangeVisible={!isOps}
-      batch={isOps
-        ? null
-        : {
-            from: batch.from,
-            to: batch.to,
-            spanFrom: scopeSpan.from,
-            spanTo: scopeSpan.to,
-            count: batch.count,
-            total: app.cues.length,
-            size: reshape.batchSize,
-            manual: reshape.batchManual,
-            disabled: reshape.applying,
-            onApply: setReshapeBatch,
-            onStep: stepReshapeBatch,
-            onSize: setReshapeBatchSize,
-            onReset: resetReshapeBatch,
-            plan: reshapePlanBridge(),
-            planOn: reshape.segmentsOn,
-            planIndex: reshape.segmentIndex + 1,
-            fmt: clock,
-            onPlanToggle: setReshapeSegmentsOn,
-            onPlanSelect: selectReshapeSegment,
-            onPlanStep: stepReshapeSegment,
-            onPlanRebuild: () => replanReshapeSegments({ keepProgress: canKeepProgress() }),
-          }}
-    >
-      {#snippet footerLink()}
-        <button type="button" class="aiw-link" onclick={() => setView('polish')}>
-          只是改字？去锁轴润色 →
-        </button>
-      {/snippet}
-    </BatchParamsPopover>
+    {#if !isOps}
+      <SourceTemplatePopover
+        bind:open={sourceOpen}
+        summary={sourceSummary}
+        highlighted={reshape.source === 'dual'}
+        busy={reshape.applying}
+        source={{
+          source: reshape.source,
+          hasB: dual.exists,
+          aCount: app.cues.length,
+          bCount: dual.count,
+          bLabel: altEngineLabel(),
+          dualLabel: '双源 A+B',
+          onchange: switchSource,
+          onimport: () => void importB(),
+        }}
+        templates={{
+          items: templates,
+          value: activeTemplate,
+          title: '断句重排提示词模板',
+          onchange: (id) => void selectPromptTemplate(id, promptCategory()),
+        }}
+        onManage={() => setView('prompts')}
+      />
+
+      <ScopeChunkPopover
+        bind:open={scopeOpen}
+        summary={scopeSummary}
+        highlighted={localRange || reshape.longMode}
+        busy={reshape.applying}
+        scopeCount={scopeSpan.count}
+        scopeTotal={app.cues.length}
+        chunkOn={reshape.chunkOn}
+        chunkSize={reshape.chunkSize}
+        preview={reshapeChunkPlan().chunks}
+        disabled={reshape.applying}
+        fmt={clock}
+        onToggle={setReshapeChunkOn}
+        onSize={setReshapeChunkSize}
+      />
+    {/if}
 
     <MacButton
       variant="secondary"
@@ -689,89 +673,49 @@
       onclick={() => (glossary.open = true)}
       title="维护本片人名与术语写法，复制提示词都会自动带入"
     >
-      <Icon name="quote" size={11} />
+      <Icon name="book" size={11} />
       <span>专名词表</span>
       {#if glossary.entries.length > 0}
         <span class="aiw-glossary-badge">{glossary.entries.length}</span>
       {/if}
     </MacButton>
 
-    {#if isOps}
-      {#if app.cues.length}
-        <span class="aiw-chip" title="结构建议按全片原稿索引应用，不叠加处理范围 / 批次">
-          全片 <b>{app.cues.length}</b> 条
-        </span>
-      {/if}
-      <button type="button" class="aiw-link" onclick={() => switchMode('rewrite')}>
-        返回重排模式
-      </button>
+    {#if isOps && app.cues.length}
+      <span class="aiw-chip" title="结构建议按全片原稿索引应用，不叠加处理范围 / 批次">
+        全片 <b>{app.cues.length}</b> 条
+      </span>
     {/if}
-
-    <PopoverControl bind:open={moreMenuOpen} align="left" width={236} ariaLabel="更多结构操作">
-      {#snippet trigger({ open: isOpen, toggle })}
-        <MacButton
-          variant="ghost"
-          size="sm"
-          icon
-          active={isOpen}
-          onclick={toggle}
-          title="导入 / 粘贴 Agent 结构提案"
-          ariaLabel="导入 / 粘贴 Agent 结构提案"
-          ariaExpanded={isOpen}
-          ariaHaspopup="menu"
-        >
-          <Icon name="more" size={13} />
-        </MacButton>
-      {/snippet}
-      {#snippet children({ close })}
-        <div class="ops-menu" role="menu">
-          <button
-            type="button"
-            class="ops-menu-item"
-            role="menuitem"
-            onclick={() => {
-              close();
-              switchMode('ops');
-              opsPasting = true;
-            }}
-          >
-            导入 / 粘贴 Agent 结构提案
-          </button>
-          <button
-            type="button"
-            class="ops-menu-item"
-            role="menuitem"
-            onclick={() => {
-              close();
-              switchMode('ops');
-              void copyPrompt();
-            }}
-          >
-            复制 Agent 结构检查提示词
-          </button>
-          {#if isOps}
-            <div class="ops-menu-sep" role="separator"></div>
-            <button
-              type="button"
-              class="ops-menu-item"
-              role="menuitem"
-              onclick={() => {
-                close();
-                switchMode('rewrite');
-              }}
-            >
-              返回普通重排模式
-            </button>
-          {/if}
-        </div>
-      {/snippet}
-    </PopoverControl>
   {/snippet}
 
   {#snippet right()}
-    {#if app.cues.length && (isOps || draft || previewDual)}
+    {#snippet opsMenu()}
+      <button
+        type="button"
+        class="ops-menu-item"
+        role="menuitem"
+        onclick={() => {
+          switchMode('ops');
+          opsPasting = true;
+        }}
+      >
+        高级：局部结构修补（JSON）
+      </button>
+      <button
+        type="button"
+        class="ops-menu-item"
+        role="menuitem"
+        onclick={() => {
+          switchMode('ops');
+          void copyPrompt();
+        }}
+      >
+        复制结构检查提示词
+      </button>
+    {/snippet}
+
+    <div class="aiw-actions">
       <MacButton
-        variant="secondary"
+        variant={pendingPaste ? 'secondary' : 'primary'}
         size="sm"
         title={copyTitle}
         onclick={() => void copyPrompt()}
@@ -782,27 +726,29 @@
         {(isOps ? structure.promptLoading : reshape.loadingPrompt) ? '准备中…' : '复制提示词'}
       </MacButton>
       <MacButton
-        variant="primary"
+        variant={pendingPaste ? 'primary' : 'secondary'}
         size="sm"
         onclick={() => setPasteOpen(true)}
         disabled={!app.cues.length}
       >
-        粘贴结果
+        {pendingPaste ? `粘贴第 ${reshape.chunkIndex} 批结果` : '粘贴结果'}
       </MacButton>
-    {/if}
+
+      <ProposalMenu showProposal={false} showImport={false} apiReady={true} extra={opsMenu} />
+    </div>
   {/snippet}
 
   {#snippet rail()}
-    {#if !isOps && reshape.segmentsOn && reshapePlanBridge().segments.length > 1}
-      <SegmentPlannerBar
-        compact
-        enabled={reshape.segmentsOn}
-        plan={reshapePlanBridge()}
-        index={reshape.segmentIndex + 1}
-        doneIndexes={donePlanIndexes}
+    {#if !isOps && reshape.longMode && chunkList.length > 1}
+      <ChunkRail
+        chunks={chunkList}
+        active={reshape.chunkIndex}
+        chunkSize={reshape.chunkSize}
         disabled={reshape.applying}
         fmt={clock}
-        onSelect={selectReshapeSegment}
+        onSelect={selectReshapeChunk}
+        onEditSize={() => (scopeOpen = true)}
+        onDisable={() => setReshapeChunkOn(false)}
       />
     {/if}
   {/snippet}

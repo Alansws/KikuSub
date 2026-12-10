@@ -1,12 +1,15 @@
 /**
- * 条号子范围（批次）纯函数：润色 / 翻译 / 断句重排共用的「本次处理批次」。
+ * 条号区间的**只读工具**：夹紧、计数、指纹。
  *
- * 为什么单独一个模块：批次是**实时列表索引区间**，用户在前面改一句文字、表格
- * 条数不变时批次必须原地不动；而处理范围只决定 `span`。把夹紧 / 步进 / 指纹
- * 写成纯函数，页面只负责把当前值接进请求，`node --test` 能直接钉死边界。
+ * 2026-12-11 之前这个模块还负责「本次批次」的全部状态推进（`resizeBatch` /
+ * `nextBatch` / `previousBatch` / `isWholeRange` / `batchLabel`），也就是那套
+ * 「裸条号分批」。它和 `aiSegments` 的双源长片分段、`segmentPlan` 的时间锚定
+ * 分段互相劫持，最终把用户永久锁死在 `1–220`。
+ *
+ * 那套推进逻辑已经整体退场，分批只走 `aiChunkPlan.ts`。这里只剩**不需要状态**
+ * 的三件事，谁都可以放心用：把任意输入夹进范围、数条数、拼指纹。
  *
  * 约定：`from` / `to` 都是 1 基、含两端；`span` 是当前处理范围命中的全片区间。
- * 批次永远被夹在 `span` 内，因此「范围变小」只会让批次跟着缩，不会抛错。
  */
 
 export interface CueRange {
@@ -18,10 +21,10 @@ export interface CueSpan extends CueRange {
   count: number;
 }
 
-/** 默认每批条数。润色与翻译的长片智能分段也是 150，保持一致。 */
+/** 默认每批条数（与 `aiChunkPlan.DEFAULT_CHUNK_SIZE` 同一个数字，迁移期不变）。 */
 export const DEFAULT_BATCH_SIZE = 150;
 
-/** 空批次（没有字幕 / 范围里没有条目）。 */
+/** 空区间（没有字幕 / 范围里没有条目）。 */
 export const EMPTY_RANGE: CueRange = { from: 0, to: 0 };
 
 export function rangeCount(range: CueRange): number {
@@ -30,7 +33,7 @@ export function rangeCount(range: CueRange): number {
 
 /**
  * 把任意输入夹进 span。`from > to` 时把 `to` 拉回 `from`（不抛错），
- * 这样用户输错一个数字不会让整页分批状态失效。
+ * 这样用户输错一个数字不会让整页状态失效。
  */
 export function clampRange(range: CueRange, span: CueSpan): CueRange {
   if (span.count <= 0) return { ...EMPTY_RANGE };
@@ -42,52 +45,11 @@ export function clampRange(range: CueRange, span: CueSpan): CueRange {
   return { from, to };
 }
 
-export function isWholeRange(range: CueRange, span: CueSpan): boolean {
-  return span.count > 0 && range.from === span.from && range.to === span.to;
-}
-
-/** 批次摘要：`1–151`；空批次给 `—`。 */
-export function batchLabel(range: CueRange): string {
-  if (range.to < range.from || range.to <= 0) return '—';
-  return `${range.from}–${range.to}`;
-}
-
 /**
- * 按固定条数从起点重切一批：`from` 不动，`to = from + size - 1`（夹进 span）。
- * 「每批 N 条」预设与手动改 N 都走这里。
- */
-export function resizeBatch(range: CueRange, span: CueSpan, size: number): CueRange {
-  const step = Math.max(1, Math.floor(size || DEFAULT_BATCH_SIZE));
-  const start = clampRange({ from: range.from, to: range.from }, span).from;
-  if (!start) return { ...EMPTY_RANGE };
-  return clampRange({ from: start, to: start + step - 1 }, span);
-}
-
-/** 下一批：接在当前 `to` 之后；已经在末尾时原样返回。 */
-export function nextBatch(range: CueRange, span: CueSpan, size: number): CueRange {
-  const step = Math.max(1, Math.floor(size || DEFAULT_BATCH_SIZE));
-  if (span.count <= 0) return { ...EMPTY_RANGE };
-  const current = clampRange(range, span);
-  if (current.to >= span.to) return current;
-  const from = current.to + 1;
-  return clampRange({ from, to: from + step - 1 }, span);
-}
-
-/** 上一批：结束在当前 `from` 之前；已经在开头时原样返回。 */
-export function previousBatch(range: CueRange, span: CueSpan, size: number): CueRange {
-  const step = Math.max(1, Math.floor(size || DEFAULT_BATCH_SIZE));
-  if (span.count <= 0) return { ...EMPTY_RANGE };
-  const current = clampRange(range, span);
-  if (current.from <= span.from) return current;
-  const to = current.from - 1;
-  return clampRange({ from: to - step + 1, to }, span);
-}
-
-/**
- * 当前批次指纹：媒体 + 处理范围 + 批次区间 + 当前表条数。
+ * 区间指纹：媒体 + 处理范围 + 当前区间 + 当前表条数。
  *
- * 用在滚动位置记忆与「这批是不是同一批」的判断上；**不含任何文本内容**，
- * 所以用户中途改前面某句的文字不会让指纹变化、也不会把批次打回默认。
+ * 用在滚动位置记忆与「是不是同一批」的判断上；**不含任何文本内容**，
+ * 所以用户中途改前面某句的文字不会让指纹变化。
  */
 export function batchKey(
   mediaId: string,

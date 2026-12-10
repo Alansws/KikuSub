@@ -13,25 +13,23 @@
 
 import { api, type AiProposal } from './api';
 import { aiBridge } from './aiBridge';
-import { needsSegments, planSegments as planDualSegments, type AiSegment } from './aiSegments';
+import {
+  DEFAULT_CHUNK_SIZE,
+  EMPTY_CHUNK_PLAN,
+  buildChunkPlan,
+  chunkStatus,
+  clampChunkSize,
+  countChars,
+  countCuesInWindow,
+  nextTodoChunk,
+  replanRemaining,
+  shouldRecommendChunking,
+  type Chunk,
+  type ChunkPlan,
+  type TimedCue,
+} from './aiChunkPlan';
 import { clipSpan, formatRange, isFullClip } from './clipRange';
-import {
-  DEFAULT_BATCH_SIZE,
-  batchKey,
-  clampRange,
-  nextBatch,
-  previousBatch,
-  rangeCount,
-  resizeBatch,
-  type CueSpan,
-} from './cueBatch';
-import {
-  EMPTY_PLAN,
-  planSegments,
-  reprojectPlan,
-  segmentRange,
-  type SegmentPlan,
-} from './segmentPlan';
+import { batchKey, rangeCount, type CueSpan } from './cueBatch';
 import { dual } from './dualReview.svelte';
 import {
   copyGapPrompt,
@@ -172,34 +170,30 @@ export const ai = $state({
   confirm: null as AiPreflightConfirm | null,
   /** 已经为哪一份上下文拉过提案，避免 $effect 反复请求 */
   loadedFor: '',
-  /** 长片双源：智能分段（A 的全局序号区间）。 */
-  segments: [] as AiSegment[],
-  /** 双源长片「智能分段」当前段（与 `planIndex` 是两套东西，见 `segmentPlan.ts`）。 */
-  segmentIndex: 0,
-  /** 分段是否已回填：key = "from-to"。 */
-  filled: {} as Record<string, boolean>,
-  longMode: false,
   /**
-   * 手动批次（条号子范围）：处理范围之内的「本次处理」小段。
-   * `batchManual=false` 时批次就等于整个处理范围（默认涵盖全部条目）。
-   */
-  batchFrom: 1,
-  batchTo: 0,
-  batchManual: false,
-  batchSize: DEFAULT_BATCH_SIZE,
-  /**
-   * 显式开关：「分批处理，每批 N 条」。**选即生效**（K-2a），不再需要敲回车。
+   * 唯一分批计划（`aiChunkPlan.ts`）。润色 / 翻译都走它，单源双源都适用。
    *
-   * 开启后批次由 `segmentPlan` 的**时间锚定分段**决定，而不是裸条号步进：
-   * 重排第 1 段之后，第 2 段的边界依然是同一个绝对时刻，不会越做越少。
+   * 2026-12-11 之前这里有 `segments` / `segmentIndex` / `longMode` / `batchFrom` /
+   * `batchTo` / `batchManual` / `batchSize` / `segmentsOn` / `planIndex` / `plan` /
+   * `planKey` 共 11 个字段、三套互相劫持的语义。现在只剩一个计划 + 一个批号。
    */
-  segmentsOn: false,
-  /** 时间锚定分段当前段号（1 基）。**不复用** `segmentIndex`，两者语义不同。 */
-  planIndex: 0,
-  /** 时间锚定分段清单；开关关闭时为空。 */
-  plan: EMPTY_PLAN as SegmentPlan,
-  /** 计划身份：换片 / 改片长 / 改每批条数时才重切。 */
-  planKey: '',
+  chunkPlan: EMPTY_CHUNK_PLAN as ChunkPlan,
+  /** 分批开关。 */
+  chunkOn: false,
+  /** 用户是否亲手点过开关（点过之后 Q3 默认值不再改写它）。 */
+  chunkTouched: false,
+  /** 每批目标条数。 */
+  chunkSize: DEFAULT_CHUNK_SIZE,
+  /** 1 基批号。 */
+  chunkIndex: 1,
+  /** 批 id → 已应用（写进核对台，批轨据此打勾）。 */
+  chunkApplied: {} as Record<string, boolean>,
+  /** 批 id → 已解析待应用（批轨显示琥珀点）。 */
+  chunkDraft: {} as Record<string, boolean>,
+  /** 批 id → 已复制提示词（Q1：驱动「粘贴结果」升级为 Primary）。 */
+  chunkCopied: {} as Record<string, boolean>,
+  /** 切计划时的表条数：条数变了就重建（润色 / 翻译是 1:1，正常不会变）。 */
+  chunkCueCount: 0,
   /** 翻译页：严格要求粘贴条数与复制出去的一致；默认关闭（按时间轴对齐）。 */
   strictCount: false,
   /** 粘贴解析时默认自动折叠口语单条内多余硬换行（>7s 多行视觉提示卡不受影响）。 */
@@ -311,8 +305,11 @@ function restoreDraftSnapshot(key: string) {
   ai.changedOnly = saved.changedOnly;
 }
 
-export function segmentKey(segment: AiSegment): string {
-  return `${segment.from}-${segment.to}`;
+/**
+ * 批 id = 原稿起条号（与 `reshapePlan.segmentKey()` 同口径，跨模块一致）。
+ */
+export function chunkKey(chunk: Chunk): string {
+  return chunk.id;
 }
 
 /**
@@ -334,134 +331,187 @@ export function aiScopeLabel(): string {
   return aiScoped() ? `${exporter.clip.label ? `${exporter.clip.label} · ` : ''}${formatRange(exporter.clip)}` : '';
 }
 
+/** 时间轴 + 文本（Q3 判定与切点吸附共用）。 */
+function aiCuesA(): TimedCue[] {
+  return app.cues.map((cue) => ({ start: cue.start, end: cue.end, text: cue.text }));
+}
+
+function aiCuesB(): TimedCue[] {
+  if (ai.kind !== 'polish' || ai.mode !== 'dual' || !dual.exists) return [];
+  return dual.cues.map((cue) => ({ start: cue.start, end: cue.end, text: cue.text }));
+}
+
+/** 当前批（按 1 基批号找）；未分批返回 null。 */
+export function aiCurrentChunk(): Chunk | null {
+  if (!ai.chunkPlan.enabled || !ai.chunkPlan.chunks.length) return null;
+  return ai.chunkPlan.chunks.find((chunk) => chunk.index === ai.chunkIndex)
+    ?? ai.chunkPlan.chunks[0];
+}
+
 /**
- * 本次处理批次 → 全片 1 基区间。
+ * 本次处理区间 → 全片 1 基区间。
  *
- * 默认（`batchManual=false`）就是整个处理范围：界面显示的 `1 ~ 291` 与真实请求
- * 完全一致，用户不碰批次控件时行为与上一版没有区别。手动批次永远夹在范围里，
- * 所以换章节 / 改时间只会让批次跟着缩，不会留下越界区间。
+ * 未分批时就是整个处理范围：界面显示与真实请求完全一致，用户不碰分批控件时
+ * 行为与旧版没有区别。分批时永远夹在范围里，换章节只会让批跟着缩，不会越界。
  */
 export function aiBatchSpan(): CueSpan {
   const span = aiScopeSpan();
   if (span.count <= 0) return { from: 0, to: 0, count: 0 };
-  if (ai.segmentsOn) {
-    // 时间锚定分段：区间是**段的时刻**投影到当前表算出来的，不是用户填的条号。
-    // 所以前面合并 / 拆分之后，这一段仍然指向同一个时间段。
-    const range = clampRange({ from: ai.batchFrom, to: ai.batchTo }, span);
-    return { ...range, count: rangeCount(range) };
-  }
-  if (!ai.batchManual) return { ...span };
-  const range = clampRange({ from: ai.batchFrom, to: ai.batchTo }, span);
-  return { ...range, count: rangeCount(range) };
+  const chunk = aiCurrentChunk();
+  if (!chunk) return { ...span };
+  const from = Math.max(span.from, chunk.from);
+  const to = Math.min(span.to, chunk.to);
+  return { from, to, count: Math.max(0, to - from + 1) };
 }
 
-/** 复制 / 回填 / 应用真正绑定的区间：手动批次优先，否则是处理范围本身。 */
+/** 复制 / 回填 / 应用真正绑定的区间。 */
 export function aiRangeSpan(): CueSpan {
   return aiBatchSpan();
 }
 
-/**
- * 分批模式是否生效：**显式开关**或旧的「手动条号」任一为真。
- *
- * K-2a 之后主入口是开关（选即生效）；手动条号只保留为高级折叠入口，
- * 两种方式不会同时生效——`setAiBatchOn()` 会关掉旧的手动批次。
- */
+/** 分批是否生效：开关开着**且**真的切出了多批。 */
 export function aiBatchActive(): boolean {
-  return ai.segmentsOn || ai.batchManual;
+  return ai.chunkPlan.enabled && ai.chunkPlan.chunks.length > 1;
+}
+
+/** 批轨要的数据（与重排页共用 `ChunkRail`）。 */
+export interface AiChunkView {
+  id: string;
+  index: number;
+  from: number;
+  to: number;
+  count: number;
+  start: number;
+  end: number;
+  status: 'todo' | 'copied' | 'draft' | 'applied';
+}
+
+export function aiChunkList(): AiChunkView[] {
+  return ai.chunkPlan.chunks.map((chunk) => ({
+    id: chunk.id,
+    index: chunk.index,
+    from: chunk.from,
+    to: chunk.to,
+    count: chunk.count,
+    start: chunk.start,
+    end: chunk.end,
+    status: chunkStatus(chunk.id, {
+      applied: ai.chunkApplied,
+      draft: ai.chunkDraft,
+      copied: ai.chunkCopied,
+    }),
+  }));
+}
+
+/** 浮层里的实时切分预览。 */
+export function aiChunkPreview(): Chunk[] {
+  return ai.chunkPlan.chunks;
+}
+
+/** Q3：进页时该不该默认打开分批（只在 `chunkTouched === false` 时问）。 */
+function recommendAiChunking(scope: CueSpan): boolean {
+  if (scope.count <= 0) return false;
+  const listA = aiCuesA();
+  const chars = countChars(listA, { from: scope.from, to: scope.to });
+  const dualOn = ai.kind === 'polish' && ai.mode === 'dual' && dual.exists;
+  let dualCount = 0;
+  let dualChars = 0;
+  if (dualOn) {
+    const first = app.cues[scope.from - 1];
+    const last = app.cues[scope.to - 1];
+    const start = first?.start ?? 0;
+    const end = last?.end ?? 0;
+    dualCount = countCuesInWindow(dual.cues, start, end);
+    for (const cue of dual.cues) {
+      if (cue.end > start && cue.start < end) dualChars += cue.text?.length ?? 0;
+    }
+  }
+  return shouldRecommendChunking({
+    scopeCount: scope.count,
+    dual: dualOn,
+    dualCount,
+    chars: chars + dualChars,
+  });
 }
 
 /**
- * 打开 / 关闭「分批处理」。
+ * 重建分批计划（换片 / 换范围 / 改条数 / 显式开关时调）。
  *
- * **选即生效**：打开就直接切好段并落在第 1 段，不需要用户再去某个输入框敲回车
+ * `reason === 'size'` 且已有成果时走 `replanRemaining()`：已应用的批按前缀
+ * 原样保留，只重切剩余尾部 —— 这是「改每批条数」唯一允许的行为。
+ */
+export function rebuildAiChunkPlan(reason: 'init' | 'size' | 'scope' = 'init') {
+  const span = aiScopeSpan();
+  const listA = aiCuesA();
+  const listB = aiCuesB();
+  const on = ai.chunkTouched ? ai.chunkOn : recommendAiChunking(span);
+  const current = ai.chunkPlan;
+  const hasApplied = Object.keys(ai.chunkApplied).length > 0;
+  const next = reason === 'size' && hasApplied && current.enabled
+    ? replanRemaining(current, (id) => Boolean(ai.chunkApplied[id]), listA, listB, ai.chunkSize)
+    : buildChunkPlan(
+        listA,
+        listB,
+        { from: span.from, to: span.to },
+        ai.chunkSize,
+        on && span.count > 0,
+      );
+  ai.chunkPlan = next;
+  ai.chunkOn = next.enabled;
+  ai.chunkCueCount = app.cues.length;
+  ai.chunkIndex = Math.min(Math.max(1, ai.chunkIndex), Math.max(1, next.chunks.length));
+}
+
+/**
+ * 打开 / 关闭分批。
+ *
+ * **选即生效**：打开就直接切好批并落在第 1 批，不需要用户再去某个输入框敲回车
  * （旧版最匪夷所思的一步，清单 §2.2 根因 2）。
  */
-export function setAiBatchOn(on: boolean) {
-  ai.segmentsOn = Boolean(on);
-  for (const key of Object.keys(ai.filled)) {
-    if (key.startsWith('plan:')) delete ai.filled[key];
-  }
-  if (!on) {
-    ai.plan = EMPTY_PLAN;
-    ai.planKey = '';
-    ai.planIndex = 0;
-    ai.batchManual = false;
-    const span = aiScopeSpan();
-    ai.batchFrom = span.from;
-    ai.batchTo = span.to;
-    return;
-  }
-  ai.batchManual = false;
-  rebuildAiPlan();
-  ai.planIndex = 1;
-  syncBatchToSegment();
-}
-
-/**
- * 重切分段（**只在换片 / 改每批条数 / 用户显式重切时调**）。
- *
- * 平时条数变化走 `reprojectAiPlan()`：保留段边界，只更新每段包含哪些条目。
- */
-export function rebuildAiPlan() {
-  for (const key of Object.keys(ai.filled)) {
-    if (key.startsWith('plan:')) delete ai.filled[key];
-  }
-  const mediaId = app.media?.id ?? '';
-  const duration = app.media?.duration ?? 0;
-  const cues = app.cues.map((cue) => ({ start: cue.start, end: cue.end }));
-  ai.plan = planSegments(cues, duration, ai.batchSize, mediaId);
-  ai.planKey = ai.plan.key;
-  if (ai.segmentsOn) {
-    ai.planIndex = Math.min(Math.max(1, ai.planIndex || 1), Math.max(1, ai.plan.segments.length));
-    syncBatchToSegment();
-  }
-}
-
-/**
- * 条数变了之后重新投影（合并 / 拆分 / 导入都会触发）。
- *
- * **绝不**重切：段边界是绝对时刻，重切会让「做到第 3 段」这个进度错位。
- */
-export function reprojectAiPlan() {
-  if (!ai.segmentsOn || !ai.plan.segments.length) return;
-  const cues = app.cues.map((cue) => ({ start: cue.start, end: cue.end }));
-  ai.plan = reprojectPlan(ai.plan, cues, app.media?.id ?? '');
-}
-
-/** 把当前选中的段同步成请求区间。 */
-export function syncBatchToSegment() {
-  if (!ai.segmentsOn) return;
-  const segment = ai.plan.segments.find((seg) => seg.index === ai.planIndex)
-    ?? ai.plan.segments[0];
-  if (!segment) {
-    ai.batchFrom = 0;
-    ai.batchTo = 0;
-    return;
-  }
-  ai.planIndex = segment.index;
-  const range = segmentRange(segment);
-  ai.batchFrom = range.from;
-  ai.batchTo = range.to;
-}
-
-/** 点分段胶囊：跳到第 n 段。 */
-export function selectAiSegment(index: number) {
-  if (!ai.segmentsOn) return;
-  const target = ai.plan.segments.find((seg) => seg.index === index);
-  if (!target) return;
-  ai.planIndex = target.index;
-  syncBatchToSegment();
+export function setAiChunkOn(on: boolean) {
+  ai.chunkTouched = true;
+  ai.chunkOn = on;
+  const span = aiScopeSpan();
+  ai.chunkPlan = buildChunkPlan(aiCuesA(), aiCuesB(), { from: span.from, to: span.to }, ai.chunkSize, on);
+  ai.chunkIndex = 1;
   ai.pasteText = '';
   ai.pasteOpen = false;
 }
 
-/** 上一段 / 下一段：永远可用（首尾除外），不依赖用户输条号。 */
-export function stepAiSegment(direction: 1 | -1) {
-  if (!ai.segmentsOn) return;
-  const total = ai.plan.segments.length;
+/** 改每批条数：**绝不截断范围**，已应用的前缀原样保留。 */
+export function setAiChunkSize(size: number) {
+  const next = clampChunkSize(size);
+  const before = ai.chunkSize;
+  ai.chunkSize = next;
+  ai.chunkTouched = true;
+  rebuildAiChunkPlan('size');
+  const chunks = ai.chunkPlan.chunks.length;
+  if (before !== next) {
+    toast(
+      chunks > 1
+        ? `每批 ${next} 条：切为 ${chunks} 批，覆盖全部 ${aiScopeSpan().count} 条`
+        : `每批 ${next} 条：当前范围共 ${aiScopeSpan().count} 条，一批就能做完`,
+    );
+  }
+}
+
+/** 点批轨胶囊（1 基批号）。 */
+export function selectAiChunk(index: number) {
+  if (!aiBatchActive()) return;
+  const target = ai.chunkPlan.chunks.find((chunk) => chunk.index === index);
+  if (!target) return;
+  ai.chunkIndex = target.index;
+  ai.pasteText = '';
+  ai.pasteOpen = false;
+}
+
+/** 上一批 / 下一批。 */
+export function stepAiChunk(direction: 1 | -1) {
+  if (!aiBatchActive()) return;
+  const total = ai.chunkPlan.chunks.length;
   if (total <= 1) return;
-  const next = Math.min(total, Math.max(1, ai.planIndex + direction));
-  if (next !== ai.planIndex) selectAiSegment(next);
+  const next = Math.min(total, Math.max(1, ai.chunkIndex + direction));
+  if (next !== ai.chunkIndex) selectAiChunk(next);
 }
 
 /** 确认胶囊上那句「这次要处理什么范围」：说人话，不暴露条号坐标。 */
@@ -474,7 +524,7 @@ export function aiBatchGateLabel(): string {
   if (!span.count) return '当前范围里没有字幕';
   const base = aiScopeLabel() || '全片';
   if (!aiBatchActive()) return base;
-  return `${base}，第 ${span.from}–${span.to} 条`;
+  return `${base}，第 ${ai.chunkIndex}/${ai.chunkPlan.chunks.length} 批（第 ${span.from}–${span.to} 条）`;
 }
 
 /** 批次指纹（滚动位置记忆 / 判断是否同一批）；不含文本，改字不会换指纹。 */
@@ -483,125 +533,45 @@ export function aiBatchKey(extra = ''): string {
 }
 
 /**
- * 处理范围变化时同步批次：手动批次切回「整段」，并清掉粘贴框（上一段回复
- * 不该贴到新范围）。只在范围身份真的变化时动作，所以不影响改文字 / 应用结果。
+ * 处理范围变化时同步：清进度、重切批、清粘贴框（上一批回复不该贴到新范围）。
+ * 只在范围身份真的变化时动作，所以不影响改文字 / 应用结果。
  */
-let lastBatchScope = '';
-export function syncAiBatchScope(): boolean {
+let lastChunkScope = '';
+export function syncAiChunkScope(): boolean {
   const key = `${exporter.clip.start.toFixed(2)}|${exporter.clip.end.toFixed(2)}|${exporter.clip.label}`;
-  if (key === lastBatchScope) return false;
-  lastBatchScope = key;
-  const span = aiScopeSpan();
-  ai.batchManual = false;
-  ai.batchFrom = span.from;
-  ai.batchTo = span.to;
+  if (key === lastChunkScope) return false;
+  lastChunkScope = key;
+  ai.chunkApplied = {};
+  ai.chunkDraft = {};
+  ai.chunkCopied = {};
+  ai.chunkIndex = 1;
   ai.pasteText = '';
   ai.pasteOpen = false;
-  planAiSegments();
+  rebuildAiChunkPlan('scope');
   return true;
 }
 
-/** 设置手动批次。`from/to` 会被夹进处理范围；非法输入不会抛错。 */
-export function setAiBatch(from: number, to: number) {
+/**
+ * 进页 / 换片 / 条数变化后核对计划：范围或条数变了就重建，否则原地不动。
+ *
+ * 只写不读刚写的那几项之外的 state（`chunkCueCount` 是普通字段），
+ * 所以可以在 `$effect` 里反复调用。
+ */
+export function ensureAiChunkPlan() {
   const span = aiScopeSpan();
-  if (span.count <= 0) return;
-  const range = clampRange({ from, to }, span);
-  ai.batchManual = true;
-  ai.batchFrom = range.from;
-  ai.batchTo = range.to;
-  // 手动批次是「换一段看」，不是自动智能分段。清掉分段状态，避免表格被
-  // 两套区间同时过滤（用户报障：点了批次但表格纹丝不动）。
-  ai.longMode = false;
-  ai.segments = [];
-  ai.segmentIndex = 0;
-  ai.pasteText = '';
-  ai.pasteOpen = false;
+  const changed =
+    ai.chunkCueCount !== app.cues.length
+    || ai.chunkPlan.scopeFrom !== span.from
+    || ai.chunkPlan.scopeTo !== span.to
+    || (ai.chunkOn && !ai.chunkPlan.enabled);
+  if (!changed) return;
+  rebuildAiChunkPlan('init');
 }
 
-/** 上一批 / 下一批：按「每批 N 条」步进。 */
-export function stepAiBatch(direction: 1 | -1) {
-  const span = aiScopeSpan();
-  if (span.count <= 0) return;
-  const current = aiBatchSpan();
-  const next = direction > 0
-    ? nextBatch(current, span, ai.batchSize)
-    : previousBatch(current, span, ai.batchSize);
-  setAiBatch(next.from, next.to);
-}
-
-/** 「每批 N 条」预设：以当前批次起点重切一批。 */
-export function setAiBatchSize(size: number) {
-  ai.batchSize = Math.max(1, Math.min(5000, Math.floor(size) || DEFAULT_BATCH_SIZE));
-  if (ai.segmentsOn) return;
-  const span = aiScopeSpan();
-  if (span.count <= 0) return;
-  const current = aiBatchSpan();
-  const resized = resizeBatch(
-    { from: ai.batchManual ? current.from : span.from, to: current.to },
-    span,
-    ai.batchSize,
-  );
-  setAiBatch(resized.from, resized.to);
-}
-
-/** 回到整个处理范围（关闭手动批次）。 */
-export function resetAiBatch() {
-  const span = aiScopeSpan();
-  ai.batchManual = false;
-  ai.batchFrom = span.from;
-  ai.batchTo = span.to;
-  ai.pasteText = '';
-  ai.pasteOpen = false;
-  planAiSegments();
-}
-
-/** 重算长片分段（进入双源模式 / 换片 / 第二版 / 处理范围变化后调用）。 */
-export function planAiSegments() {
-  // 条数可能变了（合并 / 拆分 / 导入）：时间锚定分段只重新投影，绝不重切。
-  reprojectAiPlan();
-  // 手动批次是用户显式选定的工作单元：自动智能分段不得把它强行锁回 150 条一段。
-  if (ai.batchManual) {
-    ai.segments = [];
-    ai.longMode = false;
-    ai.segmentIndex = 0;
-    return;
-  }
-  if (ai.kind !== 'polish' || ai.mode !== 'dual' || !dual.exists) {
-    ai.segments = [];
-    ai.longMode = false;
-    ai.segmentIndex = 0;
-    return;
-  }
-  // 片段范围内只对这一段的 A 做分段；段号仍换算成**全片序号**，
-  // 这样表格、复制提示词、粘贴回填用的是同一套坐标。
-  const span = aiScopeSpan();
-  const offset = Math.max(0, span.from - 1);
-  const cuesA = span.count ? app.cues.slice(offset, span.to) : [];
-  // 注意：这里刻意用局部变量算完后一次性写回。如果写成「先写 ai.segments、
-  // 再从 ai.segments.length 取上限」，调用方是 $effect 时就会自读自写同一份
-  // state，Svelte 5 会一直重跑这个 effect 到 effect_update_depth_exceeded，
-  // 表现是页面巨卡、点了分段按钮高亮不动。
-  const longMode = cuesA.length > 0 && needsSegments(cuesA, dual.cues);
-  const segments = longMode
-    ? planDualSegments(cuesA, dual.cues).map((segment) => ({
-        ...segment,
-        from: segment.from + offset,
-        to: segment.to + offset,
-      }))
-    : [];
-  ai.longMode = longMode;
-  ai.segments = segments;
-  ai.segmentIndex = Math.min(ai.segmentIndex, Math.max(0, segments.length - 1));
-}
-
-/** 当前内容段（手动批次 / 长片分段的当前段 / 整段处理范围）：`from`/`to` 为全片序号。 */
+/** 当前内容段：当前批（未分批时是整个处理范围）：`from`/`to` 为全片序号。 */
 function aiContentSpan(): { from: number; to: number } {
   const batch = aiBatchSpan();
   if (aiBatchActive()) return { from: batch.from, to: batch.to };
-  if (ai.kind === 'polish' && ai.mode === 'dual' && ai.longMode && ai.segments.length) {
-    const segment = ai.segments[Math.min(ai.segmentIndex, ai.segments.length - 1)];
-    return { from: segment.from, to: segment.to };
-  }
   const span = aiScopeSpan();
   return { from: span.from || 1, to: span.to || Math.max(1, app.cues.length) };
 }
@@ -616,13 +586,15 @@ export function resetAi() {
   ai.digestMatch = true;
   ai.loadedFor = '';
   ai.mode = 'single';
-  ai.segments = [];
-  ai.segmentIndex = 0;
-  ai.filled = {};
-  ai.longMode = false;
-  ai.batchManual = false;
-  ai.batchFrom = 1;
-  ai.batchTo = 0;
+  ai.chunkPlan = EMPTY_CHUNK_PLAN;
+  ai.chunkOn = false;
+  ai.chunkTouched = false;
+  ai.chunkSize = DEFAULT_CHUNK_SIZE;
+  ai.chunkIndex = 1;
+  ai.chunkApplied = {};
+  ai.chunkDraft = {};
+  ai.chunkCopied = {};
+  ai.chunkCueCount = 0;
 }
 
 let aiLoadPromise: Promise<void> | null = null;
@@ -688,7 +660,7 @@ function switchAiContext(kind: 'polish' | 'translate', lang: string, mode: AiMod
   ai.loadedFor = '';
   ai.accept = {};
   ai.edits = {};
-  planAiSegments();
+  rebuildAiChunkPlan('scope');
   void (async () => {
     if (aiLoadPromise) await aiLoadPromise;
     await loadAiProposal(true);
@@ -756,7 +728,7 @@ export function applyAiDraft(raw: Record<string, any> | null | undefined) {
       ai.lang = lang;
       ai.mode = mode;
       ai.loadedFor = '';
-      planAiSegments();
+      rebuildAiChunkPlan('scope');
       await loadAiProposal(true);
       apply();
     })();
@@ -824,7 +796,7 @@ function changedIndexes(): number[] {
 /** 当前处理批次里的全片序号；整片且未切批次时返回 null（不额外过滤）。 */
 function scopeIndexes(): Set<number> | null {
   const span = aiRangeSpan();
-  if (!ai.batchManual && !aiScoped()) return null;
+  if (!aiBatchActive() && !aiScoped()) return null;
   if (span.count <= 0) return new Set<number>();
   const set = new Set<number>();
   for (let i = span.from; i <= span.to; i += 1) set.add(i);
@@ -845,6 +817,8 @@ async function applyPolishWith(accept: number[] | null, label: string) {
   if (ai.proposal.kind === 'translate') return applyAiTranslation();
   const edits: Record<number, string> = {};
   for (const [k, v] of Object.entries(ai.edits)) edits[Number(k)] = v;
+  const chunk = aiBatchActive() ? aiCurrentChunk() : null;
+  const totalChunks = Math.max(1, ai.chunkPlan.chunks.length);
   ai.applying = true;
   try {
     // 必须把当前提案一起带上：手动粘贴 / 外部粘贴的提案在磁盘上可能还没有文件，
@@ -858,9 +832,33 @@ async function applyPolishWith(accept: number[] | null, label: string) {
     });
     applyCueSnapshot(res);
     if (res.changed) {
-      if (ai.segmentsOn && ai.planIndex > 0) ai.filled[`plan:${ai.planIndex}`] = true;
       scheduleDraftSave();
-      toast(`${label}：${res.changed} 处修改（⌘Z 可整批撤回）`);
+      if (chunk) {
+        // Q4：逐批闭环。写入成功后清掉本批已消费的提案，**绝不留旧提案**
+        // 触发「核对台字幕已改动，这份旧建议不能直接写入」的假红条。
+        const nextApplied = { ...ai.chunkApplied, [chunk.id]: true };
+        const nextDraft = { ...ai.chunkDraft };
+        delete nextDraft[chunk.id];
+        ai.chunkApplied = nextApplied;
+        ai.chunkDraft = nextDraft;
+        ai.proposal = null;
+        ai.path = '';
+        ai.accept = {};
+        ai.edits = {};
+        ai.digestMatch = true;
+        ai.warnings = [];
+        ai.errors = [];
+        ai.loadedFor = aiContextKey();
+        const advanced = nextTodoChunk(ai.chunkPlan, (id) => Boolean(nextApplied[id]));
+        if (advanced) ai.chunkIndex = advanced;
+        toast(
+          `${label}：第 ${chunk.index}/${totalChunks} 批 ${res.changed} 处修改（⌘Z 可整批撤回）${
+            advanced ? `，已切到第 ${advanced}/${totalChunks} 批` : '，全部批次已完成'
+          }`,
+        );
+      } else {
+        toast(`${label}：${res.changed} 处修改（⌘Z 可整批撤回）`);
+      }
     } else {
       toast('没有需要应用的修改', 'warn');
     }
@@ -898,9 +896,9 @@ export async function applyAiWholeColumn() {
 /**
  * 「一键复制提示词」。
  *
- * - 翻译：当前 `translate` 分类模板整片；
- * - 润色单源：`polish_single` 分类模板整片；
- * - 润色双源：短片整片；长片自动进入分段模式，只复制当前段。
+ * Q1 定稿：复制成功**不自动弹粘贴遮罩**，只发 Toast（带批号）并把顶栏
+ * 「粘贴结果」升级为 Primary。用户接下来要切到浏览器发给外部模型，切回来时
+ * 不该被全屏弹窗挡脸，还得能一眼核对当前是第几批。
  */
 export async function copyAiPrompt() {
   if (!app.cues.length) {
@@ -914,40 +912,32 @@ export async function copyAiPrompt() {
       openAdvanced: false,
       includeStale: true,
     });
-    if (ok) {
-      ai.pasteOpen = true;
-      ai.pasteText = '';
-    }
+    if (ok) ai.pasteText = '';
     return ok;
   }
   if (ai.kind === 'polish' && ai.mode === 'dual' && !dual.exists) {
     toast('还没有第二版字幕：先在转写页用另一个引擎转一次', 'warn');
     return false;
   }
-  planAiSegments();
+  ensureAiChunkPlan();
   const templateId = ai.kind === 'translate' ? promptSelectedId('translate') : '';
   const span = aiRangeSpan();
   const scoped = aiBatchActive() || aiScoped();
   if (scoped && !span.count) {
     toast(
       aiBatchActive()
-        ? '这个批次里没有字幕：调整起始 / 结束条号或分段'
+        ? '这一批里没有字幕：调小每批条数或换一个处理范围'
         : '这个处理范围里没有字幕：换一个章节或时间点',
       'warn',
     );
     return false;
   }
   const content = aiContentSpan();
-  const segmented =
-    !aiBatchActive() &&
-    ai.kind === 'polish' && ai.mode === 'dual' && ai.longMode && ai.segments.length > 0;
   const where = aiBatchActive()
-    ? ` · 本批第 ${content.from}–${content.to} 条`
-    : segmented
-      ? ` · 第 ${content.from}–${content.to} 段`
-      : scoped
-        ? ` · ${aiScopeLabel()}`
-        : '';
+    ? ` · 第 ${ai.chunkIndex}/${ai.chunkPlan.chunks.length} 批（第 ${content.from}–${content.to} 条）`
+    : scoped
+      ? ` · ${aiScopeLabel()}`
+      : '';
   try {
     const res = await api.getAiPrompt(ai.kind, ai.lang, templateId, {
       mode: ai.kind === 'polish' ? ai.mode : 'single',
@@ -961,10 +951,13 @@ export async function copyAiPrompt() {
     } else if (navigator.clipboard) {
       await navigator.clipboard.writeText(res.prompt);
     }
+    const chunk = aiCurrentChunk();
+    if (chunk) ai.chunkCopied = { ...ai.chunkCopied, [chunk.id]: true };
     toast(
-      `已复制「${res.template_name}」${where}：${res.count} 条字幕，${(res.chars / 1000).toFixed(1)}k 字符`,
+      aiBatchActive()
+        ? `已复制第 ${ai.chunkIndex}/${ai.chunkPlan.chunks.length} 批提示词（${res.count} 条，${(res.chars / 1000).toFixed(1)}k 字符）：去外部模型处理后点「粘贴结果」`
+        : `已复制「${res.template_name}」${where}：${res.count} 条字幕，${(res.chars / 1000).toFixed(1)}k 字符`,
     );
-    ai.pasteOpen = true;
     ai.pasteText = '';
     return true;
   } catch (err) {
@@ -1044,12 +1037,7 @@ export async function parseAiPastedSrt() {
       );
       return;
     }
-    const segmented =
-      !aiBatchActive() &&
-      ai.kind === 'polish' && ai.mode === 'dual' && ai.longMode && ai.segments.length > 0;
-    const segment = segmented
-      ? ai.segments[Math.min(ai.segmentIndex, ai.segments.length - 1)]
-      : null;
+    const chunk = aiBatchActive() ? aiCurrentChunk() : null;
     const content = aiContentSpan();
     const res = await api.aiFromSrt({
       kind: ai.kind,
@@ -1065,20 +1053,20 @@ export async function parseAiPastedSrt() {
       flatten_newlines: ai.flattenNewlines,
     });
     let proposal = res.proposal;
-    if (segment && ai.proposal && ai.proposal.items.length === proposal.items.length) {
-      // 合并：段外的条目保留上一次回填的结果
+    // Q4：分批时按**区间**合并 —— 粘第 2 批绝不能把第 1 批已回填的结果抹掉。
+    if (chunk && ai.proposal && ai.proposal.items.length === proposal.items.length) {
       const previous = new Map(ai.proposal.items.map((it) => [it.i, it]));
       proposal = {
         ...proposal,
         items: proposal.items.map((it) => {
-          if (it.i >= segment.from && it.i <= segment.to) return it;
+          if (it.i >= chunk.from && it.i <= chunk.to) return it;
           const old = previous.get(it.i);
           return old ? { ...it, after: old.after, note: old.note } : it;
         }),
       };
     }
-    const previousAccept = segment ? { ...ai.accept } : {};
-    const previousEdits = segment ? { ...ai.edits } : {};
+    const previousAccept = chunk ? { ...ai.accept } : {};
+    const previousEdits = chunk ? { ...ai.edits } : {};
     ai.proposal = proposal;
     ai.path = '';
     ai.errors = [];
@@ -1086,11 +1074,11 @@ export async function parseAiPastedSrt() {
     ai.accept = {};
     ai.edits = {};
     for (const item of res.proposal.items) {
-      if (segment) {
-        if (item.i >= segment.from && item.i <= segment.to) {
+      if (chunk) {
+        if (item.i >= chunk.from && item.i <= chunk.to) {
           ai.accept[item.i] = true;
         } else {
-          // 段外的采纳/手改属于之前已回填的段，必须原样保留
+          // 批外的采纳 / 手改属于之前已回填的批，必须原样保留
           ai.accept[item.i] = previousAccept[item.i] !== false;
           if (previousEdits[item.i] !== undefined) ai.edits[item.i] = previousEdits[item.i];
         }
@@ -1111,42 +1099,34 @@ export async function parseAiPastedSrt() {
         `解析成功，但没能写入提案文件：${(err as Error).message}（切页前请先点「另存」）`,
       ];
     }
-    if (segment) {
-      ai.filled[segmentKey(segment)] = true;
-      // 停在这段看刚回填的 diff：分段模式下表格只画当前段，自动跳到下一段
-      // 会让结果立刻从眼前消失（看起来像没粘上）。下一段由用户点分段轨继续。
-      ai.pasteOpen = false;
-      ai.pasteText = '';
-      const position = ai.segments.findIndex((item) => segmentKey(item) === segmentKey(segment)) + 1;
-      toast(`第 ${position} 段（第 ${segment.from}–${segment.to} 条）已回填`);
+    if (chunk) ai.chunkDraft = { ...ai.chunkDraft, [chunk.id]: true };
+    ai.pasteOpen = false;
+    ai.pasteText = '';
+    const where = chunk
+      ? `第 ${chunk.index}/${ai.chunkPlan.chunks.length} 批（第 ${content.from}–${content.to} 条）`
+      : '';
+    if (ai.kind === 'translate') {
+      const counts = res.alignment?.counts;
+      const pasted = res.alignment?.pasted ?? 0;
+      const merged = counts?.merged ?? 0;
+      const missing = counts?.missing ?? 0;
+      const outOfRange = counts?.out_of_range ?? 0;
+      const notes = [
+        merged ? `${merged} 个槽位合并覆盖` : '',
+        missing ? `${missing} 条原句空缺` : '',
+        outOfRange ? `${outOfRange} 条落在范围外` : '',
+      ].filter(Boolean);
+      const how = [
+        pasted && pasted !== res.count ? `粘贴 ${pasted} 条，按时间轴对齐` : '',
+        ...notes,
+      ].filter(Boolean).join('，');
+      toast(
+        `${where ? `${where} ` : ''}已解析 ${res.count} 条译文${how ? `（${how}）` : ''}，右侧就是待应用的建议`,
+      );
     } else {
-      if (ai.segmentsOn && ai.planIndex > 0) ai.filled[`plan:${ai.planIndex}`] = true;
-      ai.pasteOpen = false;
-      ai.pasteText = '';
-      const where = aiBatchActive() ? `第 ${span.from}–${span.to} 条这批` : '';
-      if (ai.kind === 'translate') {
-        const counts = res.alignment?.counts;
-        const pasted = res.alignment?.pasted ?? 0;
-        const merged = counts?.merged ?? 0;
-        const missing = counts?.missing ?? 0;
-        const outOfRange = counts?.out_of_range ?? 0;
-        const notes = [
-          merged ? `${merged} 个槽位合并覆盖` : '',
-          missing ? `${missing} 条原句空缺` : '',
-          outOfRange ? `${outOfRange} 条落在范围外` : '',
-        ].filter(Boolean);
-        const how = [
-          pasted && pasted !== res.count ? `粘贴 ${pasted} 条，按时间轴对齐` : '',
-          ...notes,
-        ].filter(Boolean).join('，');
-        toast(
-          `${where ? `${where}` : ''}已解析 ${res.count} 条译文${how ? `（${how}）` : ''}，右侧就是待应用的建议`,
-        );
-      } else {
-        toast(
-          `${where ? `${where}` : ''}已解析 ${res.count} 条修改，右侧就是待应用的建议`,
-        );
-      }
+      toast(
+        `${where ? `${where} ` : ''}已解析 ${res.count} 条修改，右侧就是待应用的建议`,
+      );
     }
     // 标记成"已加载"，避免 $effect 又去拉磁盘上的旧提案把它顶掉
     ai.loadedFor = aiContextKey();
@@ -1190,16 +1170,41 @@ export async function applyAiTranslation() {
     });
     await loadTranslations();
     await loadCueHistory();
-    if (ai.segmentsOn && ai.planIndex > 0) ai.filled[`plan:${ai.planIndex}`] = true;
+    const chunk = aiBatchActive() ? aiCurrentChunk() : null;
+    const totalChunks = Math.max(1, ai.chunkPlan.chunks.length);
     setTrackLang(lang);
     setTrackMode('both');
     scheduleDraftSave();
     const keptNote = res.kept_empty ? ` · ${res.kept_empty} 个空槽位保留原译文` : '';
-    toast(
-      res.partial && res.range
-        ? `已局部应用第 ${res.range.from}–${res.range.to} 条译文（范围外保留原样）${keptNote}，核对台已切到双语`
-        : `已应用 ${accept.length} 条译文${keptNote}，核对台已切到双语`,
-    );
+    if (chunk) {
+      // Q4：翻译页与润色页同一条闭环 —— 打勾、清旧提案、自动进下一批。
+      const nextApplied = { ...ai.chunkApplied, [chunk.id]: true };
+      const nextDraft = { ...ai.chunkDraft };
+      delete nextDraft[chunk.id];
+      ai.chunkApplied = nextApplied;
+      ai.chunkDraft = nextDraft;
+      ai.proposal = null;
+      ai.path = '';
+      ai.accept = {};
+      ai.edits = {};
+      ai.digestMatch = true;
+      ai.warnings = [];
+      ai.errors = [];
+      ai.loadedFor = aiContextKey();
+      const advanced = nextTodoChunk(ai.chunkPlan, (id) => Boolean(nextApplied[id]));
+      if (advanced) ai.chunkIndex = advanced;
+      toast(
+        `已应用第 ${chunk.index}/${totalChunks} 批 ${accept.length} 条译文${keptNote}（⌘Z 可整批撤回）${
+          advanced ? `，已切到第 ${advanced}/${totalChunks} 批` : '，全部批次已完成'
+        }`,
+      );
+    } else {
+      toast(
+        res.partial && res.range
+          ? `已局部应用第 ${res.range.from}–${res.range.to} 条译文（范围外保留原样）${keptNote}，核对台已切到双语`
+          : `已应用 ${accept.length} 条译文${keptNote}，核对台已切到双语`,
+      );
+    }
   } catch (err) {
     toast((err as Error).message, 'error');
   } finally {
