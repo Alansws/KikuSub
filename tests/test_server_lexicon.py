@@ -187,7 +187,7 @@ def test_import_wrapped_payload_and_text(client: TestClient) -> None:
     stored = client.get("/api/lexicon", headers=AUTH).json()["cards"]
     by_term = {card["term"]: card for card in stored}
     assert "ぐちゅぐちゅ" in by_term
-    assert by_term["ぐちゅぐちゅ"]["wrong_forms"] == ["guchuguchu"]
+    assert by_term["ぐちゅぐちゅ"]["romaji"] == "guchuguchu"
     assert by_term["ぐちゅぐちゅ"]["meaning"] == "咕啾咕啾"
 
 

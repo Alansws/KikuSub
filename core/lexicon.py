@@ -966,7 +966,12 @@ def format_prompt_block(
 
 
 def parse_bulk_text(text: str) -> list[Card]:
-    """纯文本导入：每行 `原文<TAB>错写<TAB>释义`（Tab 是硬分隔，释义里可以有空格）。"""
+    """纯文本导入：每行 `词条<TAB>罗马音<TAB>释义`（Tab 硬分隔，释义里可以有空格）。
+
+    2026-12-11 起第二列是**罗马音**（词库回归「日语 + 读音 + 中文释义」三要素）。
+    旧格式里第二列是「错写形态」：那种行现在会落进 `romaji`，UI 不展示错写；
+    老数据请用 JSON 备份导入（`import_payload` 的 `cards` 分支原样保留所有字段）。
+    """
     cards: list[Card] = []
     for raw_line in str(text or "").splitlines():
         line = raw_line.rstrip("\n")
@@ -978,7 +983,7 @@ def parse_bulk_text(text: str) -> list[Card]:
         cards.append(
             Card(
                 term=parts[0][:MAX_TERM],
-                wrong_forms=[parts[1][:MAX_TERM]] if parts[1] else [],
+                romaji=parts[1][:MAX_ROMANJI] if parts[1] else "",
                 meaning=parts[2][:MAX_MEANING] if len(parts) > 2 else "",
             )
         )

@@ -327,9 +327,10 @@ def test_format_prompt_block_caps_at_limit() -> None:
 
 
 def test_parse_bulk_text_tab_separated(store: Path) -> None:
-    cards = lexicon.parse_bulk_text("# 注释\nギンギン\tkingking\t硬邦邦的\nダメ\t\t\n")
+    cards = lexicon.parse_bulk_text("# 注释\nギンギン\tgingin\t硬邦邦的\nダメ\t\t\n")
     assert [card.term for card in cards] == ["ギンギン", "ダメ"]
     assert cards[0].meaning == "硬邦邦的"
+    assert cards[0].romaji == "gingin"
 
 
 def test_import_payload_counts_new_cards(store: Path) -> None:
