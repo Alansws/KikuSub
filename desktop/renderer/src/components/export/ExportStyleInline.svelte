@@ -9,6 +9,7 @@
    * 字体、字重、描边、位置、阴影、颜色、双语副行全部收进「展开详细样式」折叠区
    * （默认收起，偏好记住）。
    */
+  import Icon from '../Icon.svelte';
   import { InsetGroup, InsetRow, MacButton, SegmentedControl, SelectControl, ToggleSwitch, type SegmentOption } from '../ui';
   import type { SubtitleStylePayload } from '../../lib/api';
   import {
@@ -141,9 +142,12 @@
     <span class="num mono">{exporter.style.margin.toFixed(1)}%</span>
   </InsetRow>
 
-  <InsetRow label="颜色" nowrap>
-    <label class="swatch" title="主行文字色">
-      <span class="swatch-label">主行</span>
+  <!-- R4：一行只回答一件事。原来「颜色 | 主行[色块] #FFFFFF | 描边[色块] #000000」
+       在 348px 里塞了 6 个元素，hex 是 10px 裸文本，挤成一团。 -->
+  <div class="color-block">
+    <span class="color-title">颜色</span>
+    <label class="color-line">
+      <span class="color-k">主行</span>
       <input
         class="color"
         type="color"
@@ -152,10 +156,10 @@
         oninput={(e) => updateExportStyle({ fill: e.currentTarget.value.toUpperCase() })}
         disabled={exporter.running}
       />
-      <span class="hex mono">{exporter.style.fill}</span>
+      <span class="color-hex mono">{exporter.style.fill}</span>
     </label>
-    <label class="swatch" title="描边色">
-      <span class="swatch-label">描边</span>
+    <label class="color-line">
+      <span class="color-k">描边</span>
       <input
         class="color"
         type="color"
@@ -164,12 +168,12 @@
         oninput={(e) => updateExportStyle({ outline_color: e.currentTarget.value.toUpperCase() })}
         disabled={exporter.running}
       />
-      <span class="hex mono">{exporter.style.outline_color}</span>
+      <span class="color-hex mono">{exporter.style.outline_color}</span>
     </label>
-  </InsetRow>
+  </div>
 
   <button type="button" class="detail-toggle" aria-expanded={detailOpen} onclick={toggleDetail}>
-    <span class="chev" class:open={detailOpen}>▸</span>
+    <span class="chev" class:open={detailOpen}><Icon name="chevron-right" size={11} /></span>
     {detailOpen ? '收起详细样式' : '字体 / 字重 / 描边 / 位置'}
   </button>
 
@@ -271,14 +275,22 @@
 </InsetGroup>
 
 <style>
+  /* R1：网格左右各留 16px，和分组标题同一条基线（原来只有上下内边距，
+     六个按钮直接压在卡片圆角上，最右一列被裁掉，看着像「文字不居中」）。 */
   .preset-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: var(--sp-1);
-    padding: var(--sp-1) 0;
+    padding: var(--sp-1) var(--sp-4);
   }
   .style-preset {
     appearance: none;
+    /* R2：显式居中，不依赖 UA 默认的 text-align */
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    line-height: 1;
     height: 30px;
     padding: 0 6px;
     border: 1px solid var(--btn-line);
@@ -308,23 +320,30 @@
     appearance: none;
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 6px;
     width: 100%;
-    padding: var(--sp-1) 2px;
+    height: 38px;
+    padding: 0 var(--sp-4);
+    /* 与上面的颜色块分隔：之前是 border:0 + 透明背景，读起来像「一段没排版的文字」 */
     border: 0;
+    border-top: 0.5px solid var(--line-2);
     background: transparent;
-    color: var(--ink-2);
+    color: var(--ink);
     font: inherit;
-    font-size: 11.5px;
+    font-size: 12px;
     text-align: left;
     cursor: default;
   }
   .detail-toggle:hover {
-    color: var(--ink);
+    background: var(--row-hover);
   }
   .chev {
-    display: inline-block;
-    font-size: 9px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 12px;
+    height: 12px;
+    color: var(--ink-3);
     transition: transform 120ms ease;
   }
   .chev.open {
@@ -349,20 +368,37 @@
     border-radius: 5px;
     background: var(--raise);
   }
-  .swatch {
-    display: inline-flex;
+  /* R4：颜色拆成两行「主行 / 描边」，每行只回答一件事 */
+  .color-block {
+    display: grid;
+    gap: 6px;
+    padding: 6px var(--sp-4) 10px;
+  }
+  .color-title {
+    font-size: var(--fs-ui);
+    color: var(--ink);
+  }
+  .color-line {
+    display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 8px;
+    height: 26px;
     cursor: default;
   }
-  .hex {
-    font-size: 10px;
-    color: var(--ink-3);
-    letter-spacing: 0.02em;
-  }
-  .swatch-label {
+  .color-k {
+    width: 28px;
+    flex: 0 0 28px;
     font-size: 11px;
+    color: var(--ink-3);
+  }
+  /* R3：hex 不再裸文本，给它一个 --well 容器 */
+  .color-hex {
+    padding: 1px 6px;
+    border-radius: var(--rad-xs);
+    background: var(--well);
     color: var(--ink-2);
+    font-size: 10.5px;
+    letter-spacing: 0.02em;
   }
   .warn-text {
     padding: var(--sp-1) 2px;

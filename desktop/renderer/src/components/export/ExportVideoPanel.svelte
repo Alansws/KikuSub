@@ -19,6 +19,7 @@
     ToggleSwitch,
     type SegmentOption,
   } from '../ui';
+  import Icon from '../Icon.svelte';
   import ExportModeCards from './ExportModeCards.svelte';
   import ExportStyleInline from './ExportStyleInline.svelte';
   import { chapters } from '../../lib/chapters.svelte';
@@ -318,7 +319,7 @@
           <output class="num mono">{exporter.quality}</output>
         </div>
         {#if nativeHint}
-          <div class="native mono">{nativeHint}</div>
+          <div class="meta-pill mono">{nativeHint}</div>
         {/if}
       </div>
 
@@ -346,11 +347,14 @@
             重试
           </button>
         {:else}
-          <span class="value-note">随画面浮动</span>
+          <!-- R3：不再是裸说明句。四个字与「试算中… / ≈ 1.4 GB」同一语义族，
+               解释进按钮 title，行内只留「值 + 一个按钮」。 -->
+          <span class="value">未试算</span>
           <button
             type="button"
             class="mini"
             disabled={exporter.running}
+            title="画质优先下体积取决于画面复杂度；点『试算』用三段采样真编估算（±20%）"
             onclick={() => void estimateExportSize()}
           >
             试算
@@ -390,10 +394,10 @@
 {#if !copyMode}
   <div class="advanced">
     <button type="button" class="advanced-head" aria-expanded={advancedOpen} onclick={toggleAdvanced}>
-      <span class="chev" class:open={advancedOpen}>▸</span>
+      <span class="chev" class:open={advancedOpen}><Icon name="chevron-right" size={11} /></span>
       <span class="advanced-title">高级设置</span>
       {#if app.media?.is_hdr}<span class="badge">HDR</span>{/if}
-      <span class="advanced-summary mono">{advancedSummary}</span>
+      <span class="advanced-summary mono" title={advancedSummary}>{advancedSummary}</span>
     </button>
 
     {#if advancedOpen}
@@ -553,8 +557,14 @@
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: var(--sp-1);
   }
+  /* R2：显式居中，不依赖 UA 默认值（.chip 是 grid item，inline-flex 不影响列宽） */
   .chip {
     appearance: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    line-height: 1;
     height: 26px;
     padding: 0 var(--sp-1);
     border: 1px solid var(--btn-line);
@@ -598,8 +608,16 @@
     color: var(--ink);
     font-variant-numeric: tabular-nums;
   }
-  .native {
-    color: var(--ink-3);
+  /* R3：技术读数必须有容器，不再孤零零挂在滑杆下方 */
+  .meta-pill {
+    align-self: flex-end;
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 6px;
+    border-radius: var(--rad-xs);
+    background: var(--well);
+    color: var(--ink-2);
     font-size: 10.5px;
     font-variant-numeric: tabular-nums;
   }
@@ -630,6 +648,12 @@
   }
   .mini {
     appearance: none;
+    /* R2：显式居中 */
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    line-height: 1;
     height: 22px;
     padding: 0 var(--sp-2);
     border: 1px solid var(--btn-line);
@@ -656,7 +680,9 @@
     align-items: center;
     gap: var(--sp-1);
     width: 100%;
-    padding: 7px var(--sp-2);
+    /* R1：8px → 16px，与分组标题同一条基线（原来摘要贴着右边框） */
+    min-height: 32px;
+    padding: 6px var(--sp-4);
     border: 1px solid var(--btn-line);
     border-radius: var(--rad-control);
     background: var(--raise);
@@ -675,7 +701,9 @@
   }
   .advanced-summary {
     margin-left: auto;
-    color: var(--ink-3);
+    /* ink-3 对比度太低，长摘要读不清；min-width:0 让 ellipsis 真的生效 */
+    color: var(--ink-2);
+    min-width: 0;
     font-size: 10.5px;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -689,9 +717,14 @@
     font-size: 9px;
     font-weight: 700;
   }
+  /* R2：图标旋转，几何中心稳定，不受字体基线影响 */
   .chev {
-    display: inline-block;
-    font-size: 9px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 12px;
+    height: 12px;
+    color: var(--ink-3);
     transition: transform 120ms ease;
   }
   .chev.open {
