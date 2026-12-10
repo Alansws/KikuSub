@@ -183,28 +183,41 @@ PRESETS: dict[str, dict] = {
     "small": {
         "label": "轻量分享",
         "factor": 0.56,
-        "crf": 24,
-        "hint": "体积更小（1080p 约 5 Mbps），适合发群 / 传网盘。",
+        "quality": 78,
+        "hint": "画质 78（≈ RF 24）：体积最小，适合发群 / 传网盘。",
     },
     "balanced": {
         "label": "平台推荐",
         "factor": 1.0,
-        "crf": 20,
-        "hint": "对标抖音 / 小红书 / B站抗二压甜点（1080p 约 9 Mbps、4K 约 30 Mbps）。",
+        "quality": 84,
+        "hint": "画质 84（≈ RF 22）：1080p 官方推荐区间中位，平台二压前最稳。",
     },
     "high": {
         "label": "高画质",
         "factor": 1.67,
-        "crf": 17,
-        "hint": "保留更多纹理与暗部细节（1080p 约 15 Mbps、4K 约 48 Mbps）。",
+        "quality": 90,
+        "hint": "画质 90（≈ RF 20）：保留更多纹理与暗部细节。",
     },
     "ultra": {
         "label": "母版收藏",
         "factor": 2.67,
-        "crf": 14,
-        "hint": "接近源画质的收藏 / 剪辑二创档（1080p 约 24 Mbps、4K 约 75 Mbps）。",
+        "quality": 96,
+        "hint": "画质 96（≈ RF 17）：接近源画质的收藏 / 二创档。",
     },
 }
+
+# --------------------------------------------------------------------------- 码控（对标 HandBrake）
+
+# 两态码控：`quality` = 恒定质量（CQ，体积随画面复杂度浮动）；
+# `bitrate` = 平均码率（ABR，用来卡体积；复杂画面仍可临时冲高，不是 CBR）。
+RATE_CONTROLS = ("quality", "bitrate")
+DEFAULT_RATE_CONTROL = "quality"
+# 统一画质刻度：0–100，**高 = 好**。内部再换算成各编码器的原生刻度。
+QUALITY_RANGE = (0.0, 100.0)
+DEFAULT_QUALITY = 84.0
+# 平均码率（kbps）；0 = 未指定 → 回退到档位阶梯（旧算法，向后兼容）。
+DEFAULT_BITRATE_KBPS = 0
+BITRATE_RANGE_KBPS = (300, 100_000)
 
 MODES = {"burn", "soft", "copy"}
 
@@ -625,6 +638,13 @@ class ExportOptions:
     fit_mode: str = "cover"
     # 编码格式（h264 / hevc）
     codec: str = "h264"
+    # 码控（对标 HandBrake）：quality = 恒定质量（体积随画面浮动）；
+    # bitrate = 平均码率（用码率卡体积，复杂画面仍可临时冲高，不是 CBR）。
+    rate_control: str = DEFAULT_RATE_CONTROL
+    # 统一画质刻度 0–100（高 = 好）；内部换算成 -crf（软编）/ -q:v（VideoToolbox）。
+    quality: float = DEFAULT_QUALITY
+    # 平均码率（kbps）；0 = 未指定 → 回退到 preset 阶梯（旧算法，向后兼容）。
+    bitrate_kbps: int = DEFAULT_BITRATE_KBPS
     # 色彩空间（auto = HDR 自动转 Rec.709；bt709 = 强制 Rec.709；keep = 保持原色彩）
     color_space: str = "auto"
     # CPU / 资源占用档位（quiet / balanced / max；默认 balanced）
@@ -684,6 +704,21 @@ class ExportOptions:
             raise ExportError(f"未知构图填充方式：{self.fit_mode}")
         if self.codec not in CODECS:
             raise ExportError(f"未知视频编码：{self.codec}")
+        if self.rate_control not in RATE_CONTROLS:
+            raise ExportError(f"未知码控方式：{self.rate_control}")
+        low, high = QUALITY_RANGE
+        try:
+            quality = float(self.quality)
+        except (TypeError, ValueError) as exc:
+            raise ExportError("画质必须是 0–100 的数值") from exc
+        if not (low <= quality <= high):
+            raise ExportError(f"画质必须在 {int(low)}–{int(high)} 之间")
+        if self.bitrate_kbps:
+            low_kbps, high_kbps = BITRATE_RANGE_KBPS
+            if not (low_kbps <= int(self.bitrate_kbps) <= high_kbps):
+                raise ExportError(
+                    f"平均码率必须在 {low_kbps}–{high_kbps} kbps 之间（留空则按档位自动）"
+                )
         if self.color_space not in COLOR_SPACES:
             raise ExportError(f"未知色彩空间策略：{self.color_space}")
         if self.performance not in PERFORMANCE_PROFILES:
@@ -732,6 +767,17 @@ class ExportPlan:
     tonemap_hdr: bool = False
     performance: str = "balanced"
     aspect_changed: bool = False
+    # 码控回显（界面据此决定显示「CQ 84」还是「8 Mbps」，以及是否敢给体积数字）。
+    rate_control: str = DEFAULT_RATE_CONTROL
+    quality: float = DEFAULT_QUALITY
+    # 画质模式下体积由画面复杂度决定，`estimated_bytes == 0` 表示「未知」，
+    # 想要数字必须走采样试编（`POST /api/export/estimate`）。
+    bitrate_estimated: bool = False
+    # 实际会传给编码器的原生刻度，供界面显示「≈ RF 22 · 硬编 CQ 61」。
+    crf: float = 0.0
+    vt_quality: int = 0
+    # 文件名里的码控标签（cq84 / 8M）。
+    rate_tag: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -762,6 +808,12 @@ class ExportPlan:
             "tonemap_hdr": self.tonemap_hdr,
             "performance": self.performance,
             "aspect_changed": self.aspect_changed,
+            "rate_control": self.rate_control,
+            "quality": self.quality,
+            "bitrate_estimated": self.bitrate_estimated,
+            "crf": self.crf,
+            "vt_quality": self.vt_quality,
+            "rate_tag": self.rate_tag,
         }
 
 
@@ -1011,6 +1063,59 @@ def compute_video_bitrate(
         cap_factor = (1.35 if preset in ("high", "ultra") else 1.15) * transcode_boost
         target = min(target, int(source_bitrate * cap_factor))
     return max(300_000, target)
+
+
+def quality_to_crf(quality: float) -> float:
+    """统一画质刻度 0–100（高 = 好）→ x264 / x265 的 ``-crf``（0–51，低 = 好）。
+
+    一条直线：``rf = 51 - 0.35 * q``。三个锚点来自官方推荐区间而不是拍脑袋：
+
+    - ``q=84 → RF 21.6``：1080p 推荐 20–24 的中位（HandBrake 官方文档）；
+    - ``q=78 → RF 23.7`` / ``q=90 → RF 19.5``：轻量与高画质；
+    - ``q=96 → RF 17.4``：母版收藏；``q=100 → RF 16`` 已是「几乎无损」那侧。
+
+    刻度是对数的（RF 每 ±6，码率约翻倍），所以直线映射在常用区间里足够均匀；
+    真要看原始刻度，界面会把换算后的 RF 一起显示出来。
+    """
+    low, high = QUALITY_RANGE
+    q = max(low, min(high, float(quality)))
+    return round(max(0.0, min(51.0, 51.0 - 0.35 * q)), 1)
+
+
+def quality_to_vt_q(codec: str, quality: float) -> int:
+    """统一画质刻度 → Apple VideoToolbox 的 ``-q:v``（0–100，**高 = 好**，方向相反）。
+
+    两套刻度**不可互换**（HandBrake 明确：x264 RF 25 ≠ x265 RF 25 ≠ VT 25），
+    这里按本机 2026-12-10 实测点做线性换算，锚点（同素材 1080p59.94 / 12s）：
+
+    - ``h264_videotoolbox``：q55 3.24 / **q60 4.33** / q65 5.74 / q70 9.61 Mbps
+      —— q60 正好等于 ``libx264 -crf 22`` 的 4.30 Mbps；
+    - ``hevc_videotoolbox``：q40 0.94 / q50 1.41 / **q60 2.67** / q70 6.23 Mbps
+      —— q60 落在 ``libx265 -crf 22``（2.39）与 ``-crf 20``（3.57）之间。
+
+    所以两条线的斜率分别是 2.6 / 2.9 个 q 点每 RF。换素材会偏一点，但方向与
+    量级是对的；真要逐帧对拍就切回软编看 RF。
+    """
+    rf = quality_to_crf(quality)
+    if codec == "hevc":
+        value = 60.0 + (21.4 - rf) * 2.9
+    else:
+        value = 60.0 + (22.0 - rf) * 2.6
+    return int(round(max(1.0, min(100.0, value))))
+
+
+def rate_tag(options: "ExportOptions", bitrate: int = 0) -> str:
+    """文件名里的码控标签：``cq84`` / ``8M``；仅封装沿用旧档位名（画质无意义）。"""
+    if options.mode == "copy":
+        return options.preset
+    if options.rate_control == "quality":
+        return f"cq{int(round(options.quality))}"
+    kbps = options.bitrate_kbps or int(round(bitrate / 1000))
+    if kbps <= 0:
+        return options.preset
+    # 8000 → 8M、8500 → 8.5M：文件名里带小数点是安全的（不参与扩展名解析）。
+    text = f"{kbps / 1000:.1f}".rstrip("0").rstrip(".")
+    return f"{text}M"
 
 
 def performance_budget(profile: str) -> tuple[int, int]:
@@ -1279,6 +1384,10 @@ def plan_export(
             tonemap_hdr=False,
             performance=options.performance,
             aspect_changed=False,
+            # 仅封装不重编码：画质 / 码率都无从谈起，标签沿用旧档位名以便识别历史产物。
+            rate_control=options.rate_control,
+            quality=options.quality,
+            rate_tag=options.preset,
         )
 
     width, height, aspect_changed, clamped = compute_target_dimensions(
@@ -1286,20 +1395,30 @@ def plan_export(
     )
     tonemap_hdr = bool(source.is_hdr and options.color_space in {"auto", "bt709"})
 
-    video_bitrate = compute_video_bitrate(
-        width,
-        height,
-        options.preset,
-        codec=options.codec,
-        fps=source.fps,
-        source_bitrate=source.video_bitrate,
-        source_codec=source.video_codec,
-    )
+    quality_mode = options.rate_control == "quality"
+    if quality_mode:
+        # CQ：码率不是输入，体积由画面复杂度决定。给 0 而不是编一个数 ——
+        # 界面据此显示「体积随画面浮动」，想要数字就走采样试编（/api/export/estimate）。
+        video_bitrate = 0
+    else:
+        video_bitrate = (
+            int(options.bitrate_kbps) * 1000
+            if options.bitrate_kbps > 0
+            else compute_video_bitrate(
+                width,
+                height,
+                options.preset,
+                codec=options.codec,
+                fps=source.fps,
+                source_bitrate=source.video_bitrate,
+                source_codec=source.video_codec,
+            )
+        )
     short_side = min(width, height)
     audio_bitrate = (192_000 if short_side >= 720 else 128_000) if source.has_audio else 0
     if not source.has_audio:
         warnings.append("源文件没有音轨，成片将没有声音。")
-    if timeline > 0:
+    if timeline > 0 and not quality_mode:
         estimated = int((video_bitrate + audio_bitrate) * timeline / 8 * 1.01)
     else:
         estimated = 0
@@ -1309,8 +1428,13 @@ def plan_export(
 
     if source.is_hdr and options.color_space == "keep" and options.codec == "h264":
         warnings.append("HDR 原片保持原色彩且使用 8-bit H.264 可能在部分平台偏色；建议开启「转 Rec.709 (SDR)」或改用 H.265。")
-    if source.video_bitrate > 0 and video_bitrate < source.video_bitrate * 0.55 and options.codec == source.video_codec:
-        warnings.append("目标码率明显低于源文件，暗部/纹理会有可见损失；在意画质可选「高画质」或「母版收藏」。")
+    if (
+        not quality_mode
+        and source.video_bitrate > 0
+        and video_bitrate < source.video_bitrate * 0.55
+        and options.codec == source.video_codec
+    ):
+        warnings.append("目标码率明显低于源文件，暗部/纹理会有可见损失；在意画质就调高码率或改用画质优先。")
     if clamped:
         warnings.append("源分辨率低于目标值，已按源短边尺寸输出，不做无意义放大。")
 
@@ -1343,7 +1467,115 @@ def plan_export(
         tonemap_hdr=tonemap_hdr,
         performance=options.performance,
         aspect_changed=aspect_changed,
+        rate_control=options.rate_control,
+        quality=options.quality,
+        bitrate_estimated=quality_mode,
+        crf=quality_to_crf(options.quality) if quality_mode else 0.0,
+        vt_quality=quality_to_vt_q(options.codec, options.quality) if quality_mode else 0,
+        rate_tag=rate_tag(options, video_bitrate),
     )
+
+
+ESTIMATE_SAMPLES = 3
+ESTIMATE_SAMPLE_SECONDS = 6.0
+
+
+def estimate_output_size(
+    media_path: Path,
+    source: SourceInfo,
+    options: ExportOptions,
+    plan: ExportPlan,
+    *,
+    timeout: float = 240.0,
+) -> dict:
+    """采样试编外推成片体积（恒定质量下唯一诚实的估算方式）。
+
+    恒定质量没有公式可算：同样长度，颗粒重的源可以是静态对话源的 1.6 倍。
+    所以取 3 段各 6 秒（片长的 15% / 50% / 85% 处），用**最终编码参数**真编一遍，
+    再按「样本字节 / 样本秒数 × 全片秒数」外推。1080p 大约 2–4 秒。
+
+    返回 ``{"bytes", "sampled_seconds", "method"}``；`method` 为 ``sample``
+    （采样）或 ``bitrate``（ABR 本来就能算准，直接给公式值）。
+    """
+    timeline = float(plan.duration or 0.0)
+    if options.rate_control != "quality" or timeline <= 0:
+        return {
+            "bytes": int(plan.estimated_bytes),
+            "sampled_seconds": 0.0,
+            "method": "bitrate",
+        }
+
+    sample_len = max(2.0, min(ESTIMATE_SAMPLE_SECONDS, timeline / 4.0))
+    # 片段导出时只在被导出的窗口里采样，别把没导的部分算进来。
+    window = plan.clip if plan.clip and not plan.segments else {}
+    span_start = float(window.get("start") or 0.0)
+    span = float(window.get("duration") or timeline)
+    source_limit = float(source.duration or 0.0) or span
+    keep_10bit_hdr = bool(
+        source.is_hdr and not plan.tonemap_hdr and options.codec == "hevc" and options.mode == "soft"
+    )
+    variants = _encoder_args(
+        0,
+        codec=options.codec,
+        tag_bt709=bool(plan.tonemap_hdr or not source.is_hdr),
+        keep_10bit_hdr=keep_10bit_hdr,
+        performance=options.performance,
+        rate_control="quality",
+        quality=options.quality,
+    )
+    filter_complex = compose_video_filter(
+        "0:v",
+        "v",
+        src_w=source.width,
+        src_h=source.height,
+        dst_w=plan.width,
+        dst_h=plan.height,
+        fit_mode=options.fit_mode,
+        tonemap_hdr=plan.tonemap_hdr,
+        ensure_yuv420p=not keep_10bit_hdr,
+    )
+    total_bytes = 0
+    total_seconds = 0.0
+    with tempfile.TemporaryDirectory(prefix="kikusub-estimate-") as tmp:
+        for index in range(ESTIMATE_SAMPLES):
+            fraction = (index + 0.5) / ESTIMATE_SAMPLES
+            start = span_start + max(0.0, span * fraction - sample_len / 2.0)
+            start = max(0.0, min(start, max(0.0, min(source_limit, span_start + span) - sample_len)))
+            target = Path(tmp) / f"sample{index}.mp4"
+            if target.exists():
+                target.unlink()
+            ok = False
+            for encoder in variants:
+                cmd = [
+                    ffmpeg_bin(), "-y", "-nostdin", "-hide_banner", "-loglevel", "error",
+                    "-ss", f"{start:.3f}", "-t", f"{sample_len:.3f}",
+                    "-i", str(media_path),
+                    "-filter_complex", filter_complex,
+                    "-map", "[v]", "-an",
+                    *encoder,
+                    str(target),
+                ]
+                try:
+                    proc = run_command(cmd, timeout=timeout)
+                except Exception:  # noqa: BLE001 - 试编失败就换下一个编码器
+                    continue
+                if proc.returncode == 0 and target.is_file() and target.stat().st_size > 1024:
+                    total_bytes += target.stat().st_size
+                    total_seconds += sample_len
+                    ok = True
+                    break
+            if not ok:
+                # 一段都编不出来就别编了：让界面退回「未知」，不要给假数字。
+                return {"bytes": 0, "sampled_seconds": 0.0, "method": "failed"}
+    if total_seconds <= 0:
+        return {"bytes": 0, "sampled_seconds": 0.0, "method": "failed"}
+    video_bytes = int(total_bytes / total_seconds * timeline)
+    audio_bytes = int(plan.audio_bitrate * timeline / 8) if plan.audio_bitrate else 0
+    return {
+        "bytes": int((video_bytes + audio_bytes) * 1.01),
+        "sampled_seconds": round(total_seconds, 1),
+        "method": "sample",
+    }
 
 
 def _baseline_speed_x(mode: str, codec: str, performance: str) -> float:
@@ -2179,6 +2411,8 @@ def _encoder_args(
     performance: str = "balanced",
     threads: int = 0,
     hardware_input: bool = False,
+    rate_control: str = "bitrate",
+    quality: float = DEFAULT_QUALITY,
 ) -> list[list[str]]:
     """返回依次尝试的编码参数：先硬件 VideoToolbox、后 CPU 软编。
 
@@ -2186,9 +2420,14 @@ def _encoder_args(
     三档性能差异必须靠 `-prio_speed` / `-power_efficient` 与软编 `-preset` 拉开
     （清单 F7 / P-B2）。`-allow_sw 0` 强制真硬件：参数不兼容时显式失败并由外层
     `variants` 回退到 libx264/libx265，而不是静默降级到极慢的软件实现。
+
+    码控两态（2026-12）：
+    - ``rate_control="quality"``：软编 ``-crf``、硬编 ``-q:v``，**都不带 ``-b:v``**。
+      这才是 HandBrake 的默认口径——复杂画面自动多给码率，不会像 VBV 那样硬削。
+    - ``rate_control="bitrate"``：``-b:v`` + ``-maxrate 1.45×`` + ``-bufsize 2.5×``。
+      这是**平均码率**（ABR）而不是恒定码率：峰值允许冲到 1.45 倍，简单画面把余量
+      还回来，所以「按体积控制」和「复杂画面不崩」可以同时成立。
     """
-    maxrate = max(500_000, int(bitrate * 1.45))
-    bufsize = max(1_000_000, int(bitrate * 2.5))
     color_flags = (
         ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"]
         if tag_bt709
@@ -2207,6 +2446,15 @@ def _encoder_args(
     # 零拷贝把帧留在 `videotoolbox_vld` 里：此时**绝不能**再传 `-pix_fmt`，
     # 否则 FFmpeg 会插入一个 auto_scale 想做格式转换 → 直接 "Impossible to convert"。
     hw_pix = [] if hardware_input else ["-pix_fmt"]
+    if rate_control == "quality":
+        # 硬编 0–100（高=好），软编 0–51（低=好）：方向相反，绝不能用同一个数字。
+        rate_hw = ["-q:v", str(quality_to_vt_q(codec, quality))]
+        rate_sw = ["-crf", f"{quality_to_crf(quality):.1f}"]
+    else:
+        maxrate = max(500_000, int(bitrate * 1.45))
+        bufsize = max(1_000_000, int(bitrate * 2.5))
+        rate_hw = ["-b:v", str(bitrate), "-maxrate", str(maxrate), "-bufsize", str(bufsize)]
+        rate_sw = list(rate_hw)
     # H.264 的 VideoToolbox 编码器在 Apple Silicon 上吞吐恒为 ~7.4×，任何 VT 选项都
     # 拉不动；而 libx264 veryfast 实测 ~16×。所以 `max` 档的 h264 **优先软编**，
     # quiet/balanced 仍走硬编（功耗与发热优先）。hevc 相反：硬编 + prio_speed 最快。
@@ -2216,18 +2464,14 @@ def _encoder_args(
                 "-c:v", "libx264",
                 "-profile:v", "high",
                 "-preset", "veryfast",
-                "-b:v", str(bitrate),
-                "-maxrate", str(maxrate),
-                "-bufsize", str(bufsize),
+                *rate_sw,
                 "-pix_fmt", "yuv420p",
                 *color_flags,
             ],
             [
                 "-c:v", "h264_videotoolbox",
                 "-profile:v", "high",
-                "-b:v", str(bitrate),
-                "-maxrate", str(maxrate),
-                "-bufsize", str(bufsize),
+                *rate_hw,
                 "-allow_sw", "0",
                 *vt_tuning,
                 *vt_threads,
@@ -2241,9 +2485,7 @@ def _encoder_args(
         hardware = [
             "-c:v", "hevc_videotoolbox",
             "-tag:v", "hvc1",
-            "-b:v", str(bitrate),
-            "-maxrate", str(maxrate),
-            "-bufsize", str(bufsize),
+            *rate_hw,
             "-allow_sw", "0",
             *vt_tuning,
             *vt_threads,
@@ -2254,9 +2496,7 @@ def _encoder_args(
             "-c:v", "libx265",
             "-tag:v", "hvc1",
             "-preset", sw_preset,
-            "-b:v", str(bitrate),
-            "-maxrate", str(maxrate),
-            "-bufsize", str(bufsize),
+            *rate_sw,
             "-pix_fmt", pix_sw,
             *color_flags,
         ]
@@ -2265,9 +2505,7 @@ def _encoder_args(
     hardware = [
         "-c:v", "h264_videotoolbox",
         "-profile:v", "high",
-        "-b:v", str(bitrate),
-        "-maxrate", str(maxrate),
-        "-bufsize", str(bufsize),
+        *rate_hw,
         "-allow_sw", "0",
         *vt_tuning,
         *vt_threads,
@@ -2278,9 +2516,7 @@ def _encoder_args(
         "-c:v", "libx264",
         "-profile:v", "high",
         "-preset", sw_preset,
-        "-b:v", str(bitrate),
-        "-maxrate", str(maxrate),
-        "-bufsize", str(bufsize),
+        *rate_sw,
         "-pix_fmt", "yuv420p",
         *color_flags,
     ]
@@ -2464,7 +2700,7 @@ def _run_export_one(
     tag_part = f".{file_tag}" if file_tag else ""
     if out_path is None:
         out_path = _unique_path(
-            out_dir / f"{stem}{suffix}{tag_part}{aspect_part}.{res_tag}.{options.preset}{codec_part}{ext}"
+            out_dir / f"{stem}{suffix}{tag_part}{aspect_part}.{res_tag}.{plan.rate_tag or options.preset}{codec_part}{ext}"
         )
     else:
         out_path = Path(out_path)
@@ -2710,6 +2946,8 @@ def _run_export_one(
                 threads=0,
                 # 零拷贝变体里帧是 videotoolbox_vld：硬件编码器不能再被要求转 yuv420p。
                 hardware_input=zero_copy,
+                rate_control=plan.rate_control,
+                quality=plan.quality,
             )
             variants = []
             if use_hw_decode:
@@ -2860,6 +3098,10 @@ def _run_export_one(
             "resolution": options.resolution,
             "actual_resolution": res_tag,
             "preset": options.preset,
+            "rate_control": plan.rate_control,
+            "quality": plan.quality,
+            "crf": plan.crf,
+            "vt_quality": plan.vt_quality,
             "aspect": plan.aspect,
             "fit_mode": plan.fit_mode,
             "codec": plan.codec,
@@ -2948,7 +3190,7 @@ def _segment_out_path(
     codec_part = f".{options.codec}" if (options.mode != "copy" and options.codec != "h264") else ""
     tag_part = f".{tag}" if tag else ""
     return _unique_path(
-        out_dir / f"{stem}{suffix}{tag_part}{aspect_part}.{res_tag}.{options.preset}{codec_part}{ext}"
+        out_dir / f"{stem}{suffix}{tag_part}{aspect_part}.{res_tag}.{plan.rate_tag or options.preset}{codec_part}{ext}"
     )
 
 
@@ -3109,6 +3351,10 @@ def _run_export_merged(
             "resolution": options.resolution,
             "actual_resolution": min(plan.width, plan.height),
             "preset": options.preset,
+            "rate_control": plan.rate_control,
+            "quality": plan.quality,
+            "crf": plan.crf,
+            "vt_quality": plan.vt_quality,
             "aspect": plan.aspect,
             "fit_mode": plan.fit_mode,
             "codec": plan.codec,

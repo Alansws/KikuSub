@@ -66,6 +66,12 @@ class ExportRequest(BaseModel):
     aspect: str = Field(default="source", pattern="^(source|9:16|16:9|3:4|4:5|1:1)$")
     fit_mode: str = Field(default="cover", pattern="^(cover|blur|pad)$")
     codec: str = Field(default="h264", pattern="^(h264|hevc)$")
+    # 码控两态：quality = 恒定质量（默认，体积随画面浮动）；bitrate = 平均码率。
+    rate_control: str = Field(default="quality", pattern="^(quality|bitrate)$")
+    # 统一画质刻度 0–100（高 = 好）；内核再换算成 -crf / -q:v。
+    quality: float = Field(default=84.0, ge=0.0, le=100.0)
+    # 平均码率（kbps）；0 = 按档位阶梯自动（旧算法，向后兼容）。
+    bitrate_kbps: int = Field(default=0, ge=0, le=100_000)
     color_space: str = Field(default="auto", pattern="^(auto|bt709|keep)$")
     performance: str = Field(default="balanced", pattern="^(quiet|balanced|max)$")
     export_srt: bool = True
@@ -169,6 +175,9 @@ def _options(payload: ExportRequest) -> video_export.ExportOptions:
         aspect=payload.aspect,
         fit_mode=payload.fit_mode,
         codec=payload.codec,
+        rate_control=payload.rate_control,
+        quality=float(payload.quality),
+        bitrate_kbps=int(payload.bitrate_kbps),
         color_space=payload.color_space,
         performance=payload.performance,
         export_srt=payload.export_srt,
@@ -212,6 +221,58 @@ def export_options() -> dict:
         "presets": [
             {"key": key, **value} for key, value in video_export.PRESETS.items()
         ],
+        # 码控能力表（前端不再硬编码刻度）：两态 + 各编码器的原生刻度名与方向。
+        "rate_controls": [
+            {
+                "key": "quality",
+                "label": "画质优先",
+                "hint": "恒定质量：复杂画面自动多给码率，体积随内容浮动。",
+            },
+            {
+                "key": "bitrate",
+                "label": "码率优先",
+                "hint": "平均码率：按码率卡住体积，峰值仍可临时冲高（不是恒定码率）。",
+            },
+        ],
+        "quality": {
+            "min": int(video_export.QUALITY_RANGE[0]),
+            "max": int(video_export.QUALITY_RANGE[1]),
+            "default": video_export.DEFAULT_QUALITY,
+            "high_is_better": True,
+            "label": "画质",
+            # 原生刻度只用于展示换算结果，界面滑杆永远用 0–100。
+            "natives": [
+                {
+                    "key": "x264",
+                    "codec": "h264",
+                    "encoder": "libx264",
+                    "name": "RF",
+                    "range": [0, 51],
+                    "high_is_better": False,
+                },
+                {
+                    "key": "x265",
+                    "codec": "hevc",
+                    "encoder": "libx265",
+                    "name": "RF",
+                    "range": [0, 51],
+                    "high_is_better": False,
+                },
+                {
+                    "key": "videotoolbox",
+                    "codec": "both",
+                    "encoder": "videotoolbox",
+                    "name": "CQ",
+                    "range": [0, 100],
+                    "high_is_better": True,
+                },
+            ],
+        },
+        "bitrate": {
+            "min_kbps": video_export.BITRATE_RANGE_KBPS[0],
+            "max_kbps": video_export.BITRATE_RANGE_KBPS[1],
+            "default_kbps": video_export.DEFAULT_BITRATE_KBPS,
+        },
         "resolutions": [
             {"key": "source", "label": "原始"},
             {"key": "2160p", "label": "4K"},
@@ -268,8 +329,45 @@ def export_plan(
     }
 
 
-_PREVIEW_CACHE_KEEP = 24
+@router.post("/api/export/estimate")
+async def export_estimate(
+    payload: PlanRequest,
+    request: Request,
+) -> dict:
+    """采样试编估算成片体积（画质优先下唯一诚实的口径）。
 
+    恒定质量没有公式：同长度两个源可以差 60%。所以真编 3 段各 6 秒再外推，
+    1080p 约 2–4 秒。不占单槽任务位（`JobManager` 只管长任务），但走 `procutil`，
+    超时/取消与其它子进程一致。
+    """
+    info = _media_info(request, payload.media_id)
+    source = _source(info)
+    options = _options(payload)
+    try:
+        plan = video_export.plan_export(source, options, [])
+    except video_export.ExportError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    estimate = await asyncio.to_thread(
+        video_export.estimate_output_size, info.path, source, options, plan
+    )
+    log.info(
+        "体积试算 | media=%s | %s | %s | %.1fs → %s 字节（%s）",
+        info.name,
+        plan.rate_tag,
+        options.codec,
+        plan.duration,
+        estimate["bytes"],
+        estimate["method"],
+    )
+    return {
+        "estimate": estimate,
+        "duration": plan.duration,
+        "audio_bitrate": plan.audio_bitrate,
+        "rate_tag": plan.rate_tag,
+    }
+
+
+_PREVIEW_CACHE_KEEP = 24
 
 def _prune_preview_cache(directory: Path) -> None:
     try:
@@ -537,7 +635,7 @@ async def create_export(
         payload.track,
         payload.aspect,
         payload.resolution,
-        payload.preset,
+        f"{payload.rate_control}/{payload.quality:g}" if payload.rate_control == "quality" else f"bitrate/{payload.bitrate_kbps or 'auto'}k",
         payload.codec,
         payload.performance,
         out_dir,

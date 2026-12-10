@@ -109,8 +109,79 @@ def test_plan_reports_dimensions_and_warnings(ctx) -> None:
     plan = body["plan"]
     assert plan["height"] == 360
     assert plan["width"] == 640
-    assert plan["video_bitrate"] > 0
+    # 默认是「画质优先」：码率不是输入，plan 明确标记「体积未知」而不是编一个数字。
+    assert plan["rate_control"] == "quality"
+    assert plan["bitrate_estimated"] is True
+    assert plan["video_bitrate"] == 0
+    assert plan["crf"] > 0
+    assert plan["rate_tag"] == "cq84"
     assert any("没有音轨" in w for w in plan["warnings"])
+
+
+def test_plan_bitrate_mode_keeps_estimated_bytes(ctx) -> None:
+    """码率优先：填了平均码率就按它算体积（这是「卡体积」那条路）。"""
+    client, media, _ = ctx
+    res = client.post(
+        "/api/export/plan",
+        headers=AUTH,
+        json={
+            "media_id": media["id"],
+            "mode": "burn",
+            "track": "source",
+            "resolution": "1080p",
+            "rate_control": "bitrate",
+            "bitrate_kbps": 8000,
+        },
+    )
+    assert res.status_code == 200, res.text
+    plan = res.json()["plan"]
+    assert plan["rate_control"] == "bitrate"
+    assert plan["video_bitrate"] == 8_000_000
+    assert plan["bitrate_estimated"] is False
+    assert plan["estimated_bytes"] > 0
+    assert plan["rate_tag"] == "8M"
+
+
+def test_estimate_endpoint_samples_in_quality_mode(ctx) -> None:
+    """画质优先没有公式：试算接口必须真的编几段样片，而不是查表糊一个数。"""
+    client, media, _ = ctx
+    res = client.post(
+        "/api/export/estimate",
+        headers=AUTH,
+        json={
+            "media_id": media["id"],
+            "mode": "soft",
+            "track": "source",
+            "resolution": "source",
+            "rate_control": "quality",
+            "quality": 84,
+        },
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["estimate"]["method"] == "sample"
+    assert body["estimate"]["bytes"] > 0
+    assert body["estimate"]["sampled_seconds"] > 0
+    assert body["rate_tag"] == "cq84"
+
+
+def test_estimate_endpoint_reuses_formula_in_bitrate_mode(ctx) -> None:
+    """码率优先本来就准：不再试编，直接回规划里的公式值。"""
+    client, media, _ = ctx
+    payload = {
+        "media_id": media["id"],
+        "mode": "soft",
+        "track": "source",
+        "resolution": "source",
+        "rate_control": "bitrate",
+        "bitrate_kbps": 4000,
+    }
+    plan = client.post("/api/export/plan", headers=AUTH, json=payload).json()["plan"]
+    res = client.post("/api/export/estimate", headers=AUTH, json=payload)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["estimate"]["method"] == "bitrate"
+    assert body["estimate"]["bytes"] == plan["estimated_bytes"]
 
 
 def test_burn_export_writes_bright_subtitle_pixels(ctx) -> None:
