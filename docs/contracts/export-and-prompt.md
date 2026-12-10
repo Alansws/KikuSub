@@ -73,6 +73,10 @@
     这是长片 burn 慢的主因。删掉 `ffconcat` 头或末尾兜底帧会让最后一条字幕被截断（实测
     声明 10s 只出到 3.03s）。
   - `overlay` 前统一 `format=rgba` 并 `fps` 对齐源帧率、`shortest=1`；逐帧抽检误差 ≤ 1 帧。
+  - **concat 尾部必须补到整片结束**（不是「最后一句之后 0.1 秒」）：`overlay` 带
+    `shortest=1`，concat 流先结束会把输出一起截断——实测 6 秒源片只出到 5.23 秒，
+    最后一个镜头被砍掉。回归：`tests/test_export.py::test_burn_subtitle_timing_and_full_duration`
+    （同时锁紧挨两句、0.1 秒超短字幕、句后立刻消失、成片总时长）。
     `burn` 的章节输入序号 = `1 + 精灵/附加输入数 + (concat 流存在则 1)`。
 - **编码管线与性能三档（2026-12 重建，全部有基准数字）**：
   - **同尺寸同比例绝不插 `scale`**：`compose_video_filter()` 在 `src_w==dst_w && src_h==dst_h`

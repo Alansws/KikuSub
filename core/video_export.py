@@ -1845,6 +1845,7 @@ def _render_cue_strip(
     cancel_event=None,
     performance: str = "balanced",
     on_progress=None,
+    total_duration: float = 0.0,
 ) -> tuple[list[tuple[float, float, Path]], Path, Path, int]:
     """把每句字幕各画成一张透明 PNG（并行），再拼一段 `ffconcat` 描述文件。
 
@@ -1916,7 +1917,11 @@ def _render_cue_strip(
         span = max(0.04, end - start)
         lines += [f"file '{path}'", f"duration {span:.3f}"]
         cursor = max(cursor, start) + span
-    tail = max(0.1, float(entries[-1][1]) - cursor) if entries else 0.0
+    # 尾部必须补到**整片结束**（不是「最后一句之后 0.1 秒」）：overlay 带
+    # `shortest=1`，concat 流先结束会把输出一起截断——实测 6 秒源片只出到 5.23 秒，
+    # 最后一句被砍掉一截。`total_duration` 未知时退回原行为。
+    end_target = max(float(entries[-1][1]) if entries else 0.0, float(total_duration or 0.0))
+    tail = max(0.1, end_target - cursor)
     lines += [f"file '{blank}'", f"duration {tail:.3f}"]
     lines += [f"file '{blank}'"]
     concat.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -2564,6 +2569,7 @@ def _run_export_one(
                 cancel_event=cancel_event,
                 performance=options.performance,
                 on_progress=on_progress,
+                total_duration=plan.duration,
             )
             concat_input = concat_file
             concat_fps = f"{info.fps:.3f}".rstrip("0").rstrip(".") if info.fps > 1.0 else "30"

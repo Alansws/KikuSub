@@ -41,7 +41,10 @@
    lookahead 被钉死）。三档只收敛 `-filter_threads`，编码器线程交还 FFmpeg。
 5. **硬字幕**：旧「17 路 `-loop 1` PNG 常驻 + 60 层嵌套 `if(between(...))` 的 crop +
    17 级 overlay」换成**单路 `ffconcat` 透明字幕流 + 1 个 overlay**。逐帧抽检
-   （0.5/1.2/2.2/2.7/4.0s）颜色与时间戳完全对上（误差 ≤ 1 帧）。字幕 PNG 渲染改为
+   （0.5/1.2/2.2/2.7/4.0s）颜色与时间戳完全对上（误差 ≤ 1 帧）。
+   **实测踩到的坑**：concat 流若只补到最后一句（+0.1s），`overlay` 的 `shortest=1`
+   会把整片一起截短——6 秒源片只出 5.23 秒。现在尾部补到 `plan.duration`，
+   并由 `test_burn_subtitle_timing_and_full_duration` 逐帧锁住。字幕 PNG 渲染改为
    `ThreadPoolExecutor` 并行（quiet=2 / balanced=4 / max=min(8,cores)）。
 6. **音频直通**：源为 AAC 时 `-c:a copy`，省掉整片音频重编。
 
