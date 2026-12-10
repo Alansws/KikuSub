@@ -192,6 +192,8 @@ async function syncMediaSwitch(mediaId: string): Promise<void> {
   workspaceSync.timeline = [];
   workspaceSync.activity = null;
   workspaceSync.activityVisible = false;
+  // 换片：上一部片的回放页路径必须丢掉，否则「打开最新回放」会指回上一部片。
+  workspaceSync.latestTraceHtml = '';
   seenActivityAt = 0;
   const snap = await api.getCues();
   applyCueSnapshot(snap);
@@ -215,11 +217,10 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
   if (!isAgentTaskRunning()) {
     workspaceSync.cancelling = false;
   }
-  if (typeof status.trace_html === 'string' && status.trace_html) {
-    workspaceSync.latestTraceHtml = status.trace_html;
-  } else if (status.active_local_batch?.trace_html) {
-    workspaceSync.latestTraceHtml = status.active_local_batch.trace_html;
-  }
+  // 以服务端为准，**允许清空**：服务端没有可打开的场次时必须把本地旧路径丢掉，
+  // 否则换片 / 清理留痕后按钮仍指向上一部片（或已删除的目录）。
+  const traceHtml = typeof status.trace_html === 'string' ? status.trace_html : '';
+  workspaceSync.latestTraceHtml = traceHtml || status.active_local_batch?.trace_html || '';
   if (Array.isArray(status.agent_timeline)) {
     if (status.agent_timeline.length === 0 && !status.agent_activity) {
       workspaceSync.timeline = [];
@@ -428,7 +429,14 @@ export function openLatestTraceHtml(): void {
     toast('当前还没有可打开的本地模型回放页');
     return;
   }
-  void window.kikusub?.openPath(target);
+  // `shell:open` 失败时回的是错误字符串（成功为空串）：不接住就是「点了没反应」。
+  Promise.resolve(window.kikusub?.openPath(target))
+    .then((err) => {
+      if (err) toast(`打不开回放页：${err}`, 'error');
+    })
+    .catch((err: unknown) => {
+      toast(`打不开回放页：${(err as Error)?.message ?? err}`, 'error');
+    });
 }
 
 /** 仅开发/无窗口视觉回归用：注入确定性驾驶舱态（不触碰产品轮询逻辑）。 */

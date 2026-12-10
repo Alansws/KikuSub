@@ -27,6 +27,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const { pathToFileURL } = require('node:url');
 const aikey = require('./aikey.cjs');
 const launchguard = require('./launchguard.cjs');
 const skill = require('./skill.cjs');
@@ -1766,9 +1767,20 @@ ipcMain.handle('shell:reveal', (_e, target) => {
   if (typeof target === 'string' && target) shell.showItemInFolder(target);
 });
 
-ipcMain.handle('shell:open', (_e, target) => {
-  if (typeof target === 'string' && target) return shell.openPath(target);
-  return null;
+ipcMain.handle('shell:open', async (_e, target) => {
+  if (typeof target !== 'string' || !target) return null;
+  // 本地模型回放页是 html：默认应用可能是编辑器或干脆没关联，用户看到的
+  // 就是「点了没反应」。显式走浏览器，并把失败原因回给渲染层去 toast。
+  if (/\.html?$/i.test(target)) {
+    if (!fs.existsSync(target)) return '回放页不存在（可能已被清理）';
+    try {
+      await shell.openExternal(pathToFileURL(target).toString());
+      return '';
+    } catch (err) {
+      return String((err && err.message) || err);
+    }
+  }
+  return shell.openPath(target);
 });
 
 ipcMain.on('window:set-title', (_e, title) => {
