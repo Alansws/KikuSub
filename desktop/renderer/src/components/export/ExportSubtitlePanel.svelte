@@ -81,12 +81,7 @@
   }
 </script>
 
-<InsetGroup
-  title="独立字幕导出"
-  description={format === 'ASS'
-    ? 'ASS 保留字体、字号、描边与双语独立主副行样式，IINA / mpv / Aegisub 原生可读。'
-    : '双语按官方双语 SRT 写法，同一时间轴下原文与译文各一条，译文缺失不留空行。'}
->
+<InsetGroup title="字幕导出">
   <InsetRow label="文件格式">
     <SegmentedControl
       size="sm"
@@ -123,7 +118,11 @@
   {/if}
 
   {#if scoped}
-    <InsetRow label="时间轴坐标" info="归零 = 直接配剪辑成片；保持原片 = 挂全片播放器逐句校对。">
+    <InsetRow
+      label="时间轴坐标"
+      sublabel={`${formatRange(clip)}${clip.segments && clip.segments.length > 1 ? ` · ${clip.segments.length} 段` : ''}`}
+      info="归零 = 直接配剪辑成片；保持原片 = 挂全片播放器逐句校对。"
+    >
       <SegmentedControl
         size="sm"
         value={keepAbsolute ? 'absolute' : 'relative'}
@@ -135,9 +134,6 @@
         onchange={(v) => (keepAbsolute = v === 'absolute')}
       />
     </InsetRow>
-    <div class="scope-line mono">
-      范围 {formatRange(clip)}{clip.segments && clip.segments.length > 1 ? ` · ${clip.segments.length} 段` : ''}
-    </div>
     {#if clip.segments && clip.segments.length > 1}
       <InsetRow label="按章拆分">
         <ToggleSwitch
@@ -183,11 +179,6 @@
 </div>
 
 <style>
-  .scope-line {
-    padding: 2px 2px 6px;
-    color: var(--ink-3);
-    font-size: 10.5px;
-  }
   .sub-actions {
     display: flex;
     justify-content: flex-end;

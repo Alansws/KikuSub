@@ -2,13 +2,13 @@
   /**
    * 「导出成片」页签（清单 §4.4 第一组 + 第三组）。
    *
-   * 三层信息架构：
-   * 1. 核心导出（常驻展开）：形式 / 字幕轨 / 规格 / 附加项；
-   * 2. 字幕样式：`ExportStyleInline`，**仅 burn 时出现**；
-   * 3. 画幅与高级编码：默认折叠，折叠头一行实时摘要。
+   * 三层信息架构（2026-12 重做，向专业导出软件靠）：
+   * 1. 导出成片：形式 / 字幕轨 / 规格 —— 只有控件，没有说明书；
+   * 2. 画质：码控两态 + 画质滑杆 + 体积（画质优先）/ 平均码率（码率优先）；
+   * 3. 高级设置：画幅 / 编码 / 色彩 / 性能 / 章节 / 随片字幕，默认折叠。
    *
-   * `copy` 模式直接收起整块画质参数，只留一行「无损原画复制，几秒完成」——
-   * 那三个下拉在仅封装时本来就无效，摆在首屏只会让人以为能改。
+   * 密度铁律（DESIGN.md §3.4-1）：极短标签 + 控件右对齐，深度解释一律进 `ⓘ`，
+   * 不在行间铺灰色小字。`copy` 模式整块收起——那几个下拉在仅封装时本来就不生效。
    */
   import {
     InsetGroup,
@@ -19,14 +19,23 @@
     type SegmentOption,
   } from '../ui';
   import ExportStyleInline from './ExportStyleInline.svelte';
-  import { chapterCount, chapters } from '../../lib/chapters.svelte';
+  import { chapterCount } from '../../lib/chapters.svelte';
   import type {
     ExportAspect,
     ExportCodec,
     ExportColorSpace,
     ExportFitMode,
     ExportPerformance,
+    ExportRateControl,
   } from '../../lib/api';
+  import { estimateState } from '../../lib/estimateState.svelte';
+  import { estimateExportSize } from '../../lib/exportEstimate.svelte';
+  import {
+    setExportBitrate,
+    setExportQuality,
+    setExportQualityPreset,
+    setExportRateControl,
+  } from '../../lib/exportRateControl.svelte';
   import {
     app,
     exporter,
@@ -38,13 +47,11 @@
     setExportLang,
     setExportMode,
     setExportPerformance,
-    setExportQuality,
     setExportResolution,
     setExportSrt,
     setExportTrack,
   } from '../../lib/store.svelte';
-  import { formatDuration } from '../../lib/time';
-  import { exportSpecLabel } from '../../lib/exportSpec';
+  import { formatBytes, formatDuration } from '../../lib/time';
 
   let {
     scoped = false,
@@ -52,23 +59,27 @@
     hasTranslations = false,
     translationLangs = [],
     plan = null,
-    planSpec = { estimated: '' },
-    inspectorTab = 'video',
   }: {
     scoped?: boolean;
     scopeLength?: number;
     hasTranslations?: boolean;
     translationLangs?: string[];
-    plan?: { aspect_changed?: boolean; pipeline_hint?: string; output_count?: number; duration: number } | null;
-    planSpec?: { estimated: string };
-    inspectorTab?: string;
+    plan?: {
+      aspect_changed?: boolean;
+      pipeline_hint?: string;
+      output_count?: number;
+      duration: number;
+      crf?: number;
+      vt_quality?: number;
+      audio_bitrate?: number;
+      video_bitrate?: number;
+    } | null;
   } = $props();
 
   const DETAIL_KEY = 'kikusub.exportAdvancedOpen';
   let advancedOpen = $state(
     typeof localStorage !== 'undefined' && localStorage.getItem(DETAIL_KEY) === '1',
   );
-  let subFormat = 'SRT';
 
   function toggleAdvanced() {
     advancedOpen = !advancedOpen;
@@ -88,9 +99,11 @@
   let codecList = $derived(options?.codecs ?? []);
   let colorSpaceList = $derived(options?.color_spaces ?? []);
   let perfList = $derived(options?.performances ?? []);
+  let rateControlList = $derived(options?.rate_controls ?? []);
 
   const burnMode = $derived(exporter.mode === 'burn');
   const copyMode = $derived(exporter.mode === 'copy');
+  const qualityMode = $derived(exporter.rateControl === 'quality');
   const showFitRow = $derived(Boolean(plan?.aspect_changed || exporter.aspect !== 'source'));
 
   let modeOptions = $derived<SegmentOption[]>(
@@ -117,8 +130,8 @@
       disabled: exporter.running,
     })),
   );
-  let activePresetHint = $derived(
-    presetList.find((p) => p.key === exporter.preset)?.hint ?? '',
+  let rateControlOptions = $derived<SegmentOption[]>(
+    rateControlList.map((r) => ({ value: r.key, label: r.label, title: r.hint })),
   );
   let activeCodecHint = $derived(codecList.find((c) => c.key === exporter.codec)?.hint ?? '');
   let activeColorHint = $derived(
@@ -127,30 +140,61 @@
   let activePerfHint = $derived(perfList.find((p) => p.key === exporter.performance)?.hint ?? '');
   let modeInfoText = $derived(modesList.map((m) => `${m.label}：${m.hint}`).join('；'));
 
-  /** 折叠头的一行摘要：原比例 · H.265 · 自动色彩 · 平衡（+ HDR 徽标）。 */
+  /** 折叠头的一行摘要：画质 84 · H.264 · 原比例 · 平衡。 */
   let advancedSummary = $derived.by(() => {
     const parts: string[] = [];
-    const aspect = aspectList.find((a) => a.key === exporter.aspect);
-    parts.push(aspect?.label ?? '原比例');
-    if (exporter.aspect !== 'source') {
-      const fit = fitModeList.find((f) => f.key === exporter.fitMode);
-      if (fit) parts.push(fit.label);
+    if (!copyMode) {
+      parts.push(
+        qualityMode
+          ? `画质 ${exporter.quality}`
+          : `${(exporter.bitrateKbps / 1000).toFixed(1)} Mbps`,
+      );
     }
     parts.push(exporter.codec === 'hevc' ? 'H.265' : 'H.264');
-    parts.push(colorSpaceList.find((c) => c.key === exporter.colorSpace)?.label ?? '自动色彩');
+    const aspect = aspectList.find((a) => a.key === exporter.aspect);
+    parts.push(aspect?.label ?? '原比例');
     parts.push(perfList.find((p) => p.key === exporter.performance)?.label ?? '平衡');
     return parts.join(' · ');
   });
 
-  let showSoftCopyHint = $derived(
-    exporter.mode === 'soft' && exporter.aspect === 'source' && exporter.resolution === 'source',
+  /** 当前画质命中的快捷档（滑杆拖到 84 时「平台推荐」跟着亮）。 */
+  let matchedPreset = $derived(
+    presetList.find((p) => typeof p.quality === 'number' && p.quality === exporter.quality)?.key ??
+      '',
   );
+
+  /** 硬编 / 软编的等效刻度：来自服务端规划，前端不自己算，避免两套公式漂移。 */
+  let nativeHint = $derived(plan?.crf ? `≈ RF ${plan.crf} · 硬编 CQ ${plan.vt_quality}` : '');
+
+  /** 没填码率 = 交给档位阶梯自动：显示服务端算出来的那个值，别让体积栏空着。 */
+  let effectiveKbps = $derived(
+    exporter.bitrateKbps || Math.round((plan?.video_bitrate ?? 0) / 1000),
+  );
+
+  /** 码率优先：平均码率本来就准（实测 ±2%），直接算，不用试编。 */
+  let bitrateBytes = $derived.by(() => {
+    const kbps = effectiveKbps;
+    const duration = plan?.duration ?? 0;
+    if (!kbps || !duration) return 0;
+    const audio = plan?.audio_bitrate ?? 0;
+    return Math.round(((kbps * 1000 + audio) * duration) / 8 * 1.01);
+  });
+
+  let estimateText = $derived(
+    estimateState.bytes > 0 ? `≈ ${formatBytes(estimateState.bytes)}（±20%）` : '',
+  );
+
+  function onQualityInput(event: Event) {
+    setExportQuality(Number((event.currentTarget as HTMLInputElement).value));
+  }
+
+  function onBitrateInput(event: Event) {
+    const raw = Number((event.currentTarget as HTMLInputElement).value);
+    setExportBitrate(Number.isFinite(raw) ? raw : 0);
+  }
 </script>
 
-<InsetGroup
-  title="导出成片"
-  description="章节标记按起点排序写入容器，IINA 等播放器可直接跳转（可在核对台右侧「章节」页签添加）。"
->
+<InsetGroup title="导出成片">
   <InsetRow label="形式" info={modeInfoText}>
     <SegmentedControl
       size="sm"
@@ -160,18 +204,6 @@
       onchange={(v) => setExportMode(v as 'burn' | 'soft' | 'copy')}
     />
   </InsetRow>
-
-  {#if scoped && copyMode}
-    <div class="inline-hint">
-      <span>
-        仅封装按关键帧切片，精切（严格 {formatDuration(scopeLength)}）请改用「烧录硬字幕」或「软字幕」。
-      </span>
-    </div>
-  {:else if showSoftCopyHint}
-    <button type="button" class="inline-hint action" onclick={() => setExportMode('copy')}>
-      只需加字幕不改画质？改用「仅封装」几秒无损出片
-    </button>
-  {/if}
 
   <InsetRow label="字幕轨">
     <SegmentedControl
@@ -201,7 +233,7 @@
 
   {#if copyMode}
     <InsetRow label="画质">
-      <span class="inline-note">无损原画复制，几秒完成；画幅 / 分辨率 / 编码在此模式下不生效</span>
+      <span class="value-note">无损复制</span>
     </InsetRow>
   {:else}
     <InsetRow label="分辨率" nowrap>
@@ -217,44 +249,116 @@
         {/each}
       </SelectControl>
     </InsetRow>
-
-    <InsetRow label="画质码率" info={activePresetHint} nowrap>
-      <SelectControl
-        selectClass="insp-select"
-        value={exporter.preset}
-        disabled={exporter.running}
-        onchange={(e) => setExportQuality((e.currentTarget as HTMLSelectElement).value as 'small' | 'balanced' | 'high' | 'ultra')}
-        ariaLabel="画质码率"
-        title={activePresetHint}
-      >
-        {#each presetList as preset (preset.key)}
-          <option value={preset.key}>{preset.label}</option>
-        {/each}
-      </SelectControl>
-    </InsetRow>
   {/if}
-
-  <InsetRow label="章节标记" sublabel={chapterCount() ? `${chapterCount()} 个` : '暂无'}>
-    <ToggleSwitch
-      size="sm"
-      checked={exporter.writeChapters && chapterCount() > 0}
-      disabled={!chapterCount() || exporter.running}
-      ariaLabel="写入章节标记"
-      title="按起点排序写入容器；IINA 等播放器可直接跳转"
-      onclick={() => setExportChapters(!exporter.writeChapters)}
-    />
-  </InsetRow>
-
-  <InsetRow label="随片字幕">
-    <ToggleSwitch
-      size="sm"
-      checked={exporter.exportSrt}
-      ariaLabel="同时导出 SRT"
-      title="除成片外，另存一份与当前时间轴一致的 SRT 字幕文件"
-      onclick={() => setExportSrt(!exporter.exportSrt)}
-    />
-  </InsetRow>
 </InsetGroup>
+
+{#if !copyMode}
+  <InsetGroup title="画质">
+    <InsetRow label="码控" nowrap>
+      <SegmentedControl
+        size="sm"
+        value={exporter.rateControl}
+        options={rateControlOptions}
+        ariaLabel="码率控制方式"
+        onchange={(v) => setExportRateControl(v as ExportRateControl)}
+      />
+    </InsetRow>
+
+    {#if qualityMode}
+      <div class="quality-block">
+        <div class="chips">
+          {#each presetList as preset (preset.key)}
+            <button
+              type="button"
+              class="chip"
+              class:on={matchedPreset === preset.key}
+              title={preset.hint}
+              disabled={exporter.running}
+              onclick={() => setExportQualityPreset(preset.key as 'small' | 'balanced' | 'high' | 'ultra')}
+            >
+              {preset.label}
+            </button>
+          {/each}
+        </div>
+        <div class="slider-row">
+          <input
+            class="slider"
+            type="range"
+            min="0"
+            max="100"
+            step="1"
+            value={exporter.quality}
+            oninput={onQualityInput}
+            disabled={exporter.running}
+            aria-label="导出画质"
+          />
+          <output class="num mono">{exporter.quality}</output>
+        </div>
+        {#if nativeHint}
+          <div class="native mono">{nativeHint}</div>
+        {/if}
+      </div>
+
+      <InsetRow label="体积" nowrap>
+        {#if estimateState.busy}
+          <span class="value-note">试算中…</span>
+        {:else if estimateText}
+          <span class="value mono">{estimateText}</span>
+          <button
+            type="button"
+            class="mini"
+            disabled={exporter.running}
+            onclick={() => void estimateExportSize()}
+          >
+            重算
+          </button>
+        {:else if estimateState.method === 'failed'}
+          <span class="value-note">试算失败</span>
+          <button
+            type="button"
+            class="mini"
+            disabled={exporter.running}
+            onclick={() => void estimateExportSize()}
+          >
+            重试
+          </button>
+        {:else}
+          <span class="value-note">随画面浮动</span>
+          <button
+            type="button"
+            class="mini"
+            disabled={exporter.running}
+            onclick={() => void estimateExportSize()}
+          >
+            试算
+          </button>
+        {/if}
+      </InsetRow>
+    {:else}
+      <InsetRow label="平均码率" nowrap>
+        <input
+          class="bitrate mono"
+          type="number"
+          min="300"
+          max="100000"
+          step="100"
+          value={exporter.bitrateKbps || ''}
+          placeholder="自动"
+          disabled={exporter.running}
+          onchange={onBitrateInput}
+          aria-label="平均码率（kbps）"
+        />
+        <span class="unit">kbps</span>
+      </InsetRow>
+      <InsetRow label="预计体积" nowrap>
+        {#if !exporter.bitrateKbps && effectiveKbps}
+          <span class="value-note mono">自动 {effectiveKbps} kbps</span>
+        {/if}
+        <span class="value mono">{bitrateBytes ? `≈ ${formatBytes(bitrateBytes)}` : '—'}</span>
+      </InsetRow>
+    {/if}
+  </InsetGroup>
+{/if}
 
 {#if burnMode}
   <ExportStyleInline scope="burn" showBilingual={exporter.track === 'both'} />
@@ -270,10 +374,7 @@
     </button>
 
     {#if advancedOpen}
-      <InsetGroup
-        title="画幅与编码"
-        description="对标短视频平台发布规格；原比例会自动尊重 iPhone 竖屏旋转方向，绝不强拉横屏。分辨率按短边定档：9:16 竖屏选 1080p 输出 1080×1920。"
-      >
+      <InsetGroup title="画幅与编码">
         <InsetRow label="画幅比例" nowrap>
           <SelectControl
             selectClass="insp-select"
@@ -352,43 +453,143 @@
             {/each}
           </SelectControl>
         </InsetRow>
+
+        <InsetRow label="章节标记" sublabel={chapterCount() ? `${chapterCount()} 个` : '暂无'}>
+          <ToggleSwitch
+            size="sm"
+            checked={exporter.writeChapters && chapterCount() > 0}
+            disabled={!chapterCount() || exporter.running}
+            ariaLabel="写入章节标记"
+            title="按起点排序写入容器；IINA 等播放器可直接跳转"
+            onclick={() => setExportChapters(!exporter.writeChapters)}
+          />
+        </InsetRow>
+
+        <InsetRow label="随片字幕">
+          <ToggleSwitch
+            size="sm"
+            checked={exporter.exportSrt}
+            ariaLabel="同时导出 SRT"
+            title="除成片外，另存一份与当前时间轴一致的 SRT 字幕文件"
+            onclick={() => setExportSrt(!exporter.exportSrt)}
+          />
+        </InsetRow>
       </InsetGroup>
     {/if}
   </div>
 {/if}
 
-{#if plan}
-  <div class="spec-line mono">
-    {exportSpecLabel(plan as never, exporter.codec, exporter.mode)} · {planSpec.estimated || '—'}
-  </div>
+{#if scoped && copyMode}
+  <p class="foot-note">
+    仅封装按关键帧切片（{formatDuration(scopeLength)}）；要精确到帧请改用烧录或软字幕。
+  </p>
 {/if}
 
 <style>
-  .inline-hint {
-    margin: 2px 0 6px;
-    padding: var(--sp-1) var(--sp-2);
-    border-radius: var(--rad-control);
-    background: var(--well);
-    color: var(--ink-2);
-    font-size: 11px;
-    line-height: 1.4;
+  .quality-block {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-4) var(--sp-3);
   }
-  .inline-hint.action {
-    display: block;
-    width: 100%;
-    border: 1px solid var(--well-line);
-    text-align: left;
+  .chips {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--sp-1);
+  }
+  .chip {
+    appearance: none;
+    height: 26px;
+    padding: 0 var(--sp-1);
+    border: 1px solid var(--btn-line);
+    border-radius: var(--rad-control);
+    background: var(--raise);
+    color: var(--ink-2);
+    font: inherit;
+    font-size: 11px;
+    cursor: default;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .chip:hover:not(:disabled) {
+    border-color: var(--btn-line-hover);
+    color: var(--ink);
+  }
+  .chip.on {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  .chip:disabled {
+    opacity: 0.5;
+  }
+  .slider-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  .slider {
+    flex: 1 1 auto;
+    min-width: 0;
+    accent-color: var(--accent);
+  }
+  .num {
+    min-width: 26px;
+    text-align: right;
+    font-size: 12px;
+    font-weight: 550;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+  }
+  .native {
+    color: var(--ink-3);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .value {
+    font-size: 11.5px;
+    color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
+  }
+  .value-note {
+    color: var(--ink-3);
+    font-size: 11.5px;
+  }
+  .unit {
+    color: var(--ink-3);
+    font-size: 11px;
+  }
+  .bitrate {
+    width: 68px;
+    height: 24px;
+    padding: 0 6px;
+    border: 1px solid var(--btn-line);
+    border-radius: var(--rad-control);
+    background: var(--raise);
+    color: var(--ink);
+    font-size: 11.5px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .mini {
+    appearance: none;
+    height: 22px;
+    padding: 0 var(--sp-2);
+    border: 1px solid var(--btn-line);
+    border-radius: var(--rad-control);
+    background: var(--raise);
+    color: var(--ink-2);
     font: inherit;
     font-size: 11px;
     cursor: default;
   }
-  .inline-hint.action:hover {
+  .mini:hover:not(:disabled) {
     border-color: var(--accent);
     color: var(--accent-text);
   }
-  .inline-note {
-    color: var(--ink-3);
-    font-size: 11px;
+  .mini:disabled {
+    opacity: 0.5;
   }
   .advanced {
     margin-top: var(--sp-2);
@@ -440,9 +641,10 @@
   .chev.open {
     transform: rotate(90deg);
   }
-  .spec-line {
-    margin-top: var(--sp-2);
+  .foot-note {
+    margin: var(--sp-2) 0 0;
     color: var(--ink-3);
-    font-size: 10.5px;
+    font-size: 11px;
+    line-height: 1.4;
   }
 </style>

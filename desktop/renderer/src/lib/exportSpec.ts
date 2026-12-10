@@ -25,6 +25,9 @@ export interface ExportPlanLike {
   estimated_bytes?: number;
   estimated_seconds?: number;
   tonemap_hdr?: boolean;
+  /** 码控两态：画质优先时没有目标码率，改显示 `CQ 84`。 */
+  rate_control?: 'quality' | 'bitrate';
+  quality?: number;
 }
 
 export interface ExportPlanSpec {
@@ -64,13 +67,21 @@ export function secondsLabel(sec: number | undefined | null): string {
 export function exportSpec(
   plan: ExportPlanLike | null | undefined,
   codecKey: 'h264' | 'hevc' = 'h264',
+  /** 采样试算出来的体积（画质优先下没有公式值，只有试算值）。 */
+  estimateBytes = 0,
 ): ExportPlanSpec {
   const p = plan ?? {};
   const resolution = p.width && p.height ? `${p.width}×${p.height}` : '';
-  const bitrate = p.video_bitrate ? `${(p.video_bitrate / 1_000_000).toFixed(1)} Mbps` : '';
+  // 画质优先没有「目标码率」这回事：说 CQ 值才是真话，编一个 Mbps 就是骗人。
+  const bitrate =
+    p.rate_control === 'quality' && p.quality
+      ? `CQ ${Math.round(p.quality)}`
+      : p.video_bitrate
+        ? `${(p.video_bitrate / 1_000_000).toFixed(1)} Mbps`
+        : '';
   const codec = codecKey === 'hevc' ? 'H.265' : 'H.264';
   const colorSpace = p.tonemap_hdr ? 'Rec.709' : '';
-  const estimatedBytes = bytes(plan);
+  const estimatedBytes = estimateBytes > 0 ? `≈ ${formatBytesValue(estimateBytes)}` : bytes(plan);
   const estimatedSeconds = secondsLabel(p.estimated_seconds);
   return {
     resolution,
@@ -86,6 +97,11 @@ export function exportSpec(
 function bytes(plan: ExportPlanLike | null | undefined): string {
   const n = plan?.estimated_bytes;
   if (!n || n <= 0) return '';
+  return formatBytesValue(n);
+}
+
+/** 字节 → `46.5 MB`（导出页的规格卡与试算结果共用一套写法）。 */
+export function formatBytesValue(n: number): string {
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   let v = n;
   let i = 0;

@@ -89,12 +89,7 @@
   let matchedPreset = $derived(presets.find((preset) => styleMatches(preset.style))?.key ?? '');
 </script>
 
-<InsetGroup
-  title="字幕样式"
-  description={scope === 'ass'
-    ? 'ASS 会保留字体、字号、描边与双语独立主副行，IINA / mpv / Aegisub 原生可读。'
-    : '改动即时反映在上方画面；这里就是真正烧进成片的那套样式。'}
->
+<InsetGroup title="字幕样式">
   {#snippet headerAction()}
     <MacButton variant="ghost" size="sm" onclick={resetExportStyle} disabled={exporter.running}>
       恢复默认
@@ -146,9 +141,36 @@
     <span class="num mono">{exporter.style.margin.toFixed(1)}%</span>
   </InsetRow>
 
+  <InsetRow label="颜色" nowrap>
+    <label class="swatch" title="主行文字色">
+      <span class="swatch-label">主行</span>
+      <input
+        class="color"
+        type="color"
+        aria-label="主行文字色"
+        value={exporter.style.fill}
+        oninput={(e) => updateExportStyle({ fill: e.currentTarget.value.toUpperCase() })}
+        disabled={exporter.running}
+      />
+      <span class="hex mono">{exporter.style.fill}</span>
+    </label>
+    <label class="swatch" title="描边色">
+      <span class="swatch-label">描边</span>
+      <input
+        class="color"
+        type="color"
+        aria-label="描边色"
+        value={exporter.style.outline_color}
+        oninput={(e) => updateExportStyle({ outline_color: e.currentTarget.value.toUpperCase() })}
+        disabled={exporter.running}
+      />
+      <span class="hex mono">{exporter.style.outline_color}</span>
+    </label>
+  </InsetRow>
+
   <button type="button" class="detail-toggle" aria-expanded={detailOpen} onclick={toggleDetail}>
     <span class="chev" class:open={detailOpen}>▸</span>
-    {detailOpen ? '收起详细样式' : '展开详细样式（字体 / 字重 / 描边 / 颜色 / 双语）'}
+    {detailOpen ? '收起详细样式' : '字体 / 字重 / 描边 / 位置'}
   </button>
 
   {#if detailOpen}
@@ -209,27 +231,6 @@
         checked={exporter.style.shadow}
         ariaLabel="字幕阴影"
         onclick={() => updateExportStyle({ shadow: !exporter.style.shadow })}
-      />
-    </InsetRow>
-
-    <InsetRow label="主行 / 描边色" compact>
-      <input
-        class="color"
-        type="color"
-        title="主行颜色"
-        aria-label="主行颜色"
-        value={exporter.style.fill}
-        oninput={(e) => updateExportStyle({ fill: e.currentTarget.value.toUpperCase() })}
-        disabled={exporter.running}
-      />
-      <input
-        class="color"
-        type="color"
-        title="描边颜色"
-        aria-label="描边颜色"
-        value={exporter.style.outline_color}
-        oninput={(e) => updateExportStyle({ outline_color: e.currentTarget.value.toUpperCase() })}
-        disabled={exporter.running}
       />
     </InsetRow>
 
@@ -347,6 +348,21 @@
     border: 1px solid var(--btn-line);
     border-radius: 5px;
     background: var(--raise);
+  }
+  .swatch {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: default;
+  }
+  .hex {
+    font-size: 10px;
+    color: var(--ink-3);
+    letter-spacing: 0.02em;
+  }
+  .swatch-label {
+    font-size: 11px;
+    color: var(--ink-2);
   }
   .warn-text {
     padding: var(--sp-1) 2px;

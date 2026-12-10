@@ -78,7 +78,6 @@
     setExportMode,
     setExportOutDir,
     setExportPerformance,
-    setExportQuality,
     setExportResolution,
     setExportSrt,
     setExportTrack,
@@ -89,7 +88,8 @@
   } from '../lib/store.svelte';
   import { formatBytes, formatDuration, tcShort } from '../lib/time';
   import { batchLabel, etaLabel } from '../lib/exportProgress';
-import { exportSpec, exportSpecLabel } from '../lib/exportSpec';
+import { estimateState } from '../lib/estimateState.svelte';
+  import { exportSpec, exportSpecLabel } from '../lib/exportSpec';
   import { mediaSpec } from '../lib/mediaSpec';
   import { isTypingTarget } from '../lib/typing';
 
@@ -112,8 +112,7 @@ import { exportSpec, exportSpecLabel } from '../lib/exportSpec';
 
   const translationLangs = $derived(Object.keys(app.translations).sort());
   const hasTranslations = $derived(translationLangs.length > 0);
-  const NO_TRANSLATION_HINT =
-    '还没有译文轨：先到「双语翻译」生成并应用一版，这里才能选译文 / 双语。';
+  const NO_TRANSLATION_HINT = '还没有译文轨';
   const selectedTranslation = $derived(
     exporter.track === 'source' ? null : (app.translations[exporter.lang] ?? null),
   );
@@ -143,9 +142,6 @@ import { exportSpec, exportSpecLabel } from '../lib/exportSpec';
   function setResolution(key: string) {
     setExportResolution(key as 'source' | '2160p' | '1440p' | '1080p' | '720p' | '480p');
   }
-  function setPreset(key: string) {
-    setExportQuality(key as 'small' | 'balanced' | 'high' | 'ultra');
-  }
   function setAspect(key: string) {
     setExportAspect(key as ExportAspect);
   }
@@ -168,14 +164,6 @@ import { exportSpec, exportSpecLabel } from '../lib/exportSpec';
       { key: 'burn', label: '烧录硬字幕', hint: '字幕画进画面，全平台通用' },
       { key: 'soft', label: '软字幕 MP4', hint: '独立字幕轨，播放器可开关' },
       { key: 'copy', label: '仅封装', hint: '不重编码，几秒无损输出' },
-    ],
-  );
-  const presetCards = $derived(
-    exporter.options?.presets ?? [
-      { key: 'small', label: '轻量分享', factor: 0.56, crf: 24, hint: '体积更小，适合发群或传网盘。' },
-      { key: 'balanced', label: '平台推荐', factor: 1, crf: 20, hint: '短视频平台抗二压甜点。' },
-      { key: 'high', label: '高画质', factor: 1.67, crf: 17, hint: '保留更多纹理与暗部细节。' },
-      { key: 'ultra', label: '母版收藏', factor: 2.67, crf: 14, hint: '接近源画质的收藏档。' },
     ],
   );
   const resolutionList = $derived(
@@ -249,7 +237,6 @@ import { exportSpec, exportSpecLabel } from '../lib/exportSpec';
     return SHORT_LABELS[key] ?? fallback;
   }
 
-  const activePresetHint = $derived(presetCards.find((p) => p.key === exporter.preset)?.hint ?? '');
   const activePerfHint = $derived(perfList.find((p) => p.key === exporter.performance)?.hint ?? '');
   const activeCodecHint = $derived(codecList.find((c) => c.key === exporter.codec)?.hint ?? '');
   const activeColorHint = $derived(
@@ -419,6 +406,9 @@ import { exportSpec, exportSpecLabel } from '../lib/exportSpec';
     void exporter.track;
     void exporter.resolution;
     void exporter.preset;
+    void exporter.rateControl;
+    void exporter.quality;
+    void exporter.bitrateKbps;
     void exporter.aspect;
     void exporter.fitMode;
     void exporter.codec;
@@ -454,8 +444,19 @@ import { exportSpec, exportSpecLabel } from '../lib/exportSpec';
    * 旧代码在这里有 `outLabel` / `dockSummary` / 监视器 `specText` / 规格卡四份拼法，
    * 于是「640×360」在同屏出现四次。现在全部渲染 `planSpec` 这一个对象。
    */
-  const planSpec = $derived(exportSpec(plan, exporter.codec));
-  const estimated = $derived(planSpec.estimated || '—');
+  const planSpec = $derived(exportSpec(plan, exporter.codec, estimateState.bytes));
+  /**
+   * 「预计体积与耗时」：画质优先下体积没有公式值，只有试算值 —— 没试算就照实说
+   * 「体积待试算」，不要把耗时单独摆在「体积」栏里冒充预估。
+   */
+  const estimated = $derived.by(() => {
+    const size = planSpec.estimatedBytes;
+    const time = planSpec.estimatedSeconds;
+    if (exporter.mode !== 'copy' && exporter.rateControl === 'quality' && !size) {
+      return time ? `体积待试算 · ${time}` : '体积待试算';
+    }
+    return [size, time].filter(Boolean).join(' · ') || '—';
+  });
   const outLabel = $derived(exportSpecLabel(plan, exporter.codec, exporter.mode));
   /** 当前选中的章节 ID（与 `exporter.clip.segments` 同源，波形色条与弹层都读它）。 */
   const selectedChapterIds = $derived(
@@ -644,15 +645,6 @@ import { exportSpec, exportSpecLabel } from '../lib/exportSpec';
       value: f.key,
       label: f.label,
       title: f.hint,
-      disabled: exporter.running || exporter.mode === 'copy',
-    })),
-  );
-
-  const presetOptions = $derived<SegmentOption[]>(
-    presetCards.map((p) => ({
-      value: p.key,
-      label: p.label,
-      title: p.hint,
       disabled: exporter.running || exporter.mode === 'copy',
     })),
   );
@@ -927,8 +919,6 @@ import { exportSpec, exportSpecLabel } from '../lib/exportSpec';
           {hasTranslations}
           {translationLangs}
           {plan}
-          {planSpec}
-          {inspectorTab}
         />
       {:else}
         <ExportSubtitlePanel

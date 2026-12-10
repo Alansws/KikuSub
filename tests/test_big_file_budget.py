@@ -119,7 +119,11 @@ BUDGET = {
     # 2026-12-10（导出重构收尾）：进度卡要显示实时 ETA 与拆章批次，先按红线 11
     #              把整段事件映射抽成 `lib/exportProgress.ts`（11 条单测），再接线，
     #              实测 2995 → 2986，预算按实测下调。
-    "lib/store.svelte.ts": 2986,
+    # 2026-12-10（导出码控两态）：先抽再接线——码控四个 setter 搬进
+    #              `lib/exportRateControl.svelte.ts`、试算的瞬时状态与作废逻辑搬进
+    #              `lib/estimateState.svelte.ts`、options 形状改用 `api.ts` 的类型，
+    #              实测 2986 → 2984，预算按实测下调。
+    "lib/store.svelte.ts": 2984,
     "views/ReviewView.svelte": 1771,
 }
 

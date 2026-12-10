@@ -11,6 +11,7 @@ import type {
   ExportFitMode,
   ExportJobPayload,
   ExportPerformance,
+  ExportRateControl,
   ExportStyleOptions,
   SubtitleStylePayload,
 } from './api';
@@ -22,6 +23,12 @@ export interface ExportUiState {
   lang: string;
   resolution: 'source' | '2160p' | '1440p' | '1080p' | '720p' | '480p';
   preset: 'small' | 'balanced' | 'high' | 'ultra';
+  /** 码控两态：quality = 恒定质量；bitrate = 平均码率。 */
+  rateControl: ExportRateControl;
+  /** 统一画质刻度 0–100（高 = 好）。 */
+  quality: number;
+  /** 平均码率（kbps）；0 = 按档位阶梯自动。 */
+  bitrateKbps: number;
   aspect: ExportAspect;
   fitMode: ExportFitMode;
   codec: ExportCodec;
@@ -39,6 +46,7 @@ export const VALID_MODES = ['burn', 'soft', 'copy'] as const;
 export const VALID_TRACKS = ['source', 'target', 'both'] as const;
 export const VALID_RESOLUTIONS = ['source', '2160p', '1440p', '1080p', '720p', '480p'] as const;
 export const VALID_PRESETS = ['small', 'balanced', 'high', 'ultra'] as const;
+export const VALID_RATE_CONTROLS = ['quality', 'bitrate'] as const;
 export const VALID_ASPECTS = ['source', '9:16', '16:9', '3:4', '4:5', '1:1'] as const;
 export const VALID_FIT_MODES = ['cover', 'blur', 'pad'] as const;
 export const VALID_CODECS = ['h264', 'hevc'] as const;
@@ -205,6 +213,15 @@ export function patchExportFromServer(
   if (typeof raw.lang === 'string' && raw.lang) target.lang = raw.lang;
   if ((VALID_RESOLUTIONS as readonly string[]).includes(raw.resolution)) target.resolution = raw.resolution;
   if ((VALID_PRESETS as readonly string[]).includes(raw.preset)) target.preset = raw.preset;
+  if ((VALID_RATE_CONTROLS as readonly string[]).includes(raw.rateControl)) {
+    target.rateControl = raw.rateControl;
+  }
+  if (typeof raw.quality === 'number' && Number.isFinite(raw.quality)) {
+    target.quality = Math.min(100, Math.max(0, raw.quality));
+  }
+  if (typeof raw.bitrateKbps === 'number' && Number.isFinite(raw.bitrateKbps)) {
+    target.bitrateKbps = Math.max(0, Math.round(raw.bitrateKbps));
+  }
   if ((VALID_ASPECTS as readonly string[]).includes(raw.aspect)) target.aspect = raw.aspect;
   if ((VALID_FIT_MODES as readonly string[]).includes(raw.fitMode)) target.fitMode = raw.fitMode;
   if ((VALID_CODECS as readonly string[]).includes(raw.codec)) target.codec = raw.codec;
@@ -230,6 +247,9 @@ export function buildExportJobPayload(mediaId: string, state: ExportUiState): Ex
     lang: state.track === 'source' ? '' : state.lang,
     resolution: state.resolution,
     preset: state.preset,
+    rate_control: state.rateControl,
+    quality: state.quality,
+    bitrate_kbps: state.bitrateKbps,
     aspect: state.aspect,
     fit_mode: state.fitMode,
     codec: state.codec,

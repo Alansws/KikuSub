@@ -271,6 +271,17 @@ export interface ExportPlan {
   segments?: ClipInfo[];
   output_count?: number;
   pipeline_hint?: string;
+  /** 码控两态：quality = 恒定质量（体积随画面浮动）；bitrate = 平均码率。 */
+  rate_control?: ExportRateControl;
+  /** 统一画质刻度 0–100（高 = 好）。 */
+  quality?: number;
+  /** 画质模式下体积未知（`estimated_bytes === 0`），只能靠试算。 */
+  bitrate_estimated?: boolean;
+  /** 换算后的原生刻度：软编 RF / 硬编 CQ，供界面照实显示。 */
+  crf?: number;
+  vt_quality?: number;
+  /** 文件名里的码控标签（cq84 / 8M）。 */
+  rate_tag?: string;
 }
 
 export type ExportAspect = 'source' | '9:16' | '16:9' | '3:4' | '4:5' | '1:1';
@@ -278,6 +289,36 @@ export type ExportFitMode = 'cover' | 'blur' | 'pad';
 export type ExportCodec = 'h264' | 'hevc';
 export type ExportColorSpace = 'auto' | 'bt709' | 'keep';
 export type ExportPerformance = 'quiet' | 'balanced' | 'max';
+export type ExportRateControl = 'quality' | 'bitrate';
+
+/** `/api/export/options` 的能力表（导出面板的选项全部来自这里，前端不硬编码）。 */
+export interface ExportOptionsPayload {
+  modes: { key: string; label: string; hint: string }[];
+  presets: { key: string; label: string; factor: number; quality: number; hint: string }[];
+  rate_controls?: { key: ExportRateControl; label: string; hint: string }[];
+  quality?: {
+    min: number;
+    max: number;
+    default: number;
+    high_is_better: boolean;
+    label: string;
+    natives: {
+      key: string;
+      codec: string;
+      encoder: string;
+      name: string;
+      range: [number, number];
+      high_is_better: boolean;
+    }[];
+  };
+  bitrate?: { min_kbps: number; max_kbps: number; default_kbps: number };
+  resolutions: { key: string; label: string }[];
+  aspects?: { key: string; label: string; hint: string }[];
+  fit_modes?: { key: string; label: string; hint: string }[];
+  codecs?: { key: string; label: string; hint: string }[];
+  color_spaces?: { key: string; label: string; hint: string }[];
+  performances?: { key: string; label: string; hint: string }[];
+}
 
 /** 片段范围（秒，原片时间）。`end <= 0` = 全片。 */
 export interface ClipInfo {
@@ -354,6 +395,12 @@ export interface ExportJobPayload {
   lang?: string;
   resolution: 'source' | '2160p' | '1440p' | '1080p' | '720p' | '480p';
   preset: 'small' | 'balanced' | 'high' | 'ultra';
+  /** 码控两态；`quality` 时 `preset` 只当快捷档，真正生效的是 `quality`。 */
+  rate_control?: ExportRateControl;
+  /** 统一画质刻度 0–100（高 = 好）。 */
+  quality?: number;
+  /** 平均码率（kbps）；0 = 按档位阶梯自动。 */
+  bitrate_kbps?: number;
   aspect?: ExportAspect;
   fit_mode?: ExportFitMode;
   codec?: ExportCodec;
@@ -389,6 +436,10 @@ export interface ExportResult {
   resolution: string;
   actual_resolution: string;
   preset: string;
+  rate_control?: ExportRateControl;
+  quality?: number;
+  crf?: number;
+  vt_quality?: number;
   container: string;
   subtitle_count: number;
   skipped: number;
@@ -2113,16 +2164,7 @@ export const api = {
 
   // ---- 成片导出 ----
   exportOptions: () =>
-    req<{
-      modes: { key: string; label: string; hint: string }[];
-      presets: { key: string; label: string; factor: number; crf: number; hint: string }[];
-      resolutions: { key: string; label: string }[];
-      aspects?: { key: string; label: string; hint: string }[];
-      fit_modes?: { key: string; label: string; hint: string }[];
-      codecs?: { key: string; label: string; hint: string }[];
-      color_spaces?: { key: string; label: string; hint: string }[];
-      performances?: { key: string; label: string; hint: string }[];
-    }>('/api/export/options'),
+    req<ExportOptionsPayload>('/api/export/options'),
 
   exportStyles: () => req<ExportStyleOptions>('/api/export/styles'),
 
@@ -2180,6 +2222,15 @@ export const api = {
 
   createExport: (body: ExportJobPayload) =>
     req<JobSnapshot>('/api/export', { method: 'POST', body: JSON.stringify(body) }),
+
+  /** 采样试编估算体积：恒定质量下没有公式，只能真编几段样片外推。 */
+  exportEstimate: (body: ExportJobPayload) =>
+    req<{
+      estimate: { bytes: number; sampled_seconds: number; method: 'sample' | 'bitrate' | 'failed' };
+      duration: number;
+      audio_bitrate: number;
+      rate_tag: string;
+    }>('/api/export/estimate', { method: 'POST', body: JSON.stringify(body) }),
 
   getReport: (jobId?: string) =>
     req<ReportData & { job_id: string; media_id: string; out_filename: string; out_path: string }>(

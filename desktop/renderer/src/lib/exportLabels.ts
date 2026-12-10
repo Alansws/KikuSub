@@ -25,15 +25,22 @@ export function exportResolutionLabel(resolution: string): string {
   return ({ source: '原始', '2160p': '4K', '1440p': '2K' } as Record<string, string>)[resolution] ?? resolution;
 }
 
+/**
+ * 画质标签：档位只是快捷档，历史里说的是「画质 84」，因为真正生效的是这个数字。
+ */
 export function exportQualityLabel(
   preset: string,
-  presets: { key: string; label: string }[] = [],
+  presets: { key: string; label: string; quality?: number }[] = [],
 ): string {
-  return (
-    presets.find((item) => item.key === preset)?.label ??
-    ({ small: '轻量分享', balanced: '平台推荐', high: '高画质', ultra: '母版收藏' } as Record<string, string>)[preset] ??
-    preset
-  );
+  const hit = presets.find((item) => item.key === preset);
+  if (hit) return hit.quality ? `${hit.label} · 画质 ${hit.quality}` : hit.label;
+  const fallback: Record<string, number> = { small: 78, balanced: 84, high: 90, ultra: 96 };
+  return fallback[preset] ? `画质 ${fallback[preset]}` : preset;
+}
+
+/** 码控标签：`画质优先` / `码率优先`。 */
+export function exportRateControlLabel(rateControl: string): string {
+  return ({ quality: '画质优先', bitrate: '码率优先' } as Record<string, string>)[rateControl] ?? rateControl;
 }
 
 export function exportAspectLabel(aspect: string): string {

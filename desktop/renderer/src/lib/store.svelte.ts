@@ -19,6 +19,8 @@ import {
   type ExportColorSpace,
   type ExportFitMode,
   type ExportPerformance,
+  type ExportOptionsPayload,
+  type ExportRateControl,
   type ExportPlan,
   type ExportResult,
   type ExportStyleOptions,
@@ -41,6 +43,7 @@ import {
   ttsAudioUrl,
 } from './api';
 import { aiBridge } from './aiBridge';
+import { estimateState, invalidateEstimate } from './estimateState.svelte';
 import { applyRebasedBases } from './translationBase';
 import { createToast } from './toast';
 import { countPending, cueIsStale } from './translationStatus';
@@ -66,7 +69,6 @@ import {
   exportFitModeLabel,
   exportModeLabel,
   exportPerformanceLabel,
-  exportQualityLabel,
   exportResolutionLabel,
   exportTrackLabel,
   shortPath,
@@ -938,21 +940,18 @@ const initialExportStyle = readSavedExportStyle();
 
 /** 成片导出面板状态。 */
 export const exporter = $state({
-  options: null as null | {
-    modes: { key: string; label: string; hint: string }[];
-    presets: { key: string; label: string; factor: number; crf: number; hint: string }[];
-    resolutions: { key: string; label: string }[];
-    aspects?: { key: string; label: string; hint: string }[];
-    fit_modes?: { key: string; label: string; hint: string }[];
-    codecs?: { key: string; label: string; hint: string }[];
-    color_spaces?: { key: string; label: string; hint: string }[];
-    performances?: { key: string; label: string; hint: string }[];
-  },
+  options: null as null | ExportOptionsPayload,
   mode: 'burn' as 'burn' | 'soft' | 'copy',
   track: 'source' as 'source' | 'target' | 'both',
   lang: 'zh-Hans',
   resolution: '1080p' as 'source' | '2160p' | '1440p' | '1080p' | '720p' | '480p',
   preset: 'balanced' as 'small' | 'balanced' | 'high' | 'ultra',
+  /** 码控两态：quality = 恒定质量（默认）；bitrate = 平均码率。 */
+  rateControl: 'quality' as ExportRateControl,
+  /** 统一画质刻度 0–100（高 = 好）。84 ≈ RF 21.6 ≈ 硬编 CQ 60。 */
+  quality: 84,
+  /** 平均码率（kbps）；0 = 按档位阶梯自动。 */
+  bitrateKbps: 0,
   aspect: 'source' as ExportAspect,
   fitMode: 'cover' as ExportFitMode,
   codec: 'h264' as ExportCodec,
@@ -1555,6 +1554,9 @@ export function currentExportUiState(): ExportUiState {
     lang: exporter.lang,
     resolution: exporter.resolution,
     preset: exporter.preset,
+    rateControl: exporter.rateControl,
+    quality: exporter.quality,
+    bitrateKbps: exporter.bitrateKbps,
     aspect: exporter.aspect,
     fitMode: exporter.fitMode,
     codec: exporter.codec,
@@ -1612,7 +1614,7 @@ function checkpointExportUi(label: string, kind: string) {
  * `labeler(from, to)` 用改动前后的完整快照生成「这一步做了什么」。同一根滑杆的
  * 连续 `input` 事件会在 1.2 秒内合并成一步，否则拖一次字号会塞进二三十条历史。
  */
-function editExportUi(
+export function editExportUi(
   kind: string,
   labeler: (from: ExportUiState, to: ExportUiState) => string,
   mutate: () => void,
@@ -1674,16 +1676,7 @@ export function setExportResolution(resolution: ExportUiState['resolution']) {
     (from, to) => `分辨率 ${exportResolutionLabel(from.resolution)} → ${exportResolutionLabel(to.resolution)}`,
     () => {
       exporter.resolution = resolution;
-    },
-  );
-}
-
-export function setExportQuality(preset: ExportUiState['preset']) {
-  editExportUi(
-    'quality',
-    (from, to) => `码率档位 ${exportQualityLabel(from.preset, exporter.options?.presets)} → ${exportQualityLabel(to.preset, exporter.options?.presets)}`,
-    () => {
-      exporter.preset = preset;
+      invalidateEstimate();
     },
   );
 }
@@ -1777,6 +1770,7 @@ export function setExportCodec(codec: ExportCodec) {
     (from, to) => `视频编码 ${exportCodecLabel(from.codec)} → ${exportCodecLabel(to.codec)}`,
     () => {
       exporter.codec = codec;
+      invalidateEstimate();
     },
   );
 }
@@ -1843,6 +1837,10 @@ export function resetExportPanel(options: { record?: boolean; keepOutDir?: boole
     exporter.mode = 'burn';
     exporter.resolution = '1080p';
     exporter.preset = 'balanced';
+    exporter.rateControl = 'quality';
+    exporter.quality = 84;
+    exporter.bitrateKbps = 0;
+    invalidateEstimate();
     exporter.aspect = 'source';
     exporter.fitMode = 'cover';
     exporter.codec = 'h264';
