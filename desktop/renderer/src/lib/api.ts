@@ -1938,6 +1938,10 @@ export const api = {
       clipStart?: number;
       clipEnd?: number;
       clipLabel?: string;
+      /** 多选章节：与成片导出同一口径的多段窗口（服务端按累计偏移重排）。 */
+      segments?: { start: number; end: number; label?: string; chapterId?: string }[];
+      /** 片段导出时保留原片绝对时间轴（不归零）。 */
+      keepAbsolute?: boolean;
       style?: SubtitleStylePayload;
     } = {},
   ) =>
@@ -1963,6 +1967,17 @@ export const api = {
         clip_start: opts.clipStart ?? 0,
         clip_end: opts.clipEnd ?? 0,
         clip_label: opts.clipLabel ?? '',
+        ...(opts.segments?.length
+          ? {
+              segments: opts.segments.map((seg) => ({
+                start: seg.start,
+                end: seg.end,
+                label: seg.label ?? '',
+                chapter_id: seg.chapterId,
+              })),
+            }
+          : {}),
+        ...(opts.keepAbsolute ? { keep_absolute_timeline: true } : {}),
         ...(opts.style ? { style: opts.style } : {}),
       }),
     }),

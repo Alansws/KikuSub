@@ -133,6 +133,21 @@ function currentClipChapterId(marks: readonly ChapterMark[]): string {
 function syncExporterClip(marks: readonly ChapterMark[], matchedId = ''): void {
   const clip = exporter.clip;
   if (isFullClip(clip)) return;
+  // 多章选择（`segments`）是**另一套状态**：它的边界是由几个章节拼出来的，
+  // 不是任何单个章节的区间。这里一旦按单章改写，`segments` 会被抹掉，
+  // 弹层勾选立刻失效（2026-12 实测：勾第 2 章后 `segments` 消失，只剩单段）。
+  // 多段时只按 ID 同步标题，边界与段列表原样保留。
+  if (clip.segments?.length) {
+    if (!matchedId) return;
+    const picked = marks.find((item) => item.id === matchedId && item.end !== null);
+    if (!picked) return;
+    const title = (picked.title || '').trim();
+    const segments = clip.segments.map((seg) =>
+      seg.chapterId === matchedId && title ? { ...seg, label: title } : seg,
+    );
+    syncExportClipSilent({ ...clip, segments });
+    return;
+  }
   const targetId = matchedId || clip.chapterId || '';
   let mark = targetId ? marks.find((item) => item.id === targetId && item.end !== null) : undefined;
   if (!mark) {

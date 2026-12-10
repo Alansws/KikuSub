@@ -83,7 +83,6 @@ export type { ExportUiState } from './exportHelpers';
 import {
   DEFAULT_EXPORT_STYLE,
   readSavedExportStyle,
-  readSavedPreviewText,
   saveExportStyleLocal,
 } from './exportStorage';
 import { optimisticTranscribeJob, rangeDoneText } from './transcribeJob';
@@ -933,7 +932,6 @@ export const settings = $state({
 
 /** 烧录样式：字段与 core/video_export.py 的 SubtitleStyle 一一对应。 */
 const initialExportStyle = readSavedExportStyle();
-const initialPreviewText = readSavedPreviewText();
 
 /** 成片导出面板状态。 */
 export const exporter = $state({
@@ -969,14 +967,6 @@ export const exporter = $state({
   styles: null as ExportStyleOptions | null,
   stylesLoaded: false,
   styleError: '',
-  previewText: initialPreviewText,
-  /** 样式预览取帧时刻（秒）；null 时后端自动挑第一句有效字幕处。 */
-  previewAt: null as number | null,
-  /** 预览模式：false=整帧，true=字幕区域特写（看得清字重/描边）。 */
-  previewZoom: false,
-  stylePreviewUrl: '',
-  stylePreviewBusy: false,
-  stylePreviewError: '',
   plan: null as ExportPlan | null,
   planLoading: false,
   planError: '',
@@ -1503,7 +1493,7 @@ export async function loadExportStyles(force = false) {
 }
 
 export function saveExportStyle() {
-  saveExportStyleLocal(exporter.style, exporter.previewText);
+  saveExportStyleLocal(exporter.style);
 }
 
 export function applyExportStylePreset(key: string) {
@@ -1515,7 +1505,6 @@ export function applyExportStylePreset(key: string) {
     () => {
       exporter.style = { ...preset.style };
       saveExportStyle();
-      scheduleStylePreview(0);
     },
   );
 }
@@ -1529,7 +1518,6 @@ export function updateExportStyle(patch: Partial<SubtitleStylePayload>) {
     () => {
       exporter.style = { ...exporter.style, ...patch, preset: patch.preset ?? 'custom' };
       saveExportStyle();
-      scheduleStylePreview();
     },
   );
 }
@@ -1547,7 +1535,6 @@ export function resetExportStyle() {
     () => {
       exporter.style = { ...(preset ? preset.style : fallback!) };
       saveExportStyle();
-      scheduleStylePreview(0);
     },
   );
 }
@@ -1583,7 +1570,6 @@ function applyServerExportUi(raw: Record<string, any> | null | undefined) {
   if (!patchExportFromServer(exporter, raw, app.media?.duration || 0)) return;
   exportCoalesce = null;
   saveExportStyle();
-  scheduleStylePreview(0);
 }
 
 /** 静默同步渲染层本地状态（导出设置 / AI 草稿）到服务端，不产生历史步骤。 */
@@ -1731,6 +1717,9 @@ export function setExportClip(scope: ClipScope) {
       exporter.clip = next;
     },
   );
+  // 范围变了，规格卡 / 时长 / 章节表 / 主按钮文案都要跟着重算：这里显式刷新，
+  // 不依赖页面 `$effect`（导出页可能还没挂载完，或同一帧里连改两次）。
+  scheduleExportPlan(0);
 }
 
 export function syncExportClipSilent(scope: ClipScope) {
@@ -1808,78 +1797,6 @@ export function setExportPerformance(performance: ExportPerformance) {
   );
 }
 
-let stylePreviewTimer: number | undefined;
-let stylePreviewSeq = 0;
-let stylePreviewAbort: AbortController | null = null;
-
-export function scheduleStylePreview(delay = 260) {
-  clearTimeout(stylePreviewTimer);
-  stylePreviewTimer = window.setTimeout(() => {
-    void refreshStylePreview();
-  }, delay);
-}
-
-export async function refreshStylePreview() {
-  if (!app.connected || exporter.mode !== 'burn') return;
-  const seq = ++stylePreviewSeq;
-  stylePreviewAbort?.abort();
-  const controller = new AbortController();
-  stylePreviewAbort = controller;
-  exporter.stylePreviewBusy = true;
-  exporter.stylePreviewError = '';
-  const { width, height } = previewCanvasSize(
-    exporter.plan?.width ?? 0,
-    exporter.plan?.height ?? 0,
-    app.media?.video_width ?? 1280,
-    app.media?.video_height ?? 720,
-    exporter.aspect,
-  );
-  try {
-    const blob = await api.exportStylePreview(
-      {
-        media_id: app.media?.id || '',
-        at: exporter.previewAt ?? undefined,
-        text: exporter.previewText,
-        width,
-        height,
-        fit_mode: exporter.fitMode,
-        color_space: exporter.colorSpace,
-        zoom: exporter.previewZoom,
-        track: exporter.track,
-        lang: exporter.track === 'source' ? '' : exporter.lang,
-        style: exporter.style,
-      },
-      controller.signal,
-    );
-    if (seq !== stylePreviewSeq) return;
-    const url = URL.createObjectURL(blob);
-    if (exporter.stylePreviewUrl) URL.revokeObjectURL(exporter.stylePreviewUrl);
-    exporter.stylePreviewUrl = url;
-  } catch (err) {
-    if (seq !== stylePreviewSeq) return;
-    if ((err as Error).name === 'AbortError') return;
-    exporter.stylePreviewError = (err as Error).message;
-  } finally {
-    if (seq === stylePreviewSeq) exporter.stylePreviewBusy = false;
-  }
-}
-
-export function setPreviewText(text: string) {
-  exporter.previewText = text.slice(0, 120);
-  saveExportStyle();
-  scheduleStylePreview(320);
-}
-
-export function setPreviewAt(at: number | null) {
-  exporter.previewAt = at;
-}
-
-export function setPreviewZoom(zoom: boolean) {
-  if (exporter.previewZoom === zoom) return;
-  exporter.previewZoom = zoom;
-  scheduleStylePreview(0);
-}
-
 export function scheduleExportPlan(delay = 220) {
   clearTimeout(exportPlanTimer);
   exportPlanTimer = window.setTimeout(() => {
@@ -1933,13 +1850,6 @@ export function resetExportPanel(options: { record?: boolean; keepOutDir?: boole
     exporter.writeChapters = true;
     exporter.clip = { start: 0, end: 0, label: '' };
     exporter.style = { ...DEFAULT_EXPORT_STYLE };
-    exporter.previewText = '';
-    exporter.previewAt = null;
-    exporter.previewZoom = false;
-    exporter.stylePreviewError = '';
-    if (exporter.stylePreviewUrl) URL.revokeObjectURL(exporter.stylePreviewUrl);
-    exporter.stylePreviewUrl = '';
-    scheduleStylePreview(0);
   };
   if (!options.record) {
     restore();
@@ -2296,7 +2206,15 @@ export async function restoreDraft(opts: { auto?: boolean } = {}) {
  */
 export async function exportCues(
   format: 'SRT' | 'ASS' | 'VTT' | 'TXT' = 'SRT',
-  opts: { track?: TrackMode; lang?: string; clipStart?: number; clipEnd?: number; clipLabel?: string } = {},
+  opts: {
+    track?: TrackMode;
+    lang?: string;
+    clipStart?: number;
+    clipEnd?: number;
+    clipLabel?: string;
+    segments?: { start: number; end: number; label?: string; chapterId?: string }[];
+    keepAbsolute?: boolean;
+  } = {},
 ) {
   if (!app.cues.length) {
     toast('当前没有可导出的字幕', 'warn');

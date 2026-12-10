@@ -47,9 +47,12 @@ const CUES = [
 const EVAL = String.raw`
   (async () => {
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-    // 先进导出页（侧栏第 8 项），再等样式预览回来
-    document.querySelectorAll('.sb-item')[7]?.click();
-    await sleep(3000);
+    // 先进导出页（按文案定位，不依赖侧栏索引），再等计划与波形回来
+    const navItem = [...document.querySelectorAll('.sb-item')].find(
+      (el) => (el.getAttribute('aria-label') || '').startsWith('导出'),
+    );
+    navItem?.click();
+    await sleep(2600);
     const box = (sel) => {
       const el = document.querySelector(sel);
       if (!el) return null;
@@ -148,8 +151,14 @@ const EVAL = String.raw`
       specVisible,
       deadZone,
       viewH,
-      scopeLabel: (document.querySelector('.clip-label')?.textContent || '').trim(),
-      scopeCount: (document.querySelector('.clip-count')?.textContent || '').trim(),
+      scopeLabel: (document.querySelector('.scope-trigger')?.textContent || '').trim(),
+      scopeCount: (document.querySelector('.scope-trigger .scope-count')?.textContent || '').trim(),
+      // D2：顶栏不许再有「自定义起止时间」的手输框（F4 的根因之一）。
+      manualTimeInputs: [...document.querySelectorAll('.monitor-top input[type="text"]')].length,
+      // 右侧只剩 2 个页签，且不再有「字幕样式」这个平级页签。
+      inspectorTabs: [...document.querySelectorAll('.inspector-head .seg-item, .inspector-head button')]
+        .map((el) => (el.textContent || '').trim())
+        .filter(Boolean),
       summary: specText(document.querySelector('.foot-summary')),
       specWell: specText(document.querySelector('.spec-well')),
       backToReview: [...document.querySelectorAll('.monitor-top button')]
@@ -240,9 +249,22 @@ check(
   { hasStageBar: wide.hasStageBar },
 );
 check(
-  'P4-2：「导出范围」搬进了预览卡的卡片头',
-  Boolean(wide.headExtra) && wide.scopeLabel.includes('导出范围'),
+  'P4-2：范围胶囊在预览卡卡片头里且单行不空',
+  Boolean(wide.headExtra) && Boolean(wide.scopeLabel),
   { headExtra: wide.headExtra, scopeLabel: wide.scopeLabel },
+);
+check(
+  'F4：顶栏没有手输起止时间框',
+  wide.manualTimeInputs === 0,
+  { manualTimeInputs: wide.manualTimeInputs },
+);
+check(
+  'D2：右侧只有「导出成片 / 导出字幕」2 个页签，无「字幕样式」平级页签',
+  wide.inspectorTabs.length === 2 &&
+    wide.inspectorTabs.some((t) => t.includes('导出成片')) &&
+    wide.inspectorTabs.some((t) => t.includes('导出字幕')) &&
+    !wide.inspectorTabs.some((t) => t.includes('字幕样式')),
+  { inspectorTabs: wide.inspectorTabs },
 );
 check(
   'P4-2：「回到核对台」在卡片头右侧出现一次',

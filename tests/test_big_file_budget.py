@@ -111,7 +111,11 @@ SRC = REPO_ROOT / "desktop" / "renderer" / "src"
 #              `lib/reviewFlags.svelte.ts` 的 `refocusAfterFlagFilter()`，
 #              ReviewView 1776 → 1771。两处都按实测值下调，没有放宽。
 BUDGET = {
-    "lib/store.svelte.ts": 3118,
+    # 2026-12-10（导出重构 Phase 3）：后台抽帧样式预览整块删除——`scheduleStylePreview` /
+    #              `refreshStylePreview` / `previewAt` / `previewZoom` / `stylePreview*` 状态与
+    #              定时器全部下线，监看区改用 `lib/exportStyleRender.ts` 做前端 1:1 叠字。
+    #              实测 3090 → 2997，预算同步下调（只降不升）。
+    "lib/store.svelte.ts": 2997,
     "views/ReviewView.svelte": 1771,
 }
 

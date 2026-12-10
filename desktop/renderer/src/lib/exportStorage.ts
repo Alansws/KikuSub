@@ -42,16 +42,12 @@ export function readSavedExportStyle(): { style: SubtitleStylePayload; saved: bo
   return { style: { ...DEFAULT_EXPORT_STYLE }, saved: false };
 }
 
-export function readSavedPreviewText(): string {
-  if (typeof localStorage === 'undefined') return '';
-  return localStorage.getItem(EXPORT_PREVIEW_TEXT_KEY) || '';
-}
-
-export function saveExportStyleLocal(style: SubtitleStylePayload, previewText: string): void {
+export function saveExportStyleLocal(style: SubtitleStylePayload): void {
   if (typeof localStorage === 'undefined') return;
   try {
     localStorage.setItem(EXPORT_STYLE_KEY, JSON.stringify(style));
-    localStorage.setItem(EXPORT_PREVIEW_TEXT_KEY, previewText.slice(0, 120));
+    // 旧版本的「预览文案」键已无用（后台抽帧预览已删除），顺手清掉不留脏数据。
+    localStorage.removeItem(EXPORT_PREVIEW_TEXT_KEY);
   } catch {
     /* 存储不可用时忽略：样式本来也只是一次性的界面偏好 */
   }

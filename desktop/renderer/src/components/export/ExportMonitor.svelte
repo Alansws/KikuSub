@@ -1,18 +1,21 @@
 <script lang="ts">
   /**
-   * 导出页互动监看舞台：
-   * - 支持「互动画面（实时播视频 + 画幅构图预览 + 实时字幕）」「字幕精渲（后端 Pillow 帧）」「字体特写」
-   * - 实时按目标画幅比例塑形（9:16 竖屏挺拔呈现，不再强拉横屏），可选叠加短视频平台安全区参考线
-   * - 底部集成专业剪辑走带：播放/暂停、逐帧步进、设入点 [I]、设出点 [O]、跳入/出点、仅播选区
+   * 导出页监看舞台（清单 §4.2 / D3）。
+   *
+   * 「成片监看」标签与「互动画面 / 字幕精渲 / 字体特写」三段切换**已删除**：
+   * 拖到任意时刻都能直接看画面，那三种模式本来就是同一件事的三种伪装。
+   * 现在这里只有一件事——实时播视频 + 按目标画幅塑形 + **全模式实时叠字**，
+   * 硬字幕/ASS 用 `exportStyleRender.ts` 按后端同一套公式做 1:1 还原
+   * （字体 / 字重 / 字号 / 描边 / 阴影 / 边距 / 双语副行），软字幕与仅封装用清爽默认样式。
+   * 顶栏右端只留「字幕显隐」「竖屏安全区」「回到核对台」。
    */
   import Icon from '../Icon.svelte';
   import { MacButton } from '../ui';
   import type { ExportAspect, ExportFitMode, SubtitleStylePayload } from '../../lib/api';
   import { targetAspectRatio } from '../../lib/exportHelpers';
+  import { captionLayout, captionStyleVars } from '../../lib/exportStyleRender';
   import { tcShort } from '../../lib/time';
   import type { Snippet } from 'svelte';
-
-  export type MonitorMode = 'video' | 'render' | 'zoom';
 
   let {
     videoSrc = '',
@@ -24,13 +27,8 @@
     aspect = 'source',
     fitMode = 'cover',
     aspectChanged = false,
-    mode = 'video',
     showBurnStyle = true,
     style,
-    stylePreviewUrl = '',
-    stylePreviewBusy = false,
-    previewText = '',
-    previewMeta = '',
     liveCaptionLines = [],
     safeGuide = false,
     playing = false,
@@ -42,9 +40,7 @@
     loopSelection = false,
     disabled = false,
     onvideo,
-    onmodechange,
     onsafeguidechange,
-    onpreviewtext,
     ontoggleplay,
     onstepframe,
     onmarkin,
@@ -68,13 +64,8 @@
     aspect?: ExportAspect;
     fitMode?: ExportFitMode;
     aspectChanged?: boolean;
-    mode?: MonitorMode;
     showBurnStyle?: boolean;
     style: SubtitleStylePayload;
-    stylePreviewUrl?: string;
-    stylePreviewBusy?: boolean;
-    previewText?: string;
-    previewMeta?: string;
     liveCaptionLines?: string[];
     safeGuide?: boolean;
     playing?: boolean;
@@ -86,9 +77,7 @@
     loopSelection?: boolean;
     disabled?: boolean;
     onvideo?: (node: HTMLVideoElement | null) => void;
-    onmodechange?: (mode: MonitorMode) => void;
     onsafeguidechange?: (on: boolean) => void;
-    onpreviewtext?: (text: string) => void;
     ontoggleplay?: () => void;
     onstepframe?: (delta: number) => void;
     onmarkin?: () => void;
@@ -134,12 +123,35 @@
     !aspectChanged || fitMode === 'cover' ? 'cover' : 'contain',
   );
 
-  const captionStyleVars = $derived.by(() => {
-    const pos = style.position === 'top' ? `top:${style.margin}%;bottom:auto;` : `bottom:${style.margin}%;top:auto;`;
-    const shadow = style.shadow ? '0 2px 6px rgba(0,0,0,0.85)' : 'none';
-    const outlinePx = Math.max(0, Math.round(style.outline * 1.4 * 10) / 10);
-    return `${pos}color:${style.fill};font-weight:${style.weight === 'regular' ? 400 : style.weight === 'medium' ? 500 : 700};--caption-scale:${style.size};--caption-secondary-fill:${style.secondary_fill || '#E6E6E6'};--caption-secondary-scale:${style.secondary_scale || 0.78};font-family:${style.font},var(--font-cue);text-shadow:${shadow};-webkit-text-stroke:${outlinePx > 0 ? `${outlinePx}px ${style.outline_color}` : '0'};`;
+  // 画框实际展示尺寸：字号必须跟着它走，否则监看里的字与成片对不上（清单 D3）。
+  let boxW = $state(0);
+  let boxH = $state(0);
+  let boxEl = $state<HTMLDivElement | null>(null);
+  let boxObserver: ResizeObserver | null = null;
+
+  $effect(() => {
+    boxObserver?.disconnect();
+    if (!boxEl) return;
+    boxW = boxEl.clientWidth;
+    boxH = boxEl.clientHeight;
+    boxObserver = new ResizeObserver(() => {
+      if (!boxEl) return;
+      boxW = boxEl.clientWidth;
+      boxH = boxEl.clientHeight;
+    });
+    boxObserver.observe(boxEl);
+    return () => boxObserver?.disconnect();
   });
+
+  const caption = $derived(
+    boxW > 0 && boxH > 0
+      ? captionLayout(style, boxW, boxH)
+      : captionLayout(style, planWidth || mediaWidth || 1280, planHeight || mediaHeight || 720),
+  );
+  const captionStyleText = $derived(captionStyleVars(caption));
+  // 只有硬字幕/ASS 才做 1:1 还原；软字幕与仅封装用清爽默认样式（但依然显示）。
+  const faithful = $derived(Boolean(showBurnStyle));
+
 
   function handleTimeUpdate() {
     if (!videoEl) return;
@@ -203,8 +215,10 @@
       <!-- 成片比例画框：竖屏挺拔居中、横屏舒展铺满，永不被强拉变形 -->
       <div
         class="canvas-box"
+        bind:this={boxEl}
         class:portrait={isPortrait}
         class:blur-bg={aspectChanged && fitMode === 'blur'}
+        class:faithful={faithful}
         style={`aspect-ratio:${frameRatio.toFixed(4)};`}
       >
           {#if videoSrc && !videoFailed}
@@ -228,7 +242,7 @@
           {/if}
 
           {#if captionsVisible && liveCaptionLines.length}
-            <div class="live-caption" class:portrait={isPortrait} style={captionStyleVars}>
+            <div class="live-caption" class:portrait={isPortrait} style={captionStyleText}>
               {#each liveCaptionLines as line, idx (idx)}
                 <span class:secondary={liveCaptionLines.length > 1 && idx === 0}>{line}</span>
               {/each}
@@ -517,20 +531,25 @@
     align-items: center;
     gap: 2px;
     text-align: center;
+    /* 字体族 / 字号 / 字重 / 描边 / 阴影 / 边距全部由 exportStyleRender.ts 内联给出
+       （与后端 style_metrics() 同公式），这里只留排版骨架。 */
     font-family: var(--font-cue);
-    font-weight: 700;
-    font-size: clamp(13px, 2.2vw, 19px);
-    line-height: 1.28;
+    line-height: 1.16;
     pointer-events: none;
     paint-order: stroke fill;
-    transform: scale(var(--caption-scale, 1));
   }
-  .live-caption.portrait {
-    font-size: clamp(11px, 1.5vw, 15px);
+  /* 软字幕 / 仅封装：不假装 1:1，用清爽默认样式保证「拖到任意时刻都看得见字」。 */
+  .canvas-box:not(.faithful) .live-caption {
+    font-family: var(--font-cue);
+    font-weight: 600;
+    font-size: clamp(12px, 1.9vw, 17px);
+    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
   }
   .live-caption span.secondary {
     font-size: calc(1em * var(--caption-secondary-scale, 0.78));
-    color: var(--caption-secondary-fill, #e6e6e6);
+    /* 副行颜色由 exportStyleRender 内联给出（`--caption-secondary-fill`）；
+       兜底用语义令牌而不是写死色值，否则换主题时副行会脱离色板。 */
+    color: var(--caption-secondary-fill, var(--ink-2));
     opacity: 0.92;
   }
 

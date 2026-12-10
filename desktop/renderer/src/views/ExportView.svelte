@@ -9,6 +9,8 @@
   import Icon from '../components/Icon.svelte';
   import ExportMonitor from '../components/export/ExportMonitor.svelte';
   import ExportScopePopover from '../components/export/ExportScopePopover.svelte';
+  import ExportSubtitlePanel from '../components/export/ExportSubtitlePanel.svelte';
+  import ExportVideoPanel from '../components/export/ExportVideoPanel.svelte';
   import ExportTrimTimeline from '../components/export/ExportTrimTimeline.svelte';
   import {
     InfoTooltip,
@@ -40,6 +42,10 @@
     normalizeClip,
     type ClipScope,
   } from '../lib/clipRange';
+  import {
+    scopeForChapterSelection,
+    toggleChapterSelection,
+  } from '../lib/exportSegments';
   import { pickVideoExportDir } from '../lib/mediaPath';
   import { monitorSrc } from '../lib/monitorSource';
   import {
@@ -79,7 +85,7 @@
   import { mediaSpec } from '../lib/mediaSpec';
   import { isTypingTarget } from '../lib/typing';
 
-  type InspectorTab = 'video' | 'style' | 'subtitle';
+  type InspectorTab = 'video' | 'subtitle';
 
   let inspectorTab = $state<InspectorTab>('video');
   let safeGuide = $state(false);
@@ -443,12 +449,36 @@
   const planSpec = $derived(exportSpec(plan, exporter.codec));
   const estimated = $derived(planSpec.estimated || '—');
   const outLabel = $derived(exportSpecLabel(plan, exporter.codec, exporter.mode));
+  /** 当前选中的章节 ID（与 `exporter.clip.segments` 同源，波形色条与弹层都读它）。 */
+  const selectedChapterIds = $derived(
+    (exporter.clip.segments ?? []).map((seg) => seg.chapterId || '').filter(Boolean),
+  );
+
+  /** 点章节色条 = 勾选 / 取消（与弹层里的复选框走同一个纯函数，绝不各写一套）。 */
+  function toggleChapter(chapterId: string) {
+    const nextIds = toggleChapterSelection(selectedChapterIds, chapterId);
+    setExportClip(scopeForChapterSelection(chapters.marks, nextIds));
+  }
+
+  const segmentCount = $derived(exporter.clip.segments?.length ?? 0);
+  const splitMode = $derived(segmentCount >= 2 && exporter.splitByChapter);
+  const mergeMode = $derived(segmentCount >= 2 && !exporter.splitByChapter);
+  const primaryLabel = $derived.by(() => {
+    if (exporter.running) return '导出中…';
+    if (exporter.result) return '再导一份';
+    if (splitMode) return `按章导出 ${segmentCount} 个文件`;
+    if (mergeMode) return `合并导出 ${segmentCount} 个章节`;
+    if (scoped) return '导出本段成片';
+    return '开始导出';
+  });
   const dockSummary = $derived.by(() => {
     if (inspectorTab === 'subtitle') {
-      const trk = subTrack === 'both' ? '双语' : subTrack === 'target' ? '译文' : '原文';
+      const trk = exporter.track === 'both' ? '双语' : exporter.track === 'target' ? '译文' : '原文';
       const cnt = scoped ? `${scopeSpan.count} 条` : `${app.cues.length} 条`;
       return `${subFormat} · ${trk} · ${cnt}`;
     }
+    if (mergeMode) return `${segmentCount} 个章节 · 合并为 1 个成片 · ${planSpec.estimated || '—'}`;
+    if (splitMode) return `按章拆分 ${segmentCount} 个文件 · ${planSpec.estimated || '—'}`;
     if (!app.media) return '字幕文件可随时导出 · 成片需先导入媒体';
     // P4-4：摘要**只留核心预估**。原来这里是
     // `烧录硬字幕 · 原文 · 640×360 · 平台推荐 · ≈ 740 KB · 7s` ——
@@ -565,8 +595,7 @@
 
   const inspectorTabOptions: SegmentOption[] = [
     { id: 'exp-tab-video', value: 'video', label: '导出成片' },
-    { id: 'exp-tab-style', value: 'style', label: '字幕样式' },
-    { id: 'exp-tab-subtitle', value: 'subtitle', label: '字幕文件' },
+    { id: 'exp-tab-subtitle', value: 'subtitle', label: '导出字幕' },
   ];
 
   const modeOptions = $derived<SegmentOption[]>(
@@ -721,10 +750,6 @@
     </ExportMonitor>
 
     <div class="stage-foot">
-      {#if exporter.stylePreviewError}
-        <div class="warn-text">{exporter.stylePreviewError}</div>
-      {/if}
-
       {#if plan}
         <!--
           P4-3 + §7 #2：规格**只在这一处**。
@@ -826,10 +851,12 @@
         chapters={chapters.marks}
         {playTime}
         clip={exporter.clip}
+        selectedChapterIds={selectedChapterIds}
         disabled={exporter.running}
         onseek={seekTo}
         onscrub={scrubTo}
         oncommitclip={(scope: ClipScope) => setExportClip(scope)}
+        ontogglechapter={toggleChapter}
       />
     {/if}
   </section>
@@ -858,480 +885,47 @@
       {/if}
 
       {#if inspectorTab === 'video'}
-        <InsetGroup
-          title="封装与字幕"
-          description="章节标记按起点排序写入容器，IINA 等播放器可直接跳转（可在核对台右侧「章节」页签添加）。"
-        >
-          <InsetRow label="形式" info={modeInfoText}>
-            <SegmentedControl
-              size="sm"
-              value={exporter.mode}
-              options={modeOptions}
-              ariaLabel="导出形式"
-              onchange={setMode}
-            />
-          </InsetRow>
-
-          {#if scoped && exporter.mode === 'copy'}
-            <div class="clip-copy-hint">
-              <Icon name="warn" size={12} />
-              <span>
-                仅封装按关键帧切片，精切（严格 {formatDuration(scopeLength)}）请改用「烧录硬字幕」或「软字幕」。
-              </span>
-            </div>
-          {/if}
-
-          <InsetRow label="字幕轨">
-            <SegmentedControl
-              size="sm"
-              value={exporter.track}
-              options={videoTrackOptions}
-              ariaLabel="成片字幕轨"
-              onchange={(v) => setExportTrack(v as 'source' | 'target' | 'both')}
-            />
-          </InsetRow>
-
-          {#if exporter.track !== 'source'}
-            <InsetRow label="译文语种" nowrap>
-              <!-- N2：统一外壳的原生 select；保留 `.insp-select` 作兼容钩子。 -->
-              <SelectControl
-                selectClass="insp-select"
-                value={exporter.lang}
-                onchange={(e) => setExportLang((e.currentTarget as HTMLSelectElement).value)}
-                ariaLabel="译文语种"
-                title="选择译文语种"
-              >
-                {#each translationLangs as lang (lang)}
-                  <option value={lang}>{lang}</option>
-                {/each}
-              </SelectControl>
-            </InsetRow>
-          {/if}
-
-          <InsetRow
-            label="章节标记"
-            sublabel={chapterCount() ? `${chapterCount()} 个` : '暂无'}
-          >
-            <!--
-              P4-6：换 `ui/ToggleSwitch`，**右边只留开关**。
-              原来左边写「章节标记」、右边又写「☑ 写入章节标记」—— 同一句话说两遍。
-            -->
-            <ToggleSwitch
-              size="sm"
-              checked={exporter.writeChapters && chapterCount() > 0}
-              disabled={!chapterCount() || exporter.running}
-              ariaLabel="写入章节标记"
-              title="按起点排序写入容器；IINA 等播放器可直接跳转"
-              onclick={() => setExportChapters(!exporter.writeChapters)}
-            />
-          </InsetRow>
-
-          <InsetRow label="随片字幕">
-            <ToggleSwitch
-              size="sm"
-              checked={exporter.exportSrt}
-              ariaLabel="同时导出 SRT"
-              title="除成片外，另存一份与当前时间轴一致的 SRT 字幕文件"
-              onclick={() => setExportSrt(!exporter.exportSrt)}
-            />
-          </InsetRow>
-        </InsetGroup>
-
-        <!--
-          P4-7：原来右栏 12 行每行一个 ⓘ 圆圈问号，一屏一片问号。
-          现在改成**段落级说明**（`InsetGroup.description`），行内只保留真需要
-          单条解释的 1–2 个（构图填充、画质码率）。
-        -->
-        <InsetGroup
-          title="画幅与画质"
-          description="对标短视频平台发布规格；原比例会自动尊重 iPhone 竖屏旋转方向，绝不强拉横屏。分辨率按短边定档：9:16 竖屏选 1080p 输出 1080×1920。"
-        >
-          <div class:dim={exporter.mode === 'copy'}>
-            <InsetRow label="画幅比例" nowrap>
-              <SelectControl
-                selectClass="insp-select"
-                value={exporter.aspect}
-                disabled={exporter.running || exporter.mode === 'copy'}
-                onchange={(e) => setAspect((e.currentTarget as HTMLSelectElement).value)}
-                ariaLabel="画幅比例"
-              >
-                {#each aspectList as item (item.key)}
-                  <option value={item.key}>{item.label}</option>
-                {/each}
-              </SelectControl>
-            </InsetRow>
-
-            {#if showFitRow}
-              <InsetRow
-                label="构图填充"
-                info="当目标画幅与原片不同时的适配方式：居中裁切满屏 / 原画模糊背景 / 黑边保留。"
-              >
-                <SegmentedControl
-                  size="sm"
-                  value={exporter.fitMode}
-                  options={fitModeOptions}
-                  ariaLabel="构图填充"
-                  onchange={setFitMode}
-                />
-              </InsetRow>
-            {/if}
-
-            <InsetRow
-              label="分辨率"
-              nowrap
-            >
-              <SelectControl
-                selectClass="insp-select"
-                value={exporter.resolution}
-                disabled={exporter.running || exporter.mode === 'copy'}
-                onchange={(e) => setResolution((e.currentTarget as HTMLSelectElement).value)}
-                ariaLabel="分辨率"
-              >
-                {#each resolutionList as res (res.key)}
-                  <option value={res.key}>{res.label}</option>
-                {/each}
-              </SelectControl>
-            </InsetRow>
-
-            <InsetRow
-              label="画质码率"
-              info={exporter.mode === 'copy' ? '仅封装保持源画质' : activePresetHint}
-              nowrap
-            >
-              <!--
-                P4-5 ①：「画质码率」原来是一个 4 项的分段控件（轻量分享 / 平台推荐 /
-                高画质 / 母版收藏），宽度把这一行挤成两行（锯齿）。改成**原生下拉**，
-                与相邻的分辨率 / 画幅比例一致。
-              -->
-              <SelectControl
-                selectClass="insp-select"
-                value={exporter.preset}
-                disabled={exporter.running || exporter.mode === 'copy'}
-                onchange={(e) => setPreset((e.currentTarget as HTMLSelectElement).value)}
-                ariaLabel="画质码率"
-                title={activePresetHint}
-              >
-                {#each presetCards as preset (preset.key)}
-                  <option value={preset.key}>{preset.label}</option>
-                {/each}
-              </SelectControl>
-            </InsetRow>
-
-            <InsetRow label="编码格式" info={activeCodecHint} nowrap>
-              <SegmentedControl
-                size="sm"
-                value={exporter.codec}
-                options={codecOptions}
-                ariaLabel="视频编码格式"
-                onchange={setCodec}
-              />
-            </InsetRow>
-
-            <InsetRow
-              label="色彩空间"
-              sublabel={app.media?.is_hdr ? `检测到 ${app.media.hdr_format || 'HDR'}` : undefined}
-              info={activeColorHint}
-              nowrap
-            >
-              <!-- P4-5 ②：「自动（HDR 转 Rec.709）」收窄成「自动」（完整说明在 tooltip 里）。 -->
-              <SelectControl
-                selectClass="insp-select"
-                value={exporter.colorSpace}
-                disabled={exporter.running || exporter.mode === 'copy'}
-                onchange={(e) => setColorSpace((e.currentTarget as HTMLSelectElement).value)}
-                ariaLabel="色彩空间"
-                title={activeColorHint}
-              >
-                {#each colorSpaceList as cs (cs.key)}
-                  <option value={cs.key}>{shortLabel(cs.key, cs.label)}</option>
-                {/each}
-              </SelectControl>
-            </InsetRow>
-          </div>
-        </InsetGroup>
-
-        <InsetGroup
-          title="性能与输出"
-          description="CPU 档位决定编码占用的核心数：低档约 15%、平衡约 25–30%、高档全核冲刺。越高的档位越快，也越影响你同时做别的事。"
-        >
-          <div class:dim={exporter.mode === 'copy'}>
-            <InsetRow label="CPU 占用" info={activePerfHint} nowrap>
-              <!-- P4-5 ④：「后台流畅 / 平衡 / 性能拉满」收窄成「低 / 平衡 / 高」。 -->
-              <SelectControl
-                selectClass="insp-select"
-                value={exporter.performance}
-                disabled={exporter.running || exporter.mode === 'copy'}
-                onchange={(e) => setPerformance((e.currentTarget as HTMLSelectElement).value)}
-                ariaLabel="CPU 占用"
-                title={activePerfHint}
-              >
-                {#each perfList as p (p.key)}
-                  <option value={p.key}>{shortLabel(p.key, p.label)}</option>
-                {/each}
-              </SelectControl>
-            </InsetRow>
-          </div>
-
-          <InsetRow label="目录">
-            <span class="out-path mono" title={exporter.outDir}>{exporter.outDir || '—'}</span>
-            <MacButton variant="secondary" size="sm" onclick={chooseOutDir} disabled={exporter.running}>
-              更改
-            </MacButton>
-            <MacButton
-              variant="ghost"
-              size="sm"
-              onclick={() => exporter.outDir && window.kikusub.openPath(exporter.outDir)}
-            >
-              打开
-            </MacButton>
-          </InsetRow>
-        </InsetGroup>
-      {:else if inspectorTab === 'style'}
-        {#if !showStyleEditor}
-          <InsetGroup>
-            <div class="style-disabled-note">
-              <span>当前成片模式不烧录字幕；切至「烧录硬字幕」或导出 ASS 即可调样式。</span>
-              <MacButton variant="secondary" size="sm" onclick={() => setMode('burn')} disabled={exporter.running}>
-                切至烧录硬字幕
-              </MacButton>
-            </div>
-          </InsetGroup>
-        {/if}
-
-        <InsetGroup
-          title="样式预设"
-          description={burnMode ? '用于烧录硬字幕与 ASS 导出' : '用于 ASS 字幕导出（当前成片模式不烧录）'}
-        >
-          {#snippet headerAction()}
-            <MacButton variant="ghost" size="sm" onclick={resetExportStyle} disabled={exporter.running}>
-              恢复默认
-            </MacButton>
-          {/snippet}
-          <div class="preset-grid">
-            {#each stylePresets as preset (preset.key)}
-              <button
-                type="button"
-                class="style-preset"
-                class:on={matchedPreset === preset.key}
-                onclick={() => applyExportStylePreset(preset.key)}
-                disabled={exporter.running}
-                title={preset.hint}
-              >
-                {preset.label}
-              </button>
-            {/each}
-          </div>
-        </InsetGroup>
-
-        <InsetGroup title="字体与排版">
-          <InsetRow label="字体" compact nowrap>
-            <SelectControl
-              selectClass="insp-select"
-              value={exporter.style.font}
-              onchange={(e) => updateExportStyle({ font: (e.currentTarget as HTMLSelectElement).value })}
-              disabled={exporter.running}
-              ariaLabel="字幕字体"
-            >
-              {#each styleFonts as font (font.key)}
-                <option value={font.key} disabled={!font.available}>
-                  {font.label}{font.available ? '' : '（不可用）'}
-                </option>
-              {/each}
-            </SelectControl>
-          </InsetRow>
-
-          <InsetRow label="字重" compact>
-            <SegmentedControl
-              size="sm"
-              value={exporter.style.weight}
-              options={weightOptions}
-              ariaLabel="字重"
-              onchange={setWeight}
-            />
-          </InsetRow>
-
-          <InsetRow label="字号" compact>
-            <input
-              class="slider"
-              type="range"
-              min={styleRanges.size[0]}
-              max={styleRanges.size[1]}
-              step="0.02"
-              value={exporter.style.size}
-              oninput={(e) => updateExportStyle({ size: Number(e.currentTarget.value) })}
-              disabled={exporter.running}
-            />
-            <span class="num mono">{Math.round(exporter.style.size * 100)}%</span>
-          </InsetRow>
-
-          <InsetRow label="描边" compact>
-            <input
-              class="slider"
-              type="range"
-              min={styleRanges.outline[0]}
-              max={styleRanges.outline[1]}
-              step="0.05"
-              value={exporter.style.outline}
-              oninput={(e) => updateExportStyle({ outline: Number(e.currentTarget.value) })}
-              disabled={exporter.running}
-            />
-            <span class="num mono">{Math.round(exporter.style.outline * 100)}%</span>
-          </InsetRow>
-
-          <InsetRow label="位置" compact>
-            <SegmentedControl
-              size="sm"
-              value={exporter.style.position}
-              options={positionOptions}
-              ariaLabel="字幕位置"
-              onchange={(v) => setPosition(v as 'bottom' | 'top')}
-            />
-          </InsetRow>
-
-          <InsetRow label="边距" compact>
-            <input
-              class="slider"
-              type="range"
-              min={styleRanges.margin[0]}
-              max={styleRanges.margin[1]}
-              step="0.1"
-              value={exporter.style.margin}
-              oninput={(e) => updateExportStyle({ margin: Number(e.currentTarget.value) })}
-              disabled={exporter.running}
-            />
-            <span class="num mono">{exporter.style.margin.toFixed(1)}%</span>
-          </InsetRow>
-
-          <InsetRow label="阴影" compact>
-            <label class="chk">
-              <input
-                type="checkbox"
-                checked={exporter.style.shadow}
-                onchange={(e) => updateExportStyle({ shadow: e.currentTarget.checked })}
-                disabled={exporter.running}
-              />
-              <span class="chk-text">启用阴影</span>
-            </label>
-          </InsetRow>
-        </InsetGroup>
-
-        <InsetGroup title="颜色与双语">
-          <InsetRow label="主行 / 描边色" compact>
-            <input
-              class="color"
-              type="color"
-              title="主行颜色"
-              aria-label="主行颜色"
-              value={exporter.style.fill}
-              oninput={(e) => updateExportStyle({ fill: e.currentTarget.value.toUpperCase() })}
-              disabled={exporter.running}
-            />
-            <input
-              class="color"
-              type="color"
-              title="描边颜色"
-              aria-label="描边颜色"
-              value={exporter.style.outline_color}
-              oninput={(e) => updateExportStyle({ outline_color: e.currentTarget.value.toUpperCase() })}
-              disabled={exporter.running}
-            />
-          </InsetRow>
-
-          {#if showBilingualStyle}
-            <InsetRow label="原文比例" compact>
-              <input
-                class="slider"
-                type="range"
-                min={secScaleRange[0]}
-                max={secScaleRange[1]}
-                step="0.02"
-                value={exporter.style.secondary_scale ?? 0.78}
-                oninput={(e) =>
-                  updateExportStyle({ secondary_scale: Number(e.currentTarget.value) })}
-                disabled={exporter.running}
-              />
-              <span class="num mono">{Math.round((exporter.style.secondary_scale ?? 0.78) * 100)}%</span>
-            </InsetRow>
-
-            <InsetRow label="原文颜色" compact>
-              <input
-                class="color"
-                type="color"
-                aria-label="原文颜色"
-                value={exporter.style.secondary_fill ?? '#E6E6E6'}
-                oninput={(e) =>
-                  updateExportStyle({ secondary_fill: e.currentTarget.value.toUpperCase() })}
-                disabled={exporter.running}
-              />
-            </InsetRow>
-          {/if}
-        </InsetGroup>
-
-        {#if exporter.styles && !exporter.styles.fonts_ok}
-          <div class="warn-text">{exporter.styles.font_error}</div>
-        {:else if exporter.styleError}
-          <div class="warn-text">{exporter.styleError}</div>
-        {/if}
+        <ExportVideoPanel
+          {scoped}
+          {scopeLength}
+          {hasTranslations}
+          {translationLangs}
+          {plan}
+          {planSpec}
+          {inspectorTab}
+        />
       {:else}
-        <InsetGroup
-          title="独立字幕导出"
-          description={subFormat === 'ASS'
-            ? 'ASS 保留字体、字号、描边与双语独立主副行样式，IINA / mpv / Aegisub 原生可读。'
-            : '双语按官方双语 SRT 写法，同一时间轴下原文与译文各一条，译文缺失不留空行。'}
-        >
-          <InsetRow label="字幕轨">
-            <SegmentedControl
-              size="sm"
-              value={subTrack}
-              options={subTrackOptions}
-              ariaLabel="字幕文件轨道"
-              onchange={(v) => (subTrack = v as 'source' | 'target' | 'both')}
-            />
-          </InsetRow>
-
-          <InsetRow label="文件格式">
-            <SegmentedControl
-              size="sm"
-              value={subFormat}
-              options={subFormatOptions}
-              ariaLabel="字幕格式"
-              onchange={(v) => (subFormat = v as 'SRT' | 'ASS' | 'VTT' | 'TXT')}
-            />
-          </InsetRow>
-
-          {#if subTrack !== 'source'}
-            <InsetRow label="译文语种" nowrap>
-              <SelectControl
-                selectClass="insp-select"
-                bind:value={subLang}
-                ariaLabel="字幕译文语种"
-                title="字幕译文语种"
-              >
-                {#each translationLangs as lang (lang)}
-                  <option value={lang}>{lang}</option>
-                {/each}
-              </SelectControl>
-            </InsetRow>
-          {/if}
-
-          {#if lastSubtitle}
-            <InsetRow label="最近导出">
-              <MacButton
-                variant="ghost"
-                size="sm"
-                class="path-link mono"
-                title={lastSubtitle}
-                onclick={() => window.kikusub.revealInFinder(lastSubtitle)}
-              >
-                {lastSubtitle.split('/').pop()}
-              </MacButton>
-            </InsetRow>
-          {/if}
-        </InsetGroup>
+        <ExportSubtitlePanel
+          {scoped}
+          clip={exporter.clip}
+          {hasTranslations}
+          {translationLangs}
+          defaultTrack={exporter.track}
+          defaultLang={exporter.lang}
+          splitByChapter={exporter.splitByChapter}
+        />
       {/if}
     </div>
 
+    <!--
+      D2：输出目录固定在底部 Dock，永不滚出首屏；摘要与主按钮同一块。
+      主按钮文案按「全片 / 单段 / 合并多章 / 按章拆分」四种语义给出，不再永远写「开始导出」。
+    -->
     <div class="inspector-foot">
+      <div class="dock-dir">
+        <Icon name="folder" size={11} />
+        <span class="out-path mono" title={exporter.outDir}>{exporter.outDir || '—'}</span>
+        <MacButton variant="ghost" size="sm" onclick={chooseOutDir} disabled={exporter.running}>
+          更改
+        </MacButton>
+        <MacButton
+          variant="ghost"
+          size="sm"
+          onclick={() => exporter.outDir && window.kikusub.openPath(exporter.outDir)}
+        >
+          打开
+        </MacButton>
+      </div>
       <div class="foot-summary">{dockSummary}</div>
       <div class="actions">
         {#if inspectorTab === 'subtitle'}
@@ -1354,7 +948,7 @@
             disabled={!app.media || exporter.running || !app.cues.length || (scoped && !scopeSpan.count) || (exporter.track !== 'source' && !selectedTranslation)}
           >
             <Icon name="export" size={13} />
-            {exporter.running ? '导出中…' : exporter.result ? '再导一份' : '开始导出'}
+            {primaryLabel}
           </MacButton>
         {/if}
       </div>
@@ -1482,6 +1076,22 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
+  }
+  /* D2：目录行固定在底部 Dock，路径截断但不折行，两个按钮不参与压缩。 */
+  .dock-dir {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    color: var(--ink-3);
+  }
+  .dock-dir .out-path {
+    flex: 1 1 auto;
+    text-align: left;
+    max-width: 100%;
+  }
+  .dock-dir :global(button) {
+    flex: 0 0 auto;
   }
   .foot-summary {
     font-size: 11px;

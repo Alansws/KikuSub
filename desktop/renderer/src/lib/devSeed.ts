@@ -22,7 +22,7 @@ import {
   type ReviewSource,
   type TtsVoiceInfo,
 } from './api';
-import { loadChapters } from './chapters.svelte';
+import { loadChapters, chapters } from './chapters.svelte';
 import { openHandoffPanel, refreshHandoff } from './handoff.svelte';
 import { loadLexicon } from './lexicon.svelte';
 import { transcribeTask } from './transcribeTask.svelte';
@@ -30,6 +30,7 @@ import { applyDevAgentCockpit } from './workspaceSync.svelte';
 import { confirmSheet } from './confirmSheet.svelte';
 import {
   app,
+  exporter,
   loadTranslations,
   openMedia,
   openSubtitle,
@@ -215,6 +216,19 @@ export async function applyDevSeed(seed: {
         app,
         setView,
         confirmSheet,
+        // 导出范围：无窗口验收要能读到真实状态（segments / 章节 mark 形状），
+        // 而不是靠猜 DOM。只读引用，不额外开放写接口。
+        exporterState: () => ({
+          clip: JSON.parse(JSON.stringify(exporter.clip)),
+          splitByChapter: exporter.splitByChapter,
+          chapters: chapters.marks.map((mark) => ({
+            id: mark.id,
+            start: mark.start,
+            end: mark.end,
+            cueCount: mark.coverage?.cue_count ?? 0,
+          })),
+          cueCount: app.cues.length,
+        }),
       };
     }
     if (seed.rescue) {
