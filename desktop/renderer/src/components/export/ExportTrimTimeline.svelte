@@ -25,6 +25,7 @@
     type ClipSegment,
   } from '../../lib/clipRange';
   import { formatDuration, parseTimeInput, tcShort } from '../../lib/time';
+  import { chapterStripItems, POINT_HIT_W } from '../../lib/chapterStrip';
   import { paintRuler } from '../../lib/waveformDraw';
   import {
     clampTimelineView,
@@ -118,6 +119,14 @@
       : spanLen,
   );
   const selectedSet = $derived(new Set(selectedChapterIds));
+  /**
+   * 章节色条的展示区间（2026-12-10 修复「色条被时刻点切断」）。
+   *
+   * 规则与后端 `layout_chapters`、核对台 `ChapterTrack` 同一口径，实现在
+   * `lib/chapterStrip.ts`（纯函数 + 单测）。旧实现在这里写 `mark.end ?? duration`，
+   * 让每个时刻点都铺一条「从自己到片尾」的灰条盖住真章节，色条因此被切断。
+   */
+  const stripItems = $derived(chapterStripItems(chapters, duration));
   // 弹层里勾选章节会换掉整组 segments：视窗自动收到「所有选中段 + 一点边距」，
   // 保证跳选的两章都出现在可见范围内（否则第二章可能在视窗外，色条也数不到）。
   let lastSegKey = '';
@@ -218,6 +227,25 @@
     return Math.max(0, Math.min(duration, viewStart + ratio * viewSpan));
   }
 
+  /** 圆角矩形路径：只负责 path，fill / stroke 交给调用方。 */
+  function roundRectPath(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    r: number,
+  ) {
+    const rad = Math.max(0, Math.min(r, w / 2, h / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rad);
+    ctx.arcTo(x + w, y + h, x, y + h, rad);
+    ctx.arcTo(x, y + h, x, y, rad);
+    ctx.arcTo(x, y, x + w, y, rad);
+    ctx.closePath();
+  }
+
   function resolveToken(name: string, fallback: string): string {
     if (!wrapEl) return fallback;
     const raw = getComputedStyle(wrapEl).getPropertyValue(name).trim();
@@ -255,6 +283,7 @@
     const sep = resolveToken('--line', 'rgba(128,128,128,0.22)');
     const sepStrong = resolveToken('--line-strong', 'rgba(128,128,128,0.45)');
     const ink3 = resolveToken('--ink-3', '#888');
+    const ink2 = resolveToken('--ink-2', '#666');
     const waveCol = resolveToken('--wave-bar', 'rgba(100,150,240,0.55)');
     const cueCol = resolveToken('--accent-soft', 'rgba(59,130,246,0.24)');
     const accentCol = resolveToken('--accent', '#3b82f6');
@@ -273,30 +302,46 @@
 
     const stripTop = RULER_H + 2;
     const stripBottom = stripTop + STRIP_H;
-    // 章节色条：选中 = 强调色胶囊，未选 = 中性细条。
-    if (chapters.length) {
-      for (const mark of chapters) {
-        const end = mark.end ?? duration;
-        if (end < vStart || mark.start > vStart + vSpan) continue;
-        const x0 = Math.max(0, xOf(mark.start));
-        const x1 = Math.min(w, xOf(end));
+    /**
+     * 章节色条：**先画全部区间，再画全部时刻点**。
+     *
+     * 顺序不能反：时刻点只有 8px 宽，一旦先画就会被相邻章节的胶囊盖掉；
+     * 而「每条标记各画各的、后画的盖先画的」正是旧实现把色条画错的机制。
+     * 区间用胶囊（选中 = 强调色，未选 = 中性细条），时刻点用「1px 竖线 + 菱形」，
+     * 与核对台 `ChapterTrack` 的时刻点同一套语言——同一个数据在两处长得一样。
+     */
+    if (stripItems.length) {
+      for (const item of stripItems) {
+        if (item.isPoint) continue;
+        const x0 = Math.max(0, xOf(item.start));
+        const x1 = Math.min(w, xOf(item.end));
+        if (x1 < -2 || x0 > w + 2) continue;
         const barW = Math.max(3, x1 - x0 - 2);
-        const picked = selectedSet.has(mark.id) || clip.chapterId === mark.id;
+        const picked = selectedSet.has(item.mark.id) || clip.chapterId === item.mark.id;
         ctx.fillStyle = picked ? accentCol : sep;
         ctx.globalAlpha = picked ? 0.55 : 0.35;
-        const r = 3;
-        const y = stripTop + 3;
-        const bh = STRIP_H - 6;
-        ctx.beginPath();
-        ctx.moveTo(x0 + r, y);
-        ctx.arcTo(x0 + barW, y, x0 + barW, y + bh, r);
-        ctx.arcTo(x0 + barW, y + bh, x0, y + bh, r);
-        ctx.arcTo(x0, y + bh, x0, y, r);
-        ctx.arcTo(x0, y, x0 + barW, y, r);
-        ctx.closePath();
+        roundRectPath(ctx, x0, stripTop + 3, barW, STRIP_H - 6, 3);
         ctx.fill();
       }
       ctx.globalAlpha = 1;
+
+      for (const item of stripItems) {
+        if (!item.isPoint) continue;
+        const px = Math.max(1, Math.min(w - 1, xOf(item.start)));
+        const cy = stripTop + STRIP_H / 2;
+        ctx.globalAlpha = 0.5;
+        ctx.fillStyle = sepStrong;
+        ctx.fillRect(px - 0.5, stripTop + 2, 1, STRIP_H - 4);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = ink2;
+        ctx.beginPath();
+        ctx.moveTo(px, cy - 4);
+        ctx.lineTo(px + 4, cy);
+        ctx.lineTo(px, cy + 4);
+        ctx.lineTo(px - 4, cy);
+        ctx.closePath();
+        ctx.fill();
+      }
     }
 
     // 波形柱
@@ -652,35 +697,60 @@
   >
     <canvas bind:this={canvasEl}></canvas>
 
-    <!-- 章节色条：单独一层，单击勾选（不进入框选状态机） -->
+    <!-- 章节色条：区间单击 = 勾选/取消该章；时刻点单击 = 跳转（它无法成为导出区间） -->
     <div class="chapter-strip" style={`top:${stripTopPx}px;height:${STRIP_H}px`}>
-      {#each chapters as mark (mark.id)}
-        {@const end = mark.end ?? duration}
-        {@const x0 = Math.max(0, xOf(mark.start))}
-        {@const x1 = Math.min(width, xOf(end))}
-        {#if x1 > 0 && x0 < width && x1 - x0 > 2}
+      {#each stripItems as item (item.mark.id)}
+        {@const x0 = xOf(item.start)}
+        {@const x1 = xOf(item.end)}
+        {#if item.isPoint}
+          <!--
+            时刻点的热区是**固定 14px 的竖条**，只覆盖自己。
+            旧实现给它 `width: x1 - x0` 且 x1 取自 `end ?? duration`，
+            于是每个时刻点都在真章节上面盖了一条铺到片尾的透明按钮，
+            点「章节三」实际切换的是「后射精点」。
+          -->
           <button
             type="button"
-            class="chapter-hit"
-            class:selected={selectedSet.has(mark.id)}
-            style={`left:${x0}px;width:${Math.max(4, x1 - x0 - 2)}px`}
+            class="chapter-point"
+            style={`left:${Math.max(0, Math.min(width - POINT_HIT_W, x0 - POINT_HIT_W / 2))}px`}
             disabled={disabled}
             onclick={(e) => {
               e.stopPropagation();
-              ontogglechapter?.(mark.id);
+              onseek?.(item.start);
             }}
             onpointerdown={(e) => e.stopPropagation()}
-            onpointerenter={() => (hoverChapter = mark.id)}
+            onpointerenter={() => (hoverChapter = item.mark.id)}
             onpointerleave={() => (hoverChapter = '')}
-            title={`${mark.title} · ${formatClock(mark.start)}–${formatClock(end)}${mark.coverage ? ` · ${mark.coverage.cue_count ?? 0} 条` : ''}`}
-            aria-pressed={selectedSet.has(mark.id)}
-            aria-label={`选择章节 ${mark.title}`}
+            title={`${item.mark.title} · 时刻点 ${formatClock(item.start)} · 单击跳到该时刻`}
+            aria-label={`跳到时刻点 ${item.mark.title}（${formatClock(item.start)}）`}
           >
-            <span class="chapter-name">{mark.title}</span>
-            {#if hoverChapter === mark.id}
+            {#if hoverChapter === item.mark.id}
+              <span class="chapter-tip">{item.mark.title} · 时刻点 {formatClock(item.start)}</span>
+            {/if}
+          </button>
+        {:else if x1 > 0 && x0 < width && x1 - x0 > 2}
+          <button
+            type="button"
+            class="chapter-hit"
+            class:selected={selectedSet.has(item.mark.id)}
+            style={`left:${Math.max(0, x0)}px;width:${Math.max(4, x1 - x0 - 2)}px`}
+            disabled={disabled}
+            onclick={(e) => {
+              e.stopPropagation();
+              ontogglechapter?.(item.mark.id);
+            }}
+            onpointerdown={(e) => e.stopPropagation()}
+            onpointerenter={() => (hoverChapter = item.mark.id)}
+            onpointerleave={() => (hoverChapter = '')}
+            title={`${item.mark.title} · ${formatClock(item.start)}–${formatClock(item.end)}${item.mark.coverage ? ` · ${item.mark.coverage.cue_count ?? 0} 条` : ''}`}
+            aria-pressed={selectedSet.has(item.mark.id)}
+            aria-label={`选择章节 ${item.mark.title}`}
+          >
+            <span class="chapter-name">{item.mark.title}</span>
+            {#if hoverChapter === item.mark.id}
               <span class="chapter-tip">
-                {mark.title} · {formatClock(mark.start)}–{formatClock(end)}
-                {#if mark.coverage}· {mark.coverage.cue_count ?? 0} 条{/if}
+                {item.mark.title} · {formatClock(item.start)}–{formatClock(item.end)}
+                {#if item.mark.coverage}· {item.mark.coverage.cue_count ?? 0} 条{/if}
               </span>
             {/if}
           </button>
@@ -942,6 +1012,29 @@
   }
   .chapter-hit.selected {
     color: var(--accent-text);
+  }
+  /* 时刻点：热区固定 14px，菱形由 canvas 画（DOM 只管可点与悬停反馈）。 */
+  .chapter-point {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 14px;    padding: 0;
+    border: 0;
+    background: transparent;
+    pointer-events: auto;
+    appearance: none;
+    cursor: pointer;
+  }
+  .chapter-point:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--ink) 8%, transparent);
+    border-radius: 4px;
+  }
+  .chapter-point:disabled {
+    cursor: default;
+  }
+  .chapter-point .chapter-tip {
+    left: 50%;
+    transform: translateX(-50%);
   }
   .chapter-hit:disabled {
     opacity: 0.5;

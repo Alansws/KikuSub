@@ -19,7 +19,7 @@
     type SegmentOption,
   } from '../ui';
   import ExportStyleInline from './ExportStyleInline.svelte';
-  import { chapterCount } from '../../lib/chapters.svelte';
+  import { chapters } from '../../lib/chapters.svelte';
   import type {
     ExportAspect,
     ExportCodec,
@@ -163,6 +163,17 @@
       '',
   );
 
+  /**
+   * 真正会写进容器的段数。
+   *
+   * `chapterCount()` 数的是**标记条数**（含时刻点），而 ffmetadata 里只落区间段，
+   * 后端还会在首章不在 0 时补一段「开场」。所以这里优先读服务端算好的
+   * `chapters.layoutCount`；还没拿到 payload 时退回「区间标记数」，
+   * 绝不把时刻点算成章节（2026-12-10 用户截图里「章节标记 6 个」= 3 章 + 3 点）。
+   */
+  let writeCount = $derived(
+    chapters.layoutCount || chapters.marks.filter((mark) => mark.end !== null).length,
+  );
   /** 硬编 / 软编的等效刻度：来自服务端规划，前端不自己算，避免两套公式漂移。 */
   let nativeHint = $derived(plan?.crf ? `≈ RF ${plan.crf} · 硬编 CQ ${plan.vt_quality}` : '');
 
@@ -454,13 +465,13 @@
           </SelectControl>
         </InsetRow>
 
-        <InsetRow label="章节标记" sublabel={chapterCount() ? `${chapterCount()} 个` : '暂无'}>
+        <InsetRow label="章节标记" sublabel={writeCount ? `写入 ${writeCount} 段` : '暂无'}>
           <ToggleSwitch
             size="sm"
-            checked={exporter.writeChapters && chapterCount() > 0}
-            disabled={!chapterCount() || exporter.running}
+            checked={exporter.writeChapters && writeCount > 0}
+            disabled={!writeCount || exporter.running}
             ariaLabel="写入章节标记"
-            title="按起点排序写入容器；IINA 等播放器可直接跳转"
+            title="按起点排序写入容器；IINA 等播放器可直接跳转（时刻点也会成为可跳转章节）"
             onclick={() => setExportChapters(!exporter.writeChapters)}
           />
         </InsetRow>
