@@ -341,6 +341,7 @@ def _apply_payload(
                 base=list(result.base),
                 created_at=float(raw.get("created_at") or time.time()),
                 entry=entry,
+                ai_initial=list(result.ai_initial),
             )
             restored[str(lang)] = sum(1 for t in result.texts if t.strip())
             if result.missing:

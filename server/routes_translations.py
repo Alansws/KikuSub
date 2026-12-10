@@ -197,6 +197,9 @@ def import_translation(
             entry="import",
         ),
         label=f"导入 {lang} 译文（{len(texts)} 条）",
+        # 导入的译稿（外部 AI / 人工中转）就是这一轮的「初译」：之后逐句手改
+        # 才有「AI 初译 vs 我的终稿」的差异可收割。
+        ai_initial=list(texts),
     )
     log.info(
         "导入译文字幕 | lang=%s | file=%s | cues=%d", lang, path.name, len(texts)
@@ -214,6 +217,7 @@ def _commit_merged(
     sync_unchanged_base: bool,
     label: str,
     entry: str = "",
+    record_ai: bool = True,
 ) -> tuple[dict, list[int], int]:
     """把本次要写的条目合并进整片轨，只在真的有变化时压一步历史。
 
@@ -257,6 +261,8 @@ def _commit_merged(
                 entry=entry or (track.entry if track is not None else "in-app"),
             ),
             label=label,
+            # 提案 / 补译写进来的格子是 AI 初译；查找替换是人工改写，不记。
+            ai_indices=set(updates.keys()) if record_ai else None,
         )
     return track_payload(session, lang), changed, kept
 
@@ -390,6 +396,7 @@ def replace_translation_texts(
         # 只改文本，不借机把整条轨的「原文已改」标记抹掉：只有真正变过的条目才重设 base。
         sync_unchanged_base=False,
         label=f"替换 {lang} 译文（{replaced} 处）",
+        record_ai=False,
     )
     return result
 

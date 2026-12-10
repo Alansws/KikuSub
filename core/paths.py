@@ -50,6 +50,11 @@ SETTINGS_PATH = _env_path("KIKUSUB_SETTINGS_PATH", OUTPUT_DIR.parent / "settings
 # 跨影片个人词库（卡片 + 句首词表）。与 settings.json 同级、同样 0600、同样不进仓库：
 # 开发期落在仓库根 lexicon.json，打包后落在 ~/Library/Application Support/KikuSub/。
 LEXICON_PATH = _env_path("KIKUSUB_LEXICON_PATH", OUTPUT_DIR.parent / "lexicon.json")
+# 翻译风格记忆库（对比三元组 + 词偏好 + 成片通过率）。与 lexicon.json 同级、0600、
+# 不进仓库；`KIKUSUB_STYLE_MEMORY_PATH` 供测试与截图脚本隔离。
+STYLE_MEMORY_PATH = _env_path(
+    "KIKUSUB_STYLE_MEMORY_PATH", OUTPUT_DIR.parent / "translation_style.json"
+)
 STATIC_DIR = _env_path("KIKUSUB_STATIC_DIR", ROOT / "static")
 
 

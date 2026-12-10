@@ -184,6 +184,33 @@ def _inherit_missing_ids(previous: list[SubtitleCue], incoming: list[SubtitleCue
             new.id = old_id
 
 
+def _align_ai_initial(
+    previous: "TranslationTrack | None",
+    track: "TranslationTrack",
+    *,
+    ai_initial: list[str] | None = None,
+    ai_indices: set[int] | None = None,
+) -> list[str]:
+    """算出这一轨的 `ai_initial`（与 `texts` 等长）。规则见 `set_translation`。"""
+    count = len(track.texts)
+    base = ["" for _ in range(count)]
+    if previous is not None and len(previous.ai_initial) == count:
+        base = list(previous.ai_initial)
+    if ai_initial is not None:
+        incoming = [str(item or "") for item in ai_initial]
+        for index in range(count):
+            base[index] = incoming[index] if index < len(incoming) else ""
+        return base
+    if ai_indices is None:
+        # 没给来源：这轨的 ai_initial 不是本次产生的（草稿恢复 / 历史回滚），
+        # 只做长度对齐，绝不拿「当前译文」冒充 AI 初译。
+        return base
+    for index in sorted(ai_indices):
+        if 0 <= index < count and track.texts[index].strip() and not base[index].strip():
+            base[index] = track.texts[index]
+    return base
+
+
 def _copy_chapters(marks: list[ChapterMark]) -> list[ChapterMark]:
     """章节标记的浅拷贝：历史快照必须与当前列表脱钩（否则一条改名会改到旧快照上）。"""
     return [
@@ -216,6 +243,10 @@ class TranslationTrack:
     base: list[str]
     created_at: float = field(default_factory=time.time)
     entry: str = "in-app"
+    #: **AI 初译**快照（与 `texts` 逐条对齐，缺省空串）：
+    #: 「AI 初译 vs 人工精修」的差异是翻译风格库的采集源（执行方案 §4.2）。
+    #: 人工 `patch_translation` 永不覆盖它；整轨 AI 应用 / 补译才写入。
+    ai_initial: list[str] = field(default_factory=list)
 
     def copy(self) -> "TranslationTrack":
         return TranslationTrack(
@@ -224,6 +255,7 @@ class TranslationTrack:
             base=list(self.base),
             created_at=self.created_at,
             entry=self.entry,
+            ai_initial=list(self.ai_initial),
         )
 
     def to_dict(self) -> dict:
@@ -231,18 +263,26 @@ class TranslationTrack:
             "lang": self.lang,
             "texts": list(self.texts),
             "base": list(self.base),
+            "ai_initial": list(self.ai_initial),
             "created_at": self.created_at,
             "entry": self.entry,
         }
 
     @classmethod
     def from_dict(cls, data: dict) -> "TranslationTrack":
+        texts = [str(t or "") for t in (data.get("texts") or [])]
+        ai_initial = [str(t or "") for t in (data.get("ai_initial") or [])]
+        if len(ai_initial) != len(texts):
+            # 旧快照没有这个字段：长度对不齐就整段丢弃，绝不让错位的「AI 初译」
+            # 贴到别的句子上（宁可没有候选，也不产出错误的三元组）。
+            ai_initial = ["" for _ in texts]
         return cls(
             lang=str(data.get("lang") or ""),
-            texts=[str(t or "") for t in (data.get("texts") or [])],
+            texts=texts,
             base=[str(t or "") for t in (data.get("base") or [])],
             created_at=float(data.get("created_at") or time.time()),
             entry=str(data.get("entry") or "in-app"),
+            ai_initial=ai_initial,
         )
 
 
@@ -1080,12 +1120,20 @@ class Session:
             texts, base, _stats = remap_track(
                 old_cues, self.review_cues, track.texts, track.base
             )
+            # `ai_initial` 用同一套匹配搬迁（判断只依赖 cues，不依赖文本内容）。
+            ai_initial, _unused, _stats2 = remap_track(
+                old_cues,
+                self.review_cues,
+                track.ai_initial if len(track.ai_initial) == len(track.texts) else [],
+                track.base,
+            )
             self.translations[lang] = TranslationTrack(
                 lang=lang,
                 texts=texts,
                 base=base,
                 created_at=track.created_at,
                 entry=track.entry,
+                ai_initial=ai_initial,
             )
 
     def _shift_translations_for_range(
@@ -1116,17 +1164,26 @@ class Session:
             if same_inside:
                 mid_texts = list(track.texts[start - 1 : end])
                 mid_base = base[start - 1 : end]
+                mid_ai = list(track.ai_initial[start - 1 : end])
             else:
                 mid_texts = ["" for _ in block]
                 mid_base = [cue.text for cue in block]
+                mid_ai = ["" for _ in block]
             texts = list(track.texts[: start - 1]) + mid_texts + list(track.texts[end:])
             new_base = base[: start - 1] + mid_base + base[end:]
+            old_ai = (
+                list(track.ai_initial[:total])
+                if len(track.ai_initial) == total
+                else ["" for _ in range(total)]
+            )
+            ai_initial = old_ai[: start - 1] + mid_ai + old_ai[end:]
             self.translations[lang] = TranslationTrack(
                 lang=lang,
                 texts=texts,
                 base=new_base,
                 created_at=track.created_at,
                 entry=track.entry,
+                ai_initial=ai_initial,
             )
             self.translation_undo.pop(lang, None)
             shifted.append(lang)
@@ -1165,6 +1222,8 @@ class Session:
                 del track.texts[index]
             if 0 <= index < len(track.base):
                 del track.base[index]
+            if 0 <= index < len(track.ai_initial):
+                del track.ai_initial[index]
 
     def _insert_translation_at(self, index: int) -> None:
         for track in self.translations.values():
@@ -1172,6 +1231,8 @@ class Session:
             track.texts.insert(pos, "")
             pos_base = max(0, min(index, len(track.base)))
             track.base.insert(pos_base, "")
+            pos_ai = max(0, min(index, len(track.ai_initial)))
+            track.ai_initial.insert(pos_ai, "")
 
     def update_cue(
         self,
@@ -1281,6 +1342,8 @@ class Session:
                 if track is None or not 0 <= index < len(track.texts):
                     continue
                 track.texts[index] = str(item.get("text", ""))
+                while len(track.ai_initial) < len(track.texts):
+                    track.ai_initial.append("")
                 if 0 <= index < len(track.base):
                     track.base[index] = str(item.get("base", track.texts[index]))
             self._drop_translation_undo()
@@ -1327,6 +1390,10 @@ class Session:
                 track.texts.insert(index + 1, text)
                 base = track.base[index] if 0 <= index < len(track.base) else ""
                 track.base.insert(index + 1, base)
+                # 两半都是从「这一句」切出来的，AI 初译跟着复制一份；
+                # 之后用户只改后半段时，前半段仍是「原样通过」。
+                ai = track.ai_initial[index] if 0 <= index < len(track.ai_initial) else ""
+                track.ai_initial.insert(index + 1, ai)
             self._drop_translation_undo()
             self._record(f"切割第 {index + 1} 条字幕")
             if self.translations:
@@ -1367,8 +1434,12 @@ class Session:
             for track in self.translations.values():
                 texts = track.texts[first:last + 1]
                 bases = track.base[first:last + 1]
+                ai_slice = track.ai_initial[first:last + 1]
                 track.texts[first:last + 1] = [join_cue_texts(texts)]
                 track.base[first:last + 1] = [join_cue_texts(bases)]
+                track.ai_initial[first:last + 1] = [
+                    join_cue_texts(ai_slice) if any(str(x).strip() for x in ai_slice) else ""
+                ]
             self._drop_translation_undo()
             self._record(f"合并 {count} 条字幕")
             if self.translations:
@@ -1869,11 +1940,19 @@ class Session:
         *,
         record: bool = True,
         remember: bool = True,
+        ai_initial: list[str] | None = None,
+        ai_indices: set[int] | None = None,
     ) -> None:
         """整轨替换；默认压一步统一历史。
 
         ``record=False`` 只用于「恢复草稿」这类已经在别处记过一步的批处理；
         ``remember=False`` 避免草稿恢复把旧版本塞进「撤销译文」按钮的栈。
+
+        ``ai_initial`` / ``ai_indices``：本次写入的是不是「AI 初译」。
+        - 显式给 ``ai_initial``：整段覆盖（新一轮整轨 AI 重译 / 粘贴外部译稿）；
+        - 给 ``ai_indices``：只记这些位置（补译回填）；
+        - 都不给：沿用上一轨的 `ai_initial`，上方空位用本次文本补齐（首次整轨应用）。
+        人工改单句走 :meth:`patch_translation`，永不经过这里、也永不覆盖它。
         """
         with self.lock:
             if record:
@@ -1884,6 +1963,9 @@ class Session:
                 stack.append(previous.copy())
                 if len(stack) > TRACK_UNDO_LIMIT:
                     stack.pop(0)
+            track.ai_initial = _align_ai_initial(
+                previous, track, ai_initial=ai_initial, ai_indices=ai_indices
+            )
             self.translations[track.lang] = track
             if record:
                 self._record(label)
@@ -1924,6 +2006,8 @@ class Session:
             track.texts[index] = text
             while len(track.base) < len(track.texts):
                 track.base.append("")
+            while len(track.ai_initial) < len(track.texts):
+                track.ai_initial.append("")
             if 0 <= index < len(self.review_cues):
                 track.base[index] = self.review_cues[index].text
             self._record(label or f"修改 {lang} 译文第 {index + 1} 条")

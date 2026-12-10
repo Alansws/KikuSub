@@ -40,6 +40,7 @@ from .routes_glossary import router as glossary_router
 from .routes_handoff import router as handoff_router
 from .routes_jobs import router as jobs_router
 from .routes_lexicon import router as lexicon_router
+from .routes_style_memory import router as style_memory_router
 from .routes_media import router as media_router
 from .routes_presets import router as presets_router
 from .routes_proposals import router as proposals_router
@@ -408,6 +409,8 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     app.include_router(glossary_router)
     # 跨影片个人词库（卡片 CRUD / 导入导出 / 速查 / 批匹配）
     app.include_router(lexicon_router)
+    # 翻译风格记忆库（对比三元组 / 词偏好 / 成片通过率 / 动态召回 / 蒸馏）
+    app.include_router(style_memory_router)
     app.include_router(handoff_router)
     app.include_router(presets_router)
     app.include_router(prompts_router)

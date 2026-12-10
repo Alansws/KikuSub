@@ -1,0 +1,283 @@
+"""翻译风格记忆库内核（`core/translation_style.py`）。
+
+覆盖执行方案 §4.1–4.3 的四块纯逻辑：
+
+1. 落盘（0600 / `.bak` / 单条 upsert 不重复）；
+2. 批量文本解析（全角分号 / 半角 / Tab / 竖线、两列）；
+3. 差异候选（AI 初译 vs 人工终稿）——只改标点不算、已入库不重复、通过率算法；
+4. 动态召回与预算（黄金置顶 > 词偏好 > 相关分；硬截断条数与字符数）与示范块格式。
+"""
+
+from __future__ import annotations
+
+import json
+import stat
+from pathlib import Path
+
+import pytest
+
+from core import translation_style as style
+
+
+@pytest.fixture()
+def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    path = tmp_path / "translation_style.json"
+    monkeypatch.setenv("KIKUSUB_STYLE_MEMORY_PATH", str(path))
+    return path
+
+
+def _example(**overrides) -> dict:
+    row = {
+        "jp": "我慢汁出ちゃってるなの？",
+        "bad_zh": "先走汁都流出来啦？",
+        "good_zh": "前列腺液都流出来了？",
+        "terms": ["我慢汁"],
+        "pinned": True,
+    }
+    row.update(overrides)
+    return row
+
+
+# --------------------------------------------------------------------------- 落盘
+
+
+def test_upsert_example_roundtrip_and_idempotent(store: Path):
+    first = style.upsert_example(_example())
+    assert len(first["examples"]) == 1
+    example = first["examples"][0]
+    assert example["id"].startswith("sty_")
+    assert stat.S_IMODE(store.stat().st_mode) == 0o600
+
+    again = style.upsert_example(_example(meaning="x"))
+    assert len(again["examples"]) == 1, "同内容重复收录不该变成两条"
+    assert again["examples"][0]["id"] == example["id"]
+
+
+def test_backup_keeps_previous_non_empty_store(store: Path):
+    style.upsert_example(_example())
+    backup = store.with_name("translation_style.json.bak")
+    assert not backup.exists()
+    first = store.read_text(encoding="utf-8")
+    style.upsert_example({"jp": "ちんぽ汁溜まってる?", "good_zh": "精液攒了好多吧？"})
+    assert backup.read_text(encoding="utf-8") == first
+
+
+def test_default_profile_cannot_be_deleted(store: Path):
+    style.upsert_example(_example())
+    with pytest.raises(ValueError):
+        style.delete_profile("default")
+    keep = style.delete_profile("nope")
+    assert [row["id"] for row in keep["profiles"]] == ["default"]
+
+
+def test_terms_and_profiles(store: Path):
+    saved = style.upsert_profile({"name": "成人互动"})
+    custom = saved["profiles"][-1]
+    assert custom["id"].startswith("pf_")
+    row = style.upsert_term_pref(
+        {"profile": custom["id"], "jp": "我慢汁", "prefer": "前列腺液", "avoid": ["先走汁"]}
+    )
+    assert row["term_prefs"][0]["prefer"] == "前列腺液"
+    # 同词同分组再写一次 = 更新，不新增
+    row = style.upsert_term_pref(
+        {"profile": custom["id"], "jp": "我慢汁", "prefer": "前列腺液"}
+    )
+    assert len(row["term_prefs"]) == 1
+
+
+# --------------------------------------------------------------------------- 解析
+
+
+def test_parse_triplet_text_supports_all_separators():
+    text = "\n".join(
+        [
+            "# 注释",
+            "原文一；错译一；好译一",
+            "原文二;bad;good",
+            "原文三\t\t只有两列",
+            "原文四|错|对",
+            "",
+        ]
+    )
+    rows = style.parse_triplet_text(text)
+    assert [(row["jp"], row["bad_zh"], row["good_zh"]) for row in rows] == [
+        ("原文一", "错译一", "好译一"),
+        ("原文二", "bad", "good"),
+        ("原文三", "", "只有两列"),
+        ("原文四", "错", "对"),
+    ]
+
+
+def test_import_triplets_reports_imported_and_skipped(store: Path):
+    text = "一；错；好\n二；错；好\n一；错；好\n缺一行\n"
+    first = style.import_triplets(text)
+    assert first["imported"] == 2
+    assert first["count"] == 2
+    again = style.import_triplets(text)
+    assert again["imported"] == 0
+    # 解析出的三行全部是「已存在」；没有分隔符的那一行根本不算候选。
+    assert again["skipped"] == len(style.parse_triplet_text(text)) == 3
+
+
+# --------------------------------------------------------------------------- 候选
+
+
+class _Cue:
+    def __init__(self, text: str) -> None:
+        self.text = text
+
+
+def test_extract_diff_candidates_filters_punctuation_only_and_known():
+    cues = [_Cue("おはよう"), _Cue("我慢汁出ちゃってるなの？"), _Cue("またね")]
+    ai = ["早上好。", "先走汁都流出来啦？", ""]
+    current = ["早上好", "前列腺液都流出来了？", "再见"]
+    result = style.extract_diff_candidates(
+        cues,
+        ai,
+        current,
+        existing_examples=[{"jp": "我慢汁出ちゃってるなの？", "good_zh": "前列腺液都流出来了？"}],
+    )
+    assert result["total"] == 3
+    assert result["with_ai"] == 2
+    assert result["accepted"] == 1, "只改标点的那句算通过"
+    assert result["candidates"] == [], "已入库的样本不再作为候选"
+    assert result["pass_rate"] == 0.5
+
+    fresh = style.extract_diff_candidates(cues, ai, current)
+    assert len(fresh["candidates"]) == 1
+    candidate = fresh["candidates"][0]
+    assert candidate["bad_zh"] == "先走汁都流出来啦？"
+    assert candidate["good_zh"] == "前列腺液都流出来了？"
+
+
+def test_extract_diff_candidates_skips_untranslated_positions():
+    cues = [_Cue("一"), _Cue("二")]
+    result = style.extract_diff_candidates(cues, ["ai one", "ai two"], ["", "终稿"])
+    assert result["with_ai"] == 2
+    assert result["accepted"] == 0
+    assert [row["index"] for row in result["candidates"]] == [1]
+
+
+# --------------------------------------------------------------------------- 召回
+
+
+def test_select_for_batch_pins_term_prefs_and_budget(store: Path):
+    style.upsert_example(_example())  # pinned
+    style.upsert_example(
+        {
+            "jp": "すっごい立ってるわ",
+            "bad_zh": "翘得好厉害呀",
+            "good_zh": "勃起得好厉害",
+            "terms": ["立ってる"],
+        }
+    )
+    style.upsert_example({"jp": "全然関係ない", "good_zh": "完全无关"})
+    style.upsert_term_pref({"jp": "立ってる", "prefer": "勃起"})
+
+    selection = style.select_for_batch(["すっごい立ってるわ、見て"], max_total=3)
+    ids = [row["id"] for row in selection["examples"]]
+    assert selection["pinned"] == 1
+    assert len(ids) <= 3
+    assert selection["term_prefs"][0]["prefer"] == "勃起"
+    assert selection["examples"][0]["pinned"] is True
+    assert any("立ってる" in row["jp"] for row in selection["examples"])
+    assert selection["chars"] > 0
+    # 预算硬截断：哪怕库很大也只输出 max_total 条
+    assert len(selection["examples"]) <= 3
+
+
+def test_select_for_batch_respects_char_budget(store: Path):
+    for index in range(6):
+        style.upsert_example(
+            {
+                "jp": f"ぴったりな長いセリフ{index}",
+                "good_zh": "很长的中文译文" * 6,
+                "pinned": True,
+            }
+        )
+    selection = style.select_for_batch([], max_total=6, max_chars=200)
+    assert selection["truncated"] is True
+    assert selection["chars"] <= 200
+
+
+def test_format_style_block_shape(store: Path):
+    style.upsert_example(_example())
+    style.upsert_term_pref({"jp": "我慢汁", "prefer": "前列腺液", "avoid": ["先走汁"]})
+    selection = style.select_for_batch(["我慢汁出ちゃってるなの？"])
+    block = style.format_style_block(selection)
+    assert block.startswith(style.STYLE_BLOCK_TITLE)
+    assert "词汇偏好：我慢汁 → 前列腺液" in block
+    assert "✕ 避免：" in block and "✓ 理想：" in block
+    assert style.format_style_block({"examples": [], "term_prefs": []}) == ""
+
+
+def test_preview_and_distill(store: Path):
+    style.upsert_example(_example())
+    preview = style.format_preview(style.select_for_batch(["我慢汁"]))
+    assert preview["count"] >= 1 and preview["pinned"] >= 1
+    prompt = style.build_distill_prompt(
+        style.load_store()["examples"],
+        base_prompt="把日语字幕译成简体中文",
+        profile_name="通用默认",
+    )
+    assert "翻译 V1" in prompt or "翻译提示词 V1" in prompt
+    assert "我慢汁出ちゃってるなの？" in prompt
+    assert "硬性用词对照表" in prompt
+
+
+def test_export_payload_formats(store: Path):
+    style.upsert_example(_example())
+    store_data = style.load_store()
+    assert json.loads(style.export_payload(store_data, "json"))["examples"]
+    tsv = style.export_payload(store_data, "tsv")
+    assert tsv.startswith("原文\tAI 初译\t我的理想译文")
+    md = style.export_payload(store_data, "md")
+    assert "| 原文 | AI 初译 | 我的理想译文 | 备注 |" in md
+    with pytest.raises(ValueError):
+        style.export_payload(store_data, "xml")
+
+
+def test_record_film_metrics_upserts_by_media(store: Path):
+    first = style.record_film_metrics(
+        {"media_key": "k1", "media_name": "a.mp4", "total_cues": 100, "ai_accepted_as_is": 80}
+    )
+    assert first["film_metrics"][0]["pass_rate"] == 0.8
+    second = style.record_film_metrics(
+        {"media_key": "k1", "media_name": "a.mp4", "total_cues": 100, "ai_accepted_as_is": 90}
+    )
+    assert len(second["film_metrics"]) == 1
+    assert second["film_metrics"][0]["pass_rate"] == 0.9
+
+
+def test_run_translate_injects_style_block_per_chunk(store: Path, monkeypatch):
+    """自动 API 翻译：给了 style_profile 才注入，且注入在 JSON 载荷之后。"""
+    import json as _json
+
+    from core import ai_client as client
+    from core import ai_translate as tr
+
+    style.upsert_example(_example())
+    seen: list[str] = []
+
+    def chat(cfg, system, user, **kw):
+        if "术语整理员" in system:
+            return {"glossary": []}
+        seen.append(user)
+        payload = _json.loads(user.split("\n\n" + style.STYLE_BLOCK_TITLE)[0])
+        return {
+            "items": [
+                {"i": item["i"], "text": f"译[{item['text']}]", "note": ""}
+                for item in payload["items"]
+            ]
+        }
+
+    monkeypatch.setattr(tr.client, "chat_json", chat)
+    cfg = client.AiConfig(base_url="https://api.example.com", model="m", api_key="k")
+
+    tr.run_translate(["我慢汁出ちゃってるなの？"], cfg, dst_lang="zh-Hans", style_profile="default")
+    assert seen and style.STYLE_BLOCK_TITLE in seen[-1]
+    assert "✓ 理想：前列腺液都流出来了？" in seen[-1]
+
+    seen.clear()
+    tr.run_translate(["我慢汁出ちゃってるなの？"], cfg, dst_lang="zh-Hans")
+    assert seen and style.STYLE_BLOCK_TITLE not in seen[-1]

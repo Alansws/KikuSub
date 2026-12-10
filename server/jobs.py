@@ -885,6 +885,7 @@ class JobManager:
                     context_cues=int(params.get("context_cues") or 0),
                     source_path=str(params.get("source_path") or ""),
                     user_glossary=user_glossary,
+                    style_profile=str(params.get("style_profile") or ""),
                     cancel=job.token,
                     on_progress=progress,
                 )
@@ -928,6 +929,7 @@ class JobManager:
                     source_path=str(params.get("source_path") or ""),
                     cue_span=cue_span,
                     user_glossary=user_glossary,
+                    style_profile=str(params.get("style_profile") or ""),
                     cancel=job.token,
                     on_progress=progress,
                 )

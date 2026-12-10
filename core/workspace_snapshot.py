@@ -215,6 +215,8 @@ class AlignResult:
 
     texts: list[str] = field(default_factory=list)
     base: list[str] = field(default_factory=list)
+    #: 与 `texts` 等长的 AI 初译快照（旧快照没有这个字段 → 空列表）。
+    ai_initial: list[str] = field(default_factory=list)
     matched: int = 0
     total: int = 0
     accepted: bool = False
@@ -374,9 +376,13 @@ def align_track_payload(
         base = [str(b or "") for b in (track.get("base") or ())]
         if len(base) != len(cue_list):
             base = [str(getattr(cue, "text", "") or "") for cue in cue_list]
+        ai_initial = [str(a or "") for a in (track.get("ai_initial") or ())]
+        if len(ai_initial) != len(cue_list):
+            ai_initial = []
         return AlignResult(
             texts=texts,
             base=base,
+            ai_initial=ai_initial,
             matched=sum(1 for t in texts if t.strip()),
             total=sum(1 for t in texts if t.strip()),
             accepted=True,

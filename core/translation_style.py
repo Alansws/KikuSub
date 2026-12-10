@@ -1,0 +1,1069 @@
+"""翻译风格记忆库（Style Memory）：对比三元组 + 词偏好 + 成片通过率。
+
+为什么需要它（2026-12-11 用户需求）：
+
+纯文字规则（「去翻译腔、用词自然」）对 LLM 是弱约束；而
+``(原文 | AI 不理想示范 | 我的理想译文)`` 是强对比监督信号（Contrastive Few-Shot）。
+这一层把「我在核对台改过的每一句」沉淀成可检索的样本，再按当前批次动态召回
+少量示范注入翻译提示词——这就是「越翻越像我要的味道」的复利飞轮。
+
+与个人词库的分工（两条链路**不共用存储、不互相注入**）：
+
+- 个人词库是「日语词 → 读音 → 我的中文释义」，退出提示词链路，只给人看；
+- 本模块是「原文 → AI 错译 → 我的理想译文」，只服务翻译提示词与蒸馏。
+
+落盘口径与 `core/lexicon.py` 一致：0600、`.bak` 滚动备份、模块级锁、原子写，
+``KIKUSUB_STYLE_MEMORY_PATH`` 供测试与截图脚本隔离。
+
+检索与预算（``select_for_batch``）三条硬规则：
+
+1. **黄金置顶**先占位（默认最多 5 条），稳定全片语感；
+2. **高频词偏好**按假名折叠后的子串命中，命中即进「词汇偏好」小节（最省 token）；
+3. **本批动态召回**按「词锚点 → 汉字/片假名词根重叠 → 2/3-gram 相似 → 反例丰富度」
+   打分，剩余配额按分数取；
+4. 全程硬截断 `max_total`（默认 12 条）与 `max_chars`（默认 1600 字符），
+   长片或库到 500 条也不会撑爆 Prompt。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import math
+import re
+import threading
+import time
+import unicodedata
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Iterable
+
+from .dual_review import fold_kana
+from .textio import write_text_atomic
+
+log = logging.getLogger(__name__)
+
+STYLE_VERSION = 1
+MAX_EXAMPLES = 2000
+MAX_PROFILES = 20
+MAX_TERM_PREFS = 2000
+MAX_METRICS = 500
+MAX_JP = 240
+MAX_ZH = 240
+MAX_REASON = 200
+MAX_TERMS = 12
+MAX_SOURCE = 120
+MAX_NAME = 40
+
+#: 检索默认预算（执行方案 §4.3）。
+DEFAULT_MAX_TOTAL = 12
+DEFAULT_MAX_PINNED = 5
+DEFAULT_MAX_CHARS = 1600
+
+#: 蒸馏提示词最多打包多少条样本（再多模型也读不完）。
+MAX_DISTILL_EXAMPLES = 120
+
+_LOCK = threading.RLock()
+_FOLDS = str.maketrans("", "")
+
+_KANJI_RUN = re.compile(r"[\u4e00-\u9fff々]{2,}")
+_KATAKANA_RUN = re.compile(r"[\u30a1-\u30faー]{2,}")
+_SPACES = re.compile(r"\s+")
+#: 只改标点 / 空格的「改动」不算翻译纠偏（用户没在这句上表达新偏好）。
+_PUNCT_ONLY = re.compile(r"[\s、。，．！？!?.,~〜…\-—「」『』（）()\"'“”‘’]")
+
+
+# --------------------------------------------------------------------------- 路径
+
+
+def default_path() -> Path:
+    """每次调用时解析，测试与 CLI 可用 ``KIKUSUB_STYLE_MEMORY_PATH`` 覆盖。"""
+    import os
+
+    raw = (os.environ.get("KIKUSUB_STYLE_MEMORY_PATH") or "").strip()
+    if raw:
+        return Path(raw).expanduser()
+    from . import paths
+
+    return paths.STYLE_MEMORY_PATH
+
+
+def _target(path: str | Path | None) -> Path:
+    return Path(path) if path else default_path()
+
+
+def chmod_private(path: Path) -> None:
+    import os
+
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+# --------------------------------------------------------------------------- 归一化
+
+
+def _clip(value: Any, limit: int) -> str:
+    return _SPACES.sub(" ", str(value or "")).strip()[:limit]
+
+
+def _norm(text: Any) -> str:
+    return unicodedata.normalize("NFKC", str(text or "")).strip()
+
+
+def fold(text: Any) -> str:
+    """假名折叠 + 小写：`キンキン` 与 `きんきん` 等价（检索口径唯一实现）。"""
+    return fold_kana(_norm(text)).lower()
+
+
+def _new_id(prefix: str, seed: str, existing: set[str]) -> str:
+    digest = hashlib.sha1(_norm(seed).encode("utf-8")).hexdigest()[:8]
+    candidate = f"{prefix}_{digest}"
+    suffix = 1
+    while candidate in existing:
+        suffix += 1
+        candidate = f"{prefix}_{digest}{suffix}"
+    return candidate
+
+
+# --------------------------------------------------------------------------- schema
+
+
+@dataclass
+class StyleExample:
+    """一条对比三元组。`bad_zh` 可为空（两列样本：只有原文与理想译文）。"""
+
+    id: str = ""
+    profile: str = "default"
+    jp: str = ""
+    bad_zh: str = ""
+    good_zh: str = ""
+    reason: str = ""
+    terms: list[str] = field(default_factory=list)
+    pinned: bool = False
+    source: str = ""
+    used_count: int = 0
+    created_at: float = 0.0
+    updated_at: float = 0.0
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "profile": self.profile,
+            "jp": self.jp,
+            "bad_zh": self.bad_zh,
+            "good_zh": self.good_zh,
+            "reason": self.reason,
+            "terms": list(self.terms),
+            "pinned": bool(self.pinned),
+            "source": self.source,
+            "used_count": int(self.used_count),
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+        }
+
+    @classmethod
+    def from_mapping(cls, raw: dict | "StyleExample") -> "StyleExample":
+        if isinstance(raw, StyleExample):
+            return raw
+        data = raw if isinstance(raw, dict) else {}
+        terms = [
+            _clip(item, 40) for item in (data.get("terms") or []) if _clip(item, 40)
+        ]
+        return cls(
+            id=_clip(data.get("id"), 64),
+            profile=_clip(data.get("profile") or "default", 40) or "default",
+            jp=_clip(data.get("jp"), MAX_JP),
+            bad_zh=_clip(data.get("bad_zh"), MAX_ZH),
+            good_zh=_clip(data.get("good_zh"), MAX_ZH),
+            reason=_clip(data.get("reason"), MAX_REASON),
+            terms=_dedupe(terms)[:MAX_TERMS],
+            pinned=bool(data.get("pinned")),
+            source=_clip(data.get("source"), MAX_SOURCE),
+            used_count=max(0, int(data.get("used_count") or 0)),
+            created_at=float(data.get("created_at") or 0.0),
+            updated_at=float(data.get("updated_at") or 0.0),
+        )
+
+
+def _dedupe(items: Iterable[str]) -> list[str]:
+    seen: dict[str, None] = {}
+    for item in items:
+        seen.setdefault(item, None)
+    return list(seen)
+
+
+def _default_profile() -> dict:
+    return {
+        "id": "default",
+        "name": "通用默认",
+        "description": "",
+        "max_inject": DEFAULT_MAX_TOTAL,
+        "max_pinned": DEFAULT_MAX_PINNED,
+    }
+
+
+def empty_store() -> dict:
+    return {
+        "version": STYLE_VERSION,
+        "active_profile": "default",
+        "profiles": [_default_profile()],
+        "examples": [],
+        "term_prefs": [],
+        "film_metrics": [],
+    }
+
+
+# --------------------------------------------------------------------------- 文件
+
+
+def _read_payload(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return empty_store()
+    except (OSError, ValueError) as exc:
+        log.warning("翻译风格库损坏，按空库处理：%s（%s）", path, exc)
+        return empty_store()
+    if not isinstance(data, dict):
+        log.warning("翻译风格库结构不是对象，按空库处理：%s", path)
+        return empty_store()
+    return sanitize_store(data)
+
+
+def sanitize_store(data: dict) -> dict:
+    """收敛成稳定形状：补默认、去重、裁字段、保证 `default` 分组存在。"""
+    store = empty_store()
+    profiles: list[dict] = []
+    seen_profiles: set[str] = set()
+    for item in data.get("profiles") or []:
+        if not isinstance(item, dict):
+            continue
+        pid = _clip(item.get("id"), 40) or "default"
+        if pid in seen_profiles:
+            continue
+        seen_profiles.add(pid)
+        profiles.append(
+            {
+                "id": pid,
+                "name": _clip(item.get("name"), MAX_NAME) or pid,
+                "description": _clip(item.get("description"), 200),
+                "max_inject": max(1, min(30, int(item.get("max_inject") or DEFAULT_MAX_TOTAL))),
+                "max_pinned": max(0, min(10, int(item.get("max_pinned") or DEFAULT_MAX_PINNED))),
+            }
+        )
+        if len(profiles) >= MAX_PROFILES:
+            break
+    if not any(item["id"] == "default" for item in profiles):
+        profiles.insert(0, _default_profile())
+    store["profiles"] = profiles
+    known = {item["id"] for item in profiles}
+    active = _clip(data.get("active_profile"), 40) or "default"
+    store["active_profile"] = active if active in known else "default"
+
+    examples: list[dict] = []
+    seen_ids: set[str] = set()
+    seen_pairs: set[tuple[str, str]] = set()
+    for raw in data.get("examples") or []:
+        item = StyleExample.from_mapping(raw if isinstance(raw, dict) else {})
+        if not item.jp or not item.good_zh:
+            continue
+        pair = (fold(item.jp), fold(item.good_zh))
+        if pair in seen_pairs:
+            continue
+        if not item.id or item.id in seen_ids:
+            item.id = _new_id("sty", f"{item.jp}|{item.good_zh}", seen_ids)
+        if item.profile not in known:
+            item.profile = "default"
+        seen_ids.add(item.id)
+        seen_pairs.add(pair)
+        now = time.time()
+        item.created_at = item.created_at or now
+        item.updated_at = item.updated_at or now
+        examples.append(item.to_dict())
+        if len(examples) >= MAX_EXAMPLES:
+            break
+    store["examples"] = examples
+
+    prefs: list[dict] = []
+    seen_pref: set[tuple[str, str]] = set()
+    for raw in data.get("term_prefs") or []:
+        if not isinstance(raw, dict):
+            continue
+        jp = _clip(raw.get("jp"), 80)
+        prefer = _clip(raw.get("prefer"), MAX_ZH)
+        if not jp or not prefer:
+            continue
+        key = (fold(jp), fold(prefer))
+        if key in seen_pref:
+            continue
+        seen_pref.add(key)
+        avoid = [
+            _clip(item, MAX_ZH) for item in (raw.get("avoid") or []) if _clip(item, MAX_ZH)
+        ]
+        prefs.append(
+            {
+                "id": _clip(raw.get("id"), 64) or _new_id("tp", f"{jp}|{prefer}", {p["id"] for p in prefs}),
+                "profile": _clip(raw.get("profile") or "default", 40) or "default",
+                "jp": jp,
+                "prefer": prefer,
+                "avoid": _dedupe(avoid)[:6],
+                "updated_at": float(raw.get("updated_at") or time.time()),
+            }
+        )
+        if len(prefs) >= MAX_TERM_PREFS:
+            break
+    store["term_prefs"] = prefs
+
+    metrics: list[dict] = []
+    for raw in data.get("film_metrics") or []:
+        if not isinstance(raw, dict):
+            continue
+        total = max(0, int(raw.get("total_cues") or 0))
+        if not total:
+            continue
+        accepted = max(0, min(total, int(raw.get("ai_accepted_as_is") or 0)))
+        edited = max(0, min(total, int(raw.get("human_edited") or (total - accepted))))
+        metrics.append(
+            {
+                "media_key": _clip(raw.get("media_key"), 80),
+                "media_name": _clip(raw.get("media_name"), 160),
+                "profile": _clip(raw.get("profile") or "default", 40) or "default",
+                "total_cues": total,
+                "ai_accepted_as_is": accepted,
+                "human_edited": edited,
+                "pass_rate": round(accepted / total, 4) if total else 0.0,
+                "recorded_at": float(raw.get("recorded_at") or time.time()),
+            }
+        )
+        if len(metrics) >= MAX_METRICS:
+            break
+    store["film_metrics"] = metrics
+    return store
+
+
+def _backup_payload(path: Path) -> None:
+    """写盘前滚动备份上一份非空库（0600）；空库不备份，避免挤掉真正有价值的那份。"""
+    try:
+        raw = path.read_text(encoding="utf-8")
+        data = json.loads(raw)
+    except (OSError, ValueError):
+        return
+    if not (isinstance(data, dict) and (data.get("examples") or data.get("term_prefs"))):
+        return
+    try:
+        backup = path.with_name(f"{path.name}.bak")
+        write_text_atomic(backup, raw)
+        chmod_private(backup)
+    except OSError as exc:  # pragma: no cover
+        log.warning("翻译风格库备份失败：%s（%s）", path, exc)
+
+
+def save_store(store: dict, path: str | Path | None = None) -> dict:
+    target = _target(path)
+    with _LOCK:
+        payload = sanitize_store(store)
+        _backup_payload(target)
+        write_text_atomic(
+            target, json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+        )
+        chmod_private(target)
+        return payload
+
+
+def load_store(path: str | Path | None = None) -> dict:
+    target = _target(path)
+    with _LOCK:
+        return _read_payload(target)
+
+
+# --------------------------------------------------------------------------- 写操作
+
+
+def _mutate(path: str | Path | None, fn) -> dict:
+    target = _target(path)
+    with _LOCK:
+        store = _read_payload(target)
+        fn(store)
+        payload = sanitize_store(store)
+        _backup_payload(target)
+        write_text_atomic(target, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+        chmod_private(target)
+        return payload
+
+
+def upsert_profile(
+    raw: dict,
+    *,
+    path: str | Path | None = None,
+) -> dict:
+    pid = _clip(raw.get("id"), 40)
+
+    def apply(store: dict) -> None:
+        profiles = store["profiles"]
+        at = next((i for i, item in enumerate(profiles) if item["id"] == pid), -1) if pid else -1
+        payload = {
+            "id": pid or _new_id("pf", _clip(raw.get("name"), MAX_NAME) or str(time.time()), {p["id"] for p in profiles}),
+            "name": _clip(raw.get("name"), MAX_NAME) or "未命名分组",
+            "description": _clip(raw.get("description"), 200),
+            "max_inject": max(1, min(30, int(raw.get("max_inject") or DEFAULT_MAX_TOTAL))),
+            "max_pinned": max(0, min(10, int(raw.get("max_pinned") or DEFAULT_MAX_PINNED))),
+        }
+        if at >= 0:
+            profiles[at] = {**profiles[at], **payload}
+        else:
+            profiles.append(payload)
+        if store["active_profile"] not in {p["id"] for p in profiles}:
+            store["active_profile"] = "default"
+
+    return _mutate(path, apply)
+
+
+def delete_profile(profile_id: str, *, path: str | Path | None = None) -> dict:
+    pid = _clip(profile_id, 40)
+
+    def apply(store: dict) -> None:
+        if pid in {"", "default"}:
+            raise ValueError("默认分组不能删除")
+        store["profiles"] = [item for item in store["profiles"] if item["id"] != pid]
+        for item in store["examples"]:
+            if item["profile"] == pid:
+                item["profile"] = "default"
+        for item in store["term_prefs"]:
+            if item["profile"] == pid:
+                item["profile"] = "default"
+        if store["active_profile"] == pid:
+            store["active_profile"] = "default"
+
+    return _mutate(path, apply)
+
+
+def upsert_example(raw: dict, *, path: str | Path | None = None) -> dict:
+    def apply(store: dict) -> None:
+        item = StyleExample.from_mapping(raw)
+        if not item.jp or not item.good_zh:
+            raise ValueError("原文与理想译文都不能为空")
+        if item.profile not in {p["id"] for p in store["profiles"]}:
+            item.profile = "default"
+        at = next(
+            (i for i, row in enumerate(store["examples"]) if item.id and row["id"] == item.id),
+            -1,
+        )
+        if at < 0:
+            at = next(
+                (
+                    i
+                    for i, row in enumerate(store["examples"])
+                    if row["profile"] == item.profile
+                    and fold(row["jp"]) == fold(item.jp)
+                    and fold(row["good_zh"]) == fold(item.good_zh)
+                ),
+                -1,
+            )
+        now = time.time()
+        if at >= 0:
+            previous = store["examples"][at]
+            item.id = previous["id"]
+            item.created_at = previous.get("created_at") or now
+            item.used_count = max(item.used_count, int(previous.get("used_count") or 0))
+            item.updated_at = now
+            store["examples"][at] = item.to_dict()
+        else:
+            item.id = item.id or _new_id(
+                "sty", f"{item.jp}|{item.good_zh}", {row["id"] for row in store["examples"]}
+            )
+            item.created_at = item.created_at or now
+            item.updated_at = now
+            store["examples"].append(item.to_dict())
+
+    return _mutate(path, apply)
+
+
+def delete_example(example_id: str, *, path: str | Path | None = None) -> dict:
+    eid = _clip(example_id, 64)
+    return _mutate(
+        path,
+        lambda store: store.__setitem__(
+            "examples", [row for row in store["examples"] if row["id"] != eid]
+        ),
+    )
+
+
+def set_example_pinned(
+    example_id: str, pinned: bool, *, path: str | Path | None = None
+) -> dict:
+    eid = _clip(example_id, 64)
+
+    def apply(store: dict) -> None:
+        for row in store["examples"]:
+            if row["id"] == eid:
+                row["pinned"] = bool(pinned)
+                row["updated_at"] = time.time()
+
+    return _mutate(path, apply)
+
+
+def upsert_term_pref(raw: dict, *, path: str | Path | None = None) -> dict:
+    def apply(store: dict) -> None:
+        jp = _clip(raw.get("jp"), 80)
+        prefer = _clip(raw.get("prefer"), MAX_ZH)
+        if not jp or not prefer:
+            raise ValueError("词与偏好译法都不能为空")
+        profile = _clip(raw.get("profile") or "default", 40) or "default"
+        if profile not in {p["id"] for p in store["profiles"]}:
+            profile = "default"
+        avoid = [
+            _clip(item, MAX_ZH) for item in (raw.get("avoid") or []) if _clip(item, MAX_ZH)
+        ]
+        at = next(
+            (
+                i
+                for i, row in enumerate(store["term_prefs"])
+                if row["profile"] == profile and fold(row["jp"]) == fold(jp)
+            ),
+            -1,
+        )
+        payload = {
+            "profile": profile,
+            "jp": jp,
+            "prefer": prefer,
+            "avoid": _dedupe(avoid)[:6],
+            "updated_at": time.time(),
+        }
+        if at >= 0:
+            store["term_prefs"][at] = {**store["term_prefs"][at], **payload}
+        else:
+            payload["id"] = _new_id(
+                "tp", f"{jp}|{prefer}", {row["id"] for row in store["term_prefs"]}
+            )
+            store["term_prefs"].append(payload)
+
+    return _mutate(path, apply)
+
+
+def delete_term_pref(pref_id: str, *, path: str | Path | None = None) -> dict:
+    pid = _clip(pref_id, 64)
+    return _mutate(
+        path,
+        lambda store: store.__setitem__(
+            "term_prefs", [row for row in store["term_prefs"] if row["id"] != pid]
+        ),
+    )
+
+
+def record_film_metrics(raw: dict, *, path: str | Path | None = None) -> dict:
+    """记录/更新一部片的初译通过率（`media_key` 相同就覆盖）。"""
+
+    def apply(store: dict) -> None:
+        media_key = _clip(raw.get("media_key"), 80)
+        total = max(0, int(raw.get("total_cues") or 0))
+        if not media_key or not total:
+            raise ValueError("media_key 与 total_cues 都不能为空")
+        accepted = max(0, min(total, int(raw.get("ai_accepted_as_is") or 0)))
+        payload = {
+            "media_key": media_key,
+            "media_name": _clip(raw.get("media_name"), 160),
+            "profile": _clip(raw.get("profile") or "default", 40) or "default",
+            "total_cues": total,
+            "ai_accepted_as_is": accepted,
+            "human_edited": max(0, min(total, total - accepted)),
+            "pass_rate": round(accepted / total, 4),
+            "recorded_at": float(raw.get("recorded_at") or time.time()),
+        }
+        at = next(
+            (i for i, row in enumerate(store["film_metrics"]) if row["media_key"] == media_key),
+            -1,
+        )
+        if at >= 0:
+            store["film_metrics"][at] = payload
+        else:
+            store["film_metrics"].append(payload)
+
+    return _mutate(path, apply)
+
+
+# --------------------------------------------------------------------------- 批量文本解析
+
+
+def parse_triplet_text(text: str) -> list[dict]:
+    """开箱批量文本：每行 `原文；AI 译文；理想译文`。
+
+    分隔符自动识别全角分号 `；`、半角 `;`、Tab、竖线 `|`（取该行出现次数最多的
+    那一个；并列时按这个顺序优先）。只有两列时 `bad_zh` 留空。空行与 `#` 注释跳过。
+    """
+    rows: list[dict] = []
+    seps = ("；", ";", "\t", "|")
+    for raw_line in str(text or "").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        counts = {sep: line.count(sep) for sep in seps}
+        sep = max(seps, key=lambda key: (counts[key], -seps.index(key)))
+        if counts[sep] <= 0:
+            continue
+        parts = [seg.strip() for seg in line.split(sep)]
+        # 连续分隔符产生的空列只在**两列**语义下有意义（`原文；；理想译文`）；
+        # 这里保留空列位置，最后再按长度取前三个非空以外的规则处理。
+        if len(parts) < 2:
+            continue
+        if len(parts) == 2 or (len(parts) >= 3 and not parts[1]):
+            bad, good = "", parts[-1]
+        else:
+            bad, good = parts[1], parts[2]
+        jp = parts[0]
+        if not jp or not good:
+            continue
+        rows.append({"jp": jp[:MAX_JP], "bad_zh": bad[:MAX_ZH], "good_zh": good[:MAX_ZH]})
+    return rows
+
+
+def import_triplets(
+    text: str = "",
+    *,
+    rows: Iterable[dict] | None = None,
+    profile: str = "default",
+    path: str | Path | None = None,
+) -> dict:
+    """批量入库；返回 `{imported, skipped, count}`（同内容重复导入不会变成两条）。"""
+    incoming = list(rows or []) if rows is not None else parse_triplet_text(text)
+    pid = _clip(profile, 40) or "default"
+
+    def apply(store: dict) -> None:
+        if pid not in {row["id"] for row in store["profiles"]}:
+            store["profiles"].append(
+                {**_default_profile(), "id": pid, "name": pid or "未命名分组"}
+            )
+        seen = {
+            (row["profile"], fold(row["jp"]), fold(row["good_zh"]))
+            for row in store["examples"]
+        }
+        now = time.time()
+        for raw in incoming:
+            jp = _clip(raw.get("jp"), MAX_JP)
+            good = _clip(raw.get("good_zh"), MAX_ZH)
+            if not jp or not good:
+                continue
+            key = (pid, fold(jp), fold(good))
+            if key in seen:
+                continue
+            seen.add(key)
+            example = StyleExample(
+                jp=jp,
+                bad_zh=_clip(raw.get("bad_zh"), MAX_ZH),
+                good_zh=good,
+                reason=_clip(raw.get("reason"), MAX_REASON),
+                terms=_dedupe(
+                    [_clip(item, 40) for item in (raw.get("terms") or []) if _clip(item, 40)]
+                )[:MAX_TERMS],
+                profile=pid,
+                created_at=now,
+                updated_at=now,
+            )
+            example.id = _new_id(
+                "sty", f"{example.jp}|{example.good_zh}", {row["id"] for row in store["examples"]}
+            )
+            store["examples"].append(example.to_dict())
+            if len(store["examples"]) >= MAX_EXAMPLES:
+                break
+
+    before = len(load_store(path)["examples"])
+    store = _mutate(path, apply)
+    after = len(store["examples"])
+    return {
+        "imported": max(0, after - before),
+        "skipped": max(0, len(incoming) - (after - before)),
+        "count": after,
+    }
+
+
+# --------------------------------------------------------------------------- 候选（AI vs 人工）
+
+
+def _strip_punct(text: str) -> str:
+    return _PUNCT_ONLY.sub("", _norm(text))
+
+
+def _similarity(left: str, right: str) -> float:
+    """粗粒度相似度（字符 2-gram Jaccard；够用来过滤「只改标点」与排序）。"""
+    a, b = _strip_punct(left), _strip_punct(right)
+    if not a or not b:
+        return 0.0
+    ga = {a[i : i + 2] for i in range(max(1, len(a) - 1))}
+    gb = {b[i : i + 2] for i in range(max(1, len(b) - 1))}
+    if not ga or not gb:
+        return 0.0
+    return len(ga & gb) / len(ga | gb)
+
+
+def extract_diff_candidates(
+    cues: Iterable[Any],
+    ai_initial: Iterable[str],
+    current_texts: Iterable[str],
+    existing_examples: Iterable[dict] = (),
+    *,
+    max_items: int = 60,
+) -> dict:
+    """找出「AI 初译 vs 人工精修」的差异句，并计算本片初译通过率。
+
+    - 只改标点 / 空格 / 换行的不算（用户没表达新的译法偏好）；
+    - 已入库的同一对（原文 + 理想译文）不重复给；
+    - 结果按「改动幅度 + 可读性」降序，交付核对台的收割抽屉直接用。
+
+    返回 ``{candidates, total, with_ai, accepted, edited, pass_rate}``。
+    """
+    cue_list = list(cues or ())
+    ai_list = [str(item or "") for item in (ai_initial or ())]
+    current = [str(item or "") for item in (current_texts or ())]
+    known = {
+        (fold(item.get("jp")), fold(item.get("good_zh")))
+        for item in (existing_examples or ())
+        if isinstance(item, dict)
+    }
+    total = len(cue_list)
+    with_ai = 0
+    accepted = 0
+    candidates: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    for index, cue in enumerate(cue_list):
+        ai_text = ai_list[index] if index < len(ai_list) else ""
+        human = current[index] if index < len(current) else ""
+        if not ai_text.strip():
+            continue
+        with_ai += 1
+        if _strip_punct(ai_text) == _strip_punct(human):
+            accepted += 1
+            continue
+        if not human.strip():
+            # 空串不是「我的理想译文」，是「这条没译」。
+            continue
+        jp = str(getattr(cue, "text", "") or "")
+        pair = (fold(jp), fold(human))
+        if pair in known or pair in seen:
+            continue
+        seen.add(pair)
+        similarity = _similarity(ai_text, human)
+        score = round((1.0 - similarity) + min(len(human) / 80.0, 1.0) * 0.15, 4)
+        candidates.append(
+            {
+                "index": index,
+                "jp": jp,
+                "bad_zh": ai_text,
+                "good_zh": human,
+                "score": score,
+            }
+        )
+    candidates.sort(key=lambda row: (-row["score"], row["index"]))
+    edited = with_ai - accepted
+    return {
+        "candidates": candidates[: max(1, int(max_items))],
+        "total": total,
+        "with_ai": with_ai,
+        "accepted": accepted,
+        "edited": edited,
+        "pass_rate": round(accepted / with_ai, 4) if with_ai else 0.0,
+    }
+
+
+# --------------------------------------------------------------------------- 检索与注入
+
+
+def _content_grams(text: str, size: int) -> set[str]:
+    folded = _SPACES.sub("", fold(text))
+    if len(folded) < size:
+        return set()
+    return {folded[i : i + size] for i in range(len(folded) - size + 1)}
+
+
+def _term_overlap(example: StyleExample, batch_folded: list[str], batch_grams: set[str]) -> tuple[int, int]:
+    """返回 `(词锚点命中数, 词根/ngram 重叠分)`。"""
+    anchor_hits = 0
+    for term in example.terms:
+        needle = fold(term)
+        if needle and any(needle in text for text in batch_folded):
+            anchor_hits += 1
+    vocab = set(_KANJI_RUN.findall(example.jp)) | set(_KATAKANA_RUN.findall(example.jp))
+    root_hits = sum(1 for token in vocab if fold(token) in " ".join(batch_folded))
+    if batch_grams:
+        overlap = len(_content_grams(example.jp, 2) & batch_grams)
+        overlap += len(_content_grams(example.jp, 3) & batch_grams)
+        root_hits += overlap
+    return anchor_hits, root_hits
+
+
+def _score_example(
+    example: StyleExample,
+    batch_folded: list[str],
+    batch_grams: set[str],
+) -> float:
+    """综合相关分：词锚点 5.0 > 词根/ngram 重叠 3.0/1.5 > 反例丰富度 0.5。"""
+    anchors, overlap = _term_overlap(example, batch_folded, batch_grams)
+    score = anchors * 5.0 + min(overlap, 40) * 0.15
+    if anchors:
+        score += 1.5
+    if example.bad_zh:
+        score += 0.5
+    if example.pinned:
+        score += 0.2
+    return score
+
+
+def select_for_batch(
+    batch_jp: Iterable[str],
+    *,
+    profile: str = "",
+    max_total: int = DEFAULT_MAX_TOTAL,
+    max_pinned: int = DEFAULT_MAX_PINNED,
+    max_chars: int = DEFAULT_MAX_CHARS,
+    path: str | Path | None = None,
+) -> dict:
+    """按当前批次台词动态召回示范（预算受控）。
+
+    返回 ``{examples, term_prefs, profile, pinned, total, chars, truncated}``。
+    `examples` 已经按「黄金置顶在前、其余按相关分」排好；调用方只渲染。
+    """
+    store = load_store(path)
+    pid = _clip(profile, 40) or store.get("active_profile") or "default"
+    if pid not in {row["id"] for row in store["profiles"]}:
+        pid = "default"
+    profile_row = next(
+        (row for row in store["profiles"] if row["id"] == pid), store["profiles"][0]
+    )
+    total_cap = max(1, int(max_total or profile_row.get("max_inject") or DEFAULT_MAX_TOTAL))
+    pinned_cap = max(0, min(total_cap, int(max_pinned if max_pinned is not None else profile_row.get("max_pinned") or DEFAULT_MAX_PINNED)))
+    char_cap = max(200, int(max_chars or DEFAULT_MAX_CHARS))
+
+    batch = [str(item or "") for item in (batch_jp or ())]
+    batch_folded = [fold(item) for item in batch]
+    batch_grams: set[str] = set()
+    for text in batch:
+        batch_grams |= _content_grams(text, 2)
+        batch_grams |= _content_grams(text, 3)
+    joined = " ".join(batch_folded)
+
+    # 词级偏好：命中即进（最省 token，且 100% 精准防踩坑）。
+    term_prefs = []
+    for row in store["term_prefs"]:
+        if row["profile"] not in {pid, "default"}:
+            continue
+        needle = fold(row["jp"])
+        if needle and needle in joined:
+            term_prefs.append(row)
+            if len(term_prefs) >= 8:
+                break
+
+    pool = [
+        StyleExample.from_mapping(row)
+        for row in store["examples"]
+        if row["profile"] in {pid, "default"}
+    ]
+    pinned = [item for item in pool if item.pinned][:pinned_cap]
+    rest = [item for item in pool if not item.pinned]
+    scored = sorted(
+        ((_score_example(item, batch_folded, batch_grams), item) for item in rest),
+        key=lambda pair: -pair[0],
+    )
+
+    picked: list[dict] = []
+    used_chars = 0
+    truncated = False
+    for item in pinned:
+        cost = len(item.jp) + len(item.bad_zh) + len(item.good_zh) + 24
+        if used_chars + cost > char_cap:
+            truncated = True
+            break
+        picked.append(item.to_dict())
+        used_chars += cost
+    limit = total_cap - len(picked)
+    for score, item in scored:
+        if limit <= 0:
+            truncated = True
+            break
+        if score <= 0.6 and not picked:
+            break
+        cost = len(item.jp) + len(item.bad_zh) + len(item.good_zh) + 24
+        if used_chars + cost > char_cap:
+            truncated = True
+            break
+        picked.append(item.to_dict())
+        used_chars += cost
+        limit -= 1
+    return {
+        "profile": pid,
+        "examples": picked,
+        "term_prefs": term_prefs,
+        "pinned": len(pinned),
+        "total": len(picked),
+        "chars": used_chars,
+        "truncated": truncated,
+    }
+
+
+STYLE_BLOCK_TITLE = "【翻译风格校准示例"
+
+
+def format_style_block(selection: dict, *, title: str = STYLE_BLOCK_TITLE) -> str:
+    """给 LLM 的对比示范块；空选择返回空串（调用方不必先判断）。"""
+    examples = [row for row in (selection or {}).get("examples") or [] if row.get("jp")]
+    prefs = [row for row in (selection or {}).get("term_prefs") or [] if row.get("jp")]
+    if not examples and not prefs:
+        return ""
+    lines = [
+        f"{title}（请严格对齐「✓ 理想」的用词直白度、口语节奏与字数，"
+        "避免「✕ 避免」中的翻译腔、委婉或啰嗦写法）】"
+    ]
+    if prefs:
+        parts = []
+        for row in prefs[:8]:
+            avoid = [str(item) for item in (row.get("avoid") or []) if str(item)]
+            tail = f"（不用：{' / '.join(avoid)}）" if avoid else ""
+            parts.append(f"{row.get('jp')} → {row.get('prefer')}{tail}")
+        lines.append("词汇偏好：" + "；".join(parts))
+    for index, row in enumerate(examples, start=1):
+        lines.append(f"{index}. 原文：{row['jp']}")
+        if row.get("bad_zh"):
+            lines.append(f"   ✕ 避免：{row['bad_zh']}")
+        lines.append(f"   ✓ 理想：{row['good_zh']}")
+        if row.get("reason"):
+            lines.append(f"   备注：{row['reason']}")
+    return "\n".join(lines)
+
+
+def format_preview(selection: dict) -> dict:
+    """给「复制前预览」用的紧凑摘要（不含正文）。"""
+    examples = selection.get("examples") or []
+    return {
+        "profile": selection.get("profile", "default"),
+        "count": len(examples),
+        "pinned": sum(1 for row in examples if row.get("pinned")),
+        "dynamic": sum(1 for row in examples if not row.get("pinned")),
+        "term_prefs": len(selection.get("term_prefs") or []),
+        "chars": selection.get("chars", 0),
+        "items": [
+            {
+                "id": row.get("id", ""),
+                "jp": row.get("jp", ""),
+                "pinned": bool(row.get("pinned")),
+            }
+            for row in examples
+        ],
+    }
+
+
+# --------------------------------------------------------------------------- 蒸馏
+
+
+def build_distill_prompt(
+    examples: Iterable[dict],
+    *,
+    base_prompt: str = "",
+    profile_name: str = "",
+    term_prefs: Iterable[dict] = (),
+    max_items: int = MAX_DISTILL_EXAMPLES,
+) -> str:
+    """生成「风格规则蒸馏」元提示词：打包对比样本，让外部最强模型升级翻译模板。"""
+    rows = [row for row in (examples or ()) if isinstance(row, dict) and row.get("jp")][:max_items]
+    prefs = [row for row in (term_prefs or ()) if isinstance(row, dict) and row.get("jp")]
+    lines = [
+        "你是翻译风格分析师。下面是我在字幕核对台里积累的「AI 初译 vs 我的精修终稿」对照样本"
+        + (f"（风格分组：{profile_name}）。" if profile_name else "。"),
+        "",
+        "请基于这些对比样本，输出三部分，**不要复述样本原文**：",
+        "1. 新增的硬性用词对照表（原文词 → 我的译法；只收反复出现的）；",
+        "2. 3–5 条具体避坑规则（替换空泛形容词，每条都要能直接照着改）；",
+        "3. 融合后的新版翻译提示词全文（在我给的 V1 基础上改写，保留占位符不动）。",
+    ]
+    if base_prompt.strip():
+        lines += ["", "【当前的翻译提示词 V1】", base_prompt.strip()[:6000]]
+    if prefs:
+        lines += ["", "【已确认的词偏好】"]
+        for row in prefs[:40]:
+            avoid = " / ".join(str(item) for item in (row.get("avoid") or []) if str(item))
+            lines.append(
+                f"- {row.get('jp')} → {row.get('prefer')}" + (f"（不用：{avoid}）" if avoid else "")
+            )
+    lines += ["", f"【对比样本（{len(rows)} 条）】"]
+    for index, row in enumerate(rows, start=1):
+        lines.append(f"{index}. 原文：{row.get('jp', '')}")
+        if row.get("bad_zh"):
+            lines.append(f"   AI 初译：{row.get('bad_zh')}")
+        lines.append(f"   我的精修：{row.get('good_zh', '')}")
+        if row.get("reason"):
+            lines.append(f"   备注：{row.get('reason')}")
+    return "\n".join(lines)
+
+
+# --------------------------------------------------------------------------- 导出
+
+
+def export_payload(store: dict, fmt: str = "json") -> str:
+    """导出成 JSON / TSV / Markdown（正文只在磁盘上，接口只回路径与条数）。"""
+    fmt = str(fmt or "json").strip().lower()
+    examples = store.get("examples") or []
+    if fmt == "json":
+        return json.dumps(store, ensure_ascii=False, indent=2) + "\n"
+    if fmt == "tsv":
+        lines = ["原文\tAI 初译\t我的理想译文\t备注\t置顶"]
+        for row in examples:
+            lines.append(
+                "\t".join(
+                    [
+                        str(row.get("jp") or ""),
+                        str(row.get("bad_zh") or ""),
+                        str(row.get("good_zh") or ""),
+                        str(row.get("reason") or ""),
+                        "1" if row.get("pinned") else "",
+                    ]
+                )
+            )
+        return "\n".join(lines) + "\n"
+    if fmt == "md":
+        lines = [
+            f"# 翻译风格校准库（{len(examples)} 条）",
+            "",
+            "| 原文 | AI 初译 | 我的理想译文 | 备注 |",
+            "| --- | --- | --- | --- |",
+        ]
+        for row in examples:
+            cells = [
+                str(row.get("jp") or ""),
+                str(row.get("bad_zh") or ""),
+                str(row.get("good_zh") or ""),
+                str(row.get("reason") or ""),
+            ]
+            lines.append("| " + " | ".join(_md_cell(cell) for cell in cells) + " |")
+        return "\n".join(lines) + "\n"
+    raise ValueError(f"不支持的导出格式：{fmt}")
+
+
+def _md_cell(value: str) -> str:
+    return " ".join(str(value or "").split()).replace("|", "\\|")
+
+
+__all__ = [
+    "STYLE_VERSION",
+    "STYLE_BLOCK_TITLE",
+    "StyleExample",
+    "default_path",
+    "empty_store",
+    "sanitize_store",
+    "load_store",
+    "save_store",
+    "upsert_profile",
+    "delete_profile",
+    "upsert_example",
+    "delete_example",
+    "set_example_pinned",
+    "upsert_term_pref",
+    "delete_term_pref",
+    "record_film_metrics",
+    "parse_triplet_text",
+    "import_triplets",
+    "extract_diff_candidates",
+    "select_for_batch",
+    "format_style_block",
+    "format_preview",
+    "build_distill_prompt",
+    "export_payload",
+]

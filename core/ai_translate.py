@@ -18,6 +18,7 @@ import logging
 from . import ai_client as client
 from . import ai_proposal as proposals
 from . import glossary as glossary_store
+from . import translation_style as style_store
 from .ai_polish import MAX_CHUNKS, STRICT_HINT, collect_chunk, plan_chunks
 from .punctuation_clean import LONG_CARD_DURATION, flatten_newlines as _flatten_newlines
 
@@ -133,8 +134,17 @@ def _run_chunk(
     dst_lang: str,
     cancel,
     total_chunks: int,
+    style_profile: str = "",
 ) -> dict[int, dict]:
     prompt = build_user_prompt(texts, chunk, context_cues, glossary, dst_lang, total_chunks)
+    # 翻译风格记忆库：**按本块台词**动态召回（每块精准匹配，互不污染）。
+    if style_profile:
+        selection = style_store.select_for_batch(
+            [texts[i] for i in range(chunk.start, chunk.end)], profile=style_profile
+        )
+        block = style_store.format_style_block(selection)
+        if block:
+            prompt = f"{prompt}\n\n{block}"
     system = SYSTEM_PROMPT.replace("__LANG__", lang_name(dst_lang))
     last: Exception | None = None
     for attempt in range(2):
@@ -160,6 +170,7 @@ def run_translate(
     entry: str = "in-app",
     cue_span: tuple[int, int] | None = None,
     user_glossary: list[dict] | None = None,
+    style_profile: str = "",
     cancel=None,
     on_progress=None,
 ) -> tuple[dict, list[str], list[dict]]:
@@ -202,7 +213,17 @@ def run_translate(
             raise AiPolishCancelled()
         report(0.1 + 0.9 * pos / len(chunks), f"第 {chunk.index}/{len(chunks)} 块")
         merged.update(
-            _run_chunk(cfg, chunk, texts, context_cues, glossary, dst_lang, cancel, len(chunks))
+            _run_chunk(
+                cfg,
+                chunk,
+                texts,
+                context_cues,
+                glossary,
+                dst_lang,
+                cancel,
+                len(chunks),
+                style_profile=style_profile,
+            )
         )
 
     report(1.0, "校验译文")

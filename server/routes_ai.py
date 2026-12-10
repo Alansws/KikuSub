@@ -47,6 +47,7 @@ from core import prompts as prompt_store
 from core import relay as relay_store
 from core import sensitive as sensitive_mode
 from core import settings as settings_store
+from core import translation_style as style_store
 from core.subtitles import SubtitleCue, cues_to_srt
 from core.textio import write_text_atomic
 from core import visual_ocr
@@ -2109,6 +2110,7 @@ def _execute_local_batch(
                 entry="local-batch",
             ),
             label=apply_label,
+            ai_indices=set(updates.keys()),
         )
         note_actor_activity(
             request,
@@ -2305,6 +2307,7 @@ def import_relay(
                     entry="relay",
                 ),
                 label=apply_label,
+                ai_indices=set(updates.keys()),
             )
             note_actor_activity(
                 request,
@@ -2703,6 +2706,7 @@ def get_manual_prompt(
     range_from: int | None = None,
     range_to: int | None = None,
     indices: str = "",
+    style_profile: str = "",
     session: Session = Depends(get_session),
 ) -> dict:
     """「一键复制提示词」：把当前字幕整成 SRT 塞进所选模板，供用户粘到任意聊天窗。
@@ -2735,6 +2739,15 @@ def get_manual_prompt(
         session.media_path,
     )
     glossary_block = glossary_store.format_prompt_block(glossary_entries, kind=kind)
+    # 翻译风格记忆库：只服务翻译出口（润色不注入——串题材的代价比收益大）。
+    style_selection: dict = {"examples": [], "term_prefs": []}
+    style_block = ""
+    if kind == "translate" and str(style_profile or "").strip() not in {"", "off", "关闭"}:
+        style_selection = style_store.select_for_batch(
+            [str(cue.text or "") for cue in cues[start - 1 : end]],
+            profile=str(style_profile).strip(),
+        )
+        style_block = style_store.format_style_block(style_selection)
     # 补译批次（2026-11-25）：只复制「待译」的 N 条，而不是整段。
     # 序号用全片条号，回填才能按条号落位；模板仍然用用户当前选中的那一个。
     try:
@@ -2777,6 +2790,11 @@ def get_manual_prompt(
             prompt = prompt.rstrip() + "\n\n" + context
         if glossary_block:
             prompt = prompt.rstrip() + "\n\n" + glossary_block
+        if style_block:
+            if "{{STYLE_EXAMPLES}}" in prompt:
+                prompt = prompt.replace("{{STYLE_EXAMPLES}}", style_block)
+            else:
+                prompt = prompt.rstrip() + "\n\n" + style_block
         return {
             "prompt": prompt,
             "count": len(sparse),
@@ -2784,6 +2802,8 @@ def get_manual_prompt(
             "lang": lang,
             "chars": len(prompt),
             "glossary_count": len(glossary_entries),
+            "style_count": len(style_selection.get("examples") or []),
+            "style_profile": str(style_profile or ""),
             "mode": "single",
             "from": sparse[0],
             "to": sparse[-1],
@@ -2866,6 +2886,11 @@ def get_manual_prompt(
         raise HTTPException(status_code=500, detail="提示词库为空")
     if glossary_block:
         prompt = prompt.rstrip() + "\n\n" + glossary_block
+    if style_block:
+        if "{{STYLE_EXAMPLES}}" in prompt:
+            prompt = prompt.replace("{{STYLE_EXAMPLES}}", style_block)
+        else:
+            prompt = prompt.rstrip() + "\n\n" + style_block
     return {
         "prompt": prompt,
         "count": len(content_cues),
@@ -2873,6 +2898,8 @@ def get_manual_prompt(
         "lang": lang,
         "chars": len(prompt),
         "glossary_count": len(glossary_entries),
+        "style_count": len(style_selection.get("examples") or []),
+        "style_profile": str(style_profile or ""),
         "mode": "single",
         "from": start,
         "to": end,
