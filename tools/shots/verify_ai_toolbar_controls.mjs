@@ -157,9 +157,9 @@ const EVAL = String.raw`
     if (!(await until(() => document.querySelector('.aiw-head') && document.querySelector('.wdl-bar')))) {
       return JSON.stringify({ error: '锁轴润色页没有落地', title: document.querySelector('.tb-title')?.textContent });
     }
-    // 打开 BatchParamsPopover 以量取内部的模板/范围/批次控件
+    // 打开「来源与模板」浮层（2026-12-11 起替代黑盒 BatchParamsPopover）以量取内部控件
     document.querySelector('.wdl-params-btn')?.click();
-    await until(() => document.querySelectorAll('.ui-pop select').length >= 2, 10000);
+    await until(() => document.querySelectorAll('.ui-pop select').length >= 1, 10000);
     await sleep(300);
 
     const css = getComputedStyle(document.documentElement);
@@ -170,12 +170,26 @@ const EVAL = String.raw`
     const head = document.querySelector('.aiw-head');
     const page = document.querySelector('.aiw-page');
     const bar = document.querySelector('.wdl-bar');
-    const pop = document.querySelector('.ui-pop');
-    const controls = [...pop.querySelectorAll('select, input, textarea')].map(describe);
+    /** 一个浮层里的所有表单控件（含下拉高度）。 */
+    const collect = (root) => ({
+      controls: [...root.querySelectorAll('select, input, textarea')].map(describe),
+      selects: [...root.querySelectorAll('select')].map(
+        (el) => Math.round(el.getBoundingClientRect().height * 10) / 10,
+      ),
+    });
+    const first = collect(document.querySelector('.ui-pop'));
+    // 关掉「来源与模板」，再开「范围与分批」：两枚浮层都要量（2026-12-11 拆成两枚）
+    document.querySelector('.wdl-params-btn')?.click();
+    await sleep(250);
+    document.querySelector('.wdl-scope-btn')?.click();
+    await until(() => document.querySelector('.ui-pop select'), 10000);
+    await sleep(300);
+    const second = collect(document.querySelector('.ui-pop'));
+    document.querySelector('.wdl-scope-btn')?.click();
+    await sleep(200);
+    const controls = [...first.controls, ...second.controls];
     const buttons = [...bar.querySelectorAll('.ui-btn-secondary')].map(describe);
-    const selects = [...pop.querySelectorAll('select')].map((el) =>
-      Math.round(el.getBoundingClientRect().height * 10) / 10,
-    );
+    const selects = [...first.selects, ...second.selects];
     const rowButtons = [...bar.querySelectorAll('.ui-btn')].map((el) =>
       Math.round(el.getBoundingClientRect().height * 10) / 10,
     );
@@ -319,7 +333,7 @@ function main() {
     const hidden = data.controls.filter((row) => !row.visible);
     check(
       `${label} · ${data.controls.length} 个下拉/输入控件全部有可见边界`,
-      data.controls.length >= 5 && hidden.length === 0,
+      data.controls.length >= 2 && hidden.length === 0,
       { hidden, controls: data.controls },
     );
     const transparentBorder = data.controls.filter(

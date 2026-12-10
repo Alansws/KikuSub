@@ -35,14 +35,14 @@ const MEDIA = path.join(os.tmpdir(), 'kikusub-ai-workbench-shots', 'media.mp4');
 const HELPERS = String.raw`
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const rail = () =>
-    [...document.querySelectorAll('.reshape .compact-pill')].map((b) => {
+    [...document.querySelectorAll('.reshape .rail-pill')].map((b) => {
       const m = /·\s*(\d+)\s*条/.exec(b.getAttribute('title') || '');
       return m ? m[1] : '';
     });
   const doneFlags = () =>
-    [...document.querySelectorAll('.reshape .compact-pill')].map((b) => b.classList.contains('done'));
+    [...document.querySelectorAll('.reshape .rail-pill')].map((b) => b.classList.contains('done'));
   const chip = () => {
-    const pills = [...document.querySelectorAll('.reshape .compact-pill')];
+    const pills = [...document.querySelectorAll('.reshape .rail-pill')];
     if (!pills.length) return '';
     const done = pills.filter((b) => b.classList.contains('done')).length;
     return '已覆盖 ' + done + '/' + pills.length + ' 段';
@@ -73,13 +73,13 @@ const HELPERS = String.raw`
     banner: banner(),
     copyDisabled: byText('复制提示词', document.querySelector('.reshape'))?.disabled ?? null,
     replanVisible: Boolean(btn('重新定计划', document.querySelector('.reshape'))),
-    restoreVisible: Boolean(btn('恢复上一版分段', document.querySelector('.reshape'))),
+    restoreVisible: Boolean(btn('恢复上一版分批', document.querySelector('.reshape'))),
   });
   function makeSrt(count) {
     const tc = (v) => {
       const h = Math.floor(v / 3600);
       const m = Math.floor((v % 3600) / 60);
-      const s = (v % 60).toFixed(3).replace('.', ',');
+      const s = (v % 60).toFixed(3).padStart(6, '0').replace('.', ',');
       return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0') + ':' + s;
     };
     let out = '';
@@ -114,7 +114,7 @@ const HELPERS = String.raw`
   const openReshape = async () => {
     nav('AI 润色')?.click();
     await sleep(400);
-    [...document.querySelectorAll('.ai-polish-page .mode-row .ui-seg-item')]
+    [...document.querySelectorAll('.ai-polish-page .aiw-lane-wrap .ui-seg-item')]
       .find((el) => el.textContent.includes('重排断句'))
       ?.click();
     await sleep(1200);
@@ -356,7 +356,7 @@ function assertFlow(data) {
 function assertStale(data) {
   check('覆盖 1 段后已覆盖 1/4', data.afterApply.chip === '已覆盖 1/4 段', data.afterApply.chip);
   check('覆盖 1 段后没有失效横幅', !data.afterApply.banner);
-  check('外部改动后出失效横幅', data.afterExternalEdit.banner.includes('分段计划已失效'));
+  check('外部改动后出失效横幅', data.afterExternalEdit.banner.includes('分批计划已失效'));
   check(
     '失效时不静默重切（段轨仍是 4 段）',
     data.afterExternalEdit.rail.length === 4,
@@ -364,7 +364,7 @@ function assertStale(data) {
   );
   check('失效时覆盖率不变（1/4）', data.afterExternalEdit.chip === '已覆盖 1/4 段');
   check('失效时复制提示词被暂停', data.afterExternalEdit.copyDisabled === true);
-  check('失效时不提供会错位的「恢复上一版分段」', data.afterExternalEdit.restoreVisible === false);
+  check('失效时不提供会错位的「恢复上一版分批」', data.afterExternalEdit.restoreVisible === false);
   check('失效时给「重新定计划」出口', data.afterExternalEdit.replanVisible === true);
   check('重新定计划后横幅消失', !data.afterReplan.banner);
   check('重新定计划后回到 0 覆盖', data.afterReplan.chip === '已覆盖 0/3 段', data.afterReplan.chip);

@@ -443,8 +443,11 @@ function evalFor(state, theme) {
 
   if (state === 'reshape-paste') {
     return `(async () => {${common}
-      document.querySelectorAll('.sb-item')[5]?.click();
-      ${sleep(1000)}
+      document.querySelectorAll('.sb-item')[4]?.click();
+      ${sleep(600)}
+      [...document.querySelectorAll('.aiw-lane-wrap .ui-seg-item')]
+        .find((el) => el.textContent.includes('重排断句'))?.click();
+      ${sleep(1400)}
       [...document.querySelectorAll('.wdl-bar button')]
         .find((b) => b.textContent.trim() === '粘贴结果')?.click();
       ${sleep(400)}
@@ -507,6 +510,17 @@ function evalFor(state, theme) {
         box.dispatchEvent(new Event('input', { bubbles: true }));
       }
       ${sleep(500)}
+      return 'ok';
+    })()`;
+  }
+
+  if (state === 'reshape-draft') {
+    return `(async () => {${common}
+      document.querySelectorAll('.sb-item')[4]?.click();
+      ${sleep(600)}
+      [...document.querySelectorAll('.aiw-lane-wrap .ui-seg-item')]
+        .find((el) => el.textContent.includes('重排断句'))?.click();
+      ${sleep(1600)}
       return 'ok';
     })()`;
   }
