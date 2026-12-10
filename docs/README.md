@@ -32,6 +32,12 @@
 | [../README.md](../README.md) · [../README_EN.md](../README_EN.md) | 用户安装与使用说明。截图不随文字改动自动更新。 |
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | 开发环境、测试与提交流程。 |
 
+## 审计与排查（只记录结论与修复方案，不作为现行规范）
+
+| 文档 | 主题 |
+| --- | --- |
+| [kikusub-cli-agent-cockpit-diagnosis-2026-12-10.md](kikusub-cli-agent-cockpit-diagnosis-2026-12-10.md) | Agent 托管动态时间线重复标签、本地模型回放页跳不到最新：证据、根因与修复方案。 |
+
 ## 历史记录（实测存档，不再更新）
 
 这些文件留下的是**数字和当时的测法**，参数表可能已经和现行预设不一致。
