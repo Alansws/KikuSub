@@ -366,3 +366,24 @@ def test_subtitle_export_accepts_segments_and_shifts(ctx) -> None:
     assert "第三章第一句" in text
     # 重排后第三章从 4s 起算
     assert "00:00:04,500" in text
+
+
+def test_merged_export_writes_shifted_chapters_into_container(ctx) -> None:
+    """跨章合并后，容器里必须是**顺延后的**两章（0–4 / 4–8），不是原片时间。"""
+    client, media, _ = ctx
+    result = _export(
+        client,
+        media,
+        "soft",
+        segments=[
+            {"start": 0.0, "end": 4.0, "label": "第一章", "chapter_id": "ch1"},
+            {"start": 8.0, "end": 12.0, "label": "第三章", "chapter_id": "ch3"},
+        ],
+    )
+    chapters = _chapters(result["path"])
+    assert [c["tags"]["title"] for c in chapters] == ["第一章", "第三章"]
+    assert float(chapters[0]["start_time"]) == pytest.approx(0.0, abs=0.15)
+    assert float(chapters[0]["end_time"]) == pytest.approx(4.0, abs=0.15)
+    assert float(chapters[1]["start_time"]) == pytest.approx(4.0, abs=0.15)
+    assert float(chapters[1]["end_time"]) == pytest.approx(8.0, abs=0.2)
+    assert result["chapters"] == 2
