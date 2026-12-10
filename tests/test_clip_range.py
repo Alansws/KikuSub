@@ -253,3 +253,16 @@ def test_clock_and_tag_labels() -> None:
     # 标题里的路径分隔符与空白不能进文件名
     assert "/" not in clip_tag(0, 60, "a/b c")
     assert safe_label("   ") == ""
+
+
+def test_safe_label_keeps_plus_without_dashes() -> None:
+    """合并标签里的 `+` 是语义分隔符：`章节二 + 章节三` → `章节二+章节三`。
+
+    旧实现只把空格换成 `-`，拼出来是 `章节二-+-章节三`（用户报障的原话）。
+    """
+    assert safe_label("章节二 + 章节三") == "章节二+章节三"
+    assert safe_label("章节二+章节三") == "章节二+章节三"
+    assert safe_label("章节二-+-章节三") == "章节二+章节三"
+    assert safe_label("A + B + C") == "A+B+C"
+    # 单个 `+` 前后没有空白时也要保持干净
+    assert safe_label("A+-B") == "A+B"

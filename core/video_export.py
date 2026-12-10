@@ -57,6 +57,7 @@ from .clip_range import (
     ClipWindow,
     clip_tag,
     clip_window,
+    clock_label,
     coalesce_adjacent_segments,
     normalize_segments,
     safe_label,
@@ -3491,7 +3492,8 @@ def run_export_batch(
             on_progress=seg_progress,
             cancel_event=cancel_event,
             window=ClipWindow(start=seg.start, end=seg.end),
-            tag=clip_tag(seg.start, seg.end, seg.label or "") or f"{index + 1:02d}",
+            # 章序前缀让访达里天然按章排序（`01-` / `02-`），不再靠标题的字典序。
+            tag=f"{index + 1:02d}-{clip_tag(seg.start, seg.end, seg.label or '') or clock_label(seg.start)}",
         )
         one["label"] = label
         one["batch_index"] = index + 1

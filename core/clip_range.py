@@ -389,9 +389,15 @@ def clock_label(seconds: float) -> str:
 
 
 def safe_label(text: str, *, max_len: int = MAX_CLIP_LABEL) -> str:
-    """把章节标题变成文件名安全片段：去掉路径分隔符与控制字符，折叠空白。"""
+    """把章节标题变成文件名安全片段：去掉路径分隔符与控制字符，折叠空白。
+
+    合并标签里的 `+` 是**语义分隔符**（`章节二+章节三`），不是非法字符，所以
+    不被 `_UNSAFE` 替换；但标题之间的空格会先变成 `-`，于是拼出来是
+    `章节二-+-章节三`。最后一步把 `-+-` / `+-` / `-+` 都收成 `+`。
+    """
     cleaned = _UNSAFE.sub("-", str(text or "").strip()).strip("-._")
     cleaned = re.sub(r"-{2,}", "-", cleaned)
+    cleaned = re.sub(r"-?\+-?", "+", cleaned)
     return cleaned[:max_len].strip("-._")
 
 

@@ -332,6 +332,10 @@ def test_split_by_chapter_writes_one_file_per_chapter(ctx) -> None:
     assert result["output_count"] == 2
     assert [item["label"] for item in outputs] == ["第一章", "第三章"]
     assert len({item["path"] for item in outputs}) == 2
+    # 章序前缀：`{stem}.{NN}-{章节}-{范围}…`，访达里天然按章排序，不靠标题字典序
+    names = [Path(item["path"]).name for item in outputs]
+    assert ".01-" in names[0], names
+    assert ".02-" in names[1], names
     for item in outputs:
         assert Path(item["path"]).is_file()
         assert _probe_duration(item["path"]) == pytest.approx(4.0, abs=0.2)
