@@ -225,3 +225,17 @@ def test_load_proposal_returns_none_for_broken_json(tmp_path):
 
 def test_load_proposal_returns_none_when_missing(tmp_path):
     assert ap.load_proposal(tmp_path / "nope.json") is None
+
+
+def test_apply_polish_keeps_cue_ids():
+    """润色只换文本：`cue.id` 是疑难句标记的身份，重建字幕时必须原样带过去。"""
+    source = [
+        SubtitleCue(0.5, 1.5, "おはよう", id="cue_a"),
+        SubtitleCue(2.0, 3.0, "今日は雨だ", id="cue_b"),
+    ]
+    out, changed = ap.apply_polish(
+        source, [{"i": 1, "before": "おはよう", "after": "おはよう！"}]
+    )
+    assert changed == 1
+    assert [c.id for c in out] == ["cue_a", "cue_b"]
+    assert out[0].text == "おはよう！"

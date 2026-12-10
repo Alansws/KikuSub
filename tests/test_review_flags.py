@@ -431,3 +431,121 @@ def test_edit_keeps_flag_but_undo_restores_both(tmp_path):
     assert len(undo1["uncertain"]) == 1
     undo2 = client.post("/api/cues/undo", headers=auth()).json()
     assert undo2["uncertain"] == []
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-11 报障回归：调轴 / 清标点 / 润色应用都不能丢标记
+# ---------------------------------------------------------------------------
+
+
+def test_apply_cue_times_without_ids_inherits_ids_and_keeps_flags(tmp_path):
+    """波形拖动调轴（`applyCueTimes`）的请求体曾把 id 全部剥掉。
+
+    服务端现在做防御兜底：条数一致、来稿整表没带 id、且同一句「文本或时间之一未变」
+    时按同下标继承旧 id——标记不该因为一次拖动而消失。
+    """
+    client = make_client(tmp_path)
+    open_media(client, tmp_path)
+    data = put_cues(client, [{"start": 0, "end": 1, "text": "一"}, {"start": 1, "end": 2, "text": "二"}])
+    keep = data["cues"][0]["id"]
+    assert client.post("/api/cues/uncertain", headers=auth(), json={"index": 0}).status_code == 200
+
+    # 模拟旧客户端：整表回传，时间是新的，id 全空
+    moved = client.post(
+        "/api/cues",
+        headers=auth(),
+        json={
+            "cues": [
+                {"start": 0.25, "end": 1.25, "text": "一"},
+                {"start": 1.25, "end": 2.25, "text": "二"},
+            ],
+            "label": "调整 2 条字幕时间",
+        },
+    ).json()
+    assert moved["cues"][0]["id"] == keep
+    assert [item["id"] for item in moved["uncertain"]] == [keep]
+    # 锚点跟着新时间刷新，而不是保留旧时间
+    assert moved["uncertain"][0]["start"] == pytest.approx(0.25)
+
+
+def test_replace_review_does_not_inherit_ids_for_different_sentences(tmp_path):
+    """防御兜底必须有边界：整表换了稿（文本与时间都变）时不能把标记贴到新句子上。"""
+    client = make_client(tmp_path)
+    open_media(client, tmp_path)
+    put_cues(client, [{"start": 0, "end": 1, "text": "一"}, {"start": 1, "end": 2, "text": "二"}])
+    client.post("/api/cues/uncertain", headers=auth(), json={"index": 0})
+    replaced = client.post(
+        "/api/cues",
+        headers=auth(),
+        json={
+            "cues": [{"start": 10, "end": 11, "text": "甲"}, {"start": 11, "end": 12, "text": "乙"}],
+            "label": "换一版稿",
+        },
+    ).json()
+    assert replaced["uncertain"] == []
+
+
+def test_clean_punct_keeps_flag_and_refreshes_anchor(tmp_path):
+    """清理标点（`clean_punctuation`）重建 `SubtitleCue` 曾丢 id → 标记静默消失。"""
+    client = make_client(tmp_path)
+    open_media(client, tmp_path)
+    data = put_cues(
+        client,
+        [{"start": 0, "end": 1, "text": "あっ、すごい、ね"}, {"start": 1, "end": 2, "text": "そうだね"}],
+    )
+    keep = data["cues"][0]["id"]
+    assert client.post("/api/cues/uncertain", headers=auth(), json={"index": 0}).status_code == 200
+
+    cleaned = client.post(
+        "/api/cues/clean-punct",
+        headers=auth(),
+        json={"tracks": "source", "mid": "delete", "ellipsis": "trailing"},
+    )
+    assert cleaned.status_code == 200, cleaned.text
+    body = cleaned.json()
+    assert body["changed_source"], body
+    snap = client.get("/api/cues", headers=auth()).json()
+    assert snap["cues"][0]["text"] != "あっ、すごい、ね"
+    assert snap["cues"][0]["id"] == keep
+    assert [item["id"] for item in snap["uncertain"]] == [keep]
+    assert snap["uncertain"][0]["text"] == snap["cues"][0]["text"]
+    # 边车同步（重启后重新绑定媒体不会看到旧锚点）
+    saved = review_flags.load_uncertain(tmp_path, str(tmp_path / "ep.mkv"))
+    assert saved[0]["text"] == snap["cues"][0]["text"]
+
+
+def test_update_cue_persists_uncertain_sidecar(tmp_path):
+    """改一条原文后，磁盘边车必须与内存同步（重启后不能看到旧锚点 / 丢标记）。"""
+    client = make_client(tmp_path)
+    open_media(client, tmp_path)
+    data = put_cues(client, [{"start": 0, "end": 1, "text": "一"}, {"start": 1, "end": 2, "text": "二"}])
+    keep = data["cues"][0]["id"]
+    client.post("/api/cues/uncertain", headers=auth(), json={"index": 0})
+
+    patched = client.patch("/api/cues/0", headers=auth(), json={"text": "一。"})
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["uncertain"][0]["id"] == keep
+
+    saved = review_flags.load_uncertain(tmp_path, str(tmp_path / "ep.mkv"))
+    assert [item["id"] for item in saved] == [keep]
+    assert saved[0]["text"] == "一。"
+
+
+def test_delete_and_merge_persist_uncertain_sidecar(tmp_path):
+    """删除 / 合并同样要落盘：否则边车滞后，下次绑定媒体时旧标记会「诈尸」。"""
+    client = make_client(tmp_path)
+    open_media(client, tmp_path)
+    data = put_cues(
+        client,
+        [
+            {"start": 0, "end": 1, "text": "一"},
+            {"start": 1, "end": 2, "text": "二"},
+            {"start": 2, "end": 3, "text": "三"},
+        ],
+    )
+    client.post("/api/cues/uncertain", headers=auth(), json={"index": 2})
+    merged = client.post("/api/cues/merge", headers=auth(), json={"indices": [1, 2]})
+    assert merged.status_code == 200, merged.text
+    saved = review_flags.load_uncertain(tmp_path, str(tmp_path / "ep.mkv"))
+    assert len(saved) == 1
+    assert saved[0]["text"] == merged.json()["cues"][1]["text"]

@@ -14,16 +14,10 @@ TEXTS = ["おはよう", "今日は雨だ", "行ってきます", "気をつけ�
 
 
 def payload_of(user: str) -> dict:
-    """把 prompt 还原成 dict。
-
-    - 结构重问时末尾会追加 STRICT_HINT；
-    - 个人词库块是**拼在 JSON 之后**的独立文字（不是 JSON 键），先切掉。
-    """
+    """把 prompt 还原成 dict（结构重问时末尾会追加 STRICT_HINT，先切掉）。"""
     marker = polish.STRICT_HINT
     if marker in user:
         user = user.split(marker)[0]
-    if polish.LEXICON_HEADER in user:
-        user = user.split(polish.LEXICON_HEADER)[0]
     return json.loads(user)
 
 
@@ -186,34 +180,8 @@ def test_cancel_between_chunks_raises(monkeypatch):
 # --------------------------------------------------------------------------- 个人词库注入
 
 
-def _lexicon_block() -> str:
-    return (
-        "【个人词库（本片命中，仅供参考；不要当成术语强制约束）】\n"
-        "- 错写 kingking / キンキン → 正确写法 ギンギン（这批出现 2 次）"
-    )
-
-
-def test_prompt_appends_lexicon_block_outside_json():
-    """词库块**附在 JSON 之后**，不进 JSON 键（否则模型会当成 schema 里要按它改写）。"""
-    chunk = polish.plan_chunks(5, 3)[0]
-    block = _lexicon_block()
-    user = polish.build_user_prompt(TEXTS, chunk, 2, "ja", total_chunks=2, lexicon=block)
-    data = payload_of(user)
-    assert "lexicon" not in data and "lexicon_note" not in data
-    assert user.endswith(block)
-    # 载荷本身仍然干净：没有时间码
-    assert "start" not in json.dumps(data)
-
-
-def test_prompt_has_no_lexicon_block_by_default():
-    chunk = polish.plan_chunks(5, 3)[0]
-    user = polish.build_user_prompt(TEXTS, chunk, 2, "ja", total_chunks=2)
-    assert "个人词库" not in user
-    assert user == polish.build_user_prompt(TEXTS, chunk, 2, "ja", total_chunks=2, lexicon="  ")
-
-
-def test_prompt_keeps_glossary_and_lexicon_apart():
-    """两个块必须分开命名：一个是法条，一个是提示。"""
+def test_prompt_never_carries_lexicon_block():
+    """2026-12-11：个人词库彻底退出注入链路——提示词里不存在「个人词库」块。"""
     chunk = polish.plan_chunks(5, 3)[0]
     user = polish.build_user_prompt(
         TEXTS,
@@ -222,38 +190,15 @@ def test_prompt_keeps_glossary_and_lexicon_apart():
         "ja",
         total_chunks=2,
         glossary=[{"src": "ギンギン", "dst": "涨得好硬"}],
-        lexicon=_lexicon_block(),
     )
     data = payload_of(user)
     assert data["glossary"] == [{"src": "ギンギン", "dst": "涨得好硬"}]
-    assert "【专名词表" not in user  # glossary 走 JSON 字段，不再拼块
-    assert "【个人词库（本片命中，仅供参考" in user
-    assert user.index("个人词库") > user.index('"glossary"')
+    assert "个人词库" not in user
+    assert not hasattr(polish, "_with_lexicon")
+    assert not hasattr(polish, "LEXICON_HEADER")
 
 
-def test_run_polish_sends_lexicon_block_in_every_chunk(monkeypatch):
-    chat, state = fake_chat()
-    monkeypatch.setattr(client, "chat_json", chat)
-    users: list[str] = []
-
-    def capture(cfg, system, user, **kw):
-        users.append(user)
-        return chat(cfg, system, user, **kw)
-
-    monkeypatch.setattr(client, "chat_json", capture)
-    polish.run_polish(TEXTS, cfg(), chunk_cues=2, lexicon=_lexicon_block())
-    assert len(users) == 3
-    assert all(_lexicon_block() in user for user in users)
-
-
-def test_run_polish_without_lexicon_sends_nothing(monkeypatch):
-    users: list[str] = []
-    chat, _ = fake_chat()
-
-    def capture(cfg, system, user, **kw):
-        users.append(user)
-        return chat(cfg, system, user, **kw)
-
-    monkeypatch.setattr(client, "chat_json", capture)
-    polish.run_polish(TEXTS, cfg(), chunk_cues=3)
-    assert all("个人词库" not in user for user in users)
+def test_run_polish_rejects_lexicon_kwarg():
+    """参数也一起拆掉：旧调用方传 `lexicon=` 会立刻 TypeError，而不是静默忽略。"""
+    with pytest.raises(TypeError):
+        polish.run_polish(TEXTS, cfg(), chunk_cues=2, lexicon="【个人词库】")

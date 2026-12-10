@@ -31,6 +31,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from core import ja_romaji
 from core import lexicon as lexicon_store
 from core import lexicon_autofill
 from core import sensitive as sensitive_mode
@@ -50,24 +51,21 @@ router = APIRouter(tags=["lexicon"], dependencies=[Depends(require_token)])
 MAX_MATCH_TEXTS = 5000
 #: 导入体上限（字符）：5000 张满字段卡约 2.5MB，留一倍余量。
 MAX_IMPORT_TEXT = 8_000_000
-#: `GET /api/lexicon/export` 允许的格式。
-EXPORT_FORMATS = ("json", "csv")
+#: `GET /api/lexicon/export` 允许的格式（2026-12-11 加 Markdown：直接丢进 Obsidian）。
+EXPORT_FORMATS = ("json", "csv", "md")
 
-#: CSV 的表头固定，顺序与 `Card.to_dict()` 的字段语义一致（错写与例句压成一行）。
+#: CSV 的列口径（2026-12-11 精简）：只留「我自己会看」的字段，顺序就是阅读顺序。
+#: 兼容字段（reading / preferred_zh / wrong_forms / kind / tags / hits）仍随 JSON 导出，
+#: 但不再占据 CSV 的版面——它们在界面里已经不出现在主流程。
 CSV_COLUMNS = (
-    "id",
     "term",
-    "reading",
     "romaji",
     "meaning",
-    "preferred_zh",
-    "wrong_forms",
-    "kind",
-    "tags",
     "example_jp",
     "example_zh",
+    "source",
     "note",
-    "hits",
+    "created_at",
     "updated_at",
 )
 
@@ -97,6 +95,13 @@ class SearchRequest(BaseModel):
     tags: list[str] = Field(default_factory=list, max_length=32)
     kind: str = Field(default="", max_length=32)
     limit: int = Field(default=0, ge=0, le=lexicon_store.MAX_CARDS)
+    sort: str = Field(default="updated_desc", max_length=32)
+
+
+class RomajiRequest(BaseModel):
+    """词条 → 罗马音（纯本地、无状态、不写盘；敏感模式全放行）。"""
+
+    term: str = Field(default="", max_length=80)
 
 
 class MatchRequest(BaseModel):
@@ -111,7 +116,7 @@ class AutofillRequest(BaseModel):
 
     term: str = Field(min_length=1, max_length=80)
     example_jp: str = Field(default="", max_length=240)
-    kind: str = Field(default="mishearing", max_length=32)
+    kind: str = Field(default="chunk", max_length=32)
 
 
 def _is_sensitive(session: Session) -> bool:
@@ -127,6 +132,41 @@ def _export_dir(request: Request) -> Path:
     return Path(getattr(request.app.state.config, "output_dir", OUTPUT_DIR)) / "exports"
 
 
+def _md_cell(value: object) -> str:
+    """Markdown 表格单元：竖线会拆列，换行会断行，先归一成一行。"""
+    text = " ".join(str(value or "").split())
+    return text.replace("|", "\\|")
+
+
+def _markdown_table(cards: list[lexicon_store.Card]) -> str:
+    """Markdown 表格导出（直接粘进 Obsidian / Notion 就能看）。
+
+    只出三列主信息 + 一列例句出处：导出是给人读的，不是 schema dump。
+    """
+    lines = [
+        f"# 个人词库（{len(cards)} 条）",
+        "",
+        "| 日语 | 罗马音 | 中文释义 | 出处 |",
+        "| --- | --- | --- | --- |",
+    ]
+    for card in cards:
+        example = card.examples[0] if card.examples else {}
+        lines.append(
+            "| "
+            + " | ".join(
+                _md_cell(value)
+                for value in (
+                    card.term,
+                    card.romaji,
+                    card.meaning,
+                    example.get("source") or example.get("jp") or "",
+                )
+            )
+            + " |"
+        )
+    return "\n".join(lines) + "\n"
+
+
 def _write_export(path: Path, fmt: str, cards: list[lexicon_store.Card]) -> None:
     """原子写导出文件，并 0600 收权限（词条本身是内容）。"""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -138,23 +178,20 @@ def _write_export(path: Path, fmt: str, cards: list[lexicon_store.Card]) -> None
             example = card.examples[0] if card.examples else {}
             writer.writerow(
                 [
-                    card.id,
                     card.term,
-                    card.reading,
                     card.romaji,
                     card.meaning,
-                    card.preferred_zh,
-                    " / ".join(card.wrong_forms),
-                    card.kind,
-                    " / ".join(card.tags),
                     str(example.get("jp") or ""),
                     str(example.get("zh") or ""),
+                    str(example.get("source") or ""),
                     card.note,
-                    card.hits,
+                    f"{card.created_at:.3f}",
                     f"{card.updated_at:.3f}",
                 ]
             )
         body = buffer.getvalue()
+    elif fmt == "md":
+        body = _markdown_table(cards)
     else:
         body = json.dumps(
             {
@@ -184,6 +221,7 @@ def get_lexicon(session: Session = Depends(get_session)) -> dict:
     return {
         "cards": _card_payload(cards),
         "count": len(cards),
+        "stats": lexicon_store.lexicon_stats(cards),
         "fillers": fillers,
         "limits": {
             "max_cards": lexicon_store.MAX_CARDS,
@@ -315,6 +353,35 @@ def autofill_card(
     return {"ok": True, **result, "sensitive": is_sensitive, "saved": False}
 
 
+@router.post("/api/lexicon/romaji")
+def term_romaji(payload: RomajiRequest) -> dict:
+    """词条 → 罗马音：**纯本地、无状态、不写盘**，敏感模式全放行。
+
+    带汉字的词条走 macOS 系统分词器（`core.ja_romaji`），纯假名走本地表；
+    返回 `source` 让调用方知道这条读音是「确定快路径」还是「系统分词」。
+    """
+    romaji, source = ja_romaji.auto_romaji_with_source(payload.term)
+    return {"romaji": romaji, "source": source, "term": payload.term}
+
+
+@router.post("/api/lexicon/backfill-romaji")
+def backfill_romaji(
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """扫描全部 `romaji == ""` 的历史词条，一键补全并落盘（一次读写）。"""
+    result = lexicon_store.backfill_romaji()
+    if result.get("updated"):
+        note_actor_activity(
+            request,
+            session,
+            f"补齐词库罗马音（{result['updated']} 张）",
+            category="edit",
+        )
+    log.info("lexicon backfill_romaji updated=%d missing=%d", result.get("updated", 0), result.get("missing", 0))
+    return {"ok": True, **result}
+
+
 @router.get("/api/lexicon/export")
 def export_cards(
     request: Request,
@@ -368,6 +435,7 @@ def search_cards(payload: SearchRequest, session: Session = Depends(get_session)
         tags=payload.tags,
         kind=payload.kind,
         limit=payload.limit,
+        sort=payload.sort,
     )
     return {**result, "query": lexicon_store.normalize_query(payload.query)}
 

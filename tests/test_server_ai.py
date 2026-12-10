@@ -1092,70 +1092,43 @@ def test_settings_rejects_lexicon_inject_all(ctx):
     assert client.get("/api/settings", headers=AUTH).json()["settings"]["lexicon_inject"] == "off"
 
 
-def test_manual_prompt_has_no_lexicon_by_default(lexicon_ctx):
-    """默认 `off`：哪怕字幕里真有错写，提示词里也不许出现个人词库。"""
+def test_manual_prompt_never_carries_lexicon(lexicon_ctx):
+    """2026-12-11 起个人词库彻底退出提示词注入：开关即使还是 `polish` 也不注入。"""
+    _set_inject(lexicon_ctx, "polish")
     res = lexicon_ctx.get("/api/ai/prompt?kind=polish", headers=AUTH)
     assert res.status_code == 200, res.text
     body = res.json()
     assert "个人词库" not in body["prompt"]
-    assert body["lexicon_count"] == 0
-
-
-def test_manual_prompt_injects_matched_cards_only(lexicon_ctx):
-    _set_inject(lexicon_ctx, "polish")
-    body = lexicon_ctx.get("/api/ai/prompt?kind=polish", headers=AUTH).json()
-    prompt = body["prompt"]
-    assert "【个人词库（本片命中，仅供参考" in prompt
-    assert "kingking" in prompt and "ギンギン" in prompt
-    assert "硬邦邦的" in prompt  # 常规模式带上释义
-    assert body["lexicon_count"] == 1
-    # 与 glossary 的块分开命名
-    assert "【专名词表" not in prompt
-
-
-def test_manual_prompt_respects_range(lexicon_ctx):
-    """只处理第 3 条（没有命中的那句）时不该注入——注入是「本批次命中」。"""
-    _set_inject(lexicon_ctx, "polish")
-    body = lexicon_ctx.get(
-        "/api/ai/prompt?kind=polish&range_from=3&range_to=3", headers=AUTH
-    ).json()
-    assert "个人词库" not in body["prompt"]
-    assert body["lexicon_count"] == 0
+    # 响应里不再有「注入了几条」这个字段（注入链路已拆除，留一个恒为 0 的键只会误导）
+    assert "lexicon_count" not in body
 
 
 def test_manual_prompt_never_injects_for_translate(lexicon_ctx):
-    """翻译不注入（D-3：翻译最怕串题材），即使开关是 polish。"""
+    """翻译同样不注入（原本就是硬边界；现在润色也不注入了）。"""
     _set_inject(lexicon_ctx, "polish")
     body = lexicon_ctx.get("/api/ai/prompt?kind=translate&lang=zh-Hans", headers=AUTH).json()
     assert "个人词库" not in body["prompt"]
 
 
-def test_manual_prompt_sensitive_keeps_only_wrong_forms(lexicon_ctx):
-    """sensitive 模式：只发「错写 → 正确写法」，不发音义 / 释义 / 例句。"""
-    _set_inject(lexicon_ctx, "polish")
-    lexicon_ctx.post("/api/session/mode", headers=AUTH, json={"mode": "sensitive", "remember": False})
-    body = lexicon_ctx.get("/api/ai/prompt?kind=polish", headers=AUTH).json()
-    prompt = body["prompt"]
-    assert "kingking" in prompt and "ギンギン" in prompt
-    assert "硬邦邦" not in prompt
-    assert "涨得好硬" not in prompt
-    assert "変態ちんぽ" not in prompt
-    assert "变态鸡巴" not in prompt
+def test_auto_polish_job_never_passes_lexicon(lexicon_ctx, monkeypatch):
+    """自动润色（/api/ai/jobs）不再给 `run_polish` 传 `lexicon`。
 
-
-def test_auto_polish_job_injects_lexicon_block(lexicon_ctx, monkeypatch):
-    """自动润色（/api/ai/jobs）也按当前批次命中注入。"""
+    即使旧设置里还是 `polish`（向后兼容读取），也绝不再把词库塞进提示词。
+    """
     from core import ai_polish, ai_proposal
 
     seen: dict = {}
 
     def fake_run(texts, config, **kw):
-        seen["lexicon"] = kw.get("lexicon")
+        seen["kwargs"] = dict(kw)
         proposal = ai_proposal.build_proposal(
             kind="polish",
             src_lang="ja",
             texts=texts,
-            items=[{"i": i, "before": t, "after": t, "note": ""} for i, t in enumerate(texts, 1)],
+            items=[
+                {"i": i, "before": t, "after": t, "note": ""}
+                for i, t in enumerate(texts, 1)
+            ],
             model=config.model,
         )
         return proposal, []
@@ -1167,68 +1140,4 @@ def test_auto_polish_job_injects_lexicon_block(lexicon_ctx, monkeypatch):
     assert res.status_code == 201, res.text
     job = _wait_job(lexicon_ctx, res.json()["id"])
     assert job["status"] == "done", job
-    assert "个人词库" in (seen["lexicon"] or "")
-    assert "kingking" in (seen["lexicon"] or "")
-
-
-def test_auto_polish_job_omits_lexicon_when_off(lexicon_ctx, monkeypatch):
-    from core import ai_polish, ai_proposal
-
-    seen: dict = {}
-
-    def fake_run(texts, config, **kw):
-        seen["lexicon"] = kw.get("lexicon")
-        return (
-            ai_proposal.build_proposal(
-                kind="polish",
-                src_lang="ja",
-                texts=texts,
-                items=[
-                    {"i": i, "before": t, "after": t, "note": ""}
-                    for i, t in enumerate(texts, 1)
-                ],
-                model=config.model,
-            ),
-            [],
-        )
-
-    monkeypatch.setattr(ai_polish, "run_polish", fake_run)
-    _enable_ai(lexicon_ctx)
-    res = lexicon_ctx.post("/api/ai/jobs", headers={**AUTH, "X-AI-Key": "sk"}, json={})
-    assert res.status_code == 201, res.text
-    job = _wait_job(lexicon_ctx, res.json()["id"])
-    assert job["status"] == "done", job
-    assert (seen["lexicon"] or "") == ""
-
-
-def test_auto_polish_job_sensitive_block_drops_semantics(lexicon_ctx, monkeypatch):
-    from core import ai_polish, ai_proposal
-
-    seen: dict = {}
-
-    def fake_run(texts, config, **kw):
-        seen["lexicon"] = kw.get("lexicon") or ""
-        return (
-            ai_proposal.build_proposal(
-                kind="polish",
-                src_lang="ja",
-                texts=texts,
-                items=[
-                    {"i": i, "before": t, "after": t, "note": ""}
-                    for i, t in enumerate(texts, 1)
-                ],
-                model=config.model,
-            ),
-            [],
-        )
-
-    monkeypatch.setattr(ai_polish, "run_polish", fake_run)
-    _enable_ai(lexicon_ctx)
-    _set_inject(lexicon_ctx, "polish")
-    lexicon_ctx.post("/api/session/mode", headers=AUTH, json={"mode": "sensitive", "remember": False})
-    res = lexicon_ctx.post("/api/ai/jobs", headers={**AUTH, "X-AI-Key": "sk"}, json={})
-    job = _wait_job(lexicon_ctx, res.json()["id"])
-    assert job["status"] == "done", job
-    assert "kingking" in seen["lexicon"]
-    for forbidden in ("硬邦邦", "涨得好硬", "変態ちんぽ", "变态鸡巴"):
-        assert forbidden not in seen["lexicon"]
+    assert "lexicon" not in seen["kwargs"]

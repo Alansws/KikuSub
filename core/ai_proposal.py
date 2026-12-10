@@ -393,7 +393,8 @@ def apply_polish(
         if text != cue.text:
             changed += 1
         # 注意：start / end 一律取自 cue，提案里的任何时间字段都不参与。
-        out.append(SubtitleCue(start=cue.start, end=cue.end, text=text))
+        # id 跟着这一句走：润色换的是文本，不能让疑难标记（按 id 绑定）丢失。
+        out.append(SubtitleCue(start=cue.start, end=cue.end, text=text, id=cue.id))
 
     return out, changed
 

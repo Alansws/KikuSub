@@ -879,7 +879,8 @@ def clean_punct(
 
     is_sensitive = session.mode == sensitive_mode.MODE_SENSITIVE
 
-    new_cues = [SubtitleCue(c.start, c.end, c.text) for c in session.review_cues]
+    # id 必须原样带过去：清理标点改的是文本，不是这一句的身份（疑难标记按 id 跟随）。
+    new_cues = [SubtitleCue(c.start, c.end, c.text, id=c.id) for c in session.review_cues]
     changed_source: list[int] = []
     skipped_source: list[int] = []
     source_end_marks = 0
@@ -921,6 +922,7 @@ def clean_punct(
                     start=new_cues[idx].start,
                     end=new_cues[idx].end,
                     text=cleaned.text,
+                    id=new_cues[idx].id,
                 )
 
     new_target_texts: list[str] = list(track.texts) if (want_target and track is not None) else []

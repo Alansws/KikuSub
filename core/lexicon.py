@@ -31,7 +31,8 @@ from pathlib import Path
 from typing import Any, Iterable, Literal
 
 from .dual_review import fold_kana
-from .romaji_kana import fold_script, is_kana_only, to_kana, to_romaji
+from .ja_romaji import auto_romaji
+from .romaji_kana import fold_script, is_kana_only
 from .textio import write_text_atomic
 
 log = logging.getLogger(__name__)
@@ -141,7 +142,7 @@ class Card:
     meaning: str = ""
     preferred_zh: str = ""
     wrong_forms: list[str] = field(default_factory=list)
-    kind: str = "mishearing"
+    kind: str = "chunk"
     tags: list[str] = field(default_factory=list)
     examples: list[dict] = field(default_factory=list)
     note: str = ""
@@ -172,9 +173,11 @@ class Card:
         if isinstance(raw, Card):
             return raw
         data = raw if isinstance(raw, dict) else {}
-        kind = str(data.get("kind") or "mishearing").strip().lower()
+        # `kind` 已降级为静默兼容字段（2026-12-11 词库回归「极简本」）：旧文件照读，
+        # 新卡默认 `chunk`，不再作为业务分流或界面分类。
+        kind = str(data.get("kind") or "chunk").strip().lower()
         if kind not in KIND_VALUES:
-            kind = "mishearing"
+            kind = "chunk"
         wrong = [
             _clip(item, MAX_TERM)
             for item in (data.get("wrong_forms") or data.get("wrong") or [])
@@ -240,30 +243,35 @@ def _new_id(term: str, existing: set[str]) -> str:
     return candidate
 
 
-def _fill_reading(card: Card) -> Card:
-    """两个方向都自动补，**绝不覆盖用户已填的值**。
+def _fill_romaji(card: Card) -> Card:
+    """保存 / 读取时自动补读音，**绝不覆盖用户已填的值**。
 
-    - `reading` 空、`romaji` 有 → 罗马音补假名（`gingin → ぎんぎん`）；
-    - `romaji` 空、`term` 是纯假名 → 假名补罗马音（`ぐちゅぐちゅ → guchuguchu`，
-      2026-12-09 加）。第二个方向不在前端做：CLI、Agent、批量导入都走同一条路，
-      前端再写一份映射表就一定会跟这里漂开。
+    三条口径（2026-12-11 词库重构）：
+
+    1. `reading` 空、`romaji` 有 → 罗马音补假名（`gingin → ぎんぎん`，旧数据兼容）；
+    2. 纯假名词条：假名从词条折出（`ギンギン → ぎんぎん`），罗马音走快路径；
+    3. **带汉字也算**：`romaji` 空时统一交给 `core.ja_romaji.auto_romaji()`（macOS
+       系统分词器，带汉字也能秒出 `mimimoto de` / `koufun`）。这一条不出现在前端——
+       CLI、Agent、批量导入都走同一条路，前端再写一份映射表就一定会跟这里漂开。
     """
     try:
-        if not card.reading and card.romaji:
-            kana = to_kana(card.romaji)
-            if kana.text:
-                card.reading = kana.text[:MAX_TERM]
-        if is_kana_only(card.term):
-            # 纯假名：词条本身就是读音，假名与罗马音都从它推（片假名词条要折成平假名）。
-            if not card.reading:
-                card.reading = fold_script(card.term)[:MAX_TERM]
-            if not card.romaji:
-                romaji = to_romaji(card.term)
-                if romaji.text:
-                    card.romaji = romaji.text[:MAX_ROMANJI]
+        # 注意：**不从罗马音反推假名**。带汉字的词条补出 `koufun` 之后反推会得到
+        # `こうふん`（看起来对），但 `金玉` → `kingyoku` 反推成 `きんぎょく` 就是
+        # 编造读音。假名只从纯假名词条折出来；汉字词条的 `reading` 留空（兼容字段）。
+        if is_kana_only(card.term) and not card.reading:
+            # 纯假名：词条本身就是读音（片假名词条要折成平假名）。
+            card.reading = fold_script(card.term)[:MAX_TERM]
+        if not card.romaji:
+            romaji = auto_romaji(card.term)
+            if romaji:
+                card.romaji = romaji[:MAX_ROMANJI]
     except Exception:  # noqa: BLE001 - 补全失败绝不该影响收录
         return card
     return card
+
+
+#: 兼容旧名（旧测试与第三方脚本引用过）。
+_fill_reading = _fill_romaji
 
 
 def normalize_cards(raw: Iterable[dict | Card]) -> list[Card]:
@@ -277,7 +285,7 @@ def normalize_cards(raw: Iterable[dict | Card]) -> list[Card]:
     for item in raw or ():
         if not isinstance(item, (dict, Card)):
             continue
-        card = _fill_reading(Card.from_mapping(item))
+        card = _fill_romaji(Card.from_mapping(item))
         if not card.term:
             continue
         # id 优先、否则按 term 折叠键；两者都指向「同一张卡」
@@ -338,7 +346,31 @@ def _fillers_from(data: dict) -> dict[str, list[str]]:
     return {"extra": _dedupe(extra), "muted": _dedupe(muted)}
 
 
+def _backup_payload(path: Path) -> None:
+    """写盘前把上一份**非空**词库滚动备份到同目录 `<name>.bak`（0600）。
+
+    为什么只备份非空：`lexicon.json` 被意外空写时，真正要救的是「上一次有内容的那份」；
+    如果空库也照写一份 `.bak`，第一次事故之后的每次空写都会把唯一的备份挤掉，等于没备份。
+    备份失败只 warning——它是保险丝，不该让一次正常保存失败。
+    """
+    try:
+        raw = path.read_text(encoding="utf-8")
+        data = json.loads(raw)
+    except (OSError, ValueError):
+        return
+    cards = data.get("cards") if isinstance(data, dict) else None
+    if not cards:
+        return
+    try:
+        backup = path.with_name(f"{path.name}.bak")
+        write_text_atomic(backup, raw)
+        chmod_private(backup)
+    except OSError as exc:  # pragma: no cover - 磁盘满 / 只读目录
+        log.warning("词库滚动备份失败：%s（%s）", path, exc)
+
+
 def _write_payload(path: Path, cards: list[Card], fillers: dict[str, list[str]]) -> None:
+    _backup_payload(path)
     # 合并只在内存里累加的 hits（必须合并，不能重读文件覆盖）
     for card in cards:
         card.hits += _HIT_DELTAS.pop(card.id, 0)
@@ -450,12 +482,30 @@ class _CardIndex:
 def _apply_upsert(index: _CardIndex, raw: dict | Card) -> Card:
     """把一张卡合并进索引（就地），返回合并后的卡。"""
     now = time.time()
-    incoming = _fill_reading(Card.from_mapping(raw))
+    incoming = _fill_romaji(Card.from_mapping(raw))
     if not incoming.term:
         raise ValueError("term 不能为空")
     position = index.find(incoming)
     if position >= 0:
         card = index.cards[position]
+        # 局部更新：请求里**没提**的字段沿用旧值。前端只发改过的/非空字段，缺字段
+        # 不等于「把它清空」；尤其是手改过的 `romaji`，不能被自动补全抢回去。
+        if isinstance(raw, dict):
+            for names, key in (
+                (("reading",), "reading"),
+                (("romaji",), "romaji"),
+                (("meaning",), "meaning"),
+                (("preferred_zh",), "preferred_zh"),
+                # 兼容旧客户端的 `wrong` 别名：两个键名都算「这次提了这件事」。
+                (("wrong_forms", "wrong"), "wrong_forms"),
+                (("tags",), "tags"),
+                (("examples",), "examples"),
+                (("note",), "note"),
+                (("kind",), "kind"),
+            ):
+                if any(name in raw for name in names):
+                    continue
+                setattr(incoming, key, getattr(card, key))
         incoming.id = card.id
         incoming.created_at = card.created_at or now
         incoming.updated_at = now
@@ -540,7 +590,7 @@ def replace_all(cards: Iterable[dict | Card], path: str | Path | None = None) ->
         now = time.time()
         normalized: list[Card] = []
         for item in cards or ():
-            card = _fill_reading(Card.from_mapping(item))
+            card = _fill_romaji(Card.from_mapping(item))
             if not card.term:
                 continue
             card.created_at = card.created_at or now
@@ -554,27 +604,131 @@ def replace_all(cards: Iterable[dict | Card], path: str | Path | None = None) ->
 # --------------------------------------------------------------------------- 搜索
 
 
-def _search_score(card: Card, needle_folded: str, needle_raw: str) -> int:
-    """命中档位：term 精确 > wrong_forms > reading / romaji > 释义 / 例句。"""
+def backfill_romaji(path: str | Path | None = None) -> dict:
+    """给所有 `romaji` 为空的历史词条补罗马音并落盘（一次读写）。
+
+    返回 `{updated, total, missing}`：`updated` 是这次真的从空变非空的张数，
+    `missing` 是补完仍为空（无法确定性转写，需要用户手填）的张数。
+    一条读 + 一条写，不逐卡 `upsert_card`（5000 张会重写 5000 次整份 JSON）。
+    """
+    target = _target(path)
+    with _LOCK:
+        data = _read_payload(target)
+        raw_cards = [item for item in (data.get("cards") or []) if isinstance(item, dict)]
+        before = {
+            str(item.get("id") or ""): str(item.get("romaji") or "").strip()
+            for item in raw_cards
+        }
+        cards = normalize_cards(raw_cards)
+        updated = 0
+        missing = 0
+        for card in cards:
+            if not card.romaji:
+                missing += 1
+            elif not before.get(card.id, ""):
+                updated += 1
+        fillers = _fillers_from(data)
+        if updated:
+            _write_payload(target, cards, fillers)
+        return {"updated": updated, "total": len(cards), "missing": missing}
+
+
+def lexicon_stats(cards: Iterable[Card], *, now: float | None = None) -> dict:
+    """词库的紧凑统计（页头统计条与 `GET /api/lexicon` 共用，纯函数）。
+
+    三个数字回答三个真实问题：**总共有多少**、**这周新学了什么**、
+    **还有多少条没写中文释义**（看片时来不及写的那些，事后要一批补齐）。
+    `top_sources` 只列前 5 部片：列表页不需要「来源全表」，那是导出的事。
+    """
+    items = list(cards or ())
+    stamp = time.time() if now is None else float(now)
+    week = 7 * 24 * 3600
+    month = 30 * 24 * 3600
+    sources: dict[str, int] = {}
+    with_meaning = 0
+    added_7d = 0
+    added_30d = 0
+    for card in items:
+        if str(card.meaning or "").strip():
+            with_meaning += 1
+        created = float(card.created_at or 0.0)
+        if created and stamp - created <= week:
+            added_7d += 1
+        if created and stamp - created <= month:
+            added_30d += 1
+        for example in card.examples or ():
+            source = str(example.get("source") or "").strip()
+            if source:
+                sources[source] = sources.get(source, 0) + 1
+    top = sorted(sources.items(), key=lambda row: (-row[1], row[0]))[:5]
+    return {
+        "total": len(items),
+        "with_meaning": with_meaning,
+        "missing_meaning": len(items) - with_meaning,
+        "added_7d": added_7d,
+        "added_30d": added_30d,
+        "sources_count": len(sources),
+        "top_sources": [{"source": name, "count": count} for name, count in top],
+    }
+
+
+def _compact(text: str) -> str:
+    """折叠假名并去掉空白 / 连字符：`te manko`、`temanko`、`te-manko` 等价。"""
+    return re.sub(r"[\s\-]", "", _fold_key(text))
+
+
+def _search_score(
+    card: Card, needle_folded: str, needle_raw: str, needle_compact: str
+) -> int:
+    """命中档位：词条精确 > 词条 > 读音 > 释义 / 备注 / 例句 / 出处。
+
+    `kind`（错听 / 语块 / 专名）**不参与**打分与分流（2026-12-11：个人词库回归
+    「极简词汇本」，分类不再是业务逻辑）。
+    """
     if _fold_key(card.term) == needle_folded:
         return 0
+    if needle_compact and needle_compact in _compact(card.term):
+        return 1
+    # 错写形态是旧词库里的主力检索入口（`キンキン` 搜 `ギンギン`）：字段本身降级为
+    # 兼容字段，但搜索必须继续认它，否则老用户的记忆路径会断。
     for form in card.wrong_forms:
-        key = _fold_key(form)
-        if key and needle_folded in key:
+        if needle_compact and needle_compact in _compact(form):
             return 1
-    if needle_folded in _fold_key(card.reading) or needle_folded in _fold_key(card.romaji):
+    if needle_compact and (
+        needle_compact in _compact(card.romaji) or needle_compact in _compact(card.reading)
+    ):
         return 2
-    for text in (card.meaning, card.preferred_zh, card.note):
-        if needle_raw and needle_raw.lower() in normalize_query(text).lower():
-            return 3
-    for example in card.examples:
-        if needle_raw and needle_raw.lower() in normalize_query(example.get("jp")).lower():
-            return 3
-        if needle_raw and needle_raw.lower() in normalize_query(example.get("zh")).lower():
-            return 3
+    needle_lower = needle_raw.lower()
+    if needle_raw:
+        for text in (card.meaning, card.note):
+            if needle_lower in normalize_query(text).lower():
+                return 3
+        for example in card.examples:
+            if needle_lower in normalize_query(example.get("jp")).lower():
+                return 3
+            if needle_lower in normalize_query(example.get("zh")).lower():
+                return 3
+            if needle_lower in normalize_query(example.get("source")).lower():
+                return 3
     if needle_folded in _fold_key(card.term):
         return 3
     return -1
+
+
+#: `search_cards(sort=...)` 的四个合法口径（前端下拉的唯一定义处）。
+SEARCH_SORTS = ("updated_desc", "created_desc", "romaji_asc", "missing_meaning_first")
+
+
+def _sort_key(sort: str):
+    """排序键；未知值回落到「最近更新」。"""
+    if sort == "created_desc":
+        return lambda c: (-c.created_at, c.term)
+    if sort == "romaji_asc":
+        # 没罗马音的排最后（它们多半是还没补全的词条，不该占住列表顶部）。
+        return lambda c: (not c.romaji.strip(), c.romaji.casefold(), c.term)
+    if sort == "missing_meaning_first":
+        return lambda c: (bool(c.meaning.strip()), -c.updated_at, c.term)
+    return lambda c: (-c.updated_at, c.term)
 
 
 def search_cards(
@@ -583,17 +737,25 @@ def search_cards(
     tags: Iterable[str] | None = None,
     kind: str = "",
     limit: int = 0,
+    sort: str = "updated_desc",
     path: str | Path | None = None,
 ) -> dict:
     """人用的搜索：多字段子串、长尾、允许很散。空查询返回最近更新的 20 张。
 
-    日文相关字段全部经 `fold_kana` 折叠后子串匹配（用户可能只记得中间两个字）。
+    搜索字段（2026-12-11 重构后）：`term` / `romaji`（**忽略空格与连字符**）/
+    `reading` / `meaning` / `note` / `examples[].jp` / `examples[].source`。
+    `kind` 仍可作为显式过滤器传入（向后兼容），但不再有权重、也不再有默认值。
     """
     raw = normalize_query(query)
     folded = _fold_key(raw)
+    compact = _compact(raw)
     tag_filter = {str(t).strip() for t in (tags or ()) if str(t).strip()}
     kind_filter = str(kind or "").strip().lower()
     cap = max(1, int(limit or DEFAULT_SEARCH_LIMIT))
+    order = str(sort or "updated_desc").strip().lower()
+    if order not in SEARCH_SORTS:
+        order = "updated_desc"
+    key = _sort_key(order)
 
     cards = load_cards(path)
     if tag_filter or kind_filter:
@@ -604,22 +766,20 @@ def search_cards(
             and (not kind_filter or card.kind == kind_filter)
         ]
     if not raw:
-        rows = sorted(cards, key=lambda c: c.updated_at, reverse=True)[:cap]
-        return {"items": [c.to_dict() for c in rows], "total": len(cards)}
+        rows = sorted(cards, key=key)[:cap]
+        return {"items": [c.to_dict() for c in rows], "total": len(cards), "sort": order}
 
     scored: list[tuple[int, int, float, Card]] = []
     for card in cards:
-        if tag_filter and not (tag_filter & set(card.tags)):
-            continue
-        if kind_filter and card.kind != kind_filter:
-            continue
-        score = _search_score(card, folded, raw)
+        score = _search_score(card, folded, raw, compact)
         if score < 0:
             continue
-        scored.append((score, -card.hits, -card.updated_at, card))
-    scored.sort(key=lambda row: (row[0], row[1], row[2]))
+        scored.append((score, -card.hits, card.updated_at, card))
+    # 两次稳定排序：先按用户选的排序口径铺底，再按「命中档位 > 命中次数」收上来。
+    scored.sort(key=lambda row: key(row[3]))
+    scored.sort(key=lambda row: (row[0], row[1]))
     rows = [card for _s, _h, _u, card in scored[:cap]]
-    return {"items": [c.to_dict() for c in rows], "total": len(scored)}
+    return {"items": [c.to_dict() for c in rows], "total": len(scored), "sort": order}
 
 
 # --------------------------------------------------------------------------- 匹配（给提示词 / Agent）
@@ -901,6 +1061,9 @@ __all__ = [
     "update_fillers",
     "replace_all",
     "search_cards",
+    "SEARCH_SORTS",
+    "lexicon_stats",
+    "backfill_romaji",
     "match_cards",
     "format_prompt_block",
     "parse_bulk_text",

@@ -397,8 +397,8 @@ class JobManager:
         self._jobs: dict[str, JobRecord] = {}
         self._registry = JobRegistry()
         self._output_dir = Path(output_dir or OUTPUT_DIR)
-        # 应用设置的位置：AI 润色要读 `lexicon_inject` 决定要不要注入个人词库。
-        # 由 `create_app` 传进来（测试里指向 tmp），不在这里再猜一次。
+        # 应用设置的位置（由 `create_app` 传进来，测试里指向 tmp，不在这里再猜一次）。
+        # 保留参数是为了不破坏现有装配；AI 润色已不读 `lexicon_inject`。
         self._settings_path = Path(settings_path) if settings_path else None
         # 可注入的编排入口：默认走 core.pipeline（**延迟导入**——它会把 torch 拉进来，
         # 而服务层启动时不该付这 7 秒），测试里换成替身。
@@ -832,8 +832,6 @@ class JobManager:
             ai_proposal,
             ai_translate,
             glossary as glossary_store,
-            lexicon as lexicon_store,
-            sensitive as sensitive_mode,
             settings as settings_store,
         )
         from core.textio import write_text_atomic
@@ -871,35 +869,7 @@ class JobManager:
                 getattr(session, "media_path", "") or "",
             )
             user_glossary = [entry.to_dict() for entry in user_glossary_entries]
-            # 个人词库：只有开关为 `polish` 且本批次真有命中时才带上块；翻译路径
-            # 恒为空（执行方案 §2.6 的 D-3：翻译最怕串题材）。
-            lexicon_block = ""
-            if kind != "translate":
-                current = (
-                    settings_store.load_settings(self._settings_path)
-                    if self._settings_path
-                    else settings_store.load_settings()
-                )
-                if str(current.get("lexicon_inject") or "off") == "polish":
-                    hits = lexicon_store.match_cards(texts).get("items") or []
-                    by_id = {card.id: card for card in lexicon_store.load_cards()}
-                    full = [
-                        {"card": by_id[str(item.get("id"))].to_dict(), "count": item.get("count")}
-                        for item in hits
-                        if str(item.get("id") or "") in by_id
-                    ]
-                    if full:
-                        is_sensitive = (
-                            getattr(session, "mode", "") == sensitive_mode.MODE_SENSITIVE
-                        )
-                        lexicon_block = lexicon_store.format_prompt_block(
-                            full, sensitive=is_sensitive
-                        )
-                        log.info(
-                            "lexicon_inject count=%d sensitive=%s",
-                            len(full),
-                            is_sensitive,
-                        )
+            # 2026-12-11：个人词库已退出提示词注入链路（不再是「润色参考」的一部分）。
             if kind == "translate" and params.get("indices"):
                 target_indices = [
                     int(i) for i in params["indices"] if 1 <= int(i) <= total_cues
@@ -978,7 +948,6 @@ class JobManager:
                     "cues_b": list(alt.cues) if alt is not None else None,
                     "cue_span": cue_span,
                     "glossary": user_glossary,
-                    "lexicon": lexicon_block,
                     "cancel": job.token,
                     "on_progress": progress,
                 }

@@ -80,8 +80,9 @@ def test_upsert_keeps_hits(store: Path) -> None:
     assert lexicon.load_cards()[0].hits == 1
 
 
-def test_kind_falls_back_to_mishearing(store: Path) -> None:
-    assert lexicon.upsert_card({"term": "x", "kind": "胡说"})["kind"] == "mishearing"
+def test_kind_falls_back_to_chunk(store: Path) -> None:
+    """2026-12-11 起 `kind` 是静默兼容字段，默认 `chunk`（不再有「错听」分类）。"""
+    assert lexicon.upsert_card({"term": "x", "kind": "胡说"})["kind"] == "chunk"
 
 
 def test_limits_are_enforced(store: Path) -> None:
@@ -208,8 +209,8 @@ def test_search_empty_returns_recent(store: Path) -> None:
 
 def test_search_empty_query_still_filters(store: Path) -> None:
     """空查询 + 标签 / kind 过滤不许静默失效。"""
-    lexicon.upsert_card({"term": "A", "tags": ["拟声"]})
-    lexicon.upsert_card({"term": "B", "tags": ["黑话"]})
+    lexicon.upsert_card({"term": "A", "tags": ["拟声"], "kind": "mishearing"})
+    lexicon.upsert_card({"term": "B", "tags": ["黑话"], "kind": "mishearing"})
     assert [c["term"] for c in lexicon.search_cards("", tags=["拟声"])["items"]] == ["A"]
     assert lexicon.search_cards("", kind="chunk")["total"] == 0
     lexicon.upsert_card({"term": "C", "kind": "chunk"})
@@ -444,3 +445,88 @@ def test_import_replace_still_replaces(store: Path) -> None:
 def test_import_rejects_unknown_mode(store: Path) -> None:
     with pytest.raises(ValueError):
         lexicon.import_payload([{"term": "x"}], mode="append")
+
+
+def test_write_rolls_a_private_backup_of_previous_non_empty_store(store: Path):
+    """每次真实写盘前把上一份非空词库滚到 `.bak`（0600）：防意外空写 / 损坏。"""
+    lexicon.upsert_card(_sample())
+    backup = store.with_name("lexicon.json.bak")
+    assert not backup.exists()  # 第一次写：还没有「上一份」
+    first = store.read_text(encoding="utf-8")
+
+    lexicon.upsert_card({"term": "コスコス", "meaning": "摩擦声"})
+    assert backup.exists()
+    assert backup.read_text(encoding="utf-8") == first
+    assert stat.S_IMODE(backup.stat().st_mode) == 0o600
+
+    # 空库覆盖：备份保留「最后一次有内容」的那份，而不是被空写成空文件
+    lexicon.replace_all([])
+    assert json.loads(backup.read_text(encoding="utf-8"))["cards"]
+    assert count_cards(store) == 0
+
+
+def count_cards(path: Path) -> int:
+    return len(json.loads(path.read_text(encoding="utf-8"))["cards"])
+
+
+# --------------------------------------------------------------------------- 2026-12-11 重构
+
+
+def test_kanji_term_gets_romaji_on_save(store: Path):
+    """带汉字的词条也要自动补罗马音（macOS 系统分词器；非 macOS 只转假名片段）。"""
+    pytest.importorskip("core.ja_romaji")
+    from core import ja_romaji
+
+    card = lexicon.upsert_card({"term": "興奮"})
+    if not ja_romaji.tokenizer_available():
+        pytest.skip("需要 macOS CoreFoundation 分词器")
+    assert card["romaji"] == "koufun"
+
+
+def test_user_romaji_is_never_overwritten(store: Path):
+    """用户手改过的罗马音是权威：自动补全只填空字段。"""
+    card = lexicon.upsert_card({"term": "興奮", "romaji": "my-own-reading"})
+    assert card["romaji"] == "my-own-reading"
+    card = lexicon.upsert_card({"id": card["id"], "term": "興奮"})
+    assert card["romaji"] == "my-own-reading"
+
+
+def test_lexicon_stats_counts_meaning_and_freshness(store: Path):
+    lexicon.upsert_card({"term": "一", "meaning": "壹"})
+    lexicon.upsert_card({"term": "二"})
+    cards = lexicon.load_cards()
+    stats = lexicon.lexicon_stats(cards)
+    assert stats["total"] == 2
+    assert stats["with_meaning"] == 1
+    assert stats["missing_meaning"] == 1
+    assert stats["added_7d"] == 2  # 刚写入 created_at ≈ 现在
+
+
+def test_lexicon_stats_collects_sources():
+    cards = [
+        lexicon.Card(term="a", examples=[{"jp": "x", "source": "DMOW-132 00:01:00"}]),
+        lexicon.Card(term="b", examples=[{"jp": "y", "source": "DMOW-132 00:01:00"}]),
+        lexicon.Card(term="c", examples=[{"jp": "z", "source": "GVH-710 00:00:10"}]),
+    ]
+    stats = lexicon.lexicon_stats(cards)
+    assert stats["sources_count"] == 2
+    assert stats["top_sources"][0] == {"source": "DMOW-132 00:01:00", "count": 2}
+
+
+def test_search_sort_romaji_asc_and_missing_meaning(store: Path):
+    lexicon.upsert_card({"term": "ベータ", "romaji": "beeta", "meaning": "乙"})
+    lexicon.upsert_card({"term": "アルファ", "romaji": "arufa", "meaning": "甲"})
+    lexicon.upsert_card({"term": "ガンマ", "meaning": "丙"})
+    rows = lexicon.search_cards("", limit=10, sort="romaji_asc")["items"]
+    assert [row["term"] for row in rows][:2] == ["アルファ", "ベータ"]
+    assert rows[-1]["term"] == "ガンマ"  # 没罗马音的排最后
+    missing = lexicon.search_cards("", limit=10, sort="missing_meaning_first")["items"]
+    assert missing[0]["term"] == "ガンマ"  # 待补释义的排最前
+    assert all(row["meaning"] for row in missing[1:])
+
+
+def test_search_romaji_ignores_spaces_and_hyphens(store: Path):
+    lexicon.upsert_card({"term": "耳元で", "romaji": "mimimoto de"})
+    assert lexicon.search_cards("mimimoto")["total"] == 1
+    assert lexicon.search_cards("mimimotode")["total"] == 1
+    assert lexicon.search_cards("MIMIMOTO-DE")["total"] == 1

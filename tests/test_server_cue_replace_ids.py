@@ -85,8 +85,12 @@ def test_uncertain_flag_survives_replace_all_with_id(client: TestClient) -> None
     assert data["uncertain"][0]["text"] == "すごい", "锚点文本要跟着刷新"
 
 
-def test_uncertain_flag_drops_without_id(client: TestClient) -> None:
-    """不带 id 时标记会丢——这正是要修的旧行为，钉住它防止有人「简化」回去。"""
+def test_uncertain_flag_survives_without_id_when_time_is_same(client: TestClient) -> None:
+    """2026-12-11 起，不带 id 但「时间没变」的整表回传按同下标继承 id。
+
+    这是给旧客户端 / 波形调轴这类「只改文本或只改时间」的回传兜底：条数一致、
+    同一句仍占同一个位置，就没有理由把它当成另一句话、顺手清掉人工标记。
+    """
     cues = _seed(client)
     client.post("/api/cues/uncertain", headers=AUTH, json={"index": 0, "on": True})
 
@@ -98,6 +102,28 @@ def test_uncertain_flag_drops_without_id(client: TestClient) -> None:
             "cues": [
                 {"start": c["start"], "end": c["end"], "text": "すごい" if i == 0 else c["text"]}
                 for i, c in enumerate(cues)
+            ],
+        },
+    )
+    assert res.status_code == 200
+    data = res.json()
+    assert [item["id"] for item in data["uncertain"]] == [cues[0]["id"]]
+    assert data["uncertain"][0]["text"] == "すごい"
+    assert "uncertain_dropped" not in data
+
+
+def test_uncertain_flag_drops_without_id_when_whole_line_changed(client: TestClient) -> None:
+    """边界：文本与时间**都**变了 = 另一句话，不能把旧标记贴上去。"""
+    cues = _seed(client)
+    client.post("/api/cues/uncertain", headers=AUTH, json={"index": 0, "on": True})
+    res = client.post(
+        "/api/cues/replace-all",
+        headers=AUTH,
+        json={
+            "label": "换一版稿",
+            "cues": [
+                {"start": 10.0, "end": 11.0, "text": "全新的句子"},
+                {"start": 11.0, "end": 12.0, "text": cues[1]["text"]},
             ],
         },
     )

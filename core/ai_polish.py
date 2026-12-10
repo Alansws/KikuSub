@@ -145,21 +145,8 @@ def srt_block(cues, indices: list[int] | None = None) -> str:
     return "\n\n".join(lines)
 
 
-#: 个人词库块的标题前缀。导出成一个常量是为了让「拼块」与「切块」（测试、
-#: 日志排查）共用同一个判据，而不是两边各写一份中文字面量。
-LEXICON_HEADER = "【个人词库"
-
-
-def _with_lexicon(body: str, lexicon: str) -> str:
-    """把个人词库块**附在 JSON 载荷之后**（不塞进 JSON 的某个键）。
-
-    为什么不放进 `glossary` 那个键、也不新开一个键：`glossary` 的语义是「必须严格
-    统一的法条」，混进「仅供参考」的提示会让模型把个人库当强制约束执行；而新开一个
-    JSON 键又会让模型偶尔把它当成「要按这里改写」的 schema 字段。一段带标题、
-    与载荷分离的文字，语义最不容易被误读——手动提示词通道也是这么拼的。
-    """
-    block = str(lexicon or "").strip()
-    return f"{body}\n\n{block}" if block else body
+# 2026-12-11：个人词库已彻底退出提示词注入链路（执行方案 §2.2 的边界原则）。
+# 这里不再有 `_with_lexicon` / `LEXICON_HEADER`——润色提示词只带本片词表与用户模板。
 
 
 def build_user_prompt(
@@ -174,7 +161,6 @@ def build_user_prompt(
     range_hint: str = "",
     texts_b: list[str] | None = None,
     glossary: list[dict] | None = None,
-    lexicon: str = "",
 ) -> str:
     """组一块的 user 消息。上下文只读，不参与输出（`i` 用全局绝对序号）。
 
@@ -198,7 +184,7 @@ def build_user_prompt(
         }
         if glossary:
             payload["glossary"] = glossary
-        return _with_lexicon(json.dumps(payload, ensure_ascii=False), lexicon)
+        return json.dumps(payload, ensure_ascii=False)
     before = texts[max(0, chunk.start - ctx) : chunk.start]
     after = texts[chunk.end : chunk.end + ctx]
     payload = {
@@ -211,7 +197,7 @@ def build_user_prompt(
     }
     if glossary:
         payload["glossary"] = glossary
-    return _with_lexicon(json.dumps(payload, ensure_ascii=False), lexicon)
+    return json.dumps(payload, ensure_ascii=False)
 
 
 def collect_chunk(data: dict, chunk: Chunk) -> dict[int, dict]:
@@ -255,7 +241,6 @@ def _run_chunk(
     srt_b: str = "",
     range_hint: str = "",
     glossary: list[dict] | None = None,
-    lexicon: str = "",
 ) -> dict[int, dict]:
     """跑一块：结构不合规重问一次，仍不行就抛错（调用方整份放弃）。"""
     prompt = build_user_prompt(
@@ -269,7 +254,6 @@ def _run_chunk(
         range_hint=range_hint,
         texts_b=[] if dual else None,
         glossary=glossary,
-        lexicon=lexicon,
     )
     system = _select_system_prompt(lang, dual=dual)
     last: Exception | None = None
@@ -315,7 +299,6 @@ def run_polish(
     cues_b=None,
     cue_span: tuple[int, int] | None = None,
     glossary: list[dict] | None = None,
-    lexicon: str = "",
     cancel=None,
     on_progress=None,
 ) -> tuple[dict, list[str]]:
@@ -331,18 +314,6 @@ def run_polish(
     ``cue_span``：片段模式。``texts`` 已经是这一段（与 ``digest`` 一致），
     ``items`` 的 ``i`` 用全片序号（``span[0]`` 起），与界面 ``#i`` 同一坐标系。
 
-    ``lexicon``：个人词库的**提示词块**（已由 ``core.lexicon.format_prompt_block``
-    渲染好，最多 30 条命中）。刻意传字符串而不是卡片列表：
-
-    - 注入内容与 `glossary` 的块必须**分开命名**（一个是「必须严格统一」的法条，
-      一个是「仅供参考」的提示）。把两者混进同一个字段，模型会把个人库当法条执行；
-    - 渲染决定权在内核（含 sensitive 模式的字段过滤），这里再做一次格式化只会
-      多出一份可能漂开的实现；
-    - 空串 = 不注入，调用方不必先判断有没有命中。
-
-    它作为 user 消息末尾的一段附在 JSON 载荷之外（而不是塞进 JSON 的某个键）：
-    现有 system prompt 已经详细规定了 JSON 形状，多一个可选键会让模型偶尔把它
-    当成「要按这里改写」的指令；一段带标题的独立文字才不会被误读成 schema。
     """
     if not texts:
         raise client.AiError("没有可润色的字幕")
@@ -393,7 +364,6 @@ def run_polish(
                 srt_b=srt_b,
                 range_hint=range_hint,
                 glossary=glossary,
-                lexicon=lexicon.strip(),
             )
         )
 

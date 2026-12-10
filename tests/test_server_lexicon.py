@@ -231,9 +231,8 @@ def test_export_csv_has_header_and_quote_safety(client: TestClient, tmp_path: Pa
     )
     assert res.status_code == 200, res.text
     rows = list(csv.reader(io.StringIO(target.read_text(encoding="utf-8"))))
-    assert rows[0][:3] == ["id", "term", "reading"]
-    assert rows[1][1] == "ギンギン"
-    assert rows[1][4] == "带逗号, 的释义"
+    assert rows[0][:3] == ["term", "romaji", "meaning"]
+    assert rows[1][:3] == ["ギンギン", "gingin", "带逗号, 的释义"]
 
 
 def test_export_default_path_lands_in_output_dir(client: TestClient, tmp_path: Path) -> None:
@@ -695,3 +694,63 @@ def test_import_unknown_mode_is_422(client: TestClient) -> None:
         json={"text": "x\ty\n", "mode": "append"},
     )
     assert res.status_code == 422
+
+
+# --------------------------------------------------------------------------- 2026-12-11 新增
+
+
+def test_export_markdown_is_obsidian_ready(client: TestClient, tmp_path: Path) -> None:
+    _add(client)
+    target = tmp_path / "cards.md"
+    res = client.get(
+        "/api/lexicon/export", headers=AUTH, params={"format": "md", "out": str(target)}
+    )
+    assert res.status_code == 200, res.text
+    body = target.read_text(encoding="utf-8")
+    assert "# 个人词库（1 条）" in body
+    assert "| 日语 | 罗马音 | 中文释义 | 出处 |" in body
+    assert "| ギンギン | gingin | 硬邦邦的；勃起得很厉害 | DASS-657 01:23:41 |" in body
+
+
+def test_term_romaji_endpoint_is_stateless(client: TestClient, tmp_path: Path) -> None:
+    res = client.post("/api/lexicon/romaji", headers=AUTH, json={"term": "耳元で"})
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["term"] == "耳元で"
+    assert body["source"] in {"macos_tokenizer", "kana_fallback", "none"}
+    if body["source"] == "macos_tokenizer":
+        assert body["romaji"] == "mimimoto de"
+    # 不写盘
+    assert client.get("/api/lexicon", headers=AUTH).json()["count"] == 0
+
+
+def test_backfill_romaji_fills_empty_only(client: TestClient) -> None:
+    """历史空罗马音一键补齐；有值的一条不许被覆盖。"""
+    from core import ja_romaji
+
+    _add(client, term="人工", romaji="manual")
+    # 直接改盘（模拟 12 月 9 日之前的旧数据：`romaji` 空着）。走 upsert 会被
+    # `_fill_romaji` 当场补齐，就测不到 backfill 了。
+    path = lexicon.default_path()
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["cards"].append(
+        {"id": "lex_old", "term": "興奮", "romaji": "", "created_at": 1.0, "updated_at": 1.0}
+    )
+    path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    res = client.post("/api/lexicon/backfill-romaji", headers=AUTH)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    stored = {card["term"]: card for card in client.get("/api/lexicon", headers=AUTH).json()["cards"]}
+    assert stored["人工"]["romaji"] == "manual"
+    if ja_romaji.tokenizer_available():
+        assert body["updated"] == 1
+        assert stored["興奮"]["romaji"] == "koufun"
+
+
+def test_get_lexicon_carries_stats(client: TestClient) -> None:
+    _add(client)
+    body = client.get("/api/lexicon", headers=AUTH).json()
+    stats = body["stats"]
+    assert stats["total"] == 1
+    assert stats["with_meaning"] == 1
+    assert stats["sources_count"] == 1

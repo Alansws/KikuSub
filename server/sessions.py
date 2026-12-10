@@ -156,6 +156,34 @@ def _table_signature(cues: list[SubtitleCue]) -> tuple[tuple[float, float, str],
     return tuple((round(cue.start, 3), round(cue.end, 3), cue.text) for cue in cues)
 
 
+def _inherit_missing_ids(previous: list[SubtitleCue], incoming: list[SubtitleCue]) -> None:
+    """整表替换的防御兜底：来稿带头一条 id 都没有时，按同下标继承旧 id（原地写回）。
+
+    这是给「只改时间 / 只改标点」的旧客户端与旧外挂用的：它们整表回传时不带 id，
+    服务端按内容重算会得到全新 id，疑难句标记随即全部丢失。条数一致且**同一句**
+    才继承——文本与起止两项全变说明那是另一句话，继承会把标记贴到错误的句子上。
+    来稿只要带了任何一个 id，就认为它是懂 id 的新客户端，不做任何猜测。
+    """
+    if not previous or len(previous) != len(incoming):
+        return
+    if any(str(cue.id or "").strip() for cue in incoming):
+        return
+    for old, new in zip(previous, incoming):
+        old_id = str(old.id or "").strip()
+        if not old_id:
+            continue
+        same_text = str(old.text or "") == str(new.text or "")
+        same_time = (
+            round(float(old.start), 3),
+            round(float(old.end), 3),
+        ) == (
+            round(float(new.start), 3),
+            round(float(new.end), 3),
+        )
+        if same_text or same_time:
+            new.id = old_id
+
+
 def _copy_chapters(marks: list[ChapterMark]) -> list[ChapterMark]:
     """章节标记的浅拷贝：历史快照必须与当前列表脱钩（否则一条改名会改到旧快照上）。"""
     return [
@@ -950,6 +978,7 @@ class Session:
             self._ensure_baseline()
             previous = self.review_cues
             had_translations = bool(self.translations)
+            _inherit_missing_ids(previous, cues)
             self.review_cues = _copy(cues)
             before_flags = len(self.uncertain)
             self._rebuild_uncertain()
@@ -1185,6 +1214,7 @@ class Session:
             self._drop_translation_undo()
             # 删掉的那句话没了：指向它的疑难标记一并消失（不留悬空 id）。
             self.uncertain = drop_flags(self.uncertain, [gone])
+            self._persist_uncertain()
             self._record(label or f"删除第 {index + 1} 条")
             if self.translations:
                 self.bump("cues", "translations")
@@ -1208,6 +1238,7 @@ class Session:
                 self._remove_translation_at(index)
             self._drop_translation_undo()
             self.uncertain = drop_flags(self.uncertain, gone)
+            self._persist_uncertain()
             text = label or f"删除选中的 {len(valid)} 条字幕"
             self._record(text)
             if self.translations:
@@ -1290,6 +1321,7 @@ class Session:
             self.review_cues.insert(index + 1, right)
             # 疑点静默丢失比多标一句更糟：两段都继承标记。
             self.uncertain = split_flag(self.uncertain, cue, right, at=time.time())
+            self._persist_uncertain()
             for track in self.translations.values():
                 text = track.texts[index] if 0 <= index < len(track.texts) else ""
                 track.texts.insert(index + 1, text)
@@ -1330,6 +1362,7 @@ class Session:
             self.uncertain = merge_flags(
                 self.uncertain, span, merged, at=time.time()
             )
+            self._persist_uncertain()
             count = last - first + 1
             for track in self.translations.values():
                 texts = track.texts[first:last + 1]
@@ -1354,8 +1387,9 @@ class Session:
             self.review_source = {}
             self.translations.clear()
             self.translation_undo.clear()
-            # 疑难标记指向的句子已经没了，一起清空。
+            # 疑难标记指向的句子已经没了，一起清空（边车同步，重启后不会诈尸）。
             self.uncertain = []
+            self._persist_uncertain()
             self._record(label)
             if had_translations:
                 self.bump("cues", "translations")
@@ -1601,6 +1635,7 @@ class Session:
         """
         self.last_uncertain_dropped = 0
         self.uncertain = rebuild_flags(self.uncertain, self.review_cues)
+        self._persist_uncertain()
 
     def _refresh_bookmark_text(self) -> None:
         """整表替换后刷新断点缓存的原文锚点。
