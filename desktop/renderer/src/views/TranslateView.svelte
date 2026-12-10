@@ -22,6 +22,7 @@
   import {
     loadStyleMemory,
     openStyleHarvest,
+    previewStyleBatch,
     setStyleProfileChoice,
     styleMemory,
     styleProfileChoice,
@@ -526,6 +527,18 @@
       onclick={() => void openStyleHarvest()}
     >
       收割差异
+    </MacButton>
+    <MacButton
+      variant="ghost"
+      size="sm"
+      title="复制前看一眼本次会带哪几条校准示范"
+      data-style-preview
+      onclick={() => {
+        const span = aiScopeSpan();
+        void previewStyleBatch(span.from, span.to);
+      }}
+    >
+      预览校准
     </MacButton>
 
     {#if isGapMode}

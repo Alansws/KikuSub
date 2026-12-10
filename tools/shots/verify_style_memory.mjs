@@ -255,6 +255,15 @@ const EVAL = String.raw`
     await sleep(300);
     out.styleValue = document.querySelector('[data-style-pick]')?.value ?? '';
 
+    // ---- ⑩ 预览本次示范（不写盘、不推进 used_count）
+    click(document.querySelector('[data-style-preview]'));
+    const preview = await until(() => document.querySelector('.prev .chip'), 8000);
+    out.previewOpened = Boolean(preview);
+    out.previewChips = [...document.querySelectorAll('.prev .chip')].map((el) => el.textContent.trim());
+    click(buttonByText(document.querySelector('.ui-sheet-foot'), '知道了'));
+    await sleep(250);
+    out.previewClosed = !document.querySelector('.prev');
+
     return JSON.stringify(out);
   })()
 `;
@@ -342,6 +351,13 @@ function run() {
     payload.styleOptions,
   );
   expect(payload.styleValue === 'default', '下拉可切换分组', payload.styleValue);
+  expect(payload.previewOpened, '预览弹窗打开', payload.previewOpened);
+  expect(
+    Array.isArray(payload.previewChips) && payload.previewChips.some((chip) => chip.includes('条示范')),
+    '预览给出命中条数',
+    payload.previewChips,
+  );
+  expect(payload.previewClosed, '预览可关闭', payload.previewClosed);
 
   if (failures.length) {
     console.error('❌ 风格校准库回归失败：');

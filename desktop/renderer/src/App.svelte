@@ -68,6 +68,7 @@
   import StyleCaptureSheet from './components/review/StyleCaptureSheet.svelte';
   import StyleHarvestSheet from './components/review/StyleHarvestSheet.svelte';
   import StyleDistillSheet from './components/review/StyleDistillSheet.svelte';
+  import StylePreviewSheet from './components/review/StylePreviewSheet.svelte';
   import { markBookmark, gotoBookmark } from './lib/reviewBookmark.svelte';
   import { stepFlag, toggleCurrentFlag } from './lib/reviewFlags.svelte';
   import { revealMonitorFile, switchMonitorVideo } from './lib/proxySwitch.svelte';
@@ -971,6 +972,7 @@
 <StyleCaptureSheet />
 <StyleHarvestSheet />
 <StyleDistillSheet />
+<StylePreviewSheet />
 <!-- 速查浮层的定位锚点：一个 fixed 的 1×1 包裹层，落在顶栏下方居中。
      为什么要包裹层而不是让锚点自己 fixed：`PopoverControl` 的 `.ui-pop-wrap`
      才是它量 rect 的对象，锚点自己 fixed 时包裹层仍是 0×0，会被当成「触发器
