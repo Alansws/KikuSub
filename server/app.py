@@ -25,6 +25,7 @@ from core.tts import TTSManager
 
 from . import API_VERSION
 from .config import ServerConfig
+from .deps import actor_label
 from .jobs import JobManager
 from .media import MediaError, MediaStore
 from .routes_ai import router as ai_router
@@ -261,6 +262,13 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             else None
         )
         state_before = _session_diag_snapshot(pre_session) if actor_hdr == "cli" else {}
+        # 工作区版本必须在 call_next **之前**读：写路由在请求里 bump，
+        # 请求结束后再读只会拿到已经加过的值，等于永远「没有变化」。
+        rev_before = (
+            int(getattr(pre_session, "workspace_revision", 0) or 0)
+            if pre_session is not None
+            else None
+        )
         started = time.perf_counter()
         try:
             response = await call_next(request)
@@ -314,16 +322,31 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             and 200 <= response.status_code < 300
             and path.startswith("/api/")
             and not getattr(request.state, "activity_noted", False)
+            and not getattr(request.state, "skip_activity", False)
         ):
             actor = (request.headers.get("x-kikusub-actor") or "").strip().lower()
             bound_session = getattr(request.state, "session", None)
             if actor and bound_session is not None:
-                fallback_label = (
-                    (request.headers.get("x-kikusub-actor-label") or "").strip()
-                    or bound_session.undo_label()
-                    or f"{request.method} {path}"
-                )
-                bound_session.note_activity(source=actor, label=fallback_label, path=path)
+                # 只记录**真正改动了工作区**的写操作：dry-run 任务、plan/preview、
+                # 轨道偏好、日志这类请求也会进这里，但它们没有 bump 工作区版本，
+                # 记进时间线只会把环形队列刷满（现场是每秒一条 dry-run 探针）。
+                rev_after = int(getattr(bound_session, "workspace_revision", 0) or 0)
+                if rev_before is None or rev_after != rev_before:
+                    # 标签绝不能取 undo_label()：那是「上一次可撤销操作」的名字，
+                    # 与新请求无关，会让之后每一次 CLI 写操作都复读同一个旧标签。
+                    fallback_label = (
+                        actor_label(request)
+                        or (request.headers.get("x-kikusub-command") or "").strip()
+                        or f"{request.method} {path}"
+                    )
+                    # 同类连续操作（同一 Actor 打同一路径）就地替换最后一条，
+                    # 避免一次批量操作铺满 80 条时间线。
+                    bound_session.note_activity(
+                        source=actor,
+                        label=fallback_label,
+                        path=path,
+                        replace_key=f"{actor}:{request.method}:{path}",
+                    )
         if path.startswith(("/api", "/media")):
             noisy = path.endswith("/peaks") or path.startswith("/media/")
             important = (

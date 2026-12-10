@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 
@@ -38,6 +40,26 @@ def make_client(tmp_path: Path) -> TestClient:
         settings_path=tmp_path / "settings.json",
     )
     return TestClient(create_app(config))
+
+
+def seed_session(client: TestClient, tmp_path: Path, name: str = "ep02.mp4") -> str:
+    """建一个绑定好媒体、有两句字幕的会话，返回媒体 id。"""
+    media = tmp_path / name
+    media.write_bytes(b"video")
+    mid = client.post("/api/media", headers=auth(), json={"path": str(media)}).json()["id"]
+    client.post("/api/session/bind", headers=auth(), json={"media_id": mid})
+    client.post(
+        "/api/cues",
+        headers=auth(actor="cli"),
+        json={
+            "cues": [
+                {"start": 1.0, "end": 3.0, "text": "おはよう"},
+                {"start": 3.5, "end": 5.5, "text": "元気？"},
+            ],
+            "label": "初始化字幕",
+        },
+    )
+    return mid
 
 
 def test_session_agent_timeline_ring_buffer_and_incremental_since() -> None:
@@ -267,3 +289,97 @@ def test_local_batch_metrics_updates_changed_eta_and_split_recoveries(
     assert tl and tl[-1]["category"] == "local_llm"
     assert tl[-1]["stage"] == "translate"
     assert "台詞" not in tl[-1]["label"]
+
+
+# -- 回归：时间线兜底标签不得复用 undo_label --------------------------------
+
+
+def add_touch_route(client: TestClient, *, bump: bool) -> None:
+    """挂一个最小写路由，专门钉住中间件兜底那段逻辑。
+
+    现网里「bump 但自己不 note_actor_activity」的写路由很少（词表 / 质检 / 字幕
+    都会自己打标签），靠它们测不到兜底分支，所以这里直接构造一个：
+    `bump=True` 模拟真正改了工作区的写操作，`bump=False` 模拟 dry-run 探针。
+    """
+    from fastapi import Depends  # noqa: PLC0415
+
+    from server.deps import get_session  # noqa: PLC0415
+    from server.sessions import Session as _Session  # noqa: PLC0415
+
+    def _touch(session: _Session = Depends(get_session)) -> dict:
+        if bump:
+            session.bump("cues")
+        return {"ok": True}
+
+    client.app.add_api_route("/api/__touch", _touch, methods=["POST"])
+
+
+def test_cli_fallback_activity_label_never_reuses_undo_label(tmp_path: Path) -> None:
+    """现场 80 条同名：中间件把「上一次撤销标签」当成了之后每次写操作的标签。"""
+    client = make_client(tmp_path)
+    seed_session(client, tmp_path)
+    add_touch_route(client, bump=True)
+    client.patch(
+        "/api/cues/0",
+        headers=auth(actor="cli"),
+        json={"text": "おはようございます", "label": "修改第 426 条时间"},
+    )
+    st = client.get("/api/workspace/status", headers=auth()).json()
+    assert st["agent_timeline"][-1]["label"] == "修改第 426 条时间"
+
+    # 真的 bump 工作区、但没有带 X-Kikusub-Actor-Label 的 CLI 写请求
+    client.post("/api/__touch", headers=auth(actor="cli"))
+    labels = [row["label"] for row in client.get("/api/workspace/status", headers=auth()).json()["agent_timeline"]]
+    assert labels[-1] == "POST /api/__touch"
+    assert labels.count("修改第 426 条时间") == 1
+    merged_len = len(labels)
+
+    # 有 X-Kikusub-Command 时用它当标签，且同类连续操作就地替换而不是新增
+    client.post("/api/__touch", headers={**auth(actor="cli"), "X-Kikusub-Command": "jobs"})
+    labels = [row["label"] for row in client.get("/api/workspace/status", headers=auth()).json()["agent_timeline"]]
+    assert labels[-1] == "jobs"
+    assert len(labels) == merged_len
+
+    # 显式 actor-label 优先级最高
+    client.post(
+        "/api/__touch",
+        headers={
+            **auth(actor="cli"),
+            "X-Kikusub-Command": "jobs",
+            # 头只能装 latin-1：CLI 侧是百分号编码后发出去的，服务端负责解码
+            "X-Kikusub-Actor-Label": quote("换片到第 4 部", safe=""),
+        },
+    )
+    labels = [row["label"] for row in client.get("/api/workspace/status", headers=auth()).json()["agent_timeline"]]
+    assert labels[-1] == "换片到第 4 部"
+    assert len(labels) == merged_len
+    assert "修改第 426 条时间" not in labels[merged_len - 1 :]
+
+
+def test_cli_non_mutating_writes_stay_out_of_timeline(tmp_path: Path) -> None:
+    """dry-run 探针 / 轨道偏好这类写请求不 bump 工作区，就不该进时间线。"""
+    client = make_client(tmp_path)
+    seed_session(client, tmp_path)
+    add_touch_route(client, bump=False)
+    before = client.get("/api/workspace/status", headers=auth()).json()["agent_timeline"]
+    assert before
+
+    for i in range(6):
+        assert client.post("/api/__touch", headers=auth(actor="cli")).status_code == 200
+        resp = client.post(
+            "/api/session/track-pref",
+            headers=auth(actor="cli"),
+            json={"track_pref": {"track": "src", "lang": ""}, "playhead": float(i)},
+        )
+        assert resp.status_code == 200
+
+    after = client.get("/api/workspace/status", headers=auth()).json()["agent_timeline"]
+    assert [row["id"] for row in after] == [row["id"] for row in before]
+    # 真正的写操作仍然要留痕
+    client.patch(
+        "/api/cues/1",
+        headers=auth(actor="cli"),
+        json={"text": "元気ですか", "label": "修补第 2 句"},
+    )
+    fresh = client.get("/api/workspace/status", headers=auth()).json()["agent_timeline"]
+    assert fresh[-1]["label"] == "修补第 2 句"

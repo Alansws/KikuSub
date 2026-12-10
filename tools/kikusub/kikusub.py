@@ -134,7 +134,12 @@ class Client:
         if self.command:
             request.add_header("X-Kikusub-Command", self.command[:64])
         if actor_label:
-            request.add_header("X-Kikusub-Actor-Label", actor_label[:120])
+            # HTTP 头只能装 latin-1：中文标签先百分号编码，服务端用 unquote 还原
+            # （server/deps.py:actor_label）。否则 urllib 会直接抛 UnicodeEncodeError。
+            request.add_header(
+                "X-Kikusub-Actor-Label",
+                urllib.parse.quote(str(actor_label).strip()[:120], safe=""),
+            )
         if data is not None:
             request.add_header("Content-Type", "application/json")
         try:
@@ -1028,7 +1033,7 @@ def cmd_listen(client: Client, args) -> dict:
     }
     if not body["media_id"]:
         raise CliError("当前会话没有绑定媒体")
-    job = client.post("/api/jobs", body)
+    job = client.post("/api/jobs", body, actor_label=f"重听第 {index} 条")
     job_id = str(job.get("id") or "")
     if not job_id:
         raise CliError("服务端没有返回任务 id")
@@ -1151,7 +1156,7 @@ def cmd_retry(client: Client, args) -> dict:
             str(args.label or "").strip()[:120]
             or f"CLI 局部重识 {_tc(s0)}–{_tc(s1)} ({engine})"
         )
-    job = client.post("/api/jobs", body)
+    job = client.post("/api/jobs", body, actor_label=f"区间重识 {_tc(s0)}–{_tc(s1)}")
     job_id = str(job.get("id") or "")
     if not job_id:
         raise CliError("服务端没有返回任务 id")
@@ -3918,7 +3923,11 @@ def cmd_transcribe(client: Client, args) -> dict:
     if getattr(args, "label", ""):
         body["checkpoint_label"] = str(args.label).strip()[:120]
 
-    job = client.post("/api/jobs", body)
+    job = client.post(
+        "/api/jobs",
+        body,
+        actor_label=("转写探针（dry-run）" if apply_mode == "dry_run" else "提交转写任务"),
+    )
     job_id = str(job.get("id") or "")
     if not job_id:
         raise CliError("服务端没有返回任务 id")

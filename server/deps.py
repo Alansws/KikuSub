@@ -11,6 +11,7 @@ cookie 仍然保留作为兜底：万一将来从 http:// 同源页面访问，�
 from __future__ import annotations
 
 from pathlib import Path
+from urllib.parse import unquote
 
 from fastapi import HTTPException, Request, Response
 
@@ -58,6 +59,22 @@ def request_actor(request: Request) -> str:
     return (request.headers.get(ACTOR_HEADER) or "").strip().lower()
 
 
+def actor_label(request: Request) -> str:
+    """读取 ``X-Kikusub-Actor-Label``（百分号编码的 UTF-8 短标签）。
+
+    HTTP 头只能装 latin-1，所以中文标签必须先 ``quote()`` 再放进去（CLI 侧
+    ``Client.request(actor_label=…)`` 就是这么做的）。这里统一解码：纯 ASCII
+    标签解码后原样不变，历史调用方不受影响。
+    """
+    raw = (request.headers.get(ACTOR_LABEL_HEADER) or "").strip()
+    if not raw:
+        return ""
+    try:
+        return unquote(raw).strip()[:120]
+    except Exception:  # noqa: BLE001 - 解不开就按原样用，不能挡住记活动
+        return raw[:120]
+
+
 def note_actor_activity(
     request: Request,
     session: Session,
@@ -75,7 +92,7 @@ def note_actor_activity(
     actor = request_actor(request)
     if not actor:
         return None
-    header_label = (request.headers.get(ACTOR_LABEL_HEADER) or "").strip()
+    header_label = actor_label(request)
     effective_label = (label or header_label or "外部操作").strip()[:120]
     request.state.activity_noted = True
     return session.note_activity(
