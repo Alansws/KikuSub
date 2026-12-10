@@ -176,7 +176,7 @@ def test_extract_frame_text_preserves_1280_and_strict_reasks(monkeypatch):
     Image.new("RGB", (1920, 1080), color=(20, 20, 20)).save(buf, format="JPEG")
     seen = []
 
-    def fake_post(url, payload, conf):
+    def fake_post(url, payload, conf, **_kw):
         seen.append(payload)
         if len(seen) == 1:
             return 200, _envelope({"has_meaningful_text": "maybe"})
@@ -190,7 +190,7 @@ def test_extract_frame_text_preserves_1280_and_strict_reasks(monkeypatch):
             }
         )
 
-    monkeypatch.setattr(ai_client, "_post", fake_post)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_post)
     cfg = ai_client.AiConfig(
         base_url="http://127.0.0.1:1234/v1",
         model="qwen3-vl-8b",
@@ -221,7 +221,7 @@ def test_parse_vision_result_rejects_missing_required_booleans():
 def test_analyze_frames_strict_reasks_once_and_keeps_system_fixed(monkeypatch):
     seen = []
 
-    def fake_post(url, payload, conf):
+    def fake_post(url, payload, conf, **_kw):
         seen.append(payload)
         if len(seen) == 1:
             return 200, _envelope({"mouth_moving": "maybe"})
@@ -237,7 +237,7 @@ def test_analyze_frames_strict_reasks_once_and_keeps_system_fixed(monkeypatch):
             }
         )
 
-    monkeypatch.setattr(ai_client, "_post", fake_post)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_post)
     cfg = ai_client.AiConfig(
         base_url="http://127.0.0.1:1234/v1",
         model="qwen2.5-vl-7b",
@@ -325,7 +325,7 @@ def test_local_vision_route_sanitizes_in_sensitive_mode(vision_app, monkeypatch)
         assert max_width <= 768
         return [start + 0.2, end - 0.2], (2, 1), [b"\xff\xd8\xff\xe0MOCKJPEG\xff\xd9"]
 
-    def fake_post(url, payload, conf):
+    def fake_post(url, payload, conf, **_kw):
         assert url == "http://127.0.0.1:1234/v1/chat/completions"
         return 200, _envelope(
             {
@@ -341,7 +341,7 @@ def test_local_vision_route_sanitizes_in_sensitive_mode(vision_app, monkeypatch)
         )
 
     monkeypatch.setattr(evidence_frames, "extract_range_frames", fake_extract)
-    monkeypatch.setattr(ai_client, "_post", fake_post)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_post)
 
     # 先测 standard 模式保留中性 onscreen_text，但剥离自由描述字段
     r_std = vision_app.post(

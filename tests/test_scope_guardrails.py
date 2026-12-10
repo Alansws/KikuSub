@@ -141,7 +141,7 @@ def test_guardrails_block_unscoped_overwrite_and_allow_chapter_scope(chapter_cli
     # 1. 裸调 translate（既无 chapter/from，又无 only_missing）必须被 409 拦截
     monkeypatch.setattr(
         ai_client,
-        "_post",
+        "_post_cancelable",
         lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("should be blocked by 409 before calling LLM")),
     )
     r_tr_block = client.post(
@@ -165,14 +165,14 @@ def test_guardrails_block_unscoped_overwrite_and_allow_chapter_scope(chapter_cli
     # 3. 传 chapter="章节二" 执行 polish：只送 #292–#676（385 条），章节一 291 条零改动
     polish_seen: list[int] = []
 
-    def fake_polish_post(_url, payload, _cfg):
+    def fake_polish_post(_url, payload, _cfg, **_kw):
         req = json.loads(payload["messages"][1]["content"].split("\n\n")[0])
         items = req["items"]
         polish_seen.extend(it["i"] for it in items)
         rows = [{"i": it["i"], "t": it["text"] + ("！" if idx == 0 else ""), "n": "补标点" if idx == 0 else ""} for idx, it in enumerate(items)]
         return 200, _envelope(json.dumps({"items": rows}, ensure_ascii=False))
 
-    monkeypatch.setattr(ai_client, "_post", fake_polish_post)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_polish_post)
     r_pol_ch2 = client.post(
         "/api/ai/local-batch",
         headers=headers,
@@ -193,14 +193,14 @@ def test_guardrails_block_unscoped_overwrite_and_allow_chapter_scope(chapter_cli
     # 4. 传 chapter="章节二" 执行 translate：只送 #292–#676（385 条），章节一译文逐字节不动
     trans_seen: list[int] = []
 
-    def fake_trans_post(_url, payload, _cfg):
+    def fake_trans_post(_url, payload, _cfg, **_kw):
         req = json.loads(payload["messages"][1]["content"].split("\n\n")[0])
         items = req["items"]
         trans_seen.extend(it["i"] for it in items)
         rows = [{"i": it["i"], "t": f"第二章译_{it['i']}"} for it in items]
         return 200, _envelope(json.dumps({"items": rows}, ensure_ascii=False))
 
-    monkeypatch.setattr(ai_client, "_post", fake_trans_post)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_trans_post)
     r_tr_ch2 = client.post(
         "/api/ai/local-batch",
         headers=headers,
@@ -244,12 +244,12 @@ def test_active_scope_lock_auto_focuses_and_blocks_cross_scope_arbitrate(chapter
     # 不传 chapter 的裸 anomaly_scan 自动继承 active_scope，只扫 #292–#676
     seen_anom: list[int] = []
 
-    def fake_anom(_url, payload, _cfg):
+    def fake_anom(_url, payload, _cfg, **_kw):
         req = json.loads(payload["messages"][1]["content"].split("\n\n")[0])
         seen_anom.extend(it["i"] for it in req["items"])
         return 200, _envelope('{"anomalies":[]}')
 
-    monkeypatch.setattr(ai_client, "_post", fake_anom)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_anom)
     r_anom = client.post(
         "/api/ai/local-batch",
         headers=headers,
@@ -262,12 +262,12 @@ def test_active_scope_lock_auto_focuses_and_blocks_cross_scope_arbitrate(chapter
     # 传 all_scopes=True 显式放开，扫全片 #1–#676
     seen_all: list[int] = []
 
-    def fake_anom_all(_url, payload, _cfg):
+    def fake_anom_all(_url, payload, _cfg, **_kw):
         req = json.loads(payload["messages"][1]["content"].split("\n\n")[0])
         seen_all.extend(it["i"] for it in req["items"])
         return 200, _envelope('{"anomalies":[]}')
 
-    monkeypatch.setattr(ai_client, "_post", fake_anom_all)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_anom_all)
     r_all = client.post(
         "/api/ai/local-batch",
         headers=headers,

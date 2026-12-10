@@ -244,7 +244,7 @@ def test_local_vision_exposes_ocr_recommended_and_text_frames(ocr_app, monkeypat
     )
     monkeypatch.setattr(
         ai_client,
-        "_post",
+        "_post_cancelable",
         lambda *a, **kw: (
             200,
             json.dumps(

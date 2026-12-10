@@ -57,7 +57,7 @@ def test_ai_trace_records_full_context_images_and_html(tmp_path: Path, monkeypat
         allow_no_key=True,
     )
 
-    def fake_post(_url, _payload, _cfg):
+    def fake_post(_url, _payload, _cfg, **_kw):
         return (
             200,
             json.dumps(
@@ -76,7 +76,7 @@ def test_ai_trace_records_full_context_images_and_html(tmp_path: Path, monkeypat
             ),
         )
 
-    monkeypatch.setattr(ai_client, "_post", fake_post)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_post)
     out = ai_client.chat_json(
         cfg,
         "固定系统提示词",
@@ -86,7 +86,7 @@ def test_ai_trace_records_full_context_images_and_html(tmp_path: Path, monkeypat
     assert out["items"][0]["text"] == "おはよう"
 
     # 视觉调用也落图并生成 HTML
-    def fake_vision_post(_url, _payload, _cfg):
+    def fake_vision_post(_url, _payload, _cfg, **_kw):
         return (
             200,
             json.dumps(
@@ -102,7 +102,7 @@ def test_ai_trace_records_full_context_images_and_html(tmp_path: Path, monkeypat
             ),
         )
 
-    monkeypatch.setattr(ai_client, "_post", fake_vision_post)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_vision_post)
     ai_client.chat_vision_json(
         cfg,
         "视觉系统提示词",

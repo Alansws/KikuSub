@@ -58,7 +58,7 @@ def test_polish_batches_rolling_context_single_reload_and_single_batch_retry(mon
     seen_calls = []
     batch2_failed_once = {"flag": False}
 
-    def fake_post(url, payload, conf):
+    def fake_post(url, payload, conf, **_kw):
         seen_calls.append(payload)
         user_raw = payload["messages"][1]["content"]
         # 去掉末尾 /no_think 和可能追加的 STRICT_HINT 再解析 JSON
@@ -76,7 +76,7 @@ def test_polish_batches_rolling_context_single_reload_and_single_batch_retry(mon
         ]
         return 200, _envelope({"items": resp_items})
 
-    monkeypatch.setattr(ai_client, "_post", fake_post)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_post)
 
     cfg = ai_client.AiConfig(
         base_url="http://127.0.0.1:1234/v1",
@@ -202,7 +202,7 @@ def batch_app(tmp_path: Path, monkeypatch):
 
 
 def test_local_batch_polish_auto_apply_undo_and_zero_leak(batch_app, monkeypatch):
-    def fake_post(url, payload, conf):
+    def fake_post(url, payload, conf, **_kw):
         req = json.loads(payload["messages"][1]["content"].split("\n\n")[0])
         return 200, _envelope(
             {
@@ -213,7 +213,7 @@ def test_local_batch_polish_auto_apply_undo_and_zero_leak(batch_app, monkeypatch
             }
         )
 
-    monkeypatch.setattr(ai_client, "_post", fake_post)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_post)
 
     res = batch_app.post(
         "/api/ai/local-batch",
@@ -259,7 +259,7 @@ def test_local_batch_polish_auto_apply_undo_and_zero_leak(batch_app, monkeypatch
 
 
 def test_local_batch_translate_auto_apply_and_zero_leak(batch_app, monkeypatch):
-    def fake_post(url, payload, conf):
+    def fake_post(url, payload, conf, **_kw):
         req = json.loads(payload["messages"][1]["content"].split("\n\n")[0])
         return 200, _envelope(
             {
@@ -270,7 +270,7 @@ def test_local_batch_translate_auto_apply_and_zero_leak(batch_app, monkeypatch):
             }
         )
 
-    monkeypatch.setattr(ai_client, "_post", fake_post)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_post)
 
     res = batch_app.post(
         "/api/ai/local-batch",
@@ -299,8 +299,8 @@ def test_local_batch_arbitrate_and_anomaly_scan_zero_leak(batch_app, monkeypatch
     # 1) arbitrate
     monkeypatch.setattr(
         ai_client,
-        "_post",
-        lambda u, p, c: (200, _envelope({"text": "ARBITRATED_SECRET", "note": "SECRET_NOTE"})),
+        "_post_cancelable",
+        lambda u, p, c, **_kw: (200, _envelope({"text": "ARBITRATED_SECRET", "note": "SECRET_NOTE"})),
     )
     r_arb = batch_app.post(
         "/api/ai/local-batch",
@@ -324,8 +324,8 @@ def test_local_batch_arbitrate_and_anomaly_scan_zero_leak(batch_app, monkeypatch
     # 2) anomaly_scan
     monkeypatch.setattr(
         ai_client,
-        "_post",
-        lambda u, p, c: (
+        "_post_cancelable",
+        lambda u, p, c, **_kw: (
             200,
             _envelope(
                 {
@@ -374,8 +374,8 @@ def test_arbitrate_rejects_hallucination_when_a_and_b_share_sound(monkeypatch):
     """#368 现场：A=シコシコシコシコ… B=しこしこ、しこしこ… 模型脑补成 しごいてあげる → 拒收保 A。"""
     monkeypatch.setattr(
         ai_client,
-        "_post",
-        lambda u, p, c: (200, _envelope({"text": "しごいてあげる", "note": "脑补"})),
+        "_post_cancelable",
+        lambda u, p, c, **_kw: (200, _envelope({"text": "しごいてあげる", "note": "脑补"})),
     )
     cfg = ai_client.AiConfig(
         base_url="http://127.0.0.1:1234/v1",
@@ -407,8 +407,8 @@ def test_arbitrate_allows_same_sound_kana_choice_and_blocks_neighbor_dup(monkeyp
     )
     monkeypatch.setattr(
         ai_client,
-        "_post",
-        lambda u, p, c: (200, _envelope(next(responses))),
+        "_post_cancelable",
+        lambda u, p, c, **_kw: (200, _envelope(next(responses))),
     )
     cfg = ai_client.AiConfig(
         base_url="http://127.0.0.1:1234/v1",
@@ -442,7 +442,7 @@ def test_arbitrate_allows_same_sound_kana_choice_and_blocks_neighbor_dup(monkeyp
 
 def test_polish_rejects_swallowing_next_cue_and_keeps_valid_edits(monkeypatch):
     """#441–442 现场：润色把 #1 改成吞并 #2（見て…ここ…）的句子 → 拒收 #1，合法修改仍放行。"""
-    def fake_post(url, payload, conf):
+    def fake_post(url, payload, conf, **_kw):
         return 200, _envelope(
             {
                 "edits": [
@@ -452,7 +452,7 @@ def test_polish_rejects_swallowing_next_cue_and_keeps_valid_edits(monkeypatch):
             }
         )
 
-    monkeypatch.setattr(ai_client, "_post", fake_post)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_post)
     cfg = ai_client.AiConfig(
         base_url="http://127.0.0.1:1234/v1",
         model="qwen3-27b",
@@ -498,7 +498,7 @@ def test_run_local_structure_skips_with_zero_llm_calls_when_clean(monkeypatch):
         called["n"] += 1
         raise AssertionError("零碎片时不该调用本地模型")
 
-    monkeypatch.setattr(ai_client, "_post", fail_post)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fail_post)
     cfg = ai_client.AiConfig(
         base_url="http://127.0.0.1:1234/v1",
         model="qwen3-27b",
@@ -534,7 +534,7 @@ def test_run_local_structure_filters_unsafe_ops_and_applies_via_ai_structure(mon
 
     monkeypatch.setattr(ai_local_model, "load", fake_load)
 
-    def fake_post(url, payload, conf):
+    def fake_post(url, payload, conf, **_kw):
         # 故意混入被禁用的 insert/retime，验证白名单会安全丢弃
         return 200, _envelope(
             {
@@ -547,7 +547,7 @@ def test_run_local_structure_filters_unsafe_ops_and_applies_via_ai_structure(mon
             }
         )
 
-    monkeypatch.setattr(ai_client, "_post", fake_post)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_post)
     cfg = ai_client.AiConfig(
         base_url="http://127.0.0.1:1234/v1",
         model="qwen3-27b",
@@ -618,8 +618,8 @@ def test_local_batch_structure_route_zero_leak_single_undo_and_preserves_other_c
 
     monkeypatch.setattr(
         ai_client,
-        "_post",
-        lambda u, p, c: (
+        "_post_cancelable",
+        lambda u, p, c, **_kw: (
             200,
             _envelope(
                 {
@@ -693,7 +693,7 @@ def test_local_batch_arbitrate_polish_translate_each_push_single_history_entry(
         lambda *_a, **_kw: {"checked": True, "reloaded": False, "context_length": 4096},
     )
 
-    def fake_arb_post(_url, _payload, _cfg):
+    def fake_arb_post(_url, _payload, _cfg, **_kw):
         body = '{"text":"仲裁後の台詞一","note":"采信"}'
         return 200, json.dumps(
             {
@@ -702,7 +702,7 @@ def test_local_batch_arbitrate_polish_translate_each_push_single_history_entry(
             }
         )
 
-    monkeypatch.setattr(ai_client, "_post", fake_arb_post)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_arb_post)
     h0 = batch_app.get("/api/cues/history", headers=AUTH).json()
     arb_res = batch_app.post(
         "/api/ai/local-batch",
@@ -718,7 +718,7 @@ def test_local_batch_arbitrate_polish_translate_each_push_single_history_entry(
     assert batch_app.get("/api/cues", headers=AUTH).json()["cues"][0]["text"] == "元の台詞一"
 
     # 2) polish
-    def fake_polish_post(_url, _payload, _cfg):
+    def fake_polish_post(_url, _payload, _cfg, **_kw):
         body = '{"edits":[{"i":1,"t":"潤色後の台詞一","n":"修"}]}'
         return 200, json.dumps(
             {
@@ -727,7 +727,7 @@ def test_local_batch_arbitrate_polish_translate_each_push_single_history_entry(
             }
         )
 
-    monkeypatch.setattr(ai_client, "_post", fake_polish_post)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_polish_post)
     hp0 = batch_app.get("/api/cues/history", headers=AUTH).json()
     pol_res = batch_app.post(
         "/api/ai/local-batch",
@@ -743,7 +743,7 @@ def test_local_batch_arbitrate_polish_translate_each_push_single_history_entry(
     assert batch_app.get("/api/cues", headers=AUTH).json()["cues"][0]["text"] == "元の台詞一"
 
     # 3) translate
-    def fake_tr_post(_url, _payload, _cfg):
+    def fake_tr_post(_url, _payload, _cfg, **_kw):
         body = '{"items":[[1,"中文译文一"],[2,"中文译文二"]]}'
         return 200, json.dumps(
             {
@@ -752,7 +752,7 @@ def test_local_batch_arbitrate_polish_translate_each_push_single_history_entry(
             }
         )
 
-    monkeypatch.setattr(ai_client, "_post", fake_tr_post)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_tr_post)
     ht0 = batch_app.get("/api/cues/history", headers=AUTH).json()
     tr_res = batch_app.post(
         "/api/ai/local-batch",
@@ -776,11 +776,11 @@ def test_local_arbitrate_keeps_original_when_model_echoes_romaji(monkeypatch):
     """
     calls = {"n": 0}
 
-    def fake_post(url, payload, conf):
+    def fake_post(url, payload, conf, **_kw):
         calls["n"] += 1
         return 200, _envelope({"text": "Hola, Kong Na Ji Su Lu No", "note": "回吐线索"})
 
-    monkeypatch.setattr(ai_client, "_post", fake_post)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_post)
 
     cfg = ai_client.AiConfig(
         base_url="http://127.0.0.1:1234/v1", model="qwen3-local", allow_no_key=True
@@ -803,10 +803,10 @@ def test_local_arbitrate_keeps_original_when_model_echoes_romaji(monkeypatch):
 def test_local_arbitrate_accepts_japanese_answer_for_romaji_hint(monkeypatch):
     """正常路径：给了罗马音线索，模型给出日语表记就照常采纳。"""
 
-    def fake_post(url, payload, conf):
+    def fake_post(url, payload, conf, **_kw):
         return 200, _envelope({"text": "ほら、こんなに…するの", "note": "空耳还原"})
 
-    monkeypatch.setattr(ai_client, "_post", fake_post)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_post)
     cfg = ai_client.AiConfig(
         base_url="http://127.0.0.1:1234/v1", model="qwen3-local", allow_no_key=True
     )

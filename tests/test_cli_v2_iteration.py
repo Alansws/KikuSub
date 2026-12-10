@@ -91,14 +91,14 @@ def test_sparse_polish_and_compact_translate_parsers(monkeypatch):
 
     seen_prefills: list[str] = []
 
-    def fake_polish_post(_url, payload, _cfg):
+    def fake_polish_post(_url, payload, _cfg, **_kw):
         msgs = payload["messages"]
         if len(msgs) >= 3 and msgs[-1]["role"] == "assistant":
             seen_prefills.append(msgs[-1]["content"])
         # 模型使用稀疏 diff 格式，仅返回第 2 条改动（由于有 prefill '{"edits":[', 返回剩余部分）
         return 200, _envelope('{"i":2,"t":"四階へようこそ","n":"同音"}]}')
 
-    monkeypatch.setattr(ai_client, "_post", fake_polish_post)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_polish_post)
     prop, warnings, stats = ai_local_batch.run_local_polish(
         ["よく来たわね", "四回 ようこそ", "ありがとう"],
         cfg,
@@ -111,10 +111,10 @@ def test_sparse_polish_and_compact_translate_parsers(monkeypatch):
     assert [it["after"] for it in prop["items"]] == ["よく来たわね", "四階へようこそ", "ありがとう"]
 
     # 紧凑数组翻译格式 [[1, "..."], [2, "..."]]
-    def fake_trans_post(_url, payload, _cfg):
+    def fake_trans_post(_url, payload, _cfg, **_kw):
         return 200, _envelope('[1,"欢迎来到这里"],[2,"欢迎来到四楼"],[3,"谢谢"]]}')
 
-    monkeypatch.setattr(ai_client, "_post", fake_trans_post)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_trans_post)
     t_prop, _, t_stats = ai_local_batch.run_local_translate(
         ["よく来たわね", "四階へようこそ", "ありがとう"],
         cfg,
@@ -217,14 +217,14 @@ def test_incremental_translate_only_missing_and_status_coverage(v2_client, monke
 
     requested_ids: list[int] = []
 
-    def fake_post(_url, payload, _cfg):
+    def fake_post(_url, payload, _cfg, **_kw):
         req = json.loads(payload["messages"][1]["content"].split("\n\n")[0])
         ids = [r["i"] for r in req["items"]]
         requested_ids.extend(ids)
         arr = ",".join(f'[{i},"新译{i}"]' for i in ids)
         return 200, _envelope(arr + "]}")
 
-    monkeypatch.setattr(ai_client, "_post", fake_post)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_post)
 
     res = client.post(
         "/api/ai/local-batch",
@@ -276,7 +276,7 @@ def test_local_batch_cancel_saves_completed_batches(v2_client, monkeypatch):
     first_done = threading.Event()
     allow_finish_first = threading.Event()
 
-    def fake_post(_url, payload, _cfg):
+    def fake_post(_url, payload, _cfg, **_kw):
         calls["n"] += 1
         req = json.loads(payload["messages"][1]["content"].split("\n\n")[0])
         ids = [r["i"] for r in req["items"]]
@@ -286,7 +286,7 @@ def test_local_batch_cancel_saves_completed_batches(v2_client, monkeypatch):
         arr = ",".join(f'[{i},"批译{i}"]' for i in ids)
         return 200, _envelope(arr + "]}")
 
-    monkeypatch.setattr(ai_client, "_post", fake_post)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_post)
 
     result_box: dict = {}
 
@@ -331,10 +331,10 @@ def test_agent_diag_records_events_detects_antipatterns_and_zero_plaintext(v2_cl
     client, _app, tmp_path = v2_client
 
     # 连跑 2 次同一 revision 上的 anomaly-scan，触发 DUPLICATE_HEAVY_CALL 告警
-    def fake_anom_post(_url, _payload, _cfg):
+    def fake_anom_post(_url, _payload, _cfg, **_kw):
         return 200, _envelope('{"i":2,"kind":"garbled","severity":"high"}]}', in_tok=300, out_tok=25)
 
-    monkeypatch.setattr(ai_client, "_post", fake_anom_post)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_anom_post)
 
     r1 = client.post(
         "/api/ai/local-batch",
@@ -352,12 +352,12 @@ def test_agent_diag_records_events_detects_antipatterns_and_zero_plaintext(v2_cl
     # polish --from-anomalies 复用缓存条号，仅送第 2 条
     seen_polish_ids: list[int] = []
 
-    def fake_pol_post(_url, payload, _cfg):
+    def fake_pol_post(_url, payload, _cfg, **_kw):
         req = json.loads(payload["messages"][1]["content"].split("\n\n")[0])
         seen_polish_ids.extend(r["i"] for r in req["items"])
         return 200, _envelope('{"i":2,"t":"FIXED_2","n":"修"}]}')
 
-    monkeypatch.setattr(ai_client, "_post", fake_pol_post)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_pol_post)
     rp = client.post(
         "/api/ai/local-batch",
         headers={**AUTH, "X-Kikusub-Command": "local-llm.polish"},
@@ -423,7 +423,7 @@ def test_local_translate_auto_splits_failing_batch(monkeypatch):
     )
     batch_sizes_seen: list[int] = []
 
-    def fake_post(_url, payload, _cfg):
+    def fake_post(_url, payload, _cfg, **_kw):
         req = json.loads(payload["messages"][1]["content"].split("\n\n")[0])
         ids = [r["i"] for r in req["items"]]
         batch_sizes_seen.append(len(ids))
@@ -434,7 +434,7 @@ def test_local_translate_auto_splits_failing_batch(monkeypatch):
         arr = ",".join(f'[{i},"译{i}"]' for i in ids)
         return 200, _envelope(arr + "]}")
 
-    monkeypatch.setattr(ai_client, "_post", fake_post)
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_post)
     prop, warnings, stats = ai_local_batch.run_local_translate(
         ["一", "二", "三", "四"],
         cfg,
