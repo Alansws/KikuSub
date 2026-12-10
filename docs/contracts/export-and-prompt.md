@@ -122,21 +122,53 @@
   - **禁止**混用 `taskpolicy -b` 锁 E 核（实测 `zscale` 掉速 10 倍）。
   - 基准与取舍数字见 `docs/export-benchmark-2026-12.md`；改编码参数必须重跑
     `tools/eval/bench_export.py` 并同步 `_baseline_speed_x()` 的实测表。
-- **进度卡与完成卡（2026-12 新增，清单 §4.5）**：
-  - 进度卡：主行 `正在编码… · 52%`，底栏 `已处理 50:00 / 95:27 · 14.5× · 预计还剩 3 分 08 秒`；
-    拆章时再加一段 `第 2 / 3 章 · 章节三`。字段来自进度事件的 `eta_s` / `batch_index` /
-    `batch_total` / `current_label`，映射在 `lib/exportProgress.ts`（纯函数）里做，
-    store 只负责一次赋值——**禁止**把文案拼装散回组件。
-  - 完成卡：单文件显示文件名 + 在访达中显示；按章拆分时**逐行列出每个产物**
-    （文件名 + 体积 + 单独定位），不是只给第一个文件。
+- **进度与完成态：固定 64px 任务条 + 清单弹层（2026-12-10 重做）**：
+  舞台底部不再是「规格卡 / 进度卡 / 完成卡」三张可增可减的卡，而是**一条永远
+  存在、永远 64px 的任务条**（`components/export/ExportStageStatus.svelte`）。
+  理由见 §3.8.2.3：底部内容一变高，上面的视频区就被挤压一次，切模式时黑框上下横跳。
+  - 四态同高：**空闲**（`输出规格 … / 预计 …` + `⚠ N 条提示`）、**进行中**
+    （`⟳ 正在导出… 42% · 剩约 8 分 · 第 2/3 章` + 进度条 + 取消）、**完成**
+    （`✓ 导出完成 2 个文件 · 共 2.9 GB · 805.8s` + 一个定位按钮 + 文件清单）、
+    **失败**（`⚠ 导出失败：…` + 输出目录）。
+  - 每行 `white-space: nowrap`；可变部分（文件名、错误、路径）`text-overflow: ellipsis`
+    并给 `title` 全文。**禁止**任何一行折成两行。
+  - 警告不再占一行：`plan.warnings` + MKV 容器提示 + 分章降级提示合并成一颗
+    `⚠ N 条提示` 按钮，点开是 `PopoverControl` 浮层（portal，祖先 `overflow:hidden`
+    裁不到）。**警告条数变化不得改变舞台高度**。
+  - 完成态的文件清单走 `ModalSheet`（`title="本次导出产物"`）：每行 = 类型徽标
+    （MP4 / MKV / SRT）+ 文件名（单行省略）+ 体积·时长 + 定位按钮；副标题
+    `N 个成片 · M 个文件`（**只数成片**，字幕单独计）。
+  - **只留一个定位入口**：单文件 =「在访达中显示」（`open -R` 选中文件）；
+    多文件 =「打开输出文件夹」（`open` 目录）。文案与行为一起变，屏幕上永远只有一个。
+  - 三条读数唯一实现在 `desktop/renderer/src/lib/exportDone.ts`
+    （`doneRows` / `doneHeadline` / `donePrimaryLabel` / `doneSheetSubtitle`），
+    组件只渲染，**禁止**在模板里拼「几个文件 / 多大 / 多久」。
+    `doneHeadline` 读 `result.outputs` 逐项求和，不是读 `result.size`（批量结果里
+    `result` 本身是首段的副本）。`result.outputs` 为空时退回 result 本身（旧内核）。
+  - Dock 主按钮在 `result` 存在时文案是 **`重新导出`**（不是「再导一份」），
+    `title` 写明「会再生成一份带 (2) 的新文件，不覆盖上一份」。
+  - 进度字段仍来自 `lib/exportProgress.ts`（纯函数）：`eta_s` / `batch_index` /
+    `batch_total` / `current_label`，store 只做一次赋值——**禁止**把文案拼装散回组件。
+  - 回归：`tools/shots/verify_export_stage_height.mjs`（切模式 9 次、告警 0/1/3 条、
+    真跑一次导出进完成态、最小窗视口内，视频区高度 max−min ≤ 1px）、
+    `desktop/test/exportDone.test.mjs`（单文件 / 多文件 / 带字幕 / 0 输出兜底）。
 - **进度回报带实时 ETA（2026-12 新增）**：`_progress_reader` 用指数滑动平均倍速算
   `eta_s`（0.7 旧 + 0.3 新，避免剩余时间乱跳）与 `avg_speed`，随 `on_progress` 的
   `extras` 透传；`plan_export()` 的估算改为 `estimate_speed_x()` 按模式/编码/分辨率/HDR
   逐层打折的实测基准表，不再写死 `{quiet:2.0, balanced:2.9, max:3.8}`。
 - **多章节范围（2026-12 新增，D1）**：`ExportOptions.segments`（`core.clip_range.ClipSegment`）
   + `split_by_chapter`；`clip_start/clip_end` 100% 向后兼容。
-  - **相邻归并**：`plans_segments()` 先把重叠段合并、再把间隔 ≤ 0.5s 的相邻章节合并成
-    单段直切（零拼接开销），此时 `plan.segments == []`。
+  - **相邻归并只服务「合并导出」**：`plans_segments()` 先把重叠段合并，**仅当
+    `split_by_chapter=False`** 时再把间隔 ≤ 0.5s 的相邻章节合并成单段直切（零拼接开销），
+    此时 `plan.segments == []`。`split_by_chapter=True` 时**禁止归并**——首尾相接的
+    两章也必须各出一个文件（2026-12-10 修的 P0：旧实现先归并再判断分章，两章并成一段
+    后 `<2` 返回 `[]`，于是「说 2 个给 1 个」）。`window()` 用同一口径，否则分章时会
+    返回一个「合并窗口」的假象。
+  - **产物数一律以 `plan.output_count` 为准**：前端不得用 `clip.segments.length` 推算
+    （`ExportView.svelte` 的 `plannedOutputs` 读 `plan.output_count`，未回来时才按段数
+    乐观显示）。分章被后端降级成单段时给一条「所选章节首尾相接…将合并为 1 个成片」。
+  - **完成态的 `N 个文件` 读 `result.outputs.length`**（只数成片，字幕单独计），
+    见上文任务条口径与 `lib/exportDone.ts`。
   - **不相邻多章合并**：逐段按同一编码参数切编到 `seg_NN.mp4`（段内不嵌字幕）→
     `-f concat -safe 0 -i list.txt -c copy` 无损拼接 → 一次 remux 注入重排后的字幕与
     `ffmetadata` 章节（字幕按各段累计时长 `acc_offset` 顺延）。
@@ -146,8 +178,8 @@
     结果在拆章时带 `outputs: [{path,name,size,duration,label,srt_path,batch_index}]`。
   - 字幕侧 `POST /api/cues/export` 同样接受 `segments`，多段时按拼接后的时间轴重排
     （`keep_absolute_timeline` 仍保留原片绝对时间）。
-  - 回归：`tests/test_export_segments.py`（相邻归并、跨章拼接重排、copy 拼接、按章拆分、
-    重名不覆盖、字幕多段导出）。
+  - 回归：`tests/test_export_segments.py`（相邻归并仅合并态、首尾相接按章仍出 N 个、
+    跨章拼接重排、copy 拼接、按章拆分、重名不覆盖、字幕多段导出）。
 - **右侧检查器 2 页签与底部 Dock（2026-12 重做，D2）**：右栏只有「导出成片 | 导出字幕」，
   **不再有「字幕样式」平级页签**——字幕样式是 burn / ASS 的子配置，由
   `components/export/ExportStyleInline.svelte` 内联展开（6 预设网格 + 字号/边距 + 详情折叠，
@@ -261,8 +293,9 @@
 - **成片预览按监看器做（2026-11-25）**：`.preview-frame` 10px 视窗圆角、近黑底、
   `inset 0 0 0 1px rgba(255,255,255,.08)` 内描边 + `--shadow-video`，与核对台画面
   同一套处理——用户在这里看到的亮度关系要和成片一致，不是「一张图」。
-- **导出完成闭环**：`.done-card` 给「在访达中显示 / 打开所在文件夹 / 回到核对台 /
-  再导一份」，交付完不用再回侧栏找路。
+- **导出完成闭环（2026-12-10 改口径）**：完成态不再是一张「整卡铺绿、两个定位按钮、
+  多文件只显示第一个」的卡，而是固定 64px 任务条上的两行读数 + 一个定位入口 +
+  「文件清单」弹层。详见上文「固定 64px 任务条 + 清单弹层」与 §3.8.2.3。
 - 依赖：`Pillow>=10` 必须进 `requirements.txt`；`plan_export` 在缺 Pillow 时
   直接给「改用软字幕」的可读错误。`tests/test_export.py` 覆盖 burn/soft/copy，
   `tests/test_export_pro.py` 覆盖旋转竖屏、9:16 模糊背景、HDR→Rec.709、HEVC、现代码率与三档 CPU 策略。
@@ -280,7 +313,16 @@
     （时刻点要能被播放器跳转就得占一段 t→下一条标记起点），时间轴上它只是「一个点」。
 - 绘制顺序：**先画全部区间，再画全部时刻点**；时刻点热区固定 14px（`POINT_HIT_W`），
   单击跳转而不是切换选中。全片导出时所有章节都算「在范围内」，色条整条是强调色。
-- 回归：`desktop/test/chapterStrip.test.mjs`（真实 3 章 + 3 点数据、乱序、重叠、零片长）。
+- **核对台 `ChapterTrack` 与导出页共用 `chapterStripItems`，禁止各算一套**
+  （2026-12-10）：导出页上午改完、核对台仍是 2026-11 的 `mark.end ?? next.start`，
+  同一个 bug 只死了一半。现在两处都调 `lib/chapterStrip.ts`。
+- **拖拽上限也必须跳过时刻点**：右端抓手的上限是「下一个**区间章节**的起点」
+  （`lib/chapterStrip.ts::nextRangeStart`），不是「下一条标记」。只改显示不改拖拽，
+  一抓章节右端就会被肚子里的时刻点夹回去（`edgeBounds()` 的 `hi` 小于当前 `end`，
+  `applyTime()` 立刻把 `end` 缩回），表现为「一抓就缩」。
+- 回归：`desktop/test/chapterStrip.test.mjs`（真实 3 章 + 3 点数据、乱序、重叠、零片长、
+  `nextRangeStart` 跳过时刻点）、`tools/shots/verify_review_chapter_strip.mjs`
+  （核对台真几何：色条宽度/右端 x/时刻点宽 6px/单击跳转/按下不缩/左右拖的夹取）。
 
 ##### 3.8.2.2 右栏排版规范（2026-12-10）
 
@@ -301,6 +343,71 @@
   需要浅色皮肤的分段控件传 `SegmentedControl tone="hud"`。
 - **开关必须有可见的开/关状态**：只写 `aria-pressed` 不写 `class:on` 等于没有反馈
   （「字幕」显隐按钮踩过）；图标名必须在 `Icon.svelte` 里真实存在，否则渲染成空白。
+
+**四条硬规则（2026-12-10，R1–R4，改右栏必守）**
+
+| 规则 | 具体 | 为什么 |
+| --- | --- | --- |
+| **R1 一切内容离卡片边缘 ≥16px** | 网格、色块、折叠条一律 `padding-left/right: var(--sp-4)`；卡片外的独立按钮（`.advanced-head`）同样 16px | `.preset-grid` 原来只有 `padding: var(--sp-1) 0`，六个预设按钮直接压在卡片圆角上，最右一列被裁掉 |
+| **R2 按钮文字必须显式居中** | `.chip` / `.style-preset` / `.mini` / `.tr-btn` 加 `display:inline-flex; align-items:center; justify-content:center; text-align:center; line-height:1` | 不依赖 UA 默认 `text-align`；换字体/换主题也不会偏 |
+| **R3 不存在「裸文本」** | 每个文本都有角色：`label`（`--ink`）/ `value`（`--ink-2` + 等宽数字）/ `annotation`（**必须有容器**：`--well` 底 + 4px 圆角 + 6px 内边距）/ `action`（按钮） | `≈ RF 21.6`、`#FFFFFF`、`随画面浮动` 原来都是裸文本；技术读数进 `.meta-pill`，hex 进 `.color-hex`，体积未知时说「未试算」并把解释放 `title` |
+| **R4 一行只回答一件事** | `颜色` 拆成「主行 / 描边」两行；`体积` 行只放「值 + 一个按钮」；技术读数进 pill 或 `ⓘ` | 348px 里塞 6 个元素必然挤 |
+
+- 折叠头（`.advanced-head` / `.detail-toggle`）用 `<Icon name="chevron-right">` + `transform: rotate(90deg)`，
+  **不用 `▸` 文本字符**：字形基线随字体变，几何中心不稳定。
+- 回归：`tools/shots/verify_export_panel_typography.mjs`（R1 网格与标题同基线、
+  R2 全部按钮不裁切且文字包围盒居中 `|dx|≤1 / |dy|≤2`、R3 读数在 `.meta-pill` 内且 hex 有底色、
+  348px 内无横向溢出元素）。
+
+##### 3.8.2.3 舞台定高（2026-12-10）
+
+病根：**视频区的高度 = 容器剩余高度**，而它下面的每一块（规格卡、警告行、进度卡、
+完成卡）高度都会变。只要底部还会「有时有、有时没有」，视频区就一定会跳——用户切
+「硬字幕 / 仅封装」时看到黑框上下横跳，就是这个。
+
+目标态把舞台拆成**四条固定带 + 一条弹性带**：
+
+```
+左舞台（flex column, overflow:hidden）
+  ① 舞台头      28px   [范围胶囊]                [字幕显隐] [回到核对台]
+  ② 视频区      flex   ┌────────────────────────┐   ← 唯一弹性
+                       │      黑框 / 画面        │
+                       └────────────────────────┘
+  ③ 走带条      26px   [▶][‹][›] 00:12 / 2:12:45   [I][O][↤][↦][⟳]
+  ④ 任务条      64px   四态同高，永远在（§3.8.2）
+  ⑤ 波形裁切台  固定   ~158px，不缩
+```
+
+硬约束（**后续不许破**）：
+
+1. **② 的兄弟节点一律 `flex: 0 0 <固定值>`**：`.monitor-top` 28 / `.transport-bar` 26 /
+   `.stage-status` 64（组件自带）。弹性只留给 ②，所以 ② 的高度只由窗口高度决定，
+   **与导出模式、进度、完成状态、警告条数无关**。
+2. `.stage-scroll` 是 `overflow: hidden`（原来是 `overflow-y: auto`）：舞台不再整段滚，
+   右栏才是滚动区。最小窗 1080×680 实算仍有 ~294px 视频区，够用。
+3. **任务条永远存在、永远 64px**：空闲时它显示「输出规格 + 预计体积/耗时」，不是空白。
+   这样「没有信息时那块就空开」的问题从结构上消失。
+4. `.transport-bar` 是 `flex-wrap: nowrap` + `overflow: hidden`：出现入/出点按钮后
+   窄窗会折成两行，那一折就把视频区压矮 26px。低频动作（跳入点 / 跳出点 / 仅播选区）
+   一律 22px 图标按钮；「全片」按钮删掉（裁切台头部已有「重置全片」，快捷键 X 仍在）。
+5. 窄窗堆叠（`<960px`）时舞台不再定高，必须还原滚动，否则视频会被压成 0。
+   最小窗 1080 不触发这个断点，但**别把它删掉**。
+
+验收：切 `burn → soft → copy` 各 3 次、`plan.warnings` 0/1/3 条、完成态，记录
+`.viewport-stage` 的 `getBoundingClientRect().height`，**max − min ≤ 1px**；
+1080×680 下 `.trim-panel` 与 `.stage-status` 都必须完整在视口内。
+脚本：`tools/shots/verify_export_stage_height.mjs`。
+
+##### 3.8.2.4 入 / 出点把手与安全区（2026-12-10）
+
+- **全片态不渲染入/出点把手**：`isFullClip(clip)` 且无 segments 时没有范围可调，
+  把手画在 0 与片尾只会被读成「给波形镶了两条边」。已限定范围时保留，视觉减重为
+  `2px` 细线 + 顶部 `5px` 圆点（in = `--accent`，out = `--warn`），hover 3px；
+  **拖拽热区仍 16px**（手感不变）。多段选区本来就不渲染，保持。
+- **「竖屏安全区」参考线不在 1.0 范围**（2026-12-10 删除）：按钮、参考线、props、
+  样式全部移除。它是为 9:16 社媒导出准备的常驻入口，只有竖屏有意义，实际 95% 的
+  时间是灰的，还占着舞台头的位置。若将来做社媒导出预设，作为**该预设的附属预览项**
+  带回来，**不要**恢复成舞台头的常驻按钮。
 
 #### 3.8.3 手动代理
 
