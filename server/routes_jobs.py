@@ -22,7 +22,9 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, field_validator
 
-from .deps import get_session, request_actor
+from core.dual_scope import format_clock
+
+from .deps import get_session, note_actor_activity, request_actor
 from .jobs import TERMINAL_EVENTS, JobConflict, JobManager, JobNotFound
 from .security import require_token, token_ok
 from .sessions import Session
@@ -366,6 +368,23 @@ def _build_request(
     )
 
 
+def _job_activity_label(payload: TranscribeJobRequest) -> str:
+    """提交任务时写进 Agent 时间线的一句话（零台词正文）。"""
+    if str(payload.checkpoint_label or "").strip():
+        return str(payload.checkpoint_label).strip()[:120]
+    span = ""
+    if payload.start is not None or payload.end is not None:
+        start_tc = format_clock(payload.start or 0.0)
+        end_tc = format_clock(payload.end) if payload.end is not None else "片尾"
+        span = f" {start_tc}–{end_tc}"
+    kind_label = {"dual": "双引擎转写", "proxy": "代理转写"}.get(payload.kind, "转写")
+    if payload.apply == "replace_range":
+        return f"区间重识{span}"
+    if payload.apply == "append":
+        return f"{kind_label}追加{span}"
+    return f"{kind_label}覆盖{span}"
+
+
 @router.post("/api/jobs", dependencies=[Depends(require_token)], status_code=201)
 async def create_job(
     payload: TranscribeJobRequest,
@@ -522,6 +541,12 @@ async def create_job(
             )
     except JobConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    # 会写工作区的任务在这里显式记一条：中间件兜底只看得到「POST /api/jobs」，
+    # 而用户想看的是「区间重识 4.8–6.4s」。dry_run / compare 不改字幕，
+    # 交给中间件的工作区版本判断跳过，绝不进时间线。
+    if payload.kind != "compare" and payload.apply != "dry_run":
+        note_actor_activity(request, session, _job_activity_label(payload))
 
     if actor == "cli":
         active_scope = session.get_active_scope() or {}

@@ -110,7 +110,7 @@ class FakeClient:
             }
         raise AssertionError(f"unexpected GET {path}")
 
-    def post(self, path: str, body: dict, *, timeout: float = 60.0):
+    def post(self, path: str, body: dict, *, timeout: float = 60.0, actor_label: str = ""):
         self.posts.append((path, body))
         if path == "/api/jobs":
             return {"id": "job-abc", "status": "queued", "kind": body.get("kind", "transcribe")}
