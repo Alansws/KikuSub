@@ -19,8 +19,7 @@
   import TtsControls from './TtsControls.svelte';
   import TrackBar from './TrackBar.svelte';
   import {
-    acceptCueTranslation,
-    clearCueTranslate,
+    commitCueTranslation,
     cueTranslate,
     requestCueTranslation,
   } from '../../lib/cueTranslate.svelte';
@@ -96,8 +95,6 @@
   let draft = $state('');
   let draftTr = $state('');
   let editingIndex = $state(-1);
-  let aiDraft = $state('');
-  let aiModel = $state('');
   let syncKey = $state('');
   let sourceEl = $state<HTMLTextAreaElement | null>(null);
   let targetEl = $state<HTMLTextAreaElement | null>(null);
@@ -135,8 +132,6 @@
     editingIndex = idx;
     draft = c.text;
     draftTr = translationAt(idx);
-    aiDraft = '';
-    aiModel = '';
   });
 
   async function commit() {
@@ -156,11 +151,7 @@
       return;
     }
     if (sourceChanged) await commitSource(index, nextSource);
-    if (targetChanged) {
-      await updateTranslation(index, nextTarget);
-      aiDraft = '';
-      aiModel = '';
-    }
+    if (targetChanged) await updateTranslation(index, nextTarget);
   }
 
   /**
@@ -193,8 +184,6 @@
     if (!cue) return;
     draft = cue.text;
     draftTr = translationAt(play.selected);
-    aiDraft = '';
-    aiModel = '';
   }
 
   onMount(() => registerCueDraftCommit(commit));
@@ -223,28 +212,23 @@
     toast('译文已合为单行（⌘Z 可撤回）');
   }
 
+  /**
+   * AI 补译 / 重译：**结果直接落轨**（2026-12-11 用户要求「不要出现『未保存，采纳』
+   * 的提示，直接落框……效果不好我直接撤销」）。
+   *
+   * 两处顺序是真的重要：
+   * - **原文框有未保存改动时先提交原文再请求**：AI 的依据是原文，不落等于在翻旧句；
+   * - 拿到结果后仍要复核 `play.selected`：请求期间用户点了别的句子，结果就作废
+   *   （与「换片 / 改句」同一条既有口径），不能把 A 句的译文写进 B 句。
+   */
   async function aiTranslate() {
     const index = play.selected;
+    if (!cue) return;
+    if (sourceDirty) await commitSource(index, draft);
     const text = await requestCueTranslation(index, app.trackLang);
     if (!text || play.selected !== index) return;
     draftTr = text;
-    aiDraft = text;
-    aiModel = cueTranslate.model;
-  }
-
-  async function acceptAiDraft() {
-    const index = play.selected;
-    if (!aiDraft || !draftTr.trim()) return;
-    if (await acceptCueTranslation(index, draftTr)) {
-      aiDraft = '';
-      aiModel = '';
-    }
-  }
-
-  function dismissAiDraft() {
-    aiDraft = '';
-    aiModel = '';
-    clearCueTranslate();
+    await commitCueTranslation(index, text);
   }
 </script>
 
@@ -322,7 +306,7 @@
         class="ai-btn"
         onclick={aiTranslate}
         disabled={cueTranslate.busy}
-        title="用本地单句模型翻这一条：只填草稿，点「采纳」才保存（可 ⌘Z 撤回）"
+        title="用本地单句模型翻这一条并直接写入译文轨（⌘Z 可撤销）"
       >
         {#if cueTranslate.busy && cueTranslate.index === play.selected}
           正在译…
@@ -339,22 +323,6 @@
 {#snippet translateFooter()}
   {#if cueTranslate.error && cueTranslate.index === play.selected}
     <div class="edit-hint">{cueTranslate.error}</div>
-  {:else if aiDraft}
-    <div class="ai-draft">
-      <span class="ai-tag">AI 草稿 · 未保存{aiModel ? ` · ${aiModel}` : ''}</span>
-      <MacButton
-        variant="ghost"
-        size="sm"
-        class="ai-link"
-        onclick={acceptAiDraft}
-        disabled={cueTranslate.busy}
-      >
-        采纳
-      </MacButton>
-      <MacButton variant="ghost" size="sm" class="ai-link muted" onclick={dismissAiDraft}>
-        收起
-      </MacButton>
-    </div>
   {:else if isTranslationStale(play.selected)}
     <div class="edit-hint">这一条的原文改过了，译文可能需要同步</div>
   {:else if !translationAt(play.selected)}
@@ -472,7 +440,7 @@
       {@render translateFooter()}
     {/if}
 
-    {#if isDirty && !aiDraft}
+    {#if isDirty}
       <div class="dirty-bar" role="status">
         <span class="dirty-note">未保存</span>
         <div class="dirty-acts">
@@ -777,30 +745,6 @@
     height: 20px;
     padding: 0 5px;
     font-size: 11px;
-  }
-  .ai-draft {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    margin-top: 6px;
-    font-size: 12px;
-    line-height: 16px;
-  }
-  .ai-tag {
-    color: var(--accent-text);
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .cue-card :global(.ai-link) {
-    color: var(--accent-text);
-    height: 20px;
-    padding: 0 var(--sp-1);
-    font-size: 12px;
-  }
-  .cue-card :global(.ai-link.muted) {
-    color: var(--ink-3);
   }
 
   /* 仅 dirty 时浮现的保存 / 还原条 */

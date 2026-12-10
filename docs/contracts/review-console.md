@@ -1274,15 +1274,25 @@
   守卫：`tools/shots/verify_bilingual_insert_and_adopt.mjs`（区间外每条译文逐字比对 +
   ⌘Z 一步退回）。
 - **单句补译**：检查器译文标签行的「AI 补译 / 重译」→ `POST /api/ai/translate-cue`，
-  用**单句判定模型**（本机 LM Studio）只翻这一条，材料是前后各 4 条原文 + 邻居已有译文；
-  不写轨、不进历史。结果直接填进译文输入框并标「AI 草稿 · 未保存」，「采纳」=
-  `updateTranslation()`（一步历史，⌘Z 可退）。请求期间换片 / 改句就丢弃结果。
+  用**单句判定模型**（本机 LM Studio）只翻这一条，材料是前后各 4 条原文 + 邻居已有译文。
+  **结果直接落轨**（2026-12-11 用户要求「不要出现『未保存，采纳』的提示，直接落框……
+  效果不好我直接撤销就好了」）：`requestCueTranslation()` 只请求，
+  `commitCueTranslation()` 一步走 `updateTranslation()` —— 服务端一步历史、`⌘Z` 可退
+  （原来是「待译」的，退回后仍是待译）；不再有「AI 草稿 · 未保存 / 采纳 / 收起」那一行，
+  草稿态期间还会把「未保存」条压掉的连带问题一起消失。toast 写明「已补译这一句
+  （⌘Z 可撤销）」；失败仍只写 `.edit-hint` 里的原因，不动译文轨。
+  - 点之前**原文框有未保存改动 → 先提交原文再请求**：AI 的依据是原文，不落等于翻旧句。
+  - 目标框有未保存输入时**直接覆盖**（与「重译」语义一致；⌘Z 退回上一版已保存译文）。
+  - 拿到结果后仍复核 `play.selected`：请求期间换片 / 改句就丢弃结果，不落轨也不提示。
+  - `cueTranslate.text` / `.model` 保留作返回值与诊断，UI 不再渲染草稿条。
   接口契约在 `ai-proposal.md` §3.7.2。
 - **回归**：`tools/shots/verify_bilingual_insert_and_adopt.mjs`（27 条真界面断言：
   「双语」偏写入档、右键添加空字幕不改模式、焦点落在原文框、采纳后段控与偏好不变、
   区间外四条译文逐字不变、⌘Z 一步退回 7 条）、`tools/shots/verify_translation_flow.mjs`
-  （24 条真界面断言：两种计数、待译行、标点不过期、真改字过期、补译草稿进输入框、
-  采纳后落轨、请求材料含邻居译文；假模型跑在独立进程里，不需要 LM Studio）、
+  （27 条真界面断言：两种计数、待译行、标点不过期、真改字过期、补译**直接落框并落轨**、
+  无 `.ai-draft`、toast 写明「已补译」、`⌘Z` 一步回到「待译」、请求材料含邻居译文；
+  假模型跑在独立进程里，不需要 LM Studio；2026-12-11 同步修好两处过时选择器——
+  整轨读数早搬进 `TrackBar` 的「⋯」标题、提交按钮早在 `.dirty-bar .commit`）、
   `desktop/test/translation-status.test.mjs`、
   `desktop/test/translation-base.test.mjs`、`tests/test_i18n.py`、
   `tests/test_server_translations.py`、`tests/test_server_jobs_range.py`、
