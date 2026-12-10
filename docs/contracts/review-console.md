@@ -236,6 +236,22 @@
   - 菜单项右侧如实写出落点（「按选区铺 N 秒」/「在光标处居中插入空字幕」），
     别让用户猜条是从哪来的。插入后 `play.editNonce` 让右侧检查器文本框拿到焦点，
     `label` 分别是 `按选区添加字幕 mm:ss.mmm` / `在 mm:ss.mmm 添加空字幕`（一步 ⌘Z）。
+  - **插入不得改显示模式（2026-12-11 用户报障）**：旧实现在 `insertCueAt()` 里无条件
+    `setTrackMode('source')`，于是双语模式下加一条空字幕就被踢回原文——而且
+    `setTrackMode()` 会同时写 `localStorage['kikusub.track']` 与该片的
+    `mediaTrackPrefs`，**这部片从此都以原文打开**。现在只在「只显示译文」时才切
+    （有译文轨 → 双语，没有 → 原文），其余模式原地不动：双语下 `app.track === 'both'`，
+    `editNonce` 本来就落在原文框，不需要为了焦点去改模式。
+    守卫：`tools/shots/verify_bilingual_insert_and_adopt.mjs`（右键添加后段控与偏好都
+    不变）。
+  - **空占位条不会被区间写回删掉（2026-12-11 顺查）**：`merge_replace_range()` 收尾
+    用的排序去重函数默认过滤空文本（模型侧的空结果不是字幕），于是用户插入的空条会
+    随**任何一次**区间写回静默消失——急救采纳、转写选区、追加转写都走这条。现在
+    旧表这一侧开 `keep_empty=True` 保留占位条，新句这一侧的空文本仍然丢弃；占位条
+    若落在被替换的区间**内**，仍随区间一起换掉（「这段重来」本来就该覆盖它）。
+    守卫：`tests/test_server_jobs_range.py`（区间外保留 / 区间内替换 / 新句空文本仍丢 /
+    会话级写回含译文轨不错位 4 条）+ 回归脚本
+    `tools/shots/verify_bilingual_insert_and_adopt.mjs`（空条一路活到采纳之后）。
   - **右键菜单与新建音色浮层必须用 `portal` 挂到 `body`**：`.view-enter.animated` 的
     切页动画 `fill-mode: both` 会让计算后的 transform 变成 identity matrix，从而成为
     `position: fixed` 的包含块；留在里面会把菜单整体推偏「侧栏 + 工具栏」的距离
@@ -363,7 +379,8 @@
   Space 播放 / 暂停、↑↓ 上下句、⌘F 查找、⌘↩ 添加空字幕、**⌘G / ⇧⌘G 查找下一处 / 上一处**
   （`scope: 'find'`，只在查找栏打开时生效，见 §3.4.2）；专业剪辑键（2026-11-17）：
   **← / → 逐帧、⌘← / ⌘→ 逐秒、Q / E 入点 / 出点、W 切割、⇧Space 试听、N 磁吸、
-  ⇧Z 全片 / 还原、1 / 2 / 3 倍速（⇧2 归 1×）**，详见 §3.4.6；视图键按工作流固定为
+  ⇧Z 全片 / 还原、1 / 3 连续调倍速（±0.1，⇧ 为 ±0.5；`⇧2` 归 1×，区间 0.25×–4×）**，
+  详见 §3.4.6；视图键按工作流固定为
   **⌘1 导入 / ⌘2 转写 / ⌘3 核对台 / ⌘4 双引擎复核 / ⌘5 润色 / ⌘6 断句重排 / ⌘7 翻译 / ⌘8 导出**。
   润色与翻译是独立页面，不再共用页签；提示词库与任务详报不占键；设置页走系统惯例 ⌘,
   （侧栏「设置」右侧显示提示），它和 ⌘Z/⇧⌘Z、⌘O、⌘E、⌘Q 等一起列在面板「固定快捷键」组，
@@ -633,10 +650,32 @@
   - 偏好存 `localStorage['kikusub.snap']`；开关不进历史。
 - **全片适应（`⇧Z`）**：`lib/timelineView.ts` 的 `toggleFitView()` 记住当前视窗切到全片，
   再按恢复；不改跟随，不改 `FOCUS_ZOOM=69` 的聚焦公式。
-- **倍速（`1` / `2` / `3`，`⇧2` 归 1×）**：固定档位 `0.5× / 1× / 1.5× / 2×`。
-  - `1` 降一档并播放，`3` 升一档并播放，`2` 暂停并保留倍速；`⇧2` 归 1×。
+- **倍速（`1` / `3` 连续调，`⇧1` / `⇧3` 粗调，`2` / `⇧2`）**：区间 `0.25×–4×`，**无极**。
+  - `1` / `3` 各 `−0.1` / `+0.1` 并播放（到 0.25 / 4 停住，不循环）；`⇧1` / `⇧3`
+    各 `−0.5` / `+0.5`；`2` 暂停并保留倍速，`⇧2` 归 1×。
+  - 纯逻辑在 `lib/playbackRate.ts`：`MIN_RATE` / `MAX_RATE` / `KEY_STEP` / `COARSE_STEP` /
+    `PRESETS` + `clampRate` / `stepRate` / `speedLabel` / `rateToSlider` / `sliderToRate`。
+    **两位小数归整**：`stepRate(1.1, -0.1)` 正好是 1，浮点尾巴不会写进 `playbackRate`。
+  - 走带条时间码右侧**常驻**一枚倍速胶囊（`components/review/ReviewRateControl.svelte`，
+    类名 `.tp-rate` 保留给回归脚本）。**1× 时也在**——2026-12-11 之前只在非 1× 时渲染，
+    1× 时界面上没有任何倍速入口，这是用户「不知道能调」的直接原因。
+  - 点胶囊开浮层（`PopoverControl`，216px；守卫 `popover-portal-guard`）：读数 +
+    **对数刻度**滑杆 + 九档预设（`0.5 / 0.75 / 1 / 1.25 / 1.5 / 2 / 2.5 / 3 / 4`）+
+    键位提示。对数映射下 `1×` 恰在正中（50%）、`2×` 在 75%、`0.5×` 在 25%——
+    线性映射会让 0.25–1 占掉 80% 行程，而真正要细调的是 1–3×。
+  - 滑杆**不吸附格点**（1.13× 这种值就该能停住），且拖动不 toast（`oninput` 每帧都触发，
+    会刷屏）；只有键盘步进与预设胶囊才 toast `倍速 2.75×`。
+  - 上限 `MAX_RATE=4`：Chromium 支持到 16×，但变速不变调之后 4× 以上的可听性没意义，
+    常量一行可调。**若某平台在高速率下丢音频，先把 `MAX_RATE` 降到实测有声的上限
+    并把结论写在这里**，不要留一个静音的档位。
   - 显式 `video.preservesPitch = true`，日语台词变速不变调；换片静默复位 1×。
-  - 非 1× 时时间码旁出现可点击的倍速标签，单击恢复 1×；标签不是历史编辑。
+    胶囊与滑杆都不是历史编辑。
+  - `setRate()` **不 `requireMedia()`**：没有媒体时也允许先摆好倍速（`attachVideo()`
+    会把当前值带上）；键盘步进仍会提示「先导入媒体」。
+  - **回归**：`desktop/test/playbackRate.test.mjs`（9 条：夹取端点 / ±0.1 与 ±0.5 步进 /
+    浮点归整 / 对数刻度三锚点 / 预设往返 ≤0.01 / 1.13× 不被吸附）、
+    `tools/shots/verify_review_transport.mjs`（`3`→1.1×、滑杆 75%→2×、预设 4×、
+    ⇧3 端点停住、⇧1 粗调、⇧2 归 1× 且胶囊常驻、浮层不越窗）。
   - **不做真倒放**：HTML5 `playbackRate` 不支持负值，定时 seek 模拟反向会与 rAF 推进 /
     音频解码打架；产品上只承诺倍速，不承诺反向穿梭。
 - **拖到边缘自动滚动（2026-11-25）**：拖动播放头（顶部刻度条 / 播放头两侧 8px）越过
@@ -669,7 +708,8 @@
 - **回归**：`desktop/test/frameStep.test.mjs`、`cueEdit.test.mjs`、`cueSnap.test.mjs`、
   `timelineView.test.mjs`、`playbackRate.test.mjs`、`scrub.test.mjs`（擦洗 + 边缘滚动）；
   Python `tests/test_media_probe.py`；真实界面 `tools/shots/verify_review_transport.mjs`
-  （24fps 片源，无窗口）与 `verify_scrub_pan.mjs`。
+  （24fps 片源，无窗口；42 条断言里 17 条是倍速：胶囊常驻 / 浮层读数 / 九档预设 /
+  滑杆对数刻度 / 端点夹取 / ⇧2 归 1）与 `verify_scrub_pan.mjs`。
 
 #### 3.4.7 核对台工作现场持久化（2026-11-20）
 
@@ -1170,7 +1210,7 @@
   - **暂存移到底栏**（见 §3.4「核对期保存」）：检查器只剩与当前条目 / 队列 / 章节有关
     的内容，卡片式的「保存」区不再出现。
 
-- **回归**：`verify_review_transport`（逐帧 / 倍速 / 磁吸 / 缩放记忆）、
+- **回归**：`verify_review_transport`（逐帧 / 倍速连续区间 / 磁吸 / 缩放记忆）、
   `verify_cue_selection`（单击 vs 4px 框选 / ⇧ 连选 / ⌘ 多选）、`verify_review_viewport`
   （切页回来恢复现场）、`verify_cue_clipboard`、`verify_review_defaults`（检查器无
   `.save-dock`、底栏 `.draft-dock` 就位）必须全绿；`tests/test_big_file_budget.py`
@@ -1233,14 +1273,37 @@
   人能对照）；其余新句留空（待译）；配不上的旧条目丢弃。整片 / 追加转写仍然整轨丢弃
   （时间轴全换了，搬过去只会张冠李戴）。前端在 job 完成时补一次 `loadTranslations()`，
   否则双语行会整体错位一条。
+  区间**外**的条目（含用户手插、还没打字的空占位条）在 `kept` 一侧原样保留，
+  不参与「整条相同 / 时间重叠」的搬运——它们根本没被这次操作碰到。
+- **急救「采纳」必须重拉译文轨（2026-12-11 用户报障）**：`adoptCandidate()` 走
+  `apply-range` 时服务端 `replace_review(keep_translations=True)` 会 `remap_track()`
+  重排译文，回包 `_snapshot()` 却**不含译文**；旧实现只 `refreshCues()`，于是区间内
+  条数一变，双语列就整体错位一条（不报错，只是译文串行）。现在采纳后补一次
+  `loadTranslations()`——与「转写选区」同一条教训（见上一条）。采纳本身**不改显示
+  模式**：用户看到的「采纳后跳到原文」是插入那一刻的 `setTrackMode('source')`。
+  守卫：`tools/shots/verify_bilingual_insert_and_adopt.mjs`（区间外每条译文逐字比对 +
+  ⌘Z 一步退回）。
 - **单句补译**：检查器译文标签行的「AI 补译 / 重译」→ `POST /api/ai/translate-cue`，
-  用**单句判定模型**（本机 LM Studio）只翻这一条，材料是前后各 4 条原文 + 邻居已有译文；
-  不写轨、不进历史。结果直接填进译文输入框并标「AI 草稿 · 未保存」，「采纳」=
-  `updateTranslation()`（一步历史，⌘Z 可退）。请求期间换片 / 改句就丢弃结果。
+  用**单句判定模型**（本机 LM Studio）只翻这一条，材料是前后各 4 条原文 + 邻居已有译文。
+  **结果直接落轨**（2026-12-11 用户要求「不要出现『未保存，采纳』的提示，直接落框……
+  效果不好我直接撤销就好了」）：`requestCueTranslation()` 只请求，
+  `commitCueTranslation()` 一步走 `updateTranslation()` —— 服务端一步历史、`⌘Z` 可退
+  （原来是「待译」的，退回后仍是待译）；不再有「AI 草稿 · 未保存 / 采纳 / 收起」那一行，
+  草稿态期间还会把「未保存」条压掉的连带问题一起消失。toast 写明「已补译这一句
+  （⌘Z 可撤销）」；失败仍只写 `.edit-hint` 里的原因，不动译文轨。
+  - 点之前**原文框有未保存改动 → 先提交原文再请求**：AI 的依据是原文，不落等于翻旧句。
+  - 目标框有未保存输入时**直接覆盖**（与「重译」语义一致；⌘Z 退回上一版已保存译文）。
+  - 拿到结果后仍复核 `play.selected`：请求期间换片 / 改句就丢弃结果，不落轨也不提示。
+  - `cueTranslate.text` / `.model` 保留作返回值与诊断，UI 不再渲染草稿条。
   接口契约在 `ai-proposal.md` §3.7.2。
-- **回归**：`tools/shots/verify_translation_flow.mjs`（24 条真界面断言：两种计数、
-  待译行、标点不过期、真改字过期、补译草稿进输入框、采纳后落轨、请求材料含邻居译文；
-  假模型跑在独立进程里，不需要 LM Studio）、`desktop/test/translation-status.test.mjs`、
+- **回归**：`tools/shots/verify_bilingual_insert_and_adopt.mjs`（27 条真界面断言：
+  「双语」偏写入档、右键添加空字幕不改模式、焦点落在原文框、采纳后段控与偏好不变、
+  区间外四条译文逐字不变、⌘Z 一步退回 7 条）、`tools/shots/verify_translation_flow.mjs`
+  （27 条真界面断言：两种计数、待译行、标点不过期、真改字过期、补译**直接落框并落轨**、
+  无 `.ai-draft`、toast 写明「已补译」、`⌘Z` 一步回到「待译」、请求材料含邻居译文；
+  假模型跑在独立进程里，不需要 LM Studio；2026-12-11 同步修好两处过时选择器——
+  整轨读数早搬进 `TrackBar` 的「⋯」标题、提交按钮早在 `.dirty-bar .commit`）、
+  `desktop/test/translation-status.test.mjs`、
   `desktop/test/translation-base.test.mjs`、`tests/test_i18n.py`、
   `tests/test_server_translations.py`、`tests/test_server_jobs_range.py`、
   `tests/test_ai_translate_cue.py`、`tests/test_server_ai.py`。

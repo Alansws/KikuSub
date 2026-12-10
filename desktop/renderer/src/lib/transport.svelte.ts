@@ -12,7 +12,7 @@
 
 import { app, play, seekTo, toast } from './store.svelte';
 import { FALLBACK_FPS, normalizeFps, stepFrameTime, stepSecondTime } from './frameStep';
-import { nextSpeed, speedLabel } from './playbackRate';
+import { COARSE_STEP, KEY_STEP, clampRate, speedLabel, stepRate } from './playbackRate';
 
 export const transport = $state({
   video: null as HTMLVideoElement | null,
@@ -94,22 +94,44 @@ function playIfPaused(): void {
   if (video?.paused) void video.play().catch(() => {});
 }
 
-/** 降一档倍速并播放。 */
-export function speedDown(): void {
-  if (!requireMedia()) return;
-  const rate = nextSpeed(transport.rate, -1);
-  applyRate(rate);
-  playIfPaused();
-  toast(`倍速 ${speedLabel(rate)}`);
+/**
+ * 设成任意倍速（2026-12-11：档位表改成连续区间 0.25×–4×）。
+ *
+ * **不 `requireMedia()`**：没有媒体时也该能先把倍速摆好，`attachVideo()` 会在
+ * 视频元素回来时把当前值带上——否则「先调速度、再导片」这条路直接断掉。
+ * `notify` 由调用方给：滑杆 `oninput` 每帧都触发，那里 toast 会刷屏。
+ */
+export function setRate(rate: number, opts: { notify?: boolean } = {}): void {
+  applyRate(clampRate(rate));
+  if (opts.notify) toast(`倍速 ${speedLabel(transport.rate)}`);
 }
 
-/** 升一档倍速并播放。 */
+/** 降一档倍速（`−0.1`）并播放。 */
+export function speedDown(): void {
+  if (!requireMedia()) return;
+  setRate(stepRate(transport.rate, -KEY_STEP), { notify: true });
+  playIfPaused();
+}
+
+/** 升一档倍速（`+0.1`）并播放。 */
 export function speedUp(): void {
   if (!requireMedia()) return;
-  const rate = nextSpeed(transport.rate, 1);
-  applyRate(rate);
+  setRate(stepRate(transport.rate, KEY_STEP), { notify: true });
   playIfPaused();
-  toast(`倍速 ${speedLabel(rate)}`);
+}
+
+/** 粗调降（`⇧1`，`−0.5`）并播放。 */
+export function speedDownCoarse(): void {
+  if (!requireMedia()) return;
+  setRate(stepRate(transport.rate, -COARSE_STEP), { notify: true });
+  playIfPaused();
+}
+
+/** 粗调升（`⇧3`，`+0.5`）并播放。 */
+export function speedUpCoarse(): void {
+  if (!requireMedia()) return;
+  setRate(stepRate(transport.rate, COARSE_STEP), { notify: true });
+  playIfPaused();
 }
 
 /** 暂停并保留当前倍速。 */
@@ -121,6 +143,5 @@ export function pauseSpeed(): void {
 
 /** 归 1×；换片时用 `notify=false` 静默复位。 */
 export function resetRate(notify = true): void {
-  applyRate(1);
-  if (notify) toast('倍速 1×');
+  setRate(1, { notify });
 }

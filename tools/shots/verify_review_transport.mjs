@@ -221,7 +221,10 @@ const EVAL = String.raw`
     await press('Z', { code: 'KeyZ', shift: true });
     const zoomRestored = document.querySelector('.zoom-slider')?.value ?? '';
 
-    // 11) 倍速：3 → 1.5× 播放；2 → 暂停保留；标签可点回 1×；⇧2 归 1×
+    // 11) 倍速（2026-12-11 改为无极 0.25×–4×）：
+    //     3 → 1.1× 播放；2 → 暂停保留；点常驻胶囊 → 浮层（读数 + 对数滑杆）；
+    //     滑杆 75% → 2×（对数刻度下正好走完一半距离）；预设 4× → 4×；
+    //     ⇧3 在 4× 端点停住；⇧1 粗调 −0.5；⇧2 归 1× 且胶囊仍在。
     await press('3', { code: 'Digit3', wait: 260 });
     const rateUp = {
       rate: video().playbackRate,
@@ -231,22 +234,88 @@ const EVAL = String.raw`
     const badgeText = document.querySelector('.tp-rate')?.textContent.trim() ?? '';
     await press('2', { code: 'Digit2', wait: 220 });
     const ratePaused = { rate: video().playbackRate, paused: video().paused };
+
+    const panel = () => document.querySelector('.ui-pop');
+    const readout = () =>
+      document.querySelector('[data-rate-readout]')?.textContent.trim() ?? '';
+    const badgeLabel = () => document.querySelector('.tp-rate')?.textContent.trim() ?? '';
+
     document.querySelector('.tp-rate')?.click();
-    await sleep(220);
-    const rateAfterBadge = {
-      rate: video().playbackRate,
-      badge: Boolean(document.querySelector('.tp-rate')),
+    await sleep(280);
+    const box = panel()?.getBoundingClientRect() ?? null;
+    const sliderEl = document.querySelector('[data-rate-slider]');
+    const openPanel = {
+      visible: Boolean(box && box.width > 0 && box.height > 0),
+      readout: readout(),
+      sliderValue: Number(sliderEl?.value ?? -1),
+      // 9 个预设胶囊，含 1× 与 4×
+      presets: [...document.querySelectorAll('[data-rate-preset]')].map((el) =>
+        (el.textContent || '').trim(),
+      ),
+      // 浮层必须被夹在视口内：portal + computePopoverPosition，贴着窗口边也不能露出去
+      inViewport: Boolean(
+        box &&
+          box.left >= 0 &&
+          box.top >= 0 &&
+          box.right <= window.innerWidth + 0.5 &&
+          box.bottom <= window.innerHeight + 0.5,
+      ),
+      keysHint: document.querySelector('.rate-keys')?.textContent.trim() ?? '',
     };
-    await press('3', { code: 'Digit3', wait: 120 });
-    await press('2', { code: 'Digit2', shift: true, wait: 220 });
+
+    // 滑杆拖到 75%：对数刻度下正好 2×
+    if (sliderEl) {
+      sliderEl.value = '75';
+      sliderEl.dispatchEvent(new Event('input', { bubbles: true }));
+      await sleep(220);
+    }
+    const rateSlider = { rate: video().playbackRate, readout: readout() };
+
+    document.querySelector('[data-rate-preset="4"]')?.click();
+    await sleep(220);
+    const ratePreset = { rate: video().playbackRate, readout: readout(), badge: badgeLabel() };
+
+    // 端点上不溢出：4× 再按 ⇧3 仍停在 4×；再按 ⇧1 粗调回到 3.5×
+    await press('3', { code: 'Digit3', shift: true, wait: 220 });
+    const rateCoarseTop = video().playbackRate;
+    await press('1', { code: 'Digit1', shift: true, wait: 220 });
+    const rateCoarseDown = video().playbackRate;
+
+    await press('2', { code: 'Digit2', shift: true, wait: 240 });
     const rateAfterShift2 = {
       rate: video().playbackRate,
-      badge: Boolean(document.querySelector('.tp-rate')),
+      badge: badgeLabel(),
       toast: toast(),
     };
-    // 截图时停在「1.5× 已暂停」状态，让倍速标签可见
-    await press('3', { code: 'Digit3', wait: 160 });
-    await press('2', { code: 'Digit2' });
+
+    // 截图停在「2× 已暂停」：先 Esc 关浮层（PopoverControl 自己吃掉这个键，不会清选区），
+    // 再用预设摆到 2×，最后暂停——让常驻胶囊留在画面里。
+    await press('Escape', { code: 'Escape', wait: 240 });
+    const panelClosed = !panel();
+    document.querySelector('.tp-rate')?.click();
+    await sleep(220);
+    document.querySelector('[data-rate-preset="2"]')?.click();
+    await sleep(200);
+    await press('Escape', { code: 'Escape', wait: 220 });
+    await press('2', { code: 'Digit2', wait: 200 });
+    // 再发给 body 一次 Esc：前两次都被浮层自己吃掉了，这一步才是「清掉时间选区」，
+    // 否则选区 HUD 会盖住走带条，截图里看不到倍速胶囊。
+    document.body.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }),
+    );
+    await sleep(320);
+    const clearedNow = !document.querySelector('.sel-bar');
+    // 主进程在 eval 返回 420ms 后才 capturePage：隔一会儿再确认一次，别让
+    // 「选区 HUD 又被某条 effect 建回来」把截图糊掉。
+    await sleep(700);
+    const rateSettled = {
+      rate: video().playbackRate,
+      badge: badgeLabel(),
+      panelOpen: Boolean(panel()),
+      selectionCleared: clearedNow,
+      stillCleared: !document.querySelector('.sel-bar'),
+      hud: Boolean(document.querySelector('.sel-hud-anchor')),
+    };
 
     // 12) URL / history 没有被方向键带走
     const urlAfter = location.href;
@@ -282,8 +351,14 @@ const EVAL = String.raw`
       rateUp,
       badgeText,
       ratePaused,
-      rateAfterBadge,
+      openPanel,
+      rateSlider,
+      ratePreset,
+      rateCoarseTop,
+      rateCoarseDown,
       rateAfterShift2,
+      panelClosed,
+      rateSettled,
       urlBefore,
       urlAfter,
       historyBefore,
@@ -440,21 +515,56 @@ check('再次 ⇧Z 恢复上次缩放', result.zoomRestored === result.zoomBefor
   before: result.zoomBeforeFit,
   restored: result.zoomRestored,
 });
-check('3 升到 1.5× 并播放', result.rateUp.rate === 1.5 && result.rateUp.playing, result.rateUp);
+check('3 步进到 1.1× 并播放', result.rateUp.rate === 1.1 && result.rateUp.playing, result.rateUp);
 check('倍速保持音调（preservesPitch）', result.rateUp.pitch === true, result.rateUp);
-check('非 1× 时出现倍速标签', result.badgeText === '1.5×', result.badgeText);
-check('2 暂停但保留 1.5×', result.ratePaused.rate === 1.5 && result.ratePaused.paused, result.ratePaused);
+check('倍速胶囊显示当前倍速', result.badgeText === '1.1×', result.badgeText);
+check('2 暂停但保留 1.1×', result.ratePaused.rate === 1.1 && result.ratePaused.paused, result.ratePaused);
+check('点胶囊打开浮层', result.openPanel.visible === true, result.openPanel);
+check('浮层读数与当前倍速一致', result.openPanel.readout === '1.1×', {
+  readout: result.openPanel.readout,
+  slider: result.openPanel.sliderValue,
+});
 check(
-  '点击倍速标签恢复 1× 并消失',
-  result.rateAfterBadge.rate === 1 && result.rateAfterBadge.badge === false,
-  result.rateAfterBadge,
+  '浮层有 9 个预设胶囊（含 1× 与 4×）',
+  result.openPanel.presets.length === 9 &&
+    result.openPanel.presets.includes('1×') &&
+    result.openPanel.presets.includes('4×'),
+  result.openPanel.presets,
+);
+check('浮层被夹在视口内（不越窗）', result.openPanel.inViewport === true, result.openPanel);
+check(
+  '浮层带键位提示（±0.1 / ±0.5 / ⇧2）',
+  /±0\.1/.test(result.openPanel.keysHint) && /±0\.5/.test(result.openPanel.keysHint),
+  result.openPanel.keysHint,
 );
 check(
+  '滑杆 75% → 2×（对数刻度）',
+  result.rateSlider.rate === 2 && result.rateSlider.readout === '2×',
+  result.rateSlider,
+);
+check(
+  '点 4× 预设 → 4×',
+  result.ratePreset.rate === 4 && result.ratePreset.badge === '4×',
+  result.ratePreset,
+);
+check('⇧3 在 4× 上限停住', result.rateCoarseTop === 4, result.rateCoarseTop);
+check('⇧1 粗调 −0.5 → 3.5×', result.rateCoarseDown === 3.5, result.rateCoarseDown);
+check(
   '⇧2 归 1× 并提示',
-  result.rateAfterShift2.rate === 1 &&
-    result.rateAfterShift2.badge === false &&
-    result.rateAfterShift2.toast.includes('倍速 1×'),
+  result.rateAfterShift2.rate === 1 && result.rateAfterShift2.toast.includes('倍速 1×'),
   result.rateAfterShift2,
+);
+check('⇧2 之后胶囊仍在且写 1×', result.rateAfterShift2.badge === '1×', result.rateAfterShift2.badge);
+check('Esc 关掉倍速浮层', result.panelClosed === true, result.panelClosed);
+check(
+  '截图态：2× 已暂停、浮层已关、选区已清（胶囊不被 HUD 盖住）',
+  result.rateSettled.rate === 2 &&
+    result.rateSettled.badge === '2×' &&
+    result.rateSettled.panelOpen === false &&
+    result.rateSettled.selectionCleared === true &&
+    result.rateSettled.stillCleared === true &&
+    result.rateSettled.hud === false,
+  result.rateSettled,
 );
 check('方向键没有改变 URL', result.urlAfter === result.urlBefore, {
   before: result.urlBefore,

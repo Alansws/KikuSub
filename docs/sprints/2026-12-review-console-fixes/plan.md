@@ -1,9 +1,10 @@
-# 核对台三处报障修正 · 执行方案（待执行）
+# 核对台三处报障修正 · 执行方案（已实施）
 
-> 2026-12-11 · 状态：**待执行**。用户将在新会话按本页施工。
+> 2026-12-11 · 状态：**已实施**（C1–C4 四个 commit）。按用户要求本次**没有重打 app**（另有会话
+> 正在并行改本仓库，等两边完成后合并再统一装配）；结论与验证记录见 §9。
 > 本页只回答两件事：**改哪里、怎么验收**。三条报障都在渲染层，不涉及内核算法、
 > 不涉及并发语义，因此按「交互修正」处理，不另立契约级提案。
-> 落地前先读 §8（工作区当前是脏的）。
+> §1–§5 是施工前写下的方案，保留原文以便对照；落地时的偏差记在 §9.3。
 
 ## 0. 一句话
 
@@ -317,7 +318,7 @@ if (app.track === 'target') {
 
 ---
 
-## 6. 验收清单（命令级，按顺序跑）
+## 6. 验收清单（命令级，按顺序跑；已逐项过关）
 
 ```bash
 cd /Users/sws/Downloads/Kikusub/repo
@@ -372,21 +373,95 @@ bash tools/shots/capture_matrix.sh --states "review" --out /tmp/shots-review
 
 ## 8. 开工前必读
 
-1. **工作区现在是脏的**（2026-12-11 02:48 检查）：`git status` 有
-   `desktop/renderer/src/components/Toolbar.svelte`、
-   `desktop/renderer/src/lib/store.svelte.ts`（历史步数注释 20 → 50）、
-   `docs/contracts/review-console.md`（+12 行「历史面板 `bind:open`」报障记录），
-   以及未跟踪的 `desktop/test/popover-open-binding.test.cjs`、`tools/shots/verify_undo_history.mjs`。
-   这些是**另一次改动**（历史面板 open 绑定）。先让那次落地（或 stash），再开工；
-   尤其 `review-console.md` 本方案也要改，混在一起必冲突。
-2. 当前分支 `fix/agent-cockpit-timeline-trace`。按仓库习惯从工作分支切
-   `fix/review-speed-and-bilingual`，**不要直接在 `main` 上改**（`AGENTS.md` §5）。
+1. ~~**工作区现在是脏的**~~：开工第一步先把「历史面板 `bind:open`」那次改动落成
+   `209cc91`（含 `Toolbar.svelte` / `store.svelte.ts` 一行注释 /
+   `popover-open-binding.test.cjs` / `verify_undo_history.mjs` / 契约 +12 行），
+   本方案再从其上的 `fix/review-speed-and-bilingual` 分支动工——已无冲突。
+2. 已按仓库习惯从 `fix/agent-cockpit-timeline-trace` 切出
+   `fix/review-speed-and-bilingual`（**没有**直接在 `main` 上改，`AGENTS.md` §5）。
 3. 四个 commit 按 C1→C4 顺序，每个都能独立编译、独立回滚；提交信息按层写
    （`desktop` / `docs` 分开）。
 4. 改完 `.svelte` 必跑 `npm run check:svelte`：存量 5 个类型错误已冻结成基线
    （`desktop/test/svelte-check-baseline.json`），**只许降不许升**。
 5. 若「4× 实听没声音」（个别平台在高速率下会丢音频），先把 `MAX_RATE` 降到实测有声的
    上限（3×），把实测结论写进契约 §3.4.6，别硬留一个静音的档位。
+
+---
+
+---
+
+## 9. 实施结论（2026-12-11）
+
+**四条报障全部落地，按层拆成 4 个 commit（C1→C4）。**
+提交：`bfdd247`（C1 纯逻辑）、`39c58bd`（C2 接线）、`ec34ad3`（C3 保轨 + 译文轨刷新）、
+`b8fd306`（C4 补译落轨）、`fe9a142`（回归脚本等待修正）；开工前另有 `6001e89`
+（本页落盘）与 `209cc91`（历史面板修）。
+
+### 9.1 落地结果
+
+| 阶段 | 结果 |
+| --- | --- |
+| C1 倍速纯逻辑 | `lib/playbackRate.ts` 整文件重写：`MIN_RATE=0.25` / `MAX_RATE=4` / `KEY_STEP=0.1` / `COARSE_STEP=0.5` / `PRESETS` 九档 + `clampRate` / `stepRate` / `speedLabel` / `rateToSlider` / `sliderToRate`；`SPEEDS` / `nextSpeed` 删除（无兼容壳）。单测 9 条。 |
+| C2 倍速接线 | 新组件 `components/review/ReviewRateControl.svelte`（常驻 `.tp-rate` 胶囊 + `PopoverControl` 216px 浮层：读数 / 对数滑杆 / 九档预设 / 键位提示）；`transport.svelte.ts` 新增 `setRate()` 与 `speedUpCoarse` / `speedDownCoarse`；`App.svelte` 两条新键位并进 `NO_REPEAT_ACTIONS`；`ReviewTransport` 删 `rate` / `onresetRate` 两个 props，`ReviewView` 净 −2 行（预算 1771 → 1769）。 |
+| C3 保轨 + 译文轨刷新 | `cueInsert.svelte.ts` 只在「只显示译文」时切模式；`audioRescue.svelte.ts` 采纳后 `await loadTranslations()`；新增回归脚本 `verify_bilingual_insert_and_adopt.mjs`（27 条）。 |
+| C4 补译直接落轨 | `cueTranslate.svelte.ts` 的 `acceptCueTranslation` → `commitCueTranslation`（`updateTranslation()` → 清态 → toast `已补译这一句（⌘Z 可撤销）`）；`CuePane.svelte` 删 `aiDraft` / `aiModel` 两个 `$state`、`acceptAiDraft` / `dismissAiDraft`、草稿分支与 4 条样式；`verify_translation_flow.mjs` 27 条。 |
+
+### 9.2 验证记录
+
+- `python -m core.smoke`：通过（core 可独立冷启动）。
+- `pytest -q -m "not needs_ffmpeg"`：**1924 passed, 1 skipped**（OmniVoice 权重用例跳过；
+  含 §9.3.2 那次顺查修复新增的 4 条占位条用例）。
+- `cd desktop`：`npm run test:main` **762/762**（C1 之前 757，倍速单测 4 → 9 条）；
+  `npm run check` / `npm run check:svelte`（**0 错，与基线 0/0 持平**）/ `npm run build` 全绿。
+- `pytest -q tests/test_docs_health.py tests/test_big_file_budget.py tests/test_ui_label_hygiene.py`：全绿
+  （`ReviewView` 预算按实测 1771 → 1769 下调）。
+- 真界面（全部无窗口，`KIKUSUB_SHOT_ELECTRON_ARGS=--no-sandbox`）：
+  - `verify_review_transport.mjs`：**42/42**（其中 17 条倍速：`3` → 1.1×、胶囊常驻、
+    浮层读数 / 九档预设 / 不越窗 / 键位提示、滑杆 75% → 2×、预设 4×、`⇧3` 端点停住、
+    `⇧1` 粗调 3.5×、`⇧2` 归 1×、Esc 关层）；
+  - `verify_bilingual_insert_and_adopt.mjs`：**27/27**。**回退两处修复后 12 条转红**，
+    证明它抓得住旧代码（不是永真用例）；
+  - `verify_translation_flow.mjs`：**27/27**（补译直接落框 + 落轨、无 `.ai-draft`、
+    toast 含「已补译」、`⌘Z` 一步回「待译」）；
+  - `verify_cue_add_and_flag_return.mjs` / `verify_audio_rescue.mjs`：既有断言全绿；
+  - `verify_bilingual_insert_and_adopt.mjs` 在 §9.3.2 修完之后去掉了「先打字」绕行，
+    改成断言那条空占位条一路活到采纳之后（26 条仍然全绿）。
+- 截图目检（`read_image`，无窗口落盘）：`review` 状态时间码右侧常驻 `1×` 胶囊且进度条
+  未被挤压；倍速浮层读数 `1.39×` + 对数滑杆 + 九档预设 + 键位提示，全在视口内；
+  补译完成态译文已落轨、表格 sub 行显示译文、没有草稿条。
+- `bash tools/pack/rebuild.sh`：**本次未跑**——用户告知另有会话正在同步修改本仓库，要求这边
+  完成后即止，等两边合并再统一装配。改动只在 `desktop/renderer`、`desktop/test`、`tools/shots`
+  与 `docs/`，**没碰 `core/` `server/`，本来也不需要重打 sidecar**（§4 开头）。
+- `verify_translation_flow.mjs` 的「真改字」步骤补了两处等待（`pickRow()` 等检查器真的切到
+  目标行、`waitDirty()` 等脏态条浮出）：原先只 `sleep(250)`，跑连片回归时机器一忙就会与
+  `$effect` 同步抢跑，偶发「提交了但没发生」（连续三次跑出现过一次 2 条红）。补完后连跑 3 次
+  均 27/27。
+
+### 9.3 与方案的三处偏差（都写在对应 commit 里）
+
+1. **`docs/images/shots/baseline/review-1360x838.png` 没有重出**（方案 §4 C2 的副作用条款）。
+   实测它与当前界面 PSNR 只有 **13.97dB**——那张基线停在 2026-11-26，中间隔了检查器重构、
+   侧栏分组、TTS 控件等多轮界面改动。只重出这一张会让基线集自相矛盾（review 判 `inf`、
+   其余仍 ~14dB），等于把「刚才改坏了什么」这个信号抹掉。要重出就整批重出，另开一单。
+2. ~~**新回归脚本里先给空字幕打一句原文再采纳**~~：顺查出「**空字幕会被任何
+   replace-range 顺手删掉**」——`core/cues.py::_unique_sorted_cues()` 过滤空文本行，
+   而急救采纳 / 转写选区都要经过它，用户刚插、还在等手打的空条会在下一次区间操作里
+   静默消失。当时先记进 `docs/backlog.md` P1、脚本绕开它；**用户随后要求直接修，
+   已在同一分支修掉**（`_unique_sorted_cues(..., keep_empty=)` + 三处会话合并点 +
+   qa / audit 的四次往返；模型侧空结果仍然丢弃）。守卫是
+   `tests/test_server_jobs_range.py` 的 4 条用例，回归脚本也去掉了「先打字」绕行，
+   改成断言空占位条一路活到采纳之后——原始三处报障的断言一条没少。
+3. **`verify_translation_flow.mjs` 动工前就是红的**：整轨读数早已搬进 `TrackBar` 的「⋯」
+   标题（`.tb-status` 只在浮层里），提交按钮早已是 `.dirty-bar .commit`
+   （`.actions .commit` 根本不存在，旧选择器让脚本静默不提交）。C4 一并修好两处选择器，
+   才谈得上「27 条按新口径」。
+
+### 9.4 留给下一次的一件事
+
+**4× 实听没做**：无窗口环境下不能替用户听。若日后发现在高速率下丢音频，按 §8.5 把
+`MAX_RATE` 降到实测有声的上限（例如 3×），并把实测结论写进契约 §3.4.6——不要留一个
+静音的档位。其余取舍（4× 上限、0.25× 下限、换片归 1×、1× 也显示胶囊、
+「只显示译文」时插条切双语）都按 §5 的建议值落地。
 
 ---
 

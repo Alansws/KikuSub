@@ -13,7 +13,13 @@
  *    的音频（多句选区时不是逐句播）。
  * 3. **阶段 B｜采纳**（`adoptCandidate()`）：用户点了才发生。走
  *    `POST /api/cues/apply-range`，服务端复用 `merge_replace_range()` 一步写入、
- *    一步历史，`⌘Z` 可退。
+ *    一步历史，`⌘Z` 可退。**采纳会 `remap_track()` 重排译文轨，回包却不含译文**，
+ *    所以采纳后必须再 `loadTranslations()` 一次，否则双语列整体错位一条
+ *    （与「转写选区」同一条教训，契约 `review-console.md` §3.4.20）。
+ *
+ * **不改显示模式**（2026-12-11 报障）：用户在双语模式下插入空字幕 / 采纳急救候选，
+ * 段控必须原地不动。用户看到的「采纳后跳到原文」其实是插入那一刻 `insertCueAt()`
+ * 里那句 `setTrackMode('source')` 干的，不是采纳本身。
  *
  * 另有一个与「采纳」无关的旁路：**导出候选音频**（`exportCandidateAudio()`，
  * 2026-12-10）。用户常把 A / B 两条拿到音频编辑器或外部模型里再听，而试听只在
@@ -25,7 +31,7 @@
  */
 import { api, rescueAudioUrl } from './api';
 import type { JobSnapshot } from './api';
-import { app, refreshCues, toast } from './store.svelte';
+import { app, loadTranslations, refreshCues, toast } from './store.svelte';
 import { lastClipDir, rememberClipDir, revealClip } from './audioClip.svelte';
 import {
   adoptPayload,
@@ -338,6 +344,10 @@ export async function adoptCandidate(index?: number): Promise<boolean> {
     toast(`${label}，⌘Z 可撤销`);
     closeRescueBar();
     await refreshCues();
+    // 服务端会按「起止 + 文本」把区间内外的译文重排（`remap_track`），但回包
+    // `_snapshot()` 不含译文——只 refreshCues() 的话双语列会错位一条，直到下一次
+    // 任何触发 loadTranslations() 的操作才恢复。
+    await loadTranslations();
     return true;
   } catch (err) {
     toast(`采纳失败：${(err as Error).message}`, 'error');

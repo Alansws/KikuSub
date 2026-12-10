@@ -15,6 +15,7 @@
   import ChapterDraftBar from '../ChapterDraftBar.svelte';
   import SelectionBar from '../SelectionBar.svelte';
   import AudioRescueBar from './AudioRescueBar.svelte';
+  import ReviewRateControl from './ReviewRateControl.svelte';
   import { MacButton } from '../ui';
   import { formatDuration, tc } from '../../lib/time';
 
@@ -24,7 +25,6 @@
     duration = 0,
     progressPct = 0,
     fps = null,
-    rate = 1,
     trackDrag = false,
     zoomX = 1,
     sliderValue = 0,
@@ -34,7 +34,6 @@
     rangeBusy = false,
     focusTitle = '',
     ontogglePlay,
-    onresetRate,
     onTrackDown,
     onTrackMove,
     onTrackUp,
@@ -56,7 +55,6 @@
     duration?: number;
     progressPct?: number;
     fps?: number | null;
-    rate?: number;
     trackDrag?: boolean;
     zoomX?: number;
     sliderValue?: number;
@@ -66,7 +64,6 @@
     rangeBusy?: boolean;
     focusTitle?: string;
     ontogglePlay: () => void;
-    onresetRate: () => void;
     onTrackDown: (e: PointerEvent) => void;
     onTrackMove: (e: PointerEvent) => void;
     onTrackUp: (e: PointerEvent) => void;
@@ -103,17 +100,9 @@
   >
     {tc(time)}
   </span>
-  {#if rate !== 1}
-    <MacButton
-      variant="ghost"
-      size="sm"
-      class="mini-text tp-rate"
-      onclick={onresetRate}
-      title="恢复 1×（⇧2）"
-    >
-      {rate}×
-    </MacButton>
-  {/if}
+  <!-- 倍速胶囊常驻（2026-12-11）：原来只有非 1× 时出现，1× 时没有任何入口，
+       这正是「不知道能调」的原因。点开是对数滑杆 + 九档预设。 -->
+  <ReviewRateControl />
   <div
     class="tp-track"
     class:dragging={trackDrag}
@@ -255,13 +244,6 @@
     font-family: var(--font-mono);
     min-width: 38px;
     text-align: right;
-  }
-  .transport :global(.tp-rate) {
-    height: 18px;
-    padding: 0 var(--sp-1);
-    color: var(--accent-text);
-    font-size: 11px;
-    font-variant-numeric: tabular-nums;
   }
   .tp-track {
     flex: 1 1 auto;

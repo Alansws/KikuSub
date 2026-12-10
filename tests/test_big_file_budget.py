@@ -123,8 +123,11 @@ BUDGET = {
     #              `lib/exportRateControl.svelte.ts`、试算的瞬时状态与作废逻辑搬进
     #              `lib/estimateState.svelte.ts`、options 形状改用 `api.ts` 的类型，
     #              实测 2986 → 2984，预算按实测下调。
+    # 2026-12-11（无极倍速）：`ReviewTransport` 的 `rate` / `onresetRate` 两个 props
+    #              下线，接线由新组件 `ReviewRateControl.svelte` 自己读 store 完成；
+    #              ReviewView 净 −2（1771 → 1769），预算按实测下调。
     "lib/store.svelte.ts": 2984,
-    "views/ReviewView.svelte": 1771,
+    "views/ReviewView.svelte": 1769,
 }
 
 

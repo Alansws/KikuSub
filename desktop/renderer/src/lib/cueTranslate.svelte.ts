@@ -1,9 +1,16 @@
 /**
- * 「AI 补译」的单句草稿状态：请求 → 草稿 → 采纳。
+ * 「AI 补译」的单句请求状态：请求 → **直接落轨**。
  *
  * 只服务核对台的检查器（双语 / 译文模式下的「这一条还没有译文 / 原文改过了」）。
- * 不写轨、不进历史：结果只是输入框里的一段草稿，用户看过（可改）点「采纳」才走
- * 既有 `updateTranslation()`（一步历史，可 ⌘Z）。
+ *
+ * 2026-12-11 用户报障：「AI 补译的内容不要出现『未保存，采纳』的提示，直接落框……
+ * 效果不好我直接撤销就好了」。所以这里不再有「草稿 → 采纳」两段式：
+ * `requestCueTranslation()` 仍然只**请求**（不写轨），落轨由调用方用
+ * `commitCueTranslation()` 一步完成，走既有 `updateTranslation()`
+ * （服务端一步历史，⌘Z 可退）。请求期间换片 / 改句仍然丢弃结果。
+ *
+ * `cueTranslate.text` / `.model` 保留：它们是最近一次的返回值与诊断信息
+ * （`.model` 是「到底是哪个模型回的」，真机排查时要看），只是 UI 不再渲染草稿条。
  *
  * 用**单句判定模型**（`ai_arbitrate_*`）而不是翻译页的全局模型：这类片源云端会拒，
  * 本地那份已经为逐句复核加载着；请求也只带相邻几行，不会把整片塞进去。
@@ -14,7 +21,7 @@ import { api } from './api';
 import { app, toast, updateTranslation } from './store.svelte';
 
 export const cueTranslate = $state({
-  /** 草稿对应的条下标；-1 = 没有草稿。 */
+  /** 最近一次请求针对的条下标；-1 = 没有。 */
   index: -1,
   busy: false,
   /** 阶段文案（准备本地模型 / 正在翻）。 */
@@ -52,8 +59,9 @@ async function prepareLocalModel(cfg: Awaited<ReturnType<typeof api.getAiConfig>
 }
 
 /**
- * 请求第 index 条的 AI 草稿。成功返回译文（并写进 `cueTranslate.text`），
- * 失败返回 null 并把原因写进 `cueTranslate.error`。
+ * 请求第 index 条的 AI 译文。成功返回译文（并写进 `cueTranslate.text`），
+ * 失败返回 null 并把原因写进 `cueTranslate.error`。**不写轨**——落轨见
+ * `commitCueTranslation()`，两步分开是为了让「换片 / 改句后作废」有地方判断。
  */
 export async function requestCueTranslation(index: number, lang: string): Promise<string | null> {
   if (cueTranslate.busy) return null;
@@ -115,14 +123,20 @@ export async function requestCueTranslation(index: number, lang: string): Promis
   }
 }
 
-/** 采纳当前输入框里的译文（`text` 允许用户改过）；成功返回是否落轨。 */
-export async function acceptCueTranslation(index: number, text: string): Promise<boolean> {
+/**
+ * 把译文**一步**写进轨（`text` 是 AI 的返回，也允许调用方先改过）。
+ *
+ * 服务端 `patch_translation()` 对同一文本是空操作（不记历史），所以「AI 返回与原译
+ * 一致」不会多出一步空历史；真的换了文本才是一步，`⌘Z` 正好退回上一版
+ * （原来是「待译」的，退回后仍是待译）。
+ */
+export async function commitCueTranslation(index: number, text: string): Promise<boolean> {
   if (!text.trim()) return false;
   cueTranslate.busy = true;
   try {
     await updateTranslation(index, text);
     clearCueTranslate();
-    toast('已采纳这一句的译文');
+    toast('已补译这一句（⌘Z 可撤销）');
     return true;
   } finally {
     cueTranslate.busy = false;

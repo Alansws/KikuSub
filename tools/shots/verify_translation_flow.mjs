@@ -51,10 +51,12 @@ const EVAL = String.raw`
     };
     const text = (el) => (el ? el.textContent.trim() : null);
     const rows = () => [...document.querySelectorAll('.row')];
-    // Step 4.2.1：整轨读数并成一条状态条（.track-bar），断言仍按「一段文字里包含某句」检查
+    // 整轨读数：2026-12-10 起已收进 TrackBar（.tb-status 只在浮层里），
+    // 页面上常驻的是「⋯」按钮，它的 title 仍带完整读数（N 条 / M 条原文已改 /
+    // K 条待译）。断言口径不变，只是取值位置跟着组件的迁移走。
     const meta = () => {
-      const bar = document.querySelector('.track-bar .tb-status');
-      const value = bar ? bar.textContent.replace(/\s+/g, ' ').trim() : '';
+      const more = document.querySelector('.track-bar .tb-more');
+      const value = (more?.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
       return value ? [value] : [];
     };
     const subLine = (i) => text(rows()[i]?.querySelector('.line.sub'));
@@ -71,14 +73,34 @@ const EVAL = String.raw`
 
     const out = { initialMeta: meta(), initialSub: [subLine(1), subLine(3)] };
 
-    const commitBtn = () => document.querySelector('.actions .commit');
+    // 提交按钮在检查器的脏态条里（.dirty-bar .commit）；.actions 那一版
+    // 在检查器重构时就没了，旧选择器会让脚本静默不提交。
+    const commitBtn = () => document.querySelector('.dirty-bar .commit');
+    /** 检查器当前条目编号（#N），用来确认「点了这一行」真的已经同步过来。 */
+    const cueIdx = () => text(document.querySelector('.cue-idx'));
+    /**
+     * 点表格某一行并等检查器真的切过去。
+     *
+     * **不能只 sleep**：同步是 $effect + tick() 完成的，机器一忙就会晚一拍；
+     * 这之后往 textarea 里写字会被同步覆盖掉，表现为「提交了但什么都没发生」——
+     * 2026-12-11 跑连片回归时就是这么偶发红的（真改字那条断言时有时无）。
+     */
+    const pickRow = async (i) => {
+      rows()[i].click();
+      await until(() => cueIdx() === '#' + (i + 1), 5000);
+      await sleep(120);
+    };
+    /** 等脏态条真的浮出来（说明 draft 已经落进组件状态），再点提交。 */
+    const waitDirty = async () => {
+      await until(() => commitBtn(), 3000);
+      await sleep(80);
+    };
 
     // ---- 1) 只改标点：base 静默对齐，不出现「原文已改」
-    rows()[0].click();
-    await sleep(200);
+    await pickRow(0);
     const src = document.querySelector('.cue-card textarea:not(.sub)');
     setVal(src, 'よう久しぶり');
-    await sleep(120);
+    await waitDirty();
     out.commitEnabled = !commitBtn()?.disabled;
     commitBtn()?.click();
     await sleep(900);
@@ -86,53 +108,58 @@ const EVAL = String.raw`
     out.afterPunctStale = document.querySelectorAll('.row .line.sub.stale').length;
 
     // ---- 2) 真改字：这一条才该进「原文已改」
-    rows()[2].click();
-    await sleep(250);
+    await pickRow(2);
     const src2 = document.querySelector('.cue-card textarea:not(.sub)');
     setVal(src2, 'ここで待っていたんだよ、ずっと待ってた。');
-    await sleep(120);
+    await waitDirty();
     commitBtn()?.click();
     await sleep(1100);
     out.afterSemanticMeta = meta();
     out.staleRows = document.querySelectorAll('.row .line.sub.stale').length;
 
-    // ---- 3) 待译句：AI 补译 → 草稿进输入框 → 采纳
-    rows()[1].click();
-    await sleep(250);
+    // ---- 3) 待译句：AI 补译 → **结果直接落轨**（2026-12-11 起不再有草稿条与「采纳」）
+    await pickRow(1);
     out.translateButton = text(document.querySelector('.ai-btn'));
     out.gapHint = text(document.querySelector('.cue-card .edit-hint'));
     const errs = [];
     window.addEventListener('error', (e) => errs.push(String(e.message)));
     window.addEventListener('unhandledrejection', (e) => errs.push(String(e.reason)));
+    const toastText = () => text(document.querySelector('.toast'));
     document.querySelector('.ai-btn').click();
-    await sleep(1200);
+    // 等译文框里出现补译结果：一步落框 + 落轨，中间没有草稿态可等
+    const subBox = () => document.querySelector('.cue-card textarea.sub');
+    const landed = await until(() => (subBox()?.value ?? '') === ${JSON.stringify(FAKE_TEXT[0])}, 8000);
+    await sleep(1000);
     out.btnAfter = text(document.querySelector('.ai-btn'));
     out.btnDisabled = document.querySelector('.ai-btn')?.disabled;
     out.errs = errs;
-    const draft = await until(() => document.querySelector('.ai-draft'), 6000);
-    if (!draft) out.aiError = text(document.querySelector('.cue-card .edit-hint'));
-    out.draftTag = text(draft);
-    out.draftValue = document.querySelector('.cue-card textarea.sub')?.value ?? '';
-    const accept = [...document.querySelectorAll('.ai-link')].find(
-      (b) => b.textContent.trim() === '采纳',
-    );
-    accept?.click();
-    await until(() => !document.querySelector('.ai-draft'));
-    await sleep(700);
-    out.afterAcceptMeta = meta();
-    out.afterAcceptSub = subLine(1);
-    out.afterAcceptValue = document.querySelector('.cue-card textarea.sub')?.value ?? '';
+    if (!landed) out.aiError = text(document.querySelector('.cue-card .edit-hint'));
+    out.landedValue = subBox()?.value ?? null;
+    out.draftGone = document.querySelector('.ai-draft') === null;
+    out.punchToast = toastText();
+    out.afterPunchMeta = meta();
+    out.afterPunchSub = subLine(1);
+    out.afterPunchValue = subBox()?.value ?? null;
 
-    // ---- 4) 再给另一条待译句要一份草稿，停在「AI 草稿」态截图
-    rows()[3].click();
-    await sleep(250);
+    // ⌘Z 一步退回「待译」
+    document.activeElement.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'z', code: 'KeyZ', metaKey: true, bubbles: true, cancelable: true,
+      }),
+    );
+    await sleep(1200);
+    out.afterUndoMeta = meta();
+    out.afterUndoSub = subLine(1);
+
+    // ---- 4) 再补译另一条待译句，停在「补译完成」态截图（不再有草稿态）
+    await pickRow(3);
     document.querySelector('.ai-btn').click();
-    await until(() => document.querySelector('.ai-draft'));
-    await sleep(300);
+    await until(() => (subBox()?.value ?? '') === ${JSON.stringify(FAKE_TEXT[1])}, 8000);
+    await sleep(1200);
     out.finalMeta = meta();
-    out.finalDraft = document.querySelector('.cue-card textarea.sub')?.value ?? '';
-    out.finalTag = text(document.querySelector('.ai-draft'));
-    // 等「已采纳」的 toast 自己淡出，截图里别让它压住第 4 条字幕
+    out.finalDraft = subBox()?.value ?? '';
+    out.finalDraftGone = document.querySelector('.ai-draft') === null;
+    // 等「已补译」的 toast 自己淡出，截图里别让它压住第 4 条字幕
     await sleep(3400);
     return JSON.stringify(out);
   })()
@@ -343,13 +370,26 @@ async function main() {
 
   check('待译句的按钮是「AI 补译」', data.translateButton === 'AI 补译', data.translateButton);
   check('待译句有说明文案', String(data.gapHint || '').includes('还没有译文'), data.gapHint);
-  check('AI 草稿提示出现', String(data.draftTag || '').includes('AI 草稿'), data.draftTag);
-  check('草稿填进了译文输入框', data.draftValue === FAKE_TEXT[0], data.draftValue);
-  check('采纳后待译只剩 1 条', has(data.afterAcceptMeta, '1 条待译'), data.afterAcceptMeta);
-  check('采纳后表格第 2 条是译文', data.afterAcceptSub === FAKE_TEXT[0], data.afterAcceptSub);
-  check('采纳后输入框仍是译文', data.afterAcceptValue === FAKE_TEXT[0], data.afterAcceptValue);
-  check('截图态仍是草稿（未采纳）', String(data.finalTag || '').includes('AI 草稿'), data.finalTag);
-  check('截图态草稿是第二句', data.finalDraft === FAKE_TEXT[1], data.finalDraft);
+  check('补译结果直接落框（不需要点「采纳」）', data.landedValue === FAKE_TEXT[0], {
+    landed: data.landedValue,
+    aiError: data.aiError,
+  });
+  check('不再出现「AI 草稿 · 未保存」那一条', data.draftGone === true, data.draftGone);
+  check('补译后按钮回到可点（不再「正在译…」）', data.btnAfter === 'AI 重译' && !data.btnDisabled, {
+    btn: data.btnAfter,
+    disabled: data.btnDisabled,
+  });
+  check('toast 写明「已补译」且带撤销提示', /已补译/.test(data.punchToast || ''), data.punchToast);
+  check('补译后待译只剩 1 条', has(data.afterPunchMeta, '1 条待译'), data.afterPunchMeta);
+  check('补译后表格第 2 条是译文', data.afterPunchSub === FAKE_TEXT[0], data.afterPunchSub);
+  check('补译后输入框仍是译文', data.afterPunchValue === FAKE_TEXT[0], data.afterPunchValue);
+  check(
+    '⌘Z 一步退回「待译」（表格与整轨读数同时回退）',
+    data.afterUndoSub === '待译' && has(data.afterUndoMeta, '2 条待译'),
+    { sub: data.afterUndoSub, meta: data.afterUndoMeta },
+  );
+  check('截图态是补译完成（不是草稿）', data.finalDraftGone === true, data.finalDraftGone);
+  check('截图态是第二句的补译结果', data.finalDraft === FAKE_TEXT[1], data.finalDraft);
 
   check('只发起了 2 次补译请求', requests.length === 2, requests.length);
   const first = JSON.parse(requests[0]?.messages?.[1]?.content || '{}');
