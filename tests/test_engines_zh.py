@@ -9,10 +9,10 @@ from __future__ import annotations
 import pytest
 
 from core import audit, engines, params, report
-from core.sherpa_asr import FireRedAsrEngine, ParakeetEngine, SenseVoiceEngine, SherpaAsrConfig
+from core.sherpa_asr import FireRedAsrEngine, ParakeetEngine, SherpaAsrConfig
 
-ZH_KEYS = ("sensevoice", "firered")
-SHERPA_KEYS = ("sensevoice", "firered", "parakeet")
+ZH_KEYS = ("firered",)
+SHERPA_KEYS = ("firered", "parakeet")
 
 
 def test_chinese_engines_are_registered_and_optional(monkeypatch, tmp_path):
@@ -64,7 +64,7 @@ def test_window_review_capability_lives_in_the_registry():
 
 
 def test_family_of_rejects_unknown_engine():
-    assert engines.family_of("sensevoice") == "sherpa"
+    assert engines.family_of("firered") == "sherpa"
     assert engines.family_of("whisper") == "whisper"
     with pytest.raises(KeyError):
         engines.family_of("nope")
@@ -72,13 +72,13 @@ def test_family_of_rejects_unknown_engine():
 
 def test_sherpa_params_map_onto_one_config_dataclass():
     kwargs = params.config_kwargs(
-        "sensevoice",
-        {"sensevoice.max_cue_chars": 22, "sensevoice.use_itn": False, "sensevoice.num_threads": 4},
+        "firered",
+        {"firered.max_cue_chars": 22, "firered.use_itn": False, "firered.num_threads": 2},
     )
     config = SherpaAsrConfig(**kwargs)
     assert config.max_cue_chars == 22
     assert config.use_itn is False
-    assert config.num_threads == 4
+    assert config.num_threads == 2
 
     # 跨引擎的键与拼错的键都必须被丢掉，不能把 422 变成 TypeError。
     firered = SherpaAsrConfig(
@@ -98,15 +98,13 @@ def test_sherpa_params_are_clamped():
 
 
 def test_engine_classes_point_at_their_own_weights(tmp_path):
-    sense = SenseVoiceEngine(model_dir=tmp_path / "sv")
     fired = FireRedAsrEngine(model_dir=tmp_path / "fr")
+    parakeet = ParakeetEngine(model_dir=tmp_path / "pk")
 
-    assert sense.key == "sensevoice" and fired.key == "firered"
-    assert sense.model_dir.name == "sv"
-    assert (tmp_path / "sv" / "model.int8.onnx") in [
-        sense.model_dir / name for name in sense.required_files
-    ]
+    assert fired.key == "firered" and parakeet.key == "parakeet"
+    assert fired.model_dir.name == "fr"
     assert "encoder.int8.onnx" in fired.required_files
+    assert "joiner.int8.onnx" in parakeet.required_files
 
 
 def test_audit_marks_timestamp_review_as_unavailable_for_chinese_engines():
@@ -140,15 +138,16 @@ def _sherpa_report():
     }
     return report.build_report_data(
         media_name="episode.mkv",
-        out_filename="episode.SenseVoice-Small.srt",
-        out_path="/tmp/episode.SenseVoice-Small.srt",
-        engine_name="SenseVoice-Small 中文",
+        out_filename="episode.FireRedASR2-AED.srt",
+        out_path="/tmp/episode.FireRedASR2-AED.srt",
+        engine_name="FireRedASR2-AED",
         output_format="SRT",
         elapsed_time=12.0,
         cue_count=2,
         char_count=20,
         is_qwen=False,
         engine_family="sherpa",
+        engine_key="firered",
         config=SherpaAsrConfig(),
         align_stats=align_stats,
     )
@@ -162,7 +161,7 @@ def test_report_uses_sherpa_wording():
     assert data["quality"]["qwen_limited"] is True
     assert "token 时间戳" in data["raw_text"]
     assert "幻觉门控】未触发" not in data["raw_text"]
-    assert "SenseVoice-Small / FireRedASR2-AED" in data["raw_text"]
+    assert "FireRedASR2-AED（sherpa-onnx · ONNX · CPU）" in data["raw_text"]
     sections = {section["id"]: section for section in data["sections"]}
     assert sections["hallucination"].get("disabled") is True
     assert sections["alignment"]["headline"].startswith("共 3 个语音段")
@@ -174,12 +173,12 @@ def test_load_rebuilds_recognizer_with_the_per_call_config(monkeypatch, tmp_path
 
     calls: list[tuple[int, bool]] = []
 
-    class _Dummy(SenseVoiceEngine):
+    class _Dummy(FireRedAsrEngine):
         def _create_recognizer(self, sherpa_onnx, cfg):
             calls.append((cfg.num_threads, cfg.use_itn))
             return object()
 
-    engine = _Dummy(model_dir=tmp_path / "sv")
+    engine = _Dummy(model_dir=tmp_path / "fr")
     monkeypatch.setattr(engine, "ensure_model", lambda progress_cb=None: None)
     monkeypatch.setattr(sherpa_asr, "_import_sherpa", lambda: object())
     monkeypatch.setattr(sherpa_asr, "_load_vad", lambda: object())
@@ -246,28 +245,3 @@ def test_parakeet_engine_contract_and_transducer_load(monkeypatch, tmp_path):
     )
     assert "Parakeet-TDT v3" in rep["raw_text"]
     assert "120" in rep["raw_text"] or "48 字符" in rep["raw_text"]
-
-
-def test_sensevoice_language_param_and_rebuild(monkeypatch, tmp_path):
-    """SenseVoice 语种参数默认 auto，切换语言必须触发识别器重建。"""
-    assert params.defaults_for("sensevoice")["sensevoice.language"] == "auto"
-    assert params.config_kwargs("sensevoice", {"sensevoice.language": "en"})["language"] == "en"
-    assert params.normalize("sensevoice", {"sensevoice.language": "invalid"})["sensevoice.language"] == "auto"
-
-    from core import sherpa_asr
-
-    langs: list[str] = []
-
-    class _Dummy(SenseVoiceEngine):
-        def _create_recognizer(self, sherpa_onnx, cfg):
-            langs.append(cfg.language)
-            return object()
-
-    engine = _Dummy(model_dir=tmp_path / "sv")
-    monkeypatch.setattr(engine, "ensure_model", lambda progress_cb=None: None)
-    monkeypatch.setattr(sherpa_asr, "_import_sherpa", lambda: object())
-    monkeypatch.setattr(sherpa_asr, "_load_vad", lambda: object())
-
-    engine.load(config=SherpaAsrConfig(language="auto"))
-    engine.load(config=SherpaAsrConfig(language="en"))
-    assert langs == ["auto", "en"]

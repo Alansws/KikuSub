@@ -1,0 +1,146 @@
+{
+  "version": 1,
+  "description": "core/filler_clean.py 的黄金测试集：每条都是原型实测跑出来的错误，不是设想（执行方案 §3.4）。opts.tier 取 safe / all；opts.muted 为「明确不想删」的词。",
+  "cases": [
+    {
+      "name": "空引号残骸：引号内剥完什么都不剩，整条回退（规则 5）",
+      "input": "「あっ、」そう",
+      "opts": { "tier": "safe", "muted": [] },
+      "expected": "「あっ、」そう",
+      "hits": []
+    },
+    {
+      "name": "悬挂长音：ー 不在 BOUNDARY，最长优先失效时不许剥出 ーそうだよね（规则 2）",
+      "input": "あーそうだよね、早く動かしたい",
+      "opts": { "tier": "safe", "muted": [] },
+      "expected": "あーそうだよね、早く動かしたい",
+      "hits": []
+    },
+    {
+      "name": "实词被吃：いっ 命中安全档，但 ぱ 不是边界（规则 2）",
+      "input": "いっぱいしたいでしょ?",
+      "opts": { "tier": "safe", "muted": [] },
+      "expected": "いっぱいしたいでしょ?",
+      "hits": []
+    },
+    {
+      "name": "问号护航：はぁ？ 是「没听清，反问」，不删（规则 4）",
+      "input": "はぁ？何それ",
+      "opts": { "tier": "safe", "muted": [] },
+      "expected": "はぁ？何それ",
+      "hits": []
+    },
+    {
+      "name": "纯叹词条：剥完为空时停在上一轮，绝不产出空字幕（规则 3）",
+      "input": "あっ…",
+      "opts": { "tier": "safe", "muted": [] },
+      "expected": "あっ…",
+      "hits": []
+    },
+    {
+      "name": "纯叹词条（促音变体）：同上（规则 3）",
+      "input": "んっ…",
+      "opts": { "tier": "safe", "muted": [] },
+      "expected": "んっ…",
+      "hits": []
+    },
+    {
+      "name": "无边界实词：首字是候选词但没有分隔符（规则 2）",
+      "input": "あなたが好き",
+      "opts": { "tier": "safe", "muted": [] },
+      "expected": "あなたが好き",
+      "hits": []
+    },
+    {
+      "name": "无边界实词：あそこ",
+      "input": "あそこ",
+      "opts": { "tier": "safe", "muted": [] },
+      "expected": "あそこ",
+      "hits": []
+    },
+    {
+      "name": "无边界实词：あつい",
+      "input": "あつい",
+      "opts": { "tier": "safe", "muted": [] },
+      "expected": "あつい",
+      "hits": []
+    },
+    {
+      "name": "すー 命中安全档但 ご 不是边界",
+      "input": "すーごー",
+      "opts": { "tier": "safe", "muted": [] },
+      "expected": "すーごー",
+      "hits": []
+    },
+    {
+      "name": "连续分隔符：あー…… 要一次吞干净，否则残留 …… 触发规则 6 误回退（规则 2b）",
+      "input": "あー……すごい",
+      "opts": { "tier": "safe", "muted": [] },
+      "expected": "すごい",
+      "hits": ["あー"]
+    },
+    {
+      "name": "连续分隔符：顿号 + 全角空格一起吞，不许残留空格",
+      "input": "あっ、　すごい",
+      "opts": { "tier": "safe", "muted": [] },
+      "expected": "すごい",
+      "hits": ["あっ"]
+    },
+    {
+      "name": "闭合符不被吞：」只用来证明边界，吞掉就把对话边界吃没了（规则 6）",
+      "input": "あっ、」そう",
+      "opts": { "tier": "safe", "muted": [] },
+      "expected": "あっ、」そう",
+      "hits": []
+    },
+    {
+      "name": "剥到纯拟声为止：ん、ちゅ… 只剥 ん，剩下的 ちゅ… 不许再剥成空（规则 3）",
+      "input": "ん、ちゅ…",
+      "opts": { "tier": "all", "muted": [] },
+      "expected": "ちゅ…",
+      "hits": ["ん"]
+    },
+    {
+      "name": "绝不复用 Tier A：ぐちゅぐちゅ 是用户要保留的语块（F6 回归）",
+      "input": "ぐちゅぐちゅ、気持ちいい",
+      "opts": { "tier": "safe", "muted": [] },
+      "expected": "ぐちゅぐちゅ、気持ちいい",
+      "hits": []
+    },
+    {
+      "name": "绝不复用 Tier A：そうそう 是实词",
+      "input": "そうそう、そうだね",
+      "opts": { "tier": "safe", "muted": [] },
+      "expected": "そうそう、そうだね",
+      "hits": []
+    },
+    {
+      "name": "muted 最优先：用户说别删，边界成立也不许删（规则 0）",
+      "input": "あー、ダメダメ",
+      "opts": { "tier": "safe", "muted": ["あー"] },
+      "expected": "あー、ダメダメ",
+      "hits": []
+    },
+    {
+      "name": "连续拟声串：剥了等于没剥，整条不剥（规则 7）",
+      "input": "ぺろっ、ぺろぺろ…",
+      "opts": { "tier": "safe", "muted": [] },
+      "expected": "ぺろっ、ぺろぺろ…",
+      "hits": []
+    },
+    {
+      "name": "连续拟声串：连剥两轮后仍是拟声（规则 7）",
+      "input": "ちゅ…れろ…れろ…",
+      "opts": { "tier": "safe", "muted": [] },
+      "expected": "ちゅ…れろ…れろ…",
+      "hits": []
+    },
+    {
+      "name": "同档对照：剥离后剩下的是台词，那就正常剥，规则 7 不该误伤（#22）",
+      "input": "ぺろっ、気持ちいいね…",
+      "opts": { "tier": "safe", "muted": [] },
+      "expected": "気持ちいいね…",
+      "hits": ["ぺろっ"]
+    }
+  ]
+}

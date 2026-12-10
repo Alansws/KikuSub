@@ -24,6 +24,7 @@
 
 import { api, type ReshapePromptPayload } from './api';
 import { needsSegments, planSegments, type AiSegment, type SegmentOptions } from './aiSegments';
+import { EMPTY_PLAN, type SegmentPlan } from './segmentPlan';
 import { clipSpan, isFullClip } from './clipRange';
 import {
   DEFAULT_BATCH_SIZE,
@@ -90,6 +91,8 @@ export const reshape = $state({
   mode: 'rewrite' as ReshapeMode,
   source: 'single' as ReshapeSource,
   longMode: false,
+  /** K-3：显式分批处理开关（SegmentPlannerBar），与 longMode 同步。 */
+  segmentsOn: false,
   segments: [] as AiSegment[],
   segmentIndex: 0,
   /** 段 key → 已解析待覆盖的新稿。 */
@@ -115,6 +118,8 @@ export const reshape = $state({
   batchTo: 0,
   batchManual: false,
   batchSize: DEFAULT_BATCH_SIZE,
+  /** 粘贴解析时默认自动折叠口语单条内多余硬换行（>7s 多行提示卡保留）。 */
+  flattenNewlines: true,
 });
 
 /** 计划版本号：只在 buildPlan 里自增，模块级、不进 $state。 */
@@ -230,6 +235,7 @@ export function resetReshape() {
   reshape.prompt = null;
   reshape.errors = [];
   reshape.longMode = false;
+  reshape.segmentsOn = false;
   reshape.segments = [];
   reshape.segmentIndex = 0;
   reshape.batchManual = false;
@@ -283,10 +289,62 @@ export function activeDraft(): ReshapeDraftState | null {
 function clearPlan() {
   reshape.plan = null;
   reshape.longMode = false;
+  reshape.segmentsOn = false;
   reshape.segments = [];
   reshape.segmentIndex = 0;
   reshape.stale = false;
   reshape.staleReason = '';
+}
+
+/**
+ * K-3 桥接：把重排自己的冻结计划映射成 `SegmentPlannerBar` 吃的 `SegmentPlan`。
+ *
+ * 关键：这里**只读** `reshape.segments` / `reshape.plan`，不调用 `buildPlan()` ——
+ * 重排的段是「A 的 1 基条号区间」，过一次覆盖后 `currentRangeFor()` 会按已覆盖段
+ * 的 delta 平移；`draft.digest` / `applyReshapeDraft()` 的 `replace_range` 语义完全
+ * 不动。SegmentPlannerBar 只拿它画胶囊和切段，条号投影仍由重排自己算。
+ */
+export function reshapePlanBridge(): SegmentPlan {
+  if (!reshape.plan || !reshape.segments.length) return EMPTY_PLAN;
+  return {
+    key: reshape.plan.key,
+    chunkSize: SEGMENT_OPTIONS.targetCues ?? 150,
+    duration: app.media?.duration ?? 0,
+    segments: reshape.segments.map((seg, i) => ({
+      index: i + 1,
+      start: seg.start,
+      end: seg.end,
+      fromIndex: seg.from - 1,
+      toIndex: seg.to - 1,
+      count: seg.count,
+    })),
+  };
+}
+
+/** 分批处理开关：打开即按当前范围定计划，关闭则清掉计划（不动 draft/digest）。 */
+export function setReshapeSegmentsOn(on: boolean) {
+  if (on === reshape.segmentsOn) return;
+  if (!on) {
+    clearPlan();
+    return;
+  }
+  ensureReshapePlan();
+  if (!reshape.plan && app.cues.length) replanReshapeSegments();
+  reshape.segmentIndex = 0;
+}
+
+/** 胶囊选段：沿用重排自己的 setSegment（清粘贴框），并把 1 基胶囊号转成 0 基。 */
+export function selectReshapeSegment(index: number) {
+  if (!reshape.segmentsOn) return;
+  setSegment(index - 1);
+}
+
+export function stepReshapeSegment(direction: 1 | -1) {
+  if (!reshape.segmentsOn) return;
+  const total = reshape.segments.length;
+  if (total <= 1) return;
+  const next = Math.min(total, Math.max(1, reshape.segmentIndex + 1 + direction));
+  if (next !== reshape.segmentIndex + 1) selectReshapeSegment(next);
 }
 
 /**
@@ -314,6 +372,7 @@ function buildPlan(reason: string) {
   };
   reshape.plan = plan;
   reshape.longMode = longMode;
+  reshape.segmentsOn = longMode;
   reshape.segments = segments;
   reshape.segmentIndex = clampIndex(reshape.segmentIndex, segments.length);
   reshape.stale = false;
@@ -496,6 +555,7 @@ export function restoreReshapePlan(at: number): boolean {
   reshape.plan = plan;
   reshape.segments = plan.segments;
   reshape.longMode = plan.longMode;
+  reshape.segmentsOn = plan.longMode;
   reshape.segmentIndex = clampIndex(reshape.segmentIndex, plan.segments.length);
   reshape.applied = { ...snap.applied };
   reshape.drafts = { ...snap.drafts };
@@ -527,6 +587,7 @@ export function setMode(mode: ReshapeMode) {
   reshape.pasteOpen = false;
   reshape.errors = [];
   reshape.longMode = false;
+  reshape.segmentsOn = false;
   reshape.segments = [];
   reshape.segmentIndex = 0;
   reshape.stale = false;
@@ -665,7 +726,7 @@ export async function parseReshapeText(text?: string): Promise<boolean> {
     : { from: segment.from, to: segment.to };
   reshape.parsing = true;
   try {
-    const draft = await api.parseReshape(raw, range.from, range.to);
+    const draft = await api.parseReshape(raw, range.from, range.to, reshape.flattenNewlines);
     const issues: Record<number, string> = {};
     for (const issue of draft.diagnostics.issues) issues[issue.index] = issue.label;
     reshape.drafts[segmentKey(segment)] = {
@@ -679,8 +740,11 @@ export async function parseReshapeText(text?: string): Promise<boolean> {
     reshape.errors = [];
     reshape.text = '';
     reshape.pasteOpen = false;
+    const flatHint = draft.flattened_newlines
+      ? `，已合为单行 ${draft.flattened_newlines} 条`
+      : '';
     toast(
-      `已解析 ${draft.diagnostics.count} 条（原 ${draft.diagnostics.count_before} 条），扫一眼再覆盖`,
+      `已解析 ${draft.diagnostics.count} 条（原 ${draft.diagnostics.count_before} 条${flatHint}），扫一眼再覆盖`,
     );
     return true;
   } catch (err) {

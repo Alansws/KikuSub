@@ -16,9 +16,14 @@
     splitCueAt,
     tts,
   } from '../../lib/store.svelte';
-  import { canSplitAt } from '../../lib/cueEdit';
+  import { chooseSplitTime } from '../../lib/timelineQa';
   import { portal } from '../../lib/portal';
   import { tcShort } from '../../lib/time';
+  import { currentFlagCount, flagFilter, toggleCurrentFlag } from '../../lib/reviewFlags.svelte';
+  import { cueRangeForAdd } from '../../lib/cueInsertPlan';
+  import { clipBusy, exportCueAudioClip } from '../../lib/audioClip.svelte';
+  import { isCueFlagged } from '../../lib/reviewFlags';
+  import { openLexiconCapture } from '../../lib/lexicon.svelte';
 
   interface ContextMenuState {
     x: number;
@@ -48,20 +53,44 @@
     voiceDialog?: VoiceDialogState | null;
   } = $props();
 
-  const canSplit = $derived.by(() => {
+  /**
+   * 落刀点（`null` = 这条太短，切不了）。
+   *
+   * 2026-12-09 修 bug：原来判据是 `canSplitAt(cue, m.t)`，而字幕表整行右键传进来
+   * 的 `t` 是**这一句的起点**——起点永远不满足「在句内 0.1s 以上」，于是右键表格
+   * 行时「切割字幕」这一条根本不会出现（只有点波形才有）。既然切分从检查器挪到了
+   * 右键菜单，这个入口就必须对表格行也成立：按 `chooseSplitTime()` 取「播放头在
+   * 句内就切在播放头，否则按中点」，与检查器原来的口径完全一致。
+   */
+  const cutAt = $derived.by(() => {
+    const m = menu;
+    if (!m || m.index < 0) return null;
+    const cue = app.cues[m.index];
+    if (!cue) return null;
+    return chooseSplitTime(cue.start, cue.end, play.time);
+  });
+
+  const canSplit = $derived(cutAt !== null);
+
+  /** 右键点中的那一句是否已被标记为疑难句（菜单项要显示「标记」还是「取消标记」）。 */
+  const targetFlagged = $derived.by(() => {
     const m = menu;
     if (!m || m.index < 0) return false;
-    const cue = app.cues[m.index];
-    return Boolean(cue && canSplitAt(cue, m.t));
+    return isCueFlagged(app.cues[m.index], app.uncertain);
   });
+
+  /** 整片疑难句总数：0 条时「只看疑难句」没有意义，菜单里就不放这一条。 */
+  const flagTotal = $derived(currentFlagCount());
+  const clipRunning = $derived(clipBusy.index >= 0);
 
   function splitHere() {
     const m = menu;
+    const at = cutAt;
     menu = null;
-    if (!m || m.index < 0) return;
+    if (!m || m.index < 0 || at === null) return;
     laneSelection = [];
     selection = null;
-    void splitCueAt(m.index, m.t);
+    void splitCueAt(m.index, at);
   }
 
   function mergeHere(indices: number[]) {
@@ -71,10 +100,26 @@
     void mergeCuesAt(indices);
   }
 
+  /**
+   * 「添加字幕」的落点（2026-12-09 修）：**有时间选区就按选区铺一条**，
+   * 没有才在光标处居中插 0.8 秒。
+   *
+   * 旧实现永远走 `insertCueAt(t)`，把用户框好的一段时间丢在一边——用户必须先加
+   * 一条 0.8 秒、再手动把字幕条拉到选区上重新对齐。判定（落点是否在选区内、
+   * 选区是否只是「点了一条已有字幕」）在 `lib/cueInsertPlan.ts` 的
+   * `cueRangeForAdd()`，纯函数有单测。
+   */
+  const addRange = $derived.by(() => {
+    const m = menu;
+    if (!m) return null;
+    return cueRangeForAdd(selection, app.cues, m.t);
+  });
+
   async function addCueHere() {
     const t = menu?.t ?? play.time;
+    const range = addRange;
     menu = null;
-    await insertCueAt(t);
+    await insertCueAt(t, range);
   }
 
   /** 右键「以此句音频新建音色」：先给角色起名，再让后端精确切片。 */
@@ -95,6 +140,47 @@
     menu = null;
     if (cue) previewRange(cue.start, cue.end);
   }
+
+  /**
+   * 右键「标记 / 取消疑难句」（2026-12-09 新增）。
+   *
+   * 之前标记的唯一入口是检查器时间码旁那枚小旗，用户报「只有那一个入口」。
+   * 表格行与波形字幕条都走同一个 `menu.index`，所以这一条在两个区域都生效。
+   * 走 `toggleCurrentFlag()` 的同一套服务端请求：一次操作 = 一步 ⌘Z。
+   */
+  function toggleFlagHere() {
+    const index = menu?.index ?? -1;
+    menu = null;
+    if (index < 0) return;
+    play.selected = index;
+    void toggleCurrentFlag();
+  }
+
+  /**
+   * 右键「收入个人词库」（2026-12-09）：直开 `LexiconCaptureSheet`。
+   *
+   * 文案**不带尾部省略号**（`test_ui_label_hygiene.py` 的全站口径：`…` 只留给
+   * 「正在进行」与「内容被截断」）；`检查器当前句的操作行` 里不加按钮（那一行已有
+   * 6 个元素，348px 检查器宽度塞不下），入口就这两个：本菜单与收录面板本身。
+   *
+   * 示例会带上**这一句**的 JP / ZH（而不是当前选中句）：用户在表格行上右键哪句，
+   * 想记的就是哪句。
+   */
+  function captureLexiconHere() {
+    const index = menu?.index ?? -1;
+    menu = null;
+    if (index < 0) return;
+    openLexiconCapture({ index });
+  }
+
+  /** 右键「导出这一句的音频片段」：任意字幕都能导，与是否疑难无关。 */
+  function exportClipHere() {
+    const index = menu?.index ?? -1;
+    menu = null;
+    if (index < 0) return;
+    play.selected = index;
+    void exportCueAudioClip(index);
+  }
 </script>
 
 {#if menu}
@@ -114,7 +200,11 @@
     <div class="ctx-head">
       <span>{tcShort(menu.t)}</span>
       <span class="ctx-hint">
-        {menu.index >= 0 ? `第 ${menu.index + 1} 句` : '0.8 秒'}
+        {menu.index >= 0
+          ? `第 ${menu.index + 1} 句`
+          : addRange
+            ? `选区 ${(addRange.end - addRange.start).toFixed(2)} 秒`
+            : '0.8 秒'}
       </span>
     </div>
     {#if menu.merge.length >= 2}
@@ -143,6 +233,54 @@
           <span class="ctx-hint">分成两句</span>
         </button>
       {/if}
+      <!-- 疑难句标记的正规入口（2026-12-09）：表格行与波形字幕条共用这一份菜单，
+           所以两处右键都能标记 / 取消。检查器那枚小旗保留为快捷入口，不再是唯一路径。 -->
+      <button
+        class="ctx-item"
+        class:ctx-warn={!targetFlagged}
+        onclick={toggleFlagHere}
+        role="menuitem"
+        data-ctx-flag
+        title={targetFlagged
+          ? '取消这一句的疑难标记（⌘Z 可撤回）'
+          : '标为待回听 / 低把握：不改字幕文本，只是你自己的待办（⌘Z 可撤回）'}
+      >
+        <Icon name="flag" size={12} />
+        <span class="ctx-label">{targetFlagged ? '取消疑难标记' : '标记为疑难句'}</span>
+        <span class="ctx-hint">{targetFlagged ? '取消' : '待回听 / 低把握'}</span>
+      </button>
+      {#if flagTotal > 0}
+        <button
+          class="ctx-item"
+          class:on={flagFilter.only}
+          onclick={() => {
+            menu = null;
+            flagFilter.only = !flagFilter.only;
+          }}
+          role="menuitem"
+          title={flagFilter.only
+            ? `正在只看疑难句（${flagTotal} 条）：点这里回到全量字幕列表`
+            : `只看这 ${flagTotal} 条疑难句`}
+        >
+          <Icon name="listcheck" size={12} />
+          <span class="ctx-label">{flagFilter.only ? '显示全部字幕' : '只看疑难句'}</span>
+          <span class="ctx-hint">{flagTotal} 条</span>
+        </button>
+      {/if}
+      <div class="ctx-sep"></div>
+      <!-- 导出这一句的音频片段：任意一句都能导（不限疑难句），所以菜单项不写「疑难」二字。 -->
+      <button
+        class="ctx-item"
+        onclick={exportClipHere}
+        disabled={clipRunning}
+        role="menuitem"
+        data-ctx-clip
+        title="把这一句的原声抽成无损 WAV（前后各留 0.5 秒），用系统保存对话框选位置"
+      >
+        <Icon name="export" size={12} />
+        <span class="ctx-label">导出这句音频片段</span>
+        <span class="ctx-hint">{clipRunning ? '导出中' : '无损 WAV'}</span>
+      </button>
       <button
         class="ctx-item"
         onclick={() => openVoiceDialog(menu!.index)}
@@ -156,11 +294,28 @@
         <span class="ctx-label">试听这句原声</span>
       </button>
       <div class="ctx-sep"></div>
+      <!-- 收录发生在「正在听这一句」的时刻，所以入口距「试听」只有一条分隔线 -->
+      <button
+        class="ctx-item"
+        onclick={captureLexiconHere}
+        role="menuitem"
+        data-ctx-lexicon
+        title="把这一句里的词连同原文 / 译文例句收进跨片个人词库（速查：⌘⇧Y）"
+      >
+        <Icon name="book" size={12} />
+        <span class="ctx-label">收入个人词库</span>
+        <span class="ctx-hint">错写与语块</span>
+      </button>
+      <div class="ctx-sep"></div>
     {/if}
-    <button class="ctx-item" onclick={addCueHere} role="menuitem">
+    <button class="ctx-item" onclick={addCueHere} role="menuitem" data-ctx-add-cue>
       <Icon name="plus" size={12} />
       <span class="ctx-label">添加字幕</span>
-      <span class="ctx-hint">在光标处居中插入空字幕</span>
+      <span class="ctx-hint">
+        {addRange
+          ? `按选区铺 ${(addRange.end - addRange.start).toFixed(2)} 秒`
+          : '在光标处居中插入空字幕'}
+      </span>
     </button>
   </div>
 {/if}
@@ -232,7 +387,7 @@
     appearance: none;
     border: 0;
     background: transparent;
-    color: var(--text);
+    color: var(--ink);
     font: inherit;
     width: 100%;
     display: flex;
@@ -247,6 +402,28 @@
   .ctx-item:hover {
     background: var(--accent);
     color: var(--on-accent);
+  }
+  .ctx-item:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .ctx-item:disabled:hover {
+    background: transparent;
+    color: var(--ink);
+  }
+  /* 疑难标记用朱色图标（与表格页边的小旗同色）：它是「我自己的待办」，
+     不是又一个普通编辑动作。悬停时整行仍走 accent 高亮。 */
+  .ctx-item.ctx-warn :global(svg) {
+    color: var(--warn);
+  }
+  .ctx-item.ctx-warn:hover :global(svg) {
+    color: var(--on-accent);
+  }
+  .ctx-item.on {
+    background: var(--warn-soft);
+  }
+  .ctx-item.on .ctx-hint {
+    color: var(--warn);
   }
   .ctx-label {
     flex: 0 0 auto;

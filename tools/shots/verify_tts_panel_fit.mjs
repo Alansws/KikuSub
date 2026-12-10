@@ -1,19 +1,28 @@
 #!/usr/bin/env node
 /**
- * 检查器「朗读 ⚙」展开面板的窄栏几何回归（2026-11-26 真机报障）。
+ * 检查器「朗读 ▾」弹层的窄栏几何回归（2026-11-26 真机报障 → 2026-12-10 重写）。
  *
- * 现场：检查器固定 348px（最小窗口 1080×680 也是这个宽度）。拥有 OmniVoice
- * 克隆音色时点开 `朗读 ⚙`，展开面板的内容超出检查器右边界被裁掉：
- *   - 第一行 `音量已…`（.tts-meta）被截断；
- *   - 第二行 `1.0× | 上传 | 截取 | 音色库 1 | 管理` 最右侧按钮被切掉一半。
+ * ## 缘起
  *
- * 这里不开窗地量三组数：
- *   1. 检查器与面板自身的 `scrollWidth <= clientWidth`（不许横向溢出）；
- *   2. 面板内**每一个**按钮 / 下拉框的 boundingBox 都落在检查器左右边界内；
- *   3. 关键文案（音色库的计数、管理的按钮）真的在可见范围内，而不是被裁掉。
+ * 2026-11-26：检查器固定 348px（最小窗口也是这个宽度）。有 OmniVoice 克隆音色时
+ * 点开 `朗读 ⚙`，面板内容超出检查器右边界被裁：第一行 `音量已…` 被截断，
+ * 第二行最右侧按钮只剩半截。当时修的是「面板不能比 348px 宽」。
  *
- * 走主进程 `--screenshot` 静默路径（透明窗口 + capturePage + app.exit），
- * 桌面上不出现。断言失败退出码非 0。
+ * 2026-12-10：B4 把 TTS 按钮挪到操作行第 2 位，弹层改成向左展开，于是被
+ * `aside.inspector` 的 `overflow: hidden` + `.ins-scroll` 的 `overflow-y: auto`
+ * 切掉了**左半边**——只剩半个下拉框和 `x | 1.2x`、管理音色。
+ * 根治手段是迁到 `PopoverControl`（portal 到 body + 视口夹紧），
+ * 通用几何断言在 `verify_popover_clip.mjs`；本脚本保留**这一屏的产品级断言**：
+ * 弹层里的标题、下拉框、三个速度档、两个底部动作都真的看得见、可点。
+ *
+ * ## 断言
+ *
+ * 1. 弹层已展开，且**挂在 body 下**（不是检查器的子树成员）；
+ * 2. 弹层四边都在视口内、宽高未坍缩；
+ * 3. 检查器 / 滚动区没有因弹层而产生的横向溢出；
+ * 4. 标题（音色名）、引擎标签、音色下拉框、`0.8× / 1.0× / 1.2×` 三档、
+ *    `截取建音色` / `管理音色` 两个动作全部在弹层矩形内且宽度 > 0；
+ * 5. 检查器仍是 348px（窄栏前提没被绕过）。
  *
  * 用法：
  *   node tools/shots/verify_tts_panel_fit.mjs
@@ -51,9 +60,17 @@ const EVAL = String.raw`
       }
       return null;
     };
+    const text = (el) => (el?.textContent || '').replace(/\s+/g, ' ').trim();
     const box = (el) => {
       const r = el.getBoundingClientRect();
-      return { left: r.left, right: r.right, width: r.width, top: r.top, height: r.height };
+      return {
+        left: Math.round(r.left),
+        right: Math.round(r.right),
+        top: Math.round(r.top),
+        bottom: Math.round(r.bottom),
+        w: Math.round(r.width),
+        h: Math.round(r.height),
+      };
     };
 
     try {
@@ -61,97 +78,66 @@ const EVAL = String.raw`
       await waitFor(() => document.querySelector('.wave-wrap'), 30000);
       await sleep(900);
 
-      // 点开「朗读 ⚙」
-      const gear = await waitFor(() => document.querySelector('.tts-more'));
-      if (!gear) return JSON.stringify({ error: '没有找到朗读设置按钮 .tts-more' });
-      gear.click();
-      const panel = await waitFor(() => document.querySelector('.tts-panel'), 4000);
-      await sleep(360);
+      // 点开「朗读 ▾」
+      const more = await waitFor(() => document.querySelector('.tts-slot .tts-more'));
+      if (!more) return JSON.stringify({ error: '没有找到朗读设置按钮 .tts-more' });
+      more.click();
+      const panel = await waitFor(() => document.querySelector('.tts-pop'), 4000);
+      await sleep(320);
+      if (!panel) return JSON.stringify({ error: '弹层没有出现（.tts-pop）' });
 
       const aside = document.querySelector('.inspector');
-      const scroll = document.querySelector('.ins-scroll');
-      const asideBox = box(aside);
-      const panelBox = panel ? box(panel) : null;
+      const insScroll = document.querySelector('.ins-scroll');
+      const panelBox = box(panel);
+      const vp = { w: window.innerWidth, h: window.innerHeight };
 
-      // 面板里所有交互控件 + 关键文案节点
-      const controls = panel
-        ? [...panel.querySelectorAll('button, select, .tts-panel-row > * > *')]
-        : [];
-      const outside = [];
-      for (const el of controls) {
-        const r = box(el);
-        if (!r.width && !r.height) continue;
-        if (r.left < asideBox.left - 0.5 || r.right > asideBox.right + 0.5) {
-          outside.push({
-            cls: (el.className || el.tagName || '').toString().slice(0, 60),
-            text: (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 24),
-            left: Math.round(r.left),
-            right: Math.round(r.right),
-          });
+      // 弹层内该出现的每一块：标题、引擎、下拉框、三档速度、两个底部动作
+      const wanted = [
+        ['.tts-pop-title', '音色名标题'],
+        ['.tts-pop-engine', '引擎标签'],
+        ['.tts-select-wrap', '音色下拉框'],
+        ['.tts-pop-foot .ui-btn', '底部动作'],
+      ];
+      const missing = [];
+      const outOfPanel = [];
+      for (const [sel, label] of wanted) {
+        const el = panel.querySelector(sel);
+        if (!el) {
+          missing.push(label);
+          continue;
+        }
+        const b = box(el);
+        if (b.w < 1 || b.h < 1) missing.push(label + '（尺寸 0）');
+        else if (b.left < panelBox.left - 1 || b.right > panelBox.right + 1) {
+          outOfPanel.push({ label, b });
         }
       }
 
-      const manage = panel
-        ? [...panel.querySelectorAll('.tts-action')].find((b) =>
-            (b.textContent || '').includes('管理'),
-          )
-        : null;
-      const voiceBtn = panel
-        ? [...panel.querySelectorAll('.tts-action')].find((b) =>
-            (b.textContent || '').includes('音色库'),
-          )
-        : null;
+      const speeds = [...panel.querySelectorAll('[aria-label="朗读语速"] button')].map((b) => ({
+        label: text(b),
+        w: Math.round(b.getBoundingClientRect().width),
+      }));
+      const footActions = [...panel.querySelectorAll('.tts-pop-foot button')].map((b) => text(b));
 
-      // 面板行内是否有被挤成 0 宽 / 完全落到右边界的元素
-      const clipped = panel
-        ? [...panel.querySelectorAll('.tts-action, .tts-select-wrap')]
-            .filter((el) => {
-              const r = box(el);
-              return r.right > asideBox.right + 0.5 || r.width < 8;
-            })
-            .map((el) => (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 20))
-        : [];
-
-      const out = {
-        viewport: { w: window.innerWidth, h: window.innerHeight },
-        asideWidth: Math.round(asideBox.width),
-        asideLeft: Math.round(asideBox.left),
-        asideRight: Math.round(asideBox.right),
-        aside: {
-          clientWidth: aside.clientWidth,
-          scrollWidth: aside.scrollWidth,
-          clientHeight: aside.clientHeight,
-          scrollHeight: aside.scrollHeight,
-        },
-        scroll: {
-          clientWidth: scroll.clientWidth,
-          scrollWidth: scroll.scrollWidth,
-        },
-        panel: panel
-          ? {
-              clientWidth: panel.clientWidth,
-              scrollWidth: panel.scrollWidth,
-              left: Math.round(panelBox.left),
-              right: Math.round(panelBox.right),
-            }
-          : null,
-        panelOpen: Boolean(panel),
-        outside,
-        clipped,
-        controlCount: controls.length,
-        meta: (panel?.querySelector('.tts-meta')?.textContent || '').replace(/\s+/g, ' ').trim(),
-        metaFull: panel?.querySelector('.tts-meta')?.getAttribute('title') || '',
-        manageLabel: (manage?.textContent || '').replace(/\s+/g, ' ').trim(),
-        voiceLabel: (voiceBtn?.textContent || '').replace(/\s+/g, ' ').trim(),
-        voiceCount: (voiceBtn?.querySelector('.tts-count')?.textContent || '').trim(),
-        rows: panel
-          ? [...panel.querySelectorAll('.tts-panel-row')].map((row) => ({
-              h: Math.round(box(row).height),
-              items: [...row.children].map((el) => Math.round(box(el).width)),
-            }))
-          : [],
-      };
-      return JSON.stringify(out);
+      return JSON.stringify({
+        viewport: vp,
+        panel: panelBox,
+        panelParentIsBody: panel.parentElement === document.body,
+        panelInViewport:
+          panelBox.left >= 0 &&
+          panelBox.top >= 0 &&
+          panelBox.right <= vp.w &&
+          panelBox.bottom <= vp.h,
+        title: text(panel.querySelector('.tts-pop-title')),
+        engine: text(panel.querySelector('.tts-pop-engine')),
+        asideWidth: Math.round(aside.getBoundingClientRect().width),
+        aside: { clientWidth: aside.clientWidth, scrollWidth: aside.scrollWidth },
+        scroll: { clientWidth: insScroll.clientWidth, scrollWidth: insScroll.scrollWidth },
+        missing,
+        outOfPanel,
+        speeds,
+        footActions,
+      });
     } catch (err) {
       return JSON.stringify({ error: String((err && err.message) || err), stack: String(err?.stack || '') });
     }
@@ -174,8 +160,7 @@ function ensureMedia() {
     );
   }
   const seed = path.join(BASE, 'seed.json');
-  // 一个克隆音色 + 两个系统音色：`音色库 1` 计数徽章与「管理」按钮都只在
-  // 克隆音色被选中时出现——真机报障那一屏正是这个组合。
+  // 一个克隆音色 + 两个系统音色：最宽的一帧（底部两个动作都在）
   const payload = {
     mediaPath: MEDIA,
     cues: CUES,
@@ -238,23 +223,24 @@ if (r.error) {
   process.exit(1);
 }
 
-console.log(`视口 ${r.viewport.w}×${r.viewport.h} · 检查器 ${r.asideWidth}px`);
-check('「朗读 ⚙」面板已展开', r.panelOpen === true, r);
-check('检查器宽 348px', r.asideWidth === 348, r.asideWidth);
-check('选中克隆音色（音色库计数 1）', r.voiceCount === '1', r.voiceLabel);
-check('「管理」按钮只在克隆音色时出现', r.manageLabel.includes('管理'), r.manageLabel);
-check('面板没有横向溢出（panel）', r.panel && r.panel.scrollWidth <= r.panel.clientWidth, r.panel);
+console.log(`视口 ${r.viewport.w}×${r.viewport.h} · 检查器 ${r.asideWidth}px · 弹层 ${r.panel.w}×${r.panel.h}`);
+check('「朗读 ▾」弹层已展开', Boolean(r.panel), r);
+check('检查器仍是 348px 窄栏', r.asideWidth === 348, r.asideWidth);
+check('弹层 portal 到 body（不在检查器子树里）', r.panelParentIsBody === true, r.panel);
+check('弹层完整落在视口内', r.panelInViewport === true, r.panel);
+check('弹层没有坍缩', r.panel.w >= 80 && r.panel.h >= 40, r.panel);
+check('标题写的是音色名', r.title.length > 0, r.title);
+check('引擎标签可见', r.engine.length > 0, r.engine);
+check('三档语速齐全且都有宽度', r.speeds.length === 3 && r.speeds.every((s) => s.w > 8), r.speeds);
+check(
+  '底部两个动作（截取建音色 / 管理音色）都在',
+  r.footActions.length === 2 && r.footActions.every((t) => t.length > 0),
+  r.footActions,
+);
+check('弹层内关键块没有缺失', r.missing.length === 0, r.missing);
+check('弹层内关键块没有越出弹层', r.outOfPanel.length === 0, r.outOfPanel);
 check('检查器没有横向溢出（aside）', r.aside.scrollWidth <= r.aside.clientWidth, r.aside);
 check('检查器滚动区没有横向溢出', r.scroll.scrollWidth <= r.scroll.clientWidth, r.scroll);
-check('面板内控件全部落在检查器框内', r.outside.length === 0, r.outside);
-check('没有被压成 0 宽 / 越界的动作按钮', r.clipped.length === 0, r.clipped);
-check('面板第一行仍能看到音色信息', r.meta.length > 0, r.meta);
-// 面板右缘必须在检查器右缘之内（含 1px 亚像素容差）
-check(
-  '面板右缘不越过检查器右缘',
-  Boolean(r.panel) && r.panel.right <= r.asideRight + 1 && r.panel.left >= r.asideLeft - 1,
-  { panel: r.panel, asideLeft: r.asideLeft, asideRight: r.asideRight },
-);
 
 console.log(`截图：${SHOT}`);
 if (failed) {

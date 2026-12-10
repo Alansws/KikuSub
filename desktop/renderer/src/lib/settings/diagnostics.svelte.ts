@@ -6,6 +6,7 @@
  * 清理旧日志 / 清空全部日志）都要带确认与 toast，集中在一处比散在模板里安全。
  */
 import { api, logEvent } from '../api';
+import { confirmSheet } from '../confirmSheet.svelte';
 import { toast } from '../store.svelte';
 import { formatBytes } from '../time';
 
@@ -114,9 +115,13 @@ export async function copyDiagnosticsSummary() {
 export async function cleanOldLogs() {
   if (diagnostics.cleaning) return;
   if (
-    !window.confirm(
-      '清理所有轮转日志备份（kikusub.log.1 / main.log.1 等）。\n\n正在写入的日志会保留，只删除过期或超量的旧文件。',
-    )
+    !(await confirmSheet({
+      title: '清理旧日志备份？',
+      message:
+        '清理所有轮转日志备份（kikusub.log.1 / main.log.1 等）。\n\n正在写入的日志会保留，只删除过期或超量的旧文件。',
+      confirmLabel: '清理',
+      destructive: true,
+    }))
   ) {
     return;
   }
@@ -143,9 +148,12 @@ export async function cleanOldLogs() {
 export async function clearAllLogs() {
   if (diagnostics.cleaning) return;
   if (
-    !window.confirm(
-      '清空全部日志？\n\n会清掉 kikusub.log、main.log 以及所有轮转备份；设置、字幕和媒体都不受影响。',
-    )
+    !(await confirmSheet({
+      title: '清空全部日志？',
+      message: '会清掉 kikusub.log、main.log 以及所有轮转备份；设置、字幕和媒体都不受影响。',
+      confirmLabel: '清空',
+      destructive: true,
+    }))
   ) {
     return;
   }

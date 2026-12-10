@@ -52,7 +52,11 @@
     takeAutoArbitrationKey,
   } from '../lib/arbitration.svelte';
 
-  let { index, text }: { index: number; text: string } = $props();
+  let {
+    index,
+    text,
+    embedded = false,
+  }: { index: number; text: string; embedded?: boolean } = $props();
 
   const altText = $derived(alternativeText(index));
   const has = $derived(hasAlternative(index));
@@ -177,7 +181,7 @@
   }
 </script>
 
-<section class="second-opinion" aria-label="三版对照">
+<section class="second-opinion" class:embedded aria-label="三版对照">
   {#if !readyEngine && !has && !running}
     <!-- 未启用第二引擎：收敛为一行简洁入口 + 设置直达，消除大段灰色占位说明书 -->
     <div class="so-head so-collapsed">
@@ -388,7 +392,13 @@
           : `把这一句送给 ${readyLabel} 再听一遍（换引擎约 20–40 秒）`}
       >
         <Icon name="speaker" size={12} />
-        <span>{failed ? '重试' : `用 ${readyShort} 再听一遍`}</span>
+        <!--
+          P3-3：文案改成「重新听写」。
+          旧文案是「用 Qwen3 再听一遍」，而上面的下拉框已经选了引擎 ——
+          文案与控件重复且自相矛盾（选了 Whisper，按钮却写着 Qwen3）。
+          引擎名只出现在 tooltip 里。
+        -->
+        <span>{failed ? '重试' : '重新听写'}</span>
       </MacButton>
     {/if}
   {/if}
@@ -408,6 +418,14 @@
     border-radius: var(--rad-card);
     background: var(--surface);
     box-shadow: var(--shadow-card);
+  }
+  .second-opinion.embedded {
+    margin-top: 0;
+    padding: var(--sp-2) var(--sp-3) var(--sp-3);
+    border-top: 0.5px solid var(--line);
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
   }
 
   .so-head {
@@ -472,7 +490,7 @@
     text-overflow: ellipsis;
   }
   .so-select:disabled {
-    color: var(--text-3);
+    color: var(--ink-3);
     cursor: default;
   }
   .so-select:focus-visible {
@@ -499,14 +517,14 @@
     transition: width 0.12s linear;
   }
   .so-stage {
-    color: var(--text-3);
+    color: var(--ink-3);
     font-size: 11px;
     line-height: 15px;
   }
 
   .so-tip {
     margin: 0;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-size: 11.5px;
     line-height: 1.45;
   }
@@ -553,7 +571,7 @@
     white-space: nowrap;
     font-size: 10.5px;
     line-height: 14px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   /* 「当前稿 / 另一引擎」是角色，引擎名是值：角色加粗一点，值可以截断 */
   .so-role {
@@ -586,7 +604,7 @@
     flex: 0 0 auto;
     height: 17px;
     padding: 0 6px;
-    border-radius: 999px;
+    border-radius: var(--rad-pill);
     font-size: 10px;
     line-height: 17px;
     font-weight: 600;
@@ -626,11 +644,11 @@
     cursor: text;
   }
   .so-text.blank {
-    color: var(--text-3);
+    color: var(--ink-3);
     font-weight: 400;
   }
   .placeholder {
-    color: color-mix(in srgb, var(--text-3) 60%, transparent);
+    color: color-mix(in srgb, var(--ink-3) 60%, transparent);
   }
   mark {
     border-radius: 2px;

@@ -1,55 +1,124 @@
 <script lang="ts">
   /**
-   * 检查器里的「章节」页签。
+   * 检查器「章节」页签 —— 分章生产驾驶舱（Track B Phase 5–6 重构）。
    *
-   * 2026-11-25 重做布局：原来的卡片里塞了三段解释文字、新建输入框和列表挤在一起，
-   * 用户说「功能逻辑不清晰、说明文字太多」。现在只分两层：
-   *
-   * 1. **上面是「新建」**：一个可选标题 + 两枚动作（时刻点 / 选区章节）；
-   * 2. **下面每条标记一行**：名称 + 时间（点击跳转），行内图标是「对这一段做什么」
-   *    —— 处理范围 / 加入转写选区 / 补端点 / 编辑 / 删除，解释都收进 title。
-   *
-   * 所有写操作仍经 `lib/chapters.svelte.ts` → `POST /api/chapters`（一步历史）。
+   * 1. **区间章节一等公民**：顶部创建区优先支持 `I/O` 标起止新建、从波形选区新建、
+   *    展开手填起止时间（带「取当前播放头」按钮），以及「补建空白段章节」快捷入口；
+   *    「+ 时刻点」与「在播放头拆分」作为轻量次级动作。
+   * 2. **编号顺序守卫**：检测到「章节四排在章节一前」等倒挂时，顶栏立刻浮现
+   *    「编号顺序倒挂 · 按时间重排编号」提醒条，一键重排且单步 ⌘Z 可撤回。
+   * 3. **分章生产驾驶舱**：直接消费后端 `/api/chapters` 返回的 `coverage`
+   *    （字幕句数 / 已译进度 / 过期数 / 人耳待核 / 质检待核），高亮当前活跃处理范围，
+   *    点击「人耳 N」直跳人耳交接并预选该章。
    */
   import Icon from './Icon.svelte';
   import { MacButton } from './ui';
+  import type { ChapterGap, ChapterMark } from '../lib/api';
   import {
+    addChapterByTimes,
+    addChapterFromGap,
     addPointAtPlayhead,
     addRangeChapter,
     beginChapterDraft,
     cancelChapterDraft,
     chapters,
     removeMark,
+    renumberChapters,
     saveChapterDraft,
     seekToMark,
     setChapterDraftEdge,
+    setChapterDraftTitle,
+    splitChapterAtPlayhead,
+    startFreeChapterDraft,
     updateMark,
     useChapterAsTranscribe,
   } from '../lib/chapters.svelte';
   import { pendingEdge, readyError, span as draftSpan } from '../lib/chapterDraft';
-  import { setExportClip, toast } from '../lib/store.svelte';
-  import { play } from '../lib/store.svelte';
-  import { clipCaption, scopeForChapter } from '../lib/clipRange';
-  import { parseTimeInput, tcShort } from '../lib/time';
+  import {
+    clipCaption,
+    formatClock,
+    isFullClip,
+    scopeForChapter,
+  } from '../lib/clipRange';
+  import { openHandoffPanel } from '../lib/handoff.svelte';
+  import { openQaPanel } from '../lib/qaView.svelte';
+  import { exporter, play, refreshQa, setExportClip, toast } from '../lib/store.svelte';
+  import { formatDuration, parseTimeInput, tcShort } from '../lib/time';
 
   let title = $state('');
+  let manualOpen = $state(false);
+  let manualStart = $state('');
+  let manualEnd = $state('');
+  let manualError = $state('');
   /** 正在编辑的那一条（同一时间只允许一条，避免多个输入框抢历史）。 */
   let editing = $state<{ id: string; title: string; start: string; end: string } | null>(null);
 
+  const orderedMarks = $derived([...chapters.marks].sort((a, b) => a.start - b.start));
+  const rangeMarks = $derived(orderedMarks.filter((m) => m.end !== null));
   const hasSelection = $derived(
     Boolean(chapters.selection && chapters.selection.end - chapters.selection.start >= 0.2),
   );
 
-  /** 章节草稿（把一个时刻点补成区间）。 */
+  /** 当前播放头正落在某条区间章节内部（距两端 ≥ 0.2s）时，可直接一键拆分。 */
+  const splittableAtPlayhead = $derived.by(() => {
+    const t = play.time;
+    return (
+      rangeMarks.find((m) => m.end !== null && t - m.start >= 0.2 && m.end - t >= 0.2) ?? null
+    );
+  });
+
+  /** 未覆盖空白段建议（仅在已有至少 1 条区间章节时显示，优先选包含当前播放头的空白段）。 */
+  const suggestedGap = $derived.by<ChapterGap | null>(() => {
+    if (!rangeMarks.length || !chapters.uncoveredGaps.length) return null;
+    const t = play.time;
+    return (
+      chapters.uncoveredGaps.find((g) => t >= g.start && t <= g.end) ?? chapters.uncoveredGaps[0]
+    );
+  });
+
+  /** 区间章节时间序编号映射（id → 1-based 序号）。 */
+  const rangeOrdinalMap = $derived.by(() => {
+    const map = new Map<string, number>();
+    let n = 0;
+    for (const m of orderedMarks) {
+      if (m.end !== null) {
+        n += 1;
+        map.set(m.id, n);
+      }
+    }
+    return map;
+  });
+
+  /** 章节草稿状态（与浮动 ChapterDraftBar 共用同一份 chapters.draft）。 */
   const draft = $derived(chapters.draft);
   const preview = $derived(draftSpan(draft, play.time));
   const draftError = $derived(readyError(draft));
-  /** 还缺哪一端：另一端就是已锁定的锚点，不能在这里被误按覆盖。 */
   const draftPending = $derived(draft ? pendingEdge(draft) : null);
-  /** 两端都落位但差太短时才提示；「待定」本身已经写在槽位里。 */
+  const isAnchoredDraft = $derived(Boolean(draft?.from));
   const shortDraft = $derived(
     Boolean(draft && draft.start !== null && draft.end !== null && draftError),
   );
+
+  function isActiveScope(mark: ChapterMark): boolean {
+    if (mark.end === null) return false;
+    if (chapters.activeScope?.chapter_id && chapters.activeScope.chapter_id === mark.id) {
+      return true;
+    }
+    const clip = exporter.clip;
+    if (isFullClip(clip)) return false;
+    if (clip.chapterId && clip.chapterId === mark.id) return true;
+    return Math.abs(mark.start - clip.start) < 0.05 && Math.abs(mark.end - clip.end) < 0.05;
+  }
+
+  function compactDur(seconds: number): string {
+    const total = Math.max(0, Math.round(seconds));
+    const h = Math.floor(total / 3600);
+    const m = Math.floor((total % 3600) / 60);
+    const s = total % 60;
+    if (h > 0) return `${h}h${String(m).padStart(2, '0')}m`;
+    if (m > 0) return `${m}m${String(s).padStart(2, '0')}s`;
+    return `${s}s`;
+  }
 
   function submitNew() {
     const text = title.trim();
@@ -57,7 +126,7 @@
     if (hasSelection && chapters.selection) {
       void addRangeChapter(chapters.selection, text);
     } else {
-      void addPointAtPlayhead(text);
+      startFreeChapterDraft(text);
     }
   }
 
@@ -66,6 +135,12 @@
       e.preventDefault();
       submitNew();
     }
+  }
+
+  function startIoDraft() {
+    const text = title.trim();
+    title = '';
+    startFreeChapterDraft(text);
   }
 
   function addPoint() {
@@ -80,7 +155,43 @@
     void addRangeChapter(chapters.selection, text);
   }
 
-  function beginEdit(mark: { id: string; title: string; start: number; end: number | null }) {
+  function toggleManual() {
+    manualOpen = !manualOpen;
+    manualError = '';
+    if (manualOpen && !manualStart && !manualEnd) {
+      manualStart = formatClock(play.time);
+      const endDefault = play.duration > play.time + 30 ? play.time + 60 : play.duration || play.time + 60;
+      manualEnd = formatClock(Math.min(endDefault, play.duration || endDefault));
+    }
+  }
+
+  async function submitManual() {
+    manualError = '';
+    const s = parseTimeInput(manualStart);
+    const e = parseTimeInput(manualEnd);
+    if (s === null) {
+      manualError = '起点时间格式不合法（支持 MM:SS / HH:MM:SS / 秒数）';
+      return;
+    }
+    if (e === null) {
+      manualError = '终点时间格式不合法（支持 MM:SS / HH:MM:SS / 秒数）';
+      return;
+    }
+    if (Math.abs(e - s) < 0.2) {
+      manualError = '章节时长至少需要 0.2 秒';
+      return;
+    }
+    const text = title.trim();
+    const ok = await addChapterByTimes(s, e, text);
+    if (ok) {
+      title = '';
+      manualStart = '';
+      manualEnd = '';
+      manualOpen = false;
+    }
+  }
+
+  function beginEdit(mark: ChapterMark) {
     editing = {
       id: mark.id,
       title: mark.title,
@@ -94,11 +205,10 @@
     if (!draftEdit) return;
     editing = null;
     const start = parseTimeInput(draftEdit.start);
-    if (start === null) return; // 起点非法：保持原值，不写历史
+    if (start === null) return;
     const end = parseTimeInput(draftEdit.end);
     const patch: { start: number; end: number | null; title: string } = {
       start,
-      // 结束时间留空 = 时刻点；早于起点时把它当作时刻点，避免生成非法区间
       end: end !== null && end > start ? end : null,
       title: draftEdit.title.trim() || `时刻点 ${tcShort(start)}`,
     };
@@ -110,7 +220,7 @@
   }
 
   /** 把区间章节设为「处理范围」：润色、翻译、导出三处共用这一份。 */
-  function useAsClip(mark: { id: string; title: string; start: number; end: number | null }) {
+  function useAsClip(mark: ChapterMark) {
     if (mark.end === null) return;
     const scope = scopeForChapter({
       id: mark.id,
@@ -123,33 +233,59 @@
     toast(`处理范围已设为 ${clipCaption(scope)}（润色 / 翻译 / 导出通用）`);
   }
 
-  function useAsTranscribe(mark: {
-    id: string;
-    title: string;
-    start: number;
-    end: number | null;
-  }) {
+  function useAsTranscribe(mark: ChapterMark) {
     if (mark.end === null) return;
     useChapterAsTranscribe(mark);
   }
 </script>
 
 <section class="chapters-panel" aria-label="章节标记">
-  <header>
-    <b>章节</b>
-    <span class="count" title="时刻点会自动衔接到下一个标记或片尾；导出时按顺序写入容器">
-      {chapters.marks.length} 个标记
-      {#if chapters.layoutCount && chapters.layoutCount !== chapters.marks.length}
-        · 写入后 {chapters.layoutCount} 段
-      {/if}
-    </span>
+  <header class="panel-head">
+    <div class="head-left">
+      <b>章节</b>
+      <span class="count" title="时刻点会自动衔接到下一个标记或片尾；导出时按顺序写入容器">
+        {rangeMarks.length} 章{#if orderedMarks.length > rangeMarks.length} · {orderedMarks.length - rangeMarks.length} 点{/if}
+        {#if chapters.layoutCount && chapters.layoutCount !== orderedMarks.length}
+          · 导出 {chapters.layoutCount} 段
+        {/if}
+      </span>
+    </div>
+    {#if rangeMarks.length >= 2}
+      <MacButton
+        variant="ghost"
+        size="sm"
+        class="renum-head-btn"
+        disabled={chapters.saving}
+        onclick={() => void renumberChapters(true)}
+        title="按时间升序重新编排自动模板编号（保留自定义章节名，⌘Z 可撤回）"
+      >
+        <Icon name="refresh" size={10} /> 重排编号
+      </MacButton>
+    {/if}
   </header>
+
+  {#if chapters.outOfOrderNumbers}
+    <div class="order-banner" role="status">
+      <span class="order-msg">
+        <Icon name="warn" size={12} />
+        编号与时间顺序倒挂
+      </span>
+      <MacButton
+        variant="primary"
+        size="sm"
+        class="order-btn"
+        disabled={chapters.saving}
+        onclick={() => void renumberChapters(true)}
+      >
+        按时间重排编号
+      </MacButton>
+    </div>
+  {/if}
 
   {#if draft}
     <div class="draft" aria-label="章节草稿">
       <div class="draft-head">
-        <b>补章节</b>
-        <span class="draft-title" title={draft.title}>{draft.title || '未命名'}</span>
+        <b>{draft.from === null ? '新建章节草稿' : '补全为区间章节'}</b>
         <MacButton
           variant="ghost"
           size="sm"
@@ -162,20 +298,37 @@
           <Icon name="close" size={10} />
         </MacButton>
       </div>
+      <input
+        class="ch-title"
+        type="text"
+        maxlength="120"
+        value={draft.title}
+        oninput={(e) => setChapterDraftTitle((e.currentTarget as HTMLInputElement).value)}
+        onkeydown={(e) => {
+          if (e.key === 'Enter' && !draftError) {
+            e.preventDefault();
+            void saveChapterDraft();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            cancelChapterDraft();
+          }
+        }}
+        placeholder="标题（留空按模板自动编号）"
+      />
       <div class="draft-rows">
         <div class="draft-slot" class:todo={draft.start === null}>
-          <span class="k">起点</span>
+          <span class="k">入点</span>
           <span class="v">{draft.start === null ? '待定' : tcShort(draft.start)}</span>
         </div>
         <span class="arrow" aria-hidden="true">→</span>
         <div class="draft-slot" class:todo={draft.end === null}>
-          <span class="k">终点</span>
+          <span class="k">出点</span>
           <span class="v">{draft.end === null ? '待定' : tcShort(draft.end)}</span>
         </div>
       </div>
       {#if preview}
         <p class="draft-live">
-          预览 {tcShort(preview.start)} → {tcShort(preview.end)} · 时长 {tcShort(
+          预览 {tcShort(preview.start)} → {tcShort(preview.end)} · 时长 {formatDuration(
             preview.end - preview.start,
           )}
         </p>
@@ -184,25 +337,25 @@
         <MacButton
           variant="secondary"
           size="sm"
-          disabled={Boolean(draftPending && draftPending !== 'start')}
-          title={draftPending === 'end' ? '终点是这一端的锚点，先补起点' : '把当前播放头设为章首'}
+          disabled={Boolean(isAnchoredDraft && draftPending && draftPending !== 'start')}
+          title="把当前播放头设为入点（I）"
           onclick={() => setChapterDraftEdge('start', play.time)}
         >
-          设为起点 <kbd>I</kbd>
+          设为入点 <kbd>I</kbd>
         </MacButton>
         <MacButton
           variant="secondary"
           size="sm"
-          disabled={Boolean(draftPending && draftPending !== 'end')}
-          title={draftPending === 'start' ? '起点是这一端的锚点，先补终点' : '把当前播放头设为章末'}
+          disabled={Boolean(isAnchoredDraft && draftPending && draftPending !== 'end')}
+          title="把当前播放头设为出点（O）"
           onclick={() => setChapterDraftEdge('end', play.time)}
         >
-          设为终点 <kbd>O</kbd>
+          设为出点 <kbd>O</kbd>
         </MacButton>
         <MacButton
           variant="primary"
           size="sm"
-          disabled={Boolean(draftError)}
+          disabled={Boolean(draftError) || chapters.saving}
           onclick={() => void saveChapterDraft()}
         >
           保存章节
@@ -217,32 +370,159 @@
       <input
         class="ch-title"
         type="text"
-        placeholder="标题（可选，回车添加）"
+        placeholder="章节标题（留空按模板自动编号）"
         bind:value={title}
         onkeydown={onNewKeydown}
         disabled={chapters.saving}
         maxlength="120"
       />
-      <div class="compose-actions">
+      <div class="compose-primary">
         <MacButton
           variant="secondary"
           size="sm"
-          onclick={addPoint}
+          onclick={startIoDraft}
           disabled={chapters.saving}
-          title="在播放头插入时刻点（不框选时回车走这个）"
+          title="以当前播放头为入点启动 I/O 选章草稿（也可随时在核对台直接按 I / O）"
         >
-          <Icon name="flag" size={10} /> 时刻点
+          <Icon name="range" size={10} /> 标起止 <kbd>I</kbd><kbd>O</kbd>
         </MacButton>
         <MacButton
-          variant="secondary"
+          variant={hasSelection ? 'primary' : 'secondary'}
           size="sm"
           onclick={addRange}
           disabled={chapters.saving || !hasSelection}
-          title={hasSelection ? '把波形上的时间选区设为一个章节' : '先在波形上框选一段'}
+          title={hasSelection ? '把当前波形选区直接建为区间章节' : '先在波形上框选一段'}
         >
-          <Icon name="range" size={10} /> 选区章节
+          选区新建
+        </MacButton>
+        <MacButton
+          variant="ghost"
+          size="sm"
+          active={manualOpen}
+          onclick={toggleManual}
+          disabled={chapters.saving}
+          title="直接输入起止时间新建章节"
+        >
+          手填起止
         </MacButton>
       </div>
+
+      {#if manualOpen}
+        <div class="manual-box">
+          <div class="manual-row">
+            <label class="manual-field">
+              <span>起点</span>
+              <div class="manual-input-wrap">
+                <input
+                  class="e-time"
+                  type="text"
+                  bind:value={manualStart}
+                  placeholder="00:00"
+                  aria-label="章节起点时间"
+                  onkeydown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void submitManual();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  class="iconbtn"
+                  title="填入当前播放头时间"
+                  aria-label="起点取当前播放头"
+                  onclick={() => (manualStart = formatClock(play.time))}
+                >
+                  <Icon name="target" size={10} />
+                </button>
+              </div>
+            </label>
+            <label class="manual-field">
+              <span>终点</span>
+              <div class="manual-input-wrap">
+                <input
+                  class="e-time"
+                  type="text"
+                  bind:value={manualEnd}
+                  placeholder="10:00"
+                  aria-label="章节终点时间"
+                  onkeydown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void submitManual();
+                    }
+                  }}
+                />
+                <button
+                  type="button"
+                  class="iconbtn"
+                  title="填入当前播放头时间"
+                  aria-label="终点取当前播放头"
+                  onclick={() => (manualEnd = formatClock(play.time))}
+                >
+                  <Icon name="target" size={10} />
+                </button>
+              </div>
+            </label>
+          </div>
+          {#if manualError}
+            <p class="err">{manualError}</p>
+          {/if}
+          <div class="manual-actions">
+            <MacButton variant="primary" size="sm" onclick={() => void submitManual()} disabled={chapters.saving}>
+              新建章节
+            </MacButton>
+            <MacButton variant="ghost" size="sm" onclick={() => (manualOpen = false)}>
+              收起
+            </MacButton>
+          </div>
+        </div>
+      {/if}
+
+      <div class="compose-sub">
+        <button
+          type="button"
+          class="sub-link"
+          onclick={addPoint}
+          disabled={chapters.saving}
+          title="在当前播放头插入一个关键时刻点"
+        >
+          <Icon name="flag" size={10} /> + 时刻点
+        </button>
+        {#if splittableAtPlayhead}
+          <button
+            type="button"
+            class="sub-link"
+            onclick={() => void splitChapterAtPlayhead(splittableAtPlayhead.id)}
+            disabled={chapters.saving}
+            title={`在 ${tcShort(play.time)} 将「${splittableAtPlayhead.title}」一分为二`}
+          >
+            <Icon name="split" size={10} /> 拆分「{splittableAtPlayhead.title}」
+          </button>
+        {/if}
+      </div>
+    </div>
+  {/if}
+
+  {#if suggestedGap && !draft}
+    <div class="gap-strip">
+      <div class="gap-info">
+        <span class="gap-label">未划章空白段</span>
+        <span class="gap-tc">
+          {formatClock(suggestedGap.start)} → {formatClock(suggestedGap.end)} · {compactDur(
+            suggestedGap.duration,
+          )}
+        </span>
+      </div>
+      <MacButton
+        variant="secondary"
+        size="sm"
+        class="gap-btn"
+        onclick={() => addChapterFromGap(suggestedGap)}
+        title="将此空白段填入新建草稿，可微调后保存"
+      >
+        补建空白段章节
+      </MacButton>
     </div>
   {/if}
 
@@ -250,12 +530,23 @@
     <p class="err">{chapters.error}</p>
   {/if}
 
-  {#if !chapters.marks.length && !draft}
-    <p class="chapter-empty">还没有标记：上方回车插入时刻点，或先框选一段再点「选区章节」。</p>
-  {:else}
+  {#if !orderedMarks.length && !draft}
+    <p class="chapter-empty">
+      还没有章节：核对台随时按 <kbd>I</kbd> 设入点、移到结尾按 <kbd>O</kbd> 设出点，再按 <kbd>Enter</kbd> 即可快速建章。
+    </p>
+  {:else if orderedMarks.length}
     <ul class="list">
-      {#each [...chapters.marks].sort((a, b) => a.start - b.start) as mark (mark.id)}
-        <li class="item" class:point={mark.end === null} class:is-draft={draft?.from === mark.id}>
+      {#each orderedMarks as mark (mark.id)}
+        {@const isRange = mark.end !== null}
+        {@const active = isActiveScope(mark)}
+        {@const ord = rangeOrdinalMap.get(mark.id)}
+        {@const cov = mark.coverage}
+        <li
+          class="item"
+          class:point={!isRange}
+          class:active-scope={active}
+          class:is-draft={draft?.from === mark.id}
+        >
           {#if editing && editing.id === mark.id}
             <div class="edit">
               <input
@@ -290,70 +581,167 @@
               </div>
             </div>
           {:else}
-            <button
-              class="jump"
-              onclick={() => seekToMark(mark.id)}
-              title={`跳到 ${tcShort(mark.start)}`}
-            >
-              <span class="kind" aria-hidden="true">{mark.end === null ? '◆' : '▭'}</span>
-              <span class="t">{mark.title || '未命名'}</span>
-            </button>
-            <span class="times">
-              {tcShort(mark.start)}{mark.end === null ? '' : ` → ${tcShort(mark.end)}`}
-            </span>
-            <div class="ops">
-              {#if mark.end !== null}
-                <button
-                  class="iconbtn"
-                  onclick={() => useAsClip(mark)}
-                  title="处理范围：润色 / 翻译 / 导出都只用这一段"
-                  aria-label="处理此片段"
-                >
-                  <Icon name="film" size={11} />
-                </button>
-                <button
-                  class="iconbtn"
-                  onclick={() => useAsTranscribe(mark)}
-                  title="加入转写页的时间区间（只转这一段）"
-                  aria-label="加入转写选区"
-                >
-                  <Icon name="range" size={11} />
-                </button>
-              {:else}
-                <button
-                  class="iconbtn"
-                  onclick={() => beginChapterDraft(mark.id, 'end')}
-                  title="把这个时刻当作章末，补一个起点"
-                  aria-label="补起点"
-                >
-                  <Icon name="chevron-left" size={11} />
-                </button>
-                <button
-                  class="iconbtn"
-                  onclick={() => beginChapterDraft(mark.id, 'start')}
-                  title="把这个时刻当作章首，补一个终点"
-                  aria-label="补终点"
-                >
-                  <Icon name="chevron-right" size={11} />
-                </button>
-              {/if}
+            <div class="row-top">
               <button
-                class="iconbtn"
-                onclick={() => beginEdit(mark)}
-                title="编辑标题与时间"
-                aria-label="编辑标记"
+                class="jump"
+                onclick={() => seekToMark(mark.id)}
+                title={`跳到 ${formatClock(mark.start)}`}
               >
-                <Icon name="pencil" size={11} />
+                {#if isRange && ord}
+                  <span class="ord">#{ord}</span>
+                {:else}
+                  <span class="kind" aria-hidden="true">◆</span>
+                {/if}
+                <span class="t">{mark.title || '未命名'}</span>
+                {#if active}
+                  <span class="active-dot" title="当前活跃处理范围 / Agent 作用域"></span>
+                {/if}
               </button>
-              <button
-                class="iconbtn"
-                onclick={() => void removeMark(mark.id)}
-                title="删除这个标记（可 ⌘Z 撤回）"
-                aria-label="删除标记"
-              >
-                <Icon name="trash" size={11} />
-              </button>
+              <span class="times">
+                {#if isRange && mark.end !== null}
+                  {formatClock(mark.start)}→{formatClock(mark.end)} · {compactDur(
+                    mark.end - mark.start,
+                  )}
+                {:else}
+                  {formatClock(mark.start)}
+                {/if}
+              </span>
             </div>
+
+            {#if isRange}
+              <div class="row-bottom">
+                <div class="pills">
+                  {#if cov}
+                    <span class="pill neutral" title={cov.cue_count ? `字幕 #${cov.cue_from}–#${cov.cue_to}` : '该章节暂无字幕'}>
+                      {cov.cue_count} 句
+                    </span>
+                    {#if cov.cue_count > 0}
+                      {#if cov.translated_count === cov.cue_count && cov.stale_count === 0}
+                        <span class="pill ok">已译 {cov.translated_count}/{cov.cue_count}</span>
+                      {:else if cov.translated_count > 0}
+                        <span class="pill accent">已译 {cov.translated_count}/{cov.cue_count}</span>
+                      {:else}
+                        <span class="pill muted">待译 {cov.missing_count}</span>
+                      {/if}
+                      {#if cov.stale_count > 0}
+                        <span class="pill warn">过期 {cov.stale_count}</span>
+                      {/if}
+                    {/if}
+                    {#if cov.handoff_pending > 0}
+                      <button
+                        type="button"
+                        class="pill handoff"
+                        onclick={() => openHandoffPanel(mark.id)}
+                        title="点击跳转到人耳交接面板并筛选此章节"
+                      >
+                        人耳 {cov.handoff_pending}
+                      </button>
+                    {/if}
+                    {#if cov.qa_pending > 0}
+                      <button
+                        type="button"
+                        class="pill qa-link"
+                        onclick={() => {
+                          openQaPanel('listen', mark.id);
+                          void refreshQa();
+                        }}
+                        title="点击跳转到听写补漏并筛选此章节"
+                      >
+                        质检 {cov.qa_pending}
+                      </button>
+                    {/if}
+                  {/if}
+                </div>
+
+                <div class="row-actions">
+                  <button
+                    type="button"
+                    class="scope-btn"
+                    class:on={active}
+                    onclick={() => useAsClip(mark)}
+                    title="设为处理范围：润色 / 翻译 / 导出通用这一段"
+                  >
+                    {active ? '当前范围' : '设为范围'}
+                  </button>
+                  <button
+                    type="button"
+                    class="iconbtn"
+                    onclick={() => useAsTranscribe(mark)}
+                    title="发送到转写页只转写这一章"
+                    aria-label="局部转写此章"
+                  >
+                    <Icon name="range" size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    class="iconbtn"
+                    onclick={() => void splitChapterAtPlayhead(mark.id)}
+                    title="在当前播放头处拆分这一章"
+                    aria-label="拆分章节"
+                  >
+                    <Icon name="split" size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    class="iconbtn"
+                    onclick={() => beginEdit(mark)}
+                    title="改名或调整起止时间"
+                    aria-label="编辑章节"
+                  >
+                    <Icon name="pencil" size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    class="iconbtn"
+                    onclick={() => void removeMark(mark.id)}
+                    title="删除此章（可 ⌘Z 撤回）"
+                    aria-label="删除章节"
+                  >
+                    <Icon name="trash" size={11} />
+                  </button>
+                </div>
+              </div>
+            {:else}
+              <div class="row-bottom point-ops">
+                <span class="pill muted">时刻点</span>
+                <div class="row-actions">
+                  <button
+                    type="button"
+                    class="text-op"
+                    onclick={() => beginChapterDraft(mark.id, 'start')}
+                    title="以此刻为章节起点，再按 O 补终点"
+                  >
+                    补终点
+                  </button>
+                  <button
+                    type="button"
+                    class="text-op"
+                    onclick={() => beginChapterDraft(mark.id, 'end')}
+                    title="以此刻为章节终点，再按 I 补起点"
+                  >
+                    补起点
+                  </button>
+                  <button
+                    type="button"
+                    class="iconbtn"
+                    onclick={() => beginEdit(mark)}
+                    title="编辑标题与时间"
+                    aria-label="编辑时刻点"
+                  >
+                    <Icon name="pencil" size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    class="iconbtn"
+                    onclick={() => void removeMark(mark.id)}
+                    title="删除时刻点（可 ⌘Z 撤回）"
+                    aria-label="删除时刻点"
+                  >
+                    <Icon name="trash" size={11} />
+                  </button>
+                </div>
+              </div>
+            {/if}
           {/if}
         </li>
       {/each}
@@ -373,21 +761,64 @@
     overflow-x: hidden;
   }
 
-  header {
+  .panel-head {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: var(--sp-2);
     justify-content: space-between;
   }
 
-  header b {
+  .head-left {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .panel-head b {
     font-size: 12px;
   }
 
   .count {
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .chapters-panel :global(.renum-head-btn) {
+    height: 22px;
+    padding: 0 6px;
+    font-size: 11px;
+    gap: var(--sp-1);
+  }
+
+  .order-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 6px var(--sp-2);
+    border-radius: var(--rad-control);
+    border: 1px solid color-mix(in srgb, var(--warn) 36%, transparent);
+    background: var(--warn-soft);
+  }
+
+  .order-msg {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--warn);
+    white-space: nowrap;
+  }
+
+  .chapters-panel :global(.order-btn) {
+    height: 22px;
+    padding: 0 var(--sp-2);
+    font-size: 11px;
+    flex: none;
   }
 
   .compose {
@@ -411,9 +842,118 @@
     color: var(--ink);
   }
 
-  .compose-actions {
+  .compose-primary {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .compose-sub {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding-top: 2px;
+    border-top: 1px solid var(--line);
+  }
+
+  .sub-link {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    border: 0;
+    padding: 2px 0;
+    background: transparent;
+    color: var(--ink-3);
+    font-size: 11px;
+    cursor: pointer;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .sub-link:hover:not(:disabled) {
+    color: var(--accent-text);
+  }
+
+  .manual-box {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 6px;
+    border-radius: var(--rad-control);
+    border: 1px solid var(--line);
+    background: color-mix(in srgb, var(--well) 55%, transparent);
+  }
+
+  .manual-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+  }
+
+  .manual-field {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 10.5px;
+    color: var(--ink-3);
+  }
+
+  .manual-input-wrap {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .manual-input-wrap .e-time {
+    flex: 1;
+    width: auto;
+    min-width: 0;
+  }
+
+  .manual-actions {
     display: flex;
     gap: 6px;
+  }
+
+  .gap-strip {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 6px var(--sp-2);
+    border-radius: var(--rad-control);
+    border: 1px dashed var(--accent-line);
+    background: var(--accent-soft);
+  }
+
+  .gap-info {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .gap-label {
+    font-size: 10.5px;
+    font-weight: 500;
+    color: var(--accent-text);
+  }
+
+  .gap-tc {
+    font-size: 11px;
+    color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .chapters-panel :global(.gap-btn) {
+    flex: none;
+    height: 22px;
+    padding: 0 7px;
+    font-size: 11px;
   }
 
   .list {
@@ -425,23 +965,39 @@
     box-shadow: var(--shadow-card);
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: var(--sp-1);
   }
 
   .item {
     display: flex;
-    align-items: center;
+    flex-direction: column;
     gap: var(--sp-1);
-    border-radius: 6px;
-    padding: 2px var(--sp-1);
+    border-radius: 7px;
+    padding: 6px 7px;
+    border: 1px solid transparent;
+    transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
   }
 
   .item:hover {
     background: var(--hover);
   }
 
+  .item.active-scope {
+    border-color: var(--accent-line);
+    background: var(--accent-soft);
+  }
+
   .item.is-draft {
+    border-color: var(--accent);
     background: color-mix(in srgb, var(--accent) 10%, transparent);
+  }
+
+  .row-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-width: 0;
   }
 
   .jump {
@@ -449,20 +1005,40 @@
     min-width: 0;
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     background: transparent;
     border: 0;
-    padding: 3px 2px;
+    padding: 0;
     text-align: left;
-    color: var(--text);
+    color: var(--ink);
     font-size: 12px;
+    font-weight: 500;
     cursor: pointer;
+  }
+
+  .ord {
+    flex: none;
+    font-size: 10px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    padding: 0 var(--sp-1);
+    height: 15px;
+    line-height: 15px;
+    border-radius: 4px;
+    background: var(--well);
+    color: var(--ink-2);
+  }
+
+  .item.active-scope .ord {
+    background: var(--accent);
+    color: var(--on-accent);
   }
 
   .kind {
     color: var(--accent);
     font-size: 10px;
-    width: 10px;
+    width: 12px;
+    text-align: center;
     flex: none;
   }
 
@@ -472,26 +1048,151 @@
     text-overflow: ellipsis;
   }
 
+  .active-dot {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+
   .times {
     flex: none;
-    font-size: 11px;
-    color: var(--text-3);
+    font-size: 10.5px;
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
 
-  /*
-   * 行内操作：默认半透明（3 枚图标在 348px 里不算挤，但全显会抢名字的注意力），
-   * hover / 键盘聚焦时变实。完全藏起来的话用户不会知道这一行能操作。
-   */
-  .ops {
+  .row-bottom {
     display: flex;
-    gap: 2px;
-    opacity: 0.55;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    flex-wrap: wrap;
   }
 
-  .item:hover .ops,
-  .item:focus-within .ops {
-    opacity: 1;
+  .pills {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    height: 17px;
+    padding: 0 5px;
+    border-radius: 4px;
+    font-size: 10px;
+    line-height: 17px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    border: 0;
+  }
+
+  .pill.neutral {
+    background: var(--well);
+    color: var(--ink-2);
+  }
+
+  .pill.muted {
+    background: transparent;
+    color: var(--ink-3);
+    padding: 0 3px;
+  }
+
+  .pill.ok {
+    background: var(--success-soft);
+    color: var(--success);
+    font-weight: 500;
+  }
+
+  .pill.accent {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    font-weight: 500;
+  }
+
+  .pill.warn {
+    background: var(--warn-soft);
+    color: var(--warn);
+    font-weight: 500;
+  }
+
+  .pill.handoff {
+    background: var(--warn-soft);
+    color: var(--warn);
+    font-weight: 600;
+    cursor: pointer;
+    border: 1px solid color-mix(in srgb, var(--warn) 30%, transparent);
+  }
+
+  .pill.handoff:hover {
+    background: color-mix(in srgb, var(--warn) 22%, transparent);
+  }
+
+  .pill.qa-link {
+    background: var(--fill);
+    color: var(--ink-2);
+    font-weight: 600;
+    cursor: pointer;
+    border: 1px solid var(--line);
+  }
+
+  .pill.qa-link:hover {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
+
+  .row-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: auto;
+  }
+
+  .scope-btn {
+    height: 20px;
+    padding: 0 6px;
+    border-radius: 4px;
+    border: 1px solid var(--btn-line);
+    background: var(--raise);
+    color: var(--ink-2);
+    font-size: 10.5px;
+    font-weight: 500;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  .scope-btn:hover {
+    border-color: var(--accent-line);
+    color: var(--accent-text);
+  }
+
+  .scope-btn.on {
+    border-color: var(--accent-line);
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+
+  .text-op {
+    height: 20px;
+    padding: 0 5px;
+    border-radius: 4px;
+    border: 1px solid var(--line);
+    background: transparent;
+    color: var(--ink-2);
+    font-size: 10.5px;
+    cursor: pointer;
+  }
+
+  .text-op:hover {
+    border-color: var(--accent-line);
+    color: var(--accent-text);
   }
 
   .iconbtn {
@@ -502,13 +1203,20 @@
     border-radius: 4px;
     border: 0;
     background: transparent;
-    color: var(--text-3);
+    color: var(--ink-3);
     cursor: pointer;
+    opacity: 0.78;
+  }
+
+  .item:hover .iconbtn,
+  .item:focus-within .iconbtn,
+  .iconbtn:hover {
+    opacity: 1;
   }
 
   .iconbtn:hover {
     background: var(--line);
-    color: var(--text);
+    color: var(--ink);
   }
 
   .edit {
@@ -516,7 +1224,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-1);
-    padding: var(--sp-1) 0;
+    padding: 2px 0;
   }
 
   .e-title,
@@ -539,7 +1247,7 @@
     align-items: center;
     gap: var(--sp-1);
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
 
   .e-time {
@@ -555,8 +1263,8 @@
   .chapter-empty {
     margin: 0;
     font-size: 11px;
-    line-height: 16px;
-    color: var(--text-3);
+    line-height: 17px;
+    color: var(--ink-3);
   }
 
   .err {
@@ -578,22 +1286,12 @@
   .draft-head {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: 6px;
   }
 
   .draft-head b {
     font-size: 12px;
-    flex: none;
-  }
-
-  .draft-title {
-    flex: 1;
-    min-width: 0;
-    font-size: 11px;
-    color: var(--text-3);
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
   }
 
   .draft-rows {
@@ -616,7 +1314,7 @@
 
   .draft-slot .k {
     font-size: 10px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
 
   .draft-slot .v {
@@ -625,20 +1323,20 @@
   }
 
   .draft-slot.todo .v {
-    color: var(--text-3);
+    color: var(--ink-3);
   }
 
   .arrow {
     flex: none;
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
 
   .draft-live {
     margin: 0;
     font-size: 11px;
     line-height: 16px;
-    color: var(--text-2);
+    color: var(--ink-2);
     font-variant-numeric: tabular-nums;
   }
 
@@ -648,19 +1346,12 @@
     gap: 6px;
   }
 
-  .draft-actions .btn {
-    height: 24px;
-    padding: 0 var(--sp-2);
-    font-size: 11px;
-  }
-
   kbd {
     font: inherit;
-    font-size: 10px;
+    font-size: 9.5px;
     padding: 0 3px;
     border-radius: 3px;
     border: 1px solid var(--line);
-    color: var(--text-3);
+    color: var(--ink-3);
   }
-
 </style>

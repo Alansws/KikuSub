@@ -72,6 +72,19 @@ export interface AppSettings {
   video_export_dir: string;
   /** 章节自动命名模板：`{num}` 中文数字 / `{n}` 阿拉伯数字，默认 `章节{num}`。 */
   chapter_name_template?: string;
+  /** 插删章节时是否自动按时间顺序重排模板编号（默认 true）。 */
+  chapter_auto_renumber?: boolean;
+  /** 个人词库注入档位：`off`（默认）/ `polish`（只在锁轴润色时注入）。 */
+  lexicon_inject?: 'off' | 'polish';
+  /**
+   * 单句判定模型的地址 / 模型名覆盖（空串 = 沿用全局 AI 配置）。
+   *
+   * 服务层早就在读写这两个字段（`core/settings.py`、`server/routes_ai.py` 的
+   * `_arbitrate_target`），只是类型没跟上；词库的「AI 补全」也按同一优先级取
+   * 地址与 Key，所以这里补全声明。
+   */
+  ai_arbitrate_base_url?: string;
+  ai_arbitrate_model?: string;
 }
 
 export interface VadAsset {
@@ -159,21 +172,69 @@ export interface ExportSourceInfo {
   hdr_format?: string;
 }
 
+export interface ChapterCoverage {
+  cue_from: number | null;
+  cue_to: number | null;
+  cue_count: number;
+  translated_count: number;
+  missing_count: number;
+  stale_count: number;
+  translations?: Record<string, { translated: number; missing: number; stale: number }>;
+  handoff_pending: number;
+  qa_pending: number;
+}
+
+export interface ChapterGap {
+  start: number;
+  end: number;
+  duration: number;
+  start_tc?: string;
+  end_tc?: string;
+  range_tc?: string;
+}
+
+export interface ActiveScopeInfo {
+  kind: string;
+  chapter_id?: string;
+  label?: string;
+  start: number;
+  end: number;
+  start_tc?: string;
+  end_tc?: string;
+  range_tc?: string;
+}
+
 /** 章节 / 时刻点标记：`end === null` 表示时刻点（结束于下一个标记或片尾）。 */
 export interface ChapterMark {
   id: string;
   start: number;
   end: number | null;
   title: string;
+  start_tc?: string;
+  end_tc?: string | null;
+  range_tc?: string;
+  coverage?: ChapterCoverage;
 }
 
 export interface ChaptersPayload {
   marks: ChapterMark[];
   /** 实际写进容器的区间（已排序、已衔接 / 防重叠）。 */
-  chapters: { start: number; end: number; start_ms: number; end_ms: number; title: string }[];
+  chapters: {
+    start: number;
+    end: number;
+    start_ms: number;
+    end_ms: number;
+    title: string;
+    coverage?: ChapterCoverage;
+  }[];
   count: number;
   duration: number;
   media_path: string;
+  out_of_order_numbers?: boolean;
+  uncovered_gaps?: ChapterGap[];
+  active_scope?: ActiveScopeInfo | null;
+  scope_refreshed?: boolean;
+  changed?: number;
   can_undo?: boolean;
   can_redo?: boolean;
   undo_label?: string;
@@ -207,6 +268,22 @@ export interface ExportPlan {
   tonemap_hdr?: boolean;
   performance?: ExportPerformance;
   aspect_changed?: boolean;
+  segments?: ClipInfo[];
+  output_count?: number;
+  /** 开了「按章拆分」但后端判定只能出 1 个成片（段被归一化成一段）。 */
+  split_downgraded?: boolean;
+  pipeline_hint?: string;
+  /** 码控两态：quality = 恒定质量（体积随画面浮动）；bitrate = 平均码率。 */
+  rate_control?: ExportRateControl;
+  /** 统一画质刻度 0–100（高 = 好）。 */
+  quality?: number;
+  /** 画质模式下体积未知（`estimated_bytes === 0`），只能靠试算。 */
+  bitrate_estimated?: boolean;
+  /** 换算后的原生刻度：软编 RF / 硬编 CQ，供界面照实显示。 */
+  crf?: number;
+  vt_quality?: number;
+  /** 文件名里的码控标签（cq84 / 8M）。 */
+  rate_tag?: string;
 }
 
 export type ExportAspect = 'source' | '9:16' | '16:9' | '3:4' | '4:5' | '1:1';
@@ -214,6 +291,36 @@ export type ExportFitMode = 'cover' | 'blur' | 'pad';
 export type ExportCodec = 'h264' | 'hevc';
 export type ExportColorSpace = 'auto' | 'bt709' | 'keep';
 export type ExportPerformance = 'quiet' | 'balanced' | 'max';
+export type ExportRateControl = 'quality' | 'bitrate';
+
+/** `/api/export/options` 的能力表（导出面板的选项全部来自这里，前端不硬编码）。 */
+export interface ExportOptionsPayload {
+  modes: { key: string; label: string; hint: string }[];
+  presets: { key: string; label: string; factor: number; quality: number; hint: string }[];
+  rate_controls?: { key: ExportRateControl; label: string; hint: string }[];
+  quality?: {
+    min: number;
+    max: number;
+    default: number;
+    high_is_better: boolean;
+    label: string;
+    natives: {
+      key: string;
+      codec: string;
+      encoder: string;
+      name: string;
+      range: [number, number];
+      high_is_better: boolean;
+    }[];
+  };
+  bitrate?: { min_kbps: number; max_kbps: number; default_kbps: number };
+  resolutions: { key: string; label: string }[];
+  aspects?: { key: string; label: string; hint: string }[];
+  fit_modes?: { key: string; label: string; hint: string }[];
+  codecs?: { key: string; label: string; hint: string }[];
+  color_spaces?: { key: string; label: string; hint: string }[];
+  performances?: { key: string; label: string; hint: string }[];
+}
 
 /** 片段范围（秒，原片时间）。`end <= 0` = 全片。 */
 export interface ClipInfo {
@@ -269,6 +376,20 @@ export interface ExportStyleOptions {
   font_error: string;
 }
 
+/** 独立字幕导出的选项（成片导出与字幕导出共用同一套片段/多段口径）。 */
+export interface CueExportOptions {
+  track?: 'source' | 'target' | 'both';
+  lang?: string;
+  clipStart?: number;
+  clipEnd?: number;
+  clipLabel?: string;
+  /** 多选章节：多段窗口（服务端按累计偏移重排）。 */
+  segments?: { start: number; end: number; label?: string; chapterId?: string }[];
+  /** 片段导出时保留原片绝对时间轴（不归零）。 */
+  keepAbsolute?: boolean;
+  style?: SubtitleStylePayload;
+}
+
 export interface ExportJobPayload {
   media_id: string;
   mode: 'burn' | 'soft' | 'copy';
@@ -276,6 +397,12 @@ export interface ExportJobPayload {
   lang?: string;
   resolution: 'source' | '2160p' | '1440p' | '1080p' | '720p' | '480p';
   preset: 'small' | 'balanced' | 'high' | 'ultra';
+  /** 码控两态；`quality` 时 `preset` 只当快捷档，真正生效的是 `quality`。 */
+  rate_control?: ExportRateControl;
+  /** 统一画质刻度 0–100（高 = 好）。 */
+  quality?: number;
+  /** 平均码率（kbps）；0 = 按档位阶梯自动。 */
+  bitrate_kbps?: number;
   aspect?: ExportAspect;
   fit_mode?: ExportFitMode;
   codec?: ExportCodec;
@@ -289,6 +416,8 @@ export interface ExportJobPayload {
   clip_end?: number;
   /** 片段标签（章节标题）；空值由服务端按时间范围生成。 */
   clip_label?: string;
+  segments?: { start: number; end: number; label?: string; chapter_id?: string }[];
+  split_by_chapter?: boolean;
   out_dir?: string;
   style?: SubtitleStylePayload;
 }
@@ -309,6 +438,10 @@ export interface ExportResult {
   resolution: string;
   actual_resolution: string;
   preset: string;
+  rate_control?: ExportRateControl;
+  quality?: number;
+  crf?: number;
+  vt_quality?: number;
   container: string;
   subtitle_count: number;
   skipped: number;
@@ -321,6 +454,7 @@ export interface ExportResult {
   color_space?: ExportColorSpace;
   tonemap_hdr?: boolean;
   performance?: ExportPerformance;
+  outputs?: ExportResult[];
 }
 
 export interface ParamSpec {
@@ -333,6 +467,7 @@ export interface ParamSpec {
   /** 枚举值的友好文案（值 → 展示）；缺省时直接用值。 */
   choice_labels?: Record<string, string> | null;
   group: string;
+  tier?: 'basic' | 'advanced';
   min: number | null;
   max: number | null;
   step: number | null;
@@ -350,12 +485,31 @@ export interface Cue {
   start: number;
   end: number;
   text: string;
+  /**
+   * 稳定身份（2026-12-08）：疑难句标记按它跟随字幕，切割 / 合并 / 编辑后不会
+   * 整体错位。服务端总会回传；旧响应缺这个字段时前端只当「没有身份」处理。
+   */
+  id?: string;
+}
+
+/**
+ * 疑难句标记：人工写下的「这句先放近似文本，之后要回听」。
+ *
+ * 它不是模型置信度，也不覆盖字幕文本——只是用户自己的回顾待办。`id` 是主身份，
+ * 后三项是锚点快照（整表被外部替换、id 全换掉时的兜底匹配依据）。
+ */
+export interface UncertainFlag {
+  id: string;
+  start: number;
+  end: number;
+  text: string;
+  at: number;
 }
 
 /** 当前核对表的来源。kind=transcription 才能引用该次转写的报告与质检。 */
 export interface ReviewSource {
   kind: 'transcription' | 'import' | 'draft' | string;
-  /** 产生这一版稿的引擎 key（whisper / qwen / sensevoice / firered）。 */
+  /** 产生这一版稿的引擎 key（whisper / qwen / firered / parakeet）。 */
   engine?: string;
   name?: string;
   path?: string;
@@ -402,6 +556,97 @@ export interface CueSnapshot {
   rebased?: Record<string, number[]>;
   /** 当前会话的校对断点；`null` / 缺省 = 还没设置。随历史一起回滚。 */
   bookmark?: ReviewBookmark | null;
+  /** 疑难句标记（人工「待回听」）。与 cues 同一条 50 步历史。 */
+  uncertain?: UncertainFlag[];
+}
+
+/** 句首语气词清理的一条命中（`/api/cues/clean-fillers`）。 */
+export interface FillerHit {
+  index: number;
+  /** 服务端 redacted（敏感模式）时为空串，只剩 `removed` 的条数。 */
+  before: string;
+  after: string;
+  removed: string[];
+}
+
+/**
+ * 清理结果。`changed` 是**作用域内全部命中**（「命中 N 条」），
+ * `applied_indices` 才是本次真正写回的（「已选 M 条」）。
+ */
+export interface FillerCleanResult extends Partial<CueSnapshot> {
+  applied: boolean;
+  dry_run: boolean;
+  tier: 'safe' | 'all';
+  range: { from: number; to: number };
+  total: number;
+  total_in_scope: number;
+  changed: number[];
+  applied_indices: number[];
+  removed: number;
+  label: string;
+  hits: FillerHit[];
+  samples?: FillerHit[];
+  words: { extra: number; muted: number };
+  sensitive: boolean;
+  redacted: boolean;
+  /** sensitive 模式下快照整块省略，前端据此知道别指望 `cues`。 */
+  cues_omitted?: boolean;
+}
+
+/** 用户句首词表：`extra` 归安全档（没有 tier 字段）/ `muted` 优先级最高。 */
+export interface FillersPayload {
+  extra: string[];
+  muted: string[];
+  extra_count: number;
+  muted_count: number;
+  builtin?: { safe_count: number; sensitive_count: number };
+  sensitive?: boolean;
+  redacted?: boolean;
+}
+
+// ---- 个人词库（跨片，`/api/lexicon*`）-----------------------------------------
+
+/** 一张个人词库卡（跨片知识：错写 / 语块 / 专名都能记在一张卡上）。 */
+export interface LexiconCard {
+  id: string;
+  /** 正确写法。 */
+  term: string;
+  /** 假名；空时由后端用罗马音自动补。 */
+  reading: string;
+  romaji: string;
+  meaning: string;
+  /** 惯用译法（「提示」不是「法条」，与本片词表的 dst 不是一回事）。 */
+  preferred_zh: string;
+  /** 错写形态数组；匹配时每一项都做假名折叠。 */
+  wrong_forms: string[];
+  kind: 'mishearing' | 'chunk' | 'term';
+  tags: string[];
+  examples: { jp: string; zh: string; source: string }[];
+  note: string;
+  created_at: number;
+  updated_at: number;
+  /** 速查 / 匹配命中次数（只在内存累加，随下一次真实写盘合并）。 */
+  hits: number;
+}
+
+export interface LexiconPayload {
+  cards: LexiconCard[];
+  count: number;
+  fillers: { extra: string[]; muted: string[] };
+  limits: { max_cards: number; max_prompt_hits: number; min_match_len: number };
+  sensitive: boolean;
+  redacted: boolean;
+}
+
+/** `/api/lexicon/match` 的一项：命中项带「实际命中的形态」与「本批出现几次」。 */
+export interface LexiconMatchItem {
+  id: string;
+  term: string;
+  matched: string;
+  kind: LexiconCard['kind'];
+  count: number;
+  /** sensitive 模式下服务端会去掉这个字段。 */
+  preferred_zh?: string;
 }
 
 /** 历史时间线上的一步。past=可点回去；current=当前状态；undone=可重做。 */
@@ -513,6 +758,18 @@ export interface DraftInfo {
   count: number;
   saved_at: number;
   translation_langs?: string[];
+  /** `workspace` = 新的无损快照；`legacy` = 旧版 SRT 草稿；`none` = 没有。 */
+  source?: 'workspace' | 'legacy' | 'none';
+}
+
+/** 恢复工作区时服务端的如实报告：对齐救回了几条、哪条轨整份拒绝了。 */
+export interface WorkspaceRestoreReport {
+  restored: boolean;
+  cues: number;
+  translations: Record<string, number>;
+  aligned: Record<string, { matched: number; total: number }>;
+  dropped: string[];
+  source: 'workspace' | 'legacy' | 'none' | string;
 }
 
 /** AI 提案里的一条：只有序号与文本，**没有时间码**（见开发文档 D-1）。 */
@@ -922,6 +1179,14 @@ export interface JobEvent {
   out_s?: number;
   duration?: number;
   speed?: string;
+  /** 指数平滑后的剩余秒数（后端 `_progress_reader` 算，避免剩余时间乱跳）。 */
+  eta_s?: number;
+  /** 后端实测平均倍速（平滑后）。 */
+  avg_speed?: number;
+  /** 拆章导出：当前第几章 / 共几章 / 章名。 */
+  batch_index?: number;
+  batch_total?: number;
+  current_label?: string;
   note?: string;
   job_percent?: number;
 }
@@ -1099,6 +1364,21 @@ export function ttsAudioUrl(filename: string) {
   return `${BASE}/media/tts/${encodeURIComponent(filename)}?${q}`;
 }
 
+/**
+ * 音频急救候选地址。
+ *
+ * 服务端给的是 `/media/rescue/<token>.wav`（形如 `/media/rescue/3f9a2c1d.wav`），
+ * 这里补上 BASE 与 `?token=`——`<audio>` 与 `<video>` 同一套 `?token=` 鉴权
+ * （浏览器内核发不了自定义头）。已经是绝对地址时原样返回，方便测试注入。
+ */
+export function rescueAudioUrl(url: string) {
+  const raw = String(url || '').trim();
+  if (!raw) return '';
+  if (/^https?:|^data:/.test(raw)) return raw;
+  const q = new URLSearchParams({ token: TOKEN });
+  return `${BASE}${raw}${raw.includes('?') ? '&' : '?'}${q}`;
+}
+
 class ApiError extends Error {
   constructor(
     message: string,
@@ -1158,6 +1438,62 @@ async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
     throw new ApiError(`服务返回了非 JSON 内容：${text.slice(0, 200)}`, resp.status);
   }
   return data as T;
+}
+
+export interface LocalVisionOcrSegment {
+  start: number;
+  end: number;
+  start_tc: string;
+  end_tc: string;
+  range_tc: string;
+  text_kind: 'title_card' | 'notice' | 'hardsub' | 'sign' | 'none';
+  language: string;
+  char_count: number;
+  line_count: number;
+  confidence: number;
+  applied?: boolean;
+  cue_index?: number | null;
+  text?: string;
+  lines?: string[];
+}
+
+export interface LocalVisionOcrRequest {
+  start: number;
+  end: number;
+  apply?: boolean;
+  prefix?: string;
+  max_vlm_calls?: number;
+  max_edge?: number;
+  step_s?: number;
+  resolve_handoff?: boolean;
+  handoff_id?: string;
+  ensure_context?: boolean;
+}
+
+export interface LocalVisionOcrResponse {
+  start: number;
+  end: number;
+  start_tc: string;
+  end_tc: string;
+  range_tc: string;
+  mode: string;
+  thumbnails_sampled: number;
+  candidates_detected: number;
+  candidates_checked: number;
+  vlm_calls: number;
+  skipped_collisions: number;
+  found: number;
+  inserted: number;
+  applied: boolean;
+  handoff_resolved: number;
+  handoff_resolved_ids: string[];
+  segments: LocalVisionOcrSegment[];
+  sensitive: boolean;
+  redacted: boolean;
+  model: string;
+  trace_html: string;
+  elapsed_ms: number;
+  cue_count: number;
 }
 
 export const api = {
@@ -1276,10 +1612,31 @@ export const api = {
 
   // ---- 会话 ----
   bindSession: (mediaId: string) =>
-    req<{ id: string; media: MediaInfo }>('/api/session/bind', {
-      method: 'POST',
-      body: JSON.stringify({ media_id: mediaId }),
-    }),
+    req<{ id: string; media: MediaInfo; workspace?: WorkspaceRestoreReport }>(
+      '/api/session/bind',
+      {
+        method: 'POST',
+        body: JSON.stringify({ media_id: mediaId }),
+      },
+    ),
+
+  /**
+   * 退出第二阶段 Flush：主进程在 `before-quit` 里阻塞等它回 200。
+   *
+   * 这是 K-1 的握手点——没有它，⌘Q 会把最后 900ms 防抖里的改动直接蒸发。
+   */
+  flushSession: (reason = 'quit', stop = false) =>
+    req<{ ok: boolean; cues: number; translations: string[]; path: string }>(
+      '/api/session/flush',
+      { method: 'POST', body: JSON.stringify({ reason, stop }) },
+    ),
+
+  /** 记录显示轨道与播放头（属于工作区状态，不进历史）。 */
+  setTrackPref: (body: { track_pref?: { track: string; lang: string }; playhead?: number }) =>
+    req<{ track_pref: { track: string; lang: string }; playhead: number }>(
+      '/api/session/track-pref',
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
 
   session: () =>
     req<{
@@ -1308,6 +1665,8 @@ export const api = {
     separate_vocals?: boolean;
     separate_mode?: 'vad_only' | 'to_asr';
     params?: Record<string, unknown>;
+    /** 音频急救：只有 `apply='dry_run'` + 选区时服务端才认（见 createRescueJob）。 */
+    audio_rescue?: boolean;
   }) =>
     req<JobSnapshot>('/api/jobs', {
       method: 'POST',
@@ -1318,6 +1677,51 @@ export const api = {
         // 默认只给 VAD 用分离人声；高级档才把分离人声送去识别。
         separate_mode: payload.separate_mode ?? vocalSeparation.mode,
       }),
+    }),
+
+  /**
+   * 音频急救（阶段 A）：只为选区**生成候选**，绝不写字幕。
+   *
+   * 语义就是现有的 `dry_run`（只读试探、不改会话状态），只是多带
+   * `audio_rescue=true`。候选音频由 `/media/rescue/<token>` 提供试听。
+   */
+  createRescueJob: (payload: {
+    media_id: string;
+    engine: string;
+    start: number;
+    end: number;
+    params?: Record<string, unknown>;
+  }) =>
+    req<JobSnapshot>('/api/jobs', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...payload,
+        kind: 'transcribe',
+        apply: 'dry_run',
+        audio_rescue: true,
+      }),
+    }),
+
+  /**
+   * 音频急救（阶段 B）：把一条候选的**全部字幕**写进 `[start, end]`，一步历史。
+   *
+   * 服务端复用 `merge_replace_range()`：只替换真正被区间覆盖的旧句、邻句自动避让，
+   * 区间外的字幕一条不动。
+   */
+  applyRange: (body: { start: number; end: number; cues: Cue[]; label?: string }) =>
+    req<
+      CueSnapshot & {
+        applied: string;
+        label: string;
+        start: number;
+        end: number | null;
+        inserted: number;
+        removed: number;
+        target_index: number | null;
+      }
+    >('/api/cues/apply-range', {
+      method: 'POST',
+      body: JSON.stringify(body),
     }),
 
   /** 用另一个引擎把若干字幕窗口各听一遍；服务端只回文本、不落盘。 */
@@ -1370,8 +1774,22 @@ export const api = {
   getChapters: () => req<ChaptersPayload>('/api/chapters'),
 
   /** 整表保存章节（一步历史）。label 决定历史面板里显示「做了什么」。 */
-  saveChapters: (body: { marks: ChapterMark[]; label: string }) =>
+  saveChapters: (body: { marks: ChapterMark[]; label: string; auto_renumber?: boolean }) =>
     req<ChaptersPayload>('/api/chapters', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  /** 按时间顺序重排章节模板编号（单步历史）。 */
+  renumberChapters: (body: { only_auto?: boolean; template?: string } = {}) =>
+    req<ChaptersPayload>('/api/chapters/renumber', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  /** 在指定时间点拆分一条区间章节（单步历史）。 */
+  splitChapter: (body: { target: string; at: number; auto_renumber?: boolean }) =>
+    req<ChaptersPayload>('/api/chapters/split', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -1463,6 +1881,99 @@ export const api = {
   /** 清除断点（同样进历史，可 ⌘Z 撤回）。 */
   clearBookmark: () => req<CueSnapshot>('/api/bookmark', { method: 'DELETE' }),
 
+  // ---- 疑难句标记（人工「待回听 / 低把握」）----
+  /** 切换某一句的标记（`on` 省略 = 切换）；一次操作 = 一步 ⌘Z。 */
+  toggleUncertain: (body: { index?: number; cue_id?: string; on?: boolean; label?: string }) =>
+    req<CueSnapshot & { flagged: boolean; index: number }>('/api/cues/uncertain', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  /** 按 id 整组替换标记（「清除全部」/ 批量标记）。 */
+  setUncertain: (body: { cue_ids: string[]; label?: string }) =>
+    req<CueSnapshot & { count: number }>('/api/cues/uncertain', {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+
+  getUncertain: () =>
+    req<{ uncertain: UncertainFlag[]; count: number }>('/api/cues/uncertain'),
+
+  // ---- 音频片段导出 ----
+  /** 只算不抽：拿夹好的范围与建议文件名，给原生保存对话框填默认值。 */
+  planAudioClip: (body: {
+    media_id?: string;
+    start: number;
+    end: number;
+    pad?: number;
+    cue_index?: number;
+  }) =>
+    req<{
+      start: number;
+      end: number;
+      duration: number;
+      pad: number;
+      media_duration: number;
+      has_audio: boolean;
+      filename: string;
+      index: number;
+    }>('/api/audio-clip/plan', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  /** 抽 WAV 片段并落盘（`path` 来自原生保存对话框）。 */
+  exportAudioClip: (body: {
+    media_id?: string;
+    start: number;
+    end: number;
+    pad?: number;
+    path?: string;
+    target_dir?: string;
+    filename?: string;
+    cue_index?: number;
+    overwrite?: boolean;
+  }) =>
+    req<{
+      path: string;
+      filename: string;
+      size: number;
+      start: number;
+      end: number;
+      duration: number;
+      pad: number;
+      index: number;
+      media_name: string;
+    }>('/api/audio-clip', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  /**
+   * 导出一条「音频急救」候选（复制候选 WAV，不重编码）。
+   *
+   * 与 `exportAudioClip` 分开：那条是「按字幕区间现抽一段」，这条是「把已经
+   * 生成好、刚才试听过的那个文件原样交出」。`path` 同样来自原生保存对话框。
+   */
+  exportRescueAudio: (body: {
+    token: string;
+    path?: string;
+    target_dir?: string;
+    filename?: string;
+    media_name?: string;
+    label?: string;
+    overwrite?: boolean;
+  }) =>
+    req<{
+      path: string;
+      filename: string;
+      size: number;
+      token: string;
+    }>('/api/rescue/export', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
   /** 双语「全部替换」：原文 + 译文一次提交，只压一步历史。 */
   replaceAll: (body: {
     label?: string;
@@ -1496,14 +2007,7 @@ export const api = {
 
   exportCues: (
     format: 'SRT' | 'ASS' | 'VTT' | 'TXT',
-    opts: {
-      track?: TrackMode;
-      lang?: string;
-      clipStart?: number;
-      clipEnd?: number;
-      clipLabel?: string;
-      style?: SubtitleStylePayload;
-    } = {},
+    opts: CueExportOptions = {},
   ) =>
     req<{
       path: string;
@@ -1527,6 +2031,17 @@ export const api = {
         clip_start: opts.clipStart ?? 0,
         clip_end: opts.clipEnd ?? 0,
         clip_label: opts.clipLabel ?? '',
+        ...(opts.segments?.length
+          ? {
+              segments: opts.segments.map((seg) => ({
+                start: seg.start,
+                end: seg.end,
+                label: seg.label ?? '',
+                chapter_id: seg.chapterId,
+              })),
+            }
+          : {}),
+        ...(opts.keepAbsolute ? { keep_absolute_timeline: true } : {}),
         ...(opts.style ? { style: opts.style } : {}),
       }),
     }),
@@ -1537,7 +2052,13 @@ export const api = {
   saveDraft: () => req<DraftInfo>('/api/cues/draft', { method: 'POST' }),
 
   restoreDraft: () =>
-    req<CueSnapshot & { source: string; translations?: string[] }>('/api/cues/draft/restore', {
+    req<
+      CueSnapshot & {
+        source: string;
+        translations?: string[];
+        workspace?: WorkspaceRestoreReport;
+      }
+    >('/api/cues/draft/restore', {
       method: 'POST',
     }),
 
@@ -1550,6 +2071,8 @@ export const api = {
     export_dir?: string;
     video_export_dir?: string;
     chapter_name_template?: string;
+    chapter_auto_renumber?: boolean;
+    lexicon_inject?: 'off' | 'polish';
   }) =>
     req<SettingsPayload>('/api/settings', {
       method: 'PATCH',
@@ -1643,16 +2166,7 @@ export const api = {
 
   // ---- 成片导出 ----
   exportOptions: () =>
-    req<{
-      modes: { key: string; label: string; hint: string }[];
-      presets: { key: string; label: string; factor: number; crf: number; hint: string }[];
-      resolutions: { key: string; label: string }[];
-      aspects?: { key: string; label: string; hint: string }[];
-      fit_modes?: { key: string; label: string; hint: string }[];
-      codecs?: { key: string; label: string; hint: string }[];
-      color_spaces?: { key: string; label: string; hint: string }[];
-      performances?: { key: string; label: string; hint: string }[];
-    }>('/api/export/options'),
+    req<ExportOptionsPayload>('/api/export/options'),
 
   exportStyles: () => req<ExportStyleOptions>('/api/export/styles'),
 
@@ -1711,12 +2225,115 @@ export const api = {
   createExport: (body: ExportJobPayload) =>
     req<JobSnapshot>('/api/export', { method: 'POST', body: JSON.stringify(body) }),
 
+  /** 采样试编估算体积：恒定质量下没有公式，只能真编几段样片外推。 */
+  exportEstimate: (body: ExportJobPayload) =>
+    req<{
+      estimate: { bytes: number; sampled_seconds: number; method: 'sample' | 'bitrate' | 'failed' };
+      duration: number;
+      audio_bitrate: number;
+      rate_tag: string;
+    }>('/api/export/estimate', { method: 'POST', body: JSON.stringify(body) }),
+
   getReport: (jobId?: string) =>
     req<ReportData & { job_id: string; media_id: string; out_filename: string; out_path: string }>(
       `/api/report${jobId ? `?job_id=${jobId}` : ''}`,
     ),
 
   getQa: () => req<Record<string, any>>('/api/qa'),
+
+  getHandoffs: (status: 'all' | 'pending' | 'resolved' = 'all') =>
+    req<{
+      items: Array<{
+        id: string;
+        start: number;
+        end: number;
+        start_tc: string;
+        end_tc: string;
+        range_tc: string;
+        range_tc_precise: string;
+        dur: number;
+        reason: string;
+        tried_attempts: Array<{ summary?: string; [k: string]: any }>;
+        raw_dbfs: number | null;
+        vocals_dbfs: number | null;
+        status: 'pending' | 'resolved';
+        resolution: string;
+        created_at: number;
+        updated_at: number;
+        chapter_id?: string;
+        chapter_title?: string;
+        between_cues?: {
+          prev?: { i: number; end: number; end_tc: string } | null;
+          next?: { i: number; start: number; start_tc: string } | null;
+          label?: string;
+        };
+      }>;
+      total: number;
+      total_all?: number;
+      shown: number;
+      pending: number;
+      pending_all?: number;
+      resolved: number;
+      resolved_all?: number;
+      media_path: string;
+      path: string;
+    }>(`/api/handoff?status=${encodeURIComponent(status)}&all_scopes=1`),
+
+  patchHandoff: (
+    id: string,
+    body: { status?: 'pending' | 'resolved'; resolution?: string; reason?: string },
+  ) =>
+    req<{
+      item: Record<string, any>;
+      items: Array<Record<string, any>>;
+      total: number;
+      pending: number;
+      resolved: number;
+    }>(`/api/handoff/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(body),
+    }),
+
+  deleteHandoff: (id: string) =>
+    req<{
+      removed: boolean;
+      id: string;
+      items: Array<Record<string, any>>;
+      total: number;
+      pending: number;
+      resolved: number;
+    }>(`/api/handoff/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  clearHandoffs: (onlyResolved = true) =>
+    req<{
+      removed: number;
+      only_resolved: boolean;
+      items: Array<Record<string, any>>;
+      total: number;
+      pending: number;
+      resolved: number;
+    }>(`/api/handoff?only_resolved=${onlyResolved ? '1' : '0'}`, { method: 'DELETE' }),
+
+  localVisionOcr: (body: LocalVisionOcrRequest) =>
+    req<LocalVisionOcrResponse>('/api/ai/local-vision/ocr', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  createHandoffsBatch: (
+    items: Array<{
+      start: number;
+      end: number;
+      reason?: string;
+      tried_attempts?: Array<string | Record<string, any>>;
+      raw_dbfs?: number | null;
+      vocals_dbfs?: number | null;
+    }>,
+  ) =>
+    req<{ added: number; items: Array<Record<string, any>>; total: number; pending: number; resolved: number }>(
+      '/api/handoff/batch',
+      { method: 'POST', body: JSON.stringify({ items }) },
+    ),
 
   /** 「一键复制提示词」：服务端用同一份 cues_to_srt 组好整段提示词 */
   getAiPrompt: (
@@ -1870,6 +2487,8 @@ export const api = {
     mode?: 'single' | 'dual';
     /** 翻译：false = 允许条数不同，按时间轴区间交集对齐（默认页面行为）。 */
     strict_count?: boolean;
+    /** 解析时是否自动折叠口语单条内多余硬换行（默认 true）。 */
+    flatten_newlines?: boolean;
   }) =>
     req<{
       proposal: AiProposal;
@@ -2076,6 +2695,8 @@ export const api = {
       /** 处理范围（1 基、含两端）：只生成这一段的提案。 */
       from_index?: number;
       to_index?: number;
+      /** 补译范围：仅翻译指定全片 1 基条号。 */
+      indices?: number[];
     },
     key: string,
   ) =>
@@ -2160,10 +2781,15 @@ export const api = {
     return req<ReshapePromptPayload>(`/api/ai/reshape/prompt?${query.toString()}`);
   },
 
-  parseReshape: (text: string, from: number, to: number | null) =>
-    req<ReshapeDraft>('/api/ai/reshape/from-text', {
+  parseReshape: (text: string, from: number, to: number | null, flattenNewlines = true) =>
+    req<ReshapeDraft & { flattened_newlines?: number }>('/api/ai/reshape/from-text', {
       method: 'POST',
-      body: JSON.stringify({ text, from_index: from, to_index: to }),
+      body: JSON.stringify({
+        text,
+        from_index: from,
+        to_index: to,
+        flatten_newlines: flattenNewlines,
+      }),
     }),
 
   applyReshape: (payload: {
@@ -2238,7 +2864,281 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ entries }),
     }),
+
+  // ---- 句首语气词清理与用户词表 ---------------------------------------------
+  /**
+   * 句首语气词清理：`dry_run: true` 预览，`indices` 只提交勾选的子集。
+   *
+   * 规则全在 `core/filler_clean.py`，前端不写第二份（预览与提交因此不可能漂开）。
+   */
+  cleanFillers: (body: {
+    chapter?: string;
+    start?: number;
+    end?: number;
+    from_index?: number;
+    to_index?: number;
+    all_scopes?: boolean;
+    tier?: 'safe' | 'all';
+    /** 不传 = 作用域内全量；传空数组 = 一条都不选。 */
+    indices?: number[];
+    dry_run?: boolean;
+    label?: string;
+  }) =>
+    req<FillerCleanResult>('/api/cues/clean-fillers', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  fillers: () => req<FillersPayload>('/api/fillers'),
+
+  /** 只传要改的那一段（另一端保持不动）。 */
+  saveFillers: (body: { extra?: string[]; muted?: string[] }) =>
+    req<FillersPayload>('/api/fillers', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  // ---- 个人词库 -------------------------------------------------------------
+  /** 全量卡片（≤5000，不分页）+ 句首词表两段 + 位置上限。 */
+  lexicon: () => req<LexiconPayload>('/api/lexicon'),
+
+  /** 新增或按 `id` / 同 `term` 更新一张卡（`reading` 空时后端用罗马音自动补）。 */
+  saveLexiconCard: (card: Partial<LexiconCard>) =>
+    req<{ ok: boolean; card: LexiconCard; count: number }>('/api/lexicon/cards', {
+      method: 'POST',
+      body: JSON.stringify({ card }),
+    }),
+
+  /** 批量 upsert（走一次读写；返回张数，不回卡片）。 */
+  saveLexiconCards: (cards: Partial<LexiconCard>[]) =>
+    req<{ ok: boolean; count: number; written: number }>('/api/lexicon/cards', {
+      method: 'POST',
+      body: JSON.stringify({ cards }),
+    }),
+
+  deleteLexiconCard: (id: string) =>
+    req<{ ok: boolean; deleted: string; count: number }>(
+      `/api/lexicon/cards/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
+    ),
+
+  /**
+   * 导入：`payload`（JSON 数组 / `{cards}`）或 `text`（Tab 分隔纯文本）。
+   *
+   * `mode` 两档：`merge`（界面默认，并入现有词库）/ `replace`（整表替换，恢复备份）。
+   */
+  importLexicon: (body: {
+    payload?: unknown;
+    text?: string;
+    mode?: 'merge' | 'replace';
+  }) =>
+    req<{ imported: number; skipped: number; count: number; mode: string }>('/api/lexicon/import', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  /**
+   * 导出到**文件**：响应里只有路径 / 条数 / 字节数，没有词条正文。
+   * `out` 必须是绝对路径（原生保存对话框给的那个）。
+   */
+  exportLexicon: (body: { format: 'json' | 'csv'; out: string }) => {
+    const params = new URLSearchParams({ format: body.format, out: body.out });
+    return req<{
+      path: string;
+      format: string;
+      count: number;
+      bytes: number;
+      sensitive: boolean;
+      redacted: boolean;
+    }>(`/api/lexicon/export?${params.toString()}`);
+  },
+
+  /** 人用的搜索（多字段子串、长尾）：规则只在 `core/lexicon.py`。 */
+  searchLexicon: (body: { query: string; kind?: string; tags?: string[]; limit?: number }) =>
+    req<{ items: LexiconCard[]; total: number; query: string }>('/api/lexicon/search', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  /**
+   * AI 补全：给一个词条，回建议的读音 / 罗马音 / 释义（**只回建议，不落盘**）。
+   *
+   * 三条口径：①敏感模式下服务端只许发往本机回环地址，云端会被 422 `remote_blocked`
+   * 挡在发请求之前；②失败回 `{code, message}` 的结构化 detail，界面按 `code` 给
+   * 文案；③返回里的 `saved` 恒为 false —— 填进表单等用户核对。
+   */
+  autofillLexicon: (body: { term: string; example_jp?: string; kind?: string; key?: string }) =>
+    req<{
+      ok: boolean;
+      reading: string;
+      romaji: string;
+      meaning: string;
+      term: string;
+      sensitive: boolean;
+      saved: boolean;
+    }>('/api/lexicon/autofill', {
+      method: 'POST',
+      body: JSON.stringify({ term: body.term, example_jp: body.example_jp ?? '', kind: body.kind ?? 'mishearing' }),
+      headers: body.key ? { 'X-AI-Key': body.key } : {},
+    }),
+
+  /** 按当前批次字幕预匹配（只认 `term` 与 `wrong_forms`）。 */
+  matchLexicon: (body: { texts: string[]; limit?: number }) =>
+    req<{ items: LexiconMatchItem[]; count: number; total: number; sensitive?: boolean }>(
+      '/api/lexicon/match',
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+
+  // ---- 工作区实时同步与安全模式 ---------------------------------------------
+  workspaceStatus: (opts?: { timelineLimit?: number; timelineSince?: number | null }) => {
+    const params = new URLSearchParams();
+    if (opts?.timelineLimit) params.set('timeline_limit', String(opts.timelineLimit));
+    if (opts?.timelineSince != null && opts.timelineSince > 0) {
+      params.set('timeline_since', String(opts.timelineSince));
+    }
+    const qs = params.toString();
+    return req<WorkspaceStatus>(`/api/workspace/status${qs ? `?${qs}` : ''}`);
+  },
+
+  cancelLocalBatch: () =>
+    req<{
+      cancelled: boolean;
+      reason?: string;
+      id?: string;
+      kind?: string;
+      stage?: string;
+      done_batches?: number;
+      total_batches?: number;
+      elapsed_s?: number;
+    }>('/api/ai/local-batch/cancel', { method: 'POST' }),
+
+  getSessionMode: () => req<SessionModeState>('/api/session/mode'),
+
+  setSessionMode: (mode: 'standard' | 'sensitive', remember = true) =>
+    req<SessionModeState>('/api/session/mode', {
+      method: 'POST',
+      body: JSON.stringify({ mode, remember }),
+    }),
 };
+
+export interface WorkspaceRevisions {
+  workspace: number;
+  cues: number;
+  translations: number;
+  qa: number;
+  chapters: number;
+  glossary: number;
+  alt: number;
+}
+
+export type AgentCategory =
+  | 'transcribe'
+  | 'scan'
+  | 'retry'
+  | 'qa'
+  | 'local_llm'
+  | 'edit'
+  | 'export'
+  | 'checkpoint';
+
+export interface AgentActivity {
+  id?: number;
+  source: string;
+  category?: AgentCategory;
+  label: string;
+  stage?: string;
+  scope_label?: string;
+  delta?: string;
+  at: number;
+  focus_index: number | null;
+  focus_time: number | null;
+}
+
+export interface AgentTimelineEntry {
+  id: number;
+  at: number;
+  source: string;
+  category: AgentCategory;
+  label: string;
+  stage: string;
+  scope_label: string;
+  delta: string;
+  focus_index: number | null;
+  focus_time: number | null;
+}
+
+export interface ActiveScope {
+  kind: 'chapter' | 'range' | 'indices';
+  source?: string;
+  chapter_id: string;
+  label: string;
+  start: number;
+  end: number;
+  start_tc: string;
+  end_tc: string;
+  range_tc: string;
+  cue_from?: number | null;
+  cue_to?: number | null;
+  cue_count?: number;
+}
+
+export interface ActiveJobTelemetry {
+  id: string;
+  kind: string;
+  status: string;
+  percent: number;
+  stage: string;
+  elapsed_s?: number;
+  eta_s?: number | null;
+  rate_label?: string;
+  scope_label?: string;
+  model?: string;
+  context_length?: number | null;
+  cancelable?: boolean;
+}
+
+export interface ActiveLocalBatchTelemetry extends ActiveJobTelemetry {
+  started_at?: number;
+  done_batches?: number;
+  total_batches?: number;
+  current_range?: string;
+  total_items?: number;
+  done_items?: number;
+  changed_so_far?: number;
+  split_recoveries?: number;
+  last_batch_s?: number | null;
+  avg_batch_s?: number | null;
+  trace_html?: string;
+}
+
+export interface WorkspaceStatus {
+  session_id: string;
+  media_id: string | null;
+  workspace_revision: number;
+  revisions: WorkspaceRevisions;
+  cue_count: number;
+  alt_cue_count?: number;
+  can_undo: boolean;
+  can_redo: boolean;
+  undo_label: string;
+  redo_label: string;
+  mode: 'standard' | 'sensitive';
+  sensitive: boolean;
+  active_job: ActiveJobTelemetry | null;
+  active_local_batch?: ActiveLocalBatchTelemetry | null;
+  active_scope?: ActiveScope | null;
+  agent_activity: AgentActivity | null;
+  agent_timeline?: AgentTimelineEntry[];
+  trace_html?: string;
+}
+
+export interface SessionModeState {
+  mode: 'standard' | 'sensitive';
+  sensitive: boolean;
+  remembered: boolean;
+  media_path: string;
+  workspace_revision: number;
+}
 
 export interface GlossaryEntry {
   src: string;

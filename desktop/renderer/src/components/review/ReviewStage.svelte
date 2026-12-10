@@ -195,7 +195,7 @@
     white-space: nowrap;
   }
   .sc-hint {
-    color: var(--text-3);
+    color: var(--ink-3);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;

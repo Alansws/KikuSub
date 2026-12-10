@@ -35,7 +35,7 @@
  */
 import type { Cue } from './api';
 
-export type TimelineQaKind = 'cps' | 'flash' | 'ghost' | 'overlap' | 'gap';
+export type TimelineQaKind = 'cps' | 'flash' | 'ghost' | 'overlap' | 'gap' | 'newline';
 export type TimelineQaSeverity = 'warn' | 'error';
 
 export interface TimelineQaIssue {
@@ -54,15 +54,27 @@ export interface TimelineQaIssue {
   next_indices: number[];
   /** 展示文案：本句原文（或碰撞时的两条摘要）。 */
   text: string;
-  /** 数值说明，例如 `11.4 字/秒 · 上限 9`。 */
+  /** 数值说明，例如 `11.4 字/秒 · 上限 10`。 */
   detail: string;
-  /** 修复动作的键：`overlap` / `gap` 可一键对齐，其余为 null。 */
-  fix: 'align' | null;
+  /** 问题所属轨（双语平行轨 CPS / 句内换行时标识来自原文、译文或双轨）。 */
+  track?: 'source' | 'target' | 'both';
+  /** 修复动作的键：`overlap` / `gap` 为 align，`newline` 为 flatten，其余为 null。 */
+  fix: 'align' | 'flatten' | null;
+  /** 是否允许「忽略此条（持久化）」：时间轴硬碰撞不可忽略，其余均可忽略。 */
+  dismissible: boolean;
 }
 
 export interface TimelineQaOptions {
   /** 帧率：间隙阈值按「2 帧」换算（24fps → 83ms，25 → 80，30 → 67）。 */
   fps?: number;
+  /** 平行译文轨文本数组（与 cues 逐条对齐）：补齐中文/英文译文 CPS 与句内硬换行检测。 */
+  translations?: readonly string[];
+  /** 平行译文轨语种提示（如 `zh-Hans` / `en`）。 */
+  targetLang?: string;
+  /** 是否检查口语字幕中的句内硬换行（默认 true）。 */
+  checkNewlines?: boolean;
+  /** 检查句内硬换行时是否跳过 `>7s` 的静态长驻多行画面提示卡（默认 true）。 */
+  skipLongCardsForNewline?: boolean;
 }
 
 interface LangProfile {
@@ -70,26 +82,28 @@ interface LangProfile {
   cps: number;
   /** 超过它算「明显超速」（error）。 */
   cpsHard: number;
-  /** 最短显示时间（秒）。 */
+  /** 最短显示时间（秒，warn）。 */
   minDur: number;
-  /** 最长显示时间（秒）；超过 = 死轴 / 该切了。 */
+  /** 极短显示时间（秒，error）。 */
+  minDurHard: number;
+  /** 最长显示时间（秒）；超过 = 单条超时 / 该切了。 */
   maxDur: number;
   /** 展示用的语言标签。 */
   label: string;
 }
 
 /**
- * 三档语种阈值（2026-11-29 调整为原声转写与观影舒适度口径）：
+ * 三档语种阈值（2026-12 修订：日语闪轴放宽至 0.35s / 严重 0.2s，减少短回应误报）：
  *
  * - 中文 12 / 16：常规 12 字/秒、超 16 明显过快
  * - 日文 10 / 13：日语原声转写含大量假名，日常语速 5–9 字/秒
  * - 英文 22 / 28：常规 22 字符/秒、超 28 明显过快
- * - 最短 / 最长：中文/英文 0.7s、日文 0.5s、最长 7s
+ * - 最短 / 最长：中文/英文 0.7s（严重 0.35s）、日文 0.35s（严重 0.2s）、最长 7s
  */
 export const LANG_PROFILES: Record<'zh' | 'ja' | 'en', LangProfile> = {
-  zh: { cps: 12, cpsHard: 16, minDur: 0.7, maxDur: 7, label: '中文' },
-  ja: { cps: 10, cpsHard: 13, minDur: 0.5, maxDur: 7, label: '日文' },
-  en: { cps: 22, cpsHard: 28, minDur: 0.7, maxDur: 7, label: '英文' },
+  zh: { cps: 12, cpsHard: 16, minDur: 0.7, minDurHard: 0.35, maxDur: 7, label: '中文' },
+  ja: { cps: 10, cpsHard: 13, minDur: 0.35, minDurHard: 0.2, maxDur: 7, label: '日文' },
+  en: { cps: 22, cpsHard: 28, minDur: 0.7, minDurHard: 0.35, maxDur: 7, label: '英文' },
 };
 
 /**
@@ -106,11 +120,12 @@ export const KIND_META: Record<
   TimelineQaKind,
   { label: string; short: string; icon: string }
 > = {
-  cps: { label: '阅读速度超标', short: '阅读速度', icon: '跑' },
+  cps: { label: '阅读速度超标', short: '速度', icon: '跑' },
   flash: { label: '闪轴（太短）', short: '闪轴', icon: '闪' },
-  ghost: { label: '死轴（太长）', short: '死轴', icon: '长' },
+  ghost: { label: '单条超时（>7s）', short: '超时', icon: '长' },
   overlap: { label: '时间轴碰撞', short: '碰撞', icon: '叠' },
   gap: { label: '间隙过短', short: '间隙', icon: '隙' },
+  newline: { label: '句内硬换行', short: '换行', icon: '折' },
 };
 
 const KANA = /[\u3040-\u30ff]/u;
@@ -266,11 +281,48 @@ function textOf(cues: readonly Cue[], indices: readonly number[]): string {
   return '';
 }
 
+function detectTrackLang(text: string, hint?: string): 'zh' | 'ja' | 'en' {
+  const h = String(hint || '').toLowerCase();
+  if (h.startsWith('zh') && HAN.test(text) && !KANA.test(text)) return 'zh';
+  if (h.startsWith('ja') && CJK_OR_KANA.test(text)) return 'ja';
+  if (h.startsWith('en') && !CJK_OR_KANA.test(text)) return 'en';
+  return detectLang(text);
+}
+
+function hasInlineNewline(text: string): boolean {
+  const trimmed = String(text ?? '').trim();
+  if (!trimmed) return false;
+  return /\r?\n/.test(trimmed);
+}
+
+/**
+ * 计算原地「切分」的落刀时间点：
+ * - 若当前播放头落在 `(start + 0.1, end - 0.1)` 区间内，直接在播放头处切分；
+ * - 否则取本句中点 `(start + end) / 2`；
+ * - 字幕总长不足 0.12s 时不可切分，返回 null。
+ */
+export function chooseSplitTime(
+  start: number,
+  end: number,
+  playhead: number,
+): number | null {
+  const s = Number(start);
+  const e = Number(end);
+  if (!Number.isFinite(s) || !Number.isFinite(e) || e - s < 0.12) return null;
+  const margin = Math.min(0.1, (e - s) * 0.25);
+  const p = Number(playhead);
+  if (Number.isFinite(p) && p >= s + margin && p <= e - margin) {
+    return round3(p);
+  }
+  return round3((s + e) / 2);
+}
+
 /**
  * 一次算出全部物理时间轴问题，按时间排序。
  *
  * 只报「超过推荐上限」的项：阈值见 `LANG_PROFILES` / `minGapMs`。空字幕不报
  * 闪轴（用户刚插入的空字幕本来就还没写内容）。
+ * 支持传入平行译文轨 `opts.translations` 同步排查译文 CPS 超速与句内硬换行。
  */
 export function timelineQaIssues(
   cues: readonly Cue[],
@@ -279,6 +331,9 @@ export function timelineQaIssues(
   if (!cues.length) return [];
   const issues: TimelineQaIssue[] = [];
   const minGap = minGapMs(opts.fps);
+  const translations = opts.translations;
+  const checkNewlines = opts.checkNewlines !== false;
+  const skipLongCardsForNewline = opts.skipLongCardsForNewline !== false;
   const blocks = timeBlocks(cues);
 
   for (const block of blocks) {
@@ -286,30 +341,52 @@ export function timelineQaIssues(
     const text = textOf(cues, block.indices);
     const profile = LANG_PROFILES[detectLang(text)];
 
-    // 双语同区间的两行要**各自**按自己的语言算阅读量，取最紧的那一行：
-    // 只算第一行会让中文译文「超速」永远看不见。英文按码点字符数（官方
-    // `metric: plain`），CJK 按视觉字权计（官方 `metric: weighted`）——两套
-    // 口径不能混，与 `readingProfiles.ts` 的 `metric` 字段一一对应。
-    let cps = 0;
-    let cpsText = '';
-    let cpsLang: keyof typeof LANG_PROFILES = 'zh';
-    for (const index of block.indices) {
-      const rowText = visibleText(cues[index]?.text ?? '').trim();
-      if (!rowText) continue;
-      const rowLang = detectLang(rowText);
+    // 原文同区间多行 + 平行译文轨分别按各自语言算阅读量，取「相对各自上限最紧」的那一行：
+    // 这样中文译文超速（即使日文未超速）或英文译文超速都能准确抓出。
+    const best: {
+      cps: number;
+      ratio: number;
+      text: string;
+      lang: keyof typeof LANG_PROFILES;
+      track: 'source' | 'target';
+    } = {
+      cps: 0,
+      ratio: 0,
+      text: '',
+      lang: 'zh',
+      track: 'source',
+    };
+
+    const evalRow = (raw: string, track: 'source' | 'target', langHint?: string) => {
+      const rowText = visibleText(raw).trim();
+      if (!rowText) return;
+      const rowLang = detectTrackLang(rowText, langHint);
+      const rowProfile = LANG_PROFILES[rowLang];
       const reading = rowLang === 'en' ? plainLength(rowText) : weightedLength(rowText);
       const value = reading / Math.max(duration, MIN_CPS_DURATION);
-      if (value > cps) {
-        cps = value;
-        cpsText = rowText;
-        cpsLang = rowLang;
+      const ratio = value / rowProfile.cps;
+      if (ratio > best.ratio || (ratio === best.ratio && value > best.cps)) {
+        best.cps = value;
+        best.ratio = ratio;
+        best.text = rowText;
+        best.lang = rowLang;
+        best.track = track;
+      }
+    };
+
+    for (const index of block.indices) {
+      evalRow(cues[index]?.text ?? '', 'source');
+      if (translations && index < translations.length) {
+        const tr = translations[index];
+        if (tr) evalRow(tr, 'target', opts.targetLang);
       }
     }
-    const cpsProfile = LANG_PROFILES[cpsLang];
+    const cpsProfile = LANG_PROFILES[best.lang];
 
-    if (cpsText && cps > cpsProfile.cps) {
+    if (best.text && best.cps > cpsProfile.cps) {
       // 「明显读不完」= 超过 cpsHard（中文 16 / 日文 13 / 英文 28）。
-      const severity: TimelineQaSeverity = cps > cpsProfile.cpsHard ? 'error' : 'warn';
+      const severity: TimelineQaSeverity = best.cps > cpsProfile.cpsHard ? 'error' : 'warn';
+      const prefix = best.track === 'target' ? '译文 · ' : '';
       issues.push({
         id: `cps:${block.start}:${block.end}`,
         kind: 'cps',
@@ -320,9 +397,11 @@ export function timelineQaIssues(
         indices: [...block.indices],
         prev_indices: [],
         next_indices: [],
-        text: cpsText,
-        detail: `${cps.toFixed(1)} 字/秒 · ${cpsProfile.label}上限 ${cpsProfile.cps}（明显超速 ${cpsProfile.cpsHard}）`,
+        text: best.text,
+        detail: `${prefix}${best.cps.toFixed(1)} 字/秒 · ${cpsProfile.label}上限 ${cpsProfile.cps}（明显超速 ${cpsProfile.cpsHard}）`,
+        track: best.track,
         fix: null,
+        dismissible: true,
       });
     }
 
@@ -330,7 +409,7 @@ export function timelineQaIssues(
       issues.push({
         id: `flash:${block.start}:${block.end}`,
         kind: 'flash',
-        severity: duration < profile.minDur * 0.5 ? 'error' : 'warn',
+        severity: duration < profile.minDurHard ? 'error' : 'warn',
         start: block.start,
         end: block.end,
         cue_index: block.indices[0],
@@ -340,10 +419,12 @@ export function timelineQaIssues(
         text,
         detail: `只有 ${(duration * 1000).toFixed(0)}ms · ${profile.label}建议 ≥ ${(profile.minDur * 1000).toFixed(0)}ms`,
         fix: null,
+        dismissible: true,
       });
     }
 
     if (text && duration > profile.maxDur) {
+      const staticHint = hasInlineNewline(text) || best.cps <= 6;
       issues.push({
         id: `ghost:${block.start}:${block.end}`,
         kind: 'ghost',
@@ -355,9 +436,51 @@ export function timelineQaIssues(
         prev_indices: [],
         next_indices: [],
         text,
-        detail: `${duration.toFixed(2)}s · 建议 ≤ ${profile.maxDur}s（长句该切了）`,
+        detail: staticHint
+          ? `${duration.toFixed(2)}s · 超过 ${profile.maxDur}s（若是静态画面提示卡可直接忽略，否则建议切分）`
+          : `${duration.toFixed(2)}s · 超过 ${profile.maxDur}s（建议在播放头切分成两条）`,
         fix: null,
+        dismissible: true,
       });
+    }
+
+    if (checkNewlines && !(skipLongCardsForNewline && duration > profile.maxDur)) {
+      let srcHasNl = false;
+      let trHasNl = false;
+      let trSample = '';
+      for (const index of block.indices) {
+        if (hasInlineNewline(cues[index]?.text ?? '')) srcHasNl = true;
+        if (translations && index < translations.length && hasInlineNewline(translations[index] ?? '')) {
+          trHasNl = true;
+          if (!trSample) trSample = String(translations[index] ?? '').trim();
+        }
+      }
+      if (srcHasNl || trHasNl) {
+        const nlTrack: 'source' | 'target' | 'both' =
+          srcHasNl && trHasNl ? 'both' : srcHasNl ? 'source' : 'target';
+        const nlDetail =
+          nlTrack === 'both'
+            ? '原文与译文含句内硬换行 · 建议合为单行（播放器与烧录器会自动折行）'
+            : nlTrack === 'source'
+              ? '原文含句内硬换行 · 建议合为单行（长句请拆条而非回车折行）'
+              : '译文含句内硬换行 · 建议合为单行';
+        issues.push({
+          id: `newline:${block.start}:${block.end}`,
+          kind: 'newline',
+          severity: 'warn',
+          start: block.start,
+          end: block.end,
+          cue_index: block.indices[0],
+          indices: [...block.indices],
+          prev_indices: [],
+          next_indices: [],
+          text: srcHasNl ? text : trSample,
+          detail: nlDetail,
+          track: nlTrack,
+          fix: 'flatten',
+          dismissible: true,
+        });
+      }
     }
   }
 
@@ -380,6 +503,7 @@ export function timelineQaIssues(
         text: `${textOf(cues, prev.indices).slice(0, 24)} ／ ${textOf(cues, next.indices).slice(0, 24)}`,
         detail: `重叠 ${Math.abs(deltaMs)}ms · 后一条比前一条早开始`,
         fix: 'align',
+        dismissible: false,
       });
     } else if (deltaMs > 0 && deltaMs < minGap) {
       issues.push({
@@ -395,6 +519,7 @@ export function timelineQaIssues(
         text: `${textOf(cues, prev.indices).slice(0, 24)} ／ ${textOf(cues, next.indices).slice(0, 24)}`,
         detail: `间隙只有 ${deltaMs}ms · 短于 2 帧（${minGap}ms），播放器容易闪`,
         fix: 'align',
+        dismissible: true,
       });
     }
   }
@@ -414,6 +539,7 @@ export function timelineQaCounts(
     ghost: 0,
     overlap: 0,
     gap: 0,
+    newline: 0,
   };
   for (const issue of issues) counts[issue.kind] += 1;
   return counts;

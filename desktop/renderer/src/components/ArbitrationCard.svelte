@@ -398,7 +398,7 @@
   }
   .arb-tip {
     margin: 0;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-size: 11.5px;
     line-height: 1.45;
   }
@@ -433,7 +433,7 @@
     flex: 0 0 auto;
     font-size: 10.5px;
     font-weight: 600;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .arb-hint textarea {
     flex: 1 1 auto;
@@ -463,7 +463,7 @@
     padding: 2px 0 2px;
     border-top: 1px dashed var(--line-2);
     font-size: 10px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .arb-hint:focus-within .arb-hint-foot {
     display: flex;
@@ -478,7 +478,7 @@
     align-items: center;
     gap: 6px;
     font-size: 11.5px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   :global(.arb-link) {
     color: var(--accent-text);
@@ -507,7 +507,7 @@
     flex: 0 0 auto;
     height: 17px;
     padding: 0 6px;
-    border-radius: 999px;
+    border-radius: var(--rad-pill);
     font-size: 10px;
     line-height: 17px;
     font-weight: 600;
@@ -548,7 +548,7 @@
   }
   .arb-note {
     margin: 3px 0 0;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-size: 11px;
     line-height: 1.45;
     user-select: text;

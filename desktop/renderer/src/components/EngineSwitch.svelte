@@ -6,6 +6,7 @@
    * 胶囊给当前引擎一个稳定位置，列表给每个引擎留出「用途 + 就绪状态 + 体积」。
    */
   import Icon from './Icon.svelte';
+  import { PopoverControl } from './ui';
   import type { EngineInfo } from '../lib/api';
   import { formatBytes } from '../lib/time';
 
@@ -79,74 +80,88 @@
 </script>
 
 <div class="engine-switch">
-  <button
-    bind:this={capsuleEl}
-    class="ec"
-    class:open
-    aria-haspopup="listbox"
-    aria-expanded={open}
-    title={current ? `${current.label} · ${current.purpose}` : '选择识别引擎'}
-    onclick={() => (open = !open)}
-    onkeydown={(event) => {
-      if (event.key === 'Escape' && open) {
-        event.preventDefault();
-        close(true);
-      } else if (event.key === 'ArrowDown' && !open) {
-        event.preventDefault();
-        open = true;
-      }
-    }}
-  >
-    <span class="ec-dot" class:ready={current?.installed}></span>
-    <span class="ec-name">{currentLabel}</span>
-    <span class="ec-purpose">{current?.purpose ?? ''}</span>
-    <span class="ec-chevron"><Icon name="chevron-down" size={11} /></span>
-  </button>
+  <!--
+    胶囊只有 trigger 这一处（2026-12-10）：迁到 `PopoverControl` 时旧的手写
+    `<button class="ec">` 忘了删，两颗胶囊同时渲染，工具栏上并排出现两个一模一样的
+    「Whisper 日语通稿 · 自然断句」。不要再补第二个按钮。
 
-  {#if open}
-    <button
-      class="ec-backdrop"
-      tabindex="-1"
-      aria-label="关闭引擎菜单"
-      onclick={() => close()}
-    ></button>
-    <div
-      class="ec-menu"
-      role="listbox"
-      aria-label="识别引擎"
-      tabindex="-1"
-      bind:this={menuEl}
-      onkeydown={onMenuKeydown}
-    >
-      <div class="ec-head">
-        <span>识别引擎</span>
-        <button class="ec-manage" onclick={manage}>管理引擎</button>
+    菜单本身也从手写 absolute 弹层迁到了这里：旧实现挂在 `.engine-switch` 里
+    （`position: absolute; top: calc(100% + 7px)`），而它的祖先 `header.titlebar`
+    有 `backdrop-filter`——那会给 `position: fixed` 的后代另造包含块。这个菜单现在是
+    `absolute`，暂时没踩到，但同一条谱系已经让 FillerCleanSheet 与速查浮层各坏过一次
+    （见 `App.svelte` 的挂载注释）。迁过来之后层级、翻转与贴边夹紧都归原语管。
+  -->
+  <PopoverControl
+    bind:open
+    align="left"
+    width={340}
+    variant="menu"
+    panelClass="ec-menu"
+    ariaLabel="识别引擎"
+    onclose={() => close()}
+  >
+    {#snippet trigger({ open: isOpen })}
+      <button
+        bind:this={capsuleEl}
+        class="ec"
+        class:open={isOpen}
+        aria-haspopup="listbox"
+        aria-expanded={isOpen}
+        title={current ? `${current.label} · ${current.purpose}` : '选择识别引擎'}
+        onclick={() => (open = !open)}
+        onkeydown={(event) => {
+          if (event.key === 'Escape' && isOpen) {
+            event.preventDefault();
+            close(true);
+          }
+        }}
+      >
+        <span class="ec-dot" class:ready={current?.installed}></span>
+        <span class="ec-name">{currentLabel}</span>
+        <span class="ec-purpose">{current?.purpose ?? ''}</span>
+        <span class="ec-chevron"><Icon name="chevron-down" size={11} /></span>
+      </button>
+    {/snippet}
+
+    {#snippet children()}
+      <div
+        class="ec-menu-inner"
+        role="listbox"
+        aria-label="识别引擎"
+        tabindex="-1"
+        bind:this={menuEl}
+        onkeydown={onMenuKeydown}
+      >
+        <div class="ec-head">
+          <span>识别引擎</span>
+          <button class="ec-manage" onclick={manage}>管理引擎</button>
+        </div>
+        <div class="ec-list">
+          {#each engines as item (item.key)}
+            <button
+              class="ec-item"
+              class:on={engine === item.key}
+              role="option"
+              aria-selected={engine === item.key}
+              onclick={() => choose(item.key)}
+              title={item.description}
+            >
+              <span class="ec-item-dot" class:ready={item.installed}></span>
+              <span class="ec-item-main">
+                <span class="ec-item-name">{item.label}</span>
+                <span class="ec-item-purpose">{item.purpose}</span>
+              </span>
+              <span class="ec-item-meta">{meta(item)}</span>
+              <span class="ec-item-check">
+                {#if engine === item.key}<Icon name="check" size={11} />{/if}
+              </span>
+            </button>
+          {/each}
+        </div>
+        <div class="ec-foot">启用的引擎会出现在这里；可在设置里调整</div>
       </div>
-      <div class="ec-list">
-        {#each engines as item (item.key)}
-          <button
-            class="ec-item"
-            class:on={engine === item.key}
-            role="option"
-            aria-selected={engine === item.key}
-            onclick={() => choose(item.key)}
-            title={item.description}
-          >
-            <span class="ec-item-dot" class:ready={item.installed}></span>
-            <span class="ec-item-main">
-              <span class="ec-item-name">{item.label}</span>
-              <span class="ec-item-purpose">{item.purpose}</span>
-            </span>
-            <span class="ec-item-meta">{meta(item)}</span>
-            <span class="ec-item-check">
-              {#if engine === item.key}<Icon name="check" size={11} />{/if}
-            </span>
-          </button>
-        {/each}
-      </div>
-      <div class="ec-foot">启用的引擎会出现在这里；可在设置里调整</div>
-    </div>
-  {/if}
+    {/snippet}
+  </PopoverControl>
 </div>
 
 <style>
@@ -171,7 +186,7 @@
     border: 1px solid var(--separator-soft);
     border-radius: 8px;
     background: var(--fill);
-    color: var(--text);
+    color: var(--ink);
     font: inherit;
     cursor: default;
     transition:
@@ -214,10 +229,10 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .ec-chevron {
-    color: var(--text-3);
+    color: var(--ink-3);
     display: grid;
     place-items: center;
     transition: transform 160ms var(--ease), color var(--dur) var(--ease);
@@ -227,40 +242,16 @@
     color: var(--accent);
   }
 
-  .ec-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 60;
-    border: 0;
-    padding: 0;
-    background: transparent;
-    cursor: default;
-    -webkit-app-region: no-drag;
-  }
-
-  .ec-menu {
-    position: absolute;
-    top: calc(100% + 7px);
-    left: 0;
-    z-index: 61;
-    width: min(340px, calc(100vw - 36px));
+  /* 位置 / 层级 / 外框由 `PopoverControl` 给（它也是 `.ec-menu` 那个类挂的地方）。
+     这里只排内容：固定 340px 宽、最高 440px，列表自己滚。 */
+  .ec-menu-inner {
+    width: 340px;
+    max-width: 100%;
     max-height: min(440px, 66vh);
     display: flex;
     flex-direction: column;
     overflow: hidden;
-    padding: var(--sp-1);
-    background: var(--raise);
-    border: 1px solid var(--line);
-    border-radius: 10px;
-    box-shadow: var(--shadow-pop);
     -webkit-app-region: no-drag;
-    animation: ecMenuIn 140ms var(--ease);
-  }
-  @keyframes ecMenuIn {
-    from {
-      opacity: 0;
-      transform: translateY(-3px);
-    }
   }
 
   .ec-head {
@@ -272,7 +263,7 @@
     font-size: 11px;
     font-weight: 600;
     letter-spacing: 0.04em;
-    color: var(--text-3);
+    color: var(--ink-3);
     text-transform: uppercase;
   }
   .ec-manage {
@@ -304,7 +295,7 @@
     appearance: none;
     border: 0;
     background: transparent;
-    color: var(--text);
+    color: var(--ink);
     font: inherit;
     width: 100%;
     min-height: 44px;
@@ -344,7 +335,7 @@
   .ec-item-purpose {
     font-size: 11px;
     line-height: 14px;
-    color: var(--text-3);
+    color: var(--ink-3);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -352,7 +343,7 @@
   .ec-item-meta {
     flex: 0 0 auto;
     font-size: 10.5px;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
@@ -370,7 +361,7 @@
     border-top: 1px solid var(--separator-soft);
     font-size: 11px;
     line-height: 15px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
 
   @media (max-width: 1180px) {
@@ -380,8 +371,7 @@
   }
   @media (prefers-reduced-motion: reduce) {
     .ec-chevron,
-    .ec,
-    .ec-menu {
+    .ec {
       transition: none;
       animation: none;
     }

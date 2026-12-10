@@ -59,11 +59,12 @@ function fullScope(patch = {}) {
   });
 }
 
-test('时钟：分秒补零，超过一小时带小时位', () => {
+test('时钟：分秒补零，超过一小时带两位小时位', () => {
   assert.equal(clockOf(0), '00:00');
   assert.equal(clockOf(2153.364), '35:53');
   assert.equal(clockOf(3341.072), '55:41');
-  assert.equal(clockOf(3723), '1:02:03');
+  assert.equal(clockOf(3723), '01:02:03');
+  assert.equal(clockOf(8508), '02:21:48');
   assert.equal(clockOf(Number.NaN), '00:00');
 });
 

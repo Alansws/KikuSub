@@ -21,19 +21,44 @@ export function exportTrackLabel(track: string): string {
   return ({ source: '原文', target: '译文', both: '双语' } as Record<string, string>)[track] ?? track;
 }
 
+/**
+ * 形式选项卡里那一行「代价」短句（2026-12-10）。
+ *
+ * 后端的 `hint` 是一整句（`字幕画进画面，任何播放器都能看；需要重新编码。`），
+ * 塞进 348px 检查器的卡片里必然折成两行、末行只剩「编码。」两个孤字。
+ * 所以卡片只显示**三个短语**，完整句子留给 `title` 与 `ⓘ`。
+ * 事实来源仍是后端 `server/routes_export.py::export_options`，这里只做压缩。
+ */
+export function exportModeHint(mode: string): string {
+  return (
+    ({
+      burn: '画进画面 · 全平台通用 · 需重编码',
+      soft: '独立字幕轨 · 可开关 · 仍需编码',
+      copy: '不重编码 · 几秒出片 · 画质不可改',
+    } as Record<string, string>)[mode] ?? ''
+  );
+}
+
 export function exportResolutionLabel(resolution: string): string {
   return ({ source: '原始', '2160p': '4K', '1440p': '2K' } as Record<string, string>)[resolution] ?? resolution;
 }
 
+/**
+ * 画质标签：档位只是快捷档，历史里说的是「画质 84」，因为真正生效的是这个数字。
+ */
 export function exportQualityLabel(
   preset: string,
-  presets: { key: string; label: string }[] = [],
+  presets: { key: string; label: string; quality?: number }[] = [],
 ): string {
-  return (
-    presets.find((item) => item.key === preset)?.label ??
-    ({ small: '轻量分享', balanced: '平台推荐', high: '高画质', ultra: '母版收藏' } as Record<string, string>)[preset] ??
-    preset
-  );
+  const hit = presets.find((item) => item.key === preset);
+  if (hit) return hit.quality ? `${hit.label} · 画质 ${hit.quality}` : hit.label;
+  const fallback: Record<string, number> = { small: 78, balanced: 84, high: 90, ultra: 96 };
+  return fallback[preset] ? `画质 ${fallback[preset]}` : preset;
+}
+
+/** 码控标签：`画质优先` / `码率优先`。 */
+export function exportRateControlLabel(rateControl: string): string {
+  return ({ quality: '画质优先', bitrate: '码率优先' } as Record<string, string>)[rateControl] ?? rateControl;
 }
 
 export function exportAspectLabel(aspect: string): string {

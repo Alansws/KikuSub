@@ -12,7 +12,9 @@
    * - 缩放步进 `duration/69` 由 `lib/timelineView.ts` 决定，这里只调 `onZoomAt`。
    */
   import Icon from '../Icon.svelte';
+  import ChapterDraftBar from '../ChapterDraftBar.svelte';
   import SelectionBar from '../SelectionBar.svelte';
+  import AudioRescueBar from './AudioRescueBar.svelte';
   import { MacButton } from '../ui';
   import { formatDuration, tc } from '../../lib/time';
 
@@ -191,6 +193,10 @@
     <i></i>{follow ? '跟随中' : '跟随'}
   </MacButton>
 
+  <ChapterDraftBar />
+
+  <AudioRescueBar />
+
   <SelectionBar
     {selection}
     {laneSelection}
@@ -235,7 +241,7 @@
     font-size: 12px;
     line-height: 16px;
     font-variant-numeric: tabular-nums;
-    color: var(--text);
+    color: var(--ink);
     font-family: var(--font-mono);
     letter-spacing: -0.01em;
     white-space: nowrap;
@@ -244,7 +250,7 @@
   .tp-dur {
     font-size: 12px;
     line-height: 16px;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
     font-family: var(--font-mono);
     min-width: 38px;
@@ -371,7 +377,7 @@
   .zoom-x {
     font-size: var(--fs-mono);
     line-height: 16px;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
     min-width: 32px;
     text-align: right;

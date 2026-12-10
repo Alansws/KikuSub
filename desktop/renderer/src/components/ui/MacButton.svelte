@@ -2,7 +2,7 @@
   import type { Snippet } from 'svelte';
   import type { HTMLButtonAttributes } from 'svelte/elements';
 
-  type Variant = 'primary' | 'secondary' | 'ghost' | 'destructive';
+  type Variant = 'primary' | 'secondary' | 'ghost' | 'destructive' | 'toolbar';
   type Size = 'sm' | 'md' | 'lg';
 
   let {
@@ -168,6 +168,33 @@
   }
   .ui-btn-destructive.ui-btn-destructive-solid:hover:not(:disabled) {
     filter: brightness(0.94);
+  }
+
+  /* 标题栏动作（`toolbar`）：26px 高、无边框、Hover 浮现灰底圆角。
+     这是顶栏三个高频动作（清理标点 / 锁轴润色 / 导出）与 `⋯` 的统一皮肤——
+     旧代码在 Toolbar.svelte 里用 `.top-act` 私写了一套，和全站其它次级按钮
+     长得不一样（G6）。
+
+     2026-12-10：删掉 `toolbar-emph` 强调态。它当年只给「导出」用（文字更深一档 +
+     550 字重），真机上「清理标点 / 锁轴润色 / 导出」三连里只有「导出」加粗发白，
+     看着像误激活态。三枚按钮现在字重、文字色、Hover 表现完全一致。 */
+  .ui-btn-toolbar {
+    height: 26px;
+    padding: 0 var(--sp-2);
+    gap: 5px;
+    font-size: 12px;
+    color: var(--ink-2);
+    background: transparent;
+    border: 1px solid transparent;
+    box-shadow: none;
+  }
+  .ui-btn-toolbar:hover:not(:disabled) {
+    background: var(--fill);
+    color: var(--ink);
+  }
+  .ui-btn-toolbar.ui-btn-active {
+    background: var(--accent-soft);
+    color: var(--accent-text);
   }
 
   .ui-btn:active:not(:disabled) {

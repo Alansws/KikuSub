@@ -2,9 +2,7 @@
 
 > 从 `AGENTS.md` 拆出（2026-11-13）。提案契约、模型调用、译文平行轨、Agent 技能。
 > **本文件是 AI 这条线的唯一现行契约**；总索引见 [AGENTS.md](../../AGENTS.md)。
-> 原始的里程碑拆解与逐阶段执行记录已归档在
-> [docs/archive/AI优化与翻译-开发文档-2026-11.md](../archive/AI优化与翻译-开发文档-2026-11.md)
-> （写于动工前，**禁止照它改代码**，只在需要"为什么当初这么定"时读它）。
+> 里程碑拆解与逐阶段执行记录已从仓库删除，冻结决定与密钥存储理由都写在下面。
 
 ---
 
@@ -23,7 +21,7 @@
 | **D-5** | 应用 = **整批一次**历史（27 处改动也只压一次栈） | 逐条压栈会让人没法用 |
 | **D-6** | 模型输出永远"列满本块全部条目"，不做"只返回改动项" | 校验规则统一、diff 能显示"AI 没动的条" |
 
-### 0.2 验收断言 A1–A8（改 AI 链路后逐条过）
+### 0.2 验收断言 A1–A10（改 AI 链路后逐条过）
 
 | 编号 | 断言 | 验证 |
 | --- | --- | --- |
@@ -72,20 +70,21 @@
 - **密钥只走请求头 `X-AI-Key`**：渲染进程从 `window.kikusub.aiKey.get()`（主进程解出
   明文）取出来，随请求发一次。服务层**不读不写不记**；`settings.json` 里没有也不要加
   `ai_api_key` 字段。日志只允许 host / model / 状态码 / 耗时。
-- **密钥存储不要用 `safeStorage`**（2026-11-11 定稿，三方案对比见归档件 `docs/archive/AI优化与翻译-开发文档-2026-11.md` §11.4）：keychain 条目的
+- **密钥存储不要用 `safeStorage`**（2026-11-11 定稿）：keychain 条目的
   ACL 认的是代码签名要求，而本项目以 DMG 分发、ad-hoc 签名，**每次发版 cdhash 都变，
-  用户升级后 Key 全部失效**，且没有 Developer ID 无从修复。现在用
-  `desktop/main/aikey.cjs`：32 字节主密钥存 `{dataDir}/.ai-key`（0600），
-  `preferences.json` 里只放 `aik1:` 密文。
+  用户升级后 Key 全部失效**，且没有 Developer ID 无从修复。环境变量明文与把 Key 写进
+  `settings.json` 也不用。现在用 `desktop/main/aikey.cjs`：32 字节主密钥存
+  `{dataDir}/.ai-key`（0600），`preferences.json` 里只放 `aik1:` 密文。
   改这块时守住三条：**0600 权限**、**旧 `v10` blob 要能识别并报 `broken`**、
   **绝不把明文写进任何文件或日志**。用例：`node --test desktop/test/aikey.test.cjs`。
-- 只有将来改用 **Developer ID 签名 + 公证** 发布时，才值得切回 `safeStorage`；
-  切之前先读归档件 `docs/archive/AI优化与翻译-开发文档-2026-11.md` §11.4 的三方案对比。
+- 只有将来改用 **Developer ID 签名 + 公证** 发布时，才值得切回 `safeStorage`。
 - 生成走 `JobManager.start_ai_polish()`（与转写共用单槽），进度复用 `/ws/jobs/{id}`。
   `ai_client` 里带 key 的 `AiConfig` **只能作为线程参数**，绝不能塞进 `JobRecord`。
 - 结构不合规（缺条 / 非 JSON）只**重问一次**（附 `STRICT_HINT`）；仍失败就整份放弃，
   绝不产出"半份提案"。改动率超 40% 会出现在 `warnings` 里，界面据此提示。
-- 取消只能落在**分块之间**（urllib 阻塞不可中断），这是已知限制，不要假装能秒停。
+- **取消（2026-12 K-2 修订）**：`_post_cancelable()` 用 `http.client` 持连接句柄 + 100ms 轮询，
+  取消时 `shutdown(SHUT_RDWR)` 主动断 socket；分块间取消仍保留，块内取消也必须生效。
+  取消不销毁已完成分块，服务端写部分提案，未完成条目标「未完成（已停止）」。
 
 #### 3.7.2 译文平行轨（2026-11 M3）
 
@@ -373,6 +372,31 @@
 - **分语种提示词**：`core/ai_arbitrate.build_prompt()` 按 `lang` 选日语 / 中文模板；
   中文素材不得套日语助词/活用规则，日语素材也不按中文语序重写。未知语种走通用模板。
   听音线索只用于定位发音，最终输出必须是素材同语言的文本。
+  `normalize_lang()` 同时认代码（`ja` / `zh`）与注册表展示名（`日语` / `中文`）——
+  引擎 `languages` 是中文展示名，前端把它当 `lang` 直发过一次，导致核对台长期落到
+  通用模板（2026-12-09 报障）。前端归一在纯函数 `arbitrationLangCode()`
+  （`lib/arbitration.ts`，node 单测覆盖）。
+- **空耳 / 罗马音线索 = 「读音 → 日语表记」任务（2026-12-09 用户报障）**：
+  线索多半是罗马音或中文谐音，描述的是读音而不是成品文本。这条车道现在有四项硬约束，
+  缺任何一项都会退化成「把线索复述一遍」：
+  1. **任务定义**：提示词明确「用户给的是读音线索，你的任务是还原成日语表记」，
+     并要求输出必须是假名 / 汉字混写，**严禁**出现拉丁字母与中文；
+  2. **确定性候选**：`core/romaji_kana.py` 按罗马音规则机械切出假名候选
+     （`hola kong na ji su lu no` → `ほらこんなじするの`），作为【参考候选】段落给模型，
+     把开放生成压成受限改写。它零新依赖（不引 pykakasi/fugashi/jaconv），
+     覆盖率低于 0.6 时**宁可不给**——给错比不给更糟；
+  3. **放开骨架限制**：A/B 已是拉丁串（被上一轮污染）时，`single` / `dual` 的
+     「以已识别版本为骨架」「只许择一写法」让位给线索优先，否则正确还原相对污染文本
+     就是「整句重写」，被自家规则拦住；
+  4. **输出闸门**：`parse_result()` 在「用户给了读音线索且语言为日语」时校验文字系统，
+     纯拉丁输出判 `ScriptMismatch` → 用 `STRICT_SCRIPT_HINT` **定向**重问一次
+     （不是通用格式提示，否则模型以为只是 JSON 写歪）→ 仍失败则 502，GUI 不产生结果、
+     批次车道**保留原稿**（`note` 写明「模型只回吐了罗马音」），绝不把拉丁串写进字幕。
+     闸门只看线索、**不看 A/B 是否为拉丁**：日语片里整句是英文（OP 歌词、喊 OK）是真实场景，
+     按 A/B 开闸门会误伤。
+- **追问历史里的 AI 回复带「未确认」标注**：`build_prompt()` 把历史 assistant 条目标成
+  `AI（未确认草稿）：…`，并在 system 里说明它不是用户认可的事实。否则模型会把上一轮的
+  错误答案当既定事实（实测有过 note 写「用户确认前次推断」）。
 - **结果校验**：只收 `{text, note}`；`text` 为空、超长（>300 字）、含 `-->` 或时间码
   → 重问一次（附 `STRICT_HINT`），仍失败返回 502，不产生半份结果。结果不落盘，
   只存在当前会话内存；A/B 文本或时间变了就自动失效。
@@ -442,18 +466,11 @@
   `AbortController` 中断在途请求。不做提示词库第六类，也不做 QaPanel 入口。
 - **取消**：前端用 `AbortController` 真正中断 fetch；服务端那条短请求会自行结束，
   结果被丢弃。判定请求**不占** `JobManager` 单槽，转写进行中也能用。
-- **设置页分级（2026-11-21，界面重构 Step 6）**：设置 → AI 与技能顶层只留
-  「启用 AI 优化 / 服务地址 / 模型 / API Key / 连接测试」与底部「Agent 技能」；
-  单句判定覆盖、自动判定、本地上下文档位与分块参数都收进
-  `components/settings/ai/AiAdvancedFold.svelte`（标题
-  「进阶：单句判定独立模型与本地部署」）。默认开合由纯函数
-  `lib/settings/aiFold.ts` 的 `advancedAiInUse()` 决定：判定服务地址 / 判定模型 /
-  判定 Key 任一已填（含解不开待重填）或 `ai_auto_arbitrate` 已开就默认展开——既有高级
-  配置不会因为折叠而消失。它要等两把 Key 的「有没有」都问过主进程（`aiState.keyChecked`）
-  才生效，否则「只存过判定 Key」的配置会被异步返回前的空状态误判；用户点过折叠区之后
-  以用户为准，保存 / 清 Key 引起的配置刷新不会把面板弹回去。收起时摘要仍写明
-  「跟随全局 / 已单独配置 / 本机 LM Studio · 自动判定开/关」。
-  单测在 `desktop/test/settings-ai-fold.test.mjs`。
+- **设置页三段重构（2026-12-04）**：设置页签升级为 **「Agent 与 AI」**（tab id 保持 `ai`），按使用主次拆为三段克制布局，不再把本地模型埋在二级折叠抽屉：
+  1. **外部 Agent（置顶 · `components/settings/ai/AgentPanel.svelte`）**：合并 `kikusub` CLI 软链与 `kikusub-subtitle` 随包技能，提供统一「一键配置 / 一键更新」与状态展示；
+  2. **本机模型（`components/settings/ai/LocalModelPanel.svelte`）**：直接展示本机 LM Studio 服务地址、模型名、2048/4096/8192 上下文档位与「自动单句判定」开关，服务敏感模式零泄露闭环与双引擎单句判定；仅当指向非 loopback 远程判定地址时才显示判定 Key；
+  3. **软件内直调（`components/settings/ai/AiPanel.svelte`）**：服务软件内「锁轴润色 / 双语翻译」按钮，默认关闭时只展示开关一行（不占屏），开启后展开地址/模型/Key/测试与 `AdvancedParams` 分块参数；使用外部 Agent 托管时可保持关闭。
+  摘要纯函数 `lib/settings/aiFold.ts` 保留（单测在 `desktop/test/settings-ai-fold.test.mjs`）。
 - **回归**：`tests/test_ai_arbitrate.py`（提示词无时间码 / 分语种 / 动态模式 / 预算 /
   结果校验）、`tests/test_ai_local_model.py`（loopback 限制 / 卸载后重载 / 同档位 no-op）、
   `tests/test_server_ai.py`（本地无 Key、覆盖 Key、502 重问一次、422 放宽、
@@ -573,44 +590,62 @@
   `tools/shots/verify_batch_and_align.mjs`（选择范围 → 越界警告 → 覆盖 → 条数 6→5、
   尾部译文平移 toast）。
 
-#### 3.7.12 三页统一工作条与「执行通道」（2026-11-21）
+#### 3.7.12 三页统一工作台与「执行通道」（2026-12 K-3 修订）
 
-翻译 / 润色 / 断句重排共用 `components/ai/AiBatchToolbar.svelte`，头部固定**两行**：
+旧 `components/ai/AiBatchToolbar.svelte` 已删除：它全仓无引用，且依赖不存在的 CSS 类。
+现行骨架是 `WorkbenchDiffLayout.svelte` + `BatchParamsPopover.svelte`，三页统一为三段：
 
-- 第 1 行「处理什么」：标题 + 页内模式（断句重排的做法 / 翻译的目标语种）+ 模板 +
-  处理范围 + 右侧状态（来源徽标、⋯ 菜单、提示词库入口）。
-- 第 2 行「怎么跑」：`[ 自动 API | 外部手动 ]` **二选一分段开关** + 该通道的动作链 + 本次批次。
-- 长片的智能分段轨只在**多段**时以紧凑单行（`SegmentRail compact`）出现，已覆盖计数挂在轨头；
-  单段不额外占一行。
-- 模板 / 范围 / 批次仍复用既有组件，状态仍由 `aiWorkspace` / `reshape` 持有；低频的
-  重新加载 / 另存 / 丢弃收进 `components/ai/ProposalMenu.svelte`，两页不再各写一份。
+1. **顶部单行工具栏**：`[范围与分批] · [方式：手动/API 或翻译语种] · [设置] · [1–2 个主动作]`。
+   动词只允许 **复制提示词 / 粘贴结果 / API 生成 / 应用到核对台**；空态不再重复铺同一套动作。
+2. **中间主画布**：仅分批开启时出现一条时间锚定分段胶囊轨；重排的 Agent `ops` 从一级切换
+   降级为二级「导入 / 粘贴 Agent 结构提案」，普通用户只走「选范围 → 粘贴重排稿 → 体检 → 应用」。
+3. **底部唯一提交栏**：三页都用 `AiApplyBar`，左状态摘要、右「丢弃 + 应用到核对台」。
+   锁轴页不再保留「更多应用 · 忽略采纳 / 整列应用 · 无视采纳」危险菜单，需求由全选/全不选覆盖。
 
-「自动 API」与「外部手动」是两条**互斥**的工作流：切换后只显示选中通道的动作，不再把
-「生成建议」和「复制提示词」并排挤在同一行。断句重排没有 in-app 生成接口，它的「自动 API」
-明确置灰并给说明，只能走外部手动。
-
+- **锁轴 / 重排是单页双模式**：`views/AiPolishPage.svelte` 同时保活两个子视图（`view !== 'polish'` / `view !== 'reshape'` 分别隐藏），侧栏只留
+  「AI 润色」；`polish` / `reshape` 路由 key 与 ⌘5 / ⌘6 继续兼容，切模式不换心智模型。
+  「提示词库」退出常驻导航，可通过 `BatchParamsPopover` 底部的「管理模板」及设置 → Agent 与 AI 的「管理提示词模板」进入。
+  `PolishView` 与 `TranslateView` 的生命周期 `$effect` 与弹窗（`SrtPasteSheet` / `AiConfirmSheet`）均按 `app.view` 激活门控，防止 Keep-Alive 后台实例互抢共享 `ai` 上下文。
+- **告警单槽化**：三页统一使用 `components/ai/StatusStrip.svelte`，按 err > warn > info 只显示最高优先级一条，
+  其余进「详情 N 条」；任何时刻同屏最多一条主提示，文案必须说人话并带动作（如「更新建议」「定位第 1 处」「重新定计划」「丢弃」）。
+- **补译并入范围**：双语页范围选择增加「仅待译与过期（N 条）」，选中后复制提示词 / API 生成（`POST /api/ai/jobs` 传入 `indices` 仅翻译指定条号、回传 `gap_items` 且不覆写 `*.ai-translate.json`）/
+  粘贴回填与主表对照走同一套按钮与 `apply.gap` 通道；`GapFillCard` 不再占据顶部横幅，仅保留范围入口与检查器唤起的高级补译 Sheet。
+- **分段**：润色 / 翻译用 `lib/segmentPlan.ts` 的时间锚定计划；重排用 `SegmentPlannerBar`
+  桥接自己的冻结计划与 `currentRangeFor()`，应用仍带 `draft.digest` + `replace_range`，
+  不得照抄润色的 1:1 语义。旧自由条号只留在折叠「高级」，不再是主路径。
 - **通道状态**：`lib/aiWorkspace.svelte.ts` 的 `ai.channel` / `setAiChannel()`。
   `loadAiSetup()` 探到本机 AI 没启用 / 没 Key 时默认落在**能用**的外部手动；用户自己切过
-  （`channelTouched`）之后不再自动改写。
-- **来源徽标**：不再用「外部粘贴」（和按钮「粘贴回复」撞语义），统一 `aiEntryLabel()`：
-  本机生成 / 命令行 Agent（`entry=cli`）/ Agent 文件 / 外部回复。
-- **digest 失效禁用应用**：`ai.digestMatch === false` 时，`components/ai/AiApplyBar.svelte`
-  的主按钮与「更多应用」一律禁用，告警与按钮旁都写「请先重新生成」。禁止一边红字告警、
-  一边留着可点的红色主提交键。
-- **空态引导**：无提案时按当前通道给 1–2 步引导卡（`.aiw-blank-*`），翻译页不再是一片空白；
-  本机 API 未就绪时柔和引导「去设置」或「改用外部手动」。断句重排的「只改几处」在粘稿前
-  也用同一套引导块说明第 3 步，而不是一行小字。
-- **回归**：`tools/shots/capture_ai_toolbar.mjs`（三页两行头 / 第 1 行不折行 / 翻译模板
-  单一入口 / 失效禁用 / 空态卡）、`tools/shots/verify_reshape_flow.mjs`（分段计划冻结）、
-  `tools/shots/verify_batch_and_align.mjs`（批次与时间轴对齐）。
+  （`channelTouched`）之后不再自动改写。付费 API 发起前统一确认（K-2，见 §3.7.1）。
+- **来源徽标**：统一 `aiEntryLabel()`：本机生成 / 命令行 Agent（`entry=cli`）/ Agent 文件 / 外部回复。
+- **digest 失效禁用应用**：`ai.digestMatch === false` 时 `AiApplyBar` 主按钮禁用；先更新建议再应用。
+  禁止一边红字告警、一边留着可点的提交键。
+- **回归**：`tools/shots/verify_global_improvements.mjs`（单入口 / 双模式 / 离线接力 / 异步确认）、
+  `verify_segment_plan.mjs`（时间锚定）、`verify_reshape_flow.mjs`（冻结计划）、
+  `verify_gap_fill.mjs`（补译范围与显式下标保护）。
 
-#### 3.7.13 外部 CLI 与提案状态轮询（2026-11-21）
+#### 3.7.13 外部 CLI、全生命周期托管与提案状态轮询（2026-11-21；2026-12 升级）
 
-- **CLI 只提交、不应用**：`kikusub propose polish|translate` → `POST /api/ai/proposal`；
+- **纯 stdlib 客户端 + 附着实时同步**：`tools/kikusub/kikusub.py` 保持纯 Python stdlib 客户端定位
+  （不引 `core/` / torch / fastapi），所有请求附带 `X-Kikusub-Actor: cli` 头。后端 `Session`
+  维护单调递增的工作区版本号与分域子版本号（`GET /api/workspace/status`），运行中的桌面端通过
+  `lib/workspaceSync.svelte.ts` 轻量轮询自动增量刷新字幕、译文、QA、章节、词表、第二版与换片状态，
+  并在底栏呈现非阻塞 Agent 动态（绝不覆盖用户正在编辑的文本框）。
+- **默认提案落盘 + `--apply` 检查点直应用（2026-12 升级，取代早期「禁止应用」限制）**：
+  `kikusub propose polish|translate` → `POST /api/ai/proposal`；
   `propose structure` → `POST /api/ai/structure/from-json`（模型只给 `{"ops":[...]}`，
   digest/revision 本地绑定）；`propose reshape` → `POST /api/ai/reshape/proposal`。
-  三个入口都走 `core/ai_proposal` / `core/ai_structure` / `core/reshape` 的既有校验；
-  CLI 不自己算 digest、不调用任何 `/apply`，失败就整份拒绝。
+  所有入口仍走 `core/ai_proposal` / `core/ai_structure` / `core/reshape` 的唯一校验层，
+  失败整份拒绝；默认只提交到审阅队列，显式传入 `--apply` 时先打统一历史检查点（`auto_checkpoint`）
+  再原子应用，支持 `kikusub undo` / `⌘Z` 一步撤回。
+- **全生命周期命令覆盖**：CLI 统一提供媒体与任务（`open`、`transcribe`）、全片三层防漏与探查
+  （`scan-gaps`、`qa`、`diff`、`probe`、`listen`）、迭代框选重识（`retry --dry-run/--apply`）、
+  精细编辑与历史（`edit`、`retime`、`merge`、`split`、`delete`、`insert`、`checkpoint`、`undo`、`redo`、`history`）、
+  工程管理（`chapters`、`glossary`、`handoff`、`translate-gap`）与交付导出（`export srt|video`）。
+- **敏感内容物理零泄露隔离（`mode sensitive`）**：`core/sensitive.py` 按媒体指纹持久化安全模式；
+  开启后 `cues`/`cue`/`diff`/`qa`/`probe`/`listen`/`retry`/`transcribe`/`glossary`/`export srt`
+  在代码层强制脱敏，严禁将敏感台词正文或帧图片路径输出到 stdout；视觉判开口与短批仲裁/润色/翻译/巡检
+  留在 `127.0.0.1` 交由本机 LM Studio 全模态引擎（`kikusub local-llm`）或人工外带中转包
+  （`kikusub relay export / import`，409 源指纹守卫 + D-1 零时间轴篡改）完成。
 - **断句重排也落盘**：`{output_dir}/{stem}.ai-reshape.json`
   `{version, kind:"reshape", entry:"cli", source:{count,digest,range:{from,to,total}}, cues:[...]}`。
   `GET /api/ai/reshape/proposal` 返回 `stale`（digest 与当前字幕不符）、体检与 `text`（SRT），
@@ -622,7 +657,9 @@
   面板打开时刷新；断句重排只提示，由用户点「载入到粘贴框」。轮询失败静默重试，不打扰用户。
 - **来源徽标**：`entry: "cli"` 显示「命令行 Agent」；旧文件方式 `entry: "skill"` 仍显示「Agent 文件」。
 - **验收**：`tests/test_server_proposals.py`（状态 / reshape 提案 / stale）、
-  `tools/shots/verify_external_proposals.mjs`（写提案 → 2 秒内提示并自动载入润色页）。
+  `tests/test_kikusub_cli.py`（全生命周期命令与敏感零泄露守卫）、
+  `tools/shots/verify_external_proposals.mjs`（写提案 → 2 秒内提示并自动载入润色页）、
+  `tools/shots/verify_workspace_sync.mjs`（附着模式 3 秒内自动同步渲染）。
 
 #### 3.7.14 补译批次（gap fill，2026-11-25）
 
@@ -653,14 +690,14 @@
   真正要清空一条译文仍走逐条 `PATCH`（空文本）。
 - **逐条取消采纳生效**：`/api/translations` 接受 `accept`（全片 1 基序号），只写被勾选的
   条目；翻译页的 pin 不再是「点了没反应」。
-- **入口两个、状态一份**：检查器译文轨行的「补译 N 条」（一键复制并切到翻译页）与翻译页
-  顶部的补译卡片；状态在 `desktop/renderer/src/lib/gapFill.svelte.ts`，待译集合由
+- **API 补译通道**：`POST /api/ai/jobs`（`kind="translate"`）支持可选 `indices: int[]`（经 `ai_gap.normalize_indices` 与当前处理范围校验）；只送入这些条号的原文翻译并回传 `{gap: true, indices, items, ...}`，**不写盘也不覆写 `*.ai-translate.json`**。
+- **入口收敛、状态一份**：检查器译文轨行的「补译 N 条」（打开高级补译 Sheet）与翻译页「批次与参数 → 处理范围 → 仅待译与过期」共用同一份状态（`desktop/renderer/src/lib/gapFill.svelte.ts`），待译集合由
   `desktop/renderer/src/lib/gapBatch.ts`（零运行时 import，有 parity 单测）计算，
-  默认范围 = 当前处理范围（章节），「原文已改」要显式勾选才纳入。
-- **四道锁**：① 只复制 / 解析这 N 条；② 按全片条号落位、不做时间轴猜测；
+  默认范围 = 当前处理范围（章节）；主表模式下「仅待译与过期」包含待译与原文已改条目，高级 Sheet 里「原文已改」需显式勾选。
+- **四道锁**：① 只复制 / API 生成 / 解析这 N 条；② 按全片条号落位、不做时间轴猜测；
   ③ 服务端只接受显式下标（不是前端裁剪）；④ `before` 校验 + 空值不覆盖 + 一步历史，
   toast 报「写入 N / 保留 M」。
-- **回归**：`tests/test_ai_gap.py`（纯函数 / prompt / 解析 / 只写名单 / 409 / 一步历史 /
+- **回归**：`tests/test_ai_gap.py`（纯函数 / prompt / 解析 / `/api/ai/jobs` `indices` 补译与越界校验 / 只写名单 / 409 / 一步历史 /
   空槽位保护 / accept）、`tests/test_i18n.py`（merge 口径）、
-  `tools/shots/verify_gap_fill.mjs`（真实界面：复制 → 少翻一条报错 → 取消勾选只写一条 →
-  补最后一条 → 已核对译文不变）。
+  `tools/shots/verify_gap_fill.mjs`（真实界面：处理范围勾选仅待译与过期 → 复制提示词 → 主表解析取消勾选只写一条 →
+  高级 Sheet 补最后一条 → 已核对译文不变）。

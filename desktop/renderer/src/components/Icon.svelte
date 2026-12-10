@@ -27,6 +27,12 @@
       '<rect x="1.6" y="2.6" width="12.8" height="10.8" rx="2.4"/><path d="M6.4 3.3H4.1A1.8 1.8 0 0 0 2.3 5.1v5.8a1.8 1.8 0 0 0 1.8 1.8h2.3z" fill="currentColor" stroke="none"/>',
     film: '<rect x="2" y="3.4" width="12" height="9.2" rx="1.6"/><path d="M5.4 3.4v9.2M10.6 3.4v9.2M2 6.4h3.4M2 9.6h3.4M10.6 6.4H14M10.6 9.6H14"/>',
     rows: '<rect x="2" y="3" width="12" height="3.2" rx="1"/><rect x="2" y="9.8" width="12" height="3.2" rx="1"/>',
+    // 章节 / 时刻点（2026-12-10）：一条书脊 + 三条条目，比 listcheck 更「分章」。
+    chapters:
+      '<path d="M2.6 2.8v10.4"/><path d="M5.4 4.4h8"/><path d="M5.4 8h6"/><path d="M5.4 11.6h8"/>',
+    eye: '<path d="M1.6 8S4 3.9 8 3.9 14.4 8 14.4 8 12 12.1 8 12.1 1.6 8 1.6 8z"/><circle cx="8" cy="8" r="1.8"/>',
+    'eye-off':
+      '<path d="M6.2 4.2A6.6 6.6 0 0 1 8 3.9c4 0 6.4 4.1 6.4 4.1a11 11 0 0 1-2 2.5"/><path d="M4.1 5.3A11 11 0 0 0 1.6 8S4 12.1 8 12.1a6.5 6.5 0 0 0 2.4-.5"/><path d="M2.6 2.6 13.4 13.4"/>',
     grid: '<rect x="2" y="2.6" width="5.2" height="4.8" rx="1"/><rect x="8.8" y="2.6" width="5.2" height="4.8" rx="1"/><rect x="2" y="8.6" width="5.2" height="4.8" rx="1"/><rect x="8.8" y="8.6" width="5.2" height="4.8" rx="1"/>',
     search: '<circle cx="7.2" cy="7.2" r="4.4"/><path d="M10.6 10.6 13.6 13.6"/>',
     warn: '<path d="M8 4.4v4.2"/><circle cx="8" cy="11.4" r=".85" fill="currentColor" stroke="none"/>',
@@ -52,6 +58,9 @@
     lock: '<rect x="3.2" y="7" width="9.6" height="6.8" rx="1.6"/><path d="M5.6 7V5.2a2.4 2.4 0 0 1 4.8 0V7"/><path d="M8 9.8v1.6"/>',
     more: '<circle cx="3.3" cy="8" r="1.6" fill="currentColor" stroke="none"/><circle cx="8" cy="8" r="1.6" fill="currentColor" stroke="none"/><circle cx="12.7" cy="8" r="1.6" fill="currentColor" stroke="none"/>',
     'chevron-left': '<path d="M10 3.5 5.5 8 10 12.5"/>',
+    // 「仅播选区」（2026-12-10）：两段圆弧箭头，比文字按钮省 40px。
+    // 导出页走带条在窄窗里只要折行，视频区就矮 26px —— 所以低频动作一律图标化。
+    loop: '<path d="M3 6.5A3.5 3.5 0 0 1 6.5 3H12"/><path d="M9.8 1.2 12.2 3l-2.4 1.8"/><path d="M13 9.5A3.5 3.5 0 0 1 9.5 13H4"/><path d="M6.2 14.8 3.8 13l2.4-1.8"/>',
     'chevron-right': '<path d="M6 3.5 10.5 8 6 12.5"/>',
     'chevron-down': '<path d="M3.5 6 8 10.5 12.5 6"/>',
     'chevrons-up-down': '<path d="M5.2 6.2 8 3.4l2.8 2.8"/><path d="M5.2 9.8 8 12.6l2.8-2.8"/>',
@@ -70,6 +79,14 @@
     // 「清理标点」：一道斜杠压在一个句点上（去掉句读的意象）
     punct:
       '<path d="M13.4 2.8 2.6 13.2"/><circle cx="4.9" cy="10.2" r="1.5" fill="currentColor" stroke="none"/>',
+    // 「清理句首语气词」（2026-12-09）：左侧一道句首竖线，第一行的短段被斜杠划掉，
+    // 下面两行是留下的台词。与 `punct`（压句点）区分：这里删的是**句首那个词**。
+    filler:
+      '<path d="M2.4 2.6v10.8"/><path d="M5.4 4.4h3.4"/><path d="M4.4 3.2 9.6 8.8"/><path d="M5.4 8.6h8.2"/><path d="M5.4 11.6h5.4"/>',
+    // 设置页第 5 页签「个人词库」（2026-12-09）：一本立起来的书——书脊 + 两道书页线。
+    // 不用 emoji（全站零 emoji 约定），与 chip / swatch / gauge 同一套 1.4px 描边。
+    book:
+      '<path d="M2.6 2.6h4.2a1.2 1.2 0 0 1 1.2 1.2v9.6a1 1 0 0 0-1-1H2.6z"/><path d="M13.4 2.6H9.2a1.2 1.2 0 0 0-1.2 1.2v9.6a1 1 0 0 1 1-1h4.4z"/><path d="M3.7 5.1h2.6"/><path d="M3.7 7.3h2.6"/>',
     // 设置页四个页签（2026-11）
     chip: '<rect x="4.2" y="4.2" width="7.6" height="7.6" rx="1.4"/><path d="M6.4 1.6v2.6M9.6 1.6v2.6M6.4 11.8v2.6M9.6 11.8v2.6M1.6 6.4h2.6M1.6 9.6h2.6M11.8 6.4h2.6M11.8 9.6h2.6"/>',
     swatch: '<circle cx="8" cy="8" r="6"/><path d="M8 2v12"/><path d="M8 8h6"/>',

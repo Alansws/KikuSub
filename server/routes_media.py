@@ -21,6 +21,7 @@ from core.glossary import store_path as glossary_store_path
 from core.review_bookmark import store_path as bookmark_store_path
 from core.subtitles import srt_to_cues
 from core.textio import write_text_atomic
+from core.workspace_snapshot import load_workspace, workspace_path
 from core.thumbnails import ThumbnailError, thumbnail_for
 
 from .media import MEDIA_SUFFIXES, MediaError, MediaInfo, MediaStore
@@ -145,25 +146,38 @@ def recent_status(payload: RecentStatusRequest, request: Request) -> dict:
         source = Path(raw_str).expanduser()
         exists = source.is_file()
         stem = _draft_stem(source.stem)
-        draft_path = output_dir / f"{stem}.autosave_draft.srt"
+        key = media_cache_key(source)
         draft_count = 0
         draft_saved_at = 0.0
         translation_langs: list[str] = []
-        if draft_path.is_file():
-            try:
-                draft_saved_at = draft_path.stat().st_mtime
-                draft_cues = srt_to_cues(
-                    draft_path.read_text(encoding="utf-8-sig", errors="replace")
-                )
-                draft_count = len(draft_cues)
-            except OSError:
-                draft_count = 0
-            if draft_count > 0:
-                i18n_path = output_dir / f"{stem}.autosave_draft.i18n.json"
-                tracks = _load_companion_i18n(i18n_path, draft_count)
-                translation_langs = sorted(t.lang for t in tracks)
+        draft_source = "none"
+        # 新格式优先：单文件、无损、按媒体指纹分段。
+        snapshot = load_workspace(workspace_path(output_dir, source, key))
+        if snapshot is not None:
+            draft_source = "workspace"
+            draft_count = len(snapshot.get("cues") or [])
+            draft_saved_at = float(snapshot.get("saved_at") or 0.0)
+            translation_langs = sorted(
+                str(k) for k in (snapshot.get("translations") or {}).keys()
+            )
+        else:
+            # 旧格式兜底：还没被这个版本打开过的老工程仍然要能显示进度。
+            draft_path = output_dir / f"{stem}.autosave_draft.srt"
+            if draft_path.is_file():
+                draft_source = "legacy"
+                try:
+                    draft_saved_at = draft_path.stat().st_mtime
+                    draft_cues = srt_to_cues(
+                        draft_path.read_text(encoding="utf-8-sig", errors="replace")
+                    )
+                    draft_count = len(draft_cues)
+                except OSError:
+                    draft_count = 0
+                if draft_count > 0:
+                    i18n_path = output_dir / f"{stem}.autosave_draft.i18n.json"
+                    tracks = _load_companion_i18n(i18n_path, draft_count)
+                    translation_langs = sorted(t.lang for t in tracks)
 
-        key = media_cache_key(source)
         alt_exists = (output_dir / f"{stem}.{key}.autosave_draft.alt.json").is_file()
         chapter_count = 0
         try:
@@ -176,6 +190,7 @@ def recent_status(payload: RecentStatusRequest, request: Request) -> dict:
             "draft_count": draft_count,
             "draft_saved_at": draft_saved_at,
             "translation_langs": translation_langs,
+            "draft_source": draft_source,
             "alt_exists": alt_exists,
             "chapter_count": chapter_count,
         }

@@ -9,7 +9,10 @@
   import BatchParamsPopover from '../components/ai/BatchParamsPopover.svelte';
   import GlossaryDrawer from '../components/ai/GlossaryDrawer.svelte';
   import ProposalMenu from '../components/ai/ProposalMenu.svelte';
+  import SegmentPlannerBar from '../components/ai/SegmentPlannerBar.svelte';
+  import StatusStrip, { type StatusItem } from '../components/ai/StatusStrip.svelte';
   import SrtPasteSheet from '../components/ai/SrtPasteSheet.svelte';
+  import AiConfirmSheet from '../components/ai/AiConfirmSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
   import { InfoTooltip, MacButton, SegmentedControl } from '../components/ui';
@@ -31,9 +34,13 @@
     loadAiProposal,
     loadAiSetup,
     parseAiPastedSrt,
+    planAiSegments,
+    rebuildAiPlan,
     resetAiBatch,
     saveAiProposalAs,
+    selectAiSegment,
     setAiBatch,
+    setAiBatchOn,
     setAiBatchSize,
     setAiChannel,
     setAiEdit,
@@ -42,9 +49,22 @@
     setAllAiAccept,
     startAiTranslate,
     stepAiBatch,
+    stepAiSegment,
     syncAiBatchScope,
     toggleAiAccept,
   } from '../lib/aiWorkspace.svelte';
+  import {
+    applyGapFill,
+    discardGapItems,
+    gapCountsNow,
+    gapFill,
+    gapListNow,
+    openGapFill,
+    setAllGapAccepted,
+    setGapScopeMode,
+    toggleGapAccepted,
+    updateGapItem,
+  } from '../lib/gapFill.svelte';
   import { mediaUrl } from '../lib/api';
   import {
     loadPrompts,
@@ -54,7 +74,7 @@
   } from '../lib/promptStore.svelte';
   import { clipSpan } from '../lib/clipRange';
   import { glossary, loadGlossary } from '../lib/glossary.svelte';
-  import { app, exporter, focusRange, jumpToCue, setView, toast } from '../lib/store.svelte';
+  import { app, exporter, focusRange, jumpToCue, setView } from '../lib/store.svelte';
   import { tcShort } from '../lib/time';
   import { mediaUnplayable } from '../lib/videoFallback';
 
@@ -66,11 +86,40 @@
     app.media ? mediaUrl(app.media.id, Boolean(app.media.proxy_ready), app.media.proxy_version) : '',
   );
 
+  const hasTrackForLang = $derived(Boolean(app.translations[ai.lang]));
+  const gapCounts = $derived(gapCountsNow(ai.lang));
+  const gapTotalCount = $derived(gapCounts.pending + gapCounts.stale);
+  const isGapMode = $derived(gapFill.scopeMode === 'gap');
+  const hasProposal = $derived(isGapMode ? gapFill.items.length > 0 : Boolean(ai.proposal));
+
   const alignmentRows = $derived(
     new Map((ai.proposal?.alignment?.rows ?? []).map((row) => [row.i, row])),
   );
 
+  const gapItemMap = $derived(new Map(gapFill.items.map((item) => [item.i, item])));
+  const gapTargetSet = $derived(
+    new Set(gapFill.items.length ? gapFill.items.map((it) => it.i) : gapListNow(ai.lang, true)),
+  );
+
   const rows = $derived.by(() => {
+    if (isGapMode) {
+      return app.cues.map((cue, idx) => {
+        const i = idx + 1;
+        const item = gapItemMap.get(i);
+        const after = item ? item.after : '';
+        return {
+          i,
+          start: cue.start,
+          end: cue.end,
+          before: cue.text,
+          after,
+          note: '',
+          changed: Boolean(item && item.after.trim()),
+          accepted: item ? item.accepted : true,
+          align: null,
+        };
+      });
+    }
     const map = new Map((ai.proposal?.items ?? []).map((it) => [it.i, it]));
     return app.cues.map((cue, idx) => {
       const i = idx + 1;
@@ -92,12 +141,16 @@
 
   const scopeSpan = $derived(clipSpan(app.cues, exporter.clip));
   const scoped = $derived(exporter.clip.end > 0);
-  const restricted = $derived(scoped || aiBatchActive());
+  const restricted = $derived(scoped || aiBatchActive() || isGapMode);
   const batch = $derived(aiBatchSpan());
-  const scopedRows = $derived(batch.count > 0 ? rows.slice(batch.from - 1, batch.to) : []);
+  const scopedRows = $derived.by(() => {
+    if (isGapMode) return rows.filter((r) => gapTargetSet.has(r.i));
+    return batch.count > 0 ? rows.slice(batch.from - 1, batch.to) : [];
+  });
   const proposalRange = $derived(ai.proposal?.source.range ?? null);
   const rangeMismatch = $derived(
-    Boolean(proposalRange) &&
+    !isGapMode &&
+      Boolean(proposalRange) &&
       restricted &&
       (proposalRange!.from !== batch.from || proposalRange!.to !== batch.to),
   );
@@ -105,16 +158,17 @@
   const visibleErrors = $derived(ai.errors.filter((e) => !/还没有提案/.test(e)));
   const changedCount = $derived(scopedRows.filter((r) => r.changed).length);
   const acceptedCount = $derived(scopedRows.filter((r) => r.changed && r.accepted).length);
-  const visible = $derived(ai.changedOnly ? scopedRows.filter((r) => r.changed) : scopedRows);
-  const hasNotes = $derived(scopedRows.some((r) => r.note.trim().length > 0));
+  const visible = $derived(
+    hasProposal && ai.changedOnly ? scopedRows.filter((r) => r.changed) : scopedRows,
+  );
+  const hasNotes = $derived(!isGapMode && scopedRows.some((r) => r.note.trim().length > 0));
   const translateTemplates = $derived(promptItemsFor('translate'));
-  const alignment = $derived(ai.proposal?.alignment ?? null);
-  const alignmentNote = $derived.by(() => {
+  const alignment = $derived(isGapMode ? null : (ai.proposal?.alignment ?? null));
+  const alignmentOtherNote = $derived.by(() => {
     if (!alignment) return '';
     const counts = alignment.counts;
     const parts = [
       counts.merged ? `合并覆盖 ${counts.merged} 个槽位` : '',
-      counts.missing ? `空缺 ${counts.missing} 条` : '',
       counts.out_of_range ? `范围外 ${counts.out_of_range} 条` : '',
       counts.drift ? `时间戳偏差 ${counts.drift} 条` : '',
     ].filter(Boolean);
@@ -122,7 +176,66 @@
   });
 
   const apiReady = $derived(aiSetup.loaded && aiApiReady());
-  const invalid = $derived(Boolean(ai.proposal) && !ai.digestMatch);
+  const invalid = $derived(!isGapMode && Boolean(ai.proposal) && !ai.digestMatch);
+
+  const donePlanIndexes = $derived(
+    ai.plan.segments
+      .filter((seg) => Boolean(ai.filled[`plan:${seg.index}`]))
+      .map((seg) => seg.index),
+  );
+
+  const paramsSummary = $derived.by(() => {
+    if (isGapMode) return `${langLabel} · 仅待译与过期（${gapTargetSet.size}）`;
+    if (aiBatchActive()) return `${langLabel} · ${batch.from}–${batch.to}`;
+    if (scoped && exporter.clip.label) return `${langLabel} · ${exporter.clip.label}`;
+    if (scoped) return `${langLabel} · ${batch.count} 条`;
+    return `${langLabel} · 全片 ${app.cues.length} 条`;
+  });
+
+  const pasteTitle = $derived(
+    isGapMode
+      ? `粘贴补译结果 · ${gapTargetSet.size} 条`
+      : aiBatchActive()
+        ? `粘贴译文 · 本批第 ${batch.from}–${batch.to} 条`
+        : '粘贴模型返回的译文 SRT',
+  );
+
+  const pasteSubtitle = $derived(
+    isGapMode
+      ? '只输出待译条目、序号保留全片条号；解析按条号严格 1:1 回填。'
+      : ai.strictCount
+        ? '已开启严格条数校验：条数必须与本批复制出去的一致，否则整批拒绝。'
+        : '序号不参与对齐，时间轴仍用原文；带时间轴可少条或自动合并对齐。',
+  );
+
+  $effect(() => {
+    if (app.view !== 'translate') return;
+    void app.connected;
+    void app.media?.id;
+    void ai.lang;
+    if (untrack(() => ai.kind) !== 'translate') setAiKind('translate');
+    if (app.connected) {
+      void loadAiProposal();
+      void loadPrompts();
+      void loadAiSetup(true);
+      void loadGlossary(app.media?.path ?? '');
+    }
+  });
+
+  $effect(() => {
+    if (app.view !== 'translate') return;
+    void app.cuesRevision;
+    void ai.segmentsOn;
+    if (app.connected && ai.kind === 'translate' && ai.segmentsOn) {
+      untrack(() => planAiSegments());
+    }
+  });
+
+  $effect(() => {
+    if (isGapMode && (!hasTrackForLang || (gapTotalCount === 0 && !gapFill.items.length))) {
+      setGapScopeMode('all', ai.lang);
+    }
+  });
 
   const channelOptions = $derived([
     {
@@ -132,7 +245,7 @@
       disabled: !apiReady,
       title: apiReady
         ? '把原文字幕翻译成所选语种（只生成建议，不改原文）'
-        : '设置 → AI 优化里启用并填写 API Key；也可以直接用「外部手动」',
+        : '设置 → Agent 与 AI 里启用并填写 API Key；也可以直接用「外部手动」',
     },
     {
       value: 'manual',
@@ -145,38 +258,6 @@
   const langLabel = $derived(
     ai.lang === 'en' ? 'English' : ai.lang === 'zh-Hant' ? '繁體' : '简体',
   );
-
-  const paramsSummary = $derived.by(() => {
-    if (aiBatchActive()) return `${langLabel} · ${batch.from}–${batch.to}`;
-    if (scoped && exporter.clip.label) return `${langLabel} · ${exporter.clip.label}`;
-    if (scoped) return `${langLabel} · ${batch.count} 条`;
-    return `${langLabel} · 全片 ${app.cues.length} 条`;
-  });
-
-  const pasteTitle = $derived(
-    aiBatchActive()
-      ? `粘贴译文 · 本批第 ${batch.from}–${batch.to} 条`
-      : '粘贴模型返回的译文 SRT',
-  );
-
-  const pasteSubtitle = $derived(
-    ai.strictCount
-      ? '已开启严格条数校验：条数必须与本批复制出去的一致，否则整批拒绝。'
-      : '序号不参与对齐，时间轴仍用原文；带时间轴可少条或自动合并对齐。',
-  );
-
-  $effect(() => {
-    void app.connected;
-    void app.media?.id;
-    void ai.lang;
-    if (ai.kind !== 'translate') setAiKind('translate');
-    if (app.connected) {
-      void loadAiProposal();
-      void loadPrompts();
-      void loadAiSetup(true);
-      void loadGlossary(app.media?.path ?? '');
-    }
-  });
 
   $effect(() => {
     void exporter.clip.start;
@@ -214,9 +295,67 @@
 
   function commitEdit(i: number) {
     if (editing !== i) return;
-    setAiEdit(i, draft);
+    if (isGapMode) updateGapItem(i, draft);
+    else setAiEdit(i, draft);
     editing = 0;
   }
+
+  function jumpToFirstMissing() {
+    document
+      .querySelector('.row.align-missing, .row.align-merged, .row.align-drift')
+      ?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  }
+
+  const statusItems = $derived.by<StatusItem[]>(() => {
+    const items: StatusItem[] = [];
+    if (invalid) {
+      items.push({
+        id: 'invalid',
+        level: 0,
+        tone: 'err',
+        text: '核对台字幕已改动，这份旧译文建议不能直接写入。',
+        actions: invalidActions,
+      });
+    } else if (isGapMode && gapFill.error) {
+      items.push({ id: 'gap-err', level: 0, tone: 'err', text: gapFill.error });
+    } else if (!isGapMode && ai.proposal && visibleErrors.length) {
+      items.push({ id: 'err', level: 0, tone: 'err', text: visibleErrors[0] });
+    } else if (rangeMismatch && proposalRange) {
+      items.push({
+        id: 'range-mismatch',
+        level: 1,
+        tone: 'warn',
+        text: `这份译文对应第 ${proposalRange.from}–${proposalRange.to} 条，当前批次是第 ${batch.from}–${batch.to} 条；应用只写回建议范围。`,
+      });
+    }
+    if (alignment && alignment.counts.missing > 0) {
+      items.push({
+        id: 'align-missing',
+        level: 1,
+        tone: 'warn',
+        text: `有 ${alignment.counts.missing} 句未匹配到译文（已标黄，应用时保留原译文）`,
+        actions: missingActions,
+      });
+    }
+    if (alignment && alignmentOtherNote) {
+      items.push({
+        id: 'align-other',
+        level: 2,
+        tone: 'warn',
+        text: `时间轴对齐：${alignmentOtherNote}；合并槽位保留空位，时间轴仍用原文。`,
+      });
+    }
+    const warns = isGapMode ? gapFill.warnings : ai.warnings;
+    warns.forEach((warning, idx) => {
+      items.push({
+        id: `warn-${idx}`,
+        level: 2,
+        tone: 'warn',
+        text: warning,
+      });
+    });
+    return items;
+  });
 
   function cancelEdit() {
     editing = 0;
@@ -241,26 +380,29 @@
     ai.pasteOpen = true;
   }
 
-  async function quickClipboardPaste() {
-    try {
-      const text = await navigator.clipboard?.readText?.();
-      if (text && text.trim()) {
-        ai.pasteText = text;
-        ai.pasteOpen = true;
-        return;
-      }
-    } catch {
-      /* 降级为打开弹窗让用户手动 ⌘V */
-    }
-    ai.pasteOpen = true;
-    toast('请在弹窗内按 ⌘V 粘贴模型返回的 SRT');
-  }
-
   async function parsePaste() {
     await parseAiPastedSrt();
     if (!ai.pasteText.trim()) ai.pasteOpen = false;
   }
 </script>
+
+{#snippet invalidActions()}
+  <button
+    type="button"
+    class="aiw-link"
+    onclick={() => {
+      setAiChannel('api');
+      void startAiTranslate();
+    }}
+  >
+    更新建议
+  </button>
+  <button type="button" class="aiw-link danger" onclick={() => void discardAiProposal()}>丢弃</button>
+{/snippet}
+
+{#snippet missingActions()}
+  <button type="button" class="aiw-link" onclick={jumpToFirstMissing}>定位第 1 处</button>
+{/snippet}
 
 <WorkbenchDiffLayout
   framed={true}
@@ -290,6 +432,7 @@
       summary={paramsSummary}
       highlighted={restricted}
       busy={ai.generating || ai.applying}
+      manageTemplates={true}
       lang={{
         value: ai.lang,
         onchange: (val) => setAiLang(val),
@@ -300,22 +443,44 @@
         title: '翻译提示词模板（在提示词库的「翻译」页签里编辑）',
         onchange: (id) => void selectPromptTemplate(id, 'translate'),
       }}
-      batch={{
-        from: batch.from,
-        to: batch.to,
-        spanFrom: scopeSpan.from,
-        spanTo: scopeSpan.to,
-        count: batch.count,
-        total: app.cues.length,
-        size: ai.batchSize,
-        manual: aiBatchActive(),
-        disabled: ai.generating || ai.applying,
-        onApply: setAiBatch,
-        onStep: stepAiBatch,
-        onSize: setAiBatchSize,
-        onReset: resetAiBatch,
-      }}
-      showStrictCount={true}
+      gapScope={hasTrackForLang && (gapTotalCount > 0 || isGapMode)
+        ? {
+            count: gapTotalCount,
+            active: isGapMode,
+            onToggle: (on) => setGapScopeMode(on ? 'gap' : 'all', ai.lang),
+            onAdvanced: () => void openGapFill(false, ai.lang),
+          }
+        : null}
+      batch={isGapMode
+        ? null
+        : {
+            from: batch.from,
+            to: batch.to,
+            spanFrom: scopeSpan.from,
+            spanTo: scopeSpan.to,
+            count: batch.count,
+            total: app.cues.length,
+            size: ai.batchSize,
+            manual: aiBatchActive(),
+            disabled: ai.generating || ai.applying,
+            onApply: setAiBatch,
+            onStep: stepAiBatch,
+            onSize: setAiBatchSize,
+            onReset: resetAiBatch,
+            // K-2a：与润色页同一套时间锚定分段（学一遍，两页全会用）
+            plan: ai.plan,
+            planOn: ai.segmentsOn,
+            planIndex: ai.planIndex,
+            fmt: tcShort,
+            onPlanToggle: (on: boolean) => {
+              setAiBatchOn(on);
+              if (on) rebuildAiPlan();
+            },
+            onPlanSelect: selectAiSegment,
+            onPlanStep: stepAiSegment,
+            onPlanRebuild: rebuildAiPlan,
+          }}
+      showStrictCount={!isGapMode}
       bind:strictCount={ai.strictCount}
     >
       {#snippet footerLink()}
@@ -339,7 +504,14 @@
       {/if}
     </MacButton>
 
-    {#if ai.proposal}
+    {#if isGapMode}
+      <div class="aiw-status-inline">
+        <span class="aiw-chip accent">仅待译与过期 · {gapTargetSet.size} 条</span>
+        {#if hasProposal}
+          <button type="button" class="aiw-link danger" onclick={discardGapItems}>丢弃</button>
+        {/if}
+      </div>
+    {:else if ai.proposal}
       <div class="aiw-status-inline">
         <span
           class="aiw-chip accent"
@@ -347,7 +519,7 @@
             ? '从外部模型复制提示词、再把回复粘回来的结果'
             : ai.proposal.entry === 'skill'
               ? '由随包 Agent 技能写出的提案文件'
-              : '在本机「生成译文建议」里调用模型得到的结果'}
+              : '在本机「API 生成」里调用模型得到的结果'}
         >{aiEntryLabel()}</span>
         {#if ai.proposal.model && ai.proposal.model !== 'manual-paste'}
           <span class="aiw-mono">{ai.proposal.model}</span>
@@ -367,110 +539,89 @@
   {/snippet}
 
   {#snippet right()}
-    {#if ai.channel === 'api'}
-      {#if !apiReady && aiSetup.loaded}
+    {#if app.cues.length && (hasProposal || ai.generating)}
+      {#if ai.channel === 'api'}
+        {#if !apiReady && aiSetup.loaded}
+          <MacButton
+            variant="secondary"
+            size="sm"
+            onclick={() => openSettings('ai')}
+            title="设置 → Agent 与 AI 里启用并配置 API Key"
+          >
+            去设置
+          </MacButton>
+        {/if}
+        {#if ai.generating}
+          <MacButton
+            variant="destructive"
+            size="sm"
+            disabled={ai.cancelling}
+            onclick={cancelAiPolish}
+            title={ai.cancelling ? '正在中断连接…' : '立即停止并断开当前请求'}
+          >
+            {ai.cancelling ? '正在中断…' : '停止'}
+          </MacButton>
+        {/if}
+        <MacButton
+          variant="primary"
+          size="sm"
+          onclick={startAiTranslate}
+          disabled={ai.generating || !app.cues.length || !apiReady}
+          title={apiReady
+            ? '把原文字幕翻译成所选语种（只生成建议，不改原文）'
+            : '先在设置 → Agent 与 AI 里启用并配置 API Key'}
+        >
+          {ai.generating ? `生成中 ${ai.progress}%` : 'API 生成'}
+        </MacButton>
+      {:else}
         <MacButton
           variant="secondary"
           size="sm"
-          onclick={() => openSettings('ai')}
-          title="设置 → AI 优化里启用并配置 API Key"
+          onclick={() => void copyAiPrompt()}
+          disabled={!app.cues.length}
+          title={isGapMode
+            ? '只复制当前范围里待译与过期的条目'
+            : aiBatchActive()
+              ? '复制当前批次或分段的提示词'
+              : '复制全片提示词；可粘到任意网页版模型，再把回复粘回来'}
         >
-          去设置
+          复制提示词
+        </MacButton>
+        <MacButton
+          variant="primary"
+          size="sm"
+          onclick={openPasteSheet}
+          disabled={!app.cues.length}
+          title={isGapMode ? '粘贴补译返回的 SRT，按条号严格回填' : '粘贴模型返回的 SRT，按时间轴对齐原句'}
+        >
+          粘贴结果
         </MacButton>
       {/if}
-      {#if ai.generating}
-        <MacButton variant="ghost" size="sm" onclick={cancelAiPolish}>取消</MacButton>
-      {/if}
-      <MacButton
-        variant="primary"
-        size="sm"
-        onclick={startAiTranslate}
-        disabled={ai.generating || !app.cues.length || !apiReady}
-        title={apiReady
-          ? '把原文字幕翻译成所选语种（只生成建议，不改原文）'
-          : '先在设置 → AI 优化里启用并配置 API Key'}
-      >
-        {ai.generating ? `生成中 ${ai.progress}%` : '生成译文建议'}
-      </MacButton>
-    {:else}
-      <MacButton
-        variant="secondary"
-        size="sm"
-        onclick={() => void copyAiPrompt()}
-        disabled={!app.cues.length}
-        title={aiBatchActive()
-          ? '复制本批的提示词；只包含这一批的条目'
-          : '复制提示词；可粘到任意网页版模型，再把回复粘回来'}
-      >
-        {aiBatchActive() ? '复制本批提示词' : '复制提示词'}
-      </MacButton>
-      <MacButton
-        variant="primary"
-        size="sm"
-        onclick={openPasteSheet}
-        disabled={!app.cues.length}
-        title="粘贴模型返回的 SRT，按时间轴对齐原句"
-      >
-        粘贴结果
-      </MacButton>
     {/if}
   {/snippet}
 
-  {#snippet banners()}
-    <GapFillCard />
-
-    {#if invalid}
-      <div class="aiw-banner err">
-        <Icon name="warn" size={11} />
-        <span>
-          源文本已变化：这份译文是针对另一版字幕生成的，应用会被拒绝。请重新生成或重新粘贴后再应用。
-        </span>
-        <button
-          type="button"
-          class="aiw-link"
-          onclick={() => {
-            setAiChannel('api');
-            void startAiTranslate();
-          }}
-        >
-          重新生成
-        </button>
-      </div>
-    {:else if ai.proposal && visibleErrors.length}
-      <div class="aiw-banner err">
-        <Icon name="warn" size={11} />
-        <span>{visibleErrors[0]}</span>
-      </div>
-    {:else if rangeMismatch && proposalRange}
-      <div class="aiw-banner warn">
-        <Icon name="warn" size={11} />
-        <span>
-          这份译文建议覆盖第 {proposalRange.from}–{proposalRange.to} 条，当前处理批次是第
-          {batch.from}–{batch.to} 条：应用会按建议自己的范围写回。
-        </span>
-      </div>
-    {/if}
-
-    {#if alignment && alignmentNote}
-      <div class="aiw-banner warn" class:align-out={alignment.counts.out_of_range > 0}>
-        <Icon name="warn" size={11} />
-        <span>
-          时间轴对齐：{alignmentNote}。合并覆盖的槽位保持空位，不重复写入；时间轴仍用原文。
-        </span>
-      </div>
-    {/if}
-
-    {#if ai.warnings.length}
-      <div class="aiw-banner warn">
-        <Icon name="warn" size={11} />
-        <span>
-          {ai.warnings.slice(0, 3).join('；')}{ai.warnings.length > 3 ? ` …另有 ${ai.warnings.length - 3} 条提示` : ''}
-        </span>
-      </div>
+  {#snippet rail()}
+    {#if !isGapMode && ai.segmentsOn && ai.plan.segments.length > 1}
+      <SegmentPlannerBar
+        compact
+        enabled={ai.segmentsOn}
+        plan={ai.plan}
+        index={ai.planIndex}
+        doneIndexes={donePlanIndexes}
+        disabled={ai.generating || ai.applying}
+        fmt={tcShort}
+        onSelect={selectAiSegment}
+      />
     {/if}
   {/snippet}
 
-  {#if ai.loading}
+  {#snippet status()}
+    {#if statusItems.length}
+      <StatusStrip items={statusItems} />
+    {/if}
+  {/snippet}
+
+  {#if ai.loading && !isGapMode}
     <div class="aiw-empty">
       <div class="aiw-empty-title">正在读取建议…</div>
     </div>
@@ -483,12 +634,12 @@
         <MacButton variant="secondary" size="sm" onclick={() => setView('import')}>导入字幕</MacButton>
       </div>
     </div>
-  {:else if !ai.proposal}
+  {:else if !hasProposal}
     <div class="aiw-table">
       <div class="aiw-cols translate-empty-cols">
         <span>时间码</span>
         <span>原文（只读）</span>
-        <span>AI 译文</span>
+        <span>{isGapMode ? '待补译文' : 'AI 译文'}</span>
       </div>
 
       <div class="aiw-split-body">
@@ -522,9 +673,11 @@
             <span class="aiw-split-icon">
               <Icon name={ai.channel === 'api' ? 'sparkle' : 'paste'} size={18} />
             </span>
-            <h3 class="aiw-split-title">还没有译文建议</h3>
+            <h3 class="aiw-split-title">{isGapMode ? '仅处理待译与过期条目' : '还没有译文建议'}</h3>
             <p class="aiw-split-sub">
-              {#if ai.channel === 'api'}
+              {#if isGapMode}
+                当前范围共 {gapTargetSet.size} 条待补；已有译文会原样保留。
+              {:else if ai.channel === 'api'}
                 将原文翻译为「{ai.lang === 'en' ? 'English' : ai.lang === 'zh-Hant' ? '繁體中文' : '简体中文'}」，写入平行译文轨，原文与时间轴不改。
               {:else}
                 复制提示词给外部模型，再将返回的 SRT 粘回此处，支持按时间轴自动对齐。
@@ -539,26 +692,30 @@
                     onclick={startAiTranslate}
                     disabled={ai.generating}
                   >
-                    {ai.generating ? `生成中 ${ai.progress}%` : '生成译文建议'}
+                    {ai.generating ? `生成中 ${ai.progress}%` : 'API 生成'}
                   </MacButton>
                 {:else}
                   <MacButton variant="primary" size="md" onclick={() => openSettings('ai')}>
                     去设置配置 API
                   </MacButton>
                 {/if}
-                <MacButton variant="secondary" size="md" onclick={importAiProposal}>
-                  导入建议文件
-                </MacButton>
+                {#if !isGapMode}
+                  <MacButton variant="secondary" size="md" onclick={importAiProposal}>
+                    导入建议文件
+                  </MacButton>
+                {/if}
               {:else}
                 <MacButton variant="primary" size="md" onclick={() => void copyAiPrompt()}>
                   复制提示词
                 </MacButton>
-                <MacButton variant="secondary" size="md" onclick={() => void quickClipboardPaste()}>
-                  ⌘V 粘贴结果
+                <MacButton variant="secondary" size="md" onclick={openPasteSheet}>
+                  粘贴结果
                 </MacButton>
-                <MacButton variant="ghost" size="md" onclick={importAiProposal}>
-                  导入建议文件
-                </MacButton>
+                {#if !isGapMode}
+                  <MacButton variant="ghost" size="md" onclick={importAiProposal}>
+                    导入建议文件
+                  </MacButton>
+                {/if}
               {/if}
             </div>
           </div>
@@ -637,7 +794,7 @@
               ></textarea>
             {:else if row.after}
               <span class="txt">{row.after}</span>
-              {#if ai.edits[row.i] !== undefined}<span class="tag">已手改</span>{/if}
+              {#if !isGapMode && ai.edits[row.i] !== undefined}<span class="tag">已手改</span>{/if}
             {:else if align}
               <span class="align-empty" title={align.label}>
                 {align.state === 'merged' ? '（合并覆盖，槽位置空）' : '（没有匹配到译文）'}
@@ -663,7 +820,7 @@
             <button
               class="aiw-pin"
               class:on={row.accepted}
-              onclick={() => toggleAiAccept(row.i)}
+              onclick={() => (isGapMode ? toggleGapAccepted(row.i) : toggleAiAccept(row.i))}
               title={row.accepted ? '已采纳（点击排除）' : '已排除（点击采纳）'}
               aria-label={row.accepted ? `排除第 ${row.i} 条` : `采纳第 ${row.i} 条`}
             >
@@ -675,33 +832,44 @@
     </div>
 
     <AiApplyBar
-      applyLabel="应用译文"
+      applyLabel="应用到核对台"
       accepted={acceptedCount}
-      requireAccepted={false}
-      busy={ai.applying}
+      changed={changedCount}
+      requireAccepted={isGapMode}
+      busy={isGapMode ? gapFill.stage === 'applying' : ai.applying}
       invalid={invalid}
       changedOnly={ai.changedOnly}
       onChangedOnly={(value) => (ai.changedOnly = value)}
-      onAll={setAllAiAccept}
-      onApply={applyAiProposal}
-    />
+      onAll={(value) => (isGapMode ? setAllGapAccepted(value) : setAllAiAccept(value))}
+      onApply={() => (isGapMode ? void applyGapFill({ stay: true }) : void applyAiProposal())}
+    >
+      {#snippet extra()}
+        {#if isGapMode}
+          <button type="button" class="aiw-link danger" onclick={discardGapItems}>丢弃</button>
+        {/if}
+      {/snippet}
+    </AiApplyBar>
   {/if}
 </WorkbenchDiffLayout>
 
-<SrtPasteSheet
-  bind:open={ai.pasteOpen}
-  bind:value={ai.pasteText}
-  title={pasteTitle}
-  subtitle={pasteSubtitle}
-  placeholder={'1\n00:00:00,500 --> 00:00:01,500\n早上好\n\n2\n…'}
-  parsing={ai.parsing}
-  parseLabel={aiBatchActive() ? '解析并回填本批' : '解析成建议'}
-  replaceWarning={Boolean(ai.proposal)}
-  showStrictCount={true}
-  bind:strictCount={ai.strictCount}
-  onParse={parsePaste}
-  onImportFile={importAiProposal}
-/>
+{#if app.view === 'translate'}
+  <AiConfirmSheet />
+  <GapFillCard />
+  <SrtPasteSheet
+    bind:open={ai.pasteOpen}
+    bind:value={ai.pasteText}
+    title={pasteTitle}
+    subtitle={pasteSubtitle}
+    placeholder={'1\n00:00:00,500 --> 00:00:01,500\n早上好\n\n2\n…'}
+    parsing={ai.parsing}
+    parseLabel={isGapMode ? '解析补译' : aiBatchActive() ? '解析并回填本批' : '解析成建议'}
+    replaceWarning={hasProposal}
+    showFlattenNewlines={!isGapMode}
+    bind:flattenNewlines={ai.flattenNewlines}
+    onParse={parsePaste}
+    onImportFile={isGapMode ? undefined : importAiProposal}
+  />
+{/if}
 
 <GlossaryDrawer />
 
@@ -873,7 +1041,8 @@
     box-shadow: inset 2px 0 0 var(--accent);
   }
   .row.align-missing {
-    box-shadow: inset 2px 0 0 var(--danger);
+    box-shadow: inset 2px 0 0 var(--warn);
+    background: var(--warn-soft);
   }
   .align-tag {
     margin-top: 2px;
@@ -891,7 +1060,7 @@
     color: var(--on-accent);
   }
   .align-tag.missing {
-    background: var(--danger);
+    background: var(--warn);
     color: var(--on-accent);
   }
   .align-tag.drift {
@@ -901,8 +1070,5 @@
   .align-empty {
     color: var(--ink-3);
     font-style: italic;
-  }
-  .align-out {
-    border-left: 3px solid var(--danger);
   }
 </style>

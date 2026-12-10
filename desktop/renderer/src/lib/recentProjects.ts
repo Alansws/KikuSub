@@ -153,3 +153,52 @@ export function migrateLocalMediaState(oldPath: string, newPath: string): void {
     /* 忽略 localStorage 异常 */
   }
 }
+
+/**
+ * 一行「最近打开」要显示的全部派生信息（2026-12 前端优化 · P1-3）。
+ *
+ * 旧代码在 `ImportView` 的**列表视图**与**画廊视图**里各算一遍
+ * `{@const specs}` / `{@const progressText}` / `{@const bm}` / `{@const missing}`
+ * —— 同一份逻辑写两遍，改一处忘一处是必然的。现在一个对象、两处共用。
+ */
+export interface RecentRowMeta {
+  /** 字幕与章节的中性摘要片段（不含「文件已移动」）。 */
+  specs: string[];
+  /** 进度文案（`12 条 · 含译文 · 双引擎`）。 */
+  progressText: string;
+  /** 校对断点摘要；没有断点时是 null。 */
+  bookmark: RecentBookmarkSummary | null;
+  /** 媒体文件已经不在了。 */
+  missing: boolean;
+}
+
+export function recentRowMeta(
+  item: Pick<RecentItem, 'path'>,
+  status: RecentStatusItem | undefined,
+  bookmark: { cue_index?: number; time?: number } | null | undefined,
+): RecentRowMeta {
+  return {
+    specs: recentAssetSpecs(status),
+    progressText: formatRecentProgress(status),
+    bookmark: recentBookmarkSummary(bookmark, status?.draft_count),
+    missing: status?.exists === false,
+  };
+}
+
+/**
+ * 「最近打开」要过滤掉**当前已经打开的那个工程**（2026-12 · P1-1）。
+ *
+ * 旧界面上「当前工程」卡与「最近打开 #1」是同一文件、同一缩略图、同一时刻，
+ * 用户看到的是同一件事说两遍。现在按 path 比对把当前工程剔掉。
+ *
+ * 注意：**只比 path**，不比 size / duration —— 文件被替换过（同名不同内容）
+ * 也仍然算「当前打开的那一个」，因为工程是按 path 绑定的。
+ */
+export function excludeCurrentProject<T extends { path: string }>(
+  recents: T[],
+  currentPath: string | null | undefined,
+): T[] {
+  const path = String(currentPath ?? '').trim();
+  if (!path) return recents;
+  return recents.filter((item) => item.path !== path);
+}

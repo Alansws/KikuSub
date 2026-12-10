@@ -17,9 +17,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import ai_structure as structure
+from core import structure_heuristics
 from core.textio import write_text_atomic
 
-from .deps import get_session
+from .deps import get_session, note_actor_activity, resolve_scope
 from .routes_cues import _media_stem, _snapshot
 from .security import require_token
 from .sessions import Session
@@ -104,6 +105,81 @@ def _ensure_source(data: dict, session: Session) -> None:
             status_code=409,
             detail="字幕已变化：这份结构建议是针对另一版字幕生成的，请重新粘贴结构建议。",
         )
+
+
+@router.get("/api/ai/structure/check")
+def structure_check(
+    request: Request,
+    chapter: str = "",
+    start: float | None = None,
+    end: float | None = None,
+    from_index: int | None = None,
+    to_index: int | None = None,
+    all_scopes: bool = False,
+    batch_size: int = structure_heuristics.DEFAULT_STRUCTURE_BATCH_SIZE,
+    session: Session = Depends(get_session),
+) -> dict:
+    """纯规则结构快速体检（零 LLM 成本、零正文泄露）。"""
+    cues = session.review_cues
+    if not cues:
+        return {
+            "scope": None,
+            "range": {"from": 0, "to": 0},
+            "total_cues": 0,
+            "issue_count": 0,
+            "counts": {k: 0 for k in structure_heuristics.ISSUE_KINDS},
+            "issues": [],
+            "suspect_indices": [],
+            "windows": [],
+        }
+
+    total = len(cues)
+    explicit_idx = (
+        from_index is not None and (int(from_index) > 1 or to_index is not None)
+    ) or (to_index is not None)
+    resolved_scope = resolve_scope(
+        session,
+        request=request,
+        chapter=chapter or None,
+        from_time=start,
+        to_time=end,
+        from_index=from_index if explicit_idx else None,
+        to_index=to_index if explicit_idx else None,
+        all_scopes=all_scopes,
+        use_active_scope=True,
+    )
+    if resolved_scope is not None and resolved_scope.get("cue_count", 0) == 0:
+        return {
+            "scope": resolved_scope,
+            "range": {"from": 0, "to": 0},
+            "total_cues": 0,
+            "issue_count": 0,
+            "counts": {k: 0 for k in structure_heuristics.ISSUE_KINDS},
+            "issues": [],
+            "suspect_indices": [],
+            "windows": [],
+        }
+    if (
+        resolved_scope is not None
+        and resolved_scope.get("cue_from") is not None
+        and resolved_scope.get("cue_to") is not None
+    ):
+        first, last = int(resolved_scope["cue_from"]), int(resolved_scope["cue_to"])
+    else:
+        first = max(1, min(total, int(from_index or 1)))
+        last = max(first, min(total, int(to_index or total)))
+
+    scope_cues = cues[first - 1 : last]
+    report = structure_heuristics.scan_structure_issues(
+        scope_cues,
+        base_index=first,
+        batch_size=batch_size,
+    )
+    return {
+        "scope": resolved_scope,
+        "range": {"from": first, "to": last},
+        **report,
+    }
 
 
 @router.get("/api/ai/structure")
@@ -222,7 +298,9 @@ def structure_apply(
 
     changed = not _same_cues(cues, new_cues)
     if changed:
-        session.replace_review(new_cues, label=f"应用结构建议（{applied} 项）")
+        label = f"应用结构建议（{applied} 项）"
+        session.replace_review(new_cues, label=label)
+        note_actor_activity(request, session, label)
     # 应用后剩余 ops 的旧下标已不可信：整份丢弃，下一轮重新粘贴。
     try:
         path.unlink()

@@ -16,15 +16,14 @@
   import Icon from './Icon.svelte';
   import EngineSwitch from './EngineSwitch.svelte';
   import SidebarToggle from './SidebarToggle.svelte';
-  import { MacButton } from './ui';
+  import { MacButton, PopoverControl } from './ui';
   import { sidebarPrefs } from '../lib/sidebarPrefs.svelte';
   import PunctCleanPanel from './PunctCleanPanel.svelte';
+  import { openFillerPanel } from '../lib/fillerClean.svelte';
   import {
     app,
     clearOriginalTrack,
     cueHistory,
-    importSubtitleFromExport,
-    importTranslationFromExport,
     jumpCueHistory,
     redo,
     removeTranslationTrack,
@@ -40,6 +39,7 @@
     switchMonitorVideo,
   } from '../lib/proxySwitch.svelte';
   import { formatBytes, formatDuration } from '../lib/time';
+  import { mediaSpec, mediaSpecLine } from '../lib/mediaSpec';
   import { closePunctPanel, openPunctPanel, punctPanel } from '../lib/punctuationPanel.svelte';
   import { stageOf } from '../lib/viewMeta';
   import { openSettings, settingsNav, toggleSettings } from '../lib/settings/nav.svelte';
@@ -84,14 +84,32 @@
   );
   const hasTranslation = $derived(Boolean(app.translations[app.trackLang]));
 
-  /** 文档规格：片长 · 编码 · 帧率。放标题栏左侧，属于「这份稿是什么片子」。 */
+  /**
+   * 媒体规格：全站**唯一**的常驻出口是片名的悬停气泡。
+   *
+   * 2026-12 前端优化 · G1/G2：旧代码在顶栏、底栏、导出页三处各拼一份规格，
+   * 而且帧率一处 `toFixed(3)` 一处 `Math.round`，同屏出现 `29.970 fps` 与 `30fps`。
+   * 现在统一走 `lib/mediaSpec.ts`：底栏那份按决策 #1 删除，顶栏只留悬停气泡。
+   */
+  const mediaSpecLineText = $derived(mediaSpecLine(app.media));
+
+  /** 没有媒体时的占位文案（导入页）。 */
   const mediaMeta = $derived.by(() => {
     const m = app.media;
     if (!m) return '拖入视频或字幕开始';
-    const parts = [formatDuration(m.duration)];
-    if (m.video_codec) parts.push(m.video_codec);
-    if (m.video_fps && m.video_fps > 0) parts.push(`${m.video_fps.toFixed(3)} fps`);
-    return parts.filter(Boolean).join(' · ');
+    return mediaSpecLineText || '拖入视频或字幕开始';
+  });
+
+  /**
+   * 片名的悬停气泡：**规格在全站只在这里读一次**。
+   *
+   * 窄窗（≤1240px）下旧代码把规格整条 `display:none`，于是用户完全看不到片长
+   * （决策 #1 的副作用二）。现在规格只活在气泡里，窄窗也拿得到。
+   */
+  const docTitle = $derived.by(() => {
+    const path = app.media?.path ?? '';
+    if (!path) return '拖入视频或字幕开始';
+    return mediaSpecLineText ? `${path}\n${mediaSpecLineText}` : path;
   });
 
   const crumb = $derived(stageOf(app.view));
@@ -110,7 +128,7 @@
             ? `${n} 条主稿`
             : '待转写';
       case 'review':
-        return n ? `${n} 条 · ${formatDuration(m?.duration ?? 0)}` : '还没有字幕';
+        return n ? '时间轴锁定 · 逐句核对' : '还没有字幕';
       case 'dual':
         return '只读比较 · 编辑回核对台';
       case 'polish':
@@ -120,9 +138,9 @@
       case 'translate':
         return '译文平行轨 · 不改原文';
       case 'export':
-        return n ? `${n} 条 · 字幕 / 成片` : '字幕 / 成片';
+        return n ? '字幕 / 成片' : '字幕 / 成片';
       case 'report':
-        return app.report ? `${n} 条 · 任务详报` : '任务详报';
+        return app.report ? '任务详报' : '任务详报';
       case 'prompts':
         return '模板与占位符管理';
       case 'settings':
@@ -147,16 +165,6 @@
   function runProxy() {
     moreOpen = false;
     void startProxyJob();
-  }
-
-  function importSubtitle() {
-    moreOpen = false;
-    void importSubtitleFromExport();
-  }
-
-  function importTranslation() {
-    moreOpen = false;
-    void importTranslationFromExport();
   }
 
   function importProxy() {
@@ -193,16 +201,22 @@
    * 引擎胶囊只属于「要选识别引擎」的两页：转写与核对台。
    * 其余页面与引擎无关，胶囊在那儿只是常驻杂音。
    */
-  const engineVisible = $derived(app.view === 'transcribe' || app.view === 'review');
+  /**
+   * 引擎胶囊（P2-1）：**只在核对台显示**。
+   *
+   * 转写页有一份自己的「识别引擎」列表（`TranscribeView` 的引擎选择卡），
+   * 那里能显示就绪状态、内存门槛（≥12GB）、语种，比顶栏这枚胶囊信息更全。
+   * 顶栏再放一份就成了「同一个事实有两个入口」。
+   */
+  const engineVisible = $derived(app.view === 'review');
 </script>
 
 <header class="titlebar">
   <SidebarToggle />
   <span class="tb-sep tb-sep-lead"></span>
 
-  <div class="doc" title={app.media?.path ?? ''}>
+  <div class="doc" title={docTitle}>
     <span class="doc-title">{app.media?.name ?? 'KikuSub'}</span>
-    <span class="doc-meta">{mediaMeta}</span>
   </div>
 
   <!-- 监看代理状态：轻量胶囊，只在核对屏出现 -->
@@ -233,12 +247,10 @@
     </button>
   {/if}
 
-  <!-- 我在哪：段号 / 页名 / 这一页的状态。居中，是标题栏唯一的「导航」信息 -->
+  <!-- 我在哪：页名 + 这一页的状态。居中，是标题栏唯一的「导航」信息。
+       段号（04 /）已删（G4）：侧栏已经用文字分组（准备 / 核对 / 原文 / 交付），
+       顶栏再写一遍数字是双份信息。 -->
   <div class="crumb">
-    {#if crumb.stage}
-      <span class="crumb-stage">{crumb.stage}</span>
-      <span class="crumb-sep" aria-hidden="true">/</span>
-    {/if}
     <span class="crumb-current">{crumb.label}</span>
     {#if crumbNote}
       <span class="crumb-note">{crumbNote}</span>
@@ -277,7 +289,7 @@
     {#if app.view === 'review'}
       <div class="punct-wrap">
         <MacButton
-          variant="ghost"
+          variant="toolbar"
           size="sm"
           active={punctPanel.open}
           class="top-act {punctPanel.open ? 'on' : ''}"
@@ -292,7 +304,7 @@
         <PunctCleanPanel />
       </div>
       <MacButton
-        variant="ghost"
+        variant="toolbar"
         size="sm"
         class="top-act"
         onclick={() => setView('polish')}
@@ -301,8 +313,11 @@
       >
         <Icon name="pencil" size={12} /><span class="act-label">锁轴润色</span>
       </MacButton>
+      <!-- 「导出」不再带 `toolbarEmph`（2026-12-10 用户报障：它单独加粗发白，
+           在「清理标点 / 锁轴润色 / 导出」三连里看着像误激活态）。三枚按钮现在
+           共用同一套字重、文字色与 Hover。 -->
       <MacButton
-        variant="ghost"
+        variant="toolbar"
         size="sm"
         class="top-act"
         onclick={() => setView('export')}
@@ -312,26 +327,53 @@
         <Icon name="export" size={12} /><span class="act-label">导出</span>
       </MacButton>
 
-      <div class="more-wrap">
-        <MacButton
-          variant="ghost"
-          size="sm"
-          icon
-          active={moreOpen}
-          class="more {moreOpen ? 'on' : ''}"
-          ariaLabel="更多"
-          ariaExpanded={moreOpen}
-          title="更多：代理 / 原文轨 / 译文轨"
-          onclick={() => (moreOpen = !moreOpen)}
-          >⋯</MacButton
-        >
-        {#if moreOpen}
-          <button
-            class="menu-backdrop"
-            aria-label="关闭更多菜单"
-            onclick={() => (moreOpen = false)}
-          ></button>
-          <div class="more-menu" role="menu" aria-label="更多操作">
+      <!-- 「⋯ 更多」菜单（2026-12-10）：从手写 absolute 弹层迁到 `PopoverControl`。
+           旧实现挂在 `.more-wrap` 里，而祖先 `header.titlebar` 有 `backdrop-filter`，
+           会给 `position: fixed` 后代另造包含块——这条谱系已经坏过两次
+           （FillerCleanSheet / 速查浮层，见 App.svelte 的挂载注释）。 -->
+      <PopoverControl
+        bind:open={moreOpen}
+        align="right"
+        width={232}
+        variant="menu"
+        panelClass="more-menu"
+        ariaLabel="更多操作"
+        onclose={() => (moreOpen = false)}
+      >
+        {#snippet trigger({ open: isMoreOpen, toggle })}
+          <MacButton
+            variant="toolbar"
+            size="sm"
+            icon
+            active={isMoreOpen}
+            class="more {isMoreOpen ? 'on' : ''}"
+            ariaLabel="更多"
+            ariaExpanded={isMoreOpen}
+            title="更多：代理 / 原文轨 / 译文轨"
+            onclick={toggle}
+            >⋯</MacButton
+          >
+        {/snippet}
+
+        {#snippet children()}
+          <div class="more-menu-inner" role="menu" aria-label="更多操作">
+            <button
+              class="menu-item"
+              role="menuitem"
+              onclick={() => {
+                moreOpen = false;
+                openFillerPanel();
+              }}
+              disabled={jobBusy || !app.cues.length}
+              title="清理句首的「あっ」「あー」「んっ」（先看命中再决定删；只改文字，时间码不动；⌘⇧J）"
+            >
+              <Icon name="filler" size={12} />
+              <span class="mi-label">清理句首语气词</span>
+              <span class="mi-sub">⌘⇧J</span>
+            </button>
+
+            <div class="mi-sep" role="separator"></div>
+
             <button
               class="menu-item"
               role="menuitem"
@@ -375,30 +417,12 @@
 
             <div class="mi-sep" role="separator"></div>
 
-            <button
-              class="menu-item"
-              role="menuitem"
-              onclick={importSubtitle}
-              disabled={jobBusy}
-              title="从导出文件夹选择原文字幕，导入核对台作为基线"
-            >
-              <Icon name="doc" size={12} />
-              <span class="mi-label">导入原文字幕</span>
-              <span class="mi-sub">SRT / VTT</span>
-            </button>
-            <button
-              class="menu-item"
-              role="menuitem"
-              onclick={importTranslation}
-              disabled={jobBusy || !app.cues.length}
-              title="选择与当前原文逐条对齐的译文 SRT / VTT，原文与时间轴不动"
-            >
-              <Icon name="quote" size={12} />
-              <span class="mi-label">导入译文字幕</span>
-              <span class="mi-sub">逐条对齐</span>
-            </button>
-
-            <div class="mi-sep" role="separator"></div>
+            <!--
+              「导入原文字幕 / 导入译文字幕」已从本菜单删除（G7）：
+              核对台右侧检查器的译文轨操作里已有「导入译文」（上下文更强：贴着那一轨），
+              主进程「字幕与代理」菜单也还有同名项。顶栏再放一份就是第三个入口。
+              导入原文仍可从转写页「已有字幕」卡与导入页进入。
+            -->
 
             <button
               class="menu-item"
@@ -423,8 +447,8 @@
               <span class="mi-sub">{hasTranslation ? app.trackLang : '当前语种无译文'}</span>
             </button>
           </div>
-        {/if}
-      </div>
+        {/snippet}
+      </PopoverControl>
 
       <span class="tb-sep"></span>
     {/if}
@@ -452,27 +476,33 @@
       <Icon name="redo" size={14} />
     </MacButton>
 
-    <div class="history-wrap">
-      <MacButton
-        variant="ghost"
-        size="sm"
-        icon
-        active={cueHistory.open}
-        ariaPressed={cueHistory.open}
-        onclick={() => toggleCueHistory()}
-        title="撤销 / 重做历史（所有操作共用一条时间线，可点任意一步跳回）"
-        ariaLabel="撤销历史"
-      >
-        <Icon name="history" size={14} />
-      </MacButton>
+    <!-- 撤销历史（2026-12-10）：同样迁到 `PopoverControl`，理由见上面「⋯ 更多」的注释。 -->
+    <PopoverControl
+      open={cueHistory.open}
+      align="right"
+      width={310}
+      variant="menu"
+      panelClass="hist-panel"
+      ariaLabel="撤销与重做历史"
+      onclose={() => toggleCueHistory(false)}
+    >
+      {#snippet trigger({ open: isHistOpen, toggle })}
+        <MacButton
+          variant="ghost"
+          size="sm"
+          icon
+          active={isHistOpen}
+          ariaPressed={isHistOpen}
+          onclick={toggle}
+          title="撤销 / 重做历史（所有操作共用一条时间线，可点任意一步跳回）"
+          ariaLabel="撤销历史"
+        >
+          <Icon name="history" size={14} />
+        </MacButton>
+      {/snippet}
 
-      {#if cueHistory.open}
-        <button
-          class="hist-backdrop"
-          aria-label="关闭历史列表"
-          onclick={() => toggleCueHistory(false)}
-        ></button>
-        <div class="hist-panel" role="dialog" aria-label="撤销与重做历史">
+      {#snippet children()}
+        <div class="hist-panel-inner" role="dialog" aria-label="撤销与重做历史">
           <div class="hist-head">
             <span>撤销 / 重做历史</span>
             <span class="hist-sub">全部操作 {cueSteps}/50</span>
@@ -514,8 +544,8 @@
           </div>
           <div class="hist-foot">点任意一步回到该状态；⌘Z 撤回最近一次操作</div>
         </div>
-      {/if}
-    </div>
+      {/snippet}
+    </PopoverControl>
 
     <MacButton
       variant="ghost"
@@ -538,17 +568,20 @@
     >
       <Icon name="gear" size={14} />
     </MacButton>
-    <MacButton
-      variant="ghost"
-      size="sm"
-      icon
-      onclick={() => (app.inspectorOpen = !app.inspectorOpen)}
-      title="显示/隐藏检查器（⌥⌘I）"
-      ariaLabel="显示/隐藏检查器"
-      disabled={app.view !== 'review'}
-    >
-      <Icon name="sidebar" size={14} />
-    </MacButton>
+    <!-- 检查器开关：**只在核对台显示**（G5）。
+         旧代码在所有页面都占位，只是永远 disabled —— 一个永远点不动的死按钮。 -->
+    {#if app.view === 'review'}
+      <MacButton
+        variant="ghost"
+        size="sm"
+        icon
+        onclick={() => (app.inspectorOpen = !app.inspectorOpen)}
+        title="显示/隐藏检查器（⌥⌘I）"
+        ariaLabel="显示/隐藏检查器"
+      >
+        <Icon name="sidebar" size={14} />
+      </MacButton>
+    {/if}
   </div>
 </header>
 
@@ -600,16 +633,8 @@
     text-overflow: ellipsis;
     max-width: 260px;
   }
-  .doc-meta {
-    font-size: 11px;
-    color: var(--text-3);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
 
-  /* 面包屑是标题栏唯一的导航信息：段号 / 页名 / 状态，居中且可省略 */
+  /* 面包屑是标题栏唯一的导航信息：页名 / 状态，居中且可省略 */
   .crumb {
     flex: 1 1 auto;
     min-width: 0;
@@ -619,28 +644,16 @@
     gap: 7px;
     padding: 0 var(--sp-2);
   }
-  .crumb-stage {
-    font-family: var(--font-mono);
-    font-size: 11px;
-    letter-spacing: 0.04em;
-    color: var(--text-3);
-    flex: 0 0 auto;
-  }
-  .crumb-sep {
-    font-size: 11px;
-    color: var(--text-3);
-    flex: 0 0 auto;
-  }
   .crumb-current {
     font-size: 12px;
     font-weight: 600;
-    color: var(--text);
+    color: var(--ink);
     white-space: nowrap;
     flex: 0 0 auto;
   }
   .crumb-note {
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -704,65 +717,37 @@
     text-align: right;
   }
 
-  /* 核对台主路径：文字按钮，不抢图标按钮的安静感 */
+  /* 顶栏动作按钮统一走 `MacButton variant="toolbar"`（G6）。
+     这里只留两个窄窗收窄用的钩子：`.act-label` 收成图标，`.top-act` 固定成方块。 */
   .titlebar :global(.top-act) {
-    height: 26px;
-    padding: 0 var(--sp-2);
-    color: var(--text-2);
-    gap: 5px;
+    width: auto;
   }
   .titlebar :global(.more) {
     font-size: 15px;
     line-height: 1;
-    color: var(--text-2);
+    color: var(--ink-2);
   }
 
-  .more-wrap,
-  .punct-wrap,
-  .history-wrap {
+  /* 「清理标点」的触发按钮还在这条 flex 里；面板本身已经 portal 出去了
+     （`PunctCleanPanel` 用 `use:anchorPopover`）。
+     「⋯ 更多」与「撤销历史」的触发器和面板都由 `PopoverControl` 包住，
+     不再需要 `.more-wrap` / `.history-wrap` 这两层 relative 包裹。 */
+  .punct-wrap {
     position: relative;
     display: flex;
     align-items: center;
   }
-  .menu-backdrop,
-  .hist-backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 60;
-    border: 0;
-    padding: 0;
-    background: transparent;
-    cursor: default;
-    -webkit-app-region: no-drag;
-  }
-  .more-menu {
-    position: absolute;
-    top: calc(100% + 7px);
-    right: 0;
-    z-index: 61;
-    width: 232px;
-    padding: var(--sp-1);
+  .more-menu-inner {
     display: flex;
     flex-direction: column;
     gap: 1px;
-    background: var(--raise);
-    border: 1px solid var(--line);
-    border-radius: var(--rad-sheet);
-    box-shadow: var(--shadow-pop);
     -webkit-app-region: no-drag;
-    animation: menuIn 120ms var(--ease);
-  }
-  @keyframes menuIn {
-    from {
-      opacity: 0;
-      transform: translateY(-3px);
-    }
   }
   .menu-item {
     appearance: none;
     border: 0;
     background: transparent;
-    color: var(--text);
+    color: var(--ink);
     font: inherit;
     font-size: 12.5px;
     width: 100%;
@@ -791,7 +776,7 @@
   }
   .mi-sub {
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
   }
   .mi-sep {
@@ -800,28 +785,15 @@
     background: var(--line-2);
   }
 
-  .hist-panel {
-    animation: histIn 140ms var(--ease);
-    position: absolute;
-    top: calc(100% + 7px);
-    right: 0;
-    z-index: 61;
+  /* 位置 / 层级 / 外框由 `PopoverControl` 给；这里只排内容。 */
+  .hist-panel-inner {
     width: 310px;
+    max-width: 100%;
     max-height: min(420px, 64vh);
     display: flex;
     flex-direction: column;
-    background: var(--raise);
-    border: 1px solid var(--line);
-    border-radius: var(--rad-sheet);
-    box-shadow: var(--shadow-pop);
     overflow: hidden;
     -webkit-app-region: no-drag;
-  }
-  @keyframes histIn {
-    from {
-      opacity: 0;
-      transform: translateY(-4px);
-    }
   }
   .hist-head {
     display: flex;
@@ -836,7 +808,7 @@
   .hist-sub {
     font-size: 11px;
     font-weight: 400;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
   }
   .hist-list {
@@ -850,7 +822,7 @@
     appearance: none;
     border: 0;
     background: transparent;
-    color: var(--text);
+    color: var(--ink);
     font: inherit;
     width: 100%;
     display: flex;
@@ -880,7 +852,7 @@
     flex: 0 0 16px;
     display: grid;
     place-items: center;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .hist-item.current .hist-icon {
     color: var(--accent);
@@ -896,7 +868,7 @@
   .hist-time {
     flex: 0 0 auto;
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
@@ -904,13 +876,13 @@
     padding: 18px var(--sp-3);
     text-align: center;
     font-size: 12.5px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .hist-foot {
     padding: var(--sp-2) var(--sp-3) 9px;
     border-top: 1px solid var(--line);
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
 
   /* 监看代理状态：22px 高的小胶囊，和片名同一行 */
@@ -925,7 +897,7 @@
     border: 1px solid var(--line);
     border-radius: 11px;
     background: transparent;
-    color: var(--text-3);
+    color: var(--ink-3);
     font: inherit;
     font-size: 11px;
     line-height: 1;
@@ -964,11 +936,10 @@
     border-color: var(--accent-line);
   }
 
-  /* 窄窗：先收「文档规格」与动作文字，保住面包屑与主路径 */
+  /* 窄窗：先收动作文字，保住面包屑与主路径。
+     **规格不再收进窄窗**（G2 决策 #1 副作用二）：规格现在只活在片名的悬停气泡里，
+     窄窗把规格整条 `display:none` 的话用户就完全看不到片长了。 */
   @media (max-width: 1240px) {
-    .doc-meta {
-      display: none;
-    }
     .act-label {
       display: none;
     }
@@ -977,8 +948,7 @@
       padding: 0;
       justify-content: center;
     }
-  }
-  @media (max-width: 1040px) {
+  }  @media (max-width: 1040px) {
     .crumb-note {
       display: none;
     }

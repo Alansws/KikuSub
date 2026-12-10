@@ -203,7 +203,12 @@ button.aiw-chip:hover {
   gap: 5px;
   min-width: 0;
   overflow-x: auto;
-  scrollbar-width: thin;
+  /* N4（2026-12）：不再单独写 scrollbar-width:thin —— 走 app.css 的
+     全局 overlay 滚动条（8px / 透明轨道 / 圆角滑块），与全站一致。 */
+  scrollbar-width: none;
+}
+.aiw-rail::-webkit-scrollbar {
+  display: none;
 }
 .aiw-rail-item {
   display: flex;
@@ -401,6 +406,20 @@ button.aiw-tc:focus-visible {
   white-space: pre-wrap;
   word-break: break-word;
 }
+/* 词级 diff 高亮（2026-12 前端优化 · P6-1）：与 DualView 同一套语义色。
+   左列标删改（--diff-del-*），右列标新增（--diff-ins-*）。 */
+.aiw-cell mark.del {
+  background: var(--diff-del-bg);
+  color: var(--diff-del-ink);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+.aiw-cell mark.ins {
+  background: var(--diff-ins-bg);
+  color: var(--diff-ins-ink);
+  border-radius: 3px;
+  padding: 0 2px;
+}
 .aiw-cell.muted {
   color: var(--ink-2);
 }
@@ -452,13 +471,14 @@ button.aiw-tc:focus-visible {
   background: var(--accent-soft);
 }
 
-/* 行内 Hover 试听按钮（默认隐藏，Hover / 焦点 / 播放态浮现） */
+/* 行内 Hover 试听按钮（默认隐藏，Hover / 焦点 / 播放态浮现）
+   P6-2：改成**无边框胶囊**（不再是裸图标），显形后是一个有底有边的胶囊。 */
 .row-play-btn {
   appearance: none;
-  border: 0;
+  border: 1px solid transparent;
   width: 22px;
   height: 22px;
-  border-radius: var(--rad-control);
+  border-radius: var(--rad-pill);
   background: transparent;
   color: var(--ink-3);
   display: grid;
@@ -468,6 +488,7 @@ button.aiw-tc:focus-visible {
   transition:
     opacity var(--dur-fast) var(--ease),
     background var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
     color var(--dur-fast) var(--ease);
 }
 .aiw-row:hover .row-play-btn,
@@ -477,16 +498,21 @@ button.aiw-tc:focus-visible {
 }
 .row-play-btn:hover {
   background: var(--fill);
+  border-color: var(--line);
   color: var(--ink);
 }
 .row-play-btn.on {
   background: var(--accent-soft);
+  border-color: var(--accent-line);
   color: var(--accent-text);
 }
 
-/* 行末采纳勾 */
+/* 行末采纳勾
+   P6-2：勾选态改成**克制版**（深灰底 + 细蓝勾），不再实心 --accent 白勾抢走
+   全文一半的视觉权重。命中区用 ::after 补到 28px（PRODUCT.md 无障碍基线）。 */
 .aiw-pin {
   appearance: none;
+  position: relative;
   width: 20px;
   height: 20px;
   padding: 0;
@@ -503,20 +529,31 @@ button.aiw-tc:focus-visible {
     border-color var(--dur-fast) var(--ease),
     color var(--dur-fast) var(--ease);
 }
+/* 命中区补到 28×28（视觉仍是 20px） */
+.aiw-pin::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 28px;
+  height: 28px;
+  transform: translate(-50%, -50%);
+}
 .aiw-pin:hover {
   background: var(--well);
   border-color: var(--btn-line-hover);
   color: var(--ink-3);
 }
+/* 克制版勾选态：深灰底 + 细蓝勾（不再是实心强调底 + 白勾） */
 .aiw-pin.on {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--on-accent);
+  border-color: color-mix(in srgb, var(--accent) 38%, transparent);
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+  color: var(--accent-text);
 }
 .aiw-pin.on:hover {
-  border-color: var(--accent-hover);
-  background: var(--accent-hover);
-  color: var(--on-accent);
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--ink) 16%, transparent);
+  color: var(--accent-text);
 }
 
 /* 右侧对照列空态引导（保持左栏台本可见，右侧中央优雅引导） */

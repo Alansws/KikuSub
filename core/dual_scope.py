@@ -49,12 +49,12 @@ CHAPTER_PREFIX = "ch:"
 
 
 def format_clock(seconds: float) -> str:
-    """``2133.4`` → ``35:33``；超过一小时用 ``1:02:03``。"""
+    """``2133.4`` → ``35:33``；超过一小时用两位小时 ``01:02:03``（与 ``MM:SS`` 一眼区分）。"""
     total = max(0, int(float(seconds or 0.0)))
     hours, rest = divmod(total, 3600)
     minutes, secs = divmod(rest, 60)
     if hours:
-        return f"{hours}:{minutes:02d}:{secs:02d}"
+        return f"{hours:02d}:{minutes:02d}:{secs:02d}"
     return f"{minutes:02d}:{secs:02d}"
 
 

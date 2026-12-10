@@ -277,3 +277,31 @@ def test_proposal_from_srt_accepts_fenced_srt():
     fenced = "```srt\n" + SRT + "```\n"
     proposal, _ = tr.proposal_from_srt(fenced, cues_of(TEXTS), "zh-Hans")
     assert len(proposal["items"]) == 5
+
+
+def test_proposal_from_srt_flattens_oral_newlines_and_preserves_long_card():
+    from core.subtitles import SubtitleCue
+
+    src_cues = [
+        SubtitleCue(0.14, 10.39, "作品タイトル\nバイノーラル録音"),
+        SubtitleCue(12.0, 15.0, "脳みそが気持ちいいこと求め出してる"),
+        SubtitleCue(15.5, 17.5, "Thank you またね"),
+    ]
+    pasted = (
+        "1\n00:00:00,140 --> 00:00:10,390\n作品标题\n双声道录音\n\n"
+        "2\n00:00:12,000 --> 00:00:15,000\n我要让你\n变得更舒服哦\n\n"
+        "3\n00:00:15,500 --> 00:00:17,500\nThank you\n回见\n"
+    )
+    proposal, _, _ = tr.proposal_from_srt_ex(pasted, src_cues, "zh-Hans", strict_count=False)
+    assert [it["after"] for it in proposal["items"]] == [
+        "作品标题\n双声道录音",  # >7s 且原文刻意多行的提示卡保留换行
+        "我要让你变得更舒服哦",  # 口语单条自动合行
+        "Thank you 回见",  # 紧邻拉丁字母补空格
+    ]
+
+    # 关闭 flatten_newlines=False：全部保留原换行
+    proposal_keep, _, _ = tr.proposal_from_srt_ex(
+        pasted, src_cues, "zh-Hans", strict_count=False, flatten_newlines=False
+    )
+    assert proposal_keep["items"][1]["after"] == "我要让你\n变得更舒服哦"
+

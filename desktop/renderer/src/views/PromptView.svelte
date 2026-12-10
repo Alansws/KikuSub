@@ -16,6 +16,7 @@
     type PromptCategory,
   } from '../lib/promptStore.svelte';
   import { app, toast } from '../lib/store.svelte';
+  import { confirmSheet } from '../lib/confirmSheet.svelte';
 
   const CATEGORIES: { id: PromptCategory; label: string; hint: string; vars: string[] }[] = [
     {
@@ -201,7 +202,14 @@
   async function remove(itemId: string) {
     const item = prompts.items.find((entry) => entry.id === itemId);
     if (!item || item.builtin) return;
-    if (!window.confirm(`删除模板「${item.name}」？\n\n删除后不能恢复。`)) return;
+    if (
+      !(await confirmSheet({
+        title: '删除模板？',
+        message: `删除模板「${item.name}」？\n\n删除后不能恢复。`,
+        confirmLabel: '删除',
+        destructive: true,
+      }))
+    ) return;
     if (await deletePromptTemplate(itemId)) {
       if (editingId === itemId) editingId = '';
     }
@@ -210,7 +218,14 @@
   async function reset(itemId: string) {
     const item = prompts.items.find((entry) => entry.id === itemId);
     if (!item?.builtin) return;
-    if (!window.confirm(`把「${item.name}」恢复为内置文案？\n\n你改过的内容会被覆盖。`)) return;
+    if (
+      !(await confirmSheet({
+        title: '恢复内置文案？',
+        message: `把「${item.name}」恢复为内置文案？\n\n你改过的内容会被覆盖。`,
+        confirmLabel: '恢复',
+        destructive: true,
+      }))
+    ) return;
     if (await resetPromptTemplate(itemId)) {
       if (editingId === itemId) editingId = '';
     }

@@ -37,6 +37,7 @@
 
   function isActive(view: string): boolean {
     if (view === 'settings') return settingsNav.open;
+    if (view === 'polish') return app.view === 'polish' || app.view === 'reshape';
     return app.view === view;
   }
 
@@ -118,7 +119,7 @@
     align-items: center;
     gap: 9px;
     padding: var(--sp-1) var(--sp-2) var(--sp-4);
-    color: var(--text);
+    color: var(--ink);
   }
   .brand-mark {
     display: block;
@@ -140,7 +141,7 @@
   .brand-sub {
     display: block;
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
     margin-top: 2px;
     letter-spacing: 0.02em;
   }
@@ -238,7 +239,7 @@
     font-family: var(--font-mono);
     font-size: 11px;
     font-variant-numeric: tabular-nums;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .sb-item.active .sb-count {
     color: var(--accent-text);
@@ -261,7 +262,7 @@
     font-family: var(--font-mono);
     font-size: 11px;
     line-height: 16px;
-    color: var(--text-3);
+    color: var(--ink-3);
     opacity: 0;
     flex: 0 0 auto;
   }

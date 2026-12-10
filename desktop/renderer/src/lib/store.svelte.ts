@@ -19,9 +19,12 @@ import {
   type ExportColorSpace,
   type ExportFitMode,
   type ExportPerformance,
+  type ExportOptionsPayload,
+  type ExportRateControl,
   type ExportPlan,
   type ExportResult,
   type ExportStyleOptions,
+  type DraftInfo,
   type JobSnapshot,
   type MediaInfo,
   type ParamSpec,
@@ -33,13 +36,19 @@ import {
   type TrackMode,
   type TranslationTrack,
   type TtsDownloadStatus,
+  type UncertainFlag,
+  type CueExportOptions,
   type TtsEngineInfo,
   type TtsVoiceInfo,
   ttsAudioUrl,
 } from './api';
 import { aiBridge } from './aiBridge';
+import { estimateState, invalidateEstimate } from './estimateState.svelte';
 import { applyRebasedBases } from './translationBase';
+import { createToast } from './toast';
 import { countPending, cueIsStale } from './translationStatus';
+import { describeRestoreReport, makeOfflineRecord } from './sessionResume';
+import * as ttsPrefs from './ttsPrefs';
 import type { SliceRequest } from './transcribeSlice';
 import {
   dualSelectionError,
@@ -52,6 +61,7 @@ import {
   type DownloadProgress,
 } from './downloadState';
 import { clipCaption, isFullClip, normalizeClip, type ClipScope } from './clipRange';
+import { cuesWithIds, type ReplaceAllCue } from './replaceAllCues';
 import {
   exportAspectLabel,
   exportCodecLabel,
@@ -59,7 +69,6 @@ import {
   exportFitModeLabel,
   exportModeLabel,
   exportPerformanceLabel,
-  exportQualityLabel,
   exportResolutionLabel,
   exportTrackLabel,
   shortPath,
@@ -77,12 +86,13 @@ export type { ExportUiState } from './exportHelpers';
 import {
   DEFAULT_EXPORT_STYLE,
   readSavedExportStyle,
-  readSavedPreviewText,
+  resolveDefaultStyle,
   saveExportStyleLocal,
 } from './exportStorage';
 import { optimisticTranscribeJob, rangeDoneText } from './transcribeJob';
 import type { ThemeId } from './themes';
 import { changedParamValues, mergeParamValues, readSavedTuning } from './tuning';
+import { applyProgressEvent, terminalPatch } from './exportProgress';
 import { markExplicitJump } from './reviewViewport';
 import { isSubtitlePath, pickVideoExportDir } from './mediaPath';
 import {
@@ -148,6 +158,8 @@ export const app = $state({
   config: null as AppConfig | null,
   settings: null as AppSettings | null,
   media: null as MediaInfo | null,
+  /** 上次工程打不开（盘拔出 / NAS 掉线）：不删记录，导入页给「离线」卡片（K-1 §3.2-5）。 */
+  lastSessionOffline: null as { path: string; at: number } | null,
   cues: [] as Cue[],
   /** 每次服务端字幕快照落地都自增：检查器据此刷新编辑框（撤销后不会停在旧文本）。 */
   cuesRevision: 0,
@@ -176,6 +188,8 @@ export const app = $state({
   report: null as ReportData | null,
   /** 校对断点（全片唯一的水位线）。随每次字幕快照一起回滚，⌘Z 能退回上一处。 */
   bookmark: null as ReviewBookmark | null,
+  /** 疑难句标记（人工「待回听 / 低把握」）。随 50 步历史一起回滚。 */
+  uncertain: [] as UncertainFlag[],
   /** 最近一次转写自动落盘的字幕路径；转写页/详情页据此提供「打开导出文件夹」。 */
   lastSavedPath: '' as string,
   /** 最近一次从核对台导出的交付文件；侧栏与详情页共用。 */
@@ -201,6 +215,8 @@ export const app = $state({
   // 提示
   toast: '',
   toastKind: 'info' as 'info' | 'warn' | 'error',
+  /** toast 上的可选动作按钮（例如「在访达中显示」）。空 = 纯文字提示。 */
+  toastAction: null as null | { label: string; run: () => void },
   busy: false,
 });
 
@@ -273,6 +289,8 @@ export function applyCueSnapshot(data: CueSnapshot, opts: { applyClientState?: b
   if (data.review_source !== undefined) app.reviewSource = data.review_source;
   // 断点跟字幕 / 译文 / 质检同一条时间线：撤销一次编辑时它也要跟着回去。
   if (data.bookmark !== undefined) app.bookmark = data.bookmark ?? null;
+  // 疑难标记与 cues 同一条时间线：撤销 / 导入 / 切割都会带着新的一份回来。
+  if (data.uncertain !== undefined) app.uncertain = data.uncertain ?? [];
   // 不是每个接口都返回标签（例如旧版 QA 响应）：缺省时保留上一次的值，
   // 不要用空串把工具栏提示抹掉。
   if (data.undo_label !== undefined) app.undoLabel = data.undo_label;
@@ -301,6 +319,7 @@ export function jumpToCue(index: number, opts: { seek?: boolean } = {}) {
   if (opts.seek !== false) seekTo(cue.start + 0.02);
   play.selectNonce += 1;
 }
+
 
 /** 20 步可回溯历史列表（工具栏下拉用）。 */
 export const cueHistory = $state({
@@ -502,17 +521,16 @@ export async function replaceAllInTracks(
   /** 正则 replacer 的倒数第二个参数是本次命中的起点（无捕获组时就是第 2 个）。 */
   const matchStart = (args: unknown[]) => Number(args[args.length - 2]);
   let sourceCount = 0;
-  let nextCues: Cue[] | undefined;
+  let nextCues: ReplaceAllCue[] | undefined;
   if (tracks.includes('source')) {
-    nextCues = app.cues.map((cue, index) => {
-      const text = cue.text.replace(pattern(), (match, ...args) => {
+    const texts = app.cues.map((cue, index) =>
+      cue.text.replace(pattern(), (match, ...args) => {
         if (skip?.has(`${index}:source:${matchStart(args)}`)) return match;
         sourceCount += 1;
         return replacement;
-      });
-      return { start: cue.start, end: cue.end, text };
-    });
-    if (!sourceCount) nextCues = undefined;
+      }),
+    );
+    nextCues = sourceCount ? cuesWithIds(app.cues, texts) : undefined;  // id 必传，见 replaceAllCues.ts
   }
   let targetCount = 0;
   let nextTexts: string[] | undefined;
@@ -548,84 +566,23 @@ export async function replaceAllInTracks(
   }
 }
 
-/**
- * 在时间轴某处插入一条 0.8 秒空字幕，并直接把光标放进右侧文本框。
- * 用于气声 / 模型识别为空 / 只想手打一个「啊」的场景。
- */
-export async function insertCueAt(center: number): Promise<number> {
-  if (!app.media) {
-    toast('请先导入媒体', 'warn');
-    return -1;
-  }
-  const duration = app.media.duration || 0;
-  const LENGTH = 0.8;
-  let start = Math.max(0, center - LENGTH / 2);
-  let end = start + LENGTH;
-  if (duration > 0 && end > duration) {
-    end = duration;
-    start = Math.max(0, end - LENGTH);
-  }
-  start = Math.round(start * 1000) / 1000;
-  end = Math.round(end * 1000) / 1000;
-  if (end - start < 0.05) {
-    toast('这里太靠近片尾，放不下 0.8 秒字幕', 'warn');
-    return -1;
-  }
-  let index = app.cues.findIndex((cue) => cue.start > start);
-  if (index < 0) index = app.cues.length;
-  try {
-    const data = await api.insertCue(index, { start, end, text: '' });
-    applyCueSnapshot(data);
-    await loadTranslations();
-    scheduleDraftSave();
-    // 空字幕一定是日文原文；切回原文模式，并确保右侧检查器可见，
-    // 否则 editNonce 找不到 textarea，用户还得自己再点开一次。
-    app.inspectorOpen = true;
-    setTrackMode('source');
-    play.selected = index;
-    seekTo(start + 0.02);
-    play.selectNonce += 1;
-    play.editNonce += 1;
-    toast('已插入 0.8 秒空字幕，直接输入文本即可');
-    return index;
-  } catch (err) {
-    toast(`插入字幕失败：${(err as Error).message}`, 'error');
-    return -1;
-  }
-}
+// 「添加空字幕」的动作搬到了独立文件（落点判定 + 请求 + 焦点），这里只再导出，
+// 既有调用方（App.svelte 的 ⌘↩、右键菜单）不必改 import 路径。
+export { insertCueAt } from './cueInsert.svelte';
 
 // ---------------------------------------------------------------------------
 // 本机 TTS：系统 say（零显存兜底）+ OmniVoice 零样本克隆
 // ---------------------------------------------------------------------------
 
-const clampSpeed = (value: number) =>
-  Number.isFinite(value) ? Math.max(0.5, Math.min(2.0, Math.round(value * 10) / 10)) : 1.0;
-
-/** 旧版本按 say 的 100–260 语速存 ttsRate，这里迁移成倍速。 */
-function initialTtsSpeed(): number {
-  const saved = Number(localStorage.getItem('kikusub.ttsSpeed') || 0);
-  if (saved) return clampSpeed(saved);
-  const legacyRate = Number(localStorage.getItem('kikusub.ttsRate') || 0);
-  if (legacyRate) return clampSpeed(legacyRate / 175);
-  return 1.0;
-}
-
-/** 旧版本存的是 say 音色名，迁移成 `system:<name>`。 */
-function initialTtsVoiceId(): string {
-  const saved = localStorage.getItem('kikusub.ttsVoiceId') || '';
-  if (saved) return saved;
-  const legacy = localStorage.getItem('kikusub.ttsVoice') || '';
-  return legacy ? `system:${legacy}` : '';
-}
-
-/** 默认朗读偏好：系统语音（零显存）或克隆音色。 */
-function initialTtsDefaultKind(): 'system' | 'clone' {
-  return localStorage.getItem('kikusub.ttsDefaultKind') === 'clone' ? 'clone' : 'system';
-}
-
-function initialTtsDefaultVoiceId(): string {
-  return localStorage.getItem('kikusub.ttsDefaultVoiceId') || '';
-}
+// 朗读偏好的初始化与迁移在 `lib/ttsPrefs.ts`（纯函数，可脱浏览器测试）。
+const prefs = {
+  getItem: (key: string) => (typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null),
+};
+const initialTtsSpeed = () => ttsPrefs.initialTtsSpeed(prefs);
+const initialTtsVoiceId = () => ttsPrefs.initialTtsVoiceId(prefs);
+const initialTtsDefaultKind = () => ttsPrefs.initialTtsDefaultKind(prefs);
+const initialTtsDefaultVoiceId = () => ttsPrefs.initialTtsDefaultVoiceId(prefs);
+const clampSpeed = ttsPrefs.clampSpeed;
 
 export const tts = $state({
   loaded: false,
@@ -980,25 +937,21 @@ export const settings = $state({
 
 /** 烧录样式：字段与 core/video_export.py 的 SubtitleStyle 一一对应。 */
 const initialExportStyle = readSavedExportStyle();
-const initialPreviewText = readSavedPreviewText();
 
 /** 成片导出面板状态。 */
 export const exporter = $state({
-  options: null as null | {
-    modes: { key: string; label: string; hint: string }[];
-    presets: { key: string; label: string; factor: number; crf: number; hint: string }[];
-    resolutions: { key: string; label: string }[];
-    aspects?: { key: string; label: string; hint: string }[];
-    fit_modes?: { key: string; label: string; hint: string }[];
-    codecs?: { key: string; label: string; hint: string }[];
-    color_spaces?: { key: string; label: string; hint: string }[];
-    performances?: { key: string; label: string; hint: string }[];
-  },
+  options: null as null | ExportOptionsPayload,
   mode: 'burn' as 'burn' | 'soft' | 'copy',
   track: 'source' as 'source' | 'target' | 'both',
   lang: 'zh-Hans',
   resolution: '1080p' as 'source' | '2160p' | '1440p' | '1080p' | '720p' | '480p',
   preset: 'balanced' as 'small' | 'balanced' | 'high' | 'ultra',
+  /** 码控两态：quality = 恒定质量（默认）；bitrate = 平均码率。 */
+  rateControl: 'quality' as ExportRateControl,
+  /** 统一画质刻度 0–100（高 = 好）。84 ≈ RF 21.6 ≈ 硬编 CQ 60。 */
+  quality: 84,
+  /** 平均码率（kbps）；0 = 按档位阶梯自动。 */
+  bitrateKbps: 0,
   aspect: 'source' as ExportAspect,
   fitMode: 'cover' as ExportFitMode,
   codec: 'h264' as ExportCodec,
@@ -1008,6 +961,7 @@ export const exporter = $state({
   exportSrt: true,
   /** 有章节 / 时刻点标记时是否写进输出容器（默认开启）。 */
   writeChapters: true,
+  splitByChapter: false,
   /** 处理 / 导出范围（`end <= 0` = 全片）：润色、翻译、导出三处共用同一份。 */
   clip: { start: 0, end: 0, label: '' } as ClipScope,
   /** 烧录样式（仅 mode='burn' 生效）。 */
@@ -1015,14 +969,6 @@ export const exporter = $state({
   styles: null as ExportStyleOptions | null,
   stylesLoaded: false,
   styleError: '',
-  previewText: initialPreviewText,
-  /** 样式预览取帧时刻（秒）；null 时后端自动挑第一句有效字幕处。 */
-  previewAt: null as number | null,
-  /** 预览模式：false=整帧，true=字幕区域特写（看得清字重/描边）。 */
-  previewZoom: false,
-  stylePreviewUrl: '',
-  stylePreviewBusy: false,
-  stylePreviewError: '',
   plan: null as ExportPlan | null,
   planLoading: false,
   planError: '',
@@ -1031,11 +977,21 @@ export const exporter = $state({
   speed: '',
   stage: '',
   outS: 0,
+  /** 进度卡的附加读数：剩余秒数与拆章批次（后端 extras 透传）。 */
+  run: { etaS: null as number | null, batchIndex: 0, batchTotal: 0, batchLabel: '' },
   result: null as ExportResult | null,
   error: '',
   jobId: '',
   optionsLoaded: false,
 });
+
+/** 清空进度相关字段（续跑 / 重置 / 新建任务三处共用，别各写一遍）。 */
+function resetExportProgress() {
+  exporter.progress = 0;
+  exporter.outS = 0;
+  exporter.speed = '';
+  exporter.run = { etaS: null, batchIndex: 0, batchTotal: 0, batchLabel: '' };
+}
 
 /** 质检队列（浮标面板用）。 */
 export const qa = $state({
@@ -1063,8 +1019,6 @@ export const reviewDraft = $state({
   restoring: false,
 });
 
-let toastTimer: number | undefined;
-
 // 核对草稿的防抖/串行写入状态（saveDraft / scheduleDraftSave 共用）
 let draftTimer: number | undefined;
 let draftInFlight: Promise<void> | null = null;
@@ -1072,24 +1026,26 @@ let draftAgain = false;
 // 读取草稿状态的请求序号：避免较早发出的 GET 在保存完成之后才回来，把新状态盖掉
 let draftInfoSeq = 0;
 
-/** 旧内核的提示语带 ✅⚠️🔎 这类 emoji；桌面端视觉规范是零 emoji。 */
+// 提示状态机在 `lib/toast.ts`；旧内核提示带 emoji，桌面端零 emoji。
 const EMOJI_RE = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/gu;
+const cleanToast = (m: string) =>
+  String(m ?? '').replace(EMOJI_RE, '').replace(/\s{2,}/g, ' ').trim();
+const toastCtl = createToast(
+  app,
+  (fn, ms) => window.setTimeout(fn, ms),
+  (id) => id !== undefined && clearTimeout(id),
+  cleanToast,
+);
 
-function plain(message: string): string {
-  return String(message ?? '')
-    .replace(EMOJI_RE, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
-}
+/** 一条一次性提示；`action` = 可选按钮（「在访达中显示」这类一次性动作）。 */
+export const toast = (
+  message: string,
+  kind: 'info' | 'warn' | 'error' = 'info',
+  action: { label: string; run: () => void } | null = null,
+) => toastCtl.show(message, kind, action);
 
-export function toast(message: string, kind: 'info' | 'warn' | 'error' = 'info') {
-  app.toast = plain(message);
-  app.toastKind = kind;
-  clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => {
-    app.toast = '';
-  }, kind === 'error' ? 6000 : 3200);
-}
+/** 点了 toast 上的动作按钮：先执行动作，再立刻收掉提示。 */
+export const runToastAction = () => toastCtl.runAction();
 
 // ---------------------------------------------------------------------------
 // 启动
@@ -1151,12 +1107,7 @@ export async function refreshConfig() {
   }
 }
 
-/**
- * 主进程开始退出（⌘Q / 关窗）。
- *
- * 退出时必须杀掉 sidecar，随后到来的 `sidecar:down` 不是“内核崩溃”。没有这个标记，
- * 界面会弹「正在启动转写内核…」遮罩、清空会话并提示自动重启——退出反而像卡死了。
- */
+/** 主进程开始退出：随后到来的 `sidecar:down` 是收尾不是崩溃，别弹重启遮罩。 */
 export function markQuitting() {
   app.quitting = true;
 }
@@ -1204,9 +1155,7 @@ export function markSidecarDown() {
   }
   exporter.running = false;
   exporter.jobId = '';
-  exporter.progress = 0;
-  exporter.outS = 0;
-  exporter.speed = '';
+  resetExportProgress();
   play.time = 0;
   play.playing = false;
   play.selected = 0;
@@ -1256,12 +1205,12 @@ export function setView(view: View) {
 /** 内核未就绪时双击/拖入的媒体：握手完成后自动补导入，不丢用户的操作。 */
 let pendingMediaPath = '';
 
-/** 切换影片前把还没落盘的草稿与当前轨偏好同步写完，避免最后几句丢失。 */
+/** 换片前把轨偏好写回、把未落盘的草稿刷一次（服务端也有自动保存，这里只是快一步）。 */
 async function flushDraftBeforeSwitch(nextPath: string) {
   const prevPath = app.media?.path || '';
   if (prevPath && prevPath !== nextPath) {
     writeMediaTrackPref(prevPath, { track: app.track, lang: app.trackLang });
-    if (app.cues.length > 0 && (draftTimer || draftInFlight || draftAgain || !reviewDraft.exists)) {
+    if (app.cues.length > 0 && (draftTimer || draftInFlight || draftAgain)) {
       await saveDraft({ silent: true });
     }
   }
@@ -1281,9 +1230,22 @@ export async function restoreLastSession() {
   const path = readLastMedia();
   if (!path) return;
   await openMedia(path, { restoreDraft: true });
-  if (!app.media) {
-    try { localStorage.removeItem(LAST_MEDIA_KEY); } catch { /* 忽略 */ }
+  // 不删指针（K-1 §3.2-5）：盘接回来还能续接，导入页给「上次工程离线」卡片。
+  if (!app.media) app.lastSessionOffline = makeOfflineRecord(path);
+}
+
+/** 用户重新定位了离线工程的文件：清掉离线态并照常导入。 */
+export async function relinkOfflineSession(newPath: string) {
+  const offline = app.lastSessionOffline;
+  if (!offline || !newPath) return;
+  try {
+    await api.relinkMedia(offline.path, newPath);
+  } catch {
+    // 迁移失败不挡住导入：老路径已经不可用时，能打开新文件才是用户要的。
   }
+  app.lastSessionOffline = null;
+  rememberLastMedia(newPath);
+  await openMedia(newPath, { restoreDraft: true });
 }
 
 export async function openMedia(
@@ -1305,7 +1267,11 @@ export async function openMedia(
   try {
     const info = await api.importMedia(path);
     app.media = info;
-    await api.bindSession(info.id);
+    // 服务端 bind 时已把工作区快照（字幕/译文/章节/断点/轨偏好）恢复进会话，
+    // 这里只把「有对齐或丢弃」的异常如实说出来（正常恢复不打扰）。
+    const restored = (await api.bindSession(info.id)).workspace;
+    const restoreNote = describeRestoreReport(restored);
+    if (restoreNote) toast(`已恢复上次工程${restoreNote}`, 'warn');
     resetExportPanel({ record: false });
     exporter.outDir = pickVideoExportDir(app.config);
     void syncClientState(false);
@@ -1328,11 +1294,14 @@ export async function openMedia(
     play.focus = null;
     rememberLastMedia(info.path);
 
+    // 服务端已恢复出字幕时不要再走「回退上次导入的字幕」，否则会拿旧稿覆盖无损快照。
+    const restoredCues = Boolean(restored?.restored && app.cues.length);
+
     if (!app.cues.length) {
       app.view = 'transcribe';
       app.inspectorOpen = false;
     }
-    if (shouldRestore && !app.cues.length) {
+    if (shouldRestore && !app.cues.length && !restoredCues) {
       if (reviewDraft.exists) await restoreDraft({ auto: true });
       if (!app.cues.length) {
         const saved = savedLastSubtitle();
@@ -1534,7 +1503,7 @@ export async function loadExportStyles(force = false) {
 }
 
 export function saveExportStyle() {
-  saveExportStyleLocal(exporter.style, exporter.previewText);
+  saveExportStyleLocal(exporter.style);
 }
 
 export function applyExportStylePreset(key: string) {
@@ -1546,7 +1515,6 @@ export function applyExportStylePreset(key: string) {
     () => {
       exporter.style = { ...preset.style };
       saveExportStyle();
-      scheduleStylePreview(0);
     },
   );
 }
@@ -1560,27 +1528,18 @@ export function updateExportStyle(patch: Partial<SubtitleStylePayload>) {
     () => {
       exporter.style = { ...exporter.style, ...patch, preset: patch.preset ?? 'custom' };
       saveExportStyle();
-      scheduleStylePreview();
     },
   );
 }
 
 /** 恢复出厂样式（预设优先，缺省回后端给的 default）。 */
 export function resetExportStyle() {
-  const fallback = exporter.styles?.default;
-  const preset = exporter.styles?.presets?.find(
-    (item) => item.key === (fallback?.preset ?? 'fansub'),
-  );
-  if (!preset && !fallback) return;
-  editExportUi(
-    'style.reset',
-    () => '恢复默认样式',
-    () => {
-      exporter.style = { ...(preset ? preset.style : fallback!) };
-      saveExportStyle();
-      scheduleStylePreview(0);
-    },
-  );
+  const next = resolveDefaultStyle(exporter.styles);
+  if (!next) return;
+  editExportUi('style.reset', () => '恢复默认样式', () => {
+    exporter.style = next;
+    saveExportStyle();
+  });
 }
 
 /** 同一根滑杆 / 颜色盘连续输入多久算「一次调整」。 */
@@ -1595,6 +1554,9 @@ export function currentExportUiState(): ExportUiState {
     lang: exporter.lang,
     resolution: exporter.resolution,
     preset: exporter.preset,
+    rateControl: exporter.rateControl,
+    quality: exporter.quality,
+    bitrateKbps: exporter.bitrateKbps,
     aspect: exporter.aspect,
     fitMode: exporter.fitMode,
     codec: exporter.codec,
@@ -1602,6 +1564,7 @@ export function currentExportUiState(): ExportUiState {
     performance: exporter.performance,
     exportSrt: exporter.exportSrt,
     writeChapters: exporter.writeChapters,
+    splitByChapter: exporter.splitByChapter,
     outDir: exporter.outDir,
     style: { ...exporter.style },
     clip: { ...exporter.clip },
@@ -1613,7 +1576,6 @@ function applyServerExportUi(raw: Record<string, any> | null | undefined) {
   if (!patchExportFromServer(exporter, raw, app.media?.duration || 0)) return;
   exportCoalesce = null;
   saveExportStyle();
-  scheduleStylePreview(0);
 }
 
 /** 静默同步渲染层本地状态（导出设置 / AI 草稿）到服务端，不产生历史步骤。 */
@@ -1652,7 +1614,7 @@ function checkpointExportUi(label: string, kind: string) {
  * `labeler(from, to)` 用改动前后的完整快照生成「这一步做了什么」。同一根滑杆的
  * 连续 `input` 事件会在 1.2 秒内合并成一步，否则拖一次字号会塞进二三十条历史。
  */
-function editExportUi(
+export function editExportUi(
   kind: string,
   labeler: (from: ExportUiState, to: ExportUiState) => string,
   mutate: () => void,
@@ -1714,16 +1676,7 @@ export function setExportResolution(resolution: ExportUiState['resolution']) {
     (from, to) => `分辨率 ${exportResolutionLabel(from.resolution)} → ${exportResolutionLabel(to.resolution)}`,
     () => {
       exporter.resolution = resolution;
-    },
-  );
-}
-
-export function setExportQuality(preset: ExportUiState['preset']) {
-  editExportUi(
-    'quality',
-    (from, to) => `码率档位 ${exportQualityLabel(from.preset, exporter.options?.presets)} → ${exportQualityLabel(to.preset, exporter.options?.presets)}`,
-    () => {
-      exporter.preset = preset;
+      invalidateEstimate();
     },
   );
 }
@@ -1734,6 +1687,16 @@ export function setExportChapters(enabled: boolean) {
     (from, to) => `写入章节标记 ${from.writeChapters ? '开' : '关'} → ${to.writeChapters ? '开' : '关'}`,
     () => {
       exporter.writeChapters = enabled;
+    },
+  );
+}
+
+export function setExportSplitByChapter(enabled: boolean) {
+  editExportUi(
+    'splitByChapter',
+    (from, to) => `按章拆分 ${from.splitByChapter ? '开' : '关'} → ${to.splitByChapter ? '开' : '关'}`,
+    () => {
+      exporter.splitByChapter = enabled;
     },
   );
 }
@@ -1751,6 +1714,14 @@ export function setExportClip(scope: ClipScope) {
       exporter.clip = next;
     },
   );
+  // 范围变了，规格卡 / 时长 / 章节表 / 主按钮文案都要跟着重算：这里显式刷新，
+  // 不依赖页面 `$effect`（导出页可能还没挂载完，或同一帧里连改两次）。
+  scheduleExportPlan(0);
+}
+
+export function syncExportClipSilent(scope: ClipScope) {
+  exporter.clip = isFullClip(scope) ? { start: 0, end: 0, label: '' } : normalizeClip(scope, app.media?.duration || 0);
+  void syncClientState(false);
 }
 
 export function setExportSrt(enabled: boolean) {
@@ -1799,6 +1770,7 @@ export function setExportCodec(codec: ExportCodec) {
     (from, to) => `视频编码 ${exportCodecLabel(from.codec)} → ${exportCodecLabel(to.codec)}`,
     () => {
       exporter.codec = codec;
+      invalidateEstimate();
     },
   );
 }
@@ -1821,78 +1793,6 @@ export function setExportPerformance(performance: ExportPerformance) {
       exporter.performance = performance;
     },
   );
-}
-
-let stylePreviewTimer: number | undefined;
-let stylePreviewSeq = 0;
-let stylePreviewAbort: AbortController | null = null;
-
-export function scheduleStylePreview(delay = 260) {
-  clearTimeout(stylePreviewTimer);
-  stylePreviewTimer = window.setTimeout(() => {
-    void refreshStylePreview();
-  }, delay);
-}
-
-export async function refreshStylePreview() {
-  if (!app.connected || exporter.mode !== 'burn') return;
-  const seq = ++stylePreviewSeq;
-  stylePreviewAbort?.abort();
-  const controller = new AbortController();
-  stylePreviewAbort = controller;
-  exporter.stylePreviewBusy = true;
-  exporter.stylePreviewError = '';
-  const { width, height } = previewCanvasSize(
-    exporter.plan?.width ?? 0,
-    exporter.plan?.height ?? 0,
-    app.media?.video_width ?? 1280,
-    app.media?.video_height ?? 720,
-    exporter.aspect,
-  );
-  try {
-    const blob = await api.exportStylePreview(
-      {
-        media_id: app.media?.id || '',
-        at: exporter.previewAt ?? undefined,
-        text: exporter.previewText,
-        width,
-        height,
-        fit_mode: exporter.fitMode,
-        color_space: exporter.colorSpace,
-        zoom: exporter.previewZoom,
-        track: exporter.track,
-        lang: exporter.track === 'source' ? '' : exporter.lang,
-        style: exporter.style,
-      },
-      controller.signal,
-    );
-    if (seq !== stylePreviewSeq) return;
-    const url = URL.createObjectURL(blob);
-    if (exporter.stylePreviewUrl) URL.revokeObjectURL(exporter.stylePreviewUrl);
-    exporter.stylePreviewUrl = url;
-  } catch (err) {
-    if (seq !== stylePreviewSeq) return;
-    if ((err as Error).name === 'AbortError') return;
-    exporter.stylePreviewError = (err as Error).message;
-  } finally {
-    if (seq === stylePreviewSeq) exporter.stylePreviewBusy = false;
-  }
-}
-
-export function setPreviewText(text: string) {
-  exporter.previewText = text.slice(0, 120);
-  saveExportStyle();
-  scheduleStylePreview(320);
-}
-
-export function setPreviewAt(at: number | null) {
-  exporter.previewAt = at;
-}
-
-export function setPreviewZoom(zoom: boolean) {
-  if (exporter.previewZoom === zoom) return;
-  exporter.previewZoom = zoom;
-  scheduleStylePreview(0);
 }
 
 export function scheduleExportPlan(delay = 220) {
@@ -1928,10 +1828,8 @@ export function resetExportPanel(options: { record?: boolean; keepOutDir?: boole
     exporter.plan = null;
     exporter.result = null;
     exporter.error = '';
-    exporter.progress = 0;
     exporter.stage = '';
-    exporter.outS = 0;
-    exporter.speed = '';
+    resetExportProgress();
     exporter.running = false;
     exporter.jobId = '';
     exporter.outDir = options.keepOutDir ? previousOutDir : '';
@@ -1939,6 +1837,10 @@ export function resetExportPanel(options: { record?: boolean; keepOutDir?: boole
     exporter.mode = 'burn';
     exporter.resolution = '1080p';
     exporter.preset = 'balanced';
+    exporter.rateControl = 'quality';
+    exporter.quality = 84;
+    exporter.bitrateKbps = 0;
+    invalidateEstimate();
     exporter.aspect = 'source';
     exporter.fitMode = 'cover';
     exporter.codec = 'h264';
@@ -1948,13 +1850,6 @@ export function resetExportPanel(options: { record?: boolean; keepOutDir?: boole
     exporter.writeChapters = true;
     exporter.clip = { start: 0, end: 0, label: '' };
     exporter.style = { ...DEFAULT_EXPORT_STYLE };
-    exporter.previewText = '';
-    exporter.previewAt = null;
-    exporter.previewZoom = false;
-    exporter.stylePreviewError = '';
-    if (exporter.stylePreviewUrl) URL.revokeObjectURL(exporter.stylePreviewUrl);
-    exporter.stylePreviewUrl = '';
-    scheduleStylePreview(0);
   };
   if (!options.record) {
     restore();
@@ -1981,9 +1876,7 @@ export async function startExport() {
   exporter.running = true;
   exporter.error = '';
   exporter.result = null;
-  exporter.progress = 0;
-  exporter.outS = 0;
-  exporter.speed = '';
+  resetExportProgress();
   exporter.stage = '正在创建导出任务…';
   try {
     const job = await api.createExport(buildExportJobPayload(app.media.id, currentExportUiState()));
@@ -2195,12 +2088,7 @@ export async function applyCueTimes(
 // 核对草稿（临时全量保存）与导出
 // ---------------------------------------------------------------------------
 
-function applyDraftInfo(info: {
-  exists: boolean;
-  path: string;
-  count: number;
-  saved_at: number;
-}) {
+function applyDraftInfo(info: DraftInfo) {
   reviewDraft.exists = info.exists;
   reviewDraft.path = info.path;
   reviewDraft.count = info.count;
@@ -2225,7 +2113,9 @@ export async function refreshDraftInfo() {
  * 旧 Gradio 核对台每次改表格都会写 `*.autosave_draft.srt`；桌面版也保持同样的
  * 兜底节奏，但用 0.9 秒防抖，避免拖一次字幕块就发一串请求。
  */
-export function scheduleDraftSave(delay = 900) {
+/** 兼容入口：**自 2026-12 起不再是持久化的必要条件**（主权归服务端 `Session.bump`）。
+ *  保留是为了「改完立刻看到『已暂存』」；漏调不会丢数据。1.5s 让服务端先手。 */
+export function scheduleDraftSave(delay = 1500) {
   if (!app.connected || !app.cues.length) return;
   clearTimeout(draftTimer);
   draftTimer = window.setTimeout(() => {
@@ -2234,10 +2124,8 @@ export function scheduleDraftSave(delay = 900) {
 }
 
 /**
- * 立即把核对台的**全部**字幕写进工作草稿。
- *
- * `silent` 用于自动暂存：失败不弹 toast，避免打断正在进行的核对；手动点击时
- * 必须给出明确反馈。草稿路径由服务端按媒体主干名决定，绝不覆盖导出交付文件。
+ * 立即把核对台**全部**字幕 + 译文写进工作区快照（无损单文件，绝不覆盖导出交付文件）。
+ * `silent` 用于自动暂存：失败不弹 toast，避免打断核对。
  */
 export async function saveDraft(opts: { silent?: boolean } = {}) {
   if (!app.connected) {
@@ -2250,8 +2138,7 @@ export async function saveDraft(opts: { silent?: boolean } = {}) {
   }
   clearTimeout(draftTimer);
   if (draftInFlight) {
-    // 上一次写入还在路上：标记一下，等它落地后再补一次最新快照
-    draftAgain = true;
+    draftAgain = true; // 上一次还在路上：落地后再补一次最新快照
     return;
   }
   reviewDraft.saving = true;
@@ -2296,7 +2183,12 @@ export async function restoreDraft(opts: { auto?: boolean } = {}) {
     await refreshDraftInfo();
     await refreshQa();
     const trTag = langs.length ? '（含译文）' : '';
-    toast(opts.auto ? `已恢复上次进度：${res.count} 条${trTag}` : `已恢复暂存草稿：${res.count} 条${trTag}（⌘Z 可撤回）`);
+    // 条数有偏差但按时间救回来的轨必须**说出来**（以前只在日志里打一行 warning）。
+    const note = describeRestoreReport(res.workspace);
+    const head = opts.auto
+      ? `已恢复上次进度：${res.count} 条${trTag}`
+      : `已恢复暂存草稿：${res.count} 条${trTag}（⌘Z 可撤回）`;
+    toast(`${head}${note}`, note ? 'warn' : 'info');
   } catch (err) {
     toast(`恢复暂存失败：${(err as Error).message}`, 'error');
   } finally {
@@ -2312,7 +2204,7 @@ export async function restoreDraft(opts: { auto?: boolean } = {}) {
  */
 export async function exportCues(
   format: 'SRT' | 'ASS' | 'VTT' | 'TXT' = 'SRT',
-  opts: { track?: TrackMode; lang?: string; clipStart?: number; clipEnd?: number; clipLabel?: string } = {},
+  opts: CueExportOptions = {},
 ) {
   if (!app.cues.length) {
     toast('当前没有可导出的字幕', 'warn');
@@ -2518,28 +2410,14 @@ function watchJob(initial: JobSnapshot, kind: 'transcribe' | 'proxy' | 'export')
         };
       }
       if (kind === 'export') {
-        const pct = ev.job_percent ?? ev.percent ?? Math.round((ev.ratio ?? 0) * 100);
-        if (typeof pct === 'number') exporter.progress = Math.max(exporter.progress, pct);
-        if (ev.stage) exporter.stage = ev.stage;
-        if (typeof ev.out_s === 'number') exporter.outS = ev.out_s;
-        if (ev.speed) exporter.speed = String(ev.speed);
+        // 只取需要的四个字段（`exporter` 比 ExportProgressFields 多出很多东西）。
+        const { progress, stage, outS, speed, run } = exporter;
+        const { percent, ...rest } = applyProgressEvent({ percent: progress, stage, outS, speed, run }, ev);
+        Object.assign(exporter, { progress: percent, ...rest }, terminalPatch(ev) ?? {});
         if (ev.type === 'done') {
-          exporter.running = false;
-          exporter.progress = 100;
-          exporter.result = (ev.job?.result ?? null) as ExportResult | null;
-          exporter.error = '';
           toast(
             `成片已导出：${exporter.result?.name ?? ''}${exporter.result?.srt_path ? '（含 SRT）' : ''}`,
           );
-        }
-        if (ev.type === 'error') {
-          exporter.running = false;
-          exporter.error = ev.message || '导出失败';
-        }
-        if (ev.type === 'cancelled') {
-          exporter.running = false;
-          exporter.error = '';
-          exporter.stage = '已取消';
         }
       }
       if (ev.type === 'done') {
@@ -2992,47 +2870,7 @@ export async function deleteTranslation(lang = app.trackLang) {
   }
 }
 
-/** 删除全部原文字幕与时间轴（所有译文轨一起清空，一步历史）。 */
-export async function clearOriginalTrack() {
-  if (!app.cues.length) {
-    toast('当前没有原文字幕', 'warn');
-    return;
-  }
-  if (!window.confirm(`删除全部 ${app.cues.length} 条原文字幕？所有译文轨会一起清空，⌘Z 可撤回。`)) {
-    return;
-  }
-  const count = app.cues.length;
-  app.busy = true;
-  try {
-    logEvent('info', 'subtitle-clear', `cues=${count}`);
-    applyCueSnapshot(await api.clearCues());
-    await loadTranslations();
-    setTrackMode('source');
-    play.selected = 0;
-    play.focus = null;
-    seekTo(0);
-    await refreshQa();
-    scheduleDraftSave();
-    toast(`已删除 ${count} 条原文字幕（可按 ⌘Z 撤回）`);
-  } catch (err) {
-    toast(`删除原文字幕失败：${(err as Error).message}`, 'error');
-  } finally {
-    app.busy = false;
-  }
-}
-
-/** 删除当前语种的译文轨（原文与时间轴不动，一步历史）。 */
-export async function removeTranslationTrack(lang = app.trackLang) {
-  if (!app.translations[lang]) {
-    toast('当前没有译文轨可删除', 'warn');
-    return;
-  }
-  if (!window.confirm(`删除 ${lang} 译文字幕？原文与时间轴不受影响，⌘Z 可撤回。`)) {
-    return;
-  }
-  await deleteTranslation(lang);
-  if (app.track !== 'source' && !app.translations[lang]) setTrackMode('source');
-}
+export { clearOriginalTrack, removeTranslationTrack } from './trackRemoval.svelte';
 
 /** 改某一条译文（三种显示模式下右侧检查器都用它）。 */
 export async function updateTranslation(index: number, text: string) {
@@ -3069,12 +2907,7 @@ export async function loadSettings(force = false) {
   }
 }
 
-export async function updateSettings(patch: {
-  enabled_engines?: string[];
-  export_dir?: string;
-  video_export_dir?: string;
-  chapter_name_template?: string;
-}) {
+export async function updateSettings(patch: Parameters<typeof api.patchSettings>[0]) {
   try {
     const data = await api.patchSettings(patch);
     settings.data = data;

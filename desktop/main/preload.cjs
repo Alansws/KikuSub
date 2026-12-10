@@ -43,6 +43,12 @@ contextBridge.exposeInMainWorld('kikusub', {
   // 克隆音色的参考音频：只读路径，转换与落盘都在 Python 侧
   pickAudio: (defaultDir) => ipcRenderer.invoke('dialog:pick-audio', defaultDir),
   pickProposal: (defaultDir) => ipcRenderer.invoke('dialog:pick-proposal', defaultDir),
+  /**
+   * 原生保存对话框（核对台「导出音频片段」）。返回完整路径，取消为 null。
+   * `filters` 形状与 Electron `dialog.showSaveDialog` 的 filters 一致。
+   */
+  pickSavePath: (defaultPath, filters, title) =>
+    ipcRenderer.invoke('dialog:save-path', defaultPath, filters, title),
 
   // Agent 技能：把随包 skill 装到 ~/.agents/skills/（DSH 扫描的用户级根）
   skill: {

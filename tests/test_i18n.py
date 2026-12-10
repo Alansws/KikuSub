@@ -279,3 +279,82 @@ def test_merge_translation_texts_rebuilds_when_track_misaligned():
     assert merged == ["", "", "丙"]
     assert merged_base == source
     assert changed == [2]
+
+
+# ----------------------------------------- 双语硬字幕防串行（2026-12 Phase 1.2）
+
+
+def test_bilingual_burn_cues_isolates_multiline_source_and_target():
+    """原文或译文自带 \\n 时，烧录双语协议绝不把原文后半句串入底部中文主行。"""
+    from core.i18n import BILINGUAL_SEP, bilingual_burn_cues
+    from core.video_export import resolve_bilingual_burn_lines
+
+    cues = [
+        SubtitleCue(0.0, 3.0, "ちんぽのことしか\n考えられなかったんじゃない？"),
+        SubtitleCue(3.0, 13.0, "この作品の音声は\nバイノーラル録音となっております"),
+        SubtitleCue(13.0, 15.0, "Hello\nworld"),
+    ]
+    texts = [
+        "满脑子是不是\n全都在想那种事啊？",
+        "",  # 未翻译的多行画面提示卡：绝不能被误劈成双语
+        "你好\n世界",
+    ]
+    packed = bilingual_burn_cues(cues, texts)
+    assert all(BILINGUAL_SEP in item.text for item in packed)
+
+    # 1. 双语均含 \n：上行完整日文、下行完整中文，零串行
+    resolved_0 = resolve_bilingual_burn_lines(packed[0].text)
+    assert resolved_0 == (
+        "ちんぽのことしか考えられなかったんじゃない？",
+        "满脑子是不是全都在想那种事啊？",
+    )
+
+    # 2. 缺译文的多行静态卡：返回 None，回落到单语多行排版
+    assert resolve_bilingual_burn_lines(packed[1].text) is None
+
+    # 3. 英文原文多行 + 中文译文多行：英文补空格、中文直拼
+    resolved_2 = resolve_bilingual_burn_lines(packed[2].text)
+    assert resolved_2 == ("Hello world", "你好世界")
+
+
+def test_bilingual_burn_text_layer_never_bleeds_source_into_primary_line(monkeypatch):
+    """端到端校验 _text_layer：含 \\n 的双语 cue 实际绘制到上/下两行的文本互不串行。"""
+    import pytest
+
+    pytest.importorskip("PIL")
+    from PIL import ImageDraw
+    from core import video_export
+    from core.i18n import pack_bilingual_text
+
+    ok, _ = video_export.font_status()
+    if not ok:
+        pytest.skip("需要 macOS 中文字体")
+
+    drawn: list[tuple[float, str]] = []
+    orig_text = ImageDraw.ImageDraw.text
+
+    def _spy_text(self, xy, text, *args, **kwargs):
+        # 仅记录正式图层（跳过半透明黑阴影）
+        fill = kwargs.get("fill")
+        if fill != (0, 0, 0, 150):
+            drawn.append((float(xy[1]), str(text)))
+        return orig_text(self, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", _spy_text)
+
+    style = video_export.default_style()
+    metrics = video_export.style_metrics(style, 720, width=1280, lines=2)
+    packed = pack_bilingual_text(
+        "脳みそが気持ちいいこと\n求め出してる",
+        "脑子已经开始\n渴望快感了呢",
+    )
+    layer = video_export._text_layer(
+        packed, out_w=1280, metrics=metrics, style=style, max_lines=2, bilingual=True
+    )
+    assert layer.getbbox() is not None
+    assert len(drawn) == 2
+    # y 小的是上行（原文），y 大的是下行（译文）
+    drawn.sort(key=lambda item: item[0])
+    assert drawn[0][1] == "脳みそが気持ちいいこと求め出してる"
+    assert drawn[1][1] == "脑子已经开始渴望快感了呢"
+

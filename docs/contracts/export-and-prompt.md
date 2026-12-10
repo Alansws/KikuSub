@@ -29,6 +29,10 @@
 - **润色也能走手动通道（2026-11）**：`GET /api/ai/prompt?kind=polish` 返回内置润色提示词
   （`core.ai_polish.build_manual_prompt`，带 SRT），`POST /api/ai/from-srt` 的 `kind=polish`
   只按顺序取文本、时间轴仍用当前 cue。润色不要求 API Key，也不绑定「AI 优化」开关。
+- **单条禁硬换行与拟声区分（2026-12-07）**：内置断句重排模板（`RESHAPE_SINGLE_CONTENT` /
+  `RESHAPE_DUAL_CONTENT`）与翻译模板（`core/prompts.py` + `core/ai_translate.py`）明确规定
+  每条口语字幕必须为单行、禁止行内 `\n`（超长句拆条而非折行），并区分口语语气词与纯口腔/舔舐拟声独立条；
+  入轨解析与 API 译文链路默认开启可关闭的句内换行折叠（跳过 `>7s` 静态多行提示卡）。
 
 #### 3.8.2 成片导出
 
@@ -36,6 +40,10 @@
   libass/freetype（本机 9.0.2 实测没有）。硬字幕走 Pillow 透明精灵 + ffmpeg
   `crop` 时间表达式 + 单个 `overlay`；每批最多 60 句（240 句时 FFmpeg 会报
   `Failed to configure input pad`），块高固定，第 0 块是空白。
+- **双语硬字幕烧录专用分隔协议（2026-12-07 加固）**：`core/i18n.py` 提供 `BILINGUAL_SEP`（`\x1f`）
+  与 `bilingual_burn_cues()` / `pack_bilingual_text()` / `split_bilingual_text()`，`core/video_export.py`
+  经 `resolve_bilingual_burn_lines()` 解析双语主/副行——严禁把原文与译文用普通 `\n` 拼接后再
+  `splitlines()`，彻底杜绝「原文带 `\n` 时下半句日文串入底部中文主行」与「未翻译多行提示卡被误劈为双语」。
 - **方向与色彩探测（2026-12 修复）**：`server/media.py::_probe()` 与 `core/video_export.py::probe_source()`
   统一读取 `side_data_list` 中的 Display Matrix `rotation`（及旧容器 `tags.rotate`），
   用 `display_dimensions()` 得出转正后的真实显示宽高（例如 iPhone 4K 竖屏编码 `3840×2160` + `rotation=-90`
@@ -51,21 +59,160 @@
   为标准 Rec.709 SDR，SDR 原样保留）/ `bt709` / `keep`。运行时探测 FFmpeg 滤镜能力：内置静态 FFmpeg 9.1
   带 `zscale` 时走 `zscale + tonemap=hable`，Homebrew FFmpeg 缺 `zscale` 时自动回退 `colorspace=all=bt709`，
   并显式写入标准 `bt709` 元数据，杜绝 8-bit 视频残留 `bt2020/arib-std-b67` 标签导致偏色发灰。
-- **现代码率引擎与编码格式（2026-12 升级）**：`compute_video_bitrate()` 按**有效像素面积**（横竖屏同档，
-  修复竖屏 1080×1920 误套 4K 码率）、帧率（>45fps ×1.35）与编码效率（`codec` 支持 `h264` / `hevc`，
-  HEVC 约 ×0.72 且带 `-tag:v hvc1`）计算；四档基准升级至短视频平台抗二次压缩标准（1080p@30fps H.264：
-  轻量 5M / 平台推荐 9M / 高画质 15M / 母版 24M；4K 平台推荐约 30M）。
-- **硬字幕性能优化与 CPU 占用三档（2026-12 新增）**：
-  - macOS 重编码默认优先 `-hwaccel videotoolbox` 硬解 + `h264_videotoolbox` / `hevc_videotoolbox` 硬编
-    （失败依次回退软解+硬编、软解+`libx264/libx265`）；`overlay` 前统一 `format=yuv420p` 避开 10-bit 软混合；
-    1080p 及以下精灵免每帧 `scale`，4K 精灵改 `bilinear`，输入对齐源帧率并加 `shortest=1`。
-  - `performance` 提供三档 CPU 策略（默认 `balanced`）：`quiet`（后台流畅：`threads=2, nice +15`，
-    约 ~15% CPU，办公不卡）、`balanced`（平衡：`threads=min(4, max(2, cores//3)), nice +5`，约 ~25–30% CPU）、
-    `max`（性能拉满：不限线程 `nice 0`）。**禁止**混用 `taskpolicy -b` 锁 E 核（实测 `zscale` 掉速 10 倍）。
-- **互动监看与波形入/出点裁切台（2026-12 新增）**：导出页左侧集成 `ExportMonitor`（实时视频播放 +
-  画幅构图预览 + `字幕精渲`/`字体特写` 切换 + 竖屏平台安全区参考线）与 `ExportTrimTimeline`
-  （复用 `/api/media/{id}/peaks` 音频波形、可拖拽 IN/OUT 把手实时 scrub 画面、支持滚轮缩放与 `I / O / Space / [ / ] / , / . / X` 快捷键），
-  与 `exporter.clip` 双向同步并进统一历史。
+- **码控两态：画质优先（CQ）/ 码率优先（ABR）（2026-12 新增，对标 HandBrake）**：
+  - `ExportOptions.rate_control` 两态，默认 `quality`（恒定质量）。**体积不是输入**：
+    同长度两个源可以差 60%，所以 `plan_export()` 在 CQ 下返回 `video_bitrate=0` +
+    `bitrate_estimated=True`，界面照实说「体积待试算」，**不许编一个数字**。
+  - 统一画质刻度 `quality` = **0–100，高 = 好**（UI 只有这一个滑杆）。内部两套原生刻度方向相反：
+    软编 `quality_to_crf()` = `51 - 0.35q`（0–51，低 = 好），硬编 `quality_to_vt_q()`
+    是 0–100（高 = 好）。**禁止**把同一个数字同时传给 `-crf` 和 `-q:v`。
+    锚点来自本机实测：`q=84 → RF 21.6 → 硬编 CQ 60/61`（h264 q60≈x264 crf22 的 4.33 Mbps；
+    hevc q60≈x265 crf21.4 的 2.67 Mbps）。四个快捷档 = 78 / 84 / 90 / 96（RF 23.7 / 21.6 / 19.5 / 17.4），
+    点档位写的是画质值，不再是码率倍率。
+  - **CQ 下编码参数只给 `-crf`（软编）或 `-q:v`（硬编），绝不带 `-b:v` / `-maxrate` / `-bufsize`**：
+    带上限等于给复杂画面设天花板，那就退回「恒定码率把画面压崩」的老问题。
+  - **ABR 是平均码率，不是恒定码率**：`-b:v` + `-maxrate 1.45×` + `-bufsize 2.5×`，
+    峰值允许冲高、简单画面把余量还回来。实测硬编 2/4/8 Mbps → 2.007/4.011/8.014（误差 <0.2%），
+    所以**不做 2-pass**（单遍 vs 两遍：4.03 vs 3.97 Mbps，只准 0.1% 却慢一倍）。
+  - `bitrate_kbps = 0` 时回退到档位阶梯（`compute_video_bitrate()`，按有效像素面积 / 帧率 / 编码效率算，
+    竖屏 1080×1920 不再误套 4K 码率），保证老请求与「自动」口径不变。
+  - **CQ 的体积只能采样试编**：`POST /api/export/estimate` → `estimate_output_size()`
+    取片长 15% / 50% / 85% 三处各 6 秒，用最终参数真编后按「样本字节 / 样本秒数 × 全片」外推
+    （1080p 约 2–4 秒；实测 46.5 MB vs 实际 48.2 MB，误差 −3.5%）。界面显示 `≈ 46.5 MB（±20%）`，
+    没试算就写「随画面浮动」，**不许拿码率反推**。
+  - 文件名带码控标签：CQ 为 `.cq84`、ABR 为 `.8M`；仅封装仍沿用旧档位名（画质无从谈起）。
+- **硬字幕管线：单路 `ffconcat` 透明字幕流（2026-12 重做，取代精灵图）**：
+  - 每句非空字幕各渲染一张紧凑透明 PNG（`ThreadPoolExecutor` 并行，worker 数随性能档位
+    `quiet=2 / balanced=4 / max=min(8,cores)`），按精确起止时间写一份 `ffconcat`
+    （`ffconcat version 1.0` 头 + 空白间隔用 `blank.png` + 末尾补一张兜底帧），
+    FFmpeg 只多挂 **1 个输入** + **1 次 `overlay`**。
+  - **禁止退回**「一批精灵图 + N 路 `-loop 1` PNG 常驻输入 + N 层嵌套 `if(between(...))` 的
+    `crop` + N 级 `overlay`」：即便 `overlay` 带 `enable`，上游 N 路解码与表达式仍持续求值，
+    这是长片 burn 慢的主因。删掉 `ffconcat` 头或末尾兜底帧会让最后一条字幕被截断（实测
+    声明 10s 只出到 3.03s）。
+  - `overlay` 前统一 `format=rgba` 并 `fps` 对齐源帧率、`shortest=1`；逐帧抽检误差 ≤ 1 帧。
+  - **concat 尾部必须补到整片结束**（不是「最后一句之后 0.1 秒」）：`overlay` 带
+    `shortest=1`，concat 流先结束会把输出一起截断——实测 6 秒源片只出到 5.23 秒，
+    最后一个镜头被砍掉。回归：`tests/test_export.py::test_burn_subtitle_timing_and_full_duration`
+    （同时锁紧挨两句、0.1 秒超短字幕、句后立刻消失、成片总时长）。
+    `burn` 的章节输入序号 = `1 + 精灵/附加输入数 + (concat 流存在则 1)`。
+- **编码管线与性能三档（2026-12 重建，全部有基准数字）**：
+  - **同尺寸同比例绝不插 `scale`**：`compose_video_filter()` 在 `src_w==dst_w && src_h==dst_h`
+    时直接 `setpts + setsar`，跳过 `scale=…:flags=lanczos`。旧实现无条件缩放，逼每帧
+    `GPU→CPU` 拷贝 + 6-tap 重采样 + 回传。
+  - **macOS `soft` 零拷贝**：`platform == Darwin` + `mode == soft` + 非 HDR 映射 +
+    `aspect == source` + 分辨率不变时，加 `-hwaccel videotoolbox -hwaccel_output_format
+    videotoolbox_vld`，**不加 `-pix_fmt`**（加了 FFmpeg 会插 auto_scale 并报
+    "Impossible to convert"），帧全程留在 Apple Media Engine 显存里直入硬编。
+    自动回退链保持：零拷贝硬管线 → 硬解+硬编 → 软解+硬编 → 软解+软编。
+  - **`-allow_sw 0`**：硬件编码候选一律禁软回退，失败由外层 `variants` 显式回退到
+    `libx264`/`libx265`。旧 `-allow_sw 1` 会在参数不兼容时静默切到极慢的软件实现。
+  - **回退必须留痕、不许静默**：每次回退记一条 `log.warning`，写明第几次尝试 / 共几次、
+    模式 / 编码 / 档位与失败原因最后一行；成功后再记一条 `log.info` 说明实际管线
+    （`零拷贝=…  音频直通=…`）。「怎么突然这么慢」必须能在日志里查出来，
+    回归见 `tests/test_export_pro.py::test_hardware_fallback_leaves_a_warning`。
+  - **VT 显式档位**：`hevc/h264_videotoolbox` 按 `quiet`（`-power_efficient 1`）/
+    `balanced` / `max`（`-prio_speed 1 -power_efficient 0`）传参。实测 `-prio_speed 1`
+    让 1080p 60s HEVC 从 8.4s → 5.0s。**`max` 档 h264 优先 `libx264 -preset veryfast`**
+    （实测 ~15×，硬编恒为 ~7.4× 且不受任何 VT 选项影响）。
+  - **`-threads N` 禁止用于限速**：它同时钉死解码、滤镜与软编帧线程（实测 `libx264
+    -threads 2/4` 把 3.5s 拖到 7.5s）。三档只收敛 `-filter_threads`，编码器线程交还 FFmpeg，
+    其余靠 `nice`。
+  - **音频直通**：源音轨是 AAC/MP3/AC3/EAC3/ALAC 时 `-c:a copy`，不再整片重编。
+  - **禁止**混用 `taskpolicy -b` 锁 E 核（实测 `zscale` 掉速 10 倍）。
+  - 基准与取舍数字见 `docs/export-benchmark-2026-12.md`；改编码参数必须重跑
+    `tools/eval/bench_export.py` 并同步 `_baseline_speed_x()` 的实测表。
+- **进度与完成态：固定 64px 任务条 + 清单弹层（2026-12-10 重做）**：
+  舞台底部不再是「规格卡 / 进度卡 / 完成卡」三张可增可减的卡，而是**一条永远
+  存在、永远 64px 的任务条**（`components/export/ExportStageStatus.svelte`）。
+  理由见 §3.8.2.3：底部内容一变高，上面的视频区就被挤压一次，切模式时黑框上下横跳。
+  - 四态同高：**空闲**（`输出规格 … / 预计 …` + `⚠ N 条提示`）、**进行中**
+    （`⟳ 正在导出… 42% · 剩约 8 分 · 第 2/3 章` + 进度条 + 取消）、**完成**
+    （`✓ 导出完成 2 个文件 · 共 2.9 GB · 805.8s` + 一个定位按钮 + 文件清单）、
+    **失败**（`⚠ 导出失败：…` + 输出目录）。
+  - 每行 `white-space: nowrap`；可变部分（文件名、错误、路径）`text-overflow: ellipsis`
+    并给 `title` 全文。**禁止**任何一行折成两行。
+  - 警告不再占一行：`plan.warnings` + MKV 容器提示 + 分章降级提示合并成一颗
+    `⚠ N 条提示` 按钮，点开是 `PopoverControl` 浮层（portal，祖先 `overflow:hidden`
+    裁不到）。**警告条数变化不得改变舞台高度**。
+  - 完成态的文件清单走 `ModalSheet`（`title="本次导出产物"`）：每行 = 类型徽标
+    （MP4 / MKV / SRT）+ 文件名（单行省略）+ 体积·时长 + 定位按钮；副标题
+    `N 个成片 · M 个文件`（**只数成片**，字幕单独计）。
+  - **只留一个定位入口**：单文件 =「在访达中显示」（`open -R` 选中文件）；
+    多文件 =「打开输出文件夹」（`open` 目录）。文案与行为一起变，屏幕上永远只有一个。
+  - 三条读数唯一实现在 `desktop/renderer/src/lib/exportDone.ts`
+    （`doneRows` / `doneHeadline` / `donePrimaryLabel` / `doneSheetSubtitle`），
+    组件只渲染，**禁止**在模板里拼「几个文件 / 多大 / 多久」。
+    `doneHeadline` 读 `result.outputs` 逐项求和，不是读 `result.size`（批量结果里
+    `result` 本身是首段的副本）。`result.outputs` 为空时退回 result 本身（旧内核）。
+  - Dock 主按钮在 `result` 存在时文案是 **`重新导出`**（不是「再导一份」），
+    `title` 写明「会再生成一份带 (2) 的新文件，不覆盖上一份」。
+  - 进度字段仍来自 `lib/exportProgress.ts`（纯函数）：`eta_s` / `batch_index` /
+    `batch_total` / `current_label`，store 只做一次赋值——**禁止**把文案拼装散回组件。
+  - 回归：`tools/shots/verify_export_stage_height.mjs`（切模式 9 次、告警 0/1/3 条、
+    真跑一次导出进完成态、最小窗视口内，视频区高度 max−min ≤ 1px）、
+    `desktop/test/exportDone.test.mjs`（单文件 / 多文件 / 带字幕 / 0 输出兜底）。
+- **进度回报带实时 ETA（2026-12 新增）**：`_progress_reader` 用指数滑动平均倍速算
+  `eta_s`（0.7 旧 + 0.3 新，避免剩余时间乱跳）与 `avg_speed`，随 `on_progress` 的
+  `extras` 透传；`plan_export()` 的估算改为 `estimate_speed_x()` 按模式/编码/分辨率/HDR
+  逐层打折的实测基准表，不再写死 `{quiet:2.0, balanced:2.9, max:3.8}`。
+- **多章节范围（2026-12 新增，D1）**：`ExportOptions.segments`（`core.clip_range.ClipSegment`）
+  + `split_by_chapter`；`clip_start/clip_end` 100% 向后兼容。
+  - **相邻归并只服务「合并导出」**：`plans_segments()` 先把重叠段合并，**仅当
+    `split_by_chapter=False`** 时再把间隔 ≤ 0.5s 的相邻章节合并成单段直切（零拼接开销），
+    此时 `plan.segments == []`。`split_by_chapter=True` 时**禁止归并**——首尾相接的
+    两章也必须各出一个文件（2026-12-10 修的 P0：旧实现先归并再判断分章，两章并成一段
+    后 `<2` 返回 `[]`，于是「说 2 个给 1 个」）。`window()` 用同一口径，否则分章时会
+    返回一个「合并窗口」的假象。
+  - **产物数一律以 `plan.output_count` 为准**：前端不得用 `clip.segments.length` 推算
+    （`ExportView.svelte` 的 `plannedOutputs` 读 `plan.output_count`，未回来时才按段数
+    乐观显示）。分章被后端降级成单段时给一条「所选章节首尾相接…将合并为 1 个成片」。
+  - **完成态的 `N 个文件` 读 `result.outputs.length`**（只数成片，字幕单独计），
+    见上文任务条口径与 `lib/exportDone.ts`。
+  - **不相邻多章合并**：逐段按同一编码参数切编到 `seg_NN.mp4`（段内不嵌字幕）→
+    `-f concat -safe 0 -i list.txt -c copy` 无损拼接 → 一次 remux 注入重排后的字幕与
+    `ffmetadata` 章节（字幕按各段累计时长 `acc_offset` 顺延）。
+  - **按章拆分**（`split_by_chapter=True`）：单槽任务内逐章调用单段实现，各章独立产物
+    + 独立 SRT；取消时**已完成的整章文件保留**并在 `result.outputs` 列出。
+  - `ExportPlan` 回传 `segments` / `output_count`（合并=1、拆章=N）/ `pipeline_hint`；
+    结果在拆章时带 `outputs: [{path,name,size,duration,label,srt_path,batch_index}]`。
+  - 字幕侧 `POST /api/cues/export` 同样接受 `segments`，多段时按拼接后的时间轴重排
+    （`keep_absolute_timeline` 仍保留原片绝对时间）。
+  - 回归：`tests/test_export_segments.py`（相邻归并仅合并态、首尾相接按章仍出 N 个、
+    跨章拼接重排、copy 拼接、按章拆分、重名不覆盖、字幕多段导出）。
+- **右侧检查器 2 页签与底部 Dock（2026-12 重做，D2）**：右栏只有「导出成片 | 导出字幕」，
+  **不再有「字幕样式」平级页签**——字幕样式是 burn / ASS 的子配置，由
+  `components/export/ExportStyleInline.svelte` 内联展开（6 预设网格 + 字号/边距 + 详情折叠，
+  原生 checkbox 一律用 `ToggleSwitch`）。
+  - **导出成片页**三层结构：核心导出（形式 / 字幕轨 / 规格 / 章节 / 随片 SRT）常驻展开；
+    画幅 / 编码 / 色彩 / 性能收进「高级设置」折叠区，折叠头一行实时摘要
+    （`原比例 · H.265 · 自动色彩 · 平衡`，HDR 原片加徽标）。`copy` 模式收起全部画质参数，
+    只留一行「无损原画复制」。选 `soft` 且未改画质时给一条可点提示：「只需加字幕不改画质？
+    改用『仅封装』」。
+  - **导出字幕页**：格式 / 轨道 / 译文语种 / 时间轴坐标（归零 ↔ 保持原片，对接
+    `keep_absolute_timeline`）/ 最近导出；`ASS` 时挂同一个 `ExportStyleInline`。
+  - **底部 Dock 永不滚出首屏**：目录行（截断 + 更改 + 打开）、单行摘要、语义化主按钮
+    （`开始导出` / `导出本段成片` / `合并导出 N 个章节` / `按章导出 N 个文件` / `导出字幕`）。
+    摘要多章时写明「N 个章节 · 合并为 1 个成片」或「按章拆分 N 个文件」。
+  - **范围胶囊文案只有一处实现**：`lib/exportSegments.ts::scopeChipLabel()`，
+    形如 `全片 · 982 条` / `章节二 · 320 条` / `2 个章节（合并） · 512 条` /
+    `2 个章节（分章） · 512 条` / `自定义 37:02 → 2:12:30 · 512 条`。弹层、波形、主按钮
+    都读同一份状态，禁止各拼一套。
+  - **弹层必须 portal**：`.scope-panel` 用 `lib/popoverAnchor.ts` 的 `anchorPopover`
+    挂到 body，组件内**不许再写 `position` / `z-index`**（卡片头在 `overflow:hidden`
+    的舞台里，绝对定位会被裁；守卫是 `desktop/test/popover-portal-guard.test.cjs`）。
+  - **回归**：`tools/shots/verify_export_layout.mjs`（几何：无手输时间框、2 页签、
+    无横向溢出、最小窗 1080×680 下裁切台与规格卡不出视口）与
+    `tools/shots/verify_export_interactions.mjs`（交互：缩放等效倍率、多章四处同步、
+    拖选同步、叠字随样式实时变化、全模式可看、显隐开关）；纯逻辑单测在
+    `desktop/test/exportSegments.test.mjs`（含「normalizeClip 必须保留 segments」）与
+    `desktop/test/exportStyleRender.test.mjs`（含前后端比例常量对账）。
+- **监看与波形裁切台（2026-12 重做）**：导出页左侧是**唯一**的画面监看区，
+  不再有「成片监看」标签与「互动画面 / 字幕精渲 / 字体特写」切换；**所有模式**都实时叠字
+  （`burn` 1:1 复刻字体/字重/字号/描边/阴影/边距/双语副行，`soft`/`copy` 用清爽默认样式），
+  右上角一键显隐。`ExportTrimTimeline` 复用 `/api/media/{id}/peaks`，滚轮用与核对台相同的
+  `Math.exp(deltaY * …)` 连续缩放 + 对数缩放滑杆 + 视窗动态重采样，波形可直接拖选范围、
+  章节色条可点击多选，`I / O / Space / [ / ] / , / . / X` 快捷键保留。
 - 三种模式：`burn`（重编码 + 烧录）、`soft`（重编码 + `mov_text` 软字幕）、
   `copy`（`-c copy` + 软字幕，MP4 不兼容时退回 MKV）。`copy` 模式忽略画幅/分辨率/
   码率，规划里要明确告诉用户。
@@ -146,11 +293,121 @@
 - **成片预览按监看器做（2026-11-25）**：`.preview-frame` 10px 视窗圆角、近黑底、
   `inset 0 0 0 1px rgba(255,255,255,.08)` 内描边 + `--shadow-video`，与核对台画面
   同一套处理——用户在这里看到的亮度关系要和成片一致，不是「一张图」。
-- **导出完成闭环**：`.done-card` 给「在访达中显示 / 打开所在文件夹 / 回到核对台 /
-  再导一份」，交付完不用再回侧栏找路。
+- **导出完成闭环（2026-12-10 改口径）**：完成态不再是一张「整卡铺绿、两个定位按钮、
+  多文件只显示第一个」的卡，而是固定 64px 任务条上的两行读数 + 一个定位入口 +
+  「文件清单」弹层。详见上文「固定 64px 任务条 + 清单弹层」与 §3.8.2.3。
 - 依赖：`Pillow>=10` 必须进 `requirements.txt`；`plan_export` 在缺 Pillow 时
   直接给「改用软字幕」的可读错误。`tests/test_export.py` 覆盖 burn/soft/copy，
   `tests/test_export_pro.py` 覆盖旋转竖屏、9:16 模糊背景、HDR→Rec.709、HEVC、现代码率与三档 CPU 策略。
+
+##### 3.8.2.1 波形色条与时刻点（2026-12-10 修复）
+
+- **`ChapterMark.end === null` 是「时刻点」，不是「画到片尾的章节」**。导出页
+  `ExportTrimTimeline` 曾写 `mark.end ?? duration`，每个时刻点都铺一条从自己到片尾
+  的灰条盖住真章节，色条因此在时刻点处被切断、之后变灰；DOM 层还生成铺到片尾的
+  透明按钮，点「章节三」实际切换的是「后射精点」。
+- 展示规则唯一实现：`desktop/renderer/src/lib/chapterStrip.ts::chapterStripItems()`
+  - 区间章节的 `end` **只**被「下一个区间章节的起点」夹紧，绝不被自己肚子里的时刻点截断；
+  - 时刻点在时间轴上是**零宽标记**（1px 竖线 + 菱形），不参与选中着色；
+  - 与容器层 `core/chapters.py::layout_chapters` 的差异是故意的：容器里章节必须有长度
+    （时刻点要能被播放器跳转就得占一段 t→下一条标记起点），时间轴上它只是「一个点」。
+- 绘制顺序：**先画全部区间，再画全部时刻点**；时刻点热区固定 14px（`POINT_HIT_W`），
+  单击跳转而不是切换选中。全片导出时所有章节都算「在范围内」，色条整条是强调色。
+- **核对台 `ChapterTrack` 与导出页共用 `chapterStripItems`，禁止各算一套**
+  （2026-12-10）：导出页上午改完、核对台仍是 2026-11 的 `mark.end ?? next.start`，
+  同一个 bug 只死了一半。现在两处都调 `lib/chapterStrip.ts`。
+- **拖拽上限也必须跳过时刻点**：右端抓手的上限是「下一个**区间章节**的起点」
+  （`lib/chapterStrip.ts::nextRangeStart`），不是「下一条标记」。只改显示不改拖拽，
+  一抓章节右端就会被肚子里的时刻点夹回去（`edgeBounds()` 的 `hi` 小于当前 `end`，
+  `applyTime()` 立刻把 `end` 缩回），表现为「一抓就缩」。
+- 回归：`desktop/test/chapterStrip.test.mjs`（真实 3 章 + 3 点数据、乱序、重叠、零片长、
+  `nextRangeStart` 跳过时刻点）、`tools/shots/verify_review_chapter_strip.mjs`
+  （核对台真几何：色条宽度/右端 x/时刻点宽 6px/单击跳转/按下不缩/左右拖的夹取）。
+
+##### 3.8.2.2 右栏排版规范（2026-12-10）
+
+- **348px 检查器里不许把控件挤到第二行**。`InsetRow` 左列 `flex: 1 1 160px`，
+  右侧放不下时 `flex-wrap` 会让控件掉到下一行右对齐（「形式」原来就是这样）。
+  - 宽控件（三选一、多选一）→ 用「标签在上、控件占满整行」的字段块
+    （`ExportModeCards` + `.mode-field`），结构上不可能换行；
+  - 窄控件（下拉、开关、两段）→ 给该行加 `nowrap`。
+- **分段控件的三段标签字数必须一致**（5/3/3 会让选中块宽度乱跳）；不一致就改用选项卡。
+- 选项卡的三张卡**都常驻一行「代价」短语**：选之前能横向比较，切换时高度不变，
+  下面的行不会跟着跳。完整说明留在 `title` 与 `ⓘ`（`exportModeHint()` 只做压缩，
+  事实来源是 `server/routes_export.py::export_options` 的 `hint`）。
+- **分组标题**：`InsetGroup` 加 `rule` 后标题右侧补一条 hairline（`--line-2`），
+  解决「标题只有 11.5px 灰字、浮在两块卡片缝里」的拥挤感；组内 6→8px、
+  检查器组间距 12→16px。`rule` 默认关闭，只给导出页三组开启。
+- **深色舞台上的控件不许用浅色主题皮肤**：舞台卡片头里一律 `--hud-*`，
+  `MacButton variant="ghost"`（`--ink-2` 深灰）画在近黑底上对比度约 1.6:1，等于没字；
+  需要浅色皮肤的分段控件传 `SegmentedControl tone="hud"`。
+- **开关必须有可见的开/关状态**：只写 `aria-pressed` 不写 `class:on` 等于没有反馈
+  （「字幕」显隐按钮踩过）；图标名必须在 `Icon.svelte` 里真实存在，否则渲染成空白。
+
+**四条硬规则（2026-12-10，R1–R4，改右栏必守）**
+
+| 规则 | 具体 | 为什么 |
+| --- | --- | --- |
+| **R1 一切内容离卡片边缘 ≥16px** | 网格、色块、折叠条一律 `padding-left/right: var(--sp-4)`；卡片外的独立按钮（`.advanced-head`）同样 16px | `.preset-grid` 原来只有 `padding: var(--sp-1) 0`，六个预设按钮直接压在卡片圆角上，最右一列被裁掉 |
+| **R2 按钮文字必须显式居中** | `.chip` / `.style-preset` / `.mini` / `.tr-btn` 加 `display:inline-flex; align-items:center; justify-content:center; text-align:center; line-height:1` | 不依赖 UA 默认 `text-align`；换字体/换主题也不会偏 |
+| **R3 不存在「裸文本」** | 每个文本都有角色：`label`（`--ink`）/ `value`（`--ink-2` + 等宽数字）/ `annotation`（**必须有容器**：`--well` 底 + 4px 圆角 + 6px 内边距）/ `action`（按钮） | `≈ RF 21.6`、`#FFFFFF`、`随画面浮动` 原来都是裸文本；技术读数进 `.meta-pill`，hex 进 `.color-hex`，体积未知时说「未试算」并把解释放 `title` |
+| **R4 一行只回答一件事** | `颜色` 拆成「主行 / 描边」两行；`体积` 行只放「值 + 一个按钮」；技术读数进 pill 或 `ⓘ` | 348px 里塞 6 个元素必然挤 |
+
+- 折叠头（`.advanced-head` / `.detail-toggle`）用 `<Icon name="chevron-right">` + `transform: rotate(90deg)`，
+  **不用 `▸` 文本字符**：字形基线随字体变，几何中心不稳定。
+- 回归：`tools/shots/verify_export_panel_typography.mjs`（R1 网格与标题同基线、
+  R2 全部按钮不裁切且文字包围盒居中 `|dx|≤1 / |dy|≤2`、R3 读数在 `.meta-pill` 内且 hex 有底色、
+  348px 内无横向溢出元素）。
+
+##### 3.8.2.3 舞台定高（2026-12-10）
+
+病根：**视频区的高度 = 容器剩余高度**，而它下面的每一块（规格卡、警告行、进度卡、
+完成卡）高度都会变。只要底部还会「有时有、有时没有」，视频区就一定会跳——用户切
+「硬字幕 / 仅封装」时看到黑框上下横跳，就是这个。
+
+目标态把舞台拆成**四条固定带 + 一条弹性带**：
+
+```
+左舞台（flex column, overflow:hidden）
+  ① 舞台头      28px   [范围胶囊]                [字幕显隐] [回到核对台]
+  ② 视频区      flex   ┌────────────────────────┐   ← 唯一弹性
+                       │      黑框 / 画面        │
+                       └────────────────────────┘
+  ③ 走带条      26px   [▶][‹][›] 00:12 / 2:12:45   [I][O][↤][↦][⟳]
+  ④ 任务条      64px   四态同高，永远在（§3.8.2）
+  ⑤ 波形裁切台  固定   ~158px，不缩
+```
+
+硬约束（**后续不许破**）：
+
+1. **② 的兄弟节点一律 `flex: 0 0 <固定值>`**：`.monitor-top` 28 / `.transport-bar` 26 /
+   `.stage-status` 64（组件自带）。弹性只留给 ②，所以 ② 的高度只由窗口高度决定，
+   **与导出模式、进度、完成状态、警告条数无关**。
+2. `.stage-scroll` 是 `overflow: hidden`（原来是 `overflow-y: auto`）：舞台不再整段滚，
+   右栏才是滚动区。最小窗 1080×680 实算仍有 ~294px 视频区，够用。
+3. **任务条永远存在、永远 64px**：空闲时它显示「输出规格 + 预计体积/耗时」，不是空白。
+   这样「没有信息时那块就空开」的问题从结构上消失。
+4. `.transport-bar` 是 `flex-wrap: nowrap` + `overflow: hidden`：出现入/出点按钮后
+   窄窗会折成两行，那一折就把视频区压矮 26px。低频动作（跳入点 / 跳出点 / 仅播选区）
+   一律 22px 图标按钮；「全片」按钮删掉（裁切台头部已有「重置全片」，快捷键 X 仍在）。
+5. 窄窗堆叠（`<960px`）时舞台不再定高，必须还原滚动，否则视频会被压成 0。
+   最小窗 1080 不触发这个断点，但**别把它删掉**。
+
+验收：切 `burn → soft → copy` 各 3 次、`plan.warnings` 0/1/3 条、完成态，记录
+`.viewport-stage` 的 `getBoundingClientRect().height`，**max − min ≤ 1px**；
+1080×680 下 `.trim-panel` 与 `.stage-status` 都必须完整在视口内。
+脚本：`tools/shots/verify_export_stage_height.mjs`。
+
+##### 3.8.2.4 入 / 出点把手与安全区（2026-12-10）
+
+- **全片态不渲染入/出点把手**：`isFullClip(clip)` 且无 segments 时没有范围可调，
+  把手画在 0 与片尾只会被读成「给波形镶了两条边」。已限定范围时保留，视觉减重为
+  `2px` 细线 + 顶部 `5px` 圆点（in = `--accent`，out = `--warn`），hover 3px；
+  **拖拽热区仍 16px**（手感不变）。多段选区本来就不渲染，保持。
+- **「竖屏安全区」参考线不在 1.0 范围**（2026-12-10 删除）：按钮、参考线、props、
+  样式全部移除。它是为 9:16 社媒导出准备的常驻入口，只有竖屏有意义，实际 95% 的
+  时间是灰的，还占着舞台头的位置。若将来做社媒导出预设，作为**该预设的附属预览项**
+  带回来，**不要**恢复成舞台头的常驻按钮。
 
 #### 3.8.3 手动代理
 

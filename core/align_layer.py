@@ -23,8 +23,9 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .nonverbal import strip_edge_nonverbal_ex
 from .qwen_ctc import AlignmentResult, FoldedText, QwenCtcConfig, QwenCtcEngine
-from .transcribe import SubtitleCue, _is_blank, strip_edge_nonverbal_ex
+from .transcribe import SubtitleCue, _is_blank
 
 log = logging.getLogger(__name__)
 

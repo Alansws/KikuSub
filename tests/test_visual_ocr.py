@@ -1,0 +1,382 @@
+"""Step 1.2：视觉画面文字分段定位与高清代表帧 OCR 纯内核回归测试。"""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from core import ai_client, ai_vision, evidence_frames, visual_ocr
+from core.transcribe import SubtitleCue
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _make_pgm(width: int, height: int, pixels: bytes) -> bytes:
+    header = f"P5\n{width} {height}\n255\n".encode("ascii")
+    return header + pixels
+
+
+def _blank_pgm(width: int = 80, height: int = 45, level: int = 0) -> bytes:
+    return _make_pgm(width, height, bytes([level]) * (width * height))
+
+
+def _card_pgm(
+    width: int = 80,
+    height: int = 45,
+    *,
+    band_row: int = 20,
+    brightness: int = 230,
+    bg: int = 0,
+) -> bytes:
+    """在纯黑背景的指定行画一条白字模拟块，用于模拟黑底白字提示卡 / 标题卡。"""
+    buf = bytearray([bg] * (width * height))
+    for r in range(max(0, band_row), min(height, band_row + 4)):
+        for c in range(10, width - 10):
+            if (c + r) % 2 == 0:
+                buf[r * width + c] = brightness
+    return _make_pgm(width, height, bytes(buf))
+
+
+def _moving_pgm(frame_idx: int, width: int = 80, height: int = 45) -> bytes:
+    """生成每帧大面积平移的动态画面，用于验证动态场景不会误判为静态文字卡。"""
+    buf = bytearray(width * height)
+    shift = (frame_idx * 17) % width
+    for r in range(height):
+        for c in range(width):
+            val = ((c + shift) * 5 + r * 3) % 240
+            buf[r * width + c] = val
+    return _make_pgm(width, height, bytes(buf))
+
+
+# --------------------------------------------------------------------------- PGM 解析
+
+
+def test_parse_pgm_frame_with_comments_and_errors():
+    raw = b"P5\n# created by test\n4 2\n255\n\x00\x10\x20\x30\x40\x50\x60\x70"
+    w, h, data = evidence_frames.parse_pgm_frame(raw)
+    assert (w, h) == (4, 2)
+    assert data == b"\x00\x10\x20\x30\x40\x50\x60\x70"
+
+    with pytest.raises(ValueError):
+        evidence_frames.parse_pgm_frame(b"P2\n4 2\n255\n")
+    with pytest.raises(ValueError):
+        evidence_frames.parse_pgm_frame(b"P5\n4 2\n255\n\x00\x01")
+
+
+# --------------------------------------------------------------------------- Stage 1：静态段切分
+
+
+def test_detect_static_segments_single_notice_card_with_fades():
+    # 模拟 29.0s - 48.5s（步长 0.5s）：
+    # 29.0-32.0 黑屏；32.5 淡入；33.0-45.5 静态提示卡；46.0 淡出；46.5-48.5 黑屏
+    timestamps = [round(29.0 + i * 0.5, 2) for i in range(40)]
+    thumbs: list[bytes] = []
+    for t in timestamps:
+        if t < 32.5 or t > 46.0:
+            thumbs.append(_blank_pgm(level=2))
+        elif t == 32.5 or t == 46.0:
+            thumbs.append(_card_pgm(band_row=20, brightness=110))
+        else:
+            thumbs.append(_card_pgm(band_row=20, brightness=230))
+
+    segs = visual_ocr.detect_static_segments(
+        thumbs,
+        timestamps,
+        window_start=28.89,
+        window_end=48.84,
+    )
+    assert len(segs) == 1
+    seg = segs[0]
+    # 应捕获到淡入/淡出边界，误差 <= 0.5s（参考 32.5 - 46.4）
+    assert abs(seg.start - 32.25) <= 0.5
+    assert abs(seg.end - 46.25) <= 0.5
+    # 采样点必须落在稳定平台中点
+    assert 37.0 <= seg.sample_at <= 41.0
+
+
+def test_detect_static_segments_three_consecutive_title_cards():
+    # 模拟片头 0.0-23.5s 连续三张不同位置的白字黑底标题卡（中间直接切卡或短黑帧）
+    timestamps = [round(i * 0.5, 2) for i in range(48)]
+    thumbs: list[bytes] = []
+    for t in timestamps:
+        if t < 1.0 or t >= 22.5:
+            thumbs.append(_blank_pgm())
+        elif t < 7.5:
+            thumbs.append(_card_pgm(band_row=10, brightness=235))
+        elif t < 8.0:
+            thumbs.append(_blank_pgm())
+        elif t < 15.0:
+            thumbs.append(_card_pgm(band_row=22, brightness=235))
+        else:
+            # 直接硬切到第三张卡（无黑帧）
+            thumbs.append(_card_pgm(band_row=34, brightness=235))
+
+    segs = visual_ocr.detect_static_segments(thumbs, timestamps, window_start=0.0, window_end=23.6)
+    assert len(segs) == 3
+    assert segs[0].start < 1.5 and segs[0].end <= 8.0
+    assert segs[1].start >= 7.5 and segs[1].end <= 15.2
+    assert segs[2].start >= 14.5 and segs[2].end >= 22.0
+
+
+def test_detect_static_segments_returns_empty_on_continuous_motion():
+    timestamps = [round(i * 0.5, 2) for i in range(20)]
+    thumbs = [_moving_pgm(i) for i in range(20)]
+    segs = visual_ocr.detect_static_segments(thumbs, timestamps)
+    assert segs == []
+
+
+# --------------------------------------------------------------------------- Stage 2 & 3：合并与防碰撞
+
+
+def test_merge_adjacent_ocr_segments_merges_same_text_and_filters_none():
+    segs = [
+        visual_ocr.OcrSegment(
+            start=1.0,
+            end=4.0,
+            text="この作品はバイノーラル録音です。",
+            lines=("この作品はバイノーラル録音です。",),
+            text_kind="notice",
+            language="ja",
+            confidence=0.88,
+            sample_at=2.5,
+        ),
+        visual_ocr.OcrSegment(
+            start=4.4,
+            end=8.2,
+            text="この作品はバイノーラル録音です",
+            lines=("この作品はバイノーラル録音です",),
+            text_kind="notice",
+            language="ja",
+            confidence=0.95,
+            sample_at=6.3,
+        ),
+        visual_ocr.OcrSegment(
+            start=9.0,
+            end=11.0,
+            text="WATERMARK",
+            lines=("WATERMARK",),
+            text_kind="none",
+            language="en",
+            confidence=0.9,
+            sample_at=10.0,
+        ),
+        visual_ocr.OcrSegment(
+            start=11.5,
+            end=15.0,
+            text="制作 〇〇スタジオ",
+            lines=("制作 〇〇スタジオ",),
+            text_kind="title_card",
+            language="ja",
+            confidence=0.92,
+            sample_at=13.2,
+        ),
+    ]
+    merged = visual_ocr.merge_adjacent_ocr_segments(segs)
+    assert len(merged) == 2
+    assert merged[0].start == 1.0 and merged[0].end == 8.2
+    assert merged[0].confidence == 0.95
+    assert merged[1].text == "制作 〇〇スタジオ"
+
+
+def test_build_non_overlapping_cues_respects_existing_audio_and_prefix():
+    existing = [
+        SubtitleCue(start=10.0, end=12.5, text="こんにちは"),
+        SubtitleCue(start=20.0, end=28.0, text="長いセリフ"),
+    ]
+    segs = [
+        # 边界轻微重叠（12.4 < 12.5），应向空档内缩到 12.55，不覆盖口语
+        visual_ocr.OcrSegment(
+            start=12.4,
+            end=16.0,
+            text="双声道提示",
+            lines=("双声道提示",),
+            text_kind="notice",
+            language="zh",
+            confidence=0.94,
+            sample_at=14.2,
+        ),
+        # 完全被已有口语 20.0–28.0 覆盖，应安全跳过
+        visual_ocr.OcrSegment(
+            start=21.0,
+            end=26.0,
+            text="背景招牌",
+            lines=("背景招牌",),
+            text_kind="sign",
+            language="ja",
+            confidence=0.8,
+            sample_at=23.5,
+        ),
+    ]
+    # 默认不加前缀（已确认默认值 #1）
+    entries, skipped = visual_ocr.build_non_overlapping_cues(segs, existing)
+    assert skipped == 1
+    assert len(entries) == 1
+    assert entries[0]["start"] == pytest.approx(12.55, abs=0.01)
+    assert entries[0]["end"] == pytest.approx(16.0, abs=0.01)
+    assert entries[0]["text"] == "双声道提示"
+
+    # 可选前缀
+    prefixed, skipped2 = visual_ocr.build_non_overlapping_cues(segs, existing, prefix="【画面】")
+    assert skipped2 == 1
+    assert prefixed[0]["text"] == "【画面】双声道提示"
+
+
+# --------------------------------------------------------------------------- 全链路编排 Mock
+
+
+def test_extract_onscreen_text_segments_static_and_dynamic_paths(monkeypatch):
+    cfg = ai_client.AiConfig(
+        base_url="http://127.0.0.1:1234/v1",
+        model="qwen3-vl",
+        allow_no_key=True,
+    )
+
+    # 1) 静态卡路径：不走动态网格，仅调用 1 次高清单帧 OCR
+    ts_static = [round(30.0 + i * 0.5, 2) for i in range(16)]
+    thumbs_static = [
+        _blank_pgm() if (t < 32.0 or t > 36.0) else _card_pgm(band_row=18, brightness=230)
+        for t in ts_static
+    ]
+    monkeypatch.setattr(
+        evidence_frames,
+        "sample_thumbnails",
+        lambda *a, **kw: (ts_static, thumbs_static),
+    )
+    monkeypatch.setattr(
+        evidence_frames,
+        "extract_single_frame_jpeg",
+        lambda *a, **kw: b"\xff\xd8\xff\xd9",
+    )
+    monkeypatch.setattr(
+        ai_vision,
+        "extract_frame_text",
+        lambda *a, **kw: {
+            "has_meaningful_text": True,
+            "text_kind": "notice",
+            "lines": ["ヘッドホン推奨"],
+            "text": "ヘッドホン推奨",
+            "language": "ja",
+            "confidence": 0.95,
+        },
+    )
+
+    out_static = visual_ocr.extract_onscreen_text_segments(
+        cfg,
+        "dummy.mp4",
+        start=30.0,
+        end=38.0,
+    )
+    assert out_static["mode"] == "static_plateau"
+    assert out_static["vlm_calls"] == 1
+    assert len(out_static["segments"]) == 1
+    assert out_static["segments"][0]["text"] == "ヘッドホン推奨"
+
+    # 2) 动态画面兜底路径：缩略图持续运动 -> 走 6 帧网格掩码定位 -> 单帧 OCR 过滤水印
+    ts_dyn = [round(100.0 + i * 0.5, 2) for i in range(16)]
+    thumbs_dyn = [_moving_pgm(i) for i in range(16)]
+    monkeypatch.setattr(
+        evidence_frames,
+        "sample_thumbnails",
+        lambda *a, **kw: (ts_dyn, thumbs_dyn),
+    )
+    monkeypatch.setattr(
+        evidence_frames,
+        "extract_range_frames",
+        lambda *a, **kw: ([101.0, 102.5, 104.0, 105.5, 107.0, 108.5], (3, 2), [b"\xff\xd8\xff\xd9"]),
+    )
+    monkeypatch.setattr(
+        ai_vision,
+        "analyze_frames",
+        lambda *a, **kw: {
+            "mouth_moving": False,
+            "speech_likely": False,
+            "scene_changed": False,
+            "has_onscreen_text": True,
+            "onscreen_text": None,
+            "text_frames": [3, 4],
+            "speaker_switched": False,
+            "confidence": 0.88,
+        },
+    )
+    monkeypatch.setattr(
+        ai_vision,
+        "extract_frame_text",
+        lambda *a, **kw: {
+            "has_meaningful_text": False,
+            "text_kind": "none",
+            "lines": [],
+            "text": "",
+            "language": "unknown",
+            "confidence": 0.91,
+        },
+    )
+
+    out_dyn = visual_ocr.extract_onscreen_text_segments(
+        cfg,
+        "dummy.mp4",
+        start=100.0,
+        end=110.0,
+    )
+    assert out_dyn["mode"] == "dynamic_grid"
+    assert out_dyn["vlm_calls"] == 2  # 1 次网格定位 + 1 次高清单帧确认
+    assert out_dyn["segments"] == []
+
+    # 3) 重复像素静态段去重缓存（例如卡片前后相同暗水印底图只需调用 1 次 VLM）
+    vlm_hit_times: list[float] = []
+    ts_dup = [round(20.0 + i * 0.5, 2) for i in range(24)]
+    # 20.0-22.5 暗水印底图 A；23.5-27.5 提示卡 B；28.5-31.5 暗水印底图 A（与前段像素一致）
+    dark_watermark = _card_pgm(band_row=2, brightness=50, bg=0)
+    notice_card = _card_pgm(band_row=20, brightness=230, bg=0)
+    thumbs_dup = []
+    for t in ts_dup:
+        if t <= 22.5 or t >= 28.5:
+            thumbs_dup.append(dark_watermark)
+        elif 23.5 <= t <= 27.5:
+            thumbs_dup.append(notice_card)
+        else:
+            thumbs_dup.append(_blank_pgm())
+    monkeypatch.setattr(evidence_frames, "sample_thumbnails", lambda *a, **kw: (ts_dup, thumbs_dup))
+
+    def _fake_ocr(_cfg, _jpeg, *, at=0.0, **kw):
+        vlm_hit_times.append(at)
+        if 23.0 <= at <= 28.0:
+            return {
+                "has_meaningful_text": True,
+                "text_kind": "notice",
+                "lines": ["ヒント"],
+                "text": "ヒント",
+                "language": "ja",
+                "confidence": 0.94,
+            }
+        return {
+            "has_meaningful_text": False,
+            "text_kind": "none",
+            "lines": [],
+            "text": "",
+            "language": "unknown",
+            "confidence": 0.9,
+        }
+
+    monkeypatch.setattr(ai_vision, "extract_frame_text", _fake_ocr)
+    out_dup = visual_ocr.extract_onscreen_text_segments(cfg, "dummy.mp4", start=20.0, end=31.5)
+    assert out_dup["candidates_detected"] == 3
+    assert out_dup["vlm_calls"] == 2  # 第三段命中像素缓存，跳过重复 VLM
+    assert len(out_dup["segments"]) == 1
+    assert out_dup["segments"][0]["text"] == "ヒント"
+
+    # 4) 超长区间保护（>180s 拒绝）
+    with pytest.raises(ValueError):
+        visual_ocr.extract_onscreen_text_segments(cfg, "dummy.mp4", start=0.0, end=200.0)
+
+
+def test_visual_ocr_core_boundary_clean_import():
+    code = (
+        "import sys, core.visual_ocr\n"
+        "leak = [m for m in ('fastapi', 'starlette', 'uvicorn', 'gradio') if m in sys.modules]\n"
+        "sys.exit(1 if leak else 0)\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], cwd=str(REPO_ROOT), capture_output=True)
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")

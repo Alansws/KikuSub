@@ -320,8 +320,10 @@ const EVAL = String.raw`
       await sleep(1500);
       monitorLabel2 = document.querySelector('.proxy-state')?.textContent.trim() ?? '';
     } else {
-      // 关掉还开着的「⋯」菜单，避免挡住后面的右键菜单
-      document.querySelector('.menu-backdrop')?.click();
+      // 关掉还开着的「⋯」菜单，避免挡住后面的右键菜单。
+      // 2026-12-10：菜单迁到 PopoverControl 之后透明 backdrop 已经删掉，
+      // 关法是再点一次触发器（toggle）或按 Esc。
+      document.querySelector('.more')?.click();
       await sleep(150);
     }
 

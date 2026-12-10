@@ -53,8 +53,12 @@ const EVAL = String.raw`
       return null;
     };
     const text = (node) => node?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+    // 2026-12-10：B5 把旧的 .seg 家族整块删了，显示模式的三个分段
+    // 现在由 SegmentedControl.svelte 渲染（.ui-seg + aria-label=字幕显示模式）。
+    // 这里按无障碍名取，不再依赖样式类名。
+    const displaySeg = () => document.querySelector('[aria-label="字幕显示模式"]');
     const picked = () =>
-      [...document.querySelectorAll('.seg button')]
+      [...(displaySeg()?.querySelectorAll('button') ?? [])]
         .find((button) => button.classList.contains('on'))?.textContent?.trim() ?? '';
 
     await waitFor(() => document.querySelector('.row[data-i="0"]'));
@@ -86,7 +90,9 @@ const EVAL = String.raw`
       cueTime: Math.round((document.querySelector('video')?.currentTime ?? -1) * 10) / 10,
       // Step 4.2.1：整轨读数与 ⋯ 入口压成一条 24px 状态条（原 .track-meta / .track-links）
       trackBar: box('.track-bar'),
-      trackStatus: box('.tb-status'),
+      // 2026-12-10：整轨读数（.tb-status）现在只在 ⋯ 菜单里出现，
+      // 状态条本身只剩徽标 + ⋯；判「单行」改成量条高与 ⋯ 的垂直居中。
+      trackPill: box('.track-bar .tb-pill'),
       trackMore: box('.tb-more'),
       trackBarText: (document.querySelector('.track-bar')?.textContent ?? '')
         .replace(/\s+/g, ' ')
@@ -96,12 +102,16 @@ const EVAL = String.raw`
       // 操作区：显示模式 → AI 判定。检查器里已经没有保存卡片了
       // （2026-11-24 Phase 1：暂存移到底栏），所以滚动区本身就是判断基准。
       opsBottom: box('.second-opinion')?.bottom ?? null,
-      actionTop: rowTops('.actions')[0] ?? null,
+      // 2026-12-10：B4 之后检查器只有一条 .cue-actions 高频操作行
+      // （旧的 .actions / .actions.edit-row 两行已合并，选择器随之更新）。
+      actionTop: rowTops('.cue-actions')[0] ?? null,
       listenTop: rowTops('.tts-listen')[0] ?? null,
-      voiceTop: rowTops('.tts-select-wrap.voice')[0] ?? null,
       moreTop: rowTops('.tts-more')[0] ?? null,
-      editRowTop: rowTops('.actions.edit-row')[0] ?? null,
-      ttsPanel: Boolean(document.querySelector('.tts-panel')),
+      actionRowCount: document.querySelectorAll('.cue-actions').length,
+      // 2026-12-10：B4 把音色下拉框收进了按需弹层，操作行里只剩 [🔊 ▾]；
+      // 弹层本体也从 .tts-panel（手写 absolute）换成了 .tts-pop
+      // （PopoverControl，portal 到 body）。这里跟着换选择器。
+      ttsPanel: Boolean(document.querySelector('.tts-pop')),
       dockTop: box('.save-dock')?.top ?? null,
     };
 
@@ -116,22 +126,33 @@ const EVAL = String.raw`
       label: (statusbar?.querySelector('.draft-state')?.textContent || '').trim(),
     };
 
-    // 展开朗读面板：语速 / 上传 / 截取 / 音色库 / 管理都在这里，不常驻占高度
+    // 展开朗读面板：音色 / 语速 / 截取建音色 / 管理音色都在这里，不常驻占高度。
+    // 2026-12-10：面板已迁到 PopoverControl（portal 到 body + 视口夹紧），
+    // 选择器跟着从 .tts-panel 换成 .tts-pop，语速档位用 aria-label 找。
     document.querySelector('.tts-more').click();
-    await waitFor(() => document.querySelector('.tts-panel'));
+    await waitFor(() => document.querySelector('.tts-pop'));
     await sleep(240);
+    const popEl = document.querySelector('.tts-pop');
+    const popRect = popEl?.getBoundingClientRect();
     const panel = {
-      open: Boolean(document.querySelector('.tts-panel')),
-      rate: Boolean(document.querySelector('.tts-panel .tts-select-wrap.rate')),
-      chips: [...document.querySelectorAll('.tts-panel .tts-action')].map(text),
-      bottom: box('.tts-panel')?.bottom ?? null,
+      open: Boolean(popEl),
+      rate: Boolean(document.querySelector('.tts-pop [aria-label="朗读语速"]')),
+      chips: [...document.querySelectorAll('.tts-pop-foot button')].map(text),
+      // 弹层挂 body 后不再受检查器滚动区限制，改用视口底缘判定
+      bottom: popRect ? Math.round(popRect.bottom) : null,
+      insideViewport: popRect
+        ? popRect.left >= 0 &&
+          popRect.top >= 0 &&
+          popRect.right <= window.innerWidth &&
+          popRect.bottom <= window.innerHeight
+        : false,
       insideScroll: scroll.scrollHeight,
     };
     document.querySelector('.tts-more').click();
     await sleep(200);
 
     // 换页再回来：默认双语只该生效一次，不能被重新翻回双语
-    document.querySelectorAll('.seg button')[0].click();
+    displaySeg()?.querySelectorAll('button')[0]?.click();
     await sleep(240);
     const afterManualSource = picked();
     document.querySelectorAll('.sb-item')[4].click();
@@ -248,11 +269,12 @@ check('有译文轨时默认双语', before.track === '双语', before.track);
 
 // ---- 2.1) 译文轨状态条：单行、危险动作不在常驻区 ----
 check(
-  '译文轨状态条只有一行（读数与 ⋯ 同一行）',
-  Boolean(before.trackBar && before.trackStatus && before.trackMore) &&
+  '译文轨状态条只有一行（徽标与 ⋯ 同一行）',
+  Boolean(before.trackBar && before.trackMore) &&
     before.trackBar.height <= 26 &&
-    Math.abs(before.trackStatus.top - before.trackMore.top) <= 4,
-  { bar: before.trackBar, status: before.trackStatus, more: before.trackMore },
+    (!before.trackPill ||
+      Math.abs(before.trackPill.top + before.trackPill.bottom - before.trackMore.top - before.trackMore.bottom) <= 8),
+  { bar: before.trackBar, pill: before.trackPill, more: before.trackMore },
 );
 check(
   '整轨维护动作收进 ⋯ 菜单：条上不常驻「删除译文」',
@@ -279,34 +301,35 @@ check(
 // 同一行 = 顶边相差不超过 3px（select 外壳比按钮矮 2px，垂直居中会差 1px）
 const sameRow = (value) => Math.abs(value - before.actionTop) <= 3;
 check(
-  '朗读 / 音色 / ⚙ 与「试听原声」在同一行',
-  sameRow(before.listenTop) && sameRow(before.voiceTop) && sameRow(before.moreTop),
+  '朗读 / ▾ 与「试听原声」在同一行',
+  sameRow(before.listenTop) && sameRow(before.moreTop),
   {
     actionTop: before.actionTop,
     listenTop: before.listenTop,
-    voiceTop: before.voiceTop,
     moreTop: before.moreTop,
   },
 );
 check(
-  '编辑行（聚焦 / 复制 / 删除 / 更新此行）在第一行下面',
-  before.editRowTop > before.actionTop,
-  { actionTop: before.actionTop, editRowTop: before.editRowTop },
+  '高频操作行只有一条（B4 已把两行并成一行）',
+  before.actionRowCount === 1,
+  { actionRowCount: before.actionRowCount },
 );
 check('朗读面板默认收起（不常驻占高度）', before.ttsPanel === false);
 
 // ---- 4) 朗读面板按需展开 ----
-check('点 ⚙ 能展开朗读面板', result.panel.open === true);
+check('点 ▾ 能展开朗读面板', result.panel.open === true);
 check('面板里有语速', result.panel.rate === true);
 check(
-  '面板里有上传 / 截取 / 音色库',
-  ['上传', '截取', '音色库'].every((label) => result.panel.chips.some((chip) => chip.includes(label))),
+  '面板里有截取建音色 / 管理音色',
+  ['截取建音色', '管理音色'].every((label) =>
+    result.panel.chips.some((chip) => chip.includes(label)),
+  ),
   result.panel.chips,
 );
 check(
-  '展开的面板也在可视高度内（不被保存栏截断）',
-  result.panel.bottom !== null && result.panel.bottom <= before.clientH,
-  { bottom: result.panel.bottom, clientH: before.clientH },
+  '展开的面板也在视口内（portal 后不受检查器裁切）',
+  result.panel.insideViewport === true,
+  { bottom: result.panel.bottom, viewportH: before.viewportH ?? null },
 );
 
 // ---- 5) 双语默认只生效一次 ----

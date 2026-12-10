@@ -9,11 +9,28 @@
  * 打包后 `getDevSeed()` 恒为 null，不会调用这里。
  */
 
-import { api, type ChapterMark, type Cue, type JobSnapshot, type ReportData, type ReviewSource, type TtsVoiceInfo } from './api';
-import { loadChapters } from './chapters.svelte';
+import {
+  api,
+  type ActiveJobTelemetry,
+  type ActiveLocalBatchTelemetry,
+  type ActiveScope,
+  type AgentTimelineEntry,
+  type ChapterMark,
+  type Cue,
+  type JobSnapshot,
+  type ReportData,
+  type ReviewSource,
+  type TtsVoiceInfo,
+} from './api';
+import { loadChapters, chapters } from './chapters.svelte';
+import { openHandoffPanel, refreshHandoff } from './handoff.svelte';
+import { loadLexicon } from './lexicon.svelte';
 import { transcribeTask } from './transcribeTask.svelte';
+import { applyDevAgentCockpit } from './workspaceSync.svelte';
+import { confirmSheet } from './confirmSheet.svelte';
 import {
   app,
+  exporter,
   loadTranslations,
   openMedia,
   openSubtitle,
@@ -27,6 +44,8 @@ import {
 export async function applyDevSeed(seed: {
   mediaPath: string;
   cues?: Cue[];
+  /** 仅开发截图用：把这几条字幕（0 基下标）预置成疑难句标记。 */
+  uncertainIndices?: number[];
   /** 仅开发截图用：导入一版字幕，验证「换字幕后右侧信息跟着换」。 */
   subtitlePath?: string;
   /** 仅开发截图用：灌一份假报告，验证旧报告不会配到新字幕上。 */
@@ -37,6 +56,26 @@ export async function applyDevSeed(seed: {
   qaOpen?: boolean;
   /** 仅开发截图用：灌一份假的「另一引擎复核」结果，避免为看卡片真跑模型。 */
   secondOpinion?: { engine?: string; index?: number; text?: string };
+  /**
+   * 仅开发截图 / 无窗口回归用：灌一份假的「音频急救候选」，避免为看候选条
+   * 真跑一次 4 轨识别。字段与 `job.result.rescue` 一致。
+   */
+  rescue?: {
+    range?: { start: number; end: number };
+    elapsed?: number;
+    channels?: number;
+    active?: number;
+    candidates?: {
+      id: string;
+      label?: string;
+      recipe?: string;
+      text?: string;
+      cues?: { start: number; end: number; text: string }[];
+      quality?: Record<string, any>;
+      audio_url?: string;
+    }[];
+    baseline?: { text?: string; audio_url?: string };
+  };
   /** 仅开发截图用：灌一份假的「单句 AI 判定」结果，避免为看卡片真加载本地模型。 */
   arbitration?: {
     index?: number;
@@ -82,6 +121,32 @@ export async function applyDevSeed(seed: {
     system?: string[];
     custom?: { name: string; duration?: number }[];
   } | null;
+  /** 仅开发截图 / 无窗口视觉验收用：注入 Agent 驾驶舱（活跃作用域 + 批处理遥测 + 时间线 + 抽屉展开态）。 */
+  agentCockpit?: {
+    sensitive?: boolean;
+    activeScope?: ActiveScope | null;
+    activeJob?: ActiveJobTelemetry | null;
+    activeLocalBatch?: ActiveLocalBatchTelemetry | null;
+    timeline?: AgentTimelineEntry[];
+    drawerOpen?: boolean;
+    latestTraceHtml?: string;
+  } | null;
+  /** 仅开发截图 / 无窗口视觉验收用：批量灌入人耳交接记录，并可选直接打开交接页签。 */
+  handoffs?: Array<{
+    start: number;
+    end: number;
+    reason?: string;
+    tried_attempts?: Array<string | Record<string, any>>;
+    raw_dbfs?: number | null;
+    vocals_dbfs?: number | null;
+  }>;
+  openHandoff?: boolean;
+  /**
+   * 仅开发截图 / 无窗口回归用：挂一个走产品 `api` 客户端的窄接口
+   * （`window.__kikusubDevApi`）。截图脚本用它准备夹具，而不必自己拼 token、
+   * 会话头与错误翻译——那些正是产品代码已经做对的部分。
+   */
+  devApi?: boolean;
 }) {
   if (!seed?.mediaPath) return;
   try {
@@ -90,6 +155,14 @@ export async function applyDevSeed(seed: {
     await openMedia(seed.mediaPath, { restoreDraft: false });
     if (seed.cues?.length) {
       await api.replaceCues(seed.cues);
+      await refreshCues();
+    }
+    // 疑难句标记：按**新表的 id** 标上（种子只给 index 列表，方便脚本写）。
+    if (seed.uncertainIndices?.length) {
+      const ids = seed.uncertainIndices
+        .map((index) => app.cues[index]?.id ?? '')
+        .filter(Boolean);
+      if (ids.length) await api.setUncertain({ cue_ids: ids, label: '开发种子：疑难句标记' });
       await refreshCues();
     }
     if (seed.chapters?.length) {
@@ -116,11 +189,55 @@ export async function applyDevSeed(seed: {
       qa.open = seed.qaOpen !== false;
       if (qa.open) app.inspectorTab = 'qa';
     }
+    if (seed.agentCockpit) {
+      applyDevAgentCockpit(seed.agentCockpit);
+    }
     if (seed.secondOpinion) {
       // 动态 import：store 不能静态依赖 secondOpinion（后者反过来依赖 store）。
       // 这条路径只在 KIKUSUB_DEV_SEED 存在时执行。
       const { applyDevSecondOpinion } = await import('./secondOpinion.svelte');
       applyDevSecondOpinion(seed.secondOpinion);
+    }
+    // 无窗口回归用的窄接口（只有种子里带了 `devApi` 才会挂）：
+    // 给截图脚本一个「走产品同一套 api 客户端」的出口，这样 token / 会话头 /
+    // 错误翻译都不用脚本自己再拼一遍。不经过它的功能路径照常走 UI。
+    if (seed.devApi) {
+      (window as any).__kikusubDevApi = {
+        saveLexiconCard: (card: Record<string, unknown>) => api.saveLexiconCard(card as never),
+        // 夹具写好之后要让界面的全量列表看到它（`lexicon.loaded` 已经为 true，
+        // `loadLexicon()` 默认会早退，所以这里显式 force）。
+        reloadLexicon: () => loadLexicon(true),
+        searchLexicon: (body: { query: string }) => api.searchLexicon(body),
+        exportLexicon: (body: { format: 'json' | 'csv'; out: string }) => api.exportLexicon(body),
+        importLexicon: (body: { payload?: unknown; text?: string }) => api.importLexicon(body),
+        deleteLexiconCard: (id: string) => api.deleteLexiconCard(id),
+        api,
+        // 无窗口验收需要切换视图并构造离线/保留现场；只存在于 devApi 种子模式。
+        app,
+        setView,
+        confirmSheet,
+        // 导出范围：无窗口验收要能读到真实状态（segments / 章节 mark 形状），
+        // 而不是靠猜 DOM。只读引用，不额外开放写接口。
+        exporterState: () => ({
+          clip: JSON.parse(JSON.stringify(exporter.clip)),
+          splitByChapter: exporter.splitByChapter,
+          chapters: chapters.marks.map((mark) => ({
+            id: mark.id,
+            start: mark.start,
+            end: mark.end,
+            cueCount: mark.coverage?.cue_count ?? 0,
+          })),
+          cueCount: app.cues.length,
+        }),
+      };
+    }
+    if (seed.rescue) {
+      const { applyDevRescue } = await import('./audioRescue.svelte');
+      applyDevRescue(seed.rescue as any, { open: Boolean((seed.rescue as any).open) });
+      // 无窗口回归要在「框选 + 勾开关」之后才弹候选条，所以留一个可重复调用的钩子：
+      // 脚本 `window.__kikusubDevRescue()` 即打开（正常构建路径没有这段）。
+      (window as any).__kikusubDevRescue = () =>
+        applyDevRescue(seed.rescue as any, { open: true });
     }
     if (seed.arbitration) {
       const { applyDevArbitration } = await import('./arbitration.svelte');
@@ -204,6 +321,13 @@ export async function applyDevSeed(seed: {
       } as JobSnapshot;
     }
     setView('review');
+    if (seed.handoffs?.length) {
+      await api.createHandoffsBatch(seed.handoffs);
+      await refreshHandoff();
+      if (seed.openHandoff !== false) {
+        openHandoffPanel();
+      }
+    }
   } catch (err) {
     toast(`种子注入失败：${(err as Error).message}`, 'error');
   }

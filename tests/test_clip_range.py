@@ -15,6 +15,7 @@ import pytest
 
 from core import chapters as chapter_store
 from core.clip_range import (
+    ClipSegment,
     ClipWindow,
     clip_tag,
     clip_window,
@@ -23,6 +24,10 @@ from core.clip_range import (
     select_cues_in_range,
     shift_chapters_to_clip,
     shift_cues_to_clip,
+    normalize_segments,
+    coalesce_adjacent_segments,
+    select_and_shift_cues_for_segments,
+    segments_tag,
 )
 from core.chapters import ChapterMark
 from core.subtitles import SubtitleCue
@@ -60,6 +65,38 @@ def test_clip_window_clamp() -> None:
     assert window.clamp(5.0) == 0.0
     assert window.clamp(15.0) == pytest.approx(5.0)
     assert window.clamp(99.0) == pytest.approx(10.0)
+
+
+def test_multisegment_normalize_coalesce_and_shift() -> None:
+    segments = normalize_segments(
+        [
+            {"start": 20, "end": 30, "label": "第三章", "chapter_id": "c3"},
+            {"start": -2, "end": 8, "label": "第一章", "chapter_id": "c1"},
+            {"start": 7, "end": 10, "label": "重叠", "chapter_id": "c2"},
+            {"start": 32, "end": 32.1, "label": "太短"},
+        ],
+        duration=40,
+    )
+    assert [(s.start, s.end) for s in segments] == [(0, 10), (20, 30)]
+    assert [(s.start, s.end) for s in coalesce_adjacent_segments(segments, 10)] == [
+        (0, 30)
+    ]
+
+    cues = _cues(
+        (1, 2, "一段"),
+        (12, 13, "应丢弃"),
+        (21, 23, "三段"),
+    )
+    shifted, texts, indices = select_and_shift_cues_for_segments(
+        cues, ["译一", "译外", "译三"], segments
+    )
+    assert [(c.start, c.end, c.text) for c in shifted] == [
+        (1, 2, "一段"),
+        (11, 13, "三段"),
+    ]
+    assert texts == ["译一", "译三"]
+    assert indices == [0, 2]
+    assert segments_tag(segments) == safe_label("第一章 + 重叠+第三章")
 
 
 # --------------------------------------------------------------------------- 字幕筛选
@@ -216,3 +253,16 @@ def test_clock_and_tag_labels() -> None:
     # 标题里的路径分隔符与空白不能进文件名
     assert "/" not in clip_tag(0, 60, "a/b c")
     assert safe_label("   ") == ""
+
+
+def test_safe_label_keeps_plus_without_dashes() -> None:
+    """合并标签里的 `+` 是语义分隔符：`章节二 + 章节三` → `章节二+章节三`。
+
+    旧实现只把空格换成 `-`，拼出来是 `章节二-+-章节三`（用户报障的原话）。
+    """
+    assert safe_label("章节二 + 章节三") == "章节二+章节三"
+    assert safe_label("章节二+章节三") == "章节二+章节三"
+    assert safe_label("章节二-+-章节三") == "章节二+章节三"
+    assert safe_label("A + B + C") == "A+B+C"
+    # 单个 `+` 前后没有空白时也要保持干净
+    assert safe_label("A+-B") == "A+B"

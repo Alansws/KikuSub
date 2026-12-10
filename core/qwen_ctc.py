@@ -16,6 +16,7 @@ import json
 import logging
 import math
 import os
+import re
 import threading
 import unicodedata
 import warnings
@@ -51,9 +52,11 @@ from silero_vad import load_silero_vad
 
 from .coverage import find_coverage_spans
 from .report import align_progress_note
+from .nonverbal import is_nonverbal_only, strip_edge_nonverbal_ex
 from .procutil import CommandCancelled
 
 from .transcribe import (
+    CENSOR_MARKS,
     HONORIFIC_PREFIXES,
     JAPANESE_PARTICLES,
     MODELS_DIR,
@@ -70,14 +73,13 @@ from .transcribe import (
     chunk_level_stats,
     clamp_stamps_to_audio,
     detect_device,
-    is_nonverbal_only,
-    strip_edge_nonverbal_ex,
     detect_speech_stamps,
     extend_segment_onsets,
     forbidden_cut_positions,
     gate_stamps_by_energy,
     load_audio_for_transcription,
     merge_vad_segments,
+    resolve_backend,
     split_text_into_cues,
     VOCAL_GATE_DBFS,
 )
@@ -258,6 +260,7 @@ BREAK_COMMA = 0.0
 BREAK_FREE = 0.0
 BREAK_PARTICLE = 1.2
 BREAK_KANJI_KANA_PHRASE = 2.5
+BREAK_GENITIVE_NO = 6.0
 BREAK_FORBIDDEN = 1000.0
 SEG_BASE_COST = 0.1
 OVERRUN_COST = 1.2
@@ -273,16 +276,27 @@ MIN_CUE_DUR = 0.04
 SINGLE_PARTICLES = {ch for ch in JAPANESE_PARTICLES if len(ch) == 1}
 MULTI_PARTICLES = tuple(sorted(p for p in JAPANESE_PARTICLES if len(p) > 1))
 AUXILIARY_STARTS = set("るたてだなばれらずぬりっ")
-# 左侧是这些假名时，允许在它后面切（助词 + て形）。
-BREAK_AFTER_KANA = SINGLE_PARTICLES | {"て"}
+# 左侧是这些假名时，允许在它后面切（话题/格助词 + て形；属格「の」单独走更高的 BREAK_GENITIVE_NO）。
+BREAK_AFTER_KANA = (SINGLE_PARTICLES - {"の"}) | {"て"}
 
-# 「もっと」「こと」等以助词字开头、但本身是词；切在它们前面不是劈助词。
-# 只列高频、歧义低的词，避免把真正的「空|から」放过去。
+# 常见副词/固定词末尾恰好是「と/も/に」，它们不是独立助词，绝不走 BREAK_PARTICLE 后切
+# （杜绝「このパンツ、もっと|パンパンになっちゃったね」）。
+_ENDS_NON_PARTICLE_WORDS = (
+    "もっと", "ずっと", "きっと", "ちょっと", "そっと",
+    "ふっと", "ぱっと", "ぎゅっと", "じっと", "ちゃんと",
+    "いつも", "とても", "どうも", "すぐに",
+)
+# 句首或标点后的连体指示词（この/その/あの/どの）必接后续名词，绝不后切；
+# 仅在句首或标点后判定，避免误伤名词尾（如「おまんこの」里的「この」）。
+_PRE_NOUN_DEMONSTRATIVES = ("この", "その", "あの", "どの")
+
+# 「もっと」「こと」等以助词字开头、但本身是独立词；切在它们前面不是劈助词。
+# 复合助词（でも/ても/には/では/とは/にも/のに/のは/のが/のか/のを）已移出白名单：
+# 它们紧跟体言时绝不应前切（杜绝「私のおまんこの中|でも」）；句首或标点后仍由 PAUSE_PUNCT 放行。
 PARTICLE_WORD_EXCEPTIONS = (
     "もっと", "もう", "もちろん", "もらう",
     "こと", "これ", "それ", "あれ", "どれ", "どこ", "なぜ",
-    "のに", "のは", "のが", "のか", "のを", "には", "では", "とは",
-    "にも", "でも", "ても", "だけ", "しか", "ほど", "くらい", "など",
+    "だけ", "しか", "ほど", "くらい", "など",
     "みたい", "ように", "ために", "ところ", "とき", "けど", "けれど",
     "かな", "かも", "でしょう", "そして", "それで", "だから",
 )
@@ -294,6 +308,21 @@ def _starts_with_multi_particle(text: str, pos: int) -> bool:
 
 def _starts_lexical_word(text: str, pos: int) -> bool:
     return any(text.startswith(word, pos) for word in PARTICLE_WORD_EXCEPTIONS)
+
+
+def _ends_non_particle_word(text: str, prev_pos: int) -> bool:
+    prefix = text[: prev_pos + 1]
+    return any(prefix.endswith(word) for word in _ENDS_NON_PARTICLE_WORDS)
+
+
+def _ends_pre_noun_demonstrative(text: str, prev_pos: int) -> bool:
+    prefix = text[: prev_pos + 1]
+    for word in _PRE_NOUN_DEMONSTRATIVES:
+        if prefix.endswith(word):
+            start = prev_pos + 1 - len(word)
+            if start == 0 or text[start - 1] in PAUSE_PUNCT or _is_ellipsis_dot(text, start - 1):
+                return True
+    return False
 
 # 可读性下限（A5）：只影响"在哪切"，不改变任何文本
 MIN_CUE_DUR_FLOOR = 0.80   # 单条字幕最短可读时长（秒）
@@ -334,43 +363,58 @@ def classify_capped(n_chars: int, n_gen: int, cap: int) -> tuple[bool, bool]:
     return True, truncated
 
 
+def _is_ellipsis_dot(text: str, pos: int) -> bool:
+    """NFKC 会把「…」「‥」折成连续的半角 '.'；只认连续句点，不误伤小数点（如 3.5）。"""
+    return text[pos] == "." and (
+        (pos > 0 and text[pos - 1] == ".")
+        or (pos + 1 < len(text) and text[pos + 1] == ".")
+    )
+
+
 def _break_costs(folded: FoldedText, positions: list[int]) -> list[float]:
     n = len(positions)
     costs = [BREAK_MID_PHRASE] * (n + 1)
     if n == 0:
         return costs
 
+    text_str = folded.folded
     rank = {p: i for i, p in enumerate(positions)}
-    for p, ch in enumerate(folded.folded):
-        if ch not in PAUSE_PUNCT:
+    for p, ch in enumerate(text_str):
+        if ch not in PAUSE_PUNCT and not _is_ellipsis_dot(text_str, p):
             continue
         if p in rank:
             # 标点本身也被 CTC 对齐时，奖励应落在「标点之后」的边界，
             # 不能因为 p 在 rank 里就跳过（否则「、」后的切点拿不到 0 成本）。
             boundary = rank[p] + 1
             if boundary <= n:
-                costs[boundary] = (
-                    BREAK_SENTENCE_END if ch in "。！？!?\n" else BREAK_COMMA
-                )
+                target = BREAK_SENTENCE_END if ch in "。！？!?\n" else BREAK_COMMA
+                costs[boundary] = min(costs[boundary], target)
             continue
         nxt = p + 1
         while nxt < len(folded) and nxt not in rank:
             nxt += 1
         if nxt in rank and rank[nxt] < n:
-            if ch in "。！？!?\n":
-                costs[rank[nxt]] = BREAK_SENTENCE_END
-            else:
-                costs[rank[nxt]] = BREAK_COMMA
+            target = BREAK_SENTENCE_END if ch in "。！？!?\n" else BREAK_COMMA
+            costs[rank[nxt]] = min(costs[rank[nxt]], target)
 
-    text_str = folded.folded
     # 禁切表一次算好：音节级 + 词级硬禁则全部标进 bytearray，
     # 每个候选切点 O(1) 查表，避免"每个切点重扫 35 个词"的平方级开销。
     blocked = forbidden_cut_positions(text_str)
     for i in range(1, n):
         prev_pos, next_pos = positions[i - 1], positions[i]
         # 只在相邻（连续）字符之间判断禁则：positions 跳过零宽字符时，
-        # 这个边界不是真实切点，任何禁则判断都无从谈起。
+        # 标点边界已在上面标成 0/-6；但若夹着遮罩符（○/◯，Unicode So 零宽），
+        # 两侧属于同一个被遮罩词（如「マゾチ○ポ」），必须标为硬禁切。
         if next_pos > prev_pos + 1:
+            gap_chars = text_str[prev_pos + 1 : next_pos]
+            if (
+                any(ch in CENSOR_MARKS for ch in gap_chars)
+                and not any(
+                    ch in PAUSE_PUNCT or _is_ellipsis_dot(text_str, prev_pos + 1 + offset)
+                    for offset, ch in enumerate(gap_chars)
+                )
+            ):
+                costs[i] = BREAK_FORBIDDEN
             continue
         if blocked[next_pos]:
             costs[i] = BREAK_FORBIDDEN
@@ -380,7 +424,7 @@ def _break_costs(folded: FoldedText, positions: list[int]) -> list[float]:
         next_ch = text_str[next_pos]
 
         # 标点后的边界已经在上面标成 0；不要再用词规则覆盖它。
-        if prev_ch in PAUSE_PUNCT:
+        if prev_ch in PAUSE_PUNCT or _is_ellipsis_dot(text_str, prev_pos):
             continue
 
         # 1) 助词前不切（「空|は」「匂い|を」「好き|で」）。
@@ -397,15 +441,25 @@ def _break_costs(folded: FoldedText, positions: list[int]) -> list[float]:
             costs[i] = BREAK_FORBIDDEN
             continue
 
-        # 3) 两个假名之间默认不切；只有左边是助词时才允许（「空は|もっと」）。
+        # 3) 两个假名之间默认不切；只有左边是助词时才允许（「空は|もっと」），
+        #    但命中副词尾（もっと/ずっと等）或句首连体词（この/その等）时绝不当助词切。
         if _is_kana(prev_ch) and _is_kana(next_ch):
-            costs[i] = BREAK_PARTICLE if prev_ch in BREAK_AFTER_KANA else BREAK_FORBIDDEN
+            if prev_ch in BREAK_AFTER_KANA and not _ends_non_particle_word(text_str, prev_pos):
+                costs[i] = BREAK_PARTICLE
+            elif prev_ch == "の" and not _ends_pre_noun_demonstrative(text_str, prev_pos):
+                costs[i] = BREAK_GENITIVE_NO
+            else:
+                costs[i] = BREAK_FORBIDDEN
             continue
 
-        # 4) 助词/て形后是自然的短语边界。
-        if prev_ch in BREAK_AFTER_KANA and not (next_ch in SMALL_KANA or next_ch in PROLONGED_SOUNDS):
-            costs[i] = BREAK_PARTICLE
-            continue
+        # 4) 助词/て形后是自然的短语边界；属格「の」走更高的 BREAK_GENITIVE_NO。
+        if not (next_ch in SMALL_KANA or next_ch in PROLONGED_SOUNDS):
+            if prev_ch in BREAK_AFTER_KANA and not _ends_non_particle_word(text_str, prev_pos):
+                costs[i] = BREAK_PARTICLE
+                continue
+            if prev_ch == "の" and not _ends_pre_noun_demonstrative(text_str, prev_pos):
+                costs[i] = BREAK_GENITIVE_NO
+                continue
 
         # 5) 汉字转假名是弱偏好（不是硬禁则）。
         if not _is_kana(prev_ch) and _is_kana(next_ch):
@@ -435,6 +489,12 @@ def collapse_token_spans(label_list: list[int], n_ids: int) -> list[tuple[int, i
 
 PAUSE_REWARD_PER_S = 2.0    # 每 1 秒静音，切分边界拿多少负成本（越大越愿意断）
 PAUSE_REWARD_CAP = 4.0      # 单条边界的奖励上限，防止长静音把一句话腰斩
+# 句中默认高成本边界（BREAK_MID_PHRASE = 35.0）只有遇到足够明显的停顿才允许降权，
+# 避免 0.12s 微气口把「パンツ|穿」直接砸成负分压过后面的逗号「穿いて、|興奮」。
+MID_PHRASE_PAUSE_MIN_S = 0.35
+# 汉字→假名弱偏好边界（BREAK_KANJI_KANA_PHRASE = 2.5）停顿奖励上限比例：
+# 保持略大于 0，避免微停顿把「気持|ち」「今|す」「射精|したい」拉到负分压过邻近标点。
+KANJI_KANA_PAUSE_CAP_RATIO = 0.6
 
 
 def _apply_pauses(
@@ -446,25 +506,49 @@ def _apply_pauses(
     reward_per_s: float | None = None,
     reward_cap: float | None = None,
 ) -> None:
-    """把真实停顿的边界变成「奖励切分」而不是「可以切但没好处」。
+    """按原始切点类型分层叠加停顿奖励，确保标点停顿永远严格优于句中微气口。
 
-    旧行为是给 0 成本：DP 只有在超过 max_cue_dur 时才愿意付出 SEG_BASE_COST 去切，
-    结果人工版把「今日は…」「チラチラ見なくていいんだよ」分成两条，我们合成一条。
-    人工字幕的节奏就是「一口气说完就一条、换气就切」，所以停顿必须有实际收益；
-    奖励按停顿时长线性给，封顶之后不再涨（1 秒静音与 3 秒静音的断句价值是一样的）。
+    旧实现用 `0.0 < costs[i] < BREAK_FORBIDDEN` 并直接覆盖为 `-reward`，导致：
+    1) 逗号/省略号（0.0）与句末标点（-6.0）永远拿不到停顿奖励；
+    2) 句中非禁切位（35.0 / 2.5 / 1.2）遇到 0.12s 微停顿就被覆盖为负分，反超真正的标点。
+
+    分层口径：
+    - `costs[i] <= BREAK_COMMA`（句末标点 / 逗号 / 省略号）：叠加停顿负成本；
+    - `0 < costs[i] <= BREAK_PARTICLE`（助词/て形后）：按停顿时长扣减成本；
+    - `BREAK_PARTICLE < costs[i] <= BREAK_KANJI_KANA_PHRASE`（汉字→假名）：保守上限扣减，不轻易变负压过标点；
+    - `BREAK_KANJI_KANA_PHRASE < costs[i] < BREAK_MID_PHRASE`（如属格「の」）：叠加扣减但不压过标点；
+    - `BREAK_MID_PHRASE <= costs[i] < BREAK_FORBIDDEN`：仅当停顿 `>= max(min_pause, 0.35s)` 时降权，
+      且仍保持高于同期标点，杜绝微停顿腰斩短语。
     """
     # 默认值在调用时取模块常量：直接写进函数默认参数会把它钉死在 import 时刻，
     # 调参台（tune/qwen_replay.py）改全局也扫不动。
     per_s = PAUSE_REWARD_PER_S if reward_per_s is None else float(reward_per_s)
     cap = PAUSE_REWARD_CAP if reward_cap is None else float(reward_cap)
+    mid_min_pause = max(min_pause, MID_PHRASE_PAUSE_MIN_S)
     for start, end in pauses:
         span = end - start
         if span < min_pause:
             continue
+        reward = min(cap, per_s * span)
         for i in range(1, len(char_spans)):
             if char_spans[i].start >= end and char_spans[i - 1].end <= start:
-                if 0.0 < costs[i] < BREAK_FORBIDDEN:
-                    costs[i] = -min(cap, per_s * span)
+                c = costs[i]
+                if c >= BREAK_FORBIDDEN:
+                    break
+                if c <= BREAK_COMMA:
+                    # 逗号/省略号若左右任一侧只剩 1 个发声字（如「し、か…」），
+                    # 保留 0.0 不叠加负奖励，避免把 2 字短条拆成单字碎片；句末标点不受此限。
+                    if c > BREAK_SENTENCE_END and (i <= 1 or len(char_spans) - i <= 1):
+                        break
+                    costs[i] = c - reward
+                elif c <= BREAK_PARTICLE:
+                    costs[i] = c - reward
+                elif c <= BREAK_KANJI_KANA_PHRASE:
+                    costs[i] = c - min(cap * KANJI_KANA_PAUSE_CAP_RATIO, per_s * span)
+                elif c < BREAK_MID_PHRASE:
+                    costs[i] = c - reward
+                elif span >= mid_min_pause:
+                    costs[i] = 3.0 - reward
                 break
 
 
@@ -636,9 +720,8 @@ def _cue_confidence(chars: list["AlignedChar"], group: list[int]) -> CueConfiden
 
 @dataclass
 class QwenCtcConfig:
-    # 与 Whisper 侧保持一致（transcribe.VAD_THRESHOLD = 0.30）。两引擎共用同一套
-    # Silero VAD 与合并逻辑，默认值分裂只会让「换个引擎结果差一截」无法归因。
-    vad_threshold: float = 0.30
+    # 与 Whisper 侧保持一致（WhisperSeg 标定推荐 0.45；回退/切换 Silero 推荐 0.30）。
+    vad_threshold: float = 0.45
     vad_min_speech_ms: int = 100
     vad_min_silence_ms: int = 200
     vad_speech_pad_ms: int = 250
@@ -658,18 +741,17 @@ class QwenCtcConfig:
     strip_nonverbal_edges: bool = True
     # P0：纯喘息/笑声/拟声不再静默删除，而是进质检队列（`nonverbal` kind）。
     # 只影响队列可见性，不影响字幕文本。Qwen 对呼吸声尤其敏感，默认关闭，
-    # 由参数面板按需打开；Whisper 侧仍默认开启。
+    # 由参数面板按需打开。
     nonverbal_qa: bool = False
     cue_pad_start_s: float = 0.20
     cue_pad_end_s: float = 0.45
     max_new_tokens: int = 440
-    # VAD 切分器：Qwen 固定 Silero 20s。WhisperSeg 在 Qwen 上 CER 反而 +1.1pt
-    # （Test 二），所以不开放这个组合，也不跟 Whisper 的默认值联动。
-    vad_backend: str = "silero"
-    # 句首补回：把 VAD 块起点向左扩多少毫秒（0 = 关闭，与旧行为逐字节一致）。
+    # VAD 切分器：默认 WhisperSeg（0.45），无权重时自动回退 Silero 20s；
+    # 2026-12 三套日语素材 31 组消融实测全面优于 Silero（召回 +22.8pt、ASMR CER -3.32pt、提速 24–38%）。
+    vad_backend: str = "whisperseg"
+    # 句首补回：把 VAD 块起点向左扩多少毫秒（仅 Silero 生效；WhisperSeg 下执行层强制 0）。
     # 与 Whisper 侧同一条实现（transcribe.extend_segment_onsets），别在这里再写一份。
-    # 默认 400 与 core/params.py 的 `qwen.vad_onset_pad_ms` 保持一致：产品走参数表，
-    # 但测试与外部脚本常直接构造本 dataclass，两边默认值分裂过一次（见路线文档 P0-2）。
+    # 默认 400 与 core/params.py 的 `qwen.vad_onset_pad_ms` 保持一致（切回 Silero 时自动生效）。
     vad_onset_pad_ms: int = 400
     # 闸门只在 A/B 里切换（不入参数面板）：none / snr / snr_cap。
     onset_gate: str = "none"
@@ -1137,9 +1219,10 @@ class QwenCtcEngine:
             if candidate.size:
                 vad_ref = candidate
         speech_pad_ms = int(cfg.vad_speech_pad_ms)
-        # 分窗跑 VAD：整段一次跑会因 Silero 隐状态漂移漏掉整条台词，而这个文件
-        # 之前一直没跟 Whisper 侧的修复（detect_speech_stamps）。830s 耳语素材上
-        # 实测整段一次跑漏 19/77 条人工台词（含 461.8s 那段），分窗后 0 条。
+        backend = resolve_backend(getattr(cfg, "vad_backend", None))
+        vad_meta: dict = {}
+        # 默认使用 WhisperSeg（无权重时平滑回退 Silero 20s 并记录 vad_meta），
+        # 与 Whisper 侧共用同一套 core.vad.detect_speech_stamps 实现。
         stamps = detect_speech_stamps(
             vad_ref,
             self._vad,
@@ -1147,8 +1230,16 @@ class QwenCtcEngine:
             min_speech_ms=int(cfg.vad_min_speech_ms),
             min_silence_ms=int(cfg.vad_min_silence_ms),
             speech_pad_ms=speech_pad_ms,
-            backend=str(getattr(cfg, "vad_backend", "silero") or "silero"),
+            backend=backend,
+            fallback_backend="silero",
+            backend_stats=vad_meta,
+            progress_cb=(
+                (lambda ratio, message: progress_cb(0.02 + 0.04 * ratio, message))
+                if progress_cb
+                else None
+            ),
         )
+        self.last_segment_stats["vad_backend"] = vad_meta
         # 门控看未归一化的真实电平；原声路径不传 level 音频，行为不变。
         if vad_ref is not audio and vad_level_audio is not None:
             gate_dbfs = getattr(cfg, "vocal_gate_dbfs", VOCAL_GATE_DBFS)
@@ -1174,11 +1265,17 @@ class QwenCtcEngine:
             audio=audio,
             snap_stats=self.last_segment_stats,
         )
-        # 与 Whisper 侧同一个实现：左扩在合并之后，`0` 时原样返回。
+        # 与 Whisper 侧保持一致的后端硬门控：句首左扩只补偿 Silero 的起点偏晚；
+        # WhisperSeg 帧级边界已贴合真实发声，非 silero 时强制置 0 并留痕。
+        onset_pad_ms = int(getattr(cfg, "vad_onset_pad_ms", 0) or 0)
+        used_backend = str(vad_meta.get("used") or backend)
+        if onset_pad_ms and used_backend != "silero":
+            self.last_segment_stats["onset_pad_ignored_backend"] = used_backend
+            onset_pad_ms = 0
         segments = extend_segment_onsets(
             segments,
             audio,
-            pad_ms=int(getattr(cfg, "vad_onset_pad_ms", 0) or 0),
+            pad_ms=onset_pad_ms,
             gate=str(getattr(cfg, "onset_gate", "none") or "none"),
             stats=self.last_segment_stats,
         )
@@ -1273,13 +1370,15 @@ class QwenCtcEngine:
                 text, audio_features = self._transcribe(
                     _retry_gain(chunk), cfg, capture_audio=use_alignment
                 )
-                raw_text = text
+                if not _is_blank(text):
+                    raw_text = text
                 if cfg.strip_nonverbal_edges and not _is_blank(text):
                     cleaned = strip_edge_nonverbal_ex(text)[0]
                     stripped_to_empty = _is_blank(cleaned)
                     text = cleaned
                 if not _is_blank(text) and _retry_suspicious(text, seg_dur_s, prev_text):
                     text, reason = "", "retry-suspicious"
+                    stripped_to_empty = False
                 elif _is_blank(text) and not stripped_to_empty:
                     reason = "empty-after-retry"
 
@@ -1509,63 +1608,93 @@ class QwenCtcEngine:
         )
 
 
-def _heal_broken_cues(cues: list[SubtitleCue], max_merge_dur: float = 5.2) -> list[SubtitleCue]:
-    """缝合被断句切开的两半。
+_HEAL_PUNCT_STRIP = set(PAUSE_PUNCT) | set(". 　\t\r\n♪〜～")
+_DANGLING_TAIL_RE = re.compile(
+    r"^(.*(?:[…‥。！？!?]|\.{2,}))([^\s、。！？!?…‥,.，・：:；;]{1,2})$"
+)
+_DANGLING_TAIL_FINAL_SKIP = set("ねよわさなかぞのもんっッー〜～")
 
-    关键约束：**只有首尾相接（间隙 ≈ 0）才可能是同一个词被劈开**。DP 在同一段音频
-    内部切分时，两条字幕的间隙为 0（甚至为负，靠 `_dedupe` 裁掉重叠）；一旦中间有
-    可见停顿，就说明这是两句独立台词——「今日は」+「東京に行く」被"汉字接汉字"这条
-    规则错并，正是缺了这道闸门。
+
+def _strip_heal_punct(text: str) -> str:
+    return "".join(ch for ch in (text or "") if ch not in _HEAL_PUNCT_STRIP)
+
+
+def _split_dangling_tail(text: str) -> tuple[str, str] | None:
+    """识别「省略号/句末标点 + 1–2 字孤尾」（如「今すっごい気持ちいい…今」）。"""
+    match = _DANGLING_TAIL_RE.match(text)
+    if not match:
+        return None
+    head, tail = match.group(1), match.group(2)
+    if len(_strip_heal_punct(head)) < 2:
+        return None
+    if tail[0] in SMALL_KANA or tail[0] in PROLONGED_SOUNDS:
+        return None
+    if len(tail) == 1 and tail in _DANGLING_TAIL_FINAL_SKIP:
+        return None
+    return head, tail
+
+
+def _heal_broken_cues(cues: list[SubtitleCue], max_merge_dur: float = 5.2) -> list[SubtitleCue]:
+    """缝合被断句切开的两半，并回迁零间隙句末孤尾。
+
+    关键约束：**只有首尾相接（间隙 <= HEAL_MAX_GAP_S）才可能是同一个词或同一口气被劈开**。
+    DP 在同一段音频内部切分时，两条字幕的间隙为 0（甚至为负，靠 `_dedupe` 裁掉重叠）；
+    一旦中间有可见停顿，就说明这是两句独立台词，绝不跨停顿错并。
     """
     if len(cues) < 2:
         return cues
 
+    work = list(cues)
     merged: list[SubtitleCue] = []
     i = 0
-    n = len(cues)
+    n = len(work)
     while i < n:
-        curr = cues[i]
-        if i + 1 < n:
-            nxt = cues[i + 1]
+        curr = work[i]
+        curr_clean0 = _strip_heal_punct(curr.text.strip())
+        repeat_unit = curr_clean0 if 1 <= len(curr_clean0) <= 4 else ""
+
+        while i + 1 < n:
+            nxt = work[i + 1]
             curr_text = curr.text.strip()
             nxt_text = nxt.text.strip()
 
-            if curr_text and curr_text[-1] in "。！？!?\n":
-                merged.append(curr)
-                i += 1
-                continue
+            if not curr_text or not nxt_text or curr_text[-1] in "。！？!?\n":
+                break
 
             gap = nxt.start - curr.end
-            should_merge = False
-            if nxt_text and (nxt_text[0] in SMALL_KANA or nxt_text[0] in PROLONGED_SOUNDS):
-                should_merge = True
-            elif any(nxt_text.startswith(broken) for broken in ["ったら", "てまして", "てた", "てない", "まして", "ました", "ども", "ティ"]):
-                should_merge = True
-            elif curr_text and nxt_text and _is_kanji(curr_text[-1]) and _is_kanji(nxt_text[0]):
-                should_merge = True
-            elif curr_text and nxt_text and ("\u30a0" <= curr_text[-1] <= "\u30ff") and ("\u30a0" <= nxt_text[0] <= "\u30ff"):
-                should_merge = True
-            elif curr_text and nxt_text and (curr_text[-1].isascii() and curr_text[-1].isalnum()) and (nxt_text[0].isascii() and nxt_text[0].isalnum()):
-                should_merge = True
-            elif curr_text.endswith("あ") and nxt_text.startswith("と"):
-                should_merge = True
-            elif (curr.end - curr.start <= 0.65) and len(curr_text) <= 3 and not curr_text.endswith(("。", "！", "？", "!", "?")):
-                should_merge = True
-            elif len(nxt_text) <= 2 and all(ch in "うねよわさぞ" for ch in nxt_text):
-                should_merge = True
-            elif curr_text.endswith(tuple(HONORIFIC_PREFIXES)) and nxt_text and _is_kanji(nxt_text[0]):
-                should_merge = True
-            elif curr_text.endswith("ま") and nxt_text and nxt_text[0] in ("す", "せ", "し"):
-                should_merge = True
+            if gap > HEAL_MAX_GAP_S:
+                break
+
+            # 规则 1：省略号/句末标点后 1–2 字孤尾回迁（如「…今」|「すっごい…」→「…」|「今すっごい…」）
+            dangling = _split_dangling_tail(curr_text)
+            if dangling is not None and nxt_text[0] not in _HEAL_PUNCT_STRIP:
+                head, tail = dangling
+                curr_dur = max(0.0, curr.end - curr.start)
+                shift = curr_dur * (len(tail) / max(len(curr_text), 1))
+                new_mid = curr.end - shift
+                new_mid = max(curr.start + MIN_CUE_DUR, min(nxt.end - MIN_CUE_DUR, new_mid))
+                curr = SubtitleCue(
+                    start=curr.start,
+                    end=round(new_mid, 3),
+                    text=head,
+                    confidence=curr.confidence,
+                )
+                work[i + 1] = SubtitleCue(
+                    start=round(new_mid, 3),
+                    end=nxt.end,
+                    text=tail + nxt_text,
+                    confidence=nxt.confidence,
+                )
+                break
 
             combined_dur = nxt.end - curr.start
             combined_chars = len(curr_text + nxt_text)
-            if (
-                should_merge
-                and gap <= HEAL_MAX_GAP_S
-                and combined_dur <= max_merge_dur
-                and combined_chars <= 24
-            ):
+            if combined_dur > max_merge_dur:
+                break
+
+            # 规则 4：连续零间隙相同短拟声条（如「しかしか」×4），单条去标点 ≤ 4 字且合并后 ≤ 20 字
+            nxt_clean = _strip_heal_punct(nxt_text)
+            if repeat_unit and nxt_clean == repeat_unit and combined_chars <= 20:
                 curr = SubtitleCue(
                     start=curr.start,
                     end=nxt.end,
@@ -1573,6 +1702,58 @@ def _heal_broken_cues(cues: list[SubtitleCue], max_merge_dur: float = 5.2) -> li
                     confidence=curr.confidence,
                 )
                 i += 1
+                continue
+
+            if combined_chars > 24:
+                break
+
+            should_merge = False
+            if nxt_text[0] in SMALL_KANA or nxt_text[0] in PROLONGED_SOUNDS:
+                should_merge = True
+            elif any(nxt_text.startswith(broken) for broken in ["ったら", "てまして", "てた", "てない", "まして", "ました", "ども", "ティ"]):
+                should_merge = True
+            elif _is_kanji(curr_text[-1]) and _is_kanji(nxt_text[0]):
+                should_merge = True
+            elif ("\u30a0" <= curr_text[-1] <= "\u30ff") and ("\u30a0" <= nxt_text[0] <= "\u30ff"):
+                should_merge = True
+            elif (
+                (curr_text[-1] in CENSOR_MARKS and (_is_kana(nxt_text[0]) or _is_kanji(nxt_text[0]) or nxt_text[0] in CENSOR_MARKS))
+                or (nxt_text[0] in CENSOR_MARKS and (_is_kana(curr_text[-1]) or _is_kanji(curr_text[-1])))
+            ):
+                should_merge = True
+            elif (curr_text[-1].isascii() and curr_text[-1].isalnum()) and (nxt_text[0].isascii() and nxt_text[0].isalnum()):
+                should_merge = True
+            elif curr_text.endswith("あ") and nxt_text.startswith("と"):
+                should_merge = True
+            elif (curr.end - curr.start <= 0.65) and len(curr_text) <= 3 and not curr_text.endswith(("。", "！", "？", "!", "?")):
+                should_merge = True
+            elif len(nxt_text) <= 2 and all(ch in "うねよわさぞ" for ch in nxt_text):
+                should_merge = True
+            elif curr_text.endswith(tuple(HONORIFIC_PREFIXES)) and _is_kanji(nxt_text[0]):
+                should_merge = True
+            elif curr_text.endswith("ま") and nxt_text[0] in ("す", "せ", "し"):
+                should_merge = True
+            # 规则 2：悬空属格「の」+ 短名词（如「キリスエの」+「音…」）
+            elif curr_text.endswith("の") and 1 <= len(nxt_clean) <= 3:
+                should_merge = True
+            # 规则 3：悬空副词尾 / 句首连体指示词（如「このパンツ、もっと」+「パンパンに…」）
+            elif curr_text.endswith(_ENDS_NON_PARTICLE_WORDS) or _ends_pre_noun_demonstrative(
+                curr_text, len(curr_text) - 1
+            ):
+                should_merge = True
+
+            if should_merge:
+                curr = SubtitleCue(
+                    start=curr.start,
+                    end=nxt.end,
+                    text=curr_text + nxt_text,
+                    confidence=curr.confidence,
+                )
+                repeat_unit = ""
+                i += 1
+                continue
+            break
+
         merged.append(curr)
         i += 1
     return merged

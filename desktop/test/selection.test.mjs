@@ -6,6 +6,8 @@ import {
   cueBlockAtX,
   cueDragTimes,
   cueRange,
+  deleteTargets,
+  indicesForLaneKeys,
   isContiguous,
   keysInRange,
   mergeTargetsFor,
@@ -371,4 +373,36 @@ test('waveHitZone：底部字幕轨道优先于播放头热区，刻度条始终
   assert.equal(waveHitZone({ x: 208, y: 35, h }, 200, zones), 'playhead');
   // 波形主体其余位置命中 wave
   assert.equal(waveHitZone({ x: 209, y: 35, h }, 200, zones), 'wave');
+});
+
+// ---------------- 删除目标（2026-12-10 修 bug） ----------------
+
+test('deleteTargets：单击行留下的单选残留**不再**盖过当前句', () => {
+  // 用户报障场景：单击第 2 句（laneSelection 写成 ['1.5:2.9']），播放头继续走到
+  // 第 3 句把 play.selected 改成 2，此时按删除必须删第 3 句，而不是残留的第 2 句。
+  const cues = [cue(0, 1.4), cue(1.5, 2.9), cue(3.0, 4.6)];
+  assert.deepEqual(deleteTargets(cues, ['1.5:2.9'], 2), [2]);
+  assert.deepEqual(deleteTargets(cues, ['1.5:2.9'], 0), [0]);
+});
+
+test('deleteTargets：真正的块多选（≥2）仍然整批删除', () => {
+  const cues = [cue(0, 1.4), cue(1.5, 2.9), cue(3.0, 4.6), cue(4.7, 6.2)];
+  // 注意键是 `String(start)`：3.0 → "3"，所以键写作 `3:4.6`（与 laneKey 同口径）。
+  const keys = [`1.5:2.9`, `3:4.6`];
+  // 播放头跑出了选区（selected=3），但用户显式选的 2 块不能被缩成一句。
+  assert.deepEqual(deleteTargets(cues, keys, 3), [1, 2]);
+});
+
+test('deleteTargets：当前句越界时退回单选残留 / 空数组', () => {
+  const cues = [cue(0, 1.4), cue(1.5, 2.9)];
+  assert.deepEqual(deleteTargets(cues, ['1.5:2.9'], 99), [1]);
+  assert.deepEqual(deleteTargets(cues, [], -1), []);
+  assert.deepEqual(deleteTargets([], ['1.5:2.9'], 0), []);
+});
+
+test('indicesForLaneKeys：双语同区间的两条算一块，返回全部下标', () => {
+  const cues = [cue(1, 2), cue(1, 2), cue(3, 4)];
+  assert.deepEqual(indicesForLaneKeys(cues, ['1:2']), [0, 1]);
+  assert.deepEqual(indicesForLaneKeys(cues, ['3:4']), [2]);
+  assert.deepEqual(indicesForLaneKeys(cues, []), []);
 });

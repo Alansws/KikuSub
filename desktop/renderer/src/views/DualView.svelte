@@ -11,6 +11,7 @@
   import { app, focusRange, jumpToCue, setView, toast } from '../lib/store.svelte';
   import { chooseTarget } from '../lib/transcribeTask.svelte';
   import { mediaUrl } from '../lib/api';
+  import { confirmSheet } from '../lib/confirmSheet.svelte';
   import { mediaUnplayable } from '../lib/videoFallback';
   import {
     adoptAltText,
@@ -56,7 +57,6 @@
   const stats = $derived(dual.stats);
   const aCount = $derived(stats?.a_count ?? app.cues.length);
   const bCount = $derived(stats?.b_count ?? dual.count);
-  const countsDiffer = $derived(dual.exists && aCount !== bCount);
   const scope = $derived(dual.scope);
   const scoped = $derived(Boolean(scope && scope.kind !== 'all'));
   const banner = $derived(scopeBanner(scope));
@@ -67,11 +67,22 @@
     (stats?.diff ?? 0) + (stats?.only_a ?? 0) + (stats?.only_b ?? 0),
   );
 
+  /**
+   * 顶部过滤分段的四个徽标（2026-12 前端优化 · P5-1 · 决策 #6）。
+   *
+   * **四个都有框**：同色系淡底 + 描边的统一徽标皮肤 ——
+   * 全部 12（中性灰）/ 差异 5（warn 琥珀）/ 仅 A 3（danger 红）/ 仅 B（accent 蓝）。
+   *
+   * 旧代码只有「仅 A」有框（`badgeTone: 'danger'`），其余三个是纯文字，
+   * 看起来像样式坏了。而且颜色成了唯一的信息载体 —— `PRODUCT.md` 的无障碍
+   * 要求不认这个。现在四个的形状一致，靠**颜色 + 位置**区分。
+   */
   const filterOptions = $derived([
     {
       value: 'all',
       label: '全部',
       badge: dual.rows.length ? String(dual.rows.length) : undefined,
+      badgeTone: dual.rows.length ? ('muted' as const) : undefined,
       title: '显示当前范围的全部对照行',
     },
     {
@@ -92,6 +103,7 @@
       value: 'only_b',
       label: '仅 B',
       badge: stats?.only_b ? String(stats.only_b) : undefined,
+      badgeTone: stats?.only_b ? ('accent' as const) : undefined,
       title: '只看 B 独有（A 漏句）',
     },
   ]);
@@ -231,14 +243,28 @@
 
   async function discard() {
     moreOpen = false;
-    if (!window.confirm('丢弃第二版字幕？\n\n核对台不会改动；下次切回这部片也不会再出现。')) return;
+    if (
+      !(await confirmSheet({
+        title: '丢弃第二版字幕？',
+        message: '核对台不会改动；下次切回这部片也不会再出现。',
+        confirmLabel: '丢弃',
+        destructive: true,
+      }))
+    ) return;
     if (await deleteAltReview()) await refreshAltReview();
   }
 
   async function replaceAll() {
     const focus = dual.scope;
     const mode = focus?.replace_mode ?? 'all';
-    if (!window.confirm(replaceConfirmText(focus, totalA, totalB))) return;
+    if (
+      !(await confirmSheet({
+        title: '用第二版覆盖主稿？',
+        message: replaceConfirmText(focus, totalA, totalB),
+        confirmLabel: '覆盖',
+        destructive: true,
+      }))
+    ) return;
     const confirmTrim = mode === 'all' && (focus?.would_trim ?? 0) > 0;
     if (await replacePrimaryWithAlt(true, { mode, confirmTrim })) {
       setView('review');
@@ -294,7 +320,7 @@
         size="sm"
         options={filterOptions}
         value={filterTab}
-        ariaLabel="差异过滤"
+        ariaLabel="行筛选"
         onchange={onFilterTabChange}
       />
       <InfoTooltip
@@ -302,6 +328,7 @@
           ? `${sourceLabel}。A 列只读，单句采用只改文本不动时间轴，红色为 A 独有，绿色为 B 独有。`
           : 'A 列只读，单句采用只改文本不动时间轴；红色为 A 独有，绿色为 B 独有。'}
         placement="bottom"
+        label="对照说明"
       />
     {/if}
   {/snippet}
@@ -318,14 +345,12 @@
           <span class="count-note total" title={`整份：A ${totalA} 条 / B ${totalB} 条`}>
             全片 {totalA}·{totalB}
           </span>
-        {:else if countsDiffer}
-          <span
-            class="count-note"
-            title="两个引擎的断句本来就可能不同；复核页按逐条时间对齐，B 多出的句子会以 + 行单独显示"
-          >
-            行数不同
-          </span>
         {/if}
+        <!--
+          P5-3：「行数不同」这枚胶囊删了 —— 右侧已经写着
+          `A 核对台 12 ⇄ B Qwen3-ASR 9`，两个数字就在那里，
+          这枚胶囊说的是同一件事（废话胶囊）。
+        -->
       </div>
 
       <PopoverControl bind:open={filterOpen} align="right" width={360} ariaLabel="筛选与范围">
@@ -338,10 +363,10 @@
             ariaExpanded={isOpen}
             ariaHaspopup="dialog"
             onclick={toggle}
-            title="切换对照范围、标点忽略与差异排序"
+            title="切换对照范围（全片 / 章节）、标点忽略与差异排序"
           >
             <Icon name="range" size={12} />
-            <span>{scoped && scope ? scopeName(scope) : '筛选与范围'}</span>
+            <span>{scoped && scope ? scopeName(scope) : '对照范围'}</span>
             <Icon name="chevron-down" size={10} />
           </MacButton>
         {/snippet}
@@ -513,7 +538,9 @@
     <div class="cols">
       <span class="c-time">时间码</span>
       <span class="c-side">A · 核对台当前版本（只读）{#if scoped}<i class="col-scope">仅本段</i>{/if}</span>
-      <span class="c-mark">对照</span>
+      <span class="c-mark" title="= 文本一致 · ~ 文本不同 · − 仅 A 有 · + 仅 B 有；带琥珀描边的表示整句差异过大">
+        对照
+      </span>
       <span class="c-side">B · {altEngineLabel()}（只读参考）</span>
       <span class="c-act">操作</span>
     </div>
@@ -575,7 +602,7 @@
                 class:diff={row.kind === 'diff'}
                 class:only-a={row.kind === 'only_a'}
                 class:only-b={row.kind === 'only_b'}
-                class:low
+                class:low={low}
                 title={row.kind === 'same'
                   ? '文本一致'
                   : row.kind === 'diff'
@@ -989,6 +1016,13 @@
     color: var(--accent-text);
     background: var(--accent-soft);
   }
+  /**
+   * 外框**只保留一个语义**（2026-12 前端优化 · P5-2）：
+   * 整句差异过大（相似度 < 阈值）时给琥珀色描边。
+   *
+   * 旧代码是 `class:low`（**无条件的**）—— 于是每一行的 `~` 都带着描边，
+   * 看起来像样式随机出错。现在只在真正「差异过大」时才描边，语义唯一。
+   */
   .mark.low {
     outline: 1px solid color-mix(in srgb, var(--diff-mod-gutter) 55%, transparent);
     outline-offset: 1px;

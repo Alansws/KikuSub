@@ -39,6 +39,9 @@ log = logging.getLogger(__name__)
 BOOKMARK_VERSION = 1
 # 原文快照只做「兜底匹配」，不需要整句；截断避免给历史快照塞大对象。
 MAX_TEXT = 200
+#: 下标仍然可信的容差（与 `desktop/renderer/src/lib/reviewBookmark.ts` 的
+#: `SAME_CUE_SLOP` 同口径）：编辑 / 局部重转会轻微挪动起止，超过它就不再认下标。
+SAME_CUE_SLOP = 0.6
 
 
 def _safe_float(value, default: float = 0.0) -> float:

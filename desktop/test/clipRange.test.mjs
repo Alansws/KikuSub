@@ -8,6 +8,7 @@ import {
   clipFileTag,
   clipSpan,
   clockLabel,
+  formatClock,
   formatRange,
   hasCuesInScope,
   isFullClip,
@@ -89,16 +90,46 @@ test('章节 ↔ 范围：回显与下拉取值', () => {
   assert.equal(scopeSelectValue(FULL_CLIP, options), 'full');
 });
 
-test('时间与范围文案', () => {
+test('时间与范围文案（超过 1 小时补两位小时 HH:MM:SS）', () => {
   assert.equal(clockLabel(10), '00m10s');
   assert.equal(clockLabel(1462), '24m22s');
   assert.equal(clockLabel(3723), '1h02m03s');
+  assert.equal(formatClock(4854), '01:20:54');
   assert.equal(formatRange({ start: 10, end: 1462, label: '' }), '0:10 → 24:22');
+  assert.equal(formatRange({ start: 4854, end: 6652, label: '' }), '01:20:54 → 01:50:52');
   assert.equal(
     clipCaption({ start: 10, end: 1462, label: '章节1' }),
     '章节1 · 0:10 → 24:22',
   );
   assert.equal(clipCaption(FULL_CLIP), '全片');
+});
+
+test('章节选项透传 coverage 且按 chapterId 精确回显', () => {
+  const marks = [
+    {
+      id: 'ch-1',
+      start: 23,
+      end: 854,
+      title: '章节一',
+      coverage: {
+        cue_from: 1,
+        cue_to: 143,
+        cue_count: 143,
+        translated_count: 143,
+        missing_count: 0,
+        stale_count: 0,
+        handoff_pending: 1,
+        qa_pending: 0,
+      },
+    },
+  ];
+  const options = chapterScopeOptions(marks, 3600);
+  assert.equal(options[0].coverage?.cue_count, 143);
+  assert.equal(options[0].coverage?.translated_count, 143);
+  const scope = scopeForChapter(options[0]);
+  assert.equal(scope.chapterId, 'ch-1');
+  // 即使起止时间稍后被微调，也能凭 chapterId 回显选中项
+  assert.equal(matchedChapterId({ ...scope, start: 25, end: 860 }, options), 'ch-1');
 });
 
 test('文件名标签与 core.clip_range.clip_tag 同一结果', () => {

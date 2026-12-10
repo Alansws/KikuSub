@@ -315,7 +315,7 @@ function ensureSettings() {
     settingsPath,
     JSON.stringify(
       {
-        enabled_engines: ['whisper', 'qwen', 'sensevoice', 'firered'],
+        enabled_engines: ['whisper', 'qwen', 'firered', 'parakeet'],
         ai_enabled: true,
         ai_base_url: 'http://127.0.0.1:9/v1',
         ai_model: 'stub-model',

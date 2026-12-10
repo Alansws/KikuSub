@@ -78,3 +78,60 @@ def wav_duration(wav_path: str | Path) -> float:
     if not info.samplerate:
         return 0.0
     return float(info.frames) / float(info.samplerate)
+
+
+def window_step_dbfs(
+    wav_path: str | Path,
+    start: float,
+    end: float,
+    *,
+    step: float = 0.25,
+    channel_mean: bool = True,
+) -> list[dict]:
+    """一次读取 `[start, end]` 区间采样，按 `step` 秒分格计算未归一化 RMS dBFS。"""
+    if sf is None:
+        return []
+    path = Path(wav_path)
+    if not path.exists() or path.stat().st_size <= 44:
+        return []
+    step_s = max(0.05, float(step))
+    try:
+        with sf.SoundFile(str(path)) as handle:
+            rate = int(handle.samplerate or 0)
+            if rate <= 0:
+                return []
+            total = int(handle.frames)
+            duration = float(total) / float(rate)
+            win_start = max(0.0, min(float(start), duration))
+            win_end = max(win_start, min(float(end), duration))
+            lo = max(0, int(round(win_start * rate)))
+            hi = min(total, int(round(win_end * rate)))
+            if hi <= lo:
+                return []
+            handle.seek(lo)
+            chunk = handle.read(hi - lo, dtype="float32", always_2d=True)
+    except (OSError, RuntimeError):
+        return []
+    if chunk.size == 0:
+        return []
+    mono = chunk.mean(axis=1) if (channel_mean and chunk.shape[1] > 1) else chunk[:, 0]
+
+    bins: list[dict] = []
+    span = win_end - win_start
+    count = max(1, int(np.ceil(span / step_s - 1e-9)))
+    for idx in range(count):
+        t0 = win_start + idx * step_s
+        t1 = min(win_end, t0 + step_s)
+        if t1 - t0 < 1e-4:
+            continue
+        i0 = max(0, int(round((t0 - win_start) * rate)))
+        i1 = min(mono.size, int(round((t1 - win_start) * rate)))
+        seg = mono[i0:i1]
+        bins.append(
+            {
+                "start": round(t0, 3),
+                "end": round(t1, 3),
+                "dbfs": rms_dbfs(seg) if seg.size else None,
+            }
+        )
+    return bins

@@ -97,7 +97,16 @@ STRICT_HINT = """
 
 
 class AiPolishCancelled(RuntimeError):
-    """用户在分块之间取消了任务。"""
+    """用户在分块之间取消了任务。
+
+    `partial` 是**已经跑完的块**（`{全片序号: {text, note}}`）。取消不销毁已完成
+    的工作：清单 §2.1 明确要求「保留已完成的先前分块草稿而不是整份作废」。
+    调用方（`server/jobs.py`）据此写一份部分提案。
+    """
+
+    def __init__(self, partial: dict | None = None) -> None:
+        super().__init__("任务已取消")
+        self.partial = dict(partial or {})
 
 
 @dataclass
@@ -136,6 +145,23 @@ def srt_block(cues, indices: list[int] | None = None) -> str:
     return "\n\n".join(lines)
 
 
+#: 个人词库块的标题前缀。导出成一个常量是为了让「拼块」与「切块」（测试、
+#: 日志排查）共用同一个判据，而不是两边各写一份中文字面量。
+LEXICON_HEADER = "【个人词库"
+
+
+def _with_lexicon(body: str, lexicon: str) -> str:
+    """把个人词库块**附在 JSON 载荷之后**（不塞进 JSON 的某个键）。
+
+    为什么不放进 `glossary` 那个键、也不新开一个键：`glossary` 的语义是「必须严格
+    统一的法条」，混进「仅供参考」的提示会让模型把个人库当强制约束执行；而新开一个
+    JSON 键又会让模型偶尔把它当成「要按这里改写」的 schema 字段。一段带标题、
+    与载荷分离的文字，语义最不容易被误读——手动提示词通道也是这么拼的。
+    """
+    block = str(lexicon or "").strip()
+    return f"{body}\n\n{block}" if block else body
+
+
 def build_user_prompt(
     texts: list[str],
     chunk: Chunk,
@@ -148,6 +174,7 @@ def build_user_prompt(
     range_hint: str = "",
     texts_b: list[str] | None = None,
     glossary: list[dict] | None = None,
+    lexicon: str = "",
 ) -> str:
     """组一块的 user 消息。上下文只读，不参与输出（`i` 用全局绝对序号）。
 
@@ -171,7 +198,7 @@ def build_user_prompt(
         }
         if glossary:
             payload["glossary"] = glossary
-        return json.dumps(payload, ensure_ascii=False)
+        return _with_lexicon(json.dumps(payload, ensure_ascii=False), lexicon)
     before = texts[max(0, chunk.start - ctx) : chunk.start]
     after = texts[chunk.end : chunk.end + ctx]
     payload = {
@@ -184,7 +211,7 @@ def build_user_prompt(
     }
     if glossary:
         payload["glossary"] = glossary
-    return json.dumps(payload, ensure_ascii=False)
+    return _with_lexicon(json.dumps(payload, ensure_ascii=False), lexicon)
 
 
 def collect_chunk(data: dict, chunk: Chunk) -> dict[int, dict]:
@@ -228,6 +255,7 @@ def _run_chunk(
     srt_b: str = "",
     range_hint: str = "",
     glossary: list[dict] | None = None,
+    lexicon: str = "",
 ) -> dict[int, dict]:
     """跑一块：结构不合规重问一次，仍不行就抛错（调用方整份放弃）。"""
     prompt = build_user_prompt(
@@ -241,6 +269,7 @@ def _run_chunk(
         range_hint=range_hint,
         texts_b=[] if dual else None,
         glossary=glossary,
+        lexicon=lexicon,
     )
     system = _select_system_prompt(lang, dual=dual)
     last: Exception | None = None
@@ -286,6 +315,7 @@ def run_polish(
     cues_b=None,
     cue_span: tuple[int, int] | None = None,
     glossary: list[dict] | None = None,
+    lexicon: str = "",
     cancel=None,
     on_progress=None,
 ) -> tuple[dict, list[str]]:
@@ -300,6 +330,19 @@ def run_polish(
 
     ``cue_span``：片段模式。``texts`` 已经是这一段（与 ``digest`` 一致），
     ``items`` 的 ``i`` 用全片序号（``span[0]`` 起），与界面 ``#i`` 同一坐标系。
+
+    ``lexicon``：个人词库的**提示词块**（已由 ``core.lexicon.format_prompt_block``
+    渲染好，最多 30 条命中）。刻意传字符串而不是卡片列表：
+
+    - 注入内容与 `glossary` 的块必须**分开命名**（一个是「必须严格统一」的法条，
+      一个是「仅供参考」的提示）。把两者混进同一个字段，模型会把个人库当法条执行；
+    - 渲染决定权在内核（含 sensitive 模式的字段过滤），这里再做一次格式化只会
+      多出一份可能漂开的实现；
+    - 空串 = 不注入，调用方不必先判断有没有命中。
+
+    它作为 user 消息末尾的一段附在 JSON 载荷之外（而不是塞进 JSON 的某个键）：
+    现有 system prompt 已经详细规定了 JSON 形状，多一个可选键会让模型偶尔把它
+    当成「要按这里改写」的指令；一段带标题的独立文字才不会被误读成 schema。
     """
     if not texts:
         raise client.AiError("没有可润色的字幕")
@@ -315,7 +358,7 @@ def run_polish(
     merged: dict[int, dict] = {}
     for pos, chunk in enumerate(chunks):
         if cancel is not None and cancel.is_set():
-            raise AiPolishCancelled()
+            raise AiPolishCancelled(merged)
         if on_progress:
             on_progress(pos / len(chunks), f"第 {chunk.index}/{len(chunks)} 块")
         srt_a = srt_b = ""
@@ -350,6 +393,7 @@ def run_polish(
                 srt_b=srt_b,
                 range_hint=range_hint,
                 glossary=glossary,
+                lexicon=lexicon.strip(),
             )
         )
 
@@ -384,6 +428,69 @@ def run_polish(
     if not check.ok:
         raise client.AiError("模型输出未通过校验：" + "；".join(check.errors[:3]))
     return proposal, check.warnings
+
+
+def build_partial_proposal(
+    texts: list[str],
+    merged: dict[int, dict],
+    cfg: client.AiConfig,
+    *,
+    lang: str = "ja",
+    entry: str = "in-app",
+    source_path: str = "",
+    texts_b: list[str] | None = None,
+    cue_span: tuple[int, int] | None = None,
+    total_chunks: int = 1,
+    warnings: list[str] | None = None,
+) -> dict | None:
+    """把「取消时已经跑完的那些块」组装成一份**部分提案**。
+
+    没跑完的条目 `after` 直接沿用 `before`（等于「不改」），并在 `note` 里标
+    `未完成`。这样界面照常能看 diff、能把已完成的改动应用掉——而不是点了停止
+    就整份白做（旧行为）。一份都没跑完时返回 None，调用方按「纯取消」处理。
+    """
+    done = {int(k): v for k, v in (merged or {}).items() if v}
+    if not done:
+        return None
+    base = int(cue_span[0]) if cue_span is not None else 1
+    items = []
+    for idx in range(1, len(texts) + 1):
+        hit = done.get(idx)
+        before = texts[idx - 1]
+        if hit:
+            items.append(
+                {
+                    "i": base + idx - 1,
+                    "before": before,
+                    "after": str(hit.get("text") or before),
+                    "note": str(hit.get("note") or ""),
+                }
+            )
+        else:
+            items.append(
+                {
+                    "i": base + idx - 1,
+                    "before": before,
+                    "after": before,
+                    "note": "未完成（已停止）",
+                }
+            )
+    proposal = proposals.build_proposal(
+        kind="polish",
+        src_lang=lang,
+        texts=texts,
+        items=items,
+        model=cfg.model,
+        entry=entry,
+        chunks=total_chunks,
+        source_path=source_path,
+        texts_b=texts_b,
+        cue_span=cue_span,
+    )
+    proposal["partial"] = True
+    proposal["completed_items"] = len(done)
+    proposal["warnings"] = list(warnings or [])[:5]
+    return proposal
 
 
 # --------------------------------------------------------------------------- 手动通道
@@ -446,6 +553,7 @@ def proposal_from_srt(
     texts_b: list[str] | None = None,
     range_from: int | None = None,
     range_to: int | None = None,
+    flatten_newlines: bool = True,
 ) -> tuple[dict, list[str]]:
     """把模型回吐的修正版 SRT 变成 polish 提案。
 
@@ -463,6 +571,7 @@ def proposal_from_srt(
     只按顺序取文本，所以两种写法都能安全映射回 k..m；只要**条数**对得上。
     """
     from .proposal_srt import align_model_srt
+    from .punctuation_clean import LONG_CARD_DURATION, flatten_newlines as _flatten_newlines
 
     source_texts = [c.text for c in cues]
     total = len(source_texts)
@@ -491,7 +600,15 @@ def proposal_from_srt(
     )
     overrides: dict[int, str] = {}
     for offset, (_before, after) in enumerate(pairs):
-        overrides[start + offset] = after
+        text_val = after
+        if flatten_newlines and ("\n" in text_val or "\r" in text_val):
+            src_cue = slice_cues[offset]
+            if not (
+                "\n" in str(src_cue.text or "")
+                and (float(src_cue.end) - float(src_cue.start)) > LONG_CARD_DURATION
+            ):
+                text_val, _ = _flatten_newlines(text_val)
+        overrides[start + offset] = text_val
     items = [
         {
             "i": first + offset,

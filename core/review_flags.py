@@ -1,0 +1,449 @@
+"""核对台**疑难句标记**（人工「待回听 / 低把握」）与字幕稳定身份（2026-12-08）。
+
+## 为什么标记挂在字幕身份上，而不是挂在数组下标上
+
+用户标「这句先放近似文本，之后再回听」之后，还会继续编辑：改错字、微调时间、
+把一句切成两句、把几句合并。标记若按**下标**存，中间删掉一句就会整体错位，
+标错到别的句子上——那是比「标记丢了」更坏的结果。所以：
+
+- 每条字幕有一个**稳定 id**（``SubtitleCue.id``）。旧数据没有 id 时由
+  :func:`assign_missing_ids` 按内容确定性补号，所以同一份 SRT 读两次得到同一组 id；
+- 标记以 ``{id, start, end, text}`` 的形式存在会话里（见 ``Session.uncertain``），
+  ``id`` 是主身份，后三项只在「整表被外部替换、id 全换掉」时做一次兜底匹配；
+- 历史快照里标记与 cues 在**同一份** ``WorkspaceState`` 里，所以标记的增删
+  与字幕编辑共用一条 50 步时间线（一次 ⌘Z 不会只退其中一半）。
+
+## 切割 / 合并 / 删除的继承规则
+
+| 编辑 | 标记怎么走 |
+| --- | --- |
+| 改文字 / 改时间（id 不变） | 原样保留；锚点文本与时间跟着刷新 |
+| 切成两句 | **两句都继承**标记（疑点静默丢失比多标一句更糟） |
+| 合并多句（任一有标记） | 合并后的句子保留标记 |
+| 删除标记句 | 标记随之消失（它指向的那句话已经没了） |
+| 整表替换（导入 / 重转） | 只在 ``id`` 能匹配时保留；匹配不上就清除，并返回被清除的条数供界面提示 |
+| 撤销 / 重做 / 历史跳转 | 随历史快照一起回滚 |
+
+## 纯函数边界
+
+本模块不 import fastapi / 任何会话对象，服务层与渲染层都只调这里的函数；
+``node --test`` 不覆盖它，对应 pytest 在 ``tests/test_review_flags.py``。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterable, Sequence
+
+from .textio import write_text_atomic
+
+log = logging.getLogger(__name__)
+
+# 一条字幕在历史快照 / 边车里最多带多少字的锚点文本（与断点同一口径）。
+MAX_ANCHOR_TEXT = 200
+
+# 视觉上取「区分大小写」的稳定口径：同一句原文在两台机器上补出的 id 必须一致。
+_ID_PREFIX = "c"
+_ID_LEN = 10
+
+
+def _norm_text(text: object) -> str:
+    """归一化原文：多行合成一行、压掉多余空白（与渲染层 ``normText`` 同口径）。"""
+    return re.sub(r"\s+", " ", str(text or "")).strip()
+
+
+def make_cue_id(start: float, end: float, text: str, salt: int = 0) -> str:
+    """按内容算一个确定性 id：同一句字幕（同一毫秒区间 + 同一文本）永远得到同一个号。
+
+    ``salt`` 只用于「内容完全相同的重复条目」：同一份 SRT 里若有两行起止与文本
+    一模一样，第二行用 ``salt=2`` 补出不同的号，避免两条字幕共用一个身份。
+    """
+    raw = f"{round(float(start) * 1000)}|{round(float(end) * 1000)}|{_norm_text(text)}"
+    if salt:
+        raw = f"{raw}|{salt}"
+    return _ID_PREFIX + hashlib.sha1(raw.encode("utf-8")).hexdigest()[:_ID_LEN]
+
+
+def assign_missing_ids(cues: Sequence[object]) -> list[object]:
+    """给没有 ``id`` 的字幕补一个确定性 id（原地写回并返回同一个列表）。
+
+    这是**旧数据兼容**的唯一入口：``SubtitleCue`` 从磁盘 / API 重建时带上旧文件里
+    的 id；老工程没有 id 时在这里补，不改变任何时间与文本。
+    """
+    seen: dict[str, int] = {}
+    for cue in cues:
+        current = str(getattr(cue, "id", "") or "").strip()
+        if current:
+            continue
+        salt = 0
+        while True:
+            candidate = make_cue_id(
+                float(getattr(cue, "start", 0.0) or 0.0),
+                float(getattr(cue, "end", 0.0) or 0.0),
+                str(getattr(cue, "text", "") or ""),
+                salt,
+            )
+            if candidate not in seen:
+                break
+            salt += 1
+        seen[candidate] = 1
+        try:
+            setattr(cue, "id", candidate)
+        except AttributeError:  # pragma: no cover - 冻结对象不该走到这里
+            pass
+    return list(cues)
+
+
+def next_fresh_id(cues: Iterable[object]) -> str:
+    """给「新插入的一条」算一个不会与现有 id 冲突的号（时间 + 文本仍可能撞，所以带序号）。"""
+    existing = {str(getattr(cue, "id", "") or "") for cue in cues}
+    for salt in range(0, 1000):
+        candidate = make_cue_id(0.0, 0.0, f"new-cue-{salt}")
+        if candidate not in existing:
+            return candidate
+    # 极端情况（1000 条同内容的空句）退化成随机尾巴，宁可不确定也不要撞号。
+    return _ID_PREFIX + hashlib.sha1(f"{id(cues)}-{len(existing)}".encode()).hexdigest()[:_ID_LEN]
+
+
+def fresh_id_for(start: float, end: float, text: str, cues: Iterable[object] = ()) -> str:
+    """新字幕的 id：先按内容算，撞号再加盐（同一句原文插两次也能区分）。"""
+    existing = {str(getattr(cue, "id", "") or "") for cue in cues}
+    for salt in range(0, 1000):
+        candidate = make_cue_id(start, end, text, salt)
+        if candidate not in existing:
+            return candidate
+    return next_fresh_id(cues)
+
+
+# ---------------------------------------------------------------------------
+# 标记状态
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class UncertainFlag:
+    """一条「待回听」标记。``id`` 是主身份，其余是兜底锚点。"""
+
+    id: str
+    start: float = 0.0
+    end: float = 0.0
+    text: str = ""
+    at: float = 0.0
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "start": round(float(self.start), 3),
+            "end": round(float(self.end), 3),
+            "text": _norm_text(self.text)[:MAX_ANCHOR_TEXT],
+            "at": float(self.at or 0.0),
+        }
+
+    @classmethod
+    def from_dict(cls, raw: dict | None) -> "UncertainFlag | None":
+        if not isinstance(raw, dict):
+            return None
+        cue_id = str(raw.get("id") or "").strip()
+        if not cue_id:
+            return None
+        try:
+            start = max(0.0, float(raw.get("start") or 0.0))
+            end = max(start, float(raw.get("end") or start))
+        except (TypeError, ValueError):
+            start, end = 0.0, 0.0
+        try:
+            at = float(raw.get("at") or 0.0)
+        except (TypeError, ValueError):
+            at = 0.0
+        return cls(
+            id=cue_id,
+            start=start,
+            end=end,
+            text=_norm_text(raw.get("text"))[:MAX_ANCHOR_TEXT],
+            at=at,
+        )
+
+
+def normalize_flags(raw: object) -> list[dict]:
+    """把任意来源（前端 / 边车文件）收敛成稳定形状：去重、排序、丢掉坏项。"""
+    items: list[UncertainFlag] = []
+    seen: set[str] = set()
+    if isinstance(raw, dict):
+        raw = raw.get("flags")
+    for item in raw if isinstance(raw, (list, tuple)) else []:
+        flag = UncertainFlag.from_dict(item if isinstance(item, dict) else None)
+        if flag is None or flag.id in seen:
+            continue
+        seen.add(flag.id)
+        items.append(flag)
+    items.sort(key=lambda f: (f.start, f.id))
+    return [flag.to_dict() for flag in items]
+
+
+def flag_ids(flags: Sequence[dict]) -> set[str]:
+    return {str(item.get("id") or "") for item in flags if item.get("id")}
+
+
+def is_flagged(flags: Sequence[dict], cue_id: str) -> bool:
+    return bool(cue_id) and cue_id in flag_ids(flags)
+
+
+def _anchor(flag: dict) -> tuple[str, float, float]:
+    return (
+        _norm_text(flag.get("text")),
+        float(flag.get("start") or 0.0),
+        float(flag.get("end") or 0.0),
+    )
+
+
+def rebuild_flags(
+    flags: Sequence[dict],
+    cues: Sequence[object],
+    *,
+    dropped: int = 0,
+) -> list[dict]:
+    """整表替换之后重算标记列表。
+
+    - ``id`` 还在新表里：保留，并把锚点文本 / 时间刷新成新表的值；
+    - ``id`` 不在，但新表里**恰好只有一条**字幕的（文本 + 起止）与锚点完全一致：
+      认它（这是「外部重排但内容没变」的常见情形）；
+    - 其余一律丢弃（返回的列表里不再包含它）；调用方用 ``dropped`` 的差值
+      决定是否提示用户「整表替换后 N 条疑难标记已清除」。
+    """
+    if not flags:
+        return []
+    by_id = {str(getattr(cue, "id", "") or ""): cue for cue in cues}
+    by_anchor: dict[tuple[str, float, float], list[object]] = {}
+    for cue in cues:
+        key = (
+            _norm_text(getattr(cue, "text", "")),
+            round(float(getattr(cue, "start", 0.0) or 0.0), 3),
+            round(float(getattr(cue, "end", 0.0) or 0.0), 3),
+        )
+        by_anchor.setdefault(key, []).append(cue)
+
+    out: list[UncertainFlag] = []
+    for item in flags:
+        cue = by_id.get(str(item.get("id") or ""))
+        if cue is None:
+            text, start, end = _anchor(item)
+            matches = by_anchor.get((text, round(start, 3), round(end, 3)), [])
+            if len(matches) == 1:
+                cue = matches[0]
+        if cue is None:
+            continue
+        out.append(
+            UncertainFlag(
+                id=str(getattr(cue, "id", "") or item.get("id") or ""),
+                start=float(getattr(cue, "start", 0.0) or 0.0),
+                end=float(getattr(cue, "end", 0.0) or 0.0),
+                text=str(getattr(cue, "text", "") or ""),
+                at=float(item.get("at") or 0.0),
+            )
+        )
+    return normalize_flags([flag.to_dict() for flag in out])
+
+
+def toggle_flag(
+    flags: Sequence[dict],
+    cue: object,
+    *,
+    on: bool | None = None,
+    at: float = 0.0,
+) -> list[dict]:
+    """给一条字幕加 / 去标记（``on=None`` = 切换）。返回新列表，不改入参。
+
+    标记**不改字幕文本**、也不冒充模型置信度：它只是人写下的一句「这句要回听」。
+    """
+    cue_id = str(getattr(cue, "id", "") or "")
+    if not cue_id:
+        return list(flags)
+    current = list(flags)
+    exists = is_flagged(current, cue_id)
+    want = (not exists) if on is None else bool(on)
+    if want and not exists:
+        current.append(
+            UncertainFlag(
+                id=cue_id,
+                start=float(getattr(cue, "start", 0.0) or 0.0),
+                end=float(getattr(cue, "end", 0.0) or 0.0),
+                text=str(getattr(cue, "text", "") or ""),
+                at=at,
+            ).to_dict()
+        )
+        return normalize_flags(current)
+    if not want and exists:
+        return normalize_flags([item for item in current if item.get("id") != cue_id])
+    # 状态没变也要把锚点刷新一次：用户可能改了时间又点了同一枚按钮。
+    if exists:
+        refreshed: list[dict] = []
+        for item in current:
+            if item.get("id") != cue_id:
+                refreshed.append(item)
+                continue
+            refreshed.append(
+                UncertainFlag(
+                    id=cue_id,
+                    start=float(getattr(cue, "start", 0.0) or 0.0),
+                    end=float(getattr(cue, "end", 0.0) or 0.0),
+                    text=str(getattr(cue, "text", "") or ""),
+                    at=float(item.get("at") or 0.0),
+                ).to_dict()
+            )
+        return normalize_flags(refreshed)
+    return normalize_flags(current)
+
+
+def split_flag(
+    flags: Sequence[dict],
+    cue: object,
+    new_cue: object,
+    at: float = 0.0,
+) -> list[dict]:
+    """切割字幕之后：原句保留标记，**后半段也继承一份**。
+
+    疑点静默丢失比多标一句更糟（用户没法知道刚才标记的到底是哪一半）。
+    ``cue`` 是切割前的那一句（前半段沿用了它的 id），``new_cue`` 是新产生的后半段。
+    """
+    cue_id = str(getattr(cue, "id", "") or "")
+    new_id = str(getattr(new_cue, "id", "") or "")
+    if not cue_id or not is_flagged(flags, cue_id) or not new_id:
+        return list(flags)
+    out = [item for item in flags]
+    out.append(
+        UncertainFlag(
+            id=new_id,
+            start=float(getattr(new_cue, "start", 0.0) or 0.0),
+            end=float(getattr(new_cue, "end", 0.0) or 0.0),
+            text=str(getattr(new_cue, "text", "") or ""),
+            at=at,
+        ).to_dict()
+    )
+    return normalize_flags(out)
+
+
+def merge_flags(
+    flags: Sequence[dict],
+    members: Sequence[object],
+    merged: object,
+    at: float = 0.0,
+) -> list[dict]:
+    """合并字幕之后：只要任一成员有标记，合并后的句子保留标记（只留一条）。"""
+    merged_id = str(getattr(merged, "id", "") or "")
+    if not merged_id:
+        return list(flags)
+    member_ids = {str(getattr(cue, "id", "") or "") for cue in members}
+    member_ids.discard("")
+    if not (member_ids & flag_ids(flags)):
+        return list(flags)
+    kept = [item for item in flags if item.get("id") not in member_ids]
+    kept.append(
+        UncertainFlag(
+            id=merged_id,
+            start=float(getattr(merged, "start", 0.0) or 0.0),
+            end=float(getattr(merged, "end", 0.0) or 0.0),
+            text=str(getattr(merged, "text", "") or ""),
+            at=at,
+        ).to_dict()
+    )
+    return normalize_flags(kept)
+
+
+def drop_flags(flags: Sequence[dict], cue_ids: Iterable[str]) -> list[dict]:
+    """删除字幕之后：指向这些 id 的标记随句一起消失。"""
+    gone = {str(cue_id or "") for cue_id in cue_ids}
+    gone.discard("")
+    if not gone:
+        return list(flags)
+    return normalize_flags([item for item in flags if item.get("id") not in gone])
+
+
+def resolve_flag_rows(flags: Sequence[dict], cues: Sequence[object]) -> list[int]:
+    """标记 → 当前表里的行号（按时间升序）；对不上任何一句的标记返回 ``-1`` 之外的下标。
+
+    返回的列表与 ``flags`` 一一对应且**保持时间顺序**，渲染层的「上一条 / 下一条」
+    直接按它走，不自己再算一遍匹配规则。
+    """
+    by_id = {str(getattr(cue, "id", "") or ""): index for index, cue in enumerate(cues)}
+    rows: list[int] = []
+    for item in normalized_order(flags, cues):
+        rows.append(by_id.get(str(item.get("id") or ""), -1))
+    return rows
+
+
+def normalized_order(flags: Sequence[dict], cues: Sequence[object]) -> list[dict]:
+    """按「当前表里的行序」重排标记；对不上任何一句的标记排在最后（仍返回，供清理）。"""
+    by_id = {str(getattr(cue, "id", "") or ""): index for index, cue in enumerate(cues)}
+    items = list(flags)
+
+    def key(item: dict) -> tuple[int, float]:
+        row = by_id.get(str(item.get("id") or ""))
+        return (row if row is not None else 10**9, float(item.get("start") or 0.0))
+
+    items.sort(key=key)
+    return items
+
+
+def flagged_cue_ids(flags: Sequence[dict], cues: Sequence[object]) -> set[str]:
+    """当前表里**仍然存在**的标记句 id 集合（界面上「N 条疑难」用的就是它的长度）。"""
+    existing = {str(getattr(cue, "id", "") or "") for cue in cues}
+    return flag_ids(flags) & existing
+
+
+# ---------------------------------------------------------------------------
+# 落盘（与校对断点同一套指纹与原子写）
+# ---------------------------------------------------------------------------
+
+UNCERTAIN_VERSION = 1
+
+
+def store_path(output_dir: str | Path, media_path: str | Path) -> Path:
+    """标记边车：`{output_dir}/bookmarks/{stem}.{指纹}.uncertain.json`。
+
+    与断点同一个目录、同一套「路径 + 大小 + mtime」指纹：同名换版本的片源不会
+    套上旧的疑难列表，同名不同目录也不会互相覆盖。
+    """
+    from core.review_bookmark import _identity  # 同一套指纹，只维护一份实现
+
+    stem = Path(str(media_path or "")).stem or "media"
+    return Path(output_dir) / "bookmarks" / f"{stem}.{_identity(media_path)}.uncertain.json"
+
+
+def load_uncertain(output_dir: str | Path, media_path: str | Path) -> list[dict]:
+    """读标记；不存在 / 损坏 / 空文件都返回空列表（可选状态，不能挡导入）。"""
+    path = store_path(output_dir, media_path)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if isinstance(data, dict):
+        data = data.get("flags")
+    return normalize_flags(data)
+
+
+def save_uncertain(
+    output_dir: str | Path,
+    media_path: str | Path,
+    flags: Sequence[dict] | None,
+) -> Path | None:
+    """原子写标记列表；清空时写一个空数组而不是删文件（撤销要能写回来）。
+
+    失败不抛给调用方——标记写不进去不能挡住字幕编辑，只记一条 warning。
+    """
+    path = store_path(output_dir, media_path)
+    payload = {
+        "version": UNCERTAIN_VERSION,
+        "flags": normalize_flags(flags),
+    }
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_text_atomic(path, json.dumps(payload, ensure_ascii=False))
+        return path
+    except OSError:
+        log.warning("疑难句标记落盘失败 | %s", path, exc_info=True)
+        return None

@@ -7,9 +7,14 @@ import {
   autoChapterName,
   chapterOrdinal,
   chineseNumber,
+  findUncoveredGaps,
   formatChapterName,
+  hasOutOfOrderNumbers,
   isAutoTitle,
+  matchesTemplate,
   normalizeTemplate,
+  parseTemplateOrdinal,
+  renumberMarksByTime,
 } from '../renderer/src/lib/chapterNaming.ts';
 
 test('中文序号：个位 / 十几 / 几十 / 百位', () => {
@@ -48,14 +53,81 @@ test('替换占位符', () => {
   assert.equal(formatChapterName('章节', 2), '章节 二');
 });
 
-test('只认系统自动标题', () => {
+test('只认系统自动标题（含当前模板生成的序号名，不碰用户自定义名）', () => {
   assert.equal(isAutoTitle(''), true);
   assert.equal(isAutoTitle('时刻点 14:06'), true);
   assert.equal(isAutoTitle('时刻点 0:14:06'), true);
   assert.equal(isAutoTitle('场景 00:10–14:06'), true);
-  assert.equal(isAutoTitle('章节一'), false, '用户可能自己起了这个名字，不要动');
-  assert.equal(isAutoTitle('场景 3'), false);
+  assert.equal(isAutoTitle('章节一'), true);
+  assert.equal(isAutoTitle('章节四', '章节{num}'), true);
+  assert.equal(isAutoTitle('Scene 3', 'Scene {n}'), true);
+  assert.equal(isAutoTitle('章节一', 'Scene {n}'), false);
+  assert.equal(isAutoTitle('场景 3', '章节{num}'), false);
   assert.equal(isAutoTitle('开场'), false);
+  assert.equal(isAutoTitle('开场访谈'), false);
+  assert.equal(isAutoTitle('章节一 访谈'), false);
+});
+
+test('模板精准匹配与序号提取', () => {
+  assert.equal(parseTemplateOrdinal('章节四', '章节{num}'), 4);
+  assert.equal(parseTemplateOrdinal('章节十二', '章节{num}'), 12);
+  assert.equal(parseTemplateOrdinal('章节零', '章节{num}'), null);
+  assert.equal(parseTemplateOrdinal('Scene 3', 'Scene {n}'), 3);
+  assert.equal(parseTemplateOrdinal('二·2', '{num}·{n}'), 2);
+  assert.equal(parseTemplateOrdinal('二·3', '{num}·{n}'), null);
+  assert.equal(matchesTemplate('第十二幕', '第{num}幕'), true);
+  assert.equal(matchesTemplate('开场', '第{num}幕'), false);
+});
+
+test('检测编号顺序倒挂并按时间重排（保留用户自定义名与时刻点）', () => {
+  const marks = [
+    { id: 'm-head', start: 23.67, end: 854.69, title: '章节四' },
+    { id: 'p-1', start: 100, end: null, title: '重要时刻点' },
+    { id: 'm-1', start: 4854, end: 6652, title: '章节一' },
+    { id: 'm-2', start: 6652, end: 8325, title: '章节二' },
+    { id: 'm-3', start: 8325, end: 9600, title: '章节三' },
+  ];
+  assert.equal(hasOutOfOrderNumbers(marks, '章节{num}'), true);
+
+  const renumbered = renumberMarksByTime(marks, '章节{num}', { onlyAuto: true });
+  assert.deepEqual(
+    renumbered.map((m) => [m.id, m.title]),
+    [
+      ['m-head', '章节一'],
+      ['p-1', '重要时刻点'],
+      ['m-1', '章节二'],
+      ['m-2', '章节三'],
+      ['m-3', '章节四'],
+    ],
+  );
+  assert.equal(hasOutOfOrderNumbers(renumbered, '章节{num}'), false);
+
+  const mixed = [
+    { id: 'c1', start: 0, end: 60, title: '开场访谈' },
+    { id: 'a1', start: 60, end: 120, title: '章节三' },
+    { id: 'c2', start: 120, end: 180, title: '高潮段' },
+    { id: 'a2', start: 180, end: 240, title: '章节一' },
+  ];
+  assert.deepEqual(
+    renumberMarksByTime(mixed, '章节{num}', { onlyAuto: true }).map((m) => m.title),
+    ['开场访谈', '章节一', '高潮段', '章节二'],
+  );
+  assert.deepEqual(
+    renumberMarksByTime(mixed, '章节{num}', { onlyAuto: false }).map((m) => m.title),
+    ['章节一', '章节二', '章节三', '章节四'],
+  );
+});
+
+test('未覆盖空白段检测与后端同口径', () => {
+  const marks = [
+    { id: 'c1', start: 100, end: 200, title: '章节一' },
+    { id: 'c2', start: 210, end: 300, title: '章节二' },
+    { id: 'p1', start: 150, end: null, title: '时刻点' },
+  ];
+  assert.deepEqual(findUncoveredGaps(marks, 400, 30), [
+    { start: 0, end: 100, duration: 100 },
+    { start: 300, end: 400, duration: 100 },
+  ]);
 });
 
 test('序号只数区间章节，按起点排序', () => {

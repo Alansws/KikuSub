@@ -7,20 +7,47 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+import logging
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
+from core import ai_trace
 from core.audit import load_audit_payload
+from core.sensitive import MODE_SENSITIVE, normalize_mode
 
-from .deps import get_session
+from .deps import get_session, note_actor_activity, resolve_scope
+from .routes_ai import active_local_batch
 from .security import require_token
-from .sessions import Session
+from . import workspace as workspace_store
+from .sessions import Session, media_cache_key
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(tags=["session"], dependencies=[Depends(require_token)])
 
 
 class BindRequest(BaseModel):
     media_id: str
+
+
+class ModeRequest(BaseModel):
+    mode: str
+    remember: bool = True
+
+
+class ScopeSetRequest(BaseModel):
+    chapter: str = ""
+    start: float | None = None
+    end: float | None = None
+    label: str = ""
+
+
+def _active_scope_payload(request: Request, session: Session) -> dict | None:
+    if session.get_active_scope() is None:
+        return None
+    return resolve_scope(session, request=request, use_active_scope=True)
 
 
 @router.get("/api/session")
@@ -31,6 +58,7 @@ def read_session(request: Request, session: Session = Depends(get_session)) -> d
             media = request.app.state.media.get(session.media_id).to_dict()
         except Exception:
             media = None
+    revs = session.revisions()
     return {
         "id": session.id,
         "media": media,
@@ -42,6 +70,244 @@ def read_session(request: Request, session: Session = Depends(get_session)) -> d
         "export_ui": dict(session.export_ui),
         "ai_draft": dict(session.ai_draft),
         "bookmark": session.bookmark_state(),
+        "uncertain": session.uncertain_state(),
+        "mode": session.mode,
+        "sensitive": session.mode == MODE_SENSITIVE,
+        "workspace_revision": revs["workspace"],
+        "revisions": revs,
+        "active_scope": _active_scope_payload(request, session),
+        "agent_activity": dict(session.agent_activity) if session.agent_activity else None,
+    }
+
+
+def _latest_trace_html(request: Request, session: Session) -> str:
+    """返回最新本地模型留痕回放页路径（存在时），供驾驶舱一键打开。"""
+    cand = str(getattr(session, "last_trace_html", "") or "").strip()
+    if cand and Path(cand).exists():
+        return cand
+    out_dir = getattr(getattr(request.app.state, "config", None), "output_dir", None)
+    if not out_dir:
+        return ""
+    try:
+        listing = ai_trace.list_trace_sessions(out_dir, limit=1)
+        sessions_list = listing.get("sessions") or []
+        if sessions_list:
+            html_path = str(sessions_list[0].get("html_path") or "")
+            if html_path and Path(html_path).exists():
+                return html_path
+        idx_path = str(listing.get("index_html") or "")
+        if idx_path and Path(idx_path).exists():
+            return idx_path
+    except Exception:  # noqa: BLE001
+        return ""
+    return ""
+
+
+@router.get("/api/workspace/status")
+def workspace_status(
+    request: Request,
+    session: Session = Depends(get_session),
+    timeline_limit: int = Query(default=30, ge=1, le=80),
+    timeline_since: int | None = Query(default=None, ge=0),
+) -> dict:
+    """极轻量工作区同步状态：返回版本号、活跃任务、时间线、安全模式与最近一次 Agent 动态。"""
+    active = request.app.state.jobs.active()
+    active_job = None
+    if active is not None:
+        snap = active.snapshot()
+        active_job = {
+            "id": snap["id"],
+            "kind": snap["kind"],
+            "status": snap["status"],
+            "percent": snap["percent"],
+            "stage": snap["stage"],
+            "elapsed_s": snap.get("elapsed_s", snap.get("elapsed", 0.0)),
+            "eta_s": snap.get("eta_s"),
+            "rate_label": snap.get("rate_label", ""),
+            "scope_label": snap.get("scope_label", ""),
+            "model": snap.get("model", ""),
+            "context_length": snap.get("context_length"),
+            "cancelable": bool(snap.get("cancelable", True)),
+        }
+    local_batch = active_local_batch(request.app)
+    if active_job is None and local_batch is not None:
+        active_job = {
+            "id": local_batch.get("id", ""),
+            "kind": local_batch.get("kind", "local_batch"),
+            "status": local_batch.get("status", "running"),
+            "percent": local_batch.get("percent", 0),
+            "stage": local_batch.get("stage", ""),
+            "elapsed_s": local_batch.get("elapsed_s", 0.0),
+            "eta_s": local_batch.get("eta_s"),
+            "rate_label": local_batch.get("rate_label", ""),
+            "scope_label": local_batch.get("scope_label", ""),
+            "model": local_batch.get("model", ""),
+            "context_length": local_batch.get("context_length"),
+            "cancelable": bool(local_batch.get("cancelable", True)),
+        }
+    revs = session.revisions()
+    cues = session.review_cues
+    total_cues = len(cues)
+    translations_summary: dict[str, dict] = {}
+    for lang, track in (session.translations or {}).items():
+        aligned = len(track.texts) == total_cues
+        missing_idx: list[int] = []
+        stale_idx: list[int] = []
+        translated_cnt = 0
+        if aligned:
+            for pos, cue in enumerate(cues):
+                tr = (track.texts[pos] or "").strip()
+                if not tr:
+                    missing_idx.append(pos + 1)
+                else:
+                    translated_cnt += 1
+                    base_t = track.base[pos] if pos < len(track.base) else ""
+                    if base_t != cue.text:
+                        stale_idx.append(pos + 1)
+        translations_summary[lang] = {
+            "total": total_cues,
+            "aligned": aligned,
+            "translated": translated_cnt,
+            "missing": len(missing_idx) if aligned else total_cues,
+            "stale": len(stale_idx),
+            "missing_indices": missing_idx[:100],
+            "stale_indices": stale_idx[:100],
+        }
+    last_anom = getattr(session, "_last_anomaly_scan", None)
+    last_anom_summary = (
+        {
+            "revision": last_anom.get("revision"),
+            "current": last_anom.get("revision") == revs["workspace"],
+            "range": last_anom.get("range"),
+            "count": last_anom.get("count", 0),
+            "indices": list(last_anom.get("indices") or [])[:100],
+            "updated_at": last_anom.get("updated_at"),
+        }
+        if isinstance(last_anom, dict)
+        else None
+    )
+    return {
+        "session_id": session.id,
+        "media_id": session.media_id,
+        "workspace_revision": revs["workspace"],
+        "revisions": revs,
+        "cue_count": total_cues,
+        "alt_cue_count": len(session.alt_review.cues) if session.alt_review else 0,
+        "can_undo": session.can_undo,
+        "can_redo": session.can_redo,
+        "undo_label": session.undo_label(),
+        "redo_label": session.redo_label(),
+        "mode": session.mode,
+        "sensitive": session.mode == MODE_SENSITIVE,
+        "translations": translations_summary,
+        "last_anomaly_scan": last_anom_summary,
+        "active_job": active_job,
+        "active_local_batch": local_batch,
+        "active_scope": _active_scope_payload(request, session),
+        "agent_activity": dict(session.agent_activity) if session.agent_activity else None,
+        "agent_timeline": session.timeline_snapshot(
+            limit=timeline_limit,
+            since_id=timeline_since,
+        ),
+        "trace_html": _latest_trace_html(request, session),
+    }
+
+
+@router.get("/api/workspace/scope")
+def get_workspace_scope(request: Request, session: Session = Depends(get_session)) -> dict:
+    """查询当前会话活跃作用域锁。"""
+    return {
+        "active_scope": _active_scope_payload(request, session),
+        "workspace_revision": session.workspace_revision,
+    }
+
+
+@router.put("/api/workspace/scope")
+def set_workspace_scope(
+    payload: ScopeSetRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """设置会话活跃作用域锁（按章节名/ID 或时间区间）。"""
+    chapter_q = str(payload.chapter or "").strip()
+    if not chapter_q and (payload.start is None and payload.end is None):
+        raise HTTPException(
+            status_code=422,
+            detail="设置作用域必须提供 chapter 或 start/end 时间区间",
+        )
+    if not chapter_q and payload.start is None:
+        raise HTTPException(status_code=422, detail="按时间设置作用域必须同时提供 start 与 end")
+    resolved = resolve_scope(
+        session,
+        request=request,
+        chapter=chapter_q or None,
+        from_time=payload.start,
+        to_time=payload.end,
+        use_active_scope=False,
+    )
+    if resolved is None:
+        raise HTTPException(status_code=422, detail="无法解析作用域")
+    if str(payload.label or "").strip():
+        resolved["label"] = str(payload.label).strip()[:80]
+    saved = session.set_active_scope(resolved)
+    live = _active_scope_payload(request, session) or saved
+    note_actor_activity(
+        request,
+        session,
+        f"锁定工作作用域：{live.get('label') or live.get('range_tc') or ''}",
+        focus_time=live.get("start"),
+    )
+    return {
+        "active_scope": live,
+        "workspace_revision": session.workspace_revision,
+    }
+
+
+@router.delete("/api/workspace/scope")
+def clear_workspace_scope(
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """清除会话活跃作用域锁。"""
+    session.set_active_scope(None)
+    note_actor_activity(request, session, "解除工作作用域锁定")
+    return {
+        "active_scope": None,
+        "cleared": True,
+        "workspace_revision": session.workspace_revision,
+    }
+
+
+@router.get("/api/session/mode")
+def read_session_mode(session: Session = Depends(get_session)) -> dict:
+    """查询当前会话的安全模式（standard / sensitive）。"""
+    return {
+        **session.mode_state(),
+        "workspace_revision": session.workspace_revision,
+    }
+
+
+@router.post("/api/session/mode")
+def update_session_mode(
+    payload: ModeRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """切换当前会话的安全模式；remember=True 时按媒体指纹落盘记忆。"""
+    try:
+        normalized = normalize_mode(payload.mode, strict=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    state = session.set_mode(
+        normalized,
+        remember=bool(payload.remember),
+        output_dir=request.app.state.config.output_dir,
+    )
+    label = "切换安全模式：敏感隔离" if normalized == MODE_SENSITIVE else "切换安全模式：常规模式"
+    note_actor_activity(request, session, label)
+    return {
+        **state,
+        "workspace_revision": session.workspace_revision,
     }
 
 
@@ -52,9 +318,20 @@ def bind_media(payload: BindRequest, request: Request, session: Session = Depend
     except Exception as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     changed = session.media_id != info.id
+    previous_media_path = str(session.media_path or "")
     session.media_id = info.id
     session.media_path = str(info.path)
     if changed:
+        # 音频急救候选是一次性试听素材（几秒钟的 wav），换片要清掉**上一部片**的
+        # 候选（方案 §2.6 生命周期）。只清属于旧媒体指纹的那些：候选目录是进程级
+        # 共享的，另一个窗口可能正在看别的片子。
+        try:
+            from core.rescue import store as rescue_store
+
+            if previous_media_path:
+                rescue_store.clear_for_media(previous_media_path)
+        except Exception:  # noqa: BLE001 - 清理失败不能挡住换片
+            log.debug("清理急救候选目录失败", exc_info=True)
         # 换片必须清空上一部片的字幕 / 译文 / 历史：否则新片核对台会继续
         # 显示上一部的原文字幕，而译文轨还会永远占着，软件看起来彻底不可用。
         session.reset_for_media()
@@ -76,10 +353,116 @@ def bind_media(payload: BindRequest, request: Request, session: Session = Depend
         media_path=session.media_path,
         output_dir=request.app.state.config.output_dir,
     )
+    # 疑难句标记同理（按字幕稳定 id 存，同一部片重开还在）。
+    session.sync_uncertain(
+        media_path=session.media_path,
+        output_dir=request.app.state.config.output_dir,
+    )
+    # 安全模式按媒体指纹记忆：敏感片再次打开自动保持 sensitive，防止误退回 standard。
+    session.sync_mode(
+        media_path=session.media_path,
+        output_dir=request.app.state.config.output_dir,
+    )
+    note_actor_activity(request, session, f"打开媒体：{info.name}")
+    # 工作区自动保存：换片时先让上一部片的保存器把脏数据刷盘并停掉，
+    # 再给新片挂一个新的。顺序不能反，否则上一部片最后一秒的改动会写进新片的快照。
+    from .workspace import WorkspacePersister, load_for_session
+
+    output_dir = request.app.state.config.output_dir
+    previous = getattr(session, "persister", None)
+    if previous is not None and getattr(previous, "_session", None) is session:
+        previous.stop()
+    session.media_key = media_cache_key(session.media_path)
+    session.persister = WorkspacePersister(session, output_dir)
+    # 无损快照优先；没有就只读迁移旧版 `.autosave_draft.srt + .i18n.json`。
+    # 它在边车恢复之后执行，因为快照里还带着章节 / 断点 / 疑难标记。
+    workspace = load_for_session(session, output_dir)
+    if workspace.get("restored"):
+        log.info(
+            "工作区已恢复 | source=%s | cues=%d | tracks=%s",
+            workspace.get("source"),
+            workspace.get("cues", 0),
+            sorted((workspace.get("translations") or {}).keys()),
+        )
+    note_actor_activity(request, session, f"打开媒体：{info.name}")
     return {
         "id": session.id,
         "media": info.to_dict(),
         "review_cleared": changed,
         "alt_review": session.alt_review_summary(),
         "bookmark": session.bookmark_state(),
+        "uncertain": session.uncertain_state(),
+        "mode": session.mode,
+        "sensitive": session.mode == MODE_SENSITIVE,
+        "workspace": workspace,
     }
+
+
+class FlushRequest(BaseModel):
+    """退出 Flush 的请求体：`reason` 只用于日志，别的字段都是可选开关。"""
+
+    reason: str = "quit"
+    stop: bool = False
+
+
+@router.post("/api/session/flush")
+def flush_workspace(
+    payload: FlushRequest | None = None,
+    request: Request = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    """**同步**把工作区落盘，供主进程在 `before-quit` 里阻塞等待。
+
+    这是 K-1「退出两阶段 Flush」的握手点：主进程发起后要拿到 200 才继续退出，
+    最多等 1.5 秒（见 `desktop/main/main.cjs`）。即使这个请求丢了，
+    sidecar 的 lifespan shutdown 里还有一次 `flush_all()` 兜底。
+
+    `stop=true` 会顺手停掉防抖计时器，供「确定要退出了」时使用。
+    """
+    output_dir = request.app.state.config.output_dir if request is not None else ""
+    saved = workspace_store.save_now(session, output_dir or ".") if output_dir else {"ok": False}
+    stopped = 0
+    if payload is not None and payload.stop:
+        stopped = request.app.state.sessions.flush_all(stop=True)
+    persister = getattr(session, "persister", None)
+    if persister is not None and payload is not None and payload.stop:
+        persister.stop(flush=False)
+    return {
+        "ok": bool(saved.get("ok")) or not session.review_cues,
+        "flushed_sessions": stopped,
+        "cues": len(session.review_cues),
+        "translations": sorted(session.translations),
+        "path": saved.get("path", ""),
+        "reason": payload.reason if payload is not None else "manual",
+    }
+
+
+@router.post("/api/session/track-pref")
+def set_track_pref(
+    payload: dict,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """记录核对台的显示轨道 / 播放头（属于工作区状态，退出重开要回来）。
+
+    这两个值不压历史：来回切个「仅看译文」不该占一格 ⌘Z。
+    但下一次工作区落盘会带上它们，所以重开能原样恢复。
+    """
+    pref = payload.get("track_pref")
+    if isinstance(pref, dict):
+        session.track_pref = {
+            "track": str(pref.get("track") or ""),
+            "lang": str(pref.get("lang") or ""),
+        }
+    try:
+        playhead = float(payload.get("playhead"))
+    except (TypeError, ValueError):
+        playhead = None
+    if playhead is not None:
+        session.playhead = max(0.0, playhead)
+    persister = getattr(session, "persister", None)
+    if persister is not None:
+        persister.flush()
+    return {"track_pref": dict(session.track_pref), "playhead": session.playhead}
+
+

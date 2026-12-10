@@ -35,29 +35,34 @@ const MEDIA = path.join(os.tmpdir(), 'kikusub-ai-workbench-shots', 'media.mp4');
 const HELPERS = String.raw`
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const rail = () =>
-    [...document.querySelectorAll('.aiw-rail-item')].map((b) =>
-      b.querySelector('.aiw-rail-count')?.textContent.trim());
+    [...document.querySelectorAll('.reshape .compact-pill')].map((b) => {
+      const m = /·\s*(\d+)\s*条/.exec(b.getAttribute('title') || '');
+      return m ? m[1] : '';
+    });
   const doneFlags = () =>
-    [...document.querySelectorAll('.aiw-rail-flag')].map((f) => f.classList.contains('done'));
+    [...document.querySelectorAll('.reshape .compact-pill')].map((b) => b.classList.contains('done'));
   const chip = () => {
-    const hit = [...document.querySelectorAll('.aiw-chip')]
-      .map((e) => e.textContent.replace(/\s+/g, ' ').trim())
-      .find((t) => t.includes('已覆盖'));
-    return hit || '';
+    const pills = [...document.querySelectorAll('.reshape .compact-pill')];
+    if (!pills.length) return '';
+    const done = pills.filter((b) => b.classList.contains('done')).length;
+    return '已覆盖 ' + done + '/' + pills.length + ' 段';
   };
   const banner = () =>
-    document.querySelector('.aiw-banner.warn')?.textContent.replace(/\s+/g, ' ').trim() || '';
-  const btn = (label) =>
-    [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === label);
-  const byText = (part) =>
-    [...document.querySelectorAll('button')].find((b) => b.textContent.includes(part));
+    document.querySelector('.reshape .aiw-banner.err, .reshape .aiw-banner.warn')?.textContent.replace(/\s+/g, ' ').trim() || '';
+  const btn = (label, root = document) =>
+    [...root.querySelectorAll('button')].find((b) => b.textContent.trim() === label);
+  const byText = (part, root = document) =>
+    [...root.querySelectorAll('button')].find((b) => b.textContent.includes(part));
+  const nav = (label) =>
+    [...document.querySelectorAll('.sb-item')].find((el) =>
+      (el.getAttribute('aria-label') || '').startsWith(label));
   const toggleSource = async (label) => {
-    document.querySelector('.wdl-params-btn')?.click();
+    document.querySelector('.reshape .wdl-params-btn')?.click();
     await sleep(200);
-    btn(label)?.click();
+    btn(label, document.querySelector('.ui-pop'))?.click();
     await sleep(250);
     if (document.querySelector('.ui-pop')) {
-      document.querySelector('.wdl-params-btn')?.click();
+      document.querySelector('.reshape .wdl-params-btn')?.click();
       await sleep(150);
     }
   };
@@ -66,9 +71,9 @@ const HELPERS = String.raw`
     chip: chip(),
     done: doneFlags(),
     banner: banner(),
-    copyDisabled: byText('复制')?.disabled ?? null,
-    replanVisible: Boolean(btn('重新定计划')),
-    restoreVisible: Boolean(btn('恢复上一版分段')),
+    copyDisabled: byText('复制提示词', document.querySelector('.reshape'))?.disabled ?? null,
+    replanVisible: Boolean(btn('重新定计划', document.querySelector('.reshape'))),
+    restoreVisible: Boolean(btn('恢复上一版分段', document.querySelector('.reshape'))),
   });
   function makeSrt(count) {
     const tc = (v) => {
@@ -87,25 +92,32 @@ const HELPERS = String.raw`
   }
   /** 覆盖当前段：打开粘贴窗 → 粘 100 条新稿 → 解析 → 覆盖。 */
   async function coverSegment(count) {
-    byText('粘贴结果')?.click();
+    byText('粘贴结果', document.querySelector('.reshape'))?.click();
     await sleep(250);
     const box = document.querySelector('.ui-sheet .paste-box');
     if (!box) return false;
     box.value = makeSrt(count);
     box.dispatchEvent(new Event('input', { bubbles: true }));
     await sleep(200);
-    byText('解析并预检')?.click();
+    byText('解析并预检', document.querySelector('.ui-sheet'))?.click();
     await sleep(1400);
-    const apply = [...document.querySelectorAll('button')]
-      .find((b) => /覆盖第|确认覆盖|覆盖核对台/.test(b.textContent));
+    const apply = btn('应用到核对台', document.querySelector('.reshape .aiw-applybar'));
     if (!apply) return false;
     apply.click();
-    await sleep(1800);
+    await sleep(300);
+    if (document.querySelector('.ui-sheet')) {
+      btn('应用到核对台', document.querySelector('.ui-sheet'))?.click();
+    }
+    await sleep(1600);
     return true;
   }
   const openReshape = async () => {
-    document.querySelectorAll('.sb-item')[5]?.click();
-    await sleep(1400);
+    nav('AI 润色')?.click();
+    await sleep(400);
+    [...document.querySelectorAll('.ai-polish-page .mode-row .ui-seg-item')]
+      .find((el) => el.textContent.includes('重排断句'))
+      ?.click();
+    await sleep(1200);
   };
 `;
 
@@ -147,7 +159,6 @@ const FLOW = `(async () => {
 
 const STALE = `(async () => {
   ${HELPERS}
-  window.confirm = () => false; // 「重新定计划」的二次确认：先拒绝，停在横幅上取证
   await sleep(1200);
   await openReshape();
   const out = {};
@@ -156,16 +167,24 @@ const STALE = `(async () => {
   out.afterApply = snapshot();
 
   // 同一部片、media.id 不变，但在核对台删掉一条字幕
-  document.querySelectorAll('.sb-item')[2]?.click();
+  nav('核对台')?.click();
   await sleep(1300);
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
   await sleep(1300);
   await openReshape();
   out.afterExternalEdit = snapshot();
 
-  // 手动重新分段（这次放行确认）
-  window.confirm = () => true;
-  btn('重新定计划')?.click();
+  // 先点「重新定计划」再取消，确认走的是异步确认 Sheet
+  btn('重新定计划', document.querySelector('.reshape'))?.click();
+  await sleep(250);
+  btn('取消', document.querySelector('.ui-sheet'))?.click();
+  await sleep(250);
+  out.afterCancelReplan = snapshot();
+
+  // 再次点「重新定计划」并确认
+  btn('重新定计划', document.querySelector('.reshape'))?.click();
+  await sleep(250);
+  btn('重新切段', document.querySelector('.ui-sheet'))?.click();
   await sleep(1600);
   out.afterReplan = snapshot();
   return JSON.stringify(out);

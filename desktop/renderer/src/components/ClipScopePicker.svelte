@@ -21,6 +21,7 @@
     matchedChapterId,
     normalizeClip,
     scopeForChapter,
+    type ChapterScopeOption,
     type ClipScope,
   } from '../lib/clipRange';
   import { app, exporter, setExportClip } from '../lib/store.svelte';
@@ -31,12 +32,20 @@
     label = '处理范围',
     showCounts = true,
     disabled = false,
+    onDark = false,
   }: {
     /** 紧凑版：润色 / 翻译页顶栏用（单行、无大边框）。 */
     compact?: boolean;
     label?: string;
     showCounts?: boolean;
     disabled?: boolean;
+    /**
+     * 放在**暗色舞台**上时开（2026-12 · P4-2：导出页把它搬进了监看卡的卡片头）。
+     *
+     * 卡片头是深色底，而本组件默认用 `--ink-3`（浅色主题下是深灰），
+     * 深底浅色主题下会**看不见**。开了这个开关改用 HUD 墨色。
+     */
+    onDark?: boolean;
   } = $props();
 
   const duration = $derived(app.media?.duration || 0);
@@ -49,7 +58,7 @@
   /** 自定义输入框的草稿；只在「自定义」模式出现。 */
   let startText = $state('');
   let endText = $state('');
-  let editing = $state(false);
+  let focusedField = $state<null | 'start' | 'end'>(null);
 
   $effect(() => {
     // 章节随影片保存：进入任一页面都把它读进来（换片后旧列表会被服务端清掉）。
@@ -58,7 +67,7 @@
   });
 
   $effect(() => {
-    if (editing) return;
+    if (focusedField) return;
     startText = formatClock(scope.start);
     endText = scope.end > 0 ? formatClock(scope.end) : '';
   });
@@ -67,10 +76,18 @@
     !(scope.end > 0) ? 'full' : activeId ? `chapter:${activeId}` : 'custom',
   );
 
+  function optionCaption(option: ChapterScopeOption): string {
+    const base = `${option.title} · ${formatClock(option.start)} → ${formatClock(option.end)}`;
+    const cov = option.coverage;
+    if (!cov || !cov.cue_count) return base;
+    const tr = cov.translated_count > 0 ? ` · 已译 ${cov.translated_count}` : '';
+    return `${base}（${cov.cue_count} 条${tr}）`;
+  }
+
   function applySelect(value: string) {
     if (disabled) return;
     if (value === 'full') {
-      editing = false;
+      focusedField = null;
       setExportClip(FULL_CLIP);
       return;
     }
@@ -78,12 +95,12 @@
       const id = value.slice('chapter:'.length);
       const option = options.find((item) => item.id === id);
       if (!option) return;
-      editing = false;
+      focusedField = null;
       setExportClip(scopeForChapter(option));
       return;
     }
     // 自定义：以当前范围起手，方便微调；当前是全片就从 0 开始
-    editing = true;
+    focusedField = null;
     const base: ClipScope = scope.end > 0 ? scope : { start: 0, end: Math.min(120, duration || 120), label: '' };
     startText = formatClock(base.start);
     endText = base.end > 0 ? formatClock(base.end) : '';
@@ -96,7 +113,7 @@
     const end = rawEnd === null ? Math.max(start, duration || start) : rawEnd;
     const next = normalizeClip(customScope(start, end), duration);
     if (!(next.end - next.start > 0)) return;
-    editing = false;
+    focusedField = null;
     setExportClip(next);
   }
 
@@ -106,12 +123,12 @@
       commitCustom();
     } else if (event.key === 'Escape') {
       event.preventDefault();
-      editing = false;
+      focusedField = null;
     }
   }
 </script>
 
-<div class="clip-scope" class:compact class:on={scope.end > 0} aria-label={label || '处理范围'}>
+<div class="clip-scope" class:compact class:on={scope.end > 0} class:on-dark={onDark} aria-label={label || '处理范围'}>
   {#if label}
     <span class="clip-label">{label}</span>
   {/if}
@@ -126,7 +143,7 @@
       <option value="full">全片</option>
       {#each options as option (option.id)}
         <option value={`chapter:${option.id}`}>
-          {option.title} · {formatClock(option.start)} → {formatClock(option.end)}
+          {optionCaption(option)}
         </option>
       {/each}
       <option value="custom">自定义起止时间</option>
@@ -134,14 +151,18 @@
     <Icon name="chevrons-up-down" size={11} />
   </span>
 
-  {#if editing || selectValue === 'custom'}
+  {#if selectValue === 'custom'}
     <span class="clip-custom">
       <input
         class="clip-time"
         type="text"
         bind:value={startText}
+        onfocus={() => (focusedField = 'start')}
         onkeydown={onCustomKey}
-        onblur={commitCustom}
+        onblur={() => {
+          focusedField = null;
+          commitCustom();
+        }}
         title="起点（mm:ss）"
         aria-label="片段起点"
         {disabled}
@@ -151,8 +172,12 @@
         class="clip-time"
         type="text"
         bind:value={endText}
+        onfocus={() => (focusedField = 'end')}
         onkeydown={onCustomKey}
-        onblur={commitCustom}
+        onblur={() => {
+          focusedField = null;
+          commitCustom();
+        }}
         title="终点（mm:ss）；留空 = 片尾"
         aria-label="片段终点"
         {disabled}
@@ -188,17 +213,27 @@
   }
   .clip-scope.compact {
     gap: 6px;
+    /* 紧凑版是**一行**（导出页卡片头 / 润色页顶栏都是单行布局）：
+       窄窗时不要把「标签 + 下拉 + 计数」折成三行。 */
+    flex-wrap: nowrap;
   }
   .clip-label {
     font-size: 12px;
-    color: var(--text-3);
+    color: var(--ink-3);
     white-space: nowrap;
+    /* 空间不够时**标签先让位**：下拉框（当前值）比标签重要，不能被裁掉。 */
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .clip-select-wrap {
     position: relative;
     display: inline-flex;
     align-items: center;
     min-width: 0;
+    /* 下拉框不缩：它是当前值，必须完整可读。 */
+    flex: 0 0 auto;
   }
   .clip-select-wrap > :global(svg) {
     position: absolute;
@@ -213,7 +248,7 @@
     font-size: 12px;
     font-weight: 500;
     height: 26px;
-    max-width: 240px;
+    max-width: 300px;
     padding: 0 var(--sp-6) 0 10px;
     border-radius: var(--rad-control);
     border: 1px solid var(--btn-line);
@@ -261,16 +296,20 @@
   }
   .clip-arrow {
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .clip-count {
     font-size: 11.5px;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .clip-count b {
-    color: var(--text);
+    color: var(--ink);
   }
   .clip-count.warn b {
     color: var(--danger);
@@ -279,5 +318,27 @@
     font-size: 11.5px;
     color: var(--danger);
     white-space: nowrap;
+  }
+
+  /**
+   * 暗底变体（`onDark`）：卡片头是深色舞台，浅色主题下的深灰标签看不见。
+   *
+   * 只改**墨色**，不改控件皮肤（下拉框仍是浅底，这正是它该有的样子 ——
+   * 一个浅色输入控件放在深底上是可读的）。
+   */
+  .clip-scope.on-dark .clip-label {
+    color: var(--hud-ink-2);
+  }
+  .clip-scope.on-dark .clip-count {
+    color: var(--hud-ink-2);
+  }
+  .clip-scope.on-dark .clip-count b {
+    color: var(--hud-ink);
+  }
+  .clip-scope.on-dark .clip-warn {
+    color: var(--danger);
+  }
+  .clip-scope.on-dark .clip-select-wrap > :global(svg) {
+    color: var(--ink-3);
   }
 </style>

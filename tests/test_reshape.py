@@ -288,6 +288,39 @@ def test_from_text_rejects_plain_text(client: TestClient) -> None:
     assert "缺少时间码" in res.json()["detail"]
 
 
+def test_from_text_flattens_oral_newlines_and_preserves_long_cards(client: TestClient) -> None:
+    multiline_srt = (
+        "1\n00:00:00,140 --> 00:00:10,390\n作品タイトル\nバイノーラル録音\n\n"
+        "2\n00:00:12,000 --> 00:00:15,500\n脳みそが気持ちいいこと\n求め出してる\n\n"
+        "3\n00:00:16,000 --> 00:00:18,000\nHello,\nworld\n"
+    )
+    # 默认 flatten_newlines=True：>7s 视觉卡保留换行，口语单条自动合行
+    res = client.post(
+        "/api/ai/reshape/from-text",
+        headers=HEADERS,
+        json={"text": multiline_srt, "from_index": 1},
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["flattened_newlines"] == 2
+    assert [c["text"] for c in data["cues"]] == [
+        "作品タイトル\nバイノーラル録音",
+        "脳みそが気持ちいいこと求め出してる",
+        "Hello, world",
+    ]
+    assert any("已合为单行 2 条" in n["text"] for n in data["notes"])
+
+    # 显式关闭 flatten_newlines=False：全部原样保留
+    res_keep = client.post(
+        "/api/ai/reshape/from-text",
+        headers=HEADERS,
+        json={"text": multiline_srt, "from_index": 1, "flatten_newlines": False},
+    )
+    assert res_keep.status_code == 200, res_keep.text
+    assert res_keep.json()["flattened_newlines"] == 0
+    assert res_keep.json()["cues"][1]["text"] == "脳みそが気持ちいいこと\n求め出してる"
+
+
 def test_apply_replaces_whole_table(client: TestClient) -> None:
     parsed = client.post(
         "/api/ai/reshape/from-text", headers=HEADERS, json={"text": SRT, "from_index": 1}

@@ -5,12 +5,22 @@
     title = '',
     description = '',
     compact = false,
+    /**
+     * 标题右侧补一条细横线（2026-12-10）。
+     *
+     * 导出的检查器里分组是密集堆叠的：标题只有 11.5px 灰字，上下各 12/6px 间距，
+     * 看起来像「浮在两块卡片缝里」而不是「一段的开头」。加一条贯穿到右边缘的
+     * hairline 之后，标题有了光学锚点，分组边界一眼可辨——macOS 系统设置的
+     * 分组标签就是这个做法。默认关闭，避免影响全站 73 处既有版式。
+     */
+    rule = false,
     headerAction = undefined,
     children,
   }: {
     title?: string;
     description?: string;
     compact?: boolean;
+    rule?: boolean;
     headerAction?: Snippet;
     children?: Snippet;
   } = $props();
@@ -18,9 +28,12 @@
 
 <section class="ui-group" class:ui-group-compact={compact}>
   {#if title || headerAction}
-    <div class="ui-group-head">
+    <div class="ui-group-head" class:ui-group-head-rule={rule}>
       {#if title}
         <h3 class="ui-group-title">{title}</h3>
+      {/if}
+      {#if rule}
+        <span class="ui-group-rule" aria-hidden="true"></span>
       {/if}
       {#if headerAction}
         <div class="ui-group-action">
@@ -43,7 +56,7 @@
   .ui-group {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--sp-2);
   }
 
   .ui-group-head {
@@ -52,6 +65,18 @@
     justify-content: space-between;
     gap: var(--sp-2);
     padding: 0 var(--sp-4);
+    min-height: 18px;
+  }
+  /* 带 rule 时：标题贴左，横线吃掉剩余宽度，右端回到 16px 边距。 */
+  .ui-group-head-rule {
+    justify-content: flex-start;
+    gap: var(--sp-2);
+  }
+  .ui-group-rule {
+    flex: 1 1 auto;
+    height: 0.5px;
+    min-width: 12px;
+    background: var(--line-2);
   }
   .ui-group-title {
     margin: 0;
@@ -60,6 +85,7 @@
     line-height: 16px;
     letter-spacing: 0.01em;
     color: var(--ink-2);
+    flex: 0 0 auto;
   }
   .ui-group-action {
     display: inline-flex;

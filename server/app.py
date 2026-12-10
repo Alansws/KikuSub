@@ -17,6 +17,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from core import agent_diag
 from core.paths import MODELS_DIR, ensure_usable_cwd
 from core.presets import PresetStore
 from core.procutil import reset_shutdown, terminate_all_processes
@@ -27,13 +28,17 @@ from .config import ServerConfig
 from .jobs import JobManager
 from .media import MediaError, MediaStore
 from .routes_ai import router as ai_router
+from .routes_audio_clip import router as audio_clip_router
 from .routes_bookmark import router as bookmark_router
 from .routes_alt_review import router as alt_review_router
 from .routes_chapters import router as chapters_router
 from .routes_cues import router as cues_router
 from .routes_export import router as export_router
+from .routes_filler import router as filler_router
 from .routes_glossary import router as glossary_router
+from .routes_handoff import router as handoff_router
 from .routes_jobs import router as jobs_router
+from .routes_lexicon import router as lexicon_router
 from .routes_media import router as media_router
 from .routes_presets import router as presets_router
 from .routes_proposals import router as proposals_router
@@ -41,6 +46,7 @@ from .routes_evidence import router as evidence_router
 from .routes_prompts import router as prompts_router
 from .routes_qa import router as qa_router
 from .routes_report import router as report_router
+from .routes_rescue import router as rescue_router
 from .routes_session import router as session_router
 from .routes_settings import router as settings_router
 from .routes_reshape import router as reshape_router
@@ -85,8 +91,15 @@ async def _lifespan(app: FastAPI):
     try:
         yield
     finally:
-        # 退出收尾：先让任务拿到取消信号，再杀掉仍在跑的 ffmpeg。
-        # 顺序不能反：反了会让 worker 在清理之后又 spawn 一个子进程。
+        # 退出收尾：**先把工作区刷盘**，再取消任务、杀 ffmpeg。
+        # 顺序不能反：反了会让 worker 在清理之后又 spawn 一个子进程；而刷盘放在
+        # 最前面，是因为它必须拿到「任务被取消之前」的最后一份完整状态。
+        # 这是 K-1 的「退出两阶段 Flush」在内核一侧的那一半（另一半在主进程
+        # `before-quit` 里发 `/api/session/flush` 并等确认）。
+        try:
+            app.state.sessions.flush_all()
+        except Exception:  # noqa: BLE001
+            pass
         try:
             app.state.jobs.cancel_all(reason="应用正在退出，任务已取消")
         except Exception:  # noqa: BLE001
@@ -95,10 +108,92 @@ async def _lifespan(app: FastAPI):
             app.state.tts.close()
         except Exception:  # noqa: BLE001
             pass
+        # 取消之后再刷一次：worker 可能在收到取消信号后回写「已完成的字幕」，
+        # 那一份也该落盘（K-1 验收要求「取消后保存已完成字幕」不被退出吃掉）。
+        try:
+            app.state.sessions.flush_all()
+        except Exception:  # noqa: BLE001
+            pass
         try:
             terminate_all_processes(2.0)
         except Exception:  # noqa: BLE001
             pass
+
+
+def _session_diag_snapshot(session) -> dict:
+    if session is None:
+        return {}
+    cues = getattr(session, "review_cues", None) or []
+    total = len(cues)
+    tr_parts: list[str] = []
+    for lang, track in (getattr(session, "translations", None) or {}).items():
+        if len(track.texts) == total:
+            filled = sum(1 for t in track.texts if (t or "").strip())
+            tr_parts.append(f"{lang}:{filled}/{total}")
+        else:
+            tr_parts.append(f"{lang}:misaligned")
+    active_scope = getattr(session, "active_scope", None)
+    return {
+        "cue_count": total,
+        "alt_cue_count": len(session.alt_review.cues) if getattr(session, "alt_review", None) else 0,
+        "workspace_revision": getattr(session, "workspace_revision", 0),
+        "mode": getattr(session, "mode", "standard"),
+        "translations_summary": ",".join(tr_parts) if tr_parts else "",
+        "scope_label": str(active_scope.get("label") or "") if isinstance(active_scope, dict) else "",
+        "session_run_id": str(getattr(session, "diag_run_id", "") or ""),
+    }
+
+
+_AUX_METADATA_GET_PATHS = frozenset(
+    {"/api/chapters", "/api/settings", "/api/presets", "/api/engines", "/api/projects/recent"}
+)
+_HEAVY_CLI_CMDS = frozenset({"transcribe", "retry", "export", "local-llm", "clean-punct"})
+
+
+def _infer_diag_op(method: str, path: str, cli_cmd: str) -> str:
+    if method == "GET" and path in _AUX_METADATA_GET_PATHS and cli_cmd in _HEAVY_CLI_CMDS:
+        return f"get:{path}"
+    if cli_cmd:
+        return cli_cmd
+    if path == "/api/evidence/gaps":
+        return "scan_gaps"
+    if path == "/api/evidence/range/metrics":
+        return "probe"
+    if path == "/api/jobs" and method == "POST":
+        return "job.submit"
+    if path == "/api/ai/local-vision":
+        return "local_vision"
+    if path == "/api/ai/local-vision/ocr":
+        return "local_vision_ocr"
+    if path == "/api/ai/local-model/load":
+        return "local_model.load"
+    if path == "/api/session/mode" and method == "POST":
+        return "mode.set"
+    if path == "/api/export/srt":
+        return "export.srt"
+    return f"{method.lower()}:{path}"
+
+
+def _should_record_diag(method: str, path: str, actor: str, status_code: int, explicit_op: str) -> bool:
+    if not path.startswith("/api/"):
+        return False
+    if path in {"/api/health", "/api/config", "/api/log"} or path.startswith("/api/diagnostics/runs"):
+        return False
+    if path.endswith("/peaks"):
+        return False
+    if status_code >= 400 and (actor == "cli" or explicit_op):
+        return True
+    if explicit_op:
+        return True
+    if actor != "cli":
+        return False
+    # 跳过纯轮询接口，避免事件流膨胀
+    if method == "GET" and (
+        path in {"/api/workspace/status", "/api/session", "/api/session/mode", "/api/ai/local-model/status", "/api/ai/local-traces"}
+        or path.startswith("/api/jobs/")
+    ):
+        return False
+    return True
 
 
 def create_app(config: ServerConfig | None = None) -> FastAPI:
@@ -124,7 +219,9 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     # TTS 的引擎是懒加载的：这里只建管理器，不 import torch、不占显存。
     app.state.tts = TTSManager(config.output_dir, model_dir=config.tts_model_dir)
     app.state.jobs = JobManager(
-        config.output_dir, on_heavy_job=app.state.tts.release
+        config.output_dir,
+        on_heavy_job=app.state.tts.release,
+        settings_path=config.settings_path,
     )
 
     # 渲染进程可能以 file:// 或 vite dev server 为 origin 发请求；真正的门是 token，
@@ -153,6 +250,17 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
 
         req_id = uuid.uuid4().hex[:8]
         request.state.req_id = req_id
+        actor_hdr = (request.headers.get("x-kikusub-actor") or "").strip().lower()
+        sid_hdr = (
+            request.headers.get("x-kikusub-session", "")
+            or request.cookies.get("kikusub_sid", "")
+        ).strip()
+        pre_session = (
+            app.state.sessions.get(sid_hdr)
+            if sid_hdr and hasattr(app.state, "sessions")
+            else None
+        )
+        state_before = _session_diag_snapshot(pre_session) if actor_hdr == "cli" else {}
         started = time.perf_counter()
         try:
             response = await call_next(request)
@@ -163,6 +271,59 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         elapsed = (time.perf_counter() - started) * 1000
         response.headers["X-Request-Id"] = req_id
         path = request.url.path
+        explicit_op = str(getattr(request.state, "diag_op", "") or "")
+        if _should_record_diag(request.method, path, actor_hdr, response.status_code, explicit_op):
+            try:
+                bound_s = getattr(request.state, "session", None) or pre_session
+                media_p = getattr(bound_s, "media_path", "") if bound_s is not None else ""
+                stem = Path(media_p).stem if media_p else "session"
+                if not getattr(app.state, "_agent_runs_pruned", False):
+                    app.state._agent_runs_pruned = True
+                    agent_diag.prune_old_runs(app.state.config.output_dir)
+                cli_cmd = (request.headers.get("x-kikusub-command") or "").strip()[:64]
+                diag_op = explicit_op or _infer_diag_op(request.method, path, cli_cmd)
+                run_id = str(getattr(bound_s, "diag_run_id", "") or "") if bound_s is not None else ""
+                active_scope = getattr(bound_s, "active_scope", None) if bound_s is not None else None
+                scope_label = str(active_scope.get("label") or "") if isinstance(active_scope, dict) else ""
+                recorder = agent_diag.AgentRunRecorder(
+                    app.state.config.output_dir,
+                    media_stem=stem,
+                    run_id=run_id,
+                    scope_label=scope_label,
+                )
+                recorder.record(
+                    op=diag_op,
+                    actor=actor_hdr or "gui",
+                    method=request.method,
+                    path=path,
+                    http_status=response.status_code,
+                    ok=200 <= response.status_code < 400,
+                    elapsed_ms=int(elapsed),
+                    req_id=req_id,
+                    params=getattr(request.state, "diag_params", None),
+                    state_before=state_before,
+                    state_after=_session_diag_snapshot(bound_s),
+                    metrics=getattr(request.state, "diag_metrics", None),
+                    session_run_id=run_id,
+                    scope_label=scope_label,
+                )
+            except Exception:  # noqa: BLE001
+                log.debug("记录 Agent 诊断事件失败", exc_info=True)
+        if (
+            request.method in {"POST", "PATCH", "PUT", "DELETE"}
+            and 200 <= response.status_code < 300
+            and path.startswith("/api/")
+            and not getattr(request.state, "activity_noted", False)
+        ):
+            actor = (request.headers.get("x-kikusub-actor") or "").strip().lower()
+            bound_session = getattr(request.state, "session", None)
+            if actor and bound_session is not None:
+                fallback_label = (
+                    (request.headers.get("x-kikusub-actor-label") or "").strip()
+                    or bound_session.undo_label()
+                    or f"{request.method} {path}"
+                )
+                bound_session.note_activity(source=actor, label=fallback_label, path=path)
         if path.startswith(("/api", "/media")):
             noisy = path.endswith("/peaks") or path.startswith("/media/")
             important = (
@@ -215,16 +376,24 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
 
     app.include_router(media_router)
     app.include_router(cues_router)
+    app.include_router(audio_clip_router)
     app.include_router(chapters_router)
     app.include_router(bookmark_router)
     app.include_router(export_router)
+    # 句首语气词清理（预览 / 提交同一函数）与用户词表读写
+    app.include_router(filler_router)
     app.include_router(glossary_router)
+    # 跨影片个人词库（卡片 CRUD / 导入导出 / 速查 / 批匹配）
+    app.include_router(lexicon_router)
+    app.include_router(handoff_router)
     app.include_router(presets_router)
     app.include_router(prompts_router)
     app.include_router(proposals_router)
     app.include_router(evidence_router)
     app.include_router(jobs_router)
     app.include_router(report_router)
+    # 音频急救候选音频走 /media/rescue/*（?token= 鉴权），必须在 media 路由之后也不冲突
+    app.include_router(rescue_router)
     app.include_router(qa_router)
     app.include_router(session_router)
     app.include_router(settings_router)

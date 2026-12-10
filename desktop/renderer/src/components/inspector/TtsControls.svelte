@@ -1,57 +1,44 @@
 <script lang="ts">
   /**
-   * 当前条目的朗读控件（TTS）：常驻一个图标按钮 + 音色下拉，其余收进按需展开的面板。
+   * 核对台当前条目的轻量朗读触发器（Phase 4 瘦身版：1195 行 → ~220 行）：
    *
-   * 2026-11-21（Step 3）从 Inspector 的「TTS 对照」大卡片改过来：那张卡常驻在右栏
-   * 底部，标准窗口高度下会被底部保存栏截断——用户要么滚动才看得见，要么以为没有
-   * 这个功能。核对期间真正高频的只有两件事：**听这一句**、**换音色**，所以它们
-   * 留在操作行里；语速、上传参考音频、从当前句截取、音色库、管理收进「⚙」面板，
-   * 不占常驻高度。
+   * - 操作行内只占一枚紧凑组合键 `[ 🔊 | ▾ ]`，退居配角、不挤占高频编辑按钮；
+   * - 点 `🔊` 直接朗读 / 停止当前句；点 `▾` 弹出轻量音色 + 语速浮层；
+   * - 重型音色库 CRUD、上传参考音、截取建音色、3.3GB 模型下载已迁入
+   *   `TtsVoiceManager`（同时常驻「设置 → 外观与朗读」，也可从此处一键弹独立小窗）。
    *
-   * 只有一处推理入口：`speakCue()` / `previewTtsVoice()`（声音的合成、缓存、
-   * 响度归一都在后端 `core/tts/`）。这里不读 AI Key，也不做云端 TTS。
+   * ## 2026-12-10：弹层改走 `PopoverControl`（portal + 视口夹紧）
+   *
+   * 旧实现是 `position: absolute; right: 0` 挂在 `.tts-split` 上。B4 把 TTS 按钮挪到
+   * 操作行第 2 位后，弹层向左展开，被 `aside.inspector` 的 `overflow: hidden` 与
+   * `.ins-scroll` 的 `overflow-y: auto` 一起切掉了左半边——真机上只剩半个下拉框和
+   * `x | 1.2x`、`管理音色`。边距再怎么调都治不了根：**弹层挂在会被裁的容器里**。
+   *
+   * 现在挂到 `body`（`lib/portal.ts`）并由 `computePopoverPosition()` 做上下翻转与
+   * 视口夹紧。无窗口回归：`tools/shots/verify_popover_clip.mjs`。
    */
   import Icon from '../Icon.svelte';
-  import { MacButton } from '../ui';
+  import { MacButton, PopoverControl, SegmentedControl, type SegmentOption } from '../ui';
+  import TtsManagerModal from '../tts/TtsManagerModal.svelte';
   import {
     app,
     cloneEngineReady,
-    deleteTtsVoice,
-    downloadTtsModel,
-    extractTtsVoiceFromCue,
-    play,
-    previewTtsVoice,
-    renameTtsVoice,
-    setTtsDefaultVoiceId,
     setTtsSpeed,
     setTtsVoiceId,
     speakCue,
     stopTts,
-    toast,
     tts,
     ttsVoice,
-    updateTtsRefText,
-    uploadTtsVoice,
-    uploadTtsVoices,
   } from '../../lib/store.svelte';
 
   let { index }: { index: number } = $props();
 
-  /** 「⚙」面板：语速 / 上传 / 截取 / 音色库 / 管理。默认收起。 */
-  let panelOpen = $state(false);
-  let ttsManage = $state(false);
-  let ttsName = $state('');
-  let ttsRefText = $state('');
-  let ttsSaving = $state(false);
-  let uploadDraft = $state<{ path: string; name: string; refText: string } | null>(null);
-  /** 从当前句截取参考音频：与右键菜单共用后端切片，但入口放在这里。 */
-  let extractDraft = $state<{ index: number; name: string; refText: string } | null>(null);
-  let ttsLibrary = $state(false);
-  let batch = $state<{ done: number; total: number; name: string } | null>(null);
+  let popOpen = $state(false);
+  let modalOpen = $state(false);
+  let modalAction = $state<'library' | 'extract'>('library');
 
   const cue = $derived(app.cues[index] ?? null);
   const selectedTts = $derived(ttsVoice());
-  const downloading = $derived(tts.download?.status === 'running');
   const playingThis = $derived(tts.playing && tts.index === index);
   const loadingThis = $derived(tts.loading && tts.index === index);
   const blocked = $derived(
@@ -59,1135 +46,275 @@
   );
 
   const engineLabel = $derived.by(() => {
-    // 标题跟「当前选中的音色」走：选着 Kyoko 却显示 OmniVoice 会让人以为已经在用克隆。
     if (selectedTts?.kind === 'clone') {
       if (!tts.engine?.installed) return '克隆模型未就绪';
-      return tts.engine.device === 'mps' ? 'OmniVoice · Apple GPU' : 'OmniVoice · CPU';
+      return tts.engine.device === 'mps' ? 'OmniVoice · GPU' : 'OmniVoice · CPU';
     }
     return tts.engine ? '系统语音' : '读取中…';
   });
-  const engineTone = $derived(
-    selectedTts?.kind === 'clone'
-      ? tts.engine?.installed
-        ? 'ready'
-        : 'warn'
-      : tts.engine
-        ? 'system'
-        : 'idle',
-  );
-  const engineTitle = $derived.by(() => {
-    if (selectedTts?.kind === 'clone') {
-      if (!tts.engine?.installed) return '克隆模型还没下载：点「下载克隆模型」后即可用参考音频克隆';
-      const device = tts.engine?.device === 'mps' ? 'Apple GPU' : 'CPU';
-      return `OmniVoice 零样本克隆 · ${device} · ${tts.engine?.loaded ? '权重已加载' : '首次合成时才加载权重'}`;
-    }
-    return 'macOS 系统日语语音：无需模型、零显存，秒出';
-  });
-  const selectedMeta = $derived.by(() => {
-    if (!selectedTts) return '音色读取中…';
-    if (selectedTts.kind === 'clone') {
-      const duration = selectedTts.duration
-        ? `${selectedTts.duration.toFixed(1)}s 参考`
-        : '参考音频';
-      return `${duration} · ${voiceSourceLabel(selectedTts.source)} · 音量已对齐`;
-    }
-    return 'macOS 内置 · 音量已对齐';
-  });
+
   const playTitle = $derived.by(() => {
     if (!cue) return '先选中一条字幕';
     if (selectedTts?.kind === 'clone' && !cloneEngineReady()) {
-      return '克隆模型还没下载：先下载模型或改用系统语音';
+      return '克隆模型还没下载：点右侧箭头进入音色管理下载，或改用系统语音';
     }
-    if (playingThis) return '再点一次停止';
-    return '朗读这句字幕（TTS 合成，不是原片声音）';
+    if (playingThis) return '停止朗读';
+    // P3-2：一眼看到**当前音色名 · 引擎 · 速度**，不用点开弹层才知道用的是什么。
+    const voiceName = selectedTts ? ttsDisplayName(selectedTts) : '系统语音';
+    return `TTS 朗读当前句（${voiceName} · ${engineLabel} · ${tts.speed}×）`;
   });
 
-  // 换句关掉面板：上一句的「管理 / 截取」草稿留在面板里容易改错对象
-  $effect(() => {
-    void index;
-    panelOpen = false;
-    cancelPanels();
-    ttsLibrary = false;
-  });
+  /** P3-2：弹层标题直接写**音色名**（不再是「朗读对照」这种泛称）。 */
+  const voiceLabel = $derived(selectedTts ? ttsDisplayName(selectedTts) : '系统语音');
 
-  // 换一条字幕就停掉上一句的 TTS：否则点下一句时上一句还在念，没法对照。
-  // （这条原来写在 Inspector 里，随 TTS 控件一起搬过来；只读 index，不会被播放状态回环。）
+  const speedOptions: SegmentOption[] = [
+    { value: '0.8', label: '0.8×' },
+    { value: '1', label: '1.0×' },
+    { value: '1.2', label: '1.2×' },
+  ];
+
+  // 换句关闭弹出层并停止上一句朗读
   $effect(() => {
     void index;
+    popOpen = false;
     stopTts();
   });
 
-  /** 播放 / 停止是同一个入口：`speakCue()` 对「正在念这一句」自己会 stop。 */
-  function toggleSpeak() {
-    speakCue(index);
-  }
-
-  function togglePanel() {
-    panelOpen = !panelOpen;
-    if (!panelOpen) cancelPanels();
-  }
-
-  function openManage() {
-    if (!selectedTts || selectedTts.kind !== 'clone') return;
-    ttsName = selectedTts.name;
-    ttsRefText = selectedTts.ref_text || '';
-    uploadDraft = null;
-    extractDraft = null;
-    ttsLibrary = false;
-    ttsManage = !ttsManage;
-  }
-
-  function cancelPanels() {
-    ttsManage = false;
-    uploadDraft = null;
-    extractDraft = null;
-  }
-
-  /** 上次上传参考音频的目录 → 当前视频所在目录 → 系统音乐目录。 */
-  function lastAudioDir(): string {
-    try {
-      const saved = localStorage.getItem('kikusub.lastAudioDir') || '';
-      if (saved) return saved;
-    } catch {
-      /* localStorage 不可用时直接走视频目录 */
-    }
-    const mediaPath = app.media?.path || '';
-    if (mediaPath.includes('/')) return mediaPath.slice(0, mediaPath.lastIndexOf('/'));
-    return '';
-  }
-
-  function voiceSourceLabel(source: Record<string, unknown> | undefined): string {
-    const kind = String(source?.kind || '');
-    if (kind === 'cue') return '视频截取';
-    if (kind === 'upload') return '上传';
-    return '克隆';
-  }
-
-  /** ``say`` 的日语语音名常带「(日语（日本）)」后缀；下拉框里只留可读名。 */
   function ttsDisplayName(voice: { name: string; kind: string }): string {
     if (voice.kind !== 'system') return voice.name;
     return voice.name.replace(/\s*[（(].*[）)]\s*$/, '').trim() || voice.name;
   }
 
-  async function saveManage() {
-    if (!selectedTts) return;
-    ttsSaving = true;
-    try {
-      if (ttsName.trim() && ttsName.trim() !== selectedTts.name) {
-        await renameTtsVoice(selectedTts.id, ttsName.trim());
-      }
-      if (ttsRefText.trim() !== (selectedTts.ref_text || '').trim()) {
-        await updateTtsRefText(selectedTts.id, ttsRefText.trim());
-      }
-      ttsManage = false;
-    } catch (err) {
-      toast(`保存音色失败：${(err as Error).message}`, 'error');
-    } finally {
-      ttsSaving = false;
-    }
-  }
-
-  async function removeManagedVoice() {
-    if (!selectedTts) return;
-    if (!window.confirm(`删除音色「${selectedTts.name}」？参考音频会一起删掉。`)) return;
-    try {
-      await deleteTtsVoice(selectedTts.id);
-      if (tts.defaultVoiceId === selectedTts.id) setTtsDefaultVoiceId('');
-      ttsManage = false;
-      toast('音色已删除', 'info');
-    } catch (err) {
-      toast(`删除音色失败：${(err as Error).message}`, 'error');
-    }
-  }
-
-  async function startModelDownload() {
-    if (
-      !window.confirm(
-        '下载 OmniVoice 克隆模型（约 3.3GB）？\n\n下载后可离线使用；系统语音兜底不受影响。',
-      )
-    ) {
-      return;
-    }
-    await downloadTtsModel();
-  }
-
-  async function chooseUpload() {
-    const paths = await window.kikusub.pickAudio(lastAudioDir());
-    if (!paths.length) return;
-    try {
-      const dir = paths[0].slice(0, paths[0].lastIndexOf('/'));
-      if (dir) localStorage.setItem('kikusub.lastAudioDir', dir);
-    } catch {
-      /* 记不住目录不影响上传 */
-    }
-    ttsManage = false;
-    extractDraft = null;
-    ttsLibrary = false;
-    if (paths.length === 1) {
-      const base = paths[0].split('/').pop()?.replace(/\.[^.]+$/, '') || '新音色';
-      uploadDraft = { path: paths[0], name: base, refText: '' };
-      return;
-    }
-    // OmniVoice 一次只吃一段参考音频；多选就是一次建多个独立音色。
-    const picked = paths.slice(0, 8);
-    if (paths.length > 8) toast('一次最多处理 8 段音频，其余已忽略', 'warn');
-    ttsSaving = true;
-    batch = { done: 0, total: picked.length, name: '' };
-    try {
-      const created = await uploadTtsVoices(picked, (done, total, name) => {
-        batch = { done, total, name };
-      });
-      toast(`已保存 ${created.length} 个克隆音色，可在「音色库」里复用`, 'info');
-    } catch (err) {
-      toast(`上传参考音频失败：${(err as Error).message}`, 'error');
-    } finally {
-      ttsSaving = false;
-      batch = null;
-    }
-  }
-
-  function openExtract() {
-    const current = app.cues[index];
-    if (!app.media) {
-      toast('还没有导入视频，无法截取音轨', 'warn');
-      return;
-    }
-    if (!current) {
-      toast('先在字幕表里选中一句，再截取它的声音', 'warn');
-      return;
-    }
-    ttsManage = false;
-    uploadDraft = null;
-    ttsLibrary = false;
-    extractDraft = {
-      index,
-      name: `角色 ${tts.custom.length + 1}`,
-      refText: current.text,
-    };
-  }
-
-  async function confirmExtract() {
-    if (!extractDraft) return;
-    const draft = extractDraft;
-    if (!draft.name.trim()) {
-      toast('先给音色起个名字', 'warn');
-      return;
-    }
-    ttsSaving = true;
-    try {
-      await extractTtsVoiceFromCue(draft.index, draft.name.trim(), draft.refText.trim());
-      extractDraft = null;
-    } catch (err) {
-      toast(`截取音色失败：${(err as Error).message}`, 'error');
-    } finally {
-      ttsSaving = false;
-    }
-  }
-
-  function openLibrary() {
-    ttsManage = false;
-    uploadDraft = null;
-    extractDraft = null;
-    ttsLibrary = !ttsLibrary;
-  }
-
-  function useLibraryVoice(id: string) {
-    setTtsVoiceId(id);
-    ttsLibrary = false;
-  }
-
-  async function previewLibraryVoice(id: string) {
-    setTtsVoiceId(id);
-    await previewTtsVoice();
-  }
-
-  function manageLibraryVoice(id: string) {
-    setTtsVoiceId(id);
-    const voice = tts.custom.find((item) => item.id === id);
-    if (!voice) return;
-    ttsName = voice.name;
-    ttsRefText = voice.ref_text || '';
-    uploadDraft = null;
-    extractDraft = null;
-    ttsLibrary = false;
-    ttsManage = true;
-  }
-
-  async function removeLibraryVoice(id: string, name: string) {
-    if (!window.confirm(`删除音色「${name}」？参考音频会一起删掉。`)) return;
-    try {
-      await deleteTtsVoice(id);
-      if (tts.defaultVoiceId === id) setTtsDefaultVoiceId('');
-      toast('音色已删除', 'info');
-    } catch (err) {
-      toast(`删除音色失败：${(err as Error).message}`, 'error');
-    }
-  }
-
-  function makeDefaultVoice(id: string, name: string) {
-    setTtsDefaultVoiceId(id);
-    toast(`默认朗读音色已设为「${name}」`);
-  }
-
-  function openVoicesDir() {
-    if (!tts.voicesDir) {
-      toast('还没有音色目录，先保存一个音色', 'warn');
-      return;
-    }
-    void window.kikusub.openPath(tts.voicesDir);
-  }
-
-  async function confirmUpload() {
-    if (!uploadDraft) return;
-    const draft = uploadDraft;
-    if (!draft.name.trim()) {
-      toast('先给音色起个名字', 'warn');
-      return;
-    }
-    ttsSaving = true;
-    try {
-      await uploadTtsVoice(draft.name.trim(), draft.path, draft.refText.trim());
-      uploadDraft = null;
-    } catch (err) {
-      toast(`上传参考音频失败：${(err as Error).message}`, 'error');
-    } finally {
-      ttsSaving = false;
-    }
+  function openManager(action: 'library' | 'extract') {
+    popOpen = false;
+    modalAction = action;
+    modalOpen = true;
   }
 </script>
 
-
-<!-- 常驻：朗读 / 停止 + 音色下拉 + 「⚙」面板开关。放在当前条目的操作行里。 -->
-<MacButton
-  variant="secondary"
-  size="md"
-  active={playingThis}
-  class="tts-listen {playingThis ? 'playing' : ''}"
-  onclick={toggleSpeak}
-  disabled={!cue || blocked}
-  title={playTitle}
-  ariaLabel={playingThis ? '停止朗读' : '朗读当前句'}
+<PopoverControl
+  bind:open={popOpen}
+  align="right"
+  width={248}
+  panelClass="tts-pop"
+  ariaLabel="朗读音色与语速"
 >
-  {#if loadingThis}
-    <span class="spin"></span><span>生成中</span>
-  {:else if playingThis}
-    <Icon name="stop" size={11} /><span>停止</span>
-  {:else}
-    <Icon name="speaker" size={11} /><span>朗读</span>
-  {/if}
-</MacButton>
-
-<div
-  class="tts-select-wrap voice"
-  title={selectedTts
-    ? `音色：${selectedTts.name}（系统语音零显存，克隆音色按角色声线朗读）`
-    : '音色：系统语音零显存，克隆音色按角色声线朗读'}
->
-  <select
-    class="tts-select"
-    value={tts.voiceId}
-    aria-label="朗读音色"
-    onchange={(e) => setTtsVoiceId(e.currentTarget.value)}
-  >
-    {#if tts.custom.length}
-      <optgroup label="克隆音色">
-        {#each tts.custom as voice (voice.id)}
-          <option value={voice.id}>{voice.name}</option>
-        {/each}
-      </optgroup>
-    {/if}
-    <optgroup label="系统音色 · 零显存">
-      {#each tts.system as voice (voice.id)}
-        <option value={voice.id}>{ttsDisplayName(voice)}</option>
-      {/each}
-    </optgroup>
-    {#if !tts.system.length && !tts.custom.length}
-      <option value="">{tts.loaded ? '无可用语音' : '读取中…'}</option>
-    {/if}
-  </select>
-  <Icon name="chevron-down" size={10} />
-</div>
-
-<MacButton
-  variant="ghost"
-  size="md"
-  icon
-  active={panelOpen}
-  class="tts-more {panelOpen ? 'on' : ''}"
-  onclick={togglePanel}
-  ariaExpanded={panelOpen}
-  title="朗读语速 · 上传 / 截取参考音频 · 音色库"
-  ariaLabel="朗读设置"
->
-  <Icon name="gear" size={12} />
-</MacButton>
-
-{#if panelOpen}
-  <div class="tts-panel" role="group" aria-label="朗读语速与音色库">
-    <div class="tts-panel-head">
-      <span class="tts-engine {engineTone}" title={engineTitle}>
-        <i class="tts-status-dot" aria-hidden="true"></i>{engineLabel}
-      </span>
-      <MacButton variant="ghost" size="sm" class="tts-panel-collapse" onclick={togglePanel} title="收起朗读设置">
-        收起
+  {#snippet trigger({ open: isOpen, toggle })}
+    <div class="tts-split">
+      <MacButton
+        variant="secondary"
+        size="sm"
+        icon
+        active={playingThis}
+        class="tts-listen {playingThis ? 'playing' : ''}"
+        onclick={() => speakCue(index)}
+        disabled={!cue || blocked}
+        title={playTitle}
+        ariaLabel={playingThis ? '停止朗读' : '朗读当前句'}
+      >
+        {#if loadingThis}
+          <span class="spin"></span>
+        {:else if playingThis}
+          <Icon name="stop" size={10} />
+        {:else}
+          <Icon name="speaker" size={12} />
+        {/if}
+      </MacButton>
+      <MacButton
+        variant="ghost"
+        size="sm"
+        icon
+        active={isOpen}
+        class="tts-more {isOpen ? 'on' : ''}"
+        onclick={toggle}
+        ariaExpanded={isOpen}
+        title="切换朗读音色、语速或管理克隆音色"
+        ariaLabel="朗读音色与语速"
+      >
+        <Icon name="chevron-down" size={10} />
       </MacButton>
     </div>
-    <!-- 音色的细节读数独占一行：348px 窄栏里把它塞进头部，只会把
-         「音量已对齐」压成「音量已…」（2026-11-26 真机报障）。 -->
-    <p class="tts-meta" title={selectedMeta}>{selectedMeta}</p>
+  {/snippet}
 
-    <!-- 两行等分网格，铺满检查器：第一行 语速 / 上传 / 截取，
-         第二行 音色库 / 管理。三个按钮与下拉同宽，右侧不再空出一块。 -->
-    <div class="tts-panel-grid cols-3">
-      <div class="tts-select-wrap rate" title="语速">
+  {#snippet children()}
+    <!-- P3-2：标题直接写音色名 + 引擎，点开就知道现在用的是谁。 -->
+    <div class="tts-pop-head">
+      <span class="tts-pop-title">{voiceLabel}</span>
+      <span class="tts-pop-engine">{engineLabel}</span>
+    </div>
+
+    <label class="tts-pop-field">
+      <span>音色</span>
+      <div class="tts-select-wrap">
         <select
           class="tts-select"
-          value={tts.speed}
-          aria-label="朗读语速"
-          onchange={(e) => setTtsSpeed(Number(e.currentTarget.value))}
+          value={tts.voiceId}
+          aria-label="朗读音色"
+          onchange={(e) => setTtsVoiceId(e.currentTarget.value)}
         >
-          <option value={0.8}>0.8×</option>
-          <option value={1}>1.0×</option>
-          <option value={1.2}>1.2×</option>
+          {#if tts.custom.length}
+            <optgroup label="克隆音色">
+              {#each tts.custom as voice (voice.id)}
+                <option value={voice.id}>{voice.name}</option>
+              {/each}
+            </optgroup>
+          {/if}
+          <optgroup label="系统音色 · 零显存">
+            {#each tts.system as voice (voice.id)}
+              <option value={voice.id}>{ttsDisplayName(voice)}</option>
+            {/each}
+          </optgroup>
+          {#if !tts.system.length && !tts.custom.length}
+            <option value="">{tts.loaded ? '无可用语音' : '读取中…'}</option>
+          {/if}
         </select>
         <Icon name="chevron-down" size={10} />
       </div>
-      <MacButton
-        variant="secondary"
+    </label>
+
+    <div class="tts-pop-field">
+      <span>语速</span>
+      <SegmentedControl
         size="sm"
-        class="tts-action"
-        onclick={chooseUpload}
-        title="上传 3–10 秒参考音频（单人、干声、无背景音乐）；可一次选多段，每段建一个音色"
-      >
-        <Icon name="export" size={12} /><span>上传</span>
-      </MacButton>
+        block
+        options={speedOptions}
+        value={String(tts.speed)}
+        ariaLabel="朗读语速"
+        onchange={(v) => setTtsSpeed(Number(v))}
+      />
+    </div>
+
+    <div class="tts-pop-foot">
       <MacButton
-        variant="secondary"
+        variant="ghost"
         size="sm"
-        class="tts-action"
-        onclick={openExtract}
+        onclick={() => openManager('extract')}
         disabled={!cue || !app.media}
-        title={!app.media
-          ? '先导入视频'
-          : !cue
-            ? '先选中一句字幕'
-            : '用当前这句的原声建立克隆音色；建议 3–10 秒、单人干声'}
+        title="截取当前句原声建立克隆音色"
       >
-        <Icon name="mic" size={12} /><span>截取</span>
+        <Icon name="mic" size={11} /><span>截取建音色</span>
       </MacButton>
-    </div>
-
-    <div class="tts-panel-grid" class:cols-2={selectedTts?.kind === 'clone' && !ttsLibrary}>
       <MacButton
-        variant="secondary"
+        variant="ghost"
         size="sm"
-        active={ttsLibrary}
-        class="tts-action {ttsLibrary ? 'on' : ''}"
-        onclick={openLibrary}
-        title="保存过的克隆音色都在这里"
+        class="tts-manage-btn"
+        onclick={() => openManager('library')}
+        title="打开完整音色库管理、上传参考音与克隆模型下载"
       >
-        <Icon name="folder" size={12} /><span>音色库</span>
-        {#if tts.custom.length}<b class="tts-count">{tts.custom.length}</b>{/if}
+        <Icon name="gear" size={11} /><span>管理音色</span>
       </MacButton>
-      {#if selectedTts?.kind === 'clone' && !ttsLibrary}
-        <!-- 音色库管理：铅笔（编辑音色），不再复用触发面板的齿轮 -->
-        <MacButton
-          variant="secondary"
-          size="sm"
-          active={ttsManage}
-          class="tts-action {ttsManage ? 'on' : ''}"
-          onclick={openManage}
-          title="重命名 / 修改参考文本 / 删除这个音色"
-        >
-          <Icon name="pencil" size={12} /><span>管理</span>
-        </MacButton>
-      {/if}
     </div>
+  {/snippet}
+</PopoverControl>
 
-    {#if downloading}
-      <div
-        class="tts-progress-card"
-        role="progressbar"
-        aria-label="OmniVoice 模型下载进度"
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-valuenow={tts.download?.percent ?? 0}
-      >
-        <div class="tts-progress-head">
-          <span>{tts.download?.stage || '正在下载…'}</span>
-          <b>{tts.download?.percent ?? 0}%</b>
-        </div>
-        <div class="tts-progress"><div style="width:{tts.download?.percent ?? 0}%"></div></div>
-      </div>
-    {:else if !cloneEngineReady()}
-      <MacButton
-        variant="primary"
-        size="md"
-        class="tts-download"
-        onclick={startModelDownload}
-        title="下载 OmniVoice 权重（约 3.3GB），之后可用参考音频克隆声线"
-      >
-        <Icon name="export" size={12} />
-        <span>下载克隆模型</span>
-        <em>约 3.3 GB</em>
-      </MacButton>
-    {/if}
-
-    {#if batch}
-      <div class="tts-batch">
-        正在创建音色 {batch.done}/{batch.total}{batch.name ? ` · ${batch.name}` : ''}
-      </div>
-    {/if}
-
-    {#if ttsLibrary}
-      <div class="voice-panel">
-        <div class="vp-head">
-          <span>音色库</span>
-          <button class="vp-link" onclick={openVoicesDir} title="在访达中打开音色目录">
-            <Icon name="folder" size={11} />打开文件夹
-          </button>
-        </div>
-        {#if !tts.custom.length}
-          <p class="vp-hint">
-            还没有保存的克隆音色。参考音频 3–10 秒、单人干声效果最好；可以上传，或选中一句后点「截取」。
-          </p>
-        {:else}
-          <div class="voice-list">
-            {#each tts.custom as voice (voice.id)}
-              <div class="voice-row" class:active={voice.id === tts.voiceId}>
-                <button
-                  class="voice-pick"
-                  onclick={() => useLibraryVoice(voice.id)}
-                  title="使用这个音色"
-                >
-                  <span class="voice-name">{voice.name}</span>
-                  <span class="voice-meta">
-                    {voice.duration ? `${voice.duration.toFixed(1)}s` : '—'} · {voiceSourceLabel(
-                      voice.source,
-                    )}
-                  </span>
-                </button>
-                <div class="voice-acts">
-                  <button
-                    class="voice-act"
-                    onclick={() => previewLibraryVoice(voice.id)}
-                    disabled={tts.loading}
-                    title="试听"
-                    aria-label={`试听「${voice.name}」`}
-                  >
-                    <Icon name="speaker" size={11} />
-                  </button>
-                  <button
-                    class="voice-act star"
-                    class:on={tts.defaultVoiceId === voice.id}
-                    onclick={() => makeDefaultVoice(voice.id, voice.name)}
-                    title={tts.defaultVoiceId === voice.id ? '已是默认音色' : '设为默认音色'}
-                    aria-label={`把「${voice.name}」设为默认`}
-                  >
-                    <Icon name="star" size={11} />
-                  </button>
-                  <button
-                    class="voice-act"
-                    onclick={() => manageLibraryVoice(voice.id)}
-                    title="重命名 / 参考文本 / 删除"
-                    aria-label={`管理「${voice.name}」`}
-                  >
-                    <Icon name="gear" size={11} />
-                  </button>
-                </div>
-              </div>
-            {/each}
-          </div>
-        {/if}
-      </div>
-    {/if}
-
-    {#if ttsManage && selectedTts?.kind === 'clone'}
-      <div class="voice-panel">
-        <div class="vp-head">
-          <span>{selectedTts.duration ? `${selectedTts.duration.toFixed(1)}s 参考音频` : '参考音频'}</span>
-          <button class="vp-link" onclick={previewTtsVoice} disabled={tts.loading}>
-            <Icon name="speaker" size={11} />{tts.loading && tts.index === -1 ? '生成中…' : '试听'}
-          </button>
-        </div>
-        <label class="vp-field">
-          <span>音色名</span>
-          <input bind:value={ttsName} maxlength="40" placeholder="角色名" />
-        </label>
-        <label class="vp-field">
-          <span>参考音频日文</span>
-          <textarea
-            bind:value={ttsRefText}
-            rows="2"
-            placeholder="这段参考音频的台词，用于对齐声线（可留空）"
-          ></textarea>
-        </label>
-        <div class="vp-actions">
-          <MacButton variant="destructive" size="sm" onclick={removeManagedVoice}>删除</MacButton>
-          <span class="tts-spacer"></span>
-          <MacButton variant="ghost" size="sm" onclick={cancelPanels}>取消</MacButton>
-          <MacButton variant="primary" size="sm" onclick={saveManage} disabled={ttsSaving}>
-            {ttsSaving ? '保存中…' : '保存'}
-          </MacButton>
-        </div>
-      </div>
-    {/if}
-
-    {#if uploadDraft}
-      <div class="voice-panel">
-        <div class="vp-head">
-          <span title={uploadDraft.path}>{uploadDraft.path.split('/').pop()}</span>
-        </div>
-        <label class="vp-field">
-          <span>音色名</span>
-          <input bind:value={uploadDraft.name} maxlength="40" placeholder="角色名" />
-        </label>
-        <label class="vp-field">
-          <span>参考音频日文</span>
-          <textarea
-            bind:value={uploadDraft.refText}
-            rows="2"
-            placeholder="这段参考音频的台词，用于对齐声线（可留空）"
-          ></textarea>
-        </label>
-        <p class="vp-hint">单人干声效果最好；会自动去首尾静音并统一响度，超过 10 秒只保留前 10 秒。</p>
-        <div class="vp-actions">
-          <MacButton variant="ghost" size="sm" onclick={() => (uploadDraft = null)}>取消</MacButton>
-          <span class="tts-spacer"></span>
-          <MacButton variant="primary" size="sm" onclick={confirmUpload} disabled={ttsSaving}>
-            {ttsSaving ? '保存中…' : '保存音色'}
-          </MacButton>
-        </div>
-      </div>
-    {/if}
-
-    {#if extractDraft}
-      {@const ec = app.cues[extractDraft.index]}
-      <div class="voice-panel">
-        <div class="vp-head">
-          <span>
-            {ec ? `${ec.start.toFixed(1)}–${ec.end.toFixed(1)}s` : '当前句'} 的原声
-          </span>
-        </div>
-        <label class="vp-field">
-          <span>音色名</span>
-          <input bind:value={extractDraft.name} maxlength="40" placeholder="角色名" />
-        </label>
-        <label class="vp-field">
-          <span>参考音频日文</span>
-          <textarea
-            bind:value={extractDraft.refText}
-            rows="2"
-            placeholder="这段参考音频的台词，用于对齐声线（可留空）"
-          ></textarea>
-        </label>
-        <p class="vp-hint">单人干声效果最好；从当前音轨精准切片，前后留 0.2 秒上下文，并统一参考响度。</p>
-        <div class="vp-actions">
-          <MacButton variant="ghost" size="sm" onclick={() => (extractDraft = null)}>取消</MacButton>
-          <span class="tts-spacer"></span>
-          <MacButton variant="primary" size="sm" onclick={confirmExtract} disabled={ttsSaving}>
-            {ttsSaving ? '截取中…' : '建立音色'}
-          </MacButton>
-        </div>
-      </div>
-    {/if}
-  </div>
-{/if}
+<TtsManagerModal
+  open={modalOpen}
+  cueIndex={index}
+  initialAction={modalAction}
+  onclose={() => (modalOpen = false)}
+/>
 
 <style>
-
-  /* ---- 常驻在操作行里的三个控件（全部走 MacButton + 凹槽下拉） ---- */
-  :global(.tts-listen) {
-    flex: 0 0 auto;
-    padding: 0 var(--sp-2);
+  .tts-split {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
   }
-  :global(.tts-listen.playing) {
+  .tts-split :global(.tts-listen.playing) {
     border-color: var(--accent-line);
     background: var(--accent-soft);
     color: var(--accent-text);
   }
-  :global(.tts-more) {
-    flex: 0 0 var(--ctl-h);
+  .tts-split :global(.tts-more) {
+    width: 20px;
+    padding: 0;
   }
-  .tts-panel {
-    flex: 1 0 100%;
-    order: 10;
-    min-width: 0;
-    max-width: 100%;
-    margin-top: var(--sp-2);
-    padding: var(--sp-2) var(--sp-2) 10px;
-    border: 0;
-    border-radius: var(--rad-card);
-    background: var(--surface);
-    box-shadow: var(--shadow-card);
-    display: flex;
-    flex-direction: column;
-    gap: 7px;
-    box-sizing: border-box;
-  }
-  .tts-panel-head {
+
+  /* 弹层本体（.tts-pop）的外框、阴影、z-index 由 `PopoverControl` 统一给，
+     这里只留内容排版——它已经不在检查器的裁切范围内了。
+     注意这些子节点来自本组件的 snippet，因此能吃到本组件的作用域哈希；
+     外层 `.ui-pop` 属于 `PopoverControl`，不要试图从这边给它写样式。 */
+  .tts-pop-head {
     display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: var(--sp-2);
-    min-width: 0;
-    padding-left: 2px;
+    margin-bottom: var(--sp-2);
   }
-  .tts-panel-head :global(.tts-panel-collapse) {
-    margin-left: auto;
-    height: 22px;
+  .tts-pop-title {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .tts-pop-engine {
+    font-size: 10.5px;
+    color: var(--ink-3);
+    padding: 1px 6px;
+    border-radius: var(--rad-pill);
+    background: var(--fill);
+  }
+  .tts-pop-field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
     font-size: 11px;
     color: var(--ink-3);
   }
-  /* 等分网格：所有控件同宽、彼此对齐、铺满整行。
-     `minmax(0, 1fr)` 让长文案（「音色库 1」）也能缩，不会撑破 306px。 */
-  .tts-panel-grid {
-    display: grid;
-    gap: var(--sp-1);
-    min-width: 0;
+  .tts-pop-field + .tts-pop-field,
+  .tts-pop-head + .tts-pop-field {
+    margin-top: var(--sp-2);
   }
-  .tts-panel-grid.cols-2 {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .tts-panel-grid.cols-3 {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-  .tts-panel-grid > :global(.tts-action),
-  .tts-panel-grid > .tts-select-wrap {
-    width: 100%;
-    min-width: 0;
-    justify-content: center;
-  }
-  /* 下拉与动作按钮同高同语言：凹槽背景 + 发丝线 */
-  .tts-panel .tts-select-wrap {
-    height: 24px;
-    border: 1px solid var(--well-line);
-    border-radius: var(--rad-control);
-    background: var(--well);
-  }
-  .tts-panel .tts-select-wrap:hover {
-    background: var(--well-hover);
-  }
-  .tts-panel .tts-select {
-    font-size: 11.5px;
-    padding: 0 18px 0 7px;
-  }
-  .mini {
-    height: 26px;
-    padding: 0 var(--sp-2);
-    font-size: 12px;
-  }
-
-
-
-  .tts-engine {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    min-width: 0;
-    height: 20px;
-    padding: 0 7px;
-    border-radius: 999px;
-    background: var(--fill);
-    color: var(--ink-3);
-    font-size: 10.5px;
-    line-height: 12px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .tts-status-dot {
-    flex: none;
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-    background: var(--ink-3);
-  }
-  .tts-engine.ready .tts-status-dot {
-    background: var(--success);
-  }
-  .tts-engine.system .tts-status-dot {
-    background: var(--accent);
-  }
-  .tts-engine.warn {
-    color: var(--warn);
-    background: var(--warn-soft);
-  }
-  .tts-engine.warn .tts-status-dot {
-    background: var(--warn);
-  }
-
-
-
-
-
-  .tts-listen:focus-visible,
-  .tts-more:focus-visible,
-  .tts-action:focus-visible,
-  .tts-download:focus-visible,
-  .vp-link:focus-visible,
-  .voice-act:focus-visible {
-    outline: 2px solid var(--accent-ring);
-    outline-offset: 2px;
-  }
-
-
-  @keyframes tts-ping {
-    0% {
-      transform: scale(0.94);
-      opacity: 0.45;
-    }
-    70%,
-    100% {
-      transform: scale(1.1);
-      opacity: 0;
-    }
-  }
-
-
   .tts-select-wrap {
     position: relative;
     display: flex;
     align-items: center;
-    min-width: 0;
-    height: 28px;
+    height: 26px;
     border: 1px solid var(--well-line);
     border-radius: var(--rad-control);
     background: var(--well);
-  }
-  /* 操作行里只有 ~308px：试听原声 + 朗读 + 音色 + ⚙ 必须落在同一行 */
-  .tts-select-wrap.voice {
-    flex: 1 1 82px;
-    min-width: 80px;
-    max-width: 96px;
-  }
-  .tts-select-wrap.rate {
-    flex: 0 0 64px;
   }
   .tts-select {
     appearance: none;
     -webkit-appearance: none;
     width: 100%;
     height: 100%;
-    min-width: 0;
-    padding: 0 18px 0 7px;
     border: 0;
-    border-radius: 6px;
+    border-radius: var(--rad-control);
     background: transparent;
     color: var(--ink);
     font: inherit;
     font-size: 12px;
-    line-height: 16px;
+    padding: 0 22px 0 var(--sp-2);
     cursor: pointer;
-    text-overflow: ellipsis;
   }
-  .tts-select:focus-visible {
-    outline: 2px solid var(--accent-ring);
-    outline-offset: 1px;
-  }
-  .tts-select-wrap > svg {
+  .tts-select-wrap > :global(svg) {
     position: absolute;
-    right: 6px;
+    right: 7px;
     pointer-events: none;
     color: var(--ink-3);
   }
-  /* 音色读数：面板里的独立一行，11px，允许在极窄时省略（title 里有完整值） */
-  .tts-panel > .tts-meta {
-    display: block;
-    margin: -2px 0 0;
-    padding-left: 0;
-    font-size: 11px;
-    line-height: 15px;
-    color: var(--text-3);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .tts-actions {
+  .tts-pop-foot {
+    margin-top: var(--sp-2);
+    padding-top: 6px;
+    border-top: 0.5px solid var(--line);
     display: flex;
     align-items: center;
-    gap: 5px;
-    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: var(--sp-1);
   }
-  .tts-panel-grid :global(.tts-action.on) {
+  .tts-pop-foot :global(.tts-manage-btn) {
     color: var(--accent-text);
-    border-color: var(--accent-line);
-    background: var(--accent-soft);
   }
-  .tts-count {
-    display: inline-grid;
-    place-items: center;
-    min-width: 14px;
-    height: 14px;
-    padding: 0 var(--sp-1);
-    border-radius: 999px;
-    background: var(--accent-soft);
-    color: var(--accent-hover);
-    font-size: 10px;
-    font-weight: 600;
-    line-height: 1;
-  }
-  .tts-panel :global(.tts-download) {
-    width: 100%;
-    justify-content: flex-start;
-  }
-  .tts-panel :global(.tts-download em) {
-    margin-left: auto;
-    font-style: normal;
-    font-size: 10.5px;
-    font-weight: 400;
-    color: color-mix(in srgb, var(--on-accent) 78%, transparent);
-  }
-  .tts-progress-card {
-    display: flex;
-    flex-direction: column;
-    gap: 5px;
-    padding: var(--sp-2) 9px;
-    border: 1px solid var(--line-2);
-    border-radius: 8px;
-    background: var(--fill);
-  }
-  .tts-progress-head {
-    display: flex;
-    justify-content: space-between;
-    gap: var(--sp-2);
-    font-size: 10.5px;
-    line-height: 13px;
-    color: var(--text-3);
-  }
-  .tts-progress-head b {
-    color: var(--ink-2);
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-  }
-  .tts-progress {
-    height: 4px;
-    border-radius: 999px;
-    background: var(--line-2);
-    overflow: hidden;
-  }
-  .tts-progress > div {
-    height: 100%;
-    border-radius: inherit;
-    background: var(--accent);
-    transition: width 240ms var(--ease);
-  }
-  .tts-batch {
-    font-size: 10.5px;
-    line-height: 14px;
-    color: var(--text-3);
-  }
-  .tts-spacer {
-    flex: 1;
-  }
-  .voice-panel {
-    margin: 2px 0 var(--sp-1);
-    padding: 9px;
-    border: 0;
-    border-radius: 8px;
-    background: var(--fill);
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-    animation: tts-panel-in 160ms var(--ease);
-  }
-  @keyframes tts-panel-in {
-    from {
-      opacity: 0;
-      transform: translateY(-3px);
-    }
-    to {
-      opacity: 1;
-      transform: none;
-    }
-  }
-  .vp-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-2);
-    font-size: 11px;
-    line-height: 15px;
-    color: var(--text-3);
-    min-width: 0;
-  }
-  .vp-head > span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .vp-link {
-    appearance: none;
-    flex: none;
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    padding: 1px 0;
-    border: 0;
-    background: transparent;
-    color: var(--accent-hover);
-    font: inherit;
-    font-size: 11px;
-    line-height: 15px;
-    cursor: pointer;
-  }
-  .vp-link:hover:not(:disabled) {
-    text-decoration: underline;
-  }
-  .vp-link:disabled {
-    color: var(--text-3);
-    cursor: default;
-  }
-  .vp-field {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
-    font-size: 10.5px;
-    line-height: 14px;
-    color: var(--text-3);
-  }
-  .vp-field input,
-  .vp-field textarea {
-    width: 100%;
-    box-sizing: border-box;
-    padding: var(--sp-1) 7px;
-    border: 1px solid transparent;
-    border-radius: 6px;
-    background: var(--raise);
-    color: var(--ink);
-    font: inherit;
-    font-size: 12px;
-    line-height: 16px;
-    resize: vertical;
-  }
-  .vp-field input {
-    height: 26px;
-    padding-top: 0;
-    padding-bottom: 0;
-  }
-  .vp-field input:focus,
-  .vp-field textarea:focus {
-    outline: 2px solid var(--accent-ring);
-    outline-offset: 0;
-    border-color: var(--accent-line);
-  }
-  .vp-actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-  .vp-actions .btn.danger {
-    color: var(--danger);
-  }
-  .vp-hint {
-    margin: 0;
-    font-size: 10.5px;
-    line-height: 14px;
-    color: var(--text-3);
-  }
-  /* 音色清单是面板内部的一层列表：无描边、无白底，靠分隔线与行悬停区分。 */
-  .voice-list {
-    display: flex;
-    flex-direction: column;
-    max-height: 208px;
-    overflow-y: auto;
-    border: 0;
-    border-radius: 8px;
-    background: transparent;
-  }
-  .voice-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 5px 6px 5px var(--sp-2);
-    border-bottom: 1px solid var(--line-2);
-  }
-  .voice-row:last-child {
-    border-bottom: 0;
-  }
-  .voice-row.active {
-    background: var(--accent-soft);
-  }
-  .voice-row:not(.active):hover {
-    background: var(--fill);
-  }
-  .voice-pick {
-    appearance: none;
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 1px;
-    padding: 1px 0;
-    border: 0;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    text-align: left;
-    cursor: pointer;
-  }
-  .voice-name {
-    max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 12px;
-    line-height: 16px;
-    color: var(--ink-2);
-  }
-  .voice-row.active .voice-name {
-    color: var(--accent-hover);
-    font-weight: 600;
-  }
-  .voice-meta {
-    font-size: 10px;
-    line-height: 13px;
-    color: var(--text-3);
-    font-variant-numeric: tabular-nums;
-  }
-  .voice-acts {
-    flex: none;
-    display: flex;
-    align-items: center;
-    gap: 1px;
-  }
-  .voice-act {
-    width: 22px;
-    height: 22px;
-    padding: 0;
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--ink-3);
-    display: grid;
-    place-items: center;
-    cursor: pointer;
-    transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
-  }
-  .voice-act:hover:not(:disabled) {
-    background: var(--fill-strong);
-    color: var(--ink);
-  }
-  .voice-act.on {
-    color: var(--accent-hover);
-    background: var(--accent-soft);
-  }
-  .voice-act.star.on svg {
-    fill: currentColor;
-  }
-  .voice-act:disabled {
-    opacity: 0.45;
-    cursor: default;
-  }
+
   .spin {
-    width: 9px;
-    height: 9px;
+    width: 10px;
+    height: 10px;
     border-radius: 50%;
     border: 1.5px solid currentColor;
     border-top-color: transparent;
-    animation: spin 650ms linear infinite;
+    animation: tts-spin 650ms linear infinite;
   }
-  @keyframes spin {
+  @keyframes tts-spin {
     to {
       transform: rotate(360deg);
     }

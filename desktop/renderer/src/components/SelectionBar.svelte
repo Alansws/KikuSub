@@ -14,6 +14,8 @@
   import { FloatingPill, MacButton } from './ui';
   import { tcShort } from '../lib/time';
   import { vocalSeparation } from '../lib/vocalSeparation.svelte';
+  import { audioRescue, rescueBar, rescueRange } from '../lib/audioRescue.svelte';
+  import { extractVisualTextRange, handoff } from '../lib/handoff.svelte';
 
   let {
     selection = null,
@@ -41,9 +43,20 @@
 
   const laneCount = $derived(laneSelection.length);
 
+  /** 勾了「急救」时按同一个选区生成候选（只读，不写字幕）。 */
+  function rescueSelection() {
+    if (!selection) return;
+    void rescueRange(selection.start, selection.end);
+  }
+
   function clearAll() {
     onClearLane();
     if (selection) onClearSelection();
+  }
+
+  function extractSelectionOcr() {
+    if (!selection || handoff.ocrBusy) return;
+    void extractVisualTextRange(selection.start, selection.end);
   }
 </script>
 
@@ -93,17 +106,41 @@
             <input type="checkbox" bind:checked={vocalSeparation.enabled} />
             <span>分离</span>
           </label>
+          <label
+            class="sel-sep sel-rescue"
+            title="音频急救：从原始立体声取音，生成 4 条候选轨（左声道 / 右声道 / 单声道 / 单声道+局部电平归一化）供逐条试听。勾上后「转写选区」只生成候选、不写字幕；听完点「采纳」才写入（一步 ⌘Z 可退）。"
+          >
+            <input type="checkbox" bind:checked={audioRescue.enabled} />
+            <span>急救</span>
+          </label>
           <MacButton
             variant="primary"
             size="sm"
             class="hud-primary"
-            onclick={onTranscribe}
-            disabled={rangeBusy}
+            onclick={audioRescue.enabled ? rescueSelection : onTranscribe}
+            disabled={rangeBusy || rescueBar.running}
+            title={audioRescue.enabled
+              ? '只生成 4 条候选轨供试听，不写字幕；听完点「采纳」才写入'
+              : '按当前参数转写选区并写入'}
           >
-            {#if rangeBusy}
-              <span class="spin"></span>转写中
+            {#if rangeBusy || rescueBar.running}
+              <span class="spin"></span>{audioRescue.enabled ? '生成中' : '转写中'}
             {:else}
-              <Icon name="wave" size={11} />转写选区
+              <Icon name="wave" size={11} />{audioRescue.enabled ? '生成候选' : '转写选区'}
+            {/if}
+          </MacButton>
+          <MacButton
+            variant="ghost"
+            size="sm"
+            class="hud-btn"
+            onclick={extractSelectionOcr}
+            disabled={handoff.ocrBusy || rangeBusy}
+            title="调用本机多模态模型提取选区内的屏幕提示卡/标题卡文字并安全入轨（可 ⌘Z 撤回）"
+          >
+            {#if handoff.ocrBusy && handoff.ocrBusyId === '__selection__'}
+              <span class="spin"></span>识别中
+            {:else}
+              <Icon name="sparkle" size={11} />画面文字
             {/if}
           </MacButton>
           <MacButton
@@ -212,14 +249,21 @@
     border-radius: var(--rad-pill);
     padding: 0 var(--sp-2);
   }
+  /**
+   * S2（2026-12 前端优化）：危险动作用**令牌**，不再硬编码 `#ff9c92`。
+   *
+   * 旧写法是亮色主题的固定值 —— 在暗色主题下碰巧合适，浅色主题（HUD 仍是
+   * 暗底，但 --danger 是浅色主题的 #C43828）会显得突兀。现在走 `--danger`
+   * 再用 color-mix 提亮，两套主题都对。
+   */
   .sel-hud-anchor :global(.hud-danger) {
-    background: rgba(240, 115, 102, 0.16);
-    border-color: rgba(240, 115, 102, 0.32);
-    color: #ff9c92;
+    background: color-mix(in srgb, var(--danger) 16%, transparent);
+    border-color: color-mix(in srgb, var(--danger) 32%, transparent);
+    color: color-mix(in srgb, var(--danger) 78%, white);
   }
   .sel-hud-anchor :global(.hud-danger:hover:not(:disabled)) {
-    background: rgba(240, 115, 102, 0.28);
-    border-color: rgba(240, 115, 102, 0.5);
+    background: color-mix(in srgb, var(--danger) 28%, transparent);
+    border-color: color-mix(in srgb, var(--danger) 50%, transparent);
   }
   .sel-hud-anchor :global(.hud-close) {
     width: 22px;

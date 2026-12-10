@@ -4,6 +4,7 @@
   import Sidebar from './components/Sidebar.svelte';
   import Toolbar from './components/Toolbar.svelte';
   import StatusBar from './components/StatusBar.svelte';
+  import AgentMonitorDrawer from './components/AgentMonitorDrawer.svelte';
   import Inspector from './components/Inspector.svelte';
   import QaPanel from './components/QaPanel.svelte';
   import ArbitrationDialog from './components/ArbitrationDialog.svelte';
@@ -15,8 +16,7 @@
   import TranscribeView from './views/TranscribeView.svelte';
   import ReviewView from './views/ReviewView.svelte';
   import DualView from './views/DualView.svelte';
-  import PolishView from './views/PolishView.svelte';
-  import ReshapeView from './views/ReshapeView.svelte';
+  import AiPolishPage from './views/AiPolishPage.svelte';
   import TranslateView from './views/TranslateView.svelte';
   import ReportView from './views/ReportView.svelte';
   import PromptView from './views/PromptView.svelte';
@@ -47,6 +47,7 @@
     setView,
     startProxyJob,
     toast,
+    runToastAction,
     toggleCueHistory,
     toggleQaPanel,
     undo,
@@ -54,12 +55,27 @@
   } from './lib/store.svelte';
   import { resolveShortcut, shortcuts } from './lib/shortcuts.svelte';
   import { toggleAppearance } from './lib/appearanceState.svelte';
+  import { handleRescueKey } from './lib/audioRescue.svelte';
   import { openPunctPanel } from './lib/punctuationPanel.svelte';
+  import { openFillerPanel } from './lib/fillerClean.svelte';
+  import { openLexiconLookup } from './lib/lexicon.svelte';
+  import FillerCleanSheet from './components/review/FillerCleanSheet.svelte';
+  import LexiconCaptureSheet from './components/review/LexiconCaptureSheet.svelte';
+  import LexiconImportSheet from './components/review/LexiconImportSheet.svelte';
+  import LexiconLookupPopover from './components/review/LexiconLookupPopover.svelte';
   import { markBookmark, gotoBookmark } from './lib/reviewBookmark.svelte';
+  import { stepFlag, toggleCurrentFlag } from './lib/reviewFlags.svelte';
   import { revealMonitorFile, switchMonitorVideo } from './lib/proxySwitch.svelte';
   import { refreshAltReview } from './lib/dualReview.svelte';
-  import { cancelChapterDraft, loadChapters, setChapterDraftEdge } from './lib/chapters.svelte';
+  import {
+    cancelChapterDraft,
+    chapters,
+    loadChapters,
+    saveChapterDraft,
+    setChapterDraftEdge,
+  } from './lib/chapters.svelte';
   import { startProposalWatcher } from './lib/externalProposals.svelte';
+  import { startWorkspaceSync } from './lib/workspaceSync.svelte';
   import { applyDevSeed } from './lib/devSeed';
   import { arbitration, closeArbitrationDialog } from './lib/arbitration.svelte';
   import { copySelectedCue, pasteCueAtPlayhead } from './lib/cueClipboard.svelte';
@@ -95,12 +111,22 @@
   let compact = $state(false);
   /**
    * 首屏不播页面转场：冷启动时淡入一次会像「页面晚了一拍」，切页才播。
-   * 故意不用 $state：它只在 {#key app.view} 重建 DOM 时读取，
-   * 变成响应式反而会把 class 补到已经存在的首屏元素上，等于又播了一次。
+   * 故意不用 $state：Keep-Alive 后它只在首次挂载各视图时读取，
+   * 变成响应式反而会把 class 补到已有元素上，等于又播了一次。
    */
-  let viewsAnimate = false;
+  let viewsAnimate = $state(false);
+  /** 核心页 Keep-Alive：访问过的视图不销毁，切页只换显示，视频/波形/滚动现场都留在原处。 */
+  let visitedViews = $state<Set<View>>(new Set([app.view]));
 
   $effect(() => {
+    const view = app.view;
+    if (!visitedViews.has(view)) visitedViews = new Set([...visitedViews, view]);
+    if (view !== 'review' && play.playing) review?.api_play();
+  });
+
+  $effect(() => {
+    const view = app.view;
+    viewsAnimate = false;
     const id = requestAnimationFrame(() => {
       viewsAnimate = true;
     });
@@ -210,8 +236,9 @@
           // 有种子（开发截图）或双击文件启动（openMedia 已绑定）时不会走到这里。
           await restoreLastSession();
         }
-        // 外部 CLI 提交提案后，界面自己发现并刷新（2 秒轮询 + 聚焦即刷）。
+        // 外部 CLI 提交提案或直接修改工作区后，界面自己发现并增量刷新。
         startProposalWatcher();
+        startWorkspaceSync();
       } finally {
         booting = false;
       }
@@ -467,10 +494,10 @@
         void alignSelectedCueEnd();
         return;
       case 'review.chapterStart':
-        setChapterDraftEdge('start', play.time);
+        if (app.view === 'review' && app.media) setChapterDraftEdge('start', play.time);
         return;
       case 'review.chapterEnd':
-        setChapterDraftEdge('end', play.time);
+        if (app.view === 'review' && app.media) setChapterDraftEdge('end', play.time);
         return;
       case 'review.splitAtPlayhead':
         void splitSelectedAtPlayhead();
@@ -516,6 +543,14 @@
       case 'review.cleanPunct':
         openPunctPanel();
         return;
+      case 'review.cleanFillers':
+        openFillerPanel();
+        return;
+      case 'review.lexicon':
+        // ⌘⇧Y：不切页、不动当前句——速查是「我隐约记得那个音」，
+        // 逼用户先切到核对台就丢了这个入口的意义。
+        openLexiconLookup();
+        return;
       case 'review.findPrev':
         if (app.view === 'review') review?.api_findStep(-1);
         return;
@@ -527,6 +562,18 @@
         return;
       case 'review.gotoBookmark':
         if (app.view === 'review') gotoBookmark();
+        return;
+      case 'review.advanceBookmark':
+        if (app.view === 'review') void markBookmark(true);
+        return;
+      case 'review.toggleFlag':
+        if (app.view === 'review') void toggleCurrentFlag();
+        return;
+      case 'review.nextFlag':
+        if (app.view === 'review') stepFlag(1);
+        return;
+      case 'review.prevFlag':
+        if (app.view === 'review') stepFlag(-1);
         return;
       case 'review.toggleQa':
         void toggleQaPanel();
@@ -579,6 +626,11 @@
   function onKey(e: KeyboardEvent) {
     // 日语输入法组合中不抢键（否则 J/K/L、[ / ]、数字键会被当成命令）。
     if (e.isComposing || e.keyCode === 229) return;
+
+    // 音频急救候选条：浮层打开时 ↑↓ / Space / ⏎ / Esc 归它。
+    // **必须在最前面**：候选条是浮层，焦点通常还在页面上，Space 会被下面的
+    // 「播放 / 暂停」先吃掉，组件自己的 keydown 永远收不到（2026-12-09 实测）。
+    if (handleRescueKey(e)) return;
 
     // ⌘, 是 macOS 的「设置…」惯例。菜单里也绑了同一条，但菜单快捷键在
     // 输入框聚焦时会被输入法/文本框吃掉，这里再兜一层。
@@ -680,6 +732,22 @@
       e.preventDefault();
     }
 
+    // 章节草稿激活且未在输入框打字时：Enter 直接保存章节（优先于默认 Enter 删除当前字幕）。
+    if (
+      app.view === 'review' &&
+      !typing &&
+      !shortcuts.open &&
+      !mod &&
+      !e.altKey &&
+      !e.shiftKey &&
+      e.key === 'Enter' &&
+      chapters.draft
+    ) {
+      e.preventDefault();
+      void saveChapterDraft();
+      return;
+    }
+
     // 用户自定义的快捷键：输入框聚焦时只有 allowInTyping 的动作生效。
     const action = resolveShortcut(e, app.view, { findOpen: findState.open });
     if (action) {
@@ -754,31 +822,35 @@
     <div class="main">
       <div class="workspace">
         <section class="content">
-          {#key app.view}
-          <div class="view-enter" class:animated={viewsAnimate}>
-          {#if app.view === 'import'}
-            <ImportView />
-          {:else if app.view === 'transcribe'}
-            <TranscribeView bind:engine />
-          {:else if app.view === 'review'}
-            <ReviewView bind:this={review} {engine} />
-          {:else if app.view === 'dual'}
-            <DualView />
-          {:else if app.view === 'polish'}
-            <PolishView />
-          {:else if app.view === 'reshape'}
-            <ReshapeView />
-          {:else if app.view === 'translate'}
-            <TranslateView />
-          {:else if app.view === 'prompts'}
-            <PromptView />
-          {:else if app.view === 'export'}
-            <ExportView />
-          {:else if app.view === 'report'}
-            <ReportView />
+          {#if visitedViews.has('import')}
+            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'import'}><ImportView /></div>
           {/if}
-          </div>
-          {/key}
+          {#if visitedViews.has('transcribe')}
+            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'transcribe'}><TranscribeView bind:engine /></div>
+          {/if}
+          {#if visitedViews.has('review')}
+            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'review'}><ReviewView bind:this={review} {engine} /></div>
+          {/if}
+          {#if visitedViews.has('dual')}
+            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'dual'}><DualView /></div>
+          {/if}
+          {#if visitedViews.has('polish') || visitedViews.has('reshape')}
+            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={!['polish', 'reshape'].includes(app.view)}>
+              <AiPolishPage view={app.view === 'reshape' ? 'reshape' : 'polish'} />
+            </div>
+          {/if}
+          {#if visitedViews.has('translate')}
+            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'translate'}><TranslateView /></div>
+          {/if}
+          {#if visitedViews.has('prompts')}
+            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'prompts'}><PromptView /></div>
+          {/if}
+          {#if visitedViews.has('export')}
+            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'export'}><ExportView /></div>
+          {/if}
+          {#if visitedViews.has('report')}
+            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'report'}><ReportView /></div>
+          {/if}
         </section>
 
         {#if app.view === 'review'}
@@ -802,6 +874,7 @@
         {/if}
       </div>
 
+      <AgentMonitorDrawer />
       <StatusBar {engine} />
     </div>
   </div>
@@ -857,15 +930,48 @@
 
 <FloatingPreferencesWindow />
 
+<!-- 清理句首语气词：必须挂在 App 根上，不能像 PunctCleanPanel 那样挂在 Toolbar 里。
+     Toolbar 有 backdrop-filter，那会给 position:fixed 的后代另造一个包含块，
+     模态浮窗会被夹在 48px 标题栏里（实测顶部直接被裁掉）。 -->
+<FillerCleanSheet />
+
+<!-- 个人词库：收录面板与速查浮层同样必须挂在 App 根上。
+     `Toolbar` 有 backdrop-filter，会给 position: fixed 的后代另造一个包含块
+     ——Phase 1 的 FillerCleanSheet 就是这么被夹进 48px 标题栏的（实测顶部被裁）。
+     速查浮层的定位锚点也在这里，`PopoverControl` 内部再 `portal` 到 body。 -->
+<LexiconCaptureSheet />
+<!-- 批量导入：从设置页第 5 页签搬出来的大块粘贴框。与上面两张同一条挂载口径——
+     `Toolbar` 的 `backdrop-filter` 会给 `position: fixed` 的后代另造包含块。 -->
+<LexiconImportSheet />
+<!-- 速查浮层的定位锚点：一个 fixed 的 1×1 包裹层，落在顶栏下方居中。
+     为什么要包裹层而不是让锚点自己 fixed：`PopoverControl` 的 `.ui-pop-wrap`
+     才是它量 rect 的对象，锚点自己 fixed 时包裹层仍是 0×0，会被当成「触发器
+     已卸载」立刻关掉面板（实测）。 -->
+<div class="lexicon-anchor-wrap">
+  <LexiconLookupPopover />
+</div>
 <ShortcutsDialog />
 
 {#if app.toast}
   <div class="toast" class:warn={app.toastKind === 'warn'} class:error={app.toastKind === 'error'}>
-    {app.toast}
+    <span class="toast-text">{app.toast}</span>
+    {#if app.toastAction}
+      <button type="button" class="toast-act" onclick={runToastAction}>{app.toastAction.label}</button>
+    {/if}
   </div>
 {/if}
 
 <style>
+  .lexicon-anchor-wrap {
+    position: fixed;
+    top: calc(var(--topbar-h) + var(--sp-2));
+    left: 50%;
+    width: 1px;
+    height: 1px;
+    z-index: 60;
+    pointer-events: none;
+    -webkit-app-region: no-drag;
+  }
   .overlay {
     position: fixed;
     inset: 0;
@@ -891,7 +997,7 @@
     color: var(--danger);
   }
   .hint {
-    color: var(--text-3);
+    color: var(--ink-3);
     font-size: 12px;
     max-width: 260px;
     text-align: center;
@@ -919,6 +1025,7 @@
     display: flex;
     flex-direction: column;
   }
+  .view-hidden { display: none; }
   /* 只有切页才播；首屏（冷启动）不播，避免「页面晚了一拍」 */
   .view-enter.animated {
     animation: viewIn var(--dur-page) var(--ease) both;
@@ -968,6 +1075,29 @@
     z-index: 250;
     max-width: 70vw;
     text-align: center;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  .toast-text {
+    min-width: 0;
+  }
+  /* toast 上的动作（「在访达中显示」）：一次性，不占版面。 */
+  .toast-act {
+    appearance: none;
+    flex: 0 0 auto;
+    border: 1px solid var(--hud-border);
+    background: rgba(255, 255, 255, 0.14);
+    color: inherit;
+    font: inherit;
+    font-size: 11.5px;
+    padding: 2px var(--sp-2);
+    border-radius: var(--rad-pill);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .toast-act:hover {
+    background: rgba(255, 255, 255, 0.24);
   }
   @keyframes toastIn {
     from {

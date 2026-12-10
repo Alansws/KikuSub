@@ -22,7 +22,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, field_validator
 
-from .deps import get_session
+from .deps import get_session, request_actor
 from .jobs import TERMINAL_EVENTS, JobConflict, JobManager, JobNotFound
 from .security import require_token, token_ok
 from .sessions import Session
@@ -56,8 +56,24 @@ class TranscribeJobRequest(BaseModel):
     start: float | None = None
     end: float | None = None
     keep_absolute_timeline: bool = True
-    # 结果如何进入核对台：整片覆盖 / 合并追加 / 只替换该区间（局部重转）
-    apply: str = Field(default="replace", pattern="^(replace|append|replace_range)$")
+    # 结果如何进入核对台：整片覆盖 / 合并追加 / 只替换该区间（局部重转）/ 试探不落盘
+    apply: str = Field(default="replace", pattern="^(replace|append|replace_range|dry_run)$")
+    # 短选区轻声兜底开关：None 表示按旧语义（短选区 replace_range 默认开，正式转写默认关）；
+    # 显式传 True/False 时以调用方为准（支持 dry_run 试探开轻声兜底）。
+    short_clip_fallback: bool | None = None
+    # 是否写质检队列：None 表示自动（整片/追加/dual 为 True；单引擎短选区 replace_range 为 False；
+    # 正式分章单引擎 replace_range 由调用方显式传 True）。
+    write_audit: bool | None = None
+    # 是否向 outputs/ 落盘独立字幕文件与 .missed.json：None 表示自动（dry_run 与短选区 retry 为 False，
+    # 正式整片/分章转写为 True；显式传 True/False 时以调用方为准）。
+    persist_files: bool | None = None
+    # 外部 CLI / Agent 写入时可附带的自定义历史检查点标签（仍保持原子一步撤销）。
+    checkpoint_label: str | None = None
+    # 短选区单趟门控：推理后先经 _clamp_fresh_to_kept + assess_retry_cues 判定，
+    # 不通过则自动退化为 dry_run 返回 rejected_reason，彻底消除 dry_run + apply 双次推理。
+    reject_noisy: bool = False
+    reject_weak: bool = False
+    drop_noisy_cues: bool = False
     # 引擎参数直接透传给 dataclass；字段名以 WhisperVadConfig / QwenCtcConfig 为准
     params: dict = Field(default_factory=dict)
     # kind=compare 时用它；每条一个字幕窗口，最多 core.second_opinion.MAX_WINDOWS 条
@@ -71,6 +87,10 @@ class TranscribeJobRequest(BaseModel):
     # 分离人声的用途：vad_only（默认）= 只用干净人声切分，识别仍听原声；
     # to_asr = 分离人声直接送识别（旧行为，人声被彻底盖死时才用）。
     separate_mode: str = Field(default="vad_only", pattern="^(vad_only|to_asr)$")
+    # 音频急救（2026-12-09）：从原始立体声取音生成 4 条候选轨，**只生成不写字幕**。
+    # 只对「有明确起止时间的选区」生效；整片（start=None）即使误传也忽略。
+    # 结果进 `job.result.rescue`，用户点「采纳」才走 `/api/cues/apply-range` 写入。
+    audio_rescue: bool = False
 
     @field_validator("engine", "secondary_engine")
     @classmethod
@@ -88,6 +108,24 @@ def _manager(request: Request) -> JobManager:
     return request.app.state.jobs
 
 
+def _expand_param_aliases(engine_key: str, values: dict) -> dict:
+    """支持无前缀短键（如 `threshold` / `vad_backend`）映射到 `core.params` 规范键。"""
+    from core import params as param_specs
+
+    expanded = dict(values or {})
+    if "threshold" in expanded:
+        canonical = f"{engine_key}.vad_threshold"
+        if canonical in param_specs.BY_KEY and canonical not in expanded:
+            expanded[canonical] = expanded["threshold"]
+    for key, raw in list(expanded.items()):
+        if "." in key:
+            continue
+        canonical = f"{engine_key}.{key}"
+        if canonical in param_specs.BY_KEY and canonical not in expanded:
+            expanded[canonical] = raw
+    return expanded
+
+
 def _engine_config(engine_key: str, family: str, values: dict):
     """按引擎族构造配置 dataclass。转写与复核共用这一份，避免两处默认值分裂。"""
     # 延迟导入：core.pipeline 会拉起 torch（约 7 s），只有真的要跑片时才付这个代价
@@ -96,12 +134,13 @@ def _engine_config(engine_key: str, family: str, values: dict):
     from core.sherpa_asr import SherpaAsrConfig
     from core.transcribe import build_whisper_config
 
+    resolved = _expand_param_aliases(engine_key, values)
     try:
         if family == "qwen":
-            return QwenCtcConfig(**param_specs.config_kwargs("qwen", values))
+            return QwenCtcConfig(**param_specs.config_kwargs("qwen", resolved))
         if family == "sherpa":
-            return SherpaAsrConfig(**param_specs.config_kwargs(engine_key, values))
-        return build_whisper_config(**param_specs.config_kwargs("whisper", values))
+            return SherpaAsrConfig(**param_specs.config_kwargs(engine_key, resolved))
+        return build_whisper_config(**param_specs.config_kwargs("whisper", resolved))
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=f"引擎参数不合法：{exc}") from exc
 
@@ -161,6 +200,54 @@ def _validate_dual(payload: TranscribeJobRequest) -> None:
             )
 
 
+def _rescue_enabled(payload: TranscribeJobRequest) -> bool:
+    """急救只在「dry_run + 有起点的选区」下生效。
+
+    为什么必须钉死在 dry_run：急救的语义是**只生成候选、不写字幕**（方案 §1）。
+    允许 `replace_range` + 急救会让「勾了开关」变成「静默覆盖现有字幕」，
+    那正是这套设计要避免的。整片（`start is None`）即使误传也忽略。
+    """
+    return bool(
+        payload.audio_rescue
+        and payload.apply == "dry_run"
+        and payload.start is not None
+    )
+
+
+def _rescue_cues(session, payload: TranscribeJobRequest) -> list:
+    """急救切窗用的现有稿字幕（只读）：选区时间上真正重叠的那些条目。
+
+    候选条按「该轨的全部文本（多条时按换行列出）」展示，所以窗口边界要跟现有稿
+    对齐，采纳时写进区间的条数才和用户框选的句数一致（方案 §4）。
+    会话/区间缺失时返回空列表，`plan_windows` 会退回整段一个窗口。
+    """
+    if session is None or payload.start is None:
+        return []
+    try:
+        cues = list(getattr(session, "review_cues", None) or [])
+    except Exception:  # noqa: BLE001 - 只读辅助，读不到就退回整段
+        return []
+    lo = float(payload.start)
+    hi = float(payload.end) if payload.end is not None else float("inf")
+    # 与 `server/jobs._range_replaces_cue` 同口径的「中等重叠」：中点落在区间内，
+    # 或者重叠超过一半。只在边缘蹭到的邻句不该成为候选条里的一行。
+    hits = []
+    for cue in cues:
+        try:
+            cue_start = float(cue.start)
+            cue_end = float(cue.end)
+        except (TypeError, ValueError):
+            continue
+        overlap = min(cue_end, hi) - max(cue_start, lo)
+        if overlap <= 0:
+            continue
+        duration = max(0.001, cue_end - cue_start)
+        midpoint = (cue_start + cue_end) / 2.0
+        if overlap / duration >= 0.5 or lo <= midpoint <= hi:
+            hits.append(cue)
+    return hits[:24]
+
+
 def _build_request(
     request: Request,
     payload: TranscribeJobRequest,
@@ -168,6 +255,7 @@ def _build_request(
     engine_key: str | None = None,
     values: dict | None = None,
     write_audit: bool | None = None,
+    session=None,
 ):
     # 延迟导入：core.pipeline 会拉起 torch（约 7 s），只有真的要转写时才付这个代价
     from core import engines as engine_registry
@@ -176,7 +264,7 @@ def _build_request(
     from core import settings as settings_store
 
     engine_key = str(engine_key or payload.engine)
-    values = dict(payload.params if values is None else values)
+    values = _expand_param_aliases(engine_key, dict(payload.params if values is None else values))
 
     try:
         info = request.app.state.media.get(payload.media_id)
@@ -214,6 +302,28 @@ def _build_request(
         Path(request.app.state.config.output_dir),
     )
 
+    if write_audit is not None:
+        effective_write_audit = bool(write_audit)
+    elif payload.apply == "dry_run":
+        effective_write_audit = False
+    elif payload.write_audit is not None:
+        effective_write_audit = bool(payload.write_audit)
+    elif payload.kind == "dual":
+        effective_write_audit = True
+    else:
+        effective_write_audit = payload.apply not in {"replace_range", "dry_run"}
+
+    if payload.apply == "dry_run":
+        effective_persist_files = False
+    elif payload.persist_files is not None:
+        effective_persist_files = bool(payload.persist_files)
+    elif payload.kind == "dual":
+        effective_persist_files = True
+    elif payload.apply == "replace_range" and not effective_write_audit:
+        effective_persist_files = False
+    else:
+        effective_persist_files = True
+
     return pipeline.TranscribeRequest(
         media_path=info.path,
         media_id=payload.media_id,
@@ -233,16 +343,25 @@ def _build_request(
         use_alignment=bool(extra.get("use_alignment", True)),
         separate_vocals=payload.separate_vocals,
         separate_mode=payload.separate_mode,
-        # 只有核对台里的「单句/选区修正」保留原队列；转写页的整片或区间任务
-        # 都是一次新的转写，报告里会出现质检统计，队列必须同步落盘——否则
-        # 报告显示「漏句 1、短句 4」而质检面板是 0 条。
-        write_audit=(
-            payload.apply != "replace_range" if write_audit is None else bool(write_audit)
+        write_audit=effective_write_audit,
+        merge_audit_range=bool(
+            effective_write_audit
+            and payload.apply == "replace_range"
+            and payload.start is not None
         ),
-        # 短选区轻声兜底只给核对台的人工短选区：`replace_range` 就是「转写选区 /
-        # 重转此句 / 质检补录」三种入口的共同语义。整片与追加任务保持 False，
-        # 全局 VAD 默认值与整片「空结果」的防线因此都不动。
-        short_clip_fallback=payload.apply == "replace_range",
+        persist_files=effective_persist_files,
+        # 短选区轻声兜底只给核对台的人工短选区或显式请求（如 dry_run 试探开启）。
+        # 未显式指定时，短选区 replace_range 默认 True，正式分章/整片/追加保持 False。
+        short_clip_fallback=(
+            bool(payload.short_clip_fallback)
+            if payload.short_clip_fallback is not None
+            else (payload.apply == "replace_range" and not effective_write_audit)
+        ),
+        dry_run=payload.apply == "dry_run",
+        # 音频急救：只对选区生效，且必须配 dry_run（只生成候选、绝不写字幕）。
+        # 非选区 / 非 dry_run 时一律置 False，请求层下面的 grep 会解释为什么。
+        audio_rescue=_rescue_enabled(payload),
+        rescue_cues=_rescue_cues(session, payload),
         param_values=dict(values),
     )
 
@@ -261,35 +380,55 @@ async def create_job(
     # 请求层直接拦掉，不允许这种静默降级成整片覆盖。
     if (
         payload.kind in {"transcribe", "dual"}
-        and payload.apply == "replace_range"
+        and payload.apply in {"replace_range", "dry_run"}
         and payload.start is None
     ):
+        detail = (
+            "「试探重识」需要填写起始时间"
+            if payload.apply == "dry_run"
+            else "「替换选区」需要填写起始时间；整片转写请选「覆盖」"
+        )
+        raise HTTPException(status_code=422, detail=detail)
+
+    # 音频急救只接受「dry_run + 显式选区」：它的语义是**只生成候选、绝不写字幕**。
+    # 允许 replace_range + 急救会让「勾了开关」变成「静默覆盖现有字幕」，
+    # 那正是这套设计要避免的（方案 §1「生成与写入彻底分离」）。
+    if payload.audio_rescue and payload.apply != "dry_run":
         raise HTTPException(
             status_code=422,
-            detail="「替换选区」需要填写起始时间；整片转写请选「覆盖」",
+            detail="音频急救只生成候选、不写字幕：请用 apply=\"dry_run\" 提交，"
+            "试听后再调 /api/cues/apply-range 采纳",
+        )
+    if payload.audio_rescue and payload.kind not in {"transcribe"}:
+        raise HTTPException(
+            status_code=422,
+            detail="音频急救只支持单引擎转写任务（不支持双引擎 / 复核 / 代理）",
         )
 
     # 会话与媒体显式绑定：`/api/qa` 按媒体落盘，抢在转写前绑好，
-    # 任务完成时才能把结果写回同一个会话。
-    if payload.kind != "compare":
-        # 复核不改会话里的字幕，也就不应该把会话的「当前媒体」绑到这次请求上。
+    # 任务完成时才能把结果写回同一个会话。dry_run 与 compare 绝不改写会话状态。
+    if payload.kind != "compare" and payload.apply != "dry_run":
+        # 复核与试探不改会话里的字幕，也就不应该把会话的「当前媒体」绑到这次请求上。
         session.media_id = payload.media_id
+
+    actor = request_actor(request)
 
     try:
         if payload.kind == "dual":
-            if payload.apply == "append":
+            if payload.apply in {"append", "dry_run"}:
                 raise HTTPException(
                     status_code=422,
-                    detail="双引擎协同只支持整片覆盖或替换区间，不支持追加",
+                    detail="双引擎协同只支持整片覆盖或替换区间，不支持追加或试探模式",
                 )
             _validate_dual(payload)
-            primary_request = _build_request(request, payload)
+            primary_request = _build_request(request, payload, session=session)
             secondary_request = _build_request(
                 request,
                 payload,
                 engine_key=payload.secondary_engine,
                 values=payload.secondary_params,
                 write_audit=False,
+                session=session,
             )
             secondary_request.alt_review = True
             secondary_request.alt_review_range = payload.apply == "replace_range"
@@ -300,6 +439,7 @@ async def create_job(
                 apply=payload.apply,
                 session_id=session.id,
                 loop=loop,
+                actor=actor,
             )
         elif payload.kind == "compare":
             from core import engines as engine_registry
@@ -347,14 +487,14 @@ async def create_job(
                 loop=loop,
             )
         else:
-            transcribe_request = _build_request(request, payload)
+            transcribe_request = _build_request(request, payload, session=session)
             # 第二版不再限定整片：`set_alt_review(replace_range=…)` 会按区间合并
             # （逐章转录的核心路径），`alt_review_range` 决定整列替换还是只换该段。
             # 追加与第二版互斥：B 是一份独立的整表，无法按时间合并进来。
-            if payload.alt_review and payload.apply == "append":
+            if payload.alt_review and payload.apply in {"append", "dry_run"}:
                 raise HTTPException(
                     status_code=422,
-                    detail="第二版不支持「追加」：它是一份独立的对照稿，请选覆盖或替换选区",
+                    detail="第二版不支持「追加」或试探模式：请选覆盖或替换选区",
                 )
             # 主稿为空时不允许走第二版——否则会被静默降级成写核对台。
             if payload.alt_review and not session.review_cues:
@@ -374,10 +514,29 @@ async def create_job(
                 apply=payload.apply,
                 session_id=session.id,
                 loop=loop,
+                checkpoint_label=payload.checkpoint_label,
+                actor=actor,
+                reject_noisy=bool(payload.reject_noisy),
+                reject_weak=bool(payload.reject_weak),
+                drop_noisy_cues=bool(payload.drop_noisy_cues),
             )
     except JobConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+    if actor == "cli":
+        active_scope = session.get_active_scope() or {}
+        request.state.diag_op = "job.submit"
+        request.state.diag_params = {
+            "job_id": job.id,
+            "kind": payload.kind,
+            "engine": payload.engine or "",
+            "apply": payload.apply,
+            "start": payload.start,
+            "end": payload.end,
+            "from": payload.start,
+            "to": payload.end,
+            "chapter": str(active_scope.get("label") or "") or None,
+        }
     return job.snapshot()
 
 

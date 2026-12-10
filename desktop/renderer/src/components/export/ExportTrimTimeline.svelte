@@ -1,10 +1,15 @@
 <script lang="ts">
   /**
-   * 导出页波形入点 / 出点（In / Out）可视化裁切时间轴：
-   * - 复用后端 `/api/media/{id}/peaks` 音频波形与 `waveformDraw.ts` 刻度绘制
-   * - 直观显示选区高亮与选区外压暗，左右拖拽 IN / OUT 把手时实时驱动视频帧定位（scrub）
-   * - 点击刻度/波形跳转播放头，滚轮（Ctrl/⌘ + 滚轮或缩放按钮）放大微调切口
-   * - 顶部紧凑时间码支持精准手输，并双向同步到统一历史 `exporter.clip`
+   * 导出页波形裁切台（2026-12 重做，清单 §4.3 / D4）。
+   *
+   * 与核对台共用同一套手感，不再自创一套：
+   * - 缩放 = `Math.exp(deltaY * 0.0022)`（触控板捏合 `ctrlKey` 用 0.012），以鼠标所在
+   *   时间点为锚点；尾部还有对数缩放滑杆 + 适配全片 / 聚焦选区；
+   * - 视窗内**动态高清采样**（防抖 120ms 重新拉 peaks），放大到几秒也不糊；
+   * - 时间刻度与波形之间一条 20px 章节色条：单击 = 勾选/取消该章（支持跨章跳选）；
+   * - 波形本体：位移 ≤ 4px = 移播放头，> 4px = 直接拉出自定义范围；手柄热区 16px、
+   *   贴边时内偏移绘制（绝不裁半）；多段选区分别高亮、未选段压暗；
+   * - 时间码默认只读（IN → OUT · 裁切长度），双击才临时展开行内微调（Enter 提交 / Esc 取消）。
    */
   import { onDestroy } from 'svelte';
   import Icon from '../Icon.svelte';
@@ -17,9 +22,18 @@
     isFullClip,
     normalizeClip,
     type ClipScope,
+    type ClipSegment,
   } from '../../lib/clipRange';
   import { formatDuration, parseTimeInput, tcShort } from '../../lib/time';
+  import { chapterStripItems, POINT_HIT_W } from '../../lib/chapterStrip';
   import { paintRuler } from '../../lib/waveformDraw';
+  import {
+    clampTimelineView,
+    fitTimelineView,
+    sliderToSpan,
+    spanToSlider,
+    zoomTimelineView,
+  } from '../../lib/timelineView';
 
   let {
     mediaId = '',
@@ -29,9 +43,11 @@
     playTime = 0,
     clip = FULL_CLIP,
     disabled = false,
+    selectedChapterIds = [],
     onseek,
     onscrub,
     oncommitclip,
+    ontogglechapter,
   }: {
     mediaId?: string;
     duration?: number;
@@ -40,13 +56,19 @@
     playTime?: number;
     clip?: ClipScope;
     disabled?: boolean;
+    selectedChapterIds?: string[];
     onseek?: (time: number) => void;
     onscrub?: (time: number) => void;
     oncommitclip?: (scope: ClipScope) => void;
+    ontogglechapter?: (chapterId: string) => void;
   } = $props();
 
   const RULER_H = 18;
   const CUE_H = 10;
+  const STRIP_H = 20;
+  /** 与核对台一致：位移不超过 4px 视为「单击」，超过才是框选。 */
+  const CLICK_SLOP = 4;
+  const MIN_SPAN = 0.4;
 
   let wrapEl = $state<HTMLDivElement | null>(null);
   let canvasEl = $state<HTMLCanvasElement | null>(null);
@@ -54,33 +76,76 @@
   let peaks = $state<number[]>([]);
   let loadingPeaks = $state(false);
   let peaksMediaId = '';
+  let peaksFrom = 0;
+  let peaksTo = 0;
+  let peaksTimer: number | undefined;
 
-  // 视窗缩放与滚动
+  // 视窗（起点 + 跨度），与核对台同一套 clamp / zoom 纯函数。
   let viewStart = $state(0);
   let viewSpan = $state(1);
+  let savedView = $state<{ start: number; span: number } | null>(null);
 
-  // 拖拽中的临时起止点（松手才写入统一历史，拖动过程只实时预览）
-  let dragKind = $state<null | 'playhead' | 'in' | 'out'>(null);
+  let dragKind = $state<null | 'playhead' | 'in' | 'out' | 'range'>(null);
   let draftIn = $state(0);
   let draftOut = $state(0);
+  let dragStartTime = $state(0);
+  let dragMoved = $state(false);
 
-  // 顶部手动输入框
-  let inInput = $state('0:00');
-  let outInput = $state('');
-  let editingField = $state<null | 'in' | 'out'>(null);
+  let editing = $state<null | 'in' | 'out'>(null);
+  let inDraft = $state('');
+  let outDraft = $state('');
+  let hoverChapter = $state<string>('');
 
-  const scoped = $derived(!isFullClip(clip));
-  const effIn = $derived(dragKind === 'in' || dragKind === 'out' ? draftIn : scoped ? clip.start : 0);
+  const segments = $derived<ClipSegment[]>(clip.segments ?? []);
+  const scoped = $derived(!isFullClip(clip) || segments.length > 0);
+  const effIn = $derived(
+    dragKind === 'in' || dragKind === 'out' || dragKind === 'range'
+      ? draftIn
+      : scoped
+        ? clip.start
+        : 0,
+  );
   const effOut = $derived(
-    dragKind === 'in' || dragKind === 'out'
+    dragKind === 'in' || dragKind === 'out' || dragKind === 'range'
       ? draftOut
       : scoped
         ? clip.end
         : Math.max(0, duration),
   );
   const spanLen = $derived(Math.max(0, effOut - effIn));
+  const totalSelected = $derived(
+    segments.length
+      ? segments.reduce((sum, item) => sum + Math.max(0, item.end - item.start), 0)
+      : spanLen,
+  );
+  const selectedSet = $derived(new Set(selectedChapterIds));
+  /**
+   * 章节色条的展示区间（2026-12-10 修复「色条被时刻点切断」）。
+   *
+   * 规则与后端 `layout_chapters`、核对台 `ChapterTrack` 同一口径，实现在
+   * `lib/chapterStrip.ts`（纯函数 + 单测）。旧实现在这里写 `mark.end ?? duration`，
+   * 让每个时刻点都铺一条「从自己到片尾」的灰条盖住真章节，色条因此被切断。
+   */
+  const stripItems = $derived(chapterStripItems(chapters, duration));
+  // 弹层里勾选章节会换掉整组 segments：视窗自动收到「所有选中段 + 一点边距」，
+  // 保证跳选的两章都出现在可见范围内（否则第二章可能在视窗外，色条也数不到）。
+  let lastSegKey = '';
+  $effect(() => {
+    const key = segments.map((seg) => `${seg.start}-${seg.end}`).join('|');
+    if (!key || key === lastSegKey || !(duration > 0)) return;
+    lastSegKey = key;
+    const lo = Math.max(0, Math.min(...segments.map((seg) => seg.start)));
+    const hi = Math.min(duration, Math.max(...segments.map((seg) => seg.end)));
+    if (hi - lo <= 0) return;
+    const pad = Math.max(0.4, (hi - lo) * 0.04);
+    savedView = { start: viewStart, span: viewSpan };
+    setView({ start: Math.max(0, lo - pad), span: Math.min(duration, hi + pad) - Math.max(0, lo - pad) });
+  });
+  const zoomSlider = $derived(
+    duration > 0 ? spanToSlider(viewSpan, duration, MIN_SPAN) : 0,
+  );
 
-  // 换片时重置视窗并拉取波形
+  // 换片 / 片长变化：重置视窗并拉全片概览波形当底图。
   $effect(() => {
     const id = mediaId;
     const total = Math.max(0.01, duration || 0);
@@ -95,26 +160,39 @@
       peaksMediaId = id;
       viewStart = 0;
       viewSpan = total;
-      void fetchPeaks(id);
+      savedView = null;
+      void fetchPeaks(id, 0, total, 1800);
     } else if (viewSpan <= 0 || viewSpan > total) {
       viewSpan = total;
       viewStart = 0;
     }
   });
 
-  // 同步时间码输入框
+  // 视窗变化 → 防抖重采样（放大后波形保持高清）。
   $effect(() => {
-    if (editingField !== 'in') inInput = tcShort(effIn);
-    if (editingField !== 'out') outInput = effOut > 0 ? tcShort(effOut) : '';
+    const id = peaksMediaId;
+    const from = viewStart;
+    const to = viewStart + viewSpan;
+    if (!id || !(viewSpan > 0) || disabled) return;
+    const bins = Math.min(2400, Math.max(600, Math.round((width || 600) * 1.5)));
+    clearTimeout(peaksTimer);
+    peaksTimer = window.setTimeout(() => {
+      void fetchPeaks(id, from, to, bins);
+    }, 120);
   });
 
-  async function fetchPeaks(id: string) {
+  async function fetchPeaks(id: string, from: number, to: number, bins: number) {
+    if (id !== peaksMediaId) return;
+    // 概览缓存命中就不用重拉（全片底图）。
+    const isOverview = from <= 0.01 && to >= duration - 0.01;
+    if (isOverview && peaks.length && peaksFrom === 0 && peaksTo >= duration - 0.01) return;
     loadingPeaks = true;
     try {
-      const res = await api.peaks(id, { bins: 1800 });
-      if (peaksMediaId === id) {
-        peaks = res.peaks || [];
-      }
+      const res = await api.peaks(id, { from, to, bins });
+      if (peaksMediaId !== id) return;
+      peaks = res.peaks || [];
+      peaksFrom = from;
+      peaksTo = to;
     } catch {
       if (peaksMediaId === id) peaks = [];
     } finally {
@@ -132,7 +210,10 @@
     });
     ro.observe(wrapEl);
   });
-  onDestroy(() => ro?.disconnect());
+  onDestroy(() => {
+    ro?.disconnect();
+    clearTimeout(peaksTimer);
+  });
 
   function xOf(t: number): number {
     if (!(viewSpan > 0) || !(width > 0)) return 0;
@@ -144,6 +225,25 @@
     const rect = wrapEl.getBoundingClientRect();
     const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
     return Math.max(0, Math.min(duration, viewStart + ratio * viewSpan));
+  }
+
+  /** 圆角矩形路径：只负责 path，fill / stroke 交给调用方。 */
+  function roundRectPath(
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    r: number,
+  ) {
+    const rad = Math.max(0, Math.min(r, w / 2, h / 2));
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rad);
+    ctx.arcTo(x + w, y + h, x, y + h, rad);
+    ctx.arcTo(x, y + h, x, y, rad);
+    ctx.arcTo(x, y, x + w, y, rad);
+    ctx.closePath();
   }
 
   function resolveToken(name: string, fallback: string): string {
@@ -160,7 +260,7 @@
     return computed;
   }
 
-  // 重绘画布（刻度 + 波形 + 字幕条 + 章节线）
+  // 重绘画布：刻度 → 波形 → 章节色条 → 字幕分布
   $effect(() => {
     const canvas = canvasEl;
     const w = width;
@@ -169,10 +269,9 @@
     const vSpan = Math.max(0.2, viewSpan);
     const data = peaks;
     const cueList = cues;
-    const markList = chapters;
     const phX = xOf(playTime);
     if (!canvas || w < 20) return;
-    const h = canvas.clientHeight || 86;
+    const h = canvas.clientHeight || 110;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     canvas.width = Math.round(w * dpr);
     canvas.height = Math.round(h * dpr);
@@ -184,6 +283,7 @@
     const sep = resolveToken('--line', 'rgba(128,128,128,0.22)');
     const sepStrong = resolveToken('--line-strong', 'rgba(128,128,128,0.45)');
     const ink3 = resolveToken('--ink-3', '#888');
+    const ink2 = resolveToken('--ink-2', '#666');
     const waveCol = resolveToken('--wave-bar', 'rgba(100,150,240,0.55)');
     const cueCol = resolveToken('--accent-soft', 'rgba(59,130,246,0.24)');
     const accentCol = resolveToken('--accent', '#3b82f6');
@@ -200,9 +300,59 @@
       avoid: [phX - 28, phX + 28],
     });
 
+    const stripTop = RULER_H + 2;
+    const stripBottom = stripTop + STRIP_H;
+    /**
+     * 章节色条：**先画全部区间，再画全部时刻点**。
+     *
+     * 顺序不能反：时刻点只有 8px 宽，一旦先画就会被相邻章节的胶囊盖掉；
+     * 而「每条标记各画各的、后画的盖先画的」正是旧实现把色条画错的机制。
+     * 区间用胶囊（选中 = 强调色，未选 = 中性细条），时刻点用「1px 竖线 + 菱形」，
+     * 与核对台 `ChapterTrack` 的时刻点同一套语言——同一个数据在两处长得一样。
+     */
+    if (stripItems.length) {
+      for (const item of stripItems) {
+        if (item.isPoint) continue;
+        const x0 = Math.max(0, xOf(item.start));
+        const x1 = Math.min(w, xOf(item.end));
+        if (x1 < -2 || x0 > w + 2) continue;
+        const barW = Math.max(3, x1 - x0 - 2);
+        // 全片导出时每一章都在范围内：色条必须整条是强调色，否则「全片」胶囊
+        // 配一条全灰色条，读起来像「什么都没选」。
+        const picked =
+          isFullClip(clip) ||
+          selectedSet.has(item.mark.id) ||
+          clip.chapterId === item.mark.id;
+        ctx.fillStyle = picked ? accentCol : sep;
+        // 选中要够「实」：0.55 压在浅灰轨道上会洗成淡紫，看起来像禁用态。
+        ctx.globalAlpha = picked ? 0.78 : 0.32;
+        roundRectPath(ctx, x0, stripTop + 3, barW, STRIP_H - 6, 3);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+
+      for (const item of stripItems) {
+        if (!item.isPoint) continue;
+        const px = Math.max(1, Math.min(w - 1, xOf(item.start)));
+        const cy = stripTop + STRIP_H / 2;
+        ctx.globalAlpha = 0.5;
+        ctx.fillStyle = sepStrong;
+        ctx.fillRect(px - 0.5, stripTop + 2, 1, STRIP_H - 4);
+        ctx.globalAlpha = 1;
+        ctx.fillStyle = ink2;
+        ctx.beginPath();
+        ctx.moveTo(px, cy - 4);
+        ctx.lineTo(px + 4, cy);
+        ctx.lineTo(px, cy + 4);
+        ctx.lineTo(px - 4, cy);
+        ctx.closePath();
+        ctx.fill();
+      }
+    }
+
     // 波形柱
-    const waveTop = RULER_H + 3;
-    const waveBottom = h - CUE_H - 4;
+    const waveTop = stripBottom + 3;
+    const waveBottom = h;
     const waveH = Math.max(12, waveBottom - waveTop);
     const midY = waveTop + waveH / 2;
     if (data.length > 0) {
@@ -211,13 +361,13 @@
       for (let px = 0; px < w; px += barStep) {
         const t0 = vStart + (px / w) * vSpan;
         const t1 = vStart + ((px + barStep) / w) * vSpan;
-        const i0 = Math.max(0, Math.floor((t0 / total) * data.length));
-        const i1 = Math.min(data.length - 1, Math.ceil((t1 / total) * data.length));
+        const i0 = Math.max(0, Math.floor(((t0 - peaksFrom) / Math.max(0.001, peaksTo - peaksFrom)) * data.length));
+        const i1 = Math.min(data.length - 1, Math.ceil(((t1 - peaksFrom) / Math.max(0.001, peaksTo - peaksFrom)) * data.length));
         let peak = 0;
         for (let i = i0; i <= i1; i++) {
           if (data[i] > peak) peak = data[i];
         }
-        const barH = Math.max(1.5, peak * (waveH * 0.92));
+        const barH = Math.max(1.5, peak * (waveH * 0.88));
         ctx.fillRect(px, midY - barH / 2, 1.5, barH);
       }
     } else {
@@ -226,7 +376,7 @@
     }
 
     // 底部字幕分布条
-    const cueY = h - CUE_H - 1;
+    const cueY = h - CUE_H;
     ctx.fillStyle = cueCol;
     for (const c of cueList) {
       if (c.end < vStart || c.start > vStart + vSpan) continue;
@@ -235,35 +385,126 @@
       if (x1 - x0 < 0.8) continue;
       ctx.fillRect(x0, cueY, Math.max(1.5, x1 - x0), CUE_H - 2);
     }
-
-    // 章节竖线
-    ctx.fillStyle = accentCol;
-    ctx.globalAlpha = 0.5;
-    for (const m of markList) {
-      if (m.start < vStart || m.start > vStart + vSpan) continue;
-      const x = Math.round(xOf(m.start)) + 0.5;
-      ctx.fillRect(x, RULER_H, 1, waveBottom - RULER_H);
-    }
-    ctx.globalAlpha = 1;
+    void total;
   });
 
-  function beginDrag(kind: 'playhead' | 'in' | 'out', e: PointerEvent) {
-    if (disabled && kind !== 'playhead') return;
+  function setView(next: { start: number; span: number }) {
+    const total = Math.max(0.01, duration || 0);
+    const clamped = clampTimelineView(next.start, next.span, total, MIN_SPAN);
+    viewStart = clamped.start;
+    viewSpan = clamped.span;
+  }
+
+  function zoomAt(factor: number, anchor?: number) {
     if (!(duration > 0)) return;
+    const at = anchor ?? playTime;
+    setView(zoomTimelineView({ start: viewStart, span: viewSpan }, at, factor, duration, MIN_SPAN));
+  }
+
+  function onSliderInput(value: number) {
+    if (!(duration > 0)) return;
+    const span = sliderToSpan(value, duration, MIN_SPAN);
+    const center = viewStart + viewSpan / 2;
+    setView({ start: center - span / 2, span });
+  }
+
+  function fitAll() {
+    const next = fitTimelineView(duration, viewSpan, MIN_SPAN);
+    savedView = null;
+    viewStart = next.start;
+    viewSpan = next.span;
+  }
+
+  function focusSelection() {
+    if (!(duration > 0)) return;
+    const from = scoped ? Math.max(0, effIn) : 0;
+    const to = scoped ? Math.min(duration, effOut) : duration;
+    const span = Math.max(MIN_SPAN, Math.min(duration, to - from));
+    savedView = { start: viewStart, span: viewSpan };
+    setView({ start: from, span });
+  }
+
+  function onWheel(e: WheelEvent) {
+    if (!(duration > 0)) return;
+    // 触控板捏合（ctrlKey）缩放更灵敏；普通滚轮柔和缩放；横向滚动 / Shift = 平移。
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      zoomAt(Math.exp(e.deltaY * 0.012), timeOf(e.clientX));
+      return;
+    }
+    if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (!delta) return;
+      e.preventDefault();
+      setView({ start: viewStart + (delta / Math.max(1, width)) * viewSpan, span: viewSpan });
+      return;
+    }
+    if (Math.abs(e.deltaY) < 1) return;
+    e.preventDefault();
+    zoomAt(Math.exp(e.deltaY * 0.0022), timeOf(e.clientX));
+  }
+
+  function localY(clientY: number): number {
+    if (!wrapEl) return 0;
+    return clientY - wrapEl.getBoundingClientRect().top;
+  }
+
+  function commitRange(start: number, end: number) {
+    if (disabled) return;
+    const lo = Math.max(0, Math.min(start, end));
+    const hi = Math.min(duration, Math.max(start, end));
+    if (hi - lo < MIN_CLIP_S) return;
+    const isNearlyFull = lo <= 0.05 && hi >= duration - 0.05;
+    oncommitclip?.(isNearlyFull ? FULL_CLIP : normalizeClip(customScope(lo, hi), duration));
+    if (!isNearlyFull) {
+      // 选完立刻把视窗收到这段：不然拖出来的 0.3s 选区在整片视图里只有几个像素，
+      // 用户下一步想微调把手时根本点不中。
+      savedView = { start: viewStart, span: viewSpan };
+      setView({ start: lo, span: Math.max(MIN_SPAN, hi - lo) });
+    }
+  }
+
+  function beginDrag(kind: 'playhead' | 'in' | 'out' | 'range', e: PointerEvent) {
+    if (!(duration > 0)) return;
+    if (disabled && kind !== 'playhead') return;
     e.preventDefault();
     e.stopPropagation();
-    dragKind = kind;
-    draftIn = scoped ? clip.start : 0;
-    draftOut = scoped ? clip.end : duration;
     const target = e.currentTarget as HTMLElement;
     target.setPointerCapture(e.pointerId);
+    const y = localY(e.clientY);
+    const startTime = timeOf(e.clientX);
+    dragKind = kind;
+    dragMoved = false;
+    dragStartTime = startTime;
+    draftIn = scoped ? Math.min(clip.start, startTime) : startTime;
+    draftOut = scoped ? Math.max(clip.end, startTime) : startTime;
+    if (kind !== 'playhead') {
+      draftIn = kind === 'in' ? (scoped ? clip.start : 0) : startTime;
+      draftOut = kind === 'out' ? (scoped ? clip.end : duration) : startTime;
+    }
 
     const update = (ev: PointerEvent) => {
       const t = timeOf(ev.clientX);
-      if (kind === 'playhead') {
+      const dy = Math.abs(localY(ev.clientY) - y);
+      const dx = Math.abs(xOf(t) - xOf(startTime));
+      if (kind === 'playhead' || kind === 'range') {
+        if (!dragMoved && (dx > CLICK_SLOP || dy > CLICK_SLOP) && kind === 'playhead') {
+          // 从单击升级为框选
+          dragKind = 'range';
+          dragMoved = true;
+        }
+        if (dragKind === 'range') {
+          draftIn = Math.min(startTime, t);
+          draftOut = Math.max(startTime, t);
+          onscrub?.(t);
+          return;
+        }
         onscrub?.(t);
         onseek?.(t);
-      } else if (kind === 'in') {
+        return;
+      }
+      dragMoved = true;
+      if (kind === 'in') {
         draftIn = Math.max(0, Math.min(draftOut - MIN_CLIP_S, t));
         onscrub?.(draftIn);
       } else {
@@ -272,20 +513,26 @@
       }
     };
 
-    if (kind === 'playhead') update(e);
+    if (kind === 'playhead') {
+      onscrub?.(startTime);
+      onseek?.(startTime);
+    }
 
     const finish = () => {
       target.removeEventListener('pointermove', update);
       target.removeEventListener('pointerup', finish);
       target.removeEventListener('pointercancel', finish);
-      if (kind === 'in' || kind === 'out') {
-        const isNearlyFull = draftIn <= 0.05 && draftOut >= duration - 0.05;
-        const next = isNearlyFull
-          ? FULL_CLIP
-          : normalizeClip(customScope(draftIn, draftOut), duration);
-        oncommitclip?.(next);
-      }
+      const finished = dragKind;
       dragKind = null;
+      if (finished === 'range') {
+        commitRange(draftIn, draftOut);
+      } else if (finished === 'in' || finished === 'out') {
+        commitRange(
+          finished === 'in' ? draftIn : effIn,
+          finished === 'out' ? draftOut : effOut,
+        );
+        onseek?.(finished === 'in' ? draftIn : draftOut);
+      }
     };
 
     target.addEventListener('pointermove', update);
@@ -293,126 +540,153 @@
     target.addEventListener('pointercancel', finish);
   }
 
-  function zoomBy(factor: number, anchorTime?: number) {
-    if (!(duration > 0)) return;
-    const anchor = anchorTime ?? playTime;
-    const nextSpan = Math.max(Math.min(2, duration), Math.min(duration, viewSpan * factor));
-    const ratio = viewSpan > 0 ? (anchor - viewStart) / viewSpan : 0.5;
-    let nextStart = anchor - ratio * nextSpan;
-    nextStart = Math.max(0, Math.min(duration - nextSpan, nextStart));
-    viewSpan = nextSpan;
-    viewStart = nextStart;
+  function startInlineEdit(which: 'in' | 'out') {
+    if (disabled) return;
+    editing = which;
+    inDraft = tcShort(effIn);
+    outDraft = effOut > 0 ? tcShort(effOut) : '';
   }
 
-  function onWheel(e: WheelEvent) {
-    if (!(duration > 0)) return;
-    if (e.ctrlKey || e.metaKey) {
-      e.preventDefault();
-      const anchor = timeOf(e.clientX);
-      zoomBy(e.deltaY > 0 ? 1.25 : 0.8, anchor);
-      return;
-    }
-    if (viewSpan < duration - 0.05) {
-      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
-      if (Math.abs(delta) > 0) {
-        e.preventDefault();
-        const shift = (delta / Math.max(1, width)) * viewSpan * 0.7;
-        viewStart = Math.max(0, Math.min(duration - viewSpan, viewStart + shift));
-      }
-    }
-  }
-
-  function commitManualTime(which: 'in' | 'out') {
-    editingField = null;
-    if (disabled || !(duration > 0)) return;
-    const parsed = parseTimeInput(which === 'in' ? inInput : outInput);
-    if (parsed === null) return;
+  function commitInline(which: 'in' | 'out') {
+    const parsed = parseTimeInput(which === 'in' ? inDraft : outDraft);
+    editing = null;
+    if (parsed === null || !(duration > 0)) return;
     const start = which === 'in' ? parsed : effIn;
     const end = which === 'out' ? parsed : effOut || duration;
     if (end - start < MIN_CLIP_S) return;
-    const isNearlyFull = start <= 0.05 && end >= duration - 0.05;
-    oncommitclip?.(isNearlyFull ? FULL_CLIP : normalizeClip(customScope(start, end), duration));
+    commitRange(start, end);
     onseek?.(which === 'in' ? start : end);
   }
 
   const inX = $derived(xOf(effIn));
   const outX = $derived(xOf(effOut));
   const playX = $derived(xOf(playTime));
-  const phShift = $derived(
-    playX < 34 ? '0%' : playX > width - 34 ? '-100%' : '-50%',
-  );
+  const phShift = $derived(playX < 34 ? '0%' : playX > width - 34 ? '-100%' : '-50%');
   const zoomRatio = $derived(duration > 0 ? Math.max(1, duration / Math.max(0.1, viewSpan)) : 1);
+  const multiCount = $derived(segments.length);
+  /**
+   * 全片态（`isFullClip(clip)` 且无 segments）**不渲染把手**：没有范围可调，
+   * 画在 0 与片尾只会被读成「装饰边」。多段选区本来就不渲染，保持。
+   */
+  const showHandles = $derived(duration > 0 && !multiCount && scoped);
+  const stripTopPx = RULER_H + 2;
 </script>
 
 <div class="trim-panel" aria-label="波形入点与出点裁切时间轴">
   <div class="trim-head">
-    <div class="io-inputs">
-      <label class="io-field">
-        <span class="tag in">IN</span>
+    <div class="io-readout">
+      {#if editing === 'in'}
         <input
+          class="inline-input mono"
           type="text"
-          class="mono"
-          bind:value={inInput}
-          {disabled}
-          onfocus={() => (editingField = 'in')}
-          onblur={() => commitManualTime('in')}
-          onkeydown={(e) => e.key === 'Enter' && commitManualTime('in')}
-          title="入点时间（支持 mm:ss 或秒数，回车生效）"
-          aria-label="导出入点时间"
+          bind:value={inDraft}
+          onkeydown={(e) => {
+            if (e.key === 'Enter') commitInline('in');
+            else if (e.key === 'Escape') editing = null;
+          }}
+          onblur={() => commitInline('in')}
+          aria-label="入点时间微调"
         />
-      </label>
+      {:else}
+        <button
+          type="button"
+          class="io-chip mono"
+          disabled={disabled}
+          ondblclick={() => startInlineEdit('in')}
+          title="双击微调入点；平时直接拖波形或在播放时按 I 打点"
+        >
+          <span class="tag in">IN</span>{tcShort(effIn)}
+        </button>
+      {/if}
       <span class="arrow">→</span>
-      <label class="io-field">
-        <span class="tag out">OUT</span>
+      {#if editing === 'out'}
         <input
+          class="inline-input mono"
           type="text"
-          class="mono"
-          bind:value={outInput}
-          {disabled}
-          onfocus={() => (editingField = 'out')}
-          onblur={() => commitManualTime('out')}
-          onkeydown={(e) => e.key === 'Enter' && commitManualTime('out')}
-          title="出点时间（支持 mm:ss 或秒数，回车生效）"
-          aria-label="导出出点时间"
+          bind:value={outDraft}
+          onkeydown={(e) => {
+            if (e.key === 'Enter') commitInline('out');
+            else if (e.key === 'Escape') editing = null;
+          }}
+          onblur={() => commitInline('out')}
+          aria-label="出点时间微调"
         />
-      </label>
+      {:else}
+        <button
+          type="button"
+          class="io-chip mono"
+          disabled={disabled}
+          ondblclick={() => startInlineEdit('out')}
+          title="双击微调出点；平时直接拖波形或在播放时按 O 打点"
+        >
+          <span class="tag out">OUT</span>{effOut > 0 ? tcShort(effOut) : '片尾'}
+        </button>
+      {/if}
       <span class="trim-len mono">
-        {scoped ? `裁切 ${formatDuration(spanLen)}` : `全片 ${formatDuration(duration)}`}
+        {multiCount > 1
+          ? `已选 ${multiCount} 段 · 共 ${formatDuration(totalSelected)}`
+          : scoped
+            ? `裁切 ${formatDuration(spanLen)}`
+            : `全片 ${formatDuration(duration)}`}
       </span>
+      {#if scoped}
+        <button type="button" class="link-btn" onclick={() => oncommitclip?.(FULL_CLIP)} {disabled}>
+          重置全片
+        </button>
+      {/if}
     </div>
 
     <div class="zoom-tools">
       <button
         type="button"
         class="z-btn"
-        onclick={() => zoomBy(1.5)}
+        onclick={() => zoomAt(1.5)}
         disabled={zoomRatio <= 1.01}
         title="缩小波形"
         aria-label="缩小波形"
       >
         <Icon name="minus" size={11} />
       </button>
-      <button
-        type="button"
-        class="z-btn text mono"
-        onclick={() => {
-          viewStart = 0;
-          viewSpan = Math.max(0.1, duration);
-        }}
-        disabled={zoomRatio <= 1.01}
-        title="适配全片"
-      >
-        {zoomRatio > 1.05 ? `${zoomRatio.toFixed(1)}×` : '全片'}
-      </button>
+      <input
+        class="zoom-slider"
+        type="range"
+        min="0"
+        max="100"
+        step="0.5"
+        value={zoomSlider}
+        {disabled}
+        oninput={(e) => onSliderInput(Number(e.currentTarget.value))}
+        title="缩放波形（左 = 全片，右 = 逐帧级）"
+        aria-label="波形缩放"
+      />
       <button
         type="button"
         class="z-btn"
-        onclick={() => zoomBy(0.65)}
+        onclick={() => zoomAt(0.65)}
         disabled={!(duration > 2)}
         title="放大波形（精细微调入/出点）"
         aria-label="放大波形"
       >
         <Icon name="plus" size={11} />
+      </button>
+      <button
+        type="button"
+        class="z-btn text mono"
+        class:on={zoomRatio <= 1.05}
+        onclick={fitAll}
+        disabled={!(duration > 0)}
+        title="适配全片"
+      >
+        全片
+      </button>
+      <button
+        type="button"
+        class="z-btn text mono"
+        onclick={focusSelection}
+        disabled={!(duration > 0) || !scoped}
+        title="把视窗收到当前选区"
+      >
+        聚焦选区
       </button>
     </div>
   </div>
@@ -422,40 +696,123 @@
     bind:this={wrapEl}
     role="slider"
     tabindex="0"
-    aria-label="拖动定位播放头或入/出点"
+    aria-label="点击定位播放头、拖动框选范围、点击章节条勾选章节"
     aria-valuemin={0}
     aria-valuemax={Math.round(duration)}
     aria-valuenow={Math.round(playTime)}
     onpointerdown={(e) => beginDrag('playhead', e)}
     onwheel={onWheel}
+    ondblclick={(e) => {
+      if (e.target === e.currentTarget) oncommitclip?.(FULL_CLIP);
+    }}
   >
     <canvas bind:this={canvasEl}></canvas>
 
-    <!-- 选区外半透明暗幕 -->
-    {#if duration > 0 && inX > 0}
-      <div class="shade left" style={`width:${Math.min(width, Math.max(0, inX))}px`}></div>
-    {/if}
-    {#if duration > 0 && outX < width}
-      <div
-        class="shade right"
-        style={`left:${Math.max(0, Math.min(width, outX))}px;right:0`}
-      ></div>
+    <!-- 章节色条：区间单击 = 勾选/取消该章；时刻点单击 = 跳转（它无法成为导出区间） -->
+    <div class="chapter-strip" style={`top:${stripTopPx}px;height:${STRIP_H}px`}>
+      {#each stripItems as item (item.mark.id)}
+        {@const x0 = xOf(item.start)}
+        {@const x1 = xOf(item.end)}
+        {#if item.isPoint}
+          <!--
+            时刻点的热区是**固定 14px 的竖条**，只覆盖自己。
+            旧实现给它 `width: x1 - x0` 且 x1 取自 `end ?? duration`，
+            于是每个时刻点都在真章节上面盖了一条铺到片尾的透明按钮，
+            点「章节三」实际切换的是「后射精点」。
+          -->
+          <button
+            type="button"
+            class="chapter-point"
+            style={`left:${Math.max(0, Math.min(width - POINT_HIT_W, x0 - POINT_HIT_W / 2))}px`}
+            disabled={disabled}
+            onclick={(e) => {
+              e.stopPropagation();
+              onseek?.(item.start);
+            }}
+            onpointerdown={(e) => e.stopPropagation()}
+            onpointerenter={() => (hoverChapter = item.mark.id)}
+            onpointerleave={() => (hoverChapter = '')}
+            title={`${item.mark.title} · 时刻点 ${formatClock(item.start)} · 单击跳到该时刻`}
+            aria-label={`跳到时刻点 ${item.mark.title}（${formatClock(item.start)}）`}
+          >
+            {#if hoverChapter === item.mark.id}
+              <span class="chapter-tip">{item.mark.title} · 时刻点 {formatClock(item.start)}</span>
+            {/if}
+          </button>
+        {:else if x1 > 0 && x0 < width && x1 - x0 > 2}
+          <button
+            type="button"
+            class="chapter-hit"
+            class:selected={isFullClip(clip) || selectedSet.has(item.mark.id)}
+            style={`left:${Math.max(0, x0)}px;width:${Math.max(4, x1 - x0 - 2)}px`}
+            disabled={disabled}
+            onclick={(e) => {
+              e.stopPropagation();
+              ontogglechapter?.(item.mark.id);
+            }}
+            onpointerdown={(e) => e.stopPropagation()}
+            onpointerenter={() => (hoverChapter = item.mark.id)}
+            onpointerleave={() => (hoverChapter = '')}
+            title={`${item.mark.title} · ${formatClock(item.start)}–${formatClock(item.end)}${item.mark.coverage ? ` · ${item.mark.coverage.cue_count ?? 0} 条` : ''}`}
+            aria-pressed={selectedSet.has(item.mark.id)}
+            aria-label={`选择章节 ${item.mark.title}`}
+          >
+            <span class="chapter-name">{item.mark.title}</span>
+            {#if hoverChapter === item.mark.id}
+              <span class="chapter-tip">
+                {item.mark.title} · {formatClock(item.start)}–{formatClock(item.end)}
+                {#if item.mark.coverage}· {item.mark.coverage.cue_count ?? 0} 条{/if}
+              </span>
+            {/if}
+          </button>
+        {/if}
+      {/each}
+    </div>
+
+    <!-- 多段选区 / 单选区的高亮与压暗 -->
+    {#if multiCount > 1}
+      {#each segments as seg, index (index)}
+        {@const a = Math.max(0, xOf(seg.start))}
+        {@const b = Math.min(width, xOf(seg.end))}
+        {#if b > 0 && a < width}
+          <div class="seg-box" style={`left:${a}px;width:${Math.max(2, b - a)}px`}></div>
+        {/if}
+      {/each}
+    {:else if duration > 0}
+      {#if inX > 0}
+        <div class="shade left" style={`width:${Math.min(width, Math.max(0, inX))}px`}></div>
+      {/if}
+      {#if outX < width}
+        <div
+          class="shade right"
+          style={`left:${Math.max(0, Math.min(width, outX))}px;right:0`}
+        ></div>
+      {/if}
+      {#if outX > 0 && inX < width}
+        <div
+          class="trim-box"
+          class:active={scoped || dragKind !== null}
+          style={`left:${Math.max(0, inX)}px;width:${Math.max(2, Math.min(width, outX) - Math.max(0, inX))}px`}
+        ></div>
+      {/if}
     {/if}
 
-    <!-- 高亮选区框 + 可拖拽入/出点把手 -->
-    {#if duration > 0 && outX > 0 && inX < width}
-      <div
-        class="trim-box"
-        class:active={scoped || dragKind === 'in' || dragKind === 'out'}
-        style={`left:${Math.max(0, inX)}px;width:${Math.max(2, Math.min(width, outX) - Math.max(0, inX))}px`}
-      ></div>
+    <!-- 拖动中的框选预览 -->
+    {#if dragKind === 'range'}
+      {@const a = Math.max(0, Math.min(xOf(draftIn), width))}
+      {@const b = Math.max(0, Math.min(xOf(draftOut), width))}
+      <div class="range-preview" style={`left:${a}px;width:${Math.max(2, b - a)}px`}></div>
+    {/if}
 
-      {#if inX >= -8 && inX <= width + 8}
+    <!-- 入 / 出点把手：热区 16px，贴边内偏移，绝不裁半。
+         全片态没有范围可调：把手画在 0 与片尾只会被读成「给波形镶了两条边」。 -->
+    {#if showHandles}
+      {#if inX >= -10 && inX <= width + 10}
         <button
           type="button"
           class="trim-handle in"
           class:dragging={dragKind === 'in'}
-          style={`left:${inX}px`}
+          style={`left:${Math.min(width - 16, Math.max(0, inX))}px`}
           onpointerdown={(e) => beginDrag('in', e)}
           {disabled}
           title={`拖动调整入点（${formatClock(effIn)}）`}
@@ -464,13 +821,12 @@
           <span></span>
         </button>
       {/if}
-
-      {#if outX >= -8 && outX <= width + 8}
+      {#if outX >= -10 && outX <= width + 10}
         <button
           type="button"
           class="trim-handle out"
           class:dragging={dragKind === 'out'}
-          style={`left:${outX}px`}
+          style={`left:${Math.min(width - 16, Math.max(0, outX - 16))}px`}
           onpointerdown={(e) => beginDrag('out', e)}
           {disabled}
           title={`拖动调整出点（${formatClock(effOut)}）`}
@@ -498,7 +854,7 @@
   .trim-panel {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: var(--sp-1);
     padding: var(--sp-2) 10px 10px;
     border-radius: var(--rad-card);
     background: var(--surface);
@@ -512,23 +868,37 @@
     gap: var(--sp-2);
     flex-wrap: wrap;
   }
-  .io-inputs {
+  .io-readout {
     display: flex;
     align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
-  .io-field {
-    display: inline-flex;
-    align-items: center;
     gap: var(--sp-1);
-    background: var(--well);
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  .io-chip,
+  .inline-input {
+    height: 22px;
+    padding: 0 7px;
     border: 1px solid var(--well-line);
     border-radius: var(--rad-control);
-    padding: 0 6px 0 var(--sp-1);
-    height: 24px;
+    background: var(--well);
+    color: var(--ink);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    cursor: default;
   }
-  .io-field .tag {
+  .io-chip:hover:not(:disabled) {
+    border-color: var(--btn-line-hover);
+  }
+  .inline-input {
+    width: 76px;
+    outline: none;
+    border-color: var(--accent);
+  }
+  .tag {
     font-family: var(--font-mono);
     font-size: 9.5px;
     font-weight: 700;
@@ -536,22 +906,13 @@
     border-radius: 3px;
     letter-spacing: 0.03em;
   }
-  .io-field .tag.in {
+  .tag.in {
     background: var(--accent-soft);
     color: var(--accent-text);
   }
-  .io-field .tag.out {
+  .tag.out {
     background: var(--warn-soft);
     color: var(--warn);
-  }
-  .io-field input {
-    width: 66px;
-    border: 0;
-    background: transparent;
-    color: var(--ink);
-    font-size: 11.5px;
-    outline: none;
-    font-variant-numeric: tabular-nums;
   }
   .arrow {
     color: var(--ink-3);
@@ -561,13 +922,25 @@
     font-size: 11.5px;
     color: var(--ink-2);
     font-variant-numeric: tabular-nums;
-    margin-left: 2px;
+  }
+  .link-btn {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--accent);
+    font: inherit;
+    font-size: 11px;
+    padding: 0 2px;
+    cursor: default;
+  }
+  .link-btn:disabled {
+    opacity: 0.4;
   }
 
   .zoom-tools {
     display: inline-flex;
     align-items: center;
-    gap: 3px;
+    gap: var(--sp-1);
   }
   .z-btn {
     appearance: none;
@@ -589,13 +962,22 @@
     color: var(--ink);
     border-color: var(--btn-line-hover);
   }
+  .z-btn.on {
+    border-color: var(--accent);
+    color: var(--accent-text);
+    background: var(--accent-soft);
+  }
   .z-btn:disabled {
     opacity: 0.4;
+  }
+  .zoom-slider {
+    width: 96px;
+    accent-color: var(--accent);
   }
 
   .wave-track {
     position: relative;
-    height: 82px;
+    height: 110px;
     border-radius: var(--rad-control);
     background: var(--well);
     border: 1px solid var(--well-line);
@@ -611,11 +993,85 @@
     height: 100%;
   }
 
+  .chapter-strip {
+    position: absolute;
+    left: 0;
+    right: 0;
+    pointer-events: none;
+  }
+  .chapter-hit {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    pointer-events: auto;
+    appearance: none;
+    border: 0;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--ink-3);
+    font: inherit;
+    font-size: 10px;
+    text-align: left;
+    overflow: hidden;
+    cursor: default;
+    display: flex;
+    align-items: center;
+  }
+  .chapter-hit.selected {
+    color: var(--accent-text);
+  }
+  /* 时刻点：热区固定 14px，菱形由 canvas 画（DOM 只管可点与悬停反馈）。 */
+  .chapter-point {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 14px;    padding: 0;
+    border: 0;
+    background: transparent;
+    pointer-events: auto;
+    appearance: none;
+    cursor: pointer;
+  }
+  .chapter-point:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--ink) 8%, transparent);
+    border-radius: 4px;
+  }
+  .chapter-point:disabled {
+    cursor: default;
+  }
+  .chapter-point .chapter-tip {
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  .chapter-hit:disabled {
+    opacity: 0.5;
+  }
+  .chapter-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+  .chapter-tip {
+    position: absolute;
+    top: calc(100% + 4px);
+    left: 0;
+    z-index: 8;
+    padding: 3px var(--sp-1);
+    border-radius: 4px;
+    background: var(--ink);
+    color: var(--canvas);
+    font-size: 10px;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+
   .shade {
     position: absolute;
-    top: 18px;
+    top: 0;
     bottom: 0;
-    background: rgba(0, 0, 0, 0.36);
+    background: rgba(0, 0, 0, 0.34);
     pointer-events: none;
   }
   .shade.left {
@@ -624,7 +1080,7 @@
 
   .trim-box {
     position: absolute;
-    top: 18px;
+    top: 0;
     bottom: 0;
     border-top: 2px solid transparent;
     border-bottom: 2px solid transparent;
@@ -636,28 +1092,45 @@
     background: color-mix(in srgb, var(--accent) 7%, transparent);
   }
 
+  .seg-box,
+  .range-preview {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    pointer-events: none;
+    border-radius: 2px;
+    border-left: 2px solid var(--accent);
+    border-right: 2px solid var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+  .range-preview {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    border-color: var(--accent);
+  }
+
   .trim-handle {
     appearance: none;
     position: absolute;
-    top: 18px;
+    top: 0;
     bottom: 0;
-    width: 12px;
-    margin-left: -6px;
+    width: 16px;
     padding: 0;
     border: 0;
     background: transparent;
     cursor: ew-resize;
-    z-index: 4;
+    z-index: 5;
     display: flex;
     align-items: center;
     justify-content: center;
   }
+  /* 视觉减重：4px 粗条 + 上下两个「耳朵」→ 2px 细线 + 顶部一个 5px 圆点。
+     热区仍是 16px（手感不变），只是不再像给波形镶了边框。 */
   .trim-handle span {
-    width: 4px;
+    width: 2px;
     height: 100%;
-    border-radius: 2px;
+    border-radius: 1px;
     background: var(--accent);
-    box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35);
+    box-shadow: none;
     transition: width 120ms ease;
   }
   .trim-handle.out span {
@@ -665,7 +1138,20 @@
   }
   .trim-handle:hover span,
   .trim-handle.dragging span {
-    width: 6px;
+    width: 3px;
+  }
+  /* 顶部圆点：告诉人「这里可以抓」，但只有一个点，不是两条耳朵 */
+  .trim-handle::before {
+    content: '';
+    position: absolute;
+    top: 3px;
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+  .trim-handle.out::before {
+    background: var(--warn);
   }
 
   .playhead {
@@ -675,7 +1161,7 @@
     width: 1.5px;
     background: var(--ink);
     pointer-events: none;
-    z-index: 3;
+    z-index: 6;
   }
   .ph-pill {
     position: absolute;

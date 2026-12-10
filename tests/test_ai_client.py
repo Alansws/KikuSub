@@ -33,11 +33,11 @@ def cfg(**kw) -> client.AiConfig:
 def test_chat_json_returns_parsed_object(monkeypatch):
     calls = []
 
-    def fake(url, payload, conf):
+    def fake(url, payload, conf, **_kw):
         calls.append((url, payload))
         return 200, envelope({"items": [{"i": 1, "text": "あ"}]})
 
-    monkeypatch.setattr(client, "_post", fake)
+    monkeypatch.setattr(client, "_post_cancelable", fake)
     out = client.chat_json(cfg(), "sys", "user")
     assert out == {"items": [{"i": 1, "text": "あ"}]}
     assert calls[0][0] == "https://api.example.com/v1/chat/completions"
@@ -89,23 +89,23 @@ def test_ensure_ready_rejects_bad_scheme():
 def test_retries_5xx_then_succeeds(monkeypatch):
     attempts = {"n": 0}
 
-    def fake(url, payload, conf):
+    def fake(url, payload, conf, **_kw):
         attempts["n"] += 1
         if attempts["n"] == 1:
             return 503, "upstream down"
         return 200, envelope({"ok": True})
 
-    monkeypatch.setattr(client, "_post", fake)
+    monkeypatch.setattr(client, "_post_cancelable", fake)
     monkeypatch.setattr(client, "RETRY_BACKOFF", (0.0, 0.0))
     assert client.chat_json(cfg(), "s", "u") == {"ok": True}
     assert attempts["n"] == 2
 
 
 def test_gives_up_after_retries(monkeypatch):
-    def fake(url, payload, conf):
+    def fake(url, payload, conf, **_kw):
         return 500, "boom"
 
-    monkeypatch.setattr(client, "_post", fake)
+    monkeypatch.setattr(client, "_post_cancelable", fake)
     monkeypatch.setattr(client, "RETRY_BACKOFF", (0.0, 0.0))
     with pytest.raises(client.AiError) as info:
         client.chat_json(cfg(), "s", "u", retries=1)
@@ -115,11 +115,11 @@ def test_gives_up_after_retries(monkeypatch):
 def test_does_not_retry_401(monkeypatch):
     attempts = {"n": 0}
 
-    def fake(url, payload, conf):
+    def fake(url, payload, conf, **_kw):
         attempts["n"] += 1
         return 401, "bad key"
 
-    monkeypatch.setattr(client, "_post", fake)
+    monkeypatch.setattr(client, "_post_cancelable", fake)
     with pytest.raises(client.AiError):
         client.chat_json(cfg(), "s", "u")
     assert attempts["n"] == 1
@@ -128,13 +128,13 @@ def test_does_not_retry_401(monkeypatch):
 def test_falls_back_when_gateway_rejects_response_format(monkeypatch):
     seen = []
 
-    def fake(url, payload, conf):
+    def fake(url, payload, conf, **_kw):
         seen.append(dict(payload))
         if "response_format" in payload:
             return 400, '{"error":"response_format is not supported"}'
         return 200, envelope({"ok": True})
 
-    monkeypatch.setattr(client, "_post", fake)
+    monkeypatch.setattr(client, "_post_cancelable", fake)
     assert client.chat_json(cfg(), "s", "u") == {"ok": True}
     assert "response_format" in seen[0]
     assert "response_format" not in seen[1]
@@ -144,10 +144,10 @@ def test_falls_back_when_gateway_rejects_response_format(monkeypatch):
 
 
 def test_key_never_leaks_into_errors(monkeypatch):
-    def fake(url, payload, conf):
+    def fake(url, payload, conf, **_kw):
         return 401, "invalid api key sk-secret for this request"
 
-    monkeypatch.setattr(client, "_post", fake)
+    monkeypatch.setattr(client, "_post_cancelable", fake)
     with pytest.raises(client.AiError) as info:
         client.chat_json(cfg(), "s", "u")
     # 异常文本只带状态码与消息，不带 Authorization 头本身
@@ -164,10 +164,10 @@ def test_config_repr_hides_key():
 def test_cancel_before_request_stops_immediately(monkeypatch):
     from core.jobs import CancelToken
 
-    def fake(url, payload, conf):
+    def fake(url, payload, conf, **_kw):
         raise AssertionError("取消后不应再发请求")
 
-    monkeypatch.setattr(client, "_post", fake)
+    monkeypatch.setattr(client, "_post_cancelable", fake)
     token = CancelToken(job_id="j", session_hash="s")
     token.cancel()
     with pytest.raises(client.AiCancelled):
@@ -178,7 +178,7 @@ def test_cancel_before_request_stops_immediately(monkeypatch):
 
 
 def test_connection_reports_latency(monkeypatch):
-    monkeypatch.setattr(client, "_post", lambda *a: (200, envelope({"ok": True})))
+    monkeypatch.setattr(client, "_post_cancelable", lambda *a, **k: (200, envelope({"ok": True})))
     result = client.test_connection(cfg())
     assert result["ok"] is True
     assert result["host"] == "api.example.com"
@@ -189,11 +189,11 @@ def test_unrelated_400_still_tries_plain_once_then_reports(monkeypatch):
     """400 未必是 response_format 引起的：降级一次后仍失败，要如实上报，不能吞掉。"""
     seen = []
 
-    def fake(url, payload, conf):
+    def fake(url, payload, conf, **_kw):
         seen.append("plain" if "response_format" not in payload else "json")
         return 400, '{"error":"model not found"}'
 
-    monkeypatch.setattr(client, "_post", fake)
+    monkeypatch.setattr(client, "_post_cancelable", fake)
     with pytest.raises(client.AiError) as info:
         client.chat_json(cfg(), "s", "u")
     assert seen == ["json", "plain"]
@@ -291,13 +291,13 @@ def test_post_sends_authorization_when_key_present(monkeypatch):
 def test_falls_back_on_422_response_format(monkeypatch):
     seen = []
 
-    def fake(url, payload, conf):
+    def fake(url, payload, conf, **_kw):
         seen.append("response_format" in payload)
         if "response_format" in payload:
             return 422, "unsupported field"
         return 200, envelope({"ok": True})
 
-    monkeypatch.setattr(client, "_post", fake)
+    monkeypatch.setattr(client, "_post_cancelable", fake)
     assert client.chat_json(cfg(), "s", "u") == {"ok": True}
     assert seen == [True, False]
 
@@ -317,7 +317,7 @@ def test_extract_content_falls_back_to_reasoning_content():
 def test_chat_json_assistant_prefill_is_sent_and_joined(monkeypatch):
     seen = []
 
-    def fake(url, payload, conf):
+    def fake(url, payload, conf, **_kw):
         seen.append(payload)
         body = json.dumps(
             {
@@ -329,9 +329,210 @@ def test_chat_json_assistant_prefill_is_sent_and_joined(monkeypatch):
         )
         return 200, body
 
-    monkeypatch.setattr(client, "_post", fake)
+    monkeypatch.setattr(client, "_post_cancelable", fake)
     out = client.chat_json(
         cfg(), "sys", "user", assistant_prefill='{"text": "'
     )
     assert out == {"text": "もっと", "note": "理由"}
     assert seen[0]["messages"][-1] == {"role": "assistant", "content": '{"text": "'}
+    assert "response_format" not in seen[0]
+
+
+def test_chat_json_assistant_prefill_joins_array_element_continuation(monkeypatch):
+    def fake(url, payload, conf, **_kw):
+        body = json.dumps(
+            {
+                "choices": [
+                    {"message": {"content": '{"i": 1, "text": "校对01", "note": ""}] }'}}
+                ]
+            },
+            ensure_ascii=False,
+        )
+        return 200, body
+
+    monkeypatch.setattr(client, "_post_cancelable", fake)
+    out = client.chat_json(
+        local_cfg(), "sys", "user", assistant_prefill='{"items": ['
+    )
+    assert out == {"items": [{"i": 1, "text": "校对01", "note": ""}]}
+
+
+def test_chat_json_assistant_prefill_recovers_missing_outer_brace(monkeypatch):
+    def fake(url, payload, conf, **_kw):
+        body = json.dumps(
+            {
+                "choices": [
+                    {"message": {"content": '{"i": 1, "text": "校对01", "note": ""}]'}}
+                ]
+            },
+            ensure_ascii=False,
+        )
+        return 200, body
+
+    monkeypatch.setattr(client, "_post_cancelable", fake)
+    out = client.chat_json(
+        local_cfg(), "sys", "user", assistant_prefill='{"items": ['
+    )
+    assert out == {"items": [{"i": 1, "text": "校对01", "note": ""}]}
+
+
+# --------------------------------------------------------------------------- 本地 Vision 与 Prefix Cache
+
+
+def local_cfg(**kw) -> client.AiConfig:
+    base = client.AiConfig(
+        base_url="http://127.0.0.1:1234/v1",
+        model="qwen2.5-vl-7b",
+        api_key="",
+        allow_no_key=True,
+    )
+    for key, value in kw.items():
+        setattr(base, key, value)
+    return base
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("http://127.0.0.1:1234/v1", True),
+        ("http://localhost:1234/v1", True),
+        ("http://[::1]:1234/v1", True),
+        ("http://192.168.1.20:1234/v1", False),
+        ("https://api.openai.com/v1", False),
+        ("not-a-url", False),
+    ],
+)
+def test_is_loopback_url(url, expected):
+    assert client.is_loopback_url(url) is expected
+
+
+def test_chat_json_prefix_cache_friendly_params(monkeypatch):
+    seen = []
+
+    def fake(url, payload, conf, **_kw):
+        seen.append(payload)
+        return 200, envelope({"ok": True})
+
+    monkeypatch.setattr(client, "_post_cancelable", fake)
+    out = client.chat_json(
+        local_cfg(),
+        "FIXED-SYS",
+        "batch payload",
+        no_think=True,
+        max_tokens=256,
+        seed=42,
+    )
+    assert out == {"ok": True}
+    assert seen[0]["messages"][0] == {"role": "system", "content": "FIXED-SYS"}
+    assert seen[0]["messages"][1]["content"].endswith("/no_think")
+    assert seen[0]["max_tokens"] == 256
+    assert seen[0]["seed"] == 42
+
+
+def test_chat_vision_json_constructs_multimodal_payload(monkeypatch):
+    seen = []
+
+    def fake(url, payload, conf, **_kw):
+        seen.append((url, payload))
+        return 200, envelope({"mouth_moving": True, "speech_likely": True})
+
+    monkeypatch.setattr(client, "_post_cancelable", fake)
+    fake_jpeg = b"\xff\xd8\xff\xe0fake-jpeg-bytes\xff\xd9"
+    out = client.chat_vision_json(
+        local_cfg(),
+        "VISION-SYS",
+        "check mouth",
+        [fake_jpeg],
+        no_think=True,
+        assistant_prefill="{",
+        max_tokens=160,
+        seed=7,
+    )
+    assert out == {"mouth_moving": True, "speech_likely": True}
+    url, payload = seen[0]
+    assert url == "http://127.0.0.1:1234/v1/chat/completions"
+    assert payload["messages"][0] == {"role": "system", "content": "VISION-SYS"}
+    user_parts = payload["messages"][1]["content"]
+    assert isinstance(user_parts, list) and len(user_parts) == 2
+    assert user_parts[0]["type"] == "text"
+    assert user_parts[0]["text"].startswith("check mouth")
+    assert user_parts[0]["text"].endswith("/no_think")
+    assert user_parts[1]["type"] == "image_url"
+    assert user_parts[1]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+    assert payload["messages"][2] == {"role": "assistant", "content": "{"}
+    assert payload["max_tokens"] == 160
+    assert payload["seed"] == 7
+
+
+def test_chat_vision_json_blocks_remote_by_default(monkeypatch):
+    called = []
+    monkeypatch.setattr(client, "_post_cancelable", lambda *a, **k: called.append(a))
+    with pytest.raises(client.AiError) as info:
+        client.chat_vision_json(cfg(), "sys", "user", [b"\xff\xd8\xff\xd9"])
+    assert info.value.status == 403
+    assert called == []
+
+
+def test_chat_vision_json_allows_remote_when_explicit(monkeypatch):
+    monkeypatch.setattr(client, "_post_cancelable", lambda *a, **k: (200, envelope({"ok": True})))
+    out = client.chat_vision_json(
+        cfg(), "sys", "user", [b"\xff\xd8\xff\xd9"], allow_remote=True
+    )
+    assert out == {"ok": True}
+
+
+def test_chat_vision_json_strict_reask_on_bad_json_keeps_system_fixed(monkeypatch):
+    seen = []
+
+    def fake(url, payload, conf, **_kw):
+        seen.append(payload)
+        if len(seen) == 1:
+            return 200, json.dumps({"choices": [{"message": {"content": "看起来像是在说话"}}]})
+        return 200, envelope({"mouth_moving": True, "confidence": 0.9})
+
+    monkeypatch.setattr(client, "_post_cancelable", fake)
+    out = client.chat_vision_json(
+        local_cfg(),
+        "FIXED-VISION-SYS",
+        "check frame",
+        [b"\xff\xd8\xff\xd9"],
+        strict_hint="\nSTRICT: JSON only.",
+    )
+    assert out == {"mouth_moving": True, "confidence": 0.9}
+    assert len(seen) == 2
+    # system 保持字节级不变以命中 KV Prefix Cache
+    assert seen[0]["messages"][0]["content"] == "FIXED-VISION-SYS"
+    assert seen[1]["messages"][0]["content"] == "FIXED-VISION-SYS"
+    assert "STRICT: JSON only." in seen[1]["messages"][1]["content"][0]["text"]
+
+
+def test_chat_vision_json_strict_reask_on_validator_error(monkeypatch):
+    seen = []
+
+    def fake(url, payload, conf, **_kw):
+        seen.append(payload)
+        if len(seen) == 1:
+            return 200, envelope({"wrong": 1})
+        return 200, envelope({"mouth_moving": False, "confidence": 0.8})
+
+    def validate(data: dict) -> None:
+        if "mouth_moving" not in data:
+            raise ValueError("missing mouth_moving")
+
+    monkeypatch.setattr(client, "_post_cancelable", fake)
+    out = client.chat_vision_json(
+        local_cfg(),
+        "SYS",
+        "check",
+        [b"\xff\xd8\xff\xd9"],
+        validator=validate,
+    )
+    assert out == {"mouth_moving": False, "confidence": 0.8}
+    assert len(seen) == 2
+
+
+def test_chat_vision_json_rejects_empty_images():
+    with pytest.raises(client.AiError):
+        client.chat_vision_json(local_cfg(), "sys", "user", [])
+    with pytest.raises(client.AiError):
+        client.chat_vision_json(local_cfg(), "sys", "user", [b""])

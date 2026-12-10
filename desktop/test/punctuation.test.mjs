@@ -1,7 +1,53 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
-import { cleanCueText, cleanLine, markedSpans, planClean } from '../renderer/src/lib/punctuation.ts';
+import {
+  cleanCueText,
+  cleanLine,
+  flattenNewlines,
+  markedSpans,
+  planClean,
+} from '../renderer/src/lib/punctuation.ts';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const GOLDEN_PATH = path.resolve(__dirname, '../../tests/fixtures/punctuation_golden.json');
+
+function toTsOpts(raw = {}) {
+  const opts = {};
+  if (raw.flavor) opts.flavor = raw.flavor;
+  if (raw.lang) opts.lang = raw.lang;
+  if (raw.mid) opts.mid = raw.mid;
+  if (raw.ellipsis) opts.ellipsis = raw.ellipsis;
+  if (
+    raw.target_ellipsis !== undefined ||
+    raw.target_collapse !== undefined ||
+    raw.target_pause !== undefined
+  ) {
+    opts.target = {};
+    if (raw.target_ellipsis !== undefined) opts.target.ellipsis = raw.target_ellipsis;
+    if (raw.target_collapse !== undefined) opts.target.collapse = raw.target_collapse;
+    if (raw.target_pause !== undefined) opts.target.pause = raw.target_pause;
+  }
+  return opts;
+}
+
+test('跨前后端黄金测试集（与 core/punctuation_clean.py 逐项一致且幂等）', () => {
+  const golden = JSON.parse(fs.readFileSync(GOLDEN_PATH, 'utf8'));
+  assert.ok(Array.isArray(golden.cases) && golden.cases.length >= 25);
+  for (const c of golden.cases) {
+    const opts = toTsOpts(c.opts);
+    const res = cleanLine(c.input, opts);
+    assert.equal(res.text, c.expected, `[text] ${c.name}`);
+    assert.equal(res.end, c.end, `[end] ${c.name}`);
+    assert.equal(res.mid, c.mid, `[mid] ${c.name}`);
+    assert.equal(res.reverted, c.reverted, `[reverted] ${c.name}`);
+    const twice = cleanLine(res.text, opts);
+    assert.equal(twice.text, res.text, `[idempotent] ${c.name}`);
+  }
+});
 
 /** 只看文本，省得每个断言都写 `.text`。 */
 function clean(text, opts) {
@@ -207,17 +253,23 @@ function tclean(text, extras) {
   return cleanLine(text, { flavor: 'target', ...(extras || {}) }).text;
 }
 
-test('译文轨：行尾句读清掉，句中停顿逗号换成双全角空格', () => {
-  assert.equal(tclean('呼…刚刚好舒服。'), '呼…刚刚好舒服');
-  // 2026-11-27 口径：中文字幕的换气停顿靠「更宽的空白」，不是书面逗号
-  assert.equal(tclean('今天，下雨了。'), '今天\u3000\u3000下雨了');
-  assert.equal(tclean('来，乖乖把手指含进嘴里'), '来\u3000\u3000乖乖把手指含进嘴里');
-  // 冒号 / 顿号 / 问号感叹号仍然保留（它们不是「停顿」）
+test('译文轨：行尾句读清掉，句中停顿逗号默认单半角空格（half/wide/keep 三档可选）', () => {
+  // 句中孤立单省略号规范为中文双省略号 ……
+  assert.equal(tclean('呼…刚刚好舒服。'), '呼……刚刚好舒服');
+  assert.equal(tclean('呼……刚刚好舒服'), '呼……刚刚好舒服');
+  // 2026-12-07 第四轮拍板：中文字幕句中逗号默认单半角空格（对齐官方 SRT）
+  assert.equal(tclean('今天，下雨了。'), '今天 下雨了');
+  assert.equal(tclean('来，乖乖把手指含进嘴里'), '来 乖乖把手指含进嘴里');
+  // 宽空格档位仍可选
+  assert.equal(tclean('今天，下雨了。', { target: { pause: 'wide' } }), '今天\u3000\u3000下雨了');
+  assert.equal(tclean('来，乖乖把手指含进嘴里', { target: { pause: 'wide' } }), '来\u3000\u3000乖乖把手指含进嘴里');
+  // 冒号 / 顿号 / 问号感叹号仍然保留（半角 ?/! 在中文行规范为全角 ？/！）
   assert.equal(tclean('他说：走吧。'), '他说：走吧');
-  assert.equal(tclean('呼…刚刚好舒服'), '呼…刚刚好舒服');
   assert.equal(tclean('别碰我！'), '别碰我！');
   assert.equal(tclean('真的吗？'), '真的吗？');
-  // 行尾省略号默认清（与原文口径一致），句中保留
+  assert.equal(tclean('太爽了…!'), '太爽了！');
+  assert.equal(tclean('真的吗……？'), '真的吗？');
+  // 行尾省略号默认清（与原文口径一致），句中保留并规范为 ……
   assert.equal(tclean('啊…'), '啊');
   assert.equal(tclean('好……'), '好');
   assert.equal(tclean('等等...'), '等等');
@@ -230,8 +282,9 @@ test('译文轨：行首多余标点删掉，不补空格', () => {
 });
 
 test('译文轨：连续重复的语义标点折叠成一个', () => {
-  // 折叠之后再做「逗号 → 双全角空格」，所以两个逗号只留一处停顿
-  assert.equal(tclean('啊，，别'), '啊\u3000\u3000别');
+  // 折叠之后再做「逗号 → 单半角空格」，所以两个逗号只留一处停顿
+  assert.equal(tclean('啊，，别'), '啊 别');
+  assert.equal(tclean('啊，，别', { target: { pause: 'wide' } }), '啊\u3000\u3000别');
   assert.equal(tclean('等等、、我说'), '等等、我说');
   assert.equal(tclean('好；；算了'), '好；算了');
   // 问号感叹号是强调，不折叠
@@ -262,24 +315,28 @@ test('译文轨：数字与英文缩写点受保护', () => {
 });
 
 test('译文轨：多行逐行处理，清空回退原文', () => {
-  const out = cleanCueText('啊…\n呼…刚刚好舒服。', { flavor: 'target' });
-  assert.equal(out.text, '啊\n呼…刚刚好舒服');
+  const out = cleanCueText('啊…\n呼……刚刚好舒服。', { flavor: 'target' });
+  assert.equal(out.text, '啊\n呼……刚刚好舒服');
   assert.equal(out.end, 2);
   // 只由标点组成的一行不能清成空译文
   assert.equal(tclean('。'), '。');
   assert.equal(cleanLine('……', { flavor: 'target' }).reverted, true);
 });
 
-test('译文轨：markedSpans 只标这次真要删的字符', () => {
+test('译文轨：markedSpans 只标这次真要处理的字符', () => {
   const hits = (text, extras) =>
     markedSpans(text, { flavor: 'target', ...(extras || {}) })
       .filter((seg) => seg.hit)
       .map((seg) => seg.text);
 
-  assert.deepEqual(hits('呼…刚刚好舒服。'), ['。']);
+  assert.deepEqual(hits('呼……刚刚好舒服。'), ['。']);
+  // 孤立单 … 规范为 …… 时也精确标出，不误标后续正文
+  assert.deepEqual(hits('呼…刚刚好舒服。'), ['…', '。']);
+  assert.deepEqual(hits('太爽了…!'), ['…!']);
+  assert.deepEqual(hits('真的吗……？'), ['……']);
   assert.deepEqual(hits('啊…'), ['…']);
-  assert.deepEqual(hits('呼…刚刚好舒服'), []);
-  // 两个逗号都被这次清理处理掉了（第一个换成宽空格，第二个被折叠掉）
+  assert.deepEqual(hits('呼……刚刚好舒服'), []);
+  // 两个逗号都被这次清理处理掉了（第一个换成空格，第二个被折叠掉）
   assert.deepEqual(hits('啊，，别'), ['，，']);
   assert.deepEqual(hits('，你好'), ['，']);
   assert.deepEqual(hits('别碰我！'), []);
@@ -288,17 +345,17 @@ test('译文轨：markedSpans 只标这次真要删的字符', () => {
 test('译文轨：句首省略号与句尾破折号一起清（不误伤对话标识 / 成对引号）', () => {
   assert.equal(tclean('…就让你'), '就让你');
   assert.equal(tclean('，…就让你'), '就让你');
-  assert.equal(tclean('……可是，为什么'), '可是\u3000\u3000为什么');
+  assert.equal(tclean('……可是，为什么'), '可是 为什么');
   assert.equal(tclean('就这样吧——'), '就这样吧');
   assert.equal(tclean('就这样吧————'), '就这样吧');
   assert.equal(tclean('他说——「走吧」'), '他说——「走吧」');
   // 行首双人对话标识 `- ` 是半角连字符 + 空格，不能被当成句尾破折号
   assert.equal(tclean('- 你好——'), '- 你好');
-  assert.equal(tclean('「…そう」'), '「…そう」');
+  assert.equal(tclean('「……そう」'), '「……そう」');
   assert.equal(tclean('（……）'), '（……）');
 });
 
-test('译文轨：宽空格只换句中停顿逗号，数字 / 英文格式原样', () => {
+test('译文轨：停顿逗号替换保护数字 / 英文格式', () => {
   assert.equal(tclean('1,000 日元'), '1,000 日元');
   assert.equal(tclean('1，000 日元'), '1，000 日元');
   assert.equal(tclean('价格 3,14 欧'), '价格 3,14 欧');
@@ -306,46 +363,42 @@ test('译文轨：宽空格只换句中停顿逗号，数字 / 英文格式原�
   // 含汉字但夹着英文逗号：两侧是字母，属于英文格式，不换
   assert.equal(tclean('他说 OK, bye 了。'), '他说 OK, bye 了');
   // 中文里写半角逗号也按停顿处理
-  assert.equal(tclean('来,乖乖'), '来\u3000\u3000乖乖');
-  // 首尾不留多余的宽空格
-  assert.equal(tclean('，来，乖乖，'), '来\u3000\u3000乖乖');
+  assert.equal(tclean('来,乖乖'), '来 乖乖');
+  assert.equal(tclean('来,乖乖', { target: { pause: 'wide' } }), '来\u3000\u3000乖乖');
+  // 首尾不留多余空格
+  assert.equal(tclean('，来，乖乖，'), '来 乖乖');
 });
 
 test('译文轨：句中逗号可切回「保留」', () => {
+  assert.equal(tclean('今天，下雨了', { target: { pause: 'keep' } }), '今天，下雨了');
   assert.equal(tclean('今天，下雨了', { target: { pause: false } }), '今天，下雨了');
 });
 
-test('原文轨：句首省略号 / 句尾破折号也清，对话标识与引号不动', () => {
+test('原文轨：句首省略号 / 句尾破折号与行尾感叹问号前省略号清理', () => {
   assert.equal(clean('…そうだ'), 'そうだ');
   assert.equal(clean('……でもね'), 'でもね');
   assert.equal(clean('そうか——'), 'そうか');
   assert.equal(clean('「……そう」'), '「……そう」');
   assert.equal(clean('- 行くぞ。'), '- 行くぞ');
   assert.equal(clean('あの…そう'), 'あの…そう');
+  assert.equal(clean('燃えちゃうぅぅ…!'), '燃えちゃうぅぅ!');
+  assert.equal(clean('本当に……？'), '本当に？');
 });
 
 test('译文轨：planClean 对齐条数与统计', () => {
-  const plan = planClean(['啊…', '呼…刚刚好舒服', '别碰我！', '。'], {
+  const plan = planClean(['啊…', '呼……刚刚好舒服', '别碰我！', '。'], {
     flavor: 'target',
   });
   assert.deepEqual(plan.changed, [0]);
   assert.deepEqual(plan.skipped, [3]);
-  assert.equal(plan.texts[1], '呼…刚刚好舒服');
+  assert.equal(plan.texts[1], '呼……刚刚好舒服');
   assert.equal(plan.texts[3], '。');
 });
 
-// ---------------------------------------------------------------------------
-// 2026-11-27 复核：句首开引号内紧跟省略号（`「…就让你`）。
-//
-// 语义：引号**内侧**的省略号是语气（角色开口前的迟疑），不是断句噪音。
-// 只有真正在行首的那一串才清（`……就让你` → `就让你`），引号内的必须原样保留，
-// 否则会变成 `「就让你」`（语气没了）或更糟的 `「」`（空引号）。
-// ---------------------------------------------------------------------------
-
-test('开引号内的省略号是语气：两条轨都原样保留', () => {
-  const cases = ['「…就让你慢下来」', '「…就让你', '「……就让你慢下来」', '（…就让你）'];
-  for (const text of cases) {
-    assert.equal(tclean(text), text, `译文轨不该动 ${text}`);
+test('开引号内的省略号是语气：两条轨都保留（中文档单 … 规范为 ……）', () => {
+  assert.equal(tclean('「……就让你慢下来」'), '「……就让你慢下来」');
+  assert.equal(tclean('「…就让你慢下来」'), '「……就让你慢下来」');
+  for (const text of ['「…就让你慢下来」', '「…就让你', '「……就让你慢下来」', '（…就让你）']) {
     assert.equal(clean(text), text, `原文轨不该动 ${text}`);
   }
   // 真·行首的省略号照旧清掉：引号在它后面，不算「内侧」
@@ -379,4 +432,57 @@ test('markedSpans：引号内省略号不该被标成「这次要删」', () => 
   assert.deepEqual(hits('「…就让你」'), []);
   // 真·行首的省略号才标红
   assert.deepEqual(hits('…「就让你」'), ['…']);
+});
+
+test('跨前后端 flattenNewlines 黄金测试集（与 core/punctuation_clean.py 逐项一致且幂等）', () => {
+  const golden = JSON.parse(fs.readFileSync(GOLDEN_PATH, 'utf8'));
+  assert.ok(Array.isArray(golden.flatten_cases) && golden.flatten_cases.length >= 6);
+  for (const c of golden.flatten_cases) {
+    const res = flattenNewlines(c.input);
+    assert.equal(res.text, c.expected, `[flatten text] ${c.name}`);
+    assert.equal(res.newlines, c.newlines, `[flatten count] ${c.name}`);
+    const twice = flattenNewlines(res.text);
+    assert.equal(twice.text, res.text, `[flatten idempotent] ${c.name}`);
+    assert.equal(twice.newlines, 0);
+  }
+});
+
+test('cleanCueText + planClean 支持 flattenNewlines 与跳过长驻提示卡', () => {
+  const ja = cleanCueText('あの…\n吐いて、\nもう一回。', { flattenNewlines: true });
+  assert.equal(ja.text, 'あの…吐いてもう一回');
+  assert.equal(ja.newlines, 2);
+
+  const zh = cleanCueText('来，\n乖乖听话。', {
+    flavor: 'target',
+    lang: 'zh-Hans',
+    flattenNewlines: true,
+  });
+  assert.equal(zh.text, '来 乖乖听话');
+  assert.equal(zh.newlines, 1);
+
+  // 第 0 条是 >7s 视觉提示卡（放入 skipFlattenIndices），第 1 条是口语换行
+  const plan = planClean(
+    ['片头标题\n双声道录音', '我要让你\n变得更舒服哦'],
+    { flavor: 'target', lang: 'zh-Hans', flattenNewlines: true },
+    { skipFlattenIndices: new Set([0]) },
+  );
+  assert.deepEqual(plan.texts, ['片头标题\n双声道录音', '我要让你变得更舒服哦']);
+  assert.deepEqual(plan.changed, [1]);
+  assert.equal(plan.newlines, 1);
+
+  // 预览着色会把被折掉的换行标为可见的 ↵
+  const spansJa = markedSpans('脳みそが\n求め出してる', { flattenNewlines: true });
+  assert.deepEqual(
+    spansJa.filter((s) => s.hit).map((s) => s.text),
+    ['↵'],
+  );
+  const spansZh = markedSpans('我要让你\n变得更舒服哦', {
+    flavor: 'target',
+    lang: 'zh-Hans',
+    flattenNewlines: true,
+  });
+  assert.deepEqual(
+    spansZh.filter((s) => s.hit).map((s) => s.text),
+    ['↵'],
+  );
 });

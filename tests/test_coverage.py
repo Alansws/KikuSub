@@ -76,3 +76,102 @@ def test_low_local_vad_score_is_filtered():
     audio = _audio_with_burst()
     cues = [_cue(0.0, 3.0), _cue(11.0, 20.0)]
     assert find_coverage_spans(audio, cues, _FakeVad(0.1)) == []
+
+
+def test_three_second_gap_detected_with_tunable_params_without_changing_default():
+    """3 秒漏句空白：默认参数保持不检出（守卫旧基线），可调参巡检能精准检出。"""
+    sr = 16000
+    duration = 12.0
+    rng = np.random.default_rng(11)
+    audio = rng.normal(0.0, 0.0008, int(duration * sr)).astype(np.float32)
+    # 已覆盖区间放响亮对白（高对白密度场景）
+    t1 = np.arange(int(3.0 * sr)) / sr
+    audio[0 : int(3.0 * sr)] += (0.2 * np.sin(2 * np.pi * 240 * t1)).astype(np.float32)
+    t2 = np.arange(int(6.0 * sr)) / sr
+    audio[int(6.0 * sr) : int(12.0 * sr)] += (0.2 * np.sin(2 * np.pi * 260 * t2)).astype(np.float32)
+    # 3.0s–6.0s 是 3 秒空白，在 4.0s–5.2s 放一段轻声漏句
+    t_miss = np.arange(int(1.2 * sr)) / sr
+    audio[int(4.0 * sr) : int(5.2 * sr)] += (0.04 * np.sin(2 * np.pi * 220 * t_miss)).astype(np.float32)
+
+    cues = [_cue(0.0, 3.0), _cue(6.0, 12.0)]
+    # 默认行为必须不变（<8s 间隙忽略）
+    assert find_coverage_spans(audio, cues, _FakeVad(0.88)) == []
+
+    spans = find_coverage_spans(
+        audio,
+        cues,
+        _FakeVad(0.88),
+        min_gap_s=2.5,
+        min_run_s=0.6,
+        per_gap_limit=0,
+        max_items=0,
+        gap_local_threshold=True,
+    )
+    assert len(spans) == 1
+    span = spans[0]
+    assert span["gap_start"] == 3.0
+    assert span["gap_end"] == 6.0
+    assert 3.8 <= span["start"] <= 4.2
+    assert 5.0 <= span["end"] <= 5.4
+    assert span["vad_mean"] == 0.88
+
+
+def test_per_gap_limit_zero_returns_multiple_spans_in_single_gap():
+    sr = 16000
+    rng = np.random.default_rng(19)
+    audio = rng.normal(0.0, 0.0008, int(20.0 * sr)).astype(np.float32)
+    for start, end in ((4.0, 5.8), (8.0, 9.8)):
+        lo, hi = int(round(start * sr)), int(round(end * sr))
+        t = np.arange(hi - lo) / sr
+        audio[lo:hi] += (0.12 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+
+    cues = [_cue(0.0, 2.0), _cue(13.0, 20.0)]
+    # 默认 per_gap_limit=1 只留得分最高 1 条
+    assert len(find_coverage_spans(audio, cues, _FakeVad(0.9))) == 1
+    # per_gap_limit=0 同一大空白可检出多句
+    multi = find_coverage_spans(audio, cues, _FakeVad(0.9), per_gap_limit=0)
+    assert len(multi) == 2
+
+
+def test_max_items_zero_disables_twenty_item_cap():
+    sr = 16000
+    # 构造 25 个独立的 3s 空白，每个里有一段 1.0s 语音（步长 4s，总长 104s）
+    n_gaps = 25
+    duration = n_gaps * 4.0 + 4.0
+    rng = np.random.default_rng(23)
+    audio = rng.normal(0.0, 0.0008, int(duration * sr)).astype(np.float32)
+    cues = [_cue(0.0, 1.0)]
+    for i in range(n_gaps):
+        g0 = i * 4.0 + 1.0
+        g1 = g0 + 3.0
+        s0, s1 = g0 + 0.8, g0 + 1.8
+        lo, hi = int(round(s0 * sr)), int(round(s1 * sr))
+        t = np.arange(hi - lo) / sr
+        audio[lo:hi] += (0.12 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+        cues.append(_cue(g1, g1 + 1.0))
+
+    capped = find_coverage_spans(audio, cues, _FakeVad(0.9), min_gap_s=2.5, min_run_s=0.6)
+    assert len(capped) == 20
+    uncapped = find_coverage_spans(
+        audio, cues, _FakeVad(0.9), min_gap_s=2.5, min_run_s=0.6, max_items=0
+    )
+    assert len(uncapped) == 25
+
+
+def test_read_mono_16k_window_resamples_stereo_44k(tmp_path):
+    import pytest
+
+    sf = pytest.importorskip("soundfile")
+    from core.coverage import read_mono_16k_window
+
+    rate = 44100
+    t = np.arange(int(4.0 * rate)) / rate
+    tone = (0.15 * np.sin(2 * np.pi * 300 * t)).astype(np.float32)
+    stereo = np.stack([tone, tone], axis=1)
+    wav = tmp_path / "stereo44k.wav"
+    sf.write(wav, stereo, rate, subtype="PCM_16")
+
+    audio, offset = read_mono_16k_window(wav, start=1.0, end=3.0)
+    assert offset == 1.0
+    assert audio.dtype == np.float32
+    assert abs(audio.size - 32000) <= 2

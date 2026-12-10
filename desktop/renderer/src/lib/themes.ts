@@ -25,8 +25,9 @@ export type CueFontId = 'sans' | 'mincho';
 /**
  * 皮肤色板，写进 `html[data-palette]`。
  *
- * 与 `data-theme` 正交：色板只回答"用哪套基色"，明暗仍由 `data-theme` 回答。
- * 默认 `cobalt` 就是第一阶段封板的那套蓝/灰，不加任何覆写块。
+ * 与 `data-theme` 正交：色板只回答"用哪个色相"，明暗仍由 `data-theme` 回答。
+ * 默认 `cobalt` 提供 H255，不加任何覆写块；其余色板只覆写 `--hue`。
+ * 全量 OKLCH 色阶只有 app.css 一份真源，这里只记录缩略图的解析后 hex。
  */
 export type PaletteId =
   | 'cobalt'
@@ -129,7 +130,8 @@ export interface PaletteOption {
 }
 
 /**
- * 四套双模色板。数值与 app.css 的基色块一一对应：
+ * 四套双模色板。注册表存**解析后的 hex**，供同时展示多套色的缩略图使用；
+ * app.css 以 OKLCH 的 `--hue` 为全量真源，逐角色锁定 L/C。
  * `cobalt` 对应 `:root` / `html[data-theme='dark']`，其余对应
  * `html[data-palette='…'][data-theme='…']`。
  *
@@ -139,85 +141,85 @@ export const PALETTES: PaletteOption[] = [
   {
     id: 'cobalt',
     name: '晴海钴蓝',
-    note: '清透墨水蓝 · 柔雾晴蓝；标准工作台色板',
+    note: '安静钢蓝 · 低饱和波形；标准工作台色板',
     light: {
-      canvas: '#f5f5f7',
-      paper: '#efeff2',
+      canvas: '#f5f7f9',
+      paper: '#edeff1',
       card: '#ffffff',
-      ink: '#1d1d1f',
-      accent: '#2f6dd8',
-      rule: '#e2e4ea',
+      ink: '#1e1f21',
+      accent: '#376aaa',
+      rule: '#d8dbdf',
     },
     dark: {
-      canvas: '#161618',
-      paper: '#1d1d1f',
-      card: '#222226',
-      ink: '#f5f5f7',
-      accent: '#3564b8',
-      rule: '#2e2e33',
+      canvas: '#141619',
+      paper: '#1c1e21',
+      card: '#222427',
+      ink: '#f0f2f4',
+      accent: '#39659b',
+      rule: '#303235',
     },
   },
   {
     id: 'rose-pine',
     name: '玫瑰松木',
-    note: '山茶玫瑰 · 雾感暗粉；克制微紫灰底盘',
+    note: '灰调藕粉 · 低饱和莓紫；同色相微染底盘',
     light: {
-      canvas: '#f8f6f7',
-      paper: '#f2eef0',
+      canvas: '#f9f6f7',
+      paper: '#f1edee',
       card: '#ffffff',
-      ink: '#201a1e',
-      accent: '#c23b64',
-      rule: '#e4dce0',
+      ink: '#211e1f',
+      accent: '#9b4a6c',
+      rule: '#ded9db',
     },
     dark: {
-      canvas: '#171419',
-      paper: '#1d1a20',
-      card: '#242028',
-      ink: '#f2edf0',
-      accent: '#b53e62',
-      rule: '#312c36',
+      canvas: '#181516',
+      paper: '#211d1e',
+      card: '#272324',
+      ink: '#f3f1f2',
+      accent: '#8f4966',
+      rule: '#343032',
     },
   },
   {
     id: 'everforest',
     name: '暮森护眼',
-    note: '翡翠松绿 · 护眼鼠尾草；长时间校对更柔和',
+    note: '安静鼠尾草 · 柔和松绿；长时间校对更放松',
     light: {
-      canvas: '#f5f7f6',
-      paper: '#eef2f0',
-      card: '#fdfefe',
-      ink: '#18211c',
-      accent: '#247a5b',
-      rule: '#dce4e0',
+      canvas: '#f5f7f5',
+      paper: '#ecefed',
+      card: '#ffffff',
+      ink: '#1e201e',
+      accent: '#287b46',
+      rule: '#d8dcd9',
     },
     dark: {
-      canvas: '#141917',
-      paper: '#181e1b',
-      card: '#202724',
-      ink: '#ebf0ed',
-      accent: '#257055',
-      rule: '#2d3732',
+      canvas: '#141715',
+      paper: '#1c1f1d',
+      card: '#222523',
+      ink: '#f0f2f1',
+      accent: '#2f7346',
+      rule: '#2f3230',
     },
   },
   {
     id: 'cinema-amber',
     name: '暗房琥珀',
-    note: '焦糖琥珀 · 象牙暖纸；复古暗房温润质感',
+    note: '焦糖琥珀 · 同色相暖纸；复古暗房温润质感',
     light: {
-      canvas: '#f7f5f0',
-      paper: '#f1eee7',
-      card: '#fffdf9',
-      ink: '#211d18',
-      accent: '#b85512',
-      rule: '#e2dcd0',
+      canvas: '#f9f6f4',
+      paper: '#f1eeec',
+      card: '#ffffff',
+      ink: '#211f1d',
+      accent: '#995515',
+      rule: '#dedad7',
     },
     dark: {
-      canvas: '#171513',
-      paper: '#1d1a17',
-      card: '#25211d',
-      ink: '#f0ece6',
-      accent: '#ad5212',
-      rule: '#332e29',
+      canvas: '#181513',
+      paper: '#201d1b',
+      card: '#262321',
+      ink: '#f3f1f0',
+      accent: '#8d5321',
+      rule: '#34312f',
     },
   },
 ];

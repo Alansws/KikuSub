@@ -128,3 +128,34 @@ def test_onomatopoeia_markers_are_filtered_but_real_kana_lines_kept():
     assert [item["text"] for item in build_ensemble_suggestions(primary, secondary)] == [
         "いいよ…"
     ]
+
+
+def test_adjacent_suffix_or_substring_of_primary_is_filtered():
+    """回归 #340+#341：副稿切分漂移把主稿后半句丢到 0.21s 后气音段，必须拦截。"""
+    primary = [
+        cue(8554.0, 8556.792, "今日もすごい気持ちいい…"),
+        cue(8565.0, 8567.0, "シコシコしてあげる"),
+    ]
+    secondary = [
+        cue(8554.0, 8556.792, "今日もすごい気持ちいい…"),
+        cue(8557.001, 8559.482, "気持ちいい…"),            # 0.21s 后尾缀重复 -> 拦截
+        cue(8567.4, 8568.5, "しこしこ"),                     # 0.4s 后片/平假名子串 -> 拦截
+        cue(8562.5, 8563.5, "気持ちいい…"),                 # 距离 >2.0s 且非高相似 -> 放行
+    ]
+    items = build_ensemble_suggestions(primary, secondary)
+    assert [item["start"] for item in items] == [8562.5]
+
+
+def test_shared_retry_quality_sfx_catches_elongated_breaths():
+    """与 retry_quality 共用拟声判定：すー…/はー…/ふー…/じゅるっ 等纯喘息/拟声全拦截。"""
+    primary = [cue(0.0, 1.0, "おはよう")]
+    secondary = [
+        cue(0.0, 1.0, "おはよう"),
+        cue(2.0, 3.0, "すー…"),
+        cue(4.0, 5.0, "はー…"),
+        cue(6.0, 7.0, "ふーっ…"),
+        cue(8.0, 9.0, "じゅるっ、じゅるるっ…"),
+        cue(10.0, 11.2, "まだ終わってないよ"),
+    ]
+    items = build_ensemble_suggestions(primary, secondary)
+    assert [item["text"] for item in items] == ["まだ終わってないよ"]

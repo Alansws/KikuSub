@@ -1,5 +1,5 @@
 /**
- * 设置页的四个子页签（2026-11 重构）。
+ * 设置页的五个子页签（2026-12-09 起；此前是四个）。
  *
  * 为什么要独立成文件：页签 id 要同时被三处使用——侧栏 ⌘, 之后的落点（记忆）、
  * 截图脚本的 `?tab=`、以及测试。散在组件里就会出现「页面里叫 env、脚本里叫
@@ -9,7 +9,7 @@
  * 见 docs/contracts/review-console.md §3.4.18）。
  */
 
-export type SettingsTabId = 'engines' | 'appearance' | 'ai' | 'env';
+export type SettingsTabId = 'engines' | 'appearance' | 'ai' | 'env' | 'lexicon';
 
 export interface SettingsTabSpec {
   id: SettingsTabId;
@@ -21,29 +21,42 @@ export interface SettingsTabSpec {
 }
 
 export const SETTINGS_TABS: SettingsTabSpec[] = [
+  // 2026-12-09：前两项的**可见标签**缩成 2 字（「引擎」「外观」），`hint` 保留完整
+  // 说法（读屏与 InfoTooltip 仍在）。为什么必须缩：加第 5 项「个人词库」之后，
+  // 720px 默认宽度下原标签只剩 1.6px 余量（`SettingsView` 左右各 --sp-6 + 640px 上限 +
+  // SegmentedControl 的轨道 padding/gap + Hiragino Sans GB 13px 实测字宽），
+  // 缩完余 22.6px、600px 下余 4.6px（`FloatingPreferencesWindow` 的 minW 也从 540
+  // 提到 600）。站内 6 处「设置 → 引擎与模型」的指路语**不改**：那是「去哪找」，
+  // 说长一点更好懂，页签变短不影响它指向同一处。详见执行方案 §2.4 的宽度实测表。
   {
     id: 'engines',
-    label: '引擎与模型',
+    label: '引擎',
     icon: 'chip',
     hint: '本机模型总览与四个转写引擎',
   },
   {
     id: 'appearance',
-    label: '外观与朗读',
+    label: '外观',
     icon: 'swatch',
-    hint: '主题与 TTS 默认偏好',
+    hint: '主题与朗读偏好',
   },
   {
     id: 'ai',
-    label: 'AI 与技能',
+    label: 'Agent 与 AI',
     icon: 'sparkle',
-    hint: 'AI 接口、密钥与 Agent 技能',
+    hint: '外部 Agent、本机模型与直调接口',
   },
   {
     id: 'env',
     label: '环境与诊断',
     icon: 'gauge',
     hint: '硬件、路径与日志',
+  },
+  {
+    id: 'lexicon',
+    label: '个人词库',
+    icon: 'book',
+    hint: '跨片积累的错写与语块；导入导出与提示词注入开关',
   },
 ];
 

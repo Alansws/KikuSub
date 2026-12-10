@@ -29,6 +29,9 @@ CORE_MODULES = [
     "core.cues",
     "core.textio",
     "core.pipeline",
+    "core.punctuation_clean",
+    "core.filler_clean",
+    "core.lexicon",
 ]
 
 
@@ -75,3 +78,33 @@ def test_paths_can_be_relocated_by_env(monkeypatch: pytest.MonkeyPatch, tmp_path
     finally:
         monkeypatch.delenv("KIKUSUB_OUTPUT_DIR", raising=False)
         importlib.reload(paths)
+
+
+def test_lexicon_path_follows_settings_convention() -> None:
+    """`LEXICON_PATH` 与 `SETTINGS_PATH` 同构：同目录、可用环境变量覆盖（§2.3）."""
+    from core import paths
+
+    assert paths.LEXICON_PATH.parent == paths.SETTINGS_PATH.parent
+    assert paths.LEXICON_PATH.name == "lexicon.json"
+
+
+def test_lexicon_path_can_be_relocated(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("KIKUSUB_LEXICON_PATH", str(tmp_path / "lex.json"))
+    import importlib
+
+    from core import paths
+
+    reloaded = importlib.reload(paths)
+    try:
+        assert reloaded.LEXICON_PATH == (tmp_path / "lex.json").resolve()
+    finally:
+        monkeypatch.delenv("KIKUSUB_LEXICON_PATH", raising=False)
+        importlib.reload(paths)
+
+
+def test_lexicon_runtime_resolves_env_without_reload(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """`core.lexicon` 在**运行期**读环境变量，不依赖 import 时缓存的值。"""
+    from core import lexicon
+
+    monkeypatch.setenv("KIKUSUB_LEXICON_PATH", str(tmp_path / "live.json"))
+    assert lexicon.default_path() == tmp_path / "live.json"

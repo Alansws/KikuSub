@@ -42,17 +42,30 @@ export function readSavedExportStyle(): { style: SubtitleStylePayload; saved: bo
   return { style: { ...DEFAULT_EXPORT_STYLE }, saved: false };
 }
 
-export function readSavedPreviewText(): string {
-  if (typeof localStorage === 'undefined') return '';
-  return localStorage.getItem(EXPORT_PREVIEW_TEXT_KEY) || '';
-}
-
-export function saveExportStyleLocal(style: SubtitleStylePayload, previewText: string): void {
+export function saveExportStyleLocal(style: SubtitleStylePayload): void {
   if (typeof localStorage === 'undefined') return;
   try {
     localStorage.setItem(EXPORT_STYLE_KEY, JSON.stringify(style));
-    localStorage.setItem(EXPORT_PREVIEW_TEXT_KEY, previewText.slice(0, 120));
+    // 旧版本的「预览文案」键已无用（后台抽帧预览已删除），顺手清掉不留脏数据。
+    localStorage.removeItem(EXPORT_PREVIEW_TEXT_KEY);
   } catch {
     /* 存储不可用时忽略：样式本来也只是一次性的界面偏好 */
   }
+}
+
+/**
+ * 「恢复默认样式」要落到哪一份：优先匹配 `default.preset` 命名的预设，
+ * 没有预设就退回后端给的 default，两者都缺返回 null。
+ *
+ * 纯函数，从 `store.svelte.ts` 抽出来（那里有行数预算，只许变短）。
+ */
+export function resolveDefaultStyle(
+  styles: { presets?: { key: string; style: SubtitleStylePayload }[]; default?: SubtitleStylePayload } | null,
+): SubtitleStylePayload | null {
+  const fallback = styles?.default;
+  const preset = styles?.presets?.find(
+    (item) => item.key === (fallback?.preset ?? 'fansub'),
+  );
+  if (preset) return { ...preset.style };
+  return fallback ? { ...fallback } : null;
 }

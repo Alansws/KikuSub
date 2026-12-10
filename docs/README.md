@@ -1,79 +1,50 @@
 # docs 目录说明
 
-这里放两类东西：**现行文档**（跟着代码走，改动时要同步更新）和**历史记录**（某个时间点的
-决策与执行日志，只做存档，不再维护）。
+这里只留两类东西：**跟着代码走的现行文档**，以及**改引擎默认值时还要回看的实测记录**。
+已经做完、结论进了契约的施工清单不放在这里——那些文件会把「待执行」写成现行标准。
 
 ## 现行文档
 
 | 文档 | 什么时候看 |
 | --- | --- |
-| [contracts/ai-proposal.md](contracts/ai-proposal.md) | 改 AI 提案 / 润色 / 翻译 / 结构建议 / 断句重排 / 技能之前必读：AI 这条线的**唯一现行契约**，含冻结决定 D-1～D-6 与验收断言 A1–A10。 |
-| [../DESIGN.md](../DESIGN.md) | **设计系统（v2 · macOS Native Pro Studio）**：双主题语义 Token、物理质感组件原语、排版密度与 11 视图骨架规范；改 UI 前必读。 |
-| [UI_REFACTOR_PLAN.md](UI_REFACTOR_PLAN.md) | **全站 macOS 原生质感重构计划（Phase 1–5）**：工程防线、分阶段文件清单、验收 Checklist 与《功能零丢失迁移对照表》。 |
+| [../DESIGN.md](../DESIGN.md) | **设计系统（v2 · macOS Native Pro Studio）**：双主题语义 Token、组件原语、排版密度与视图骨架。改 UI 前必读，也是界面的唯一视觉标准。 |
 | [../PRODUCT.md](../PRODUCT.md) | **产品事实**：用户、定位、运行上下文、能力与约束、产品原则。 |
-| [../AGENTS.md](../AGENTS.md) | **索引**：项目定位、仓库结构、红线与改动纪律、契约索引（2026-11-13 起瘦身为索引，正文拆到 `contracts/`）。 |
-| [contracts/engineering-practice.md](contracts/engineering-practice.md) | **方法论**：长期项目的五类失控与五道护栏在本仓库的落点、规则→测试的升级路径、多模型协作命令。新接手先读这份。 |
-| [contracts/params-and-presets.md](contracts/params-and-presets.md) | **参数与预设**：默认值唯一来源、预设必须绑定引擎、跨引擎载入 409、四套种子预设的素材条件与旧预设处理。改参数面板或 `presets.json` 前必读。 |
-| [contracts/](contracts/) | **分域契约正文**：`review-console.md`（核对台/内核边界/历史/主题）、`desktop-lifecycle.md`（启动/日志/退出清理）、`ai-proposal.md`（AI 提案 / 润色 / 翻译 / 结构建议 / 断句重排 / 技能，含冻结决定 D-1～D-6 与验收断言 A1–A10）、`export-and-prompt.md`（提示词/成片导出/代理）。改哪块先读哪份。 |
-| [contracts/in-progress.md](contracts/in-progress.md) | **进行中的专项**：转录引擎标定、日语引擎优化路线（P0–P3）做到哪一步、下一步是什么、止损线在哪里。接手跨会话任务先读这份。 |
-| [frontend-refactor-2026-11.md](frontend-refactor-2026-11.md) | **本轮前端重塑主台账（2026-11）**：Cue Script 视觉世界、四段导航与「锁轴润色 / 重排润色 / 双语翻译」命名、五步路线、HIG 审查与高保真原型。开始任何 UI 改动前先读这份；旧 plan 已由它取代。 |
-| [review.md](review.md) | **合入前自审清单**：Review 四件事的可执行版本、本仓库的硬检查、单模型下的三个补偿动作（隔一轮再读 / 给置信度 / 换入口找问题）。配合 PR 模板用。 |
-| [backlog.md](backlog.md) | **待办唯一入口**：P1/P2 与「明确不做」的清单。发现的问题写这里，别只写在会话里；完成时移到「已完成」并留 commit。 |
-| [P1-VAD后端AB实验方案-2026-11-20.md](P1-VAD后端AB实验方案-2026-11-20.md) | **VAD 后端 A/B 的冻结方案与实测**：Silero 20s/10s、TEN-VAD、WhisperSeg 的候选组、同区间指标、判据与结论；含 13 条漏块逐条诊断、超长条上限标定与 WhisperSeg 默认切换。改 VAD 默认前先读这份。 |
-| [P2-双引擎顺序协同设计-2026-11-20.md](P2-双引擎顺序协同设计-2026-11-20.md) | **P2 冻结设计**：角色配对、单槽两 pass、release + 内存闸门、第二列只读、ensemble 补漏进质检、验收口径；第一步 `core/ensemble.py` 已落地。 |
-| [P3-人声分离仅VAD-2026-11-20.md](P3-人声分离仅VAD-2026-11-20.md) | **P3 设计与实测**：人声分离默认只喂 VAD、ASR 仍读原声（与未开分离逐字节一致）；歌曲段/对白段两组 `score_srt` 对照，以及 `to_asr` 高级档的适用边界。改人声分离默认行为前先读。 |
-| [日语引擎优化路线-2026-11.md](日语引擎优化路线-2026-11.md) | **日语引擎的现行优化路线**：逐条核实外部建议，给出 P0/P1/P2 排序（句首补回、置信度质检、第二引擎复核、ForcedAligner）、验收口径与止损线。 |
-| [双引擎复核与工作流-需求-2026-11.md](双引擎复核与工作流-需求-2026-11.md) | **拍板终稿与落地记录**：Q1–Q12 终稿、双引擎整片对照、第二版按媒体落盘、双源润色与长片智能分段、侧栏 `⌘1..⌘8`（断句重排后顺延）；S1–S4 已完成。 |
-| [templates/feature-plan.md](templates/feature-plan.md) | **方案模板**（人能看懂的四件事）：界面怎么变 / 思路与改动范围 / 特殊情况与取舍 / 怎么验收。大改入 `sprints/`，小改贴 PR。 |
-| [release.md](release.md) | **发版规范**：四步流程（合入审查 → 本地实测 → 打包分发 → 发布日志）、版本号与分支模型、回滚口径、Release notes 模板。发版前必读。 |
-| [../README.md](../README.md) · [../README_EN.md](../README_EN.md) | 用户安装与使用说明。 |
+| [../AGENTS.md](../AGENTS.md) | **索引**：项目定位、仓库结构、红线与改动纪律、契约索引。细节在 `contracts/`，不要把规则写回这一页。 |
+| [contracts/](contracts/) | **分域契约正文**。改哪块先读哪份，见下表。 |
+| [contracts/review-console.md](contracts/review-console.md) | 核对台、编辑历史、质检、校对断点、疑难句、单句音频导出、劣质音频急救、句首语气词、个人词库。 |
+| [contracts/desktop-lifecycle.md](contracts/desktop-lifecycle.md) | 启动、退出清理、日志、模型目录、快捷键、无窗口模式。 |
+| [contracts/ai-proposal.md](contracts/ai-proposal.md) | AI 提案 / 润色 / 翻译 / 结构建议 / 断句重排 / 技能。冻结决定 D-1～D-6，验收断言 A1–A10。 |
+| [contracts/export-and-prompt.md](contracts/export-and-prompt.md) | 提示词模板、成片导出（范围、分章、码控两态、舞台）、手动代理。 |
+| [contracts/params-and-presets.md](contracts/params-and-presets.md) | 参数默认值、预设必须绑定引擎、跨引擎载入 409。 |
+| [contracts/engineering-practice.md](contracts/engineering-practice.md) | 长期项目的护栏、规则如何变成测试、多模型协作。新接手先读这份。 |
+| [contracts/in-progress.md](contracts/in-progress.md) | 引擎标定与日语优化路线做到哪一步、止损线在哪里。 |
+| [export-benchmark-2026-12.md](export-benchmark-2026-12.md) | 导出性能实测与**未采纳**方案的理由。改编码参数前先读。 |
+| [P1-VAD后端AB实验方案-2026-11-20.md](P1-VAD后端AB实验方案-2026-11-20.md) | VAD 后端 A/B 的候选、同区间指标与结论。改 VAD 默认前先读。 |
+| [P2-双引擎顺序协同设计-2026-11-20.md](P2-双引擎顺序协同设计-2026-11-20.md) | 单槽两 pass、内存闸门、副稿补漏的冻结设计与收官数字。 |
+| [P3-人声分离仅VAD-2026-11-20.md](P3-人声分离仅VAD-2026-11-20.md) | 人声分离默认只喂 VAD 的对照实验。改这个默认前先读。 |
+| [日语引擎优化路线-2026-11.md](日语引擎优化路线-2026-11.md) | 句首补回、置信度质检、第二引擎复核的排序、验收与止损线。 |
+| [双引擎复核与工作流-需求-2026-11.md](双引擎复核与工作流-需求-2026-11.md) | Q1–Q12 拍板与 S1–S4 落地记录。行为以契约为准，这里留「为什么这么定」。 |
+| [sprints/2026-12-job-slots/plan.md](sprints/2026-12-job-slots/plan.md) | **未实施**：把全局单槽拆成 compute / io。两处开放决策还没拍板，不要按这份方案改代码。 |
+| [backlog.md](backlog.md) | **待办唯一入口**。发现的问题写这里；完成时移到「已完成」并留 commit。 |
+| [review.md](review.md) | 合入 `main` 前的自审清单。 |
+| [release.md](release.md) | 发版四步、版本号、分支模型、回滚。 |
+| [templates/feature-plan.md](templates/feature-plan.md) | 方案模板：界面怎么变、改动范围、取舍、怎么验收。 |
+| [../README.md](../README.md) · [../README_EN.md](../README_EN.md) | 用户安装与使用说明。截图不随文字改动自动更新。 |
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | 开发环境、测试与提交流程。 |
 
-## 审计与排查（点时间的体检结论）
+## 历史记录（实测存档，不再更新）
 
-结论会过期，**过期的结论按"历史记录"对待**。每轮治理完成后回来更新它自己的状态，别让它变成下一篇死文档。
-
-| 文档 | 是什么 |
-| --- | --- |
-| [audits/2026-11-13-长期开发规范排查.md](audits/2026-11-13-长期开发规范排查.md) | 对照《如何用 AI 长期开发一个复杂项目》第八章 17 条清单的逐条判定、P0/P1/P2 缺口与四批迭代路线（2026-11-13，HEAD `a457b7e`）。 |
-
-## 历史记录（存档，不再更新）
-
-这些文件记录了当时的判断、实验与踩坑，内容可能已经过时（例如仍在描述 Gradio 界面或
-已经换掉的实现）。**不要按它们改代码**，需要确切现状以 `AGENTS.md` 与源码为准。
+这些文件留下的是**数字和当时的测法**，参数表可能已经和现行预设不一致。
+**禁止照它改代码**；默认值以 `contracts/params-and-presets.md` 与源码为准。
 
 | 文档 | 主题 |
 | --- | --- |
-| [archive/macOS原生应用改造规划-2026-11.md](archive/macOS原生应用改造规划-2026-11.md) | 从 Gradio 迁到 Electron 的初始规划（已完成）。 |
-| [archive/macOS改造执行记录-2026-11.md](archive/macOS改造执行记录-2026-11.md) | 迁移过程中的逐阶段执行记录。 |
-| [archive/代码评审与优化路线图-2026-11.md](archive/代码评审与优化路线图-2026-11.md) | 代码评审结论与优化排序。 |
-| [archive/优化清单-确认执行第一版.md](archive/优化清单-确认执行第一版.md) | 第一轮优化项与确认结果。 |
-| [archive/P1-1-P1-3-P2-3-执行记录.md](archive/P1-1-P1-3-P2-3-执行记录.md) | 词边界、编码复用、异步选择、评测台的落地记录。 |
-| [archive/第三轮优化方案-VAD召回与段内吃字.md](archive/第三轮优化方案-VAD召回与段内吃字.md) | VAD 召回与段内吃字的方案。 |
-| [archive/第三轮执行记录.md](archive/第三轮执行记录.md) | 第三轮的实测与结论。 |
-| [archive/转录标定-AnimeWhisper-2026-11.md](archive/转录标定-AnimeWhisper-2026-11.md) | Anime Whisper 默认参数与 VAD 策略的标定记录（素材、测法、数字、未解决项）。 |
-| [archive/转录标定-Qwen-2026-11.md](archive/转录标定-Qwen-2026-11.md) | Qwen3-ASR + CTC 的标定记录：分窗 VAD、默认参数、内存实测（16GB 标错）、通用对齐层精度。 |
-| [archive/转录标定-中文-2026-11.md](archive/转录标定-中文-2026-11.md) | 两个中文引擎（SenseVoice / FireRed）的标定记录：时间戳偏移、soft-max 窗口、词边界断句、能量对齐，以及 345s 素材上的 CER/边界 F1。 |
-| [archive/优化效果实测报告-第一批与第二批.md](archive/优化效果实测报告-第一批与第二批.md) | 两批优化的实测数字。 |
-| [archive/AI优化与翻译-开发文档-2026-11.md](archive/AI优化与翻译-开发文档-2026-11.md) | AI 优化与翻译的原始方案与 M1–M4 执行记录（2026-11-11 写于动工前，已完成归档）。现行契约见 `contracts/ai-proposal.md`，**禁止照它改代码**。 |
-| [archive/gradio-legacy.md](archive/gradio-legacy.md) | 已移除的 Gradio 面板契约（幻觉门控明细、质检队列单一数据源），**禁止照它改代码**。 |
-| [archive/技术评审-转录效果与性能优化清单（第一版·备用）.md](archive/技术评审-转录效果与性能优化清单（第一版·备用）.md) | 第一版评审备份。 |
-| [archive/并发-子进程-日志加固记录.md](archive/并发-子进程-日志加固记录.md) | 单槽任务、子进程取消与日志链路的加固过程。 |
-| [sprints/2026-11-ui/](sprints/2026-11-ui/) | 2026-11 界面重做（P0/P1/细节打磨）的文本记录：设计决策、逐轮落地、交接说明。截图只在本机 `.oil-ui/`。 |
-| [sprints/2026-11-settings-redesign/](sprints/2026-11-settings-redesign/) | 2026-11 设置页重构：方案（页签骨架、令牌、主题缩略图）、5 个提交的落地记录与三主题 × 四页签取证（`tools/shots/capture_settings_matrix.sh`）。 |
-| [archive/最终完善记录-2026-11.md](archive/最终完善记录-2026-11.md) | 收尾阶段的问题清单与修复。 |
-| [archive/ui-refactor-plan.md](archive/ui-refactor-plan.md) | 已被 `frontend-refactor-2026-11.md` 取代的界面重构分步计划（Step 1–8）。 |
-| [archive/界面设计优化分析-2026-11.md](archive/界面设计优化分析-2026-11.md) | 已被 `frontend-refactor-2026-11.md` 取代的界面骨架与视觉规则存量审计。 |
-| [archive/DESIGN.v1.md](archive/DESIGN.v1.md) | 旧版 Cue Script 设计系统归档（已被 2026-11-29 新版 `DESIGN.md` 取代，**禁止照它改代码**）。 |
+| [archive/转录标定-AnimeWhisper-2026-11.md](archive/转录标定-AnimeWhisper-2026-11.md) | Anime Whisper 默认参数与 VAD 策略的标定（素材、测法、数字）。 |
+| [archive/转录标定-Qwen-2026-11.md](archive/转录标定-Qwen-2026-11.md) | Qwen3-ASR + CTC：分窗 VAD、内存实测、通用对齐层精度。 |
+| [archive/转录标定-中文-2026-11.md](archive/转录标定-中文-2026-11.md) | 中文引擎标定：时间戳、词边界、345s 素材上的 CER / 边界 F1。 |
 
 ## 图片
 
-- `images/`：README 用的当前界面截图（由 `desktop` 的自截图机制生成，见
-  [desktop/README.md](../desktop/README.md)）。
-- `app-icon.png`：**唯一应用图标源**（1024×1024、RGBA，圆角与投影已烘进图里）。
-  README / README_EN 头部与 `tools/pack/make_icon.swift`（生成 `icon.icns`）都读它；
-  换图标只换这一张，然后重跑 `tools/pack/build_app.sh`。
-- `social-preview.*`：仓库社交预览卡（1280×640）。`social-preview.svg` 是源文件，
-  `social-preview.png` 是渲染结果——它需要手工在 GitHub 仓库 Settings → Social preview 上传，
-  改仓库文件不会自动更新。
-- `archive/`：旧 Gradio 界面截图与旧波形 logo（`logo-waveform.*`），仅作历史对照。
+- `images/`：README 用的界面截图。换图走 `desktop` 的自截图机制，见 [desktop/README.md](../desktop/README.md)。日常改文案不要动这些图。
+- `app-icon.png`：**唯一应用图标源**（1024×1024、RGBA）。README 头部与 `tools/pack/make_icon.swift` 都读它。
+- `social-preview.*`：仓库社交预览卡（1280×640）。`social-preview.svg` 是源，`social-preview.png` 要手工上传到 GitHub 仓库 Settings，改仓库文件不会自动更新。

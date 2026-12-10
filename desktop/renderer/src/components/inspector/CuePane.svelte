@@ -1,31 +1,29 @@
 <script lang="ts">
   /**
-   * 右侧检查器的「当前条目」页：显示模式行、译文轨信息、稿纸卡（原文 / 译文编辑）、
-   * 操作行（试听原声 / TTS 朗读 / 聚焦 / 复制 / 删除 / 更新此行）、字幕剪贴板。
+   * 右侧检查器的「当前条目」页（Phase 4 重构版）：
    *
-   * 2026-11-21 从 Inspector.svelte 抽出来（Step 3）：那一个文件已经 2200 行，而
-   * 「当前条目」是核对期间真正一直要用的那一块，改它的排版不该先读完整份检查器。
-   *
-   * TTS 只有一个图标按钮 + 音色下拉常驻在操作行里（`TtsControls`）；语速、上传 /
-   * 截取 / 音色库 / 管理收进它自己按需展开的面板——原来的底部「TTS 对照」大卡片
-   * 在标准窗口高度下会被底部保存栏截断，用户得滚动才看得见。
-   *
-   * 2026-11-25（Step 4.2.1）：显示模式行与「#1 单句编辑」之间的整轨读数与三个裸链接
-   * 压成一条单行的 `TrackBar`（读在左、入口在右、删除进菜单），下方用一条发丝线
-   * 把「整轨」与「这一句」分开。整轨逻辑全在那个组件里，这里只剩显示模式与单句编辑。
+   * 1. 顶部 32px 单行轨控条：`[ 原文 | 译文 | 双语 ]` + `TrackBar`（隐藏单轨 `zh-Hans`，
+   *    全同步时静默，仅在待译/原文已改时显轻胶囊，其余收进 `⋯` 菜单）；
+   * 2. 当前句编辑卡片：点击时间码或「微调」可展开起止 ±0.1s / 设为播放头 / 贴齐邻句；
+   *    原文/译文角标实时展示字数与 CPS，检测到 `\n` 自动浮现「合为单行」；
+   *    常态隐藏大号灰掉的「更新此行」按钮，仅 dirty 时浮现轻量「保存 ⌘↵ / 还原」条；
+   * 3. 单行高频操作栏：试听 / 聚焦 / 导出片段 / 复制 / 删除 + 轻量 TTS 朗读控件
+   *    （2026-12-09：切分按钮从这里撤掉——它与右键菜单里那条「切割字幕」重复，
+   *    而且占掉了这一行最该给「导出片段」的位置，那个功能因此一直找不到入口）；
+   * 4. 底部纠偏助手**默认展开**（2026-12-09），布局改为「标题条 + 可扫读的三版证据」。
    */
   import { onMount, tick } from 'svelte';
   import Icon from '../Icon.svelte';
   import { MacButton, SegmentedControl, type SegmentOption } from '../ui';
   import ReviewAssistant from './ReviewAssistant.svelte';
+  import TtsControls from './TtsControls.svelte';
+  import TrackBar from './TrackBar.svelte';
   import {
     acceptCueTranslation,
     clearCueTranslate,
     cueTranslate,
     requestCueTranslation,
   } from '../../lib/cueTranslate.svelte';
-  import TtsControls from './TtsControls.svelte';
-  import TrackBar from './TrackBar.svelte';
   import {
     app,
     deleteCue,
@@ -33,8 +31,8 @@
     isTranslationStale,
     play,
     previewRange,
-    setTrackLang,
     setTrackMode,
+    toast,
     translationAt,
     updateCue,
     updateTranslation,
@@ -46,13 +44,39 @@
     pasteCueAtPlayhead,
   } from '../../lib/cueClipboard.svelte';
   import { clipSummary } from '../../lib/cueClip';
-  import { tc } from '../../lib/time';
+  import { cueInlineMetrics, trackLangLabel } from '../../lib/cueTimeNudge';
+  import { flattenNewlines } from '../../lib/punctuation';
+  import { tc, tcShort } from '../../lib/time';
   import { comboOf, formatCombo } from '../../lib/shortcuts.svelte';
   import { registerCueDraftCommit } from '../../lib/cueDraftCommit';
+  import { clipBusy, exportCueAudioClip } from '../../lib/audioClip.svelte';
+  import {
+    currentFlagCount,
+    currentIsFlagged,
+    flagFilter,
+    toggleCurrentFlag,
+  } from '../../lib/reviewFlags.svelte';
+  import { clipSummaryLabel, flagTitle } from '../../lib/reviewFlags';
+  import { rememberSelection } from '../../lib/lexicon.svelte';
+
+  /**
+   * 记一次非空选区（个人词库收录面板要用它预填「词条」）。
+   *
+   * **必须提前记**：面板是被按钮 / 右键菜单打开的，那一刻焦点已经离开 `textarea`，
+   * 再去读 `document.activeElement.selectionStart` 读到的永远是空。所以在这里
+   * （`mouseup` / `keyup`）留一份 5 分钟内有效的快照；空选区的 `mouseup` 不清掉
+   * 上一次的快照——用户可能先划词、再去点菜单。
+   */
+  function noteSelection(el: HTMLTextAreaElement | null) {
+    if (!el) return;
+    const picked = el.value.slice(el.selectionStart ?? 0, el.selectionEnd ?? 0);
+    if (picked.trim()) rememberSelection(picked);
+  }
 
   const cue = $derived(app.cues[play.selected] ?? null);
-  const trackLangs = $derived(Object.keys(app.translations).sort());
+  const cueDuration = $derived(cue ? Math.max(0, cue.end - cue.start) : 0);
   const hasTrack = $derived(Boolean(app.translations[app.trackLang]));
+  const langName = $derived(trackLangLabel(app.trackLang));
   const trackModeOptions = $derived<SegmentOption[]>([
     { value: 'source', label: '原文' },
     {
@@ -72,17 +96,23 @@
   let draft = $state('');
   let draftTr = $state('');
   let editingIndex = $state(-1);
-  /** 非空 = 输入框里是 AI 刚填的草稿（还没采纳），提示条据此显示。 */
   let aiDraft = $state('');
   let aiModel = $state('');
-  /** 同步键：换了选中行 / 语种 / 显示模式 / 换了一版译文，才重新灌编辑框 */
   let syncKey = $state('');
   let sourceEl = $state<HTMLTextAreaElement | null>(null);
   let targetEl = $state<HTMLTextAreaElement | null>(null);
+  /** 上一次原文提交还没回包时记下 `id:text`，避免 blur 与 flush 双触发重复 PATCH。 */
+  let pendingSourceKey = '';
 
-  // 右键「添加字幕」后把光标直接放进文本框，用户不用再点一下。
-  // 只在 nonce **变化**时聚焦：切页重挂载时如果直接读旧 nonce，
-  // 每次回到核对页都会把整段文本选中，用户按空格试听就把字幕替换成空格了。
+  const sourceDirty = $derived(Boolean(cue && app.track !== 'target' && draft !== cue.text));
+  const targetDirty = $derived(
+    Boolean(cue && app.track !== 'source' && draftTr !== translationAt(play.selected)),
+  );
+  const isDirty = $derived(sourceDirty || targetDirty);
+
+  const srcMetrics = $derived(cueInlineMetrics(draft, cueDuration));
+  const trMetrics = $derived(cueInlineMetrics(draftTr, cueDuration, app.trackLang));
+
   let seenEditNonce = play.editNonce;
   $effect(() => {
     const nonce = play.editNonce;
@@ -95,14 +125,10 @@
     });
   });
 
-  // 选中行 / 语种 / 模式 / 译文版本变化时，把文本灌进编辑框。
-  // 不用 `editingIndex` 单判：切到译文模式时同一行也要换内容。
   $effect(() => {
     const idx = play.selected;
     const c = app.cues[idx];
     if (!c) return;
-    // 撤销 / 历史跳转 / 删除 / 切割 / 合并后，cue 与译文都会重新拉取：
-    // 只用 created_at 当版本号时，⌘Z 恢复了原文、右侧编辑框却还是空白的。
     const key = `${idx}:${app.track}:${app.trackLang}:${app.cuesRevision}:${app.translationsRevision}`;
     if (key === syncKey) return;
     syncKey = key;
@@ -113,7 +139,6 @@
     aiModel = '';
   });
 
-  /** 只提交当前显示模式里真正可见的那几个框。 */
   async function commit() {
     if (!cue) return;
     const index = play.selected;
@@ -123,16 +148,14 @@
     const targetChanged = nextTarget !== translationAt(index);
 
     if (app.track === 'source') {
-      if (sourceChanged) await updateCue(index, { text: nextSource });
+      if (sourceChanged) await commitSource(index, nextSource);
       return;
     }
     if (app.track === 'target') {
       if (targetChanged) await updateTranslation(index, nextTarget);
       return;
     }
-    // 双语：两个框都能改。必须先落原文再落译文——服务端在改译文时会用
-    // 当前原文刷新 base，顺序反了会让「原文改过了」的提示永远消不掉。
-    if (sourceChanged) await updateCue(index, { text: nextSource });
+    if (sourceChanged) await commitSource(index, nextSource);
     if (targetChanged) {
       await updateTranslation(index, nextTarget);
       aiDraft = '';
@@ -140,8 +163,40 @@
     }
   }
 
-  // 快捷键复制 / 粘贴前也要先提交文本框里的草稿；注册到共享桥，App.svelte
-  // 与检查器按钮走同一条等待逻辑。
+  /**
+   * 提交原文。
+   *
+   * 2026-12-08：点波形时的「先提交后失焦」会同时触发两条路径——`blur()` 让
+   * textarea 自己 `onblur={commit}`，以及 `flushCueDraft()` 直接调 `commit()`。
+   * 两次按「文本是否变化」都能短路，但第一次的 `updateCue` 还没回包时 `cue.text`
+   * 仍是旧值，第二次就会再发一遍 PATCH（一次编辑两步历史）。这里按「同一句的
+   * 同一份文本」锁一次，回包前不重复提交；锁在回包后清掉，用户真的又改一版时
+   * 仍然能提交。
+   */
+  async function commitSource(index: number, text: string) {
+    const key = `${cueIdAt(index)}:${text}`;
+    if (pendingSourceKey === key) return;
+    pendingSourceKey = key;
+    try {
+      await updateCue(index, { text });
+    } finally {
+      if (pendingSourceKey === key) pendingSourceKey = '';
+    }
+  }
+
+  function cueIdAt(index: number): string {
+    const c = app.cues[index];
+    return c && c.id ? c.id : `#${index}`;
+  }
+
+  function revertDraft() {
+    if (!cue) return;
+    draft = cue.text;
+    draftTr = translationAt(play.selected);
+    aiDraft = '';
+    aiModel = '';
+  }
+
   onMount(() => registerCueDraftCommit(commit));
 
   function remove() {
@@ -150,14 +205,27 @@
     play.selected = Math.max(0, play.selected - 1);
   }
 
-  /**
-   * 请本地单句模型翻这一条，结果直接填进译文输入框（可改）。
-   * 只有点「采纳」（或 ⌘↵ / 更新此行）才落轨——AI 草稿绝不留进历史。
-   */
+  async function flattenSource() {
+    if (!cue) return;
+    const flat = flattenNewlines(draft);
+    if (!flat.newlines || flat.text === draft) return;
+    draft = flat.text;
+    await updateCue(play.selected, { text: flat.text });
+    toast('原文已合为单行（⌘Z 可撤回）');
+  }
+
+  async function flattenTarget() {
+    if (!cue) return;
+    const flat = flattenNewlines(draftTr);
+    if (!flat.newlines || flat.text === draftTr) return;
+    draftTr = flat.text;
+    await updateTranslation(play.selected, flat.text);
+    toast('译文已合为单行（⌘Z 可撤回）');
+  }
+
   async function aiTranslate() {
     const index = play.selected;
     const text = await requestCueTranslation(index, app.trackLang);
-    // 请求期间可能已经换了句：草稿只归发起时那一条，不许写进别的输入框。
     if (!text || play.selected !== index) return;
     draftTr = text;
     aiDraft = text;
@@ -178,56 +246,93 @@
     aiModel = '';
     clearCueTranslate();
   }
-
 </script>
 
+<!-- 顶部 32px 单行轨控条：左显示模式、右轨状态与操作（隐藏单轨 zh-Hans 下拉） -->
 <div class="display-row">
-    <SegmentedControl
-      class="seg"
-      options={trackModeOptions}
-      value={app.track}
-      size="sm"
-      ariaLabel="字幕显示模式"
-      onchange={(v) => setTrackMode(v as 'source' | 'target' | 'both')}
-    />
-    <div class="row-end">
-      <select
-        class="lang-sel"
-        value={app.trackLang}
-        title="译文语种"
-        onchange={(e) => setTrackLang(e.currentTarget.value)}
-      >
-        {#each trackLangs as lang (lang)}
-          <option value={lang}>{lang}</option>
-        {/each}
-        {#if !trackLangs.length}
-          <option value={app.trackLang}>{app.trackLang}</option>
-        {/if}
-      </select>
+  <!-- §7 #7：旧的 `class="seg"` 挂在这里完全无效（app.css 的 `.seg` 只服务
+       旧版 `.seg button`，而 SegmentedControl 用的是 `.ui-seg`）—— 一处历史残留，删掉。 -->
+  <SegmentedControl
+    options={trackModeOptions}
+    value={app.track}
+    size="sm"
+    ariaLabel="字幕显示模式"
+    onchange={(v) => setTrackMode(v as 'source' | 'target' | 'both')}
+  />
+  <TrackBar />
+</div>
+
+{#snippet sourceHeader()}
+  <div class="edit-label first">
+    <span>原文</span>
+    <div class="edit-metrics">
+      {#if srcMetrics.chars > 0}
+        <span
+          class="metric-pill"
+          class:warn={srcMetrics.tone === 'warn'}
+          class:error={srcMetrics.tone === 'error'}
+          title={`阅读速度 ${srcMetrics.cps.toFixed(1)} 字/秒（推荐上限 ${srcMetrics.warnLimit}，明显超速 ${srcMetrics.errorLimit}）`}
+        >
+          {srcMetrics.chars}字 · {srcMetrics.cps.toFixed(1)}字/s
+        </span>
+      {/if}
+      {#if srcMetrics.hasNewline}
+        <button
+          type="button"
+          class="flat-btn"
+          onmousedown={(e) => e.preventDefault()}
+          onclick={flattenSource}
+          title="去掉句内硬换行合并为单行（⌘Z 可撤回）"
+        >
+          合为单行
+        </button>
+      {/if}
     </div>
   </div>
-  <!-- 整轨：一行读数 + 一个入口（低频动作进 ⋯ 菜单）。 -->
-  <TrackBar />
+{/snippet}
 
-{#snippet translateHeader()}
-  <div class="edit-label">
-    <span>译文 · {app.trackLang}</span>
-    <MacButton
-      variant="ghost"
-      size="sm"
-      class="ai-btn"
-      onclick={aiTranslate}
-      disabled={cueTranslate.busy}
-      title="用本地单句模型翻这一条：只填草稿，点「采纳」才保存（可 ⌘Z 撤回）"
-    >
-      {#if cueTranslate.busy && cueTranslate.index === play.selected}
-        正在译…
-      {:else if translationAt(play.selected)}
-        AI 重译
-      {:else}
-        AI 补译
+{#snippet translateHeader(isFirst: boolean)}
+  <div class="edit-label" class:first={isFirst}>
+    <span>译文 · {langName}</span>
+    <div class="edit-metrics">
+      {#if trMetrics.chars > 0}
+        <span
+          class="metric-pill"
+          class:warn={trMetrics.tone === 'warn'}
+          class:error={trMetrics.tone === 'error'}
+          title={`译文阅读速度 ${trMetrics.cps.toFixed(1)} 字/秒（推荐上限 ${trMetrics.warnLimit}，明显超速 ${trMetrics.errorLimit}）`}
+        >
+          {trMetrics.chars}字 · {trMetrics.cps.toFixed(1)}字/s
+        </span>
       {/if}
-    </MacButton>
+      {#if trMetrics.hasNewline}
+        <button
+          type="button"
+          class="flat-btn"
+          onmousedown={(e) => e.preventDefault()}
+          onclick={flattenTarget}
+          title="去掉译文句内硬换行合并为单行（⌘Z 可撤回）"
+        >
+          合为单行
+        </button>
+      {/if}
+      <MacButton
+        variant="ghost"
+        size="sm"
+        class="ai-btn"
+        onclick={aiTranslate}
+        disabled={cueTranslate.busy}
+        title="用本地单句模型翻这一条：只填草稿，点「采纳」才保存（可 ⌘Z 撤回）"
+      >
+        {#if cueTranslate.busy && cueTranslate.index === play.selected}
+          正在译…
+        {:else if translationAt(play.selected)}
+          AI 重译
+        {:else}
+          AI 补译
+        {/if}
+      </MacButton>
+    </div>
   </div>
 {/snippet}
 
@@ -237,8 +342,18 @@
   {:else if aiDraft}
     <div class="ai-draft">
       <span class="ai-tag">AI 草稿 · 未保存{aiModel ? ` · ${aiModel}` : ''}</span>
-      <MacButton variant="ghost" size="sm" class="ai-link" onclick={acceptAiDraft} disabled={cueTranslate.busy}>采纳</MacButton>
-      <MacButton variant="ghost" size="sm" class="ai-link muted" onclick={dismissAiDraft}>收起</MacButton>
+      <MacButton
+        variant="ghost"
+        size="sm"
+        class="ai-link"
+        onclick={acceptAiDraft}
+        disabled={cueTranslate.busy}
+      >
+        采纳
+      </MacButton>
+      <MacButton variant="ghost" size="sm" class="ai-link muted" onclick={dismissAiDraft}>
+        收起
+      </MacButton>
     </div>
   {:else if isTranslationStale(play.selected)}
     <div class="edit-hint">这一条的原文改过了，译文可能需要同步</div>
@@ -247,189 +362,280 @@
   {/if}
 {/snippet}
 
-  <!-- 当前句 = --surface 浮层卡片；顶部左时间码、右句号，内部 --well 凹槽编辑框。 -->
-  <div class="cue-card">
-    {#if cue}
-      <div class="cue-tc-row">
-        <span class="cue-tc">{tc(cue.start)} → {tc(cue.end)} · {(cue.end - cue.start).toFixed(2)}s</span>
-        <b class="cue-idx">#{play.selected + 1}</b>
-      </div>
-
-      {#if app.track === 'source'}
-        <textarea
-          class="cue-text"
-          bind:this={sourceEl}
-          bind:value={draft}
-          onblur={commit}
-          onkeydown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) commit();
-          }}
-          spellcheck="false"
-          rows="2"
-        ></textarea>
-      {:else if app.track === 'target'}
-        {@render translateHeader()}
-        <textarea
-          class="cue-text sub"
-          bind:this={targetEl}
-          bind:value={draftTr}
-          onblur={commit}
-          onkeydown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) commit();
-          }}
-          spellcheck="false"
-          rows="2"
-        ></textarea>
-        {@render translateFooter()}
-      {:else}
-        <div class="edit-label">原文</div>
-        <textarea
-          class="cue-text"
-          bind:this={sourceEl}
-          bind:value={draft}
-          onblur={commit}
-          onkeydown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) commit();
-          }}
-          spellcheck="false"
-          rows="2"
-        ></textarea>
-        {@render translateHeader()}
-        <textarea
-          class="cue-text sub"
-          bind:this={targetEl}
-          bind:value={draftTr}
-          onblur={commit}
-          onkeydown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) commit();
-          }}
-          spellcheck="false"
-          rows="2"
-        ></textarea>
-        {@render translateFooter()}
-      {/if}
-    {:else}
-      <div class="cue-empty">还没有字幕。到「转写」跑一次，或在音轨上右键添加一条。</div>
-    {/if}
-  </div>
-
+<!-- 当前句卡片：可展开时间微调 + 实时字数/CPS/换行提示 + 脏态保存还原条 -->
+<div class="cue-card">
   {#if cue}
-    <!-- 两行：第一行「听」（原声 + TTS 朗读与音色），第二行「改」。 -->
-    <div class="actions">
-      <MacButton
-        variant="secondary"
-        size="md"
-        class="listen-orig"
-        onclick={() => previewRange(cue.start, cue.end)}
-        title="试听原片这一句的原声（下方的朗读是 TTS 合成，两者可对照）"
+    <!-- 时间码是读数，不是按钮：起止时间直接在波形上拖字幕块两端改。
+         窄栏时允许折行，绝不截成「⋯」——被截断的时间码等于没有读数。 -->
+    <div class="cue-tc-row">
+      <b class="cue-idx">#{play.selected + 1}</b>
+      <span
+        class="cue-tc"
+        title={`${tc(cue.start)} → ${tc(cue.end)} · 时长 ${cueDuration.toFixed(2)}s`}
+        data-cue-time
       >
-        <Icon name="play" size={11} />试听原声
+        {cue.end >= 3600 ? tc(cue.start) : tcShort(cue.start)} → {cue.end >= 3600
+          ? tc(cue.end)
+          : tcShort(cue.end)} · {cueDuration.toFixed(2)}s
+      </span>
+      <!-- 疑难标记：人工「待回听 / 低把握」。不改文本、不冒充模型置信度，
+           只是用户自己的回顾待办；再点一次取消（⌘Z 可撤回）。 -->
+      <MacButton
+        variant={currentIsFlagged() ? 'secondary' : 'ghost'}
+        size="sm"
+        icon
+        class="flag-toggle"
+        active={currentIsFlagged()}
+        onclick={() => void toggleCurrentFlag()}
+        disabled={flagFilter.busy}
+        title={flagTitle(currentIsFlagged())}
+        ariaPressed={currentIsFlagged()}
+        ariaLabel={currentIsFlagged() ? '取消疑难标记' : '标记为待回听'}
+        data-flag-toggle
+      >
+        <Icon name="flag" size={11} />
       </MacButton>
+    </div>
+
+    {#if app.track === 'source'}
+      {@render sourceHeader()}
+      <textarea
+        class="cue-text"
+        bind:this={sourceEl}
+        bind:value={draft}
+        onblur={commit}
+        onmouseup={(e) => noteSelection(e.currentTarget)}
+        onkeyup={(e) => noteSelection(e.currentTarget)}
+        onkeydown={(e) => {
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            void commit();
+          }
+        }}
+        spellcheck="false"
+        rows="2"
+      ></textarea>
+    {:else if app.track === 'target'}
+      {@render translateHeader(true)}
+      <textarea
+        class="cue-text sub"
+        bind:this={targetEl}
+        bind:value={draftTr}
+        onblur={commit}
+        onmouseup={(e) => noteSelection(e.currentTarget)}
+        onkeyup={(e) => noteSelection(e.currentTarget)}
+        onkeydown={(e) => {
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            void commit();
+          }
+        }}
+        spellcheck="false"
+        rows="2"
+      ></textarea>
+      {@render translateFooter()}
+    {:else}
+      {@render sourceHeader()}
+      <textarea
+        class="cue-text"
+        bind:this={sourceEl}
+        bind:value={draft}
+        onblur={commit}
+        onmouseup={(e) => noteSelection(e.currentTarget)}
+        onkeyup={(e) => noteSelection(e.currentTarget)}
+        onkeydown={(e) => {
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            void commit();
+          }
+        }}
+        spellcheck="false"
+        rows="2"
+      ></textarea>
+      {@render translateHeader(false)}
+      <textarea
+        class="cue-text sub"
+        bind:this={targetEl}
+        bind:value={draftTr}
+        onblur={commit}
+        onmouseup={(e) => noteSelection(e.currentTarget)}
+        onkeyup={(e) => noteSelection(e.currentTarget)}
+        onkeydown={(e) => {
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            void commit();
+          }
+        }}
+        spellcheck="false"
+        rows="2"
+      ></textarea>
+      {@render translateFooter()}
+    {/if}
+
+    {#if isDirty && !aiDraft}
+      <div class="dirty-bar" role="status">
+        <span class="dirty-note">未保存</span>
+        <div class="dirty-acts">
+          <MacButton
+            variant="ghost"
+            size="sm"
+            class="dirty-revert"
+            onmousedown={(e) => e.preventDefault()}
+            onclick={revertDraft}
+            title="放弃未提交修改，恢复当前已保存文本"
+          >
+            还原
+          </MacButton>
+          <MacButton
+            variant="primary"
+            size="sm"
+            class="commit"
+            onmousedown={(e) => e.preventDefault()}
+            onclick={commit}
+            title="保存修改并写入历史（失焦或 ⌘↵ 也会自动保存）"
+          >
+            保存 ⌘↵
+          </MacButton>
+        </div>
+      </div>
+    {/if}
+  {:else}
+    <div class="cue-empty">还没有字幕。到「转写」跑一次，或在音轨上右键添加一条。</div>
+  {/if}
+</div>
+
+{#if cue}
+  <!--
+    单行高频操作栏（2026-12 前端优化 · P3-1 / P3-2，定稿见清单 A1）。
+
+    顺序与形态（**不许折行**，verify_phase4_inspector / verify_review_defaults 有断言）：
+      1. `▶ 试听`（原片原声）—— 保留文字 + 微底色，主操作。
+         日语精校里听原声永远比听 TTS 高频，所以它留在第一位、不许降级成裸图标。
+      2. TTS 喇叭 —— 提到紧挨试听的第 2 位，26px 热区。
+         **class `.tts-listen` 不能改名**（verify_review_defaults.mjs:100 用
+         `rowTops('.tts-listen')[0]` 取它顶边，:281-288 断言它与试听同一行）。
+      3-5. 聚焦 / 导出 / 复制 —— 统一 MacButton ghost 皮肤（图标 + 保留文字）。
+      6. 删除 —— 同 ghost 皮肤，仅 Hover 显红。
+    切分不在这一行（在右键菜单里）—— verify_phase4_inspector.mjs:335 断言
+    检查器里**没有**切分按钮。
+  -->
+  <div class="cue-actions">
+    <MacButton
+      variant="secondary"
+      size="sm"
+      class="listen-orig"
+      onclick={() => previewRange(cue.start, cue.end)}
+      title="试听原片这一句的原声（右侧喇叭为 TTS 朗读）"
+    >
+      <Icon name="play" size={11} /><span>试听</span>
+    </MacButton>
+    <div class="tts-slot">
       <TtsControls index={play.selected} />
     </div>
-    <div class="actions edit-row">
-      <MacButton
-        variant="secondary"
-        size="md"
-        onclick={() => focusRange(cue.start, cue.end)}
-        title="在波形上聚焦放大这一句"
-      >
-        <Icon name="search" size={11} />聚焦
-      </MacButton>
-      <MacButton
-        variant="ghost"
-        size="md"
-        icon
-        data-copy-cue
-        onclick={() => copySelectedCue()}
-        title={`复制这句的字幕文本与时长（${formatCombo(comboOf('review.copyCue'))}）；再把播放头移到目标位置粘贴`}
-        ariaLabel="复制这句字幕"
-      >
-        <Icon name="copy" size={12} />
-      </MacButton>
-      <MacButton
-        variant="destructive"
-        size="md"
-        icon
-        onclick={remove}
-        title="删除此句"
-        ariaLabel="删除此句"
-      >
-        <Icon name="trash" size={12} />
-      </MacButton>
-      <MacButton
-        variant="primary"
-        size="md"
-        class="commit"
-        onclick={commit}
-        disabled={app.track === 'source'
-          ? draft === cue.text
-          : draft === cue.text && draftTr === translationAt(play.selected)}
-      >
-        更新此行
-      </MacButton>
-    </div>
-  {/if}
+    <MacButton
+      variant="ghost"
+      size="sm"
+      class="focus-cue cue-act"
+      onclick={() => focusRange(cue.start, cue.end)}
+      title="在波形上聚焦放大这一句（69×）"
+    >
+      <Icon name="search" size={11} /><span>聚焦</span>
+    </MacButton>
+    <!--
+      导出这一句的音频片段：**任意字幕**都能导，与是否疑难无关。
+      2026-12-09：这里曾是裸喇叭图标，与 TTS 喇叭撞脸，用户报「找不到导出按钮」。
+      现在是有文字的第二档按钮，文案必须保住「导出」二字 ——
+      verify_phase4_inspector.mjs:340 断言 `inspectorExportLabel === '导出'`。
+    -->
+    <MacButton
+      variant="ghost"
+      size="sm"
+      class="export-clip cue-act"
+      data-export-clip
+      onclick={() => void exportCueAudioClip(play.selected)}
+      disabled={clipBusy.index >= 0}
+      title="导出这一句的音频片段（无损 WAV，前后各留 0.5 秒；默认存到上次的目录）"
+      ariaLabel="导出这一句的音频片段"
+    >
+      {#if clipBusy.index === play.selected}
+        <span class="clip-spin" aria-hidden="true"></span><span>导出中</span>
+      {:else}
+        <Icon name="export" size={11} /><span>导出</span>
+      {/if}
+    </MacButton>
+    <!--
+      复制：348px 的检查器里，6 个按钮全带文字会溢出右缘
+      （verify_phase4_inspector.mjs:326 断言 maxRight <= inspectorRect.right + 1）。
+      这一枚是纯图标 + tooltip —— 它本来就不是高频动作（⌘C 也能做）。
+    -->
+    <MacButton
+      variant="ghost"
+      size="sm"
+      icon
+      data-copy-cue
+      onclick={() => copySelectedCue()}
+      title={`复制这句的字幕文本与时长（${formatCombo(comboOf('review.copyCue'))}）`}
+      ariaLabel="复制这句字幕"
+    >
+      <Icon name="copy" size={12} />
+    </MacButton>
+    <MacButton
+      variant="ghost"
+      size="sm"
+      class="cue-act cue-del"
+      onclick={remove}
+      title="删除此句"
+      ariaLabel="删除此句"
+    >
+      <Icon name="trash" size={11} /><span>删除</span>
+    </MacButton>
+  </div>
+{/if}
 
-  {#if cueClip.value}
-    <div class="clip-strip" aria-label="字幕剪贴板">
-      <Icon name="paste" size={12} />
-      <span class="clip-text" title={cueClip.value.text}>{clipSummary(cueClip.value)}</span>
-      <MacButton
-        variant="ghost"
-        size="sm"
-        class="clip-paste"
-        data-paste-cue
-        onclick={() => pasteCueAtPlayhead()}
-        title={`在播放头新建一条（${formatCombo(comboOf('review.pasteCue'))}）`}
-      >粘贴到播放头</MacButton>
-      <MacButton
-        variant="ghost"
-        size="sm"
-        icon
-        class="clip-clear"
-        onclick={clearCueClip}
-        title="清空字幕剪贴板"
-        ariaLabel="清空字幕剪贴板"
-      >
-        <Icon name="close" size={10} />
-      </MacButton>
-    </div>
-  {/if}
 
-  {#if cue}
-    <ReviewAssistant index={play.selected} text={cue.text} />
-  {/if}
+{#if cueClip.value}
+  <div class="clip-strip" aria-label="字幕剪贴板">
+    <Icon name="paste" size={12} />
+    <span class="clip-text" title={cueClip.value.text}>{clipSummary(cueClip.value)}</span>
+    <MacButton
+      variant="ghost"
+      size="sm"
+      class="clip-paste"
+      data-paste-cue
+      onclick={() => pasteCueAtPlayhead()}
+      title={`在播放头新建一条（${formatCombo(comboOf('review.pasteCue'))}）`}
+    >
+      粘贴到播放头
+    </MacButton>
+    <MacButton
+      variant="ghost"
+      size="sm"
+      icon
+      class="clip-clear"
+      onclick={clearCueClip}
+      title="清空字幕剪贴板"
+      ariaLabel="清空字幕剪贴板"
+    >
+      <Icon name="close" size={10} />
+    </MacButton>
+  </div>
+{/if}
+
+{#if cue}
+  <ReviewAssistant index={play.selected} text={cue.text} />
+{/if}
 
 <style>
+  /* 顶部 32px 单行轨控条 */
   .display-row {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
+    min-height: 32px;
     margin-top: 0;
   }
-  .row-end {
-    margin-left: auto;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-  }
-  .lang-sel {
-    height: 28px;
-    border: 1px solid var(--well-line);
-    border-radius: var(--rad-control);
-    background: var(--input-bg);
-    color: var(--ink);
-    font: inherit;
-    font-size: 12px;
-    padding: 0 7px;
-  }
-  .lang-sel:focus-visible {
-    border-color: var(--accent-ui);
-    outline: none;
-  }
-  /* 当前句 = --surface 圆角分组卡，落在 --bg-inspector 上建立景深 */
+
+  /* 当前句 = --surface 圆角分组卡 */
   .cue-card {
     margin-top: var(--sp-2);
     padding: var(--sp-2) var(--sp-3) var(--sp-3);
@@ -441,29 +647,90 @@
   .cue-tc-row {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-2);
+    gap: 6px;
+    min-width: 0;
   }
+  .cue-idx {
+    flex: 0 0 auto;
+    font-family: var(--font-mono);
+    font-weight: 600;
+    font-size: 11px;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  /* 时间码是读数不是按钮：不截断、不省略号，窄了就折行（时间码被截断等于没有读数）。
+     起止时间直接在波形上拖字幕块两端改，这里只负责显示。 */
   .cue-tc {
+    flex: 1 1 auto;
+    min-width: 0;
     font-family: var(--font-mono);
     font-size: var(--fs-mono);
     line-height: 16px;
     color: var(--ink-2);
     font-variant-numeric: tabular-nums;
-    letter-spacing: -0.01em;
-    white-space: nowrap;
+    letter-spacing: -0.02em;
+    overflow-wrap: anywhere;
   }
-  .cue-idx {
+
+  .edit-label {
+    margin: var(--sp-2) 0 0;
+    font-size: 11.5px;
+    line-height: 16px;
+    color: var(--ink-3);
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+  .edit-label.first {
+    margin-top: 6px;
+  }
+  .edit-metrics {
+    margin-left: auto;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+  .metric-pill {
     font-family: var(--font-mono);
-    font-weight: 500;
-    font-size: 11px;
+    font-size: 10.5px;
+    line-height: 16px;
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
+  .metric-pill.warn {
+    color: var(--warn);
+    font-weight: 600;
+  }
+  .metric-pill.error {
+    color: var(--danger);
+    font-weight: 600;
+  }
+  .flat-btn {
+    appearance: none;
+    border: 1px solid color-mix(in srgb, var(--warn) 36%, transparent);
+    background: var(--warn-soft);
+    color: var(--warn);
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 4px;
+    font: inherit;
+    font-size: 10.5px;
+    font-weight: 500;
+    line-height: 16px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .flat-btn:hover {
+    background: color-mix(in srgb, var(--warn) 22%, transparent);
+  }
+
   .cue-text {
     display: block;
     width: 100%;
-    margin-top: 6px;
+    margin-top: var(--sp-1);
     border: 1px solid var(--well-line);
     border-radius: var(--rad-control);
     background: var(--input-bg);
@@ -477,7 +744,7 @@
     letter-spacing: 0.01em;
     color: var(--ink);
     resize: none;
-    min-height: 64px;
+    min-height: 60px;
     user-select: text;
     outline: none;
     transition:
@@ -491,34 +758,25 @@
     font-weight: 400;
     line-height: 22px;
     color: var(--ink-2);
-    min-height: 52px;
+    min-height: 50px;
   }
   .cue-text:hover {
     background: var(--input-bg-hover);
   }
-  .cue-card:focus-within .cue-text {
+  .cue-text:focus {
     background: var(--input-bg-focus);
     border-color: var(--accent-ui);
     box-shadow: 0 0 0 3px var(--accent-soft);
   }
-  .edit-label {
-    margin: var(--sp-2) 0 0;
-    font-size: 12px;
-    line-height: 16px;
-    color: var(--ink-3);
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-  }
   .edit-hint {
     margin-top: 6px;
-    font-size: 12px;
+    font-size: 11.5px;
     color: var(--warn);
   }
   .cue-card :global(.ai-btn) {
-    margin-left: auto;
-    height: 22px;
-    font-size: 11.5px;
+    height: 20px;
+    padding: 0 5px;
+    font-size: 11px;
   }
   .ai-draft {
     display: flex;
@@ -542,8 +800,37 @@
     font-size: 12px;
   }
   .cue-card :global(.ai-link.muted) {
-    color: var(--text-3);
+    color: var(--ink-3);
   }
+
+  /* 仅 dirty 时浮现的保存 / 还原条 */
+  .dirty-bar {
+    margin-top: var(--sp-2);
+    padding-top: 6px;
+    border-top: 0.5px solid var(--line);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+  }
+  .dirty-note {
+    font-size: 11px;
+    color: var(--accent-text);
+    font-weight: 500;
+  }
+  .dirty-acts {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+  .dirty-bar :global(.dirty-revert) {
+    color: var(--ink-3);
+    font-size: 11.5px;
+  }
+  .dirty-bar :global(.commit) {
+    font-size: 11.5px;
+  }
+
   .cue-empty {
     padding-top: var(--sp-1);
     font-size: 12.5px;
@@ -551,24 +838,67 @@
     color: var(--ink-3);
   }
 
-  .actions {
+  /* 单行高频操作栏：全员一行落在 316px 内，绝不折行 */
+  /**
+   * 高频操作栏（P3-1 定稿）：**一行，不折行**。
+   *
+   * verify_phase4_inspector.mjs:326 断言「全员单行且不溢出检查器右缘」
+   * （判据：`.cue-actions button` 的 `maxTop - minTop <= 4` 且
+   * `maxRight <= inspectorRect.right + 1`）。所以：
+   *   - 容器 `flex-wrap: nowrap`；
+   *   - 按钮一律 `white-space: nowrap` 且内边距压到 6px；
+   *   - TTS 紧跟试听（第 2 位），不再 `margin-left: auto` 顶到最右。
+   */
+  .cue-actions {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-top: var(--sp-3);
+    flex-wrap: nowrap;
+    gap: var(--sp-1);
+    margin-top: var(--sp-2);
+    min-width: 0;
   }
-  /* 第一行「试听原声」微收内边距，确保与 朗读 / 音色 / ⚙ 同排落在 316px 内 */
-  .actions :global(.listen-orig) {
-    padding: 0 var(--sp-2);
+  .cue-actions :global(.listen-orig),
+  .cue-actions :global(.focus-cue),
+  .cue-actions :global(.export-clip),
+  .cue-actions :global(.cue-act) {
+    padding: 0 6px;
+    gap: var(--sp-1);
+    white-space: nowrap;
+    flex: 0 0 auto;
   }
-  .actions.edit-row {
-    margin-top: 6px;
+  /* 删除：同 ghost 皮肤，**仅 Hover 显红**（不再默认红框红字）。 */
+  .cue-actions :global(.cue-del:hover:not(:disabled)) {
+    color: var(--danger);
+    background: var(--danger-soft);
   }
-  .actions :global(.commit) {
-    flex: 1;
-    justify-content: center;
+
+  /* TTS 紧挨试听（第 2 位），26px 热区。 */
+  .tts-slot {
+    display: flex;
+    align-items: center;
+    flex: 0 0 auto;
+    position: relative;
   }
+  .tts-slot :global(.tts-listen) {
+    min-width: 26px;
+    height: 26px;
+  }
+
+  /* 导出片段的空闲态提示：导出时按钮里转一圈，不额外占一行。 */
+  .clip-spin {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    border: 1.5px solid color-mix(in srgb, var(--ink-3) 40%, transparent);
+    border-top-color: var(--ink-3);
+    animation: clipspin 700ms linear infinite;
+  }
+  @keyframes clipspin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
   .clip-strip {
     margin-top: var(--sp-2);
     padding: var(--sp-2) 0;
@@ -580,7 +910,7 @@
     align-items: center;
     gap: var(--sp-2);
     font-size: 12px;
-    color: var(--text-2);
+    color: var(--ink-2);
   }
   .clip-text {
     flex: 1;

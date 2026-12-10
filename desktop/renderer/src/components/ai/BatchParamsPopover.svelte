@@ -4,9 +4,12 @@
   import ClipScopePicker from '../ClipScopePicker.svelte';
   import { InfoTooltip, MacButton, PopoverControl, SegmentedControl } from '../ui';
   import BatchRangeBar from './BatchRangeBar.svelte';
+  import SegmentPlannerBar from './SegmentPlannerBar.svelte';
+  import type { SegmentPlan } from '../../lib/segmentPlan';
   import SourceSwitch from './SourceSwitch.svelte';
   import TemplatePicker from './TemplatePicker.svelte';
   import type { DEFAULT_BATCH_SIZE } from '../../lib/cueBatch';
+  import { setView } from '../../lib/store.svelte';
 
   interface SourceConfig {
     source: 'single' | 'dual';
@@ -31,6 +34,16 @@
     onchange: (id: string) => void;
   }
 
+  /** K-3：翻译页的「仅待译与过期」范围选项；复用 GapFill 的条号集合。 */
+  interface GapScopeConfig {
+    /** 待译 + 过期（原文已改）条数；0 时仍显示但禁用。 */
+    count: number;
+    active: boolean;
+    onToggle: (active: boolean) => void;
+    /** 高级：打开补译编辑 Sheet（逐条勾选 / 改译文 / 应用）。 */
+    onAdvanced: () => void;
+  }
+
   interface BatchConfig {
     from: number;
     to: number;
@@ -45,6 +58,15 @@
     onStep: (direction: 1 | -1) => void;
     onSize: (size: number) => void;
     onReset: () => void;
+    /** K-2a：时间锚定分段（显式开关 + 分段胶囊），优先于旧的自由条号。 */
+    plan?: SegmentPlan;
+    planOn?: boolean;
+    planIndex?: number;
+    fmt?: (sec: number) => string;
+    onPlanToggle?: (on: boolean) => void;
+    onPlanSelect?: (index: number) => void;
+    onPlanStep?: (direction: 1 | -1) => void;
+    onPlanRebuild?: () => void;
   }
 
   let {
@@ -57,9 +79,11 @@
     templates = null,
     rangeVisible = true,
     batch = null,
+    gapScope = null,
     showStrictCount = false,
     strictCount = $bindable(false),
     footerLink = undefined,
+    manageTemplates = true,
   }: {
     open?: boolean;
     summary: string;
@@ -70,9 +94,11 @@
     templates?: TemplateConfig | null;
     rangeVisible?: boolean;
     batch?: BatchConfig | null;
+    gapScope?: GapScopeConfig | null;
     showStrictCount?: boolean;
     strictCount?: boolean;
     footerLink?: Snippet;
+    manageTemplates?: boolean;
   } = $props();
 
   const LANG_OPTIONS = [
@@ -145,6 +171,24 @@
           <span class="bpp-k">处理范围</span>
           <div class="bpp-v-full">
             <ClipScopePicker compact label="" disabled={busy} />
+            {#if gapScope}
+              <!-- K-3：补译并入范围选项，不再由 GapFillCard 在顶栏抢一排按钮 -->
+              <label class="bpp-chk gap-scope" title="复制提示词 / API 生成 / 粘贴结果都只针对这些条目">
+                <input
+                  type="checkbox"
+                  checked={gapScope.active}
+                  onchange={(e) => gapScope.onToggle((e.currentTarget as HTMLInputElement).checked)}
+                />
+                <span>仅待译与过期（{gapScope.count} 条）</span>
+              </label>
+              {#if gapScope.active}
+                <button
+                  type="button"
+                  class="aiw-link gap-advanced"
+                  onclick={() => { close(); gapScope.onAdvanced(); }}
+                >高级：逐条检查补译内容</button>
+              {/if}
+            {/if}
           </div>
         </div>
       {/if}
@@ -153,7 +197,25 @@
         <div class="bpp-row bpp-row-col">
           <span class="bpp-k">本次批次</span>
           <div class="bpp-v-full">
-            <BatchRangeBar {...batch} />
+            {#if batch.plan}
+              <!-- K-2a：默认给时间锚定分段（开关即生效 + 胶囊）；自由条号收进它的「高级」。
+                   旧 BatchRangeBar 只在没传 plan 时兜底，供尚未迁移的调用方使用。 -->
+              <SegmentPlannerBar
+                enabled={batch.planOn ?? false}
+                plan={batch.plan}
+                index={batch.planIndex ?? 0}
+                size={batch.size}
+                disabled={batch.disabled}
+                fmt={batch.fmt ?? ((sec) => String(Math.floor(sec)))}
+                onToggle={batch.onPlanToggle}
+                onSelect={batch.onPlanSelect}
+                onStep={batch.onPlanStep}
+                onSize={batch.onSize}
+                onRebuild={batch.onPlanRebuild}
+              />
+            {:else}
+              <BatchRangeBar {...batch} />
+            {/if}
           </div>
         </div>
       {/if}
@@ -173,9 +235,12 @@
         </div>
       {/if}
 
-      {#if footerLink}
+      {#if footerLink || manageTemplates}
         <div class="bpp-foot" role="presentation" onclick={() => close()}>
-          {@render footerLink()}
+          {#if manageTemplates}
+            <button type="button" class="aiw-link" onclick={() => setView('prompts')}>管理模板</button>
+          {/if}
+          {#if footerLink}{@render footerLink()}{/if}
         </div>
       {/if}
     </div>
@@ -258,6 +323,9 @@
     border-top: 0.5px solid var(--line-2);
     display: flex;
     align-items: center;
-    justify-content: flex-end;
+    justify-content: space-between;
+    gap: var(--sp-2);
   }
+  .gap-scope { justify-content: flex-start; }
+  .gap-advanced { align-self: flex-start; }
 </style>

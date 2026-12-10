@@ -24,8 +24,81 @@ function tmpdir() {
 test('随包技能目录是完整的', () => {
   const files = listFiles(SOURCE);
   assert.ok(files.includes('SKILL.md'), '缺 SKILL.md');
+  assert.ok(files.includes('references/cli-reference.md'), '缺 cli-reference.md');
   assert.ok(files.includes('references/digest.md'), '缺 digest.md');
   assert.ok(files.includes('references/proposal.schema.json'), '缺 schema');
+
+  const skillDoc = fs.readFileSync(path.join(SOURCE, 'SKILL.md'), 'utf8');
+  assert.ok(skillDoc.includes('Standard Mode SOP'), '缺少 Standard Mode SOP');
+  assert.ok(skillDoc.includes('Sensitive Zero-Leak Mode SOP'), '缺少 Sensitive Zero-Leak Mode SOP');
+  assert.ok(skillDoc.includes('kikusub mode sensitive'), '缺少强制敏感隔离命令');
+  assert.ok(skillDoc.includes('绝不读取敏感帧原图'), '缺少零泄露红线声明');
+});
+
+/**
+ * 句首语气词收尾必须写进 SOP（2026-12-09）。
+ *
+ * 为什么值得一条测试：`clean-fillers` 是在 `clean-punct` 之后、`export` 之前的那一步，
+ * 忘掉它不会报错——只是交付的字幕里继续留着「あっ」「あー」。改技能时最容易漏掉
+ * 这种「不加也不炸」的步骤，所以在这里钉死命令与两条口径。
+ */
+test('SOP 里有句首语气词收尾这一步', () => {
+  const skillDoc = fs.readFileSync(path.join(SOURCE, 'SKILL.md'), 'utf8');
+  assert.ok(skillDoc.includes('kikusub clean-fillers'), 'SOP 缺少 clean-fillers 命令');
+  assert.ok(
+    skillDoc.includes('kikusub clean-fillers --chapter "<章名>" --apply --json'),
+    'SOP 缺少 clean-fillers 的应用式（带作用域锁）',
+  );
+  // 两条口径：默认安全档（不连带删有实义的词）、删完起点不动
+  assert.ok(skillDoc.includes('--tier all'), 'SOP 没有说明 --tier all 的风险');
+  assert.ok(skillDoc.includes('删完起点不动'), 'SOP 没有说明「只改文本、时间码不动」');
+  // 顺序：clean-punct → clean-fillers → export
+  const punctAt = skillDoc.indexOf('kikusub clean-punct --chapter "<章名>" --tracks both --apply --json');
+  const fillerAt = skillDoc.indexOf('kikusub clean-fillers --chapter "<章名>" --apply --json');
+  const exportAt = skillDoc.indexOf('kikusub export srt --format SRT --track both --lang zh-Hans --json');
+  assert.ok(punctAt >= 0 && fillerAt >= 0 && exportAt >= 0, '三条命令没有同时出现在 1.6');
+  assert.ok(punctAt < fillerAt, 'clean-fillers 必须在 clean-punct 之后');
+  assert.ok(fillerAt < exportAt, 'clean-fillers 必须在 export 之前');
+
+  const cliRef = fs.readFileSync(path.join(SOURCE, 'references', 'cli-reference.md'), 'utf8');
+  assert.ok(cliRef.includes('`kikusub clean-fillers`'), 'cli-reference 表格缺 clean-fillers 一行');
+  assert.ok(cliRef.includes('`kikusub fillers`'), 'cli-reference 表格缺 fillers 一行');
+  // add 没有 --tier 这条最容易写错，文档里必须明写
+  assert.ok(cliRef.includes('没有 `--tier`'), 'cli-reference 没写清 fillers add 没有 --tier');
+});
+
+/**
+ * 个人词库的 CLI 必须写进技能（2026-12-09）。
+ *
+ * `lexicon` 与 `glossary` 的边界是这套技能里最容易讲混的一处：一个是「本片专名必须
+ * 统一」的法条，一个是跨片的提示。文档两边都写清之后，再加一条断言把「四个子命令、
+ * 两个口径、敏感模式只走文件」钉住——改技能时漏掉任意一条，模型就会把个人词库
+ * 当成自动替换表用，或把 `--term` 的明文参数发进 shell history。
+ */
+test('SOP 里有个人词库这一步，且与 glossary 分得清', () => {
+  const skillDoc = fs.readFileSync(path.join(SOURCE, 'SKILL.md'), 'utf8');
+  assert.ok(skillDoc.includes('kikusub lexicon add'), 'SOP 缺少 lexicon add');
+  assert.ok(skillDoc.includes('kikusub lexicon search'), 'SOP 缺少 lexicon search');
+  assert.ok(skillDoc.includes('kikusub lexicon match'), 'SOP 缺少 lexicon match');
+  assert.ok(skillDoc.includes('kikusub lexicon export --out'), 'SOP 缺少 lexicon export 的文件口径');
+  // 两个口径：search 给人翻找、match 只认 term 与 wrong_forms
+  assert.ok(skillDoc.includes('是两个口径'), 'SOP 没写清 search 与 match 是两个口径');
+  assert.ok(skillDoc.includes('只认 `term` 与 `wrong_forms`'), 'SOP 没写清 match 只认哪些字段');
+  // 与 glossary 的边界：一个法条、一个提示
+  assert.ok(skillDoc.includes('不是法条'), 'SOP 没写清个人词库是提示不是法条');
+  // 敏感模式：add 只许 --file
+  assert.ok(
+    skillDoc.includes('kikusub lexicon add --file'),
+    'SOP 没写敏感模式下 lexicon add 只走 --file',
+  );
+
+  const cliRef = fs.readFileSync(path.join(SOURCE, 'references', 'cli-reference.md'), 'utf8');
+  assert.ok(cliRef.includes('`kikusub lexicon`'), 'cli-reference 表格缺 lexicon 一行');
+  assert.ok(cliRef.includes('kikusub lexicon export --json'), 'cli-reference 缺 lexicon export 的字段清单');
+  assert.ok(
+    cliRef.includes('只回条数与 id 摘要'),
+    'cli-reference 没写清敏感模式下 lexicon 的脱敏口径',
+  );
 });
 
 test('默认目标根是 DSH 会扫描的 ~/.agents/skills', () => {

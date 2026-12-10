@@ -10,6 +10,7 @@
     center = undefined,
     right = undefined,
     rail = undefined,
+    status = undefined,
     banners = undefined,
     children,
   }: {
@@ -20,6 +21,9 @@
     center?: Snippet;
     right?: Snippet;
     rail?: Snippet;
+    /** K-3：单槽状态条（StatusStrip），替代三页各自堆叠的 banners。 */
+    status?: Snippet;
+    /** 旧横幅槽，仅供尚未迁移的页面（Dual）使用。 */
     banners?: Snippet;
     children?: Snippet;
   } = $props();
@@ -48,6 +52,12 @@
     {#if rail}
       <div class="wdl-rail">
         {@render rail()}
+      </div>
+    {/if}
+
+    {#if status}
+      <div class="wdl-status">
+        {@render status()}
       </div>
     {/if}
 
@@ -124,6 +134,11 @@
 
   .wdl-rail {
     padding: var(--sp-2) var(--sp-4) 0;
+  }
+
+  .wdl-status {
+    display: flex;
+    flex-direction: column;
   }
 
   .wdl-banners {

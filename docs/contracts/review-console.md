@@ -48,11 +48,28 @@
 - **同步**：`cueIndex` 变化时（点波形、拖播放头、播放中）表格 `revealRow()` 且
   `play.selected` 跟到该块；用户点的行若已在当前块内则保留其选择，不能被“块内第一条”
   规则抢回去。
-- **核对期保存**：`暂存进度` 调 `POST /api/cues/draft`，只写运行数据目录的
-  `{stem}.autosave_draft.srt`（与旧 Gradio 同名共用），不覆盖导出交付文件；编辑成功后由
-  `scheduleDraftSave()` 0.9s 防抖自动写一次。`导出` 调 `POST /api/cues/export` 写
-  `settings.json` 的 `export_dir`。两者语义不同：草稿是防丢备份，导出是交付文件；即使
-  没有任务报告（重开应用后手动导入字幕）也必须能导出。
+- **核对期保存（2026-12 K-1 改口径，旧行为已作废）**：
+  - **真源是单文件无损快照** `{output_dir}/{stem}.{media_cache_key}.workspace.json`，
+    原子写（tmp + replace）并保留上一版 `.bak`。单文件同时包含 `cues`（带稳定 `id`、
+    **允许空文本**）、`translations`（按等长索引 + `base` 双重锚定）、`review_source`、
+    `track_pref`、`playhead`、`chapters`、`bookmark`、`uncertain`、`schema_version`。
+    实现：`core/workspace_snapshot.py`（编码/对齐/落盘）+ `server/workspace.py`（装配）。
+  - **落盘主权在服务端**：`Session.bump("cues"|"translations"|"chapters")` 之后由
+    `WorkspacePersister` 防抖（500ms）落盘。GUI / CLI / Agent / 后端本地批处理
+    **任何写入方都走这条路**，所以不存在「CLI 写了译文但没落盘」。
+    渲染层的 `scheduleDraftSave()` 降级为「让用户更快看到『已暂存』」的体验优化，
+    漏调它不再丢数据。
+  - `暂存进度` 调 `POST /api/cues/draft`（立刻落盘 + 附一份人类可读的
+    `{stem}.autosave_draft.srt` 副产物），**不再**写 `.autosave_draft.i18n.json`。
+  - **退出两阶段 Flush**：主进程 `before-quit` 先 `POST /api/session/flush`（硬超时
+    1.5s）再 `stopSidecar()`；sidecar 的 lifespan shutdown 里还有一次
+    `SessionStore.flush_all()` 兜底（取消任务前后各一次，取消后那次收「已完成字幕」）。
+  - **旧格式只读迁移**：读到老的 `.autosave_draft.srt + .i18n.json` 时按 cue id /
+    时间容差对齐恢复，并在响应里 `aligned` / `dropped` 如实报告，**绝不**再出现
+    「条数差一条就静默丢掉整条译文轨」。
+  - `导出` 调 `POST /api/cues/export` 写 `settings.json` 的 `export_dir`。两者语义
+    不同：草稿是防丢备份，导出是交付文件；即使没有任务报告（重开应用后手动导入字幕）
+    也必须能导出。
   **入口位置（2026-11-24 Phase 1 变更）**：暂存与导出不再共用一张卡片，也不再待在右侧
   检查器底部——`components/DraftDock.svelte` 常驻**底栏右侧**（只在核对屏且有字幕时
   出现，状态文案「尚未暂存 / 已暂存 时间 · N 条」+ 恢复 + 暂存）；导出走顶栏「导出」
@@ -99,6 +116,13 @@
   侧栏 `--bg-sidebar` 必须足够不透明（亮色 74% `--paper`、暗色 90% `--paper`，由
   `color-mix(in srgb, var(--paper) …, transparent)` 派生），否则浅色系统下会透成灰白。
   `main.ts` 在挂载前先应用 localStorage 里的主题，避免冷启动闪一下浅色。
+- **核心视图 Keep-Alive（2026-12 K-3 / P4）**：`App.svelte` 按 `visitedViews` 保活访问过的视图，
+  切页只切 `.view-hidden`（`display:none`），不再用 `{#key app.view}` 销毁重建。核对台 `<video>`、
+  波形、表格滚动与 AI 页面草稿留在原节点；离开核对台且仍在播放时必须暂停。AI 润色的
+  `polish` / `reshape` 两个兼容路由由 `AiPolishPage` 同时挂载、按模式显示。
+- **确认不用原生阻塞框（2026-12 P4）**：破坏性动作统一 `await confirmSheet(...)`，宿主
+  `components/ConfirmSheetHost.svelte` 独立挂载，复用 `ModalSheet`；Esc / 取消 / 关闭返回
+  `false`，确认返回 `true`，宿主未就绪时也必须返回 `false`（不得静默放行）。
 - 修改后必须 `cd desktop && npm run build`，并至少实际验证：单击跳转、抖动单击不建选区、
   刻度/播放头/进度条拖动、字幕块整体与两端拖动、⌘Z 一次回退整块、播放头同步表格与检查器。
 
@@ -184,12 +208,26 @@
   `reseatSkippedAfterReplaceAll()` 平移剩余锚点；双语下仍只压一步历史。
   快捷键 `review.findPrev` / `review.findNext` 的 `scope` 是 `'find'`，只在查找栏打开时
   参与匹配（默认 ⌘G / ⇧⌘G），避免用户改键后把方向键从正文编辑里抢走。
-- **右键手动补字幕**：音轨 `contextmenu` → 「添加字幕」→ `insertCueAt(t)` 在光标处居中插入
-  **0.8 秒空字幕**（贴片尾时自动前移），随后 `play.editNonce` 让右侧检查器文本框拿到焦点。
-  这是给气声 / 模型识别为空 / 只想手打「啊」的场景用的，不要试图自动跑识别。
-  **右键菜单与新建音色浮层必须用 `portal` 挂到 `body`**：`.view-enter.animated` 的切页动画
-  `fill-mode: both` 会让计算后的 transform 变成 identity matrix，从而成为 `position: fixed`
-  的包含块；留在里面会把菜单整体推偏「侧栏 + 工具栏」的距离（用户报过「离鼠标太远」）。
+- **右键手动补字幕（2026-12-09 改为「有选区就按选区」）**：音轨 / 波形 `contextmenu` →
+  「添加字幕」→ `insertCueAt(t, range)`。这是给气声 / 模型识别为空 / 只想手打「啊」的
+  场景用的，不要试图自动跑识别。
+  - **有时间选区时，起止就是选区两端**（`planCueInRange()`）；没有选区才回到
+    「光标处居中插 0.8 秒、贴片尾自动前移」（`planCueAt()`）。两个落点判定都在
+    `lib/cueInsertPlan.ts`（纯函数 + 单测 `desktop/test/cueInsertPlan.test.mjs`），
+    动作层在 `lib/cueInsert.svelte.ts`，`store.svelte.ts` 只再导出。
+  - **为什么改**：2026-12-09 用户报障「框选一段时间选区后右键添加波形，应该直接按
+    刚才的选区添加字幕，不是固定添加一个 0.8s 的字幕条，搞得我还得手动去拉字幕条
+    重新对齐」。旧实现完全不看选区。
+  - **三个条件同时成立才用选区**（`cueRangeForAdd()`）：有选区、右键落点在选区内、
+    选区**不等于某条已存在的字幕块**。第三条是因为「单击字幕块」也会留下同区间的
+    选区，那时按选区插会立刻叠出一条完全重叠的空条。
+  - 菜单项右侧如实写出落点（「按选区铺 N 秒」/「在光标处居中插入空字幕」），
+    别让用户猜条是从哪来的。插入后 `play.editNonce` 让右侧检查器文本框拿到焦点，
+    `label` 分别是 `按选区添加字幕 mm:ss.mmm` / `在 mm:ss.mmm 添加空字幕`（一步 ⌘Z）。
+  - **右键菜单与新建音色浮层必须用 `portal` 挂到 `body`**：`.view-enter.animated` 的
+    切页动画 `fill-mode: both` 会让计算后的 transform 变成 identity matrix，从而成为
+    `position: fixed` 的包含块；留在里面会把菜单整体推偏「侧栏 + 工具栏」的距离
+    （用户报过「离鼠标太远」）。
 - **复制 / 粘贴字幕（2026-11-17 新增）**：给气声 / 极轻的「吸って」「入って」这类
   局部转写常常空结果的句子用——只要有一处转对了，就把它原样搬到第二处、第三处。
   - **剪贴板内容**：原文 + 原时长 + 各语种译文（`{lang: {text, base}}`）。`base` 必须
@@ -226,6 +264,17 @@
     直接相连（西文单词间补空格），译文轨同样拼接。只允许下标连续的多条。
   - 底部字幕轨道支持 ⌘ 单击多选（再点取消）与 ⇧ 连选，`POST /api/cues/delete` 批量删除只
     压一次历史；多选块在画布上用 accent 描边。删除必须同步删掉译文轨同下标条目。
+  - **删除目标：当前句优先，只有「真·多选（≥2 块）」才覆盖它**（2026-12-10 修 bug，用户报障）。
+    旧实现是「轨道多选优先」，而 `laneSelection` 几乎永远只有**一条**——单击行、点字幕块、
+    `selectCue()` 都会写成 `[这一块]`，于是它就是「上一次点过的那句」的残留。播放头往前走到
+    下一句时，那个「自动跟随当前行」的 effect 只改 `play.selected`、不改它；此时按删除，删掉
+    的却是早已滚出视线的上一句（而那句还正好是刚在检查器里编辑过的）。
+    现在 `deleteTargets()` 的判据是：`indicesForLaneKeys().length >= 2` 用多选集合，否则用
+    `play.selected`，只有当前句下标越界时才回退到单选残留。多选块被播放头带出选区（⌘ 选了三块、
+    播放头继续往前走）仍然整批删除——那批是用户显式选出来的，不能因为播放头跑开就缩成一句。
+    回归：`desktop/test/selection.test.mjs` 的四条 `deleteTargets` 用例 +
+    `tools/shots/verify_delete_follows_playhead.mjs`（真实界面复现整条路径：单击 → 编辑 → 点空白
+    → 空格播放 → 播放头走进下一句 → 删除；同时验真·多选仍整批删）。
   - **选区工具条只有一根**（`SelectionBar`，2026-11-15 统一）：块多选与时间选区可以同时
     存在（⇧ 连选就是两者同时成立），所以不能再按「有块多选就藏掉时间选区」二选一——
     那会把 ⇧ 连选后的「转写选区 / 同步到转写页」一起藏掉。工具条先报块数、再报时间范围，
@@ -297,7 +346,8 @@
     **禁止**只改 `review_cues` 让译文轨自己错位。`HistoryState` 现在连译文轨一起快照，
     ⌘Z 才能把字幕与译文成对恢复。
 - **可自定义快捷键（2026-11 修订）**：`desktop/renderer/src/lib/shortcuts.svelte.ts` 是唯一映射，
-  ⌘K 打开面板录制新组合（该快捷键本身也可改）。默认值：Enter 删除当前字幕（底部多选时一起删）、
+  ⌘K 打开面板录制新组合（该快捷键本身也可改）。默认值：Enter 删除**当前句**
+  （真·块多选 ≥2 时整批删；单击残留不再抢目标，见 §切割/合并/多选删除）、
   Space 播放 / 暂停、↑↓ 上下句、⌘F 查找、⌘↩ 添加空字幕、**⌘G / ⇧⌘G 查找下一处 / 上一处**
   （`scope: 'find'`，只在查找栏打开时生效，见 §3.4.2）；专业剪辑键（2026-11-17）：
   **← / → 逐帧、⌘← / ⌘→ 逐秒、Q / E 入点 / 出点、W 切割、⇧Space 试听、N 磁吸、
@@ -395,7 +445,7 @@
   旧版逐字节一致，供 A/B。
 
 
-#### 3.4.4 批量清理标点（2026-11-15 新增，2026-11-17 改口径，2026-11-25 接入译文轨）
+#### 3.4.4 批量清理标点（2026-11-15 新增，2026-11-25 接入译文轨，2026-12-07 内核化与 CLI 闭环）
 
 转写模型爱在句尾补 `、` `。` `…`，有时补在句中；一行字幕末尾的顿号只会让画面显脏。
 译文（中文）也会带多余句读：行尾 `。`、连写的 `，，`。这是**整轨一次性的文本整理**，
@@ -410,10 +460,11 @@
 > 译文另起一套 `flavor: 'target'` 规则（下面第 2 组）。
 
 - **两套规则，不许互相套用**。`flavor: 'ja'`（原文）与 `flavor: 'target'`（译文）是
-  两个独立分支，共用 `planClean()` / `markedSpans()` 的调用形状，但字符串处理不共享：
+  两个独立分支，前后端共用同一份黄金测试集（`tests/fixtures/punctuation_golden.json`）：
   - **原文（日语）**：行首 / 行尾删掉 `、，。．｡､,.` 与残留空白；**行尾省略号默认也算
-    行尾脏字符**（含 `「吸って…」` 这种后面只剩收尾括号的、以及 `吸って…。` 后面只剩
-    要删句号的）；**行首省略号也清**（`…そうだ` → `そうだ`）——只认真正在行首的，
+    行尾脏字符**（含 `「吸って…」` 收尾括号前、`吸って…。` 待清句号前，以及**行尾 `！？!?`
+    前冗余省略号**如 `燃えちゃうぅぅ…!` → `燃えちゃうぅぅ!`、`本当に……？` → `本当に？`，
+    保留日语原感叹/问号风格）；**行首省略号也清**（`…そうだ` → `そうだ`）——只认真正在行首的，
     `「…そう」` 的省略号在引号内侧，不动；**句尾破折号 `—` / `―` / `–`（含 `——`）也清**
     （`そうか——` → `そうか`），行首的双人对话标识 `- ` 是半角连字符 + 空格，不受影响；
     **句中标记默认直接删掉、不补空格**（`吐いて、もう一回` → `吐いてもう一回`），标记
@@ -422,31 +473,31 @@
     默认保留；数字与英文上下文里的 `.` `,` 不动（`3.14` / `1,000` / `No.1` / `v2.0` /
     `A.I.`）；收尾括号 `」』）】》` 前的标点直接删、不补空格；空白只合并、不换宽度；
     旧口径（句中换半角 / 全角空格）仍可选。
-  - **译文（中文 / 英文，2026-11-27 改口径）**：
-    - **句中停顿逗号换成「双全角空格」`\u3000\u3000`**（`来，乖乖把手指含进嘴里` →
-      `来　　乖乖把手指含进嘴里`）。中文字幕里保留书面逗号会显得像文章，而单半角 /
-      单全角空格在多数字体下都偏窄，所以统一用两个全角空格。**保护数字与英文格式**：
+  - **译文（中文 / 英文，2026-12-07 第四轮增强）**：
+    - **句中停顿逗号三档可选，默认 `half`（单半角空格，对齐官方 SRT 风格）**：
+      `pause = 'half' | 'wide' | 'keep'`——`'half'` 换单半角空格（默认）、`'wide'` 换双全角空格
+      `\u3000\u3000`（延续 2026-11-27 宽间隔偏好）、`'keep'` 保留逗号。**保护数字与英文格式**：
       千分位 `1,000` / `1，000`、小数 `3.14`、`Hello, world` 与 `lang=en` 的整行都不换；
       连续的 `，，` 先折叠成一个、再换成一处停顿；转换后行首尾不留多余空白。
-      面板「句中逗号：宽空格 / 保留」可切回保留（`target.pause`）。
-    - 只清**行首 / 行尾**的 `、，。；：,.;:` 与**行首省略号**（`…就让你` → `就让你`，
-      引号内侧的 `「…そう」` 不算行首）、**行尾省略号**（`…` / `……` / `...`，默认清、
-      可切「留」；句中的省略号永远保留）、**行尾破折号**（`——` / `—`，只清句尾那一截，
-      行首 `- ` 对话标识与成对引号 / 括号不受影响）；把连续重复的同一标点折叠成一个
-      （`，，`→`，`、`。。`→`。`、`、、`→`、`）；`！？!?` 是强调，行尾也保留且不折叠；
-      连续 2 个以上空格压成 1 个（**已经落下的双全角空格除外**，保证清理两次幂等），
-      行首尾 trim；英文缩写点 `U.S.` / `A.I.` 在 `lang=en` 时保护；英文单词间空格保留；
-      多行逐行处理；清完为空回退原文。
-    - **渲染链路必须原样保留这组宽空格**：核对表 `.c-text` 与视频叠字 `.caption span`
-      都是 `white-space: nowrap`，U+3000 不属于 CSS 可折叠空白，浏览器实测两个全角
-      空格 = +2 字宽；SRT / VTT / TXT 由 `cues_to_*` 原样写盘（只有行首尾 `strip()`）；
-      硬字幕 `_wrap_line()` 只在断点处 `rstrip()`，不折叠内部空格。回归：`tests/
-      test_subtitle_spacing.py` + `verify_review_2026_11_27.mjs`（真实界面截图 + 断言）。
-- **规则是纯函数**：`desktop/renderer/src/lib/punctuation.ts`（零 import，`node --test`
-  能直接加载），单测 `desktop/test/punctuation.test.mjs`（29 条：原文 21 + 译文 8）。
-  改动规则先改那些用例。面板「原文 / 译文」行的标红由 `markedSpans()` 算（同一份规则），
-  组件不许再写一份正则，否则预览会和实际结果对不上；译文档的标红用**子序列匹配**，
-  不复制规则。
+    - **行尾 `！？!?` 前省略号清理 + 中文半角问叹号规范化**：中文行把半角 `?`/`!` 规范化为
+      全角 `？`/`！`（排除 URL 查询串），并清理紧贴行尾 `！？!?` 与收尾括号前的冗余省略号
+      （`太爽了…!` → `太爽了！`、`真的吗……？` → `真的吗？`）。
+    - **句中省略号规范化**：`ellipsis = 'trailing' | 'all' | 'keep'`（默认 `'trailing'`）——
+      `'trailing'` 清行首/行尾省略号并将中文句中孤立单 `…` 规范为标准 `……`（消除 `…`/`……` 混用）；
+      `'all'` 连句中省略号一起清；`'keep'` 全部保留。
+    - 只清**行首 / 行尾**的 `、，。；：,.;:` 与**行尾破折号**（`——` / `—`，行首 `- ` 对话标识与
+      成对引号 / 括号不受影响）；折叠连续重复标点（`，，`→`，`、`。。`→`。`、`、、`→`、`）；
+      连续 2 个以上空格压成 1 个（已落下的双全角空格除外，保证幂等）；英文缩写点 `U.S.` / `A.I.`
+      在 `lang=en` 时保护；多行逐行处理；清完无任何字母/数字/假名/汉字时回退原文（绝不产出空行或空引号）。
+    - **渲染链路必须原样保留宽空格（当选 `wide` 时）**：核对表 `.c-text` 与视频叠字 `.caption span`
+      都是 `white-space: nowrap`，U+3000 不属于 CSS 可折叠空白；SRT / VTT / TXT 由 `cues_to_*`
+      原样写盘；硬字幕 `_wrap_line()` 只在断点处 `rstrip()`。回归：`tests/test_subtitle_spacing.py`。
+- **前后端双实现共用黄金集 + 后端/CLI 唯一内核**：
+  - Python 纯内核 `core/punctuation_clean.py`（零 FastAPI/UI 依赖），供 `POST /api/cues/clean-punct`
+    与 CLI `kikusub clean-punct` 调用（支持章节/时间/条号作用域锁、双轨单步原子提交、译文 `base`
+    自动对齐保持 `stale == 0`、敏感模式零正文回显）；
+  - 前端纯函数 `desktop/renderer/src/lib/punctuation.ts`（零 import，`node --test` 直接加载），
+    与 Python 内核共同校验 `tests/fixtures/punctuation_golden.json`；面板预览标红由 `markedSpans()` 算。
 - **清理哪一轨是显式选择**：面板顶部「原文 / 译文 / 两轨」。没有译文轨时后两项禁用，
   `effectiveTracks()` 也把请求夹回 `source`（面板说 A、提交按 B 的情况不允许）。
   默认：用户没自己选过时，正在看双语 / 译文就默认「两轨」，只看原文则维持历史行为。
@@ -819,9 +870,9 @@
 
 #### 3.4.15 设置改成居中偏好浮层（2026-11-24 方案 A）— **已作废，见 §3.4.18**
 
-> ⚠️ 本节描述的是「820×580 居中偏好浮层」那一版，**已被用户否决并整体回退**
-> （2026-11-24，设置退回整页形态，见 §3.4.18）。保留原文只为记录当时为什么这么改，
-> **不要照它改代码**。
+> ⚠️ 本节描述的是「820×580 居中偏好浮层」那一版，**已被用户否决并整体回退**。
+> 设置后来（2026-11-30）又变成**独立悬空可拖动浮窗**，现行实现在 §3.4.18。
+> 保留原文只为记录当时为什么这么改，**不要照它改代码**。
 
 §3.4.14 那一版把设置做成了「应用侧栏 + 应用顶栏 + 设置类别栏」的三栏同屏，
 读起来是网页而不是偏好窗。当日按方案 A 重做，**§3.4.14 的结构描述作废**，
@@ -936,31 +987,39 @@
   `user-data-dir`），等于一直在量亮色；现在 `run(..., theme)` 会把主题注入渲染进程，
   并断言 `activeTheme === 'dark'`。
 
-#### 3.4.18 设置页回到整页形态（2026-11-24，用户决定）
+#### 3.4.18 设置：整页 ⇄ 悬空浮窗的两次往返（2026-11-24 → 2026-11-30）— **现行是悬空浮窗**
 
-> 触发：用户说「设置变成弹出来的形式，界面太小、总体效果还是太差」，要求**只把设置页**
-> 退回「不是弹出来」的最后一版，其余改动一律不动，然后重新打包。
+> 这一节记的是一段**来回改过两次**的历史，别只读前半段就动手。
+>
+> 1. **2026-11-24**：用户说「设置变成弹出来的形式，界面太小、总体效果还是太差」，
+>    要求把设置退回**整页形态**（`app.view === 'settings'`），其余改动不动。
+> 2. **2026-11-30**：又升级为**独立悬空、可拖动 / 可缩放的偏好设置窗**
+>    （`components/settings/FloatingPreferencesWindow.svelte`，默认 720×620，
+>    单 BrowserWindow 内的浮层，不带全屏遮罩）。
 
-- **设置重新成为一页**：`app.view === 'settings'` 是 `App.svelte` 视图分支里的正常一页，
-  侧栏「设置」用 `class:active={app.view === 'settings'}` + `setView('settings')`。
-  `lib/settingsOverlay.svelte.ts` **已删除**——不要为了「保留一条旧路径」把它留着。
-- **§3.4.15 原方案 A（820×580 居中偏好浮层）整个作废**：遮罩、`--sheet-*` 令牌、
-  `container-type: inline-size` + `@container sheet` 断点、38px 标题栏、竖排 API Key 控件
-  全部撤回。设置子树的 `@media` 断点恢复成**问视口**（1120 / 900），因为整页形态下
-  内容栏宽度确实跟着视口走。
-- **保住的东西**（与「浮层还是整页」无关的结论，不许一并回退）：
+- **现行实现**（改设置页之前先认这个）：
+  - 状态在 `lib/settings/nav.svelte.ts` 的 `settingsNav`（`open` + `tab`），
+    由 `openSettings()` / `closeSettings()` / `toggleSettings()` 驱动；
+    `App.svelte` 顶层挂 `<FloatingPreferencesWindow />`，`settingsNav.open` 为真时 `portal` 到 body。
+  - 侧栏「设置」调 `toggleSettings()`（`isActive('settings')` 读 `settingsNav.open`），
+    菜单 `settings` 项与 ⌘, 调 `openSettings()`；`Esc` 在 `settingsNav.open` 时关闭浮窗。
+  - 浮窗位置 / 尺寸持久化在 `localStorage['kikusub.prefsWindow.v1']`，
+    夹取与最小尺寸是 `lib/floatBox.ts` 的纯函数（`clampFloatBox` / `parseFloatBox`）。
+  - **没有** `lib/settingsOverlay.svelte.ts`（2026-11-24 删掉后没再复活）；
+    别再按 §3.4.15 那一版的 820×580 居中遮罩层去改。
+- **两次往返都保住的结论**（与「整页还是浮窗」无关，不许一并回退）：
   - §3.4.14 的**类别列表 + 分组卡片**：左侧 176px 竖向类别列表、`.set-group` / `.set-row`
     的 Inset 分组、彩色小图标；
   - §3.4.16 的**flex 折行修法**：`.set-row { flex-wrap: wrap; row-gap: 6px }`、
     `.set-row-main { flex: 1 1 240px }`、`.set-row-ctl { flex: 1 1 auto; flex-wrap: wrap;
     min-width: 0; margin-left: auto }`、`.set-path { flex: 1 1 auto }`、VoiceClonePanel
-    两行网格。它防的是「说明列被压成 9–11 行竖条」，在整页里同样会犯。
+    两行网格。它防的是「说明列被压成 9–11 行竖条」，浮窗里更容易犯。
   - `set-tab-*` / `set-pane-*` DOM ID 与 `.settings` 作为滚动容器的角色，
     `capture_settings_*.sh`、`verify_settings_*.mjs` 都不用改选择器。
-- **`setView('settings')` 不再有特殊分支**：它就是一个普通的 `app.view` 赋值。
-  菜单 `menu:settings`、⌘,、5 处「去设置」按钮全部照旧工作，因为入口一直是它。
-- **回归**：`verify_settings_layout.mjs` 的滚动容器从 `.set-content` 改成 `.settings`
-  （整页形态下内容列不自己滚），断言三条不变量不变。
+  - 浮窗内视口宽度不等于应用视口：媒体查询要问**浮窗自身**（`@container` 或容器宽度），
+    不要再按应用视口写 1120 / 900 的断点。
+- **回归**：`verify_settings_layout.mjs` 的滚动容器是 `.settings`（内容列自己不滚），
+  `verify_settings_ai_fold.mjs` 守 AI 页签折叠态。
 
 #### 3.4.19 200% 页面缩放不在支持范围（2026-11-24 用户决定，永久生效）
 
@@ -1479,9 +1538,16 @@
 - **就近落回**（`lib/reviewBookmark.ts`）：① 下标还在且起止差 ≤0.6s（或原文相同）→ 用下标；
   ② 否则时间码落在哪一句 → 用那一句；③ 都不行 → 起点最近的一句兜底。所以中间删一句、
   切一刀，断点也不会「莫名丢失」。
-- **⌘B 标记 / 推进**（`review.markBookmark`，⌘K 可改）：断点不在当前句 → 标当前句入点；
-  已经在这一句 → **推进到下一句**（连续按就能一路标过去，最后一句停住不回片头）；
-  没有字幕 → 标播放头。`⇧⌘B`（`review.gotoBookmark`）一键跳回，不管播放头被拖到哪。
+- **⌘B 标记 / 更新（2026-12-08 修语义）**：**光标在哪，断点就在哪**。
+  - 播放头落在某句里 → 标到那一句；
+  - 播放头落在两句之间的**空隙** → 标到「起点在它之前、离它最近」的那一句（刚看完那句），
+    **不再无脑 +1**；
+  - 断点已经在那里 → 什么都不改，只提示「已在此」；
+  - 没有字幕 → 标播放头。`⇧⌘B`（`review.gotoBookmark`）一键跳回。
+  - **推进**是独立动作：`⌥⌘B`（`review.advanceBookmark`）或 **Shift 点铅笔**，严格「断点 +1」，
+    **与光标无关**（推进若也看光标，推进一次后断点已前移、光标没动，再点就会跳回去）。
+  - 旧实现在空隙里点一下就 +1、连续点还会在两句之间来回横跳，根因是只判断「断点是否在当前
+    选中句上」；纯计算与 10 条回归在 `lib/reviewBookmarkPlan.ts`。
 - **统一历史**：断点进 `Session.history`（`HistoryState.bookmark`）。标记 / 推进 / 清除
   各是一步，`⌘Z` 能退回上一处；`_apply_state` 同时把边车写回磁盘，撤销后重启看到的
   是撤销后的状态。
@@ -1495,6 +1561,250 @@
   §3.4.28 删掉的「继续当前工程」卡。
 - **回归**：`desktop/test/reviewBookmark.test.mjs`（7 条）、`tests/test_review_bookmark.py`
   （纯函数 + 一步历史 + 撤销写盘 + 重启恢复 + 换片清空）、`verify_review_2026_11_27.mjs`。
+
+##### 指针焦点让位：编辑后点波形，空格立刻播（2026-12-08）
+
+> 触发：在「当前条目」改完一句原文，直接用鼠标点波形想接着用空格播/暂停——
+> 空格却把字打进了字幕框。
+
+- **根因不是空格动作失效**：`review.togglePlay` 本来就没有 `allowInTyping`，快捷键解析
+  按设计让位给文本输入；而鼠标点在 `<canvas>` 上不会让 `<textarea>` 失焦，浏览器仍认为
+  用户在打字。所以修法是**指针动作负责移走焦点**，不是让空格无视文本框（那会让打字时
+  误触播放）。
+- **触发点只有三处画布**：波形主体（含底部字幕轨道）、顶部刻度/播放头擦洗区、
+  视频进度条。三处在 `pointerdown` 的最前面调同一行
+  `takeCanvasFocus(e, document.activeElement, flushCueDraftForCanvas)`——判定是纯函数
+  `lib/reviewFocus.ts`（`isTextEntryElement` / `shouldFlushOnCanvasPointer`），接线在
+  `ReviewView.svelte` 的 `canvasFocus()`。
+- **先提交、后失焦，但不 await**：`flushCueDraft()` 发起 PATCH 后立刻 `blur()` 并返回，
+  原来的 seek / 选句同步执行——等待网络回来的那几帧会把 pointerup/click 吞掉，用户看到
+  的是「点波形没反应」。`blur()` 还会同步触发 textarea 自己的 `onblur={commit}`，两条
+  路径按「文本是否变化」短路；`CuePane.commitSource` 用 `id:text` 锁住同一份草稿，
+  回包前不重复提交，保证**一次编辑 = 一步历史**。
+- **不许扩大范围**：不使用全局 `window.blur()`，不监听全站 `pointerdown`。点在浮层里的
+  输入框（选区悬浮条、查找框）上时 `takeCanvasFocus` 直接返回 false——那属于编辑动作
+  本身，抢焦点会让刚点的输入框立刻失焦；检查器内部「换到另一个输入框」仍走原生 blur
+  提交语义。
+- **不改变既有契约**：4px 单击/框选阈值、拖动选择、字幕轨道命中优先级、`pending` →
+  `select` 升级都在原处，指针动作的顺序只是「先让位，再判定」。
+- **回归**：`desktop/test/reviewFocus.test.mjs`（4 条纯判定）、
+  `tools/shots/verify_review_cue_flags.mjs` 的 A 段（真实界面：焦点在文本框 → 点波形
+  → 播放头跳转 + 文本已提交且没多出空格 + 空格能播/暂停）。
+
+##### 校对断点徽章：跳回 / 更新 / 清除三个独立动作（2026-12-08 改）
+
+> 触发：用户报「已经有断点了，再点铅笔又回到旧点」——那正是旧徽章同时承担跳回与
+> 更新造成的。
+
+- **分工固定**（`lib/reviewBookmarkActions.ts` 算动作与文案，组件只渲染）：
+  - **徽章本体**「第 N 句 · 时间码」= **跳回**（`gotoBookmark()`，⇧⌘B）；
+  - **铅笔**（紧跟徽章）= **设置 / 更新 / 推进**（`markBookmark()`，⌘B）；
+  - **×** = 清除（`clearBookmark()`）。
+- **铅笔文案随真实动作变**：无断点 → 「标记校对断点」；断点在别的句子上 →
+  「更新校对断点到当前句（覆盖旧水位线）」；断点就在当前句 → 「推进校对断点到下一句」。
+  徽章的 `aria-label` **永远是「跳回校对断点：…」**，绝不自称更新。
+- **句号按当前表就近解析**：徽章调用 `bookmarkLabel(bookmark, undefined, app.cues)`，
+  显示的句号与「跳回会落在哪一句」是同一份 `resolveBookmarkIndex()` 结果。中间删过
+  一句之后，快照里的 `cue_index` 只是当时的身份，界面不能照抄它。
+- **语义与历史不变**：仍然是全片唯一一条水位线；标记 / 推进 / 清除各一步 ⌘Z，
+  撤销后边车同步写回磁盘；点铅笔前仍先 `flushCueDraft()`，水位线不会绑到旧文本上。
+- **回归**：`desktop/test/reviewBookmarkActions.test.mjs`（7 条）、
+  `verify_review_cue_flags.mjs` 的 B 段（真实界面：标记 → 换句 → 点徽章跳回 →
+  铅笔更新 → × 清除）。
+
+##### 疑难句标记与音频片段导出（2026-12-08）
+
+> 触发：专业字幕组交片前会有一批「这句先用近似文本占位、之后要回听」的句子。
+> 现有质检待核 / 双引擎差异 / 校对断点都不是这种**人工回顾待办**。
+
+- **语义固定**：`uncertain` 是用户自己按下的「待回听 / 低把握」。它**不改字幕文本**、
+  不宣称识别置信度、不自动重转，也不与质检队列混用。页边记号与质检的三枚记号
+  （朱点待核 / 打勾已核 / 蓝铅笔有译文）并存，是「我自己的待办」那一层。
+- **数据与身份**：`SubtitleCue.id` 是稳定身份（`core/review_flags.py` 按
+  「起止毫秒 + 归一化文本」算确定性 id；同内容重复条目加盐）。旧数据没有 id 时由
+  `assign_missing_ids` 补号，所以同一份 SRT 读两次得到同一组 id。标记存
+  `{id, start, end, text, at}`，`id` 是主身份、后三项只在「整表被外部替换、id 全换」
+  时做一次唯一匹配的兜底。
+- **继承规则**：
+
+  | 编辑 | 标记怎么走 |
+  | --- | --- |
+  | 改文字 / 改时间（id 不变） | 保留，锚点文本与时间刷新 |
+  | 切成两句 | **两句都继承**（疑点静默丢失比多标一句更糟） |
+  | 合并多句（任一有标记） | 合并后的句子保留标记（只留一条） |
+  | 删除标记句 | 标记随之消失 |
+  | 整表替换（导入 / 整片重转） | 只在 id 或「唯一锚点」能匹配时保留，否则清除 |
+  | 撤销 / 重做 / 历史跳转 | 随历史快照一起回滚 |
+
+- **历史只有一条线**：`HistoryState.uncertain` 与 cues 在**同一份** `WorkspaceState`
+  里，标记 / 取消各是一步 ⌘Z。禁止给标记单独建撤销栈，也禁止只写 `localStorage`
+  （那样跨重开与撤销都不可靠）。
+- **落盘**：`{output_dir}/bookmarks/{stem}.{路径+大小+mtime 指纹}.uncertain.json`，
+  原子写；与断点同一套指纹，同名换版本 / 同名不同目录都不串台。写不进去不挡编辑。
+- **API**：`GET/POST/PUT /api/cues/uncertain`（`index` 或 `cue_id` 二选一；
+  `on` 省略 = 切换；PUT 按 id 整组替换）。快照（`_snapshot`）总是带 `uncertain`。
+- **界面（2026-12-08 全部改为零高度，用户否掉了常驻横条）**：
+  - **禁止**再出现「表格上方常驻一条 26px 疑难筛选条」或「检查器里常驻一行全片疑难计数 /
+    导出片段」——疑难是低频个人待办，长期吃纵向空间等于少一整行字幕（1360×838 实测）。
+  - 表头左起是 `components/review/UncertainCueBar.svelte`，右边紧跟校对断点徽章
+    （`ReviewBookmarkChip.svelte`），两者在同一个 `.hdr-tools` flex 簇里**并排**：
+    - 0 条标记 → 疑难胶囊**什么都不渲染**（不是灰态、不是占位）；
+    - 有标记、未筛选 → 一枚「⚑ N」胶囊，点它进入筛选；
+    - 筛选态 → 同一位置换成「k/N ‹ › ✕」，`‹/›` 走 `stepFlag()`、`✕` 清空全部标记。
+  - **2026-12-08 修 bug（表头叠字）**：断点徽章原本写的是
+    `position:absolute; right:52px`，完全脱离 `.hdr-tools` 的 flex 流——父级只量到疑难
+    胶囊的宽度、徽章又钉在同一个右缘上，两者直接**叠在一起**（用户截图里旗标、铅笔
+    「2/2」糊成一团）。规矩：**表头簇的定位只归 `.hdr-tools` 管，子组件一律在流内**
+    （`position:relative; flex:0 0 auto`），谁也不要自己 `right:` 到父级坐标上。
+  - 表格页边（`--cue-margin-w`，46px）现在是**三格固定排布**：质检记号（12px）→ 句号
+    → 疑难小旗（10px 格，**永远占位**）。2026-12-08 修的两个 bug：
+    ① 小旗原本绝对定位在页边左缘，正好压住质检记号（朱点 / 打勾 / 铅笔），两种记号
+    同时存在时糊成一团；② 小旗原本只在有标记时插进 flex 流，会把那一行的句号挤左
+    14px，整张表的句号列歪成锯齿。现在小旗是固定 10px 的一格，没标记时只是没有图形。
+  - 疑难标记的**入口收敛为三处等价**（2026-12-08 用户要求「不能只有右侧那面旗」）：
+    检查器时间码行的旗标（`aria-pressed` 同步）、**表格行右键**、**波形字幕条右键**
+    （两者共用 `ReviewContextMenu`），外加表格行悬停时的行内小旗。
+  - 另外还有表格行悬停时的 `.row-flag-btn`（已标记时常亮朱色）与
+    `⌥⌘U` 快捷键。
+- **筛选是视图投影**（`lib/reviewFlagTable.ts`）：筛掉的是**渲染行**，不是字幕表。
+  行号仍取 `app.cues` 的真实下标（表格用 `view.rowIndices[k]`，不再自己按
+  `rowStart + k` 推算——否则筛选后行号整体错位）。关闭筛选即回全量列表，标记不受影响，
+  筛选开关也不进历史（`lib/reviewFlags.svelte.ts` 的 `flagFilter`）。
+- **筛选进出必须重新定位（2026-12-09 修用户报障）**：报障原话是「点黄色铅笔退出疑难句
+  状态，就回不到原本那个字幕条了，默认从第一条字幕开始」，以及「退出后哪怕在时间波形上
+  点刚刚那个字幕条，底部字幕也不跳转，必须先点旁边那条再点回来」。
+  - **根因两层**，都在「行号投影换血」：
+    1. 筛选开 / 关把表格的**行号映射整个换掉**，退出后 `scrollTop` 还停在筛选列表的
+       位置，没有任何人重新定位——看到的就是顶部第 1 条；
+    2. 视图的 `lastRevealed` 去重锚点还记着旧投影下的那一句，之后播放头落到同一句时
+       `first === lastRevealed` 直接 return，滚动被静默吞掉，于是「必须先点旁边一条
+       再点回来」。
+  - **修法**：`refocusAfterFlagFilter()`（`lib/reviewFlags.svelte.ts`）在筛选切换后把
+    当前句重新选中并 `play.selectNonce += 1`；进筛选时钉住「原来那一句」
+    （`enableFlagFilter()` 写 `pinnedCue`），**退出筛选才消费**——否则退出时拿到的是
+    筛选态里那个最近标记句，回不到原句。视图的 `$effect` 同时作废 `lastRevealed`。
+  - **滚动行号必须换算**：`revealRow(i)` 里的 `i` 是真实下标，筛选态要经
+    `scrollRowFor(rows, i, rows.filtered)` 换成投影里的行位置再乘行高。判据读
+    `rows.filtered` 而**不是** `flagFilter.only`：一条标记都没有时投影会退回全量，
+    用错会把列表滚到空处。目标句没被标记时落到行号最近的那条标记句。
+  - **筛选态不改选中行**：播放头落在一条没被标记的字幕上时，`cueIndex` 的 effect 只把
+    列表滚到最近的标记句，**不**把 `play.selected` 拖到看不见的行上——那会把
+    「退出筛选回不到原句」换成另一个版本。
+  - 回归：`desktop/test/reviewFlagScroll.test.mjs`（6 条）、
+    `tools/shots/verify_cue_add_and_flag_return.mjs` 的 B 段（真实界面：深度位置 →
+    进筛选 → 退出 → 回到原句且真实滚到位 → 波形点击同一条仍能跟随）。
+- **快捷键**：`⌥⌘U` 标记/取消当前句、`⌥⌘↑` / `⌥⌘↓` 上/下一条疑难句（环形跳转）。
+- **音频片段导出**（`core/audio_clip.py` + `server/routes_audio_clip.py`）——
+  **对任意字幕可用，与是否疑难标记无关**（它只是最常用在疑难句上）：
+  - **2026-12-08 入口重做**：原来只有检查器操作行里一枚**没有文案的喇叭图标**，和右边
+    TTS 的喇叭同形，用户报「找不到导出按钮」。现在是三处等价入口：
+    ① 检查器操作行里写着 **`导出`** 的按钮（`data-export-clip`，导出中显示「导出中」+ 转圈）；
+    ② 表格行悬停时的 `.row-clip-btn`（导出图标）；
+    ③ 表格行 / 波形字幕条右键菜单的「导出这句音频片段」（`data-ctx-clip`）。
+    三者都调 `lib/audioClip.svelte.ts` 的 `exportCueAudioClip()`，行为完全一致；
+    导出中三处一起禁用（`clipBusy.index >= 0`）。**仍然不是**一条常驻结果卡片；
+  - 导出成功用**一次性 toast** 回报「第 N 句 · 文件名 · 时长」，toast 上带「在访达中显示」
+    （`lib/toast.ts` 的动作态，6 秒后自动消失）；**禁止**在检查器里留下常驻的「已导出 …wav」块；
+  - 范围 = 该句 `start–end`，前后各留 **0.5s**（可调 0–5s），加完留白**再夹一次**到
+    `[0, media.duration]`；`0 ≤ start < end ≤ duration` 先校验，短于 0.05s / 超过 30 分钟
+    / 无音轨都返回可读中文错误；
+  - 输出**无损 PCM WAV**，保留源采样率与声道（`-vn -map 0:a:0 -acodec pcm_s16le`），
+    不做格式面板；
+  - 保存位置来自**原生保存对话框**（`window.kikusub.pickSavePath`，主进程
+    `pickSavePath()`），默认上次用过的目录，其次音乐文件夹——**绝不默认写进不可见
+    缓存目录**；CLI 不传位置时落 `{output_dir}/clips/`；
+  - 同名文件自动编号（`name (2).wav`），绝不覆盖；写 `*.part.wav` 再原子 rename，
+    任何失败路径都删掉半成品；
+  - ffmpeg / ffprobe 一律走 `core.paths.ffmpeg_bin()` / `ffprobe_bin()` 与
+    `core.procutil.run_command()`（红线 3）；
+  - 导出不进历史（导出不是编辑），也**不自动上传任何地方**；元数据批量打包首版不做。
+- **回归**：`tests/test_review_flags.py`（25 条）、`tests/test_audio_clip.py`（17 条，
+  含真实 ffmpeg 抽取的采样率/声道/时长与半成品清理）、`desktop/test/reviewFlags.test.mjs`
+  （11 条）、`desktop/test/reviewFlagTable.test.mjs`、`verify_review_cue_flags.mjs` 的
+  C 段（真实界面：标记 → 计数 → 小旗 → 只看疑难 → 行号仍是真实下标 → 上下一条环形
+  → 取消）。
+
+##### 劣质音频急救（2026-12-09）
+
+> 触发：近处/远处两个说话人本来就录在**左右不同声道**里（实测 L/R 相关性低到 0.17），
+> 而现状把立体声压成单声道再送模，空间线索在进缓存前就销毁了；加上全局峰值归一化
+> 被最响的一口大喘气锁死，中间的远处台词永远提不上来。
+
+- **只做声道 + DSP，不引入任何模型**：DeepFilterNet / MossFormer2 / SAM-Audio / Sidon
+  全部搁置。现有证据表明瓶颈是声道与电平，不是分离能力。
+- **生成与写入彻底分离**（最重要的一条）：
+  - 阶段 A｜生成候选：`POST /api/jobs` 带 `apply="dry_run" + audio_rescue=true`。
+    后台跑 4 条轨的 ASR，结果只进 `job.result.rescue`——**会话零改动**
+    （`review_cues` / `history` / 字幕表都不动）；
+  - 阶段 B｜采纳写入：用户听完点「采纳」，走 `POST /api/cues/apply-range`，
+    **一步历史**（`⌘Z` 可退），复用 `server/jobs.merge_replace_range()`（纯函数、
+    已处理邻句避让）。
+  - **不采纳 = 一个字都不写**。
+- **触发方式是用户手动开关，不做任何自动判定**：勾上 = 100% 走急救链。开关在选区
+  工具条，与「分离」并排，**默认关**。不做「只在空或全拟声时触发」——那会让幻觉句
+  （S321 原声 CER 78%，有字但全错）永远得不到急救，且等于收回用户的判断权。
+- **候选轨配方固定 4 条**（顺序固定，**不排序、不推荐**）：
+
+  | 代号 | 取音 | 处理 |
+  | --- | --- | --- |
+  | `L` | 左声道 | 只做峰值归一化到 0.85 |
+  | `R` | 右声道 | 只做峰值归一化 |
+  | `M_lvl` | `(L+R)/2` | 0.5s 块局部电平归一化（增益上限 6×，统一限幅 ≤0.9） |
+  | `M` | `(L+R)/2` | 只做峰值归一化 |
+
+  `L`/`R` 不加任何 DSP（S354 实测「纯左声道」与「左 + 局部归一化」CER 同为 13.3%，
+  用户偏好前者：能不加处理就不加）。单声道源只出 `M` / `M_lvl`——不存在「选边」。
+  6 条版本（再补 `L+lvl` / `R+lvl`）留作调参，不进默认路径。
+- **急救不追加到 `short_clip.run_fallbacks()` 链尾**：那里「第一个非空就 return」，
+  有字就永远走不到急救，恰好漏掉最该救的幻觉句。它是 `core/pipeline.py` 里的一条
+  **独立分支**，与旧兜底**平级互斥**（`audio_rescue=True` 时只走急救）。
+  条件不能写成 `short_clip_fallback and (...)` 这种与运算——那个标志在某些请求配置下
+  是 False，与运算会让勾了开关也进不来。
+- **急救路径不使用 `load_wav_mono` 的全局峰值归一化**：它被
+  `load_audio_for_transcription()` 调用、是整片转写主路径的一部分，**一行都不改**；
+  急救从原始媒体自己取音、自己归一化，根本不经过它。`decode_wav_16k` / `dynaudnorm`
+  / VAD / 断句 / 整片路径同样不动。`audio_rescue=False` 时整条代码与今天**逐字节一致**
+  （已验证：同区间 HEAD 与改动后字幕、`segment_stats` 完全一致）。
+- **候选音频**：`GET /media/rescue/{token}?token=<bearer>`（与 `/media/{id}` 同一套
+  `?token=` 鉴权，复用 `_media_response()` 的 Range）。
+  `{token}` 是「源指纹 + 区间 + 配方 + 配方版本」的 sha1 前 16 位，**不是文件路径**
+  （路由只认 `^[0-9a-f]{16}$`，`../` 连正则都过不去）。落盘
+  `OUTPUT_DIR/rescue/<token>.wav`，`*.part.wav` → `os.replace` 原子写。
+  生命周期：换片只清**属于上一部片**的候选（`core/rescue/store.py` 的 `index.json`
+  记录归属，不扫整目录，免得删掉另一个窗口正在用的候选）；另有 24h / 1GB 兜底清理。
+- **导出候选音频（2026-12-10，用户要求）**：每条候选右侧多一颗导出键（22px，与试听键
+  同尺寸同位置规则），「当前稿」对照行也有一颗。走 `POST /api/rescue/export`：
+  **复制**已经生成好的候选 WAV 到原生保存对话框选定的位置，**不重编码**——重抽会再过一次
+  ffmpeg 解码 + 重采样，导出听到的就不再是试听时那一条，而急救的全部意义就是逐条 A/B 听，
+  差一点点量化噪声都会干扰判断。
+  - 与「采纳」**完全解耦**：导出不改任何字幕，可以在采纳前后随时点，也可以一次导好几条。
+  - 请求只带**令牌**（`/media/rescue/<token>.wav` 里那段），服务端不接受路径：令牌 → 文件的
+    映射仍由 `store.path_for_token()` 单点负责。渲染层先用 `tokenFromUrl()` 把令牌取出来，
+    取不到就当场提示，不发注定 404 的请求。
+  - 保存约定与 `/api/audio-clip` 完全一致：同目录同名自动编号、**绝不覆盖**、不写隐藏缓存
+    （没给位置时兜底到 `OUTPUT_DIR/clips/`）；`*.part.wav` → `os.replace` 原子写。
+  - 默认文件名用 `core/audio_clip.rescue_filename()`：`{片名} - 候选L 00m03.480s-00m05.120s.wav`。
+    与 `clip_filename()` 分开是有意的——急救候选**不一定**对应现有稿里的某一句（急救恰恰是
+    「现有稿听不清」的时候），硬塞一个句号反而是假信息，所以用短标签（`候选A` / `原始`）替代。
+- **多句选区**：按整段候选选择，**不逐句对齐**。候选条每条显示该轨全部文本
+  （多条时按换行列出，最多前 3 条 + `…共 N 条`）；采纳时把该轨的**全套字幕**
+  一次性写进区间。不做「这轨的第 1 句配另轨的第 2 句」——那是另一个功能。
+- **界面**（`components/review/AudioRescueBar.svelte`）：浮动条，挂在
+  `ReviewTransport`，**零膨胀 `ReviewView.svelte`**（红线 11）。每行
+  `A/B/C/D + 该轨文本 + ▶`，最下面一行是「当前稿」对照（原样 16k 单声道 + dynaudnorm
+  的可试听音频 + 现有稿文字）。四轨文本相同时标题旁标「四条内容相同」——这本身就是
+  有用信息（「这句到此为止」）。
+- **快捷键必须由全局分派**：`↑↓` 切换、`Space` 试听、`⏎` 采纳、`Esc` 取消。
+  这套键由 `App.svelte` 的 `onKey` 在**最前面**调 `handleRescueKey()`，组件内不再接
+  `keydown`——候选条是浮层，焦点通常还在页面上，`Space` 会被全局「播放 / 暂停」先吃掉
+  （2026-12-09 无窗口回归实测：组件内的 keydown 根本收不到）。
+- **回归**：`tests/test_rescue_variants.py`（30 条，纯函数 + 真实 ffmpeg 取音）、
+  `tests/test_rescue_run.py`（18 条，`run_rescue` 全流程 + 取消 + 单声道）、
+  `tests/test_rescue_route.py`（9 条，鉴权 / 穿越 / Range / 只读）、
+  `tests/test_rescue_api.py`（12 条，跨层：候选不写会话、采纳一步历史、多句选区）、
+  `desktop/test/audioRescue.test.mjs`（20 条）、
+  `tools/shots/verify_audio_rescue.mjs`（真实界面 26 条断言 + 截图，全程无窗口；
+  含「每条候选与当前稿都有导出键、可用、文案说清不写字幕」三条）。
 
 ##### 波形 ⌘ 多选右键「合并」
 
@@ -1522,3 +1832,231 @@
 - **回归**：`desktop/test/selection.test.mjs`（本轮新增 7 条：`neighborBounds` 1 +
   `clampCueDrag` 4 + `planCueDrag` 2）、`verify_review_2026_11_27.mjs`
   （右缘 / 左缘 / 整体平移 + 拖动中与落盘一致 + ⌘Z）。
+
+#### 3.4.30 右侧检查器重构、质检流水线升级与纯拟声过滤（2026-12-07）
+
+> 触发：第六次长片双语验收实测中暴露出质检子页签乱跳、时间轴漏扫平行译文轨且缺少原地切分/忽略闭环、
+> 单条口语硬换行串行破坏双语烧录、纯口腔拟声词表割裂以及右侧检查器顶部/操作行/底部噪音偏高五大类问题。
+
+- **顶层三页签保活与精准徽章（`Inspector.svelte`）**：
+  - `当前条目` / `质检待核` / `章节` 首次访问后按 CSS `display:none` 保活（浮窗态除外），切页不再销毁子树或丢失子页签/筛选/滚动位置；
+  - 顶层 `质检待核` 徽章汇总必核项（听写补漏 + 人耳交接）与有效时间轴项（排除已忽略项），并按严重级别区分色阶（仅存在建议级时间轴项时不误亮红/琥珀告警）；
+  - 彻底移除底部冗余 `InspectorMeta.svelte`（任务报告走侧栏与顶栏入口）。
+- **32px 单行轨控条（`CuePane.svelte` + `TrackBar.svelte`）**：
+  - 0 或 1 条译文轨时隐藏语种 `<select>`，界面统一用 `lib/cueTimeNudge.ts` 的 `trackLangLabel()` 展示人类可读中文名（`zh-Hans` → `简体中文`、`zh-Hant` → `繁體中文`、`en` → `英文`），仅 ≥2 条译文轨时才渲染切换器；
+  - 整轨全部同步时安静不占位，仅在存在待译/原文已改时显轻胶囊；完整轨读数与导入/补译/撤销/删除收进 `⋯` 菜单。
+- **当前句卡片与高频操作栏（`CuePane.svelte` + `lib/cueTimeNudge.ts`）**：
+  - 时间码行是**读数，不是按钮**（2026-12-08 改）：1 小时内用 `MM:SS.mmm`，悬停看完整 `HH:MM:SS.mmm` 与时长。**禁止**再做成可点击 / 可展开的控件，也**禁止**让它被 `text-overflow: ellipsis` 截成「⋯」——被截断的时间码等于没有读数，窄栏时允许折行（`overflow-wrap: anywhere`）。
+  - 起止时间**只在波形上改**：拖底部字幕块两端（`cueBlockAtX` 命中 → `beginCueDrag` 的 `start` / `end` 边）或改时间选区手柄，提交走 `applyCueTimes()` 一步 ⌘Z。原来的「微调」按钮与展开后的 8 个灰色方块（`±0.1s` / 播放头 / 贴前句 / 贴后句）与配套纯函数 `nudgeCueStart` / `nudgeCueEnd` / `snapCueStartToPrev` / `snapCueEndToNext` 已整块删除：两个入口做同一件事，而按钮版既占宽度又不如直接拖准，还会把时间码挤成省略号。
+  - 原文与译文角标实时展示字数与 CPS（与 `timelineQa.ts` 同口径），检测到 `\n` 自动浮现「合为单行」一键清理；
+  - 取消常驻灰掉的大号「更新此行」按钮，常态零占位，仅 `dirty` 时浮现「保存 ⌘↵ / 还原」条（失焦与 `⌘↵` 自动提交不变）；
+  - 操作行收敛为单行：`试听` / `聚焦` / `导出` / `复制` / `删除` + 右侧轻量 TTS 组合键 `[🔊|▾]`。
+    **2026-12-08 变更**：`切分` 从这一行撤掉（它与右键菜单那条「切割字幕」重复，且
+    占掉了最该给「导出片段」的位置）；「导出片段」原来是一枚**没有文案的喇叭图标**，
+    和右边 TTS 的喇叭长得一样，用户报「找不到导出按钮」——现在是有文字的
+    `导出` 按钮（`btn-secondary`），导出中显示「导出中」+ 转圈。
+    切分的唯一实现仍是 `chooseSplitTime()` + `splitCueAt()`，入口改为右键菜单。
+- **TTS 瘦身与纠偏助手默认展开**：
+  - `TtsControls.svelte` 从 1,195 行瘦身至 325 行（瘦身 72.8%），核对台仅留朗读触发器与音色/语速轻弹出层；重型音色库 CRUD、上传参考音、截取建音色与 3.3GB 模型下载抽进 `components/tts/TtsVoiceManager.svelte`，复用在「设置 → 外观与朗读」与核对台独立小窗 `TtsManagerModal.svelte`（`portal` 挂 `body`）；
+  - `ReviewAssistant.svelte` **默认展开**（2026-12-08 用户要求；上一版是「干净句收成
+    36px」的收折态，结果是新用户永远看不到这个功能能做什么）。标题条 = 星标 +
+    「纠偏助手」+ **状态摘要**（`可用 Qwen3 重听` / `已有 B 版` / `B 版 + AI 判定` /
+    `复核中` / `AI 判定中` / `复核失败`）+ 收折开关；展开区直接接 `SecondOpinionCard`
+    （`embedded`），外壳不再套第二层卡片（1360 宽下那层边框要吃掉约 30px 可读宽度）。
+    收折态保留「重听 / AI判定」两个快捷动作——高频动作不该强制展开才能点。
+    收折状态**按句重置**：切到别的句子回到默认（展开），切回来仍是你收起的样子。
+- **质检待核统一流水线（`lib/qaView.svelte.ts` / `lib/timelineQa.ts` / `lib/timelineQaDismiss.svelte.ts` / `QaPanel.svelte` / `TimelineQaList.svelte`）**：
+  - 停靠态砍掉 44px 重复 `.qa-head` 标题栏（保留右侧刷新与弹出浮窗微图标），子页签顺序定为「人耳交接 | 时间轴 | 听写补漏」，`handoff.openTrigger` 改为消费式游标（`consumeHandoffOpenTrigger()`），切页永不乱跳；
+  - 听写补漏删去前端硬编码的 `draft` 脱离判断（信任后端 `qa.payload.detached`），补齐统一章节胶囊筛选，且 `low` 组为 0 时隐藏冗余二级分组栏；
+  - 时间轴体检补齐平行译文轨 CPS 检测、新增 `newline` 句内硬换行规则（默认跳过 `>7s` 静态卡）、日语闪轴放宽至 `0.35s / 0.2s`、明确「单条超时（>7s）」，支持按媒体指纹持久化「忽略 / 恢复」与卡片原地 `切分 / 快编 / 合为单行 / 一键清理换行`；
+  - 标点批量清理与重排/翻译入轨默认支持「合并/折叠句内换行」（`flatten_newlines` / `flattenNewlines`），跳过 `>7s` 提示卡且双轨一步 ⌘Z 零 stale。
+- **纯口腔/舔舐拟声单一真源（`core/nonverbal.py`）**：
+  - 收拢原 `core/transcribe.py` 与 `core/retry_quality.py` 割裂词表，区分 Tier A（主转写安全静默剔除独立条及句首尾标点附着，保护句中口语、疑问句与单字感叹，联动 `nonverbal_qa`）与 Tier B（`retry_quality` / `ensemble` 补漏严格筛查）。
+- **回归**：`tests/test_nonverbal_filter.py`（85 条）、`desktop/test/timelineQa.test.mjs`（25 条）、`desktop/test/cueTimeNudge.test.mjs`（5 条）、`tools/shots/verify_phase1_newlines.mjs`、`verify_phase3_qa.mjs`、`verify_phase4_inspector.mjs`。
+
+#### 3.4.31 句首语气词清理：可审查剥离 + 一条历史（2026-12-09）
+
+> 触发：用户精校日语成人影片时，转写句首老是带「あっ」「あー」「んっ」。需求不是
+> ASR 层静默过滤（那会丢原始证据），而是**先看命中、再决定删**。
+
+- **三层防线各管一段，互不引用**：L1 转写期是 `core/nonverbal.py` 的 Tier A（默认开，
+  本次一行没改）；L2 校对期是本节的 `core/filler_clean.py`（只在人 / Agent 显式触发）；
+  L3 润色期是 `core/prompts.py` 的四条内置模板补的一条口径。**L2 绝不复用 Tier A 的
+  判定**——`is_sfx_part("そうそう")` / `("だめだめ")` / `("ぎんぎん")` 实测全部返回
+  `True`（那是给「整条补漏质检」设计的），拿来当句首词表会把用户要保留的实词删掉。
+  回归：`tests/test_filler_clean.py::test_does_not_reuse_nonverbal_tier_a`。
+- **规则只有一份，前端一行都不写**：`POST /api/cues/clean-fillers` 的 `dry_run` 预览与
+  `indices` 提交都走 `core.filler_clean.plan_clean()`，所以「面板上看到的 11 条」与
+  「真跑出来的 11 条」在结构上不可能漂开。前端 `lib/fillerClean.svelte.ts` 只做四件事：
+  发请求、勾选、记住偏好、`seq` 丢弃旧回包（连点分段控件只发最后一个）。
+- **提交必须原样回传 `cue.id`**：`id` 由（起止时间 + 文本）算出，改文本必然换号，
+  而疑难句标记 / 第二版对齐 / 校对断点都按 id 与时间锚点跟随。服务端构造
+  `SubtitleCue(start=…, end=…, text=新文本, id=旧id)` 在 `server/routes_filler.py`
+  里完成（§5 BUG-1 的落地），一次 `replace_review(record=True)` = 一步统一历史。
+  **禁止**让 `plan_clean()` 自己管 id——它只产出文本。
+- **时间码一条不动**：V1 是产品取舍，不是技术限制。`あっ…` 可能是 0.15s 也可能是拖长的
+  1.2s，按字数比例推起点一定会切字，而「字幕晚出半秒」比「早出 0.3 秒」难受得多。
+  真要补走 `_refine_bounds_by_pauses()` 的语义（Silero 概率曲线 + 1.2s 硬上限），
+  **不是** ForcedAligner、更不是按字数比例。V2 触发线写死在方案 §3.5（>3% 条数）。
+- **分词表后果自负的那一半交给用户**：`fillers.extra`（一律归安全档，没有 `tier` 字段）
+  与 `fillers.muted`（优先级最高，先于一切判定）。面板行尾「以后别删「あー」」写的
+  就是 `muted`，加完**立刻用 `dry_run` 重算整表**而不是本地过滤——否则用户连着加第二个
+  词时，命中集合会和后端不一致（`ん、ふぅ…はぁ…ん、だす` 加掉一个词之后整条会消失）。
+  多词命中的按钮显示「以后别删（N 个词）」，点开在该行下方展开每个词一枚 `+ 别删「ん」`。
+- **形态是模态 `ModalSheet`（宽 720），不是下拉浮层**：这个操作的核心是逐条看命中，
+  浮层塞不下十一条前后对照。**必须挂在 `App.svelte` 根上**——挂在 `Toolbar.svelte`
+  里会被它的 `backdrop-filter` 另造一个 `position: fixed` 包含块，浮窗被夹进 48px
+  标题栏（实测顶部直接裁掉）。
+- **命中列表铺在 `--well` 凹槽里**：Light 与 Dark 下 `well < surface` 都成立，所以
+  「已勾选 = `--surface` 浮起」在两种主题里是同一个方向；直接铺在 ModalSheet 的
+  `--raise` 上会反（Dark 的 `surface` 比 `raise` 暗）。未勾选只把正文压到 `--ink-3`，
+  **不整行降透明度**——否则「以后别删」按钮和条号会一起糊掉。
+- **入口两个，都不在核对台顶栏主排**（那里已有 4 组，DESIGN §3.4 预算 3~4）：顶栏
+  `⋯` 菜单第一组「清理句首语气词」与 `⌘⇧J`（`review.cleanFillers`，与 `⌘⇧L` 相邻）。
+  动作标签**不带尾部省略号**（守卫 `tests/test_ui_label_hygiene.py`）。
+- **sensitive 模式零正文回显**：`hits` 只留 `{index, removed_count}`，`samples` 整块
+  不出现，快照也整块省略（`cues_omitted: true`）。`GET/POST /api/fillers` 同理只回
+  条数；`kikusub fillers add` 的明文参数被直接拒绝（照抄 `glossary add` 的守卫）。
+- **不改 `store.svelte.ts` 与 `ReviewView.svelte`**（红线 11，预算仍 3118 / 1771）。
+- **回归**：`tests/test_filler_clean.py`（22 条用例 + golden 16 条）、
+  `tests/test_server_filler.py`（21 条，含 sensitive 双路径零泄露、`indices` 子集、
+  §7.2 的 11 / 16 命中数、标记与断点存活、⌘Z 全退）、`tests/test_kikusub_cli.py`
+  （含一条真 TestClient 桥的端到端）、`tools/shots/verify_filler_clean.mjs`
+  （22 条静默断言 + `KIKUSUB_FILLER_THEME=dark` / `KIKUSUB_FILLER_FINAL=multiword` 两版取证）。
+
+#### 3.4.32 个人词库：跨片知识、按需注入、三个入口（2026-12-09）
+
+> 触发：用户精校日语成人影片时，「下次听到类似的声音，我确实能回去找」——需要一份
+> **跨片**积累的听写纠错与语块库。它与本片专名词表是两个东西。
+
+- **两个词表不许合并**：`core/glossary.py` 是「本片专名必须严格统一」（按媒体指纹隔离、
+  上限 200、是**法条**）；`core/lexicon.py` 是「我的语言知识」（跨片、长期、可搜、含例句、
+  是**提示**）。提示词里两个块也分开命名（「【专名词表（必须严格统一）」vs
+  「【个人词库（本片命中，仅供参考）」），混在一起模型会把提示当法条执行。
+- **`search` 与 `match` 是两个口径，不许合成一套实现**：`search` 给人翻找（`term` /
+  `reading` / `romaji` / `wrong_forms` / `meaning` / `preferred_zh` / `examples[].jp`
+  多字段子串、长尾）；`match` 只认 `term` 与 `wrong_forms`（宁缺勿滥——注入错一条就是
+  污染），并有三条硬规则：折叠假名并去空白后 **< 2 的词条不参与**、**纯 ASCII 错写要
+  左右非字母边界**（`kingking` 不许命中 `askingking` 中段）、**Top 30 截断排序写死**
+  （wrong_forms > term → 命中长度降序 → 频次降序 → hits 降序 → term 字典序）。
+- **`hits` 只在内存累加**：模块级 `_HIT_DELTAS`，随**下一次真实写盘**合并进卡片
+  （`_write_payload` 里 `pop` + `clear`）。每命中一次就写盘会让打字卡顿——一次
+  `$derived` 重算可能几十次命中。**禁止**改成「重读文件再覆盖」：那会把内存里累加的
+  计数冲掉。
+- **`lexicon.json` 一个文件两个区段**（`cards` + `fillers`），落盘 0600（`chmod_private`，
+  与 `server/runtime_file.py` 同口径）、不进仓库。所有「读 → 改 → 写」整段持
+  `threading.RLock`——两个区段耦合在同一文件里，只锁写会让 A 线程读到的旧 `fillers`
+  覆盖 B 线程刚写进去的 `cards`。
+- **读出口只有磁盘**：`GET /api/lexicon/export` 的响应只有「写到哪、几条、多少字节」，
+  **正文一个字段都不回**（对齐 `glossary list --out` 的隔离口径）；`kikusub lexicon
+  export` 同样必须给 `--out`。sensitive 模式下 `search` / `match` / `export` 只回条数与
+  id 摘要，`add` 的明文参数被拒、只许 `--file`。
+- **`match` 的 sensitive 追加一条**：除了 `format_prompt_block(sensitive=True)` 只输出
+  「错写 → 正确写法」，`/api/lexicon/match` 的响应还要去掉 `preferred_zh` 并记
+  `lexicon_inject blocked_fields=semantic`。理由：错写对照是纯听写信息，语义信息才是
+  「内容」；后者发到云端等于把台词内容漏出去。
+- **注入默认关，且只有两档**：`lexicon_inject: "off" | "polish"`（默认 `off`）。`polish`
+  只在**锁轴润色 / 重排润色**注入，**翻译恒不注入**（D-3：翻译最怕串题材）。要做 `all`
+  必须同时改 `core/ai_translate.py` 并补单测——独立改动，不要顺手加。
+- **只注入本批次命中的那几条**：`_lexicon_block()` 先 `match_cards()`（上限 30 条），
+  没命中返回空串。手动提示词按**当前处理范围**切片再匹配，自动任务用本次要处理的
+  `texts`——「文件里有一万条」与「这批字幕命中三条」是两件事。
+- **词库块附在 JSON 载荷之后，不塞进 JSON 键**：`core/ai_polish.py` 的
+  `LEXICON_HEADER` 是拼块与切块共用的唯一判据。放进 `glossary` 键会让模型把提示当法条；
+  新开一个 JSON 键又会被当成「要按这里改写」的 schema 字段。
+- **罗马音补假名只有后端一份**：`core/romaji_kana.to_kana()` 在 `Card` 归一化时补齐，
+  CLI 与前端都**不维护第二份映射表**（`gingin → ぎんぎん`、`guchuguchu → ぐちゅぐちゅ`）。
+- **三个入口，都在不收行数预算的文件里**：收录是 `ModalSheet` 640（`LexiconCaptureSheet`，
+  JP 例句锁定、ZH 可改、「保存并继续收录」保留例句清空其余字段）；速查是
+  `PopoverControl` 挂 body（`LexiconLookupPopover`，`⌘⇧Y` = `review.lexicon`，
+  **不切页不动当前句**）；管理是设置页第 5 页签（`LexiconTab`：注入开关 / 导入 / 列表 /
+  导出）。右键「收入个人词库」**不带尾部省略号**（`test_ui_label_hygiene.py`）。
+- **选区快照要提前记**：收录面板预填「词条」用 `lib/lexicon.svelte.ts` 里 5 分钟有效的
+  `{text, at}`，由 `CuePane` 的 `onmouseup` / `onkeyup` 写入。**不能**在打开面板时才读
+  `document.activeElement.selectionStart`——那一刻焦点已经跑到按钮 / 菜单项上，读到的
+  永远是空。
+- **浮层锚点必须非零尺寸、但自己不能 `position: fixed`**：`PopoverControl` 用
+  `.ui-pop-wrap` 的 `getBoundingClientRect()` 定位，rect 是 0×0 时会被判定成「触发器已
+  卸载」并立刻关掉面板。真正的位置由 `App.svelte` 根上一个 fixed 的 1×1 包裹层给
+  （实测踩过：锚点自己 fixed 时包裹层仍然是 0×0）。
+- **设置页第 5 页签的宽度是靠量出来的，不是估的**：DOM 实测 720 / 680 / 640 / 600px
+  四档下 5 个页签都没有溢出（`scrollWidth == clientWidth`、高度恒 26px 不折行）。
+  这是「前两项标签缩成『引擎』『外观』」的结果；`hint` 保留完整说法，站内 6 处
+  「设置 → 引擎与模型」的指路语**不改**（那是「去哪找」，说长一点更好懂）。
+  `FloatingPreferencesWindow` 的 `minW` 540 → 600，`.set-nav` 加 `overflow-x: auto`
+  作为更窄场景的兜底（只加这一层，不动 `SegmentedControl` 的通用行为）。
+- **不改 `store.svelte.ts` 与 `ReviewView.svelte`**（红线 11，预算仍 3118 / 1771）：
+  新状态全在 `lib/lexicon.svelte.ts`，选区记录只给 `CuePane` 加了两个事件绑定。
+- **回归**：`tests/test_lexicon.py`（38 条：schema / 0600 / hits 内存累加 / search 四条
+  路径 / match 三规则 / 提示词块）, `tests/test_server_lexicon.py`（32 条，含导出零正文
+  回显与 0600、sensitive 两条路径）, `tests/test_ai_polish.py`（词库块在 JSON 之外、
+  与 glossary 分开、每块都带）、`tests/test_server_ai.py`（默认 off、范围过滤、翻译不
+  注入、sensitive 字段过滤、自动任务三种开关状态）、`tests/test_kikusub_cli.py`
+  （12 条，含真 TestClient 桥）, `tools/shots/verify_lexicon.mjs`（36 条静默断言）,
+  `tools/shots/capture_lexicon_ui.mjs`（Light / Dark 各四张取证图）。
+
+#### 3.4.33 个人词库交互与编辑闭环（2026-12-09 晚）
+
+> 触发：用户装了新版 .app 实际用了一遍，暴露四个可用性问题：设置页第 5 页签被一块
+> 大文本框占着、词条只能删不能改、速查浮层查到也改不了、录入时假名与罗马音要手打
+> 两遍。这一节只写**这次定下来的口径**，与 §3.4.32 的隔离/注入原则一并生效。
+
+- **设置页只留「列表」**：大块 JSON/Tab 粘贴框搬进 `LexiconImportSheet`（挂在
+  `App.svelte` 根上，理由同 §3.4.31 的 `FillerCleanSheet`——`Toolbar` 的
+  `backdrop-filter` 会给 `position: fixed` 的后代另造包含块）。页头主操作栏是
+  `+ 新建词条`（Primary）/ `批量导入` / `导出`，共 3 组。
+- **导出格式收进一枚按钮的菜单**：第一版把 `导出 CSV` 放在筛选分段右边，截图审阅时
+  它被读成了**第四个分段**（形状与 `SegmentedControl` 太像）。同形状不同语义挨在一起
+  就是误读的来源——收成 `导出 ▾ → JSON / CSV`。
+- **搜索框直接用完整搜索**：走 `POST /api/lexicon/search`（假名折叠 / 罗马音 / 错写 /
+  释义），前端不再自己 `includes`，页面也不再挂「不折叠假名，精确搜索走 ⌘⇧Y」的
+  免责声明。把用户赶去另一个界面不是解决办法。回包按 `seq` 丢弃旧的。
+- **筛选分段 `全部 | 错听 | 语块 | 待补全`**：`待补全` = 释义或读音为空。这是「看片时
+  先速记、事后统一补齐」的真实节奏，所以它必须是一个可筛选的**状态**，不是一句提示。
+- **卡片折叠态一行说清，单击原地展开**：折叠态 = 词条 + `假名 · 罗马音` + 分类标 +
+  `← 错写` + 释义；展开后给完整例句（可多条）/ 出处 / 备注 + `编辑` `删除`。Hover 行尾
+  浮现两枚快捷按钮，右键弹 `编辑词条 / 复制词条 / 删除词条`（不带尾部省略号）。
+  **删除沿用「再点一次确认」**，不弹原生 confirm（原生弹窗在 macOS 上会抢焦点）。
+- **同一个弹窗三种模式**（`LexiconCaptureSheet`）：`cue` 收录 / `new` 空白新建 /
+  `edit` 按 `id` 回填编辑。编辑时 `id` **必须回传**——服务端按 `id` 优先合并，不带就
+  退化成「按 term 匹配」，用户改了词条文字再保存会**新建一张**、原卡留在原地。
+  编辑模式下清空例句 = 明确要删（前端显式送 `examples: []`，不送字段等于「没提这件事」）。
+- **点划取词**：`cue` 模式把当前句铺在顶部 `--well` 凹槽里（`well < surface` 在 Light /
+  Dark 都成立，所以它是下沉的槽而不是浮起的卡），可直接在上面拖选，松手后
+  「选区填入词条」变可用；旁边「整句填入」收固定句式。
+  **长句不预填「词条」**（`WHOLE_CUE_TERM_LIMIT = 8` 个假名以内才预填）：整句塞进去之后
+  用户想取中间那个词还得先手动清空，「划选取词」就没有下手的地方了。
+- **按类型突出该填的字段**：选 `错听` 时 `错写` 拿强调环，选 `语块` 时 `释义` 拿强调环；
+  除词条外全部选填，`⌘↵` 极速保存。占位符里不再出现「后端 romaji_kana」「只在常规模式下
+  进提示词」「速查与匹配都认」这类实现向说法。
+- **读音双向补全，纯本地零延迟**：`core/romaji_kana.to_romaji()` 补上对称的一半（赫本式、
+  促音 / 长音 / 拗音 / 外来音 / `ん` 的撇号），前端 `lib/lexiconKana.ts` 保留同构实现
+  ——每敲一个键发一次 HTTP 是把本地输入变成网络输入。**两份表不许漂开**：
+  `tests/test_romaji_frontend_parity.py` 用同一批样例跑 Python 与 node 逐字比对。
+  只补**空着且用户没手动改过**的字段（`readingTouched` / `romajiTouched`）——改过的值被
+  自动逻辑抢回去比不补更恼人。
+- **落盘归一化仍只有后端一份**：`Card` 归一化补两个方向（`romaji→reading`、
+  纯假名 `term→reading/romaji`），CLI / Agent / 批量导入 / 编辑保存都走这条路。
+- **`POST /api/lexicon/autofill` 专治带汉字的短语**：`{term, example_jp?, kind}` →
+  `{reading, romaji, meaning}`。三条：**只回建议、绝不落盘**（`saved: false`）；
+  **sensitive 只许本机回环**，闸门在 `core/lexicon_autofill.resolve_target()` 里、
+  **发请求之前**就拒（错误码 `remote_blocked`）——不做「悄悄换成全局本地地址」的兜底；
+  失败一律结构化 `{code, message}`（`not_configured` / `ai_disabled` / `remote_blocked` /
+  `model_error` / `bad_response`），界面按码给一句人话。模型给的罗马音只留字母
+  （`guchu-guchu` → `guchuguchu`），假名能本地算就用本地的（确定性 > 模型）。
+- **批量导入默认「并入」**：`mode=merge`（默认）按 `id`/`term` upsert，
+  `replace` 才是整表替换。**这条是事故驱动的**：原来只有一个「导入」按钮且口径是整表
+  替换，用户贴一行新词点一下，整份词库就只剩那一行（实测：导入 1 条后列表剩 0 条）。
+  导入是不可撤销的跨片操作，恢复备份的语义必须显式选。
+- **速查浮层的行尾「编辑」常驻但压到 0.5 透明度**：与设置页列表（Hover 才浮现）
+  刻意不同——浮层是「顺手改一句」的场景，Hover 才出现的按钮在小浮层里基本等于没有。
+  浮层**不关**：编辑完还能接着查下一条。
+- **不改 `store.svelte.ts` 与 `ReviewView.svelte`**（红线 11，预算仍 3118 / 1771）：
+  新状态全在 `lib/lexicon.svelte.ts`，`App.svelte` 只多了 `LexiconImportSheet` 一行。
+- **回归**：`tests/test_lexicon.py`（42 条，含 `import_payload` 两档与「并入保住原有卡」）、
+  `tests/test_server_lexicon.py`（46 条，含 autofill 五条错误码、sensitive 零请求、
+  按 `id` 编辑保例句 / 删例句）、`tests/test_lexicon_autofill.py`（19 条）、
+  `tests/test_romaji_kana.py`（37 条）、`tests/test_romaji_frontend_parity.py`（2 条前后端
+  逐字比对）、`desktop/test/lexiconKana.test.mjs`（9 条）、
+  `tools/shots/verify_lexicon.mjs`（58 条静默断言，Light / Dark 各跑一遍）、
+  `tools/shots/capture_lexicon_ui.mjs`（双主题各五张取证图）。

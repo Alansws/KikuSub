@@ -70,14 +70,51 @@ const KEYS = [
   ['rule', '--rule'],
 ];
 
-test('四套色板 × 两个明暗的缩略图配色与 app.css 基色块一致', () => {
+const PALETTE_HUES = { cobalt: 255, 'rose-pine': 355, everforest: 152, 'cinema-amber': 58 };
+
+/** OKLCH → sRGB hex：注册表存解析值，CSS 存公式；这里独立重算防止两份真源漂移。 */
+function oklchHex(L, C, hue) {
+  const a = C * Math.cos((hue * Math.PI) / 180);
+  const b = C * Math.sin((hue * Math.PI) / 180);
+  const l = (L + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m = (L - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s = (L - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  const linear = [
+    4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+    -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+    -0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s,
+  ];
+  return '#' + linear.map((v) => {
+    const clamped = Math.max(0, Math.min(1, v));
+    const encoded = clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * clamped ** (1 / 2.4) - 0.055;
+    return Math.round(encoded * 255).toString(16).padStart(2, '0');
+  }).join('');
+}
+
+function parseOklch(value) {
+  const match = value?.match(/^oklch\(([\d.]+) ([\d.]+) var\(--hue\)\)$/);
+  return match ? { L: Number(match[1]), C: Number(match[2]) } : null;
+}
+
+/** 当前块自己的令牌 + 继承的 :root / dark；色板只覆盖 --hue。 */
+function effectiveTokens(selector) {
+  const local = tokensOf(blockOf(selector));
+  const theme = selector.includes("data-theme='dark'") ? "html[data-theme='dark']" : ':root';
+  return new Map([...tokensOf(blockOf(':root')), ...tokensOf(blockOf(theme)), ...local]);
+}
+
+test('四套色板 × 两个明暗的缩略图配色与 app.css OKLCH 解析值一致', () => {
   assert.equal(PALETTES.length, 4, '色板注册表必须是 4 套');
   assert.equal(PALETTES[0].id, 'cobalt', '默认色板必须是 cobalt');
 
   const mismatches = [];
   for (const palette of PALETTES) {
     for (const theme of ['light', 'dark']) {
-      const tokens = tokensOf(blockOf(SELECTORS[palette.id][theme]));
+      const tokens = effectiveTokens(SELECTORS[palette.id][theme]);
+      const hue = Number(tokens.get('--hue'));
+      if (hue !== PALETTE_HUES[palette.id]) {
+        mismatches.push(`${palette.id}.${theme}: app.css hue=${hue}`);
+      }
       const shot = theme === 'dark' ? palette.dark : palette.light;
       for (const [field, token] of KEYS) {
         const actual = tokens.get(token);
@@ -85,10 +122,16 @@ test('四套色板 × 两个明暗的缩略图配色与 app.css 基色块一致'
           mismatches.push(`${palette.id}.${theme} 块缺少 ${token}`);
           continue;
         }
+        const parsed = parseOklch(actual);
+        if (!parsed) {
+          mismatches.push(`${palette.id}.${theme}.${token}: 必须从共享 OKLCH 色阶派生，实际 ${actual}`);
+          continue;
+        }
+        const resolved = oklchHex(parsed.L, parsed.C, hue);
         const expected = String(shot[field]).replace(/\s+/g, ' ');
-        if (actual.toLowerCase() !== expected.toLowerCase()) {
+        if (resolved.toLowerCase() !== expected.toLowerCase()) {
           mismatches.push(
-            `${palette.id}.${theme}.${field}: themes.ts=${expected} / app.css ${token}=${actual}`,
+            `${palette.id}.${theme}.${field}: themes.ts=${expected} / app.css 解析=${resolved}`,
           );
         }
       }
@@ -98,7 +141,7 @@ test('四套色板 × 两个明暗的缩略图配色与 app.css 基色块一致'
   assert.deepEqual(
     mismatches,
     [],
-    '缩略图配色和 app.css 漂移了（改色板时两边要一起改）：\n' + mismatches.join('\n'),
+    '缩略图配色和 app.css 漂移了（改色板时只改 app.css hue，并同步注册表解析值）：\n' + mismatches.join('\n'),
   );
 });
 
@@ -128,21 +171,12 @@ test('派生令牌从当前基色算，不再写死第二份蓝灰', () => {
   }
   assert.match(root.get('--well-line') ?? '', /var\(--neutral-wash\)/);
 
-  // 每套色板都必须覆写“方向性”基色：rule / well / input-bg / accent / accent-ui / accent-text / wave / wave-played
+  // 每套色板只覆写 --hue；所有方向性角色由明暗块共享，不允许再手调第二份 hex。
   for (const palette of PALETTES.slice(1)) {
     for (const theme of ['light', 'dark']) {
       const tokens = tokensOf(blockOf(SELECTORS[palette.id][theme]));
-      for (const token of ['--rule', '--well', '--input-bg', '--accent', '--accent-ui', '--accent-text', '--wave', '--wave-played']) {
-        assert.ok(tokens.get(token), `${palette.id}.${theme} 缺少 ${token}`);
-      }
-      if (theme === 'light') {
-        assert.match(
-          tokens.get('--stage-bg') ?? '',
-          /color-mix/,
-          `${palette.id} 浅色舞台必须从基色派生`,
-        );
-        assert.ok(tokens.get('--bg-inspector'), `${palette.id} 浅色缺少 --bg-inspector`);
-      }
+      assert.deepEqual([...tokens.keys()], ['--hue'], `${palette.id}.${theme} 只能覆写 --hue`);
+      assert.equal(Number(tokens.get('--hue')), PALETTE_HUES[palette.id]);
     }
   }
 });

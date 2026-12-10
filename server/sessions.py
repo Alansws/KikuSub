@@ -15,11 +15,39 @@ import json
 import threading
 import time
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
-from core.chapters import ChapterMark, load_marks, normalize_marks, save_marks
-from core.review_bookmark import load_bookmark, normalize_bookmark, save_bookmark
+from core.chapters import (
+    ChapterMark,
+    effective_mark_end,
+    load_marks,
+    normalize_marks,
+    save_marks,
+)
+from core.dual_scope import format_clock
+from core.review_bookmark import (
+    SAME_CUE_SLOP,
+    load_bookmark,
+    normalize_bookmark,
+    save_bookmark,
+)
+from core.review_flags import (
+    UncertainFlag,
+    assign_missing_ids,
+    load_uncertain,
+    save_uncertain,
+    drop_flags,
+    fresh_id_for,
+    merge_flags,
+    normalize_flags,
+    rebuild_flags,
+    split_flag,
+    toggle_flag,
+)
+from core.sensitive import MODE_SENSITIVE, MODE_STANDARD, load_mode, normalize_mode, save_mode
 from core.i18n import rebase_punctuation_base, remap_track
 from core.subtitles import SubtitleCue, join_cue_texts
 from core.textio import write_text_atomic
@@ -33,10 +61,94 @@ UNDO_LIMIT = HISTORY_LIMIT
 COALESCE_SECONDS = 1.2
 # 会话空闲多久回收（秒）。桌面端通常只有一个会话，这里防的是频繁开关窗口。
 SESSION_TTL_S = 12 * 3600
+# Agent 活动时间线环形队列容量（保留最近 80 条结构化动态，零正文）。
+AGENT_TIMELINE_LIMIT = 80
+ACTIVITY_CATEGORIES = frozenset(
+    {"transcribe", "scan", "retry", "qa", "local_llm", "edit", "export", "checkpoint"}
+)
+
+
+def infer_activity_category(
+    label: str,
+    *,
+    path: str = "",
+    explicit_category: str = "",
+    explicit_stage: str = "",
+) -> tuple[str, str]:
+    """根据显式指定、路由路径与操作摘要推断 `(category, stage)`。
+
+    - `category`: `transcribe` / `scan` / `retry` / `qa` / `local_llm` / `edit` / `export` / `checkpoint`
+    - `stage`: 对应 GUI 6 阶段指示器 `transcribe` / `scan` / `retry` / `polish` / `translate` / `export` / `""`
+    """
+    text = str(label or "")
+    p = str(path or "").lower()
+    cat = str(explicit_category or "").strip().lower()
+    stg = str(explicit_stage or "").strip().lower()
+
+    if cat not in ACTIVITY_CATEGORIES:
+        if "/api/export" in p or "导出" in text:
+            cat = "export"
+        elif "/api/evidence/gaps" in p or "扫漏" in text or "扫描空洞" in text or "异常巡检" in text:
+            cat = "scan"
+        elif "检查点" in text or "/checkpoint" in p or "锁定工作作用域" in text or "解除工作作用域" in text:
+            cat = "checkpoint"
+        elif (
+            "/api/ai/" in p
+            or "本地" in text
+            or "润色" in text
+            or "翻译" in text
+            or "译文" in text
+            or "仲裁" in text
+            or "提案" in text
+            or "/api/translations" in p
+        ):
+            cat = "local_llm"
+        elif "/api/qa" in p or "/api/handoff" in p or "质检" in text or "人耳交接" in text or "采纳" in text:
+            cat = "qa"
+        elif "补漏" in text or "重转" in text or "重识" in text or "替换选区" in text:
+            cat = "retry"
+        elif "/api/jobs" in p or "转写" in text or "双引擎" in text:
+            cat = "transcribe"
+        else:
+            cat = "edit"
+
+    if not stg:
+        if cat == "export":
+            stg = "export"
+        elif cat == "transcribe":
+            stg = "transcribe"
+        elif cat == "scan":
+            stg = "scan"
+        elif cat == "retry":
+            stg = "retry"
+        elif cat == "qa":
+            stg = "retry" if ("采纳" in text or "补漏" in text) else "scan"
+        elif cat == "local_llm":
+            if "翻译" in text or "译文" in text or "/api/translations" in p:
+                stg = "translate"
+            elif "异常巡检" in text:
+                stg = "scan"
+            else:
+                stg = "polish"
+        else:
+            stg = ""
+
+    return cat, stg
 
 
 def _copy(cues: list[SubtitleCue]) -> list[SubtitleCue]:
-    return [SubtitleCue(start=c.start, end=c.end, text=c.text) for c in cues]
+    """历史快照 / 整表替换用的深拷贝：**id 必须一起带过去**（2026-12-08）。
+
+    疑难句标记按 id 跟随字幕；快照里丢掉 id 会让「撤销一次编辑」后标记全部失效。
+    缺 id 的旧数据在这里统一补号（`core.review_flags.assign_missing_ids`），
+    所以任何拿到 cues 的地方都不必再关心「有没有 id」。
+    """
+    return assign_missing_ids(
+        [
+            SubtitleCue(start=c.start, end=c.end, text=c.text, confidence=c.confidence, id=c.id)
+            for c in cues
+        ]
+    )
 
 
 def _table_signature(cues: list[SubtitleCue]) -> tuple[tuple[float, float, str], ...]:
@@ -228,6 +340,9 @@ class HistoryState:
     chapters: list[ChapterMark] = field(default_factory=list)
     # 校对断点（进度水位线）：同样进统一时间线，⌘Z 能退回上一个水位线。
     bookmark: dict = field(default_factory=dict)
+    # 疑难句标记（人工「待回听 / 低把握」，按字幕稳定 id）：与 cues 同一条时间线，
+    # 一次 ⌘Z 同时退回字幕与标记，不会只退一半。
+    uncertain: list[dict] = field(default_factory=list)
     coalesce: str = ""
 
 
@@ -277,7 +392,286 @@ class Session:
     bookmark: dict = field(default_factory=dict)
     # 断点边车的落盘目录。空串 = 还没绑定媒体，不写盘。
     bookmark_dir: str = ""
+    # 疑难句标记：人工「待回听 / 低把握」的字幕 id 列表（带锚点快照）。
+    # 与字幕同一份历史快照，按媒体身份落盘到 `{output_dir}/bookmarks/…uncertain.json`。
+    uncertain: list[dict] = field(default_factory=list)
+    # 标记边车的落盘目录（与断点共用一个目录）。空串 = 还没绑定媒体，不写盘。
+    uncertain_dir: str = ""
+    # 最近一次 replace_review 因 id 对不上而丢掉的标记条数（BUG-2）。
+    # 只给路由提示用户用，**不进历史快照**：它是「这次操作发生了什么」的说明，
+    # 不是工作区状态，⌘Z 之后不该还留着上一次的提示。
+    last_uncertain_dropped: int = 0
+    # 工作区单调递增总版本号与分域子版本号：供附着模式 GUI 轻量轮询增量同步。
+    workspace_revision: int = 0
+    cues_rev: int = 0
+    translations_rev: int = 0
+    qa_rev: int = 0
+    chapters_rev: int = 0
+    glossary_rev: int = 0
+    alt_rev: int = 0
+    # 最近一次外部 CLI / Agent 写入活动态：{id, source, category, label, stage, scope_label, delta, at, focus_index, focus_time}
+    agent_activity: dict | None = None
+    # Agent 活动时间线环形队列（最多 80 条，零台词正文，仅供驾驶舱实时观测）
+    agent_timeline: deque[dict] = field(
+        default_factory=lambda: deque(maxlen=AGENT_TIMELINE_LIMIT), repr=False
+    )
+    _timeline_seq: int = 0
+    # 最近一次本地模型留痕回放页路径（`local_llm_traces/.../index.html`）
+    last_trace_html: str = ""
+    # 会话级活跃作用域锁：{kind, chapter_id, label, start, end, start_tc, end_tc, range_tc}
+    active_scope: dict | None = None
+    # 本轮诊断场次 ID（换片或切换 active_scope 时轮转，防止不同任务混桶）
+    diag_run_id: str = field(
+        default_factory=lambda: f"{time.strftime('%H%M%S')}-{uuid.uuid4().hex[:4]}"
+    )
+    # 近期真实试探记录（retry / local_vision），供 handoff add 回填与诚实性校核
+    recent_attempts: list[dict] = field(default_factory=list)
+    # 项目级安全模式（standard | sensitive），按媒体指纹落盘记忆。
+    mode: str = MODE_STANDARD
+    mode_remembered: bool = False
+    mode_dir: str = ""
+    # 当前媒体的指纹（`media_cache_key`）。工作区快照按它分段，同名不同片不互相覆盖。
+    media_key: str = ""
+    # 核对台的显示轨道偏好与播放头：属于工作区状态，退出重开要原样回来。
+    track_pref: dict = field(default_factory=dict)
+    playhead: float = 0.0
+    # 工作区自动保存器（`server/workspace.py`）。绑定媒体后挂上；未挂时 bump 不落盘。
+    persister: Any = field(default=None, repr=False)
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
+
+    # -- 工作区版本号 / 活动态 / 安全模式 -----------------------------------
+
+    def bump(self, *domains: str) -> int:
+        """递增工作区总版本号及指定域子版本号。所有写操作均应经过这里。
+
+        **持久化主权在这里**（清单 §3.2-1）：任何写入方（GUI / CLI / Agent /
+        后端批处理）走的都是同一条 `bump`，所以只要挂上 persister，防抖落盘就
+        不会漏。渲染层不再需要自己记得调 `scheduleDraftSave()`。
+        """
+        with self.lock:
+            self.workspace_revision += 1
+            for domain in domains:
+                if domain == "cues":
+                    self.cues_rev += 1
+                elif domain == "translations":
+                    self.translations_rev += 1
+                elif domain == "qa":
+                    self.qa_rev += 1
+                elif domain == "chapters":
+                    self.chapters_rev += 1
+                elif domain == "glossary":
+                    self.glossary_rev += 1
+                elif domain == "alt":
+                    self.alt_rev += 1
+            self.updated_at = time.time()
+            persister = self.persister
+            if persister is not None:
+                # 只有「真的存进快照的域」才值得落盘：质检 / 词表 / 第二版各自有边车。
+                if any(d in ("cues", "translations", "chapters") for d in domains):
+                    persister.schedule()
+            return self.workspace_revision
+
+    def revisions(self) -> dict[str, int]:
+        with self.lock:
+            return {
+                "workspace": self.workspace_revision,
+                "cues": self.cues_rev,
+                "translations": self.translations_rev,
+                "qa": self.qa_rev,
+                "chapters": self.chapters_rev,
+                "glossary": self.glossary_rev,
+                "alt": self.alt_rev,
+            }
+
+    def note_activity(
+        self,
+        *,
+        source: str,
+        label: str,
+        category: str = "",
+        stage: str = "",
+        scope_label: str = "",
+        delta: str = "",
+        path: str = "",
+        replace_key: str = "",
+        focus_index: int | None = None,
+        focus_time: float | None = None,
+    ) -> dict:
+        """记录外部 CLI / Agent 的有效操作，同步追加到环形时间线（零台词正文）。"""
+        clean_label = " ".join(str(label or "").split()).strip()[:120] or "外部操作"
+        clean_delta = " ".join(str(delta or "").split()).strip()[:48]
+        cat, stg = infer_activity_category(
+            clean_label,
+            path=path,
+            explicit_category=category,
+            explicit_stage=stage,
+        )
+        with self.lock:
+            eff_scope = str(scope_label or "").strip()[:80]
+            if not eff_scope and isinstance(self.active_scope, dict):
+                eff_scope = str(self.active_scope.get("label") or "").strip()[:80]
+            self._timeline_seq += 1
+            public_item = {
+                "id": self._timeline_seq,
+                "at": round(time.time(), 3),
+                "source": str(source or "cli").strip()[:32] or "cli",
+                "category": cat,
+                "label": clean_label,
+                "stage": stg,
+                "scope_label": eff_scope,
+                "delta": clean_delta,
+                "focus_index": int(focus_index) if focus_index is not None else None,
+                "focus_time": round(float(focus_time), 3) if focus_time is not None else None,
+            }
+            stored = dict(public_item)
+            if replace_key:
+                stored["_replace_key"] = str(replace_key)
+                if (
+                    self.agent_timeline
+                    and self.agent_timeline[-1].get("_replace_key") == stored["_replace_key"]
+                ):
+                    self.agent_timeline[-1] = stored
+                else:
+                    self.agent_timeline.append(stored)
+            else:
+                self.agent_timeline.append(stored)
+            self.agent_activity = dict(public_item)
+            self.updated_at = time.time()
+            return dict(public_item)
+
+    def timeline_snapshot(
+        self,
+        *,
+        limit: int = 30,
+        since_id: int | None = None,
+    ) -> list[dict]:
+        """返回最近 ``limit`` 条 Agent 活动记录（按 id 升序，去除内部键）。"""
+        cap = max(1, min(AGENT_TIMELINE_LIMIT, int(limit or 30)))
+        with self.lock:
+            rows = list(self.agent_timeline)
+        if since_id is not None:
+            rows = [r for r in rows if int(r.get("id") or 0) > int(since_id)]
+        rows = rows[-cap:]
+        return [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows]
+
+    def get_active_scope(self) -> dict | None:
+        with self.lock:
+            return dict(self.active_scope) if isinstance(self.active_scope, dict) else None
+
+    def set_active_scope(self, scope: dict | None) -> dict | None:
+        with self.lock:
+            prev_key = (
+                (self.active_scope.get("kind"), self.active_scope.get("chapter_id"), self.active_scope.get("label"))
+                if isinstance(self.active_scope, dict)
+                else None
+            )
+            if scope is None:
+                self.active_scope = None
+                next_key = None
+            else:
+                self.active_scope = {
+                    "kind": str(scope.get("kind") or "range"),
+                    "chapter_id": str(scope.get("chapter_id") or ""),
+                    "label": str(scope.get("label") or ""),
+                    "start": round(float(scope.get("start") or 0.0), 3),
+                    "end": round(float(scope.get("end") or 0.0), 3),
+                    "start_tc": str(scope.get("start_tc") or ""),
+                    "end_tc": str(scope.get("end_tc") or ""),
+                    "range_tc": str(scope.get("range_tc") or ""),
+                }
+                next_key = (
+                    self.active_scope["kind"],
+                    self.active_scope["chapter_id"],
+                    self.active_scope["label"],
+                )
+            if next_key != prev_key:
+                self.diag_run_id = f"{time.strftime('%H%M%S')}-{uuid.uuid4().hex[:4]}"
+            self.bump()
+            return dict(self.active_scope) if self.active_scope else None
+
+    def record_attempt(
+        self,
+        kind: str,
+        start: float,
+        end: float,
+        summary: str,
+        details: dict | None = None,
+    ) -> dict:
+        with self.lock:
+            entry = {
+                "kind": str(kind or "").strip(),
+                "start": round(float(start), 3),
+                "end": round(float(end), 3),
+                "summary": str(summary or "").strip()[:160],
+                "details": dict(details or {}),
+                "at": round(time.time(), 3),
+            }
+            self.recent_attempts.append(entry)
+            if len(self.recent_attempts) > 200:
+                del self.recent_attempts[: len(self.recent_attempts) - 200]
+            return dict(entry)
+
+    def attempts_for_range(self, start: float, end: float, *, tol: float = 2.0) -> list[dict]:
+        with self.lock:
+            lo = float(start) - tol
+            hi = float(end) + tol
+            return [
+                dict(it)
+                for it in self.recent_attempts
+                if float(it.get("end", 0.0)) >= lo and float(it.get("start", 0.0)) <= hi
+            ]
+
+    def sync_mode(
+        self,
+        *,
+        media_path: str,
+        output_dir: str | Path,
+        restore: bool = True,
+    ) -> str:
+        """绑定媒体时同步安全模式：从边车恢复该影片记忆的 standard / sensitive。"""
+        with self.lock:
+            self.mode_dir = str(output_dir or "")
+            self.media_path = str(media_path or self.media_path)
+            if restore and self.media_path and output_dir:
+                saved = load_mode(output_dir, self.media_path)
+                self.mode = saved["mode"]
+                self.mode_remembered = bool(saved["remembered"])
+            else:
+                self.mode = MODE_STANDARD
+                self.mode_remembered = False
+            self.updated_at = time.time()
+            return self.mode
+
+    def set_mode(
+        self,
+        mode: str,
+        *,
+        remember: bool = True,
+        output_dir: str | Path = "",
+    ) -> dict:
+        """切换安全模式；remember=True 且已绑定媒体时按指纹落盘记忆。"""
+        normalized = normalize_mode(mode, strict=True)
+        with self.lock:
+            target_dir = str(output_dir or self.mode_dir or "")
+            if target_dir:
+                self.mode_dir = target_dir
+            self.mode = normalized
+            if remember and self.media_path and target_dir:
+                saved_path = save_mode(target_dir, self.media_path, normalized)
+                self.mode_remembered = saved_path is not None
+            elif not remember:
+                self.mode_remembered = False
+            self.bump()
+            return self.mode_state()
+
+    def mode_state(self) -> dict:
+        with self.lock:
+            return {
+                "mode": self.mode,
+                "sensitive": self.mode == MODE_SENSITIVE,
+                "remembered": self.mode_remembered,
+                "media_path": self.media_path,
+            }
 
     # -- 历史 ---------------------------------------------------------------
 
@@ -293,6 +687,7 @@ class Session:
             ai_draft=copy.deepcopy(self.ai_draft),
             chapters=_copy_chapters(self.chapters),
             bookmark=copy.deepcopy(self.bookmark),
+            uncertain=copy.deepcopy(self.uncertain),
             coalesce=coalesce,
         )
 
@@ -360,22 +755,28 @@ class Session:
         self.ai_draft = copy.deepcopy(state.ai_draft)
         self.chapters = _copy_chapters(state.chapters)
         self.bookmark = copy.deepcopy(state.bookmark)
+        self.uncertain = normalize_flags(state.uncertain)
         # 撤销 / 重做也要把章节与断点写回磁盘：否则重启后看到的是撤销前的那一版。
         self._persist_chapters()
+        self._sync_active_scope_with_chapters()
         self._persist_bookmark()
+        self._persist_uncertain()
         if self.media_path and self.qa_payload != previous_qa:
             # 质检状态也属于工作区：撤销一次「删除此句」时，待核列表必须跟着回去。
             from core.audit import empty_audit_payload, write_audit_payload
 
             payload = self.qa_payload or empty_audit_payload(Path(self.media_path).name)
             write_audit_payload(self.media_path, payload)
-        self.updated_at = time.time()
+        self.bump("cues", "translations", "qa", "chapters")
 
-    def set_qa_payload(self, payload: str | None) -> None:
+    def set_qa_payload(self, payload: str | None, *, bump: bool = False) -> None:
         """更新质检队列缓存（读盘 / 动作后都走这里）。"""
         with self.lock:
             self.qa_payload = str(payload or "")
-            self.updated_at = time.time()
+            if bump:
+                self.bump("qa")
+            else:
+                self.updated_at = time.time()
 
     def set_client_state(
         self,
@@ -416,6 +817,7 @@ class Session:
                 self.ai_draft = copy.deepcopy(ai_draft)
             if record:
                 self._record(label, coalesce=coalesce)
+                self.bump()
             else:
                 self.updated_at = time.time()
 
@@ -541,11 +943,21 @@ class Session:
 
         返回 ``{语种: 被对齐的下标}``，路由把它放进快照，渲染层据此就地更新本地
         base（不能靠重拉全量轨：那会把正在编辑的输入框回灌）。
+
+        疑难句标记（2026-12-08）：整表替换只在 id 能匹配时保留标记。按内容补出的
+        确定性 id 让「导入同一份 SRT 再撤销」这类操作保留标记；真正换了一版稿
+        （id 全换、文本也变）时标记会被清除，路由据 ``uncertain_dropped`` 提示用户。
         """
         with self.lock:
             self._ensure_baseline()
             previous = self.review_cues
+            had_translations = bool(self.translations)
             self.review_cues = _copy(cues)
+            before_flags = len(self.uncertain)
+            self._rebuild_uncertain()
+            self._refresh_bookmark_text()
+            # 丢弃条数是「本次操作的说明」，不进历史；路由读它在提示里说清楚。
+            self.last_uncertain_dropped = max(0, before_flags - len(self.uncertain))
             if source is not None:
                 self.review_source = dict(source)
             if keep_translations and self.translations:
@@ -557,8 +969,10 @@ class Session:
             rebased = self.rebase_translation_base()
             if record:
                 self._record(label)
+            if had_translations or self.translations:
+                self.bump("cues", "translations")
             else:
-                self.updated_at = time.time()
+                self.bump("cues")
             return rebased
 
     def replace_range(
@@ -601,6 +1015,9 @@ class Session:
                 else []
             )
             self.review_cues = merged
+            # 重排换掉的这一段：标记跟着 id 走（区间外条目 untouched，区间内旧 id
+            # 已经消失 → 它的标记一并清掉，避免指向不存在的句子）。
+            self._rebuild_uncertain()
             dropped = sorted(self.translations)
             self._drop_misaligned_translations()
             dropped = [lang for lang in dropped if lang not in self.translations]
@@ -608,8 +1025,11 @@ class Session:
                 self._drop_translation_undo()
             if record and changed:
                 self._record(label)
-            elif changed:
-                self.updated_at = time.time()
+            if changed:
+                if shifted or dropped or self.translations:
+                    self.bump("cues", "translations")
+                else:
+                    self.bump("cues")
             return {
                 "from": start,
                 "to": end,
@@ -620,6 +1040,7 @@ class Session:
                 "changed": changed,
                 "dropped_translations": dropped,
                 "shifted_translations": shifted,
+                "uncertain": copy.deepcopy(self.uncertain),
             }
 
     def _remap_translations(self, old_cues: list[SubtitleCue]) -> None:
@@ -741,9 +1162,17 @@ class Session:
             if not 0 <= index < len(self.review_cues):
                 return None
             self._ensure_baseline()
-            self.review_cues[index] = SubtitleCue(start=start, end=end, text=text)
+            # 改文字 / 改时间但 id 不变：疑难标记继续跟着这一句（锚点刷新）。
+            self.review_cues[index] = SubtitleCue(
+                start=start, end=end, text=text, id=self.review_cues[index].id
+            )
+            self._rebuild_uncertain()
             rebased = self.rebase_translation_base()
             self._record(label or f"修改第 {index + 1} 条")
+            if self.translations:
+                self.bump("cues", "translations")
+            else:
+                self.bump("cues")
             return rebased
 
     def delete_cue(self, index: int, label: str = "") -> bool:
@@ -752,10 +1181,17 @@ class Session:
             if not 0 <= index < len(self.review_cues):
                 return False
             self._ensure_baseline()
+            gone = self.review_cues[index].id
             del self.review_cues[index]
             self._remove_translation_at(index)
             self._drop_translation_undo()
+            # 删掉的那句话没了：指向它的疑难标记一并消失（不留悬空 id）。
+            self.uncertain = drop_flags(self.uncertain, [gone])
             self._record(label or f"删除第 {index + 1} 条")
+            if self.translations:
+                self.bump("cues", "translations")
+            else:
+                self.bump("cues")
             return True
 
     def delete_cues(self, indices: list[int], label: str = "") -> int:
@@ -768,12 +1204,18 @@ class Session:
             if not valid:
                 return 0
             self._ensure_baseline()
+            gone = [self.review_cues[index].id for index in valid]
             for index in valid:
                 del self.review_cues[index]
                 self._remove_translation_at(index)
             self._drop_translation_undo()
+            self.uncertain = drop_flags(self.uncertain, gone)
             text = label or f"删除选中的 {len(valid)} 条字幕"
             self._record(text)
+            if self.translations:
+                self.bump("cues", "translations")
+            else:
+                self.bump("cues")
             return len(valid)
 
     def insert_cue(
@@ -795,7 +1237,15 @@ class Session:
             if not 0 <= index <= len(self.review_cues):
                 return False
             self._ensure_baseline()
-            self.review_cues.insert(index, SubtitleCue(start=start, end=end, text=text))
+            self.review_cues.insert(
+                index,
+                SubtitleCue(
+                    start=start,
+                    end=end,
+                    text=text,
+                    id=fresh_id_for(start, end, text, self.review_cues),
+                ),
+            )
             self._insert_translation_at(index)
             for lang, item in (translations or {}).items():
                 track = self.translations.get(lang)
@@ -806,6 +1256,10 @@ class Session:
                     track.base[index] = str(item.get("base", track.texts[index]))
             self._drop_translation_undo()
             self._record(label or f"插入第 {index + 1} 条")
+            if self.translations:
+                self.bump("cues", "translations")
+            else:
+                self.bump("cues")
             return True
 
     def split_cue(self, index: int, at: float, min_duration: float = 0.05) -> int:
@@ -826,10 +1280,18 @@ class Session:
             if point - cue.start < min_duration or cue.end - point < min_duration:
                 return -1
             self._ensure_baseline()
-            left = SubtitleCue(start=cue.start, end=round(point, 3), text=cue.text)
-            right = SubtitleCue(start=round(point, 3), end=cue.end, text=cue.text)
+            # 前半段留住原 id（它的起点没变）；后半段拿新 id。
+            right_id = fresh_id_for(point, cue.end, cue.text, self.review_cues)
+            left = SubtitleCue(
+                start=cue.start, end=round(point, 3), text=cue.text, id=cue.id
+            )
+            right = SubtitleCue(
+                start=round(point, 3), end=cue.end, text=cue.text, id=right_id
+            )
             self.review_cues[index] = left
             self.review_cues.insert(index + 1, right)
+            # 疑点静默丢失比多标一句更糟：两段都继承标记。
+            self.uncertain = split_flag(self.uncertain, cue, right, at=time.time())
             for track in self.translations.values():
                 text = track.texts[index] if 0 <= index < len(track.texts) else ""
                 track.texts.insert(index + 1, text)
@@ -837,6 +1299,10 @@ class Session:
                 track.base.insert(index + 1, base)
             self._drop_translation_undo()
             self._record(f"切割第 {index + 1} 条字幕")
+            if self.translations:
+                self.bump("cues", "translations")
+            else:
+                self.bump("cues")
             return index + 1
 
     def merge_cues(self, indices: list[int]) -> int:
@@ -860,8 +1326,12 @@ class Session:
                 start=span[0].start,
                 end=span[-1].end,
                 text=join_cue_texts([cue.text for cue in span]),
+                id=span[0].id,
             )
             self.review_cues[first:last + 1] = [merged]
+            self.uncertain = merge_flags(
+                self.uncertain, span, merged, at=time.time()
+            )
             count = last - first + 1
             for track in self.translations.values():
                 texts = track.texts[first:last + 1]
@@ -870,18 +1340,29 @@ class Session:
                 track.base[first:last + 1] = [join_cue_texts(bases)]
             self._drop_translation_undo()
             self._record(f"合并 {count} 条字幕")
+            if self.translations:
+                self.bump("cues", "translations")
+            else:
+                self.bump("cues")
             return first
 
     def clear_review(self, label: str = "清空全部字幕") -> None:
         with self.lock:
             self._ensure_baseline()
+            had_translations = bool(self.translations)
             self.review_cues = []
             # 字幕清空后旧来源（哪次转写 / 哪个导入文件）已经无意义；
             # 检查器不该继续展示那份报告或参数。
             self.review_source = {}
             self.translations.clear()
             self.translation_undo.clear()
+            # 疑难标记指向的句子已经没了，一起清空。
+            self.uncertain = []
             self._record(label)
+            if had_translations:
+                self.bump("cues", "translations")
+            else:
+                self.bump("cues")
 
     def reset_for_media(self) -> None:
         """换片：清空上一部片的所有字幕、译文、历史与来源，绝不串片。
@@ -897,13 +1378,21 @@ class Session:
             self.translation_undo.clear()
             self.review_source = {}
             self.qa_payload = ""
+            self.active_scope = None
+            self.agent_activity = None
+            self.agent_timeline.clear()
+            self.recent_attempts.clear()
+            self.diag_run_id = f"{time.strftime('%H%M%S')}-{uuid.uuid4().hex[:4]}"
             self.export_ui = {}
             self.ai_draft = {}
             self.chapters = []
             self.bookmark = {}
+            self.uncertain = []
+            self.mode = MODE_STANDARD
+            self.mode_remembered = False
             self.history = []
             self.history_cursor = -1
-            self.updated_at = time.time()
+            self.bump("cues", "translations", "qa", "chapters", "glossary", "alt")
 
     # -- 章节标记 -----------------------------------------------------------
 
@@ -958,7 +1447,60 @@ class Session:
             text = (label or "编辑章节标记").strip()[:120] or "编辑章节标记"
             self._record(text)
             self._persist_chapters()
+            self._sync_active_scope_with_chapters(duration=duration)
+            self.bump("chapters")
             return _copy_chapters(self.chapters)
+
+    def _sync_active_scope_with_chapters(self, duration: float = 0.0) -> bool:
+        """章节改名 / 重排 / 改时后，自动刷新绑定的 `active_scope.label` 与起止区间。"""
+        scope = self.active_scope
+        if not isinstance(scope, dict) or not self.chapters:
+            return False
+        cid = str(scope.get("chapter_id") or "").strip()
+        s_start = float(scope.get("start") or 0.0)
+        s_end = float(scope.get("end") or 0.0)
+
+        matched_idx: int | None = None
+        if cid:
+            for idx, mark in enumerate(self.chapters):
+                if mark.id == cid:
+                    matched_idx = idx
+                    break
+        if matched_idx is None:
+            for idx, mark in enumerate(self.chapters):
+                if mark.end is None:
+                    continue
+                eff_e = effective_mark_end(self.chapters, idx, duration)
+                if abs(float(mark.start) - s_start) <= 0.05 and abs(eff_e - s_end) <= 0.05:
+                    matched_idx = idx
+                    break
+        if matched_idx is None:
+            return False
+
+        mark = self.chapters[matched_idx]
+        next_start = round(float(mark.start), 3)
+        next_end = effective_mark_end(self.chapters, matched_idx, duration) if mark.end is not None else round(s_end, 3)
+        next_label = (mark.title or mark.id).strip()
+        start_tc = format_clock(next_start)
+        end_tc = format_clock(next_end)
+        next_range = f"{start_tc}–{end_tc}"
+
+        changed = (
+            scope.get("label") != next_label
+            or scope.get("chapter_id") != mark.id
+            or abs(float(scope.get("start") or 0.0) - next_start) > 1e-3
+            or abs(float(scope.get("end") or 0.0) - next_end) > 1e-3
+        )
+        if not changed:
+            return False
+        scope["chapter_id"] = mark.id
+        scope["label"] = next_label
+        scope["start"] = next_start
+        scope["end"] = next_end
+        scope["start_tc"] = start_tc
+        scope["end_tc"] = end_tc
+        scope["range_tc"] = next_range
+        return True
 
     def _persist_chapters(self) -> None:
         """把当前章节写到边车文件；没有绑定媒体 / 目录时静默跳过。"""
@@ -1010,6 +1552,7 @@ class Session:
             text = (label or "设置校对断点").strip()[:120] or "设置校对断点"
             self._record(text)
             self._persist_bookmark()
+            self.bump("cues")
             return copy.deepcopy(self.bookmark)
 
     def _persist_bookmark(self) -> None:
@@ -1020,6 +1563,144 @@ class Session:
 
     def bookmark_state(self) -> dict:
         return copy.deepcopy(self.bookmark)
+
+    # -- 疑难句标记（人工「待回听 / 低把握」）--------------------------------
+
+    def sync_uncertain(
+        self,
+        *,
+        media_path: str,
+        output_dir: str | Path,
+        restore: bool = True,
+    ) -> list[dict]:
+        """绑定媒体时同步疑难标记：清内存后从边车恢复（与断点同一套语义）。"""
+        with self.lock:
+            self.uncertain_dir = str(output_dir or "")
+            self.media_path = str(media_path or self.media_path)
+            self.uncertain = (
+                load_uncertain(output_dir, media_path)
+                if (restore and media_path and output_dir)
+                else []
+            )
+            self.updated_at = time.time()
+            return copy.deepcopy(self.uncertain)
+
+    def _persist_uncertain(self) -> None:
+        """把标记列表写到边车；没有绑定媒体 / 目录时静默跳过。"""
+        if not (self.uncertain_dir and self.media_path):
+            return
+        save_uncertain(self.uncertain_dir, self.media_path, self.uncertain)
+
+    def _rebuild_uncertain(self) -> None:
+        """整表变化之后，把标记按 id / 锚点重新对齐到当前表。
+
+        调用方必须已持有锁。对不上的标记会被丢掉——它们指向的句子已经不存在，
+        留着只会在筛选列表里出现一条跳不动的空行。
+
+        ``last_uncertain_dropped`` 是「本次操作丢了 N 条」的说明，默认清零；
+        只有 :meth:`replace_review` 会在调用后再填上差值（它才有「整表替换」
+        这个需要提示用户的语义）。
+        """
+        self.last_uncertain_dropped = 0
+        self.uncertain = rebuild_flags(self.uncertain, self.review_cues)
+
+    def _refresh_bookmark_text(self) -> None:
+        """整表替换后刷新断点缓存的原文锚点。
+
+        断点靠 `cue_start` 定位，**文本变了也不会丢**；但 `text` 里存的是落点那一刻
+        的原文快照，`resumeHint()` 会拿它显示「上次停在这里：<旧文本>」。清理标点 /
+        句首语气词之后若不刷新，用户看到的就是已经清理前的句子。
+
+        只在 `cue_index` 仍指向同一句（起点在容差内）时同步；表被整批换掉时不动它，
+        那种情形交给 `resolveBookmarkIndex()` 的就近兜底。
+        """
+        if not isinstance(self.bookmark, dict) or not self.bookmark:
+            return
+        try:
+            index = int(self.bookmark.get("cue_index", -1))
+        except (TypeError, ValueError):
+            return
+        if not (0 <= index < len(self.review_cues)):
+            return
+        cue = self.review_cues[index]
+        try:
+            anchor_start = float(self.bookmark.get("cue_start", self.bookmark.get("time", -1.0)))
+        except (TypeError, ValueError):
+            return
+        if abs(float(cue.start) - anchor_start) > SAME_CUE_SLOP:
+            return
+        self.bookmark["text"] = str(cue.text or "").strip()[:200]
+        self.bookmark["cue_start"] = round(float(cue.start), 3)
+        self.bookmark["cue_end"] = round(float(cue.end), 3)
+        self._persist_bookmark()
+
+    def set_uncertain(
+        self,
+        cue_ids: list[str],
+        *,
+        label: str = "",
+        record: bool = True,
+    ) -> list[dict]:
+        """按 id 列表整组替换疑难标记（渲染层一次改多条时用）。"""
+        with self.lock:
+            wanted = {str(cue_id or "") for cue_id in cue_ids}
+            wanted.discard("")
+            by_id = {cue.id: cue for cue in self.review_cues}
+            kept: list[dict] = []
+            now = time.time()
+            for cue_id in wanted:
+                cue = by_id.get(cue_id)
+                if cue is None:
+                    continue
+                kept.append(
+                    UncertainFlag(
+                        id=cue.id,
+                        start=cue.start,
+                        end=cue.end,
+                        text=cue.text,
+                        at=now,
+                    ).to_dict()
+                )
+            self.uncertain = normalize_flags(kept)
+            self._persist_uncertain()
+            if record:
+                self.ensure_baseline()
+                self._record((label or "更新疑难句标记").strip()[:120])
+                self.bump("cues")
+            else:
+                self.updated_at = time.time()
+            return copy.deepcopy(self.uncertain)
+
+    def toggle_uncertain(
+        self,
+        index: int,
+        *,
+        on: bool | None = None,
+        label: str = "",
+    ) -> list[dict] | None:
+        """切换某一句的疑难标记；越界返回 ``None``。
+
+        这是「标记句 + 一步历史」的最小单位：标记与字幕共用同一条 50 步时间线，
+        ⌘Z 一次就能撤回，不需要单独一条撤销栈。
+        """
+        with self.lock:
+            if not 0 <= index < len(self.review_cues):
+                return None
+            cue = self.review_cues[index]
+            self.ensure_baseline()
+            was = cue.id in {item.get("id") for item in self.uncertain}
+            self.uncertain = toggle_flag(self.uncertain, cue, on=on, at=time.time())
+            now = cue.id in {item.get("id") for item in self.uncertain}
+            verb = "标记为疑难句" if now else "取消疑难标记"
+            default_label = f"{verb}：第 {index + 1} 句" if was != now else "刷新疑难标记"
+            self._record((label or default_label).strip()[:120])
+            self._persist_uncertain()
+            self.bump("cues")
+            return copy.deepcopy(self.uncertain)
+
+    def uncertain_state(self) -> list[dict]:
+        with self.lock:
+            return copy.deepcopy(self.uncertain)
 
     # -- 第二版本（alt_review）---------------------------------------------
 
@@ -1106,7 +1787,7 @@ class Session:
                 except OSError:
                     # 落盘失败不能影响本次转写结果：内存里仍然可用，下次转写会再写。
                     pass
-            self.updated_at = time.time()
+            self.bump("alt")
             return alt
 
     def clear_alt_review(
@@ -1127,7 +1808,10 @@ class Session:
                         target.unlink()
                 except OSError:
                     pass
-            self.updated_at = time.time()
+            if existed:
+                self.bump("alt")
+            else:
+                self.updated_at = time.time()
             return existed
 
     def alt_review_summary(self) -> dict:
@@ -1170,8 +1854,7 @@ class Session:
             self.translations[track.lang] = track
             if record:
                 self._record(label)
-            else:
-                self.updated_at = time.time()
+            self.bump("translations")
 
     def undo_translation(self, lang: str) -> bool:
         """把该语种退回到上一版译文；这次退回本身也记一步，⌘Z 可再回来。"""
@@ -1184,6 +1867,7 @@ class Session:
             if not stack:
                 self.translation_undo.pop(lang, None)
             self._record(f"撤回上一版 {lang} 译文")
+            self.bump("translations")
             return True
 
     def patch_translation(self, lang: str, index: int, text: str, label: str = "") -> bool:
@@ -1210,6 +1894,7 @@ class Session:
             if 0 <= index < len(self.review_cues):
                 track.base[index] = self.review_cues[index].text
             self._record(label or f"修改 {lang} 译文第 {index + 1} 条")
+            self.bump("translations")
             return True
 
     def drop_translation(self, lang: str, label: str = "", *, record: bool = True) -> bool:
@@ -1222,8 +1907,7 @@ class Session:
             self.translation_undo.pop(lang, None)
             if record:
                 self._record(label or f"删除 {lang} 译文")
-            else:
-                self.updated_at = time.time()
+            self.bump("translations")
             return True
 
     def stale_translation(self, lang: str) -> list[int]:
@@ -1270,6 +1954,32 @@ class SessionStore:
     def peek(self, session_id: str) -> Session | None:
         with self._lock:
             return self._sessions.get(session_id)
+
+    def all(self) -> list[Session]:
+        """当前活着的会话快照（退出 Flush 用）。"""
+        with self._lock:
+            return list(self._sessions.values())
+
+    def flush_all(self, *, stop: bool = False) -> int:
+        """把所有会话的脏工作区同步刷盘。返回成功写入的文件数。
+
+        退出路径（lifecycle lifespan / `POST /api/session/flush`）唯一入口：
+        漏掉任何一个会话都是「最后一秒的改动丢了」。``stop=True`` 顺手停掉
+        防抖计时器，避免进程退出后还有线程去碰磁盘。
+        """
+        written = 0
+        for session in self.all():
+            persister = getattr(session, "persister", None)
+            if persister is None:
+                continue
+            try:
+                if persister.flush():
+                    written += 1
+                if stop:
+                    persister.stop(flush=False)
+            except Exception:  # noqa: BLE001 - 一个会话失败不能拖累其它会话
+                continue
+        return written
 
     def drop(self, session_id: str) -> None:
         with self._lock:

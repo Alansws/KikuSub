@@ -20,10 +20,11 @@
   import type { ChapterMark } from '../lib/api';
   import { chapters, updateMark } from '../lib/chapters.svelte';
   import { clampEdgeTime, edgeBounds, roundMs } from '../lib/chapterEdge';
+  import { chapterStripItems, nextRangeStart } from '../lib/chapterStrip';
   import { span as draftSpan } from '../lib/chapterDraft';
   import { createScrubPan } from '../lib/scrub';
   import { play } from '../lib/store.svelte';
-  import { tcShort } from '../lib/time';
+  import { formatDuration, tcShort } from '../lib/time';
   import { clampTimelineView } from '../lib/timelineView';
 
   type TrackItem = { mark: ChapterMark; start: number; end: number };
@@ -37,6 +38,8 @@
     end: number;
     lo: number;
     hi: number;
+    /** 是否正吸附到当前播放头。 */
+    snapped: boolean;
   }
 
   let {
@@ -60,6 +63,7 @@
   } = $props();
 
   let trackEl = $state<HTMLDivElement | null>(null);
+  let trackW = $state(0);
   let drag = $state<MarkDrag | null>(null);
   /** 旗标按下但还没拖过阈值：松手仍按「单击跳转」处理。 */
   let press: { id: string; downX: number } | null = null;
@@ -69,18 +73,48 @@
 
   /** 单击 vs 拖动：与核对台框选同一个阈值。 */
   const CLICK_SLOP = 4;
+  /** 拖动起止边缘吸附播放头的像素距离阈值。 */
+  const PLAYHEAD_SNAP_PX = 6;
+  /** 色条可视宽度 ≥ 48px 时常驻显示紧凑章节标题药丸。 */
+  const MIN_PILL_WIDTH_PX = 48;
+
+  $effect(() => {
+    const el = trackEl;
+    if (!el) return;
+    trackW = el.clientWidth;
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width;
+      if (typeof w === 'number' && w > 0) trackW = w;
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+
+  function visibleBarPx(item: TrackItem): number {
+    if (item.mark.end === null || !(trackW > 0) || !(viewSpan > 0)) return 0;
+    const s = Math.max(liveStart(item), viewStart);
+    const e = Math.min(liveEnd(item), viewStart + viewSpan);
+    if (e <= s) return 0;
+    return ((e - s) / viewSpan) * trackW;
+  }
 
   const pct = (t: number) => ((t - viewStart) / (viewSpan || 1)) * 100;
 
-  /** 展示用区间：结束时间取自己声明的 end，没有就取下一个标记起点（或片尾）。 */
-  const items = $derived.by((): TrackItem[] => {
-    const ordered = [...marks].sort((a, b) => a.start - b.start);
-    return ordered.map((mark, index) => {
-      const next = ordered[index + 1]?.start ?? duration;
-      const end = mark.end !== null ? Math.min(mark.end, next) : next;
-      return { mark, start: mark.start, end: Math.max(mark.start, end) };
-    });
-  });
+  /**
+   * 展示区间必须与导出页同一口径（`lib/chapterStrip.ts` 的唯一实现）：
+   * 区间章节只被「下一个区间章节」夹紧，时刻点零宽。
+   *
+   * 旧实现 `mark.end ?? next.start` 会让肚子里的时刻点把章节截断
+   * （57:10 处的口射点把章节二从 70:53 砍到 57:10，后面全变灰）。
+   */
+  const items = $derived.by((): TrackItem[] =>
+    chapterStripItems(marks, duration).map((item) => ({
+      mark: item.mark,
+      start: item.start,
+      end: item.end,
+    })),
+  );
 
   /**
    * 只渲染视窗附近（左右各留半屏），整片几百个标记时不至于塞满 DOM。
@@ -112,11 +146,6 @@
     const mm = String(m).padStart(2, '0');
     const ss = String(s).padStart(2, '0');
     return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
-  }
-
-  function nextStartFor(id: string): number {
-    const index = items.findIndex((item) => item.mark.id === id);
-    return items[index + 1]?.start ?? duration;
   }
 
   function timeAtX(clientX: number): number {
@@ -162,7 +191,21 @@
 
   function applyTime(t: number) {
     if (!drag) return;
-    const next = roundMs(clampEdgeTime(t, drag));
+    let candidate = t;
+    let snapped = false;
+    if (trackW > 0 && viewSpan > 0) {
+      const snapSec = (PLAYHEAD_SNAP_PX / trackW) * viewSpan;
+      if (
+        Math.abs(candidate - play.time) <= snapSec &&
+        play.time >= drag.lo &&
+        play.time <= drag.hi
+      ) {
+        candidate = play.time;
+        snapped = true;
+      }
+    }
+    const next = roundMs(clampEdgeTime(candidate, drag));
+    drag.snapped = snapped;
     if (drag.edge === 'start') drag.start = next;
     else drag.end = next;
   }
@@ -173,7 +216,7 @@
       edge,
       start: item.start,
       end: item.end,
-      nextStart: nextStartFor(item.mark.id),
+      nextStart: nextRangeStart(marks, item.mark.id, duration),
       duration,
     });
     drag = {
@@ -183,6 +226,7 @@
       end: item.end,
       lo: bounds.lo,
       hi: bounds.hi,
+      snapped: false,
     };
     pan.arm(clientX);
     pan.move(clientX);
@@ -268,13 +312,14 @@
   }
 
   function tooltip(item: TrackItem): string {
-    const kind = item.mark.end === null ? '时刻点' : '章节';
-    const dragHint = item.mark.end === null ? '' : ' · 拖动改起点';
-    return `${item.mark.title || '未命名'}（${kind} ${tc(item.start)} → ${tc(item.end)}）· 单击跳转${dragHint}`;
+    const point = item.mark.end === null;
+    const span = point ? `时刻点 ${tc(item.start)}` : `章节 ${tc(item.start)} → ${tc(item.end)}`;
+    const dragHint = point ? '' : ' · 拖动改起点';
+    return `${item.mark.title || '未命名'}（${span}）· 单击跳转${dragHint}`;
   }
 </script>
 
-{#if visible.length}
+{#if visible.length || draftRange}
   <div class="chapter-track" bind:this={trackEl} style="top:{rulerH}px" aria-label="章节标记">
     {#if draftRange && draftRange.end - draftRange.start > 0.001}
       <div
@@ -285,6 +330,7 @@
     {/if}
     <div class="band">
       {#each visible as item (item.mark.id)}
+        {@const barPx = visibleBarPx(item)}
         <span
           class="range"
           class:point={item.mark.end === null}
@@ -294,11 +340,20 @@
             pct(liveEnd(item)) - pct(liveStart(item)),
           )}%"
         >
+          {#if item.mark.end !== null && barPx >= MIN_PILL_WIDTH_PX}
+            <span
+              class="bar-pill"
+              style="max-width:{Math.max(36, Math.floor(barPx) - 10)}px"
+              aria-hidden="true"
+            >
+              {item.mark.title || tc(item.start)}
+            </span>
+          {/if}
           {#if item.mark.end !== null}
             <span
               class="grip r"
               role="presentation"
-              title="拖动调整章节结束时间"
+              title="拖动调整章节结束时间（靠近播放头自动吸附）"
               onpointerdown={(e) => onGripDown(e, item)}
               onpointermove={onGripMove}
               onpointerup={onFlagUp}
@@ -336,10 +391,13 @@
     {#if drag}
       <div
         class="drag-tip"
+        class:snapped={drag.snapped}
         style="left:{pct(drag.edge === 'start' ? drag.start : drag.end)}%"
         aria-hidden="true"
       >
-        {tcShort(drag.edge === 'start' ? drag.start : drag.end)}
+        {#if drag.snapped}⌖ {/if}{tcShort(drag.start)} → {tcShort(drag.end)} · {formatDuration(
+          drag.end - drag.start,
+        )}
       </div>
     {/if}
   </div>
@@ -360,6 +418,36 @@
     position: absolute;
     inset: 0 0 auto 0;
     height: 6px;
+  }
+
+  .draft-band {
+    position: absolute;
+    top: 0;
+    height: 17px;
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--accent-ui) 24%, transparent);
+    border-left: 1.5px dashed var(--accent);
+    border-right: 1.5px dashed var(--accent);
+    pointer-events: none;
+  }
+
+  .bar-pill {
+    position: absolute;
+    left: 6px;
+    top: 7px;
+    height: 13px;
+    line-height: 13px;
+    padding: 0 var(--sp-1);
+    border-radius: 3px;
+    font-size: 9.5px;
+    font-weight: 500;
+    color: var(--accent-text);
+    background: color-mix(in srgb, var(--surface) 84%, var(--accent-soft));
+    border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    pointer-events: none;
   }
 
   .range {
@@ -501,5 +589,8 @@
     white-space: nowrap;
     pointer-events: none;
     z-index: 2;
+  }
+  .drag-tip.snapped {
+    box-shadow: 0 0 0 1.5px var(--on-accent), 0 2px 6px rgba(0, 0, 0, 0.25);
   }
 </style>

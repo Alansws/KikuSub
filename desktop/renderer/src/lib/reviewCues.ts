@@ -89,3 +89,27 @@ export function captionLinesAt(
   }
   return lines;
 }
+
+/**
+ * 右键菜单的落点：贴着光标，但**不越出窗口**（2026-12-09 抽出来）。
+ *
+ * 波形区与字幕表各有一份右键入口，原来两条路径各自写了一遍
+ * `Math.min(e.clientX, innerWidth - 236)` ——同一个 236/190 的魔数抄了两遍，
+ * 加菜单项时很容易只改一处。尺寸是菜单的最坏情况（宽 248px + 内边距 / 高约 190px），
+ * 现在收在这里，两边共用。
+ */
+export const CONTEXT_MENU_MAX = { width: 248, height: 300 } as const;
+
+export function clampMenuPoint(
+  clientX: number,
+  clientY: number,
+  viewport: { width: number; height: number },
+): { x: number; y: number } {
+  const margin = 8;
+  const width = CONTEXT_MENU_MAX.width;
+  const height = CONTEXT_MENU_MAX.height;
+  return {
+    x: Math.max(margin, Math.min(clientX, viewport.width - width - margin)),
+    y: Math.max(margin, Math.min(clientY, viewport.height - height - margin)),
+  };
+}

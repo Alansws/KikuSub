@@ -420,3 +420,112 @@ def test_apply_texts_array_is_authoritative_and_can_clear(ctx):
     )
     assert res.status_code == 201, res.text
     assert res.json()["texts"] == ["甲", "", "丙", "丁"]
+
+
+# ------------------------------------------------- /api/ai/jobs 补译模式（indices）
+
+
+def _wait_ai_job(client, job_id: str, timeout: float = 5.0) -> dict:
+    import time
+
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        body = client.get(f"/api/jobs/{job_id}", headers=AUTH).json()
+        if body["status"] in ("done", "error", "cancelled"):
+            return body
+        time.sleep(0.02)
+    raise AssertionError(f"任务没有在 {timeout}s 内结束")
+
+
+def test_ai_job_with_indices_translates_only_requested_and_keeps_proposal(ctx, monkeypatch):
+    from core import ai_proposal, ai_translate
+
+    client, tmp_path = ctx
+    assert client.patch("/api/ai/config", headers=AUTH, json={"enabled": True}).status_code == 200
+
+    # 预先写一份 *.ai-translate.json 哨兵文件，验证补译模式绝不覆写整轨提案
+    proposal_file = ai_proposal.proposal_path(tmp_path, "episode", "translate", "zh-Hans")
+    proposal_file.parent.mkdir(parents=True, exist_ok=True)
+    sentinel = '{"sentinel": "keep-untouched"}'
+    proposal_file.write_text(sentinel, encoding="utf-8")
+
+    seen: dict = {}
+    translated = {"今日は雨だ": "今天下雨了", "気をつけて": "小心点"}
+
+    def fake_translate(texts, config, **kw):
+        seen["texts"] = list(texts)
+        seen["dst_lang"] = kw.get("dst_lang")
+        proposal = ai_proposal.build_proposal(
+            kind="translate",
+            src_lang="ja",
+            dst_lang=kw.get("dst_lang") or "zh-Hans",
+            texts=texts,
+            items=[
+                {"i": i, "before": t, "after": translated[t], "note": ""}
+                for i, t in enumerate(texts, start=1)
+            ],
+            model=config.model,
+        )
+        return proposal, [], []
+
+    monkeypatch.setattr(ai_translate, "run_translate", fake_translate)
+
+    res = client.post(
+        "/api/ai/jobs",
+        headers={**AUTH, "X-AI-Key": "sk-gap"},
+        json={"kind": "translate", "dst_lang": "zh-Hans", "indices": [4, 2, 2]},
+    )
+    assert res.status_code == 201, res.text
+    job = _wait_ai_job(client, res.json()["id"])
+    assert job["status"] == "done", job
+    assert seen["texts"] == ["今日は雨だ", "気をつけて"]
+    assert job["result"]["gap"] is True
+    assert job["result"]["kind"] == "translate"
+    assert job["result"]["indices"] == [2, 4]
+    assert job["result"]["count"] == 2
+    assert job["result"]["items"] == [
+        {"i": 2, "before": "今日は雨だ", "after": "今天下雨了"},
+        {"i": 4, "before": "気をつけて", "after": "小心点"},
+    ]
+    # 关键硬保证：*.ai-translate.json 未被覆写，已核对译文也未变动
+    assert proposal_file.read_text(encoding="utf-8") == sentinel
+    assert _track(client)["texts"] == ZH
+
+
+def test_ai_job_with_indices_validation_errors(ctx):
+    client, _ = ctx
+    assert client.patch("/api/ai/config", headers=AUTH, json={"enabled": True}).status_code == 200
+
+    empty = client.post(
+        "/api/ai/jobs",
+        headers={**AUTH, "X-AI-Key": "sk-gap"},
+        json={"kind": "translate", "dst_lang": "zh-Hans", "indices": []},
+    )
+    assert empty.status_code == 422
+
+    oob = client.post(
+        "/api/ai/jobs",
+        headers={**AUTH, "X-AI-Key": "sk-gap"},
+        json={"kind": "translate", "dst_lang": "zh-Hans", "indices": [99]},
+    )
+    assert oob.status_code == 422
+
+    out_of_scope = client.post(
+        "/api/ai/jobs",
+        headers={**AUTH, "X-AI-Key": "sk-gap"},
+        json={
+            "kind": "translate",
+            "dst_lang": "zh-Hans",
+            "from_index": 3,
+            "to_index": 4,
+            "indices": [2],
+        },
+    )
+    assert out_of_scope.status_code == 422
+
+    polish = client.post(
+        "/api/ai/jobs",
+        headers={**AUTH, "X-AI-Key": "sk-gap"},
+        json={"kind": "polish", "indices": [2]},
+    )
+    assert polish.status_code == 422

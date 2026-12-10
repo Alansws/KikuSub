@@ -20,6 +20,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
+from core import agent_diag
 from core import engines
 from core import forced_aligner
 from core import settings as settings_store
@@ -63,6 +64,10 @@ class SettingsPatch(BaseModel):
     video_export_dir: str | None = None
     # 章节自动命名模板（{num} 中文数字 / {n} 阿拉伯数字）；空串恢复默认。
     chapter_name_template: str | None = None
+    # 插删章节时是否自动按时间顺序重排模板编号。
+    chapter_auto_renumber: bool | None = None
+    # 个人词库注入档位（off / polish）：只注入本批次命中的那几条，默认 off。
+    lexicon_inject: str | None = None
 
 
 class ClientLog(BaseModel):
@@ -221,6 +226,15 @@ def patch_settings(payload: SettingsPatch, request: Request) -> dict:
         patch["video_export_dir"] = _validate_dir(payload.video_export_dir, "成片导出文件夹")
     if payload.chapter_name_template is not None:
         patch["chapter_name_template"] = payload.chapter_name_template
+    if payload.chapter_auto_renumber is not None:
+        patch["chapter_auto_renumber"] = payload.chapter_auto_renumber
+    if payload.lexicon_inject is not None:
+        if payload.lexicon_inject not in settings_store.LEXICON_INJECT_CHOICES:
+            raise HTTPException(
+                status_code=422,
+                detail="lexicon_inject 只支持 off / polish（翻译注入是独立改动，本次不做）",
+            )
+        patch["lexicon_inject"] = payload.lexicon_inject
     if not patch:
         raise HTTPException(status_code=422, detail="没有需要更新的字段")
 
@@ -399,3 +413,32 @@ def diagnostics_log(request: Request, lines: int = 300) -> dict:
         "lines": len(text.splitlines()) if text else 0,
         "text": text,
     }
+
+
+@router.get("/api/diagnostics/runs")
+def diagnostics_runs(request: Request, limit: int = 20) -> dict:
+    """列出面向 Agent 复盘的结构化运行诊断场次（零正文泄露）。"""
+    out_dir = Path(request.app.state.config.output_dir)
+    return agent_diag.list_diagnostic_runs(out_dir, limit=max(1, min(100, int(limit))))
+
+
+@router.get("/api/diagnostics/runs/{run_name}")
+def diagnostics_run_detail(
+    run_name: str,
+    request: Request,
+    events: bool = False,
+    max_events: int = 120,
+    day: bool = False,
+) -> dict:
+    """读取单场 Agent 运行的紧凑诊断摘要（digest.json + summary.md，可选事件流或按天聚合，零正文）。"""
+    out_dir = Path(request.app.state.config.output_dir)
+    result = agent_diag.read_diagnostic_run(
+        out_dir,
+        run_name,
+        include_events=bool(events),
+        max_events=max_events,
+        day_aggregate=bool(day),
+    )
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"未找到诊断场次：{run_name}")
+    return result

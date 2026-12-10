@@ -1,0 +1,326 @@
+{
+  "version": 1,
+  "description": "Python core/punctuation_clean.py 与前端 desktop/renderer/src/lib/punctuation.ts 共用黄金测试集（第四轮优化 Phase 4 Step 4.1）",
+  "cases": [
+    {
+      "name": "ja: 行尾顿号句号省略号清理",
+      "input": "大きく深呼吸してみましょうか。 吸って…",
+      "opts": { "flavor": "ja" },
+      "expected": "大きく深呼吸してみましょうか吸って",
+      "end": 1,
+      "mid": 1,
+      "reverted": false
+    },
+    {
+      "name": "ja: 行尾感叹号前冗余省略号清理且保留半角感叹号",
+      "input": "燃えちゃうぅぅ…!",
+      "opts": { "flavor": "ja" },
+      "expected": "燃えちゃうぅぅ!",
+      "end": 1,
+      "mid": 0,
+      "reverted": false
+    },
+    {
+      "name": "ja: 行尾全角问号前冗余省略号清理",
+      "input": "本当に……？",
+      "opts": { "flavor": "ja" },
+      "expected": "本当に？",
+      "end": 1,
+      "mid": 0,
+      "reverted": false
+    },
+    {
+      "name": "ja: 引号内行尾问号前省略号清理",
+      "input": "「本当…？」",
+      "opts": { "flavor": "ja" },
+      "expected": "「本当？」",
+      "end": 1,
+      "mid": 0,
+      "reverted": false
+    },
+    {
+      "name": "ja: 句中省略号默认保留",
+      "input": "あの…そう",
+      "opts": { "flavor": "ja" },
+      "expected": "あの…そう",
+      "end": 0,
+      "mid": 0,
+      "reverted": false
+    },
+    {
+      "name": "ja: 句中省略号 all 模式全清",
+      "input": "あの…、そう",
+      "opts": { "flavor": "ja", "ellipsis": "all" },
+      "expected": "あのそう",
+      "end": 0,
+      "mid": 2,
+      "reverted": false
+    },
+    {
+      "name": "ja: 省略号 keep 模式保留行尾与感叹号前省略号",
+      "input": "燃えちゃうぅぅ…!",
+      "opts": { "flavor": "ja", "ellipsis": "keep" },
+      "expected": "燃えちゃうぅぅ…!",
+      "end": 0,
+      "mid": 0,
+      "reverted": false
+    },
+    {
+      "name": "ja: 紧邻英文数字补半角空格",
+      "input": "Thank you、またね",
+      "opts": { "flavor": "ja" },
+      "expected": "Thank you またね",
+      "end": 0,
+      "mid": 1,
+      "reverted": false
+    },
+    {
+      "name": "ja: 句中换全角空格旧口径",
+      "input": "Thank you、またね",
+      "opts": { "flavor": "ja", "mid": "full" },
+      "expected": "Thank you\u3000またね",
+      "end": 0,
+      "mid": 1,
+      "reverted": false
+    },
+    {
+      "name": "ja: 数字小数与千分位保护",
+      "input": "3.14円、1,000円",
+      "opts": { "flavor": "ja" },
+      "expected": "3.14円 1,000円",
+      "end": 0,
+      "mid": 1,
+      "reverted": false
+    },
+    {
+      "name": "ja: 开引号内省略号保留",
+      "input": "「…就让你慢下来」",
+      "opts": { "flavor": "ja" },
+      "expected": "「…就让你慢下来」",
+      "end": 0,
+      "mid": 0,
+      "reverted": false
+    },
+    {
+      "name": "ja: 仅剩符号/空引号时回退原文",
+      "input": "「…」",
+      "opts": { "flavor": "ja" },
+      "expected": "「…」",
+      "end": 0,
+      "mid": 0,
+      "reverted": true
+    },
+    {
+      "name": "ja: 仅剩问号时回退原文",
+      "input": "…？",
+      "opts": { "flavor": "ja" },
+      "expected": "…？",
+      "end": 0,
+      "mid": 0,
+      "reverted": true
+    },
+    {
+      "name": "ja: 行尾破折号清理但保留行首对话标识",
+      "input": "- 行くぞ——",
+      "opts": { "flavor": "ja" },
+      "expected": "- 行くぞ",
+      "end": 1,
+      "mid": 0,
+      "reverted": false
+    },
+    {
+      "name": "target(zh): 默认 half 停顿逗号转单半角空格并清行尾句号",
+      "input": "今天，下雨了。",
+      "opts": { "flavor": "target", "lang": "zh-Hans" },
+      "expected": "今天 下雨了",
+      "end": 1,
+      "mid": 1,
+      "reverted": false
+    },
+    {
+      "name": "target(zh): wide 停顿逗号转双全角空格",
+      "input": "来，乖乖把手指含进嘴里。",
+      "opts": { "flavor": "target", "lang": "zh-Hans", "target_pause": "wide" },
+      "expected": "来\u3000\u3000乖乖把手指含进嘴里",
+      "end": 1,
+      "mid": 1,
+      "reverted": false
+    },
+    {
+      "name": "target(zh): keep 停顿保留逗号",
+      "input": "今天，下雨了。",
+      "opts": { "flavor": "target", "lang": "zh-Hans", "target_pause": "keep" },
+      "expected": "今天，下雨了",
+      "end": 1,
+      "mid": 0,
+      "reverted": false
+    },
+    {
+      "name": "target(zh): 行尾半角感叹号转全角并清理前置省略号",
+      "input": "太爽了…!",
+      "opts": { "flavor": "target", "lang": "zh-Hans" },
+      "expected": "太爽了！",
+      "end": 2,
+      "mid": 0,
+      "reverted": false
+    },
+    {
+      "name": "target(zh): 行尾全角问号前冗余省略号清理",
+      "input": "真的吗……？",
+      "opts": { "flavor": "target", "lang": "zh-Hans" },
+      "expected": "真的吗？",
+      "end": 1,
+      "mid": 0,
+      "reverted": false
+    },
+    {
+      "name": "target(zh): 行尾半角问号转全角",
+      "input": "还记得对吧?",
+      "opts": { "flavor": "target", "lang": "zh-Hans" },
+      "expected": "还记得对吧？",
+      "end": 1,
+      "mid": 0,
+      "reverted": false
+    },
+    {
+      "name": "target(zh): 句中孤立单省略号规范为标准双省略号",
+      "input": "呼…刚刚好舒服。",
+      "opts": { "flavor": "target", "lang": "zh-Hans" },
+      "expected": "呼……刚刚好舒服",
+      "end": 1,
+      "mid": 1,
+      "reverted": false
+    },
+    {
+      "name": "target(zh): 句中已有标准双省略号不重复改动",
+      "input": "呼……刚刚好舒服",
+      "opts": { "flavor": "target", "lang": "zh-Hans" },
+      "expected": "呼……刚刚好舒服",
+      "end": 0,
+      "mid": 0,
+      "reverted": false
+    },
+    {
+      "name": "target(zh): target_ellipsis=all 清理句中与行尾全部省略号",
+      "input": "呼…刚刚好舒服……",
+      "opts": { "flavor": "target", "lang": "zh-Hans", "target_ellipsis": "all" },
+      "expected": "呼刚刚好舒服",
+      "end": 1,
+      "mid": 1,
+      "reverted": false
+    },
+    {
+      "name": "target(zh): target_ellipsis=keep 保留行尾与句中省略号",
+      "input": "呼…刚刚好舒服…。",
+      "opts": { "flavor": "target", "lang": "zh-Hans", "target_ellipsis": "keep" },
+      "expected": "呼…刚刚好舒服…",
+      "end": 1,
+      "mid": 0,
+      "reverted": false
+    },
+    {
+      "name": "target(zh): 连续重复逗号先折叠再转单半角空格",
+      "input": "啊，，别",
+      "opts": { "flavor": "target", "lang": "zh-Hans" },
+      "expected": "啊 别",
+      "end": 0,
+      "mid": 2,
+      "reverted": false
+    },
+    {
+      "name": "target(zh): 千分位与英文句内逗号保护",
+      "input": "1,000 日元，他说 OK, bye 了。",
+      "opts": { "flavor": "target", "lang": "zh-Hans" },
+      "expected": "1,000 日元 他说 OK, bye 了",
+      "end": 1,
+      "mid": 1,
+      "reverted": false
+    },
+    {
+      "name": "target(zh): 仅剩标点或空括号回退原文",
+      "input": "（……）",
+      "opts": { "flavor": "target", "lang": "zh-Hans" },
+      "expected": "（……）",
+      "end": 0,
+      "mid": 0,
+      "reverted": true
+    },
+    {
+      "name": "target(zh): 行首省略号与行尾破折号清理且保留对话标识",
+      "input": "- 你好——",
+      "opts": { "flavor": "target", "lang": "zh-Hans" },
+      "expected": "- 你好",
+      "end": 1,
+      "mid": 0,
+      "reverted": false
+    },
+    {
+      "name": "target(en): 英文缩写点与半角问号感叹号保护",
+      "input": "It is U.S. Really...!",
+      "opts": { "flavor": "target", "lang": "en" },
+      "expected": "It is U.S. Really!",
+      "end": 1,
+      "mid": 0,
+      "reverted": false
+    },
+    {
+      "name": "target(en): 英文逗号与省略号保护",
+      "input": "Hello, world.",
+      "opts": { "flavor": "target", "lang": "en" },
+      "expected": "Hello, world",
+      "end": 1,
+      "mid": 0,
+      "reverted": false
+    }
+  ],
+  "flatten_cases": [
+    {
+      "name": "ja: 口语 CJK 句内硬换行直接拼接不留空格",
+      "input": "脳みそが気持ちいいこと\n求め出してる",
+      "expected": "脳みそが気持ちいいこと求め出してる",
+      "newlines": 1
+    },
+    {
+      "name": "zh: 中文译文硬换行直接拼接不留空格",
+      "input": "我要让你\n变得更舒服哦",
+      "expected": "我要让你变得更舒服哦",
+      "newlines": 1
+    },
+    {
+      "name": "en: 英文词间换行补半角空格",
+      "input": "Hello,\nworld",
+      "expected": "Hello, world",
+      "newlines": 1
+    },
+    {
+      "name": "mixed: 日英混排紧邻拉丁字母补半角空格",
+      "input": "Thank you\nまたね",
+      "expected": "Thank you またね",
+      "newlines": 1
+    },
+    {
+      "name": "mixed: 日文后接英文缩写补半角空格",
+      "input": "はい\nOK",
+      "expected": "はい OK",
+      "newlines": 1
+    },
+    {
+      "name": "crlf: 多余空行与两侧空白一并收净",
+      "input": "おはよう \r\n\r\n ございます",
+      "expected": "おはようございます",
+      "newlines": 2
+    },
+    {
+      "name": "dialogue: 双人对话破折号保留半角间隔",
+      "input": "- はい\n- いいえ",
+      "expected": "- はい - いいえ",
+      "newlines": 1
+    },
+    {
+      "name": "single: 无换行原样返回",
+      "input": "そのまま単行",
+      "expected": "そのまま単行",
+      "newlines": 0
+    }
+  ]
+}

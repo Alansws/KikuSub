@@ -268,6 +268,35 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
     note: '新建一条；起点=播放头，不改邻句时间轴',
   },
   {
+    id: 'review.toggleFlag',
+    label: '标记 / 取消疑难句',
+    group: '核对台',
+    scope: 'review',
+    def: 'mod+alt+u',
+    // 疑难标记是人工回顾状态，与「打勾已核」无关。⌥ 前缀避免和 ⌘U（下划线）冲突；
+    // 在文本框里也放行：改到一半顺手标一句是主要用法（不会打断文字输入）。
+    allowInTyping: true,
+    note: '把当前句标为「待回听 / 低把握」，再按取消；⌘Z 可撤回',
+  },
+  {
+    id: 'review.nextFlag',
+    label: '下一条疑难句',
+    group: '核对台',
+    scope: 'review',
+    def: 'mod+alt+arrowdown',
+    allowOnControls: true,
+    note: '在标记过的句子之间环形跳转',
+  },
+  {
+    id: 'review.prevFlag',
+    label: '上一条疑难句',
+    group: '核对台',
+    scope: 'review',
+    def: 'mod+alt+arrowup',
+    allowOnControls: true,
+    note: '在标记过的句子之间环形跳转',
+  },
+  {
     id: 'review.find',
     label: '查找与替换',
     group: '核对台',
@@ -283,6 +312,27 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
     // 从任意页面按 ⌘⇧L 都应切到核对台并展开清理浮层（⌘K 是快捷键面板，不能占）
     scope: 'global',
     def: 'mod+shift+l',
+    allowInTyping: true,
+  },
+  {
+    id: 'review.cleanFillers',
+    label: '清理句首语气词',
+    group: '核对台',
+    // 与 ⌘⇧L（清理标点）相邻好记；同样从任意页面直接切到核对台并展开面板。
+    // ⌘⇧J 在 macOS 上没有系统级语义（不像 ⌘⇧P 会被打印面板抢走）。
+    scope: 'global',
+    def: 'mod+shift+j',
+    allowInTyping: true,
+  },
+  {
+    id: 'review.lexicon',
+    label: '个人词库速查',
+    group: '核对台',
+    // ⌘⇧Y 在 macOS 上没有系统级语义，且与 ⌘⇧J（清理句首语气词）同一排。
+    // 从任意页面都能弹出：用户是「隐约记得那个音」，不该先逼他切到核对台。
+    // 它**不切页、不动当前句**——那正是它与收录面板的分工。
+    scope: 'global',
+    def: 'mod+shift+y',
     allowInTyping: true,
   },
   {
@@ -312,6 +362,16 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
     // 「这句是水位线」时不用先点出去。标记前会先 flush 草稿（见 reviewBookmark）。
     allowInTyping: true,
     note: '记在当前句入点；已在这一句时推进到下一句，⌘Z 可撤回',
+  },
+  {
+    id: 'review.advanceBookmark',
+    label: '推进校对断点到下一句',
+    group: '核对台',
+    scope: 'review',
+    def: 'mod+alt+b',
+    // ⇧⌘B 已经占作「跳回」，所以推进单独给 ⌥⌘B：一次严格 +1，与光标位置无关。
+    allowInTyping: true,
+    note: '断点往后挪一句，跨空隙也稳定；⌘Z 可撤回',
   },
   {
     id: 'review.gotoBookmark',
@@ -364,7 +424,7 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   },
   {
     id: 'view.polish',
-    label: '锁轴润色',
+    label: 'AI 润色 · 仅改文字',
     group: '视图',
     scope: 'view',
     def: 'mod+5',
@@ -372,7 +432,7 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   },
   {
     id: 'view.reshape',
-    label: '重排润色',
+    label: 'AI 润色 · 重排断句',
     group: '视图',
     scope: 'view',
     def: 'mod+6',

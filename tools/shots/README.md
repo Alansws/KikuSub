@@ -38,9 +38,11 @@ KIKUSUB_SHOT_ELECTRON_ARGS=--no-sandbox bash tools/shots/capture_matrix.sh \
 
 | 脚本 | 守什么 |
 | --- | --- |
+| `verify_export_rate_control.mjs` | 导出码控两态：码控切换真的换控件、画质拖到 90 后规格卡与等效刻度（RF/CQ）跟着变、试算体积回填 `≈`、平均码率填 8000 变 `8.0 Mbps`、字幕配色两个色块不展开折叠也可见。 |
 | `verify_dual_scope.mjs` | 双引擎复核的「对照范围」：多章节主稿 636 条 + 只有章节三的 B 220 条时默认聚焦章节三、统计只算本段、「用 B 替换当前范围」不伤前两章、⌘Z 一次退回。**片源必须长过最后一段**（脚本自带 3400s 的 1fps 占位片）。 |
 | `verify_transcribe_clean.mjs` | 转写页不再有「灰底套白框」（`.others` / `.duo` 背景透明 + 1px 发丝线、下拉与胶囊单层）、页头入口有轮廓且对比度达标、整页无尾省略号。 |
 | `verify_import_page.mjs` / `verify_ai_toolbar_controls.mjs` | 各自页面无尾省略号（全站口径的守卫是 `tests/test_ui_label_hygiene.py`）。 |
+| `verify_cue_add_and_flag_return.mjs` | 「按选区添加字幕」（框选后右键，字幕条起止 = 选区两端；无选区才 0.8 秒）与「疑难筛选进出后回到原句」（含退出筛选后在波形上点同一条仍能跟随）。 |
 | `verify_review_2026_11_27.mjs` | 时间轴体检（CPS/闪轴/死轴/碰撞/间隙、筛选、定位、一键贴齐 + ⌘Z）、校对断点（⌘B / ⇧⌘B / 表格行线 / 刻度记号 / 重开影片从边车恢复 / 导入页摘要）、中文标点宽空格（表格与叠字）、监看胶囊 title、波形 ⌘ 多选右键合并、拖动相邻防碰撞（左右端 + 整体平移，拖动中 == 落盘）。`--theme dark` 出暗色截图。 |
 
 两个新脚本都接受 `KIKUSUB_UI_COMBOS` / `KIKUSUB_SCOPE_COMBOS`（`色板/明暗` 逗号分隔，
@@ -285,6 +287,10 @@ node tools/shots/verify_chapter_edge.mjs
 # 点表格行 / 点底部字幕块 → 选区工具条；Esc 只清选区、不丢当前行
 node tools/shots/verify_cue_selection.mjs
 
+# 按删除删的是「播放头当前那一句」，不是上一次点过的那一句（2026-12-10 用户报障）
+# 同时验真·多选（≥2 块）仍然整批删除
+node tools/shots/verify_delete_follows_playhead.mjs
+
 # A/B + 第三版卡片：徽章、理由、朗读、采用按钮（dev seed，不加载模型）
 node tools/shots/verify_arbitration.mjs
 
@@ -411,20 +417,57 @@ node tools/shots/capture_transcribe_states.mjs --theme dark --size 1440x960
 KIKUSUB_SHOT_ELECTRON_ARGS=--no-sandbox node tools/shots/capture_transcribe_states.mjs
 ```
 
-## 朗读 ⚙ 面板在 348px 检查器里不溢出（2026-11-26 真机报障）
+## 弹层裁切：运行期几何断言（2026-12-10 真机报障，系统性根治）
 
-`verify_tts_panel_fit.mjs`。真机有 OmniVoice 克隆音色时点开 `朗读 ⚙`，面板 363px 撑出
-348px 检查器右缘被裁掉（最右按钮只剩半截）。根因是 `.tts-panel` 的 `flex: 1 0 100%`
-遇上了 flex 项的自动最小尺寸（min-content），修复是 `min-width: 0` + 动作按钮拆两行。
+**现场**：B4 把 TTS 按钮挪到检查器操作行第 2 位后，点开朗读弹层，它向左展开，
+被 `aside.inspector` 的 `overflow: hidden` + `.ins-scroll` 的 `overflow-y: auto`
+切掉左半边（只剩半个下拉框和 `x | 1.2x`、管理音色）。
 
-脚本在 1080×680（最小窗口）下断言：`scrollWidth <= clientWidth`（面板 / 检查器 / 滚动区
-三处）、面板内每个按钮与下拉框的 boundingBox 都在检查器左右缘内、
-「音色库 1」「管理」真的可见、「4.7s 参考 · 克隆 · 音量已对齐」没被截成「音量已…」。
+**根因不是边距**：只要弹层挂在有 `overflow: hidden/auto/scroll/clip`、
+`backdrop-filter`、`transform` 或窄容器的祖先里，`position: absolute` 就注定被裁。
+所以口径定死：触发器锚定的浮层一律
+- 同组件触发器 → `components/ui/PopoverControl.svelte`（portal 到 body + `computePopoverPosition` 翻转/夹紧）；
+- 触发器在别的组件 → `lib/popoverAnchor.ts` 的 `use:anchorPopover`（同一份夹紧公式）。
+
+两道防线：
+
+| 防线 | 位置 | 守什么 |
+| --- | --- | --- |
+| 静态 | `desktop/test/popover-portal-guard.test.cjs` | 业务组件里不许再手写「`z-index ≥ 20` 的 absolute/fixed 弹层」；白名单只许减不许加 |
+| 运行期 | `tools/shots/verify_popover_clip.mjs` | 弹层真的挂在 `body` 下、四边在视口内、尺寸未坍缩、祖先里没有会裁它的 `overflow` |
+
+```bash
+(cd desktop && node --test test/popover-portal-guard.test.cjs)
+KIKUSUB_SHOT_ELECTRON_ARGS=--no-sandbox node tools/shots/verify_popover_clip.mjs
+```
+
+`verify_popover_clip.mjs` 覆盖 TTS 朗读弹层、译文轨菜单、清理标点、引擎列表、
+顶栏「⋯」、撤销历史、右键菜单，并在 1080×680（最小窗口）与 1360×838 两个尺寸、
+Light/Dark 两套主题下各跑一遍。**7 个弹层 × 4 组配置全绿**。
+
+## 朗读 ▾ 弹层在 348px 检查器里不溢出（2026-11-26 真机报障 → 2026-12-10 重写）
+
+`verify_tts_panel_fit.mjs`。这一屏的产品级断言：检查器固定 348px 时，
+弹层里的**音色名标题、引擎标签、音色下拉框、`0.8×/1.0×/1.2×` 三档、两个底部动作**
+都真的可见、宽度 > 0、且都落在弹层矩形内；弹层本身 portal 到 body 并完整在视口内。
 种子只往 `tts` 里灌一个假克隆音色——真建一个要装 3.3GB OmniVoice 权重。
 
 ```bash
 node tools/shots/verify_tts_panel_fit.mjs
 KIKUSUB_SHOT_ELECTRON_ARGS=--no-sandbox node tools/shots/verify_tts_panel_fit.mjs
+```
+
+## 双主题取证：TTS 弹层 + 顶栏三按钮（2026-12-10）
+
+`capture_tts_popover.mjs`。一次拍 Light/Dark 两张，同一屏里既有展开的 TTS 弹层，
+也有顶栏「清理标点 / 锁轴润色 / 导出」三连。顺手断言：
+
+- 三枚按钮的 `font-weight` 与 `color` **完全一致**（「导出」不再单独加粗发白）；
+- 弹层挂在 body 下、完整在视口内、内部控件没有越界。
+
+```bash
+node tools/shots/capture_tts_popover.mjs --out /tmp/tts-shot
+KIKUSUB_SHOT_ELECTRON_ARGS=--no-sandbox node tools/shots/capture_tts_popover.mjs
 ```
 
 ## 核对台检查器取证（徽标 / 朗读面板 / 底部收尾区）
@@ -515,3 +558,35 @@ CHAPTERS_FINAL_VIEW=export node tools/shots/verify_chapters.mjs
 
 截图落在 `kikusub-chapters/chapters-review.png` 与 `chapters-export.png`。
 契约口径见 `docs/contracts/review-console.md` §3.4.9 与 `export-and-prompt.md` §3.8.2。
+
+## 个人词库回归（三个入口）
+
+2026-12-09 加的个人词库跨三个界面：收录面板 / `⌘⇧Y` 速查浮层 / 设置第 5 页签。
+脚本用一条真实种子（一句 `ぐちゅぐちゅ言ってる` 带译文、一句带 `kingking`）跑完用户
+会手点的六步，36 条断言：
+
+```bash
+node tools/shots/verify_lexicon.mjs
+# 沙箱 / CI：KIKUSUB_SHOT_ELECTRON_ARGS=--no-sandbox node tools/shots/verify_lexicon.mjs
+# 深色取证：KIKUSUB_LEXICON_THEME=dark node tools/shots/verify_lexicon.mjs
+```
+
+覆盖：右键「收入个人词库」预填当前句 JP / ZH → 存一张卡 → 「保存并继续收录」保留例句、
+清空其余字段 → 同一句再录第二个词 → `⌘⇧Y` 用**罗马音**（`guchuguchu`）与**错写**
+（`kingking`）两条路径都能搜到，且**都不切走当前句** → 浮层底部「+ 收录当前句」直达
+核对台右键收录 → **顶部原句槽划选取词**（纯假名自动出罗马音）→「整句填入」→
+设置页「+ 新建词条」（不绑字幕）→ 筛选「待补全」→ 单击展开 / 右键「编辑词条」
+补错写与释义并保存（同一条不新增）→ 批量导入弹窗（默认「并入」）→ ⌘⇧Y 速查浮层
+行尾「编辑」。截图在系统临时目录的 `kikusub-lexicon-verify/`。
+
+双主题四界面取证（只出图，断言在上面那个脚本里）：
+
+```bash
+node tools/shots/capture_lexicon_ui.mjs
+# 沙箱 / CI：KIKUSUB_SHOT_ELECTRON_ARGS=--no-sandbox node tools/shots/capture_lexicon_ui.mjs
+```
+
+出 10 张（Light / Pro Dark × 收录面板 / **编辑弹窗** / **批量导入弹窗** /
+设置 720px（含展开态卡片）/ 速查浮层），落在系统临时目录的
+`kikusub-lexicon-shots/shots/`。契约口径见
+`docs/contracts/review-console.md` §3.4.32。

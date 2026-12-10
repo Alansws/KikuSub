@@ -8,8 +8,11 @@
   import BatchParamsPopover from '../components/ai/BatchParamsPopover.svelte';
   import GlossaryDrawer from '../components/ai/GlossaryDrawer.svelte';
   import ProposalMenu from '../components/ai/ProposalMenu.svelte';
+  import SegmentPlannerBar from '../components/ai/SegmentPlannerBar.svelte';
   import SegmentRail from '../components/ai/SegmentRail.svelte';
+  import StatusStrip, { type StatusItem } from '../components/ai/StatusStrip.svelte';
   import SrtPasteSheet from '../components/ai/SrtPasteSheet.svelte';
+  import AiConfirmSheet from '../components/ai/AiConfirmSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
   import { InfoTooltip, MacButton, PopoverControl, SegmentedControl } from '../components/ui';
@@ -22,11 +25,8 @@
     aiBatchActive,
     aiBatchKey,
     aiBatchSpan,
-    aiEntryLabel,
     aiSetup,
     applyAiAcceptedDiffs,
-    applyAiAllDiffs,
-    applyAiWholeColumn,
     cancelAiPolish,
     copyAiPrompt,
     discardAiProposal,
@@ -35,9 +35,12 @@
     loadAiSetup,
     parseAiPastedSrt,
     planAiSegments,
+    rebuildAiPlan,
     resetAiBatch,
+    selectAiSegment,
     saveAiProposalAs,
     setAiBatch,
+    setAiBatchOn,
     setAiBatchSize,
     setAiChannel,
     setAiEdit,
@@ -46,6 +49,7 @@
     setAllAiAccept,
     startAiPolish,
     stepAiBatch,
+    stepAiSegment,
     syncAiBatchScope,
     toggleAiAccept,
     segmentKey,
@@ -53,19 +57,22 @@
   import { mediaUrl } from '../lib/api';
   import { clipSpan } from '../lib/clipRange';
   import { altEngineLabel, dual, refreshAltReview } from '../lib/dualReview.svelte';
+  import { DiffCache } from '../lib/diffCache';
   import { glossary, loadGlossary } from '../lib/glossary.svelte';
   import { bRefsFor } from '../lib/previewDiff';
   import { loadPrompts, promptItemsFor, prompts, selectPromptTemplate } from '../lib/promptStore.svelte';
   import { recallScroll, rememberScroll } from '../lib/scrollMemory';
   import { app, exporter, focusRange, jumpToCue, setView, toast } from '../lib/store.svelte';
   import { tcShort } from '../lib/time';
+  import { charDiff } from '../lib/textDiff';
   import { mediaUnplayable } from '../lib/videoFallback';
 
   let editing = $state(0);
   let draft = $state('');
   let bCollapsed = $state(false);
-  let applyMenuOpen = $state(false);
   let paramsOpen = $state(false);
+  /** P6-5：失效横幅里「重新生成」的二次确认弹层。 */
+  let regenConfirmOpen = $state(false);
   let showNotes = $state(false);
   let listEl = $state<HTMLDivElement | null>(null);
 
@@ -118,6 +125,30 @@
       };
     });
   });
+
+  /**
+   * 词级 diff 的缓存（2026-12 前端优化 · A6 / P6-1）。
+   *
+   * 硬约束：一部片子 858–1000 行，`charDiff` 是 O(n·m) 的 LCS，
+   * **绝不能在勾选/取消某一行时把整张表重算一遍**。
+   *
+   * - 只对 `before !== after` 的行调用 `charDiff`（缓存类内部已判）；
+   * - 按 `before + '\0' + after` 为 key 缓存，提案重载时整表清空；
+   * - 渲染层用普通 `Map.get` 读缓存，**不新增每行的 reactive 计算**。
+   */
+  const diffCache = new DiffCache();
+
+  /** 提案重载后缓存全部作废（内容变了，旧结果不再对应）。 */
+  function clearDiffCache(): void {
+    diffCache.clear();
+  }
+
+  /** 取一行的 diff 片段（只在这一行**首次**出现时才真的算）。 */
+  function diffSegments(before: string, after: string) {
+    return diffCache.get(before, after, () =>
+      charDiff(before, after).ops.map((op) => ({ op: op.op, text: op.text })),
+    );
+  }
 
   const bRefs = $derived(dual.exists ? bRefsFor(app.cues, dual.cues) : []);
   const scopeSpan = $derived(clipSpan(app.cues, exporter.clip));
@@ -211,12 +242,12 @@
   }
 
   $effect(() => {
+    if (app.view !== 'polish') return;
     void app.connected;
     void app.media?.id;
-    void ai.lang;
-    if (ai.kind !== 'polish') setAiKind('polish');
+    if (untrack(() => ai.kind) !== 'polish') setAiKind('polish');
     if (app.connected) {
-      void loadAiProposal();
+      void loadAiProposal().then(() => clearDiffCache());
       void loadPrompts();
       void refreshAltReview();
       void loadAiSetup(true);
@@ -225,6 +256,7 @@
   });
 
   $effect(() => {
+    if (app.view !== 'polish') return;
     void exporter.clip.start;
     void exporter.clip.end;
     void exporter.clip.label;
@@ -233,6 +265,7 @@
   });
 
   $effect(() => {
+    if (app.view !== 'polish') return;
     void dual.exists;
     void dual.count;
     void app.cuesRevision;
@@ -314,6 +347,52 @@
     }
   }
 
+  /** P6-5：二次确认里要给用户看「用哪个模型、大概多久」。 */
+  const aiModelLabel = $derived(aiSetup.model || '（未配置模型）');
+
+  /**
+   * P6-3：提案来源压成一个词（图标 + 一个词）。
+   *
+   * 完整来源 / 模型 / 是否双源都收进这枚标签的悬停气泡 —— 顶栏右侧不再
+   * 挂一长串元数据胶囊。
+   */
+  const statusPillLabel = $derived.by(() => {
+    const entry = ai.proposal?.entry ?? 'api';
+    if (entry === 'manual') return '外部回复';
+    if (entry === 'cli') return 'Agent 命令行';
+    if (entry === 'skill') return 'Agent 文件';
+    return '本机生成';
+  });
+
+  /** P6-3：悬停气泡里一行一条：来源 / 模型 / 是否双源。 */
+  const statusPillTitle = $derived.by(() => {
+    const entry = ai.proposal?.entry ?? 'api';
+    const source =
+      entry === 'manual'
+        ? '从外部模型复制提示词、再把回复粘回来的结果'
+        : entry === 'cli'
+          ? '外部 Agent 通过 kikusub CLI 提交的提案'
+          : entry === 'skill'
+            ? '由随包 Agent 技能写出的提案文件'
+            : '在本机「生成润色建议」里调用模型得到的结果';
+    const model =
+      ai.proposal?.model && ai.proposal.model !== 'manual-paste'
+        ? `模型：${ai.proposal.model}`
+        : '模型：未记录';
+    const dup = ai.proposal?.source.digest_b ? '双源：是（B 版参与比对）' : '双源：否';
+    return `${statusPillLabel}\n来源：${source}\n${model}\n${dup}`;
+  });
+
+  const regenEtaLabel = $derived.by(() => {
+    const n = batch.count || app.cues.length;
+    // 经验值：本机/外部 API 每 200 条一块，一块约 20–60 秒。
+    const chunks = Math.max(1, Math.ceil(n / 200));
+    const lo = chunks * 20;
+    const hi = chunks * 60;
+    const fmt = (s: number) => (s < 60 ? `${s} 秒` : `${Math.round(s / 60)} 分钟`);
+    return `约 ${fmt(lo)}–${fmt(hi)}（${n} 条）`;
+  });
+
   function focusOnMount(node: HTMLTextAreaElement) {
     node.focus();
     node.select();
@@ -322,7 +401,100 @@
   function railStatus(segment: (typeof ai.segments)[number]): 'done' | 'todo' {
     return segmentFilled(segment) ? 'done' : 'todo';
   }
+
+  const donePlanIndexes = $derived(
+    ai.plan.segments
+      .filter((seg) => Boolean(ai.filled[`plan:${seg.index}`]))
+      .map((seg) => seg.index),
+  );
+
+  const statusItems = $derived.by<StatusItem[]>(() => {
+    const items: StatusItem[] = [];
+    if (invalid) {
+      items.push({
+        id: 'invalid',
+        level: 0,
+        tone: 'err',
+        text: '核对台字幕已改动，这份旧建议不能直接写入。',
+        actions: invalidActions,
+      });
+    } else if (visibleErrors.length) {
+      items.push({
+        id: 'err',
+        level: 0,
+        tone: 'err',
+        text: visibleErrors[0],
+      });
+    } else if (rangeMismatch && proposalRange) {
+      items.push({
+        id: 'range-mismatch',
+        level: 1,
+        tone: 'warn',
+        text: `这份建议对应第 ${proposalRange.from}–${proposalRange.to} 条，当前批次是第 ${batch.from}–${batch.to} 条；应用只写回建议范围。`,
+      });
+    }
+    ai.warnings.forEach((warning, idx) => {
+      items.push({
+        id: `warn-${idx}`,
+        level: 2,
+        tone: 'warn',
+        text: warning,
+      });
+    });
+    return items;
+  });
 </script>
+
+{#snippet invalidActions()}
+  <PopoverControl bind:open={regenConfirmOpen} align="right" width={300} ariaLabel="重新生成确认">
+    {#snippet trigger({ toggle })}
+      <button type="button" class="aiw-link" onclick={toggle}>重新生成</button>
+    {/snippet}
+    {#snippet children({ close })}
+      <div class="regen-confirm">
+        <div class="rc-title">用外部 API 重新生成？</div>
+        <div class="rc-row"><span>模型</span><b>{aiModelLabel}</b></div>
+        <div class="rc-row"><span>预计</span><b>{regenEtaLabel}</b></div>
+        <div class="rc-note">
+          会按当前批次范围重新请求一次；生成过程中可随时点击停止中断。
+        </div>
+        <div class="rc-actions">
+          <MacButton variant="ghost" size="sm" onclick={close}>取消</MacButton>
+          <MacButton
+            variant="primary"
+            size="sm"
+            onclick={() => {
+              close();
+              setAiChannel('api');
+              void startAiPolish();
+            }}
+          >
+            确认生成
+          </MacButton>
+        </div>
+      </div>
+    {/snippet}
+  </PopoverControl>
+  <button type="button" class="aiw-link danger" onclick={() => void discardAiProposal()}>丢弃</button>
+{/snippet}
+
+{#snippet diffCell(row: (typeof rows)[number])}
+  <!--
+    P6-1：左列 A 用 --diff-del-bg / --diff-del-ink 标**删改**。
+    这是这一页的灵魂功能 —— 旧代码左右两列都是纯白字，用户只能肉眼找茬。
+    复用 lib/textDiff 的 charDiff（与 DualView / SecondOpinionCard 同一套语义色）。
+
+    A6 硬约束：diff 只在首次遇到这一对文本时算一次（DiffCache），
+    勾选/取消某行不会重算整张表。
+  -->
+  {#if row.changed}
+    {#each diffSegments(row.before, row.after) as seg}
+      {#if seg.op === 'del'}<mark class="del">{seg.text}</mark>{:else if seg.op === 'eq'}{seg.text}{/if}
+    {/each}
+  {:else}
+    {row.before}
+  {/if}
+{/snippet}
 
 <WorkbenchDiffLayout
   framed={true}
@@ -352,6 +524,7 @@
       summary={paramsSummary}
       highlighted={restricted || ai.mode === 'dual'}
       busy={ai.generating || ai.applying}
+      manageTemplates={true}
       source={{
         source: ai.mode,
         hasB: dual.exists,
@@ -381,6 +554,18 @@
         onStep: stepAiBatch,
         onSize: setAiBatchSize,
         onReset: resetAiBatch,
+        // K-2a：时间锚定分段（开关即生效，胶囊代替裸条号）
+        plan: ai.plan,
+        planOn: ai.segmentsOn,
+        planIndex: ai.planIndex,
+        fmt: tcShort,
+        onPlanToggle: (on: boolean) => {
+          setAiBatchOn(on);
+          if (on) rebuildAiPlan();
+        },
+        onPlanSelect: selectAiSegment,
+        onPlanStep: stepAiSegment,
+        onPlanRebuild: rebuildAiPlan,
       }}
     >
       {#snippet footerLink()}
@@ -406,20 +591,20 @@
 
     {#if ai.proposal}
       <div class="aiw-status-inline">
+        <!--
+          P6-3：原来这里是「外部手动」+「双源」+「qwen3.8-27b」三个独立胶囊，
+          一长串元数据把右区挤满。现在**合并成一枚极简状态标签**：
+          图标 + 一个词；「双源」与模型名收进这枚标签的悬停气泡（一行一条）。
+          顶栏右侧因此从 6 个元素降到 3 个。
+        -->
         <span
-          class="aiw-chip accent"
-          title={ai.proposal.entry === 'manual'
-            ? '从外部模型复制提示词、再把回复粘回来的结果'
-            : ai.proposal.entry === 'cli'
-              ? '外部 Agent 通过 kikusub CLI 提交的提案'
-              : ai.proposal.entry === 'skill'
-                ? '由随包 Agent 技能写出的提案文件'
-                : '在本机「生成润色建议」里调用模型得到的结果'}
-        >{aiEntryLabel()}</span>
-        {#if ai.proposal.source.digest_b}<span class="aiw-chip">双源</span>{/if}
-        {#if ai.proposal.model && ai.proposal.model !== 'manual-paste'}
-          <span class="aiw-mono">{ai.proposal.model}</span>
-        {/if}
+          class="aiw-chip accent aiw-status-pill"
+          title={statusPillTitle}
+          aria-label={statusPillTitle}
+        >
+          <Icon name={ai.proposal.entry === 'manual' ? 'paste' : 'sparkle'} size={11} />
+          <span>{statusPillLabel}</span>
+        </span>
         {#if ai.mode === 'dual'}
           <MacButton
             variant="ghost"
@@ -434,7 +619,7 @@
           loading={ai.loading}
           generating={ai.generating}
           saving={ai.saving}
-          onReload={() => void loadAiProposal(true)}
+          onReload={() => void loadAiProposal(true).then(() => clearDiffCache())}
           onSaveAs={() => void saveAiProposalAs()}
           onDiscard={() => void discardAiProposal()}
         />
@@ -445,59 +630,80 @@
   {/snippet}
 
   {#snippet right()}
-    {#if ai.channel === 'api'}
-      {#if !apiReady && aiSetup.loaded}
+    {#if app.cues.length && (ai.proposal || ai.generating)}
+      {#if ai.channel === 'api'}
+        {#if !apiReady && aiSetup.loaded}
+          <MacButton
+            variant="secondary"
+            size="sm"
+            onclick={() => openSettings('ai')}
+            title="设置 → Agent 与 AI 里启用并配置 API Key"
+          >
+            去设置
+          </MacButton>
+        {/if}
+        {#if ai.generating}
+          <MacButton
+            variant="destructive"
+            size="sm"
+            disabled={ai.cancelling}
+            onclick={cancelAiPolish}
+            title={ai.cancelling ? '正在中断连接…' : '立即停止并断开当前请求'}
+          >
+            {ai.cancelling ? '正在中断…' : '停止'}
+          </MacButton>
+        {/if}
         <MacButton
           variant="secondary"
           size="sm"
-          onclick={() => openSettings('ai')}
-          title="设置 → AI 优化里启用并配置 API Key"
+          onclick={startAiPolish}
+          disabled={ai.generating || !app.cues.length || !apiReady}
+          title={apiReady
+            ? '生成一份润色建议（不修改字幕）'
+            : '先在设置 → Agent 与 AI 里启用并配置 API Key'}
         >
-          去设置
+          {ai.generating ? `生成中 ${ai.progress}%` : 'API 生成'}
+        </MacButton>
+      {:else}
+        <MacButton
+          variant="secondary"
+          size="sm"
+          onclick={() => void copyAiPrompt()}
+          disabled={!app.cues.length}
+          title={aiBatchActive()
+            ? '复制当前批次或分段的提示词'
+            : ai.longMode
+              ? '复制当前分段的提示词'
+              : '复制提示词；可粘到任意网页版模型，再把回复粘回来'}
+        >
+          复制提示词
+        </MacButton>
+        <MacButton
+          variant="primary"
+          size="sm"
+          onclick={openPasteSheet}
+          disabled={!app.cues.length}
+          title={aiBatchActive() || ai.longMode ? '粘贴当前分段的模型回复' : '粘贴模型返回的 SRT'}
+        >
+          粘贴结果
         </MacButton>
       {/if}
-      {#if ai.generating}
-        <MacButton variant="ghost" size="sm" onclick={cancelAiPolish}>取消</MacButton>
-      {/if}
-      <MacButton
-        variant="primary"
-        size="sm"
-        onclick={startAiPolish}
-        disabled={ai.generating || !app.cues.length || !apiReady}
-        title={apiReady
-          ? '生成一份润色建议（不修改字幕）'
-          : '先在设置 → AI 优化里启用并配置 API Key'}
-      >
-        {ai.generating ? `生成中 ${ai.progress}%` : '生成润色建议'}
-      </MacButton>
-    {:else}
-      <MacButton
-        variant="secondary"
-        size="sm"
-        onclick={() => void copyAiPrompt()}
-        disabled={!app.cues.length}
-        title={aiBatchActive()
-          ? '复制本批的提示词；只包含这一批的条目'
-          : ai.longMode
-            ? '复制当前分段的提示词'
-            : '复制提示词；可粘到任意网页版模型，再把回复粘回来'}
-      >
-        {aiBatchActive() ? '复制本批提示词' : ai.longMode ? '复制本段提示词' : '复制提示词'}
-      </MacButton>
-      <MacButton
-        variant="primary"
-        size="sm"
-        onclick={openPasteSheet}
-        disabled={!app.cues.length}
-        title={aiBatchActive() || ai.longMode ? '粘贴当前分段的模型回复' : '粘贴模型返回的 SRT'}
-      >
-        粘贴回复
-      </MacButton>
     {/if}
   {/snippet}
 
   {#snippet rail()}
-    {#if ai.mode === 'dual' && ai.longMode && ai.segments.length}
+    {#if ai.segmentsOn && ai.plan.segments.length > 1}
+      <SegmentPlannerBar
+        compact
+        enabled={ai.segmentsOn}
+        plan={ai.plan}
+        index={ai.planIndex}
+        doneIndexes={donePlanIndexes}
+        disabled={ai.generating || ai.applying}
+        fmt={tcShort}
+        onSelect={selectAiSegment}
+      />
+    {:else if ai.mode === 'dual' && ai.longMode && ai.segments.length > 1}
       <SegmentRail
         compact
         label={`长片分段 · 已回填 ${filledCount}/${ai.segments.length}`}
@@ -509,45 +715,9 @@
     {/if}
   {/snippet}
 
-  {#snippet banners()}
-    {#if invalid}
-      <div class="aiw-banner err">
-        <Icon name="warn" size={11} />
-        <span>
-          源文本已变化：这份建议是针对另一版字幕生成的，应用会被拒绝。请重新生成或重新粘贴后再应用。
-        </span>
-        <button
-          type="button"
-          class="aiw-link"
-          onclick={() => {
-            setAiChannel('api');
-            void startAiPolish();
-          }}
-        >
-          重新生成
-        </button>
-      </div>
-    {:else if visibleErrors.length}
-      <div class="aiw-banner err"><Icon name="warn" size={11} /><span>{visibleErrors[0]}</span></div>
-    {:else if rangeMismatch && proposalRange}
-      <div class="aiw-banner warn">
-        <Icon name="warn" size={11} />
-        <span>
-          这份建议覆盖第 {proposalRange.from}–{proposalRange.to} 条，当前处理批次是第
-          {batch.from}–{batch.to} 条：应用只写回建议自己的范围，范围外不动。
-        </span>
-      </div>
-    {/if}
-
-    {#if ai.warnings.length}
-      <div class="aiw-banner warn">
-        <Icon name="warn" size={11} />
-        <span>
-          {ai.warnings.slice(0, 3).join('；')}{ai.warnings.length > 3
-            ? ` …另有 ${ai.warnings.length - 3} 条提示`
-            : ''}
-        </span>
-      </div>
+  {#snippet status()}
+    {#if statusItems.length}
+      <StatusStrip items={statusItems} />
     {/if}
   {/snippet}
 
@@ -584,7 +754,7 @@
                 <span class="aiw-idx">#{row.i}</span>
               </div>
 
-              <div class="aiw-cell">{row.before}</div>
+              <div class="aiw-cell">{@render diffCell(row)}</div>
 
               {#if dualVisible}
                 <div
@@ -633,7 +803,7 @@
                     onclick={startAiPolish}
                     disabled={ai.generating}
                   >
-                    {ai.generating ? `生成中 ${ai.progress}%` : '生成建议'}
+                    {ai.generating ? `生成中 ${ai.progress}%` : 'API 生成'}
                   </MacButton>
                 {:else}
                   <MacButton variant="primary" size="md" onclick={() => openSettings('ai')}>
@@ -647,8 +817,8 @@
                 <MacButton variant="primary" size="md" onclick={() => void copyAiPrompt()}>
                   复制提示词
                 </MacButton>
-                <MacButton variant="secondary" size="md" onclick={() => void quickClipboardPaste()}>
-                  ⌘V 粘贴结果
+                <MacButton variant="secondary" size="md" onclick={openPasteSheet}>
+                  粘贴结果
                 </MacButton>
                 <MacButton variant="ghost" size="md" onclick={importAiProposal}>
                   导入建议文件
@@ -669,7 +839,12 @@
         {/if}
         <span class="final-head">
           AI 终稿
-          <span class="aiw-hint">双击可改</span>
+          <!-- P6-4：失效时表头挂一枚灰标，配合整表降透明，说明勾选为什么点不动。 -->
+          {#if invalid}
+            <span class="stale-chip" title="源文本已变化，这份建议已失效">已失效</span>
+          {:else}
+            <span class="aiw-hint">双击可改</span>
+          {/if}
         </span>
         <span></span>
       </div>
@@ -694,6 +869,7 @@
               class:dual={dualVisible}
               class:changed={row.changed}
               class:off={!row.accepted}
+              class:stale={invalid}
             >
               <div class="aiw-time">
                 <button class="aiw-tc" onclick={() => goto(row)} title="回到核对台定位这一句">
@@ -702,7 +878,7 @@
                 <span class="aiw-idx">#{row.i}</span>
               </div>
 
-              <div class="aiw-cell">{row.before}</div>
+              <div class="aiw-cell">{@render diffCell(row)}</div>
 
               {#if dualVisible}
                 <div
@@ -739,7 +915,19 @@
                     spellcheck="false"
                   ></textarea>
                 {:else}
-                  <span class="txt">{row.after}</span>
+                  <!--
+                    P6-1：右列终稿用 --diff-ins-bg / --diff-ins-ink 标**新增**。
+                    <mark class="ins"> 与 DualView 同一套语义色。
+                  -->
+                  <span class="txt"
+                    >{#if row.changed}
+                      {#each diffSegments(row.before, row.after) as seg}
+                        {#if seg.op === 'ins'}<mark class="ins">{seg.text}</mark>{:else if seg.op === 'eq'}{seg.text}{/if}
+                      {/each}
+                    {:else}
+                      {row.after}
+                    {/if}
+                  </span>
                   {#if ai.edits[row.i] !== undefined}<span class="tag">已手改</span>{/if}
                   {#if showNotes && row.note}
                     <span class="note-inline" title={row.note}>{row.note}</span>
@@ -761,8 +949,13 @@
                 <button
                   class="aiw-pin"
                   class:on={row.accepted}
+                  disabled={invalid}
                   onclick={() => toggleAiAccept(row.i)}
-                  title={row.accepted ? '已采纳（点击排除）' : '已排除（点击采纳）'}
+                  title={invalid
+                    ? '建议已失效：源文本变了，勾选不会生效'
+                    : row.accepted
+                      ? '已采纳（点击排除）'
+                      : '已排除（点击采纳）'}
                   aria-label={row.accepted ? `排除第 ${row.i} 条` : `采纳第 ${row.i} 条`}
                 >
                   <Icon name="check" size={11} />
@@ -775,7 +968,7 @@
     </div>
 
     <AiApplyBar
-      applyLabel={`应用采纳${acceptedCount ? ` · ${acceptedCount}` : ''}`}
+      applyLabel="应用到核对台"
       accepted={acceptedCount}
       changed={changedCount}
       busy={ai.applying}
@@ -792,79 +985,26 @@
             理由
           </label>
         {/if}
-        <PopoverControl bind:open={applyMenuOpen} align="right" width={184} ariaLabel="更多应用方式">
-          {#snippet trigger({ open: isOpen, toggle })}
-            <MacButton
-              variant="ghost"
-              size="sm"
-              active={isOpen}
-              onclick={toggle}
-              disabled={invalid}
-              title={invalid
-                ? '源文本已变化：重新生成后才能应用'
-                : '更多应用方式（会忽略右侧的采纳/排除）'}
-            >
-              <span>更多应用</span>
-              <Icon name="chevron-down" size={10} />
-            </MacButton>
-          {/snippet}
-
-          {#snippet children({ close })}
-            <div class="apply-menu" role="menu">
-              <button
-                type="button"
-                class="apply-menu-item"
-                role="menuitem"
-                onclick={() => {
-                  close();
-                  if (
-                    window.confirm(
-                      '应用全部差异？\n\n会忽略右侧逐条的采纳/排除，把所有与 A 不同的条目写回核对台。\n⌘Z 可整批退回。',
-                    )
-                  ) {
-                    void applyAiAllDiffs();
-                  }
-                }}
-              >
-                全部差异 · 忽略采纳
-              </button>
-              <button
-                type="button"
-                class="apply-menu-item"
-                role="menuitem"
-                onclick={() => {
-                  close();
-                  if (
-                    window.confirm(
-                      '整列应用 AI 终稿？\n\n会无视右侧的采纳/排除，把整栏写回核对台。\n⌘Z 可整批退回。',
-                    )
-                  ) {
-                    void applyAiWholeColumn();
-                  }
-                }}
-              >
-                整列应用 · 无视采纳
-              </button>
-            </div>
-          {/snippet}
-        </PopoverControl>
       {/snippet}
     </AiApplyBar>
   {/if}
 </WorkbenchDiffLayout>
 
-<SrtPasteSheet
-  bind:open={ai.pasteOpen}
-  bind:value={ai.pasteText}
-  title={pasteTitle}
-  subtitle={pasteSubtitle}
-  parsing={ai.parsing}
-  parseLabel={aiBatchActive() ? '解析并回填本批' : ai.longMode ? '解析并回填本段' : '解析成建议'}
-  replaceWarning={Boolean(ai.proposal)}
-  hint="条数不符整段拒绝 · ⌘Enter 解析"
-  onParse={parsePaste}
-  onImportFile={importAiProposal}
-/>
+{#if app.view === 'polish'}
+  <AiConfirmSheet />
+  <SrtPasteSheet
+    bind:open={ai.pasteOpen}
+    bind:value={ai.pasteText}
+    title={pasteTitle}
+    subtitle={pasteSubtitle}
+    parsing={ai.parsing}
+    parseLabel={aiBatchActive() ? '解析并回填本批' : ai.longMode ? '解析并回填本段' : '解析成建议'}
+    replaceWarning={Boolean(ai.proposal)}
+    hint="条数不符整段拒绝 · ⌘Enter 解析"
+    onParse={parsePaste}
+    onImportFile={importAiProposal}
+  />
+{/if}
 
 <GlossaryDrawer />
 
@@ -890,6 +1030,56 @@
   .aiw-cols.dual,
   .aiw-row.dual {
     grid-template-columns: 88px minmax(0, 0.9fr) minmax(0, 0.9fr) minmax(0, 1.15fr) 54px;
+  }
+
+  /* P6-4：表头的「已失效」灰标。 */
+  .stale-chip {
+    display: inline-flex;
+    align-items: center;
+    height: 15px;
+    padding: 0 5px;
+    border-radius: var(--rad-pill);
+    background: var(--fill);
+    box-shadow: inset 0 0 0 1px var(--well-line);
+    color: var(--ink-3);
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.01em;
+    vertical-align: middle;
+  }
+
+  /* P6-5：失效横幅的「重新生成」二次确认弹层。 */
+  .regen-confirm {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+  .rc-title {
+    font-size: var(--fs-ui);
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .rc-row {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    font-size: 12px;
+    color: var(--ink-3);
+  }
+  .rc-row b {
+    color: var(--ink);
+    font-weight: 550;
+  }
+  .rc-note {
+    font-size: 11px;
+    line-height: 16px;
+    color: var(--ink-3);
+  }
+  .rc-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+    margin-top: var(--sp-1);
   }
 
   .polish-empty-cols {
@@ -920,6 +1110,23 @@
   }
   .aiw-row.off {
     opacity: 0.42;
+  }
+  /**
+   * P6-4：**失效态**（源指纹对不上，应用会被拒绝）。
+   *
+   * 独立类名，**不复用 `.off`**（`.off` 是「这一条被排除」，语义不同；
+   * 失效要的是「整表禁用」）。红条 + 红字已经警示过了，但亮蓝勾还在骗人 ——
+   * 现在整表降透明度并禁用勾选。
+   */
+  .aiw-row.stale {
+    opacity: 0.45;
+  }
+  .aiw-row.stale .aiw-pin,
+  .aiw-row.stale .row-play-btn {
+    pointer-events: none;
+  }
+  .aiw-row.stale .final-cell {
+    pointer-events: none;
   }
 
   .final-cell {
@@ -971,38 +1178,14 @@
     display: flex;
     align-items: center;
     justify-content: flex-end;
-    gap: var(--sp-1);
+    /* P6-2：试听按钮与勾选框拉开 ≥16px —— 旧值 8px，两个控件挨在一起，
+       手指点试听时容易误勾。 */
+    gap: var(--sp-4);
     min-height: 22px;
   }
   .empty-actions {
     display: flex;
     gap: var(--sp-2);
     margin-top: var(--sp-1);
-  }
-
-  .apply-menu {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    margin: calc(-1 * var(--sp-2));
-    padding: var(--sp-1);
-  }
-  .apply-menu-item {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    color: var(--ink);
-    font: inherit;
-    font-size: 12px;
-    line-height: 18px;
-    text-align: left;
-    padding: 6px var(--sp-2);
-    border-radius: var(--rad-xs);
-    cursor: default;
-    white-space: nowrap;
-  }
-  .apply-menu-item:hover {
-    background: var(--accent-soft);
-    color: var(--accent-text);
   }
 </style>

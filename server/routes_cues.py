@@ -17,11 +17,29 @@ from pydantic import BaseModel, Field
 
 from core import ai_proposal as proposals
 from core import export_naming
+from core import sensitive as sensitive_mode
 from core import settings as settings_store
 from core.ass import ass_to_bilingual, cues_to_ass
 from core.audit import load_audit_payload
-from core.clip_range import clip_tag, clip_window, safe_label, select_cues_in_range, shift_cues_to_clip
+from core.clip_range import (
+    clip_tag,
+    clip_window,
+    coalesce_adjacent_segments,
+    normalize_segments,
+    safe_label,
+    segments_tag,
+    select_and_shift_cues_for_segments,
+    select_cues_in_range,
+    shift_cues_to_clip,
+)
+from core.dual_scope import format_clock
 from core.i18n import bilingual_entries, merge_translation_texts, target_cues
+from core.punctuation_clean import (
+    LONG_CARD_DURATION,
+    clean_cue_text,
+    normalize_pause_style,
+    normalize_target_ellipsis,
+)
 from core.subtitles import (
     SubtitleCue,
     cues_from_subtitle_file,
@@ -33,11 +51,12 @@ from core.subtitles import (
 )
 from core.textio import next_available_path, write_text_atomic
 
-from .deps import get_session
+from .deps import get_session, note_actor_activity, resolve_scope
 
 log = logging.getLogger(__name__)
 from .security import require_token
 from .sessions import Session, TranslationTrack
+from . import workspace as workspace_store
 
 router = APIRouter(tags=["cues"], dependencies=[Depends(require_token)])
 
@@ -46,6 +65,9 @@ class Cue(BaseModel):
     start: float
     end: float
     text: str = ""
+    # 稳定身份（2026-12-08）：疑难句标记按它跟随字幕。缺省空串 = 由服务层补号，
+    # 所以旧客户端 / 旧脚本不带这个字段也照样能用。
+    id: str = ""
 
 
 class CueList(BaseModel):
@@ -121,16 +143,57 @@ class ReplaceAllRequest(BaseModel):
     texts: list[str] | None = None
 
 
+class ApplyRangeRequest(BaseModel):
+    """把一段候选字幕写进 `[start, end]` 区间（音频急救「采纳」的唯一入口）。
+
+    语义与核对台「转写选区」完全一致：只替换真正被区间覆盖的旧字幕，其余原样
+    保留，邻句边界自动避让（复用 `server.jobs.merge_replace_range`，它是纯函数
+    且已经处理这些事情）。**一步历史**，`\u2318Z` 可退。
+    """
+
+    start: float
+    end: float | None = None
+    cues: list[Cue] = Field(default_factory=list)
+    # 历史列表里显示的操作说明；留空回落到「替换选区 …」。
+    label: str = ""
+
+
+class CleanPunctRequest(BaseModel):
+    """后端/CLI 统一标点清理请求（支持章节/时间/条号作用域锁与双轨原子清理）。"""
+
+    chapter: str = ""
+    start: float | None = None
+    end: float | None = None
+    from_index: int | None = None
+    to_index: int | None = None
+    all_scopes: bool = False
+    tracks: str = "both"  # "source" | "target" | "both"
+    lang: str = ""  # 默认当前活跃译文轨（优先 zh-Hans）
+    mid: str = "delete"  # "delete" | "half" | "full"
+    ellipsis: str = "trailing"  # "trailing" | "all" | "keep"
+    target_ellipsis: str | bool = "trailing"  # "trailing" | "all" | "keep" | bool
+    target_pause: str | bool = "half"  # "half" | "wide" | "keep" | bool
+    target_collapse: bool = True
+    flatten_newlines: bool = False
+    skip_long_cards: bool = True
+    dry_run: bool = False
+    label: str = ""
+
+
 class ExportRequest(BaseModel):
     format: str = "SRT"
     save_beside: bool = False
     # source = 只导原文（默认，行为与历史一致）；target = 只导译文；both = 双语（一条两行）
     track: str = "source"
     lang: str = ""
-    # 片段范围（0 / 0 = 全片）：导出平移归零后的这一段字幕，文件名带范围标签。
+    # 片段范围（0 / 0 = 全片）：默认导出平移归零后的这一段字幕（配单章切片视频）；
+    # keep_absolute_timeline=True 时保留原片绝对时间轴（方便直接挂全片播放器校对）。
     clip_start: float = 0.0
     clip_end: float = 0.0
     clip_label: str = ""
+    # 多选章节：有序的多段原片窗口（与成片导出同一口径）。为空时回退读 clip_start / clip_end。
+    segments: list[dict] = Field(default_factory=list)
+    keep_absolute_timeline: bool = False
     # ASS 导出可选携带字体/字号/颜色/双语主副行样式
     style: dict | None = None
 
@@ -140,7 +203,8 @@ class ImportPathRequest(BaseModel):
 
 
 def _to_dicts(cues: list[SubtitleCue]) -> list[dict]:
-    return [{"start": c.start, "end": c.end, "text": c.text} for c in cues]
+    # id 必须回传：渲染层的疑难标记按它定位，缺了这个字段标记会立刻失效。
+    return [{"start": c.start, "end": c.end, "text": c.text, "id": c.id} for c in cues]
 
 
 def _cache_disk_qa(session: Session) -> None:
@@ -178,6 +242,11 @@ def _snapshot(
         "review_source": dict(session.review_source),
         # 校对断点是工作区状态：撤销 / 重做 / 历史跳转必须一起回滚。
         "bookmark": session.bookmark_state(),
+        # 疑难句标记（人工「待回听 / 低把握」）同理：与 cues 同一条时间线。
+        "uncertain": session.uncertain_state(),
+        # 上一次整表替换因 id 对不上而丢掉的标记条数（BUG-2：docstring 承诺过但没实现）。
+        # 只有真正丢过才出现，避免每个响应都多一个恒为 0 的字段。
+        **({"uncertain_dropped": session.last_uncertain_dropped} if session.last_uncertain_dropped else {}),
     }
     if include_client_state:
         # 只有撤销 / 重做 / 历史跳转才回传渲染层本地状态；普通编辑的响应
@@ -188,6 +257,11 @@ def _snapshot(
         # 「只动句读」的改动被静默对齐的下标：渲染层只就地改本地 base。
         data["rebased"] = {lang: list(idx) for lang, idx in rebased.items()}
     return data
+
+
+def _cue_from(item: Cue) -> SubtitleCue:
+    """请求体 → 内核字幕对象：id 原样带过去（空串由 `_copy` 统一补号）。"""
+    return SubtitleCue(start=item.start, end=item.end, text=item.text, id=item.id)
 
 
 def _validate(start: float, end: float) -> None:
@@ -217,17 +291,25 @@ def _draft_stem(stem: str) -> str:
 
 
 def _draft_path(request: Request, session: Session) -> Path:
-    """工作草稿放在运行数据目录，绝不占用导出文件夹里的交付文件名。
+    """工作区快照的落盘路径：`{output_dir}/{stem}.{media_cache_key}.workspace.json`。
 
-    文件名沿用旧界面的 `{stem}.autosave_draft.srt`：两个界面共用同一份草稿，
-    用户在桌面版里接着 Legacy 的进度核对时不会出现两套互相覆盖的备份。
+    按媒体指纹分段，是因为旧草稿只用 `{stem}`：两个文件夹里的 `01.mp4` 会
+    直接互相覆盖字幕和译文（清单 §3.1 缺陷 5）。未绑定媒体时退回旧命名，
+    保证「还没导入片子」这类边缘情况不会拿到一个空路径。
     """
     stem = _draft_stem(_media_stem(request, session))
-    return Path(request.app.state.config.output_dir) / f"{stem}.autosave_draft.srt"
+    key = str(session.media_key or "")
+    output_dir = Path(request.app.state.config.output_dir)
+    if not key:
+        return output_dir / f"{stem}.autosave_draft.srt"
+    return workspace_store.workspace_path(output_dir, session.media_path or stem, key)
 
 
 def _draft_i18n_path(request: Request, session: Session) -> Path:
-    """译文轨的暂存文件：与 SRT 草稿同名，独立一份，避免破坏 SRT 的通用性。"""
+    """旧版译文暂存文件路径：**只读**用（迁移与「最近项目」探测）。
+
+    新写入永远进 `.workspace.json`；这个函数留着是为了不给旧数据挖坑。
+    """
     stem = _draft_stem(_media_stem(request, session))
     return Path(request.app.state.config.output_dir) / f"{stem}.autosave_draft.i18n.json"
 
@@ -261,26 +343,48 @@ def _load_companion_i18n(i18n_path: Path, cue_count: int) -> list[TranslationTra
     return matched
 
 
-def _draft_info(path: Path) -> dict:
+def _draft_info(
+    path: Path,
+    *,
+    request: Request | None = None,
+    session: Session | None = None,
+) -> dict:
+    """工作区快照的概况。新格式直接读 JSON；旧格式按 SRT 兜底探测。
+
+    返回的字段名字沿用旧接口（`exists` / `path` / `count` / `saved_at` /
+    `translation_langs`），只多一个 `source` 说明这份草稿是新快照还是旧文件，
+    渲染层据此决定要不要提示「已自动对齐恢复」。
+    """
+    empty = {
+        "exists": False,
+        "path": str(path),
+        "count": 0,
+        "saved_at": 0.0,
+        "translation_langs": [],
+        "source": "none",
+    }
+    # 优先看新快照：当前媒体的指纹路径。
+    if session is not None and request is not None:
+        output_dir = request.app.state.config.output_dir
+        located = workspace_store.locate_for_media(session, output_dir)
+        if located is not None:
+            snapshot, snapshot_path = located
+            translations = snapshot.get("translations") or {}
+            return {
+                "exists": True,
+                "path": str(snapshot_path),
+                "count": len(snapshot.get("cues") or []),
+                "saved_at": float(snapshot.get("saved_at") or 0.0),
+                "translation_langs": sorted(str(k) for k in translations),
+                "source": "workspace",
+            }
     if not path.exists():
-        return {
-            "exists": False,
-            "path": str(path),
-            "count": 0,
-            "saved_at": 0.0,
-            "translation_langs": [],
-        }
+        return empty
     try:
         stat = path.stat()
         cues = srt_to_cues(path.read_text(encoding="utf-8-sig", errors="replace"))
     except OSError:
-        return {
-            "exists": False,
-            "path": str(path),
-            "count": 0,
-            "saved_at": 0.0,
-            "translation_langs": [],
-        }
+        return empty
     i18n_path = path.with_name(f"{path.stem}.i18n.json")
     tracks = _load_companion_i18n(i18n_path, len(cues))
     return {
@@ -289,6 +393,7 @@ def _draft_info(path: Path) -> dict:
         "count": len(cues),
         "saved_at": stat.st_mtime,
         "translation_langs": sorted(t.lang for t in tracks),
+        "source": "legacy",
     }
 
 
@@ -309,14 +414,19 @@ def list_cues(session: Session = Depends(get_session)) -> dict:
 
 
 @router.post("/api/cues")
-def replace_cues(payload: CueList, session: Session = Depends(get_session)) -> dict:
+def replace_cues(
+    payload: CueList,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
     """整表替换：导入 SRT、设为基线、追加局部转写都走这里。"""
     cues = []
     for item in payload.cues:
         _validate(item.start, item.end)
-        cues.append(SubtitleCue(start=item.start, end=item.end, text=item.text))
+        cues.append(_cue_from(item))
     label = (payload.label or "").strip() or f"替换全部字幕（{len(cues)} 条）"
     rebased = session.replace_review(cues, label=label)
+    note_actor_activity(request, session, label)
     return _snapshot(session, rebased=rebased)
 
 
@@ -429,88 +539,90 @@ def import_cues(
 
 @router.get("/api/cues/draft")
 def get_draft(request: Request, session: Session = Depends(get_session)) -> dict:
-    """查询当前媒体的工作草稿是否存在、多少条、最后写入时间。"""
-    return _draft_info(_draft_path(request, session))
+    """查询当前媒体的工作区快照：是否存在、多少条、最后写入时间。"""
+    return _draft_info(_draft_path(request, session), request=request, session=session)
 
 
 @router.post("/api/cues/draft")
 def save_draft(request: Request, session: Session = Depends(get_session)) -> dict:
-    """把核对台**全部**字幕写进工作草稿。
+    """立刻把核对台全量存成工作区快照（不等待防抖）。
 
-    这是核对精修期间的防丢备份：只写运行数据目录里的 `*.autosave_draft.srt`，
-    不改导出文件夹里的交付文件，也不进入撤回栈（保存本身不是一次编辑）。
+    从 2026-12 的 K-1 起，日常保存**不再依赖这个接口**：`Session.bump()` 之后
+    会自己防抖落盘，GUI / CLI / Agent / 本地批处理一视同仁。这个接口保留给
+    「用户按 ⌘S，要求立刻得到确认」和「退出前显式 Flush」两条路径。
+
+    写的是单文件 `.workspace.json`（无损、原子、按媒体指纹分段），
+    不再写 SRT + `.i18n.json` 那对**有损**文件——后者会把空文本条过滤掉，
+    条数差一条就让整条译文轨被静默丢弃。
     """
     if not session.review_cues:
         raise HTTPException(status_code=409, detail="当前没有可暂存的字幕")
-    path = _draft_path(request, session)
-    write_text_atomic(path, cues_to_srt(session.review_cues))
-
-    # 译文轨一起存：否则重开应用后译文全丢（开发文档 §6.5）
-    i18n_path = _draft_i18n_path(request, session)
-    tracks = {lang: track.to_dict() for lang, track in session.translations.items()}
-    write_text_atomic(
-        i18n_path,
-        json.dumps({"version": 1, "tracks": tracks}, ensure_ascii=False, indent=2) + "\n",
-    )
-
+    output_dir = request.app.state.config.output_dir
+    if not session.media_key:
+        # 还没绑定媒体：没有指纹可分段，退回「纯 SRT 草稿」这唯一一种能写的形态。
+        # 这不是真源路径——一旦绑定了片子，保存立刻切到 `.workspace.json`。
+        path = workspace_store.write_compat_srt(session, output_dir)
+        if not path:
+            raise HTTPException(status_code=500, detail="暂存失败：没有可写的工作目录")
+        return {
+            "exists": True,
+            "path": path,
+            "count": len(session.review_cues),
+            "saved_at": Path(path).stat().st_mtime,
+            "translations": sorted(session.translations),
+            "source": "legacy",
+        }
+    saved = workspace_store.save_now(session, output_dir)
+    path = saved["path"]
+    if not saved["ok"]:
+        raise HTTPException(status_code=500, detail=f"暂存失败：{saved.get('error') or '未知错误'}")
+    # 慢路径兼容：老界面 / 手工排查还认得这份 SRT。它只是副产物，读回来永远走快照。
+    workspace_store.write_compat_srt(session, request.app.state.config.output_dir)
     return {
         "exists": True,
-        "path": str(path),
+        "path": path,
         "count": len(session.review_cues),
-        "saved_at": path.stat().st_mtime,
+        "saved_at": Path(path).stat().st_mtime if path else 0.0,
+        "translations": sorted(session.translations),
     }
 
 
 @router.post("/api/cues/draft/restore")
 def restore_draft(request: Request, session: Session = Depends(get_session)) -> dict:
-    """用工作草稿覆盖核对台（压入撤回栈，⌘Z 可一步退回）。"""
-    path = _draft_path(request, session)
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="还没有可恢复的暂存草稿")
-    try:
-        cues = srt_to_cues(path.read_text(encoding="utf-8-sig", errors="replace"))
-    except OSError as exc:
-        raise HTTPException(status_code=400, detail=f"读取暂存草稿失败：{exc}") from exc
-    if not cues:
-        raise HTTPException(status_code=422, detail="暂存草稿里没有解析出字幕")
-    _cache_disk_qa(session)
-    session.replace_review(
-        cues,
-        label="恢复暂存草稿",
-        source={
-            "kind": "draft",
-            "name": path.name,
-            "path": str(path),
-            "job_id": "",
-            "at": time.time(),
-        },
-        record=False,
-    )
+    """用工作区快照覆盖核对台（压入撤回栈，⌘Z 可一步退回）。
 
+    恢复走 `load_for_session`，它先读无损快照，读不到才只读迁移旧版草稿；
+    条数对不上时按时间锚点对齐并**在响应里如实报告**（`aligned` / `dropped`），
+    不再「只在日志里打一行 warning 就把几百句译文清空」。
+    """
+    output_dir = request.app.state.config.output_dir
+    target = _draft_path(request, session)
+    report = workspace_store.load_for_session(session, output_dir)
+    if not report.get("restored"):
+        raise HTTPException(status_code=404, detail="还没有可恢复的暂存草稿")
+    cues = list(session.review_cues)
+    # 来源口径：这张表现在来自「暂存草稿」，检查器据此与上一版转写报告解耦
+    # （否则会拿另一版字幕的质检数字来删句）。
+    session.review_source = {
+        "kind": "draft",
+        "name": target.name,
+        "path": str(target),
+        "job_id": "",
+        "at": time.time(),
+    }
     # 换了整张表，任何条数对不上的旧轨都已经无法对齐，先丢掉（不留一份错位的轨）
     for lang in list(session.translations):
         if len(session.translations[lang].texts) != len(cues):
             session.drop_translation(lang, record=False)
             log.info("恢复草稿时丢弃错位的译文轨 | lang=%s", lang)
-
-    # 译文轨跟着恢复；文件不存在/损坏就跳过（不允许挡住字幕恢复）
-    restored_langs: list[str] = []
-    i18n_path = _draft_i18n_path(request, session)
-    for track in _load_companion_i18n(i18n_path, len(cues)):
-        # 「恢复草稿」已经在 replace_review 里记了一步；这里只写轨，
-        # 不再为每个语种各压一步。
-        session.set_translation(track, record=False, remember=False)
-        restored_langs.append(track.lang)
-
-    # 上一版留下的「只动了标点」的 base 在这里一次清掉：用户重开工程时不该再看到
-    # 一整列其实没问题的「原文已改」。
+    # 上一版留下的「只动了标点」的 base 在这里一次清掉。
     rebased = session.rebase_translation_base()
-    # 字幕 + 被丢弃的错位轨 + 恢复的译文轨都落定后，再压唯一的一步历史。
     session.record("恢复暂存草稿")
     return {
         **_snapshot(session, rebased=rebased),
-        "source": str(path),
-        "translations": sorted(restored_langs),
+        "source": str(target),
+        "translations": sorted(session.translations),
+        "workspace": report,
     }
 
 
@@ -535,7 +647,7 @@ def replace_all(
         new_cues = []
         for item in payload.cues:
             _validate(item.start, item.end)
-            new_cues.append(SubtitleCue(start=item.start, end=item.end, text=item.text))
+            new_cues.append(_cue_from(item))
 
     lang = ""
     track = None
@@ -595,6 +707,362 @@ def replace_all(
     return _snapshot(session, rebased=rebased)
 
 
+@router.post("/api/cues/apply-range")
+def apply_range(
+    payload: ApplyRangeRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """把一段候选字幕写进 `[start, end]`：只替换区间内的旧句，一步历史。
+
+    音频急救的「采纳」走这里（方案 §1 阶段 B）：用户听完点「采纳 A」，
+    整轨候选的**全部字幕**一次性写进区间，`\u2318Z` 一步可退。
+
+    为什么复用 `merge_replace_range()` 而不是自己合并：它是纯函数、有单测，
+    而且已经处理了「区间外的字幕一条不动」与「新句不得越过邻句边界」。
+    """
+    if not session.review_cues:
+        raise HTTPException(status_code=409, detail="当前没有字幕")
+    start = float(payload.start)
+    end = float(payload.end) if payload.end is not None else None
+    if end is not None and end <= start:
+        raise HTTPException(status_code=422, detail="选区终点必须大于起点")
+    if start < 0:
+        raise HTTPException(status_code=422, detail="起始时间不能为负")
+
+    fresh: list[SubtitleCue] = []
+    for item in payload.cues:
+        _validate(item.start, item.end)
+        if not str(item.text or "").strip():
+            # 空文本不是「删掉这句」，是「这条轨什么都没听出来」——交回给调用方
+            # 决定要不要采纳一条空轨（采纳空轨的语义是删掉区间内字幕，风险太大，
+            # 这里直接拒绝并在界面上禁用按钮）。
+            raise HTTPException(status_code=422, detail="候选里有空字幕，不能采纳")
+        fresh.append(_cue_from(item))
+    if not fresh:
+        raise HTTPException(status_code=422, detail="没有可写入的候选字幕")
+
+    from .jobs import merge_replace_range, target_cue_index
+    from core.cues import _unique_sorted_cues
+
+    raw = _unique_sorted_cues(fresh)
+    with session.lock:
+        before = len(session.review_cues)
+        merged = merge_replace_range(session.review_cues, raw, start, end)
+        label = (payload.label or "").strip()[:120] or (
+            f"音频急救：采纳候选（{len(raw)} 条）"
+        )
+        session.replace_review(
+            merged,
+            label=label,
+            # 与「转写选区」同一语义：区间外条目的译文一条不动，新条目留空待译。
+            keep_translations=True,
+        )
+        session.latest_cues = list(raw)
+        target = target_cue_index(merged, raw, start, end)
+        removed = max(0, before + len(raw) - len(merged))
+    note_actor_activity(
+        request,
+        session,
+        label,
+        focus_index=target,
+        focus_time=start,
+    )
+    log.info(
+        "采纳候选字幕 | %.2fs-%.2fs | 写入 %s 条 | 替换 %s 条 | 共 %s 条",
+        start,
+        end if end is not None else -1.0,
+        len(raw),
+        removed,
+        len(session.review_cues),
+    )
+    return {
+        **_snapshot(session),
+        "applied": "apply_range",
+        "label": label,
+        "start": round(start, 3),
+        "end": round(end, 3) if end is not None else None,
+        "inserted": len(raw),
+        "removed": removed,
+        "target_index": target,
+    }
+
+
+@router.post("/api/cues/clean-punct")
+def clean_punct(
+    payload: CleanPunctRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """内核化标点清理：支持作用域锁、双轨原子清理、译文 base 同步与敏感模式零正文回显。"""
+    tracks_req = str(payload.tracks or "both").strip().lower()
+    if tracks_req not in {"source", "target", "both"}:
+        raise HTTPException(status_code=422, detail=f"无效的 tracks 参数：{payload.tracks}")
+
+    mid_style = str(payload.mid or "delete").strip().lower()
+    if mid_style not in {"delete", "half", "full"}:
+        raise HTTPException(status_code=422, detail=f"无效的 mid 参数：{payload.mid}")
+
+    ell_mode = str(payload.ellipsis or "trailing").strip().lower()
+    if ell_mode not in {"trailing", "all", "keep"}:
+        raise HTTPException(status_code=422, detail=f"无效的 ellipsis 参数：{payload.ellipsis}")
+
+    if isinstance(payload.target_ellipsis, str):
+        t_ell_raw = payload.target_ellipsis.strip().lower()
+        if t_ell_raw not in {"trailing", "all", "keep"}:
+            raise HTTPException(
+                status_code=422, detail=f"无效的 target_ellipsis 参数：{payload.target_ellipsis}"
+            )
+    t_ell = normalize_target_ellipsis(payload.target_ellipsis)
+
+    if isinstance(payload.target_pause, str):
+        t_pause_raw = payload.target_pause.strip().lower()
+        if t_pause_raw not in {"half", "wide", "keep"}:
+            raise HTTPException(
+                status_code=422, detail=f"无效的 target_pause 参数：{payload.target_pause}"
+            )
+    t_pause = normalize_pause_style(payload.target_pause)
+
+    total = len(session.review_cues)
+    if total == 0:
+        raise HTTPException(status_code=409, detail="当前没有可清理的字幕")
+
+    resolved_scope = resolve_scope(
+        session,
+        request=request,
+        chapter=payload.chapter or None,
+        from_time=payload.start,
+        to_time=payload.end,
+        from_index=payload.from_index,
+        to_index=payload.to_index,
+        all_scopes=payload.all_scopes,
+        use_active_scope=True,
+    )
+    if resolved_scope is not None:
+        if resolved_scope.get("cue_count", 0) == 0 or resolved_scope.get("cue_from") is None:
+            raise HTTPException(
+                status_code=409,
+                detail=f"作用域「{resolved_scope.get('label') or resolved_scope.get('range_tc')}」内暂无字幕",
+            )
+        lo = int(resolved_scope["cue_from"]) - 1
+        hi = int(resolved_scope["cue_to"]) - 1
+    else:
+        lo = 0
+        hi = total - 1
+
+    req_lang = str(payload.lang or "").strip()
+    if req_lang:
+        active_lang = req_lang
+    elif "zh-Hans" in session.translations:
+        active_lang = "zh-Hans"
+    elif session.translations:
+        active_lang = sorted(session.translations.keys())[0]
+    else:
+        active_lang = "zh-Hans"
+
+    track = session.translations.get(active_lang)
+    track_usable = track is not None and len(track.texts) == total
+    if tracks_req == "target":
+        if track is None:
+            raise HTTPException(status_code=404, detail=f"没有 {active_lang} 译文轨")
+        if not track_usable:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{active_lang} 译文轨与原文条数不一致（{len(track.texts)} / {total}）",
+            )
+
+    want_source = tracks_req in {"source", "both"}
+    want_target = tracks_req in {"target", "both"} and track_usable
+    effective_tracks = (
+        "both" if (want_source and want_target) else ("target" if want_target else "source")
+    )
+
+    is_sensitive = session.mode == sensitive_mode.MODE_SENSITIVE
+
+    new_cues = [SubtitleCue(c.start, c.end, c.text) for c in session.review_cues]
+    changed_source: list[int] = []
+    skipped_source: list[int] = []
+    source_end_marks = 0
+    source_mid_marks = 0
+    source_newlines = 0
+    samples: list[dict] = []
+
+    if want_source:
+        for idx in range(lo, hi + 1):
+            old_text = new_cues[idx].text
+            do_flatten = bool(payload.flatten_newlines) and not (
+                payload.skip_long_cards
+                and (float(new_cues[idx].end) - float(new_cues[idx].start)) > LONG_CARD_DURATION
+            )
+            cleaned = clean_cue_text(
+                old_text,
+                flavor="ja",
+                mid=mid_style,  # type: ignore[arg-type]
+                ellipsis=ell_mode,  # type: ignore[arg-type]
+                flatten_newlines_opt=do_flatten,
+            )
+            source_end_marks += cleaned.end
+            source_mid_marks += cleaned.mid
+            source_newlines += cleaned.newlines
+            if cleaned.reverted:
+                skipped_source.append(idx)
+            elif cleaned.text != old_text:
+                changed_source.append(idx)
+                if not is_sensitive and len(samples) < 5:
+                    samples.append(
+                        {
+                            "index": idx + 1,
+                            "track": "source",
+                            "before": old_text,
+                            "after": cleaned.text,
+                        }
+                    )
+                new_cues[idx] = SubtitleCue(
+                    start=new_cues[idx].start,
+                    end=new_cues[idx].end,
+                    text=cleaned.text,
+                )
+
+    new_target_texts: list[str] = list(track.texts) if (want_target and track is not None) else []
+    changed_target: list[int] = []
+    skipped_target: list[int] = []
+    target_end_marks = 0
+    target_mid_marks = 0
+    target_newlines = 0
+    target_samples = 0
+
+    if want_target and track is not None:
+        for idx in range(lo, hi + 1):
+            old_t = new_target_texts[idx]
+            if not old_t.strip():
+                continue
+            do_flatten = bool(payload.flatten_newlines) and not (
+                payload.skip_long_cards
+                and (float(new_cues[idx].end) - float(new_cues[idx].start)) > LONG_CARD_DURATION
+            )
+            cleaned = clean_cue_text(
+                old_t,
+                flavor="target",
+                lang=active_lang,
+                target_ellipsis=t_ell,
+                target_collapse=bool(payload.target_collapse),
+                target_pause=t_pause,
+                flatten_newlines_opt=do_flatten,
+            )
+            target_end_marks += cleaned.end
+            target_mid_marks += cleaned.mid
+            target_newlines += cleaned.newlines
+            if cleaned.reverted:
+                skipped_target.append(idx)
+            elif cleaned.text != old_t:
+                changed_target.append(idx)
+                if not is_sensitive and target_samples < 5:
+                    samples.append(
+                        {
+                            "index": idx + 1,
+                            "track": "target",
+                            "before": old_t,
+                            "after": cleaned.text,
+                        }
+                    )
+                    target_samples += 1
+                new_target_texts[idx] = cleaned.text
+
+    applied = False
+    rebased: dict[str, list[int]] = {}
+    label = ""
+
+    if not payload.dry_run and (changed_source or changed_target):
+        parts: list[str] = []
+        if changed_source:
+            parts.append(f"原文 {len(changed_source)} 条")
+        if changed_target:
+            parts.append(f"译文 {len(changed_target)} 条")
+        scope_label = str((resolved_scope or {}).get("label") or "").strip()
+        scope_prefix = f"{scope_label}：" if scope_label else ""
+        default_label = f"清理标点（{scope_prefix}{' · '.join(parts)}）"
+        label = (payload.label or "").strip()[:120] or default_label
+
+        session.ensure_baseline()
+        if changed_source:
+            rebased = session.replace_review(new_cues, label=label, record=False)
+        if changed_target and track is not None:
+            # 沿用 replace_review 已 rebase 过的 base，既不把刚译好的标成 stale，
+            # 也不抹掉此前真正改字引起的 stale 标记。
+            cur_track = session.translations.get(active_lang) or track
+            session.set_translation(
+                TranslationTrack(
+                    lang=active_lang,
+                    texts=new_target_texts,
+                    base=list(cur_track.base),
+                    created_at=cur_track.created_at,
+                    entry=cur_track.entry,
+                ),
+                label=label,
+                record=False,
+                remember=False,
+            )
+        session.record(label)
+        applied = True
+        note_actor_activity(
+            request,
+            session,
+            label,
+            category="edit",
+            stage="polish",
+            scope_label=scope_label,
+            delta=" · ".join(parts),
+        )
+
+    stale_after = (
+        len(session.stale_translation(active_lang))
+        if active_lang in session.translations
+        else 0
+    )
+
+    resp: dict = {
+        "applied": applied,
+        "dry_run": bool(payload.dry_run),
+        "tracks": effective_tracks,
+        "requested_tracks": tracks_req,
+        "lang": active_lang if (want_target or active_lang in session.translations) else "",
+        "options": {
+            "mid": mid_style,
+            "ellipsis": ell_mode,
+            "target_ellipsis": t_ell,
+            "target_pause": t_pause,
+            "target_collapse": bool(payload.target_collapse),
+            "flatten_newlines": bool(payload.flatten_newlines),
+            "skip_long_cards": bool(payload.skip_long_cards),
+        },
+        "scope": resolved_scope,
+        "range": {"from": lo + 1, "to": hi + 1},
+        "total_in_scope": hi - lo + 1,
+        "changed_source": len(changed_source),
+        "changed_target": len(changed_target),
+        "end_marks": source_end_marks + target_end_marks,
+        "mid_marks": source_mid_marks + target_mid_marks,
+        "newlines": source_newlines + target_newlines,
+        "source_end_marks": source_end_marks,
+        "source_mid_marks": source_mid_marks,
+        "target_end_marks": target_end_marks,
+        "target_mid_marks": target_mid_marks,
+        "skipped": len(skipped_source) + len(skipped_target),
+        "skipped_source": len(skipped_source),
+        "skipped_target": len(skipped_target),
+        "rebased_count": sum(len(v) for v in rebased.values()),
+        "stale_count": stale_after,
+        "can_undo": session.can_undo,
+        "undo_label": session.undo_label(),
+        "label": label,
+        "sensitive": is_sensitive,
+        "redacted": is_sensitive,
+    }
+    if not is_sensitive:
+        resp["samples"] = samples
+    return resp
+
+
 # ---------------------------------------------------------------------------
 # 可回溯历史（50 步，所有工作区动作共用一条时间线）
 #
@@ -605,6 +1073,7 @@ def replace_all(
 @router.post("/api/history/checkpoint")
 def history_checkpoint(
     payload: CheckpointRequest,
+    request: Request,
     session: Session = Depends(get_session),
 ) -> dict:
     """把导出设置 / AI 草稿并进统一工作区历史。
@@ -620,6 +1089,8 @@ def history_checkpoint(
         coalesce=payload.coalesce,
         record=payload.record,
     )
+    if payload.record:
+        note_actor_activity(request, session, f"检查点：{label}")
     return _snapshot(session, include_client_state=True)
 
 
@@ -654,7 +1125,11 @@ def cue_history_jump(
 
 
 @router.post("/api/cues/merge")
-def merge_cues(payload: MergeRequest, session: Session = Depends(get_session)) -> dict:
+def merge_cues(
+    payload: MergeRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
     """合并连续的多条字幕（双语时译文一起拼），一次历史。
 
     前端在音轨上框选两句后右键「合并这 N 句」走这里；时间轴取首尾，
@@ -663,20 +1138,38 @@ def merge_cues(payload: MergeRequest, session: Session = Depends(get_session)) -
     index = session.merge_cues(payload.indices)
     if index < 0:
         raise HTTPException(status_code=422, detail="只能合并两条以上、下标连续的字幕")
+    focus_time = session.review_cues[index].start if 0 <= index < len(session.review_cues) else None
+    note_actor_activity(
+        request,
+        session,
+        session.undo_label() or f"合并第 {index + 1} 条附近字幕",
+        focus_index=index,
+        focus_time=focus_time,
+    )
     return {**_snapshot(session), "index": index}
 
 
 @router.post("/api/cues/delete")
-def delete_cues(payload: DeleteManyRequest, session: Session = Depends(get_session)) -> dict:
+def delete_cues(
+    payload: DeleteManyRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
     """批量删除（底部轨道 ⌘ 多选后按删除键）：一次历史、译文轨同步。"""
     removed = session.delete_cues(payload.indices)
     if not removed:
         raise HTTPException(status_code=422, detail="没有可删除的字幕")
+    note_actor_activity(request, session, f"删除 {removed} 条字幕")
     return {**_snapshot(session), "removed": removed}
 
 
 @router.post("/api/cues/{index}/split")
-def split_cue(index: int, payload: SplitRequest, session: Session = Depends(get_session)) -> dict:
+def split_cue(
+    index: int,
+    payload: SplitRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
     """在音频时间轴的当前位置把一条字幕切成两条；两段都保留完整原文。"""
     left = session.review_cues[index] if 0 <= index < len(session.review_cues) else None
     if left is None:
@@ -686,11 +1179,23 @@ def split_cue(index: int, payload: SplitRequest, session: Session = Depends(get_
     new_index = session.split_cue(index, payload.at)
     if new_index < 0:
         raise HTTPException(status_code=422, detail="切割点太靠近字幕边缘，至少各留 0.05 秒")
+    note_actor_activity(
+        request,
+        session,
+        f"切割第 {index + 1} 条字幕",
+        focus_index=index,
+        focus_time=payload.at,
+    )
     return {**_snapshot(session), "index": index, "new_index": new_index}
 
 
 @router.patch("/api/cues/{index}")
-def patch_cue(index: int, payload: CuePatch, session: Session = Depends(get_session)) -> dict:
+def patch_cue(
+    index: int,
+    payload: CuePatch,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
     if not 0 <= index < len(session.review_cues):
         raise HTTPException(status_code=404, detail=f"第 {index + 1} 条不存在")
     current = session.review_cues[index]
@@ -708,19 +1213,30 @@ def patch_cue(index: int, payload: CuePatch, session: Session = Depends(get_sess
         parts.append("时间")
     label = (payload.label or "").strip()[:120] or f"修改第 {index + 1} 条{'与'.join(parts)}"
     rebased = session.update_cue(index, start, end, text, label=label) or {}
+    note_actor_activity(request, session, label, focus_index=index, focus_time=start)
     return _snapshot(session, rebased=rebased)
 
 
 @router.delete("/api/cues/{index}")
-def delete_cue(index: int, session: Session = Depends(get_session)) -> dict:
+def delete_cue(
+    index: int,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
     """删除一条；同一位置的译文也一起删，后面的轨不会整体错位。"""
     if not session.delete_cue(index):
         raise HTTPException(status_code=404, detail=f"第 {index + 1} 条不存在")
+    note_actor_activity(request, session, f"删除第 {index + 1} 条", focus_index=index)
     return {**_snapshot(session), "removed": 1}
 
 
 @router.post("/api/cues/{index}/insert")
-def insert_cue(index: int, payload: InsertRequest, session: Session = Depends(get_session)) -> dict:
+def insert_cue(
+    index: int,
+    payload: InsertRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
     _validate(payload.start, payload.end)
     target = payload.index if payload.index >= 0 else index
     translations = {
@@ -736,22 +1252,113 @@ def insert_cue(index: int, payload: InsertRequest, session: Session = Depends(ge
         translations=translations,
     ):
         raise HTTPException(status_code=422, detail=f"插入位置 {payload.index} 越界")
+    note_actor_activity(
+        request,
+        session,
+        payload.label or f"插入第 {target + 1} 条",
+        focus_index=target,
+        focus_time=payload.start,
+    )
     return {**_snapshot(session), "index": target}
 
 
+# ---------------------------------------------------------------------------
+# 疑难句标记（人工「待回听 / 低把握」）
+#
+# 与校对断点同一套语义：状态在会话里、随 cues 一起进 50 步统一历史、按媒体身份
+# 落盘边车。区别是它可以有**多条**——用户标的是「这句我要回听」，不是进度水位线。
+# ---------------------------------------------------------------------------
+
+
+class UncertainRequest(BaseModel):
+    """切换某一句的疑难标记。``on`` 省略 = 切换；``cue_id`` 优先于 ``index``。"""
+
+    index: int = -1
+    cue_id: str = ""
+    on: bool | None = None
+    label: str = ""
+
+
+class UncertainSetRequest(BaseModel):
+    """整组替换（例如「清除筛选里的全部标记」）。"""
+
+    cue_ids: list[str] = Field(default_factory=list)
+    label: str = ""
+
+
+def _index_for_cue_id(session: Session, cue_id: str) -> int:
+    if not cue_id:
+        return -1
+    for index, cue in enumerate(session.review_cues):
+        if cue.id == cue_id:
+            return index
+    return -1
+
+
+@router.get("/api/cues/uncertain")
+def list_uncertain(session: Session = Depends(get_session)) -> dict:
+    """当前疑难标记（渲染层通常直接用快照里的那份，这里给 CLI / 外部 agent 用）。"""
+    return {
+        "uncertain": session.uncertain_state(),
+        "count": len(session.uncertain_state()),
+    }
+
+
+@router.post("/api/cues/uncertain")
+def toggle_uncertain(
+    payload: UncertainRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """标记 / 取消标记一条字幕的「待回听」状态。"""
+    index = payload.index
+    if payload.cue_id:
+        index = _index_for_cue_id(session, payload.cue_id)
+    if not 0 <= index < len(session.review_cues):
+        raise HTTPException(status_code=404, detail="这句字幕不在当前表里")
+    flags = session.toggle_uncertain(index, on=payload.on, label=payload.label)
+    if flags is None:
+        raise HTTPException(status_code=404, detail="这句字幕不在当前表里")
+    cue = session.review_cues[index]
+    flagged = any(item.get("id") == cue.id for item in flags)
+    note_actor_activity(
+        request,
+        session,
+        ("标记疑难句" if flagged else "取消疑难标记") + f"：第 {index + 1} 句",
+        focus_index=index,
+        focus_time=cue.start,
+    )
+    return {**_snapshot(session), "flagged": flagged, "index": index}
+
+
+@router.put("/api/cues/uncertain")
+def set_uncertain(
+    payload: UncertainSetRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """按 id 列表整组替换疑难标记（一次历史）。"""
+    label = (payload.label or "").strip()[:120] or "更新疑难句标记"
+    flags = session.set_uncertain(payload.cue_ids, label=label)
+    note_actor_activity(request, session, label)
+    return {**_snapshot(session), "count": len(flags)}
+
+
 @router.post("/api/cues/undo")
-def undo(session: Session = Depends(get_session)) -> dict:
+def undo(request: Request, session: Session = Depends(get_session)) -> dict:
     label = session.undo()
     if label is None:
         raise HTTPException(status_code=409, detail="没有可撤回的操作")
+    note_actor_activity(request, session, f"撤回：{label}")
     return {**_snapshot(session, include_client_state=True), "undone": label}
 
 
 @router.post("/api/cues/redo")
-def redo(session: Session = Depends(get_session)) -> dict:
+def redo(request: Request, session: Session = Depends(get_session)) -> dict:
     label = session.redo()
     if label is None:
         raise HTTPException(status_code=409, detail="没有可重做的操作")
+    note_actor_activity(request, session, f"重做：{label}")
     return {**_snapshot(session, include_client_state=True), "redone": label}
 
 
@@ -813,35 +1420,83 @@ def export_cues(
             duration = float(request.app.state.media.get(session.media_id).duration or 0.0)
         except Exception:  # noqa: BLE001 - 取不到片长就只按用户给的终点
             duration = 0.0
-    try:
-        window = clip_window(payload.clip_start, payload.clip_end, duration)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    clip_label = ""
+    seg_list = coalesce_adjacent_segments(
+        normalize_segments(payload.segments or [], duration)
+    )
+    if len(seg_list) >= 2:
+        # 多段：先按段选集再按累计偏移重排；保持绝对时间轴时不做任何平移。
+        merged_cues, merged_texts, _indices = select_and_shift_cues_for_segments(
+            cues,
+            transcriptions if transcriptions is not None else [],
+            seg_list,
+        )
+        if not merged_cues:
+            raise HTTPException(status_code=409, detail="所选章节范围内没有字幕")
+        if payload.keep_absolute_timeline:
+            # 绝对时间轴：逐段保住原片时间，按顺序拼成一条不连续但可直接对轴的表。
+            keep_cues: list = []
+            texts_out: list[str] = []
+            for seg in seg_list:
+                selected = select_cues_in_range(cues, seg.start, seg.end)
+                keep_cues.extend(selected.cues)
+                if transcriptions is not None:
+                    texts_out.extend(
+                        transcriptions[i] if i < len(transcriptions) else ""
+                        for i in selected.indices
+                    )
+            cues = keep_cues
+            if transcriptions is not None:
+                transcriptions = texts_out
+            timeline = "absolute"
+        else:
+            cues = merged_cues
+            if transcriptions is not None:
+                transcriptions = merged_texts
+            timeline = "clip_relative"
+        clip_label = safe_label(segments_tag(seg_list))
+        window = None
+    else:
+        try:
+            window = clip_window(payload.clip_start, payload.clip_end, duration)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        clip_label = ""
+        timeline = "absolute"
     if window is not None:
         selected = select_cues_in_range(cues, window.start, window.end)
         if not selected.count:
             raise HTTPException(status_code=409, detail="这个片段范围内没有字幕")
-        if transcriptions is None:
-            cues, shifted_texts = shift_cues_to_clip(
-                selected.cues, None, window.start, window.end
-            )
+        if payload.keep_absolute_timeline:
+            cues = list(selected.cues)
+            if transcriptions is not None:
+                transcriptions = [
+                    transcriptions[index] if index < len(transcriptions) else ""
+                    for index in selected.indices
+                ]
+            timeline = "absolute"
         else:
-            picked_texts = [
-                transcriptions[index] if index < len(transcriptions) else ""
-                for index in selected.indices
-            ]
-            cues, shifted_texts = shift_cues_to_clip(
-                selected.cues, picked_texts, window.start, window.end
-            )
-            transcriptions = shifted_texts
+            if transcriptions is None:
+                cues, shifted_texts = shift_cues_to_clip(
+                    selected.cues, None, window.start, window.end
+                )
+            else:
+                picked_texts = [
+                    transcriptions[index] if index < len(transcriptions) else ""
+                    for index in selected.indices
+                ]
+                cues, shifted_texts = shift_cues_to_clip(
+                    selected.cues, picked_texts, window.start, window.end
+                )
+                transcriptions = shifted_texts
+            timeline = "clip_relative"
         clip_label = clip_tag(
             window.start, window.end, safe_label(payload.clip_label)
         )
 
+    span_cues = cues
     if fmt == "ASS":
         if track == "target":
-            _, skipped = target_cues(cues, transcriptions or [])
+            span_cues, skipped = target_cues(cues, transcriptions or [])
             suffix = f".{lang}"
             if not any((t or "").strip() for t in (transcriptions or [])):
                 raise HTTPException(status_code=409, detail="译文全是空的，没有可导出的内容")
@@ -881,12 +1536,16 @@ def export_cues(
                 suffix = ".bilingual"
             if not cues:
                 raise HTTPException(status_code=409, detail="译文全是空的，没有可导出的内容")
+        span_cues = cues
         if clip_label:
             # 片段字幕必须与整片交付稿区分开，不能互相覆盖。
             suffix = f".{clip_label}{suffix}"
 
         assert render is not None
         text = render(cues)
+
+    first_cue_tc = format_clock(span_cues[0].start) if span_cues else None
+    last_cue_tc = format_clock(span_cues[-1].end) if span_cues else None
 
     stem = _media_stem(request, session) or "subtitles"
     current = settings_store.load_settings(
@@ -930,5 +1589,8 @@ def export_cues(
         "track": track,
         "lang": lang,
         "clip": clip_label or None,
+        "timeline": timeline,
+        "first_cue_tc": first_cue_tc,
+        "last_cue_tc": last_cue_tc,
         "skipped": skipped,
     }

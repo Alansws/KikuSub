@@ -71,11 +71,30 @@ export function indicesForLaneKeys(cues: readonly Cue[], keys: readonly string[]
   return out;
 }
 
-/** 删除目标：轨道多选优先，没有多选才删当前行。 */
+/**
+ * 删除目标：**当前句优先**，只有当前句已不在表里时才回退到轨道多选。
+ *
+ * 2026-12-10 修 bug（用户报障，按 S 删错句）：原来「轨道多选优先」，而
+ * `laneSelection` 几乎永远是**一条**（单击行 / 点字幕块 / `selectCue()` 都会写成
+ * `[这一块]`），于是它就是「上一次点过的那句」的残留。播放头往前走到下一句、
+ * 那个「自动跟随当前行」的 effect 已经把 `play.selected` 改成了下一句，此时按
+ * 删除键，`deleteTargets()` 却把上一次点过、早已滚出视线的旧句删掉——用户看到的
+ * 是「删了别的那一句」，而且那一句还可能是刚编辑过的（它正好是 `laneSelection`
+ * 的来源）。
+ *
+ * 语义因此改成与「块多选」一致的判定：**只有真正的多选（≥2 块）才算覆盖当前句**。
+ * 单选残留不参与决策，当前句就是唯一目标。多选时如果当前句被播放头带出了选区
+ * （经典场景：⌘ 选了三块，播放头继续往前走），仍然保留多选语义并删整个集合——
+ * 那正是用户显式选出来的一批，不能因为播放头跑开就被缩成一句。
+ */
 export function deleteTargets(cues: Cue[], laneKeys: string[], selected: number): number[] {
+  const current = selected >= 0 && selected < cues.length ? selected : -1;
   const fromLane = indicesForLaneKeys(cues, laneKeys);
-  if (fromLane.length) return fromLane;
-  return selected >= 0 && selected < cues.length ? [selected] : [];
+  // 真正的多选（≥2 块）优先：那是用户显式选出来的一批，播放头跑开不该缩小它。
+  if (fromLane.length >= 2) return fromLane;
+  if (current >= 0) return [current];
+  // 当前句没了（表被替换 / 下标越界）才回退到单选残留。
+  return fromLane.length === 1 ? fromLane : [];
 }
 
 /** 时间区间里的字幕下标（框选后右键合并、复核选区都用它）。 */

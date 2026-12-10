@@ -25,7 +25,13 @@ from typing import Callable
 
 from . import engines as engine_registry
 from . import short_clip
-from .audit import build_audit_items, make_audit_payload, write_audit_payload
+from .audit import (
+    build_audit_items,
+    load_audit_payload,
+    make_audit_payload,
+    merge_audit_payload_range,
+    write_audit_payload,
+)
 from .cues import cues_to_table
 from .paths import OUTPUT_DIR, ensure_usable_cwd
 from .report import (
@@ -49,7 +55,6 @@ from .qwen_ctc import QwenCtcConfig, QwenCtcEngine
 from .sherpa_asr import (
     FireRedAsrEngine,
     ParakeetEngine,
-    SenseVoiceEngine,
     SherpaAsrConfig,
 )
 
@@ -67,7 +72,6 @@ SEPARATE_MODES = (SEPARATE_MODE_VAD_ONLY, SEPARATE_MODE_TO_ASR)
 
 # 引擎是进程级单例：模型权重只加载一次，多任务复用。
 QWEN = QwenCtcEngine()
-SENSEVOICE = SenseVoiceEngine()
 FIRERED = FireRedAsrEngine()
 PARAKEET = ParakeetEngine()
 
@@ -80,7 +84,6 @@ ENGINE_DISPLAY["qwen"] = "Qwen3-ASR + 逐字对齐"
 _ENGINE_OBJECTS = {
     "whisper": ENGINE,
     "qwen": QWEN,
-    "sensevoice": SENSEVOICE,
     "firered": FIRERED,
     "parakeet": PARAKEET,
 }
@@ -121,7 +124,7 @@ def output_suffix(engine_key: str) -> str:
     """原始转写产物统一带引擎文件名标签，避免不同引擎互相覆盖。
 
     标签来自 `core/engines.py` 的 `file_tag`（红线 #12：不许在这里再维护映射）：
-    `.AnimeWhisper` / `.Qwen3-ASR` / `.SenseVoice-Small` / `.FireRedASR2-AED`。
+    `.AnimeWhisper` / `.Qwen3-ASR` / `.FireRedASR2-AED` / `.Parakeet-v3`。
     未知 key 退回 key 本身，保证测试替身与未来引擎也能落一个可区分的名字。
     """
     tag = engine_registry.file_tag_of(engine_key)
@@ -129,6 +132,53 @@ def output_suffix(engine_key: str) -> str:
         return f".{tag}"
     key = str(engine_key or "").strip()
     return f".{key}" if key else ""
+
+
+def _run_rescue_branch(
+    req,
+    *,
+    engine,
+    family: str,
+    config,
+    media_path: Path,
+    cancel_event,
+    on_progress: ProgressCb,
+):
+    """音频急救分支：生成候选轨并把进度映射到 0.05–0.9 这一段。
+
+    独立函数而不是内联，是因为它要拿一批只在 `run_transcription` 里才存在的
+    局部变量（引擎、family、配置、解码后的媒体路径），内联会让那个函数再长 30 行。
+    这里**只生成、不写字幕**：返回值由服务层放进 `job.result`，会话一个字都不动
+    （方案 §1「生成与写入彻底分离」）。
+    """
+    from . import rescue as rescue_mod
+
+    try:
+        return rescue_mod.run_rescue(
+            media_path,
+            float(req.start_s),
+            float(req.end_s if req.end_s is not None else req.start_s + 5.0),
+            engine,
+            config,
+            family=family,
+            # 现有稿在选区里的字幕：候选条要按句显示多条文本，用现有边界切出来的
+            # 条数才和用户框选的句数一致（方案 §4「按整段候选选择，不逐句对齐」）。
+            cues=list(req.rescue_cues or []),
+            cancel_event=cancel_event,
+            progress=lambda ratio, message: on_progress(
+                0.05 + 0.85 * max(0.0, min(1.0, ratio)), message
+            ),
+            window_kwargs=(
+                {}
+                if family in {"qwen", "sherpa"}
+                else {
+                    "no_repeat_ngram_size": req.no_repeat_ngram_size,
+                    "repetition_penalty": req.repetition_penalty,
+                }
+            ),
+        )
+    except rescue_mod.RescueError as exc:
+        raise RuntimeError(f"音频急救失败：{exc}") from exc
 
 
 @dataclass(slots=True)
@@ -155,8 +205,13 @@ class TranscribeRequest:
     repetition_penalty: float = 1.15
     use_alignment: bool = True
     # 局部转写不该覆盖整片的质检队列：否则「重转这一句」会把用户刚核对完的
-    # 待核进度全部冲掉。服务层在区间任务里置 False。
+    # 待核进度全部冲掉。短选区重试置 False；分章正式转写置 True + merge_audit_range=True。
     write_audit: bool = True
+    # 分章正式 replace_range 转写：落盘 .qa.json 前按 [start_s, end_s] 合并而非整表覆盖。
+    merge_audit_range: bool = False
+    # 是否向 outputs/ 落盘独立字幕文件与 .missed.json：
+    # 短选区 retry 与 dry_run 置 False，避免产生大量碎片文件污染 outputs/。
+    persist_files: bool = True
     # 强 BGM / 歌曲：先对「本次转写范围」做 Demucs 人声分离。
     # 整片任务（start_s/end_s 都为 None）= 0..media_duration_s；只填一端时另一端
     # 取片头/片尾。分离结果由 audio_cache 复用，换引擎重转不重复跑。
@@ -178,6 +233,21 @@ class TranscribeRequest:
     # 走 `core.short_clip` 的轻声兜底（0.05 阈值 → ≤12s 整段送模）。
     # **整片转写必须保持 False**，否则 VAD 挡幻觉的那道防线会被绕过。
     short_clip_fallback: bool = False
+    # 试探模式（CLI `kikusub retry --dry-run`）：只跑识别并返回候选字幕，
+    # 不写字幕文件、不写漏句报告、不改质检队列，空结果直接返回 0 条而非报错。
+    dry_run: bool = False
+    # 音频急救（2026-12-09）：从原始**立体声**取音，生成 4 条候选轨并逐轨送 ASR，
+    # 结果只进 `job.result["rescue"]`，**绝不写字幕**——用户点「采纳」才写入。
+    #
+    # 三个硬约束（见 `docs/contracts/review-console.md`「劣质音频急救」）：
+    # - 只对**有明确起止时间**的选区生效；整片（`start_s is None`）即使误传也忽略；
+    # - 与旧 `short_clip` 兜底**平级互斥**，是独立分支，不追加到 `run_fallbacks()`
+    #   链尾（那里「第一个非空就 return」，有字就永远走不到急救）；
+    # - 为 False 时整条代码路径与今天逐字节一致（不新增任何解码 / 调用）。
+    audio_rescue: bool = False
+    # 急救切窗用的现有稿字幕（只读）。由服务层从会话里取该区间的条目传进来，
+    # 用来让候选条按句显示多条文本、采纳时条数与框选句数一致。
+    rescue_cues: list = field(default_factory=list)
     # 本次任务的原始参数值（写进第二版边车，复核页展示「参数来源」）。
     param_values: dict = field(default_factory=dict)
 
@@ -212,6 +282,9 @@ class TranscribeResult:
     align_stats: dict = field(default_factory=dict)
     slice_tag: str = ""
     time_slice_desc: str = ""
+    # 音频急救的候选产物（`core.rescue.RescueResult`）。None = 没勾开关。
+    # **只进 job.result，不进会话**：候选不是字幕，采纳与否由用户在候选条里点。
+    rescue: object | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -236,6 +309,8 @@ class TranscribeResult:
             "align_stats": self.align_stats,
             "slice_tag": self.slice_tag,
             "time_slice_desc": self.time_slice_desc,
+            # 没勾急救时不出现这个键，前端据 `result.rescue` 判空。
+            **({"rescue": self.rescue.to_dict()} if self.rescue is not None else {}),
         }
 
 
@@ -434,7 +509,27 @@ def run_transcription(
         req.sherpa_config if is_sherpa else req.qwen_config if is_qwen else req.whisper_config
     )
     cues = _run_engine(active_config)
-    if not cues and req.short_clip_fallback:
+    short_clip_hit = False
+    rescue_result = None
+    if req.audio_rescue and req.start_s is not None:
+        # 音频急救分支（方案 §2.1）：**无条件执行**，不看原来有没有字。
+        #
+        # 为什么不能写成 `if not cues and req.short_clip_fallback and req.audio_rescue`：
+        # ① `short_clip_fallback` 在某些请求配置下是 False（例如显式传 False 的
+        #    dry_run 试探），与运算会让勾了开关也进不来；
+        # ② 急救要救的恰恰是「有字但内容全错」的句子（S321 原声 CER 78%），
+        #    用「结果为空」当门槛会把最需要救的那类漏掉。
+        # 所以这里与旧兜底分支**平级互斥**：勾了就只走急救，不再叠加旧链。
+        rescue_result = _run_rescue_branch(
+            req,
+            engine=engine,
+            family=family,
+            config=active_config,
+            media_path=media_path,
+            cancel_event=cancel_event,
+            on_progress=cb,
+        )
+    elif not cues and req.short_clip_fallback:
         # 核对台人工短选区专用：VAD 在轻声道白上切不出段时，按 short_clip 的
         # 降级链静默重试。整片转写（short_clip_fallback=False）绝不走这里。
         def _cancelled() -> bool:
@@ -472,6 +567,7 @@ def run_transcription(
             ),
         )
         if cues:
+            short_clip_hit = True
             log.info(
                 "短选区轻声兜底命中 | engine=%s | %.2fs-%.2fs | cues=%s",
                 req.engine_key,
@@ -489,6 +585,8 @@ def run_transcription(
     missed_spans = list(getattr(engine, "last_missed_spans", []) or [])
     coverage_spans = list(getattr(engine, "last_coverage_spans", []) or [])
     segment_stats = dict(getattr(engine, "last_segment_stats", {}) or {})
+    if short_clip_hit:
+        segment_stats["short_clip_fallback"] = True
     align_stats = dict(getattr(engine, "last_align_stats", {}) or {})
     if req.separate_vocals:
         # 只做记录，不加报告 section：VAD stats 里的切分数字已经反映收益，
@@ -510,30 +608,44 @@ def run_transcription(
     if not cues:
         if is_interrupted:
             raise RuntimeError("转录已取消，尚未生成有效字幕。")
-        raise RuntimeError(
-            "未检测到有效语音。请尝试调低 VAD 阈值（如 0.20）或开启「动态响度归一化」后再试。"
-        )
+        if rescue_result is not None:
+            # 急救分支：原声这条路没转出字，恰恰是最需要看候选的情形。
+            # 候选条会显示四条轨各自听到了什么（可能全都空），这本身是有效答案。
+            log.info(
+                "音频急救：原声轨无字，候选已生成 %s 条 | %s",
+                len(rescue_result.candidates),
+                Path(str(req.media_path)).name,
+            )
+        elif not req.dry_run:
+            raise RuntimeError(
+                "未检测到有效语音。请尝试调低 VAD 阈值（如 0.20）或开启「动态响度归一化」后再试。"
+            )
 
     text, ext = render_subtitles(cues, req.output_format)
     tag = output_suffix(req.engine_key)
     interrupted_tag = ".part_cancelled" if is_interrupted else ""
     out_filename = f"{media_path.stem}{slice_tag}{tag}{interrupted_tag}{ext}"
 
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / out_filename
-    write_text_atomic(out_path, text)
+    if req.dry_run or not req.persist_files:
+        out_path = Path("")
+        out_filename = ""
+    else:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        out_path = out_dir / out_filename
+        write_text_atomic(out_path, text)
 
-    if req.save_beside:
-        beside = media_path.with_name(out_filename)
-        try:
-            beside.parent.mkdir(parents=True, exist_ok=True)
-            write_text_atomic(beside, text)
-            out_path = beside
-        except OSError:
-            pass
+        if req.save_beside:
+            beside = media_path.with_name(out_filename)
+            try:
+                beside.parent.mkdir(parents=True, exist_ok=True)
+                write_text_atomic(beside, text)
+                out_path = beside
+            except OSError:
+                pass
 
     char_count = sum(len(c.text) for c in cues)
-    write_missed_report(media_path, slice_tag, req.engine_key, missed_spans)
+    if not req.dry_run and req.persist_files:
+        write_missed_report(media_path, slice_tag, req.engine_key, missed_spans)
     report_data = build_report_data(
         media_name=media_path.name,
         out_filename=out_filename,
@@ -607,7 +719,15 @@ def run_transcription(
         scanned=scanned,
         transcribed_at=time.time(),
     )
-    if req.write_audit:
+    if req.write_audit and not req.dry_run:
+        if req.merge_audit_range and req.start_s is not None:
+            existing_qa = load_audit_payload(media_path)
+            audit_payload = merge_audit_payload_range(
+                existing_qa,
+                audit_payload,
+                float(req.start_s),
+                req.end_s,
+            )
         audit_path = write_audit_payload(media_path, audit_payload)
         log.info(
             "质检队列已写入 | path=%s | items=%s | pending=%s",
@@ -657,4 +777,5 @@ def run_transcription(
         align_stats=align_stats,
         slice_tag=slice_tag,
         time_slice_desc=time_slice_desc,
+        rescue=rescue_result,
     )

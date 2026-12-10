@@ -212,7 +212,7 @@ def test_compare_rejects_sherpa_engines(compare_client, tmp_path):
         json={
             "media_id": media_id,
             "kind": "compare",
-            "engine": "sensevoice",
+            "engine": "firered",
             "ranges": [{"start": 0.0, "end": 1.0}],
         },
     )
@@ -221,7 +221,7 @@ def test_compare_rejects_sherpa_engines(compare_client, tmp_path):
     detail = resp.json()["detail"]
     assert "whisper" in detail
     assert "qwen" in detail
-    assert "SenseVoice" in detail
+    assert "FireRed" in detail
 
 
 def test_compare_shares_the_single_slot(compare_client, tmp_path):

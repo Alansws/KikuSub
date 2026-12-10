@@ -86,9 +86,45 @@ SRC = REPO_ROOT / "desktop" / "renderer" / "src"
 # 2026-12-04（专业导出升级）：新增画幅/构图/编码/色彩/CPU 档位前，先把样式描述、
 #              画布尺寸换算、服务端快照合并与请求体构造抽进 lib/exportHelpers.ts 与
 #              lib/exportLabels.ts；接线 5 个 setExport* 历史入口后 store 净减至 3151。
+# 2026-12-08（疑难句标记 / 指针焦点 / 断点按钮分工）：先把两块纯逻辑抽出去——
+#              行投影（虚拟窗口 + 疑难筛选 + 页边记号）→ lib/reviewFlagTable.ts、
+#              画布焦点让位 → lib/reviewFocus.ts；再把 ReviewView 的接电压成
+#              一行对象 + 一行转发。三个新的 Svelte 组件（筛选条、徽章、检查器
+#              标记条）都自己读 store，没往 ReviewView 里堆逻辑。
+#              ReviewView 1763 → 1776（净 +13，全是接线）；store 3151 → 3157
+#              （+6：`uncertain` 状态一行 + 快照回填一行 + 注释）。都按实测值下调
+#              没有放宽，见下面两条预算。
+# 2026-12-09（疑难条改零高度 + 断点铅笔修 bug + toast 带动作）：先抽再接线——
+#              疑难入口整块重写成表头里的 `components/review/UncertainCueBar.svelte`、
+#              断点目标句的算法搬到 `lib/reviewBookmarkPlan.ts`（附 10 条单测）、
+#              toast 的计时与动作执行搬进 `lib/toast.ts`。store 3169 → 3160（净 +3：
+#              两次接线），ReviewView 不动 1776。
+# 2026-12-09（行内疑难 / 导出入口 + 右键菜单夹取）：行内两枚按钮的动作搬进
+#              `lib/reviewRowActions.svelte.ts`、右键菜单的「贴光标不越窗」夹取
+#              搬进 `lib/reviewCues.ts` 的 `clampMenuPoint()`（两份魔数合一）。
+#              ReviewView 先 +12（接线两个回调）再 −12（抽走），净 1776 不变；
+#              预算不动，仍是 1776。
+# 2026-12-09（按选区添加字幕 + 疑难筛选回位修 bug）：先抽再接线——
+#              「添加空字幕」的动作（落点判定 + 请求 + 焦点）整块搬到
+#              `lib/cueInsert.svelte.ts`，store 只留一行再导出，3160 → 3118；
+#              表格滚动动画搬到 `lib/reviewScroll.ts`、筛选回位算法搬到
+#              `lib/reviewFlags.svelte.ts` 的 `refocusAfterFlagFilter()`，
+#              ReviewView 1776 → 1771。两处都按实测值下调，没有放宽。
 BUDGET = {
-    "lib/store.svelte.ts": 3151,
-    "views/ReviewView.svelte": 1763,
+    # 2026-12-10（导出重构 Phase 3）：后台抽帧样式预览整块删除——`scheduleStylePreview` /
+    #              `refreshStylePreview` / `previewAt` / `previewZoom` / `stylePreview*` 状态与
+    #              定时器全部下线，监看区改用 `lib/exportStyleRender.ts` 做前端 1:1 叠字。
+    #              实测 3090 → 2997；同轮把「恢复默认样式」的预设解析抽成
+    #              `lib/exportStorage.ts::resolveDefaultStyle()`，再降到 2995。
+    # 2026-12-10（导出重构收尾）：进度卡要显示实时 ETA 与拆章批次，先按红线 11
+    #              把整段事件映射抽成 `lib/exportProgress.ts`（11 条单测），再接线，
+    #              实测 2995 → 2986，预算按实测下调。
+    # 2026-12-10（导出码控两态）：先抽再接线——码控四个 setter 搬进
+    #              `lib/exportRateControl.svelte.ts`、试算的瞬时状态与作废逻辑搬进
+    #              `lib/estimateState.svelte.ts`、options 形状改用 `api.ts` 的类型，
+    #              实测 2986 → 2984，预算按实测下调。
+    "lib/store.svelte.ts": 2984,
+    "views/ReviewView.svelte": 1771,
 }
 
 

@@ -162,19 +162,43 @@ const EVAL = String.raw`
       );
       await sleep(opts.wait ?? 320);
     };
+    /**
+     * 时间码解析：章节面板的 .times 走 formatClock（0:14 / 1:00:24，不带毫秒），
+     * 拖动气泡走 tcShort（0:14.320）。两种都要吃——之前只认 mm:ss.mmm，
+     * 面板一改成 m:ss 这套断言就整体读成 null。
+     */
     const parseTc = (text) => {
-      const m = (text || '').match(/(\d+):(\d+)\.(\d+)/);
-      return m ? Number(m[1]) * 60 + Number(m[2]) + Number(m[3]) / 1000 : null;
+      const m = (text || '').match(/(\d+):(\d+)(?::(\d+))?(?:\.(\d+))?/);
+      if (!m) return null;
+      const frac = m[4] ? Number('0.' + m[4]) : 0;
+      return m[3] === undefined
+        ? Number(m[1]) * 60 + Number(m[2]) + frac
+        : Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3]) + frac;
     };
-    /** 拖动中的精确端点时间：走向导气泡（列表只在松手后更新）。 */
-    const tipTime = () =>
-      parseTc(document.querySelector('.chapter-track .drag-tip')?.textContent ?? '');
+    /** 拖动气泡（tcShort，毫秒精度）：返回 {start, end}，别只取第一个数。 */
+    const tipOf = () => {
+      const text = document.querySelector('.chapter-track .drag-tip')?.textContent ?? '';
+      const nums = [...text.matchAll(/(\d+):(\d+)(?:\.(\d+))?/g)].map((m) =>
+        m[3] === undefined
+          ? Number(m[1]) * 60 + Number(m[2])
+          : Number(m[1]) * 60 + Number(m[2]) + Number('0.' + m[3]),
+      );
+      if (nums.length < 2) return null;
+      return { start: nums[0], end: nums[1] };
+    };
+    /**
+     * 视窗的「秒 → 像素」。章节面板的 .times 是 formatClock 的秒级精度，
+     * 想验证「终点变大了」就必须拖出 ≥1s，所以拖拽距离按秒换算，不写死像素。
+     */
+    const pxFor = (seconds) => {
+      const zoom = Number((document.querySelector('.zoom-x')?.textContent || '1').replace('×', '')) || 1;
+      const span = ${DURATION} / zoom;
+      const r = rect();
+      return (seconds / span) * r.width;
+    };
     const timesOf = (index) => {
       const raw = (items()[index]?.querySelector('.times')?.textContent || '').trim();
-      const parts = raw.split('→').map((piece) => {
-        const m = piece.match(/(\d+):(\d+)\.(\d+)/);
-        return m ? Number(m[1]) * 60 + Number(m[2]) + Number(m[3]) / 1000 : null;
-      });
+      const parts = raw.split('→').map((piece) => parseTc(piece));
       return { raw, start: parts[0] ?? null, end: parts[1] ?? null };
     };
 
@@ -199,10 +223,10 @@ const EVAL = String.raw`
     const zoomed = { time: timeValue() };
 
     stage = 'endDrag';
-    // 1) 拖右端抓手：30px 改终点，起点不动
+    // 1) 拖右端抓手：拖出约 1.5s（秒级读数才看得出来），起点不动
     const g0 = gripPoint();
     const seekBefore = timeValue();
-    await dragTo(gripEl(), g0, { x: g0.x + 30, y: g0.y }, { id: 21 });
+    await dragTo(gripEl(), g0, { x: g0.x + pxFor(1.5), y: g0.y }, { id: 21 });
     const afterEnd = timesOf(0);
     const playheadStill = timeValue();
 
@@ -211,10 +235,10 @@ const EVAL = String.raw`
     const afterEndUndo = timesOf(0);
 
     stage = 'flagDrag';
-    // 3) 拖旗标改起点：单击是跳转，拖过 4px 才是移动起点
+    // 3) 拖旗标改起点：单击是跳转，拖过 4px 才是移动起点（往左拖，别撞上终点）
     const beforeFlagDrag = timesOf(0);
     const f = { x: flagX(), y: (rangeEl()?.getBoundingClientRect().top ?? 0) + 3 };
-    await dragTo(flagEl(), f, { x: f.x + 30, y: f.y }, { id: 22 });
+    await dragTo(flagEl(), f, { x: f.x - pxFor(1.5), y: f.y }, { id: 22 });
     const afterStart = timesOf(0);
 
     stage = 'flagClick';
@@ -259,9 +283,9 @@ const EVAL = String.raw`
       }),
     );
     await sleep(140);
-    const panEarly = { time: tipTime(), gripX: gripPoint().x, right: rect().left + rect().width };
+    const panEarly = { tip: tipOf(), gripX: gripPoint().x, right: rect().left + rect().width };
     await sleep(900);
-    const panLate = { time: tipTime(), gripX: gripPoint().x, right: rect().left + rect().width };
+    const panLate = { tip: tipOf(), gripX: gripPoint().x, right: rect().left + rect().width };
     gripEl().dispatchEvent(
       new PointerEvent('pointerup', {
         ...base,
@@ -401,7 +425,7 @@ check(
 );
 check(
   '拖右端抓手把终点改大，起点不动',
-  near(result.afterEnd.start, 14) && result.afterEnd.end > 15.05,
+  near(result.afterEnd.start, 14, 0.6) && result.afterEnd.end > 15.5,
   result.afterEnd,
 );
 check(
@@ -409,11 +433,11 @@ check(
   near(result.playheadStill, result.seekBefore, 0.05),
   { before: result.seekBefore, after: result.playheadStill },
 );
-check('⌘Z 一次退回原来的 15', near(result.afterEndUndo.end, 15), result.afterEndUndo);
+check('⌘Z 一次退回原来的 15', near(result.afterEndUndo.end, 15, 0.6), result.afterEndUndo);
 check(
   '拖旗标改起点，终点不变',
-  result.afterStart.start > result.beforeFlagDrag.start + 0.05 &&
-    near(result.afterStart.end, result.beforeFlagDrag.end, 0.05),
+  result.afterStart.start < result.beforeFlagDrag.start - 0.5 &&
+    near(result.afterStart.end, result.beforeFlagDrag.end, 0.6),
   { before: result.beforeFlagDrag, after: result.afterStart },
 );
 check(
@@ -423,8 +447,10 @@ check(
 );
 check(
   '拖到右缘外压住不动：端点自己继续推进（rAF 推进器在工作）',
-  result.panLate.time > result.panEarly.time + 0.3 &&
-    result.panLate.time > result.beforePan.end + 0.3,
+  result.panLate.tip &&
+    result.panEarly.tip &&
+    result.panLate.tip.end > result.panEarly.tip.end + 0.3 &&
+    result.panLate.tip.end > result.beforePan.end + 0.3,
   { before: result.beforePan, early: result.panEarly, late: result.panLate },
 );
 check(
@@ -434,7 +460,8 @@ check(
 );
 check(
   '松手后保存的是拖动终点，起点不变',
-  near(result.afterPan.start, 14) && near(result.afterPan.end, result.panLate.time, 0.3),
+  near(result.afterPan.start, 14, 0.6) &&
+    near(result.afterPan.end, result.panLate.tip?.end ?? -1, 0.6),
   { afterPan: result.afterPan, late: result.panLate },
 );
 

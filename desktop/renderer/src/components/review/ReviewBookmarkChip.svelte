@@ -2,18 +2,27 @@
   /**
    * 核对进度徽章（校对断点）。
    *
-   * 隐喻：校对员停笔时把一支蓝铅笔横压在台本某一行下面。全片只有**一条**水位线，
-   * 未设置时这里只留一枚 24px 的铅笔按钮（几乎零占用）；设置后显示
-   * 「第 N 句 · 时间码」，点一下跳回、点 × 清除。
+   * 隐喻：校对员停笔时把一支蓝铅笔横压在台本某一行下面。全片只有**一条**水位线。
    *
-   * 状态在 `app.bookmark`（服务端会话快照，随统一历史回滚），动作在
-   * `lib/reviewBookmark.svelte.ts`，纯计算在 `lib/reviewBookmark.ts`。
-   * 组件自己 import store，不给 `ReviewView.svelte` 增加行数预算（红线 11）。
+   * 三个动作**分开呈现**，各自只做一件事：
+   *
+   * - 徽章本体「第 N 句 · 时间码」= 跳回断点（⇧⌘B）；
+   * - 铅笔 = **光标在哪，断点就放到哪**（⌘B）；按住 ⇧ 点它 = 往后推进一句；
+   * - × = 清除断点。
+   *
+   * 2026-12-09 修 bug：铅笔以前只看「断点是否在当前选中句上」，没看光标与断点的
+   * 前后关系 —— 光标停在两句之间的空隙里点一下会无脑 +1，连续点还会来回横跳。
+   * 规则与纯计算现在都在 `lib/reviewBookmarkPlan.ts`（附单测），这里只渲染。
+   *
+   * 状态在 `app.bookmark`（服务端会话快照，随统一历史回滚），动作用
+   * `lib/reviewBookmark.svelte.ts`。组件自己 import store，
+   * 不给 `ReviewView.svelte` 增加行数预算（红线 11）。
    */
   import Icon from '../Icon.svelte';
   import { MacButton } from '../ui';
-  import { app } from '../../lib/store.svelte';
+  import { app, play } from '../../lib/store.svelte';
   import { bookmarkLabel } from '../../lib/reviewBookmark';
+  import { markHintFor as planHintFor } from '../../lib/reviewBookmarkPlan';
   import {
     clearBookmark,
     gotoBookmark,
@@ -28,26 +37,39 @@
     syncBookmarkCache();
   });
 
-  const label = $derived(bookmarkLabel(app.bookmark));
-  const hint = $derived(
-    app.bookmark && label
-      ? `校对断点：${label}。点击跳回（⇧⌘B）；⌘B 重新标记 / 推进到下一句`
-      : `标记校对断点（⌘B）：把当前这一句记成全片的校对进度水位线`,
-  );
+  const label = $derived(bookmarkLabel(app.bookmark, undefined, app.cues));
+  const hasBookmark = $derived(Boolean(app.bookmark && label));
+  /** 铅笔这一次按下去会做什么（纯计算，含「已经在这里，不会动」的状态）。 */
+  const hint = $derived(planHintFor(app.cues, app.bookmark, play.selected, play.time));
+  const gotoHint = $derived({
+    title: `跳回校对断点：${label}（⇧⌘B）。旁边的铅笔才是「更新 / 推进」`,
+    ariaLabel: `跳回校对断点：${label}`,
+  });
 </script>
 
 <div class="bk-wrap">
-  {#if app.bookmark && label}
+  {#if hasBookmark}
     <button
       class="bk-chip"
       onclick={() => gotoBookmark()}
-      title={hint}
-      aria-label={`跳回校对断点：${label}`}
+      title={gotoHint.title}
+      aria-label={gotoHint.ariaLabel}
     >
       <span class="bk-rule" aria-hidden="true"></span>
-      <Icon name="pencil" size={10} />
       <span class="bk-label">{label}</span>
     </button>
+    <!-- 铅笔 = 更新 / 推进（不跳回）；图标从徽章本体里独立出来，避免两件事共用一个热区 -->
+    <MacButton
+      variant="ghost"
+      size="sm"
+      icon
+      class="bk-mark"
+      onclick={(e) => void markBookmark(e.shiftKey)}
+      title={hint.title}
+      ariaLabel={hint.ariaLabel}
+    >
+      <Icon name="pencil" size={10} />
+    </MacButton>
     <MacButton
       variant="ghost"
       size="sm"
@@ -65,9 +87,9 @@
       size="sm"
       icon
       class="bk-ghost"
-      onclick={() => void markBookmark()}
-      title={hint}
-      ariaLabel="标记校对断点"
+      onclick={(e) => void markBookmark(e.shiftKey)}
+      title={hint.title}
+      ariaLabel={hint.ariaLabel}
     >
       <Icon name="pencil" size={11} />
     </MacButton>
@@ -75,11 +97,14 @@
 </div>
 
 <style>
+  /* 2026-12-09 修 bug：这里原本是 `position:absolute; right:52px`，于是它完全
+     脱离父级 `.hdr-tools` 的 flex 流——父级只量到疑难胶囊的宽度，断点徽章又被
+     绝对定位钉在同一个右缘上，两者直接**叠在一起**（用户截图里小旗、铅笔、
+     「2/2」糊成一团）。表头右端这一簇的定位归 `.hdr-tools` 统一管，这里只做
+     流内的一格：宽高由内容决定，永远和左边的疑难胶囊并排、不重叠。 */
   .bk-wrap {
-    position: absolute;
-    right: 52px;
-    top: 50%;
-    transform: translateY(-50%);
+    position: relative;
+    flex: 0 0 auto;
     display: flex;
     align-items: center;
     gap: 2px;
@@ -111,7 +136,7 @@
     line-height: 1;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
-    cursor: default;
+    cursor: pointer;
   }
   .bk-chip:hover {
     border-color: var(--accent);
@@ -126,10 +151,17 @@
     font-family: var(--font-mono);
     letter-spacing: -0.01em;
   }
+  /* 铅笔与 × 是 18px 的安静图标按钮：比徽章再低一档，只有悬停才浮起来。 */
+  .bk-wrap :global(.bk-mark),
   .bk-wrap :global(.bk-clear) {
     width: 18px;
     height: 18px;
     border-radius: var(--rad-pill);
     color: var(--ink-3);
+  }
+  .bk-wrap :global(.bk-mark:hover),
+  .bk-wrap :global(.bk-clear:hover) {
+    background: var(--accent-soft);
+    color: var(--accent);
   }
 </style>

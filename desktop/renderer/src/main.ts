@@ -2,6 +2,7 @@ import './error-capture';
 import { mount } from 'svelte';
 import './app.css';
 import App from './App.svelte';
+import ConfirmSheetHost from './components/ConfirmSheetHost.svelte';
 import { resolveTheme } from './lib/themes';
 import { readAppearancePrefs } from './lib/appearance';
 import { initAppearance } from './lib/appearanceState.svelte';
@@ -28,6 +29,9 @@ window.kikusub?.setAppearance?.(prefs.appearance);
 
 // 补齐 store 状态、迁旧 key、挂上「系统外观变化」监听（auto 时要实时跟着变）
 initAppearance();
+
+// 全局确认框独立于业务视图；切页 / Keep-Alive 都不能让等待中的 Promise 永久挂起。
+mount(ConfirmSheetHost, { target: document.getElementById('app')! });
 
 // Svelte 5 用 mount()，不再是 new App()
 mount(App, { target: document.getElementById('app')! });

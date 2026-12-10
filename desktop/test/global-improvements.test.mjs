@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { NAV_GROUPS, UTILITY_ITEMS, stageOf, viewLabel } from '../renderer/src/lib/viewMeta.ts';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const src = (rel) => fs.readFileSync(path.join(ROOT, 'renderer/src', rel), 'utf8');
+
+test('AI 润色在侧栏只有一个入口，提示词库退出常驻导航', () => {
+  const views = NAV_GROUPS.flatMap((group) => group.items.map((item) => item.view));
+  assert.equal(views.filter((view) => view === 'polish').length, 1);
+  assert.equal(views.includes('reshape'), false);
+  assert.equal(UTILITY_ITEMS.some((item) => item.view === 'prompts'), false);
+  assert.equal(UTILITY_ITEMS.some((item) => item.view === 'settings'), true);
+});
+
+test('兼容路由仍有名字：⌘5/⌘6 落到同一 AI 润色产品叙事', () => {
+  assert.equal(viewLabel('polish'), 'AI 润色');
+  assert.match(viewLabel('reshape'), /AI 润色/);
+  assert.deepEqual(viewLabel('reshape'), 'AI 润色 · 重排断句');
+  assert.equal(stageOf('reshape').stage, '03');
+  const sidebar = src('components/Sidebar.svelte');
+  assert.match(sidebar, /view === 'polish'[\s\S]*app\.view === 'reshape'/);
+});
+
+test('核心视图 Keep-Alive：不再用 key 销毁重建，隐藏只切 display', () => {
+  const appSource = src('App.svelte');
+  const app = appSource.split('</script>')[1];
+  assert.doesNotMatch(app, /\{#key app\.view\}/);
+  assert.match(app, /visitedViews/);
+  assert.match(app, /class:view-hidden/);
+  assert.match(app, /<AiPolishPage/);
+  assert.match(appSource, /view !== 'review' && play\.playing/);
+  assert.match(app, /\.view-hidden\s*\{\s*display:\s*none/);
+});
+
+test('锁轴与重排同页双模式，两个子视图都保留挂载', () => {
+  const page = src('views/AiPolishPage.svelte');
+  assert.match(page, /<PolishView/);
+  assert.match(page, /<ReshapeView/);
+  assert.match(page, /仅改文字（锁轴）/);
+  assert.match(page, /重排断句/);
+  assert.equal((page.match(/class:mode-hidden/g) || []).length, 2);
+});
+
+test('离线接力卡片接线到导入页，并调用 relinkOfflineSession', () => {
+  const view = src('views/ImportView.svelte');
+  assert.match(view, /<OfflineSessionCard/);
+  assert.match(view, /relinkOfflineSession\(file\)/);
+  const card = src('components/OfflineSessionCard.svelte');
+  assert.match(card, /上次工程离线/);
+  assert.match(card, /重新定位文件/);
+  assert.match(card, /稍后再说/);
+});

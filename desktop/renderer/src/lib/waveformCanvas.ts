@@ -31,7 +31,7 @@ let colorProbe: HTMLSpanElement | null = null;
 
 function resolveCssColor(raw: string): string {
   if (!raw) return raw;
-  if (!/color-mix|var\(/i.test(raw)) return raw;
+  if (!/color-mix|var\(|oklch\(/i.test(raw)) return raw;
   if (!colorProbe) {
     colorProbe = document.createElement('span');
     colorProbe.style.display = 'none';
@@ -111,13 +111,13 @@ export function paintReviewCanvas(input: WaveformPaintInput): void {
   const sep = token('--separator-soft', 'rgba(0,0,0,.06)');
   const sepStrong = token('--separator', 'rgba(0,0,0,.1)');
   const waveColor = token('--wave', '#7b8a99');
-  const accent = token('--accent', '#2f6dd8');
+  const accent = token('--accent', '#376aaa');
   const accentUi = token('--accent-ui', accent);
   const wavePlayed = token('--wave-played', accent);
-  const text3 = token('--text-3', '#98989d');
+  const text3 = token('--ink-3', '#98989d');
   const cueLane = token('--cue-lane', 'rgba(0,0,0,.055)');
-  const cueWash = token('--cue-wash', 'rgba(0,122,255,.035)');
-  const cueBlock = token('--cue-block', 'rgba(0,122,255,.28)');
+  const cueWash = token('--cue-wash', 'rgba(37,106,170,.035)');
+  const cueBlock = token('--cue-block', 'rgba(37,106,170,.28)');
   const cueBlockHover = token('--cue-block-hover', 'rgba(0,122,255,.46)');
   const cueBlockActive = token('--cue-block-active', 'rgba(0,122,255,.82)');
   const cueEdge = token('--cue-edge', 'rgba(0,122,255,.9)');

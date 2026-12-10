@@ -48,10 +48,16 @@
   import { chapters, loadChapters, seekToMark } from '../lib/chapters.svelte';
   import { switchMonitorVideo } from '../lib/proxySwitch.svelte';
   import { cueMarks } from '../lib/reviewMargin';
+  import { flagFilter, refocusAfterFlagFilter } from '../lib/reviewFlags.svelte';
+  import { exportRowClip, toggleRowFlag } from '../lib/reviewRowActions.svelte';
+  import { scrollRowFor, tableProjection } from '../lib/reviewFlagTable';
+  import { scrollRowIntoView } from '../lib/reviewScroll';
   import { resolveBookmarkIndex } from '../lib/reviewBookmark';
   import { jobBusy, proxyJobBusy } from '../lib/jobState';
   import { tcShort } from '../lib/time';
   import { isTypingTarget } from '../lib/typing';
+  import { flushCueDraftForCanvas } from '../lib/cueDraftCommit';
+  import { takeCanvasFocus } from '../lib/reviewFocus';
   import {
     BLANK_FRAME_TIMEOUT_MS,
     hasDecodedFrame,
@@ -78,6 +84,7 @@
   import { reviewDragPrefs } from '../lib/reviewDragPrefs.svelte';
   import {
     captionLinesAt,
+    clampMenuPoint,
     cueDisplayText,
     cueIndexAtTimeExclusive,
   } from '../lib/reviewCues';
@@ -314,7 +321,10 @@
   );
   const rowStart = $derived(vwin.start);
   const rowEnd = $derived(vwin.end);
-  const visibleCues = $derived(app.cues.slice(rowStart, rowEnd));
+  /** 表格行投影：虚拟窗口 + 疑难筛选 + 页边记号，一次算完（`lib/reviewFlagTable.ts`）。 */
+  const rows = $derived(
+    tableProjection(app.cues, app.uncertain, flagFilter.only, rowStart, rowEnd, rowHeight),
+  );
 
   const zoomX = $derived(duration > 0 ? Math.max(1, duration / Math.max(viewSpan, 0.001)) : 1);
   const progressPct = $derived(
@@ -760,6 +770,10 @@
     else video.pause();
   }
 
+  /** 指针按在画布上：先 flush 草稿 + 移走文本焦点，否则空格仍被当成打字（见 lib/reviewFocus.ts）。 */
+  const canvasFocus = (e: PointerEvent) =>
+    takeCanvasFocus(e, document.activeElement as HTMLElement | null, flushCueDraftForCanvas);
+
   function seek(time: number) {
     // 外部定位打断在途擦洗，且不把播放重新拉起来
     scrub.cancel(time);
@@ -777,6 +791,7 @@
   function onTrackPointerDown(e: PointerEvent) {
     if (e.button !== 0 || duration <= 0) return;
     e.preventDefault();
+    canvasFocus(e);
     trackDrag = true;
     try {
       (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
@@ -992,6 +1007,7 @@
   function onWavePointerDown(e: PointerEvent) {
     if (!waveWrap || e.button !== 0) return;
     e.preventDefault();
+    canvasFocus(e);
     contextMenu = null;
     try {
       (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
@@ -1135,35 +1151,31 @@
     };
   });
 
-  /** 右键：菜单出现在光标处；越靠近窗口边缘越往回收，避免被裁掉。 */
+  /** 右键菜单落点：贴光标、不越窗（夹取口径在 `lib/reviewCues.ts`，两边共用）。 */
+  function menuAt(e: MouseEvent, t: number, index: number) {
+    const plan = mergeTargetsFor(app.cues, laneSelection, selection);
+    const { x, y } = clampMenuPoint(e.clientX, e.clientY, {
+      width: window.innerWidth,
+      height: window.innerHeight,
+    });
+    contextMenu = { x, y, t, index, merge: plan.indices, mergeBlocked: plan.reason };
+  }
+
+  /** 波形区右键：按时间命中字幕，命中就顺带选中它。 */
   function onWaveContextMenu(e: MouseEvent) {
     e.preventDefault();
     const t = Math.max(0, Math.min(duration || Number.POSITIVE_INFINITY, timeAt(e.clientX)));
     const hit = cueIndexAtTime(app.cues, t);
     if (hit >= 0) play.selected = hit;
-    const plan = mergeTargetsFor(app.cues, laneSelection, selection);
-    const x = Math.min(e.clientX, window.innerWidth - 236);
-    const y = Math.min(e.clientY, window.innerHeight - 190);
-    contextMenu = { x, y, t, index: hit, merge: plan.indices, mergeBlocked: plan.reason };
+    menuAt(e, t, hit);
   }
 
-  /** 字幕表整行右键：选中这一行，并提供「以此句音频新建音色」。 */
+  /** 字幕表整行右键：选中这一行。 */
   function onCueContextMenu(e: MouseEvent, index: number) {
     e.preventDefault();
     e.stopPropagation();
     play.selected = index;
-    const cue = app.cues[index];
-    const plan = mergeTargetsFor(app.cues, laneSelection, selection);
-    const x = Math.min(e.clientX, window.innerWidth - 236);
-    const y = Math.min(e.clientY, window.innerHeight - 190);
-    contextMenu = {
-      x,
-      y,
-      t: cue?.start ?? timeAt(e.clientX),
-      index,
-      merge: plan.indices,
-      mergeBlocked: plan.reason,
-    };
+    menuAt(e, app.cues[index]?.start ?? timeAt(e.clientX), index);
   }
 
   async function deleteSelectedNow() {
@@ -1351,38 +1363,19 @@
     toast('已把时间选区同步到转写页，可直接开始局部转写');
   }
 
-  let revealRaf = 0;
-
+  /**
+   * 把某一句滚进视野。
+   *
+   * 注意传进来的 `i` 是**真实下标**（`app.cues` 里的位置），而疑难筛选会把表格投影
+   * 成只剩标记行：此时第 520 句在列表里可能是第 3 行，直接拿 520 算偏移会把列表
+   * 滚到筛选结果之外（表现就是「点波形跳过去了，表格纹丝不动」）。
+   * 行位置换算走 `scrollRowFor()`，滚动动画本身在 `lib/reviewScroll.ts`。
+   */
   function revealRow(i: number) {
     if (!rowsEl) return;
-    // 判定与目标位置都是纯计算（lib/reviewTable.ts），这里只负责滚动动画
-    const target = revealScrollTop({
-      index: i,
-      scrollTop: rowsEl.scrollTop,
-      viewH: rowsEl.clientHeight,
-      rowH: rowHeight,
-    });
-    if (target === null) return;
-    cancelAnimationFrame(revealRaf);
-    // 播放中必须瞬时：平滑滚动会被后台窗口节流，让人以为表格没跟上。
-    // 暂停时的跳转用 120ms 自己滚，手感比浏览器自带 smooth（约 300ms）干脆。
-    if (play.playing || matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      rowsEl.scrollTop = target;
-      return;
-    }
-    const from = rowsEl.scrollTop;
-    const dist = target - from;
-    if (Math.abs(dist) < 2) {
-      rowsEl.scrollTop = target;
-      return;
-    }
-    const t0 = performance.now();
-    const step = (now: number) => {
-      const k = Math.min(1, (now - t0) / 120);
-      if (rowsEl) rowsEl.scrollTop = from + dist * (1 - Math.pow(1 - k, 3)); // 导入新媒体时视图可能已卸载
-      if (k < 1) revealRaf = requestAnimationFrame(step);
-    };
-    revealRaf = requestAnimationFrame(step);
+    const row = scrollRowFor(rows, i, rows.filtered);
+    if (row < 0) return;
+    scrollRowIntoView(rowsEl, row, { rowHeight, instant: play.playing });
   }
 
   /**
@@ -1409,6 +1402,12 @@
     if (first === lastRevealed) return;
     lastRevealed = first;
     if (isTypingTarget()) return;
+    // 筛选态下播放头那句多半不在表里：别把选中行拖到看不见的行上（那会把
+    // 「退出筛选回不到原句」变成另一个版本），只把列表滚到最近的标记句。
+    if (rows.filtered && !rows.flagged.has(first)) {
+      revealRow(first);
+      return;
+    }
     if (!selectedInBlock && play.selected !== first) play.selected = first;
     revealRow(selectedInBlock ? play.selected : first);
   });
@@ -1437,6 +1436,13 @@
     const keys = new Set(app.cues.map((cue) => `${cue.start}:${cue.end}`));
     const next = laneSelection.filter((key) => keys.has(key));
     if (next.length !== laneSelection.length) laneSelection = next;
+  });
+
+  // 疑难筛选进出后重新定位（作废滚动去重锚点 + 选中最近的一句），逻辑在 lib。
+  $effect(() => {
+    void flagFilter.only;
+    lastRevealed = -1;
+    void nextTick().then(refocusAfterFlagFilter);
   });
 
   // 切回「原文 / 译文 / 双语」时，表格要滚到当前时间对应的那一句。
@@ -1634,17 +1640,19 @@
   <ReviewTable
     view={{
       track: app.track,
-      rows: visibleCues,
+      rows: rows.rows,
       rowStart,
       rowEnd,
-      total: app.cues.length,
+      rowIndices: rows.indices,
+      total: rows.total,
       rowHeight,
-      padTop: rowStart * rowHeight,
-      padBottom: Math.max(0, (app.cues.length - rowEnd) * rowHeight),
+      padTop: rows.padTop,
+      padBottom: rows.padBottom,
       selected: play.selected,
       multiKeys,
       activeKey,
       marks,
+      flaggedRows: rows.flagged,
       bookmarkRow: resolveBookmarkIndex(app.cues, app.bookmark),
       matchedSet: find.matchedCues,
       findCue: find.current?.cue ?? -1,
@@ -1695,6 +1703,8 @@
     rowcontext={onCueContextMenu}
     rowaudition={(i) => previewRange(app.cues[i].start, app.cues[i].end)}
     rowretranscribe={retranscribeRow}
+    rowflag={toggleRowFlag}
+    rowclip={exportRowClip}
     onrows={(node) => (rowsEl = node)}
     findInput={find.bindInput}
   />

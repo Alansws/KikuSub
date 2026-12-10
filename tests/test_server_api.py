@@ -233,6 +233,7 @@ def test_review_draft_roundtrip(client: TestClient, tmp_path: Path) -> None:
     ]
     client.post("/api/cues", headers=auth(), json={"cues": cues})
 
+    # 未绑定媒体时没有媒体指纹，退回人类可读的 SRT 草稿（唯一可写形态）
     saved = client.post("/api/cues/draft", headers=auth())
     assert saved.status_code == 200, saved.text
     info = saved.json()
@@ -240,9 +241,9 @@ def test_review_draft_roundtrip(client: TestClient, tmp_path: Path) -> None:
     assert info["count"] == 2
     draft = Path(info["path"])
     assert draft.parent == tmp_path
-    # 与旧 Gradio 的草稿同名，重开桌面版能接着用
     assert draft.name.endswith(".autosave_draft.srt")
     assert "一" in draft.read_text(encoding="utf-8")
+    assert info.get("source") == "legacy"
 
     fetched = client.get("/api/cues/draft", headers=auth()).json()
     assert fetched["exists"] is True
@@ -268,7 +269,9 @@ def test_review_draft_uses_bound_media_stem(client: TestClient, tmp_path: Path) 
     client.post("/api/cues", headers=auth(), json={"cues": [{"start": 0.0, "end": 1.0, "text": "x"}]})
 
     info = client.post("/api/cues/draft", headers=auth()).json()
-    assert Path(info["path"]).name == f"{wav.stem}.autosave_draft.srt"
+    # 绑定媒体后落盘改走无损快照，并按**媒体指纹**分段（同名不同片不互相覆盖）
+    assert Path(info["path"]).name.startswith(f"{wav.stem}.")
+    assert Path(info["path"]).name.endswith(".workspace.json")
     assert Path(info["path"]).parent == tmp_path
     assert client.get("/api/cues/draft", headers=auth()).json()["count"] == 1
 
@@ -392,7 +395,7 @@ def test_params_endpoint_exposes_groups_and_defaults(client: TestClient) -> None
 
     engines = {e["key"]: e for e in data["engines"]}
     assert set(engines) == set(param_specs.ENGINES)
-    assert {"sensevoice", "firered"} <= set(engines)
+    assert {"firered", "parakeet"} <= set(engines)
     keys = {p["key"] for p in engines["whisper"]["groups"][0]["params"]}
     assert "whisper.vad_threshold" in {
         p["key"] for g in engines["whisper"]["groups"] for p in g["params"]

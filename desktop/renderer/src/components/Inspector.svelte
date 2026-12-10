@@ -22,7 +22,6 @@
   import QaPanel from './QaPanel.svelte';
   import ChaptersPanel from './ChaptersPanel.svelte';
   import CuePane from './inspector/CuePane.svelte';
-  import InspectorMeta from './inspector/InspectorMeta.svelte';
   import { MacButton, SegmentedControl, type SegmentOption } from './ui';
   import {
     app,
@@ -33,8 +32,41 @@
     setInspectorTab,
   } from '../lib/store.svelte';
   import { chapterCount } from '../lib/chapters.svelte';
+  import { handoff, refreshHandoff } from '../lib/handoff.svelte';
+  import { timelineQaIssues } from '../lib/timelineQa';
+  import { dismissedSetFor, mediaDismissKey } from '../lib/timelineQaDismiss.svelte';
 
-  const qaPending = $derived(Number(qa.payload?.counts?.pending ?? 0));
+  let qaMounted = $state(app.inspectorTab === 'qa');
+  let chaptersMounted = $state(app.inspectorTab === 'chapters');
+
+  $effect(() => {
+    if (app.inspectorTab === 'qa') qaMounted = true;
+    if (app.inspectorTab === 'chapters') chaptersMounted = true;
+  });
+
+  const qaDetached = $derived(
+    qa.payload?.detached === true ||
+      (qa.payload === null && app.reviewSource?.kind === 'import'),
+  );
+  const qaPending = $derived(qaDetached ? 0 : Number(qa.payload?.counts?.pending ?? 0));
+  const activeTrack = $derived(app.translations[app.trackLang]);
+  const activeTranslationTexts = $derived(
+    activeTrack && activeTrack.texts.length === app.cues.length ? activeTrack.texts : undefined,
+  );
+  const dismissedTimeline = $derived(dismissedSetFor(mediaDismissKey(app.media)));
+  const timelineActive = $derived(
+    timelineQaIssues(app.cues, {
+      fps: app.media?.video_fps,
+      translations: activeTranslationTexts,
+      targetLang: app.trackLang,
+    }).filter((it) => !dismissedTimeline.has(it.id)),
+  );
+  const timelineCount = $derived(timelineActive.length);
+  const timelineErrors = $derived(
+    timelineActive.filter((it) => it.severity === 'error').length,
+  );
+  const mustPending = $derived(qaPending + handoff.pending);
+  const qaTotalBadge = $derived(mustPending + timelineCount);
   const chaptersTotal = $derived(chapterCount());
 
   const tabOptions = $derived<SegmentOption[]>([
@@ -42,9 +74,13 @@
     {
       value: 'qa',
       label: '质检待核',
-      title: '质检待核队列',
-      badge: qaPending || undefined,
-      badgeTone: qaPending ? 'danger' : undefined,
+      title: `质检待核队列（人耳交接 ${handoff.pending} · 时间轴 ${timelineCount} · 听写补漏 ${qaPending}）`,
+      badge: qaTotalBadge || undefined,
+      badgeTone: qaPending
+        ? 'danger'
+        : handoff.pending || timelineErrors
+          ? 'warn'
+          : undefined,
       badgeClass: 'tab-badge',
     },
     {
@@ -62,6 +98,7 @@
       void refreshDraftInfo();
       void loadTranslations();
       void loadTtsVoices();
+      void refreshHandoff();
     }
   });
 </script>
@@ -91,15 +128,19 @@
       <Icon name="close" size={11} />
     </MacButton>
   </div>
-  {#if app.inspectorTab === 'chapters'}
-    <ChaptersPanel />
-  {:else if app.inspectorTab === 'cue'}
-    <div class="ins-scroll">
-      <CuePane />
-      <InspectorMeta />
+  <!-- 三页签按需挂载后保活：切换页签不销毁子树，保留子页签、筛选与滚动位置。 -->
+  <div class="insp-pane ins-scroll" class:pane-hidden={app.inspectorTab !== 'cue'}>
+    <CuePane />
+  </div>
+  {#if qaMounted && !qa.floating}
+    <div class="insp-pane" class:pane-hidden={app.inspectorTab !== 'qa'}>
+      <QaPanel mode="docked" />
     </div>
-  {:else}
-    <QaPanel mode="docked" />
+  {/if}
+  {#if chaptersMounted}
+    <div class="insp-pane" class:pane-hidden={app.inspectorTab !== 'chapters'}>
+      <ChaptersPanel />
+    </div>
   {/if}
 </aside>
 
@@ -119,18 +160,21 @@
     transition: width var(--dur-panel) var(--ease), flex-basis var(--dur-panel) var(--ease),
       opacity 140ms var(--ease);
   }
-  /* 左右各 16：台词框拿到 316px，比 20 多 8px；三版对照的长句少折一行。
-     纵向 flex：让 InspectorMeta 的 `margin-top: auto` 把它钉在检查器底缘，
-     内容短的时候空白落在中间而不是底部（2026-11-26 真机反馈）。 */
-  .ins-scroll {
+  .insp-pane {
     flex: 1;
     min-width: 0;
     min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .insp-pane.pane-hidden {
+    display: none;
+  }
+  /* 左右各 16：台词框拿到 316px，比 20 多 8px；三版对照的长句少折一行。 */
+  .ins-scroll {
     overflow-y: auto;
     overflow-x: hidden;
     padding: var(--sp-3) var(--sp-4) var(--sp-4);
-    display: flex;
-    flex-direction: column;
   }
   .insp-tabs {
     flex: 0 0 44px;

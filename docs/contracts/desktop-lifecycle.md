@@ -19,8 +19,7 @@
   `desktop/build/icon.icns` 必须由它重新渲染后打包：`tools/pack/make_icon.swift`
   按 macOS 全部尺寸生成 iconset，`build_app.sh` 的 0/7 步先执行它，缺图直接失败——
   绝不允许「沿用上一版 icon.icns」静默装出图标过时的 .app。
-- 旧波形 logo（深色圆角 + 米白声波 + 朱红底线）只作历史资产留在
-  `docs/archive/logo-waveform.*`，**不再参与打包，也不要再被 README 引用**。
+- 旧波形 logo 已从仓库删除，**不要再做一版、也不要再被 README 引用**。
   README / README_EN 头部与仓库社交预览都必须用新图标（蓝紫渐变 K + 播放键 + 胶片）。
 - 装配后删除 Electron 自带的 `Contents/Resources/electron.icns`，避免图标缓存
   误用旧图；`build_app.sh` 末尾会 `touch` + `lsregister -f`。Finder 缓存仍顽固时
@@ -92,6 +91,11 @@
   与 `outputs/web_proxies/*.mp4`，通过 `quit:prompt` 交给渲染进程逐个勾选。
 - **默认全部不勾选，不勾选即删除**；勾选才保留。面板没有可询问的窗口时宁可保留文件，
   绝不无人确认就删。没有候选时不弹空面板，直接退出。
+- **退出两阶段 Flush（2026-12 K-1 新增，顺序不可交换）**：`beginQuitTeardown()` →
+  `flushWorkspaceBeforeQuit()`（`POST /api/session/flush`，硬超时 1500ms）→
+  `stopSidecarAndWait()` → 删临时文件。刷盘必须**在**杀 sidecar 之前：反了就是请求发出去时
+  进程已经在收尸，最后 500ms 防抖里的改动照样蒸发。超时不算失败——内核 lifespan shutdown
+  里还有一次 `SessionStore.flush_all()` 兜底。
 - 删除前必须 `stopSidecarAndWait()`，避免和正在写的 `.part.mp4` / SRT 抢文件；删除只允许
   操作主进程捕获的候选路径，渲染进程传别的路径不得生效。
 - 确认/清理期间用 `quitConfirming` 阻断重复的 `before-quit`/`close`；取消退出时必须清掉
@@ -265,7 +269,7 @@ Homebrew 的 `/opt/homebrew/bin` 不在里面。所以在 Step 7 之前，「下
   pid 不存在就报「旧文件」并继续找下一个候选，不把旧 token 当可用实例。
 - **CLI 产物**：`tools/kikusub/` 是纯 stdlib（urllib/json/pathlib）客户端，PyInstaller **onedir**
   产出 `kikusub` + `kikusub-internal/`（免解压的 CPython 运行时），两者一起装进
-  `Contents/Resources/bin/`（**不能**放 `Contents/MacOS`：APFS 默认大小写不敏感，`MacOS/kikusub` 会解析到主可执行文件 `KikuSub`，装配时会把 Electron 主二进制覆盖成 CLI——`build_app.sh` 现在用「主可执行文件逐字节等于 Electron」硬断言拦住）；设置页「AI 与技能 → 命令行工具」把 `kikusub` 软链到
+  `Contents/Resources/bin/`（**不能**放 `Contents/MacOS`：APFS 默认大小写不敏感，`MacOS/kikusub` 会解析到主可执行文件 `KikuSub`，装配时会把 Electron 主二进制覆盖成 CLI——`build_app.sh` 现在用「主可执行文件逐字节等于 Electron」硬断言拦住）；设置页「Agent 与 AI → 外部 Agent」把 `kikusub` 软链到
   `~/.local/bin/kikusub`（**不覆盖同名普通文件**）。macOS 默认 PATH 不含该目录，设置页同时给
   可复制的 `~/.zshrc` 命令；兜底是 app 内绝对路径。
   **绝不用 onefile**：onefile 每次启动都要把运行时解压到临时目录并重新做签名校验，实测

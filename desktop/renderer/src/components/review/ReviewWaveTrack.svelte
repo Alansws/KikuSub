@@ -344,7 +344,7 @@
     display: grid;
     place-items: center;
     font-size: 11.5px;
-    color: var(--text-3);
+    color: var(--ink-3);
     background: color-mix(in srgb, var(--canvas) 78%, transparent);
   }
 </style>

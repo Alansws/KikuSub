@@ -109,8 +109,79 @@ def test_plan_reports_dimensions_and_warnings(ctx) -> None:
     plan = body["plan"]
     assert plan["height"] == 360
     assert plan["width"] == 640
-    assert plan["video_bitrate"] > 0
+    # 默认是「画质优先」：码率不是输入，plan 明确标记「体积未知」而不是编一个数字。
+    assert plan["rate_control"] == "quality"
+    assert plan["bitrate_estimated"] is True
+    assert plan["video_bitrate"] == 0
+    assert plan["crf"] > 0
+    assert plan["rate_tag"] == "cq84"
     assert any("没有音轨" in w for w in plan["warnings"])
+
+
+def test_plan_bitrate_mode_keeps_estimated_bytes(ctx) -> None:
+    """码率优先：填了平均码率就按它算体积（这是「卡体积」那条路）。"""
+    client, media, _ = ctx
+    res = client.post(
+        "/api/export/plan",
+        headers=AUTH,
+        json={
+            "media_id": media["id"],
+            "mode": "burn",
+            "track": "source",
+            "resolution": "1080p",
+            "rate_control": "bitrate",
+            "bitrate_kbps": 8000,
+        },
+    )
+    assert res.status_code == 200, res.text
+    plan = res.json()["plan"]
+    assert plan["rate_control"] == "bitrate"
+    assert plan["video_bitrate"] == 8_000_000
+    assert plan["bitrate_estimated"] is False
+    assert plan["estimated_bytes"] > 0
+    assert plan["rate_tag"] == "8M"
+
+
+def test_estimate_endpoint_samples_in_quality_mode(ctx) -> None:
+    """画质优先没有公式：试算接口必须真的编几段样片，而不是查表糊一个数。"""
+    client, media, _ = ctx
+    res = client.post(
+        "/api/export/estimate",
+        headers=AUTH,
+        json={
+            "media_id": media["id"],
+            "mode": "soft",
+            "track": "source",
+            "resolution": "source",
+            "rate_control": "quality",
+            "quality": 84,
+        },
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["estimate"]["method"] == "sample"
+    assert body["estimate"]["bytes"] > 0
+    assert body["estimate"]["sampled_seconds"] > 0
+    assert body["rate_tag"] == "cq84"
+
+
+def test_estimate_endpoint_reuses_formula_in_bitrate_mode(ctx) -> None:
+    """码率优先本来就准：不再试编，直接回规划里的公式值。"""
+    client, media, _ = ctx
+    payload = {
+        "media_id": media["id"],
+        "mode": "soft",
+        "track": "source",
+        "resolution": "source",
+        "rate_control": "bitrate",
+        "bitrate_kbps": 4000,
+    }
+    plan = client.post("/api/export/plan", headers=AUTH, json=payload).json()["plan"]
+    res = client.post("/api/export/estimate", headers=AUTH, json=payload)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["estimate"]["method"] == "bitrate"
+    assert body["estimate"]["bytes"] == plan["estimated_bytes"]
 
 
 def test_burn_export_writes_bright_subtitle_pixels(ctx) -> None:
@@ -472,3 +543,76 @@ def test_style_preview_bilingual_and_zoom(ctx) -> None:
     cropped = Image.open(io.BytesIO(zoom.content))
     assert cropped.width <= 640
     assert cropped.height < 360
+
+
+@pytest.mark.skipif(not _cjk_font_available(), reason="需要 macOS 中文字体（硬字幕烧录）")
+def test_burn_subtitle_timing_and_full_duration(tmp_path: Path) -> None:
+    """硬字幕改成单路 ffconcat 后，逐帧时间精度与成片总时长都必须对。
+
+    这三个坑都是实测踩过的：
+    1. **产物被截短**：`overlay` 带 `shortest=1`，concat 流若在最后一句就结束，
+       6 秒源片只出到 5.23 秒，最后一个镜头被砍掉。concat 必须补到整片结束。
+    2. **紧挨的两句**：0.5–1.2 与 1.2–1.9 首尾相接，不能丢第二句。
+    3. **超短字幕**：0.1 秒的字幕也要出现，且之后立刻消失。
+    """
+    from PIL import Image
+
+    from core import video_export
+    from core.subtitles import SubtitleCue
+
+    src = tmp_path / "tiny.mp4"
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=0x101010:size=640x360:rate=30:duration=6",
+            "-pix_fmt", "yuv420p", "-c:v", "libx264", "-preset", "ultrafast", str(src),
+        ],
+        check=True,
+    )
+    info = video_export.probe_source(src)
+    cues = [
+        SubtitleCue(0.5, 1.2, "AAA"),
+        SubtitleCue(1.2, 1.9, "BBB"),
+        SubtitleCue(3.0, 3.1, "C"),
+        SubtitleCue(4.0, 5.0, "DDD"),
+    ]
+    options = video_export.ExportOptions(
+        mode="burn",
+        track="source",
+        resolution="480p",
+        preset="small",
+        export_srt=False,
+        write_chapters=False,
+    )
+    result = video_export.run_export(src, cues, info, options, tmp_path / "out")
+
+    duration = float(
+        subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
+             result["path"]],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    )
+    assert duration == pytest.approx(6.0, abs=0.25), f"成片被截短：{duration}"
+
+    def white_pixels(at: float) -> int:
+        frame = tmp_path / f"f-{at}.png"
+        subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+             "-ss", f"{at:.3f}", "-i", result["path"], "-frames:v", "1", str(frame)],
+            check=True,
+        )
+        gray = Image.open(frame).convert("L")
+        return sum(1 for pixel in gray.tobytes() if pixel > 200)
+
+    # 有字：至少 20 个亮像素（单个汉字约 40+，多字 140+）。
+    assert white_pixels(0.3) < 20, "AAA 之前不该有字"
+    assert white_pixels(0.8) > 20, "AAA 应显示"
+    assert white_pixels(1.5) > 20, "紧挨着的 BBB 应显示"
+    assert white_pixels(2.5) < 20, "BBB 之后应空白"
+    assert white_pixels(3.05) > 20, "0.1 秒的超短字幕也要出现"
+    assert white_pixels(3.6) < 20, "超短字幕之后应立刻消失"
+    assert white_pixels(4.5) > 20, "DDD 应显示"
+    assert white_pixels(5.6) < 20, "最后一句之后应空白"

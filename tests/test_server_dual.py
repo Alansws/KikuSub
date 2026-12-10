@@ -298,3 +298,110 @@ def test_dual_requests_share_range_and_vad_only_separation(make_client, tmp_path
     assert secondary.alt_review is True
     assert secondary.alt_review_range is True
     assert secondary.write_audit is False
+
+
+def test_aligned_b_refs_blocks_grazing_neighbor_overlap():
+    """#333 现场：上一句 B 轨仅擦边重叠 0.2s（覆盖率 <0.25 且中点在 A 外）不得渗入当前句参考。"""
+    from server.routes_ai import _aligned_b_refs
+
+    a_cues = [
+        SubtitleCue(8507.0, 8509.192, "私の手まんこで気持ちいいの?"),
+        SubtitleCue(8509.192, 8511.662, "気持ちいいの…"),
+    ]
+    b_cues = [
+        # B1 覆盖 A1，且尾部擦进 A2 仅 0.20s（0.20/2.39=8.4% < 25%，中点 8508.2 在 A2 外）
+        SubtitleCue(8507.0, 8509.392, "私の手まんこで気持ちいいの?"),
+        # B2 中点 8510.5 落在 A2 内 → 正常映射给 A2
+        SubtitleCue(8509.8, 8511.2, "気持ちいいの"),
+    ]
+    refs = _aligned_b_refs(a_cues, b_cues)
+    assert refs[1] == "私の手まんこで気持ちいいの?"
+    assert refs[2] == "気持ちいいの"
+    assert "手まんこ" not in refs[2]
+
+    # B 短句完全落在长 A 句内部（中点落入 A）→ 即使覆盖率相对 A 较小也应保留
+    long_a = [SubtitleCue(10.0, 16.0, "長い台詞の前半と後半")]
+    short_b = [SubtitleCue(11.0, 11.8, "前半")]
+    assert _aligned_b_refs(long_a, short_b) == {1: "前半"}
+
+    # B 覆盖率 >= 0.25（中点在 A 外，但覆盖 A 的 40%）→ 允许拼入
+    short_a = [SubtitleCue(10.0, 11.0, "短い")]
+    wide_b = [SubtitleCue(9.0, 10.4, "広い参考")]
+    assert _aligned_b_refs(short_a, wide_b) == {1: "広い参考"}
+
+
+def test_cli_diff_low_sim_skips_kana_only_by_default():
+    """kikusub diff --low-sim 默认跳过 kana_only 行，--include-kana-only 时包含。"""
+    import argparse
+    from tools.kikusub import kikusub as cli
+
+    review = {
+        "exists": True,
+        "engine": "whisper",
+        "scope": None,
+        "stats": {"diff": 2, "only_a": 0, "only_b": 0, "kana_only": 1},
+        "rows": [
+            {
+                "kind": "diff",
+                "a_indices": [0],
+                "b_indices": [0],
+                "a_text": "シコシコシコシコ…",
+                "b_text": "しこしこ、しこしこ…",
+                "start": 1.0,
+                "end": 3.0,
+                "ratio": 1.0,
+                "kana_only": True,
+            },
+            {
+                "kind": "diff",
+                "a_indices": [1],
+                "b_indices": [1],
+                "a_text": "しかしか",
+                "b_text": "しゅこしゅこ",
+                "start": 4.0,
+                "end": 6.0,
+                "ratio": 0.4,
+            },
+        ],
+    }
+
+    class _StubClient:
+        def is_sensitive(self):
+            return False
+
+        def get(self, path, timeout=60):
+            return review
+
+    def _make_args(**extra):
+        defaults = {
+            "strict_punct": False,
+            "scope": "auto",
+            "chapter": "",
+            "from_time": None,
+            "to_time": None,
+            "all_scopes": False,
+            "start": 1,
+            "end": 0,
+            "only_a": False,
+            "only_b": False,
+            "all": False,
+            "low_sim": 0.7,
+            "include_kana_only": False,
+            "limit": 0,
+            "json": True,
+        }
+        defaults.update(extra)
+        return argparse.Namespace(**defaults)
+
+    res_default = cli.cmd_diff(_StubClient(), _make_args(low_sim=0.7))
+    assert [it["a_index"] for it in res_default["items"]] == [2]
+
+    # 即使 --low-sim 1.0，默认依然跳过 kana_only
+    res_one = cli.cmd_diff(_StubClient(), _make_args(low_sim=1.0))
+    assert [it["a_index"] for it in res_one["items"]] == [2]
+
+    # 传 --include-kana-only 时包含 kana_only 项
+    res_inc = cli.cmd_diff(_StubClient(), _make_args(low_sim=0.7, include_kana_only=True))
+    assert sorted(it["a_index"] for it in res_inc["items"]) == [1, 2]
+    kana_item = next(it for it in res_inc["items"] if it["a_index"] == 1)
+    assert kana_item["kana_only"] is True

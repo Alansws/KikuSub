@@ -1,6 +1,6 @@
 ---
 created: 2026-11-12 21:26
-updated: 2026-12-04 16:20
+updated: 2026-12-10 23:10
 ---
 # AGENTS.md — 日语影片字幕转录工作台开发指南
 
@@ -35,9 +35,9 @@ Gradio 规则（错误的文档比没有文档更可怕）。本页只留**定�
 
 - Anime Whisper：重视自然、连贯的日语对话转写；
 - Qwen3-ASR + CTC：转写后利用自带的 CTC 对齐头取得逐字发声时间，并针对日语分句；
-- SenseVoice-Small / FireRedASR2-AED：两个**可选装**的中文引擎（ONNX / CPU，权重按需下载、默认停用）；
+- FireRedASR2-AED / Parakeet-TDT v3：两个**可选装**的中文与欧美多语引擎（ONNX / CPU，权重按需下载、默认停用；FireRed 默认配 Qwen3-ForcedAligner 逐字对齐与中文 ITN）；
 - WhisperSeg / Silero VAD 分段、可选动态响度归一化、人声分离（整片 / 区间，默认仅 VAD）、双引擎顺序协同（≥12GB 内存）、时间范围转录、原片绝对时间轴、取消后保存已完成字幕；
-- 视频 + 波形核对台、质检待核队列、批量清理标点、SRT/VTT/TXT 导出、参数预设与完整任务报告；
+- 视频 + 波形核对台、质检待核队列、人工疑难句标记/筛选与单句音频导出、批量清理标点、SRT/VTT/TXT 导出、参数预设与完整任务报告；
 - AI 提案（润色 / 翻译平行轨）、结构建议、断句重排与随包 Agent 技能。
 
 **主入口是 `desktop/`。** `app.py` 与 `static/` 已从仓库移除；旧 Gradio 界面归档在 Git 标签 `v0.9-gradio`，不再随本仓库演进。
@@ -59,7 +59,7 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
 
 | 路径 | 职责 |
 | --- | --- |
-| `desktop/` | **桌面端（主入口）**。`main/` 是 Electron 主进程：窗口/菜单/单实例、sidecar 生命周期、首启向导、退出清理、AI 密钥（`aikey.cjs`）、技能安装（`skill.cjs`）；`files.cjs` 可被 `node --test` 覆盖。`renderer/src/` 是 Svelte 5 渲染层：`views/` 11 个页面，`lib/store.svelte.ts` 工作区、`lib/aiWorkspace.svelte.ts` 提案/双源、`lib/api.ts` 客户端。 |
+| `desktop/` | **桌面端（主入口）**。`main/` 是 Electron 主进程：窗口/菜单/单实例、sidecar 生命周期、退出清理、AI 密钥（`aikey.cjs`）、技能安装（`skill.cjs`）；`files.cjs` 可被 `node --test` 覆盖。`renderer/src/` 是 Svelte 5 渲染层：`views/` 11 页、`lib/store.svelte.ts`、`lib/aiWorkspace.svelte.ts`、`lib/api.ts`。 |
 | `desktop/resources/skill/` | 随包 Agent 技能，构建时复制进 app，设置页「一键配置」装到 `~/.agents/skills/`。 |
 | `desktop/main/windowmode.cjs` | **窗口可见性判定（纯函数）**：截图 / `KIKUSUB_NO_WINDOW` / 开发模式默认拒绝 / 显式允许 / 打包版；单测在 `desktop/test/window-mode.test.cjs`。 |
 | `core/` | **算法内核包**（无 UI 依赖）。`paths.py` 是运行期路径中枢；`python -m core.smoke` 与 `tests/test_core_boundary.py` 看守边界。**禁止在 `core/` 内 import gradio / fastapi。** |
@@ -76,9 +76,9 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
 | `core/i18n.py` | 双语排版唯一构造：`bilingual_cues()`（一条两行）与 `bilingual_entries()`（每语种一条）。 |
 | `core/transcribe.py` | 字幕结构 / 格式、时间解析、FFmpeg 抽取、Anime Whisper 与启发式分句；VAD 在 `core/vad.py`（WhisperSeg 默认 / Silero 20s），句首静音拉回在 `core/timing_repair.py`。 |
 | `core/qwen_ctc.py` | Qwen3-ASR 模型推理、CTC 对齐头、日语断句动态规划、字幕劈词修复、编码特征复用。 |
-| `core/short_clip.py` | 核对台短选区「轻声兜底」：降阈值重试 → 整段送引擎（只服务人工框选 / 单句重转）。 |
+| `core/rescue/` | **音频急救**：立体声取音 → 4 条候选轨 → 逐轨 ASR，只出候选不写字幕；`pipeline` 独立分支。 |
 | `core/audio_cache.py` | 16k wav 解码缓存（`cache_key` / `ensure_wav` / `peaks` / `prune`），转写与核对台共用一次解码；`KIKUSUB_AUDIO_CACHE=0` 关闭。 |
-| `core/jobs.py` / `server/jobs.py` | 进程内单槽任务注册表与 `CancelToken`：同时只允许一个重任务，取消只能由发起会话发出；双引擎两 pass 顺序协同在 `server/jobs.py`，中间过 `core/memory.py` 的内存闸门，副稿补漏筛选取 `core/ensemble.py`。 |
+| `core/jobs.py` / `server/jobs.py` | 单槽任务注册表与 `CancelToken`：同时只允许一个重任务，取消归发起会话；双引擎两 pass 协同、`core/memory.py` 内存闸门、`core/ensemble.py` 副稿补漏。 |
 | `core/procutil.py` | 可取消、带超时的子进程执行器（Popen + 读线程 + terminate/kill）；ffmpeg/ffprobe 统一走这里。 |
 | `core/logging_setup.py` | 日志落盘（`outputs/logs/kikusub.log`，5MB × 3 轮转）、14 天 / 64MB 保留清理、后台 excepthook。 |
 | `tests/` | pytest 回归；重依赖用例在轻量 CI 中自动 skip。 |
@@ -87,18 +87,19 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
 | `tools/pack/` | `build_sidecar.sh` + `build_cli.sh` + `build_app.sh` + `rebuild.sh`（重打/构建/装配）+ `fetch_ffmpeg.sh`（sha256 钉死的静态 ffmpeg）。改 Python 先重打 sidecar。 |
 | `core/presets.py` | `presets.json` 的校验、兼容读取与原子写入。 |
 | `core/engines.py` | **引擎注册表**（无 torch 依赖）：名称、语种、用途、HF 仓库、体积、安装检测、`family`、`reviewable`、`file_tag` / `legacy_tags`；设置页与命名都读这张表。 |
-| `core/sherpa_asr.py` | 中文与多语引擎（SenseVoice/FireRed/Parakeet，ONNX CPU）。 |
+| `core/sherpa_asr.py` | 中文与多语引擎（FireRed/Parakeet，ONNX CPU）。 |
 | `core/forced_aligner.py` | Qwen3-ForcedAligner-0.6B 多语逐字对齐（MPS 加速）。 |
 | `core/itn_zh.py` | 纯 Python 中文 ITN（百分比/时刻/日期/单位）。 |
 | `core/text_cues_zh.py` | 中文分句（音节权重/切条/去句末标点）。 |
 | `core/punctuation.py` | FireRedPunc 标点恢复（ONNX CPU）。 |
-| `core/model_fetch.py` | 可选权重 HF 下载入口（直连失败才走镜像）；SenseVoice / FireRed / FireRedPunc 共用。 |
-| `core/params.py` | 可调参数规格表（`whisper.*` / `qwen.*` / `sensevoice.*` / `firered.*`）；`config_kwargs()` 映射界面键到引擎字段。新增参数只改这里。 |
+| `core/model_fetch.py` | 可选权重 HF 下载入口（直连失败才走镜像）；FireRed / FireRedPunc / WhisperSeg / ForcedAligner 共用。 |
+| `core/params.py` | 可调参数规格表（`whisper.*` / `qwen.*` / `firered.*` / `parakeet.*`，含 `tier: basic \| advanced` 两层展示）；`config_kwargs()` 映射界面键到引擎字段。新增参数只改这里。 |
 | `core/settings.py` | 应用级设置（引擎、AI base_url / model / 分块；判定覆盖 / 档位 / 自动判定），原子写 `settings.json`（`KIKUSUB_SETTINGS_PATH` 可覆盖）。**AI Key 不在其中**。 |
 | `server/routes_settings.py` | 设置 / 引擎 / 诊断接口：`/api/settings`、`/api/engines/*`、`/api/log`、`/api/diagnostics*`。 |
 | `core/prompts.py` | 提示词模板库：五分类、`{{SRT_A}}` 占位符、原子读写。 |
+| `core/lexicon.py` | **跨片个人词库**（≠ `glossary.py`）：卡片 / `search` / `match` / 提示词块 / 0600 落盘。契约 §3.4.32。 |
 | `server/routes_prompts.py` | 提示词模板接口：`/api/prompts`（增删改 / 恢复内置）。 |
-| `core/video_export.py` | 成片导出：旋转/HDR 探测、画幅/填充、HDR→709、HEVC、三档 CPU 控核与 `clip_range` 归零。 |
+| `core/video_export.py` | 成片导出：旋转/HDR 探测、画幅/填充、HDR→709、HEVC、CQ/ABR 码控、CPU 控核、`clip_range`。 |
 | `core/clip_range.py` | 片段范围纯函数（`clip_window` / `select_cues_in_range` / `shift_*` / `clip_tag`），润色 / 翻译 / 导出共用。 |
 | `core/chapters.py` / `server/routes_chapters.py` | 章节 / 时刻点：衔接防重叠、按媒体指纹落盘、`ffmetadata_text`；`/api/chapters` 整表保存 = 一步历史。 |
 | `server/routes_export.py` | 成片导出接口：`/api/export/options`、`/api/export/plan`、`/api/export`。 |
@@ -117,7 +118,6 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
 | 提示词模板、成片导出、手动代理、媒体 Range | [docs/contracts/export-and-prompt.md](docs/contracts/export-and-prompt.md) | 导出设置必须走 `setExport*`、代理写 `*.part.mp4` 再 rename |
 | 参数规格、预设、引擎绑定 | [docs/contracts/params-and-presets.md](docs/contracts/params-and-presets.md) | 保存/载入都必须带引擎、跨引擎 409、种子预设 = 当前默认值 |
 | 想理解「为什么这么定规矩」/接手这套流程 | [docs/contracts/engineering-practice.md](docs/contracts/engineering-practice.md) | 五类失控的对照、五道护栏落点、规则→测试的三级升级、多模型协作 |
-| （历史参考）已移除的 Gradio 面板 | [docs/archive/gradio-legacy.md](docs/archive/gradio-legacy.md) | **禁止照它改代码** |
 
 ## 4. 红线（改之前先确认没踩）
 
@@ -144,7 +144,7 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
     再用 `--screenshot` + `KIKUSUB_DEV_EVAL` 静默断言实际页面（单击跳转、抖动单击不建选区、缩放、保存），
     或跑 `node tools/shots/verify_reshape_flow.mjs` / `verify_review_transport.mjs`；
     只看编译通过不算验证。**「手点一遍」不许成为打开窗口的理由**（§0.5）。
-11. **两个大文件只许变短**（`lib/store.svelte.ts` 3151 / `views/ReviewView.svelte` 1763 行）：
+11. **两个大文件只许变短**（预算：`lib/store.svelte.ts` 3118 / `views/ReviewView.svelte` 1771 行）：
     改它们前先把**这次要用到的**纯逻辑抽到 `lib/`（单独 commit，行为不变）再接线；
     守卫 `tests/test_big_file_budget.py`，抽完把预算下调。
 12. **新增引擎只改两处**：元信息进 `core/engines.py`（含 `family` / `file_tag` / `reviewable`），推理对象与分派进 `core/pipeline.py`；

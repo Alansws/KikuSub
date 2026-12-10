@@ -124,11 +124,11 @@
     align-items: center;
     gap: 6px;
     font-size: var(--fs-label);
-    color: var(--text-2);
+    color: var(--ink-2);
     font-variant-numeric: tabular-nums;
   }
   .legend-item.muted {
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .legend-swatch {
     width: 7px;

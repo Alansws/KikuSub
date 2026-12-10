@@ -1,15 +1,22 @@
 <script lang="ts">
   /**
-   * 底栏：24px，只读状态。
+   * 底栏：24px，只读状态 + 轻量可展开 Agent 进度胶囊。
    *
-   * 设计约束（DESIGN.md / HIG `windows.md › Desktop (macOS)`）：底栏不放关键动作。
-   * 这里只有「引擎是否就绪 / 这份稿有多大 / 这一屏的静态规格 / 任务进度 /
-   * 草稿时间 / 质检计数」——全部是读数。暂存、导出、切换都各有自己的位置。
+   * 设计约束（DESIGN.md / HIG `windows.md › Desktop (macOS)`）：底栏不放关键破坏动作。
+   * 这里呈现「引擎是否就绪 / 这份稿有多大 / 这一屏的静态规格 / Agent 实时进度胶囊 /
+   * 草稿时间 / 质检计数」；点击 Agent 胶囊可展开/收起可折叠监视抽屉。
    */
   import Icon from './Icon.svelte';
   import DraftDock from './DraftDock.svelte';
   import { app, qa, toggleQaPanel } from '../lib/store.svelte';
-  import { mediaResolution } from '../lib/stagePrefs';
+  import {
+    agentTaskLabel,
+    flushDeferredSync,
+    formatDurationShort,
+    isAgentTaskRunning,
+    toggleAgentDrawer,
+    workspaceSync,
+  } from '../lib/workspaceSync.svelte';
 
   let { engine = '' }: { engine?: string } = $props();
 
@@ -22,14 +29,79 @@
     return found?.label ?? (key || '—');
   });
   const pendingQa = $derived<number>(qa.payload?.counts?.pending ?? 0);
-  /** 静态媒体规格：分辨率 · fps。 */
-  const spec = $derived.by(() => {
-    const m = app.media;
-    if (!m) return '';
-    const parts = [mediaResolution(m)];
-    if (m.video_fps && m.video_fps > 0) parts.push(`${m.video_fps.toFixed(3)} fps`);
-    return parts.filter(Boolean).join(' · ');
+  /**
+   * 底栏**不再显示视频规格**（2026-12 前端优化 · G2 · 决策 #1）。
+   *
+   * 旧代码这里有 `1920×1080 · H264 · 29.970 fps`，而顶栏片名旁边还有一份，
+   * 导出页还有三份 —— 同一件事在同屏出现 3–5 遍。现在规格只在**顶栏片名的
+   * 悬停气泡**里读一次（`lib/mediaSpec.ts` 的 `mediaSpecLine`）。
+   *
+   * 底栏是全站唯一的**常驻读数位**，留的是全片读数：条数与字数。
+   */
+
+  const agentRunning = $derived(isAgentTaskRunning());
+  const activeBatch = $derived(
+    workspaceSync.activeLocalBatch &&
+      (workspaceSync.activeLocalBatch.status === 'running' ||
+        workspaceSync.activeLocalBatch.status === 'cancelling')
+      ? workspaceSync.activeLocalBatch
+      : null,
+  );
+  const activeTask = $derived(activeBatch ?? (agentRunning ? workspaceSync.activeJob : null));
+  const showAgentCapsule = $derived(
+    Boolean(
+      agentRunning ||
+        workspaceSync.drawerOpen ||
+        workspaceSync.timeline.length > 0 ||
+        workspaceSync.activeScope ||
+        (workspaceSync.activity && workspaceSync.activityVisible),
+    ),
+  );
+
+  const capsuleText = $derived.by(() => {
+    const scopePrefix = workspaceSync.activeScope?.label
+      ? `[${workspaceSync.activeScope.label}] `
+      : '';
+    if (activeTask) {
+      const name = agentTaskLabel(activeTask.kind);
+      const batchPart =
+        activeBatch && activeBatch.total_batches && activeBatch.total_batches > 0
+          ? ` ${activeBatch.done_batches ?? 0}/${activeBatch.total_batches} 批`
+          : '';
+      const pctPart = ` · ${activeTask.percent}%`;
+      const eta = formatDurationShort(activeTask.eta_s);
+      const etaPart = eta ? ` · 剩 ~${eta}` : '';
+      return `${scopePrefix}${name}${batchPart}${pctPart}${etaPart}`;
+    }
+    const count = workspaceSync.timeline.length;
+    if (count > 1) {
+      const scopeSuffix = workspaceSync.activeScope?.label
+        ? ` · ${workspaceSync.activeScope.label}`
+        : '';
+      return `Agent：已完成 ${count} 项操作${scopeSuffix}`;
+    }
+    if (count === 1 && workspaceSync.activity) {
+      return `Agent：${workspaceSync.activity.label}`;
+    }
+    if (workspaceSync.activeScope?.label) {
+      return `Agent：锁定 ${workspaceSync.activeScope.label}`;
+    }
+    return workspaceSync.activity ? `Agent：${workspaceSync.activity.label}` : 'Agent 动态';
   });
+
+  const capsuleTitle = $derived.by(() => {
+    if (activeTask) {
+      return `${activeTask.stage || capsuleText}（点击展开 Agent 监视抽屉）`;
+    }
+    if (workspaceSync.activity) {
+      return `最近操作：${workspaceSync.activity.label}（点击展开 Agent 监视抽屉，可按 ⌘Z 撤回）`;
+    }
+    return '点击展开 Agent 监视抽屉';
+  });
+
+  const showSeparateJobBadge = $derived(
+    app.job?.status === 'running' && (!activeTask || activeTask.id !== app.job.id),
+  );
 </script>
 
 <footer class="statusbar">
@@ -41,18 +113,53 @@
   <span class="st-item">{engineLabel}</span>
   {#if app.media}
     <span class="st-item"><b>{app.cues.length}</b> 条 · <b>{chars}</b> 字</span>
-    {#if spec}
-      <span class="st-item st-spec" title="源视频分辨率 · 帧率">{spec}</span>
-    {/if}
   {/if}
 
   <span class="grow"></span>
+
+  {#if workspaceSync.sensitive}
+    <span class="st-badge sensitive" title="敏感内容零泄露隔离模式已开启：CLI 输出自动脱敏且禁止外泄帧图">
+      敏感隔离
+    </span>
+  {/if}
+  {#if workspaceSync.deferredRefresh}
+    <button
+      class="st-action warn"
+      onclick={() => void flushDeferredSync()}
+      title="外部修改了工作区，为避免覆盖你正在输入的内容已暂缓刷新；点击立即同步"
+    >
+      外部已更新 · 刷新
+    </button>
+  {:else if showAgentCapsule}
+    <button
+      class="st-action activity"
+      class:running={agentRunning}
+      class:open={workspaceSync.drawerOpen}
+      onclick={() => toggleAgentDrawer()}
+      aria-expanded={workspaceSync.drawerOpen}
+      data-testid="agent-status-capsule"
+      title={capsuleTitle}
+    >
+      <i class="act-dot" class:live={agentRunning} aria-hidden="true"></i>
+      <span class="act-text">{capsuleText}</span>
+      {#if !activeTask && workspaceSync.activity}
+        <span class="act-undo">⌘Z</span>
+      {/if}
+      {#if activeTask}
+        <span
+          class="act-progress"
+          style:width={`${Math.max(4, Math.min(100, activeTask.percent))}%`}
+          aria-hidden="true"
+        ></span>
+      {/if}
+    </button>
+  {/if}
 
   {#if app.view === 'review' && app.cues.length}
     <DraftDock />
     <span class="sb-sep" aria-hidden="true"></span>
   {/if}
-  {#if app.job?.status === 'running'}
+  {#if showSeparateJobBadge && app.job}
     <span class="st-item" title="后台任务进度">
       {app.job.kind === 'proxy' ? '压制代理' : app.job.kind === 'export' ? '导出成片' : '转写'}
       {app.job.percent}%
@@ -81,7 +188,7 @@
     gap: 10px;
     padding: 0 var(--sp-3);
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     overflow: hidden;
@@ -98,23 +205,94 @@
     margin-right: 0;
   }
   b {
-    color: var(--text-2);
+    color: var(--ink-2);
     font-weight: 500;
   }
   .grow {
     flex: 1;
-  }
-  .st-spec {
-    color: var(--text-3);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 240px;
   }
   .sb-sep {
     width: 1px;
     height: 11px;
     flex: 0 0 1px;
     background: var(--line);
+  }
+  .st-badge {
+    display: inline-flex;
+    align-items: center;
+    height: 17px;
+    padding: 0 6px;
+    border-radius: var(--rad-pill);
+    font-size: 10.5px;
+    font-weight: 500;
+  }
+  .st-badge.sensitive {
+    background: var(--warn-soft);
+    color: var(--warn);
+    border: 1px solid color-mix(in srgb, var(--warn) 28%, transparent);
+  }
+  .st-action {
+    position: relative;
+    overflow: hidden;
+    appearance: none;
+    border: 1px solid transparent;
+    background: transparent;
+    font: inherit;
+    font-size: 11px;
+    height: 18px;
+    padding: 0 var(--sp-2);
+    border-radius: var(--rad-pill);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 360px;
+    cursor: pointer;
+  }
+  .st-action.warn {
+    background: var(--warn-soft);
+    color: var(--warn);
+    border-color: color-mix(in srgb, var(--warn) 32%, transparent);
+  }
+  .st-action.warn:hover {
+    filter: brightness(0.96);
+  }
+  .st-action.activity {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    border-color: var(--accent-line);
+  }
+  .st-action.activity:hover,
+  .st-action.activity.open {
+    background: color-mix(in srgb, var(--accent-ui) 16%, transparent);
+  }
+  .act-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex: 0 0 5px;
+  }
+  .act-dot.live {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent);
+  }
+  .act-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .act-undo {
+    color: var(--ink-3);
+    font-size: 10px;
+    flex: 0 0 auto;
+  }
+  .act-progress {
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 2px;
+    background: var(--accent);
+    transition: width 240ms var(--ease);
+    pointer-events: none;
   }
   .qa {
     appearance: none;

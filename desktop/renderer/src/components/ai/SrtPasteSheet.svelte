@@ -1,6 +1,6 @@
 <script lang="ts">
   import Icon from '../Icon.svelte';
-  import { InfoTooltip, MacButton, ModalSheet } from '../ui';
+  import { InfoTooltip, MacButton, ModalSheet, ToggleSwitch } from '../ui';
 
   let {
     open = $bindable(false),
@@ -13,6 +13,8 @@
     replaceWarning = false,
     showStrictCount = false,
     strictCount = $bindable(false),
+    showFlattenNewlines = false,
+    flattenNewlines = $bindable(true),
     acceptExt = '.srt',
     hint = '',
     onParse,
@@ -30,6 +32,8 @@
     replaceWarning?: boolean;
     showStrictCount?: boolean;
     strictCount?: boolean;
+    showFlattenNewlines?: boolean;
+    flattenNewlines?: boolean;
     acceptExt?: '.srt' | '.json';
     hint?: string;
     onParse: () => void | Promise<void>;
@@ -189,13 +193,37 @@
   {#snippet footer()}
     <div class="paste-foot">
       <div class="paste-foot-left">
+        <!--
+          P8-5：这两个是**开关语义**（开 / 关一个行为），换成 ui/ToggleSwitch 的小号，
+          与其它页面的开关长得一样。
+        -->
         {#if showStrictCount}
-          <label class="chk strict-check" title="开启后回到等条数强校验：条数不符整批拒绝">
-            <input type="checkbox" bind:checked={strictCount} />
+          <span class="chk strict-check" title="开启后回到等条数强校验：条数不符整批拒绝">
+            <ToggleSwitch
+              size="sm"
+              checked={strictCount}
+              ariaLabel="严格要求条数一致"
+              onclick={() => (strictCount = !strictCount)}
+            />
             <span>严格要求条数一致</span>
-          </label>
+          </span>
           <InfoTooltip text="默认关闭：带时间轴的译文按时间戳对齐原句槽位，合并与空缺会高亮标记" />
-        {:else if hint}
+        {/if}
+        {#if showFlattenNewlines}
+          <span
+            class="chk strict-check"
+            title="自动折叠口语单条内多余硬换行（CJK 直接拼接，英文补空格）；超过 7 秒的多行画面提示卡自动保留"
+          >
+            <ToggleSwitch
+              size="sm"
+              checked={flattenNewlines}
+              ariaLabel="折叠句内换行"
+              onclick={() => (flattenNewlines = !flattenNewlines)}
+            />
+            <span>折叠句内换行</span>
+          </span>
+        {/if}
+        {#if !showStrictCount && !showFlattenNewlines && hint}
           <span class="paste-foot-hint">{hint}</span>
         {/if}
       </div>
@@ -314,7 +342,8 @@
   .paste-foot-left {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    flex-wrap: wrap;
+    gap: 6px var(--sp-3);
     min-width: 0;
   }
 

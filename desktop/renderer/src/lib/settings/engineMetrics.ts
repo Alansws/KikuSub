@@ -15,14 +15,12 @@
  *     条越长 = 越费内存。
  *
  * 数据出处：
- *   docs/转录标定-Qwen-2026-11.md §2（830s 素材：Whisper 116s / 6.69GB / 起点 p90 1.35s；
+ *   docs/archive/转录标定-Qwen-2026-11.md §2（830s 素材：Whisper 116s / 6.69GB / 起点 p90 1.35s；
  *   Qwen 54s / 5.07GB / 起点 p90 0.36s）
- *   docs/转录标定-中文-2026-11.md §1（345s 素材：SenseVoice 7–8s、FireRed 102–104s；
- *   边界 F1：SenseVoice 0.678、FireRed 0.545）
- * 耗时取文档所给区间的中值（7.5s / 103s），换素材重测时只改这张表。
+ *   docs/contracts/in-progress.md（345s 素材：FireRed 98s；边界 F1：0.55）
  */
 
-export type EngineKey = 'whisper' | 'qwen' | 'sensevoice' | 'firered';
+export type EngineKey = 'whisper' | 'qwen' | 'firered';
 export type EngineGroup = 'ja' | 'zh' | 'en';
 export type MetricTone = 'score' | 'cost';
 
@@ -81,17 +79,10 @@ const MEASUREMENTS: Record<EngineKey, Measurement> = {
     timeline: { kind: 'start-p90', seconds: 0.36 },
     memory: { kind: 'peak-gb', gb: 5.1 },
   },
-  sensevoice: {
-    group: 'zh',
-    mediaSeconds: 345,
-    elapsedSeconds: 7.5,
-    timeline: { kind: 'boundary-f1', f1: 0.678 },
-    memory: { kind: 'weight-gb', gb: 0.23 },
-  },
   firered: {
     group: 'zh',
     mediaSeconds: 345,
-    elapsedSeconds: 103,
+    elapsedSeconds: 98,
     timeline: { kind: 'boundary-f1', f1: 0.545 },
     memory: { kind: 'weight-gb', gb: 1.4 },
   },
@@ -282,7 +273,7 @@ export function usageSummary(engines: UsageInput[], cloneInstalled: boolean): Us
     Boolean(engines.find((item) => item.key === key)?.installed);
 
   const jaBytes = sizeOf('whisper') + sizeOf('qwen');
-  const zhBytes = sizeOf('sensevoice') + sizeOf('firered');
+  const zhBytes = sizeOf('firered');
   const enBytes = sizeOf('parakeet');
 
   return {
@@ -300,7 +291,7 @@ export function usageSummary(engines: UsageInput[], cloneInstalled: boolean): Us
         id: 'zh',
         label: '中文',
         bytes: zhBytes,
-        installed: installedOf('sensevoice') || installedOf('firered'),
+        installed: installedOf('firered'),
         known: true,
       },
       {

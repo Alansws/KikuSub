@@ -7,15 +7,18 @@
    * 右侧全宽圆角 `--surface` 对照舞台；粘贴统一走 `SrtPasteSheet`。
    */
   import Icon from '../components/Icon.svelte';
+  import AiApplyBar from '../components/ai/AiApplyBar.svelte';
   import BatchParamsPopover from '../components/ai/BatchParamsPopover.svelte';
   import GlossaryDrawer from '../components/ai/GlossaryDrawer.svelte';
-  import SegmentRail from '../components/ai/SegmentRail.svelte';
+  import SegmentPlannerBar from '../components/ai/SegmentPlannerBar.svelte';
+  import StatusStrip, { type StatusItem } from '../components/ai/StatusStrip.svelte';
   import SrtPasteSheet from '../components/ai/SrtPasteSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
-  import { InfoTooltip, InsetGroup, MacButton, SegmentedControl } from '../components/ui';
+  import { InfoTooltip, MacButton, PopoverControl } from '../components/ui';
   import '../components/ai/ai-workbench.css';
   import { untrack } from 'svelte';
+  import { confirmSheet } from '../lib/confirmSheet.svelte';
   import { mediaUrl, type StructureOpView } from '../lib/api';
   import type { AiSegment } from '../lib/aiSegments';
   import { glossary, loadGlossary } from '../lib/glossary.svelte';
@@ -39,6 +42,10 @@
     resetReshapeBatch,
     reshape,
     reshapeBatchSpan,
+    reshapePlanBridge,
+    selectReshapeSegment,
+    setReshapeSegmentsOn,
+    stepReshapeSegment,
     reshapeScopeSpan,
     restoreReshapePlan,
     segmentKey,
@@ -84,9 +91,9 @@
 
   let editing = $state(0);
   let editingText = $state('');
-  let armed = $state('');
   let opsPasting = $state(false);
   let paramsOpen = $state(false);
+  let moreMenuOpen = $state(false);
 
   const mediaSrc = $derived(
     app.media ? mediaUrl(app.media.id, Boolean(app.media.proxy_ready), app.media.proxy_version) : '',
@@ -97,19 +104,6 @@
   const templates = $derived(promptItemsFor(promptCategory()));
   const activeTemplate = $derived(promptSelectedId(promptCategory()));
   const isOps = $derived(reshape.mode === 'ops');
-
-  const modeOptions = [
-    {
-      value: 'rewrite',
-      label: '整份重写',
-      title: '让模型自由重切，整份换掉这一段（条数与时间码都可变）',
-    },
-    {
-      value: 'ops',
-      label: '只改几处',
-      title: '只改模型点名的那几处（合并 / 改时间 / 增删），逐项可拒',
-    },
-  ];
 
   const scopeSpan = $derived(reshapeScopeSpan());
   const batch = $derived(reshapeBatchSpan());
@@ -228,10 +222,9 @@
     if (!before) return false;
     return draft.cues.length < before * 0.5 || draft.cues.length > before * 2;
   });
-  const isArmed = $derived(Boolean(draft && armed === draft.digest));
 
-  const copyLabel = $derived.by(() => {
-    if (isOps) return '复制提示词';
+  const copyTitle = $derived.by(() => {
+    if (isOps) return '复制 Agent 结构检查提示词';
     if (!app.cues.length) return '复制提示词';
     if (reshape.longMode && segment) {
       const current = currentRangeFor(segment);
@@ -243,26 +236,11 @@
     return '复制整份提示词';
   });
 
-  const metaText = $derived.by(() => {
-    if (isOps) {
-      if (structure.promptLoading) return '正在准备提示词…';
-      return app.cues.length ? `共 ${app.cues.length} 条 · 模型只回 ops JSON` : '还没有字幕';
-    }
-    const info = reshape.prompt;
-    if (!info) return reshape.loadingPrompt ? '正在准备提示词…' : '';
-    const parts = [info.alt_count ? `参考 ${info.alt_count} 条` : `${info.count} 条`];
-    parts.push(`≈${(info.chars / 1000).toFixed(1)}k 字`);
-    return parts.join(' · ');
-  });
-
-  const applyLabel = $derived.by(() => {
-    if (!draft) return '';
-    if (reshape.applying) return '覆盖中…';
-    if (needsArm && isArmed) return `再点一次：覆盖 ${draft.cues.length} 条`;
-    if (needsArm) return `确认覆盖 · ${draft.cues.length} 条`;
-    if (draft.range.full) return `覆盖核对台 · ${draft.cues.length} 条`;
-    return `覆盖第 ${draft.range.from}–${draft.range.to} 条 · ${draft.cues.length} 条`;
-  });
+  const donePlanIndexes = $derived(
+    reshape.segments
+      .map((seg, i) => (reshape.applied[segmentKey(seg)] ? i + 1 : 0))
+      .filter((idx) => idx > 0),
+  );
 
   const paramsSummary = $derived.by(() => {
     const src = reshape.source === 'dual' ? '双源 A+B' : '单源';
@@ -362,7 +340,7 @@
     await importAltReview();
   }
 
-  function confirmReplan() {
+  async function confirmReplan() {
     const done = appliedCount();
     const total = app.cues.length;
     const keep = canKeepProgress();
@@ -377,7 +355,14 @@
         '· 其余段未覆盖的粘贴稿会作废，需要重新粘。',
       );
     }
-    if (!window.confirm(lines.join('\n'))) return;
+    if (
+      !(await confirmSheet({
+        title: '按当前稿重新切段？',
+        message: lines.join('\n'),
+        confirmLabel: '重新切段',
+        destructive: true,
+      }))
+    ) return;
     replanReshapeSegments({ keepProgress: keep });
   }
 
@@ -448,11 +433,16 @@
     reshape.pasteOpen = true;
   }
 
-  function onApplyClick() {
+  async function onApplyClick() {
     if (!draft) return;
-    if (needsArm && !isArmed) {
-      armed = draft.digest;
-      return;
+    if (needsArm) {
+      const ok = await confirmSheet({
+        title: '确认整段替换到核对台？',
+        message: `新稿条数变化较大（${countBefore} → ${countAfter} 条），将替换${draft.range.full ? '整份字幕' : `第 ${draft.range.from}–${draft.range.to} 条`}。\n⌘Z 可一次整批退回。`,
+        confirmLabel: '应用到核对台',
+        destructive: true,
+      });
+      if (!ok) return;
     }
     void applyDraft();
   }
@@ -558,20 +548,76 @@
   function railStatus(item: AiSegment): 'done' | 'ready' | 'todo' {
     return reshape.longMode ? segmentState(item) : 'todo';
   }
+
+  /**
+   * K-3：把 5 条堆叠横幅收敛成**一个单槽状态条**（err > warn > info）。
+   * 每条都带人话文案与动作；其余收进「详情 N 条」。
+   */
+  const statusItems = $derived.by<StatusItem[]>(() => {
+    const items: StatusItem[] = [];
+    if (reshape.stale && !isOps) {
+      items.push({
+        id: 'stale',
+        level: 0,
+        tone: 'err',
+        text: appliedCount()
+          ? `分段计划已失效：${reshape.staleReason}。已覆盖 ${appliedCount()} 段的成果还在字幕里，但段轨不能再沿用。`
+          : `分段计划已失效：${reshape.staleReason}`,
+        detail: '先点「重新定计划」，再继续粘下一段；之前的粘贴稿需要重新取一次。',
+        actions: staleActions,
+      });
+    }
+    if (!isOps && reshape.errors.length) {
+      items.push({ id: 'reshape-err', level: 0, tone: 'err', text: reshape.errors[0] });
+    }
+    if (isOps && structure.errors.length) {
+      items.push({ id: 'structure-err', level: 0, tone: 'err', text: structure.errors[0] });
+    }
+    if (!isOps && draft && outOfRange > 0) {
+      items.push({
+        id: 'out-of-range',
+        level: 1,
+        tone: 'warn',
+        text: `粘贴的新稿里有 ${outOfRange} 条时间戳超出了本段，可能贴错了段；覆盖仍然只改本段。`,
+      });
+    }
+    if (externalProposals.reshape) {
+      const external = externalProposals.reshape;
+      items.push({
+        id: 'external',
+        level: external.stale ? 1 : 2,
+        tone: external.stale ? 'warn' : 'info',
+        text: external.stale
+          ? `外部 Agent 提交了 ${external.count} 条断句重排提案，但它绑定的字幕已经变过，不能直接载入。`
+          : `外部 Agent 提交了 ${external.count} 条断句重排提案，可以载入到粘贴框。`,
+        actions: external.stale ? undefined : externalActions,
+      });
+    }
+    return items;
+  });
 </script>
+
+{#snippet staleActions()}
+  <button type="button" class="aiw-link" onclick={() => void confirmReplan()}>重新定计划</button>
+  {#if restorablePlan}
+    <button type="button" class="aiw-link" onclick={() => restorePlan(restorablePlan.at)}>
+      恢复上一版分段
+    </button>
+  {/if}
+{/snippet}
+
+{#snippet externalActions()}
+  <button type="button" class="aiw-link" onclick={() => void loadExternalReshape()}>
+    载入到粘贴框
+  </button>
+{/snippet}
 
 <WorkbenchDiffLayout framed={false} class="reshape">
   {#snippet left()}
     <div class="aiw-lane-wrap">
-      <SegmentedControl
-        size="sm"
-        options={modeOptions}
-        value={reshape.mode}
-        ariaLabel="做法"
-        onchange={(next) => switchMode(next as 'rewrite' | 'ops')}
-      />
+      <span class="aiw-label">{isOps ? 'Agent 结构提案' : '整段重排'}</span>
       <InfoTooltip
-        text="重排润色会改条数与时间码，整段替换前先过体检；如果只是改字不改轴，请用「锁轴润色」。"
+        text="重排润色会改条数与时间码，整段替换前先过体检；如果只是改字不改轴，请去「仅改文字（锁轴）」。"
         placement="bottom"
       />
     </div>
@@ -583,6 +629,7 @@
       summary={paramsSummary}
       highlighted={localRange || reshape.source === 'dual'}
       busy={reshape.applying}
+      manageTemplates={true}
       source={{
         source: reshape.source,
         hasB: dual.exists,
@@ -618,6 +665,14 @@
             onStep: stepReshapeBatch,
             onSize: setReshapeBatchSize,
             onReset: resetReshapeBatch,
+            plan: reshapePlanBridge(),
+            planOn: reshape.segmentsOn,
+            planIndex: reshape.segmentIndex + 1,
+            fmt: clock,
+            onPlanToggle: setReshapeSegmentsOn,
+            onPlanSelect: selectReshapeSegment,
+            onPlanStep: stepReshapeSegment,
+            onPlanRebuild: () => replanReshapeSegments({ keepProgress: canKeepProgress() }),
           }}
     >
       {#snippet footerLink()}
@@ -641,397 +696,147 @@
       {/if}
     </MacButton>
 
-    {#if isOps && app.cues.length}
-      <span class="aiw-chip" title="结构建议按全片原稿索引应用，不叠加处理范围 / 批次">
-        全片 <b>{app.cues.length}</b> 条
-      </span>
+    {#if isOps}
+      {#if app.cues.length}
+        <span class="aiw-chip" title="结构建议按全片原稿索引应用，不叠加处理范围 / 批次">
+          全片 <b>{app.cues.length}</b> 条
+        </span>
+      {/if}
+      <button type="button" class="aiw-link" onclick={() => switchMode('rewrite')}>
+        返回重排模式
+      </button>
     {/if}
+
+    <PopoverControl bind:open={moreMenuOpen} align="left" width={236} ariaLabel="更多结构操作">
+      {#snippet trigger({ open: isOpen, toggle })}
+        <MacButton
+          variant="ghost"
+          size="sm"
+          icon
+          active={isOpen}
+          onclick={toggle}
+          title="导入 / 粘贴 Agent 结构提案"
+          ariaLabel="导入 / 粘贴 Agent 结构提案"
+          ariaExpanded={isOpen}
+          ariaHaspopup="menu"
+        >
+          <Icon name="more" size={13} />
+        </MacButton>
+      {/snippet}
+      {#snippet children({ close })}
+        <div class="ops-menu" role="menu">
+          <button
+            type="button"
+            class="ops-menu-item"
+            role="menuitem"
+            onclick={() => {
+              close();
+              switchMode('ops');
+              opsPasting = true;
+            }}
+          >
+            导入 / 粘贴 Agent 结构提案
+          </button>
+          <button
+            type="button"
+            class="ops-menu-item"
+            role="menuitem"
+            onclick={() => {
+              close();
+              switchMode('ops');
+              void copyPrompt();
+            }}
+          >
+            复制 Agent 结构检查提示词
+          </button>
+          {#if isOps}
+            <div class="ops-menu-sep" role="separator"></div>
+            <button
+              type="button"
+              class="ops-menu-item"
+              role="menuitem"
+              onclick={() => {
+                close();
+                switchMode('rewrite');
+              }}
+            >
+              返回普通重排模式
+            </button>
+          {/if}
+        </div>
+      {/snippet}
+    </PopoverControl>
   {/snippet}
 
   {#snippet right()}
-    <MacButton
-      variant="secondary"
-      size="sm"
-      onclick={() => void copyPrompt()}
-      disabled={!app.cues.length ||
-        (!isOps && reshape.stale) ||
-        (isOps ? structure.promptLoading : reshape.loadingPrompt)}
-    >
-      {isOps
-        ? structure.promptLoading
-          ? '准备中…'
-          : '复制提示词'
-        : reshape.loadingPrompt
-          ? '准备中…'
-          : copyLabel}
-    </MacButton>
-    <MacButton
-      variant="primary"
-      size="sm"
-      onclick={() => setPasteOpen(true)}
-      disabled={!app.cues.length}
-    >
-      {isOps ? '粘贴 JSON' : '粘贴结果'}
-    </MacButton>
+    {#if app.cues.length && (isOps || draft || previewDual)}
+      <MacButton
+        variant="secondary"
+        size="sm"
+        title={copyTitle}
+        onclick={() => void copyPrompt()}
+        disabled={!app.cues.length ||
+          (!isOps && reshape.stale) ||
+          (isOps ? structure.promptLoading : reshape.loadingPrompt)}
+      >
+        {(isOps ? structure.promptLoading : reshape.loadingPrompt) ? '准备中…' : '复制提示词'}
+      </MacButton>
+      <MacButton
+        variant="primary"
+        size="sm"
+        onclick={() => setPasteOpen(true)}
+        disabled={!app.cues.length}
+      >
+        粘贴结果
+      </MacButton>
+    {/if}
   {/snippet}
 
   {#snippet rail()}
-    {#if railSegments.length > 1}
-      <SegmentRail
+    {#if !isOps && reshape.segmentsOn && reshapePlanBridge().segments.length > 1}
+      <SegmentPlannerBar
         compact
-        label={reshape.longMode ? '智能分段' : '当前分段'}
-        badge={reshape.longMode ? `已覆盖 ${appliedCount()}/${reshape.segments.length} 段` : ''}
-        segments={railSegments}
-        active={reshape.longMode ? reshape.segmentIndex : 0}
-        status={railStatus}
-        onselect={(index) => {
-          if (reshape.longMode) setSegment(index);
-        }}
-        disabled={!reshape.longMode}
+        enabled={reshape.segmentsOn}
+        plan={reshapePlanBridge()}
+        index={reshape.segmentIndex + 1}
+        doneIndexes={donePlanIndexes}
+        disabled={reshape.applying}
+        fmt={clock}
+        onSelect={selectReshapeSegment}
       />
     {/if}
   {/snippet}
 
-  {#snippet banners()}
-    {#if externalProposals.reshape}
-      {@const external = externalProposals.reshape}
-      <div class="external-proposal" class:stale={external.stale}>
-        <span>
-          外部 Agent 提交了断句重排提案：<b>{external.count}</b> 条
-          {#if external.stale}（这份提案绑定的字幕已经变过，不能直接载入）{/if}
-        </span>
-        <span class="external-actions">
-          <MacButton
-            variant="secondary"
-            size="sm"
-            disabled={external.stale}
-            onclick={() => void loadExternalReshape()}
-          >
-            载入到粘贴框
-          </MacButton>
-          <MacButton
-            variant="ghost"
-            size="sm"
-            onclick={() => (externalProposals.reshape = null)}
-          >
-            忽略
-          </MacButton>
-        </span>
-      </div>
-    {/if}
-
-    {#if reshape.stale && !isOps}
-      <div class="aiw-banner warn stale">
-        <Icon name="warn" size={11} />
-        <span class="note-text">
-          <b>分段计划已失效</b>：{reshape.staleReason}。
-          {#if appliedCount() > 0}
-            已覆盖的 <b>{appliedCount()}</b> 段成果仍在字幕里，但段轨区间不能再沿用。
-          {/if}
-        </span>
-        <div class="note-actions">
-          {#if restorablePlan}
-            <MacButton
-              variant="ghost"
-              size="sm"
-              onclick={() => restorePlan(restorablePlan.at)}
-              title="回到失效前那套分段（原稿与已覆盖进度都还原）"
-            >
-              恢复上一版分段
-            </MacButton>
-          {/if}
-          <MacButton variant="primary" size="sm" onclick={confirmReplan}>重新定计划</MacButton>
-        </div>
-      </div>
-    {/if}
-
-    {#if reshape.errors.length}
-      <div class="aiw-banner err"><Icon name="warn" size={11} /><span>{reshape.errors[0]}</span></div>
-    {/if}
-    {#if !isOps && draft && outOfRange > 0}
-      <div class="aiw-banner warn range-warn" role="alert">
-        <Icon name="warn" size={11} />
-        <span>
-          粘贴的新稿里有 <b>{outOfRange}</b> 条时间戳明显超出本次处理范围
-          （第 {draft.range.from}–{draft.range.to} 条{#if segmentSpan} · {clock(segmentSpan.start)}–{clock(segmentSpan.end)}{/if}）：
-          请确认没有贴错段；覆盖仍只替换本段，范围外字幕不受影响。
-        </span>
-      </div>
-    {/if}
-    {#if isOps && structure.errors.length}
-      <div class="aiw-banner err"><Icon name="warn" size={11} /><span>{structure.errors[0]}</span></div>
+  {#snippet status()}
+    {#if statusItems.length}
+      <StatusStrip items={statusItems} />
     {/if}
   {/snippet}
 
   <div class="body">
-    <aside class="side">
-      <InsetGroup
-        title={isOps ? '结构建议' : localRange ? '本次批次' : `第 ${segmentNo} 段`}
-      >
-        {#snippet headerAction()}
-          <span class="reshape-range-sub">{isOps ? `${app.cues.length} 条` : rangeLabel}</span>
-        {/snippet}
+    <!--
+      P7-2：整块左侧栏（260px「第 07 段 向导栏」）**删除**。
+      它把右侧画布挤窄 1/4，底下又是一大块死黑空地。
 
-        <div class="step-list">
-          <div class="step-row" class:on={step === 1} class:done={step > 1}>
-            <span class="step-no">{step > 1 ? '✓' : '1'}</span>
-            <div class="step-body">
-              <MacButton
-                variant={step === 1 ? 'primary' : 'secondary'}
-                size="md"
-                class="step-wide"
-                onclick={() => void copyPrompt()}
-                disabled={!app.cues.length ||
-                  (!isOps && reshape.stale) ||
-                  (isOps ? structure.promptLoading : reshape.loadingPrompt)}
-              >
-                {isOps
-                  ? structure.promptLoading
-                    ? '正在准备…'
-                    : '复制提示词'
-                  : reshape.loadingPrompt
-                    ? '正在准备…'
-                    : copyLabel}
-              </MacButton>
-              {#if metaText}
-                <span class="step-meta">{metaText}</span>
-              {/if}
-            </div>
-          </div>
+      迁居后：
+        - 三步向导压缩成主画布顶部一条**紧凑操作条**（起点 / 粘贴 / 应用）；
+        - 「本段速览」浓缩成预览卡标题右侧的一行浅灰元信息；
+        - ops 模式的逐项勾选列表是**主内容不是侧栏说明** → 铺进主画布右侧。
 
-          <div
-            class="step-row"
-            class:on={step === 2}
-            class:done={isOps ? structure.ops.length > 0 : Boolean(draft)}
-          >
-            <span class="step-no">
-              {isOps ? (structure.ops.length ? '✓' : '2') : draft ? '✓' : '2'}
-            </span>
-            <div class="step-body">
-              {#if isOps && structure.ops.length && !opsPasting}
-                <div class="parsed-line">
-                  <span class="parsed-icon"><Icon name="check" size={12} /></span>
-                  <span>已解析 <b>{structure.ops.length}</b> 项</span>
-                  <div class="aiw-spacer"></div>
-                  <button type="button" class="aiw-link" onclick={repaste}>重新粘贴</button>
-                </div>
-                {#if structure.summary}
-                  <span class="step-meta">
-                    结果 {structure.summary.input_count} → {structure.summary.output_count} 条
-                    {#if structure.summary.conflicts}
-                      · <span class="warn-ink">冲突 {structure.summary.conflicts}</span>
-                    {/if}
-                  </span>
-                {/if}
-              {:else if !isOps && draft}
-                <div class="parsed-line">
-                  <span class="parsed-icon"><Icon name="check" size={12} /></span>
-                  <span>已预检 <b>{draft.cues.length}</b> 条</span>
-                  <div class="aiw-spacer"></div>
-                  <button type="button" class="aiw-link" onclick={repaste}>重新粘贴</button>
-                </div>
-                <span class="step-meta">右栏对照 · 双击新稿可改</span>
-              {:else}
-                <div class="step-actions">
-                  <MacButton
-                    variant={step === 2 ? 'primary' : 'secondary'}
-                    size="sm"
-                    onclick={() => void quickClipboardPaste()}
-                    disabled={!app.cues.length}
-                  >
-                    ⌘V 读剪贴板
-                  </MacButton>
-                  <MacButton
-                    variant="secondary"
-                    size="sm"
-                    onclick={() => setPasteOpen(true)}
-                    disabled={!app.cues.length}
-                  >
-                    打开粘贴窗
-                  </MacButton>
-                </div>
-                <span class="step-meta">
-                  {isOps ? '粘贴 ops JSON 后逐项确认' : '支持 ⌘V 或拖入 .srt 文件预检'}
-                </span>
-              {/if}
-            </div>
-          </div>
-
-          <div class="step-row" class:on={step === 3}>
-            <span class="step-no">3</span>
-            <div class="step-body">
-              {#if isOps}
-                {#if structure.ops.length}
-                  <div class="step-actions">
-                    <span class="aiw-chip">已选 <b>{selectedStructureCount()}</b></span>
-                    <button type="button" class="aiw-link" onclick={() => setAllStructureOps(true)}>
-                      全选
-                    </button>
-                    <button type="button" class="aiw-link" onclick={() => setAllStructureOps(false)}>
-                      全不选
-                    </button>
-                    <div class="aiw-spacer"></div>
-                    <button type="button" class="aiw-link danger" onclick={() => void discardStructure()}>
-                      丢弃
-                    </button>
-                  </div>
-                  <div class="ops-list">
-                    {#each opsGroups as group (group.key)}
-                      <div class="ops-group">
-                        <div class="ops-group-title">{group.label} <b>{group.ops.length}</b></div>
-                        {#each group.ops as op (op.id)}
-                          <label class="op-row" class:conflict={op.conflict.length > 0}>
-                            <input
-                              type="checkbox"
-                              checked={Boolean(structure.selected[op.id])}
-                              disabled={op.conflict.length > 0}
-                              onchange={() => toggleStructureOp(op.id)}
-                            />
-                            <span class="op-badge">{opLabel(op.op)}</span>
-                            <span class="op-idx">{op.index_label}</span>
-                            <span class="op-body">
-                              <span class="op-line">
-                                {#if op.op === 'retime' || op.op === 'insert' || op.before === op.after}
-                                  {op.after}
-                                {:else}
-                                  {op.before}
-                                  <span class="op-arrow">→</span>
-                                  {#if op.op === 'delete'}<span class="op-dim">（删除）</span>{:else}{op.after}{/if}
-                                {/if}
-                              </span>
-                              {#if op.reason}<span class="op-reason">{op.reason}</span>{/if}
-                              {#if op.conflict.length}<span class="op-conflict">{op.conflict.join('；')}</span>{/if}
-                            </span>
-                            <span class="op-time">{opTime(op)}</span>
-                          </label>
-                        {/each}
-                      </div>
-                    {/each}
-                  </div>
-                  <MacButton
-                    variant="primary"
-                    size="md"
-                    class="step-wide"
-                    onclick={() => void applyDraft()}
-                    disabled={structure.applying || selectedStructureCount() === 0}
-                  >
-                    {structure.applying
-                      ? '应用中…'
-                      : `应用所选${selectedStructureCount() ? ` · ${selectedStructureCount()}` : ''}`}
-                  </MacButton>
-                  <span class="step-meta">⌘Z 一次整批撤回</span>
-                {:else}
-                  <span class="step-meta">粘回 ops JSON 后按分类逐项勾选应用</span>
-                {/if}
-              {:else if draft}
-                <div class="aiw-delta">
-                  <span class="aiw-fig muted">{countBefore}</span>
-                  <span class="aiw-fig-arrow">→</span>
-                  <span class="aiw-fig">{countAfter}</span>
-                  <span class="step-meta">条</span>
-                  {#if warnNotes.length}
-                    <button
-                      type="button"
-                      class="aiw-chip warn"
-                      onclick={jumpToFirstIssue}
-                      title="跳到第一处体检提示"
-                    >
-                      体检 {warnNotes.length}
-                    </button>
-                  {:else}
-                    <span class="aiw-chip ok">体检通过</span>
-                  {/if}
-                  {#if countDelta !== 0}
-                    <span class="aiw-chip">{countDelta > 0 ? '+' : ''}{countDelta}</span>
-                  {/if}
-                </div>
-                {#if warnNotes.length}
-                  <span class="step-meta warn-ink">
-                    {warnNotes.slice(0, 2).map((note) => note.text).join(' · ')}
-                    {warnNotes.length > 2 ? ` …另有 ${warnNotes.length - 2} 条` : ''}
-                  </span>
-                {/if}
-                <MacButton
-                  variant={needsArm && isArmed ? 'destructive' : 'primary'}
-                  destructiveSolid={needsArm && isArmed}
-                  size="md"
-                  class="step-wide"
-                  onclick={onApplyClick}
-                  disabled={reshape.applying || !draft.cues.length || reshape.stale}
-                >
-                  {applyLabel}
-                </MacButton>
-                <div class="step-actions">
-                  <span class="step-meta">⌘Z 一次撤回{draft.range.full ? '' : ' · 只换本段'}</span>
-                  <div class="aiw-spacer"></div>
-                  <button
-                    type="button"
-                    class="aiw-link"
-                    onclick={() => discardDraft()}
-                    disabled={reshape.applying}
-                  >
-                    丢弃
-                  </button>
-                </div>
-              {:else}
-                <span class="step-meta">粘回新稿并预检后，在此确认条数并覆盖本段</span>
-              {/if}
-            </div>
-          </div>
-        </div>
-      </InsetGroup>
-
-      <InsetGroup title={isOps ? '结构速览' : '本段速览'}>
-        {#snippet headerAction()}
-          <span class="reshape-range-sub">只读</span>
-        {/snippet}
-        <div class="brief-grid">
-          <div class="brief-item">
-            <span class="brief-k">{isOps ? '原稿' : '本段'}</span>
-            <span class="brief-v">{isOps ? app.cues.length : segmentCues.length} 条</span>
-          </div>
-          <div class="brief-item">
-            <span class="brief-k">{isOps ? '命中' : '覆盖后'}</span>
-            <span class="brief-v">
-              {isOps ? `${hitMap.size} 条` : draft ? `${draft.cues.length} 条` : '—'}
-            </span>
-          </div>
-          <div class="brief-item">
-            <span class="brief-k">{isOps ? '结果' : '时长'}</span>
-            <span class="brief-v mono">
-              {isOps
-                ? structure.summary
-                  ? `${structure.summary.input_count}→${structure.summary.output_count}`
-                  : '—'
-                : segmentSpan
-                  ? `${clock(segmentSpan.start)}–${clock(segmentSpan.end)}`
-                  : '—'}
-            </span>
-          </div>
-          <div class="brief-item">
-            <span class="brief-k">{isOps ? '冲突' : '体检'}</span>
-            <span
-              class="brief-v"
-              class:warn-ink={isOps ? (structure.summary?.conflicts ?? 0) > 0 : warnNotes.length > 0}
-            >
-              {isOps
-                ? structure.summary?.conflicts ?? 0
-                : draft
-                  ? warnNotes.length
-                    ? `${warnNotes.length} 项`
-                    : '通过'
-                  : '—'}
-            </span>
-          </div>
-        </div>
-      </InsetGroup>
-    </aside>
+      A7 硬约束：「复制提示词」「粘贴结果」顶部工具栏已有 → 保留；
+      「覆盖/应用」按钮必须迁进主画布（原来在左栏第 3 步）。
+    -->
 
     <section class="preview wdl-surface">
+      <!-- 本段速览：原来是一整块 InsetGroup，现在浓缩成标题右侧一行元信息（P7-2） -->
       <div class="preview-head">
         <span class="preview-title">{isOps ? '原稿预览' : '本段预览'}</span>
-        {#if !isOps}
-          <span class="aiw-chip">{rangeLabel}</span>
+        {#if isOps}
+          <span class="aiw-chip">全片 <b>{app.cues.length}</b> 条</span>
+        {:else}
+          <span class="reshape-range-sub" title="本段条数与时间范围">
+            {rangeLabel}{#if segmentSpan} · {clock(segmentSpan.start)}–{clock(segmentSpan.end)}{/if}
+          </span>
         {/if}
         {#if draft}
           <span class="aiw-chip accent">新稿 <b>{draft.cues.length}</b> 条</span>
@@ -1046,7 +851,13 @@
         {/if}
         <div class="aiw-spacer"></div>
         {#if draft}
-          <span class="legend">= 同 · ~ 改 · − 删 · + 增</span>
+          <!-- P7-4：图例收进 ⓘ，卡片头只留「原稿 N → 新稿 M」 -->
+          <span class="aiw-chip">{countBefore} → {countAfter}</span>
+          <InfoTooltip
+            text="= 同（未变） · ~ 改（文字变了） · − 删（这一条被合并掉） · + 增（新切出来的一条）"
+            placement="bottom"
+            label="对照符号说明"
+          />
         {/if}
       </div>
 
@@ -1060,6 +871,46 @@
           </div>
         </div>
       {:else if isOps}
+        <!--
+          P7-5：结构建议的逐项勾选列表**直接铺进主画布**（它原来在左侧栏）。
+          这是主内容不是侧栏说明 —— 删掉左栏后必须有个正经的地方放它。
+        -->
+        {#if structure.ops.length}
+          <div class="ops-panel">
+            {#each opsGroups as group (group.key)}
+              <div class="ops-group">
+                <div class="ops-group-title">{group.label} <b>{group.ops.length}</b></div>
+                {#each group.ops as op (op.id)}
+                  <label class="op-row" class:conflict={op.conflict.length > 0}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(structure.selected[op.id])}
+                      disabled={op.conflict.length > 0}
+                      onchange={() => toggleStructureOp(op.id)}
+                    />
+                    <span class="op-badge">{opLabel(op.op)}</span>
+                    <span class="op-idx">{op.index_label}</span>
+                    <span class="op-body">
+                      <span class="op-line">
+                        {#if op.op === 'retime' || op.op === 'insert' || op.before === op.after}
+                          {op.after}
+                        {:else}
+                          {op.before}
+                          <span class="op-arrow">→</span>
+                          {#if op.op === 'delete'}<span class="op-dim">（删除）</span>{:else}{op.after}{/if}
+                        {/if}
+                      </span>
+                      {#if op.reason}<span class="op-reason">{op.reason}</span>{/if}
+                      {#if op.conflict.length}<span class="op-conflict">{op.conflict.join('；')}</span>{/if}
+                    </span>
+                    <span class="op-time">{opTime(op)}</span>
+                  </label>
+                {/each}
+              </div>
+            {/each}
+          </div>
+        {/if}
+
         <div class="aiw-table">
           <div class="aiw-cols preview-cols ops">
             <span>时间码</span>
@@ -1297,15 +1148,84 @@
                   <MacButton
                     variant="secondary"
                     size="md"
-                    onclick={() => void quickClipboardPaste()}
+                    onclick={() => setPasteOpen(true)}
                   >
-                    ⌘V 粘贴结果
+                    粘贴结果
                   </MacButton>
                 </div>
               </div>
             </div>
           </div>
         </div>
+      {/if}
+
+      {#if app.cues.length && isOps && structure.ops.length}
+        <AiApplyBar
+          applyLabel="应用到核对台"
+          accepted={selectedStructureCount()}
+          changed={structure.ops.length}
+          requireAccepted={true}
+          showChangedOnly={false}
+          showSelectAll={true}
+          busy={structure.applying}
+          onAll={setAllStructureOps}
+          onApply={() => void applyDraft()}
+        >
+          {#snippet summary()}
+            <span class="aiw-hint">
+              已选 <b>{selectedStructureCount()}</b> / 总 {structure.ops.length} 项
+              {#if structure.summary?.conflicts}
+                · <span class="warn-ink">冲突 {structure.summary.conflicts}</span>
+              {/if}
+            </span>
+          {/snippet}
+          {#snippet extra()}
+            <button type="button" class="aiw-link" onclick={repaste} disabled={structure.applying}>
+              重新粘贴
+            </button>
+            <button type="button" class="aiw-link danger" onclick={() => void discardStructure()} disabled={structure.applying}>
+              丢弃
+            </button>
+          {/snippet}
+        </AiApplyBar>
+      {:else if app.cues.length && !isOps && draft}
+        <AiApplyBar
+          applyLabel="应用到核对台"
+          requireAccepted={false}
+          showChangedOnly={false}
+          showSelectAll={false}
+          busy={reshape.applying}
+          invalid={reshape.stale}
+          applyDisabled={!draft.cues.length}
+          applyTitle={draft.range.full
+            ? `整份覆盖核对台（${draft.cues.length} 条）；⌘Z 一次退回`
+            : `覆盖第 ${draft.range.from}–${draft.range.to} 条（${draft.cues.length} 条）；⌘Z 一次退回`}
+          onApply={() => void onApplyClick()}
+        >
+          {#snippet summary()}
+            <div class="reshape-bar-meta">
+              <span class="ab-done"><Icon name="check" size={11} /> 已预检 <b>{draft.cues.length}</b> 条</span>
+              {#if warnNotes.length}
+                <button type="button" class="aiw-chip warn" onclick={jumpToFirstIssue} title="跳到第一处体检提示">
+                  提示 {warnNotes.length} 处
+                </button>
+              {:else}
+                <span class="aiw-chip ok">体检通过</span>
+              {/if}
+              {#if countDelta !== 0}
+                <span class="aiw-chip">{countDelta > 0 ? '+' : ''}{countDelta} 条</span>
+              {/if}
+            </div>
+          {/snippet}
+          {#snippet extra()}
+            <button type="button" class="aiw-link" onclick={repaste} disabled={reshape.applying}>
+              重新粘贴
+            </button>
+            <button type="button" class="aiw-link danger" onclick={() => discardDraft()} disabled={reshape.applying}>
+              丢弃
+            </button>
+          {/snippet}
+        </AiApplyBar>
       {/if}
     </section>
   </div>
@@ -1325,6 +1245,8 @@
   parsing={isOps ? structure.parsing : reshape.parsing}
   parseLabel={isOps ? '解析改动' : '解析并预检'}
   acceptExt={isOps ? '.json' : '.srt'}
+  showFlattenNewlines={!isOps}
+  bind:flattenNewlines={reshape.flattenNewlines}
   hint={isOps ? '只收 ops JSON · ⌘Enter 解析' : '必须带时间码 · 支持拖入 .srt'}
   onParse={parsePaste}
   onclose={() => setPasteOpen(false)}
@@ -1339,52 +1261,15 @@
     gap: 6px;
   }
 
-  .external-proposal {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-3);
-    padding: var(--sp-2) var(--sp-4);
-    border-bottom: 0.5px solid var(--line-2);
-    background: var(--accent-soft);
-    font-size: 12px;
-  }
-  .external-proposal.stale {
-    background: var(--warn-soft);
-  }
-  .external-actions {
-    display: flex;
-    gap: 6px;
-    flex: none;
-  }
-
-  .note-text {
-    flex: 1;
-    min-width: 0;
-  }
-  .note-actions {
-    display: flex;
-    flex-shrink: 0;
-    gap: 6px;
-  }
-
-  /* 左侧步骤区（312px）与右侧圆角 --surface 对照舞台 */
+  /* 主画布全宽单栏 */
   .body {
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: 312px minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     gap: var(--sp-4);
     padding: var(--sp-3) var(--sp-4) var(--sp-4);
     background: var(--canvas);
-  }
-
-  .side {
-    min-height: 0;
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-3);
-    overflow-y: auto;
   }
 
   .reshape-range-sub {
@@ -1393,151 +1278,11 @@
     font-variant-numeric: tabular-nums;
   }
 
-  .step-list {
-    display: flex;
-    flex-direction: column;
-  }
-  .step-row {
-    display: grid;
-    grid-template-columns: 20px minmax(0, 1fr);
-    gap: var(--sp-2);
-    padding: var(--sp-3) var(--sp-4);
-    min-width: 0;
-  }
-  .step-row + .step-row {
-    border-top: 0.5px solid var(--line-2);
-  }
-  .step-no {
-    width: 20px;
-    height: 20px;
-    border-radius: 50%;
-    border: 1px solid var(--line);
-    background: var(--surface);
-    color: var(--ink-3);
-    display: grid;
-    place-items: center;
-    font-size: 10.5px;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-  }
-  .step-row.on .step-no {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: var(--on-accent);
-  }
-  .step-row.done .step-no {
-    background: var(--success-soft);
-    border-color: transparent;
-    color: var(--success);
-  }
-  .step-body {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-    min-width: 0;
-  }
-  .step-body :global(.step-wide) {
-    width: 100%;
-    justify-content: center;
-  }
-  .step-meta {
-    font-size: 11px;
-    line-height: 16px;
-    color: var(--ink-3);
-    font-variant-numeric: tabular-nums;
-  }
-  .step-actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
-
-  .parsed-line {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-height: 22px;
-    font-size: 12px;
-    color: var(--ink-2);
-  }
-  .parsed-line b {
-    color: var(--ink);
-    font-variant-numeric: tabular-nums;
-  }
-  .parsed-icon {
-    display: grid;
-    place-items: center;
-    color: var(--success);
-  }
   .warn-ink {
     color: var(--warn);
   }
 
-  .aiw-delta {
-    display: flex;
-    align-items: baseline;
-    gap: 5px;
-    font-variant-numeric: tabular-nums;
-    flex-wrap: wrap;
-  }
-  .aiw-fig {
-    font-family: var(--font-mono);
-    font-size: 15px;
-    line-height: 20px;
-    font-weight: 600;
-    color: var(--ink);
-  }
-  .aiw-fig.muted {
-    color: var(--ink-3);
-    font-weight: 500;
-  }
-  .aiw-fig-arrow {
-    color: var(--ink-3);
-    font-size: 12px;
-  }
-
-  .brief-grid {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: var(--sp-2) var(--sp-3);
-    padding: var(--sp-3) var(--sp-4);
-  }
-  .brief-item {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-    min-width: 0;
-  }
-  .brief-k {
-    font-size: 11px;
-    line-height: 15px;
-    color: var(--ink-3);
-  }
-  .brief-v {
-    font-size: 13px;
-    line-height: 18px;
-    font-weight: 600;
-    color: var(--ink);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .brief-v.mono {
-    font-family: var(--font-mono);
-    font-size: 11.5px;
-    font-weight: 500;
-  }
-
   /* 结构建议 ops */
-  .ops-list {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-    max-height: 260px;
-    overflow-y: auto;
-  }
   .ops-group {
     display: flex;
     flex-direction: column;
@@ -1635,9 +1380,30 @@
     font-weight: 600;
     color: var(--ink);
   }
-  .legend {
-    font-size: 11px;
-    color: var(--ink-3);
+
+  .ab-done {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--success);
+    white-space: nowrap;
+  }
+
+  /**
+   * P7-5：结构建议的逐项勾选列表 —— 主内容，不是侧栏说明。
+   * 删掉左栏后它铺进主画布，可独立滚动，不会把下方的原稿表挤没。
+   */
+  .ops-panel {
+    flex: 0 1 auto;
+    max-height: 42%;
+    overflow-y: auto;
+    padding: var(--sp-2) var(--sp-4);
+    border-bottom: 0.5px solid var(--line-2);
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
   }
 
   .preview-cols.ref-single-split {
@@ -1766,6 +1532,43 @@
     display: flex;
     gap: var(--sp-2);
     margin-top: var(--sp-1);
+  }
+  .reshape-bar-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+  .ops-menu {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: calc(-1 * var(--sp-2));
+    padding: var(--sp-1);
+  }
+  .ops-menu-item {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: 12px;
+    line-height: 18px;
+    text-align: left;
+    padding: 6px var(--sp-2);
+    border-radius: var(--rad-xs);
+    cursor: default;
+    white-space: nowrap;
+  }
+  .ops-menu-item:hover {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  .ops-menu-sep {
+    height: 1px;
+    margin: 2px var(--sp-1);
+    background: var(--line-2);
   }
 
   @media (max-width: 960px) {

@@ -10,6 +10,7 @@
   } from '../../lib/store.svelte';
   import { altEngineLabel, deleteAltReview, dual } from '../../lib/dualReview.svelte';
   import { tcShort } from '../../lib/time';
+  import { confirmSheet } from '../../lib/confirmSheet.svelte';
   import type { OutputTarget } from '../../lib/transcribePlan';
   import type { LastRunView } from '../../lib/transcribeTask.svelte';
 
@@ -74,7 +75,14 @@
   }
 
   async function dropAlt() {
-    if (!window.confirm('删除当前第二版？核对台不受影响。')) return;
+    if (
+      !(await confirmSheet({
+        title: '删除当前第二版？',
+        message: '核对台不受影响。',
+        confirmLabel: '删除',
+        destructive: true,
+      }))
+    ) return;
     await deleteAltReview();
   }
 
@@ -302,11 +310,19 @@
     flex-wrap: wrap;
     margin-top: var(--sp-1);
   }
+  /**
+   * P2-2（2026-12 前端优化）：两个导入按钮原来是**拉满全宽的细边框竖排方框**，
+   * 看着像输入框不像按钮。现在改成**一行两列**的紧凑填充按钮，
+   * 高 28px、并排、等宽。
+   */
   .rail-actions.col {
-    flex-direction: column;
-    align-items: stretch;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: var(--sp-2);
+    align-items: center;
   }
   .rail-actions.col :global(.ui-btn) {
-    justify-content: flex-start;
+    justify-content: center;
+    height: 28px;
   }
 </style>

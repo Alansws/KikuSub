@@ -1,48 +1,82 @@
 <script lang="ts">
   /**
-   * 「AI 与技能」页签：AI 接口配置 + Agent 技能。
-   *
-   * 两组是同一个心智模型（把字幕交给外部模型），但一条走 API、一条走 agent 写文件，
-   * 所以分成两个分区，各自的「已配置」状态分开显示。
+   * 「Agent 与 AI」页签：外部 Agent 全托管 → 本机模型 → 软件内直调。
    */
   import SettingsSection from '../../components/settings/SettingsSection.svelte';
+  import AgentPanel from '../../components/settings/ai/AgentPanel.svelte';
+  import LocalModelPanel from '../../components/settings/ai/LocalModelPanel.svelte';
   import AiPanel from '../../components/settings/ai/AiPanel.svelte';
-  import SkillPanel from '../../components/settings/ai/SkillPanel.svelte';
-  import CliPanel from '../../components/settings/ai/CliPanel.svelte';
   import { aiState } from '../../lib/settings/aiConfig.svelte';
-  import { skillState, skillStatusLabel } from '../../lib/settings/skill.svelte';
-  import { cliState, cliStatusLabel } from '../../lib/settings/cli.svelte';
+  import { advancedAiMeta } from '../../lib/settings/aiFold';
+  import { skillState, skillStatusOk } from '../../lib/settings/skill.svelte';
+  import { cliState, cliStatusOk } from '../../lib/settings/cli.svelte';
+  import { InsetGroup, InsetRow, MacButton } from '../../components/ui';
+  import { setView } from '../../lib/store.svelte';
+  import { closeSettings } from '../../lib/settings/nav.svelte';
 
-  const keyState = $derived(
-    aiState.hasKey ? '已配置 Key' : aiState.cfg?.key_optional ? '本地可留空' : '未配置 Key',
-  );
-  const skillMeta = $derived(skillStatusLabel(skillState.info));
-  const cliMeta = $derived(cliStatusLabel(cliState.info));
+  const agentMeta = $derived.by(() => {
+    const cliOk = cliStatusOk(cliState.info);
+    const skillOk = skillStatusOk(skillState.info);
+    if (cliOk && skillOk) return '已就绪';
+    if (cliState.info?.installed || skillState.info?.installed) return '需更新';
+    return '未配置';
+  });
+
+  const localMeta = $derived(advancedAiMeta(aiState.cfg, aiState.arbHasKey));
+
+  const directMeta = $derived.by(() => {
+    if (!aiState.cfg?.enabled) return '已关闭';
+    return aiState.hasKey ? '已启用' : aiState.cfg?.key_optional ? '本地接口' : '未配 Key';
+  });
 </script>
 
 <div class="sections">
   <SettingsSection
-    title="AI 优化"
-    caption="用你自己的模型按全片语境修正识别错误。结果只生成建议，在锁轴润色 / 双语翻译里逐条对照，确认后才写进核对台。"
-    meta={keyState}
+    title="外部 Agent"
+    caption="连接 Antigravity、Claude Code 等外部 Agent。"
+    meta={agentMeta}
+  >
+    <AgentPanel />
+  </SettingsSection>
+
+  <SettingsSection
+    title="本机模型"
+    caption="敏感模式隔离处理与双引擎单句判定。"
+    meta={localMeta}
+  >
+    <LocalModelPanel />
+  </SettingsSection>
+
+  <SettingsSection
+    title="软件内直调"
+    caption="用于软件内润色与翻译；使用外部 Agent 时可关闭。"
+    meta={directMeta}
   >
     <AiPanel />
   </SettingsSection>
 
   <SettingsSection
-    title="Agent 技能"
-    caption="让外部 agent（DeepSeek Harness 等）按技能说明读字幕、产出建议文件。"
-    meta={skillMeta}
+    title="提示词库"
+    caption="管理单源/双源润色、断句重排与翻译使用的提示词模板。"
   >
-    <SkillPanel />
-  </SettingsSection>
-
-  <SettingsSection
-    title="命令行工具"
-    caption="把 kikusub 装到 ~/.local/bin：agent 用 CLI 读工程证据、提交审阅提案。"
-    meta={cliMeta}
-  >
-    <CliPanel />
+    <InsetGroup>
+      <InsetRow
+        label="提示词模板"
+        labelClass="set-row-title"
+        info="自定义润色、断句重排与翻译提示词，支持恢复内置默认。"
+      >
+        <MacButton
+          variant="secondary"
+          size="sm"
+          onclick={() => {
+            closeSettings();
+            setView('prompts');
+          }}
+        >
+          管理提示词模板
+        </MacButton>
+      </InsetRow>
+    </InsetGroup>
   </SettingsSection>
 </div>
 

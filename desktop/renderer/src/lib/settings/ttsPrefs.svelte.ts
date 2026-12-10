@@ -6,6 +6,7 @@
  * 搬到模块级是为了切页签不打断进度轮询，也让这块逻辑不再和页面模板纠缠。
  */
 import { api } from '../api';
+import { confirmSheet } from '../confirmSheet.svelte';
 import {
   downloadTtsModel,
   loadTtsVoices,
@@ -120,9 +121,11 @@ export async function onDownloadTts() {
         return;
       }
       const missing = result.missing?.length ? `（缺少 ${result.missing.join('、')}）` : '';
-      needsDownload = window.confirm(
-        `OmniVoice 权重不完整${missing}。\n\n要现在重新下载补齐吗？系统语音不受影响。`,
-      );
+      needsDownload = await confirmSheet({
+        title: '补齐 OmniVoice 权重？',
+        message: `OmniVoice 权重不完整${missing}。\n\n要现在重新下载补齐吗？系统语音不受影响。`,
+        confirmLabel: '下载补齐',
+      });
       if (!needsDownload) {
         showTtsState('idle');
         return;
@@ -135,9 +138,11 @@ export async function onDownloadTts() {
       ttsPrefs.checking = false;
     }
   } else if (
-    !window.confirm(
-      '下载 OmniVoice 克隆模型（约 3.3GB）？\n\n下载后可离线使用；系统语音兜底不受影响。',
-    )
+    !(await confirmSheet({
+      title: '下载 OmniVoice 克隆模型？',
+      message: '模型约 3.3GB。\n\n下载后可离线使用；系统语音兜底不受影响。',
+      confirmLabel: '下载',
+    }))
   ) {
     return;
   }

@@ -128,12 +128,12 @@ def test_model_restore_end_to_end_with_fake_runtime(tmp_path, monkeypatch):
 
 
 def test_engine_declares_where_punctuation_applies():
-    from core.sherpa_asr import FireRedAsrEngine, SenseVoiceEngine, SherpaAsrConfig
+    from core.sherpa_asr import FireRedAsrEngine, ParakeetEngine, SherpaAsrConfig
 
     fired = FireRedAsrEngine(model_dir="/tmp/fr")
     assert fired.supports_punc is True
     assert fired._punc is not None and str(fired._punc.model_dir) == "/tmp/fr/punc"
-    assert SenseVoiceEngine(model_dir="/tmp/sv").supports_punc is False
+    assert ParakeetEngine(model_dir="/tmp/pk").supports_punc is False
     assert SherpaAsrConfig().use_punc is True
 
 

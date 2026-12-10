@@ -410,3 +410,137 @@ def test_request_model_accepts_every_registered_engine():
 
     with pytest.raises(ValidationError):
         TranscribeJobRequest(media_id="m", engine="nope")
+
+
+def test_dry_run_returns_candidates_without_mutating_session(make_client, tmp_path):
+    """apply=dry_run 返回候选字幕、相似度与轻声兜底标记，绝不改写会话或工作区版本。"""
+    seen: dict = {}
+
+    class _DryRunRecorder:
+        def __call__(self, request, *, on_progress, cancel_event, output_dir):
+            seen["dry_run"] = request.dry_run
+            seen["write_audit"] = request.write_audit
+            seen["short_clip_fallback"] = request.short_clip_fallback
+            seen["separate_vocals"] = request.separate_vocals
+            seen["separate_mode"] = request.separate_mode
+            seen["threshold"] = request.whisper_config.threshold
+            seen["vad_backend"] = request.whisper_config.vad_backend
+            res = _cues_result(tmp_path, [SubtitleCue(5.05, 6.1, "直した候補")])
+            res.segment_stats["short_clip_fallback"] = True
+            return res
+
+    client = make_client(_DryRunRecorder())
+    media_id = _import_media(client, tmp_path)
+    client.post(
+        "/api/cues",
+        headers=AUTH_SESSION,
+        json={
+            "cues": [
+                {"start": 0.0, "end": 1.0, "text": "前"},
+                {"start": 5.0, "end": 6.0, "text": "旧い台詞"},
+                {"start": 9.0, "end": 10.0, "text": "後"},
+            ]
+        },
+    )
+    status_before = client.get("/api/workspace/status", headers=AUTH_SESSION).json()
+    history_before = client.get("/api/cues/history", headers=AUTH_SESSION).json()
+
+    job = _post_job(
+        client,
+        media_id,
+        apply="dry_run",
+        start=4.8,
+        end=6.4,
+        engine="whisper",
+        short_clip_fallback=True,
+        separate_vocals=True,
+        separate_mode="to_asr",
+        params={"threshold": 0.05, "vad_backend": "silero"},
+    )
+    snapshot = _wait_done(client, job["id"])
+
+    assert snapshot["status"] == "done", snapshot
+    assert seen["dry_run"] is True
+    assert seen["write_audit"] is False
+    assert seen["short_clip_fallback"] is True
+    assert seen["separate_vocals"] is True
+    assert seen["separate_mode"] == "to_asr"
+    assert seen["threshold"] == pytest.approx(0.05)
+    assert seen["vad_backend"] == "silero"
+
+    result = snapshot["result"]
+    assert result["applied"] == "dry_run"
+    assert result["dry_run"] is True
+    assert result["cue_count"] == 1
+    assert result["cues"][0]["text"] == "直した候補"
+    assert result["would_replace"] == 1
+    assert result["short_clip_fallback"] is True
+    assert isinstance(result["similarity"], float)
+
+    # 会话字幕、历史与工作区版本必须完全未变
+    cues_after = client.get("/api/cues", headers=AUTH_SESSION).json()["cues"]
+    assert [c["text"] for c in cues_after] == ["前", "旧い台詞", "後"]
+    status_after = client.get("/api/workspace/status", headers=AUTH_SESSION).json()
+    assert status_after["revisions"] == status_before["revisions"]
+    history_after = client.get("/api/cues/history", headers=AUTH_SESSION).json()
+    assert len(history_after["items"]) == len(history_before["items"])
+
+
+def test_dry_run_without_start_is_rejected(make_client, tmp_path):
+    client = make_client(_FixedRunner(tmp_path, [SubtitleCue(0.0, 1.0, "x")]))
+    media_id = _import_media(client, tmp_path)
+    resp = client.post(
+        "/api/jobs",
+        headers=AUTH_SESSION,
+        json={"media_id": media_id, "apply": "dry_run"},
+    )
+    assert resp.status_code == 422
+
+
+def test_replace_range_checkpoint_label_and_single_undo(make_client, tmp_path):
+    """apply=replace_range 支持 checkpoint_label、记录 CLI 活动态，并一步撤销完整恢复。"""
+    client = make_client(_FixedRunner(tmp_path, [SubtitleCue(5.1, 6.2, "新台詞")]))
+    media_id = _import_media(client, tmp_path)
+    client.post(
+        "/api/cues",
+        headers=AUTH_SESSION,
+        json={
+            "cues": [
+                {"start": 0.0, "end": 1.0, "text": "前"},
+                {"start": 5.0, "end": 6.0, "text": "旧台詞"},
+                {"start": 9.0, "end": 10.0, "text": "後"},
+            ]
+        },
+    )
+    cli_headers = {**AUTH_SESSION, "X-Kikusub-Actor": "cli"}
+    resp = client.post(
+        "/api/jobs",
+        headers=cli_headers,
+        json={
+            "media_id": media_id,
+            "apply": "replace_range",
+            "start": 4.8,
+            "end": 6.4,
+            "checkpoint_label": "CLI 局部重识 4.8–6.4s",
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    snapshot = _wait_done(client, resp.json()["id"])
+
+    assert snapshot["status"] == "done"
+    assert snapshot["result"]["checkpoint_label"] == "CLI 局部重识 4.8–6.4s"
+    assert isinstance(snapshot["result"]["similarity"], float)
+    cues = client.get("/api/cues", headers=AUTH_SESSION).json()["cues"]
+    assert [c["text"] for c in cues] == ["前", "新台詞", "後"]
+
+    ws_status = client.get("/api/workspace/status", headers=AUTH_SESSION).json()
+    assert ws_status["agent_activity"]["source"] == "cli"
+    assert ws_status["agent_activity"]["label"] == "CLI 局部重识 4.8–6.4s"
+
+    # 一步撤销完整恢复
+    undo_resp = client.post("/api/cues/undo", headers=AUTH_SESSION)
+    assert undo_resp.status_code == 200
+    assert undo_resp.json()["undone"] == "CLI 局部重识 4.8–6.4s"
+    restored = client.get("/api/cues", headers=AUTH_SESSION).json()["cues"]
+    assert [c["text"] for c in restored] == ["前", "旧台詞", "後"]
+

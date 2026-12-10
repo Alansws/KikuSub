@@ -24,6 +24,10 @@ class SubtitleCue:
     # 挂在这条字幕上而不是平行列表里：`_dedupe` / `_heal_broken_cues` 会重建并合并
     # 字幕对象，平行列表一旦被删条/合并就永久错位（2026-11-14 实测 89 vs 88）。
     confidence: dict | None = None
+    # 稳定身份（2026-12-08）：核对台的疑难句标记按它跟随字幕，切割 / 合并 / 编辑后
+    # 标记不会整体错位。规则与补号见 `core/review_flags.py`；旧的转写 / 导入路径
+    # 不传这个字段，服务层在写进会话前统一补号，所以这里保持空串默认值。
+    id: str = ""
 
 
 ELLIPSIS_ONLY_RE = re.compile(r"^[.…。]+$")

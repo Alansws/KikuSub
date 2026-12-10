@@ -13,8 +13,20 @@
   const saved = $derived(
     normalizeTemplate(app.settings?.chapter_name_template ?? DEFAULT_CHAPTER_TEMPLATE),
   );
+  const autoRenumber = $derived(app.settings?.chapter_auto_renumber !== false);
   let draft = $state<string | null>(null);
   let busy = $state(false);
+  let toggling = $state(false);
+
+  async function toggleAutoRenumber() {
+    if (toggling) return;
+    toggling = true;
+    try {
+      await updateSettings({ chapter_auto_renumber: !autoRenumber });
+    } finally {
+      toggling = false;
+    }
+  }
 
   $effect(() => {
     if (draft === null) draft = saved;
@@ -68,6 +80,23 @@
     >
       恢复默认
     </MacButton>
+  </InsetRow>
+  <InsetRow
+    label="插删章节时自动按时间顺序重排模板编号"
+    sublabel="仅重排命中模板的自动名称（如章节一、章节二），自己起的名字永不改动，且可一步 ⌘Z 撤回"
+  >
+    <button
+      type="button"
+      class="switch"
+      class:on={autoRenumber}
+      role="switch"
+      aria-checked={autoRenumber}
+      aria-label="插删章节时自动按时间顺序重排模板编号"
+      disabled={toggling}
+      onclick={toggleAutoRenumber}
+    >
+      <span class="knob"></span>
+    </button>
   </InsetRow>
 </InsetGroup>
 

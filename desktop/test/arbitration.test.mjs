@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   adoptLabel,
+  arbitrationLangCode,
   canAdopt,
   classifyText,
   contextFor,
@@ -286,4 +287,23 @@ test('lastUserPosition and truncateFromUser cut a round and everything after it'
   assert.equal(truncateFromUser(messages, -1).length, messages.length);
   assert.equal(truncateFromUser(messages, 99).length, messages.length);
   assert.equal(lastUserPosition([{ role: 'assistant', text: 'a' }]), -1);
+});
+
+// ---------------------------------------------------------------------------
+// 语种码归一（2026-12-09 用户报障）
+//
+// 注册表把语种写成展示名「日语」，旧实现直接发给服务端；`normalize_lang()` 只认
+// `ja` 前缀，于是核对台的单句判定一直落到通用模板，丢掉了「输出日语表记」约束。
+// ---------------------------------------------------------------------------
+
+test('arbitrationLangCode maps engine display names to language codes', () => {
+  assert.equal(arbitrationLangCode('日语'), 'ja');
+  assert.equal(arbitrationLangCode('中文'), 'zh');
+  assert.equal(arbitrationLangCode('ja'), 'ja');
+  assert.equal(arbitrationLangCode('ja-JP'), 'ja');
+  assert.equal(arbitrationLangCode('zh-Hans'), 'zh');
+  assert.equal(arbitrationLangCode(undefined), 'ja');
+  assert.equal(arbitrationLangCode(''), 'ja');
+  // 未知语种原样返回，交给服务端走通用模板，不瞎猜。
+  assert.equal(arbitrationLangCode('英语'), '英语');
 });
