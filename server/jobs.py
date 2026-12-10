@@ -739,6 +739,7 @@ class JobManager:
         source_path: str,
         out_path: Path,
         cue_span: tuple[int, int] | None = None,
+        indices: list[int] | None = None,
         session_id: str = "",
         loop: asyncio.AbstractEventLoop | None = None,
     ) -> JobRecord:
@@ -756,6 +757,7 @@ class JobManager:
                 "context_cues": context_cues,
                 "source_path": source_path,
                 "cue_span": cue_span,
+                "indices": list(indices) if indices else None,
             },
             out_path,
         )
@@ -887,6 +889,54 @@ class JobManager:
                             len(full),
                             is_sensitive,
                         )
+            if kind == "translate" and params.get("indices"):
+                target_indices = [
+                    int(i) for i in params["indices"] if 1 <= int(i) <= total_cues
+                ]
+                if not target_indices:
+                    raise ai_client.AiError("没有可补译的字幕条目")
+                gap_texts = [all_cues[i - 1].text for i in target_indices]
+                proposal, warnings, _glossary = ai_translate.run_translate(
+                    gap_texts,
+                    config,
+                    dst_lang=str(params.get("dst_lang") or ""),
+                    chunk_cues=int(params.get("chunk_cues") or 120),
+                    context_cues=int(params.get("context_cues") or 0),
+                    source_path=str(params.get("source_path") or ""),
+                    user_glossary=user_glossary,
+                    cancel=job.token,
+                    on_progress=progress,
+                )
+                gap_items = [
+                    {
+                        "i": target_indices[idx],
+                        "before": gap_texts[idx],
+                        "after": item["after"],
+                    }
+                    for idx, item in enumerate(proposal["items"])
+                ]
+                job.ratio = 1.0
+                job.percent = 100
+                job.stage = "补译建议已生成"
+                job.result = {
+                    "gap": True,
+                    "kind": "translate",
+                    "dst_lang": str(proposal.get("dst_lang") or ""),
+                    "indices": target_indices,
+                    "items": gap_items,
+                    "count": len(gap_items),
+                    "warnings": list(warnings or [])[:5],
+                    "pending_apply": True,
+                }
+                job.status = "done"
+                job.finished_at = time.time()
+                self._emit(job, {"type": "done", "job": job.snapshot()})
+                log.info(
+                    "AI 补译完成 | job=%s | %d 条",
+                    job.id,
+                    len(gap_items),
+                )
+                return
             if kind == "translate":
                 proposal, warnings, _glossary = ai_translate.run_translate(
                     texts,

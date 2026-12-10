@@ -193,6 +193,27 @@ def test_soft_export_clip_is_frame_exact(ctx) -> None:
     assert result["subtitle_count"] == 4
 
 
+def test_soft_export_clip_drops_sub_100ms_edge_cues(ctx) -> None:
+    """与核对台一致：蹭边不足 100ms 的邻句不进入导出。"""
+    client, media, _ = ctx
+    cues = [
+        {"start": 1.97, "end": 2.03, "text": "片段边缘蹭入"},
+        {"start": 3.0, "end": 3.06, "text": "完整落在片段内的短句"},
+    ]
+    assert client.post("/api/cues", headers=AUTH, json={"cues": cues}).status_code == 200
+    result = _export(
+        client,
+        media,
+        "soft",
+        clip_start=CLIP_START,
+        clip_end=CLIP_END,
+    )
+    subs = _subtitles(result["path"])
+    assert "片段边缘蹭入" not in subs
+    assert "完整落在片段内的短句" in subs
+    assert result["subtitle_count"] == 1
+
+
 @pytest.mark.skipif(not _cjk_font_available(), reason="需要 macOS 中文字体（硬字幕烧录）")
 def test_burn_export_clip_is_frame_exact(ctx) -> None:
     client, media, _ = ctx

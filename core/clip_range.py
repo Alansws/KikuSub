@@ -131,6 +131,145 @@ class CueSelection:
         }
 
 
+@dataclass(frozen=True, slots=True)
+class ClipSegment:
+    """多段导出的一个原片时间窗口。"""
+
+    start: float
+    end: float
+    label: str = ""
+    chapter_id: str = ""
+
+    @property
+    def duration(self) -> float:
+        return max(0.0, self.end - self.start)
+
+    def to_dict(self) -> dict:
+        return {
+            "start": round(self.start, 3),
+            "end": round(self.end, 3),
+            "duration": round(self.duration, 3),
+            "label": self.label,
+            "chapter_id": self.chapter_id,
+        }
+
+
+def normalize_segments(segments, duration: float = 0.0) -> list[ClipSegment]:
+    """归一化多段范围：夹紧、排序、丢弃过短段并合并重叠窗口。"""
+    total = max(0.0, float(duration or 0.0))
+    items: list[ClipSegment] = []
+    for raw in segments or []:
+        if isinstance(raw, ClipSegment):
+            start, end, label, chapter_id = raw.start, raw.end, raw.label, raw.chapter_id
+        elif isinstance(raw, dict):
+            start = raw.get("start", 0)
+            end = raw.get("end", 0)
+            label = raw.get("label", "")
+            chapter_id = raw.get("chapter_id", raw.get("chapterId", ""))
+        else:
+            continue
+        try:
+            lo, hi = float(start), float(end)
+        except (TypeError, ValueError):
+            continue
+        lo = max(0.0, lo)
+        hi = max(lo, hi)
+        if total > 0:
+            lo, hi = min(lo, total), min(hi, total)
+        if hi - lo < MIN_CLIP_S:
+            continue
+        items.append(ClipSegment(round(lo, 3), round(hi, 3), str(label or ""), str(chapter_id or "")))
+    items.sort(key=lambda item: (item.start, item.end))
+    merged: list[ClipSegment] = []
+    for item in items:
+        if merged and item.start < merged[-1].end:
+            prev = merged[-1]
+            merged[-1] = ClipSegment(
+                prev.start,
+                max(prev.end, item.end),
+                " + ".join(filter(None, (prev.label, item.label))),
+                prev.chapter_id or item.chapter_id,
+            )
+        else:
+            merged.append(item)
+    return merged
+
+
+def coalesce_adjacent_segments(
+    segments: list[ClipSegment], gap_s: float = 0.5
+) -> list[ClipSegment]:
+    """合并间隔不超过阈值的区间，避免多余的分段编码与 concat。"""
+    result: list[ClipSegment] = []
+    for item in segments:
+        if result and item.start - result[-1].end <= max(0.0, gap_s):
+            prev = result[-1]
+            result[-1] = ClipSegment(
+                prev.start,
+                max(prev.end, item.end),
+                " + ".join(filter(None, (prev.label, item.label))),
+                prev.chapter_id or item.chapter_id,
+            )
+        else:
+            result.append(item)
+    return result
+
+
+def select_and_shift_cues_for_segments(cues, translations, segments):
+    """按多个区间选字幕并拼成从 0 开始的时间轴，同时保持原片索引。"""
+    out_cues: list[SubtitleCue] = []
+    out_texts: list[str] = []
+    indices: list[int] = []
+    offset = 0.0
+    texts = list(translations or [])
+    for segment in segments:
+        selected = select_cues_in_range(cues, segment.start, segment.end)
+        shifted, selected_texts = shift_cues_to_clip(
+            selected.cues,
+            [texts[i] if i < len(texts) else "" for i in selected.indices],
+            segment.start,
+            segment.end,
+        )
+        out_cues.extend(
+            SubtitleCue(round(cue.start + offset, 3), round(cue.end + offset, 3), cue.text)
+            for cue in shifted
+        )
+        out_texts.extend(selected_texts)
+        indices.extend(selected.indices)
+        offset += segment.duration
+    return out_cues, out_texts, indices
+
+
+def shift_chapters_for_segments(chapters, segments):
+    """逐段截取章节标记并按拼接后的累计时长平移。"""
+    shifted = []
+    offset = 0.0
+    for segment in segments:
+        for mark in shift_chapters_to_clip(chapters, segment.start, segment.end):
+            shifted.append(
+                ChapterMark(
+                    id=mark.id,
+                    start=round(mark.start + offset, 3),
+                    end=round(mark.end + offset, 3) if mark.end is not None else None,
+                    title=mark.title,
+                )
+            )
+        offset += segment.duration
+    return shifted
+
+
+def segments_tag(segments: list[ClipSegment]) -> str:
+    """生成适合文件名的多段标签。"""
+    if len(segments) == 1:
+        item = segments[0]
+        return clip_tag(item.start, item.end, item.label)
+    labels = [safe_label(item.label) for item in segments if item.label]
+    if len(labels) == len(segments) and labels:
+        return safe_label("+".join(labels))
+    if segments:
+        return safe_label(f"{len(segments)}章合并-{_clock(segments[0].start)}-{_clock(segments[-1].end)}")
+    return ""
+
+
 def select_cues_in_range(
     cues: list[SubtitleCue],
     start: float,

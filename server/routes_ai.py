@@ -220,6 +220,8 @@ class AiJobRequest(BaseModel):
     # 处理范围（1 基、含两端）：只给这一段的字幕生成提案，其余条目不动。
     from_index: int = 1
     to_index: int | None = None
+    # 补译范围：仅翻译指定的全片 1 基条号，不覆盖 *.ai-translate.json。
+    indices: list[int] | None = None
 
 
 class PasteSrtRequest(BaseModel):
@@ -2673,6 +2675,22 @@ async def create_ai_job(
         settings.get("ai_translate_chunk_cues" if kind == "translate" else "ai_max_chunk_cues") or 0
     )
 
+    gap_indices: list[int] | None = None
+    if payload.indices is not None:
+        if kind != "translate":
+            raise HTTPException(status_code=422, detail="补译批次只支持翻译；润色请走整段")
+        try:
+            gap_indices = ai_gap.normalize_indices(payload.indices, len(texts))
+        except ai_gap.GapError as exc:
+            raise HTTPException(status_code=exc.status, detail=str(exc)) from exc
+        if not gap_indices:
+            raise HTTPException(status_code=422, detail="没有有效的待译或过期条号")
+        if any(index < first or index > last for index in gap_indices):
+            raise HTTPException(
+                status_code=422,
+                detail=f"补译条号超出当前处理范围（第 {first}–{last} 条）",
+            )
+
     try:
         if kind == "translate":
             job = request.app.state.jobs.start_ai_translate(
@@ -2688,6 +2706,7 @@ async def create_ai_job(
                 source_path="",
                 out_path=out_path,
                 cue_span=cue_span,
+                indices=gap_indices,
                 session_id=session.id,
                 loop=asyncio.get_running_loop(),
             )

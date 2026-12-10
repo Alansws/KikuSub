@@ -56,6 +56,7 @@ from .clip_range import (
     clip_tag,
     clip_window,
     safe_label,
+    select_cues_in_range,
     shift_chapters_to_clip,
     shift_cues_to_clip,
 )
@@ -2032,8 +2033,16 @@ def run_export(
     )
     # 片段导出：字幕 / 译文先搬到片段坐标，导出器只认 0 起的时间轴。
     if window is not None:
+        # Apply the same 0.1s edge-overlap rule as the UI and subtitle export.
+        # Keep translations aligned by selecting the original cue indices first.
+        selection = select_cues_in_range(cues, window.start, window.end)
+        source_texts = list(translation_texts or [])
+        translation_texts = [
+            source_texts[index] if index < len(source_texts) else ""
+            for index in selection.indices
+        ]
         cues, translation_texts = shift_cues_to_clip(
-            cues, translation_texts, window.start, window.end
+            selection.cues, translation_texts, window.start, window.end
         )
     plan = plan_export(info, options, list(chapters or []))
     if options.mode == "burn":
