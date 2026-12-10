@@ -7,15 +7,18 @@
    * 右侧全宽圆角 `--surface` 对照舞台；粘贴统一走 `SrtPasteSheet`。
    */
   import Icon from '../components/Icon.svelte';
+  import AiApplyBar from '../components/ai/AiApplyBar.svelte';
   import BatchParamsPopover from '../components/ai/BatchParamsPopover.svelte';
   import GlossaryDrawer from '../components/ai/GlossaryDrawer.svelte';
-  import SegmentRail from '../components/ai/SegmentRail.svelte';
+  import SegmentPlannerBar from '../components/ai/SegmentPlannerBar.svelte';
+  import StatusStrip, { type StatusItem } from '../components/ai/StatusStrip.svelte';
   import SrtPasteSheet from '../components/ai/SrtPasteSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
   import { InfoTooltip, InsetGroup, MacButton, SegmentedControl } from '../components/ui';
   import '../components/ai/ai-workbench.css';
   import { untrack } from 'svelte';
+  import { confirmSheet } from '../lib/confirmSheet.svelte';
   import { mediaUrl, type StructureOpView } from '../lib/api';
   import type { AiSegment } from '../lib/aiSegments';
   import { glossary, loadGlossary } from '../lib/glossary.svelte';
@@ -39,6 +42,10 @@
     resetReshapeBatch,
     reshape,
     reshapeBatchSpan,
+    reshapePlanBridge,
+    selectReshapeSegment,
+    setReshapeSegmentsOn,
+    stepReshapeSegment,
     reshapeScopeSpan,
     restoreReshapePlan,
     segmentKey,
@@ -362,7 +369,7 @@
     await importAltReview();
   }
 
-  function confirmReplan() {
+  async function confirmReplan() {
     const done = appliedCount();
     const total = app.cues.length;
     const keep = canKeepProgress();
@@ -377,7 +384,14 @@
         '· 其余段未覆盖的粘贴稿会作废，需要重新粘。',
       );
     }
-    if (!window.confirm(lines.join('\n'))) return;
+    if (
+      !(await confirmSheet({
+        title: '按当前稿重新切段？',
+        message: lines.join('\n'),
+        confirmLabel: '重新切段',
+        destructive: true,
+      }))
+    ) return;
     replanReshapeSegments({ keepProgress: keep });
   }
 
@@ -558,6 +572,51 @@
   function railStatus(item: AiSegment): 'done' | 'ready' | 'todo' {
     return reshape.longMode ? segmentState(item) : 'todo';
   }
+
+  /**
+   * K-3：把 5 条堆叠横幅收敛成**一个单槽状态条**（err > warn > info）。
+   * 每条都带人话文案与动作；其余收进「详情 N 条」。
+   */
+  const statusItems = $derived.by<StatusItem[]>(() => {
+    const items: StatusItem[] = [];
+    if (reshape.stale && !isOps) {
+      items.push({
+        id: 'stale',
+        level: 0,
+        tone: 'err',
+        text: appliedCount()
+          ? `分段计划已失效：${reshape.staleReason}。已覆盖 ${appliedCount()} 段的成果还在字幕里，但段轨不能再沿用。`
+          : `分段计划已失效：${reshape.staleReason}`,
+        detail: '先点「重新定计划」，再继续粘下一段；之前的粘贴稿需要重新取一次。',
+      });
+    }
+    if (!isOps && reshape.errors.length) {
+      items.push({ id: 'reshape-err', level: 0, tone: 'err', text: reshape.errors[0] });
+    }
+    if (isOps && structure.errors.length) {
+      items.push({ id: 'structure-err', level: 0, tone: 'err', text: structure.errors[0] });
+    }
+    if (!isOps && draft && outOfRange > 0) {
+      items.push({
+        id: 'out-of-range',
+        level: 1,
+        tone: 'warn',
+        text: `粘贴的新稿里有 ${outOfRange} 条时间戳超出了本段，可能贴错了段；覆盖仍然只改本段。`,
+      });
+    }
+    if (externalProposals.reshape) {
+      const external = externalProposals.reshape;
+      items.push({
+        id: 'external',
+        level: external.stale ? 1 : 2,
+        tone: external.stale ? 'warn' : 'info',
+        text: external.stale
+          ? `外部 Agent 提交了 ${external.count} 条断句重排提案，但它绑定的字幕已经变过，不能直接载入。`
+          : `外部 Agent 提交了 ${external.count} 条断句重排提案，可以载入到粘贴框。`,
+      });
+    }
+    return items;
+  });
 </script>
 
 <WorkbenchDiffLayout framed={false} class="reshape">
@@ -676,90 +735,26 @@
   {/snippet}
 
   {#snippet rail()}
-    {#if railSegments.length > 1}
-      <SegmentRail
-        compact
-        label={reshape.longMode ? '智能分段' : '当前分段'}
-        badge={reshape.longMode ? `已覆盖 ${appliedCount()}/${reshape.segments.length} 段` : ''}
-        segments={railSegments}
-        active={reshape.longMode ? reshape.segmentIndex : 0}
-        status={railStatus}
-        onselect={(index) => {
-          if (reshape.longMode) setSegment(index);
-        }}
-        disabled={!reshape.longMode}
+    {#if !isOps && reshapePlanBridge().segments.length > 1}
+      <SegmentPlannerBar
+        enabled={reshape.segmentsOn}
+        plan={reshapePlanBridge()}
+        index={reshape.segmentIndex + 1}
+        size={reshape.batchSize}
+        disabled={reshape.applying}
+        fmt={clock}
+        onToggle={setReshapeSegmentsOn}
+        onSelect={selectReshapeSegment}
+        onStep={stepReshapeSegment}
+        onSize={setReshapeBatchSize}
+        onRebuild={() => replanReshapeSegments({ keepProgress: canKeepProgress() })}
       />
     {/if}
   {/snippet}
 
-  {#snippet banners()}
-    {#if externalProposals.reshape}
-      {@const external = externalProposals.reshape}
-      <div class="external-proposal" class:stale={external.stale}>
-        <span>
-          外部 Agent 提交了断句重排提案：<b>{external.count}</b> 条
-          {#if external.stale}（这份提案绑定的字幕已经变过，不能直接载入）{/if}
-        </span>
-        <span class="external-actions">
-          <MacButton
-            variant="secondary"
-            size="sm"
-            disabled={external.stale}
-            onclick={() => void loadExternalReshape()}
-          >
-            载入到粘贴框
-          </MacButton>
-          <MacButton
-            variant="ghost"
-            size="sm"
-            onclick={() => (externalProposals.reshape = null)}
-          >
-            忽略
-          </MacButton>
-        </span>
-      </div>
-    {/if}
-
-    {#if reshape.stale && !isOps}
-      <div class="aiw-banner warn stale">
-        <Icon name="warn" size={11} />
-        <span class="note-text">
-          <b>分段计划已失效</b>：{reshape.staleReason}。
-          {#if appliedCount() > 0}
-            已覆盖的 <b>{appliedCount()}</b> 段成果仍在字幕里，但段轨区间不能再沿用。
-          {/if}
-        </span>
-        <div class="note-actions">
-          {#if restorablePlan}
-            <MacButton
-              variant="ghost"
-              size="sm"
-              onclick={() => restorePlan(restorablePlan.at)}
-              title="回到失效前那套分段（原稿与已覆盖进度都还原）"
-            >
-              恢复上一版分段
-            </MacButton>
-          {/if}
-          <MacButton variant="primary" size="sm" onclick={confirmReplan}>重新定计划</MacButton>
-        </div>
-      </div>
-    {/if}
-
-    {#if reshape.errors.length}
-      <div class="aiw-banner err"><Icon name="warn" size={11} /><span>{reshape.errors[0]}</span></div>
-    {/if}
-    {#if !isOps && draft && outOfRange > 0}
-      <div class="aiw-banner warn range-warn" role="alert">
-        <Icon name="warn" size={11} />
-        <span>
-          粘贴的新稿里有 <b>{outOfRange}</b> 条时间戳明显超出本次处理范围
-          （第 {draft.range.from}–{draft.range.to} 条{#if segmentSpan} · {clock(segmentSpan.start)}–{clock(segmentSpan.end)}{/if}）：
-          请确认没有贴错段；覆盖仍只替换本段，范围外字幕不受影响。
-        </span>
-      </div>
-    {/if}
-    {#if isOps && structure.errors.length}
-      <div class="aiw-banner err"><Icon name="warn" size={11} /><span>{structure.errors[0]}</span></div>
+  {#snippet status()}
+    {#if statusItems.length}
+      <StatusStrip items={statusItems} />
     {/if}
   {/snippet}
 

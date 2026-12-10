@@ -16,6 +16,7 @@
   import { InfoTooltip, MacButton, PopoverControl, SegmentedControl } from '../components/ui';
   import '../components/ai/ai-workbench.css';
   import { openSettings } from '../lib/settings/nav.svelte';
+  import { confirmSheet } from '../lib/confirmSheet.svelte';
   import { untrack } from 'svelte';
   import {
     ai,
@@ -990,12 +991,16 @@
                 type="button"
                 class="apply-menu-item"
                 role="menuitem"
-                onclick={() => {
+                onclick={async () => {
                   close();
                   if (
-                    window.confirm(
-                      '应用全部差异？\n\n会忽略右侧逐条的采纳/排除，把所有与 A 不同的条目写回核对台。\n⌘Z 可整批退回。',
-                    )
+                    await confirmSheet({
+                      title: '应用全部差异？',
+                      message:
+                        '会忽略右侧逐条的采纳/排除，把所有与 A 不同的条目写回核对台。\n⌘Z 可整批退回。',
+                      confirmLabel: '全部应用',
+                      destructive: true,
+                    })
                   ) {
                     void applyAiAllDiffs();
                   }
@@ -1007,12 +1012,15 @@
                 type="button"
                 class="apply-menu-item"
                 role="menuitem"
-                onclick={() => {
+                onclick={async () => {
                   close();
                   if (
-                    window.confirm(
-                      '整列应用 AI 终稿？\n\n会无视右侧的采纳/排除，把整栏写回核对台。\n⌘Z 可整批退回。',
-                    )
+                    await confirmSheet({
+                      title: '整列应用 AI 终稿？',
+                      message: '会无视右侧的采纳/排除，把整栏写回核对台。\n⌘Z 可整批退回。',
+                      confirmLabel: '整列应用',
+                      destructive: true,
+                    })
                   ) {
                     void applyAiWholeColumn();
                   }

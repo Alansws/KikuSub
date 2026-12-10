@@ -760,7 +760,7 @@
     appearance: none;
     border: 1px solid var(--line);
     background: var(--fill);
-    color: var(--text-2);
+    color: var(--ink-2);
     border-radius: var(--rad-sm);
     padding: 2px 7px;
     font-size: 10.5px;
@@ -808,7 +808,7 @@
     flex: 0 0 auto;
     border: 1px solid var(--line);
     background: var(--fill);
-    color: var(--text-3);
+    color: var(--ink-3);
     border-radius: var(--rad-control);
     padding: 0 6px;
     height: 24px;
@@ -1062,7 +1062,7 @@
   }
   .acts :global(.dismiss-btn) {
     margin-left: auto;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .tqa-empty {
     padding: 26px 14px;

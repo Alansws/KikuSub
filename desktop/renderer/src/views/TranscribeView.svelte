@@ -39,6 +39,7 @@
   import { altEngineLabel, dual, refreshAltReview } from '../lib/dualReview.svelte';
   import { takeSlice } from '../lib/transcribeSlice';
   import { parseTimeInput } from '../lib/time';
+  import { confirmSheet } from '../lib/confirmSheet.svelte';
   import { type AlignStats, alignDoneText } from '../lib/transcribeJob';
   import { vocalSeparation } from '../lib/vocalSeparation.svelte';
   import { tick } from 'svelte';
@@ -380,13 +381,20 @@
     if (app.lastSavedPath) window.kikusub.revealInFinder(app.lastSavedPath);
   }
 
-  function go() {
+  async function go() {
     if (plan.blocked) {
       toast(plan.blocked, 'warn');
       return;
     }
     if (plan.destructive && cues.length > 0) {
-      if (!window.confirm(confirmDestructiveText(ctx))) return;
+      if (
+        !(await confirmSheet({
+          title: '确认覆盖原稿？',
+          message: confirmDestructiveText(ctx),
+          confirmLabel: '覆盖并转写',
+          destructive: true,
+        }))
+      ) return;
     }
     if (
       transcribeTask.target === 'alt' &&
@@ -395,9 +403,12 @@
       dual.engine !== engine
     ) {
       if (
-        !window.confirm(
-          `整片重转会把第二版整列换成 ${labelOf(engine)} 的结果（现有 ${altEngineLabel()} · ${dual.count} 条）。\n核对台不受影响。继续？`,
-        )
+        !(await confirmSheet({
+          title: '替换当前第二版？',
+          message: `整片重转会把第二版整列换成 ${labelOf(engine)} 的结果（现有 ${altEngineLabel()} · ${dual.count} 条）。\n核对台不受影响。`,
+          confirmLabel: '替换并转写',
+          destructive: true,
+        }))
       ) {
         return;
       }

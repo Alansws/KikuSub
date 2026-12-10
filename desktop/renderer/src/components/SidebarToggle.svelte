@@ -33,7 +33,7 @@
     border: 0;
     border-radius: var(--rad-control);
     background: transparent;
-    color: var(--text-3);
+    color: var(--ink-3);
     display: grid;
     place-items: center;
     -webkit-app-region: no-drag;
@@ -43,7 +43,7 @@
   }
   .sb-toggle:hover {
     background: var(--fill);
-    color: var(--text);
+    color: var(--ink);
   }
   .sb-toggle:focus-visible {
     outline: 2px solid var(--accent-ring);

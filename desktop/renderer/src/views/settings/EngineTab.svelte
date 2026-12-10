@@ -232,13 +232,13 @@
   .load-hint {
     margin: var(--sp-4) 0 0;
     font-size: var(--fs-label);
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .eng-footnote {
     margin: var(--sp-4) 0 0;
     font-size: var(--fs-label);
     line-height: 1.6;
-    color: var(--text-3);
+    color: var(--ink-3);
     word-break: break-all;
   }
   .eng-path {

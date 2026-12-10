@@ -9,6 +9,7 @@
  */
 
 import { api, type Cue, type DualRow, type DualScope, type DualStats } from './api';
+import { confirmSheet } from './confirmSheet.svelte';
 import { app, applyCueSnapshot, scheduleDraftSave, toast, updateCue } from './store.svelte';
 
 export const dual = $state({
@@ -197,9 +198,12 @@ export async function importAltReview(): Promise<boolean> {
   if (!file) return false;
   if (
     dual.exists &&
-    !window.confirm(
-      `导入会替换当前第二版（${altEngineLabel()} · ${dual.count} 条）。\n\n核对台不会改动，这一步也不进撤销历史。继续？`,
-    )
+    !(await confirmSheet({
+      title: '替换当前第二版？',
+      message: `导入会替换当前第二版（${altEngineLabel()} · ${dual.count} 条）。\n\n核对台不会改动，这一步也不进撤销历史。`,
+      confirmLabel: '替换',
+      destructive: true,
+    }))
   ) {
     return false;
   }

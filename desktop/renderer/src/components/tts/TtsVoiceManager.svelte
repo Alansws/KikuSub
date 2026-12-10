@@ -8,6 +8,7 @@
    */
   import Icon from '../Icon.svelte';
   import { MacButton } from '../ui';
+  import { confirmSheet } from '../../lib/confirmSheet.svelte';
   import {
     app,
     cloneEngineReady,
@@ -96,9 +97,11 @@
 
   async function startModelDownload() {
     if (
-      !window.confirm(
-        '下载 OmniVoice 克隆模型（约 3.3GB）？\n\n下载后可离线使用；系统语音兜底不受影响。',
-      )
+      !(await confirmSheet({
+        title: '下载 OmniVoice 克隆模型？',
+        message: '模型约 3.3GB。\n\n下载后可离线使用；系统语音兜底不受影响。',
+        confirmLabel: '下载',
+      }))
     ) {
       return;
     }
@@ -220,7 +223,14 @@
   }
 
   async function removeVoice(id: string, name: string) {
-    if (!window.confirm(`删除音色「${name}」？参考音频会一起删掉。`)) return;
+    if (
+      !(await confirmSheet({
+        title: '删除音色？',
+        message: `删除音色「${name}」？参考音频会一起删掉。`,
+        confirmLabel: '删除',
+        destructive: true,
+      }))
+    ) return;
     try {
       await deleteTtsVoice(id);
       if (tts.defaultVoiceId === id) setTtsDefaultVoiceId('');

@@ -459,13 +459,13 @@
     justify-content: space-between;
     font-size: 12px;
     font-weight: 500;
-    color: var(--text);
+    color: var(--ink);
   }
   .pp-x {
     appearance: none;
     border: 0;
     background: transparent;
-    color: var(--text-3);
+    color: var(--ink-3);
     display: grid;
     place-items: center;
     width: 18px;
@@ -475,11 +475,11 @@
   }
   .pp-x:hover {
     background: var(--fill);
-    color: var(--text);
+    color: var(--ink);
   }
   .pp-split {
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
     padding-top: var(--sp-1);
     border-top: 1px solid var(--line-2);
   }
@@ -494,7 +494,7 @@
   }
   .pp-label {
     font-size: 12px;
-    color: var(--text-2);
+    color: var(--ink-2);
     flex: 0 0 60px;
     white-space: nowrap;
   }
@@ -518,13 +518,13 @@
     align-items: center;
     gap: 5px;
     font-size: 12px;
-    color: var(--text);
+    color: var(--ink);
     cursor: default;
     user-select: none;
   }
   .pp-chk-sub {
     font-size: 11px;
-    color: var(--text-2);
+    color: var(--ink-2);
   }
   .pp-badge {
     font-size: 10.5px;
@@ -541,17 +541,17 @@
     justify-content: space-between;
     gap: var(--sp-2);
     font-size: 12px;
-    color: var(--text-2);
+    color: var(--ink-2);
     padding-top: var(--sp-1);
     border-top: 1px solid var(--line-2);
   }
   .pp-stat b {
     font-size: 14px;
-    color: var(--text);
+    color: var(--ink);
     font-variant-numeric: tabular-nums;
   }
   .pp-sub {
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
   }
   .pp-preview {
@@ -564,7 +564,7 @@
   }
   .pp-group {
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .pp-line {
     display: flex;
@@ -582,10 +582,10 @@
     word-break: break-all;
   }
   .pp-old {
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .pp-new {
-    color: var(--text);
+    color: var(--ink);
   }
   /* 要删掉的标点：染色 + 浅底。不加删除线——`、` `。` 这类全角标点本身就有斜笔，
      叠一条删除线会变成一坨看不懂的划痕。 */
@@ -601,16 +601,16 @@
   }
   .pp-new::before {
     content: '→';
-    color: var(--text-3);
+    color: var(--ink-3);
     margin-right: var(--sp-1);
   }
   .pp-more {
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .pp-empty {
     font-size: 12px;
-    color: var(--text-3);
+    color: var(--ink-3);
     padding: var(--sp-2) 0;
   }
   .pp-foot {
@@ -623,6 +623,6 @@
   .pp-hint {
     flex: 1;
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
 </style>

@@ -9,6 +9,7 @@
   import SourceSwitch from './SourceSwitch.svelte';
   import TemplatePicker from './TemplatePicker.svelte';
   import type { DEFAULT_BATCH_SIZE } from '../../lib/cueBatch';
+  import { setView } from '../../lib/store.svelte';
 
   interface SourceConfig {
     source: 'single' | 'dual';
@@ -31,6 +32,16 @@
     value: string;
     title?: string;
     onchange: (id: string) => void;
+  }
+
+  /** K-3：翻译页的「仅待译与过期」范围选项；复用 GapFill 的条号集合。 */
+  interface GapScopeConfig {
+    /** 待译 + 过期（原文已改）条数；0 时仍显示但禁用。 */
+    count: number;
+    active: boolean;
+    onToggle: (active: boolean) => void;
+    /** 高级：打开补译编辑 Sheet（逐条勾选 / 改译文 / 应用）。 */
+    onAdvanced: () => void;
   }
 
   interface BatchConfig {
@@ -68,9 +79,11 @@
     templates = null,
     rangeVisible = true,
     batch = null,
+    gapScope = null,
     showStrictCount = false,
     strictCount = $bindable(false),
     footerLink = undefined,
+    manageTemplates = false,
   }: {
     open?: boolean;
     summary: string;
@@ -81,9 +94,11 @@
     templates?: TemplateConfig | null;
     rangeVisible?: boolean;
     batch?: BatchConfig | null;
+    gapScope?: GapScopeConfig | null;
     showStrictCount?: boolean;
     strictCount?: boolean;
     footerLink?: Snippet;
+    manageTemplates?: boolean;
   } = $props();
 
   const LANG_OPTIONS = [
@@ -156,6 +171,24 @@
           <span class="bpp-k">处理范围</span>
           <div class="bpp-v-full">
             <ClipScopePicker compact label="" disabled={busy} />
+            {#if gapScope}
+              <!-- K-3：补译并入范围选项，不再由 GapFillCard 在顶栏抢一排按钮 -->
+              <label class="bpp-chk gap-scope" title="复制提示词 / API 生成 / 粘贴结果都只针对这些条目">
+                <input
+                  type="checkbox"
+                  checked={gapScope.active}
+                  onchange={(e) => gapScope.onToggle((e.currentTarget as HTMLInputElement).checked)}
+                />
+                <span>仅待译与过期（{gapScope.count} 条）</span>
+              </label>
+              {#if gapScope.active}
+                <button
+                  type="button"
+                  class="aiw-link gap-advanced"
+                  onclick={() => { close(); gapScope.onAdvanced(); }}
+                >高级：逐条检查补译内容</button>
+              {/if}
+            {/if}
           </div>
         </div>
       {/if}
@@ -202,9 +235,12 @@
         </div>
       {/if}
 
-      {#if footerLink}
+      {#if footerLink || manageTemplates}
         <div class="bpp-foot" role="presentation" onclick={() => close()}>
-          {@render footerLink()}
+          {#if manageTemplates}
+            <button type="button" class="aiw-link" onclick={() => setView('prompts')}>管理模板</button>
+          {/if}
+          {#if footerLink}{@render footerLink()}{/if}
         </div>
       {/if}
     </div>
@@ -287,6 +323,9 @@
     border-top: 0.5px solid var(--line-2);
     display: flex;
     align-items: center;
-    justify-content: flex-end;
+    justify-content: space-between;
+    gap: var(--sp-2);
   }
+  .gap-scope { justify-content: flex-start; }
+  .gap-advanced { align-self: flex-start; }
 </style>

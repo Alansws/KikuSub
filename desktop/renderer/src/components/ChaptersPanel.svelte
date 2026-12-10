@@ -781,7 +781,7 @@
 
   .count {
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
@@ -863,7 +863,7 @@
     border: 0;
     padding: 2px 0;
     background: transparent;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-size: 11px;
     cursor: pointer;
     overflow: hidden;
@@ -896,7 +896,7 @@
     flex-direction: column;
     gap: 2px;
     font-size: 10.5px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
 
   .manual-input-wrap {
@@ -942,7 +942,7 @@
 
   .gap-tc {
     font-size: 11px;
-    color: var(--text-2);
+    color: var(--ink-2);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     overflow: hidden;
@@ -1010,7 +1010,7 @@
     border: 0;
     padding: 0;
     text-align: left;
-    color: var(--text);
+    color: var(--ink);
     font-size: 12px;
     font-weight: 500;
     cursor: pointer;
@@ -1026,7 +1026,7 @@
     line-height: 15px;
     border-radius: 4px;
     background: var(--well);
-    color: var(--text-2);
+    color: var(--ink-2);
   }
 
   .item.active-scope .ord {
@@ -1059,7 +1059,7 @@
   .times {
     flex: none;
     font-size: 10.5px;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
@@ -1095,12 +1095,12 @@
 
   .pill.neutral {
     background: var(--well);
-    color: var(--text-2);
+    color: var(--ink-2);
   }
 
   .pill.muted {
     background: transparent;
-    color: var(--text-3);
+    color: var(--ink-3);
     padding: 0 3px;
   }
 
@@ -1136,7 +1136,7 @@
 
   .pill.qa-link {
     background: var(--fill);
-    color: var(--text-2);
+    color: var(--ink-2);
     font-weight: 600;
     cursor: pointer;
     border: 1px solid var(--line);
@@ -1161,7 +1161,7 @@
     border-radius: 4px;
     border: 1px solid var(--btn-line);
     background: var(--raise);
-    color: var(--text-2);
+    color: var(--ink-2);
     font-size: 10.5px;
     font-weight: 500;
     cursor: pointer;
@@ -1185,7 +1185,7 @@
     border-radius: 4px;
     border: 1px solid var(--line);
     background: transparent;
-    color: var(--text-2);
+    color: var(--ink-2);
     font-size: 10.5px;
     cursor: pointer;
   }
@@ -1203,7 +1203,7 @@
     border-radius: 4px;
     border: 0;
     background: transparent;
-    color: var(--text-3);
+    color: var(--ink-3);
     cursor: pointer;
     opacity: 0.78;
   }
@@ -1216,7 +1216,7 @@
 
   .iconbtn:hover {
     background: var(--line);
-    color: var(--text);
+    color: var(--ink);
   }
 
   .edit {
@@ -1247,7 +1247,7 @@
     align-items: center;
     gap: var(--sp-1);
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
 
   .e-time {
@@ -1264,7 +1264,7 @@
     margin: 0;
     font-size: 11px;
     line-height: 17px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
 
   .err {
@@ -1314,7 +1314,7 @@
 
   .draft-slot .k {
     font-size: 10px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
 
   .draft-slot .v {
@@ -1323,20 +1323,20 @@
   }
 
   .draft-slot.todo .v {
-    color: var(--text-3);
+    color: var(--ink-3);
   }
 
   .arrow {
     flex: none;
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
 
   .draft-live {
     margin: 0;
     font-size: 11px;
     line-height: 16px;
-    color: var(--text-2);
+    color: var(--ink-2);
     font-variant-numeric: tabular-nums;
   }
 
@@ -1352,6 +1352,6 @@
     padding: 0 3px;
     border-radius: 3px;
     border: 1px solid var(--line);
-    color: var(--text-3);
+    color: var(--ink-3);
   }
 </style>

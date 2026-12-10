@@ -188,7 +188,7 @@
     gap: 10px;
     padding: 0 var(--sp-3);
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     overflow: hidden;
@@ -205,7 +205,7 @@
     margin-right: 0;
   }
   b {
-    color: var(--text-2);
+    color: var(--ink-2);
     font-weight: 500;
   }
   .grow {
@@ -281,7 +281,7 @@
     white-space: nowrap;
   }
   .act-undo {
-    color: var(--text-3);
+    color: var(--ink-3);
     font-size: 10px;
     flex: 0 0 auto;
   }

@@ -64,8 +64,7 @@ export const NAV_GROUPS: NavGroup[] = [
     stage: '03',
     label: '原文',
     items: [
-      { view: 'polish', icon: 'pencil', label: '锁轴润色', key: '⌘5' },
-      { view: 'reshape', icon: 'split', label: '重排润色', key: '⌘6' },
+      { view: 'polish', icon: 'pencil', label: 'AI 润色', key: '⌘5' },
     ],
   },
   {
@@ -80,7 +79,6 @@ export const NAV_GROUPS: NavGroup[] = [
 
 /** 不属于四段的辅助页：放在侧栏底部或标题栏里，不占段号。 */
 export const UTILITY_ITEMS: NavItem[] = [
-  { view: 'prompts', icon: 'quote', label: '提示词库', key: '' },
   { view: 'settings', icon: 'gear', label: '设置', key: '⌘,' },
 ];
 
@@ -89,8 +87,8 @@ const LABELS: Record<View, string> = {
   transcribe: '转写',
   review: '核对台',
   dual: '双引擎复核',
-  polish: '锁轴润色',
-  reshape: '重排润色',
+  polish: 'AI 润色',
+  reshape: 'AI 润色 · 重排断句',
   translate: '双语翻译',
   export: '导出',
   prompts: '提示词库',
@@ -109,6 +107,8 @@ export function viewLabel(view: View): string {
  * 辅助页不装作是四段里的一步：它们的段号是空串，标题栏只显示页名。
  */
 export function stageOf(view: View): { stage: string; label: string } {
+  // ⌘6 的兼容路由与 AI 润色同属「原文」阶段，不因侧栏合并丢掉面包屑。
+  if (view === 'reshape') return { stage: '03', label: viewLabel(view) };
   for (const group of NAV_GROUPS) {
     if (group.items.some((item) => item.view === view)) {
       return { stage: group.stage, label: viewLabel(view) };

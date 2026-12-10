@@ -490,7 +490,7 @@
     text-overflow: ellipsis;
   }
   .so-select:disabled {
-    color: var(--text-3);
+    color: var(--ink-3);
     cursor: default;
   }
   .so-select:focus-visible {
@@ -517,14 +517,14 @@
     transition: width 0.12s linear;
   }
   .so-stage {
-    color: var(--text-3);
+    color: var(--ink-3);
     font-size: 11px;
     line-height: 15px;
   }
 
   .so-tip {
     margin: 0;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-size: 11.5px;
     line-height: 1.45;
   }
@@ -571,7 +571,7 @@
     white-space: nowrap;
     font-size: 10.5px;
     line-height: 14px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   /* 「当前稿 / 另一引擎」是角色，引擎名是值：角色加粗一点，值可以截断 */
   .so-role {
@@ -644,11 +644,11 @@
     cursor: text;
   }
   .so-text.blank {
-    color: var(--text-3);
+    color: var(--ink-3);
     font-weight: 400;
   }
   .placeholder {
-    color: color-mix(in srgb, var(--text-3) 60%, transparent);
+    color: color-mix(in srgb, var(--ink-3) 60%, transparent);
   }
   mark {
     border-radius: 2px;

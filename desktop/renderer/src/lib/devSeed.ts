@@ -27,6 +27,7 @@ import { openHandoffPanel, refreshHandoff } from './handoff.svelte';
 import { loadLexicon } from './lexicon.svelte';
 import { transcribeTask } from './transcribeTask.svelte';
 import { applyDevAgentCockpit } from './workspaceSync.svelte';
+import { confirmSheet } from './confirmSheet.svelte';
 import {
   app,
   loadTranslations,
@@ -210,6 +211,10 @@ export async function applyDevSeed(seed: {
         importLexicon: (body: { payload?: unknown; text?: string }) => api.importLexicon(body),
         deleteLexiconCard: (id: string) => api.deleteLexiconCard(id),
         api,
+        // 无窗口验收需要切换视图并构造离线/保留现场；只存在于 devApi 种子模式。
+        app,
+        setView,
+        confirmSheet,
       };
     }
     if (seed.rescue) {

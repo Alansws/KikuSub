@@ -2964,47 +2964,7 @@ export async function deleteTranslation(lang = app.trackLang) {
   }
 }
 
-/** 删除全部原文字幕与时间轴（所有译文轨一起清空，一步历史）。 */
-export async function clearOriginalTrack() {
-  if (!app.cues.length) {
-    toast('当前没有原文字幕', 'warn');
-    return;
-  }
-  if (!window.confirm(`删除全部 ${app.cues.length} 条原文字幕？所有译文轨会一起清空，⌘Z 可撤回。`)) {
-    return;
-  }
-  const count = app.cues.length;
-  app.busy = true;
-  try {
-    logEvent('info', 'subtitle-clear', `cues=${count}`);
-    applyCueSnapshot(await api.clearCues());
-    await loadTranslations();
-    setTrackMode('source');
-    play.selected = 0;
-    play.focus = null;
-    seekTo(0);
-    await refreshQa();
-    scheduleDraftSave();
-    toast(`已删除 ${count} 条原文字幕（可按 ⌘Z 撤回）`);
-  } catch (err) {
-    toast(`删除原文字幕失败：${(err as Error).message}`, 'error');
-  } finally {
-    app.busy = false;
-  }
-}
-
-/** 删除当前语种的译文轨（原文与时间轴不动，一步历史）。 */
-export async function removeTranslationTrack(lang = app.trackLang) {
-  if (!app.translations[lang]) {
-    toast('当前没有译文轨可删除', 'warn');
-    return;
-  }
-  if (!window.confirm(`删除 ${lang} 译文字幕？原文与时间轴不受影响，⌘Z 可撤回。`)) {
-    return;
-  }
-  await deleteTranslation(lang);
-  if (app.track !== 'source' && !app.translations[lang]) setTrackMode('source');
-}
+export { clearOriginalTrack, removeTranslationTrack } from './trackRemoval.svelte';
 
 /** 改某一条译文（三种显示模式下右侧检查器都用它）。 */
 export async function updateTranslation(index: number, text: string) {

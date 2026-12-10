@@ -241,7 +241,7 @@
     font-size: 12px;
     line-height: 16px;
     font-variant-numeric: tabular-nums;
-    color: var(--text);
+    color: var(--ink);
     font-family: var(--font-mono);
     letter-spacing: -0.01em;
     white-space: nowrap;
@@ -250,7 +250,7 @@
   .tp-dur {
     font-size: 12px;
     line-height: 16px;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
     font-family: var(--font-mono);
     min-width: 38px;
@@ -377,7 +377,7 @@
   .zoom-x {
     font-size: var(--fs-mono);
     line-height: 16px;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
     min-width: 32px;
     text-align: right;

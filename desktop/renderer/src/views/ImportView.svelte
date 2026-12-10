@@ -2,8 +2,9 @@
   import { untrack } from 'svelte';
   import Icon from '../components/Icon.svelte';
   import PageHeader from '../components/PageHeader.svelte';
+  import OfflineSessionCard from '../components/OfflineSessionCard.svelte';
   import { InsetGroup, MacButton, SegmentedControl, type SegmentOption } from '../components/ui';
-  import { app, openMedia, openSubtitle, setView, toast } from '../lib/store.svelte';
+  import { app, openMedia, openSubtitle, relinkOfflineSession, setView, toast } from '../lib/store.svelte';
   import { api, mediaThumbUrl } from '../lib/api';
   import { portal } from '../lib/portal';
   import { formatBytes, formatDuration } from '../lib/time';
@@ -192,7 +193,9 @@
 
   async function pick() {
     const file = await window.kikusub.pickMedia();
-    if (file) await openMedia(file);
+    if (!file) return;
+    if (app.lastSessionOffline && !app.media) await relinkOfflineSession(file);
+    else await openMedia(file);
   }
 
   function when(at: number) {
@@ -296,6 +299,8 @@
         <Icon name="plus" size={12} />打开文件 <kbd class="kbd-hint">⌘O</kbd>
       </MacButton>
     </PageHeader>
+
+    <OfflineSessionCard />
 
     {#if app.media}
       <InsetGroup title="当前工程">

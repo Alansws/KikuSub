@@ -424,7 +424,7 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   },
   {
     id: 'view.polish',
-    label: '锁轴润色',
+    label: 'AI 润色 · 仅改文字',
     group: '视图',
     scope: 'view',
     def: 'mod+5',
@@ -432,7 +432,7 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   },
   {
     id: 'view.reshape',
-    label: '重排润色',
+    label: 'AI 润色 · 重排断句',
     group: '视图',
     scope: 'view',
     def: 'mod+6',

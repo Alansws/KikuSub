@@ -377,7 +377,7 @@
     appearance: none;
     border: 1px solid var(--line);
     background: var(--fill);
-    color: var(--text-2);
+    color: var(--ink-2);
     border-radius: var(--rad-sm);
     padding: 2px 7px;
     font-size: 10.5px;
@@ -451,7 +451,7 @@
   }
   .batch-meta {
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
     min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -525,12 +525,12 @@
     font-size: 12px;
     font-weight: 600;
     font-variant-numeric: tabular-nums;
-    color: var(--text);
+    color: var(--ink);
   }
   .dur {
     font-size: 10.5px;
     font-variant-numeric: tabular-nums;
-    color: var(--text-3);
+    color: var(--ink-3);
     background: var(--fill);
     padding: 1px 5px;
     border-radius: 4px;
@@ -546,7 +546,7 @@
   .reason {
     font-size: 11.5px;
     line-height: 1.45;
-    color: var(--text-2);
+    color: var(--ink-2);
     word-break: break-word;
   }
   .resolution {
@@ -566,7 +566,7 @@
     padding: 1px 5px;
     border-radius: 4px;
     background: var(--fill);
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
   }
   .acts {
@@ -589,7 +589,7 @@
     height: 34px;
     border-radius: 10px;
     background: var(--fill);
-    color: var(--text-3);
+    color: var(--ink-3);
     display: grid;
     place-items: center;
     margin-bottom: 2px;
@@ -597,12 +597,12 @@
   .ho-empty-title {
     font-size: 12.5px;
     font-weight: 600;
-    color: var(--text-2);
+    color: var(--ink-2);
   }
   .ho-empty-sub {
     font-size: 11.5px;
     line-height: 1.5;
-    color: var(--text-3);
+    color: var(--ink-3);
     max-width: 240px;
   }
 </style>

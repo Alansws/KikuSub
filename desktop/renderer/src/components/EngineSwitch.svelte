@@ -207,7 +207,7 @@
     border: 1px solid var(--separator-soft);
     border-radius: 8px;
     background: var(--fill);
-    color: var(--text);
+    color: var(--ink);
     font: inherit;
     cursor: default;
     transition:
@@ -250,10 +250,10 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .ec-chevron {
-    color: var(--text-3);
+    color: var(--ink-3);
     display: grid;
     place-items: center;
     transition: transform 160ms var(--ease), color var(--dur) var(--ease);
@@ -284,7 +284,7 @@
     font-size: 11px;
     font-weight: 600;
     letter-spacing: 0.04em;
-    color: var(--text-3);
+    color: var(--ink-3);
     text-transform: uppercase;
   }
   .ec-manage {
@@ -316,7 +316,7 @@
     appearance: none;
     border: 0;
     background: transparent;
-    color: var(--text);
+    color: var(--ink);
     font: inherit;
     width: 100%;
     min-height: 44px;
@@ -356,7 +356,7 @@
   .ec-item-purpose {
     font-size: 11px;
     line-height: 14px;
-    color: var(--text-3);
+    color: var(--ink-3);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -364,7 +364,7 @@
   .ec-item-meta {
     flex: 0 0 auto;
     font-size: 10.5px;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
@@ -382,7 +382,7 @@
     border-top: 1px solid var(--separator-soft);
     font-size: 11px;
     line-height: 15px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
 
   @media (max-width: 1180px) {

@@ -10,6 +10,7 @@
   } from '../../lib/store.svelte';
   import { altEngineLabel, deleteAltReview, dual } from '../../lib/dualReview.svelte';
   import { tcShort } from '../../lib/time';
+  import { confirmSheet } from '../../lib/confirmSheet.svelte';
   import type { OutputTarget } from '../../lib/transcribePlan';
   import type { LastRunView } from '../../lib/transcribeTask.svelte';
 
@@ -74,7 +75,14 @@
   }
 
   async function dropAlt() {
-    if (!window.confirm('删除当前第二版？核对台不受影响。')) return;
+    if (
+      !(await confirmSheet({
+        title: '删除当前第二版？',
+        message: '核对台不受影响。',
+        confirmLabel: '删除',
+        destructive: true,
+      }))
+    ) return;
     await deleteAltReview();
   }
 

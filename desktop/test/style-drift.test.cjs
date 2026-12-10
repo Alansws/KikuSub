@@ -20,6 +20,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
+const { pathToFileURL } = require('node:url');
 
 const SRC = path.join(__dirname, '..', 'renderer', 'src');
 const APP_CSS = path.join(SRC, 'app.css');
@@ -45,6 +46,14 @@ function styleBlocks() {
       return m ? { file: path.relative(SRC, file).replace(/\\/g, '/'), css: m[1] } : null;
     })
     .filter(Boolean);
+}
+
+function allRendererSources() {
+  return walk(SRC).concat(
+    [...fs.readdirSync(SRC)]
+      .filter((name) => name.endsWith('.css'))
+      .map((name) => path.join(SRC, name)),
+  );
 }
 
 test('共享块没有在新文件里各写一套', () => {
@@ -88,4 +97,103 @@ test('app.css 保留完整间距刻度', () => {
   );
   const missing = BASELINE.tokenScale.filter((v) => !declared.has(v));
   assert.deepEqual(missing, [], `间距刻度缺失：${missing.join(', ')}`);
+});
+
+test('--text / --text-2 / --text-3 旧文字令牌全仓退场', () => {
+  const offenders = [];
+  for (const file of allRendererSources()) {
+    const text = fs.readFileSync(file, 'utf8');
+    for (const match of text.matchAll(/--text(?:-[23])?(?![\w-])/g)) {
+      const line = text.slice(0, match.index).split('\n').length;
+      offenders.push(`${path.relative(SRC, file)}:${line}: ${match[0]}`);
+    }
+  }
+  assert.deepEqual(
+    offenders,
+    [],
+    '旧文字令牌会形成双轨真源；请迁移到 --ink / --ink-2 / --ink-3：\n' + offenders.join('\n'),
+  );
+});
+
+test('组件不再手写主题分支，禁止把主题色钉成第二份 hex', () => {
+  const offenders = [];
+  // 既有专用色不属本次主题 token 范围：选择提示、导出监看底、音频救援标记。
+  // 这里只冻结主题分支与强调色漂移；专用色迁移另立任务，不把它们误报成回归。
+  const legacyNeutralHex = new Set([
+    '#ff9c92', '#c43828', '#0a0b0e', '#2b3140', '#12151c', '#090b0f', '#ffd08a', '#8fd6ff',
+  ]);
+  for (const { file, css } of styleBlocks()) {
+    if (/html\s*\[\s*data-(?:theme|palette)\s*=/.test(css)) {
+      offenders.push(`${file}: 组件样式不得包含 data-theme / data-palette 选择器`);
+    }
+    for (const match of css.matchAll(/(?:color|background(?:-color)?|border(?:-color)?|fill|stroke)\s*:\s*([^;{}]+);/gi)) {
+      for (const hex of match[1].match(/#[0-9a-f]{3,8}\b/gi) ?? []) {
+        if (!['#000', '#000000', '#fff', '#ffffff'].includes(hex.toLowerCase()) && !legacyNeutralHex.has(hex.toLowerCase())) {
+          offenders.push(`${file}: 主题相关硬编码色值 ${hex} 应改为语义令牌`);
+        }
+      }
+    }
+  }
+  assert.deepEqual(
+    offenders,
+    [],
+    '主题色必须只走令牌；遮罩只允许黑/白：\n' + offenders.join('\n'),
+  );
+});
+
+test('四套色板共享 OKLCH 角色，只改色相并守住彩度天花板', () => {
+  const css = fs.readFileSync(APP_CSS, 'utf8');
+  const declarations = new Map(
+    [...css.matchAll(/(--[a-z0-9-]+)\s*:\s*([^;]+);/gi)].map((m) => [m[1], m[2].trim()]),
+  );
+  for (const [role, max] of Object.entries({
+    '--accent': 0.115,
+    '--accent-hover': 0.115,
+    '--accent-ui': 0.1,
+    '--accent-text': 0.1,
+    '--wave-played': 0.09,
+    '--danger': 0.12,
+    '--warn': 0.12,
+    '--success': 0.12,
+  })) {
+    const formula = declarations.get(role) ?? '';
+    const match = formula.match(/^oklch\(([\d.]+) ([\d.]+) (?:var\(--hue\)|[\d.]+)\)$/);
+    assert.ok(match, `${role} 必须从共享 OKLCH 色阶派生，实际 ${formula}`);
+    assert.ok(Number(match[2]) <= max, `${role} 彩度 ${match[2]} 超过天花板 ${max}`);
+  }
+  const nonNeutralHex = [...css.matchAll(/#[0-9a-f]{3,8}\b/gi)]
+    .map((m) => m[0].toLowerCase())
+    .filter((hex) => !['#000', '#000000', '#fff', '#ffffff'].includes(hex))
+    .filter((hex) => {
+      // 监看暗室、外缝与 HUD 是固定专用中性色，不随色板变化；只排除中性色，彩色 hex 仍禁止。
+      const n = hex.length === 4 ? hex.slice(1).split('').map((c) => c + c).join('') : hex.slice(1);
+      const [r, g, b] = [0, 2, 4].map((i) => parseInt(n.slice(i, i + 2), 16));
+      return Math.max(r, g, b) - Math.min(r, g, b) > 3;
+    });
+  assert.deepEqual(
+    [...new Set(nonNeutralHex)],
+    [],
+    'app.css 仍有第二份手调彩色 hex；请把角色收敛到 OKLCH 色阶',
+  );
+});
+
+test('DESIGN.md token 真源与 app.css 派生公式同步', async () => {
+  const design = fs.readFileSync(path.join(__dirname, '..', '..', 'DESIGN.md'), 'utf8');
+  const css = fs.readFileSync(APP_CSS, 'utf8');
+  const { PALETTES } = await import(pathToFileURL(path.join(SRC, 'lib', 'themes.ts')).href);
+  for (const palette of PALETTES) {
+    assert.match(design, new RegExp('\\| `' + palette.id + '` \\|'), `DESIGN.md 缺少 ${palette.id} 色板`);
+    for (const theme of ['light', 'dark']) {
+      assert.ok(
+        design.toLowerCase().includes('`' + palette[theme].accent.toLowerCase() + '`'),
+        `DESIGN.md 缺少 ${palette.id}.${theme} accent 解析值 ${palette[theme].accent}`,
+      );
+    }
+  }
+  for (const role of ['--accent', '--accent-hover', '--accent-ui', '--accent-text', '--wave-played']) {
+    const formula = css.match(new RegExp(role + '\\s*:\\s*([^;]+);'))?.[1]?.trim();
+    assert.ok(formula, `app.css 缺少 ${formula ?? role}`);
+    assert.ok(design.includes(formula), `DESIGN.md 未同步 ${role} = ${formula}`);
+  }
+  assert.match(design, /深色底 C ≤ 0\.008/, 'DESIGN.md 必须同步深色中性底彩度上限');
 });

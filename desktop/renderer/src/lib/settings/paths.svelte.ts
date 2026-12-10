@@ -8,6 +8,7 @@
 import { app, loadSettings, settings, toast, updateSettings } from '../store.svelte';
 import { logEvent } from '../api';
 import { diagnostics, loadDiagnostics } from './diagnostics.svelte';
+import { confirmSheet } from '../confirmSheet.svelte';
 
 export const pathState = $state({
   changingModels: false,
@@ -73,7 +74,13 @@ export async function changeExportDir() {
 
 export async function resetExportDir() {
   if (pathState.changingExport) return;
-  if (!window.confirm('恢复为默认导出文件夹（运行数据目录）？\n\n已经导出的字幕不会被移动或删除。')) {
+  if (
+    !(await confirmSheet({
+      title: '恢复默认导出文件夹？',
+      message: '恢复为默认导出文件夹（运行数据目录）。\n\n已经导出的字幕不会被移动或删除。',
+      confirmLabel: '恢复',
+    }))
+  ) {
     return;
   }
   pathState.changingExport = true;
@@ -113,7 +120,15 @@ export async function changeVideoExportDir() {
 
 export async function resetVideoExportDir() {
   if (pathState.changingExport) return;
-  if (!window.confirm('恢复为跟随字幕导出文件夹？\n\n已经导出的成片不会被移动或删除。')) return;
+  if (
+    !(await confirmSheet({
+      title: '恢复默认成片导出文件夹？',
+      message: '恢复为跟随字幕导出文件夹。\n\n已经导出的成片不会被移动或删除。',
+      confirmLabel: '恢复',
+    }))
+  ) {
+    return;
+  }
   pathState.changingExport = true;
   try {
     await updateSettings({ video_export_dir: '' });
@@ -146,12 +161,15 @@ export async function changeModelsDir() {
   const sessionWarning = app.media
     ? '\n\n注意：切换会重启内核，当前会话的媒体、字幕与撤回记录会清空；请先导出 SRT。'
     : '';
-  const ok = window.confirm(
-    `将模型目录切换到：\n${picked}\n\n` +
+  const ok = await confirmSheet({
+    title: '切换模型目录？',
+    message:
+      `将模型目录切换到：\n${picked}\n\n` +
       '已下载的模型不会自动搬迁，需要重新下载或手动复制。' +
-      sessionWarning +
-      '\n\n确定继续吗？',
-  );
+      sessionWarning,
+    confirmLabel: '切换并重启',
+    destructive: true,
+  });
   if (!ok) return;
 
   // 先挂好「内核重启完成」的监听，再触发重启，避免 ready 比调用返回更早。

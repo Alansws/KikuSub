@@ -16,8 +16,7 @@
   import TranscribeView from './views/TranscribeView.svelte';
   import ReviewView from './views/ReviewView.svelte';
   import DualView from './views/DualView.svelte';
-  import PolishView from './views/PolishView.svelte';
-  import ReshapeView from './views/ReshapeView.svelte';
+  import AiPolishPage from './views/AiPolishPage.svelte';
   import TranslateView from './views/TranslateView.svelte';
   import ReportView from './views/ReportView.svelte';
   import PromptView from './views/PromptView.svelte';
@@ -112,12 +111,22 @@
   let compact = $state(false);
   /**
    * 首屏不播页面转场：冷启动时淡入一次会像「页面晚了一拍」，切页才播。
-   * 故意不用 $state：它只在 {#key app.view} 重建 DOM 时读取，
-   * 变成响应式反而会把 class 补到已经存在的首屏元素上，等于又播了一次。
+   * 故意不用 $state：Keep-Alive 后它只在首次挂载各视图时读取，
+   * 变成响应式反而会把 class 补到已有元素上，等于又播了一次。
    */
-  let viewsAnimate = false;
+  let viewsAnimate = $state(false);
+  /** 核心页 Keep-Alive：访问过的视图不销毁，切页只换显示，视频/波形/滚动现场都留在原处。 */
+  let visitedViews = $state<Set<View>>(new Set([app.view]));
 
   $effect(() => {
+    const view = app.view;
+    if (!visitedViews.has(view)) visitedViews = new Set([...visitedViews, view]);
+    if (view !== 'review' && play.playing) review?.api_play();
+  });
+
+  $effect(() => {
+    const view = app.view;
+    viewsAnimate = false;
     const id = requestAnimationFrame(() => {
       viewsAnimate = true;
     });
@@ -813,31 +822,35 @@
     <div class="main">
       <div class="workspace">
         <section class="content">
-          {#key app.view}
-          <div class="view-enter" class:animated={viewsAnimate}>
-          {#if app.view === 'import'}
-            <ImportView />
-          {:else if app.view === 'transcribe'}
-            <TranscribeView bind:engine />
-          {:else if app.view === 'review'}
-            <ReviewView bind:this={review} {engine} />
-          {:else if app.view === 'dual'}
-            <DualView />
-          {:else if app.view === 'polish'}
-            <PolishView />
-          {:else if app.view === 'reshape'}
-            <ReshapeView />
-          {:else if app.view === 'translate'}
-            <TranslateView />
-          {:else if app.view === 'prompts'}
-            <PromptView />
-          {:else if app.view === 'export'}
-            <ExportView />
-          {:else if app.view === 'report'}
-            <ReportView />
+          {#if visitedViews.has('import')}
+            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'import'}><ImportView /></div>
           {/if}
-          </div>
-          {/key}
+          {#if visitedViews.has('transcribe')}
+            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'transcribe'}><TranscribeView bind:engine /></div>
+          {/if}
+          {#if visitedViews.has('review')}
+            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'review'}><ReviewView bind:this={review} {engine} /></div>
+          {/if}
+          {#if visitedViews.has('dual')}
+            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'dual'}><DualView /></div>
+          {/if}
+          {#if visitedViews.has('polish') || visitedViews.has('reshape')}
+            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={!['polish', 'reshape'].includes(app.view)}>
+              <AiPolishPage view={app.view === 'reshape' ? 'reshape' : 'polish'} />
+            </div>
+          {/if}
+          {#if visitedViews.has('translate')}
+            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'translate'}><TranslateView /></div>
+          {/if}
+          {#if visitedViews.has('prompts')}
+            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'prompts'}><PromptView /></div>
+          {/if}
+          {#if visitedViews.has('export')}
+            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'export'}><ExportView /></div>
+          {/if}
+          {#if visitedViews.has('report')}
+            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'report'}><ReportView /></div>
+          {/if}
         </section>
 
         {#if app.view === 'review'}
@@ -984,7 +997,7 @@
     color: var(--danger);
   }
   .hint {
-    color: var(--text-3);
+    color: var(--ink-3);
     font-size: 12px;
     max-width: 260px;
     text-align: center;
@@ -1012,6 +1025,7 @@
     display: flex;
     flex-direction: column;
   }
+  .view-hidden { display: none; }
   /* 只有切页才播；首屏（冷启动）不播，避免「页面晚了一拍」 */
   .view-enter.animated {
     animation: viewIn var(--dur-page) var(--ease) both;

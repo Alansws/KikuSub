@@ -334,7 +334,7 @@
     appearance: none;
     border: 0;
     background: transparent;
-    color: var(--text);
+    color: var(--ink);
     font: inherit;
     font-size: 12.5px;
     line-height: 18px;

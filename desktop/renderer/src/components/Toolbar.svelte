@@ -647,13 +647,13 @@
   .crumb-current {
     font-size: 12px;
     font-weight: 600;
-    color: var(--text);
+    color: var(--ink);
     white-space: nowrap;
     flex: 0 0 auto;
   }
   .crumb-note {
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -747,7 +747,7 @@
     appearance: none;
     border: 0;
     background: transparent;
-    color: var(--text);
+    color: var(--ink);
     font: inherit;
     font-size: 12.5px;
     width: 100%;
@@ -776,7 +776,7 @@
   }
   .mi-sub {
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
   }
   .mi-sep {
@@ -808,7 +808,7 @@
   .hist-sub {
     font-size: 11px;
     font-weight: 400;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
   }
   .hist-list {
@@ -822,7 +822,7 @@
     appearance: none;
     border: 0;
     background: transparent;
-    color: var(--text);
+    color: var(--ink);
     font: inherit;
     width: 100%;
     display: flex;
@@ -852,7 +852,7 @@
     flex: 0 0 16px;
     display: grid;
     place-items: center;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .hist-item.current .hist-icon {
     color: var(--accent);
@@ -868,7 +868,7 @@
   .hist-time {
     flex: 0 0 auto;
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
@@ -876,13 +876,13 @@
     padding: 18px var(--sp-3);
     text-align: center;
     font-size: 12.5px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .hist-foot {
     padding: var(--sp-2) var(--sp-3) 9px;
     border-top: 1px solid var(--line);
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
 
   /* 监看代理状态：22px 高的小胶囊，和片名同一行 */
@@ -897,7 +897,7 @@
     border: 1px solid var(--line);
     border-radius: 11px;
     background: transparent;
-    color: var(--text-3);
+    color: var(--ink-3);
     font: inherit;
     font-size: 11px;
     line-height: 1;

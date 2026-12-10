@@ -387,7 +387,7 @@
     appearance: none;
     border: 0;
     background: transparent;
-    color: var(--text);
+    color: var(--ink);
     font: inherit;
     width: 100%;
     display: flex;
@@ -409,7 +409,7 @@
   }
   .ctx-item:disabled:hover {
     background: transparent;
-    color: var(--text);
+    color: var(--ink);
   }
   /* 疑难标记用朱色图标（与表格页边的小旗同色）：它是「我自己的待办」，
      不是又一个普通编辑动作。悬停时整行仍走 accent 高亮。 */

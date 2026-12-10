@@ -262,11 +262,11 @@
     align-items: center;
     gap: 5px;
     font-weight: 500;
-    color: var(--text);
+    color: var(--ink);
     white-space: nowrap;
   }
   .gap-scope {
-    color: var(--text-2);
+    color: var(--ink-2);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -286,15 +286,15 @@
     color: var(--warn);
   }
   .ok {
-    color: var(--text-3);
+    color: var(--ink-3);
     font-weight: 400;
   }
   .dot {
     margin: 0 var(--sp-1);
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .gap-meta {
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
@@ -313,16 +313,16 @@
   /* 摘要条里 ToggleSwitch 与它的说明文字并排。 */
   .gap-row-label {
     font-size: 12px;
-    color: var(--text-2);
+    color: var(--ink-2);
     line-height: 16px;
   }
   .gap-hint,
   .gap-note-text {
-    color: var(--text-2);
+    color: var(--ink-2);
     line-height: 1.6;
   }
   .gap-hint b {
-    color: var(--text);
+    color: var(--ink);
     font-weight: 600;
   }
   .gap-row {
@@ -351,7 +351,7 @@
     cursor: default;
   }
   .link:disabled {
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .gap-note {
     display: flex;
@@ -386,7 +386,7 @@
     border-radius: var(--rad-card);
     border: 1px solid var(--well-line);
     background: var(--well);
-    color: var(--text);
+    color: var(--ink);
     outline: none;
   }
   .gap-box:focus {
@@ -419,7 +419,7 @@
     top: 0;
     z-index: 1;
     background: var(--bg-inspector);
-    color: var(--text-3);
+    color: var(--ink-3);
     font-size: 11px;
     border-bottom: 1px solid var(--separator);
   }
@@ -430,12 +430,12 @@
     opacity: 0.45;
   }
   .gap-idx {
-    color: var(--text-3);
+    color: var(--ink-3);
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
   .gap-before {
-    color: var(--text-2);
+    color: var(--ink-2);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -450,7 +450,7 @@
     border-radius: 4px;
     border: 1px solid transparent;
     background: transparent;
-    color: var(--text);
+    color: var(--ink);
     outline: none;
   }
   .gap-input:hover {
@@ -467,7 +467,7 @@
     border-radius: 4px;
     border: 1px solid var(--separator);
     background: transparent;
-    color: var(--text-3);
+    color: var(--ink-3);
     display: grid;
     place-items: center;
     cursor: default;
@@ -478,6 +478,6 @@
     color: var(--on-accent);
   }
   .gap-empty {
-    color: var(--text-3);
+    color: var(--ink-3);
   }
 </style>

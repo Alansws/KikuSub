@@ -1055,7 +1055,7 @@
     appearance: none;
     border: 1px solid var(--line);
     background: var(--fill);
-    color: var(--text-2);
+    color: var(--ink-2);
     border-radius: var(--rad-sm);
     padding: 2px 7px;
     font-size: 10.5px;
@@ -1119,7 +1119,7 @@
   }
   .qa-mark.off {
     background: var(--fill);
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .qa-title {
     flex: 1;
@@ -1136,7 +1136,7 @@
   .meta {
     font-size: 11.5px;
     line-height: 15px;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     overflow: hidden;
@@ -1151,13 +1151,13 @@
     border-radius: 6px;
     display: grid;
     place-items: center;
-    color: var(--text-3);
+    color: var(--ink-3);
     padding: 0;
     transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
   }
   .icon-btn:hover:not(:disabled) {
     background: var(--fill);
-    color: var(--text);
+    color: var(--ink);
   }
   .icon-btn:disabled {
     opacity: 0.35;
@@ -1234,7 +1234,7 @@
     height: 40px;
     border-radius: 12px;
     background: var(--fill);
-    color: var(--text-3);
+    color: var(--ink-3);
     display: grid;
     place-items: center;
     margin-bottom: 2px;
@@ -1243,19 +1243,19 @@
     font-size: 13px;
     line-height: 18px;
     font-weight: 600;
-    color: var(--text);
+    color: var(--ink);
   }
   .empty-sub {
     font-size: 12px;
     line-height: 18px;
-    color: var(--text-3);
+    color: var(--ink-3);
     max-width: 330px;
     overflow-wrap: anywhere;
   }
   .empty-tip {
     font-size: 11.5px;
     line-height: 16px;
-    color: var(--text-3);
+    color: var(--ink-3);
     max-width: 330px;
     overflow-wrap: anywhere;
   }
@@ -1269,10 +1269,10 @@
     border-radius: 6px;
     background: var(--fill);
     font-size: 12px;
-    color: var(--text-2);
+    color: var(--ink-2);
   }
   .source-chip span {
-    color: var(--text-3);
+    color: var(--ink-3);
     flex: 0 0 auto;
   }
   .source-chip b {
@@ -1309,7 +1309,7 @@
   }
   .cov.off {
     background: var(--fill);
-    color: var(--text-3);
+    color: var(--ink-3);
   }
 
   .item {
@@ -1391,7 +1391,7 @@
     padding: 1px 7px;
     border-radius: var(--rad-pill);
     background: var(--fill);
-    color: var(--text-2);
+    color: var(--ink-2);
     white-space: nowrap;
   }
   .k-coverage {
@@ -1412,7 +1412,7 @@
   }
   .k-nonverbal {
     background: var(--fill);
-    color: var(--text-2);
+    color: var(--ink-2);
   }
   .k-ensemble {
     background: var(--success-soft);
@@ -1425,17 +1425,17 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .time {
     font-family: var(--font-mono);
-    color: var(--text-2);
+    color: var(--ink-2);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
   .dur {
     font-family: var(--font-mono);
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
   }
   .stamp {
@@ -1450,7 +1450,7 @@
   .text {
     font-size: 13px;
     line-height: 19px;
-    color: var(--text);
+    color: var(--ink);
     display: -webkit-box;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
@@ -1471,7 +1471,7 @@
   }
   .acts :global(.act.skip) {
     margin-left: auto;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .alt {
     margin-top: 6px;
@@ -1482,7 +1482,7 @@
   }
   .alt-label {
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
     margin-bottom: 2px;
   }
   .alt-text {

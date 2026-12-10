@@ -11,6 +11,7 @@
   import { app, focusRange, jumpToCue, setView, toast } from '../lib/store.svelte';
   import { chooseTarget } from '../lib/transcribeTask.svelte';
   import { mediaUrl } from '../lib/api';
+  import { confirmSheet } from '../lib/confirmSheet.svelte';
   import { mediaUnplayable } from '../lib/videoFallback';
   import {
     adoptAltText,
@@ -242,14 +243,28 @@
 
   async function discard() {
     moreOpen = false;
-    if (!window.confirm('丢弃第二版字幕？\n\n核对台不会改动；下次切回这部片也不会再出现。')) return;
+    if (
+      !(await confirmSheet({
+        title: '丢弃第二版字幕？',
+        message: '核对台不会改动；下次切回这部片也不会再出现。',
+        confirmLabel: '丢弃',
+        destructive: true,
+      }))
+    ) return;
     if (await deleteAltReview()) await refreshAltReview();
   }
 
   async function replaceAll() {
     const focus = dual.scope;
     const mode = focus?.replace_mode ?? 'all';
-    if (!window.confirm(replaceConfirmText(focus, totalA, totalB))) return;
+    if (
+      !(await confirmSheet({
+        title: '用第二版覆盖主稿？',
+        message: replaceConfirmText(focus, totalA, totalB),
+        confirmLabel: '覆盖',
+        destructive: true,
+      }))
+    ) return;
     const confirmTrim = mode === 'all' && (focus?.would_trim ?? 0) > 0;
     if (await replacePrimaryWithAlt(true, { mode, confirmTrim })) {
       setView('review');

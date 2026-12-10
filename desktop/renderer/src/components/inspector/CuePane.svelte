@@ -800,7 +800,7 @@
     font-size: 12px;
   }
   .cue-card :global(.ai-link.muted) {
-    color: var(--text-3);
+    color: var(--ink-3);
   }
 
   /* 仅 dirty 时浮现的保存 / 还原条 */
@@ -910,7 +910,7 @@
     align-items: center;
     gap: var(--sp-2);
     font-size: 12px;
-    color: var(--text-2);
+    color: var(--ink-2);
   }
   .clip-text {
     flex: 1;

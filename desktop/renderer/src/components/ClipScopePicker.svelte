@@ -42,7 +42,7 @@
     /**
      * 放在**暗色舞台**上时开（2026-12 · P4-2：导出页把它搬进了监看卡的卡片头）。
      *
-     * 卡片头是深色底，而本组件默认用 `--text-3` / `--ink-3`（浅色主题下是深灰），
+     * 卡片头是深色底，而本组件默认用 `--ink-3`（浅色主题下是深灰），
      * 深底浅色主题下会**看不见**。开了这个开关改用 HUD 墨色。
      */
     onDark?: boolean;
@@ -211,7 +211,7 @@
   }
   .clip-label {
     font-size: 12px;
-    color: var(--text-3);
+    color: var(--ink-3);
     white-space: nowrap;
     /* 空间不够时**标签先让位**：下拉框（当前值）比标签重要，不能被裁掉。 */
     flex: 0 1 auto;
@@ -288,11 +288,11 @@
   }
   .clip-arrow {
     font-size: 11px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .clip-count {
     font-size: 11.5px;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
     flex: 0 1 auto;
@@ -301,7 +301,7 @@
     text-overflow: ellipsis;
   }
   .clip-count b {
-    color: var(--text);
+    color: var(--ink);
   }
   .clip-count.warn b {
     color: var(--danger);

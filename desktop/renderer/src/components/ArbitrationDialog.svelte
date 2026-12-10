@@ -553,7 +553,7 @@
   }
   .dlg-title span {
     font-size: 10.5px;
-    color: var(--text-3);
+    color: var(--ink-3);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -563,7 +563,7 @@
     align-items: center;
     gap: var(--sp-1);
     font-size: 10.5px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .dlg-body {
     flex: 1 1 auto;
@@ -585,7 +585,7 @@
     padding: 6px 0;
     font-size: 11px;
     font-weight: 600;
-    color: var(--text-3);
+    color: var(--ink-3);
     cursor: pointer;
   }
   .ctx-body {
@@ -602,7 +602,7 @@
   }
   .ctx-label {
     flex: 0 0 34px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .ctx-text {
     flex: 1 1 auto;
@@ -613,7 +613,7 @@
     cursor: text;
   }
   .ctx-text.blank {
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .ctx-line {
     display: block;
@@ -648,7 +648,7 @@
   }
   .thread-empty {
     margin: var(--sp-2) 0;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-size: 11.5px;
     line-height: 1.6;
   }
@@ -688,7 +688,7 @@
     flex: 0 0 auto;
     border: 0;
     background: transparent;
-    color: var(--text-3);
+    color: var(--ink-3);
     font: inherit;
     font-size: 10px;
     line-height: 1.2;
@@ -761,7 +761,7 @@
   .msg-note {
     margin: var(--sp-1) 0 0;
     font-size: 10.5px;
-    color: var(--text-3);
+    color: var(--ink-3);
     user-select: text;
     -webkit-user-select: text;
     cursor: text;
@@ -818,7 +818,7 @@
     min-width: 0;
     text-align: right;
     font-size: 10px;
-    color: var(--text-3);
+    color: var(--ink-3);
   }
   .dlg-error {
     margin: 0;
@@ -827,7 +827,7 @@
   }
   .dlg-empty {
     padding: var(--sp-4);
-    color: var(--text-3);
+    color: var(--ink-3);
     font-size: 12px;
   }
   .link {
@@ -842,7 +842,7 @@
     white-space: nowrap;
   }
   .link:disabled {
-    color: var(--text-3);
+    color: var(--ink-3);
     cursor: default;
   }
   .dlg-resize {

@@ -714,14 +714,14 @@
     font-family: var(--font-sans);
     font-size: 12px;
     line-height: 16px;
-    color: var(--text-2);
+    color: var(--ink-2);
   }
   .c-text .line.stale {
     color: var(--warn);
   }
   /* 待译不是错误，只是还没翻：用第三级文字色，别跟 stale 的 warn 抢注意力。 */
   .c-text .line .todo {
-    color: var(--text-3);
+    color: var(--ink-3);
     font-size: 0.92em;
   }
   .c-text .text-hit {
@@ -737,7 +737,7 @@
   /* 本轮已跳过：仍在文本里，但本轮不再回来处理 */
   .c-text .text-hit.skipped {
     background: transparent;
-    color: var(--text-3);
+    color: var(--ink-3);
     text-decoration: line-through;
     text-decoration-thickness: 1px;
   }
@@ -759,7 +759,7 @@
     appearance: none;
     border: 0;
     background: transparent;
-    color: var(--text-3);
+    color: var(--ink-3);
     width: 18px;
     height: 19px;
     border-radius: 4px;
@@ -792,7 +792,7 @@
 
   .empty-rows {
     padding: 22px 14px;
-    color: var(--text-3);
+    color: var(--ink-3);
     font-size: 12.5px;
   }
 
@@ -818,7 +818,7 @@
     border-radius: var(--rad-control);
     border: 1px solid var(--well-line);
     background: var(--well);
-    color: var(--text);
+    color: var(--ink);
     font: inherit;
     font-size: 12px;
     padding: 0 7px;
@@ -836,7 +836,7 @@
     min-width: 58px;
     text-align: right;
     font-size: var(--fs-mono);
-    color: var(--text-3);
+    color: var(--ink-3);
     font-variant-numeric: tabular-nums;
     font-family: var(--font-mono);
     white-space: nowrap;
@@ -848,7 +848,7 @@
     border-radius: 3px;
     font-size: 11px;
     line-height: 16px;
-    color: var(--text-3);
+    color: var(--ink-3);
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
   }
