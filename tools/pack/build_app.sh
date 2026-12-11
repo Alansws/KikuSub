@@ -88,9 +88,22 @@ if [ ! -f "docs/app-icon.png" ]; then
   exit 1
 fi
 mkdir -p "$PACK_DIR" desktop/build
-rm_tree "$PACK_DIR/icon.iconset"
-swift tools/pack/make_icon.swift docs/app-icon.png "$PACK_DIR/icon.iconset"
-iconutil -c icns "$PACK_DIR/icon.iconset" -o "$PACK_DIR/icon.icns"
+# 装配中间产物（1.4 GB / 七千个文件）每轮都整体重写，Spotlight 会跟着反复索引，
+# 把拷贝步骤从 5s 拖到 55s（实测）。这个空文件让 mds 跳过整棵 build/pack。
+touch "$PACK_DIR/.metadata_never_index"
+# icns 按源图内容哈希缓存：图标没变就不重跑 swift + iconutil（实测省 1.3s/次）。
+# 缓存键是 PNG 的 sha256，所以换图标一定会失效，不会装出一个图标过时的 .app。
+ICON_HASH="$(shasum -a 256 docs/app-icon.png | cut -d' ' -f1)"
+ICON_CACHE="$PACK_DIR/.icon-cache/$ICON_HASH.icns"
+if [ -f "$ICON_CACHE" ]; then
+  cp "$ICON_CACHE" "$PACK_DIR/icon.icns"
+else
+  rm_tree "$PACK_DIR/icon.iconset"
+  swift tools/pack/make_icon.swift docs/app-icon.png "$PACK_DIR/icon.iconset"
+  iconutil -c icns "$PACK_DIR/icon.iconset" -o "$PACK_DIR/icon.icns"
+  mkdir -p "$(dirname "$ICON_CACHE")"
+  cp "$PACK_DIR/icon.icns" "$ICON_CACHE"
+fi
 # DMG 卷图标仍读 desktop/build/icon.icns（build_dmg.sh），这里同步刷一份。
 cp "$PACK_DIR/icon.icns" desktop/build/icon.icns
 # 开发模式（npx electron .）没有 Info.plist，Dock 图标走 desktop/build/icon.png。
@@ -280,8 +293,12 @@ if [ -x "$BUNDLED_SRC/bin/ffmpeg" ] && [ -x "$BUNDLED_SRC/bin/ffprobe" ]; then
   # 先单独签这两个二进制：它们在 Resources/ 下，`codesign --deep` 不保证会扫到，
   # 而 .app 的整体签名会把它们当普通资源封存——不签的嵌套 Mach-O 会让
   # `codesign --verify --strict` 报「code object is not signed at all」。
-  codesign --force --sign - "$BUNDLED_DST/ffmpeg" >/dev/null 2>&1 || true
-  codesign --force --sign - "$BUNDLED_DST/ffprobe" >/dev/null 2>&1 || true
+  #
+  # 但只在签名无效时才签：vendor 里那份（fetch_ffmpeg.sh 取回的）本身带 ad-hoc 签名，
+  # 拷贝会把签名一起带过来，`codesign --verify` 直接过。实测两个 66 MB 重签要 1.1s，
+  # 而它们通常几个月不变——先验后签等于白省。验不过才补签，语义与原来一致。
+  codesign --verify "$BUNDLED_DST/ffmpeg" 2>/dev/null || codesign --force --sign - "$BUNDLED_DST/ffmpeg" >/dev/null 2>&1 || true
+  codesign --verify "$BUNDLED_DST/ffprobe" 2>/dev/null || codesign --force --sign - "$BUNDLED_DST/ffprobe" >/dev/null 2>&1 || true
   echo "已内置：$(du -sh "$BUNDLED_DST" | cut -f1)（$("$BUNDLED_DST/ffmpeg" -version 2>/dev/null | head -1 | cut -d' ' -f1-3)）"
 else
   if [ "${KIKUSUB_REQUIRE_BUNDLED_FFMPEG:-0}" = "1" ]; then
