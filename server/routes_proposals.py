@@ -23,6 +23,7 @@ from core import ai_proposal, ai_structure, reshape
 
 from .deps import get_session
 from .payloads import _media_stem
+from .payloads import _output_dir
 from .security import require_token
 
 router = APIRouter(tags=["proposals"], dependencies=[Depends(require_token)])
@@ -69,7 +70,7 @@ def _collect(output_dir: Path, stem: str) -> list[dict]:
 @router.get("/api/proposals/status")
 def proposals_status(request: Request, session=Depends(get_session)) -> dict:
     """四类提案文件的存在性与版本；没有绑定媒体时返回空表（不是错误）。"""
-    output_dir = Path(getattr(request.app.state.config, "output_dir", "."))
+    output_dir = _output_dir(request)
     stem = _media_stem(request, session)
     items = _collect(output_dir, stem) if stem else []
     fingerprint = "|".join(

@@ -29,7 +29,7 @@ from core.textio import write_text_atomic
 
 from .deps import get_session, note_actor_activity, settings_path
 from .errors import ApiError
-from .payloads import _media_stem, _snapshot
+from .payloads import _media_stem, _snapshot, _output_dir
 from .security import require_token
 from .sessions import Session
 
@@ -68,8 +68,6 @@ class ApplyReshapeRequest(BaseModel):
     label: str = ""
 
 
-def _output_dir(request: Request) -> Path:
-    return Path(request.app.state.config.output_dir)
 
 
 def _proposal_payload(block: list[SubtitleCue], *, cues: list, start: int, end: int) -> dict:
@@ -179,7 +177,7 @@ def get_reshape_prompt(
         )
         template = {"id": "builtin-reshape", "name": "内置断句重排提示词", "category": category}
     glossary_entries = glossary_store.load_glossary(
-        Path(getattr(request.app.state.config, "output_dir", ".")),
+        _output_dir(request),
         session.media_path,
     )
     glossary_block = glossary_store.format_prompt_block(glossary_entries, kind="reshape")

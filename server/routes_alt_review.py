@@ -31,7 +31,7 @@ from core.cues import _unique_sorted_cues
 from core.subtitles import cues_from_subtitle_file
 
 from .deps import get_session, media_path as _media_path, resolve_scope
-from .payloads import _BILINGUAL_FILE_RE, _snapshot
+from .payloads import _BILINGUAL_FILE_RE, _snapshot, _output_dir
 from .security import require_token
 from .sessions import AltReview, Session
 
@@ -58,8 +58,6 @@ class ReplacePrimaryRequest(BaseModel):
     confirm_trim: bool = False
 
 
-def _output_dir(request: Request) -> Path:
-    return Path(request.app.state.config.output_dir)
 
 
 def _mode_of(payload: ReplacePrimaryRequest) -> str:

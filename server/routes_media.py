@@ -34,6 +34,7 @@ from .payloads import (
     _media_response,
     _store,
 )
+from .payloads import _output_dir
 from .security import require_token, token_ok
 from .sessions import media_cache_key
 
@@ -117,7 +118,7 @@ def get_media_thumb(
         raise HTTPException(status_code=422, detail="缩略图路径必须是绝对路径")
     if source.suffix.lower() not in MEDIA_SUFFIXES:
         raise HTTPException(status_code=404, detail="不是支持的媒体文件")
-    output_dir = Path(getattr(request.app.state.config, "output_dir", "."))
+    output_dir = _output_dir(request)
     try:
         thumb = thumbnail_for(source, output_dir / "thumbnails", width=width)
     except ThumbnailError as exc:
@@ -159,7 +160,7 @@ def _copy_json_with_media_path(
 @router.post("/api/media/recent-status", dependencies=[Depends(require_token)])
 def recent_status(payload: RecentStatusRequest, request: Request) -> dict:
     """批量探测「最近打开」媒体的存在性与草稿/译文/第二版/章节进度。"""
-    output_dir = Path(getattr(request.app.state.config, "output_dir", "."))
+    output_dir = _output_dir(request)
     items: dict[str, dict] = {}
     for raw in payload.paths[:50]:
         raw_str = str(raw or "").strip()
@@ -237,7 +238,7 @@ def relink_media(payload: RelinkRequest, request: Request) -> dict:
         )
 
     old_p = Path(payload.old_path).expanduser()
-    output_dir = Path(getattr(request.app.state.config, "output_dir", "."))
+    output_dir = _output_dir(request)
     old_stem = _draft_stem(old_p.stem)
     new_stem = _draft_stem(new_p.stem)
     migrated: list[str] = []

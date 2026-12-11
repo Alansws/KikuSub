@@ -55,7 +55,7 @@ from core import visual_ocr
 from .deps import get_session, media_duration, media_path as resolve_media_path, note_actor_activity, resolve_scope, settings_path
 from .errors import ApiError, from_ai_error
 from .jobs import JobConflict
-from .payloads import _media_stem, _snapshot
+from .payloads import _media_stem, _snapshot, _output_dir
 from .security import require_token
 from .sessions import Session, TranslationTrack
 
@@ -269,8 +269,6 @@ def _normalize(kind: str, lang: str) -> tuple[str, str]:
     return kind, lang
 
 
-def _output_dir(request: Request) -> Path:
-    return Path(request.app.state.config.output_dir)
 
 
 
@@ -935,7 +933,7 @@ def local_vision_ocr(
         inserted_count = len(raw_segments)
 
         if payload.resolve_handoff:
-            out_dir = Path(getattr(request.app.state.config, "output_dir", "."))
+            out_dir = _output_dir(request)
             resolved_items, _all_items = handoff_store.resolve_handoffs_in_range(
                 out_dir,
                 media,
@@ -2729,7 +2727,7 @@ def get_manual_prompt(
     full = (first, last) == (1, total)
     content_full = (start, end) == (first, last)
     glossary_entries = glossary_store.load_glossary(
-        Path(getattr(request.app.state.config, "output_dir", ".")),
+        _output_dir(request),
         session.media_path,
     )
     glossary_block = glossary_store.format_prompt_block(glossary_entries, kind=kind)

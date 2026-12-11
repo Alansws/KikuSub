@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -27,6 +26,7 @@ from core.audit import load_audit_payload
 from core.dual_scope import format_clock
 
 from .deps import get_session, note_actor_activity, settings_path
+from .payloads import _output_dir
 from .security import require_token
 from .sessions import Session
 
@@ -131,8 +131,6 @@ def _chapter_template(request: Request) -> str:
     return _chapter_settings(request)[0]
 
 
-def _output_dir(request: Request) -> Path:
-    return Path(getattr(request.app.state.config, "output_dir", "."))
 
 
 def _duration(request: Request, session: Session) -> float:

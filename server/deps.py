@@ -20,6 +20,7 @@ from core import settings as settings_store
 from core.dual_scope import format_clock
 
 from .errors import ApiError
+from .payloads import _output_dir
 from .sessions import Session, SessionStore
 
 SESSION_COOKIE = "kikusub_sid"
@@ -153,7 +154,7 @@ def media_duration(request: Request | None, session: Session) -> float:
 def _ensure_chapters_synced(request: Request | None, session: Session, duration: float) -> None:
     if request is None or not session.media_path or session.chapters_dir:
         return
-    out_dir = Path(getattr(request.app.state.config, "output_dir", "."))
+    out_dir = _output_dir(request)
     session.sync_chapters(
         media_path=session.media_path,
         output_dir=out_dir,

@@ -17,6 +17,7 @@ from core import qa as qa_core
 from core.audit import load_audit_payload
 
 from .deps import chapter_for_time, get_session, media_path, note_actor_activity, resolve_scope
+from .payloads import _output_dir
 from .security import require_token
 from .sessions import Session
 
@@ -66,8 +67,6 @@ class HandoffPatchRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=handoff_store.MAX_REASON)
 
 
-def _output_dir(request: Request) -> Path:
-    return Path(getattr(request.app.state.config, "output_dir", "."))
 
 
 def _neighbor_cues(cues, start: float, end: float) -> dict[str, Any]:

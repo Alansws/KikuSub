@@ -33,6 +33,26 @@ from .sessions import Session, TranslationTrack
 log = logging.getLogger("kikusub.server")
 
 
+def _output_dir(request: Request) -> Path:
+    """输出目录的**唯一**读取点（C-3，2026-12-11）。
+
+    之前 7 个路由各写一份，其中 3 份是 `getattr(config, "output_dir", ".")`：
+    配置缺失时会把边车 / 草稿静默写到**进程 CWD**——打包后 CWD 是 `/`，
+    写不进去就变成一堆「保存失败」，而错误现场在用户机器上根本看不到。
+
+    现在缺配置就是装配错误（500 INTERNAL），不猜。`ServerConfig` 的
+    `output_dir` 是必填项，走到这里还缺，说明装配代码被改坏了。
+    """
+    raw = getattr(request.app.state.config, "output_dir", None)
+    if not raw:
+        raise ApiError(
+            "INTERNAL",
+            message="服务未配置输出目录",
+            hint="重启应用；仍然失败请导出诊断包",
+        )
+    return Path(raw)
+
+
 def _to_dicts(cues: list[SubtitleCue]) -> list[dict]:
     # id 必须回传：渲染层的疑难标记按它定位，缺了这个字段标记会立刻失效。
     return [{"start": c.start, "end": c.end, "text": c.text, "id": c.id} for c in cues]

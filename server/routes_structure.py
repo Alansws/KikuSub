@@ -21,7 +21,7 @@ from core import structure_heuristics
 from core.textio import write_text_atomic
 
 from .deps import get_session, note_actor_activity, resolve_scope
-from .payloads import _media_stem, _snapshot
+from .payloads import _media_stem, _snapshot, _output_dir
 from .security import require_token
 from .sessions import Session
 
@@ -37,8 +37,6 @@ class ApplyStructureRequest(BaseModel):
     revision: str = Field(default="", description="解析时返回的 revision，防止应用旧预览")
 
 
-def _output_dir(request: Request) -> Path:
-    return Path(request.app.state.config.output_dir)
 
 
 def _path(request: Request, session: Session) -> Path:
