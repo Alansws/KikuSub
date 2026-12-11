@@ -11,14 +11,14 @@
 | [../PRODUCT.md](../PRODUCT.md) | **产品事实**：用户、定位、运行上下文、能力与约束、产品原则。 |
 | [../AGENTS.md](../AGENTS.md) | **索引**：项目定位、仓库结构、红线与改动纪律、契约索引。细节在 `contracts/`，不要把规则写回这一页。 |
 | [contracts/](contracts/) | **分域契约正文**。改哪块先读哪份，见下表。 |
-| [contracts/review-console.md](contracts/review-console.md) | 核对台、编辑历史、质检、校对断点、疑难句、单句音频导出、劣质音频急救、句首语气词、个人词库（三要素词汇本 + 独立页）、风格校准库入口。 |
+| [contracts/review-console.md](contracts/review-console.md) | 核对台、编辑历史、质检、校对断点、疑难句、单句音频导出、劣质音频急救、句首语气词、个人词库、风格校准库入口。**开头 §0 是「不可退让的交互事实」表**（10 条，带守卫），先读那张表。 |
 | [contracts/desktop-lifecycle.md](contracts/desktop-lifecycle.md) | 启动、退出清理、日志、模型目录、快捷键、无窗口模式。 |
-| [contracts/ai-proposal.md](contracts/ai-proposal.md) | AI 提案 / 润色 / 翻译 / 结构建议 / 断句重排 / 技能 / **翻译风格记忆库（对比三元组 + `ai_initial` + 动态召回 + 蒸馏）**。冻结决定 D-1～D-6，验收断言 A1–A10。 |
+| [contracts/ai-proposal.md](contracts/ai-proposal.md) | AI 提案 / 润色 / 翻译 / 结构建议 / 断句重排 / 技能 / **翻译风格记忆库**。冻结决定 D-1～D-6、验收断言 A1–A14 在开头。 |
 | [contracts/export-and-prompt.md](contracts/export-and-prompt.md) | 提示词模板、成片导出（范围、分章、码控两态、舞台）、手动代理。 |
 | [contracts/params-and-presets.md](contracts/params-and-presets.md) | 参数默认值、预设必须绑定引擎、跨引擎载入 409。 |
 | [contracts/engineering-practice.md](contracts/engineering-practice.md) | 长期项目的护栏、规则如何变成测试、多模型协作。新接手先读这份。 |
 | [contracts/verification-tiers.md](contracts/verification-tiers.md) | **改完跑什么**：L0–L3 四层的命令、实测耗时、改动→测试映射（`tools/check/tier.sh`）与 CI 对齐缺口。 |
-| [contracts/in-progress.md](contracts/in-progress.md) | 引擎标定与日语优化路线做到哪一步、止损线在哪里。 |
+| [contracts/in-progress.md](contracts/in-progress.md) | 引擎标定与日语优化路线**做到哪一步**、止损线在哪里。已收官专项只留「结论 + 入口」。 |
 | [export-benchmark-2026-12.md](export-benchmark-2026-12.md) | 导出性能实测与**未采纳**方案的理由。改编码参数前先读。 |
 | [P1-VAD后端AB实验方案-2026-11-20.md](P1-VAD后端AB实验方案-2026-11-20.md) | VAD 后端 A/B 的候选、同区间指标与结论。改 VAD 默认前先读。 |
 | [P2-双引擎顺序协同设计-2026-11-20.md](P2-双引擎顺序协同设计-2026-11-20.md) | 单槽两 pass、内存闸门、副稿补漏的冻结设计与收官数字。 |

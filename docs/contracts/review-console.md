@@ -657,7 +657,8 @@ scheme（`dark` → dark，其余 → light），同时把外观 id 写进 `pref
 **50 步统一工作区历史**（替换旧的「字幕 + 导出设置」双时间线）
 
 - `Session.history` 是「起始状态 + 每一步操作后的完整 **WorkspaceState**」的时间线，
-  `history_cursor` 指向当前状态。**禁止按域拆历史，禁止双栈。**
+  `history_cursor` 指向当前状态。**禁止按域拆历史，禁止双栈。** 转写也必须通过 `jobs.JobRegistry` 单槽占用、取消令牌归属发起会话，
+**禁止**再引入模块级 `CANCEL_EVENT`（守卫 `tests/test_import_graph.py` P6）。
   一份快照含 `cues / translations / review_source / qa_payload / export_ui / ai_draft`——
   字幕、译文、质检状态、导出设置、AI diff 草稿在同一条时间线上，⌘Z 永远退回最近一步。
 - 上限 `HISTORY_LIMIT` 步操作（另加一条起始状态），超出从最旧开始丢。
@@ -690,10 +691,15 @@ scheme（`dark` → dark，其余 → light），同时把外观 id 写进 `pref
 - 文本框内保留原生逐字撤销；提交（失焦 / ⌘↩）后由 `updateCue` 记一步。⌘Z 在滑杆 / 复选框聚焦时
   也要生效（`App.svelte` 的 `onKey` 对滑杆放行）。
 
-**聚焦与转写选区定位**见 §0 第 2 条与 §3.4 的「同步」。要点：`FOCUS_ZOOM` 单一来源在
-`lib/reviewConstants.ts`；转写选区完成后用 `first_cue_in_range()` 返回的 `target_index` 调
-`jumpToCue()` 并 `play.selectNonce++` 绕开 `lastRevealed` 去重（只改 `play.selected` 会遇到
-「新句下标没变 → 表格不滚」），且**不得改视窗缩放**。
+**聚焦与转写选区定位**
+
+- **聚焦倍率**：`FOCUS_ZOOM` 单一来源在 `lib/reviewConstants.ts`；工具栏「聚焦」、选区「聚焦」、
+  右栏「聚焦」、质检定位全部走 `duration / FOCUS_ZOOM`。**禁止**使用「当前 `viewSpan / 6`」这类会随
+  已有缩放叠加的公式（用户报过 145× 再点一次变 415×）。
+- **转写选区完成后必须定位到新句**：用 `first_cue_in_range()` 返回的 `target_index` 调 `jumpToCue()`
+  并 `play.selectNonce++` 绕开 `lastRevealed` 去重（只改 `play.selected` 会遇到「新句下标没变 →
+  表格不滚」），且**不得改视窗缩放**（不要调 `focusRange()`，它会把波形放大，用户明确要求保持当前
+  聚焦状态）。
 
 **⌘F 查找与替换（原文 / 译文 / 双语）**
 
@@ -859,7 +865,9 @@ scheme（`dark` → dark，其余 → light），同时把外观 id 写进 `pref
 **服务端结构操作必须同时调整译文轨**
 
 插入 / 删除 / 切割 / 合并都要经 `Session` 的结构性方法调整 `translations`，**禁止**只改
-`review_cues` 让译文轨自己错位。`HistoryState` 连译文轨一起快照，⌘Z 才能把字幕与译文成对恢复。
+`review_cues` 让译文轨自己错位。断句改动（`_break_costs` / `partition_cues` / VAD 参数）必须有数字：
+改之前后用 `tools/eval/score_srt.py` 跑同一区间的 CER / 劈词数 / 最长条，**禁止凭个别样例「看起来
+更好」就改**（红线 4）。`HistoryState` 连译文轨一起快照，⌘Z 才能把字幕与译文成对恢复。
 
 **可自定义快捷键**
 
