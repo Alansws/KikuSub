@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, field_validator
@@ -566,7 +567,47 @@ async def create_job(
     return job.snapshot()
 
 
-@router.get("/api/params", dependencies=[Depends(require_token)])
+# ---- 响应体（G4 轨 B：`/api/params` 进 OpenAPI，前端 `ParamSpec` 由生成器产出）
+# 与 `core/params.schema()` 逐字对应。`min` / `max` / `step` 写成 `int | float`
+# 而不是 `float`：后者会把 `5` 序列化成 `5.0`，前端滑杆的步进就变了。
+
+
+class ParamSpecResponse(BaseModel):
+    key: str
+    label: str
+    engine: str
+    kind: str
+    default: bool | int | float | str
+    choices: list[str] | None = None
+    choice_labels: dict[str, str] | None = None
+    group: str
+    tier: str
+    min: int | float | None = None
+    max: int | float | None = None
+    step: int | float | None = None
+    help: str
+    is_config: bool
+    backend_only: str | None = None
+    backend_notes: dict[str, Any] | None = None
+    backend_recommended: dict[str, Any] | None = None
+
+
+class ParamGroupResponse(BaseModel):
+    group: str
+    params: list[ParamSpecResponse]
+
+
+class EngineParamsResponse(BaseModel):
+    key: str
+    groups: list[ParamGroupResponse]
+    defaults: dict[str, Any]
+
+
+class ParamsSchemaResponse(BaseModel):
+    engines: list[EngineParamsResponse]
+
+
+@router.get("/api/params", dependencies=[Depends(require_token)], response_model=ParamsSchemaResponse)
 def get_params() -> dict:
     """可调参数规格（含分组、范围、默认值）。前端据此渲染控件，预设也用同一套键。"""
     from core import params as param_specs

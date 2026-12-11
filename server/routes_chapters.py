@@ -15,6 +15,7 @@ import json
 import logging
 import uuid
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -64,6 +65,59 @@ class SplitChapterRequest(BaseModel):
 class RenumberChaptersRequest(BaseModel):
     only_auto: bool = True
     template: str | None = Field(default=None, max_length=64)
+
+
+# ---- 响应体（G4 轨 B：让 `/api/chapters` 的返回结构进 OpenAPI，前端类型由生成器产出）
+# 字段必须与 `_payload()` 逐字对应：多一个字段会被丢掉、少一个字段会补成 null，
+# 两种情况都由 `tests/test_response_models.py` 的 round-trip 断言兜住。
+# `coverage` / `uncovered_gaps` / `active_scope` 目前仍是动态字典（含逐语种译文覆盖），
+# 先标成 `dict[str, Any]` 原样透传，等 D6 再逐块建模——这里不做半套类型。
+
+
+class ChapterMarkOut(BaseModel):
+    """一条标记 + 它在当前会话里的覆盖摘要。"""
+
+    id: str
+    start: float
+    end: float | None = None
+    title: str
+    start_tc: str
+    end_tc: str | None = None
+    range_tc: str
+    coverage: dict[str, Any]
+
+
+class ChapterOut(BaseModel):
+    """导出/播放器实际会看到的一段区间（`end` 一定存在）。"""
+
+    start: float
+    end: float
+    title: str
+    start_tc: str
+    end_tc: str
+    range_tc: str
+    coverage: dict[str, Any]
+
+
+class ChaptersPayloadResponse(BaseModel):
+    marks: list[ChapterMarkOut]
+    chapters: list[ChapterOut]
+    count: int
+    duration: float
+    media_path: str | None = None
+    out_of_order_numbers: bool
+    uncovered_gaps: list[dict[str, Any]]
+    active_scope: dict[str, Any] | None = None
+
+
+class ChaptersSaveResponse(ChaptersPayloadResponse):
+    """整表保存比 GET 多出「这次改动是否挪了作用域 / 现在能不能撤销」。"""
+
+    scope_refreshed: bool
+    can_undo: bool
+    can_redo: bool
+    undo_label: str | None = None
+    redo_label: str | None = None
 
 
 def _chapter_settings(request: Request) -> tuple[str, bool]:
@@ -243,7 +297,7 @@ def _payload(session: Session, request: Request) -> dict:
     }
 
 
-@router.get("/api/chapters")
+@router.get("/api/chapters", response_model=ChaptersPayloadResponse)
 def get_chapters(request: Request, session: Session = Depends(get_session)) -> dict:
     """当前媒体的全部标记。没有媒体时返回空表（不报错，界面据此显示空态）。"""
     if not session.media_path:
@@ -267,7 +321,7 @@ def get_chapters(request: Request, session: Session = Depends(get_session)) -> d
     return _payload(session, request)
 
 
-@router.post("/api/chapters")
+@router.post("/api/chapters", response_model=ChaptersSaveResponse)
 def save_chapters(
     payload: ChaptersRequest,
     request: Request,

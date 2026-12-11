@@ -108,6 +108,9 @@ item_guards2()  { "$PY" -m pytest -q tests/test_docs_health.py tests/test_core_b
 item_smoke()    { "$PY" -m core.smoke ; }
 item_svelte()   { ( cd desktop && npm run check:svelte ) ; }
 
+# 生成类型漂移（G4）：api.gen.ts 与 OpenAPI 逐字节比对，约 1.7s（要装配一次 FastAPI）。
+item_types()    { "$PY" -m pytest -q tests/test_api_types_fresh.py ; }
+
 # 渲染层单向依赖（G2）：只跑那一个文件，600ms 量级，不拉整个 test:main。
 item_layering() { ( cd desktop && node --test test/layering.test.mjs ) ; }
 
@@ -122,6 +125,7 @@ label() {
     smoke)    echo "core.smoke（内核 import 冒烟）" ;;
     svelte)   echo "svelte-check 基线（.svelte 唯一类型防线）" ;;
     layering) echo "渲染层单向依赖（lib 不 import views、无环、不直写 exporter）" ;;
+    types)    echo "生成类型漂移（api.gen.ts == OpenAPI）" ;;
     *)        echo "$1" ;;
   esac
 }
@@ -130,9 +134,9 @@ l0() {
   local fast=0
   [ "${1:-}" = "--fast" ] && fast=1
   local names="ruff compile tsc guards"
-  [ "$fast" = "0" ] && names="ruff compile tsc guards guards2 smoke svelte layering"
+  [ "$fast" = "0" ] && names="ruff compile tsc guards guards2 smoke svelte layering types"
 
-  say "== L0 静态守卫（$( [ "$fast" = 1 ] && echo "fast：4 项" || echo "全量：8 项" )，并行）=="
+  say "== L0 静态守卫（$( [ "$fast" = 1 ] && echo "fast：4 项" || echo "全量：9 项" )，并行）=="
   local t0; t0="$(now)"
   local n
   for n in $names; do
