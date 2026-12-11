@@ -94,7 +94,9 @@ PY
 }
 
 # ---------------------------------------------------------------- L0
-item_ruff()     { ruff check . ; }
+# ruff 跟着解析出来的解释器走：干净 shell（PATH 里没有 venv）裸调 `ruff` 会
+# `command not found`，而 `$PY` 旁边的 ruff 一直都在。找不到再退回 PATH。
+item_ruff()     { local r; r="$(dirname "$PY")/ruff"; [ -x "$r" ] || r="$(command -v ruff)"; "$r" check . ; }
 item_compile()  { "$PY" -m compileall -q core server tools tests ; }
 item_tsc()      { ( cd desktop && npm run check ) ; }
 item_guards()   { "$PY" -m pytest -q tests/test_big_file_budget.py tests/test_no_window_policy.py \
