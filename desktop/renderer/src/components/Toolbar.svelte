@@ -20,14 +20,13 @@
   import { sidebarPrefs } from '../lib/sidebarPrefs.svelte';
   import PunctCleanPanel from './PunctCleanPanel.svelte';
   import { openFillerPanel } from '../lib/fillerClean.svelte';
+  import { clearOriginalTrack, removeTranslationTrack } from '../lib/trackRemoval.svelte';
   import {
     app,
-    clearOriginalTrack,
     cueHistory,
     jumpCueHistory,
     loadCueHistory,
     redo,
-    removeTranslationTrack,
     setView,
     startProxyJob,
     toggleCueHistory,

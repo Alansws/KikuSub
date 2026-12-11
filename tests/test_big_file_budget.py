@@ -157,7 +157,8 @@ BUDGET = {
     "desktop/renderer/src/lib/api.ts": 3416,
     "tools/kikusub/kikusub.py": 5788,
     # ---- 原有两条（前端，2026-11-13 起冻结）：
-    "desktop/renderer/src/lib/store.svelte.ts": 2990,
+    # 2026-12-11（S9 解环）：store 删掉 cueInsert / trackRemoval 两条再导出，2990 → 2988。
+    "desktop/renderer/src/lib/store.svelte.ts": 2988,
     "desktop/renderer/src/views/ReviewView.svelte": 1769,
 }
 

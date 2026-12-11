@@ -20,8 +20,6 @@
     "lib/viewMeta.ts -> lib/store.svelte.ts",
     "main.ts -> lib/appearanceState.svelte.ts"
   ],
-  "lib_cycles": [
-    "lib/cueInsert.svelte.ts | lib/dualReview.svelte.ts | lib/store.svelte.ts | lib/trackRemoval.svelte.ts"
-  ],
+  "lib_cycles": [],
   "view_exporter_writes": []
 }

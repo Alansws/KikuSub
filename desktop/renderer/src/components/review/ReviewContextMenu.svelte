@@ -7,9 +7,9 @@
    * 菜单里的动作与浮层定位。菜单挂 body，见 lib/portal.ts。
    */
   import Icon from '../Icon.svelte';
+  import { insertCueAt } from '../../lib/cueInsert.svelte';
   import {
     app,
-    insertCueAt,
     mergeCuesAt,
     play,
     previewRange,

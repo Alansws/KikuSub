@@ -101,18 +101,26 @@ function resolveSpec(fromFile, spec) {
   return null;
 }
 
-/** 只认真实语句：行首 `import` / `export … from`，外加动态 `import('…')`。 */
+/**
+ * 只认真实语句：行首 `import` / `export … from`。
+ *
+ * `static` = 模块加载时就会求值的依赖（会成环）；`dynamic` = 函数里的
+ * `import('…')`，那是打破重依赖环的既定手法，**不算**环（与 Python 侧
+ * 「函数内延迟 import 不算模块级环」同一条口径）。
+ */
 function specsOf(source) {
-  const specs = [];
-  const patterns = [
+  const staticSpecs = [];
+  const dynamicSpecs = [];
+  for (const re of [
     /^[ \t]*(?:import|export)\b[^;]*?from\s*['"]([^'"]+)['"]/gm,
     /^[ \t]*import\s*['"]([^'"]+)['"]/gm,
-    /\bimport\(\s*['"]([^'"]+)['"]\s*\)/g,
-  ];
-  for (const re of patterns) {
-    for (const match of source.matchAll(re)) specs.push(match[1]);
+  ]) {
+    for (const match of source.matchAll(re)) staticSpecs.push(match[1]);
   }
-  return specs;
+  for (const match of source.matchAll(/\bimport\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+    dynamicSpecs.push(match[1]);
+  }
+  return { staticSpecs, dynamicSpecs };
 }
 
 function layerOf(relPath) {
@@ -123,12 +131,13 @@ function layerOf(relPath) {
 function loadGraph() {
   const files = walk(RENDERER);
   const graph = new Map();
+  const staticGraph = new Map();
   for (const file of files) {
-    const specs = specsOf(stripComments(fs.readFileSync(file, 'utf8')));
-    const targets = specs.map((s) => resolveSpec(file, s)).filter(Boolean);
-    graph.set(file, targets);
+    const { staticSpecs, dynamicSpecs } = specsOf(stripComments(fs.readFileSync(file, 'utf8')));
+    graph.set(file, [...staticSpecs, ...dynamicSpecs].map((s) => resolveSpec(file, s)).filter(Boolean));
+    staticGraph.set(file, staticSpecs.map((s) => resolveSpec(file, s)).filter(Boolean));
   }
-  return { files, graph };
+  return { files, graph, staticGraph };
 }
 
 // ---------------------------------------------------------------- 规则
@@ -169,10 +178,10 @@ function pureTsImportsRunes({ files, graph }) {
 }
 
 /** Tarjan：返回所有强连通分量（>1 个成员，或自环），每个分量记一条。 */
-function libCycles({ files, graph }) {
+function libCycles({ files, staticGraph }) {
   const libs = files.filter((f) => layerOf(rel(f)) === 'lib');
   const inLib = new Set(libs);
-  const edges = new Map(libs.map((f) => [f, (graph.get(f) ?? []).filter((t) => inLib.has(t))]));
+  const edges = new Map(libs.map((f) => [f, (staticGraph.get(f) ?? []).filter((t) => inLib.has(t))]));
 
   let counter = 0;
   const index = new Map();
