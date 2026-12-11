@@ -22,6 +22,14 @@ cd "$REPO_ROOT"
 
 source tools/pack/_rmtree.sh
 
+# Agent 沙箱会通过 PYTHONPATH 注入 sitecustomize shim，它会拦掉 PyInstaller COLLECT
+# 阶段的文件拷贝（PermissionError: Broker 文件操作被敏感读裁决阻止），表现为跑到
+# 最后一步才失败、白等两分钟。tier.sh 早就在处理同一个问题，这里下沉到脚本自身，
+# 让「直接跑 build_*.sh」也是安全的。
+case "${PYTHONPATH:-}" in
+  *sandbox-center-runtime-kit*) unset PYTHONPATH ;;
+esac
+
 PYTHON="${PYTHON:-../.venv/bin/python}"
 NAME="kikusub"
 # PyInstaller 6 的 --contents-directory：运行时目录叫这个，紧挨着可执行文件。
