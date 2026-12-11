@@ -7,6 +7,9 @@
  */
 
 import { vocalSeparation } from './vocalSeparation.svelte';
+// 请求体形状由后端 OpenAPI 生成（tools/gen/ts_types.py）；手写副本会静默漂移。
+import type { ApplyRangeRequest, ApplyStructureRequest, ChaptersRequest, LocalVisionOcrRequest, RenumberChaptersRequest, SplitChapterRequest } from './api.gen';
+export type { LocalVisionOcrRequest };
 
 export interface MediaInfo {
   id: string;
@@ -1581,19 +1584,6 @@ export interface LocalVisionOcrSegment {
   lines?: string[];
 }
 
-export interface LocalVisionOcrRequest {
-  start: number;
-  end: number;
-  apply?: boolean;
-  prefix?: string;
-  max_vlm_calls?: number;
-  max_edge?: number;
-  step_s?: number;
-  resolve_handoff?: boolean;
-  handoff_id?: string;
-  ensure_context?: boolean;
-}
-
 export interface LocalVisionOcrResponse {
   start: number;
   end: number;
@@ -1832,7 +1822,7 @@ export const api = {
    * 服务端复用 `merge_replace_range()`：只替换真正被区间覆盖的旧句、邻句自动避让，
    * 区间外的字幕一条不动。
    */
-  applyRange: (body: { start: number; end: number; cues: Cue[]; label?: string }) =>
+  applyRange: (body: ApplyRangeRequest) =>
     req<
       CueSnapshot & {
         applied: string;
@@ -1898,21 +1888,21 @@ export const api = {
   getChapters: () => req<ChaptersPayload>('/api/chapters'),
 
   /** 整表保存章节（一步历史）。label 决定历史面板里显示「做了什么」。 */
-  saveChapters: (body: { marks: ChapterMark[]; label: string; auto_renumber?: boolean }) =>
+  saveChapters: (body: ChaptersRequest) =>
     req<ChaptersPayload>('/api/chapters', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
 
   /** 按时间顺序重排章节模板编号（单步历史）。 */
-  renumberChapters: (body: { only_auto?: boolean; template?: string } = {}) =>
+  renumberChapters: (body: RenumberChaptersRequest = {}) =>
     req<ChaptersPayload>('/api/chapters/renumber', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
 
   /** 在指定时间点拆分一条区间章节（单步历史）。 */
-  splitChapter: (body: { target: string; at: number; auto_renumber?: boolean }) =>
+  splitChapter: (body: SplitChapterRequest) =>
     req<ChaptersPayload>('/api/chapters/split', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -2915,7 +2905,7 @@ export const api = {
       body: JSON.stringify({ text }),
     }),
 
-  applyStructure: (payload: { accept: number[]; revision: string }) =>
+  applyStructure: (payload: ApplyStructureRequest) =>
     req<StructureApplyPayload>('/api/ai/structure/apply', {
       method: 'POST',
       body: JSON.stringify(payload),

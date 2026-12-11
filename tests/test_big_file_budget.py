@@ -147,7 +147,9 @@ BUDGET = {
     "server/routes_cues.py": 1599,
     # 主进程 / 前端传输层 / 对外 CLI：
     "desktop/main/main.cjs": 1963,
-    "desktop/renderer/src/lib/api.ts": 3426,
+    # 2026-12-11（G4 轨 A 首批）：6 个请求体改用生成类型、删掉手写的
+    # LocalVisionOcrRequest，3426 → 3416，预算按实测下调。
+    "desktop/renderer/src/lib/api.ts": 3416,
     "tools/kikusub/kikusub.py": 5788,
     # ---- 原有两条（前端，2026-11-13 起冻结）：
     "desktop/renderer/src/lib/store.svelte.ts": 2984,
