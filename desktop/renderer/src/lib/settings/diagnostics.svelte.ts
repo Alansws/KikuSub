@@ -6,6 +6,7 @@
  * 清理旧日志 / 清空全部日志）都要带确认与 toast，集中在一处比散在模板里安全。
  */
 import { api, logEvent } from '../api';
+import { errorText } from '../errorText';
 import { confirmSheet } from '../confirmSheet.svelte';
 import { toast } from '../store.svelte';
 import { formatBytes } from '../time';
@@ -25,7 +26,7 @@ export async function loadDiagnostics(lines = 120) {
   try {
     diagnostics.data = await api.diagnostics(lines);
   } catch (err) {
-    toast(`诊断信息读取失败：${(err as Error).message}`, 'warn');
+    toast(`诊断信息读取失败：${errorText(err)}`, 'warn');
   } finally {
     diagnostics.loading = false;
   }
@@ -54,7 +55,7 @@ async function copy(text: string, tag: string) {
     }, 1600);
     toast('已复制到剪贴板');
   } catch (err) {
-    toast(`复制失败：${(err as Error).message}`, 'error');
+    toast(`复制失败：${errorText(err)}`, 'error');
   }
 }
 
@@ -74,7 +75,7 @@ export async function copyRecentLogs() {
     ].join('\n');
     await copy(text, 'log');
   } catch (err) {
-    toast((err as Error).message, 'error');
+    toast(errorText(err), 'error');
   }
 }
 
@@ -108,7 +109,7 @@ export async function copyDiagnosticsSummary() {
     if (text.length > 24000) text = `${text.slice(0, 24000)}\n…（已截断）`;
     await copy(text, 'diag');
   } catch (err) {
-    toast(`诊断信息读取失败：${(err as Error).message}`, 'error');
+    toast(`诊断信息读取失败：${errorText(err)}`, 'error');
   }
 }
 
@@ -139,7 +140,7 @@ export async function cleanOldLogs() {
     logEvent('info', 'logs-clean', `removed=${result.removed} freed=${result.freed}`);
     await loadDiagnostics();
   } catch (err) {
-    toast(`清理失败：${(err as Error).message}`, 'error');
+    toast(`清理失败：${errorText(err)}`, 'error');
   } finally {
     diagnostics.cleaning = false;
   }
@@ -179,7 +180,7 @@ export async function clearAllLogs() {
     logEvent('info', 'logs-clear', `removed=${removed} freed=${freed}`);
     await loadDiagnostics();
   } catch (err) {
-    toast(`清空失败：${(err as Error).message}`, 'error');
+    toast(`清空失败：${errorText(err)}`, 'error');
   } finally {
     diagnostics.cleaning = false;
   }

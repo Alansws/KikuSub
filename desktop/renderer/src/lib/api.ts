@@ -1493,6 +1493,12 @@ class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** 服务端稳定错误码（如 `JOB_BUSY`）。旧接口没有这个字段，为空串。 */
+    readonly code = '',
+    /** 可操作建议（服务端给的 `hint`）。 */
+    readonly hint = '',
+    readonly retryable = false,
+    readonly requestId = '',
   ) {
     super(message);
   }
@@ -1531,6 +1537,7 @@ async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!resp.ok) {
     const detail =
       (data && typeof data.detail === 'string' && data.detail) ||
+      (data && typeof data.message === 'string' && data.message) ||
       text.trim().slice(0, 300) ||
       `${resp.status} ${resp.statusText}`;
     // 4xx 里 401/404 可能是正常探测，仍然记 info；5xx 记 error
@@ -1538,11 +1545,18 @@ async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
       resp.status >= 500 ? 'error' : 'warn',
       'api-failed',
       `${init.method || 'GET'} ${path} -> ${resp.status}`,
-      reqId ? `req=${reqId} detail=${detail}` : detail,
+      reqId ? `req=${reqId} code=${data?.code || '-'} detail=${detail}` : detail,
     );
     // 5xx 把请求 id 带进给用户看的错误里，报障时可以拿它精确定位日志
     const shown = resp.status >= 500 && reqId ? `${detail}（请求 ${reqId}）` : detail;
-    throw new ApiError(shown, resp.status);
+    throw new ApiError(
+      shown,
+      resp.status,
+      typeof data?.code === 'string' ? data.code : '',
+      typeof data?.hint === 'string' ? data.hint : '',
+      data?.retryable === true,
+      typeof data?.request_id === 'string' ? data.request_id : reqId,
+    );
   }
   if (data === null) {
     throw new ApiError(`服务返回了非 JSON 内容：${text.slice(0, 200)}`, resp.status);
@@ -2309,9 +2323,13 @@ export const api = {
     });
     if (!resp.ok) {
       let detail = `${resp.status} ${resp.statusText}`;
+      let code = '';
+      let hint = '';
       try {
         const data = await resp.json();
         if (data && typeof data.detail === 'string') detail = data.detail;
+        if (data && typeof data.code === 'string') code = data.code;
+        if (data && typeof data.hint === 'string') hint = data.hint;
       } catch {
         /* 非 JSON 错误体 */
       }
@@ -2321,7 +2339,7 @@ export const api = {
         `POST /api/export/style-preview -> ${resp.status}`,
         detail,
       );
-      throw new ApiError(detail, resp.status);
+      throw new ApiError(detail, resp.status, code, hint);
     }
     return resp.blob();
   },

@@ -13,6 +13,7 @@
  */
 
 import { api, type JobEvent } from './api';
+import { errorText } from './errorText';
 import { app, toast, updateCue } from './store.svelte';
 import {
   MAX_BATCH,
@@ -320,9 +321,11 @@ export async function runSecondOpinion(indices: number[]): Promise<void> {
     );
   } catch (err) {
     secondOpinion.status = 'error';
-    const message = (err as Error).message || '复核失败';
-    secondOpinion.error =
-      message.includes('409') || message.includes('任务') ? `${message}（等当前任务结束再复核）` : message;
+    // 按错误码判断，不再匹配中文/状态码文本：`JOB_BUSY` 才是「等当前任务结束」的
+    // 唯一可靠信号，文案改了也不会失效。
+    const busy = (err as { code?: string }).code === 'JOB_BUSY';
+    const message = errorText(err);
+    secondOpinion.error = busy ? `${message}（等当前任务结束再复核）` : message;
   }
 }
 
