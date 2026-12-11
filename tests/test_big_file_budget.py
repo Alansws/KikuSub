@@ -144,7 +144,8 @@ BUDGET = {
     "server/routes_ai.py": 3227,
     "server/jobs.py": 2471,
     "server/sessions.py": 2121,
-    "server/routes_cues.py": 1599,
+    # 2026-12-11（S2）：共享私有实现搬进 server/payloads.py，1599 → 1510。
+    "server/routes_cues.py": 1510,
     # 主进程 / 前端传输层 / 对外 CLI：
     "desktop/main/main.cjs": 1963,
     # 2026-12-11（G4 轨 A 首批）：6 个请求体改用生成类型、删掉手写的
