@@ -3162,7 +3162,7 @@ export const api = {
   styleMemory: () => req<StyleMemoryPayload>('/api/style-memory'),
 
   saveStyleExample: (card: Partial<StyleExample>) =>
-    req<{ ok: boolean; example: StyleExample | null; stats: StyleStats }>(
+    req<{ ok: boolean; action: 'created' | 'updated'; example: StyleExample | null; stats: StyleStats }>(
       '/api/style-memory/examples',
       { method: 'POST', body: JSON.stringify({ card }) },
     ),

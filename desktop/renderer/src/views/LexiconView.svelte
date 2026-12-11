@@ -32,7 +32,9 @@
     lexiconStats,
     loadLexicon,
     localRomaji,
+    lexiconSourceOptions,
     markRomajiTouched,
+    nextIncompleteCard,
     openLexiconEdit,
     openLexiconImport,
     openLexiconNew,
@@ -40,6 +42,7 @@
     searchLexiconCards,
     setLexiconFilter,
     setLexiconSort,
+    setLexiconSource,
     visibleLexiconCards,
     type LexiconMask,
     type LexiconSort,
@@ -90,6 +93,7 @@
 
   const stats = $derived(lexiconStats());
   const rows = $derived(visibleLexiconCards());
+  const sourceOptions = $derived(lexiconSourceOptions());
   const missingRomaji = $derived(
     lexicon.cards.filter((card) => !String(card.romaji ?? '').trim()).length,
   );
@@ -180,12 +184,16 @@
     inlineEl?.select();
   }
 
-  async function commitInline(card: LexiconCard) {
+  async function commitInline(card: LexiconCard, opts: { jump?: boolean } = {}) {
     if (inlineId !== card.id) return;
     const next = inlineValue.trim();
+    const wasIncomplete = isIncomplete(card);
     inlineId = '';
-    if (next === String(card.meaning ?? '').trim()) return;
-    await saveInlineMeaning(card, next);
+    if (next !== String(card.meaning ?? '').trim()) await saveInlineMeaning(card, next);
+    // 「待补释义」连打（W2-7）：刚补完一张，`Tab` / `↵` 直接跳到下一张还空着的卡。
+    if (!opts.jump || !wasIncomplete || !next) return;
+    const following = nextIncompleteCard(rows, card.id);
+    if (following) await startInline(following);
   }
 
   function cancelInline() {
@@ -394,6 +402,22 @@
       </select>
     </label>
 
+    {#if sourceOptions.length > 1 || lexicon.source}
+      <label class="sort">
+        <span>来源</span>
+        <select
+          value={lexicon.source}
+          data-lex-source
+          onchange={(e) => setLexiconSource(e.currentTarget.value)}
+        >
+          <option value="">全部影片</option>
+          {#each sourceOptions as option (option.source)}
+            <option value={option.source}>{option.source}（{option.count}）</option>
+          {/each}
+        </select>
+      </label>
+    {/if}
+
     <div class="right-controls">
       <SegmentedControl
         options={viewOptions}
@@ -471,7 +495,9 @@
               </div>
             </div>
 
-            <div class="romaji mono">{card.romaji?.trim() || '—'}</div>
+            <span class="romaji mono" class:is-empty={!card.romaji?.trim()}>
+              {card.romaji?.trim() || '—'}
+            </span>
 
             {#if inlineId === card.id}
               <input
@@ -481,7 +507,11 @@
                 bind:value={inlineValue}
                 placeholder="写一句自己的中文释义"
                 onkeydown={(e) => {
-                  if (e.key === 'Enter' && !e.isComposing) void commitInline(card);
+                  if (e.key === 'Enter' && !e.isComposing) void commitInline(card, { jump: true });
+                  if (e.key === 'Tab') {
+                    e.preventDefault();
+                    void commitInline(card, { jump: true });
+                  }
                   if (e.key === 'Escape') cancelInline();
                 }}
                 onblur={() => void commitInline(card)}
@@ -502,24 +532,40 @@
               </button>
             {/if}
 
-            {#if exampleLine(card) || card.note}
-              <button type="button" class="fold" onclick={() => toggleExamples(card)}>
-                <Icon name={openExamples[card.id] ? 'chevron-down' : 'chevron-right'} size={9} />
-                {exampleLine(card) || '备注'}
-              </button>
-              {#if openExamples[card.id]}
-                <div class="example">
-                  {#if card.examples?.[0]?.jp}
-                    <p class="ex-jp">{card.examples[0].jp}</p>
-                  {/if}
-                  {#if card.examples?.[0]?.zh}
-                    <p class="ex-zh">{card.examples[0].zh}</p>
-                  {/if}
-                  {#if card.note}
-                    <p class="ex-note">{card.note}</p>
-                  {/if}
-                </div>
+            <div class="card-foot">
+              {#if card.examples?.[0]?.source?.trim()}
+                <span class="source-cap" title={card.examples[0].source}>
+                  {card.examples[0].source}
+                </span>
               {/if}
+              {#if exampleLine(card) || card.note}
+                <button
+                  type="button"
+                  class="fold"
+                  aria-expanded={!!openExamples[card.id]}
+                  onclick={() => toggleExamples(card)}
+                >
+                  <Icon name={openExamples[card.id] ? 'chevron-down' : 'chevron-right'} size={9} />
+                  {openExamples[card.id]
+                    ? '收起'
+                    : exampleLine(card)
+                      ? '例句'
+                      : '备注'}
+                </button>
+              {/if}
+            </div>
+            {#if openExamples[card.id] && (exampleLine(card) || card.note)}
+              <div class="example">
+                {#if card.examples?.[0]?.jp}
+                  <p class="ex-jp">{card.examples[0].jp}</p>
+                {/if}
+                {#if card.examples?.[0]?.zh}
+                  <p class="ex-zh">{card.examples[0].zh}</p>
+                {/if}
+                {#if card.note}
+                  <p class="ex-note">{card.note}</p>
+                {/if}
+              </div>
             {/if}
           </article>
         {/each}
@@ -539,7 +585,11 @@
                 data-lex-inline
                 bind:value={inlineValue}
                 onkeydown={(e) => {
-                  if (e.key === 'Enter' && !e.isComposing) void commitInline(card);
+                  if (e.key === 'Enter' && !e.isComposing) void commitInline(card, { jump: true });
+                  if (e.key === 'Tab') {
+                    e.preventDefault();
+                    void commitInline(card, { jump: true });
+                  }
                   if (e.key === 'Escape') cancelInline();
                 }}
                 onblur={() => void commitInline(card)}
@@ -730,12 +780,22 @@
     gap: 2px;
     min-width: 0;
     padding: 5px 9px;
-    border-radius: 8px;
-    background: var(--well);
-    border: 0.5px solid transparent;
+    border-radius: var(--rad-control);
+    background: var(--input-bg);
+    border: 1px solid var(--well-line);
+    box-shadow: var(--input-shadow);
+    transition:
+      background var(--dur) var(--ease),
+      border-color var(--dur) var(--ease),
+      box-shadow var(--dur) var(--ease);
+  }
+  .qf:hover {
+    background: var(--input-bg-hover);
   }
   .qf:focus-within {
-    border-color: var(--accent-ring);
+    background: var(--input-bg-focus);
+    border-color: var(--accent-ui);
+    box-shadow: 0 0 0 3px var(--accent-soft);
   }
   .qf-label {
     font-size: 10px;
@@ -777,9 +837,23 @@
     gap: 6px;
     height: 28px;
     padding: 0 var(--sp-2);
-    border-radius: 7px;
-    background: var(--well);
+    border-radius: var(--rad-control);
+    background: var(--input-bg);
+    border: 1px solid var(--well-line);
+    box-shadow: var(--input-shadow);
     color: var(--ink-3);
+    transition:
+      background var(--dur) var(--ease),
+      border-color var(--dur) var(--ease),
+      box-shadow var(--dur) var(--ease);
+  }
+  .search:hover {
+    background: var(--input-bg-hover);
+  }
+  .search:focus-within {
+    background: var(--input-bg-focus);
+    border-color: var(--accent-ui);
+    box-shadow: 0 0 0 3px var(--accent-soft);
   }
   .search input {
     flex: 1;
@@ -847,12 +921,19 @@
   .card {
     display: flex;
     flex-direction: column;
-    gap: 3px;
-    padding: var(--sp-3) 14px 10px;
+    gap: var(--sp-2);
+    padding: var(--sp-3) 14px var(--sp-3);
     border: 0.5px solid var(--line);
     border-radius: var(--rad-card);
-    background: var(--raise);
+    background: var(--surface);
     box-shadow: var(--shadow-card);
+    transition:
+      transform var(--dur) var(--ease),
+      box-shadow var(--dur) var(--ease);
+  }
+  .card:hover {
+    transform: translateY(-1px);
+    box-shadow: var(--shadow-pop);
   }
   .card-head {
     display: flex;
@@ -863,9 +944,9 @@
   .term {
     margin: 0;
     font-family: var(--font-cue);
-    font-size: 18px;
+    font-size: 22px;
     font-weight: 600;
-    line-height: 1.35;
+    line-height: 1.3;
     letter-spacing: 0.01em;
     color: var(--ink);
     word-break: break-word;
@@ -909,62 +990,111 @@
     background: var(--danger-soft);
   }
   .romaji {
-    font-size: 11.5px;
-    line-height: 1.4;
-    color: var(--ink-3);
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    padding: 1px var(--sp-2);
+    border-radius: var(--rad-pill);
+    background: color-mix(in srgb, var(--accent-soft) 60%, transparent);
+    color: var(--accent-text);
+    font-size: 11px;
+    line-height: 18px;
     letter-spacing: 0.01em;
     word-break: break-word;
+  }
+  .romaji.is-empty {
+    color: var(--ink-3);
+    background: var(--fill);
   }
   .meaning,
   .r-meaning {
     appearance: none;
-    border: 0;
+    border: 1px solid transparent;
     background: transparent;
     font: inherit;
-    font-size: 12.5px;
+    font-size: 13px;
     line-height: 1.5;
     text-align: left;
-    color: var(--ink-2);
-    padding: var(--sp-1) 0 0;
-    border-radius: 5px;
+    color: var(--ink);
+    padding: 6px 9px;
+    border-radius: var(--rad-control);
     cursor: text;
     word-break: break-word;
+    transition:
+      background var(--dur) var(--ease),
+      border-color var(--dur) var(--ease);
   }
   .meaning:hover,
   .r-meaning:hover {
-    color: var(--ink);
-    background: color-mix(in srgb, var(--accent-soft) 55%, transparent);
+    background: var(--input-bg);
+    border-color: var(--well-line);
+    box-shadow: var(--input-shadow);
   }
   .meaning.is-empty,
   .r-meaning.is-empty {
     color: var(--ink-3);
-    opacity: 0.72;
     font-style: normal;
   }
   .meaning.masked {
     cursor: pointer;
     letter-spacing: 0.04em;
   }
+  .card-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    margin-top: auto;
+    padding-top: var(--sp-1);
+  }
+  .source-cap {
+    display: inline-flex;
+    align-items: center;
+    max-width: 70%;
+    padding: 0 7px;
+    border-radius: var(--rad-pill);
+    background: var(--fill);
+    color: var(--ink-3);
+    font-size: 10px;
+    line-height: 17px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .inline-edit {
     appearance: none;
     width: 100%;
     margin-top: var(--sp-1);
     padding: var(--sp-1) 7px;
-    border-radius: 6px;
-    border: 0.5px solid var(--accent-ring);
-    background: var(--well);
+    border-radius: var(--rad-control);
+    border: 1px solid var(--well-line);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
     font: inherit;
     font-size: 12.5px;
     color: var(--ink);
     outline: none;
+    transition:
+      background var(--dur) var(--ease),
+      border-color var(--dur) var(--ease),
+      box-shadow var(--dur) var(--ease);
+  }
+  .inline-edit:hover {
+    background: var(--input-bg-hover);
+  }
+  .inline-edit:focus {
+    background: var(--input-bg-focus);
+    border-color: var(--accent-ui);
+    box-shadow: 0 0 0 3px var(--accent-soft);
   }
   .fold {
     appearance: none;
-    align-self: flex-start;
+    flex: 0 0 auto;
+    margin-left: auto;
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    margin-top: 6px;
     border: 0;
     background: transparent;
     padding: 0;

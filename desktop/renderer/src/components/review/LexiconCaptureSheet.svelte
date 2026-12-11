@@ -363,16 +363,26 @@
     width: 100%;
     height: 30px;
     padding: 0 9px;
-    border-radius: 7px;
-    border: 0.5px solid var(--line);
-    background: var(--well);
+    border-radius: var(--rad-control);
+    border: 1px solid var(--well-line);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
     font: inherit;
     font-size: 12.5px;
     color: var(--ink);
     outline: none;
+    transition:
+      background var(--dur) var(--ease),
+      border-color var(--dur) var(--ease),
+      box-shadow var(--dur) var(--ease);
+  }
+  .lx-input:hover {
+    background: var(--input-bg-hover);
   }
   .lx-input:focus {
-    border-color: var(--accent-ring);
+    background: var(--input-bg-focus);
+    border-color: var(--accent-ui);
+    box-shadow: 0 0 0 3px var(--accent-soft);
   }
   .lx-term-input {
     font-family: var(--font-cue);
