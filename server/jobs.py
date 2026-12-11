@@ -838,7 +838,6 @@ class JobManager:
             ai_proposal,
             ai_translate,
             glossary as glossary_store,
-            settings as settings_store,
         )
         from core.textio import write_text_atomic
 

@@ -181,7 +181,7 @@ def test_bookmark_survives_replace_all(client: TestClient) -> None:
 
 def test_bookmark_text_not_touched_when_index_drifts(client: TestClient) -> None:
     """整表换了一版稿（起点全变）时不动断点：交给前端的就近兜底，别写坏锚点。"""
-    cues = _seed(client)
+    _seed(client)
     client.post(
         "/api/bookmark",
         headers=AUTH,

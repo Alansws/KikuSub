@@ -15,7 +15,6 @@ import pytest
 
 from core import chapters as chapter_store
 from core.clip_range import (
-    ClipSegment,
     ClipWindow,
     clip_tag,
     clip_window,

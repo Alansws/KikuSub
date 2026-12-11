@@ -535,7 +535,7 @@ def test_delete_and_merge_persist_uncertain_sidecar(tmp_path):
     """删除 / 合并同样要落盘：否则边车滞后，下次绑定媒体时旧标记会「诈尸」。"""
     client = make_client(tmp_path)
     open_media(client, tmp_path)
-    data = put_cues(
+    put_cues(
         client,
         [
             {"start": 0, "end": 1, "text": "一"},
