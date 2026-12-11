@@ -283,7 +283,32 @@
   兰亭黑等位于 AssetsV2 的 hash 目录，禁止写死路径）。内置预设见 `STYLE_PRESETS`；
   `/api/export/styles` 必须返回本机可用性，`/api/export/style-preview` 用与导出
   完全相同的 `_text_layer()` 渲染 PNG（可带真实视频帧与 `zoom` 特写）。
-  改样式字段时同步 `desktop/renderer/src/lib/api.ts` 的 `SubtitleStylePayload`。
+  改样式字段时同步 `desktop/renderer/src/lib/exportTypes.ts` 的 `SubtitleStylePayload`
+  （2026-12 从 `api.ts` 抽出：`api.ts` 有行数预算，只许变短）。
+
+#### 3.8.2.4 字体内核与逐字回退（2026-12 Wave 4，问题 4）
+
+**准一真源是 `core/fonts.py`**：字体清单以前在 `core/video_export.py`、`core/ass.py`、
+`exportStyleRender.ts` 三处手抄且已漂移；现在 ASS 字体名、CSS 栈、回退链、下拉分组都由
+同一个 `FontFamily` 派生。**禁止**在别处维护字体 key 白名单。
+
+- **必须逐字回退**：烧录走 Pillow 单字体，FreeType **不做回退**，`cmap` 里没有的码位直接
+  画 `.notdef`（方框叉 ☒）；前端预览靠 Chromium 的 CSS 回退看着正常，症状就是
+  「预览没乱码、成片全 ☒」。实测缺字见 `tests/test_fonts.py`。
+- **零依赖**：`struct` 读 `ttcf` 头 / `name` 表（typographic family 16/17，英文名优先）/
+  `cmap`（Format 4 + 12），按 (路径, 面) 缓存成区间表、`in` 走二分。**不许引入 `fontTools`**
+  （不在 `requirements.txt`）。守卫：`tests/test_fonts.py`（与 FreeType `.notdef` 位图对账）。
+- **回退链按风格配**：`songti → hiragino-mincho/yumincho`、`yuanti → tsukushi-maru`、
+  日式特化字体 → 中文字体；链尾统一挂 `symbol`（Arial Unicode）补 `♪ ♡ 〜` 与极端码位。
+- **绘制**：逐字切 Run（空白跟随前一个 Run）；**整行统一基线**（禁止每 Run 各自
+  `anchor="mm"`，ascent 不同会上下跳）；**两遍绘制**先描边后填充。折行契约不变。
+- **双语独立字体**：`SubtitleStyle.secondary_font`（缺省 `"auto"`，兼容旧配置）= 按主字体
+  风格配对日文字体；ASS 的 `Default` / `Secondary` 写各自字体名，中文主行选日式特化字体时
+  按 `missing_from_primary()` 换成中文安全字体（老 libass 没有逐字回退）。
+- **前端 1:1**：`/api/export/styles` 每款字体带 `css_stack` / `group` / `coverage` /
+  `fallback_label`，并用 `secondary_auto` 下发 auto 配对；监看优先用后端 `css_stack`，
+  静态表只作离线兜底（`desktop/test/exportStyleRender.test.mjs` 锁对账）。
+
 - 目录：设置里的 `video_export_dir`，空值跟随 `export_dir`；所有路径统一在
   设置页「运行环境」的 `.path-row` 列表中展示/更改。
 - **交付页收尾（2026-11-21，界面重构 Step 6）**：底部操作栏只留「开始导出」，
