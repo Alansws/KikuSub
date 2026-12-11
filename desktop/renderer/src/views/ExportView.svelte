@@ -60,7 +60,6 @@
     app,
     applyExportStylePreset,
     cancelExport,
-    exportCues,
     exporter,
     loadExportOptions,
     loadExportStyles,
@@ -93,6 +92,13 @@
   } from '../lib/exportDefaults.svelte';
   import { batchLabel, etaLabel } from '../lib/exportProgress';
 import { estimateState } from '../lib/estimateState.svelte';
+  import {
+    exportSubtitle,
+    anchorSubtitleDefaults,
+    syncSubtitleDefaults,
+    subtitleTrackLabel,
+    runSubtitleExport,
+  } from '../lib/exportSubtitle.svelte';
   import { exportSpec, exportSpecLabel } from '../lib/exportSpec';
   import { mediaSpec } from '../lib/mediaSpec';
   import { isTypingTarget } from '../lib/typing';
@@ -100,11 +106,6 @@ import { estimateState } from '../lib/estimateState.svelte';
   type InspectorTab = 'video' | 'subtitle';
 
   let inspectorTab = $state<InspectorTab>('video');
-  let subFormat = $state<'SRT' | 'ASS' | 'VTT' | 'TXT'>('SRT');
-  let subTrack = $state<'source' | 'target' | 'both'>('source');
-  let subLang = $state('zh-Hans');
-  let lastSubtitle = $state('');
-  let subBusy = $state(false);
   let mounted = false;
 
   // 互动视频播放器状态
@@ -246,6 +247,14 @@ import { estimateState } from '../lib/estimateState.svelte';
     colorSpaceList.find((c) => c.key === exporter.colorSpace)?.hint ?? '',
   );
 
+  /**
+   * W1-3：在「导出字幕」页签选 ASS 时，左侧监看舞台也按 ASS 样式 1:1 叠字；
+   * 轨道 / 语种跟随字幕面板选中的轨道 / 语种（双语时显示双语预览），
+   * 不再错误读取成片轨 `exporter.track`（旧版 subTrack/subLang 是僵尸变量）。
+   */
+  const subtitleTabAss = $derived(inspectorTab === 'subtitle' && exportSubtitle.format === 'ASS');
+  const previewTrack = $derived(subtitleTabAss ? exportSubtitle.track : exporter.track);
+
   // 当前播放时刻命中的实时字幕（供互动画面叠层显示）
   const liveCaptionLines = $derived.by(() => {
     const t = playTime;
@@ -260,12 +269,15 @@ import { estimateState } from '../lib/estimateState.svelte';
     }
     if (hitIdx < 0) return [];
     const src = (cues[hitIdx].text || '').trim().replace(/\n+/g, ' ');
+    // W1-3：ASS 字幕页签下，监看舞台按字幕面板选中的轨道与语种叠字；
+    // 成片页签仍读 exporter.*，两条路径互不串台。
+    const previewLang = subtitleTabAss ? exportSubtitle.lang || app.trackLang : exporter.lang;
     const tr =
-      exporter.track !== 'source'
-        ? (app.translations[exporter.lang]?.texts[hitIdx] || '').trim().replace(/\n+/g, ' ')
+      previewTrack !== 'source'
+        ? (app.translations[previewLang]?.texts[hitIdx] || '').trim().replace(/\n+/g, ' ')
         : '';
-    if (exporter.track === 'target') return tr ? [tr] : [];
-    if (exporter.track === 'both') return tr ? [src, tr] : src ? [src] : [];
+    if (previewTrack === 'target') return tr ? [tr] : [];
+    if (previewTrack === 'both') return tr ? [src, tr] : src ? [src] : [];
     return src ? [src] : [];
   });
 
@@ -378,8 +390,7 @@ import { estimateState } from '../lib/estimateState.svelte';
     // 这里直写 exporter.* 会让每进一次导出页就往 50 步撤销栈里塞假记录。
     syncExportOutDir();
     if (!exporter.plan) void refreshExportPlan();
-    if (syncExportLangTrack()) subTrack = app.track;
-    subLang = exporter.lang;
+    anchorSubtitleDefaults(syncExportLangTrack() ? app.track : exporter.track, exporter.lang);
     return () => {
       mounted = false;
       window.removeEventListener('keydown', onKeydown);
@@ -395,7 +406,17 @@ import { estimateState } from '../lib/estimateState.svelte';
     if (!langs.length) return;
     // 同上：语种兜底也不进历史
     reconcileExportLangWith(langs);
-    if (!langs.includes(subLang)) subLang = exporter.lang;
+    if (!langs.includes(exportSubtitle.lang)) exportSubtitle.lang = exporter.lang;
+  });
+
+  /**
+   * W1-1：成片轨/译文语种**默认值本身变化**时才同步一次面板状态。
+   * `syncSubtitleDefaults` 内部用纯函数 `reconcileSubtitleDefaults` 记录
+   * 「上一次见到的默认值」，用户手动点原文/译文时 defaultTrack 没变 → 不回弹
+   * （旧 $effect 同时读 prop 与本地 $state 的 Bug 根因）。
+   */
+  $effect(() => {
+    syncSubtitleDefaults({ track: exporter.track, lang: exporter.lang });
   });
 
   $effect(() => {
@@ -431,14 +452,11 @@ import { estimateState } from '../lib/estimateState.svelte';
     void exporter.plan?.width;
     void exporter.plan?.height;
     void exporter.stylesLoaded;
-    void subFormat;
+    void exportSubtitle.format;
   });
 
   const burnMode = $derived(exporter.mode === 'burn');
-  const showStyleEditor = $derived(burnMode || subFormat === 'ASS');
-  const showBilingualStyle = $derived(
-    exporter.track === 'both' || (subFormat === 'ASS' && subTrack === 'both'),
-  );
+  const showStyleEditor = $derived(burnMode || subtitleTabAss);
   /**
    * 导出规格的**单一对象**（2026-12 · G1）。
    *
@@ -506,9 +524,9 @@ import { estimateState } from '../lib/estimateState.svelte';
   });
   const dockSummary = $derived.by(() => {
     if (inspectorTab === 'subtitle') {
-      const trk = exporter.track === 'both' ? '双语' : exporter.track === 'target' ? '译文' : '原文';
+      // W1-2：摘要读字幕面板的单一真源（不再读僵尸 exporter.track）。
       const cnt = scoped ? `${scopeSpan.count} 条` : `${app.cues.length} 条`;
-      return `${subFormat} · ${trk} · ${cnt}`;
+      return `${exportSubtitle.format} · ${subtitleTrackLabel()} · ${cnt}`;
     }
     if (mergeMode) return `${segmentCount} 个章节 · 合并为 1 个成片 · ${planSpec.estimated || '—'}`;
     if (splitMode) return `按章拆分 ${plannedOutputs} 个文件 · ${planSpec.estimated || '—'}`;
@@ -584,31 +602,6 @@ import { estimateState } from '../lib/estimateState.svelte';
       await refreshExportPlan();
     } catch (err) {
       toast((err as Error).message, 'error');
-    }
-  }
-
-  async function exportSubtitle() {
-    if (!app.cues.length || subBusy) return;
-    if (subTrack !== 'source' && !hasTranslations) {
-      toast('还没有译文轨；先到「双语翻译」生成并应用一版', 'warn');
-      return;
-    }
-    if (scoped && !scopeSpan.count) {
-      toast('这个导出范围里没有字幕：换一个章节或调整入/出点', 'warn');
-      return;
-    }
-    subBusy = true;
-    try {
-      const res = await exportCues(subFormat, {
-        track: subTrack,
-        lang: subTrack === 'source' ? '' : subLang || app.trackLang,
-        clipStart: scoped ? exporter.clip.start : 0,
-        clipEnd: scoped ? exporter.clip.end : 0,
-        clipLabel: scoped ? exporter.clip.label : '',
-      });
-      if (res) lastSubtitle = res.path;
-    } finally {
-      subBusy = false;
     }
   }
 
@@ -872,8 +865,6 @@ import { estimateState } from '../lib/estimateState.svelte';
           clip={exporter.clip}
           {hasTranslations}
           {translationLangs}
-          defaultTrack={exporter.track}
-          defaultLang={exporter.lang}
           splitByChapter={exporter.splitByChapter}
         />
       {/if}
@@ -905,11 +896,11 @@ import { estimateState } from '../lib/estimateState.svelte';
             variant="primary"
             size="lg"
             class="go-btn"
-            onclick={exportSubtitle}
-            disabled={!app.cues.length || subBusy || (scoped && !scopeSpan.count)}
+            onclick={() => void runSubtitleExport(exporter.clip, scoped, hasTranslations, exporter.splitByChapter)}
+            disabled={!app.cues.length || exportSubtitle.busy || (scoped && !scopeSpan.count)}
           >
             <Icon name="export" size={13} />
-            {subBusy ? '导出中…' : scoped ? '导出本段字幕' : '导出字幕'}
+            {exportSubtitle.busy ? '导出中…' : scoped ? '导出本段字幕' : '导出字幕'}
           </MacButton>
         {:else}
           <MacButton

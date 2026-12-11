@@ -1,58 +1,42 @@
 <script lang="ts">
   /**
-   * 「导出字幕」页签（清单 §4.4 第 3 条）。
+   * 「导出字幕」页签（清单 §4.4 第 3 条 · Wave 1 重构）。
    *
    * 文件格式 / 字幕轨 / 译文语种 / 时间轴坐标 / 最近导出。
    * `ASS` 时内联挂同一个 `ExportStyleInline`（样式本来就该跟着格式走，
    * 而不是另开一个平级页签）。
    *
-   * 「时间轴坐标」直接对接后端已有的 `keep_absolute_timeline`：
-   * 配剪辑成片时归零，挂全片播放器校对时保留原片时间。
+   * W1-1 状态收口：本组件不再持有第二份 `$state` 或自己的「导出」按钮，
+   * 全部读写 `lib/exportSubtitle.svelte.ts` 的单一真源——底部 Dock 也读同一份。
+   * 旧版面板自己的按钮与 Dock 各读一套状态，底栏永远导默认的 SRT + source。
    */
   import { InsetGroup, InsetRow, MacButton, SegmentedControl, SelectControl, type SegmentOption } from '../ui';
   import ExportStyleInline from './ExportStyleInline.svelte';
-  import { app, exportCues, setExportSplitByChapter } from '../../lib/store.svelte';
-  import { formatRange } from '../../lib/clipRange';
   import type { ClipScope } from '../../lib/clipRange';
+  import { formatRange } from '../../lib/clipRange';
   import { ToggleSwitch } from '../ui';
+  import { exportSubtitle } from '../../lib/exportSubtitle.svelte';
+  import { setExportSplitByChapter } from '../../lib/store.svelte';
+  import type { SubtitleFormat, SubtitleTrack } from '../../lib/exportSubtitleState';
 
   let {
     scoped = false,
     clip = { start: 0, end: 0, label: '' } as ClipScope,
     hasTranslations = false,
     translationLangs = [],
-    defaultTrack = 'source',
-    defaultLang = '',
     splitByChapter = false,
   }: {
     scoped?: boolean;
     clip?: ClipScope;
     hasTranslations?: boolean;
     translationLangs?: string[];
-    defaultTrack?: 'source' | 'target' | 'both';
-    defaultLang?: string;
     splitByChapter?: boolean;
   } = $props();
 
-  let format = $state<'SRT' | 'ASS' | 'VTT' | 'TXT'>('SRT');
-  let track = $state<'source' | 'target' | 'both'>(defaultTrack);
-  let lang = $state(defaultLang);
-  let keepAbsolute = $state(false);
-  let busy = $state(false);
-  let lastPath = $state('');
-
-  // 成片字幕轨切换时联动（允许在这里独立微调，但初始值跟随）。
-  $effect(() => {
-    if (defaultTrack !== track && !busy) track = defaultTrack;
-  });
-  $effect(() => {
-    if (defaultLang && defaultLang !== lang) lang = defaultLang;
-  });
-
   let trackOptions = $derived<SegmentOption[]>([
-    { value: 'source', label: '原文', disabled: busy },
-    { value: 'target', label: '译文', disabled: !hasTranslations || busy },
-    { value: 'both', label: '双语', disabled: !hasTranslations || busy },
+    { value: 'source', label: '原文', disabled: exportSubtitle.busy },
+    { value: 'target', label: '译文', disabled: !hasTranslations || exportSubtitle.busy },
+    { value: 'both', label: '双语', disabled: !hasTranslations || exportSubtitle.busy },
   ]);
   let formatOptions: SegmentOption[] = [
     { value: 'SRT', label: 'SRT' },
@@ -60,53 +44,34 @@
     { value: 'VTT', label: 'VTT' },
     { value: 'TXT', label: 'TXT' },
   ];
-
-  async function run() {
-    if (busy || !app.cues.length) return;
-    busy = true;
-    try {
-      const res = await exportCues(format, {
-        track,
-        lang: track === 'source' ? '' : lang || app.trackLang,
-        clipStart: scoped && !keepAbsolute ? clip.start : 0,
-        clipEnd: scoped && !keepAbsolute ? clip.end : 0,
-        clipLabel: scoped ? clip.label : '',
-        keepAbsolute: scoped && keepAbsolute,
-        segments: scoped && clip.segments?.length ? clip.segments : undefined,
-      });
-      if (res) lastPath = res.path;
-    } finally {
-      busy = false;
-    }
-  }
 </script>
 
 <InsetGroup title="字幕导出">
   <InsetRow label="文件格式">
     <SegmentedControl
       size="sm"
-      value={format}
+      value={exportSubtitle.format}
       options={formatOptions}
       ariaLabel="字幕格式"
-      onchange={(v) => (format = v as 'SRT' | 'ASS' | 'VTT' | 'TXT')}
+      onchange={(v) => (exportSubtitle.format = v as SubtitleFormat)}
     />
   </InsetRow>
 
   <InsetRow label="字幕轨">
     <SegmentedControl
       size="sm"
-      value={track}
+      value={exportSubtitle.track}
       options={trackOptions}
       ariaLabel="字幕文件轨道"
-      onchange={(v) => (track = v as 'source' | 'target' | 'both')}
+      onchange={(v) => (exportSubtitle.track = v as SubtitleTrack)}
     />
   </InsetRow>
 
-  {#if track !== 'source'}
+  {#if exportSubtitle.track !== 'source'}
     <InsetRow label="译文语种" nowrap>
       <SelectControl
         selectClass="insp-select"
-        bind:value={lang}
+        bind:value={exportSubtitle.lang}
         ariaLabel="字幕译文语种"
         title="字幕译文语种"
       >
@@ -125,13 +90,13 @@
     >
       <SegmentedControl
         size="sm"
-        value={keepAbsolute ? 'absolute' : 'relative'}
+        value={exportSubtitle.keepAbsolute ? 'absolute' : 'relative'}
         options={[
           { value: 'relative', label: '归零' },
           { value: 'absolute', label: '保持原片' },
         ]}
         ariaLabel="时间轴坐标"
-        onchange={(v) => (keepAbsolute = v === 'absolute')}
+        onchange={(v) => (exportSubtitle.keepAbsolute = v === 'absolute')}
       />
     </InsetRow>
     {#if clip.segments && clip.segments.length > 1}
@@ -147,44 +112,21 @@
     {/if}
   {/if}
 
-  {#if lastPath}
+  {#if exportSubtitle.lastPath}
     <InsetRow label="最近导出">
       <MacButton
         variant="ghost"
         size="sm"
         class="path-link mono"
-        title={lastPath}
-        onclick={() => window.kikusub.revealInFinder(lastPath)}
+        title={exportSubtitle.lastPath}
+        onclick={() => window.kikusub.revealInFinder(exportSubtitle.lastPath)}
       >
-        {lastPath.split('/').pop()}
+        {exportSubtitle.lastPath.split('/').pop()}
       </MacButton>
     </InsetRow>
   {/if}
 </InsetGroup>
 
-{#if format === 'ASS'}
-  <ExportStyleInline scope="ass" showBilingual={track === 'both'} />
+{#if exportSubtitle.format === 'ASS'}
+  <ExportStyleInline scope="ass" showBilingual={exportSubtitle.track === 'both'} />
 {/if}
-
-<div class="sub-actions">
-  <MacButton
-    variant="primary"
-    size="lg"
-    class="go-btn"
-    onclick={run}
-    disabled={!app.cues.length || busy}
-  >
-    {busy ? '导出中…' : format === 'ASS' ? '导出 ASS 字幕' : `导出 ${format} 字幕`}
-  </MacButton>
-</div>
-
-<style>
-  .sub-actions {
-    display: flex;
-    justify-content: flex-end;
-    padding: var(--sp-2) 0;
-  }
-  .go-btn {
-    width: 100%;
-  }
-</style>
