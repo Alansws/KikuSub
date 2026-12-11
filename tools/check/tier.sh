@@ -68,6 +68,16 @@ if [ -z "$PY" ]; then PY="$(command -v python3 || true)"; fi
 TMP="$(mktemp -d -t kikusub-tier)"
 trap 'rm -rf "$TMP" 2>/dev/null || true' EXIT
 
+# 全量并行（实测 224s → 40s，`-n auto --dist loadfile`：同一文件的用例锁在同一 worker，
+# 避免 26 个起子进程的用例跨 worker 抢资源）。
+# 只给 L2 用——L1 是定向跑（2–40s），多进程启动开销会盖过收益。
+# 没装 pytest-xdist 就退回串行：缺一个可选依赖不该让门禁变红。
+# 数组在 bash 3.2 + `set -u` 下展开要写成 ${A[@]+"${A[@]}"}，否则空数组会报 unbound。
+PYTEST_JOBS=()
+if "$PY" -c "import xdist" 2>/dev/null; then
+  PYTEST_JOBS=(-n "${KIKUSUB_PYTEST_WORKERS:-auto}" --dist loadfile)
+fi
+
 RESULTS="$TMP/results.tsv"   # name \t ok \t seconds
 : > "$RESULTS"
 record() { printf '%s\t%s\t%s\n' "$1" "$2" "$3" >> "$RESULTS"; }
@@ -292,7 +302,7 @@ l2() {
   say ""; say "== L2 全量门禁（合并前；与 CI 对齐）=="
 
   t0="$(now)"
-  if "$PY" -m pytest -q; then
+  if "$PY" -m pytest -q ${PYTEST_JOBS[@]+"${PYTEST_JOBS[@]}"}; then
     t1="$(now)"; record "pytest-full" 1 "$(elapsed "$t0" "$t1")"
     say "✅ pytest 全量（$(elapsed "$t0" "$t1")s）"
   else

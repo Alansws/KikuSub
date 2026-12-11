@@ -243,8 +243,14 @@ if [ "${FAST_TESTS}" = "1" ]; then
 fi
 
 if [ "${WITH_TESTS}" = "1" ]; then
-  echo "  … 跑 pytest 全量（实测约 224 秒 / 2000+ 条；日常分层用 tools/check/tier.sh）"
-  if [ -n "${PY}" ] && "${PY}" -m pytest -q >/tmp/kikusub-preflight-pytest.log 2>&1; then
+  echo "  … 跑 pytest 全量（实测约 40 秒 / 2000+ 条；日常分层用 tools/check/tier.sh）"
+  # 并行跑全量：需要 pytest-xdist，没装就串行（缺可选依赖不该让发版闸门误红）。
+  # 数组在 bash 3.2 + `set -u` 下要写成 ${A[@]+"${A[@]}"}，否则空数组报 unbound。
+  JOBS=()
+  if "${PY}" -c "import xdist" 2>/dev/null; then
+    JOBS=(-n "${KIKUSUB_PYTEST_WORKERS:-auto}" --dist loadfile)
+  fi
+  if [ -n "${PY}" ] && "${PY}" -m pytest -q ${JOBS[@]+"${JOBS[@]}"} >/tmp/kikusub-preflight-pytest.log 2>&1; then
     pass "pytest 全量通过"
   else
     fail "pytest 失败，日志：/tmp/kikusub-preflight-pytest.log"
