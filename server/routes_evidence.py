@@ -280,7 +280,7 @@ def evidence_gaps(
 
     pending_ensemble_count = 0
     try:
-        from .routes_qa import is_qa_detached
+        from .payloads import is_qa_detached
 
         if not is_qa_detached(session, media):
             raw_qa = session.qa_payload or load_audit_payload(media)

@@ -31,11 +31,9 @@ STATE_LAYER = ("sessions", "jobs", "media", "workspace", "config", "deps", "erro
 # 格式：相对仓库根的路径 → 违规符号名。只许删，不许加；加一条要在这里写清理由。
 # 消掉对应工作包后，`test_whitelists_are_not_stale` 会强制你删掉这一行。
 
-# P3：`server/jobs.py` 在 replace_range 分支里读「核对表是否脱离」。
-# 由 S3 包把 `is_qa_detached` 下沉到 `server/payloads.py` 后清空。
-P3_ALLOWED: dict[str, set[str]] = {
-    "server/jobs.py": {"is_qa_detached"},
-}
+# P3：`server/jobs.py` 曾在 replace_range 分支里反向 import `routes_qa.is_qa_detached`。
+# S3 已把它下沉到 `server/payloads.py`，白名单清空。
+P3_ALLOWED: dict[str, set[str]] = {}
 
 # P4：11 个路由曾从 `routes_cues` / `routes_media` 借私有实现（`_snapshot` 等 16 处）。
 # S2 已全部搬进 `server/payloads.py`，白名单清空——这里留空表是刻意的：

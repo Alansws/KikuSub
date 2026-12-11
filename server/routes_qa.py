@@ -14,7 +14,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -25,14 +24,16 @@ from core.audit import _audit_counts, empty_audit_payload, load_audit_payload
 
 from .errors import ApiError
 from .deps import get_session, note_actor_activity, resolve_scope
+from .payloads import (
+    _parse,
+    _review_source,
+    is_qa_detached,
+)
 from .security import require_token
 from .sessions import Session
 
 router = APIRouter(tags=["qa"], dependencies=[Depends(require_token)])
 
-# 外部导入字幕（import）与本媒体的转写质检队列彻底无关，一律脱离。
-# 自动保存草稿（draft）若源自同一影片且当前进程已有同媒体的有效 .qa.json，则允许附着。
-_DETACHED_KINDS = {"import"}
 
 
 class QaActionRequest(BaseModel):
@@ -56,10 +57,6 @@ class QaBatchRequest(BaseModel):
     all_scopes: bool = False
 
 
-def _review_source(session: Session) -> dict:
-    return dict(session.review_source or {})
-
-
 def _detached_reason(session: Session) -> str:
     source = _review_source(session)
     kind = str(source.get("kind") or "")
@@ -69,42 +66,6 @@ def _detached_reason(session: Session) -> str:
     if kind == "draft":
         return f"当前核对表来自暂存草稿「{name}」，不与这次转写的质检队列对应。"
     return ""
-
-
-def is_qa_detached(session: Session, media_path: str | None = None) -> bool:
-    """判断当前会话的核对表是否与媒体质检队列脱离。
-
-    - ``import``（外部导入字幕）：始终脱离；
-    - ``draft``（暂存草稿）：若存在当前进程同媒体的有效 ``.qa.json``（且草稿属于该媒体或
-      转写晚于草稿恢复），允许附着，不再因为「先恢复草稿再分章转写」误判脱离。
-    """
-    source = _review_source(session)
-    kind = str(source.get("kind") or "")
-    if kind in _DETACHED_KINDS:
-        return True
-    if kind != "draft":
-        return False
-    if not media_path:
-        return True
-    parsed = _parse(load_audit_payload(media_path))
-    if str(parsed.get("phase") or "idle") != "done" and session.qa_payload:
-        parsed = _parse(session.qa_payload)
-    if str(parsed.get("phase") or "idle") != "done":
-        return True
-    media_name = Path(media_path).name
-    media_stem = Path(media_path).stem
-    qa_media = str(parsed.get("media") or "")
-    if qa_media and qa_media != media_name:
-        return True
-    draft_name = str(source.get("name") or "")
-    draft_at = float(source.get("at") or 0.0)
-    transcribed_at = float(parsed.get("transcribed_at") or 0.0)
-    same_media_draft = bool(media_stem and draft_name.startswith(media_stem))
-    if transcribed_at > 0 and transcribed_at >= draft_at - 1.0:
-        return False
-    if same_media_draft:
-        return False
-    return True
 
 
 def _is_detached(session: Session, media_path: str | None = None) -> bool:
@@ -163,13 +124,6 @@ def _qa_label(payload: QaActionRequest) -> str:
         }.get(payload.resolution or "", "标记已核对")
         return f"质检：{resolution}"
     return "质检：更新"
-
-
-def _parse(text: str) -> dict:
-    try:
-        return json.loads(text)
-    except (TypeError, ValueError):
-        return json.loads(empty_audit_payload())
 
 
 @router.get("/api/qa")

@@ -2164,7 +2164,7 @@ class JobManager:
             review_kind = str((session.review_source or {}).get("kind") or "")
             qa_synced = 0
             if apply == "replace_range" and start_s is not None and fresh and not is_formal_range:
-                from .routes_qa import is_qa_detached
+                from .payloads import is_qa_detached
 
                 if media_p and not is_qa_detached(session, media_p):
                     try:
