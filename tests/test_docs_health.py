@@ -203,6 +203,13 @@ DOC_SIZE_BUDGET = {
     "DESIGN.md": 20_000,
     "tools/shots/README.md": 16_000,
     "docs/contracts/review-console.md": 161_000,
+    "docs/contracts/ai-proposal.md": 68_000,
+    "docs/contracts/export-and-prompt.md": 45_000,
+    "docs/contracts/desktop-lifecycle.md": 27_000,
+    "docs/contracts/params-and-presets.md": 19_000,
+    "docs/contracts/in-progress.md": 10_000,
+    "docs/contracts/verification-tiers.md": 10_000,
+    "docs/contracts/engineering-practice.md": 7_000,
 }
 
 

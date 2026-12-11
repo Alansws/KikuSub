@@ -2,7 +2,10 @@
 
 > 从 `AGENTS.md` 拆出（2026-11-13）。提案契约、模型调用、译文平行轨、Agent 技能。
 > **本文件是 AI 这条线的唯一现行契约**；总索引见 [AGENTS.md](../../AGENTS.md)。
-> 里程碑拆解与逐阶段执行记录已从仓库删除，冻结决定与密钥存储理由都写在下面。
+>
+> **怎么读**：改任何 AI 链路前先过 §0.1（冻结决定）与 §0.2（验收断言）——那是「不能被顺手改掉的
+> 东西」；再按你要动的车道读 §3.7.2 译文轨 / §3.7.3 双源润色 / §3.7.6 断句重排 / §3.7.7 单句辅助 /
+> §3.7.9 分批唯一模型。括号里的日期是结论被定下来的时间，不是要维护的字段。
 
 ---
 
@@ -21,7 +24,7 @@
 | **D-5** | 应用 = **整批一次**历史（27 处改动也只压一次栈） | 逐条压栈会让人没法用 |
 | **D-6** | 模型输出永远"列满本块全部条目"，不做"只返回改动项" | 校验规则统一、diff 能显示"AI 没动的条" |
 
-### 0.2 验收断言 A1–A10（改 AI 链路后逐条过）
+### 0.2 验收断言 A1–A14（改 AI 链路后逐条过）
 
 | 编号 | 断言 | 验证 |
 | --- | --- | --- |
@@ -30,7 +33,7 @@
 | **A3** | 条数/序号不符 → 422，字幕零变化 | `tests/test_server_ai.py` |
 | **A4** | 应用 = **一次** undo | pytest + 手动 ⌘Z |
 | **A5** | 双语导出 = 每语种一条单行 cue（2n 条、时间码相同），重新导入仍是 2n 条、不含 `\n` | `tests/test_i18n.py` |
-| **A6** | 原文/译文/双语三态切换，画面字幕行数正确 | 手动 |
+| **A6** | 原文 / 译文 / 双语三态切换，画面字幕行数正确 | 手动 |
 | **A7** | 退出清理不把 `*.{lang}.srt` / `*.bilingual.srt` 当碎片 | `desktop/test/files.test.cjs` |
 | **A8** | API Key 不出现在任何日志、`settings.json`、WS 快照里 | 人工 grep 日志 + 代码审查 |
 | **A9** | 双源提案应用后 `(start, end)` 仍逐条浮点精确相等 | `tests/test_ai_dual.py` |
@@ -42,26 +45,20 @@
 
 ---
 
-### 3.7 AI 提案、润色与翻译（2026-11 M1，后续里程碑会扩展）
+### 3.7 提案链路的三条铁律（细则见 §0.1 / §0.2）
 
-- **时间码由结构保证，不靠提示词**：提案里只有 `{i, text}`，**没有时间戳**。应用时
-  `start/end` 一律取自当前 `review_cues`，提案里的任何时间字段都不参与。任何把时间码塞进
-  模型载荷、或从提案读时间码的实现都算破坏契约（D-1）。
-- **唯一实现**：`core/ai_proposal.py` 负责 digest、结构校验与 `apply_polish()`。
-  前端**不得**自己算 digest，也**不得**另写一份校验；`/api/ai/apply` 与将来的生成任务
-  必须调同一个 `validate_proposal()`。
-- **应用 = 整批一次历史**：走一次 `Session.replace_review()`，`⌘Z` 一次全退回。
-  **禁止**逐条改（27 处改动压 27 次栈会让人没法用）。
-- **失败不动字幕**：digest 不符 → 409，结构不符 → 422，`session.review_cues` 一个字节都不改。
-- **文件位置**：`{output_dir}/{stem}.ai-polish.json`、`{stem}.{lang}.ai-translate.json`。
-  外部 agent 带来的提案走 `POST /api/ai/proposal/import`（校验通过才落到标准位置），
-  原生对话框是 `window.kikusub.pickProposal()` —— 不要复用 `pickSubtitle`（只认 srt/vtt）。
-- **`AiView` 只认提案**，不关心是 in-app 还是外部 skill 生成的：这是"一个提案层、两个入口"的
-  全部意义（D-2）。改界面时不要为某个来源开分支。
-- 验收脚本：`python tools/make_fake_proposal.py <srt>` 造一份假提案；
-  用例在 `tests/test_ai_proposal.py` / `tests/test_server_ai.py`。
-- 译文**不写进** `review_cues.text`（D-3），它将来是平行轨；`/api/ai/apply` 只处理
-  `kind=polish`，翻译提案会被 422 拒绝。
+- **时间码由结构保证**：提案里只有 `{i, text}`，`start/end` 一律取自当前 `review_cues`（D-1）。
+  任何把时间码塞进模型载荷、或从提案读时间码的实现都算破坏契约。
+- **唯一实现**：`core/ai_proposal.py` 负责 digest、结构校验与 `apply_polish()`。前端**不得**自己算
+  digest 或另写校验；`/api/ai/apply` 与生成任务必须调同一个 `validate_proposal()`。
+- **应用 = 整批一次历史**（`Session.replace_review()`，⌘Z 一次全退回），**失败不动字幕**
+  （digest 不符 409，结构不符 422，`review_cues` 一个字节都不改）。
+
+文件位置 `{output_dir}/{stem}.ai-polish.json`、`{stem}.{lang}.ai-translate.json`；外部 agent 的提案走
+`POST /api/ai/proposal/import`（校验通过才落标准位置），原生对话框是 `window.kikusub.pickProposal()`
+——**不要复用 `pickSubtitle`**（只认 srt / vtt）。`AiView` 只认提案，不关心是 in-app 还是 skill 生成
+（D-2），改界面时不要为来源开分支。译文**不写进** `review_cues.text`（D-3）；`/api/ai/apply` 只处理
+`kind=polish`，翻译提案 422 拒绝。造测试数据用 `python tools/make_fake_proposal.py <srt>`。
 
 #### 3.7.1 调用模型（2026-11 M2）
 
@@ -134,20 +131,16 @@
   删除原文用 `POST /api/cues/clear`（连同无法再对齐的译文轨，一步历史）；删除译文仍走
   `DELETE /api/translations/{lang}`。转写页两张文件卡、核对台「⋯」与检查器译文区都复用
   这三个入口，不要再各写一套导入逻辑。
-- **2026-11-25：局部转写保轨 + 单句补译**：
-  - 局部转写（`/api/jobs` 的 `apply=replace_range`）改走
-    `Session.replace_review(keep_translations=True)`：条数变了也不丢轨。
-    `core/i18n.remap_track()` 先按 `(start, end, text)` 整条配对，再按时间重叠 1:1
-    配对（搬译文、保留旧 base），其余留空（待译）。整片 / 追加转写仍然整轨丢弃。
-  - **空译文 = 待译，不算过期**：`stale_indices(cues, base, texts)` 跳过空文本，
-    `track.pending` 单独计数。前端 `lib/translationStatus.ts` 是同一口径的本地实现。
-  - `POST /api/ai/translate-cue {index, lang}`：**只回文本**，不落盘、不进历史、
-    不改字幕。用 `_arbitrate_target()`（默认本机 LM Studio），材料只有前后各 4 条
-    原文 + 邻居已有译文；提示词与 `{text, note}` 校验在 `core/ai_translate_cue.py`
-    （失败带 `STRICT_HINT` 重问一次）。采纳由前端调既有
-    `PATCH /api/translations/{lang}/{index}`。
-  - 鉴权与 `/api/ai/arbitrate` 完全相同：覆盖地址时读 `X-AI-Arbitrate-Key`，否则
-    `X-AI-Key`；`is_local_url` 放行无 Key 的本机服务。
+- **局部转写保轨 + 单句补译**（细节见 §3.4.20）：局部转写走
+  `Session.replace_review(keep_translations=True)` + `core/i18n.remap_track()`——先按
+  `(start, end, text)` 整条配对，再按时间重叠 1:1 配对（搬译文、保留旧 base），其余留空（待译）；
+  整片 / 追加转写仍然整轨丢弃。**空译文 = 待译，不算过期**：`stale_indices(cues, base, texts)`
+  跳过空文本，`track.pending` 单独计数，前端 `lib/translationStatus.ts` 是同一口径的本地实现。
+  `POST /api/ai/translate-cue {index, lang}` **只回文本**，不落盘、不进历史、不改字幕；材料只有
+  前后各 4 条原文 + 邻居已有译文，提示词与校验在 `core/ai_translate_cue.py`（失败带
+  `STRICT_HINT` 重问一次）。落地由前端调 `PATCH /api/translations/{lang}/{index}`。
+  鉴权与 `/api/ai/arbitrate` 相同：覆盖地址读 `X-AI-Arbitrate-Key`，否则 `X-AI-Key`；
+  `is_local_url` 放行无 Key 的本机服务。
 
 #### 3.7.3 双源润色（2026-11 新增）
 
@@ -215,9 +208,7 @@
   `replaceConfirmText`，12 条单测）。按钮文案分两档：范围对照是**「用 B 替换当前范围」**
   （纸白键 + 蓝铅笔图标，安全动作），只有 B 盖住整片才是「用 B 覆盖核对台」（朱红边）。
   二次确认必须写出「窗口外的 N 条（其它章节）一条不动」或「范围外还有 N 条会被丢掉」。
-- **回归**：`tests/test_dual_scope.py`（17 条：636/220 现场、默认聚焦章节三、
-  徽标不被前两章污染、下标回指、范围替换后前两章原样、整列覆盖被 409 拦下）+
-  `tools/shots/verify_dual_scope.mjs`（真实界面 16 项，含 ⌘Z 退回）。
+- **回归**：`tests/test_dual_scope.py`、`tools/shots/verify_dual_scope.mjs`。
 
 #### 3.7.4 Agent 技能（2026-11 M4）
 
@@ -342,148 +333,112 @@
   （纯函数，`desktop/test/reshapePlan.test.mjs`），`reshape.svelte.ts` 只留状态壳。
   用例：`tests/test_reshape.py`、`desktop/test/reshapePlan.test.mjs`。
 
-#### 3.7.7 单句 AI 辅助（第三版，2026-11-20）
+#### 3.7.7 单句 AI 辅助（第三版）
 
-> 触发：核对台里 A/B 两版引擎对同一句的转写不一致时，用户当前只能截图两版和上下文
-> 发给外部 AI，再手工改回来。这条车道把「问 AI → 看第三版 → 采用」收进检查器。
-> 2026-11-20 扩展：ASR 完全没识别、B 引擎返回空、手动新建空字幕块时，只要能提供
-> 听音线索 / 追问记录 / 上下文之一，也能让 AI 还原，不再被「必须 A/B 双版且不一致」拦住。
+> 触发：A/B 两版对同一句不一致时，用户只能截图发给外部 AI 再手工改回来。这条车道把
+> 「问 AI → 看第三版 → 采用」收进检查器。扩展后：ASR 完全没识别、B 返回空、手动新建空字幕块时，
+> 只要能给听音线索 / 追问记录 / 上下文之一，也能让 AI 还原，不再被「必须 A/B 双版且不一致」拦住。
 
-- **不是提案**：没有 digest、没有提案文件、不经过 `apply_polish()`；它是检查器里的
-  第三张卡，采用时走既有 `updateCue()`（服务端一步历史，⌘Z 可退）。
-- **只发文本**：`POST /api/ai/arbitrate` 收
-  `{text_a, text_b, before[], after[], lang, hint?, history?}`。`hint` 是用户的听音
-  线索（空耳 / 罗马音 / 描述，≤400 字）；`history` 是最近的多轮追问
+- **不是提案**：没有 digest、没有提案文件、不经过 `apply_polish()`；它是检查器里的第三张卡，采用时
+  走既有 `updateCue()`（服务端一步历史，⌘Z 可退）。
+- **只发文本**：`POST /api/ai/arbitrate` 收 `{text_a, text_b, before[], after[], lang, hint?,
+  history?}`。`hint` 是听音线索（空耳 / 罗马音 / 描述，≤400 字）；`history` 是最近的多轮追问
   （`[{role: "user"|"assistant", text}]`）。前后文各最多 3 句、每句最多 200 字；
   **绝不**包含时间轴、音频、截图或整片字幕。
 - **2048 context 预算**：`hint` ≤400 字、最多 6 轮追问、单条 ≤260 字；`core/ai_arbitrate.py`
-  先按 `MAX_USER_CHARS=1300` 从**最旧**的记录开始裁，再裁上下文，任何材料组合都不会
-  把 prompt 撑爆本地 2048 档位。
-- **422 放宽**：不再要求 A/B 都非空且不一致。只要 A/B 不一致、仅 A 或仅 B 非空、
-  有 `hint`、有 `history`、有上下文之一即可请求；只有 A、B、hint、上下文**全部为空**
-  才返回 422。两版一致但用户想复核也允许。
-- **提示词动态适配**：按实际材料走双版对照（dual）/ 两版一致复核（same）/ 单版纠偏
-  （single）/ 无识别纯靠上下文 + 听音线索还原（blind），并把 `hint`、`history` 作为
-  独立段落组织；输出仍是 `{"text": "...", "note": "..."}`，保留 `/no_think` 与本地
-  assistant 前缀。
-- **上下文口径**：前端按 `start` 排序后找到当前句的位置，**排除当前句索引**再取前后
-  各 3 句。不能用 `end <= cue.start` / `start >= cue.end` 过滤——转写选区的
-  `padStart/padEnd` 会让邻句轻微重叠，重叠条件会漏掉边缘邻句。
-- **分语种提示词**：`core/ai_arbitrate.build_prompt()` 按 `lang` 选日语 / 中文模板；
-  中文素材不得套日语助词/活用规则，日语素材也不按中文语序重写。未知语种走通用模板。
-  听音线索只用于定位发音，最终输出必须是素材同语言的文本。
-  `normalize_lang()` 同时认代码（`ja` / `zh`）与注册表展示名（`日语` / `中文`）——
-  引擎 `languages` 是中文展示名，前端把它当 `lang` 直发过一次，导致核对台长期落到
-  通用模板（2026-12-09 报障）。前端归一在纯函数 `arbitrationLangCode()`
-  （`lib/arbitration.ts`，node 单测覆盖）。
-- **空耳 / 罗马音线索 = 「读音 → 日语表记」任务（2026-12-09 用户报障）**：
-  线索多半是罗马音或中文谐音，描述的是读音而不是成品文本。这条车道现在有四项硬约束，
-  缺任何一项都会退化成「把线索复述一遍」：
-  1. **任务定义**：提示词明确「用户给的是读音线索，你的任务是还原成日语表记」，
-     并要求输出必须是假名 / 汉字混写，**严禁**出现拉丁字母与中文；
-  2. **确定性候选**：`core/romaji_kana.py` 按罗马音规则机械切出假名候选
-     （`hola kong na ji su lu no` → `ほらこんなじするの`），作为【参考候选】段落给模型，
-     把开放生成压成受限改写。它零新依赖（不引 pykakasi/fugashi/jaconv），
-     覆盖率低于 0.6 时**宁可不给**——给错比不给更糟；
-  3. **放开骨架限制**：A/B 已是拉丁串（被上一轮污染）时，`single` / `dual` 的
-     「以已识别版本为骨架」「只许择一写法」让位给线索优先，否则正确还原相对污染文本
-     就是「整句重写」，被自家规则拦住；
-  4. **输出闸门**：`parse_result()` 在「用户给了读音线索且语言为日语」时校验文字系统，
-     纯拉丁输出判 `ScriptMismatch` → 用 `STRICT_SCRIPT_HINT` **定向**重问一次
-     （不是通用格式提示，否则模型以为只是 JSON 写歪）→ 仍失败则 502，GUI 不产生结果、
-     批次车道**保留原稿**（`note` 写明「模型只回吐了罗马音」），绝不把拉丁串写进字幕。
-     闸门只看线索、**不看 A/B 是否为拉丁**：日语片里整句是英文（OP 歌词、喊 OK）是真实场景，
-     按 A/B 开闸门会误伤。
+  先按 `MAX_USER_CHARS=1300` 从**最旧**的记录开始裁，再裁上下文，任何材料组合都不会把 prompt 撑爆
+  本地 2048 档位。
+- **422 放宽**：不再要求 A/B 都非空且不一致。A/B 不一致、仅 A 或仅 B 非空、有 `hint`、有 `history`、
+  有上下文之一即可；只有**全部为空**才 422。两版一致但用户想复核也允许。
+- **提示词动态适配**：按实际材料走 dual / same / single / blind 四路，`hint`、`history` 作为独立段落；
+  输出仍是 `{"text": "...", "note": "..."}`，保留 `/no_think` 与本地 assistant 前缀。
+- **上下文口径**：前端按 `start` 排序后找到当前句位置，**排除当前句索引**再取前后各 3 句。
+  **不能**用 `end <= cue.start` / `start >= cue.end` 过滤——转写选区的 `padStart/padEnd` 会让邻句
+  轻微重叠，重叠条件会漏掉边缘邻句。
+- **分语种提示词**：`build_prompt()` 按 `lang` 选日语 / 中文模板；中文素材不得套日语助词 / 活用规则，
+  日语素材也不按中文语序重写。未知语种走通用模板。听音线索只用于定位发音，最终输出必须是素材同语言
+  的文本。`normalize_lang()` 同时认代码（`ja` / `zh`）与注册表展示名（`日语` / `中文`）——引擎
+  `languages` 是中文展示名，前端曾把它当 `lang` 直发，导致核对台长期落到通用模板（用户报障）。
+  前端归一在纯函数 `arbitrationLangCode()`（`lib/arbitration.ts`）。
+- **空耳 / 罗马音线索 = 「读音 → 日语表记」任务**（用户报障）。线索多半是罗马音或中文谐音，描述的
+  是读音而不是成品文本。四项硬约束缺任何一项都会退化成「把线索复述一遍」：
+  1. **任务定义**：提示词明确「用户给的是读音线索，你的任务是还原成日语表记」，要求输出必须是假名 /
+     汉字混写，**严禁**出现拉丁字母与中文；
+  2. **确定性候选**：`core/romaji_kana.py` 按罗马音规则机械切出假名候选，作为【参考候选】段落给模型，
+     把开放生成压成受限改写。零新依赖（不引 pykakasi / fugashi / jaconv），覆盖率低于 0.6 时
+     **宁可不给**——给错比不给更糟；
+  3. **放开骨架限制**：A/B 已是拉丁串（被上一轮污染）时，`single` / `dual` 的「以已识别版本为骨架」
+     「只许择一写法」让位给线索优先；
+  4. **输出闸门**：`parse_result()` 在「用户给了读音线索且语言为日语」时校验文字系统，纯拉丁输出判
+     `ScriptMismatch` → 用 `STRICT_SCRIPT_HINT` **定向**重问一次（不是通用格式提示，否则模型以为
+     只是 JSON 写歪）→ 仍失败则 502，GUI 不产生结果、批次车道**保留原稿**（`note` 写明「模型只回吐了
+     罗马音」），绝不把拉丁串写进字幕。闸门只看线索、**不看 A/B 是否为拉丁**：日语片里整句是英文
+     （OP 歌词、喊 OK）是真实场景。
 - **追问历史里的 AI 回复带「未确认」标注**：`build_prompt()` 把历史 assistant 条目标成
-  `AI（未确认草稿）：…`，并在 system 里说明它不是用户认可的事实。否则模型会把上一轮的
-  错误答案当既定事实（实测有过 note 写「用户确认前次推断」）。
-- **结果校验**：只收 `{text, note}`；`text` 为空、超长（>300 字）、含 `-->` 或时间码
-  → 重问一次（附 `STRICT_HINT`），仍失败返回 502，不产生半份结果。结果不落盘，
-  只存在当前会话内存；A/B 文本或时间变了就自动失效。
-- **界面常驻**：`components/ArbitrationCard.svelte` 挂在 `SecondOpinionCard` 内部、
-  **不在 `has` 分支里**；只要选中任意字幕行（含空字幕块、B 未跑或返回空）就用。
-  B 引擎返回空时明确提示「另一引擎未识别到内容，可补充听音线索直接让 AI 推断」。
-  A/B 一致不隐藏入口，按钮文案按材料自适应（让 AI 判定 / 辅助修正 / 根据线索推断）。
-- **听音线索输入**：AI 按钮上方是紧凑输入框（≤400 字，⌘↩ 快捷发送）；出结果后标签
-  变为「补充线索 / 追问」，并出现**独立的「发送追问」按钮**：只有输入框非空且用户明确
-  点它时，才把这条线索追加进 `history`。右侧边栏只展示**最新一轮**结果卡（含 TTS
-  朗读、复制与采用），不把长历史塞进窄边栏。
-- **重判与追问彻底分离（2026-11-20 用户报障）**：`arbitration.svelte.ts` 的 `runArbitration`
-  按 `mode` 分四路——`initial` / `followup` / `rejudge` / `auto`。`rejudge` 与 `auto`
-  **永远不发送 `history`**，请求体只带当前 A/B、前后文与（若输入框非空）本次新写的
-  `hint`；输入框为空时 `hint=""`。已有追问时主按钮文案变为「清空追问并重判」，绝不
-  再把上一轮追问或偏掉的 AI 回复喂回模型。`followup` 是唯一携带历史的路径。
-- **撤销 / 回退**：浮窗里每条用户追问右上角有「撤销这轮及之后」，底部还有
-  「↩ 撤回上一轮追问」。两者都在前端内存截断该轮及之后的 `messages`，并把右侧结果卡
-  同步回截断后最后一条 AI 回复；不重新请求模型。撤到只剩第 1 轮干净结果时，状态与
-  刚判完首轮完全一致。纯函数 `truncateFromUser()` / `lastUserPosition()` 在
-  `lib/arbitration.ts`，单测在 `desktop/test/arbitration.test.mjs`。
-- **多轮对话浮窗**：`components/ArbitrationDialog.svelte` 由卡片右上角「展开对话」
-  打开；可拖动 / 可缩放（参考质检浮窗，默认避开右侧「试听原声」）。浮窗内展示可折叠
-  上下文（前 3 / 后 3 句）与 A/B、完整历史、底部多行追问框；**每一条** AI 历史回复
-  都自带「朗读」「复制」与「采用」，采用同样走 `updateCue()`。
-- **只留一个对话入口**：右侧 AI 卡标题栏的「展开对话」是唯一入口；结果卡不再放
-  「查看对话 / 继续追问」这类重复按钮，窄边栏保持利落。
-- **可选中 / 可复制**：`SecondOpinionCard` 的 A/B 文本、`ArbitrationCard` 的 AI 文本
-  与理由、`ArbitrationDialog` 的上下文与每一轮台词/理由都显式 `user-select: text`，
-  允许划选局部假名或整句；A 卡、B 卡、AI 判定卡与浮窗每条 AI 回复的「朗读」旁都有
-  `CopyTextButton`，一键复制并短暂显示「已复制」。AI 结果与当前稿一致（按钮显示灰色
-  「当前稿」）时，复制入口仍保留。
-- **会话缓存**：对话按「媒体 + 起止时间」缓存在内存，切换句子不丢正在磨的对话；
-  该句时间 / A / B 被外部改写后线程判旧，界面提示「已失效」并要求重置，自动判定等
-  非 UI 路径也会从新快照重开，绝不把旧答案混进新请求。采用后同步线程快照，继续追问
-  不会立刻失效。
-- **模型覆盖**：`settings.json` 的 `ai_arbitrate_base_url` / `ai_arbitrate_model` 为空
-  时逐字段跟随全局 AI 配置；非空时用它们。覆盖 Key 与全局 Key **分开加密**：
-  `aikey` 的 `scope='arbitrate'` 存 `aiArbitrateKey`，请求头是
-  `X-AI-Arbitrate-Key`；覆盖地址是本机/局域网时允许空 Key，且**不**把全局 Key
-  转发给本机服务。
+  `AI（未确认草稿）：…`，并在 system 里说明它不是用户认可的事实。否则模型会把上一轮的错误答案当
+  既定事实（实测有过 note 写「用户确认前次推断」）。
+- **结果校验**：只收 `{text, note}`；`text` 为空、超长（>300 字）、含 `-->` 或时间码 → 重问一次
+  （附 `STRICT_HINT`），仍失败返回 502，不产生半份结果。结果不落盘，只存当前会话内存；A/B 文本或
+  时间变了自动失效。
+- **界面常驻**：`components/ArbitrationCard.svelte` 挂在 `SecondOpinionCard` 内部、**不在 `has` 分支
+  里**；只要选中任意字幕行（含空字幕块、B 未跑或返回空）就用。B 返回空时明确提示「另一引擎未识别到
+  内容，可补充听音线索直接让 AI 推断」。A/B 一致不隐藏入口，按钮文案按材料自适应。
+- **听音线索输入**：AI 按钮上方是紧凑输入框（≤400 字，⌘↩ 发送）；出结果后标签变为「补充线索 /
+  追问」，并出现**独立的「发送追问」按钮**：只有输入框非空且用户明确点它时，才把线索追加进
+  `history`。侧栏只展示**最新一轮**结果卡（含 TTS 朗读、复制与采用），不把长历史塞进窄边栏。
+- **重判与追问彻底分离**（用户报障）：`arbitration.svelte.ts` 的 `runArbitration` 按 `mode` 分四路
+  ——`initial` / `followup` / `rejudge` / `auto`。`rejudge` 与 `auto` **永远不发送 `history`**，
+  请求体只带当前 A/B、前后文与（若输入框非空）本次新写的 `hint`。已有追问时主按钮文案变为
+  「清空追问并重判」，绝不把上一轮追问或偏掉的 AI 回复喂回模型。**`followup` 是唯一携带历史的路径。**
+- **撤销 / 回退**：浮窗里每条用户追问右上角有「撤销这轮及之后」，底部还有「↩ 撤回上一轮追问」。
+  两者都在前端内存截断该轮及之后的 `messages`，并把结果卡同步回截断后最后一条 AI 回复；**不重新
+  请求模型**。纯函数 `truncateFromUser()` / `lastUserPosition()` 在 `lib/arbitration.ts`。
+- **多轮对话浮窗**：`components/ArbitrationDialog.svelte` 由卡片右上角「展开对话」打开；可拖动 /
+  可缩放（参考质检浮窗，默认避开右侧「试听原声」）。浮窗内展示可折叠上下文（前 3 / 后 3 句）与 A/B、
+  完整历史、底部多行追问框；**每一条** AI 历史回复都自带「朗读」「复制」与「采用」，采用同样走
+  `updateCue()`。
+- **只留一个对话入口**：卡片标题栏的「展开对话」是唯一入口；结果卡不再放「查看对话 / 继续追问」
+  这类重复按钮。
+- **可选中 / 可复制**：A/B 文本、AI 文本与理由、浮窗上下文与每一轮台词都显式 `user-select: text`；
+  A 卡、B 卡、AI 判定卡与浮窗每条 AI 回复的「朗读」旁都有 `CopyTextButton`。AI 结果与当前稿一致时
+  复制入口仍保留。
+- **会话缓存**：对话按「媒体 + 起止时间」缓存在内存，切换句子不丢正在磨的对话；该句时间 / A / B 被
+  外部改写后线程判旧，界面提示「已失效」并要求重置，自动判定等非 UI 路径也会从新快照重开。
+  采用后同步线程快照，继续追问不会立刻失效。
+- **模型覆盖**：`settings.json` 的 `ai_arbitrate_base_url` / `ai_arbitrate_model` 为空时逐字段跟随
+  全局 AI 配置。覆盖 Key 与全局 Key **分开加密**：`aikey` 的 `scope='arbitrate'` 存 `aiArbitrateKey`，
+  请求头是 `X-AI-Arbitrate-Key`；覆盖地址是本机 / 局域网时允许空 Key，且**不**把全局 Key 转发给本机
+  服务。
 - **本地兼容**：`core/ai_client.is_local_url()` 认定 loopback / RFC1918 / `.local` /
-  `host.docker.internal`；`AiConfig.allow_no_key=True` 时 `ensure_ready()` 允许空 Key，
-  `_post()` 连空 `Authorization` 都不发。
-- **稳健解析**：`json_from_text()` 先剥 `<think>…</think>`、`<|…|>` 特殊 token 与
-  Markdown 围栏，再兜底取 `{…}`；`_extract_content()` 在 content 为空时回退
-  `reasoning_content`。本地后端不支持 `response_format`（400/404/422）时去掉该字段
-  重发一次，不占重试次数。
-- **Qwen 推理模型**：模型名含 `qwen` / `think` 时，`build_prompt(no_think=True)` 会在
-  user 末尾追加 `/no_think`；否则 LM Studio 里的 Qwen3.8 常把答案全写进
-  `reasoning_content`、content 为空。本地模型还会带 assistant 前缀 `{"text": "`，
-  让模型直接续写 JSON（实测 Qwen3.8 27B 从「只出推理」变为稳定返回 JSON、约 2–5 秒）；
-  云端模型不带前缀。本地模型默认加载 2048 context：本功能最多几百到一千多字，2048
-  已足够，也最省内存。
-- **本地上下文档位**：`settings.json` 的 `ai_local_context` 只支持 2048 / 4096 / 8192，
-  默认 **2048**。设置页只在判定目标是 **本机 loopback LM Studio** 时显示档位与
-  「加载 / 重载本地模型」按钮；远程 API、局域网地址或非 LM Studio 服务不显示/不执行。
-  重载走 `POST /api/ai/local-model/load`：先 `POST /api/v1/models/unload` 卸掉该模型的
-  已加载实例，再 `POST /api/v1/models/load` 带 `context_length` 加载；按钮立即生效。
-  判定前只做一次轻量 status 探测，**只有模型未加载或档位不符才校准一次**；模型已在
-  目标档位时是纯 no-op，绝不每个请求重载 27B。实现集中在 `core/ai_local_model.py`，
-  不污染 `ai_client.py`。
-- **自动判定（P2-4）**：`settings.json` 的 `ai_auto_arbitrate` 默认 `false`。开启后，
-  **只**在 B 引擎复核完成且 A、B 均非空且文本不一致时自动触发一次；同一媒体 + 同一句
-  + 同一 B 文本只自动跑一次，避免选中/重渲染造成重复调用。空白字幕、手动输入线索、
-  单版或两版一致都不会自动触发。切换句子、改 A/B、卡片卸载或点取消都会通过
-  `AbortController` 中断在途请求。不做提示词库第六类，也不做 QaPanel 入口。
-- **取消**：前端用 `AbortController` 真正中断 fetch；服务端那条短请求会自行结束，
-  结果被丢弃。判定请求**不占** `JobManager` 单槽，转写进行中也能用。
-- **设置页三段重构（2026-12-04）**：设置页签升级为 **「Agent 与 AI」**（tab id 保持 `ai`），按使用主次拆为三段克制布局，不再把本地模型埋在二级折叠抽屉：
-  1. **外部 Agent（置顶 · `components/settings/ai/AgentPanel.svelte`）**：合并 `kikusub` CLI 软链与 `kikusub-subtitle` 随包技能，提供统一「一键配置 / 一键更新」与状态展示；
-  2. **本机模型（`components/settings/ai/LocalModelPanel.svelte`）**：直接展示本机 LM Studio 服务地址、模型名、2048/4096/8192 上下文档位与「自动单句判定」开关，服务敏感模式零泄露闭环与双引擎单句判定；仅当指向非 loopback 远程判定地址时才显示判定 Key；
-  3. **软件内直调（`components/settings/ai/AiPanel.svelte`）**：服务软件内「锁轴润色 / 双语翻译」按钮，默认关闭时只展示开关一行（不占屏），开启后展开地址/模型/Key/测试与 `AdvancedParams` 分块参数；使用外部 Agent 托管时可保持关闭。
-  摘要纯函数 `lib/settings/aiFold.ts` 保留（单测在 `desktop/test/settings-ai-fold.test.mjs`）。
-- **回归**：`tests/test_ai_arbitrate.py`（提示词无时间码 / 分语种 / 动态模式 / 预算 /
-  结果校验）、`tests/test_ai_local_model.py`（loopback 限制 / 卸载后重载 / 同档位 no-op）、
-  `tests/test_server_ai.py`（本地无 Key、覆盖 Key、502 重问一次、422 放宽、
-  hint/history 透传、字幕不变、文档位/自动开关）、
-  `desktop/test/arbitration.test.mjs`（上下文 / 分类 / 失效 / 线程键 / 追问裁剪 / 按钮文案 /
-  干净重判请求计划 / 撤销截断）、
-  `desktop/test/floatBox.test.mjs`（浮窗夹取）、
-  `tools/shots/verify_arbitration.mjs`（第三版真实界面）、
-  `tools/shots/verify_arbitration_dialog.mjs`（常驻区 / 空识别提示 / 草稿持久 / 浮窗
-  拖动缩放 / Esc / 发送追问与清空重判分离 / 请求体无旧 history / 撤销同步结果卡 /
-  复制反馈 / 文本可选中 / 单一对话入口）、
-  `tools/shots/verify_settings_ai_fold.mjs`（进阶折叠默认收起 / 已配置默认展开 /
-  手动开合 / 摘要文案 / 导出页无译文引导 —— 见 §3.8.2 末条）。
+  `host.docker.internal`；`AiConfig.allow_no_key=True` 时 `ensure_ready()` 允许空 Key，`_post()` 连空
+  `Authorization` 都不发。
+- **稳健解析**：`json_from_text()` 先剥 `<think>…</think>`、`<|…|>` 特殊 token 与 Markdown 围栏，
+  再兜底取 `{…}`；`_extract_content()` 在 content 为空时回退 `reasoning_content`。本地后端不支持
+  `response_format`（400/404/422）时去掉该字段重发一次，**不占重试次数**。
+- **Qwen 推理模型**：模型名含 `qwen` / `think` 时 `build_prompt(no_think=True)` 在 user 末尾追加
+  `/no_think`；否则 LM Studio 里的 Qwen3.8 常把答案全写进 `reasoning_content`、content 为空。
+  本地模型还带 assistant 前缀 `{"text": "` 让模型直接续写 JSON（实测 Qwen3.8 27B 从「只出推理」
+  变为稳定返回 JSON、约 2–5 秒）；云端模型不带前缀。
+- **本地上下文档位**：`ai_local_context` 只支持 2048 / 4096 / 8192，默认 **2048**。设置页只在判定目标
+  是**本机 loopback LM Studio** 时显示档位与「加载 / 重载本地模型」按钮；远程 API、局域网地址或非
+  LM Studio 服务不显示 / 不执行。重载走 `POST /api/ai/local-model/load`：先 `POST
+  /api/v1/models/unload` 卸掉该模型已加载实例，再 `POST /api/v1/models/load` 带 `context_length`
+  加载。**判定前只做一次轻量 status 探测**，只有模型未加载或档位不符才校准一次；模型已在目标档位时
+  是纯 no-op，**绝不每个请求重载 27B**。实现集中在 `core/ai_local_model.py`。
+- **自动判定**：`ai_auto_arbitrate` 默认 `false`。开启后**只**在 B 引擎复核完成且 A、B 均非空且不一致
+  时自动触发一次；同一媒体 + 同一句 + 同一 B 文本只跑一次。空白字幕、手动输入线索、单版或两版一致都
+  不自动触发。切换句子、改 A/B、卡片卸载或点取消都会用 `AbortController` 中断在途请求。
+- **取消**：前端用 `AbortController` 真正中断 fetch；服务端那条短请求会自行结束，结果被丢弃。
+  判定请求**不占** `JobManager` 单槽，转写进行中也能用。
+- **设置页三段重构**：页签升级为 **「Agent 与 AI」**（tab id 保持 `ai`），按使用主次拆三段，不再把
+  本地模型埋在二级折叠抽屉：
+  1. **外部 Agent（置顶）**：合并 `kikusub` CLI 软链与随包技能，统一「一键配置 / 一键更新」与状态；
+  2. **本机模型**：直接展示 LM Studio 地址、模型名、上下文档位与「自动单句判定」开关；仅当指向非
+     loopback 远程判定地址时才显示判定 Key；
+  3. **软件内直调**：服务「锁轴润色 / 双语翻译」按钮，默认关闭时只展示开关一行（不占屏），开启后展开
+     地址 / 模型 / Key / 测试与分块参数。
+  摘要纯函数 `lib/settings/aiFold.ts` 保留（`desktop/test/settings-ai-fold.test.mjs`）。
+- **回归**：`tests/test_ai_arbitrate.py`、`tests/test_ai_local_model.py`、`tests/test_server_ai.py`、`desktop/test/arbitration.test.mjs`、`desktop/test/floatBox.test.mjs`、`tools/shots/verify_arbitration.mjs`、`verify_arbitration_dialog.mjs`、`verify_settings_ai_fold.mjs`。
 
 #### 3.7.8 片段范围：局部润色 / 局部翻译（2026-11-20）
 
@@ -522,10 +477,7 @@
   规则）。状态只有一份：`store.exporter.clip`，走 `setExportClip()` 进统一历史，
   润色页 / 翻译页 / 断句重排页 / 导出页 / 章节面板「仅处理此片段」读写同一份
   （断句重排的局部替换见 §3.7.11）。
-- **回归**：`tests/test_clip_scope.py`（片段 digest 只绑本段、范围外改动不 409、范围内
-  改动 409、局部译文合并保留范围外、提示词只含本段、任务链路真按范围生成）、
-  `tests/test_clip_range.py`（边界/夹紧/章节平移/文件名标签）、
-  `tools/shots/verify_clip_scope.mjs`（三页共用范围、表格只剩 4 行、一键带入）。
+- **回归**：`tests/test_clip_scope.py`、`tests/test_clip_range.py`、`tools/shots/verify_clip_scope.mjs`。
 
 
 #### 3.7.9 分批发送：Scope × ChunkPlan 唯一模型（2026-12-11 重写）
@@ -569,9 +521,7 @@
   分批开启时 `parseAiPastedSrt()` 按区间合并，保留批外的提案与手改勾选。
 - 复制 / 回填 / 应用只作用于当前批：提案 `source.range` 就是这批，`items.i` 仍是全片序号，
   范围外条目一个字节都不动。润色恒为严格 1:1；翻译的宽严由 §3.7.10 的开关决定。
-- **回归**：`desktop/test/aiChunkPlan.test.mjs`（切分 / 不截断 / Scope 内 / 重切保留前缀）、
-  `tools/shots/verify_chunk_plan_flow.mjs`（432 条改 220 → 2 批且合计仍 432、关再开仍 2 批、
-  复制后不弹遮罩）、`tools/shots/verify_reshape_flow.mjs`（冻结计划 + 逐批推进 + ⌘Z）。
+- **回归**：`desktop/test/aiChunkPlan.test.mjs`、`tools/shots/verify_chunk_plan_flow.mjs`、`tools/shots/verify_reshape_flow.mjs`。
 
 #### 3.7.10 翻译的时间轴对齐（2026-11-20）
 
@@ -591,8 +541,7 @@
   切页 / 重开仍能还原高亮；`items` 仍是契约里的 `{i, before, after, note}`，不新增时间字段。
 - **应用只合并本批**：提案的 `source.range` 是本批区间，`POST /api/translations` 按原始索引
   把这一批译文写进平行轨，范围外译文 / 空位原样保留；一步统一历史，⌘Z 可退。
-- **回归**：`tests/test_translation_align.py`（合并 / 偏差 / 范围外 / 空缺 / 纯文本 /
-  严格开关 / 空槽位应用）、`tools/shots/verify_batch_and_align.mjs`（真实界面）。
+- **回归**：`tests/test_translation_align.py`、`tools/shots/verify_batch_and_align.mjs`。
 
 #### 3.7.11 断句重排的局部范围（2026-11-20）
 
@@ -609,9 +558,7 @@
   相同的覆盖保留原译文），`base` 同步新原文。统一历史仍是一步 ⌘Z 全退。
 - **越界警告**：新稿时间戳明显超出本段时，`core.reshape.diagnose(range_start, range_end)`
   的 `out_of_range` 会在页面上挂高亮横幅；体检不拦路，覆盖仍只替换本段。
-- **回归**：`tests/test_reshape.py`（尾部译文平移 / 只动本段）、
-  `tools/shots/verify_batch_and_align.mjs`（选择范围 → 越界警告 → 覆盖 → 条数 6→5、
-  尾部译文平移 toast）。
+- **回归**：`tests/test_reshape.py`、`tools/shots/verify_batch_and_align.mjs`。
 
 #### 3.7.12 三页统一工作台与「执行通道」（2026-12 K-3 修订）
 
@@ -643,9 +590,7 @@
 - **来源徽标**：统一 `aiEntryLabel()`：本机生成 / 命令行 Agent（`entry=cli`）/ Agent 文件 / 外部回复。
 - **digest 失效禁用应用**：`ai.digestMatch === false` 时 `AiApplyBar` 主按钮禁用；先更新建议再应用。
   禁止一边红字告警、一边留着可点的提交键。
-- **回归**：`tools/shots/verify_global_improvements.mjs`（单入口 / 双模式 / 离线接力 / 异步确认）、
-  `verify_chunk_plan_flow.mjs`（改条数不锁死）、`verify_reshape_flow.mjs`（冻结计划）、
-  `verify_gap_fill.mjs`（补译范围与显式下标保护）。
+- **回归**：`tools/shots/verify_global_improvements.mjs`、`verify_chunk_plan_flow.mjs`、`verify_reshape_flow.mjs`、`verify_gap_fill.mjs`。
 
 #### 3.7.13 外部 CLI、全生命周期托管与提案状态轮询（2026-11-21；2026-12 升级）
 
@@ -721,10 +666,7 @@
 - **四道锁**：① 只复制 / API 生成 / 解析这 N 条；② 按全片条号落位、不做时间轴猜测；
   ③ 服务端只接受显式下标（不是前端裁剪）；④ `before` 校验 + 空值不覆盖 + 一步历史，
   toast 报「写入 N / 保留 M」。
-- **回归**：`tests/test_ai_gap.py`（纯函数 / prompt / 解析 / `/api/ai/jobs` `indices` 补译与越界校验 / 只写名单 / 409 / 一步历史 /
-  空槽位保护 / accept）、`tests/test_i18n.py`（merge 口径）、
-  `tools/shots/verify_gap_fill.mjs`（真实界面：处理范围勾选仅待译与过期 → 复制提示词 → 主表解析取消勾选只写一条 →
-  高级 Sheet 补最后一条 → 已核对译文不变）。
+- **回归**：`tests/test_ai_gap.py`、`tests/test_i18n.py`、`tools/shots/verify_gap_fill.mjs`。
 
 #### 3.7.15 翻译风格记忆库（Style Memory，2026-12-11）
 
@@ -770,7 +712,4 @@
   翻译页「风格校准」下拉（`localStorage: kikusub.styleProfile`）+「收割差异」、
   核对台译文标题栏「记入风格校准」（只在 `hasStyleDiff` 时出现）、
   全片收割抽屉（`StyleHarvestSheet`）、蒸馏弹窗（`StyleDistillSheet`）。
-- **回归**：`tests/test_translation_style.py`（落盘 / 解析 / 候选 / 召回预算 / 块格式 /
-  蒸馏 / 导出）、`tests/test_server_style_memory.py`（CRUD / 候选 / 注入 / 导出 /
-  通过率）、`tests/test_translation_style.py::test_run_translate_injects_style_block_per_chunk`、
-  `tools/shots/verify_style_memory.mjs`（9 段静默闭环）。
+- **回归**：`tests/test_translation_style.py`、`tests/test_server_style_memory.py`、`tools/shots/verify_style_memory.mjs`。
