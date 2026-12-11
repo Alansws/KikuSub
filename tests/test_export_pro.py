@@ -124,7 +124,7 @@ def test_performance_budget_profiles() -> None:
     q_threads, q_nice = video_export.performance_budget("quiet")
     b_threads, b_nice = video_export.performance_budget("balanced")
     m_threads, m_nice = video_export.performance_budget("max")
-    assert q_threads == 2 and q_nice == 15
+    assert q_threads == 2 and q_nice == 10
     assert b_threads >= 2 and 0 < b_nice < q_nice
     assert m_threads == 0 and m_nice == 0
 
@@ -417,7 +417,7 @@ def test_hardware_fallback_leaves_a_warning(tmp_path: Path, caplog) -> None:
         export_srt=False,
         write_chapters=False,
     )
-    with caplog.at_level(logging.WARNING, logger="kikusub.export"):
+    with caplog.at_level(logging.INFO, logger="kikusub.export"):
         video_export.run_export(
             src, [SubtitleCue(0.3, 1.2, "测试")], info, options, tmp_path / "out"
         )

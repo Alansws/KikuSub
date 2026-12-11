@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import io
 import logging
-import math
 import os
 import platform
 import queue
@@ -30,7 +29,7 @@ from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 
-from . import fonts, obs
+from . import export_codec, fonts, obs
 from .i18n import (
     BILINGUAL_SEP,
     bilingual_burn_cues,
@@ -163,74 +162,22 @@ COLOR_SPACES: dict[str, dict] = {
     },
 }
 
-PERFORMANCE_PROFILES: dict[str, dict] = {
-    "quiet": {
-        "label": "后台流畅",
-        "hint": "仅占约 15% CPU 并降低进程优先级，导出时照常办公 / 看视频不卡顿",
-        "nice": 15,
-    },
-    "balanced": {
-        "label": "平衡",
-        "hint": "约占 25–30% CPU，速度与系统流畅度兼顾（默认）",
-        "nice": 5,
-    },
-    "max": {
-        "label": "性能拉满",
-        "hint": "不限线程全力冲刺，人不在电脑旁时最快出片",
-        "nice": 0,
-    },
-}
+PERFORMANCE_PROFILES: dict[str, dict] = export_codec.PERFORMANCE_PROFILES
 
-PRESETS: dict[str, dict] = {
-    "small": {
-        "label": "轻量分享",
-        "factor": 0.56,
-        "quality": 78,
-        "hint": "画质 78（≈ RF 24）：体积最小，适合发群 / 传网盘。",
-    },
-    "balanced": {
-        "label": "平台推荐",
-        "factor": 1.0,
-        "quality": 84,
-        "hint": "画质 84（≈ RF 22）：1080p 官方推荐区间中位，平台二压前最稳。",
-    },
-    "high": {
-        "label": "高画质",
-        "factor": 1.67,
-        "quality": 90,
-        "hint": "画质 90（≈ RF 20）：保留更多纹理与暗部细节。",
-    },
-    "ultra": {
-        "label": "母版收藏",
-        "factor": 2.67,
-        "quality": 96,
-        "hint": "画质 96（≈ RF 17）：接近源画质的收藏 / 二创档。",
-    },
-}
-
-# --------------------------------------------------------------------------- 码控（对标 HandBrake）
-
-# 两态码控：`quality` = 恒定质量（CQ，体积随画面复杂度浮动）；
-# `bitrate` = 平均码率（ABR，用来卡体积；复杂画面仍可临时冲高，不是 CBR）。
-RATE_CONTROLS = ("quality", "bitrate")
-DEFAULT_RATE_CONTROL = "quality"
-# 统一画质刻度：0–100，**高 = 好**。内部再换算成各编码器的原生刻度。
-QUALITY_RANGE = (0.0, 100.0)
-DEFAULT_QUALITY = 84.0
-# 平均码率（kbps）；0 = 未指定 → 回退到档位阶梯（旧算法，向后兼容）。
-DEFAULT_BITRATE_KBPS = 0
-BITRATE_RANGE_KBPS = (300, 100_000)
+# 码率阶梯、画质换算、编码器参数全部在 `core/export_codec.py`（Wave 5 抽离）。
+# 这里只保留公开名字的薄转发，旧调用方（路由 / 单测 / CLI）不用改 import。
+PRESETS: dict[str, dict] = export_codec.PRESETS
+RATE_CONTROLS = export_codec.RATE_CONTROLS
+DEFAULT_RATE_CONTROL = export_codec.DEFAULT_RATE_CONTROL
+QUALITY_RANGE = export_codec.QUALITY_RANGE
+DEFAULT_QUALITY = export_codec.DEFAULT_QUALITY
+DEFAULT_BITRATE_KBPS = export_codec.DEFAULT_BITRATE_KBPS
+BITRATE_RANGE_KBPS = export_codec.BITRATE_RANGE_KBPS
 
 MODES = {"burn", "soft", "copy"}
 
 # 基准码率（H.264 30fps，按等价 16:9 像素高度连续插值；1080p 推荐 9 Mbps，4K 30 Mbps）。
-_BITRATE_LADDER = (
-    (480, 2_400_000),
-    (720, 5_000_000),
-    (1080, 9_000_000),
-    (1440, 16_000_000),
-    (2160, 30_000_000),
-)
+_BITRATE_LADDER = export_codec.BITRATE_LADDER
 
 # --------------------------------------------------------------------------- 字幕样式
 
@@ -527,12 +474,16 @@ class ExportOptions:
     track: str = "source"
     lang: str = ""
     resolution: str = "1080p"
-    preset: str = "balanced"
+    # 感知画质档位（compact / standard / high / near_lossless / archive）；
+    # 旧 key（small / balanced / high / ultra）由 `export_codec.resolve_preset()` 平滑映射。
+    preset: str = "standard"
     # 画幅比例（source / 9:16 / 16:9 / 3:4 / 4:5 / 1:1）与构图填充（cover / blur / pad）
     aspect: str = "source"
     fit_mode: str = "cover"
     # 编码格式（h264 / hevc）
     codec: str = "h264"
+    # 编码引擎（auto = 智能推荐；hardware = 强制 VideoToolbox；software = 强制软编）
+    encoder_engine: str = export_codec.ENGINE_AUTO
     # 码控（对标 HandBrake）：quality = 恒定质量（体积随画面浮动）；
     # bitrate = 平均码率（用码率卡体积，复杂画面仍可临时冲高，不是 CBR）。
     rate_control: str = DEFAULT_RATE_CONTROL
@@ -603,8 +554,10 @@ class ExportOptions:
             raise ExportError(f"未知字幕轨：{self.track}")
         if self.resolution not in RESOLUTIONS:
             raise ExportError(f"未知分辨率：{self.resolution}")
-        if self.preset not in PRESETS:
-            raise ExportError(f"未知码率档位：{self.preset}")
+        if not export_codec.is_quality_tier(self.preset):
+            raise ExportError(f"未知画质档位：{self.preset}")
+        if self.encoder_engine not in export_codec.ENCODER_ENGINES:
+            raise ExportError(f"未知编码引擎：{self.encoder_engine}")
         if self.aspect not in ASPECT_RATIOS:
             raise ExportError(f"未知画幅比例：{self.aspect}")
         if self.fit_mode not in FIT_MODES:
@@ -689,6 +642,20 @@ class ExportPlan:
     vt_quality: int = 0
     # 文件名里的码控标签（cq84 / 8M）。
     rate_tag: str = ""
+    # 感知档位与编码引擎（Wave 5）：界面据此显示「H.265 硬编 · VT CQ 72 + 空间 AQ」。
+    quality_tier: str = "standard"
+    encoder_requested: str = export_codec.ENGINE_AUTO
+    encoder_engine: str = export_codec.ENGINE_AUTO
+    encoder_label: str = ""
+    vt_spatial_aq: bool = False
+    ten_bit: bool = False
+    # ABR 防呆：原片真实码率、当前 bpp、安全区间与健康度（界面据此给警告 / 一键修正）。
+    source_video_bitrate: int = 0
+    bitrate_bpp: float = 0.0
+    bitrate_health: str = "ok"
+    safe_min_kbps: int = 0
+    safe_max_kbps: int = 0
+    bitrate_hint: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -726,6 +693,18 @@ class ExportPlan:
             "crf": self.crf,
             "vt_quality": self.vt_quality,
             "rate_tag": self.rate_tag,
+            "quality_tier": self.quality_tier,
+            "encoder_requested": self.encoder_requested,
+            "encoder_engine": self.encoder_engine,
+            "encoder_label": self.encoder_label,
+            "vt_spatial_aq": self.vt_spatial_aq,
+            "ten_bit": self.ten_bit,
+            "source_video_bitrate": self.source_video_bitrate,
+            "bitrate_bpp": self.bitrate_bpp,
+            "bitrate_health": self.bitrate_health,
+            "safe_min_kbps": self.safe_min_kbps,
+            "safe_max_kbps": self.safe_max_kbps,
+            "bitrate_hint": self.bitrate_hint,
         }
 
 
@@ -939,83 +918,6 @@ def compute_target_dimensions(
     return width, height, aspect_changed, clamped
 
 
-def _base_bitrate_for_pixels(width: int, height: int) -> int:
-    """按等价 16:9 像素高度连续插值基准码率（竖屏 1080×1920 与横屏 1920×1080 同档）。"""
-    eq_h = math.sqrt(max(1, int(width) * int(height)) * 9.0 / 16.0)
-    if eq_h <= _BITRATE_LADDER[0][0]:
-        return _BITRATE_LADDER[0][1]
-    for idx in range(1, len(_BITRATE_LADDER)):
-        h0, b0 = _BITRATE_LADDER[idx - 1]
-        h1, b1 = _BITRATE_LADDER[idx]
-        if eq_h <= h1:
-            t = (eq_h - h0) / max(1.0, h1 - h0)
-            return int(round(b0 + (b1 - b0) * t))
-    return _BITRATE_LADDER[-1][1]
-
-
-def compute_video_bitrate(
-    width: int,
-    height: int,
-    preset: str,
-    *,
-    codec: str = "h264",
-    fps: float = 0.0,
-    source_bitrate: int = 0,
-    source_codec: str = "",
-) -> int:
-    """计算目标视频码率（综合像素面积、质量档位、高帧率补偿、编码效率与源码率上限）。"""
-    factor = float(PRESETS[preset]["factor"])
-    base = _base_bitrate_for_pixels(width, height)
-    fps_mul = 1.65 if fps > 90.0 else (1.35 if fps > 45.0 else 1.0)
-    codec_mul = 0.72 if codec == "hevc" else 1.0
-    target = int(round(base * factor * fps_mul * codec_mul))
-    if source_bitrate > 0:
-        # 源片是高效 HEVC/AV1 转 H.264 时，同画质通常需要略高码率，放宽上限避免压糊
-        transcode_boost = 1.35 if (codec == "h264" and source_codec in {"hevc", "av1", "vp9"}) else 1.0
-        cap_factor = (1.35 if preset in ("high", "ultra") else 1.15) * transcode_boost
-        target = min(target, int(source_bitrate * cap_factor))
-    return max(300_000, target)
-
-
-def quality_to_crf(quality: float) -> float:
-    """统一画质刻度 0–100（高 = 好）→ x264 / x265 的 ``-crf``（0–51，低 = 好）。
-
-    一条直线：``rf = 51 - 0.35 * q``。三个锚点来自官方推荐区间而不是拍脑袋：
-
-    - ``q=84 → RF 21.6``：1080p 推荐 20–24 的中位（HandBrake 官方文档）；
-    - ``q=78 → RF 23.7`` / ``q=90 → RF 19.5``：轻量与高画质；
-    - ``q=96 → RF 17.4``：母版收藏；``q=100 → RF 16`` 已是「几乎无损」那侧。
-
-    刻度是对数的（RF 每 ±6，码率约翻倍），所以直线映射在常用区间里足够均匀；
-    真要看原始刻度，界面会把换算后的 RF 一起显示出来。
-    """
-    low, high = QUALITY_RANGE
-    q = max(low, min(high, float(quality)))
-    return round(max(0.0, min(51.0, 51.0 - 0.35 * q)), 1)
-
-
-def quality_to_vt_q(codec: str, quality: float) -> int:
-    """统一画质刻度 → Apple VideoToolbox 的 ``-q:v``（0–100，**高 = 好**，方向相反）。
-
-    两套刻度**不可互换**（HandBrake 明确：x264 RF 25 ≠ x265 RF 25 ≠ VT 25），
-    这里按本机 2026-12-10 实测点做线性换算，锚点（同素材 1080p59.94 / 12s）：
-
-    - ``h264_videotoolbox``：q55 3.24 / **q60 4.33** / q65 5.74 / q70 9.61 Mbps
-      —— q60 正好等于 ``libx264 -crf 22`` 的 4.30 Mbps；
-    - ``hevc_videotoolbox``：q40 0.94 / q50 1.41 / **q60 2.67** / q70 6.23 Mbps
-      —— q60 落在 ``libx265 -crf 22``（2.39）与 ``-crf 20``（3.57）之间。
-
-    所以两条线的斜率分别是 2.6 / 2.9 个 q 点每 RF。换素材会偏一点，但方向与
-    量级是对的；真要逐帧对拍就切回软编看 RF。
-    """
-    rf = quality_to_crf(quality)
-    if codec == "hevc":
-        value = 60.0 + (21.4 - rf) * 2.9
-    else:
-        value = 60.0 + (22.0 - rf) * 2.6
-    return int(round(max(1.0, min(100.0, value))))
-
-
 def rate_tag(options: "ExportOptions", bitrate: int = 0) -> str:
     """文件名里的码控标签：``cq84`` / ``8M``；仅封装沿用旧档位名（画质无意义）。"""
     if options.mode == "copy":
@@ -1030,21 +932,13 @@ def rate_tag(options: "ExportOptions", bitrate: int = 0) -> str:
     return f"{text}M"
 
 
-def performance_budget(profile: str) -> tuple[int, int]:
-    """返回 `(threads, nice_level)`；`threads == 0` 表示 FFmpeg 自动全核。
-
-    **不要用 `-threads N` 去限速**：它同时钉死了解码线程、滤镜线程与（软编时）
-    x264/x265 的帧线程。本机实测 1080p 60s：`libx264 -threads 2/4` 反而从 3.5s
-    掉到 7.5s（线程被钉死，lookahead 拿不到并行度）。所以三档只在 **滤镜线程**
-    上收敛，`-threads` 一律交给 FFmpeg 自己分配。
-    """
-    key = profile if profile in PERFORMANCE_PROFILES else "balanced"
-    cores = max(2, os.cpu_count() or 4)
-    return {
-        "quiet": (2, int(PERFORMANCE_PROFILES["quiet"]["nice"])),
-        "balanced": (max(2, min(4, cores // 3)), int(PERFORMANCE_PROFILES["balanced"]["nice"])),
-        "max": (0, int(PERFORMANCE_PROFILES["max"]["nice"])),
-    }[key]
+# 码率阶梯 / 画质换算 / 编码器参数的实现在 `core/export_codec.py`（Wave 5 抽离）。
+# 这些名字保留给旧调用方（路由 / 单测 / CLI），行为与签名不变。
+_base_bitrate_for_pixels = export_codec._base_bitrate_for_pixels
+compute_video_bitrate = export_codec.compute_video_bitrate
+quality_to_crf = export_codec.quality_to_crf
+quality_to_vt_q = export_codec.quality_to_vt_q
+performance_budget = export_codec.performance_budget
 
 
 @lru_cache(maxsize=8)
@@ -1149,14 +1043,14 @@ def source_audio_copyable(info: "SourceInfo") -> bool:
     return codec in _COPYABLE_AUDIO
 
 
-def _pipeline_hint(options: "ExportOptions", *, same_size: bool) -> str:
-    """规划阶段能给出的管线提示：界面用它显示「硬件零拷贝 / 硬件加速 / 无损直切」。"""
+def _pipeline_hint(options: "ExportOptions", *, same_size: bool, engine: str = "") -> str:
+    """规划阶段能给出的管线提示：界面用它显示「硬件零拷贝 / 硬件加速 / 软件编码」。"""
     if options.mode == "copy":
         return "无损直切"
-    if platform.system() == "Darwin" and options.mode == "soft" and same_size:
-        # soft 同尺寸在 macOS 走 videotoolbox_vld 零拷贝（见 run_export）。
-        return "硬件零拷贝"
-    if platform.system() == "Darwin":
+    if engine == export_codec.ENGINE_HARDWARE:
+        if platform.system() == "Darwin" and options.mode == "soft" and same_size:
+            # soft 同尺寸在 macOS 走 videotoolbox_vld 零拷贝（见 run_export）。
+            return "硬件零拷贝"
         return "硬件加速"
     return "软件编码"
 
@@ -1305,6 +1199,11 @@ def plan_export(
             rate_control=options.rate_control,
             quality=options.quality,
             rate_tag=options.preset,
+            quality_tier=export_codec.resolve_preset(options.preset),
+            encoder_requested=options.encoder_engine,
+            encoder_engine="copy",
+            encoder_label="无损复制",
+            source_video_bitrate=int(video_bitrate),
         )
 
     width, height, aspect_changed, clamped = compute_target_dimensions(
@@ -1313,6 +1212,22 @@ def plan_export(
     tonemap_hdr = bool(source.is_hdr and options.color_space in {"auto", "bt709"})
 
     quality_mode = options.rate_control == "quality"
+    # 画质模式下真正生效的是滑杆值，档位只是它的「最近锚点」；码率模式下档位参与阶梯。
+    tier_key = (
+        export_codec.nearest_tier(options.quality)
+        if quality_mode
+        else export_codec.resolve_preset(options.preset)
+    )
+    engine = export_codec.resolve_engine(
+        options.codec, options.rate_control, options.performance, options.encoder_engine
+    )
+    caps = export_codec.video_toolbox_features()
+    ten_bit = export_codec.use_10bit(
+        options.codec,
+        keep_10bit_hdr=bool(source.is_hdr and not tonemap_hdr and options.codec == "hevc"),
+        rate_control=options.rate_control,
+        quality=options.quality,
+    )
     if quality_mode:
         # CQ：码率不是输入，体积由画面复杂度决定。给 0 而不是编一个数 ——
         # 界面据此显示「体积随画面浮动」，想要数字就走采样试编（/api/export/estimate）。
@@ -1340,8 +1255,41 @@ def plan_export(
     else:
         estimated = 0
 
-    estimated_seconds = max(2.0, timeline / max(0.4, estimate_speed_x(source, options, plan_size=(width, height)))) if timeline else 0.0
-    pipeline_hint = _pipeline_hint(options, same_size=not aspect_changed and not tonemap_hdr)
+    # ABR 防呆（Wave 5）：界面要显示「原片 1080p · 9.8 Mbps」「bpp 0.061 · 安全」，
+    # 并在过低 / 过高时给出可执行建议。画质模式下没有目标码率，只给安全区间参考。
+    safe_min_kbps, safe_max_kbps = export_codec.safe_bitrate_window(
+        width, height, source.fps, codec=options.codec, source_bitrate=source.video_bitrate
+    )
+    effective_kbps = int(round(video_bitrate / 1000)) if video_bitrate else 0
+    bpp = (
+        export_codec.bitrate_bpp(effective_kbps, width, height, source.fps)
+        if effective_kbps
+        else 0.0
+    )
+    health = (
+        export_codec.bitrate_health(
+            effective_kbps,
+            width,
+            height,
+            source.fps,
+            codec=options.codec,
+            source_bitrate=source.video_bitrate,
+        )
+        if (not quality_mode and effective_kbps)
+        else "ok"
+    )
+    hint = export_codec.bitrate_hint(health, safe_min_kbps, safe_max_kbps)
+    if health == "low" and hint:
+        warnings.append(hint)
+    elif health == "high" and hint:
+        warnings.append(hint)
+    if ten_bit and options.codec == "hevc":
+        warnings.append("H.265 10-bit 已启用：暗部色带更干净，编码体积约 +5%（Apple 生态原生支持）。")
+
+    estimated_seconds = max(2.0, timeline / max(0.4, estimate_speed_x(source, options, plan_size=(width, height), engine=engine))) if timeline else 0.0
+    pipeline_hint = _pipeline_hint(
+        options, same_size=not aspect_changed and not tonemap_hdr, engine=engine
+    )
 
     if source.is_hdr and options.color_space == "keep" and options.codec == "h264":
         warnings.append("HDR 原片保持原色彩且使用 8-bit H.264 可能在部分平台偏色；建议开启「转 Rec.709 (SDR)」或改用 H.265。")
@@ -1388,9 +1336,28 @@ def plan_export(
         rate_control=options.rate_control,
         quality=options.quality,
         bitrate_estimated=quality_mode,
-        crf=quality_to_crf(options.quality) if quality_mode else 0.0,
+        crf=quality_to_crf(options.quality, options.codec) if quality_mode else 0.0,
         vt_quality=quality_to_vt_q(options.codec, options.quality) if quality_mode else 0,
         rate_tag=rate_tag(options, video_bitrate),
+        quality_tier=tier_key,
+        encoder_requested=options.encoder_engine,
+        encoder_engine=engine,
+        encoder_label=export_codec.encoder_label(
+            options.codec,
+            engine,
+            options.rate_control,
+            options.quality,
+            bitrate_kbps=effective_kbps,
+            spatial_aq=bool(caps.get("spatial_aq")),
+        ),
+        vt_spatial_aq=bool(caps.get("spatial_aq")) and engine == export_codec.ENGINE_HARDWARE,
+        ten_bit=ten_bit,
+        source_video_bitrate=int(source.video_bitrate or 0),
+        bitrate_bpp=bpp,
+        bitrate_health=health,
+        safe_min_kbps=safe_min_kbps,
+        safe_max_kbps=safe_max_kbps,
+        bitrate_hint=hint,
     )
 
 
@@ -1440,6 +1407,8 @@ def estimate_output_size(
         performance=options.performance,
         rate_control="quality",
         quality=options.quality,
+        # 试算必须用**真正会跑的编码器**，否则「预计体积」与成片不是同一套参数。
+        engine=plan.encoder_engine,
     )
     filter_complex = compose_video_filter(
         "0:v",
@@ -1496,29 +1465,49 @@ def estimate_output_size(
     }
 
 
-def _baseline_speed_x(mode: str, codec: str, performance: str) -> float:
+def _baseline_speed_x(
+    mode: str, codec: str, performance: str, engine: str = export_codec.ENGINE_AUTO
+) -> float:
     """本机实测基准倍速（M4 Pro / FFmpeg 9.0.2，1080p 同尺寸 SDR）。
 
-    这些数字来自 `tools/eval/bench_export.py` 的复跑结果，不是拍脑袋：改编码参数
-    之后必须重新跑基准并同步这里的表，否则「预计 32 分钟、实测 7 分钟」会再回来。
+    **必须按「实际引擎」分表**：Wave 5 起 H.264 画质优先默认走软编（5.7×），
+    而强制硬编是 8.3×；H.265 强制软编只有 1.8×（x265 medium），拿 8.2× 去估
+    会把「预计 2 分钟」写成「预计 15 秒」。数字来自 `tools/eval/bench_export.py`
+    与补充的强制引擎实测（`docs/export-benchmark-2026-12.md` §5.4），
+    改编码参数之后必须重新跑基准并同步这里。
     """
-    # 键 = (mode, codec)；值 = [quiet, balanced, max]
+    resolved = (
+        engine
+        if engine in (export_codec.ENGINE_HARDWARE, export_codec.ENGINE_SOFTWARE)
+        else export_codec.resolve_engine(codec, "quality", performance, engine)
+    )
+    # 键 = (mode, codec, engine)；值 = [quiet, balanced, max]
     table = {
-        ("soft", "h264"): (6.0, 7.4, 15.0),
-        ("soft", "hevc"): (6.2, 6.9, 11.5),
-        ("burn", "h264"): (7.3, 6.5, 13.3),
-        ("burn", "hevc"): (6.9, 7.0, 11.5),
-        ("copy", "h264"): (200.0, 200.0, 200.0),
-        ("copy", "hevc"): (200.0, 200.0, 200.0),
+        ("soft", "h264", "hardware"): (8.3, 8.3, 8.3),
+        ("soft", "h264", "software"): (9.6, 5.7, 5.7),
+        ("soft", "hevc", "hardware"): (7.3, 8.2, 8.5),
+        ("soft", "hevc", "software"): (2.0, 1.8, 1.6),
+        ("burn", "h264", "hardware"): (8.4, 8.4, 8.4),
+        ("burn", "h264", "software"): (9.6, 6.3, 6.2),
+        ("burn", "hevc", "hardware"): (8.0, 8.1, 8.2),
+        ("burn", "hevc", "software"): (2.0, 1.8, 1.6),
+        ("copy", "h264", "hardware"): (200.0, 200.0, 200.0),
+        ("copy", "hevc", "hardware"): (200.0, 200.0, 200.0),
     }
-    row = table.get((mode, codec), (5.0, 5.0, 5.0))
+    row = table.get((mode, codec, resolved), (5.0, 5.0, 5.0))
     index = {"quiet": 0, "balanced": 1, "max": 2}.get(performance, 1)
     return row[index]
 
 
-def estimate_speed_x(info: "SourceInfo", options: "ExportOptions", *, plan_size: tuple[int, int]) -> float:
-    """估算实际倍速（× 片长），按模式 / 编码 / 分辨率 / HDR 逐层打折。"""
-    speed = _baseline_speed_x(options.mode, options.codec, options.performance)
+def estimate_speed_x(
+    info: "SourceInfo",
+    options: "ExportOptions",
+    *,
+    plan_size: tuple[int, int],
+    engine: str = export_codec.ENGINE_AUTO,
+) -> float:
+    """估算实际倍速（× 片长），按模式 / 编码 / **引擎** / 分辨率 / HDR 逐层打折。"""
+    speed = _baseline_speed_x(options.mode, options.codec, options.performance, engine)
     width, height = plan_size
     short_side = min(width, height) if width > 0 else 1080
     if short_side >= 2000:
@@ -2124,125 +2113,9 @@ def _progress_reader(
             pass
 
 
-def _encoder_args(
-    bitrate: int,
-    *,
-    codec: str = "h264",
-    tag_bt709: bool = True,
-    keep_10bit_hdr: bool = False,
-    performance: str = "balanced",
-    threads: int = 0,
-    hardware_input: bool = False,
-    rate_control: str = "bitrate",
-    quality: float = DEFAULT_QUALITY,
-) -> list[list[str]]:
-    """返回依次尝试的编码参数：先硬件 VideoToolbox、后 CPU 软编。
-
-    VideoToolbox 的 `Threading capabilities: none`——`-threads` 对硬件编码器无效，
-    三档性能差异必须靠 `-prio_speed` / `-power_efficient` 与软编 `-preset` 拉开
-    （清单 F7 / P-B2）。`-allow_sw 0` 强制真硬件：参数不兼容时显式失败并由外层
-    `variants` 回退到 libx264/libx265，而不是静默降级到极慢的软件实现。
-
-    码控两态（2026-12）：
-    - ``rate_control="quality"``：软编 ``-crf``、硬编 ``-q:v``，**都不带 ``-b:v``**。
-      这才是 HandBrake 的默认口径——复杂画面自动多给码率，不会像 VBV 那样硬削。
-    - ``rate_control="bitrate"``：``-b:v`` + ``-maxrate 1.45×`` + ``-bufsize 2.5×``。
-      这是**平均码率**（ABR）而不是恒定码率：峰值允许冲到 1.45 倍，简单画面把余量
-      还回来，所以「按体积控制」和「复杂画面不崩」可以同时成立。
-    """
-    color_flags = (
-        ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"]
-        if tag_bt709
-        else []
-    )
-    profile = performance if performance in PERFORMANCE_PROFILES else "balanced"
-    # 软编档位：quiet 走更快的 preset（占用更低），max 走更慢但更高的质量。
-    sw_preset = {"quiet": "faster", "balanced": "medium", "max": "slow"}[profile]
-    # 硬件编码器专属档位参数（仅在 VideoToolbox 上存在，软编不能带）。
-    vt_tuning = {
-        "quiet": ["-power_efficient", "1", "-realtime", "0"],
-        "balanced": ["-realtime", "0"],
-        "max": ["-prio_speed", "1", "-power_efficient", "0", "-realtime", "0"],
-    }[profile]
-    vt_threads = ["-threads", str(threads)] if threads > 0 else []
-    # 零拷贝把帧留在 `videotoolbox_vld` 里：此时**绝不能**再传 `-pix_fmt`，
-    # 否则 FFmpeg 会插入一个 auto_scale 想做格式转换 → 直接 "Impossible to convert"。
-    hw_pix = [] if hardware_input else ["-pix_fmt"]
-    if rate_control == "quality":
-        # 硬编 0–100（高=好），软编 0–51（低=好）：方向相反，绝不能用同一个数字。
-        rate_hw = ["-q:v", str(quality_to_vt_q(codec, quality))]
-        rate_sw = ["-crf", f"{quality_to_crf(quality):.1f}"]
-    else:
-        maxrate = max(500_000, int(bitrate * 1.45))
-        bufsize = max(1_000_000, int(bitrate * 2.5))
-        rate_hw = ["-b:v", str(bitrate), "-maxrate", str(maxrate), "-bufsize", str(bufsize)]
-        rate_sw = list(rate_hw)
-    # H.264 的 VideoToolbox 编码器在 Apple Silicon 上吞吐恒为 ~7.4×，任何 VT 选项都
-    # 拉不动；而 libx264 veryfast 实测 ~16×。所以 `max` 档的 h264 **优先软编**，
-    # quiet/balanced 仍走硬编（功耗与发热优先）。hevc 相反：硬编 + prio_speed 最快。
-    if codec == "h264" and profile == "max":
-        return [
-            [
-                "-c:v", "libx264",
-                "-profile:v", "high",
-                "-preset", "veryfast",
-                *rate_sw,
-                "-pix_fmt", "yuv420p",
-                *color_flags,
-            ],
-            [
-                "-c:v", "h264_videotoolbox",
-                "-profile:v", "high",
-                *rate_hw,
-                "-allow_sw", "0",
-                *vt_tuning,
-                *vt_threads,
-                *hw_pix, *(["yuv420p"] if hw_pix else []),
-                *color_flags,
-            ],
-        ]
-    if codec == "hevc":
-        pix_hw = "p010le" if keep_10bit_hdr else "yuv420p"
-        pix_sw = "yuv420p10le" if keep_10bit_hdr else "yuv420p"
-        hardware = [
-            "-c:v", "hevc_videotoolbox",
-            "-tag:v", "hvc1",
-            *rate_hw,
-            "-allow_sw", "0",
-            *vt_tuning,
-            *vt_threads,
-            *hw_pix, *([pix_hw] if hw_pix else []),
-            *color_flags,
-        ]
-        software = [
-            "-c:v", "libx265",
-            "-tag:v", "hvc1",
-            "-preset", sw_preset,
-            *rate_sw,
-            "-pix_fmt", pix_sw,
-            *color_flags,
-        ]
-        return [hardware, software]
-
-    hardware = [
-        "-c:v", "h264_videotoolbox",
-        "-profile:v", "high",
-        *rate_hw,
-        "-allow_sw", "0",
-        *vt_tuning,
-        *vt_threads,
-        *hw_pix, *(["yuv420p"] if hw_pix else []),
-        *color_flags,
-    ]
-    software = [
-        "-c:v", "libx264",
-        "-profile:v", "high",
-        "-preset", sw_preset,
-        *rate_sw,
-        "-pix_fmt", "yuv420p",
-        *color_flags,
-    ]
-    return [hardware, software]
+def _encoder_args(*args, **kwargs):
+    """薄转发到 `export_codec.encoder_args()`（Wave 5 抽离，签名向后兼容）。"""
+    return export_codec.encoder_args(*args, **kwargs)
 
 
 def _unique_path(path: Path) -> Path:
@@ -2454,9 +2327,16 @@ def _run_export_one(
     # 不用 blur/pad 构图」才成立——其余情况仍走 CPU 滤镜链，否则滤镜图根本对不上。
     zero_copy = bool(
         use_hw_decode
+        and plan.encoder_engine == export_codec.ENGINE_HARDWARE
         and options.mode == "soft"
         and platform.system() == "Darwin"
         and not plan.tonemap_hdr
+        # HDR 保持原色彩要 10-bit：零拷贝路径里帧是 8-bit videotoolbox_vld，
+        # 走这条路会把 10-bit 悄悄压成 8-bit（色带），所以有 10-bit 需求时退出零拷贝。
+        and not (info.is_hdr and options.codec == "hevc")
+        # 带旋转元数据的竖屏（coded 横屏 + rotation=90）需要一次变换；
+        # 零拷贝不进滤镜图，会把画面按编码尺寸输出成横屏。
+        and abs(int(info.rotation or 0)) % 180 != 90
         and options.aspect == "source"
         and info.width == plan.width
         and info.height == plan.height
@@ -2670,9 +2550,10 @@ def _run_export_one(
                 hardware_input=zero_copy,
                 rate_control=plan.rate_control,
                 quality=plan.quality,
+                engine=plan.encoder_engine,
             )
             variants = []
-            if use_hw_decode:
+            if use_hw_decode and plan.encoder_engine == export_codec.ENGINE_HARDWARE:
                 # 首选：硬解 + 硬编；若某格式不支持硬解，退回软解 + 硬编，最后软解 + 软编
                 variants.append(assemble_prefix(True) + encoders[0] + tail_args)
             for enc in encoders:

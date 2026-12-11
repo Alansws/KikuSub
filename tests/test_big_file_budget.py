@@ -141,7 +141,11 @@ BUDGET = {
     # 2026-12-12（Wave 4 字体系统重构）：字体的 cmap 解析 / 回退链 / 折行 / 绘制
     #              整块搬进 `core/fonts.py`，`_text_layer` 改成「算行 → 交给 fonts 画」。
     #              实测 3568 → 3264，预算按实测下调。
-    "core/video_export.py": 3264,
+    # 2026-12-12（Wave 5 编码参数体系）：码率阶梯 / 画质换算 / 编码器参数 / 性能预算
+    #              整块搬进 `core/export_codec.py`，这里只留薄转发 + 规划接线。
+    #              实测 3264 → 3145（引擎解析、ABR 护栏、零拷贝守卫与按引擎分表的耗时预估已算在内），
+    #              仍比 Wave 4 的 3264 净减 122 行，按实测下调。
+    "core/video_export.py": 3145,
     "core/transcribe.py": 2289,
     "core/ai_local_batch.py": 2177,
     "core/qwen_ctc.py": 1786,
@@ -161,7 +165,9 @@ BUDGET = {
     # 2026-12-12（Wave 4）：导出域请求体（样式 / 字幕导出）整块搬进
     # `lib/exportTypes.ts`，`api.ts` 只留再导出（+7 行）与删掉的 5 个 interface，
     # 3411 → 3362，预算按实测下调。
-    "desktop/renderer/src/lib/api.ts": 3362,
+    # 2026-12-12（Wave 5 导出参数）：导出成片 API 的类型（源片 / 规划 / 请求体 /
+    #              结果）整块搬进 `lib/exportApi.ts`，实测 3397 → 3214，按实测下调。
+    "desktop/renderer/src/lib/api.ts": 3214,
     "tools/kikusub/kikusub.py": 5788,
     # ---- 原有两条（前端，2026-11-13 起冻结）：
     # 2026-12-11（S9 解环）：store 删掉 cueInsert / trackRemoval 两条再导出，2990 → 2988。
