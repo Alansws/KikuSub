@@ -17,9 +17,11 @@ import {
   type ExportAspect,
   type ExportCodec,
   type ExportColorSpace,
+  type ExportEncoderEngine,
   type ExportFitMode,
   type ExportPerformance,
   type ExportOptionsPayload,
+  type ExportPreset,
   type ExportRateControl,
   type ExportPlan,
   type ExportResult,
@@ -68,11 +70,9 @@ import { clipCaption, isFullClip, normalizeClip, type ClipScope } from './clipRa
 import { cuesWithIds, type ReplaceAllCue } from './replaceAllCues';
 import {
   exportAspectLabel,
-  exportCodecLabel,
   exportColorSpaceLabel,
   exportFitModeLabel,
   exportModeLabel,
-  exportPerformanceLabel,
   exportResolutionLabel,
   exportTrackLabel,
   shortPath,
@@ -944,13 +944,16 @@ export const exporter = $state({
   track: 'source' as 'source' | 'target' | 'both',
   lang: 'zh-Hans',
   resolution: '1080p' as 'source' | '2160p' | '1440p' | '1080p' | '720p' | '480p',
-  preset: 'balanced' as 'small' | 'balanced' | 'high' | 'ultra',
+  /** 感知画质档位（Wave 5 的 5 档；旧 small/balanced/high/ultra 由 store 归一）。 */
+  preset: 'standard' as ExportPreset,
   /** 码控两态：quality = 恒定质量（默认）；bitrate = 平均码率。 */
   rateControl: 'quality' as ExportRateControl,
-  /** 统一画质刻度 0–100（高 = 好）。84 ≈ RF 21.6 ≈ 硬编 CQ 60。 */
-  quality: 84,
+  /** 统一画质刻度 0–100（高 = 好）。38 = standard ≈ RF 21.5 ≈ 硬编 CQ 66。 */
+  quality: 38,
   /** 平均码率（kbps）；0 = 按档位阶梯自动。 */
   bitrateKbps: 0,
+  /** 编码引擎策略：auto = 智能推荐（默认）；hardware / software 强制指定。 */
+  engine: 'auto' as ExportEncoderEngine,
   aspect: 'source' as ExportAspect,
   fitMode: 'cover' as ExportFitMode,
   codec: 'h264' as ExportCodec,
@@ -1556,6 +1559,7 @@ export function currentExportUiState(): ExportUiState {
     rateControl: exporter.rateControl,
     quality: exporter.quality,
     bitrateKbps: exporter.bitrateKbps,
+    engine: exporter.engine,
     aspect: exporter.aspect,
     fitMode: exporter.fitMode,
     codec: exporter.codec,
@@ -1763,33 +1767,12 @@ export function setExportFitMode(fitMode: ExportFitMode) {
   );
 }
 
-export function setExportCodec(codec: ExportCodec) {
-  editExportUi(
-    'codec',
-    (from, to) => `视频编码 ${exportCodecLabel(from.codec)} → ${exportCodecLabel(to.codec)}`,
-    () => {
-      exporter.codec = codec;
-      invalidateEstimate();
-    },
-  );
-}
-
 export function setExportColorSpace(colorSpace: ExportColorSpace) {
   editExportUi(
     'colorSpace',
     (from, to) => `色彩空间 ${exportColorSpaceLabel(from.colorSpace)} → ${exportColorSpaceLabel(to.colorSpace)}`,
     () => {
       exporter.colorSpace = colorSpace;
-    },
-  );
-}
-
-export function setExportPerformance(performance: ExportPerformance) {
-  editExportUi(
-    'performance',
-    (from, to) => `CPU 占用 ${exportPerformanceLabel(from.performance)} → ${exportPerformanceLabel(to.performance)}`,
-    () => {
-      exporter.performance = performance;
     },
   );
 }
@@ -1835,10 +1818,11 @@ export function resetExportPanel(options: { record?: boolean; keepOutDir?: boole
     exporter.track = 'source';
     exporter.mode = 'burn';
     exporter.resolution = '1080p';
-    exporter.preset = 'balanced';
+    exporter.preset = 'standard';
     exporter.rateControl = 'quality';
-    exporter.quality = 84;
+    exporter.quality = 38;
     exporter.bitrateKbps = 0;
+    exporter.engine = 'auto';
     invalidateEstimate();
     exporter.aspect = 'source';
     exporter.fitMode = 'cover';

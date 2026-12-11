@@ -8,27 +8,35 @@ import type {
   ExportAspect,
   ExportCodec,
   ExportColorSpace,
+  ExportEncoderEngine,
   ExportFitMode,
   ExportJobPayload,
   ExportPerformance,
+  ExportPreset,
   ExportRateControl,
   ExportStyleOptions,
   SubtitleStylePayload,
 } from './api';
 import { normalizeClip, type ClipScope } from './clipRange';
+import { LEGACY_PRESETS, normalizeExportPreset, VALID_PRESETS } from './exportPresets.ts';
+
+// 旧名继续从这里导出：面板与历史恢复都只 import 这一处。
+export { LEGACY_PRESETS, normalizeExportPreset, VALID_PRESETS };
 
 export interface ExportUiState {
   mode: 'burn' | 'soft' | 'copy';
   track: 'source' | 'target' | 'both';
   lang: string;
   resolution: 'source' | '2160p' | '1440p' | '1080p' | '720p' | '480p';
-  preset: 'small' | 'balanced' | 'high' | 'ultra';
+  preset: ExportPreset;
   /** 码控两态：quality = 恒定质量；bitrate = 平均码率。 */
   rateControl: ExportRateControl;
   /** 统一画质刻度 0–100（高 = 好）。 */
   quality: number;
   /** 平均码率（kbps）；0 = 按档位阶梯自动。 */
   bitrateKbps: number;
+  /** 编码引擎策略（auto = 智能推荐；hardware = 强制硬编；software = 强制软编）。 */
+  engine: ExportEncoderEngine;
   aspect: ExportAspect;
   fitMode: ExportFitMode;
   codec: ExportCodec;
@@ -45,13 +53,13 @@ export interface ExportUiState {
 export const VALID_MODES = ['burn', 'soft', 'copy'] as const;
 export const VALID_TRACKS = ['source', 'target', 'both'] as const;
 export const VALID_RESOLUTIONS = ['source', '2160p', '1440p', '1080p', '720p', '480p'] as const;
-export const VALID_PRESETS = ['small', 'balanced', 'high', 'ultra'] as const;
 export const VALID_RATE_CONTROLS = ['quality', 'bitrate'] as const;
 export const VALID_ASPECTS = ['source', '9:16', '16:9', '3:4', '4:5', '1:1'] as const;
 export const VALID_FIT_MODES = ['cover', 'blur', 'pad'] as const;
 export const VALID_CODECS = ['h264', 'hevc'] as const;
 export const VALID_COLOR_SPACES = ['auto', 'bt709', 'keep'] as const;
 export const VALID_PERFORMANCES = ['quiet', 'balanced', 'max'] as const;
+export const VALID_ENCODER_ENGINES = ['auto', 'hardware', 'software'] as const;
 
 export function exportUiStatesEqual(a: ExportUiState, b: ExportUiState): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
@@ -223,7 +231,7 @@ export function patchExportFromServer(
   if ((VALID_TRACKS as readonly string[]).includes(raw.track)) target.track = raw.track;
   if (typeof raw.lang === 'string' && raw.lang) target.lang = raw.lang;
   if ((VALID_RESOLUTIONS as readonly string[]).includes(raw.resolution)) target.resolution = raw.resolution;
-  if ((VALID_PRESETS as readonly string[]).includes(raw.preset)) target.preset = raw.preset;
+  if (raw.preset !== undefined) target.preset = normalizeExportPreset(raw.preset);
   if ((VALID_RATE_CONTROLS as readonly string[]).includes(raw.rateControl)) {
     target.rateControl = raw.rateControl;
   }
@@ -238,6 +246,7 @@ export function patchExportFromServer(
   if ((VALID_CODECS as readonly string[]).includes(raw.codec)) target.codec = raw.codec;
   if ((VALID_COLOR_SPACES as readonly string[]).includes(raw.colorSpace)) target.colorSpace = raw.colorSpace;
   if ((VALID_PERFORMANCES as readonly string[]).includes(raw.performance)) target.performance = raw.performance;
+  if ((VALID_ENCODER_ENGINES as readonly string[]).includes(raw.engine)) target.engine = raw.engine;
   if (typeof raw.exportSrt === 'boolean') target.exportSrt = raw.exportSrt;
   if (typeof raw.writeChapters === 'boolean') target.writeChapters = raw.writeChapters;
   if (typeof raw.splitByChapter === 'boolean') target.splitByChapter = raw.splitByChapter;
@@ -264,6 +273,7 @@ export function buildExportJobPayload(mediaId: string, state: ExportUiState): Ex
     aspect: state.aspect,
     fit_mode: state.fitMode,
     codec: state.codec,
+    encoder_engine: state.engine,
     color_space: state.colorSpace,
     performance: state.performance,
     export_srt: state.exportSrt,

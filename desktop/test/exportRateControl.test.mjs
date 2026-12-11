@@ -15,7 +15,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { exportQualityLabel, exportRateControlLabel } from '../renderer/src/lib/exportLabels.ts';
+import {
+  exportEncoderEngineLabel as exportEngineLabel,
+  exportQualityLabel,
+  exportRateControlLabel,
+} from '../renderer/src/lib/exportLabels.ts';
+import { normalizeExportPreset as normalizePreset } from '../renderer/src/lib/exportPresets.ts';
 import { exportSpec, exportSpecLabel } from '../renderer/src/lib/exportSpec.ts';
 
 test('画质优先的规格卡说 CQ，不说码率', () => {
@@ -48,13 +53,25 @@ test('没有试算结果时体积栏是空的，不会拿码率反推一个数',
   assert.equal(spec.estimatedBytes, '');
 });
 
-test('档位标签带上真实画质值，码控标签是人话', () => {
+test('档位标签换成 5 档感知档位，旧 key 也能读出人话', () => {
   const presets = [
-    { key: 'small', label: '轻量分享', quality: 78 },
-    { key: 'balanced', label: '平台推荐', quality: 84 },
+    { key: 'compact', label: '紧凑分享', quality: 12 },
+    { key: 'standard', label: '标准均衡', quality: 38 },
   ];
-  assert.equal(exportQualityLabel('balanced', presets), '平台推荐 · 画质 84');
-  assert.equal(exportQualityLabel('ultra', presets), '画质 96');
+  assert.equal(exportQualityLabel('standard', presets), '标准均衡');
+  // 历史快照里存的是旧 key：归一后再取标签，不把 balanced 原样甩给用户。
+  assert.equal(exportQualityLabel('balanced', presets), '标准均衡');
+  // 能力表还没加载时退回滑杆锚点值，绝不返回空串。
+  assert.equal(exportQualityLabel('ultra', []), '画质 79');
   assert.equal(exportRateControlLabel('quality'), '画质优先');
   assert.equal(exportRateControlLabel('bitrate'), '码率优先');
+});
+
+test('编码引擎标签与档位归一化', () => {
+  assert.equal(exportEngineLabel('auto'), '智能自动');
+  assert.equal(exportEngineLabel('hardware'), '硬件加速');
+  assert.equal(exportEngineLabel('software'), '软件精压');
+  assert.equal(normalizePreset('small'), 'compact');
+  assert.equal(normalizePreset('near_lossless'), 'near_lossless');
+  assert.equal(normalizePreset('turbo'), 'standard');
 });

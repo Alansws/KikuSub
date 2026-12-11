@@ -27,15 +27,22 @@
     ExportAspect,
     ExportCodec,
     ExportColorSpace,
+    ExportEncoderEngine,
     ExportFitMode,
     ExportPerformance,
+    ExportPreset,
     ExportRateControl,
   } from '../../lib/api';
   import { estimateState } from '../../lib/estimateState.svelte';
-  import { exportModeHint } from '../../lib/exportLabels';
+  import { exportEncoderEngineLabel, exportModeHint } from '../../lib/exportLabels';
   import { estimateExportSize } from '../../lib/exportEstimate.svelte';
+  import { PRESET_QUALITY } from '../../lib/exportPresets';
   import {
     setExportBitrate,
+    setExportBitrateRatio,
+    setExportCodec,
+    setExportEngine,
+    setExportPerformance,
     setExportQuality,
     setExportQualityPreset,
     setExportRateControl,
@@ -45,12 +52,10 @@
     exporter,
     setExportAspect,
     setExportChapters,
-    setExportCodec,
     setExportColorSpace,
     setExportFitMode,
     setExportLang,
     setExportMode,
-    setExportPerformance,
     setExportResolution,
     setExportSrt,
     setExportTrack,
@@ -77,6 +82,18 @@
       vt_quality?: number;
       audio_bitrate?: number;
       video_bitrate?: number;
+      encoder_label?: string;
+      encoder_engine?: string;
+      encoder_requested?: string;
+      bitrate_health?: 'low' | 'ok' | 'high';
+      bitrate_hint?: string;
+      source_video_bitrate?: number;
+      safe_min_kbps?: number;
+      safe_max_kbps?: number;
+      quality_tier?: string;
+      ten_bit?: boolean;
+      vt_spatial_aq?: boolean;
+      source?: { width: number; height: number; video_bitrate?: number };
     } | null;
   } = $props();
 
@@ -104,6 +121,7 @@
   let colorSpaceList = $derived(options?.color_spaces ?? []);
   let perfList = $derived(options?.performances ?? []);
   let rateControlList = $derived(options?.rate_controls ?? []);
+  let engineList = $derived(options?.encoder_engines ?? []);
 
   const burnMode = $derived(exporter.mode === 'burn');
   const copyMode = $derived(exporter.mode === 'copy');
@@ -144,6 +162,18 @@
   );
   let activePerfHint = $derived(perfList.find((p) => p.key === exporter.performance)?.hint ?? '');
   let modeInfoText = $derived(modesList.map((m) => `${m.label}：${m.hint}`).join('；'));
+  let engineOptions = $derived<SegmentOption[]>(
+    engineList.map((item) => ({
+      value: item.key,
+      label: item.label,
+      title: item.hint,
+      disabled: exporter.running,
+    })),
+  );
+  let engineLabel = $derived(exportEncoderEngineLabel(exporter.engine));
+  let activeEngineHint = $derived(
+    engineList.find((item) => item.key === exporter.engine)?.hint ?? '',
+  );
 
   /** 折叠头的一行摘要：画质 84 · H.264 · 原比例 · 平衡。 */
   let advancedSummary = $derived.by(() => {
@@ -156,16 +186,18 @@
       );
     }
     parts.push(exporter.codec === 'hevc' ? 'H.265' : 'H.264');
+    parts.push(engineLabel);
     const aspect = aspectList.find((a) => a.key === exporter.aspect);
     parts.push(aspect?.label ?? '原比例');
     parts.push(perfList.find((p) => p.key === exporter.performance)?.label ?? '平衡');
     return parts.join(' · ');
   });
 
-  /** 当前画质命中的快捷档（滑杆拖到 84 时「平台推荐」跟着亮）。 */
+  /** 当前画质命中的感知档位（滑杆停在 38 时「标准均衡」跟着亮；±1 容差吸住整数步进）。 */
   let matchedPreset = $derived(
-    presetList.find((p) => typeof p.quality === 'number' && p.quality === exporter.quality)?.key ??
-      '',
+    presetList.find(
+      (p) => Math.abs((PRESET_QUALITY[p.key as ExportPreset] ?? p.quality ?? -999) - exporter.quality) <= 1,
+    )?.key ?? '',
   );
 
   /**
@@ -179,13 +211,40 @@
   let writeCount = $derived(
     chapters.layoutCount || chapters.marks.filter((mark) => mark.end !== null).length,
   );
-  /** 硬编 / 软编的等效刻度：来自服务端规划，前端不自己算，避免两套公式漂移。 */
-  let nativeHint = $derived(plan?.crf ? `≈ RF ${plan.crf} · 硬编 CQ ${plan.vt_quality}` : '');
-
+  /**
+   * 真实引擎 / 原生刻度胶囊：服务端 `encoder_label` 是唯一真源
+   * （`H.265 硬编 · VT CQ 72 + 空间 AQ` / `H.264 软编 · CRF 21.5`）。
+   * 前端绝不自己算 RF / CQ——两套公式一漂移，界面就和成片对不上。
+   */
+  let nativeHint = $derived.by(() => {
+    const base =
+      plan?.encoder_label || (plan?.crf ? `≈ RF ${plan.crf} · 硬编 CQ ${plan.vt_quality}` : '');
+    if (!base) return '';
+    return plan?.ten_bit ? `${base} · 10-bit` : base;
+  });
+  /** 原片视频码率（Mbps）：ABR 快捷档与防呆提示的参照。 */
+  let sourceMbps = $derived(
+    ((plan?.source_video_bitrate ?? plan?.source?.video_bitrate ?? 0) / 1_000_000) || 0,
+  );
+  let sourceResolution = $derived(
+    plan?.source ? `${Math.min(plan.source.width, plan.source.height)}p` : '',
+  );
   /** 没填码率 = 交给档位阶梯自动：显示服务端算出来的那个值，别让体积栏空着。 */
   let effectiveKbps = $derived(
     exporter.bitrateKbps || Math.round((plan?.video_bitrate ?? 0) / 1000),
   );
+
+  /** 当前码率相对原片的倍数（0.7× / 1.0× / 1.25× 快捷档据此高亮）。 */
+  let bitrateRatio = $derived(
+    sourceMbps > 0 && effectiveKbps > 0 ? effectiveKbps / (sourceMbps * 1000) : 0,
+  );
+  const BITRATE_RATIOS: { ratio: number; label: string; hint: string }[] = [
+    { ratio: 0.7, label: '原片 0.7×', hint: '省空间：体积约为原片七成，日常分享够用' },
+    { ratio: 1.0, label: '原片 1.0×', hint: '保真推荐：与源片同码率，二压前最稳' },
+    { ratio: 1.25, label: '原片 1.25×', hint: '防二压：给平台再压一次留出余量' },
+  ];
+  let bitrateLow = $derived(plan?.bitrate_health === 'low');
+  let bitrateHigh = $derived(plan?.bitrate_health === 'high');
 
   /** 码率优先：平均码率本来就准（实测 ±2%），直接算，不用试编。 */
   let bitrateBytes = $derived.by(() => {
@@ -296,9 +355,9 @@
               type="button"
               class="chip"
               class:on={matchedPreset === preset.key}
-              title={preset.hint}
+              title={`${preset.label}：${preset.hint}`}
               disabled={exporter.running}
-              onclick={() => setExportQualityPreset(preset.key as 'small' | 'balanced' | 'high' | 'ultra')}
+              onclick={() => setExportQualityPreset(preset.key as ExportPreset)}
             >
               {preset.label}
             </button>
@@ -308,18 +367,19 @@
           <input
             class="slider"
             type="range"
-            min="0"
+            min="1"
             max="100"
             step="1"
             value={exporter.quality}
             oninput={onQualityInput}
             disabled={exporter.running}
             aria-label="导出画质"
+            title="安全带滑杆：最左 ≈ RF 25（保底清晰不糊），最右 ≈ RF 15.5（真实高画质），不再有马赛克档"
           />
           <output class="num mono">{exporter.quality}</output>
         </div>
         {#if nativeHint}
-          <div class="meta-pill mono">{nativeHint}</div>
+          <div class="meta-pill mono" title={activeEngineHint}>{nativeHint}</div>
         {/if}
       </div>
 
@@ -377,6 +437,44 @@
         />
         <span class="unit">kbps</span>
       </InsetRow>
+
+      {#if sourceMbps > 0}
+        <div class="ratio-row">
+          <span class="ratio-src mono">原片 {sourceResolution} · {sourceMbps.toFixed(1)} Mbps</span>
+          <div class="ratios">
+            {#each BITRATE_RATIOS as item (item.ratio)}
+              <button
+                type="button"
+                class="chip ratio"
+                class:on={Math.abs(bitrateRatio - item.ratio) < 0.03}
+                title={item.hint}
+                disabled={exporter.running}
+                onclick={() => setExportBitrateRatio(item.ratio, plan?.source_video_bitrate ?? 0)}
+              >
+                {item.label}
+              </button>
+            {/each}
+          </div>
+        </div>
+      {/if}
+
+      {#if bitrateLow || bitrateHigh}
+        <div class="guard" class:low={bitrateLow}>
+          <Icon name="warn" size={12} />
+          <span class="guard-text">{plan?.bitrate_hint}</span>
+          {#if bitrateLow && plan?.safe_min_kbps}
+            <button
+              type="button"
+              class="mini"
+              disabled={exporter.running}
+              onclick={() => setExportBitrate(plan?.safe_min_kbps ?? 0)}
+            >
+              修正为 {((plan?.safe_min_kbps ?? 0) / 1000).toFixed(1)} Mbps
+            </button>
+          {/if}
+        </div>
+      {/if}
+
       <InsetRow label="预计体积" nowrap>
         {#if !exporter.bitrateKbps && effectiveKbps}
           <span class="value-note mono">自动 {effectiveKbps} kbps</span>
@@ -439,6 +537,26 @@
             ariaLabel="视频编码格式"
             onchange={(v) => setExportCodec(v as 'h264' | 'hevc')}
           />
+        </InsetRow>
+
+        <InsetRow
+          label="编码引擎"
+          info={activeEngineHint}
+          sublabel={plan?.pipeline_hint || undefined}
+          nowrap
+        >
+          <SelectControl
+            selectClass="insp-select"
+            value={exporter.engine}
+            disabled={exporter.running}
+            onchange={(e) => setExportEngine((e.currentTarget as HTMLSelectElement).value as ExportEncoderEngine)}
+            ariaLabel="编码引擎"
+            title={activeEngineHint}
+          >
+            {#each engineList as item (item.key)}
+              <option value={item.key}>{item.label}</option>
+            {/each}
+          </SelectControl>
         </InsetRow>
 
         <InsetRow
@@ -552,9 +670,10 @@
     gap: var(--sp-2);
     padding: var(--sp-2) var(--sp-4) var(--sp-3);
   }
+  /* 5 个感知档位排成 3 + 2 两行：348px 右栏里 4 字档名不会被截断。 */
   .chips {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: var(--sp-1);
   }
   /* R2：显式居中，不依赖 UA 默认值（.chip 是 grid item，inline-flex 不影响列宽） */
@@ -633,6 +752,60 @@
   .unit {
     color: var(--ink-3);
     font-size: 11px;
+  }
+  /* ABR 快捷档：原片码率是唯一诚实的参照物，不再让用户对着裸数字瞎猜。 */
+  .ratio-row {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    padding: 0 var(--sp-4) var(--sp-2);
+  }
+  .ratio-src {
+    color: var(--ink-3);
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .ratios {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--sp-1);
+  }
+  .chip.ratio {
+    height: 24px;
+    font-size: 10.5px;
+  }
+  /* 防呆提示：过低 = 危险色（可一键修正），高于原片 = 柔和提醒（不拦人）。 */
+  .guard {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    margin: 0 var(--sp-4) var(--sp-2);
+    padding: var(--sp-1) var(--sp-2);
+    border: 1px solid var(--warn);
+    border-radius: var(--rad-control);
+    background: var(--warn-soft);
+    color: var(--ink);
+    font-size: 11px;
+    line-height: 1.35;
+  }
+  .guard.low {
+    border-color: var(--danger);
+    background: var(--danger-soft);
+  }
+  .guard :global(svg) {
+    flex: 0 0 auto;
+    color: var(--warn);
+  }
+  .guard.low :global(svg) {
+    color: var(--danger);
+  }
+  .guard-text {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .guard .mini {
+    flex: 0 0 auto;
+    white-space: nowrap;
   }
   .bitrate {
     width: 68px;
