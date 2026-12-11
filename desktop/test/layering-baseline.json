@@ -1,0 +1,34 @@
+{
+  "_comment": "G2 分层守卫的冻结存量。只许删行（修好一处就删一条），加行要在 commit 里写理由。生成/核对：node --test test/layering.test.mjs",
+  "components_import_views": [
+    "components/settings/FloatingPreferencesWindow.svelte -> views/SettingsView.svelte"
+  ],
+  "pure_ts_imports_svelte_ts": [
+    "lib/api.ts -> lib/vocalSeparation.svelte.ts",
+    "lib/cueEditActions.ts -> lib/store.svelte.ts",
+    "lib/devSeed.ts -> lib/arbitration.svelte.ts",
+    "lib/devSeed.ts -> lib/audioRescue.svelte.ts",
+    "lib/devSeed.ts -> lib/chapters.svelte.ts",
+    "lib/devSeed.ts -> lib/confirmSheet.svelte.ts",
+    "lib/devSeed.ts -> lib/handoff.svelte.ts",
+    "lib/devSeed.ts -> lib/lexicon.svelte.ts",
+    "lib/devSeed.ts -> lib/secondOpinion.svelte.ts",
+    "lib/devSeed.ts -> lib/store.svelte.ts",
+    "lib/devSeed.ts -> lib/transcribeTask.svelte.ts",
+    "lib/devSeed.ts -> lib/workspaceSync.svelte.ts",
+    "lib/jobState.ts -> lib/store.svelte.ts",
+    "lib/shortcutKeys.ts -> lib/store.svelte.ts",
+    "lib/viewMeta.ts -> lib/store.svelte.ts",
+    "main.ts -> lib/appearanceState.svelte.ts"
+  ],
+  "lib_cycles": [
+    "lib/cueInsert.svelte.ts | lib/dualReview.svelte.ts | lib/store.svelte.ts | lib/trackRemoval.svelte.ts"
+  ],
+  "view_exporter_writes": [
+    "views/ExportView.svelte exporter.lang",
+    "views/ExportView.svelte exporter.lang",
+    "views/ExportView.svelte exporter.lang",
+    "views/ExportView.svelte exporter.outDir",
+    "views/ExportView.svelte exporter.track"
+  ]
+}
