@@ -135,6 +135,7 @@ def _run_chunk(
     cancel,
     total_chunks: int,
     style_profile: str = "",
+    used_ids: set[str] | None = None,
 ) -> dict[int, dict]:
     prompt = build_user_prompt(texts, chunk, context_cues, glossary, dst_lang, total_chunks)
     # 翻译风格记忆库：**按本块台词**动态召回（每块精准匹配，互不污染）。
@@ -145,6 +146,12 @@ def _run_chunk(
         block = style_store.format_style_block(selection)
         if block:
             prompt = f"{prompt}\n\n{block}"
+            # 真正要发给模型的样本才计命中（W2-2）。收在这里、由 run_translate
+            # 在校验通过后统一落盘——块级失败不该留下「命中」痕迹。
+            if used_ids is not None:
+                used_ids.update(
+                    str(row.get("id") or "") for row in selection.get("examples") or []
+                )
     system = SYSTEM_PROMPT.replace("__LANG__", lang_name(dst_lang))
     last: Exception | None = None
     for attempt in range(2):
@@ -208,6 +215,7 @@ def run_translate(
     glossary = glossary_store.merge_glossaries(user_glossary, auto_glossary)
 
     merged: dict[int, dict] = {}
+    used_ids: set[str] = set()
     for pos, chunk in enumerate(chunks):
         if cancel is not None and cancel.is_set():
             raise AiPolishCancelled()
@@ -223,6 +231,7 @@ def run_translate(
                 cancel,
                 len(chunks),
                 style_profile=style_profile,
+                used_ids=used_ids,
             )
         )
 
@@ -262,6 +271,13 @@ def run_translate(
     check = proposals.validate_proposal(proposal, texts, span=cue_span)
     if not check.ok:
         raise client.AiError("模型输出未通过校验：" + "；".join(check.errors[:3]))
+    # 校验通过才算「这次真的用上了这些示范」（W2-2）：失败不推进 used_count，
+    # 否则看板上的命中次数会虚高。写盘失败只降级为警告——翻译已经成功了。
+    if used_ids:
+        try:
+            style_store.bump_used(used_ids)
+        except OSError as exc:
+            log.warning("推进风格样本命中次数失败：%s", exc)
     return proposal, check.warnings, glossary
 
 
