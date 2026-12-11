@@ -113,21 +113,41 @@ def _manager(request: Request) -> JobManager:
 
 
 def _expand_param_aliases(engine_key: str, values: dict) -> dict:
-    """支持无前缀短键（如 `threshold` / `vad_backend`）映射到 `core.params` 规范键。"""
+    """支持无前缀短键（如 `threshold` / `vad_backend`）映射到 `core.params` 规范键。
+
+    别名表在 `core.params.ALIASES`（`threshold` → `vad_threshold` 这种键名不同的
+    不能靠「加前缀」猜）；这里只负责把短键补齐成规范键，**不删**原短键。
+    """
     from core import params as param_specs
 
     expanded = dict(values or {})
-    if "threshold" in expanded:
-        canonical = f"{engine_key}.vad_threshold"
-        if canonical in param_specs.BY_KEY and canonical not in expanded:
-            expanded[canonical] = expanded["threshold"]
     for key, raw in list(expanded.items()):
         if "." in key:
             continue
-        canonical = f"{engine_key}.{key}"
+        canonical = param_specs.canonical_key(engine_key, key)
         if canonical in param_specs.BY_KEY and canonical not in expanded:
             expanded[canonical] = raw
     return expanded
+
+
+def _reject_unknown_params(engine_key: str, values: dict) -> None:
+    """未知参数键 → 422。
+
+    以前 `core.params.normalize()` 静默丢弃它们：`--param qwen.vad_threshhold=0.5`
+    拼错一个字母，整片就用默认值跑完，没有任何提示。校验只放在入口，`normalize()`
+    仍保持「兼容读取」语义（旧 preset 里的历史键不能报错）。
+    """
+    from core import params as param_specs
+
+    unknown = param_specs.unknown_keys(engine_key, values)
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"未知参数键（{engine_key}）：{', '.join(unknown)}。"
+                "这些键会被忽略、按默认值跑完，请检查拼写；可用键见 GET /api/params。"
+            ),
+        )
 
 
 def _engine_config(engine_key: str, family: str, values: dict):
@@ -269,6 +289,7 @@ def _build_request(
 
     engine_key = str(engine_key or payload.engine)
     values = _expand_param_aliases(engine_key, dict(payload.params if values is None else values))
+    _reject_unknown_params(engine_key, values)
 
     try:
         info = request.app.state.media.get(payload.media_id)
@@ -485,6 +506,7 @@ async def create_job(
                 )
             family = engine_registry.family_of(payload.engine)
             values = dict(payload.params or {})
+            _reject_unknown_params(payload.engine, values)
             config = _engine_config(payload.engine, family, values)
             job = manager.start_compare(
                 info.path,
