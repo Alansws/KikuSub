@@ -177,23 +177,26 @@ test('四套色板共享 OKLCH 角色，只改色相并守住彩度天花板', (
   );
 });
 
-test('DESIGN.md token 真源与 app.css 派生公式同步', async () => {
+test('DESIGN.md 只讲语义，色值真源是 app.css', async () => {
+  // 2026-12-11（阶段 e / G2）：这条以前要求 DESIGN.md 里抄一份 accent 的解析 hex 与派生公式。
+  // 实测结果是两份真源各自漂移——`--ink-3` 文档写 #67696C、代码解析是 #5E6164；
+  // 三修换掉的暗色阶梯在 DESIGN.md 与 review-console 各留了一份旧值。
+  // 现在反过来：DESIGN.md **不许**出现 hex（守卫在 design-tokens.test.mjs），
+  // 这里只保证它真的把四套色板与关键角色登记了、公式确实在 app.css 里。
   const design = fs.readFileSync(path.join(__dirname, '..', '..', 'DESIGN.md'), 'utf8');
   const css = fs.readFileSync(APP_CSS, 'utf8');
   const { PALETTES } = await import(pathToFileURL(path.join(SRC, 'lib', 'themes.ts')).href);
+
+  assert.equal(PALETTES.length, 4, '色板注册表必须是 4 套');
   for (const palette of PALETTES) {
     assert.match(design, new RegExp('\\| `' + palette.id + '` \\|'), `DESIGN.md 缺少 ${palette.id} 色板`);
-    for (const theme of ['light', 'dark']) {
-      assert.ok(
-        design.toLowerCase().includes('`' + palette[theme].accent.toLowerCase() + '`'),
-        `DESIGN.md 缺少 ${palette.id}.${theme} accent 解析值 ${palette[theme].accent}`,
-      );
-    }
-  }
-  for (const role of ['--accent', '--accent-hover', '--accent-ui', '--accent-text', '--wave-played']) {
-    const formula = css.match(new RegExp(role + '\\s*:\\s*([^;]+);'))?.[1]?.trim();
-    assert.ok(formula, `app.css 缺少 ${formula ?? role}`);
-    assert.ok(design.includes(formula), `DESIGN.md 未同步 ${role} = ${formula}`);
   }
   assert.match(design, /深色底 C ≤ 0\.008/, 'DESIGN.md 必须同步深色中性底彩度上限');
+  assert.ok(design.includes('app.css'), 'DESIGN.md 必须写清色值真源是 app.css');
+
+  for (const role of ['--accent', '--accent-hover', '--accent-ui', '--accent-text', '--wave-played']) {
+    const formula = css.match(new RegExp(role + '\\s*:\\s*([^;]+);'))?.[1]?.trim();
+    assert.ok(formula, `app.css 缺少 ${role}`);
+    assert.match(formula, /oklch\(/, `${role} 必须从共享 OKLCH 色阶派生，实际 ${formula}`);
+  }
 });

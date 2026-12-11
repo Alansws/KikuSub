@@ -10,8 +10,12 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import re
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 AGENTS = REPO_ROOT / "AGENTS.md"
+SHOTS = REPO_ROOT / "tools" / "shots"
+DEV_SHOT = REPO_ROOT / "tools" / "dev" / "shot.sh"
 MAIN = REPO_ROOT / "desktop" / "main" / "main.cjs"
 WINDOWMODE = REPO_ROOT / "desktop" / "main" / "windowmode.cjs"
 WINDOWMODE_TEST = REPO_ROOT / "desktop" / "test" / "window-mode.test.cjs"
@@ -58,3 +62,49 @@ def test_rebuild_script_is_build_only_by_default():
     src = REBUILD.read_text(encoding="utf-8")
     assert "OPEN_APP=0" in src, "rebuild.sh 默认必须不打开应用"
     assert "--open)" in src and "--no-open)" in src
+
+
+# ---------------------------------------------------------------- 静态 / 取证脚本
+
+# 允许出现这些字样的地方：它们只用来说明「不要这么做」（注释 / help 文本）。
+_OPEN_HINT = re.compile(r"(npm start|rebuild\.sh --open|`?open \$?\{?[A-Za-z0-9_./-]*\.app)")
+
+
+def test_shot_scripts_never_launch_a_visible_window():
+    """`tools/shots/*.mjs` 是静默取证脚本，不许自己开窗或改写启动模式。
+
+    它们全都会 return 一个真实界面状态，但必须走 `--screenshot`（透明窗口）。
+    一旦某个脚本为了「看得清」去 `spawn('open', …)` 或设 `KIKUSUB_ALLOW_WINDOW=1`，
+    无窗口铁律就在最常被跑的那条路径上失效了。
+    """
+    offenders: list[str] = []
+    for path in sorted(SHOTS.glob("*.mjs")):
+        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            code = line.split("//")[0]
+            if "KIKUSUB_ALLOW_WINDOW" in code:
+                offenders.append(f"{path.name}:{lineno}  KIKUSUB_ALLOW_WINDOW")
+            if re.search(r"spawn(?:Sync)?\(\s*['\"]open['\"]", code):
+                offenders.append(f"{path.name}:{lineno}  spawn('open', …)")
+            if re.search(r"exec(?:Sync)?\(\s*['\"]open ", code):
+                offenders.append(f"{path.name}:{lineno}  exec('open …')")
+    assert offenders == [], (
+        "取证脚本里出现了开窗动作（§0.5 无窗口铁律）：\n" + "\n".join(offenders)
+    )
+
+
+def test_shot_scripts_pass_screenshot_switch():
+    """每个 `verify_*.mjs` 都必须真的把 `--screenshot` 传给 Electron。"""
+    missing = [
+        p.name
+        for p in sorted(SHOTS.glob("verify_*.mjs"))
+        if "--screenshot" not in p.read_text(encoding="utf-8")
+    ]
+    assert missing == [], "这些取证脚本没有走 --screenshot（会开窗）：\n" + "\n".join(missing)
+
+
+def test_dev_shot_entry_stays_windowless():
+    """`tools/dev/shot.sh`（2.3s 的开发态取证口）不许把窗口打开。"""
+    src = DEV_SHOT.read_text(encoding="utf-8")
+    code = "\n".join(line.split("#")[0] for line in src.splitlines())
+    assert "KIKUSUB_ALLOW_WINDOW" not in code, "shot.sh 不得设置 KIKUSUB_ALLOW_WINDOW"
+    assert "--screenshot" in code, "shot.sh 必须走 --screenshot"

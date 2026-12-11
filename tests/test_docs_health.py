@@ -174,11 +174,47 @@ def test_current_docs_section_does_not_point_into_archive():
 def test_agents_md_stays_an_index():
     """`AGENTS.md` 必须保持"索引"体量：每会话都要读，胖了就是每次多烧一截上下文。
 
-    2026-11-13 之前它是 65KB（≈1.7 万 token）。拆成索引 + 分域契约后约 15KB。
-    上限刻意留有余量：涨到 20KB 说明又有细节被塞回来了，该拆到 `docs/contracts/`。
+    2026-11-13 之前它是 65KB（≈1.7 万 token）。拆成索引 + 分域契约后约 15KB；
+    2026-12-11 阶段 e 进一步压到约 14.3 KB。上限跟着实测值走，只许下调——
+    涨回去说明又有细节被塞回来了，该拆到 `docs/contracts/`。
     """
     text = AGENTS.read_text(encoding="utf-8")
     size = len(text.encode("utf-8"))
-    assert size < 20_000, (
-        f"AGENTS.md 已经 {size} 字节（上限 20000）。细节搬去 docs/contracts/，这里只留红线与索引。"
+    assert size < 14_400, (
+        f"AGENTS.md 已经 {size} 字节（上限 14400）。细节搬去 docs/contracts/，这里只留红线与索引。\n"
+        "2026-12-11 阶段 e 把它从 19994 压到约 14.3 KB（目录表按域压成 8 行、验证时机去重、"
+        "发版节交给 release.md）；上限跟着下调，涨回去就先想清楚哪段该变成测试。"
+    )
+
+
+# ---------------------------------------------------------------- 体积上限（2026-12-11 阶段 e / G6）
+#
+# 为什么需要第二条体积规则：`test_agents_md_stays_an_index` 只管入口那一页，于是
+# `docs/contracts/review-console.md` 一路长到 194 KB / 46k token——改成核对台功能时
+# 光读文档就吃掉半次任务的上下文，而 AI 读到一半之后对早期规则的遵循度会下降
+# （engineering-practice §3.2 的原话）。阶段 e 做了一轮实质压缩，这里把结果**冻住**：
+# 只许继续往下走，涨回去要在这份文件里写清理由。
+#
+# 数值口径：`len(text.encode("utf-8"))`，与 AGENTS.md 那条一致。
+
+# 维护方式：每压完一份就把它的实测值（+少量余量）登记进来，只许下调。
+DOC_SIZE_BUDGET = {
+    "DESIGN.md": 20_000,
+}
+
+
+def test_contract_docs_stay_within_budget():
+    """契约文档体积只许变短：胖了就是「每次改这块都要先读几万字」。"""
+    offenders: list[str] = []
+    for rel, budget in DOC_SIZE_BUDGET.items():
+        path = REPO_ROOT / rel
+        assert path.exists(), f"预算表里的文档不见了：{rel}（改路径时同步更新 DOC_SIZE_BUDGET）"
+        size = len(path.read_text(encoding="utf-8").encode("utf-8"))
+        if size > budget:
+            offenders.append(f"{rel}: {size} 字节（预算 {budget}，超出 {size - budget}）")
+
+    assert offenders == [], (
+        "这些文档超出体积预算（阶段 e 压下来的结果被涨回去了）：\n"
+        + "\n".join(offenders)
+        + "\n\n先问一句「这段能不能变成测试或删掉」，确实要留就调大预算并在提交信息里写理由。"
     )
