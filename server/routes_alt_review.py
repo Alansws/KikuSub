@@ -31,7 +31,7 @@ from core.cues import _unique_sorted_cues
 from core.subtitles import cues_from_subtitle_file
 
 from .deps import get_session, media_path as _media_path, resolve_scope
-from .routes_cues import _BILINGUAL_FILE_RE, _snapshot
+from .payloads import _BILINGUAL_FILE_RE, _snapshot
 from .security import require_token
 from .sessions import AltReview, Session
 

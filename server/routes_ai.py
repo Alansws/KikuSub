@@ -55,7 +55,7 @@ from core import visual_ocr
 from .deps import get_session, media_duration, media_path as resolve_media_path, note_actor_activity, resolve_scope, settings_path
 from .errors import ApiError, from_ai_error
 from .jobs import JobConflict
-from .routes_cues import _media_stem, _snapshot
+from .payloads import _media_stem, _snapshot
 from .security import require_token
 from .sessions import Session, TranslationTrack
 

@@ -8,13 +8,12 @@
 from __future__ import annotations
 
 import json
-import re
 import shutil
 import time
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from core import obs
@@ -27,8 +26,14 @@ from core.workspace_snapshot import load_workspace, workspace_path
 from core.thumbnails import ThumbnailError, thumbnail_for
 
 from .errors import ApiError
-from .media import MEDIA_SUFFIXES, MediaError, MediaInfo, MediaStore
-from .routes_cues import _draft_stem, _load_companion_i18n
+from .media import MEDIA_SUFFIXES, MediaError
+from .payloads import (
+    _draft_stem,
+    _info_or_400,
+    _load_companion_i18n,
+    _media_response,
+    _store,
+)
 from .security import require_token, token_ok
 from .sessions import media_cache_key
 
@@ -55,15 +60,6 @@ class RelinkRequest(BaseModel):
     new_path: str = Field(min_length=1)
 
 
-def _store(request: Request) -> MediaStore:
-    return request.app.state.media
-
-
-def _info_or_400(request: Request, media_id: str) -> MediaInfo:
-    try:
-        return _store(request).get(media_id)
-    except MediaError as exc:
-        raise ApiError("MEDIA_NOT_FOUND", message=str(exc)) from exc
 
 
 @router.post("/api/media", dependencies=[Depends(require_token)])
@@ -391,83 +387,6 @@ _LOD_BINS = {
 }
 
 
-_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$", re.IGNORECASE)
-
-
-def _parse_range(header: str, size: int) -> tuple[int, int] | None:
-    """解析单段 Range；返回 `(start, end)`，无效返回 None。
-
-    Chromium 的 `<video>` 只发单段 Range；多段请求直接按第一段处理，避免把
-    一个 3 GB 的 MKV 整段重新下载。``bytes=-500``（后缀范围）也要支持。
-    """
-    match = _RANGE_RE.match((header or "").strip())
-    if not match:
-        return None
-    raw_start, raw_end = match.groups()
-    if not raw_start and not raw_end:
-        return None
-    if not raw_start:
-        suffix = int(raw_end)
-        if suffix <= 0:
-            return None
-        start = max(0, size - suffix)
-        return start, size - 1
-    start = int(raw_start)
-    end = int(raw_end) if raw_end else size - 1
-    if start >= size or end < start:
-        return None
-    return start, min(end, size - 1)
-
-
-def _media_response(path: Path, request: Request):
-    """带 Range 的媒体响应。
-
-    Starlette 0.38 的 ``FileResponse`` 还没有 Range 支持（0.39 才加），
-    直接返回 200 + 整文件会让 `<video>` 拖进度条时重新下载整段。这里自己
-    处理单段 Range：206 + `Content-Range`，只读请求的那一段。
-    """
-    total = path.stat().st_size
-    range_header = request.headers.get("range", "")
-    parsed = _parse_range(range_header, total) if range_header else None
-    if range_header and parsed is None:
-        return Response(
-            status_code=416,
-            headers={"Content-Range": f"bytes */{total}", "Accept-Ranges": "bytes"},
-        )
-    if parsed is None:
-        return FileResponse(
-            path,
-            media_type=_guess_media_type(path),
-            filename=path.name,
-            headers={"Accept-Ranges": "bytes", "Cache-Control": "private, max-age=3600"},
-        )
-
-    start, end = parsed
-    length = end - start + 1
-    chunk_size = 256 * 1024
-
-    def iter_range():
-        with open(path, "rb") as handle:
-            handle.seek(start)
-            remaining = length
-            while remaining > 0:
-                chunk = handle.read(min(chunk_size, remaining))
-                if not chunk:
-                    break
-                remaining -= len(chunk)
-                yield chunk
-
-    return StreamingResponse(
-        iter_range(),
-        status_code=206,
-        media_type=_guess_media_type(path),
-        headers={
-            "Content-Range": f"bytes {start}-{end}/{total}",
-            "Content-Length": str(length),
-            "Accept-Ranges": "bytes",
-            "Cache-Control": "private, max-age=3600",
-        },
-    )
 
 
 @router.get("/media/{media_id}")
@@ -496,21 +415,5 @@ def stream_media(media_id: str, request: Request, proxy: int = 0):
     return _media_response(path, request)
 
 
-def _guess_media_type(path: Path) -> str:
-    suffix = path.suffix.lower()
-    return {
-        ".mp4": "video/mp4",
-        ".m4v": "video/mp4",
-        ".webm": "video/webm",
-        ".mkv": "video/x-matroska",
-        ".mov": "video/quicktime",
-        ".avi": "video/x-msvideo",
-        ".ts": "video/mp2t",
-        ".mp3": "audio/mpeg",
-        ".m4a": "audio/mp4",
-        ".wav": "audio/wav",
-        ".flac": "audio/flac",
-        ".ogg": "audio/ogg",
-        ".opus": "audio/opus",
-        ".aac": "audio/aac",
-    }.get(suffix, "application/octet-stream")
+
+

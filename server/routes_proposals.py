@@ -22,7 +22,7 @@ from fastapi import APIRouter, Depends, Request
 from core import ai_proposal, ai_structure, reshape
 
 from .deps import get_session
-from .routes_cues import _media_stem
+from .payloads import _media_stem
 from .security import require_token
 
 router = APIRouter(tags=["proposals"], dependencies=[Depends(require_token)])

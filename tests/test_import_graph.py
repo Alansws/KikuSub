@@ -32,26 +32,15 @@ STATE_LAYER = ("sessions", "jobs", "media", "workspace", "config", "deps", "erro
 # 消掉对应工作包后，`test_whitelists_are_not_stale` 会强制你删掉这一行。
 
 # P3：`server/jobs.py` 在 replace_range 分支里读「核对表是否脱离」。
-# 由 S3 包把 `is_qa_detached` 下沉到 `core/qa.py` 后清空。
+# 由 S3 包把 `is_qa_detached` 下沉到 `server/payloads.py` 后清空。
 P3_ALLOWED: dict[str, set[str]] = {
     "server/jobs.py": {"is_qa_detached"},
 }
 
-# P4：11 个路由从 `routes_cues` / `routes_media` 借私有实现（`_snapshot` 等）。
-# 由 S2 包搬进 `server/payloads.py` 后逐条删除。
-P4_ALLOWED: dict[str, set[str]] = {
-    "server/routes_ai.py": {"_media_stem", "_snapshot"},
-    "server/routes_alt_review.py": {"_BILINGUAL_FILE_RE", "_snapshot"},
-    "server/routes_audio_clip.py": {"_info_or_400"},
-    "server/routes_bookmark.py": {"_snapshot"},
-    "server/routes_filler.py": {"_snapshot"},
-    "server/routes_media.py": {"_draft_stem", "_load_companion_i18n"},
-    "server/routes_proposals.py": {"_media_stem"},
-    "server/routes_rescue.py": {"_media_response"},
-    "server/routes_reshape.py": {"_media_stem", "_snapshot"},
-    "server/routes_session.py": {"_media_stem"},
-    "server/routes_structure.py": {"_media_stem", "_snapshot"},
-}
+# P4：11 个路由曾从 `routes_cues` / `routes_media` 借私有实现（`_snapshot` 等 16 处）。
+# S2 已全部搬进 `server/payloads.py`，白名单清空——这里留空表是刻意的：
+# 再出现跨路由私有 import 应当当场改代码，而不是往这里加一行。
+P4_ALLOWED: dict[str, set[str]] = {}
 
 # P6：core 里唯一的模块级 `threading.Event`——进程退出信号，不是任务取消事件。
 # 模块级 `Lock/RLock` 是合法加载锁/文件锁（实测 18 处），本规则完全放行。

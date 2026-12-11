@@ -1,0 +1,245 @@
+"""路由之间共享的「事实层」：响应体组装 + 媒体 Range 响应（S2，2026-12-11）。
+
+背景：11 个路由从 `routes_cues.py` / `routes_media.py` 里 import 私有符号
+（`_snapshot` / `_media_stem` / `_draft_stem` / `_load_companion_i18n` /
+`_info_or_400` / `_media_response` …，实测 16 处）。那不是「共享库」，而是
+「谁先写的谁就成了公共模块」——改一个私有函数的签名要先 grep 全仓。
+
+所以把这些原样搬到这里：**没有一行逻辑改动**，只是换了住所。规则（G1 的 P4）
+从此要求：`routes_*.py` 之间只许共享公开符号，私有实现一律走本模块。
+
+本模块不 import 任何 `server.routes_*`，也不持有状态；`request.app.state.*` 是
+调用方传进来的，所以它能在测试里被单独驱动。
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from pathlib import Path
+
+from fastapi import Request
+from fastapi.responses import FileResponse, Response, StreamingResponse
+
+from core import ai_proposal as proposals
+from core.subtitles import SubtitleCue
+
+from .errors import ApiError
+from .media import MediaError, MediaInfo, MediaStore
+from .sessions import Session, TranslationTrack
+
+log = logging.getLogger("kikusub.server")
+
+
+def _to_dicts(cues: list[SubtitleCue]) -> list[dict]:
+    # id 必须回传：渲染层的疑难标记按它定位，缺了这个字段标记会立刻失效。
+    return [{"start": c.start, "end": c.end, "text": c.text, "id": c.id} for c in cues]
+
+
+def _snapshot(
+    session: Session,
+    *,
+    include_client_state: bool = False,
+    rebased: dict[str, list[int]] | None = None,
+) -> dict:
+    data = {
+        "cues": _to_dicts(session.review_cues),
+        "count": len(session.review_cues),
+        # 供 CLI / 外部 agent 自检：与提案里的 source.digest 必须是同一个算法。
+        # 空表不给 digest，避免出现一个「空字符串的 sha256」被误当成有效指纹。
+        "digest": (
+            proposals.source_digest([cue.text for cue in session.review_cues])
+            if session.review_cues
+            else None
+        ),
+        "can_undo": session.can_undo,
+        "can_redo": session.can_redo,
+        # 工具栏按钮的 title 直接显示「下一步会撤回/重做什么」
+        "undo_label": session.undo_label(),
+        "redo_label": session.redo_label(),
+        "undo_at": session.undo_timestamp(),
+        "redo_at": session.redo_timestamp(),
+        # 当前核对表来自哪里（转写 / 导入字幕 / 暂存草稿）。检查器据此判断
+        # 能不能引用最近一次转写的质检与参数。
+        "review_source": dict(session.review_source),
+        # 校对断点是工作区状态：撤销 / 重做 / 历史跳转必须一起回滚。
+        "bookmark": session.bookmark_state(),
+        # 疑难句标记（人工「待回听 / 低把握」）同理：与 cues 同一条时间线。
+        "uncertain": session.uncertain_state(),
+        # 上一次整表替换因 id 对不上而丢掉的标记条数（BUG-2：docstring 承诺过但没实现）。
+        # 只有真正丢过才出现，避免每个响应都多一个恒为 0 的字段。
+        **({"uncertain_dropped": session.last_uncertain_dropped} if session.last_uncertain_dropped else {}),
+    }
+    if include_client_state:
+        # 只有撤销 / 重做 / 历史跳转才回传渲染层本地状态；普通编辑的响应
+        # 不回传，否则会用稍旧的导出设置覆盖用户刚在本地改好的值。
+        data["export_ui"] = dict(session.export_ui)
+        data["ai_draft"] = dict(session.ai_draft)
+    if rebased:
+        # 「只动句读」的改动被静默对齐的下标：渲染层只就地改本地 base。
+        data["rebased"] = {lang: list(idx) for lang, idx in rebased.items()}
+    return data
+
+
+# 与桌面端暂存/复核版约定使用同一套后缀清理规则：草稿/复核版再存一次仍然回到主干名。
+_DRAFT_SUFFIX_RE = re.compile(r"(\.autosave_draft|\.reviewed|\.clean|\.part_cancelled)$")
+
+
+def _media_stem(request: Request, session: Session) -> str:
+    """当前会话绑定媒体的主干名；未绑定或文件已被移走时返回空串。"""
+    if not session.media_id:
+        return ""
+    try:
+        info = request.app.state.media.get(session.media_id)
+        return Path(info.path).stem
+    except Exception:
+        return ""
+
+
+def _draft_stem(stem: str) -> str:
+    return _DRAFT_SUFFIX_RE.sub("", stem) or "subtitles"
+
+
+def _load_companion_i18n(i18n_path: Path, cue_count: int) -> list[TranslationTrack]:
+    """从伴生 `.i18n.json` 读取与当前字幕条数匹配的译文轨列表。"""
+    if not i18n_path.is_file():
+        return []
+    try:
+        payload = json.loads(i18n_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return []
+    tracks = payload.get("tracks") if isinstance(payload, dict) else None
+    if not isinstance(tracks, dict):
+        return []
+    matched: list[TranslationTrack] = []
+    for lang, raw in tracks.items():
+        if not isinstance(raw, dict):
+            continue
+        raw.setdefault("lang", lang)
+        track = TranslationTrack.from_dict(raw)
+        if len(track.texts) == cue_count and any(t.strip() for t in track.texts):
+            matched.append(track)
+        elif len(track.texts) != cue_count:
+            log.warning(
+                "暂存译文轨条数不符，已忽略 | lang=%s | %d vs %d",
+                lang,
+                len(track.texts),
+                cue_count,
+            )
+    return matched
+
+
+# 旧版（≤2026-11）双语导出把原文/译文写进同一条 cue 的两行；文件名带 `.bilingual`
+# 时按行拆开，重新导入才不会显示成「日文 中文」挤在一行（开发文档 D-4）。
+_BILINGUAL_FILE_RE = re.compile(r"\.bilingual(?=\.(?:srt|vtt|ass|ssa)$)", re.IGNORECASE)
+
+
+def _store(request: Request) -> MediaStore:
+    return request.app.state.media
+
+
+def _info_or_400(request: Request, media_id: str) -> MediaInfo:
+    try:
+        return _store(request).get(media_id)
+    except MediaError as exc:
+        raise ApiError("MEDIA_NOT_FOUND", message=str(exc)) from exc
+
+
+_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$", re.IGNORECASE)
+
+
+def _parse_range(header: str, size: int) -> tuple[int, int] | None:
+    """解析单段 Range；返回 `(start, end)`，无效返回 None。
+
+    Chromium 的 `<video>` 只发单段 Range；多段请求直接按第一段处理，避免把
+    一个 3 GB 的 MKV 整段重新下载。``bytes=-500``（后缀范围）也要支持。
+    """
+    match = _RANGE_RE.match((header or "").strip())
+    if not match:
+        return None
+    raw_start, raw_end = match.groups()
+    if not raw_start and not raw_end:
+        return None
+    if not raw_start:
+        suffix = int(raw_end)
+        if suffix <= 0:
+            return None
+        start = max(0, size - suffix)
+        return start, size - 1
+    start = int(raw_start)
+    end = int(raw_end) if raw_end else size - 1
+    if start >= size or end < start:
+        return None
+    return start, min(end, size - 1)
+
+
+def _media_response(path: Path, request: Request):
+    """带 Range 的媒体响应。
+
+    Starlette 0.38 的 ``FileResponse`` 还没有 Range 支持（0.39 才加），
+    直接返回 200 + 整文件会让 `<video>` 拖进度条时重新下载整段。这里自己
+    处理单段 Range：206 + `Content-Range`，只读请求的那一段。
+    """
+    total = path.stat().st_size
+    range_header = request.headers.get("range", "")
+    parsed = _parse_range(range_header, total) if range_header else None
+    if range_header and parsed is None:
+        return Response(
+            status_code=416,
+            headers={"Content-Range": f"bytes */{total}", "Accept-Ranges": "bytes"},
+        )
+    if parsed is None:
+        return FileResponse(
+            path,
+            media_type=_guess_media_type(path),
+            filename=path.name,
+            headers={"Accept-Ranges": "bytes", "Cache-Control": "private, max-age=3600"},
+        )
+
+    start, end = parsed
+    length = end - start + 1
+    chunk_size = 256 * 1024
+
+    def iter_range():
+        with open(path, "rb") as handle:
+            handle.seek(start)
+            remaining = length
+            while remaining > 0:
+                chunk = handle.read(min(chunk_size, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+                yield chunk
+
+    return StreamingResponse(
+        iter_range(),
+        status_code=206,
+        media_type=_guess_media_type(path),
+        headers={
+            "Content-Range": f"bytes {start}-{end}/{total}",
+            "Content-Length": str(length),
+            "Accept-Ranges": "bytes",
+            "Cache-Control": "private, max-age=3600",
+        },
+    )
+
+
+def _guess_media_type(path: Path) -> str:
+    suffix = path.suffix.lower()
+    return {
+        ".mp4": "video/mp4",
+        ".m4v": "video/mp4",
+        ".webm": "video/webm",
+        ".mkv": "video/x-matroska",
+        ".mov": "video/quicktime",
+        ".avi": "video/x-msvideo",
+        ".ts": "video/mp2t",
+        ".mp3": "audio/mpeg",
+        ".m4a": "audio/mp4",
+        ".wav": "audio/wav",
+        ".flac": "audio/flac",
+        ".ogg": "audio/ogg",
+        ".opus": "audio/opus",
+        ".aac": "audio/aac",
+    }.get(suffix, "application/octet-stream")

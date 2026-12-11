@@ -19,7 +19,7 @@ from core.sensitive import MODE_SENSITIVE, normalize_mode
 
 from .deps import get_session, note_actor_activity, resolve_scope
 from .routes_ai import active_local_batch
-from .routes_cues import _media_stem
+from .payloads import _media_stem
 from .security import require_token
 from . import workspace as workspace_store
 from .sessions import Session, media_cache_key

@@ -47,7 +47,7 @@ from core import rescue as rescue_mod
 from core.audio_clip import AudioClipError, rescue_filename, unique_target
 from core.rescue import store
 
-from .routes_media import _media_response
+from .payloads import _media_response
 from .security import token_ok
 
 log = logging.getLogger(__name__)

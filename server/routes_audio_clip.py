@@ -27,7 +27,7 @@ from core.audio_clip import (
 )
 
 from .deps import get_session, note_actor_activity
-from .routes_media import _info_or_400
+from .payloads import _info_or_400
 from .security import require_token
 from .sessions import Session
 
