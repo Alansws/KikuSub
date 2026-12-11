@@ -12,10 +12,14 @@ import {
   SHADOW_RATIO,
   captionLayout,
   captionStyleVars,
+  fontStack,
+  secondaryFontKey,
 } from '../renderer/src/lib/exportStyleRender.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const BACKEND = path.resolve(HERE, '..', '..', 'core', 'video_export.py');
+/** 字体表的准一真源（2026-12 Wave 4 起从 video_export 抽到 core/fonts.py）。 */
+const FONT_MODULE = path.resolve(HERE, '..', '..', 'core', 'fonts.py');
 
 const STYLE = {
   preset: 'fansub',
@@ -30,6 +34,17 @@ const STYLE = {
   outline_color: '#000000',
   secondary_scale: 0.78,
   secondary_fill: '#E6E6E6',
+  secondary_font: 'auto',
+};
+
+/** 后端 `GET /api/export/styles` 的字体数据（测试里用最小可用的假数据）。 */
+const FONTS = {
+  stacks: {
+    pingfang: '"PingFang SC", "Hiragino Sans", "Arial Unicode MS", sans-serif',
+    'biz-ud': '"BIZ UDGothic", "PingFang SC", "Arial Unicode MS", sans-serif',
+    'hiragino-jp': '"Hiragino Sans", "PingFang SC", sans-serif',
+  },
+  secondaryAuto: { pingfang: 'hiragino-jp', 'biz-ud': 'biz-ud' },
 };
 
 /** 读后端源码里的常量：前端抄了一份公式，两边必须对得上。 */
@@ -46,16 +61,19 @@ test('字号 / 描边 / 阴影三个比例常量与 core/video_export.py 完全�
   assert.equal(SHADOW_RATIO, backendConst('SHADOW_RATIO'));
 });
 
-test('字体表覆盖后端 FONT_FAMILIES 的全部 key', () => {
-  const text = readFileSync(BACKEND, 'utf8');
-  const keys = [...text.matchAll(/^\s{8}"([a-z-]+)",\s*$/gm)].map((m) => m[1]);
-  const unique = [...new Set(keys)].filter((key) => key in FONT_FAMILY_CSS || key.includes('-') || key.length < 12);
-  // 前端必须能映射后端给出的每个字体 key（多出来的 key 不算错）。
-  for (const key of ['pingfang', 'lantinghei', 'hiragino', 'heiti', 'yuanti', 'songti', 'biz-ud', 'tsukushi-maru']) {
-    assert.ok(text.includes(`"${key}"`), `后端缺少字体 ${key}`);
+test('字体表覆盖后端 core/fonts.py 的全部可选字体 key', () => {
+  // 2026-12（Wave 4）：字体表的准一真源搬到 core/fonts.py（`FontFamily(key="…")`）。
+  const text = readFileSync(FONT_MODULE, 'utf8');
+  const keys = [...text.matchAll(/FontFamily\(\s*\n?\s*key="([^"]+)"/g)].map((m) => m[1]);
+  assert.ok(keys.length >= 11, `后端字体数量不对：${keys.length}`);
+  for (const key of keys) {
+    // 前端必须有离线兜底的 CSS 族名（真源是后端下发的 css_stack）。
     assert.ok(FONT_FAMILY_CSS[key], `前端缺少字体映射 ${key}`);
   }
-  assert.ok(unique.length >= 0);
+  // 内置中文字体与日式字体都必须在，防止哪天被误删。
+  for (const key of ['pingfang', 'songti', 'biz-ud', 'tsukushi-maru', 'hiragino-jp']) {
+    assert.ok(keys.includes(key), `后端缺少字体 ${key}`);
+  }
 });
 
 test('字重映射与后端 WEIGHTS 的三档一致', () => {
@@ -106,6 +124,32 @@ test('双语副行比例夹进 0.55–1.1', () => {
 test('未知字体回落 PingFang，不会渲染成浏览器默认衬线体', () => {
   const layout = captionLayout({ ...STYLE, font: 'not-a-font' }, 1280, 720);
   assert.match(layout.fontFamily, /PingFang SC/);
+});
+
+test('字体栈优先用后端下发的 css_stack（监看与成片同一条回退链）', () => {
+  const layout = captionLayout({ ...STYLE, font: 'biz-ud' }, 1280, 720, FONTS);
+  assert.equal(layout.fontFamily, FONTS.stacks['biz-ud']);
+  // 没有下发数据时退回本地静态表，仍然带 `var(--font-cue)` 兜底。
+  const offline = captionLayout({ ...STYLE, font: 'biz-ud' }, 1280, 720);
+  assert.equal(offline.fontFamily, `${FONT_FAMILY_CSS['biz-ud']}, var(--font-cue)`);
+  assert.equal(fontStack('biz-ud', FONTS), FONTS.stacks['biz-ud']);
+});
+
+test('双语副行字体：auto 走后端配对表，手动指定则用指定字体', () => {
+  assert.equal(secondaryFontKey({ ...STYLE, font: 'pingfang' }, FONTS), 'hiragino-jp');
+  assert.equal(secondaryFontKey({ ...STYLE, font: 'pingfang', secondary_font: 'songti' }, FONTS), 'songti');
+  const auto = captionLayout({ ...STYLE, font: 'pingfang' }, 1280, 720, FONTS);
+  assert.equal(auto.secondaryFamily, FONTS.stacks['hiragino-jp']);
+  const pinned = captionLayout({ ...STYLE, font: 'pingfang', secondary_font: 'biz-ud' }, 1280, 720, FONTS);
+  assert.equal(pinned.secondaryFamily, FONTS.stacks['biz-ud']);
+  // 没有后端数据时副行跟随主行，绝不出现 `undefined`。
+  const bare = captionLayout({ ...STYLE, font: 'pingfang' }, 1280, 720);
+  assert.match(bare.secondaryFamily, /PingFang SC/);
+});
+
+test('副行字体写进 CSS 变量，样式面板与监看共用同一条栈', () => {
+  const css = captionStyleVars(captionLayout({ ...STYLE, font: 'pingfang' }, 1280, 720, FONTS));
+  assert.match(css, /--caption-secondary-family:"Hiragino Sans"/);
 });
 
 test('描边写在 -webkit-text-stroke 且保留 paint-order', () => {

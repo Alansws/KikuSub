@@ -14,6 +14,7 @@
   import type { ExportAspect, ExportFitMode, SubtitleStylePayload } from '../../lib/api';
   import { targetAspectRatio } from '../../lib/exportHelpers';
   import { captionLayout, captionStyleVars } from '../../lib/exportStyleRender';
+  import { exporter } from '../../lib/store.svelte';
   import { tcShort } from '../../lib/time';
   import type { Snippet } from 'svelte';
 
@@ -137,10 +138,23 @@
     return () => boxObserver?.disconnect();
   });
 
+  // 字体栈与「副行自动配哪款」都由后端下发（`GET /api/export/styles`）：
+  // 监看必须用**和后端烧录同一条回退链**，否则同一条字幕在两边字宽不一样（W4-5）。
+  const captionFonts = $derived({
+    stacks: Object.fromEntries(
+      (exporter.styles?.fonts ?? []).map((font) => [font.key, font.css_stack]),
+    ),
+    secondaryAuto: exporter.styles?.secondary_auto ?? {},
+  });
   const caption = $derived(
     boxW > 0 && boxH > 0
-      ? captionLayout(style, boxW, boxH)
-      : captionLayout(style, planWidth || mediaWidth || 1280, planHeight || mediaHeight || 720),
+      ? captionLayout(style, boxW, boxH, captionFonts)
+      : captionLayout(
+          style,
+          planWidth || mediaWidth || 1280,
+          planHeight || mediaHeight || 720,
+          captionFonts,
+        ),
   );
   const captionStyleText = $derived(captionStyleVars(caption));
   // 只有硬字幕/ASS 才做 1:1 还原；软字幕与仅封装用清爽默认样式（但依然显示）。
@@ -557,6 +571,9 @@
   }
   .live-caption span.secondary {
     font-size: calc(1em * var(--caption-secondary-scale, 0.78));
+    /* 副行字体与主行解耦（W4-3）：日文原文行可以单独选一款日文字体。
+       变量由 exportStyleRender 内联给出，没给时跟随主行。 */
+    font-family: var(--caption-secondary-family, inherit);
     /* 副行颜色由 exportStyleRender 内联给出（`--caption-secondary-fill`）；
        兜底用语义令牌而不是写死色值，否则换主题时副行会脱离色板。 */
     color: var(--caption-secondary-fill, var(--ink-2));

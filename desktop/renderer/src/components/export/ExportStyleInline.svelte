@@ -51,6 +51,25 @@
   );
   let secRange = $derived(ranges.secondary_scale ?? ([0.55, 1.1] as [number, number]));
 
+  /** 字体下拉的分组顺序与标题都由后端下发（`group` / `group_label`），不在这里另立一份。 */
+  const FONT_GROUP_ORDER = ['full', 'japanese', 'user'] as const;
+  let fontGroups = $derived(
+    FONT_GROUP_ORDER.map((key) => ({
+      key,
+      label: fonts.find((font) => font.group === key)?.group_label ?? key,
+      items: fonts.filter((font) => font.group === key),
+    })).filter((group) => group.items.length > 0),
+  );
+  /** 当前主字体的覆盖口径：选了日式特化字体时要明确告诉用户中文靠谁补。 */
+  let activeFont = $derived(fonts.find((font) => font.key === exporter.style.font));
+  let fontNote = $derived(
+    activeFont && activeFont.group === 'japanese'
+      ? `中文缺字将自动以同字重的中文字体补全，无方框乱码${activeFont.fallback_label ? `（${activeFont.fallback_label.replace('缺字自动补全：', '')}）` : ''}`
+      : '',
+  );
+  /** 双语副行可选字体：跳过没有本机文件的，避免选了之后静默回落。 */
+  let secondaryOptions = $derived(fonts.filter((font) => font.available));
+
   let weightOptions = $derived<SegmentOption[]>(
     weights.map((w) => ({ value: w.key, label: w.label, disabled: exporter.running })),
   );
@@ -186,13 +205,20 @@
         disabled={exporter.running}
         ariaLabel="字幕字体"
       >
-        {#each fonts as font (font.key)}
-          <option value={font.key} disabled={!font.available}>
-            {font.label}{font.available ? '' : '（不可用）'}
-          </option>
+        {#each fontGroups as group (group.key)}
+          <optgroup label={group.label}>
+            {#each group.items as font (font.key)}
+              <option value={font.key} disabled={!font.available}>
+                {font.label}{font.available ? ` · ${font.coverage}` : '（不可用）'}
+              </option>
+            {/each}
+          </optgroup>
         {/each}
       </SelectControl>
     </InsetRow>
+    {#if fontNote}
+      <p class="font-note">{fontNote}</p>
+    {/if}
 
     <InsetRow label="字重" compact>
       <SegmentedControl
@@ -252,6 +278,22 @@
           aria-label="双语原文比例"
         />
         <span class="num mono">{Math.round((exporter.style.secondary_scale ?? 0.78) * 100)}%</span>
+      </InsetRow>
+
+      <InsetRow label="原文字体" compact nowrap>
+        <SelectControl
+          selectClass="insp-select"
+          value={exporter.style.secondary_font ?? 'auto'}
+          onchange={(e) =>
+            updateExportStyle({ secondary_font: (e.currentTarget as HTMLSelectElement).value })}
+          disabled={exporter.running}
+          ariaLabel="双语原文字体"
+        >
+          <option value="auto">自动匹配（同风格日文字体）</option>
+          {#each secondaryOptions as font (font.key)}
+            <option value={font.key}>{font.label} · {font.coverage}</option>
+          {/each}
+        </SelectControl>
       </InsetRow>
 
       <InsetRow label="原文颜色" compact>
@@ -353,6 +395,13 @@
     flex: 1 1 auto;
     min-width: 0;
     accent-color: var(--accent);
+  }
+  /* 字体提示：只说「中文缺字怎么补」，一行克制灰字，不再堆参数 */
+  .font-note {
+    margin: -2px var(--sp-4) 8px;
+    font-size: 11px;
+    line-height: 1.45;
+    color: var(--ink-3);
   }
   .num {
     min-width: 38px;
