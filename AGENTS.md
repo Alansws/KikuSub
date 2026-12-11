@@ -13,7 +13,7 @@ updated: 2026-12-11 04:10
 1. 先读本页「红线」与「改动纪律」；
 2. 按要改的域打开 `docs/contracts/` 里对应的那一份，**别凭记忆改**；
 3. 动手前先让基线变绿：`bash tools/check/tier.sh l0`（约 6s）；首次接手再跑一次
-   `tier.sh l2`（约 4 分钟）。用 `python`（3.12），不要用 `python3`——本机 `python3`
+   `tier.sh l2`（约 1 分钟）。用 `python`（3.12），不要用 `python3`——本机 `python3`
    是 3.14，连 pytest 都没装。
 4. 全程**不许在本机弹出窗口**（§0.5）。验证一律走无窗口路径，截图落盘后用 `read_image` 看。
 
@@ -143,7 +143,7 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
    ColorSpace/Performance/Chapters/Clip/Srt/OutDir）与 `*ExportStyle*`，禁止直接写 `exporter.*`。
 9. **改 Python 后要装配 `.app` 就必须先重打 sidecar**（`build_sidecar.sh` / `rebuild.sh`）；
    `build_app.sh` 会因为 sidecar 比源码旧直接退出，这是有意的。**只是跑测试不需要**——
-   `.venv` 直跑 pytest 即可，别把 214s 的打包塞进每次改动。改 `tools/kikusub/` 后重打 `build_cli.sh`。
+   `.venv` 直跑 pytest 即可，别把 125s 的打包塞进每次改动。改 `tools/kikusub/` 后重打 `build_cli.sh`。
 10. **改前端必须真验证，但不许开窗**：`tier.sh l1` 会跑 `check` + `check:svelte`，再用
     `--screenshot` + `KIKUSUB_DEV_EVAL` 静默断言实际页面（单击跳转、抖动单击不建选区、缩放、保存），
     或跑 `verify_reshape_flow.mjs` / `verify_review_transport.mjs`；只看编译通过不算验证。
@@ -178,7 +178,7 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
 ### 验证时机（改什么 → 必跑什么）
 
 唯一入口 `tools/check/tier.sh`，四层：**L0** 静态（6s）→ **L1** 按改动域（2–40s）→
-**L2** 合并前全量（≈4min）→ **L3** 发版前真实环境（矩阵 / 装配 / preflight，不开窗）。
+**L2** 合并前全量（≈1min）→ **L3** 发版前真实环境（矩阵 / 装配 / preflight，不开窗）。
 
 按改动范围该跑哪一层、映射规则（`map.tsv`）、实测耗时与 CI 对齐缺口，全部在
 [contracts/verification-tiers.md](docs/contracts/verification-tiers.md)。三条最容易搞错的：

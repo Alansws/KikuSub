@@ -14,11 +14,11 @@
 | --- | --- | --- | --- | --- |
 | **L0** | `tier.sh l0`（`--fast` 只跑前 4 项） | 改完即跑、commit 前 | ruff / 语法编译 / `tsc` / 静态守卫 4 件 / 文档健康+内核边界 / `core.smoke` / `svelte-check` | 5–6s（7 项并行；串行 17s） |
 | **L1** | `tier.sh l1`（`--domain`、`--files`） | 每次改动，按域定向 | 见 §2 映射：`core` 26s / `server` 按路由 10–30s / `cli` 40s / `desktop/main` 2s / `renderer` 7s / `docs` 2s | 2–40s |
-| **L2** | `tier.sh l2` | 合入 `main` 前 | L0 + 全量 pytest + `vite build` + 主进程用例（与 CI 同口径）；preflight 静态段只提示不判红 | ≈245s（pytest 占 224s） |
-| **L3** | `tier.sh l3 --shots/--pack/--preflight/--eval` | 发版前真实环境验收 | 截图矩阵 PSNR / sidecar+CLI+`.app` 装配 / `preflight.sh --with-tests` / 真实模型评测 | 82s / 4–6min / 226s / 数分钟起 |
+| **L2** | `tier.sh l2` | 合入 `main` 前 | L0 + 全量 pytest（`-n auto --dist loadfile`）+ `vite build` + 主进程用例（与 CI 同口径）；preflight 静态段只提示不判红 | ≈56s（pytest 39s + L0 9s + build/主进程/preflight） |
+| **L3** | `tier.sh l3 --shots/--pack/--preflight/--eval` | 发版前真实环境验收 | 截图矩阵 PSNR / sidecar+CLI+`.app` 装配 / `preflight.sh --with-tests` / 真实模型评测 | 82s / 2.3min（sidecar 要重打时）/ 55s / 数分钟起 |
 
-耗时是 2026-12-11 在 arm64 本机量的（Python 3.12.2 venv、Node 22、pytest 9.2、无 xdist）。
-机器不同会有出入，**数量级才是要记住的东西**。
+耗时是 2026-12-11 在 arm64 本机量的（Python 3.12.2 venv、Node 22、pytest 9.2、14 核）。
+机器不同会有出入，**数量级才是要记住的东西**。阶段 b（B-2）之后的改动见 §6。
 
 ### 按改动范围对应
 
@@ -93,3 +93,29 @@ CLI 前缀（→ `cli`）；静态守卫单独成 `guard`；其余归 `core`。*
 `create_app()` 重建一次 FastAPI，`tests/test_kikusub_cli.py` 每条都起一次 CLI 子进程。
 改成模块级 fixture 预计能省一半以上，但那属于测试改造（会动 60+ 个文件的夹具），
 需要单独工作包 + 行为锁定，不混在门禁分层里做。
+
+## 6. 阶段 b（B-2）落地后的前后对比
+
+2026-12-11 实测，同一台机器（arm64 14 核）。改动只优化「怎么跑」，不改变「跑什么」；
+正式发版路径（`preflight.sh` / `l3 --pack` / `l3 --shots` / DMG）行为与产物不变。
+
+| 场景 | 改造前 | 改造后 | 手段 |
+| --- | --- | --- | --- |
+| 改完看一眼界面 | 199s（`rebuild.sh`：sidecar 125s + 装配 70s） | **2.3s** | `tools/dev/shot.sh`：开发态直连 `.venv` sidecar，不出包 |
+| `.app` 装配 | 70.2s | **12.9s**（热 11.7s） | sidecar/Electron/CLI 改 `cp -Rc`（clonefile，1.0 GB 从 55s → 1s）+ 图标按哈希缓存 + ffmpeg 先验签 + `build/pack` 排除 Spotlight |
+| 其中 `lsregister` | 3.9s | 0（可关） | `KIKUSUB_LSREGISTER=0`（默认仍是 1） |
+| 全量 pytest | 224s | **39s** | `-n auto --dist loadfile`（`tier.sh l2` / `preflight --with-tests` / CI 三处同步） |
+| L2 整层 | 245s | **≈56s** | 上面两条 |
+| `tsc --noEmit` | 1.1s | 0.67s | `incremental` + `tsBuildInfoFile`（缓存进 `node_modules/.cache/`） |
+
+**刻意没做的**（查过、量过、收益不成立）：
+
+- **不加「开发态浅签」开关**：`codesign --force --deep` 与只签主可执行文件实测都是 ~1s
+  （子件本身已由 Electron / PyInstaller 自签，`--deep` 主要是重封资源树），省不到时间，
+  却会让 `codesign --verify --strict` 变红。
+- **不降 `capture_matrix.sh` 的 4500ms 延迟**：降到 1500ms 与基线的 PSNR 只有 40.5 dB，
+  会让现有像素基线全部需要重拍，且把真正的回归淹没在噪声里。
+- **不动 60 个 `verify_*.mjs` 的延迟**：它们各自已按页面调过（2500–7000ms），
+  不是统一 5.5s；剩下的固定成本是每个脚本一次 Electron 冷启（~1.9s），要省只能做
+  「单进程多状态截图」，那是 `main.cjs` 的新特性，风险高于收益。
+- **不给 L1 加 `-n`**：定向跑 2–40s，多进程启动开销盖过收益。
