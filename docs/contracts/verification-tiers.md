@@ -24,6 +24,7 @@
 
 | 改动范围 | 每次改完 | 收尾 / 合入 `main` 前 |
 | --- | --- | --- |
+| **只是想看一眼界面**（任何改动） | `bash tools/dev/shot.sh /tmp/x.png`（2.3s，不出包） | — |
 | 纯文档（`docs/`、`AGENTS.md`） | `tier.sh l0 --fast` + `tier.sh l1` | 同左 |
 | `core/` 算法 | `tier.sh l0` + `tier.sh l1` | `tier.sh l2`；改断句/VAD 另跑 `score_srt.py` 同区间 |
 | `server/` 路由 | `tier.sh l1` | `tier.sh l2` |
@@ -52,15 +53,21 @@ CLI 前缀（→ `cli`）；静态守卫单独成 `guard`；其余归 `core`。*
 `tests/test_tier_contract.py` 守住三件事：映射不指向不存在的测试、域划分无遗漏无重叠、
 入口脚本不绕开无窗口铁律。
 
-## 3. 三处容易搞错的成本
+## 3. 四处容易搞错的成本
 
-1. **纯 Python 改动不需要重打 sidecar。** 跑测试用 `.venv` 直跑；sidecar 只在
-   「要装配 `.app` / 发版」时必须重打（实测 214s / 1.0 GB），`build_app.sh` 会拦旧的。
-   把打包塞进每次改动，是此前最大的日常浪费。
-2. **`capture_matrix.sh` 自己不构建。** 改完源码不先 `npm run build` 就截图，截的是上一次的
+1. **「看一眼界面」不是「出一个包」。** 看界面用 `bash tools/dev/shot.sh /tmp/x.png`：
+   开发态启动（`main.cjs` 的 `pythonPath()` 在未打包时直连 `.venv/bin/python -m server`，
+   改了 `core/` `server/` 重启即生效）、无窗口、实测 **2.3s**。出包用
+   `tools/pack/rebuild.sh`：重打 sidecar 125s + 装配 70s ≈ **199s**。两者差 85 倍，
+   把出包塞进每次改动是日常最大的浪费（阶段 b / B-2 实测）。
+2. **纯 Python 改动不需要重打 sidecar。** 跑测试用 `.venv` 直跑；sidecar 只在
+   「要装配 `.app` / 发版」时必须重打（实测 125s / 1.0 GB；`pytest.ini` 里记的 214s 是更冷的一次），
+   `build_app.sh` 会拦旧的。
+3. **`capture_matrix.sh` 自己不构建。** 改完源码不先 `npm run build` 就截图，截的是上一次的
    `renderer/dist`——得到的是假绿。`tier.sh l3 --shots` 已把顺序固定为「先 build 再对比」。
-3. **`npm run shot` 内置全量 `vite build`。** 单屏取证每次多花 5s 重建；批量截图请用
-   `capture_matrix.sh`（12 状态 77s，平均 6.4s/状态），不要一个个 `npm run shot`。
+4. **`npm run shot` 内置全量 `vite build`。** 单屏取证每次多花 4s 重建；单屏用
+   `tools/dev/shot.sh`（不构建，dist 过期会提醒），批量用 `capture_matrix.sh`
+   （12 状态 77s，平均 6.4s/状态），不要一个个 `npm run shot`。
 
 ## 4. 与 CI 的对齐
 

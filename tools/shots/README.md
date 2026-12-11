@@ -5,6 +5,20 @@
 底层用的是主进程自带的 `--screenshot`（透明窗口 + `capturePage` + `app.exit`），
 **桌面上什么都不出现**、可以后台跑，也不参与启动失败计数（见 `desktop/main/launchguard.cjs`）。
 
+## 只想看一眼界面？用 `tools/dev/shot.sh`
+
+这个目录是**矩阵/基线**工具（一次 12 屏 + PSNR 比对，77s）。日常「改完看一眼」不要用它，
+也不要用 `rebuild.sh`（那是出包，199s）：
+
+```bash
+bash tools/dev/shot.sh /tmp/x.png              # 2.3s，开发态、无窗口、不出包
+bash tools/dev/shot.sh /tmp/x.png --size 1440x960 --delay 3000
+```
+
+差别在 `main.cjs` 的 `pythonPath()`：未打包时直连 `.venv/bin/python -m server`，改了
+`core/` `server/` 重启即生效，不需要重打 sidecar。详见
+[contracts/verification-tiers.md](../../docs/contracts/verification-tiers.md) §3。
+
 ## 用法
 
 ```bash

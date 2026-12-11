@@ -177,14 +177,17 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
 
 ### 验证时机（改什么 → 必跑什么）
 
-唯一入口 `tools/check/tier.sh`，四层：**L0** 静态（约 6s，改完即跑）→ **L1** 按改动域定向
-（`git diff` 自动挑测试，2–40s）→ **L2** 合并前全量（与 CI 同口径，约 4 分钟）→
-**L3** 发版前真实环境（截图矩阵 / 装配 / preflight，默认不打开窗口）。
+唯一入口 `tools/check/tier.sh`，四层：**L0** 静态（6s）→ **L1** 按改动域（2–40s）→
+**L2** 合并前全量（≈4min）→ **L3** 发版前真实环境（矩阵 / 装配 / preflight，不开窗）。
 
 按改动范围该跑哪一层、映射规则（`map.tsv`）、实测耗时与 CI 对齐缺口，全部在
-[contracts/verification-tiers.md](docs/contracts/verification-tiers.md)。两条最容易搞错的：
-纯 Python 改动跑测试**不用**重打 sidecar；`capture_matrix.sh` 自己不构建，不先 `npm run build`
-会截到旧 dist。单屏取证见 [tools/shots/README.md](tools/shots/README.md)。
+[contracts/verification-tiers.md](docs/contracts/verification-tiers.md)。三条最容易搞错的：
+
+1. **「看一眼界面」≠「出一个包」**：看界面用 `bash tools/dev/shot.sh`（开发态、无窗口、2.3s）；
+   `rebuild.sh` 是出包（199s）。
+2. 纯 Python 改动跑测试**不用**重打 sidecar（只在装 `.app` / 发版时重打）。
+3. `capture_matrix.sh` 自己不构建，不先 `npm run build` 会截到旧 dist。单屏取证见
+   [tools/shots/README.md](tools/shots/README.md)。
 
 ## 6. 发版
 

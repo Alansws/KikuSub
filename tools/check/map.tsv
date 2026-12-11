@@ -92,6 +92,7 @@ tools/eval/*	pytest	tests/test_eval.py tests/test_eval_harness.py tests/test_sco
 tools/pack/*	pytest	tests/test_pack_version.py tests/test_release_contract.py
 tools/release/*	pytest	tests/test_release_contract.py
 tools/shots/*	none	截图/断言脚本改动：用 l3 --shots 验证（不先 build 会截到旧 dist）
+tools/dev/*	none	开发态取证入口（不构建、不出包）：改完直接跑一次 shot.sh 确认能出图
 tools/git-hooks/*	pytest	tests/test_release_contract.py
 
 # ---------------------------------------------------------------- desktop
