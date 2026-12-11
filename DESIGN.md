@@ -8,85 +8,6 @@ palette_hues:
   rose-pine: 355
   everforest: 152
   cinema-amber: 58
-tokens:
-  light:
-    canvas: "#F5F7F9"
-    paper: "#EDEFF1"
-    surface: "#FFFFFF"
-    raise: "#FFFFFF"
-    well: "#DBDEE2"
-    well-hover: "#D2D4D8"
-    input-bg: "#FBFCFD"
-    inspector: "#F5F7F9"
-    stage-bg: "#141416"
-    ink: "#1E1F21"
-    ink-2: "#4E5053"
-    ink-3: "#67696C"
-    accent: "#376AAA"
-    accent-hover: "#2B5C97"
-    accent-ui: "#2B568B"
-    accent-text: "#2B568B"
-    wave: "#8D939A"
-    wave-played: "#507CB5"
-    danger: "#9C433F"
-    warn: "#875814"
-    success: "#296A3B"
-    line: "rgba(0, 0, 0, 0.12)"
-    line-2: "rgba(0, 0, 0, 0.07)"
-    rule: "#D8DBDF"
-  dark:
-    stage-bg: "#0C0C0E"
-    well: "#0A0C0F"
-    well-hover: "#131518"
-    input-bg: "#121416"
-    canvas: "#141619"
-    paper: "#1C1E21"
-    surface: "#222427"
-    raise: "#303235"
-    raise-hover: "#3B3E42"
-    inspector: "#1A1C1F"
-    ink: "#F0F2F4"
-    ink-2: "#AEB1B5"
-    ink-3: "#8D8F93"
-    accent: "#39659B"
-    accent-hover: "#4773AB"
-    accent-ui: "#7BA4D9"
-    accent-text: "#A5C4EB"
-    wave: "#43484F"
-    wave-played: "#668CBC"
-    danger: "#D6857F"
-    warn: "#D7A365"
-    success: "#75B683"
-    line: "rgba(255, 255, 255, 0.12)"
-    line-2: "rgba(255, 255, 255, 0.07)"
-    rule: "#303235"
-  shell:
-    topbar-h: "48px"
-    statusbar-h: "24px"
-    sidebar-w: "220px"
-    sidebar-collapsed-w: "52px"
-    inspector-w: "348px"
-    tl-safe-x: "87px"
-    cue-margin-w: "44px"
-    row-h: "30px"
-  radius:
-    xs: "4px"
-    control: "6px"
-    seg: "7px"
-    card: "10px"
-    sheet: "12px"
-    pill: "999px"
-  spacing:
-    sp-1: "4px"
-    sp-2: "8px"
-    sp-3: "12px"
-    sp-4: "16px"
-    sp-5: "20px"
-    sp-6: "24px"
-    sp-8: "32px"
-    sp-10: "40px"
-    sp-12: "48px"
-    sp-16: "64px"
 ---
 
 # KikuSub 设计系统（v2 · macOS Native Pro Studio）
@@ -106,7 +27,7 @@ KikuSub 是一款 **macOS 原生专业媒体工作台（Native Pro Media Worksta
 界面本身保持安静退后，让**影片画面、音频波形与日语/双语台本**成为视觉唯一主角。
 
 ### 1.2 六条绝对禁止的反模式（Anti-Patterns）
-1. **禁止「纯白 `#FFFFFF` 画布 + 1px 细灰框平铺 + `<hr>` 切段」**：严禁在纯白背景上用水平线和细边框小矩形堆砌表单。
+1. **禁止「纯白 `#FFFFFF` 画布 + 1px 细灰框平铺 + `<hr>` 切段」**：严禁在纯白背景上用水平线和细边框小矩形堆砌表单（`#FFFFFF` 只允许做浮层/输入框底色）。
 2. **禁止侧边栏选中态带任何外边框或内描边**：侧栏选中项必须是柔和的半透明圆角底色，严禁出现 `inset 0 0 0 1px` 或 `border`（告别网页 Tab focus 框）。
 3. **禁止用多个并排细灰框小矩形代替 `SegmentedControl`**：所有二选一/多选一互斥选项（产出、范围、分辨率、字重、位置、Diff 过滤等）必须装进同一个凹槽轨道。
 4. **禁止在界面里写长段灰色说明书与 SaaS 问卷编号**：禁止 `01 / 02 / 03` 填表步骤和控件上方大段灰色小字；必要解释一律进 `ⓘ` Tooltip 或触发时展示。
@@ -118,69 +39,67 @@ KikuSub 是一款 **macOS 原生专业媒体工作台（Native Pro Media Worksta
 ## 2. 表面层级与双主题语义 Token
 
 ### 2.1 Light Mode（默认 `cobalt` 晴海钴蓝 · Apple 浅灰底盘体系）
-亮色模式采用 **#F5F7F9 浅灰微染底盘托起 #FFFFFF 圆角浮层** 的经典 macOS 景深，同时强制视频监看舞台保持深色，彻底消除“白纸上贴黑膏药”的割裂感。下列 hex 是默认 `cobalt` 的 OKLCH 解析值；公式见 §2.4。
 
-| 语义角色 | CSS Token | 色值 | 用途与物理隐喻 |
-| :--- | :--- | :--- | :--- |
-| 底盘画布 | `--canvas` | `#F5F7F9` | 所有页面主工作区背景（严禁纯白 `#FFFFFF`） |
-| 窗口铬件 | `--paper` | `#EDEFF1` | 侧栏（74%）、顶栏（90%）、底栏（94%）vibrancy 混合基底 |
-| 浮层分组卡 | `--surface` | `#FFFFFF` | `10px` 圆角 `InsetGroup` 卡片、全宽双栏 Diff 画布容器 |
-| 抬升控件 | `--raise` | `#FFFFFF` | 按钮、`SegmentedControl` 滑块、`PopoverControl`、`ModalSheet` |
-| 物理凹槽 | `--well` / `--well-hover` | `#DBDEE2` / `#D2D4D8` | `SegmentedControl` 轨道、设置缩略卡底座（严格暗于 `--canvas` 与 `--paper`） |
-| 可编辑输入槽 | `--input-bg` | `#FBFCFD` | 字幕正文框、`.field`、`.ai-input`（近白微调底色 + 细腻描边，杜绝禁用态错觉） |
-| 检查器底盘 | `--bg-inspector` | `#F5F7F9` | 右侧检查器列背景，内部用 `--surface` 分组卡区隔 |
-| 视频监看舞台 | `--stage-bg` | `#141416` | **强制暗室舞台**：核对台视频与导出页成片预览区底座 |
-| 主文字 | `--ink` | `#1E1F21` | 页面标题、正文、台本正文、激活态文字（≥ 13:1） |
-| 次文字 | `--ink-2` | `#4E5053` | 副标题、次级标签、描述文案（≥ 7.2:1） |
-| 辅助标签 | `--ink-3` | `#67696C` | 11px 计数、时间码、占位提示（≥ 4.7:1 AA） |
-| 结构分隔线 | `--line` | `rgba(0, 0, 0, 0.12)` | 顶栏/底栏/检查器结构边界 |
-| 组内发丝线 | `--line-2` | `rgba(0, 0, 0, 0.07)` | `InsetGroup` 行间 `0.5px` 缩进分割线 |
-| 表格实色线 | `--rule` | `#D8DBDF` | 字幕表与双栏 Diff 表单元格分割线 |
-| 实心强调色 | `--accent` / `--accent-hover` | `#376AAA` / `#2B5C97` | Primary 按钮、时间胶囊、开关实心底（白字对比度 ≥ 5.1:1） |
-| 交互强调色 | `--accent-ui` | `#2B568B` | 播放头竖线、选区边线、聚焦环、进度条、选中洗色基底 |
-| 强调文字色 | `--accent-text` | `#2B568B` | 侧栏激活文字、链接与高亮文本（对 canvas ≥ 6.4:1） |
-| 波形色 | `--wave` / `--wave-played` | `#8D939A` / `#507CB5` | 未播中性微冷灰 / 已播低饱和钴蓝 |
-| 语义状态 | `--danger` / `--warn` / `--success` | `#9C433F` / `#875814` / `#296A3B` | 错误/删除、警告/待核、成功/通过（同步降饱和） |
+亮色是「浅灰微染底盘托起圆角浮层」的经典 macOS 景深，同时**强制视频监看舞台保持深色**，
+彻底消除「白纸上贴黑膏药」的割裂感。
 
-**Light Mode 物理阴影**：
-- `--shadow-card`: `0 1px 2px rgba(0, 0, 0, 0.04), 0 0 0 0.5px rgba(0, 0, 0, 0.06)`
-- `--shadow-seg`: `0 1px 2px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.04)`
-- `--shadow-btn`: `0 0.5px 1px rgba(0, 0, 0, 0.08), inset 0 0.5px 0 rgba(255, 255, 255, 0.8)`
-- `--shadow-pop`: `0 12px 32px rgba(0, 0, 0, 0.16), 0 0 0 0.5px rgba(0, 0, 0, 0.08)`
+**色值不在本文件**：全部由 `desktop/renderer/src/app.css` 的 OKLCH 色阶生成，
+元数据（JSON 形态的语义映射）在文件头的 `tokens:` 段；两边由
+`desktop/test/design-tokens.test.mjs` 与 `theme-preview.test.mjs` 双向对账。
+要改颜色改 `app.css`，再用 `batch` 截图看效果，**不要在这里抄 hex**。
+
+| 语义角色 | CSS Token | 用途与物理隐喻 |
+| :--- | :--- | :--- |
+| 底盘画布 | `--canvas` | 所有页面主工作区背景（**严禁纯白**） |
+| 窗口铬件 | `--paper` | 侧栏 / 顶栏 / 底栏 vibrancy 混合基底 |
+| 浮层分组卡 | `--surface` | `10px` 圆角 `InsetGroup` 卡片、全宽双栏 Diff 画布容器 |
+| 抬升控件 | `--raise` | 按钮、`SegmentedControl` 滑块、`PopoverControl`、`ModalSheet` |
+| 物理凹槽 | `--well` / `--well-hover` | `SegmentedControl` 轨道、设置缩略卡底座（**严格暗于** `--canvas` 与 `--paper`） |
+| 可编辑输入槽 | `--input-bg` | 字幕正文框、`.field`、`.ai-input`（近白微调底色 + 细描边，杜绝禁用态错觉） |
+| 检查器底盘 | `--bg-inspector` | 右侧检查器列背景，内部用 `--surface` 分组卡区隔 |
+| 视频监看舞台 | `--stage-bg` | **强制暗室舞台**：核对台视频与导出页成片预览区底座 |
+| 主文字 / 次文字 / 辅助标签 | `--ink` / `--ink-2` / `--ink-3` | 三级文字，对比度分别 ≥ 13:1 / ≥ 7.2:1 / ≥ 4.7:1（AA） |
+| 结构线 / 组内发丝线 / 表格实色线 | `--line` / `--line-2` / `--rule` | 结构边界 / `InsetGroup` 行间 `0.5px` 缩进分割线 / 表格单元格线 |
+| 实心强调 / 交互强调 / 强调文字 | `--accent` / `--accent-ui` / `--accent-text` | Primary 按钮与开关实心底 / 播放头、选区边线、聚焦环 / 链接与高亮文字 |
+| 波形色 | `--wave` / `--wave-played` | 未播中性微冷灰 / 已播低饱和钴蓝 |
+| 语义状态 | `--danger` / `--warn` / `--success` | 错误删除 / 警告待核 / 成功通过（一律降饱和） |
+
+**Light Mode 物理阴影**（同样是令牌，值见 `app.css`）：`--shadow-card` / `--shadow-seg` /
+`--shadow-btn` / `--shadow-pop`，四档分别用于分组卡、分段滑块、按钮、浮层。
 
 ### 2.2 Pro Dark Mode（默认 `cobalt` 晴海钴蓝 · 微染炭黑 Studio 体系）
-深色模式遵循 **中性炭黑彩度上限：`C ≤ 0.008`**，只允许同色相微染，不再要求 `R = G`，避免 cobalt 与其余三套板“一套冷、一套暖”的跳变；视频画面作为全屏最亮平面自然跳出，强调色与波形独立降噪护眼。
 
-| 语义角色 | CSS Token | 色值 | 用途与亮度阶梯 |
-| :--- | :--- | :--- | :--- |
-| 视频暗室 | `--stage-bg` | `#0C0C0E` | 最深层，视频监看与预览舞台底座 |
-| 物理凹槽 | `--well` / `--well-hover` | `#0A0C0F` / `#131518` | 凹槽轨道、设置缩略卡底座（严格暗于 `--canvas`） |
-| 可编辑输入槽 | `--input-bg` | `#121416` | 字幕正文框、`.field`、`.ai-input` |
-| 底盘画布 | `--canvas` | `#141619` | 主工作区底盘 |
-| 窗口铬件 | `--paper` | `#1C1E21` | 侧栏（90%）、顶栏（92%）、底栏（96%）vibrancy 基底 |
-| 检查器底盘 | `--bg-inspector` | `#1A1C1F` | 右侧检查器列背景 |
-| 浮层分组卡 | `--surface` | `#222427` | 圆角分组面板、双栏 Diff 容器（含内高光 `inset 0 0.5px 0 rgba(255,255,255,0.06)`） |
-| 抬升控件 | `--raise` / `--raise-hover` | `#303235` / `#3B3E42` | 按钮、分段滑块、Popover、ModalSheet（含 `1px` 顶高光与 `#0E0E10` 外缝） |
-| 主文字 | `--ink` | `#F0F2F4` | 高对比主文本 |
-| 次文字 | `--ink-2` | `#AEB1B5` | 次级标签与说明 |
-| 辅助标签 | `--ink-3` | `#8D8F93` | 11px 标签与时间码（≥ 4.6:1） |
-| 结构/组内线 | `--line` / `--line-2` / `--rule` | `rgba(255,255,255,0.12)` / `0.07` / `#303235` | 边界与分割线 |
-| 实心强调色 | `--accent` / `--accent-hover` | `#39659B` / `#4773AB` | 压低一档亮度保白字清晰且无眩光（≥ 5.2:1） |
-| 交互强调色 | `--accent-ui` / `--accent-text` | `#7BA4D9` / `#A5C4EB` | 柔雾钢蓝交互线与高可读文字（AA，不追旧版 8:1） |
-| 波形色 | `--wave` / `--wave-played` | `#43484F` / `#668CBC` | 未播中性冷灰 / 已播柔和钢蓝 |
-| 语义状态 | `--danger` / `--warn` / `--success` | `#D6857F` / `#D7A365` / `#75B683` | 错误、警告、通过（同步降饱和） |
+深色遵循 **中性炭黑彩度上限 `C ≤ 0.008`**：只允许同色相微染，不再要求 `R = G`，
+避免 cobalt 与其余三套板「一套冷、一套暖」的跳变；视频画面作为全屏最亮平面自然跳出，
+强调色与波形独立降噪护眼。
+
+| 语义角色 | CSS Token | 用途与亮度阶梯 |
+| :--- | :--- | :--- |
+| 视频暗室 | `--stage-bg` | 最深层，视频监看与预览舞台底座 |
+| 物理凹槽 | `--well` / `--well-hover` | 凹槽轨道、设置缩略卡底座（**严格暗于** `--canvas`） |
+| 可编辑输入槽 | `--input-bg` | 字幕正文框、`.field`、`.ai-input` |
+| 底盘画布 / 窗口铬件 | `--canvas` / `--paper` | 主工作区底盘 / 侧栏顶栏底栏的 vibrancy 基底 |
+| 检查器底盘 / 浮层分组卡 | `--bg-inspector` / `--surface` | 右侧检查器列 / 圆角分组面板与双栏 Diff 容器（含内高光） |
+| 抬升控件 | `--raise` / `--raise-hover` | 按钮、分段滑块、Popover、ModalSheet（含顶高光与外缝） |
+| 主文字 / 次文字 / 辅助标签 | `--ink` / `--ink-2` / `--ink-3` | 三级文字（辅助标签 ≥ 4.6:1） |
+| 结构线 / 发丝线 / 表格线 | `--line` / `--line-2` / `--rule` | 边界与分割线 |
+| 实心强调 / 交互强调 / 强调文字 | `--accent` / `--accent-ui` / `--accent-text` | 压低一档亮度保白字清晰且无眩光（≥ 5.2:1）/ 柔雾钢蓝交互线 / 高可读文字（AA） |
+| 波形色 | `--wave` / `--wave-played` | 未播中性冷灰 / 已播柔和钢蓝 |
+| 语义状态 | `--danger` / `--warn` / `--success` | 错误、警告、通过（同步降饱和） |
+
+> **亮度方向是硬约束**（`verify_phase2_shell.mjs` 直接断言，不是靠肉眼）：
+> 亮色 `--well` 比台面/铬件暗，亮色抬升层不比台面暗；暗色 `--well` 沉在画布与铬件以下，
+> 暗色 `--raise` 与 `--surface` 都比 `--canvas` 亮。**凹槽不许提亮**——提亮会把输入框 /
+> 滑块底槽读成「浮在表面」，那正是用户报的「泛白青灰雾感」。
 
 ### 2.3 专用语义 Token（Diff 与毛玻璃 HUD）
 - **Diff 通透差异色**：
   - `--diff-del-bg`: Light `color-mix(in srgb, var(--danger) 11%, transparent)` / Dark `color-mix(in srgb, var(--danger) 16%, transparent)`；`--diff-del-ink`: `--danger`
   - `--diff-ins-bg`: Light `color-mix(in srgb, var(--success) 12%, transparent)` / Dark `color-mix(in srgb, var(--success) 16%, transparent)`；`--diff-ins-ink`: `--success`
   - `--diff-mod-gutter`: `var(--warn)`（`2px` 极简左侧行标，代替脏粉/脏青整行背景）
-- **毛玻璃 HUD（`FloatingPill` / 迷你试听条）**：
-  - `--hud-bg`: `rgba(28, 28, 32, 0.84)`
-  - `--hud-border`: `rgba(255, 255, 255, 0.14)`
-  - `--hud-ink`: `#F5F5F7`；`--hud-ink-2`: `rgba(245, 245, 247, 0.72)`
-  - `--hud-blur`: `saturate(180%) blur(20px)`
-  - `--hud-shadow`: `0 8px 28px rgba(0, 0, 0, 0.32)`
+- **毛玻璃 HUD（`FloatingPill` / 迷你试听条）**：`--hud-bg` / `--hud-border` / `--hud-ink` /
+  `--hud-ink-2` / `--hud-blur` / `--hud-shadow` 六个令牌，值见 `app.css`。HUD 是**唯一**允许
+  自带底色的一层（它浮在视频画面上，必须自己保证可读性），其余浮层一律用 `--raise` + 阴影。
 
 ### 2.4 三轴正交与四套双模色板约束
 应用保持三轴正交：`html[data-theme='light' | 'dark']` × `html[data-palette='cobalt' | 'rose-pine' | 'everforest' | 'cinema-amber']` × `html[data-cue-font='sans' | 'mincho']`。
@@ -189,24 +108,18 @@ KikuSub 是一款 **macOS 原生专业媒体工作台（Native Pro Media Worksta
 - 同一角色跨色板锁定 L/C，只换 H；实心 `C ≤ 0.115`、交互线/文字 `C ≤ 0.10`、波形 `C ≤ 0.09`。深色 `accent-ui` L≈0.71、`accent-text` L≈0.81 且 C≈0.065，AA 即可，不再追求旧版 8:1 发光感。语义色 `danger/warn/success` 统一 C 0.10–0.12。
 - 中性底同色相微染：浅色 canvas C=0.004、深色 canvas C=0.006；**深色底 C ≤ 0.008**。亮度仍保持 Light `well < paper <= canvas < surface <= raise`、Dark `stage < well < canvas < paper < surface < raise`。
 
-**共享派生公式（H = `--hue`，L/C 为 app.css 真源）：**
+**共享派生公式**：所有角色都写成 `oklch(L C var(--hue))`，`L`/`C` 的真源是 `app.css`；
+四套色板只覆盖 `--hue`（cobalt 255 / rose-pine 355 / everforest 152 / cinema-amber 58）。
+约束：同一角色跨色板**锁定 L/C、只换 H**；实心 `C ≤ 0.115`、交互线/文字 `C ≤ 0.10`、
+波形 `C ≤ 0.09`；语义色 `danger/warn/success` 统一 C 0.10–0.12。
 
-| 角色 | Light | Dark |
-| :--- | :--- | :--- |
-| `--accent` | `oklch(0.52 0.115 var(--hue))` | `oklch(0.50 0.10 var(--hue))` |
-| `--accent-hover` | `oklch(0.47 0.11 var(--hue))` | `oklch(0.55 0.10 var(--hue))` |
-| `--accent-ui` / `--accent-text` | `oklch(0.45 0.10 var(--hue))` | `oklch(0.71 0.09 var(--hue))` / `oklch(0.81 0.065 var(--hue))` |
-| `--wave-played` | `oklch(0.58 0.10 var(--hue))` | `oklch(0.63 0.085 var(--hue))` |
-| `--danger` | `oklch(0.50 0.12 25)` | `oklch(0.70 0.10 25)` |
-| `--warn` | `oklch(0.50 0.10 70)` | `oklch(0.75 0.10 70)` |
-| `--success` | `oklch(0.47 0.10 150)` | `oklch(0.72 0.10 150)` |
+| 色板 ID | 名称 | `--hue` | 氛围底盘（日 / 夜） |
+| :--- | :--- | ---: | :--- |
+| `cobalt` | 晴海钴蓝（默认） | 255 | 微染浅灰 / 微染炭黑 |
+| `rose-pine` | 玫瑰松木 | 355 | 灰调藕粉 / 同色相微染 |
+| `everforest` | 暮森护眼 | 152 | 鼠尾草雾绿 / 同色相微染 |
+| `cinema-amber` | 暗房琥珀 | 58 | 焦糖象牙暖纸 / 同色相暖炭 |
 
-| 色板 ID | 名称 | H | 氛围底盘（日 / 夜） | `--accent`（日 / 夜，解析值） | `--accent-ui`（日 / 夜） | `--wave-played`（日 / 夜） |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| `cobalt` | 晴海钴蓝（默认） | 255 | 微染浅灰 / 微染炭黑 | `#376AAA` / `#39659B` | `#2B568B` / `#7BA4D9` | `#507CB5` / `#668CBC` |
-| `rose-pine` | 玫瑰松木 | 355 | 灰调藕粉 / 同色相微染 | `#9B4A6C` / `#8F4966` | `#7F3B58` / `#CF8AA4` | `#A8607D` / `#B2738C` |
-| `everforest` | 暮森护眼 | 152 | 鼠尾草雾绿 / 同色相微染 | `#287B46` / `#2F7346` | `#1F6538` / `#76B286` | `#488B5C` / `#609870` |
-| `cinema-amber` | 暗房琥珀 | 58 | 焦糖象牙暖纸 / 同色相暖炭 | `#995515` / `#8D5321` | `#7D450F` / `#CC9368` | `#A66A3A` / `#B07C54` |
 
 ---
 
@@ -263,7 +176,7 @@ KikuSub 是一款 **macOS 原生专业媒体工作台（Native Pro Media Worksta
 | 骨架类型 | 适用页面 | 空间结构与核心准则 |
 | :--- | :--- | :--- |
 | **A · Preview-First + Inspector** | `review`（核对台）<br>`export`（导出） | 暗色监看/预览舞台（`--stage-bg`）占视觉主角 + 右侧 `348px–360px` 检查器。导出页**视觉反转**：左侧 55%–60% 实时预览舞台，右侧 Inspector 顶部分段 `[ 字幕文件 | 导出成片 | 字幕样式 ]`，消除 35+ 控件平铺与底部 sticky bar。 |
-| **B · Full-Width Diff Workbench** | `dual`（双引擎复核）<br>`polish`（锁轴润色）<br>`translate`（双语翻译）<br>`reshape`（重排润色）<br>`style`（风格校准） | **严格保留全宽双栏/三栏大画布，绝不缩进侧栏**。顶部收敛为 1 条紧凑 Toolbar（主过滤分段/模式 + `BatchParamsPopover` + 主按钮），`--canvas`（日 `#F5F7F9` / 夜 `#141619`）底盘托起一整张圆角 `--surface` 对照画布；行内操作 Hover 浮现；外部手动走右栏空态引导 + `SrtPasteSheet`（零挖坑 `textarea`）；统一提供行内 Hover 试听 + `AuditionMiniBar` 悬浮胶囊。`style` 是同一骨架的「对照表」变体：一行一条 `原文 | ✕ 避免 | ✓ 理想 | 备注`，右侧固定置顶与删除。 |
+| **B · Full-Width Diff Workbench** | `dual`（双引擎复核）<br>`polish`（锁轴润色）<br>`translate`（双语翻译）<br>`reshape`（重排润色）<br>`style`（风格校准） | **严格保留全宽双栏/三栏大画布，绝不缩进侧栏**。顶部收敛为 1 条紧凑 Toolbar（主过滤分段/模式 + `BatchParamsPopover` + 主按钮），`--canvas` 底盘托起一整张圆角 `--surface` 对照画布；行内操作 Hover 浮现；外部手动走右栏空态引导 + `SrtPasteSheet`（零挖坑 `textarea`）；统一提供行内 Hover 试听 + `AuditionMiniBar` 悬浮胶囊。`style` 是同一骨架的「对照表」变体：一行一条 `原文 | ✕ 避免 | ✓ 理想 | 备注`，右侧固定置顶与删除。 |
 | **C · Centered Inset Grouped Flow** | `settings`（独立悬空设置窗）<br>`transcribe`（转写）<br>`import`（导入）<br>`prompts`（提示词库）<br>`report`（任务详报）<br>`lexicon`（个人词库） | `settings` 采用独立悬空可拖动浮窗（`720×620`）承载居中 `640px` 流 + 顶部凹槽四页签 + `InsetGroup`；`transcribe` 去除 `01/02/03` 问卷与底部 sticky bar，改为顶部波形范围缩略条 + `InsetGroup` 参数 + 列表行引擎选择；`import` 去除中央网页虚线框与 480p 技术小作文，转型媒体库启动台；`prompts`/`report` 并入居中 `InsetGroup` 流；`lexicon` 用同一条流承载「页头统计 + 内联速记条 + 卡片网格」，卡片主视觉只有三行（日语 / 罗马音 / 释义），例句与备注折叠在底角。 |
 
 ---
