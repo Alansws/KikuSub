@@ -1,0 +1,110 @@
+# tier.sh l1 的改动→测试映射。三列，TAB 分隔：pattern <TAB> kind <TAB> payload
+#
+# pattern：shell glob，对「相对仓库根的路径」匹配；**最长匹配优先**（所以精确文件规则
+#          一定压过目录规则，目录规则压过 `*` 兜底）。
+# kind   ：pytest（payload = 测试文件，空格分隔）
+#          group （payload = 域，core / server / cli / guard，由 test_groups.py 现算）
+#          npm   （payload = desktop 下要跑的 npm script，空格分隔）
+#          self  （改的就是测试本身：payload 写 -，直接跑该文件）
+#          none  （payload = 提示语；这类改动没法用单测覆盖，只提示该走哪一层）
+#
+# 维护约定：新增路由/模块时补一行；补不出精确规则就让它落到目录级 group。
+# 守卫 tests/test_tier_contract.py 会校验这里列出的测试文件都真实存在。
+
+# ---------------------------------------------------------------- 文档
+*.md	pytest	tests/test_docs_health.py
+docs/*	pytest	tests/test_docs_health.py
+
+# ---------------------------------------------------------------- core：按模块精确映射
+core/ai_proposal.py	pytest	tests/test_ai_proposal.py tests/test_server_proposals.py tests/test_server_ai.py
+core/ai_structure.py	pytest	tests/test_ai_structure.py tests/test_server_structure.py
+core/ai_polish.py	pytest	tests/test_ai_polish.py tests/test_ai_gap.py
+core/ai_translate.py	pytest	tests/test_ai_translate.py tests/test_ai_translate_cue.py
+core/ai_client.py	pytest	tests/test_ai_client.py
+core/ai_arbitrate.py	pytest	tests/test_ai_arbitrate.py tests/test_server_ai.py
+core/ai_local_model.py	pytest	tests/test_ai_local_model.py tests/test_server_ai.py
+core/ai_local_batch.py	pytest	tests/test_ai_local_batch.py
+core/ai_vision.py	pytest	tests/test_ai_vision.py tests/test_local_vision_ocr.py tests/test_visual_ocr.py
+core/qwen_ctc.py	pytest	tests/test_qwen_breaks.py tests/test_qwen_align.py tests/test_qwen_ctc_segmentation.py tests/test_align_layer.py
+core/transcribe.py	pytest	tests/test_pipeline.py tests/test_reshape.py tests/test_core.py tests/test_subtitle_spacing.py
+core/vad.py	pytest	tests/test_vad_backends.py tests/test_vad_energy_gate.py tests/test_vad_report.py tests/test_vad_audio_separation.py
+core/timing_repair.py	pytest	tests/test_timing_repair.py tests/test_onset_pad.py
+core/text_cues_zh.py	pytest	tests/test_text_cues_zh.py tests/test_i18n.py
+core/video_export.py	pytest	tests/test_export.py tests/test_export_chapters.py tests/test_export_clip.py tests/test_export_naming.py tests/test_export_pro.py tests/test_export_quality.py tests/test_export_segments.py
+core/clip_range.py	pytest	tests/test_clip_range.py tests/test_clip_scope.py
+core/lexicon.py	pytest	tests/test_lexicon.py tests/test_lexicon_autofill.py tests/test_server_lexicon.py
+core/translation_style.py	pytest	tests/test_translation_style.py tests/test_server_style_memory.py
+core/i18n.py	pytest	tests/test_i18n.py tests/test_ja_romaji.py tests/test_romaji_kana.py
+core/params.py	pytest	tests/test_params.py tests/test_presets.py
+core/presets.py	pytest	tests/test_presets.py
+core/settings.py	pytest	tests/test_server_settings.py
+core/jobs.py	pytest	tests/test_jobs.py tests/test_server_jobs.py
+core/procutil.py	pytest	tests/test_procutil.py tests/test_ffmpeg_paths.py
+core/tts/*	pytest	tests/test_core_tts.py tests/test_server_tts.py
+core/separate.py	pytest	tests/test_separate.py tests/test_server_compare_separate.py
+core/rescue/*	pytest	tests/test_rescue_api.py tests/test_rescue_route.py tests/test_rescue_run.py tests/test_rescue_variants.py
+core/punctuation.py	pytest	tests/test_punctuation.py tests/test_punctuation_clean.py
+core/itn_zh.py	pytest	tests/test_itn_zh.py
+core/sherpa_asr.py	pytest	tests/test_engines_zh.py tests/test_phase3_asr_engines.py
+core/forced_aligner.py	pytest	tests/test_forced_aligner.py tests/test_align_layer.py
+core/engines.py	pytest	tests/test_engines_zh.py tests/test_pack_version.py
+core/audio_cache.py	pytest	tests/test_audio_metrics.py tests/test_audio_clip.py
+core/audio_clip.py	pytest	tests/test_audio_clip.py
+core/logging_setup.py	pytest	tests/test_logging_setup.py
+core/agent_diag.py	pytest	tests/test_agent_diag.py
+core/chapters.py	pytest	tests/test_chapters.py tests/test_routes_chapters.py
+core/glossary.py	pytest	tests/test_glossary.py
+core/prompts.py	pytest	tests/test_prompts.py tests/test_prompt_ids.py
+core/memory.py	pytest	tests/test_memory.py
+core/ensemble.py	pytest	tests/test_ensemble.py tests/test_ensemble_qa.py
+core/dual_review.py	pytest	tests/test_dual_review.py tests/test_server_alt_review.py
+core/scope.py	pytest	tests/test_clip_scope.py tests/test_scope_guardrails.py
+core/paths.py	pytest	tests/test_paths_cwd.py tests/test_core_boundary.py
+core/*	group	core
+
+# ---------------------------------------------------------------- server：按路由精确映射
+server/routes_ai.py	pytest	tests/test_server_ai.py tests/test_server_qa.py
+server/routes_evidence.py	pytest	tests/test_server_evidence.py
+server/routes_proposals.py	pytest	tests/test_server_proposals.py
+server/routes_structure.py	pytest	tests/test_server_structure.py
+server/routes_export.py	pytest	tests/test_export.py tests/test_export_clip.py tests/test_export_segments.py tests/test_export_quality.py tests/test_export_pro.py
+server/routes_tts.py	pytest	tests/test_server_tts.py
+server/routes_lexicon.py	pytest	tests/test_server_lexicon.py
+server/routes_translations.py	pytest	tests/test_server_translations.py
+server/routes_style_memory.py	pytest	tests/test_server_style_memory.py
+server/routes_alt_review.py	pytest	tests/test_server_alt_review.py tests/test_server_alt_review_idle.py
+server/routes_jobs.py	pytest	tests/test_server_jobs.py tests/test_server_jobs_range.py
+server/routes_chapters.py	pytest	tests/test_routes_chapters.py
+server/routes_settings.py	pytest	tests/test_server_settings.py
+server/routes_prompts.py	pytest	tests/test_prompts.py
+server/routes_clean_punct.py	pytest	tests/test_routes_clean_punct.py
+server/sessions.py	pytest	tests/test_workspace_persistence.py tests/test_workspace_sync_and_mode.py tests/test_server_history.py
+server/jobs.py	pytest	tests/test_server_jobs.py tests/test_jobs.py
+server/*	group	server
+
+# ---------------------------------------------------------------- 测试自身
+tests/*	self	-
+
+# ---------------------------------------------------------------- tools
+tools/kikusub/*	group	cli
+tools/check/*	group	guard
+tools/eval/*	pytest	tests/test_eval.py tests/test_eval_harness.py tests/test_score_partial.py
+tools/pack/*	pytest	tests/test_pack_version.py tests/test_release_contract.py
+tools/release/*	pytest	tests/test_release_contract.py
+tools/shots/*	none	截图/断言脚本改动：用 l3 --shots 验证（不先 build 会截到旧 dist）
+tools/git-hooks/*	pytest	tests/test_release_contract.py
+
+# ---------------------------------------------------------------- desktop
+desktop/main/*	npm	test:main
+desktop/test/*	npm	test:main
+desktop/renderer/*	npm	check check:svelte
+desktop/package.json	npm	check check:svelte test:main
+desktop/resources/skill/*	none	随包技能文档：人工过一遍 + l2
+desktop/*	npm	check check:svelte
+
+# ---------------------------------------------------------------- 根配置 / CI
+pytest.ini	none	测试配置改动：跑 l2（会影响全量口径）
+ruff.toml	none	Lint 配置改动：跑 l2
+requirements*.txt	none	依赖清单改动：跑 l2
+presets.json	pytest	tests/test_presets.py
+.github/*	none	CI 配置改动：跑 l2，确认与本地门禁口径一致
