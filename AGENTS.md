@@ -125,7 +125,8 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
 ## 4. 红线（改之前先确认没踩）
 
 1. **内核边界**：`core/` 不得 import gradio / fastapi / uvicorn / starlette；`server/` 不得 import UI。
-   守卫是 `python -m core.smoke` 与 `tests/test_core_boundary.py`，不是靠自觉。
+   守卫是 `python -m core.smoke`、`tests/test_core_boundary.py` 与 `tests/test_import_graph.py`，
+   不是靠自觉。路由间共享实现放 `server/payloads.py`。
 2. **提案只有一个实现**：源指纹 digest、结构校验、`apply_polish()` 都在 `core/ai_proposal.py`；
    前端不得自己算 digest 或另写校验。
 3. **并发与取消**：转写必须通过 `jobs.JobRegistry` 单槽占用，取消令牌归属发起会话；
@@ -148,9 +149,8 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
     `--screenshot` + `KIKUSUB_DEV_EVAL` 静默断言实际页面（单击跳转、抖动单击不建选区、缩放、保存），
     或跑 `verify_reshape_flow.mjs` / `verify_review_transport.mjs`；只看编译通过不算验证。
     **「手点一遍」不许成为打开窗口的理由**（§0.5）。
-11. **两个大文件只许变短**（预算：`lib/store.svelte.ts` 2984 / `views/ReviewView.svelte` 1769 行）：
-    改它们前先把**这次要用到的**纯逻辑抽到 `lib/`（单独 commit，行为不变）再接线；
-    守卫 `tests/test_big_file_budget.py`，抽完把预算下调。
+11. **15 个大文件只许变短**（`tests/test_big_file_budget.py`，抽完随实测下调）：
+    改它们前先把**这次要用到的**纯逻辑抽到 `lib/`（单独 commit，行为不变）再接线。
 12. **新增引擎只改两处**：元信息进 `core/engines.py`（含 `family` / `file_tag` / `reviewable`），推理对象与分派进 `core/pipeline.py`；
     `server/routes_jobs.py` 按 `family` 选配置，报告/质检按 `family` 选口径。**禁止**在别处再维护引擎 key 白名单
     （踩过：`if engine == "qwen": ... else: whisper` 会把未知引擎静默当 Whisper）。

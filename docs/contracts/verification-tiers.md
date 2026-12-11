@@ -12,13 +12,15 @@
 
 | 层 | 命令 | 什么时候跑 | 覆盖 | 实测 |
 | --- | --- | --- | --- | --- |
-| **L0** | `tier.sh l0`（`--fast` 只跑前 4 项） | 改完即跑、commit 前 | ruff / 语法编译 / `tsc` / 静态守卫 4 件 / 文档健康+内核边界 / `core.smoke` / `svelte-check` | 5–6s（7 项并行；串行 17s） |
+| **L0** | `tier.sh l0`（`--fast` 只跑前 4 项） | 改完即跑、commit 前 | ruff / 语法编译 / `tsc` / 静态守卫 4 件 / 文档健康+内核边界+**Python 依赖图** / `core.smoke` / `svelte-check` / **渲染层单向依赖** / **生成类型漂移** | 5–6s（9 项并行；串行 17s） |
 | **L1** | `tier.sh l1`（`--domain`、`--files`） | 每次改动，按域定向 | 见 §2 映射：`core` 26s / `server` 按路由 10–30s / `cli` 40s / `desktop/main` 2s / `renderer` 7s / `docs` 2s | 2–40s |
 | **L2** | `tier.sh l2` | 合入 `main` 前 | L0 + 全量 pytest（`-n auto --dist loadfile`）+ `vite build` + 主进程用例（与 CI 同口径）；preflight 静态段只提示不判红 | ≈56s（pytest 39s + L0 9s + build/主进程/preflight） |
 | **L3** | `tier.sh l3 --shots/--pack/--preflight/--eval` | 发版前真实环境验收 | 截图矩阵 PSNR / sidecar+CLI+`.app` 装配 / `preflight.sh --with-tests` / 真实模型评测 | 82s / 2.3min（sidecar 要重打时）/ 55s / 数分钟起 |
 
 耗时是 2026-12-11 在 arm64 本机量的（Python 3.12.2 venv、Node 22、pytest 9.2、14 核）。
 机器不同会有出入，**数量级才是要记住的东西**。阶段 b（B-2）之后的改动见 §6。
+
+2026-12-11（阶段 d）L0 由 7 项变 9 项，墙钟仍是 5.7s：新增 `layering`（渲染层单向依赖，0.6s）与 `types`（`api.gen.ts` 与 OpenAPI 逐字节比对，1.7s），并把 Python 依赖图并进 `guards2`。三个新守卫的规则见 `tests/test_import_graph.py` / `desktop/test/layering.test.mjs` / `tests/test_api_types_fresh.py` 的文件头。
 
 ### 按改动范围对应
 
