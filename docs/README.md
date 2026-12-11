@@ -17,6 +17,7 @@
 | [contracts/export-and-prompt.md](contracts/export-and-prompt.md) | 提示词模板、成片导出（范围、分章、码控两态、舞台）、手动代理。 |
 | [contracts/params-and-presets.md](contracts/params-and-presets.md) | 参数默认值、预设必须绑定引擎、跨引擎载入 409。 |
 | [contracts/engineering-practice.md](contracts/engineering-practice.md) | 长期项目的护栏、规则如何变成测试、多模型协作。新接手先读这份。 |
+| [contracts/verification-tiers.md](contracts/verification-tiers.md) | **改完跑什么**：L0–L3 四层的命令、实测耗时、改动→测试映射（`tools/check/tier.sh`）与 CI 对齐缺口。 |
 | [contracts/in-progress.md](contracts/in-progress.md) | 引擎标定与日语优化路线做到哪一步、止损线在哪里。 |
 | [export-benchmark-2026-12.md](export-benchmark-2026-12.md) | 导出性能实测与**未采纳**方案的理由。改编码参数前先读。 |
 | [P1-VAD后端AB实验方案-2026-11-20.md](P1-VAD后端AB实验方案-2026-11-20.md) | VAD 后端 A/B 的候选、同区间指标与结论。改 VAD 默认前先读。 |

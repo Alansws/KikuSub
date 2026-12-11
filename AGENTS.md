@@ -12,8 +12,9 @@ updated: 2026-12-11 04:10
 
 1. 先读本页「红线」与「改动纪律」；
 2. 按要改的域打开 `docs/contracts/` 里对应的那一份，**别凭记忆改**；
-3. 动手前先让基线变绿：`pytest -q` + `python -m core.smoke`。用 `python`（3.12），
-   不要用 `python3`——本机 `python3` 是 3.14，连 pytest 都没装。
+3. 动手前先让基线变绿：`bash tools/check/tier.sh l0`（约 6s）；首次接手再跑一次
+   `tier.sh l2`（约 4 分钟）。用 `python`（3.12），不要用 `python3`——本机 `python3`
+   是 3.14，连 pytest 都没装。
 4. 全程**不许在本机弹出窗口**（§0.5）。验证一律走无窗口路径，截图落盘后用 `read_image` 看。
 
 ## 0.5 无窗口铁律（2026-11-16 用户红线）
@@ -119,6 +120,7 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
 | 提示词模板、成片导出、手动代理、媒体 Range | [docs/contracts/export-and-prompt.md](docs/contracts/export-and-prompt.md) | 导出设置必须走 `setExport*`、代理写 `*.part.mp4` 再 rename |
 | 参数规格、预设、引擎绑定 | [docs/contracts/params-and-presets.md](docs/contracts/params-and-presets.md) | 保存/载入都必须带引擎、跨引擎 409、种子预设 = 当前默认值 |
 | 想理解「为什么这么定规矩」/接手这套流程 | [docs/contracts/engineering-practice.md](docs/contracts/engineering-practice.md) | 五类失控的对照、五道护栏落点、规则→测试的三级升级、多模型协作 |
+| 改完该跑什么 / CI 漏了什么 | [docs/contracts/verification-tiers.md](docs/contracts/verification-tiers.md) | L0–L3 分层、改动→测试映射、无窗口验收 |
 
 ## 4. 红线（改之前先确认没踩）
 
@@ -139,12 +141,13 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
    组件不写主题分支，分隔线不许退回 5% 灰。
 8. **导出设置必须进历史**：一律走 `setExport*`（Mode/Track/Resolution/Quality/Aspect/FitMode/Codec/
    ColorSpace/Performance/Chapters/Clip/Srt/OutDir）与 `*ExportStyle*`，禁止直接写 `exporter.*`。
-9. **改 Python 就先重打 sidecar**：`bash tools/pack/build_sidecar.sh`（或 `tools/pack/rebuild.sh`）；
-   `build_app.sh` 会因为 sidecar 比源码旧直接退出，这是有意的。改 `tools/kikusub/` 后重打 `build_cli.sh`。
-10. **改前端必须真验证，但不许开窗**：`cd desktop && npm run build && npm run check:svelte`，
-    再用 `--screenshot` + `KIKUSUB_DEV_EVAL` 静默断言实际页面（单击跳转、抖动单击不建选区、缩放、保存），
-    或跑 `node tools/shots/verify_reshape_flow.mjs` / `verify_review_transport.mjs`；
-    只看编译通过不算验证。**「手点一遍」不许成为打开窗口的理由**（§0.5）。
+9. **改 Python 后要装配 `.app` 就必须先重打 sidecar**（`build_sidecar.sh` / `rebuild.sh`）；
+   `build_app.sh` 会因为 sidecar 比源码旧直接退出，这是有意的。**只是跑测试不需要**——
+   `.venv` 直跑 pytest 即可，别把 214s 的打包塞进每次改动。改 `tools/kikusub/` 后重打 `build_cli.sh`。
+10. **改前端必须真验证，但不许开窗**：`tier.sh l1` 会跑 `check` + `check:svelte`，再用
+    `--screenshot` + `KIKUSUB_DEV_EVAL` 静默断言实际页面（单击跳转、抖动单击不建选区、缩放、保存），
+    或跑 `verify_reshape_flow.mjs` / `verify_review_transport.mjs`；只看编译通过不算验证。
+    **「手点一遍」不许成为打开窗口的理由**（§0.5）。
 11. **两个大文件只许变短**（预算：`lib/store.svelte.ts` 2984 / `views/ReviewView.svelte` 1769 行）：
     改它们前先把**这次要用到的**纯逻辑抽到 `lib/`（单独 commit，行为不变）再接线；
     守卫 `tests/test_big_file_budget.py`，抽完把预算下调。
@@ -174,19 +177,14 @@ sidecar 也可以单独启动：`source .venv/bin/activate && python -m server -
 
 ### 验证时机（改什么 → 必跑什么）
 
-| 改动范围 | 每次改完 | 收尾 / 合入 `main` 前 |
-| --- | --- | --- |
-| 纯文档（`docs/`、`AGENTS.md`） | `pytest -q tests/test_docs_health.py` | 同左 |
-| `core/` 算法 | `pytest -q -m "not integration"` | `pytest -q`；改断句/VAD 必须用 `tools/eval/score_srt.py` 跑同一区间 |
-| `server/` 路由 | `pytest -q -m "not needs_ffmpeg"` | `pytest -q` |
-| `desktop/main/`（主进程） | `npm run test:main` | 同上 + 无窗口冒烟：`npx electron . --screenshot=/tmp/kikusub-main.png`（不要裸跑） |
-| `desktop/renderer/`（`.svelte` / `.ts`） | `npm run check` + `npm run check:svelte` | `npm run build` + 静默断言（红线 10：`--screenshot` / `verify_reshape_flow.mjs`，**不开窗**） |
-| 样式、布局、主题 | 上面两条 | `bash tools/shots/capture_matrix.sh --compare docs/images/shots/baseline` |
-| 改了 Python（`core/` `server/`） | 上面 + `bash tools/pack/build_sidecar.sh` | `bash tools/pack/rebuild.sh --no-open` |
-| 发版 | — | `bash tools/release/preflight.sh --with-tests` |
+唯一入口 `tools/check/tier.sh`，四层：**L0** 静态（约 6s，改完即跑）→ **L1** 按改动域定向
+（`git diff` 自动挑测试，2–40s）→ **L2** 合并前全量（与 CI 同口径，约 4 分钟）→
+**L3** 发版前真实环境（截图矩阵 / 装配 / preflight，默认不打开窗口）。
 
-单屏取证可用 `KIKUSUB_DEV_SEED` + `--screenshot`，见 [tools/shots/README.md](tools/shots/README.md)。
-
+按改动范围该跑哪一层、映射规则（`map.tsv`）、实测耗时与 CI 对齐缺口，全部在
+[contracts/verification-tiers.md](docs/contracts/verification-tiers.md)。两条最容易搞错的：
+纯 Python 改动跑测试**不用**重打 sidecar；`capture_matrix.sh` 自己不构建，不先 `npm run build`
+会截到旧 dist。单屏取证见 [tools/shots/README.md](tools/shots/README.md)。
 
 ## 6. 发版
 
