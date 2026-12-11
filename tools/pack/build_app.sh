@@ -341,13 +341,21 @@ fi
 echo "== 8/8 自签 =="
 # 用 ad-hoc 签名即可：AI 密钥走本机加密（见 desktop/main/aikey.cjs），**不依赖钥匙串**，
 # 所以"每次重打包 cdhash 变化"没有副作用。换成固定证书只在需要钥匙串/公证时才值得。
+#
+# 这里刻意**不**加「开发态只浅签」的开关：实测 --deep 与只签主可执行文件都是 ~1s
+# （子件本身已由 Electron / PyInstaller 自签，--deep 主要是重封资源树），省不到时间，
+# 却会让 `codesign --verify --strict` 变红（报 "code has no resources but signature
+# indicates they must be present"）——一个只有风险没有收益的开关。
 codesign --force --deep --sign - "$APP" 2>&1 | tail -3 || echo "（自签失败，本机运行通常也能启动）"
 
 # 重新打包后 Finder/LaunchServices 仍可能缓存旧图标；touch + 重新注册能强制刷新。
+# 但「反复重装的开发包」不需要每次重新注册（实测 1.0s/次），只在装给用户 / 改图标时开。
 # 如果用户眼前的 Finder 窗口还是旧图，执行 tools/pack/refresh_finder_icon.sh。
 touch "$APP"
-LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-[ -x "$LSREGISTER" ] && "$LSREGISTER" -f -R -trusted "$APP" >/dev/null 2>&1 || true
+if [ "${KIKUSUB_LSREGISTER:-1}" = "1" ]; then
+  LSREGISTER="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+  [ -x "$LSREGISTER" ] && "$LSREGISTER" -f -R -trusted "$APP" >/dev/null 2>&1 || true
+fi
 
 echo
 echo "完成：$APP"
