@@ -269,6 +269,20 @@ scope: 风格校准与词库 / 全局快捷键与Option+Q / 导出字幕Bug与�
 
 ## Wave 4：「日式放送」中文乱码根治 + 全软件字体系统彻底重构（问题 4）
 
+> **执行记录（2026-12-12，分支 `feat/wave4-fonts-system`）**：W4-1～W4-5 全部落地。
+> 根因确认与清单一致：本机 `BIZ UDGothic` 缺 53 个、`TsukushiBMaruGothic` 缺 59 个
+> 常用简体字，苹方缺 `♪♡`，冬青黑 / 华文黑体 / 宋体缺 `〜`（U+301C）——Pillow 单字体
+> `draw.text` 对缺字直接画 `.notdef`，前端靠 Chromium 的 CSS 回退所以「预览正常」。
+> 落地：新增 `core/fonts.py`（零依赖 cmap/name 解析 + 按风格配的回退链 + 整行统一基线
+> + 两遍绘制 + 覆盖审计）；字体清单三处手抄合并为一份；`SubtitleStyle.secondary_font`
+> 让双语主/副行独立取字体；ASS 对外部播放器按覆盖审计换中文安全字体；
+> 前端字体下拉分组 + 覆盖标签 + 缺口提示，监看改用后端 `css_stack` 做到 1:1。
+> 验证：`tests/test_fonts.py` 32 例（含与 FreeType `.notdef` 位图逐码位对账、
+> 任意内置字体 missing=0）、相关 pytest 146 例全绿、L0 9 项 8.5s、L1（--base wave3）
+> 81 个 pytest 文件 + `test:main` 896 条全绿；无窗口回归
+> `tools/shots/verify_export_fonts.mjs` 15 条断言通过，截图见 `wave4-shots/`
+> （含按旧实现复现的 `.notdef` 对照图）。`core/video_export.py` 3568 → 3264 行。
+
 ### 4.1 实证根因与真实缺字报告
 
 1. **本机 `GVH-710` 真实双语字幕（477 个唯一非 ASCII 字符）全字体扫描结果**：
