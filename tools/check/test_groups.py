@@ -29,6 +29,7 @@ GUARD = {
     "test_core_boundary.py",
     "test_docs_health.py",
     "test_import_graph.py",
+    "test_no_bare_binaries.py",
     "test_no_window_policy.py",
     "test_no_zoom200_policy.py",
     "test_release_contract.py",

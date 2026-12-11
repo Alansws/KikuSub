@@ -104,7 +104,7 @@ item_guards()   { "$PY" -m pytest -q tests/test_big_file_budget.py tests/test_no
 # docs + boundary 合一个进程：两者都要 import torch，并行跑会互相抢 CPU，
 # 实测 8 项全并行时墙钟被拖到 9.8s，合并后回到 6s 量级（单进程共享一次 import）。
 item_guards2()  { "$PY" -m pytest -q tests/test_docs_health.py tests/test_core_boundary.py \
-                    tests/test_import_graph.py ; }
+                    tests/test_import_graph.py tests/test_no_bare_binaries.py ; }
 item_smoke()    { "$PY" -m core.smoke ; }
 item_svelte()   { ( cd desktop && npm run check:svelte ) ; }
 
@@ -121,7 +121,7 @@ label() {
     compile)  echo "语法编译（core server tools tests）" ;;
     tsc)      echo "tsc --noEmit（TS 类型）" ;;
     guards)   echo "静态守卫 4 件（大文件预算 / 无窗口 / 禁缩放 / 标签卫生）" ;;
-    guards2)  echo "文档健康 + 内核边界 + Python 依赖图（链接/索引、core 不 import UI、P1–P7）" ;;
+    guards2)  echo "文档健康 + 内核边界 + Python 依赖图 + 外部命令/引擎分派（P1–P7、B1–B3）" ;;
     smoke)    echo "core.smoke（内核 import 冒烟）" ;;
     svelte)   echo "svelte-check 基线（.svelte 唯一类型防线）" ;;
     layering) echo "渲染层单向依赖（lib 不 import views、无环、不直写 exporter）" ;;
