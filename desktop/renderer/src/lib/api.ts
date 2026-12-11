@@ -6,7 +6,6 @@
  * 改走 `?token=`（与 `server/security.py` 的双通道一致）。
  */
 
-import { vocalSeparation } from './vocalSeparation.svelte';
 // 请求体形状由后端 OpenAPI 生成（tools/gen/ts_types.py）；手写副本会静默漂移。
 import type { ApplyRangeRequest, ApplyStructureRequest, ChaptersRequest, LocalVisionOcrRequest, RenumberChaptersRequest, SplitChapterRequest } from './api.gen';
 export type { LocalVisionOcrRequest };
@@ -1782,15 +1781,11 @@ export const api = {
     /** 音频急救：只有 `apply='dry_run'` + 选区时服务端才认（见 createRescueJob）。 */
     audio_rescue?: boolean;
   }) =>
+    // 人声分离的两项默认值由调用方（store）补齐，见 lib/transcribeDefaults.ts：
+    // 传输层不该读界面偏好，否则「这次为什么跑了分离」从调用栈看不出来。
     req<JobSnapshot>('/api/jobs', {
       method: 'POST',
-      body: JSON.stringify({
-        ...payload,
-        // 全局勾选对整片与区间都生效：整片由服务端按 0..总时长分离。
-        separate_vocals: payload.separate_vocals ?? (vocalSeparation.enabled || undefined),
-        // 默认只给 VAD 用分离人声；高级档才把分离人声送去识别。
-        separate_mode: payload.separate_mode ?? vocalSeparation.mode,
-      }),
+      body: JSON.stringify(payload),
     }),
 
   /**

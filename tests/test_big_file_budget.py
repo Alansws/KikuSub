@@ -129,6 +129,10 @@ BUDGET = {
     #              `lib/exportRateControl.svelte.ts`、试算的瞬时状态与作废逻辑搬进
     #              `lib/estimateState.svelte.ts`、options 形状改用 `api.ts` 的类型，
     #              实测 2986 → 2984，预算按实测下调。
+    # 2026-12-11（S5 人声分离默认值上移）：先把「全局勾选 → 请求体两项」抽成
+    #              lib/transcribeDefaults.ts（纯模块，node --test 直接锁请求体），
+    #              再在整片 / 选区两条调用链各加一行展开 + 一行说明。净 +6 全是接线，
+    #              预算按实测值记 2990（这是红线 11 允许的唯一情形：先抽后接线）。
     # 2026-12-11（无极倍速）：`ReviewTransport` 的 `rate` / `onresetRate` 两个 props
     #              下线，接线由新组件 `ReviewRateControl.svelte` 自己读 store 完成；
     #              ReviewView 净 −2（1771 → 1769），预算按实测下调。
@@ -153,7 +157,7 @@ BUDGET = {
     "desktop/renderer/src/lib/api.ts": 3416,
     "tools/kikusub/kikusub.py": 5788,
     # ---- 原有两条（前端，2026-11-13 起冻结）：
-    "desktop/renderer/src/lib/store.svelte.ts": 2984,
+    "desktop/renderer/src/lib/store.svelte.ts": 2990,
     "desktop/renderer/src/views/ReviewView.svelte": 1769,
 }
 

@@ -4,7 +4,6 @@
     "components/settings/FloatingPreferencesWindow.svelte -> views/SettingsView.svelte"
   ],
   "pure_ts_imports_svelte_ts": [
-    "lib/api.ts -> lib/vocalSeparation.svelte.ts",
     "lib/cueEditActions.ts -> lib/store.svelte.ts",
     "lib/devSeed.ts -> lib/arbitration.svelte.ts",
     "lib/devSeed.ts -> lib/audioRescue.svelte.ts",

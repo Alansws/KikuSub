@@ -43,6 +43,8 @@ import {
   ttsAudioUrl,
 } from './api';
 import { aiBridge } from './aiBridge';
+import { vocalSeparation } from './vocalSeparation.svelte';
+import { vocalSeparationFields } from './transcribeDefaults';
 import { estimateState, invalidateEstimate } from './estimateState.svelte';
 import { applyRebasedBases } from './translationBase';
 import { createToast } from './toast';
@@ -2290,6 +2292,8 @@ export async function startTranscribe(
 
   try {
     const job = await api.createTranscribeJob({
+      // 人声分离的默认值来自全局勾选（传输层不再读界面偏好）；显式字段写在后面
+      ...vocalSeparationFields(vocalSeparation),
       media_id: app.media.id,
       kind: dualEngine ? 'dual' : 'transcribe',
       engine: opts.engine,
@@ -2366,7 +2370,9 @@ export async function transcribeRange(args: {
   });
 
   try {
+    // 与整片转写共用同一条默认值注入：只补一处会让选区重转的人声分离静默失效
     const job = await api.createTranscribeJob({
+      ...vocalSeparationFields(vocalSeparation),
       media_id: app.media.id,
       engine: args.engine,
       start,
