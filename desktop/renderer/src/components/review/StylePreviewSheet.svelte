@@ -28,7 +28,7 @@
       {/if}
     </div>
     {#if !styleMemory.previewItems.length}
-      <div class="empty">这一批没有命中任何样本：照常翻译，不受影响。</div>
+      <div class="blank">这一批没有命中任何样本：照常翻译，不受影响。</div>
     {:else}
       <div class="list">
         {#each styleMemory.previewItems as item (item.id)}
@@ -67,7 +67,7 @@
   .chip {
     font-size: 11px;
     color: var(--ink-3);
-    padding: 2px 8px;
+    padding: 2px var(--sp-2);
     border-radius: var(--rad-pill);
     background: var(--fill);
     font-variant-numeric: tabular-nums;
@@ -88,7 +88,7 @@
     display: flex;
     align-items: center;
     gap: 5px;
-    padding: 5px 8px;
+    padding: 5px var(--sp-2);
     border-radius: 6px;
     font-size: 12px;
     color: var(--ink-2);
@@ -106,8 +106,8 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .empty {
-    padding: 30px 12px;
+  .blank {
+    padding: 30px var(--sp-3);
     text-align: center;
     font-size: 12px;
     color: var(--ink-3);

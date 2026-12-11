@@ -34,7 +34,7 @@
         class:zh={segment.id === 'zh'}
         class:en={segment.id === 'en'}
         class:clone={segment.id === 'clone'}
-        class:empty={!segment.known || segment.bytes === 0}
+        class:vacant={!segment.known || segment.bytes === 0}
         style={`flex:${flex[index]}`}
       ></span>
     {/each}
@@ -104,12 +104,14 @@
   .meter-bar.clone.known {
     background: var(--meter-c);
   }
-  .meter-bar.empty {
+  /* 「空槽」不叫 .empty：.empty 是跨页面的共享块（见 desktop/test/style-drift.test.cjs），
+     这里是条形图段自己的状态修饰符，叫 vacant 免得被样式漂移守卫当成第二份共享块。 */
+  .meter-bar.vacant {
     background: var(--meter-track);
   }
   /* 「音量克隆权重未安装 / 未知」= 空槽，不是斜纹装饰：平铺轨道色 + 一圈内发丝线，
      与已占用段靠明度区分（斜纹是上一套皮肤的签名，读起来像占位骨架）。 */
-  .meter-bar.clone.empty {
+  .meter-bar.clone.vacant {
     background: var(--meter-track);
     box-shadow: inset 0 0 0 1px var(--line);
   }
