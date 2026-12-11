@@ -71,13 +71,11 @@
     setExportAspect,
     setExportChapters,
     setExportClip,
-    setExportCodec,
     setExportColorSpace,
     setExportFitMode,
     setExportLang,
     setExportMode,
     setExportOutDir,
-    setExportPerformance,
     setExportResolution,
     setExportSrt,
     setExportTrack,
@@ -86,6 +84,10 @@
     toast,
     updateExportStyle,
   } from '../lib/store.svelte';
+  import {
+    setExportCodec,
+    setExportPerformance,
+  } from '../lib/exportRateControl.svelte';
   import {
     reconcileExportLangWith,
     syncExportLangTrack,
@@ -437,6 +439,7 @@ import { estimateState } from '../lib/estimateState.svelte';
     void exporter.codec;
     void exporter.colorSpace;
     void exporter.performance;
+    void exporter.engine;
     void exporter.clip.start;
     void exporter.clip.end;
     // 分章开关会改变 plan.output_count / plan.segments：不放进依赖里，切「分章」

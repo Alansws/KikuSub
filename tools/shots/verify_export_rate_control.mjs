@@ -7,8 +7,8 @@
  *
  *   - **码控切换**：画质优先 ↔ 码率优先切过去，控件跟着换（滑杆 ↔ 码率输入框），
  *     不是只换一句文案；
- *   - **画质真的进规划**：拖到 90 之后，任务条从 `CQ 84` 变成 `CQ 90`，
- *     等效刻度从 `RF 21.6 · CQ 61` 变成 `RF 19.5 · CQ 66`（说明请求打到了后端）；
+ *   - **画质真的进规划**：拖到 90 之后，任务条从 `CQ 38` 变成 `CQ 90`，
+ *     原生刻度从 `CRF 21.5` 变成 `CRF 16.5`（说明请求打到了后端）；
  *   - **体积试算**：点「试算」会真编样片并回填 `≈ x MB（±20%）`；
  *   - **平均码率**：填 8000 后任务条变 `8.0 Mbps`、预计体积跟着算出来；
  *   - **字幕配色在首层**：两个 `input[type=color]` 不展开「详细样式」也可见
@@ -207,19 +207,19 @@ if (!res.ok) {
 }
 
 check('码控行有「画质优先 / 码率优先」两个选项', /画质优先/.test(res.rateRow) && /码率优先/.test(res.rateRow), res.rateRow);
-check('四个快捷档都在', res.chips.length === 4, res.chips.join(' / '));
-check('默认画质 = 84', res.slider === '84', res.slider);
-check('等效刻度照实显示 RF 与硬编 CQ', /RF 21\.6/.test(res.native) && /CQ 61/.test(res.native), res.native);
-check('任务条说 CQ 而不是编一个码率', /CQ 84/.test(res.specQuality), res.specQuality);
+check('五个感知档位都在', res.chips.length === 5, res.chips.join(' / '));
+check('默认画质 = 38（标准均衡）', res.slider === '38', res.slider);
+check('真实引擎 / 原生刻度胶囊照实显示', /软编/.test(res.native) && /CRF 21\.5/.test(res.native), res.native);
+check('任务条说 CQ 而不是编一个码率', /CQ 38/.test(res.specQuality), res.specQuality);
 check('两个色块不展开折叠也可见', res.colorVisible >= 2, `count=${res.colorCount} visible=${res.colorVisible}`);
 check('拖到 90 后滑杆读数跟上', res.sliderAfter === '90', res.sliderAfter);
-check('拖到 90 后等效刻度变成 RF 19.5 / CQ 66', /RF 19\.5/.test(res.nativeAfter) && /CQ 66/.test(res.nativeAfter), res.nativeAfter);
+check('拖到 90 后原生刻度变成 CRF 16.5', /CRF 16\.5/.test(res.nativeAfter), res.nativeAfter);
 check('拖到 90 后任务条变 CQ 90', /CQ 90/.test(res.specAfter), res.specAfter);
 check('试算体积回填了 ≈ 数值', /≈ .*(MB|GB)/.test(res.estimateRow), res.estimateRow);
 check('码率优先有输入框', res.bitrateInput === true, String(res.bitrateInput));
 check('填 8000 后任务条变 8.0 Mbps', /8\.0 Mbps/.test(res.specBitrate || ''), res.specBitrate);
 check('填 8000 后预计体积有值', /≈ .*(MB|GB)/.test(res.bitrateEstimate || ''), res.bitrateEstimate);
-check('切回画质优先时画质值不丢', /RF 19\.5/.test(res.backToQuality), res.backToQuality);
+check('切回画质优先时画质值不丢', /CRF 16\.5/.test(res.backToQuality), res.backToQuality);
 
 console.log(`\n截图：${SHOT}`);
 if (failures.length) {

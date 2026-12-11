@@ -4,6 +4,7 @@
  * 从 `store.svelte.ts` 拆出来：`editExportUi` 的历史步骤说明要拼这些标签，
  * 而它们只是「key → 人话」的映射。拆走后 store 不再为每次新增档位变长。
  */
+import { normalizeExportPreset } from './exportPresets.ts';
 
 export function shortPath(path: string): string {
   if (!path) return '—';
@@ -44,16 +45,35 @@ export function exportResolutionLabel(resolution: string): string {
 }
 
 /**
- * 画质标签：档位只是快捷档，历史里说的是「画质 84」，因为真正生效的是这个数字。
+ * 画质档位标签：`标准均衡` / `紧凑分享`（Wave 5 的 5 档感知档位）。
+ *
+ * 旧 key（`small / balanced / high / ultra`）先归一再取标签——历史快照里存的是旧名字，
+ * 但用户看到的应该始终是新档位的人话。找不到档位时退回「画质 N」的旧口径。
  */
 export function exportQualityLabel(
   preset: string,
   presets: { key: string; label: string; quality?: number }[] = [],
 ): string {
-  const hit = presets.find((item) => item.key === preset);
-  if (hit) return hit.quality ? `${hit.label} · 画质 ${hit.quality}` : hit.label;
-  const fallback: Record<string, number> = { small: 78, balanced: 84, high: 90, ultra: 96 };
-  return fallback[preset] ? `画质 ${fallback[preset]}` : preset;
+  const key = normalizeExportPreset(preset);
+  const hit = presets.find((item) => item.key === key);
+  if (hit) return hit.label;
+  const fallback: Record<string, number> = {
+    compact: 12,
+    standard: 38,
+    high: 58,
+    near_lossless: 79,
+    archive: 95,
+  };
+  return fallback[key] ? `画质 ${fallback[key]}` : preset;
+}
+
+/** 编码引擎标签：`智能自动` / `硬件加速` / `软件精压`。 */
+export function exportEncoderEngineLabel(engine: string): string {
+  return (
+    ({ auto: '智能自动', hardware: '硬件加速', software: '软件精压' } as Record<string, string>)[
+      engine
+    ] ?? engine
+  );
 }
 
 /** 码控标签：`画质优先` / `码率优先`。 */

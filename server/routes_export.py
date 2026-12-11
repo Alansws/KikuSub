@@ -65,14 +65,19 @@ class ExportRequest(BaseModel):
     track: str = Field(default="source", pattern="^(source|target|both)$")
     lang: str = ""
     resolution: str = Field(default="1080p", pattern="^(source|2160p|1440p|1080p|720p|480p)$")
-    preset: str = Field(default="balanced", pattern="^(small|balanced|high|ultra)$")
+    preset: str = Field(
+        default="standard",
+        pattern="^(compact|standard|high|near_lossless|archive|small|balanced|ultra)$",
+    )
     aspect: str = Field(default="source", pattern="^(source|9:16|16:9|3:4|4:5|1:1)$")
     fit_mode: str = Field(default="cover", pattern="^(cover|blur|pad)$")
     codec: str = Field(default="h264", pattern="^(h264|hevc)$")
+    # 编码引擎策略（Wave 5）：auto = 智能推荐；hardware = 强制 VideoToolbox；software = 强制软编。
+    encoder_engine: str = Field(default="auto", pattern="^(auto|hardware|software)$")
     # 码控两态：quality = 恒定质量（默认，体积随画面浮动）；bitrate = 平均码率。
     rate_control: str = Field(default="quality", pattern="^(quality|bitrate)$")
-    # 统一画质刻度 0–100（高 = 好）；内核再换算成 -crf / -q:v。
-    quality: float = Field(default=84.0, ge=0.0, le=100.0)
+    # 统一画质刻度 0–100（高 = 好）；安全区间 1–100 只映射 RF 25.0→15.5 / VT q 58→84。
+    quality: float = Field(default=38.0, ge=0.0, le=100.0)
     # 平均码率（kbps）；0 = 按档位阶梯自动（旧算法，向后兼容）。
     bitrate_kbps: int = Field(default=0, ge=0, le=100_000)
     color_space: str = Field(default="auto", pattern="^(auto|bt709|keep)$")
@@ -178,6 +183,7 @@ def _options(payload: ExportRequest) -> video_export.ExportOptions:
         aspect=payload.aspect,
         fit_mode=payload.fit_mode,
         codec=payload.codec,
+        encoder_engine=payload.encoder_engine,
         rate_control=payload.rate_control,
         quality=float(payload.quality),
         bitrate_kbps=int(payload.bitrate_kbps),
@@ -224,6 +230,8 @@ def export_options() -> dict:
         "presets": [
             {"key": key, **value} for key, value in video_export.PRESETS.items()
         ],
+        # 旧档位 key → 新档位（Wave 5 换成 5 档感知档位；历史快照 / CLI 仍能照常发旧 key）。
+        "legacy_presets": dict(video_export.export_codec.LEGACY_PRESET_ALIASES),
         # 码控能力表（前端不再硬编码刻度）：两态 + 各编码器的原生刻度名与方向。
         "rate_controls": [
             {
@@ -240,9 +248,29 @@ def export_options() -> dict:
         "quality": {
             "min": int(video_export.QUALITY_RANGE[0]),
             "max": int(video_export.QUALITY_RANGE[1]),
+            "safe_min": int(video_export.export_codec.QUALITY_SAFE_RANGE[0]),
+            "safe_max": int(video_export.export_codec.QUALITY_SAFE_RANGE[1]),
             "default": video_export.DEFAULT_QUALITY,
             "high_is_better": True,
             "label": "画质",
+            # 安全带两端的真实原生刻度（界面在滑杆两端显示，不再让 0–100 误导人）。
+            "native_band": {
+                "h264": {
+                    "min": video_export.quality_to_crf(1.0, "h264"),
+                    "max": video_export.quality_to_crf(100.0, "h264"),
+                    "name": "RF",
+                },
+                "hevc": {
+                    "min": video_export.quality_to_crf(1.0, "hevc"),
+                    "max": video_export.quality_to_crf(100.0, "hevc"),
+                    "name": "RF",
+                },
+                "videotoolbox": {
+                    "min": video_export.quality_to_vt_q("h264", 1.0),
+                    "max": video_export.quality_to_vt_q("h264", 100.0),
+                    "name": "CQ",
+                },
+            },
             # 原生刻度只用于展示换算结果，界面滑杆永远用 0–100。
             "natives": [
                 {
@@ -303,6 +331,10 @@ def export_options() -> dict:
         "performances": [
             {"key": key, "label": value["label"], "hint": value["hint"]}
             for key, value in video_export.PERFORMANCE_PROFILES.items()
+        ],
+        "encoder_engines": [
+            {"key": key, "label": value["label"], "hint": value["hint"]}
+            for key, value in video_export.export_codec.ENCODER_ENGINES.items()
         ],
     }
 

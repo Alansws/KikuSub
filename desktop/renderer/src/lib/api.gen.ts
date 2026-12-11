@@ -583,6 +583,7 @@ export interface PlanRequest {
   aspect?: string;
   fit_mode?: string;
   codec?: string;
+  encoder_engine?: string;
   rate_control?: string;
   quality?: number;
   bitrate_kbps?: number;
@@ -948,6 +949,7 @@ export interface server__routes_export__ExportRequest {
   aspect?: string;
   fit_mode?: string;
   codec?: string;
+  encoder_engine?: string;
   rate_control?: string;
   quality?: number;
   bitrate_kbps?: number;

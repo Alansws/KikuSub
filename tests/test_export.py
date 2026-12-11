@@ -114,7 +114,7 @@ def test_plan_reports_dimensions_and_warnings(ctx) -> None:
     assert plan["bitrate_estimated"] is True
     assert plan["video_bitrate"] == 0
     assert plan["crf"] > 0
-    assert plan["rate_tag"] == "cq84"
+    assert plan["rate_tag"] == "cq38"
     assert any("没有音轨" in w for w in plan["warnings"])
 
 
@@ -154,7 +154,7 @@ def test_estimate_endpoint_samples_in_quality_mode(ctx) -> None:
             "track": "source",
             "resolution": "source",
             "rate_control": "quality",
-            "quality": 84,
+            "quality": 58,
         },
     )
     assert res.status_code == 200, res.text
@@ -162,7 +162,7 @@ def test_estimate_endpoint_samples_in_quality_mode(ctx) -> None:
     assert body["estimate"]["method"] == "sample"
     assert body["estimate"]["bytes"] > 0
     assert body["estimate"]["sampled_seconds"] > 0
-    assert body["rate_tag"] == "cq84"
+    assert body["rate_tag"] == "cq58"
 
 
 def test_estimate_endpoint_reuses_formula_in_bitrate_mode(ctx) -> None:
@@ -616,3 +616,48 @@ def test_burn_subtitle_timing_and_full_duration(tmp_path: Path) -> None:
     assert white_pixels(3.6) < 20, "超短字幕之后应立刻消失"
     assert white_pixels(4.5) > 20, "DDD 应显示"
     assert white_pixels(5.6) < 20, "最后一句之后应空白"
+
+
+def test_plan_accepts_legacy_preset_and_quality_fields(ctx) -> None:
+    """Wave 5：旧 preset key 与旧 quality 数值仍能规划（历史快照 / CLI 不破）。"""
+    client, media, _ = ctx
+    for preset in ("small", "balanced", "high", "ultra"):
+        res = client.post(
+            "/api/export/plan",
+            headers=AUTH,
+            json={
+                "media_id": media["id"],
+                "mode": "soft",
+                "track": "source",
+                "resolution": "source",
+                "preset": preset,
+                "quality": 84,
+            },
+        )
+        assert res.status_code == 200, (preset, res.text)
+        plan = res.json()["plan"]
+        assert plan["quality_tier"] in {
+            "compact", "standard", "high", "near_lossless", "archive",
+        }
+        assert plan["encoder_engine"] in {"hardware", "software"}
+        assert plan["safe_min_kbps"] > 0
+        assert plan["encoder_label"]
+
+
+def test_export_options_expose_five_tiers_and_engines(ctx) -> None:
+    """界面能力表：5 档感知档位 + 3 态编码引擎 + 安全带两端的真实刻度。"""
+    client, _, _ = ctx
+    res = client.get("/api/export/options", headers=AUTH)
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert [item["key"] for item in body["presets"]] == [
+        "compact", "standard", "high", "near_lossless", "archive",
+    ]
+    assert body["legacy_presets"]["balanced"] == "standard"
+    assert [item["key"] for item in body["encoder_engines"]] == [
+        "auto", "hardware", "software",
+    ]
+    band = body["quality"]["native_band"]
+    assert band["h264"]["min"] == 25.0 and band["h264"]["max"] == 15.5
+    assert band["videotoolbox"]["min"] == 58 and band["videotoolbox"]["max"] == 84
+    assert body["quality"]["safe_min"] == 1
