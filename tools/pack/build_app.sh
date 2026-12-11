@@ -14,6 +14,21 @@ cd "$REPO_ROOT"
 
 source tools/pack/_rmtree.sh
 
+# 目录拷贝优先走 APFS 写时复制（clonefile），失败再回退普通拷贝。
+# 为什么：sidecar 是 1.0 GB / 7025 个文件，`cp -R` 实测 5.7–14.5s（装配时被 Spotlight
+# 索引新包干扰会更慢，见过 55s），`cp -Rc` 稳定在 1.0s。跨卷（外接盘 / 网络盘）会
+# EXDEV，回退后与今天的行为完全一致；两条路拷出来的内容逐字节相同（`diff -r` 校验过）。
+cp_clone() {
+  local src="$1" dst="$2"
+  # KIKUSUB_CP_CLONE=0：强制走普通拷贝。只在排查「克隆是否影响了产物」时用，
+  # 正常构建不需要（克隆与拷贝的内容逐字节相同，差别只在物理块是否共享）。
+  if [ "${KIKUSUB_CP_CLONE:-1}" = "0" ]; then
+    cp -R "$src" "$dst"
+    return
+  fi
+  cp -Rc "$src" "$dst" 2>/dev/null || cp -R "$src" "$dst"
+}
+
 # 默认产物与现役包完全一致（正常发版不受影响）。试用版 / 双开包通过环境变量
 # 换独立产物名、bundle id 与数据根，见 tools/pack/build_trial.sh 与
 # docs/frontend-refactor-2026-11.md §0.1。
@@ -114,7 +129,7 @@ rm_tree "$APP"
 mkdir -p "$(dirname "$APP")"
 # default_app.asar 是 Electron 的占位应用，会被我们自己的 app 取代；
 # 本机策略可能拒绝复制它，允许失败。
-cp -R "$ELECTRON_APP" "$APP" || true
+cp_clone "$ELECTRON_APP" "$APP" || true
 rm -rf "$APP/Contents/Resources/default_app.asar"
 # Electron 自带的 electron.icns 留着会让 IconServices/Finder 偶尔沿用旧图标；
 # 我们的 Info.plist 已经指向 icon.icns，这份完全是噪声。
@@ -226,8 +241,8 @@ fi
 cp "$PACK_DIR/icon.icns" "$APP/Contents/Resources/icon.icns"
 cp presets.json "$APP/Contents/Resources/python-presets.json" 2>/dev/null || true
 
-echo "== 5/8 放入 Python sidecar（$(du -sh "$SIDECAR" | cut -f1)，慢）=="
-cp -R "$SIDECAR" "$APP/Contents/Resources/python"
+echo "== 5/8 放入 Python sidecar（$(du -sh "$SIDECAR" | cut -f1)，走 APFS 克隆）=="
+cp_clone "$SIDECAR" "$APP/Contents/Resources/python"
 cp presets.json "$APP/Contents/Resources/python/presets.json" 2>/dev/null || true
 
 # 外部 CLI：**不能放在 Contents/MacOS**。macOS 默认 APFS 大小写不敏感，
@@ -241,7 +256,7 @@ cp presets.json "$APP/Contents/Resources/python/presets.json" 2>/dev/null || tru
 mkdir -p "$APP/Contents/Resources/bin"
 cp "$CLI" "$APP/Contents/Resources/bin/kikusub"
 rm_tree "$APP/Contents/Resources/bin/kikusub-internal"
-cp -R "$CLI_LIB" "$APP/Contents/Resources/bin/kikusub-internal"
+cp_clone "$CLI_LIB" "$APP/Contents/Resources/bin/kikusub-internal"
 chmod 755 "$APP/Contents/Resources/bin/kikusub"
 # 运行时里的 dylib/.so 已由 PyInstaller 自签；主可执行文件单独补签。
 codesign --force --sign - "$APP/Contents/Resources/bin/kikusub" >/dev/null 2>&1 || true
