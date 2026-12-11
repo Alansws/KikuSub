@@ -138,7 +138,10 @@ BUDGET = {
     #              ReviewView 净 −2（1771 → 1769），预算按实测下调。
     # ---- 2026-12-11（G3）：下面 13 个按当日实测值冻结，只许降。
     # core/ 里最大的 6 个（职责簇最多的那几个）：
-    "core/video_export.py": 3568,
+    # 2026-12-12（Wave 4 字体系统重构）：字体的 cmap 解析 / 回退链 / 折行 / 绘制
+    #              整块搬进 `core/fonts.py`，`_text_layer` 改成「算行 → 交给 fonts 画」。
+    #              实测 3568 → 3264，预算按实测下调。
+    "core/video_export.py": 3264,
     "core/transcribe.py": 2289,
     "core/ai_local_batch.py": 2177,
     "core/qwen_ctc.py": 1786,

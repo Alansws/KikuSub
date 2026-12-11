@@ -318,7 +318,13 @@ def test_bilingual_burn_cues_isolates_multiline_source_and_target():
 
 
 def test_bilingual_burn_text_layer_never_bleeds_source_into_primary_line(monkeypatch):
-    """端到端校验 _text_layer：含 \\n 的双语 cue 实际绘制到上/下两行的文本互不串行。"""
+    """端到端校验 _text_layer：含 \\n 的双语 cue 实际绘制到上/下两行的文本互不串行。
+
+    2026-12（Wave 4）：绘制改由 `core.fonts.draw_rows` 做「整行统一基线 + 两遍绘制」
+    （先描边、再填充，避免后一个字的粗描边吃掉前一个字的填充），所以同一行会被
+    `draw.text` 访问两次。断言改成「按 y 去重后的文本序列」——原意（原文绝不串进
+    译文行）不变。
+    """
     import pytest
 
     pytest.importorskip("PIL")
@@ -334,9 +340,9 @@ def test_bilingual_burn_text_layer_never_bleeds_source_into_primary_line(monkeyp
     orig_text = ImageDraw.ImageDraw.text
 
     def _spy_text(self, xy, text, *args, **kwargs):
-        # 仅记录正式图层（跳过半透明黑阴影）
+        # 仅记录正式图层的填充（跳过半透明黑阴影与同色的描边遍）
         fill = kwargs.get("fill")
-        if fill != (0, 0, 0, 150):
+        if fill not in ((0, 0, 0, 150), (0, 0, 0, 245)):
             drawn.append((float(xy[1]), str(text)))
         return orig_text(self, xy, text, *args, **kwargs)
 
@@ -352,9 +358,10 @@ def test_bilingual_burn_text_layer_never_bleeds_source_into_primary_line(monkeyp
         packed, out_w=1280, metrics=metrics, style=style, max_lines=2, bilingual=True
     )
     assert layer.getbbox() is not None
-    assert len(drawn) == 2
-    # y 小的是上行（原文），y 大的是下行（译文）
-    drawn.sort(key=lambda item: item[0])
-    assert drawn[0][1] == "脳みそが気持ちいいこと求め出してる"
-    assert drawn[1][1] == "脑子已经开始渴望快感了呢"
+    # 每行可能被切成多个 Run（逐字回退），拼回整行后再按基线排序比较。
+    rows: dict[float, str] = {}
+    for y, text in drawn:
+        rows[y] = rows.get(y, "") + text
+    ordered = [rows[y] for y in sorted(rows)]
+    assert ordered == ["脳みそが気持ちいいこと求め出してる", "脑子已经开始渴望快感了呢"]
 

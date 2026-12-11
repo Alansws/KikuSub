@@ -43,7 +43,20 @@ def test_ass_helpers_and_bilingual_roundtrip() -> None:
         play_res=(1920, 1080),
     )
     assert "Style: Default,Hiragino Sans GB" in ass_text
-    assert "Style: Secondary,Hiragino Sans GB" in ass_text
+    # 2026-12（Wave 4 / W4-3）：双语副行默认 `secondary_font="auto"`，会配一款
+    # 风格匹配的日文字体，不再被强行绑成和中文主行同一款。
+    secondary_font = next(
+        line.split(",")[1] for line in ass_text.splitlines() if line.startswith("Style: Secondary")
+    )
+    assert secondary_font != "Hiragino Sans GB"
+    # 手动指定副行字体时，两者可以重新一致（用户要求时不许自作主张）。
+    pinned = cues_to_ass(
+        CUES,
+        translations=ZH,
+        track="both",
+        style=SubtitleStyle(font="hiragino", secondary_font="hiragino"),
+    )
+    assert "Style: Secondary,Hiragino Sans GB" in pinned
     assert "&H009EE8FF" in ass_text
 
     parsed = ass_to_bilingual(ass_text)
