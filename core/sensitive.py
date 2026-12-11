@@ -14,13 +14,13 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import time
 from pathlib import Path
 
 from .textio import write_text_atomic
+from . import sidecar
 
 log = logging.getLogger(__name__)
 
@@ -44,25 +44,11 @@ def is_sensitive(mode: str | None) -> bool:
     return normalize_mode(mode) == MODE_SENSITIVE
 
 
-def _identity(media_path: str | Path) -> str:
-    """媒体指纹：绝对路径 + 文件大小 + mtime（文件不存在时退化为路径）。"""
-    path = Path(str(media_path or "")).expanduser()
-    try:
-        resolved = path.resolve()
-    except OSError:
-        resolved = path
-    try:
-        stat = resolved.stat()
-        fingerprint = f"{resolved}|{stat.st_size}|{int(stat.st_mtime_ns)}"
-    except OSError:
-        fingerprint = str(resolved)
-    return hashlib.sha1(fingerprint.encode("utf-8")).hexdigest()[:16]
-
-
 def store_path(output_dir: str | Path, media_path: str | Path) -> Path:
     """安全模式边车：`{output_dir}/modes/{stem}.{指纹}.mode.json`。"""
-    stem = Path(str(media_path or "")).stem or "media"
-    return Path(output_dir) / "modes" / f"{stem}.{_identity(media_path)}.mode.json"
+    return sidecar.sidecar_path(
+        output_dir, media_path, subdir="modes", suffix="mode.json"
+    )
 
 
 def load_mode(output_dir: str | Path, media_path: str | Path) -> dict:

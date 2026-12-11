@@ -10,7 +10,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import math
@@ -21,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from .dual_scope import format_clock
+from . import sidecar
 from .textio import write_text_atomic
 
 log = logging.getLogger(__name__)
@@ -50,30 +50,19 @@ MAX_RESOLUTION = 300
 MAX_ATTEMPTS = 20
 
 
-def _identity(media_path: str | Path) -> str:
-    """媒体指纹：绝对路径 + 文件大小 + mtime（文件不存在或为空时退化为路径/默认键）。"""
-    raw = str(media_path or "").strip()
-    if not raw:
-        return "default"
-    path = Path(raw).expanduser()
-    try:
-        resolved = path.resolve()
-    except OSError:
-        resolved = path
-    try:
-        stat = resolved.stat()
-        fingerprint = f"{resolved}|{stat.st_size}|{int(stat.st_mtime_ns)}"
-    except OSError:
-        fingerprint = str(resolved)
-    return hashlib.sha1(fingerprint.encode("utf-8")).hexdigest()[:16]
-
-
 def store_path(output_dir: str | Path, media_path: str | Path) -> Path:
-    """交接队列边车：`{output_dir}/handoff/{stem}.{key}.handoff.json`。"""
-    raw = str(media_path or "").strip()
-    stem = Path(raw).stem if raw else "media"
-    stem = stem or "media"
-    return Path(output_dir) / "handoff" / f"{stem}.{_identity(raw)}.handoff.json"
+    """交接队列边车：`{output_dir}/handoff/{stem}.{key}.handoff.json`。
+
+    空路径的指纹退化成字面量 `default`（交接队列允许「还没有媒体」时先攒着）。
+    """
+    return sidecar.sidecar_path(
+        output_dir,
+        media_path,
+        subdir="handoff",
+        suffix="handoff.json",
+        empty_key="default",
+        strip_whitespace=True,
+    )
 
 
 def _opt_float(value: Any) -> float | None:

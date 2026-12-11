@@ -10,7 +10,6 @@
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
 import logging
 import threading
@@ -21,7 +20,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from core import sidecar
 from core.chapters import (
+
     ChapterMark,
     effective_mark_end,
     load_marks,
@@ -299,25 +300,23 @@ ALT_REVIEW_VERSION = 1
 
 
 def media_cache_key(media_path: str | Path) -> str:
-    """媒体身份：绝对路径 + 文件大小 + mtime（文件不存在时只按路径）。"""
-    path = Path(str(media_path or "")).expanduser()
-    try:
-        resolved = path.resolve()
-    except OSError:
-        resolved = path
-    try:
-        stat = resolved.stat()
-        fingerprint = f"{resolved}|{stat.st_size}|{int(stat.st_mtime_ns)}"
-    except OSError:
-        fingerprint = str(resolved)
-    return hashlib.sha1(fingerprint.encode("utf-8")).hexdigest()[:16]
+    """媒体身份：绝对路径 + 文件大小 + mtime（文件不存在时只按路径）。
+
+    实现在 `core/sidecar.py`（第 7 份副本收口到那里）；这里保留公开名字，
+    因为 `routes_media` / `routes_session` 都在用。
+    """
+    return sidecar.media_identity(media_path)
 
 
 def alt_cache_path(output_dir: str | Path, media_path: str | Path) -> Path:
     """第二版边车文件：放在工作草稿缓存目录（output_dir），按媒体身份分段。"""
-    stem = Path(str(media_path or "")).stem or "subtitles"
-    key = media_cache_key(media_path)
-    return Path(output_dir) / f"{stem}.{key}.autosave_draft.alt.json"
+    return sidecar.sidecar_path(
+        output_dir,
+        media_path,
+        subdir="",
+        suffix="autosave_draft.alt.json",
+        stem_fallback="subtitles",
+    )
 
 
 @dataclass

@@ -30,7 +30,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 import uuid
@@ -39,6 +38,7 @@ from pathlib import Path
 from typing import Iterable
 
 from .dual_scope import format_clock
+from . import sidecar
 from .settings import DEFAULT_CHAPTER_TEMPLATE, normalize_chapter_template
 
 CHAPTERS_VERSION = 1
@@ -142,28 +142,15 @@ def _safe_float(value) -> float:
     return number if number == number else 0.0  # NaN → 0
 
 
-def _identity(media_path: str | Path) -> str:
-    path = Path(str(media_path or "")).expanduser()
-    try:
-        resolved = path.resolve()
-    except OSError:
-        resolved = path
-    try:
-        stat = resolved.stat()
-        fingerprint = f"{resolved}|{stat.st_size}|{int(stat.st_mtime_ns)}"
-    except OSError:
-        fingerprint = str(resolved)
-    return hashlib.sha1(fingerprint.encode("utf-8")).hexdigest()[:16]
-
-
 def store_path(output_dir: str | Path, media_path: str | Path) -> Path:
     """标记边车文件：`{output_dir}/chapters/{stem}.{key}.chapters.json`。
 
     按「路径 + 大小 + mtime」分段：同一部片换版本（重新压制）时不会把旧章节
-    套到新片上，也不会因为另一个同名文件而互相覆盖。
+    套到新片上，也不会因为另一个同名文件而互相覆盖。指纹实现在 `core/sidecar.py`。
     """
-    stem = Path(str(media_path or "")).stem or "media"
-    return Path(output_dir) / "chapters" / f"{stem}.{_identity(media_path)}.chapters.json"
+    return sidecar.sidecar_path(
+        output_dir, media_path, subdir="chapters", suffix="chapters.json"
+    )
 
 
 def load_marks(output_dir: str | Path, media_path: str | Path) -> list[ChapterMark]:
