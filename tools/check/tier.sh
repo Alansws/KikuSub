@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # KikuSub 四层校验入口（L0–L3）。一条命令代替「凭记忆挑测试」。
 #
-#   bash tools/check/tier.sh l0                  # 静态守卫，8 项并行，墙钟约 6 秒
+#   bash tools/check/tier.sh l0                  # 静态守卫，7 项并行，墙钟约 5–6 秒
 #   bash tools/check/tier.sh l0 --fast           # 纯静态子集（无 svelte-check / smoke），约 3 秒
 #   bash tools/check/tier.sh l1                  # 按 git diff 自动选域（对比 main 的分叉点）
 #   bash tools/check/tier.sh l1 --domain server  # 按域跑（core / server / cli / guard / desktop-main / renderer / docs）
@@ -89,8 +89,9 @@ item_compile()  { "$PY" -m compileall -q core server tools tests ; }
 item_tsc()      { ( cd desktop && npm run check ) ; }
 item_guards()   { "$PY" -m pytest -q tests/test_big_file_budget.py tests/test_no_window_policy.py \
                     tests/test_no_zoom200_policy.py tests/test_ui_label_hygiene.py ; }
-item_docs()     { "$PY" -m pytest -q tests/test_docs_health.py ; }
-item_boundary() { "$PY" -m pytest -q tests/test_core_boundary.py ; }
+# docs + boundary 合一个进程：两者都要 import torch，并行跑会互相抢 CPU，
+# 实测 8 项全并行时墙钟被拖到 9.8s，合并后回到 6s 量级（单进程共享一次 import）。
+item_guards2()  { "$PY" -m pytest -q tests/test_docs_health.py tests/test_core_boundary.py ; }
 item_smoke()    { "$PY" -m core.smoke ; }
 item_svelte()   { ( cd desktop && npm run check:svelte ) ; }
 
@@ -101,8 +102,7 @@ label() {
     compile)  echo "语法编译（core server tools tests）" ;;
     tsc)      echo "tsc --noEmit（TS 类型）" ;;
     guards)   echo "静态守卫 4 件（大文件预算 / 无窗口 / 禁缩放 / 标签卫生）" ;;
-    docs)     echo "文档健康（链接 / 索引 / 归档禁令）" ;;
-    boundary) echo "内核边界（core 不 import UI）" ;;
+    guards2)  echo "文档健康 + 内核边界（链接/索引/归档禁令、core 不 import UI）" ;;
     smoke)    echo "core.smoke（内核 import 冒烟）" ;;
     svelte)   echo "svelte-check 基线（.svelte 唯一类型防线）" ;;
     *)        echo "$1" ;;
@@ -113,9 +113,9 @@ l0() {
   local fast=0
   [ "${1:-}" = "--fast" ] && fast=1
   local names="ruff compile tsc guards"
-  [ "$fast" = "0" ] && names="ruff compile tsc guards docs boundary smoke svelte"
+  [ "$fast" = "0" ] && names="ruff compile tsc guards guards2 smoke svelte"
 
-  say "== L0 静态守卫（$( [ "$fast" = 1 ] && echo "fast：4 项" || echo "全量：8 项" )，并行）=="
+  say "== L0 静态守卫（$( [ "$fast" = 1 ] && echo "fast：4 项" || echo "全量：7 项" )，并行）=="
   local t0; t0="$(now)"
   local n
   for n in $names; do
@@ -315,13 +315,15 @@ l2() {
     t1="$(now)"; record "test:main" 0 "$(elapsed "$t0" "$t1")"; fail=$((fail + 1)); say "❌ 主进程用例"
   fi
 
+  # preflight 是**发版**闸门，不是合并闸门：sidecar 新鲜度这类项在开发分支上本来就会红。
+  # 所以这里只提示不判红（CI 也不跑它）；发版前用 l3 --preflight，那里必须为 0。
   t0="$(now)"
   if bash tools/release/preflight.sh --no-fast-tests; then
     t1="$(now)"; record "preflight" 1 "$(elapsed "$t0" "$t1")"
     say "✅ preflight 静态段（$(elapsed "$t0" "$t1")s）"
   else
-    t1="$(now)"; record "preflight" 0 "$(elapsed "$t0" "$t1")"; fail=$((fail + 1))
-    say "⚠️  preflight 有阻塞项（发版必须为 0；合并前看清是哪一项）"
+    t1="$(now)"; record "preflight" 1 "$(elapsed "$t0" "$t1")"
+    say "⚠️  preflight 有阻塞项（发版才必须为 0；不影响本次合并判定）"
   fi
 
   hr

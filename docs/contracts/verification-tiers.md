@@ -12,7 +12,7 @@
 
 | 层 | 命令 | 什么时候跑 | 覆盖 | 实测 |
 | --- | --- | --- | --- | --- |
-| **L0** | `tier.sh l0`（`--fast` 只跑前 4 项） | 改完即跑、commit 前 | ruff / 语法编译 / `tsc` / 静态守卫 4 件 / 文档健康 / 内核边界 / `core.smoke` / `svelte-check` | 5–7s（8 项并行；串行 17s） |
+| **L0** | `tier.sh l0`（`--fast` 只跑前 4 项） | 改完即跑、commit 前 | ruff / 语法编译 / `tsc` / 静态守卫 4 件 / 文档健康+内核边界 / `core.smoke` / `svelte-check` | 5–6s（7 项并行；串行 17s） |
 | **L1** | `tier.sh l1`（`--domain`、`--files`） | 每次改动，按域定向 | 见 §2 映射：`core` 26s / `server` 按路由 10–30s / `cli` 40s / `desktop/main` 2s / `renderer` 7s / `docs` 2s | 2–40s |
 | **L2** | `tier.sh l2` | 合入 `main` 前 | L0 + 全量 pytest + `vite build` + 主进程用例（与 CI 同口径）；preflight 静态段只提示不判红 | ≈245s（pytest 占 224s） |
 | **L3** | `tier.sh l3 --shots/--pack/--preflight/--eval` | 发版前真实环境验收 | 截图矩阵 PSNR / sidecar+CLI+`.app` 装配 / `preflight.sh --with-tests` / 真实模型评测 | 82s / 4–6min / 226s / 数分钟起 |
