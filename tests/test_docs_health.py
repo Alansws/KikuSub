@@ -199,7 +199,9 @@ def test_agents_md_stays_an_index():
 
 # 维护方式：每压完一份就把它的实测值（+少量余量）登记进来，只许下调。
 DOC_SIZE_BUDGET = {
+    "AGENTS.md": 14_400,
     "DESIGN.md": 20_000,
+    "tools/shots/README.md": 16_000,
 }
 
 
