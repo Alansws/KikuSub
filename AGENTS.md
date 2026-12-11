@@ -1,6 +1,6 @@
 ---
 created: 2026-11-12 21:26
-updated: 2026-12-11 04:10
+updated: 2026-12-11 19:36
 ---
 # AGENTS.md — 日语影片字幕转录工作台开发指南
 
@@ -132,7 +132,7 @@ sidecar 也可单独启动：`python -m server --port 0`，stdout 首行是 `{"e
 
 ## 5. 改动纪律（提交流程）
 
-- **分支模型**：`main` 是主线（只接收已测试的改动、只在这打发版 tag）；日常开发在 `app/macos`，
+- **分支模型**：`main` 是主线（只接收已测试的改动、只在这打发版 tag）；日常开发新开一个分支。
   测试绿了才合入 `main`。**不要直接在 `main` 上改代码**——那会让下次合并变成冲突。
   完整四步与回滚口径见 [docs/release.md](docs/release.md)。
 - 提交按层拆开：`core,server` / `desktop` / `docs` 各自成 commit，不要把渲染层和内核混成一个包。
