@@ -4,7 +4,7 @@
 #   bash tools/check/tier.sh l0                  # 静态守卫，8 项并行，墙钟约 6 秒
 #   bash tools/check/tier.sh l0 --fast           # 纯静态子集（无 svelte-check / smoke），约 3 秒
 #   bash tools/check/tier.sh l1                  # 按 git diff 自动选域（对比 main 的分叉点）
-#   bash tools/check/tier.sh l1 --domain server  # 按域跑（core / server / cli / desktop-main / renderer / docs）
+#   bash tools/check/tier.sh l1 --domain server  # 按域跑（core / server / cli / guard / desktop-main / renderer / docs）
 #   bash tools/check/tier.sh l1 --files core/ai_proposal.py server/routes_ai.py
 #   bash tools/check/tier.sh l2                  # 合并前全量门禁（与 CI 对齐，含 check:svelte）
 #   bash tools/check/tier.sh l3 --shots          # 发版前：构建 + 截图矩阵 PSNR 对比
@@ -183,11 +183,11 @@ l1() {
 
   if [ -n "$domain" ]; then
     case "$domain" in
-      core|server|cli) domain_files "$domain" | tr ' ' '\n' | sed '/^$/d' >> "$pt" ;;
+      core|server|cli|guard) domain_files "$domain" | tr ' ' '\n' | sed '/^$/d' >> "$pt" ;;
       docs)            echo "tests/test_docs_health.py" >> "$pt" ;;
       desktop-main)    echo "test:main" >> "$np" ;;
       renderer)        printf 'check\ncheck:svelte\n' >> "$np" ;;
-      *) echo "未知域：${domain}（core / server / cli / desktop-main / renderer / docs）" >&2; return 2 ;;
+      *) echo "未知域：${domain}（core / server / cli / guard / desktop-main / renderer / docs）" >&2; return 2 ;;
     esac
     echo "（--domain ${domain}）" >> "$changed"
   else
