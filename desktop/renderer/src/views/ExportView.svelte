@@ -86,6 +86,11 @@
     toast,
     updateExportStyle,
   } from '../lib/store.svelte';
+  import {
+    reconcileExportLangWith,
+    syncExportLangTrack,
+    syncExportOutDir,
+  } from '../lib/exportDefaults.svelte';
   import { batchLabel, etaLabel } from '../lib/exportProgress';
 import { estimateState } from '../lib/estimateState.svelte';
   import { exportSpec, exportSpecLabel } from '../lib/exportSpec';
@@ -369,17 +374,11 @@ import { estimateState } from '../lib/estimateState.svelte';
     void loadExportOptions();
     void loadExportStyles();
     void loadTranslations();
-    if (!exporter.outDir) exporter.outDir = pickVideoExportDir(app.config);
+    // 默认值回填走 store 的「无历史同步」入口（见 lib/exportDefaults.svelte.ts）：
+    // 这里直写 exporter.* 会让每进一次导出页就往 50 步撤销栈里塞假记录。
+    syncExportOutDir();
     if (!exporter.plan) void refreshExportPlan();
-    if (hasTranslations && !app.translations[app.trackLang]?.texts.length) {
-      exporter.lang = translationLangs[0] ?? app.trackLang;
-    } else {
-      exporter.lang = app.trackLang;
-    }
-    if (app.track !== 'source' && app.translations[app.trackLang]?.texts.length) {
-      exporter.track = app.track;
-      subTrack = app.track;
-    }
+    if (syncExportLangTrack()) subTrack = app.track;
     subLang = exporter.lang;
     return () => {
       mounted = false;
@@ -394,7 +393,8 @@ import { estimateState } from '../lib/estimateState.svelte';
   $effect(() => {
     const langs = translationLangs;
     if (!langs.length) return;
-    if (!langs.includes(exporter.lang)) exporter.lang = langs[0];
+    // 同上：语种兜底也不进历史
+    reconcileExportLangWith(langs);
     if (!langs.includes(subLang)) subLang = exporter.lang;
   });
 

@@ -34,10 +34,17 @@ const BASELINE_PATH = path.join(HERE, 'layering-baseline.json');
  * `lib/` 里允许直接写 `exporter.*` 的模块。
  * - `store.svelte.ts`：`exporter` 的宿主，`setExport*` / 内部同步都写在这里；
  * - `exportRateControl.svelte.ts`：码控四个 setter 的薄包装，写入全部发生在
- *   `editExportUi(...)` 回调里（回调本身就是合规的历史入口），所以是合法写入口。
+ *   `editExportUi(...)` 回调里（回调本身就是合规的历史入口），所以是合法写入口；
+ * - `exportDefaults.svelte.ts`：进页默认值回填，**必须不进历史**（见该文件注释）。
  * 新增一条要在这里写清理由。
  */
-const EXPORT_WRITERS = new Set(['lib/store.svelte.ts', 'lib/exportRateControl.svelte.ts']);
+const EXPORT_WRITERS = new Set([
+  'lib/store.svelte.ts',
+  'lib/exportRateControl.svelte.ts',
+  // 进导出页时的默认值回填（目录 / 语种 / 字幕轨）：**刻意不进历史**，
+  // 否则每进一次导出页就往 50 步撤销栈里塞 2–3 条假记录（D-1 §7 纠偏 1）。
+  'lib/exportDefaults.svelte.ts',
+]);
 
 const SOURCE_RE = /\.(ts|svelte|js)$/;
 

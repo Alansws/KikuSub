@@ -23,11 +23,5 @@
   "lib_cycles": [
     "lib/cueInsert.svelte.ts | lib/dualReview.svelte.ts | lib/store.svelte.ts | lib/trackRemoval.svelte.ts"
   ],
-  "view_exporter_writes": [
-    "views/ExportView.svelte exporter.lang",
-    "views/ExportView.svelte exporter.lang",
-    "views/ExportView.svelte exporter.lang",
-    "views/ExportView.svelte exporter.outDir",
-    "views/ExportView.svelte exporter.track"
-  ]
+  "view_exporter_writes": []
 }
