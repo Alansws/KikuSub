@@ -44,6 +44,11 @@ updated: 2026-11-14 20:05
 - `参数` 的键必须是 `引擎.字段`，并且属于同一个引擎；
 - 保存时会调用 `params.normalize(engine, values)`：补当前默认值、把越界值夹回区间、
   丢掉别的引擎的键。**落盘的是完整快照**，不是「只存改过的键」；
+- **入口不吃未知键**（2026-12-11）：`POST /api/jobs` 收到不属于该引擎的键 → 422，
+  detail 回显具体键名。`normalize()` 本身仍静默丢弃（旧 `presets.json` 里的历史键
+  不能报错），所以校验只放在入口；别名 `threshold` → `vad_threshold` 与历史键
+  `qwen.cue_pad_s` 都算合法。CLI 侧不复制这份键表（它是纯 HTTP 客户端，P5），
+  写错的键由服务端 422 原样打给用户；
 - 客户端调参状态（`localStorage` 的 `kikusub.tuning.v2`）才只存与默认值不同的键；
   两者别混用。
 
@@ -166,6 +171,7 @@ PY
 | `tests/test_presets.py::test_cannot_overwrite_another_engines_preset` | 同名跨引擎覆盖被拒 |
 | `tests/test_server_api.py::test_preset_roundtrip` | HTTP 层 404 / 409 / 422 与过滤 |
 | `core/smoke.py` 第 4 段 | 内核在干净解释器里仍能完成 CRUD 与引擎校验 |
+| `tests/test_params_unknown_keys.py` | 未知键在入口 422（含 compare 分支）；别名/历史键不误杀；`normalize()` 兼容性不变；CLI 不 import `core` |
 
 ## 8. P0/Phase 3 日语引擎参数（2026-11-20，2026-12-07 校准）
 

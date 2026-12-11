@@ -9,10 +9,13 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
 import time
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 
 def write_text_atomic(path: str | Path, text: str, encoding: str = "utf-8") -> Path:
@@ -27,14 +30,16 @@ def write_text_atomic(path: str | Path, text: str, encoding: str = "utf-8") -> P
             fh.flush()
             try:
                 os.fsync(fh.fileno())
-            except OSError:
-                pass
+            except OSError as exc:
+                # fsync 失败只弱化「掉电后仍在」的保证，内容本身已经写进内核缓冲区。
+                # 记 debug 而不是 warning：网络盘 / 某些容器文件系统会稳定触发。
+                log.debug("fsync 失败（原子写退化为尽力而为）| %s | %s", target.name, exc)
         os.replace(tmp_name, target)
     except BaseException:
         try:
             os.unlink(tmp_name)
-        except OSError:
-            pass
+        except OSError as exc:
+            log.debug("清理临时文件失败 | %s | %s", tmp_name, exc)
         raise
     return target
 

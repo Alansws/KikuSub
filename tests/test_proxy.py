@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from core import proxy
+from core import procutil, proxy
 
 HAS_FFMPEG = shutil.which("ffmpeg") is not None and shutil.which("ffprobe") is not None
 
@@ -161,6 +161,21 @@ def test_missing_media_raises(media, tmp_path):
     media.unlink()
     with pytest.raises(RuntimeError, match="代理压制未能成功"):
         proxy.run_proxy_job(media, output_dir=tmp_path)
+
+
+def test_streaming_proxy_refuses_to_spawn_while_shutting_down(media, tmp_path):
+    """红线 3：退出流程开始后不许再 spawn ffmpeg（否则留下孤儿进程继续压）。
+
+    之前 `run_proxy_job` 直接 `subprocess.Popen`，绕过了 `SPAWN_LOCK` 与
+    `is_shutting_down()`；sidecar 收到 SIGTERM 后仍可能起一个新的 ffmpeg。
+    """
+    procutil.begin_shutdown()
+    try:
+        with pytest.raises(procutil.CommandCancelled):
+            proxy.run_proxy_job(media, output_dir=tmp_path)
+    finally:
+        procutil.reset_shutdown()
+    assert procutil.active_processes() == []
 
 
 # ---------------------------------------------------------------------------

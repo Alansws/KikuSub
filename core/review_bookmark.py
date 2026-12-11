@@ -27,12 +27,12 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 from pathlib import Path
 
 from .textio import write_text_atomic
+from . import sidecar
 
 log = logging.getLogger(__name__)
 
@@ -54,25 +54,10 @@ def _safe_float(value, default: float = 0.0) -> float:
     return number
 
 
-def _identity(media_path: str | Path) -> str:
-    path = Path(str(media_path or "")).expanduser()
-    try:
-        resolved = path.resolve()
-    except OSError:
-        resolved = path
-    try:
-        stat = resolved.stat()
-        fingerprint = f"{resolved}|{stat.st_size}|{int(stat.st_mtime_ns)}"
-    except OSError:
-        fingerprint = str(resolved)
-    return hashlib.sha1(fingerprint.encode("utf-8")).hexdigest()[:16]
-
-
 def store_path(output_dir: str | Path, media_path: str | Path) -> Path:
     """断点边车：`{output_dir}/bookmarks/{stem}.{指纹}.bookmark.json`。"""
-    stem = Path(str(media_path or "")).stem or "media"
-    return (
-        Path(output_dir) / "bookmarks" / f"{stem}.{_identity(media_path)}.bookmark.json"
+    return sidecar.sidecar_path(
+        output_dir, media_path, subdir="bookmarks", suffix="bookmark.json"
     )
 
 

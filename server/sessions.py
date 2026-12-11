@@ -10,8 +10,8 @@
 from __future__ import annotations
 
 import copy
-import hashlib
 import json
+import logging
 import threading
 import time
 import uuid
@@ -20,7 +20,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from core import sidecar
 from core.chapters import (
+
     ChapterMark,
     effective_mark_end,
     load_marks,
@@ -51,6 +53,8 @@ from core.sensitive import MODE_SENSITIVE, MODE_STANDARD, load_mode, normalize_m
 from core.i18n import rebase_punctuation_base, remap_track
 from core.subtitles import SubtitleCue, join_cue_texts
 from core.textio import write_text_atomic
+
+log = logging.getLogger("kikusub.workspace")
 
 # 可回溯历史：最多保留 50 步**操作**（另加一条「起始状态」）。
 # 统一历史把字幕、译文、质检、导出设置与 AI 草稿都算进来，20 步会显得很短。
@@ -296,25 +300,23 @@ ALT_REVIEW_VERSION = 1
 
 
 def media_cache_key(media_path: str | Path) -> str:
-    """媒体身份：绝对路径 + 文件大小 + mtime（文件不存在时只按路径）。"""
-    path = Path(str(media_path or "")).expanduser()
-    try:
-        resolved = path.resolve()
-    except OSError:
-        resolved = path
-    try:
-        stat = resolved.stat()
-        fingerprint = f"{resolved}|{stat.st_size}|{int(stat.st_mtime_ns)}"
-    except OSError:
-        fingerprint = str(resolved)
-    return hashlib.sha1(fingerprint.encode("utf-8")).hexdigest()[:16]
+    """媒体身份：绝对路径 + 文件大小 + mtime（文件不存在时只按路径）。
+
+    实现在 `core/sidecar.py`（第 7 份副本收口到那里）；这里保留公开名字，
+    因为 `routes_media` / `routes_session` 都在用。
+    """
+    return sidecar.media_identity(media_path)
 
 
 def alt_cache_path(output_dir: str | Path, media_path: str | Path) -> Path:
     """第二版边车文件：放在工作草稿缓存目录（output_dir），按媒体身份分段。"""
-    stem = Path(str(media_path or "")).stem or "subtitles"
-    key = media_cache_key(media_path)
-    return Path(output_dir) / f"{stem}.{key}.autosave_draft.alt.json"
+    return sidecar.sidecar_path(
+        output_dir,
+        media_path,
+        subdir="",
+        suffix="autosave_draft.alt.json",
+        stem_fallback="subtitles",
+    )
 
 
 @dataclass
@@ -1611,9 +1613,10 @@ class Session:
             return
         try:
             save_marks(self.chapters_dir, self.media_path, self.chapters)
-        except OSError:
-            # 章节是可选增强：写不进去不能挡住字幕编辑 / 导出
-            pass
+        except OSError as exc:
+            # 章节是可选增强：写不进去不能挡住字幕编辑 / 导出，但用户会以为
+            # 「章节改了却没保存」，所以留一条 debug 供事后解释。
+            log.debug("章节边车落盘失败 | %s", exc)
 
     def chapter_count(self) -> int:
         return len(self.chapters)
@@ -1888,9 +1891,9 @@ class Session:
                     write_text_atomic(
                         target, json.dumps(alt.to_dict(), ensure_ascii=False, indent=2) + "\n"
                     )
-                except OSError:
+                except OSError as exc:
                     # 落盘失败不能影响本次转写结果：内存里仍然可用，下次转写会再写。
-                    pass
+                    log.debug("第二版稿边车落盘失败 | %s", exc)
             self.bump("alt")
             return alt
 
@@ -1910,8 +1913,9 @@ class Session:
                 try:
                     if target.exists():
                         target.unlink()
-                except OSError:
-                    pass
+                except OSError as exc:
+                    # 删不掉只会让旧第二版下次又出现，不影响本次丢弃。
+                    log.debug("第二版稿边车删除失败 | %s", exc)
             if existed:
                 self.bump("alt")
             else:
@@ -2094,7 +2098,12 @@ class SessionStore:
                     written += 1
                 if stop:
                     persister.stop(flush=False)
-            except Exception:  # noqa: BLE001 - 一个会话失败不能拖累其它会话
+            except Exception as exc:  # noqa: BLE001 - 一个会话失败不能拖累其它会话
+                # 必须留痕：退出时的 flush 是「最后一秒改动」的唯一机会，
+                # 静默 continue 会让用户以为存上了，实际丢了一份。
+                log.warning(
+                    "会话刷盘失败 | session=%s | %s", getattr(session, "id", "?"), exc
+                )
                 continue
         return written
 

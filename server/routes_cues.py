@@ -6,16 +6,13 @@
 
 from __future__ import annotations
 
-import json
 import logging
-import re
 import time
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from core import ai_proposal as proposals
 from core import export_naming
 from core import sensitive as sensitive_mode
 from core import settings as settings_store
@@ -52,8 +49,16 @@ from core.subtitles import (
 from core.textio import next_available_path, write_text_atomic
 
 from .deps import get_session, note_actor_activity, resolve_scope
+from .errors import ApiError
 
 log = logging.getLogger(__name__)
+from .payloads import (
+    _BILINGUAL_FILE_RE,
+    _draft_stem,
+    _load_companion_i18n,
+    _media_stem,
+    _snapshot,
+)
 from .security import require_token
 from .sessions import Session, TranslationTrack
 from . import workspace as workspace_store
@@ -202,9 +207,6 @@ class ImportPathRequest(BaseModel):
     path: str = Field(min_length=1, description="本地字幕文件绝对路径")
 
 
-def _to_dicts(cues: list[SubtitleCue]) -> list[dict]:
-    # id 必须回传：渲染层的疑难标记按它定位，缺了这个字段标记会立刻失效。
-    return [{"start": c.start, "end": c.end, "text": c.text, "id": c.id} for c in cues]
 
 
 def _cache_disk_qa(session: Session) -> None:
@@ -214,49 +216,6 @@ def _cache_disk_qa(session: Session) -> None:
         session.set_qa_payload(load_audit_payload(session.media_path))
 
 
-def _snapshot(
-    session: Session,
-    *,
-    include_client_state: bool = False,
-    rebased: dict[str, list[int]] | None = None,
-) -> dict:
-    data = {
-        "cues": _to_dicts(session.review_cues),
-        "count": len(session.review_cues),
-        # 供 CLI / 外部 agent 自检：与提案里的 source.digest 必须是同一个算法。
-        # 空表不给 digest，避免出现一个「空字符串的 sha256」被误当成有效指纹。
-        "digest": (
-            proposals.source_digest([cue.text for cue in session.review_cues])
-            if session.review_cues
-            else None
-        ),
-        "can_undo": session.can_undo,
-        "can_redo": session.can_redo,
-        # 工具栏按钮的 title 直接显示「下一步会撤回/重做什么」
-        "undo_label": session.undo_label(),
-        "redo_label": session.redo_label(),
-        "undo_at": session.undo_timestamp(),
-        "redo_at": session.redo_timestamp(),
-        # 当前核对表来自哪里（转写 / 导入字幕 / 暂存草稿）。检查器据此判断
-        # 能不能引用最近一次转写的质检与参数。
-        "review_source": dict(session.review_source),
-        # 校对断点是工作区状态：撤销 / 重做 / 历史跳转必须一起回滚。
-        "bookmark": session.bookmark_state(),
-        # 疑难句标记（人工「待回听 / 低把握」）同理：与 cues 同一条时间线。
-        "uncertain": session.uncertain_state(),
-        # 上一次整表替换因 id 对不上而丢掉的标记条数（BUG-2：docstring 承诺过但没实现）。
-        # 只有真正丢过才出现，避免每个响应都多一个恒为 0 的字段。
-        **({"uncertain_dropped": session.last_uncertain_dropped} if session.last_uncertain_dropped else {}),
-    }
-    if include_client_state:
-        # 只有撤销 / 重做 / 历史跳转才回传渲染层本地状态；普通编辑的响应
-        # 不回传，否则会用稍旧的导出设置覆盖用户刚在本地改好的值。
-        data["export_ui"] = dict(session.export_ui)
-        data["ai_draft"] = dict(session.ai_draft)
-    if rebased:
-        # 「只动句读」的改动被静默对齐的下标：渲染层只就地改本地 base。
-        data["rebased"] = {lang: list(idx) for lang, idx in rebased.items()}
-    return data
 
 
 def _cue_from(item: Cue) -> SubtitleCue:
@@ -271,23 +230,6 @@ def _validate(start: float, end: float) -> None:
         raise HTTPException(status_code=422, detail="结束时间必须大于起始时间")
 
 
-# 与桌面端暂存/复核版约定使用同一套后缀清理规则：草稿/复核版再存一次仍然回到主干名。
-_DRAFT_SUFFIX_RE = re.compile(r"(\.autosave_draft|\.reviewed|\.clean|\.part_cancelled)$")
-
-
-def _media_stem(request: Request, session: Session) -> str:
-    """当前会话绑定媒体的主干名；未绑定或文件已被移走时返回空串。"""
-    if not session.media_id:
-        return ""
-    try:
-        info = request.app.state.media.get(session.media_id)
-        return Path(info.path).stem
-    except Exception:
-        return ""
-
-
-def _draft_stem(stem: str) -> str:
-    return _DRAFT_SUFFIX_RE.sub("", stem) or "subtitles"
 
 
 def _draft_path(request: Request, session: Session) -> Path:
@@ -314,33 +256,6 @@ def _draft_i18n_path(request: Request, session: Session) -> Path:
     return Path(request.app.state.config.output_dir) / f"{stem}.autosave_draft.i18n.json"
 
 
-def _load_companion_i18n(i18n_path: Path, cue_count: int) -> list[TranslationTrack]:
-    """从伴生 `.i18n.json` 读取与当前字幕条数匹配的译文轨列表。"""
-    if not i18n_path.is_file():
-        return []
-    try:
-        payload = json.loads(i18n_path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError):
-        return []
-    tracks = payload.get("tracks") if isinstance(payload, dict) else None
-    if not isinstance(tracks, dict):
-        return []
-    matched: list[TranslationTrack] = []
-    for lang, raw in tracks.items():
-        if not isinstance(raw, dict):
-            continue
-        raw.setdefault("lang", lang)
-        track = TranslationTrack.from_dict(raw)
-        if len(track.texts) == cue_count and any(t.strip() for t in track.texts):
-            matched.append(track)
-        elif len(track.texts) != cue_count:
-            log.warning(
-                "暂存译文轨条数不符，已忽略 | lang=%s | %d vs %d",
-                lang,
-                len(track.texts),
-                cue_count,
-            )
-    return matched
 
 
 def _draft_info(
@@ -722,7 +637,7 @@ def apply_range(
     而且已经处理了「区间外的字幕一条不动」与「新句不得越过邻句边界」。
     """
     if not session.review_cues:
-        raise HTTPException(status_code=409, detail="当前没有字幕")
+        raise ApiError("SESSION_NO_CUES")
     start = float(payload.start)
     end = float(payload.end) if payload.end is not None else None
     if end is not None and end <= start:
@@ -1377,9 +1292,6 @@ _EXPORTERS = {
     "TXT": (cues_to_txt, ".txt"),
 }
 
-# 旧版（≤2026-11）双语导出把原文/译文写进同一条 cue 的两行；文件名带 `.bilingual`
-# 时按行拆开，重新导入才不会显示成「日文 中文」挤在一行（开发文档 D-4）。
-_BILINGUAL_FILE_RE = re.compile(r"\.bilingual(?=\.(?:srt|vtt|ass|ssa)$)", re.IGNORECASE)
 
 
 @router.post("/api/cues/export")

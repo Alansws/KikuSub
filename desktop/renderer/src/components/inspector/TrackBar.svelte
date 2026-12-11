@@ -11,10 +11,10 @@
   import { tick } from 'svelte';
   import Icon from '../Icon.svelte';
   import { MacButton, PopoverControl } from '../ui';
+  import { removeTranslationTrack } from '../../lib/trackRemoval.svelte';
   import {
     app,
     importTranslationFromExport,
-    removeTranslationTrack,
     setTrackLang,
     translationPendingCounts,
     undoTranslation,

@@ -1,0 +1,355 @@
+{
+  "_comment": "S8 双端契约夹具：core/clip_range.py 与 lib/clipRange.ts 必须读出同一组答案。由 tests/fixtures 生成一次后固化，改它就是改契约。",
+  "clock": [
+    {
+      "seconds": 0,
+      "label": "00m00s"
+    },
+    {
+      "seconds": 0.4,
+      "label": "00m00s"
+    },
+    {
+      "seconds": 9.4,
+      "label": "00m09s"
+    },
+    {
+      "seconds": 9.5,
+      "label": "00m10s"
+    },
+    {
+      "seconds": 10,
+      "label": "00m10s"
+    },
+    {
+      "seconds": 59,
+      "label": "00m59s"
+    },
+    {
+      "seconds": 60,
+      "label": "01m00s"
+    },
+    {
+      "seconds": 61,
+      "label": "01m01s"
+    },
+    {
+      "seconds": 599,
+      "label": "09m59s"
+    },
+    {
+      "seconds": 1462,
+      "label": "24m22s"
+    },
+    {
+      "seconds": 3599,
+      "label": "59m59s"
+    },
+    {
+      "seconds": 3600,
+      "label": "1h00m00s"
+    },
+    {
+      "seconds": 3723,
+      "label": "1h02m03s"
+    },
+    {
+      "seconds": 7325,
+      "label": "2h02m05s"
+    }
+  ],
+  "labels": [
+    {
+      "title": "场景1",
+      "safe": "场景1"
+    },
+    {
+      "title": "第 1 章 / 开场",
+      "safe": "第-1-章-开场"
+    },
+    {
+      "title": "a+b",
+      "safe": "a+b"
+    },
+    {
+      "title": "章节二 + 章节三",
+      "safe": "章节二+章节三"
+    },
+    {
+      "title": "  前后空白  ",
+      "safe": "前后空白"
+    },
+    {
+      "title": "特殊:字符*?<>|",
+      "safe": "特殊-字符"
+    },
+    {
+      "title": "",
+      "safe": ""
+    },
+    {
+      "title": "   ",
+      "safe": ""
+    },
+    {
+      "title": "a\\b:c*d?e\"f<g>h|i",
+      "safe": "a-b-c-d-e-f-g-h-i"
+    },
+    {
+      "title": "-开头和结尾-",
+      "safe": "开头和结尾"
+    },
+    {
+      "title": "多  个    空格",
+      "safe": "多-个-空格"
+    },
+    {
+      "title": "很长的标题很长的标题很长的标题很长的标题很长的标题很长的标题很长的标题很长的标题很长的标题很长的标题很长的标题很长的标题",
+      "safe": "很长的标题很长的标题很长的标题很长的标题很长的标题很长的标题很长的标题很长的标题很长的标题很长的"
+    }
+  ],
+  "tags": [
+    {
+      "start": 10,
+      "end": 1462,
+      "title": "场景1",
+      "tag": "场景1-00m10s-24m22s"
+    },
+    {
+      "start": 0,
+      "end": 60,
+      "title": "",
+      "tag": "00m00s-01m00s"
+    },
+    {
+      "start": 12.4,
+      "end": 99.6,
+      "title": "a/b",
+      "tag": "a-b-00m12s-01m40s"
+    },
+    {
+      "start": 3723,
+      "end": 7325,
+      "title": "第 1 章 / 开场",
+      "tag": "第-1-章-开场-1h02m03s-2h02m05s"
+    }
+  ],
+  "cue_sets": {
+    "mixed": [
+      {
+        "start": 0.0,
+        "end": 9.95,
+        "text": "上一场景的尾巴"
+      },
+      {
+        "start": 10.0,
+        "end": 10.06,
+        "text": "はい"
+      },
+      {
+        "start": 9.0,
+        "end": 12.0,
+        "text": "跨界句"
+      },
+      {
+        "start": 12.0,
+        "end": 14.0,
+        "text": "整条在内"
+      },
+      {
+        "start": 13.95,
+        "end": 16.0,
+        "text": "尾部蹭边"
+      },
+      {
+        "start": 14.0,
+        "end": 15.0,
+        "text": "刚好从终点开始"
+      },
+      {
+        "start": 5.0,
+        "end": 5.06,
+        "text": "区间外的短句"
+      },
+      {
+        "start": 10.02,
+        "end": 10.12,
+        "text": "0.1s 整条在内"
+      }
+    ],
+    "empty": [],
+    "all_inside": [
+      {
+        "start": 10.5,
+        "end": 11.0,
+        "text": "a"
+      },
+      {
+        "start": 11.5,
+        "end": 12.5,
+        "text": "b"
+      }
+    ]
+  },
+  "ranges": [
+    {
+      "cues": "mixed",
+      "start": 10.0,
+      "end": 14.0,
+      "indices": [
+        1,
+        2,
+        3,
+        7
+      ],
+      "count": 4,
+      "texts": [
+        "はい",
+        "跨界句",
+        "整条在内",
+        "0.1s 整条在内"
+      ]
+    },
+    {
+      "cues": "all_inside",
+      "start": 10.0,
+      "end": 14.0,
+      "indices": [
+        0,
+        1
+      ],
+      "count": 2,
+      "texts": [
+        "a",
+        "b"
+      ]
+    },
+    {
+      "cues": "empty",
+      "start": 10.0,
+      "end": 14.0,
+      "indices": [],
+      "count": 0,
+      "texts": []
+    },
+    {
+      "cues": "mixed",
+      "start": 10.0,
+      "end": 10.05,
+      "indices": [],
+      "count": 0,
+      "texts": []
+    },
+    {
+      "cues": "mixed",
+      "start": 14.0,
+      "end": 10.0,
+      "indices": [],
+      "count": 0,
+      "texts": []
+    }
+  ],
+  "shifts": [
+    {
+      "cues": "mixed",
+      "start": 10.0,
+      "end": 14.0,
+      "shifted": [
+        {
+          "start": 0.0,
+          "end": 0.06,
+          "text": "はい"
+        },
+        {
+          "start": 0.0,
+          "end": 2.0,
+          "text": "跨界句"
+        },
+        {
+          "start": 2.0,
+          "end": 4.0,
+          "text": "整条在内"
+        },
+        {
+          "start": 3.95,
+          "end": 4.0,
+          "text": "尾部蹭边"
+        },
+        {
+          "start": 0.02,
+          "end": 0.12,
+          "text": "0.1s 整条在内"
+        }
+      ],
+      "translations": [
+        "t1",
+        "t2",
+        "t3",
+        "t4",
+        "t7"
+      ]
+    },
+    {
+      "cues": "all_inside",
+      "start": 10.0,
+      "end": 14.0,
+      "shifted": [
+        {
+          "start": 0.5,
+          "end": 1.0,
+          "text": "a"
+        },
+        {
+          "start": 1.5,
+          "end": 2.5,
+          "text": "b"
+        }
+      ],
+      "translations": [
+        "t0",
+        "t1"
+      ]
+    },
+    {
+      "cues": "empty",
+      "start": 10.0,
+      "end": 14.0,
+      "shifted": [],
+      "translations": []
+    },
+    {
+      "cues": "mixed",
+      "start": 10.0,
+      "end": 10.05,
+      "shifted": [
+        {
+          "start": 0.0,
+          "end": 0.05,
+          "text": "はい"
+        },
+        {
+          "start": 0.0,
+          "end": 0.05,
+          "text": "跨界句"
+        },
+        {
+          "start": 0.02,
+          "end": 0.05,
+          "text": "0.1s 整条在内"
+        }
+      ],
+      "translations": [
+        "t1",
+        "t2",
+        "t7"
+      ]
+    },
+    {
+      "cues": "mixed",
+      "start": 14.0,
+      "end": 10.0,
+      "shifted": [],
+      "translations": []
+    }
+  ]
+}

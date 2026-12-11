@@ -40,6 +40,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
 
+from . import sidecar
 from .textio import write_text_atomic
 
 log = logging.getLogger(__name__)
@@ -408,10 +409,9 @@ def store_path(output_dir: str | Path, media_path: str | Path) -> Path:
     与断点同一个目录、同一套「路径 + 大小 + mtime」指纹：同名换版本的片源不会
     套上旧的疑难列表，同名不同目录也不会互相覆盖。
     """
-    from core.review_bookmark import _identity  # 同一套指纹，只维护一份实现
-
-    stem = Path(str(media_path or "")).stem or "media"
-    return Path(output_dir) / "bookmarks" / f"{stem}.{_identity(media_path)}.uncertain.json"
+    return sidecar.sidecar_path(
+        output_dir, media_path, subdir="bookmarks", suffix="uncertain.json"
+    )
 
 
 def load_uncertain(output_dir: str | Path, media_path: str | Path) -> list[dict]:

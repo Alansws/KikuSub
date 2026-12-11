@@ -6,6 +6,7 @@
  * 清理旧日志 / 清空全部日志）都要带确认与 toast，集中在一处比散在模板里安全。
  */
 import { api, logEvent } from '../api';
+import { errorText } from '../errorText';
 import { confirmSheet } from '../confirmSheet.svelte';
 import { toast } from '../store.svelte';
 import { formatBytes } from '../time';
@@ -18,6 +19,10 @@ export const diagnostics = $state({
   /** 最近一次复制的目标：'' | 'log' | 'diag' */
   copying: '',
   cleaning: false,
+  /** 正在打包诊断包 */
+  exporting: false,
+  /** 最近一次导出的包（设置页显示"上次导出"，切页签不丢） */
+  lastBundle: null as { name: string; path: string; bytes: number; entries: number } | null,
 });
 
 export async function loadDiagnostics(lines = 120) {
@@ -25,7 +30,7 @@ export async function loadDiagnostics(lines = 120) {
   try {
     diagnostics.data = await api.diagnostics(lines);
   } catch (err) {
-    toast(`诊断信息读取失败：${(err as Error).message}`, 'warn');
+    toast(`诊断信息读取失败：${errorText(err)}`, 'warn');
   } finally {
     diagnostics.loading = false;
   }
@@ -54,7 +59,7 @@ async function copy(text: string, tag: string) {
     }, 1600);
     toast('已复制到剪贴板');
   } catch (err) {
-    toast(`复制失败：${(err as Error).message}`, 'error');
+    toast(`复制失败：${errorText(err)}`, 'error');
   }
 }
 
@@ -74,7 +79,7 @@ export async function copyRecentLogs() {
     ].join('\n');
     await copy(text, 'log');
   } catch (err) {
-    toast((err as Error).message, 'error');
+    toast(errorText(err), 'error');
   }
 }
 
@@ -108,12 +113,46 @@ export async function copyDiagnosticsSummary() {
     if (text.length > 24000) text = `${text.slice(0, 24000)}\n…（已截断）`;
     await copy(text, 'diag');
   } catch (err) {
-    toast(`诊断信息读取失败：${(err as Error).message}`, 'error');
+    toast(`诊断信息读取失败：${errorText(err)}`, 'error');
+  }
+}
+
+/**
+ * 一键导出诊断包：把日志、环境、工程结构打成一个 zip，落盘后在访达里显示。
+ *
+ * 为什么不走"下载"：CLI 与 UI 都在同一台机器上，服务端返回路径比在 Electron
+ * 里再写一层 `fetch → Blob → 写盘` 简单，也不会把 8MB 二进制塞进 IPC。
+ */
+export async function exportDiagBundle() {
+  if (diagnostics.exporting) return;
+  diagnostics.exporting = true;
+  try {
+    const result = await api.exportDiagBundle();
+    diagnostics.lastBundle = {
+      name: result.name,
+      path: result.path,
+      bytes: result.bytes,
+      entries: result.entries,
+    };
+    const extra = result.redactions.secrets + result.redactions.paths > 0 ? '，已脱敏' : '';
+    toast(`诊断包已导出（${formatBytes(result.bytes)}，${result.entries} 个文件${extra}）`);
+    logEvent('info', 'diag-bundle', `name=${result.name} bytes=${result.bytes}`);
+    try {
+      await window.kikusub.revealInFinder(result.path);
+    } catch {
+      /* 访达打不开时包已经落盘了，用户仍能从「打开日志目录」的上一级找到 */
+    }
+  } catch (err) {
+    // 打包失败时给一条可走的路：至少还能打开日志目录手工复制。
+    toast(`导出诊断包失败：${errorText(err)}`, 'error');
+  } finally {
+    diagnostics.exporting = false;
   }
 }
 
 export async function cleanOldLogs() {
   if (diagnostics.cleaning) return;
+
   if (
     !(await confirmSheet({
       title: '清理旧日志备份？',
@@ -139,7 +178,7 @@ export async function cleanOldLogs() {
     logEvent('info', 'logs-clean', `removed=${result.removed} freed=${result.freed}`);
     await loadDiagnostics();
   } catch (err) {
-    toast(`清理失败：${(err as Error).message}`, 'error');
+    toast(`清理失败：${errorText(err)}`, 'error');
   } finally {
     diagnostics.cleaning = false;
   }
@@ -179,7 +218,7 @@ export async function clearAllLogs() {
     logEvent('info', 'logs-clear', `removed=${removed} freed=${freed}`);
     await loadDiagnostics();
   } catch (err) {
-    toast(`清空失败：${(err as Error).message}`, 'error');
+    toast(`清空失败：${errorText(err)}`, 'error');
   } finally {
     diagnostics.cleaning = false;
   }

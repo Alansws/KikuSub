@@ -8,14 +8,15 @@
 from __future__ import annotations
 
 import json
-import re
 import shutil
+import time
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
+from core import obs
 from core.chapters import load_marks, store_path as chapters_store_path
 from core.glossary import store_path as glossary_store_path
 from core.review_bookmark import store_path as bookmark_store_path
@@ -24,8 +25,16 @@ from core.textio import write_text_atomic
 from core.workspace_snapshot import load_workspace, workspace_path
 from core.thumbnails import ThumbnailError, thumbnail_for
 
-from .media import MEDIA_SUFFIXES, MediaError, MediaInfo, MediaStore
-from .routes_cues import _draft_stem, _load_companion_i18n
+from .errors import ApiError
+from .media import MEDIA_SUFFIXES, MediaError
+from .payloads import (
+    _draft_stem,
+    _info_or_400,
+    _load_companion_i18n,
+    _media_response,
+    _store,
+)
+from .payloads import _output_dir
 from .security import require_token, token_ok
 from .sessions import media_cache_key
 
@@ -52,25 +61,39 @@ class RelinkRequest(BaseModel):
     new_path: str = Field(min_length=1)
 
 
-def _store(request: Request) -> MediaStore:
-    return request.app.state.media
-
-
-def _info_or_400(request: Request, media_id: str) -> MediaInfo:
-    try:
-        return _store(request).get(media_id)
-    except MediaError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
 
 @router.post("/api/media", dependencies=[Depends(require_token)])
 def import_media(payload: ImportRequest, request: Request) -> dict:
-    """按路径导入（不是上传）。同一路径重复导入是幂等的。"""
+    """按路径导入（不是上传）。同一路径重复导入是幂等的。
+
+    这条是「打开很慢」的第一现场：ffprobe 可能吃掉几秒，所以整段都打点，
+    并把素材规模（大小/时长/有无视频轨）一起记下来——只看路径没法判断慢在哪。
+    """
+    source = Path(payload.path).expanduser()
+    started = time.perf_counter()
     try:
         info = _store(request).register(payload.path)
+        data = _store(request).describe(info.id)
     except MediaError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    return _store(request).describe(info.id)
+        obs.emit(
+            "media.open",
+            ok=False,
+            duration_ms=int((time.perf_counter() - started) * 1000),
+            error_code="MEDIA_UNREADABLE",
+            ext=source.suffix.lower() or "-",
+        )
+        raise ApiError("MEDIA_UNREADABLE", message=str(exc), status=400) from exc
+    obs.emit(
+        "media.open",
+        ok=True,
+        duration_ms=int((time.perf_counter() - started) * 1000),
+        ext=source.suffix.lower() or "-",
+        size_mb=round(float(data.get("size") or 0) / 1_048_576, 1),
+        duration_s=round(float(data.get("duration") or 0), 1),
+        has_video=bool(data.get("has_video")),
+    )
+    return data
 
 
 @router.get("/api/media", dependencies=[Depends(require_token)])
@@ -95,7 +118,7 @@ def get_media_thumb(
         raise HTTPException(status_code=422, detail="缩略图路径必须是绝对路径")
     if source.suffix.lower() not in MEDIA_SUFFIXES:
         raise HTTPException(status_code=404, detail="不是支持的媒体文件")
-    output_dir = Path(getattr(request.app.state.config, "output_dir", "."))
+    output_dir = _output_dir(request)
     try:
         thumb = thumbnail_for(source, output_dir / "thumbnails", width=width)
     except ThumbnailError as exc:
@@ -137,7 +160,7 @@ def _copy_json_with_media_path(
 @router.post("/api/media/recent-status", dependencies=[Depends(require_token)])
 def recent_status(payload: RecentStatusRequest, request: Request) -> dict:
     """批量探测「最近打开」媒体的存在性与草稿/译文/第二版/章节进度。"""
-    output_dir = Path(getattr(request.app.state.config, "output_dir", "."))
+    output_dir = _output_dir(request)
     items: dict[str, dict] = {}
     for raw in payload.paths[:50]:
         raw_str = str(raw or "").strip()
@@ -215,7 +238,7 @@ def relink_media(payload: RelinkRequest, request: Request) -> dict:
         )
 
     old_p = Path(payload.old_path).expanduser()
-    output_dir = Path(getattr(request.app.state.config, "output_dir", "."))
+    output_dir = _output_dir(request)
     old_stem = _draft_stem(old_p.stem)
     new_stem = _draft_stem(new_p.stem)
     migrated: list[str] = []
@@ -295,7 +318,7 @@ def import_proxy(media_id: str, payload: ImportProxyRequest, request: Request) -
     try:
         info = _store(request).attach_proxy(media_id, payload.path)
     except MediaError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise ApiError("MEDIA_UNREADABLE", message=str(exc), status=400) from exc
     return _store(request).describe(info.id)
 
 
@@ -305,7 +328,7 @@ def clear_proxy(media_id: str, request: Request) -> dict:
     try:
         info = _store(request).detach_proxy(media_id)
     except MediaError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        raise ApiError("MEDIA_NOT_FOUND", message=str(exc)) from exc
     return _store(request).describe(info.id)
 
 
@@ -336,12 +359,17 @@ def get_peaks(
         bins = _LOD_BINS.get(lod, bins)
     bins = max(64, min(int(bins), MAX_BINS))
     try:
-        if start is not None and end is not None and end > start:
-            duration, values = _store(request).peaks_window(media_id, start, end, bins)
-        else:
-            duration, values = _store(request).peaks(media_id, bins)
+        with obs.stage(
+            "media.peaks",
+            bins=bins,
+            window=bool(start is not None and end is not None and end > start),
+        ):
+            if start is not None and end is not None and end > start:
+                duration, values = _store(request).peaks_window(media_id, start, end, bins)
+            else:
+                duration, values = _store(request).peaks(media_id, bins)
     except MediaError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise ApiError("MEDIA_UNREADABLE", message=str(exc), status=400) from exc
     return {
         "id": media_id,
         "bins": len(values),
@@ -360,83 +388,6 @@ _LOD_BINS = {
 }
 
 
-_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$", re.IGNORECASE)
-
-
-def _parse_range(header: str, size: int) -> tuple[int, int] | None:
-    """解析单段 Range；返回 `(start, end)`，无效返回 None。
-
-    Chromium 的 `<video>` 只发单段 Range；多段请求直接按第一段处理，避免把
-    一个 3 GB 的 MKV 整段重新下载。``bytes=-500``（后缀范围）也要支持。
-    """
-    match = _RANGE_RE.match((header or "").strip())
-    if not match:
-        return None
-    raw_start, raw_end = match.groups()
-    if not raw_start and not raw_end:
-        return None
-    if not raw_start:
-        suffix = int(raw_end)
-        if suffix <= 0:
-            return None
-        start = max(0, size - suffix)
-        return start, size - 1
-    start = int(raw_start)
-    end = int(raw_end) if raw_end else size - 1
-    if start >= size or end < start:
-        return None
-    return start, min(end, size - 1)
-
-
-def _media_response(path: Path, request: Request):
-    """带 Range 的媒体响应。
-
-    Starlette 0.38 的 ``FileResponse`` 还没有 Range 支持（0.39 才加），
-    直接返回 200 + 整文件会让 `<video>` 拖进度条时重新下载整段。这里自己
-    处理单段 Range：206 + `Content-Range`，只读请求的那一段。
-    """
-    total = path.stat().st_size
-    range_header = request.headers.get("range", "")
-    parsed = _parse_range(range_header, total) if range_header else None
-    if range_header and parsed is None:
-        return Response(
-            status_code=416,
-            headers={"Content-Range": f"bytes */{total}", "Accept-Ranges": "bytes"},
-        )
-    if parsed is None:
-        return FileResponse(
-            path,
-            media_type=_guess_media_type(path),
-            filename=path.name,
-            headers={"Accept-Ranges": "bytes", "Cache-Control": "private, max-age=3600"},
-        )
-
-    start, end = parsed
-    length = end - start + 1
-    chunk_size = 256 * 1024
-
-    def iter_range():
-        with open(path, "rb") as handle:
-            handle.seek(start)
-            remaining = length
-            while remaining > 0:
-                chunk = handle.read(min(chunk_size, remaining))
-                if not chunk:
-                    break
-                remaining -= len(chunk)
-                yield chunk
-
-    return StreamingResponse(
-        iter_range(),
-        status_code=206,
-        media_type=_guess_media_type(path),
-        headers={
-            "Content-Range": f"bytes {start}-{end}/{total}",
-            "Content-Length": str(length),
-            "Accept-Ranges": "bytes",
-            "Cache-Control": "private, max-age=3600",
-        },
-    )
 
 
 @router.get("/media/{media_id}")
@@ -453,7 +404,7 @@ def stream_media(media_id: str, request: Request, proxy: int = 0):
     try:
         info = _store(request).get(media_id)
     except MediaError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        raise ApiError("MEDIA_NOT_FOUND", message=str(exc)) from exc
 
     path: Path = info.path
     if proxy:
@@ -465,21 +416,5 @@ def stream_media(media_id: str, request: Request, proxy: int = 0):
     return _media_response(path, request)
 
 
-def _guess_media_type(path: Path) -> str:
-    suffix = path.suffix.lower()
-    return {
-        ".mp4": "video/mp4",
-        ".m4v": "video/mp4",
-        ".webm": "video/webm",
-        ".mkv": "video/x-matroska",
-        ".mov": "video/quicktime",
-        ".avi": "video/x-msvideo",
-        ".ts": "video/mp2t",
-        ".mp3": "audio/mpeg",
-        ".m4a": "audio/mp4",
-        ".wav": "audio/wav",
-        ".flac": "audio/flac",
-        ".ogg": "audio/ogg",
-        ".opus": "audio/opus",
-        ".aac": "audio/aac",
-    }.get(suffix, "application/octet-stream")
+
+

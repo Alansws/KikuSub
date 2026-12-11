@@ -18,6 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from core import agent_diag
+from core import obs
 from core.paths import MODELS_DIR, ensure_usable_cwd
 from core.presets import PresetStore
 from core.procutil import reset_shutdown, terminate_all_processes
@@ -26,6 +27,8 @@ from core.tts import TTSManager
 from . import API_VERSION
 from .config import ServerConfig
 from .deps import actor_label
+from .errors import ERRORS, ApiError, error_body
+from .errors import install_error_handlers as errors_install
 from .jobs import JobManager
 from .media import MediaError, MediaStore
 from .routes_ai import router as ai_router
@@ -99,27 +102,29 @@ async def _lifespan(app: FastAPI):
         # 这是 K-1 的「退出两阶段 Flush」在内核一侧的那一半（另一半在主进程
         # `before-quit` 里发 `/api/session/flush` 并等确认）。
         try:
-            app.state.sessions.flush_all()
-        except Exception:  # noqa: BLE001
-            pass
+            with obs.stage("app.quit.flush", phase="pre_cancel"):
+                app.state.sessions.flush_all()
+        except Exception:  # noqa: BLE001 - 退出阶段不能抛，但必须留痕
+            log.warning("退出前刷盘失败（pre_cancel）", exc_info=True)
         try:
             app.state.jobs.cancel_all(reason="应用正在退出，任务已取消")
         except Exception:  # noqa: BLE001
-            pass
+            log.warning("退出时取消任务失败", exc_info=True)
         try:
             app.state.tts.close()
         except Exception:  # noqa: BLE001
-            pass
+            log.warning("退出时关闭 TTS 失败", exc_info=True)
         # 取消之后再刷一次：worker 可能在收到取消信号后回写「已完成的字幕」，
         # 那一份也该落盘（K-1 验收要求「取消后保存已完成字幕」不被退出吃掉）。
         try:
-            app.state.sessions.flush_all()
-        except Exception:  # noqa: BLE001
-            pass
+            with obs.stage("app.quit.flush", phase="post_cancel"):
+                app.state.sessions.flush_all()
+        except Exception:  # noqa: BLE001 - 同上
+            log.warning("取消后刷盘失败（post_cancel）", exc_info=True)
         try:
             terminate_all_processes(2.0)
         except Exception:  # noqa: BLE001
-            pass
+            log.warning("退出时终止子进程失败", exc_info=True)
 
 
 def _session_diag_snapshot(session) -> dict:
@@ -375,9 +380,16 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             )
         return response
 
+    errors_install(app)
+
     @app.exception_handler(MediaError)
-    async def _media_error(_: Request, exc: MediaError) -> JSONResponse:
-        return JSONResponse(status_code=400, content={"detail": str(exc)})
+    async def _media_error(request: Request, exc: MediaError) -> JSONResponse:
+        # 媒体不可读是用户最常遇到的失败之一：给稳定 code，前端不再靠中文匹配。
+        body = error_body(
+            ApiError("MEDIA_UNREADABLE", message=str(exc)),
+            request_id=getattr(request.state, "req_id", ""),
+        )
+        return JSONResponse(status_code=400, content=body)
 
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
@@ -387,15 +399,28 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         前端 `JSON.parse` 直接炸成「Unexpected token 'I'」——用户看不懂，
         我们也定位不到。日志里仍然有完整堆栈。
         """
+        req_id = getattr(request.state, "req_id", "") or uuid.uuid4().hex[:8]
         log.exception(
             "未处理异常 | %s %s | req=%s",
             request.method,
             request.url.path,
-            getattr(request.state, "req_id", "-"),
+            req_id,
         )
+        # 500 由 ServerErrorMiddleware 处理，它在我们这层中间件**外面**，
+        # 所以 X-Request-Id 头不会自动带上，这里手动补——否则用户报障时
+        # 界面上那个请求号在日志里搜不到。
         return JSONResponse(
             status_code=500,
-            content={"detail": f"{type(exc).__name__}: {exc}"},
+            headers={"X-Request-Id": req_id},
+            content={
+                "detail": f"{type(exc).__name__}: {exc}",
+                "code": "INTERNAL",
+                "message": "服务内部错误",
+                "hint": ERRORS["INTERNAL"].hint,
+                "request_id": req_id,
+                "retryable": True,
+                "details": {},
+            },
         )
 
     app.include_router(media_router)

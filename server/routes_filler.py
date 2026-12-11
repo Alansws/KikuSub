@@ -26,7 +26,7 @@ from core import sensitive as sensitive_mode
 from core.subtitles import SubtitleCue
 
 from .deps import get_session, note_actor_activity, resolve_scope
-from .routes_cues import _snapshot
+from .payloads import _snapshot
 from .security import require_token
 from .sessions import Session
 

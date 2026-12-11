@@ -179,8 +179,10 @@ def resolve_export_dir(data: dict | None = None, fallback: Path | None = None) -
             candidate = Path(raw).expanduser()
             if candidate.is_absolute():
                 return candidate.resolve()
-        except OSError:
-            pass
+        except OSError as exc:
+            # 用户设的目录解析不了时回退默认目录，但必须留痕：
+            # 否则字幕会悄悄写到别处，用户以为设置没生效。
+            log.warning("导出目录不可用，回退默认 | raw=%s | %s", raw, exc)
     return Path(fallback or OUTPUT_DIR).expanduser().resolve()
 
 
@@ -193,8 +195,8 @@ def resolve_video_export_dir(data: dict | None = None, fallback: Path | None = N
             candidate = Path(raw).expanduser()
             if candidate.is_absolute():
                 return candidate.resolve()
-        except OSError:
-            pass
+        except OSError as exc:
+            log.warning("成片目录不可用，回退默认 | raw=%s | %s", raw, exc)
     return resolve_export_dir(current, fallback)
 
 

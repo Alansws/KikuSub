@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
 from .deps import get_session
-from .routes_cues import _snapshot
+from .payloads import _snapshot
 from .security import require_token
 from .sessions import Session
 

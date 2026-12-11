@@ -11,7 +11,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import re
@@ -20,6 +19,7 @@ from pathlib import Path
 from typing import Iterable
 
 from .textio import write_text_atomic
+from . import sidecar
 
 log = logging.getLogger(__name__)
 
@@ -57,28 +57,19 @@ class GlossaryEntry:
         return cls(src=src, dst=dst, note=note)
 
 
-def _identity(media_path: str | Path) -> str:
-    path = Path(str(media_path or "")).expanduser()
-    try:
-        resolved = path.resolve()
-    except OSError:
-        resolved = path
-    try:
-        stat = resolved.stat()
-        fingerprint = f"{resolved}|{stat.st_size}|{int(stat.st_mtime_ns)}"
-    except OSError:
-        fingerprint = str(resolved)
-    return hashlib.sha1(fingerprint.encode("utf-8")).hexdigest()[:16]
-
-
 def store_path(output_dir: str | Path, media_path: str | Path = "") -> Path:
-    """词表边车：`{output_dir}/glossary/{stem}.{指纹}.glossary.json`。"""
-    raw = str(media_path or "").strip()
-    base_dir = Path(output_dir) / "glossary"
-    if not raw:
-        return base_dir / "default.glossary.json"
-    stem = Path(raw).stem or "media"
-    return base_dir / f"{stem}.{_identity(raw)}.glossary.json"
+    """词表边车：`{output_dir}/glossary/{stem}.{指纹}.glossary.json`。
+
+    空路径落 `default.glossary.json`——词表是**跨片**的，没有「当前媒体」时也要有地方放。
+    """
+    return sidecar.sidecar_path(
+        output_dir,
+        media_path,
+        subdir="glossary",
+        suffix="glossary.json",
+        empty_name="default.glossary.json",
+        strip_whitespace=True,
+    )
 
 
 def normalize_entries(raw: Iterable[dict | GlossaryEntry]) -> list[GlossaryEntry]:

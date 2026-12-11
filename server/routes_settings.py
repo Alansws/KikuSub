@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from core import agent_diag
+from core import diag_bundle
 from core import engines
 from core import forced_aligner
 from core import settings as settings_store
@@ -36,7 +37,9 @@ from core.paths import (
 
 from . import API_VERSION
 from .deps import get_session, settings_path
+from .errors import ApiError
 from .jobs import JobConflict, JobManager
+from .media import MediaError
 from .security import require_token
 from .sessions import Session
 
@@ -279,7 +282,7 @@ async def download_engine(
             loop=asyncio.get_running_loop(),
         )
     except JobConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError("JOB_BUSY", message=str(exc)) from exc
     log.info(
         "开始下载模型 | engine=%s | repo=%s | dir=%s | job=%s",
         engine_key,
@@ -312,7 +315,7 @@ async def download_vad_asset(
             loop=asyncio.get_running_loop(),
         )
     except JobConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError("JOB_BUSY", message=str(exc)) from exc
     log.info("开始下载 VAD 资产 | asset=%s | job=%s", asset_key, job.id)
     return job.snapshot()
 
@@ -442,3 +445,279 @@ def diagnostics_run_detail(
     if result is None:
         raise HTTPException(status_code=404, detail=f"未找到诊断场次：{run_name}")
     return result
+
+
+# ---- 一键诊断包 -------------------------------------------------------------
+#
+# 三条硬约束（改这段前必须读 `core/diag_bundle.py` 的模块 docstring）：
+# 1. 零字幕正文：`_diag_session_summary` 是**白名单构造**，只读计数与版本号，
+#    从不碰 `review_cues` / `translations[].texts` / `qa_payload` 的正文。
+# 2. 零密钥：settings 走白名单；`ai_base_url` 只留"是否自定义"这个布尔。
+# 3. `sensitive` 模式下媒体名整体替换为 `<media:sha1前8位>.<ext>`，并且把原始
+#    stem 作为 mask 传进 `build_bundle`，让它从**日志**里也一起抹掉。
+
+#: `settings.redacted.json` 的键白名单。`ai_base_url` / 密钥 / token 一律不进来。
+DIAG_SETTINGS_KEYS = (
+    "enabled_engines",
+    "export_dir",
+    "video_export_dir",
+    "chapter_name_template",
+    "chapter_auto_renumber",
+    "lexicon_inject",
+    "ai_enabled",
+    "ai_model",
+    "ai_arbitrate_model",
+    "ai_max_chunk_cues",
+    "ai_translate_chunk_cues",
+    "ai_context_cues",
+    "ai_local_context",
+    "ai_auto_arbitrate",
+)
+
+
+class DiagBundleOptions(BaseModel):
+    #: 打码媒体名（含日志里的出现）。用户把包发给外部时该开。
+    sensitive: bool = False
+    #: 只导环境 + 工程结构，不导日志（日志里必然有片名与历史路径）。
+    include_logs: bool = True
+
+
+def _mask_stem(stem: str, key: str, ext: str) -> str:
+    import hashlib
+
+    digest = hashlib.sha1(key.encode("utf-8", "replace")).hexdigest()[:8]
+    return f"<media:{digest}>" + (f".{ext}" if ext else "")
+
+
+def _diag_settings(settings: dict) -> dict:
+    out = {key: settings.get(key) for key in DIAG_SETTINGS_KEYS if key in settings}
+    base_url = str(settings.get("ai_base_url") or "")
+    out["ai_custom_base_url"] = bool(base_url and base_url != settings_store.DEFAULT_AI_BASE_URL)
+    out["ai_arbitrate_custom"] = bool(str(settings.get("ai_arbitrate_base_url") or "").strip())
+    return out
+
+
+def _diag_media(request: Request, session: Session, *, sensitive: bool) -> tuple[dict, list[str]]:
+    """媒体元信息（白名单）+ 需要从日志里抹掉的值。"""
+    raw_path = str(getattr(session, "media_path", "") or "")
+    info: dict = {}
+    media_id = getattr(session, "media_id", None)
+    if media_id:
+        try:
+            info = request.app.state.media.describe(media_id)
+        except MediaError as exc:
+            log.debug("诊断包读取媒体描述失败 | %s", exc)
+            info = {}
+    path_text = str(info.get("path") or raw_path)
+    if not path_text and not info:
+        return {}, []
+    path = Path(path_text)
+    stem = path.stem if path_text else ""
+    ext = path.suffix.lstrip(".").lower() if path_text else ""
+    out = {
+        "ext": ext,
+        "size_bytes": int(info.get("size") or 0),
+        "duration_s": round(float(info.get("duration") or 0.0), 2),
+        "has_video": bool(info.get("has_video")),
+        "video_codec": str(info.get("video_codec") or ""),
+        "audio_codec": str(info.get("audio_codec") or ""),
+        "width": int(info.get("video_width") or 0),
+        "height": int(info.get("video_height") or 0),
+        "fps": float(info.get("video_fps") or 0.0),
+        "is_hdr": bool(info.get("is_hdr")),
+    }
+    mask: list[str] = []
+    if stem:
+        if sensitive:
+            out["name"] = _mask_stem(stem, path_text, ext)
+            mask.append(stem)
+        else:
+            out["name"] = path.name
+    return out, mask
+
+
+def _diag_session_summary(
+    request: Request, session: Session, *, sensitive: bool
+) -> tuple[dict, dict, list[str]]:
+    """会话 + 工程结构摘要。返回 (session, workspace, mask)。
+
+    这里每一个字段都是**显式列出**的：新增字段必须先想清楚它会不会带正文。
+    """
+    qa_total = 0
+    qa_pending = 0
+    if session.qa_payload:
+        try:
+            payload = json.loads(session.qa_payload)
+        except (TypeError, ValueError):
+            payload = {}
+        items = payload.get("items") if isinstance(payload, dict) else None
+        if isinstance(items, list):
+            qa_total = len(items)
+            qa_pending = sum(
+                1
+                for item in items
+                if isinstance(item, dict) and str(item.get("status") or "pending") == "pending"
+            )
+
+    tracks = session.translations or {}
+    translations_filled = sum(
+        1
+        for track in tracks.values()
+        for text in (getattr(track, "texts", None) or [])
+        if str(text or "").strip()
+    )
+
+    alt = session.alt_review
+    media_summary, mask = _diag_media(request, session, sensitive=sensitive)
+    source_kind = str((session.review_source or {}).get("kind") or "")
+
+    session_summary = {
+        "cue_count": len(session.review_cues or []),
+        "alt_cue_count": len(getattr(alt, "cues", None) or []),
+        "alt_engine": str(getattr(alt, "engine", "") or ""),
+        "latest_cue_count": len(session.latest_cues or []),
+        "review_source_kind": source_kind,
+        "mode": str(session.mode or ""),
+        "sensitive": str(session.mode or "") == "sensitive",
+        "history_steps": max(0, len(session.history or []) - 1),
+        "history_cursor": int(session.history_cursor),
+        "qa_total": qa_total,
+        "qa_pending": qa_pending,
+        "translation_langs": sorted(str(lang) for lang in tracks),
+        "translations_filled": translations_filled,
+        "uncertain_count": len(session.uncertain or []),
+        "recent_attempts": len(session.recent_attempts or []),
+        "media": media_summary,
+    }
+    scope = session.active_scope or {}
+    workspace_summary = {
+        "workspace_revision": int(session.workspace_revision),
+        "cues_rev": int(session.cues_rev),
+        "translations_rev": int(session.translations_rev),
+        "qa_rev": int(session.qa_rev),
+        "chapters_rev": int(session.chapters_rev),
+        "alt_rev": int(session.alt_rev),
+        "glossary_rev": int(session.glossary_rev),
+        "chapters_count": len(session.chapters or []),
+        "bookmarks_count": 1 if session.bookmark else 0,
+        "uncertain_count": len(session.uncertain or []),
+        "active_scope_kind": str(scope.get("kind") or "") if isinstance(scope, dict) else "",
+        "active_scope_start": float(scope.get("start") or 0.0) if isinstance(scope, dict) else 0.0,
+        "active_scope_end": float(scope.get("end") or 0.0) if isinstance(scope, dict) else 0.0,
+        "track_pref": {
+            key: session.track_pref.get(key)
+            for key in ("main", "second", "translation")
+            if isinstance(session.track_pref, dict) and key in session.track_pref
+        },
+    }
+    return session_summary, workspace_summary, mask
+
+
+def _diag_problem_lines(log_path: Path, limit: int = 200) -> list[str]:
+    tail = _tail(log_path, 2000)
+    if not tail:
+        return []
+    return [
+        line
+        for line in tail.splitlines()
+        if " ERROR " in line or " CRITICAL " in line or " WARNING " in line
+    ][-limit:]
+
+
+@router.post("/api/diagnostics/bundle", status_code=201)
+def create_diag_bundle(
+    request: Request,
+    options: DiagBundleOptions | None = None,
+    session: Session = Depends(get_session),
+) -> dict:
+    """把「复现问题要用的东西」打成一个 zip，返回落盘路径。
+
+    **不流式下载**：CLI 与 UI 都在同一台机器上，返回路径比传 8MB 二进制简单，
+    UI 拿到路径后调已有的 `revealInFinder` 即可。
+    """
+    opts = options or DiagBundleOptions()
+    out_dir = Path(getattr(request.app.state.config, "output_dir", OUTPUT_DIR))
+    settings = settings_store.load_settings(settings_path(request))
+    session_summary, workspace_summary, mask = _diag_session_summary(
+        request, session, sensitive=opts.sensitive
+    )
+
+    diag_digest: dict | None = None
+    diag_summary = ""
+    diag_runs: list[dict] = []
+    try:
+        latest = agent_diag.read_diagnostic_run(out_dir, "latest")
+    except Exception as exc:  # noqa: BLE001 - 诊断包不该被诊断自己打挂
+        log.debug("诊断包读取 latest 场次失败 | %s", exc)
+        latest = None
+    if latest:
+        diag_digest = latest.get("digest") or None
+        diag_summary = str(latest.get("summary_md") or "")
+    try:
+        diag_runs = list(agent_diag.list_diagnostic_runs(out_dir, limit=10).get("runs") or [])
+    except Exception as exc:  # noqa: BLE001
+        log.debug("诊断包列举场次失败 | %s", exc)
+
+    try:
+        result = diag_bundle.build_bundle(
+            out_dir,
+            settings=_diag_settings(settings),
+            engines=engines.describe(
+                enabled_keys=settings.get("enabled_engines") or [],
+                include_size=True,
+            ),
+            runtime=_runtime(request),
+            ffmpeg=_ffmpeg_info(),
+            paths=_paths(request, settings),
+            session_summary=session_summary,
+            workspace_summary=workspace_summary,
+            diag_digest=diag_digest,
+            diag_summary=diag_summary,
+            diag_runs=diag_runs,
+            problems=_diag_problem_lines(_log_path(request)),
+            sensitive=opts.sensitive,
+            mask=mask,
+            include_logs=opts.include_logs,
+        )
+    except OSError as exc:
+        raise ApiError(
+            "EXPORT_FAILED",
+            message=f"诊断包写入失败：{exc}",
+            hint="检查输出目录是否可写，或换一个输出目录后重试。",
+        ) from exc
+    log.info(
+        "诊断包导出 | %s | %.1fMB | entries=%s | sensitive=%s | logs=%s",
+        result.get("name"),
+        float(result.get("bytes") or 0) / 1_048_576,
+        result.get("entries"),
+        opts.sensitive,
+        opts.include_logs,
+    )
+    return {"ok": True, **result}
+
+
+@router.get("/api/diagnostics/bundle")
+def list_diag_bundles(request: Request) -> dict:
+    out_dir = Path(getattr(request.app.state.config, "output_dir", OUTPUT_DIR))
+    return {
+        "dir": str(out_dir / "diagnostics"),
+        "bundles": diag_bundle.list_bundles(out_dir / "diagnostics"),
+        "keep": diag_bundle.KEEP_BUNDLES,
+    }
+
+
+@router.delete("/api/diagnostics/bundle/{name}")
+def delete_diag_bundle(name: str, request: Request) -> dict:
+    if not diag_bundle.is_bundle_name(name):
+        raise HTTPException(status_code=422, detail="非法的诊断包文件名")
+    out_dir = Path(getattr(request.app.state.config, "output_dir", OUTPUT_DIR))
+    target = out_dir / "diagnostics" / name
+    if not target.is_file():
+        raise HTTPException(status_code=404, detail=f"诊断包不存在：{name}")
+    try:
+        target.unlink()
+    except OSError as exc:
+        raise ApiError("EXPORT_FAILED", message=f"删除失败：{exc}") from exc
+    log.info("诊断包删除 | %s", name)
+    return {"ok": True, "removed": name}
+

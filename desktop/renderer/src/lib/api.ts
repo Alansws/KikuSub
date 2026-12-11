@@ -6,7 +6,9 @@
  * 改走 `?token=`（与 `server/security.py` 的双通道一致）。
  */
 
-import { vocalSeparation } from './vocalSeparation.svelte';
+// 请求体形状由后端 OpenAPI 生成（tools/gen/ts_types.py）；手写副本会静默漂移。
+import type { ApplyRangeRequest, ApplyStructureRequest, ChaptersRequest, LocalVisionOcrRequest, RenumberChaptersRequest, SplitChapterRequest } from './api.gen';
+export type { LocalVisionOcrRequest };
 
 export interface MediaInfo {
   id: string;
@@ -1493,6 +1495,12 @@ class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** 服务端稳定错误码（如 `JOB_BUSY`）。旧接口没有这个字段，为空串。 */
+    readonly code = '',
+    /** 可操作建议（服务端给的 `hint`）。 */
+    readonly hint = '',
+    readonly retryable = false,
+    readonly requestId = '',
   ) {
     super(message);
   }
@@ -1531,6 +1539,7 @@ async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!resp.ok) {
     const detail =
       (data && typeof data.detail === 'string' && data.detail) ||
+      (data && typeof data.message === 'string' && data.message) ||
       text.trim().slice(0, 300) ||
       `${resp.status} ${resp.statusText}`;
     // 4xx 里 401/404 可能是正常探测，仍然记 info；5xx 记 error
@@ -1538,11 +1547,18 @@ async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
       resp.status >= 500 ? 'error' : 'warn',
       'api-failed',
       `${init.method || 'GET'} ${path} -> ${resp.status}`,
-      reqId ? `req=${reqId} detail=${detail}` : detail,
+      reqId ? `req=${reqId} code=${data?.code || '-'} detail=${detail}` : detail,
     );
     // 5xx 把请求 id 带进给用户看的错误里，报障时可以拿它精确定位日志
     const shown = resp.status >= 500 && reqId ? `${detail}（请求 ${reqId}）` : detail;
-    throw new ApiError(shown, resp.status);
+    throw new ApiError(
+      shown,
+      resp.status,
+      typeof data?.code === 'string' ? data.code : '',
+      typeof data?.hint === 'string' ? data.hint : '',
+      data?.retryable === true,
+      typeof data?.request_id === 'string' ? data.request_id : reqId,
+    );
   }
   if (data === null) {
     throw new ApiError(`服务返回了非 JSON 内容：${text.slice(0, 200)}`, resp.status);
@@ -1565,19 +1581,6 @@ export interface LocalVisionOcrSegment {
   cue_index?: number | null;
   text?: string;
   lines?: string[];
-}
-
-export interface LocalVisionOcrRequest {
-  start: number;
-  end: number;
-  apply?: boolean;
-  prefix?: string;
-  max_vlm_calls?: number;
-  max_edge?: number;
-  step_s?: number;
-  resolve_handoff?: boolean;
-  handoff_id?: string;
-  ensure_context?: boolean;
 }
 
 export interface LocalVisionOcrResponse {
@@ -1778,15 +1781,11 @@ export const api = {
     /** 音频急救：只有 `apply='dry_run'` + 选区时服务端才认（见 createRescueJob）。 */
     audio_rescue?: boolean;
   }) =>
+    // 人声分离的两项默认值由调用方（store）补齐，见 lib/transcribeDefaults.ts：
+    // 传输层不该读界面偏好，否则「这次为什么跑了分离」从调用栈看不出来。
     req<JobSnapshot>('/api/jobs', {
       method: 'POST',
-      body: JSON.stringify({
-        ...payload,
-        // 全局勾选对整片与区间都生效：整片由服务端按 0..总时长分离。
-        separate_vocals: payload.separate_vocals ?? (vocalSeparation.enabled || undefined),
-        // 默认只给 VAD 用分离人声；高级档才把分离人声送去识别。
-        separate_mode: payload.separate_mode ?? vocalSeparation.mode,
-      }),
+      body: JSON.stringify(payload),
     }),
 
   /**
@@ -1818,7 +1817,7 @@ export const api = {
    * 服务端复用 `merge_replace_range()`：只替换真正被区间覆盖的旧句、邻句自动避让，
    * 区间外的字幕一条不动。
    */
-  applyRange: (body: { start: number; end: number; cues: Cue[]; label?: string }) =>
+  applyRange: (body: ApplyRangeRequest) =>
     req<
       CueSnapshot & {
         applied: string;
@@ -1884,21 +1883,21 @@ export const api = {
   getChapters: () => req<ChaptersPayload>('/api/chapters'),
 
   /** 整表保存章节（一步历史）。label 决定历史面板里显示「做了什么」。 */
-  saveChapters: (body: { marks: ChapterMark[]; label: string; auto_renumber?: boolean }) =>
+  saveChapters: (body: ChaptersRequest) =>
     req<ChaptersPayload>('/api/chapters', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
 
   /** 按时间顺序重排章节模板编号（单步历史）。 */
-  renumberChapters: (body: { only_auto?: boolean; template?: string } = {}) =>
+  renumberChapters: (body: RenumberChaptersRequest = {}) =>
     req<ChaptersPayload>('/api/chapters/renumber', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
 
   /** 在指定时间点拆分一条区间章节（单步历史）。 */
-  splitChapter: (body: { target: string; at: number; auto_renumber?: boolean }) =>
+  splitChapter: (body: SplitChapterRequest) =>
     req<ChaptersPayload>('/api/chapters/split', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -2234,6 +2233,34 @@ export const api = {
       rotated: number;
     }>('/api/diagnostics/log/clear', { method: 'POST' }),
 
+  /** 一键诊断包：打一个 zip 落盘，返回路径后由 UI 调 `revealInFinder`。 */
+  exportDiagBundle: (opts?: { sensitive?: boolean; include_logs?: boolean }) =>
+    req<{
+      ok: boolean;
+      path: string;
+      name: string;
+      bytes: number;
+      entries: number;
+      redactions: { paths: number; secrets: number; values: number };
+      truncated: string[];
+    }>('/api/diagnostics/bundle', {
+      method: 'POST',
+      body: JSON.stringify({ sensitive: false, include_logs: true, ...opts }),
+    }),
+
+  listDiagBundles: () =>
+    req<{
+      dir: string;
+      keep: number;
+      bundles: { name: string; bytes: number; mtime: number }[];
+    }>('/api/diagnostics/bundle'),
+
+  deleteDiagBundle: (name: string) =>
+    req<{ ok: boolean; removed: string }>(
+      `/api/diagnostics/bundle/${encodeURIComponent(name)}`,
+      { method: 'DELETE' },
+    ),
+
   // ---- 提示词模板 ----
   getPrompts: () => req<PromptLibrary>('/api/prompts'),
 
@@ -2309,9 +2336,13 @@ export const api = {
     });
     if (!resp.ok) {
       let detail = `${resp.status} ${resp.statusText}`;
+      let code = '';
+      let hint = '';
       try {
         const data = await resp.json();
         if (data && typeof data.detail === 'string') detail = data.detail;
+        if (data && typeof data.code === 'string') code = data.code;
+        if (data && typeof data.hint === 'string') hint = data.hint;
       } catch {
         /* 非 JSON 错误体 */
       }
@@ -2321,7 +2352,7 @@ export const api = {
         `POST /api/export/style-preview -> ${resp.status}`,
         detail,
       );
-      throw new ApiError(detail, resp.status);
+      throw new ApiError(detail, resp.status, code, hint);
     }
     return resp.blob();
   },
@@ -2869,7 +2900,7 @@ export const api = {
       body: JSON.stringify({ text }),
     }),
 
-  applyStructure: (payload: { accept: number[]; revision: string }) =>
+  applyStructure: (payload: ApplyStructureRequest) =>
     req<StructureApplyPayload>('/api/ai/structure/apply', {
       method: 'POST',
       body: JSON.stringify(payload),

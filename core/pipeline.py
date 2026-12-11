@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import engines as engine_registry
+from . import obs
 from . import short_clip
 from .audit import (
     build_audit_items,
@@ -508,7 +509,11 @@ def run_transcription(
     active_config = (
         req.sherpa_config if is_sherpa else req.qwen_config if is_qwen else req.whisper_config
     )
-    cues = _run_engine(active_config)
+    # VAD 与推理都在引擎内部一次完成，无法在这里拆开计时；`transcribe.asr` 因此
+    # 覆盖「VAD + 解码 + 推理 + CTC 对齐」整段，是「卡住时先看哪一段」的第一层。
+    with obs.stage("transcribe.asr", engine=req.engine_key, mode="primary"):
+        cues = _run_engine(active_config)
+    asr_done = time.perf_counter()
     short_clip_hit = False
     rescue_result = None
     if req.audio_rescue and req.start_s is not None:
@@ -640,8 +645,12 @@ def run_transcription(
                 beside.parent.mkdir(parents=True, exist_ok=True)
                 write_text_atomic(beside, text)
                 out_path = beside
-            except OSError:
-                pass
+            except OSError as exc:
+                # 用户显式勾了「同时存一份到片源旁」，写不进去必须留痕：
+                # 静默失败会让他以为片源旁已经有字幕，下次打开却发现没有。
+                log.warning(
+                    "字幕旁存失败，已保留导出目录那一份 | beside=%s | %s", beside, exc
+                )
 
     char_count = sum(len(c.text) for c in cues)
     if not req.dry_run and req.persist_files:
@@ -754,6 +763,24 @@ def run_transcription(
         is_interrupted,
         out_path.name,
         pending_qa,
+    )
+    # 两段补充打点：`asr` 之后的所有工作（分句合并、质检、渲染、落盘）合成
+    # `transcribe.post`，这样「慢在模型还是慢在收尾」一眼能分开。
+    obs.emit(
+        "transcribe.post",
+        ok=True,
+        duration_ms=int((time.perf_counter() - asr_done) * 1000),
+        cues=len(cues),
+        qa=pending_qa,
+    )
+    obs.emit(
+        "transcribe.total",
+        ok=True,
+        duration_ms=int(elapsed * 1000),
+        cues=len(cues),
+        chars=char_count,
+        interrupted=is_interrupted,
+        engine=req.engine_key,
     )
 
     return TranscribeResult(

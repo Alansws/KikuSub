@@ -53,8 +53,9 @@ from core.textio import write_text_atomic
 from core import visual_ocr
 
 from .deps import get_session, media_duration, media_path as resolve_media_path, note_actor_activity, resolve_scope, settings_path
+from .errors import ApiError, from_ai_error
 from .jobs import JobConflict
-from .routes_cues import _media_stem, _snapshot
+from .payloads import _media_stem, _snapshot, _output_dir
 from .security import require_token
 from .sessions import Session, TranslationTrack
 
@@ -268,8 +269,6 @@ def _normalize(kind: str, lang: str) -> tuple[str, str]:
     return kind, lang
 
 
-def _output_dir(request: Request) -> Path:
-    return Path(request.app.state.config.output_dir)
 
 
 
@@ -323,7 +322,7 @@ def _current_texts(session: Session) -> list[str]:
 def _scope_span(total: int, range_from: int | None, range_to: int | None) -> tuple[int, int]:
     """「处理范围」→ 全片 1 基闭区间；两端都缺省 = 整片。非法范围 422。"""
     if total <= 0:
-        raise HTTPException(status_code=409, detail="当前没有字幕")
+        raise ApiError("SESSION_NO_CUES")
     if range_from is None and range_to is None:
         return (1, total)
     try:
@@ -469,7 +468,7 @@ def test_ai(payload: AiTestRequest, request: Request) -> dict:
         return ai_client.test_connection(config)
     except ai_client.AiError as exc:
         # 424：调用方给的东西没问题，是上游不可用（附录 B）
-        raise HTTPException(status_code=424, detail=exc.message) from exc
+        raise ApiError("AI_UPSTREAM_ERROR", message=exc.message, status=424) from exc
 
 
 def _local_lm_target(
@@ -659,9 +658,9 @@ def local_vision_check(
 
     media = resolve_media_path(request, session)
     if not media:
-        raise HTTPException(status_code=409, detail="还没有绑定媒体，先打开一部影片")
+        raise ApiError("SESSION_NO_MEDIA")
     if not Path(media).exists():
-        raise HTTPException(status_code=409, detail=f"媒体文件已被移走：{media}")
+        raise ApiError("MEDIA_MOVED", message=f"媒体文件已被移走：{media}")
 
     settings = _ai_settings(request)
     resolved_url, resolved_model = _local_lm_target(
@@ -682,7 +681,7 @@ def local_vision_check(
     try:
         config.ensure_ready()
     except ai_client.AiError as exc:
-        raise HTTPException(status_code=422, detail=exc.message) from exc
+        raise ApiError("AI_BAD_OUTPUT", message=exc.message, status=422) from exc
 
     # 先探测视觉能力，避免对纯文本模型抽帧后盲撞 LM Studio 400
     lm_status = ai_local_model.status(resolved_url, resolved_model)
@@ -720,9 +719,9 @@ def local_vision_check(
             duration=duration,
         )
     except evidence_frames.FrameExtractTimeout as exc:
-        raise HTTPException(status_code=504, detail=str(exc)) from exc
+        raise ApiError("FFMPEG_TIMEOUT", message=str(exc)) from exc
     except evidence_frames.FrameExtractError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise ApiError("FFMPEG_FAILED", message=str(exc), status=422) from exc
 
     is_sensitive = session.mode == sensitive_mode.MODE_SENSITIVE
     range_tc = f"{format_clock(start)}–{format_clock(end)}"
@@ -745,12 +744,9 @@ def local_vision_check(
             ),
         )
     except ai_client.AiError as exc:
-        raise HTTPException(
-            status_code=403 if exc.status == 403 else 502,
-            detail=exc.message,
-        ) from exc
+        raise from_ai_error(exc) from exc
     except ai_vision.VisionParseError as exc:
-        raise HTTPException(status_code=502, detail=f"视觉模型返回格式不正确：{exc}") from exc
+        raise ApiError("AI_BAD_OUTPUT", message=f"视觉模型返回格式不正确：{exc}") from exc
 
     note_actor_activity(
         request,
@@ -823,9 +819,9 @@ def local_vision_ocr(
 
     media = resolve_media_path(request, session)
     if not media:
-        raise HTTPException(status_code=409, detail="还没有绑定媒体，先打开一部影片")
+        raise ApiError("SESSION_NO_MEDIA")
     if not Path(media).exists():
-        raise HTTPException(status_code=409, detail=f"媒体文件已被移走：{media}")
+        raise ApiError("MEDIA_MOVED", message=f"媒体文件已被移走：{media}")
 
     settings = _ai_settings(request)
     resolved_url, resolved_model = _local_lm_target(
@@ -846,7 +842,7 @@ def local_vision_ocr(
     try:
         config.ensure_ready()
     except ai_client.AiError as exc:
-        raise HTTPException(status_code=422, detail=exc.message) from exc
+        raise ApiError("AI_BAD_OUTPUT", message=exc.message, status=422) from exc
 
     lm_status = ai_local_model.status(resolved_url, resolved_model)
     if lm_status.get("available") and lm_status.get("vision") is False:
@@ -895,16 +891,13 @@ def local_vision_ocr(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     except evidence_frames.FrameExtractTimeout as exc:
-        raise HTTPException(status_code=504, detail=str(exc)) from exc
+        raise ApiError("FFMPEG_TIMEOUT", message=str(exc)) from exc
     except evidence_frames.FrameExtractError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        raise ApiError("FFMPEG_FAILED", message=str(exc), status=422) from exc
     except ai_client.AiError as exc:
-        raise HTTPException(
-            status_code=403 if exc.status == 403 else 502,
-            detail=exc.message,
-        ) from exc
+        raise from_ai_error(exc) from exc
     except ai_vision.VisionParseError as exc:
-        raise HTTPException(status_code=502, detail=f"视觉 OCR 模型返回格式不正确：{exc}") from exc
+        raise ApiError("AI_BAD_OUTPUT", message=f"视觉 OCR 模型返回格式不正确：{exc}") from exc
 
     raw_segments: list[dict] = list(ocr_out.get("segments") or [])
     applied = False
@@ -940,7 +933,7 @@ def local_vision_ocr(
         inserted_count = len(raw_segments)
 
         if payload.resolve_handoff:
-            out_dir = Path(getattr(request.app.state.config, "output_dir", "."))
+            out_dir = _output_dir(request)
             resolved_items, _all_items = handoff_store.resolve_handoffs_in_range(
                 out_dir,
                 media,
@@ -1086,7 +1079,7 @@ def local_batch_run(
 
     cues = session.review_cues
     if not cues:
-        raise HTTPException(status_code=409, detail="当前没有字幕")
+        raise ApiError("SESSION_NO_CUES")
 
     total = len(cues)
     explicit_index_range = (
@@ -1245,7 +1238,7 @@ def local_batch_run(
     try:
         config.ensure_ready()
     except ai_client.AiError as exc:
-        raise HTTPException(status_code=422, detail=exc.message) from exc
+        raise ApiError("AI_BAD_OUTPUT", message=exc.message, status=422) from exc
 
     batch_lock, batch_state = _local_batch_runtime(request.app)
     if not batch_lock.acquire(blocking=False):
@@ -1502,7 +1495,7 @@ def _execute_local_batch(
                 "elapsed_ms": int((time.perf_counter() - started) * 1000),
             }
         except ai_client.AiError as exc:
-            raise HTTPException(status_code=502, detail=exc.message) from exc
+            raise from_ai_error(exc) from exc
 
         applied = False
         if payload.auto_apply and stats["changed"] > 0:
@@ -1598,7 +1591,7 @@ def _execute_local_batch(
                 "elapsed_ms": int((time.perf_counter() - started) * 1000),
             }
         except ai_client.AiError as exc:
-            raise HTTPException(status_code=502, detail=exc.message) from exc
+            raise from_ai_error(exc) from exc
         anomaly_indices = [int(a["i"]) for a in anomalies]
         # 在会话上缓存零正文异常索引，供 status 读取与 polish --from-anomalies 复用（避免重复跑巡检）
         session._last_anomaly_scan = {
@@ -1683,7 +1676,7 @@ def _execute_local_batch(
                 "elapsed_ms": int((time.perf_counter() - started) * 1000),
             }
         except ai_client.AiError as exc:
-            raise HTTPException(status_code=502, detail=exc.message) from exc
+            raise from_ai_error(exc) from exc
 
         if struct_res.get("skipped"):
             return {
@@ -1885,7 +1878,7 @@ def _execute_local_batch(
                 "elapsed_ms": int((time.perf_counter() - started) * 1000),
             }
         except ai_client.AiError as exc:
-            raise HTTPException(status_code=502, detail=exc.message) from exc
+            raise from_ai_error(exc) from exc
 
         proposal_path_str: str | None = None
         if payload.save_proposal:
@@ -2062,7 +2055,7 @@ def _execute_local_batch(
             "elapsed_ms": int((time.perf_counter() - started) * 1000),
         }
     except ai_client.AiError as exc:
-        raise HTTPException(status_code=502, detail=exc.message) from exc
+        raise from_ai_error(exc) from exc
 
     proposal_path_str = None
     if payload.save_proposal:
@@ -2342,7 +2335,7 @@ def arbitrate_cue(payload: ArbitrateRequest, request: Request) -> dict:
     """单句 AI 判定：只回文本，不落盘、不改字幕、不进历史。"""
     settings = _ai_settings(request)
     if not settings.get("ai_enabled"):
-        raise HTTPException(status_code=503, detail="AI 优化未启用：设置 → 实验功能里打开它")
+        raise ApiError("AI_DISABLED")
 
     text_a = (payload.text_a or "").strip()
     text_b = (payload.text_b or "").strip()
@@ -2380,7 +2373,7 @@ def arbitrate_cue(payload: ArbitrateRequest, request: Request) -> dict:
     try:
         config.ensure_ready()
     except ai_client.AiError as exc:
-        raise HTTPException(status_code=422, detail=exc.message) from exc
+        raise ApiError("AI_BAD_OUTPUT", message=exc.message, status=422) from exc
 
     # Qwen3 系推理模型默认把答案写进 reasoning_content、content 为空；/no_think
     # 是它认识的软开关。只对 model 名带 qwen/think 的模型追加，避免影响其它模型。
@@ -2470,14 +2463,13 @@ def arbitrate_cue(payload: ArbitrateRequest, request: Request) -> dict:
             if exc.status in (401, 403)
             else exc.message
         )
-        raise HTTPException(
-            status_code=424 if exc.status in (401, 403) else 502,
-            detail=detail,
+        raise ApiError(
+            from_ai_error(exc).code,
+            message=detail,
+            status=424 if exc.status in (401, 403) else 502,
         ) from exc
     except ai_arbitrate.ArbitrationError as exc:
-        raise HTTPException(
-            status_code=502, detail=f"模型返回格式不正确：{exc}"
-        ) from exc
+        raise ApiError("AI_BAD_OUTPUT", message=f"模型返回格式不正确：{exc}") from exc
 
     return {
         **result,
@@ -2498,7 +2490,7 @@ def translate_cue(payload: TranslateCueRequest, request: Request, session: Sessi
     """
     settings = _ai_settings(request)
     if not settings.get("ai_enabled"):
-        raise HTTPException(status_code=503, detail="AI 优化未启用：设置 → 实验功能里打开它")
+        raise ApiError("AI_DISABLED")
     cues = session.review_cues
     if not 0 <= payload.index < len(cues):
         raise HTTPException(status_code=404, detail=f"第 {payload.index + 1} 条不存在")
@@ -2532,7 +2524,7 @@ def translate_cue(payload: TranslateCueRequest, request: Request, session: Sessi
     try:
         config.ensure_ready()
     except ai_client.AiError as exc:
-        raise HTTPException(status_code=422, detail=exc.message) from exc
+        raise ApiError("AI_BAD_OUTPUT", message=exc.message, status=422) from exc
 
     # 上下文只给这一句的邻居：前面的取最近 4 条，后面的取最近 4 条；已有译文当参考。
     radius = ai_translate_cue.MAX_CONTEXT_CUES
@@ -2572,7 +2564,7 @@ def translate_cue(payload: TranslateCueRequest, request: Request, session: Sessi
             status_code=424 if exc.status in (401, 403) else 502, detail=detail
         ) from exc
     except ai_translate_cue.CueTranslateError as exc:
-        raise HTTPException(status_code=502, detail=f"模型返回格式不正确：{exc}") from exc
+        raise ApiError("AI_BAD_OUTPUT", message=f"模型返回格式不正确：{exc}") from exc
 
     return {
         **result,
@@ -2591,7 +2583,7 @@ async def create_ai_job(
     """启动一次润色任务（可能几分钟）。进度走 `/ws/jobs/{id}`，与转写共用一条链路。"""
     settings = _ai_settings(request)
     if not settings.get("ai_enabled"):
-        raise HTTPException(status_code=503, detail="AI 优化未启用：设置 → 实验功能里打开它")
+        raise ApiError("AI_DISABLED")
 
     key = (request.headers.get("x-ai-key") or "").strip()
 
@@ -2614,7 +2606,7 @@ async def create_ai_job(
     try:
         config.ensure_ready()
     except ai_client.AiError as exc:
-        raise HTTPException(status_code=422, detail=exc.message) from exc
+        raise ApiError("AI_BAD_OUTPUT", message=exc.message, status=422) from exc
 
     kind = (payload.kind or "polish").strip().lower()
     if kind not in ("polish", "translate"):
@@ -2690,7 +2682,7 @@ async def create_ai_job(
             loop=asyncio.get_running_loop(),
         )
     except JobConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError("JOB_BUSY", message=str(exc)) from exc
     return job.snapshot()
 
 
@@ -2717,7 +2709,7 @@ def get_manual_prompt(
     kind, lang = _normalize(kind, lang)
     cues = session.review_cues
     if not cues:
-        raise HTTPException(status_code=409, detail="当前没有字幕")
+        raise ApiError("SESSION_NO_CUES")
     mode = (mode or "single").strip().lower()
     if mode not in ("single", "dual"):
         raise HTTPException(status_code=422, detail=f"未知的润色模式：{mode}")
@@ -2735,7 +2727,7 @@ def get_manual_prompt(
     full = (first, last) == (1, total)
     content_full = (start, end) == (first, last)
     glossary_entries = glossary_store.load_glossary(
-        Path(getattr(request.app.state.config, "output_dir", ".")),
+        _output_dir(request),
         session.media_path,
     )
     glossary_block = glossary_store.format_prompt_block(glossary_entries, kind=kind)
@@ -2924,7 +2916,7 @@ def proposal_from_pasted_srt(
     kind, lang = _normalize(payload.kind, payload.lang)
     cues = session.review_cues
     if not cues:
-        raise HTTPException(status_code=409, detail="当前没有字幕")
+        raise ApiError("SESSION_NO_CUES")
     mode = (payload.mode or "single").strip().lower()
     if mode not in ("single", "dual"):
         raise HTTPException(status_code=422, detail=f"未知的润色模式：{payload.mode}")
@@ -3001,7 +2993,7 @@ def gap_from_pasted_srt(
     """
     cues = session.review_cues
     if not cues:
-        raise HTTPException(status_code=409, detail="当前没有字幕")
+        raise ApiError("SESSION_NO_CUES")
     total = len(cues)
     try:
         indices = ai_gap.normalize_indices(payload.indices, total)

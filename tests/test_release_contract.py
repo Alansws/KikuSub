@@ -13,8 +13,9 @@
 3. 本地钩子只许拦发版 tag，且必须复用 preflight（不许偷偷实现第二套检查）；
 4. CI 必须保留 `release-tag` job 的两个断言：tag == version、tag 提交在 main 上。
 
-图标只做尺寸与透明底断言：`build_app.sh` 每次都从 `docs/app-icon.png` 重渲染 icns，
-所以真正会坏的是"源图被换成非 1024 或丢了 alpha"，而不是 icns 本身漂移。
+图标只做尺寸与透明底断言：`build_app.sh` 从 `docs/app-icon.png` 派生 icns（2026-12-11
+起按源图 sha256 缓存，换图必失效），所以真正会坏的是"源图被换成非 1024 或丢了 alpha"，
+而不是 icns 本身漂移。
 """
 
 from __future__ import annotations

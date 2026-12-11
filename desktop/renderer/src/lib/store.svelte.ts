@@ -43,6 +43,8 @@ import {
   ttsAudioUrl,
 } from './api';
 import { aiBridge } from './aiBridge';
+import { vocalSeparation } from './vocalSeparation.svelte';
+import { vocalSeparationFields } from './transcribeDefaults';
 import { estimateState, invalidateEstimate } from './estimateState.svelte';
 import { applyRebasedBases } from './translationBase';
 import { createToast } from './toast';
@@ -568,7 +570,6 @@ export async function replaceAllInTracks(
 
 // 「添加空字幕」的动作搬到了独立文件（落点判定 + 请求 + 焦点），这里只再导出，
 // 既有调用方（App.svelte 的 ⌘↩、右键菜单）不必改 import 路径。
-export { insertCueAt } from './cueInsert.svelte';
 
 // ---------------------------------------------------------------------------
 // 本机 TTS：系统 say（零显存兜底）+ OmniVoice 零样本克隆
@@ -2290,6 +2291,8 @@ export async function startTranscribe(
 
   try {
     const job = await api.createTranscribeJob({
+      // 人声分离的默认值来自全局勾选（传输层不再读界面偏好）；显式字段写在后面
+      ...vocalSeparationFields(vocalSeparation),
       media_id: app.media.id,
       kind: dualEngine ? 'dual' : 'transcribe',
       engine: opts.engine,
@@ -2366,7 +2369,9 @@ export async function transcribeRange(args: {
   });
 
   try {
+    // 与整片转写共用同一条默认值注入：只补一处会让选区重转的人声分离静默失效
     const job = await api.createTranscribeJob({
+      ...vocalSeparationFields(vocalSeparation),
       media_id: app.media.id,
       engine: args.engine,
       start,
@@ -2870,7 +2875,6 @@ export async function deleteTranslation(lang = app.trackLang) {
   }
 }
 
-export { clearOriginalTrack, removeTranslationTrack } from './trackRemoval.svelte';
 
 /** 改某一条译文（三种显示模式下右侧检查器都用它）。 */
 export async function updateTranslation(index: number, text: string) {

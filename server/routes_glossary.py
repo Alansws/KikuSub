@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
@@ -10,6 +9,7 @@ from pydantic import BaseModel, Field
 from core import glossary as glossary_store
 
 from .deps import get_session, note_actor_activity
+from .payloads import _output_dir
 from .security import require_token
 from .sessions import Session
 
@@ -29,8 +29,6 @@ class GlossaryRequest(BaseModel):
     )
 
 
-def _output_dir(request: Request) -> Path:
-    return Path(getattr(request.app.state.config, "output_dir", "."))
 
 
 def _payload(entries: list[glossary_store.GlossaryEntry], media_path: str) -> dict:

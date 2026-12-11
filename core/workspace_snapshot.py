@@ -46,6 +46,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 from dataclasses import dataclass, field
@@ -53,6 +54,8 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 from .textio import write_text_atomic
+
+log = logging.getLogger(__name__)
 
 # 快照格式版本。加字段不升版本（读取侧一律 `.get` 兜底）；改语义才升，
 # 并在 `load_workspace` 里写迁移分支。
@@ -180,8 +183,9 @@ def save_workspace(path: str | Path, payload: dict) -> Path:
     if target.is_file():
         try:
             shutil.copyfile(target, target.with_name(f"{target.name}.bak"))
-        except OSError:
-            pass
+        except OSError as exc:
+            # 没有 .bak 意味着这次覆盖失败后无法回滚上一版；不影响本次写入。
+            log.debug("工作区备份失败 | %s | %s", target.name, exc)
     text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
     write_text_atomic(target, text + "\n")
     return target

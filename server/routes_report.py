@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
+from .errors import ApiError
 from .jobs import JobNotFound
 from .security import require_token
 
@@ -30,7 +31,7 @@ def get_report(request: Request, job_id: str | None = None) -> dict:
         try:
             job = manager.get(job_id)
         except JobNotFound as exc:
-            raise HTTPException(status_code=404, detail="任务不存在") from exc
+            raise ApiError("JOB_NOT_FOUND") from exc
     else:
         job = manager.latest_completed(("transcribe", "dual"))
         if job is None:

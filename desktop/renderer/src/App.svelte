@@ -25,22 +25,22 @@
   import ExportView from './views/ExportView.svelte';
   import FloatingPreferencesWindow from './components/settings/FloatingPreferencesWindow.svelte';
   import { closeSettings, openSettings, settingsNav } from './lib/settings/nav.svelte';
+  // 这两个动作直接来自各自的 lib 模块：store 再导出会与 lib 成环（S9）
+  import { insertCueAt } from './lib/cueInsert.svelte';
+  import { clearOriginalTrack, removeTranslationTrack } from './lib/trackRemoval.svelte';
   import {
     app,
     boot,
     cancelJob,
-    clearOriginalTrack,
     closeFind,
     findState,
     importSubtitleFromExport,
     importTranslationFromExport,
-    insertCueAt,
     markQuitting,
     markSidecarDown,
     openFind,
     openMedia,
     play,
-    removeTranslationTrack,
     restoreDraft,
     restoreLastSession,
     qa,

@@ -530,6 +530,43 @@ LEGACY_KEYS: dict[str, tuple[str, ...]] = {
     "qwen.cue_pad_s": ("qwen.cue_pad_start_s", "qwen.cue_pad_end_s"),
 }
 
+# 无前缀短键的别名：CLI `--param threshold=0.3` 与界面传来的 `threshold`
+# 实际写的是 `{engine}.vad_threshold`（键名不同，不能靠「加前缀」猜）。
+ALIASES: dict[str, str] = {"threshold": "vad_threshold"}
+
+
+def canonical_key(engine: str, key: str) -> str:
+    """把外部键归一成规范键：短键加引擎前缀，别名按 :data:`ALIASES` 换名。
+
+    **不做存在性判断**——`BY_KEY` 里没有的键照样返回，交给调用方决定报错还是忽略。
+    """
+    text = str(key or "").strip()
+    if "." in text:
+        return text
+    return f"{engine}.{ALIASES.get(text, text)}"
+
+
+def unknown_keys(engine: str, values: dict | None) -> list[str]:
+    """返回不属于该引擎的键（拼错 / 跨引擎混用 / 已废弃）。
+
+    `normalize()` 刻意保持「静默丢弃」的兼容语义：旧 `presets.json` 里可能留着历史键，
+    读的时候不能报错。但**入口**必须能看见它们——否则 `--param qwen.vad_threshhold=0.5`
+    会一声不响地用默认值跑完整片。校验点：`routes_jobs` → 422，CLI `--param` → stderr 警告。
+    """
+    expanded = dict(values or {})
+    for legacy, targets in LEGACY_KEYS.items():
+        if legacy in expanded:
+            value = expanded.pop(legacy)
+            for target in targets:
+                expanded.setdefault(target, value)
+    unknown: list[str] = []
+    for key in expanded:
+        canonical = canonical_key(engine, key)
+        spec = BY_KEY.get(canonical)
+        if spec is None or spec.engine != engine:
+            unknown.append(key)
+    return sorted(unknown)
+
 
 def normalize(engine: str, values: dict | None) -> dict:
     """把外部传进来的参数收敛成「该引擎的完整取值」。

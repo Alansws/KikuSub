@@ -174,11 +174,92 @@ def test_current_docs_section_does_not_point_into_archive():
 def test_agents_md_stays_an_index():
     """`AGENTS.md` 必须保持"索引"体量：每会话都要读，胖了就是每次多烧一截上下文。
 
-    2026-11-13 之前它是 65KB（≈1.7 万 token）。拆成索引 + 分域契约后约 15KB。
-    上限刻意留有余量：涨到 20KB 说明又有细节被塞回来了，该拆到 `docs/contracts/`。
+    2026-11-13 之前它是 65KB（≈1.7 万 token）。拆成索引 + 分域契约后约 15KB；
+    2026-12-11 阶段 e 进一步压到约 14.3 KB。上限跟着实测值走，只许下调——
+    涨回去说明又有细节被塞回来了，该拆到 `docs/contracts/`。
     """
     text = AGENTS.read_text(encoding="utf-8")
     size = len(text.encode("utf-8"))
-    assert size < 20_000, (
-        f"AGENTS.md 已经 {size} 字节（上限 20000）。细节搬去 docs/contracts/，这里只留红线与索引。"
+    assert size < 14_400, (
+        f"AGENTS.md 已经 {size} 字节（上限 14400）。细节搬去 docs/contracts/，这里只留红线与索引。\n"
+        "2026-12-11 阶段 e 把它从 19994 压到约 14.3 KB（目录表按域压成 8 行、验证时机去重、"
+        "发版节交给 release.md）；上限跟着下调，涨回去就先想清楚哪段该变成测试。"
+    )
+
+
+# ---------------------------------------------------------------- 体积上限（2026-12-11 阶段 e / G6）
+#
+# 为什么需要第二条体积规则：`test_agents_md_stays_an_index` 只管入口那一页，于是
+# `docs/contracts/review-console.md` 一路长到 194 KB / 46k token——改成核对台功能时
+# 光读文档就吃掉半次任务的上下文，而 AI 读到一半之后对早期规则的遵循度会下降
+# （engineering-practice §3.2 的原话）。阶段 e 做了一轮实质压缩，这里把结果**冻住**：
+# 只许继续往下走，涨回去要在这份文件里写清理由。
+#
+# 数值口径：`len(text.encode("utf-8"))`，与 AGENTS.md 那条一致。
+
+# 维护方式：每压完一份就把它的实测值（+少量余量）登记进来，只许下调。
+DOC_SIZE_BUDGET = {
+    "AGENTS.md": 14_400,
+    "DESIGN.md": 20_000,
+    "tools/shots/README.md": 16_000,
+    "docs/contracts/review-console.md": 162_000,
+    "docs/contracts/ai-proposal.md": 68_000,
+    "docs/contracts/export-and-prompt.md": 45_000,
+    "docs/contracts/desktop-lifecycle.md": 27_000,
+    "docs/contracts/params-and-presets.md": 19_000,
+    "docs/contracts/in-progress.md": 10_000,
+    "docs/contracts/verification-tiers.md": 10_000,
+    "docs/contracts/engineering-practice.md": 7_000,
+}
+
+
+def test_contract_docs_stay_within_budget():
+    """契约文档体积只许变短：胖了就是「每次改这块都要先读几万字」。"""
+    offenders: list[str] = []
+    for rel, budget in DOC_SIZE_BUDGET.items():
+        path = REPO_ROOT / rel
+        assert path.exists(), f"预算表里的文档不见了：{rel}（改路径时同步更新 DOC_SIZE_BUDGET）"
+        size = len(path.read_text(encoding="utf-8").encode("utf-8"))
+        if size > budget:
+            offenders.append(f"{rel}: {size} 字节（预算 {budget}，超出 {size - budget}）")
+
+    assert offenders == [], (
+        "这些文档超出体积预算（阶段 e 压下来的结果被涨回去了）：\n"
+        + "\n".join(offenders)
+        + "\n\n先问一句「这段能不能变成测试或删掉」，确实要留就调大预算并在提交信息里写理由。"
+    )
+
+
+# ---------------------------------------------------------------- 契约里的数字 vs 代码（2026-12-11 / P1-4）
+#
+# 为什么补这一条：本文件上面三条只管「链接能不能解析、路径在不在、体积超没超」，
+# **不读任何数字**。于是 `review-console.md` 里那句「≤50 步」谁也没在看——它只是
+# 一段注释。`desktop/test/reviewConstants.test.mjs` 锁死了代码侧（`server/sessions.py`
+# 的 `HISTORY_LIMIT` 必须是 50），但它的注释把文档侧推给了「tests/test_docs_health.py
+# 负责」，而那边当时并没有这条断言，等于两头都以为对方在看。
+#
+# 做法：从**代码**读出真值，再去**契约**里断言同一个数字出现过。方向很重要——
+# 反过来（从文档读数字去断言代码）会让改代码变成改文档的副产品；这里只要求
+# 「文档别写着过期的数」。
+#
+# 目前只收一条，够用即可。再加数字时的判据：它必须（a）在代码里是单一常量、
+# （b）写错会直接误导实现（不是「大概是这个量级」的叙述性数字）。
+
+
+def test_contract_history_limit_matches_code():
+    """契约里的「50 步」必须等于 `server/sessions.py` 的 `HISTORY_LIMIT`。"""
+    sessions = (REPO_ROOT / "server" / "sessions.py").read_text(encoding="utf-8")
+    match = re.search(r"^HISTORY_LIMIT\s*=\s*(\d+)", sessions, re.MULTILINE)
+    assert match, "server/sessions.py 里找不到 HISTORY_LIMIT（改常量名时同步更新本用例）"
+    limit = match.group(1)
+
+    console = (DOCS / "contracts" / "review-console.md").read_text(encoding="utf-8")
+    # 两处会误导实现的表述：红线表里的「≤N 步」与正文里的「**N 步统一工作区历史**」
+    assert f"≤{limit} 步" in console, (
+        f"review-console.md 的红线表没有写「≤{limit} 步」（代码 HISTORY_LIMIT={limit}）。\n"
+        "改常量就得同步契约，否则下一个人照文档实现会写错上限。"
+    )
+    assert f"**{limit} 步统一工作区历史**" in console, (
+        f"review-console.md §3.4.2 的标题不是「**{limit} 步统一工作区历史**」"
+        f"（代码 HISTORY_LIMIT={limit}）"
     )

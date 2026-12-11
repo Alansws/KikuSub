@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field, field_validator
@@ -25,6 +26,7 @@ from pydantic import BaseModel, Field, field_validator
 from core.dual_scope import format_clock
 
 from .deps import get_session, note_actor_activity, request_actor
+from .errors import ApiError
 from .jobs import TERMINAL_EVENTS, JobConflict, JobManager, JobNotFound
 from .security import require_token, token_ok
 from .sessions import Session
@@ -111,21 +113,41 @@ def _manager(request: Request) -> JobManager:
 
 
 def _expand_param_aliases(engine_key: str, values: dict) -> dict:
-    """支持无前缀短键（如 `threshold` / `vad_backend`）映射到 `core.params` 规范键。"""
+    """支持无前缀短键（如 `threshold` / `vad_backend`）映射到 `core.params` 规范键。
+
+    别名表在 `core.params.ALIASES`（`threshold` → `vad_threshold` 这种键名不同的
+    不能靠「加前缀」猜）；这里只负责把短键补齐成规范键，**不删**原短键。
+    """
     from core import params as param_specs
 
     expanded = dict(values or {})
-    if "threshold" in expanded:
-        canonical = f"{engine_key}.vad_threshold"
-        if canonical in param_specs.BY_KEY and canonical not in expanded:
-            expanded[canonical] = expanded["threshold"]
     for key, raw in list(expanded.items()):
         if "." in key:
             continue
-        canonical = f"{engine_key}.{key}"
+        canonical = param_specs.canonical_key(engine_key, key)
         if canonical in param_specs.BY_KEY and canonical not in expanded:
             expanded[canonical] = raw
     return expanded
+
+
+def _reject_unknown_params(engine_key: str, values: dict) -> None:
+    """未知参数键 → 422。
+
+    以前 `core.params.normalize()` 静默丢弃它们：`--param qwen.vad_threshhold=0.5`
+    拼错一个字母，整片就用默认值跑完，没有任何提示。校验只放在入口，`normalize()`
+    仍保持「兼容读取」语义（旧 preset 里的历史键不能报错）。
+    """
+    from core import params as param_specs
+
+    unknown = param_specs.unknown_keys(engine_key, values)
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"未知参数键（{engine_key}）：{', '.join(unknown)}。"
+                "这些键会被忽略、按默认值跑完，请检查拼写；可用键见 GET /api/params。"
+            ),
+        )
 
 
 def _engine_config(engine_key: str, family: str, values: dict):
@@ -267,6 +289,7 @@ def _build_request(
 
     engine_key = str(engine_key or payload.engine)
     values = _expand_param_aliases(engine_key, dict(payload.params if values is None else values))
+    _reject_unknown_params(engine_key, values)
 
     try:
         info = request.app.state.media.get(payload.media_id)
@@ -483,6 +506,7 @@ async def create_job(
                 )
             family = engine_registry.family_of(payload.engine)
             values = dict(payload.params or {})
+            _reject_unknown_params(payload.engine, values)
             config = _engine_config(payload.engine, family, values)
             job = manager.start_compare(
                 info.path,
@@ -540,7 +564,7 @@ async def create_job(
                 drop_noisy_cues=bool(payload.drop_noisy_cues),
             )
     except JobConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError("JOB_BUSY", message=str(exc)) from exc
 
     # 会写工作区的任务在这里显式记一条：中间件兜底只看得到「POST /api/jobs」，
     # 而用户想看的是「区间重识 4.8–6.4s」。dry_run / compare 不改字幕，
@@ -565,7 +589,47 @@ async def create_job(
     return job.snapshot()
 
 
-@router.get("/api/params", dependencies=[Depends(require_token)])
+# ---- 响应体（G4 轨 B：`/api/params` 进 OpenAPI，前端 `ParamSpec` 由生成器产出）
+# 与 `core/params.schema()` 逐字对应。`min` / `max` / `step` 写成 `int | float`
+# 而不是 `float`：后者会把 `5` 序列化成 `5.0`，前端滑杆的步进就变了。
+
+
+class ParamSpecResponse(BaseModel):
+    key: str
+    label: str
+    engine: str
+    kind: str
+    default: bool | int | float | str
+    choices: list[str] | None = None
+    choice_labels: dict[str, str] | None = None
+    group: str
+    tier: str
+    min: int | float | None = None
+    max: int | float | None = None
+    step: int | float | None = None
+    help: str
+    is_config: bool
+    backend_only: str | None = None
+    backend_notes: dict[str, Any] | None = None
+    backend_recommended: dict[str, Any] | None = None
+
+
+class ParamGroupResponse(BaseModel):
+    group: str
+    params: list[ParamSpecResponse]
+
+
+class EngineParamsResponse(BaseModel):
+    key: str
+    groups: list[ParamGroupResponse]
+    defaults: dict[str, Any]
+
+
+class ParamsSchemaResponse(BaseModel):
+    engines: list[EngineParamsResponse]
+
+
+@router.get("/api/params", dependencies=[Depends(require_token)], response_model=ParamsSchemaResponse)
 def get_params() -> dict:
     """可调参数规格（含分组、范围、默认值）。前端据此渲染控件，预设也用同一套键。"""
     from core import params as param_specs
@@ -585,7 +649,7 @@ def get_job(job_id: str, request: Request) -> dict:
     try:
         return _manager(request).get(job_id).snapshot()
     except JobNotFound as exc:
-        raise HTTPException(status_code=404, detail="任务不存在") from exc
+        raise ApiError("JOB_NOT_FOUND") from exc
 
 
 @router.delete("/api/jobs/{job_id}", dependencies=[Depends(require_token)])
@@ -593,7 +657,7 @@ def cancel_job(job_id: str, request: Request) -> dict:
     try:
         cancelled = _manager(request).cancel(job_id)
     except JobNotFound as exc:
-        raise HTTPException(status_code=404, detail="任务不存在") from exc
+        raise ApiError("JOB_NOT_FOUND") from exc
     return {"cancelled": cancelled}
 
 

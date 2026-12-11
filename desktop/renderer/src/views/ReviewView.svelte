@@ -81,6 +81,16 @@
     stepSelection,
     waveHitZone,
   } from '../lib/selection';
+  import {
+    CLICK_SLOP,
+    CUE_EDGE as EDGE,
+    FOCUS_ZOOM,
+    HIT_ZONES,
+    LANE_H,
+    MIN_SPAN,
+    RESIZE_H,
+    RULER_H,
+  } from '../lib/reviewConstants';
   import { reviewDragPrefs } from '../lib/reviewDragPrefs.svelte';
   import {
     captionLinesAt,
@@ -184,23 +194,7 @@
   let follow = $state(localStorage.getItem('kikusub.follow') !== '0');
   let selection = $state<{ start: number; end: number } | null>(null);
 
-  const MIN_SPAN = 0.5;
-  /**
-   * 所有「聚焦」按钮的统一倍率：相对全片时长固定 69×，不会因为当前已经放大
-   * 到 145× 再点一次就叠成 415×。用户明确要求「聚焦定死 69 倍」。
-   */
-  const FOCUS_ZOOM = 69;
-
-  // 时间轴三条竖带。绘制与命中判定共用同一组常量，避免“看到的”和“点到的”错位。
-  const RULER_H = 17; // 顶部刻度条：按住拖动 = 擦洗播放头
-  // 底部字幕轨道：块高 = LANE_H - 6（11px）。2026-11-21 曾提到 24 想放大抓取热区，用户当天报
-  // 「太高、上下太宽」后回到 17；抓取不靠块高，命中判定用整条轨道（`h - RESIZE_H - LANE_H` 往上）。
-  const LANE_H = 17;
-  const RESIZE_H = 6; // 最底部的波形高度把手
-  const EDGE = 6; // 字幕块左右端的抓取宽度（px）
-  const PLAYHEAD_GRAB = 8; // 播放头两侧的抓取宽度（px）
-  const HIT_ZONES = { rulerH: RULER_H, laneH: LANE_H, resizeH: RESIZE_H, playheadGrab: PLAYHEAD_GRAB };
-  const CLICK_SLOP = 4; // 按下后移动超过它才算框选，否则算单击跳转
+  // 交互常量统一在 `lib/reviewConstants.ts`（单一来源 + 契约对账守卫）。改之前先读那里的注释。
 
   // 光标与高亮（悬停/拖动的字幕块用 key 标识，双语同区间的两行算同一块）
   let waveCursor = $state('crosshair');

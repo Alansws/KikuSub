@@ -7,6 +7,10 @@
     "allowImportingTsExtensions": true,
     "strict": true,
     "noEmit": true,
+    // 增量缓存：`tsc --noEmit` 实测 1.1s → 0.6s（第二次起）。缓存落在 node_modules 下，
+    // 不进版本库；删掉 node_modules 就等于清缓存。
+    "incremental": true,
+    "tsBuildInfoFile": "./node_modules/.cache/tsconfig.tsbuildinfo",
     "skipLibCheck": true,
     "types": ["svelte"],
     "lib": ["ES2022", "DOM", "DOM.Iterable"]

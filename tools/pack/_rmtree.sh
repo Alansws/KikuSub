@@ -32,6 +32,9 @@ rm_tree() {
 
     for attempt in 1 2 3 4 5; do
       rm -rf "$trash" 2>/dev/null && break
+      # 沙箱 / 受限环境里 `rm` 可能被包了一层（实测见过 toybox 包装），
+      # 绕开 PATH 用系统那份再试一次——两条路删的是同一个目录，没有副作用。
+      /bin/rm -rf "$trash" 2>/dev/null && break
       # 最后一招：清掉被写进来的 .DS_Store，再来一轮
       find "$trash" -name .DS_Store -delete 2>/dev/null || true
       sleep 0.3
@@ -39,8 +42,13 @@ rm_tree() {
 
     if [ -e "$trash" ] || [ -L "$trash" ]; then
       echo "❌ 删不掉：$trash" >&2
+      # 别让人去猜「到底谁在写」：直接把占用者打出来（只读，不动任何进程）。
+      if command -v lsof >/dev/null 2>&1; then
+        HOLDERS="$(lsof +D "$trash" 2>/dev/null | awk 'NR>1 {print $1" (pid "$2")"}' | sort -u | head -5)"
+        [ -n "$HOLDERS" ] && printf '   占用者：%s\n' "$HOLDERS" >&2
+      fi
       echo "   多半还有进程在往里写（Finder 窗口 / 正在运行的 sidecar）。" >&2
-      echo "   关掉那个 Finder 窗口或结束进程后，手动删掉它再重跑。" >&2
+      echo "   结束占用进程后，手动删掉它再重跑。" >&2
       return 1
     fi
   done

@@ -23,6 +23,7 @@ from core.ass import ass_to_bilingual
 from core.i18n import merge_translation_texts, pending_indices
 from core.subtitles import SubtitleCue, align_translation_texts, cues_from_subtitle_file, split_bilingual_cues
 
+from .errors import ApiError
 from .deps import get_session, note_actor_activity
 from .security import require_token
 from .sessions import Session, TranslationTrack
@@ -76,9 +77,9 @@ def _require_aligned(session: Session, lang: str, track: TranslationTrack) -> No
     """译文轨必须与原文逐条对齐；不对齐时宁可拒绝，也不写一份错位的轨。"""
     total = len(session.review_cues)
     if len(track.texts) != total:
-        raise HTTPException(
-            status_code=409,
-            detail=(
+        raise ApiError(
+            "TRANSLATION_STALE",
+            message=(
                 f"{lang} 译文轨与原文条数不一致（{len(track.texts)} / {total}）；"
                 "请重新导入译文，或删除这条译文轨后再补译"
             ),
@@ -147,7 +148,7 @@ def import_translation(
 
     cues = session.review_cues
     if not cues:
-        raise HTTPException(status_code=409, detail="当前没有原文字幕，请先导入原文轨")
+        raise ApiError("SESSION_NO_CUES", message="当前没有原文字幕，请先导入原文轨")
 
     path = Path(payload.path).expanduser()
     try:
@@ -230,9 +231,9 @@ def _commit_merged(
     """
     track = session.translations.get(lang)
     if track is not None and len(track.texts) != len(cues):
-        raise HTTPException(
-            status_code=409,
-            detail=(
+        raise ApiError(
+            "TRANSLATION_STALE",
+            message=(
                 f"{lang} 译文轨与原文条数不一致（{len(track.texts)} / {len(cues)}）；"
                 "请重新导入译文，或删除这条译文轨后再应用"
             ),
@@ -288,7 +289,7 @@ def apply_translation(
         raise HTTPException(status_code=422, detail="必须指定语种")
     cues = session.review_cues
     if not cues:
-        raise HTTPException(status_code=409, detail="当前没有字幕，无法应用译文")
+        raise ApiError("SESSION_NO_CUES", message="当前没有字幕，无法应用译文")
 
     total = len(cues)
     accept = {int(i) for i in payload.accept} if payload.accept is not None else None
@@ -426,7 +427,7 @@ def apply_gap(
         raise HTTPException(status_code=422, detail="必须指定语种")
     cues = session.review_cues
     if not cues:
-        raise HTTPException(status_code=409, detail="当前没有字幕，无法补译")
+        raise ApiError("SESSION_NO_CUES", message="当前没有字幕，无法补译")
     track = session.translations.get(lang)
     if track is None:
         raise HTTPException(status_code=404, detail=f"没有 {lang} 译文轨")

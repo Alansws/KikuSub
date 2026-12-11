@@ -14,7 +14,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11"]
+        # 2026-12-11（阶段 a）：此前这里跑 3.10/3.11，而 test 任务与随包 sidecar 都是 3.12——
+        # lint 口径和真实运行口径不一致，等于用另一个解释器替运行时背书。统一到 3.12
+        # （`.python-version` 也钉的 3.12）。
+        python-version: ["3.12"]
 
     steps:
       - uses: actions/checkout@v4
@@ -34,7 +37,9 @@ jobs:
         run: ruff check .
 
       - name: Compile sources
-        run: python -m compileall -q core server
+        # 2026-12-11：补上 tools/ 与 tests/。此前只编 core server，CLI（tools/kikusub）
+        # 与测试里的语法错误要到 pytest 才发现，而 pytest 会因为 import 失败整片红。
+        run: python -m compileall -q core server tools tests
 
       - name: Validate presets.json
         run: |
@@ -49,8 +54,8 @@ jobs:
           PY
 
   test:
-    # 2026-11 新增：此前 CI 只 lint，410 个用例全靠人记得跑。
-    # CPU 版 torch 足够（用例用替身引擎，不加载权重），整套约 40s。
+    # 2026-11 新增：此前 CI 只 lint，全套用例全靠人记得跑。
+    # CPU 版 torch 足够（用例用替身引擎，不加载权重），实测全量约 4 分钟（224s / 2000+ 条）。
     name: Pytest + kernel smoke
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -71,7 +76,7 @@ jobs:
           # tests/test_server_api.py 的握手用例起子进程，httpx 是 starlette TestClient 的硬依赖。
           pip install "transformers>=5.13.0,<6" huggingface_hub "silero-vad>=5.1.0" \
                       fastapi uvicorn websockets "numpy>=1.24.0" "soundfile>=0.12.1" \
-                      "Pillow>=10" jieba httpx pytest
+                      "Pillow>=10" jieba httpx pytest pytest-xdist
 
       # 媒体相关用例（server/media、translations、jobs）会真的调 ffprobe；
       # 少了它整片 77 个用例变成 KeyError: 'id'，看起来像代码坏了，其实是环境缺件。
@@ -86,7 +91,9 @@ jobs:
 
       - name: Pytest
         # 需要 OmniVoice 权重的用例自带 importorskip，缺席时 skip。
-        run: pytest -q
+        # 与本地 L2 同口径并行：loadfile 让同一文件的用例锁在同一 worker
+        # （26 个起子进程的用例跨 worker 抢 CPU 反而更慢）。
+        run: pytest -q -n auto --dist loadfile
 
   release-tag:
     # 发版闸门（2026-11-13 起）。两个断言都是"程序化硬约束"，写在 docs/release.md §7：
@@ -128,7 +135,7 @@ jobs:
   desktop:
     # 桌面层的 CI（2026-11-13 起）。此前 CI 只覆盖 Python：主进程 1570 行 + 渲染层的
     # 改动在 CI 里完全不可见，`npm run test:main` 只在人记得的时候跑。
-    name: Desktop (typecheck + build + main-process tests)
+    name: Desktop (typecheck + svelte-check + build + main-process tests)
     runs-on: ubuntu-latest
     env:
       # CI 不启动 Electron（只做类型检查、vite 构建与 node:test），省掉 ~100MB 的二进制下载
@@ -150,6 +157,13 @@ jobs:
       - name: Typecheck（tsc --noEmit）
         working-directory: desktop
         run: npm run check
+
+      # 2026-12-11（阶段 a）：补上 svelte-check。tsc 看不见 .svelte，此前这条唯一能覆盖
+      # SFC 类型的防线在 CI 里完全缺席——本地靠人记得跑，CI 绿不代表 Svelte 侧没退步。
+      # 存量错误已冻结成基线（desktop/test/svelte-check-baseline.json），只许降不许升。
+      - name: Svelte typecheck（基线守卫）
+        working-directory: desktop
+        run: npm run check:svelte
 
       - name: Build renderer
         working-directory: desktop
