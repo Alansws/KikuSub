@@ -52,6 +52,7 @@ from core.subtitles import (
 from core.textio import next_available_path, write_text_atomic
 
 from .deps import get_session, note_actor_activity, resolve_scope
+from .errors import ApiError
 
 log = logging.getLogger(__name__)
 from .security import require_token
@@ -722,7 +723,7 @@ def apply_range(
     而且已经处理了「区间外的字幕一条不动」与「新句不得越过邻句边界」。
     """
     if not session.review_cues:
-        raise HTTPException(status_code=409, detail="当前没有字幕")
+        raise ApiError("SESSION_NO_CUES")
     start = float(payload.start)
     end = float(payload.end) if payload.end is not None else None
     if end is not None and end <= start:

@@ -42,14 +42,28 @@ _CANCEL_POLL_S = 0.1
 
 
 class AiError(RuntimeError):
-    """AI 调用失败。``retryable`` 表示"换一次可能就好"（429/5xx/网络）。"""
+    """AI 调用失败。``retryable`` 表示"换一次可能就好"（429/5xx/网络）。
 
-    def __init__(self, message: str, *, status: int = 0, retryable: bool = False, detail: str = "") -> None:
+    ``kind`` 是给接口层映射稳定错误码用的**机器可读**标签（``timeout`` /
+    ``auth`` / ``rate`` / ``upstream`` / ``bad_output``）。不用 message 文本判断，
+    改文案时不会连带把错误码弄错。
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status: int = 0,
+        retryable: bool = False,
+        detail: str = "",
+        kind: str = "",
+    ) -> None:
         super().__init__(message)
         self.message = message
         self.status = status
         self.retryable = retryable
         self.detail = (detail or "")[:DETAIL_LIMIT]
+        self.kind = kind
 
 
 @dataclass
@@ -186,11 +200,13 @@ def _post(url: str, payload: dict, cfg: AiConfig) -> tuple[int, str]:
             detail = ""
         return exc.code, detail
     except urllib.error.URLError as exc:
-        raise AiError(f"连不上模型服务：{getattr(exc, 'reason', exc)}", retryable=True) from exc
+        raise AiError(
+            f"连不上模型服务：{getattr(exc, 'reason', exc)}", retryable=True, kind="network"
+        ) from exc
     except TimeoutError as exc:
-        raise AiError("模型服务超时", retryable=True) from exc
+        raise AiError("模型服务超时", retryable=True, kind="timeout") from exc
     except OSError as exc:
-        raise AiError(f"网络错误：{exc}", retryable=True) from exc
+        raise AiError(f"网络错误：{exc}", retryable=True, kind="network") from exc
 
 
 def _post_cancelable(
@@ -591,7 +607,11 @@ def _dispatch_json(
 
         if status == 429 or status >= 500:
             last = AiError(
-                f"模型服务暂时不可用（{status}）", status=status, retryable=True, detail=body
+                f"模型服务暂时不可用（{status}）",
+                status=status,
+                retryable=True,
+                detail=body,
+                kind="rate" if status == 429 else "upstream",
             )
             if attempt >= retries:
                 _trace(ok=False, attempt_idx=attempt, http_status=status, raw_content=body, error=last.message)
@@ -600,8 +620,9 @@ def _dispatch_json(
             continue
 
         if status >= 400:
+            kind = "auth" if status in (401, 403) else "rate" if status == 429 else "upstream"
             err = AiError(
-                f"模型服务拒绝了请求（{status}）", status=status, detail=body
+                f"模型服务拒绝了请求（{status}）", status=status, detail=body, kind=kind
             )
             _trace(
                 ok=False,

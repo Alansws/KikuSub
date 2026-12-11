@@ -21,6 +21,7 @@ from core.paths import ffmpeg_bin
 from core.procutil import run_command
 
 from .deps import get_session, request_actor, settings_path
+from .errors import ApiError
 from .jobs import JobConflict, JobManager
 from .media import MediaError
 from .security import require_token
@@ -589,7 +590,7 @@ async def create_export(
         raise HTTPException(status_code=409, detail="当前会话与导出媒体不一致，请重新导入媒体")
     cues = list(session.review_cues)
     if not cues:
-        raise HTTPException(status_code=409, detail="当前没有字幕，先转写或导入一份再导出")
+        raise ApiError("SESSION_NO_CUES", message="当前没有字幕，先转写或导入一份再导出")
     source = _source(info)
     options = _options(payload)
     try:
@@ -619,7 +620,7 @@ async def create_export(
             loop=loop,
         )
     except JobConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError("JOB_BUSY", message=str(exc)) from exc
     if plan.clip:
         log.info(
             "成片片段导出 | job=%s | %.3f–%.3f（%.1fs） | %s",

@@ -28,6 +28,7 @@ from core.subtitles import SubtitleCue, cues_to_srt
 from core.textio import write_text_atomic
 
 from .deps import get_session, note_actor_activity, settings_path
+from .errors import ApiError
 from .routes_cues import _media_stem, _snapshot
 from .security import require_token
 from .sessions import Session
@@ -132,7 +133,7 @@ def get_reshape_prompt(
     """整份重写提示词：不要求 1:1，条数与时间码都可以变，所以只给 A（+B 参考）。"""
     cues = session.review_cues
     if not cues:
-        raise HTTPException(status_code=409, detail="当前没有字幕")
+        raise ApiError("SESSION_NO_CUES")
     mode = _mode(mode)
     if mode == "dual" and (session.alt_review is None or not session.alt_review.cues):
         raise HTTPException(
@@ -208,7 +209,7 @@ def reshape_from_text(
     """解析整份 SRT + 体检。纯文本一律拒绝（不做「按原稿重算时间轴」）。"""
     cues = session.review_cues
     if not cues:
-        raise HTTPException(status_code=409, detail="当前没有字幕")
+        raise ApiError("SESSION_NO_CUES")
     total = len(cues)
     start, end = _span(session, payload.from_index, payload.to_index)
     full = (start, end) == (1, total)
@@ -263,7 +264,7 @@ def reshape_apply(
     """整段覆盖：锚点是原稿索引区间，不是模型的时间边界。"""
     cues = session.review_cues
     if not cues:
-        raise HTTPException(status_code=409, detail="当前没有字幕")
+        raise ApiError("SESSION_NO_CUES")
     if payload.digest and payload.digest != reshape.digest_of(cues):
         raise HTTPException(
             status_code=409,
@@ -301,7 +302,7 @@ def save_reshape_proposal(
     """
     cues = session.review_cues
     if not cues:
-        raise HTTPException(status_code=409, detail="当前没有字幕")
+        raise ApiError("SESSION_NO_CUES")
     if payload.digest and payload.digest != reshape.digest_of(cues):
         raise HTTPException(
             status_code=409,
@@ -338,7 +339,7 @@ def get_reshape_proposal(
     """读已落盘的断句重排提案 + 当前原稿上的体检；``stale`` 为真时禁止应用。"""
     cues = session.review_cues
     if not cues:
-        raise HTTPException(status_code=409, detail="当前没有字幕")
+        raise ApiError("SESSION_NO_CUES")
     stem = _media_stem(request, session) or "subtitles"
     path = reshape.proposal_path(_output_dir(request), stem)
     data = _load_reshape(path)

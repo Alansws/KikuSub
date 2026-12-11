@@ -36,6 +36,7 @@ from core.paths import (
 
 from . import API_VERSION
 from .deps import get_session, settings_path
+from .errors import ApiError
 from .jobs import JobConflict, JobManager
 from .security import require_token
 from .sessions import Session
@@ -279,7 +280,7 @@ async def download_engine(
             loop=asyncio.get_running_loop(),
         )
     except JobConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError("JOB_BUSY", message=str(exc)) from exc
     log.info(
         "开始下载模型 | engine=%s | repo=%s | dir=%s | job=%s",
         engine_key,
@@ -312,7 +313,7 @@ async def download_vad_asset(
             loop=asyncio.get_running_loop(),
         )
     except JobConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError("JOB_BUSY", message=str(exc)) from exc
     log.info("开始下载 VAD 资产 | asset=%s | job=%s", asset_key, job.id)
     return job.snapshot()
 

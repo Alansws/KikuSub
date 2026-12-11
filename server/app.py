@@ -27,6 +27,8 @@ from core.tts import TTSManager
 from . import API_VERSION
 from .config import ServerConfig
 from .deps import actor_label
+from .errors import ERRORS, ApiError, error_body
+from .errors import install_error_handlers as errors_install
 from .jobs import JobManager
 from .media import MediaError, MediaStore
 from .routes_ai import router as ai_router
@@ -378,9 +380,16 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             )
         return response
 
+    errors_install(app)
+
     @app.exception_handler(MediaError)
-    async def _media_error(_: Request, exc: MediaError) -> JSONResponse:
-        return JSONResponse(status_code=400, content={"detail": str(exc)})
+    async def _media_error(request: Request, exc: MediaError) -> JSONResponse:
+        # 媒体不可读是用户最常遇到的失败之一：给稳定 code，前端不再靠中文匹配。
+        body = error_body(
+            ApiError("MEDIA_UNREADABLE", message=str(exc)),
+            request_id=getattr(request.state, "req_id", ""),
+        )
+        return JSONResponse(status_code=400, content=body)
 
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception) -> JSONResponse:
@@ -390,15 +399,28 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         前端 `JSON.parse` 直接炸成「Unexpected token 'I'」——用户看不懂，
         我们也定位不到。日志里仍然有完整堆栈。
         """
+        req_id = getattr(request.state, "req_id", "") or uuid.uuid4().hex[:8]
         log.exception(
             "未处理异常 | %s %s | req=%s",
             request.method,
             request.url.path,
-            getattr(request.state, "req_id", "-"),
+            req_id,
         )
+        # 500 由 ServerErrorMiddleware 处理，它在我们这层中间件**外面**，
+        # 所以 X-Request-Id 头不会自动带上，这里手动补——否则用户报障时
+        # 界面上那个请求号在日志里搜不到。
         return JSONResponse(
             status_code=500,
-            content={"detail": f"{type(exc).__name__}: {exc}"},
+            headers={"X-Request-Id": req_id},
+            content={
+                "detail": f"{type(exc).__name__}: {exc}",
+                "code": "INTERNAL",
+                "message": "服务内部错误",
+                "hint": ERRORS["INTERNAL"].hint,
+                "request_id": req_id,
+                "retryable": True,
+                "details": {},
+            },
         )
 
     app.include_router(media_router)

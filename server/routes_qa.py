@@ -23,6 +23,7 @@ from pydantic import BaseModel, Field
 from core import qa
 from core.audit import _audit_counts, empty_audit_payload, load_audit_payload
 
+from .errors import ApiError
 from .deps import get_session, note_actor_activity, resolve_scope
 from .security import require_token
 from .sessions import Session
@@ -132,7 +133,7 @@ def _detached_payload(session: Session, media_path: str) -> dict:
 
 def _media_path(request: Request, session: Session) -> str:
     if not session.media_id:
-        raise HTTPException(status_code=409, detail="当前会话还没有绑定媒体，请先导入")
+        raise ApiError("SESSION_NO_MEDIA", message="当前会话还没有绑定媒体，请先导入")
     try:
         return str(request.app.state.media.get(session.media_id).path)
     except Exception as exc:

@@ -26,6 +26,7 @@ from core.textio import write_text_atomic
 from core.workspace_snapshot import load_workspace, workspace_path
 from core.thumbnails import ThumbnailError, thumbnail_for
 
+from .errors import ApiError
 from .media import MEDIA_SUFFIXES, MediaError, MediaInfo, MediaStore
 from .routes_cues import _draft_stem, _load_companion_i18n
 from .security import require_token, token_ok
@@ -62,7 +63,7 @@ def _info_or_400(request: Request, media_id: str) -> MediaInfo:
     try:
         return _store(request).get(media_id)
     except MediaError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        raise ApiError("MEDIA_NOT_FOUND", message=str(exc)) from exc
 
 
 @router.post("/api/media", dependencies=[Depends(require_token)])
@@ -85,7 +86,7 @@ def import_media(payload: ImportRequest, request: Request) -> dict:
             error_code="MEDIA_UNREADABLE",
             ext=source.suffix.lower() or "-",
         )
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise ApiError("MEDIA_UNREADABLE", message=str(exc), status=400) from exc
     obs.emit(
         "media.open",
         ok=True,
@@ -320,7 +321,7 @@ def import_proxy(media_id: str, payload: ImportProxyRequest, request: Request) -
     try:
         info = _store(request).attach_proxy(media_id, payload.path)
     except MediaError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise ApiError("MEDIA_UNREADABLE", message=str(exc), status=400) from exc
     return _store(request).describe(info.id)
 
 
@@ -330,7 +331,7 @@ def clear_proxy(media_id: str, request: Request) -> dict:
     try:
         info = _store(request).detach_proxy(media_id)
     except MediaError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        raise ApiError("MEDIA_NOT_FOUND", message=str(exc)) from exc
     return _store(request).describe(info.id)
 
 
@@ -371,7 +372,7 @@ def get_peaks(
             else:
                 duration, values = _store(request).peaks(media_id, bins)
     except MediaError as exc:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+        raise ApiError("MEDIA_UNREADABLE", message=str(exc), status=400) from exc
     return {
         "id": media_id,
         "bins": len(values),
@@ -483,7 +484,7 @@ def stream_media(media_id: str, request: Request, proxy: int = 0):
     try:
         info = _store(request).get(media_id)
     except MediaError as exc:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+        raise ApiError("MEDIA_NOT_FOUND", message=str(exc)) from exc
 
     path: Path = info.path
     if proxy:

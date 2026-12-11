@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field, field_validator
 from core.dual_scope import format_clock
 
 from .deps import get_session, note_actor_activity, request_actor
+from .errors import ApiError
 from .jobs import TERMINAL_EVENTS, JobConflict, JobManager, JobNotFound
 from .security import require_token, token_ok
 from .sessions import Session
@@ -540,7 +541,7 @@ async def create_job(
                 drop_noisy_cues=bool(payload.drop_noisy_cues),
             )
     except JobConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+        raise ApiError("JOB_BUSY", message=str(exc)) from exc
 
     # 会写工作区的任务在这里显式记一条：中间件兜底只看得到「POST /api/jobs」，
     # 而用户想看的是「区间重识 4.8–6.4s」。dry_run / compare 不改字幕，
@@ -585,7 +586,7 @@ def get_job(job_id: str, request: Request) -> dict:
     try:
         return _manager(request).get(job_id).snapshot()
     except JobNotFound as exc:
-        raise HTTPException(status_code=404, detail="任务不存在") from exc
+        raise ApiError("JOB_NOT_FOUND") from exc
 
 
 @router.delete("/api/jobs/{job_id}", dependencies=[Depends(require_token)])
@@ -593,7 +594,7 @@ def cancel_job(job_id: str, request: Request) -> dict:
     try:
         cancelled = _manager(request).cancel(job_id)
     except JobNotFound as exc:
-        raise HTTPException(status_code=404, detail="任务不存在") from exc
+        raise ApiError("JOB_NOT_FOUND") from exc
     return {"cancelled": cancelled}
 
 

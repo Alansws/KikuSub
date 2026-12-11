@@ -19,6 +19,7 @@ from core import chapters as chapter_store
 from core import settings as settings_store
 from core.dual_scope import format_clock
 
+from .errors import ApiError
 from .sessions import Session, SessionStore
 
 SESSION_COOKIE = "kikusub_sid"
@@ -253,7 +254,7 @@ def resolve_scope(
     if from_index is not None or to_index is not None:
         total = len(session.review_cues)
         if total == 0:
-            raise HTTPException(status_code=409, detail="当前没有字幕")
+            raise ApiError("SESSION_NO_CUES")
         first = max(1, int(from_index or 1))
         last = min(total, int(to_index)) if to_index is not None else total
         if first > last:

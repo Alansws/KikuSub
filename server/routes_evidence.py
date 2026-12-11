@@ -28,6 +28,7 @@ from core.handoff import format_clock_precise
 from core.paths import ffmpeg_bin
 from core.procutil import CommandTimeout, run_command
 
+from .errors import ApiError
 from .deps import get_session, media_path, note_actor_activity, resolve_scope
 from .security import require_token
 
@@ -46,13 +47,13 @@ def _safe_gap_bounds(lo: float, hi: float, *, pad_s: float = 0.05) -> tuple[floa
 def _media_or_409(request: Request, session) -> tuple[str, float]:
     path = media_path(request, session)
     if not path:
-        raise HTTPException(status_code=409, detail="还没有绑定媒体，先打开一部影片")
+        raise ApiError("SESSION_NO_MEDIA")
     if not Path(path).exists():
-        raise HTTPException(status_code=409, detail=f"媒体文件已被移走：{path}")
+        raise ApiError("MEDIA_MOVED", message=f"媒体文件已被移走：{path}")
     try:
         raw = audio_cache.ensure_wav(path, loudnorm=False)
     except Exception as exc:  # noqa: BLE001 - ffmpeg 的原始报错太长，给一句人话
-        raise HTTPException(status_code=422, detail=f"取不到音频：{exc}") from exc
+        raise ApiError("FFMPEG_FAILED", message=f"取不到音频：{exc}", status=422) from exc
     duration = audio_metrics.wav_duration(raw)
     if duration <= 0:
         raise HTTPException(status_code=422, detail="媒体没有可解码的音轨")
@@ -79,7 +80,7 @@ def _load_coverage_vad():
     try:
         return vad._load_silero()
     except vad.VadBackendError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise ApiError("MODEL_LOAD_FAILED", message=str(exc), status=503) from exc
 
 
 @router.get("/api/evidence/gaps")
@@ -381,7 +382,7 @@ def _items(request: Request, session, *, start: int, end: int) -> dict:
     media, duration = _media_or_409(request, session)
     cues = session.review_cues
     if not cues:
-        raise HTTPException(status_code=409, detail="当前没有字幕")
+        raise ApiError("SESSION_NO_CUES")
     first = max(1, int(start))
     last = min(len(cues), int(end))
     if first > last:
