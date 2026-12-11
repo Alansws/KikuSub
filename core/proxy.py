@@ -28,7 +28,17 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .paths import OUTPUT_DIR, ffmpeg_bin, ffprobe_bin
-from .procutil import CommandCancelled, CommandTimeout, run_command, tail, terminate_process
+from .procutil import (
+    SPAWN_LOCK,
+    CommandCancelled,
+    CommandTimeout,
+    is_shutting_down,
+    register_process,
+    run_command,
+    tail,
+    terminate_process,
+    unregister_process,
+)
 from .textio import write_text_atomic
 
 log = logging.getLogger(__name__)
@@ -392,9 +402,16 @@ def run_proxy_job(
     err_tail = ""
     err_file = tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
     try:
-        proc = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=err_file, text=True, bufsize=1
-        )
+        # 与「开始关机」互斥：check + Popen + register 必须在 SPAWN_LOCK 里，
+        # 否则 sidecar 收到 SIGTERM 后刚出生的 ffmpeg 会成为注册表之外的孤儿
+        # （用户报过「应用退出了，代理还在压」）。红线 3。
+        with SPAWN_LOCK:
+            if is_shutting_down():
+                raise CommandCancelled("正在退出，不再启动代理压制")
+            proc = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=err_file, text=True, bufsize=1
+            )
+            register_process(proc)
         last_emit = time.time()
         last_pct: int | None = -1
         cancelled = False
@@ -449,6 +466,7 @@ def run_proxy_job(
         if proc is not None and proc.poll() is None:
             log.warning("终止代理 ffmpeg | pid=%s", proc.pid)
             terminate_process(proc)
+        unregister_process(proc)
         try:
             err_file.seek(0)
             err_tail = tail(err_file.read(), 1500)
