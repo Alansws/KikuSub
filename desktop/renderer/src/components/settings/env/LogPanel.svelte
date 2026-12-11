@@ -10,15 +10,17 @@
     copyDiagnosticsSummary,
     copyRecentLogs,
     diagnostics,
+    exportDiagBundle,
     loadDiagnostics,
     sizeText,
   } from '../../../lib/settings/diagnostics.svelte';
-  import { openPath } from '../../../lib/settings/paths.svelte';
+  import { openPath, reveal } from '../../../lib/settings/paths.svelte';
 
   const diag = $derived(diagnostics.data);
   const problems = $derived(diag?.recent_problems ?? []);
   const tailLines = $derived((diag?.log_tail ?? '').split('\n').filter(Boolean).length);
   const logBig = $derived((diag?.log_bytes ?? 0) > 8 * 1024 * 1024);
+  const lastBundle = $derived(diagnostics.lastBundle);
 </script>
 
 <InsetGroup>
@@ -30,8 +32,20 @@
     <span class="set-path log-path" title={diag?.log_path ?? ''}>{diag?.log_path || '—'}</span>
   </div>
 
+  {#if lastBundle}
+    <div class="log-last">
+      <Icon name="tray" size={11} />
+      <span>上次导出：{lastBundle.name}（{sizeText(lastBundle.bytes)}，{lastBundle.entries} 个文件）</span>
+      <MacButton variant="ghost" size="sm" onclick={() => reveal(lastBundle.path)}>显示</MacButton>
+    </div>
+  {/if}
+
   <div class="log-actions">
-    <MacButton variant="primary" size="sm" onclick={copyDiagnosticsSummary}>
+    <MacButton variant="primary" size="sm" onclick={exportDiagBundle} disabled={diagnostics.exporting}>
+      <Icon name="tray" size={11} />
+      {diagnostics.exporting ? '打包中…' : '导出诊断包'}
+    </MacButton>
+    <MacButton variant="secondary" size="sm" onclick={copyDiagnosticsSummary}>
       <Icon name="copy" size={11} />
       {diagnostics.copying === 'diag' ? '已复制' : '复制精简诊断'}
     </MacButton>
@@ -115,6 +129,23 @@
     padding: var(--sp-2) var(--sp-4);
     border-top: 0.5px solid var(--line-2);
     background: var(--well);
+  }
+  .log-last {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: var(--sp-2) var(--sp-4);
+    border-top: 0.5px solid var(--line-2);
+    font-size: var(--fs-label);
+    color: var(--ink-2);
+    min-width: 0;
+  }
+  .log-last > span {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .log-refresh {
     margin-left: auto;

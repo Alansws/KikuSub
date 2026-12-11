@@ -19,6 +19,10 @@ export const diagnostics = $state({
   /** 最近一次复制的目标：'' | 'log' | 'diag' */
   copying: '',
   cleaning: false,
+  /** 正在打包诊断包 */
+  exporting: false,
+  /** 最近一次导出的包（设置页显示"上次导出"，切页签不丢） */
+  lastBundle: null as { name: string; path: string; bytes: number; entries: number } | null,
 });
 
 export async function loadDiagnostics(lines = 120) {
@@ -113,8 +117,42 @@ export async function copyDiagnosticsSummary() {
   }
 }
 
+/**
+ * 一键导出诊断包：把日志、环境、工程结构打成一个 zip，落盘后在访达里显示。
+ *
+ * 为什么不走"下载"：CLI 与 UI 都在同一台机器上，服务端返回路径比在 Electron
+ * 里再写一层 `fetch → Blob → 写盘` 简单，也不会把 8MB 二进制塞进 IPC。
+ */
+export async function exportDiagBundle() {
+  if (diagnostics.exporting) return;
+  diagnostics.exporting = true;
+  try {
+    const result = await api.exportDiagBundle();
+    diagnostics.lastBundle = {
+      name: result.name,
+      path: result.path,
+      bytes: result.bytes,
+      entries: result.entries,
+    };
+    const extra = result.redactions.secrets + result.redactions.paths > 0 ? '，已脱敏' : '';
+    toast(`诊断包已导出（${formatBytes(result.bytes)}，${result.entries} 个文件${extra}）`);
+    logEvent('info', 'diag-bundle', `name=${result.name} bytes=${result.bytes}`);
+    try {
+      await window.kikusub.revealInFinder(result.path);
+    } catch {
+      /* 访达打不开时包已经落盘了，用户仍能从「打开日志目录」的上一级找到 */
+    }
+  } catch (err) {
+    // 打包失败时给一条可走的路：至少还能打开日志目录手工复制。
+    toast(`导出诊断包失败：${errorText(err)}`, 'error');
+  } finally {
+    diagnostics.exporting = false;
+  }
+}
+
 export async function cleanOldLogs() {
   if (diagnostics.cleaning) return;
+
   if (
     !(await confirmSheet({
       title: '清理旧日志备份？',

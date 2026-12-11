@@ -2248,6 +2248,34 @@ export const api = {
       rotated: number;
     }>('/api/diagnostics/log/clear', { method: 'POST' }),
 
+  /** 一键诊断包：打一个 zip 落盘，返回路径后由 UI 调 `revealInFinder`。 */
+  exportDiagBundle: (opts?: { sensitive?: boolean; include_logs?: boolean }) =>
+    req<{
+      ok: boolean;
+      path: string;
+      name: string;
+      bytes: number;
+      entries: number;
+      redactions: { paths: number; secrets: number; values: number };
+      truncated: string[];
+    }>('/api/diagnostics/bundle', {
+      method: 'POST',
+      body: JSON.stringify({ sensitive: false, include_logs: true, ...opts }),
+    }),
+
+  listDiagBundles: () =>
+    req<{
+      dir: string;
+      keep: number;
+      bundles: { name: string; bytes: number; mtime: number }[];
+    }>('/api/diagnostics/bundle'),
+
+  deleteDiagBundle: (name: string) =>
+    req<{ ok: boolean; removed: string }>(
+      `/api/diagnostics/bundle/${encodeURIComponent(name)}`,
+      { method: 'DELETE' },
+    ),
+
   // ---- 提示词模板 ----
   getPrompts: () => req<PromptLibrary>('/api/prompts'),
 
