@@ -30,6 +30,7 @@ from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 
+from . import obs
 from .i18n import (
     BILINGUAL_SEP,
     bilingual_burn_cues,
@@ -2333,13 +2334,14 @@ def _progress_reader(
             try:
                 for raw in iter(pipe.readline, ""):
                     lines.put(raw)
-            except Exception:  # noqa: BLE001 - 管道关闭时正常结束
-                pass
+            except Exception as exc:  # noqa: BLE001 - 管道关闭时正常结束
+                # 读失败会让 `last_error` 变空，导出失败时只剩「导出失败：」。
+                log.debug("读取导出进度失败 | %s", exc)
             finally:
                 try:
                     pipe.close()
-                except Exception:
-                    pass
+                except Exception as exc:  # noqa: BLE001 - 关闭失败不影响已读内容
+                    log.debug("关闭导出进度管道失败 | %s", exc)
                 lines.put(None)
 
         reader = threading.Thread(
@@ -3031,9 +3033,16 @@ def _run_export_one(
         # 这里在每次回退时记一条 warning，便于事后判断是哪一环不支持。
         for attempt, run_cmd in enumerate(variants):
             try:
-                returncode, stderr = _progress_reader(
-                    run_cmd, plan.duration, progress, cancel_event, nice_level=nice_level
-                )
+                # 每次尝试单独计时：硬件管线回退时能直接看出「第二次慢多少」。
+                with obs.stage(
+                    "export.encode",
+                    mode=options.mode,
+                    codec=options.codec,
+                    attempt=attempt + 1,
+                ):
+                    returncode, stderr = _progress_reader(
+                        run_cmd, plan.duration, progress, cancel_event, nice_level=nice_level
+                    )
             except CommandCancelled:
                 for leftover in (partial,):
                     try:
@@ -3141,27 +3150,31 @@ def _run_export_one(
         }
         if options.export_srt:
             try:
-                srt_out = _unique_path(out_dir / f"{stem}{suffix}{tag_part}.srt")
-                # 随片附带的字幕同样是交付文件：双语按「每语种一条 cue」写，
-                # 别写成一条两行——那会让用户重新导入核对台时挤成一行（D-4）。
-                srt_cues = (
-                    bilingual_entries(cues, translation_texts or [])
-                    if options.track == "both"
-                    else track_cues
-                )
-                srt_out.write_text(cues_to_srt(srt_cues), encoding="utf-8")
-                result["srt_path"] = str(srt_out)
-            except OSError:
-                # 成片已经成功，SRT 写失败不能让整个导出判失败；界面不再显示 srt_path。
-                pass
+                with obs.stage("export.srt", cues=len(track_cues)):
+                    srt_out = _unique_path(out_dir / f"{stem}{suffix}{tag_part}.srt")
+                    # 随片附带的字幕同样是交付文件：双语按「每语种一条 cue」写，
+                    # 别写成一条两行——那会让用户重新导入核对台时挤成一行（D-4）。
+                    srt_cues = (
+                        bilingual_entries(cues, translation_texts or [])
+                        if options.track == "both"
+                        else track_cues
+                    )
+                    srt_out.write_text(cues_to_srt(srt_cues), encoding="utf-8")
+                    result["srt_path"] = str(srt_out)
+            except OSError as exc:
+                # 成片已经成功，SRT 写失败不能让整个导出判失败；但**必须留痕**
+                # 并把 srt_path 清掉——否则界面会显示一个并不存在的文件路径。
+                log.warning("成片已导出，但附带 SRT 写入失败 | %s", exc)
+                result.pop("srt_path", None)
+                result["srt_error"] = str(exc)
         return result
     finally:
         try:
             import shutil
 
             shutil.rmtree(tmpdir, ignore_errors=True)
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - 临时目录清不掉不影响交付物
+            log.debug("清理导出临时目录失败 | %s", exc)
 
 
 def _concat_segments(parts: list[Path], target: Path, cancel_event, nice_level: int = 0) -> tuple[int, str]:
@@ -3396,24 +3409,28 @@ def _run_export_merged(
         }
         if options.export_srt:
             try:
-                srt_out = _unique_path(out_dir / f"{media_path.stem}{tag and '.' + tag or ''}.srt")
-                srt_cues = (
-                    bilingual_entries(merged_cues, merged_texts)
-                    if options.track == "both"
-                    else merged_cues
-                )
-                srt_out.write_text(cues_to_srt(srt_cues), encoding="utf-8")
-                result["srt_path"] = str(srt_out)
-            except OSError:
-                pass
+                with obs.stage("export.srt", cues=len(merged_cues), mode="batch"):
+                    srt_out = _unique_path(out_dir / f"{media_path.stem}{tag and '.' + tag or ''}.srt")
+                    srt_cues = (
+                        bilingual_entries(merged_cues, merged_texts)
+                        if options.track == "both"
+                        else merged_cues
+                    )
+                    srt_out.write_text(cues_to_srt(srt_cues), encoding="utf-8")
+                    result["srt_path"] = str(srt_out)
+            except OSError as exc:
+                # 同单段导出：成片成功即算成功，但必须留痕并清掉路径。
+                log.warning("成片已导出，但附带 SRT 写入失败（批量） | %s", exc)
+                result.pop("srt_path", None)
+                result["srt_error"] = str(exc)
         return result
     finally:
         try:
             import shutil
 
             shutil.rmtree(tmpdir, ignore_errors=True)
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - 临时目录清不掉不影响交付物
+            log.debug("清理导出临时目录失败 | %s", exc)
 
 
 def run_export_batch(

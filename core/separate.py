@@ -131,8 +131,10 @@ def _download(url: str, dest: Path, cb=None, cancel_event=None) -> None:
         import certifi
 
         context = ssl.create_default_context(cafile=certifi.where())
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001 - 没有 certifi 时退回系统证书
+        # 退回系统证书后，企业代理 / 自签镜像常会握手失败；留一条 debug，
+        # 免得下载报错时看不出是证书来源的问题。
+        log.debug("certifi 不可用，改用系统证书 | %s", exc)
 
     request = urllib.request.Request(
         url,

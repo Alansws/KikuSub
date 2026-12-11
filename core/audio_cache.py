@@ -20,6 +20,7 @@ from typing import Callable
 
 import numpy as np
 
+from . import obs
 from .paths import OUTPUT_DIR
 
 CACHE_DIR = OUTPUT_DIR / ".cache" / "audio"
@@ -95,6 +96,7 @@ def ensure_wav(
     """返回可用的 16k mono wav 路径；未命中时解码并原子落盘。"""
     target = wav_path(media, loudnorm=loudnorm, start=start, end=end)
     if target.exists() and target.stat().st_size > 44:
+        obs.emit("audio.decode", ok=True, duration_ms=0, cache="hit", loudnorm=loudnorm)
         return target
 
     media_path = Path(media).expanduser()
@@ -109,37 +111,45 @@ def ensure_wav(
         f"{target.stem}.{os.getpid()}.{uuid.uuid4().hex[:8]}.part.wav"
     )
     decode = extractor or _default_extractor()
-    try:
-        decode(
-            media_path,
-            partial,
-            enable_loudnorm=loudnorm,
-            start_time_s=start,
-            end_time_s=end,
-            cancel_event=cancel_event,
-        )
-        if not partial.exists() or partial.stat().st_size <= 44:
-            raise RuntimeError(f"解码产出为空: {partial.name}")
+    with obs.stage(
+        "audio.decode",
+        cache="miss",
+        loudnorm=loudnorm,
+        window=start is not None or end is not None,
+    ):
         try:
-            os.replace(partial, target)
-        except OSError:
-            # 少数受限文件系统禁止 rename，退回「复制 + 清理」保证缓存可用
-            shutil.copyfile(partial, target)
+            decode(
+                media_path,
+                partial,
+                enable_loudnorm=loudnorm,
+                start_time_s=start,
+                end_time_s=end,
+                cancel_event=cancel_event,
+            )
+            if not partial.exists() or partial.stat().st_size <= 44:
+                raise RuntimeError(f"解码产出为空: {partial.name}")
             try:
-                partial.unlink()
+                os.replace(partial, target)
             except OSError:
-                pass
-    finally:
-        if partial.exists():
-            try:
-                partial.unlink()
-            except OSError:
-                pass
+                # 少数受限文件系统禁止 rename，退回「复制 + 清理」保证缓存可用
+                shutil.copyfile(partial, target)
+                try:
+                    partial.unlink()
+                except OSError:
+                    pass
+        finally:
+            if partial.exists():
+                try:
+                    partial.unlink()
+                except OSError:
+                    pass
 
     try:
         prune()
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001 - 缓存清理失败不能挡住解码结果
+        # 这里必须记一条：prune 一直失败意味着缓存只增不减，最终会把磁盘写满，
+        # 而用户只会看到「导出失败」，看不到真正的起点。
+        log.warning("音频缓存清理失败 | %s", exc)
     return target
 
 
@@ -206,6 +216,7 @@ def ensure_vocals_wav(
     )
     if target.exists() and target.stat().st_size > 44:
         log.info("人声分离命中缓存 | %s", target.name)
+        obs.emit("audio.vocals", ok=True, duration_ms=0, cache="hit", model=model)
         if progress_cb:
             progress_cb(1.0, "已复用缓存的人声分离结果")
         return target
@@ -219,36 +230,37 @@ def ensure_vocals_wav(
     partial = target.with_name(
         f"{target.stem}.{os.getpid()}.{uuid.uuid4().hex[:8]}.part.wav"
     )
-    try:
-        separator(
-            media_path,
-            partial,
-            start=float(start),
-            end=float(end),
-            cancel_event=cancel_event,
-            progress_cb=progress_cb,
-        )
-        if not partial.exists() or partial.stat().st_size <= 44:
-            raise RuntimeError(f"人声分离产出为空: {partial.name}")
+    with obs.stage("audio.vocals", cache="miss", model=model, span_s=round(float(end) - float(start), 1)):
         try:
-            os.replace(partial, target)
-        except OSError:
-            shutil.copyfile(partial, target)
+            separator(
+                media_path,
+                partial,
+                start=float(start),
+                end=float(end),
+                cancel_event=cancel_event,
+                progress_cb=progress_cb,
+            )
+            if not partial.exists() or partial.stat().st_size <= 44:
+                raise RuntimeError(f"人声分离产出为空: {partial.name}")
             try:
-                partial.unlink()
+                os.replace(partial, target)
             except OSError:
-                pass
-    finally:
-        if partial.exists():
-            try:
-                partial.unlink()
-            except OSError:
-                pass
+                shutil.copyfile(partial, target)
+                try:
+                    partial.unlink()
+                except OSError:
+                    pass
+        finally:
+            if partial.exists():
+                try:
+                    partial.unlink()
+                except OSError:
+                    pass
 
     try:
         prune()
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001 - 缓存清理失败不能挡住分离结果
+        log.warning("音频缓存清理失败 | %s", exc)
     return target
 
 

@@ -10,12 +10,14 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import time
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from core import obs
 from core.chapters import load_marks, store_path as chapters_store_path
 from core.glossary import store_path as glossary_store_path
 from core.review_bookmark import store_path as bookmark_store_path
@@ -65,12 +67,35 @@ def _info_or_400(request: Request, media_id: str) -> MediaInfo:
 
 @router.post("/api/media", dependencies=[Depends(require_token)])
 def import_media(payload: ImportRequest, request: Request) -> dict:
-    """按路径导入（不是上传）。同一路径重复导入是幂等的。"""
+    """按路径导入（不是上传）。同一路径重复导入是幂等的。
+
+    这条是「打开很慢」的第一现场：ffprobe 可能吃掉几秒，所以整段都打点，
+    并把素材规模（大小/时长/有无视频轨）一起记下来——只看路径没法判断慢在哪。
+    """
+    source = Path(payload.path).expanduser()
+    started = time.perf_counter()
     try:
         info = _store(request).register(payload.path)
+        data = _store(request).describe(info.id)
     except MediaError as exc:
+        obs.emit(
+            "media.open",
+            ok=False,
+            duration_ms=int((time.perf_counter() - started) * 1000),
+            error_code="MEDIA_UNREADABLE",
+            ext=source.suffix.lower() or "-",
+        )
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
-    return _store(request).describe(info.id)
+    obs.emit(
+        "media.open",
+        ok=True,
+        duration_ms=int((time.perf_counter() - started) * 1000),
+        ext=source.suffix.lower() or "-",
+        size_mb=round(float(data.get("size") or 0) / 1_048_576, 1),
+        duration_s=round(float(data.get("duration") or 0), 1),
+        has_video=bool(data.get("has_video")),
+    )
+    return data
 
 
 @router.get("/api/media", dependencies=[Depends(require_token)])
@@ -336,10 +361,15 @@ def get_peaks(
         bins = _LOD_BINS.get(lod, bins)
     bins = max(64, min(int(bins), MAX_BINS))
     try:
-        if start is not None and end is not None and end > start:
-            duration, values = _store(request).peaks_window(media_id, start, end, bins)
-        else:
-            duration, values = _store(request).peaks(media_id, bins)
+        with obs.stage(
+            "media.peaks",
+            bins=bins,
+            window=bool(start is not None and end is not None and end > start),
+        ):
+            if start is not None and end is not None and end > start:
+                duration, values = _store(request).peaks_window(media_id, start, end, bins)
+            else:
+                duration, values = _store(request).peaks(media_id, bins)
     except MediaError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return {

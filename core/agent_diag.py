@@ -99,15 +99,17 @@ def _parse_run_folder_name(name: str) -> tuple[str, str, str]:
 def _chmod_private(path: Path) -> None:
     try:
         os.chmod(path, 0o600)
-    except OSError:
-        pass
+    except OSError as exc:
+        # 事件流里没有正文，但有片名与路径；权限没设上要留痕，
+        # 否则同机其它用户可能读到本不该读的目录结构。
+        log.debug("设置事件流文件权限失败 | %s | %s", path.name, exc)
 
 
 def _chmod_dir_private(path: Path) -> None:
     try:
         os.chmod(path, 0o700)
-    except OSError:
-        pass
+    except OSError as exc:
+        log.debug("设置事件流目录权限失败 | %s | %s", path.name, exc)
 
 
 def runs_root(output_dir: str | Path) -> Path:

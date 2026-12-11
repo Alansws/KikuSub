@@ -14,11 +14,14 @@ ffmpeg/ffprobe 这类外部命令如果用 ``subprocess.run`` 阻塞执行，会
 from __future__ import annotations
 
 import atexit
+import logging
 import subprocess
 import threading
 import time
 from pathlib import Path
 from typing import Protocol, Sequence
+
+log = logging.getLogger(__name__)
 
 
 class _CancelLike(Protocol):
@@ -137,8 +140,8 @@ def terminate_all_processes(grace_s: float = 2.0) -> int:
     for proc in procs:
         try:
             terminate_process(proc, grace_s=grace_s)
-        except Exception:  # noqa: BLE001 - 收尾阶段不能再抛异常
-            pass
+        except Exception as exc:  # noqa: BLE001 - 收尾阶段不能再抛异常
+            log.debug("终止子进程失败 pid=%s | %s", getattr(proc, "pid", "?"), exc)
         unregister_process(proc)
     return len(procs)
 
@@ -146,27 +149,32 @@ def terminate_all_processes(grace_s: float = 2.0) -> int:
 def _atexit_cleanup() -> None:
     try:
         terminate_all_processes(1.5)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001 - 解释器退出阶段不能抛
+        log.debug("退出清理子进程失败 | %s", exc)
 
 
 atexit.register(_atexit_cleanup)
 
 
-def _drain(pipe, sink: list[str]) -> None:
+def _drain(pipe, sink: list[str], label: str = "pipe") -> None:
+    """把子进程输出读进 ``sink``。
+
+    读失败**必须留痕**：否则 ffmpeg 明明报了错，`stderr` 却只剩半截或空字符串，
+    排错时看起来像「命令没有任何输出」，只能靠猜。
+    """
     try:
         while True:
             chunk = pipe.read(4096)
             if not chunk:
                 break
             sink.append(chunk)
-    except Exception:
-        pass
+    except Exception as exc:  # noqa: BLE001 - 管道可能被对端关闭
+        log.debug("读取子进程 %s 失败（已收集 %d 段）| %s", label, len(sink), exc)
     finally:
         try:
             pipe.close()
-        except Exception:
-            pass
+        except Exception as exc:  # noqa: BLE001 - 关闭失败不影响已读到的内容
+            log.debug("关闭子进程 %s 失败 | %s", label, exc)
 
 
 def run_command(
@@ -203,8 +211,8 @@ def run_command(
     out_chunks: list[str] = []
     err_chunks: list[str] = []
     readers = [
-        threading.Thread(target=_drain, args=(proc.stdout, out_chunks), daemon=True),
-        threading.Thread(target=_drain, args=(proc.stderr, err_chunks), daemon=True),
+        threading.Thread(target=_drain, args=(proc.stdout, out_chunks, "stdout"), daemon=True),
+        threading.Thread(target=_drain, args=(proc.stderr, err_chunks, "stderr"), daemon=True),
     ]
     for reader in readers:
         reader.start()

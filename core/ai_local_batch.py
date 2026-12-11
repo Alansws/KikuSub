@@ -25,6 +25,7 @@ from typing import Any, Callable
 from . import ai_arbitrate
 from . import ai_client as client
 from . import ai_local_model as local_model
+from . import obs
 from . import ai_proposal as proposals
 from . import ai_structure
 from . import ai_translate
@@ -865,6 +866,16 @@ def run_local_polish(
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
         done_items_so_far += len(idxs)
         changed_so_far += batch_changed
+        # 分批是「AI 润色慢」最常见的原因（批太大 / 单批重试）。这条把每批的
+        # 耗时与改动量落进 kikusub.log，不用打开 DevTools 也能看出卡在第几批。
+        obs.emit(
+            "ai.polish.batch",
+            ok=True,
+            duration_ms=elapsed_ms,
+            batch=b_num,
+            items=len(idxs),
+            changed=batch_changed,
+        )
         batch_stats.append(
             {
                 "batch": b_num,
@@ -1225,6 +1236,14 @@ def run_local_translate(
         elapsed_ms = int((time.perf_counter() - t0) * 1000)
         done_items_so_far += len(idxs)
         changed_so_far += batch_translated
+        obs.emit(
+            "ai.translate.batch",
+            ok=True,
+            duration_ms=elapsed_ms,
+            batch=b_num,
+            items=len(idxs),
+            filled=batch_translated,
+        )
         batch_stats.append(
             {
                 "batch": b_num,

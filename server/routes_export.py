@@ -449,13 +449,15 @@ def _preview_frame(
     if result.returncode != 0 or not part.is_file() or part.stat().st_size < 1024:
         try:
             part.unlink()
-        except OSError:
-            pass
+        except OSError as exc:
+            log.debug("清理样式预览临时帧失败 | %s", exc)
         return None
     try:
         part.replace(cached)
-    except OSError:
-        pass
+    except OSError as exc:
+        # 落缓存失败不影响本次返回（下面仍读 part 的上一版 cached）；
+        # 但下一次还会重新抽帧，记一条便于解释「预览怎么每次都慢」。
+        log.debug("样式预览缓存写入失败 | %s", exc)
     _prune_preview_cache(cache_dir)
     try:
         return cached.read_bytes()

@@ -18,6 +18,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from core import obs
 from core.subtitles import cues_to_srt, srt_to_cues
 from core.textio import write_text_atomic
 from core.workspace_snapshot import (
@@ -127,17 +128,32 @@ class WorkspacePersister:
                 self._dirty = False
                 return False
             self._dirty = False
+        started = time.perf_counter()
         try:
             payload = self.snapshot()
             if payload is None:
                 return False
             save_workspace(target, payload)
             self._last_error = ""
-            return True
         except Exception as exc:  # noqa: BLE001 - 见 docstring
             self._last_error = str(exc)
             log.warning("工作区快照落盘失败 | %s", exc)
+            obs.emit(
+                "workspace.flush",
+                ok=False,
+                duration_ms=int((time.perf_counter() - started) * 1000),
+                error_code=obs.error_code_for(exc),
+                session=getattr(self._session, "id", "?"),
+            )
             return False
+        obs.emit(
+            "workspace.flush",
+            ok=True,
+            duration_ms=int((time.perf_counter() - started) * 1000),
+            session=getattr(self._session, "id", "?"),
+            cues=len(payload.get("cues") or []),
+        )
+        return True
 
     def stop(self, *, flush: bool = True) -> None:
         """停机：先取消排队的计时器，再（默认）同步刷一次盘。"""

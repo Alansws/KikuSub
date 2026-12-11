@@ -18,6 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from core import agent_diag
+from core import obs
 from core.paths import MODELS_DIR, ensure_usable_cwd
 from core.presets import PresetStore
 from core.procutil import reset_shutdown, terminate_all_processes
@@ -99,27 +100,29 @@ async def _lifespan(app: FastAPI):
         # 这是 K-1 的「退出两阶段 Flush」在内核一侧的那一半（另一半在主进程
         # `before-quit` 里发 `/api/session/flush` 并等确认）。
         try:
-            app.state.sessions.flush_all()
-        except Exception:  # noqa: BLE001
-            pass
+            with obs.stage("app.quit.flush", phase="pre_cancel"):
+                app.state.sessions.flush_all()
+        except Exception:  # noqa: BLE001 - 退出阶段不能抛，但必须留痕
+            log.warning("退出前刷盘失败（pre_cancel）", exc_info=True)
         try:
             app.state.jobs.cancel_all(reason="应用正在退出，任务已取消")
         except Exception:  # noqa: BLE001
-            pass
+            log.warning("退出时取消任务失败", exc_info=True)
         try:
             app.state.tts.close()
         except Exception:  # noqa: BLE001
-            pass
+            log.warning("退出时关闭 TTS 失败", exc_info=True)
         # 取消之后再刷一次：worker 可能在收到取消信号后回写「已完成的字幕」，
         # 那一份也该落盘（K-1 验收要求「取消后保存已完成字幕」不被退出吃掉）。
         try:
-            app.state.sessions.flush_all()
-        except Exception:  # noqa: BLE001
-            pass
+            with obs.stage("app.quit.flush", phase="post_cancel"):
+                app.state.sessions.flush_all()
+        except Exception:  # noqa: BLE001 - 同上
+            log.warning("取消后刷盘失败（post_cancel）", exc_info=True)
         try:
             terminate_all_processes(2.0)
         except Exception:  # noqa: BLE001
-            pass
+            log.warning("退出时终止子进程失败", exc_info=True)
 
 
 def _session_diag_snapshot(session) -> dict:

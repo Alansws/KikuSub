@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import logging
 import threading
 import time
 import uuid
@@ -51,6 +52,8 @@ from core.sensitive import MODE_SENSITIVE, MODE_STANDARD, load_mode, normalize_m
 from core.i18n import rebase_punctuation_base, remap_track
 from core.subtitles import SubtitleCue, join_cue_texts
 from core.textio import write_text_atomic
+
+log = logging.getLogger("kikusub.workspace")
 
 # 可回溯历史：最多保留 50 步**操作**（另加一条「起始状态」）。
 # 统一历史把字幕、译文、质检、导出设置与 AI 草稿都算进来，20 步会显得很短。
@@ -1611,9 +1614,10 @@ class Session:
             return
         try:
             save_marks(self.chapters_dir, self.media_path, self.chapters)
-        except OSError:
-            # 章节是可选增强：写不进去不能挡住字幕编辑 / 导出
-            pass
+        except OSError as exc:
+            # 章节是可选增强：写不进去不能挡住字幕编辑 / 导出，但用户会以为
+            # 「章节改了却没保存」，所以留一条 debug 供事后解释。
+            log.debug("章节边车落盘失败 | %s", exc)
 
     def chapter_count(self) -> int:
         return len(self.chapters)
@@ -1888,9 +1892,9 @@ class Session:
                     write_text_atomic(
                         target, json.dumps(alt.to_dict(), ensure_ascii=False, indent=2) + "\n"
                     )
-                except OSError:
+                except OSError as exc:
                     # 落盘失败不能影响本次转写结果：内存里仍然可用，下次转写会再写。
-                    pass
+                    log.debug("第二版稿边车落盘失败 | %s", exc)
             self.bump("alt")
             return alt
 
@@ -1910,8 +1914,9 @@ class Session:
                 try:
                     if target.exists():
                         target.unlink()
-                except OSError:
-                    pass
+                except OSError as exc:
+                    # 删不掉只会让旧第二版下次又出现，不影响本次丢弃。
+                    log.debug("第二版稿边车删除失败 | %s", exc)
             if existed:
                 self.bump("alt")
             else:
@@ -2094,7 +2099,12 @@ class SessionStore:
                     written += 1
                 if stop:
                     persister.stop(flush=False)
-            except Exception:  # noqa: BLE001 - 一个会话失败不能拖累其它会话
+            except Exception as exc:  # noqa: BLE001 - 一个会话失败不能拖累其它会话
+                # 必须留痕：退出时的 flush 是「最后一秒改动」的唯一机会，
+                # 静默 continue 会让用户以为存上了，实际丢了一份。
+                log.warning(
+                    "会话刷盘失败 | session=%s | %s", getattr(session, "id", "?"), exc
+                )
                 continue
         return written
 
