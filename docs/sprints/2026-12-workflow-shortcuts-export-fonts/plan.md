@@ -87,6 +87,15 @@ scope: 风格校准与词库 / 全局快捷键与Option+Q / 导出字幕Bug与�
 
 ## Wave 2：风格校准「加入库失败」根治 + 个人词库 & 风格校准系统与 UI 全面重做（问题 1）
 
+> **执行记录（2026-12-11，分支 `feat/wave2-style-lexicon-redesign`）**：W2-1～W2-7 全部落地。
+> 根因确认与清单一致：`fold()` 不折叠连续空白（与落盘 `_clip()` 不同源）+ 服务端二次反查；
+> 双语 SRT 导入漏写 `ai_initial`；`CuePane` 的采集入口被 `hasStyleDiff` 卡死；
+> 5 个文件 11 处可编辑输入框误用 `--well`。修复后 `POST /examples` 对双空格 / Tab /
+> 换行 / 全角空格 / 超 240 字输入 100% 回非空 `example` + `action`，重复提交只 update。
+> 验证：`pytest` 相关 137 例全绿（新增 7 例）、L0 9 项 7.3s、`test:main` 872 条全绿、
+> `verify_style_memory.mjs` / `verify_lexicon.mjs` 全过；双主题截图见
+> `tools/shots/capture_style_memory_ui.mjs` 与 `capture_lexicon_ui.mjs`。
+
 ### 2.1 实证根因与真实用户画像洞察（基于 `GVH-710` 实机数据）
 
 #### A. 为什么这句加入库失败（100% 精准复现）
@@ -117,19 +126,19 @@ scope: 风格校准与词库 / 全局快捷键与Option+Q / 导出字幕Bug与�
 ### 2.2 待执行改造清单
 
 #### 后端与核心层（`core/translation_style.py`、`server/routes_style_memory.py`、`server/routes_cues.py`）
-- [ ] **W2-1 彻底修复 `upsert_example` 返回与 `fold()` 归一化不一致**：
+- [x] **W2-1 彻底修复 `upsert_example` 返回与 `fold()` 归一化不一致**：
   - `core/translation_style.py:fold()` 必须统一做 `_SPACES.sub(" ", _norm(text))` 折叠空白（与 `_clip()` 保持完全同源口径）。
   - 新增 `upsert_example_with_item()`（或让 `upsert_example` 明确返回 `(store, saved_dict)`，保留旧签名兼容或加参数），`server/routes_style_memory.py:save_example()` 直接返回本次写入的 `saved_dict`，**彻底消除靠二次 `next(...)` 猜测反查的脆弱逻辑**。
   - 针对 `StyleExample` 同步支持 `bad_zh` 更新（当 `jp` + `good_zh` 已存在且用户更新了 `bad_zh` / `reason` / `pinned` 时能明确返回 `action: "created" | "updated"`，前端据此提示「已收录 1 条」或「已更新已有样本」，绝不再静默失败）。
-- [ ] **W2-2 补齐 `ai_initial` 采集链与 `used_count` 闭环**：
+- [x] **W2-2 补齐 `ai_initial` 采集链与 `used_count` 闭环**：
   - `server/routes_cues.py:420` 双语 SRT/ASS 导入创建 `TranslationTrack` 时，补充传入 `ai_initial=list(bilingual_targets)`（与 `routes_translations.py:206` 导入译文轨保持一致）。
   - 检查 `core/ai_translate.py` / `server/routes_ai.py` 真正注入风格样本发出翻译请求后，推进命中样本的 `used_count`（`preview-match` 仍不推进），让前端看板数据真实可信。
-- [ ] **W2-3 列表默认排序口径**：
+- [x] **W2-3 列表默认排序口径**：
   - `GET /api/style-memory` 或前端 `activeExamples()` 统一按 `updated_at` 降序排列（刚加的永远在最顶上，刷新页面不跳到底部），同时支持切换排序（最近更新 / 置顶优先 / 命中次数）。
   - 增加近重复检测辅助（同一 `jp` 不同 `good_zh` 时在 UI 上给轻量提示或合并编辑能力，方便清理已产生的重复样本）。
 
 #### 核对台零摩擦采集闭环（彻底消除来回切页手工复制粘贴！）
-- [ ] **W2-4 核对台随时可「记入风格校准」（不强依赖 `ai_initial`）**：
+- [x] **W2-4 核对台随时可「记入风格校准」（不强依赖 `ai_initial`）**：
   - `CuePane.svelte:304`：只要当前句有原文（`cue?.text.trim()`），无论 `ai_initial` 是否为空、无论用户是否已经改过译文，都提供一个轻量常驻入口（如译文标题行的小星/校准图标按钮，有 `hasStyleDiff` 时高亮提示，无 `ai_initial` 时也允许点击直接打开预填窗口！）。
   - 智能预填规则（`lib/styleMemory.svelte.ts::openStyleCapture(index)`）：
     - 情形 1（有 `ai_initial` 且与当前译文不同）：`jp = 原文`、`bad_zh = ai_initial`、`good_zh = 当前译文`（完美自动三列齐备，用户按 `⌘↵` 一秒收下）。
@@ -138,13 +147,13 @@ scope: 风格校准与词库 / 全局快捷键与Option+Q / 导出字幕Bug与�
   - `ReviewContextMenu.svelte`：在「收入个人词库」紧邻位置新增「记入风格校准」菜单项（同样带当前句时间码 `source`）。
 
 #### 前端 UI 彻底重做（`StyleMemoryView.svelte`、`LexiconView.svelte`、`StyleCaptureSheet.svelte`、`LexiconCaptureSheet.svelte`、`StyleHarvestSheet.svelte`）
-- [ ] **W2-5 全面根除 `--well` 灰框输入框，建立统一的 macOS Native Pro Studio 表单质感**：
+- [x] **W2-5 全面根除 `--well` 灰框输入框，建立统一的 macOS Native Pro Studio 表单质感**：
   - 所有文本 `<input>` / `<textarea>` / 搜索框 / 内联编辑框统一替换为：
     `background: var(--input-bg); border: 1px solid var(--well-line); box-shadow: var(--input-shadow);`
     Hover：`background: var(--input-bg-hover);`
     Focus：`background: var(--input-bg-focus); border-color: var(--accent-ui); box-shadow: 0 0 0 3px var(--accent-soft);`
   - 同时在 Light Mode 与 Pro Dark Mode 下双主题截图验证，确认无「灰雾禁用感」。
-- [ ] **W2-6 重做 `StyleMemoryView.svelte` 页面布局与交互**：
+- [x] **W2-6 重做 `StyleMemoryView.svelte` 页面布局与交互**：
   - **顶部录入卡（`--surface` 卡片 + `--shadow-card`）**：
     - 三列由单行截断 `<input>` 升级为**自适应高度的 2 行 `<textarea>`**（长日语/中文完整可见、不横向裁切），分别带清爽语义色标签（`日语原文` / `✕ AI 不理想（选填）` / `✓ 我的理想译文`）；
     - 支持 **`⌘↵`（或单行回车）直接提交入库**，提交成功后自动清空并焦点回填第一框、立即刷新顶部列表并给出明确 toast；失败/重复/更新均给出清晰反馈（绝不静默）；
@@ -154,21 +163,21 @@ scope: 风格校准与词库 / 全局快捷键与Option+Q / 导出字幕Bug与�
     - 支持**单击或点编辑按钮原地/弹窗编辑已有样本**（修复目前只能删不能改的痛点！）；
     - 每条清晰呈现三列排版 + 底部低调元信息（来源影片/时间码、置顶标记、命中次数），行内操作（置顶 / 编辑 / 复制 / 删除）Hover 浮现；
     - 底部「高频词译法偏好」升级为独立 `InsetGroup` 卡片，输入框同样改用 `--input-bg`。
-- [ ] **W2-7 重做 `LexiconView.svelte` 页面视觉与体验打磨**：
+- [x] **W2-7 重做 `LexiconView.svelte` 页面视觉与体验打磨**：
   - 统一升级顶部内联速记卡、搜索框、行内编辑框、`LexiconCaptureSheet` 全部改用 `--input-bg` 体系，消除灰框感；
   - 卡片模式升级为 `--surface` 质感浮卡 + 清晰排版层级（大字日语 `--font-cue` + 胶囊等宽罗马音 + 清晰可点编辑的中文释义 + 底部来源胶囊 + 点击展开例句）；
   - 增强「待补释义」工作流：点击卡片释义框保存后可按 `Tab` 快速跳下一张待补词条；列表模式增强列对齐与来源筛选（可按影片如 `GVH-710` / `DMOW-132` 过滤）。
 
 ### 2.3 验收标准与测试命令
 
-- [ ] 后端单测（`tests/test_server_style_memory.py` + `tests/test_translation_style.py`）：
+- [x] 后端单测（`tests/test_server_style_memory.py` + `tests/test_translation_style.py`）：
   - 用用户原句 `やばい すごい出ちゃう…やばい  やばやばやば`（双空格）、含 Tab/换行、超 240 字分别调用 `POST /api/style-memory/examples`，断言 100% 返回非空 `example` 对象且不产生重复条目。
   - 验证双语 SRT 导入后 `ai_initial` 非空。
-- [ ] 静默无窗口端到端回归（更新 `tools/shots/verify_style_memory.mjs` + 新增词库截图脚本）：
+- [x] 静默无窗口端到端回归（更新 `tools/shots/verify_style_memory.mjs` + 新增词库截图脚本）：
   - 在 Light 与 Dark 双主题下截屏 `StyleMemoryView`、`LexiconView`、`StyleCaptureSheet`、`LexiconCaptureSheet`，用 `read_image` 人工视觉验收；
   - 自动化断言双空格原句在前端点击「加入库」后清空表单、弹出 toast、列表首行立刻出现新条目；
   - 自动化断言编辑已有样本、核对台点击「记入风格校准」（即使 `ai_initial` 为空）并同步写回当前句译文均成功。
-- [ ] 门禁：`pytest tests/test_server_style_memory.py tests/test_translation_style.py` + `bash tools/check/tier.sh l0` + `cd desktop && npm run build && npm run check && npm run check:svelte && npm run test:main`。
+- [x] 门禁：`pytest tests/test_server_style_memory.py tests/test_translation_style.py` + `bash tools/check/tier.sh l0` + `cd desktop && npm run build && npm run check && npm run check:svelte && npm run test:main`。
 
 ---
 
