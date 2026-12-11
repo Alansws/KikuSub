@@ -40,10 +40,19 @@ EXIT_JOB_FAILED = 4
 
 
 class CliError(Exception):
-    def __init__(self, message: str, code: int = EXIT_USAGE, *, status: int | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        code: int = EXIT_USAGE,
+        *,
+        status: int | None = None,
+        error_code: str = "",
+    ) -> None:
         super().__init__(message)
+        # `code` 是进程退出码；`error_code` 是服务端给的稳定错误码（JOB_BUSY 等）。
         self.code = code
         self.status = status
+        self.error_code = error_code
 
 
 # --------------------------------------------------------------------------- 运行期发现
@@ -152,16 +161,20 @@ class Client:
             payload = exc.read()
             detail = ""
             errors: list[str] = []
+            error_code = ""
             try:
                 parsed = json.loads(payload.decode("utf-8"))
                 detail = str(parsed.get("detail") or "")
+                error_code = str(parsed.get("code") or "")
                 errors = [str(item) for item in (parsed.get("errors") or [])]
             except (ValueError, UnicodeDecodeError):
                 detail = payload.decode("utf-8", "replace")[:400]
             message = detail or f"HTTP {exc.code}"
             if errors:
                 message += "\n  - " + "\n  - ".join(errors)
-            raise CliError(message, EXIT_USAGE, status=exc.code) from exc
+            raise CliError(
+                message, EXIT_USAGE, status=exc.code, error_code=error_code
+            ) from exc
         except urllib.error.URLError as exc:
             raise CliError(f"连接 KikuSub 失败：{exc.reason}（App 可能刚退出）", EXIT_NOT_RUNNING) from exc
 
@@ -5683,7 +5696,8 @@ def main(argv: list[str] | None = None) -> int:
         args.func(client, args)
         return 0
     except CliError as exc:
-        print(f"kikusub: {exc}", file=sys.stderr)
+        prefix = f"[{exc.error_code}] " if exc.error_code else ""
+        print(f"kikusub: {prefix}{exc}", file=sys.stderr)
         return exc.code
     except KeyboardInterrupt:
         print("kikusub: 已中断", file=sys.stderr)
