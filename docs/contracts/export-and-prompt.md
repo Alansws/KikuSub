@@ -63,16 +63,21 @@
   为标准 Rec.709 SDR，SDR 原样保留）/ `bt709` / `keep`。运行时探测 FFmpeg 滤镜能力：内置静态 FFmpeg 9.1
   带 `zscale` 时走 `zscale + tonemap=hable`，Homebrew FFmpeg 缺 `zscale` 时自动回退 `colorspace=all=bt709`，
   并显式写入标准 `bt709` 元数据，杜绝 8-bit 视频残留 `bt2020/arib-std-b67` 标签导致偏色发灰。
-- **码控两态：画质优先（CQ）/ 码率优先（ABR）（2026-12 新增，对标 HandBrake）**：
+- **码控两态：画质优先（CQ）/ 码率优先（ABR）**（2026-12 新增，Wave 5 重做口径）：
   - `ExportOptions.rate_control` 两态，默认 `quality`（恒定质量）。**体积不是输入**：
     同长度两个源可以差 60%，所以 `plan_export()` 在 CQ 下返回 `video_bitrate=0` +
     `bitrate_estimated=True`，界面照实说「体积待试算」，**不许编一个数字**。
-  - 统一画质刻度 `quality` = **0–100，高 = 好**（UI 只有这一个滑杆）。内部两套原生刻度方向相反：
-    软编 `quality_to_crf()` = `51 - 0.35q`（0–51，低 = 好），硬编 `quality_to_vt_q()`
-    是 0–100（高 = 好）。**禁止**把同一个数字同时传给 `-crf` 和 `-q:v`。
-    锚点来自本机实测：`q=84 → RF 21.6 → 硬编 CQ 60/61`（h264 q60≈x264 crf22 的 4.33 Mbps；
-    hevc q60≈x265 crf21.4 的 2.67 Mbps）。四个快捷档 = 78 / 84 / 90 / 96（RF 23.7 / 21.6 / 19.5 / 17.4），
-    点档位写的是画质值，不再是码率倍率。
+  - **感知 5 档**（`core/export_codec.py::QUALITY_TIERS`，界面只列这 5 个）：
+    `compact`(12) / `standard`(38，默认) / `high`(58) / `near_lossless`(79) / `archive`(95)，
+    每档同时给出 x264 CRF、x265 CRF 与 VT `-q:v`（24/21.5/19.5/17.5/16 · 26/23/21/19/17 ·
+    66/71/76/80/82）。旧 key `small / balanced / high / ultra` 由
+    `LEGACY_PRESET_ALIASES` 平滑映射（四个旧档位的实测画质刚好落在
+    compact/standard/high/near_lossless 上），历史快照与 CLI 不破。
+  - **统一画质刻度 `quality` = 0–100（高 = 好），但只映射「有效安全带」**：
+    滑杆 1–100 → x264 `RF 25.0 → 15.5`、x265 `RF 27.0 → 16.5`、VT `q 58 → 84`
+    （`_CRF_ANCHORS` / `_VT_Q_ANCHORS` 分段线性插值）。旧曲线 `51 - 0.35q` 在左端给
+    `RF 51`（马赛克），是用户报障「画质 0–100 误导」的根因，**禁止恢复**。
+    软编与硬编刻度方向相反，**禁止**把同一个数字同时传给 `-crf` 和 `-q:v`。
   - **CQ 下编码参数只给 `-crf`（软编）或 `-q:v`（硬编），绝不带 `-b:v` / `-maxrate` / `-bufsize`**：
     带上限等于给复杂画面设天花板，那就退回「恒定码率把画面压崩」的老问题。
   - **ABR 是平均码率，不是恒定码率**：`-b:v` + `-maxrate 1.45×` + `-bufsize 2.5×`，
@@ -80,11 +85,17 @@
     所以**不做 2-pass**（单遍 vs 两遍：4.03 vs 3.97 Mbps，只准 0.1% 却慢一倍）。
   - `bitrate_kbps = 0` 时回退到档位阶梯（`compute_video_bitrate()`，按有效像素面积 / 帧率 / 编码效率算，
     竖屏 1080×1920 不再误套 4K 码率），保证老请求与「自动」口径不变。
+  - **ABR 防呆护栏**（Wave 5）：`safe_bitrate_window()` 用 `bpp` 下限推安全区间
+    （H.264 `0.055` / H.265 `0.038` bits/px/frame；1080p30 H.264 ≈ 3.4 Mbps），
+    `bitrate_health()` 判 `low / ok / high`（`low` = 会明显糊块，`high` = 高于原片 1.5 倍白占体积）。
+    `plan_export()` 回 `source_video_bitrate / bitrate_bpp / safe_min_kbps / safe_max_kbps /
+    bitrate_health / bitrate_hint`，界面给「原片 0.7× / 1.0× / 1.25×」快捷档与一键修正按钮。
+    **禁止**只给一个裸 kbps 输入框而不给原片码率参照。
   - **CQ 的体积只能采样试编**：`POST /api/export/estimate` → `estimate_output_size()`
-    取片长 15% / 50% / 85% 三处各 6 秒，用最终参数真编后按「样本字节 / 样本秒数 × 全片」外推
-    （1080p 约 2–4 秒；实测 46.5 MB vs 实际 48.2 MB，误差 −3.5%）。界面显示 `≈ 46.5 MB（±20%）`，
+    取片长 15% / 50% / 85% 三处各 6 秒，用**最终解析出的引擎**（硬编 / 软编）真编后按
+    「样本字节 / 样本秒数 × 全片」外推（1080p 约 2–4 秒）。界面显示 `≈ 46.5 MB（±20%）`，
     没试算就写「随画面浮动」，**不许拿码率反推**。
-  - 文件名带码控标签：CQ 为 `.cq84`、ABR 为 `.8M`；仅封装仍沿用旧档位名（画质无从谈起）。
+  - 文件名带码控标签：CQ 为 `.cq38`（滑杆值）、ABR 为 `.8M`；仅封装仍沿用旧档位名（画质无从谈起）。
 - **硬字幕管线：单路 `ffconcat` 透明字幕流（2026-12 重做，取代精灵图）**：
   - 每句非空字幕各渲染一张紧凑透明 PNG（`ThreadPoolExecutor` 并行，worker 数随性能档位
     `quiet=2 / balanced=4 / max=min(8,cores)`），按精确起止时间写一份 `ffconcat`
@@ -100,32 +111,47 @@
     最后一个镜头被砍掉。回归：`tests/test_export.py::test_burn_subtitle_timing_and_full_duration`
     （同时锁紧挨两句、0.1 秒超短字幕、句后立刻消失、成片总时长）。
     `burn` 的章节输入序号 = `1 + 精灵/附加输入数 + (concat 流存在则 1)`。
-- **编码管线与性能三档（2026-12 重建，全部有基准数字）**：
+- **编码引擎三态与性能三档**（2026-12 重建；Wave 5 把「引擎」与「性能」解耦）：
+  - **编码引擎 `encoder_engine`（默认 `auto`）**：`auto` 的推荐口径由
+    `export_codec.resolve_engine()` 决定 —— H.265 走硬编；H.264 画质优先在 `quiet`
+    走硬编、其余走 **libx264 CRF**（同体积暗部/纹理优于硬编 CQ）；H.264 码率优先走硬编。
+    `hardware` / `software` 为强制指定；没有 VideoToolbox 的平台（Linux/CI）一律回落软编。
+  - **性能档位只决定资源占用，不再换画质**：`quiet` = `-power_efficient 1` + 2 滤镜线程
+    + nice 10；`balanced` = 全速硬编 / `libx264|libx265 -preset medium` + nice 5；
+    `max` = `-power_efficient 0` + 不限线程 + nice 0。**`max` 档禁止再塞
+    `-prio_speed 1`（高画质档）或把 H.264 降成 `veryfast`**——那是用户报障的「性能拉满
+    反而更糊」。仅「码率优先 + 低于 high 档」的速度导向组合允许 `-prio_speed`。
+  - **VideoToolbox 增强参数（探测后启用，探测不到自动省略）**：两路硬编统一
+    `-spatial_aq 1`（空间自适应量化），`h264_videotoolbox` 额外 `-coder cabac`。
+    **SDR 一律 8-bit，main10 只给 HDR「保持原色彩」**：W5-1 实测同 q 下 10-bit 体积
+    +40%～75%（q55 3.06→5.48 Mbps、q62 4.38→8.70 Mbps）；按等 VMAF 虽省约 14%，
+    但要把 q 整体下移约 12 点且随素材漂移，体积不再可预测。
+    回归：`tests/test_export_codec.py::test_10bit_is_reserved_for_hdr_passthrough`。
   - **同尺寸同比例绝不插 `scale`**：`compose_video_filter()` 在 `src_w==dst_w && src_h==dst_h`
     时直接 `setpts + setsar`，跳过 `scale=…:flags=lanczos`。旧实现无条件缩放，逼每帧
     `GPU→CPU` 拷贝 + 6-tap 重采样 + 回传。
   - **macOS `soft` 零拷贝**：`platform == Darwin` + `mode == soft` + 非 HDR 映射 +
-    `aspect == source` + 分辨率不变时，加 `-hwaccel videotoolbox -hwaccel_output_format
-    videotoolbox_vld`，**不加 `-pix_fmt`**（加了 FFmpeg 会插 auto_scale 并报
-    "Impossible to convert"），帧全程留在 Apple Media Engine 显存里直入硬编。
-    自动回退链保持：零拷贝硬管线 → 硬解+硬编 → 软解+硬编 → 软解+软编。
+    `aspect == source` + 分辨率不变 + **解析出的引擎是硬编**时，加
+    `-hwaccel videotoolbox -hwaccel_output_format videotoolbox_vld`，**不加 `-pix_fmt`、
+    也不加 `-color_*`**（两者都会让 FFmpeg 插 `auto_scale`，报
+    "Impossible to convert between videotoolbox_vld and yuv420p"），帧全程留在
+    Apple Media Engine 显存里直入硬编。自动回退链保持：零拷贝硬管线 → 硬解+硬编 →
+    软解+硬编 → 软解+软编。
   - **`-allow_sw 0`**：硬件编码候选一律禁软回退，失败由外层 `variants` 显式回退到
     `libx264`/`libx265`。旧 `-allow_sw 1` 会在参数不兼容时静默切到极慢的软件实现。
   - **回退必须留痕、不许静默**：每次回退记一条 `log.warning`，写明第几次尝试 / 共几次、
     模式 / 编码 / 档位与失败原因最后一行；成功后再记一条 `log.info` 说明实际管线
     （`零拷贝=…  音频直通=…`）。「怎么突然这么慢」必须能在日志里查出来，
     回归见 `tests/test_export_pro.py::test_hardware_fallback_leaves_a_warning`。
-  - **VT 显式档位**：`hevc/h264_videotoolbox` 按 `quiet`（`-power_efficient 1`）/
-    `balanced` / `max`（`-prio_speed 1 -power_efficient 0`）传参。实测 `-prio_speed 1`
-    让 1080p 60s HEVC 从 8.4s → 5.0s。**`max` 档 h264 优先 `libx264 -preset veryfast`**
-    （实测 ~15×，硬编恒为 ~7.4× 且不受任何 VT 选项影响）。
   - **`-threads N` 禁止用于限速**：它同时钉死解码、滤镜与软编帧线程（实测 `libx264
     -threads 2/4` 把 3.5s 拖到 7.5s）。三档只收敛 `-filter_threads`，编码器线程交还 FFmpeg，
     其余靠 `nice`。
   - **音频直通**：源音轨是 AAC/MP3/AC3/EAC3/ALAC 时 `-c:a copy`，不再整片重编。
   - **禁止**混用 `taskpolicy -b` 锁 E 核（实测 `zscale` 掉速 10 倍）。
-  - 基准与取舍数字见 `docs/export-benchmark-2026-12.md`；改编码参数必须重跑
-    `tools/eval/bench_export.py` 并同步 `_baseline_speed_x()` 的实测表。
+  - 基准分成两支，都要跑：
+    - `tools/eval/bench_export_quality.py` 量**画质**（VMAF/SSIM/体积/bpp，同段 FFV1 无损对拍）；
+    - `tools/eval/bench_export.py` 量**速度**（soft/burn × 编码 × 三档）。
+    改编码参数必须重跑并同步 `_baseline_speed_x()` 与 `docs/export-benchmark-2026-12.md`。
 - **进度与完成态：固定 64px 任务条 + 清单弹层（2026-12-10 重做）**：
   舞台底部不再是「规格卡 / 进度卡 / 完成卡」三张可增可减的卡，而是**一条永远
   存在、永远 64px 的任务条**（`components/export/ExportStageStatus.svelte`）。

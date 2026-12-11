@@ -351,6 +351,33 @@ scope: 风格校准与词库 / 全局快捷键与Option+Q / 导出字幕Bug与�
 
 ## Wave 5：视频压制与导出参数体系重构（高性能 + 防呆防崩）（问题 3B）
 
+> **执行记录（2026-12-12，分支 `feat/wave5-encode-params`）**：W5-1～W5-5 全部落地。
+> 实测基准脚本 `tools/eval/bench_export_quality.py` 对 52 个编码组合逐帧 VMAF/SSIM 对拍
+> （`言叶之庭` 1080p 暗部树影 + 人物 + 高频纹理 20s），结论写入
+> `docs/export-benchmark-2026-12.md` §5：
+> ① 感知 5 档的 VT 锚点按「等 VMAF」校准为 **66/71/76/80/82**（旧文档 60/66/72/78/84
+> 偏低）；② `-spatial_aq 1` 在本机 VMAF/码率**无可测差异**（保留但不作画质承诺）；
+> ③ SDR 不默认 10-bit——同 q 体积 **+40%～75%**（推翻「+5%」假设），main10 只留给
+> HDR「保持原色彩」；④ H.264 画质优先默认软编（同画质比硬编省约 14%），H.265 默认硬编
+> （软编仅 1.8×，硬编 8.2×）。
+> 落地：抽出 `core/export_codec.py`（码率阶梯 / 画质换算 / 编码器参数 / 性能预算 /
+> 防呆护栏），`core/video_export.py` 3264 → **3122** 行（BUDGET 同步下调）；
+> 新增 `encoder_engine` 三态（auto/hardware/software）与「性能档不再换画质」
+> （高画质档禁止 `-prio_speed`、H.264 不再降 `veryfast`）；VT 参数按能力探测启用
+> `-spatial_aq 1` / `-coder cabac`；ABR 新增 `bpp` 下限、原片码率参照、安全区间与
+> `bitrate_health`；修复零拷贝路径被 `-color_*` 触发 `auto_scale` 而静默回退的隐患
+> （顺带让零拷贝真正生效）。
+> 验证：新增 `tests/test_export_codec.py` 26 例 + 扩写 `tests/test_export_quality.py`
+> （42 例全绿），`tests/test_export*.py` 65 例全绿；前端新增
+> `desktop/test/exportPresets.test.mjs` 并更新 `exportRateControl.test.mjs`；
+> 无窗口回归 `verify_export_layout` / `verify_export_stage_height` /
+> `verify_export_interactions` / `verify_export_rate_control` 全过；
+> Light/Dark 双主题证据见 `tools/shots/capture_export_rate_plan.mjs`
+> （`quality` / `abr-guard` / `engine` 三态 × 两主题）。
+> 大文件：`api.ts` 3397 → 3214（导出 API 类型搬进 `lib/exportApi.ts`）、
+> `store.svelte.ts` 2984 → 2975（编码三动作搬进 `exportRateControl.svelte.ts`）。
+
+
 ### 5.1 深度技术诊断（实测现状问题）
 
 1. **画质 0–100 滑杆存在严重认知陷阱**：

@@ -208,7 +208,12 @@ DOC_SIZE_BUDGET = {
     #   不变量都是「改之前不知道就会踩」的（FreeType 不做逐字回退 / 禁止 fontTools /
     #   整行统一基线 / 两遍绘制 / ASS 的 Default 要换安全字体），无法再压进测试名里。
     #   实测 46_583，按「实测值 + 约 100 字节余量」登记。其余条目不动。
-    "docs/contracts/export-and-prompt.md": 46_700,
+    # 2026-12-12（Wave 5）：码控口径整块重写——感知 5 档与旧 key 映射、安全带滑杆
+    #   （RF 25→15.5 / VT q 58→86）、ABR 的 bpp 防呆、编码引擎三态与「性能档不再换画质」、
+    #   VT 的 spatial_aq/cabac/main10、零拷贝为什么不能带 -color_*。这些全是「改之前
+    #   不知道就会踩」的不变量（旧曲线/旧 -prio_speed 都出过用户可见事故），
+    #   实测 49_006，按「实测值 + 约 50 字节余量」登记。其余条目不动。
+    "docs/contracts/export-and-prompt.md": 49_060,
     "docs/contracts/desktop-lifecycle.md": 27_000,
     "docs/contracts/params-and-presets.md": 19_000,
     "docs/contracts/in-progress.md": 10_000,
