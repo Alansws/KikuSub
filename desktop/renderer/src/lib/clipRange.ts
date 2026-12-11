@@ -113,6 +113,9 @@ export function safeClipLabel(text: string, maxLen = 48): string {
     .trim()
     .replace(/[\s\\/:*?"<>|;#$\u0000-\u001f]+/g, '-')
     .replace(/-{2,}/g, '-')
+    // `+` 是合并标签的语义分隔符（`章节二+章节三`）：空格先变 `-` 会拼出
+    // `章节二-+-章节三`，这一步把它收回来（与 `core.clip_range.safe_label` 同序）
+    .replace(/-?\+-?/g, '+')
     .replace(/^[-._]+|[-._]+$/g, '');
   return cleaned.slice(0, maxLen).replace(/^[-._]+|[-._]+$/g, '');
 }
