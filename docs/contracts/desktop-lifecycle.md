@@ -155,6 +155,27 @@
 - 设置页「清理旧日志」走 `POST /api/diagnostics/log/clean`，是同一份 `prune_logs()`；
   不要为了“清空”去 truncate 活动日志（会破坏 handler 的 inode/offset）。
 
+#### 诊断包（2026-12-11）
+
+用户唯一会**原样发给外人**的产物，所以脱敏是契约而不是实现细节。
+
+- 落盘 `{output_dir}/diagnostics/kikusub-diag-YYYYmmdd-HHMMSS.zip`，权限 `0600`，
+  只保留最近 5 份（`prune_bundles`）。**不写 `export_dir`**，避免污染字幕/成片目录。
+- 接口：`POST /api/diagnostics/bundle`（返回路径，不流式下载）、`GET`（列最近 5 份）、
+  `DELETE /{name}`（只接受 `^kikusub-diag-\d{8}-\d{6}\.zip$`，防路径穿越）。
+  UI 拿到路径后调已有的 `revealInFinder`；CLI 是 `kikusub diag bundle`。
+- **三道闸**：① 白名单构造（`routes_settings._diag_session_summary` 只读计数与版本号，
+  **不是**从完整状态里过滤键——过滤是 fail-open）；② 值级正则（`sk-…` / `Bearer` /
+  `token=`）；③ 路径脱敏（home→`~`、`/Users/<name>`→`/Users/<user>`）。
+  **每个成员写进 zip 前都要过一遍**，日志也在内。
+- `sensitive` 模式把媒体名替换为 `<media:sha1前8位>.<ext>`，并把原 stem 作为 `mask`
+  传进 `build_bundle`——只打码 `project/*.json` 没有意义，片名主要在日志里。
+- 上限 8 MB：单个日志 2 MB / 2000 行，从**头部**截断保留最近的；裁了什么写进
+  `manifest.truncated`。`manifest.json` 永远完整，带每个成员的 sha256。
+- **同源**：`stage=` 打点（`core/obs.py`）与错误码（`server/errors.py`）是这份材料的
+  检索主轴——`grep 'stage='` 看阶段耗时，`grep 'ok=false'` 看失败阶段与 `error_code`。
+  新增埋点或错误码时不需要改诊断包，它会自动带上。
+
 ### 3.7 窗口可见性：验证一律无窗口（2026-11-16 用户红线）
 
 用户的原话是「每次改个功能都反复弹 Electron 窗口，干扰这台电脑上别的事，之后不许再弹」。

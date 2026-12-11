@@ -22,6 +22,7 @@ import base64
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 import time
@@ -2345,6 +2346,65 @@ def cmd_diff(client: Client, args) -> dict:
             max_widths=[6, 8, 8, 6, 36, 36],
         )
     )
+    return payload
+
+
+def cmd_diag_bundle(client: Client, args) -> dict:
+    """一键诊断包：把日志 / 环境 / 工程结构打成一个 zip 交给 AI 或开发者。
+
+    默认包含日志（片名会出现在里面，但 home 路径与本机用户名已脱敏）；
+    `--sensitive` 额外把媒体名替换成 `<media:sha1前8位>`，`--no-logs` 直接不带日志。
+    """
+    action = getattr(args, "diag_action", "bundle") or "bundle"
+
+    if action == "list":
+        payload = client.get("/api/diagnostics/bundle")
+        if args.json:
+            _json_out(payload)
+            return payload
+        items = payload.get("bundles") or []
+        if not items:
+            print(
+                f"还没有诊断包  ·  目录 {payload.get('dir')}"
+                f"  ·  最多保留 {payload.get('keep')} 份"
+            )
+            return payload
+        print(f"诊断包目录  {payload.get('dir')}  ·  最多保留 {payload.get('keep')} 份")
+        for item in items:
+            print(f"  {item['name']}  {item['bytes'] / 1048576:.2f} MB")
+        return payload
+
+    payload = client.post(
+        "/api/diagnostics/bundle",
+        {"sensitive": bool(getattr(args, "sensitive", False)), "include_logs": not args.no_logs},
+    )
+    path = str(payload.get("path") or "")
+    out_dir = str(getattr(args, "out", "") or "").strip()
+    if out_dir and path:
+        target_dir = Path(out_dir).expanduser()
+        target_dir.mkdir(parents=True, exist_ok=True)
+        target = target_dir / Path(path).name
+        try:
+            shutil.copy2(path, target)
+        except OSError as exc:
+            raise CliError(f"复制诊断包到 {target_dir} 失败：{exc}") from exc
+        payload["path"] = str(target)
+        path = str(target)
+
+    if args.json:
+        _json_out(payload)
+        return payload
+
+    redactions = payload.get("redactions") or {}
+    print(
+        f"诊断包  {path}\n"
+        f"  {payload.get('bytes', 0) / 1048576:.2f} MB  ·  {payload.get('entries', 0)} 个文件"
+        f"  ·  脱敏 paths={redactions.get('paths', 0)} secrets={redactions.get('secrets', 0)}"
+        f" values={redactions.get('values', 0)}"
+    )
+    if payload.get("truncated"):
+        print(f"  已裁剪：{', '.join(payload['truncated'])}")
+    print("  含 README.txt 与 manifest.json（每个成员的 sha256）；不含字幕正文与密钥。")
     return payload
 
 
@@ -5408,6 +5468,26 @@ def build_parser() -> argparse.ArgumentParser:
     diag_p.add_argument("--events", action="store_true", help="附带最近事件流（零正文）")
     diag_p.add_argument("--max-events", type=int, default=120, help="--events 最多附带条数")
     diag_p.set_defaults(func=cmd_diag)
+
+    # `diag bundle` / `diag bundles`：把"复现要用的东西"打成一个 zip。
+    # 挂在 `diag` 下而不是新开顶层命令，是因为两者回答的是同一个问题
+    # （"这次到底发生了什么"），只是粒度不同：摘要 vs 全量材料。
+    diag_sub = diag_p.add_subparsers(dest="diag_action", required=False)
+    diag_bundle_p = diag_sub.add_parser(
+        "bundle", parents=[child], help="生成诊断包 zip（日志/环境/工程结构 + README + manifest）"
+    )
+    diag_bundle_p.add_argument("--out", default="", help="额外复制一份到指定目录（如 ~/Desktop）")
+    diag_bundle_p.add_argument("--no-logs", action="store_true", help="只导环境 + 工程结构，不带日志")
+    diag_bundle_p.add_argument(
+        "--sensitive",
+        action="store_true",
+        help="媒体名打码为 <media:sha1前8位>，并从日志里一并抹掉",
+    )
+    diag_bundle_p.set_defaults(func=cmd_diag_bundle, diag_action="bundle")
+    diag_files_p = diag_sub.add_parser(
+        "bundles", parents=[child], help="列出已生成的诊断包（只保留最近 5 份）"
+    )
+    diag_files_p.set_defaults(func=cmd_diag_bundle, diag_action="list")
 
     relay = sub.add_parser(
         "relay",
