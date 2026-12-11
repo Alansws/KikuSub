@@ -11,6 +11,13 @@
 
 真的需要放宽时（例如确认没有可抽的纯逻辑）：调大这里的数字，并在提交信息里写清理由。
 那一步本身就是提醒——"又在 4000 行文件里加东西了"。
+
+2026-12-11（G3）把范围从"两个前端文件"扩到 **15 个**：`core/` 里最大的 6 个、
+`server/` 里最大的 4 个、`main.cjs`、`lib/api.ts`、`tools/kikusub/kikusub.py`，
+加上原有的两个前端文件。挑这 15 个的理由不是"行数好看"，而是它们属于
+「AI 要先读几千行才能动手」的重灾区：core/server/main/api/CLI 每一处改动都要跨
+多个职责簇。`views/` 与 `components/` 的另外 15 个千行文件**刻意不冻结**——
+界面迭代频繁，硬冻结只会让人天天改预算，反而让这条守卫失去威慑。
 """
 
 from __future__ import annotations
@@ -18,7 +25,6 @@ from __future__ import annotations
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-SRC = REPO_ROOT / "desktop" / "renderer" / "src"
 
 # 2026-11-13 冻结值。只许下调；上调要在提交信息里说明为什么这次没法抽。
 # 2026-11-14：新增「断句重排」视图，`View` 联合类型必须多一行（没有可抽的纯逻辑）。
@@ -126,30 +132,50 @@ BUDGET = {
     # 2026-12-11（无极倍速）：`ReviewTransport` 的 `rate` / `onresetRate` 两个 props
     #              下线，接线由新组件 `ReviewRateControl.svelte` 自己读 store 完成；
     #              ReviewView 净 −2（1771 → 1769），预算按实测下调。
-    "lib/store.svelte.ts": 2984,
-    "views/ReviewView.svelte": 1769,
+    # ---- 2026-12-11（G3）：下面 13 个按当日实测值冻结，只许降。
+    # core/ 里最大的 6 个（职责簇最多的那几个）：
+    "core/video_export.py": 3568,
+    "core/transcribe.py": 2289,
+    "core/ai_local_batch.py": 2177,
+    "core/qwen_ctc.py": 1786,
+    "core/agent_diag.py": 1227,
+    "core/lexicon.py": 1078,
+    # server/ 里最大的 4 个（路由 + 单槽任务 + 会话状态）：
+    "server/routes_ai.py": 3227,
+    "server/jobs.py": 2471,
+    "server/sessions.py": 2121,
+    "server/routes_cues.py": 1599,
+    # 主进程 / 前端传输层 / 对外 CLI：
+    "desktop/main/main.cjs": 1963,
+    "desktop/renderer/src/lib/api.ts": 3426,
+    "tools/kikusub/kikusub.py": 5788,
+    # ---- 原有两条（前端，2026-11-13 起冻结）：
+    "desktop/renderer/src/lib/store.svelte.ts": 2984,
+    "desktop/renderer/src/views/ReviewView.svelte": 1769,
 }
 
 
-def _line_count(path: Path) -> int:
-    return len(path.read_text(encoding="utf-8").splitlines())
+def _line_count(rel: str) -> int:
+    return len((REPO_ROOT / rel).read_text(encoding="utf-8").splitlines())
 
 
 def test_big_files_do_not_grow():
     offenders: list[str] = []
 
     for rel, budget in BUDGET.items():
-        path = SRC / rel
+        path = REPO_ROOT / rel
         assert path.exists(), f"预算表里的文件不见了：{rel}（改路径时同步更新 BUDGET）"
-        now = _line_count(path)
+        now = _line_count(rel)
         if now > budget:
             offenders.append(f"{rel}: {now} 行（预算 {budget}，超出 {now - budget}）")
 
     assert offenders == [], (
-        "这两个文件已经太大，不允许继续变长：\n"
+        "这些文件已经太大，不允许继续变长：\n"
         + "\n".join(offenders)
-        + "\n\n做法：先把**这次功能要用到的**纯逻辑抽到 `desktop/renderer/src/lib/` 下的新文件"
-        "（单独一个 commit，行为不变、`npm run check` 与 `check:svelte` 数字不涨），再在原文件里接线。\n"
+        + "\n\n做法：先把**这次功能要用到的**纯逻辑抽出去（单独一个 commit，行为不变），"
+        "再在原文件里接线。前端抽到 `desktop/renderer/src/lib/`（`npm run check` 与 "
+        "`check:svelte` 数字不涨）；Python 抽到同层的纯函数模块（`core/` 内按域，"
+        "`server/` 内走 `payloads.py` 一类），CLI 按命令族拆。\n"
         "抽完把 tests/test_big_file_budget.py 里的 BUDGET 下调。\n"
         "确实没有可抽的纯逻辑时，才调大 BUDGET，并在提交信息里写清理由。"
     )
@@ -160,7 +186,7 @@ def test_budget_is_not_stale():
     stale: list[str] = []
 
     for rel, budget in BUDGET.items():
-        now = _line_count(SRC / rel)
+        now = _line_count(rel)
         if now < budget - 100:
             stale.append(f"{rel}: 现在 {now} 行，预算还写着 {budget}")
 
