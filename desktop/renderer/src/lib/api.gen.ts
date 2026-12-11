@@ -814,6 +814,7 @@ export interface SubtitleStylePayload {
   outline_color?: string;
   secondary_scale?: number;
   secondary_fill?: string;
+  secondary_font?: string;
 }
 
 export interface SynthesizeRequest {

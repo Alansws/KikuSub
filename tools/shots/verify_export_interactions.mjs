@@ -268,6 +268,33 @@ const EVAL = String.raw`
       buttonByText(document.querySelector('.inspector-head'), '导出字幕')?.click();
       await sleep(600);
       const subtitlePanel = Boolean(document.querySelector('.inspector-body'));
+
+      // ---- W1：轨道按钮真的可点 + 只一颗主按钮 + 摘要同步 ----
+      const trackSeg = document.querySelector('[aria-label="字幕文件轨道"]');
+      const trackBtn = (label) =>
+        [...(trackSeg?.querySelectorAll('button') ?? [])].find((b) => text(b) === label);
+      const selectedTrack = () =>
+        [...(trackSeg?.querySelectorAll('button') ?? [])]
+          .find((b) => b.getAttribute('aria-selected') === 'true');
+      const dockSummaryText = () => text(document.querySelector('.foot-summary'));
+      const mainButtons = () =>
+        [...document.querySelectorAll('.go-btn')].filter((b) => /导出(字幕|本段字幕|中…)/.test(text(b)));
+      const trackStates = {};
+      for (const label of ['原文', '译文', '双语']) {
+        trackBtn(label)?.click();
+        await sleep(360);
+        trackStates[label] = {
+          selected: text(selectedTrack()),
+          ariaSelected: selectedTrack()?.getAttribute('aria-selected'),
+          summary: dockSummaryText(),
+        };
+      }
+      const subtitleButtons = {
+        total: mainButtons().length,
+        inPanel: document.querySelectorAll('.inspector-body .go-btn').length,
+        inDock: document.querySelectorAll('.inspector-foot .go-btn').length,
+      };
+
       buttonByText(document.querySelector('.export-inspector'), 'ASS')?.click();
       await sleep(500);
       const assHasStyle = Boolean(
@@ -275,8 +302,7 @@ const EVAL = String.raw`
           (el.textContent || '').includes('字幕样式'),
         ),
       );
-      buttonByText(document.querySelector('.inspector-head'), '导出成片')?.click();
-      await sleep(400);
+      // 留在「导出字幕」页签收尾：截图直接记录单主按钮 + 双语选中态（W1 证据）。
 
       return {
         ok: true,
@@ -301,6 +327,7 @@ const EVAL = String.raw`
 
         },
         tabs: { subtitlePanel, assHasStyle },
+        wave1: { trackStates, subtitleButtons },
         progressUi,
       };
     } catch (err) {
@@ -329,7 +356,18 @@ function ensureSeed() {
   const seedPath = path.join(BASE, 'seed.json');
   fs.writeFileSync(
     seedPath,
-    JSON.stringify({ mediaPath: MEDIA, cues: CUES, chapters: CHAPTERS, devApi: true }, null, 2),
+    JSON.stringify(
+      {
+        mediaPath: MEDIA,
+        cues: CUES,
+        chapters: CHAPTERS,
+        // W1：译文轨，确保「译文 / 双语」轨道按钮可用（默认种子无译文会被禁用）。
+        translations: { lang: 'zh-Hans', texts: CUES.map((cue) => `译:${cue.text}`) },
+        devApi: true,
+      },
+      null,
+      2,
+    ),
     'utf8',
   );
   return seedPath;
@@ -453,6 +491,27 @@ check('D3：再点一次能恢复', c.shownAfterToggle === true, c);
 // ---- 右侧 2 页签 ----
 check('D2：「导出字幕」页签可打开', result.tabs.subtitlePanel === true, result.tabs);
 check('D2：ASS 时内联出现字幕样式（不是平级页签）', result.tabs.assHasStyle === true, result.tabs);
+
+// ---- W1：导出字幕轨道 / 主按钮 / 摘要 ----
+const w1 = result.wave1;
+for (const label of ['原文', '译文', '双语']) {
+  const state = w1.trackStates?.[label];
+  check(
+    `W1：点「${label}」能真实切换（aria-selected=true 且不再回弹）`,
+    state?.selected === label && state?.ariaSelected === 'true',
+    state,
+  );
+  check(
+    `W1：选「${label}」后 dock 摘要同步显示`,
+    typeof state?.summary === 'string' && state.summary.includes(label),
+    state,
+  );
+}
+check(
+  'W1：屏幕上只有 1 颗「导出字幕」主按钮（面板里那颗已删）',
+  w1.subtitleButtons?.total === 1 && w1.subtitleButtons?.inPanel === 0 && w1.subtitleButtons?.inDock === 1,
+  w1.subtitleButtons,
+);
 
 // ---- §4.5 进度/完成卡 ----
 check('舞台任务条存在且空闲态', result.progressUi.hasStatus && result.progressUi.state === 'idle', result.progressUi);

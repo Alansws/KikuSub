@@ -74,6 +74,7 @@ node tools/shots/capture_ai_workbench.mjs --out /tmp/ai-current --compare docs/i
 | `capture_ai_workbench.mjs` | AI 三页视觉基线矩阵（润色 / 断句重排 / 双引擎复核） |
 | `capture_lexicon_ui.mjs` | 个人词库新版界面的双主题取证截图（2026-12-11 极简重构） |
 | `capture_palettes.mjs` | 色板取证截图（无窗口）。2026-11-26 第二阶段 Batch 3 |
+| `capture_style_memory_ui.mjs` | 「风格校准库」双主题取证截图（录入卡 / 工具条 / 清单 / 采集确认条，2026-12-11 Wave 2） |
 | `capture_review_inspector.mjs` | 核对台检查器取证 + 回归：朱红质检徽标、朗读 ⚙ 展开面板、收整后的右栏底部 |
 | `capture_transcribe_states.mjs` | 转写页底部执行栏三态取证（运行中带进度条 / 失败报错 / 待开始） |
 | `capture_tts_popover.mjs` | 双主题取证：核对台「TTS 弹层展开」与「顶栏三按钮」的静默截图（2026-12-10） |

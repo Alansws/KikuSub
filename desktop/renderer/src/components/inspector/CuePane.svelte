@@ -301,17 +301,37 @@
           合为单行
         </button>
       {/if}
-      {#if hasStyleDiff(play.selected)}
-        <MacButton
-          variant="ghost"
-          size="sm"
-          class="ai-btn"
-          data-style-capture
-          onclick={() => openStyleCapture()}
-          title="把「AI 初译 vs 你改后的译文」记进风格校准库：下次翻译按你的修法对齐"
-        >
-          记入风格校准
-        </MacButton>
+      {#if cue?.text.trim()}
+        <!--
+          常驻「记入风格校准」（Wave 2 / W2-4）。
+          旧实现只在 `hasStyleDiff()` 为真时出现，而 GVH-710 的 390 条 `ai_initial`
+          全为空（老工程迁移 / 双语 SRT 导入没写），按钮整片隐身，用户只能来回切页
+          手工复制粘贴。现在只要这句有原文就有一个入口：有差异时显示文字按钮（并高亮），
+          没有差异时收成一枚小星，避免挤爆 348px 检查器的这一行。
+        -->
+        {#if hasStyleDiff(play.selected)}
+          <MacButton
+            variant="ghost"
+            size="sm"
+            class="ai-btn"
+            data-style-capture
+            onclick={() => openStyleCapture()}
+            title="把「AI 初译 vs 你改后的译文」记进风格校准库：下次翻译按你的修法对齐"
+          >
+            记入风格校准
+          </MacButton>
+        {:else}
+          <button
+            type="button"
+            class="style-star"
+            data-style-capture
+            onclick={() => openStyleCapture()}
+            title="记入风格校准：这句没有 AI 初译也可以先收一条（⌘↵ 提交）"
+            aria-label="记入风格校准"
+          >
+            <Icon name="star" size={11} />
+          </button>
+        {/if}
       {/if}
       <MacButton
         variant="ghost"
@@ -758,6 +778,28 @@
     height: 20px;
     padding: 0 5px;
     font-size: 11px;
+  }
+  /* 无 AI 初译时的常驻「记入风格校准」小星：与 ai-btn 同高，只占 20px。 */
+  .style-star {
+    appearance: none;
+    flex: 0 0 auto;
+    width: 20px;
+    height: 20px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--ink-3);
+    cursor: default;
+    transition:
+      color var(--dur) var(--ease),
+      background var(--dur) var(--ease);
+  }
+  .style-star:hover {
+    color: var(--accent-text);
+    background: var(--accent-soft);
   }
 
   /* 仅 dirty 时浮现的保存 / 还原条 */

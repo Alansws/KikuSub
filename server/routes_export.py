@@ -14,8 +14,8 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
+from core import fonts, video_export
 from core import settings as settings_store
-from core import video_export
 from core.i18n import pack_bilingual_text
 from core.paths import ffmpeg_bin
 from core.procutil import run_command
@@ -46,6 +46,8 @@ class SubtitleStylePayload(BaseModel):
     outline_color: str = Field(default="#000000", pattern="^#[0-9a-fA-F]{6}$")
     secondary_scale: float = Field(default=0.78, ge=0.55, le=1.10)
     secondary_fill: str = Field(default="#E6E6E6", pattern="^#[0-9a-fA-F]{6}$")
+    # 双语副行（日文原文）字体：`auto` = 按主字体风格自动配对（Wave 4 / W4-3）。
+    secondary_font: str = Field(default="auto", max_length=40)
 
 
 class SegmentPayload(BaseModel):
@@ -510,6 +512,7 @@ def export_styles() -> dict:
     return {
         "presets": video_export.style_preset_list(),
         "fonts": video_export.font_catalog(),
+        "secondary_auto": fonts.secondary_pairs(),
         "default": video_export.default_style().to_dict(),
         "weights": [{"key": key, "label": label} for key, label in video_export.WEIGHTS.items()],
         "ranges": {key: list(value) for key, value in video_export.STYLE_RANGES.items()},

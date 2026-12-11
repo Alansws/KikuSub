@@ -37,7 +37,7 @@ import {
   type DraftEdge,
 } from './chapterDraft';
 import { isFullClip } from './clipRange';
-import { app, exporter, play, seekTo, syncExportClipSilent, toast } from './store.svelte';
+import { app, exporter, play, seekTo, setView, syncExportClipSilent, toast } from './store.svelte';
 import { tcShort } from './time';
 
 export const chapters = $state({
@@ -436,8 +436,7 @@ export function useChapterAsTranscribe(mark: {
     origin: 'chapter',
     label: mark.title,
   };
-  app.view = 'transcribe';
-  app.inspectorOpen = false;
+  setView('transcribe');
   toast(`已把「${mark.title || '未命名'}」填进转写页的时间区间，可直接局部转写`);
 }
 

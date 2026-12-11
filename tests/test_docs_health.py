@@ -204,7 +204,11 @@ DOC_SIZE_BUDGET = {
     "tools/shots/README.md": 16_000,
     "docs/contracts/review-console.md": 162_000,
     "docs/contracts/ai-proposal.md": 68_000,
-    "docs/contracts/export-and-prompt.md": 45_000,
+    # 2026-12-12（Wave 4）：新增「字体内核与逐字回退」一节（§3.8.2.4）。那 5 条
+    #   不变量都是「改之前不知道就会踩」的（FreeType 不做逐字回退 / 禁止 fontTools /
+    #   整行统一基线 / 两遍绘制 / ASS 的 Default 要换安全字体），无法再压进测试名里。
+    #   实测 46_583，按「实测值 + 约 100 字节余量」登记。其余条目不动。
+    "docs/contracts/export-and-prompt.md": 46_700,
     "docs/contracts/desktop-lifecycle.md": 27_000,
     "docs/contracts/params-and-presets.md": 19_000,
     "docs/contracts/in-progress.md": 10_000,

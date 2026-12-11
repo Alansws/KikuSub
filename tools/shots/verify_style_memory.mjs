@@ -141,15 +141,30 @@ const EVAL = String.raw`
     out.initialRows = rows().length;
     out.statsLine = text(document.querySelector('[data-sty-page] .stats'));
 
-    // ---- ② 快速录入
+    // ---- ② 快速录入（三列已升级为 2 行 textarea）
     const quick = document.querySelector('.sty-page .quick');
     setInput(quick.querySelector('[data-sty-quick-jp]'), 'どうぞ召し上がれ');
-    setInput(quick.querySelectorAll('.qf input')[1], '请享用吧');
-    setInput(quick.querySelectorAll('.qf input')[2], '来，尝尝');
+    setInput(quick.querySelector('[data-sty-quick-bad]'), '请享用吧');
+    setInput(quick.querySelector('[data-sty-quick-good]'), '来，尝尝');
     await sleep(200);
     click(quick.querySelector('[data-sty-quick-add]'));
     await until(() => rows().length === 6, 8000);
     out.afterQuick = rows().length;
+    // 刚加的必须落在第一行（W2-3：默认按 updated_at 降序）
+    out.newRowFirst = (rows()[0]?.textContent || '').includes('どうぞ召し上がれ');
+
+    // ---- ②b 编辑已有样本（旧版只能删不能改）
+    click(rows()[0]?.querySelector('[data-sty-edit]'));
+    const editGood = await until(() => document.querySelector('[data-sty-edit-good]'), 6000);
+    out.editOpened = Boolean(editGood);
+    out.editPrefill = editGood?.value || '';
+    setInput(editGood, '来，尝尝看');
+    await sleep(200);
+    click(document.querySelector('[data-sty-edit-save]'));
+    await until(() => !document.querySelector('[data-sty-edit-good]'), 8000);
+    await sleep(400);
+    out.afterEdit = rows().length;
+    out.editApplied = (rows()[0]?.textContent || '').includes('来，尝尝看');
 
     // ---- ③ 置顶
     const unpinned = [...rows()].find((row) =>
@@ -217,7 +232,7 @@ const EVAL = String.raw`
     await dev.reloadTranslations();
     await sleep(300);
 
-    // ---- ⑧ 核对台单句「记入风格校准」
+    // ---- ⑧ 核对台单句「记入风格校准」（有 AI 初译且被改过）
     click(sidebar('核对台'));
     await until(() => document.querySelectorAll('.row').length >= 3, 8000);
     await sleep(600);
@@ -227,20 +242,51 @@ const EVAL = String.raw`
     const captureBtn = document.querySelector('[data-style-capture]');
     out.captureButton = Boolean(captureBtn);
     click(captureBtn);
-    const badEl = await until(() => document.querySelector('.ui-sheet .bad'), 5000);
+    const badEl = await until(() => document.querySelector('[data-sty-capture-bad]'), 5000);
     out.captureBad = badEl?.value || '';
-    const goodEl = document.querySelector('.ui-sheet .good');
+    const goodEl = document.querySelector('[data-sty-capture-good]');
     out.captureGood = goodEl?.value || '';
+    out.captureWriteBackDefault = Boolean(
+      document.querySelector('[data-sty-capture-writeback]')?.checked,
+    );
     const saveBtn = buttonByText(document.querySelector('.ui-sheet-foot'), '收进风格库');
     out.captureSaveDisabled = Boolean(saveBtn?.disabled);
     click(saveBtn);
     await sleep(900);
-    out.captureSheetStillOpen = Boolean(document.querySelector('.ui-sheet .bad'));
+    out.captureSheetStillOpen = Boolean(document.querySelector('[data-sty-capture-bad]'));
     out.captureToast = text(document.querySelector('.toast'));
     await sleep(500);
     click(sidebar('风格校准'));
     await sleep(800);
     out.afterCapture = rows().length;
+
+    // ---- ⑧b 「没有 AI 初译差异」也能收（W2-4 的核心）：把译文改回 AI 初译，
+    // 差异消失 → 旧实现这里按钮整片隐身；新实现常驻一枚小星。
+    await dev.api.patchTranslation('zh-Hans', 1, ${JSON.stringify(AI_TEXTS[1])});
+    await dev.reloadTranslations();
+    click(sidebar('核对台'));
+    await sleep(700);
+    [...document.querySelectorAll('.row')][1]?.click();
+    await sleep(700);
+    const starBtn = document.querySelector('[data-style-capture]');
+    out.noDiffEntry = Boolean(starBtn);
+    out.noDiffIsIcon = Boolean(starBtn?.classList.contains('style-star'));
+    click(starBtn);
+    const bad2 = await until(() => document.querySelector('[data-sty-capture-bad]'), 5000);
+    out.noDiffBad = bad2?.value || '';
+    const good2 = document.querySelector('[data-sty-capture-good]');
+    out.noDiffGoodEmpty = !(good2?.value || '').trim();
+    out.noDiffWriteBack = Boolean(document.querySelector('[data-sty-capture-writeback]')?.checked);
+    setInput(good2, '硬得不得了呀');
+    await sleep(200);
+    click(document.querySelector('[data-sty-capture-save]'));
+    await sleep(1200);
+    out.noDiffClosed = !document.querySelector('[data-sty-capture-bad]');
+    // 勾了「写回当前句译文轨」：一次 ⌘↵ 同时改译文 + 入库
+    out.writeBackApplied = String(dev.app.translations?.['zh-Hans']?.texts?.[1] || '') === '硬得不得了呀';
+    click(sidebar('风格校准'));
+    await sleep(700);
+    out.afterNoDiffCapture = rows().length;
 
     // ---- ⑨ 翻译页风格分组下拉
     click(sidebar('双语翻译'));
@@ -330,6 +376,11 @@ function run() {
   expect(String(payload.statsLine || '').includes('5 条对比样本'), '统计条样本数', payload.statsLine);
   expect(String(payload.statsLine || '').includes('黄金置顶'), '统计条置顶数', payload.statsLine);
   expect(payload.afterQuick === 6, '快速录入 +1', payload.afterQuick);
+  expect(payload.newRowFirst, '新样本落在第一行', payload.newRowFirst);
+  expect(payload.editOpened, '编辑弹窗可打开', payload.editOpened);
+  expect(payload.editPrefill === '来，尝尝', '编辑弹窗预填原文/理想', payload.editPrefill);
+  expect(payload.afterEdit === 6, '编辑不新增条目', payload.afterEdit);
+  expect(payload.editApplied, '编辑结果落到列表', payload.editApplied);
   expect(String(payload.statsAfterPin || '').includes('4 黄金置顶'), '置顶后黄金 +1', payload.statsAfterPin);
   expect(payload.prefRows === 3, '词偏好新增一行', payload.prefRows);
   expect(payload.distillOpened, '蒸馏弹窗打开', payload.distillOpened);
@@ -344,6 +395,19 @@ function run() {
   expect(payload.captureGood, '确认条预填我的终稿', payload.captureGood);
   expect(payload.afterCapture === payload.afterHarvest + 1, '单句收录后样本 +1', payload.afterCapture);
   expect(payload.captureToast === '已记入风格校准库', '单句收录 toast', payload.captureToast);
+  expect(payload.captureWriteBackDefault === false, '有差异时默认不写回译文', payload.captureWriteBackDefault);
+  expect(payload.noDiffEntry, '没有 AI 初译差异也有入口', payload.noDiffEntry);
+  expect(payload.noDiffIsIcon, '无差异时收成小星（不挤爆 348px）', payload.noDiffIsIcon);
+  expect(payload.noDiffBad === AI_TEXTS[1], '无差异时把当前译文当反例', payload.noDiffBad);
+  expect(payload.noDiffGoodEmpty, '无差异时理想译文留空待填', payload.noDiffGoodEmpty);
+  expect(payload.noDiffWriteBack, '无差异时默认勾选写回译文轨', payload.noDiffWriteBack);
+  expect(payload.noDiffClosed, '无差异收录后弹窗关闭', payload.noDiffClosed);
+  expect(payload.writeBackApplied, '勾选后译文轨同步写回', payload.writeBackApplied);
+  expect(
+    payload.afterNoDiffCapture === payload.afterCapture + 1,
+    '无差异收录后样本 +1',
+    payload.afterNoDiffCapture,
+  );
   expect(payload.stylePicker, '翻译页有风格分组下拉', payload.stylePicker);
   expect(
     Array.isArray(payload.styleOptions) && payload.styleOptions.length >= 3,

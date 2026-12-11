@@ -1,41 +1,54 @@
 <script lang="ts">
   /**
-   * 风格校准库（一级独立页，2026-12-11）。
+   * 风格校准库（一级独立页，2026-12-11 / Wave 2 重做）。
    *
    * 它解决的是「让 AI 越翻越像我要的味道」：把核对台里「AI 初译 vs 我的终稿」的
-   * 对比沉淀成可检索的样本，再按当前批次动态注入翻译提示词。页面结构：
+   * 对比沉淀成可检索的样本，再按当前批次动态注入翻译提示词。页面四段：
    *
-   * 1. 页头：风格分组胶囊 + 复利指标（样本 / 黄金置顶 / 近 5 片平均初译通过率）；
-   * 2. 顶部三列快速录入：日语原文 ｜ AI 不理想示范（选填）｜ 我的理想译文 + 置顶；
-   * 3. 三列对比清单：左原文、中「✕ 避免」、右「✓ 理想」（带一句纠偏备注与词锚）；
-   * 4. 「高频词译法偏好」折叠卡片：`我慢汁 → 前列腺液（不用：先走汁）`。
+   * 1. 页头：标题 + 常驻操作（从本片收割 / 粘贴导入 / 提炼规则 / 导出）；
+   * 2. 录入卡：三列 **2 行自适应 textarea**（长句不横向裁切）+ 置顶星 + 主按钮，
+   *    `⌘↵` 直接入库，成功后清空并焦点回填第一框；重复/更新都有明确 toast；
+   * 3. 工具条：搜索（原文/反例/理想/备注/词锚）+ 分段（全部 / 黄金置顶 / 带反例）
+   *    + 排序（最近更新 / 黄金优先 / 使用最多）；
+   * 4. 对照清单：三列 + 底部元信息（来源 · 命中次数 · 另有 N 种译法），行内
+   *    Hover 浮现置顶 / 编辑 / 复制 / 删除；底部「高频词译法偏好」是独立卡片。
    *
-   * 状态与所有动作在 `lib/styleMemory.svelte.ts`（红线 11：不给 store 加行数）。
+   * 状态与所有动作在 `lib/styleMemory.svelte.ts`（红线 11：不给 store 加行数），
+   * 排序 / 搜索 / 近重复判定在纯模块 `lib/styleList.ts`（有单测）。
    */
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import Icon from '../components/Icon.svelte';
-  import { MacButton, ModalSheet, SegmentedControl } from '../components/ui';
+  import { InsetGroup, MacButton, ModalSheet, SegmentedControl, type SegmentOption } from '../components/ui';
   import { confirmSheet } from '../lib/confirmSheet.svelte';
   import {
     activeExamples,
     activeTermPrefs,
+    closeStyleEdit,
     closeStyleImport,
+    copyStyleEntry,
     createStyleProfile,
     deleteStyleEntry,
     exportStyleMemory,
     importStyleTriplets,
     loadStyleMemory,
     openStyleDistill,
+    openStyleEdit,
     openStyleHarvest,
     openStyleImport,
     removeStyleProfile,
     removeStyleTermPref,
+    saveStyleEdit,
     saveStyleTermPref,
     setActiveStyleProfile,
+    setStyleFilter,
+    setStyleQuery,
+    setStyleSort,
     styleMemory,
     submitStyleQuick,
     toggleStylePinned,
+    visibleStyleExamples,
   } from '../lib/styleMemory.svelte';
+  import { nearDuplicates, siblingCount, STYLE_FILTER_LABELS, STYLE_SORT_LABELS, type StyleFilterKey, type StyleSortKey } from '../lib/styleList';
   import { app } from '../lib/store.svelte';
   import type { StyleExample } from '../lib/api';
 
@@ -47,14 +60,36 @@
   let termJp = $state('');
   let termPrefer = $state('');
   let termAvoid = $state('');
+  let quickJpEl = $state<HTMLTextAreaElement | null>(null);
 
-  const examples = $derived(activeExamples());
+  const examples = $derived(visibleStyleExamples());
+  const allActive = $derived(activeExamples());
   const prefs = $derived(activeTermPrefs());
   const profiles = $derived(styleMemory.profiles);
   const stats = $derived(styleMemory.stats);
   const passPercent = $derived(Math.round(stats.avg_pass_rate * 100));
   const profileOptions = $derived(
     profiles.map((row) => ({ value: row.id, label: row.name, title: row.description || row.name })),
+  );
+  const filterOptions: SegmentOption[] = [
+    { value: 'all', label: STYLE_FILTER_LABELS.all, title: '不筛选' },
+    { value: 'pinned', label: STYLE_FILTER_LABELS.pinned, title: '只看每批固定带入的黄金示范' },
+    { value: 'with_bad', label: STYLE_FILTER_LABELS.with_bad, title: '只看带「✕ AI 不理想」反例的样本' },
+  ];
+  const sortOptions: { value: StyleSortKey; label: string }[] = (
+    Object.keys(STYLE_SORT_LABELS) as StyleSortKey[]
+  ).map((key) => ({ value: key, label: STYLE_SORT_LABELS[key] }));
+
+  /** 顶部录入时的近重复提示（同原文、不同理想译文）。 */
+  const quickDuplicates = $derived(
+    nearDuplicates(allActive, { jp: styleMemory.quick.jp, good_zh: styleMemory.quick.good_zh }),
+  );
+  const editDuplicates = $derived(
+    nearDuplicates(allActive, {
+      jp: styleMemory.edit.jp,
+      good_zh: styleMemory.edit.good_zh,
+      id: styleMemory.edit.id,
+    }),
   );
 
   onMount(() => {
@@ -105,6 +140,24 @@
       termPrefer = '';
       termAvoid = '';
     }
+  }
+
+  /** `⌘↵`（或回车）入库：清空后焦点回第一框，连续录不用摸鼠标。 */
+  async function submitQuick() {
+    if (styleMemory.saving) return;
+    const ok = await submitStyleQuick();
+    if (!ok) return;
+    await tick();
+    quickJpEl?.focus();
+  }
+
+  /** 回车提交、`⇧↵` 换行（两行足够长句，多行仍可 Shift 保留）。 */
+  function onQuickKey(e: KeyboardEvent) {
+    if (e.isComposing) return;
+    if (e.key !== 'Enter') return;
+    if (e.shiftKey) return;
+    e.preventDefault();
+    void submitQuick();
   }
 </script>
 
@@ -205,63 +258,140 @@
     </div>
   </div>
 
+  <!-- 录入卡：三列 2 行自适应 textarea（长句完整可见，不横向裁切） -->
   <section class="quick" aria-label="快速录入">
     <div class="quick-fields">
       <label class="qf">
         <span class="qf-label">日语原文</span>
-        <input bind:value={styleMemory.quick.jp} data-sty-quick-jp placeholder="焦らされて怒ってるでしょ" autocomplete="off" spellcheck="false" />
+        <textarea
+          bind:this={quickJpEl}
+          class="qf-area jp"
+          data-sty-quick-jp
+          rows="2"
+          bind:value={styleMemory.quick.jp}
+          placeholder="焦らされて怒ってるでしょ"
+          autocomplete="off"
+          spellcheck="false"
+          onkeydown={onQuickKey}
+        ></textarea>
       </label>
       <label class="qf">
-        <span class="qf-label">AI 不理想示范（选填）</span>
-        <input bind:value={styleMemory.quick.bad_zh} class="bad" placeholder="被吊着胃口不爽了吧" autocomplete="off" />
+        <span class="qf-label bad">✕ AI 不理想（选填）</span>
+        <textarea
+          class="qf-area bad"
+          data-sty-quick-bad
+          rows="2"
+          bind:value={styleMemory.quick.bad_zh}
+          placeholder="被吊着胃口不爽了吧"
+          autocomplete="off"
+          onkeydown={onQuickKey}
+        ></textarea>
       </label>
       <label class="qf">
-        <span class="qf-label">我的理想译文</span>
-        <input bind:value={styleMemory.quick.good_zh} placeholder="被我们这样挑逗，受不了吧" autocomplete="off" />
+        <span class="qf-label good">✓ 我的理想译文</span>
+        <textarea
+          class="qf-area good"
+          data-sty-quick-good
+          rows="2"
+          bind:value={styleMemory.quick.good_zh}
+          placeholder="被我们这样挑逗，受不了吧"
+          autocomplete="off"
+          onkeydown={onQuickKey}
+        ></textarea>
       </label>
     </div>
-    <button
-      type="button"
-      class="pin-toggle"
-      class:on={styleMemory.quick.pinned}
-      title={styleMemory.quick.pinned ? '已置顶为黄金示范' : '置顶为黄金示范'}
-      aria-pressed={styleMemory.quick.pinned}
-      onclick={() => (styleMemory.quick.pinned = !styleMemory.quick.pinned)}
-    >
-      <Icon name="star" size={12} />
-    </button>
-    <MacButton
-      variant="primary"
-      size="md"
-      data-sty-quick-add
-      disabled={!styleMemory.quick.jp.trim() || !styleMemory.quick.good_zh.trim() || styleMemory.saving}
-      title="加入库（同内容不会重复）"
-      onclick={() => void submitStyleQuick()}
-    >
-      加入库
-    </MacButton>
+    <div class="quick-acts">
+      <button
+        type="button"
+        class="pin-toggle"
+        class:on={styleMemory.quick.pinned}
+        title={styleMemory.quick.pinned ? '已置顶为黄金示范' : '置顶为黄金示范'}
+        aria-pressed={styleMemory.quick.pinned}
+        onclick={() => (styleMemory.quick.pinned = !styleMemory.quick.pinned)}
+      >
+        <Icon name="star" size={12} />
+      </button>
+      <MacButton
+        variant="primary"
+        size="md"
+        data-sty-quick-add
+        disabled={!styleMemory.quick.jp.trim() || !styleMemory.quick.good_zh.trim() || styleMemory.saving}
+        title="加入库（⌘↵，同内容不会重复）"
+        onclick={() => void submitQuick()}
+      >
+        加入库 ⌘↵
+      </MacButton>
+    </div>
+    {#if quickDuplicates.length}
+      <p class="quick-dup" role="note" title={quickDuplicates[0].good_zh}>
+        <Icon name="warn" size={10} />
+        这句已收过 {quickDuplicates.length} 种别的译法（{quickDuplicates[0].good_zh.slice(0, 20)}）·
+        提交会并列一条
+      </p>
+    {/if}
+  </section>
+
+  <!-- 工具条：搜索 + 分段 + 排序 -->
+  <section class="tools" aria-label="筛选与排序">
+    <div class="search">
+      <Icon name="search" size={12} />
+      <input
+        value={styleMemory.query}
+        data-sty-search
+        placeholder="搜原文、反例、理想译文、备注、词锚"
+        autocomplete="off"
+        spellcheck="false"
+        oninput={(e) => setStyleQuery(e.currentTarget.value)}
+      />
+      {#if styleMemory.query}
+        <button type="button" class="clear" title="清空搜索" aria-label="清空搜索" onclick={() => setStyleQuery('')}>
+          <Icon name="close" size={10} />
+        </button>
+      {/if}
+    </div>
+    <SegmentedControl
+      options={filterOptions}
+      value={styleMemory.filter}
+      size="sm"
+      ariaLabel="分段筛选"
+      onchange={(value) => setStyleFilter(value as StyleFilterKey)}
+    />
+    <label class="sort">
+      <span>排序</span>
+      <select value={styleMemory.sort} onchange={(e) => setStyleSort(e.currentTarget.value as StyleSortKey)}>
+        {#each sortOptions as option (option.value)}
+          <option value={option.value}>{option.label}</option>
+        {/each}
+      </select>
+    </label>
+    <span class="count">{examples.length} / {allActive.length}</span>
   </section>
 
   <div class="list-scroll">
     {#if !styleMemory.loaded}
-      <div class="lex-empty">正在读取风格库…</div>
+      <div class="sty-empty">正在读取风格库…</div>
     {:else if !examples.length}
-      <div class="lex-empty">
-        还没有对比样本。最省力的入口是「从本片收割」：先应用一版 AI 译文，在核对台把不满意的句子改到满意，
-        再来这里一键收下。
+      <div class="sty-empty">
+        {#if styleMemory.query || styleMemory.filter !== 'all'}
+          没有匹配的样本。换个关键词，或把筛选切回「全部」。
+        {:else}
+          还没有对比样本。最省力的入口是「从本片收割」：先应用一版 AI 译文，在核对台把不满意的句子改到满意，
+          再来这里一键收下。
+        {/if}
       </div>
     {:else}
-      <div class="rows">
+      <div class="rows" role="list">
         <div class="row-head">
           <span>日语原文</span>
-          <span>✕ AI 不理想示范</span>
+          <span>✕ AI 不理想</span>
           <span>✓ 我的理想译文</span>
           <span></span>
         </div>
         {#each examples as row (row.id)}
-          <div class="row" class:pinned={row.pinned} data-sty-row={row.id}>
+          {@const siblings = siblingCount(allActive, row)}
+          <div class="row" class:pinned={row.pinned} data-sty-row={row.id} role="listitem">
             <div class="cell jp">
-              {row.jp}
+              <span class="jp-text">{row.jp}</span>
               {#if row.terms?.length}
                 <span class="terms">{row.terms.join(' · ')}</span>
               {/if}
@@ -284,7 +414,28 @@
               </button>
               <button
                 type="button"
+                class="mini"
+                data-sty-edit={row.id}
+                title="编辑这条样本"
+                aria-label="编辑这条样本"
+                onclick={() => openStyleEdit(row)}
+              >
+                <Icon name="pencil" size={11} />
+              </button>
+              <button
+                type="button"
+                class="mini"
+                data-sty-copy={row.id}
+                title="复制三列"
+                aria-label="复制三列"
+                onclick={() => void copyStyleEntry(row)}
+              >
+                <Icon name="copy" size={11} />
+              </button>
+              <button
+                type="button"
                 class="mini danger"
+                data-sty-del={row.id}
                 title="删除这条样本"
                 aria-label="删除这条样本"
                 onclick={() => void removeExample(row)}
@@ -292,50 +443,61 @@
                 <Icon name="trash" size={11} />
               </button>
             </div>
+            <div class="meta">
+              {#if row.pinned}<span class="meta-pill pin">黄金</span>{/if}
+              {#if row.source}<span class="meta-pill" title={row.source}>{row.source}</span>{/if}
+              {#if siblings}<span class="meta-pill">另有 {siblings} 种译法</span>{/if}
+              {#if row.used_count}<span class="meta-pill">命中 {row.used_count}</span>{/if}
+            </div>
           </div>
         {/each}
       </div>
     {/if}
 
-    <section class="prefs">
-      <button
-        type="button"
-        class="prefs-toggle"
-        aria-expanded={termsOpen}
-        data-sty-prefs-toggle
-        onclick={() => (termsOpen = !termsOpen)}
+    <div class="prefs-wrap">
+      <InsetGroup
+        title="高频词译法偏好"
+        description="按假名折叠后子串命中即注入提示词：`我慢汁 → 前列腺液（不用：先走汁）`，比整句示范更省 token。"
       >
-        <Icon name={termsOpen ? 'chevron-down' : 'chevron-right'} size={10} />
-        高频词译法偏好
-        <span class="prefs-count">{prefs.length}</span>
-      </button>
-      {#if termsOpen}
-        <div class="prefs-body">
-          {#each prefs as row (row.id)}
-            <div class="pref-row">
-              <span class="pref-jp">{row.jp}</span>
+        <button
+          type="button"
+          class="prefs-toggle"
+          aria-expanded={termsOpen}
+          data-sty-prefs-toggle
+          onclick={() => (termsOpen = !termsOpen)}
+        >
+          <Icon name={termsOpen ? 'chevron-down' : 'chevron-right'} size={10} />
+          {termsOpen ? '收起' : '展开'}
+          <span class="prefs-count">{prefs.length}</span>
+        </button>
+        {#if termsOpen}
+          <div class="prefs-body">
+            {#each prefs as row (row.id)}
+              <div class="pref-row">
+                <span class="pref-jp">{row.jp}</span>
+                <span class="pref-arrow">→</span>
+                <span class="pref-prefer">{row.prefer}</span>
+                {#if row.avoid?.length}
+                  <span class="pref-avoid">不用：{row.avoid.join(' / ')}</span>
+                {/if}
+                <button type="button" class="mini danger" title="删除这条词偏好" onclick={() => void removeStyleTermPref(row.id)}>
+                  <Icon name="close" size={10} />
+                </button>
+              </div>
+            {/each}
+            <div class="pref-add">
+              <input bind:value={termJp} placeholder="日语词（我慢汁）" onkeydown={(e) => e.key === 'Enter' && !e.isComposing && void submitTermPref()} />
               <span class="pref-arrow">→</span>
-              <span class="pref-prefer">{row.prefer}</span>
-              {#if row.avoid?.length}
-                <span class="pref-avoid">不用：{row.avoid.join(' / ')}</span>
-              {/if}
-              <button type="button" class="mini danger" title="删除这条词偏好" onclick={() => void removeStyleTermPref(row.id)}>
-                <Icon name="close" size={10} />
-              </button>
+              <input bind:value={termPrefer} placeholder="我要的译法（前列腺液）" onkeydown={(e) => e.key === 'Enter' && !e.isComposing && void submitTermPref()} />
+              <input bind:value={termAvoid} placeholder="不要的译法（先走汁，逗号分隔）" onkeydown={(e) => e.key === 'Enter' && !e.isComposing && void submitTermPref()} />
+              <MacButton size="sm" disabled={!termJp.trim() || !termPrefer.trim()} onclick={() => void submitTermPref()}>
+                添加
+              </MacButton>
             </div>
-          {/each}
-          <div class="pref-add">
-            <input bind:value={termJp} placeholder="日语词（我慢汁）" onkeydown={(e) => e.key === 'Enter' && !e.isComposing && void submitTermPref()} />
-            <span class="pref-arrow">→</span>
-            <input bind:value={termPrefer} placeholder="我要的译法（前列腺液）" onkeydown={(e) => e.key === 'Enter' && !e.isComposing && void submitTermPref()} />
-            <input bind:value={termAvoid} placeholder="不要的译法（先走汁，逗号分隔）" onkeydown={(e) => e.key === 'Enter' && !e.isComposing && void submitTermPref()} />
-            <MacButton size="sm" disabled={!termJp.trim() || !termPrefer.trim()} onclick={() => void submitTermPref()}>
-              添加
-            </MacButton>
           </div>
-        </div>
-      {/if}
-    </section>
+        {/if}
+      </InsetGroup>
+    </div>
   </div>
 </main>
 
@@ -367,6 +529,70 @@
       </MacButton>
     </div>
   </div>
+</ModalSheet>
+
+<!-- 编辑已有样本（旧版只能删不能改） -->
+<ModalSheet
+  bind:open={styleMemory.editOpen}
+  title="编辑这条对比样本"
+  subtitle="改完保存仍是同一条 · 同内容不会多出一条"
+  width={640}
+  onclose={closeStyleEdit}
+>
+  <div class="caps">
+    <label class="f">
+      <span class="lb">日语原文</span>
+      <textarea class="in jp" rows="2" data-sty-edit-jp bind:value={styleMemory.edit.jp}></textarea>
+    </label>
+    <div class="cols">
+      <label class="f">
+        <span class="lb">✕ AI 不理想（选填）</span>
+        <textarea class="in bad" rows="2" data-sty-edit-bad bind:value={styleMemory.edit.bad_zh}></textarea>
+      </label>
+      <label class="f">
+        <span class="lb">✓ 我的理想译文</span>
+        <textarea class="in good" rows="2" data-sty-edit-good bind:value={styleMemory.edit.good_zh}></textarea>
+      </label>
+    </div>
+    <div class="cols">
+      <label class="f">
+        <span class="lb">纠偏备注（选填）</span>
+        <input class="in" bind:value={styleMemory.edit.reason} placeholder="为什么这么改" />
+      </label>
+      <label class="f">
+        <span class="lb">词锚（选填，逗号分隔）</span>
+        <input class="in" bind:value={styleMemory.edit.terms} placeholder="我慢汁, 立ってる" />
+      </label>
+    </div>
+    <label class="check">
+      <input type="checkbox" bind:checked={styleMemory.edit.pinned} />
+      置顶为黄金示范（每批固定带入，稳定全片语感）
+    </label>
+    {#if editDuplicates.length}
+      <p class="dup" role="note">
+        <Icon name="warn" size={10} />
+        同原文已有 {editDuplicates.length} 条别的译法 · 保存后会并列
+      </p>
+    {/if}
+  </div>
+
+  {#snippet footer()}
+    <div class="foot">
+      <span class="hint">⌘↵ 保存</span>
+      <div class="foot-acts">
+        <MacButton size="sm" variant="ghost" onclick={closeStyleEdit}>取消</MacButton>
+        <MacButton
+          size="sm"
+          variant="primary"
+          data-sty-edit-save
+          disabled={!styleMemory.edit.jp.trim() || !styleMemory.edit.good_zh.trim() || styleMemory.saving}
+          onclick={() => void saveStyleEdit()}
+        >
+          保存
+        </MacButton>
+      </div>
+    </div>
+  {/snippet}
 </ModalSheet>
 
 <style>
@@ -477,9 +703,10 @@
     width: 170px;
     height: 24px;
     padding: 0 var(--sp-2);
-    border-radius: 6px;
-    border: 0.5px solid var(--accent-ring);
-    background: var(--well);
+    border-radius: var(--rad-control);
+    border: 1px solid var(--accent-ui);
+    background: var(--input-bg);
+    box-shadow: 0 0 0 3px var(--accent-soft);
     font: inherit;
     font-size: 11.5px;
     color: var(--ink);
@@ -509,21 +736,23 @@
     background: var(--line-2);
   }
 
+  /* ---------------- 录入卡 ---------------- */
   .quick {
     display: flex;
+    flex-wrap: wrap;
     align-items: stretch;
     gap: var(--sp-2);
     padding: var(--sp-2);
     border: 0.5px solid var(--line);
     border-radius: var(--rad-card);
-    background: var(--raise);
+    background: var(--surface);
     box-shadow: var(--shadow-card);
   }
   .quick-fields {
-    flex: 1;
+    flex: 1 1 520px;
     min-width: 0;
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1.15fr);
     gap: var(--sp-2);
   }
   .qf {
@@ -532,50 +761,192 @@
     gap: 2px;
     min-width: 0;
     padding: 5px 9px;
-    border-radius: 8px;
-    background: var(--well);
-    border: 0.5px solid transparent;
+    border-radius: var(--rad-control);
+    background: var(--input-bg);
+    border: 1px solid var(--well-line);
+    box-shadow: var(--input-shadow);
+    transition:
+      background var(--dur) var(--ease),
+      border-color var(--dur) var(--ease),
+      box-shadow var(--dur) var(--ease);
+  }
+  .qf:hover {
+    background: var(--input-bg-hover);
   }
   .qf:focus-within {
-    border-color: var(--accent-ring);
+    background: var(--input-bg-focus);
+    border-color: var(--accent-ui);
+    box-shadow: 0 0 0 3px var(--accent-soft);
   }
   .qf-label {
     font-size: 10px;
+    letter-spacing: 0.02em;
     color: var(--ink-3);
   }
-  .qf input {
+  .qf-label.bad {
+    color: color-mix(in srgb, var(--danger) 78%, var(--ink-3));
+  }
+  .qf-label.good {
+    color: var(--accent-text);
+  }
+  .qf-area {
     appearance: none;
     border: 0;
     background: transparent;
     outline: none;
+    resize: none;
     font: inherit;
     font-size: 12.5px;
+    line-height: 1.5;
     color: var(--ink);
     padding: 1px 0;
     min-width: 0;
+    min-height: 36px;
   }
-  .qf input.bad {
+  .qf-area.jp {
+    font-family: var(--font-cue);
+    font-size: 13.5px;
+  }
+  .qf-area.bad {
     color: var(--ink-2);
+  }
+  .quick-acts {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex: 0 0 auto;
+  }
+  .quick-dup {
+    flex: 1 1 100%;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    margin: 0;
+    font-size: 10.5px;
+    line-height: 1.4;
+    color: var(--warn);
   }
   .pin-toggle {
     appearance: none;
-    align-self: center;
     width: 30px;
     height: 30px;
-    border-radius: 7px;
-    border: 0.5px solid var(--line);
+    border-radius: var(--rad-control);
+    border: 1px solid var(--well-line);
     background: var(--raise);
     color: var(--ink-3);
     display: grid;
     place-items: center;
     cursor: default;
+    transition:
+      color var(--dur) var(--ease),
+      border-color var(--dur) var(--ease),
+      background var(--dur) var(--ease);
+  }
+  .pin-toggle:hover {
+    color: var(--ink);
+    background: var(--input-bg-hover);
   }
   .pin-toggle.on {
     color: var(--warn);
     border-color: color-mix(in srgb, var(--warn) 34%, transparent);
     background: var(--warn-soft);
   }
+  .dup {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    margin: 0;
+    font-size: 10.5px;
+    line-height: 1.4;
+    color: var(--warn);
+  }
 
+  /* ---------------- 工具条 ---------------- */
+  .tools {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex-wrap: wrap;
+  }
+  .search {
+    position: relative;
+    flex: 1 1 260px;
+    min-width: 200px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 var(--sp-2);
+    border-radius: var(--rad-control);
+    background: var(--input-bg);
+    border: 1px solid var(--well-line);
+    box-shadow: var(--input-shadow);
+    color: var(--ink-3);
+    transition:
+      background var(--dur) var(--ease),
+      border-color var(--dur) var(--ease),
+      box-shadow var(--dur) var(--ease);
+  }
+  .search:hover {
+    background: var(--input-bg-hover);
+  }
+  .search:focus-within {
+    background: var(--input-bg-focus);
+    border-color: var(--accent-ui);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .search input {
+    flex: 1;
+    min-width: 0;
+    appearance: none;
+    border: 0;
+    background: transparent;
+    outline: none;
+    font: inherit;
+    font-size: 12px;
+    color: var(--ink);
+  }
+  .search .clear {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    padding: 2px;
+    display: grid;
+    place-items: center;
+    color: var(--ink-3);
+    border-radius: 50%;
+  }
+  .search .clear:hover {
+    color: var(--ink);
+    background: var(--fill);
+  }
+  .sort {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-size: 11px;
+    color: var(--ink-3);
+  }
+  .sort select {
+    appearance: none;
+    height: 26px;
+    padding: 0 var(--sp-2);
+    border-radius: 7px;
+    border: 0.5px solid var(--line);
+    background: var(--raise);
+    color: var(--ink-2);
+    font: inherit;
+    font-size: 11.5px;
+  }
+  .count {
+    margin-left: auto;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* ---------------- 对照清单 ---------------- */
   .list-scroll {
     flex: 1;
     min-height: 0;
@@ -586,28 +957,46 @@
   .rows {
     display: flex;
     flex-direction: column;
+    background: var(--surface);
+    border-radius: var(--rad-card);
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
   }
   .row-head,
   .row {
     display: grid;
-    grid-template-columns: minmax(180px, 1.1fr) minmax(160px, 1fr) minmax(200px, 1.3fr) 56px;
+    grid-template-columns: minmax(180px, 1.1fr) minmax(160px, 1fr) minmax(200px, 1.3fr) 92px;
     gap: var(--sp-3);
     align-items: start;
-    padding: 6px 10px;
+    padding: var(--sp-2) var(--sp-3);
   }
   .row-head {
     font-size: 10.5px;
     letter-spacing: 0.02em;
     color: var(--ink-3);
     border-bottom: 0.5px solid var(--line-2);
-    padding-bottom: 5px;
+    padding-bottom: 6px;
   }
   .row {
+    position: relative;
     border-bottom: 0.5px solid var(--line-2);
-    border-radius: 6px;
+    transition: background var(--dur-fast) var(--ease);
+  }
+  .row:last-child {
+    border-bottom: 0;
   }
   .row:hover {
-    background: var(--fill);
+    background: var(--row-hover);
+  }
+  .row.pinned::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 8px;
+    bottom: 8px;
+    width: 2px;
+    border-radius: 1px;
+    background: color-mix(in srgb, var(--warn) 62%, transparent);
   }
   .cell {
     font-size: 12px;
@@ -615,7 +1004,8 @@
     word-break: break-word;
     min-width: 0;
   }
-  .cell.jp {
+  .jp-text {
+    display: block;
     font-family: var(--font-cue);
     font-size: 13.5px;
     color: var(--ink);
@@ -648,11 +1038,38 @@
     justify-content: flex-end;
     gap: 1px;
     opacity: 0;
+    transition: opacity var(--dur) var(--ease);
   }
   .row:hover .acts,
   .row:focus-within .acts,
   .row.pinned .acts {
     opacity: 1;
+  }
+  .meta {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    flex-wrap: wrap;
+    margin-top: 2px;
+  }
+  .meta-pill {
+    display: inline-flex;
+    align-items: center;
+    max-width: 240px;
+    padding: 0 6px;
+    border-radius: var(--rad-pill);
+    background: var(--fill);
+    color: var(--ink-3);
+    font-size: 10px;
+    line-height: 16px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .meta-pill.pin {
+    background: var(--warn-soft);
+    color: var(--warn);
   }
   .mini {
     appearance: none;
@@ -682,10 +1099,9 @@
     background: var(--danger-soft);
   }
 
-  .prefs {
+  /* ---------------- 词偏好 ---------------- */
+  .prefs-wrap {
     margin-top: var(--sp-3);
-    border-top: 0.5px solid var(--line-2);
-    padding-top: var(--sp-2);
   }
   .prefs-toggle {
     appearance: none;
@@ -694,14 +1110,17 @@
     font: inherit;
     font-size: 11.5px;
     color: var(--ink-3);
-    display: inline-flex;
+    display: flex;
     align-items: center;
     gap: var(--sp-1);
-    padding: 0;
+    width: 100%;
+    padding: 8px var(--sp-4);
+    border-radius: var(--rad-card);
     cursor: default;
   }
   .prefs-toggle:hover {
     color: var(--ink-2);
+    background: var(--row-hover);
   }
   .prefs-count {
     margin-left: 2px;
@@ -713,10 +1132,10 @@
     line-height: 15px;
   }
   .prefs-body {
-    margin-top: var(--sp-2);
     display: flex;
     flex-direction: column;
     gap: 2px;
+    padding: 0 var(--sp-2) var(--sp-2);
   }
   .pref-row {
     display: flex;
@@ -727,7 +1146,7 @@
     border-radius: 6px;
   }
   .pref-row:hover {
-    background: var(--fill);
+    background: var(--row-hover);
   }
   .pref-jp {
     font-family: var(--font-cue);
@@ -756,19 +1175,29 @@
     min-width: 0;
     height: 26px;
     padding: 0 var(--sp-2);
-    border-radius: 6px;
-    border: 0.5px solid var(--line);
-    background: var(--well);
+    border-radius: var(--rad-control);
+    border: 1px solid var(--well-line);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
     font: inherit;
     font-size: 11.5px;
     color: var(--ink);
     outline: none;
+    transition:
+      background var(--dur) var(--ease),
+      border-color var(--dur) var(--ease),
+      box-shadow var(--dur) var(--ease);
+  }
+  .pref-add input:hover {
+    background: var(--input-bg-hover);
   }
   .pref-add input:focus {
-    border-color: var(--accent-ring);
+    background: var(--input-bg-focus);
+    border-color: var(--accent-ui);
+    box-shadow: 0 0 0 3px var(--accent-soft);
   }
 
-  .lex-empty {
+  .sty-empty {
     margin-top: var(--sp-12);
     text-align: center;
     font-size: 12.5px;
@@ -776,36 +1205,104 @@
     color: var(--ink-3);
   }
 
-  .import {
+  /* ---------------- 弹窗表单 ---------------- */
+  .import,
+  .caps {
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
     padding: var(--sp-2) var(--sp-4) var(--sp-3);
   }
-  .import-box {
+  .import-box,
+  .in {
     width: 100%;
     resize: vertical;
-    padding: 9px;
+    padding: 7px 9px;
     border-radius: var(--rad-control);
-    border: 0.5px solid var(--line);
-    background: var(--well);
-    font-size: 11.5px;
+    border: 1px solid var(--well-line);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
+    font: inherit;
+    font-size: 12px;
     line-height: 1.6;
-    color: var(--ink-2);
+    color: var(--ink);
     outline: none;
+    transition:
+      background var(--dur) var(--ease),
+      border-color var(--dur) var(--ease),
+      box-shadow var(--dur) var(--ease);
+  }
+  .import-box:hover,
+  .in:hover {
+    background: var(--input-bg-hover);
+  }
+  .import-box:focus,
+  .in:focus {
+    background: var(--input-bg-focus);
+    border-color: var(--accent-ui);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+  }
+  .in.jp {
+    font-family: var(--font-cue);
+    font-size: 13.5px;
+  }
+  .in.bad {
+    color: var(--danger);
+  }
+  .cols {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: var(--sp-2);
+  }
+  .f {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+  }
+  .lb {
+    font-size: 10.5px;
+    color: var(--ink-3);
+    letter-spacing: 0.02em;
+  }
+  .check {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--ink-2);
   }
   .mono {
     font-family: var(--font-mono);
   }
-  .import-foot {
+  .import-foot,
+  .foot {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
+  }
+  .foot {
+    justify-content: space-between;
+    width: 100%;
+    gap: var(--sp-3);
   }
   .import-hint {
     flex: 1;
     min-width: 0;
     font-size: 10.5px;
     color: var(--ink-3);
+  }
+  .hint {
+    font-size: 10.5px;
+    color: var(--ink-3);
+  }
+  .acts2 {
+    display: inline-flex;
+    gap: var(--sp-2);
+  }
+  .foot-acts {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
   }
 </style>

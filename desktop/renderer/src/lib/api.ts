@@ -332,65 +332,16 @@ export interface ClipInfo {
   label: string;
 }
 
-/** 烧录硬字幕的样式（只对 mode='burn' 生效）。 */
-export interface SubtitleStylePayload {
-  preset: string;
-  font: string;
-  weight: 'regular' | 'medium' | 'bold';
-  size: number;
-  outline: number;
-  shadow: boolean;
-  position: 'bottom' | 'top';
-  margin: number;
-  fill: string;
-  outline_color: string;
-  secondary_scale?: number;
-  secondary_fill?: string;
-}
-
-export interface ExportStylePreset {
-  key: string;
-  label: string;
-  hint: string;
-  style: SubtitleStylePayload;
-}
-
-export interface ExportFontOption {
-  key: string;
-  label: string;
-  hint: string;
-  available: boolean;
-  weights: { key: string; label: string }[];
-}
-
-export interface ExportStyleOptions {
-  presets: ExportStylePreset[];
-  fonts: ExportFontOption[];
-  default: SubtitleStylePayload;
-  weights: { key: string; label: string }[];
-  ranges: {
-    size: [number, number];
-    outline: [number, number];
-    margin: [number, number];
-    secondary_scale?: [number, number];
-  };
-  fonts_ok: boolean;
-  font_error: string;
-}
-
-/** 独立字幕导出的选项（成片导出与字幕导出共用同一套片段/多段口径）。 */
-export interface CueExportOptions {
-  track?: 'source' | 'target' | 'both';
-  lang?: string;
-  clipStart?: number;
-  clipEnd?: number;
-  clipLabel?: string;
-  /** 多选章节：多段窗口（服务端按累计偏移重排）。 */
-  segments?: { start: number; end: number; label?: string; chapterId?: string }[];
-  /** 片段导出时保留原片绝对时间轴（不归零）。 */
-  keepAbsolute?: boolean;
-  style?: SubtitleStylePayload;
-}
+// 导出域的请求体形状（样式 / 字幕导出 / 成片导出）搬进了 `exportTypes.ts`
+// （红线 11：`api.ts` 有行数预算）。这里原样再导出，旧的 import 路径保持不变。
+export type {
+  CueExportOptions,
+  ExportFontOption,
+  ExportStyleOptions,
+  ExportStylePreset,
+  SubtitleStylePayload,
+} from './exportTypes';
+import type { CueExportOptions, ExportStyleOptions, SubtitleStylePayload } from './exportTypes';
 
 export interface ExportJobPayload {
   media_id: string;
@@ -3162,7 +3113,7 @@ export const api = {
   styleMemory: () => req<StyleMemoryPayload>('/api/style-memory'),
 
   saveStyleExample: (card: Partial<StyleExample>) =>
-    req<{ ok: boolean; example: StyleExample | null; stats: StyleStats }>(
+    req<{ ok: boolean; action: 'created' | 'updated'; example: StyleExample | null; stats: StyleStats }>(
       '/api/style-memory/examples',
       { method: 'POST', body: JSON.stringify({ card }) },
     ),

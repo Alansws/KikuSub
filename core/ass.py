@@ -5,26 +5,16 @@ from __future__ import annotations
 import re
 from typing import Iterable
 
+from . import fonts
 from .subtitles import SubtitleCue
 
-_ASS_FONT_NAMES: dict[str, str] = {
-    "pingfang": "PingFang SC",
-    "lantinghei": "Lantinghei SC",
-    "hiragino": "Hiragino Sans GB",
-    "heiti": "Heiti SC",
-    "yuanti": "Yuanti SC",
-    "songti": "Songti SC",
-    "biz-ud": "BIZ UDGothic",
-    "tsukushi-maru": "Tsukushi B Round Gothic",
-}
+# 字体名的准一真源在 `core/fonts.py`（2026-12 Wave 4 之前这里手抄了一份，
+# 已经和 `video_export.FONT_FAMILIES` 漂移）。保留这个名字给旧调用方。
+ass_font_name = fonts.ass_font_name
 
 _HEX_RE = re.compile(r"^#?([0-9a-fA-F]{6})$")
 _OVERRIDE_TAG_RE = re.compile(r"\{[^}]*\}")
 _TIME_RE = re.compile(r"^\s*(\d+):(\d{1,2}):(\d{1,2})[.:](\d{1,3})\s*$")
-
-
-def ass_font_name(font_key: str) -> str:
-    return _ASS_FONT_NAMES.get(str(font_key or "").strip(), "PingFang SC")
 
 
 def hex_to_ass_color(hex_rgb: str, alpha: int = 0) -> str:
@@ -74,6 +64,25 @@ def _style_attr(style: object | None, name: str, default):
     return getattr(style, name, default)
 
 
+def _primary_ass_font(font_key: str, weight: str, translations: list[str] | None, fallback: str) -> str:
+    """中文主行（Default）在外部播放器里能不能被这款字体画全；不能就换中文安全字体。"""
+    family = fonts.family_for(font_key)
+    if family is None:
+        return fallback
+    if not set(family.script_tags) <= {"ja"}:
+        return fallback
+    texts = [text for text in (translations or []) if text]
+    if not texts:
+        return fallback
+    try:
+        missing = fonts.missing_from_primary(texts, font_key, weight)
+    except fonts.FontError:
+        return fallback
+    if not missing:
+        return fallback
+    return fonts.ass_font_name("pingfang")
+
+
 def cues_to_ass(
     cues: Iterable[SubtitleCue],
     *,
@@ -82,13 +91,23 @@ def cues_to_ass(
     style: object | None = None,
     play_res: tuple[int, int] = (1920, 1080),
 ) -> str:
-    """导出 ASS，支持单轨或双语独立主/副行样式（Default + Secondary）。"""
+    """导出 ASS，支持单轨或双语独立主/副行样式（Default + Secondary）。
+
+    ``style.secondary_font`` 缺省 ``auto``：按主字体风格自动配一款日文字体
+    （圆体配圆黑、宋体配明朝、其余配日文黑体），也可以手动指定任意字体。
+    """
     cue_list = list(cues)
     res_w = max(320, int(play_res[0] or 1920))
     res_h = max(180, int(play_res[1] or 1080))
 
-    font = ass_font_name(str(_style_attr(style, "font", "pingfang")))
+    primary_key = str(_style_attr(style, "font", "pingfang"))
     weight = str(_style_attr(style, "weight", "bold"))
+    font = ass_font_name(primary_key)
+    if track == "both":
+        # 外部播放器（尤其老 libass）没有逐字回退：中文主行挑了日语特化字体
+        # （BIZ UDGothic / 筑紫丸黑）时，Default 会被画成一排方框。这里按实际译文
+        # 的覆盖审计决定要不要换成中文安全字体——宁可字体不如意，不能出乱码。
+        font = _primary_ass_font(primary_key, weight, translations, font)
     bold_flag = -1 if weight in ("bold", "medium") else 0
     size_mult = float(_style_attr(style, "size", 1.0))
     outline_mult = float(_style_attr(style, "outline", 1.0))
@@ -128,12 +147,14 @@ def cues_to_ass(
     ]
 
     if track == "both":
+        sec_key = fonts.secondary_key(primary_key, str(_style_attr(style, "secondary_font", "auto")))
+        sec_font = ass_font_name(sec_key)
         sec_px = max(14, int(round(font_px * sec_scale)))
         sec_outline = round(sec_px * 0.085 * outline_mult, 1)
         sec_shadow = round(sec_px * 0.05, 1) if shadow_on else 0.0
         sec_color = hex_to_ass_color(sec_fill_hex)
         lines.append(
-            f"Style: Secondary,{font},{sec_px},{sec_color},{sec_color},{outline_color},{back_color},"
+            f"Style: Secondary,{sec_font},{sec_px},{sec_color},{sec_color},{outline_color},{back_color},"
             f"{bold_flag},0,0,0,100,100,0,0,1,{sec_outline},{sec_shadow},{alignment},{margin_lr},{margin_lr},{margin_v},1"
         )
 

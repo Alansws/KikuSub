@@ -30,7 +30,7 @@ from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 
-from . import obs
+from . import fonts, obs
 from .i18n import (
     BILINGUAL_SEP,
     bilingual_burn_cues,
@@ -234,126 +234,10 @@ _BITRATE_LADDER = (
 
 # --------------------------------------------------------------------------- 字幕样式
 
-# 组标/汉化组常见的本机字体。macOS 把 PingFang / 兰亭黑 / 圆体这类字体放在
-# `/System/Library/AssetsV2/com_apple_MobileAsset_Font*` 下，目录名是随机 hash，
-# 所以只能按文件名搜索，不能写死路径。
-FONT_SEARCH_DIRS = (
-    Path("/System/Library/Fonts"),
-    Path("/System/Library/Fonts/Supplemental"),
-    Path("/Library/Fonts"),
-    Path.home() / "Library/Fonts",
-)
-
-WEIGHTS: dict[str, str] = {
-    "regular": "常规",
-    "medium": "中等",
-    "bold": "粗体",
-}
-
-
-@dataclass(frozen=True, slots=True)
-class FontFamily:
-    key: str
-    label: str
-    hint: str
-    files: tuple[str, ...]
-    # 权重 -> (TTC 里的 family 名, style 名)。用名字而不是固定 index：
-    # 不同 macOS 版本里 TTC 内的面顺序不保证一致。
-    faces: dict[str, tuple[str, str]]
-
-
-FONT_FAMILIES: tuple[FontFamily, ...] = (
-    FontFamily(
-        "pingfang",
-        "苹方",
-        "macOS 中文黑体，笔画干净；组标最通用的选择",
-        ("PingFang.ttc",),
-        {
-            "regular": ("PingFang SC", "Regular"),
-            "medium": ("PingFang SC", "Medium"),
-            "bold": ("PingFang SC", "Semibold"),
-        },
-    ),
-    FontFamily(
-        "lantinghei",
-        "兰亭黑",
-        "方正兰亭黑风格，粗重有力，电影/番剧组标常用",
-        ("Lantinghei.ttc",),
-        {
-            "regular": ("Lantinghei SC", "Demibold"),
-            "medium": ("Lantinghei SC", "Demibold"),
-            "bold": ("Lantinghei SC", "Heavy"),
-        },
-    ),
-    FontFamily(
-        "hiragino",
-        "冬青黑",
-        "Hiragino Sans GB，日系排版感强，W6 适合硬字幕",
-        ("Hiragino Sans GB.ttc",),
-        {
-            "regular": ("Hiragino Sans GB", "W3"),
-            "medium": ("Hiragino Sans GB", "W6"),
-            "bold": ("Hiragino Sans GB", "W6"),
-        },
-    ),
-    FontFamily(
-        "heiti",
-        "华文黑体",
-        "经典 STHeiti，字形偏方，老番组标常见",
-        ("STHeiti Medium.ttc", "STHEITI.ttf"),
-        {
-            "regular": ("Heiti SC", "Medium"),
-            "medium": ("Heiti SC", "Medium"),
-            "bold": ("Heiti SC", "Medium"),
-        },
-    ),
-    FontFamily(
-        "yuanti",
-        "圆体",
-        "圆润字形，适合轻喜剧、恋爱番",
-        ("Yuanti.ttc",),
-        {
-            "regular": ("Yuanti SC", "Regular"),
-            "medium": ("Yuanti SC", "Regular"),
-            "bold": ("Yuanti SC", "Bold"),
-        },
-    ),
-    FontFamily(
-        "songti",
-        "宋体",
-        "衬线宋体，电影、正剧、旁白字幕用得多",
-        ("Songti.ttc",),
-        {
-            "regular": ("Songti SC", "Regular"),
-            "medium": ("Songti SC", "Regular"),
-            "bold": ("Songti SC", "Bold"),
-        },
-    ),
-    FontFamily(
-        "biz-ud",
-        "日式放送",
-        "BIZ UDGothic，日本电视放送/字幕组常用的 UD 黑体",
-        ("BIZ_UDGothic.ttc",),
-        {
-            "regular": ("BIZ UDGothic", "Regular"),
-            "medium": ("BIZ UDGothic", "Regular"),
-            "bold": ("BIZ UDGothic", "Bold"),
-        },
-    ),
-    FontFamily(
-        "tsukushi-maru",
-        "筑紫丸黑",
-        "Tsukushi B Round Gothic，圆黑字形，日式轻快风格",
-        ("TsukushiBMaruGothic.ttc",),
-        {
-            "regular": ("Tsukushi B Round Gothic", "Regular"),
-            "medium": ("Tsukushi B Round Gothic", "Bold"),
-            "bold": ("Tsukushi B Round Gothic", "Bold"),
-        },
-    ),
-)
-
-_FONT_BY_KEY = {family.key: family for family in FONT_FAMILIES}
+# 字体目录、可用性与回退链的准一真源是 `core/fonts.py`（2026-12 Wave 4）。
+# 这里只保留「字号 / 描边 / 阴影」三个排版比例：它们是 `style_metrics()` 的输入，
+# 前端 `lib/exportStyleRender.ts` 逐数字对账（`exportStyleRender.test.mjs`）。
+WEIGHTS = fonts.WEIGHTS
 
 # 字号默认值：1080p 下约 58px（旧版 49px，用户反馈太细）。
 FONT_BASE_RATIO = 0.054
@@ -388,6 +272,9 @@ class SubtitleStyle:
     outline_color: str = "#000000"
     secondary_scale: float = 0.78
     secondary_fill: str = "#E6E6E6"
+    # 双语副行（日文原文）字体：`auto` = 按主字体风格自动配对日文字体（Wave 4 / W4-3）。
+    # 旧配置没有这个字段，`from_mapping` 缺省成 `auto`，行为与以前一致。
+    secondary_font: str = "auto"
 
     def to_dict(self) -> dict:
         return {
@@ -403,6 +290,7 @@ class SubtitleStyle:
             "outline_color": self.outline_color.upper(),
             "secondary_scale": round(float(self.secondary_scale), 3),
             "secondary_fill": self.secondary_fill.upper(),
+            "secondary_font": self.secondary_font,
         }
 
     @classmethod
@@ -446,11 +334,16 @@ class SubtitleStyle:
         sec_fill = str(data.get("secondary_fill") or "").strip()
         if re.fullmatch(r"#[0-9a-fA-F]{6}", sec_fill):
             style.secondary_fill = sec_fill.upper()
+        sec_font = str(data.get("secondary_font") or "").strip()
+        if sec_font and len(sec_font) <= 40:
+            style.secondary_font = sec_font
         return style
 
     def validate(self) -> None:
-        if self.font not in _FONT_BY_KEY:
+        if not fonts.has_family(self.font):
             raise ExportError(f"未知字幕字体：{self.font}")
+        if self.secondary_font != "auto" and not fonts.has_family(self.secondary_font):
+            raise ExportError(f"未知副行字体：{self.secondary_font}")
         if self.weight not in WEIGHTS:
             raise ExportError(f"未知字重：{self.weight}")
         if self.position not in ("bottom", "top"):
@@ -1649,210 +1542,42 @@ def _clock_text(seconds: float) -> str:
 
 
 # --------------------------------------------------------------------------- 字体 / 字幕精灵
+#
+# 字体的解析、回退链、折行与绘制全在 `core/fonts.py`（2026-12 Wave 4 抽离）。
+# 这里只留四个名字给旧调用方（路由与几个单测）以及样式换算用：
 
 
 def _pillow_available() -> bool:
-    try:
-        import PIL  # noqa: F401
-
-        return True
-    except Exception:
-        return False
-
-
-_FONT_FILE_CACHE: dict[tuple[str, ...], str | None] = {}
-_FONT_DIR_CACHE: list[Path] | None = None
-
-
-def _font_dirs() -> list[Path]:
-    """字体可能出现的目录：系统字体目录 + AssetsV2 的 Font* 资产目录。"""
-    global _FONT_DIR_CACHE
-    if _FONT_DIR_CACHE is None:
-        dirs = [path for path in FONT_SEARCH_DIRS if path.is_dir()]
-        assets = Path("/System/Library/AssetsV2")
-        if assets.is_dir():
-            try:
-                dirs.extend(
-                    sorted(path for path in assets.glob("com_apple_MobileAsset_Font*/*/AssetData") if path.is_dir())
-                )
-            except OSError:
-                pass
-        _FONT_DIR_CACHE = dirs
-    return _FONT_DIR_CACHE
-
-
-def _find_font_file(files: tuple[str, ...]) -> str | None:
-    cached = _FONT_FILE_CACHE.get(files)
-    if cached is not None or files in _FONT_FILE_CACHE:
-        return cached
-    found: str | None = None
-    for folder in _font_dirs():
-        for name in files:
-            candidate = folder / name
-            if candidate.is_file():
-                found = str(candidate)
-                break
-        if found:
-            break
-    _FONT_FILE_CACHE[files] = found
-    return found
-
-
-@lru_cache(maxsize=64)
-def _face_index(path: str, face_family: str, face_style: str) -> int:
-    """在 TTC 里按名字找到对应字重；找不到就退回第 0 个面。"""
-    from PIL import ImageFont
-
-    for index in range(0, 24):
-        try:
-            probe = ImageFont.truetype(path, 12, index=index)
-        except OSError:
-            break
-        if tuple(probe.getname()) == (face_family, face_style):
-            return index
-    return 0
-
-
-@lru_cache(maxsize=256)
-def _resolve_face(family_key: str, weight: str) -> tuple[str, str, int]:
-    """返回 ``(文件路径, family 名, TTC index)``；任何不可用时抛可读错误。"""
-    order = [family_key] + [f.key for f in FONT_FAMILIES if f.key != family_key]
-    for key in order:
-        family = _FONT_BY_KEY.get(key)
-        if family is None:
-            continue
-        path = _find_font_file(family.files)
-        if not path:
-            continue
-        wanted = weight if weight in family.faces else "regular"
-        face_family, face_style = family.faces[wanted]
-        return path, face_family, _face_index(path, face_family, face_style)
-    tried = " / ".join(name for family in FONT_FAMILIES for name in family.files)
-    raise ExportError(
-        f"找不到可用的中文字体（已尝试 {tried}）。烧录硬字幕需要系统字体；"
-        "可改用「软字幕封装」，或在预览里换一个字体。"
-    )
-
-
-def _load_font(family_key: str, weight: str, size: int):
-    from PIL import ImageFont
-
-    path, _, index = _resolve_face(family_key, weight)
-    try:
-        return ImageFont.truetype(path, size=size, index=index)
-    except OSError:
-        return ImageFont.truetype(path, size=size)
+    return fonts.pillow_available()
 
 
 def _ensure_style_font(style: SubtitleStyle) -> None:
     style.validate()
-    _resolve_face(style.font, style.weight)
+    try:
+        fonts.resolve_face(style.font, style.weight)
+    except fonts.FontError as exc:
+        raise ExportError(str(exc)) from exc
+
+
+def _wrap_line(text: str, font, max_width: float) -> list[str]:
+    """薄转发，保留旧签名：`tests/test_subtitle_spacing.py` 用假字体直接测折行规则。"""
+    return fonts.wrap_line(text, font, max_width)
 
 
 def font_status() -> tuple[bool, str]:
-    """给设置页/导出面板判断「这台机器能不能烧硬字幕」。"""
-    if not _pillow_available():
-        return False, "当前内核缺少 Pillow，无法烧录硬字幕"
-    try:
-        _resolve_face("pingfang", "bold")
-    except ExportError as exc:
-        return False, str(exc)
-    return True, ""
+    return fonts.font_status()
 
 
 def font_catalog() -> list[dict]:
-    """可选的字体列表（含本机是否可用）。"""
-    items: list[dict] = []
-    for family in FONT_FAMILIES:
-        available = _find_font_file(family.files) is not None
-        items.append(
-            {
-                "key": family.key,
-                "label": family.label,
-                "hint": family.hint,
-                "available": available,
-                "weights": [{"key": key, "label": label} for key, label in WEIGHTS.items()],
-            }
-        )
-    return items
-
-def _wrap_line(text: str, font, max_width: float) -> list[str]:
-    """按字符宽度折行；优先在空格/标点处断，找不到就硬断。
-
-    **行首不留空白**（2026-11-27 修复）：译文里的「换气停顿」是双全角空格
-    `\\u3000\\u3000`，而 `\\u3000` 本身也在断点集合里。折行点正好落在两个全角空格
-    之间时，下一行的 `current` 会以空格开头；只 `rstrip()` 是去不掉行首空格的，
-    于是第二行比第一行缩进两个全角（观众看到的是「上一行顶格、下一行缩进」的歪斜）。
-    这里对每一行统一 `lstrip(" \\u3000")`：行首空白在字幕里没有任何语义。
-
-    注意：只去**行首**空白。行内的双全角空格必须原样保留——它是用户要的视觉间隔，
-    压成一个半角就等于「点了没效果」（`tests/test_subtitle_spacing.py` 守着）。
-    """
-    text = str(text or "").strip()
-    if not text:
-        return []
-    if font.getlength(text) <= max_width:
-        return [text]
-    lines: list[str] = []
-    current = ""
-    break_chars = set("，。、！？；：,.!?;: 　）】」』")
-    for char in text:
-        candidate = current + char
-        if current and font.getlength(candidate) > max_width:
-            # 回退到最近的空格/标点，避免把句子切得太碎
-            cut = -1
-            for idx in range(len(current) - 1, max(0, len(current) - 8) - 1, -1):
-                if current[idx] in break_chars:
-                    cut = idx + 1
-                    break
-            if cut > 0:
-                head = current[:cut].rstrip()
-                if head:
-                    lines.append(head)
-                current = current[cut:].lstrip() + char
-            else:
-                head = current.rstrip()
-                if head:
-                    lines.append(head)
-                current = char
-        else:
-            current = candidate
-    if current:
-        tail = current.rstrip()
-        if tail:
-            lines.append(tail)
-    # 折行点落在空白上时，下一行可能以空串开头后又被后续字符填满 —— 统一收掉行首空白。
-    return [line.lstrip(" \u3000") for line in lines if line.lstrip(" \u3000")]
+    return fonts.font_catalog()
 
 
-def _fit_lines(
-    text: str,
-    base_size: int,
-    max_width: float,
-    max_lines: int,
-    *,
-    family: str,
-    weight: str,
-):
-    """从基准字号往下试，直到折行数不超过 max_lines；返回 (font, lines)。"""
-    size = base_size
-    floor = max(12, int(base_size * 0.62))
-    last = None
-    while size >= floor:
-        font = _load_font(family, weight, size)
-        lines: list[str] = []
-        for paragraph in str(text or "").split("\n"):
-            lines.extend(_wrap_line(paragraph, font, max_width))
-        if len(lines) <= max_lines:
-            return font, lines
-        last = (font, lines)
-        size -= 1
-    font, lines = last or (_load_font(family, weight, floor), [str(text or "")])
-    if len(lines) > max_lines:
-        lines = lines[:max_lines]
-        lines[-1] = lines[-1].rstrip("，。、") + "…"
-    return font, lines
-
+def style_chains(style: SubtitleStyle) -> tuple[tuple, tuple]:
+    """主行与副行的字体回退链；副行 `auto` 时按风格自动配日文字体。"""
+    primary = fonts.chain_for(style.font, style.weight)
+    secondary_key = fonts.secondary_key(style.font, style.secondary_font)
+    secondary = fonts.chain_for(secondary_key, style.weight)
+    return primary, secondary
 
 @dataclass(slots=True)
 class StyleMetrics:
@@ -1937,112 +1662,83 @@ def _text_layer(
 ):
     """把一句字幕画成 width × block_h 的透明图层（含描边与阴影）。
 
-    ``bilingual=True`` 时优先按 ``BILINGUAL_SEP``（兼容 ``\\n``）拆出上行原文与
-    下行译文：原文按 ``secondary_scale`` / ``secondary_fill`` 绘制，译文按主样式绘制。
+    ``bilingual=True`` 时优先按 ``BILINGUAL_SEP``（兼容 ``\n``）拆出上行原文与
+    下行译文：原文按 ``secondary_scale`` / ``secondary_fill`` / ``secondary_font``
+    绘制，译文按主样式绘制。逐字缺字由 `core.fonts` 的回退链补掉（不再画 ☒）。
     """
-    from PIL import Image, ImageDraw, ImageFilter
+    from PIL import Image
 
     text = str(text or "").strip()
-    layer = Image.new("RGBA", (out_w, metrics.block_h), (0, 0, 0, 0))
     if not text:
-        return layer
+        return Image.new("RGBA", (out_w, metrics.block_h), (0, 0, 0, 0))
+
+    primary_chain, secondary_chain = style_chains(style)
+    max_width = out_w * 0.9
+    stroke = _hex_rgba(style.outline_color, 245)
 
     if bilingual:
         resolved = resolve_bilingual_burn_lines(text)
         if resolved is not None:
             sec_text, pri_text = resolved
             sec_px = max(12, int(round(metrics.font_px * style.secondary_scale)))
-            sec_outline = (
-                max(1, int(round(metrics.outline_px * style.secondary_scale)))
-                if metrics.outline_px
-                else 0
+            sec_outline = max(1, int(round(metrics.outline_px * style.secondary_scale)))
+            _, sec_lines = fonts.fit_text(
+                sec_text, secondary_chain, base_size=sec_px, max_width=max_width, max_lines=1
             )
-            sec_font, sec_lines = _fit_lines(
-                sec_text, sec_px, out_w * 0.9, 1, family=style.font, weight=style.weight
+            _, pri_lines = fonts.fit_text(
+                pri_text, primary_chain, base_size=metrics.font_px, max_width=max_width, max_lines=1
             )
-            pri_font, pri_lines = _fit_lines(
-                pri_text, metrics.font_px, out_w * 0.9, 1, family=style.font, weight=style.weight
+            rows: list[fonts.Row] = []
+            if sec_lines:
+                rows.append(
+                    fonts.Row(
+                        runs=tuple(sec_lines[0]),
+                        size=sec_px,
+                        fill=_hex_rgba(style.secondary_fill),
+                        outline=sec_outline if metrics.outline_px else 0,
+                    )
+                )
+            rows.extend(
+                fonts.Row(
+                    runs=tuple(line),
+                    size=metrics.font_px,
+                    fill=_hex_rgba(style.fill),
+                    outline=metrics.outline_px,
+                )
+                for line in pri_lines
             )
-            sec_line = sec_lines[0] if sec_lines else sec_text
-            pri_line = pri_lines[0] if pri_lines else pri_text
-            total_h = sec_px + metrics.line_gap + metrics.font_px
-            top_y = max(metrics.outline_px + 2, (metrics.block_h - total_h) / 2.0)
-            sec_cy = top_y + sec_px / 2.0
-            pri_cy = top_y + sec_px + metrics.line_gap + metrics.font_px / 2.0
-            cx = out_w / 2.0
-            if metrics.shadow_px:
-                shadow = Image.new("RGBA", (out_w, metrics.block_h), (0, 0, 0, 0))
-                sd = ImageDraw.Draw(shadow)
-                sd.text((cx, sec_cy + metrics.shadow_px), sec_line, font=sec_font, fill=(0, 0, 0, 150), anchor="mm")
-                sd.text((cx, pri_cy + metrics.shadow_px), pri_line, font=pri_font, fill=(0, 0, 0, 150), anchor="mm")
-                shadow = shadow.filter(ImageFilter.GaussianBlur(metrics.shadow_blur))
-                layer.alpha_composite(shadow)
-            draw = ImageDraw.Draw(layer)
-            draw.text(
-                (cx, sec_cy),
-                sec_line,
-                font=sec_font,
-                fill=_hex_rgba(style.secondary_fill),
-                anchor="mm",
-                stroke_width=sec_outline,
-                stroke_fill=_hex_rgba(style.outline_color, 245),
+            return fonts.draw_rows(
+                out_w=out_w,
+                block_h=metrics.block_h,
+                rows=rows,
+                line_gap=metrics.line_gap,
+                shadow_px=metrics.shadow_px,
+                shadow_blur=metrics.shadow_blur,
+                stroke_fill=stroke,
             )
-            draw.text(
-                (cx, pri_cy),
-                pri_line,
-                font=pri_font,
-                fill=_hex_rgba(style.fill),
-                anchor="mm",
-                stroke_width=metrics.outline_px,
-                stroke_fill=_hex_rgba(style.outline_color, 245),
-            )
-            return layer
         if BILINGUAL_SEP in text:
             # 双语轨中某条缺译文（或仅译文）：剥离控制符后按单语多行正常排版
             sec_only, pri_only = split_bilingual_text(text)
             text = sec_only or pri_only
             if not text:
-                return layer
+                return Image.new("RGBA", (out_w, metrics.block_h), (0, 0, 0, 0))
 
-    font, lines = _fit_lines(
-        text,
-        metrics.font_px,
-        out_w * 0.9,
-        max_lines,
-        family=style.font,
-        weight=style.weight,
+    _, lines = fonts.fit_text(
+        text, primary_chain, base_size=metrics.font_px, max_width=max_width, max_lines=max_lines
     )
-    if not lines:
-        return layer
-    content = "\n".join(lines)
-    anchor = (out_w / 2, metrics.block_h / 2)
-    if metrics.shadow_px:
-        shadow = Image.new("RGBA", (out_w, metrics.block_h), (0, 0, 0, 0))
-        shadow_draw = ImageDraw.Draw(shadow)
-        shadow_draw.multiline_text(
-            (anchor[0], anchor[1] + metrics.shadow_px),
-            content,
-            font=font,
-            fill=(0, 0, 0, 150),
-            anchor="mm",
-            align="center",
-            spacing=metrics.line_gap,
-        )
-        shadow = shadow.filter(ImageFilter.GaussianBlur(metrics.shadow_blur))
-        layer.alpha_composite(shadow)
-    draw = ImageDraw.Draw(layer)
-    draw.multiline_text(
-        anchor,
-        content,
-        font=font,
-        fill=_hex_rgba(style.fill),
-        anchor="mm",
-        align="center",
-        spacing=metrics.line_gap,
-        stroke_width=metrics.outline_px,
-        stroke_fill=_hex_rgba(style.outline_color, 245),
+    rows = [
+        fonts.Row(runs=tuple(line), size=metrics.font_px, fill=_hex_rgba(style.fill), outline=metrics.outline_px)
+        for line in lines
+    ]
+    return fonts.draw_rows(
+        out_w=out_w,
+        block_h=metrics.block_h,
+        rows=rows,
+        line_gap=metrics.line_gap,
+        shadow_px=metrics.shadow_px,
+        shadow_blur=metrics.shadow_blur,
+        stroke_fill=stroke,
     )
-    return layer
 
 
 def _render_sprite(

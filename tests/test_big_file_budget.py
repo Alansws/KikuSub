@@ -138,7 +138,10 @@ BUDGET = {
     #              ReviewView 净 −2（1771 → 1769），预算按实测下调。
     # ---- 2026-12-11（G3）：下面 13 个按当日实测值冻结，只许降。
     # core/ 里最大的 6 个（职责簇最多的那几个）：
-    "core/video_export.py": 3568,
+    # 2026-12-12（Wave 4 字体系统重构）：字体的 cmap 解析 / 回退链 / 折行 / 绘制
+    #              整块搬进 `core/fonts.py`，`_text_layer` 改成「算行 → 交给 fonts 画」。
+    #              实测 3568 → 3264，预算按实测下调。
+    "core/video_export.py": 3264,
     "core/transcribe.py": 2289,
     "core/ai_local_batch.py": 2177,
     "core/qwen_ctc.py": 1786,
@@ -155,11 +158,19 @@ BUDGET = {
     "desktop/main/main.cjs": 1769,
     # 2026-12-11（G4 轨 A 首批）：6 个请求体改用生成类型、删掉手写的
     # LocalVisionOcrRequest，3426 → 3416，预算按实测下调。
-    "desktop/renderer/src/lib/api.ts": 3411,
+    # 2026-12-12（Wave 4）：导出域请求体（样式 / 字幕导出）整块搬进
+    # `lib/exportTypes.ts`，`api.ts` 只留再导出（+7 行）与删掉的 5 个 interface，
+    # 3411 → 3362，预算按实测下调。
+    "desktop/renderer/src/lib/api.ts": 3362,
     "tools/kikusub/kikusub.py": 5788,
     # ---- 原有两条（前端，2026-11-13 起冻结）：
     # 2026-12-11（S9 解环）：store 删掉 cueInsert / trackRemoval 两条再导出，2990 → 2988。
-    "desktop/renderer/src/lib/store.svelte.ts": 2988,
+    # 2026-12-11（Wave 3 MRU）：切页要记 MRU、离开页要落盘草稿并交还焦点，先把两块
+    #              纯逻辑搬走——正则转义改用 `lib/findMatches.ts::escapeRe()`（同一实现，
+    #              原 `escapeRegExp` 删除）、toast 文案净化与计时器适配搬进 `lib/toast.ts`；
+    #              再用腾出的行数接线 `setView(view, {recordHistory})` + `leaveView()`
+    #              + `recordViewVisit()`。实测 2988 → 2986，预算随实测下调。
+    "desktop/renderer/src/lib/store.svelte.ts": 2986,
     "desktop/renderer/src/views/ReviewView.svelte": 1769,
 }
 

@@ -113,8 +113,16 @@ def _norm(text: Any) -> str:
 
 
 def fold(text: Any) -> str:
-    """假名折叠 + 小写：`キンキン` 与 `きんきん` 等价（检索口径唯一实现）。"""
-    return fold_kana(_norm(text)).lower()
+    """假名折叠 + 小写 + 空白折叠（检索口径唯一实现）。
+
+    2026-12-11（Wave 2 / W2-1）：**必须与 `_clip()` 同源**。落盘时 `_clip()`
+    会把连续空白（双空格 / Tab / 换行 / 全角空格）折成一个半角空格，而旧版
+    `fold()` 只做 NFKC + strip —— 于是「用户刚输入的双空格原文」与「磁盘上已
+    折叠成单空格的同一条」算不出相等，`upsert` 反查不到刚写入的记录，接口返回
+    `example: null`，前端静默失败（用户连点留下 4 条重复）。折叠空白后两侧
+    口径一致，双空格 / Tab / 换行 / 全角空格全部等价。
+    """
+    return fold_kana(_SPACES.sub(" ", _norm(text))).lower()
 
 
 def _new_id(prefix: str, seed: str, existing: set[str]) -> str:
@@ -439,7 +447,22 @@ def delete_profile(profile_id: str, *, path: str | Path | None = None) -> dict:
     return _mutate(path, apply)
 
 
-def upsert_example(raw: dict, *, path: str | Path | None = None) -> dict:
+def upsert_example_with_item(
+    raw: dict, *, path: str | Path | None = None
+) -> tuple[dict, dict, str]:
+    """收录一条，并**直接返回本次真正落盘的那一行**。
+
+    2026-12-11（W2-1）：旧实现只回整份 store，服务端再用 `next(...)` 按
+    `fold(jp) + fold(good_zh)` 反查「刚写进去的是哪条」。反查一旦与写入口径有
+    一点偏差（旧版 `fold()` 不折叠连续空白就是这种情况）就返回 `None`，前端
+    收到 `example: null` 后静默失败。这里把「写进去的到底是哪条」变成返回值，
+    反查逻辑整条删掉。
+
+    返回 ``(store, saved, action)``，`action` 是 ``"created" | "updated"``——
+    前端据此提示「已收录 1 条」还是「已更新已有样本」，不再有静默分支。
+    """
+    outcome: dict[str, Any] = {"saved": {}, "action": "created"}
+
     def apply(store: dict) -> None:
         item = StyleExample.from_mapping(raw)
         if not item.jp or not item.good_zh:
@@ -469,6 +492,7 @@ def upsert_example(raw: dict, *, path: str | Path | None = None) -> dict:
             item.used_count = max(item.used_count, int(previous.get("used_count") or 0))
             item.updated_at = now
             store["examples"][at] = item.to_dict()
+            outcome["action"] = "updated"
         else:
             item.id = item.id or _new_id(
                 "sty", f"{item.jp}|{item.good_zh}", {row["id"] for row in store["examples"]}
@@ -476,8 +500,41 @@ def upsert_example(raw: dict, *, path: str | Path | None = None) -> dict:
             item.created_at = item.created_at or now
             item.updated_at = now
             store["examples"].append(item.to_dict())
+            outcome["action"] = "created"
+        outcome["saved"] = store["examples"][at if at >= 0 else -1]
 
-    return _mutate(path, apply)
+    store = _mutate(path, apply)
+    return store, outcome["saved"], outcome["action"]
+
+
+def upsert_example(raw: dict, *, path: str | Path | None = None) -> dict:
+    """收录一条，返回整份 store（旧签名，CLI / 单测仍在用）。"""
+    store, _saved, _action = upsert_example_with_item(raw, path=path)
+    return store
+
+
+def bump_used(example_ids: Iterable[str], *, path: str | Path | None = None) -> int:
+    """给「真正被注入到翻译请求里」的样本 `used_count += 1`。
+
+    2026-12-11（W2-2）：看板上的「命中次数」此前恒为 0——`used_count` 只在
+    `upsert` 时被继承，没有任何地方推进。口径严格分开：
+
+    - 真正发出翻译请求（`ai_translate.run_translate` 校验通过）→ 推进；
+    - `preview-match`（只是预览这次会带哪几条）→ 不推进。
+    """
+    wanted = {_clip(item, 64) for item in (example_ids or ()) if _clip(item, 64)}
+    if not wanted:
+        return 0
+    hits: dict[str, int] = {"n": 0}
+
+    def apply(store: dict) -> None:
+        for row in store["examples"]:
+            if row["id"] in wanted:
+                row["used_count"] = int(row.get("used_count") or 0) + 1
+                hits["n"] += 1
+
+    _mutate(path, apply)
+    return hits["n"]
 
 
 def delete_example(example_id: str, *, path: str | Path | None = None) -> dict:
@@ -1052,6 +1109,8 @@ __all__ = [
     "upsert_profile",
     "delete_profile",
     "upsert_example",
+    "upsert_example_with_item",
+    "bump_used",
     "delete_example",
     "set_example_pinned",
     "upsert_term_pref",

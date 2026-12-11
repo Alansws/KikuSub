@@ -14,7 +14,12 @@
  */
 
 import { api, type StyleCandidate, type StyleExample, type StyleProfile, type StyleStats, type StyleTermPref } from './api';
-import { app, play, toast, translationAt } from './store.svelte';
+import { app, play, toast, translationAt, updateTranslation } from './store.svelte';
+import {
+  styleListRows,
+  type StyleFilterKey,
+  type StyleSortKey,
+} from './styleList';
 
 export interface StyleDraft {
   id: string;
@@ -66,6 +71,21 @@ interface StyleState {
   /** 单句「记入风格校准」确认条。 */
   captureOpen: boolean;
   capture: StyleDraft;
+  /**
+   * 确认条里「同时把理想译文写回当前句译文轨」是否勾选（W2-4）。
+   *
+   * 情形 2（没有 AI 初译 / 用户还没改过译文）时，用户填的「我的理想译文」往往
+   * 就是他想让这句变成的样子——勾上之后一次 ⌘↵ 同时完成「改译文 + 入风格库」，
+   * 不用来回切页复制粘贴。
+   */
+  captureWriteBack: boolean;
+  /** 列表口径（排序 / 搜索 / 分段）。 */
+  sort: StyleSortKey;
+  query: string;
+  filter: StyleFilterKey;
+  /** 「编辑已有样本」弹窗（修复旧版只能删不能改）。 */
+  editOpen: boolean;
+  edit: StyleDraft;
   /** 全片收割抽屉。 */
   harvestOpen: boolean;
   harvestLoading: boolean;
@@ -107,6 +127,12 @@ export const styleMemory = $state<StyleState>({
   quick: emptyDraft(),
   captureOpen: false,
   capture: emptyDraft(),
+  captureWriteBack: false,
+  sort: 'updated',
+  query: '',
+  filter: 'all',
+  editOpen: false,
+  edit: emptyDraft(),
   harvestOpen: false,
   harvestLoading: false,
   harvestCandidates: [],
@@ -137,6 +163,32 @@ export function activeExamples(): StyleExample[] {
   return styleMemory.examples.filter(
     (row) => row.profile === styleMemory.active || row.profile === 'default',
   );
+}
+
+/**
+ * 页面真正渲染的那一批：当前分组 → 分段 → 搜索 → 排序。
+ *
+ * 排序默认按 `updated_at` 降序（W2-3）：刚加的永远在最上面。旧实现直接按磁盘
+ * 顺序渲染，新条目落在列表最后一行，用户以为「没加进去」又点了一次。
+ */
+export function visibleStyleExamples(): StyleExample[] {
+  return styleListRows(activeExamples(), {
+    filter: styleMemory.filter,
+    query: styleMemory.query,
+    sort: styleMemory.sort,
+  });
+}
+
+export function setStyleSort(sort: StyleSortKey): void {
+  styleMemory.sort = sort;
+}
+
+export function setStyleFilter(filter: StyleFilterKey): void {
+  styleMemory.filter = filter;
+}
+
+export function setStyleQuery(query: string): void {
+  styleMemory.query = query;
 }
 
 export function activeTermPrefs(): StyleTermPref[] {
@@ -205,8 +257,22 @@ function toCard(draft: StyleDraft): Partial<StyleExample> {
   return card;
 }
 
-/** 入库一条（同内容 / 同 id 走 upsert，不会变成两条）。 */
-export async function saveStyleEntry(draft: StyleDraft): Promise<StyleExample | null> {
+/** 入库一条的结果：`null` = 失败（已 toast），否则带「新建 / 更新」。 */
+export interface StyleSaveResult {
+  example: StyleExample;
+  action: 'created' | 'updated';
+}
+
+/**
+ * 入库一条（同内容 / 同 id 走 upsert，不会变成两条）。
+ *
+ * 2026-12-11（W2-1）：返回值必须能区分「新建」与「更新」。旧实现只回
+ * `StyleExample | null`，而接口在反查失败时回 `example: null`，于是
+ * `submitStyleQuick()` 静默 `return false`——输入框不清空、无 toast、列表不刷新，
+ * 用户以为没加上，反复点击在磁盘上留下 4 条重复。现在任何失败都会 toast，
+ * 成功一定回一个非空 example + action。
+ */
+export async function saveStyleEntry(draft: StyleDraft): Promise<StyleSaveResult | null> {
   if (!draft.jp.trim() || !draft.good_zh.trim()) {
     toast('原文与「我的理想译文」都不能空着', 'warn');
     return null;
@@ -215,12 +281,16 @@ export async function saveStyleEntry(draft: StyleDraft): Promise<StyleExample | 
   try {
     const data = await api.saveStyleExample(toCard(draft));
     if (data.stats) styleMemory.stats = data.stats;
-    if (data.example) {
-      const at = styleMemory.examples.findIndex((row) => row.id === data.example!.id);
-      if (at >= 0) styleMemory.examples[at] = data.example;
-      else styleMemory.examples = [data.example, ...styleMemory.examples];
+    if (!data.example) {
+      // 后端回 200 但没给出写入的行：宁可显式报错，也不许静默。
+      toast('收录没有回执（可能被同内容条目吞掉），请刷新后重试', 'error');
+      return null;
     }
-    return data.example;
+    const saved = data.example;
+    const at = styleMemory.examples.findIndex((row) => row.id === saved.id);
+    if (at >= 0) styleMemory.examples[at] = saved;
+    else styleMemory.examples = [saved, ...styleMemory.examples];
+    return { example: saved, action: data.action === 'updated' ? 'updated' : 'created' };
   } catch (err) {
     toast((err as Error).message, 'error');
     return null;
@@ -235,8 +305,51 @@ export async function submitStyleQuick(): Promise<boolean> {
   const saved = await saveStyleEntry(styleMemory.quick);
   if (!saved) return false;
   styleMemory.quick = emptyDraft(styleMemory.active);
-  toast('已收录 1 条对比样本');
+  toast(saved.action === 'updated' ? '已更新已有样本' : '已收录 1 条对比样本');
   return true;
+}
+
+/* ---------------------------------------------------------------- 编辑已有样本 */
+
+/** 把一条已有样本装进编辑草稿（`terms` 是逗号串，与顶部快速录入同形）。 */
+export function openStyleEdit(row: StyleExample): void {
+  styleMemory.edit = {
+    id: row.id,
+    jp: row.jp,
+    bad_zh: row.bad_zh ?? '',
+    good_zh: row.good_zh ?? '',
+    reason: row.reason ?? '',
+    terms: (row.terms || []).join(', '),
+    pinned: Boolean(row.pinned),
+    source: row.source ?? '',
+    profile: row.profile || styleMemory.active,
+  };
+  styleMemory.editOpen = true;
+}
+
+export function closeStyleEdit(): void {
+  styleMemory.editOpen = false;
+}
+
+/** 保存编辑（走同一条 upsert，不会因为改了备注就多出一条）。 */
+export async function saveStyleEdit(): Promise<boolean> {
+  const saved = await saveStyleEntry(styleMemory.edit);
+  if (!saved) return false;
+  styleMemory.editOpen = false;
+  toast(saved.action === 'updated' ? '已更新这条样本' : '已收录 1 条对比样本');
+  return true;
+}
+
+/** 复制一条样本的「原文 / 反例 / 理想」三行，粘给外部模型或笔记。 */
+export async function copyStyleEntry(row: StyleExample): Promise<void> {
+  const text = [row.jp, row.bad_zh, row.good_zh].filter((line) => String(line || '').trim()).join('\n');
+  try {
+    if (window.kikusub?.writeClipboard) await window.kikusub.writeClipboard(text);
+    else await navigator.clipboard.writeText(text);
+    toast('已复制这条对照');
+  } catch (err) {
+    toast((err as Error).message, 'error');
+  }
 }
 
 export async function deleteStyleEntry(id: string): Promise<void> {
@@ -346,27 +459,44 @@ export function aiInitialAt(index: number): string {
   return String(list[index] ?? '');
 }
 
-/** 这一句是否值得「记入风格校准」：有 AI 初译且与当前译文不同。 */
+/** 这一句是否「改过 AI 初译」：有 AI 初译且与当前译文不同（决定按钮是否高亮）。 */
 export function hasStyleDiff(index: number): boolean {
   const ai = aiInitialAt(index).trim();
   if (!ai) return false;
   return ai !== String(translationAt(index) || '').trim();
 }
 
-/** 核对台单句按钮：打开预填好的确认条。 */
+/**
+ * 核对台「记入风格校准」的智能预填（W2-4）。
+ *
+ * 旧实现只在 `hasStyleDiff()` 为真时露出按钮，而 `GVH-710` 的 390 条 `ai_initial`
+ * 全为空（老工程迁移 / 双语 SRT 导入没写）——按钮整片隐身，用户只能来回切页手工
+ * 复制粘贴。现在只要这句有原文就能点，预填分两种情形：
+ *
+ * 1. 有 AI 初译且被改过：`bad = AI 初译`、`good = 当前译文`，三列齐备，⌘↵ 一秒收下；
+ * 2. 没有 AI 初译 / 还没改过译文：`bad = 当前译文`（当前机翻直接当反例）、
+ *    `good = ""` 并把焦点交给「我的理想译文」；同时默认勾上「写回当前句译文轨」，
+ *    让「先改译文再入库」与「边入库边改译文」变成同一个动作。
+ */
 export function openStyleCapture(index = play.selected): void {
   const cue = app.cues[index];
   if (!cue) {
     toast('当前没有选中句', 'warn');
     return;
   }
+  const jp = String(cue.text || '').slice(0, 240);
+  const ai = aiInitialAt(index).trim().slice(0, 240);
+  const current = String(translationAt(index) || '').trim().slice(0, 240);
+  const withDiff = Boolean(ai) && ai !== current;
   styleMemory.capture = {
     ...emptyDraft(styleMemory.active),
-    jp: String(cue.text || '').slice(0, 240),
-    bad_zh: aiInitialAt(index).slice(0, 240),
-    good_zh: String(translationAt(index) || '').slice(0, 240),
+    jp,
+    bad_zh: withDiff ? ai : current,
+    good_zh: withDiff ? current : '',
     source: `${app.media?.name ?? ''} ${cueIndexLabel(index)}`.trim(),
   };
+  // 情形 1 三列已齐，不需要写回（当前译文就是理想译文）；情形 2 才需要。
+  styleMemory.captureWriteBack = !withDiff;
   styleMemory.captureOpen = true;
 }
 
@@ -382,10 +512,18 @@ function cueIndexLabel(index: number): string {
 }
 
 export async function saveStyleCapture(): Promise<boolean> {
+  const index = play.selected;
   const saved = await saveStyleEntry(styleMemory.capture);
   if (!saved) return false;
+  // 勾了「写回当前句译文轨」：一次 ⌘↵ 同时改译文 + 入库（W2-4 情形 2）。
+  if (styleMemory.captureWriteBack) {
+    const good = styleMemory.capture.good_zh.trim();
+    if (good && good !== String(translationAt(index) || '').trim()) {
+      await updateTranslation(index, good);
+    }
+  }
   styleMemory.captureOpen = false;
-  toast('已记入风格校准库');
+  toast(saved.action === 'updated' ? '已更新已有样本' : '已记入风格校准库');
   return true;
 }
 

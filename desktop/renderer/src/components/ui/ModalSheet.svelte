@@ -7,7 +7,16 @@
     title,
     subtitle = '',
     width = 460,
+    maxHeight = 'min(82vh, 720px)',
     closeOnBackdrop = true,
+    /**
+     * 内容区自己正在接管 Esc 时返回 true（2026-12-11 · Wave 3）。
+     *
+     * 快捷键面板录制新组合时，Esc 应该只取消录制而不是关掉整个面板。窗口级
+     * 捕获监听按注册顺序执行，弹窗的 Esc 处理器总比面板内后注册的处理器先跑，
+     * 所以这里要显式让位——否则用户每按一次 Esc 就丢掉整个面板。
+     */
+    escapeGuard = undefined,
     onclose = undefined,
     children = undefined,
     footer = undefined,
@@ -16,7 +25,9 @@
     title: string;
     subtitle?: string;
     width?: number;
+    maxHeight?: string;
     closeOnBackdrop?: boolean;
+    escapeGuard?: () => boolean;
     onclose?: () => void;
     children?: Snippet;
     footer?: Snippet;
@@ -32,6 +43,7 @@
     if (!open) return;
     const onKeydown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        if (escapeGuard?.()) return;
         e.stopPropagation();
         e.preventDefault();
         close();
@@ -57,6 +69,7 @@
     <div
       class="ui-sheet"
       style:width="min({width}px, calc(100vw - var(--sp-8)))"
+      style:max-height={maxHeight}
       role="dialog"
       aria-modal="true"
       aria-label={title}

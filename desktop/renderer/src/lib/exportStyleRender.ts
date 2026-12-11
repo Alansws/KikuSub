@@ -1,10 +1,15 @@
 /**
- * 导出监看区的 1:1 字幕样式换算（清单 §4.2 / D3）。
+ * 导出监看区的 1:1 字幕样式换算（清单 §4.2 / D3 / Wave 4 W4-5）。
  *
  * 从 `ExportMonitor.svelte` 的模板字符串里抽出来的纯函数：把后端
  * `core/video_export.py::style_metrics()` 的同一套公式搬到浏览器，让「监看画面上的
  * 那一行字」和「烧进成片的那一行字」在字体、字重、字号比例、描边、阴影、边距、
  * 双语副行比例上完全一致——不再靠写死的 `clamp(13px, 2.2vw, 19px)` 猜。
+ *
+ * **字体栈优先用后端下发的 `css_stack`**（`GET /api/export/styles`）：后端烧录走
+ * 逐字回退链（`core/fonts.py::FontFamily.fallback_keys`），前端只有用**同一条链**
+ * 才谈得上 1:1——否则「日式放送」在监看里是浏览器自动回退，成片里却是回退链选中的
+ * 另一款字体，两边字宽不一样。下面的 `FONT_FAMILY_CSS` 只作离线兜底。
  *
  * 为什么不在后端算：监看是 60fps 的实时叠层，每改一次滑杆都要即时反映；
  * 常量与公式保持同步即可，不需要网络往返。改后端常量时**必须同步这里**，
@@ -20,7 +25,12 @@ export const OUTLINE_RATIO = 0.085;
 /** 与 `SHADOW_RATIO` 一致。 */
 export const SHADOW_RATIO = 0.05;
 
-/** 后端字体 key → CSS font-family 栈。顺序与 `FONT_FAMILIES` 的键一致。 */
+/**
+ * 离线兜底的「后端字体 key → CSS 字体族」。
+ *
+ * 只是没有后端响应时的退化路径：真源是 `core/fonts.py` 的 `FONT_FAMILIES`
+ * （含回退链），后端把整条栈放在 `css_stack` 里下发。
+ */
 export const FONT_FAMILY_CSS: Record<string, string> = {
   pingfang: '"PingFang SC"',
   lantinghei: '"Lantinghei SC"',
@@ -30,6 +40,11 @@ export const FONT_FAMILY_CSS: Record<string, string> = {
   songti: '"Songti SC"',
   'biz-ud': '"BIZ UDGothic"',
   'tsukushi-maru': '"Tsukushi B Round Gothic"',
+  'hiragino-jp': '"Hiragino Sans"',
+  'hiragino-mincho': '"Hiragino Mincho ProN"',
+  yumincho: '"YuMincho"',
+  // 全字符兜底（不进下拉，但双语副行/意外字体 key 可能指到这里）。
+  symbol: '"Arial Unicode MS"',
 };
 
 /** 后端 `WEIGHTS` → CSS font-weight。 */
@@ -39,11 +54,21 @@ export const FONT_WEIGHT_CSS: Record<string, number> = {
   bold: 700,
 };
 
+/** 后端 `/api/export/styles` 下发的字体数据（可选：没有时退回静态表）。 */
+export interface CaptionFonts {
+  /** font key → 完整 CSS 字体栈。 */
+  stacks?: Record<string, string>;
+  /** 主字体 key → `secondary_font: "auto"` 时配对到的副行字体 key。 */
+  secondaryAuto?: Record<string, string>;
+}
+
 export interface CaptionLayout {
   /** 字号（CSS px，对应画框里的实际渲染尺寸）。 */
   fontPx: number;
   fontWeight: number;
   fontFamily: string;
+  /** 双语副行（原文）的字体栈：与主行解耦（Wave 4 / W4-3）。 */
+  secondaryFamily: string;
   /** 描边宽度（px）。用 `paint-order: stroke fill` 让描边往外长，不内侵字形。 */
   outlinePx: number;
   /** 阴影 CSS。 */
@@ -58,6 +83,21 @@ export interface CaptionLayout {
   outlineColor: string;
 }
 
+/** 字体 key → CSS 字体栈：后端 `css_stack` 优先，离线时用本地静态表。 */
+export function fontStack(key: string, fonts?: CaptionFonts): string {
+  const fromBackend = fonts?.stacks?.[key];
+  if (fromBackend) return fromBackend;
+  const local = FONT_FAMILY_CSS[key];
+  return local ? `${local}, var(--font-cue)` : `${FONT_FAMILY_CSS.pingfang}, var(--font-cue)`;
+}
+
+/** 双语副行实际用的字体 key：手动指定优先，`auto` 走后端下发的配对表。 */
+export function secondaryFontKey(style: SubtitleStylePayload, fonts?: CaptionFonts): string {
+  const requested = String(style.secondary_font ?? '').trim();
+  if (requested && requested !== 'auto') return requested;
+  return fonts?.secondaryAuto?.[style.font] ?? style.font;
+}
+
 /**
  * 画框尺寸 + 样式 → 叠层实际使用的排版参数。
  *
@@ -68,6 +108,7 @@ export function captionLayout(
   style: SubtitleStylePayload,
   boxW: number,
   boxH: number,
+  fonts?: CaptionFonts,
 ): CaptionLayout {
   const w = Math.max(1, boxW || 1);
   const h = Math.max(1, boxH || 1);
@@ -77,11 +118,11 @@ export function captionLayout(
   const outlinePx = Math.max(0, Math.round(fontPx * OUTLINE_RATIO * (style.outline ?? 1) * 10) / 10);
   const shadowPx = style.shadow ? Math.max(1, Math.round(fontPx * SHADOW_RATIO)) : 0;
   const shadowBlur = style.shadow ? Math.max(1, Math.round(fontPx * 0.045)) : 0;
-  const family = FONT_FAMILY_CSS[style.font] || FONT_FAMILY_CSS.pingfang;
   return {
     fontPx,
     fontWeight: FONT_WEIGHT_CSS[style.weight] ?? 700,
-    fontFamily: `${family}, var(--font-cue)`,
+    fontFamily: fontStack(style.font, fonts),
+    secondaryFamily: fontStack(secondaryFontKey(style, fonts), fonts),
     outlinePx,
     textShadow: style.shadow
       ? `0 ${shadowPx}px ${shadowBlur}px rgba(0, 0, 0, 0.85)`
@@ -105,6 +146,7 @@ export function captionStyleVars(layout: CaptionLayout): string {
     `text-shadow:${layout.textShadow}`,
     `--caption-secondary-scale:${layout.secondaryScale}`,
     `--caption-secondary-fill:${layout.secondaryFill}`,
+    `--caption-secondary-family:${layout.secondaryFamily}`,
   ];
   if (layout.outlinePx > 0) {
     parts.push(`-webkit-text-stroke:${layout.outlinePx}px ${layout.outlineColor}`);

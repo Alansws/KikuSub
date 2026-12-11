@@ -21,6 +21,9 @@ export const DEFAULT_EXPORT_STYLE: SubtitleStylePayload = {
   outline_color: '#000000',
   secondary_scale: 0.78,
   secondary_fill: '#E6E6E6',
+  // 双语副行字体：`auto` = 按主字体风格自动配对（Wave 4 / W4-3）。老用户的
+  // localStorage 里没有这个键，展开默认值后自然补上，不会读成空字符串。
+  secondary_font: 'auto',
 };
 
 export const EXPORT_STYLE_KEY = 'kikusub.exportStyle';

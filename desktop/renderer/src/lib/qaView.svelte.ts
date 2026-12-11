@@ -7,7 +7,7 @@
  * 100% 记忆用户最后停留位置，彻底杜绝「切回质检待核被强制跳回人耳交接」的回归。
  */
 import type { ChapterMark } from './api';
-import { app, qa } from './store.svelte';
+import { app, qa, setView } from './store.svelte';
 
 export type QaSource = 'handoff' | 'timeline' | 'listen';
 export type HandoffFilter = 'pending' | 'resolved' | 'all';
@@ -76,7 +76,7 @@ export function syncQaViewMedia(mediaKey: string): void {
  * 与被动重挂载不同，仅在用户点击章节卡片徽章或监控抽屉入口时触发一次。
  */
 export function openQaPanel(target: QaSource, chapterId = ''): void {
-  app.view = 'review';
+  setView('review');
   app.inspectorOpen = true;
   app.inspectorTab = 'qa';
   qa.open = true;

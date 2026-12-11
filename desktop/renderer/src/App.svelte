@@ -55,12 +55,15 @@
     undo,
     type View,
   } from './lib/store.svelte';
-  import { resolveShortcut, shortcuts } from './lib/shortcuts.svelte';
+  import { comboMatches, comboOf, resolveShortcut, shortcuts } from './lib/shortcuts.svelte';
+  import { toggleLastView } from './lib/viewHistory.svelte';
+  import { hasBlockingModalOpen } from './lib/modalGuard.svelte';
   import { toggleAppearance } from './lib/appearanceState.svelte';
   import { handleRescueKey } from './lib/audioRescue.svelte';
   import { openPunctPanel } from './lib/punctuationPanel.svelte';
   import { openFillerPanel } from './lib/fillerClean.svelte';
-  import { openLexiconLookup } from './lib/lexicon.svelte';
+  import { openLexiconCapture, openLexiconLookup } from './lib/lexicon.svelte';
+  import { openStyleCapture } from './lib/styleMemory.svelte';
   import FillerCleanSheet from './components/review/FillerCleanSheet.svelte';
   import LexiconCaptureSheet from './components/review/LexiconCaptureSheet.svelte';
   import LexiconImportSheet from './components/review/LexiconImportSheet.svelte';
@@ -619,6 +622,25 @@
       case 'view.lexicon':
         setView('lexicon');
         return;
+      case 'view.style':
+        setView('style');
+        return;
+      case 'view.toggleLast': {
+        // 严格互换最近两页（坑 7 的连发抖动在 NO_REPEAT_ACTIONS 里挡住）。
+        const target = toggleLastView();
+        if (target) setView(target);
+        return;
+      }
+      case 'global.toggleSidebar':
+        toggleSidebar();
+        return;
+      case 'review.captureStyle':
+        // 与检查器里的「记入风格校准」同一个入口；不切页、不动播放头。
+        openStyleCapture();
+        return;
+      case 'review.captureLexicon':
+        openLexiconCapture();
+        return;
     }
   }
 
@@ -640,6 +662,8 @@
     'review.speedUp',
     'review.speedUpCoarse',
     'review.speedReset',
+    // ⌥Q：按住不放会在两页之间每秒闪十几次，比没反应更糟。
+    'view.toggleLast',
   ]);
 
   function onKey(e: KeyboardEvent) {
@@ -653,14 +677,8 @@
 
     // ⌘, 是 macOS 的「设置…」惯例。菜单里也绑了同一条，但菜单快捷键在
     // 输入框聚焦时会被输入法/文本框吃掉，这里再兜一层。
-    // ⌃⌘S：侧栏折叠。菜单里也绑了同一条，这里兜住「菜单快捷键被输入框吃掉」
-    // 的情形（和 ⌘, 同一个考虑）。
-    if (e.metaKey && e.ctrlKey && (e.key === 's' || e.key === 'S')) {
-      e.preventDefault();
-      toggleSidebar();
-      return;
-    }
-
+    // （⌃⌘S 折叠侧栏不再在这里特判：它已是注册表里的 `global.toggleSidebar`，
+    //   同样 allowInTyping，改键后自动跟着走。）
     const mod = e.metaKey || e.ctrlKey;
     if (mod && (e.key === ',' || e.code === 'Comma')) {
       e.preventDefault();
@@ -711,6 +729,18 @@
     if (e.key === 'Escape' && compact && app.inspectorOpen) {
       e.preventDefault();
       app.inspectorOpen = false;
+      return;
+    }
+
+    // ---- 模态层守卫（Wave 3 · 坑 6）----
+    // 任何「盖住整屏」的浮层打开时，除 Esc（上面已处理）与「再按一次 ⌘K」之外一律不向下
+    // 穿透：否则弹窗期间按 Space / Delete / Enter / ⌘1..9 会改到背景里的核对台
+    // （误删字幕、偷偷切页）。判定集中在 lib/modalGuard.svelte.ts，这里只做分流。
+    if (hasBlockingModalOpen(quitFiles.length > 0)) {
+      if (shortcuts.open && comboMatches(e, comboOf('shortcuts.open'))) {
+        e.preventDefault();
+        shortcuts.open = false;
+      }
       return;
     }
 
@@ -770,8 +800,6 @@
     // 用户自定义的快捷键：输入框聚焦时只有 allowInTyping 的动作生效。
     const action = resolveShortcut(e, app.view, { findOpen: findState.open });
     if (action) {
-      // 快捷键面板是模态：只有「再按一次打开键」能关闭，其余按键不穿透到核对台。
-      if (shortcuts.open && action.id !== 'shortcuts.open') return;
       e.preventDefault();
       // 步进允许按住连发；离散编辑动作只认第一次按下，避免长按切出一串字幕。
       if (e.repeat && NO_REPEAT_ACTIONS.has(action.id)) return;

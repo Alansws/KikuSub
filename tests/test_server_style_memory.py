@@ -93,6 +93,87 @@ def test_example_crud_and_pin(client: TestClient):
     assert deleted.json()["stats"]["examples"] == 0
 
 
+# --------------------------------------------------------------------------- W2-1 / W2-2 回归
+
+
+@pytest.mark.parametrize(
+    ("label", "jp"),
+    [
+        ("用户原句（双空格）", "やばい すごい出ちゃう…やばい  やばやばやば"),
+        ("制表符与换行", "やばい\tすごい\n出ちゃう"),
+        ("全角空格", "やばい　やばやばやば"),
+        ("超 240 字", "あ" * 300),
+    ],
+)
+def test_save_example_always_returns_saved_row(
+    client: TestClient, label: str, jp: str
+):
+    """加入库必须 100% 回非空 `example`，重复提交是 update 而不是第二条。
+
+    这是「点加入库没反应、连点四次留下 4 条重复」那笔用户报障的回归锁：
+    旧实现按 `fold(jp) + fold(good_zh)` 反查刚写入的行，而 `fold()` 不折叠连续
+    空白（落盘用的 `_clip()` 折叠），凡含双空格 / Tab / 换行 / 全角空格的输入
+    全部反查失败 → 返回 `example: null` → 前端静默 `return false`。
+    """
+    card = {"jp": jp, "bad_zh": "机翻味", "good_zh": "我的译法"}
+    first = client.post("/api/style-memory/examples", headers=AUTH, json={"card": card})
+    assert first.status_code == 200, first.text
+    body = first.json()
+    assert body["example"] is not None, label
+    assert body["example"]["id"].startswith("sty_")
+    assert body["example"]["jp"], label
+    assert body["action"] == "created", label
+
+    again = client.post("/api/style-memory/examples", headers=AUTH, json={"card": card})
+    assert again.status_code == 200, again.text
+    repeated = again.json()
+    assert repeated["action"] == "updated", label
+    assert repeated["example"]["id"] == body["example"]["id"], label
+    assert repeated["stats"]["examples"] == 1, label
+    assert len(client.get("/api/style-memory", headers=AUTH).json()["examples"]) == 1
+
+
+def test_save_example_reports_update_when_only_reason_changes(client: TestClient):
+    """同一条三元组补一句备注：是 update，不是新建（前端据此提示「已更新」）。"""
+    base = {"jp": "やばい  やばやばやば", "good_zh": "不行，真的要射了"}
+    created = client.post(
+        "/api/style-memory/examples", headers=AUTH, json={"card": base}
+    ).json()
+    updated = client.post(
+        "/api/style-memory/examples",
+        headers=AUTH,
+        json={"card": {**base, "reason": "短句节奏", "bad_zh": "糟糕，真的要射出来了"}},
+    ).json()
+    assert updated["action"] == "updated"
+    assert updated["example"]["id"] == created["example"]["id"]
+    assert updated["example"]["reason"] == "短句节奏"
+    assert updated["example"]["bad_zh"] == "糟糕，真的要射出来了"
+    assert updated["stats"]["examples"] == 1
+
+
+def test_bilingual_srt_import_fills_ai_initial(client: TestClient, tmp_path: Path):
+    """双语 SRT 导入 = 这一轮的初译：必须写 `ai_initial`，否则核对台永远没有差异可收。
+
+    `GVH-710` 的 390 条 `ai_initial` 全空的根因之一就是这里没传。
+    """
+    legacy = tmp_path / "episode.bilingual.srt"
+    legacy.write_text(
+        "1\n00:00:00,000 --> 00:00:01,000\nおはよう\n早上好\n\n"
+        "2\n00:00:01,000 --> 00:00:02,000\nまたね\n再见\n",
+        encoding="utf-8",
+    )
+    res = client.post("/api/cues/import", headers=AUTH, json={"path": str(legacy)})
+    assert res.status_code == 200, res.text
+    assert res.json().get("bilingual_imported") is True
+    tracks = client.get("/api/translations", headers=AUTH).json()["items"]
+    assert [track["texts"] for track in tracks] == [["早上好", "再见"]]
+    assert tracks[0]["ai_initial"] == ["早上好", "再见"]
+
+    # 差异候选因此才有东西可给（收割抽屉不再空白）
+    body = client.get("/api/style-memory/candidates", headers=AUTH).json()
+    assert body["with_ai"] == 2
+
+
 def test_import_text_and_profiles_and_term_prefs(client: TestClient):
     text = "原文一；错译一；好译一\n原文二\t错译二\t好译二\n"
     imported = client.post(

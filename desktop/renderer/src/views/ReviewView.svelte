@@ -40,6 +40,8 @@
     seekTo,
     qa,
     setTrackMode,
+    // 视图切换入口；本文件里另有一个同名的「改视窗」局部函数，故起别名。
+    setView as switchView,
     startProxyJob,
     toast,
     translationAt,
@@ -1352,8 +1354,7 @@
       end: tcShort(selection.end),
       nonce: (app.slice?.nonce ?? 0) + 1,
     };
-    app.view = 'transcribe';
-    app.inspectorOpen = false;
+    switchView('transcribe');
     toast('已把时间选区同步到转写页，可直接开始局部转写');
   }
 

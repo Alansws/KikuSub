@@ -24,6 +24,7 @@
   import { clipBusy, exportCueAudioClip } from '../../lib/audioClip.svelte';
   import { isCueFlagged } from '../../lib/reviewFlags';
   import { openLexiconCapture } from '../../lib/lexicon.svelte';
+  import { openStyleCapture } from '../../lib/styleMemory.svelte';
 
   interface ContextMenuState {
     x: number;
@@ -173,6 +174,21 @@
     openLexiconCapture({ index });
   }
 
+  /**
+   * 右键「记入风格校准」（Wave 2 / W2-4）：与「收入个人词库」紧邻，同一份
+   * 「这一句」的上下文（`menu.index`，不是当前选中句）。
+   *
+   * 与检查器那枚按钮走同一个 `openStyleCapture(index)`：即使这句没有 `ai_initial`
+   * 也照样能收（预填见 `openStyleCapture` 的两种情形）。
+   */
+  function captureStyleHere() {
+    const index = menu?.index ?? -1;
+    menu = null;
+    if (index < 0) return;
+    play.selected = index;
+    openStyleCapture(index);
+  }
+
   /** 右键「导出这一句的音频片段」：任意字幕都能导，与是否疑难无关。 */
   function exportClipHere() {
     const index = menu?.index ?? -1;
@@ -305,6 +321,18 @@
         <Icon name="book" size={12} />
         <span class="ctx-label">收入个人词库</span>
         <span class="ctx-hint">错写与语块</span>
+      </button>
+      <!-- 紧邻词库：两者都是「这一句值得留下来」，只是去的地方不同。 -->
+      <button
+        class="ctx-item"
+        onclick={captureStyleHere}
+        role="menuitem"
+        data-ctx-style
+        title="把这一句的「AI 初译 vs 我的终稿」记进风格校准库：下次翻译按你的修法对齐"
+      >
+        <Icon name="star" size={12} />
+        <span class="ctx-label">记入风格校准</span>
+        <span class="ctx-hint">对比三元组</span>
       </button>
       <div class="ctx-sep"></div>
     {/if}

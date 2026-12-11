@@ -95,6 +95,8 @@ interface LexiconState {
   filter: LexiconFilter;
   sort: LexiconSort;
   query: string;
+  /** 来源影片筛选（空串 = 全部）。 */
+  source: string;
   hits: string[] | null;
   searching: boolean;
   /** 首次进入页面后是否已经拉过全量（用于「不闪空态」）。 */
@@ -125,6 +127,7 @@ export const lexicon = $state<LexiconState>({
   filter: 'all',
   sort: 'updated_desc',
   query: '',
+  source: '',
   hits: null,
   searching: false,
   ready: false,
@@ -484,6 +487,52 @@ export function setLexiconFilter(value: LexiconFilter): void {
   lexicon.filter = value;
 }
 
+/**
+ * 按来源影片过滤（W2-7）：`""` = 不过滤。
+ *
+ * 用户的真实用法是「这部片记的词翻一下」——词库里 `examples[0].source` 已经是
+ * `GVH-710_restored 00:29:40` 这种带影片名的形式，页头 `stats.top_sources` 也
+ * 现成给了高频来源，所以这里只做本地前缀匹配，不额外请求后端。
+ */
+export function setLexiconSource(value: string): void {
+  lexicon.source = value;
+}
+
+/** 一张卡的来源影片名（`GVH-710_restored 00:29:40` → `GVH-710_restored`）。 */
+export function sourceFilm(card: LexiconCard): string {
+  const raw = String(card.examples?.[0]?.source || '').trim();
+  if (!raw) return '';
+  // 结尾的时间码（` 00:29:40` / ` 1:02:03`）不属于影片名。
+  return raw.replace(/\s+\d{1,2}:\d{2}:\d{2}$/, '').trim() || raw;
+}
+
+/** 词库里出现过的影片名（按词条数降序），给来源筛选下拉用。 */
+export function lexiconSourceOptions(cards: LexiconCard[] = lexicon.cards): { source: string; count: number }[] {
+  const counts: Record<string, number> = {};
+  for (const card of cards) {
+    const film = sourceFilm(card);
+    if (film) counts[film] = (counts[film] ?? 0) + 1;
+  }
+  return Object.entries(counts)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([source, count]) => ({ source, count }));
+}
+
+/**
+ * 「待补释义」连打：保存完一张后返回下一张还没写释义的卡（W2-7）。
+ *
+ * 用户报的痛点是「补释义要一张张点进去再点出来」——`Tab` 顺着补完是最自然的
+ * 手势。没有下一张时返回 `null`，调用方安静收手。
+ */
+export function nextIncompleteCard(
+  cards: LexiconCard[],
+  currentId: string,
+): LexiconCard | null {
+  const start = cards.findIndex((card) => card.id === currentId);
+  const ordered = start >= 0 ? [...cards.slice(start + 1), ...cards.slice(0, start)] : cards;
+  return ordered.find((card) => card.id !== currentId && isIncomplete(card)) ?? null;
+}
+
 export function setLexiconSort(value: LexiconSort): void {
   lexicon.sort = value;
 }
@@ -495,12 +544,13 @@ export function visibleLexiconCards(): LexiconCard[] {
         .map((id) => lexicon.cards.find((card) => card.id === id))
         .filter(Boolean) as LexiconCard[])
     : [...lexicon.cards];
+  const scoped = lexicon.source ? base.filter((card) => sourceFilm(card) === lexicon.source) : base;
   const filtered =
     lexicon.filter === 'all'
-      ? base
+      ? scoped
       : lexicon.filter === 'incomplete'
-        ? base.filter(isIncomplete)
-        : base.filter((card) => Date.now() / 1000 - Number(card.created_at || 0) <= 7 * 86400);
+        ? scoped.filter(isIncomplete)
+        : scoped.filter((card) => Date.now() / 1000 - Number(card.created_at || 0) <= 7 * 86400);
   if (lexicon.hits) return filtered;
   // 没有搜索时前端排序（搜索结果的顺序是后端的相关性顺序，不能重排）。
   return [...filtered].sort(sortKey(lexicon.sort));

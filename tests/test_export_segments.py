@@ -423,6 +423,41 @@ def test_subtitle_export_accepts_segments_and_shifts(ctx) -> None:
     assert "00:00:04,500" in text
 
 
+def test_subtitle_segments_keep_absolute_exports_only_in_range_with_source_timestamps(ctx) -> None:
+    """W1-3：多段 + keep_absolute_timeline 时只导范围内字幕，且保留原片绝对时间。
+
+    回归的是前端面板 Bug：旧实现在「保持原片」时把 clipStart/clipEnd 传成 0/0，
+    服务端 clip_window() 返回 None → 静默导出全片。这里锁定服务端契约：只要区间
+    （单段 clip_start/end 或多段 segments）传进来，即便 keep_absolute=True 也必须先
+    按区间筛句，再保留原片时间戳。
+    """
+    client, _, _ = ctx
+    res = client.post(
+        "/api/cues/export",
+        headers=AUTH,
+        json={
+            "format": "SRT",
+            "segments": [
+                {"start": 0.0, "end": 4.0, "label": "第一章"},
+                {"start": 8.0, "end": 12.0, "label": "第三章"},
+            ],
+            "keep_absolute_timeline": True,
+        },
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["timeline"] == "absolute"
+    assert data["count"] == 4, "只导第 1 + 第 3 章的 4 句，第二章两句必须排除"
+    text = data["text"]
+    assert "第一章第一句" in text and "第一章第二句" in text
+    assert "第三章第一句" in text and "第三章第二句" in text
+    assert "第二章第一句" not in text and "第二章第二句" not in text
+    # 原片绝对时间：第一章首句仍在 00:00:00.5，第三章首句仍在 00:00:08.5，
+    # 没有被平移到拼接坐标 4.5s（那是 clip_relative 才做的事）。
+    assert "00:00:00,500" in text
+    assert "00:00:08,500" in text
+
+
 def test_merged_export_writes_shifted_chapters_into_container(ctx) -> None:
     """跨章合并后，容器里必须是**顺延后的**两章（0–4 / 4–8），不是原片时间。"""
     client, media, _ = ctx

@@ -281,3 +281,106 @@ def test_run_translate_injects_style_block_per_chunk(store: Path, monkeypatch):
     seen.clear()
     tr.run_translate(["我慢汁出ちゃってるなの？"], cfg, dst_lang="zh-Hans")
     assert seen and style.STYLE_BLOCK_TITLE not in seen[-1]
+
+
+# --------------------------------------------------------------------------- W2-1/W2-2 回归
+#
+# 这三条锁的是「加入库失败」那笔真 bug 的两个侧面：口径不一致（fold vs _clip）与
+# 靠反查猜「刚写进去的是哪条」。都必须是纯内核可复现的，不依赖 HTTP。
+
+
+def test_fold_collapses_whitespace_like_clip(store: Path):
+    """`fold()` 必须与 `_clip()` 同源：双空格 / Tab / 换行 / 全角空格全部等价。
+
+    用户原句 `やばい すごい出ちゃう…やばい  やばやばやば` 里有两个连续半角空格；
+    旧 `fold()` 只做 NFKC + strip，于是「刚输入的双空格」与「磁盘上已折叠成单空格
+    的同一条」算不出相等，upsert 反查不到 → 接口回 `example: null` → 前端静默失败。
+    """
+    canonical = style.fold("やばい やばやばやば")
+    for variant in (
+        "やばい  やばやばやば",
+        "やばい\tやばやばやば",
+        "やばい\nやばやばやば",
+        "やばい　やばやばやば",
+        "  やばい   やばやばやば  ",
+    ):
+        assert style.fold(variant) == canonical, variant
+
+
+def test_upsert_example_with_item_returns_row_and_action(store: Path):
+    """写进去的是哪条，直接由返回值给出（不再靠 fold 反查）。"""
+    _store, saved, action = style.upsert_example_with_item(_example())
+    assert action == "created"
+    assert saved["id"].startswith("sty_")
+    assert saved["jp"] == "我慢汁出ちゃってるなの？"
+
+    # 同内容再提交：不新增，action 变成 updated，id 不变
+    _store2, again, action2 = style.upsert_example_with_item(
+        _example(reason="直白度对齐")
+    )
+    assert action2 == "updated"
+    assert again["id"] == saved["id"]
+    assert again["reason"] == "直白度对齐"
+    assert len(style.load_store()["examples"]) == 1
+
+
+def test_upsert_example_with_item_handles_double_space_input(store: Path):
+    """双空格原句：落盘折叠成单空格，但返回值必须非空且 id 稳定。"""
+    _store, saved, _action = style.upsert_example_with_item(
+        {"jp": "やばい すごい出ちゃう…やばい  やばやばやば", "good_zh": "不行，真的要射了"}
+    )
+    assert saved["jp"] == "やばい すごい出ちゃう…やばい やばやばやば"
+    _store2, again, action = style.upsert_example_with_item(
+        {"jp": "やばい すごい出ちゃう…やばい やばやばやば", "good_zh": "不行，真的要射了"}
+    )
+    assert action == "updated"
+    assert again["id"] == saved["id"]
+    assert len(style.load_store()["examples"]) == 1
+
+
+def test_bump_used_only_touches_given_ids(store: Path):
+    """`used_count` 只推进真正被注入的样本（W2-2 闭环）。"""
+    _s1, first, _a1 = style.upsert_example_with_item(_example())
+    _s2, second, _a2 = style.upsert_example_with_item(
+        _example(jp="すっごい立ってるわ", good_zh="勃起得好厉害")
+    )
+    assert style.bump_used([first["id"]]) == 1
+    rows = {row["id"]: row for row in style.load_store()["examples"]}
+    assert rows[first["id"]]["used_count"] == 1
+    assert rows[second["id"]]["used_count"] == 0
+    # 空列表不该产生任何写盘副作用
+    assert style.bump_used([]) == 0
+    assert style.bump_used(["sty_不存在"]) == 0
+
+
+def test_run_translate_bumps_used_count_of_injected_examples(store: Path, monkeypatch):
+    """真正发出翻译请求并校验通过 → 命中样本 used_count +1（预览不推进）。"""
+    import json as _json
+
+    from core import ai_client as client
+    from core import ai_translate as tr
+
+    _store, saved, _action = style.upsert_example_with_item(_example())
+
+    def chat(cfg, system, user, **kw):
+        if "术语整理员" in system:
+            return {"glossary": []}
+        payload = _json.loads(user.split("\n\n" + style.STYLE_BLOCK_TITLE)[0])
+        return {
+            "items": [
+                {"i": item["i"], "text": f"译[{item['text']}]", "note": ""}
+                for item in payload["items"]
+            ]
+        }
+
+    monkeypatch.setattr(tr.client, "chat_json", chat)
+    cfg = client.AiConfig(base_url="https://api.example.com", model="m", api_key="k")
+
+    tr.run_translate(["我慢汁出ちゃってるなの？"], cfg, dst_lang="zh-Hans", style_profile="default")
+    rows = {row["id"]: row for row in style.load_store()["examples"]}
+    assert rows[saved["id"]]["used_count"] == 1
+
+    # 不给 style_profile：没有任何样本被注入，used_count 不动
+    tr.run_translate(["我慢汁出ちゃってるなの？"], cfg, dst_lang="zh-Hans")
+    rows = {row["id"]: row for row in style.load_store()["examples"]}
+    assert rows[saved["id"]]["used_count"] == 1

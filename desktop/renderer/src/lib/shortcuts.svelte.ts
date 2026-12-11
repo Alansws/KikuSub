@@ -6,6 +6,21 @@
  * 能跑。2026-11-27 拆分，原因见 `shortcutKeys.ts` 的文件头。
  *
  * 调用方的 `from './shortcuts.svelte'` 不用改：纯导出从这里再转一次。
+ *
+ * 2026-12-11（Wave 3）：存储键升到 **`kikusub.shortcuts.v2`**。
+ *
+ * 为什么要升版本：v2 的注册表多了 5 个动作（`⌥Q` 往返、`⌘0` 风格校准、`⌃⌘S` 侧栏、
+ * 两个一键收录）、分组从 4 组改成 6 组，并且**允许把单条解绑成空串**。旧实现
+ * `loadMap()` 会丢掉空串（`value.trim()` 为假就不认），于是「解绑」一刷新就复活。
+ *
+ * 迁移口径（**绝不静默覆盖用户自定义**）：
+ *
+ * 1. 先读 v2；读到就直接用，不再看 v1。
+ * 2. 没有 v2 时才读 v1：v1 里出现过的 id 原样搬过来（那是用户真实的选择或旧默认值）；
+ *    v2 新增的 id 用 v2 默认值补齐。
+ * 3. 搬完仍要跑历史上两次「旧默认值顺延」（⌘4..⌘7 → ⌘4..⌘8），条件与旧实现一致：
+ *    **只有值还等于旧默认时才改**。
+ * 4. 迁移结果立刻写回 v2，避免下次启动再搬一遍。
  */
 
 import {
@@ -14,6 +29,7 @@ import {
   canonicalCombo,
   comboMatches,
   normalizeKey,
+  scopesOverlap,
   type ShortcutConflict,
   type ShortcutContext,
   type ShortcutDef,
@@ -22,14 +38,19 @@ import {
 
 export {
   CODE_KEYS,
+  EXPORT_SHORTCUTS,
   FIXED_SHORTCUTS,
+  GROUP_ORDER,
   SHORTCUT_DEFS,
   canonicalCombo,
   comboFromEvent,
   comboMatches,
+  comboToKeys,
   formatCombo,
   normalizeKey,
   parseCombo,
+  shortcutMatchesQuery,
+  scopesOverlap,
   type FixedShortcut,
   type ShortcutContext,
   type ShortcutDef,
@@ -37,44 +58,64 @@ export {
   type ShortcutView,
 } from './shortcutKeys';
 
-const STORAGE_KEY = 'kikusub.shortcuts.v1';
+const STORAGE_KEY = 'kikusub.shortcuts.v2';
+const LEGACY_KEY = 'kikusub.shortcuts.v1';
 
 const DEFAULTS: Record<string, string> = Object.fromEntries(
   SHORTCUT_DEFS.map((def) => [def.id, def.def]),
 );
 
-function loadMap(): Record<string, string> {
-  const map = { ...DEFAULTS };
+function readJson(key: string): Record<string, unknown> | null {
   try {
-    const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
-    if (!raw || typeof raw !== 'object') return map;
-    for (const def of SHORTCUT_DEFS) {
-      const value = raw[def.id];
-      if (typeof value === 'string' && value.trim()) map[def.id] = value;
-    }
-    // 旧默认值迁移（一）：上一版 ⌘4 是 AI 优化、⌘5 是导出。只有这两个值仍等于
-    // 旧默认时才重排到 ⌘4..⌘7，避免覆盖用户自己改过的键。
-    if (raw['view.ai'] === 'mod+4' && raw['view.export'] === 'mod+5') {
-      map['view.dual'] = 'mod+4';
-      map['view.polish'] = 'mod+5';
-      map['view.translate'] = 'mod+6';
-      map['view.export'] = 'mod+7';
-    }
-    // 旧默认值迁移（二）：⌘6 曾是翻译、⌘7 是导出。加了「断句重排」后顺延到
-    // ⌘6..⌘8；同样只在仍是旧默认时迁移（第二段判断读 map，因为 (一) 可能刚改过它）。
-    if (map['view.translate'] === 'mod+6' && map['view.export'] === 'mod+7') {
-      map['view.reshape'] = 'mod+6';
-      map['view.translate'] = 'mod+7';
-      map['view.export'] = 'mod+8';
-    }
+    const raw = JSON.parse(localStorage.getItem(key) || 'null');
+    return raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : null;
   } catch {
-    /* 手改坏 / 隐私模式：回到默认，不影响使用 */
+    return null;
   }
-  return map;
 }
 
+/**
+ * 旧默认值顺延（两次，历史原因保留）。
+ *
+ * 第一次：上一版 ⌘4 是 AI 优化、⌘5 是导出 → 重排到 ⌘4..⌘7。
+ * 第二次：加了「断句重排」→ 再顺延到 ⌘6..⌘8（第二段判断读 map，因为第一次可能刚改过它）。
+ *
+ * 两段都只在**仍是旧默认值**时生效，用户自定义过的键不动。
+ */
+function migrateLegacyDefaults(map: Record<string, string>, raw: Record<string, unknown>): void {
+  if (raw['view.ai'] === 'mod+4' && raw['view.export'] === 'mod+5') {
+    map['view.dual'] = 'mod+4';
+    map['view.polish'] = 'mod+5';
+    map['view.translate'] = 'mod+6';
+    map['view.export'] = 'mod+7';
+  }
+  if (map['view.translate'] === 'mod+6' && map['view.export'] === 'mod+7') {
+    map['view.reshape'] = 'mod+6';
+    map['view.translate'] = 'mod+7';
+    map['view.export'] = 'mod+8';
+  }
+}
+
+function loadMap(): { map: Record<string, string>; migrated: boolean } {
+  const map = { ...DEFAULTS };
+  const current = readJson(STORAGE_KEY);
+  const legacy = current ? null : readJson(LEGACY_KEY);
+  const raw = current ?? legacy;
+  if (!raw) return { map, migrated: false };
+
+  for (const def of SHORTCUT_DEFS) {
+    const value = raw[def.id];
+    // 空串是**故意的解绑**（面板里的 ✕），必须原样保留；旧实现会把它当坏值丢掉。
+    if (typeof value === 'string') map[def.id] = value.trim();
+  }
+  migrateLegacyDefaults(map, raw);
+  return { map, migrated: Boolean(legacy) };
+}
+
+const loaded = loadMap();
+
 export const shortcuts = $state({
-  map: loadMap(),
+  map: loaded.map,
   open: false,
   /** 正在录制新组合的动作 id；空串表示没在录制。 */
   capturing: '',
@@ -90,19 +131,40 @@ function persist() {
   }
 }
 
+// v1 → v2 迁移只在首次启动发生一次，随后立刻落盘。
+if (loaded.migrated) persist();
+
 export function shortcutDef(id: string): (typeof SHORTCUT_DEFS)[number] | undefined {
   return SHORTCUT_DEFS.find((def) => def.id === id);
 }
 
+/** 当前生效的组合；空串 = 用户把它解绑了。 */
 export function comboOf(id: string): string {
-  return shortcuts.map[id] ?? DEFAULTS[id] ?? '';
+  const value = shortcuts.map[id];
+  if (typeof value === 'string') return value;
+  return DEFAULTS[id] ?? '';
+}
+
+/** 这一条是否被用户改过（改键或解绑都算）。 */
+export function isCustomized(id: string): boolean {
+  return comboOf(id) !== (DEFAULTS[id] ?? '');
 }
 
 export function setShortcut(id: string, combo: string) {
-  if (!shortcutDef(id) || !combo) return;
+  if (!shortcutDef(id)) return;
   shortcuts.map = { ...shortcuts.map, [id]: combo };
   shortcuts.conflict = '';
   persist();
+}
+
+/** 解绑单条（存空串，`comboMatches` 对空组合恒为 false）。 */
+export function clearShortcut(id: string) {
+  setShortcut(id, '');
+}
+
+/** 单条恢复默认。 */
+export function resetShortcut(id: string) {
+  setShortcut(id, DEFAULTS[id] ?? '');
 }
 
 export function resetShortcuts() {
@@ -111,12 +173,24 @@ export function resetShortcuts() {
   persist();
 }
 
-/** 同一个组合被别的动作占用时返回那个动作；固定组合也会返回（fixed=true）。 */
+/** 有没有任何一条被改过（面板顶部「仅看已修改」的计数）。 */
+export function customizedCount(): number {
+  return SHORTCUT_DEFS.filter((def) => isCustomized(def.id)).length;
+}
+
+/**
+ * 同一个组合被别的动作占用时返回那个动作；固定组合也会返回（fixed=true）。
+ *
+ * 2026-12-11：加上作用域过滤（`scopesOverlap`）。旧实现按字符串一刀切，
+ * 「核对台 ⌘G」与「查找栏 ⌘G」这类根本不重叠的键会被报成冲突。
+ */
 export function conflictingShortcut(id: string, combo: string): ShortcutConflict | null {
   const target = canonicalCombo(combo);
   if (!target) return null;
+  const self = shortcutDef(id);
   for (const other of SHORTCUT_DEFS) {
     if (other.id === id) continue;
+    if (self && !scopesOverlap(self.scope, other.scope)) continue;
     if (canonicalCombo(comboOf(other.id)) === target) {
       return { id: other.id, label: other.label };
     }
@@ -134,6 +208,25 @@ export function savedConflict(id: string): ShortcutConflict | null {
   const combo = comboOf(id);
   if (!combo) return null;
   return conflictingShortcut(id, combo);
+}
+
+/**
+ * 把占用 `combo` 的另一个动作解绑，然后把这枚键给自己（面板里的「直接替换」）。
+ *
+ * 只解绑**可自定义**的条目；撞上菜单 / 系统固定键时不提供这个按钮（调用方判断
+ * `conflict.fixed`）。
+ */
+export function takeOverShortcut(id: string, combo: string): boolean {
+  const conflict = conflictingShortcut(id, combo);
+  if (!conflict) {
+    setShortcut(id, combo);
+    return true;
+  }
+  if (conflict.fixed) return false;
+  shortcuts.map = { ...shortcuts.map, [conflict.id]: '', [id]: combo };
+  shortcuts.conflict = '';
+  persist();
+  return true;
 }
 
 function isTextEntry(el: HTMLElement): boolean {

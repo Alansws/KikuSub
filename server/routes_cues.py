@@ -408,9 +408,8 @@ def import_cues(
         },
         record=False,
     )
-    # 导入会整表替换：与旧表条数对不上的译文轨已经无法逐条对齐，直接丢弃，
-    # 否则核对台会继续显示上一版的译文，看起来像“新字幕的译文”。
-    # 先清理再压历史，保证这一步快照里的轨与当前状态一致。
+    # 导入会整表替换：与旧表条数对不上的译文轨已经无法逐条对齐，直接丢弃，否则核对台会
+    # 继续显示上一版的译文（看起来像“新字幕的译文”）。先清理再压历史，保证快照一致。
     for lang in list(session.translations):
         if len(session.translations[lang].texts) != len(cues):
             session.drop_translation(lang, record=False)
@@ -424,8 +423,9 @@ def import_cues(
                 base=[cue.text for cue in cues],
                 entry="import",
             ),
-            record=False,
-            remember=False,
+            record=False, remember=False,
+            # 双语导入的译文就是这一轮初译：缺 ai_initial 时核对台永远看不到差异。
+            ai_initial=list(bilingual_targets),
         )
         imported_langs.append("zh-Hans")
     elif path.name.endswith(".autosave_draft.srt"):

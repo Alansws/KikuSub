@@ -70,6 +70,12 @@ function styleFontLabel(font: string, styles: ExportStyleOptions | null): string
   return styles?.fonts.find((item) => item.key === font)?.label ?? font;
 }
 
+/** 副行字体：`auto` 显示成「自动匹配」，不把内部哨兵值暴露给用户。 */
+function styleSecondaryFontLabel(font: string | undefined, styles: ExportStyleOptions | null): string {
+  if (!font || font === 'auto') return '自动匹配';
+  return styleFontLabel(font, styles);
+}
+
 function styleWeightLabel(weight: string, styles: ExportStyleOptions | null): string {
   return (
     styles?.weights.find((item) => item.key === weight)?.label ??
@@ -127,6 +133,11 @@ export function describeStyleChange(
         break;
       case 'secondary_fill':
         parts.push(`原文色 ${from.secondary_fill ?? '#E6E6E6'} → ${to.secondary_fill ?? '#E6E6E6'}`);
+        break;
+      case 'secondary_font':
+        parts.push(
+          `原文字体 ${styleSecondaryFontLabel(from.secondary_font, styles)} → ${styleSecondaryFontLabel(to.secondary_font, styles)}`,
+        );
         break;
       case 'preset':
         parts.push('自定义样式');

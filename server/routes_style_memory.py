@@ -155,28 +155,27 @@ def save_example(
     request: Request,
     session: Session = Depends(get_session),
 ) -> dict:
-    """单条 upsert（同 `id` 或同内容不会变成两条）。"""
+    """单条 upsert（同 `id` 或同内容不会变成两条）。
+
+    2026-12-11（W2-1）：直接返回 `upsert_example_with_item()` 给出的那一行 +
+    `action`。旧实现写完之后按 `fold(jp) + fold(good_zh)` 再反查一次，而 `fold()`
+    不折叠连续空白（`_clip()` 折叠），于是「原文里带双空格 / Tab / 换行」的输入
+    永远反查不到，接口回 `example: null`，前端静默失败——用户连点四次，磁盘上
+    留下 4 条重复变体。
+    """
     raw = payload.card if isinstance(payload.card, dict) else {}
     try:
-        store = style_store.upsert_example(raw)
+        store, saved, action = style_store.upsert_example_with_item(raw)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    example_id = str(raw.get("id") or "").strip()
-    saved = next(
-        (
-            row
-            for row in store.get("examples") or []
-            if (example_id and row["id"] == example_id)
-            or (
-                style_store.fold(row.get("jp")) == style_store.fold(raw.get("jp"))
-                and style_store.fold(row.get("good_zh")) == style_store.fold(raw.get("good_zh"))
-            )
-        ),
-        None,
-    )
-    log.info("style example upsert len=%d", len(str(raw.get("jp") or "")))
+    log.info("style example upsert len=%d action=%s", len(str(raw.get("jp") or "")), action)
     note_actor_activity(request, session, "翻译风格库：收录 1 条对照", category="edit")
-    return {"ok": True, "example": saved, "stats": _derive(store)}
+    return {
+        "ok": True,
+        "action": action,
+        "example": saved or None,
+        "stats": _derive(store),
+    }
 
 
 @router.delete("/api/style-memory/examples/{example_id}")
