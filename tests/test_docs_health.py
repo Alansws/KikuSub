@@ -202,6 +202,7 @@ DOC_SIZE_BUDGET = {
     "AGENTS.md": 14_400,
     "DESIGN.md": 20_000,
     "tools/shots/README.md": 16_000,
+    "docs/contracts/review-console.md": 161_000,
 }
 
 
