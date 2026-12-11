@@ -26,7 +26,17 @@ cp_clone() {
     cp -R "$src" "$dst"
     return
   fi
-  cp -Rc "$src" "$dst" 2>/dev/null || cp -R "$src" "$dst"
+  if cp -Rc "$src" "$dst" 2>/dev/null; then
+    return 0
+  fi
+  # 回退前**必须**先删掉半截产物。`cp -Rc` 失败时往往已经把 $dst 建出来了
+  # （本机拒拷 Electron 的 default_app.asar 就会在中途返回非零，其余文件已落地）；
+  # 此时直接 `cp -R "$src" "$dst"` 会因为 $dst 已存在而把整个 $src 嵌进去，
+  # 得到 KikuSub.app/Electron.app（多出约 250 MB 的嵌套副本，且会让
+  # `codesign --verify --strict` 行为异常）。这不是理论风险：2026-12-11 复核时
+  # 就是这么写的，只是当时本机克隆路径恰好成功才没触发。
+  rm_tree "$dst"
+  cp -R "$src" "$dst"
 }
 
 # 默认产物与现役包完全一致（正常发版不受影响）。试用版 / 双开包通过环境变量
@@ -147,6 +157,19 @@ rm -rf "$APP/Contents/Resources/default_app.asar"
 # Electron 自带的 electron.icns 留着会让 IconServices/Finder 偶尔沿用旧图标；
 # 我们的 Info.plist 已经指向 icon.icns，这份完全是噪声。
 rm -f "$APP/Contents/Resources/electron.icns"
+
+# 硬断言：框架必须落在 $APP 这一层，不许出现 $APP/Electron.app 这种嵌套副本
+# （cp_clone 回退路径写错时就是这样，多 250 MB 且会干扰 codesign 校验）。
+# 第 2 步的 mv 会在它缺席时自己炸，但那时报的是 "No such file"，救不回现场。
+if [ ! -d "$APP/Contents/Frameworks" ]; then
+  echo "❌ 框架没有落进 $APP/Contents/Frameworks —— 检查 cp_clone 的拷贝路径" >&2
+  ls -la "$APP" >&2 || true
+  exit 1
+fi
+if [ -e "$APP/Electron.app" ]; then
+  echo "❌ 出现嵌套副本 $APP/Electron.app（cp_clone 回退前没清理半截产物）" >&2
+  exit 1
+fi
 
 echo "== 2/8 改名主可执行文件 =="
 mv "$APP/Contents/MacOS/Electron" "$APP/Contents/MacOS/$APP_NAME"

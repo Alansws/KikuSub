@@ -157,6 +157,23 @@ else
   fail "缺少 desktop/renderer/dist —— 先 cd desktop && npm run build"
 fi
 
+# kikusub CLI：独立二进制，跟 sidecar 一样必须比源码新。build_app.sh 会在装配时拦，
+# 但那时已经跑过 3–5 分钟的 sidecar 重打与 vite build；这里提前报出来能省一轮。
+CLI_BIN="build/pack/dist/kikusub"
+CLI_LIB="build/pack/dist/kikusub-internal"
+if [ ! -x "${CLI_BIN}" ]; then
+  fail "还没有 kikusub CLI —— 先跑 bash tools/pack/build_cli.sh"
+elif [ ! -d "${CLI_LIB}" ]; then
+  fail "缺少 ${CLI_LIB}（onedir 运行时）—— 旧版 onefile 产物必须重打：bash tools/pack/build_cli.sh"
+else
+  STALE_CLI="$(find tools/kikusub -name '*.py' -newer "${CLI_BIN}" -print -quit 2>/dev/null || true)"
+  if [ -n "${STALE_CLI}" ]; then
+    fail "kikusub CLI 比源码旧（${STALE_CLI}）—— 发版前必须重打：bash tools/pack/build_cli.sh"
+  else
+    pass "kikusub CLI 比 tools/kikusub/ 源码新"
+  fi
+fi
+
 # ---------------------------------------------------------------- 7. 图标
 echo
 echo "[7/9] 应用图标（唯一源 docs/app-icon.png）"
