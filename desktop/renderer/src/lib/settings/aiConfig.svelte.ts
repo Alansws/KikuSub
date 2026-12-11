@@ -7,6 +7,7 @@
  */
 import { api } from '../api';
 import { toast } from '../store.svelte';
+import { AI_DEFAULTS, numberOrFallback } from './aiNumbers';
 
 export type AiConfig = Awaited<ReturnType<typeof api.getAiConfig>>;
 
@@ -119,9 +120,13 @@ export async function saveAiEndpoint(quiet = false): Promise<boolean> {
     const ok = await patchAi({
       base_url: aiState.cfg.base_url.trim(),
       model: aiState.cfg.model.trim(),
-      chunk_cues: Number(aiState.cfg.chunk_cues) || 200,
-      translate_chunk_cues: Number(aiState.cfg.translate_chunk_cues) || 120,
-      context_cues: Number(aiState.cfg.context_cues) || 0,
+      // 空串 / 非数字才回退；显式 0 必须保留（context_cues=0 表示不带上下文）
+      chunk_cues: numberOrFallback(aiState.cfg.chunk_cues, AI_DEFAULTS.maxChunkCues),
+      translate_chunk_cues: numberOrFallback(
+        aiState.cfg.translate_chunk_cues,
+        AI_DEFAULTS.translateChunkCues,
+      ),
+      context_cues: numberOrFallback(aiState.cfg.context_cues, AI_DEFAULTS.contextCues),
       arbitrate_base_url: aiState.cfg.arbitrate_base_url.trim(),
       arbitrate_model: aiState.cfg.arbitrate_model.trim(),
       local_context: aiState.cfg.local_context,
