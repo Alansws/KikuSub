@@ -2,7 +2,7 @@
 # 发版前置检查 —— 把"发版前确认"从三句口头要求变成可执行的闸门。
 #
 #   bash tools/release/preflight.sh                 # 快速检查（默认约 2 秒）
-#   bash tools/release/preflight.sh --with-tests    # 加跑 pytest 全量（约 45 秒）
+#   bash tools/release/preflight.sh --with-tests    # 加跑 pytest 全量（实测约 224 秒）
 #   bash tools/release/preflight.sh --no-fast-tests # 连 npm test:main 也不跑（CI 已跑时用）
 #
 # 检查项：工作区干净、版本号格式、tag 是否已存在（"没改版本号不许发"）、HEAD 是否已合入
@@ -243,7 +243,7 @@ if [ "${FAST_TESTS}" = "1" ]; then
 fi
 
 if [ "${WITH_TESTS}" = "1" ]; then
-  echo "  … 跑 pytest 全量（约 45 秒）"
+  echo "  … 跑 pytest 全量（实测约 224 秒 / 2000+ 条；日常分层用 tools/check/tier.sh）"
   if [ -n "${PY}" ] && "${PY}" -m pytest -q >/tmp/kikusub-preflight-pytest.log 2>&1; then
     pass "pytest 全量通过"
   else
