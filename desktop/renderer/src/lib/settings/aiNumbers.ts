@@ -15,13 +15,19 @@
  * 为什么 fallback 是硬编码而不是读后端：`/api/ai/config` 只返回当前值，不返回
  * `defaults`（`core/settings.py::DEFAULTS` 是唯一真源，但没暴露到接口上）。
  * 所以这里的数字必须与 `core/settings.py` 的 `ai_max_chunk_cues=200` /
- * `ai_translate_chunk_cues=120` / `ai_context_cues=5` 保持一致，
- * `tests/test_settings.py` 那边改动时要同步这一行。
+ * `ai_translate_chunk_cues=120` / `ai_context_cues=5` 保持一致——
+ * 漂移由 `tests/test_server_settings.py::test_frontend_ai_defaults_match_backend` 拦。
  */
 
-/** 空串 / null / undefined / 非有限数 → fallback；其余按数字原样返回（含 0）。 */
+/**
+ * 空串（含纯空格）/ null / undefined / 非有限数 → fallback；其余按数字原样返回（含 0）。
+ *
+ * 纯空格必须单独判：`Number('   ') === 0`，不 trim 的话「只敲了个空格」会被当成
+ * 用户明确要 0，`context_cues` 就从 5 变成「不带上下文」。
+ */
 export function numberOrFallback(raw: unknown, fallback: number): number {
-  if (raw === '' || raw === null || raw === undefined) return fallback;
+  if (raw === null || raw === undefined) return fallback;
+  if (typeof raw === 'string' && raw.trim() === '') return fallback;
   const value = Number(raw);
   return Number.isFinite(value) ? value : fallback;
 }

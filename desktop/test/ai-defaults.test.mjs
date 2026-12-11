@@ -34,6 +34,11 @@ test('null / undefined 回退', () => {
   assert.equal(numberOrFallback(undefined, AI_DEFAULTS.translateChunkCues), 120);
 });
 
+test('纯空格也算空输入（Number("   ") === 0，不 trim 就会被当成显式 0）', () => {
+  assert.equal(numberOrFallback('   ', AI_DEFAULTS.contextCues), 5);
+  assert.equal(numberOrFallback('\t\n', AI_DEFAULTS.maxChunkCues), 200);
+});
+
 test('非数字回退（不产生 NaN 发给后端）', () => {
   assert.equal(numberOrFallback('abc', AI_DEFAULTS.maxChunkCues), 200);
   assert.equal(numberOrFallback(Number.NaN, AI_DEFAULTS.maxChunkCues), 200);

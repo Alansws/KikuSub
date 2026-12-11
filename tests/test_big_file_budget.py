@@ -155,7 +155,7 @@ BUDGET = {
     "desktop/main/main.cjs": 1769,
     # 2026-12-11（G4 轨 A 首批）：6 个请求体改用生成类型、删掉手写的
     # LocalVisionOcrRequest，3426 → 3416，预算按实测下调。
-    "desktop/renderer/src/lib/api.ts": 3416,
+    "desktop/renderer/src/lib/api.ts": 3411,
     "tools/kikusub/kikusub.py": 5788,
     # ---- 原有两条（前端，2026-11-13 起冻结）：
     # 2026-12-11（S9 解环）：store 删掉 cueInsert / trackRemoval 两条再导出，2990 → 2988。

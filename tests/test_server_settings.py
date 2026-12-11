@@ -331,3 +331,34 @@ def test_export_dir_can_be_reset_to_default(client: TestClient, tmp_path: Path) 
     assert reset.status_code == 200, reset.text
     assert reset.json()["settings"]["export_dir"] == ""
     assert reset.json()["paths"]["export_dir"] == str(tmp_path)
+
+
+def test_frontend_ai_defaults_match_backend() -> None:
+    """前端硬编码的三个 AI 默认值必须与 `core/settings.py::DEFAULTS` 一致。
+
+    `/api/ai/config` 只返回当前值、不返回 defaults，所以前端 `lib/settings/aiNumbers.ts`
+    里那份 `AI_DEFAULTS` 只能硬编码。这里按 `test_error_codes.py` 的老办法做跨语言
+    对账：后端改默认值、前端没跟上就红，而不是等用户「清空输入框」时才发现语义变了。
+    """
+    import re
+    from pathlib import Path
+
+    from core import settings as settings_store
+
+    source = (
+        Path(__file__).resolve().parents[1]
+        / "desktop"
+        / "renderer"
+        / "src"
+        / "lib"
+        / "settings"
+        / "aiNumbers.ts"
+    ).read_text(encoding="utf-8")
+    block = source.split("export const AI_DEFAULTS", 1)[1].split("}", 1)[0]
+    frontend = {name: int(value) for name, value in re.findall(r"(\w+):\s*(\d+)", block)}
+
+    assert frontend == {
+        "maxChunkCues": settings_store.DEFAULTS["ai_max_chunk_cues"],
+        "translateChunkCues": settings_store.DEFAULTS["ai_translate_chunk_cues"],
+        "contextCues": settings_store.DEFAULTS["ai_context_cues"],
+    }
