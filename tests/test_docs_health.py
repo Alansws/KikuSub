@@ -228,3 +228,38 @@ def test_contract_docs_stay_within_budget():
         + "\n".join(offenders)
         + "\n\n先问一句「这段能不能变成测试或删掉」，确实要留就调大预算并在提交信息里写理由。"
     )
+
+
+# ---------------------------------------------------------------- 契约里的数字 vs 代码（2026-12-11 / P1-4）
+#
+# 为什么补这一条：本文件上面三条只管「链接能不能解析、路径在不在、体积超没超」，
+# **不读任何数字**。于是 `review-console.md` 里那句「≤50 步」谁也没在看——它只是
+# 一段注释。`desktop/test/reviewConstants.test.mjs` 锁死了代码侧（`server/sessions.py`
+# 的 `HISTORY_LIMIT` 必须是 50），但它的注释把文档侧推给了「tests/test_docs_health.py
+# 负责」，而那边当时并没有这条断言，等于两头都以为对方在看。
+#
+# 做法：从**代码**读出真值，再去**契约**里断言同一个数字出现过。方向很重要——
+# 反过来（从文档读数字去断言代码）会让改代码变成改文档的副产品；这里只要求
+# 「文档别写着过期的数」。
+#
+# 目前只收一条，够用即可。再加数字时的判据：它必须（a）在代码里是单一常量、
+# （b）写错会直接误导实现（不是「大概是这个量级」的叙述性数字）。
+
+
+def test_contract_history_limit_matches_code():
+    """契约里的「50 步」必须等于 `server/sessions.py` 的 `HISTORY_LIMIT`。"""
+    sessions = (REPO_ROOT / "server" / "sessions.py").read_text(encoding="utf-8")
+    match = re.search(r"^HISTORY_LIMIT\s*=\s*(\d+)", sessions, re.MULTILINE)
+    assert match, "server/sessions.py 里找不到 HISTORY_LIMIT（改常量名时同步更新本用例）"
+    limit = match.group(1)
+
+    console = (DOCS / "contracts" / "review-console.md").read_text(encoding="utf-8")
+    # 两处会误导实现的表述：红线表里的「≤N 步」与正文里的「**N 步统一工作区历史**」
+    assert f"≤{limit} 步" in console, (
+        f"review-console.md 的红线表没有写「≤{limit} 步」（代码 HISTORY_LIMIT={limit}）。\n"
+        "改常量就得同步契约，否则下一个人照文档实现会写错上限。"
+    )
+    assert f"**{limit} 步统一工作区历史**" in console, (
+        f"review-console.md §3.4.2 的标题不是「**{limit} 步统一工作区历史**」"
+        f"（代码 HISTORY_LIMIT={limit}）"
+    )
