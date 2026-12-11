@@ -24,9 +24,11 @@ TESTS = REPO_ROOT / "tests"
 
 # 静态守卫：与改动域无关，任何改动都该跑（tier.sh l0 里单独跑其中 4 个）
 GUARD = {
+    "test_api_types_fresh.py",
     "test_big_file_budget.py",
     "test_core_boundary.py",
     "test_docs_health.py",
+    "test_import_graph.py",
     "test_no_window_policy.py",
     "test_no_zoom200_policy.py",
     "test_release_contract.py",

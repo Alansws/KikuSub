@@ -25,7 +25,19 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 UI_MODULES = ("gradio", "fastapi", "uvicorn", "starlette", "electron")
 
 # P3：服务层「状态/基础设施」模块，不许反向 import 路由层。
-STATE_LAYER = ("sessions", "jobs", "media", "workspace", "config", "deps", "errors", "security")
+# `payloads` 是 S2 拆出来的共享事实层（响应体组装 / 媒体 Range），
+# 它被 11 个路由依赖——一旦它反过来 import 路由，环就回来了。
+STATE_LAYER = (
+    "sessions",
+    "jobs",
+    "media",
+    "workspace",
+    "config",
+    "deps",
+    "errors",
+    "security",
+    "payloads",
+)
 
 # ---------------------------------------------------------------- 冻结白名单
 # 格式：相对仓库根的路径 → 违规符号名。只许删，不许加；加一条要在这里写清理由。

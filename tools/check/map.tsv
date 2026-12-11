@@ -88,6 +88,7 @@ tests/*	self	-
 # ---------------------------------------------------------------- tools
 tools/kikusub/*	group	cli
 tools/check/*	group	guard
+tools/gen/*	pytest	tests/test_api_types_fresh.py tests/test_response_models.py
 tools/eval/*	pytest	tests/test_eval.py tests/test_eval_harness.py tests/test_score_partial.py
 tools/pack/*	pytest	tests/test_pack_version.py tests/test_release_contract.py
 tools/release/*	pytest	tests/test_release_contract.py
