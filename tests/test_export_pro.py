@@ -6,6 +6,7 @@ import io
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -383,6 +384,8 @@ def test_api_portrait_media_options_and_preview(tmp_path: Path) -> None:
     assert img.size == (360, 640)
 
 
+@pytest.mark.needs_macos
+@pytest.mark.skipif(sys.platform != "darwin", reason="VideoToolbox 回退日志只在 macOS 出现")
 def test_hardware_fallback_leaves_a_warning(tmp_path: Path, caplog) -> None:
     """硬件管线失败回退时必须留下可读原因（清单 P-B2）。
 
