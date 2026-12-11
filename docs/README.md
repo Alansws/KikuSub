@@ -12,7 +12,8 @@
 | [../AGENTS.md](../AGENTS.md) | **索引**：项目定位、仓库结构、红线与改动纪律、契约索引。细节在 `contracts/`，不要把规则写回这一页。 |
 | [contracts/](contracts/) | **分域契约正文**。改哪块先读哪份，见下表。 |
 | [contracts/review-console.md](contracts/review-console.md) | 核对台、编辑历史、质检、校对断点、疑难句、单句音频导出、劣质音频急救、句首语气词、个人词库、风格校准库入口。**开头 §0 是「不可退让的交互事实」表**（10 条，带守卫），先读那张表。 |
-| [contracts/desktop-lifecycle.md](contracts/desktop-lifecycle.md) | 启动、退出清理、日志、模型目录、快捷键、无窗口模式。 |
+| [contracts/desktop-lifecycle.md](contracts/desktop-lifecycle.md) | 启动、退出清理、日志、模型目录、无窗口模式。 |
+| [contracts/shortcuts-and-mru.md](contracts/shortcuts-and-mru.md) | **键盘快捷键与 `⌥Q` 往返**：注册表、物理键位、MRU、模态守卫、快捷键面板。改 `onKey` / 改键前读。 |
 | [contracts/ai-proposal.md](contracts/ai-proposal.md) | AI 提案 / 润色 / 翻译 / 结构建议 / 断句重排 / 技能 / **翻译风格记忆库**。冻结决定 D-1～D-6、验收断言 A1–A14 在开头。 |
 | [contracts/export-and-prompt.md](contracts/export-and-prompt.md) | 提示词模板、成片导出（范围、分章、码控两态、舞台）、手动代理。 |
 | [contracts/params-and-presets.md](contracts/params-and-presets.md) | 参数默认值、预设必须绑定引擎、跨引擎载入 409。 |
