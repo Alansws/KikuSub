@@ -14,8 +14,43 @@
   import { lexicon } from '../lib/lexicon.svelte';
   import { styleMemory } from '../lib/styleMemory.svelte';
   import { NAV_GROUPS, UTILITY_ITEMS } from '../lib/viewMeta';
+  import { FIXED_SHORTCUTS, comboOf, formatCombo } from '../lib/shortcuts.svelte';
   import { settingsNav, toggleSettings } from '../lib/settings/nav.svelte';
   import appIcon from '../assets/app-icon.png';
+
+  /**
+   * 每个页面当前的按键提示。
+   *
+   * **不写死字符串**（2026-12-11 · Wave 3）：用户在快捷键面板里把「核对台」改成
+   * `⌥3` 之后，侧栏与 tooltip 必须立刻跟着变；旧实现把 `⌘1`..`⌘9` 写死在
+   * `viewMeta.ts`，改键后两处各说各话。设置页的 `⌘,` 来自固定键表。
+   */
+  /** 固定键（菜单 / 系统）的展示文案：`system.settings` → `⌘,`。 */
+  const FIXED_COMBOS: Record<string, string> = Object.fromEntries(
+    FIXED_SHORTCUTS.map((item) => [item.id, formatCombo(item.combo)]),
+  );
+
+  const KEY_IDS: Record<string, string> = {
+    import: 'view.import',
+    transcribe: 'view.transcribe',
+    review: 'view.review',
+    dual: 'view.dual',
+    polish: 'view.polish',
+    translate: 'view.translate',
+    export: 'view.export',
+    lexicon: 'view.lexicon',
+    style: 'view.style',
+    settings: 'system.settings',
+  };
+
+  function keyOf(view: string): string {
+    const id = KEY_IDS[view];
+    if (!id) return '';
+    // 固定键不在可自定义表里（`comboOf` 对它返回空串），直接查固定表。
+    if (id.startsWith('system.')) return FIXED_COMBOS[id] ?? '';
+    const combo = comboOf(id);
+    return combo ? formatCombo(combo) : '';
+  }
 
   /** 右侧计数：只给「有东西可数」的两页，其余留空。 */
   function countOf(view: string): string {
@@ -73,8 +108,8 @@
             class:active={isActive(item.view)}
             onpointerdown={onItemPointerDown}
             onclick={() => activateItem(item.view)}
-            title={item.key ? `${item.label}（${item.key}）` : item.label}
-            aria-label={item.key ? `${item.label}（${item.key}）` : item.label}
+            title={keyOf(item.view) ? `${item.label}（${keyOf(item.view)}）` : item.label}
+            aria-label={keyOf(item.view) ? `${item.label}（${keyOf(item.view)}）` : item.label}
             aria-current={isActive(item.view) ? 'page' : undefined}
           >
             <span class="ico"><Icon name={item.icon} /></span>
@@ -88,7 +123,7 @@
                 {countOf(item.view)}
               </span>
             {:else}
-              <kbd class="sb-key" aria-hidden="true">{item.key}</kbd>
+              <kbd class="sb-key" aria-hidden="true">{keyOf(item.view)}</kbd>
             {/if}
           </button>
         {/each}
@@ -105,8 +140,8 @@
         class:active={isActive(item.view)}
         onpointerdown={onItemPointerDown}
         onclick={() => activateItem(item.view)}
-        title={item.key ? `${item.label}（${item.key}）` : item.label}
-        aria-label={item.key ? `${item.label}（${item.key}）` : item.label}
+        title={keyOf(item.view) ? `${item.label}（${keyOf(item.view)}）` : item.label}
+        aria-label={keyOf(item.view) ? `${item.label}（${keyOf(item.view)}）` : item.label}
         aria-current={item.view !== 'settings' && isActive(item.view) ? 'page' : undefined}
       >
         <span class="ico"><Icon name={item.icon} /></span>
@@ -114,7 +149,7 @@
         {#if countOf(item.view)}
           <span class="sb-count" title="词库里的词条数">{countOf(item.view)}</span>
         {:else}
-          <kbd class="sb-key" aria-hidden="true">{item.key}</kbd>
+          <kbd class="sb-key" aria-hidden="true">{keyOf(item.view)}</kbd>
         {/if}
       </button>
     {/each}

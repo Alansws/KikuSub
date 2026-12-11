@@ -10,6 +10,27 @@
  * 零 Svelte runes：`node --test` 可以直接覆盖计时与幂等行为。
  */
 
+/**
+ * 提示文案的净化：桌面端零 emoji（旧内核的提示里带表情），并折叠多余空白。
+ *
+ * 从 `store.svelte.ts` 搬来（红线 11：store 只许变短）。放在这里是因为
+ * 「提示长什么样」本来就属于 toast 模块，`node --test` 也能直接覆盖。
+ */
+const EMOJI_RE = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/gu;
+
+export function cleanToastText(message: string): string {
+  return String(message ?? '')
+    .replace(EMOJI_RE, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+/** 浏览器 / Electron 渲染层的计时器适配（测试里换成假时钟时不用改 store）。 */
+export const toastSetTimer = (fn: () => void, ms: number): number => window.setTimeout(fn, ms);
+export const toastClearTimer = (id: number | undefined): void => {
+  if (id !== undefined) clearTimeout(id);
+};
+
 /** 带动作按钮时的停留时间：要够用户看清并点得到。 */
 export const TOAST_ACTION_MS = 6000;
 /** 普通提示 / 报错的停留时间。 */

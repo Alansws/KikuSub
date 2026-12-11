@@ -56,6 +56,7 @@
   } from '../lib/exportSegments';
   import { pickVideoExportDir } from '../lib/mediaPath';
   import { monitorSrc } from '../lib/monitorSource';
+  import { hasBlockingModalOpen } from '../lib/modalGuard.svelte';
   import {
     app,
     applyExportStylePreset,
@@ -348,6 +349,9 @@ import { estimateState } from '../lib/estimateState.svelte';
     if (app.view !== 'export' || !app.media) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (isTypingTarget()) return;
+    // 弹窗 / 浮层打开时不接管走带键：这里是自己挂在 window 上的第二个监听，
+    // App.svelte 的模态守卫拦不到它（Wave 3 · 坑 6）。
+    if (hasBlockingModalOpen()) return;
     const k = e.key.toLowerCase();
     if (e.code === 'Space') {
       e.preventDefault();

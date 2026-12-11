@@ -159,7 +159,12 @@ BUDGET = {
     "tools/kikusub/kikusub.py": 5788,
     # ---- 原有两条（前端，2026-11-13 起冻结）：
     # 2026-12-11（S9 解环）：store 删掉 cueInsert / trackRemoval 两条再导出，2990 → 2988。
-    "desktop/renderer/src/lib/store.svelte.ts": 2988,
+    # 2026-12-11（Wave 3 MRU）：切页要记 MRU、离开页要落盘草稿并交还焦点，先把两块
+    #              纯逻辑搬走——正则转义改用 `lib/findMatches.ts::escapeRe()`（同一实现，
+    #              原 `escapeRegExp` 删除）、toast 文案净化与计时器适配搬进 `lib/toast.ts`；
+    #              再用腾出的行数接线 `setView(view, {recordHistory})` + `leaveView()`
+    #              + `recordViewVisit()`。实测 2988 → 2986，预算随实测下调。
+    "desktop/renderer/src/lib/store.svelte.ts": 2986,
     "desktop/renderer/src/views/ReviewView.svelte": 1769,
 }
 

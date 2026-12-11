@@ -47,7 +47,9 @@ import { vocalSeparation } from './vocalSeparation.svelte';
 import { vocalSeparationFields } from './transcribeDefaults';
 import { estimateState, invalidateEstimate } from './estimateState.svelte';
 import { applyRebasedBases } from './translationBase';
-import { createToast } from './toast';
+import { cleanToastText, createToast, toastClearTimer, toastSetTimer } from './toast';
+import { escapeRe } from './findMatches';
+import { leaveView, recordViewVisit } from './viewHistory.svelte';
 import { countPending, cueIsStale } from './translationStatus';
 import { describeRestoreReport, makeOfflineRecord } from './sessionResume';
 import * as ttsPrefs from './ttsPrefs';
@@ -406,10 +408,6 @@ export function closeFind() {
   findState.pos = 0;
 }
 
-function escapeRegExp(text: string) {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 /**
  * 只替换某一条里的**当前**匹配。
  *
@@ -433,7 +431,7 @@ export async function replaceInCue(
     }
     text = cue.text.slice(0, at) + replacement + cue.text.slice(at + query.length);
   } else {
-    const pattern = new RegExp(escapeRegExp(query), caseSensitive ? '' : 'i');
+    const pattern = new RegExp(escapeRe(query), caseSensitive ? '' : 'i');
     if (!pattern.test(cue.text)) return false;
     // 用函数替换：替换文本里的 $& / $1 不能被当成正则替换模式
     text = cue.text.replace(pattern, () => replacement);
@@ -487,7 +485,7 @@ export async function replaceInTranslation(
     }
     nextText = text.slice(0, at) + replacement + text.slice(at + query.length);
   } else {
-    const pattern = new RegExp(escapeRegExp(query), caseSensitive ? '' : 'i');
+    const pattern = new RegExp(escapeRe(query), caseSensitive ? '' : 'i');
     if (!pattern.test(text)) return false;
     nextText = text.replace(pattern, () => replacement);
   }
@@ -519,7 +517,7 @@ export async function replaceAllInTracks(
 ): Promise<{ source: number; target: number }> {
   const empty = { source: 0, target: 0 };
   if (!query) return empty;
-  const pattern = () => new RegExp(escapeRegExp(query), caseSensitive ? 'g' : 'gi');
+  const pattern = () => new RegExp(escapeRe(query), caseSensitive ? 'g' : 'gi');
   /** 正则 replacer 的倒数第二个参数是本次命中的起点（无捕获组时就是第 2 个）。 */
   const matchStart = (args: unknown[]) => Number(args[args.length - 2]);
   let sourceCount = 0;
@@ -1027,16 +1025,8 @@ let draftAgain = false;
 // 读取草稿状态的请求序号：避免较早发出的 GET 在保存完成之后才回来，把新状态盖掉
 let draftInfoSeq = 0;
 
-// 提示状态机在 `lib/toast.ts`；旧内核提示带 emoji，桌面端零 emoji。
-const EMOJI_RE = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{FE0F}]/gu;
-const cleanToast = (m: string) =>
-  String(m ?? '').replace(EMOJI_RE, '').replace(/\s{2,}/g, ' ').trim();
-const toastCtl = createToast(
-  app,
-  (fn, ms) => window.setTimeout(fn, ms),
-  (id) => id !== undefined && clearTimeout(id),
-  cleanToast,
-);
+// 提示状态机、计时器适配与文案净化都在 `lib/toast.ts`。
+const toastCtl = createToast(app, toastSetTimer, toastClearTimer, cleanToastText);
 
 /** 一条一次性提示；`action` = 可选按钮（「在访达中显示」这类一次性动作）。 */
 export const toast = (
@@ -1185,8 +1175,16 @@ export function markSidecarDown() {
   );
 }
 
-export function setView(view: View) {
+/**
+ * 切页的唯一入口（全仓库不许再直写 `app.view = ...`）。三件事必须一起做：
+ * 同页自指直接返回（否则 ⌥Q 原地不动）→ 离开前落盘草稿并交还焦点（`leaveView`）
+ * → 记录 MRU（`recordHistory: false` 给冷启动自动跳转，不制造用户没去过的假历史）。
+ */
+export function setView(view: View, opts: { recordHistory?: boolean } = {}) {
+  if (view === app.view) return;
+  leaveView(app.view);
   app.view = view;
+  recordViewVisit(view, opts);
   // 检查器只属于「核对」屏（已确认的设计决定）
   // 紧凑模式里检查器是抽屉：切到核对屏不主动盖住画面，由用户点开关打开
   app.inspectorOpen = view === 'review' && !app.compact;
@@ -1230,7 +1228,9 @@ export async function restoreLastSession() {
   if (!app.connected || app.media) return;
   const path = readLastMedia();
   if (!path) return;
-  await openMedia(path, { restoreDraft: true });
+  // 冷启动自动跳转**不进 MRU**（坑 4）：用户从没进过导入页，第一次按 ⌥Q
+  // 不该被弹回一个空的导入页。
+  await openMedia(path, { restoreDraft: true, recordHistory: false });
   // 不删指针（K-1 §3.2-5）：盘接回来还能续接，导入页给「上次工程离线」卡片。
   if (!app.media) app.lastSessionOffline = makeOfflineRecord(path);
 }
@@ -1251,7 +1251,7 @@ export async function relinkOfflineSession(newPath: string) {
 
 export async function openMedia(
   path: string,
-  opts: { restoreDraft?: boolean } = {},
+  opts: { restoreDraft?: boolean; recordHistory?: boolean } = {},
 ) {
   if (!app.connected) {
     pendingMediaPath = path;
@@ -1276,8 +1276,9 @@ export async function openMedia(
     resetExportPanel({ record: false });
     exporter.outDir = pickVideoExportDir(app.config);
     void syncClientState(false);
-    app.view = 'review';
-    app.inspectorOpen = !app.compact;
+    // 走 setView 收口：MRU 与「离开页落盘」只在这一处发生。
+    // `recordHistory` 由调用方决定：冷启动接上次会话时传 false（不制造假历史）。
+    setView('review', { recordHistory: opts.recordHistory });
     app.inspectorTab = 'cue';
     app.report = null;
     app.lastSavedPath = '';
@@ -1298,10 +1299,7 @@ export async function openMedia(
     // 服务端已恢复出字幕时不要再走「回退上次导入的字幕」，否则会拿旧稿覆盖无损快照。
     const restoredCues = Boolean(restored?.restored && app.cues.length);
 
-    if (!app.cues.length) {
-      app.view = 'transcribe';
-      app.inspectorOpen = false;
-    }
+    if (!app.cues.length) setView('transcribe', { recordHistory: opts.recordHistory });
     if (shouldRestore && !app.cues.length && !restoredCues) {
       if (reviewDraft.exists) await restoreDraft({ auto: true });
       if (!app.cues.length) {

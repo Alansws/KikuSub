@@ -34,6 +34,7 @@ import {
   loadTranslations,
   refreshQa,
   seekTo,
+  setView,
   toast,
 } from './store.svelte';
 
@@ -370,12 +371,12 @@ export function focusTimelineEntry(entry: {
   focus_time: number | null;
 }): void {
   if (entry.focus_index !== null && entry.focus_index >= 0 && entry.focus_index < app.cues.length) {
-    app.view = 'review';
+    setView('review');
     jumpToCue(entry.focus_index, { seek: true });
     return;
   }
   if (entry.focus_time !== null && entry.focus_time >= 0) {
-    app.view = 'review';
+    setView('review');
     seekTo(entry.focus_time);
   }
 }
