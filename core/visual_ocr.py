@@ -21,7 +21,10 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from . import ai_client, ai_vision, evidence_frames
-from .transcribe import SubtitleCue
+# 只为了 `SubtitleCue` 这个数据结构：必须从**不依赖 torch** 的 `core.subtitles` 拿。
+# 走 `core.transcribe` 会在 sidecar 启动时就把 torch / transformers 拉起来
+# （实测 350–600 MB、7–8 秒），而这层只做缩略图与 OCR 调用，根本不需要模型。
+from .subtitles import SubtitleCue
 
 DEFAULT_STEP_S = 0.5
 DEFAULT_THUMB_WIDTH = 160
