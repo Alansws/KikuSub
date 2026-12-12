@@ -86,6 +86,23 @@
   `stopSidecarAndWait()` → 删临时文件。刷盘必须**在**杀 sidecar 之前：反了就是请求发出去时
   进程已经在收尸，最后 500ms 防抖里的改动照样蒸发。超时不算失败——内核 lifespan shutdown
   里还有一次 `SessionStore.flush_all()` 兜底。
+- **退出序列补上了「卸载本机大模型」（2026-12 内存生命周期 P0）**：完整顺序固定为
+  `flushWorkspaceBeforeQuit(1500ms)` → `unloadLocalModelBeforeQuit(2000ms)`
+  （`POST /api/ai/local-model/unload`，body `{"reason":"quit","managed_only":true}`）→
+  `stopSidecarAndWait(4000ms)` → 删未勾选临时文件 → `app.exit(0)`。
+  `managed_only=true` 只卸 KikuSub 自己加载的实例，用户在 LM Studio 里另开的模型不误杀；
+  这一步的任何失败都静默吞掉，**绝不阻塞退出**（本机实测 LM Studio 那 16 GB 联动内存
+  不卸载就会一直钉到用户手动关掉 LM Studio）。
+- **退出路径绝不允许卡死（2026-12 P0）**：`quit:prompt` 发出后要求渲染层 1500ms 内回
+  `quit:ack`，超时视为渲染层卡死/死循环——跳过模态框、**保留全部临时文件**（无人确认不删）、
+  直接走 `executeFinalQuit()`；`quitFlow` 弹出期间 2 秒内再按一次 `⌘Q` 同样立刻强制退出。
+  所有退出分支（无临时文件 / 确认清理 / 无窗口兜底 / 截图取帧）统一收口到
+  `executeFinalQuit()`，**必须 `await stopSidecarAndWait(4000)` 之后**才 `app.exit(0)`——
+  原先「只发 `stopSidecar()` 不等就 `app.quit()`」的写法会让 3 秒 SIGKILL 定时器随 Electron
+  一起蒸发，detached 的 sidecar 变成孤儿进程继续占几 GB。SIGKILL 升级间隔 2s，超时后再
+  同步补发一次 `killSidecarTree(child, 'SIGKILL')`。
+- 状态机与进程树逻辑分别在 `desktop/main/quitCoordinator.cjs` 与
+  `desktop/main/sidecarLifecycle.cjs`，`node --test desktop/test/quit-coordinator.test.cjs` 回归。
 - 删除前必须 `stopSidecarAndWait()`，避免和正在写的 `.part.mp4` / SRT 抢文件；删除只允许
   操作主进程捕获的候选路径，渲染进程传别的路径不得生效。
 - 确认/清理期间用 `quitConfirming` 阻断重复的 `before-quit`/`close`；取消退出时必须清掉

@@ -98,6 +98,32 @@
 门槛在 [backlog](../backlog.md) P1-5，细节见 [Qwen 标定](../archive/转录标定-Qwen-2026-11.md) §4。
 三份引擎标定记录在 `docs/archive/`（Anime Whisper / Qwen / 中文）。
 
+## 内存生命周期专项（2026-12-12，P0/P1/P2 已落地）
+
+方案与契约表：[plan.md](../sprints/2026-12-memory-lifecycle-and-release/plan.md) §3。落地后必须一直成立的六条：
+
+1. **清理不许 import torch**：唯一出口 `core/mem_cleanup.release_accelerator_memory()`
+   （`gc.collect` → `mps.synchronize` → `empty_cache` → malloc 归还），子进程看守在
+   `tests/test_memory_lifecycle.py`。**只为一个类型 import `core.transcribe` 也会拉起
+   torch**（`core/visual_ocr.py` 白吃过 350–600 MB），类型请从 `core.subtitles` 取。
+2. **共享缓存有收口**：对齐层 / 强制对齐 / Silero / WhisperSeg 走 `core/shared_release.py`，
+   由 `EngineIdleReleaser` 在最后一个引擎卸完后调用；引擎自己的 `release()` 必须清 `self._vad`。
+3. **冷启动不预热 torch**（`KIKUSUB_EAGER_WARMUP=1` 才恢复旧行为）；`POST /api/system/warmup`
+   幂等预热，`/api/config` 与 `/api/diagnostics` 未加载时给 `device` 预估 + `device_pending`。
+4. **长片峰值与总时长解耦**：Demucs 流式交叉淡化直接写盘；VAD 一结束放手
+   `vad_audio` / `vad_level_audio`（`core/vad_audio.py` 的解码只活在跑循环那一帧）。
+5. **历史任务结果要裁**：`server/job_retention.py`，最近 4 条完整、更早裁成摘要
+   （`result["trimmed"]` 留痕），否则 64 份完整字幕表会常驻几百 MB。
+6. **`$effect` 不许读+写同一批状态**：写回走差量纯函数（`chunkPlanInSync()` /
+   `subtitleDefaultsPatch()`），**空范围 / 空 patch 必须收敛**。现场
+   `effect_update_depth_exceeded` 的两个真根因都是这一形态：无字幕时 `clipSpan()` 的
+   `from:1` 与 `EMPTY_CHUNK_PLAN.scopeFrom:0` 永远不等；`reconcileSubtitleDefaults()`
+   每次新建 `seen` 对象被无条件写回。
+
+回归：`tests/test_{memory_lifecycle,local_model_unload,server_shutdown}.py`、
+`desktop/test/{log-throttle,review-playback-loop,aiChunkPlan,exportSubtitleState}.test.*`。
+无窗口复现：逐个点侧栏 10 页后读 `window.__lastError`，必须为 `null`。
+
 ## 日语引擎优化路线
 
 依据：[日语引擎优化路线-2026-11.md](../日语引擎优化路线-2026-11.md)。

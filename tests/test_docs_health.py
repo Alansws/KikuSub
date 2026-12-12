@@ -214,9 +214,20 @@ DOC_SIZE_BUDGET = {
     #   不知道就会踩」的不变量（旧曲线/旧 -prio_speed 都出过用户可见事故），
     #   实测 49_006，按「实测值 + 约 50 字节余量」登记。其余条目不动。
     "docs/contracts/export-and-prompt.md": 49_060,
-    "docs/contracts/desktop-lifecycle.md": 27_000,
+    # 2026-12-12（内存生命周期 P0）：退出序列新增「flush → 卸载本机 LM Studio 模型 →
+    #   stopSidecarAndWait → 删临时文件」与「1.5s 无 ACK 兜底 / 双击 ⌘Q 强制退」。
+    #   这四条是**改退出代码前不知道就会踩**的不变量（顺序颠倒＝刷盘请求打向已死端口；
+    #   不等进程树＝孤儿 sidecar 占几 GB），无法压进测试名里。实测 27_195，按实测值
+    #   + 约 100 字节余量登记。
+    "docs/contracts/desktop-lifecycle.md": 27_300,
     "docs/contracts/params-and-presets.md": 19_000,
-    "docs/contracts/in-progress.md": 10_000,
+    # 2026-12-12（内存生命周期 P0/P1/P2）：新增「内存生命周期专项」——六条必须一直成立的
+    #   释放/`$effect` 纪律（清理不许 import torch / 共享缓存收口 / 冷启动不预热 /
+    #   长片峰值与时长解耦 / 历史任务结果裁剪 / `$effect` 不许读写同一批状态）。
+    #   这是**跨会话接手时的第一道护栏**，与 AGENTS.md 的「验证时机」同性质，压缩会直接
+    #   丢约束（P2 的两个死循环根因就藏在这类「看起来只是状态同步」的写法里）。
+    #   实测 10_890，按实测值 + 约 100 字节余量登记。
+    "docs/contracts/in-progress.md": 11_000,
     "docs/contracts/verification-tiers.md": 10_000,
     "docs/contracts/engineering-practice.md": 7_000,
 }
