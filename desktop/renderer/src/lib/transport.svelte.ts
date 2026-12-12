@@ -95,6 +95,41 @@ function playIfPaused(): void {
 }
 
 /**
+ * 播放 / 暂停切换（空格、走带条按钮、菜单、`api_play`）。
+ *
+ * **乐观写 `play.playing`**：帧泵只在真的需要帧时才跑（暂停态 0fps），所以
+ * 「按下暂停」之后可能再也不会有一帧来纠正镜像。镜像一旦停在 true，离开核对台的
+ * 守卫（`App.svelte` 切页 effect）就会读到「还在播」，把暂停的视频重新拉起来。
+ */
+export function togglePlayback(): void {
+  const video = transport.video;
+  if (!video) return;
+  if (video.paused) {
+    play.playing = true;
+    void video.play().catch(() => {
+      play.playing = false;
+    });
+  } else {
+    video.pause();
+    play.playing = false;
+  }
+}
+
+/**
+ * 只暂停，不切换（离开核对台时用）。
+ *
+ * 必须是幂等的：对已暂停的元素再 `pause()` 什么都不发生。用 `play.playing` 做前置
+ * 条件只会把「镜像说谎」变成「自己开播」——现场就是点左下角「风格校准」时暂停着的
+ * 片子自己开始播。
+ */
+export function pausePlayback(): void {
+  const video = transport.video;
+  if (video && !video.paused) video.pause();
+  play.playing = false;
+  play.stopAt = 0;
+}
+
+/**
  * 设成任意倍速（2026-12-11：档位表改成连续区间 0.25×–4×）。
  *
  * **不 `requireMedia()`**：没有媒体时也该能先把倍速摆好，`attachVideo()` 会在

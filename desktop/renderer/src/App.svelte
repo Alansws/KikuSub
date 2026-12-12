@@ -58,6 +58,7 @@
   } from './lib/store.svelte';
   import { comboMatches, comboOf, resolveShortcut, shortcuts } from './lib/shortcuts.svelte';
   import { toggleLastView } from './lib/viewHistory.svelte';
+  import { openAiPolish, rememberAiTab } from './lib/aiTab.svelte';
   import { hasBlockingModalOpen } from './lib/modalGuard.svelte';
   import { toggleAppearance } from './lib/appearanceState.svelte';
   import { handleRescueKey } from './lib/audioRescue.svelte';
@@ -112,6 +113,7 @@
   let engine = $state('whisper');
   let review: {
     api_play: () => void;
+    api_pause: () => void;
     api_step: (d: number) => void;
     api_focus: () => void;
     api_deleteSelected: () => void;
@@ -138,7 +140,10 @@
     untrack(() => {
       if (!visitedViews.has(view)) visitedViews = new Set([...visitedViews, view]);
     });
-    if (view !== 'review' && play.playing) review?.api_play();
+    // 离开核对台就暂停。必须用**幂等**的 api_pause()：这里原来调的是 api_play()
+    // （toggle），而 play.playing 在「播到出点自动停」之后会停在 true，于是这一行
+    // 把暂停着的片子重新拉起来（点左下角「风格校准」就自己开播）。
+    if (view !== 'review') review?.api_pause();
   });
 
   $effect(() => {
@@ -390,6 +395,9 @@
           review?.api_step(1);
           break;
         case 'view':
+          // 菜单里两个 AI 子页是**显式**选择（「仅改文字」/「重排断句」），直进并记住；
+          // 侧栏那一个入口才走「回到上次停的那一页」。
+          if (ev.view === 'polish' || ev.view === 'reshape') rememberAiTab(ev.view);
           setView(ev.view as View);
           break;
         case 'inspector':
@@ -622,9 +630,12 @@
         setView('dual');
         return;
       case 'view.polish':
-        setView('polish');
+        // ⌘5 = 「打开 AI 润色」，落回上次停的子页签（与侧栏同一个入口）。
+        openAiPolish();
         return;
       case 'view.reshape':
+        // ⌘6 是显式子页签：直进重排断句，并把它记成「上次停的那一页」。
+        rememberAiTab('reshape');
         setView('reshape');
         return;
       case 'view.translate':

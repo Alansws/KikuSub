@@ -6,6 +6,10 @@
  *   2. `seeked` 永不触发时 150ms 超时也必须把 pending 落下去（不能永久 inflight）；
  *   3. 逐帧步进（0.033s / 0.017s）绝不被去重阈值吞掉；
  *   4. 节流只作用于擦洗中段，显式跳转永远立即落点；dispose 之后不再写、不留监听器。
+ *
+ * 2026-12-12 第二批追加两条（现场 bug 的根因）：
+ *   5. 去重要与 DOM 对账：位置被别处挪走后，同一个目标必须重新落点；
+ *   6. `onLanded` 的兑现时机：`seeked` / 超时 / 去重命中各一次，cancel 时一次都不许有。
  */
 
 import assert from 'node:assert/strict';
@@ -177,4 +181,88 @@ test('没有 <video> 时不抛错、不排队', () => {
 
 test('默认超时 150ms（与文档一致）', () => {
   assert.equal(DEFAULT_TIMEOUT_MS, 150);
+});
+
+// ------------------------------------------------- 去重与 DOM 对账（2026-12-12 第二批）
+
+test('位置被别处挪走后，同一个目标必须重新落点（试听卡死的根因）', () => {
+  const el = fakeVideo();
+  const gate = createSeekGate({ getVideo: () => el });
+  gate.request(0.52, { exact: true });
+  el.seeked();
+  // 播放头跟踪器在出点停住时会直接改 currentTime（不经过闸门）：DOM 到了 1.5，
+  // 闸门还以为在 0.52。再点同一句试听，如果只比 lastTarget 就会整条丢弃。
+  el.currentTime = 1.5;
+  gate.request(0.52, { exact: true });
+  assert.deepEqual(el.writes, [0.52, 1.5, 0.52], '必须重新落回入点');
+  gate.dispose();
+});
+
+test('记账与 DOM 都在目标附近时才去重', () => {
+  const el = fakeVideo();
+  const gate = createSeekGate({ getVideo: () => el });
+  gate.request(10, { exact: true });
+  el.seeked();
+  gate.request(10.001, { exact: true });
+  assert.equal(el.writes.length, 1, '两个都在阈值内 → 不重复写');
+  gate.dispose();
+});
+
+test('onLanded 在 seeked 之后兑现一次（调用方据此起播）', () => {
+  const el = fakeVideo();
+  const gate = createSeekGate({ getVideo: () => el });
+  const landed = [];
+  gate.request(4, { exact: true, onLanded: () => landed.push(el.currentTime) });
+  assert.deepEqual(landed, [], '还没落点，不许回调');
+  el.seeked();
+  assert.deepEqual(landed, [4]);
+  el.seeked(); // 重复的 seeked 事件不该再回调
+  assert.deepEqual(landed, [4]);
+  gate.dispose();
+});
+
+test('去重命中也要回调（否则调用方永远等不到「可以播了」）', () => {
+  const el = fakeVideo();
+  const gate = createSeekGate({ getVideo: () => el });
+  gate.request(4, { exact: true });
+  el.seeked();
+  let landed = 0;
+  gate.request(4.001, { exact: true, onLanded: () => (landed += 1) });
+  assert.equal(landed, 1);
+  gate.dispose();
+});
+
+test('超时兜底同样兑现 onLanded', async () => {
+  const el = fakeVideo();
+  const gate = createSeekGate({ getVideo: () => el, timeoutMs: 10 });
+  let landed = 0;
+  gate.request(4, { exact: true, onLanded: () => (landed += 1) });
+  await sleep(30);
+  assert.equal(landed, 1, 'seeked 不来也不能让调用方干等');
+  gate.dispose();
+});
+
+test('cancel 丢掉未兑现的回调（卸载后不许再起播）', () => {
+  const el = fakeVideo();
+  const gate = createSeekGate({ getVideo: () => el, timeoutMs: 10 });
+  let landed = 0;
+  gate.request(4, { exact: true, onLanded: () => (landed += 1) });
+  gate.cancel();
+  assert.equal(landed, 0);
+  gate.dispose();
+});
+
+test('busy 覆盖「在途」与「待落」两种状态', () => {
+  const el = fakeVideo();
+  const gate = createSeekGate({ getVideo: () => el });
+  assert.equal(gate.busy, false);
+  gate.request(1, { exact: true });
+  assert.equal(gate.busy, true, '在途');
+  gate.request(2, { exact: true });
+  assert.equal(gate.busy, true, '还有 pending');
+  el.seeked();
+  assert.equal(gate.busy, true, 'pending 刚落下去，仍然在途');
+  el.seeked();
+  assert.equal(gate.busy, false);
+  gate.dispose();
 });

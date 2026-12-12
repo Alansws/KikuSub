@@ -49,8 +49,7 @@ function resolveWindowMode({ isPackaged = false, shotPath = null, env = {} } = {
   return { visible: true, reason: REASON.PACKAGED };
 }
 
-/** 被拒时打印的说明：必须给出「那该怎么验证」，否则下一个人只会换个命令再试。 */
-const NO_WINDOW_REFUSAL = [
+/** 被拒时打印的说明：必须给出「那该怎么验证」，否则下一个人只会换个命令再试。 */const NO_WINDOW_REFUSAL = [
   '✋ 已拒绝创建可见窗口：开发模式的 KikuSub 默认不弹窗（AGENTS.md §0.5「无窗口铁律」）。',
   '   验证不需要把界面摆到用户桌面上，所以这里直接退出，而不是默默隐藏。',
   '',
@@ -64,8 +63,56 @@ const NO_WINDOW_REFUSAL = [
   '     KIKUSUB_ALLOW_WINDOW=1 npx electron .',
 ].join('\n');
 
+/**
+ * 解析取证（`--screenshot`）的三个参数：输出路径、等待时长、窗口尺寸。
+ *
+ * 为什么先取环境变量：打包后的 `.app` 直接带 `--screenshot=` 会被 Chromium 的
+ * 命令行解析器拒掉（bad option），环境变量没有这个问题。
+ *
+ * 为什么 `size` 只在这里解析、由调用方决定用不用：截图取证的窗口尺寸可以**低于生产
+ * 最小窗宽**（生产 1080×680）。紧凑模式媒体查询是 `max-width: 900px`，若截图也受
+ * 1080 下限约束，`verify_phase2_shell.mjs` 的 880px 用例永远只会量到 1080。生产下限
+ * 不改，只在 `--screenshot`（透明窗口、show:false）路径里放宽到请求尺寸。
+ *
+ * @param {string[]} argv
+ * @param {Record<string, string | undefined>} env
+ * @returns {{ shotPath: string | null, delayMs: number, size: { width: number, height: number } | null }}
+ */
+function resolveShotOptions(argv = [], env = {}) {
+  const source = env || {};
+  const arg = (argv || []).find((item) => String(item).startsWith('--screenshot'));
+  const shotPath =
+    source.KIKUSUB_SHOT || (arg ? arg.split('=')[1] || '/tmp/kikusub-app.png' : null);
+  const delayMs = Number(source.KIKUSUB_SHOT_DELAY || 5500);
+  const match = /^(\d{3,4})x(\d{3,4})$/.exec(source.KIKUSUB_WIN_SIZE || '');
+  return {
+    shotPath,
+    delayMs,
+    size: match ? { width: Number(match[1]), height: Number(match[2]) } : null,
+  };
+}
+
+/**
+ * 取证路径要不要静音输出（2026-12-12）。
+ *
+ * `--screenshot` 只用来读 DOM 状态（`paused` / `currentTime` / `seeking` / 帧数），
+ * 出声与断言无关；而验证经常跑在用户戴着耳机的时候，一段正弦波就是纯干扰。
+ * 放在主进程统一处理，比每个 `verify_*.mjs` 各自记得加参数可靠。
+ *
+ * 只关**输出**：`video.muted` 仍是 false，不改任何 JS 可见状态，断言不受影响。
+ * 想听声音时设 `KIKUSUB_KEEP_AUDIO=1`。
+ *
+ * @param {{ shotPath?: string | null, env?: Record<string, string | undefined> }} options
+ */
+function shouldMuteShotAudio({ shotPath = null, env = {} } = {}) {
+  if (!shotPath) return false;
+  return (env || {}).KIKUSUB_KEEP_AUDIO !== '1';
+}
+
 module.exports = {
   REASON,
   NO_WINDOW_REFUSAL,
   resolveWindowMode,
+  resolveShotOptions,
+  shouldMuteShotAudio,
 };

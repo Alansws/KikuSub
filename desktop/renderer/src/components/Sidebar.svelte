@@ -9,6 +9,8 @@
    */
   import Icon from './Icon.svelte';
   import { app, setView } from '../lib/store.svelte';
+  import { isAiView } from '../lib/aiTab';
+  import { openAiPolish } from '../lib/aiTab.svelte';
   import { sidebarPrefs } from '../lib/sidebarPrefs.svelte';
   import { dual } from '../lib/dualReview.svelte';
   import { lexicon } from '../lib/lexicon.svelte';
@@ -76,13 +78,19 @@
 
   function isActive(view: string): boolean {
     if (view === 'settings') return settingsNav.open;
-    if (view === 'polish') return app.view === 'polish' || app.view === 'reshape';
+    if (view === 'polish') return isAiView(app.view);
     return app.view === view;
   }
 
   function activateItem(view: string) {
     if (view === 'settings') {
       toggleSettings();
+      return;
+    }
+    // 「AI 润色」背后是两个子页签：侧栏只负责「回到上次停的那一页」，
+    // 一律落到 polish 会把在重排断句里改到一半的人扔回初始态。
+    if (view === 'polish') {
+      openAiPolish();
       return;
     }
     setView(view as any);

@@ -166,6 +166,7 @@ function makeTracker(overrides = {}) {
     },
     duration: () => overrides.duration ?? 600,
     clampView: (start, span) => ({ start: Math.max(0, Math.min(start, 600 - span)) }),
+    seeking: overrides.seeking ? () => true : undefined,
   });
   return { tracker, play, view, calls };
 }
@@ -200,6 +201,50 @@ test('播到 stopAt 自动暂停并清掉 stopAt', () => {
   play.playing = true;
   tracker.step();
   assert.equal(play.time, 30);
+  assert.equal(play.stopAt, 0);
+});
+
+test('出点自动停：playing 立刻归零（否则切页守卫会把暂停的视频重新拉起来）', () => {
+  const video = fakeVideo({ currentTime: 30 });
+  const { tracker, play } = makeTracker({ video });
+  play.stopAt = 30;
+  play.playing = true;
+  play.stalled = true;
+  tracker.step();
+  assert.equal(video.paused, true);
+  assert.equal(play.playing, false, '镜像必须归零');
+  assert.equal(play.stalled, false);
+  assert.equal(play.stopAt, 0);
+});
+
+test('出点自动停不许直写 currentTime（绕过闸门会让下一次试听被判「落点没变」）', () => {
+  const video = fakeVideo({ currentTime: 29.996 });
+  const { tracker, play } = makeTracker({ video });
+  play.stopAt = 30;
+  play.playing = true;
+  tracker.step();
+  assert.equal(video.currentTime, 29.996, '本来就贴着出点，不需要再写一次');
+});
+
+test('有在途 seek 时不判停：刚点下的试听不会被立刻掐掉', () => {
+  // 位置还在上一处（出点之后），seek 正在路上
+  const video = fakeVideo({ currentTime: 45 });
+  const { tracker, play } = makeTracker({ video, seeking: true });
+  play.stopAt = 30;
+  play.playing = true;
+  tracker.step();
+  assert.equal(video.paused, false, 'seek 还没落地，不能判停');
+  assert.equal(play.stopAt, 30, 'stopAt 也不能被清掉');
+  assert.equal(play.playing, true);
+});
+
+test('seek 落地后（busy 结束）下一帧照常判停', () => {
+  const video = fakeVideo({ currentTime: 30 });
+  const { tracker, play } = makeTracker({ video });
+  play.stopAt = 30;
+  play.playing = true;
+  tracker.step();
+  assert.equal(video.paused, true);
   assert.equal(play.stopAt, 0);
 });
 
@@ -257,7 +302,12 @@ function fakeNode(overrides = {}) {
     ended: false,
     currentTime: 10,
     duration: 100,
+    /** 解码帧数：`onForeground` 用它判「画面有没有冻住」。 */
+    frames: 0,
     plays: 0,
+    getVideoPlaybackQuality() {
+      return { totalVideoFrames: node.frames };
+    },
     play() {
       node.plays += 1;
       node.paused = false;
@@ -311,6 +361,7 @@ test('后台 30 秒回来：被系统暂停过就重新起播，并做一次微 
     vis.hidden = true;
     vis.emit('visibilitychange'); // 进后台，此刻还在播
     node.paused = true; // 系统随后把播放暂停了
+    // 帧数停在离开时的 0：解码器确实没再出帧（画面会停在旧帧上）。
     clock.advance(30_000);
     vis.hidden = false;
     vis.emit('visibilitychange'); // 回前台
@@ -318,6 +369,72 @@ test('后台 30 秒回来：被系统暂停过就重新起播，并做一次微 
     assert.equal(node.plays, 1, '必须重新起播');
     assert.ok(Math.abs(node.currentTime - 10.001) < 1e-9, '微 seek 逼合成层重绘');
     assert.ok(pump.kicks > 0, '回前台要唤醒帧泵');
+  } finally {
+    clock.restore();
+  }
+});
+
+test('后台期间解码帧数还在涨：一个 currentTime 都不许写（否则音频重放一小段）', () => {
+  const clock = withClock(1_500_000);
+  try {
+    const node = fakeNode();
+    const pump = fakePump();
+    const vis = fakeHost(false);
+    const win = fakeHost(false);
+    bindVideoFramePump(node, pump, vis, win);
+
+    vis.hidden = true;
+    vis.emit('visibilitychange');
+    node.frames = 62; // 后台继续解码：实测 2.6s 从 32 涨到 94
+    node.currentTime = 13.6;
+    clock.advance(2_600);
+    vis.hidden = false;
+    vis.emit('visibilitychange');
+
+    assert.equal(node.currentTime, 13.6, '画面没冻，写 currentTime 只会让 AAC 当前帧重放');
+    assert.equal(node.plays, 0, '本来就在播，不需要再 play()');
+    assert.ok(pump.kicks > 0);
+  } finally {
+    clock.restore();
+  }
+});
+
+test('拿不到解码帧数（纯音频 / 老 API）：保守起见仍然微 seek', () => {
+  const clock = withClock(1_700_000);
+  try {
+    const node = fakeNode({ getVideoPlaybackQuality: undefined });
+    const pump = fakePump();
+    const vis = fakeHost(false);
+    const win = fakeHost(false);
+    bindVideoFramePump(node, pump, vis, win);
+
+    vis.hidden = true;
+    vis.emit('visibilitychange');
+    clock.advance(3_000);
+    vis.hidden = false;
+    vis.emit('visibilitychange');
+
+    assert.ok(Math.abs(node.currentTime - 10.001) < 1e-9);
+  } finally {
+    clock.restore();
+  }
+});
+
+test('回前台通知停滞看门狗重置基线（否则一回来就 nudge 40ms）', () => {
+  const clock = withClock(1_800_000);
+  try {
+    const node = fakeNode();
+    const pump = fakePump();
+    const vis = fakeHost(false);
+    const win = fakeHost(false);
+    let restarts = 0;
+    bindVideoFramePump(node, pump, vis, win, { onForeground: () => (restarts += 1) });
+
+    vis.hidden = true;
+    vis.emit('visibilitychange');
+    vis.hidden = false;
+    vis.emit('visibilitychange');
+    assert.equal(restarts, 1);
   } finally {
     clock.restore();
   }

@@ -168,7 +168,11 @@ BUDGET = {
     #              （before-quit / window-close / quit:prompt+ack / quit:confirm /
     #               quit:cancel / 双击 ⌘Q 强制退，共 11 条单测覆盖）。
     #              实测 1769 → 1537，预算按实测下调。
-    "desktop/main/main.cjs": 1537,
+    # 2026-12-12（第二批）：取证参数解析（--screenshot 路径 / 等待 / 窗口尺寸）与
+    #              「取证静音」判定搬进 `desktop/main/windowmode.cjs`
+    #              （`resolveShotOptions` / `shouldMuteShotAudio`，纯函数、可单测），
+    #              实测 1537 → 1529，预算按实测下调。
+    "desktop/main/main.cjs": 1529,
     # 2026-12-11（G4 轨 A 首批）：6 个请求体改用生成类型、删掉手写的
     # LocalVisionOcrRequest，3426 → 3416，预算按实测下调。
     # 2026-12-12（Wave 4）：导出域请求体（样式 / 字幕导出）整块搬进

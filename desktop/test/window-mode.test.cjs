@@ -13,6 +13,8 @@ const {
   REASON,
   NO_WINDOW_REFUSAL,
   resolveWindowMode,
+  resolveShotOptions,
+  shouldMuteShotAudio,
 } = require('../main/windowmode.cjs');
 
 test('截图取证永远不显示窗口（打包版也一样）', () => {
@@ -60,4 +62,38 @@ test('拒绝信息必须指路（截图怎么做、人类入口是什么）', ()
   assert.match(NO_WINDOW_REFUSAL, /KIKUSUB_ALLOW_WINDOW=1/);
   assert.match(NO_WINDOW_REFUSAL, /npm start/);
   assert.match(NO_WINDOW_REFUSAL, /AGENTS\.md/);
+});
+
+test('取证参数：命令行与环境变量两条路都能取到路径，坏参数不炸', () => {
+  assert.equal(resolveShotOptions(['--screenshot=/tmp/a.png'], {}).shotPath, '/tmp/a.png');
+  assert.equal(resolveShotOptions([], { KIKUSUB_SHOT: '/tmp/b.png' }).shotPath, '/tmp/b.png');
+  // 环境变量优先（打包版带 `--screenshot=` 会被 Chromium 拒掉）
+  assert.equal(
+    resolveShotOptions(['--screenshot=/tmp/a.png'], { KIKUSUB_SHOT: '/tmp/b.png' }).shotPath,
+    '/tmp/b.png',
+  );
+  // `--screenshot` 不带值时给默认落点，而不是 null
+  assert.equal(resolveShotOptions(['--screenshot'], {}).shotPath, '/tmp/kikusub-app.png');
+  assert.equal(resolveShotOptions([], {}).shotPath, null, '没有截图参数就不该有落点');
+});
+
+test('取证参数：等待时长与窗口尺寸', () => {
+  assert.equal(resolveShotOptions([], {}).delayMs, 5500);
+  assert.equal(resolveShotOptions([], { KIKUSUB_SHOT_DELAY: '3000' }).delayMs, 3000);
+  assert.equal(resolveShotOptions([], {}).size, null);
+  assert.deepEqual(resolveShotOptions([], { KIKUSUB_WIN_SIZE: '880x700' }).size, {
+    width: 880,
+    height: 700,
+  });
+  assert.equal(resolveShotOptions([], { KIKUSUB_WIN_SIZE: '880' }).size, null, '格式不对就当没设');
+});
+
+test('取证全程静音：只在截图路径，且可显式要求保留声音', () => {
+  assert.equal(shouldMuteShotAudio({ shotPath: '/tmp/a.png', env: {} }), true);
+  assert.equal(shouldMuteShotAudio({ shotPath: null, env: {} }), false, '正常启动不许静音');
+  assert.equal(
+    shouldMuteShotAudio({ shotPath: '/tmp/a.png', env: { KIKUSUB_KEEP_AUDIO: '1' } }),
+    false,
+    '要听声音时设 KIKUSUB_KEEP_AUDIO=1',
+  );
 });

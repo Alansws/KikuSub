@@ -15,6 +15,12 @@
  *    （0.004，沿用 `scrub.ts` 的既有口径）。
  * 3. **节流只作用于擦洗中段**：`minIntervalMs` 只约束 `exact: false` 的请求；
  *    显式跳转与松手落点（`exact: true`）永远立即落点，否则「点了章节但画面没动」。
+ * 4. **去重要与 DOM 对账**（2026-12-12 第二批）：`lastTarget` 只是闸门自己的记账，
+ *    别处（播放头跟踪器贴出点、`video.load()`、浏览器自己）都可能把位置挪走。
+ *    只比 `lastTarget` 会把「已经在别处、但目标恰好等于上次落点」的显式跳转整条丢掉——
+ *    现场症状就是「试听同一句，第二次起跳到出点再也不播」。所以两个都接近才算重复。
+ * 5. **落地回调**：调用方常常要「落点之后再做一件事」（试听 = 落点之后 `play()`）。
+ *    在 `seeked` / 超时 / 去重命中 / 写失败时各回调一次，调用方不必自己猜时机。
  *
  * 零运行时相对导入：`desktop/test/seekGate.test.mjs` 用 `node --test` 直接加载本文件。
  * 因此 `<video>` 通过 `getVideo()` 注入，`now()` 与两个时间常数也可注入（测试锁死）。
@@ -40,6 +46,14 @@ export interface SeekGateDeps {
 export interface SeekRequestOptions {
   /** 显式跳转 / 擦洗松手落点：绕过节流，但仍走单飞队列。 */
   exact?: boolean;
+  /**
+   * 落点兑现后调一次（`seeked` / 超时兜底 / 去重命中 / 写失败都算「兑现」）。
+   *
+   * 语义是「画面已经在该处，或无法更近」——调用方据此再做下一步（例如 `play()`）。
+   * 被更新的请求取代、或闸门被 `cancel()` / `dispose()` 时**不回调**：那时已经没有
+   * 「落点」这件事了，回调只会让调用方在错误的时刻起播。
+   */
+  onLanded?: () => void;
 }
 
 export interface SeekGate {
@@ -51,6 +65,8 @@ export interface SeekGate {
   dispose(): void;
   readonly inflight: boolean;
   readonly pending: number | null;
+  /** 有在途或待落的 seek：播放头判停要让路（见 `PlayheadTrackerDeps.seeking`）。 */
+  readonly busy: boolean;
 }
 
 export function createSeekGate(deps: SeekGateDeps): SeekGate {
@@ -60,13 +76,15 @@ export function createSeekGate(deps: SeekGateDeps): SeekGate {
   const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
 
   let inflight = false;
-  let pending: { t: number; exact: boolean } | null = null;
+  let pending: { t: number; exact: boolean; onLanded?: () => void } | null = null;
   let waitTimer: ReturnType<typeof setTimeout> | undefined;
   let throttleTimer: ReturnType<typeof setTimeout> | undefined;
   let lastWriteAt = 0;
   let lastTarget: number | null = null;
   let bound: { el: HTMLVideoElement; handler: () => void } | null = null;
   let disposed = false;
+  /** 本次在途 seek 的落地回调（`settle()` 兑现一次）。 */
+  let landed: (() => void) | undefined;
 
   function clearWait(): void {
     if (waitTimer !== undefined) {
@@ -95,15 +113,19 @@ export function createSeekGate(deps: SeekGateDeps): SeekGate {
   }
 
   /** 落一次 seek：写 currentTime，挂一次性 `seeked` + 超时兜底。 */
-  function write(el: HTMLVideoElement, t: number): void {
+  function write(el: HTMLVideoElement, t: number, onLanded?: () => void): void {
     lastWriteAt = now();
     lastTarget = t;
     inflight = true;
+    landed = onLanded;
     try {
       el.currentTime = t;
     } catch {
       // 媒体还没就绪（元数据未到）：播放头数字照样跟手，画面等下次请求。
       inflight = false;
+      landed = undefined;
+      // 「无法更近」也算兑现：调用方要的是「落点这件事结束了」，不是「一定落到了」。
+      onLanded?.();
       return;
     }
     const handler = () => settle();
@@ -115,11 +137,14 @@ export function createSeekGate(deps: SeekGateDeps): SeekGate {
     }, timeoutMs);
   }
 
-  /** 在途 seek 结束（`seeked` 或超时）：解闸并立刻落最新的 pending。 */
+  /** 在途 seek 结束（`seeked` 或超时）：解闸、兑现回调，然后立刻落最新的 pending。 */
   function settle(): void {
     clearWait();
     unbind();
     inflight = false;
+    const cb = landed;
+    landed = undefined;
+    cb?.();
     flush();
   }
 
@@ -127,10 +152,12 @@ export function createSeekGate(deps: SeekGateDeps): SeekGate {
     if (disposed || inflight || !pending) return;
     const el = deps.getVideo();
     if (!el) {
+      const cb = pending.onLanded;
       pending = null;
+      cb?.();
       return;
     }
-    const { t, exact } = pending;
+    const { t, exact, onLanded } = pending;
     // 节流只在「已经落过一次」之后才有意义：首次请求必须立刻写，否则开片第一下
     // 拖动会被凭空推迟一个节流窗口（`lastWriteAt` 初值 0 时更会算出巨大的等待）。
     if (!exact && lastTarget !== null) {
@@ -147,7 +174,7 @@ export function createSeekGate(deps: SeekGateDeps): SeekGate {
       }
     }
     pending = null;
-    write(el, t);
+    write(el, t, onLanded);
   }
 
   function request(t: number, opts?: SeekRequestOptions): void {
@@ -155,16 +182,28 @@ export function createSeekGate(deps: SeekGateDeps): SeekGate {
     const el = deps.getVideo();
     if (!el) return;
     const exact = Boolean(opts?.exact);
+    const onLanded = opts?.onLanded;
     const target = clampTo(el, t);
     // 与上一次落点几乎相同：不重复写。阈值必须是 SEEK_EPSILON 而不是 0.04，
     // 否则逐帧步进（一帧 0.017–0.033s）会被整段吞掉。
-    if (!pending && lastTarget !== null && Math.abs(target - lastTarget) < SEEK_EPSILON) return;
-    pending = { t: target, exact };
+    // **但闸门的记账不等于 DOM 的真相**：出点判定、`load()`、浏览器自己都可能把位置
+    // 挪走。只有「记账接近 **且** 元素真的就在那儿」才算重复，否则显式跳转会被整条丢掉。
+    if (
+      !pending &&
+      lastTarget !== null &&
+      Math.abs(target - lastTarget) < SEEK_EPSILON &&
+      Math.abs(el.currentTime - target) < SEEK_EPSILON
+    ) {
+      onLanded?.();
+      return;
+    }
+    pending = { t: target, exact, onLanded };
     flush();
   }
 
   function cancel(): void {
     pending = null;
+    landed = undefined;
     clearThrottle();
     clearWait();
     unbind();
@@ -183,6 +222,9 @@ export function createSeekGate(deps: SeekGateDeps): SeekGate {
     },
     get pending() {
       return pending ? pending.t : null;
+    },
+    get busy() {
+      return inflight || pending !== null;
     },
   };
 }

@@ -99,7 +99,7 @@
   import { collectSnapTargets, snapCueTimes, snapThreshold } from '../lib/cueSnap';
   import { createScrubber, createScrubPan } from '../lib/scrub';
   import { createSeekGate } from '../lib/seekGate';
-  import { createVideoStallProbe } from '../lib/videoStallProbe';
+  import { bindStallProbe, createVideoStallProbe } from '../lib/videoStallProbe';
   import { openMonitorPanel } from '../lib/monitorPanel.svelte';
   import {
     bindVideoFramePump,
@@ -108,7 +108,13 @@
     needsPlaybackFrames,
   } from '../lib/reviewPlaybackLoop';
   import { snapPrefs } from '../lib/snapPrefs.svelte';
-  import { attachVideo, detachVideo, resetRate } from '../lib/transport.svelte';
+  import {
+    attachVideo,
+    detachVideo,
+    pausePlayback,
+    resetRate,
+    togglePlayback,
+  } from '../lib/transport.svelte';
   import {
     clampTimelineView,
     focusTimelineSpan,
@@ -548,6 +554,8 @@
     },
     duration: () => duration,
     clampView: (start, span) => clampTimelineView(start, span, duration, MIN_SPAN),
+    // 有在途 seek 时不许判停：那时 currentTime 还是旧位置（试听会被立刻掐掉）。
+    seeking: () => seekGate.busy,
   });
   const playbackLoop = createFramePump({
     shouldRun: () =>
@@ -559,7 +567,6 @@
       }),
     frame: () => playhead.step(),
   });
-
   // 停滞看门狗：双轨判活（时间 + 解码帧数），nudge → reload → give-up 分级恢复。
   // 采样只在播放时跑（暂停 0 定时器），判定逻辑在 lib/videoHealth.ts。
   const stallProbe = createVideoStallProbe({
@@ -573,21 +580,16 @@
   function bindVideo(node: HTMLVideoElement) {
     video = node;
     untrack(() => attachVideo(node));
-    const unbindLoop = bindVideoFramePump(node, playbackLoop);
-    // 暂停态一个定时器都不留：只有真的在播才采样。
-    const onPlay = () => stallProbe.start();
-    const onHalt = () => stallProbe.stop();
-    node.addEventListener('play', onPlay);
-    node.addEventListener('pause', onHalt);
-    node.addEventListener('ended', onHalt);
-    if (!node.paused && !node.ended) stallProbe.start();
-    // 回归脚本（tools/shots/verify_video_stall.mjs）读它确认「没有误触 reload」。
+    // 回前台时让停滞看门狗丢掉旧基线：后台不采样，否则一回来就会立刻 nudge（40ms 跳变）。
+    const unbindLoop = bindVideoFramePump(node, playbackLoop, document, window, {
+      onForeground: () => stallProbe.restart(),
+    });
+    // 暂停 / 播完顺手把镜像归零：那是唯一可信的「不在播」事实，切页守卫读它。
+    // 回归脚本（tools/shots/verify_video_stall.mjs）读 counts 确认「没有误触 reload」。
+    const unbindHealth = bindStallProbe(node, stallProbe, () => (play.playing = false));
     (window as any).__kikusubVideoHealth = stallProbe.counts;
     return () => {
-      node.removeEventListener('play', onPlay);
-      node.removeEventListener('pause', onHalt);
-      node.removeEventListener('ended', onHalt);
-      stallProbe.dispose();
+      unbindHealth();
       // 闸门是**组件级**的（跨 <video> 节点复用）：这里只能 cancel（解绑 seeked、
       // 清定时器），不能 dispose——`{#if src}` 一旦重建节点，dispose 会把闸门永久
       // 关死，之后所有跳转都被静默丢掉（实测：连点章节后 currentTime 停在 0）。
@@ -639,17 +641,23 @@
     // 只依赖 nonce：play.time / playAfterSeek 用 untrack 读，否则「读一下再写回」
     // 会让这个 effect 自己触发自己（effect_update_depth_exceeded）。
     const request = untrack(() => ({ time: play.time, play: play.playAfterSeek }));
+    // 消费即清：本 effect 是它唯一的读者，留着 true 只会在下一次跳转时多播一次。
+    play.playAfterSeek = false;
     const t = Math.max(0, Math.min(request.time, video?.duration || duration || request.time));
     // 暂停时的跳转也要让播放头可见（跟随开启时）；视频尚未绑定也要平移波形
     untrack(() => revealPlayhead(t));
     if (!video) return;
     scrub.cancel(t);
     // 走闸门而不是直写：连点章节时只保留最后一个落点，不把解码器踩死。
-    seekGate.request(t, { exact: true });
-    if (request.play) {
-      play.playAfterSeek = false;
-      void video.play().catch(() => {});
-    }
+    // 起播必须等**落点兑现**（`onLanded`）——闸门可能把这次请求排队、甚至整条去重，
+    // 那时立刻 `play()` 播的是上一处位置（常常在出点之后），下一帧就被判「已到出点」
+    // 而暂停：现场症状就是「试听跳到片段结尾，然后再也播不动」。
+    seekGate.request(t, {
+      exact: true,
+      onLanded: () => {
+        if (request.play && video && video.paused) void video.play().catch(() => {});
+      },
+    });
   });
 
   /**
@@ -755,11 +763,8 @@
     activeGuide: number | null;
   } | null = null;
 
-  function togglePlay() {
-    if (!video) return;
-    if (video.paused) void video.play().catch(() => {});
-    else video.pause();
-  }
+  // 播放 / 暂停的动作层在 `lib/transport.svelte.ts`（本文件只剩别名，省行数预算）。
+  const togglePlay = togglePlayback;
 
   /** 指针按在画布上：先 flush 草稿 + 移走文本焦点，否则空格仍被当成打字（见 lib/reviewFocus.ts）。 */
   const canvasFocus = (e: PointerEvent) =>
@@ -1469,6 +1474,10 @@
   // 菜单 / 快捷键
   export function api_play() {
     togglePlay();
+  }
+  /** 只暂停，不切换（离开核对台时用；幂等，见 `lib/transport.svelte.ts`）。 */
+  export function api_pause() {
+    pausePlayback();
   }
   export function api_step(delta: number) {
     const next = Math.max(0, Math.min(app.cues.length - 1, play.selected + delta));

@@ -37,6 +37,14 @@ export interface VideoStallProbe {
   start(): void;
   /** 停止采样并清掉定时器（暂停 / 播完 / 卸载）。 */
   stop(): void;
+  /**
+   * 丢掉旧基线重新计时（窗口回到前台时用）。
+   *
+   * 后台期间不采样，回来时 `lastAt` 还是切走前的时刻——第一帧就会算出「停滞很久」，
+   * 于是立刻 nudge（写 40ms）或 reload，白白制造一次音频跳变。重启基线之后，
+   * 真冻住仍会在 `stallMs` 后分级恢复，没冻住则一次都不动。
+   */
+  restart(): void;
   /** 停止 + 摘掉全局钩子。 */
   dispose(): void;
   /** 诊断计数（`window.__kikusubVideoHealth` 与回归脚本共用同一个对象）。 */
@@ -44,8 +52,7 @@ export interface VideoStallProbe {
   readonly running: boolean;
 }
 
-export function createVideoStallProbe(deps: VideoStallProbeDeps): VideoStallProbe {
-  const now = deps.now ?? (() => Date.now());
+export function createVideoStallProbe(deps: VideoStallProbeDeps): VideoStallProbe {  const now = deps.now ?? (() => Date.now());
   const intervalMs = deps.intervalMs ?? 500;
   const counts = { nudge: 0, reload: 0, giveUp: 0, sampled: 0 };
   let state: VideoHealthState = createVideoHealthState();
@@ -150,6 +157,15 @@ export function createVideoStallProbe(deps: VideoStallProbeDeps): VideoStallProb
       }
       state = createVideoHealthState();
     },
+    restart() {
+      // 没在采样时不要凭空起一个定时器（暂停态必须 0 定时器）。
+      if (timer === undefined) {
+        state = createVideoHealthState();
+        return;
+      }
+      this.stop();
+      this.start();
+    },
     dispose() {
       this.stop();
     },
@@ -159,5 +175,36 @@ export function createVideoStallProbe(deps: VideoStallProbeDeps): VideoStallProb
     get running() {
       return timer !== undefined;
     },
+  };
+}
+
+/**
+ * 把探针接到 `<video>` 的生命周期上，返回解绑函数。
+ *
+ * 三条纪律：采样只在 `play` / `playing` 时跑（暂停态 0 定时器）；`pause` / `ended`
+ * 立刻停表；卸载时把三个监听器全部摘掉。
+ *
+ * `onHalt` 给宿主做「暂停即归零镜像」用：`pause` / `ended` 是**唯一**可信的
+ * 「不在播」事实，比任何状态镜像都可靠。
+ */
+export function bindStallProbe(
+  node: HTMLVideoElement,
+  probe: VideoStallProbe,
+  onHalt?: () => void,
+): () => void {
+  const onPlay = () => probe.start();
+  const halt = () => {
+    probe.stop();
+    onHalt?.();
+  };
+  node.addEventListener('play', onPlay);
+  node.addEventListener('pause', halt);
+  node.addEventListener('ended', halt);
+  if (!node.paused && !node.ended) probe.start();
+  return () => {
+    node.removeEventListener('play', onPlay);
+    node.removeEventListener('pause', halt);
+    node.removeEventListener('ended', halt);
+    probe.dispose();
   };
 }

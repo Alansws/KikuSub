@@ -10,6 +10,7 @@
   import type { Snippet } from 'svelte';
   import { SegmentedControl, type SegmentOption } from '../components/ui';
   import { setView } from '../lib/store.svelte';
+  import { rememberAiTab } from '../lib/aiTab.svelte';
   import PolishView from './PolishView.svelte';
   import ReshapeView from './ReshapeView.svelte';
 
@@ -21,7 +22,10 @@
   ];
 
   function choose(value: string) {
-    setView(value === 'reshape' ? 'reshape' : 'polish');
+    const next = value === 'reshape' ? 'reshape' : 'polish';
+    // 先记再切：侧栏与 ⌘5 都靠这条记忆落回用户停的那一页。
+    rememberAiTab(next);
+    setView(next);
   }
 </script>
 

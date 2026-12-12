@@ -96,27 +96,14 @@ if (!IS_DEV && APP_ISOLATION.dataDirName) {
   app.exit(1);
 }
 
-// 截图路径优先取环境变量：打包后的 .app 直接带 `--screenshot=` 会被 Chromium
-// 的命令行解析器拒掉（bad option），环境变量没有这个问题。
-const SHOT_ARG = process.argv.find((a) => a.startsWith('--screenshot'));
-const SHOT_PATH =
-  process.env.KIKUSUB_SHOT || (SHOT_ARG ? SHOT_ARG.split('=')[1] || '/tmp/kikusub-app.png' : null);
-// 截图前等多久：要盖住「sidecar 启动 + 首帧数据」的时间，默认 5.5s
-const SHOT_DELAY_MS = Number(process.env.KIKUSUB_SHOT_DELAY || 5500);
-// 开发截图用：KIKUSUB_WIN_SIZE=1440x900 覆盖默认窗口尺寸，方便按设计稿视口核对。
-const WIN_SIZE = /^(\d{3,4})x(\d{3,4})$/.exec(process.env.KIKUSUB_WIN_SIZE || '');
-/**
- * 截图取证的窗口尺寸可以**低于生产最小窗宽**（2026-11-26 Batch 2）。
- *
- * 生产窗口最小 1080×680（DESIGN.md / lifecycle §3.7）；紧凑模式媒体查询是
- * `max-width: 900px`，若截图也受 1080 下限约束，`verify_phase2_shell.mjs`
- * 的 880px 用例永远只会量到 1080，断言「侧栏 52px」必红。生产下限不改，
- * 只在 `--screenshot`（透明窗口、show:false、用户看不见）路径里放宽到
- * 请求尺寸；人类窗口与打包版仍然 1080×680 起。
- */
-const SHOT_SIZE = IS_DEV && SHOT_PATH && WIN_SIZE
-  ? { width: Number(WIN_SIZE[1]), height: Number(WIN_SIZE[2]) }
-  : null;
+// 取证参数（路径 / 等待 / 尺寸）与「静音」判定都在 windowmode.cjs，这里只执行。
+const SHOT = windowmode.resolveShotOptions(process.argv, process.env);
+const SHOT_PATH = SHOT.shotPath;
+const SHOT_DELAY_MS = SHOT.delayMs;
+const SHOT_SIZE = IS_DEV && SHOT_PATH && SHOT.size ? SHOT.size : null;
+if (windowmode.shouldMuteShotAudio({ shotPath: SHOT_PATH, env: process.env })) {
+  app.commandLine.appendSwitch('mute-audio');
+}
 
 // 无窗口铁律（AGENTS.md §0.5）：开发模式默认不弹窗，截图模式永不弹窗。
 // 判定本身是纯函数（desktop/main/windowmode.cjs），这里只负责按结果执行。
@@ -125,6 +112,11 @@ const WINDOW_MODE = windowmode.resolveWindowMode({
   shotPath: SHOT_PATH,
   env: process.env,
 });
+
+// 取证全程静音：断言只读 DOM 状态，出声是纯干扰（判定与开关语义见 windowmode.cjs）。
+if (windowmode.shouldMuteShotAudio({ shotPath: SHOT_PATH, env: process.env })) {
+  app.commandLine.appendSwitch('mute-audio');
+}
 
 // 开发模式下固定 userData：Electron 的单实例锁跟着 userData 走，如果每次
 // 启动都带不同的 --user-data-dir，就会真的跑出第二个 Electron，Dock 里
@@ -658,8 +650,8 @@ if (process.env.KIKUSUB_DEV_SEED) {
 
 function createWindow() {
   win = new BrowserWindow({
-    width: IS_DEV && WIN_SIZE ? Number(WIN_SIZE[1]) : 1360,
-    height: IS_DEV && WIN_SIZE ? Number(WIN_SIZE[2]) : 838,
+    width: IS_DEV && SHOT.size ? SHOT.size.width : 1360,
+    height: IS_DEV && SHOT.size ? SHOT.size.height : 838,
     minWidth: SHOT_SIZE ? Math.min(1080, SHOT_SIZE.width) : 1080,
     minHeight: SHOT_SIZE ? Math.min(680, SHOT_SIZE.height) : 680,
     show: false,
