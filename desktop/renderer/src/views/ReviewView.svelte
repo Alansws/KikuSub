@@ -588,7 +588,10 @@
       node.removeEventListener('pause', onHalt);
       node.removeEventListener('ended', onHalt);
       stallProbe.dispose();
-      seekGate.dispose();
+      // 闸门是**组件级**的（跨 <video> 节点复用）：这里只能 cancel（解绑 seeked、
+      // 清定时器），不能 dispose——`{#if src}` 一旦重建节点，dispose 会把闸门永久
+      // 关死，之后所有跳转都被静默丢掉（实测：连点章节后 currentTime 停在 0）。
+      seekGate.cancel();
       unbindLoop();
       detachVideo(node);
       video = null;

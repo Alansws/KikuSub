@@ -88,7 +88,7 @@ const EVAL = String.raw`
     out.opts = opts();
     out.actions = actions();
     out.fitValue = (() => {
-      const active = document.querySelector('.ui-sheet .ms-fit [aria-selected="true"]');
+      const active = document.querySelector('.ui-sheet .ms-fit-row [aria-selected="true"]');
       return active?.textContent.trim() ?? '';
     })();
     out.posterVisible = Boolean(document.querySelector('.stage .poster'));
@@ -176,6 +176,9 @@ function ensureMonitorPointer() {
 function run() {
   fs.rmSync(OUT, { recursive: true, force: true });
   fs.mkdirSync(OUT, { recursive: true });
+  // 必须**在**清空 OUT 之后再写指针：否则刚写好的 monitor/*.json 会被上面这行删掉，
+  // 面板就退化成「原始画面」（实测踩过）。
+  ensureMonitorPointer();
   fs.rmSync(SHOT, { force: true });
   const profile = path.join(BASE, 'profile');
   fs.rmSync(profile, { recursive: true, force: true });
@@ -229,7 +232,6 @@ function check(name, condition, detail) {
 
 ensureMedia();
 ensureCover();
-ensureMonitorPointer();
 const result = run();
 
 check('启动时顶栏胶囊说「封面图」', result.badgeInitial.includes('封面图'), result.badgeInitial);
