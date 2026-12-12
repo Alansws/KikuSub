@@ -490,16 +490,14 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         from core import settings as settings_store
 
         current = settings_store.load_settings(config.settings_path)
-        # 内核还没预热时给零开销的预估（Apple Silicon → mps），避免界面一直显示
-        # unknown 并让前端反复轮询；`device_pending` 说明这只是预估。
-        pending = not warmup_mod.torch_loaded()
-        device = getattr(app.state, "device", "unknown")
-        if pending and device in {"unknown", "", "lazy"}:
-            device = warmup_mod.estimated_device()
+        # 内核按需预热：`app.state.device` 可能还没被赋值。`ensure_device()` 在
+        # torch 已加载时当场检测，否则给 Apple Silicon 的零开销预估——
+        # 绝不能让界面显示 `unknown`（那会被读成「没有硬件加速」）。
+        device = warmup_mod.ensure_device(app)
         return {
             "version": API_VERSION,
             "device": device,
-            "device_pending": pending,
+            "device_pending": not warmup_mod.torch_loaded(),
             "models_dir": str(MODELS_DIR),
             "output_dir": str(config.output_dir),
             # 字幕实际落盘目录（设置页可改）；output_dir 仍存放日志/质检/代理。

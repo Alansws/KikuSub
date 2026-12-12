@@ -8,6 +8,8 @@
   import type { EngineInfo, SettingsPayload } from '../../../lib/api';
   import type { UsageSummary } from '../../../lib/settings/engineMetrics';
   import { chipLabel, ffmpegVersion, hardware, memoryText } from '../../../lib/settings/hardware.svelte';
+  import { warmupKernel } from '../../../lib/settings/memory.svelte';
+  import { deviceChipHint, deviceChipLabel, deviceHeadline, deviceState } from '../../../lib/settings/deviceState';
 
   let {
     engines,
@@ -36,7 +38,23 @@
   const chip = $derived(chipLabel(hardware.info, runtime?.machine ?? ''));
   const arch = $derived(runtime?.machine ?? '');
   const memory = $derived(memoryText(hardware.info?.totalMemBytes ?? 0));
-  const isMps = $derived((runtime?.device ?? '').toLowerCase() === 'mps');
+  // 三态判定在 `lib/settings/deviceState.ts`：`unknown`（未预热 / 旧后端）必须显示
+  // 中性文案 + 自愈入口，**不能**说成「无加速」（2026-12-12 现场误判过一次）。
+  const devState = $derived(deviceState(runtime?.device));
+  const isMps = $derived(devState === 'mps');
+  const deviceUnknown = $derived(devState === 'unknown');
+  let probing = $state(false);
+
+  async function probeAccel() {
+    if (probing) return;
+    probing = true;
+    try {
+      await warmupKernel();
+      onRefresh();
+    } finally {
+      probing = false;
+    }
+  }
 
   function shortPath(value: string): string {
     if (!value) return '—';
@@ -50,17 +68,30 @@
     <div class="hero-id">
       <div class="hero-eyebrow">
         <span class="eyebrow-dot" class:ok={isMps}></span>
-        {isMps ? '本机推理就绪' : 'CPU 模式运行'}
+        {deviceHeadline(runtime?.device)}
       </div>
       <div class="hero-device">
         <b>{chip}</b>
         <span>{arch}{isMps ? ' · MPS 加速' : ''}</span>
       </div>
       <div class="hero-chips">
-        <span class="chip" class:ok={isMps} class:warn={!isMps}>
-          <b>{isMps ? 'MPS' : (runtime?.device ?? 'CPU')}</b>
-          {isMps ? '可用' : '无加速'}
-        </span>
+        {#if deviceUnknown}
+          <button
+            type="button"
+            class="chip chip-btn"
+            onclick={probeAccel}
+            disabled={probing}
+            title="预热推理内核，拿到精确的加速状态（首次转写也会快一步）"
+          >
+            <b>{probing ? '检测中…' : deviceChipLabel(runtime?.device)}</b>
+            {probing ? '' : deviceChipHint(runtime?.device)}
+          </button>
+        {:else}
+          <span class="chip" class:ok={isMps} class:warn={!isMps}>
+            <b>{deviceChipLabel(runtime?.device)}</b>
+            {deviceChipHint(runtime?.device)}
+          </span>
+        {/if}
         {#if memory}
           <span class="chip"><b>{memory}</b> 内存</span>
         {/if}
@@ -164,6 +195,21 @@
     flex-wrap: wrap;
     gap: 6px;
     margin-top: var(--sp-2);
+  }
+  /* 三态里的「待检测」是可点的：点一下预热内核拿精确值，所以外观仍像 chip。 */
+  .chip-btn {
+    border: 0;
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    background: var(--fill-2, var(--fill));
+  }
+  .chip-btn:hover:not(:disabled) {
+    background: var(--fill-3, var(--fill));
+  }
+  .chip-btn:disabled {
+    cursor: progress;
+    opacity: 0.7;
   }
   .hero-stats {
     display: grid;

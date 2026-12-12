@@ -55,14 +55,47 @@ def torch_loaded() -> bool:
     return "torch" in sys.modules
 
 
+def ensure_device(app) -> str:
+    """拿到「当前该显示的 device」：能现算就现算，否则给零开销预估。
+
+    为什么需要它（2026-12-12 现场缺陷）：预热改成按需之后，`app.state.device`
+    只有 `_run()` 会写。但 torch 完全可能被**别的路径**先加载（跑过一次转写、
+    点过引擎下载、TTS 试听……），此时 `torch_loaded()` 为 True、预热却没跑过，
+    `device` 就永远停在 `unknown`——界面于是显示「unknown 无加速」，看起来像
+    MPS 坏了。所以：**torch 已在进程里就当场 `detect_device()`**（零额外开销，
+    torch 早就付过代价了），否则给 Apple Silicon 上的预估。
+
+    结果会写回 `app.state.device`，后续请求不再重复判断。
+    """
+    device = str(getattr(app.state, "device", "") or "")
+    if device not in {"", "unknown", "lazy"}:
+        return device
+    if torch_loaded():
+        try:
+            from core.transcribe import detect_device
+
+            device = detect_device()
+        except Exception:  # noqa: BLE001 - 检测失败不该让诊断接口 500
+            log.debug("detect_device 失败，退回预估", exc_info=True)
+            device = estimated_device()
+        app.state.device = device
+        _state["device"] = device
+        log.info("加速状态已补检测 | device=%s", device)
+        return device
+    return estimated_device()
+
+
 def status(app=None) -> dict:
     """当前预热状态（诊断接口与 `/api/config` 用，只读）。"""
-    device = str(getattr(app.state, "device", "") or "") if app is not None else ""
+    raw = str(getattr(app.state, "device", "") or "") if app is not None else ""
+    device = ensure_device(app) if app is not None else (_state["device"] or estimated_device())
+    pending = bool(not torch_loaded() and raw in {"", "unknown", "lazy"})
     return {
         "started": _state["started"],
         "done": _state["done"],
         "error": _state["error"],
-        "device": device or (_state["device"] or estimated_device()),
+        "device": device,
+        "pending": pending,
         "torch_loaded": torch_loaded(),
         "eager": eager_enabled(),
     }

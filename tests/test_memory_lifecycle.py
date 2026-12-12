@@ -395,6 +395,28 @@ def test_startup_does_not_import_torch(monkeypatch):
     assert warmup_mod.eager_enabled() is False
 
 
+def test_device_is_detected_when_torch_loaded_without_warmup(client, monkeypatch):
+    """现场缺陷（2026-12-12）：torch 被别的路径加载、但预热没跑过 → device 永远是 unknown。
+
+    真实触发路径：用户跑过一次转写（`core.pipeline` 拉起 torch），而预热是**按需**的，
+    `app.state.device` 从没被赋值；`/api/config` 原先以「torch 已加载」为由跳过预估，
+    于是返回 `unknown`，界面显示「unknown 无加速」——看起来像 MPS 坏了。
+    """
+    from server import warmup as warmup_mod
+
+    # 测试进程里 torch 早就 import 过了，正好是现场那个状态。
+    assert "torch" in sys.modules
+    monkeypatch.setattr(warmup_mod, "_state", {"started": False, "done": False, "device": "", "error": ""})
+    client.app.state.device = "unknown"
+
+    cfg = client.get("/api/config").json()
+    assert cfg["device"] in {"mps", "cpu"}, f"不能是 unknown：{cfg['device']}"
+    assert cfg["device_pending"] is False, "torch 已加载就该给精确值"
+    diag = client.get("/api/diagnostics").json()["runtime"]
+    assert diag["device"] == cfg["device"]
+    assert client.app.state.device == cfg["device"], "检测结果要写回，别每个请求重算"
+
+
 def test_config_device_falls_back_to_estimate(client, monkeypatch):
     """内核没预热时 `/api/config` 给零开销预估，别让界面一直显示 unknown。"""
     from server import warmup as warmup_mod

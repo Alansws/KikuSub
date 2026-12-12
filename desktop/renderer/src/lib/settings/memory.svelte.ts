@@ -65,8 +65,7 @@ export async function refreshMemory(): Promise<void> {
 }
 
 /** 一键释放；返回释放结果（失败返回 null，调用方据此提示）。 */
-export async function releaseMemory(): Promise<ReleaseResult | null> {
-  if (memoryState.releasing) return null;
+export async function releaseMemory(): Promise<ReleaseResult | null> {  if (memoryState.releasing) return null;
   memoryState.releasing = true;
   try {
     const result = await req<ReleaseResult>('/api/system/release-memory', {
@@ -106,4 +105,23 @@ export function memorySummary(data: SystemMemory | null): string {
   const badges = loadedBadges(data);
   const head = `sidecar ${formatMb(data.rss_mb)}`;
   return badges.length ? `${head} · 已载入 ${badges.join(' · ')}` : `${head} · 当前无常驻模型`;
+}
+
+/**
+ * 主动预热推理内核（`POST /api/system/warmup`，幂等）。
+ *
+ * 用途：内核改成按需预热后，`device` 在第一次跑片之前只是**零开销预估**。
+ * 设置页的「检测加速」按钮点一下就能拿到精确值（`mps` / `cpu`），
+ * 同时把首次转写那 7 秒提前付掉。返回是否真的启动了预热。
+ */
+export async function warmupKernel(): Promise<boolean> {
+  try {
+    const result = await req<{ ok: boolean; started: boolean; device: string }>(
+      '/api/system/warmup',
+      { method: 'POST' },
+    );
+    return Boolean(result.started);
+  } catch {
+    return false;
+  }
 }

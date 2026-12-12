@@ -5,7 +5,8 @@
   import Icon from '../../Icon.svelte';
   import { InsetGroup, InsetRow, MacButton } from '../../ui';
   import { toast } from '../../../lib/store.svelte';
-  import { diagnostics } from '../../../lib/settings/diagnostics.svelte';
+  import { diagnostics, loadDiagnostics } from '../../../lib/settings/diagnostics.svelte';
+  import { deviceChipLabel, deviceState } from '../../../lib/settings/deviceState';
   import {
     chipLabel,
     ffmpegVersion,
@@ -18,13 +19,16 @@
     memorySummary,
     refreshMemory,
     releaseMemory,
+    warmupKernel,
   } from '../../../lib/settings/memory.svelte';
   import { onMount } from 'svelte';
 
   const runtime = $derived(diagnostics.data?.runtime ?? null);
   const ffmpeg = $derived(diagnostics.data?.ffmpeg ?? null);
-  const device = $derived((runtime?.device ?? '').toLowerCase());
-  const isMps = $derived(device === 'mps');
+  // 三态判定在 `lib/settings/deviceState.ts`：`unknown` **不等于**「没有硬件加速」。
+  const devState = $derived(deviceState(runtime?.device));
+  const isMps = $derived(devState === 'mps');
+  const deviceUnknown = $derived(devState === 'unknown');
   const chip = $derived(chipLabel(hardware.info, runtime?.machine ?? ''));
   const memory = $derived(memoryText(hardware.info?.totalMemBytes ?? 0));
   const memSummary = $derived(memorySummary(memoryState.data));
@@ -37,9 +41,24 @@
   let copied = $state(false);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
+  let probing = $state(false);
+
   onMount(() => {
     void refreshMemory();
   });
+
+  /** 「待检测」时的自愈入口：预热内核 → 让父级重拉诊断，拿到精确 device。 */
+  async function probeAccel() {
+    if (probing) return;
+    probing = true;
+    try {
+      await warmupKernel();
+      await loadDiagnostics(120);
+      await refreshMemory();
+    } finally {
+      probing = false;
+    }
+  }
 
   async function releaseAll() {
     const result = await releaseMemory();
@@ -79,10 +98,17 @@
     label="硬件加速"
     sublabel={`${chip}${memory ? ` · ${memory}` : ''}${runtime?.machine ? ` · ${runtime.machine}` : ''}`}
   >
-    <span class="metric-pill" class:ok={isMps}>
-      <span class="dot-sm" class:ok={isMps}></span>
-      {isMps ? 'MPS' : (runtime?.device ?? '—')}
-    </span>
+    {#if deviceUnknown}
+      <MacButton variant="ghost" size="sm" onclick={probeAccel} disabled={probing} title="预热推理内核以拿到精确的加速状态">
+        <Icon name="gauge" size={11} />
+        {probing ? '检测中…' : '检测加速'}
+      </MacButton>
+    {:else}
+      <span class="metric-pill" class:ok={isMps}>
+        <span class="dot-sm" class:ok={isMps}></span>
+        {deviceChipLabel(runtime?.device)}
+      </span>
+    {/if}
   </InsetRow>
 
   <InsetRow

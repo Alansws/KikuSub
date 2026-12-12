@@ -132,23 +132,19 @@ def _ffmpeg_info() -> dict:
 
 
 def _runtime(request: Request) -> dict:
-    # 内核改成按需预热（内存生命周期 P1）之后，`app.state.device` 在用户真正跑模型
-    # 之前一直是 `unknown`。设置页不该因此显示「unknown」，用零开销预估顶上，
-    # 并带上 `device_pending` 说明这只是预估（与 `/api/config` 同一口径）。
+    # 内核改成按需预热（内存生命周期 P1）之后，`app.state.device` 可能还没被赋值；
+    # 而 torch 也可能被别的路径（转写 / 引擎下载 / TTS）先加载。`ensure_device()`
+    # 两者都覆盖：已加载就当场检测，未加载给零开销预估。界面绝不能显示 unknown。
     from . import warmup as warmup_mod
 
-    pending = not warmup_mod.torch_loaded()
-    device = getattr(request.app.state, "device", "unknown")
-    if pending and device in {"unknown", "", "lazy"}:
-        device = warmup_mod.estimated_device()
     return {
         "version": API_VERSION,
         "python": sys.version.split()[0],
         "frozen": bool(getattr(sys, "frozen", False)),
         "platform": platform.platform(),
         "machine": platform.machine(),
-        "device": device,
-        "device_pending": pending,
+        "device": warmup_mod.ensure_device(request.app),
+        "device_pending": not warmup_mod.torch_loaded(),
     }
 
 
