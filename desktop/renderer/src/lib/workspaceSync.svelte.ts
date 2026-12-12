@@ -24,7 +24,7 @@ import {
   type WorkspaceRevisions,
   type WorkspaceStatus,
 } from './api';
-import { loadChapters } from './chapters.svelte';
+import { loadChapters, refreshChapterCoverage } from './chapters.svelte';
 import { refreshAltReview } from './dualReview.svelte';
 import { loadGlossary } from './glossary.svelte';
 import {
@@ -302,6 +302,29 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
       }),
     );
   }
+  // 覆盖率是 cues 的派生量（后端每次 GET /api/chapters 现算，不缓存）：字幕 / 译文 / 质检
+  // 推进时章节修订号并不动，所以这里必须单独触发一次「只合并 coverage」的刷新，
+  // 否则 Agent 分章转录完成后章节徽标永远停在「0 句」。
+  // 已有 chapters 分支会整表刷新（含 coverage），不重复请求。
+  const coverageDirty =
+    next.cues > prev.cues || next.translations > prev.translations || next.qa > prev.qa;
+  if (coverageDirty && next.chapters === prev.chapters) {
+    // 上面两条分支的推迟条件：字幕「编辑态 + 内容真变了」、译文「编辑态」。
+    // 这里必须按同样的条件判断（而不是读 `deferredDomains`——`syncCuesIfChanged`
+    // 是异步的，此刻还没把 `cues` 写进去）。
+    const cuesDeferred = editing && next.cues > prev.cues;
+    const translationsDeferred = editing && next.translations > prev.translations;
+    if (cuesDeferred || translationsDeferred) {
+      // 字幕 / 译文本身被推迟了（用户正在打字）：覆盖率一起推迟，
+      // 否则会出现「章节 3 句、表格只有 1 句」这种自相矛盾的画面。
+      if (!workspaceSync.deferredDomains.includes('chapters')) {
+        workspaceSync.deferredDomains = [...workspaceSync.deferredDomains, 'chapters'];
+      }
+      workspaceSync.deferredRefresh = true;
+    } else {
+      tasks.push(refreshChapterCoverage());
+    }
+  }
   if (next.glossary > prev.glossary) {
     tasks.push(
       loadGlossary(app.media?.path ?? '', true).then(() => {
@@ -347,6 +370,11 @@ export async function flushDeferredSync(): Promise<void> {
     }
     if (domains.includes('translations')) {
       await loadTranslations({ keepPref: true });
+    }
+    // 字幕 / 译文拉齐之后，章节覆盖率（派生量）也必须跟着拉一次，
+    // 否则「外部已更新 · 刷新」只修好了表格、章节徽标还是旧的。
+    if (domains.includes('chapters') || domains.includes('cues') || domains.includes('translations')) {
+      await refreshChapterCoverage();
     }
     workspaceSync.lastSyncedAt = Date.now();
     toast('已同步最新外部改动');

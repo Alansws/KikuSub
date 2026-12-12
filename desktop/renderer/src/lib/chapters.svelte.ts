@@ -16,6 +16,7 @@ import {
   type ChapterMark,
   type ChaptersPayload,
 } from './api';
+import { mergeCoverage } from './chapterCoverage';
 import {
   autoChapterName,
   DEFAULT_CHAPTER_TEMPLATE,
@@ -220,6 +221,42 @@ export async function loadChapters(force = false): Promise<void> {
     chapters.uncoveredGaps = [];
   } finally {
     chapters.loading = false;
+  }
+}
+
+/**
+ * 覆盖率刷新的请求序号（与 `loadSeq` 分开：整表加载的迟到响应不该被它影响，反之亦然）。
+ */
+let coverageSeq = 0;
+
+/**
+ * 只刷新章节覆盖率（`cue_count` / 已译 / 过期 / 人耳 / 质检），**不整表替换**。
+ *
+ * 触发时机：字幕 / 译文 / 质检任一推进而章节表本身没动——典型场景就是 Agent 分章转录，
+ * 后端落库只 `bump("cues")`，`chapters_rev` 不动，于是徽标一直显示「0 句」。
+ *
+ * 三条纪律：
+ * - 只合 `coverage` 与 `activeScope`：用户正拖端点 / 正改标题时界面不能弹回去；
+ * - 与整表加载 / 整表提交互斥（`loading` / `saving` 闸门），避免两份响应互相覆盖；
+ * - 失败**静默**：`loadChapters` 的 catch 会清空面板，这里绝不能走同一条路
+ *   （一次网络抖动就把用户的章节列表清掉，比句数晚两秒更新糟得多）。
+ */
+export async function refreshChapterCoverage(): Promise<void> {
+  const path = currentPath();
+  if (!path || !app.connected || chapters.saving || chapters.loading) return;
+  const seq = ++coverageSeq;
+  const loadMark = loadSeq;
+  try {
+    const data = await api.getChapters();
+    // 换片、整表重载、或又有一次更新的覆盖率请求：这份响应已经过期，直接丢掉。
+    if (currentPath() !== path || seq !== coverageSeq || loadSeq !== loadMark) return;
+    // 章节还没加载过（`forPath` 不匹配）：交给整表加载，这里只做增量。
+    if (chapters.forPath !== path) return;
+    const next = mergeCoverage(chapters.marks, data.marks);
+    if (next !== chapters.marks) chapters.marks = next;
+    if (data.active_scope !== undefined) chapters.activeScope = data.active_scope ?? null;
+  } catch {
+    /* 静默：见上 */
   }
 }
 

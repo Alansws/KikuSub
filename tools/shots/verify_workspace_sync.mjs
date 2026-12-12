@@ -7,7 +7,9 @@
  *   2. 底栏展示轻量「Agent 动态」提示条（含摘要与 ⌘Z 可撤回），不弹窗不抢焦点；
  *   3. 外部切换 `sensitive` 模式后，底栏自动显示「敏感隔离」徽标；
  *   4. 用户正在文本框编辑时，外部并发改字幕不覆盖用户输入，底栏弹出非阻塞「外部已更新 · 刷新」按钮，
- *      点击后立即拉齐最新字幕。
+ *      点击后立即拉齐最新字幕；
+ *   5. 章节覆盖率是字幕的派生量：外部把一条字幕挪进原本空的章节窗口后，
+ *      章节徽标 3 秒内自己从「0 句」变成「1 句」（问题一回归，2026-12-12）。
  *
  * 全程走 `--screenshot` 静默路径（透明窗口取帧），严守无窗口铁律。
  */
@@ -29,6 +31,16 @@ const CUES = [
   { start: 0.2, end: 1.8, text: 'おはようございます' },
   { start: 4.0, end: 6.0, text: '今日はいい天気ですね' },
   { start: 8.0, end: 10.0, text: 'また明日' },
+];
+
+/**
+ * 问题一（章节覆盖率）的夹具：第 1 章刻意落在两条字幕之间的空档（2.2–3.8，0 句），
+ * 第 2 章盖住第 2 条字幕（1 句）。后面把第 1 条字幕的时间挪进第 1 章，
+ * 徽标必须自己从「0 句」变成「1 句」。
+ */
+const CHAPTERS = [
+  { id: 'seed-ch-1', start: 2.2, end: 3.8, title: '空章节' },
+  { id: 'seed-ch-2', start: 4.0, end: 6.2, title: '有字幕的章节' },
 ];
 
 const EVAL = String.raw`
@@ -91,7 +103,8 @@ const EVAL = String.raw`
     });
     out.modeStatus = modeRes.status;
     const badge = await waitFor(
-      () => document.querySelector('.statusbar .st-badge.sensitive')?.textContent?.trim() || '',
+      () =>
+        document.querySelector('.statusbar .ui-badge.ui-badge-warn')?.textContent?.trim() || '',
       3000,
     );
     out.sensitiveBadge = badge.val || '';
@@ -127,6 +140,40 @@ const EVAL = String.raw`
     } else {
       out.noTextarea = true;
     }
+
+    // 4) 章节覆盖率随字幕刷新（问题一回归）：把第 1 条字幕的时间挪进「空章节」的窗口，
+    //    徽标必须在 3 秒内自己从「0 句」变成「1 句」——覆盖率是后端按当前字幕现算的，
+    //    但章节修订号并不动，修好之前这里永远停在「0 句」。
+    document.activeElement?.blur?.();
+    await sleep(200);
+    const tab = [...document.querySelectorAll('.insp-tab')].find((el) =>
+      (el.textContent || '').trim().startsWith('章节'),
+    );
+    tab?.click();
+    await sleep(400);
+    const chapterPills = () =>
+      [...document.querySelectorAll('.chapters-panel .item')].map((item) => {
+        const badge = item.querySelector('.pill.neutral');
+        const m = (badge?.textContent || '').match(/(\d+)\s*句/);
+        return {
+          title: (item.querySelector('.t')?.textContent || '').trim(),
+          cues: m ? Number(m[1]) : null,
+        };
+      });
+    out.chaptersTabFound = Boolean(tab);
+    out.chapterPillsBefore = chapterPills();
+    const moveRes = await fetch(base + '/api/cues/0', {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ start: 2.4, end: 3.6, label: '把第 1 句移进空章节' }),
+    });
+    out.moveStatus = moveRes.status;
+    const grew = await waitFor(() => {
+      const first = chapterPills()[0];
+      return first && first.cues === 1 ? first : null;
+    }, 3000);
+    out.coverageElapsedMs = grew.elapsedMs;
+    out.chapterPillsAfter = grew.val || chapterPills()[0] || null;
 
     return out;
   })()
@@ -170,6 +217,7 @@ function seed() {
     JSON.stringify({
       mediaPath: MEDIA,
       cues: CUES,
+      chapters: CHAPTERS,
       view: 'review',
     }),
   );
@@ -277,6 +325,17 @@ async function main() {
     }),
   );
   check('点击非阻塞刷新提示后立即同步最新字幕', data.flushedOk === true);
+  check(
+    '章节页签可打开且空章节初始显示 0 句',
+    data.chaptersTabFound === true && data.chapterPillsBefore?.[0]?.cues === 0,
+    JSON.stringify({ tab: data.chaptersTabFound, before: data.chapterPillsBefore }),
+  );
+  check('外部改字幕时间成功', data.moveStatus === 200, String(data.moveStatus));
+  check(
+    `字幕进章节后 3 秒内徽标 0 句 → 1 句（耗时 ${data.coverageElapsedMs}ms）`,
+    data.chapterPillsAfter?.cues === 1 && data.coverageElapsedMs <= 3000,
+    JSON.stringify({ after: data.chapterPillsAfter, ms: data.coverageElapsedMs }),
+  );
 
   if (fs.existsSync(SHOT)) console.log(`\n截图：${SHOT}`);
   if (failures.length) {

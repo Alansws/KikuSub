@@ -1,0 +1,122 @@
+/**
+ * 章节覆盖率合并（问题一回归，2026-12-12）。
+ *
+ * 锁死三件事：
+ *   1. 按 id 只换 `coverage`，标题 / 起止时间 / 顺序一律不动（不能把用户正在拖的端点弹回去）；
+ *   2. 缺 id、空输入、没有 coverage 的行都不制造新数组（否则面板每秒重渲染）；
+ *   3. 内容等价的新对象不触发替换（服务端每次返回的都是新解析的 JSON）。
+ */
+
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { coverageEqual, mergeCoverage } from '../renderer/src/lib/chapterCoverage.ts';
+
+function cov(overrides = {}) {
+  return {
+    cue_from: 0,
+    cue_to: 2,
+    cue_count: 3,
+    translated_count: 0,
+    missing_count: 3,
+    stale_count: 0,
+    handoff_pending: 0,
+    qa_pending: 0,
+    ...overrides,
+  };
+}
+
+function mark(id, start, end, title, coverage) {
+  const row = { id, start, end, title };
+  if (coverage) row.coverage = coverage;
+  return row;
+}
+
+test('按 id 合并覆盖率：句数从 0 变 1，其余字段原样保留', () => {
+  const marks = [
+    mark('ch-a', 2.2, 3.8, '章节一', cov({ cue_count: 0, missing_count: 0, cue_from: null, cue_to: null })),
+    mark('ch-b', 4, 6.2, '章节二', cov({ cue_count: 1 })),
+  ];
+  const next = mergeCoverage(marks, [
+    { id: 'ch-a', coverage: cov({ cue_count: 1, missing_count: 1, cue_from: 1, cue_to: 1 }) },
+    { id: 'ch-b', coverage: cov({ cue_count: 1 }) },
+  ]);
+
+  assert.equal(next.length, 2);
+  assert.notEqual(next, marks, '内容变了必须产出新数组');
+  assert.equal(next[0].coverage.cue_count, 1);
+  assert.equal(next[0].coverage.cue_from, 1);
+  // 除 coverage 之外的字段一个字都不许动（尤其是用户正在拖的端点）
+  assert.equal(next[0].title, '章节一');
+  assert.equal(next[0].start, 2.2);
+  assert.equal(next[0].end, 3.8);
+  assert.equal(next[1].title, '章节二');
+  assert.equal(next[1].coverage.cue_count, 1);
+  // 未变化的行保持同一个对象引用，避免无意义重渲染
+  assert.equal(next[1], marks[1]);
+});
+
+test('覆盖率内容等价时不产出新数组', () => {
+  const marks = [mark('ch-a', 0, 2, '章节一', cov())];
+  const same = mergeCoverage(marks, [{ id: 'ch-a', coverage: cov() }]);
+  assert.equal(same, marks);
+});
+
+test('本地缺 coverage、服务端有：补上', () => {
+  const marks = [mark('ch-a', 0, 2, '章节一')];
+  const next = mergeCoverage(marks, [{ id: 'ch-a', coverage: cov({ cue_count: 2 }) }]);
+  assert.notEqual(next, marks);
+  assert.equal(next[0].coverage.cue_count, 2);
+  assert.equal(next[0].title, '章节一');
+});
+
+test('服务端缺 coverage 或 id 对不上：原样返回', () => {
+  const marks = [mark('ch-a', 0, 2, '章节一', cov())];
+  assert.equal(mergeCoverage(marks, [{ id: 'ch-a' }]), marks);
+  assert.equal(mergeCoverage(marks, [{ id: 'ch-x', coverage: cov({ cue_count: 9 }) }]), marks);
+  assert.equal(mergeCoverage(marks, []), marks);
+  assert.equal(mergeCoverage(marks, null), marks);
+  assert.equal(mergeCoverage(marks, undefined), marks);
+});
+
+test('空本地列表不炸，也不产出新数组', () => {
+  const empty = [];
+  assert.equal(mergeCoverage(empty, [{ id: 'ch-a', coverage: cov() }]), empty);
+  assert.deepEqual(mergeCoverage([], []), []);
+});
+
+test('多语言译文轨变化也算内容变化', () => {
+  const marks = [
+    mark('ch-a', 0, 2, '章节一', cov({ translations: { 'zh-Hans': { translated: 0, missing: 3, stale: 0 } } })),
+  ];
+  const next = mergeCoverage(marks, [
+    {
+      id: 'ch-a',
+      coverage: cov({ translations: { 'zh-Hans': { translated: 3, missing: 0, stale: 0 } } }),
+    },
+  ]);
+  assert.notEqual(next, marks);
+  assert.equal(next[0].coverage.translations['zh-Hans'].translated, 3);
+});
+
+test('coverageEqual：字段、译文键、undefined 三路都要判对', () => {
+  assert.equal(coverageEqual(undefined, undefined), true);
+  assert.equal(coverageEqual(undefined, cov()), false);
+  assert.equal(coverageEqual(cov(), undefined), false);
+  assert.equal(coverageEqual(cov(), cov()), true);
+  assert.equal(coverageEqual(cov(), cov({ qa_pending: 1 })), false);
+  assert.equal(coverageEqual(cov(), cov({ cue_from: null })), false);
+  // 译文轨多一个语言 → 不等
+  assert.equal(
+    coverageEqual(cov({ translations: { 'zh-Hans': { translated: 1, missing: 0, stale: 0 } } }), cov()),
+    false,
+  );
+  // 同一语言但数字不同 → 不等
+  assert.equal(
+    coverageEqual(
+      cov({ translations: { 'zh-Hans': { translated: 1, missing: 2, stale: 0 } } }),
+      cov({ translations: { 'zh-Hans': { translated: 1, missing: 0, stale: 0 } } }),
+    ),
+    false,
+  );
+});

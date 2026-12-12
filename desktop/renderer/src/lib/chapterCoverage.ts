@@ -1,0 +1,92 @@
+/**
+ * 章节覆盖率合并（纯函数）：把服务端**现算**的 `coverage` 合进本地 `marks`，不整表替换。
+ *
+ * 为什么需要它：覆盖率是 `session.review_cues` 的派生量，后端每次 `GET /api/chapters`
+ * 都重算（`server/routes_chapters.py::_coverage_for_window`，没有任何缓存）。但前端只在
+ * **章节修订号**推进时才重拉章节表，而 Agent 分章转录落库时只 `bump("cues")`——
+ * 于是字幕区跟着更新了、章节徽标却永远停在「0 句」，直到用户顺手改一下章节才顺带刷新。
+ *
+ * 修法不能是「在 cues 分支里再 `loadChapters(true)` 一次」：那会用服务端整表覆盖
+ * `chapters.marks`，把正在拖端点 / 正在改标题的界面弹回去。所以这里只按 id 换
+ * `coverage` 对象——标题、起止时间、草稿指向的 id 全部原样保留。
+ *
+ * 零运行时导入：`node --test` 直接加载 `.ts`。
+ */
+
+import type { ChapterCoverage, ChapterMark } from './api';
+
+/** 服务端回来的最小形状（`GET /api/chapters` 的 `marks[]` 就够用）。 */
+export interface CoverageRow {
+  id: string;
+  coverage?: ChapterCoverage;
+}
+
+/**
+ * 覆盖率是否等价。
+ *
+ * 每次轮询拿到的都是新解析出来的 JSON 对象，引用永远不同；不做深比较的话
+ * 「字幕没变、覆盖率没变」也会把整列 `mark` 换成新对象，面板每秒重渲染一次。
+ */
+export function coverageEqual(
+  a: ChapterCoverage | undefined,
+  b: ChapterCoverage | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (
+    a.cue_from !== b.cue_from ||
+    a.cue_to !== b.cue_to ||
+    a.cue_count !== b.cue_count ||
+    a.translated_count !== b.translated_count ||
+    a.missing_count !== b.missing_count ||
+    a.stale_count !== b.stale_count ||
+    a.handoff_pending !== b.handoff_pending ||
+    a.qa_pending !== b.qa_pending
+  ) {
+    return false;
+  }
+  const left = a.translations ?? {};
+  const right = b.translations ?? {};
+  const keys = Object.keys(left);
+  if (keys.length !== Object.keys(right).length) return false;
+  for (const key of keys) {
+    const x = left[key];
+    const y = right[key];
+    if (!y) return false;
+    if (
+      x?.translated !== y.translated ||
+      x?.missing !== y.missing ||
+      x?.stale !== y.stale
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * 按 id 把 `incoming` 的 `coverage` 合进 `marks`。
+ *
+ * - 只在**内容真的变了**时才产出新数组（没变就原样返回入参，调用方可据此跳过赋值）；
+ * - `incoming` 里没有的 id、缺 `coverage` 的行、空输入一律保持原样；
+ * - 除 `coverage` 之外不碰任何字段：标题 / 起止时间 / 顺序都由本地说了算。
+ */
+export function mergeCoverage(
+  marks: readonly ChapterMark[],
+  incoming: readonly CoverageRow[] | null | undefined,
+): ChapterMark[] {
+  if (!marks.length || !incoming?.length) return marks as ChapterMark[];
+  const byId = new Map<string, ChapterCoverage>();
+  for (const row of incoming) {
+    if (row?.id && row.coverage) byId.set(row.id, row.coverage);
+  }
+  if (!byId.size) return marks as ChapterMark[];
+  let changed = false;
+  const next = marks.map((mark) => {
+    const cov = byId.get(mark.id);
+    if (!cov || coverageEqual(mark.coverage, cov)) return mark;
+    changed = true;
+    return { ...mark, coverage: cov };
+  });
+  return changed ? next : (marks as ChapterMark[]);
+}
