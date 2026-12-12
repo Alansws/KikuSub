@@ -56,7 +56,12 @@
     selectClass?: string;
     ariaLabel?: string;
     title?: string;
-    onchange?: (e: Event) => void;
+    /**
+     * 选中变化回调。事件类型收窄到「`currentTarget` 一定是 `<select>`」——
+     * 否则每个调用点都得写 `(e.currentTarget as HTMLSelectElement).value`，
+     * 12 处迁移下来就是 12 个多余的类型断言（2026-12 实测 svelte-check 报了 8 条）。
+     */
+    onchange?: (e: Event & { currentTarget: HTMLSelectElement }) => void;
     children?: Snippet;
   } & Record<string, unknown> = $props();
 </script>
@@ -68,7 +73,7 @@
     {title}
     aria-label={ariaLabel}
     bind:value
-    onchange={onchange}
+    onchange={(e) => onchange?.(e as Event & { currentTarget: HTMLSelectElement })}
     {...rest}
   >
     {#if children}

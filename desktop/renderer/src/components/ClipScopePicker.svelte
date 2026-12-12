@@ -10,7 +10,7 @@
    * 2. 自定义起止时间（`mm:ss` / `h:mm:ss` / 纯秒数都接受）；
    * 3. 显示命中条数（`291 / 899 条`）——与 `core.clip_range` 同一套边界规则。
    */
-  import Icon from './Icon.svelte';
+  import { SelectControl } from './ui';
   import { chapters, loadChapters } from '../lib/chapters.svelte';
   import {
     FULL_CLIP,
@@ -132,24 +132,23 @@
   {#if label}
     <span class="clip-label">{label}</span>
   {/if}
-  <span class="clip-select-wrap">
-    <select
-      class="clip-select"
-      value={selectValue}
-      disabled={disabled}
-      onchange={(event) => applySelect(event.currentTarget.value)}
-      title="全片 / 区间章节 / 自定义起止时间；润色、翻译、导出共用这一份"
-    >
-      <option value="full">全片</option>
-      {#each options as option (option.id)}
-        <option value={`chapter:${option.id}`}>
-          {optionCaption(option)}
-        </option>
-      {/each}
-      <option value="custom">自定义起止时间</option>
-    </select>
-    <Icon name="chevrons-up-down" size={11} />
-  </span>
+  <!-- 2026-12：裸 `<select>` → `SelectControl`（`selectClass` 保住 `.clip-select` 钩子）。 -->
+  <SelectControl
+    class="clip-select-wrap"
+    selectClass="clip-select"
+    value={selectValue}
+    {disabled}
+    title="全片 / 区间章节 / 自定义起止时间；润色、翻译、导出共用这一份"
+    onchange={(event) => applySelect(event.currentTarget.value)}
+  >
+    <option value="full">全片</option>
+    {#each options as option (option.id)}
+      <option value={`chapter:${option.id}`}>
+        {optionCaption(option)}
+      </option>
+    {/each}
+    <option value="custom">自定义起止时间</option>
+  </SelectControl>
 
   {#if selectValue === 'custom'}
     <span class="clip-custom">
@@ -227,54 +226,26 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .clip-select-wrap {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-    min-width: 0;
-    /* 下拉框不缩：它是当前值，必须完整可读。 */
+  /* 皮肤由 SelectControl 提供（--raise 底 / --btn-line 边 / --shadow-btn）。
+     下拉框不缩：它是当前值，必须完整可读。 */
+  .clip-scope :global(.clip-select-wrap) {
     flex: 0 0 auto;
+    height: 26px;
   }
-  .clip-select-wrap > :global(svg) {
-    position: absolute;
-    right: 8px;
-    pointer-events: none;
-    color: var(--ink-3);
-  }
-  .clip-select {
-    appearance: none;
-    -webkit-appearance: none;
-    font: inherit;
-    font-size: 12px;
-    font-weight: 500;
+  .clip-scope :global(.clip-select) {
     height: 26px;
     max-width: 300px;
-    padding: 0 var(--sp-6) 0 10px;
-    border-radius: var(--rad-control);
-    border: 1px solid var(--btn-line);
-    background: color-mix(in srgb, var(--well) 45%, var(--raise));
-    box-shadow: var(--shadow-btn);
-    color: var(--ink);
-    cursor: default;
-    transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease),
-      box-shadow var(--dur-fast) var(--ease);
+    font-weight: 500;
   }
-  .clip-select:hover:not(:disabled) {
-    border-color: var(--btn-line-hover);
-    background: var(--raise-hover);
-  }
-  .clip-select:focus-visible {
-    outline: 2px solid var(--accent-ring);
-    outline-offset: 1px;
-  }
-  .clip-scope.on .clip-select {
+  /* 「范围已收窄」的强调态：整枚胶囊转强调色，提醒用户现在只处理一段。 */
+  .clip-scope.on :global(.clip-select) {
     border-color: var(--accent-line);
     background: var(--accent-soft);
     box-shadow: none;
     color: var(--accent-text);
     font-weight: 550;
   }
-  .clip-scope.on .clip-select-wrap > :global(svg) {
+  .clip-scope.on :global(.ui-select-chevron) {
     color: var(--accent-text);
   }
   .clip-custom {
@@ -338,7 +309,7 @@
   .clip-scope.on-dark .clip-warn {
     color: var(--danger);
   }
-  .clip-scope.on-dark .clip-select-wrap > :global(svg) {
+  .clip-scope.on-dark :global(.ui-select-chevron) {
     color: var(--ink-3);
   }
 </style>

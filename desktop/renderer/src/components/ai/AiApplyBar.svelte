@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { MacButton } from '../ui';
+  import { CheckBox, MacButton } from '../ui';
 
   let {
     applyLabel,
@@ -54,10 +54,10 @@
   <div class="aiw-spacer"></div>
   {#if showChangedOnly}
     <label class="aiw-check">
-      <input
-        type="checkbox"
+      <CheckBox
         checked={changedOnly}
-        onchange={(event) => onChangedOnly(event.currentTarget.checked)}
+        ariaLabel="只看改动"
+        onclick={() => onChangedOnly(!changedOnly)}
       />
       只看改动
     </label>

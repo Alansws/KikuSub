@@ -18,7 +18,7 @@
    */
   import { onMount, tick } from 'svelte';
   import Icon from '../components/Icon.svelte';
-  import { MacButton, SegmentedControl, type SegmentOption } from '../components/ui';
+  import { MacButton, SegmentedControl, SelectControl, type SegmentOption } from '../components/ui';
   import { confirmSheet } from '../lib/confirmSheet.svelte';
   import {
     addQuickEntry,
@@ -262,7 +262,7 @@
         {#if exportMenu}
           <div class="menu" role="menu">
             <button type="button" role="menuitem" onclick={() => void runExport('json')}>
-              JSON 词库（备份 / 迁移）
+              导出 JSON 词库
             </button>
             <button type="button" role="menuitem" onclick={() => void runExport('csv')}>
               CSV 表格（Excel / Numbers）
@@ -392,21 +392,29 @@
 
     <label class="sort">
       <span>排序</span>
-      <select
+      <!-- 2026-12：裸 `<select>` → `SelectControl`。 -->
+      <SelectControl
+        class="sort-select"
+        selectClass="lex-sort"
         value={lexicon.sort}
+        ariaLabel="排序方式"
         onchange={(e) => setLexiconSort(e.currentTarget.value as LexiconSort)}
       >
         {#each sortOptions as option (option.value)}
           <option value={option.value}>{option.label}</option>
         {/each}
-      </select>
+      </SelectControl>
     </label>
 
     {#if sourceOptions.length > 1 || lexicon.source}
       <label class="sort">
         <span>来源</span>
-        <select
+        <!-- `data-lex-source` 由 SelectControl 透传到 `<select>`（脚本按它取值）。 -->
+        <SelectControl
+          class="sort-select"
+          selectClass="lex-source"
           value={lexicon.source}
+          ariaLabel="按来源影片筛选"
           data-lex-source
           onchange={(e) => setLexiconSource(e.currentTarget.value)}
         >
@@ -414,7 +422,7 @@
           {#each sourceOptions as option (option.source)}
             <option value={option.source}>{option.source}（{option.count}）</option>
           {/each}
-        </select>
+        </SelectControl>
       </label>
     {/if}
 
@@ -887,16 +895,12 @@
     font-size: 11px;
     color: var(--ink-3);
   }
-  .sort select {
-    appearance: none;
+  /* 皮肤由 SelectControl 提供；只把字号收到 11.5px 跟列表头一致。 */
+  .sort :global(.lex-sort),
+  .sort :global(.lex-source) {
     height: 26px;
-    padding: 0 var(--sp-2);
-    border-radius: 7px;
-    border: 0.5px solid var(--line);
-    background: var(--raise);
-    color: var(--ink-2);
-    font: inherit;
     font-size: 11.5px;
+    color: var(--ink-2);
   }
   .right-controls {
     display: inline-flex;

@@ -11,7 +11,7 @@
    * 留着只会让人以为还有第三个页面。
    */
   import Icon from '../Icon.svelte';
-  import { MacButton, PopoverControl, SegmentedControl } from '../ui';
+  import { CheckBox, MacButton, PopoverControl, SegmentedControl } from '../ui';
   import SourceSwitch from './SourceSwitch.svelte';
   import TemplatePicker from './TemplatePicker.svelte';
 
@@ -134,7 +134,7 @@
           <span class="stp-k">校验</span>
           <div class="stp-v">
             <label class="stp-chk" title="默认关闭：带时间轴的译文可自动对齐合并或空缺；开启后条数不符整批拒绝">
-              <input type="checkbox" bind:checked={strictCount} />
+              <CheckBox bind:checked={strictCount} ariaLabel="严格条数一致" />
               <span>严格要求条数一致</span>
             </label>
           </div>

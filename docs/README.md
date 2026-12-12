@@ -41,6 +41,7 @@
 | 文档 | 主题 |
 | --- | --- |
 | [kikusub-cli-agent-cockpit-diagnosis-2026-12-10.md](kikusub-cli-agent-cockpit-diagnosis-2026-12-10.md) | Agent 托管动态时间线重复标签、本地模型回放页跳不到最新：证据、根因与修复方案。 |
+| [前端设计规范与整改-2026-12.md](前端设计规范与整改-2026-12.md) | **已执行**（P0/P1/P2 全绿）：全站交互语义分级、组件收口（SelectControl / ToggleSwitch / CheckBox / Badge / IconButton / TabBar）与两道新守卫（`ui-hygiene.test.mjs` / `ui-primitives.test.mjs`）。 |
 
 ## 历史记录（实测存档，不再更新）
 

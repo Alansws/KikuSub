@@ -18,7 +18,7 @@
    * 视口夹紧。无窗口回归：`tools/shots/verify_popover_clip.mjs`。
    */
   import Icon from '../Icon.svelte';
-  import { MacButton, PopoverControl, SegmentedControl, type SegmentOption } from '../ui';
+  import { MacButton, PopoverControl, SegmentedControl, SelectControl, type SegmentOption } from '../ui';
   import TtsManagerModal from '../tts/TtsManagerModal.svelte';
   import {
     app,
@@ -145,31 +145,30 @@
 
     <label class="tts-pop-field">
       <span>音色</span>
-      <div class="tts-select-wrap">
-        <select
-          class="tts-select"
-          value={tts.voiceId}
-          aria-label="朗读音色"
-          onchange={(e) => setTtsVoiceId(e.currentTarget.value)}
-        >
-          {#if tts.custom.length}
-            <optgroup label="克隆音色">
-              {#each tts.custom as voice (voice.id)}
-                <option value={voice.id}>{voice.name}</option>
-              {/each}
-            </optgroup>
-          {/if}
-          <optgroup label="系统音色 · 零显存">
-            {#each tts.system as voice (voice.id)}
-              <option value={voice.id}>{ttsDisplayName(voice)}</option>
+      <!-- 2026-12：裸 `<select>` → `SelectControl`（`selectClass` 保住 `.tts-select` 钩子）。 -->
+      <SelectControl
+        class="tts-select-wrap"
+        selectClass="tts-select"
+        value={tts.voiceId}
+        ariaLabel="朗读音色"
+        onchange={(e) => setTtsVoiceId(e.currentTarget.value)}
+      >
+        {#if tts.custom.length}
+          <optgroup label="克隆音色">
+            {#each tts.custom as voice (voice.id)}
+              <option value={voice.id}>{voice.name}</option>
             {/each}
           </optgroup>
-          {#if !tts.system.length && !tts.custom.length}
-            <option value="">{tts.loaded ? '无可用语音' : '读取中…'}</option>
-          {/if}
-        </select>
-        <Icon name="chevron-down" size={10} />
-      </div>
+        {/if}
+        <optgroup label="系统音色 · 零显存">
+          {#each tts.system as voice (voice.id)}
+            <option value={voice.id}>{ttsDisplayName(voice)}</option>
+          {/each}
+        </optgroup>
+        {#if !tts.system.length && !tts.custom.length}
+          <option value="">{tts.loaded ? '无可用语音' : '读取中…'}</option>
+        {/if}
+      </SelectControl>
     </label>
 
     <div class="tts-pop-field">
@@ -264,34 +263,9 @@
   .tts-pop-head + .tts-pop-field {
     margin-top: var(--sp-2);
   }
-  .tts-select-wrap {
-    position: relative;
-    display: flex;
-    align-items: center;
-    height: 26px;
-    border: 1px solid var(--well-line);
-    border-radius: var(--rad-control);
-    background: var(--well);
-  }
-  .tts-select {
-    appearance: none;
-    -webkit-appearance: none;
+  /* 皮肤由 SelectControl 提供，这里只让它撑满浮层宽度。 */
+  .tts-pop-field :global(.tts-select-wrap) {
     width: 100%;
-    height: 100%;
-    border: 0;
-    border-radius: var(--rad-control);
-    background: transparent;
-    color: var(--ink);
-    font: inherit;
-    font-size: 12px;
-    padding: 0 22px 0 var(--sp-2);
-    cursor: pointer;
-  }
-  .tts-select-wrap > :global(svg) {
-    position: absolute;
-    right: 7px;
-    pointer-events: none;
-    color: var(--ink-3);
   }
   .tts-pop-foot {
     margin-top: var(--sp-2);

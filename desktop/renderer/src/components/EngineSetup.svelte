@@ -1,6 +1,6 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
-  import { MacButton } from './ui';
+  import { CheckBox, MacButton } from './ui';
   import { formatBytes } from '../lib/time';
   import { setupSummary } from '../lib/engineSetup';
   import {
@@ -210,11 +210,11 @@
         class:active={running && activeKey === item.key}
         class:featured={item.recommended && !item.installed}
       >
-        <input
-          type="checkbox"
+        <CheckBox
           checked={selected[item.key] ?? false}
           disabled={running || item.installed || item.packageMissing}
-          onchange={() => toggle(item.key)}
+          ariaLabel={`选择 ${item.label}`}
+          onclick={() => toggle(item.key)}
         />
         <div class="engine-main">
           <div class="engine-title">

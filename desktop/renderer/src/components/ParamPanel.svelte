@@ -1,6 +1,6 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
-  import { MacButton } from './ui';
+  import { MacButton, SelectControl, ToggleSwitch } from './ui';
   import { resetParams, setParam, tuning } from '../lib/store.svelte';
   import type { ParamSpec } from '../lib/api';
 
@@ -91,15 +91,18 @@
       title={scopedOut ? `${spec.help}（当前切分器下不生效）` : spec.help}
     >
       <span class="label">{spec.label}</span>
-      <select
-        class="choice"
+      <!-- 2026-12：裸 `<select>` → `SelectControl`（`selectClass` 保住 `.choice` 钩子）。 -->
+      <SelectControl
+        class="choice-wrap"
+        selectClass="choice"
         value={String(value)}
+        ariaLabel={spec.label}
         onchange={(e) => setParam(engine, spec.key, e.currentTarget.value)}
       >
         {#each spec.choices ?? [] as choice (choice)}
           <option value={choice}>{spec.choice_labels?.[choice] ?? choice}</option>
         {/each}
-      </select>
+      </SelectControl>
     </label>
   {:else if spec.kind === 'bool'}
     <label class="switch-row" class:scoped-out={scopedOut} title={spec.help}>
@@ -107,18 +110,12 @@
         {spec.label}
         {#if scopedOut}<em class="scope-tag">仅 {scopeLabel(spec)} 生效</em>{/if}
       </span>
-      <button
-        type="button"
-        class="switch"
-        class:on={Boolean(value)}
-        role="switch"
-        aria-checked={Boolean(value)}
-        aria-label={spec.label}
+      <ToggleSwitch
+        checked={Boolean(value)}
+        label={spec.label}
         disabled={scopedOut}
         onclick={() => setParam(engine, spec.key, !value)}
-      >
-        <span class="knob"></span>
-      </button>
+      />
     </label>
   {:else}
     {@const recommended = recommendedFor(spec)}
@@ -314,25 +311,16 @@
     padding: 0 2px;
     min-width: 0;
   }
-  .select-row select {
-    appearance: none;
-    font: inherit;
-    font-size: 12px;
-    color: var(--ink);
-    background-color: var(--well);
-    border: 0.5px solid var(--line);
-    border-radius: var(--rad-control);
-    padding: 0 22px 0 var(--sp-2);
-    height: 24px;
+  /* 皮肤由 SelectControl 提供（--raise 底 / --btn-line 边 / 自绘 chevron）。
+     这里只保宽度：参数面板是两列网格，下拉必须定宽才不会把标签挤成竖条。 */
+  .select-row :global(.choice-wrap) {
     flex: 0 1 auto;
     min-width: 128px;
     max-width: 200px;
     width: 200px;
-    background-image: linear-gradient(45deg, transparent 50%, var(--ink-3) 50%),
-      linear-gradient(135deg, var(--ink-3) 50%, transparent 50%);
-    background-position: calc(100% - 12px) 10px, calc(100% - 8px) 10px;
-    background-size: 4px 4px, 4px 4px;
-    background-repeat: no-repeat;
+  }
+  .select-row :global(.choice) {
+    width: 100%;
   }
 
   .switch-row {
@@ -363,9 +351,9 @@
   .scoped-out .value {
     color: var(--ink-3);
   }
-  .scoped-out select,
+  .scoped-out :global(.choice-wrap),
   .scoped-out input,
-  .scoped-out .switch {
+  .scoped-out :global(.ui-toggle) {
     opacity: 0.45;
   }
   .scoped-out input {
@@ -385,33 +373,6 @@
   }
   .calib-ok {
     color: var(--success);
-  }
-
-  .switch {
-    appearance: none;
-    border: 0;
-    width: 32px;
-    height: 19px;
-    border-radius: var(--rad-pill);
-    background: var(--well-hover);
-    padding: 2px;
-    flex: 0 0 32px;
-    transition: background var(--dur-fast) var(--ease);
-  }
-  .switch.on {
-    background: var(--accent);
-  }
-  .switch .knob {
-    display: block;
-    width: 15px;
-    height: 15px;
-    border-radius: 50%;
-    background: #fff;
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
-    transition: transform var(--dur-fast) var(--ease);
-  }
-  .switch.on .knob {
-    transform: translateX(13px);
   }
 
   .slider-row {

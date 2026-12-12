@@ -291,6 +291,17 @@
   --hud-ink-2: color-mix(in srgb, var(--hud-ink) 72%, transparent);
   --hud-blur: saturate(180%) blur(20px);
   --hud-shadow: 0 8px 28px rgba(0, 0, 0, 0.32);
+  /* HUD 上的两档提示色：琥珀（注意）/ 冰蓝（激活）。深色 HUD 上不用主题色 ——
+     `--warn` / `--accent` 在暗底上对比度会掉到读不清，所以这里是固定值。 */
+  --hud-warn: oklch(0.883 0.102 76.8);
+  --hud-accent: oklch(0.844 0.091 234.7);
+
+  /* 监看暗室（导出页画框底 + 竖屏模糊底）。画面永远在暗室里看，与主题无关，
+     所以用固定中性色而不是随主题变化的 `--stage`。 */
+  --stage-room: oklch(0.15 0.007 271);
+  --stage-room-glow: oklch(0.314 0.028 267.8);
+  --stage-room-mid: oklch(0.196 0.015 266.8);
+  --stage-room-deep: oklch(0.149 0.009 264);
 
   --scroll-thumb: color-mix(in srgb, var(--neutral-wash) var(--scroll-thumb-a), transparent);
   --scroll-thumb-hover: color-mix(
@@ -904,39 +915,14 @@ body {
   color: var(--danger);
 }
 
-/* ---------- 开关 ---------- */
-.switch {
-  appearance: none;
-  width: 30px;
-  height: 18px;
-  border-radius: 4px;
-  border: 0;
-  background: var(--fill-strong);
-  position: relative;
-  padding: 0;
-  flex: 0 0 30px;
-  transition: background var(--dur) var(--ease);
-}
-.switch .knob {
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: var(--switch-knob);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
-  transition: transform var(--dur) var(--ease);
-}
-.switch.on {
-  background: var(--control-on);
-}
-.switch.on .knob {
-  transform: translateX(12px);
-}
-.switch:disabled {
-  opacity: 0.45;
-}
+/* ---------- 开关 ----------
+   2026-12：旧 `.switch`（30×18 / 圆角 4 / 无焦点环）已全站退役，
+   开关统一走 `components/ui/ToggleSwitch.svelte`（38×22 / 圆角 11 /
+   命中区 28×28 / 完整 aria-checked）。`ui-primitives.test.mjs` 里那条
+   「必须保留 .switch」的过渡守卫同步改成「必须不再存在」。
+
+   注意：`.switch-row`（ParamPanel 里「标签 + 开关」那一行）是布局类，
+   与开关本体无关，继续保留。 */
 
 /* ============================================================
    签名动作：cue margin（台本页边）

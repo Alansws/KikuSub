@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from '../components/Icon.svelte';
   import {
+    CheckBox,
     InfoTooltip,
     InsetGroup,
     InsetRow,
@@ -536,11 +537,11 @@
                     ? '「替换选区」必须用原片绝对时间轴'
                     : '用原片时间轴编号，而不是从区间起点重新计时'}
                 >
-                  <input
-                    type="checkbox"
+                  <CheckBox
                     checked={effectiveAbsolute}
                     disabled={absoluteLocked}
-                    onchange={(e) => (absolute = e.currentTarget.checked)}
+                    ariaLabel="绝对时间轴"
+                    onclick={() => (absolute = !effectiveAbsolute)}
                   />
                   绝对时间轴
                 </label>

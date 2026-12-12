@@ -122,8 +122,12 @@ const EVAL = String.raw`
       [...(baseline()?.querySelectorAll('.rescue-line') ?? [])].map((n) => (n.textContent || '').trim());
     const moreLabels = () =>
       [...document.querySelectorAll('.rescue-more')].map((n) => (n.textContent || '').trim());
+    // 2026-12：勾选原语迁到 CheckBox（button[role=checkbox]）。
     const rescueCheckbox = () =>
-      [...document.querySelectorAll('.sel-rescue input[type=checkbox]')][0] ?? null;
+      [...document.querySelectorAll('.sel-rescue input[type=checkbox], .sel-rescue [role="checkbox"]')][0] ??
+      null;
+    const isChecked = (el) =>
+      !el ? null : el.type === 'checkbox' ? el.checked : el.getAttribute('aria-checked') === 'true';
     const primaryBtn = () => document.querySelector('.sel-bar .hud-primary');
     const cueTexts = () =>
       [...document.querySelectorAll('.rows .row .c-text')].map((el) => (el.textContent || '').trim());
@@ -180,13 +184,13 @@ const EVAL = String.raw`
 
     const selectionBar = Boolean(document.querySelector('.sel-bar'));
     const checkbox = rescueCheckbox();
-    const defaultOff = checkbox ? checkbox.checked === false : null;
+    const defaultOff = checkbox ? isChecked(checkbox) === false : null;
     const labelBefore = (primaryBtn()?.textContent || '').trim();
 
     // 2) 勾上「急救」→ 主按钮文案变化
     checkbox?.click();
     await sleep(260);
-    const checked = Boolean(rescueCheckbox()?.checked);
+    const checked = isChecked(rescueCheckbox()) === true;
     const labelAfter = (primaryBtn()?.textContent || '').trim();
 
     // 3) 打开候选条（开发者种子里已灌好候选，这里只负责让它显示）

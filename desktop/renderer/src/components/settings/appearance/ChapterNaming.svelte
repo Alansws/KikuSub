@@ -2,7 +2,7 @@
   /**
    * 「章节命名」设置项：InsetGroup + InsetRow + MacButton。
    */
-  import { InsetGroup, InsetRow, MacButton } from '../../ui';
+  import { InsetGroup, InsetRow, MacButton, ToggleSwitch } from '../../ui';
   import { app, updateSettings } from '../../../lib/store.svelte';
   import {
     DEFAULT_CHAPTER_TEMPLATE,
@@ -73,7 +73,7 @@
       {busy ? '保存中…' : '保存'}
     </MacButton>
     <MacButton
-      variant="ghost"
+      variant="secondary"
       size="sm"
       onclick={reset}
       disabled={busy || current === DEFAULT_CHAPTER_TEMPLATE}
@@ -85,18 +85,12 @@
     label="插删章节时自动按时间顺序重排模板编号"
     sublabel="仅重排命中模板的自动名称（如章节一、章节二），自己起的名字永不改动，且可一步 ⌘Z 撤回"
   >
-    <button
-      type="button"
-      class="switch"
-      class:on={autoRenumber}
-      role="switch"
-      aria-checked={autoRenumber}
-      aria-label="插删章节时自动按时间顺序重排模板编号"
+    <ToggleSwitch
+      checked={autoRenumber}
+      label="插删章节时自动按时间顺序重排模板编号"
       disabled={toggling}
       onclick={toggleAutoRenumber}
-    >
-      <span class="knob"></span>
-    </button>
+    />
   </InsetRow>
 </InsetGroup>
 

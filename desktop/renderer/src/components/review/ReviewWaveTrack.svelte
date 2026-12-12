@@ -161,6 +161,7 @@
       onclick={onfocusplayhead}
       onpointerdown={(e) => e.stopPropagation()}
       title="播放头在视窗外"
+      aria-label={rightSide ? '跳到视窗右侧的播放头' : '跳到视窗左侧的播放头'}
     >
       <Icon name={rightSide ? 'chevron-right' : 'chevron-left'} size={11} />
     </button>
@@ -231,7 +232,7 @@
     border-radius: 3px;
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
-    font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+    font-family: var(--font-mono);
     pointer-events: none;
     box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
     z-index: 3;
@@ -334,7 +335,7 @@
     height: 14px;
     border-radius: 3px;
     font-variant-numeric: tabular-nums;
-    font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+    font-family: var(--font-mono);
     white-space: nowrap;
   }
 

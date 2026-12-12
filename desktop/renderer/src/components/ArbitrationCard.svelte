@@ -9,7 +9,7 @@
   import { onDestroy, tick } from 'svelte';
   import Icon from './Icon.svelte';
   import CopyTextButton from './CopyTextButton.svelte';
-  import { MacButton } from './ui';
+  import { Badge, MacButton } from './ui';
   import {
     arbitration,
     arbitrationDraft,
@@ -242,11 +242,11 @@
         <div class="arb-head arb-card-head">
           <b title="本次判定使用的模型：{record.model || modelName}">AI 判定</b>
           {#if match === 'a'}
-            <span class="arb-badge same">与当前稿一致</span>
+            <Badge tone="ok">与当前稿一致</Badge>
           {:else if match === 'b'}
-            <span class="arb-badge same">与 B 版相同</span>
+            <Badge tone="ok">与 B 版相同</Badge>
           {:else}
-            <span class="arb-badge third">第三版 · {diff.hunks} 处不同</span>
+            <Badge tone="info">第三版 · {diff.hunks} 处不同</Badge>
           {/if}
           <MacButton
             variant="ghost"
@@ -502,24 +502,6 @@
     gap: 6px;
     min-width: 0;
     margin-bottom: 1px;
-  }
-  .arb-badge {
-    flex: 0 0 auto;
-    height: 17px;
-    padding: 0 6px;
-    border-radius: var(--rad-pill);
-    font-size: 10px;
-    line-height: 17px;
-    font-weight: 600;
-    white-space: nowrap;
-  }
-  .arb-badge.third {
-    color: var(--accent-hover);
-    background: var(--accent-soft);
-  }
-  .arb-badge.same {
-    color: var(--success);
-    background: var(--success-soft);
   }
   .arb-card-head :global(.arb-tts) {
     height: 22px;

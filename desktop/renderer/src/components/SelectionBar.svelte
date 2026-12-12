@@ -11,7 +11,7 @@
    * 否则 ⇧ 连选后时间选区会被「该不该显示」的条件藏掉。
    */
   import Icon from './Icon.svelte';
-  import { FloatingPill, MacButton } from './ui';
+  import { CheckBox, FloatingPill, MacButton } from './ui';
   import { tcShort } from '../lib/time';
   import { vocalSeparation } from '../lib/vocalSeparation.svelte';
   import { audioRescue, rescueBar, rescueRange } from '../lib/audioRescue.svelte';
@@ -103,14 +103,14 @@
             class="sel-sep"
             title="人声分离（强 BGM / 歌曲）：只对本次选区生效；首次会下载约 80MB 权重，分离结果会缓存"
           >
-            <input type="checkbox" bind:checked={vocalSeparation.enabled} />
+            <CheckBox bind:checked={vocalSeparation.enabled} ariaLabel="人声分离" />
             <span>分离</span>
           </label>
           <label
             class="sel-sep sel-rescue"
             title="音频急救：从原始立体声取音，生成 4 条候选轨（左声道 / 右声道 / 单声道 / 单声道+局部电平归一化）供逐条试听。勾上后「转写选区」只生成候选、不写字幕；听完点「采纳」才写入（一步 ⌘Z 可退）。"
           >
-            <input type="checkbox" bind:checked={audioRescue.enabled} />
+            <CheckBox bind:checked={audioRescue.enabled} ariaLabel="音频急救" />
             <span>急救</span>
           </label>
           <MacButton

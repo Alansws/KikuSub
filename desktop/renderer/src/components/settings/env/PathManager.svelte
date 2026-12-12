@@ -3,7 +3,7 @@
    * 路径管理：3 条可改（InsetGroup）+ 8 条内部路径默认折叠（.paths-more）。
    */
   import Icon from '../../Icon.svelte';
-  import { InsetGroup, InsetRow, MacButton } from '../../ui';
+  import { Badge, InsetGroup, InsetRow, MacButton } from '../../ui';
   import { settings } from '../../../lib/store.svelte';
   import { diagnostics } from '../../../lib/settings/diagnostics.svelte';
   import {
@@ -80,7 +80,7 @@
     <InsetRow label={row.label} info={row.hint}>
       <span class="set-path path-trunc" title={editableValues[row.key]}>{editableValues[row.key] || '—'}</span>
       {#if badgeOf(row.key)}
-        <span class="path-badge">{badgeOf(row.key)}</span>
+        <Badge tone="neutral">{badgeOf(row.key)}</Badge>
       {/if}
       <MacButton variant="secondary" size="sm" onclick={() => onChange(row.key)} disabled={busy}>
         {busy ? '处理中…' : '更改'}
@@ -163,16 +163,5 @@
   }
   .more-body {
     margin-top: 6px;
-  }
-  .path-badge {
-    display: inline-flex;
-    align-items: center;
-    height: 20px;
-    padding: 0 6px;
-    border-radius: var(--rad-control);
-    background: var(--fill);
-    color: var(--ink-3);
-    font-size: 11px;
-    white-space: nowrap;
   }
 </style>

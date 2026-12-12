@@ -80,7 +80,7 @@
           <span>个人词库</span>
           <span class="lookup-count">{lexicon.lookupBusy ? '搜索中…' : `${lexicon.lookupTotal} 张`}</span>
         </div>
-        <MacButton variant="ghost" size="sm" icon ariaLabel="关闭" onclick={close}>
+        <MacButton variant="ghost" size="sm" icon ariaLabel="关闭" title="关闭词库速查" onclick={close}>
           <Icon name="close" size={11} />
         </MacButton>
       </header>

@@ -62,6 +62,9 @@ LABEL_TEXT = re.compile(r">([^<>{}]{1,40}…[^<>{}]{0,40})<")
 ATTR_TEXT = re.compile(
     r"""(?:placeholder|aria-label)\s*=\s*(?:"([^"]{1,60})"|'([^']{1,60})')"""
 )
+#: 只抓**最内层**标签之间的纯文字（不含 `{}` 表达式），用于双动词判定。
+LABEL_TEXT_ONLY = re.compile(r">([^<>{}]{1,40})<")
+
 #: 抓 JS 里 return 的动作文案（`return '查找原文…';`）。
 RETURN_TEXT = re.compile(r"""return\s+(?:"([^"]{1,40}…[^"]{0,40})"|'([^']{1,40}…[^']{0,40})')""")
 
@@ -132,3 +135,110 @@ def test_dual_replace_button_names_the_scope():
     helper = (SRC / "lib" / "dualScope.ts").read_text(encoding="utf-8")
     assert "用 B 替换当前范围" in helper, "范围对照必须是「用 B 替换当前范围」"
     assert "用 B 覆盖核对台" in helper, "整列覆盖仍然要有自己的名字"
+
+
+# ---------------------------------------------------------------- 2026-12 新增
+
+#: 按钮显式文案里的中文双动词斜杠（`校验 / 补齐`、`加载 / 重载`）。
+#:
+#: 一个按钮写两个动作，用户不知道点下去触发哪一个（规范 R2）。判据是
+#: 「汉字 + 可选的空格与斜杠 + 汉字」，且**两侧都是短词**（≤ 6 字），
+#: 避免把 `原文 / 译文` 这种「二选一的视图名」也误判 —— 那是分段控件的标签，
+#: 不是动作。
+DUAL_VERB = re.compile(r"[\u4e00-\u9fa5]{1,6}\s*/\s*[\u4e00-\u9fa5]{1,6}")
+
+#: 允许出现 `/` 的**非动作**文案（视图名、格式并列、路径分隔）。
+DUAL_VERB_ALLOW = (
+    "原文 / 译文",  # 分段控件标签：二选一的视图名
+    "译文 / 双语",
+    "字幕 / 成片",
+    "SRT / VTT",
+    "字体 / 字重",
+    "分离 / 合并",
+)
+
+
+def _tag_end(text: str, start: int) -> int:
+    """从 `start` 起找标签结束的 `>`（跳过引号与 `{}` 里的内容）。"""
+    depth = 0
+    quote = ""
+    i = start
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            if ch == quote:
+                quote = ""
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        elif ch == ">" and depth == 0:
+            return i
+        i += 1
+    return -1
+
+
+def _button_labels(text: str) -> list[str]:
+    """抠出 `<button>` / `<MacButton>` 的**可见文字**（不含 `{}` 表达式与子标签）。
+
+    不能用正则一把梭：属性里的箭头函数自带 `>`（`onclick={() => ...}`），
+    正则会在那里截断；而「按钮文案」这条规则一旦误伤到标题、分段控件标签
+    和说明句，就会变成噪声，最后没人看。
+    """
+    labels: list[str] = []
+    for tag in ("button", "MacButton"):
+        cursor = 0
+        opener = f"<{tag}"
+        while True:
+            index = text.find(opener, cursor)
+            if index == -1:
+                break
+            end = _tag_end(text, index + len(opener))
+            if end == -1:
+                break
+            close = text.find(f"</{tag}>", end)
+            if close == -1:
+                cursor = end + 1
+                continue
+            inner = text[end + 1 : close]
+            # 去掉子标签与表达式，只留纯文字
+            plain = re.sub(r"<[^>]*>", " ", inner)
+            plain = re.sub(r"\{[\s\S]*?\}", " ", plain)
+            plain = re.sub(r"\s+", " ", plain).strip()
+            # 只认「像按钮文案」的短文字：长串说明 / 嵌套块说明这次扫描越界了，
+            # 拿它当按钮文案判双动词会误伤整段说明。
+            if plain and len(plain) <= 20:
+                labels.append(plain)
+            cursor = close + len(tag) + 3
+    return labels
+
+
+def test_action_labels_have_no_dual_verb_slash():
+    """按钮文案不许用 `/` 并列两个动词（R2 一个按钮一个动词）。"""
+    offenders: list[str] = []
+    for path in _svelte_files():
+        text = _strip_style(_strip_script_comments(path.read_text(encoding="utf-8")))
+        # HTML 注释里也会出现 `<button>` 字样与 `/`，先抹掉，否则扫描会跨进注释。
+        text = re.sub(r"<!--[\s\S]*?-->", "", text)
+        for value in _button_labels(text):
+            if "/" not in value:
+                continue
+            if any(token in value for token in DUAL_VERB_ALLOW):
+                continue
+            if DUAL_VERB.search(value):
+                offenders.append(f"{path.relative_to(SRC)}: {value}")
+    assert offenders == [], (
+        "按钮文案里用 `/` 并列了两个动作（改成一个动词 + 宾语）：\n  " + "\n  ".join(offenders)
+    )
+
+
+def test_no_finder_wording():
+    """macOS 文件定位统一说「在访达中显示」，不许再出现「在 Finder 中显示」。"""
+    offenders: list[str] = []
+    for path in _svelte_files():
+        text = path.read_text(encoding="utf-8")
+        if "在 Finder 中显示" in text or "在 Finder 里显示" in text:
+            offenders.append(str(path.relative_to(SRC)))
+    assert offenders == [], "统一改成「在访达中显示」：\n  " + "\n  ".join(offenders)

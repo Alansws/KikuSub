@@ -10,7 +10,7 @@
    */
   import { tick } from 'svelte';
   import Icon from '../Icon.svelte';
-  import { MacButton, PopoverControl } from '../ui';
+  import { MacButton, PopoverControl, SelectControl } from '../ui';
   import { removeTranslationTrack } from '../../lib/trackRemoval.svelte';
   import {
     app,
@@ -97,19 +97,21 @@
 
 <div class="track-bar">
   {#if trackLangs.length >= 2}
-    <div class="lang-wrap" title="切换译文语种">
-      <select
-        class="lang-sel"
-        value={app.trackLang}
-        aria-label="译文语种"
-        onchange={(e) => setTrackLang(e.currentTarget.value)}
-      >
-        {#each trackLangs as lang (lang)}
-          <option value={lang}>{trackLangLabel(lang)}</option>
-        {/each}
-      </select>
-      <Icon name="chevron-down" size={10} />
-    </div>
+    <!-- 2026-12：裸 `<select>` → `SelectControl`。`.lang-sel` 必须留在 `<select>` 上 ——
+         verify_phase4_inspector 断言「单轨时没有 .lang-sel」。 -->
+    <SelectControl
+      class="lang-wrap"
+      selectClass="lang-sel"
+      size="md"
+      value={app.trackLang}
+      ariaLabel="译文语种"
+      title="切换译文语种"
+      onchange={(e) => setTrackLang(e.currentTarget.value)}
+    >
+      {#each trackLangs as lang (lang)}
+        <option value={lang}>{trackLangLabel(lang)}</option>
+      {/each}
+    </SelectControl>
   {/if}
 
   {#if hasTrack}
@@ -235,37 +237,14 @@
     min-width: 0;
     flex: 0 1 auto;
   }
-  .lang-wrap {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
+  /* 皮肤由 SelectControl 提供；这里只压高度到轨控条的 24px 节奏。 */
+  .track-bar :global(.lang-wrap) {
+    flex: 0 0 auto;
     height: 24px;
-    border: 1px solid var(--well-line);
-    border-radius: var(--rad-control);
-    background: var(--well);
   }
-  .lang-sel {
-    appearance: none;
-    -webkit-appearance: none;
-    height: 100%;
-    border: 0;
-    border-radius: var(--rad-control);
-    background: transparent;
-    color: var(--ink);
-    font: inherit;
+  .track-bar :global(.lang-sel) {
+    height: 22px;
     font-size: 11.5px;
-    padding: 0 18px 0 7px;
-    cursor: pointer;
-  }
-  .lang-sel:focus-visible {
-    outline: 2px solid var(--accent-ring);
-    outline-offset: 1px;
-  }
-  .lang-wrap > :global(svg) {
-    position: absolute;
-    right: 5px;
-    pointer-events: none;
-    color: var(--ink-3);
   }
   .tb-pill {
     appearance: none;

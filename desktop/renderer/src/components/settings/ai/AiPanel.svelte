@@ -3,7 +3,7 @@
    * 软件内直调外部 AI：仅服务软件内润色/翻译按钮；关闭时收起配置项。
    */
   import Icon from '../../Icon.svelte';
-  import { InsetGroup, InsetRow, MacButton } from '../../ui';
+  import { InsetGroup, InsetRow, MacButton, ToggleSwitch } from '../../ui';
   import AdvancedParams from './AdvancedParams.svelte';
   import {
     aiState,
@@ -35,17 +35,7 @@
       labelClass="set-row-title"
       info="仅控制软件内润色与翻译按钮；外部 Agent 与本机模型不受此开关影响。"
     >
-      <button
-        type="button"
-        class="switch"
-        class:on={cfg.enabled}
-        role="switch"
-        aria-checked={cfg.enabled}
-        aria-label="启用软件内直调"
-        onclick={toggleAi}
-      >
-        <span class="knob"></span>
-      </button>
+      <ToggleSwitch checked={cfg.enabled} label="启用软件内直调" onclick={toggleAi} />
     </InsetRow>
 
     {#if expanded}

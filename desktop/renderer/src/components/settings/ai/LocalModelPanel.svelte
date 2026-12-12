@@ -3,7 +3,7 @@
    * 本机模型（LM Studio）：敏感模式零泄露闭环 & 双引擎单句判定。
    */
   import Icon from '../../Icon.svelte';
-  import { InsetGroup, InsetRow, MacButton } from '../../ui';
+  import { InsetGroup, InsetRow, MacButton, SelectControl, ToggleSwitch } from '../../ui';
   import {
     aiState,
     clearArbKey,
@@ -94,23 +94,31 @@
             : `未加载${aiState.localModel.message ? ` · ${aiState.localModel.message}` : ''}`}
         info="仅对 LM Studio 生效：2048 适合看图/仲裁，4096 适合短批润色翻译。"
       >
-        <select
-          class="ai-input mono"
-          value={cfg.local_context}
-          aria-label="本地上下文档位"
-          onchange={(e) => void setLocalContext(Number((e.currentTarget as HTMLSelectElement).value))}
+        <!-- 2026-12：裸 `<select>` → `SelectControl`（`selectClass` 保住 `.ai-input` 钩子）。 -->
+        <SelectControl
+          selectClass="ai-input"
+          size="md"
+          value={String(cfg.local_context)}
+          ariaLabel="本地上下文档位"
+          onchange={(e) =>
+            void setLocalContext(Number((e.currentTarget as HTMLSelectElement).value))}
         >
-          <option value={2048}>2048</option>
-          <option value={4096}>4096</option>
-          <option value={8192}>8192</option>
-        </select>
+          <option value="2048">2048</option>
+          <option value="4096">4096</option>
+          <option value="8192">8192</option>
+        </SelectControl>
         <MacButton
           variant="secondary"
           size="sm"
           onclick={reloadLocalModel}
           disabled={aiState.localModel.loadingModel || aiState.localModel.loading}
+          title={aiState.localModel.loaded ? '重新加载模型权重' : '把模型加载进 LM Studio'}
         >
-          {aiState.localModel.loadingModel ? '加载中…' : '加载 / 重载'}
+          {aiState.localModel.loadingModel
+            ? '加载中…'
+            : aiState.localModel.loaded
+              ? '重新加载'
+              : '加载模型'}
         </MacButton>
         <!--
           卸载入口（2026-12-12 内存生命周期专项）：LM Studio 用 `mmap+mlock` 把权重
@@ -136,17 +144,11 @@
       labelClass="set-row-title"
       info="双引擎复核结果不一致时自动触发一次判定。"
     >
-      <button
-        type="button"
-        class="switch"
-        class:on={cfg.auto_arbitrate}
-        role="switch"
-        aria-checked={cfg.auto_arbitrate}
-        aria-label="两版不一致时自动 AI 判定"
+      <ToggleSwitch
+        checked={cfg.auto_arbitrate}
+        label="两版不一致时自动 AI 判定"
         onclick={toggleAutoArbitrate}
-      >
-        <span class="knob"></span>
-      </button>
+      />
     </InsetRow>
 
     <InsetRow label="连接测试" labelClass="set-row-title">

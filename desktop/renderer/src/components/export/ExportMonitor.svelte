@@ -515,7 +515,7 @@
     justify-content: center;
     overflow: hidden;
     border-radius: var(--rad-control);
-    background: #0a0b0e;
+    background: var(--stage-room);
   }
   .viewport-stage.zoomed {
     min-height: 140px;
@@ -543,7 +543,12 @@
     height: 100%;
   }
   .canvas-box.blur-bg {
-    background: radial-gradient(circle at 50% 45%, #2b3140 0%, #12151c 75%, #090b0f 100%);
+    background: radial-gradient(
+      circle at 50% 45%,
+      var(--stage-room-glow) 0%,
+      var(--stage-room-mid) 75%,
+      var(--stage-room-deep) 100%
+    );
   }
   .canvas-box video,
   .canvas-box img {
@@ -604,7 +609,7 @@
     font-size: calc(1em * var(--caption-secondary-scale, 0.78));
     /* 副行字体与主行解耦（W4-3）：日文原文行可以单独选一款日文字体。
        变量由 exportStyleRender 内联给出，没给时跟随主行。 */
-    font-family: var(--caption-secondary-family, inherit);
+    font-family: var(--caption-secondary-family, var(--font-sans));
     /* 副行颜色由 exportStyleRender 内联给出（`--caption-secondary-fill`）；
        兜底用语义令牌而不是写死色值，否则换主题时副行会脱离色板。 */
     color: var(--caption-secondary-fill, var(--ink-2));

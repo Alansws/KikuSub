@@ -16,7 +16,7 @@
   import AiConfirmSheet from '../components/ai/AiConfirmSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
-  import { InfoTooltip, MacButton, PopoverControl, SegmentedControl } from '../components/ui';
+  import { CheckBox, InfoTooltip, MacButton, PopoverControl, SegmentedControl } from '../components/ui';
   import '../components/ai/ai-workbench.css';
   import { openSettings } from '../lib/settings/nav.svelte';
   import { untrack } from 'svelte';
@@ -771,7 +771,7 @@
                 <MacButton variant="secondary" size="md" onclick={openPasteSheet}>
                   粘贴结果
                 </MacButton>
-                <MacButton variant="ghost" size="md" onclick={importAiProposal}>
+                <MacButton variant="secondary" size="md" onclick={importAiProposal}>
                   导入建议文件
                 </MacButton>
               {/if}
@@ -932,7 +932,7 @@
       {#snippet extra()}
         {#if hasAnyNotes}
           <label class="aiw-check" title="在终稿下方显示逐条理由">
-            <input type="checkbox" bind:checked={showNotes} />
+            <CheckBox bind:checked={showNotes} ariaLabel="显示备注" />
             理由
           </label>
         {/if}

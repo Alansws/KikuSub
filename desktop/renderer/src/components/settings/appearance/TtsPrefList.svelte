@@ -2,8 +2,7 @@
   /**
    * 朗读偏好：InsetGroup + InsetRow + SegmentedControl + MacButton。
    */
-  import Icon from '../../Icon.svelte';
-  import { InsetGroup, InsetRow, MacButton, SegmentedControl } from '../../ui';
+  import { InsetGroup, InsetRow, MacButton, SegmentedControl, SelectControl } from '../../ui';
   import { tts } from '../../../lib/store.svelte';
   import {
     onTtsDefault,
@@ -47,21 +46,21 @@
   </InsetRow>
 
   <InsetRow label="默认克隆音色" sublabel={voiceSub}>
-    <span class="select-wrap">
-      <select
-        class="tts-select"
-        value={tts.defaultVoiceId}
-        onchange={onTtsDefaultVoice}
-        disabled={!hasCustom}
-        aria-label="默认克隆音色"
-      >
-        <option value="">最近保存的音色</option>
-        {#each tts.custom as voice (voice.id)}
-          <option value={voice.id}>{voice.name}</option>
-        {/each}
-      </select>
-      <span class="select-chev"><Icon name="chevron-down" size={11} /></span>
-    </span>
+    <!-- 2026-12：裸 `<select>` → `SelectControl`（`--raise` 底 + `--btn-line` 边，
+         不再是灰底 `--well`）。`selectClass="tts-select"` 保留兼容钩子。 -->
+    <SelectControl
+      class="tts-select-wrap"
+      selectClass="tts-select"
+      value={tts.defaultVoiceId}
+      disabled={!hasCustom}
+      ariaLabel="默认克隆音色"
+      onchange={onTtsDefaultVoice}
+    >
+      <option value="">最近保存的音色</option>
+      {#each tts.custom as voice (voice.id)}
+        <option value={voice.id}>{voice.name}</option>
+      {/each}
+    </SelectControl>
   </InsetRow>
 
   <InsetRow label="音色目录" info="参考音频与克隆资产都放在这里。">
@@ -73,32 +72,8 @@
 </InsetGroup>
 
 <style>
-  .tts-select {
-    appearance: none;
-    height: 26px;
+  /* 皮肤由 SelectControl 提供，这里只限宽（InsetRow 右侧 210px）。 */
+  .tts-select-wrap :global(.tts-select) {
     max-width: 210px;
-    padding: 0 24px 0 var(--sp-2);
-    border: 1px solid var(--well-line);
-    border-radius: var(--rad-control);
-    background: var(--well);
-    color: var(--ink);
-    font: inherit;
-    font-size: 12px;
-  }
-  .tts-select:disabled {
-    opacity: 0.5;
-  }
-  .select-wrap {
-    position: relative;
-    display: inline-flex;
-    align-items: center;
-  }
-  .select-chev {
-    position: absolute;
-    right: 7px;
-    display: grid;
-    place-items: center;
-    color: var(--ink-3);
-    pointer-events: none;
   }
 </style>

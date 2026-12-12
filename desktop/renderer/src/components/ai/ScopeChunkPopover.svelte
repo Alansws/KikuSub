@@ -13,7 +13,7 @@
    */
   import Icon from '../Icon.svelte';
   import ClipScopePicker from '../ClipScopePicker.svelte';
-  import { MacButton, PopoverControl, ToggleSwitch } from '../ui';
+  import { CheckBox, MacButton, PopoverControl, ToggleSwitch } from '../ui';
 
   export interface ChunkPreview {
     index: number;
@@ -119,10 +119,10 @@
           <ClipScopePicker compact label="" disabled={busy} />
           {#if gapScope}
             <label class="scp-chk" title="复制提示词 / 粘贴结果都只针对这些条目">
-              <input
-                type="checkbox"
+              <CheckBox
                 checked={gapScope.active}
-                onchange={(e) => gapScope.onToggle((e.currentTarget as HTMLInputElement).checked)}
+                ariaLabel="仅待译与过期"
+                onclick={() => gapScope.onToggle(!gapScope.active)}
               />
               <span>仅待译与过期（{gapScope.count} 条）</span>
             </label>

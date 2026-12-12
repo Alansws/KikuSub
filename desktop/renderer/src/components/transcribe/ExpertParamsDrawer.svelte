@@ -1,7 +1,7 @@
 <script lang="ts">
   import Icon from '../Icon.svelte';
   import ParamPanel from '../ParamPanel.svelte';
-  import { MacButton } from '../ui';
+  import { MacButton, SelectControl } from '../ui';
   import {
     applyPreset,
     deletePreset,
@@ -93,17 +93,20 @@
     <div class="expert-body" id="expert-params-body">
       <div class="preset-bar">
         <span class="pb-label">预设</span>
-        <select
+        <!-- 2026-12：裸 `<select>` → `SelectControl`。 -->
+        <SelectControl
+          class="preset-select-wrap"
+          selectClass="preset-select"
           value={picked}
           title="只显示与当前识别引擎绑定的预设"
-          aria-label="按当前引擎载入预设"
+          ariaLabel="按当前引擎载入预设"
           onchange={(e) => onPick(e.currentTarget.value)}
         >
           <option value="">（未选择）</option>
           {#each presetsForEngine as p (p.name)}
             <option value={p.name}>{p.name}</option>
           {/each}
-        </select>
+        </SelectControl>
         <input
           class="preset-input"
           bind:value={presetName}
@@ -224,23 +227,11 @@
     font-weight: 550;
     color: var(--ink-2);
   }
-  .preset-bar select {
-    appearance: none;
+  /* 皮肤由 SelectControl 提供，这里只保宽度区间（预设名长短差异大）。 */
+  .preset-bar :global(.preset-select) {
     height: 26px;
-    border-radius: var(--rad-control);
-    border: 0.5px solid var(--line);
-    background-color: var(--well);
-    color: var(--ink);
-    font: inherit;
-    font-size: 12px;
-    padding: 0 22px 0 var(--sp-2);
     max-width: 220px;
     min-width: 140px;
-    background-image: linear-gradient(45deg, transparent 50%, var(--ink-3) 50%),
-      linear-gradient(135deg, var(--ink-3) 50%, transparent 50%);
-    background-position: calc(100% - 12px) 11px, calc(100% - 8px) 11px;
-    background-size: 4px 4px, 4px 4px;
-    background-repeat: no-repeat;
   }
   .preset-input {
     width: 150px;

@@ -14,7 +14,7 @@
    * `app.translationsRevision` 一变（应用、⌘Z、历史跳转），统计与预览会自动重算。
    */
   import Icon from './Icon.svelte';
-  import { MacButton, SegmentedControl, type SegmentOption } from './ui';
+  import { CheckBox, MacButton, SegmentedControl, type SegmentOption } from './ui';
   import {
     applyPunctClean,
     closePunctPanel,
@@ -237,10 +237,10 @@
           class="pp-chk"
           title="把单条字幕内的硬换行合并为单行（CJK 直接拼接，英文补空格）；与标点清理同步一步 ⌘Z"
         >
-          <input
-            type="checkbox"
+          <CheckBox
             checked={punctPanel.flattenNewlines}
-            onchange={(e) => setPunctFlattenNewlines(e.currentTarget.checked)}
+            ariaLabel="合并为单行"
+            onclick={() => setPunctFlattenNewlines(!punctPanel.flattenNewlines)}
           />
           <span>合并为单行</span>
           {#if plans.multilineTotal > 0}
@@ -252,10 +252,10 @@
             class="pp-chk pp-chk-sub"
             title="超过 7 秒的多行静态提示卡（如片头标题、双声道说明）保持原换行不变"
           >
-            <input
-              type="checkbox"
+            <CheckBox
               checked={punctPanel.skipLongCards}
-              onchange={(e) => setPunctSkipLongCards(e.currentTarget.checked)}
+              ariaLabel="跳过超过 7 秒的提示卡"
+              onclick={() => setPunctSkipLongCards(!punctPanel.skipLongCards)}
             />
             <span>跳过 &gt;7s 提示卡{#if plans.multilineLongCards > 0}（{plans.multilineLongCards}）{/if}</span>
           </label>

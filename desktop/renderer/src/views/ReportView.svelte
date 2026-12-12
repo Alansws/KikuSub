@@ -2,6 +2,7 @@
   import Icon from '../components/Icon.svelte';
   import PageHeader from '../components/PageHeader.svelte';
   import { InsetGroup, InsetRow, MacButton } from '../components/ui';
+  import { formatDisplayPath } from '../lib/formatPath';
   import {
     app,
     exportCues,
@@ -112,7 +113,7 @@
               <MacButton variant="primary" size="sm" onclick={() => setView('review')}>回到核对台</MacButton>
             </div>
             {#if lastExport}
-              <span class="path">{lastExport}</span>
+              <span class="path" title={lastExport}>{formatDisplayPath(lastExport)}</span>
             {/if}
           </div>
         {/if}
@@ -278,7 +279,7 @@
           {#if savedPath}
             <div class="saved-line">
               <span class="saved-ok"><Icon name="check" size={11} />本次转写已自动保存</span>
-              <span class="path" title={savedPath}>{savedPath}</span>
+              <span class="path" title={savedPath}>{formatDisplayPath(savedPath)}</span>
               <MacButton
                 variant="ghost"
                 size="sm"
@@ -292,14 +293,17 @@
             <MacButton variant="secondary" size="sm" onclick={() => exportAs('SRT')}>导出 SRT</MacButton>
             <MacButton variant="secondary" size="sm" onclick={() => exportAs('VTT')}>导出 VTT</MacButton>
             <MacButton variant="secondary" size="sm" onclick={() => exportAs('TXT')}>导出 TXT</MacButton>
-            <MacButton variant="ghost" size="sm" onclick={openExportFolder} title={exportDir}>
+            <!-- 2026-12（R1 分层）：导出三档是**本页动作**（secondary），
+                 打开目录 / 在访达是**跳转**（link），两层不再同档并排。 -->
+            <span class="export-row-gap"></span>
+            <MacButton variant="link" size="sm" onclick={openExportFolder} title={exportDir}>
               <Icon name="folder" size={11} />打开导出文件夹
             </MacButton>
             {#if lastExport}
-              <MacButton variant="ghost" size="sm" onclick={reveal}>
+              <MacButton variant="link" size="sm" onclick={reveal}>
                 <Icon name="folder" size={11} />在访达中显示
               </MacButton>
-              <span class="path">{lastExport}</span>
+              <span class="path" title={lastExport}>{formatDisplayPath(lastExport)}</span>
             {/if}
           </div>
         </div>
@@ -596,10 +600,16 @@
     gap: var(--sp-2);
     flex-wrap: wrap;
   }
+  /* 动作组（导出三档）与跳转组（打开目录 / 在访达）之间的弹性留白。 */
+  .export-row-gap {
+    flex: 1 1 auto;
+    min-width: var(--sp-2);
+  }
+  /* 2026-12（R6）：普通页面的输出目录走 sans + `~` 缩写，
+     完整路径留在 title 里。`--font-mono` 只留给时间码 / 数值列 / 快捷键。 */
   .path {
-    font-size: 11.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
-    font-family: var(--font-mono);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;

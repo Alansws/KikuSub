@@ -9,7 +9,7 @@
    * 仅改标点 / 已入库 / 未译的都不会出现）。
    */
   import Icon from '../Icon.svelte';
-  import { MacButton, ModalSheet } from '../ui';
+  import { CheckBox, MacButton, ModalSheet } from '../ui';
   import {
     closeStyleHarvest,
     saveStyleHarvest,
@@ -48,10 +48,10 @@
       <div class="list">
         {#each styleMemory.harvestCandidates as row (row.index)}
           <label class="item" class:on={styleMemory.harvestSelected.includes(row.index)}>
-            <input
-              type="checkbox"
+            <CheckBox
               checked={styleMemory.harvestSelected.includes(row.index)}
-              onchange={() => toggleHarvestIndex(row.index)}
+              ariaLabel={`选择第 ${row.index + 1} 条差异`}
+              onclick={() => toggleHarvestIndex(row.index)}
             />
             <span class="lines">
               <span class="jp">{row.jp}</span>

@@ -8,6 +8,7 @@
    */
   import Icon from './Icon.svelte';
   import DraftDock from './DraftDock.svelte';
+  import { Badge } from './ui';
   import { app, qa, toggleQaPanel } from '../lib/store.svelte';
   import {
     agentTaskLabel,
@@ -118,9 +119,9 @@
   <span class="grow"></span>
 
   {#if workspaceSync.sensitive}
-    <span class="st-badge sensitive" title="敏感内容零泄露隔离模式已开启：CLI 输出自动脱敏且禁止外泄帧图">
+    <Badge tone="warn" title="敏感内容零泄露隔离模式已开启：CLI 输出自动脱敏且禁止外泄帧图">
       敏感隔离
-    </span>
+    </Badge>
   {/if}
   {#if workspaceSync.deferredRefresh}
     <button
@@ -216,20 +217,6 @@
     height: 11px;
     flex: 0 0 1px;
     background: var(--line);
-  }
-  .st-badge {
-    display: inline-flex;
-    align-items: center;
-    height: 17px;
-    padding: 0 6px;
-    border-radius: var(--rad-pill);
-    font-size: 10.5px;
-    font-weight: 500;
-  }
-  .st-badge.sensitive {
-    background: var(--warn-soft);
-    color: var(--warn);
-    border: 1px solid color-mix(in srgb, var(--warn) 28%, transparent);
   }
   .st-action {
     position: relative;

@@ -18,7 +18,7 @@
   import SrtPasteSheet from '../components/ai/SrtPasteSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
-  import { InfoTooltip, MacButton, PopoverControl } from '../components/ui';
+  import { CheckBox, InfoTooltip, MacButton, PopoverControl } from '../components/ui';
   import '../components/ai/ai-workbench.css';
   import { untrack } from 'svelte';
   import { confirmSheet } from '../lib/confirmSheet.svelte';
@@ -828,11 +828,11 @@
                 <div class="ops-group-title">{group.label} <b>{group.ops.length}</b></div>
                 {#each group.ops as op (op.id)}
                   <label class="op-row" class:conflict={op.conflict.length > 0}>
-                    <input
-                      type="checkbox"
+                    <CheckBox
                       checked={Boolean(structure.selected[op.id])}
                       disabled={op.conflict.length > 0}
-                      onchange={() => toggleStructureOp(op.id)}
+                      ariaLabel={`选择操作 ${opLabel(op.op)} ${op.index_label}`}
+                      onclick={() => toggleStructureOp(op.id)}
                     />
                     <span class="op-badge">{opLabel(op.op)}</span>
                     <span class="op-idx">{op.index_label}</span>

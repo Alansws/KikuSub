@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { MacButton, ModalSheet } from './ui';
+  import { CheckBox, MacButton, ModalSheet } from './ui';
   import { formatBytes } from '../lib/time';
 
   type CleanupFile = {
@@ -70,11 +70,11 @@
         <div class="group">选区字幕 · {fragments.length}</div>
         {#each fragments as file (file.path)}
           <label class="item">
-            <input
-              type="checkbox"
+            <CheckBox
               checked={!!keep[file.path]}
-              onchange={(e) => toggle(file.path, (e.currentTarget as HTMLInputElement).checked)}
               disabled={busy}
+              ariaLabel={`保留 ${file.name}`}
+              onclick={() => toggle(file.path, !keep[file.path])}
             />
             <span class="name" title={file.path}>{file.name}</span>
             <span class="size">{formatBytes(file.size)}</span>
@@ -86,11 +86,11 @@
         <div class="group">视频代理 · {proxies.length}</div>
         {#each proxies as file (file.path)}
           <label class="item">
-            <input
-              type="checkbox"
+            <CheckBox
               checked={!!keep[file.path]}
-              onchange={(e) => toggle(file.path, (e.currentTarget as HTMLInputElement).checked)}
               disabled={busy}
+              ariaLabel={`保留 ${file.name}`}
+              onclick={() => toggle(file.path, !keep[file.path])}
             />
             <span class="name" title={file.path}>{file.name}</span>
             <span class="size">{formatBytes(file.size)}</span>

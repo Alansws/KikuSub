@@ -193,7 +193,7 @@
 
   <button type="button" class="detail-toggle" aria-expanded={detailOpen} onclick={toggleDetail}>
     <span class="chev" class:open={detailOpen}><Icon name="chevron-right" size={11} /></span>
-    {detailOpen ? '收起详细样式' : '字体 / 字重 / 描边 / 位置'}
+    {detailOpen ? '收起详细样式' : '展开详细样式'}
   </button>
 
   {#if detailOpen}

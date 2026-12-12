@@ -466,6 +466,7 @@
                 rowaudition(i);
               }}
               title="试听此句"
+              aria-label="试听此句"
             >
               <Icon name="play" size={10} />
             </button>
@@ -477,6 +478,7 @@
               }}
               disabled={view.busy}
               title="单独重转此句（只替换这一条）"
+              aria-label="单独重转此句"
             >
               <Icon name="wave" size={10} />
             </button>

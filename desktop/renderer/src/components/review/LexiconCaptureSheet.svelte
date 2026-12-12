@@ -14,7 +14,7 @@
    */
   import { tick } from 'svelte';
   import Icon from '../Icon.svelte';
-  import { MacButton, ModalSheet } from '../ui';
+  import { CheckBox, MacButton, ModalSheet } from '../ui';
   import {
     autofillFromTerm,
     closeLexiconCapture,
@@ -225,15 +225,16 @@
         <div class="lx-fold-body">
           {#if isCue}
             <label class="lx-check">
-              <input
-                type="checkbox"
+              <!-- `useCueExample` 是**派生值**（例句原文非空即为真），不是可翻的状态：
+                   取消勾选 = 清空这三栏。勾回来没有可恢复的内容，所以不提供反向动作。 -->
+              <CheckBox
                 checked={useCueExample}
-                onchange={(e) => {
-                  if (!e.currentTarget.checked) {
-                    lexicon.draft.exampleJp = '';
-                    lexicon.draft.exampleZh = '';
-                    lexicon.draft.source = '';
-                  }
+                ariaLabel="当前句已作为参考例句，点一下清空"
+                onclick={() => {
+                  if (!useCueExample) return;
+                  lexicon.draft.exampleJp = '';
+                  lexicon.draft.exampleZh = '';
+                  lexicon.draft.source = '';
                 }}
               />
               顺手记下当前句作为参考例句

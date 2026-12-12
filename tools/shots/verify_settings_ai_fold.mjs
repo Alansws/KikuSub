@@ -58,7 +58,10 @@ const EVAL_SETTINGS = String.raw`
   (async () => {
     ${PRELUDE}
 
-    document.querySelectorAll('.sb-item')[9]?.click();
+    // 设置是侧栏最后一项。写死下标 9 的那版在侧栏收成 5 段 + 3 个工具页之后
+    // 就指向了不存在的元素（一共只有 8 项），整支脚本从此静默失效。
+    const sbItems = document.querySelectorAll('.sb-item');
+    sbItems[sbItems.length - 1]?.click();
     await sleep(600);
     document.querySelector('#set-tab-ai')?.click();
     const fold = await waitFor(() => document.querySelector('details.ai-adv'));

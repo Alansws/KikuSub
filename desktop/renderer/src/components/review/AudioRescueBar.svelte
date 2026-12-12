@@ -298,7 +298,7 @@
   .rescue-note {
     flex: 0 0 auto;
     font-size: 10.5px;
-    color: #ffd08a;
+    color: var(--hud-warn);
   }
   .rescue-sec {
     flex: 0 0 auto;
@@ -418,7 +418,7 @@
     color: var(--hud-ink);
   }
   .rescue-hud-anchor :global(.rescue-play.on) {
-    color: #8fd6ff;
+    color: var(--hud-accent);
   }
 
   /* 导出键与试听键同尺寸、同位置规则（一行两个图标，靠 gap 分开）。 */

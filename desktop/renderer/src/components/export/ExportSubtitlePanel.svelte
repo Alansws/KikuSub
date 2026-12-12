@@ -114,11 +114,13 @@
 
   {#if exportSubtitle.lastPath}
     <InsetRow label="最近导出">
+      <!-- 2026-12（R6 + §2.1 Link 档）：文件名是**跳转入口**，用 link 而不是 ghost；
+           文件名用 sans，完整路径留在 title 里（不再 `--font-mono`）。 -->
       <MacButton
-        variant="ghost"
+        variant="link"
         size="sm"
-        class="path-link mono"
-        title={exportSubtitle.lastPath}
+        class="path-link"
+        title={`在访达中显示：${exportSubtitle.lastPath}`}
         onclick={() => window.kikusub.revealInFinder(exportSubtitle.lastPath)}
       >
         {exportSubtitle.lastPath.split('/').pop()}

@@ -246,9 +246,10 @@ const EVAL = String.raw`
     out.captureBad = badEl?.value || '';
     const goodEl = document.querySelector('[data-sty-capture-good]');
     out.captureGood = goodEl?.value || '';
-    out.captureWriteBackDefault = Boolean(
-      document.querySelector('[data-sty-capture-writeback]')?.checked,
-    );
+    // 2026-12：勾选原语迁到 CheckBox（button[role=checkbox]），状态读 aria-checked。
+    const isOn = (el) =>
+      !el ? false : el.type === 'checkbox' ? Boolean(el.checked) : el.getAttribute('aria-checked') === 'true';
+    out.captureWriteBackDefault = isOn(document.querySelector('[data-sty-capture-writeback]'));
     const saveBtn = buttonByText(document.querySelector('.ui-sheet-foot'), '收进风格库');
     out.captureSaveDisabled = Boolean(saveBtn?.disabled);
     click(saveBtn);
@@ -276,7 +277,7 @@ const EVAL = String.raw`
     out.noDiffBad = bad2?.value || '';
     const good2 = document.querySelector('[data-sty-capture-good]');
     out.noDiffGoodEmpty = !(good2?.value || '').trim();
-    out.noDiffWriteBack = Boolean(document.querySelector('[data-sty-capture-writeback]')?.checked);
+    out.noDiffWriteBack = isOn(document.querySelector('[data-sty-capture-writeback]'));
     setInput(good2, '硬得不得了呀');
     await sleep(200);
     click(document.querySelector('[data-sty-capture-save]'));

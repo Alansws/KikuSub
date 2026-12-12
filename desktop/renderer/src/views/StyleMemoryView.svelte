@@ -18,7 +18,15 @@
    */
   import { onMount, tick } from 'svelte';
   import Icon from '../components/Icon.svelte';
-  import { InsetGroup, MacButton, ModalSheet, SegmentedControl, type SegmentOption } from '../components/ui';
+  import {
+    CheckBox,
+    InsetGroup,
+    MacButton,
+    ModalSheet,
+    SegmentedControl,
+    SelectControl,
+    type SegmentOption,
+  } from '../components/ui';
   import { confirmSheet } from '../lib/confirmSheet.svelte';
   import {
     activeExamples,
@@ -306,6 +314,7 @@
         class="pin-toggle"
         class:on={styleMemory.quick.pinned}
         title={styleMemory.quick.pinned ? '已置顶为黄金示范' : '置顶为黄金示范'}
+        aria-label={styleMemory.quick.pinned ? '取消置顶' : '置顶为黄金示范'}
         aria-pressed={styleMemory.quick.pinned}
         onclick={() => (styleMemory.quick.pinned = !styleMemory.quick.pinned)}
       >
@@ -358,11 +367,19 @@
     />
     <label class="sort">
       <span>排序</span>
-      <select value={styleMemory.sort} onchange={(e) => setStyleSort(e.currentTarget.value as StyleSortKey)}>
+      <!-- 2026-12：裸 `<select>` → `SelectControl`。 -->
+      <SelectControl
+        class="sort-select"
+        selectClass="sty-sort"
+        size="md"
+        value={styleMemory.sort}
+        ariaLabel="排序方式"
+        onchange={(e) => setStyleSort(e.currentTarget.value as StyleSortKey)}
+      >
         {#each sortOptions as option (option.value)}
           <option value={option.value}>{option.label}</option>
         {/each}
-      </select>
+      </SelectControl>
     </label>
     <span class="count">{examples.length} / {allActive.length}</span>
   </section>
@@ -463,6 +480,7 @@
           type="button"
           class="prefs-toggle"
           aria-expanded={termsOpen}
+          aria-label={termsOpen ? '收起术语替换规则' : '展开术语替换规则'}
           data-sty-prefs-toggle
           onclick={() => (termsOpen = !termsOpen)}
         >
@@ -480,7 +498,13 @@
                 {#if row.avoid?.length}
                   <span class="pref-avoid">不用：{row.avoid.join(' / ')}</span>
                 {/if}
-                <button type="button" class="mini danger" title="删除这条词偏好" onclick={() => void removeStyleTermPref(row.id)}>
+                <button
+                  type="button"
+                  class="mini danger"
+                  title="删除这条词偏好"
+                  aria-label="删除这条词偏好"
+                  onclick={() => void removeStyleTermPref(row.id)}
+                >
                   <Icon name="close" size={10} />
                 </button>
               </div>
@@ -565,7 +589,7 @@
       </label>
     </div>
     <label class="check">
-      <input type="checkbox" bind:checked={styleMemory.edit.pinned} />
+      <CheckBox bind:checked={styleMemory.edit.pinned} ariaLabel="置顶这条样本" />
       置顶为黄金示范（每批固定带入，稳定全片语感）
     </label>
     {#if editDuplicates.length}
@@ -927,16 +951,11 @@
     font-size: 11px;
     color: var(--ink-3);
   }
-  .sort select {
-    appearance: none;
+  /* 皮肤由 SelectControl 提供；只把字号收到 11.5px 跟列表头一致。 */
+  .sort :global(.sty-sort) {
     height: 26px;
-    padding: 0 var(--sp-2);
-    border-radius: 7px;
-    border: 0.5px solid var(--line);
-    background: var(--raise);
-    color: var(--ink-2);
-    font: inherit;
     font-size: 11.5px;
+    color: var(--ink-2);
   }
   .count {
     margin-left: auto;

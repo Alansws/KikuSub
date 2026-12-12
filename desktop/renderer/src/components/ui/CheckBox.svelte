@@ -27,6 +27,7 @@
     ariaLabel = undefined,
     title = undefined,
     onclick = undefined,
+    ...rest
   }: {
     checked?: boolean;
     disabled?: boolean;
@@ -35,7 +36,20 @@
     ariaLabel?: string;
     title?: string;
     onclick?: (e: MouseEvent) => void;
-  } = $props();
+  } & Record<string, unknown> = $props();
+
+  /**
+   * 2026-12：**没给 `onclick` 时自己翻状态**。
+   *
+   * 之前只有传了 `onclick` 才会变——`<CheckBox bind:checked={x} />` 这种最自然的
+   * 写法点下去毫无反应（`AiConfirmSheet` 的「本会话不再提示」就这么哑了一整版）。
+   * 现在默认自翻，需要额外副作用（例如清空例句）时才传 `onclick` 自己接管。
+   */
+  function handleClick(e: MouseEvent) {
+    if (disabled) return;
+    if (onclick) onclick(e);
+    else checked = !checked;
+  }
 </script>
 
 <button
@@ -47,7 +61,8 @@
   aria-label={ariaLabel}
   {disabled}
   {title}
-  {onclick}
+  onclick={handleClick}
+  {...rest}
 >
   {#if checked}
     <Icon name="check" size={size === 'sm' ? 9 : 10} />

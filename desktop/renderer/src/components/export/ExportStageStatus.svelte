@@ -77,7 +77,7 @@
       <span class="status-v mono">{doneHeadline(done)}</span>
       <span class="status-spacer"></span>
       <MacButton size="sm" variant="secondary" onclick={onLocate}>{donePrimaryLabel(done)}</MacButton>
-      <MacButton size="sm" variant="ghost" onclick={() => (sheetOpen = true)}>文件清单</MacButton>
+      <MacButton size="sm" variant="secondary" onclick={() => (sheetOpen = true)}>文件清单</MacButton>
     </div>
     <div class="status-line">
       <span class="status-k">{specLabel}</span>

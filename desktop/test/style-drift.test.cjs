@@ -117,11 +117,13 @@ test('--text / --text-2 / --text-3 旧文字令牌全仓退场', () => {
 
 test('组件不再手写主题分支，禁止把主题色钉成第二份 hex', () => {
   const offenders = [];
-  // 既有专用色不属本次主题 token 范围：选择提示、导出监看底、音频救援标记。
-  // 这里只冻结主题分支与强调色漂移；专用色迁移另立任务，不把它们误报成回归。
-  const legacyNeutralHex = new Set([
-    '#ff9c92', '#c43828', '#0a0b0e', '#2b3140', '#12151c', '#090b0f', '#ffd08a', '#8fd6ff',
-  ]);
+  // 2026-12：这张豁免表已清零。
+  // 原来的 8 个 hex 全部收敛到 app.css 的语义令牌：
+  //   `#ff9c92` / `#c43828` → `--danger` / `--danger-soft`（S2 那轮已改）
+  //   `#0a0b0e` / `#2b3140` / `#12151c` / `#090b0f` → `--stage-room*`（监看暗室固定中性色）
+  //   `#ffd08a` / `#8fd6ff` → `--hud-warn` / `--hud-accent`（HUD 固定提示色）
+  // 留着空集是有意的：**新豁免必须在这里显式加并写理由**，否则这条守卫就白设了。
+  const legacyNeutralHex = new Set([]);
   for (const { file, css } of styleBlocks()) {
     if (/html\s*\[\s*data-(?:theme|palette)\s*=/.test(css)) {
       offenders.push(`${file}: 组件样式不得包含 data-theme / data-palette 选择器`);

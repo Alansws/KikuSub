@@ -585,7 +585,7 @@
     color: var(--on-accent);
     font-size: 10px;
     font-variant-numeric: tabular-nums;
-    font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+    font-family: var(--font-mono);
     white-space: nowrap;
     pointer-events: none;
     z-index: 2;

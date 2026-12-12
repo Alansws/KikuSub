@@ -6,7 +6,7 @@
   import Icon from '../components/Icon.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
-  import { InfoTooltip, MacButton, PopoverControl, SegmentedControl } from '../components/ui';
+  import { CheckBox, InfoTooltip, MacButton, PopoverControl, SegmentedControl } from '../components/ui';
   import '../components/ai/ai-workbench.css';
   import { app, focusRange, jumpToCue, setView, toast } from '../lib/store.svelte';
   import { chooseTarget } from '../lib/transcribeTask.svelte';
@@ -408,10 +408,10 @@
               <div class="df-sec-head"><span>比对选项</span></div>
               <div class="df-checks">
                 <label class="chk" title="勾选时仅标点/空格差异不计入差异">
-                  <input
-                    type="checkbox"
+                  <CheckBox
                     checked={dual.ignorePunct}
-                    onchange={(e) => void setIgnorePunct(e.currentTarget.checked)}
+                    ariaLabel="忽略标点与空格"
+                    onclick={() => void setIgnorePunct(!dual.ignorePunct)}
                   />
                   <span>忽略标点与空格</span>
                   {#if dual.ignorePunct && (stats?.punct_only ?? 0) > 0}
@@ -419,18 +419,18 @@
                   {/if}
                 </label>
                 <label class="chk">
-                  <input
-                    type="checkbox"
+                  <CheckBox
                     checked={dual.onlyDiff}
-                    onchange={(e) => onOnlyDiffToggle(e.currentTarget.checked)}
+                    ariaLabel="只看差异"
+                    onclick={() => onOnlyDiffToggle(!dual.onlyDiff)}
                   />
                   <span>只看差异</span>
                 </label>
                 <label class="chk" title="相似度最低的排最前，优先暴露专名听错或整句幻觉">
-                  <input
-                    type="checkbox"
+                  <CheckBox
                     checked={dual.sort === 'ratio-asc'}
-                    onchange={(e) => setDualSort(e.currentTarget.checked ? 'ratio-asc' : 'time')}
+                    ariaLabel="按差异大小排"
+                    onclick={() => setDualSort(dual.sort === 'ratio-asc' ? 'time' : 'ratio-asc')}
                   />
                   <span>按差异大小排</span>
                 </label>

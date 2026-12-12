@@ -14,7 +14,7 @@
    */
   import { tick, untrack } from 'svelte';
   import Icon from '../Icon.svelte';
-  import { MacButton, ModalSheet } from '../ui';
+  import { CheckBox, MacButton, ModalSheet } from '../ui';
   import { activeExamples, saveStyleCapture, styleMemory } from '../../lib/styleMemory.svelte';
   import { nearDuplicates } from '../../lib/styleList';
 
@@ -121,11 +121,11 @@
     </div>
     <div class="checks">
       <label class="check">
-        <input type="checkbox" bind:checked={styleMemory.capture.pinned} />
+        <CheckBox bind:checked={styleMemory.capture.pinned} ariaLabel="置顶这条样本" />
         置顶为黄金示范（每批固定带入，稳定全片语感）
       </label>
       <label class="check">
-        <input type="checkbox" bind:checked={styleMemory.captureWriteBack} data-sty-capture-writeback />
+        <CheckBox bind:checked={styleMemory.captureWriteBack} ariaLabel="同时写回这句译文" data-sty-capture-writeback />
         同时把「我的理想译文」写回当前句译文轨
       </label>
     </div>

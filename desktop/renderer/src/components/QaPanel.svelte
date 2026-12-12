@@ -880,7 +880,7 @@
                     恢复原句
                   </MacButton>
                   <MacButton
-                    variant="ghost"
+                    variant="secondary"
                     size="sm"
                     class="act"
                     onclick={() => act(item, { action: 'mark', status: 'done', resolution: 'confirmed' })}
@@ -893,7 +893,7 @@
                     onclick={() => act(item, { action: 'mark', status: 'done', resolution: 'kept' })}
                   >保留</MacButton>
                   <MacButton
-                    variant="ghost"
+                    variant="secondary"
                     size="sm"
                     class="act"
                     onclick={() => act(item, { action: 'mark', status: 'done', resolution: 'confirmed' })}

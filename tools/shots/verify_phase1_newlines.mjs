@@ -70,15 +70,24 @@ const EVAL = String.raw`
 
     const out = {};
     out.badgeBefore = text(document.querySelector('.pp-badge'));
-    const flattenBox = () => document.querySelector('.pp-check-row input[type="checkbox"]');
-    out.flattenInitial = Boolean(flattenBox()?.checked);
+    // 2026-12：勾选原语迁到 CheckBox（button[role=checkbox]），
+    // 选择器同时接受原生 input 与 role=checkbox，取值统一走 checkedOf。
+    const checkedOf = (el) =>
+      !el ? null : el.type === 'checkbox' ? el.checked : el.getAttribute('aria-checked') === 'true';
+    // 勾选控件有三代：原生 input[type=checkbox]、CheckBox(role=checkbox)、
+    // ToggleSwitch(role=switch)。勾选类问题只用前两种；粘贴弹窗那两个在 P8-5
+    // 就改成了开关语义，所以单独给一个带 switch 的选择器。
+    const CHECK_SEL = 'input[type="checkbox"], [role="checkbox"]';
+    const SWITCHY_SEL = CHECK_SEL + ', [role="switch"]';
+    const flattenBox = () => document.querySelector('.pp-check-row ' + CHECK_SEL);
+    out.flattenInitial = checkedOf(flattenBox());
 
     // 勾选「合并为单行」
     flattenBox().click();
     await sleep(250);
-    const boxes = [...document.querySelectorAll('.pp-check-row input[type="checkbox"]')];
+    const boxes = [...document.querySelectorAll('.pp-check-row ' + CHECK_SEL)];
     out.skipLongVisible = boxes.length === 2;
-    out.skipLongChecked = Boolean(boxes[1]?.checked);
+    out.skipLongChecked = checkedOf(boxes[1]) === true;
     out.skipLongText = text(document.querySelector('.pp-chk-sub'));
     out.statsChecked = stats();
     out.previewsChecked = previews();
@@ -109,19 +118,45 @@ const EVAL = String.raw`
     };
 
     // 重排页粘贴弹窗：检查「折叠句内换行」默认勾选且解析时自动合行
-    const navReshape = [...document.querySelectorAll('.nav button, nav button, aside button')].find(
-      (b) => (b.textContent ?? '').includes('重排润色'),
+    // 2026-12：reshape 早已不是侧栏独立项（viewMeta.ts 里它与 polish 同属
+    // 「03 原文」阶段，靠 AI 润色页里的「只改文字 / 重排断句」页签切换）。
+    // 旧选择器 .nav button / nav button / aside button 找「重排润色」永远落空，
+    // 于是这一整段断言长期空跑（reshapeFlattenVisible 恒为 false）。
+    const navPolish = [...document.querySelectorAll('.sb-item')].find((el) =>
+      (el.getAttribute('aria-label') || '').startsWith('AI 润色'),
     );
-    navReshape?.click();
-    await sleep(400);
-    const pasteBtn = [...document.querySelectorAll('button')].find((b) =>
-      (b.textContent ?? '').trim() === '粘贴结果',
+    navPolish?.click();
+    await sleep(500);
+    const reshapeTab = [...document.querySelectorAll('[role="tab"]')].find((el) =>
+      (el.textContent ?? '').includes('重排断句'),
     );
+    reshapeTab?.click();
+    await sleep(500);
+    // 重排页默认可能落在「结构操作」模式：那一档的粘贴弹窗是 ops JSON 通道，
+    // showFlattenNewlines 传的是 !isOps 即为假，底栏没有「折叠句内换行」。
+    // 先点「返回常规重排」切回重写模式，才是在验这条断言想验的东西。
+    const backToRewrite = [...document.querySelectorAll('button')].find((b) =>
+      (b.textContent ?? '').trim() === '返回常规重排',
+    );
+    if (backToRewrite) {
+      backToRewrite.click();
+      await sleep(400);
+    }
+    // 复制完一批之后按钮会变成「粘贴第 N 批结果」，所以不能只认死字符串。
+    const pasteBtn = [...document.querySelectorAll('button')].find((b) => {
+      const label = (b.textContent ?? '').trim();
+      return label === '粘贴结果' || /^粘贴第\s*\d+\s*批结果$/.test(label);
+    });
     pasteBtn?.click();
     await sleep(300);
-    const sheetChecks = [...document.querySelectorAll('.paste-foot-left input[type="checkbox"]')];
-    out.reshapeFlattenVisible = sheetChecks.length >= 1;
-    out.reshapeFlattenDefault = Boolean(sheetChecks[0]?.checked);
+    // 按 aria-label 精确定位「折叠句内换行」那一枚：底栏里还有「严格要求条数一致」，
+    // 按下标取会取到另一个开关（这条断言曾因此长期空跑）。
+    const flattenSwitch = () =>
+      [...document.querySelectorAll('.paste-foot-left ' + SWITCHY_SEL)].find(
+        (el) => (el.getAttribute('aria-label') ?? '') === '折叠句内换行',
+      );
+    out.reshapeFlattenVisible = Boolean(flattenSwitch());
+    out.reshapeFlattenDefault = checkedOf(flattenSwitch()) === true;
     const box = document.querySelector('.paste-box');
     const setVal = (el, val) => {
       const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;

@@ -46,12 +46,19 @@ test('N1 ToggleSwitch：开关语义 + macOS 尺寸 + 28px 命中区', () => {
   assert.match(css, /::after[\s\S]*?height:\s*28px/, '命中区必须扩到 28px');
 });
 
-test('N1 不许动旧的 .switch 类（渐进迁移，不是本轮范围）', () => {
+test('N1 旧 .switch 已全站退役（2026-12 完成迁移）', () => {
   const appCss = fs.readFileSync(
     path.join(import.meta.dirname, '..', 'renderer', 'src', 'app.css'),
     'utf8',
   );
-  assert.match(appCss, /\.switch\s*\{/, '旧的 .switch 类必须保留（7 处旧代码还在用）');
+  // 迁移前这条断言是反的（「必须保留 .switch」）。2026-12 把最后 5 处
+  // （EngineCard / AiPanel / LocalModelPanel / ChapterNaming /
+  // ReviewInteractionPrefs / ParamPanel）迁到 ToggleSwitch 之后，
+  // 旧类留着就是「两套开关并存」，所以改成必须不存在。
+  assert.ok(
+    !/\.switch\s*\{/.test(appCss),
+    '旧的 .switch 类应当已删除；开关统一走 ui/ToggleSwitch.svelte',
+  );
   const toggle = source('ToggleSwitch.svelte');
   assert.ok(
     !/class="[^"]*\bswitch\b/.test(toggle),
@@ -102,4 +109,65 @@ test('三个原语都从 components/ui/index.ts 导出（页面不许直接深�
   for (const name of ['ToggleSwitch', 'SelectControl', 'CheckBox']) {
     assert.match(index, new RegExp(`export \\{ default as ${name} \\}`), `index.ts 漏了 ${name}`);
   }
+});
+
+/**
+ * 2026-12 前端设计规范（§2.1 / §2.2 / §2.3）新增原语的结构守卫。
+ *
+ * 这几条都是「漏了就靠人眼审不出来」的地方：`aria-label` 缺一个没人发现、
+ * 只读徽标长了 hover 用户会去点、页签少了 `aria-selected` 屏幕阅读器读不出层级。
+ * 能机械判的就不该靠人记得。
+ */
+
+test('R8 IconButton：label 必填 + 自动出 aria-label/title + active 映射 aria-pressed', () => {
+  const text = source('IconButton.svelte');
+  // `label: string` 必须是必填（没有 `?`），否则编译期拦不住漏写。
+  assert.match(text, /label:\s*string;/, 'label 必须是必填的 string');
+  assert.ok(!/label\?:\s*string/.test(text), 'label 不许变成可选');
+  assert.match(text, /ariaLabel=\{label\}/, '必须把 label 绑到 aria-label');
+  assert.match(text, /\{title\}/, '必须输出 title');
+  assert.match(text, /ariaPressed=\{active \? true : undefined\}/, 'active 必须映射到 aria-pressed');
+  assert.match(text, /from '\.\/MacButton\.svelte'/, '必须基于 MacButton 封装（不另写一套皮肤）');
+});
+
+test('§2.2 Badge：只读徽标禁 hover / 禁 pointer / 无阴影', () => {
+  const text = source('Badge.svelte');
+  const css = styleOf('Badge.svelte');
+  assert.match(text, /tone\?:\s*'ok' \| 'warn' \| 'bad' \| 'info' \| 'neutral'/, 'tone 必须是五档');
+  assert.match(css, /cursor:\s*default/, '只读徽标必须 cursor:default');
+  assert.ok(!/:hover/.test(css), '只读徽标不许有 :hover 反馈（用户会以为能点）');
+  assert.ok(!/cursor:\s*pointer/.test(css), '只读徽标不许 cursor:pointer');
+  assert.ok(!/box-shadow:\s*(?!none)/.test(css), '只读徽标不许有阴影（那是按钮的语汇）');
+  assert.match(css, /tabular-nums/, 'count 计数必须等宽对齐');
+});
+
+test('§2.3 TabBar：下划线页签 + tablist/tab/aria-selected + 左右键', () => {
+  const text = source('TabBar.svelte');
+  assert.match(text, /role="tablist"/, '必须是 tablist');
+  assert.match(text, /role="tab"/, '每个页签必须是 tab');
+  assert.match(text, /aria-selected=\{active\}/, '必须暴露 aria-selected');
+  assert.match(text, /ArrowLeft|ArrowRight/, '必须支持左右键切换');
+  const css = styleOf('TabBar.svelte');
+  assert.match(css, /\.ui-tab\.active::after[\s\S]*?background:\s*var\(--accent\)/, '选中态必须是下划线');
+  assert.ok(!/background:\s*var\(--well\)/.test(css), '页签不许用凹槽底（那是 SegmentedControl 的语汇）');
+});
+
+test('§2.1 MacButton 的 link 档：无底无框，只给跳转用', () => {
+  const text = source('MacButton.svelte');
+  assert.match(text, /'link'/, 'Variant 必须包含 link');
+  const css = styleOf('MacButton.svelte');
+  assert.match(css, /\.ui-btn-link\s*\{[\s\S]*?background:\s*transparent/, 'link 必须无底色');
+  assert.match(css, /\.ui-btn-link:hover[\s\S]*?text-decoration:\s*underline/, 'link 悬停必须有下划线');
+});
+
+test('新原语全部从 components/ui/index.ts 导出（页面不许深链）', () => {
+  const index = fs.readFileSync(path.join(UI, 'index.ts'), 'utf8');
+  for (const name of ['Badge', 'IconButton', 'TabBar']) {
+    assert.match(index, new RegExp(`export \\{ default as ${name} \\}`), `index.ts 漏了 ${name}`);
+  }
+});
+
+test('CheckBox 没传 onclick 时自己翻状态（bind:checked 才有意义）', () => {
+  const text = source('CheckBox.svelte');
+  assert.match(text, /else checked = !checked/, '没有 onclick 时必须自己翻，否则 bind:checked 是死绑定');
 });

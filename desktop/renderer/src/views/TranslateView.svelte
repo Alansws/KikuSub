@@ -16,7 +16,7 @@
   import AiConfirmSheet from '../components/ai/AiConfirmSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
-  import { InfoTooltip, MacButton, SegmentedControl } from '../components/ui';
+  import { InfoTooltip, MacButton, SegmentedControl, SelectControl } from '../components/ui';
   import '../components/ai/ai-workbench.css';
   import { openSettings } from '../lib/settings/nav.svelte';
   import {
@@ -507,9 +507,15 @@
       title="翻译风格校准：从对比样本里按本批台词动态召回示范；关闭则不注入"
     >
       <Icon name="sparkle" size={10} />
-      <select
+      <!-- 2026-12：裸 `<select>` → `SelectControl`（原来这枚下拉没有任何皮肤，
+           直接吃浏览器原生外观）。`data-style-pick` 由 `SelectControl` 透传到
+           `<select>` 上，`verify_style_memory.mjs` 按它取值。 -->
+      <SelectControl
+        class="aiw-style-select"
+        selectClass="aiw-select"
+        size="sm"
         value={styleProfileChoice.value}
-        aria-label="翻译风格校准分组"
+        ariaLabel="翻译风格校准分组"
         data-style-pick
         onchange={(e) => setStyleProfileChoice(e.currentTarget.value)}
       >
@@ -517,7 +523,7 @@
         {#each styleMemory.profiles as profile (profile.id)}
           <option value={profile.id}>{profile.name}</option>
         {/each}
-      </select>
+      </SelectControl>
     </label>
     <MacButton
       variant="ghost"
