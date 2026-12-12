@@ -6,6 +6,7 @@
  * 组件只负责展示与把事件转发进来。
  */
 import { api } from '../api';
+import { memoryApi } from '../memoryApi';
 import { toast } from '../store.svelte';
 import { AI_DEFAULTS, numberOrFallback } from './aiNumbers';
 
@@ -51,6 +52,7 @@ export const aiState = $state({
     maxContext: null as number | null,
     error: '',
     loadingModel: false,
+    unloading: false,
     message: '',
   },
 });
@@ -241,6 +243,7 @@ export async function loadLocalModelStatus(force = false): Promise<void> {
       maxContext: null,
       error: '',
       loadingModel: false,
+      unloading: false,
       message: '',
     };
     return;
@@ -293,6 +296,40 @@ export async function reloadLocalModel(): Promise<void> {
     aiState.localModel.message = `加载失败：${(err as Error).message}`;
   } finally {
     aiState.localModel.loadingModel = false;
+  }
+}
+
+/**
+ * 卸载本机 LM Studio 模型，把它占的联动内存还给系统。
+ *
+ * 为什么需要这个按钮（2026-12-12 现场取证）：KikuSub 会主动把 27B 模型加载到
+ * LM Studio，而 LM Studio 用 `mmap+mlock` 把权重钉死在物理内存里（本机实测
+ * 16.16 GB）。原先界面上只有「加载 / 重载」，没有任何卸载入口——用户唯一能做的
+ * 就是手动去 LM Studio 面板里卸。这个按钮调 `POST /api/ai/local-model/unload`，
+ * `managed_only: false` 表示「卸配置里那个模型，无论是不是我们加载的」。
+ */
+export async function unloadLocalModel(): Promise<void> {
+  if (!aiState.cfg || aiState.localModel.unloading) return;
+  aiState.localModel.unloading = true;
+  aiState.localModel.message = '';
+  try {
+    const result = await memoryApi.unloadLocalModel({ managed_only: false });
+    if (result.ok) {
+      const count = result.unloaded?.length ?? 0;
+      aiState.localModel.message = count
+        ? `已卸载 ${count} 个实例，内存已归还`
+        : '模型本来就没加载';
+      toast(count ? '已卸载本地模型并释放内存' : '本地模型未加载');
+    } else {
+      aiState.localModel.message = `卸载失败：${result.error || result.reason || '未知原因'}`;
+      toast(aiState.localModel.message, 'error');
+    }
+    await loadLocalModelStatus(true);
+  } catch (err) {
+    aiState.localModel.message = `卸载失败：${(err as Error).message}`;
+    toast(aiState.localModel.message, 'error');
+  } finally {
+    aiState.localModel.unloading = false;
   }
 }
 

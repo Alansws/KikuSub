@@ -13,6 +13,7 @@
     setLocalContext,
     testAiConnection,
     toggleAutoArbitrate,
+    unloadLocalModel,
   } from '../../../lib/settings/aiConfig.svelte';
 
   const cfg = $derived(aiState.cfg);
@@ -111,6 +112,22 @@
         >
           {aiState.localModel.loadingModel ? '加载中…' : '加载 / 重载'}
         </MacButton>
+        <!--
+          卸载入口（2026-12-12 内存生命周期专项）：LM Studio 用 `mmap+mlock` 把权重
+          钉死在物理内存里（本机实测 16.16 GB 联动内存），原先界面上只有「加载」，
+          用户只能手动去 LM Studio 面板卸。已加载时才出现，避免在未加载状态下给一个
+          点了没反应的按钮。
+        -->
+        {#if aiState.localModel.loaded}
+          <MacButton
+            variant="ghost"
+            size="sm"
+            onclick={unloadLocalModel}
+            disabled={aiState.localModel.unloading}
+          >
+            {aiState.localModel.unloading ? '卸载中…' : '卸载释放内存'}
+          </MacButton>
+        {/if}
       </InsetRow>
     {/if}
 

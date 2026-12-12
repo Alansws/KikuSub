@@ -22,9 +22,8 @@ const {
   nativeTheme,
   shell,
 } = require('electron');
-const { spawn, spawnSync } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const fs = require('node:fs');
-const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -33,6 +32,8 @@ const skill = require('./skill.cjs');
 const cli = require('./cli.cjs');
 const windowmode = require('./windowmode.cjs');
 const isolation = require('./isolation.cjs');
+const { createSidecarLifecycle } = require('./sidecarLifecycle.cjs');
+const { createQuitCoordinator } = require('./quitCoordinator.cjs');
 const { createPrefs } = require('./prefs.cjs');
 const {
   deleteCleanupCandidates,
@@ -156,10 +157,6 @@ let firstRunPending = false;
 let startedNormally = false;
 /** 双击文件启动时，open-file 可能早于窗口/内核就绪；先存着，页面加载后再送。 */
 let pendingFile = null;
-/** 退出清理：用户确认前不能真正退出。 */
-let allowQuit = false;
-let quitFlow = null;
-let quitConfirming = false;
 
 // ---------------------------------------------------------------------------
 // 本机存储 / 偏好 / 日志（实现见 prefs.cjs）
@@ -601,169 +598,26 @@ function startSidecar() {
 let childRef = null;
 let resolvePending = null;
 
-/** sidecar 以 detached 启动，是进程组组长；负 pid 能一次覆盖它和 ffmpeg 等子进程。 */
-function killProcessGroup(child, signal) {
-  if (!child || !child.pid || process.platform === 'win32') return false;
-  try {
-    process.kill(-child.pid, signal);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function processGroupAlive(child) {
-  if (!child || !child.pid || process.platform === 'win32') return false;
-  try {
-    process.kill(-child.pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** 杀整棵 sidecar 进程树；组不存在时才退回只杀直接子进程。 */
-function killSidecarTree(child, signal) {
-  if (!child || !child.pid) return;
-  if (process.platform === 'win32') {
-    try {
-      spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F']);
-    } catch {
-      /* ignore */
-    }
-    return;
-  }
-  if (killProcessGroup(child, signal)) {
-    mainLog(`[sidecar] group ${signal} -> pid=${child.pid}`);
-    return;
-  }
-  mainLog(`[sidecar] group ${signal} failed，退回单进程 -> pid=${child.pid}`);
-  try {
-    child.kill(signal);
-  } catch {
-    /* 已退出 */
-  }
-}
-
-function stopSidecar() {
-  const child = childRef;
-  // 注意：`child.killed` 只表示「SIGTERM 发出去了」，不代表进程已退出。
-  // 用它判断会让 3 秒后的 SIGKILL 永远不执行，留下占着模型的孤儿进程。
-  if (!child) {
-    mainLog('[sidecar] stop skipped: no child');
-    return;
-  }
-  mainLog(`[sidecar] stop pid=${child.pid} exit=${child.exitCode} signal=${child.signalCode}`);
-  killSidecarTree(child, 'SIGTERM');
-  // 3 秒还没退就强杀，绝不留下孤儿进程占着模型/继续编码
-  setTimeout(() => {
-    if (child.exitCode === null && child.signalCode === null) {
-      killSidecarTree(child, 'SIGKILL');
-    } else if (processGroupAlive(child)) {
-      // sidecar 自己退了，但它启动的 ffmpeg 还在组里
-      killSidecarTree(child, 'SIGKILL');
-    }
-  }, 3000).unref?.();
-}
-
-/** 等 sidecar 与它的子进程都退出（最多 timeoutMs），退出清理删代理前必须等它停手。 */
-function stopSidecarAndWait(timeoutMs = 5000) {
-  return new Promise((resolve) => {
-    const child = childRef;
-    if (!child) {
-      resolve();
-      return;
-    }
-    let done = false;
-    let timer = null;
-    const finish = () => {
-      if (done) return;
-      done = true;
-      if (timer) clearInterval(timer);
-      resolve();
-    };
-    // 被信号杀掉时 exitCode 保持 null，只有 signalCode 有值。只判 exitCode 会让
-    // 这里永远等满 timeoutMs——sidecar 明明 0.3 秒就退了，用户却要盯着「正在启动
-    // 转写内核」的遮罩 5 秒才退出（⌘Q 卡顿的根因）。
-    const exited = () => child.exitCode !== null || child.signalCode !== null;
-    const check = () => {
-      if (exited() && !processGroupAlive(child)) finish();
-    };
-    child.once('exit', check);
-    timer = setInterval(check, 120);
-    timer.unref?.();
-    stopSidecar();
-    setTimeout(finish, timeoutMs).unref?.();
-  });
-}
-
 /**
- * 退出第一阶段：让内核把工作区**同步**刷盘，再允许进程消失。
+ * sidecar 进程树的生命周期（实现在 `sidecarLifecycle.cjs`，无 Electron 依赖）。
  *
- * 这是 K-1「退出两阶段 Flush」的主进程一侧。没有它，⌘Q 会在 900ms 防抖窗口
- * 里直接杀掉 sidecar，刚应用完的译文跟着进程蒸发。
- *
- * 三个约束，缺一个就会变成「⌘Q 卡住」：
- *  - 只在**已经握手成功**时发：`--port 0` 下没拿到 port 就没法发请求；
- *  - 硬超时 1500ms：内核侧在 lifespan shutdown 里还有一次 `flush_all()` 兜底，
- *    所以这里超时也不算丢数据，只是这一次请求没赶上；
- *  - 任何异常都 resolve，退出流程绝不能被它卡死。
+ * 这里只把「当前子进程」和「当前握手信息」喂进去。杀进程组、等进程树退出、
+ * 退出前刷盘、退出前卸载本机 LM Studio 模型都在那个模块里，因此可以被
+ * `desktop/test/quit-coordinator.test.cjs` 用 `node --test` 直接驱动。
  */
-function flushWorkspaceBeforeQuit(timeoutMs = 1500) {
-  return new Promise((resolve) => {
-    if (!sidecar || !sidecar.port || !sidecar.token) {
-      resolve(false);
-      return;
-    }
-    let settled = false;
-    const done = (ok) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      resolve(ok);
-    };
-    const payload = Buffer.from(JSON.stringify({ reason: 'quit', stop: true }));
-    let req = null;
-    try {
-      req = http.request(
-        {
-          host: '127.0.0.1',
-          port: sidecar.port,
-          path: '/api/session/flush',
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Content-Length': payload.length,
-            Authorization: `Bearer ${sidecar.token}`,
-          },
-        },
-        (res) => {
-          res.resume();
-          done(res.statusCode >= 200 && res.statusCode < 300);
-        },
-      );
-    } catch (err) {
-      mainLog(`[flush] request failed ${err && err.message ? err.message : err}`);
-      done(false);
-      return;
-    }
-    req.on('error', (err) => {
-      mainLog(`[flush] error ${err && err.message ? err.message : err}`);
-      done(false);
-    });
-    req.setTimeout(timeoutMs, () => {
-      try {
-        req.destroy();
-      } catch {
-        /* 已结束 */
-      }
-      done(false);
-    });
-    req.write(payload);
-    req.end();
-    const timer = setTimeout(() => done(false), timeoutMs);
-  });
-}
+const sidecarLifecycle = createSidecarLifecycle({
+  getChild: () => childRef,
+  getHandshake: () => sidecar,
+  log: mainLog,
+});
+
+const {
+  killSidecarTree,
+  stopSidecar,
+  stopSidecarAndWait,
+  flushWorkspaceBeforeQuit,
+  unloadLocalModelBeforeQuit,
+} = sidecarLifecycle;
 
 /** 改了模型目录后重启内核；渲染进程会收到 sidecar:down → sidecar:ready 并重新握手。 */
 function restartSidecar() {
@@ -878,19 +732,7 @@ function createWindow() {
 
   // 关窗口也走同一套清理：否则点红绿灯关闭会绕过 ⌘Q 的提示。
   win.on('close', (event) => {
-    if (allowQuit || quitting) return;
-    if (quitConfirming) {
-      event.preventDefault();
-      return;
-    }
-    if (quitFlow) {
-      event.preventDefault();
-      return;
-    }
-    const files = sessionCleanupCandidates();
-    if (!files.length) return;
-    event.preventDefault();
-    requestQuitCleanup('close', files);
+    if (quit.windowClose()) event.preventDefault();
   });
 
   win.on('closed', () => {
@@ -962,11 +804,9 @@ async function captureAndQuit() {
   } catch (err) {
     console.error('[shot] 失败', err);
   } finally {
-    quitting = true;
     // 不能只发信号就 app.exit：退出期间 sidecar 可能还在 spawn ffmpeg。
-    // 等整棵进程树真的退出（最多 4 秒，超时后 SIGKILL）再走。
-    await stopSidecarAndWait(4000);
-    app.exit(0);
+    // 统一走状态机的收尾路径（刷盘 → 卸载托管模型 → 等进程树退出 → 退出）。
+    await quit.executeFinalQuit({ kind: 'capture' });
   }
 }
 
@@ -981,60 +821,38 @@ function sessionCleanupCandidates() {
 }
 
 /**
- * 退出流程真正开始：先把「这是在退出」告诉渲染进程，再收起窗口。
+ * 退出状态机（实现在 `quitCoordinator.cjs`，无 Electron 依赖）。
  *
- * 没有这一步，`stopSidecar()` 触发的 `sidecar:down` 会让渲染层以为是内核崩溃，
- * 弹出「正在启动转写内核…」遮罩并清空会话，用户要对着它等 sidecar 收尾
- * （⌘Q 假死的表象）。退出时既要停掉这套重连 UI，也要立刻让窗口消失。
- */
-function beginQuitTeardown() {
-  quitting = true;
-  sendToRenderer('app:quitting');
-  if (win && !win.isDestroyed() && win.isVisible()) win.hide();
-}
-
-function finishQuit() {
-  allowQuit = true;
-  quitConfirming = false;
-  beginQuitTeardown();
-  quitFlow = null;
-  // 用户在退出面板点完「确认」后走这里：同样先刷盘再杀 sidecar。
-  // 不 await 到底也行（`app.quit()` 之后 `before-quit` 里 allowQuit 为真会直接
-  // stopSidecar），但显式串起来读代码的人不会误以为这里没管落盘。
-  flushWorkspaceBeforeQuit()
-    .catch(() => false)
-    .then(() => {
-      stopSidecar();
-      app.quit();
-    });
-}
-
-/**
- * 拦截退出，把清单交给渲染进程。
+ * 唯一的收尾路径是 `executeFinalQuit()`，顺序写死为：
+ *   flush(1500ms) → 卸载托管本地模型(2000ms) → stopSidecarAndWait(4000ms) → 删文件 → app.exit(0)
  *
- * 用原生 dialog 也能做，但 macOS 的 message box 只有一个 checkbox，无法满足
- * “逐个勾选要保留的文件”。这里用窗口内的模态面板，用户确认后再由主进程删。
+ * 两条逃生舱（2026-12-12 现场事故的直接修复）：
+ *  - 渲染层 1.5s 内没回 `quit:ack`（卡在 Svelte 异常循环里）→ 跳过模态框、
+ *    保留全部临时文件、直接退出，不再「等 5 分钟后反而取消退出」；
+ *  - 退出面板弹出期间 2 秒内再按一次 ⌘Q → 取消模态框、保留全部临时文件、强制退出。
  */
-function requestQuitCleanup(kind, files) {
-  if (quitFlow) return;
-  if (!win || win.isDestroyed() || win.webContents.isDestroyed()) {
-    // 没有窗口可问：宁可保留文件，也不在无人确认时删除
-    mainLog(`[quit] no window, keep ${files.length} temp files`);
-    finishQuit();
-    return;
-  }
-  quitFlow = { kind, files };
-  mainLog(`[quit] prompt kind=${kind} files=${files.length}`);
-  sendToRenderer('quit:prompt', { files });
-  // 用户一直不选：取消退出（不删任何文件），而不是替他做决定
-  quitFlow.timer = setTimeout(() => {
-    if (!quitFlow) return;
-    mainLog('[quit] prompt timeout, cancel quit');
-    quitFlow = null;
-    sendToRenderer('quit:cancelled');
-  }, 5 * 60 * 1000);
-  quitFlow.timer.unref?.();
-}
+const quit = createQuitCoordinator({
+  log: mainLog,
+  listCandidates: sessionCleanupCandidates,
+  deleteCandidates: deleteCleanupCandidates,
+  flush: () => flushWorkspaceBeforeQuit(1500),
+  unloadLocalModel: () => unloadLocalModelBeforeQuit(2000),
+  stopSidecar: () => stopSidecarAndWait(4000),
+  exitApp: (code) => app.exit(code),
+  sendToRenderer,
+  // 窗口已经没了就别再 hide：`win.hide()` 在 destroyed 窗口上会抛
+  hideWindow: () => {
+    if (win && !win.isDestroyed() && win.isVisible()) win.hide();
+  },
+  hasWindow: () => Boolean(win && !win.isDestroyed() && !win.webContents.isDestroyed()),
+  onAllowedQuit: () => {
+    // 安全模式里退出不能清零：下次启动还得提醒用户装修复版
+    if (startedNormally) clearLaunchFailures();
+  },
+  onTeardown: () => {
+    quitting = true;
+  },
+});
 
 // ---------------------------------------------------------------------------
 // 菜单
@@ -1516,42 +1334,19 @@ ipcMain.handle('setup:set-models-dir', (_event, chosen) => {
 });
 
 // ---- 退出清理 ----
-ipcMain.handle('quit:get', () => (quitFlow ? { files: quitFlow.files } : null));
-
-ipcMain.handle('quit:confirm', async (_event, keepPaths) => {
-  const flow = quitFlow;
-  if (!flow) return { ok: false, removed: 0, failed: 0 };
-  clearTimeout(flow.timer);
-  quitFlow = null;
-  quitConfirming = true;
-  // 先让 sidecar 停手（可能正在写代理/字幕），再删文件。
-  // 窗口在这里就收起：删除 + 等进程树退出期间不该再让用户看见任何界面状态。
-  beginQuitTeardown();
-  let result = { removed: 0, failed: 0, freed: 0, errors: [] };
-  try {
-    await stopSidecarAndWait(5000);
-    result = deleteCleanupCandidates(flow.files, Array.isArray(keepPaths) ? keepPaths : []);
-    mainLog(
-      `[quit] kind=${flow.kind} removed=${result.removed} failed=${result.failed} ` +
-        `freed=${result.freed} keep=${(keepPaths || []).length}`,
-    );
-    if (result.errors.length) mainLog(`[quit] delete errors ${result.errors.join(' | ')}`);
-  } catch (err) {
-    mainLog(`[quit] cleanup failed ${err && err.stack ? err.stack : err}`);
-  } finally {
-    // 无论删除是否成功都要退出；文件留在盘上比卡死在“清理中”好
-    finishQuit();
-  }
-  return { ok: true, removed: result.removed, failed: result.failed };
+// `quit:get`：页面可能比 before-quit 晚挂载，启动时补问一次当前待确认的清单。
+ipcMain.handle('quit:get', () => {
+  const files = quit.pendingFiles();
+  return files ? { files } : null;
 });
 
-ipcMain.handle('quit:cancel', () => {
-  if (!quitFlow) return;
-  clearTimeout(quitFlow.timer);
-  quitFlow = null;
-  mainLog('[quit] cancelled by user');
-  sendToRenderer('quit:cancelled');
-});
+// 渲染层收到 `quit:prompt` 后立刻回执：主进程据此确认「模态框真的挂出来了」，
+// 1.5s 内没有回执就按「渲染层卡死」处理（跳过模态框、保留文件、直接退出）。
+ipcMain.on('quit:ack', () => quit.ack());
+
+ipcMain.handle('quit:confirm', (_event, keepPaths) => quit.confirm(keepPaths));
+
+ipcMain.handle('quit:cancel', () => quit.cancel());
 
 ipcMain.handle('dev:seed', () => {
   console.log('[seed] 渲染进程来取种子:', devSeed ? 'ok' : 'null');
@@ -1729,37 +1524,10 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.on('before-quit', (event) => {
-    if (allowQuit) {
-      quitting = true;
-      // 安全模式里退出不能清零：下次启动还得提醒用户装修复版
-      if (startedNormally) clearLaunchFailures();
-      stopSidecar();
-      return;
-    }
-    // 正在清理 / 已经弹过面板：别重复弹，等这一次走完
-    if (quitConfirming || quitFlow) {
-      event.preventDefault();
-      return;
-    }
-    const files = sessionCleanupCandidates();
-    if (!files.length) {
-      // 没有临时文件要问，但 sidecar/ffmpeg 可能还在跑：先等进程树退出再退出。
-      // 先收起窗口并通知渲染层，别让 sidecar 的 down 事件弹成“正在启动转写内核”。
-      event.preventDefault();
-      quitConfirming = true;
-      beginQuitTeardown();
-      // 先让内核刷盘，再等它退出：顺序反了，刷盘请求发出去时进程已经在收尸。
-      flushWorkspaceBeforeQuit()
-        .catch(() => false)
-        .then(() => stopSidecarAndWait(5000))
-        .finally(() => {
-          allowQuit = true;
-          app.quit();
-        });
-      return;
-    }
-    event.preventDefault();
-    requestQuitCleanup('quit', files);
+    // 全部判定都在 `quitCoordinator.cjs` 里（纯逻辑、可单测）：
+    // allowQuit → 直接放行；面板/收尾中 → preventDefault（并处理双击 ⌘Q 逃生舱）；
+    // 无临时文件 → 直接走统一收尾路径；有临时文件 → 弹渲染层面板。
+    if (quit.beforeQuit()) event.preventDefault();
   });
 
   app.on('window-all-closed', () => {

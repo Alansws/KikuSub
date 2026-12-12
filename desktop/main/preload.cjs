@@ -95,7 +95,14 @@ contextBridge.exposeInMainWorld('kikusub', {
   setModelsDir: (modelsDir) => ipcRenderer.invoke('setup:set-models-dir', modelsDir),
 
   // 退出前清理：主进程发清单，渲染进程回传要保留的路径
-  onQuitPrompt: (cb) => on('quit:prompt', cb),
+  // 收到即回执（`quit:ack`）：主进程靠它判断「渲染层还活着、模态框挂得出来」。
+  // 1500ms 没有回执就按渲染层卡死处理——跳过模态框、保留全部临时文件、直接退出，
+  // 不再出现「⌘Q 被吞掉 5 分钟后反而取消退出」（2026-12-12 现场事故）。
+  onQuitPrompt: (cb) =>
+    on('quit:prompt', (payload) => {
+      ipcRenderer.send('quit:ack');
+      cb(payload);
+    }),
   onQuitCancelled: (cb) => on('quit:cancelled', cb),
   // 主进程已在退出：之后的 sidecar:down 是收尾，不是内核崩溃，别弹重启遮罩
   onQuitting: (cb) => on('app:quitting', cb),
