@@ -137,6 +137,7 @@ KikuSub 是一款 **macOS 原生专业媒体工作台（Native Pro Media Worksta
 | Display / Page Title | `20px / 28px` | `650` | `-0.02em` | 页面主标题 |
 | Section Title | `13px / 18px` | `600` | `-0.005em` | 分组标题（或分组卡外 `11.5px` `--ink-2`） |
 | Body / Control | `13px / 19px` | `400–500` | `0` | 控件标签、按钮、列表正文 |
+| Small / Badge | `12px / 17px` | `400–500` | `0` | 卡片副文案、徽标、紧凑按钮（`--fs-sm`） |
 | Cue Table | `13.5px / 20px` | `450` | `0.01em` | 核对台与 Diff 表日语正文 |
 | Cue Inspector | `19px / 28px` | `550` | `0.01em` | 检查器当前精修句 |
 | Meta / Timecode | `11px / 16px` | `400–500` | `0.01em` | 时间码、条号、计数、快捷键（**强制 `tabular-nums`**） |
@@ -161,13 +162,16 @@ KikuSub 是一款 **macOS 原生专业媒体工作台（Native Pro Media Worksta
 2. **Borderless Sidebar（`Sidebar.svelte`）**：展开 `220px` / 收起 `52px`。保留 4 段任务组（`准备`、`核对`、`原文`、`交付`，无 `01–04` 编号前缀）与 `⌘1..⌘8` 绑定；底部**工具区**放三件不带段号的东西——个人词库（`⌘9`，条目右侧显示实时词条数）、风格校准（无全局键）、设置（`⌘,`）。选中态为无边框柔和主题色半透明圆角填充（`--sb-active-bg`：Light `11%` / Dark `18%` `--accent-ui`），文字与图标为高可读 `--accent-text`、字重 `600`。**绝对禁止鼠标点击后残留 `:focus` 边框或 `inset box-shadow`**，仅纯键盘导航 `:focus-visible` 显示焦点提示。
 3. **`SegmentedControl.svelte`**：凹槽背景 `--well`，内边距 `2px`，圆角 `7px`。选项高度 `24px`（`sm`）/ `26px`（`md`），未选中透明无边框，选中态为 `--raise` 浮起滑块 + `--shadow-seg` + `--ink` 字重 `550`。
 4. **`InsetGroup.svelte` & `InsetRow.svelte`**：圆角 `10px`，`--surface` 底色 + `--shadow-card`。行最小高度 `40px`（紧凑 `36px`），水平内边距 `16px`，左短标（可选 `InfoTooltip`）+ 右侧对齐控件；行间 `0.5px` `var(--line-2)` 分割线左缩进 `16px`。
-5. **`MacButton.svelte`**：统一按钮原语，4 种变体：`primary`（`--accent` 实心 + 白字）、`secondary`（macOS Push Button：`--raise` + `1px` `--btn-line` + `--shadow-btn`）、`ghost`（透明，Hover 浮现 `--fill`）、`destructive`（`--danger` 文字或危险实心确认）；3 种尺寸：`sm (24px)` / `md (28px)` / `lg (32px)`。
-6. **`PopoverControl.svelte`**：通过 `portal` 挂载至 `document.body` 并基于 `getBoundingClientRect()` 实时计算视口碰撞与边缘夹紧（`--raise`、`12px` 圆角、`--shadow-pop`、点击外部与 `Esc` 自动关闭，内部操作不意外关闭）。
-7. **`ModalSheet.svelte`**：居中模态浮窗（`--scrim` 遮罩、`--raise`、`12px` 圆角、标题区 + 内容区 + 右对齐按钮区、`Esc` 关闭）。
-8. **`FloatingPill.svelte`**：暗色毛玻璃 HUD 悬浮胶囊（`--hud-bg` + `--hud-blur` + `--hud-border` + `--hud-shadow` + `999px` 圆角），绝对定位悬浮，不引发布局高度跳动。
-9. **`InfoTooltip.svelte`**：`14px` 轻量 `ⓘ` 图标触发，通过 `portal` 挂载至 `document.body` 并带视口边缘防溢出与自动翻转，悬停或聚焦浮现深色说明气泡。
-10. **`FloatingPreferencesWindow.svelte`**：独立悬空、可按住标题栏自由拖动的 macOS 偏好设置浮动窗口（默认 `720px × 620px`），浮于当前工作区上方且无遮罩阻挡，支持 `Esc` / 关闭钮收起。
-11. **`WindowDropOverlay.svelte`**：全窗口原生拖拽高亮遮罩（居中半透明提示卡片 + 强调色内描边），替代导入页的网页虚线框。
+5. **`MacButton.svelte`**：统一按钮原语，5 变体 `primary`（`--accent` 实心 + 白字）/ `secondary`（`--raise` + `1px` `--btn-line` + `--shadow-btn`）/ `ghost`（透明，Hover `--fill`）/ `link`（`--accent-text` 无底无框，Hover 下划线；只给跳转/查看/打开）/ `destructive`；3 尺寸 `sm 24px` / `md 28px` / `lg 32px`。
+6. **`IconButton.svelte`**：纯图标按钮，`label: string` **必填**，自动输出 `aria-label` 与 `title`（`hint` 拼进 title）；`active` → `aria-pressed`；`sm 24` / `md 28` / `lg 32`。
+7. **`Badge.svelte`**：只读徽标，`tone="ok | warn | bad | info | neutral"` + 可选 `count`（`tabular-nums`）。**禁 `cursor: pointer` 与 `:hover`**——不能点的东西不许有按钮外形。
+8. **`TabBar.svelte`**：下划线页签（`role="tablist"` / `role="tab"` / `aria-selected` / 左右键），用于多面板容器分层，避免与子区 `SegmentedControl` 叠成两道凹槽。
+9. **`PopoverControl.svelte`**：通过 `portal` 挂载至 `document.body` 并基于 `getBoundingClientRect()` 实时计算视口碰撞与边缘夹紧（`--raise`、`12px` 圆角、`--shadow-pop`、点击外部与 `Esc` 自动关闭，内部操作不意外关闭）。
+10. **`ModalSheet.svelte`**：居中模态浮窗（`--scrim` 遮罩、`--raise`、`12px` 圆角、标题区 + 内容区 + 右对齐按钮区、`Esc` 关闭）。
+11. **`FloatingPill.svelte`**：暗色毛玻璃 HUD 悬浮胶囊（`--hud-bg` + `--hud-blur` + `--hud-border` + `--hud-shadow` + `999px` 圆角），绝对定位悬浮，不引发布局高度跳动。
+12. **`InfoTooltip.svelte`**：`14px` 轻量 `ⓘ` 图标触发，通过 `portal` 挂载至 `document.body` 并带视口边缘防溢出与自动翻转，悬停或聚焦浮现深色说明气泡。
+13. **`FloatingPreferencesWindow.svelte`**：独立悬空、可按住标题栏自由拖动的 macOS 偏好设置浮动窗口（默认 `720px × 620px`），浮于当前工作区上方且无遮罩阻挡，支持 `Esc` / 关闭钮收起。
+14. **`WindowDropOverlay.svelte`**：全窗口原生拖拽高亮遮罩（居中半透明提示卡片 + 强调色内描边），替代导入页的网页虚线框。
 
 ---
 

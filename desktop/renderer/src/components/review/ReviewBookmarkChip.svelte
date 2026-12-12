@@ -49,6 +49,12 @@
 
 <div class="bk-wrap">
   {#if hasBookmark}
+    <!--
+      2026-12（§1.2 列表头右簇）：它**可点**（跳回断点），但原来是「只读蓝色状态
+      胶囊」的长相 —— 没有跳转图标、hover 只换描边。现在补 `target` 跳转图标 +
+      hover 浮起反馈，让它一眼看出是个能按的入口。高度仍是 20px，
+      表头零额外高度约束不变（用户曾否决 26px 独立条）。
+    -->
     <button
       class="bk-chip"
       onclick={() => gotoBookmark()}
@@ -57,6 +63,7 @@
     >
       <span class="bk-rule" aria-hidden="true"></span>
       <span class="bk-label">{label}</span>
+      <span class="bk-jump" aria-hidden="true"><Icon name="target" size={9} /></span>
     </button>
     <!-- 铅笔 = 更新 / 推进（不跳回）；图标从徽章本体里独立出来，避免两件事共用一个热区 -->
     <MacButton
@@ -119,14 +126,16 @@
     background: var(--accent-soft);
     color: var(--accent);
   }
-  /* 徽章 = 一枚安静的标签：蓝铅笔色的细线 + 句号位置，不抢「当前句」的朱线。 */
+  /* 徽章 = 一枚**能按**的标签：蓝铅笔色的细线 + 句号位置 + 跳转图标。
+     2026-12 补交互态：hover 时描边变实、底色提亮、整枚上浮 0.5px —— 与只读
+     `Badge`（永不 hover、永不 cursor:pointer）在「遮住文字只看外形」时分开。 */
   .bk-chip {
     appearance: none;
     display: inline-flex;
     align-items: center;
     gap: 5px;
     height: 20px;
-    padding: 0 7px 0 0;
+    padding: 0 6px 0 0;
     border: 1px solid var(--accent-line);
     border-radius: 10px;
     background: var(--accent-soft);
@@ -136,10 +145,28 @@
     line-height: 1;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
-    cursor: pointer;
+    cursor: default;
+    transition:
+      border-color var(--dur-fast) var(--ease),
+      background var(--dur-fast) var(--ease),
+      transform var(--dur-fast) var(--ease);
   }
   .bk-chip:hover {
     border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    transform: translateY(-0.5px);
+  }
+  .bk-chip:focus-visible {
+    outline: 2px solid var(--accent-ring);
+    outline-offset: 1px;
+  }
+  .bk-jump {
+    display: inline-flex;
+    align-items: center;
+    opacity: 0.72;
+  }
+  .bk-chip:hover .bk-jump {
+    opacity: 1;
   }
   .bk-rule {
     width: 3px;

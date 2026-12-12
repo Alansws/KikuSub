@@ -168,18 +168,23 @@
   <MacButton variant="ghost" size="sm" class="mini-text" onclick={onFit} title="显示全片">全景</MacButton>
   <MacButton variant="ghost" size="sm" class="mini-text" onclick={onFocusPlayhead} title="聚焦到播放头并放大">聚焦</MacButton>
   <div class="grow"></div>
+  <!--
+    跟随是**布尔开关**（§2.3「布尔开关状态」一栏）：工具栏里用
+    `MacButton ghost` 的标准 pressed 态（`--accent-soft` + `--accent-text`），
+    不再私写白色凸起胶囊。
+  -->
   <MacButton
     variant="ghost"
     size="sm"
     active={follow}
     ariaPressed={follow}
-    class="follow-pill {follow ? 'on' : ''}"
+    class="follow-pill"
     onclick={onToggleFollow}
     title={follow
       ? '跟随中：播放与跳转时保持播放头在视窗内；缩放/平移不会关闭它'
       : '开启后，播放或跳转字幕时波形会跟随播放头'}
   >
-    <i></i>{follow ? '跟随中' : '跟随'}
+    <i aria-hidden="true"></i>{follow ? '跟随中' : '跟随'}
   </MacButton>
 
   <ChapterDraftBar />
@@ -372,14 +377,15 @@
   .grow {
     flex: 1;
   }
-  /* 跟随是「开关」，不是「选中项」：开 = 白色凸起胶囊（分段控件同一套语法）+
-     一颗蓝点，关 = 透明 + 灰点。蓝底只在主操作上，这里不涂。 */
+  /* 跟随是「开关」，走 MacButton 的标准 pressed 态（`--accent-soft` 底 +
+     `--accent-text` 字，由 `active` 属性提供）。原来这里自绘了白色凸起胶囊 +
+     `--shadow-seg` —— 那是**分段控件的选中语法**，混在左侧扁平的 ghost 工具
+     （全景 / 聚焦）旁边看着像「误激活」。这里只留小圆点与紧凑内边距。 */
   .transport :global(.follow-pill) {
     flex: 0 0 auto;
     gap: 5px;
     padding: 0 var(--sp-2);
     font-size: 11.5px;
-    color: var(--ink-3);
   }
   .transport :global(.follow-pill i) {
     width: 5px;
@@ -387,15 +393,7 @@
     border-radius: 50%;
     background: var(--ink-muted);
   }
-  .transport :global(.follow-pill:hover) {
-    color: var(--ink-2);
-  }
-  .transport :global(.follow-pill.on) {
-    background: var(--raise);
-    color: var(--ink);
-    box-shadow: var(--shadow-seg);
-  }
-  .transport :global(.follow-pill.on i) {
+  .transport :global(.follow-pill.ui-btn-active i) {
     background: var(--accent-ui);
   }
   .tl-spacer {

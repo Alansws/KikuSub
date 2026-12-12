@@ -43,21 +43,31 @@
           <span>OmniVoice</span>
           <InfoTooltip text={hintText} placement="right" label="音色克隆说明" />
         </div>
-        <div class="feature-purpose">零样本克隆 · 可选</div>
+        <!--
+          R3 状态跟标题走，右侧只放操作。
+          已安装状态由名称旁绿点表达；未安装时的容量说明是**弱元信息纯文本**
+          （不带底色/边框/圆角，见 §2.2「元信息」），不再是一颗像按钮的胶囊。
+        -->
+        <div class="feature-purpose">
+          零样本克隆 · 可选{#if !installed}<span class="feature-size">需下载 {tts.engine?.approx_label ?? '约 3.3 GB'}</span>{/if}
+        </div>
       </div>
     </div>
 
     <div class="feature-act">
-      <span class="status-chip" class:ok={installed}>
-        {installed ? '已安装' : (tts.engine?.approx_label ?? '约 3.3 GB')}
-      </span>
       <div class="feature-buttons">
         {#if installed}
           <MacButton variant="secondary" size="sm" onclick={onOpenDir}>
             <Icon name="folder" size={11} />打开模型目录
           </MacButton>
-          <MacButton variant="ghost" size="sm" onclick={onDownloadTts} disabled={running || ttsPrefs.checking}>
-            {ttsPrefs.checking ? '校验中…' : '校验 / 补齐'}
+          <MacButton
+            variant="secondary"
+            size="sm"
+            onclick={onDownloadTts}
+            disabled={running || ttsPrefs.checking}
+            title="检查模型文件，缺失时自动下载"
+          >
+            {ttsPrefs.checking ? '校验中…' : '校验文件'}
           </MacButton>
         {:else}
           <MacButton variant="primary" size="sm" onclick={onDownloadTts} disabled={running || !packageReady}>
@@ -69,11 +79,18 @@
     </div>
   </div>
 
+  <!--
+    使用流程（R4 非交互元素禁止按钮外形）。
+    2026-12 之前这里是三颗 `--well` 底 + `--rad-control` 圆角 + `chevron-right`
+    的「凹槽步骤」，遮住文字只看外形与导航面包屑/按钮完全一致，用户会去点。
+    现在：无底色、无圆角、无 hover，序号是描边小圆圈（不填充），箭头用 `→`。
+    `›` 只留给导航与展开。
+  -->
   <div class="feature-flow" aria-label="使用步骤">
     <span class="step"><span class="step-n">1</span>切 <b>3–10s</b> 音频</span>
-    <span class="step-arrow"><Icon name="chevron-right" size={11} /></span>
+    <span class="step-arrow" aria-hidden="true">→</span>
     <span class="step"><span class="step-n">2</span>克隆声线</span>
-    <span class="step-arrow"><Icon name="chevron-right" size={11} /></span>
+    <span class="step-arrow" aria-hidden="true">→</span>
     <span class="step"><span class="step-n">3</span>朗读日文</span>
   </div>
 
@@ -127,8 +144,14 @@
   }
   .feature-purpose {
     margin-top: 2px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--ink-3);
+  }
+  /* 未安装时的容量是**纯文本元信息**：无底色、无边框、无圆角。 */
+  .feature-size {
+    margin-left: var(--sp-2);
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
   }
   .state-dot {
     width: 6px;
@@ -147,65 +170,48 @@
     gap: var(--sp-2);
     margin-left: auto;
   }
-  .status-chip {
-    display: inline-flex;
-    align-items: center;
-    height: 22px;
-    padding: 0 var(--sp-2);
-    border-radius: var(--rad-control);
-    background: var(--warn-soft);
-    color: var(--warn);
-    font-size: var(--fs-label);
-    white-space: nowrap;
-  }
-  .status-chip.ok {
-    background: var(--success-soft);
-    color: var(--success);
-  }
   .feature-buttons {
     display: flex;
     align-items: center;
     gap: 6px;
   }
+  /* 步骤条：**无底色、无圆角、无 hover**（R4）。只有描边序号 + `→`。 */
   .feature-flow {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--sp-2);
     flex-wrap: wrap;
     padding: var(--sp-2) var(--sp-4) var(--sp-3);
     border-top: 0.5px solid var(--line-2);
+    font-size: var(--fs-label);
+    color: var(--ink-2);
   }
   .step {
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    height: 24px;
-    padding: 0 var(--sp-2);
-    border-radius: var(--rad-control);
-    background: var(--well);
-    color: var(--ink-2);
-    font-size: var(--fs-label);
     white-space: nowrap;
   }
   .step b {
     color: var(--ink);
     font-weight: 600;
+    font-variant-numeric: tabular-nums;
   }
+  /* 序号：--ink-3 描边小圆圈，**不填充底色**。 */
   .step-n {
     width: 14px;
     height: 14px;
     border-radius: 50%;
-    background: var(--raise);
-    box-shadow: inset 0 0 0 1px var(--line);
+    border: 1px solid var(--ink-3);
     display: grid;
     place-items: center;
-    font-size: 10px;
-    color: var(--ink-2);
+    font-size: 9.5px;
+    line-height: 1;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
   }
   .step-arrow {
     color: var(--ink-3);
-    display: grid;
-    place-items: center;
     flex: 0 0 auto;
   }
   .feature-progress {

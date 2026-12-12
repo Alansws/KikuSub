@@ -93,10 +93,14 @@
   .fg-count {
     appearance: none;
     height: 18px;
-    padding: 0 5px;
-    border: 1px solid transparent;
+    padding: 0 6px;
+    /* 2026-12（R4 反向用法）：这枚**能点**，所以必须有按钮边界 ——
+       常驻 1px 描边 + 极淡底，与只读 `Badge`（无边框、无 hover、无 pointer）
+       在「遮住文字只看外形」时就能分开。原来它是无底无框的纯字，用户
+       以为「⚑ 19」只是状态计数。 */
+    border: 1px solid color-mix(in srgb, var(--warn) 26%, transparent);
     border-radius: var(--rad-pill);
-    background: transparent;
+    background: var(--warn-soft);
     color: var(--warn);
     font: inherit;
     font-size: 10px;
@@ -105,17 +109,24 @@
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    cursor: pointer;
+    cursor: default;
     white-space: nowrap;
+    transition:
+      background var(--dur-fast) var(--ease),
+      border-color var(--dur-fast) var(--ease);
   }
   .fg-count:hover {
-    background: var(--warn-soft);
-    border-color: color-mix(in srgb, var(--warn) 26%, transparent);
+    background: color-mix(in srgb, var(--warn) 20%, transparent);
+    border-color: color-mix(in srgb, var(--warn) 44%, transparent);
   }
-  /* 筛选态：实心一点的胶囊，让人一眼看出「列表被筛过」。 */
+  .fg-count:focus-visible {
+    outline: 2px solid var(--accent-ring);
+    outline-offset: 1px;
+  }
+  /* 筛选态：描边与底再深一档，让人一眼看出「列表被筛过」。 */
   .fg-count.on {
-    background: var(--warn-soft);
-    border-color: color-mix(in srgb, var(--warn) 34%, transparent);
+    background: color-mix(in srgb, var(--warn) 24%, transparent);
+    border-color: color-mix(in srgb, var(--warn) 52%, transparent);
   }
   .fg-num {
     letter-spacing: 0;

@@ -1,12 +1,23 @@
 <script lang="ts">
   /**
    * 「引擎与模型」页顶部的本机总览看板（640px InsetGroup 质感）。
+   *
+   * 2026-12（前端设计规范 §1.1 / P0-3）：
+   * - 只读硬件参数一律 `Badge`（无 hover / 无 pointer / 无阴影）；
+   * - 「加速状态未知」不再是长得像徽标的可点 `.chip`（用户看不出能点），
+   *   拆成 `Badge「加速状态未知」` + 明确 `link` 动作「检测加速」（R4）；
+   * - 模型目录去等宽字体（R6），改 `formatDisplayPath`（`~` 缩写 + 中间省略），
+   *   完整路径留在 `title`；页底那条游离的 `.eng-footnote` 已删除，
+   *   目录的「在访达中显示」「更改」两个入口收到这里的 footer（R5 + R7）；
+   * - footer 按钮统一档位：`运行首次配置`(primary) / `重新检测`(secondary) /
+   *   跳转类(link)，不再 secondary 与 ghost 并排（R1）。
    */
   import Icon from '../../Icon.svelte';
-  import { InsetGroup, MacButton } from '../../ui';
+  import { Badge, InsetGroup, MacButton } from '../../ui';
   import StorageMeter from './StorageMeter.svelte';
   import type { EngineInfo, SettingsPayload } from '../../../lib/api';
   import type { UsageSummary } from '../../../lib/settings/engineMetrics';
+  import { formatDisplayPath } from '../../../lib/formatPath';
   import { chipLabel, ffmpegVersion, hardware, memoryText } from '../../../lib/settings/hardware.svelte';
   import { warmupKernel } from '../../../lib/settings/memory.svelte';
   import { deviceChipHint, deviceChipLabel, deviceHeadline, deviceState } from '../../../lib/settings/deviceState';
@@ -20,7 +31,8 @@
     busy = false,
     onSetup,
     onRefresh,
-    onOpenModels,
+    onRevealModels,
+    onChangeDir,
   }: {
     engines: EngineInfo[];
     usage: UsageSummary;
@@ -30,7 +42,8 @@
     busy?: boolean;
     onSetup: () => void;
     onRefresh: () => void;
-    onOpenModels: () => void;
+    onRevealModels: () => void;
+    onChangeDir: () => void;
   } = $props();
 
   const installedCount = $derived(engines.filter((engine) => engine.installed).length);
@@ -43,6 +56,7 @@
   const devState = $derived(deviceState(runtime?.device));
   const isMps = $derived(devState === 'mps');
   const deviceUnknown = $derived(devState === 'unknown');
+  const shortDir = $derived(formatDisplayPath(modelsDir));
   let probing = $state(false);
 
   async function probeAccel() {
@@ -54,12 +68,6 @@
     } finally {
       probing = false;
     }
-  }
-
-  function shortPath(value: string): string {
-    if (!value) return '—';
-    const parts = value.split('/').filter(Boolean);
-    return parts.length <= 2 ? value : `…/${parts.slice(-2).join('/')}`;
   }
 </script>
 
@@ -74,37 +82,36 @@
         <b>{chip}</b>
         <span>{arch}{isMps ? ' · MPS 加速' : ''}</span>
       </div>
+      <!-- 只读参数一律 Badge；能点的只有一个明确的 link 动作。 -->
       <div class="hero-chips">
+        <Badge tone={deviceUnknown ? 'warn' : isMps ? 'ok' : 'warn'}>
+          {deviceChipLabel(runtime?.device)}{deviceUnknown ? '' : ` ${deviceChipHint(runtime?.device)}`}
+        </Badge>
         {#if deviceUnknown}
-          <button
-            type="button"
-            class="chip chip-btn"
-            onclick={probeAccel}
+          <MacButton
+            variant="link"
+            size="sm"
+            class="probe-accel"
             disabled={probing}
+            onclick={probeAccel}
             title="预热推理内核，拿到精确的加速状态（首次转写也会快一步）"
           >
-            <b>{probing ? '检测中…' : deviceChipLabel(runtime?.device)}</b>
-            {probing ? '' : deviceChipHint(runtime?.device)}
-          </button>
-        {:else}
-          <span class="chip" class:ok={isMps} class:warn={!isMps}>
-            <b>{deviceChipLabel(runtime?.device)}</b>
-            {deviceChipHint(runtime?.device)}
-          </span>
+            {probing ? '检测中…' : '检测加速'}
+          </MacButton>
         {/if}
         {#if memory}
-          <span class="chip"><b>{memory}</b> 内存</span>
+          <Badge tone="neutral">{memory} 内存</Badge>
         {/if}
         {#if runtime?.python}
-          <span class="chip">Python <b>{runtime.python}</b></span>
+          <Badge tone="neutral">Python {runtime.python}</Badge>
         {/if}
         {#if ffmpeg?.ok}
-          <span class="chip">ffmpeg <b>{ffmpegVersion(ffmpeg.version)}</b></span>
+          <Badge tone="neutral">ffmpeg {ffmpegVersion(ffmpeg.version)}</Badge>
         {:else}
-          <span class="chip warn">ffmpeg 未找到</span>
+          <Badge tone="warn">ffmpeg 未找到</Badge>
         {/if}
         {#if runtime?.version}
-          <span class="chip">v{runtime.version}</span>
+          <Badge tone="neutral">v{runtime.version}</Badge>
         {/if}
       </div>
     </div>
@@ -118,15 +125,37 @@
         <span class="stat-k">已启用</span>
         <span class="stat-v">{enabledCount} 个</span>
       </div>
-      <div class="stat">
-        <span class="stat-k">模型目录</span>
-        <span class="stat-v mono" title={modelsDir}>{shortPath(modelsDir)}</span>
-      </div>
     </div>
   </div>
 
   <div class="hero-meter">
     <StorageMeter {usage} />
+  </div>
+
+  <!--
+    模型目录一行（R5 内容不出容器 / R7 能跳转就给入口）。
+    原来这条信息以等宽完整绝对路径飘在整页最底部（`.eng-footnote`），
+    既跑出卡片、又暴露用户名、还写着「可在『环境与诊断』里更改」却不给入口。
+    现在收进卡片 footer：sans + `~` 缩写 + 省略号 + 完整路径进 tooltip，
+    行尾直接给两个跳转入口。
+  -->
+  <div class="hero-path">
+    <span class="path-k">模型目录</span>
+    <span class="path-v" title={modelsDir || '—'}>{shortDir}</span>
+    <span class="path-acts">
+      <MacButton
+        variant="link"
+        size="sm"
+        onclick={onRevealModels}
+        disabled={!modelsDir}
+        title="在访达中打开模型目录"
+      >
+        在访达中显示
+      </MacButton>
+      <MacButton variant="link" size="sm" onclick={onChangeDir} title="前往「环境与诊断」修改模型目录">
+        更改
+      </MacButton>
+    </span>
   </div>
 
   <div class="hero-foot">
@@ -136,9 +165,10 @@
     <MacButton variant="secondary" size="sm" onclick={onRefresh} disabled={busy}>
       <Icon name="refresh" size={11} />{busy ? '检测中…' : '重新检测'}
     </MacButton>
-    <MacButton variant="ghost" size="sm" onclick={onOpenModels} disabled={!modelsDir}>
-      <Icon name="folder" size={11} />打开模型根目录
-    </MacButton>
+    <!--
+      「打开模型根目录」已删：上面的模型目录行已有「在访达中显示」，同一件事
+      给两个入口属于重复（§0.4 内容不重复展示）。
+    -->
     <span class="foot-note">本地处理，不上传</span>
   </div>
 </InsetGroup>
@@ -157,7 +187,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    font-size: 11px;
+    font-size: var(--fs-label);
     font-weight: 600;
     letter-spacing: 0.04em;
     color: var(--ink-3);
@@ -193,27 +223,13 @@
   .hero-chips {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     gap: 6px;
     margin-top: var(--sp-2);
   }
-  /* 三态里的「待检测」是可点的：点一下预热内核拿精确值，所以外观仍像 chip。 */
-  .chip-btn {
-    border: 0;
-    font: inherit;
-    font-size: 12px;
-    cursor: pointer;
-    background: var(--fill-2, var(--fill));
-  }
-  .chip-btn:hover:not(:disabled) {
-    background: var(--fill-3, var(--fill));
-  }
-  .chip-btn:disabled {
-    cursor: progress;
-    opacity: 0.7;
-  }
   .hero-stats {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: var(--sp-3);
     padding-top: var(--sp-2);
     border-top: 0.5px solid var(--line-2);
@@ -225,7 +241,7 @@
     min-width: 0;
   }
   .stat-k {
-    font-size: 11px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
   }
   .stat-v {
@@ -234,16 +250,38 @@
     color: var(--ink);
     font-variant-numeric: tabular-nums;
   }
-  .stat-v.mono {
-    font-family: var(--font-mono);
-    font-size: 12px;
+  .hero-meter {
+    padding: var(--sp-3) var(--sp-4);
+    border-top: 0.5px solid var(--line-2);
+  }
+  .hero-path {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-4);
+    border-top: 0.5px solid var(--line-2);
+    min-width: 0;
+    font-size: var(--fs-label);
+  }
+  .path-k {
+    flex: 0 0 auto;
+    color: var(--ink-3);
+  }
+  /* 路径用 sans（R6）：`--font-mono` 白名单不含普通页面的文件夹路径。 */
+  .path-v {
+    flex: 1 1 auto;
+    min-width: 0;
+    color: var(--ink-2);
+    font-family: var(--font-sans);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .hero-meter {
-    padding: var(--sp-3) var(--sp-4);
-    border-top: 0.5px solid var(--line-2);
+  .path-acts {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-3);
+    flex: 0 0 auto;
   }
   .hero-foot {
     display: flex;
@@ -255,7 +293,7 @@
   }
   .foot-note {
     margin-left: auto;
-    font-size: 11px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
     white-space: nowrap;
   }

@@ -3,7 +3,7 @@
    * 单张转写引擎卡：--surface 卡片 + 阴影，能力指标 + 底部操作区。
    */
   import Icon from '../../Icon.svelte';
-  import { InfoTooltip, MacButton } from '../../ui';
+  import { Badge, InfoTooltip, MacButton, ToggleSwitch } from '../../ui';
   import ProgressBar from '../../ProgressBar.svelte';
   import CapabilityMeter from './CapabilityMeter.svelte';
   import EngineDetails from './EngineDetails.svelte';
@@ -58,26 +58,20 @@
         {#if engine.languages?.length}
           <div class="card-langs" aria-label="支持语种">
             {#each engine.languages as lang (lang)}
-              <span class="lang-pill">{lang}</span>
+              <Badge tone="neutral">{lang}</Badge>
             {/each}
           </div>
         {/if}
       </div>
       <div class="card-badges">
         {#if active && engine.enabled}
-          <span class="live"><i class="live-dot"></i>在用</span>
+          <Badge tone="info">在用</Badge>
         {/if}
-        <button
-          type="button"
-          class="switch"
-          class:on={engine.enabled}
-          role="switch"
-          aria-checked={engine.enabled}
-          aria-label={`${engine.enabled ? '停用' : '启用'} ${engine.label}`}
+        <ToggleSwitch
+          checked={engine.enabled}
+          label={`${engine.enabled ? '停用' : '启用'} ${engine.label}`}
           onclick={onToggle}
-        >
-          <span class="knob"></span>
-        </button>
+        />
       </div>
     </div>
 
@@ -123,17 +117,18 @@
         {/if}
       </span>
       <span class="foot-spacer"></span>
-      <button
-        type="button"
+      <MacButton
+        variant="ghost"
+        size="sm"
         class="detail-btn"
-        class:open
-        aria-expanded={open}
-        aria-controls={`eng-detail-${engine.key}`}
+        active={open}
+        ariaExpanded={open}
+        ariaControls={`eng-detail-${engine.key}`}        title={open ? '收起详情' : '展开详情（路径、HF 仓库、支持语种）'}
         onclick={() => (open = !open)}
       >
         详情
-        <span class="chev"><Icon name="chevron-down" size={11} /></span>
-      </button>
+        <span class="chev" class:open><Icon name="chevron-down" size={11} /></span>
+      </MacButton>
       {#if !engine.installed}
         <MacButton
           variant="primary"
@@ -141,11 +136,11 @@
           disabled={primaryDisabled}
           onclick={onDownload}
           title={engine.downloadable
-            ? '下载缺失权重；已安装但缺文件时等价于校验 / 补齐（进度在卡内）'
+            ? '下载缺失的模型权重（进度显示在卡内）'
             : '该引擎需要手动放置权重'}
         >
           <Icon name="export" size={11} />
-          {engine.downloadable ? (failed ? '重试下载' : '下载 / 补齐') : '需手动安装'}
+          {engine.downloadable ? (failed ? '重试下载' : '下载模型') : '需手动安装'}
         </MacButton>
       {:else if failed}
         <MacButton variant="primary" size="sm" disabled={primaryDisabled} onclick={onDownload}>
@@ -212,8 +207,8 @@
   }
   .card-purpose {
     margin-top: 2px;
-    font-size: 12px;
-    line-height: 17px;
+    font-size: var(--fs-sm);
+    line-height: var(--lh-sm);
     color: var(--ink-2);
   }
   .card-langs {
@@ -221,18 +216,6 @@
     flex-wrap: wrap;
     gap: var(--sp-1);
     margin-top: var(--sp-2);
-  }
-  .lang-pill {
-    display: inline-flex;
-    align-items: center;
-    height: 18px;
-    padding: 0 6px;
-    border-radius: var(--rad-control);
-    background: var(--fill);
-    color: var(--ink-2);
-    font-size: 11px;
-    line-height: 1;
-    white-space: nowrap;
   }
   .state-dot {
     width: 6px;
@@ -250,24 +233,6 @@
     gap: 6px;
     flex: 0 0 auto;
   }
-  .live {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-    height: 20px;
-    padding: 0 7px;
-    border-radius: var(--rad-control);
-    background: var(--accent-soft);
-    color: var(--accent-text);
-    font-size: 11px;
-    font-weight: 600;
-  }
-  .live-dot {
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-    background: var(--accent);
-  }
   .caps {
     display: flex;
     flex-direction: column;
@@ -282,8 +247,8 @@
     align-items: baseline;
     justify-content: space-between;
     gap: var(--sp-2);
-    font-size: 11px;
-    line-height: 16px;
+    font-size: var(--fs-label);
+    line-height: var(--lh-label);
   }
   .spec-k {
     color: var(--ink-3);
@@ -317,31 +282,18 @@
   .foot-spacer {
     margin-left: auto;
   }
-  .detail-btn {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    font: inherit;
+  /* 详情展开器：MacButton ghost + 现有 `.detail-btn` 钩子（布局脚本按它取元素）。 */
+  .card-foot :global(.detail-btn) {
     font-size: var(--fs-label);
     color: var(--ink-2);
-    display: inline-flex;
-    align-items: center;
     gap: var(--sp-1);
-    height: 24px;
-    padding: 0 6px;
-    border-radius: var(--rad-control);
-    cursor: default;
-  }
-  .detail-btn:hover {
-    background: var(--fill);
-    color: var(--ink);
   }
   .chev {
     display: grid;
     place-items: center;
     transition: transform var(--dur) var(--ease);
   }
-  .detail-btn.open .chev {
+  .chev.open {
     transform: rotate(180deg);
   }
 

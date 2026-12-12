@@ -60,6 +60,12 @@
   --lh-cue-inspector: 28px;
   --fs-label: 11px;
   --lh-label: 16px;
+  /* 12px 这一档：卡片副文案、徽标、紧凑按钮。2026-12 之前全站有 727 处
+     `font-size: 12px` 字面量却**没有令牌可引用**，只能手写数字（无法被
+     style-drift / ui-hygiene 守卫统计，也改不动主题）。补上 `--fs-sm` 后
+     迁移是棘轮式的：只降不升，不一次性硬爆全仓。 */
+  --fs-sm: 12px;
+  --lh-sm: 17px;
   --fs-mono: 11px;
   --lh-mono: 16px;
   --fs-control: 13px;

@@ -22,7 +22,7 @@
   import QaPanel from './QaPanel.svelte';
   import ChaptersPanel from './ChaptersPanel.svelte';
   import CuePane from './inspector/CuePane.svelte';
-  import { MacButton, SegmentedControl, type SegmentOption } from './ui';
+  import { IconButton, TabBar, type SegmentOption } from './ui';
   import {
     app,
     loadTtsVoices,
@@ -104,29 +104,28 @@
 </script>
 
 <aside class="inspector" class:hidden={!app.inspectorOpen}>
+  <!--
+    顶层三页签用 `TabBar`（下划线），**不是** `SegmentedControl`（凹槽）：
+    `CuePane` 里「原文 / 译文 / 双语」是互斥持久状态、正该是分段控件，
+    两层凹槽上下紧贴时用户分不清哪一层切面板（R9 / §2.3）。
+    `itemClass="insp-tab"` 是兼容钩子 —— `tools/shots/` 下 9 个脚本按它取页签。
+  -->
   <div class="insp-tabs">
-    <div class="insp-seg-wrap">
-      <SegmentedControl
-        options={tabOptions}
-        value={app.inspectorTab}
-        size="sm"
-        block
-        itemClass="insp-tab"
-        ariaLabel="右侧面板"
-        onchange={(v) => setInspectorTab(v as 'cue' | 'qa' | 'chapters')}
-      />
-    </div>
-    <MacButton
-      variant="ghost"
-      size="sm"
-      icon
+    <TabBar
+      options={tabOptions}
+      value={app.inspectorTab}
+      itemClass="insp-tab"
+      ariaLabel="右侧面板"
+      onchange={(v) => setInspectorTab(v as 'cue' | 'qa' | 'chapters')}
+    />
+    <IconButton
       class="ins-close"
+      label="收起检查器"
+      hint="Esc"
       onclick={() => (app.inspectorOpen = false)}
-      title="收起检查器（Esc）"
-      ariaLabel="收起检查器"
     >
       <Icon name="close" size={11} />
-    </MacButton>
+    </IconButton>
   </div>
   <!-- 三页签按需挂载后保活：切换页签不销毁子树，保留子页签、筛选与滚动位置。 -->
   <div class="insp-pane ins-scroll" class:pane-hidden={app.inspectorTab !== 'cue'}>
@@ -182,16 +181,20 @@
     max-width: 100%;
     overflow: hidden;
     display: flex;
-    align-items: center;
+    align-items: stretch;
     gap: var(--sp-1);
     height: 44px;
     padding: 0 var(--sp-3);
     border-bottom: 0.5px solid var(--line);
     background: var(--bg-inspector);
   }
-  .insp-seg-wrap {
+  /* 页签条自己吃掉剩余宽度（下划线要落到 44px 条底），关闭钮固定在最右。 */
+  .insp-tabs > :global(.ui-tabbar) {
     flex: 1 1 auto;
     min-width: 0;
+  }
+  .insp-tabs :global(.ui-tab) {
+    font-size: var(--fs-sm);
   }
   /* 只有紧凑模式的抽屉才需要显式的关闭入口（桌面由工具栏开关控制） */
   .insp-tabs :global(.ins-close) {

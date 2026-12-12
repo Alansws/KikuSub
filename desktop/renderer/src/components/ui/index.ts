@@ -1,5 +1,7 @@
+export { default as Badge } from './Badge.svelte';
 export { default as CheckBox } from './CheckBox.svelte';
 export { default as FloatingPill } from './FloatingPill.svelte';
+export { default as IconButton } from './IconButton.svelte';
 export { default as InfoTooltip } from './InfoTooltip.svelte';
 export { default as InsetGroup } from './InsetGroup.svelte';
 export { default as InsetRow } from './InsetRow.svelte';
@@ -8,6 +10,7 @@ export { default as ModalSheet } from './ModalSheet.svelte';
 export { default as PopoverControl } from './PopoverControl.svelte';
 export { default as SegmentedControl } from './SegmentedControl.svelte';
 export { default as SelectControl } from './SelectControl.svelte';
+export { default as TabBar } from './TabBar.svelte';
 export { default as ToggleSwitch } from './ToggleSwitch.svelte';
 export { default as WindowDropOverlay } from './WindowDropOverlay.svelte';
 export type { SegmentOption } from './types';

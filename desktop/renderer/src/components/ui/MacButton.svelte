@@ -2,7 +2,7 @@
   import type { Snippet } from 'svelte';
   import type { HTMLButtonAttributes } from 'svelte/elements';
 
-  type Variant = 'primary' | 'secondary' | 'ghost' | 'destructive' | 'toolbar';
+  type Variant = 'primary' | 'secondary' | 'ghost' | 'destructive' | 'toolbar' | 'link';
   type Size = 'sm' | 'md' | 'lg';
 
   let {
@@ -17,6 +17,7 @@
     ariaLabel = undefined,
     ariaExpanded = undefined,
     ariaPressed = undefined,
+    ariaControls = undefined,
     ariaHaspopup = undefined,
     el = $bindable<HTMLButtonElement | null>(null),
     class: extraClass = '',
@@ -35,6 +36,8 @@
     ariaLabel?: string;
     ariaExpanded?: boolean;
     ariaPressed?: boolean;
+    /** 展开/收起类按钮要指向它控制的区域 id（disclosure 语义）。 */
+    ariaControls?: string;
     ariaHaspopup?: HTMLButtonAttributes['aria-haspopup'];
     el?: HTMLButtonElement | null;
     class?: string;
@@ -55,6 +58,7 @@
   aria-label={ariaLabel}
   aria-expanded={ariaExpanded}
   aria-pressed={ariaPressed}
+  aria-controls={ariaControls}
   aria-haspopup={ariaHaspopup}
   {onclick}
   {...rest}
@@ -87,7 +91,7 @@
   .ui-btn-sm {
     height: 24px;
     padding: 0 var(--sp-2);
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .ui-btn-md {
     height: 28px;
@@ -150,6 +154,38 @@
     color: var(--accent-text);
   }
 
+  /* 链接档（2026-12 前端设计规范 · §2.1 Link）。
+     用于「更改」「在访达中显示」这类**跳转/查看/打开**入口：无底无框，
+     只有强调色文字，hover 出现下划线。
+
+     它和 `ghost` 的区别不是深浅，而是**语义**：ghost 是「在这里做一件事」，
+     link 是「去别处」。规范里写死了 link 不许执行改数据的动作，否则用户
+     会以为自己只是跳过去看一眼，结果数据被改了。 */
+  .ui-btn-link {
+    height: auto;
+    padding: 0;
+    gap: var(--sp-1);
+    background: transparent;
+    color: var(--accent-text);
+    border: 1px solid transparent;
+    box-shadow: none;
+    text-decoration: none;
+    text-underline-offset: 2px;
+  }
+  .ui-btn-link:hover:not(:disabled) {
+    background: transparent;
+    color: var(--accent-text);
+    text-decoration: underline;
+  }
+  .ui-btn-link:disabled {
+    color: var(--ink-3);
+  }
+  .ui-btn-link.ui-btn-sm,
+  .ui-btn-link.ui-btn-md,
+  .ui-btn-link.ui-btn-lg {
+    font-size: var(--fs-sm);
+  }
+
   .ui-btn-destructive {
     background: var(--raise);
     color: var(--danger);
@@ -182,7 +218,7 @@
     height: 26px;
     padding: 0 var(--sp-2);
     gap: 5px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     color: var(--ink-2);
     background: transparent;
     border: 1px solid transparent;

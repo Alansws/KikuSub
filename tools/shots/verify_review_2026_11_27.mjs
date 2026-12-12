@@ -294,6 +294,8 @@ const EVAL = String.raw`
     );
     let monitorLabel = document.querySelector('.proxy-state')?.textContent.trim() ?? '';
     let monitorTitle = document.querySelector('.proxy-state')?.getAttribute('title') ?? '';
+    /** 点顶栏胶囊是否触发过访达定位（新契约：必须是 0，只读徽标不许有隐藏点击）。 */
+    let capsuleRevealed = -1;
     let monitorMenu2 = [];
     let monitorLabel2 = '';
     const revealed = [];
@@ -306,7 +308,18 @@ const EVAL = String.raw`
       await sleep(1500);
       monitorLabel = document.querySelector('.proxy-state')?.textContent.trim() ?? '';
       monitorTitle = document.querySelector('.proxy-state')?.getAttribute('title') ?? '';
-      document.querySelector('.proxy-state')?.click();
+      // 2026-12（§1.2 方案 A）：顶栏 `.proxy-state` 已改成**纯只读 Badge**，
+      // 「在访达中显示」搬到 `⋯` 菜单里。这里改为点菜单项 —— 顺带守住
+      // 「胶囊不再有隐藏点击」这条新契约（见下方 check）。
+      capsuleRevealed = (() => {
+        document.querySelector('.proxy-state')?.click();
+        return revealCalls.length;
+      })();
+      document.querySelector('.more')?.click();
+      await sleep(200);
+      [...document.querySelectorAll('.more-menu .menu-item')]
+        .find((n) => n.textContent.includes('在访达中显示'))
+        ?.click();
       await sleep(300);
       revealed.push(...revealCalls);
       document.querySelector('.more')?.click();
@@ -414,6 +427,7 @@ const EVAL = String.raw`
       monitorMenu,
       monitorLabel,
       monitorTitle,
+      capsuleRevealed,
       revealed,
       monitorMenu2,
       monitorLabel2,
@@ -650,9 +664,14 @@ if (result.bridgeStub) {
     result.monitorTitle,
   );
   check(
-    '点胶囊在 Finder 定位当前监看文件（桥被替换成记录器）',
+    '⋯ 菜单「在访达中显示」能定位当前监看文件（桥被替换成记录器）',
     result.revealed.some((p) => p.endsWith('monitor.mp4')),
     result.revealed,
+  );
+  check(
+    '顶栏监看胶囊是只读徽标：点它不触发访达定位（隐藏点击已消除）',
+    result.capsuleRevealed === 0,
+    result.capsuleRevealed,
   );
   check(
     '清除选择后回到自动监看（原始画面）',

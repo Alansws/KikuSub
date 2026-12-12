@@ -16,7 +16,7 @@
   import Icon from './Icon.svelte';
   import EngineSwitch from './EngineSwitch.svelte';
   import SidebarToggle from './SidebarToggle.svelte';
-  import { MacButton, PopoverControl } from './ui';
+  import { Badge, MacButton, PopoverControl } from './ui';
   import { sidebarPrefs } from '../lib/sidebarPrefs.svelte';
   import PunctCleanPanel from './PunctCleanPanel.svelte';
   import { openFillerPanel } from '../lib/fillerClean.svelte';
@@ -128,7 +128,7 @@
             ? `${n} 条主稿`
             : '待转写';
       case 'review':
-        return n ? '时间轴锁定 · 逐句核对' : '还没有字幕';
+        return n ? '逐句核对时间轴和文本' : '还没有字幕';
       case 'dual':
         return '只读比较 · 编辑回核对台';
       case 'polish':
@@ -138,9 +138,12 @@
       case 'translate':
         return '译文平行轨 · 不改原文';
       case 'export':
-        return n ? '字幕 / 成片' : '字幕 / 成片';
+        // 2026-12（§1.2 顶栏副标题）：原来是死三元 `n ? '字幕 / 成片' : '字幕 / 成片'`，
+        // 两个分支一模一样且用 `/` 并列碎片。改成一整句自然短语。
+        return n ? '导出字幕或压制成片' : '先导入字幕再导出';
       case 'report':
-        return app.report ? '任务详报' : '任务详报';
+        // 页名已经是「任务详报」，副标题再写一遍等于重复。空串即不渲染。
+        return '';
       case 'prompts':
         return '模板与占位符管理';
       case 'settings':
@@ -219,18 +222,26 @@
     <span class="doc-title">{app.media?.name ?? 'KikuSub'}</span>
   </div>
 
-  <!-- 监看代理状态：轻量胶囊，只在核对屏出现 -->
+  <!--
+    监看画面状态：**纯只读徽标**（2026-12 §1.2 顶栏「原始画面」胶囊，方案 A）。
+    原来它是 `<button class="proxy-state">`，点一下会在访达里显示当前监看文件，
+    但外观与只读状态圆点胶囊完全一致 —— 用户猜不到点它会开访达（隐藏点击）。
+    现在：读状态只用 Badge（无 hover / 无 pointer / 无阴影），
+    「在访达中显示」搬到 `⋯` 菜单里成为一个有文字的明确菜单项。
+  -->
   {#if app.view === 'review' && app.media}
-    <button
-      class="proxy-state"
-      class:busy={proxyBusy}
-      class:ready={!proxyBusy && app.media.proxy_ready}
-      class:warn={!proxyBusy && !app.media.proxy_ready && app.media.needs_proxy}
-      onclick={() => void revealMonitorFile()}
+    <Badge
+      class="proxy-state {proxyBusy
+        ? 'busy'
+        : app.media.proxy_ready
+          ? 'ready'
+          : app.media.needs_proxy
+            ? 'warn'
+            : ''}"
+      tone={proxyBusy ? 'info' : app.media.proxy_ready ? 'ok' : app.media.needs_proxy ? 'warn' : 'neutral'}
       title={proxyBusy
         ? proxyHint
-        : `在 Finder 中显示当前核对台正在播放的文件：${monitorName}`}
-      aria-label="在 Finder 中显示当前监看文件"
+        : `当前核对台正在播放：${monitorName}（在「⋯」菜单里可在访达中显示）`}
     >
       <i class="ps-dot" aria-hidden="true"></i>
       {#if proxyBusy}
@@ -244,7 +255,7 @@
       {:else}
         <span>原始画面</span>
       {/if}
-    </button>
+    </Badge>
   {/if}
 
   <!-- 我在哪：页名 + 这一页的状态。居中，是标题栏唯一的「导航」信息。
@@ -414,6 +425,25 @@
                 <span class="mi-sub">清除选择</span>
               </button>
             {/if}
+            <!--
+              2026-12（§1.2 方案 A）：「在访达中显示当前监看文件」原来挂在顶栏那颗
+              看起来像只读胶囊的 `.proxy-state` 上（隐藏点击）。顶栏胶囊改成纯只读
+              Badge 之后，这个能力搬到这里 —— 有文字、有图标、在菜单里，用户找得到。
+            -->
+            <button
+              class="menu-item"
+              role="menuitem"
+              onclick={() => {
+                moreOpen = false;
+                void revealMonitorFile();
+              }}
+              disabled={!app.media}
+              title={`在访达中显示当前核对台正在播放的文件：${monitorName}`}
+            >
+              <Icon name="folder" size={12} />
+              <span class="mi-label">在访达中显示</span>
+              <span class="mi-sub">监看文件</span>
+            </button>
 
             <div class="mi-sep" role="separator"></div>
 
@@ -921,34 +951,15 @@
     color: var(--ink-3);
   }
 
-  /* 监看代理状态：22px 高的小胶囊，和片名同一行 */
-  .proxy-state {
-    appearance: none;
+  /* 监看画面状态：只读 Badge，和片名同一行。
+     2026-12 起它**不再可点**（原先是隐藏点击开访达），所以这里没有 hover、
+     没有 focus 环、没有 cursor: pointer —— 只剩形状与间距的微调。 */
+  .titlebar :global(.proxy-state) {
     flex: 0 0 auto;
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
     height: 22px;
-    padding: 0 var(--sp-2);
-    border: 1px solid var(--line);
     border-radius: 11px;
-    background: transparent;
-    color: var(--ink-3);
-    font: inherit;
-    font-size: 11px;
-    line-height: 1;
-    white-space: nowrap;
-    transition:
-      border-color var(--dur-fast) var(--ease),
-      color var(--dur-fast) var(--ease);
-  }
-  .proxy-state:hover {
-    border-color: var(--accent-line);
-    color: var(--accent-text);
-  }
-  .proxy-state:focus-visible {
-    outline: 2px solid var(--accent-ring);
-    outline-offset: 1px;
+    gap: 5px;
+    font-size: var(--fs-label);
   }
   .ps-dot {
     width: 5px;

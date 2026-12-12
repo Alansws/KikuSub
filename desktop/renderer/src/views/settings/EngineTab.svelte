@@ -31,6 +31,7 @@
     type UsageInput,
   } from '../../lib/settings/engineMetrics';
   import { openPath } from '../../lib/settings/paths.svelte';
+  import { selectSettingsTab } from '../../lib/settings/nav.svelte';
 
   let showEngineSetup = $state(false);
 
@@ -83,7 +84,8 @@
   {busy}
   onSetup={() => (showEngineSetup = true)}
   {onRefresh}
-  onOpenModels={() => openPath(modelsDir)}
+  onRevealModels={() => window.kikusub.revealInFinder(modelsDir)}
+  onChangeDir={() => selectSettingsTab('env')}
 />
 
 {#if settings.error}
@@ -193,11 +195,6 @@
   </div>
 {/if}
 
-<p class="eng-footnote">
-  模型目录：<span class="eng-path" title={modelsDir}>{modelsDir || '—'}</span>
-  （可在「环境与诊断」里更改）。
-</p>
-
 {#if showEngineSetup}
   <EngineSetup
     ondone={() => {
@@ -233,15 +230,5 @@
     margin: var(--sp-4) 0 0;
     font-size: var(--fs-label);
     color: var(--ink-3);
-  }
-  .eng-footnote {
-    margin: var(--sp-4) 0 0;
-    font-size: var(--fs-label);
-    line-height: 1.6;
-    color: var(--ink-3);
-    word-break: break-all;
-  }
-  .eng-path {
-    font-family: var(--font-mono);
   }
 </style>

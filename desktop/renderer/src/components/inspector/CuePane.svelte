@@ -14,7 +14,7 @@
    */
   import { onMount, tick } from 'svelte';
   import Icon from '../Icon.svelte';
-  import { MacButton, SegmentedControl, type SegmentOption } from '../ui';
+  import { IconButton, MacButton, SegmentedControl, type SegmentOption } from '../ui';
   import ReviewAssistant from './ReviewAssistant.svelte';
   import TtsControls from './TtsControls.svelte';
   import TrackBar from './TrackBar.svelte';
@@ -262,15 +262,19 @@
         </span>
       {/if}
       {#if srcMetrics.hasNewline}
-        <button
-          type="button"
+        <!-- 「合为单行」是**动作**，所以保留按钮外形（R4 只禁止非交互元素长按钮）。
+             迁到 MacButton ghost 后不再私写 `appearance/border/background`；
+             `.flat-btn` 类名保留 —— verify_phase4_inspector 按它计数（必须仍是 2）。 -->
+        <MacButton
+          variant="ghost"
+          size="sm"
           class="flat-btn"
           onmousedown={(e) => e.preventDefault()}
           onclick={flattenSource}
           title="去掉句内硬换行合并为单行（⌘Z 可撤回）"
         >
           合为单行
-        </button>
+        </MacButton>
       {/if}
     </div>
   </div>
@@ -291,15 +295,16 @@
         </span>
       {/if}
       {#if trMetrics.hasNewline}
-        <button
-          type="button"
+        <MacButton
+          variant="ghost"
+          size="sm"
           class="flat-btn"
           onmousedown={(e) => e.preventDefault()}
           onclick={flattenTarget}
           title="去掉译文句内硬换行合并为单行（⌘Z 可撤回）"
         >
           合为单行
-        </button>
+        </MacButton>
       {/if}
       {#if cue?.text.trim()}
         <!--
@@ -321,16 +326,16 @@
             记入风格校准
           </MacButton>
         {:else}
-          <button
-            type="button"
+          <!-- 纯图标动作 → `IconButton`（`label` 必填，自动出 aria-label + title）。 -->
+          <IconButton
             class="style-star"
-            data-style-capture
+            label="记入风格校准"
+            hint="这句没有 AI 初译也可以先收一条，⌘↵ 提交"
             onclick={() => openStyleCapture()}
-            title="记入风格校准：这句没有 AI 初译也可以先收一条（⌘↵ 提交）"
-            aria-label="记入风格校准"
+            data-style-capture
           >
             <Icon name="star" size={11} />
-          </button>
+          </IconButton>
         {/if}
       {/if}
       <MacButton
@@ -533,6 +538,7 @@
     <div class="tts-slot">
       <TtsControls index={play.selected} />
     </div>
+    <span class="act-sep" aria-hidden="true"></span>
     <MacButton
       variant="ghost"
       size="sm"
@@ -568,24 +574,28 @@
       复制：348px 的检查器里，6 个按钮全带文字会溢出右缘
       （verify_phase4_inspector.mjs:326 断言 maxRight <= inspectorRect.right + 1）。
       这一枚是纯图标 + tooltip —— 它本来就不是高频动作（⌘C 也能做）。
+      2026-12：迁到 `IconButton`，`label` 必填，aria-label 与 title 由原语保证。
     -->
-    <MacButton
-      variant="ghost"
-      size="sm"
-      icon
+    <IconButton
+      label="复制这句字幕"
+      hint={formatCombo(comboOf('review.copyCue'))}
       data-copy-cue
       onclick={() => copySelectedCue()}
-      title={`复制这句的字幕文本与时长（${formatCombo(comboOf('review.copyCue'))}）`}
-      ariaLabel="复制这句字幕"
     >
       <Icon name="copy" size={12} />
-    </MacButton>
+    </IconButton>
+    <span class="act-sep" aria-hidden="true"></span>
+    <!--
+      删除：受 50 步统一撤销 `⌘Z` 保护的单条编辑删除（R10）。
+      视觉隔离 + hover 显危险色，**不弹 ConfirmSheetHost** —— 精校是高频流，
+      每次删一句都弹窗会打断。它保持 ghost 尺寸，不撑爆 348px。
+    -->
     <MacButton
       variant="ghost"
       size="sm"
       class="cue-act cue-del"
       onclick={remove}
-      title="删除此句"
+      title="删除此句（可 ⌘Z 撤销）"
       ariaLabel="删除此句"
     >
       <Icon name="trash" size={11} /><span>删除</span>
@@ -709,23 +719,22 @@
     color: var(--danger);
     font-weight: 600;
   }
-  .flat-btn {
-    appearance: none;
-    border: 1px solid color-mix(in srgb, var(--warn) 36%, transparent);
-    background: var(--warn-soft);
-    color: var(--warn);
+  /* 「合为单行」：MacButton ghost + 告警色皮肤（它是动作，保留按钮外形）。 */
+  .edit-metrics :global(.flat-btn) {
     height: 18px;
     padding: 0 5px;
     border-radius: 4px;
-    font: inherit;
+    border: 1px solid color-mix(in srgb, var(--warn) 36%, transparent);
+    background: var(--warn-soft);
+    color: var(--warn);
     font-size: 10.5px;
     font-weight: 500;
     line-height: 16px;
-    cursor: pointer;
     white-space: nowrap;
   }
-  .flat-btn:hover {
+  .edit-metrics :global(.flat-btn:hover:not(:disabled)) {
     background: color-mix(in srgb, var(--warn) 22%, transparent);
+    color: var(--warn);
   }
 
   .cue-text {
@@ -779,25 +788,16 @@
     padding: 0 5px;
     font-size: 11px;
   }
-  /* 无 AI 初译时的常驻「记入风格校准」小星：与 ai-btn 同高，只占 20px。 */
-  .style-star {
-    appearance: none;
+  /* 无 AI 初译时的常驻「记入风格校准」小星：与 ai-btn 同高，只占 20px。
+     IconButton 默认 ghost 皮肤已含 hover 反馈，这里只压尺寸。 */
+  .edit-metrics :global(.style-star) {
     flex: 0 0 auto;
     width: 20px;
     height: 20px;
-    display: grid;
-    place-items: center;
-    padding: 0;
-    border: 0;
     border-radius: 4px;
-    background: transparent;
     color: var(--ink-3);
-    cursor: default;
-    transition:
-      color var(--dur) var(--ease),
-      background var(--dur) var(--ease);
   }
-  .style-star:hover {
+  .edit-metrics :global(.style-star:hover:not(:disabled)) {
     color: var(--accent-text);
     background: var(--accent-soft);
   }
@@ -855,6 +855,14 @@
     gap: var(--sp-1);
     margin-top: var(--sp-2);
     min-width: 0;
+  }
+  /* 分组细竖线：宽 1px、上下各留 2px，用负外边距吃掉 flex gap，
+     所以每条只增加 1px 宽度（348px 检查器一行 6 个按钮，宽度很紧）。 */
+  .cue-actions .act-sep {
+    flex: 0 0 1px;
+    align-self: stretch;
+    margin: 2px -2px;
+    background: var(--line-2);
   }
   .cue-actions :global(.listen-orig),
   .cue-actions :global(.focus-cue),

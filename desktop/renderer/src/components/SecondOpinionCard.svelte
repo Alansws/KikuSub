@@ -12,7 +12,7 @@
   import Icon from './Icon.svelte';
   import ArbitrationCard from './ArbitrationCard.svelte';
   import CopyTextButton from './CopyTextButton.svelte';
-  import { InfoTooltip, MacButton } from './ui';
+  import { Badge, InfoTooltip, MacButton, SelectControl } from './ui';
   import { jobBusy } from '../lib/jobState';
   import {
     app,
@@ -204,35 +204,38 @@
       <InfoTooltip text={tip} placement="top" label="三版对照说明" />
       <div class="so-pick">
         {#if candidates.length}
-          <label
-            class="so-select-wrap"
+          <!--
+            P0-5：下拉迁到 `SelectControl`（外壳包原生 select，`--raise` 底 +
+            `--btn-line` 边 + `--shadow-btn`），淘汰原来灰底 `--well` 的
+            `.so-select-wrap` 私写外壳。`selectClass="so-select"` 是**兼容钩子**，
+            自动化脚本按它取值，不许删。
+          -->
+          <SelectControl
+            value={readyEngine}
+            size="md"
+            selectClass="so-select"
+            ariaLabel="复核引擎"
             title="选一个引擎当「另一个引擎」：只列与当前稿同语种、支持窗口复核的引擎"
+            onchange={onEngineChange}
           >
-            <select
-              class="so-select"
-              value={readyEngine}
-              onchange={onEngineChange}
-              aria-label="复核引擎"
-            >
-              {#if !readyEngine}
-                <option value="" disabled>未就绪</option>
-              {/if}
-              {#each candidates as engine (engine.key)}
-                <option
-                  value={engine.key}
-                  disabled={!engine.enabled || !engine.installed}
-                  title={engine.label}
-                >
-                  {engine.shortLabel}{engine.enabled ? '' : ' · 已停用'}{engine.installed
-                    ? ''
-                    : ' · 未下载'}
-                </option>
-              {/each}
-            </select>
-            <Icon name="chevron-down" size={10} />
-          </label>
+            {#if !readyEngine}
+              <option value="" disabled>未就绪</option>
+            {/if}
+            {#each candidates as engine (engine.key)}
+              <option
+                value={engine.key}
+                disabled={!engine.enabled || !engine.installed}
+                title={engine.label}
+              >
+                {engine.shortLabel}{engine.enabled ? '' : ' · 已停用'}{engine.installed
+                  ? ''
+                  : ' · 未下载'}
+              </option>
+            {/each}
+          </SelectControl>
         {/if}
       </div>
+      <!-- 标题行两个入口同档（都 ghost）：展开多轮对话 / 收起本卡。 -->
       <MacButton
         variant="ghost"
         size="sm"
@@ -243,6 +246,17 @@
         <Icon name="display" size={11} />
         <span>展开对话</span>
       </MacButton>
+      {#if has}
+        <MacButton
+          variant="ghost"
+          size="sm"
+          class="so-collapse"
+          onclick={() => dismissAlternative()}
+          title="收起这一句的三版对照（不写回字幕）"
+        >
+          收起
+        </MacButton>
+      {/if}
     </div>
 
     {#if running}
@@ -314,11 +328,11 @@
               <span class="so-name">{readyShort}</span>
             </span>
             {#if !text.trim() && !altText.trim()}
-              <span class="so-badge same">两版均无内容</span>
+              <Badge tone="ok">两版均无内容</Badge>
             {:else if diff.equal}
-              <span class="so-badge same">两版一致</span>
+              <Badge tone="ok">两版一致</Badge>
             {:else}
-              <span class="so-badge diff">{diff.hunks} 处不同</span>
+              <Badge tone="warn">{diff.hunks} 处不同</Badge>
             {/if}
             <MacButton
               variant="ghost"
@@ -356,6 +370,11 @@
         </article>
       </div>
 
+      <!--
+        有结果态操作行：`primary` 只有一个（采用 B 版，真正写回字幕），
+        `再听一遍` 是同档次要动作（secondary）。`收起` 已移到标题行，
+        避免这里 ghost 与 secondary 混排（R1）。
+      -->
       <div class="so-actions">
         <MacButton
           variant="primary"
@@ -375,7 +394,6 @@
             ? `用 ${readyLabel} 重新听这一句（换引擎要重新加载模型，约 20–40 秒）`
             : '没有可用的复核引擎'}
         >{retryLabel}</MacButton>
-        <MacButton variant="ghost" size="sm" onclick={() => dismissAlternative()}>收起</MacButton>
       </div>
     {:else}
       {#if failed}
@@ -383,7 +401,7 @@
       {/if}
       <MacButton
         variant="secondary"
-        size="md"
+        size="sm"
         class="so-run"
         onclick={run}
         disabled={busy}
@@ -462,46 +480,10 @@
     font-size: 11px;
     color: var(--ink-2);
   }
-  .so-select-wrap {
-    position: relative;
-    display: flex;
-    align-items: center;
-    height: 24px;
-    border: 1px solid var(--well-line);
-    border-radius: var(--rad-control);
-    background: var(--well);
-  }
-  .so-select {
-    appearance: none;
-    -webkit-appearance: none;
-    width: 100%;
-    height: 100%;
-    min-width: 0;
+  /* 下拉的皮肤由 `SelectControl` 提供（--raise 底 / --btn-line 边 / --shadow-btn）。
+     这里只限宽：348px 检查器里它和「展开对话 / 收起」并排在标题行。 */
+  .so-pick :global(.so-select) {
     max-width: 132px;
-    padding: 0 19px 0 var(--sp-2);
-    border: 0;
-    border-radius: 6px;
-    background: transparent;
-    color: var(--ink);
-    font: inherit;
-    font-size: 12px;
-    line-height: 16px;
-    cursor: pointer;
-    text-overflow: ellipsis;
-  }
-  .so-select:disabled {
-    color: var(--ink-3);
-    cursor: default;
-  }
-  .so-select:focus-visible {
-    outline: 2px solid var(--accent-ring);
-    outline-offset: 1px;
-  }
-  .so-select-wrap > :global(svg) {
-    position: absolute;
-    right: 6px;
-    pointer-events: none;
-    color: var(--ink-3);
   }
 
   .so-progress {
@@ -600,24 +582,6 @@
     background: var(--accent);
   }
 
-  .so-badge {
-    flex: 0 0 auto;
-    height: 17px;
-    padding: 0 6px;
-    border-radius: var(--rad-pill);
-    font-size: 10px;
-    line-height: 17px;
-    font-weight: 600;
-    white-space: nowrap;
-  }
-  .so-badge.diff {
-    color: var(--warn);
-    background: var(--warn-soft);
-  }
-  .so-badge.same {
-    color: var(--success);
-    background: var(--success-soft);
-  }
 
   .so-card-head :global(.so-tts) {
     height: 22px;

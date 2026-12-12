@@ -119,7 +119,7 @@
   }
   .ui-select-sm .ui-select-native {
     height: 20px;
-    font-size: 12px;
+    font-size: var(--fs-sm);
   }
   .ui-select-native:hover:not(:disabled) {
     background: var(--raise-hover);
