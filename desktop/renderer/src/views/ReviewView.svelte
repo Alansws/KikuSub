@@ -60,12 +60,8 @@
   import { isTypingTarget } from '../lib/typing';
   import { flushCueDraftForCanvas } from '../lib/cueDraftCommit';
   import { takeCanvasFocus } from '../lib/reviewFocus';
-  import {
-    BLANK_FRAME_TIMEOUT_MS,
-    hasDecodedFrame,
-    needsBlankFrameWatch,
-    videoGateState,
-  } from '../lib/videoFallback';
+  import { videoGateState } from '../lib/videoFallback';
+  import { useBlankFrameWatch } from '../lib/blankFrameWatch.svelte';
   import {
     type CueBlock,
     clampCueDrag,
@@ -155,11 +151,6 @@
   let peaksSpan = $state(0);
   let loadingPeaks = $state(false);
   let videoFailed = $state(false);
-  /** 已经解出第一帧：黑屏兜底计时据此取消，提示也就不会再出现。 */
-  let videoDecoded = $state(false);
-  /** container / codec 片子的兜底计时已到；首帧一到立刻清掉。 */
-  let blankTimedOut = $state(false);
-  let blankTimer: number | undefined;
   let scrollTop = $state(0);
   let viewH = $state(0);
   let waveW = $state(0);
@@ -239,6 +230,16 @@
   // 有代理就走代理：Chromium 解不开 MKV / HEVC，原片喂进去只会黑屏。
   const src = $derived(monitorSrc(app.media));
   const proxyBusy = $derived(proxyJobBusy());
+  // 黑屏兜底计时（容器卡死时 `<video>` 可能既不报 error 也不触发 loadedmetadata）。
+  // 生命周期与判定都在 lib/blankFrameWatch，这里只保留接线。
+  const blankWatch = useBlankFrameWatch({
+    getVideo: () => video,
+    getMedia: () => app.media,
+    getSrc: () => src,
+    onReset: () => {
+      videoFailed = false;
+    },
+  });
   const videoGate = $derived(
     videoGateState({
       hasMedia: Boolean(app.media),
@@ -247,51 +248,9 @@
       proxyReady: Boolean(app.media?.proxy_ready),
       proxyBusy,
       failed: videoFailed,
-      blankTimedOut,
+      blankTimedOut: blankWatch.timedOut,
     }),
   );
-
-  /**
-   * 黑屏兜底：容器卡死时 `<video>` 可能既不报 error 也不触发 loadedmetadata，
-   * 所以计时从「拿到媒体 / 切到代理」开始，而不是等元数据。
-   * 首帧（loadeddata）一到立即取消；正常码率的片子不会进入这里。
-   */
-  $effect(() => {
-    void src; // 换片、代理就绪换源都要重新计时
-    const media = app.media;
-    // 复看/切回核对台时元素可能已经缓存了解好的帧，不要重新开计时。
-    const decodedNow = Boolean(
-      video && hasDecodedFrame(video.readyState, video.videoWidth),
-    );
-    videoFailed = false;
-    videoDecoded = decodedNow;
-    blankTimedOut = false;
-    if (blankTimer !== undefined) {
-      clearTimeout(blankTimer);
-      blankTimer = undefined;
-    }
-    if (
-      media &&
-      !decodedNow &&
-      needsBlankFrameWatch({
-        hasMedia: true,
-        hasVideo: Boolean(media.has_video),
-        proxyReason: media.proxy_reason,
-        proxyReady: Boolean(media.proxy_ready),
-      })
-    ) {
-      blankTimer = window.setTimeout(() => {
-        blankTimer = undefined;
-        if (!videoDecoded) blankTimedOut = true;
-      }, BLANK_FRAME_TIMEOUT_MS);
-    }
-    return () => {
-      if (blankTimer !== undefined) {
-        clearTimeout(blankTimer);
-        blankTimer = undefined;
-      }
-    };
-  });
 
   // 当前播放到的字幕。双语 SRT 的两行区间完全相同，必须一起显示。
   // 纯计算在 lib/reviewCues（二分查找 + 分块 + 轨道拼行），这里只保留依赖。
@@ -1516,10 +1475,7 @@
       attach={bindVideo}
       onerror={(el) => {
         videoFailed = true;
-        if (blankTimer !== undefined) {
-          clearTimeout(blankTimer);
-          blankTimer = undefined;
-        }
+        blankWatch.failed();
         logEvent('warn', 'video-error', `code=${el.error?.code ?? '?'} src=${el.currentSrc.slice(0, 160)}`);
       }}
       onloadedmetadata={(el) => {
@@ -1533,14 +1489,8 @@
       onloadeddata={(el) => {
         // 首帧真正出来：兜底计时与提示都作废（慢盘误判最多闪一下）。
         // videoWidth 为 0 说明容器读到了但视频轨道解不出来，仍要按黑屏处理。
-        if (!hasDecodedFrame(el.readyState, el.videoWidth)) return;
-        videoDecoded = true;
+        if (!blankWatch.firstFrame(el)) return;
         videoFailed = false;
-        blankTimedOut = false;
-        if (blankTimer !== undefined) {
-          clearTimeout(blankTimer);
-          blankTimer = undefined;
-        }
       }}
       onstartproxy={() => void startProxyJob()}
       onimportproxy={() => void switchMonitorVideo()}
