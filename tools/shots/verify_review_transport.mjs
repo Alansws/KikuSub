@@ -192,9 +192,21 @@ const EVAL = String.raw`
     const afterTrim = rowInfo()[0];
 
     // 8) 试听：从 0.2s 播到 1.2s 自动停
+    //    **必须边播边采样**：只断言「暂停 + 时间≈1.2」是假绿——「一帧都没播、直接
+    //    卡在出点」同样满足那两条（2026-12-12 第二批踩过：这条断言一直没守住东西）。
     await press(' ', { code: 'Space', shift: true, wait: 120 });
-    await sleep(1500);
-    const afterAudition = { paused: video()?.paused, time: timeValue() };
+    const auditionTrace = [];
+    for (let i = 0; i < 11; i += 1) {
+      auditionTrace.push(timeValue());
+      await sleep(120);
+    }
+    await sleep(300);
+    const afterAudition = {
+      paused: video()?.paused,
+      time: timeValue(),
+      minTime: Math.min(...auditionTrace),
+      trace: auditionTrace,
+    };
 
     // 9) 磁吸：第 3 条 4.0–5.0 的入点拖到 4.47，应吸附到播放头 4.5
     document.querySelector('.row[data-i="2"]')?.click();
@@ -409,7 +421,12 @@ function run() {
   fs.rmSync(profile, { recursive: true, force: true });
   fs.mkdirSync(profile, { recursive: true });
 
-  const extra = (process.env.KIKUSUB_SHOT_ELECTRON_ARGS || '').split(/\s+/).filter(Boolean);
+  // `--mute-audio`：断言只读 DOM 状态，出声与否无关；验证常跑在用户戴耳机时。
+  // 它只关输出，`video.muted` 仍是 false，不影响任何断言。
+  const extra = [
+    '--mute-audio',
+    ...(process.env.KIKUSUB_SHOT_ELECTRON_ARGS || '').split(/\s+/).filter(Boolean),
+  ];
   const env = {
     ...process.env,
     KIKUSUB_ALLOW_MULTIPLE: '1',
@@ -498,6 +515,11 @@ check(
   result.afterTrim,
 );
 check('⇧Space 播到句末自动暂停', result.afterAudition.paused === true, result.afterAudition);
+check(
+  '⇧Space 真的从入点播起（不是一帧未播就停在出点）',
+  result.afterAudition.minTime < 1.2 - 0.3,
+  { minTime: result.afterAudition.minTime, trace: result.afterAudition.trace },
+);
 check(
   '试听停在出点附近',
   Math.abs(result.afterAudition.time - 1.2) < 0.08,

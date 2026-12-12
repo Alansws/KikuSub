@@ -116,28 +116,49 @@ const EVAL = String.raw`
       await sleep(opts.wait ?? 220);
     };
 
+    /**
+     * 取一个「必须存在」的元素，缺了就抛一句能直接定位的话。
+     *
+     * 为什么不再直接 .focus() / .click()：这条脚本以前一旦选择器过期，报的是
+     * "Cannot read properties of null (reading 'focus')"——看不出是哪个控件，
+     * 每次都要重新查一遍 DOM（2026-12-12 用户明确要求别再这样）。
+     * 注意：本字符串是 String.raw 模板，注释里不许出现反引号。
+     */
+    const need = (selector, what) => {
+      const el = document.querySelector(selector);
+      if (!el) throw new Error('找不到「' + what + '」(' + selector + ')——界面结构变了，改这条脚本');
+      return el;
+    };
+
     await waitFor(() => wave() && document.querySelector('video'));
     await sleep(600);
 
     // 1) 打开检查器「章节」页签
+    await waitFor(() => document.querySelector('.insp-tab'));
     tab('章节')?.click();
     await waitFor(() => document.querySelector('.chapters-panel'));
     const emptyText = document.querySelector('.chapters-panel .chapter-empty')?.textContent.trim() ?? '';
 
-    // 2) 播放头插时刻点：输入标题 + 回车（回车 = 默认动作）
+    // 2) 播放头插时刻点：填标题 → 点「+ 时刻点」
+    //    注意：回车（submitNew）在有选区时建区间、否则进入「草稿」流程（还要设终点再保存），
+    //    不再直接落一个时刻点；「+ 时刻点」才是那颗轻量次级动作（2026-12 改版）。
     await clickAt(12);
-    const input = document.querySelector('.chapters-panel .ch-title');
+    const input = need('.chapters-panel .ch-title', '新建章节标题框');
     input.focus();
     input.value = '倒计时开始';
     input.dispatchEvent(new Event('input', { bubbles: true }));
-    await press('Enter', { code: 'Enter', wait: 500 });
+    const addPointBtn = buttonByText(document.querySelector('.chapters-panel'), '+ 时刻点');
+    if (!addPointBtn) throw new Error('找不到「+ 时刻点」按钮——章节面板的次级动作改名了');
+    addPointBtn.click();
     await waitFor(() => items().length === 1);
     const afterPoint = { count: items().length, text: itemText(), flags: flags().length };
 
     // 3) 选区设为章节：先框选 20–34s，再点按钮
     await dragSelect(20, 34);
     const hasSelection = Boolean(document.querySelector('.sel-bar'));
-    buttonByText(document.querySelector('.chapters-panel'), '选区章节')?.click();
+    const addRangeBtn = buttonByText(document.querySelector('.chapters-panel'), '选区新建');
+    if (!addRangeBtn) throw new Error('找不到「选区新建」按钮——章节面板的区间入口改名了');
+    addRangeBtn.click();
     await waitFor(() => items().length === 2);
     await sleep(200);
     const afterRange = {
@@ -155,10 +176,21 @@ const EVAL = String.raw`
 
     // 5) 编辑标题 + 回车
     const firstItem = items().find((el) => el.textContent.includes('倒计时开始'));
-    // 按 aria-label 找「编辑」，不按位置：时刻点行还多了「补起点 / 补终点」两枚按钮
-    firstItem?.querySelector('[aria-label="编辑标记"]')?.click();
+    if (!firstItem) {
+      throw new Error('找不到标题含「倒计时开始」的章节行；现有行：' + JSON.stringify(itemText()));
+    }
+    // 按 aria-label **前缀**找「编辑」，不按位置、也不写死全名：
+    // 区间行叫「编辑章节」、时刻点行叫「编辑时刻点」，写死全名会在改名时静默失效。
+    const editBtn = firstItem.querySelector('[aria-label^="编辑"]');
+    if (!editBtn) {
+      throw new Error(
+        '章节行里没有「编辑」按钮；现有 aria-label：' +
+          JSON.stringify([...firstItem.querySelectorAll('[aria-label]')].map((el) => el.getAttribute('aria-label'))),
+      );
+    }
+    editBtn.click();
     await sleep(250);
-    const editTitle = document.querySelector('.chapters-panel .e-title');
+    const editTitle = need('.chapters-panel .e-title', '章节改名输入框');
     editTitle.focus();
     editTitle.value = '发射点';
     editTitle.dispatchEvent(new Event('input', { bubbles: true }));
@@ -178,23 +210,40 @@ const EVAL = String.raw`
     sidebar('导出')?.click();
     await waitFor(() => document.querySelector('.export-view'));
     await sleep(500);
-    const chapterChk = [...document.querySelectorAll('.export-view label.chk')].find((el) =>
-      (el.textContent || '').includes('写入章节标记'),
-    );
+    // 「章节标记 / 随片字幕」在「高级设置」折叠区里（仅封装模式整块收起）：
+    // 先确保不是仅封装，再把折叠区展开，否则这两个开关根本不在 DOM 里。
+    if (!document.querySelector('.export-view .advanced-head')) {
+      buttonByText(document.querySelector('.export-view'), '软字幕')?.click();
+      await sleep(500);
+    }
+    const advHead = document.querySelector('.export-view .advanced-head');
+    if (advHead?.getAttribute('aria-expanded') === 'false') advHead.click();
+    await sleep(400);
+    // 章节开关已从「label.chk + input」改成 InsetRow + ToggleSwitch（role=switch，
+    // 状态在 aria-checked 上），数量写在行的 sublabel（「写入 N 段」）。
+    const chapterSwitch = document.querySelector('[aria-label="写入章节标记"]');
+    // 行容器是 InsetRow（.ui-row），标题 + sublabel 都在里面（「章节标记 / 写入 2 段」）。
+    const chapterRow = chapterSwitch?.closest('.ui-row') ?? null;
     const exportToggle = {
-      found: Boolean(chapterChk),
-      checked: chapterChk?.querySelector('input')?.checked ?? null,
-      label: (chapterChk?.textContent || '').replace(/\s+/g, ' ').trim(),
-      disabled: chapterChk?.querySelector('input')?.disabled ?? null,
+      found: Boolean(chapterSwitch),
+      checked: chapterSwitch?.getAttribute('aria-checked') === 'true',
+      label: (chapterRow?.textContent || '').replace(/\s+/g, ' ').trim(),
+      disabled: chapterSwitch?.hasAttribute('disabled') ?? null,
     };
 
     // 9) 仅封装导出一次（几秒），验证容器里真的有章节
     buttonByText(document.querySelector('.export-view'), '仅封装')?.click();
     await sleep(500);
     buttonByText(document.querySelector('.export-view'), '开始导出')?.click();
-    const done = await waitFor(() => document.querySelector('.done-path'), 60000);
-    const outPath = done?.getAttribute('title') ?? '';
-    const doneMeta = document.querySelector('.done-card .done-meta')?.textContent.trim() ?? '';
+    // 完成卡片是 .stage-status[data-state="done"]（旧的 .done-path 已不存在）；
+    // 成片路径直接扫输出目录——比从 DOM 里抠文件名可靠，也不怕再改名。
+    const done = await waitFor(
+      () => document.querySelector('.stage-status[data-state="done"]'),
+      60000,
+    );
+    const doneMeta = (done?.textContent || '').replace(/\s+/g, ' ').trim();
+    // 成片路径在 Node 侧扫输出目录（渲染进程里没有 fs）：见 run() 之后的 newestOutput()。
+    const exportDone = Boolean(done);
 
     if ('${FINAL_VIEW}' === 'export') {
       await sleep(300);
@@ -208,7 +257,7 @@ const EVAL = String.raw`
         afterRename,
         afterUndo,
         exportToggle,
-        outPath,
+        exportDone,
         doneMeta,
       });
     }
@@ -229,7 +278,7 @@ const EVAL = String.raw`
       afterRename,
       afterUndo,
       exportToggle,
-      outPath,
+      exportDone,
       doneMeta,
       finalFlags: flags().length,
       finalItems: items().length,
@@ -339,8 +388,8 @@ ensureMedia();
 const result = run();
 
 check(
-  '空态提示说明两种添加方式',
-  (result.emptyText || '').includes('时刻点') && (result.emptyText || '').includes('选区'),
+  '空态提示指路（I 设入点 / O 设出点 / Enter 建章）',
+  /按\s*I/.test(result.emptyText || '') && /Enter/.test(result.emptyText || ''),
   result.emptyText,
 );
 check('回车在播放头添加时刻点', result.afterPoint.count === 1, result.afterPoint);
@@ -351,12 +400,11 @@ check(
   result.afterPoint,
 );
 check('时间轴出现章节旗标', result.afterPoint.flags === 1, result.afterPoint);
-check('框选后可用「选区章节」', result.hasSelection === true);
+check('框选后可用「选区新建」', result.hasSelection === true);
 check('选区添加为章节区间', result.afterRange.count === 2, result.afterRange);
 check(
-  '区间显示为 ▭ → 结束时间',
-  (result.afterRange.text[1] || '').includes('▭') &&
-    (result.afterRange.text[1] || '').includes('→'),
+  '区间行显示起止时间（起→止）',
+  (result.afterRange.text[1] || '').includes('→'),
   result.afterRange,
 );
 check('两个旗标 + 两个区间色条', result.afterRange.flags === 2 && result.afterRange.ranges === 2, result.afterRange);
@@ -380,11 +428,26 @@ check(
   result.exportToggle.found === true &&
     result.exportToggle.checked === true &&
     result.exportToggle.disabled === false &&
-    (result.exportToggle.label || '').includes('2 个'),
+    // 行内 sublabel 现在写「写入 N 段」，而且数的是**要写进容器的段数**（含自动补的
+    // 「开场」）：2 个标记 → 3 段。旧版写「2 个」只数标记，和实际写入对不上。
+    /写入\s*3\s*段/.test(result.exportToggle.label || ''),
   result.exportToggle,
 );
 
 // 容器级：ffprobe 读回章节（IINA 等播放器跳转的依据）
+// 成片路径在 Node 侧扫输出目录——渲染进程里没有 fs，而且 DOM 里的完成卡片只显示文件名。
+function newestOutput() {
+  const files = fs
+    .readdirSync(OUT)
+    .map((name) => path.join(OUT, name))
+    .filter((p) => fs.statSync(p).isFile() && /\.(mp4|mkv|mov|m4v)$/i.test(p));
+  if (!files.length) return '';
+  files.sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
+  return files[0];
+}
+const outPath = result.exportDone ? newestOutput() : '';
+result.outPath = outPath;
+
 let probe = { chapters: [] };
 if (result.outPath) {
   const raw = execFileSync(

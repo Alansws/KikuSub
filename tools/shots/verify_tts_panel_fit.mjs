@@ -188,6 +188,11 @@ function run(seed) {
     KIKUSUB_DATA_DIR: path.join(BASE, 'data'),
     KIKUSUB_ALLOW_MULTIPLE: '1',
   };
+
+  // 本机 shell 常带着 ELECTRON_RUN_AS_NODE=1（Node 版 Electron）：不清掉就会退化成纯 Node，
+  // 表现为 `Cannot read properties of undefined (reading 'isPackaged')` 秒退。
+  delete env.ELECTRON_RUN_AS_NODE;
+  delete env.NODE_OPTIONS;
   const extra = process.env.KIKUSUB_SHOT_ELECTRON_ARGS;
   if (extra) args.push(...extra.split(' '));
   const stdout = execFileSync('npx', ['electron', ...args], {
