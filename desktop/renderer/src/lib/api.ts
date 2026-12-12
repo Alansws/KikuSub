@@ -261,6 +261,7 @@ export type {
   SubtitleStylePayload,
 } from './exportTypes';
 import type { CueExportOptions, ExportStyleOptions, SubtitleStylePayload } from './exportTypes';
+import { clientLogThrottle } from './logThrottle';
 
 export interface ParamSpec {
   key: string;
@@ -1177,8 +1178,6 @@ export function setEndpoint(port: number, token: string) {
 }
 
 let pendingLogs: ClientLogEntry[] = [];
-let logBudget = 30;
-let logBudgetReset = Date.now() + 60_000;
 
 interface ClientLogEntry {
   level: 'debug' | 'info' | 'warn' | 'error';
@@ -1226,13 +1225,10 @@ export function logEvent(
   message: string,
   detail?: unknown,
 ): void {
-  if (Date.now() > logBudgetReset) {
-    logBudget = 30;
-    logBudgetReset = Date.now() + 60_000;
-  }
-  if (logBudget <= 0) return;
-  logBudget -= 1;
-  const entry = { level, event, message, detail };
+  // 指纹退避 + 全局预算（lib/logThrottle.ts）：死循环每帧调这里一次，没有闸门就是 25+ MB 日志。
+  const verdict = clientLogThrottle.admit(level, event, message);
+  if (!verdict.emit) return;
+  const entry: ClientLogEntry = { level, event, message, detail: verdict.suppressed ? { suppressedDuplicates: verdict.suppressed, detail } : detail };
   if (!BASE) {
     if (pendingLogs.length < 30) pendingLogs.push(entry);
     return;

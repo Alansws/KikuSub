@@ -336,3 +336,30 @@ export function sameChunkPlan(a: ChunkPlan, b: ChunkPlan): boolean {
   if (a.chunks.length !== b.chunks.length) return false;
   return a.chunks.every((chunk, i) => chunk.from === b.chunks[i].from && chunk.to === b.chunks[i].to);
 }
+
+/**
+ * 现有计划是否已经与「当前范围 / 条数」一致（`ensureAiChunkPlan` 的判定核心）。
+ *
+ * **空范围必须直接判「一致」**（2026-12-12 内存生命周期 P2 根因）：没有字幕时
+ * `clipSpan()` 给 `{from: 1, to: 0}`，而 `buildChunkPlan()` 对空范围返回
+ * `EMPTY_CHUNK_PLAN`（`scopeFrom: 0`）——两者**永远不等**，于是「重建 → 写回 →
+ * 调用方的 `$effect` 读到刚写的东西 → 再重建」无限自激，
+ * 现场表现为切到「AI 润色 / 导出 / 词库 / 风格」时渲染进程 170% CPU、
+ * 日志刷满 `effect_update_depth_exceeded`。空范围没有任何可分批的内容，
+ * 判定为「一致」既是正确的，也是终止循环的关键。
+ */
+export function chunkPlanInSync(args: {
+  span: { from: number; to: number; count: number };
+  plan: ChunkPlan;
+  planCueCount: number;
+  cueCount: number;
+  chunkOn: boolean;
+}): boolean {
+  if (!args.span.count) return true;
+  return (
+    args.planCueCount === args.cueCount
+    && args.plan.scopeFrom === args.span.from
+    && args.plan.scopeTo === args.span.to
+    && !(args.chunkOn && !args.plan.enabled)
+  );
+}

@@ -131,7 +131,11 @@
 
   $effect(() => {
     const view = app.view;
-    if (!visitedViews.has(view)) visitedViews = new Set([...visitedViews, view]);
+    // 只依赖 `app.view`：读 `visitedViews` 会把「本 effect 自己写过的 Set」也变成
+    // 依赖，于是每加一个视图就再跑一轮（`effect_update_depth_exceeded` 的经典形态）。
+    untrack(() => {
+      if (!visitedViews.has(view)) visitedViews = new Set([...visitedViews, view]);
+    });
     if (view !== 'review' && play.playing) review?.api_play();
   });
 

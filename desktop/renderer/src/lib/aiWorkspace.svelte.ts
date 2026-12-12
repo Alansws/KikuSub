@@ -17,6 +17,7 @@ import { aiBridge } from './aiBridge';
 import {
   DEFAULT_CHUNK_SIZE,
   EMPTY_CHUNK_PLAN,
+  chunkPlanInSync,
   buildChunkPlan,
   chunkStatus,
   clampChunkSize,
@@ -557,15 +558,39 @@ export function syncAiChunkScope(): boolean {
  *
  * 只写不读刚写的那几项之外的 state（`chunkCueCount` 是普通字段），
  * 所以可以在 `$effect` 里反复调用。
+ *
+ * **空范围必须提前返回（2026-12-12 内存生命周期 P2 根因）**：没有字幕时
+ * `aiScopeSpan()` 给的是 `{from: 1, to: 0}`，而 `buildChunkPlan()` 对空范围返回
+ * `EMPTY_CHUNK_PLAN`（`scopeFrom: 0`）——两个值**永远不等**，于是 `changed` 恒为真、
+ * 每次都重建并写回 `ai.chunkPlan`。调用方（`PolishView` 的 `$effect`）读的正是
+ * 这个字段，于是「读 → 写 → 再跑」无限自激：现场表现为切到「AI 润色 / 导出 /
+ * 词库 / 风格」时渲染进程 170% CPU、日志刷满 `effect_update_depth_exceeded`。
  */
 export function ensureAiChunkPlan() {
   const span = aiScopeSpan();
-  const changed =
-    ai.chunkCueCount !== app.cues.length
-    || ai.chunkPlan.scopeFrom !== span.from
-    || ai.chunkPlan.scopeTo !== span.to
-    || (ai.chunkOn && !ai.chunkPlan.enabled);
-  if (!changed) return;
+  if (!span.count) {
+    // 空范围只做一次幂等清空。**必须按值判空，不能比对象身份**：`ai` 是 `$state`
+    // 代理，写进去的常量会被再包一层代理，`ai.chunkPlan !== EMPTY_CHUNK_PLAN`
+    // 永远成立 → 每轮都写 → 还是无限自激（这条曾经踩过一次）。
+    const plan = ai.chunkPlan;
+    const empty =
+      plan.scopeFrom === 0 && plan.scopeTo === 0 && plan.chunks.length === 0 && !ai.chunkOn;
+    if (!empty) {
+      ai.chunkPlan = EMPTY_CHUNK_PLAN;
+      ai.chunkOn = false;
+      ai.chunkCueCount = 0;
+    }
+    return;
+  }
+  // 判定收口在纯函数里（含「空范围永远一致」这条终止条件），单测直接看守。
+  const inSync = chunkPlanInSync({
+    span,
+    plan: ai.chunkPlan,
+    planCueCount: ai.chunkCueCount,
+    cueCount: app.cues.length,
+    chunkOn: ai.chunkOn,
+  });
+  if (inSync) return;
   rebuildAiChunkPlan('init');
 }
 

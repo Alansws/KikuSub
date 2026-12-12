@@ -102,6 +102,12 @@
   } from '../lib/reviewCues';
   import { collectSnapTargets, snapCueTimes, snapThreshold } from '../lib/cueSnap';
   import { createScrubber, createScrubPan } from '../lib/scrub';
+  import {
+    bindVideoFramePump,
+    createFramePump,
+    createPlayheadTracker,
+    needsPlaybackFrames,
+  } from '../lib/reviewPlaybackLoop';
   import { snapPrefs } from '../lib/snapPrefs.svelte';
   import { attachVideo, detachVideo, resetRate } from '../lib/transport.svelte';
   import {
@@ -524,7 +530,6 @@
   });
 
   // ---------------- 播放头 / 擦洗 ----------------
-  let rafId = 0;
 
   // 擦洗：拖动播放头或进度条时，play.time 立刻跟手，video.currentTime 每帧最多写一次，
   // 避免一次拖动触发上百个 seek 请求把解码器拖死。状态机在 lib/scrub.ts。
@@ -556,54 +561,47 @@
     advance: (delta) => scrub.set(scrub.target + delta),
   });
 
-  function tick() {
-    rafId = requestAnimationFrame(tick);
-    // 拖动到边缘的自动推进放在 <video> 判断之前：代理还没压好的 MKV 也要能拖
-    scrubPan.step();
-    if (!video) return;
-    // 只在「真的能解码并且在播」时用 video.currentTime 驱动播放头。
-    // MKV / HEVC 还没压好代理时 readyState 一直是 0，如果无条件同步，
-    // 用户点哪里播放头都会被 video 的 0 覆盖回去——看起来就是「播放头坏了」。
-    const ready = video.readyState >= 2 && !video.error;
-    const t = ready ? video.currentTime : play.time;
-    if (ready) {
-      // 擦洗期间由手指说了算：seek 还没落盘时 currentTime 是滞后的，
-      // 不能拿它把 play.time 拽回去，否则播放头会来回抖。
-      if (!scrub.active && !video.paused && !video.ended) play.time = t;
-      play.playing = !video.paused && !video.ended;
-    } else if (!scrub.active) {
-      play.playing = false;
-    }
-    if (play.stopAt > 0 && play.playing && t >= play.stopAt - 0.01) {
-      video.pause();
-      video.currentTime = play.stopAt;
-      play.time = play.stopAt;
-      play.stopAt = 0;
-      return;
-    }
-    // 放大后播放：按「整页平移」跟随播放头，落点约在窗口左侧 15%
-    if (
-      follow &&
-      play.playing &&
-      !scrub.active &&
-      viewSpan < duration * 0.96 &&
-      (t > viewStart + viewSpan * 0.92 || t < viewStart + viewSpan * 0.02)
-    ) {
-      const next = clampTimelineView(t - viewSpan * 0.15, viewSpan, duration, MIN_SPAN);
-      viewStart = next.start;
-    }
-  }
+  // 帧泵 + 播放头推导都在 lib 里（原先这里是无条件 rAF 自循环 + 37 行内联推导）：
+  // 暂停 / 切 Tab（Keep-Alive 不卸载）/ 窗口最小化之后必须 0fps。
+  const playhead = createPlayheadTracker({
+    stepPan: () => scrubPan.step(),
+    getVideo: () => video,
+    scrubActive: () => scrub.active,
+    play,
+    follow: () => follow,
+    getView: () => ({ start: viewStart, span: viewSpan }),
+    setViewStart: (start) => {
+      viewStart = start;
+    },
+    duration: () => duration,
+    clampView: (start, span) => clampTimelineView(start, span, duration, MIN_SPAN),
+  });
+  const playbackLoop = createFramePump({
+    shouldRun: () =>
+      needsPlaybackFrames({
+        scrubbing: scrub.active,
+        video,
+        stopAt: play.stopAt,
+        hidden: document.hidden,
+      }),
+    frame: () => playhead.step(),
+  });
 
   function bindVideo(node: HTMLVideoElement) {
     video = node;
     untrack(() => attachVideo(node));
-    rafId = requestAnimationFrame(tick);
+    const unbindLoop = bindVideoFramePump(node, playbackLoop);
     return () => {
-      cancelAnimationFrame(rafId);
+      unbindLoop();
       detachVideo(node);
       video = null;
     };
   }
+
+  // 播放状态或擦洗状态变化时唤醒帧泵：暂停/擦洗完就自然停转，不用额外收尾。
+  $effect(() => {
+    if (scrub.active || play.playing) playbackLoop.kick();
+  });
 
   // 波形高度拖拽
   let resizeStart: { y: number; h: number } | null = null;

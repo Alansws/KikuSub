@@ -51,6 +51,29 @@ export function reconcileSubtitleDefaults(
 }
 
 /**
+ * `syncSubtitleDefaults()` 的纯逻辑：只返回**真正需要写回**的字段。
+ *
+ * 为什么不直接返回合并后的完整状态（2026-12-12 内存生命周期 P2 根因）：
+ * `reconcileSubtitleDefaults` 每次都新建一个 `seen` 对象，调用方无条件写回时，
+ * 那个读同一批字段的 `$effect`（`ExportView`）会被自己刚写的东西重新叫醒——
+ * 一轮接一轮，`effect_update_depth_exceeded`（现场 170% CPU / 570 MB / 25 MB 日志）。
+ * **返回空对象就表示「什么都不用写」**，effect 自然收敛。
+ */
+export function subtitleDefaultsPatch(
+  local: SubtitleDefaults,
+  defaults: SubtitleDefaults,
+  seen: SubtitleDefaults,
+): { track?: SubtitleTrack; lang?: string; seen?: SubtitleDefaults } {
+  const next = reconcileSubtitleDefaults(local, defaults, seen);
+  const patch: { track?: SubtitleTrack; lang?: string; seen?: SubtitleDefaults } = {};
+  if (next.track !== local.track) patch.track = next.track;
+  if (next.lang !== local.lang) patch.lang = next.lang;
+  // `seen` 按值比较：它是「上一次看到的默认值」，值一样就没有写回的必要。
+  if (next.seen.track !== seen.track || next.seen.lang !== seen.lang) patch.seen = next.seen;
+  return patch;
+}
+
+/**
  * 时间轴坐标：归零 vs 保持原片绝对时间。
  *
  * W1-3：只要 `scoped` 为真，区间起止**恒传**（不再随 keepAbsolute 归零成 0/0），

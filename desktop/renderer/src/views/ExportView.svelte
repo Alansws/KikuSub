@@ -12,7 +12,7 @@
    * 组件分工见 `components/export/`：`ExportMonitor` / `ExportTrimTimeline` /
    * `ExportScopePopover` / `ExportVideoPanel` / `ExportStyleInline` / `ExportSubtitlePanel`。
    */
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import Icon from '../components/Icon.svelte';
   import ExportMonitor from '../components/export/ExportMonitor.svelte';
   import ExportScopePopover from '../components/export/ExportScopePopover.svelte';
@@ -410,9 +410,12 @@ import { estimateState } from '../lib/estimateState.svelte';
   $effect(() => {
     const langs = translationLangs;
     if (!langs.length) return;
-    // 同上：语种兜底也不进历史
-    reconcileExportLangWith(langs);
-    if (!langs.includes(exportSubtitle.lang)) exportSubtitle.lang = exporter.lang;
+    // 同上：语种兜底也不进历史。写回 `exporter.lang` / `exportSubtitle.lang` 放在
+    // untrack 里：这两个字段也是本 effect 读的，不隔离就会「写一次再跑一轮」。
+    untrack(() => {
+      reconcileExportLangWith(langs);
+      if (!langs.includes(exportSubtitle.lang)) exportSubtitle.lang = exporter.lang;
+    });
   });
 
   /**
@@ -770,6 +773,7 @@ import { estimateState } from '../lib/estimateState.svelte';
       onimport={() => setView('import')}
       ontimeupdate={(t) => (playTime = t)}
       onplaystate={(p) => (playing = p)}
+      active={app.view === 'export'}
     >
       {#snippet headExtra()}
         <ExportScopePopover />

@@ -12,6 +12,14 @@
     hardware,
     memoryText,
   } from '../../../lib/settings/hardware.svelte';
+  import {
+    formatMb,
+    memoryState,
+    memorySummary,
+    refreshMemory,
+    releaseMemory,
+  } from '../../../lib/settings/memory.svelte';
+  import { onMount } from 'svelte';
 
   const runtime = $derived(diagnostics.data?.runtime ?? null);
   const ffmpeg = $derived(diagnostics.data?.ffmpeg ?? null);
@@ -19,9 +27,33 @@
   const isMps = $derived(device === 'mps');
   const chip = $derived(chipLabel(hardware.info, runtime?.machine ?? ''));
   const memory = $derived(memoryText(hardware.info?.totalMemBytes ?? 0));
+  const memSummary = $derived(memorySummary(memoryState.data));
+  const idleNote = $derived.by(() => {
+    const idle = memoryState.data?.idle;
+    if (!idle) return '空闲超时后自动卸载';
+    return `空闲卸载：ASR ${idle.asr_seconds}s · TTS ${idle.tts_seconds}s · 本机模型 ${idle.local_llm_seconds}s`;
+  });
 
   let copied = $state(false);
   let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+  onMount(() => {
+    void refreshMemory();
+  });
+
+  async function releaseAll() {
+    const result = await releaseMemory();
+    if (!result) {
+      toast(memoryState.error || '释放失败', 'warn');
+      return;
+    }
+    toast(
+      result.freed_mb > 0
+        ? `已释放 ${formatMb(result.freed_mb)}（${formatMb(result.rss_before_mb)} → ${formatMb(result.rss_after_mb)}）`
+        : `没有可释放的模型（sidecar ${formatMb(result.rss_after_mb)}）`,
+      'info',
+    );
+  }
 
   async function copyFfmpegPath() {
     const p = ffmpeg?.path;
@@ -51,6 +83,24 @@
       <span class="dot-sm" class:ok={isMps}></span>
       {isMps ? 'MPS' : (runtime?.device ?? '—')}
     </span>
+  </InsetRow>
+
+  <InsetRow
+    label="内存与模型"
+    sublabel={memoryState.error ? `读取失败：${memoryState.error}` : memSummary}
+    info={idleNote}
+  >
+    <MacButton
+      variant="ghost"
+      size="sm"
+      onclick={releaseAll}
+      disabled={memoryState.releasing}
+      title="立即卸载全部空闲模型并归还显存/内存缓存"
+      ariaLabel="释放模型内存"
+    >
+      <Icon name="gauge" size={11} />
+      {memoryState.releasing ? '释放中…' : '释放模型内存'}
+    </MacButton>
   </InsetRow>
 
   <InsetRow

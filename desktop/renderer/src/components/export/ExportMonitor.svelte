@@ -52,6 +52,7 @@
     onplaystate,
     headExtra = undefined,
     headRight = undefined,
+    active = true,
   }: {
     videoSrc?: string;
     hasMedia?: boolean;
@@ -88,11 +89,31 @@
     headExtra?: Snippet;
     /** 卡片头右侧插槽：回到核对台（P4-2）。 */
     headRight?: Snippet;
+    /** 当前是否停留在导出页：切走后释放 `<video>` 解码器（内存生命周期 P2）。 */
+    active?: boolean;
   } = $props();
 
   let videoEl = $state<HTMLVideoElement | null>(null);
   let videoFailed = $state(false);
   let lastSrc = '';
+  /**
+   * 切离导出页超过 15 秒就把 `<video>` 的 src 摘掉（`load()` 释放解码器）。
+   * 核对台的 `<video>` 因为 Keep-Alive 永远活着，两套 1080p/4K 硬件解码器同时
+   * 常驻就是几百 MB——而导出页在后台根本不需要出帧。切回来时自动重新挂上。
+   */
+  let srcSuspended = $state(false);
+
+  $effect(() => {
+    if (active) {
+      srcSuspended = false;
+      return;
+    }
+    const timer = setTimeout(() => {
+      videoEl?.pause();
+      srcSuspended = true;
+    }, 15_000);
+    return () => clearTimeout(timer);
+  });
 
   $effect(() => {
     onvideo?.(videoEl);
@@ -129,10 +150,20 @@
     if (!boxEl) return;
     boxW = boxEl.clientWidth;
     boxH = boxEl.clientHeight;
+    // 相等短路 + rAF 节流：回调里直接写回尺寸会触发容器重排，再触发 ResizeObserver，
+    // 形成「越量越变」的循环（现场 effect_update_depth_exceeded 的同款放大器）。
+    let pending = 0;
     boxObserver = new ResizeObserver(() => {
-      if (!boxEl) return;
-      boxW = boxEl.clientWidth;
-      boxH = boxEl.clientHeight;
+      if (pending) return;
+      pending = requestAnimationFrame(() => {
+        pending = 0;
+        if (!boxEl) return;
+        const nextW = boxEl.clientWidth;
+        const nextH = boxEl.clientHeight;
+        if (nextW === boxW && nextH === boxH) return;
+        boxW = nextW;
+        boxH = nextH;
+      });
     });
     boxObserver.observe(boxEl);
     return () => boxObserver?.disconnect();
@@ -239,7 +270,7 @@
           {#if videoSrc && !videoFailed}
             <video
               bind:this={videoEl}
-              src={videoSrc}
+              src={srcSuspended ? undefined : videoSrc}
               preload="auto"
               playsinline
               style={`object-fit:${videoObjectFit};`}

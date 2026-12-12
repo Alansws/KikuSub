@@ -11,7 +11,7 @@
    *   贴边时内偏移绘制（绝不裁半）；多段选区分别高亮、未选段压暗；
    * - 时间码默认只读（IN → OUT · 裁切长度），双击才临时展开行内微调（Enter 提交 / Esc 取消）。
    */
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import Icon from '../Icon.svelte';
   import { api, type ChapterMark, type Cue } from '../../lib/api';
   import {
@@ -138,8 +138,12 @@
     const hi = Math.min(duration, Math.max(...segments.map((seg) => seg.end)));
     if (hi - lo <= 0) return;
     const pad = Math.max(0.4, (hi - lo) * 0.04);
-    savedView = { start: viewStart, span: viewSpan };
-    setView({ start: Math.max(0, lo - pad), span: Math.min(duration, hi + pad) - Math.max(0, lo - pad) });
+    // `savedView` 要存「改之前的视窗」：读取与 `setView` 的写入都放进 untrack，
+    // 否则「读 viewStart → 写 viewStart」会让本 effect 自己触发自己。
+    untrack(() => {
+      savedView = { start: viewStart, span: viewSpan };
+      setView({ start: Math.max(0, lo - pad), span: Math.min(duration, hi + pad) - Math.max(0, lo - pad) });
+    });
   });
   const zoomSlider = $derived(
     duration > 0 ? spanToSlider(viewSpan, duration, MIN_SPAN) : 0,
@@ -147,25 +151,30 @@
 
   // 换片 / 片长变化：重置视窗并拉全片概览波形当底图。
   $effect(() => {
+    // 依赖只有 mediaId / duration：其余状态一律 untrack 读、untrack 写。
+    // 原先 `if (id !== peaksMediaId)` 读的就是本 effect 自己写的字段，缩放时
+    // 每改一次视窗都会把这条 effect 再叫醒一轮（靠后续守卫才收敛）。
     const id = mediaId;
     const total = Math.max(0.01, duration || 0);
-    if (!id) {
-      peaks = [];
-      peaksMediaId = '';
-      viewStart = 0;
-      viewSpan = 1;
-      return;
-    }
-    if (id !== peaksMediaId) {
-      peaksMediaId = id;
-      viewStart = 0;
-      viewSpan = total;
-      savedView = null;
-      void fetchPeaks(id, 0, total, 1800);
-    } else if (viewSpan <= 0 || viewSpan > total) {
-      viewSpan = total;
-      viewStart = 0;
-    }
+    untrack(() => {
+      if (!id) {
+        peaks = [];
+        peaksMediaId = '';
+        viewStart = 0;
+        viewSpan = 1;
+        return;
+      }
+      if (id !== peaksMediaId) {
+        peaksMediaId = id;
+        viewStart = 0;
+        viewSpan = total;
+        savedView = null;
+        void fetchPeaks(id, 0, total, 1800);
+      } else if (viewSpan <= 0 || viewSpan > total) {
+        viewSpan = total;
+        viewStart = 0;
+      }
+    });
   });
 
   // 视窗变化 → 防抖重采样（放大后波形保持高清）。

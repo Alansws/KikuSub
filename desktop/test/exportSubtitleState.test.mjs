@@ -13,6 +13,7 @@ import test from 'node:test';
 import {
   initSubtitleDefaults,
   reconcileSubtitleDefaults,
+  subtitleDefaultsPatch,
   subtitleClipRequest,
   subtitleSplitRequests,
   trackLabel,
@@ -175,4 +176,41 @@ test('轨道中文标签：原文 / 译文 / 双语', () => {
   assert.equal(trackLabel('source'), '原文');
   assert.equal(trackLabel('target'), '译文');
   assert.equal(trackLabel('both'), '双语');
+});
+
+/**
+ * 2026-12-12（内存生命周期 P2）：`syncSubtitleDefaults` 曾经**无条件**写回三个字段，
+ * 而 `seen` 每次都是新对象——调用方的 `$effect` 读的正是这三个字段，于是
+ * 「写 → 自己醒 → 再写」无限自激（`effect_update_depth_exceeded`，现场 170% CPU）。
+ * 判重必须在纯函数里，且第二次调用必须返回空 patch。
+ */
+test('默认值联动写回是幂等的：第二次调用不再产生任何写入', () => {
+  const defaults = { track: 'target', lang: 'zh-Hans' };
+  const first = subtitleDefaultsPatch(
+    { track: 'source', lang: '' },
+    defaults,
+    { track: 'source', lang: '' },
+  );
+  assert.deepEqual(first, {
+    track: 'target',
+    lang: 'zh-Hans',
+    seen: { track: 'target', lang: 'zh-Hans' },
+  });
+
+  // 把 patch 应用上去，再跑一次：必须什么都不写（否则 $effect 永远停不下来）。
+  const local = {
+    track: first.track ?? 'source',
+    lang: first.lang ?? '',
+  };
+  const second = subtitleDefaultsPatch(local, defaults, first.seen);
+  assert.deepEqual(second, {}, '第二次必须返回空 patch，这是死循环的终止条件');
+});
+
+test('默认值联动写回：用户手动切换时 patch 为空（不回弹、也不写）', () => {
+  const patch = subtitleDefaultsPatch(
+    { track: 'source', lang: 'zh-Hans' },
+    { track: 'target', lang: 'zh-Hans' },
+    { track: 'target', lang: 'zh-Hans' },
+  );
+  assert.deepEqual(patch, {}, '默认值没变就不该写任何东西');
 });

@@ -35,6 +35,7 @@ const isolation = require('./isolation.cjs');
 const { createSidecarLifecycle } = require('./sidecarLifecycle.cjs');
 const { createQuitCoordinator } = require('./quitCoordinator.cjs');
 const { createPrefs } = require('./prefs.cjs');
+const { attachRendererConsoleThrottle } = require('./logThrottle.cjs');
 const {
   deleteCleanupCandidates,
   listCleanupCandidates,
@@ -677,9 +678,9 @@ function createWindow() {
       nodeIntegration: false,
       sandbox: false,
       spellcheck: false,
-      // 窗口被遮挡时 Chromium 会节流渲染，capturePage 就会拿到旧帧。
-      // 关掉节流后，后台窗口也能正确重绘（对截图验证很关键）。
-      backgroundThrottling: false,
+      // 只有截图取证模式才关节流（capturePage 需要后台重绘）；生产窗口必须保留原生
+      // 节流——原先无条件 `false` 让最小化/切后台的窗口继续 60fps 空转。
+      backgroundThrottling: !SHOT_PATH,
     },
   });
 
@@ -722,12 +723,11 @@ function createWindow() {
   }
 
   // 开发期把渲染进程的 console 接到终端，省得为了看一行错误去开 DevTools
-  win.webContents.on('console-message', (event) => {
-    const level = String(event.level ?? '');
-    if (level.includes('error') || level.includes('warning')) {
-      mainLog(`[renderer:${level}] ${event.message}`);
-    }
-    if (!app.isPackaged) console.log(`[renderer:${level}] ${event.message}`);
+  // 渲染进程 console 的熔断在 logThrottle.cjs 里：一次前端死循环能刷出几万条
+  // 同文本异常（现场写满 25+ MB 日志），主进程不能逐条转写。
+  attachRendererConsoleThrottle(win.webContents, {
+    mainLog,
+    isDev: !app.isPackaged,
   });
 
   // 关窗口也走同一套清理：否则点红绿灯关闭会绕过 ⌘Q 的提示。

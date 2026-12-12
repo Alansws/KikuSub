@@ -19,8 +19,8 @@
 import { app, exportCues, toast } from './store.svelte';
 import {
   initSubtitleDefaults,
-  reconcileSubtitleDefaults,
   subtitleClipRequest,
+  subtitleDefaultsPatch,
   subtitleSplitRequests,
   trackLabel,
   type SubtitleFormat,
@@ -59,14 +59,19 @@ export function anchorSubtitleDefaults(track: SubtitleTrack, lang: string): void
 
 /** 只在成片轨/译文语种默认值真的变化时跟随一次；用户手动切换不回弹（W1-1）。 */
 export function syncSubtitleDefaults(defaults: { track: SubtitleTrack; lang: string }): void {
-  const next = reconcileSubtitleDefaults(
+  // **只写真的变了的字段**（2026-12-12 内存生命周期 P2 根因）：
+  // `reconcileSubtitleDefaults` 每次都返回一个新的 `seen` 对象，无条件赋值会让
+  // 调用方的 `$effect`（`ExportView` 里读的正是 track/lang/seen）读到「自己刚写的
+  // 东西」→ 再跑一轮 → 无限自激（`effect_update_depth_exceeded`，现场渲染进程
+  // 170% CPU、日志刷满 25+ MB）。判重逻辑在纯函数里，单测直接看守。
+  const patch = subtitleDefaultsPatch(
     { track: exportSubtitle.track, lang: exportSubtitle.lang },
     defaults,
     exportSubtitle.seen,
   );
-  exportSubtitle.track = next.track;
-  exportSubtitle.lang = next.lang;
-  exportSubtitle.seen = next.seen;
+  if (patch.track !== undefined) exportSubtitle.track = patch.track;
+  if (patch.lang !== undefined) exportSubtitle.lang = patch.lang;
+  if (patch.seen !== undefined) exportSubtitle.seen = patch.seen;
 }
 
 /** 面板的轨道短标签（dock 摘要共用）。 */

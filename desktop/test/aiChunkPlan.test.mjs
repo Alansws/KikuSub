@@ -17,6 +17,7 @@ import {
   MIN_CHUNK_SIZE,
   buildChunkPlan,
   chunkLabel,
+  chunkPlanInSync,
   chunkRange,
   chunkStatus,
   clampChunkSize,
@@ -228,4 +229,35 @@ test('空字幕不炸：返回空计划', () => {
   const plan = buildChunkPlan([], [], { from: 1, to: 1 }, 150);
   assert.equal(plan.chunks.length, 0);
   assert.equal(plan.scopeFrom, 0);
+});
+
+/**
+ * 2026-12-12（内存生命周期 P2）：`ensureAiChunkPlan()` 的空范围判定。
+ *
+ * 没有字幕时 `clipSpan()` 给 `{from: 1, to: 0}`，而 `buildChunkPlan()` 对空范围返回
+ * `EMPTY_CHUNK_PLAN`（`scopeFrom: 0`）——两者永远不等。旧判定因此恒为「需要重建」，
+ * 每次重建都写回 `ai.chunkPlan`，而调用方的 `$effect` 读的正是这个字段：
+ * 切到「AI 润色 / 导出 / 词库 / 风格」就无限自激（现场 170% CPU / 25 MB 日志）。
+ * 空范围必须直接判「一致」——这是循环的终止条件。
+ */
+test('空范围永远判定为一致（死循环终止条件）', () => {
+  assert.equal(
+    chunkPlanInSync({
+      span: { from: 1, to: 0, count: 0 },
+      plan: { enabled: false, chunkSize: 150, scopeFrom: 0, scopeTo: 0, chunks: [] },
+      planCueCount: 0,
+      cueCount: 0,
+      chunkOn: false,
+    }),
+    true,
+  );
+});
+
+test('条数 / 范围 / 开关任一不符就要重建', () => {
+  const plan = { enabled: false, chunkSize: 150, scopeFrom: 1, scopeTo: 40, chunks: [] };
+  const base = { span: { from: 1, to: 40, count: 40 }, plan, planCueCount: 40, cueCount: 40, chunkOn: false };
+  assert.equal(chunkPlanInSync(base), true);
+  assert.equal(chunkPlanInSync({ ...base, cueCount: 41 }), false, '条数变了');
+  assert.equal(chunkPlanInSync({ ...base, span: { from: 1, to: 39, count: 39 } }), false, '范围变了');
+  assert.equal(chunkPlanInSync({ ...base, chunkOn: true }), false, '勾了分批但计划没启用');
 });
