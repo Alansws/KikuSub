@@ -218,7 +218,9 @@ const evalScript = (bPath) => `
       return true;
     };
     const before = await json('/api/cues');
-    const replaceBtn = document.querySelector('.btn.overwrite');
+    // 写回按钮早已从裸 button.btn.overwrite 迁到 MacButton（渲染出来是
+    // .ui-btn.overwrite，没有 .btn），旧选择器 .btn.overwrite 从此恒为 null。
+    const replaceBtn = document.querySelector('.overwrite');
     out.replaceLabelBeforeClick = text(replaceBtn);
     replaceBtn?.click();
     const wrote = await until(async () => {

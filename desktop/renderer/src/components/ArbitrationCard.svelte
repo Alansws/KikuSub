@@ -242,11 +242,11 @@
         <div class="arb-head arb-card-head">
           <b title="本次判定使用的模型：{record.model || modelName}">AI 判定</b>
           {#if match === 'a'}
-            <Badge tone="ok">与当前稿一致</Badge>
+            <Badge tone="ok" class="arb-badge">与当前稿一致</Badge>
           {:else if match === 'b'}
-            <Badge tone="ok">与 B 版相同</Badge>
+            <Badge tone="ok" class="arb-badge">与 B 版相同</Badge>
           {:else}
-            <Badge tone="info">第三版 · {diff.hunks} 处不同</Badge>
+            <Badge tone="info" class="arb-badge">第三版 · {diff.hunks} 处不同</Badge>
           {/if}
           <MacButton
             variant="ghost"
