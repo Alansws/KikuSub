@@ -34,6 +34,8 @@ const windowmode = require('./windowmode.cjs');
 const isolation = require('./isolation.cjs');
 const { createSidecarLifecycle } = require('./sidecarLifecycle.cjs');
 const { createQuitCoordinator } = require('./quitCoordinator.cjs');
+const { createCleanupPolicyStore, registerQuitIpc, quitPayload } = require('./quitCleanup.cjs');
+const { resolveKeepByPolicy } = require('./files.cjs');
 const { createPrefs } = require('./prefs.cjs');
 const { attachRendererConsoleThrottle } = require('./logThrottle.cjs');
 const { filtersForPurpose, importFilters } = require('./mediaFilters.cjs');
@@ -815,10 +817,12 @@ async function captureAndQuit() {
 // 退出前清理（选区碎 SRT / 视频代理）
 // ---------------------------------------------------------------------------
 
+let currentMediaPath = ''; // 渲染层报的当前媒体，退出清理据此认「当前影片」
+const cleanupPolicy = createCleanupPolicyStore({ loadPreferences, savePreferences });
+
+// 不按进程启动时间过滤：用户要求「每次 ⌘Q 都问」，包括上次崩溃/强退留下的碎片。
 function sessionCleanupCandidates() {
-  // 不按进程启动时间过滤：用户要求「每次 ⌘Q 都问」，包括上次崩溃/强退留下的
-  // 碎片字幕与代理。sinceMs=0 表示列出当前输出目录里的全部候选。
-  return listCleanupCandidates(path.join(baseDir(), 'outputs'), 0);
+  return listCleanupCandidates(path.join(baseDir(), 'outputs'), 0, { currentMediaPath });
 }
 
 /**
@@ -853,6 +857,11 @@ const quit = createQuitCoordinator({
   onTeardown: () => {
     quitting = true;
   },
+  // 退出前清理策略：`ask` 之外的三档跳过模态框直接收尾（逃生舱与刷盘顺序不变）。
+  getPolicy: cleanupPolicy.get,
+  setPolicy: cleanupPolicy.set,
+  resolveKeep: resolveKeepByPolicy,
+  promptPayload: (files) => quitPayload(files, cleanupPolicy.get()),
 });
 
 // ---------------------------------------------------------------------------
@@ -1331,20 +1340,8 @@ ipcMain.handle('setup:set-models-dir', (_event, chosen) => {
   return { ok: true, modelsDir: target };
 });
 
-// ---- 退出清理 ----
-// `quit:get`：页面可能比 before-quit 晚挂载，启动时补问一次当前待确认的清单。
-ipcMain.handle('quit:get', () => {
-  const files = quit.pendingFiles();
-  return files ? { files } : null;
-});
-
-// 渲染层收到 `quit:prompt` 后立刻回执：主进程据此确认「模态框真的挂出来了」，
-// 1.5s 内没有回执就按「渲染层卡死」处理（跳过模态框、保留文件、直接退出）。
-ipcMain.on('quit:ack', () => quit.ack());
-
-ipcMain.handle('quit:confirm', (_event, keepPaths) => quit.confirm(keepPaths));
-
-ipcMain.handle('quit:cancel', () => quit.cancel());
+// 六条 quit:* IPC 收在 quitCleanup.cjs（main.cjs 有 1537 行预算）
+registerQuitIpc(ipcMain, quit, { getPolicy: cleanupPolicy.get, setPolicy: cleanupPolicy.set });
 
 ipcMain.handle('dev:seed', () => {
   console.log('[seed] 渲染进程来取种子:', devSeed ? 'ok' : 'null');
@@ -1388,6 +1385,11 @@ ipcMain.on('window:set-title', (_e, title) => {
 
 ipcMain.on('window:set-dirty', (_e, dirty) => {
   if (win) win.setDocumentEdited(Boolean(dirty));
+});
+
+// 主进程原先不知道当前打开哪部片，退出清理因此无法判断哪些代理属于它（于是默认全删）。
+ipcMain.on('window:set-media', (_e, mediaPath) => {
+  currentMediaPath = typeof mediaPath === 'string' ? mediaPath : '';
 });
 
 ipcMain.on('window:set-appearance', (_e, appearance) => {

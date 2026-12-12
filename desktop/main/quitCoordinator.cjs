@@ -51,6 +51,17 @@ function createQuitCoordinator({
   hasWindow = () => true,
   /** 允许退出时的收尾（清启动失败计数） */
   onAllowedQuit = () => {},
+  /**
+   * 退出前清理策略（2026-12-12 · C5）：`ask` / `auto-default` / `auto-keep` / `auto-delete`。
+   * 默认 `ask`——破坏性动作不该是默认值。
+   */
+  getPolicy = () => 'ask',
+  /** 用户勾了「以后按这次的选择自动处理」时落盘（`preferences.json`）。 */
+  setPolicy = () => {},
+  /** 按策略算出要保留的路径（实现是 `files.cjs::resolveKeepByPolicy`，注入以免耦合）。 */
+  resolveKeep = () => [],
+  /** `quit:prompt` / `quit:get` 的载荷（必须同一份口径）。 */
+  promptPayload = (files) => ({ files }),
   /** 收尾第一步：主进程自己的「正在退出」标志（阻止 sidecar 自动重启） */
   onTeardown = () => {},
   ackTimeoutMs = 1500,
@@ -139,7 +150,7 @@ function createQuitCoordinator({
     }
     flow = { kind, files, promptAt: now(), acked: false, ackTimer: null, longTimer: null };
     log(`[quit] prompt kind=${kind} files=${files.length}`);
-    sendToRenderer('quit:prompt', { files });
+    sendToRenderer('quit:prompt', promptPayload(files));
     // 渲染层卡死/陷入异常循环时，1.5s 内不会有任何回音。此时**不能**再等 5 分钟，
     // 也不能替用户删文件：保留全部临时文件，直接退出。
     flow.ackTimer = setTimer(() => {
@@ -192,7 +203,29 @@ function createQuitCoordinator({
       void executeFinalQuit({ files: [], keep: [], remove: false, kind: 'quit' });
       return true;
     }
+    if (runByPolicy('quit', files)) return true;
     startPrompt('quit', files);
+    return true;
+  }
+
+  /**
+   * 策略不是 `ask` 时跳过模态框，直接按策略收尾。
+   *
+   * **逃生舱不变**：这里仍然走 `executeFinalQuit()`，1.5s ACK 超时与双击 ⌘Q
+   * 那两条路径在 `ask` 分支里原样保留。
+   */
+  function runByPolicy(kind, files) {
+    const policy = getPolicy();
+    if (policy === 'ask') return false;
+    const keep = Array.isArray(resolveKeep(policy, files)) ? resolveKeep(policy, files) : [];
+    log(`[quit] policy=${policy} keep=${keep.length}/${files.length}`);
+    confirming = true;
+    void executeFinalQuit({
+      files,
+      keep,
+      remove: keep.length < files.length,
+      kind: `${kind}:${policy}`,
+    });
     return true;
   }
 
@@ -202,19 +235,37 @@ function createQuitCoordinator({
     if (confirming || flow) return true;
     const files = listCandidates();
     if (!files.length) return false;
+    if (runByPolicy('close', files)) return true;
     startPrompt('close', files);
     return true;
   }
 
   /** `quit:confirm`：用户勾完要保留的文件。返回删除结果（IPC 直接回给渲染层）。 */
-  function confirm(keepPaths) {
+  function confirm(keepPaths, remember = false) {
     const current = flow;
     if (!current) return Promise.resolve({ ok: false, removed: 0, failed: 0 });
     clearFlowTimers(current);
     flow = null;
+    const keep = Array.isArray(keepPaths) ? keepPaths : [];
+    if (remember) {
+      // 记住的是「策略」而不是这一份清单：全留 → auto-keep、全删 → auto-delete、
+      // 混合 → auto-default（下次仍按判据推荐，而不是照抄这次的勾选）。
+      const policy =
+        keep.length === 0
+          ? 'auto-delete'
+          : keep.length >= current.files.length
+            ? 'auto-keep'
+            : 'auto-default';
+      try {
+        setPolicy(policy);
+        log(`[quit] remember policy=${policy}`);
+      } catch (err) {
+        log(`[quit] remember policy failed ${err && err.message ? err.message : err}`);
+      }
+    }
     return executeFinalQuit({
       files: current.files,
-      keep: Array.isArray(keepPaths) ? keepPaths : [],
+      keep,
       remove: true,
       kind: current.kind,
     });

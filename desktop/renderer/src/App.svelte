@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
+  import type { CleanupFile, CleanupSummary, QuitCleanupPolicy, QuitPromptPayload } from './global';
   import Icon from './components/Icon.svelte';
   import Sidebar from './components/Sidebar.svelte';
   import Toolbar from './components/Toolbar.svelte';
@@ -165,10 +166,17 @@
     ffmpeg: string;
   } | null>(null);
   let setupLoading = $state(true);
-  let quitFiles = $state<
-    { path: string; name: string; kind: 'fragment' | 'proxy'; size: number; mtime: number }[]
-  >([]);
+  let quitFiles = $state<CleanupFile[]>([]);
+  let quitSummary = $state<CleanupSummary | null>(null);
+  let quitPolicy = $state<QuitCleanupPolicy>('ask');
   let quitBusy = $state(false);
+
+  /** 主进程给的 `{files, summary, policy}` 一律走这里，`quit:prompt` 与 `quit:get` 同口径。 */
+  function applyQuitPayload(payload: QuitPromptPayload | null) {
+    quitFiles = payload?.files ?? [];
+    quitSummary = payload?.summary ?? null;
+    quitPolicy = payload?.policy ?? 'ask';
+  }
 
   $effect(() => {
     let alive = true;
@@ -195,7 +203,7 @@
 
   $effect(() => {
     const offPrompt = window.kikusub?.onQuitPrompt?.((payload) => {
-      quitFiles = payload.files ?? [];
+      applyQuitPayload(payload);
       quitBusy = false;
     });
     const offCancelled = window.kikusub?.onQuitCancelled?.(() => {
@@ -211,7 +219,7 @@
     window.kikusub
       ?.getQuitPrompt?.()
       .then((payload) => {
-        if (payload?.files?.length) quitFiles = payload.files;
+        if (payload?.files?.length) applyQuitPayload(payload);
       })
       .catch(() => {});
     return () => {
@@ -298,10 +306,10 @@
     if (setup) setup = { ...setup, firstRun: false };
   }
 
-  async function confirmQuit(keep: string[]) {
+  async function confirmQuit(keep: string[], remember = false) {
     quitBusy = true;
     try {
-      await window.kikusub.confirmQuit(keep);
+      await window.kikusub.confirmQuit(keep, remember);
     } catch (err) {
       quitBusy = false;
       toast(`退出清理失败：${(err as Error).message}`, 'error');
@@ -310,6 +318,7 @@
 
   async function cancelQuit() {
     quitFiles = [];
+    quitSummary = null;
     quitBusy = false;
     await window.kikusub.cancelQuit?.();
   }
@@ -854,6 +863,9 @@
   $effect(() => {
     // 窗口标题跟着媒体走，Dock 与 Mission Control 才对得上
     window.kikusub.setTitle(app.media ? `${app.media.name} — KikuSub` : 'KikuSub');
+    // 同一个 $effect 里顺手把「当前媒体」告诉主进程：退出清理靠它认出
+    // 「当前影片的代理」（默认保留，其它影片的代理才默认删）。
+    window.kikusub.setCurrentMedia(app.media?.path ?? '');
   });
 </script>
 
@@ -981,7 +993,14 @@
 {/if}
 
 {#if !app.quitting && quitFiles.length}
-  <QuitPrompt files={quitFiles} busy={quitBusy} onconfirm={confirmQuit} oncancel={cancelQuit} />
+  <QuitPrompt
+    files={quitFiles}
+    summary={quitSummary}
+    policy={quitPolicy}
+    busy={quitBusy}
+    onconfirm={confirmQuit}
+    oncancel={cancelQuit}
+  />
 {/if}
 
 <WindowDropOverlay active={dragging} />

@@ -49,7 +49,7 @@ function fakeClock() {
   };
 }
 
-function harness({ files = [], hasWindow = true, events = [] } = {}) {
+function harness({ files = [], hasWindow = true, events = [], policy = 'ask', keepByPolicy } = {}) {
   const clock = fakeClock();
   const calls = [];
   const sent = [];
@@ -76,8 +76,16 @@ function harness({ files = [], hasWindow = true, events = [] } = {}) {
     now: clock.now,
     setTimer: clock.setTimer,
     clearTimer: clock.clearTimer,
+    // 退出前清理策略（C5）：默认 ask，用例里换成 auto-* 验证「跳过模态框」。
+    getPolicy: () => policy,
+    setPolicy: (next) => {
+      policy = next;
+      calls.push(`policy:${next}`);
+    },
+    resolveKeep: keepByPolicy || ((mode, list) => (mode === 'auto-keep' ? list.map((p) => p) : [])),
+    promptPayload: (list) => ({ files: list, summary: { count: list.length }, policy }),
   });
-  return { quit, clock, calls, sent, exits };
+  return { quit, clock, calls, sent, exits, policy: () => policy };
 }
 
 const flushMicrotasks = () => new Promise((resolve) => setImmediate(resolve));
@@ -295,4 +303,94 @@ test('unloadLocalModelBeforeQuit：没有握手时立即返回 false，不抛错
   });
   assert.equal(await lifecycle.unloadLocalModelBeforeQuit(2000), false);
   assert.equal(await lifecycle.flushWorkspaceBeforeQuit(1500), false);
+});
+
+// ---------------------------------------------------------------- 清理策略（C5）
+//
+// `policy !== 'ask'` 时必须**跳过模态框**直接收尾，但仍然走同一条
+// `executeFinalQuit()`：刷盘顺序、1.5s ACK 超时、双击 ⌘Q 两条逃生舱全部不变。
+
+const FILES = ['/a.srt', '/b.mp4', '/c.mp4'];
+
+test('policy=auto-keep：不问、不删，直接保留全部退出', async () => {
+  const { quit, calls, sent, exits } = harness({
+    files: FILES,
+    policy: 'auto-keep',
+    keepByPolicy: (mode, list) => list.map((p) => p),
+  });
+
+  assert.equal(quit.beforeQuit(), true);
+  await flushMicrotasks();
+
+  assert.equal(
+    sent.some((item) => item.channel === 'quit:prompt'),
+    false,
+    '非 ask 策略不许弹面板',
+  );
+  assert.equal(
+    calls.some((name) => name.startsWith('delete:')),
+    false,
+    '全部保留时不该走删除分支',
+  );
+  assert.deepEqual(exits, [0]);
+});
+
+test('policy=auto-delete：不问、清空候选，但顺序仍是刷盘 → 杀内核 → 删文件', async () => {
+  const order = [];
+  const { quit, exits } = harness({ files: FILES, policy: 'auto-delete', events: order });
+
+  assert.equal(quit.beforeQuit(), true);
+  await flushMicrotasks();
+
+  assert.deepEqual(order, ['flush', 'unload', 'stopSidecar']);
+  assert.deepEqual(exits, [0]);
+});
+
+test('policy=auto-default：按推荐保留（既不是全留也不是全删）', async () => {
+  const { quit, calls } = harness({
+    files: FILES,
+    policy: 'auto-default',
+    keepByPolicy: (mode, list) => (mode === 'auto-default' ? [list[0]] : []),
+  });
+
+  quit.beforeQuit();
+  await flushMicrotasks();
+
+  assert.ok(
+    calls.some((name) => name === 'delete:3:1'),
+    `应当删 2 留 1，实际调用：${calls.join(' ')}`,
+  );
+});
+
+test('windowClose 也吃策略：policy=auto-delete 时不拦截关窗', async () => {
+  const { quit, exits } = harness({ files: FILES, policy: 'auto-delete' });
+  assert.equal(quit.windowClose(), true, '有文件且非 ask：仍然 preventDefault 去做收尾');
+  await flushMicrotasks();
+  assert.deepEqual(exits, [0]);
+});
+
+test('ask 策略仍然弹面板（回归：别把默认行为改成静默删除）', async () => {
+  const { quit, sent } = harness({ files: FILES, policy: 'ask' });
+  quit.beforeQuit();
+  assert.equal(sent.filter((item) => item.channel === 'quit:prompt').length, 1);
+});
+
+test('确认时勾「记住选择」：全留 → auto-keep、全删 → auto-delete、混合 → auto-default', async () => {
+  for (const [keep, expected] of [
+    [FILES, 'auto-keep'],
+    [[], 'auto-delete'],
+    [['/a.srt'], 'auto-default'],
+  ]) {
+    const { quit, policy } = harness({ files: FILES });
+    quit.beforeQuit();
+    await quit.confirm(keep, true);
+    assert.equal(policy(), expected, `keep=${keep.length} 应记成 ${expected}`);
+  }
+});
+
+test('不勾「记住选择」时策略不变', async () => {
+  const { quit, policy } = harness({ files: FILES });
+  quit.beforeQuit();
+  await quit.confirm(['/a.srt'], false);
+  assert.equal(policy(), 'ask');
 });

@@ -219,7 +219,13 @@ DOC_SIZE_BUDGET = {
     #   这四条是**改退出代码前不知道就会踩**的不变量（顺序颠倒＝刷盘请求打向已死端口；
     #   不等进程树＝孤儿 sidecar 占几 GB），无法压进测试名里。实测 27_195，按实测值
     #   + 约 100 字节余量登记。
-    "docs/contracts/desktop-lifecycle.md": 27_300,
+    # 2026-12-12（问题四 C5）：新增「退出前清理：三层存储治理」——默认策略表（当前影片
+    #   代理保留 / 无快照碎片保留 / 未知一律保留）、`quitCleanup` 四档策略与 `auto-default`
+    #   为什么必需、`quit:prompt` 与 `quit:get` 必须同口径、`window:set-media` 这条新通道、
+    #   以及「裸调 audio_cache.prune(0) 会打到真实 CACHE_DIR」这条会**删掉用户数据**的红线。
+    #   全部是「改之前不知道就会踩」的不变量，压不进测试名。实测 30_518，按实测值 + 约
+    #   100 字节余量登记（原 27_300 是按旧的两类清单定的）。
+    "docs/contracts/desktop-lifecycle.md": 30_700,
     "docs/contracts/params-and-presets.md": 19_000,
     # 2026-12-12（内存生命周期 P0/P1/P2）：新增「内存生命周期专项」——六条必须一直成立的
     #   释放/`$effect` 纪律（清理不许 import torch / 共享缓存收口 / 冷启动不预热 /

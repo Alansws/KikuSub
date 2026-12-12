@@ -84,6 +84,8 @@ contextBridge.exposeInMainWorld('kikusub', {
 
   // 窗口状态
   setTitle: (title) => ipcRenderer.send('window:set-title', title),
+  // 当前媒体路径：退出清理靠它认出「当前影片的代理」（默认保留）
+  setCurrentMedia: (mediaPath) => ipcRenderer.send('window:set-media', mediaPath),
   setDocumentEdited: (dirty) => ipcRenderer.send('window:set-dirty', dirty),
   // 外观偏好 → 原生 vibrancy / 红绿灯跟着明暗走；
   // 传的是偏好（auto/light/dark），主进程在 auto 时设 nativeTheme.themeSource='system'
@@ -109,7 +111,9 @@ contextBridge.exposeInMainWorld('kikusub', {
   onQuitting: (cb) => on('app:quitting', cb),
   // 页面可能比 before-quit 晚挂载：启动时补问一次当前待确认的清理清单
   getQuitPrompt: () => ipcRenderer.invoke('quit:get'),
-  confirmQuit: (keepPaths) => ipcRenderer.invoke('quit:confirm', keepPaths),
+  confirmQuit: (keepPaths, remember) => ipcRenderer.invoke('quit:confirm', keepPaths, remember),
+  getQuitPolicy: () => ipcRenderer.invoke('quit:get-policy'),
+  setQuitPolicy: (policy) => ipcRenderer.invoke('quit:set-policy', policy),
   cancelQuit: () => ipcRenderer.invoke('quit:cancel'),
 
   // 菜单事件

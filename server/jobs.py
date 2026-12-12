@@ -2400,12 +2400,14 @@ class JobManager:
             return None
         return max(done, key=lambda job: job.finished_at)
 
+    def running_kinds(self) -> set[str]:
+        """正在跑（含排队 / 收尾）的任务类型：存储清理据此对相关分类返回 409。"""
+        with self._lock:
+            return {job.kind for job in self._jobs.values() if not job.finished_at}
+
     def active(self) -> JobRecord | None:
         with self._lock:
-            for job in self._jobs.values():
-                if not job.finished_at:
-                    return job
-        return None
+            return next((job for job in self._jobs.values() if not job.finished_at), None)
 
     def subscribe(self, job_id: str, loop: asyncio.AbstractEventLoop | None = None) -> asyncio.Queue:
         """返回一个事件队列，并立刻塞入快照（必要时补一条终态）。

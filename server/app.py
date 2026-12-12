@@ -47,6 +47,7 @@ from .routes_lexicon import router as lexicon_router
 from .routes_style_memory import router as style_memory_router
 from .routes_media import router as media_router
 from .routes_memory import router as memory_router
+from .routes_storage import router as storage_router
 from .routes_presets import router as presets_router
 from .routes_proposals import router as proposals_router
 from .routes_evidence import router as evidence_router
@@ -467,6 +468,8 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     app.include_router(settings_router)
     # 内存与模型状态（只读诊断 / 一键释放 / 本机 LM Studio 卸载）
     app.include_router(memory_router)
+    # 存储盘点与分类清理（设置页「存储」卡；任务在跑时 409）
+    app.include_router(storage_router)
     app.include_router(ai_router)
     app.include_router(structure_router)
     app.include_router(reshape_router)

@@ -1,0 +1,110 @@
+"""存储盘点与分类清理路由（2026-12-12 · 问题四 C5）。
+
+两条接口服务设置页「存储」卡：
+
+- `GET  /api/storage/usage` —— 7 类可清理目录的占用（字节 / 文件数 / 能否重建）；
+- `POST /api/storage/prune` —— 清空某一类，或 `key='regenerable'` 清全部可重建项。
+
+**退出前清理策略不在服务端**：它存在主进程的 `preferences.json`（`quitCleanup`），
+由 `quit:get-policy` / `quit:set-policy` 两条 IPC 读写——退出时服务端可能已经不在了。
+
+**红线**（与 `core/storage.py` 的注释同一条）：
+
+- 不 import 任何 `server.routes_*` 的私有函数（L0 的 `test_import_graph.py` 会拦，
+  而且 `routes_export._prune_preview_cache` 硬编码保留 24 份，点「清理」删不掉东西）；
+- 不裸调 `audio_cache.prune(0)`（它指向模块全局 `CACHE_DIR`，会清掉开发者真实缓存）；
+- 有相关任务在跑时返回 **409**，绝不在转写 / 压制写盘的中途删文件。
+"""
+
+from __future__ import annotations
+
+import logging
+from fastapi import APIRouter, Depends, Request
+from pydantic import BaseModel, Field
+
+from core import storage
+
+from .errors import ApiError
+from .payloads import _output_dir
+from .security import require_token
+
+log = logging.getLogger("kikusub.server")
+
+router = APIRouter(dependencies=[Depends(require_token)])
+
+#: 会读 `outputs/.cache/audio` 的任务类型：这些在跑时不许清音频缓存。
+AUDIO_KINDS = {"transcribe", "dual", "compare", "rescue"}
+#: 会写 `outputs/web_proxies` 的任务类型。
+PROXY_KINDS = {"proxy"}
+
+
+def _running_kinds(request: Request) -> set[str]:
+    jobs = getattr(request.app.state, "jobs", None)
+    if jobs is None:
+        return set()
+    try:
+        return set(jobs.running_kinds())
+    except Exception:  # pragma: no cover - 只读诊断，绝不因它 500
+        log.debug("读取运行中任务失败", exc_info=True)
+        return set()
+
+
+class PruneRequest(BaseModel):
+    #: 分类 key；`regenerable` = 清全部可重建项（跳过诊断包与日志）。
+    key: str = Field(min_length=1, description="audio_cache / proxies / preview_cache / thumbnails / tts_cache / diagnostics / logs / regenerable")
+
+
+@router.get("/api/storage/usage")
+def storage_usage(request: Request) -> dict:
+    """7 类可清理目录的占用。**只读**：不删任何东西，也不扫描用户原片目录。"""
+    output_dir = _output_dir(request)
+    payload = storage.storage_usage(output_dir)
+    payload["output_dir"] = str(output_dir)
+    payload["disk_free"] = storage.disk_free(output_dir)
+    payload["running"] = sorted(_running_kinds(request))
+    return payload
+
+
+@router.post("/api/storage/prune")
+def storage_prune(payload: PruneRequest, request: Request) -> dict:
+    """清空一类（或全部可重建项）。任务在跑时返回 409，不静默删。"""
+    key = payload.key.strip()
+    if key != "regenerable" and key not in storage.CATEGORY_KEYS:
+        raise ApiError(
+            "INTERNAL",
+            message=f"未知的清理分类：{key}",
+            hint="刷新页面后重试；仍失败请反馈。",
+            status=422,
+        )
+
+    running = _running_kinds(request)
+    if key == "audio_cache" and (running & AUDIO_KINDS):
+        raise ApiError(
+            "JOB_BUSY",
+            message="正在转写 / 复核，音频缓存正在被读取",
+            hint="等任务结束或先取消，再清理音频缓存。",
+        )
+    if key == "proxies" and (running & PROXY_KINDS):
+        raise ApiError(
+            "JOB_BUSY",
+            message="正在压制代理，代理目录正在被写入",
+            hint="等压制结束或先取消，再清理视频代理。",
+        )
+
+    output_dir = _output_dir(request)
+    try:
+        if key == "regenerable":
+            result = storage.prune_regenerable(output_dir)
+        else:
+            result = storage.prune_category(output_dir, key)
+    except ValueError as exc:
+        raise ApiError("INTERNAL", message=str(exc), status=422) from exc
+
+    log.info(
+        "存储清理 | key=%s removed=%s freed=%s",
+        key,
+        result.get("removed"),
+        result.get("freed"),
+    )
+    usage = storage.storage_usage(output_dir)
+    return {"ok": True, "key": key, **result, "usage": usage}
