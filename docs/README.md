@@ -41,6 +41,7 @@
 | 文档 | 主题 |
 | --- | --- |
 | [kikusub-cli-agent-cockpit-diagnosis-2026-12-10.md](kikusub-cli-agent-cockpit-diagnosis-2026-12-10.md) | Agent 托管动态时间线重复标签、本地模型回放页跳不到最新：证据、根因与修复方案。 |
+| [2026-12-12-四项现场问题-调研与执行清单.md](2026-12-12-四项现场问题-调研与执行清单.md) | **待执行**：分章转录后章节句数不刷新、预览视频卡死、音频/封面图无法导入、代理系统与退出清理重设计。含根因落点、代码骨架、按提交拆的执行清单与验收命令。 |
 | [前端设计规范与整改-2026-12.md](前端设计规范与整改-2026-12.md) | **已执行**（P0/P1/P2 全绿）：全站交互语义分级、组件收口（SelectControl / ToggleSwitch / CheckBox / Badge / IconButton / TabBar）与两道新守卫（`ui-hygiene.test.mjs` / `ui-primitives.test.mjs`）。 |
 
 ## 历史记录（实测存档，不再更新）

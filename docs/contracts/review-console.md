@@ -325,13 +325,13 @@ scheme（`dark` → dark，其余 → light），同时把外观 id 写进 `pref
   - 上半是「新建」：一行可选标题（回车 = 有选区则建区间，否则插时刻点）+ 两枚动作；
   - 下半每条标记一行：名称 + 时间（点击跳转），行内图标是「对这一段做什么」——处理范围 /
     加入转写选区 / 补起点·补终点 / 编辑 / 删除，解释都收进 `title`；
-  - **底部常驻说明文字已删除**（用户报「功能逻辑不清晰、说明文字太多」）。行内操作默认
+  - **底部常驻说明文字已删除**（用户报「说明文字太多」）。行内操作默认
     `opacity: .55` 而不是全藏：全藏等于让用户以为这一行不能操作。
   - 导入 / 历史 / 换片统一经 `lib/chapters.svelte.ts`。
 - **导出**：见 [export-and-prompt.md](export-and-prompt.md) §3.8.2。导出页开关走
   `setExportChapters()`（进统一历史），有标记时默认开并显示数量。
-- **章节草稿：把时刻点补成区间**：先在场景结束插时刻点，再回头找开始的精确位置——整段十几分钟
-  在放大态一屏装不下，框选根本够不着。所以两个端点**分别落位**：
+- **章节草稿：把时刻点补成区间**：整段十几分钟在放大态一屏装不下、框选根本够不着，
+  所以两个端点**分别落位**：
   - 时刻点行有「补起点 / 补终点」两枚按钮：把该点放进草稿的一端，另一端待定；
   - 草稿期间可以随意缩放、平移、逐帧、播放；时间轴从待定端到锚点画**虚线预览色带**，面板显示
     「若取当前播放头 → 时长」，两处读同一个 `span()`；
@@ -344,7 +344,7 @@ scheme（`dark` → dark，其余 → light），同时把外观 id 写进 `pref
   - 纯逻辑在 `lib/chapterDraft.ts`（零运行时导入，`node --test` 直接加载）：最短 0.2 秒、端点越界
     拦截、毫秒取整（波形点击算出的 9.99998 不会显示成「00:09.1000」）。
   - 回归：`desktop/test/chapterDraft.test.mjs`、`tools/shots/verify_chapter_draft.mjs`；
-    `verify_chapters.mjs` 的编辑按钮按 `aria-label` 定位（时刻点行多了两枚按钮，按位置取会点错）。
+    `verify_chapters.mjs` 的编辑按钮按 `aria-label` 定位（时刻点行多了两枚按钮，按位置取会错）。
 - **自动命名**：时刻点补成区间、或选区设为章节且没给标题时，按片中位置自动命名。模板是
   `settings.json` 的 `chapter_name_template`（默认 `章节{num}`，设置页「外观与朗读 → 章节命名」）：
   `{num}` → 中文数字，`{n}` → 阿拉伯数字。纯函数 `lib/chapterNaming.ts`；后端 `core/settings.py` 的 `normalize_chapter_template`
@@ -377,6 +377,14 @@ scheme（`dark` → dark，其余 → light），同时把外观 id 写进 `pref
 - **「仅处理此片段」**：区间章节的操作区多一个按钮，把这个章节设为**处理 / 导出范围**
   （`setExportClip()`，进统一历史）。润色、翻译、导出三页共用这一份；时刻点不提供该入口
   （它是点，不是可处理的片段）。契约见 [ai-proposal.md](ai-proposal.md) §3.7.8。
+- **覆盖率是派生量**：每章那排徽标（句数 / 已译 / 过期 / 人耳 / 质检）由后端按
+  **当前字幕表**现算（`routes_chapters.py::_coverage_for_window`，无缓存），字幕变了得由前端
+  主动重算：`cues / translations / qa` 推进而 `chapters` 没动时，`workspaceSync` 调
+  `refreshChapterCoverage()`（`lib/chapters.svelte.ts`）——**只按 id 合并 `coverage`
+  （`lib/chapterCoverage.ts`），绝不整表替换 `marks`**，否则用户正拖的端点 / 正改的标题会被
+  服务端版本弹回去。编辑态与字幕刷新一起推迟，由「外部已更新 · 刷新」拉齐。
+  回归：`desktop/test/chapterCoverage.test.mjs`、`verify_workspace_sync.mjs` 第 5 项
+  （2026-12-12 修：Agent 分章转录完成后仍显示「0 句」）。
 - **回归**：`tests/test_chapters.py`（衔接 / 夹紧 / 重复 id / 转义 / 持久化 / 一步历史 / 撤销写盘）、
   `tests/test_export_chapters.py`（三种模式 + `ffprobe -show_chapters`）、
   `tools/shots/verify_chapters.mjs`。
