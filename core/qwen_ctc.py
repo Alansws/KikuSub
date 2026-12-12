@@ -11,7 +11,6 @@
 
 from __future__ import annotations
 
-import gc
 import json
 import logging
 import math
@@ -48,9 +47,9 @@ os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
 
 log = logging.getLogger(__name__)
 
-from silero_vad import load_silero_vad
-
 from .coverage import find_coverage_spans
+from .vad import get_silero
+from .vad_audio import decode_vad_reference
 from .report import align_progress_note
 from .nonverbal import is_nonverbal_only, strip_edge_nonverbal_ex
 from .procutil import CommandCancelled
@@ -888,7 +887,8 @@ class QwenCtcEngine:
 
             head, payload = load_alignment_head(self.model_dir)
             vocab = payload["vocab"]
-            vad = load_silero_vad()
+            # 共享实例（漏口 #3）：不再每个引擎各持一份 Silero。
+            vad = get_silero()
 
             # 全部成功后再一次性发布，避免半初始化状态被其他线程看到。
             self._processor = processor
@@ -1200,6 +1200,7 @@ class QwenCtcEngine:
         time_offset: float = 0.0,
         vad_audio: np.ndarray | None = None,
         vad_level_audio: np.ndarray | None = None,
+        vad_audio_path: str | Path | None = None,
     ) -> list[SubtitleCue]:
         self.load(progress_cb=progress_cb)
         self.last_interrupted = False
@@ -1209,6 +1210,22 @@ class QwenCtcEngine:
         self.last_align_stats = {}
         cfg = config or self.config
         self.last_cue_confidence = []
+        if vad_audio_path is not None and vad_audio is None:
+            # 在**这一帧**里解码（本函数就是跑解码循环的那一帧）：VAD 用完立刻置
+            # None 就能真正释放，外层 `transcribe_file` 只传路径、不持有数组。
+            if progress_cb:
+                progress_cb(0.05, "正在准备人声分离后的 VAD 参考音频（识别仍用原声）…")
+            try:
+                vad_audio, vad_level_audio = decode_vad_reference(
+                    vad_audio_path,
+                    enable_loudnorm=cfg.enable_loudnorm,
+                    cancel_event=cancel_event,
+                )
+            except CommandCancelled:
+                self.last_interrupted = True
+                if progress_cb:
+                    progress_cb(0.99, "🛑 已取消音频解码…")
+                return []
         if progress_cb:
             progress_cb(0.06, "正在使用动态 VAD 切分语音段落…")
 
@@ -1257,6 +1274,10 @@ class QwenCtcEngine:
         self.last_segment_stats["vad_audio"] = (
             "vocals" if vad_ref is not audio else "original"
         )
+        # VAD / 门控 / 夹紧到此用完：两份全片数组当场放手，别钉住下面几十分钟的解码循环。
+        vad_audio = None
+        vad_level_audio = None
+        vad_ref = None
         segments = merge_vad_segments(
             stamps,
             max_segment_s=cfg.max_segment_s,
@@ -1510,12 +1531,13 @@ class QwenCtcEngine:
             self._head = None
             self._lookup = {}
             self._frame_classes = ()
-            gc.collect()
-            if self.device == "mps":
-                try:
-                    torch.mps.empty_cache()
-                except Exception:  # noqa: BLE001 - 释放缓存失败不该阻断卸载
-                    log.debug("释放 MPS 缓存失败", exc_info=True)
+            # 漏口 #3：Silero 是 `core.vad` 的共享实例，引擎自己这份引用不清，
+            # `core.vad.release()` 之后它仍然活着。
+            self._vad = None
+            # 漏口 #6：MPS 是异步队列，不先 synchronize() 就 empty_cache() 只能归还一部分。
+            from .mem_cleanup import release_accelerator_memory
+
+            release_accelerator_memory()
             log.info("Qwen 权重已卸载")
 
     def transcribe_window(self, audio: np.ndarray, *, config: QwenCtcConfig | None = None) -> str:
@@ -1564,38 +1586,9 @@ class QwenCtcEngine:
             if progress_cb:
                 progress_cb(0.99, "🛑 已取消音频解码…")
             return []
-        vad_audio = None
-        vad_level_audio = None
-        if vad_audio_path is not None:
-            # 与 Whisper 同一条 P3 路径：VAD 看分离人声，识别仍用上面的原声。
-            # VAD 检测保持原来的 dynaudnorm 档位；另解一份未归一化的真实电平
-            # 只给绝对能量门控用，避免把近静音串音送进 ASR。
-            if progress_cb:
-                progress_cb(0.06, "正在准备人声分离后的 VAD 参考音频（识别仍用原声）…")
-            try:
-                vad_audio = load_audio_for_transcription(
-                    Path(vad_audio_path),
-                    enable_loudnorm=cfg.enable_loudnorm,
-                    tmp_prefix="kikusub-vad-only-",
-                    cancel_event=cancel_event,
-                )
-                gains: list[float] = []
-                level = load_audio_for_transcription(
-                    Path(vad_audio_path),
-                    enable_loudnorm=False,
-                    tmp_prefix="kikusub-vad-level-",
-                    cancel_event=cancel_event,
-                    peak_gain_out=gains,
-                )
-                gain = float(gains[0]) if gains else 1.0
-                if gain not in (0.0, 1.0):
-                    level = level / gain
-                vad_level_audio = level
-            except CommandCancelled:
-                self.last_interrupted = True
-                if progress_cb:
-                    progress_cb(0.99, "🛑 已取消音频解码…")
-                return []
+        # 与 Whisper 同一条 P3 路径：VAD 看分离人声，识别仍用上面的原声。
+        # 两份参考音频的解码放在 `transcribe_array` 那一帧里（本帧只传路径），
+        # 否则它们会被钉住整条解码循环。
         return self.transcribe_array(
             audio,
             progress_cb=progress_cb,
@@ -1603,8 +1596,7 @@ class QwenCtcEngine:
             config=cfg,
             cancel_event=cancel_event,
             time_offset=time_offset,
-            vad_audio=vad_audio,
-            vad_level_audio=vad_level_audio,
+            vad_audio_path=vad_audio_path,
         )
 
 

@@ -111,6 +111,46 @@ def _load_silero():
         return _silero_model
 
 
+def get_silero():
+    """共享的 Silero 实例。
+
+    为什么要有这个公开入口（2026-12-12 漏口 #3）：`transcribe.py` / `qwen_ctc.py` /
+    `sherpa_asr.py` 原先各自 `load_silero_vad()` 并各自持有 `self._vad`，加上
+    `core/vad.py` 自己那份，同一个 2 MB 模型最多会驻留 **4 份**，而且每个引擎的
+    `release()` 都不清 `self._vad`——它们就这么一直挂着。统一从这儿取，
+    释放也统一走 :func:`release`。
+    """
+    return _load_silero()
+
+
+def loaded() -> dict:
+    """只读状态：哪几个 VAD 后端当前驻留（诊断接口用，不加载任何东西）。"""
+    return {"silero": _silero_model is not None, "whisperseg": _whisperseg_bundle is not None}
+
+
+def release() -> bool:
+    """卸载 Silero 与 WhisperSeg 缓存；返回是否真的卸掉了东西。
+
+    Silero 走 torch（`load_silero_vad` 返回的 nn.Module），WhisperSeg 是
+    ONNX session（约 200 MB）。两者都不归任何单个 ASR 引擎，所以由
+    `core/shared_release.py` 在「引擎全卸完之后」统一调用。
+    """
+    global _silero_model, _whisperseg_bundle
+    with _lock:
+        had = _silero_model is not None or _whisperseg_bundle is not None
+        _silero_model = None
+        _whisperseg_bundle = None
+    if had:
+        try:
+            from .mem_cleanup import release_accelerator_memory
+
+            release_accelerator_memory()
+        except Exception:  # noqa: BLE001
+            log.debug("VAD 卸载后回收缓存失败", exc_info=True)
+        log.info("VAD 缓存已释放 | silero + whisperseg")
+    return had
+
+
 def _silero_detect(
     audio: np.ndarray,
     vad,
@@ -450,6 +490,8 @@ def _load_whisperseg(progress_cb=None):
         opts = ort.SessionOptions()
         opts.inter_op_num_threads = 1
         opts.intra_op_num_threads = 1
+        # 与标点模型同理：ORT 的 CPU arena 只增不减，长片 VAD 之后会额外攥着几十 MB。
+        opts.enable_cpu_mem_arena = False
         session = ort.InferenceSession(
             str(model_dir / "model.onnx"),
             providers=["CPUExecutionProvider"],

@@ -150,7 +150,7 @@ AUTH = {
 
 @pytest.fixture()
 def v2_client(tmp_path: Path, monkeypatch):
-    monkeypatch.setattr(server_app, "_warmup", lambda _app: None)
+    monkeypatch.setattr(server_app.warmup_mod, "warmup_async", lambda _app: False)
     monkeypatch.setattr(
         ai_local_model,
         "status",

@@ -180,6 +180,36 @@ def _pin_torch_debug_dir() -> None:
     )
 
 
+#: MPS 相关的环境变量（只读日志用；其中只有一个会被 setdefault）。
+_MPS_ENV_KEYS = (
+    "PYTORCH_MPS_HIGH_WATERMARK_RATIO",
+    "PYTORCH_MPS_LOW_WATERMARK_RATIO",
+    "PYTORCH_ENABLE_MPS_FALLBACK",
+)
+
+
+def _pin_mps_env(log: logging.Logger) -> None:
+    """在 `import torch` 之前把 MPS 相关环境变量定下来（内存生命周期 Phase 1）。
+
+    这里**只** `setdefault` 一个「必须为 1 才有正确行为」的开关：
+
+    - `PYTORCH_ENABLE_MPS_FALLBACK=1`：MPS 没有 kernel 的算子退回 CPU。缺了它，
+      个别算子会直接抛 `NotImplementedError`；`core/qwen_ctc.py` 里也 setdefault
+      过一次，但那要等到该模块被 import，早不过这里。
+
+    **刻意不设 `PYTORCH_MPS_HIGH_WATERMARK_RATIO`**：网上常见的「设 0.0 释放内存」
+    在部分 PyTorch 版本上等于关掉分配上限，反而更容易 OOM；设一个过低的固定值
+    同样会 OOM。真正的回收靠 `core.mem_cleanup.release_accelerator_memory()`
+    （`synchronize` → `empty_cache`）与空闲全量卸载，这条路径已在 Phase 1 落地。
+    如果用户自己设过，就把生效值写进日志，便于对照实测数字判断。
+    """
+    os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+    effective = ", ".join(
+        f"{key}={os.environ[key]}" for key in _MPS_ENV_KEYS if key in os.environ
+    )
+    log.info("MPS 环境 | %s", effective or "(全部使用 PyTorch 默认值)")
+
+
 def _existing_tool(resolved: str) -> str:
     """把解析结果变成日志里的一句话：绝对路径存在就照写，否则标成未找到。
 
@@ -222,6 +252,8 @@ def main(argv: list[str] | None = None) -> int:
             repaired_cwd,
         )
     _start_log_maintenance(Path(config.output_dir) / "logs")
+    # 必须在 `create_app()` 与任何懒加载之前：torch 一旦 import 就定死了分配器上限。
+    _pin_mps_env(log)
     log.info("=" * 68)
     log.info(
         "KikuSub sidecar 启动 | version=%s | pid=%s | frozen=%s | python=%s",

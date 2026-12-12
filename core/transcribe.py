@@ -10,7 +10,6 @@
 
 from __future__ import annotations
 
-import gc
 import logging
 import os
 import re
@@ -69,9 +68,10 @@ _install_transformers_log_filter()
 import numpy as np
 import soundfile as sf
 import torch
-from silero_vad import load_silero_vad
 
 from . import audio_cache
+from .vad import get_silero
+from .vad_audio import decode_vad_reference
 from . import timing_repair
 from .nonverbal import (  # noqa: F401 - single source of truth, re-exported for callers/tests
     is_nonverbal_only,
@@ -1560,7 +1560,7 @@ class AnimeWhisperEngine:
             from transformers import pipeline
 
             _install_transformers_log_filter()
-            self._vad = load_silero_vad()
+            self._vad = get_silero()
             pipe_kwargs = dict(
                 model=str(MODEL_DIR),
                 device=self.device,
@@ -1775,12 +1775,13 @@ class AnimeWhisperEngine:
             return
         with _MODEL_LOAD_LOCK:
             self._pipe = None
-            gc.collect()
-            if self.device == "mps":
-                try:
-                    torch.mps.empty_cache()
-                except Exception:
-                    log.debug("释放 MPS 缓存失败", exc_info=True)
+            # 漏口 #3：Silero 现在是 `core.vad` 的共享实例，但引擎自己这份引用不清，
+            # `core.vad.release()` 之后它仍然活着——「卸载了但内存没降」。
+            self._vad = None
+            # 漏口 #6：MPS 异步队列，不先 synchronize() 就 empty_cache() 只能归还一部分。
+            from .mem_cleanup import release_accelerator_memory
+
+            release_accelerator_memory()
             log.info("Anime Whisper 权重已卸载（让位给对齐层）")
 
     def transcribe_file(
@@ -1820,41 +1821,9 @@ class AnimeWhisperEngine:
             if progress_cb:
                 progress_cb(0.99, "🛑 已取消音频解码…")
             return []
-        vad_audio = None
-        vad_level_audio = None
-        if vad_audio_path is not None:
-            # 只解码给人声分离的 VAD 用；ASR 的 audio 已经按完全相同的参数读过，
-            # 两者各自走 audio_cache，未开分离的那条路径不会多一次解码。
-            # **VAD 检测仍用原来的 dynaudnorm 档位**：直接换成未归一化音频会改变
-            # 切分边界（言叶之庭歌曲段 CER 21.32→25.74），违反红线 4。
-            # 真正要修的是「归一化把近静音串音抬成语音」：另解一份**不归一化**
-            # 的真实电平音频，只给绝对能量门控用（峰值归一化增益需要还原）。
-            if progress_cb:
-                progress_cb(0.06, "正在准备人声分离后的 VAD 参考音频（识别仍用原声）…")
-            try:
-                vad_audio = load_audio_for_transcription(
-                    Path(vad_audio_path),
-                    enable_loudnorm=cfg.enable_loudnorm,
-                    tmp_prefix="kikusub-vad-only-",
-                    cancel_event=cancel_event,
-                )
-                gains: list[float] = []
-                level = load_audio_for_transcription(
-                    Path(vad_audio_path),
-                    enable_loudnorm=False,
-                    tmp_prefix="kikusub-vad-level-",
-                    cancel_event=cancel_event,
-                    peak_gain_out=gains,
-                )
-                gain = float(gains[0]) if gains else 1.0
-                if gain not in (0.0, 1.0):
-                    level = level / gain
-                vad_level_audio = level
-            except CommandCancelled:
-                self.last_interrupted = True
-                if progress_cb:
-                    progress_cb(0.99, "🛑 已取消音频解码…")
-                return []
+        # 人声分离的 VAD 参考音频**不在这里解**：两份全片数组要一直活到 VAD 结束，
+        # 放在这一帧就会钉住整条解码循环（2h 影片 ≈ 920 MB）。路径直接往下传，
+        # 由真正跑循环的 `_transcribe_array` 在自己的帧里解码并立刻放手。
         return self._transcribe_array(
             audio,
             config=cfg,
@@ -1863,8 +1832,7 @@ class AnimeWhisperEngine:
             progress_cb=progress_cb,
             cancel_event=cancel_event,
             time_offset=time_offset,
-            vad_audio=vad_audio,
-            vad_level_audio=vad_level_audio,
+            vad_audio_path=vad_audio_path,
         )
 
     def _transcribe_array(
@@ -1879,7 +1847,24 @@ class AnimeWhisperEngine:
         time_offset: float = 0.0,
         vad_audio: np.ndarray | None = None,
         vad_level_audio: np.ndarray | None = None,
+        vad_audio_path: str | Path | None = None,
     ) -> list[SubtitleCue]:
+        if vad_audio_path is not None and vad_audio is None:
+            # 在**这一帧**里解码：本函数就是跑解码循环的那一帧，所以 VAD 用完
+            # 立刻置 None 就能真正释放（外层 `transcribe_file` 只传路径，不持有）。
+            if progress_cb:
+                progress_cb(0.06, "正在准备人声分离后的 VAD 参考音频（识别仍用原声）…")
+            try:
+                vad_audio, vad_level_audio = decode_vad_reference(
+                    vad_audio_path,
+                    enable_loudnorm=(config or self.config).enable_loudnorm,
+                    cancel_event=cancel_event,
+                )
+            except CommandCancelled:
+                self.last_interrupted = True
+                if progress_cb:
+                    progress_cb(0.99, "🛑 已取消音频解码…")
+                return []
         if progress_cb:
             progress_cb(0.08, "正在用 VAD 精确定位语音边界…")
 
@@ -1938,6 +1923,11 @@ class AnimeWhisperEngine:
         self.last_segment_stats["vad_audio"] = (
             "vocals" if vad_ref is not audio else "original"
         )
+        # VAD / 门控 / 夹紧到此全部用完：两份全片数组（2h ≈ 920 MB）当场放手，
+        # 别让它们在下面几十分钟的解码循环里继续挂着。
+        vad_audio = None
+        vad_level_audio = None
+        vad_ref = None
         raw_speech_s = sum((s["end"] - s["start"]) for s in stamps) / SAMPLE_RATE
         segments = merge_vad_segments(
             stamps,

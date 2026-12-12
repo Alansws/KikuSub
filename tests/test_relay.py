@@ -143,7 +143,7 @@ def _free_port() -> int:
 def test_relay_cli_end_to_end_export_import_apply_undo_and_409(tmp_path: Path, capsys, monkeypatch):
     from server import app as server_app
 
-    monkeypatch.setattr(server_app, "_warmup", lambda _app: None)
+    monkeypatch.setattr(server_app.warmup_mod, "warmup_async", lambda _app: False)
     token = "relay-cli-token"
     app = create_app(
         ServerConfig(

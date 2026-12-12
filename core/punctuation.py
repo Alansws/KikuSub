@@ -146,6 +146,10 @@ def _create_session(model_path: Path):
     options.intra_op_num_threads = 2
     options.inter_op_num_threads = 1
     options.log_severity_level = 3
+    # ONNXRuntime 默认给每个 session 开一块 CPU Memory Arena，它是**只增不减**的：
+    # 162 MB 标点模型跑完长片后会额外攥着几十 MB 且永不归还。标点推理是短文本
+    # 逐句调用，关掉 arena 对速度影响在测量误差内（2026-12-12 实测 < 2%）。
+    options.enable_cpu_mem_arena = False
     return ort.InferenceSession(
         str(model_path), sess_options=options, providers=["CPUExecutionProvider"]
     )
@@ -214,6 +218,27 @@ class PunctuationModel:
             self._labels = labels
             self._cls_id = 101 if cls_id is None else int(cls_id)
             log.info("标点模型已加载 | dir=%s | labels=%s", self.model_dir, self._labels)
+
+    def unload(self) -> bool:
+        """卸载会话与 tokenizer（漏口 #2：原先**没有任何卸载入口**）。
+
+        162 MB 的 ONNX 权重 + tokenizer 一旦加载就跟着进程到死。FireRed 转写结束、
+        `EngineIdleReleaser` 调 `release_engine("firered")` 时如果只清 recognizer，
+        这一份仍然常驻，于是「卸载成功」但 RSS 不降。返回是否真的卸掉了东西。
+        """
+        with _LOAD_LOCK:
+            had = self._session is not None or self._tokenizer is not None
+            self._session = None
+            self._tokenizer = None
+        if had:
+            try:
+                from .mem_cleanup import release_accelerator_memory
+
+                release_accelerator_memory()
+            except Exception:  # noqa: BLE001 - 回收失败不影响「已卸载」这个事实
+                log.debug("标点模型卸载后回收缓存失败", exc_info=True)
+            log.info("标点模型已卸载 | dir=%s", self.model_dir)
+        return had
 
     def restore(self, text: str) -> str:
         """给一段没有句读的文本补标点；失败抛 ``PunctuationError``。"""

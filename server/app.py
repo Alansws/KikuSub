@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import logging
-import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -63,39 +62,19 @@ from .routes_translations import router as translations_router
 from .routes_tts import router as tts_router
 from .security import require_token
 from .sessions import SessionStore
+from . import warmup as warmup_mod
 
 log = logging.getLogger("kikusub.server")
-
-def _warmup(app: FastAPI) -> None:
-    """后台预热推理内核。
-
-    为什么要单独起线程：`import core.pipeline` 会拉起 torch / transformers，
-    耗时约 7 秒。如果放在请求里做，用户点「开始转写」后会**干等 7 秒没反应**。
-    放在启动后的后台线程里，这 7 秒和「用户挑文件、看界面」重叠掉了。
-
-    握手仍然在 0.5 秒内完成，所以窗口该多快就多快（规划 §5 指标 5）。
-    """
-    try:
-        # 预热线程没有请求上下文，得自己确认一次 cwd（见 _log_requests 里的同款
-        # 检查）：`import core.pipeline` 会懒加载 torch / transformers，而它们在
-        # import 期就会调 os.getcwd()。
-        ensure_usable_cwd()
-        from core.transcribe import detect_device
-
-        import core.pipeline  # noqa: F401  —— 真正把 torch 拉起来的就是这一行
-
-        app.state.device = detect_device()
-        log.info("内核预热完成 | device=%s", app.state.device)
-    except Exception:
-        app.state.device = "unavailable"
-        log.exception("内核预热失败（不影响启动，首次转写会慢一些）")
 
 
 @asynccontextmanager
 async def _lifespan(app: FastAPI):
     # 每个新 app（含测试里的 TestClient）都从「允许 spawn」开始。
     reset_shutdown()
-    threading.Thread(target=_warmup, args=(app,), daemon=True, name="kikusub-warmup").start()
+    # 预热只在「真的要用内核」时做（`POST /api/system/warmup`）或显式要求时做：
+    # 启动即 `import torch` 会白吃 350–600 MB，而纯核对/改字/导出会话整场都不需要它。
+    if warmup_mod.eager_enabled():
+        warmup_mod.warmup_async(app)
     try:
         yield
     finally:
@@ -511,9 +490,16 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         from core import settings as settings_store
 
         current = settings_store.load_settings(config.settings_path)
+        # 内核还没预热时给零开销的预估（Apple Silicon → mps），避免界面一直显示
+        # unknown 并让前端反复轮询；`device_pending` 说明这只是预估。
+        pending = not warmup_mod.torch_loaded()
+        device = getattr(app.state, "device", "unknown")
+        if pending and device in {"unknown", "", "lazy"}:
+            device = warmup_mod.estimated_device()
         return {
             "version": API_VERSION,
-            "device": getattr(app.state, "device", "unknown"),
+            "device": device,
+            "device_pending": pending,
             "models_dir": str(MODELS_DIR),
             "output_dir": str(config.output_dir),
             # 字幕实际落盘目录（设置页可改）；output_dir 仍存放日志/质检/代理。

@@ -33,6 +33,7 @@ from core import settings as settings_store
 
 from .payloads import arbitrate_target
 from .security import require_token
+from . import warmup as warmup_mod
 
 log = logging.getLogger("kikusub.server")
 
@@ -214,10 +215,23 @@ def system_memory(request: Request) -> dict:
         "rss_mb": mem_cleanup.process_rss_mb(),
         "physical": physical,
         "torch_loaded": mem_cleanup.torch_loaded(),
+        "warmup": warmup_mod.status(request.app),
         "loaded": loaded,
         "loaded_count": sum(1 for row in loaded if row.get("loaded")),
         "idle": _idle_policy(request),
     }
+
+
+@router.post("/api/system/warmup")
+def system_warmup(request: Request) -> dict:
+    """按需预热推理内核（幂等）。
+
+    内存生命周期 Phase 1：启动即 `import torch` 会白吃 350–600 MB，所以改由
+    真正要用内核的界面（转写 / 引擎选择）在进入时调一次。重复调用不会叠加线程，
+    也不会重新加载已经加载好的权重。
+    """
+    started = warmup_mod.warmup_async(request.app)
+    return {"ok": True, "started": started, **warmup_mod.status(request.app)}
 
 
 # --------------------------------------------------------------------------- 释放

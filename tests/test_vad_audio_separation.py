@@ -87,7 +87,16 @@ def test_vad_only_uses_clean_audio_for_vad_and_original_for_recognition(monkeypa
 def test_transcribe_file_decodes_same_asr_audio_with_and_without_vad_path(
     monkeypatch, tmp_path
 ):
-    """ASR 解码调用（路径 + 区间 + 响度档位）必须逐参数一致。"""
+    """ASR 解码调用（路径 + 区间 + 响度档位）必须逐参数一致。
+
+    2026-12-12（内存生命周期 Phase 1）改了**谁**来解 VAD 参考音频：
+    两份全片数组原先在 `transcribe_file` 的帧里解，于是整条解码循环都被它们钉着
+    （2h 影片 ≈ 920 MB）。现在 `transcribe_file` 只把路径往下传，由真正跑循环的
+    `_transcribe_array` 在自己的帧里解码并立刻放手。所以这里断言两件事：
+
+    1. ASR 那一次解码与不开分离时**逐参数一致**（这是 P3 的核心承诺，不能动）；
+    2. `transcribe_file` 本帧不再多解两份音频——它只负责转发路径。
+    """
     media = tmp_path / "episode.mkv"
     media.write_bytes(b"x")
     vocals = tmp_path / "vocals.wav"
@@ -108,11 +117,14 @@ def test_transcribe_file_decodes_same_asr_audio_with_and_without_vad_path(
     monkeypatch.setattr(tr, "load_audio_for_transcription", fake_load)
 
     captured: list[np.ndarray] = []
-    monkeypatch.setattr(
-        engine,
-        "_transcribe_array",
-        lambda audio, **kwargs: captured.append(audio) or [],
-    )
+    forwarded: list[dict] = []
+
+    def fake_array(audio, **kwargs):
+        captured.append(audio)
+        forwarded.append(kwargs)
+        return []
+
+    monkeypatch.setattr(engine, "_transcribe_array", fake_array)
 
     engine.transcribe_file(media, start_time_s=1.0, end_time_s=3.0)
     baseline_calls = [dict(call) for call in calls]
@@ -131,16 +143,39 @@ def test_transcribe_file_decodes_same_asr_audio_with_and_without_vad_path(
     assert asr_call["start_time_s"] == 1.0
     assert asr_call["end_time_s"] == 3.0
     assert asr_call["enable_loudnorm"] is True
-    # 后两段都是分离人声，而且不带切片（它本身就是本次分离范围）。
-    assert [call["path"] for call in calls[1:]] == [str(vocals), str(vocals)]
-    for call in calls[1:]:
-        assert call.get("start_time_s") is None
-        assert call.get("end_time_s") is None
-    # VAD 检测仍走 dynaudnorm 档位；另解一份未归一化的真实电平做能量门控。
-    assert calls[1]["enable_loudnorm"] is True
-    assert calls[2]["enable_loudnorm"] is False
-    # 两次送进 _transcribe_array 的 ASR 数组是同一个对象/同一份缓存内容。
+    # 本帧只解了 ASR 那一份：VAD 参考音频的解码已经下沉到跑循环的那一帧。
+    assert len(calls) == 1, f"transcribe_file 不该再解 VAD 参考音频：{calls[1:]}"
+    assert forwarded[-1]["vad_audio_path"] == vocals
     assert np.array_equal(captured[0], captured[1])
+
+
+def test_decode_vad_reference_uses_dynaudnorm_for_detection_and_raw_for_gate(monkeypatch):
+    """VAD 参考音频的两份解码档位不能搞反（换档会移动切分边界，红线 4）。"""
+    from core import vad_audio
+
+    calls: list[dict] = []
+
+    def fake_load(media_path, **kwargs):
+        calls.append({"path": str(media_path), **kwargs})
+        if kwargs.get("peak_gain_out") is not None:
+            kwargs["peak_gain_out"].append(2.0)
+            return np.full(SR, 0.5, dtype=np.float32)
+        return np.full(SR, 0.25, dtype=np.float32)
+
+    monkeypatch.setattr(tr, "load_audio_for_transcription", fake_load)
+
+    vad_audio_arr, level = vad_audio.decode_vad_reference(
+        "/tmp/vocals.wav", enable_loudnorm=True
+    )
+
+    assert [call["enable_loudnorm"] for call in calls] == [True, False]
+    assert calls[0]["tmp_prefix"] == "kikusub-vad-only-"
+    assert calls[1]["tmp_prefix"] == "kikusub-vad-level-"
+    assert calls[1].get("start_time_s") is None and calls[1].get("end_time_s") is None
+    assert np.allclose(vad_audio_arr, 0.25)
+    # 峰值归一化增益 2.0 必须还原回真实电平（0.5 / 2.0）。
+    assert np.allclose(level, 0.25)
+
 
 
 def test_vad_only_energy_gate_drops_silent_vad_segments(monkeypatch):

@@ -15,7 +15,6 @@
 
 from __future__ import annotations
 
-import gc
 import importlib.util
 import logging
 import os
@@ -200,21 +199,21 @@ class OmniVoiceEngine:
                 self.model_dir,
             )
 
-    def unload(self) -> None:
+    def unload(self) -> bool:
+        """卸载克隆音色模型（漏口 #6：原先缺 `mps.synchronize()`，缓存回收不全）。"""
         with self._lock:
             if self._model is None and not self._prompts:
-                return
+                return False
             self._prompts.clear()
             self._model = None
-            gc.collect()
-            try:
-                import torch
+        try:
+            from ..mem_cleanup import release_accelerator_memory
 
-                if torch.backends.mps.is_available():
-                    torch.mps.empty_cache()
-            except Exception:  # noqa: BLE001
-                pass
-            log.info("OmniVoice 已卸载，显存已释放")
+            release_accelerator_memory()
+        except Exception:  # noqa: BLE001
+            pass
+        log.info("OmniVoice 已卸载，显存已释放")
+        return True
 
     # -- 声线 prompt --------------------------------------------------------
 

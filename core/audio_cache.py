@@ -15,6 +15,7 @@ import os
 import shutil
 import time
 import uuid
+from collections import OrderedDict
 from pathlib import Path
 from typing import Callable
 
@@ -300,7 +301,28 @@ def peaks(wav_path: Path, bins: int) -> tuple[float, list[float]]:
 
 # 窗口峰值要按「全局峰值」归一化，否则放大到安静段时底噪会被拉到满格，
 # 用户就没法靠肉眼判断哪里真的有声音。整片扫一遍的绝对值缓存一次即可。
-_PEAK_CACHE: dict[str, tuple[int, float]] = {}
+#
+# 2026-12-12（内存生命周期 Phase 1）：从无界 dict 改成容量上限 64 的 LRU。
+# 单条只有 `(mtime_ns, peak)` 十几字节，但长会话里每换一次片/每重导一次代理就
+# 新增一个 key，永不淘汰；用户连续处理几十部影片后这张表只增不减。
+# 64 条足够覆盖「最近几部影片 + 代理重生成」的命中场景。
+_PEAK_CACHE: "OrderedDict[str, tuple[int, float]]" = OrderedDict()
+_PEAK_CACHE_LIMIT = 64
+
+
+def _peak_cache_put(key: str, value: tuple[int, float]) -> None:
+    _PEAK_CACHE[key] = value
+    _PEAK_CACHE.move_to_end(key)
+    while len(_PEAK_CACHE) > _PEAK_CACHE_LIMIT:
+        _PEAK_CACHE.popitem(last=False)
+
+
+def _peak_cache_get(key: str) -> tuple[int, float] | None:
+    hit = _PEAK_CACHE.get(key)
+    if hit is None:
+        return None
+    _PEAK_CACHE.move_to_end(key)
+    return hit
 
 
 def absolute_peak(wav_path: Path) -> float:
@@ -312,7 +334,7 @@ def absolute_peak(wav_path: Path) -> float:
         mtime_ns = wav_path.stat().st_mtime_ns
     except OSError:
         return 0.0
-    hit = _PEAK_CACHE.get(key)
+    hit = _peak_cache_get(key)
     if hit is not None and hit[0] == mtime_ns:
         return hit[1]
 
@@ -322,7 +344,7 @@ def absolute_peak(wav_path: Path) -> float:
     else:
         mono = data.mean(axis=1) if data.shape[1] > 1 else data[:, 0]
         peak = float(np.abs(mono).max())
-    _PEAK_CACHE[key] = (mtime_ns, peak)
+    _peak_cache_put(key, (mtime_ns, peak))
     return peak
 
 

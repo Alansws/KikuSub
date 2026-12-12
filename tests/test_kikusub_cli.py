@@ -1280,7 +1280,7 @@ def test_propose_apply_and_translate_gap_with_real_server_undo(tmp_path, capsys,
     from server.app import create_app
     from server.config import ServerConfig
 
-    monkeypatch.setattr(server_app, "_warmup", lambda _app: None)
+    monkeypatch.setattr(server_app.warmup_mod, "warmup_async", lambda _app: False)
     app = create_app(ServerConfig(token=TOKEN, output_dir=tmp_path))
     session = app.state.sessions.get(SESSION)
     from core.subtitles import SubtitleCue

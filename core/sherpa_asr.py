@@ -74,10 +74,10 @@ def _import_sherpa():
 
 
 def _load_vad():
-    """Silero VAD 与日语引擎共用同一份实现（torch 已随包）。"""
-    from silero_vad import load_silero_vad
+    """Silero VAD 走 `core.vad` 的共享实例（漏口 #3：不再每个引擎各持一份）。"""
+    from .vad import get_silero
 
-    return load_silero_vad()
+    return get_silero()
 
 
 @dataclass(slots=True)
@@ -247,14 +247,47 @@ class _SherpaEngine:
             results.append((text, tokens, timestamps))
         return results
 
-    def release(self) -> None:
-        """释放关联的强制对齐模型等大模型缓存。"""
+    def _release_aligner(self) -> None:
+        """只卸强制对齐器（转写结束后立刻让出 1.2 GB）。"""
         try:
             from . import forced_aligner
 
             forced_aligner.LAYER.unload()
         except Exception:
             log.debug("释放强制对齐器缓存失败", exc_info=True)
+
+    def release(self) -> None:
+        """彻底卸载识别器、VAD 与关联标点模型（2026-12-12 漏口 #1）。
+
+        原先这里**只**调了 `forced_aligner.LAYER.unload()`，`self._recognizer` /
+        `self._recognizer_key` / `self._vad` / `self._punc` 一个都没清。后果是
+        FireRedASR2（~1.2 GB）/ Parakeet（~0.7 GB）一旦加载永不释放：
+        `EngineIdleReleaser` 到点调用 `release_engine()` 等于释放 0 字节，
+        用户看到的就是「空闲 3 分钟了内存没动」。
+
+        顺序：先摘引用（后续解码立刻失败而不是用半个引擎），再卸标点与对齐器，
+        最后统一回收加速器缓存（`gc.collect` + `mps.synchronize` + `empty_cache`）。
+        """
+        with _LOAD_LOCK:
+            had = self._recognizer is not None
+            self._recognizer = None
+            self._recognizer_key = None
+            self._vad = None
+        punc = self._punc
+        if punc is not None:
+            try:
+                punc.unload()
+            except Exception:
+                log.debug("释放标点模型失败 | engine=%s", self.key, exc_info=True)
+        self._release_aligner()
+        try:
+            from .mem_cleanup import release_accelerator_memory
+
+            release_accelerator_memory()
+        except Exception:
+            log.debug("释放加速器缓存失败", exc_info=True)
+        if had:
+            log.info("sherpa-onnx 引擎已卸载 | engine=%s", self.key)
 
     @staticmethod
     def _aligner_language(cfg: SherpaAsrConfig) -> str | None:
@@ -566,7 +599,9 @@ class _SherpaEngine:
 
         if aligner_active:
             self.last_segment_stats["aligner"] = "qwen3-forced-aligner"
-            self.release()
+            # 只卸对齐器：`release()` 会连识别器和 VAD 一起清掉，而下面还要用
+            # `self._vad` 做覆盖审计。
+            self._release_aligner()
 
         empty = len(self.last_missed_spans)
         if self.supports_punc:

@@ -68,16 +68,34 @@ class CtcAlignLayer:
             self._engine = engine
             return True
 
-    def unload(self) -> None:
-        """转写结束后主动卸掉，别让两份大模型同时占着显存。"""
-        self._engine = None
-        try:
-            import torch
+    def unload(self) -> bool:
+        """转写结束后主动卸掉，别让两份大模型同时占着显存。
 
-            if torch.backends.mps.is_available():
-                torch.mps.empty_cache()
+        漏口 #4（2026-12-12）：原先只写了 `self._engine = None`，**没有调用
+        `engine.unload()`**——4.3 GB 的 MPS 权重仍被 engine 内部引用着，
+        `empty_cache()` 自然回收不到，于是「卸载」之后 RSS 一动不动。
+        """
+        with _LAYER_LOCK:
+            engine = self._engine
+            self._engine = None
+        had = engine is not None
+        if engine is not None:
+            try:
+                engine.unload()
+            except Exception:  # noqa: BLE001 - 底层卸载失败仍要继续清引用
+                log.warning("卸载 CTC 对齐引擎失败", exc_info=True)
+            # 显式断开引用：`release_accelerator_memory()` 的 `gc.collect()`
+            # 只有在这个名字也消失之后才收得掉模型。
+            del engine
+        try:
+            from .mem_cleanup import release_accelerator_memory
+
+            release_accelerator_memory()
         except Exception:
             log.debug("释放 MPS 缓存失败", exc_info=True)
+        if had:
+            log.info("CTC 对齐层已卸载")
+        return had
 
     def split(
         self,

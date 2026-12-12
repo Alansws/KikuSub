@@ -90,7 +90,7 @@ def test_handoff_api_and_cli_roundtrip(tmp_path: Path, capsys, monkeypatch) -> N
     from server.config import ServerConfig
     from tools.kikusub import kikusub
 
-    monkeypatch.setattr(server_app, "_warmup", lambda _app: None)
+    monkeypatch.setattr(server_app.warmup_mod, "warmup_async", lambda _app: False)
     token = "ho-token"
     sid = "ho-session"
     app = create_app(ServerConfig(token=token, output_dir=tmp_path))

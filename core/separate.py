@@ -21,7 +21,6 @@ PyInstaller 打包时由 `tools/pack/build_sidecar.sh` 的 `--collect-all demucs
 
 from __future__ import annotations
 
-import gc
 import hashlib
 import logging
 import os
@@ -252,18 +251,13 @@ def release() -> None:
     had_model = _MODEL is not None
     _MODEL = None
     _MODEL_DEVICE = ""
-    gc.collect()
+    # 统一收口（漏口 #6）：`gc.collect()` + `mps.synchronize()` + `empty_cache()`。
+    # 原先这里缺 `synchronize()`，MPS 的异步队列还没排空，`empty_cache()` 只能
+    # 归还一部分——「分离完立刻卸载」看起来生效了，RSS 却不动。
     try:
-        import torch
+        from .mem_cleanup import release_accelerator_memory
 
-        if torch.backends.mps.is_available():
-            try:
-                torch.mps.synchronize()
-            except Exception:
-                pass
-            torch.mps.empty_cache()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+        release_accelerator_memory()
     except Exception:
         log.debug("清理加速器缓存失败", exc_info=True)
     if had_model:
@@ -386,55 +380,162 @@ def _separate_chunk(
 
 def _separate_long(
     clip: Path,
+    out: Path,
     total_frames: int,
     plan: list[tuple[float, float, float, float]],
     model,
     device: str,
     progress_cb=None,
     cancel_event=None,
-) -> np.ndarray:
-    """按段分离再交叉淡化；峰值内存由 CHUNK_S 决定，与总时长无关。"""
+) -> None:
+    """按段分离、**流式交叉淡化直接写盘**；内存与影片总时长彻底解耦。
+
+    为什么改（2026-12-12 漏口 #5）：原实现先把整片累加进
+    `acc(2, total_frames)` + `weight(total_frames)`，2 小时影片一次就要
+    **3.81 GB**（`2 × 2h × 44100 × 4B` + 一份权重数组），和「单段 15 分钟」
+    的承诺完全不符。
+
+    新做法的关键观察：`plan_chunks` 给出的 read 区间相邻重叠 `2 × CROSSFADE_S`，
+    而每块的淡入/淡出各只占 `CROSSFADE_S`——也就是说**只有段边界那 2 秒**需要
+    两块相加再按权重归一，其余部分的权重恒为 1，可以直接写盘。
+
+    于是内存里只留「上一块末尾最多 2 秒」的尾巴（`2ch × 2s × 44100 × 4B ≈ 700 KB`），
+    其余每解完一段就立刻落盘并丢弃。数值上与旧的「全片加权累加再归一」等价
+    （`tests/test_memory_lifecycle.py` 用 max abs diff < 1e-4 看守）。
+    """
     import soundfile as sf
 
-    acc = np.zeros((2, total_frames), dtype=np.float32)
-    weight = np.zeros(total_frames, dtype=np.float32)
     overlap_frames = max(1, int(CROSSFADE_S * SAMPLE_RATE))
     total = len(plan)
+    cursor = 0
+    tail = np.zeros((2, 0), dtype=np.float32)
+    tail_w = np.zeros(0, dtype=np.float32)
 
-    for k, (_core_start, _core_end, read_start, read_end) in enumerate(plan):
+    with sf.SoundFile(
+        str(out), mode="w", samplerate=SAMPLE_RATE, channels=2, subtype="PCM_16"
+    ) as fh:
+        for k, (core_start, core_end, read_start, read_end) in enumerate(plan):
+            _cancel(cancel_event)
+            f0 = max(0, int(round(read_start * SAMPLE_RATE)))
+            f1 = min(total_frames, int(round(read_end * SAMPLE_RATE)))
+            if f1 - f0 < 2:
+                continue
+            data, sr = sf.read(
+                str(clip), start=f0, frames=f1 - f0, dtype="float32", always_2d=True
+            )
+            if int(sr) != SAMPLE_RATE:
+                raise RuntimeError(f"分离片段的采样率异常：{sr}（期望 {SAMPLE_RATE}）")
+            vocals = _separate_chunk(_prepare_channels(data), model, device, cancel_event)
+            del data
+
+            n = vocals.shape[1]
+            w = np.ones(n, dtype=np.float32)
+            ramp = int(min(overlap_frames, max(1, n // 2)))
+            if ramp > 1:
+                # 只在「确实有另一段接着」的一侧做淡入/淡出；文件首尾不需要，
+                # 但两侧都淡化也无害——最后按权重归一化，权重和不会出现 0。
+                if f0 > 0:
+                    w[:ramp] = np.linspace(0.0, 1.0, ramp, endpoint=False, dtype=np.float32)
+                if f1 < total_frames:
+                    w[-ramp:] = np.linspace(1.0, 0.0, ramp, endpoint=False, dtype=np.float32)
+
+            # ① 先结算上一块留下的尾巴：这一段两块都有贡献，必须相加后归一
+            head = min(tail.shape[1], n)
+            if head > 0:
+                seg = tail[:, :head] + vocals[:, :head] * w[:head]
+                wsum = tail_w[:head] + w[:head]
+                wsum[wsum <= 0.0] = 1e-6
+                fh.write(np.clip((seg / wsum).T, -1.0, 1.0))
+                cursor += head
+                if tail.shape[1] > head:
+                    # 尾巴比本块还长（只可能出现在不足 2 秒的末段）：剩下的按自身权重落盘
+                    rest_tail = tail[:, head:]
+                    rest_w = tail_w[head:].copy()
+                    rest_w[rest_w <= 0.0] = 1e-6
+                    fh.write(np.clip((rest_tail / rest_w).T, -1.0, 1.0))
+                    cursor += rest_tail.shape[1]
+
+            # ② 结算点之前的中间段只有本块贡献（权重恒 1），直接写盘
+            is_last = k == total - 1
+            cut = (
+                total_frames
+                if is_last
+                else min(total_frames, int(round(core_end * SAMPLE_RATE)) - overlap_frames)
+            )
+            cut = max(cut, cursor)
+            if cut > cursor:
+                span = vocals[:, head : head + (cut - cursor)]
+                if span.shape[1]:
+                    fh.write(np.clip(span.T, -1.0, 1.0))
+                cursor = cut
+
+            # ③ 尾巴（本块淡出 + 下一块淡入要用的那 2 秒）留在内存里
+            keep = n - (cut - f0)
+            if keep > 0:
+                tail = np.ascontiguousarray(vocals[:, n - keep :])
+                tail_w = w[n - keep :].copy()
+            else:
+                tail = np.zeros((2, 0), dtype=np.float32)
+                tail_w = np.zeros(0, dtype=np.float32)
+            del vocals
+            _progress(
+                progress_cb,
+                0.28 + 0.6 * ((k + 1) / total),
+                f"正在分离人声（Demucs htdemucs，{k + 1}/{total} 段）…",
+            )
+
+
+def _run_separation(
+    clip: Path,
+    out: Path,
+    total_frames: int,
+    plan: list[tuple[float, float, float, float]],
+    *,
+    progress_cb=None,
+    cancel_event=None,
+) -> None:
+    """分离主体：模型只活在**这一次调用的栈帧**里。
+
+    为什么单独成函数（漏口 #5 ①）：`separate_to_wav` 的 `finally: release()` 执行时，
+    它的局部变量 `model` / `vocals` 仍在栈帧里存活，`release()` 内的 `gc.collect()`
+    与 `mps.empty_cache()` 因此回收不到模型——「分离完立刻卸载」形同虚设。
+    把这些局部变量关进独立函数，返回时栈帧销毁，外层 `finally` 才真的能卸干净。
+    """
+    _progress(progress_cb, 0.12, "正在加载 Demucs 人声分离模型…")
+
+    def _model_progress(ratio: float, message: str) -> None:
+        _progress(progress_cb, 0.12 + 0.16 * max(0.0, min(1.0, float(ratio))), message)
+
+    model = _load_model(cb=_model_progress, cancel_event=cancel_event)
+    try:
         _cancel(cancel_event)
-        f0 = max(0, int(round(read_start * SAMPLE_RATE)))
-        f1 = min(total_frames, int(round(read_end * SAMPLE_RATE)))
-        if f1 - f0 < 2:
-            continue
-        data, sr = sf.read(
-            str(clip), start=f0, frames=f1 - f0, dtype="float32", always_2d=True
-        )
-        if int(sr) != SAMPLE_RATE:
-            raise RuntimeError(f"分离片段的采样率异常：{sr}（期望 {SAMPLE_RATE}）")
-        vocals = _separate_chunk(_prepare_channels(data), model, device, cancel_event)
+        device = _MODEL_DEVICE or _device()
+        model.to(device)
 
-        n = vocals.shape[1]
-        w = np.ones(n, dtype=np.float32)
-        ramp = int(min(overlap_frames, max(1, n // 2)))
-        if ramp > 1:
-            # 只在「确实有另一段接着」的一侧做淡入/淡出；文件首尾不需要，
-            # 但两侧都淡化也无害——最后按权重归一化，权重和不会出现 0。
-            if f0 > 0:
-                w[:ramp] = np.linspace(0.0, 1.0, ramp, endpoint=False, dtype=np.float32)
-            if f1 < total_frames:
-                w[-ramp:] = np.linspace(1.0, 0.0, ramp, endpoint=False, dtype=np.float32)
-        acc[:, f0 : f0 + n] += vocals * w
-        weight[f0 : f0 + n] += w
-        _progress(
-            progress_cb,
-            0.28 + 0.6 * ((k + 1) / total),
-            f"正在分离人声（Demucs htdemucs，{k + 1}/{total} 段）…",
-        )
+        if len(plan) == 1:
+            import soundfile as sf
 
-    weight[weight <= 0.0] = 1e-6
-    acc /= weight
-    return acc
+            _progress(progress_cb, 0.28, "正在分离人声（Demucs htdemucs）…")
+            data, _sr = sf.read(str(clip), dtype="float32", always_2d=True)
+            vocals = _separate_chunk(_prepare_channels(data), model, device, cancel_event)
+            del data
+            _progress(progress_cb, 0.95, "正在写入人声轨…")
+            sf.write(str(out), vocals.T, SAMPLE_RATE, subtype="PCM_16")
+            del vocals
+        else:
+            _separate_long(
+                clip,
+                out,
+                total_frames,
+                plan,
+                model,
+                device,
+                progress_cb=progress_cb,
+                cancel_event=cancel_event,
+            )
+    finally:
+        # 即使中途抛异常也要先断开这个引用，否则外层 release() 仍然回收不到。
+        del model
 
 
 def separate_to_wav(
@@ -479,34 +580,16 @@ def separate_to_wav(
         total_frames = int(info.frames)
         plan = plan_chunks(total_frames / SAMPLE_RATE)
 
-        _progress(progress_cb, 0.12, "正在加载 Demucs 人声分离模型…")
-
-        def _model_progress(ratio: float, message: str) -> None:
-            _progress(progress_cb, 0.12 + 0.16 * max(0.0, min(1.0, float(ratio))), message)
-
-        model = _load_model(cb=_model_progress, cancel_event=cancel_event)
-        _cancel(cancel_event)
-
-        device = _MODEL_DEVICE or _device()
-        model.to(device)
-
-        if len(plan) == 1:
-            _progress(progress_cb, 0.28, "正在分离人声（Demucs htdemucs）…")
-            data, _sr = sf.read(str(clip), dtype="float32", always_2d=True)
-            vocals = _separate_chunk(_prepare_channels(data), model, device, cancel_event)
-        else:
-            vocals = _separate_long(
-                clip,
-                total_frames,
-                plan,
-                model,
-                device,
-                progress_cb=progress_cb,
-                cancel_event=cancel_event,
-            )
-
-        _progress(progress_cb, 0.95, "正在写入人声轨…")
-        sf.write(str(out), vocals.T, SAMPLE_RATE, subtype="PCM_16")
+        # 分离主体在独立栈帧里跑：模型与中间数组随它返回一起销毁，
+        # 下面的 `finally: release()` 才真的收得回内存（漏口 #5 ①）。
+        _run_separation(
+            clip,
+            out,
+            total_frames,
+            plan,
+            progress_cb=progress_cb,
+            cancel_event=cancel_event,
+        )
         log.info(
             "人声分离完成 | %s | %.2fs-%.2fs | %.1fs | %d 段",
             media.name,

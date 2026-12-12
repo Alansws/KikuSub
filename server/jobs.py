@@ -29,6 +29,8 @@ from core.jobs import CancelToken, JobBusy, JobRegistry
 from core.procutil import CommandCancelled
 from core.paths import OUTPUT_DIR
 
+from .job_retention import prune_jobs
+
 log = logging.getLogger("kikusub.server.jobs")
 
 EVENT_HISTORY = 200
@@ -2449,14 +2451,9 @@ class JobManager:
                 _offer(queue, event)
 
     def _prune_locked(self) -> None:
-        if len(self._jobs) <= JOB_RETENTION:
-            return
-        finished = sorted(
-            (job for job in self._jobs.values() if job.finished_at),
-            key=lambda job: job.finished_at,
-        )
-        for job in finished[: len(self._jobs) - JOB_RETENTION]:
-            self._jobs.pop(job.id, None)
+        # 条数受控 ≠ 内存受控：每条 `result` 可能挂着几千条字幕与质检表，
+        # 所以除最近几条外的已完成任务会一并裁成摘要（见 `job_retention`）。
+        prune_jobs(self._jobs, JOB_RETENTION)
 
 
 def _offer(queue: asyncio.Queue, event: dict) -> None:

@@ -97,7 +97,7 @@ def test_server_single_pass_reject_noisy_and_cli_no_double_inference(
     from server.jobs import JobManager
     from tools.kikusub import kikusub
 
-    monkeypatch.setattr(server_app, "_warmup", lambda _app: None)
+    monkeypatch.setattr(server_app.warmup_mod, "warmup_async", lambda _app: False)
 
     runner_calls: list[dict] = []
     next_cues: list[SubtitleCue] = []

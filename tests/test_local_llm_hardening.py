@@ -173,7 +173,7 @@ def test_server_vision_precheck_concurrency_lock_asr_release_and_neighbor_cues(t
     from server.app import create_app
     from server.config import ServerConfig
 
-    monkeypatch.setattr(server_app, "_warmup", lambda _app: None)
+    monkeypatch.setattr(server_app.warmup_mod, "warmup_async", lambda _app: False)
     token = "hardening-token"
     app = create_app(ServerConfig(token=token, output_dir=tmp_path))
     media = tmp_path / "demo.mp4"

@@ -13,7 +13,6 @@
 
 from __future__ import annotations
 
-import gc
 import logging
 import os
 import threading
@@ -315,20 +314,26 @@ class Qwen3ForcedAlignerLayer:
                 dtype,
             )
 
-    def unload(self) -> None:
+    def unload(self) -> bool:
+        """卸载权重（漏口 #6：原先缺 `mps.synchronize()`，缓存回收不全）。
+
+        统一走 `core.mem_cleanup.release_accelerator_memory()`：两次 `gc.collect()`
+        + `mps.synchronize()` + `empty_cache()` + malloc 归还。返回是否真的卸了东西，
+        好让 `shared_release` 报出「这次释放生效了吗」。
+        """
         with _LOAD_LOCK:
-            if self._model is None and self._processor is None:
-                return
+            had = self._model is not None or self._processor is not None
             self._model = None
             self._processor = None
-            gc.collect()
+        if had:
             try:
-                import torch
+                from .mem_cleanup import release_accelerator_memory
 
-                if torch.backends.mps.is_available():
-                    torch.mps.empty_cache()
+                release_accelerator_memory()
             except Exception:
                 log.debug("释放 MPS 缓存失败", exc_info=True)
+            log.info("Qwen3-ForcedAligner 已卸载")
+        return had
 
     def align_segment(
         self,
