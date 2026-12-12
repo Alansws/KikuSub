@@ -21,6 +21,45 @@ export interface CoverageRow {
   coverage?: ChapterCoverage;
 }
 
+/** `syncCuesIfChanged()` 的结论：真的拉齐了 / 因编辑态推迟 / 内容没变（多半是用户自己的改动）。 */
+export type CueSyncOutcome = 'applied' | 'deferred' | 'unchanged';
+
+/** 覆盖率该做什么：什么都不做 / 只合并 coverage / 跟着字幕一起推迟。 */
+export type CoveragePlan = 'skip' | 'refresh' | 'defer';
+
+export interface CoveragePlanInput {
+  cuesAdvanced: boolean;
+  translationsAdvanced: boolean;
+  qaAdvanced: boolean;
+  chaptersAdvanced: boolean;
+  /** 当前焦点是否在文本输入框内。 */
+  editing: boolean;
+  /** `syncCuesIfChanged()` 的结论（`cuesAdvanced` 为 false 时忽略）。 */
+  cuesOutcome: CueSyncOutcome;
+}
+
+/**
+ * 判断字幕 / 译文 / 质检推进后覆盖率该怎么处理（纯函数，`node --test` 直接驱动）。
+ *
+ * 这里必须看 `cuesOutcome` 而不是「编辑态 + cues 推进」：用户在文本框里改一句字幕、
+ * 跳到下一句时，服务端修订号同样会涨，但 `syncCuesIfChanged()` 的 `sameContent` 比对
+ * 会认定「和本地一致」——那是**用户自己**的改动，绝不能弹出「外部已更新 · 刷新」。
+ * 只有内容真的来自外部（`deferred`）才该把 chapters 一起推迟。
+ */
+export function coverageSyncPlan(input: CoveragePlanInput): CoveragePlan {
+  const { cuesAdvanced, translationsAdvanced, qaAdvanced, chaptersAdvanced, editing, cuesOutcome } =
+    input;
+  // 章节修订号推进时走的是整表 `loadChapters(true)`，覆盖率已经一并刷新，不重复请求。
+  if (chaptersAdvanced) return 'skip';
+  if (!cuesAdvanced && !translationsAdvanced && !qaAdvanced) return 'skip';
+  // 字幕确实因外部变化被推迟（用户正在打字）：覆盖率也一起推迟，避免
+  // 「章节 3 句、表格只有 1 句」这种自相矛盾的画面。
+  if (cuesAdvanced && cuesOutcome === 'deferred') return 'defer';
+  // 译文在编辑态被推迟：同理（译文决定「待译 / 已译」计数）。
+  if (translationsAdvanced && editing) return 'defer';
+  return 'refresh';
+}
+
 /**
  * 覆盖率是否等价。
  *

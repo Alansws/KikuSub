@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { coverageEqual, mergeCoverage } from '../renderer/src/lib/chapterCoverage.ts';
+import { coverageEqual, coverageSyncPlan, mergeCoverage } from '../renderer/src/lib/chapterCoverage.ts';
 
 function cov(overrides = {}) {
   return {
@@ -119,4 +119,57 @@ test('coverageEqual：字段、译文键、undefined 三路都要判对', () => 
     ),
     false,
   );
+});
+
+// ── 覆盖率刷新计划（C1-fix：编辑态假阳性「外部已更新」回归） ──────────────────
+//
+// 背景：用户自己在文本框里改一句字幕、跳到下一句时，服务端 `cues_rev` 同样会涨。
+// 老实现只看「编辑态 + cues 推进」就把 chapters 记进 deferredDomains 并点亮
+// 「外部已更新 · 刷新」，可 `syncCuesIfChanged()` 的 sameContent 比对已经认定
+// 「服务端和本地一致」——那是用户自己的改动。下面这几条把这个结论钉死。
+
+function plan(overrides = {}) {
+  return coverageSyncPlan({
+    cuesAdvanced: false,
+    translationsAdvanced: false,
+    qaAdvanced: false,
+    chaptersAdvanced: false,
+    editing: false,
+    cuesOutcome: 'unchanged',
+    ...overrides,
+  });
+}
+
+test('用户在编辑态改字幕（内容与本地一致）：只刷新覆盖率，绝不推迟/弹提示', () => {
+  assert.equal(
+    plan({ cuesAdvanced: true, editing: true, cuesOutcome: 'unchanged' }),
+    'refresh',
+    '自己的改动不能变成「外部已更新 · 刷新」',
+  );
+});
+
+test('外部改字幕且用户正在打字：覆盖率跟着字幕一起推迟', () => {
+  assert.equal(plan({ cuesAdvanced: true, editing: true, cuesOutcome: 'deferred' }), 'defer');
+});
+
+test('外部改字幕但用户没在编辑：立即刷新覆盖率', () => {
+  assert.equal(plan({ cuesAdvanced: true, cuesOutcome: 'applied' }), 'refresh');
+});
+
+test('译文在编辑态推进：覆盖率推迟（否则「待译」计数自相矛盾）', () => {
+  assert.equal(plan({ translationsAdvanced: true, editing: true }), 'defer');
+  assert.equal(plan({ translationsAdvanced: true, editing: false }), 'refresh');
+});
+
+test('质检推进也算覆盖率脏，且不受编辑态影响', () => {
+  assert.equal(plan({ qaAdvanced: true, editing: true }), 'refresh');
+});
+
+test('章节修订号同时推进：整表刷新已含覆盖率，不重复请求', () => {
+  assert.equal(plan({ cuesAdvanced: true, chaptersAdvanced: true, cuesOutcome: 'applied' }), 'skip');
+  assert.equal(plan({ qaAdvanced: true, chaptersAdvanced: true }), 'skip');
+});
+
+test('什么都没推进：跳过', () => {
+  assert.equal(plan(), 'skip');
 });
