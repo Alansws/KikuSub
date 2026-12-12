@@ -270,7 +270,7 @@
   <div class="import-col">
     <PageHeader
       title="导入素材"
-      subtitle="拖入任意视频或字幕文件即可打开，不会复制原文件。"
+      subtitle="拖入视频、音频或字幕即可打开，不会复制原文件。"
     >
       {#if exportDir}
         <MacButton
@@ -368,6 +368,8 @@
             <code>.mkv</code>
             <code>.mp4</code>
             <code>.mov</code>
+            <code>.wav</code>
+            <code>.mp3</code>
             <code>.srt</code>
             <code>.vtt</code>
           </div>

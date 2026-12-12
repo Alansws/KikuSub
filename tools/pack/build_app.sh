@@ -211,6 +211,13 @@ cat > "$APP/Contents/Info.plist" <<PLIST
       <array><string>public.movie</string><string>org.matroska.mkv</string></array>
     </dict>
     <dict>
+      <key>CFBundleTypeName</key><string>音频</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array><string>public.audio</string></array>
+    </dict>
+    <dict>
       <key>CFBundleTypeName</key><string>字幕</string>
       <key>CFBundleTypeRole</key><string>Viewer</string>
       <key>LSHandlerRank</key><string>Alternate</string>

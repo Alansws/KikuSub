@@ -68,6 +68,14 @@
             ]
           },
           {
+            "CFBundleTypeName": "音频",
+            "CFBundleTypeRole": "Viewer",
+            "LSHandlerRank": "Alternate",
+            "LSItemContentTypes": [
+              "public.audio"
+            ]
+          },
+          {
             "CFBundleTypeName": "字幕",
             "CFBundleTypeRole": "Viewer",
             "LSHandlerRank": "Alternate",

@@ -36,6 +36,7 @@ const { createSidecarLifecycle } = require('./sidecarLifecycle.cjs');
 const { createQuitCoordinator } = require('./quitCoordinator.cjs');
 const { createPrefs } = require('./prefs.cjs');
 const { attachRendererConsoleThrottle } = require('./logThrottle.cjs');
+const { importFilters } = require('./mediaFilters.cjs');
 const {
   deleteCleanupCandidates,
   listCleanupCandidates,
@@ -983,11 +984,7 @@ async function pickMedia(notify = false) {
   const result = await dialog.showOpenDialog(win, {
     title: '选择音视频或字幕',
     properties: ['openFile'],
-    filters: [
-      { name: '音视频', extensions: ['mkv', 'mp4', 'mov', 'm4v', 'webm', 'avi', 'ts', 'flv', 'wmv', 'mpg', 'mpeg', 'ogv'] },
-      { name: '字幕', extensions: ['srt', 'vtt'] },
-      { name: '全部文件', extensions: ['*'] },
-    ],
+    filters: importFilters(),
   });
   if (result.canceled || !result.filePaths.length) return null;
   const file = result.filePaths[0];
