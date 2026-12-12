@@ -316,3 +316,21 @@ def _parse(text: str) -> dict:
         return json.loads(text)
     except (TypeError, ValueError):
         return json.loads(empty_audit_payload())
+
+
+def arbitrate_target(settings: dict) -> tuple[str, str, bool]:
+    """单句判定实际使用的 base_url / model；任一覆盖字段非空即视为覆盖。
+
+    2026-12-12 从 `routes_ai._arbitrate_target` 搬来：`routes_memory` 也要解析
+    「本机 LM Studio 的托管目标」，而红线 P4 禁止路由之间借私有符号。
+    返回 `(base_url, model, override)`，与原实现逐字节一致。
+    """
+    override = bool(
+        str(settings.get("ai_arbitrate_base_url") or "").strip()
+        or str(settings.get("ai_arbitrate_model") or "").strip()
+    )
+    base_url = str(
+        settings.get("ai_arbitrate_base_url") or settings.get("ai_base_url") or ""
+    )
+    model = str(settings.get("ai_arbitrate_model") or settings.get("ai_model") or "")
+    return base_url, model, override

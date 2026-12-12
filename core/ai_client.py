@@ -172,8 +172,27 @@ def _host(base_url: str) -> str:
 # --------------------------------------------------------------------------- 传输
 
 
+def _note_local_use(cfg: AiConfig) -> None:
+    """本机 loopback 请求就是心跳。
+
+    内存生命周期专项（2026-12-12）：本机 LM Studio 的托管模型空闲 300 秒会被自动
+    卸载。一次长批处理可能跑几十分钟，期间只有 HTTP 请求能证明「还在用」——
+    每次请求都刷新一次空闲计时，空闲巡检就不会把正在推理的 27B 中途卸掉
+    （卸掉之后下一次请求直接报「模型未加载」）。
+    """
+    try:
+        if not is_loopback_url(cfg.base_url):
+            return
+        from .local_model_idle import TRACKER
+
+        TRACKER.touch(cfg.base_url, cfg.model)
+    except Exception:  # noqa: BLE001 - 心跳失败绝不能影响真正的请求
+        return
+
+
 def _post(url: str, payload: dict, cfg: AiConfig) -> tuple[int, str]:
     """发一次请求，返回 (状态码, 响应文本)。网络错误统一转成 AiError。"""
+    _note_local_use(cfg)
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(
         url,
@@ -238,6 +257,7 @@ def _post_cancelable(
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https"):
         raise AiError("Base URL 必须以 http:// 或 https:// 开头")
+    _note_local_use(cfg)
     host = parsed.hostname or ""
     if not host:
         raise AiError("Base URL 缺少主机名")

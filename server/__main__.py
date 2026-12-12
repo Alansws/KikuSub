@@ -56,6 +56,10 @@ def _shutdown_children() -> None:
         pass
 
 
+#: uvicorn 优雅关闭上限（秒）。见 `build_server` 里的说明。
+GRACEFUL_SHUTDOWN_S = 1.5
+
+
 class _KikuSubServer(uvicorn.Server):
     """uvicorn 默认收到 SIGTERM 只置 should_exit，不会管后台线程里的 ffmpeg。
 
@@ -90,6 +94,28 @@ class _KikuSubServer(uvicorn.Server):
         except Exception:  # noqa: BLE001
             pass
         self.handle_exit(sig, None)
+
+
+def build_server(app, *, log_level: str = "info") -> "_KikuSubServer":
+    """装配 uvicorn server（单测用它断言优雅关闭上限，不必真的起服务）。
+
+    `timeout_graceful_shutdown` 不设的话，uvicorn 会一直等所有连接自己断开——
+    `<video>` 的 Range 长连接和 WebSocket 都不会主动断，于是每次 SIGTERM 都撞满
+    Electron 那边 4 秒的强杀超时，sidecar 带着几 GB 模型被 SIGKILL（现场缺陷 A-5）。
+    1.5s 足够跑完 lifespan 收尾（刷盘 + 卸载模型），又不至于让 ⌘Q 等满 5 秒。
+    """
+    return _KikuSubServer(
+        uvicorn.Config(
+            app,
+            log_level=log_level,
+            access_log=False,
+            # 我们自己的 logger 已经在 core.logging_setup 里配好；
+            # 让 uvicorn 不要覆盖 root handler，否则会丢文件日志。
+            log_config=None,
+            timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_S,
+        ),
+        app,
+    )
 
 
 def _start_parent_watchdog(app, log, interval_s: float = 2.0) -> None:
@@ -265,17 +291,7 @@ def main(argv: list[str] | None = None) -> int:
         flush=True,
     )
 
-    server = _KikuSubServer(
-        uvicorn.Config(
-            app,
-            log_level=args.log_level,
-            access_log=False,
-            # 我们自己的 logger 已经在 core.logging_setup 里配好；
-            # 让 uvicorn 不要覆盖 root handler，否则会丢文件日志。
-            log_config=None,
-        ),
-        app,
-    )
+    server = build_server(app, log_level=args.log_level)
     try:
         server.run(sockets=[sock])
     except KeyboardInterrupt:

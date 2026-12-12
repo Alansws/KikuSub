@@ -121,6 +121,22 @@ def engine_family(engine_key: str) -> str:
     return engine_registry.family_of(engine_key)
 
 
+def release_shared_caches() -> list[str]:
+    """卸载**不归任何单个引擎**的共享缓存，返回真正卸掉的键。
+
+    为什么需要（2026-12-12 内存生命周期专项）：Silero VAD（最多 4 份副本）、
+    WhisperSeg ONNX（~200 MB）、CTC 对齐层（Qwen 权重，MPS 4.3 GB）、Qwen3 强制
+    对齐器（~1.2 GB）都不挂在某个 `engine` 实例上。`EngineIdleReleaser` 把最后一个
+    ASR 引擎卸完之后，这些缓存仍然各自常驻——用户看到的就是「卸了但内存没降」。
+
+    实现在 `core/shared_release.py`：那边只看 `sys.modules`，所以轻量会话退出时
+    不会为了「释放」反而把 torch 拉起来。
+    """
+    from .shared_release import release_shared_caches as _release
+
+    return _release()
+
+
 def output_suffix(engine_key: str) -> str:
     """原始转写产物统一带引擎文件名标签，避免不同引擎互相覆盖。
 

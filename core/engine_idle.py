@@ -42,6 +42,13 @@ def _default_release(engine_key: str) -> bool:
     return release_engine(engine_key)
 
 
+def _default_release_shared() -> list[str]:
+    """卸载不归任何单个引擎的共享缓存（Silero / WhisperSeg / CTC 对齐 / 强制对齐）。"""
+    from .shared_release import release_shared_caches
+
+    return release_shared_caches()
+
+
 class EngineIdleReleaser:
     """记录「哪个引擎最近被用过」，空闲到点就卸载。线程安全。"""
 
@@ -52,6 +59,7 @@ class EngineIdleReleaser:
         poll_seconds: float = DEFAULT_POLL_SECONDS,
         clock=time.monotonic,
         release=None,
+        release_shared=None,
         autostart: bool = True,
     ) -> None:
         raw = idle_seconds
@@ -65,6 +73,14 @@ class EngineIdleReleaser:
         self.poll_seconds = max(0.1, float(poll_seconds))
         self._clock = clock
         self._release = release or _default_release
+        # 共享缓存（Silero / WhisperSeg / CTC 对齐 / 强制对齐）不归任何单个引擎，
+        # 要等引擎全卸完才跟着卸。测试注入 `release` 时不自动带共享释放——
+        # 那会让纯逻辑用例为了一个断言把 torch 拉起来。
+        self._release_shared = (
+            release_shared
+            if release_shared is not None
+            else (None if release is not None else _default_release_shared)
+        )
         self._last_used: dict[str, float] = {}
         # 正在跑片的引擎（租约计数）：>0 时任何路径都不许卸它。
         self._in_use: dict[str, int] = {}
@@ -85,6 +101,26 @@ class EngineIdleReleaser:
     def touched(self) -> list[str]:
         with self._lock:
             return sorted(self._last_used)
+
+    def snapshot(self) -> list[dict]:
+        """每个已加载引擎的空闲读数（设置页「本机总览」与 `/api/system/memory` 用）。"""
+        now = self._clock()
+        with self._lock:
+            rows = [
+                {
+                    "key": key,
+                    "idle_s": round(max(0.0, now - used), 1),
+                    "in_use": bool(self._in_use.get(key)),
+                    "idle_remaining_s": (
+                        None
+                        if self._in_use.get(key)
+                        else round(max(0.0, self.idle_seconds - (now - used)), 1)
+                    ),
+                }
+                for key, used in self._last_used.items()
+            ]
+        rows.sort(key=lambda row: row["key"])
+        return rows
 
     # -- 租约：跑片期间钉住引擎 --------------------------------------------
 
@@ -150,6 +186,10 @@ class EngineIdleReleaser:
                     log.info("ASR 引擎空闲卸载 | %s | 空闲 %.0fs", key, now - used)
             except Exception:  # noqa: BLE001 - 卸载失败不能拖垮后台线程
                 log.warning("空闲卸载失败 | %s", key, exc_info=True)
+        if released and not self._last_used:
+            # 最后一个引擎也走了：VAD / 对齐器这些共享缓存跟着卸，否则「卸载成功」
+            # 之后进程 RSS 仍然不降（它们各自几百 MB 到 4.3 GB）。
+            self._shared()
         return released
 
     def release_now(self, reason: str = "") -> list[str]:
@@ -165,6 +205,8 @@ class EngineIdleReleaser:
                     log.info("ASR 引擎主动卸载 | %s | %s", key, reason or "无原因")
             except Exception:  # noqa: BLE001
                 log.warning("主动卸载失败 | %s", key, exc_info=True)
+        # `release_now()` 的语义就是「把能放的全放掉」，所以共享缓存总是跟着走。
+        self._shared()
         return released
 
     def release_others(self, keep: str, reason: str = "") -> list[str]:
@@ -193,6 +235,16 @@ class EngineIdleReleaser:
 
     # -- 后台线程 ----------------------------------------------------------
 
+    def _shared(self) -> list[str]:
+        """卸载共享缓存；未配置（测试注入 release 的情形）时是空操作。"""
+        if self._release_shared is None:
+            return []
+        try:
+            return list(self._release_shared() or [])
+        except Exception:  # noqa: BLE001 - 共享缓存释放失败不该影响引擎卸载结果
+            log.warning("共享缓存释放失败", exc_info=True)
+            return []
+
     def _ensure_thread(self) -> None:
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
@@ -216,3 +268,30 @@ class EngineIdleReleaser:
         if thread is not None:
             thread.join(timeout=1.0)
         self._thread = None
+
+    def shutdown(self, reason: str = "") -> list[str]:
+        """退出收尾：停掉巡检线程，并**无视租约**卸载全部引擎。
+
+        与 `release_now()` 的区别只有一个：这里不看 `_in_use`。退出时正在跑的
+        任务已经被 `cancel_all()` 取消，还留着租约的只是还没走到 `finally` 的
+        工作线程——它马上会随进程消失，模型却必须当场卸载，否则 sidecar 收尾
+        期间还要多占几 GB。
+        """
+        self.stop()
+        with self._lock:
+            keys = list(self._last_used)
+            self._last_used.clear()
+            self._in_use.clear()
+        released: list[str] = []
+        for key in keys:
+            try:
+                if self._release(key):
+                    released.append(key)
+                    log.info("ASR 引擎退出卸载 | %s | %s", key, reason or "应用退出")
+            except Exception:  # noqa: BLE001 - 退出阶段不能抛
+                log.warning("退出卸载失败 | %s", key, exc_info=True)
+        try:
+            self._shared()
+        except Exception:  # noqa: BLE001
+            log.warning("退出时释放共享缓存失败", exc_info=True)
+        return released

@@ -159,7 +159,16 @@ BUDGET = {
     "server/routes_cues.py": 1510,
     # 主进程 / 前端传输层 / 对外 CLI：
     # 2026-12-11（S10）：本机存储/偏好/日志搬到 prefs.cjs，1963 → 1769。
-    "desktop/main/main.cjs": 1769,
+    # 2026-12-12（内存生命周期 Phase 0）：退出链路整块抽走——
+    #              sidecar 进程树生命周期 → desktop/main/sidecarLifecycle.cjs
+    #              （killProcessGroup / processGroupAlive / killSidecarTree /
+    #               stopSidecar / stopSidecarAndWait / flushWorkspaceBeforeQuit /
+    #               unloadLocalModelBeforeQuit），
+    #              退出状态机 → desktop/main/quitCoordinator.cjs
+    #              （before-quit / window-close / quit:prompt+ack / quit:confirm /
+    #               quit:cancel / 双击 ⌘Q 强制退，共 11 条单测覆盖）。
+    #              实测 1769 → 1537，预算按实测下调。
+    "desktop/main/main.cjs": 1537,
     # 2026-12-11（G4 轨 A 首批）：6 个请求体改用生成类型、删掉手写的
     # LocalVisionOcrRequest，3426 → 3416，预算按实测下调。
     # 2026-12-12（Wave 4）：导出域请求体（样式 / 字幕导出）整块搬进

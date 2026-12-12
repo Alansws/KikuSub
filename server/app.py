@@ -18,10 +18,12 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from core import agent_diag
+from core import local_model_idle
 from core import obs
 from core.paths import MODELS_DIR, ensure_usable_cwd
 from core.presets import PresetStore
 from core.procutil import reset_shutdown, terminate_all_processes
+from core import settings as settings_store
 from core.tts import TTSManager
 
 from . import API_VERSION
@@ -45,6 +47,7 @@ from .routes_jobs import router as jobs_router
 from .routes_lexicon import router as lexicon_router
 from .routes_style_memory import router as style_memory_router
 from .routes_media import router as media_router
+from .routes_memory import router as memory_router
 from .routes_presets import router as presets_router
 from .routes_proposals import router as proposals_router
 from .routes_evidence import router as evidence_router
@@ -110,6 +113,16 @@ async def _lifespan(app: FastAPI):
             app.state.jobs.cancel_all(reason="应用正在退出，任务已取消")
         except Exception:  # noqa: BLE001
             log.warning("退出时取消任务失败", exc_info=True)
+        # 取消之后立刻收掉内核：停空闲巡检线程、卸 ASR 引擎、卸共享缓存
+        # （Silero / WhisperSeg / CTC 对齐 / 强制对齐）、卸托管的本机 LM Studio 模型。
+        # 少了这一步，sidecar 收尾期间还要多占几 GB，而 LM Studio 那 16 GB 联动内存
+        # 更会一直钉到用户手动关掉 LM Studio 为止（2026-12-12 现场取证）。
+        try:
+            from .shutdown import shutdown_kernel
+
+            shutdown_kernel(app)
+        except Exception:  # noqa: BLE001 - 退出阶段不能抛
+            log.warning("退出时释放模型失败", exc_info=True)
         try:
             app.state.tts.close()
         except Exception:  # noqa: BLE001
@@ -225,9 +238,34 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     app.state.presets = PresetStore()
     # TTS 的引擎是懒加载的：这里只建管理器，不 import torch、不占显存。
     app.state.tts = TTSManager(config.output_dir, model_dir=config.tts_model_dir)
+    # 本机 LM Studio 的托管登记表（内存生命周期专项）：`core.ai_local_model.load()`
+    # 成功后会自己登记，退出收尾与设置页都从这里读。
+    app.state.local_models = local_model_idle.TRACKER
+    try:
+        local_model_idle.configure_from_settings(
+            settings_store.load_settings(config.settings_path), app.state.local_models
+        )
+    except Exception:  # noqa: BLE001 - 设置读不出来就用默认值，不挡启动
+        log.warning("读取本地模型内存偏好失败（用默认值）", exc_info=True)
+
+    def _release_before_heavy(reason: str) -> None:
+        """重型任务开跑前让路：TTS 克隆模型 + 本机 LM Studio 大模型。
+
+        两者都跟 ASR 抢同一块统一内存。5 GB 的 ASR + 16 GB 的 LLM 同时驻留会把
+        16 GB 机器直接压到换页，所以「让路」必须在任务启动前完成，而不是撞了再退。
+        """
+        try:
+            app.state.tts.release(reason)
+        except Exception:  # noqa: BLE001 - 让路失败不能挡住真正的任务
+            log.warning("释放 TTS 模型失败", exc_info=True)
+        try:
+            local_model_idle.TRACKER.release_before_heavy(reason)
+        except Exception:  # noqa: BLE001
+            log.warning("释放本地大模型失败", exc_info=True)
+
     app.state.jobs = JobManager(
         config.output_dir,
-        on_heavy_job=app.state.tts.release,
+        on_heavy_job=_release_before_heavy,
         settings_path=config.settings_path,
     )
 
@@ -448,6 +486,8 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     app.include_router(qa_router)
     app.include_router(session_router)
     app.include_router(settings_router)
+    # 内存与模型状态（只读诊断 / 一键释放 / 本机 LM Studio 卸载）
+    app.include_router(memory_router)
     app.include_router(ai_router)
     app.include_router(structure_router)
     app.include_router(reshape_router)

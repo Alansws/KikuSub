@@ -44,6 +44,10 @@ CONTEXT_RANGE = (0, 30)
 # 本地 LM Studio 的上下文档位；默认 2048，省内存且对单句判定足够。
 LOCAL_CONTEXT_CHOICES = (2048, 4096, 8192)
 DEFAULT_LOCAL_CONTEXT = 2048
+#: 本机 LM Studio 托管模型的空闲卸载阈值（秒）；下限由 `core.local_model_idle` 收。
+DEFAULT_LOCAL_LLM_IDLE_SECONDS = 300
+#: `local_llm_idle_seconds` 的合法区间：0 = 关闭空闲自动卸载，上限一天。
+LOCAL_LLM_IDLE_RANGE = (0, 86400)
 
 #: 个人词库注入档位：只允许两档，`polish` = 只在锁轴润色 / 重排润色时注入。
 LEXICON_INJECT_CHOICES = ("off", "polish")
@@ -73,6 +77,14 @@ DEFAULTS: dict = {
     "ai_arbitrate_model": "",
     # 本地 LM Studio 重载档位；只有点「加载 / 重载本地模型」时使用。
     "ai_local_context": DEFAULT_LOCAL_CONTEXT,
+    # ---- 本地大模型的内存生命周期（2026-12-12）----
+    # 退出时是否卸载 KikuSub 托管加载的本机 LM Studio 模型。默认 **开**：
+    # 27B 模型在 LM Studio 里是 `mmap+mlock` 锁定的联动内存（本机实测 16.16 GB），
+    # 不卸载的话彻底退出 KikuSub 也拿不回来。
+    "auto_unload_local_llm_on_quit": True,
+    # 托管模型空闲多少秒后自动卸载（0 或负数视为「不自动卸」）。默认 300s：
+    # 连续单句复核 / 看图不会反复冷加载，而跑完一部片之后内存能自己回来。
+    "local_llm_idle_seconds": DEFAULT_LOCAL_LLM_IDLE_SECONDS,
     # 两版不一致时自动触发一次单句判定；默认关闭，避免无形消耗额度。
     "ai_auto_arbitrate": False,
     # ---- 个人词库 ----
@@ -125,6 +137,13 @@ def _normalize(raw: dict | None) -> dict:
     auto_arbitrate = raw.get("ai_auto_arbitrate")
     if isinstance(auto_arbitrate, bool):
         data["ai_auto_arbitrate"] = auto_arbitrate
+    unload_on_quit = raw.get("auto_unload_local_llm_on_quit")
+    if isinstance(unload_on_quit, bool):
+        data["auto_unload_local_llm_on_quit"] = unload_on_quit
+    idle_seconds = raw.get("local_llm_idle_seconds")
+    if isinstance(idle_seconds, int) and not isinstance(idle_seconds, bool):
+        low, high = LOCAL_LLM_IDLE_RANGE
+        data["local_llm_idle_seconds"] = max(low, min(high, idle_seconds))
     inject = raw.get("lexicon_inject")
     if isinstance(inject, str) and inject.strip().lower() in LEXICON_INJECT_CHOICES:
         data["lexicon_inject"] = inject.strip().lower()
@@ -238,6 +257,8 @@ def save_settings(patch: dict, path: Path | None = None) -> dict:
         "ai_arbitrate_model",
         "ai_local_context",
         "ai_auto_arbitrate",
+        "auto_unload_local_llm_on_quit",
+        "local_llm_idle_seconds",
         "lexicon_inject",
     ):
         if key in patch:

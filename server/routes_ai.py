@@ -43,6 +43,7 @@ from core import evidence_frames
 from core import glossary as glossary_store
 from core import handoff as handoff_store
 from core.i18n import merge_translation_texts
+from core import local_model_idle
 from core import prompts as prompt_store
 from core import relay as relay_store
 from core import sensitive as sensitive_mode
@@ -55,7 +56,7 @@ from core import visual_ocr
 from .deps import get_session, media_duration, media_path as resolve_media_path, note_actor_activity, resolve_scope, settings_path
 from .errors import ApiError, from_ai_error
 from .jobs import JobConflict
-from .payloads import _media_stem, _snapshot, _output_dir
+from .payloads import _media_stem, _snapshot, _output_dir, arbitrate_target as _arbitrate_target
 from .security import require_token
 from .sessions import Session, TranslationTrack
 
@@ -274,19 +275,6 @@ def _normalize(kind: str, lang: str) -> tuple[str, str]:
 
 def _ai_settings(request: Request) -> dict:
     return settings_store.load_settings(settings_path(request))
-
-
-def _arbitrate_target(settings: dict) -> tuple[str, str, bool]:
-    """单句判定实际使用的 base_url / model；任一覆盖字段非空即视为覆盖。"""
-    override = bool(
-        str(settings.get("ai_arbitrate_base_url") or "").strip()
-        or str(settings.get("ai_arbitrate_model") or "").strip()
-    )
-    base_url = str(
-        settings.get("ai_arbitrate_base_url") or settings.get("ai_base_url") or ""
-    )
-    model = str(settings.get("ai_arbitrate_model") or settings.get("ai_model") or "")
-    return base_url, model, override
 
 
 def _config_payload(settings: dict) -> dict:
@@ -1372,6 +1360,8 @@ def local_batch_run(
 
     try:
         _release_idle_asr(request, f"本地短批 {kind} 前让出显存")
+        # 租约：整批期间钉住这个托管模型，空闲巡检绝不把正在推理的 27B 卸掉。
+        local_model_idle.TRACKER.acquire(config.base_url, config.model)
         result = _execute_local_batch(
             payload=payload,
             kind=kind,
@@ -1404,6 +1394,7 @@ def local_batch_run(
         }
         return result
     finally:
+        local_model_idle.TRACKER.relinquish(config.base_url, config.model)
         batch_state.pop("active", None)
         batch_state.pop("cancel", None)
         batch_lock.release()
