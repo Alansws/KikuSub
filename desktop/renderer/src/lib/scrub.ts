@@ -14,8 +14,12 @@
  * 依赖注入，避免复制 `clampTimelineView`。
  *
  * 擦洗约定：
- * - `set()` 每 16ms 最多写一次 `video.currentTime`，避免一次拖动触发上百个 seek
- *   把解码器拖死；`play.time` 仍然每次都写（播放头数字必须跟手）。
+ * - `set()` 每 `SCRUB_SEEK_INTERVAL_MS`（110ms）最多写一次 `video.currentTime`，
+ *   避免一次拖动触发上百个 seek 把解码器拖死；`play.time` 仍然每次都写
+ *   （播放头数字必须跟手）。
+ * - **真正的 seek 由调用方注入**（`seek` / `flushSeek`）：核对台把它接到单飞闸门
+ *   `lib/seekGate.ts`，于是「拖播放头」与「连点章节」共用同一条队列，不会互相踩。
+ *   不注入时退化为直写 `video.currentTime`（保持既有单测与旧调用方零改动）。
  * - 外部定位（`seek()` / `seekNonce`）必须走 `cancel()`：在途擦洗要让位，且
  *   不能因为旧的 `resume` 标记把播放重新拉起来。
  *
@@ -39,7 +43,16 @@ export interface ScrubDeps {
   setTime: (t: number) => void;
   /** 松手后把最终位置带回视窗（组件里是 `revealPlayhead(t)`）。 */
   onFinish: (t: number) => void;
+  /** 擦洗中段的 seek（受节流）。注入后走单飞闸门；缺省直写 `video.currentTime`。 */
+  seek?: (t: number) => void;
+  /** 松手落点的 seek（必须精确、不过节流）。缺省直写 `video.currentTime`。 */
+  flushSeek?: (t: number) => void;
 }
+
+/** 擦洗中段的 seek 间隔：1080p 上 60 次/秒根本追不上，110ms 是「还跟手」的上限。 */
+export const SCRUB_SEEK_INTERVAL_MS = 110;
+/** 直写路径的去重阈值（沿用历史口径，远小于 30fps 一帧 0.033s）。 */
+const DIRECT_SEEK_EPSILON = 0.004;
 
 export interface Scrubber {
   /** 是否正在擦洗（拖动中）。 */
@@ -68,16 +81,29 @@ export function createScrubber(deps: ScrubDeps): Scrubber {
     return Math.max(0, Math.min(max, t));
   }
 
-  function flush(): void {
-    raf = 0;
+  /** 落一次 seek：优先交给注入的闸门，否则直写（媒体没就绪时静默）。 */
+  function seekTo(t: number, exact: boolean): void {
+    if (exact && deps.flushSeek) {
+      deps.flushSeek(t);
+      return;
+    }
+    if (deps.seek) {
+      deps.seek(t);
+      return;
+    }
     const video = deps.getVideo();
     if (!video) return;
-    if (Math.abs(video.currentTime - target) < 0.004) return;
+    if (Math.abs(video.currentTime - t) < DIRECT_SEEK_EPSILON) return;
     try {
-      video.currentTime = target;
+      video.currentTime = t;
     } catch {
       /* 媒体还没就绪：播放头数字照样跟手 */
     }
+  }
+
+  function flush(): void {
+    raf = 0;
+    seekTo(target, false);
   }
 
   function set(t: number): void {
@@ -87,7 +113,7 @@ export function createScrubber(deps: ScrubDeps): Scrubber {
     // 每帧最多写一次 currentTime；窗口被遮挡时 rAF 会被节流，
     // 所以再加一条 16ms 的“立即写”分支，保证拖动时画面真的跟手。
     const now = performance.now();
-    if (now - lastSeekAt >= 16) {
+    if (now - lastSeekAt >= SCRUB_SEEK_INTERVAL_MS) {
       lastSeekAt = now;
       flush();
     } else if (!raf) {
@@ -113,13 +139,8 @@ export function createScrubber(deps: ScrubDeps): Scrubber {
       raf = 0;
     }
     const video = deps.getVideo();
-    if (video) {
-      try {
-        video.currentTime = target;
-      } catch {
-        /* ignore */
-      }
-    }
+    // 松手落点必须精确：走 `flushSeek`（闸门的 exact 通道，不过节流）。
+    if (video) seekTo(target, true);
     if (resume) {
       resume = false;
       void video?.play().catch(() => {});

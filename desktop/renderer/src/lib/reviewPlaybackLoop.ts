@@ -87,27 +87,79 @@ export function needsPlaybackFrames(args: {
 }
 
 /**
- * 把 `<video>` 的播放事件与页面可见性接到帧泵上，返回解绑函数。
+ * 把 `<video>` 的播放事件、页面可见性与窗口焦点接到帧泵上，返回解绑函数。
  *
  * `timeupdate` 只用来「唤醒」——它大约 4Hz，远低于 rAF，不会把循环变成空转源；
  * 真正的逐帧推进仍由帧泵自己调度。
+ *
+ * **前后台恢复（C2 §2.4.3 治 B）**：窗口被遮挡后 Chromium 的视频合成层不会自己重绘，
+ * 回到前台时画面停在旧帧上，要等下一次 seek 才「自己好」。这里做三件事：
+ *
+ * 1. 记下「离开时是否在播」（`bgPlaying`），回来时若被系统暂停过就重新 `play()`；
+ * 2. 离开超过 2 秒（或确实被暂停过）才做一次 1ms 的微 seek 逼合成层重画——
+ *    快速 Cmd-Tab 不写 `currentTime`，否则会冲刷音频缓冲，出现可听的顿挫/爆音；
+ * 3. **绝不**在后台 `pause()`：用户可能正靠声音继续听。
+ *
+ * 三条纪律：`blur` / `focus` / `visibilitychange` 必须全部解绑；`bgPlaying` 消费后必须
+ * 清零（否则「暂停 → 切窗 → 回来」会自动起播）；`win` 可注入，`node --test` 才跑得起来。
  */
 export function bindVideoFramePump(
   node: HTMLVideoElement,
   pump: FramePump,
   visibility: Document = document,
+  win: Window | null = typeof window !== 'undefined' ? window : null,
 ): () => void {
   const events = ['play', 'playing', 'seeked', 'loadedmetadata', 'timeupdate'] as const;
   const wake = () => pump.kick();
   for (const name of events) node.addEventListener(name, wake);
-  const onVisibility = () => {
-    if (!visibility.hidden) pump.kick();
+
+  /** 离开前台时是否在播；0 时刻 = 当前不在后台。 */
+  let bgPlaying = false;
+  let bgAt = 0;
+
+  const markBackground = () => {
+    if (!bgAt) bgAt = Date.now();
+    bgPlaying = !node.paused && !node.ended;
   };
+  // 用户自己在后台按了暂停：不要记成「回来要恢复」。
+  const onPause = () => {
+    if (!visibility.hidden) bgPlaying = false;
+  };
+  const onForeground = () => {
+    if (visibility.hidden) {
+      markBackground();
+      return;
+    }
+    const awayMs = bgAt ? Date.now() - bgAt : 0;
+    const shouldResume = bgPlaying;
+    bgPlaying = false; // 必须消费清零：否则暂停后下次切窗会自动起播
+    bgAt = 0;
+    if (node.readyState >= 2 && (shouldResume || (!node.paused && !node.ended))) {
+      if (shouldResume && node.paused) void node.play().catch(() => {});
+      // 只在离开够久、或被系统暂停过时才微 seek：短暂切窗不写 currentTime。
+      if (awayMs >= 2000 || (shouldResume && node.paused)) {
+        const dur = Number.isFinite(node.duration) ? node.duration : node.currentTime + 0.01;
+        node.currentTime = Math.min(dur, node.currentTime + 0.001);
+      }
+    }
+    pump.kick();
+  };
+  const onVisibility = () => {
+    if (visibility.hidden) markBackground();
+    else onForeground();
+  };
+
+  node.addEventListener('pause', onPause);
   visibility.addEventListener('visibilitychange', onVisibility);
+  win?.addEventListener('blur', markBackground);
+  win?.addEventListener('focus', onForeground);
   pump.kick();
   return () => {
     for (const name of events) node.removeEventListener(name, wake);
+    node.removeEventListener('pause', onPause);
     visibility.removeEventListener('visibilitychange', onVisibility);
+    win?.removeEventListener('blur', markBackground);
+    win?.removeEventListener('focus', onForeground);
     pump.stop();
   };
 }
@@ -119,7 +171,7 @@ export interface PlayheadTrackerDeps {
   getVideo: () => HTMLVideoElement | null;
   scrubActive: () => boolean;
   /** 与 `store.svelte.ts` 的 `play` 是同一个 `$state` 对象，写入仍然响应式。 */
-  play: { time: number; playing: boolean; stopAt: number };
+  play: { time: number; playing: boolean; stopAt: number; stalled?: boolean };
   follow: () => boolean;
   getView: () => { start: number; span: number };
   setViewStart: (start: number) => void;
@@ -146,13 +198,13 @@ export function createPlayheadTracker(deps: PlayheadTrackerDeps) {
       // MKV 上 readyState 恒为 0，无条件同步会把播放头拽回 0，看起来就是「坏了」。
       const ready = video.readyState >= 2 && !video.error;
       const t = ready ? video.currentTime : play.time;
-      if (ready) {
-        // 擦洗期间由手指说了算：seek 未落盘时 currentTime 是滞后的，会把播放头拽回去。
-        if (!deps.scrubActive() && !video.paused && !video.ended) play.time = t;
-        play.playing = !video.paused && !video.ended;
-      } else if (!deps.scrubActive()) {
-        play.playing = false;
-      }
+      if (ready && !deps.scrubActive() && !video.paused && !video.ended) play.time = t;
+      // 状态不许说谎（C2 §2.4.4 治 D）：`readyState === 0`（连元数据都没有，如打不开的
+      // MKV）或 `video.error` 时绝不能谎称 playing；但 `readyState === 1` 只是「正在缓冲」，
+      // 此时 `<video>` 确实没暂停，按钮就不该翻成「播放」——旧代码在这里误判成暂停。
+      const hasMeta = video.readyState >= 1 && !video.error;
+      play.playing = hasMeta && !video.paused && !video.ended;
+      if ('stalled' in play) play.stalled = !ready && hasMeta && !video.paused && !video.ended;
       if (play.stopAt > 0 && play.playing && t >= play.stopAt - 0.01) {
         video.pause();
         video.currentTime = play.stopAt;

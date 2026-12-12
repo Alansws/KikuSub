@@ -228,6 +228,8 @@ export const app = $state({
 export const play = $state({
   time: 0,
   playing: false,
+  /** 正在播但还没解出画面（`readyState < 2`）：只用于舞台角标/日志，不新增第二个播放按钮。 */
+  stalled: false,
   selected: 0,
   duration: 0,
   /** 每次「请求跳到某处」自增，核对屏据此真正设置 video.currentTime。 */

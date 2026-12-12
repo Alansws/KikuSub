@@ -98,6 +98,8 @@
   } from '../lib/reviewCues';
   import { collectSnapTargets, snapCueTimes, snapThreshold } from '../lib/cueSnap';
   import { createScrubber, createScrubPan } from '../lib/scrub';
+  import { createSeekGate } from '../lib/seekGate';
+  import { createVideoStallProbe } from '../lib/videoStallProbe';
   import {
     bindVideoFramePump,
     createFramePump,
@@ -490,7 +492,13 @@
 
   // ---------------- 播放头 / 擦洗 ----------------
 
-  // 擦洗：拖动播放头或进度条时，play.time 立刻跟手，video.currentTime 每帧最多写一次，
+  // 所有写 `video.currentTime` 的路径（连点章节 / 拖播放头 / 逐帧 / 现场恢复）都过
+  // 这一道单飞闸门：一次只有一个在途 seek，其余只覆盖「最新落点」。
+  // 连点 40 次章节时旧代码会同时砸 40 个 seek，Chromium 不断中止再开新的，
+  // 画面就停在旧帧上「卡死」——这是问题二的 A 类根因。
+  const seekGate = createSeekGate({ getVideo: () => video });
+
+  // 擦洗：拖动播放头或进度条时，play.time 立刻跟手，video.currentTime 最多每 110ms 写一次，
   // 避免一次拖动触发上百个 seek 请求把解码器拖死。状态机在 lib/scrub.ts。
   const scrub = createScrubber({
     getVideo: () => video,
@@ -501,6 +509,9 @@
       play.stopAt = 0;
     },
     onFinish: (t) => revealPlayhead(t),
+    seek: (t) => seekGate.request(t),
+    // 松手落点必须精确：走闸门的 exact 通道，不吃节流。
+    flushSeek: (t) => seekGate.request(t, { exact: true }),
   });
 
   /**
@@ -546,11 +557,35 @@
     frame: () => playhead.step(),
   });
 
+  // 停滞看门狗：双轨判活（时间 + 解码帧数），nudge → reload → give-up 分级恢复。
+  // 采样只在播放时跑（暂停 0 定时器），判定逻辑在 lib/videoHealth.ts。
+  const stallProbe = createVideoStallProbe({
+    getVideo: () => video,
+    onStall: (action, detail) => {
+      logEvent(action === 'give-up' ? 'error' : 'warn', `video-${action === 'give-up' ? 'stall' : 'recover'}`, detail);
+      if (action === 'give-up') toast('画面解码停滞，可尝试重新打开或压制代理', 'error');
+    },
+  });
+
   function bindVideo(node: HTMLVideoElement) {
     video = node;
     untrack(() => attachVideo(node));
     const unbindLoop = bindVideoFramePump(node, playbackLoop);
+    // 暂停态一个定时器都不留：只有真的在播才采样。
+    const onPlay = () => stallProbe.start();
+    const onHalt = () => stallProbe.stop();
+    node.addEventListener('play', onPlay);
+    node.addEventListener('pause', onHalt);
+    node.addEventListener('ended', onHalt);
+    if (!node.paused && !node.ended) stallProbe.start();
+    // 回归脚本（tools/shots/verify_video_stall.mjs）读它确认「没有误触 reload」。
+    (window as any).__kikusubVideoHealth = stallProbe.counts;
     return () => {
+      node.removeEventListener('play', onPlay);
+      node.removeEventListener('pause', onHalt);
+      node.removeEventListener('ended', onHalt);
+      stallProbe.dispose();
+      seekGate.dispose();
       unbindLoop();
       detachVideo(node);
       video = null;
@@ -603,11 +638,8 @@
     untrack(() => revealPlayhead(t));
     if (!video) return;
     scrub.cancel(t);
-    try {
-      video.currentTime = t;
-    } catch {
-      /* 媒体还没就绪 */
-    }
+    // 走闸门而不是直写：连点章节时只保留最后一个落点，不把解码器踩死。
+    seekGate.request(t, { exact: true });
     if (request.play) {
       play.playAfterSeek = false;
       void video.play().catch(() => {});

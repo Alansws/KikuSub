@@ -16,6 +16,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  bindVideoFramePump,
   createFramePump,
   createPlayheadTracker,
   needsPlaybackFrames,
@@ -213,4 +214,242 @@ test('放大后跟随：播放头出窗就平移视窗', () => {
   tracker.step();
   assert.equal(calls.views.length, 1, '落点 95 - 15 = 80');
   assert.equal(view.start, 80);
+});
+
+// ---------------------------------------------------------------- 前后台恢复（C2 §2.4.3）
+//
+// 现场：切后台 30 秒回来画面停在旧帧（Chromium 视频合成层不重绘），要等下一次 seek
+// 才「自己好」。这里锁死四条：被系统暂停过要重新起播、离开够久才微 seek（否则音频
+// 顿挫）、离开前是暂停就绝不起播、解绑后一个监听器都不许留。
+
+function fakeHost(hidden = false) {
+  const listeners = new Map();
+  return {
+    hidden,
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn);
+    },
+    emit(type) {
+      for (const fn of [...(listeners.get(type) ?? [])]) fn();
+    },
+    count(type) {
+      return listeners.get(type)?.size ?? 0;
+    },
+    total() {
+      let n = 0;
+      for (const set of listeners.values()) n += set.size;
+      return n;
+    },
+  };
+}
+
+function fakeNode(overrides = {}) {
+  const host = fakeHost();
+  const node = {
+    ...host,
+    readyState: 4,
+    error: null,
+    paused: false,
+    ended: false,
+    currentTime: 10,
+    duration: 100,
+    plays: 0,
+    play() {
+      node.plays += 1;
+      node.paused = false;
+      return Promise.resolve();
+    },
+    ...overrides,
+  };
+  return node;
+}
+
+function fakePump() {
+  const pump = {
+    kicks: 0,
+    stopped: 0,
+    running: false,
+    frames: 0,
+    kick() {
+      pump.kicks += 1;
+    },
+    stop() {
+      pump.stopped += 1;
+    },
+  };
+  return pump;
+}
+
+/** 接管 Date.now，模拟「离开 30 秒」。 */
+function withClock(startMs) {
+  const real = Date.now;
+  let now = startMs;
+  Date.now = () => now;
+  return {
+    advance(ms) {
+      now += ms;
+    },
+    restore() {
+      Date.now = real;
+    },
+  };
+}
+
+test('后台 30 秒回来：被系统暂停过就重新起播，并做一次微 seek 逼重绘', () => {
+  const clock = withClock(1_000_000);
+  try {
+    const node = fakeNode();
+    const pump = fakePump();
+    const vis = fakeHost(false);
+    const win = fakeHost(false);
+    bindVideoFramePump(node, pump, vis, win);
+
+    vis.hidden = true;
+    vis.emit('visibilitychange'); // 进后台，此刻还在播
+    node.paused = true; // 系统随后把播放暂停了
+    clock.advance(30_000);
+    vis.hidden = false;
+    vis.emit('visibilitychange'); // 回前台
+
+    assert.equal(node.plays, 1, '必须重新起播');
+    assert.ok(Math.abs(node.currentTime - 10.001) < 1e-9, '微 seek 逼合成层重绘');
+    assert.ok(pump.kicks > 0, '回前台要唤醒帧泵');
+  } finally {
+    clock.restore();
+  }
+});
+
+test('快速 Cmd-Tab（< 2s）不写 currentTime：音频不许出现可听顿挫', () => {
+  const clock = withClock(2_000_000);
+  try {
+    const node = fakeNode();
+    const pump = fakePump();
+    const vis = fakeHost(false);
+    const win = fakeHost(false);
+    bindVideoFramePump(node, pump, vis, win);
+
+    vis.hidden = true;
+    vis.emit('visibilitychange');
+    clock.advance(400);
+    vis.hidden = false;
+    vis.emit('visibilitychange');
+
+    assert.equal(node.currentTime, 10, '短暂切窗不许写 currentTime');
+    assert.equal(node.plays, 0, '本来就在播，不需要再 play()');
+  } finally {
+    clock.restore();
+  }
+});
+
+test('blur / focus 与 visibilitychange 同效；离开前是暂停就绝不起播', () => {
+  const clock = withClock(3_000_000);
+  try {
+    const node = fakeNode({ paused: true });
+    const pump = fakePump();
+    const vis = fakeHost(false);
+    const win = fakeHost(false);
+    bindVideoFramePump(node, pump, vis, win);
+
+    win.emit('blur');
+    clock.advance(30_000);
+    win.emit('focus');
+
+    assert.equal(node.plays, 0, '离开前是暂停的，回来不许自动起播');
+    assert.equal(node.currentTime, 10, '没在播就不做微 seek');
+  } finally {
+    clock.restore();
+  }
+});
+
+test('bgPlaying 消费后清零：多出来的 focus 事件不会把暂停的播放器拉起来', () => {
+  const clock = withClock(4_000_000);
+  try {
+    const node = fakeNode();
+    const pump = fakePump();
+    const vis = fakeHost(false);
+    const win = fakeHost(false);
+    bindVideoFramePump(node, pump, vis, win);
+
+    // 一次完整的「后台 5s → 回前台」：本来在播，只需微 seek，不需要 play()
+    vis.hidden = true;
+    vis.emit('visibilitychange');
+    clock.advance(5_000);
+    vis.hidden = false;
+    vis.emit('visibilitychange');
+    assert.equal(node.plays, 0);
+    assert.ok(Math.abs(node.currentTime - 10.001) < 1e-9);
+
+    // 回前台后用户手动暂停，此时又来一次 focus（没有新的 blur）：绝不能自动起播
+    node.paused = true;
+    node.emit('pause');
+    win.emit('focus');
+    assert.equal(node.plays, 0, 'bgPlaying 没清零就会在这里把暂停的播放器拉起来');
+  } finally {
+    clock.restore();
+  }
+});
+
+test('解绑后 node / document / window 上一个监听器都不留，并停掉帧泵', () => {
+  const node = fakeNode();
+  const pump = fakePump();
+  const vis = fakeHost(false);
+  const win = fakeHost(false);
+  const unbind = bindVideoFramePump(node, pump, vis, win);
+  assert.ok(node.total() > 0);
+  unbind();
+  assert.equal(node.total(), 0);
+  assert.equal(vis.total(), 0, 'visibilitychange 必须解绑');
+  assert.equal(win.total(), 0, 'blur / focus 必须解绑（原草案漏了 focus 泄漏）');
+  assert.equal(pump.stopped, 1);
+});
+
+// ---------------------------------------------------------------- 状态不许说谎（C2 §2.4.4 治 D）
+
+function stalledTracker(video, play) {
+  return createPlayheadTracker({
+    stepPan: () => {},
+    getVideo: () => video,
+    scrubActive: () => false,
+    play,
+    follow: () => false,
+    getView: () => ({ start: 0, span: 100 }),
+    setViewStart: () => {},
+    duration: () => 600,
+    clampView: (start) => ({ start }),
+  });
+}
+
+test('缓冲中（readyState === 1）：playing 保持 true，stalled 置 true（按钮不许翻成暂停）', () => {
+  const play = { time: 5, playing: false, stopAt: 0, stalled: false };
+  stalledTracker(fakeVideo({ readyState: 1, currentTime: 5 }), play).step();
+  assert.equal(play.playing, true, 'readyState 1 只是缓冲，<video> 并没有暂停');
+  assert.equal(play.stalled, true);
+  assert.equal(play.time, 5, '缓冲时不用滞后的 currentTime 拽播放头');
+});
+
+test('readyState === 0（代理没压好）：playing 与 stalled 都为 false，不许谎称在播', () => {
+  const play = { time: 33, playing: true, stopAt: 0, stalled: true };
+  stalledTracker(fakeVideo({ readyState: 0, currentTime: 0 }), play).step();
+  assert.equal(play.playing, false);
+  assert.equal(play.stalled, false);
+  assert.equal(play.time, 33);
+});
+
+test('正常播放：stalled 为 false', () => {
+  const play = { time: 0, playing: false, stopAt: 0, stalled: true };
+  stalledTracker(fakeVideo({ readyState: 4, currentTime: 8 }), play).step();
+  assert.equal(play.playing, true);
+  assert.equal(play.stalled, false);
+  assert.equal(play.time, 8);
+});
+
+test('play 上没声明 stalled 的旧夹具不炸（可选字段）', () => {
+  const play = { time: 0, playing: false, stopAt: 0 };
+  stalledTracker(fakeVideo({ readyState: 1, currentTime: 2 }), play).step();
+  assert.equal(play.playing, true);
+  assert.equal('stalled' in play, false, '不该给旧夹具凭空加字段');
 });

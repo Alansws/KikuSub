@@ -277,3 +277,46 @@ test('擦洗：外部定位打断后不恢复播放', () => {
   assert.equal(scrub.target, 7);
   assert.equal(video.played, 0);
 });
+
+// ------------------------------------------------------------ 注入单飞闸门（C2）
+//
+// 核对台把 `seek` / `flushSeek` 接到 `lib/seekGate.ts`：擦洗中段受节流、松手落点必须
+// 精确且不过节流，而 `play.time` 仍然每一次都跟手（播放头数字不能延迟）。
+
+function gatedHarness() {
+  const video = fakeVideo();
+  const times = [];
+  const seeks = [];
+  const flushes = [];
+  const scrub = createScrubber({
+    getVideo: () => video,
+    getDuration: () => video.duration,
+    getPlaying: () => !video.paused,
+    setTime: (t) => times.push(t),
+    onFinish: () => {},
+    seek: (t) => seeks.push(t),
+    flushSeek: (t) => flushes.push(t),
+  });
+  return { video, times, seeks, flushes, scrub };
+}
+
+test('注入闸门后：擦洗中段走 seek，松手走 flushSeek，且都不直写 video', async () => {
+  const { video, times, seeks, flushes, scrub } = gatedHarness();
+  scrub.begin(2);
+  scrub.set(3);
+  assert.equal(video.currentTime, 0, '注入后不许绕过闸门直写 currentTime');
+  // 节流窗口内会攒到下一帧（rAF）再发，等一拍
+  await new Promise((r) => setTimeout(r, 5));
+  assert.ok(seeks.length >= 1, '中段必须走 seek');
+  assert.equal(times.at(-1), 3, 'play.time 每次都要跟手');
+  scrub.end();
+  assert.deepEqual(flushes, [3], '松手落点走精确通道');
+  assert.equal(times.at(-1), 3);
+});
+
+test('注入闸门后：play.time 每次 set 都写，不受 110ms 节流影响', () => {
+  const { times, scrub } = gatedHarness();
+  scrub.begin(1);
+  for (const t of [1.5, 2.5, 3.5, 4.5]) scrub.set(t);
+  assert.deepEqual(times, [1, 1.5, 2.5, 3.5, 4.5]);
+});
