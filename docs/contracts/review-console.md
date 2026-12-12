@@ -32,6 +32,7 @@
 | 8 | 任何验证都不许开窗 | 用户红线，见 `AGENTS.md` §0.5 | `test_no_window_policy.py` |
 | 9 | 不管 200% 页面缩放 | 应用没有缩放菜单，200% 不是用户路径 | `test_no_zoom200_policy.py` |
 | 10 | 字幕轨道块高固定（`LANE_H` 一档），不靠「加高」改善抓取 | 2026-11-21 试过加高，用户当天报「太高、上下太宽」 | `reviewConstants.test.mjs` + `verify_review_transport.mjs` |
+| 11 | 试听（行内 ▶ / 双击 / `⇧Space`）**重复触发必须重播**；`play.playing` 只是镜像，真源是 `<video>.paused`，暂停入口不许用 toggle 冒充 | 2026-12-12 两条报障：试听永久卡在出点、切到别的页暂停的片子自己开播——根因都是「状态镜像与 DOM 真相脱钩」 | `verify_review_audition.mjs` + `review-playback-loop.test.mjs` |
 
 ---
 
@@ -189,8 +190,9 @@ scheme（`dark` → dark，其余 → light），同时把外观 id 写进 `pref
   - **只作用于 `play.selected`**；多选状态不改其它块。
 - **切割**：`W` 在播放头切割当前字幕，复用 `splitCueAt()`；右键与键盘共用 `canSplitAt()` 的
   0.05 秒边距，**禁止两套口径**。播放头不在当前字幕内 / 太靠近两端只 toast。
-- **试听**：`⇧Space` 调 `previewRange(cue.start, cue.end)`，复用现有 `stopAt`，播到句末自动停；
-  不 seek 到别处、不改缩放、不改跟随。
+- **试听**：`⇧Space` / 行内 ▶ / 双击都调 `previewRange(cue.start, cue.end)`，复用现有 `stopAt`，
+  播到句末自动停；**重复触发必须重播**（起播等 `onLanded`，见 §0 第 11 条）；不 seek 到别处、
+  不改缩放、不改跟随。
 - **磁吸（`N`，默认开）**：拖底部字幕块时吸附播放头与邻句边缘，`--accent` 虚线参考线。
   - 纯函数在 `lib/cueSnap.ts`（`clampCueDrag()` / `planCueDrag()` / `updateCueDrag()` / `mergeCuesAt()` /
     `neighborBounds()`）；候选在 `beginCueDrag` 时冻结（含当时播放头），拖动中播放头继续走不会抖；

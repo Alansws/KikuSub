@@ -70,6 +70,11 @@ CLI 前缀（→ `cli`）；静态守卫单独成 `guard`；其余归 `core`。*
 4. **`npm run shot` 内置全量 `vite build`。** 单屏取证每次多花 4s 重建；单屏用
    `tools/dev/shot.sh`（不构建，dist 过期会提醒），批量用 `capture_matrix.sh`
    （12 状态 77s，平均 6.4s/状态），不要一个个 `npm run shot`。
+5. **取证全程静音（2026-12-12）。** 截图路径只读 DOM 状态（`paused` / `currentTime` /
+   `seeking` / 帧数），出声与断言无关，而验证常常跑在用户戴着耳机的时候。主进程统一
+   `appendSwitch('mute-audio')`（判定 `desktop/main/windowmode.cjs::shouldMuteShotAudio`），
+   所有 `verify_*.mjs` 与截图矩阵一并生效，**不需要各脚本自己加参数**；想听声音设
+   `KIKUSUB_KEEP_AUDIO=1`。只关输出，`video.muted` 仍是 false，不改任何 JS 可见状态。
 
 ## 4. 与 CI 的对齐
 

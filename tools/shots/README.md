@@ -124,6 +124,7 @@ node tools/shots/capture_ai_workbench.mjs --out /tmp/ai-current --compare docs/i
 | `verify_review_cue_flags.mjs` | 核对台字幕编辑与疑难句管理：无窗口界面验收（2026-12-08） |
 | `verify_review_defaults.mjs` | 核对台「打开体验 + 右侧栏不溢出」无窗口回归（2026-11-21，Step 3） |
 | `verify_review_overlays.mjs` | 核对台浮层（右键菜单 / 新建音色）无窗口回归 |
+| `verify_review_audition.mjs` | 试听连点 / 双击 / 切页不自动起播 |
 | `verify_review_transport.mjs` | 「核对台专业剪辑操作」无窗口回归 |
 | `verify_review_viewport.mjs` | 「核对台工作现场持久化」无窗口回归（2026-11-20） |
 | `verify_scrub_pan.mjs` | 「播放头拖到边缘自动滚动」无窗口回归（2026-11-25） |
