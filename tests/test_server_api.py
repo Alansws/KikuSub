@@ -94,6 +94,28 @@ def test_import_rejects_unsupported_suffix(client: TestClient, tmp_path: Path) -
     assert "不支持" in resp.json()["detail"]
 
 
+def test_import_pure_audio_has_no_video_and_needs_no_proxy(
+    client: TestClient, tmp_path: Path
+) -> None:
+    """纯音频（wav/mp3/…）本来就是合法素材：`has_video=False`、时长正确、不需要代理。
+
+    2026-12-12 用户报「导入页选不了 MP3 / WAV」——根因是桌面端原生框的过滤器漏了音频，
+    后端一直是支持的。这条用例把后端的这一半钉住，前端那一半靠
+    `desktop/test/mediaFilters.test.mjs` 与 `verify_import_page.mjs` 截图。
+    """
+    wav = _make_two_second_wav(tmp_path)
+    resp = client.post("/api/media", headers=auth(), json={"path": str(wav)})
+    assert resp.status_code == 200, resp.text
+    info = resp.json()
+    assert info["has_video"] is False
+    assert info["audio_codec"] == "pcm_s16le"
+    assert info["duration"] == pytest.approx(2.0, abs=0.15)
+    assert info["proxy_reason"] == ""
+    assert info["needs_proxy"] is False
+    # 纯音频没有画面可换，监看来源仍是原片本身
+    assert info["monitor_kind"] == "source"
+
+
 @pytest.mark.skipif(not MEDIA.exists(), reason="缺少本地测试素材")
 def test_import_is_idempotent(client: TestClient) -> None:
     first = client.post("/api/media", headers=auth(), json={"path": str(MEDIA)}).json()

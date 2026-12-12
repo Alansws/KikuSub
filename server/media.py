@@ -19,10 +19,11 @@ from core.paths import OUTPUT_DIR, ffprobe_bin
 from core.procutil import CommandCancelled, CommandTimeout, run_command
 
 # 与 core.paths / desktop 导入入口保持一致；这里只做快速失败，真正的解码能力由 ffmpeg 决定。
+# `.aif` 是 `.aiff` 的常见同义后缀（AIFF 有大小端两种写法），桌面端文件框两组都列了。
 MEDIA_SUFFIXES = {
     ".mkv", ".mp4", ".mov", ".m4v", ".webm", ".avi", ".ts", ".flv",
     ".wmv", ".mpg", ".mpeg", ".ogv",
-    ".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".aiff",
+    ".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".aiff", ".aif",
 }
 
 # Chromium 能直接解的视频容器；其余走代理（阶段 4 接上自动压制）。
