@@ -21,6 +21,9 @@ const AUDIO_EXTENSIONS = ['wav', 'mp3', 'flac', 'm4a', 'aac', 'ogg', 'opus', 'wm
 
 const SUBTITLE_EXTENSIONS = ['srt', 'vtt'];
 
+/** 能当「监看画面」的图片：与 `core/proxy.py::IMAGE_SUFFIXES` 同口径（服务端不解码校验）。 */
+const IMAGE_EXTENSIONS = ['jpg', 'jpeg', 'png', 'webp', 'bmp', 'avif', 'gif'];
+
 /**
  * 导入页 / ⌘O 的过滤器。
  *
@@ -37,4 +40,46 @@ function importFilters() {
   ];
 }
 
-module.exports = { AUDIO_EXTENSIONS, SUBTITLE_EXTENSIONS, VIDEO_EXTENSIONS, importFilters };
+/**
+ * 按用途挑过滤器（`pickMedia({ purpose })`）。
+ *
+ * - `visual`：监看画面（视频或图片都能选）——「监看画面…」面板的主入口；
+ * - `visual-video`：只选视频（「自选视频…」）；
+ * - `image`：只选图片（「封面图…」）；
+ * - 其余（含缺省）：导入页 / ⌘O 的 `importFilters()`。
+ *
+ * 每条都留「全部文件」兜底：用户把 `.mkv` 改成 `.MKV2` 之类的怪后缀时，
+ * 不该被自己的文件框挡死（后端会用 ffprobe 给出真正的结论）。
+ */
+function filtersForPurpose(purpose) {
+  switch (purpose) {
+    case 'visual-video':
+      return [
+        { name: '视频', extensions: VIDEO_EXTENSIONS },
+        { name: '全部文件', extensions: ['*'] },
+      ];
+    case 'image':
+      return [
+        { name: '图片', extensions: IMAGE_EXTENSIONS },
+        { name: '全部文件', extensions: ['*'] },
+      ];
+    case 'visual':
+      return [
+        { name: '视频或图片', extensions: [...VIDEO_EXTENSIONS, ...IMAGE_EXTENSIONS] },
+        { name: '视频', extensions: VIDEO_EXTENSIONS },
+        { name: '图片', extensions: IMAGE_EXTENSIONS },
+        { name: '全部文件', extensions: ['*'] },
+      ];
+    default:
+      return importFilters();
+  }
+}
+
+module.exports = {
+  AUDIO_EXTENSIONS,
+  IMAGE_EXTENSIONS,
+  SUBTITLE_EXTENSIONS,
+  VIDEO_EXTENSIONS,
+  filtersForPurpose,
+  importFilters,
+};

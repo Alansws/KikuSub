@@ -65,6 +65,7 @@
   import { openLexiconCapture, openLexiconLookup } from './lib/lexicon.svelte';
   import { openStyleCapture } from './lib/styleMemory.svelte';
   import FillerCleanSheet from './components/review/FillerCleanSheet.svelte';
+  import MonitorSourcePanel from './components/review/MonitorSourcePanel.svelte';
   import LexiconCaptureSheet from './components/review/LexiconCaptureSheet.svelte';
   import LexiconImportSheet from './components/review/LexiconImportSheet.svelte';
   import LexiconLookupPopover from './components/review/LexiconLookupPopover.svelte';
@@ -74,7 +75,7 @@
   import StylePreviewSheet from './components/review/StylePreviewSheet.svelte';
   import { markBookmark, gotoBookmark } from './lib/reviewBookmark.svelte';
   import { stepFlag, toggleCurrentFlag } from './lib/reviewFlags.svelte';
-  import { revealMonitorFile, switchMonitorVideo } from './lib/proxySwitch.svelte';
+  import { openMonitorPanel } from './lib/monitorPanel.svelte';
   import { refreshAltReview } from './lib/dualReview.svelte';
   import {
     cancelChapterDraft,
@@ -412,7 +413,7 @@
           void startProxyJob();
           break;
         case 'import-proxy':
-          void switchMonitorVideo();
+          openMonitorPanel();
           break;
         case 'clear-original':
           void clearOriginalTrack();
@@ -991,6 +992,11 @@
      Toolbar 有 backdrop-filter，那会给 position:fixed 的后代另造一个包含块，
      模态浮窗会被夹在 48px 标题栏里（实测顶部直接被裁掉）。 -->
 <FillerCleanSheet />
+
+<!-- 监看画面（问题三 B）：与上面两张同一条挂载口径——Toolbar 的 backdrop-filter 会把
+     position: fixed 的后代夹进标题栏。三个入口（⋯ 菜单 / 菜单栏 / 纯音频占位）共用
+     lib/monitorPanel.svelte.ts 里的同一份开关状态。 -->
+<MonitorSourcePanel />
 
 <!-- 个人词库：收录面板与速查浮层同样必须挂在 App 根上。
      `Toolbar` 有 backdrop-filter，会给 position: fixed 的后代另造一个包含块

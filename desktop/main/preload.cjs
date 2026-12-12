@@ -36,7 +36,8 @@ contextBridge.exposeInMainWorld('kikusub', {
   restartSidecar: () => ipcRenderer.invoke('sidecar:restart'),
 
   // 原生对话框
-  pickMedia: () => ipcRenderer.invoke('dialog:pick-media'),
+  // `opts.purpose`（visual / visual-video / image）决定原生框的过滤器，见 mediaFilters.cjs。
+  pickMedia: (opts) => ipcRenderer.invoke('dialog:pick-media', opts),
   // 默认打开导出文件夹，只让用户挑字幕；设置页用 pickDirectory 选导出目录
   pickSubtitle: (defaultDir, title) =>
     ipcRenderer.invoke('dialog:pick-subtitle', defaultDir, title),

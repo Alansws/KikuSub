@@ -10,37 +10,10 @@
 import type { ApplyRangeRequest, ApplyStructureRequest, ChaptersRequest, LocalVisionOcrRequest, RenumberChaptersRequest, SplitChapterRequest } from './api.gen';
 export type { LocalVisionOcrRequest };
 
-export interface MediaInfo {
-  id: string;
-  name: string;
-  path: string;
-  size: number;
-  duration: number;
-  video_codec: string;
-  audio_codec: string;
-  video_width: number;
-  video_height: number;
-  video_bitrate: number;
-  /** 源视频平均帧率；纯音频 / 未知时缺省或 0（前端按 30fps 兜底）。 */
-  video_fps?: number;
-  video_rotation?: number;
-  pix_fmt?: string;
-  color_space?: string;
-  color_transfer?: string;
-  color_primaries?: string;
-  is_hdr?: boolean;
-  hdr_format?: string;
-  has_video: boolean;
-  needs_proxy: boolean;
-  proxy_reason: string;
-  proxy_ready: boolean;
-  /** 代理文件版本（大小 + mtime）；重新导入代理后 URL 会带上它来避开缓存。 */
-  proxy_version?: string;
-  /** 核对台此刻真正在播的文件绝对路径（Finder 定位用）。缺省 = 原片。 */
-  monitor_path?: string;
-  /** 监看来源：`external` 用户指定 / `proxy` 软件压的缓存 / `source` 原片。 */
-  monitor_kind?: 'external' | 'proxy' | 'source';
-}
+// 媒体资源的形状搬进了 `mediaTypes.ts`（红线 11：`api.ts` 有行数预算）。
+// 这里原样再导出，旧的 `import { MediaInfo } from './api'` 保持不变。
+export type { MediaInfo } from './mediaTypes';
+import type { MediaInfo } from './mediaTypes';
 
 export interface EngineInfo {
   key: string;
@@ -1431,11 +1404,14 @@ export const api = {
 
   getMedia: (id: string) => req<MediaInfo>(`/api/media/${id}`),
 
-  /** 指定核对台监看画面放哪个文件（代理 / 原片 / 任意本地视频），只记指针。 */
-  attachProxy: (mediaId: string, path: string) =>
+  /**
+   * 指定核对台监看画面放哪个文件（代理 / 原片 / 自选视频 / 封面图），只记指针。
+   * `fit` 只对封面图有意义：切换 [适应 | 铺满] 时用同一份 path 再调一次即可。
+   */
+  attachProxy: (mediaId: string, path: string, fit?: 'contain' | 'cover') =>
     req<MediaInfo>(`/api/media/${mediaId}/proxy`, {
       method: 'POST',
-      body: JSON.stringify({ path }),
+      body: JSON.stringify(fit ? { path, fit } : { path }),
     }),
 
   /** 丢掉「监看覆盖」，回到缓存代理 / 原片。只删指针，不碰任何视频文件。 */

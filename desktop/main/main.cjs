@@ -36,7 +36,7 @@ const { createSidecarLifecycle } = require('./sidecarLifecycle.cjs');
 const { createQuitCoordinator } = require('./quitCoordinator.cjs');
 const { createPrefs } = require('./prefs.cjs');
 const { attachRendererConsoleThrottle } = require('./logThrottle.cjs');
-const { importFilters } = require('./mediaFilters.cjs');
+const { filtersForPurpose, importFilters } = require('./mediaFilters.cjs');
 const {
   deleteCleanupCandidates,
   listCleanupCandidates,
@@ -899,7 +899,7 @@ function buildMenu() {
             { label: '导入译文字幕…', click: send('menu:import-translation') },
             { type: 'separator' },
             { label: '压制监看代理', click: send('menu:proxy') },
-            { label: '切换监看视频…', click: send('menu:import-proxy') },
+            { label: '监看画面…', click: send('menu:import-proxy') },
             { type: 'separator' },
             { label: '删除原文字幕…', click: send('menu:clear-original') },
             { label: '删除译文字幕…', click: send('menu:clear-translation') },
@@ -979,12 +979,13 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-async function pickMedia(notify = false) {
+async function pickMedia(notify = false, opts = {}) {
   if (!win) return null;
+  const purpose = opts?.purpose;
   const result = await dialog.showOpenDialog(win, {
-    title: '选择音视频或字幕',
+    title: purpose ? '选择监看画面' : '选择音视频或字幕',
     properties: ['openFile'],
-    filters: importFilters(),
+    filters: filtersForPurpose(purpose),
   });
   if (result.canceled || !result.filePaths.length) return null;
   const file = result.filePaths[0];
@@ -1177,7 +1178,7 @@ ipcMain.handle('app:info', () => ({
   totalMemBytes: os.totalmem(),
 }));
 
-ipcMain.handle('dialog:pick-media', () => pickMedia());
+ipcMain.handle('dialog:pick-media', (_e, opts) => pickMedia(false, opts));
 ipcMain.handle('dialog:pick-subtitle', (_e, defaultDir, title) =>
     pickSubtitle(defaultDir, title),
   );

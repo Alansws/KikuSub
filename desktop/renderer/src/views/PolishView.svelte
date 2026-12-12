@@ -54,7 +54,7 @@
     syncAiChunkScope,
     toggleAiAccept,
   } from '../lib/aiWorkspace.svelte';
-  import { mediaUrl } from '../lib/api';
+  import { monitorSrc } from '../lib/monitorSource';
   import { clipSpan } from '../lib/clipRange';
   import { altEngineLabel, dual, refreshAltReview } from '../lib/dualReview.svelte';
   import { DiffCache } from '../lib/diffCache';
@@ -80,7 +80,7 @@
   let listEl = $state<HTMLDivElement | null>(null);
 
   const mediaSrc = $derived(
-    app.media ? mediaUrl(app.media.id, Boolean(app.media.proxy_ready), app.media.proxy_version) : '',
+    monitorSrc(app.media),
   );
 
   const polishTemplates = $derived(

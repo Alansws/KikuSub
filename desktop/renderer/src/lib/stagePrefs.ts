@@ -23,6 +23,8 @@ export interface MediaLike {
   proxy_ready?: boolean;
   /** 监看画面来源：`external` 用户指定 / `proxy` 软件压的缓存 / `source` 原片。 */
   monitor_kind?: 'external' | 'proxy' | 'source';
+  /** 舞台上是 `<video>` 还是一张封面图（封面图时 `proxy_ready` 不代表能播视频）。 */
+  monitor_visual?: 'video' | 'image';
   needs_proxy?: boolean;
   video_width?: number;
   video_height?: number;
@@ -63,6 +65,8 @@ export function stageMaxHeight(viewportH: number): number {
 /** 状态条左边的监看来源文案。 */
 export function proxyLabel(media: MediaLike | null | undefined): string {
   if (!media) return '';
+  // 封面图优先：此时 `proxy_ready` 说的是「图片可读」，不是「代理视频已就绪」。
+  if (media.monitor_visual === 'image') return '封面图';
   if (media.monitor_kind === 'external') return '自选监看视频';
   if (media.proxy_ready) return '480p 监看代理已就绪';
   if (media.needs_proxy) return '建议压制监看代理';

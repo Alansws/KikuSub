@@ -263,6 +263,15 @@ def _guess_media_type(path: Path) -> str:
         ".ogg": "audio/ogg",
         ".opus": "audio/opus",
         ".aac": "audio/aac",
+        # 监看画面可以是一张封面图：不补这几项，`<img src="?proxy=1">` 会拿到
+        # application/octet-stream 被浏览器当下载处理（图裂）。
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp",
+        ".bmp": "image/bmp",
+        ".avif": "image/avif",
+        ".gif": "image/gif",
     }.get(suffix, "application/octet-stream")
 
 

@@ -97,8 +97,15 @@ export function proxyReasonLabel(reason: string): string {
  * 让用户点一下只得到一个「停止中」的按钮比直接说清楚更糟。
  */
 export function mediaUnplayable(
-  media: { proxy_reason?: string; proxy_ready?: boolean } | null | undefined,
+  media: {
+    proxy_reason?: string;
+    proxy_ready?: boolean;
+    monitor_visual?: 'video' | 'image';
+  } | null | undefined,
 ): boolean {
   if (!media) return false;
-  return !media.proxy_ready && isUnplayableReason(String(media.proxy_reason ?? ''));
+  // 挂了封面图时 `proxy_ready` 只说明「图片能读」：容器/编码照样解不开，
+  // 必须继续按「不能播」处理，否则行内试听会去喂一个 Chromium 打不开的文件。
+  const playableProxy = Boolean(media.proxy_ready) && media.monitor_visual !== 'image';
+  return !playableProxy && isUnplayableReason(String(media.proxy_reason ?? ''));
 }

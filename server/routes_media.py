@@ -11,6 +11,7 @@ import json
 import shutil
 import time
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse
@@ -49,7 +50,11 @@ class ImportRequest(BaseModel):
 
 
 class ImportProxyRequest(BaseModel):
-    path: str = Field(min_length=1, description="监看画面对应的视频本地绝对路径（代理 / 原片 / 任意本地视频）")
+    path: str = Field(min_length=1, description="监看画面对应的本地绝对路径（代理 / 原片 / 自选视频 / 封面图）")
+    fit: Literal["contain", "cover"] | None = Field(
+        default=None,
+        description="仅封面图有意义：contain 不裁切（默认）/ cover 铺满",
+    )
 
 
 class RecentStatusRequest(BaseModel):
@@ -316,7 +321,7 @@ def import_proxy(media_id: str, payload: ImportProxyRequest, request: Request) -
     只记指针，不复制不链接：用户的文件永远留在原地，``?proxy=1`` 直接读它。
     """
     try:
-        info = _store(request).attach_proxy(media_id, payload.path)
+        info = _store(request).attach_proxy(media_id, payload.path, fit=payload.fit)
     except MediaError as exc:
         raise ApiError("MEDIA_UNREADABLE", message=str(exc), status=400) from exc
     return _store(request).describe(info.id)

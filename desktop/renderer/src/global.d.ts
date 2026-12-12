@@ -75,7 +75,8 @@ declare global {
       onSidecarDown(cb: (info: { code: number | null; signal: string | null }) => void): () => void;
       /** 手动重启内核（崩溃自动重连用完之后的手动出口）。 */
       restartSidecar(): Promise<boolean>;
-      pickMedia(): Promise<string | null>;
+      /** `purpose`：`visual` 视频或图片 / `visual-video` 只选视频 / `image` 只选图片。 */
+      pickMedia(opts?: { purpose?: string }): Promise<string | null>;
       pickSubtitle(defaultDir?: string, title?: string): Promise<string | null>;
       /** TTS 克隆音色的参考音频（wav/mp3/…），返回绝对路径。 */
       pickAudio(defaultDir?: string): Promise<string[]>;

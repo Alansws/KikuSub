@@ -397,8 +397,10 @@ export interface ImportPathRequest {
 }
 
 export interface ImportProxyRequest {
-  /** 监看画面对应的视频本地绝对路径（代理 / 原片 / 任意本地视频） */
+  /** 监看画面对应的本地绝对路径（代理 / 原片 / 自选视频 / 封面图） */
   path: string;
+  /** 仅封面图有意义：contain 不裁切（默认）/ cover 铺满 */
+  fit?: string | null;
 }
 
 export interface ImportTranslationRequest {

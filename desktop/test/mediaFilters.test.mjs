@@ -16,8 +16,10 @@ import { fileURLToPath } from 'node:url';
 
 import {
   AUDIO_EXTENSIONS,
+  IMAGE_EXTENSIONS,
   SUBTITLE_EXTENSIONS,
   VIDEO_EXTENSIONS,
+  filtersForPurpose,
   importFilters,
 } from '../main/mediaFilters.cjs';
 
@@ -73,8 +75,50 @@ test('扩展名都是不带点的小写（Electron 的口径）', () => {
   }
 });
 
-test('main.cjs 仍然接线到 importFilters()（防止接线被回退）', () => {
+test('main.cjs 仍然接线到清单真源（防止接线被回退）', () => {
   const source = fs.readFileSync(MAIN_CJS, 'utf-8');
   assert.match(source, /require\('\.\/mediaFilters\.cjs'\)/);
-  assert.match(source, /filters:\s*importFilters\(\)/);
+  // 2026-12-12（问题三 B）：`pickMedia({ purpose })` 按用途挑过滤器，
+  // 导入页仍走 `importFilters()`，监看画面走 `filtersForPurpose(purpose)`。
+  assert.match(source, /filters:\s*filtersForPurpose\(purpose\)/);
+  // 缺省分支仍回导入口径（`filtersForPurpose` 自己保证，见下面的用例）
+  assert.match(source, /ipcMain\.handle\('dialog:pick-media', \(_e, opts\) => pickMedia\(false, opts\)\)/);
+});
+
+// ---------------------------------------------------------------- 监看画面的三种用途
+// 2026-12-12（问题三 B）：「封面图」必须能选图片，「自选视频」必须选不到图片。
+
+test('purpose=image 只列图片扩展名', () => {
+  const [first, ...rest] = filtersForPurpose('image');
+  assert.equal(first.name, '图片');
+  for (const ext of IMAGE_EXTENSIONS) assert.ok(first.extensions.includes(ext), `缺 ${ext}`);
+  for (const ext of VIDEO_EXTENSIONS) {
+    assert.ok(!first.extensions.includes(ext), `图片组不该有 ${ext}`);
+  }
+  assert.deepEqual(rest.at(-1), { name: '全部文件', extensions: ['*'] });
+});
+
+test('purpose=visual-video 只列视频扩展名', () => {
+  const [first] = filtersForPurpose('visual-video');
+  assert.equal(first.name, '视频');
+  assert.deepEqual(first.extensions, VIDEO_EXTENSIONS);
+});
+
+test('purpose=visual 第一组同时含视频与图片', () => {
+  const [first] = filtersForPurpose('visual');
+  assert.equal(first.name, '视频或图片');
+  for (const ext of [...VIDEO_EXTENSIONS, ...IMAGE_EXTENSIONS]) {
+    assert.ok(first.extensions.includes(ext), `缺 ${ext}`);
+  }
+});
+
+test('未知 purpose / 缺省一律退回导入口径（不会给一个空过滤器）', () => {
+  assert.deepEqual(filtersForPurpose(undefined), importFilters());
+  assert.deepEqual(filtersForPurpose('nope'), importFilters());
+});
+
+test('图片扩展名与后端 IMAGE_SUFFIXES 同口径', () => {
+  // core/proxy.py::IMAGE_SUFFIXES（服务端只校验存在与可读，不解码）
+  const expected = ['jpg', 'jpeg', 'png', 'webp', 'bmp', 'avif', 'gif'];
+  assert.deepEqual([...IMAGE_EXTENSIONS].sort(), [...expected].sort());
 });

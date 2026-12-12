@@ -74,7 +74,7 @@
     toggleGapAccepted,
     updateGapItem,
   } from '../lib/gapFill.svelte';
-  import { mediaUrl } from '../lib/api';
+  import { monitorSrc } from '../lib/monitorSource';
   import {
     loadPrompts,
     prompts,
@@ -93,7 +93,7 @@
   let scopeOpen = $state(false);
 
   const mediaSrc = $derived(
-    app.media ? mediaUrl(app.media.id, Boolean(app.media.proxy_ready), app.media.proxy_version) : '',
+    monitorSrc(app.media),
   );
 
   const hasTrackForLang = $derived(Boolean(app.translations[ai.lang]));

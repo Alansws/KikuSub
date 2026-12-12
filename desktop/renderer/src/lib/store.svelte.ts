@@ -1448,6 +1448,11 @@ export async function startProxyJob(mediaId?: string, notify = true) {
     if (notify) toast('当前媒体已经有代理，无需再压', 'warn');
     return false;
   }
+  // 纯音频没有画面可压：代理链路只服务视频，这里直接拦住（否则会压出一份空 mp4）。
+  if (!mediaId && app.media && !app.media.has_video) {
+    if (notify) toast('纯音频不需要压制代理：画面可以用封面图', 'warn');
+    return false;
+  }
   if (app.job && (app.job.status === 'running' || app.job.status === 'queued')) {
     if (notify) toast('已有任务在运行，等它结束或先打断', 'warn');
     return false;

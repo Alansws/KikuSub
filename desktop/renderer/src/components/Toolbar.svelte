@@ -28,16 +28,11 @@
     loadCueHistory,
     redo,
     setView,
-    startProxyJob,
     toggleCueHistory,
     undo,
   } from '../lib/store.svelte';
   import { loadChapters } from '../lib/chapters.svelte';
-  import {
-    clearMonitorOverride,
-    revealMonitorFile,
-    switchMonitorVideo,
-  } from '../lib/proxySwitch.svelte';
+  import { openMonitorPanel } from '../lib/monitorPanel.svelte';
   import { formatBytes, formatDuration } from '../lib/time';
   import { mediaSpec, mediaSpecLine } from '../lib/mediaSpec';
   import { closePunctPanel, openPunctPanel, punctPanel } from '../lib/punctuationPanel.svelte';
@@ -72,9 +67,6 @@
     const parts = path.split(/[\\/]/);
     return parts[parts.length - 1] || path;
   });
-  const proxyLabel = $derived(
-    proxyBusy ? '压制中…' : monitorKind === 'proxy' ? '代理已就绪' : '压制代理',
-  );
   const proxyHint = $derived(
     proxyBusy
       ? '正在后台压制 480p 监看代理（进度见标题栏右侧的胶囊）'
@@ -165,16 +157,6 @@
     }（⇧⌘A）`,
   );
 
-  function runProxy() {
-    moreOpen = false;
-    void startProxyJob();
-  }
-
-  function importProxy() {
-    moreOpen = false;
-    void switchMonitorVideo();
-  }
-
   function deleteOriginal() {
     moreOpen = false;
     void clearOriginalTrack();
@@ -246,14 +228,12 @@
       <i class="ps-dot" aria-hidden="true"></i>
       {#if proxyBusy}
         <span>代理 {proxyPct}%</span>
-      {:else if monitorKind === 'external'}
-        <span>自选画面</span>
-      {:else if monitorKind === 'proxy'}
-        <span>监看代理</span>
-      {:else if app.media.needs_proxy}
+      {:else if app.media.needs_proxy && !app.media.proxy_ready}
         <span>需代理</span>
       {:else}
-        <span>原始画面</span>
+        <!-- 来源名直接由服务端算（原始画面 / 480p 代理 / 自选视频 / 封面图 / 纯音频）：
+             前端不再自己拼「自选画面 / 监看代理」这套第二套词。 -->
+        <span>{app.media.monitor_label || '原始画面'}</span>
       {/if}
     </Badge>
   {/if}
@@ -388,61 +368,16 @@
             <button
               class="menu-item"
               role="menuitem"
-              onclick={runProxy}
-              disabled={jobBusy || monitorKind === 'proxy' || !app.media}
-              title={proxyHint}
-            >
-              <Icon name="film" size={12} />
-              <span class="mi-label">{proxyLabel}</span>
-              <span class="mi-sub">{monitorKind === 'proxy' ? '已就绪' : '480p'}</span>
-            </button>
-            <button
-              class="menu-item"
-              role="menuitem"
-              onclick={importProxy}
-              disabled={jobBusy || !app.media}
-              title={monitorKind === 'external'
-                ? '换一个文件作为核对台监看画面（原片 / 代理 / 任意本地视频都行；只记路径，不改原文件）'
-                : '指定核对台监看画面放哪个文件：原片、已有代理或任意本地视频都行（只记路径，不改原文件）'}
-            >
-              <Icon name="tray" size={12} />
-              <span class="mi-label">导入代理</span>
-              <span class="mi-sub">{monitorKind === 'external' ? '替换现有' : '已有文件'}</span>
-            </button>
-            {#if monitorKind === 'external' && app.media?.monitor_path !== app.media?.path}
-              <button
-                class="menu-item"
-                role="menuitem"
-                onclick={() => {
-                  moreOpen = false;
-                  void clearMonitorOverride();
-                }}
-                disabled={jobBusy}
-                title="丢掉手动指定的监看文件，回到自动选择（缓存代理 → 原片）"
-              >
-                <Icon name="undo" size={12} />
-                <span class="mi-label">回到自动监看</span>
-                <span class="mi-sub">清除选择</span>
-              </button>
-            {/if}
-            <!--
-              2026-12（§1.2 方案 A）：「在访达中显示当前监看文件」原来挂在顶栏那颗
-              看起来像只读胶囊的 `.proxy-state` 上（隐藏点击）。顶栏胶囊改成纯只读
-              Badge 之后，这个能力搬到这里 —— 有文字、有图标、在菜单里，用户找得到。
-            -->
-            <button
-              class="menu-item"
-              role="menuitem"
               onclick={() => {
                 moreOpen = false;
-                void revealMonitorFile();
+                openMonitorPanel();
               }}
               disabled={!app.media}
-              title={`在访达中显示当前核对台正在播放的文件：${monitorName}`}
+              title="选择核对台画面上放什么：原片 / 480p 代理 / 自选视频 / 封面图（只记路径，不改原文件）"
             >
-              <Icon name="folder" size={12} />
-              <span class="mi-label">在访达中显示</span>
-              <span class="mi-sub">监看文件</span>
+              <Icon name="film" size={12} />
+              <span class="mi-label">监看画面</span>
+              <span class="mi-sub">{app.media?.monitor_label || '原始画面'}</span>
             </button>
 
             <div class="mi-sep" role="separator"></div>

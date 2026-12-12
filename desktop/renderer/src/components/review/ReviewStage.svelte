@@ -29,8 +29,21 @@
     onloadeddata,
     onstartproxy,
     onimportproxy,
+    poster = '',
+    posterFit = 'contain',
+    hasVideo = true,
+    mediaName = '',
+    onpickcover,
   }: {
     src?: string;
+    /** 封面图的 `?proxy=1` 地址（空串 = 没有封面图）。 */
+    poster?: string;
+    posterFit?: 'contain' | 'cover';
+    /** 片源本身有没有视频轨；纯音频时显示占位层而不是黑框。 */
+    hasVideo?: boolean;
+    mediaName?: string;
+    /** 纯音频占位层里的「选择封面图」。 */
+    onpickcover?: () => void;
     captionLines?: string[];
     gate?: unknown;
     proxyReason?: string;
@@ -49,12 +62,21 @@
   } = $props();
 
   let videoEl = $state<HTMLVideoElement | null>(null);
+  /** 封面图加载失败（被删 / 换盘 / 不是图片）：降级成占位提示，不留浏览器裂图。 */
+  let posterBroken = $state(false);
+  const showPoster = $derived(Boolean(poster) && !posterBroken);
   /** 「关闭画面」只收起监看区，字幕 / 时间轴 / 声音都还在：视频节点不卸载，播放不中断。 */
   let closed = $state(false);
   let lastMediaId = '';
 
   $effect(() => {
     if (videoEl) onvideo?.(videoEl);
+  });
+
+  // 换封面图 / 换片都要重新给 <img> 一次机会。
+  $effect(() => {
+    void poster;
+    posterBroken = false;
   });
 
   // 换片自动打开：上一部片关掉的画面不该把下一部片也藏起来。
@@ -92,7 +114,9 @@
   >
     <div class="frame">
   {#if src}
+    <!-- 有封面图时 <video> 仍留在 DOM（声音要靠它），只是不可见。 -->
     <video
+      class:hidden-by-poster={showPoster}
       {@attach attach}
       bind:this={videoEl}
       {src}
@@ -104,6 +128,29 @@
     ></video>
   {:else}
     <div class="empty">还没有导入媒体</div>
+  {/if}
+
+  <!-- 封面图层：严格在 .caption(2) 与 .frame-close(3) 之下，不遮字幕与关闭按钮。 -->
+  {#if showPoster}
+    <img
+      class="poster"
+      src={poster}
+      alt=""
+      style="object-fit:{posterFit}"
+      onerror={() => (posterBroken = true)}
+    />
+  {:else if src && !hasVideo}
+    <!-- 纯音频：不给用户一块黑屏，直接说明「这是什么 + 怎么换画面」。 -->
+    <div class="audio-hold">
+      <span class="ah-icon"><Icon name="wave" size={18} /></span>
+      <span class="ah-name">{mediaName || '纯音频'}</span>
+      <span class="ah-hint">{posterBroken ? '封面图已不可读，请重新选择' : '纯音频，没有画面'}</span>
+      {#if onpickcover}
+        <MacButton variant="secondary" size="sm" class="ah-pick" onclick={onpickcover}>
+          选择封面图
+        </MacButton>
+      {/if}
+    </div>
   {/if}
 
   {#if captionLines.length}
@@ -295,6 +342,59 @@
     background: #000;
     display: block;
   }
+  /* 有封面图时视频只负责出声：`opacity:0` 而不是 `display:none`，
+     否则 Chromium 会停止解码音轨。 */
+  video.hidden-by-poster {
+    opacity: 0;
+    pointer-events: none;
+  }
+  /* 封面图层：z-index 1 —— 必须在 .caption(2) 与 .frame-close(3) 之下。 */
+  .poster {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    z-index: 1;
+  }
+  /* 纯音频占位：同一层，含波形图标 + 文件名 + 换封面入口。 */
+  .audio-hold {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-1);
+    background: #000;
+    color: rgba(255, 255, 255, 0.72);
+    font-size: var(--fs-sm);
+    text-align: center;
+  }
+  .ah-icon {
+    display: grid;
+    place-items: center;
+    width: 38px;
+    height: 38px;
+    margin-bottom: 2px;
+    border-radius: var(--rad-pill);
+    background: rgba(255, 255, 255, 0.08);
+    color: rgba(255, 255, 255, 0.6);
+  }
+  .ah-name {
+    color: #fff;
+    max-width: 78%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .ah-hint {
+    color: rgba(255, 255, 255, 0.45);
+  }
+  .audio-hold :global(.ah-pick) {
+    margin-top: 6px;
+  }
   .empty {
     color: rgba(255, 255, 255, 0.5);
     font-size: 12.5px;
@@ -302,6 +402,8 @@
 
   .caption {
     position: absolute;
+    /* 必须压在封面图(1)之上、关闭按钮(3)之下 */
+    z-index: 2;
     left: 50%;
     bottom: 14px;
     transform: translateX(-50%);

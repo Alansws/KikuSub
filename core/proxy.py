@@ -149,18 +149,38 @@ def _resolved_media_key(media_path: Path) -> str:
         return path.absolute().as_posix()
 
 
+# 能当「监看画面」的图片后缀。**只记指针、不解码校验**：浏览器会兜底，
+# 服务端多做一次 PIL 解码只会把「选一张 20 MB 的 PNG」变成几秒的卡顿。
+IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".avif", ".gif"}
+
+# 封面图在舞台上的两种摆放方式：contain 不裁切（默认，封面常有文字）、cover 铺满。
+MONITOR_FITS = ("contain", "cover")
+
+
+def _visual_for(source: Path) -> str:
+    """按后缀猜「这一份监看画面是视频还是图片」（v1 指针没有 visual 字段时用它）。"""
+    return "image" if source.suffix.lower() in IMAGE_SUFFIXES else "video"
+
+
 def write_monitor_source(
     media_path: Path,
     source_path: Path,
     output_dir: Path | None = None,
+    *,
+    visual: str | None = None,
+    fit: str | None = None,
 ) -> Path:
     """记下「核对台监看画面放哪个文件」，返回指针文件路径。
 
     **只写一个 JSON 指针**：源文件一个字节都不碰、不复制、不硬链接。用户选原片、
-    选代理、选任意本地视频都是合法选择（2026-11-27 用户要求「画面放什么完全由
-    用户决定」），所以这里不做「不许选原片」之类的拦截。
+    选代理、选任意本地视频、选一张封面图都是合法选择（2026-11-27 用户要求
+    「画面放什么完全由用户决定」），所以这里不做「不许选原片」之类的拦截。
 
     指针里带 `media_path`：读取时要求与当前媒体完全一致，避免同名片源串台。
+
+    指针升到 v2：多出 `visual`（video / image）与 `fit`（contain / cover）。
+    v1 指针继续可读（`read_monitor_meta` 按后缀推断 visual、fit 缺省 contain），
+    所以老用户升级后不会丢已经选好的监看画面。
     """
     media_path = Path(media_path)
     source = Path(source_path).expanduser()
@@ -171,13 +191,22 @@ def write_monitor_source(
     if not source.is_file():
         raise ValueError(f"不是普通文件：{source}")
 
+    resolved_visual = visual or _visual_for(source)
+    if resolved_visual not in ("video", "image"):
+        raise ValueError(f"未知的画面类型：{resolved_visual}")
+    resolved_fit = fit or "contain"
+    if resolved_fit not in MONITOR_FITS:
+        raise ValueError(f"未知的画面摆放方式：{resolved_fit}")
+
     marker = monitor_path(media_path, output_dir)
     marker.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(
         {
-            "version": 1,
+            "version": 2,
             "media_path": _resolved_media_key(media_path),
             "source": source.as_posix(),
+            "visual": resolved_visual,
+            "fit": resolved_fit,
             "at": time.time(),
         },
         ensure_ascii=False,
@@ -186,11 +215,13 @@ def write_monitor_source(
     return marker
 
 
-def read_monitor_source(
+def read_monitor_meta(
     media_path: Path,
     output_dir: Path | None = None,
-) -> Path | None:
-    """读回用户指定的监看文件；没有 / 损坏 / 不是这部片 / 源文件已被移走都返回 None。
+) -> dict | None:
+    """读回监看指针的完整信息：``{"source": Path, "visual": str, "fit": str}``。
+
+    没有 / 损坏 / 不是这部片 / 源文件已被移走都返回 None。
 
     失效时**不删除任何东西**：用户的文件本来就不归我们管，清掉指针也只会让
     「文件临时在移动硬盘上」这种情况永久丢失选择。
@@ -213,7 +244,27 @@ def read_monitor_source(
             return None
     except OSError:
         return None
-    return source
+    # v1 指针没有这两个字段：按后缀推断 / 用默认值，升级后不丢用户的选择。
+    visual = str(data.get("visual") or "")
+    if visual not in ("video", "image"):
+        visual = _visual_for(source)
+    fit = str(data.get("fit") or "")
+    if fit not in MONITOR_FITS:
+        fit = "contain"
+    return {"source": source, "visual": visual, "fit": fit}
+
+
+def read_monitor_source(
+    media_path: Path,
+    output_dir: Path | None = None,
+) -> Path | None:
+    """读回用户指定的监看文件（只要路径，供 `?proxy=1` 直接读盘）。
+
+    返回值契约**不变**（`Path | None`）：`tests/test_proxy.py` 与
+    `server/media.py::proxy_path` 都依赖它，内部转调 `read_monitor_meta`。
+    """
+    meta = read_monitor_meta(media_path, output_dir)
+    return meta["source"] if meta else None
 
 
 def clear_monitor_source(media_path: Path, output_dir: Path | None = None) -> bool:

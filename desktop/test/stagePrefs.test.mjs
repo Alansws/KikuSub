@@ -63,3 +63,24 @@ test('分辨率与编码拼成一段，缺项不留下多余的分隔符', () =>
   assert.equal(mediaResolution({}), '');
   assert.equal(mediaResolution(null), '');
 });
+
+// ---- 监看画面（问题三 B）：封面图不许被说成「代理已就绪」 ----
+
+test('封面图时状态条说「封面图」，不说代理', () => {
+  assert.equal(
+    proxyLabel({ proxy_ready: true, monitor_kind: 'external', monitor_visual: 'image' }),
+    '封面图',
+  );
+  // 即使同时存在缓存代理，当前画面仍是封面图
+  assert.equal(
+    proxyLabel({ proxy_ready: true, monitor_kind: 'proxy', monitor_visual: 'image' }),
+    '封面图',
+  );
+});
+
+test('视频模式下口径不变（自选 / 代理 / 建议 / 原始）', () => {
+  assert.equal(proxyLabel({ proxy_ready: true, monitor_kind: 'external', monitor_visual: 'video' }), '自选监看视频');
+  assert.equal(proxyLabel({ proxy_ready: true, monitor_visual: 'video' }), '480p 监看代理已就绪');
+  assert.equal(proxyLabel({ needs_proxy: true, monitor_visual: 'video' }), '建议压制监看代理');
+  assert.equal(proxyLabel({ monitor_visual: 'video' }), '原始画面');
+});

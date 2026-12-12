@@ -490,32 +490,38 @@
   固定功能块在这一档反而不如多核软解。**不要为了「看起来用了硬件」把它改回
   `-hwaccel videotoolbox`**；VideoToolbox 方案仍保留在 `create_proxy()` 的回退链里，
   x264 不可用时会自动尝试。
-- **监看来源由用户决定：只记指针，永不复制 / 改写外部文件（2026-11-27 重做）**：
-  2026-11-25 及以前，「导入代理」会把用户选中的文件硬链接 / 符号链接 / 复制进
-  `web_proxies/` 的标准代理路径，并拒绝把原片当代理。2026-11-27 用户要求「核对台
-  放什么视频完全由用户自己决定」，于是改成**纯指针**：
-  - `POST /api/media/{id}/proxy`（`path`）→ `MediaStore.attach_proxy()` →
-    `core.proxy.write_monitor_source()`：只在 `{output_dir}/monitor/{stem}.{路径指纹}.monitor.json`
-    写一个 JSON（含 `media_path`），**不复制、不硬链接、不符号链接、不改写**源文件；
-    原片、缓存代理、任意本地视频都合法，不再有「不能选原片」的拦截。
-  - `DELETE /api/media/{id}/proxy` → `detach_proxy()`：只删那个 JSON，回到
-    「缓存代理 → 原片」的自动选择；`web_proxies/` 与用户文件都不动。
-  - `MediaInfo.monitor_path` = 核对台此刻真正要读的绝对路径（`?proxy=1` 直接读它），
-    `monitor_kind` = `external`（用户指定）/ `proxy`（软件压的缓存）/ `source`（原片）。
-    `proxy_version`（大小 + `mtime_ns`）照旧随 `GET /api/media` 返回，前端拼成
-    `?proxy=1&v=…`，否则 `<video>` 会继续播 URL 相同的旧缓存。
-  - **安全底线（不可回退）**：`web_proxies/` 只放软件自己压出来的 480p 缓存；
-    退出清理（`desktop/main/files.cjs` 只扫 `outputs/web_proxies/*.mp4` 与草稿片段）
-    与 `clear_monitor_source()` 都碰不到用户原片 / 外部视频。指针文件里带片源
-    路径指纹，同名不同目录的两部片不会串台；源文件被移走时指针**失效但不删除**，
-    回到缓存代理，用户把它插回来仍然有效。
-  - 标题栏的「监看代理」胶囊（原片时显示「原始画面」、用户指定时显示「自选画面」）
-    **点一下就在 Finder 里定位当前文件**（`revealInFinder(media.monitor_path || media.path)`）；
-    压制 / 换文件 / 回到自动监看仍在「⋯」里（最后一项只在 `external` 且不是原片时出现）。
-  - `openMedia()` 完全不再自动起压制任务。`tests/test_proxy.py` 与
-    `tests/test_server_api.py` 守着「外部文件字节不变 / 缓存目录不许多东西 / 清除只删指针」。
-- 画面提示文案不要写成「无法解码」这种绝对结论：`bitrate` 只是「能播但拖动卡」，
-  而 `container` / `codec` 用「无法直接播放」即可。
+- **监看画面由用户决定：只记指针，永不复制 / 改写外部文件（2026-11-27 起）**：
+  `POST /api/media/{id}/proxy` → `attach_proxy()` → `core.proxy.write_monitor_source()`
+  只在 `{output_dir}/monitor/{stem}.{路径指纹}.monitor.json` 写一个 JSON，**不复制、
+  不硬链接、不改写**源文件；`DELETE` 只删那个 JSON。安全底线：`web_proxies/` 只放
+  软件压的 480p 缓存，退出清理与 `clear_monitor_source()` 都碰不到用户文件；源文件
+  被移走时指针**失效但不删除**。`openMedia()` 不再自动起压制任务。
+- 画面提示文案不要写成「无法解码」这种绝对结论：`bitrate` 是「能播但拖动卡」，
+  `container` / `codec` 用「无法直接播放」。
+
+#### 3.8.3.2 「代理」→「监看画面」（2026-12-12）
+
+「代理」只是实现手段；用户真正控制的是**画面上放什么**。两个正交轴：画面来源
+（原片 / 480p 代理 / 自选视频 / 封面图 / 纯音频占位）与解码负担（要不要压）。
+
+- 指针 **v2**：`{version:2, media_path, source, visual, fit, at}`。`read_monitor_meta()` 返回
+  `{source, visual, fit}`，`read_monitor_source()` 仍返回 `Path | None`；v1 指针继续可读
+  （后缀推断 `visual`、`fit` 缺省 contain）。
+- `monitor_kind` 不动：图片 = `external` + `visual=image`，清除逻辑零改动。
+  `attach_proxy(..., fit=None)` 接受视频与图片后缀；`[适应|铺满]` 复用同一端点
+  （同 `path` 再带 `fit`）。
+- `MediaInfo` 新增 `monitor_visual / monitor_fit / monitor_label / cached_proxy_ready /
+  cached_proxy_size`；`monitor_label`（原始画面 / 480p 代理 / 自选视频 / 封面图 / 纯音频）
+  是唯一真源，前端不再拼第二套词。
+- **`proxy_ready` = 「`?proxy=1` 有内容可读」**（图片也算）：所有「能不能播视频」的判定
+  必须同时看 `monitor_visual`（`videoFallback.mediaUnplayable()`）。`monitorVisual()` 给出
+  `{video, poster}`；Translate / Polish / Reshape / Dual 必须走 `monitorSrc()`。
+- 入口收敛：`⋯` 只剩「监看画面」→ `MonitorSourcePanel`（`ModalSheet`，**不用**
+  `PopoverControl`：菜单项点下即消失，锚点无处可依）。
+- 舞台：有封面图时 `<video>` 留在 DOM（声音靠它）但 `opacity:0`，上叠 `.poster`
+  （`z-index:1`，低于 `.caption`(2) 与 `.frame-close`(3)）；纯音频无封面时显示占位层。
+  图片模式声音走原片，MKV / HEVC 可能解不出音轨（给提示，不写转码分支）。纯音频不压
+  代理；`?proxy=1` 的 MIME 必须含图片。
 
 #### 3.8.3.1 媒体 Range（2026-11 修复）
 

@@ -22,7 +22,8 @@
   import '../components/ai/ai-workbench.css';
   import { untrack } from 'svelte';
   import { confirmSheet } from '../lib/confirmSheet.svelte';
-  import { mediaUrl, type StructureOpView } from '../lib/api';
+  import { type StructureOpView } from '../lib/api';
+  import { monitorSrc } from '../lib/monitorSource';
   import type { AiSegment } from '../lib/aiSegments';
   import { glossary, loadGlossary } from '../lib/glossary.svelte';
   import { alignPreviewRows, bRefsFor, type PreviewRow } from '../lib/previewDiff';
@@ -100,7 +101,7 @@
   let scopeOpen = $state(false);
 
   const mediaSrc = $derived(
-    app.media ? mediaUrl(app.media.id, Boolean(app.media.proxy_ready), app.media.proxy_version) : '',
+    monitorSrc(app.media),
   );
 
   const segment = $derived(currentSegment());

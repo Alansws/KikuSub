@@ -212,7 +212,7 @@
 
   function thumbIcon(name: string) {
     const ext = (name.split('.').pop() || '').toLowerCase();
-    if (['wav', 'mp3', 'flac', 'm4a', 'aac', 'ogg', 'opus', 'wma', 'aiff'].includes(ext)) {
+    if (['wav', 'mp3', 'flac', 'm4a', 'aac', 'ogg', 'opus', 'wma', 'aiff', 'aif'].includes(ext)) {
       return 'wave';
     }
     if (['srt', 'vtt', 'txt'].includes(ext)) return 'doc';

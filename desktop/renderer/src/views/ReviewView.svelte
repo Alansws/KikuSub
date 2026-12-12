@@ -25,7 +25,7 @@
   import ReviewContextMenu from '../components/review/ReviewContextMenu.svelte';
   import ReviewVoiceDialog from '../components/review/ReviewVoiceDialog.svelte';
   import { api, logEvent } from '../lib/api';
-  import { monitorSrc } from '../lib/monitorSource';
+  import { monitorVisual } from '../lib/monitorSource';
   import {
     app,
     applyCueTimes,
@@ -100,6 +100,7 @@
   import { createScrubber, createScrubPan } from '../lib/scrub';
   import { createSeekGate } from '../lib/seekGate';
   import { createVideoStallProbe } from '../lib/videoStallProbe';
+  import { openMonitorPanel } from '../lib/monitorPanel.svelte';
   import {
     bindVideoFramePump,
     createFramePump,
@@ -230,7 +231,9 @@
   let lastRevealed = -1;
 
   // 有代理就走代理：Chromium 解不开 MKV / HEVC，原片喂进去只会黑屏。
-  const src = $derived(monitorSrc(app.media));
+  // 挂了封面图时 `video` 退回原片（声音仍要从片源出），画面由 `.poster` 层负责。
+  const visual = $derived(monitorVisual(app.media));
+  const src = $derived(visual.video);
   const proxyBusy = $derived(proxyJobBusy());
   // 黑屏兜底计时（容器卡死时 `<video>` 可能既不报 error 也不触发 loadedmetadata）。
   // 生命周期与判定都在 lib/blankFrameWatch，这里只保留接线。
@@ -1497,6 +1500,11 @@
   <div class="stage">
     <ReviewStage
       {src}
+      poster={visual.poster}
+      posterFit={app.media?.monitor_fit ?? 'contain'}
+      hasVideo={Boolean(app.media?.has_video)}
+      mediaName={app.media?.name ?? ''}
+      onpickcover={() => openMonitorPanel('cover')}
       {captionLines}
       {stageHeight}
       maxStageHeight={maxStageHeight}
