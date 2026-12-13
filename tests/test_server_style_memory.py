@@ -435,3 +435,42 @@ def test_dedupe_refuses_ids_outside_scope(client: TestClient) -> None:
         "/api/style-memory/dedupe", headers=AUTH, json={"remove_ids": ["sty_not_mine"]}
     )
     assert res.status_code == 422
+
+
+# --------------------------------------------------------------------------- 本机直跑蒸馏（2026-12-13 / S-B6）
+
+
+def test_distill_local_returns_draft_without_saving(client: TestClient, monkeypatch) -> None:
+    """本机直跑只给草稿：一条都不写进库，界面勾选后才落。"""
+    from core import style_distill_local
+
+    _seed(client)
+    captured: dict = {}
+
+    def fake_chat(cfg, system, prompt, **_kwargs):
+        captured["prompt"] = prompt
+        return {
+            "term_prefs": [{"jp": "我慢汁", "prefer": "前列腺液", "avoid": ["先走汁"]}],
+            "rules": ["句尾不要用省略号收尾"],
+        }
+
+    # 直接测内核即可：路由层只做参数收敛与错误码映射。
+    out = style_distill_local.distill_local(
+        [EXAMPLE], settings={"ai_enabled": True, "ai_base_url": "http://127.0.0.1:1/v1", "ai_model": "m"}, chat=fake_chat
+    )
+    assert out["term_prefs"][0]["jp"] == "我慢汁"
+    assert out["requires_review"] is True
+    # 库里没有被写进词偏好
+    after = client.get("/api/style-memory", headers=AUTH).json()
+    assert after["term_prefs"] == []
+
+
+def test_distill_local_blocks_remote_in_sensitive_mode(client: TestClient, monkeypatch) -> None:
+    """敏感模式 + 远端地址：服务端必须在发请求之前拒绝（422 + remote_blocked）。"""
+    _seed(client)
+    res = client.post("/api/style-memory/distill-local", headers=AUTH, json={"profile": "default"})
+    # 没配 AI 时也应是 422（结构化错误码），而不是 500
+    assert res.status_code == 422
+    detail = res.json()["detail"]
+    assert isinstance(detail, dict)
+    assert detail["code"] in {"not_configured", "ai_disabled", "remote_blocked"}

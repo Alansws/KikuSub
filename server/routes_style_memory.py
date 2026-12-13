@@ -22,13 +22,15 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import prompts as prompts_store
+from core import style_distill_local as style_distill_local
 from core import translation_style_mine as style_mine
 from core import sensitive as sensitive_mode
+from core import settings as settings_store
 from core import translation_style as style_store
 from core.paths import OUTPUT_DIR
 from core.textio import write_text_atomic
 
-from .deps import get_session, note_actor_activity
+from .deps import get_session, note_actor_activity, settings_path
 from .security import require_token
 from .sessions import Session
 
@@ -91,6 +93,14 @@ class DistillRequest(BaseModel):
     base_prompt: str = Field(default="", max_length=12000)
     #: 要迭代哪一版翻译模板（空串 = 当前选中的 translate 模板）。
     template_id: str = Field(default="", max_length=80)
+
+
+class DistillLocalRequest(BaseModel):
+    """本机直跑蒸馏：让本地模型给出可勾选回写的结构化草稿。"""
+
+    profile: str = Field(default="", max_length=40)
+    #: 最多打包多少条样本（再多本地小模型读不完）。
+    max_items: int = Field(default=60, ge=5, le=200)
 
 
 class MineRequest(BaseModel):
@@ -401,6 +411,11 @@ def append_style_to_prompt(prompt: str, texts: list[str], style_profile: str) ->
     return prompt, len(selection.get("examples") or [])
 
 
+def _is_sensitive(session: Session) -> bool:
+    """当前会话是不是「敏感片源」模式（与 `routes_lexicon` 同一条判定）。"""
+    return session.mode == sensitive_mode.MODE_SENSITIVE
+
+
 def style_block_for(
     texts: list[str],
     style_profile: str,
@@ -437,6 +452,42 @@ def bump_style_used(selection: dict) -> None:
         style_store.bump_used(ids)
     except OSError as exc:  # pragma: no cover - 写盘失败只降级
         log.warning("推进风格样本命中次数失败：%s", exc)
+
+
+@router.post("/api/style-memory/distill-local")
+def distill_local(
+    payload: DistillLocalRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """本机直跑蒸馏 → 可勾选回写的 `term_prefs` / `rules` 草稿（**不落盘**）。
+
+    走 `core.style_distill_local`，闸门与 `lexicon_autofill` 同一条：sensitive
+    模式在发请求**之前**拒绝非回环地址（`remote_blocked`）。
+    """
+    store = style_store.load_store()
+    profile = str(payload.profile or "").strip()
+    examples = [
+        row
+        for row in store.get("examples") or []
+        if not profile or row.get("profile") in {profile, "default"}
+    ]
+    settings = settings_store.load_settings(settings_path(request))
+    api_key = (request.headers.get("x-ai-key") or "").strip()
+    try:
+        result = style_distill_local.distill_local(
+            examples,
+            settings=settings,
+            sensitive=_is_sensitive(session),
+            api_key=api_key,
+        )
+    except style_distill_local.AutofillError as exc:
+        log.info("style distill-local %s", exc.code)
+        raise HTTPException(
+            status_code=422, detail={"code": exc.code, "message": exc.message}
+        ) from exc
+    note_actor_activity(request, session, "本机蒸馏风格规则", category="edit")
+    return {"ok": True, **result, "saved": False, "sensitive": _is_sensitive(session)}
 
 
 def _translate_template(request: Request, template_id: str) -> dict:
