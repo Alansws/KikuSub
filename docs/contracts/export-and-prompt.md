@@ -523,6 +523,31 @@
   图片模式声音走原片，MKV / HEVC 可能解不出音轨（给提示，不写转码分支）。纯音频不压
   代理；`?proxy=1` 的 MIME 必须含图片。
 
+#### 3.8.2.5 导出体验对标 HandBrake（2026-12-13，E1–E9）
+
+> 来源与执行记录：[2026-12-13-导出体验对标HandBrake](../2026-12-13-导出体验对标HandBrake-调研与待执行建议.md)。
+> 这里只留**改之前不知道就会踩**的不变量。
+
+- **进度数学只有一份**：解析 / ETA / 均帧在 `core/export_progress.py`，`video_export.py`
+  只负责起进程与读队列。ETA = 10s 滑窗速度 ×0.65 + 累计平均 ×0.35；片头 1.5s 内不给
+  ETA；**暂停时长必须从分母扣掉**；按章拆分按整批算总剩余（透传单章会「切章暴涨」）。
+- **任务条恒 64px 两行**（§3.8.2.3）：行 1 = 阶段 · 状态 · 目标文件名 | 1 位小数百分比 ·
+  `剩 00:31`；行 2 = 进度条 + `fps（均帧）· 倍速 · 已编/总长 · 体积`。禁止换行。
+- **Dock 双胶囊**（`desktop/main/dockProgress.cjs` + `lib/dockBadge.ts`）：`enabled` 绑
+  `WINDOW_MODE.visible`（无窗口整块 no-op）；终态必须复位图标；`powerSaveBlocker`
+  成对释放且只 `prevent-app-suspension`；绘制只由进度事件驱动（**禁止 rAF**）+ 1s 节流。
+  通知只在窗口不在前台时发。
+- **暂停只对导出**：`CancelToken.pause()` 闸门 → `SIGSTOP`/`SIGCONT`；取消/退出前必须先
+  `SIGCONT` 再 terminate。转写不许硬冻。
+- **预设**：`export_presets.json` 与转写 `presets.json` 隔离；`builtin:` 不可删/不可原地
+  改写；切换预设 = **一步历史**。
+- **文件名**：预览与落盘同一实现（`core/export_filename.py`，`plan.planned_filename`）；
+  非法字符净化、重名走 `next_available_path`。
+- **真实管线**：`result.pipeline.actual_encoder/fallbacks` 必须回显（计划硬编≠真跑硬编）。
+- **帧率**：走输出侧 `-r`（`fps=` 滤镜会毁零拷贝）；**改帧率必须自动关零拷贝**。
+- **容器**：MKV 才封 `-c:s ass`（保样式），MP4 仍 `mov_text`；显式 MP4 装不下时降级
+  MKV + 警告。`container/audio_track/audio_codec` 的默认值必须等于旧行为。
+
 #### 3.8.3.1 媒体 Range（2026-11 修复）
 
 - 当前 Starlette 0.38 的 `FileResponse` **没有 Range 支持**（0.39 才加），直接返回
