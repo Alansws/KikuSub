@@ -45,8 +45,8 @@ export interface ScrubDeps {
   onFinish: (t: number) => void;
   /** 擦洗中段的 seek（受节流）。注入后走单飞闸门；缺省直写 `video.currentTime`。 */
   seek?: (t: number) => void;
-  /** 松手落点的 seek（必须精确、不过节流）。缺省直写 `video.currentTime`。 */
-  flushSeek?: (t: number) => void;
+  /** 松手落点的 seek（必须精确、不过节流）；支持可选 `onLanded` 落点后再恢复播放。 */
+  flushSeek?: (t: number, onLanded?: () => void) => void;
 }
 
 /** 擦洗中段的 seek 间隔：1080p 上 60 次/秒根本追不上，110ms 是「还跟手」的上限。 */
@@ -75,6 +75,8 @@ export function createScrubber(deps: ScrubDeps): Scrubber {
   let raf = 0;
   let resume = false;
   let lastSeekAt = 0;
+  /** 递增代号：防止松手等待 onLanded 期间被 cancel()/begin() 打断后仍延迟起播。 */
+  let endSeq = 0;
 
   function clampTime(t: number): number {
     const max = deps.getDuration() || deps.getVideo()?.duration || Number.POSITIVE_INFINITY;
@@ -122,6 +124,7 @@ export function createScrubber(deps: ScrubDeps): Scrubber {
   }
 
   function begin(t: number): void {
+    endSeq += 1;
     const video = deps.getVideo();
     if (!active) {
       resume = Boolean(video && !video.paused && !video.ended && deps.getPlaying());
@@ -138,19 +141,40 @@ export function createScrubber(deps: ScrubDeps): Scrubber {
       cancelAnimationFrame(raf);
       raf = 0;
     }
+    const shouldResume = resume;
+    resume = false;
     const video = deps.getVideo();
+    const resumePlay = () => {
+      if (shouldResume && !active && video && video.paused) {
+        void video.play().catch(() => {});
+      }
+    };
     // 松手落点必须精确：走 `flushSeek`（闸门的 exact 通道，不过节流）。
-    if (video) seekTo(target, true);
-    if (resume) {
-      resume = false;
-      void video?.play().catch(() => {});
+    // 若调用方声明了 `(t, onLanded)`，等闸门落点兑现后再起播，避免旧位置先响几十毫秒。
+    if (video) {
+      if (deps.flushSeek) {
+        if (deps.flushSeek.length >= 2) {
+          const token = ++endSeq;
+          deps.flushSeek(target, () => {
+            if (token === endSeq) resumePlay();
+          });
+        } else {
+          deps.flushSeek(target);
+          resumePlay();
+        }
+      } else {
+        seekTo(target, true);
+        resumePlay();
+      }
     }
     // 擦洗期间不自动平移（手还在拖）；松手后把最终位置带回视窗
     deps.onFinish(target);
   }
 
   function cancel(t?: number): void {
+    endSeq += 1;
     active = false;
+    resume = false;
     if (raf) {
       cancelAnimationFrame(raf);
       raf = 0;

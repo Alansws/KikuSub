@@ -30,8 +30,10 @@
 export const SEEK_EPSILON = 0.004;
 /** 擦洗中段的节流间隔：1080p 上 60 次/秒根本追不上，100–120ms 是肉眼跟手的上限。 */
 export const DEFAULT_MIN_INTERVAL_MS = 110;
-/** 等 `seeked` 的上限：超时就认为这次 seek 不会再有回音，直接落 pending，避免永久卡在 inflight。 */
+/** 擦洗中段等 `seeked` 的上限：超时就认为这次 seek 不会再有回音，直接落 pending，避免永久卡在 inflight。 */
 export const DEFAULT_TIMEOUT_MS = 150;
+/** 显式跳转 / 松手落点（`exact: true`）等 `seeked` 的上限：适配外接盘大体积高码率视频。 */
+export const DEFAULT_EXACT_TIMEOUT_MS = 380;
 
 export interface SeekGateDeps {
   /** 当前 `<video>`；媒体还没绑定时返回 null。 */
@@ -39,8 +41,10 @@ export interface SeekGateDeps {
   now?: () => number;
   /** 擦洗中段的最小间隔（ms）。 */
   minIntervalMs?: number;
-  /** 等 `seeked` 的超时（ms）。 */
+  /** 擦洗中段等 `seeked` 的超时（ms）。 */
   timeoutMs?: number;
+  /** 显式跳转（`exact: true`）等 `seeked` 的超时（ms）。 */
+  exactTimeoutMs?: number;
 }
 
 export interface SeekRequestOptions {
@@ -74,6 +78,7 @@ export function createSeekGate(deps: SeekGateDeps): SeekGate {
     deps.now ?? (() => (typeof performance !== 'undefined' ? performance.now() : Date.now()));
   const minIntervalMs = deps.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS;
   const timeoutMs = deps.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const exactTimeoutMs = deps.exactTimeoutMs ?? deps.timeoutMs ?? DEFAULT_EXACT_TIMEOUT_MS;
 
   let inflight = false;
   let pending: { t: number; exact: boolean; onLanded?: () => void } | null = null;
@@ -113,7 +118,7 @@ export function createSeekGate(deps: SeekGateDeps): SeekGate {
   }
 
   /** 落一次 seek：写 currentTime，挂一次性 `seeked` + 超时兜底。 */
-  function write(el: HTMLVideoElement, t: number, onLanded?: () => void): void {
+  function write(el: HTMLVideoElement, t: number, exact: boolean, onLanded?: () => void): void {
     lastWriteAt = now();
     lastTarget = t;
     inflight = true;
@@ -134,7 +139,7 @@ export function createSeekGate(deps: SeekGateDeps): SeekGate {
     waitTimer = setTimeout(() => {
       waitTimer = undefined;
       settle();
-    }, timeoutMs);
+    }, exact ? exactTimeoutMs : timeoutMs);
   }
 
   /** 在途 seek 结束（`seeked` 或超时）：解闸、兑现回调，然后立刻落最新的 pending。 */
@@ -174,7 +179,7 @@ export function createSeekGate(deps: SeekGateDeps): SeekGate {
       }
     }
     pending = null;
-    write(el, t, onLanded);
+    write(el, t, exact, onLanded);
   }
 
   function request(t: number, opts?: SeekRequestOptions): void {

@@ -320,3 +320,45 @@ test('注入闸门后：play.time 每次 set 都写，不受 110ms 节流影响'
   for (const t of [1.5, 2.5, 3.5, 4.5]) scrub.set(t);
   assert.deepEqual(times, [1, 1.5, 2.5, 3.5, 4.5]);
 });
+
+test('松手恢复播放：flushSeek 接收 onLanded 时，等落点兑现后再调用 play()（Q3-S2）', () => {
+  const video = fakeVideo();
+  let pendingLanded = null;
+  const scrub = createScrubber({
+    getVideo: () => video,
+    getDuration: () => video.duration,
+    getPlaying: () => !video.paused,
+    setTime: () => {},
+    onFinish: () => {},
+    flushSeek: (_t, onLanded) => {
+      pendingLanded = onLanded;
+    },
+  });
+  scrub.begin(2);
+  scrub.set(5);
+  scrub.end();
+  assert.equal(video.played, 0, '落点未兑现前绝不能抢跑 play()');
+  assert.equal(typeof pendingLanded, 'function');
+  pendingLanded();
+  assert.equal(video.played, 1, 'onLanded 兑现后才恢复播放');
+});
+
+test('松手等待 onLanded 期间被 cancel 打断：旧回调兑现也不得把播放器拉起来', () => {
+  const video = fakeVideo();
+  let pendingLanded = null;
+  const scrub = createScrubber({
+    getVideo: () => video,
+    getDuration: () => video.duration,
+    getPlaying: () => !video.paused,
+    setTime: () => {},
+    onFinish: () => {},
+    flushSeek: (_t, onLanded) => {
+      pendingLanded = onLanded;
+    },
+  });
+  scrub.begin(2);
+  scrub.end();
+  scrub.cancel(8);
+  pendingLanded?.();
+  assert.equal(video.played, 0, 'cancel 后旧 onLanded 必须失效');
+});

@@ -125,7 +125,7 @@
     zoomTimelineView,
   } from '../lib/timelineView';
   import { roundRect } from '../lib/waveformDraw';
-  import { binsForWidth, paintReviewCanvas } from '../lib/waveformCanvas';
+  import { binsForWidth, createFrameScheduler, paintReviewCanvas } from '../lib/waveformCanvas';
   import { appearance } from '../lib/appearanceState.svelte';
   import {
     cachedPeaks,
@@ -471,6 +471,8 @@
     });
   }
 
+  const drawScheduler = createFrameScheduler(draw);
+
   $effect(() => {
     void peaks;
     void viewStart;
@@ -485,18 +487,18 @@
     void waveW;
     void snapGuide;
     void play.time;
-    requestAnimationFrame(draw);
+    drawScheduler.schedule();
   });
 
   $effect(() => {
     if (!waveWrap) return;
     const ro = new ResizeObserver(() => {
       waveW = waveWrap?.clientWidth ?? 0;
-      requestAnimationFrame(draw);
+      drawScheduler.schedule();
     });
     ro.observe(waveWrap);
     waveW = waveWrap.clientWidth;
-    return () => ro.disconnect();
+    return () => { ro.disconnect(); drawScheduler.cancel(); };
   });
 
   // ---------------- 播放头 / 擦洗 ----------------
@@ -519,8 +521,8 @@
     },
     onFinish: (t) => revealPlayhead(t),
     seek: (t) => seekGate.request(t),
-    // 松手落点必须精确：走闸门的 exact 通道，不吃节流。
-    flushSeek: (t) => seekGate.request(t, { exact: true }),
+    // 松手落点必须精确：走闸门的 exact 通道，等落点兑现后再恢复播放。
+    flushSeek: (t, onLanded) => seekGate.request(t, { exact: true, onLanded }),
   });
 
   /**
@@ -630,7 +632,7 @@
     if (!resizeStart) return;
     resizeStart = null;
     localStorage.setItem('kikusub.waveHeight', String(Math.round(waveHeight)));
-    requestAnimationFrame(draw);
+    drawScheduler.schedule();
   }
 
   // 所有「定位」入口都通过 seekNonce 进来，视频与播放头不会各走各的
@@ -837,7 +839,7 @@
     play.selected = target;
     // 播放头也要过去：否则「按播放头同步当前行」的 effect 会把当前行抢回上一句。
     seek(app.cues[target].start + 0.02);
-    requestAnimationFrame(draw);
+    drawScheduler.schedule();
   }
 
   /**
@@ -857,7 +859,7 @@
     const span = range.end - range.start;
     if (span > viewSpan) setView(range.start - Math.max(0.2, span * 0.06), span * 1.12);
     play.selected = i;
-    requestAnimationFrame(draw);
+    drawScheduler.schedule();
   }
 
   function beginPlayhead(t: number, clientX: number) {
@@ -942,7 +944,7 @@
       x: Math.max(44, Math.min(Math.max(44, waveW - 44), xOf(mid))),
       label: `${tcShort(start)} → ${tcShort(end)}`,
     };
-    requestAnimationFrame(draw);
+    drawScheduler.schedule();
   }
 
   function finishCueDrag() {
@@ -1056,7 +1058,7 @@
       }
       if (laneSelection.length) {
         laneSelection = [];
-        requestAnimationFrame(draw);
+        drawScheduler.schedule();
       }
       dragMode = 'pending';
       dragAnchor = t;

@@ -18,37 +18,9 @@ import {
   paintRuler,
   paintSelectedCueWash,
 } from './waveformDraw';
+import { createFrameScheduler, getWaveformColors } from './waveformTheme';
 
-/**
- * 把 CSS 令牌解析成 Canvas 2d 认得的颜色。
- *
- * `--line` / `--cue-block` 这类派生令牌现在是 `color-mix(in srgb, …)` 或
- * `var(--…)`：Canvas 2d 只接受具体颜色函数，直接喂 `fillStyle` 会静默保留上一次
- * 颜色（整条轨道看起来"没画"）。这里复用一个隐藏探测元素让浏览器算成
- * `rgb()/rgba()`；`color(srgb …)` 再归一化一层，避免旧 Canvas 解析器不认。
- */
-let colorProbe: HTMLSpanElement | null = null;
-
-function resolveCssColor(raw: string): string {
-  if (!raw) return raw;
-  if (!/color-mix|var\(|oklch\(/i.test(raw)) return raw;
-  if (!colorProbe) {
-    colorProbe = document.createElement('span');
-    colorProbe.style.display = 'none';
-    colorProbe.setAttribute('aria-hidden', 'true');
-    document.body.appendChild(colorProbe);
-  }
-  colorProbe.style.color = raw;
-  const resolved = getComputedStyle(colorProbe).color || '';
-  const srgb = resolved.match(
-    /^color\(srgb\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+))?\)$/,
-  );
-  if (srgb) {
-    const [r, g, b] = [srgb[1], srgb[2], srgb[3]].map((n) => Math.round(Number(n) * 255));
-    return `rgba(${r}, ${g}, ${b}, ${srgb[4] ?? 1})`;
-  }
-  return resolved;
-}
+export { createFrameScheduler };
 
 export interface WaveformPaintInput {
   canvas: HTMLCanvasElement;
@@ -105,22 +77,20 @@ export function paintReviewCanvas(input: WaveformPaintInput): void {
   const { viewStart, viewSpan, rulerH, laneH, resizeH } = input;
   const xOf = (time: number) => ((time - viewStart) / (viewSpan || 1)) * w;
 
-  const css = getComputedStyle(document.documentElement);
-  const token = (name: string, fallback: string) =>
-    resolveCssColor(css.getPropertyValue(name).trim()) || fallback;
-  const sep = token('--separator-soft', 'rgba(0,0,0,.06)');
-  const sepStrong = token('--separator', 'rgba(0,0,0,.1)');
-  const waveColor = token('--wave', '#7b8a99');
-  const accent = token('--accent', '#376aaa');
-  const accentUi = token('--accent-ui', accent);
-  const wavePlayed = token('--wave-played', accent);
-  const text3 = token('--ink-3', '#98989d');
-  const cueLane = token('--cue-lane', 'rgba(0,0,0,.055)');
-  const cueWash = token('--cue-wash', 'rgba(37,106,170,.035)');
-  const cueBlock = token('--cue-block', 'rgba(37,106,170,.28)');
-  const cueBlockHover = token('--cue-block-hover', 'rgba(0,122,255,.46)');
-  const cueBlockActive = token('--cue-block-active', 'rgba(0,122,255,.82)');
-  const cueEdge = token('--cue-edge', 'rgba(0,122,255,.9)');
+  const {
+    sep,
+    sepStrong,
+    waveColor,
+    accentUi,
+    wavePlayed,
+    text3,
+    cueLane,
+    cueWash,
+    cueBlock,
+    cueBlockHover,
+    cueBlockActive,
+    cueEdge,
+  } = getWaveformColors();
 
   const laneTop = h - resizeH - laneH;
   const mid = rulerH + (laneTop - rulerH) / 2;

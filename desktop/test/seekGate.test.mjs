@@ -16,6 +16,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  DEFAULT_EXACT_TIMEOUT_MS,
   DEFAULT_TIMEOUT_MS,
   SEEK_EPSILON,
   createSeekGate,
@@ -179,8 +180,21 @@ test('没有 <video> 时不抛错、不排队', () => {
   gate.dispose();
 });
 
-test('默认超时 150ms（与文档一致）', () => {
+test('默认超时：擦洗中段 150ms、显式 exact 跳转放宽至 380ms（适配外接盘大文件）', () => {
   assert.equal(DEFAULT_TIMEOUT_MS, 150);
+  assert.equal(DEFAULT_EXACT_TIMEOUT_MS, 380);
+});
+
+test('exact 跳转使用更长超时，擦洗中段仍用短超时', async () => {
+  const el = fakeVideo();
+  const gate = createSeekGate({ getVideo: () => el, timeoutMs: 15, exactTimeoutMs: 60 });
+  let landed = 0;
+  gate.request(10, { exact: true, onLanded: () => (landed += 1) });
+  await sleep(25);
+  assert.equal(landed, 0, '25ms 内 exact 跳转不应过早超时');
+  await sleep(55);
+  assert.equal(landed, 1, '超过 exactTimeoutMs 后仍兜底兑现');
+  gate.dispose();
 });
 
 // ------------------------------------------------- 去重与 DOM 对账（2026-12-12 第二批）
