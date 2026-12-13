@@ -678,3 +678,125 @@ def encoder_args(
     if resolved == ENGINE_HARDWARE:
         return [hardware, software] if hardware_available() else [software]
     return [software]
+
+
+def encoder_name(cmd: list[str]) -> str:
+    """从 ffmpeg 命令行里取出实际视频编码器（`-c:v` 的下一个 token）。
+
+    导出完成后要告诉用户「这次到底走了硬编还是软编」——`plan.encoder_engine`
+    只是**计划**，硬件候选失败会回退到 `libx264`/`libx265`，真实值只在这条命令里。
+    """
+    for index, token in enumerate(cmd):
+        if token == "-c:v" and index + 1 < len(cmd):
+            return str(cmd[index + 1])
+    return ""
+
+
+def pipeline_info(
+    *,
+    cmd: list[str],
+    engine: str,
+    zero_copy: bool = False,
+    audio_copy: bool = False,
+    fallbacks: int = 0,
+) -> dict:
+    """一次导出的真实管线快照（结果页 / 悬停气泡 / 日志共用一份口径）。
+
+    `fallbacks > 0` 表示硬件候选失败过：用户看到的「怎么变慢了」应该能在
+    结果里读到，而不是只有 `kikusub.log` 里的一行 warning。
+    """
+    actual = encoder_name(cmd)
+    return {
+        "actual_encoder": actual,
+        "engine": engine,
+        "hardware": "videotoolbox" in actual,
+        "zero_copy": bool(zero_copy),
+        "audio_copy": bool(audio_copy),
+        "fallbacks": int(fallbacks),
+    }
+
+
+def pipeline_text(info: dict | None) -> str:
+    """人话版管线：`hevc_videotoolbox · 零拷贝 · 音频直通`。"""
+    if not info:
+        return ""
+    parts = [str(info.get("actual_encoder") or "—")]
+    if info.get("zero_copy"):
+        parts.append("零拷贝")
+    if info.get("audio_copy"):
+        parts.append("音频直通")
+    if info.get("fallbacks"):
+        parts.append(f"回退 {int(info['fallbacks'])} 次")
+    return " · ".join(parts)
+
+
+# ---- 帧率（E8）------------------------------------------------------------
+# 为什么要显式给：59.94fps 素材配完字幕分享时多数不需要 60fps（降 30fps 省约 35%
+# 体积与近一半编码耗时）；手机 VFR 录屏直接烧硬字幕，尾段容易出现音画微漂，
+# 勾「固定帧率」可以让时间基对齐。默认 `source` = 完全不碰，行为与旧版一致。
+
+FPS_MODES: dict[str, dict] = {
+    "source": {"label": "与源相同", "hint": "不改帧率，最快也最安全。"},
+    "cap_30": {"label": "最高 30", "hint": "源高于 30fps 时降到 30，低于则保持。"},
+    "cap_24": {"label": "最高 24", "hint": "源高于 24fps 时降到 24，电影感。"},
+    "30": {"label": "固定 30", "hint": "一律输出 30fps。"},
+    "60": {"label": "固定 60", "hint": "一律输出 60fps（源不足会插帧复制）。"},
+}
+
+DEFAULT_FPS_MODE = "source"
+
+
+def resolve_fps(fps_mode: str, source_fps: float) -> float:
+    """`fps_mode` + 源帧率 → 目标帧率；`0` 表示「不动」。
+
+    `cap_*` 只降不升：源本身 24fps 时选「最高 30」不该把它插到 30。
+    """
+    mode = str(fps_mode or DEFAULT_FPS_MODE).strip().lower()
+    source = float(source_fps or 0.0)
+    if mode in ("", "source"):
+        return 0.0
+    if mode in ("cap_30", "cap_24"):
+        cap = 30.0 if mode == "cap_30" else 24.0
+        if source <= 0:
+            return 0.0
+        return cap if source > cap + 0.01 else 0.0
+    try:
+        target = float(mode)
+    except ValueError:
+        return 0.0
+    if target <= 0 or (source > 0 and abs(source - target) < 0.01):
+        return 0.0
+    return target
+
+
+def fps_args(fps_mode: str, cfr: bool, source_fps: float) -> list[str]:
+    """输出侧的帧率参数。
+
+    用 `-r`（封装层重采样）而不是 `fps=` 滤镜：滤镜要进 CPU 滤镜链，会让
+    VideoToolbox 零拷贝整条失效；`-r` 在合成（含字幕 overlay）之后统一重采样，
+    时间戳仍由 ffmpeg 维护，音画不会脱。`cfr` 单独给 `-fps_mode cfr` 让时间基恒定。
+    """
+    args: list[str] = []
+    target = resolve_fps(fps_mode, source_fps)
+    if target > 0:
+        args += ["-r", f"{target:g}"]
+    if cfr:
+        args += ["-fps_mode", "cfr"]
+    return args
+
+
+def fps_tag(fps_mode: str, source_fps: float) -> str:
+    """文件名 / 摘要用的帧率标签：`30fps`；不动帧率时为空串。"""
+    target = resolve_fps(fps_mode, source_fps)
+    return f"{target:g}fps" if target > 0 else ""
+
+
+def pipeline_hint(mode: str, *, same_size: bool, engine: str = "", darwin: bool = False) -> str:
+    """规划阶段的管线提示：界面显示「硬件零拷贝 / 硬件加速 / 软件编码 / 无损直切」。"""
+    if mode == "copy":
+        return "无损直切"
+    if engine == ENGINE_HARDWARE:
+        if darwin and mode == "soft" and same_size:
+            return "硬件零拷贝"
+        return "硬件加速"
+    return "软件编码"

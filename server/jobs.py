@@ -29,6 +29,7 @@ from core.jobs import CancelToken, JobBusy, JobRegistry
 from core.procutil import CommandCancelled
 from core.paths import OUTPUT_DIR
 
+from . import payloads
 from .job_retention import prune_jobs
 
 log = logging.getLogger("kikusub.server.jobs")
@@ -38,8 +39,7 @@ JOB_RETENTION = 64
 
 # 终态事件：订阅者收到这些就可以关掉连接了。
 TERMINAL_EVENTS = {"done", "error", "cancelled"}
-_PROGRESS_SEG_RE = re.compile(r"(\d+)\s*/\s*(\d+)\s*(段|条|批|窗)")
-_PASS_PREFIX_RE = re.compile(r"(\[\d+/\d+\])")
+
 
 
 def _range_replaces_cue(cue, start_s: float, limit: float) -> bool:
@@ -316,6 +316,8 @@ class JobRecord:
     cancelable: bool = True
     eta_s: float | None = None
     rate_label: str = ""
+    # 编码中暂停（E7）：令牌上是 SIGSTOP 闸门，这里只记状态给快照 / 界面用。
+    paused: bool = False
     _seg_key: str = field(default="", repr=False)
     _seg_samples: deque = field(default_factory=lambda: deque(maxlen=10), repr=False)
     token: CancelToken | None = None
@@ -326,42 +328,8 @@ class JobRecord:
     loop: asyncio.AbstractEventLoop | None = None
 
     def update_telemetry(self, ratio: float, stage: str, *, now: float | None = None) -> None:
-        """按阶段内段/条数滑动窗口（兜底比例）推算吞吐速率与剩余时间 ETA。"""
-        ts = float(now if now is not None else time.time())
-        elapsed = max(0.0, ts - self.started_at) if self.started_at else 0.0
-        m = _PROGRESS_SEG_RE.search(str(stage or ""))
-        if m:
-            done = int(m.group(1))
-            total = int(m.group(2))
-            unit = m.group(3)
-            pm = _PASS_PREFIX_RE.search(str(stage or ""))
-            pass_tag = pm.group(1) if pm else ""
-            key = f"{pass_tag}:{total}:{unit}"
-            if key != self._seg_key:
-                self._seg_key = key
-                self._seg_samples.clear()
-                if done >= 0:
-                    self._seg_samples.append((ts, done))
-            elif not self._seg_samples or done > self._seg_samples[-1][1]:
-                self._seg_samples.append((ts, done))
-            if len(self._seg_samples) >= 2 and total > 0:
-                dt = self._seg_samples[-1][0] - self._seg_samples[0][0]
-                dd = self._seg_samples[-1][1] - self._seg_samples[0][1]
-                if dt > 0.05 and dd > 0:
-                    rate = dd / dt
-                    self.rate_label = (
-                        f"{rate:.1f} {unit}/秒" if rate >= 0.5 else f"{rate * 60.0:.1f} {unit}/分"
-                    )
-                    rem = max(0, total - done)
-                    if pass_tag == "[1/2]":
-                        self.eta_s = round((rem + total) / rate, 1)
-                    else:
-                        self.eta_s = round(rem / rate, 1)
-                    return
-        if ratio > 0.03 and ratio < 1.0 and elapsed >= 2.0:
-            self.eta_s = round(min(36000.0, elapsed * (1.0 - ratio) / ratio), 1)
-        elif ratio >= 1.0:
-            self.eta_s = 0.0
+        """按阶段内段/条数滑动窗口推算吞吐与 ETA（实现搬在 `payloads.py`，纯计算）。"""
+        payloads.update_job_telemetry(self, ratio, stage, now)
 
     def snapshot(self) -> dict:
         elapsed_s = (
@@ -386,7 +354,12 @@ class JobRecord:
             "rate_label": self.rate_label,
             "scope_label": self.scope_label,
             "model": self.model,
-            "cancelable": bool(self.cancelable and not self.finished_at and self.status in {"queued", "running"}),
+            "cancelable": bool(
+                self.cancelable
+                and not self.finished_at
+                and self.status in {"queued", "running", "paused"}
+            ),
+            "paused": bool(self.paused),
             "result": self.result,
         }
 
@@ -634,22 +607,12 @@ class JobManager:
                 job.ratio = ratio
                 job.percent = int(ratio * 100)
                 job.stage = str(stage or job.stage)
-                payload = {
-                    "type": "progress",
-                    "ratio": round(ratio, 4),
-                    "percent": job.percent,
-                    "stage": job.stage,
-                    "job_percent": job.percent,
-                }
-                if extra.get("out_s") is not None:
-                    payload["out_s"] = round(float(extra["out_s"]), 2)
-                if extra.get("speed"):
-                    payload["speed"] = str(extra["speed"])
-                # 按章拆分：把当前章号 / 章名透传给进度卡（单文件导出时为空）。
-                for key in ("batch_index", "batch_total", "current_label", "eta_s", "avg_speed"):
-                    if extra.get(key) is not None:
-                        payload[key] = extra[key]
-                self._emit(job, payload)
+                # 字段白名单在 `payloads.export_progress_payload`（唯一实现）：
+                # 这里不再逐个 if，新增读数只改那一处。
+                self._emit(
+                    job,
+                    payloads.export_progress_payload(ratio, job.percent, job.stage, extra),
+                )
 
             result = video_export.run_export(
                 media_path,
@@ -2357,6 +2320,22 @@ class JobManager:
         job.token.cancel()
         job.status = "cancelling"
         self._emit(job, {"type": "cancelling", "message": "已发送取消指令"})
+        return True
+
+    def set_paused(self, job_id: str, paused: bool) -> bool:
+        """暂停 / 恢复编码中的导出（`SIGSTOP` / `SIGCONT`）。
+
+        只有导出支持：转写的暂停点在批次边界，硬冻进程会丢已解码的音频块。
+        """
+        job = self.get(job_id)
+        if job.token is None or job.finished_at or job.kind != "export":
+            return False
+        if job.status not in {"running", "paused"}:
+            return False
+        (job.token.pause if paused else job.token.resume)()
+        job.status = "paused" if paused else "running"
+        job.paused = bool(paused)
+        self._emit(job, payloads.paused_payload(job, paused))
         return True
 
     def cancel_all(self, reason: str = "应用正在退出") -> int:

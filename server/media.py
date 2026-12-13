@@ -14,7 +14,7 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from core import audio_cache, proxy, video_export
+from core import audio_cache, export_container, proxy, video_export
 from core.paths import OUTPUT_DIR, ffprobe_bin
 from core.procutil import CommandCancelled, CommandTimeout, run_command
 
@@ -69,6 +69,9 @@ class MediaInfo:
     color_primaries: str = ""
     is_hdr: bool = False
     hdr_format: str = ""
+    # 全部音轨（E9）：`[{index, codec, lang, title, channels, bitrate}]`。
+    # 单音轨影片界面上不会因此多一行，只有 ≥2 条时才露出「音轨」选择。
+    audio_streams: list = field(default_factory=list)
     has_video: bool = False
     # 是否已经存在压好的 480p 监看代理。由 MediaStore 在探测时刷新。
     proxy_ready: bool = False
@@ -152,6 +155,7 @@ class MediaInfo:
             "color_primaries": self.color_primaries,
             "is_hdr": self.is_hdr,
             "hdr_format": self.hdr_format,
+            "audio_streams": list(self.audio_streams),
             "has_video": self.has_video,
             "needs_proxy": self.needs_proxy,
             "proxy_reason": self.proxy_reason,
@@ -181,8 +185,8 @@ def _ffprobe_json(path: Path) -> dict:
                 "-show_entries",
                 "format=duration,bit_rate:"
                 "stream=codec_type,codec_name,width,height,bit_rate,avg_frame_rate,r_frame_rate,"
-                "pix_fmt,color_space,color_transfer,color_primaries:"
-                "stream_tags=rotate:stream_side_data=rotation",
+                "pix_fmt,color_space,color_transfer,color_primaries,channels:"
+                "stream_tags=rotate,language,title:stream_side_data=rotation",
                 "-of", "json", str(path),
             ],
             timeout=FFPROBE_TIMEOUT_S,
@@ -318,6 +322,7 @@ class MediaStore:
                     info.video_bitrate = 0
             elif kind == "audio" and not info.audio_codec:
                 info.audio_codec = codec
+        info.audio_streams = export_container.collect_audio_streams(data.get("streams") or [])
         if info.video_bitrate <= 0:
             try:
                 info.video_bitrate = int(fmt.get("bit_rate") or 0)

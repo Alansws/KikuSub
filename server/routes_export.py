@@ -14,7 +14,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from core import fonts, video_export
+from core import export_codec, export_container, export_filename, export_presets, fonts, video_export
 from core import settings as settings_store
 from core.i18n import pack_bilingual_text
 from core.paths import ffmpeg_bin
@@ -96,6 +96,16 @@ class ExportRequest(BaseModel):
     split_by_chapter: bool = False
     # 用户可在导出面板里临时换目录；空值跟随设置里的成片目录。
     out_dir: str = ""
+    # 容器 / 音轨 / 音频编码（E9）：默认值等于旧行为（自动 / 主音轨 / 可直通则直通）。
+    container: str = Field(default="auto", pattern="^(auto|mp4|mkv)$")
+    audio_track: str = Field(default="auto", pattern="^(auto|all|none|[0-9]{1,2})$")
+    audio_codec: str = Field(default="auto", pattern="^(auto|aac192|aac128|none)$")
+    # 帧率（E8）：source = 不碰；cap_30 / cap_24 只降不升；30 / 60 强制。
+    fps_mode: str = Field(default="source", pattern="^(source|cap_30|cap_24|30|60)$")
+    cfr: bool = False
+    # 输出文件名（E5）：整名优先，其次模板（`{stem}` / `{res}` / `{codec}` …）。
+    output_name: str = Field(default="", max_length=180)
+    name_template: str = Field(default="", max_length=180)
     style: SubtitleStylePayload = Field(default_factory=SubtitleStylePayload)
 
 
@@ -161,6 +171,7 @@ def _source(info) -> video_export.SourceInfo:
         color_primaries=str(getattr(info, "color_primaries", "") or ""),
         is_hdr=bool(getattr(info, "is_hdr", False)),
         hdr_format=str(getattr(info, "hdr_format", "") or ""),
+        audio_streams=list(getattr(info, "audio_streams", []) or []),
     )
 
 
@@ -204,6 +215,13 @@ def _options(payload: ExportRequest) -> video_export.ExportOptions:
             for seg in payload.segments
         ],
         split_by_chapter=bool(payload.split_by_chapter),
+        container=payload.container,
+        audio_track=payload.audio_track,
+        audio_codec=payload.audio_codec,
+        fps_mode=payload.fps_mode,
+        cfr=bool(payload.cfr),
+        output_name=payload.output_name.strip(),
+        name_template=payload.name_template.strip(),
         style=_style(payload.style),
     )
 
@@ -217,6 +235,79 @@ def _translation_texts(session: Session, track: str, lang: str) -> list[str] | N
     if track_data is None:
         raise HTTPException(status_code=409, detail=f"还没有 {lang} 的译文可用")
     return list(track_data.texts)
+
+
+def _planned_filename(info, source, options, plan) -> str:
+    """预览即将生成的最终文件名（多章拆分时是首章示例）。
+
+    与落盘共用 `core/export_filename.py`：预览说叫什么，磁盘上就是什么。
+    """
+    stem = Path(str(getattr(info, "path", "") or "")).stem or "output"
+    parts = export_filename.export_parts(
+        mode=options.mode,
+        resolution=options.resolution,
+        width=plan.width,
+        height=plan.height,
+        aspect=options.aspect,
+        codec=options.codec,
+        rate_tag=plan.rate_tag,
+        preset=options.preset,
+        resolutions=video_export.RESOLUTIONS,
+    )
+    chapter = ""
+    if options.split_by_chapter and plan.segments:
+        chapter = ".01"
+    return export_filename.compose_filename(
+        **parts,
+        stem=stem,
+        track=export_filename.track_suffix(options.track, options.lang),
+        chapter=chapter,
+        ext=".mkv" if plan.container == "mkv" else ".mp4",
+        template=options.name_template,
+        output_name=options.output_name,
+    )
+
+
+class PresetSaveRequest(BaseModel):
+    """保存 / 更新一条导出预设。`id` 为空 = 新建。"""
+
+    id: str = Field(default="", max_length=64)
+    name: str = Field(default="", max_length=80)
+    note: str = Field(default="", max_length=200)
+    config: dict = Field(default_factory=dict)
+
+
+def _preset_store() -> export_presets.ExportPresetStore:
+    return export_presets.ExportPresetStore()
+
+
+@router.get("/api/export/presets")
+def export_presets_list() -> dict:
+    """出厂预设 + 用户预设（与转写 `presets.json` 完全隔离）。"""
+    store = _preset_store()
+    return {"presets": store.list(), "load_error": store.load_error}
+
+
+@router.post("/api/export/presets", status_code=201)
+def export_presets_save(payload: PresetSaveRequest) -> dict:
+    try:
+        preset = _preset_store().save(
+            name=payload.name, note=payload.note, config=payload.config, preset_id=payload.id
+        )
+    except export_presets.ExportPresetError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"preset": preset, "presets": _preset_store().list()}
+
+
+@router.delete("/api/export/presets/{preset_id}")
+def export_presets_delete(preset_id: str) -> dict:
+    try:
+        removed = _preset_store().delete(preset_id)
+    except export_presets.ExportPresetError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if not removed:
+        raise HTTPException(status_code=404, detail="找不到这条导出预设")
+    return {"presets": _preset_store().list()}
 
 
 @router.get("/api/export/options")
@@ -332,6 +423,22 @@ def export_options() -> dict:
             {"key": key, "label": value["label"], "hint": value["hint"]}
             for key, value in video_export.PERFORMANCE_PROFILES.items()
         ],
+        "containers": [
+            {"key": key, "label": value["label"], "hint": value["hint"]}
+            for key, value in export_container.CONTAINERS.items()
+        ],
+        "audio_tracks": [
+            {"key": key, "label": value["label"], "hint": value["hint"]}
+            for key, value in export_container.AUDIO_TRACKS.items()
+        ],
+        "audio_codecs": [
+            {"key": key, "label": value["label"], "hint": value["hint"]}
+            for key, value in export_container.AUDIO_CODECS.items()
+        ],
+        "fps_modes": [
+            {"key": key, "label": value["label"], "hint": value["hint"]}
+            for key, value in export_codec.FPS_MODES.items()
+        ],
         "encoder_engines": [
             {"key": key, "label": value["label"], "hint": value["hint"]}
             for key, value in video_export.export_codec.ENCODER_ENGINES.items()
@@ -356,8 +463,14 @@ def export_plan(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     out_dir = _out_dir(request, payload.out_dir)
     fonts_ok, font_error = video_export.font_status()
+    plan_payload = plan.to_dict()
+    # 文件名预览随 plan 一起下发：前端只读 `plan.planned_filename`，不必再存一份状态。
+    plan_payload["planned_filename"] = _planned_filename(info, source, options, plan)
+    plan_payload["fps"] = export_codec.resolve_fps(options.fps_mode, source.fps) or source.fps
+    plan_payload["fps_mode"] = options.fps_mode
+    plan_payload["cfr"] = options.cfr
     return {
-        "plan": plan.to_dict(),
+        "plan": plan_payload,
         "out_dir": str(out_dir),
         "fonts_ok": fonts_ok,
         "font_error": font_error,

@@ -42,9 +42,23 @@ class CancelToken:
     created_at: float = field(default_factory=time.time)
     finished_at: float | None = None
     _event: threading.Event = field(default_factory=threading.Event, repr=False)
+    # 暂停闸门（2026-12-13 E7）：导出读线程看到它置位就对 ffmpeg 发 SIGSTOP。
+    # 挂在令牌上而不是新增一串函数参数：所有外部命令本来就已经拿到这个令牌，
+    # 参数表不必为了一个布尔状态再加一维。
+    _pause: threading.Event = field(default_factory=threading.Event, repr=False)
 
     def cancel(self) -> None:
         self._event.set()
+
+    def pause(self) -> None:
+        self._pause.set()
+
+    def resume(self) -> None:
+        self._pause.clear()
+
+    @property
+    def paused(self) -> bool:
+        return self._pause.is_set()
 
     def is_set(self) -> bool:
         return self._event.is_set()

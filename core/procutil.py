@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import atexit
 import logging
+import os
+import signal
 import subprocess
 import threading
 import time
@@ -76,6 +78,38 @@ def terminate_process(proc: subprocess.Popen, grace_s: float = 3.0) -> None:
         proc.wait(timeout=grace_s)
     except subprocess.TimeoutExpired:
         pass
+
+
+def pause_process(proc: subprocess.Popen | None) -> bool:
+    """``SIGSTOP`` 冻结子进程；返回是否真的发出（平台不支持 / 已退出时为 False）。
+
+    冻结而不是杀掉的用途是导出页的「暂停」：长片编码遇到临时会议时可以立刻让出
+    CPU / GPU，恢复后继续，不浪费已经编好的部分。
+    """
+    if proc is None or proc.poll() is not None or not hasattr(signal, "SIGSTOP"):
+        return False
+    try:
+        os.kill(proc.pid, signal.SIGSTOP)
+        return True
+    except OSError as exc:
+        log.debug("暂停子进程失败 | %s", exc)
+        return False
+
+
+def resume_process(proc: subprocess.Popen | None) -> bool:
+    """``SIGCONT`` 恢复被冻结的子进程（幂等：已退出的进程直接跳过）。
+
+    **被 SIGSTOP 的进程收不到 SIGTERM**，所以取消 / 退出前必须先调用它，
+    否则会留下一个冻结的 ffmpeg 孤儿进程。
+    """
+    if proc is None or proc.poll() is not None or not hasattr(signal, "SIGCONT"):
+        return False
+    try:
+        os.kill(proc.pid, signal.SIGCONT)
+        return True
+    except OSError as exc:
+        log.debug("恢复子进程失败 | %s", exc)
+        return False
 
 
 # 进程内所有由本模块启动的子进程。sidecar 收到 SIGTERM / 父进程消失时，必须

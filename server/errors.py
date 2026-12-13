@@ -44,6 +44,7 @@ ERRORS: dict[str, ErrorSpec] = {
         # ---- 任务槽 ----
         _spec("JOB_BUSY", 409, "当前有任务在跑", "等它结束，或先取消再试", True),
         _spec("JOB_NOT_FOUND", 404, "任务不存在或已结束"),
+        _spec("JOB_NOT_PAUSABLE", 409, "这个任务不能暂停", "只有编码中的成片导出支持暂停"),
         # ---- 会话 / 媒体 ----
         _spec("SESSION_NO_CUES", 409, "当前没有字幕", "先转写或导入一份字幕"),
         _spec("SESSION_NO_MEDIA", 409, "还没有绑定媒体", "先打开一部影片"),
