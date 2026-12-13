@@ -126,7 +126,9 @@
               <span
                 class="sb-count"
                 class:alt={item.view === 'dual'}
-                title={item.view === 'dual' ? '文本差异行数（+ / − 漏句在页内单独显示）' : ''}
+                title={item.view === 'dual'
+                  ? `待复核的分歧区段数（${dual.stats?.block_rows ?? 0} 行分歧，同一处断句漂移只算一段）`
+                  : ''}
               >
                 {countOf(item.view)}
               </span>
