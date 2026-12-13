@@ -58,6 +58,7 @@
     openLexiconNew,
     saveInlineMeaning,
     speakCard,
+    cardTtsTag,
     searchLexiconCards,
     familyIndex,
     captureDerivedFrom,
@@ -79,7 +80,7 @@
     shouldApplyRomaji,
   } from '../lib/lexiconRomaji';
   import { isKanaOnly } from '../lib/lexiconKana';
-  import { app, play, setView } from '../lib/store.svelte';
+  import { app, loadTtsVoices, play, setView, tts } from '../lib/store.svelte';
   import type { LexiconCard } from '../lib/api';
 
   const filterOptions: SegmentOption[] = [
@@ -140,11 +141,26 @@
   onMount(() => {
     // 进页面永远静默刷新一次全量（`ready` 之前不渲染空态，避免闪一下）。
     void loadLexicon(true);
+    // 音色表要在**这里**补齐（2026-12-14 T3）：卡片朗读走的是核对台那套 TTS，
+    // 没进过核对台时 `tts.loaded` 还是 false，点了按钮才去拉会先闪一次误报。
+    if (!tts.loaded) void loadTtsVoices();
     return () => {
       if (searchTimer) clearTimeout(searchTimer);
       if (quickTimer) clearTimeout(quickTimer);
     };
   });
+
+  /** 这张卡当前的朗读状态（loading / playing），驱动按钮的按压态与提示文案。 */
+  function ttsHint(card: LexiconCard): string {
+    const tag = cardTtsTag(card.id);
+    if (tts.loading && tts.tag === tag) return '正在生成…';
+    if (tts.playing && tts.tag === tag) return '再点停止';
+    return '核对台同款音色 · 再点停止';
+  }
+
+  function ttsActive(card: LexiconCard): boolean {
+    return tts.playing && tts.tag === cardTtsTag(card.id);
+  }
 
   function onSearch(value: string) {
     if (searchTimer) clearTimeout(searchTimer);
@@ -673,9 +689,10 @@
                 </IconButton>
                 <IconButton
                   label="朗读词条"
-                  hint="系统日语语音"
+                  hint={ttsHint(card)}
+                  active={ttsActive(card)}
                   small
-                  onclick={() => speakCard(card)}
+                  onclick={() => void speakCard(card)}
                 >
                   <Icon name="speaker" size={11} />
                 </IconButton>
@@ -941,7 +958,13 @@
         </div>
       {/if}
       <div class="flash-foot">
-        <IconButton label="朗读词条" hint="系统日语语音" small onclick={() => speakCard(current)}>
+        <IconButton
+          label="朗读词条"
+          hint={ttsHint(current)}
+          active={ttsActive(current)}
+          small
+          onclick={() => void speakCard(current)}
+        >
           <Icon name="speaker" size={11} />
         </IconButton>
         {#if (current.encounters ?? 1) >= 2}

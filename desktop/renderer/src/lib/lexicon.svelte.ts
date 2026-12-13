@@ -23,8 +23,9 @@
  */
 
 import { api, type LexiconCard, type LexiconPayload } from './api';
+import { filmName, filmNames } from './filmName.ts';
 import { isKanaOnly, kanaToRomaji } from './lexiconKana';
-import { nextMastery, nextReviewAt, reviewOrder, speakJapanese } from './lexiconReview';
+import { nextMastery, nextReviewAt, reviewOrder } from './lexiconReview';
 import {
   acceptAutoRomaji,
   applyManualRomaji,
@@ -40,7 +41,7 @@ import {
 /** 重词预警文案 / 0ms 重词查询（弹窗、速记条与单测共用一处实现）。 */
 export { duplicateMessage, findDuplicate };
 export type { LexiconDuplicateHint };
-import { app, play, toast, translationAt } from './store.svelte';
+import { app, loadTtsVoices, play, speakTextTagged, stopTts, toast, translationAt, tts } from './store.svelte';
 
 /** 选区快照的有效期：5 分钟（执行方案 §2.4）。 */
 export const SELECTION_TTL_MS = 5 * 60 * 1000;
@@ -799,10 +800,37 @@ function advanceLexiconReview(): void {
   lexiconReview.flipped = false;
 }
 
-/** 朗读一张卡的词条（系统 TTS，零外网请求）。 */
-export function speakCard(card: LexiconCard | null | undefined): void {
+/**
+ * 一张卡的 TTS 播放标识（`lex:<id>`）。
+ *
+ * 与 `lib/store.svelte.ts` 的 `tts.tag` 配套：`speakTextTagged()` 用 `index=-2`
+ * 表示「这段文字不属于字幕表」，靠 `tag` 区分是谁在播。导出成函数，是为了让
+ * `LexiconView` 判断「这张卡在播吗」时不必自己拼字符串（拼错就永远不亮）。
+ */
+export function cardTtsTag(id: string): string {
+  return `lex:${id}`;
+}
+
+/**
+ * 朗读一张卡的词条——**与核对台同一套 TTS**（2026-12-14 T3）。
+ *
+ * 旧实现走 `lexiconReview.ts:speakJapanese()`（浏览器原生 `speechSynthesis`）：
+ * 音色生硬、无视用户在核对台选的克隆音色（OmniVoice）与语速 `tts.speed`，
+ * 同一个词在两处听起来像两个人念的。现在统一走 `store` 的
+ * `loadTtsVoices()` + `speakTextTagged()`，再点同一张卡即停。
+ */
+export async function speakCard(card: LexiconCard | null | undefined): Promise<void> {
   if (!card?.term) return;
-  speakJapanese(card.term);
+  const tag = cardTtsTag(card.id);
+  // 正在播 / 正在生成这一张：再点一次是「停」，不是「重播」。
+  if (tts.tag === tag && (tts.playing || tts.loading)) {
+    stopTts();
+    return;
+  }
+  // 没进过核对台时音色列表是空的，`speakText` 会误报「还没有可用音色」——
+  // 先补齐音色表，再交给它按当前默认音色（系统语音或克隆音色）朗读。
+  if (!tts.loaded) await loadTtsVoices();
+  await speakTextTagged(card.term, tag);
 }
 
 /* ---------------------------------------------------------------- 词族（衍生词块） */
@@ -873,18 +901,25 @@ export function captureDerivedFrom(card: LexiconCard): void {
 
 /** 一张卡的来源影片名（`GVH-710_restored 00:29:40` → `GVH-710_restored`）。 */
 export function sourceFilm(card: LexiconCard): string {
-  const raw = String(card.examples?.[0]?.source || '').trim();
-  if (!raw) return '';
-  // 结尾的时间码（` 00:29:40` / ` 1:02:03`）不属于影片名。
-  return raw.replace(/\s+\d{1,2}:\d{2}:\d{2}$/, '').trim() || raw;
+  // 口径只有 `lib/filmName.ts` 一处（与后端 `core.lexicon_ops.film_name` 同一张正则表）。
+  // 旧实现只看 `examples[0]`、只剥 HH:MM:SS、不剥 `.mp4`，于是同一部片裂成多个来源。
+  for (const example of card.examples ?? []) {
+    const name = filmName(example?.source);
+    if (name) return name;
+  }
+  return '';
+}
+
+/** 一张卡涉及的全部影片名（去重）：一张卡可能跨两部片，筛选时任一部命中即可。 */
+export function cardFilms(card: LexiconCard): string[] {
+  return filmNames((card.examples ?? []).map((example) => example?.source));
 }
 
 /** 词库里出现过的影片名（按词条数降序），给来源筛选下拉用。 */
 export function lexiconSourceOptions(cards: LexiconCard[] = lexicon.cards): { source: string; count: number }[] {
   const counts: Record<string, number> = {};
   for (const card of cards) {
-    const film = sourceFilm(card);
-    if (film) counts[film] = (counts[film] ?? 0) + 1;
+    for (const film of cardFilms(card)) counts[film] = (counts[film] ?? 0) + 1;
   }
   return Object.entries(counts)
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
@@ -917,7 +952,7 @@ export function visibleLexiconCards(): LexiconCard[] {
         .map((id) => lexicon.cards.find((card) => card.id === id))
         .filter(Boolean) as LexiconCard[])
     : [...lexicon.cards];
-  const scoped = lexicon.source ? base.filter((card) => sourceFilm(card) === lexicon.source) : base;
+  const scoped = lexicon.source ? base.filter((card) => cardFilms(card).includes(lexicon.source)) : base;
   const filtered =
     lexicon.filter === 'all'
       ? scoped
@@ -973,10 +1008,9 @@ export function lexiconStats(cards: LexiconCard[] = lexicon.cards, now = Date.no
     const created = Number(card.created_at || 0);
     if (created && now - created <= 7 * 86400) added7d += 1;
     if (created && now - created <= 30 * 86400) added30d += 1;
-    for (const example of card.examples ?? []) {
-      const source = String(example.source || '').trim();
-      if (source) sources[source] = (sources[source] ?? 0) + 1;
-    }
+    // 一部片一张票：同一张卡在同一部片里出现 3 次，不该把「来源片数」撑成 3。
+    // 口径与 `core.lexicon_ops.lexicon_stats` 的 `seen` 集合一致。
+    for (const film of cardFilms(card)) sources[film] = (sources[film] ?? 0) + 1;
   }
   const top = Object.entries(sources)
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))

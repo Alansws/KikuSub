@@ -68,6 +68,7 @@
     visibleStyleExamples,
   } from '../lib/styleMemory.svelte';
   import { nearDuplicates, siblingCount, STYLE_FILTER_LABELS, STYLE_SORT_LABELS, type StyleFilterKey, type StyleSortKey } from '../lib/styleList';
+  import { filmName } from '../lib/filmName';
   import { app } from '../lib/store.svelte';
   import type { StyleExample } from '../lib/api';
 
@@ -89,7 +90,7 @@
   const allVisible = $derived(visibleStyleExamples());
   const examples = $derived(
     sourceFilter
-      ? allVisible.filter((row) => String(row.source || '').trim() === sourceFilter)
+      ? allVisible.filter((row) => filmName(row.source) === sourceFilter)
       : allVisible,
   );
   const prefs = $derived(activeTermPrefs());

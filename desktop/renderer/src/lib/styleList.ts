@@ -7,6 +7,7 @@
  */
 
 import type { StyleExample } from './api';
+import { filmName } from './filmName.ts';
 
 /** 排序口径：最近更新（默认）/ 黄金优先 / 命中最多。 */
 export type StyleSortKey = 'updated' | 'pinned' | 'used';
@@ -146,11 +147,14 @@ export function siblingCount(rows: StyleExample[], row: StyleExample): number {
  * 用户实测：52 条样本里 TRACK1 22 条、GVH-710 3 条，其余散在别处。旧界面只能
  * 一条条点开看 `source`，「10 秒把 default 拆清」根本做不到。空来源不参与
  * （它是「还没填出处」的样本，不该变成一枚叫「空白」的筛选项）。
+ *
+ * 2026-12-14 T2：按 `filmName()` 归一后聚合。旧实现直接用原始串，于是
+ * `TRACK1 00:01:00` 与 `TRACK1 00:05:00` 变成两个筛选项、`x.mp4` 与 `x` 也各占一行。
  */
 export function styleSources(rows: StyleExample[]): { source: string; count: number }[] {
   const counts: Record<string, number> = {};
   for (const row of rows) {
-    const name = String(row.source || '').trim();
+    const name = filmName(row.source);
     if (name) counts[name] = (counts[name] ?? 0) + 1;
   }
   return Object.entries(counts)
