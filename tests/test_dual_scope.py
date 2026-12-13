@@ -143,9 +143,13 @@ def test_badge_counts_only_the_focused_window():
     # 章节三区间里只剩 3 条真的「仅 A」（B 少听了首尾），不再是整片那 416 条假差异
     assert focused["stats"]["only_a"] <= 3
     assert whole["stats"]["only_a"] == 416, "整片口径下才有那 416 条假差异"
-    # 徽标（文本差异数）在范围口径下只数这一段的真分歧
-    assert whole["stats"]["badge"] == focused["stats"]["badge"]
     assert focused["stats"]["same"] + focused["stats"]["diff"] + focused["stats"]["only_a"] == 223
+    # 徽标（待复核分歧区段数）只数当前窗口：章节三 223 条对 220 条，
+    # 一条不落地落在同一段里 → 223 个区段；整片口径才会把那 413 条范围外的
+    # A 也数进来（636）。两个数各归各的范围，绝不互相借用。
+    assert focused["stats"]["badge"] == 223
+    assert whole["stats"]["badge"] == 636
+    assert focused["stats"]["badge"] < whole["stats"]["badge"]
 
 
 def test_focused_rows_point_back_into_the_full_table():

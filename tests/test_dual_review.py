@@ -92,18 +92,86 @@ def test_stats_never_hide_extra_lines():
     assert all(len(row["a_indices"]) <= 1 and len(row["b_indices"]) <= 1 for row in review["rows"])
 
 
-def test_badge_counts_diff_rows_only():
+def test_badge_counts_review_blocks_not_rows():
+    """徽标 = 待复核分歧区段数，不是差异行数（2026-12-12 改口径）。
+
+    一处真分歧 + 一处真漏句，中间隔着几秒一致的字幕 → 两个区段。
+    行数（diff=1 / only_a=1 / only_b=1）仍然照实记着，页内统计用它们。
+    """
     review = build_review(
-        [C(0, 1, "同じ"), C(1, 2, "違う"), C(2, 3, "だけA")],
-        [C(0, 1, "同じ"), C(1, 2, "異なる"), C(3, 4, "だけB")],
+        [C(0, 1, "同じ"), C(1, 2, "違う"), C(2, 3, "だけA"), C(7, 8, "おやすみ")],
+        [C(0, 1, "同じ"), C(1, 2, "異なる"), C(3, 4, "だけB"), C(7, 8, "さようなら")],
     )
     stats = review["stats"]
-    assert stats["diff"] == 1
+    assert stats["diff"] == 2
     assert stats["only_a"] == 1
     assert stats["only_b"] == 1
-    assert stats["badge"] == 1
+    # 第一处：diff(1–2s) + only_a(2–3s) + only_b(3–4s) 首尾相接 → 一个区段
+    # 第二处：7–8s 隔着 3 秒干净字幕，是另一处独立问题 → 共两个区段
+    assert stats["badge"] == 2
+    assert stats["block_rows"] == 4
     assert stats["a_count"] == stats["paired"] + stats["only_a"]
     assert stats["b_count"] == stats["paired"] + stats["only_b"]
+
+
+def test_badge_collapses_one_drift_into_one_block():
+    """一段断句漂移拉开十行，只能算**一处**待复核——这是改口径的全部理由。
+
+    用户现场：双引擎在长片里一处错位会连续错二三十行，旧徽标把它们数成
+    二三十个「差异」，数字饱和到 76% 的行，既看不出还剩多少活也吓人。
+    """
+    a = [C(i * 2.0, i * 2.0 + 1.6, f"どうしようもない{i}") for i in range(6)]
+    # B 整体晚 1 秒且措辞完全不同：6 行全部 diff，但它们是同一处漂移
+    b = [C(i * 2.0 + 1.0, i * 2.0 + 2.6, f"まったく違う話{i}") for i in range(6)]
+    stats = build_review(a, b)["stats"]
+    assert stats["diff"] == 6
+    assert stats["badge"] == 1
+    assert stats["block_rows"] == 6
+
+
+def test_badge_ignores_near_same_and_tiny_rows():
+    """近似同一句（相似度 ≥0.85）与一两个字的拟声不占复核名额。
+
+    三行都还是 ``diff``（行级事实不改，页内照旧能看见），但只有第三行值得人耳：
+    前两行一个只是加了「ね」、一个只是「あっ」对「んっ」，听一遍也确认不了什么。
+    """
+    review = build_review(
+        [C(0, 2, "おはようございます"), C(2, 4, "あっ"), C(6, 8, "本当にそう思う")],
+        [C(0, 2, "おはようございますね"), C(2, 4, "んっ"), C(6, 8, "絶対に違う")],
+    )
+    stats = review["stats"]
+    near = review["rows"][0]
+    tiny = review["rows"][1]
+    real = review["rows"][2]
+    assert stats["diff"] == 3
+    assert near["ratio"] >= 0.85, "这一对只是多了个「ね」"
+    assert max(len(tiny["a_text"]), len(tiny["b_text"])) < 3, "这类语气词对不承载台词信息"
+    assert real["ratio"] < 0.85
+    # 只有第三行进池子
+    assert stats["badge"] == 1
+    assert stats["block_rows"] == 1
+
+
+def test_badge_keeps_short_gap_rows_in_one_block():
+    """间隔不到 2 秒的两行仍算同一处：同一处漂移中间不该被切碎。"""
+    review = build_review(
+        [C(0, 1, "今日は雨だ"), C(1.5, 3, "明日は晴れだ")],
+        [C(0, 1, "今日は飴だ"), C(1.5, 3, "明日は曇りだ")],
+    )
+    stats = review["stats"]
+    assert stats["diff"] == 2
+    assert stats["badge"] == 1
+
+
+def test_badge_splits_blocks_across_a_clean_stretch():
+    """中间隔着整段一致的字幕（>2s）→ 两处独立问题，不许并成一个。"""
+    review = build_review(
+        [C(0, 1, "今日は雨だ"), C(2, 3, "おはよう"), C(6, 7, "明日は晴れだ")],
+        [C(0, 1, "今日は飴だ"), C(2, 3, "おはよう"), C(6, 7, "明日は曇りだ")],
+    )
+    stats = review["stats"]
+    assert stats["diff"] == 2
+    assert stats["badge"] == 2
 
 
 def test_char_ops_for_insert_delete():
@@ -146,10 +214,12 @@ def test_ignore_punct_off_restores_strict_compare():
     assert kinds(review) == ["diff"]
     stats = review["stats"]
     assert stats["diff"] == 1
-    assert stats["badge"] == 1
     assert stats["punct_only"] == 0
     assert "punct_only" not in review["rows"][0]
     assert review["rows"][0]["char_ops"]
+    # 2026-12-12：徽标换成「分歧区段数」，严格比对下的标点差异相似度 0.92，
+    # 判为「近似同一句」不占复核名额——行还在（diff=1），只是不值得人耳听。
+    assert stats["badge"] == 0
 
 
 def test_ignore_punct_keeps_real_text_difference():

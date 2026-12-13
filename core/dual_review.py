@@ -39,6 +39,15 @@ NEAR_SIMILARITY = 0.80
 LOW_OVERLAP_COVERAGE = 0.12
 LOW_OVERLAP_SIMILARITY = 0.35
 
+#: 「近似同一句」的分界：相似度达到它、只是写法 / 措辞微调，不算需要人来听。
+#: 与 `tools/eval` 的相似度档位、复核页「差异较大」描边共用同一把尺子。
+NEAR_SAME_RATIO = 0.85
+#: 一行里最长那侧不到这么多个字时，差异不承载台词信息（语气词 / 拟声），不值得单独复核。
+TINY_ROW_CHARS = 3
+#: 两段分歧之间隔不到这么多秒就并成同一个区段：两个引擎在同一处漂移时，
+#: 错位会连续拉开十几行，按行数会把一处问题数成二三十个。
+REVIEW_BLOCK_GAP = 2.0
+
 _WS_RE = re.compile(r"\s+")
 
 #: ``ignore_punct=True``（默认）时**不计入文本差异**的字符：常见中日标点 + 空白。
@@ -172,6 +181,64 @@ def _row(
     return row
 
 
+def _needs_review(row: dict) -> bool:
+    """这一行是否真的需要人来听一遍（徽标与区段只数这些行）。
+
+    ``same`` 不算。剩下的三类里滤掉两种不承载信息的分歧：
+
+    - **近似同一句**（``ratio >= NEAR_SAME_RATIO``）——措辞 / 假名写法的微调，
+      人耳听一遍也只会确认两个引擎都没错。``ignore_punct=False`` 时被强行判成
+      ``diff`` 的标点差异（相似度接近 1）也落在这里，不需要另设分支。
+    - **过短**（最长那侧不到 :data:`TINY_ROW_CHARS` 个字）——语气词、拟声与半截话，
+      复核页里逐个看它们只会把真分歧刷下去。
+
+    漏句（``only_a`` / ``only_b``）没有相似度可比，只看长度：一条实义台词被对方
+    漏掉必须进池子，而一两个字的语气词不值得占位。
+    """
+    kind = row.get("kind")
+    if kind == "same":
+        return False
+    a_text = str(row.get("a_text") or "")
+    b_text = str(row.get("b_text") or "")
+    longest = max(len(a_text), len(b_text))
+    if kind in ("only_a", "only_b"):
+        return longest >= TINY_ROW_CHARS
+    if kind != "diff":
+        return False
+    # 时长与下标都不参与判断：区段只按时间聚，不受范围切片影响。
+    return float(row.get("ratio") or 0.0) < NEAR_SAME_RATIO and longest >= TINY_ROW_CHARS
+
+
+def review_blocks(rows: list[dict]) -> int:
+    """把「需要复核的行」按时间并成区段，返回区段数（= 侧栏徽标口径）。
+
+    **为什么不是行数**：两个引擎一旦在某处断句漂移或整体插一句，后面会连续错位，
+    一处问题就散成二三十行「不同」。行数衡量的是「两个模型措辞有多少处不一样」，
+    天然接近行数总量，看它既不能判断还剩多少活，也不能判断今天该不该开工。
+
+    区段数衡量的是「人坐下来还需要看几处」：同一处漂移只算一次。间隔超过
+    :data:`REVIEW_BLOCK_GAP` 秒的两组不合并——中间隔着整段一致的字幕，
+    那就是两个独立的问题。
+
+    只看时间重叠、不看行是否相邻，所以范围切片（章节 / 区间）切在同一段落中间
+    也不会把一处问题数成两处。
+    """
+    need = [row for row in rows if _needs_review(row)]
+    if not need:
+        return 0
+    need.sort(key=lambda row: (float(row["start"]), float(row["end"])))
+    blocks = 1
+    prev_end = float(need[0]["end"])
+    for row in need[1:]:
+        start = float(row["start"])
+        if start - prev_end > REVIEW_BLOCK_GAP:
+            blocks += 1
+            prev_end = float(row["end"])
+            continue
+        prev_end = max(prev_end, float(row["end"]))
+    return blocks
+
+
 def _pair_ok(a: SubtitleCue, b: SubtitleCue, gap: float) -> bool:
     """判断这一对 A/B 是否真的应该配成一行。
 
@@ -212,7 +279,13 @@ def build_review(
     ``ignore_punct=True``（默认）时，**只有标点 / 空白不同**的一对判为 ``same``，
     并在该行打 ``punct_only: True``：它们不计入 ``stats.diff``，也不计入徽标
     ``stats.badge``；``stats.punct_only`` 单独记下被忽略的行数，供界面说明
-    「已忽略 N 处仅标点差异」。传 ``False`` 时回到逐字严格比对（标点也算差异）。
+    「已忽略 N 处仅标点差异」。传 ``False`` 时回到逐字严格比对（标点也算差异），
+    但那种差异相似度接近 1，仍被 :func:`_needs_review` 判为「不值得人耳复核」。
+
+    **徽标口径（2026-12-12 修订）**：``stats.badge`` 不再是 ``diff`` 行数，而是
+    :func:`review_blocks` 算出的**待复核分歧区段数**——同一处断句漂移 / 整体错位
+    只算一次。行数留在 ``stats.diff`` / ``stats.only_a`` / ``stats.only_b`` 里，
+    页内统计栏与「只看差异」都用它们，两个数各有各的活。
     """
     a = list(a_cues or [])
     b = list(b_cues or [])
@@ -306,9 +379,10 @@ def build_review(
         "punct_only": sum(1 for row in rows if row.get("punct_only")),
         # 去标点且折叠假名后一致、仅片/平假名写法不同的 diff 行数（不进高危仲裁池）。
         "kana_only": sum(1 for row in rows if row.get("kana_only")),
-        # 徽标只统计文本差异行（Q8）；+ / − 在页内单独展示。
-        # 2026-11-21 起 ``diff`` 已排除「仅标点不同」，徽标跟着降。
-        "badge": diff,
+        # 徽标 = **待复核的分歧区段数**（2026-12-12 改口径，见下）。
+        "badge": review_blocks(rows),
+        # 区段里真正要看的分歧行数：解释「一个区段里平均几行」用，不参与徽标。
+        "block_rows": sum(1 for row in rows if _needs_review(row)),
     }
     # 不变量：每一条 A/B 都必须落在「配对」或自己的独有行里，绝不被合并隐藏。
     assert stats["a_count"] == paired + only_a
