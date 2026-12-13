@@ -581,26 +581,26 @@
   });
 
   function bindVideo(node: HTMLVideoElement) {
-    video = node;
-    untrack(() => attachVideo(node));
-    // 回前台时让停滞看门狗丢掉旧基线：后台不采样，否则一回来就会立刻 nudge（40ms 跳变）。
-    const unbindLoop = bindVideoFramePump(node, playbackLoop, document, window, {
-      onForeground: () => stallProbe.restart(),
+    // `{@attach}` 运行在 tracked $effect 内：必须整体 untrack，否则 pump.kick()->shouldRun()
+    // 读到刚写过的 video / play.stopAt 会触发无限拆装循环（effect_update_depth_exceeded）。
+    return untrack(() => {
+      video = node;
+      attachVideo(node);
+      const unbindLoop = bindVideoFramePump(node, playbackLoop, document, window, {
+        onForeground: () => stallProbe.restart(),
+      });
+      // 暂停 / 播完把镜像归零；verify_video_stall.mjs 读 __kikusubVideoHealth 断言无误杀。
+      const unbindHealth = bindStallProbe(node, stallProbe, () => (play.playing = false));
+      (window as any).__kikusubVideoHealth = stallProbe.counts;
+      return () => untrack(() => {
+        unbindHealth();
+        // 组件级闸门只能 cancel 不能 dispose（`{#if src}` 重建节点后仍要继续用）。
+        seekGate.cancel();
+        unbindLoop();
+        detachVideo(node);
+        video = null;
+      });
     });
-    // 暂停 / 播完顺手把镜像归零：那是唯一可信的「不在播」事实，切页守卫读它。
-    // 回归脚本（tools/shots/verify_video_stall.mjs）读 counts 确认「没有误触 reload」。
-    const unbindHealth = bindStallProbe(node, stallProbe, () => (play.playing = false));
-    (window as any).__kikusubVideoHealth = stallProbe.counts;
-    return () => {
-      unbindHealth();
-      // 闸门是**组件级**的（跨 <video> 节点复用）：这里只能 cancel（解绑 seeked、
-      // 清定时器），不能 dispose——`{#if src}` 一旦重建节点，dispose 会把闸门永久
-      // 关死，之后所有跳转都被静默丢掉（实测：连点章节后 currentTime 停在 0）。
-      seekGate.cancel();
-      unbindLoop();
-      detachVideo(node);
-      video = null;
-    };
   }
 
   // 播放状态或擦洗状态变化时唤醒帧泵：暂停/擦洗完就自然停转，不用额外收尾。

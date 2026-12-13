@@ -148,7 +148,7 @@ const EVAL = String.raw`
     document.hasFocus = origHasFocus;
     await sleep(300);
 
-    return JSON.stringify({ burst, playing, stall });
+    return JSON.stringify({ burst, playing, stall, lastError: window.__lastError ?? null });
   })()
 `;
 
@@ -260,6 +260,7 @@ check(
   result.stall,
 );
 check('单次停滞不直接 give-up', result.stall.gaveUp === 0, result.stall);
+check('冷启动与播放全程零未捕获异常（window.__lastError === null）', result.lastError === null, result.lastError);
 
 if (failures.length) {
   console.error(`\n❌ ${failures.length} 项失败：${failures.join(' / ')}`);
