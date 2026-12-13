@@ -83,6 +83,40 @@ def test_filter_noisy_cues_drops_sfx_and_stretched_keeps_dialogue():
     assert [c.text for c in kept] == ["本当に聞こえてるよ"]
 
 
+def test_q4_oral_pu_repeat_and_nasal_whimper_intercepted_without_false_positives():
+    """Q4-S1：ちゅぷぷっ / チュププッ 与 くぅん… / くーん / ふぅん 被拦，实词不受伤。"""
+    for noisy in (
+        "ちゅぷぷっ",
+        "ちゅぷぷぷっ",
+        "チュププッ",
+        "ぢゅぷぷっ",
+        "くぅん…",
+        "くぅんっ…",
+        "くーん…",
+        "クゥン…",
+        "ふぅん…",
+    ):
+        assert retry_quality.is_sfx_text(noisy) is True, noisy
+        res = retry_quality.assess_retry_cues([{"start": 521.0, "end": 522.2, "text": noisy}])
+        assert res["quality_flag"] == "noisy_sfx", (noisy, res)
+
+    kept, dropped = retry_quality.filter_noisy_cues(
+        [
+            SubtitleCue(521.5, 522.4, "くぅん…"),
+            SubtitleCue(635.0, 636.0, "ちゅぷぷっ"),
+            SubtitleCue(637.0, 638.5, "くん、こっち見て"),
+            SubtitleCue(639.0, 640.5, "くぅんって鳴いたの"),
+            SubtitleCue(641.0, 642.5, "ふーん、そうなんだ"),
+        ]
+    )
+    assert dropped == 2
+    assert [c.text for c in kept] == [
+        "くん、こっち見て",
+        "くぅんって鳴いたの",
+        "ふーん、そうなんだ",
+    ]
+
+
 def test_server_single_pass_reject_noisy_and_cli_no_double_inference(
     tmp_path: Path, capsys, monkeypatch
 ):
