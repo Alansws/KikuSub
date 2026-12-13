@@ -25,13 +25,16 @@
   import Icon from '../Icon.svelte';
   import { FloatingPill, MacButton } from '../ui';
   import {
-    adoptCandidate,
     activeCandidate,
+    activeRescueEngine,
+    adoptCandidate,
     auditionBaseline,
     auditionCandidate,
     closeRescueBar,
     exportCandidateAudio,
+    rerunRescueWithEngine,
     rescueBar,
+    rescueEngines,
     rescueLeadLabel,
   } from '../../lib/audioRescue.svelte';
   import {
@@ -49,6 +52,8 @@
   const candidates = $derived(payload?.candidates ?? []);
   const current = $derived(activeCandidate());
   const allSame = $derived(allCandidatesIdentical(payload));
+  const engineOptions = $derived(rescueEngines());
+  const activeEngine = $derived(activeRescueEngine());
   const baselinePreview = $derived(
     candidatePreview({ cues: [], text: payload?.baseline?.text ?? '' }),
   );
@@ -81,6 +86,33 @@
               四条内容相同
             </span>
           {/if}
+          {#if engineOptions.length > 1}
+            <div class="rescue-engines" role="group" aria-label="切换急救识别引擎" data-rescue-engines>
+              {#each engineOptions as opt (opt.key)}
+                {@const isActive = activeEngine === opt.key}
+                {@const isBusy = rescueBar.rerunningEngine === opt.key}
+                <button
+                  type="button"
+                  class="rescue-eng-btn"
+                  class:is-active={isActive}
+                  data-rescue-engine={opt.key}
+                  disabled={rescueBar.running || rescueBar.adopting || (!opt.installed && !isActive)}
+                  aria-pressed={isActive}
+                  title={!opt.installed && !isActive
+                    ? `${opt.label} 尚未下载，请先在「设置 → 引擎与模型」安装`
+                    : isActive
+                      ? `当前使用 ${opt.label} 识别 4 条候选`
+                      : `切换为 ${opt.label} 就地重跑同一选区 4 条候选（不改字幕）`}
+                  onclick={() => void rerunRescueWithEngine(opt.key)}
+                >
+                  {#if isBusy}
+                    <span class="spin" aria-hidden="true"></span>
+                  {/if}
+                  <span>{opt.shortLabel}</span>
+                </button>
+              {/each}
+            </div>
+          {/if}
           <span class="rescue-sec" title="四条轨各跑一次识别，合计耗时">
             {payload.elapsed.toFixed(1)}s
           </span>
@@ -97,7 +129,13 @@
           </MacButton>
         </div>
 
-        <ul class="rescue-list" role="listbox" aria-label="候选音轨">
+        <ul
+          class="rescue-list"
+          class:is-reloading={rescueBar.running}
+          role="listbox"
+          aria-label="候选音轨"
+          aria-busy={rescueBar.running}
+        >
           {#each candidates as candidate, index (candidate.id)}
             {@const preview = candidatePreview(candidate)}
             {@const hint = qualityHint(candidate)}
@@ -230,7 +268,7 @@
             variant="primary"
             size="sm"
             class="hud-primary"
-            disabled={rescueBar.adopting || !current || !canAdopt(current)}
+            disabled={rescueBar.running || rescueBar.adopting || !current || !canAdopt(current)}
             onclick={() => void adoptCandidate()}
             title={adoptHint()}
           >
@@ -300,6 +338,47 @@
     font-size: 10.5px;
     color: var(--hud-warn);
   }
+  .rescue-engines {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border-radius: var(--rad-pill);
+    background: rgba(255, 255, 255, 0.08);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+  }
+  .rescue-eng-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 18px;
+    padding: 0 7px;
+    border: 0;
+    border-radius: var(--rad-pill);
+    background: transparent;
+    color: var(--hud-ink-2);
+    font: inherit;
+    font-size: 10.5px;
+    font-weight: 500;
+    line-height: 1;
+    cursor: pointer;
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+  .rescue-eng-btn:hover:not(:disabled):not(.is-active) {
+    background: rgba(255, 255, 255, 0.12);
+    color: var(--hud-ink);
+  }
+  .rescue-eng-btn.is-active {
+    background: rgba(255, 255, 255, 0.22);
+    color: var(--hud-ink);
+    font-weight: 600;
+    cursor: default;
+  }
+  .rescue-eng-btn:disabled:not(.is-active) {
+    opacity: 0.42;
+    cursor: default;
+  }
   .rescue-sec {
     flex: 0 0 auto;
     font-size: 10.5px;
@@ -315,6 +394,11 @@
     display: flex;
     flex-direction: column;
     gap: 1px;
+    transition: opacity 120ms ease;
+  }
+  .rescue-list.is-reloading {
+    opacity: 0.55;
+    pointer-events: none;
   }
   .rescue-row,
   .rescue-baseline {

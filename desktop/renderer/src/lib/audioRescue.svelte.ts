@@ -37,11 +37,13 @@ import {
   adoptPayload,
   canAdopt,
   candidateSpan,
+  rescueEngineOptions,
   rescueExportName,
   rescueLead,
   rescueShortcut,
   tokenFromUrl,
   type RescueCandidate,
+  type RescueEngineOption,
   type RescuePayload,
   stepCandidate,
 } from './audioRescue';
@@ -54,8 +56,12 @@ export const audioRescue = $state({
 /** 候选条状态：`open` 为真时浮动条渲染在走带条上方。 */
 export const rescueBar = $state({
   open: false,
-  /** 正在生成候选（选区工具条的「急救」按钮转圈）。 */
+  /** 正在生成候选（选区工具条的「急救」按钮转圈；面板打开时表示就地切引擎重跑中）。 */
   running: false,
+  /** 本次候选由哪个引擎生成（空串 = 未记录，打开时默认初始化为实际运行的引擎）。 */
+  engine: '',
+  /** 正在就地切往的目标引擎 key（空串 = 非就地重跑）。 */
+  rerunningEngine: '',
   /** 当前高亮的候选下标（`-1` = 还没选）。 */
   active: -1,
   /** 正在试听的候选 id（空串 = 没在播）。 */
@@ -101,6 +107,8 @@ export function stopRescueAudio() {
 export function closeRescueBar() {
   stopRescueAudio();
   rescueBar.open = false;
+  rescueBar.engine = '';
+  rescueBar.rerunningEngine = '';
   rescueBar.active = -1;
   rescueBar.payload = null;
   rescueBar.adopting = false;
@@ -116,7 +124,7 @@ export function closeRescueBar() {
  * `KIKUSUB_DEV_SEED` 存在时由 `lib/devSeed.ts` 动态 import，正常路径不经过。
  */
 export function applyDevRescue(
-  seed: Partial<RescuePayload> & { active?: number },
+  seed: Partial<RescuePayload> & { active?: number; engine?: string },
   opts: { open?: boolean } = {},
 ): void {
   const candidates = (seed.candidates ?? []) as RescueCandidate[];
@@ -128,6 +136,8 @@ export function applyDevRescue(
     candidates,
     baseline: seed.baseline ?? { text: '', audio_url: '' },
   };
+  rescueBar.engine = String(seed.engine ?? (app.engine || 'qwen'));
+  rescueBar.rerunningEngine = '';
   rescueBar.active = Number(seed.active ?? (candidates.length ? 0 : -1));
   // 默认**不**弹出来：脚本要自己在「框选之后」打开，才能验证开关与按钮文案的变化。
   rescueBar.open = Boolean(opts.open) && candidates.length > 0;
@@ -233,14 +243,41 @@ export function rescueLeadLabel(): string {
   return rescueLead(app.cues, Number(range.start), Number(range.end));
 }
 
+/** 候选条可用的引擎切换选项（已启用且支持 `transcribe_window`）。 */
+export function rescueEngines(): RescueEngineOption[] {
+  return rescueEngineOptions(
+    app.config?.engines ?? [],
+    app.settings?.enabled_engines ?? null,
+  );
+}
+
+/** 当前候选条展示的引擎 key（尚未记录时回退 `app.engine`）。 */
+export function activeRescueEngine(): string {
+  return rescueBar.engine || app.engine;
+}
+
+function notifyEmptyRescue(payload: RescuePayload) {
+  if (!payload.candidates.length) {
+    toast('四条候选都没有结果：这句到此为止', 'warn');
+  } else if (payload.candidates.every((item) => !canAdopt(item))) {
+    toast('四条候选都没转出字：这句可能真的听不清', 'warn');
+  }
+}
+
 /**
  * 阶段 A：为选区生成候选（只读，不写字幕）。
  *
  * 走的是 `dry_run`——`server/jobs.py` 早就有「只读试探、绝不改动会话状态」的语义，
  * 正好是阶段 A 需要的（方案 §1「复用现成的 dry_run」）。**不需要新造一个
  * 『候选』概念**。
+ *
+ * `engineOverride` 允许显式指定本次急救使用的引擎；不传时沿用 `app.engine`。
  */
-export async function rescueRange(start: number, end: number): Promise<boolean> {
+export async function rescueRange(
+  start: number,
+  end: number,
+  engineOverride?: string,
+): Promise<boolean> {
   if (!app.media) {
     toast('请先导入媒体', 'warn');
     return false;
@@ -250,7 +287,9 @@ export async function rescueRange(start: number, end: number): Promise<boolean> 
     return false;
   }
   if (rescueBar.running) return false;
+  const engineKey = String(engineOverride || app.engine || '').trim() || app.engine;
   rescueBar.running = true;
+  rescueBar.rerunningEngine = '';
   stopRescueAudio();
   rescueBar.open = false;
   rescueBar.active = -1;
@@ -259,26 +298,64 @@ export async function rescueRange(start: number, end: number): Promise<boolean> 
   try {
     const job = await api.createRescueJob({
       media_id: app.media.id,
-      engine: app.engine,
+      engine: engineKey,
       start,
       end,
     });
     const payload = await waitRescueJob(job);
     if (!payload) return false;
+    rescueBar.engine = engineKey;
     rescueBar.payload = payload;
     rescueBar.active = payload.candidates.length ? 0 : -1;
     rescueBar.open = true;
-    if (!payload.candidates.length) {
-      toast('四条候选都没有结果：这句到此为止', 'warn');
-    } else if (payload.candidates.every((item) => !canAdopt(item))) {
-      toast('四条候选都没转出字：这句可能真的听不清', 'warn');
-    }
+    notifyEmptyRescue(payload);
     return true;
   } catch (err) {
     toast(`音频急救失败：${(err as Error).message}`, 'error');
     return false;
   } finally {
     rescueBar.running = false;
+    rescueBar.rerunningEngine = '';
+  }
+}
+
+/**
+ * 候选条打开期间「就地切引擎重跑同一选区」（只读 `dry_run`，不动字幕）。
+ *
+ * 刻意不关面板：保持当前选区上下文与旧候选可见（淡显锁态），若新引擎失败或取消
+ * 则无损退回原候选；成功后原地替换 4 条候选并切换高亮引擎胶囊。
+ */
+export async function rerunRescueWithEngine(engineKey: string): Promise<boolean> {
+  const range = rescueBar.payload?.range;
+  if (!app.media || !range) return false;
+  const target = String(engineKey || '').trim();
+  if (!target || target === activeRescueEngine()) return false;
+  if (rescueBar.running || rescueBar.adopting) return false;
+  rescueBar.running = true;
+  rescueBar.rerunningEngine = target;
+  stopRescueAudio();
+  rescueBar.exporting = '';
+  try {
+    const job = await api.createRescueJob({
+      media_id: app.media.id,
+      engine: target,
+      start: range.start,
+      end: range.end,
+    });
+    const payload = await waitRescueJob(job);
+    if (!payload) return false;
+    rescueBar.engine = target;
+    rescueBar.payload = payload;
+    rescueBar.active = payload.candidates.length ? 0 : -1;
+    rescueBar.open = true;
+    notifyEmptyRescue(payload);
+    return true;
+  } catch (err) {
+    toast(`切换引擎重跑失败：${(err as Error).message}`, 'error');
+    return false;
+  } finally {
+    rescueBar.running = false;
+    rescueBar.rerunningEngine = '';
   }
 }
 
@@ -331,7 +408,7 @@ export async function adoptCandidate(index?: number): Promise<boolean> {
     toast('这条候选一个字都没转出来，不能采纳', 'warn');
     return false;
   }
-  if (rescueBar.adopting) return false;
+  if (rescueBar.running || rescueBar.adopting) return false;
   rescueBar.adopting = true;
   stopRescueAudio();
   try {
