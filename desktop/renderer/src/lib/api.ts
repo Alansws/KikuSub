@@ -401,11 +401,13 @@ export type { StyleReq } from './styleMemoryApi';
 // ---- 个人词库（跨片，`/api/lexicon*`）-----------------------------------------
 
 /** 一张个人词库卡（跨片知识：错写 / 语块 / 专名都能记在一张卡上）。 */
+import { lexiconApi } from './lexiconApi';
 import { styleMemoryApi } from './styleMemoryApi';
 import type {
   LexiconCard,
   LexiconExample,
   LexiconFamily,
+  LexiconNearForm,
   LexiconPayload,
   LexiconSaveResult,
   LexiconStats,
@@ -414,6 +416,7 @@ import type {
 export type {
   LexiconCard,
   LexiconExample,
+  LexiconNearForm,
   LexiconFamily,
   LexiconPayload,
   LexiconSaveResult,
@@ -421,15 +424,7 @@ export type {
 };
 
 /** `/api/lexicon/match` 的一项：命中项带「实际命中的形态」与「本批出现几次」。 */
-export interface LexiconMatchItem {
-  id: string;
-  term: string;
-  matched: string;
-  kind: LexiconCard['kind'];
-  count: number;
-  /** sensitive 模式下服务端会去掉这个字段。 */
-  preferred_zh?: string;
-}
+export type { LexiconMatchItem } from './lexiconApi';
 
 /** 历史时间线上的一步。past=可点回去；current=当前状态；undone=可重做。 */
 export interface CueHistoryItem {
@@ -1285,8 +1280,9 @@ export interface LocalVisionOcrResponse {
 }
 
 export const api = {
-  // 风格记忆库的 20 个方法整块在 `lib/styleMemoryApi.ts`（红线 11：本文件顶在预算上）。
+  // 风格记忆库与个人词库的方法整块在各自的 `lib/*Api.ts`（红线 11：本文件顶在预算上）。
   ...styleMemoryApi(req),
+  ...lexiconApi(req),
 
   health: () => req<{ ok: boolean; version: string }>('/api/health'),
 
@@ -2745,117 +2741,6 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-
-  // ---- 个人词库 -------------------------------------------------------------
-  /** 全量卡片（≤5000，不分页）+ 句首词表两段 + 位置上限。 */
-  lexicon: () => req<LexiconPayload>('/api/lexicon'),
-
-  /** 新增或按 `id` / 同 `term` 更新一张卡（`reading` 空时后端用罗马音自动补）。 */
-  saveLexiconCard: (card: Partial<LexiconCard>) =>
-    req<{ ok: boolean; card: LexiconCard; count: number }>('/api/lexicon/cards', {
-      method: 'POST',
-      body: JSON.stringify({ card }),
-    }),
-
-  /** 批量 upsert（走一次读写；返回张数，不回卡片）。 */
-  saveLexiconCards: (cards: Partial<LexiconCard>[]) =>
-    req<{ ok: boolean; count: number; written: number }>('/api/lexicon/cards', {
-      method: 'POST',
-      body: JSON.stringify({ cards }),
-    }),
-
-  deleteLexiconCard: (id: string) =>
-    req<{ ok: boolean; deleted: string; count: number }>(
-      `/api/lexicon/cards/${encodeURIComponent(id)}`,
-      { method: 'DELETE' },
-    ),
-
-  /**
-   * 导入：`payload`（JSON 数组 / `{cards}`）或 `text`（Tab 分隔纯文本）。
-   *
-   * `mode` 两档：`merge`（界面默认，并入现有词库）/ `replace`（整表替换，恢复备份）。
-   */
-  importLexicon: (body: {
-    payload?: unknown;
-    text?: string;
-    mode?: 'merge' | 'replace';
-  }) =>
-    req<{ imported: number; skipped: number; count: number; mode: string }>('/api/lexicon/import', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-
-  /**
-   * 导出到**文件**：响应里只有路径 / 条数 / 字节数，没有词条正文。
-   * `out` 必须是绝对路径（原生保存对话框给的那个）。
-   */
-  exportLexicon: (body: { format: 'json' | 'csv' | 'md'; out: string }) => {
-    const params = new URLSearchParams({ format: body.format, out: body.out });
-    return req<{
-      path: string;
-      format: string;
-      count: number;
-      bytes: number;
-      sensitive: boolean;
-      redacted: boolean;
-    }>(`/api/lexicon/export?${params.toString()}`);
-  },
-
-  /** 人用的搜索（多字段子串、长尾）：规则只在 `core/lexicon.py`。 */
-  searchLexicon: (body: {
-    query: string;
-    kind?: string;
-    tags?: string[];
-    limit?: number;
-    sort?: 'updated_desc' | 'created_desc' | 'romaji_asc' | 'missing_meaning_first';
-  }) =>
-    req<{ items: LexiconCard[]; total: number; query: string; sort?: string }>(
-      '/api/lexicon/search',
-      { method: 'POST', body: JSON.stringify(body) },
-    ),
-
-  /** 词条 → 罗马音（纯本地、无状态、不写盘；带汉字走 macOS 系统分词器）。 */
-  lexiconRomaji: (term: string) =>
-    req<{ term: string; romaji: string; source: string }>('/api/lexicon/romaji', {
-      method: 'POST',
-      body: JSON.stringify({ term }),
-    }),
-
-  /** 一键补齐历史词条的空白罗马音（只补空字段）。 */
-  lexiconBackfillRomaji: () =>
-    req<{ ok: boolean; updated: number; total: number; missing: number }>(
-      '/api/lexicon/backfill-romaji',
-      { method: 'POST' },
-    ),
-
-  /**
-   * AI 补全：给一个词条，回建议的读音 / 罗马音 / 释义（**只回建议，不落盘**）。
-   *
-   * 三条口径：①敏感模式下服务端只许发往本机回环地址，云端会被 422 `remote_blocked`
-   * 挡在发请求之前；②失败回 `{code, message}` 的结构化 detail，界面按 `code` 给
-   * 文案；③返回里的 `saved` 恒为 false —— 填进表单等用户核对。
-   */
-  autofillLexicon: (body: { term: string; example_jp?: string; kind?: string; key?: string }) =>
-    req<{
-      ok: boolean;
-      reading: string;
-      romaji: string;
-      meaning: string;
-      term: string;
-      sensitive: boolean;
-      saved: boolean;
-    }>('/api/lexicon/autofill', {
-      method: 'POST',
-      body: JSON.stringify({ term: body.term, example_jp: body.example_jp ?? '', kind: body.kind ?? 'mishearing' }),
-      headers: body.key ? { 'X-AI-Key': body.key } : {},
-    }),
-
-  /** 按当前批次字幕预匹配（只认 `term` 与 `wrong_forms`）。 */
-  matchLexicon: (body: { texts: string[]; limit?: number }) =>
-    req<{ items: LexiconMatchItem[]; count: number; total: number; sensitive?: boolean }>(
-      '/api/lexicon/match',
-      { method: 'POST', body: JSON.stringify(body) },
-    ),
 
   workspaceStatus: (opts?: { timelineLimit?: number; timelineSince?: number | null }) => {
     const params = new URLSearchParams();

@@ -24,6 +24,7 @@
 
 import { api, type LexiconCard, type LexiconPayload } from './api';
 import { isKanaOnly, kanaToRomaji } from './lexiconKana';
+import { nextMastery, nextReviewAt, reviewOrder, speakJapanese } from './lexiconReview';
 import {
   acceptAutoRomaji,
   applyManualRomaji,
@@ -53,6 +54,8 @@ export interface LexiconDraft {
   exampleZh: string;
   source: string;
   note: string;
+  /** 快捷标签（2026-12-13）：接住用户手写的 `【拟态词】`/`【语法】`。 */
+  tags: string[];
 }
 
 export type LexiconMode = 'cue' | 'new' | 'edit';
@@ -75,6 +78,7 @@ function emptyDraft(): LexiconDraft {
     exampleZh: '',
     source: '',
     note: '',
+    tags: [],
   };
 }
 
@@ -101,6 +105,10 @@ interface LexiconState {
   parentId: string;
   /** 折叠区「例句与备注」是否展开。 */
   examplesOpen: boolean;
+  /** 「体检」面板（近形重复 + 缺释义 + 合并候选）。 */
+  healthOpen: boolean;
+  healthBusy: boolean;
+  healthRows: NearFormRow[];
   /** 批量导入弹窗。 */
   importOpen: boolean;
   /** 速查浮层。 */
@@ -140,6 +148,9 @@ export const lexicon = $state<LexiconState>({
   duplicate: null,
   parentId: '',
   examplesOpen: false,
+  healthOpen: false,
+  healthBusy: false,
+  healthRows: [],
   importOpen: false,
   lookupOpen: false,
   lookupQuery: '',
@@ -282,6 +293,7 @@ export function openLexiconEdit(card: LexiconCard | null | undefined) {
     exampleZh: first?.zh ?? '',
     source: first?.source ?? '',
     note: card.note ?? '',
+    tags: [...(card.tags ?? [])],
   };
   lexicon.mode = 'edit';
   lexicon.editing = card;
@@ -428,6 +440,7 @@ export function draftToCard(draft: LexiconDraft, id = ''): Partial<LexiconCard> 
   if (draft.romaji.trim()) card.romaji = draft.romaji.trim();
   if (draft.meaning.trim()) card.meaning = draft.meaning.trim();
   if (draft.note.trim()) card.note = draft.note.trim();
+  if (draft.tags.length) card.tags = [...draft.tags];
   // 衍生词块：带上母卡 id（新建卡才需要，编辑时母卡关系另有接口改）。
   if (!id && lexicon.parentId) card.parent_id = lexicon.parentId;
   if (draft.exampleJp.trim()) {
@@ -609,6 +622,187 @@ export function setLexiconFilter(value: LexiconFilter): void {
  */
 export function setLexiconSource(value: string): void {
   lexicon.source = value;
+}
+
+/* ---------------------------------------------------------------- 体检 */
+
+/** 跑一次体检：找出近形重复候选（纯本地比对，不联网）。 */
+export async function runLexiconHealth(): Promise<void> {
+  lexicon.healthOpen = true;
+  lexicon.healthBusy = true;
+  try {
+    const data = await api.lexiconNearForms({ limit: 40 });
+    lexicon.healthRows = data.items;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    lexicon.healthRows = [];
+  } finally {
+    lexicon.healthBusy = false;
+  }
+}
+
+export function closeLexiconHealth(): void {
+  lexicon.healthOpen = false;
+}
+
+/**
+ * 合并两个词条：保留 `keepId` 那张，把另一张的例句与遇见次数叠加过去。
+ *
+ * 「保留较长 / 标准的那条」由用户选（界面给两个按钮），这里只执行。
+ * 合并是**有损**的，所以前端必须先走 `confirmSheet`。
+ */
+export async function mergeLexiconCards(
+  keepId: string,
+  dropId: string,
+): Promise<boolean> {
+  const keep = lexicon.cards.find((item) => item.id === keepId);
+  const drop = lexicon.cards.find((item) => item.id === dropId);
+  if (!keep || !drop) return false;
+  try {
+    await api.saveLexiconCard({
+      id: keep.id,
+      term: keep.term,
+      examples: [...(keep.examples ?? []), ...(drop.examples ?? [])].slice(0, 10),
+      meaning: keep.meaning?.trim() || drop.meaning?.trim() || '',
+      note: [keep.note, drop.note].filter(Boolean).join('\n'),
+      encounters: Math.max(Number(keep.encounters ?? 1), Number(drop.encounters ?? 1)),
+    });
+    await deleteLexiconCard(drop.id);
+    await loadLexicon(true);
+    toast(`已把「${drop.term}」并进「${keep.term}」`);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/** 把两张卡设为「关联词」（不改内容，只建立横向关系）。 */
+export async function relateLexiconCards(aId: string, bId: string): Promise<boolean> {
+  const a = lexicon.cards.find((item) => item.id === aId);
+  const b = lexicon.cards.find((item) => item.id === bId);
+  if (!a || !b) return false;
+  try {
+    await api.saveLexiconCard({
+      id: a.id,
+      term: a.term,
+      related_ids: Array.from(new Set([...(a.related_ids ?? []), b.id])),
+    });
+    await api.saveLexiconCard({
+      id: b.id,
+      term: b.term,
+      related_ids: Array.from(new Set([...(b.related_ids ?? []), a.id])),
+    });
+    await loadLexicon(true);
+    toast(`已把「${a.term}」与「${b.term}」设为关联词`);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/* ---------------------------------------------------------------- 闪卡复习 */
+
+/** 一条近形重复候选。 */
+export interface NearFormRow {
+  left_id: string;
+  left_term: string;
+  right_id: string;
+  right_term: string;
+  similarity: number;
+  /** true = 前缀关系（派生），建议设为关联词而不是合并。 */
+  prefix: boolean;
+}
+
+/** 复习弹窗的当前状态。 */
+export const lexiconReview = $state({
+  open: false,
+  /** 当前这一张（按 `reviewOrder` 排好的序列里的第几张）。 */
+  index: 0,
+  /** 出题顺序（卡片 id）。 */
+  order: [] as string[],
+  /** 翻面了没。 */
+  flipped: false,
+  busy: false,
+});
+
+/** 打开复习：按调度排好序，取出要复习的卡片 id 序列。 */
+export function openLexiconReview(scope: 'all' | 'repeated' | 'family' = 'all'): void {
+  const rows = visibleLexiconCards();
+  const pool =
+    scope === 'repeated'
+      ? rows.filter((card) => Number(card.encounters ?? 1) >= 2)
+      : rows;
+  const ordered = reviewOrder(
+    pool.map((card) => ({
+      id: card.id,
+      term: card.term ?? '',
+      meaning: card.meaning ?? '',
+      romaji: card.romaji ?? '',
+      encounters: Number(card.encounters ?? 1),
+      mastery: Number(card.mastery ?? 0),
+      review_count: Number(card.review_count ?? 0),
+    })),
+  );
+  lexiconReview.order = ordered.map((row) => row.id);
+  lexiconReview.index = 0;
+  lexiconReview.flipped = false;
+  lexiconReview.open = lexiconReview.order.length > 0;
+  if (!lexiconReview.open) toast('这个范围里没有可复习的词条', 'warn');
+}
+
+export function closeLexiconReview(): void {
+  lexiconReview.open = false;
+}
+
+/** 复习当前这张（翻面）。 */
+export function flipLexiconReview(): void {
+  lexiconReview.flipped = !lexiconReview.flipped;
+}
+
+/** 给当前这张打分（1 没记住 / 2 模糊 / 3 熟了），写回掌握度并翻到下一张。 */
+export async function gradeLexiconReview(grade: 1 | 2 | 3): Promise<void> {
+  const id = lexiconReview.order[lexiconReview.index];
+  const card = lexicon.cards.find((item) => item.id === id);
+  if (!card) {
+    advanceLexiconReview();
+    return;
+  }
+  const mastery = nextMastery(Number(card.mastery ?? 0), grade);
+  const nextAt = nextReviewAt(Number(card.mastery ?? 0), grade, Date.now() / 1000);
+  lexiconReview.busy = true;
+  try {
+    await api.saveLexiconCard({
+      id: card.id,
+      term: card.term,
+      mastery,
+      review_count: Number(card.review_count ?? 0) + 1,
+      next_review_at: nextAt,
+    });
+    await loadLexicon(true);
+  } catch (err) {
+    toast((err as Error).message, 'error');
+  } finally {
+    lexiconReview.busy = false;
+  }
+  advanceLexiconReview();
+}
+
+function advanceLexiconReview(): void {
+  if (lexiconReview.index + 1 >= lexiconReview.order.length) {
+    lexiconReview.open = false;
+    toast('这一轮复习完成');
+    return;
+  }
+  lexiconReview.index += 1;
+  lexiconReview.flipped = false;
+}
+
+/** 朗读一张卡的词条（系统 TTS，零外网请求）。 */
+export function speakCard(card: LexiconCard | null | undefined): void {
+  if (!card?.term) return;
+  speakJapanese(card.term);
 }
 
 /* ---------------------------------------------------------------- 词族（衍生词块） */

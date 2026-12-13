@@ -194,6 +194,13 @@ const STRUCTURAL_CLASSES = [
   'menu-item', // 菜单项（多数已带 role="menuitem"，这里兜底）
   'sb-item', // 侧栏项（整行可点，不是动作按钮）
   'op-row', // 结构操作行（整行可点）
+  'lx-tag', // 词库收录面板的快捷标签胶囊（13px 高，压在折叠区里，换 MacButton 会撑高面板）
+  'lx-tag-link', // 同一折叠区里的一行小字链接（「一键转成标签」）
+  'parent-badge', // 词卡上的母卡角标（↳ 耳舐め，点击定位母卡，10px）
+  'family-pill', // 词卡底角的「衍生 N」轻胶囊（17px 高，卡内零增高约束）
+  'ex-src', // 例句出处小字（同片时可点跳回核对台试听，10px）
+  'flash-flip', // 闪卡复习的「看答案」大按钮（居中主操作，不是一枚 24px 图标按钮）
+  'grade', // 闪卡复习的三档评分按钮（1/2/3 横排，宽度按文字）
 ];
 
 function bareActionButtons() {

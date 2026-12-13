@@ -21,6 +21,7 @@
   import {
     IconButton,
     MacButton,
+    ModalSheet,
     SegmentedControl,
     SelectControl,
     type SegmentOption,
@@ -42,11 +43,21 @@
     localRomaji,
     lexiconSourceOptions,
     nextIncompleteCard,
+    closeLexiconHealth,
+    closeLexiconReview,
+    flipLexiconReview,
+    gradeLexiconReview,
+    lexiconReview,
     openLexiconCapture,
     openLexiconEdit,
+    openLexiconReview,
+    mergeLexiconCards,
+    relateLexiconCards,
+    runLexiconHealth,
     openLexiconImport,
     openLexiconNew,
     saveInlineMeaning,
+    speakCard,
     searchLexiconCards,
     familyIndex,
     captureDerivedFrom,
@@ -306,7 +317,23 @@
   }
 </script>
 
-<svelte:window onclick={() => (exportMenu = false)} />
+<svelte:window
+  onclick={() => (exportMenu = false)}
+  onkeydown={(e: KeyboardEvent) => {
+    // 闪卡复习的键盘手势：Space 翻面，1/2/3 记录（只在复习弹窗开着时接管）。
+    if (!lexiconReview.open) return;
+    if (e.key === ' ' || e.key === 'Spacebar') {
+      e.preventDefault();
+      flipLexiconReview();
+      return;
+    }
+    if (!lexiconReview.flipped) return;
+    if (e.key === '1' || e.key === '2' || e.key === '3') {
+      e.preventDefault();
+      void gradeLexiconReview(Number(e.key) as 1 | 2 | 3);
+    }
+  }}
+/>
 
 <main class="lex-page" data-lex-page>
   <header class="lex-head">
@@ -327,6 +354,24 @@
           补齐罗马音（{missingRomaji}）
         </MacButton>
       {/if}
+      <MacButton
+        size="sm"
+        title="体检：找近形重复（くっぽり / くっぽりと）、缺释义，可一键合并或设为关联词"
+        data-lex-health-open
+        onclick={() => void runLexiconHealth()}
+      >
+        <Icon name="sparkle" size={11} />
+        体检
+      </MacButton>
+      <MacButton
+        size="sm"
+        title="沉浸式闪卡复习：随机乱序、Space 翻面、1/2/3 记录掌握度"
+        data-lex-review-open
+        onclick={() => openLexiconReview('all')}
+      >
+        <Icon name="book" size={11} />
+        开始复习
+      </MacButton>
       <MacButton size="sm" title="批量粘贴导入" data-lex-import-open onclick={openLexiconImport}>
         <Icon name="tray" size={11} />
         导入
@@ -627,6 +672,14 @@
                   <Icon name="copy" size={11} />
                 </IconButton>
                 <IconButton
+                  label="朗读词条"
+                  hint="系统日语语音"
+                  small
+                  onclick={() => speakCard(card)}
+                >
+                  <Icon name="speaker" size={11} />
+                </IconButton>
+                <IconButton
                   label="添加衍生词块"
                   hint="挂在这张卡下"
                   small
@@ -795,7 +848,246 @@
   </div>
 </main>
 
+<!-- 体检：近形重复候选 + 缺释义，一键合并或设为关联词 -->
+<ModalSheet
+  bind:open={lexicon.healthOpen}
+  title="词库体检"
+  subtitle="近形重复（只差标点或一两个字）、缺释义的词条都在这里"
+  width={680}
+  onclose={closeLexiconHealth}
+>
+  <div class="health" data-lex-health>
+    {#if lexicon.healthBusy}
+      <p class="flash">正在比对…</p>
+    {:else if !lexicon.healthRows.length}
+      <p class="flash">没有发现近形重复，词库挺干净的。</p>
+    {:else}
+      {#each lexicon.healthRows as row (row.left_id + ':' + row.right_id)}
+        <div class="health-row" data-lex-health-row>
+          <span class="health-pair">
+            <span class="health-term">{row.left_term}</span>
+            <span class="health-vs">↔</span>
+            <span class="health-term">{row.right_term}</span>
+          </span>
+          <span class="health-sim mono">{Math.round(row.similarity * 100)}%</span>
+          {#if row.prefix}
+            <span class="health-kind">派生关系</span>
+          {/if}
+          <div class="health-acts">
+            <MacButton size="sm" variant="ghost" onclick={() => void mergeLexiconCards(row.left_id, row.right_id)}>
+              并进「{row.left_term}」
+            </MacButton>
+            <MacButton size="sm" variant="ghost" onclick={() => void mergeLexiconCards(row.right_id, row.left_id)}>
+              并进「{row.right_term}」
+            </MacButton>
+            <MacButton size="sm" variant="ghost" onclick={() => void relateLexiconCards(row.left_id, row.right_id)}>
+              设为关联词
+            </MacButton>
+          </div>
+        </div>
+      {/each}
+    {/if}
+  </div>
+
+  {#snippet footer()}
+    <div class="flash-foot-line">
+      <span class="hint">合并会删掉其中一条（不可撤销）</span>
+      <MacButton size="sm" variant="ghost" onclick={closeLexiconHealth}>关闭</MacButton>
+    </div>
+  {/snippet}
+</ModalSheet>
+
+<!-- 沉浸式闪卡复习：Space 翻面，1/2/3 记录「没记住 / 模糊 / 熟了」 -->
+<ModalSheet
+  bind:open={lexiconReview.open}
+  title="闪卡复习"
+  subtitle={`第 ${Math.min(lexiconReview.index + 1, lexiconReview.order.length)} / ${lexiconReview.order.length} 张 · 高频遇见且没掌握的排在最前`}
+  width={520}
+  onclose={closeLexiconReview}
+>
+  {@const currentId = lexiconReview.order[lexiconReview.index]}
+  {@const current = lexicon.cards.find((item) => item.id === currentId)}
+  {#if current}
+    <div class="flash" data-lex-flash>
+      <div class="flash-term">
+        {#if lexiconReview.flipped}
+          <span class="flash-meaning">{current.meaning || '（这张还没写释义）'}</span>
+        {:else}
+          <span class="flash-jp">{current.term}</span>
+          {#if current.romaji?.trim()}
+            <span class="flash-romaji mono">{current.romaji}</span>
+          {/if}
+        {/if}
+      </div>
+      <button
+        type="button"
+        class="flash-flip"
+        data-lex-flash-flip
+        onclick={() => flipLexiconReview()}
+      >
+        {lexiconReview.flipped ? '盖回去' : '看答案（Space）'}
+      </button>
+      {#if lexiconReview.flipped}
+        <div class="flash-grades">
+          <button type="button" class="grade g1" data-lex-grade="1" onclick={() => void gradeLexiconReview(1)}>
+            1 没记住
+          </button>
+          <button type="button" class="grade g2" data-lex-grade="2" onclick={() => void gradeLexiconReview(2)}>
+            2 模糊
+          </button>
+          <button type="button" class="grade g3" data-lex-grade="3" onclick={() => void gradeLexiconReview(3)}>
+            3 熟了
+          </button>
+        </div>
+      {/if}
+      <div class="flash-foot">
+        <IconButton label="朗读词条" hint="系统日语语音" small onclick={() => speakCard(current)}>
+          <Icon name="speaker" size={11} />
+        </IconButton>
+        {#if (current.encounters ?? 1) >= 2}
+          <span class="flash-enc mono">遇见过 {current.encounters} 次</span>
+        {/if}
+      </div>
+    </div>
+  {:else}
+    <div class="flash">这一轮已经复习完了。</div>
+  {/if}
+
+  {#snippet footer()}
+    <div class="flash-foot-line">
+      <span class="hint">Space 翻面 · 1 / 2 / 3 记录</span>
+      <MacButton size="sm" variant="ghost" onclick={closeLexiconReview}>结束</MacButton>
+    </div>
+  {/snippet}
+</ModalSheet>
+
 <style>
+  /* ---- 闪卡复习（2026-12-13） ---- */
+  /* ---- 体检面板 ---- */
+  .health {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    padding: var(--sp-3) var(--sp-4);
+    max-height: 60vh;
+    overflow: auto;
+  }
+  .health-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-2);
+    border-radius: var(--rad-control);
+    background: var(--well);
+  }
+  .health-pair {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    font-family: var(--font-cue);
+    color: var(--ink);
+  }
+  .health-vs {
+    color: var(--ink-3);
+  }
+  .health-sim {
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+  }
+  .health-kind {
+    font-size: var(--fs-label);
+    color: var(--accent-text);
+  }
+  .health-acts {
+    margin-left: auto;
+    display: inline-flex;
+    gap: var(--sp-1);
+  }
+
+  .flash {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: var(--sp-4) var(--sp-4) var(--sp-3);
+    min-height: 220px;
+    justify-content: center;
+  }
+  .flash-term {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--sp-1);
+    text-align: center;
+  }
+  .flash-jp {
+    font-family: var(--font-cue);
+    font-size: 30px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .flash-romaji {
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+  }
+  .flash-meaning {
+    font-size: 20px;
+    color: var(--ink);
+  }
+  .flash-flip {
+    appearance: none;
+    border: 0.5px solid var(--line-2);
+    border-radius: var(--rad-control);
+    background: var(--well);
+    padding: var(--sp-2) var(--sp-4);
+    font: inherit;
+    font-size: var(--fs-sm);
+    color: var(--ink-2);
+    cursor: default;
+  }
+  .flash-flip:hover {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  .flash-grades {
+    display: flex;
+    gap: var(--sp-2);
+  }
+  .grade {
+    appearance: none;
+    border: 0.5px solid var(--line-2);
+    border-radius: var(--rad-control);
+    background: var(--surface);
+    padding: var(--sp-2) var(--sp-3);
+    font: inherit;
+    font-size: var(--fs-sm);
+    color: var(--ink-2);
+    cursor: default;
+  }
+  .grade:hover {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  .grade.g1:hover {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+  .flash-foot {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  .flash-enc {
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+  }
+  .flash-foot-line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+  }
+
   .lex-page {
     flex: 1;
     min-height: 0;

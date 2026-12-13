@@ -35,6 +35,7 @@
     saveLexiconDraft,
   } from '../../lib/lexicon.svelte';
   import { app } from '../../lib/store.svelte';
+  import { QUICK_TAGS, extractBracketTags, stripBracketTags } from '../../lib/lexiconReview';
 
   let termEl = $state<HTMLInputElement | null>(null);
   /** 只绑原句**段落**本身：三击 / 拖过下沿不会把按钮文案也划进选区。 */
@@ -118,6 +119,20 @@
     // 与页脚提示一致：`⌘↵` 保存，`⌘⇧↵` 保存并继续（旧实现把这两条写反了）。
     e.preventDefault();
     void save(e.shiftKey && isCue);
+  }
+
+  /** 快捷标签胶囊：点一下加/去（不填无负担）。 */
+  function toggleQuickTag(tag: string) {
+    const tags = lexicon.draft.tags;
+    lexicon.draft.tags = tags.includes(tag) ? tags.filter((item) => item !== tag) : [...tags, tag];
+  }
+
+  /** 把释义里手写的「【拟态词】」一键转成正式标签（并从释义里去掉括号）。 */
+  function adoptBracketTags() {
+    const found = extractBracketTags(lexicon.draft.meaning);
+    if (!found.length) return;
+    lexicon.draft.tags = Array.from(new Set([...lexicon.draft.tags, ...found]));
+    lexicon.draft.meaning = stripBracketTags(lexicon.draft.meaning);
   }
 
   /** 「查看旧卡」：关掉当前弹窗，直接打开命中的那张已有卡的编辑面板。 */
@@ -314,6 +329,35 @@
               oninput={(e) => (lexicon.draft.exampleZh = e.currentTarget.value)}
             ></textarea>
           </label>
+          <div class="lx-field">
+            <span class="lx-label">快捷标签（选填）</span>
+            <div class="lx-tags">
+              {#each QUICK_TAGS as tag (tag)}
+                <button
+                  type="button"
+                  class="lx-tag"
+                  class:on={lexicon.draft.tags.includes(tag)}
+                  aria-pressed={lexicon.draft.tags.includes(tag)}
+                  data-lex-tag={tag}
+                  onclick={() => toggleQuickTag(tag)}
+                >
+                  {tag}
+                </button>
+              {/each}
+            </div>
+            {#if extractBracketTags(lexicon.draft.meaning).length}
+              <p class="lx-tag-hint">
+                释义里写着「{extractBracketTags(lexicon.draft.meaning).join('」「')}」——
+                <button
+                  type="button"
+                  class="lx-tag-link"
+                  onclick={() => adoptBracketTags()}
+                >
+                  一键转成标签
+                </button>
+              </p>
+            {/if}
+          </div>
           <label class="lx-field">
             <span class="lx-label">备注（选填）</span>
             <input
@@ -434,6 +478,49 @@
     padding: 0;
     font: inherit;
     font-size: 11px;
+    color: var(--accent-text);
+    cursor: default;
+    text-decoration: underline dotted;
+  }
+
+  /* 快捷标签胶囊：极轻，点一下加/去。 */
+  .lx-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+  }
+  .lx-tag {
+    appearance: none;
+    border: 0.5px solid var(--line-2);
+    border-radius: var(--rad-pill);
+    background: transparent;
+    padding: 1px var(--sp-2);
+    font: inherit;
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    cursor: default;
+  }
+  .lx-tag:hover {
+    background: var(--well);
+    color: var(--ink-2);
+  }
+  .lx-tag.on {
+    background: var(--accent-soft);
+    border-color: transparent;
+    color: var(--accent-text);
+  }
+  .lx-tag-hint {
+    margin: 0;
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+  }
+  .lx-tag-link {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    font: inherit;
+    font-size: var(--fs-label);
     color: var(--accent-text);
     cursor: default;
     text-decoration: underline dotted;
