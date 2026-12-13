@@ -114,7 +114,9 @@ def test_upsert_same_term_keeps_one_card_and_hits(client: TestClient) -> None:
     second = _add(client, meaning="改了释义")
     assert second["id"] == first["id"]
     assert second["hits"] == 3, "编辑不该清零命中次数"
-    assert second["meaning"] == "改了释义"
+    # 2026-12-13：不带 id 的同 term 写入是「再次遇见」，释义非破坏性合并
+    # （`旧；新`），旧释义不再被静默覆盖。要整段替换请带上 id（编辑口径）。
+    assert second["meaning"] == "硬邦邦的；勃起得很厉害；改了释义"
     assert len(client.get("/api/lexicon", headers=AUTH).json()["cards"]) == 1
 
 

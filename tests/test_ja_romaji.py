@@ -95,8 +95,37 @@ def test_macos_tokenizer_reads_kanji_terms(term, expected):
 @requires_tokenizer
 def test_tokenizer_handles_phrase_without_kanji_glue():
     """语块里的格助词不连写（可读性优先），动词活用连写。"""
-    assert auto_romaji("金玉も") == "kingyoku mo"
+    assert auto_romaji("金玉も") == "kintama mo"
     assert auto_romaji("我慢汁出ちゃってるなの？") == "gaman shiru de chatteru na no?"
+
+
+@requires_tokenizer
+@pytest.mark.parametrize(
+    "term,expected",
+    [
+        # 用户 2026-12-13 实测到的四条脏读音（115 张真实词卡里挑出来的）
+        ("最初は", "saisho wa"),
+        ("身体", "karada"),
+        ("金玉も", "kintama mo"),
+        ("私も", "watashi mo"),
+        ("弱っ", "yowa"),
+    ],
+)
+def test_spoken_readings_beat_the_written_form(term, expected):
+    """助词 `は` 读 `wa`、口语词按覆写表读、词尾孤立促音不拖 `tsu`。
+
+    这三条都是**分词器给的是书面读音**（书面语确实那样念），所以只能在词边界上
+    用一张确定性的表纠回来，绝不能改成模糊启发式。
+    """
+    assert auto_romaji(term) == expected
+
+
+@requires_tokenizer
+def test_spoken_fixes_never_touch_real_words():
+    """`はな` / `はい` / `こんにちは` 的 `ha` 是实词读音，绝不能被助词规则改掉。"""
+    assert auto_romaji("はな") == "hana"
+    assert auto_romaji("はい") == "hai"
+    assert "ha" in auto_romaji("こんにちは")
 
 
 def test_fallback_without_tokenizer_only_reads_kana(monkeypatch):
