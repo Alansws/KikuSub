@@ -114,9 +114,10 @@
   >
     <div class="frame">
   {#if src}
-    <!-- 有封面图时 <video> 仍留在 DOM（声音要靠它），只是不可见。 -->
+    <!-- 有封面图或关画面时 <video> 仍留在 DOM（声音要靠它），data-video-visible 供看门狗避让。 -->
     <video
       class:hidden-by-poster={showPoster}
+      data-video-visible={!closed && !showPoster && hasVideo ? '1' : '0'}
       {@attach attach}
       bind:this={videoEl}
       {src}

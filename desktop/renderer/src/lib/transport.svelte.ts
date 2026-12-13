@@ -20,15 +20,43 @@ export const transport = $state({
   rate: 1,
 });
 
-/** 绑定 `<video>`：新元素（例如切代理后重建）沿用当前倍速。 */
+let lastPlaybackActive = false;
+let unbindPlaybackActive: (() => void) | null = null;
+
+/** 通知主进程当前是否在播放：播放期间关闭后台节流、暂停即恢复省电（同值去重）。 */
+function reportPlaybackActive(active: boolean): void {
+  const next = Boolean(active);
+  if (next === lastPlaybackActive) return;
+  lastPlaybackActive = next;
+  window.kikusub?.setPlaybackActive?.(next);
+}
+
+/** 绑定 `<video>`：新元素（例如切代理后重建）沿用当前倍速，并向主进程同步播放态。 */
 export function attachVideo(node: HTMLVideoElement): void {
+  unbindPlaybackActive?.();
   transport.video = node;
   node.playbackRate = transport.rate;
   node.preservesPitch = true;
+  const onPlay = () => reportPlaybackActive(true);
+  const onStop = () => reportPlaybackActive(false);
+  node.addEventListener('play', onPlay);
+  node.addEventListener('pause', onStop);
+  node.addEventListener('ended', onStop);
+  reportPlaybackActive(!node.paused && !node.ended);
+  unbindPlaybackActive = () => {
+    node.removeEventListener('play', onPlay);
+    node.removeEventListener('pause', onStop);
+    node.removeEventListener('ended', onStop);
+    reportPlaybackActive(false);
+  };
 }
 
 export function detachVideo(node: HTMLVideoElement): void {
-  if (transport.video === node) transport.video = null;
+  if (transport.video === node) {
+    unbindPlaybackActive?.();
+    unbindPlaybackActive = null;
+    transport.video = null;
+  }
 }
 
 function mediaDuration(): number {

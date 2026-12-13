@@ -93,29 +93,43 @@ const EVAL = String.raw`
       health: health(),
     };
 
-    // ── 2) 正常播放 2 秒：currentTime 单调增长，且没有 reload ─────────────────
+    // ── 2) 正常播放 + 播放中回跳：currentTime 单调增长，且零 nudge / 零 reload ───
+    const origHasFocus = document.hasFocus.bind(document);
+    // 截图模式用 showInactive()，hasFocus 默认为 false；这里模拟真实前台焦点，
+    // 以便看门狗处于活跃状态并验证回跳不误杀、真冻结能触发无音频代价 nudge。
+    document.hasFocus = () => true;
     await press(' ', { code: 'Space', wait: 120 });
     const samples = [];
-    for (let i = 0; i < 8; i += 1) {
+    for (let i = 0; i < 6; i += 1) {
       samples.push(video().currentTime);
       await sleep(250);
     }
+    // 模拟播放中回跳 10 秒再续播 3.5 秒（旧代码必在 +1.5s nudge、+3.0s reload）
+    const beforeBack = { ...health() };
+    video().currentTime = Math.max(1, video().currentTime - 10);
+    await sleep(3600);
+    const afterBack = { ...health() };
     const playing = {
       monotonic: samples.every((t, i) => i === 0 || t >= samples[i - 1] - 1e-6),
-      advanced: samples[samples.length - 1] - samples[0] > 1.0,
-      reload: health().reload,
+      advanced: samples[samples.length - 1] - samples[0] > 0.8,
+      reload: afterBack.reload,
+      backJumpNudge: afterBack.nudge - beforeBack.nudge,
+      backJumpReload: afterBack.reload - beforeBack.reload,
       paused: video().paused,
     };
     await press(' ', { code: 'Space', wait: 150 });
 
-    // ── 3) 冻结 currentTime 模拟「字幕在走、画面不动」：必须触发 nudge ──────────
+    // ── 3) 冻结 currentTime 模拟「字幕在走、画面不动」：前台触发无音频代价 nudge ──
     const node = video();
     const frozenAt = node.currentTime;
     const descriptor = Object.getOwnPropertyDescriptor(node, 'currentTime');
+    let nudgeTimeWrites = 0;
     Object.defineProperty(node, 'currentTime', {
       configurable: true,
       get: () => frozenAt,
-      set: () => {},
+      set: () => {
+        nudgeTimeWrites += 1;
+      },
     });
     const nudgeBefore = health().nudge;
     await press(' ', { code: 'Space', wait: 120 }); // 重新开播，让看门狗采样
@@ -123,13 +137,15 @@ const EVAL = String.raw`
     const stall = {
       nudgeBefore,
       nudgeAfter: health().nudge,
+      nudgeTimeWrites,
       reload: health().reload,
       gaveUp: health().giveUp,
       frozenAt,
     };
-    // 还原真实 currentTime，别把后续截图弄成黑屏
+    // 还原真实 currentTime 与 hasFocus，别把后续截图弄成黑屏
     if (descriptor) Object.defineProperty(node, 'currentTime', descriptor);
     else delete node.currentTime;
+    document.hasFocus = origHasFocus;
     await sleep(300);
 
     return JSON.stringify({ burst, playing, stall });
@@ -234,8 +250,13 @@ check('连点结束后已经解出画面（readyState ≥ 2）', result.burst.re
 check('正常播放 2 秒 currentTime 单调增长', result.playing.monotonic && result.playing.advanced, result.playing);
 check('正常播放期间不触发 reload（不误伤缓冲）', result.playing.reload === 0, result.playing);
 check(
-  '冻结画面 6 秒内看门狗触发 nudge',
-  result.stall.nudgeAfter > result.stall.nudgeBefore,
+  '播放中回跳 10 秒续播 3.6 秒零 nudge 零 reload（P-R1A）',
+  result.playing.backJumpNudge === 0 && result.playing.backJumpReload === 0,
+  result.playing,
+);
+check(
+  '冻结画面 6 秒内看门狗触发无音频代价 nudge（不写 currentTime）',
+  result.stall.nudgeAfter > result.stall.nudgeBefore && result.stall.nudgeTimeWrites === 0,
   result.stall,
 );
 check('单次停滞不直接 give-up', result.stall.gaveUp === 0, result.stall);

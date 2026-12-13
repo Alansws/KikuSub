@@ -571,6 +571,7 @@
   // 采样只在播放时跑（暂停 0 定时器），判定逻辑在 lib/videoHealth.ts。
   const stallProbe = createVideoStallProbe({
     getVideo: () => video,
+    hasVideo: () => Boolean(app.media?.has_video),
     onStall: (action, detail) => {
       logEvent(action === 'give-up' ? 'error' : 'warn', `video-${action === 'give-up' ? 'stall' : 'recover'}`, detail);
       if (action === 'give-up') toast('画面解码停滞，可尝试重新打开或压制代理', 'error');
@@ -1534,7 +1535,8 @@
         videoFailed = false;
         play.duration = el.duration || duration;
         const t = play.time;
-        if (t > 0.2) el.currentTime = t;
+        // 探针发起的 video.load() 会自行恢复 currentTime，这里让位避免双重 seek 冲刷音频。
+        if (t > 0.2 && !stallProbe.reloading) el.currentTime = t;
         // 现场的恢复 effect 等这个开关：metadata 之前 seek 会被浏览器丢掉
         videoMetaReady = true;
       }}

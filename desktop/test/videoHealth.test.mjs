@@ -1,13 +1,15 @@
 /**
- * 视频停滞看门狗（C2 §2.4.2 治 A/B）。
+ * 视频停滞看门狗（2026-12-13 Q3 · Audio-First 窄范围守护）。
  *
- * 锁死六件事：
- *   1. **双轨判活**：「字幕在走、画面不动」（currentTime 涨、totalVideoFrames 不动）必须判停滞；
- *   2. 单轨（纯音频 / 封面图）只看 currentTime，不能因为没帧数就误判；
- *   3. 分级恢复 nudge → reload → give-up，reload 必须带回 {t, playing, rate}；
- *   4. 暂停 / 播完 / 后台一律复位且**绝不 reload**（后台听声音不能被 reload 打断）；
- *   5. seeking 宽限 4s、readyState<2 宽限 6s 内不动作；
- *   6. nudge 目标夹紧 [0, duration]，片尾 < 0.1s 时改为后退一帧。
+ * 锁死八件事：
+ *   1. **双轨判活**：「字幕在走、画面不动」（currentTime 涨、totalVideoFrames 不动）2.5s 后触发无音频代价 nudge；
+ *   2. **纯音频永不介入**（`hasVideo: false`）——无论停滞还是回跳，零 nudge / 零 reload；
+ *   3. **封面图 / 关画面 / 失焦一律停表**（`visible: false` / `hidden: true`），零 nudge / 零 reload；
+ *   4. **回跳自愈**（P-R1A）：播放中回跳 20s 再续播 10s，零 nudge / 零 reload；
+ *   5. 分级恢复 nudge（2.5s）→ reload（2.5s，带回 `{t, playing, rate}`）→ 两次无效后 give-up；
+ *   6. 暂停 / 播完 / 后台一律复位且绝不 reload；
+ *   7. seeking 宽限 4s、readyState<2 宽限 6s 内不动作；
+ *   8. 恢复健康后 reload 计数归零。
  */
 
 import assert from 'node:assert/strict';
@@ -30,6 +32,7 @@ function sample(overrides = {}) {
     videoFrames: 0,
     hasVideo: true,
     hidden: false,
+    visible: true,
     duration: 100,
     playbackRate: 1,
     ...overrides,
@@ -73,19 +76,20 @@ test('正常播放（时间与帧数一起走）：一直 none', () => {
   assert.equal(state.reloads, 0);
 });
 
-test('双轨判活：字幕在走、画面帧数不动 → 1.5s 后 nudge', () => {
+test('双轨判活：字幕在走、画面帧数不动 → 2.5s 后 nudge（且标 reason=frames-frozen）', () => {
   const rows = [];
-  for (let i = 0; i <= 6; i += 1) {
+  for (let i = 0; i <= 8; i += 1) {
     rows.push(sample({ now: i * 500, currentTime: i * 0.5, videoFrames: 100 }));
   }
-  const { actions } = feed(createVideoHealthState(), rows);
-  // i=0 建基线，i=1 起判停滞；stallSince=500，i=4（2000ms）时满 1500ms
-  assert.deepEqual(actions, ['none', 'none', 'none', 'none', 'nudge', 'none', 'none']);
+  const { actions, state } = feed(createVideoHealthState(), rows);
+  // i=0 建基线，i=1（500ms）起判停滞；i=6（3000ms）满 2500ms 触发 nudge
+  assert.deepEqual(actions, ['none', 'none', 'none', 'none', 'none', 'none', 'nudge', 'none', 'none']);
+  assert.equal(state.reason, 'frames-frozen');
 });
 
 test('画面与时间都停住：nudge → reload（带恢复点）→ 两次无效后 give-up', () => {
   const rows = [];
-  for (let i = 0; i <= 40; i += 1) {
+  for (let i = 0; i <= 60; i += 1) {
     rows.push(sample({ now: i * 500, currentTime: 10, videoFrames: 100, playbackRate: 1.5 }));
   }
   const { actions, state } = feed(createVideoHealthState(), rows);
@@ -95,6 +99,7 @@ test('画面与时间都停住：nudge → reload（带恢复点）→ 两次无
   assert.equal(actions.filter((a) => a === 'reload').length, VIDEO_HEALTH_THRESHOLDS.maxReloads);
   assert.equal(actions.filter((a) => a === 'give-up').length, 1, 'give-up 只发一次');
   assert.equal(state.stage, 'gaveup');
+  assert.equal(state.reason, 'time-frozen');
 });
 
 test('reload 的恢复点记下 currentTime / 播放态 / 倍速', () => {
@@ -108,7 +113,7 @@ test('reload 的恢复点记下 currentTime / 播放态 / 倍速', () => {
   };
   const res = assessVideoHealth(
     stalled,
-    sample({ now: 3000, currentTime: 10, videoFrames: 100, playbackRate: 1.75 }),
+    sample({ now: 3500, currentTime: 10, videoFrames: 100, playbackRate: 1.75 }),
   );
   assert.equal(res.action, 'reload');
   assert.deepEqual(res.state.resume, { t: 10, playing: true, rate: 1.75 });
@@ -128,7 +133,7 @@ test('give-up 之后不再自动重试', () => {
   assert.equal(res.action, 'none');
 });
 
-test('暂停 / 播完 / 后台：一律 none 并复位，绝不 reload', () => {
+test('暂停 / 播完 / 后台 / 纯音频 / 封面或关画面：一律 none 并复位，绝不 reload', () => {
   const stalled = {
     ...createVideoHealthState(),
     lastAt: 0,
@@ -138,13 +143,90 @@ test('暂停 / 播完 / 后台：一律 none 并复位，绝不 reload', () => {
     stage: 'nudged',
     reloads: 1,
   };
-  for (const patch of [{ paused: true }, { ended: true }, { hidden: true }]) {
-    const res = assessVideoHealth(stalled, sample({ now: 9000, currentTime: 10, videoFrames: 100, ...patch }));
+  for (const patch of [
+    { paused: true },
+    { ended: true },
+    { hidden: true },
+    { hasVideo: false },
+    { visible: false },
+  ]) {
+    const res = assessVideoHealth(
+      stalled,
+      sample({ now: 9000, currentTime: 10, videoFrames: 100, ...patch }),
+    );
     assert.equal(res.action, 'none', `${JSON.stringify(patch)} 不许触发恢复动作`);
     assert.equal(res.state.stage, 'ok');
     assert.equal(res.state.reloads, 0);
     assert.equal(res.state.resume, null);
   }
+});
+
+test('P-R1A 回归：播放中回跳 20s 后连续播放 10s，零 nudge 零 reload（绝不毒化 lastTime）', () => {
+  const rows = [];
+  // 先正常播到 420s
+  for (let i = 0; i <= 4; i += 1) {
+    rows.push(sample({ now: i * 500, currentTime: 418 + i * 0.5, videoFrames: 1000 + i * 15, duration: 900 }));
+  }
+  // 用户点回 400s 听前文（本地 SSD seek < 20ms，轮询未采到 seeking=true），再连续播放 10s
+  for (let j = 0; j <= 20; j += 1) {
+    rows.push(
+      sample({
+        now: 2500 + j * 500,
+        currentTime: 400 + j * 0.5,
+        videoFrames: 1060 + j * 15,
+        duration: 900,
+      }),
+    );
+  }
+  const { actions, state } = feed(createVideoHealthState(), rows);
+  assert.deepEqual(
+    actions.filter((a) => a !== 'none'),
+    [],
+    '回跳后流畅播放绝不能触发 nudge 或 reload',
+  );
+  assert.equal(state.reloads, 0);
+  assert.equal(state.stage, 'ok');
+});
+
+test('P-R1B 回归：纯音频（hasVideo=false）即便回跳或卡住 15 秒也零 nudge 零 reload', () => {
+  const rows = [];
+  for (let i = 0; i <= 30; i += 1) {
+    rows.push(
+      sample({
+        now: i * 500,
+        currentTime: i < 5 ? 420 : 400,
+        videoFrames: undefined,
+        hasVideo: false,
+        duration: 900,
+      }),
+    );
+  }
+  const { actions, state } = feed(createVideoHealthState(), rows);
+  assert.deepEqual(
+    actions.filter((a) => a !== 'none'),
+    [],
+  );
+  assert.equal(state.reloads, 0);
+});
+
+test('P-R1C 回归：封面图 / 关画面（visible=false）帧数不涨 15 秒也零 nudge 零 reload', () => {
+  const rows = [];
+  for (let i = 0; i <= 30; i += 1) {
+    rows.push(
+      sample({
+        now: i * 500,
+        currentTime: 10 + i * 0.5,
+        videoFrames: 100,
+        hasVideo: true,
+        visible: false,
+      }),
+    );
+  }
+  const { actions } = feed(createVideoHealthState(), rows);
+  assert.deepEqual(
+    actions.filter((a) => a !== 'none'),
+    [],
+  );
 });
 
 test('缓冲宽限：readyState < 2 六秒内只标 buffering，不判停滞', () => {
@@ -163,7 +245,7 @@ test('缓冲宽限：readyState < 2 六秒内只标 buffering，不判停滞', (
 
 test('缓冲超过 6 秒仍不动：进入分级恢复', () => {
   const rows = [];
-  for (let i = 0; i <= 20; i += 1) {
+  for (let i = 0; i <= 25; i += 1) {
     rows.push(sample({ now: i * 500, currentTime: 10, videoFrames: 100, readyState: 1 }));
   }
   const { actions } = feed(createVideoHealthState(), rows);
@@ -177,37 +259,6 @@ test('seek 宽限 4 秒：seek 中不判停滞', () => {
   }
   const { actions } = feed(createVideoHealthState(), rows);
   assert.deepEqual(actions, new Array(8).fill('none'));
-});
-
-test('nudge 目标夹紧在 [0, duration]；片尾 < 0.1s 改为后退一帧', () => {
-  function nudgeAt(currentTime, duration) {
-    const state = {
-      ...createVideoHealthState(),
-      lastAt: 0,
-      lastTime: currentTime,
-      lastFrames: 100,
-      stallSince: 100, // 已经停滞 1.9s（now=2000）
-    };
-    const res = assessVideoHealth(
-      state,
-      sample({ now: 2000, currentTime, videoFrames: 100, duration }),
-    );
-    assert.equal(res.action, 'nudge');
-    return res.state.nudgeTarget;
-  }
-  assert.ok(Math.abs(nudgeAt(10, 100) - 10.04) < 1e-9, '常规：往前推 40ms');
-  assert.equal(nudgeAt(9.95, 10), 9.91, '片尾：往后推会被夹住，改成退一帧');
-  assert.equal(nudgeAt(100, 10), 10, '越界：夹到 duration');
-  assert.equal(nudgeAt(0, 0), 0.04, '时长未知时不做上界夹紧');
-});
-
-test('单轨（纯音频 / 封面图）：只看 currentTime，没有帧数也不误判', () => {
-  const rows = [];
-  for (let i = 0; i <= 8; i += 1) {
-    rows.push(sample({ now: i * 500, currentTime: i * 0.5, videoFrames: undefined, hasVideo: false }));
-  }
-  const { actions } = feed(createVideoHealthState(), rows);
-  assert.deepEqual(actions.filter((a) => a !== 'none'), []);
 });
 
 test('恢复健康后 reload 计数归零（下次停滞重新从 nudge 开始）', () => {

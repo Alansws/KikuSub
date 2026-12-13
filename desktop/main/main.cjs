@@ -101,9 +101,6 @@ const SHOT = windowmode.resolveShotOptions(process.argv, process.env);
 const SHOT_PATH = SHOT.shotPath;
 const SHOT_DELAY_MS = SHOT.delayMs;
 const SHOT_SIZE = IS_DEV && SHOT_PATH && SHOT.size ? SHOT.size : null;
-if (windowmode.shouldMuteShotAudio({ shotPath: SHOT_PATH, env: process.env })) {
-  app.commandLine.appendSwitch('mute-audio');
-}
 
 // 无窗口铁律（AGENTS.md §0.5）：开发模式默认不弹窗，截图模式永不弹窗。
 // 判定本身是纯函数（desktop/main/windowmode.cjs），这里只负责按结果执行。
@@ -112,7 +109,6 @@ const WINDOW_MODE = windowmode.resolveWindowMode({
   shotPath: SHOT_PATH,
   env: process.env,
 });
-
 // 取证全程静音：断言只读 DOM 状态，出声是纯干扰（判定与开关语义见 windowmode.cjs）。
 if (windowmode.shouldMuteShotAudio({ shotPath: SHOT_PATH, env: process.env })) {
   app.commandLine.appendSwitch('mute-audio');
@@ -1395,6 +1391,10 @@ ipcMain.on('window:set-appearance', (_e, appearance) => {
   } catch {
     /* 外观写盘失败不影响本次切换 */
   }
+});
+
+ipcMain.on('playback:set-active', (_e, active) => {
+  if (win && !win.isDestroyed() && !SHOT_PATH) win.webContents.setBackgroundThrottling(!active);
 });
 
 // ---------------------------------------------------------------------------

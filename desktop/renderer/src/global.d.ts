@@ -205,6 +205,8 @@ declare global {
       /** 报告「当前打开的媒体」：退出清理据此认出「当前影片的代理」（默认保留）。 */
       setCurrentMedia(mediaPath: string): void;
       setAppearance(appearance: 'auto' | 'light' | 'dark'): void;
+      /** 通知主进程播放态：播放时临时关闭 backgroundThrottling，暂停即恢复省电。 */
+      setPlaybackActive?(active: boolean): void;
       getSetupState(): Promise<SetupState>;
       completeSetup(modelsDir: string): Promise<{ ok: boolean; modelsDir: string }>;
       pickModelsDir(): Promise<string | null>;

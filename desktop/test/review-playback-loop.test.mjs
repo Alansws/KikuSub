@@ -261,11 +261,16 @@ test('放大后跟随：播放头出窗就平移视窗', () => {
   assert.equal(view.start, 80);
 });
 
-// ---------------------------------------------------------------- 前后台恢复（C2 §2.4.3）
+// ---------------------------------------------------------------- Audio-First 前后台恢复（2026-12-13 Q3）
 //
-// 现场：切后台 30 秒回来画面停在旧帧（Chromium 视频合成层不重绘），要等下一次 seek
-// 才「自己好」。这里锁死四条：被系统暂停过要重新起播、离开够久才微 seek（否则音频
-// 顿挫）、离开前是暂停就绝不起播、解绑后一个监听器都不许留。
+// 现场：切去 Chrome 再 ⌘Tab 切回来，经常听出「某一个音被重复播放」——根因是旧代码
+// 在 onForeground 写了 `node.currentTime += 0.001` 冲刷了音频管线。
+// 这里锁死五条：
+//   1. 切后台任意时长回来，绝不写入 `currentTime`（seeking 写入次数恒为 0）；
+//   2. 纯音频（totalVideoFrames 恒为 0 / 无 getVideoPlaybackQuality）回来同样绝不写 `currentTime`；
+//   3. 被系统暂停过仍会重新起播，但同样绝不写 `currentTime`；
+//   4. 离开前是暂停、或 `bgPlaying` 消费后多出 focus 事件，绝不自动起播；
+//   5. 回前台通知看门狗重置基线、唤醒帧泵，解绑后一个监听器都不留。
 
 function fakeHost(hidden = false) {
   const listeners = new Map();
@@ -294,17 +299,27 @@ function fakeHost(hidden = false) {
 
 function fakeNode(overrides = {}) {
   const host = fakeHost();
+  let time = overrides.currentTime ?? 10;
+  let seeks = 0;
   const node = {
     ...host,
     readyState: 4,
     error: null,
     paused: false,
     ended: false,
-    currentTime: 10,
     duration: 100,
-    /** 解码帧数：`onForeground` 用它判「画面有没有冻住」。 */
     frames: 0,
     plays: 0,
+    get seeks() {
+      return seeks;
+    },
+    get currentTime() {
+      return time;
+    },
+    set currentTime(v) {
+      time = v;
+      seeks += 1;
+    },
     getVideoPlaybackQuality() {
       return { totalVideoFrames: node.frames };
     },
@@ -315,6 +330,18 @@ function fakeNode(overrides = {}) {
     },
     ...overrides,
   };
+  if ('currentTime' in overrides) {
+    // 保留 getter/setter 计数能力，只覆写初始值
+    Object.defineProperty(node, 'currentTime', {
+      get: () => time,
+      set: (v) => {
+        time = v;
+        seeks += 1;
+      },
+      enumerable: true,
+      configurable: true,
+    });
+  }
   return node;
 }
 
@@ -334,7 +361,7 @@ function fakePump() {
   return pump;
 }
 
-/** 接管 Date.now，模拟「离开 30 秒」。 */
+/** 接管 Date.now，模拟离开任意时长。 */
 function withClock(startMs) {
   const real = Date.now;
   let now = startMs;
@@ -349,7 +376,7 @@ function withClock(startMs) {
   };
 }
 
-test('后台 30 秒回来：被系统暂停过就重新起播，并做一次微 seek 逼重绘', () => {
+test('后台 30 秒回来：被系统暂停过就重新起播，但绝不写 currentTime（0 次 seek）', () => {
   const clock = withClock(1_000_000);
   try {
     const node = fakeNode();
@@ -361,105 +388,87 @@ test('后台 30 秒回来：被系统暂停过就重新起播，并做一次微 
     vis.hidden = true;
     vis.emit('visibilitychange'); // 进后台，此刻还在播
     node.paused = true; // 系统随后把播放暂停了
-    // 帧数停在离开时的 0：解码器确实没再出帧（画面会停在旧帧上）。
     clock.advance(30_000);
     vis.hidden = false;
     vis.emit('visibilitychange'); // 回前台
 
     assert.equal(node.plays, 1, '必须重新起播');
-    assert.ok(Math.abs(node.currentTime - 10.001) < 1e-9, '微 seek 逼合成层重绘');
+    assert.equal(node.seeks, 0, 'Audio-First：回前台绝不写 currentTime');
+    assert.equal(node.currentTime, 10);
     assert.ok(pump.kicks > 0, '回前台要唤醒帧泵');
   } finally {
     clock.restore();
   }
 });
 
-test('后台期间解码帧数还在涨：一个 currentTime 都不许写（否则音频重放一小段）', () => {
+test('P-R2 回归：切后台任意时长（400ms / 3s / 30s / 5min），视频与纯音频回来 seek 次数恒为 0', () => {
   const clock = withClock(1_500_000);
   try {
-    const node = fakeNode();
-    const pump = fakePump();
-    const vis = fakeHost(false);
-    const win = fakeHost(false);
-    bindVideoFramePump(node, pump, vis, win);
+    for (const cfg of [
+      { label: '视频继续解码', framesAfter: 62 },
+      { label: '视频被遮挡帧数未涨', framesAfter: 0 },
+      { label: '纯音频 totalVideoFrames=0', framesAfter: 0, videoWidth: 0 },
+      { label: '纯音频无 getVideoPlaybackQuality', framesAfter: 0, getVideoPlaybackQuality: undefined },
+    ]) {
+      for (const awayMs of [400, 3_000, 30_000, 300_000]) {
+        const node = fakeNode(cfg);
+        const pump = fakePump();
+        const vis = fakeHost(false);
+        const win = fakeHost(false);
+        bindVideoFramePump(node, pump, vis, win);
 
-    vis.hidden = true;
-    vis.emit('visibilitychange');
-    node.frames = 62; // 后台继续解码：实测 2.6s 从 32 涨到 94
-    node.currentTime = 13.6;
-    clock.advance(2_600);
-    vis.hidden = false;
-    vis.emit('visibilitychange');
+        win.emit('blur');
+        vis.hidden = true;
+        vis.emit('visibilitychange');
+        node.frames = cfg.framesAfter;
+        clock.advance(awayMs);
+        vis.hidden = false;
+        vis.emit('visibilitychange');
+        win.emit('focus');
 
-    assert.equal(node.currentTime, 13.6, '画面没冻，写 currentTime 只会让 AAC 当前帧重放');
-    assert.equal(node.plays, 0, '本来就在播，不需要再 play()');
-    assert.ok(pump.kicks > 0);
+        assert.equal(node.seeks, 0, `${cfg.label} 离开 ${awayMs}ms 回来不许写 currentTime`);
+        assert.equal(node.plays, 0, '本来就在播，不需要再 play()');
+      }
+    }
   } finally {
     clock.restore();
   }
 });
 
-test('拿不到解码帧数（纯音频 / 老 API）：保守起见仍然微 seek', () => {
-  const clock = withClock(1_700_000);
-  try {
-    const node = fakeNode({ getVideoPlaybackQuality: undefined });
-    const pump = fakePump();
-    const vis = fakeHost(false);
-    const win = fakeHost(false);
-    bindVideoFramePump(node, pump, vis, win);
+test('blur 之后系统暂停再发 visibilitychange(hidden)：不覆盖最初的 bgPlaying，回前台仍能续播', () => {
+  const node = fakeNode();
+  const pump = fakePump();
+  const vis = fakeHost(false);
+  const win = fakeHost(false);
+  bindVideoFramePump(node, pump, vis, win);
 
-    vis.hidden = true;
-    vis.emit('visibilitychange');
-    clock.advance(3_000);
-    vis.hidden = false;
-    vis.emit('visibilitychange');
+  win.emit('blur'); // 离开时正在播
+  node.paused = true; // 窗口被遮挡后系统暂停
+  vis.hidden = true;
+  vis.emit('visibilitychange');
 
-    assert.ok(Math.abs(node.currentTime - 10.001) < 1e-9);
-  } finally {
-    clock.restore();
-  }
+  vis.hidden = false;
+  vis.emit('visibilitychange');
+  win.emit('focus');
+
+  assert.equal(node.plays, 1, 'blur 时在播，回来应恢复播放');
+  assert.equal(node.seeks, 0, '恢复播放时不写 currentTime');
 });
 
-test('回前台通知停滞看门狗重置基线（否则一回来就 nudge 40ms）', () => {
-  const clock = withClock(1_800_000);
-  try {
-    const node = fakeNode();
-    const pump = fakePump();
-    const vis = fakeHost(false);
-    const win = fakeHost(false);
-    let restarts = 0;
-    bindVideoFramePump(node, pump, vis, win, { onForeground: () => (restarts += 1) });
+test('回前台通知停滞看门狗重置基线', () => {
+  const node = fakeNode();
+  const pump = fakePump();
+  const vis = fakeHost(false);
+  const win = fakeHost(false);
+  let restarts = 0;
+  bindVideoFramePump(node, pump, vis, win, { onForeground: () => (restarts += 1) });
 
-    vis.hidden = true;
-    vis.emit('visibilitychange');
-    vis.hidden = false;
-    vis.emit('visibilitychange');
-    assert.equal(restarts, 1);
-  } finally {
-    clock.restore();
-  }
-});
-
-test('快速 Cmd-Tab（< 2s）不写 currentTime：音频不许出现可听顿挫', () => {
-  const clock = withClock(2_000_000);
-  try {
-    const node = fakeNode();
-    const pump = fakePump();
-    const vis = fakeHost(false);
-    const win = fakeHost(false);
-    bindVideoFramePump(node, pump, vis, win);
-
-    vis.hidden = true;
-    vis.emit('visibilitychange');
-    clock.advance(400);
-    vis.hidden = false;
-    vis.emit('visibilitychange');
-
-    assert.equal(node.currentTime, 10, '短暂切窗不许写 currentTime');
-    assert.equal(node.plays, 0, '本来就在播，不需要再 play()');
-  } finally {
-    clock.restore();
-  }
+  vis.hidden = true;
+  vis.emit('visibilitychange');
+  vis.hidden = false;
+  vis.emit('visibilitychange');
+  assert.equal(restarts, 1);
+  assert.equal(node.seeks, 0);
 });
 
 test('blur / focus 与 visibilitychange 同效；离开前是暂停就绝不起播', () => {
@@ -476,7 +485,7 @@ test('blur / focus 与 visibilitychange 同效；离开前是暂停就绝不起�
     win.emit('focus');
 
     assert.equal(node.plays, 0, '离开前是暂停的，回来不许自动起播');
-    assert.equal(node.currentTime, 10, '没在播就不做微 seek');
+    assert.equal(node.seeks, 0);
   } finally {
     clock.restore();
   }
@@ -491,14 +500,14 @@ test('bgPlaying 消费后清零：多出来的 focus 事件不会把暂停的播
     const win = fakeHost(false);
     bindVideoFramePump(node, pump, vis, win);
 
-    // 一次完整的「后台 5s → 回前台」：本来在播，只需微 seek，不需要 play()
+    // 一次完整的「后台 5s → 回前台」：本来在播，0 play、0 seek
     vis.hidden = true;
     vis.emit('visibilitychange');
     clock.advance(5_000);
     vis.hidden = false;
     vis.emit('visibilitychange');
     assert.equal(node.plays, 0);
-    assert.ok(Math.abs(node.currentTime - 10.001) < 1e-9);
+    assert.equal(node.seeks, 0);
 
     // 回前台后用户手动暂停，此时又来一次 focus（没有新的 blur）：绝不能自动起播
     node.paused = true;

@@ -90,6 +90,8 @@ contextBridge.exposeInMainWorld('kikusub', {
   // 外观偏好 → 原生 vibrancy / 红绿灯跟着明暗走；
   // 传的是偏好（auto/light/dark），主进程在 auto 时设 nativeTheme.themeSource='system'
   setAppearance: (appearance) => ipcRenderer.send('window:set-appearance', appearance),
+  // 播放期间临时关闭后台节流：切去浏览器对台本时视频轨不休眠，暂停即恢复空闲省电
+  setPlaybackActive: (active) => ipcRenderer.send('playback:set-active', Boolean(active)),
 
   // 首次启动向导 / 模型目录
   getSetupState: () => ipcRenderer.invoke('setup:get'),
