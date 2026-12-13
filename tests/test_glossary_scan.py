@@ -174,6 +174,17 @@ def test_scan_weights_dual_engine_disagreement(cues, alt_cues):
     assert "双引擎分歧" in hit["reason"] or "首音节" in hit["reason"]
 
 
+def test_scan_never_flags_the_canonical_spelling_itself():
+    """`私の名前はエリ` 里的 `エリ` 就是规范写法：**不是**疑似误听。
+
+    实测踩过：这条会被自己的读音 1.0 命中，白占一条待审队列。
+    队列一旦混进「本来就是对」的句子，用户就再也不会相信它。
+    """
+    cues = [_cue(1, 0.0, "私の名前はエリ"), _cue(2, 5.0, "エリちゃんはここだ")]
+    result = glossary_scan.scan_entities(cues, _entities())
+    assert result["phonetic"] == [], result["phonetic"]
+
+
 def test_scan_drops_trailing_grammar_particles(cues, alt_cues):
     """句尾 `かな` 的读音与 `かんな` 只差 0.05：不滤就把正常句子全捞进来。"""
     result = glossary_scan.scan_entities(cues, _entities(), alt_cues=alt_cues)

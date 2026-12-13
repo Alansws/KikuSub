@@ -571,6 +571,11 @@ def _phonetic_hit(
     for word, word_romaji, position in _iter_word_windows(text):
         if not word_romaji:
             continue
+        # 已经是规范写法 / 已知别名：这是**正确**的句子，不是疑似误听。
+        # 实测踩过：`私の名前はエリ`（canonical 就是 `エリ`）在夹具上被自己的
+        # 读音 1.0 命中，白占一条待审队列——这类假阳性会直接摧毁队列的可信度。
+        if word == entity.canonical or word in entity.aliases:
+            continue
         if _is_grammar_tail(word, text, position):
             continue
         # 两个口径取最大：假名读音（用户填了 reading 时最准）与词级罗马音。
