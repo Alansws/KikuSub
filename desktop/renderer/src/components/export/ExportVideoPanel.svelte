@@ -200,6 +200,19 @@
     if (stillMode && exporter.mode === 'copy') setExportMode('burn');
   });
 
+  /**
+   * 静态封面的分辨率默认「原始」：画框已经按封面比例贴合，输出尺寸就该等于封面
+   * 偶化后的真实尺寸（1600×1200 就出 1600×1200）。只在换片后自动做一次，
+   * 之后用户手动选 1080p 不会被抢回去。
+   */
+  let stillAutoResolution = '';
+  $effect(() => {
+    const id = app.media?.id ?? '';
+    if (!stillMode || !id || stillAutoResolution === id) return;
+    stillAutoResolution = id;
+    if (exporter.resolution !== 'source') setExportResolution('source');
+  });
+
   /** 折叠头 / 帧率行副标题：只在真的改帧率时才占位。 */
   const fpsSummary = $derived(
     exporter.fpsMode === 'source'
