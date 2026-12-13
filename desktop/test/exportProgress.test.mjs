@@ -133,3 +133,59 @@ test('terminalPatch：done 置 100 并带结果，error 带原因，cancelled �
   });
   assert.equal(terminalPatch({ type: 'progress' }), null);
 });
+
+test('遥测：progress_pct 给小数百分比，且单调不减', () => {
+  const first = applyProgressEvent(EMPTY, { percent: 90, progress_pct: 90.97 });
+  assert.equal(first.telemetry.percentFloat, 90.97);
+  const back = applyProgressEvent(first, { percent: 90, progress_pct: 90.12 });
+  assert.equal(back.telemetry.percentFloat, 90.97, 'ffmpeg 回退一行不能让百分比倒退');
+  const forward = applyProgressEvent(back, { percent: 91, progress_pct: 91.4 });
+  assert.equal(forward.telemetry.percentFloat, 91.4);
+});
+
+test('遥测：fps / 均帧 / 倍速 / 体积 / 阶段 / 目标文件名都透传', () => {
+  const next = applyProgressEvent(EMPTY, {
+    percent: 50,
+    progress_pct: 50.25,
+    fps: 114.66,
+    avg_fps: 130.73,
+    speed_x: 4.78,
+    total_size: 142819320,
+    bitrate_kbps: 6842.3,
+    out_s: 312,
+    elapsed_s: 65,
+    target_name: 'ep01.hevc.mp4',
+    phase_index: 2,
+    phase_total: 2,
+    phase_label: '视频编码',
+  });
+  const t = next.telemetry;
+  assert.equal(t.fps, 114.66);
+  assert.equal(t.avgFps, 130.73);
+  assert.equal(t.speedX, 4.78);
+  assert.equal(t.writtenBytes, 142819320);
+  assert.equal(t.bitrateKbps, 6842.3);
+  assert.equal(t.targetName, 'ep01.hevc.mp4');
+  assert.equal(t.phaseIndex, 2);
+  assert.equal(t.phaseTotal, 2);
+  assert.equal(t.phaseLabel, '视频编码');
+  // 总时长由「已编秒数 / 百分比」反推（后端不必额外透传 duration）
+  assert.ok(Math.abs(t.totalS - (312 * 100) / 50.25) < 0.01);
+});
+
+test('遥测：缺字段保留上一次，暂停态可下发', () => {
+  const first = applyProgressEvent(EMPTY, {
+    percent: 40,
+    fps: 100,
+    target_name: 'a.mp4',
+    phase_index: 1,
+    phase_total: 2,
+  });
+  const second = applyProgressEvent(first, { percent: 41, paused: true });
+  assert.equal(second.telemetry.fps, 100);
+  assert.equal(second.telemetry.targetName, 'a.mp4');
+  assert.equal(second.telemetry.phaseIndex, 1);
+  assert.equal(second.telemetry.paused, true);
+  // run 的形状保持不变（既有 11 条断言依赖它）
+  assert.deepEqual(Object.keys(second.run).sort(), ['batchIndex', 'batchLabel', 'batchTotal', 'etaS']);
+});

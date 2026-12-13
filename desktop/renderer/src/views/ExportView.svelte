@@ -12,7 +12,7 @@
    * 组件分工见 `components/export/`：`ExportMonitor` / `ExportTrimTimeline` /
    * `ExportScopePopover` / `ExportVideoPanel` / `ExportStyleInline` / `ExportSubtitlePanel`。
    */
-  import { onDestroy, onMount, untrack } from 'svelte';
+  import { onDestroy, onMount, tick, untrack } from 'svelte';
   import Icon from '../components/Icon.svelte';
   import ExportMonitor from '../components/export/ExportMonitor.svelte';
   import ExportScopePopover from '../components/export/ExportScopePopover.svelte';
@@ -93,7 +93,10 @@
     syncExportLangTrack,
     syncExportOutDir,
   } from '../lib/exportDefaults.svelte';
-  import { batchLabel, etaLabel } from '../lib/exportProgress';
+  import { batchLabel, etaLabel, telemetryOf } from '../lib/exportProgress';
+  import { resetExportOutputName, setExportOutputName } from '../lib/exportFilenameState.svelte';
+  import { pipelineText } from '../lib/exportTelemetryText';
+  import { pauseExport, resumeExport } from '../lib/exportRunControl.svelte';
 import { estimateState } from '../lib/estimateState.svelte';
   import {
     exportSubtitle,
@@ -103,7 +106,7 @@ import { estimateState } from '../lib/estimateState.svelte';
     runSubtitleExport,
   } from '../lib/exportSubtitle.svelte';
   import { exportSpec, exportSpecLabel } from '../lib/exportSpec';
-  import { mediaSpec } from '../lib/mediaSpec';
+  import { mediaSpec, sourceSpecLine } from '../lib/mediaSpec';
   import { isTypingTarget } from '../lib/typing';
 
   type InspectorTab = 'video' | 'subtitle';
@@ -137,10 +140,11 @@ import { estimateState } from '../lib/estimateState.svelte';
   const sourceSummary = $derived.by(() => {
     const m = app.media;
     if (!m || !m.has_video) return '';
+    // E6：源文件规格给全（分辨率 · 帧率 · 编码位深 · 源码率 · HDR · 音频），
+    // 与 HandBrake 的「源文件」栏同密度；方向交给 `mediaSpec` 的 orientation 位。
+    const line = sourceSpecLine(m);
     const spec = mediaSpec(m);
-    const parts = [spec.resolution, spec.orientation, spec.fpsLabel].filter(Boolean);
-    if (m.is_hdr) parts.push(m.hdr_format || 'HDR');
-    return parts.join(' · ');
+    return spec.orientation && spec.orientation !== '横屏' ? `${line} · ${spec.orientation}` : line;
   });
 
   function setMode(key: string) {
@@ -500,6 +504,27 @@ import { estimateState } from '../lib/estimateState.svelte';
 
   // 进度卡的两段读数：文案格式化在 lib/exportProgress.ts（纯函数，有单测）。
   const etaText = $derived(etaLabel(exporter.run.etaS));
+  /** HandBrake 级遥测（fps / 均帧 / 倍速 / 已写体积 / 阶段 / 目标文件名）。 */
+  const telemetry = $derived(telemetryOf(exporter));
+  /**
+   * 输出文件名预览（E5）：后端 `plan.planned_filename` 是唯一真相，
+   * 用户手填 `exporter.outputName` 时先乐观显示它（plan 回来再对齐）。
+   */
+  const plannedFilename = $derived(plan?.planned_filename ?? '');
+  const filenamePreview = $derived(exporter.outputName || plannedFilename || '按默认规则生成');
+  let editingName = $state(false);
+  let nameDraft = $state('');
+  let nameInput = $state<HTMLInputElement | null>(null);
+
+  function beginEditName() {
+    nameDraft = exporter.outputName || plannedFilename.replace(/\.[^.]+$/, '');
+    editingName = true;
+    void tick().then(() => nameInput?.select());
+  }
+  function commitName() {
+    setExportOutputName(nameDraft);
+    editingName = false;
+  }
   const batchText = $derived(
     batchLabel(exporter.run.batchIndex, exporter.run.batchTotal, exporter.run.batchLabel),
   );
@@ -805,7 +830,12 @@ import { estimateState } from '../lib/estimateState.svelte';
         progress={exporter.progress}
         stageText={exporter.stage}
         {etaText}
+        etaS={exporter.run.etaS}
+        {telemetry}
         {batchText}
+        pipelineInfo={pipelineText(exporter.result?.pipeline)}
+        onPause={() => void pauseExport()}
+        onResume={() => void resumeExport()}
         done={exporter.result}
         error={exporter.error}
         outDir={exporter.outDir}
@@ -899,6 +929,46 @@ import { estimateState } from '../lib/estimateState.svelte';
         >
           打开
         </MacButton>
+      </div>
+      <!--
+        另存为（E5）：导出前所见即所得。只读预览 + 点一下就地编辑；
+        留空 = 回到默认模板，非法字符由 `setExportOutputName` 净化。
+      -->
+      <div class="dock-name">
+        <span class="dock-name-label">文件名</span>
+        <!--
+          一个输入框承担「预览 → 就地编辑」：`readonly` 时点一下变可写（不额外占高度，
+          也不引入第二套控件）。用 `<input>` 而不是按钮：这里天然是文本框语义。
+        -->
+        <input
+          class="name-preview mono"
+          class:custom={Boolean(exporter.outputName)}
+          class:editing={editingName}
+          value={editingName ? nameDraft : filenamePreview}
+          readonly={!editingName || exporter.running}
+          aria-label="输出文件名"
+          placeholder="留空使用默认模板"
+          title={editingName ? '回车确认，Esc 取消' : `${filenamePreview}（点击改名，留空用默认模板）`}
+          bind:this={nameInput}
+          onclick={() => {
+            if (!editingName && !exporter.running) beginEditName();
+          }}
+          oninput={(e) => {
+            if (editingName) nameDraft = e.currentTarget.value;
+          }}
+          onkeydown={(e) => {
+            if (e.key === 'Enter') commitName();
+            if (e.key === 'Escape') editingName = false;
+          }}
+          onblur={() => {
+            if (editingName) commitName();
+          }}
+        />
+        {#if exporter.outputName}
+          <MacButton variant="ghost" size="sm" onclick={resetExportOutputName} title="恢复默认文件名">
+            恢复
+          </MacButton>
+        {/if}
       </div>
       <div class="foot-summary">{dockSummary}</div>
       <div class="actions">
@@ -1073,6 +1143,58 @@ import { estimateState } from '../lib/estimateState.svelte';
   }
   .dock-dir :global(button) {
     flex: 0 0 auto;
+  }
+  /* 文件名行：预览单行省略，点一下变输入框（不占额外高度）。 */
+  .dock-name {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+  .dock-name-label {
+    flex: 0 0 auto;
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+  }
+  .name-preview {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 22px;
+    padding: 0 var(--sp-1);
+    border: 0.5px solid transparent;
+    border-radius: var(--rad-control);
+    background: transparent;
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--fs-label);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: text;
+  }
+  .name-preview:read-only {
+    cursor: text;
+  }
+  .name-preview.editing {
+    border-color: var(--line);
+    background: var(--well);
+    color: var(--ink);
+  }
+  .name-preview.custom {
+    color: var(--ink);
+    font-weight: 550;
+  }
+  .name-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 22px;
+    padding: 0 var(--sp-2);
+    border-radius: var(--rad-control);
+    border: 0.5px solid var(--line);
+    background: var(--well);
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--fs-label);
   }
   .foot-summary {
     font-size: 11px;

@@ -21,6 +21,7 @@
   } from '../ui';
   import Icon from '../Icon.svelte';
   import ExportModeCards from './ExportModeCards.svelte';
+  import ExportPresetBar from './ExportPresetBar.svelte';
   import ExportStyleInline from './ExportStyleInline.svelte';
   import { chapters } from '../../lib/chapters.svelte';
   import type {
@@ -38,6 +39,11 @@
   import { estimateExportSize } from '../../lib/exportEstimate.svelte';
   import { PRESET_QUALITY } from '../../lib/exportPresets';
   import {
+    setExportAudioCodec,
+    setExportAudioTrack,
+    setExportCfr,
+    setExportContainer,
+    setExportFpsMode,
     setExportBitrate,
     setExportBitrateRatio,
     setExportCodec,
@@ -93,7 +99,13 @@
       quality_tier?: string;
       ten_bit?: boolean;
       vt_spatial_aq?: boolean;
-      source?: { width: number; height: number; video_bitrate?: number };
+      source?: {
+        width: number;
+        height: number;
+        video_bitrate?: number;
+        /** 全部音轨（E9）：多音轨时才露出「音轨」选择行。 */
+        audio_streams?: { index: number; codec: string; lang: string; title: string; channels: number }[];
+      };
     } | null;
   } = $props();
 
@@ -122,6 +134,55 @@
   let perfList = $derived(options?.performances ?? []);
   let rateControlList = $derived(options?.rate_controls ?? []);
   let engineList = $derived(options?.encoder_engines ?? []);
+  let fpsModes = $derived(
+    options?.fps_modes ?? [
+      { key: 'source', label: '与源相同', hint: '不改帧率' },
+      { key: 'cap_30', label: '最高 30', hint: '高于 30fps 时降到 30' },
+      { key: 'cap_24', label: '最高 24', hint: '高于 24fps 时降到 24' },
+      { key: '30', label: '固定 30', hint: '一律 30fps' },
+      { key: '60', label: '固定 60', hint: '一律 60fps' },
+    ],
+  );
+  let containerList = $derived(
+    options?.containers ?? [
+      { key: 'auto', label: '自动', hint: '' },
+      { key: 'mp4', label: 'MP4', hint: '' },
+      { key: 'mkv', label: 'MKV', hint: '' },
+    ],
+  );
+  let audioCodecList = $derived(
+    options?.audio_codecs ?? [
+      { key: 'auto', label: '自动', hint: '' },
+      { key: 'aac192', label: 'AAC 192k', hint: '' },
+      { key: 'aac128', label: 'AAC 128k', hint: '' },
+      { key: 'none', label: '不要音频', hint: '' },
+    ],
+  );
+  /** 源片音轨清单：只有 ≥2 条时才露出「音轨」行（单音轨影片界面零增量）。 */
+  const audioStreams = $derived(plan?.source?.audio_streams ?? []);
+  const audioTrackOptions = $derived.by(() => {
+    const base = options?.audio_tracks ?? [
+      { key: 'auto', label: '主音轨', hint: '' },
+      { key: 'all', label: '全部音轨', hint: '' },
+      { key: 'none', label: '无音轨', hint: '' },
+    ];
+    // 每条真实音轨也给一个选项：`#2 日本語 AAC 2ch`
+    const extra = audioStreams.map((stream) => ({
+      key: String(stream.index),
+      label: `#${stream.index + 1} ${[stream.title, stream.lang, stream.codec?.toUpperCase()].filter(Boolean).join(' ')}`.trim(),
+      hint: `${stream.channels || '?'} 声道`,
+    }));
+    return [...base.filter((item) => item.key !== 'all'), ...extra, base.find((item) => item.key === 'all')!]
+      .filter(Boolean)
+      .map((item) => ({ value: item.key, label: item.label }));
+  });
+
+  /** 折叠头 / 帧率行副标题：只在真的改帧率时才占位。 */
+  const fpsSummary = $derived(
+    exporter.fpsMode === 'source'
+      ? undefined
+      : `${fpsModes.find((item) => item.key === exporter.fpsMode)?.label ?? exporter.fpsMode}${exporter.cfr ? ' · CFR' : ''}`,
+  );
 
   const burnMode = $derived(exporter.mode === 'burn');
   const copyMode = $derived(exporter.mode === 'copy');
@@ -270,6 +331,9 @@
 </script>
 
 <InsetGroup title="导出成片" rule>
+  <!-- 预设条（E4）：整套配置一步套用；出厂预设不可删，可另存为新预设。 -->
+  <ExportPresetBar />
+
   <!--
     形式 = 三张选项卡（`ExportModeCards`），不是分段控件：
     348px 下三段文字宽度不等会让选中块乱跳，`InsetRow` 的 flex 布局还会把控件
@@ -528,6 +592,92 @@
             />
           </InsetRow>
         {/if}
+
+        <!--
+          容器（E9）：MKV 可封 ASS 样式软字幕（保留字体/描边/双语排版），
+          MP4 兼容性最好但软字幕只能是 mov_text。默认「自动」= 旧行为。
+        -->
+        <InsetRow
+          label="容器"
+          info="MKV 能封 ASS 样式软字幕（字体/描边/双语排版完整保留）；MP4 兼容性最好但软字幕会丢样式。"
+          sublabel={exporter.container === 'mkv' ? 'MKV · ASS 样式软字幕' : undefined}
+          nowrap
+        >
+          <SelectControl
+            selectClass="insp-select"
+            value={exporter.container}
+            disabled={exporter.running}
+            onchange={(e) => setExportContainer(e.currentTarget.value)}
+            ariaLabel="容器"
+          >
+            {#each containerList as item (item.key)}
+              <option value={item.key}>{item.label}</option>
+            {/each}
+          </SelectControl>
+        </InsetRow>
+
+        {#if audioStreams.length > 1}
+          <!-- 多音轨才露出：单音轨影片不占一行 -->
+          <InsetRow label="音轨" info="双语影片常见「日语原声 + 国语配音」；默认只留主音轨。" nowrap>
+            <SelectControl
+              selectClass="insp-select"
+              value={exporter.audioTrack}
+              disabled={exporter.running}
+              onchange={(e) => setExportAudioTrack(e.currentTarget.value)}
+              ariaLabel="音轨选择"
+            >
+              {#each audioTrackOptions as item (item.value)}
+                <option value={item.value}>{item.label}</option>
+              {/each}
+            </SelectControl>
+          </InsetRow>
+        {/if}
+
+        <InsetRow label="音频" info="自动：源是 AAC/MP3/AC3 等可直接封装时直通（不损音质、不耗时）。" nowrap>
+          <SelectControl
+            selectClass="insp-select"
+            value={exporter.audioCodec}
+            disabled={exporter.running}
+            onchange={(e) => setExportAudioCodec(e.currentTarget.value)}
+            ariaLabel="音频编码"
+          >
+            {#each audioCodecList as item (item.key)}
+              <option value={item.key}>{item.label}</option>
+            {/each}
+          </SelectControl>
+        </InsetRow>
+
+        <!--
+          帧率（E8）：默认「与源相同」= 完全不碰，行为与旧版一致。
+          只降不升的 `cap_*` 给 59.94fps 素材省体积；`cfr` 解决手机 VFR 烧字幕的尾段微漂。
+        -->
+        <InsetRow
+          label="帧率"
+          info="与源相同最安全；「最高 30 / 24」只降不升。改帧率会关闭硬件零拷贝（需重采样）。"
+          sublabel={fpsSummary}
+          nowrap
+        >
+          <SelectControl
+            selectClass="insp-select"
+            value={exporter.fpsMode}
+            disabled={exporter.running}
+            onchange={(e) => setExportFpsMode(e.currentTarget.value)}
+            ariaLabel="帧率策略"
+          >
+            {#each fpsModes as item (item.key)}
+              <option value={item.key}>{item.label}</option>
+            {/each}
+          </SelectControl>
+        </InsetRow>
+
+        <InsetRow label="固定帧率" info="勾选后时间基恒定（CFR）；手机可变帧率录屏烧硬字幕不再尾段微漂。">
+          <ToggleSwitch
+            checked={exporter.cfr}
+            disabled={exporter.running}
+            ariaLabel="固定帧率"
+            onclick={() => setExportCfr(!exporter.cfr)}
+          />
+        </InsetRow>
 
         <InsetRow label="编码格式" info={activeCodecHint} nowrap>
           <SegmentedControl

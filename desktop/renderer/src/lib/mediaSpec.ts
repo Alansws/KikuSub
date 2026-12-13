@@ -141,3 +141,53 @@ export function mediaSpecLine(media: MediaSpecLike | null | undefined): string {
     .filter(Boolean)
     .join(' · ');
 }
+
+/**
+ * 位深标签：`yuv420p10le` → `10-bit`，8-bit 返回空串（默认值不必每次都写）。
+ *
+ * 为什么单列：10-bit 是「这素材要不要保持 HDR 原色彩」的判断依据，导出页必须能
+ * 一眼看到；但它又不是每次都需要提，所以 8-bit 时不占位。
+ */
+export function bitDepthLabel(pixFmt?: string): string {
+  const fmt = String(pixFmt || '').toLowerCase();
+  if (!fmt) return '';
+  if (fmt.includes('10')) return '10-bit';
+  if (fmt.includes('12')) return '12-bit';
+  return '';
+}
+
+/** `35.2 Mbps` / `850 kbps`；未知返回空串。 */
+export function bitrateLabel(bps?: number): string {
+  const value = Number(bps);
+  if (!Number.isFinite(value) || value <= 0) return '';
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)} Mbps`;
+  return `${Math.round(value / 1000)} kbps`;
+}
+
+/**
+ * 导出页「源文件」的完整规格串（对标 HandBrake 的 `1920x1080, 59.9401 FPS, SDR`）。
+ *
+ * 形如 `1920×1080 · 59.940 fps · H.265 10-bit · 35.2 Mbps · AAC`。
+ * 只列**有值**的项：纯音频、缺码率的老探测结果都不会留下空占位。
+ * 口径与 `mediaSpec()` 一致（帧率 3 位小数、`×` 乘号、编码 `H.264/H.265`）。
+ */
+export function sourceSpecLine(media: MediaSpecLike & {
+  pix_fmt?: string;
+  audio_codec?: string;
+  is_hdr?: boolean;
+  hdr_format?: string;
+}): string {
+  if (!media) return '';
+  const spec = mediaSpec(media);
+  const codec = [spec.codec, bitDepthLabel(media.pix_fmt)].filter(Boolean).join(' ');
+  return [
+    spec.resolution,
+    spec.fpsLabel,
+    codec,
+    bitrateLabel((media as { video_bitrate?: number }).video_bitrate),
+    media.is_hdr ? media.hdr_format || 'HDR' : '',
+    String(media.audio_codec || '').toUpperCase(),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}

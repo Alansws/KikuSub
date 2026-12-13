@@ -93,6 +93,14 @@ contextBridge.exposeInMainWorld('kikusub', {
   // 播放期间临时关闭后台节流：切去浏览器对台本时视频轨不休眠，暂停即恢复空闲省电
   setPlaybackActive: (active) => ipcRenderer.send('playback:set-active', Boolean(active)),
 
+  // 长任务 Dock 双胶囊进度（`desktop/main/dockProgress.cjs`）。
+  // 只送「已经画好的 PNG + 两行文本」，渲染层拿不到任何原生能力；
+  // 主进程在无窗口模式下整块 no-op，所以这里不必自己判断窗口模式。
+  setDockProgress: (payload) => ipcRenderer.send('dock:progress', payload ?? null),
+  dockBegin: () => ipcRenderer.send('dock:begin'),
+  /** 终态：复位图标 + 释放防休眠锁 + （窗口不在前台时）发系统通知。 */
+  dockFinish: (payload) => ipcRenderer.send('dock:finish', payload || {}),
+
   // 首次启动向导 / 模型目录
   getSetupState: () => ipcRenderer.invoke('setup:get'),
   completeSetup: (modelsDir) => ipcRenderer.invoke('setup:complete', modelsDir),

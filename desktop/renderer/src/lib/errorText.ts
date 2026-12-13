@@ -20,6 +20,7 @@ export interface ErrorLike {
 export const ERROR_TEXT: Record<string, string> = {
   JOB_BUSY: '当前有任务在跑，等它结束再试',
   JOB_NOT_FOUND: '这个任务已经结束了',
+  JOB_NOT_PAUSABLE: '只有编码中的成片导出可以暂停',
 
   SESSION_NO_CUES: '当前还没有字幕，先转写或导入一份',
   SESSION_NO_MEDIA: '还没有打开影片',

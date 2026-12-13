@@ -5,6 +5,7 @@
   import Sidebar from './components/Sidebar.svelte';
   import Toolbar from './components/Toolbar.svelte';
   import StatusBar from './components/StatusBar.svelte';
+  import DockProgressSync from './components/DockProgressSync.svelte';
   import AgentMonitorDrawer from './components/AgentMonitorDrawer.svelte';
   import GlossaryDrawer from './components/glossary/GlossaryDrawer.svelte';
   import Inspector from './components/Inspector.svelte';
@@ -966,6 +967,8 @@
 
       <AgentMonitorDrawer />
       <StatusBar {engine} />
+      <!-- 不渲染任何东西：只把导出/转写进度推到 macOS Dock（无窗口模式下主进程 no-op） -->
+      <DockProgressSync />
     </div>
   </div>
 </div>

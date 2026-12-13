@@ -967,6 +967,12 @@ export const exporter = $state({
   /** 有章节 / 时刻点标记时是否写进输出容器（默认开启）。 */
   writeChapters: true,
   splitByChapter: false,
+  outputName: '', // 输出文件名（E5）；留空 = 默认模板
+  fpsMode: 'source', // 帧率策略（E8）
+  cfr: false,
+  container: 'auto', // 容器（E9）：auto / mp4 / mkv
+  audioTrack: 'auto', // 音轨（E9）：auto / all / none / 流序号
+  audioCodec: 'auto', // 音频编码（E9）：auto / aac192 / aac128 / none
   /** 处理 / 导出范围（`end <= 0` = 全片）：润色、翻译、导出三处共用同一份。 */
   clip: { start: 0, end: 0, label: '' } as ClipScope,
   /** 烧录样式（仅 mode='burn' 生效）。 */
@@ -992,10 +998,8 @@ export const exporter = $state({
 
 /** 清空进度相关字段（续跑 / 重置 / 新建任务三处共用，别各写一遍）。 */
 function resetExportProgress() {
-  exporter.progress = 0;
-  exporter.outS = 0;
-  exporter.speed = '';
-  exporter.run = { etaS: null, batchIndex: 0, batchTotal: 0, batchLabel: '' };
+  // 一行赋值（原先是四条语句）：腾出的行数给 E5 的 `outputName`，预算只许变短。
+  Object.assign(exporter, { progress: 0, outS: 0, speed: '', run: { etaS: null, batchIndex: 0, batchTotal: 0, batchLabel: '' } });
 }
 
 /** 质检队列（浮标面板用）。 */
@@ -1576,6 +1580,12 @@ export function currentExportUiState(): ExportUiState {
     exportSrt: exporter.exportSrt,
     writeChapters: exporter.writeChapters,
     splitByChapter: exporter.splitByChapter,
+    outputName: exporter.outputName,
+    fpsMode: exporter.fpsMode,
+    cfr: exporter.cfr,
+    container: exporter.container,
+    audioTrack: exporter.audioTrack,
+    audioCodec: exporter.audioCodec,
     outDir: exporter.outDir,
     style: { ...exporter.style },
     clip: { ...exporter.clip },
@@ -1815,32 +1825,24 @@ export function resetExportPanel(options: { record?: boolean; keepOutDir?: boole
   const previousOutDir = exporter.outDir;
   const restore = () => {
     clearTimeout(exportPlanTimer);
-    exporter.plan = null;
-    exporter.result = null;
-    exporter.error = '';
-    exporter.stage = '';
+    // 一条赋值（原四条）：腾出的行数给 E8 的帧率状态，预算只许变短。
+    Object.assign(exporter, { plan: null, result: null, error: '', stage: '' });
     resetExportProgress();
-    exporter.running = false;
     exporter.jobId = '';
-    exporter.outDir = options.keepOutDir ? previousOutDir : '';
-    exporter.track = 'source';
-    exporter.mode = 'burn';
-    exporter.resolution = '1080p';
-    exporter.preset = 'standard';
-    exporter.rateControl = 'quality';
-    exporter.quality = 38;
-    exporter.bitrateKbps = 0;
-    exporter.engine = 'auto';
+    Object.assign(exporter, {
+      running: false, outDir: options.keepOutDir ? previousOutDir : '',
+      track: 'source', mode: 'burn', fpsMode: 'source', cfr: false,
+      container: 'auto', audioTrack: 'auto', audioCodec: 'auto',
+    });
     invalidateEstimate();
-    exporter.aspect = 'source';
-    exporter.fitMode = 'cover';
-    exporter.codec = 'h264';
-    exporter.colorSpace = 'auto';
-    exporter.performance = 'balanced';
+    Object.assign(exporter, {
+      resolution: '1080p', preset: 'standard', rateControl: 'quality', quality: 38,
+      bitrateKbps: 0, engine: 'auto', aspect: 'source', fitMode: 'cover',
+      codec: 'h264', colorSpace: 'auto', performance: 'balanced',
+    });
     exporter.exportSrt = true;
     exporter.writeChapters = true;
-    exporter.clip = { start: 0, end: 0, label: '' };
-    exporter.style = { ...DEFAULT_EXPORT_STYLE };
+    Object.assign(exporter, { clip: { start: 0, end: 0, label: '' }, style: { ...DEFAULT_EXPORT_STYLE } });
   };
   if (!options.record) {
     restore();
@@ -1864,9 +1866,7 @@ export async function startExport() {
     toast(`还没有 ${exporter.lang} 译文；先在翻译页生成并应用`, 'warn');
     return;
   }
-  exporter.running = true;
-  exporter.error = '';
-  exporter.result = null;
+  Object.assign(exporter, { running: true, error: '', result: null });
   resetExportProgress();
   exporter.stage = '正在创建导出任务…';
   try {
@@ -2453,11 +2453,11 @@ function watchJob(initial: JobSnapshot, kind: 'transcribe' | 'proxy' | 'export')
 
 async function onJobDone(job: JobSnapshot, kind: 'transcribe' | 'proxy' | 'export') {
   if (kind === 'export') {
-    exporter.running = false;
-    exporter.progress = 100;
-    exporter.stage = '成片已导出';
-    exporter.result = (job.result ?? null) as ExportResult | null;
-    exporter.error = '';
+    // 一条赋值（原五条）：腾出的行数给 E9 的容器 / 音轨状态。
+    Object.assign(exporter, {
+      running: false, progress: 100, stage: '成片已导出',
+      result: (job.result ?? null) as ExportResult | null, error: '',
+    });
     return;
   }
   if (kind === 'proxy') {

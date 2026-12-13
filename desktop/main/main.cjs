@@ -31,6 +31,7 @@ const launchguard = require('./launchguard.cjs');
 const skill = require('./skill.cjs');
 const cli = require('./cli.cjs');
 const windowmode = require('./windowmode.cjs');
+const dockProgress = require('./dockProgress.cjs');
 const isolation = require('./isolation.cjs');
 const { createSidecarLifecycle } = require('./sidecarLifecycle.cjs');
 const { createQuitCoordinator } = require('./quitCoordinator.cjs');
@@ -1454,16 +1455,14 @@ if (!app.requestSingleInstanceLock()) {
       mainLog(`[main] unhandledRejection ${reason && reason.stack ? reason.stack : reason}`);
     });
     buildMenu();
-    // 开发模式 Dock 默认是 Electron 图标；带上应用图标，避免和真正的
-    // Electron 进程混淆。打包后 Info.plist 会直接使用 icon.icns。
-    if (IS_DEV && process.platform === 'darwin' && app.dock) {
-      const iconPath = path.join(DESKTOP_ROOT, 'build', 'icon.png');
-      try {
-        if (fs.existsSync(iconPath)) app.dock.setIcon(iconPath);
-      } catch {
-        /* 图标问题不能挡启动 */
-      }
-    }
+    // Dock 图标 / 双胶囊进度 / 防休眠 / 完成通知统一在 dockProgress.cjs：
+    // `enabled` 绑 WINDOW_MODE.visible，无窗口模式下整块 no-op（AGENTS.md §0.5）；
+    // 退出复位也在模块内部挂好，主进程不留状态。
+    dockProgress.install({
+      ipcMain, getWindow: () => win, isDev: IS_DEV, log: mainLog,
+      iconPath: path.join(DESKTOP_ROOT, 'build', 'icon.png'),
+      enabled: WINDOW_MODE.visible && process.platform === 'darwin',
+    });
     // 不显示窗口时也别在 Dock 留图标：Dock 图标本身就是用户会看见的「弹出来」。
     if (!WINDOW_MODE.visible && process.platform === 'darwin' && app.dock) {
       try {

@@ -207,6 +207,26 @@ declare global {
       setAppearance(appearance: 'auto' | 'light' | 'dark'): void;
       /** 通知主进程播放态：播放时临时关闭 backgroundThrottling，暂停即恢复省电。 */
       setPlaybackActive?(active: boolean): void;
+      /**
+       * Dock 双胶囊进度：只送「已画好的 PNG + 两行文本」，主进程负责
+       * `app.dock.setIcon`。无窗口模式下主进程整块 no-op（AGENTS.md §0.5）。
+       */
+      setDockProgress?(payload: {
+        pngDataUrl: string;
+        percentText: string;
+        etaText: string;
+        state: 'running' | 'paused';
+        source?: 'export' | 'transcribe' | 'proxy';
+      } | null): void;
+      /** 长任务开始：持有 `prevent-app-suspension` 防休眠锁（成对释放）。 */
+      dockBegin?(): void;
+      /** 终态：复位图标 + 释放休眠锁 + （窗口不在前台时）发系统通知。 */
+      dockFinish?(payload: {
+        status: 'done' | 'error' | 'cancelled';
+        title?: string;
+        body?: string;
+        targetPath?: string;
+      }): void;
       getSetupState(): Promise<SetupState>;
       completeSetup(modelsDir: string): Promise<{ ok: boolean; modelsDir: string }>;
       pickModelsDir(): Promise<string | null>;
