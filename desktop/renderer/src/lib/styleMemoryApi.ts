@@ -182,6 +182,24 @@ export function styleMemoryApi(req: StyleReq) {
         body: JSON.stringify(body),
       }),
 
+    styleDistillLocal: (body: { profile?: string; max_items?: number }) =>
+      req<{
+        ok: boolean;
+        term_prefs: {
+          jp: string;
+          prefer: string;
+          avoid: string[];
+          requires_review: boolean;
+        }[];
+        rules: string[];
+        requires_review: boolean;
+        saved: boolean;
+        sensitive: boolean;
+      }>('/api/style-memory/distill-local', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+
     importStyleTriplets: (body: { text?: string; rows?: Record<string, unknown>[]; profile?: string }) =>
       req<{ imported: number; skipped: number; count: number; stats: StyleStats }>(
         '/api/style-memory/import',

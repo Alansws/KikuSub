@@ -49,6 +49,7 @@
     moveSelectedExamples,
     openStyleHarvest,
     openStyleImport,
+    recordCurrentPassRate,
     removeMinedDuplicates,
     runStyleMine,
     styleSources,
@@ -121,6 +122,8 @@
 
   onMount(() => {
     void loadStyleMemory(true);
+    // 打开风格库页也顺手记一次本片通过率（导出与切页之外的第三个时机）。
+    void recordCurrentPassRate();
   });
 
   function pinLabel(row: StyleExample): string {

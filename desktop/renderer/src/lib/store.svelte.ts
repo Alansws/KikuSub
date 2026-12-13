@@ -52,6 +52,7 @@ import { applyRebasedBases } from './translationBase';
 import { cleanToastText, createToast, toastClearTimer, toastSetTimer } from './toast';
 import { escapeRe } from './findMatches';
 import { leaveView, recordViewVisit } from './viewHistory.svelte';
+import * as styleBridge from './styleBridge.svelte';
 import { countPending, cueIsStale } from './translationStatus';
 import { describeRestoreReport, makeOfflineRecord } from './sessionResume';
 import * as ttsPrefs from './ttsPrefs';
@@ -1968,14 +1969,21 @@ export async function redo() {
 }
 
 export async function updateCue(index: number, patch: Partial<Cue>, label = '') {
+  const previousText = typeof patch.text === 'string' ? app.cues[index]?.text ?? '' : '';
   try {
     applyCueSnapshot(await api.patchCue(index, patch, label));
     scheduleDraftSave();
+    // 改了原文 → 同句旧文本的风格样本会过时（继续当 Few-Shot 就是教模型照错听翻）。
+    if (typeof patch.text === 'string' && previousText && patch.text !== previousText) {
+      void styleBridge.notifyStyleSourceChanged(previousText, patch.text);
+    }
   } catch (err) {
     toast((err as Error).message, 'error');
     await refreshCues();
   }
 }
+
+
 
 export async function deleteCue(index: number): Promise<boolean> {
   try {
@@ -2207,6 +2215,7 @@ export async function exportCues(
     const label = res.track === 'both' ? '双语' : res.track === 'target' ? '译文' : '原文';
     const skipped = res.skipped ? `，跳过 ${res.skipped} 条空译文` : '';
     toast(`已导出${label} ${format}：${res.path.split('/').pop()}（${res.count} 条${skipped}）`);
+    void styleBridge.recordPassRateQuietly(); // 交付即复利：记一次本片初译通过率
     return res;
   } catch (err) {
     toast((err as Error).message, 'error');

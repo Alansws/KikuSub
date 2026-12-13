@@ -16,6 +16,7 @@
 import { api, type StyleCandidate, type StyleExample, type StyleProfile, type StyleStats, type StyleTermPref } from './api';
 import { app, play, toast, translationAt, updateTranslation } from './store.svelte';
 import {
+  normalizeForMatch,
   styleListRows,
   type StyleFilterKey,
   type StyleSortKey,
@@ -57,13 +58,18 @@ function emptyDraft(profile = 'default'): StyleDraft {
   };
 }
 
-/** 挖矿给的一条词偏好建议（`requires_review` 恒真：采纳才落库）。 */
+/**
+ * 一条词偏好建议（挖矿与本机蒸馏共用）。
+ *
+ * `support` / `example_ids` 只有挖矿会给（本机蒸馏没有「出现 N 次」这个概念），
+ * 所以它们是可选的。
+ */
 export interface MineTermPref {
   jp: string;
   prefer: string;
   avoid: string[];
-  support: number;
-  example_ids: string[];
+  support?: number;
+  example_ids?: string[];
   requires_review: boolean;
 }
 
@@ -150,6 +156,11 @@ interface StyleState {
   /** 批量分组迁移的选中集合。 */
   selectedIds: string[];
   movingProfile: string;
+  /** 本机直跑蒸馏的草稿（S-B6）：勾中的才写进库。 */
+  distillLocalBusy: boolean;
+  distillPrefs: MineTermPref[];
+  distillRules: string[];
+  distillError: string;
   /** 批量导入弹窗。 */
   importOpen: boolean;
   importText: string;
@@ -204,6 +215,10 @@ export const styleMemory = $state<StyleState>({
   mineRule: '',
   selectedIds: [],
   movingProfile: '',
+  distillLocalBusy: false,
+  distillPrefs: [],
+  distillRules: [],
+  distillError: '',
   importOpen: false,
   importText: '',
   importing: false,
@@ -841,6 +856,135 @@ export async function moveSelectedExamples(profile: string): Promise<boolean> {
 
 /** 按来源影片筛出样本（实现在纯模块 `lib/styleList.ts`，可被 node --test 直接加载）。 */
 export { styleSources } from './styleList';
+
+/**
+ * 本机直跑蒸馏：让本地模型直接给出词偏好与规则草稿（不落盘）。
+ *
+ * sensitive 模式下服务端会在**发请求之前**拒绝远端地址；失败时只给一句人话。
+ */
+export async function runStyleDistillLocal(): Promise<void> {
+  styleMemory.distillLocalBusy = true;
+  styleMemory.distillError = '';
+  try {
+    const data = await api.styleDistillLocal({ profile: styleMemory.active });
+    styleMemory.distillPrefs = data.term_prefs;
+    styleMemory.distillRules = data.rules;
+  } catch (err) {
+    const detail = (err as Error).message;
+    styleMemory.distillError = detail;
+    styleMemory.distillPrefs = [];
+    styleMemory.distillRules = [];
+  } finally {
+    styleMemory.distillLocalBusy = false;
+  }
+}
+
+/** 把勾中的词偏好草稿写进库（走既有 `/term-prefs` 接口）。 */
+export async function saveDistilledPrefs(): Promise<number> {
+  let saved = 0;
+  for (const row of styleMemory.distillPrefs) {
+    const data = await api.saveStyleTermPref({
+      profile: styleMemory.active || 'default',
+      jp: row.jp,
+      prefer: row.prefer,
+      avoid: row.avoid,
+    });
+    if (data) saved += 1;
+  }
+  if (saved) {
+    styleMemory.distillPrefs = [];
+    await loadStyleMemory(true);
+    toast(`已写入 ${saved} 条词偏好 · 之后翻译会按它对齐`);
+  }
+  return saved;
+}
+
+/* ---------------------------------------------------------------- 改原文联动提醒 */
+
+/**
+ * 风格库里存着这句原文吗？（改原文后提醒同步用）
+ *
+ * 用户实测：`ごくごく` 被 ASR 听错后收了进风格库，后来在核对台把它改成
+ * `ガクガク`，风格库里那条**仍然留着错听文本**——它会继续作为 Few-Shot 喂给模型，
+ * 教模型「这么译是对的」。所以改完原文要提醒一句。
+ */
+export function findStyleByJp(jp: string, profile = ''): StyleExample[] {
+  const needle = normalizeForMatch(jp);
+  if (!needle) return [];
+  const scope = profile || styleMemory.active;
+  return styleMemory.examples.filter(
+    (row) =>
+      String(row.profile || 'default') === scope &&
+      normalizeForMatch(row.jp) === needle,
+  );
+}
+
+/**
+ * 改完原文后调用：找出同一句旧文本的风格样本，返回需要提醒的条数。
+ *
+ * 只**提醒**，不自动改——自动改会覆盖用户当初写下的对照（那可能正是他想保留的
+ * 「当时 AI 怎么翻的」）。用户点了才走 `/examples` 更新。
+ */
+export async function syncStyleAfterSourceEdit(
+  oldJp: string,
+  newJp: string,
+): Promise<number> {
+  const stale = findStyleByJp(oldJp);
+  if (!stale.length || !newJp.trim()) return 0;
+  const ids = stale.map((row) => row.id).filter(Boolean);
+  if (!ids.length) return 0;
+  try {
+    // 同步的是**原文**：译文是用户自己的终稿，不该被这次改动作动。
+    for (const id of ids) {
+      const row = styleMemory.examples.find((item) => item.id === id);
+      if (!row) continue;
+      await api.saveStyleExample({ id, jp: newJp.trim() });
+    }
+    await loadStyleMemory(true);
+    toast(`已同步 ${ids.length} 条风格样本的原文（旧文本已过时）`);
+    return ids.length;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return 0;
+  }
+}
+
+/* ---------------------------------------------------------------- 通过率快照 */
+
+/**
+ * 记下「本片的初译通过率」——复利看板的数据来源。
+ *
+ * 现状：只有「全片收割 → 批量入库」才写 `film_metrics`，走单句采集的用户
+ * 永远是 `0%`，看板看着像没积累。改成：**导出字幕 / 切走影片 / 打开风格库页**
+ * 时自动记一次（轻量、不打扰：没有 AI 初译就不记）。
+ */
+export async function recordCurrentPassRate(): Promise<boolean> {
+  const track = app.translations?.[app.trackLang];
+  const list = track?.ai_initial || [];
+  const texts = track?.texts || [];
+  let withAi = 0;
+  let accepted = 0;
+  for (let index = 0; index < list.length; index += 1) {
+    const ai = String(list[index] ?? '').trim();
+    if (!ai) continue;
+    withAi += 1;
+    const now = String(texts[index] ?? '').trim();
+    if (now === ai) accepted += 1;
+  }
+  if (!withAi) return false; // 没有 AI 初译就没有通过率可言
+  try {
+    await api.styleFilmMetrics({
+      profile: styleMemory.active || 'default',
+      total_cues: withAi,
+      ai_accepted_as_is: accepted,
+    });
+    await loadStyleMemory(true);
+    return true;
+  } catch {
+    // 通过率是附加指标：写失败不打断用户正在做的事。
+    return false;
+  }
+}
 
 export function openStyleImport(): void {
   styleMemory.importOpen = true;
