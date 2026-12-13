@@ -25,6 +25,7 @@ from core import lexicon, lexicon_ops
         ("TRACK1 开始执行强制舔耳之刑 00:10:17", "TRACK1 开始执行强制舔耳之刑"),
         ("GVH-710_restored 01:02:03", "GVH-710_restored"),
         ("DMOW-132 1:02:03", "DMOW-132"),
+        ("DMOW-132 02:03", "DMOW-132"),
         ("DMOW-132", "DMOW-132"),
         ("dmow-132.mp4 00:01:00", "dmow-132"),
         ("", ""),
