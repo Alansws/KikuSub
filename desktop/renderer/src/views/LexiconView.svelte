@@ -18,36 +18,57 @@
    */
   import { onMount, tick } from 'svelte';
   import Icon from '../components/Icon.svelte';
-  import { MacButton, SegmentedControl, SelectControl, type SegmentOption } from '../components/ui';
+  import {
+    IconButton,
+    MacButton,
+    SegmentedControl,
+    SelectControl,
+    type SegmentOption,
+  } from '../components/ui';
   import { confirmSheet } from '../lib/confirmSheet.svelte';
   import {
     addQuickEntry,
     backfillRomaji,
     copyLexiconTerm,
     deleteLexiconCard,
+    duplicateMessage,
     exportLexicon,
     fetchRomaji,
+    findDuplicate,
     isIncomplete,
     lexicon,
     lexiconStats,
     loadLexicon,
     localRomaji,
     lexiconSourceOptions,
-    markRomajiTouched,
     nextIncompleteCard,
+    openLexiconCapture,
     openLexiconEdit,
     openLexiconImport,
     openLexiconNew,
     saveInlineMeaning,
     searchLexiconCards,
+    familyIndex,
+    captureDerivedFrom,
+    segmentFamily,
     setLexiconFilter,
     setLexiconSort,
     setLexiconSource,
     visibleLexiconCards,
+    type LexiconDuplicateHint,
     type LexiconMask,
     type LexiconSort,
     type LexiconViewMode,
   } from '../lib/lexicon.svelte';
+    import {
+    acceptAutoRomaji,
+    applyManualRomaji,
+    createRomajiState,
+    planRomajiForTerm,
+    shouldApplyRomaji,
+  } from '../lib/lexiconRomaji';
+  import { isKanaOnly } from '../lib/lexiconKana';
+  import { app, play, setView } from '../lib/store.svelte';
   import type { LexiconCard } from '../lib/api';
 
   const filterOptions: SegmentOption[] = [
@@ -73,16 +94,21 @@
 
   let viewMode = $state<LexiconViewMode>('grid');
   let mask = $state<LexiconMask>('off');
+  /** 按词族归组（把「我慢する → 我慢できない → …」聚成一组对照记）。 */
+  let byFamily = $state(false);
   let exportMenu = $state(false);
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
 
   let quickTerm = $state('');
   let quickRomaji = $state('');
   let quickMeaning = $state('');
-  let quickRomajiTouched = $state(false);
   let quickBusy = $state(false);
   let quickTimer: ReturnType<typeof setTimeout> | null = null;
   let quickTermEl = $state<HTMLInputElement | null>(null);
+  /** 速记条的罗马音也走同一套状态机（与收录弹窗同源，避免两处行为漂开）。 */
+  const quickRomajiState = createRomajiState();
+  /** 速记条的重词预警（0ms 纯本地，命中已有卡就提示「这是第 N 次」）。 */
+  let quickDuplicate = $state<LexiconDuplicateHint | null>(null);
 
   /** 背诵遮罩：当前临时揭晓的卡 / 展开例句的卡 / 原地编辑中的卡。 */
   let revealed = $state<Record<string, boolean>>({});
@@ -93,6 +119,8 @@
 
   const stats = $derived(lexiconStats());
   const rows = $derived(visibleLexiconCards());
+  /** 词族索引（`parent_id → 子卡 id`）：给「衍生 N」角标与母卡定位用。 */
+  const families = $derived(familyIndex());
   const sourceOptions = $derived(lexiconSourceOptions());
   const missingRomaji = $derived(
     lexicon.cards.filter((card) => !String(card.romaji ?? '').trim()).length,
@@ -117,27 +145,42 @@
 
   /* ------------------------------------------------------------ 内联速记 */
 
+  /**
+   * 速记条词条变化：与收录弹窗共用 `planRomajiForTerm` 状态机。
+   *
+   * 旧实现在这里也用了 `quickRomajiTouched` 布尔——同一个 Bug：首次自动生成后
+   * 就再也不刷新。现在「改了词 → 重算、手改过 → 不覆盖、清空 → 交还系统」三态一致。
+   */
   function onQuickTerm(value: string) {
     quickTerm = value;
-    if (quickRomajiTouched) return;
-    const local = localRomaji(value);
-    if (local) {
-      quickRomaji = local;
+    quickDuplicate = findDuplicate(lexicon.cards, value);
+    const plan = planRomajiForTerm(quickRomajiState, value, quickRomaji, isKanaOnly(value.trim()));
+    if (!plan.compute) return;
+    if (quickTimer) clearTimeout(quickTimer);
+    if (plan.debounce <= 0) {
+      void applyQuickRomaji(value, plan.seq);
       return;
     }
-    if (quickTimer) clearTimeout(quickTimer);
-    const snapshot = value;
-    quickTimer = setTimeout(async () => {
+    quickTimer = setTimeout(() => {
       quickTimer = null;
-      if (quickRomajiTouched || quickTerm !== snapshot) return;
-      const romaji = await fetchRomaji(snapshot);
-      if (!quickRomajiTouched && quickTerm === snapshot) quickRomaji = romaji;
-    }, 150);
+      void applyQuickRomaji(value, plan.seq);
+    }, plan.debounce);
+  }
+
+  async function applyQuickRomaji(term: string, seq: number) {
+    const value = term.trim();
+    if (!value) return;
+    let romaji = localRomaji(value);
+    if (!romaji) romaji = await fetchRomaji(value);
+    if (!romaji) return;
+    if (!shouldApplyRomaji(quickRomajiState, seq, value, quickTerm, quickRomaji)) return;
+    quickRomaji = romaji;
+    acceptAutoRomaji(quickRomajiState, romaji);
   }
 
   function onQuickRomaji(value: string) {
     quickRomaji = value;
-    quickRomajiTouched = true;
+    applyManualRomaji(quickRomajiState, value);
   }
 
   async function submitQuick() {
@@ -153,7 +196,9 @@
     quickTerm = '';
     quickRomaji = '';
     quickMeaning = '';
-    quickRomajiTouched = false;
+    quickDuplicate = null;
+    quickRomajiState.manual = false;
+    quickRomajiState.lastAuto = '';
     await tick();
     quickTermEl?.focus();
   }
@@ -213,6 +258,45 @@
   async function runExport(format: 'json' | 'csv' | 'md') {
     exportMenu = false;
     await exportLexicon(format);
+  }
+
+  /** 当前核对台媒体的出处前缀（用来判断某条例句能不能跳回试听）。 */
+  const currentSource = $derived.by(() => {
+    const name = app.media?.name ?? '';
+    return name.replace(/\.[^.]+$/, '');
+  });
+
+  /** `×N` 角标的 hover 文案：多久以前遇见的。 */
+  function formatSeen(stamp: number): string {
+    const days = Math.floor((Date.now() / 1000 - Number(stamp || 0)) / 86400);
+    if (days <= 0) return '今天';
+    if (days === 1) return '昨天';
+    return `${days} 天前`;
+  }
+
+  /** 点衍生卡的母卡角标：切到母卡（用搜索把它顶到第一屏最稳）。 */
+  function locateParent(card: LexiconCard) {
+    const parent = String(card.parent_id ?? '').trim();
+    if (!parent) return;
+    const target = lexicon.cards.find((item) => item.id === parent);
+    if (target) void searchLexiconCards(target.term);
+  }
+
+  /**
+   * 例句出处可点击跳回核对台试听——**只有当前媒体相符时**才可点。
+   *
+   * 我们只知道出处是「片名 00:12:34」这种字符串（刻意不存绝对路径，跨片迁移不失效），
+   * 所以匹配不到当前媒体时宁可不给跳转，也不跳到一个猜出来的位置。
+   */
+  function jumpToExample(source: string) {
+    const match = /(\d{1,2}):(\d{2}):(\d{2})\s*$/.exec(source);
+    if (!match) return;
+    const seconds =
+      Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
+    const at = app.cues.findIndex((cue) => cue.start <= seconds && seconds < cue.end);
+    if (at < 0) return;
+    setView('review');
+    play.selected = at;
   }
 
   function maskClass(card: LexiconCard, field: 'term' | 'meaning'): boolean {
@@ -357,6 +441,30 @@
     </MacButton>
   </section>
 
+  {#if quickDuplicate}
+    {@const hint = quickDuplicate}
+    <div class="dup-banner" class:near={hint.kind === 'near'} data-lex-dup>
+      <Icon name="info" size={11} />
+      <span>{duplicateMessage(hint, quickTerm)}</span>
+      {#if hint.kind === 'near'}
+        <MacButton size="sm" variant="ghost" onclick={() => onQuickTerm(hint.term)}>
+          改回「{hint.term}」
+        </MacButton>
+      {:else}
+        <MacButton
+          size="sm"
+          variant="ghost"
+          onclick={() => {
+            const card = lexicon.cards.find((item) => item.id === hint.id);
+            if (card) openLexiconEdit(card);
+          }}
+        >
+          查看旧卡
+        </MacButton>
+      {/if}
+    </div>
+  {/if}
+
   <section class="controls" aria-label="查找与展示">
     <div class="search">
       <Icon name="search" size={12} />
@@ -427,6 +535,17 @@
     {/if}
 
     <div class="right-controls">
+      <MacButton
+        size="sm"
+        active={byFamily}
+        title={byFamily ? '收起词族分组，回到平铺复习' : '按词族归组，把衍生词块挂在母卡下'}
+        ariaPressed={byFamily}
+        data-lex-family
+        onclick={() => (byFamily = !byFamily)}
+      >
+        <Icon name="family" size={11} />
+        按词族
+      </MacButton>
       <SegmentedControl
         options={viewOptions}
         value={viewMode}
@@ -461,8 +580,26 @@
       </div>
     {:else if viewMode === 'grid'}
       <div class="grid">
-        {#each rows as card (card.id)}
-          <article class="card" class:is-masked={mask !== 'off'} data-lex-card={card.id}>
+        {#each segmentFamily(rows, byFamily) as entry (entry.card.id)}
+          {@const card = entry.card}
+          <article
+            class="card"
+            class:is-masked={mask !== 'off'}
+            class:derived={entry.depth > 0}
+            data-lex-card={card.id}
+            data-lex-depth={entry.depth}
+          >
+            {#if entry.depth > 0 && entry.parentTerm}
+              <button
+                type="button"
+                class="parent-badge"
+                title="定位母卡「{entry.parentTerm}」"
+                onclick={() => locateParent(card)}
+              >
+                <Icon name="corner-down-right" size={9} />
+                {entry.parentTerm}
+              </button>
+            {/if}
             <div class="card-head">
               <h2
                 class="term"
@@ -472,34 +609,34 @@
               >
                 {maskClass(card, 'term') ? '•••••' : card.term}
               </h2>
+              {#if (card.encounters ?? 1) >= 2}
+                <span
+                  class="encounter-badge mono"
+                  title="遇见过 {card.encounters} 次{card.last_seen_at
+                    ? ` · 最近：${formatSeen(card.last_seen_at)}`
+                    : ''}"
+                >
+                  ×{card.encounters}
+                </span>
+              {/if}
               <div class="card-acts">
-                <button
-                  type="button"
-                  class="mini"
-                  title="编辑词条"
-                  aria-label="编辑词条"
-                  onclick={() => openLexiconEdit(card)}
-                >
+                <IconButton label="编辑词条" small onclick={() => openLexiconEdit(card)}>
                   <Icon name="pencil" size={11} />
-                </button>
-                <button
-                  type="button"
-                  class="mini"
-                  title="复制词条"
-                  aria-label="复制词条"
-                  onclick={() => void copyLexiconTerm(card)}
-                >
+                </IconButton>
+                <IconButton label="复制词条" small onclick={() => void copyLexiconTerm(card)}>
                   <Icon name="copy" size={11} />
-                </button>
-                <button
-                  type="button"
-                  class="mini danger"
-                  title="删除词条"
-                  aria-label="删除词条"
-                  onclick={() => void removeCard(card)}
+                </IconButton>
+                <IconButton
+                  label="添加衍生词块"
+                  hint="挂在这张卡下"
+                  small
+                  onclick={() => captureDerivedFrom(card)}
                 >
+                  <Icon name="family" size={11} />
+                </IconButton>
+                <IconButton label="删除词条" small onclick={() => void removeCard(card)}>
                   <Icon name="trash" size={11} />
-                </button>
+                </IconButton>
               </div>
             </div>
 
@@ -546,6 +683,17 @@
                   {card.examples[0].source}
                 </span>
               {/if}
+              {#if families[card.id]?.length}
+                <button
+                  type="button"
+                  class="family-pill"
+                  title="这个母卡下有 {families[card.id].length} 条衍生词块，点击只看这一族"
+                  onclick={() => byFamily = true}
+                >
+                  <Icon name="family" size={9} />
+                  衍生 {families[card.id].length}
+                </button>
+              {/if}
               {#if exampleLine(card) || card.note}
                 <button
                   type="button"
@@ -556,20 +704,37 @@
                   <Icon name={openExamples[card.id] ? 'chevron-down' : 'chevron-right'} size={9} />
                   {openExamples[card.id]
                     ? '收起'
-                    : exampleLine(card)
-                      ? '例句'
-                      : '备注'}
+                    : (card.examples?.length ?? 0) > 1
+                      ? `例句 (${card.examples.length})`
+                      : exampleLine(card)
+                        ? '例句'
+                        : '备注'}
                 </button>
               {/if}
             </div>
             {#if openExamples[card.id] && (exampleLine(card) || card.note)}
               <div class="example">
-                {#if card.examples?.[0]?.jp}
-                  <p class="ex-jp">{card.examples[0].jp}</p>
-                {/if}
-                {#if card.examples?.[0]?.zh}
-                  <p class="ex-zh">{card.examples[0].zh}</p>
-                {/if}
+                {#each card.examples ?? [] as example, index (index)}
+                  {#if example.jp}
+                    <p class="ex-jp">{example.jp}</p>
+                  {/if}
+                  {#if example.zh}
+                    <p class="ex-zh">{example.zh}</p>
+                  {/if}
+                  {#if example.source}
+                    <button
+                      type="button"
+                      class="ex-src"
+                      title={example.source === currentSource
+                        ? '跳回核对台这一句试听'
+                        : '这条例句属于另一部片，只能在核对台打开它时跳转'}
+                      disabled={example.source !== currentSource}
+                      onclick={() => jumpToExample(example.source)}
+                    >
+                      {example.source}
+                    </button>
+                  {/if}
+                {/each}
                 {#if card.note}
                   <p class="ex-note">{card.note}</p>
                 {/if}
@@ -616,24 +781,12 @@
             {/if}
             <span class="r-source">{card.examples?.[0]?.source || ''}</span>
             <div class="card-acts">
-              <button
-                type="button"
-                class="mini"
-                title="编辑词条"
-                aria-label="编辑词条"
-                onclick={() => openLexiconEdit(card)}
-              >
+              <IconButton label="编辑词条" small onclick={() => openLexiconEdit(card)}>
                 <Icon name="pencil" size={11} />
-              </button>
-              <button
-                type="button"
-                class="mini danger"
-                title="删除词条"
-                aria-label="删除词条"
-                onclick={() => void removeCard(card)}
-              >
+              </IconButton>
+              <IconButton label="删除词条" small onclick={() => void removeCard(card)}>
                 <Icon name="trash" size={11} />
-              </button>
+              </IconButton>
             </div>
           </div>
         {/each}
@@ -939,6 +1092,63 @@
     transform: translateY(-1px);
     box-shadow: var(--shadow-pop);
   }
+  /* 衍生卡：左侧一道细导引线 + 缩进，一眼看出它属于上面那张母卡。 */
+  .card.derived {
+    margin-left: 14px;
+    border-left: 2px solid var(--accent-soft);
+  }
+  .parent-badge {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    font: inherit;
+    font-size: var(--fs-mono);
+    color: var(--ink-3);
+    cursor: default;
+  }
+  .parent-badge:hover {
+    color: var(--accent-text);
+  }
+  /* 「衍生 N」轻胶囊：母卡底角，点一下切到词族视图。 */
+  .family-pill {
+    appearance: none;
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 0 6px;
+    height: 17px;
+    border-radius: var(--rad-pill);
+    border: 0.5px solid var(--line-2);
+    background: var(--fill);
+    font: inherit;
+    font-size: var(--fs-mono);
+    color: var(--ink-2);
+    cursor: default;
+  }
+  .family-pill:hover {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  /* `×3` 遇见角标：等宽数字，不抢标题的视觉重量。 */
+  .encounter-badge {
+    flex: 0 0 auto;
+    align-self: flex-start;
+    margin-top: var(--sp-1);
+    padding: 0 5px;
+    height: 16px;
+    display: inline-flex;
+    align-items: center;
+    border-radius: var(--rad-chip);
+    background: var(--well);
+    font-size: var(--fs-mono);
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
   .card-head {
     display: flex;
     align-items: flex-start;
@@ -973,26 +1183,7 @@
   .row:hover .card-acts {
     opacity: 1;
   }
-  .mini {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    width: 22px;
-    height: 22px;
-    border-radius: 5px;
-    display: grid;
-    place-items: center;
-    color: var(--ink-3);
-    cursor: default;
-  }
-  .mini:hover {
-    background: var(--fill);
-    color: var(--ink);
-  }
-  .mini.danger:hover {
-    color: var(--danger);
-    background: var(--danger-soft);
-  }
+
   .romaji {
     align-self: flex-start;
     display: inline-flex;
@@ -1131,6 +1322,45 @@
     margin-top: 3px !important;
     color: var(--ink-3);
     font-size: 11px !important;
+  }
+  /* 例句出处：能与当前媒体对上时可点（跳回核对台试听），否则灰着只做说明。 */
+  .ex-src {
+    appearance: none;
+    margin-top: var(--sp-1);
+    border: 0;
+    background: transparent;
+    padding: 0;
+    font: inherit;
+    font-size: var(--fs-mono);
+    color: var(--accent-text);
+    cursor: default;
+  }
+  .ex-src:disabled {
+    color: var(--ink-3);
+    cursor: default;
+  }
+  .ex-src:not(:disabled):hover {
+    text-decoration: underline;
+  }
+
+  /* 速记条的重词预警：与收录弹窗同一种柔和横幅（不是错误，不报警色）。 */
+  .dup-banner {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 6px var(--sp-3);
+    border-radius: var(--rad-control);
+    background: var(--accent-soft);
+    border: 0.5px solid var(--line-2);
+    font-size: var(--fs-label);
+    color: var(--ink-2);
+  }
+  .dup-banner.near {
+    background: var(--well);
+  }
+  .dup-banner > span {
+    flex: 1 1 auto;
+    min-width: 0;
   }
 
   .rows {

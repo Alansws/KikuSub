@@ -115,6 +115,13 @@
     // 「任务报告」：一页带折角的报告纸 + 两行正文（与 doc 区分开：doc 是导入的稿子）
     report:
       '<path d="M9 1.8H4.2A1.4 1.4 0 0 0 2.8 3.2v9.6a1.4 1.4 0 0 0 1.4 1.4h7.6a1.4 1.4 0 0 0 1.4-1.4V5.6z"/><path d="M9 1.8v3.8h4.2"/><path d="M5.2 8.2h5.6"/><path d="M5.2 10.8h3.6"/>',
+    // 收录弹窗的重词预警条（2026-12-13）：一枚描边的信息圆，不用感叹号——这不是错误。
+    info: '<circle cx="8" cy="8" r="6"/><path d="M8 7.2v4.2"/><circle cx="8" cy="4.9" r=".85" fill="currentColor" stroke="none"/>',
+    // 「衍生自母卡」（2026-12-13）：一条折角箭头，语义是「从上面那条派生的」。
+    'corner-down-right': '<path d="M3.4 3.4v4.2a2 2 0 0 0 2 2h6.2"/><path d="M9.6 7.6l2.2 2-2.2 2"/>',
+    // 词族角标（2026-12-13）：三格层级，指「这张卡下面还挂着衍生卡」。
+    family:
+      '<rect x="5.6" y="1.8" width="4.8" height="3.4" rx="1"/><rect x="1.6" y="10.8" width="4.2" height="3.4" rx="1"/><rect x="10.2" y="10.8" width="4.2" height="3.4" rx="1"/><path d="M8 5.2v3.1"/><path d="M3.7 8.3h8.6"/><path d="M3.7 8.3v2.5"/><path d="M12.3 8.3v2.5"/>',
   };
 
   const FILL: Record<string, string> = {

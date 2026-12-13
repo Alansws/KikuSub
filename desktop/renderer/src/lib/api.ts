@@ -482,48 +482,23 @@ export interface StylePreview {
 // ---- 个人词库（跨片，`/api/lexicon*`）-----------------------------------------
 
 /** 一张个人词库卡（跨片知识：错写 / 语块 / 专名都能记在一张卡上）。 */
-export interface LexiconCard {
-  id: string;
-  /** 正确写法。 */
-  term: string;
-  /** 假名；空时由后端用罗马音自动补。 */
-  reading: string;
-  romaji: string;
-  meaning: string;
-  /** 惯用译法（「提示」不是「法条」，与本片词表的 dst 不是一回事）。 */
-  preferred_zh: string;
-  /** 错写形态数组；匹配时每一项都做假名折叠。 */
-  wrong_forms: string[];
-  kind: 'mishearing' | 'chunk' | 'term';
-  tags: string[];
-  examples: { jp: string; zh: string; source: string }[];
-  note: string;
-  created_at: number;
-  updated_at: number;
-  /** 速查 / 匹配命中次数（只在内存累加，随下一次真实写盘合并）。 */
-  hits: number;
-}
+import type {
+  LexiconCard,
+  LexiconExample,
+  LexiconFamily,
+  LexiconPayload,
+  LexiconSaveResult,
+  LexiconStats,
+} from './lexiconApi';
 
-/** 词库统计（页头统计条与 `GET /api/lexicon` 共用一份口径）。 */
-export interface LexiconStats {
-  total: number;
-  with_meaning: number;
-  missing_meaning: number;
-  added_7d: number;
-  added_30d: number;
-  sources_count: number;
-  top_sources: { source: string; count: number }[];
-}
-
-export interface LexiconPayload {
-  cards: LexiconCard[];
-  count: number;
-  stats?: LexiconStats;
-  fillers: { extra: string[]; muted: string[] };
-  limits: { max_cards: number; max_prompt_hits: number; min_match_len: number };
-  sensitive: boolean;
-  redacted: boolean;
-}
+export type {
+  LexiconCard,
+  LexiconExample,
+  LexiconFamily,
+  LexiconPayload,
+  LexiconSaveResult,
+  LexiconStats,
+};
 
 /** `/api/lexicon/match` 的一项：命中项带「实际命中的形态」与「本批出现几次」。 */
 export interface LexiconMatchItem {
