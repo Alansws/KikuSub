@@ -292,6 +292,7 @@ export interface DiagBundleOptions {
 export interface DistillRequest {
   profile?: string;
   base_prompt?: string;
+  template_id?: string;
 }
 
 export interface EngineParamsResponse {
@@ -491,6 +492,7 @@ export interface LocalBatchRequest {
   base_url?: string;
   model?: string;
   allow_remote?: boolean;
+  style_profile?: string;
 }
 
 export interface LocalModelLoadRequest {
@@ -930,6 +932,7 @@ export interface TranscribeJobRequest {
 export interface TranslateCueRequest {
   index: number;
   lang?: string;
+  style_profile?: string;
 }
 
 /** 旧接口请求体（保留兼容：前端旧版本 / 外部脚本）。 */

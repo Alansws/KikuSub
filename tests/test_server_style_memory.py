@@ -301,3 +301,45 @@ def test_film_metrics(client: TestClient):
     stats = res.json()["stats"]
     assert stats["films"] == 1
     assert stats["avg_pass_rate"] == 0.5
+
+
+# --------------------------------------------------------------------------- 蒸馏带上当前模板（2026-12-13 / S-B4）
+
+
+def test_distill_prompt_carries_current_translate_template(client):
+    """`base_prompt` 为空时自动带上当前选中的翻译模板正文。
+
+    蒸馏的全部价值是「在我这版提示词上改写」；不带 V1 时模型只能凭空编一版，
+    导回去反而覆盖掉用户自己的模板。
+    """
+    from core import prompts as prompts_store
+
+    _seed(client)
+    library = prompts_store.load_library(settings_path=client.app.state.config.settings_path)
+    template = prompts_store.find_template(
+        library, None, category=prompts_store.CATEGORY_TRANSLATE
+    )
+    assert template is not None
+    body_marker = str(template.get("body") or "")[:20]
+
+    res = client.post(
+        "/api/style-memory/distill-prompt", headers=AUTH, json={"profile": "default"}
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["base_prompt_used"] is True
+    assert data["template_name"] == template["name"]
+    assert body_marker in data["prompt"]
+
+
+def test_distill_prompt_keeps_user_supplied_base(client):
+    """用户自己粘了正文时以他为准，不去覆盖。"""
+    _seed(client)
+    res = client.post(
+        "/api/style-memory/distill-prompt",
+        headers=AUTH,
+        json={"profile": "default", "base_prompt": "我自己的翻译模板 V9"},
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert "我自己的翻译模板 V9" in data["prompt"]

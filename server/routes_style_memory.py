@@ -21,6 +21,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from core import prompts as prompts_store
 from core import sensitive as sensitive_mode
 from core import translation_style as style_store
 from core.paths import OUTPUT_DIR
@@ -35,6 +36,8 @@ log = logging.getLogger(__name__)
 router = APIRouter(tags=["style-memory"], dependencies=[Depends(require_token)])
 
 EXPORT_FORMATS = ("json", "tsv", "md")
+#: 关闭状态在请求里可能的三种写法（历史上有 `off` 与中文「关闭」两种）。
+STYLE_OFF = "off"
 MAX_IMPORT_TEXT = 2_000_000
 
 
@@ -85,6 +88,8 @@ class PreviewRequest(BaseModel):
 class DistillRequest(BaseModel):
     profile: str = Field(default="", max_length=40)
     base_prompt: str = Field(default="", max_length=12000)
+    #: 要迭代哪一版翻译模板（空串 = 当前选中的 translate 模板）。
+    template_id: str = Field(default="", max_length=80)
 
 
 class MetricsRequest(BaseModel):
@@ -321,20 +326,123 @@ def preview_match(payload: PreviewRequest, session: Session = Depends(get_sessio
 
 
 @router.post("/api/style-memory/distill-prompt")
-def distill_prompt(payload: DistillRequest) -> dict:
-    """生成「风格规则蒸馏」元提示词（复制给外部最强模型用）。"""
+def distill_prompt(
+    payload: DistillRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """生成「风格规则蒸馏」元提示词（复制给外部最强模型用）。
+
+    2026-12-13 修 S-B4 第二半：`base_prompt` 为空时**自动带上当前选中的翻译模板**。
+    旧实现要用户自己把模板正文粘进来，而蒸馏的全部价值就是「在我这版提示词上改写」；
+    不带 V1 时模型只能凭空编一版，导回去反而把人自己的模板覆盖掉。
+    """
     store = style_store.load_store()
     pid = payload.profile or store.get("active_profile") or "default"
     examples = [row for row in store.get("examples") or [] if row.get("profile") in {pid, "default"}]
     prefs = [row for row in store.get("term_prefs") or [] if row.get("profile") in {pid, "default"}]
     profile_row = next((row for row in store["profiles"] if row["id"] == pid), None)
+    base_prompt = payload.base_prompt.strip()
+    template_name = ""
+    if not base_prompt:
+        template = _translate_template(request, payload.template_id)
+        base_prompt = str(template.get("content") or "").strip()
+        template_name = str(template.get("name") or "")
     prompt = style_store.build_distill_prompt(
         examples,
-        base_prompt=payload.base_prompt,
+        base_prompt=base_prompt,
         profile_name=(profile_row or {}).get("name", pid),
         term_prefs=prefs,
     )
-    return {"prompt": prompt, "count": len(examples), "profile": pid}
+    return {
+        "prompt": prompt,
+        "count": len(examples),
+        "profile": pid,
+        "base_prompt_used": bool(base_prompt),
+        "template_name": template_name,
+    }
+
+
+def append_style_to_prompt(prompt: str, texts: list[str], style_profile: str) -> tuple[str, int]:
+    """把风格块拼进提示词并记账：返回 ``(提示词, 本次带的示例条数)``。
+
+    翻译出口的两条通道（自动 API / 手动复制）必须**只差在怎么把 prompt 送出去**，
+    拼装与记账一分都不能漂开，所以整段收在这里：
+    `{{STYLE_EXAMPLES}}` 占位符存在时替换，否则追加在末尾。
+    """
+    block, selection = style_block_for(texts, style_profile)
+    if not block:
+        return prompt, 0
+    if "{{STYLE_EXAMPLES}}" in prompt:
+        prompt = prompt.replace("{{STYLE_EXAMPLES}}", block)
+    else:
+        prompt = prompt.rstrip() + "\n\n" + block
+    bump_style_used(selection)
+    return prompt, len(selection.get("examples") or [])
+
+
+def style_block_for(
+    texts: list[str],
+    style_profile: str,
+    *,
+    path: str | None = None,
+) -> tuple[str, dict]:
+    """按一批台词挑风格示范并渲染成提示词块：``(块, selection)``。
+
+    翻译出口有两条通道（自动 API / 手动复制提示词）都要用同一份规则，
+    所以实现只能有一处：`routes_ai` 只调这一个函数。
+    `style_profile` 为空 / `off` / `关闭` 时返回空块（关闭态）。
+    """
+    profile = str(style_profile or "").strip()
+    if profile in {"", STYLE_OFF, "关闭"}:
+        return "", {"examples": [], "term_prefs": []}
+    selection = style_store.select_for_batch(texts, profile=profile, path=path)
+    return style_store.format_style_block(selection), selection
+
+
+def bump_style_used(selection: dict) -> None:
+    """把这次真发出去的风格示例记一次命中（失败不影响主线）。
+
+    「复制提示词」与自动通道共用同一份记账口径；重复点复制会重复计数，
+    这是有意的——它确实又用了一次这些示范。
+    """
+    ids = [
+        str(row.get("id") or "")
+        for row in (selection or {}).get("examples") or []
+        if row.get("id")
+    ]
+    if not ids:
+        return
+    try:
+        style_store.bump_used(ids)
+    except OSError as exc:  # pragma: no cover - 写盘失败只降级
+        log.warning("推进风格样本命中次数失败：%s", exc)
+
+
+def _translate_template(request: Request, template_id: str) -> dict:
+    """取当前选中的翻译模板（`template_id` 优先，否则用「当前选中」那一版）。
+
+    模板是用户自己的提示词资产，这里只读正文，绝不改它。
+    """
+    from .deps import settings_path
+
+    try:
+        library = prompts_store.load_library(settings_path=settings_path(request))
+        row = prompts_store.find_template(
+            library,
+            template_id or None,
+            category=prompts_store.CATEGORY_TRANSLATE,
+        )
+    except Exception:  # noqa: BLE001 - 模板读取失败不该挡住蒸馏
+        return {}
+    if not row:
+        return {}
+    return {
+        "id": str(row.get("id") or ""),
+        "name": str(row.get("name") or ""),
+        # 模板正文的字段名是 `content`（`core/prompts.py::_normalize_template`）。
+        "content": str(row.get("content") or ""),
+    }
 
 
 @router.post("/api/style-memory/film-metrics")

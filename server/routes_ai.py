@@ -48,7 +48,6 @@ from core import prompts as prompt_store
 from core import relay as relay_store
 from core import sensitive as sensitive_mode
 from core import settings as settings_store
-from core import translation_style as style_store
 from core.subtitles import SubtitleCue, cues_to_srt
 from core.textio import write_text_atomic
 from core import visual_ocr
@@ -57,6 +56,7 @@ from .deps import get_session, media_duration, media_path as resolve_media_path,
 from .errors import ApiError, from_ai_error
 from .jobs import JobConflict
 from .payloads import _media_stem, _snapshot, _output_dir, arbitrate_target as _arbitrate_target
+from . import routes_style_memory as style_memory_routes
 from .security import require_token
 from .sessions import Session, TranslationTrack
 
@@ -163,6 +163,9 @@ class LocalBatchRequest(BaseModel):
     base_url: str = ""
     model: str = ""
     allow_remote: bool = False
+    #: 翻译通道的风格分组（空串 = 关闭）。2026-12-13：本地短批此前完全没接风格库，
+    #: 而用户精校的敏感片主力就走这条通道，52 条样本一次都没生效过。
+    style_profile: str = ""
 
 
 class RelayExportRequest(BaseModel):
@@ -206,6 +209,9 @@ class TranslateCueRequest(BaseModel):
 
     index: int = Field(ge=0)
     lang: str = ""
+    #: 风格分组（空串 = 关闭）。单句补译此前完全没接风格库，补一句的口吻
+    #: 与整片精修过的风格对不上（用户 2026-12-13 报障的 S-B3）。
+    style_profile: str = ""
 
 
 class AiJobRequest(BaseModel):
@@ -2019,6 +2025,7 @@ def _execute_local_batch(
             existing_translations=existing_scope_texts,
             prior_pairs=prior_pairs,
             glossary=glossary_entries,
+            style_profile=str(payload.style_profile or "").strip(),
             cancel=cancel_ev,
             allow_partial=allow_partial,
             on_exchange=trace_hook,
@@ -2544,6 +2551,7 @@ def translate_cue(payload: TranslateCueRequest, request: Request, session: Sessi
             # 与单句判定同一条 Qwen3 策略：不加 /no_think 时答案全进
             # reasoning_content，content 为空，重试两次就报 502。
             no_think="qwen" in config.model.lower() or "think" in config.model.lower(),
+            style_profile=str(payload.style_profile or "").strip(),
         )
     except ai_client.AiError as exc:
         detail = (
@@ -2723,14 +2731,7 @@ def get_manual_prompt(
     )
     glossary_block = glossary_store.format_prompt_block(glossary_entries, kind=kind)
     # 翻译风格记忆库：只服务翻译出口（润色不注入——串题材的代价比收益大）。
-    style_selection: dict = {"examples": [], "term_prefs": []}
-    style_block = ""
-    if kind == "translate" and str(style_profile or "").strip() not in {"", "off", "关闭"}:
-        style_selection = style_store.select_for_batch(
-            [str(cue.text or "") for cue in cues[start - 1 : end]],
-            profile=str(style_profile).strip(),
-        )
-        style_block = style_store.format_style_block(style_selection)
+    style_texts = [str(cue.text or "") for cue in cues[start - 1 : end]] if kind == "translate" else []
     # 补译批次（2026-11-25）：只复制「待译」的 N 条，而不是整段。
     # 序号用全片条号，回填才能按条号落位；模板仍然用用户当前选中的那一个。
     try:
@@ -2773,11 +2774,9 @@ def get_manual_prompt(
             prompt = prompt.rstrip() + "\n\n" + context
         if glossary_block:
             prompt = prompt.rstrip() + "\n\n" + glossary_block
-        if style_block:
-            if "{{STYLE_EXAMPLES}}" in prompt:
-                prompt = prompt.replace("{{STYLE_EXAMPLES}}", style_block)
-            else:
-                prompt = prompt.rstrip() + "\n\n" + style_block
+        prompt, style_count = style_memory_routes.append_style_to_prompt(
+            prompt, style_texts, style_profile
+        )
         return {
             "prompt": prompt,
             "count": len(sparse),
@@ -2785,7 +2784,7 @@ def get_manual_prompt(
             "lang": lang,
             "chars": len(prompt),
             "glossary_count": len(glossary_entries),
-            "style_count": len(style_selection.get("examples") or []),
+            "style_count": style_count,
             "style_profile": str(style_profile or ""),
             "mode": "single",
             "from": sparse[0],
@@ -2869,11 +2868,8 @@ def get_manual_prompt(
         raise HTTPException(status_code=500, detail="提示词库为空")
     if glossary_block:
         prompt = prompt.rstrip() + "\n\n" + glossary_block
-    if style_block:
-        if "{{STYLE_EXAMPLES}}" in prompt:
-            prompt = prompt.replace("{{STYLE_EXAMPLES}}", style_block)
-        else:
-            prompt = prompt.rstrip() + "\n\n" + style_block
+    # 拼装 + 记账一处实现：手动复制也是「真的用了这些示范」。
+    prompt, style_count = style_memory_routes.append_style_to_prompt(prompt, style_texts, style_profile)
     return {
         "prompt": prompt,
         "count": len(content_cues),
@@ -2881,7 +2877,7 @@ def get_manual_prompt(
         "lang": lang,
         "chars": len(prompt),
         "glossary_count": len(glossary_entries),
-        "style_count": len(style_selection.get("examples") or []),
+        "style_count": style_count,
         "style_profile": str(style_profile or ""),
         "mode": "single",
         "from": start,

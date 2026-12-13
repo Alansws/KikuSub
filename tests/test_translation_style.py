@@ -384,3 +384,109 @@ def test_run_translate_bumps_used_count_of_injected_examples(store: Path, monkey
     tr.run_translate(["我慢汁出ちゃってるなの？"], cfg, dst_lang="zh-Hans")
     rows = {row["id"]: row for row in style.load_store()["examples"]}
     assert rows[saved["id"]]["used_count"] == 1
+
+
+# --------------------------------------------------------------------------- 本地短批打包（2026-12-13 / S-B1）
+
+#: 本地短批专用的种子：一条词偏好 + 一条黄金置顶 + 两条普通样本。
+LOCAL_SEED = {
+    "version": 1,
+    "active_profile": "default",
+    "profiles": [
+        {"id": "default", "name": "通用默认", "description": "", "max_inject": 12, "max_pinned": 5}
+    ],
+    "examples": [
+        {
+            "id": "sty_pin",
+            "jp": "すっごい立ってるわ",
+            "bad_zh": "翘得好厉害呀",
+            "good_zh": "勃起得好厉害",
+            "pinned": True,
+            "used_count": 0,
+        },
+        {
+            "id": "sty_plain1",
+            "jp": "気持ちいい",
+            "bad_zh": "爽",
+            "good_zh": "舒服",
+            "used_count": 0,
+        },
+        {
+            "id": "sty_plain2",
+            "jp": "焦らす",
+            "bad_zh": "吊足胃口",
+            "good_zh": "挑逗",
+            "used_count": 0,
+        },
+    ],
+    "term_prefs": [
+        {"id": "tp_1", "profile": "default", "jp": "我慢", "prefer": "忍耐", "avoid": ["憋"]}
+    ],
+    "film_metrics": [],
+}
+
+
+@pytest.fixture()
+def local_store(store: Path):
+    store.write_text(json.dumps(LOCAL_SEED, ensure_ascii=False), encoding="utf-8")
+    return store
+
+
+@pytest.mark.parametrize(
+    "context,expected",
+    [
+        (2048, (3, 400)),
+        (4096, (6, 800)),
+        (8192, (10, 1400)),
+        (16384, (10, 1400)),
+        (0, (3, 400)),
+    ],
+)
+def test_local_batch_budget_follows_context_tier(context, expected):
+    assert style.local_batch_budget(context) == expected
+
+
+def test_fixed_style_prefix_is_byte_identical_across_calls(local_store: Path):
+    """Prefix Cache 的全部前提：同一份固定前缀必须字节级不变。"""
+    first = style.build_fixed_style_prefix("default")
+    second = style.build_fixed_style_prefix("default")
+    assert first == second
+    assert first.strip(), "有词偏好与置顶示例时不该是空块"
+    assert "我慢 → 忍耐" in first
+    assert "すっごい立ってるわ" in first
+
+
+def test_fixed_style_prefix_excludes_dynamic_examples(local_store: Path):
+    """非置顶示例是**每批动态**的，绝不能进固定前缀（否则缓存必然失效）。"""
+    fixed = style.build_fixed_style_prefix("default")
+    assert "気持ちいい" not in fixed
+    assert "焦らす" not in fixed
+
+
+def test_fixed_style_prefix_empty_without_content(store: Path):
+    assert style.build_fixed_style_prefix("default") == ""
+
+
+def test_local_dynamic_block_only_has_unpinned(local_store: Path):
+    selection = style.select_for_batch(
+        ["気持ちいい"], profile="default", max_total=6, max_chars=800
+    )
+    block = style.format_local_dynamic_block(selection)
+    assert "気持ちいい" in block
+    # 置顶示例已经在固定前缀里，动态块不能再复述一遍（同一份内容出现两次浪费上下文）
+    assert "すっごい立ってるわ" not in block
+
+
+def test_local_selection_respects_tier_budget(local_store: Path):
+    """2048 档位只给 3 条 / 400 字符：本地小上下文里示范不能挤掉正文。"""
+    texts = [f"テスト台詞{i}番目" for i in range(30)]
+    tight = style.local_selection(texts, profile="default", context=2048)
+    loose = style.local_selection(texts, profile="default", context=8192)
+    assert tight["chars"] <= 400
+    assert loose["chars"] >= tight["chars"]
+
+
+def test_local_selection_never_pulls_pinned(local_store: Path):
+    """置顶示例走固定前缀，动态召回里 `max_pinned=0`。"""
+    selection = style.local_selection(["すっごい立ってるわ"], profile="default", context=4096)
+    assert all(not row["pinned"] for row in selection["examples"])

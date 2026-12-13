@@ -824,3 +824,135 @@ def test_local_arbitrate_accepts_japanese_answer_for_romaji_hint(monkeypatch):
     )
     assert items[0]["after"] == "ほら、こんなに…するの"
     assert items[0]["changed"] is True
+
+
+# --------------------------------------------------------------------------- 风格库接入（2026-12-13 / S-B1）
+
+
+def test_local_translate_injects_style_and_bumps_used(monkeypatch, tmp_path: Path):
+    """本地短批翻译必须真的带上风格示例，并把命中数写回库。
+
+    用户 2026-12-13 的实测：52 条样本 `used_count` 全为 0——因为敏感片主力走的
+    就是本地短批，而这条通道此前完全没有 `style_profile`。
+    """
+    style_path = tmp_path / "style.json"
+    style_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "active_profile": "default",
+                "profiles": [
+                    {
+                        "id": "default",
+                        "name": "通用默认",
+                        "description": "",
+                        "max_inject": 12,
+                        "max_pinned": 5,
+                    }
+                ],
+                "examples": [
+                    {
+                        "id": "sty_pin",
+                        "jp": "すっごい立ってるわ",
+                        "bad_zh": "翘得好厉害呀",
+                        "good_zh": "勃起得好厉害",
+                        "pinned": True,
+                    },
+                    {
+                        "id": "sty_plain",
+                        "jp": "気持ちいい",
+                        "bad_zh": "爽",
+                        "good_zh": "舒服",
+                    },
+                ],
+                "term_prefs": [
+                    {
+                        "id": "tp_1",
+                        "profile": "default",
+                        "jp": "我慢",
+                        "prefer": "忍耐",
+                        "avoid": ["憋"],
+                    }
+                ],
+                "film_metrics": [],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("KIKUSUB_STYLE_MEMORY_PATH", str(style_path))
+
+    monkeypatch.setattr(
+        ai_local_model,
+        "status",
+        lambda u, m: {"available": True, "loaded": True, "context_length": 4096},
+    )
+    seen: list[dict] = []
+
+    def fake_post(url, payload, conf, **_kw):
+        seen.append(payload)
+        user_raw = payload["messages"][1]["content"]
+        req = json.loads(user_raw.split("\n\n")[0])
+        items = [
+            {"i": row["i"], "text": f"我慢する{row['i']}", "note": ""} for row in req["items"]
+        ]
+        return 200, _envelope({"items": items})
+
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_post)
+
+    cfg = ai_client.AiConfig(
+        base_url="http://127.0.0.1:1234/v1", model="qwen3-14b", allow_no_key=True
+    )
+    # 台词里带上示例的词根，动态召回才命中（召回按本批文本打分，宁缺勿滥）
+    proposal, _warnings, stats = ai_local_batch.run_local_translate(
+        ["我慢する1 気持ちいい", "我慢する2 気持ちいい"],
+        cfg,
+        dst_lang="zh-Hans",
+        batch_size=5,
+        context=4096,
+        style_profile="default",
+    )
+
+    # 1) 固定前缀（词偏好 + 黄金置顶）在 system 里，且两次请求字节级一致
+    systems = {call["messages"][0]["content"] for call in seen}
+    assert len(systems) == 1
+    system = next(iter(systems))
+    assert "我慢 → 忍耐" in system
+    assert "すっごい立ってるわ" in system
+
+    # 2) 动态示例进 user 消息（不在 system 里重复一遍）
+    user_msgs = [call["messages"][1]["content"] for call in seen]
+    assert any("気持ちいい" in msg for msg in user_msgs)
+    assert all("気持ちいい" not in system for _ in [0])
+
+    # 3) 命中数真的写回了库
+    stored = json.loads(style_path.read_text(encoding="utf-8"))
+    used = {row["id"]: row["used_count"] for row in stored["examples"]}
+    assert used["sty_plain"] >= 1, "动态召回的示例必须计一次命中"
+    assert stats.get("style_hits", 0) >= 1
+    assert len(proposal["items"]) == 2
+
+
+def test_local_translate_without_style_profile_stays_clean(monkeypatch):
+    """不传 `style_profile` 时 system 与 user 都不得出现任何风格块（默认关闭）。"""
+    monkeypatch.setattr(
+        ai_local_model,
+        "status",
+        lambda u, m: {"available": True, "loaded": True, "context_length": 2048},
+    )
+    seen: list[dict] = []
+
+    def fake_post(url, payload, conf, **_kw):
+        seen.append(payload)
+        req = json.loads(payload["messages"][1]["content"].split("\n\n")[0])
+        items = [{"i": row["i"], "text": f"訳{row['i']}", "note": ""} for row in req["items"]]
+        return 200, _envelope({"items": items})
+
+    monkeypatch.setattr(ai_client, "_post_cancelable", fake_post)
+    cfg = ai_client.AiConfig(
+        base_url="http://127.0.0.1:1234/v1", model="qwen3-14b", allow_no_key=True
+    )
+    ai_local_batch.run_local_translate(["あ", "い"], cfg, dst_lang="zh-Hans", batch_size=5)
+    for call in seen:
+        assert "翻译风格" not in call["messages"][0]["content"]
+        assert "翻译风格" not in call["messages"][1]["content"]

@@ -1007,6 +1007,125 @@ def format_preview(selection: dict) -> dict:
     }
 
 
+# --------------------------------------------------------------------------- 本地短批打包（KV Prefix Cache 友好）
+
+
+#: 本地模型上下文档位 → 每批动态召回的预算 `(示例条数, 字符上限)`。
+#: 用户主力走本机 LM Studio 短批（2048 context），那里塞 12 条示范会挤掉正文。
+LOCAL_BATCH_TIERS: tuple[tuple[int, int, int], ...] = (
+    (2048, 3, 400),
+    (4096, 6, 800),
+    (8192, 10, 1400),
+)
+
+#: 本地短批 system 尾部固定块的标题（同一份内容字节级不变才能吃上 Prefix Cache）。
+LOCAL_STYLE_FIXED_TITLE = "【翻译风格固定约束（全片不变）】"
+#: 本地短批 user 消息里动态示例块的标题（每批不同，不能进 system）。
+LOCAL_STYLE_DYNAMIC_TITLE = "【本批风格参考（按这几句台词召回）】"
+
+
+def local_batch_budget(context: int | None) -> tuple[int, int]:
+    """按本地模型的实际上下文档位给 `(示例条数, 字符上限)`。
+
+    档位取「不超过实际 context 的最大一档」；比最小档还小时用最小档但把字符
+    上限再压一半——宁可少给示范，也不让示范挤掉要翻译的正文。
+    """
+    ctx = int(context or 0)
+    if ctx <= 0:
+        return LOCAL_BATCH_TIERS[0][1], LOCAL_BATCH_TIERS[0][2]
+    for limit, count, chars in LOCAL_BATCH_TIERS:
+        if ctx <= limit:
+            return count, chars
+    return LOCAL_BATCH_TIERS[-1][1], LOCAL_BATCH_TIERS[-1][2]
+
+
+def build_fixed_style_prefix(
+    profile: str = "",
+    *,
+    path: str | Path | None = None,
+) -> str:
+    """全片固定、**字节级不变**的风格前缀（`term_prefs` + 黄金置顶示例）。
+
+    为什么必须固定：LM Studio 的 KV Prefix Cache 只在前缀逐字节相同时命中。
+    把动态召回的示例混进来会让每批前缀都不同，缓存全部失效，2048 context 下
+    重算一遍 prompt 就是几十秒。所以这里只放「全片不会变」的那部分。
+
+    没有任何内容时返回空串（调用方直接把 system 原样用）。
+    """
+    store = load_store(path)
+    pid = _clip(profile, 40) or store.get("active_profile") or "default"
+    if pid not in {row["id"] for row in store["profiles"]}:
+        pid = "default"
+    prefs = [
+        row
+        for row in store["term_prefs"]
+        if row["profile"] in {pid, "default"} and str(row.get("jp") or "").strip()
+    ]
+    pinned = [
+        StyleExample.from_mapping(row)
+        for row in store["examples"]
+        if row["profile"] in {pid, "default"} and bool(row.get("pinned"))
+    ]
+    if not prefs and not pinned:
+        return ""
+    lines = [LOCAL_STYLE_FIXED_TITLE]
+    if prefs:
+        parts = []
+        for row in prefs[:12]:
+            avoid = [str(item) for item in (row.get("avoid") or []) if str(item)]
+            tail = f"（不用：{' / '.join(avoid)}）" if avoid else ""
+            parts.append(f"{row.get('jp')} → {row.get('prefer')}{tail}")
+        lines.append("词汇偏好：" + "；".join(parts))
+    for row in pinned[:5]:
+        lines.append(f"原文：{row.jp}")
+        if row.bad_zh:
+            lines.append(f"  ✕ 避免：{row.bad_zh}")
+        lines.append(f"  ✓ 理想：{row.good_zh}")
+    return "\n".join(lines)
+
+
+def format_local_dynamic_block(selection: dict) -> str:
+    """每批动态召回的小块（只放非置顶示例，置顶已进固定前缀）。
+
+    与 :func:`format_style_block` 的区别：这里**不复述**置顶示例（否则同一份内容
+    在 prompt 里出现两次），也不带大标题——本地小上下文里省下的每 20 字都有用。
+    """
+    examples = [
+        row
+        for row in (selection or {}).get("examples") or []
+        if row.get("jp") and not row.get("pinned")
+    ]
+    if not examples:
+        return ""
+    lines = [LOCAL_STYLE_DYNAMIC_TITLE]
+    for row in examples:
+        lines.append(f"· {row['jp']}")
+        if row.get("bad_zh"):
+            lines.append(f"  ✕ {row['bad_zh']}")
+        lines.append(f"  ✓ {row['good_zh']}")
+    return "\n".join(lines)
+
+
+def local_selection(
+    batch_jp: Iterable[str],
+    *,
+    profile: str = "",
+    context: int | None = None,
+    path: str | Path | None = None,
+) -> dict:
+    """本地短批的一次召回：按上下文档位裁剪，且**不再重复**已进固定前缀的置顶示例。"""
+    count, chars = local_batch_budget(context)
+    selection = select_for_batch(
+        batch_jp,
+        profile=profile,
+        max_total=count,
+        max_pinned=0,
+        max_chars=chars,
+        path=path,
+    )
+    return selection
+
+
 # --------------------------------------------------------------------------- 蒸馏
 
 
@@ -1121,6 +1240,10 @@ __all__ = [
     "extract_diff_candidates",
     "select_for_batch",
     "format_style_block",
+    "local_batch_budget",
+    "build_fixed_style_prefix",
+    "format_local_dynamic_block",
+    "local_selection",
     "format_preview",
     "build_distill_prompt",
     "export_payload",
