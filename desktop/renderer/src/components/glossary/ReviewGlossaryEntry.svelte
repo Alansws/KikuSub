@@ -14,7 +14,9 @@
    * 因为 `ReviewTransport.svelte` 有自己的行数预算（红线 11）。
    */
   import Icon from '../Icon.svelte';
+  import { untrack } from 'svelte';
   import { MacButton } from '../ui';
+  import { app } from '../../lib/store.svelte';
   import { glossary, loadGlossary, openGlossary } from '../../lib/glossary.svelte';
 
   const pending = $derived(
@@ -22,8 +24,10 @@
   );
 
   // 进核对台就把词表拉起来：徽标必须是真数字，不能等用户点了才加载。
+  // 只显式读 `app.media?.id` 当依赖，函数内部状态读取全在 untrack 里（T1 防乒乓）。
   $effect(() => {
-    void loadGlossary('');
+    void app.media?.id;
+    untrack(() => void loadGlossary());
   });
 </script>
 

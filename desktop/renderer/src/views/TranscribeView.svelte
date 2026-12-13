@@ -44,11 +44,13 @@
   import { type AlignStats, alignDoneText } from '../lib/transcribeJob';
   import { vocalSeparation } from '../lib/vocalSeparation.svelte';
   import { glossary, loadGlossary, openGlossary } from '../lib/glossary.svelte';
-  import { tick } from 'svelte';
+  import { tick, untrack } from 'svelte';
 
   // 进转写页拉一次词表：入口胶囊上的「已定 N 个专名」必须是真的，不是点了才算。
+  // 函数内部状态读取全在 untrack 里（2026-12-14 T1：否则与其它页互相唤醒）。
   $effect(() => {
-    void loadGlossary('');
+    void app.media?.id;
+    untrack(() => void loadGlossary());
   });
 
   let { engine = $bindable('whisper') }: { engine?: string } = $props();

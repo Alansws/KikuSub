@@ -222,7 +222,7 @@ export async function applyDevSeed(seed: {
           entities: Record<string, unknown>[];
           scope?: 'series' | 'media';
         }) => api.saveGlossary(payload as never),
-        reloadGlossary: () => loadGlossary('', true),
+        reloadGlossary: () => loadGlossary(true),
         // 与 ⌘Z 走同一条 50 步历史（`undo()` 是工具栏撤销按钮的实现）。
         undo: () => undo(),
         scanGlossary: (body: Record<string, unknown>) => api.glossaryScan(body),

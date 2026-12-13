@@ -214,7 +214,7 @@ async function syncMediaSwitch(mediaId: string): Promise<void> {
     loadTranslations({ keepPref: true }),
     refreshQa(),
     loadChapters(true),
-    loadGlossary(app.media?.path ?? '', true),
+    loadGlossary(true),
     refreshAltReview(),
   ]);
 }
@@ -347,7 +347,7 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
   }
   if (next.glossary > prev.glossary) {
     tasks.push(
-      loadGlossary(app.media?.path ?? '', true).then(() => {
+      loadGlossary(true).then(() => {
         touched = true;
       }),
     );

@@ -23,13 +23,14 @@
    * 都只写这一个布尔值，所以「在哪个页面打开」不会影响内容。
    */
   import Icon from '../Icon.svelte';
+  import { untrack } from 'svelte';
   import { IconButton, MacButton, SegmentedControl } from '../ui';
   import EntityCard from './EntityCard.svelte';
   import DiscoverPanel from './DiscoverPanel.svelte';
   import ScanQueuePanel from './ScanQueuePanel.svelte';
   import { confirmSheet } from '../../lib/confirmSheet.svelte';
   import { hitCountsByEntity } from '../../lib/glossaryQueue';
-  import { jumpToCue, toast } from '../../lib/store.svelte';
+  import { jumpToCue, app, toast } from '../../lib/store.svelte';
   import {
     adoptAnchor,
     applyHits,
@@ -60,8 +61,12 @@
   const hitCounts = $derived(hitCountsByEntity(glossary.scan));
 
   // 打开时拉一次词表：作用域可能因为换片而变，缓存键由 loadGlossary 自己判。
+  // 依赖只显式读 `glossary.open` / `app.media?.id`；函数内部的状态读取一律 untrack，
+  // 否则「写 loadedKey」会把本 effect 重新唤醒（2026-12-14 T1 无限闪烁）。
   $effect(() => {
-    if (glossary.open) void loadGlossary('');
+    if (!glossary.open) return;
+    void app.media?.id;
+    untrack(() => void loadGlossary());
   });
 
   // Esc 关闭（非模态抽屉不抢焦点，所以监听挂在 window 上）。

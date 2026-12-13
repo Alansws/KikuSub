@@ -15,6 +15,8 @@
  * 而这里只服务专名抽屉与核对台入口。
  */
 
+import { untrack } from 'svelte';
+
 import { app, applyCueSnapshot, loadTranslations, toast } from './store.svelte';
 import { sidebarPrefs } from './sidebarPrefs.svelte';
 import { applyTargets, hitCountsByEntity, hitKey } from './glossaryQueue';
@@ -109,20 +111,54 @@ function keyOf(mediaPath: string, scope: string): string {
   return `${mediaPath || '__default__'}|${scope || 'series'}`;
 }
 
-export async function loadGlossary(mediaPath = '', force = false): Promise<void> {
-  const key = keyOf(mediaPath, glossary.scope);
-  if (!force && glossary.loadedKey === key) return;
+/**
+ * 正在飞的那一次请求（模块级）。
+ *
+ * 2026-12-14 T1：`GlossaryDrawer` / `ReviewGlossaryEntry` / `TranscribeView` 用
+ * 空路径当缓存键（`__default__|series`），常驻挂载的 `PolishView` / `ReshapeView` /
+ * `TranslateView` 用影片路径当键，两边在 `$effect` 里互相唤醒 —— 一边写
+ * `loadedKey`，另一边立刻判「键不同」再拉一次，无限乒乓并狂刷 `GET /api/glossary`。
+ * 所以这里有两道闸：**状态读取全部 untrack**（不让调用方 effect 被自己的写入唤醒），
+ * 以及**同刻只发一条请求**（真并发也只打一次网络）。
+ */
+let inFlight: Promise<void> | null = null;
+
+/**
+ * 读取词表（`force=true` 绕过缓存键判断）。
+ *
+ * 缓存键由**本函数自己**用 `untrack` 从 `app.media?.path` 算出，调用方不再传路径：
+ * 传参时代各页各传一套（空串 / 影片路径），正是闪烁的根因。调用方只需在 effect 里
+ * 读自己的依赖（`glossary.open` / `app.media?.id`），再
+ * `untrack(() => void loadGlossary())`。
+ */
+export async function loadGlossary(force = false): Promise<void> {
+  const mediaPath = untrack(() => app.media?.path ?? '');
+  const key = keyOf(mediaPath, untrack(() => glossary.scope));
+  if (!force && untrack(() => glossary.loadedKey) === key) return;
+  if (inFlight) {
+    // 不强制刷新时直接搭车；强制刷新则等这一条收尾后再发自己的（结果要更新）。
+    if (!force) return inFlight;
+    await inFlight.catch(() => {});
+  }
   glossary.loading = true;
+  const run = (async () => {
+    try {
+      const res = await glossaryApi.list();
+      glossary.entries = res.entities ?? [];
+      glossary.scope = res.scope === 'media' ? 'media' : 'series';
+      glossary.group = res.group || '';
+      glossary.loadedKey = keyOf(mediaPath, glossary.scope);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '读取专名词表失败', 'error');
+    } finally {
+      glossary.loading = false;
+    }
+  })();
+  inFlight = run;
   try {
-    const res = await glossaryApi.list();
-    glossary.entries = res.entities ?? [];
-    glossary.scope = res.scope === 'media' ? 'media' : 'series';
-    glossary.group = res.group || '';
-    glossary.loadedKey = keyOf(mediaPath, glossary.scope);
-  } catch (err) {
-    toast(err instanceof Error ? err.message : '读取专名词表失败', 'error');
+    await run;
   } finally {
-    glossary.loading = false;
+    if (inFlight === run) inFlight = null;
   }
 }
 
