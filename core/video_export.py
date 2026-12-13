@@ -981,14 +981,19 @@ performance_budget = export_codec.performance_budget
 
 # 可以原样塞进 MP4 的音频编码：已经是这些就不必再解码重编一遍。
 _COPYABLE_AUDIO = {"aac", "mp3", "ac3", "eac3", "alac"}
+# MKV 能装的更多（D4 §4.2.5）：纯音频源常见 flac / opus，装进 MKV 时同样可以直通，
+# 无损保留原声、零耗时——只在 MP4 里才必须转 AAC。
+_COPYABLE_AUDIO_MKV = _COPYABLE_AUDIO | {"flac", "opus", "vorbis", "dts", "truehd"}
 
 
-def source_audio_copyable(info: "SourceInfo") -> bool:
-    """源音轨能否 `-c:a copy` 直通（AAC 等 MP4 兼容编码、且有音轨）。"""
+def source_audio_copyable(info: "SourceInfo", container: str = "") -> bool:
+    """源音轨能否 `-c:a copy` 直通（MP4 兼容编码；MKV 还认 flac / opus）。"""
     if not info.has_audio:
         return False
     codec = str(info.audio_codec or "").strip().lower()
-    return codec in _COPYABLE_AUDIO
+    if codec in _COPYABLE_AUDIO:
+        return True
+    return str(container or "").lower() == "mkv" and codec in _COPYABLE_AUDIO_MKV
 
 
 def plan_export(
@@ -2291,7 +2296,7 @@ def _run_export_one(
     )
     # 音频免重编：源已是 AAC 且不需要混音 / 改采样率时直接 `-c:a copy`（清单 P-B1 末条）。
     audio_copy = (
-        source_audio_copyable(info)
+        source_audio_copyable(info, plan.container)
         and options.mode in ("soft", "burn")
         and plan.audio_bitrate > 0
     )

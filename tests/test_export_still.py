@@ -371,3 +371,17 @@ def test_api_plan_with_cover_is_still_image(tmp_path: Path) -> None:
     )
     assert copy_res.status_code == 422
     assert "仅封装" in copy_res.json()["detail"]
+
+
+def test_audio_passthrough_extends_to_mkv_only() -> None:
+    """纯音频源常见 flac / opus：装进 MKV 可无损直通，装进 MP4 必须转 AAC。"""
+    from core.video_export import source_audio_copyable
+
+    flac = SourceInfo(has_audio=True, audio_codec="flac")
+    assert source_audio_copyable(flac) is False
+    assert source_audio_copyable(flac, "mkv") is True
+    opus = SourceInfo(has_audio=True, audio_codec="opus")
+    assert source_audio_copyable(opus, "mkv") is True
+    aac = SourceInfo(has_audio=True, audio_codec="aac")
+    assert source_audio_copyable(aac) is True
+    assert source_audio_copyable(SourceInfo(has_audio=False), "mkv") is False
