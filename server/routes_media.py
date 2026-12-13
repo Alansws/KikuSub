@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import shutil
 import time
 from pathlib import Path
@@ -18,13 +19,14 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from core import obs
+from core import proxy
 from core.chapters import load_marks, store_path as chapters_store_path
 from core.glossary import store_path as glossary_store_path
 from core.review_bookmark import store_path as bookmark_store_path
 from core.subtitles import srt_to_cues
 from core.textio import write_text_atomic
 from core.workspace_snapshot import load_workspace, workspace_path
-from core.thumbnails import ThumbnailError, thumbnail_for
+from core.thumbnails import ThumbnailError, image_thumbnail_for, thumbnail_for
 
 from .errors import ApiError
 from .media import MEDIA_SUFFIXES, MediaError
@@ -40,6 +42,8 @@ from .security import require_token, token_ok
 from .sessions import media_cache_key
 
 router = APIRouter(tags=["media"])
+
+log = logging.getLogger(__name__)
 
 # 波形档位上限：超过这个数前端也画不出来，纯粹浪费 CPU 与带宽。
 MAX_BINS = 400_000
@@ -115,8 +119,12 @@ def get_media_thumb(
 ) -> FileResponse:
     """最近打开列表的封面。
 
-    按需生成并缓存到 `{output_dir}/thumbnails/`。只解开头 30 秒，FFmpeg 的
-    ``thumbnail`` 滤镜会挑一张非黑场的代表帧；失败时返回 404，前端退回胶片图标。
+    优先用**用户给这个工程挂的封面图**（`monitor/{stem}.{digest}.monitor.json` 里
+    `visual == "image"` 的指针）——纯音频工程在核对台选了封面图之后，导入页的小框、
+    画廊卡片要立刻显示同一张图，而不是因为「没有视频轨」直接 404 退回胶片图标。
+    没有绑定封面才退回视频抽帧（含 MP3/M4A 内嵌专辑图）。
+
+    按需生成并缓存到 `{output_dir}/thumbnails/`；失败时返回 404，前端退回占位图标。
     """
     source = Path(path).expanduser()
     if not source.is_absolute():
@@ -124,10 +132,19 @@ def get_media_thumb(
     if source.suffix.lower() not in MEDIA_SUFFIXES:
         raise HTTPException(status_code=404, detail="不是支持的媒体文件")
     output_dir = _output_dir(request)
-    try:
-        thumb = thumbnail_for(source, output_dir / "thumbnails", width=width)
-    except ThumbnailError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    cache_dir = output_dir / "thumbnails"
+    meta = proxy.read_monitor_meta(source, output_dir)
+    thumb: Path | None = None
+    if meta is not None and meta["visual"] == "image":
+        try:
+            thumb = image_thumbnail_for(meta["source"], cache_dir, width=width)
+        except ThumbnailError as exc:
+            log.info("封面图缩略图失败，退回视频抽帧 | %s | %s", meta["source"], exc)
+    if thumb is None:
+        try:
+            thumb = thumbnail_for(source, cache_dir, width=width)
+        except ThumbnailError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
     return FileResponse(
         thumb,
         media_type="image/jpeg",
@@ -160,6 +177,22 @@ def _copy_json_with_media_path(
         migrated.append(dst.name)
     else:
         _copy_if_missing(src, dst, migrated)
+
+
+def _find_keyed(base: Path, old_stem: str, old_key: str, suffix: str) -> Path | None:
+    """按「精确指纹 → 同 stem 任意指纹（取最新）」找一份边车文件。
+
+    旧文件被删掉时 `media_cache_key` 算不出来（stat 失败），所以必须留 stem 兜底。
+    """
+    exact = base / f"{old_stem}.{old_key}{suffix}"
+    if exact.is_file():
+        return exact
+    matches = sorted(
+        base.glob(f"{old_stem}.*{suffix}"),
+        key=lambda p: p.stat().st_mtime,
+        reverse=True,
+    )
+    return matches[0] if matches else None
 
 
 @router.post("/api/media/recent-status", dependencies=[Depends(require_token)])
@@ -212,6 +245,18 @@ def recent_status(payload: RecentStatusRequest, request: Request) -> dict:
             chapter_count = len(load_marks(output_dir, source))
         except Exception:
             chapter_count = 0
+        # 纯音频工程的封面图绑定：缩略图 URL 要靠它做版本号，否则换了封面
+        # （或首次挂上封面）时 URL 一字不变，浏览器会一直读 404 的旧缓存。
+        cover_version = ""
+        has_cover = False
+        meta = proxy.read_monitor_meta(source, output_dir) if exists else None
+        if meta is not None and meta["visual"] == "image":
+            has_cover = True
+            try:
+                stat = meta["source"].stat()
+                cover_version = f"{stat.st_size}-{stat.st_mtime_ns}"
+            except OSError:
+                has_cover = False
 
         items[raw_str] = {
             "exists": exists,
@@ -221,6 +266,8 @@ def recent_status(payload: RecentStatusRequest, request: Request) -> dict:
             "draft_source": draft_source,
             "alt_exists": alt_exists,
             "chapter_count": chapter_count,
+            "has_cover": has_cover,
+            "cover_version": cover_version,
         }
     return {"items": items}
 
@@ -259,19 +306,10 @@ def relink_media(payload: RelinkRequest, request: Request) -> dict:
     new_key = media_cache_key(new_p)
     new_str = str(new_p)
 
-    # 精确匹配 old_key；如果旧文件已删导致 stat 不可用，按 old_stem.* 兜底扫描
-    def _find_keyed(suffix: str) -> Path | None:
-        exact = output_dir / f"{old_stem}.{old_key}{suffix}"
-        if exact.is_file():
-            return exact
-        matches = sorted(
-            output_dir.glob(f"{old_stem}.*{suffix}"),
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        )
-        return matches[0] if matches else None
+    def _find(suffix: str) -> Path | None:
+        return _find_keyed(output_dir, old_stem, old_key, suffix)
 
-    alt_src = _find_keyed(".autosave_draft.alt.json")
+    alt_src = _find(".autosave_draft.alt.json")
     if alt_src is not None:
         _copy_json_with_media_path(
             alt_src,
@@ -280,17 +318,17 @@ def relink_media(payload: RelinkRequest, request: Request) -> dict:
             migrated,
         )
 
-    chap_src = _find_keyed(".chapters.json")
+    chap_src = _find(".chapters.json")
     if chap_src is not None:
         _copy_if_missing(chap_src, chapters_store_path(output_dir, new_p), migrated)
 
-    bm_src = _find_keyed(".bookmark.json")
+    bm_src = _find(".bookmark.json")
     if bm_src is not None:
         _copy_json_with_media_path(
             bm_src, bookmark_store_path(output_dir, new_p), new_str, migrated
         )
 
-    gl_src = _find_keyed(".glossary.json")
+    gl_src = _find(".glossary.json")
     if gl_src is None:
         gl_matches = sorted(
             (output_dir / "glossary").glob(f"{old_stem}.*.glossary.json"),
@@ -304,6 +342,19 @@ def relink_media(payload: RelinkRequest, request: Request) -> dict:
         _copy_json_with_media_path(
             gl_src, glossary_store_path(output_dir, new_p), new_str, migrated
         )
+
+    # 封面图 / 自定义监看画面的指针（D2 断点③）：老 relink 漏了它，音频改名后
+    # 封面绑定就断了。`source`（封面图本身）不动，只把 `media_path` 改成新路径。
+    monitor_src = _find_keyed(output_dir / proxy.MONITOR_DIR, old_stem, old_key, ".monitor.json")
+    if monitor_src is not None:
+        _copy_json_with_media_path(
+            monitor_src, proxy.monitor_path(new_p, output_dir), new_str, migrated
+        )
+
+    # 新版工作区快照（K-1）：字幕 + 译文 + 章节全在一个文件里，漏迁等于丢工程。
+    ws_src = _find_keyed(output_dir, old_stem, old_key, ".workspace.json")
+    if ws_src is not None:
+        _copy_if_missing(ws_src, workspace_path(output_dir, new_p, new_key), migrated)
 
     return {"ok": True, "old_path": str(old_p), "new_path": new_str, "migrated": migrated}
 

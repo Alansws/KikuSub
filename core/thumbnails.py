@@ -1,10 +1,13 @@
-"""最近打开列表用的视频缩略图。
+"""最近打开列表用的缩略图：视频抽帧 + 封面图直缩。
 
 设计目标只有一个：**便宜且不拿黑场当封面**。
 
-- 只解开头 60 秒，按 1fps 抽帧后用 FFmpeg 的 ``thumbnail`` 滤镜挑一张
+- 视频：只解开头 60 秒，按 1fps 抽帧后用 FFmpeg 的 ``thumbnail`` 滤镜挑一张
   「最有代表性」的帧。该滤镜按直方图方差打分，开头由黑场淡入的视频不会
   选中纯黑帧；整段黑场才会退化成黑图，这是可接受的边界。
+- 图片（用户给纯音频工程挂的封面图）：走 Pillow 直接等比缩放，**不占 FFmpeg
+  信号量**、约 10–30 ms。顺便在这里统一处理 EXIF 旋转、透明通道与奇数宽高，
+  导出链路（`core/export_still.py`）也复用同一份尺寸探测。
 - 生成一次后按「路径 + mtime + 大小」缓存成 JPG，下次列表直接读文件。
 - 同一时间最多跑 2 个 ffmpeg：导入页一次可能展示 6 条最近打开，全部并行会
   把 CPU 瞬间吃满；缩略图不值得。
@@ -49,6 +52,156 @@ def _lock_for(key: str) -> threading.Lock:
             lock = threading.Lock()
             _LOCKS[key] = lock
         return lock
+
+
+# EXIF Orientation 5/6/7/8 表示「存的是旋转过的像素」，显示尺寸要把宽高换过来。
+# 手机竖拍的封面图全靠这一条，否则缩略图与导出的画框都会是横的。
+_SWAPPED_ORIENTATIONS = {5, 6, 7, 8}
+
+
+def _open_image(path: Path):
+    """打开图片并返回 `(image, 是否已按 EXIF 转正)`；Pillow 缺失时抛 :class:`ThumbnailError`。"""
+    try:
+        from PIL import Image, ImageOps
+    except Exception as exc:  # noqa: BLE001
+        raise ThumbnailError("缺少 Pillow，无法处理封面图") from exc
+    try:
+        image = Image.open(path)
+        image.load()
+    except Exception as exc:  # noqa: BLE001
+        raise ThumbnailError(f"无法解码图片：{exc}") from exc
+    try:
+        return ImageOps.exif_transpose(image), True
+    except Exception:  # noqa: BLE001
+        # EXIF 坏了不影响像素本身：退回未转正的图，尺寸按 orientation 手工校正。
+        return image, False
+
+
+def probe_image_size(path: Path | str) -> tuple[int, int]:
+    """图片的**显示**尺寸（已按 EXIF 方向校正），不解码整图像素。
+
+    纯音频工程挂上封面图后，核对台画框、导出规划、导入页缩略图都要知道
+    「这张图到底是 1:1 还是 3:4」。EXIF 里的 Orientation 只存在于文件头，
+    `Image.open()` 读尺寸的代价在毫秒级。
+    """
+    file = Path(path).expanduser()
+    try:
+        from PIL import Image
+
+        with Image.open(file) as image:
+            width, height = image.size
+            orientation = 1
+            try:
+                orientation = int(image.getexif().get(274, 1) or 1)
+            except Exception:  # noqa: BLE001
+                orientation = 1
+    except Exception as exc:  # noqa: BLE001
+        raise ThumbnailError(f"无法读取图片尺寸：{exc}") from exc
+    if orientation in _SWAPPED_ORIENTATIONS:
+        return int(height), int(width)
+    return int(width), int(height)
+
+
+def _flatten(image):
+    """把带透明通道 / 调色板的图合成到黑底并转 RGB（JPEG 不接受 alpha）。"""
+    from PIL import Image
+
+    if image.mode in ("RGBA", "LA") or (
+        image.mode == "P" and "transparency" in image.info
+    ):
+        rgba = image.convert("RGBA")
+        canvas = Image.new("RGB", rgba.size, (0, 0, 0))
+        canvas.paste(rgba, mask=rgba.split()[-1])
+        return canvas
+    return image.convert("RGB")
+
+
+def image_thumbnail_for(
+    cover_path: Path | str,
+    cache_dir: Path | str,
+    *,
+    width: int = THUMB_WIDTH,
+) -> Path:
+    """封面图的缩略图：等比缩到 ``width`` 宽（不放大原图），缓存成 JPG。
+
+    缓存键沿用 :func:`cache_key`（路径 + mtime + 大小 + 宽度），所以用户换图或
+    原地覆盖同一张图都会自动失效重建，不需要额外的版本号。
+    """
+    path = Path(cover_path).expanduser()
+    try:
+        if not path.is_file():
+            raise ThumbnailError("封面图不存在")
+    except OSError as exc:
+        raise ThumbnailError(f"无法读取封面图：{exc}") from exc
+
+    directory = Path(cache_dir).expanduser()
+    key = cache_key(path, width)
+    target = directory / f"{key}.jpg"
+    if target.is_file() and target.stat().st_size > 0:
+        return target
+
+    with _lock_for(key):
+        if target.is_file() and target.stat().st_size > 0:
+            return target
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise ThumbnailError(f"无法创建缩略图缓存目录：{exc}") from exc
+        temp = directory / f".{key}.{os.getpid()}.{time.time_ns()}.jpg"
+        try:
+            _pillow_image_thumb(path, temp, width)
+        except ThumbnailError as exc:
+            # Pillow 打不开的格式（某些环境下的 .avif / .heic）退回 FFmpeg 单帧缩放。
+            log.info("Pillow 生成封面缩略图失败，改用 ffmpeg | %s | %s", path, exc)
+            try:
+                _run(
+                    [
+                        ffmpeg_bin(), "-hide_banner", "-nostdin", "-y",
+                        "-i", str(path),
+                        "-frames:v", "1",
+                        "-vf", f"scale={width}:-2:flags=lanczos",
+                        "-q:v", "4",
+                        str(temp),
+                    ]
+                )
+            except ThumbnailError:
+                temp.unlink(missing_ok=True)
+                raise
+        if not temp.is_file() or temp.stat().st_size <= 0:
+            raise ThumbnailError("没有生成封面图缩略图")
+        os.replace(temp, target)
+        return target
+
+
+def _pillow_image_thumb(path: Path, target: Path, width: int) -> None:
+    """Pillow 路径：EXIF 转正 → 黑底合成 → 等比缩放 → 原子落盘。"""
+    from PIL import Image
+
+    image, transposed = _open_image(path)
+    try:
+        if not transposed:
+            # EXIF 转正失败时手工转一次，保证缩略图不是躺着的。
+            try:
+                if int(image.getexif().get(274, 1) or 1) in _SWAPPED_ORIENTATIONS:
+                    image = image.rotate(270, expand=True)
+            except Exception:  # noqa: BLE001
+                pass
+        flat = _flatten(image)
+        if flat.width > width:
+            ratio = width / flat.width
+            flat = flat.resize(
+                (width, max(1, int(round(flat.height * ratio)))), Image.LANCZOS
+            )
+        flat.save(target, "JPEG", quality=82, optimize=True)
+    except ThumbnailError:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise ThumbnailError(f"生成封面图缩略图失败：{exc}") from exc
+    finally:
+        try:
+            image.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def cache_key(source: Path, width: int = THUMB_WIDTH) -> str:

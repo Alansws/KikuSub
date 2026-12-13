@@ -49,3 +49,75 @@ def test_thumbnail_is_cached(tmp_path: Path) -> None:
     second = thumbnail_for(clip, cache, width=320)
     assert first == second
     assert len(list(cache.glob("*.jpg"))) == 1
+
+
+# ---------------------------------------------------------------------------
+# 封面图缩略图（2026-12-13 · D2 断点①）
+# ---------------------------------------------------------------------------
+
+
+def _make_cover(path: Path, size: tuple[int, int] = (1201, 801)) -> Path:
+    from PIL import Image
+
+    Image.new("RGBA", size, (12, 200, 96, 128)).save(path)
+    return path
+
+
+def test_probe_image_size_returns_display_size(tmp_path: Path) -> None:
+    from core.thumbnails import probe_image_size
+
+    cover = _make_cover(tmp_path / "cover.png")
+    assert probe_image_size(cover) == (1201, 801)
+
+
+def test_probe_image_size_respects_exif_orientation(tmp_path: Path) -> None:
+    """手机竖拍的封面图：像素是横的，显示要竖过来。"""
+    from PIL import Image
+
+    from core.thumbnails import probe_image_size
+
+    cover = tmp_path / "rotated.jpg"
+    image = Image.new("RGB", (400, 300), (30, 30, 30))
+    exif = image.getexif()
+    exif[274] = 6  # Orientation = 顺时针旋转 90°
+    image.save(cover, "JPEG", exif=exif)
+    assert probe_image_size(cover) == (300, 400)
+
+
+def test_image_thumbnail_flattens_alpha_and_scales(tmp_path: Path) -> None:
+    from PIL import Image
+
+    from core.thumbnails import image_thumbnail_for
+
+    cover = _make_cover(tmp_path / "cover.png")
+    thumb = image_thumbnail_for(cover, tmp_path / "thumbs", width=320)
+    with Image.open(thumb) as image:
+        assert image.mode == "RGB"
+        assert image.width == 320
+        # 1201×801 → 320×213（等比，不放大原图）
+        assert image.height == 213
+
+
+def test_image_thumbnail_does_not_upscale(tmp_path: Path) -> None:
+    from PIL import Image
+
+    from core.thumbnails import image_thumbnail_for
+
+    cover = _make_cover(tmp_path / "small.png", (200, 100))
+    thumb = image_thumbnail_for(cover, tmp_path / "thumbs", width=480)
+    with Image.open(thumb) as image:
+        assert image.size == (200, 100)
+
+
+def test_image_thumbnail_cache_invalidates_on_overwrite(tmp_path: Path) -> None:
+    from core.thumbnails import image_thumbnail_for
+
+    cover = _make_cover(tmp_path / "cover.png")
+    cache = tmp_path / "thumbs"
+    first = image_thumbnail_for(cover, cache, width=320)
+    second = image_thumbnail_for(cover, cache, width=320)
+    assert first == second
+    # 原地覆盖同一张图（换了一张封面）：mtime / size 变化后必须重建。
+    _make_cover(cover, (640, 480))
+    third = image_thumbnail_for(cover, cache, width=320)
+    assert third != first

@@ -10,13 +10,16 @@ id 取「解析后绝对路径」的哈希，因此重复导入同一文件是�
 from __future__ import annotations
 
 import hashlib
+import logging
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from core import audio_cache, export_container, proxy, video_export
+from core import audio_cache, export_container, proxy, thumbnails, video_export
 from core.paths import OUTPUT_DIR, ffprobe_bin
 from core.procutil import CommandCancelled, CommandTimeout, run_command
+
+log = logging.getLogger(__name__)
 
 # 与 core.paths / desktop 导入入口保持一致；这里只做快速失败，真正的解码能力由 ffmpeg 决定。
 # `.aif` 是 `.aiff` 的常见同义后缀（AIFF 有大小端两种写法），桌面端文件框两组都列了。
@@ -88,6 +91,11 @@ class MediaInfo:
     # 指针 v2 里持久化，重启后 fit 不丢（v1 指针按后缀推断 visual、fit 缺省 contain）。
     monitor_visual: str = "video"
     monitor_fit: str = "contain"
+    # 封面图的**显示**尺寸（已按 EXIF 方向校正）；只在 `monitor_visual == "image"`
+    # 时有值。核对台的画框要按原图比例铺满（D3），导出规划也要用它算偶化尺寸，
+    # 所以后端探测一次、前端直接用，不必等 `<img>` 的 onload。
+    cover_width: int = 0
+    cover_height: int = 0
     # 磁盘上是否有 480p 缓存代理 + 它多大：即使当前挂着封面图也要能看到
     # 「已就绪 · 86 MB」，否则用户会以为代理没了。
     cached_proxy_ready: bool = False
@@ -165,6 +173,8 @@ class MediaInfo:
             "monitor_kind": self.monitor_kind,
             "monitor_visual": self.monitor_visual,
             "monitor_fit": self.monitor_fit,
+            "cover_width": self.cover_width,
+            "cover_height": self.cover_height,
             "monitor_label": self.monitor_label,
             "cached_proxy_ready": self.cached_proxy_ready,
             "cached_proxy_size": self.cached_proxy_size,
@@ -369,6 +379,15 @@ class MediaStore:
         info.external_source = meta["source"] if meta else None
         info.monitor_visual = meta["visual"] if meta else "video"
         info.monitor_fit = meta["fit"] if meta else "contain"
+        info.cover_width, info.cover_height = 0, 0
+        if meta is not None and meta["visual"] == "image":
+            try:
+                info.cover_width, info.cover_height = thumbnails.probe_image_size(
+                    meta["source"]
+                )
+            except thumbnails.ThumbnailError as exc:
+                # 图能选中但解不出来（极少见）：画框退回 16:9，前端 onload 再校正。
+                log.info("封面图尺寸探测失败 | %s | %s", meta["source"], exc)
 
         cached = self.cached_proxy_path(info)
         info.cached_proxy_ready = cached is not None
