@@ -81,7 +81,7 @@ kikusub mode --json
 
 ## 1. Standard Mode SOP（常规影片全托管闭环）
 
-标准流程：`open/project → transcribe(dual) → 三层防漏建池 → probe + retry(≤3轮) 自循环 → chapters/glossary → polish/translate --apply → clean-punct --apply → clean-fillers --apply → export → handoff 汇总`。
+标准流程：`open/project → transcribe(dual) → 轻量质检(qa adopt --skip-noisy) + 声道优先纠错(rescue --engine whisper) → 按需精修(polish/translate) → clean-punct --apply → clean-fillers --apply → export → handoff 汇总`。
 跨片积累的听写纠错与语块走 `kikusub lexicon`（与本片专名词表 `glossary` 是两回事，见 §1.4）。
 
 ### 1.1 导入与双引擎转写（若尚未转写）
@@ -122,38 +122,40 @@ kikusub transcribe --engine parakeet --json
    ```
    一次通读完整片（或按章节分批读全），记录人物称呼、敬语层级、专有名词、错识与语义断层。
 
-### 1.3 逐点「感知 → 假设 → 重识 → 收敛」自循环（单点上限 3 轮）
+### 1.3 声道优先纠错与定向补漏（替代无效重扫，单点上限 2 轮）
 
-对扫描池中的每个漏句空洞、低相似度冲突或可疑句，按以下闭环逐点攻克：
+对双引擎严重分歧（`diff --low-sim` 极低相似度 / 乱码片段）或真正高可信漏句，按「**先分声道重听，再定向重识**」收口；**禁止对长纯音效/舔耳空档（`large_gaps`）盲跑 `--threshold 0.05` 抠噪音**，也不要默认跑 Demucs `--separate to_asr`：
 
-1. **感知（多模态取证）**：
-   ```bash
-   kikusub probe --from T1 --to T2 --frames 4 --grid --out /tmp/kikusub-probe --json
-   ```
-   - 同时看逐格 `raw_dbfs` / `vocals_dbfs` 波形能量与生成的 4 帧带时间戳接触网格图（查看人物是否开口、有无镜头切换或画面字幕）。
-   - 明显低于 `-65 dBFS` 往往是静音幻觉，但 `-30 dBFS` 左右的喘息/轻声需结合画面与重听确认。
-   - **顺带提取画面文字（On-Screen Text）**：若静音空档中存在有效画面提示卡/标题卡/硬字幕（或 `local-llm vision` 返回 `has_onscreen_text: true` 且 `speech_likely: false` / `ocr_recommended: true`），在补漏冻结之前顺带跑一步：
+1. **先做轻量质检采纳与必要取证**：
+   - 先运行 `kikusub qa adopt --skip-noisy --json` 零成本收割副稿干净漏句；
+   - 怀疑纯静音或画面提示卡时，再按需多模态取证：
+     ```bash
+     kikusub probe --from T1 --to T2 --frames 4 --grid --out /tmp/kikusub-probe --json
+     ```
+     明显低于 `-65 dBFS` 往往是静音幻觉；若静音空档中存在有效画面提示卡/标题卡/硬字幕（或 `local-llm vision` 返回 `has_onscreen_text: true` 且 `speech_likely: false` / `ocr_recommended: true`），在补漏冻结之前顺带跑一步：
      ```bash
      kikusub local-llm vision-ocr --from T1 --to T2 --apply --json
      ```
      默认保留干净纯文本（可选 `--prefix "【画面】"`），自动避让已有口语字幕、保持译文轨索引对齐且单步可撤；成功入轨后无需登记人耳交接，若返回 `inserted: 0`（确认仅水印/杂字）且无开口则直接跳过。
-2. **假设与阶梯试探（默认 `--dry-run` 不改会话）**：
-   - **轮次 1（换引擎 / 换 VAD）**：
-     `kikusub retry --from T1 --to T2 --engine whisper --vad silero --dry-run --json`
-   - **轮次 2（降阈值 + 微调边界 + 轻声整段兜底）**：
-     `kikusub retry --from T1 --to T2 --threshold 0.05 --whole-clip --dry-run --json`
-   - **轮次 3（强 BGM 压人声，启 Demucs 人声分离）**：
-     `kikusub retry --from T1 --to T2 --separate to_asr --whole-clip --dry-run --json`
-3. **收敛落盘**：
-   - 候选结果与波形能量、嘴型、双引擎对照及上下文一致 → 改为 `--apply` 原子写回该区间（自动同步 GUI、一步可撤）：
-     `kikusub retry --from T1 --to T2 ... --apply --label "补全 02:14 漏句" --json`
+2. **首选方案 · 4 候选分声道急救（舔耳 / 双耳 ASMR / 混音糊段收益最大）**：
+   ```bash
+   # 只读拆 L / R / M_lvl / M 四轨重听，优先切 AnimeWhisper（不改会话）
+   kikusub rescue --from T1 --to T2 --engine whisper --json
+   # 确认某条候选清楚后原子采纳写回（一步入 50 步统一历史，⌘Z / undo 可撤）
+   kikusub rescue --from T1 --to T2 --engine whisper --adopt R --label "声道急救 R" --json
+   ```
+   > 绝不按音量大小自动盲选声道（双耳场景中音量更小的一侧往往才是干净人声）；若 `whisper` 某句仍不稳，可对照再试 `--engine qwen`。
+3. **次选方案 · 单点定向 `retry`（默认 `--dry-run` 不改会话）**：
+   - 仅在非双耳混音的常规单声道漏句上使用：`kikusub retry --from T1 --to T2 --engine whisper --vad silero --whole-clip --dry-run --json`；
+   - 确认质量干净后改 `--apply --reject-noisy` 原子写回（`--label "补全 02:14 漏句"`）；
+   - **`--separate to_asr`（Demucs）已移出默认轮次**：仅当明确存在「极强 BGM / 伴奏音乐覆盖人声」且用户需要时才作为手动选项尝试，不要在舔耳/日常人声片源上空跑；
    - 局部微调直接用精细编辑原语：`edit`、`retime`、`merge`、`split`、`delete`、`insert`（均入 50 步统一历史）。
 4. **物理人耳边界兜底（禁止死循环）**：
-   - 连续 3 轮仍无法收敛（极轻气声、耳语、强噪覆盖）→ 立刻登记人工交接并跳过，继续下一处：
+   - 分声道急救与定向重识仍无法收敛（极轻气声、耳语、强噪覆盖）→ 立刻登记人工交接并跳过，继续下一处：
      ```bash
      kikusub handoff add --from T1 --to T2 \
-       --reason "强 BGM 盖住极轻耳语，3 轮重识未收敛" \
-       --tried "whisper+silero" --tried "threshold=0.05+whole-clip" --tried "separate=to_asr" --json
+       --reason "双声道与定向重识未收敛，需人耳确认" \
+       --tried "rescue(whisper)" --tried "retry(whisper+silero+whole-clip)" --json
      ```
 
 ### 1.4 章节与词表整理
@@ -245,9 +247,9 @@ VAD 得分、字数、相似度与状态码，将视觉理解与文本润色/翻
   1. 在进入 `local-llm polish` / `translate` **之前**，必须一次性核查完 `scan-gaps` 返回的 `items`、**`large_gaps`**（≥15s 长空档）与 **`only_b_clusters`**（第二轨独有台词簇），把所有需要补漏的区间一次补齐并冻结字幕条数；
   2. 一旦开始润色或翻译，若后续确需零星增补条目，**严禁重跑全量 `polish`/`translate`**，必须改用增量参数：`kikusub local-llm polish --indices ... --apply`、`kikusub local-llm translate --lang zh-Hans --only-missing --only-stale --apply`（先看 `kikusub status --json` 的 `workspace.translations` 核对 `missing`/`stale` 计数）。
 - **禁止对重型命令做 `| head`/`| tail` 截断导致重跑**：`local-llm` 任何命令加 `--out /tmp/result.json` 保存完整 JSON 再解析，**严禁为了看顶部字段而重复调用 `anomaly-scan` 或 `polish`**。
-- **直接带 `--apply`，严禁空跑全量再重跑**：`local-llm arbitrate / polish / translate` 全程自动前置 Checkpoint（可 `kikusub undo` 一步撤回），**必须直接加 `--apply`**；若用户中途要求停止，**立即执行 `kikusub local-llm cancel --json`**（服务端会在当前批完成后安全停下并自动保存已完成批次进度，**严禁只杀 CLI 或翻源码/sleep 干等**）。
+- **直接带 `--apply`，严禁空跑全量再重跑**：`local-llm polish / translate` 全程自动前置 Checkpoint（可 `kikusub undo` 一步撤回），**必须直接加 `--apply`**；若用户中途要求停止，**立即执行 `kikusub local-llm cancel --json`**（服务端会在当前批完成后安全停下并自动保存已完成批次进度，**严禁只杀 CLI 或翻源码/sleep 干等**）。
 - **严禁后台 `nohup` 盲起或并发启动 `local-llm`**：服务端已加单槽互斥锁，并发调用会报 `409`；单批运行期间 `kikusub status --json` 的 `active_job` / `active_local_batch` 会实时展示当前批进度，不要误判挂掉并重复启动！
-- **按档位归集，禁止私自用 `lms load` 乱切档位**：统一通过 `kikusub local-llm load` 管理档位（每次调用本地模型前 KikuSub 会自动卸载空闲的 ASR 引擎释放显存），先集中跑完 `2048` 档位（视觉 + 精选仲裁），再统一切一次 `4096` 档位跑完（稀疏润色 + 按需翻译），避免反复重载 27B 模型。
+- **单档位精简调用，禁止反复重载模型**：统一通过 `kikusub local-llm load` 管理档位（每次调用本地模型前 KikuSub 会自动卸载空闲的 ASR 引擎释放显存）；默认 SOP 已移除 `arbitrate` 与 `structure`，仅当确实需要按需精修（`polish --dual` / `translate`）时切一次 `4096` 档位跑完即可，绝不在 `2048` 与 `4096` 之间来回重载 27B 模型。
 
 ### 2.3 标准盲操执行链路（严格按序执行）
 
@@ -255,7 +257,7 @@ VAD 得分、字数、相似度与状态码，将视觉理解与文本润色/翻
    ```bash
    kikusub mode sensitive --json
    ```
-   确认返回 `"mode": "sensitive"`（按媒体指纹记忆，GUI 底栏自动亮起「敏感隔离」徽标）。开启后，`cues`、`cue`、`diff`、`qa`、`probe`、`listen`、`retry`、`transcribe`、`clean-punct`、`clean-fillers`、`fillers`、`glossary`、`lexicon`、`export srt` 全部在代码层强制脱敏（`redacted: true`，零正文、零帧路径）。
+   确认返回 `"mode": "sensitive"`（按媒体指纹记忆，GUI 底栏自动亮起「敏感隔离」徽标）。开启后，`cues`、`cue`、`diff`、`qa`、`probe`、`listen`、`rescue`、`retry`、`transcribe`、`clean-punct`、`clean-fillers`、`fillers`、`glossary`、`lexicon`、`export srt` 全部在代码层强制脱敏（`redacted: true`，零正文、零帧路径）。
 
 2. **盲操锁定作用域、转写与声学/双引擎扫描**：
    ```bash
@@ -283,48 +285,40 @@ VAD 得分、字数、相似度与状态码，将视觉理解与文本润色/翻
          本机 Sidecar ↔ 本机 LM Studio 闭环完成帧差精定位、1280px 高清单帧 OCR 与安全入轨（不覆盖已有口语、保持译文保序、单步可撤，敏感模式响应严格零正文，仅返时间段/类别/字数/置信度）。若 `inserted > 0`，无需再把纯提示卡/标题卡写进「待人耳听音」队列，改在交付摘要中单列「自动提取画面文字 N 条（时间段）」（且会顺着后续 `clean-punct` / `translate` 一并收口）；若 `inserted == 0`（确认是台标水印/无有效文字）且无开口，直接判定静音过场跳过。
      - **`vision: false`（当前模型不支持视觉 / 缺 `mmproj`）**：**跳过所有 `local-llm vision` 调用（不要反复试错）**，走标准声学降级路径：仅凭 `probe` 波形 `raw_dbfs`/`vocals_dbfs` + `scan-gaps` VAD 峰值 + `diff` 双引擎对照来驱动重识，并在最终交付报告中向用户说明「本机模型未启用视觉头，视觉通道已跳过」。
 
-4. **盲操补漏迭代重识（原生 `qa adopt` 优先 + 必查 `large_gaps` 与 `only_b_clusters` + 单点上限 3 轮）**：
+4. **盲操补漏与声道优先急救（原生 `qa adopt` + `rescue --engine whisper` 优先，禁盲扫长纯音效）**：
    - **第一步：先用原生 `qa adopt` 零成本收割 Whisper 副稿干净补漏（绝不要绕过 `qa adopt` 去手写几十次 `retry`）**：
      ```bash
      kikusub qa adopt --chapter "<章名>" --skip-noisy --json
      ```
      分章 `replace_range` 转写已自动区间合并 QA 队列且不再脱离；服务端会在本地用 `retry_quality` 逐条筛查待核 `ensemble`（B 轨独有）条目，仅采纳 `clean` 台词并自动做邻居边界避让写回，同时把纯拟声/复读标为 `not-speech`、联动更新右侧质检列表（全程零正文泄露、一步 `⌘Z` 可撤回）。
-   - **第二步：必查 `scan-gaps` 的三类结果（`items` + `large_gaps` + `only_b_clusters`）与剩余 `qa`**：
-     - 除 `items` 外，**必须逐一核查 `large_gaps`（≥15s 长空档）与剩余 `only_b_clusters`**；若 `recommended_next` 提示仍可走 `qa adopt`，优先采纳再重识。
-   - **第三步：阶梯试探与原子写回（零碎片文件污染）**：对剩余空洞先 `probe` 看电平，再 `retry --from T1 --to T2 ... --dry-run --json` 试探（轮次 1：`--engine whisper --vad silero`；轮次 2：`--threshold 0.05 --whole-clip`；轮次 3：`--separate to_asr --whole-clip`）。确认 `quality_flag == "clean"` 后改 `--apply --reject-noisy` 写回（短选区 `retry` 默认不向 `outputs/` 写入碎片 SRT，服务端自动做邻句边界避让并联动消除右侧 QA 待核项）。
-   - **第四步：诚实登记人耳交接 + 同步 QA 队列 + 冻结补漏**：
-     - 连续 3 轮仍未收敛的片段，先汇总成 UTF-8 JSON 数组文件再用 `kikusub handoff add --file /tmp/handoffs.json --json` 一次性批量登记（**`tried` 必须如实填写实际跑过的轮次，绝不编造未执行的参数或视觉调用**）；
-     - 补漏全部结束后执行一次 `kikusub qa sync --chapter "<章名>" --json`，确保软件右侧「听写质检」列表里不再残留已被字幕覆盖的过期待核项，**至此冻结补漏，禁止在仲裁/润色之前再跳过补漏**。
+   - **第二步：声道优先处理低相似度/糊段与真实高可信漏句**：
+     - 对双引擎严重分歧（`diff --low-sim` 极低相似度片段）或声学确认有人声的立体声/双耳区间，**首选 4 候选分声道急救**：
+       ```bash
+       kikusub rescue --from T1 --to T2 --engine whisper --json
+       ```
+       敏感模式下强制脱敏（`redacted: true`，仅返回各轨 `id / label / cue_count / char_count / quality`）；若某轨清晰且 `quality.flag == "clean"`（可按需告知用户在软件内打开同一选区的「音频急救」候选条试听/一键切 AnimeWhisper 采纳，或明确指定 `--adopt <ID>` 走本地回环原子写回）。
+     - **禁止对长纯音效/舔耳 `large_gaps` 盲跑 `--threshold 0.05` 抠噪音**；仅对有明确人声证据的常规单声道漏句做定向 `retry --engine whisper --vad silero --whole-clip --dry-run --json`，确认 `quality_flag == "clean"` 后改 `--apply --reject-noisy` 写回；**默认移除 `--separate to_asr`（Demucs）轮次**，仅在极强 BGM 覆盖人声时作为手动选项。
+   - **第三步：诚实登记人耳交接 + 同步 QA 队列 + 冻结补漏**：
+     - 仍未收敛的片段汇总成 UTF-8 JSON 数组文件再用 `kikusub handoff add --file /tmp/handoffs.json --json` 一次性批量登记（**`tried` 必须如实填写实际跑过的步骤，绝不编造未执行的参数或视觉调用**）；
+     - 执行 `kikusub qa sync --chapter "<章名>" --json` 清理已覆盖的过期待核项，**至此冻结补漏**。
 
-5. **可选/推荐结构收口步（补漏冻结之后、仲裁/润色之前；零碎片直接跳过）**：
-   - 先执行零 LLM 成本、零正文的纯规则快速体检：
+5. **按需精修（默认瘦身：已砍默认 `arbitrate` 与 `structure`，`polish --dual` 降为按需）**：
+
+   > **消融实证瘦身规则（严禁无脑空转）**：
+   > - ❌ **默认不再执行 `local-llm arbitrate`**：耗时最长、与 `polish --dual` 高度重叠，且在双引擎俱糊的耳语/舔耳段高概率触发严重脑补幻觉；仅保留在 `cli-reference.md` 作为用户显式指定单句时的按需工具。
+   > - ❌ **默认不再执行 `local-llm structure`**：常规转写零精度收益且可能硬拼碎句；仅当用户明确要求合并碎句，或 `kikusub structure-check --chapter "<章名>" --json` 检出大量重复/极短碎片时才按需执行。
+   > - 🟡 **`local-llm polish --dual` 降级为按需精修**：核心价值在「**清晰段同音/汉字纠错**」。若用户只要求快速出高质量初稿，或音轨含大量双耳/糊段，完成双引擎转写 + 必要区间 `rescue` + 收尾清理即可直接交付，**不要在双轨俱糊段强行跑全量本地润色**。
+
+   - **通道 A · 本机 LM Studio 按需短批精修（统一 `4096` 档位，无需来回重载模型）**
      ```bash
-     kikusub structure-check --chapter "<章名>" --json
+     kikusub local-llm load --context 4096 --json
+     # (a) 仅在清晰段需要同音/汉字精修时按需执行（限定本章，服务端有 409 跨章防误覆护栏）
+     kikusub local-llm polish --chapter "<章名>" --batch-size 12 --context 4096 --dual --apply --out /tmp/kikusub-polish.json --label "本地短批润色" --json
+     # (b) 仅当用户明确要求翻译时执行：默认加 --chapter 与 --only-missing --only-stale，严禁覆盖前序已完成译文（裸跑全量会被服务端 409 硬拦截）
+     kikusub local-llm translate --chapter "<章名>" --lang zh-Hans --only-missing --only-stale --batch-size 12 --context 4096 --apply --out /tmp/kikusub-translate.json --label "本地短批翻译" --json
      ```
-   - 若返回 `issue_count == 0`：直接零耗时跳过，进入下一步精修；
-   - 若 `issue_count > 0`（检出 `zero_gap_fragment` / `adjacent_dup` / `sliver_cue`）：使用本地 `4096` 档位仅对可疑窗口做安全局部结构整理（只放行 `merge` / `delete` / `replace_text`，单步原子写回可 `undo`）：
-     ```bash
-     kikusub local-llm structure --chapter "<章名>" --context 4096 --apply --label "局部结构收口" --json
-     ```
-
-6. **本地模型批量归集精修（二选一零泄露通道）**：
-
-   - **通道 A · 本机 LM Studio 全自动短批闭环（默认首选，必须在第 4 步冻结字幕条数之后执行）**
-     1. **2048 档位 · 高危分歧精选仲裁（`arbitrate`，限定本章且控制上限 ≤30 条）**：
-        在补漏冻结后重新跑一次 `kikusub diff --chapter "<章名>" --low-sim 0.35 --limit 200 --json`，挑选**本章内最严重且有效字数 ≥4 字**的 `kind == "diff"` 条号（最多 25–30 条，避免把仲裁名额浪费在 1–2 字拟声/语气词上，也绝不越界动前序章节），**直接带 `--apply`** 送审：
-        ```bash
-        kikusub local-llm arbitrate 312 337 389 --chapter "<章名>" --context 2048 --apply --label "双引擎高危仲裁" --json
-        ```
-     2. **统一切一次 4096 档位 · 本章稀疏短批润色（→ 按需增量翻译）**：
-        ```bash
-        kikusub local-llm load --context 4096 --json
-        # (a) 限定本章稀疏短批润色（绝不重跑已完工的前序章节；服务端有 409 跨章防误覆护栏）
-        kikusub local-llm polish --chapter "<章名>" --batch-size 12 --context 4096 --dual --apply --out /tmp/kikusub-polish.json --label "本地短批润色" --json
-        # (b) 仅当用户明确要求翻译时执行：默认加 --chapter 与 --only-missing --only-stale，严禁覆盖前序已完成译文（裸跑全量会被服务端 409 硬拦截）
-        kikusub local-llm translate --chapter "<章名>" --lang zh-Hans --only-missing --only-stale --batch-size 12 --context 4096 --apply --out /tmp/kikusub-translate.json --label "本地短批翻译" --json
-        ```
-        > **避免冗余**：若已准备执行整段 `polish --dual`，无需再前置跑全量 `anomaly-scan`；`anomaly-scan` 仅用于「先快速体检再 `polish --from-anomalies --apply` 精准局部精修」的轻量路径（结果自动缓存于会话，绝不重复跑）。
-        > **中断与增量**：用户喊停时立刻 `kikusub local-llm cancel --json`（自动保留已完成批次）；后续补译只跑 `kikusub local-llm translate --lang zh-Hans --only-missing --only-stale --apply --json`。
+     > **避免冗余**：若已准备执行 `polish --dual`，无需再前置跑全量 `anomaly-scan`；`anomaly-scan` 仅用于「先快速体检再 `polish --from-anomalies --apply` 精准局部精修」的轻量路径（结果自动缓存于会话，绝不重复跑）。
+     > **中断与增量**：用户喊停时立刻 `kikusub local-llm cancel --json`（自动保留已完成批次）；后续补译只跑 `kikusub local-llm translate --lang zh-Hans --only-missing --only-stale --apply --json`。
 
    - **通道 B · 人工外带中转接力（用户希望手动丢给外部平台或本机无 LM Studio 时）**
      1. 导出中转包（CLI 只输出目录与批次数，**严禁读取导出文件内容**）：
@@ -337,7 +331,7 @@ VAD 得分、字数、相似度与状态码，将视觉理解与文本润色/翻
         kikusub relay import --dir /tmp/kikusub-relay --apply --json
         ```
 
-7. **标点收尾、词表、导出、人工交接与留痕路径**：
+6. **标点收尾、词表、导出、人工交接与留痕路径**：
    - **导出前固定标点清理**（润色/翻译完成后、导出 SRT 之前执行；单步压入统一历史栈、译文自动保持 `stale == 0`、敏感模式零正文回显；若未翻译改 `--tracks source`，整片省略 `--chapter`）：
      ```bash
      kikusub clean-punct --chapter "<章名>" --tracks both --apply --json
