@@ -893,7 +893,7 @@ function buildMenu() {
         {
           label: '字幕与代理',
           submenu: [
-            { label: '导入原文字幕…', click: send('menu:import-subtitle') },
+            { label: '导入字幕（原文 / 双语）…', click: send('menu:import-subtitle') },
             { label: '导入译文字幕…', click: send('menu:import-translation') },
             { type: 'separator' },
             { label: '压制监看代理', click: send('menu:proxy') },

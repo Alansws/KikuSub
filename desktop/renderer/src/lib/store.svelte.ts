@@ -99,7 +99,7 @@ import type { ThemeId } from './themes';
 import { changedParamValues, mergeParamValues, readSavedTuning } from './tuning';
 import { applyProgressEvent, terminalPatch } from './exportProgress';
 import { markExplicitJump } from './reviewViewport';
-import { isSubtitlePath, pickVideoExportDir } from './mediaPath';
+import { isSubtitlePath, pickSubtitleStartDir, pickVideoExportDir } from './mediaPath';
 import {
   LAST_MEDIA_KEY,
   readLastMedia,
@@ -1396,11 +1396,8 @@ export async function openSubtitle(
 
 /** 从设置里的导出文件夹挑一个字幕导入核对台（换基线，不动当前媒体）。 */
 export async function importSubtitleFromExport() {
-  const dir = app.config?.export_dir || app.config?.output_dir || '';
-  if (!dir) {
-    toast('还没有可用的导出文件夹，请先到设置里选择', 'warn');
-    return;
-  }
+  // 起始目录逐级回退：导出目录 → 当前媒体所在目录 → 运行数据目录（D5）。
+  const dir = pickSubtitleStartDir(app.config, app.media?.path);
   const file = await window.kikusub.pickSubtitle(dir);
   if (file) await openSubtitle(file);
 }

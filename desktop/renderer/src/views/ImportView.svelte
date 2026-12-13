@@ -11,15 +11,20 @@
   import { bookmarkForPath } from '../lib/reviewBookmark.svelte';
   import {
     activeThumbVersion,
+    buildImportContextMenu,
     excludeCurrentProject,
+    importMenuHeight,
     MAX_RECENTS,
     migrateLocalMediaState,
     recentRowMeta,
     relinkRecentEntries,
     thumbVersion,
+    type ImportMenuItem,
     type RecentItem,
     type RecentStatusItem,
   } from '../lib/recentProjects';
+  import { clampMenuPoint } from '../lib/reviewCues';
+  import { switchMonitorVideo } from '../lib/proxySwitch.svelte';
 
   type Recent = RecentItem;
   type RecentView = 'list' | 'grid';
@@ -34,7 +39,13 @@
   let recentView = $state<RecentView>('list');
   let recentStatus = $state<Record<string, RecentStatusItem>>({});
   let relinkingPath = $state('');
-  let ctxMenu = $state<{ x: number; y: number; item: Recent } | null>(null);
+  /**
+   * 右键菜单。`isCurrent` 区分「当前工程卡」与「最近打开的一行」——两者的
+   * 「打开素材」语义不同（前者已经在打开，只能是继续核对 / 前往转写）。
+   */
+  let ctxMenu = $state<{ x: number; y: number; item: Recent; isCurrent: boolean } | null>(
+    null,
+  );
   /**
    * 取图失败的缩略图 URL（按完整 URL 记）。
    *
@@ -249,41 +260,84 @@
   function openRecentMenu(e: MouseEvent, item: Recent) {
     e.preventDefault();
     e.stopPropagation();
-    const menuW = 228;
-    const menuH = 184;
-    const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8));
-    const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuH - 8));
-    ctxMenu = { x, y, item };
+    ctxMenu = { ...clampMenuPoint(e.clientX, e.clientY, { width: innerWidth, height: innerHeight }, {
+      width: CTX_MENU_W,
+      height: importMenuHeight(menuItemsFor(item, false)),
+    }), item, isCurrent: false };
   }
 
-  function ctxOpenMedia(item: Recent) {
-    ctxMenu = null;
-    void openMedia(item.path);
+  /** 当前工程卡与「最近打开」共用同一个菜单，只是动作语义不同。 */
+  function openCurrentMenu(e: MouseEvent) {
+    const media = app.media;
+    if (!media) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const item: Recent = {
+      path: media.path,
+      name: media.name,
+      size: media.size,
+      duration: media.duration,
+      at: Date.now(),
+    };
+    ctxMenu = { ...clampMenuPoint(e.clientX, e.clientY, { width: innerWidth, height: innerHeight }, {
+      width: CTX_MENU_W,
+      height: importMenuHeight(menuItemsFor(item, true)),
+    }), item, isCurrent: true };
   }
 
-  function ctxRevealInFinder(item: Recent) {
-    ctxMenu = null;
-    void window.kikusub.revealInFinder(item.path);
+  const CTX_MENU_W = 228;
+
+  /** 某个媒体行该有哪些菜单项（纯函数在 `lib/recentProjects.ts`，这里只喂状态）。 */
+  function menuItemsFor(item: Recent, isCurrent: boolean): ImportMenuItem[] {
+    const status = recentStatus[item.path];
+    return buildImportContextMenu({
+      isCurrent,
+      // 当前工程的媒体文件刚打开过，`exists` 缺省按「在」处理。
+      missing: status ? status.exists === false : false,
+      inRecents: recents.some((r) => r.path === item.path),
+      isAudioOnly: isCurrent
+        ? Boolean(app.media && !app.media.has_video)
+        : false,
+    });
   }
 
-  function ctxRelink(item: Recent) {
+  function ctxAction(action: ImportMenuItem['action'], item: Recent) {
     ctxMenu = null;
-    void relink(item.path);
+    switch (action) {
+      case 'open-media':
+        void openMedia(item.path);
+        return;
+      case 'resume-review':
+        setView('review');
+        return;
+      case 'goto-transcribe':
+        setView('transcribe');
+        return;
+      case 'relink':
+        void relink(item.path);
+        return;
+      case 'reveal':
+        void window.kikusub.revealInFinder(item.path);
+        return;
+      case 'copy-path':
+        void ctxCopyPath(item);
+        return;
+      case 'set-cover':
+        void switchMonitorVideo('image');
+        return;
+      case 'remove-recent':
+        removeRecent(item.path);
+        return;
+    }
   }
 
   async function ctxCopyPath(item: Recent) {
-    ctxMenu = null;
     try {
       await navigator.clipboard.writeText(item.path);
       toast('已复制文件路径', 'info');
     } catch {
       toast('复制路径失败', 'error');
     }
-  }
-
-  function ctxRemove(item: Recent) {
-    ctxMenu = null;
-    removeRecent(item.path);
   }
 </script>
 
@@ -304,7 +358,7 @@
           variant="secondary"
           size="md"
           onclick={importFromExport}
-          title="从导出文件夹选择原文字幕并导入核对台"
+          title="选择 .srt / .vtt / .ass 字幕导入核对台；支持直接导入双语字幕，自动拆为原文 + 译文两轨"
         >
           <Icon name="doc" size={12} />导入原文
         </MacButton>
@@ -331,7 +385,11 @@
 
     {#if app.media}
       <InsetGroup title="当前工程">
-        <div class="active-row">
+        <!--
+          D1（2026-12-13）：当前工程卡也要能右键。P1-1 把当前工程从「最近打开」
+          里剔掉之后，用户在这里右键「在访达中显示 / 复制路径」的入口整个消失了。
+        -->
+        <div class="active-row" oncontextmenu={openCurrentMenu}>
           <span class="ri">
             <Icon name={thumbIcon(app.media.name)} size={14} />
             {#if thumbsReady && activeThumbSrc && !failedThumbs[activeThumbSrc]}
@@ -574,7 +632,8 @@
 
     {#if ctxMenu}
       {@const item = ctxMenu.item}
-      {@const missing = recentStatus[item.path]?.exists === false}
+      {@const isCurrent = ctxMenu.isCurrent}
+      {@const items = menuItemsFor(item, isCurrent)}
       <button
         class="ctx-backdrop"
         use:portal
@@ -590,41 +649,32 @@
         use:portal
         style="left:{ctxMenu.x}px;top:{ctxMenu.y}px"
         role="menu"
-        aria-label="媒体文件操作"
+        aria-label={isCurrent ? '当前工程操作' : '媒体文件操作'}
       >
         <div class="ctx-head" title={item.path}>
           <span class="ctx-title">{item.name}</span>
+          {#if isCurrent}
+            <span class="ctx-badge">当前</span>
+          {/if}
         </div>
-        {#if missing}
-          <button class="ctx-item" role="menuitem" onclick={() => ctxRelink(item)}>
-            <Icon name="refresh" size={13} />
-            <span class="ctx-label">重新关联文件</span>
+        {#each items as entry (entry.action)}
+          {#if entry.sep}
+            <div class="ctx-sep" role="separator"></div>
+          {/if}
+          <button
+            class="ctx-item"
+            class:danger={entry.danger === true}
+            role="menuitem"
+            disabled={entry.disabled === true}
+            onclick={() => ctxAction(entry.action, item)}
+          >
+            <Icon name={entry.icon} size={13} />
+            <span class="ctx-label">{entry.label}</span>
+            {#if entry.hint}
+              <span class="ctx-hint">{entry.hint}</span>
+            {/if}
           </button>
-          <button class="ctx-item" role="menuitem" disabled>
-            <Icon name="folder" size={13} />
-            <span class="ctx-label">在访达中显示</span>
-            <span class="ctx-hint">文件已移动</span>
-          </button>
-        {:else}
-          <button class="ctx-item" role="menuitem" onclick={() => ctxOpenMedia(item)}>
-            <Icon name="play" size={13} />
-            <span class="ctx-label">打开素材</span>
-          </button>
-          <button class="ctx-item" role="menuitem" onclick={() => ctxRevealInFinder(item)}>
-            <Icon name="folder" size={13} />
-            <span class="ctx-label">在访达中显示</span>
-          </button>
-        {/if}
-        <button class="ctx-item" role="menuitem" onclick={() => void ctxCopyPath(item)}>
-          <Icon name="copy" size={13} />
-          <span class="ctx-label">复制文件路径</span>
-        </button>
-        <div class="ctx-sep" role="separator"></div>
-        <button class="ctx-item danger" role="menuitem" onclick={() => ctxRemove(item)}>
-          <Icon name="trash" size={13} />
-          <span class="ctx-label">从最近打开中移除</span>
-          <span class="ctx-hint">不删除文件</span>
-        </button>
+        {/each}
       </div>
     {/if}
   </div>
@@ -1207,6 +1257,9 @@
     box-shadow: var(--shadow-pop);
   }
   .ctx-head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
     padding: var(--sp-1) var(--sp-2) 5px;
     margin-bottom: var(--sp-1);
     border-bottom: 0.5px solid var(--line-2);
@@ -1215,10 +1268,21 @@
     min-width: 0;
   }
   .ctx-title {
-    display: block;
+    flex: 1;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* 「当前」徽标：菜单头部一眼看出这一行是正在打开的工程。 */
+  .ctx-badge {
+    flex: 0 0 auto;
+    padding: 1px 5px;
+    border-radius: var(--rad-xs);
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    color: var(--accent);
+    font-size: 10px;
+    font-weight: 600;
   }
   .ctx-item {
     appearance: none;

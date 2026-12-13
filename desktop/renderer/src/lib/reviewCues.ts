@@ -104,10 +104,11 @@ export function clampMenuPoint(
   clientX: number,
   clientY: number,
   viewport: { width: number; height: number },
+  size: { width: number; height: number } = CONTEXT_MENU_MAX,
 ): { x: number; y: number } {
   const margin = 8;
-  const width = CONTEXT_MENU_MAX.width;
-  const height = CONTEXT_MENU_MAX.height;
+  const width = size.width;
+  const height = size.height;
   return {
     x: Math.max(margin, Math.min(clientX, viewport.width - width - margin)),
     y: Math.max(margin, Math.min(clientY, viewport.height - height - margin)),

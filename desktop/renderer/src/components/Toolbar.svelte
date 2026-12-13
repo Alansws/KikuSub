@@ -24,6 +24,7 @@
   import {
     app,
     cueHistory,
+    importSubtitleFromExport,
     jumpCueHistory,
     loadCueHistory,
     redo,
@@ -383,11 +384,28 @@
             <div class="mi-sep" role="separator"></div>
 
             <!--
-              「导入原文字幕 / 导入译文字幕」已从本菜单删除（G7）：
-              核对台右侧检查器的译文轨操作里已有「导入译文」（上下文更强：贴着那一轨），
-              主进程「字幕与代理」菜单也还有同名项。顶栏再放一份就是第三个入口。
-              导入原文仍可从转写页「已有字幕」卡与导入页进入。
+              G7 曾把「导入原文 / 导入译文」从这里删掉，结果用户想就地换一份基线
+              （尤其是双语交付文件）必须跳回转写页或导入页，删完原文后甚至在同一个
+              菜单里找不到「再导入一份」——动线断裂。这里补回**一个**入口：
+              双语字幕会自动拆成原文 + 译文两轨，所以不必再单独放「导入译文」
+              （右侧检查器贴着译文轨已有上下文更强的入口）。
             -->
+            <button
+              class="menu-item"
+              role="menuitem"
+              onclick={() => {
+                moreOpen = false;
+                void importSubtitleFromExport();
+              }}
+              disabled={jobBusy}
+              title="导入 .srt / .vtt / .ass 字幕作为核对基线；双语字幕会自动拆分为原文 + 译文双轨（⌘Z 可撤回）"
+            >
+              <Icon name="doc" size={12} />
+              <span class="mi-label">导入字幕（支持双语）</span>
+              <span class="mi-sub">自动拆双语</span>
+            </button>
+
+            <div class="mi-sep" role="separator"></div>
 
             <button
               class="menu-item"
