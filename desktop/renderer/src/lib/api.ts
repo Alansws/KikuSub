@@ -852,8 +852,16 @@ export interface DualStats {
   b_count: number;
   /** 被 ``ignore_punct`` 忽略的「仅标点 / 空白不同」行数（解释性统计）。 */
   punct_only: number;
-  /** 侧栏徽标只统计 ~（文本不同）条数；`ignore_punct` 下已排除仅标点差异。 */
+  /**
+   * 侧栏徽标 = **待复核的分歧区段数**（2026-12-12 改口径）。
+   *
+   * 不是差异行数：同一处断句漂移会在对齐里连续拉开十几行，按行数会把一处
+   * 问题数成十几个。区段把首尾相接（间隔 ≤2s）的分歧并成一处，相似度 ≥0.85
+   * 的近似句与一两个字的拟声不占名额。行数仍在 diff / only_a / only_b 里。
+   */
   badge: number;
+  /** 上面那些区段里一共多少个分歧行（解释「平均一处几行」，不参与徽标）。 */
+  block_rows: number;
 }
 
 export interface DualScopeOption {
@@ -2779,14 +2787,32 @@ export const api = {
       media_path: string;
     }>('/api/glossary'),
 
-  saveGlossary: (entries: { src: string; dst: string; note?: string }[]) =>
+  // 专名巡检 / 发现（2026-12-13 Q1-S3）：形状与实现在 `lib/glossaryApi.ts`，
+  // 这里只做薄转发，保住 `api.ts` 的行数预算（红线 11）。
+  glossaryScan: (body: Record<string, unknown>) =>
+    req<Record<string, unknown>>('/api/glossary/scan', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  /**
+   * 保存专名词表。**两种形状都收**（2026-12-13 Q1-S3）：
+   * v2 实体卡 `{ entities, scope }`，或 v1 条目数组 `[{src, dst}]`。
+   * 形状不同、落点相同——服务端折成实体卡再落盘，所以这里不做任何转换。
+   */
+  saveGlossary: (
+    body:
+      | { src: string; dst: string; note?: string }[]
+      | { entities: unknown[]; scope?: string },
+  ) =>
     req<{
+      entities: { id: string; canonical: string; aliases: string[] }[];
       entries: { src: string; dst: string; note: string }[];
       count: number;
+      scope: string;
       media_path: string;
     }>('/api/glossary', {
       method: 'POST',
-      body: JSON.stringify({ entries }),
+      body: JSON.stringify(Array.isArray(body) ? { entries: body } : body),
     }),
 
   // ---- 句首语气词清理与用户词表 ---------------------------------------------

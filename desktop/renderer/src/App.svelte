@@ -6,6 +6,7 @@
   import Toolbar from './components/Toolbar.svelte';
   import StatusBar from './components/StatusBar.svelte';
   import AgentMonitorDrawer from './components/AgentMonitorDrawer.svelte';
+  import GlossaryDrawer from './components/glossary/GlossaryDrawer.svelte';
   import Inspector from './components/Inspector.svelte';
   import QaPanel from './components/QaPanel.svelte';
   import ArbitrationDialog from './components/ArbitrationDialog.svelte';
@@ -945,6 +946,14 @@
           {/if}
           <Inspector />
         {/if}
+
+        <!--
+          专名词表抽屉（2026-12-13 Q1-S3）：**全局只挂一次**，且是 `.workspace`
+          里的一列（不是 position: fixed 的浮层）。这样主舞台会让出宽度给它，
+          **画面与字幕表永远不被遮挡**——v1 的 ModalSheet 居中弹窗正是死在这一点上。
+          原来 Polish / Translate / Reshape 三个视图各挂一份，打开会出现三份。
+        -->
+        <GlossaryDrawer />
 
         {#if qa.floating}
           <QaPanel mode="floating" />

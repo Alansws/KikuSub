@@ -13,6 +13,7 @@
    */
   import Icon from '../Icon.svelte';
   import ChapterDraftBar from '../ChapterDraftBar.svelte';
+  import ReviewGlossaryEntry from '../glossary/ReviewGlossaryEntry.svelte';
   import SelectionBar from '../SelectionBar.svelte';
   import AudioRescueBar from './AudioRescueBar.svelte';
   import ReviewRateControl from './ReviewRateControl.svelte';
@@ -186,6 +187,9 @@
   >
     <i aria-hidden="true"></i>{follow ? '跟随中' : '跟随'}
   </MacButton>
+
+  <!-- 专名词表主入口（2026-12-13 Q1-S3）：精校主战场原来完全没有这个词表的入口。 -->
+  <ReviewGlossaryEntry />
 
   <ChapterDraftBar />
 

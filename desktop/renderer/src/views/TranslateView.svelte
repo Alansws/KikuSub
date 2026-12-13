@@ -7,7 +7,6 @@
   import GapFillCard from '../components/GapFillCard.svelte';
   import AiApplyBar from '../components/ai/AiApplyBar.svelte';
   import ChunkRail from '../components/ai/ChunkRail.svelte';
-  import GlossaryDrawer from '../components/ai/GlossaryDrawer.svelte';
   import ProposalMenu from '../components/ai/ProposalMenu.svelte';
   import ScopeChunkPopover from '../components/ai/ScopeChunkPopover.svelte';
   import SourceTemplatePopover from '../components/ai/SourceTemplatePopover.svelte';
@@ -82,7 +81,7 @@
     selectPromptTemplate,
   } from '../lib/promptStore.svelte';
   import { clipSpan } from '../lib/clipRange';
-  import { glossary, loadGlossary } from '../lib/glossary.svelte';
+  import { glossary, loadGlossary, openGlossary } from '../lib/glossary.svelte';
   import { app, exporter, focusRange, jumpToCue, setView } from '../lib/store.svelte';
   import { tcShort } from '../lib/time';
   import { mediaUnplayable } from '../lib/videoFallback';
@@ -491,7 +490,7 @@
       variant="secondary"
       size="sm"
       active={glossary.entries.length > 0}
-      onclick={() => (glossary.open = true)}
+      onclick={() => openGlossary('entities')}
       title="维护本片人名与术语写法，复制提示词与自动 API 都会自动带入"
     >
       <Icon name="quote" size={11} />
@@ -917,7 +916,6 @@
   />
 {/if}
 
-<GlossaryDrawer />
 
 <style>
   .aiw-lane-wrap {

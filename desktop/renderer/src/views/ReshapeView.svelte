@@ -10,7 +10,6 @@
   import Icon from '../components/Icon.svelte';
   import AiApplyBar from '../components/ai/AiApplyBar.svelte';
   import ChunkRail from '../components/ai/ChunkRail.svelte';
-  import GlossaryDrawer from '../components/ai/GlossaryDrawer.svelte';
   import ProposalMenu from '../components/ai/ProposalMenu.svelte';
   import ScopeChunkPopover from '../components/ai/ScopeChunkPopover.svelte';
   import SourceTemplatePopover from '../components/ai/SourceTemplatePopover.svelte';
@@ -25,7 +24,7 @@
   import { type StructureOpView } from '../lib/api';
   import { monitorSrc } from '../lib/monitorSource';
   import type { AiSegment } from '../lib/aiSegments';
-  import { glossary, loadGlossary } from '../lib/glossary.svelte';
+  import { glossary, loadGlossary, openGlossary } from '../lib/glossary.svelte';
   import { alignPreviewRows, bRefsFor, type PreviewRow } from '../lib/previewDiff';
   import {
     activeDraft,
@@ -671,7 +670,7 @@
       variant="secondary"
       size="sm"
       active={glossary.entries.length > 0}
-      onclick={() => (glossary.open = true)}
+      onclick={() => openGlossary('entities')}
       title="维护本片人名与术语写法，复制提示词都会自动带入"
     >
       <Icon name="book" size={11} />
@@ -1199,7 +1198,6 @@
   onclose={() => setPasteOpen(false)}
 />
 
-<GlossaryDrawer />
 
 <style>
   .aiw-lane-wrap {

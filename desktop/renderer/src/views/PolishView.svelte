@@ -7,7 +7,6 @@
   import Icon from '../components/Icon.svelte';
   import AiApplyBar from '../components/ai/AiApplyBar.svelte';
   import ChunkRail from '../components/ai/ChunkRail.svelte';
-  import GlossaryDrawer from '../components/ai/GlossaryDrawer.svelte';
   import ProposalMenu from '../components/ai/ProposalMenu.svelte';
   import ScopeChunkPopover from '../components/ai/ScopeChunkPopover.svelte';
   import SourceTemplatePopover from '../components/ai/SourceTemplatePopover.svelte';
@@ -58,7 +57,7 @@
   import { clipSpan } from '../lib/clipRange';
   import { altEngineLabel, dual, refreshAltReview } from '../lib/dualReview.svelte';
   import { DiffCache } from '../lib/diffCache';
-  import { glossary, loadGlossary } from '../lib/glossary.svelte';
+  import { glossary, loadGlossary, openGlossary } from '../lib/glossary.svelte';
   import { bRefsFor } from '../lib/previewDiff';
   import { loadPrompts, promptItemsFor, prompts, selectPromptTemplate } from '../lib/promptStore.svelte';
   import { recallScroll, rememberScroll } from '../lib/scrollMemory';
@@ -544,7 +543,7 @@
       variant="secondary"
       size="sm"
       active={glossary.entries.length > 0}
-      onclick={() => (glossary.open = true)}
+      onclick={() => openGlossary('entities')}
       title="维护本片人名与术语写法，复制提示词与自动 API 都会自动带入"
     >
       <Icon name="book" size={11} />
@@ -957,7 +956,6 @@
   />
 {/if}
 
-<GlossaryDrawer />
 
 <style>
   .aiw-lane-wrap {
