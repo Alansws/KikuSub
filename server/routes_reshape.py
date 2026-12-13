@@ -176,7 +176,7 @@ def get_reshape_prompt(
             content, srt_a, "", srt_a=srt_a, srt_b=srt_b, range_text=range_text
         )
         template = {"id": "builtin-reshape", "name": "内置断句重排提示词", "category": category}
-    glossary_entries = glossary_store.load_glossary(
+    glossary_entries = glossary_store.load_entities(
         _output_dir(request),
         session.media_path,
     )

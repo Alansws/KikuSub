@@ -8,7 +8,10 @@
 
 空路径的语义**按域保留**（这是产品语义，不是遗留）：
 
-- `glossary`：跨片词表，空路径落固定文件 `default.glossary.json`（无指纹）；
+- `glossary`：专名词表，空路径落固定文件 `default.glossary.json`（无指纹）。
+  v2 起非空路径**默认**走系列作用域（按媒体父目录共享），那条路径在
+  `core/glossary.py::store_path` 里算，不经过这里的 `sidecar_path()`；
+  单片作用域仍原样调这里，所以本文件的语义一字未改；
 - `handoff`：空路径的指纹退化成字面量 `default`；
 - 其余域：空路径退化成「当前工作目录」的 stat（既有行为，本次刻意不改）。
 

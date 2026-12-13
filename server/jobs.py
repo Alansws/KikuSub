@@ -871,7 +871,7 @@ class JobManager:
         try:
             if not texts:
                 raise ai_client.AiError("当前没有可处理的字幕")
-            user_glossary_entries = glossary_store.load_glossary(
+            user_glossary_entries = glossary_store.load_entities(
                 getattr(config, "output_dir", out_path.parent),
                 getattr(session, "media_path", "") or "",
             )

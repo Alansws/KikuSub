@@ -29,6 +29,7 @@ from . import obs
 from . import ai_proposal as proposals
 from . import ai_structure
 from . import ai_translate
+from . import glossary as glossary_store
 from . import dual_review
 from . import structure_heuristics
 from .subtitles import SubtitleCue
@@ -301,46 +302,6 @@ def plan_batches(
     return out
 
 
-def _normalize_glossary(glossary: list | None) -> list[dict[str, str]]:
-    """兼容 dict 与 GlossaryEntry 对象，统一产出可 JSON 序列化的词表列表。"""
-    if not glossary:
-        return []
-    out: list[dict[str, str]] = []
-    for item in glossary[:MAX_GLOSSARY_ITEMS]:
-        if isinstance(item, dict):
-            src = str(item.get("src") or "").strip()
-            dst = str(item.get("dst") or "").strip()
-        else:
-            src = str(getattr(item, "src", "") or "").strip()
-            dst = str(getattr(item, "dst", "") or "").strip()
-        if src and dst:
-            out.append({"src": src, "dst": dst})
-    return out
-
-
-def format_fixed_glossary(
-    glossary: list | None,
-    *,
-    kind: str,
-) -> str:
-    """把项目词表格式化为稳定字节前缀，拼入固定 system 以最大化命中 KV Prefix Cache。"""
-    entries = _normalize_glossary(glossary)
-    if not entries:
-        return ""
-    lines: list[str] = []
-    for item in entries:
-        src = item["src"]
-        dst = item["dst"]
-        if kind == "translate":
-            lines.append(f"- {src} -> {dst}")
-        else:
-            lines.append(f"- {src} => {dst}")
-    if not lines:
-        return ""
-    title = "【固定专名词表（严格遵守）】"
-    return f"\n\n{title}\n" + "\n".join(lines)
-
-
 _LOCAL_POLISH_DUAL_ADDON = """
 补充说明（双引擎对照模式）：
 - 部分条目附带 "b" 字段，它是第二引擎（如 Whisper）在同一时间段的对照转写结果；
@@ -374,7 +335,7 @@ def build_batch_system(
         base = _LOCAL_STRUCTURE_SYSTEM_JA
     else:
         return ""
-    return base + format_fixed_glossary(glossary, kind=k)
+    return base + glossary_store.format_fixed_block(glossary, kind=k)
 
 
 def ensure_local_context(
@@ -1291,7 +1252,7 @@ def run_local_translate(
         items=items,
         model=cfg.model,
         entry="local-batch",
-        glossary=_normalize_glossary(glossary),
+        glossary=glossary_store.normalize_prompt_items(glossary),
         chunks=len(batch_stats),
         source_path=source_path,
         cue_span=cue_span,

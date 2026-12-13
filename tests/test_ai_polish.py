@@ -181,7 +181,12 @@ def test_cancel_between_chunks_raises(monkeypatch):
 
 
 def test_prompt_never_carries_lexicon_block():
-    """2026-12-11：个人词库彻底退出注入链路——提示词里不存在「个人词库」块。"""
+    """2026-12-11：个人词库彻底退出注入链路——提示词里不存在「个人词库」块。
+
+    2026-12-13（Q1-S1）：润色通道的 glossary 改成**原文侧投影**
+    （`aliases → canonical`）。中文译名一个都不许进日语润色提示词，这正是
+    v1「填 `甘夏 → 环奈` 会让中文写进日语轨」那条 bug 的定点回归。
+    """
     chunk = polish.plan_chunks(5, 3)[0]
     user = polish.build_user_prompt(
         TEXTS,
@@ -189,10 +194,20 @@ def test_prompt_never_carries_lexicon_block():
         2,
         "ja",
         total_chunks=2,
-        glossary=[{"src": "ギンギン", "dst": "涨得好硬"}],
+        glossary=[{"src": "ギンギン", "dst": "収まる"}],
     )
     data = payload_of(user)
-    assert data["glossary"] == [{"src": "ギンギン", "dst": "涨得好硬"}]
+    assert data["glossary"] == [{"aliases": ["ギンギン"], "canonical": "収まる"}]
+    # 翻译口径（原文名 + 中文译名）在这条通道上必须变成空块。
+    translated = polish.build_user_prompt(
+        TEXTS,
+        chunk,
+        2,
+        "ja",
+        total_chunks=2,
+        glossary=[{"src": "ギンギン", "dst": "涨得好硬"}],
+    )
+    assert "涨得好硬" not in translated
     assert "个人词库" not in user
     assert not hasattr(polish, "_with_lexicon")
     assert not hasattr(polish, "LEXICON_HEADER")

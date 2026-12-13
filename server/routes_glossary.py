@@ -1,49 +1,155 @@
-"""项目级专名词表 / 术语表接口：按当前媒体读写，润色 / 重排 / 翻译共用。"""
+"""项目级专名词表 v2 接口：实体卡读写、作用域切换、发现 / 巡检 / 批量替换。
+
+与 `routes_lexicon.py` 是同构的两套东西，口径完全不同（别合并）：
+
+- ``glossary`` 是「**本片 / 本系列**专名必须严格统一」——按媒体父目录共享、上限 200、
+  三条通道（ASR / 原文轨 / 译文轨）各自投影；
+- ``lexicon`` 是「用户的**语言知识**」——全局、可跨所有作品复利。
+
+2026-12-13（Q1）之前这里只有 `GET/POST /api/glossary` 的扁平 `src → dst`，既有
+「1 对 1 强迫重复录入」也有「与核对台/ASR 彻底断联」。v2 的接口面：
+
+| 端点 | 作用 |
+| --- | --- |
+| ``GET /api/glossary`` | 读当前作用域的词表（v2 实体卡；`legacy_entries` 兼容旧消费方） |
+| ``POST /api/glossary`` | 整表保存（收 v2 `entities`，也收 v1 `entries`） |
+| ``POST /api/glossary/discover`` | 冷启动「本片有哪几个角色」，纯本地 0 token |
+| ``POST /api/glossary/scan`` | 全片巡检：确定命中 + 待审队列 |
+| ``POST /api/glossary/apply`` | 批量替换：**一步历史**写回原文与译文 |
+"""
 
 from __future__ import annotations
-
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
 from core import glossary as glossary_store
+from core import glossary_scan
+from core.subtitles import SubtitleCue
 
 from .deps import get_session, note_actor_activity
-from .payloads import _output_dir
+from .payloads import _output_dir, _snapshot
 from .security import require_token
 from .sessions import Session
 
 router = APIRouter(tags=["glossary"], dependencies=[Depends(require_token)])
 
 
+class GlossaryEntityPayload(BaseModel):
+    """一张实体卡。``id`` 留空时由内核生成（前端新建实体就是留空）。"""
+
+    id: str = Field(default="", max_length=40)
+    kind: str = Field(default="person", max_length=16)
+    canonical: str = Field(default="", max_length=glossary_store.MAX_TERM)
+    reading: str = Field(default="", max_length=glossary_store.MAX_READING)
+    target: str = Field(default="", max_length=glossary_store.MAX_TERM)
+    aliases: list[str] = Field(default_factory=list, max_length=glossary_store.MAX_ALIASES)
+    note: str = Field(default="", max_length=glossary_store.MAX_NOTE)
+    asr_hint: bool = True
+
+
 class GlossaryEntryPayload(BaseModel):
+    """v1 兼容条目（CLI 与老前端仍在传这个形状）。"""
+
     src: str = Field(default="", max_length=glossary_store.MAX_TERM)
     dst: str = Field(default="", max_length=glossary_store.MAX_TERM)
     note: str = Field(default="", max_length=glossary_store.MAX_NOTE)
 
 
 class GlossaryRequest(BaseModel):
+    entities: list[GlossaryEntityPayload] = Field(
+        default_factory=list,
+        max_length=glossary_store.MAX_ENTRIES,
+    )
     entries: list[GlossaryEntryPayload] = Field(
         default_factory=list,
         max_length=glossary_store.MAX_ENTRIES,
     )
+    scope: str = Field(default="", max_length=16)
 
 
+class GlossaryDiscoverRequest(BaseModel):
+    """冷启动发现：不传任何先验人名。"""
+
+    limit: int = Field(default=40, ge=1, le=200)
+    repeat: int = Field(default=2, ge=1, le=20)
 
 
-def _payload(entries: list[glossary_store.GlossaryEntry], media_path: str) -> dict:
+class GlossaryScanRequest(BaseModel):
+    """全片巡检：``entity_ids`` 留空表示当前词表里全部实体。"""
+
+    entity_ids: list[str] = Field(default_factory=list, max_length=glossary_store.MAX_ENTRIES)
+    threshold: float = Field(default=glossary_scan.SIMILARITY_THRESHOLD, ge=0.3, le=1.0)
+
+
+class GlossaryApplyRequest(BaseModel):
+    """批量替换：``cue_indices`` / ``entity_ids`` 留空表示「全片 × 全词表」。"""
+
+    entity_ids: list[str] = Field(default_factory=list, max_length=glossary_store.MAX_ENTRIES)
+    cue_indices: list[int] = Field(default_factory=list, max_length=20000)
+    replace_targets: bool = True
+    label: str = Field(default="", max_length=120)
+
+
+def _payload(entries: list[glossary_store.GlossaryEntity], media_path: str, scope: str) -> dict:
+    kind, group = glossary_store.resolve_scope(media_path, scope)
     return {
-        "entries": [entry.to_dict() for entry in entries],
+        "entities": [entry.to_dict() for entry in entries],
+        # v1 视图：CLI 的 `glossary list` 与老前端只认 `{src, dst, note}`。
+        "legacy_entries": glossary_store.legacy_view(entries),
+        "entries": [
+            glossary_store.GlossaryEntry(**item).to_dict()
+            for item in glossary_store.legacy_view(entries)
+        ],
         "count": len(entries),
+        "scope": kind,
+        "group": group,
         "media_path": media_path,
     }
 
 
+def _raw_entities(payload: GlossaryRequest) -> list[dict]:
+    """把请求体里两种形状合成一份原始列表（v2 优先，v1 走折叠）。"""
+    raw = [item.model_dump() for item in payload.entities]
+    if raw:
+        return raw
+    return [item.model_dump() for item in payload.entries]
+
+
+def _active_track(session: Session):
+    """当前译文轨：与 `/api/cues/clean-punct` 同一口径（`zh-Hans` 优先，其次字母序）。"""
+    if "zh-Hans" in session.translations:
+        return session.translations["zh-Hans"]
+    if session.translations:
+        return session.translations[sorted(session.translations.keys())[0]]
+    return None
+
+
+def _effective_scope(request: Request, session: Session, requested: str) -> str:
+    """作用域：请求体指定 > 会话记住的 > 默认 `series`。"""
+    explicit = str(requested or "").strip().lower()
+    if explicit in glossary_store.SCOPES:
+        return explicit
+    remembered = str(getattr(session, "glossary_scope", "") or "").strip().lower()
+    return remembered if remembered in glossary_store.SCOPES else "series"
+
+
+def _cue_rows(cues: list[SubtitleCue]) -> list[dict]:
+    """内核字幕 → 巡检引擎认的 `{index, start, end, text}` 行。"""
+    return [
+        {"index": i + 1, "start": float(cue.start), "end": float(cue.end), "text": cue.text}
+        for i, cue in enumerate(cues)
+    ]
+
+
 @router.get("/api/glossary")
 def get_glossary(request: Request, session: Session = Depends(get_session)) -> dict:
-    """读取当前媒体的专名词表（未导入媒体时读默认词表）。"""
-    entries = glossary_store.load_glossary(_output_dir(request), session.media_path)
-    return _payload(entries, session.media_path)
+    """读取当前作用域的专名词表（未导入媒体时读默认词表）。"""
+    scope = _effective_scope(request, session, "")
+    entries = glossary_store.load_entities(
+        _output_dir(request), session.media_path, scope=scope
+    )
+    return _payload(entries, session.media_path, scope)
 
 
 @router.post("/api/glossary")
@@ -52,10 +158,171 @@ def save_glossary(
     request: Request,
     session: Session = Depends(get_session),
 ) -> dict:
-    """整表保存当前媒体的专名词表（原子落盘）。"""
-    raw = [item.model_dump() for item in payload.entries]
-    glossary_store.save_glossary(_output_dir(request), session.media_path, raw)
-    saved = glossary_store.load_glossary(_output_dir(request), session.media_path)
+    """整表保存当前作用域的专名词表（原子落盘，作用域可一并切换）。"""
+    scope = _effective_scope(request, session, payload.scope)
+    raw = _raw_entities(payload)
+    entities = (
+        glossary_store.normalize_entities(raw)
+        if raw and ("canonical" in raw[0] or "aliases" in raw[0])
+        else glossary_store.migrate_v1_entries(raw)
+    )
+    glossary_store.save_entities(_output_dir(request), session.media_path, entities, scope=scope)
+    session.glossary_scope = scope
+    saved = glossary_store.load_entities(_output_dir(request), session.media_path, scope=scope)
     session.bump("glossary")
     note_actor_activity(request, session, f"更新专名词表（{len(saved)} 条）")
-    return _payload(saved, session.media_path)
+    return _payload(saved, session.media_path, scope)
+
+
+@router.post("/api/glossary/discover")
+def discover_glossary(
+    payload: GlossaryDiscoverRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """冷启动「发现本片人名」：自我介绍句式 + 敬称呼告 + 高频片假名聚类。
+
+    纯本地、0 token；主稿与副稿（第二引擎）按时间配对后一起看，
+    所以「`甘夏` vs `栞菜`」这种跨引擎错字会直接摊在卡片上。
+    """
+    cues = session.review_cues
+    if not cues:
+        return {"anchors": [], "count": 0, "cues": 0}
+    alt = session.alt_review
+    anchors = glossary_scan.discover_anchors(
+        _cue_rows(cues),
+        alt_cues=_cue_rows(list(alt.cues)) if alt and alt.cues else None,
+        threshold_repeat=int(payload.repeat),
+        limit=int(payload.limit),
+    )
+    return {
+        "anchors": anchors,
+        "count": len(anchors),
+        "cues": len(cues),
+        "alt_cues": len(alt.cues) if alt and alt.cues else 0,
+    }
+
+
+@router.post("/api/glossary/scan")
+def scan_glossary(
+    payload: GlossaryScanRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """全片巡检：返回「确定命中（可一键替换）」与「疑似队列（只供听审）」。
+
+    **绝不在这里改任何字幕**：Tier 2 只是把 200 条压成十几条，改不改由人决定。
+    """
+    cues = session.review_cues
+    if not cues:
+        return {"exact": [], "phonetic": [], "summary": {"cues": 0}}
+    entities = glossary_store.load_entities(
+        _output_dir(request), session.media_path, scope=_effective_scope(request, session, "")
+    )
+    if payload.entity_ids:
+        wanted = {str(i) for i in payload.entity_ids}
+        entities = [entity for entity in entities if entity.id in wanted]
+    alt = session.alt_review
+    translations = None
+    track = _active_track(session)
+    if track is not None and track.texts:
+        translations = list(track.texts)
+    result = glossary_scan.scan_entities(
+        _cue_rows(cues),
+        entities,
+        alt_cues=_cue_rows(list(alt.cues)) if alt and alt.cues else None,
+        translations=translations,
+        similarity_threshold=float(payload.threshold),
+    )
+    return result
+
+
+@router.post("/api/glossary/apply")
+def apply_glossary(
+    payload: GlossaryApplyRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """把选中的命中批量替换成规范名 / 规范译名，**一步历史**（`⌘Z` 一次全退回）。
+
+    走的是与「查找替换」同一条路径：组装两份完整数组 → `replace_review` +
+    `set_translation` → 只 `record()` 一次。所以 `cue.id` 与疑难句标记都保得住
+    （红线 5，`replaceAllCues.ts` 的教训）。
+    """
+    cues = session.review_cues
+    if not cues:
+        return {"ok": False, "detail": "当前没有字幕"}
+    entities = glossary_store.load_entities(
+        _output_dir(request), session.media_path, scope=_effective_scope(request, session, "")
+    )
+    track = _active_track(session)
+    plan = glossary_scan.plan_apply(
+        _cue_rows(cues),
+        entities,
+        translations=list(track.texts) if track is not None else None,
+        entity_ids=payload.entity_ids or None,
+        cue_indices=payload.cue_indices or None,
+        replace_targets=bool(payload.replace_targets),
+    )
+    if plan.replaced_source == 0 and plan.replaced_target == 0:
+        return {
+            "ok": False,
+            "detail": "没有命中可替换的别名",
+            "replaced_source": 0,
+            "replaced_target": 0,
+        }
+
+    label = (payload.label or "").strip()[:120] or (
+        f"专名统一（原文 {plan.replaced_source} 处"
+        + (f" · 译文 {plan.replaced_target} 处" if plan.replaced_target else "")
+        + "）"
+    )
+    fresh = [
+        SubtitleCue(start=cue.start, end=cue.end, text=plan.texts[pos], id=cue.id)
+        for pos, cue in enumerate(cues)
+    ]
+    session.ensure_baseline()
+    rebased = session.replace_review(fresh, label=label, record=False)
+    if track is not None and plan.replaced_target:
+        from core.i18n import merge_translation_texts
+        from .sessions import TranslationTrack
+
+        merged_texts, merged_base, _changed, _kept = merge_translation_texts(
+            [cue.text for cue in session.review_cues],
+            track.texts,
+            track.base,
+            {index: text for index, text in enumerate(plan.translations)},
+            skip_empty=False,
+            sync_unchanged_base=False,
+        )
+        session.set_translation(
+            TranslationTrack(
+                lang=track.lang,
+                texts=merged_texts,
+                base=merged_base,
+                created_at=track.created_at,
+                entry=track.entry,
+            ),
+            label=label,
+            record=False,
+            remember=False,
+        )
+    session.record(label)
+    note_actor_activity(
+        request,
+        session,
+        label,
+        focus_index=(plan.touched[0] if plan.touched else None),
+    )
+    # 返回**完整快照**（与 `/api/cues/replace-all` 同一形状）：渲染层的
+    # `applyCueSnapshot()` 只认这个形状，且 `rebased` 必须回传，否则前端本地的
+    # 译文 base 会与后端脱钩（下一次「原文已改」提示就错位）。
+    return {
+        **_snapshot(session, rebased=rebased),
+        "ok": True,
+        "label": label,
+        "replaced_source": plan.replaced_source,
+        "replaced_target": plan.replaced_target,
+        "touched": plan.touched,
+        "unmatched": plan.unmatched,
+    }

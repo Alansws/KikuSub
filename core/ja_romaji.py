@@ -30,7 +30,7 @@ from functools import lru_cache
 
 from .romaji_kana import fold_script, is_kana_only, kana_romaji
 
-__all__ = ["auto_romaji", "auto_romaji_with_source", "tokenizer_available"]
+__all__ = ["auto_romaji", "auto_romaji_with_source", "tokenizer_available", "word_readings"]
 
 #: `kCFStringEncodingUTF8`（CoreFoundation 常量，见 CFStringEncodingExt.h）。
 _UTF8 = 0x08000100
@@ -150,8 +150,19 @@ def tokenizer_available() -> bool:
     return _cf() is not None
 
 
-def _via_tokenizer(text: str) -> str | None:
-    """逐词取拉丁转写；平台不支持或调用失败返回 `None`（交给降级路径）。"""
+def word_readings(text: str) -> list[tuple[str, str]]:
+    """**逐词**取 ``(词形, 拉丁转写)``；平台不支持 / 调用失败返回空列表。
+
+    专名巡检（`core/glossary_scan.py`）必须按**词边界**比对读音：跨词滑窗子串匹配
+    会把 `時間なら (jikan nara)` 拼成 `kanna`，实测 212 条里立刻多出 72 条噪声。
+    所以这里把分词结果原样交出去，调用方自己决定要不要拼相邻两词。
+    """
+    parts = _via_parts(text)
+    return [(original, _normalize(merged)) for original, merged in parts] if parts else []
+
+
+def _via_parts(text: str) -> list[tuple[str, str]] | None:
+    """逐词 ``(原词, 拉丁转写)``；含助动词连写合并（`し|て` → `shite`）。"""
     cf = _cf()
     if cf is None:
         return None
@@ -193,7 +204,7 @@ def _via_tokenizer(text: str) -> str | None:
         cf.release(locale)
     if not parts:
         return None
-    merged: list[str] = []
+    merged: list[tuple[str, str]] = []
     previous = ""
     for original, latin in parts:
         chunk = latin.strip()
@@ -202,11 +213,18 @@ def _via_tokenizer(text: str) -> str | None:
         # 助动词连写：`し|て` → `shite`、`聞こえ|てる` → `kikoeteru`；
         # 前置词是汉字（`耳元|で`）时不连，保留可读的词间空格。
         if merged and chunk in _MERGE_AFTER and _ends_with_kana(previous):
-            merged[-1] = f"{merged[-1]}{chunk}"
+            merged[-1] = (f"{merged[-1][0]}{original}", f"{merged[-1][1]}{chunk}")
         else:
-            merged.append(chunk)
+            merged.append((original, chunk))
         previous = original
-    return " ".join(merged) or None
+    return merged or None
+
+
+def _via_tokenizer(text: str) -> str | None:
+    parts = _via_parts(text)
+    if not parts:
+        return None
+    return " ".join(latin for _, latin in parts) or None
 
 
 def _normalize(raw: str) -> str:

@@ -1426,7 +1426,7 @@ def _execute_local_batch(
 
     glossary_entries = [
         entry.to_dict()
-        for entry in glossary_store.load_glossary(
+        for entry in glossary_store.load_entities(
             _output_dir(request),
             session.media_path,
         )
@@ -2151,7 +2151,7 @@ def export_relay(
     alt_cues = list(session.alt_review.cues) if session.alt_review else None
     glossary_entries = [
         entry.to_dict()
-        for entry in glossary_store.load_glossary(
+        for entry in glossary_store.load_entities(
             _output_dir(request),
             session.media_path,
         )
@@ -2717,7 +2717,7 @@ def get_manual_prompt(
         raise HTTPException(status_code=422, detail=f"片段范围不合法：第 {start}–{end} 条")
     full = (first, last) == (1, total)
     content_full = (start, end) == (first, last)
-    glossary_entries = glossary_store.load_glossary(
+    glossary_entries = glossary_store.load_entities(
         _output_dir(request),
         session.media_path,
     )

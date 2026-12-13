@@ -83,7 +83,10 @@ def test_polish_batches_rolling_context_single_reload_and_single_batch_retry(mon
         model="qwen3-14b",
         allow_no_key=True,
     )
-    glossary = [{"src": "千尋", "dst": "千寻"}]
+    # 2026-12-13（Q1-S1）：本地短批的固定前缀按**通道**投影——
+    # 润色通道只拿「原文写法法条」（aliases => canonical），绝不出现中文 target
+    # （v1 把中文写进日语轨就是这么来的）。v2 实体卡在这里折叠成同一形状。
+    glossary = [{"src": "きおう", "dst": "気圧"}]
     proposal, warnings, stats = ai_local_batch.run_local_polish(
         texts,
         cfg,
@@ -104,7 +107,8 @@ def test_polish_batches_rolling_context_single_reload_and_single_batch_retry(mon
     assert len(seen_calls) == 4
     systems = {call["messages"][0]["content"] for call in seen_calls}
     assert len(systems) == 1
-    assert "千尋 => 千寻" in next(iter(systems))
+    assert "きおう => 気圧" in next(iter(systems))
+    assert "千寻" not in next(iter(systems))
 
     # 3) 3 句滚动上下文：第 1 批为空；第 2 批带批 1 末尾 3 句已校对文本；第 3 批带批 2 末尾 3 句
     req_b1 = json.loads(seen_calls[0]["messages"][1]["content"].split("\n\n")[0])

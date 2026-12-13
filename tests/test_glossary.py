@@ -1,4 +1,18 @@
-"""项目级专名词表（core.glossary + /api/glossary + 提示词注入）测试。"""
+"""项目级专名词表 v2（`core.glossary` + `/api/glossary` + 通道分轨注入）回归。
+
+## 这个文件在守什么（Q1-S1 的验收门禁，2026-12-13）
+
+v1 的核心缺陷是「一张表被三条通道共用」，实测三种填法全坏（调研 Q1.3 病根 1）。
+所以这里不看「存进去能读出来」，而逐条钉死**通道之间的隔离**：
+
+1. ``test_v1_folds_by_dst_like_img3939``：`IMG_3939` 那 5 条重复记录折叠成 1 张卡；
+2. ``test_polish_projection_never_leaks_chinese``：日语润色提示词里**不许出现**中文译名；
+3. ``test_translate_projection_carries_aliases``：翻译通道必须带别名（否则原文轨漏改的
+   那几处别名，译文轨照样译错）；
+4. ``test_series_scope_shares_across_tracks`` / ``test_generic_root_falls_back_to_media``：
+   同目录系列共享、`Downloads` 这类大根目录自动退回单片；
+5. ``test_api_roundtrip_keeps_entities_and_scope``：接口层不丢字段、作用域可切换。
+"""
 
 from __future__ import annotations
 
@@ -33,28 +47,142 @@ def _headers() -> dict[str, str]:
     return {"Authorization": f"Bearer {TOKEN}"}
 
 
-def test_glossary_normalize_dedupe_and_roundtrip(tmp_path: Path):
-    m1 = tmp_path / "ep01.mp4"
-    m2 = tmp_path / "ep02.mp4"
-    m1.write_bytes(b"ep1")
-    m2.write_bytes(b"ep2")
+# --------------------------------------------------------------------------- v1 → v2 折叠
 
+
+def test_v1_folds_by_dst_like_img3939(tmp_path: Path):
+    """`IMG_3939` 实证：为了改一个词被迫录 5 条，v2 必须折成 1 张卡。"""
+    m1 = tmp_path / "IMG_3939.MOV"
+    m1.write_bytes(b"mov")
     glossary.save_glossary(
         tmp_path,
         m1,
         [
-            {"src": "千尋", "dst": "千寻", "note": "女主"},
-            {"src": "", "dst": "ignored"},
-            {"src": "千尋", "dst": "荻野千寻", "note": "全名"},
-            {"src": "ハク", "dst": "白龙"},
+            {"src": "ARCADE", "dst": "Orchestrator"},
+            {"src": "OXYGEN", "dst": "Orchestrator"},
+            {"src": "OXYTRIGHT", "dst": "Orchestrator"},
+            {"src": "OXYTRADE", "dst": "Orchestrator"},
+            {"src": "OXYGEN RATE", "dst": "Orchestrator"},
         ],
     )
-    loaded1 = glossary.load_glossary(tmp_path, m1)
-    assert [e.to_dict() for e in loaded1] == [
-        {"src": "千尋", "dst": "荻野千寻", "note": "全名"},
-        {"src": "ハク", "dst": "白龙", "note": ""},
+    entities = glossary.load_entities(tmp_path, m1)
+    assert len(entities) == 1
+    assert entities[0].canonical == "Orchestrator"
+    assert entities[0].aliases == [
+        "ARCADE",
+        "OXYGEN",
+        "OXYTRIGHT",
+        "OXYTRADE",
+        "OXYGEN RATE",
     ]
-    assert glossary.load_glossary(tmp_path, m2) == []
+
+
+def test_v1_folds_japanese_name_to_translation(tmp_path: Path):
+    """`千尋 → 千寻` 在 v1 里是唯一勉强能用的填法，折叠后语义必须等价。"""
+    entities = glossary.migrate_v1_entries(
+        [{"src": "千尋", "dst": "千寻", "note": "女主"}, {"src": "ハク", "dst": "白龙"}]
+    )
+    assert [e.canonical for e in entities] == ["千尋", "ハク"]
+    assert entities[0].target == "千寻"
+    assert entities[0].aliases == []
+    assert entities[1].target == "白龙"
+
+
+def test_v1_folds_kana_src_as_alias_not_translation():
+    """`きおう → 気圧`：纯假名 src 只能是原文纠错，不能是译文。
+
+    反过来判的话，`気圧`（汉字）会被当成中文译名塞进日语润色提示词——那正是
+    「中文写进日语轨」这条老 bug 的入口。
+    """
+    entity = glossary.migrate_v1_entries([{"src": "きおう", "dst": "気圧"}])[0]
+    assert entity.canonical == "気圧"
+    assert entity.aliases == ["きおう"]
+    assert entity.target == ""
+
+
+def test_v1_roundtrip_keeps_old_api_shape(tmp_path: Path):
+    """v1 视图接口（CLI / 旧调用方）继续可用，且只投影 `aliases → canonical`。"""
+    m1 = tmp_path / "ep01.mp4"
+    m1.write_bytes(b"ep1")
+    glossary.save_glossary(
+        tmp_path,
+        m1,
+        [{"src": "千尋", "dst": "千寻", "note": "女主"}, {"src": "ハク", "dst": "白龙"}],
+    )
+    # 日文 → 中文是翻译口径：v1 视图里没有它（译文通道不该走 v1）。
+    assert [e.to_dict() for e in glossary.load_glossary(tmp_path, m1)] == []
+
+    glossary.save_glossary(tmp_path, m1, [{"src": "甘夏", "dst": "カンナ"}])
+    loaded = glossary.load_glossary(tmp_path, m1)
+    assert [e.to_dict() for e in loaded] == [{"src": "甘夏", "dst": "カンナ", "note": ""}]
+
+
+# --------------------------------------------------------------------------- 通道分轨
+
+
+def test_polish_projection_never_leaks_chinese():
+    """日语润色 / 重排通道**只**能拿 `aliases → canonical`，绝不带中文 target。"""
+    entities = [
+        {
+            "id": "ent_kanna",
+            "kind": "person",
+            "canonical": "カンナ",
+            "reading": "かんな",
+            "target": "环奈",
+            "aliases": ["甘夏", "栞菜", "叶"],
+        }
+    ]
+    block = glossary.format_prompt_block(entities, kind="polish")
+    assert "甘夏、栞菜、叶 → カンナ" in block
+    assert "环奈" not in block
+    fixed = glossary.format_fixed_block(entities, kind="polish")
+    assert "甘夏、栞菜、叶 => カンナ" in fixed
+    assert "环奈" not in fixed
+    # JSON 形状的通道也必须一致（`ai_polish.build_user_prompt` 用这个投影）。
+    projected = glossary.project_entities(entities, kind="polish")
+    assert all("target" not in item for item in projected)
+
+
+def test_translate_projection_carries_aliases():
+    """翻译通道必须同时给 canonical 与别名：原文轨漏改的那几处也得译对。"""
+    entities = [
+        {
+            "id": "ent_kanna",
+            "kind": "person",
+            "canonical": "カンナ",
+            "target": "环奈",
+            "aliases": ["甘夏", "栞菜"],
+            "note": "看守",
+        }
+    ]
+    projected = glossary.project_entities(entities, kind="translate")
+    assert projected == [
+        {"canonical": "カンナ", "target": "环奈", "aliases": ["甘夏", "栞菜"], "note": "看守"}
+    ]
+    block = glossary.format_prompt_block(entities, kind="translate")
+    assert "カンナ（含：甘夏、栞菜） → 环奈（看守）" in block
+    assert glossary.format_prompt_block(entities, kind="polish").count("环奈") == 0
+
+
+def test_asr_projection_sends_only_canonical():
+    """热词偏置只送规范写法：把错词送进 ASR 等于教它认错。"""
+    entities = [
+        {"canonical": "カンナ", "aliases": ["甘夏"], "asr_hint": True},
+        {"canonical": "エリ", "aliases": ["エリー"], "asr_hint": False},
+    ]
+    projected = glossary.project_entities(entities, kind="asr")
+    assert projected == [{"canonical": "カンナ"}]
+
+
+def test_format_prompt_block_keeps_both_headers():
+    """两块法条的抬头是用户可见的语义边界，不许合并成一个。"""
+    entries = [{"src": "ハク", "dst": "白龙", "note": "男主"}]
+    assert "【专名词表（译文必须严格统一）】" in glossary.format_prompt_block(
+        entries, kind="translate"
+    )
+    assert "【专名词表（人名与术语必须按以下写法统一）】" in glossary.format_prompt_block(
+        [{"src": "きおう", "dst": "気圧"}], kind="polish"
+    )
 
 
 def test_parse_bulk_text_and_merge():
@@ -67,7 +195,7 @@ def test_parse_bulk_text_and_merge():
         カオナシ\t无脸男\t配角
         """
     )
-    assert [(e.src, e.dst, e.note) for e in parsed] == [
+    assert [(e.canonical, e.target, e.note) for e in parsed] == [
         ("千尋", "千寻", "主角"),
         ("ハク", "白龙", ""),
         ("湯婆婆", "汤婆婆", ""),
@@ -84,15 +212,19 @@ def test_parse_bulk_text_and_merge():
     ]
 
 
-def test_format_prompt_block():
-    assert glossary.format_prompt_block([], kind="translate") == ""
-    block_tr = glossary.format_prompt_block([{"src": "ハク", "dst": "白龙", "note": "男主"}], kind="translate")
-    assert "【专名词表（译文必须严格统一）】" in block_tr
-    assert "- ハク → 白龙（男主）" in block_tr
+def test_entities_cannot_share_an_alias():
+    """同一个错词只能归一个角色：两条法条打架时批量替换会互相抵消。"""
+    entities = glossary.normalize_entities(
+        [
+            {"canonical": "カンナ", "aliases": ["甘夏", "栞菜"]},
+            {"canonical": "エリ", "aliases": ["甘夏", "エリー"]},
+        ]
+    )
+    assert entities[0].aliases == ["甘夏", "栞菜"]
+    assert entities[1].aliases == ["エリー"]
 
-    block_pol = glossary.format_prompt_block([{"src": "きおう", "dst": "気圧"}], kind="polish")
-    assert "【专名词表（人名与术语必须按以下写法统一）】" in block_pol
-    assert "- きおう → 気圧" in block_pol
+
+# --------------------------------------------------------------------------- 提示词注入
 
 
 def test_polish_prompt_and_translate_user_glossary():
@@ -101,9 +233,12 @@ def test_polish_prompt_and_translate_user_glossary():
     assert "glossary" not in no_gl
 
     with_gl = json.loads(
-        ai_polish.build_user_prompt(["テスト"], chunk, 0, glossary=[{"src": "a", "dst": "b"}])
+        ai_polish.build_user_prompt(
+            ["テスト"], chunk, 0, glossary=[{"src": "甘夏", "dst": "カンナ"}]
+        )
     )
-    assert with_gl["glossary"] == [{"src": "a", "dst": "b"}]
+    # 润色通道：别名 → 规范名，且**没有** target 字段。
+    assert with_gl["glossary"] == [{"aliases": ["甘夏"], "canonical": "カンナ"}]
 
     cfg = ai_client.AiConfig(base_url="http://localhost", model="mock", api_key="k")
     captured: list[dict] = []
@@ -118,30 +253,139 @@ def test_polish_prompt_and_translate_user_glossary():
             cfg,
             dst_lang="zh-Hans",
             chunk_cues=50,
-            user_glossary=[{"src": "ハク", "dst": "白龙"}],
+            user_glossary=[{"src": "千尋", "dst": "千寻"}],
         )
     assert not warnings
-    assert gl == [{"src": "ハク", "dst": "白龙"}]
-    assert captured[0]["glossary"] == [{"src": "ハク", "dst": "白龙"}]
+    assert gl == [{"src": "千尋", "dst": "千寻"}]
+    # 翻译通道：canonical → target（别名/备注按需附带）。
+    assert captured[0]["glossary"] == [{"canonical": "千尋", "target": "千寻"}]
     assert proposal["items"][0]["after"] == "白龙你好"
 
 
-def test_glossary_api_and_prompt_injection(client: TestClient, tmp_path: Path):
+# --------------------------------------------------------------------------- 作用域
+
+
+def test_series_scope_shares_across_tracks(tmp_path: Path):
+    """`RJ01737618/WAV/TRACK1~5` 共享同一对角色：切轨不该归零。"""
+    series = tmp_path / "RJ01737618" / "WAV"
+    series.mkdir(parents=True)
+    track1 = series / "TRACK1.wav"
+    track2 = series / "TRACK2.wav"
+    track1.write_bytes(b"t1")
+    track2.write_bytes(b"t2")
+
+    glossary.save_entities(
+        tmp_path, track1, [{"canonical": "カンナ", "target": "环奈"}], scope="series"
+    )
+    assert glossary.store_path(tmp_path, track1) == glossary.store_path(tmp_path, track2)
+    # 换一条轨也能读到同一份词表。
+    assert [e.canonical for e in glossary.load_entities(tmp_path, track2)] == ["カンナ"]
+
+
+def test_generic_root_falls_back_to_media(tmp_path: Path):
+    """媒体直接躺在 `Downloads` 里时按单片隔离，否则不同散片会互相串词表。"""
+    downloads = tmp_path / "Downloads"
+    downloads.mkdir()
+    movie = downloads / "散片.mp4"
+    movie.write_bytes(b"x")
+
+    assert glossary.resolve_scope(movie)[0] == "media"
+    other = downloads / "另一部.mp4"
+    other.write_bytes(b"y")
+    glossary.save_entities(tmp_path, movie, [{"canonical": "A", "target": "甲"}])
+    assert glossary.load_entities(tmp_path, other) == []
+
+
+def test_media_scope_overrides_series(tmp_path: Path):
+    series = tmp_path / "作品"
+    series.mkdir()
+    one = series / "01.mp4"
+    two = series / "02.mp4"
+    one.write_bytes(b"1")
+    two.write_bytes(b"2")
+    glossary.save_entities(tmp_path, one, [{"canonical": "A", "target": "甲"}], scope="media")
+    assert glossary.load_entities(tmp_path, two) == []
+
+
+def test_series_scope_falls_back_to_media_sidecar(tmp_path: Path):
+    """v1 的単片边车升上来的那一刻，用户体感必须是「人名还在」。"""
+    series = tmp_path / "作品"
+    series.mkdir()
+    media = series / "01.mp4"
+    media.write_bytes(b"1")
+    # 先按 v1 单片语义写一份（老用户盘上就是这个形状）。
+    glossary.save_entities(
+        tmp_path, media, [{"canonical": "カンナ", "aliases": ["甘夏"]}], scope="media"
+    )
+    legacy_path = glossary.store_path(tmp_path, media, scope="media")
+    assert legacy_path.is_file()
+    assert not glossary.store_path(tmp_path, media, scope="series").exists()
+    # 默认走系列作用域读取时，必须回落到这份单片边车。
+    assert [e.canonical for e in glossary.load_entities(tmp_path, media)] == ["カンナ"]
+
+
+# --------------------------------------------------------------------------- 接口层
+
+
+def test_api_roundtrip_keeps_entities_and_scope(client: TestClient, tmp_path: Path):
     headers = _headers()
     r = client.get("/api/glossary", headers=headers)
     assert r.status_code == 200
     assert r.json()["count"] == 0
+    assert r.json()["scope"] in {"series", "media"}
 
+    entity = {
+        "id": "ent_kanna",
+        "kind": "person",
+        "canonical": "カンナ",
+        "reading": "かんな",
+        "target": "环奈",
+        "aliases": ["甘夏", "栞菜"],
+        "note": "看守",
+        "asr_hint": True,
+    }
+    r = client.post("/api/glossary", headers=headers, json={"entities": [entity]})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["count"] == 1
+    saved = body["entities"][0]
+    assert saved["canonical"] == "カンナ"
+    assert saved["aliases"] == ["甘夏", "栞菜"]
+    assert saved["reading"] == "かんな"
+    assert saved["asr_hint"] is True
+
+    # 再读一次也不丢（落盘的是 v2 JSON，不是内存对象）。
+    again = client.get("/api/glossary", headers=headers).json()
+    assert again["entities"][0]["aliases"] == ["甘夏", "栞菜"]
+
+
+def test_api_accepts_legacy_v1_entries(client: TestClient):
+    """CLI 与老前端仍在传 `{src, dst}`：接口必须照收并折叠。"""
+    r = client.post(
+        "/api/glossary",
+        headers=_headers(),
+        json={"entries": [{"src": "ARCADE", "dst": "Orchestrator"}]},
+    )
+    assert r.status_code == 200
+    saved = r.json()["entities"][0]
+    assert saved["canonical"] == "Orchestrator"
+    assert saved["aliases"] == ["ARCADE"]
+
+
+def test_glossary_api_and_prompt_injection(client: TestClient, tmp_path: Path):
+    headers = _headers()
     r = client.post(
         "/api/glossary",
         headers=headers,
-        json={"entries": [{"src": "千尋", "dst": "千寻", "note": "主角"}]},
+        json={
+            "entities": [
+                {"canonical": "千尋", "target": "千寻", "note": "主角", "kind": "person"}
+            ]
+        },
     )
     assert r.status_code == 200
     assert r.json()["count"] == 1
-    assert r.json()["entries"][0]["dst"] == "千寻"
 
-    # 导入两条字幕以便拉提示词
     srt_file = tmp_path / "sample.srt"
     srt_file.write_text(
         "1\n00:00:00,500 --> 00:00:02,000\n千尋、おはよう\n\n2\n00:00:02,500 --> 00:00:04,000\nありがとう\n",
@@ -150,20 +394,21 @@ def test_glossary_api_and_prompt_injection(client: TestClient, tmp_path: Path):
     r = client.post("/api/cues/import", headers=headers, json={"path": str(srt_file)})
     assert r.status_code == 200
 
-    for kind in ("translate", "polish"):
-        resp = client.get(f"/api/ai/prompt?kind={kind}", headers=headers)
-        assert resp.status_code == 200
-        body = resp.json()
-        assert body["glossary_count"] == 1
-        assert "千尋 → 千寻（主角）" in body["prompt"]
+    translate = client.get("/api/ai/prompt?kind=translate", headers=headers).json()
+    assert translate["glossary_count"] == 1
+    assert "千尋 → 千寻（主角）" in translate["prompt"]
 
-    # 补译稀疏提示词
-    resp_gap = client.get("/api/ai/prompt?kind=translate&indices=1", headers=headers)
-    assert resp_gap.status_code == 200
-    assert "千尋 → 千寻（主角）" in resp_gap.json()["prompt"]
+    # 润色通道拿到的是**原文侧**法条；这条卡没有别名，所以块为空——
+    # 关键是提示词里绝不许出现中文译名。
+    polish = client.get("/api/ai/prompt?kind=polish", headers=headers).json()
+    assert polish["glossary_count"] == 1
+    assert "千寻" not in polish["prompt"]
 
-    # 重排润色提示词
-    resp_reshape = client.get("/api/ai/reshape/prompt", headers=headers)
-    assert resp_reshape.status_code == 200
-    assert resp_reshape.json()["glossary_count"] == 1
-    assert "千尋 → 千寻（主角）" in resp_reshape.json()["prompt"]
+    gap = client.get("/api/ai/prompt?kind=translate&indices=1", headers=headers)
+    assert gap.status_code == 200
+    assert "千尋 → 千寻（主角）" in gap.json()["prompt"]
+
+    reshape = client.get("/api/ai/reshape/prompt", headers=headers)
+    assert reshape.status_code == 200
+    assert reshape.json()["glossary_count"] == 1
+    assert "千寻" not in reshape.json()["prompt"]

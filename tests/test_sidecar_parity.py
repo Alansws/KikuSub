@@ -8,6 +8,8 @@
 这里逐条钉死（D-1 §7 纠偏 5）：
 
 - `glossary` → `glossary/default.glossary.json`（固定文件名，无指纹）
+  （2026-12-13 Q1-S1：**非空**路径默认改走系列作用域 `series.{目录摘要}.glossary.json`，
+  单片 `scope="media"` 仍是本文件钉死的这条旧路径——见 `test_glossary_series_scope_*`）
 - `handoff`  → `handoff/media.default.handoff.json`（指纹退化为字面量 `default`）
 - 其余 5 条 → `{stem_fallback}.{sha1(路径信息)}.{suffix}`，其中 `""` 会退化成
   「当前工作目录」的 stat（这是既有行为，不是这里引入的）
@@ -85,7 +87,10 @@ def samples(tmp_path: Path) -> dict[str, str]:
 CASES = [
     ("chapters", lambda out, m: _legacy_plain(out, m, "chapters", "chapters.json"),
      lambda out, m: chapters.store_path(out, m)),
-    ("glossary", _legacy_glossary, lambda out, m: glossary.store_path(out, m)),
+    # 幂等部分只锁**单片作用域**：它必须与 v1 逐字符一致（老片子盘上的词表不动就能读到）。
+    # 系列作用域是 v2 的新增语义，形状由下面两条专门的用例钉死。
+    ("glossary", _legacy_glossary,
+     lambda out, m: glossary.store_path(out, m, scope="media")),
     ("handoff", _legacy_handoff, lambda out, m: handoff.store_path(out, m)),
     ("review_bookmark", lambda out, m: _legacy_plain(out, m, "bookmarks", "bookmark.json"),
      lambda out, m: review_bookmark.store_path(out, m)),
@@ -116,6 +121,37 @@ def test_glossary_empty_path_has_no_fingerprint(samples, tmp_path: Path) -> None
     path = glossary.store_path(tmp_path, "")
     assert path.name == "default.glossary.json"
     assert path.parent.name == "glossary"
+
+
+def test_glossary_series_scope_path_is_directory_keyed(tmp_path: Path) -> None:
+    """系列作用域：同一目录下所有音轨 / 分集共享**同一份**词表文件。"""
+    series = tmp_path / "RJ01737618" / "WAV"
+    series.mkdir(parents=True)
+    track1 = series / "TRACK1.wav"
+    track2 = series / "TRACK5.wav"
+    track1.write_bytes(b"1")
+    track2.write_bytes(b"2")
+
+    path1 = glossary.store_path(tmp_path, track1)
+    path2 = glossary.store_path(tmp_path, track2)
+    assert path1 == path2
+    assert path1.parent == tmp_path / "glossary"
+    assert path1.name.startswith("series.")
+    assert path1.name.endswith(".glossary.json")
+    # 目录变了，键就必须变（否则两个不同作品的系列会互相串词表）。
+    other = tmp_path / "RJ99999999" / "WAV"
+    other.mkdir(parents=True)
+    assert glossary.store_path(tmp_path, other / "TRACK1.wav") != path1
+
+
+def test_glossary_generic_root_scope_falls_back_to_media(tmp_path: Path) -> None:
+    """`Downloads` 这类大根目录不是作品目录：必须退回单片，否则散片互相串词表。"""
+    downloads = tmp_path / "Downloads"
+    downloads.mkdir()
+    movie = downloads / "散片.mp4"
+    movie.write_bytes(b"x")
+    assert glossary.resolve_scope(movie)[0] == "media"
+    assert glossary.store_path(tmp_path, movie) == _legacy_glossary(tmp_path, movie)
 
 
 def test_handoff_empty_path_uses_default_key(samples, tmp_path: Path) -> None:

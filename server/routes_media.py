@@ -299,6 +299,8 @@ def relink_media(payload: RelinkRequest, request: Request) -> dict:
         )
         gl_src = gl_matches[0] if gl_matches else None
     if gl_src is not None:
+        # 同目录改名时 v2 系列作用域路径不变（只按父目录算），这次复制是幂等的；
+        # 跨目录改名才有意义——v1 的单片边车按新指纹搬一份，旧文件不删。
         _copy_json_with_media_path(
             gl_src, glossary_store_path(output_dir, new_p), new_str, migrated
         )

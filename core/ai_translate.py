@@ -42,7 +42,8 @@ SYSTEM_PROMPT = """你是日语影视字幕翻译。把给定的日语字幕逐�
 要求：
 - 一条原文对应一条译文，条数必须相同，i 必须与输入一致
 - 每条译文必须为单行，严禁在单条内插入换行符；中文不超过 18 个全角字，超长时压缩措辞，绝不拆条
-- 保留人物称呼与敬语层级；人名按术语表统一
+- 保留人物称呼与敬语层级；人名按 glossary 统一：canonical 与 aliases（原文里的错写/异体）
+  必须一律译成同一个 target，不要把别名音译成别的名字
 - 不加解释、不加括号补充、不音译外来语原文
 - 参考 context_before / context_after 理解语境，但只为 items 输出译文
 
@@ -117,7 +118,7 @@ def build_user_prompt(
         "chunk": chunk.index,
         "total": total_chunks,
         "dst_lang": lang_name(dst_lang),
-        "glossary": glossary,
+        "glossary": glossary_store.project_entities(glossary, kind="translate"),
         "context_before": texts[max(0, chunk.start - ctx) : chunk.start],
         "context_after": texts[chunk.end : chunk.end + ctx],
         "items": [{"i": i + 1, "text": texts[i]} for i in range(chunk.start, chunk.end)],
