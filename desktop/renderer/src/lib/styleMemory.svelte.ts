@@ -57,6 +57,35 @@ function emptyDraft(profile = 'default'): StyleDraft {
   };
 }
 
+/** 挖矿给的一条词偏好建议（`requires_review` 恒真：采纳才落库）。 */
+export interface MineTermPref {
+  jp: string;
+  prefer: string;
+  avoid: string[];
+  support: number;
+  example_ids: string[];
+  requires_review: boolean;
+}
+
+/** 挖矿给的一组近重复（保留 `keep_id`，其余可一键清理）。 */
+export interface MineDuplicate {
+  key: string;
+  keep_id: string;
+  remove_ids: string[];
+  terms: string[];
+  similarity: number;
+}
+
+/** 挖矿推荐的黄金置顶候选。 */
+export interface MinePin {
+  id: string;
+  jp: string;
+  good_zh: string;
+  bad_zh: string;
+  reason: string;
+  requires_review: boolean;
+}
+
 interface StyleState {
   loaded: boolean;
   loading: boolean;
@@ -110,6 +139,17 @@ interface StyleState {
   distillCount: number;
   /** 蒸馏时自动带入的翻译模板名（空串 = 用户自己粘的正文）。 */
   distillTemplate: string;
+  /** 0-token 挖矿结果（S-B5）：全部是「建议」，采纳才落库。 */
+  mineOpen: boolean;
+  mineBusy: boolean;
+  mineTermPrefs: MineTermPref[];
+  mineDuplicates: MineDuplicate[];
+  minePins: MinePin[];
+  minePunctuation: { total: number; bad_ellipsis: number; good_ellipsis: number; bad_ratio: number; good_ratio: number; removed_ratio: number; suggest_rule: boolean };
+  mineRule: string;
+  /** 批量分组迁移的选中集合。 */
+  selectedIds: string[];
+  movingProfile: string;
   /** 批量导入弹窗。 */
   importOpen: boolean;
   importText: string;
@@ -155,6 +195,15 @@ export const styleMemory = $state<StyleState>({
   distillPrompt: '',
   distillCount: 0,
   distillTemplate: '',
+  mineOpen: false,
+  mineBusy: false,
+  mineTermPrefs: [],
+  mineDuplicates: [],
+  minePins: [],
+  minePunctuation: { total: 0, bad_ellipsis: 0, good_ellipsis: 0, bad_ratio: 0, good_ratio: 0, removed_ratio: 0, suggest_rule: false },
+  mineRule: '',
+  selectedIds: [],
+  movingProfile: '',
   importOpen: false,
   importText: '',
   importing: false,
@@ -664,6 +713,134 @@ export async function copyStyleDistill(): Promise<void> {
     toast((err as Error).message, 'error');
   }
 }
+
+/* ---------------------------------------------------------------- 0-token 挖矿（S-B5） */
+
+/**
+ * 跑一次挖矿：词偏好建议 + 标点规律 + 近重复组 + 置顶推荐。
+ *
+ * 一条都不落库。采纳动作各自走既有接口（`/term-prefs`、`/pin`、`/dedupe`），
+ * 挖矿只负责「把已经躺在样本里的规律摆出来让人点一下」。
+ */
+export async function runStyleMine(): Promise<void> {
+  styleMemory.mineOpen = true;
+  styleMemory.mineBusy = true;
+  try {
+    const data = await api.styleMine({ profile: '' });
+    styleMemory.mineTermPrefs = data.term_prefs;
+    styleMemory.mineDuplicates = data.duplicates;
+    styleMemory.minePins = data.suggested_pins;
+    styleMemory.minePunctuation = data.punctuation;
+    styleMemory.mineRule = data.punctuation_rule;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    styleMemory.mineTermPrefs = [];
+    styleMemory.mineDuplicates = [];
+    styleMemory.minePins = [];
+    styleMemory.mineRule = '';
+  } finally {
+    styleMemory.mineBusy = false;
+  }
+}
+
+export function closeStyleMine(): void {
+  styleMemory.mineOpen = false;
+}
+
+/** 采纳一条词偏好建议（写进库，之后每次翻译都会带上它）。 */
+export async function adoptMinedPref(suggestion: MineTermPref): Promise<boolean> {
+  const data = await api.saveStyleTermPref({
+    profile: styleMemory.active || 'default',
+    jp: suggestion.jp,
+    prefer: suggestion.prefer,
+    avoid: suggestion.avoid,
+  });
+  if (!data) return false;
+  styleMemory.mineTermPrefs = styleMemory.mineTermPrefs.filter(
+    (row) => row.jp !== suggestion.jp,
+  );
+  await loadStyleMemory(true);
+  toast(`已采纳「${suggestion.jp} → ${suggestion.prefer}」· 之后翻译会按它对齐`);
+  return true;
+}
+
+/** 一键清理一组近重复（保留用户原始那条，删掉只差标点的变体）。 */
+export async function removeMinedDuplicates(group: MineDuplicate): Promise<boolean> {
+  if (!group.remove_ids.length) return false;
+  try {
+    const data = await api.dedupeStyle({ remove_ids: group.remove_ids });
+    styleMemory.mineDuplicates = styleMemory.mineDuplicates.filter(
+      (row) => row.key !== group.key,
+    );
+    await loadStyleMemory(true);
+    toast(`已清理 ${data.deleted} 条近重复（保留最早那条）`);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/** 采纳推荐置顶（黄金示范每批固定带入）。 */
+export async function adoptMinedPin(pin: MinePin): Promise<boolean> {
+  try {
+    await api.pinStyleExample(pin.id, true);
+    styleMemory.minePins = styleMemory.minePins.filter((row) => row.id !== pin.id);
+    await loadStyleMemory(true);
+    toast(`已置顶「${pin.jp}」为黄金示范`);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/** 把挖出的标点规则复制走（粘进提示词模板 / 技能里）。 */
+export async function copyStyleRule(): Promise<void> {
+  const text = styleMemory.mineRule.trim();
+  if (!text) return;
+  try {
+    if (window.kikusub?.writeClipboard) await window.kikusub.writeClipboard(text);
+    else await navigator.clipboard.writeText(text);
+    toast('已复制这条规则 · 粘进翻译提示词或技能里即可');
+  } catch (err) {
+    toast((err as Error).message, 'error');
+  }
+}
+
+/* ---------------------------------------------------------------- 批量分组迁移 */
+
+export function toggleStyleSelect(id: string): void {
+  styleMemory.selectedIds = styleMemory.selectedIds.includes(id)
+    ? styleMemory.selectedIds.filter((item) => item !== id)
+    : [...styleMemory.selectedIds, id];
+}
+
+export function clearStyleSelect(): void {
+  styleMemory.selectedIds = [];
+}
+
+/** 把选中的样本批量移到指定分组（10 秒拆清 52 条的那种操作）。 */
+export async function moveSelectedExamples(profile: string): Promise<boolean> {
+  const ids = styleMemory.selectedIds;
+  if (!ids.length) {
+    toast('先勾选要移动的样本', 'warn');
+    return false;
+  }
+  try {
+    const data = await api.batchMoveStyle({ ids, profile });
+    styleMemory.selectedIds = [];
+    await loadStyleMemory(true);
+    toast(`已把 ${data.moved} 条移到「${profile === 'default' ? '通用默认' : profile}」`);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/** 按来源影片筛出样本（实现在纯模块 `lib/styleList.ts`，可被 node --test 直接加载）。 */
+export { styleSources } from './styleList';
 
 export function openStyleImport(): void {
   styleMemory.importOpen = true;

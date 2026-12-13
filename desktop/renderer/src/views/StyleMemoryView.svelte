@@ -41,8 +41,18 @@
     loadStyleMemory,
     openStyleDistill,
     openStyleEdit,
+    adoptMinedPin,
+    adoptMinedPref,
+    clearStyleSelect,
+    closeStyleMine,
+    copyStyleRule,
+    moveSelectedExamples,
     openStyleHarvest,
     openStyleImport,
+    removeMinedDuplicates,
+    runStyleMine,
+    styleSources,
+    toggleStyleSelect,
     removeStyleProfile,
     removeStyleTermPref,
     saveStyleEdit,
@@ -69,9 +79,18 @@
   let termPrefer = $state('');
   let termAvoid = $state('');
   let quickJpEl = $state<HTMLTextAreaElement | null>(null);
+  /** 按来源影片筛（实测 52 条里 TRACK1 22 条、GVH-710 3 条）：`''` = 不筛。 */
+  let sourceFilter = $state('');
 
-  const examples = $derived(visibleStyleExamples());
   const allActive = $derived(activeExamples());
+  /** 库里出现过的来源影片（按条数降序）。 */
+  const sourceFilms = $derived(styleSources(allActive));
+  const allVisible = $derived(visibleStyleExamples());
+  const examples = $derived(
+    sourceFilter
+      ? allVisible.filter((row) => String(row.source || '').trim() === sourceFilter)
+      : allVisible,
+  );
   const prefs = $derived(activeTermPrefs());
   const profiles = $derived(styleMemory.profiles);
   const stats = $derived(styleMemory.stats);
@@ -187,6 +206,15 @@
       <MacButton size="sm" data-sty-import title="批量粘贴三列文本" onclick={openStyleImport}>
         <Icon name="tray" size={11} />
         粘贴导入
+      </MacButton>
+      <MacButton
+        size="sm"
+        data-sty-mine
+        title="从已有样本里挖出重复出现的词偏好、标点规律与近重复（纯本地 0 token）"
+        onclick={() => void runStyleMine()}
+      >
+        <Icon name="sparkle" size={11} />
+        挖出规律
       </MacButton>
       <MacButton
         size="sm"
@@ -365,6 +393,25 @@
       ariaLabel="分段筛选"
       onchange={(value) => setStyleFilter(value as StyleFilterKey)}
     />
+    {#if sourceFilms.length > 1 || sourceFilter}
+      <label class="sort">
+        <span>来源</span>
+        <SelectControl
+          class="sort-select"
+          selectClass="sty-source"
+          size="md"
+          value={sourceFilter}
+          ariaLabel="按来源影片筛选"
+          data-sty-source
+          onchange={(e) => (sourceFilter = e.currentTarget.value)}
+        >
+          <option value="">全部影片</option>
+          {#each sourceFilms as film (film.source)}
+            <option value={film.source}>{film.source}（{film.count}）</option>
+          {/each}
+        </SelectControl>
+      </label>
+    {/if}
     <label class="sort">
       <span>排序</span>
       <!-- 2026-12：裸 `<select>` → `SelectControl`。 -->
@@ -384,6 +431,25 @@
     <span class="count">{examples.length} / {allActive.length}</span>
   </section>
 
+  {#if styleMemory.selectedIds.length}
+    <div class="bulk-bar" data-sty-bulk>
+      <span>已选 {styleMemory.selectedIds.length} 条</span>
+      <SelectControl
+        class="sort-select"
+        selectClass="sty-move"
+        value={styleMemory.active}
+        ariaLabel="移到哪个分组"
+        data-sty-bulk-target
+        onchange={(e) => void moveSelectedExamples(e.currentTarget.value)}
+      >
+        {#each profiles as profile (profile.id)}
+          <option value={profile.id}>移到「{profile.name}」</option>
+        {/each}
+      </SelectControl>
+      <MacButton size="sm" variant="ghost" onclick={clearStyleSelect}>取消选择</MacButton>
+    </div>
+  {/if}
+
   <div class="list-scroll">
     {#if !styleMemory.loaded}
       <div class="sty-empty">正在读取风格库…</div>
@@ -399,6 +465,7 @@
     {:else}
       <div class="rows" role="list">
         <div class="row-head">
+          <span></span>
           <span>日语原文</span>
           <span>✕ AI 不理想</span>
           <span>✓ 我的理想译文</span>
@@ -406,7 +473,20 @@
         </div>
         {#each examples as row (row.id)}
           {@const siblings = siblingCount(allActive, row)}
-          <div class="row" class:pinned={row.pinned} data-sty-row={row.id} role="listitem">
+          <div
+            class="row"
+            class:pinned={row.pinned}
+            class:selected={styleMemory.selectedIds.includes(row.id)}
+            data-sty-row={row.id}
+            role="listitem"
+          >
+            <label class="row-check" title="勾选后可批量移到别的分组">
+              <CheckBox
+                checked={styleMemory.selectedIds.includes(row.id)}
+                ariaLabel={`勾选「${row.jp}」`}
+                onclick={() => toggleStyleSelect(row.id)}
+              />
+            </label>
             <div class="cell jp">
               <span class="jp-text">{row.jp}</span>
               {#if row.terms?.length}
@@ -615,6 +695,97 @@
           保存
         </MacButton>
       </div>
+    </div>
+  {/snippet}
+</ModalSheet>
+
+<!-- 0-token 挖矿：把已躺在样本里的规律摆出来，采纳才落库（S-B5） -->
+<ModalSheet
+  bind:open={styleMemory.mineOpen}
+  title="从样本里挖出的规律"
+  subtitle="纯本地统计，不联网、不花 token · 每条都要你点「采纳」才会写进库"
+  width={720}
+  onclose={closeStyleMine}
+>
+  <div class="mine" data-sty-mine-sheet>
+    {#if styleMemory.mineBusy}
+      <p class="mine-empty">正在统计…</p>
+    {:else}
+      {#if styleMemory.mineRule}
+        <section class="mine-sec">
+          <h3>标点规律</h3>
+          <p class="mine-rule">{styleMemory.mineRule}</p>
+          <div class="mine-acts">
+            <MacButton size="sm" variant="ghost" data-sty-mine-copy-rule onclick={() => void copyStyleRule()}>
+              复制这条规则
+            </MacButton>
+          </div>
+        </section>
+      {/if}
+
+      {#if styleMemory.mineTermPrefs.length}
+        <section class="mine-sec">
+          <h3>词偏好建议（{styleMemory.mineTermPrefs.length}）</h3>
+          <p class="mine-tip">比整句示范省得多，而且 100% 命中这几种说法。</p>
+          {#each styleMemory.mineTermPrefs as row (row.jp)}
+            <div class="mine-row" data-sty-mine-pref>
+              <span class="mine-jp">{row.jp}</span>
+              <span class="mine-arrow">→</span>
+              <span class="mine-good">{row.prefer}</span>
+              {#if row.avoid.length}
+                <span class="mine-avoid">不用：{row.avoid.join(' / ')}</span>
+              {/if}
+              <span class="mine-support">出现 {row.support} 次</span>
+              <MacButton size="sm" variant="ghost" onclick={() => void adoptMinedPref(row)}>
+                采纳
+              </MacButton>
+            </div>
+          {/each}
+        </section>
+      {/if}
+
+      {#if styleMemory.mineDuplicates.length}
+        <section class="mine-sec">
+          <h3>近重复（{styleMemory.mineDuplicates.length} 组）</h3>
+          <p class="mine-tip">只差标点或空格的变体，保留最早那条、删掉其余的。</p>
+          {#each styleMemory.mineDuplicates as group (group.key)}
+            <div class="mine-row" data-sty-mine-dup>
+              <span class="mine-dup-terms">{group.terms.join(' ／ ')}</span>
+              <span class="mine-support">{group.remove_ids.length} 条可清理</span>
+              <MacButton size="sm" variant="ghost" onclick={() => void removeMinedDuplicates(group)}>
+                只留最早那条
+              </MacButton>
+            </div>
+          {/each}
+        </section>
+      {/if}
+
+      {#if styleMemory.minePins.length}
+        <section class="mine-sec">
+          <h3>黄金置顶推荐（{styleMemory.minePins.length}）</h3>
+          <p class="mine-tip">还没有置顶时，这几条最能体现「差在哪」。</p>
+          {#each styleMemory.minePins as pin (pin.id)}
+            <div class="mine-row" data-sty-mine-pin>
+              <span class="mine-jp">{pin.jp}</span>
+              <span class="mine-good">{pin.good_zh}</span>
+              <MacButton size="sm" variant="ghost" onclick={() => void adoptMinedPin(pin)}>
+                置顶
+              </MacButton>
+            </div>
+          {/each}
+        </section>
+      {/if}
+
+      {#if !styleMemory.mineRule && !styleMemory.mineTermPrefs.length && !styleMemory.mineDuplicates.length && !styleMemory.minePins.length}
+        <p class="mine-empty">样本还太少（或已经很干净），没有可采纳的建议。</p>
+      {/if}
+    {/if}
+  </div>
+
+  {#snippet footer()}
+    <div class="foot">
+      <span class="hint">挖矿只读 · 采纳才落库</span>
+      <MacButton size="sm" variant="ghost" onclick={closeStyleMine}>知道了</MacButton>
     </div>
   {/snippet}
 </ModalSheet>
@@ -984,7 +1155,8 @@
   .row-head,
   .row {
     display: grid;
-    grid-template-columns: minmax(180px, 1.1fr) minmax(160px, 1fr) minmax(200px, 1.3fr) 92px;
+    /* 2026-12-13：最左多一列 22px 勾选框（批量迁移用），其余列宽不变。 */
+    grid-template-columns: 22px minmax(180px, 1.1fr) minmax(160px, 1fr) minmax(200px, 1.3fr) 92px;
     gap: var(--sp-3);
     align-items: start;
     padding: var(--sp-2) var(--sp-3);
@@ -1006,6 +1178,9 @@
   }
   .row:hover {
     background: var(--row-hover);
+  }
+  .row.selected {
+    background: var(--accent-soft);
   }
   .row.pinned::before {
     content: '';
@@ -1305,6 +1480,104 @@
     width: 100%;
     gap: var(--sp-3);
   }
+  /* ---- 挖矿弹窗（2026-12-13 / S-B5） ---- */
+  .mine {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+    padding: var(--sp-3) var(--sp-4);
+    max-height: 60vh;
+    overflow: auto;
+  }
+  .mine-sec {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+  }
+  .mine-sec h3 {
+    margin: 0;
+    font-size: var(--fs-section);
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .mine-tip,
+  .mine-empty {
+    margin: 0;
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+  }
+  .mine-rule {
+    margin: 0;
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--rad-control);
+    background: var(--accent-soft);
+    font-size: var(--fs-sm);
+    line-height: 1.6;
+    color: var(--ink-2);
+  }
+  .mine-acts {
+    display: flex;
+    gap: var(--sp-2);
+  }
+  .mine-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 5px var(--sp-2);
+    border-radius: var(--rad-control);
+    background: var(--well);
+    font-size: var(--fs-sm);
+  }
+  .mine-jp {
+    font-family: var(--font-cue);
+    color: var(--ink);
+  }
+  .mine-arrow {
+    color: var(--ink-3);
+  }
+  .mine-good {
+    color: var(--accent-text);
+  }
+  .mine-avoid {
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+  }
+  .mine-support {
+    margin-left: auto;
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .mine-dup-terms {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--font-cue);
+    color: var(--ink-2);
+  }
+
+  /* ---- 多选与批量迁移 ---- */
+  .bulk-bar {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 5px var(--sp-3);
+    border-radius: var(--rad-control);
+    background: var(--accent-soft);
+    font-size: var(--fs-label);
+    color: var(--ink-2);
+  }
+  .bulk-bar > span {
+    flex: 1 1 auto;
+  }
+  .row-check {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+  }
+
   .import-hint {
     flex: 1;
     min-width: 0;

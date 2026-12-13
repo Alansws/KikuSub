@@ -138,3 +138,22 @@ export function siblingCount(rows: StyleExample[], row: StyleExample): number {
     (other) => other.id !== row.id && normalizeForMatch(other.jp) === jp,
   ).length;
 }
+
+
+/**
+ * 库里出现过的来源影片（按条数降序）——「按来源影片筛选」的选项来源。
+ *
+ * 用户实测：52 条样本里 TRACK1 22 条、GVH-710 3 条，其余散在别处。旧界面只能
+ * 一条条点开看 `source`，「10 秒把 default 拆清」根本做不到。空来源不参与
+ * （它是「还没填出处」的样本，不该变成一枚叫「空白」的筛选项）。
+ */
+export function styleSources(rows: StyleExample[]): { source: string; count: number }[] {
+  const counts: Record<string, number> = {};
+  for (const row of rows) {
+    const name = String(row.source || '').trim();
+    if (name) counts[name] = (counts[name] ?? 0) + 1;
+  }
+  return Object.entries(counts)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([source, count]) => ({ source, count }));
+}

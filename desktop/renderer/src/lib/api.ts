@@ -383,105 +383,25 @@ export interface FillersPayload {
   redacted?: boolean;
 }
 
-// ---- 翻译风格记忆库 --------------------------------------------------------
 
-export interface StyleExample {
-  id: string;
-  profile: string;
-  jp: string;
-  bad_zh: string;
-  good_zh: string;
-  reason: string;
-  terms: string[];
-  pinned: boolean;
-  source: string;
-  used_count: number;
-  created_at: number;
-  updated_at: number;
-}
+export type {
+  StyleCandidate,
+  StyleCandidatesPayload,
+  StyleExample,
+  StyleFilmMetric,
+  StyleMemoryPayload,
+  StylePreview,
+  StyleProfile,
+  StyleStats,
+  StyleTermPref,
+} from './styleMemoryApi';
 
-export interface StyleProfile {
-  id: string;
-  name: string;
-  description: string;
-  max_inject: number;
-  max_pinned: number;
-}
-
-export interface StyleTermPref {
-  id: string;
-  profile: string;
-  jp: string;
-  prefer: string;
-  avoid: string[];
-  updated_at: number;
-}
-
-export interface StyleFilmMetric {
-  media_key: string;
-  media_name: string;
-  profile: string;
-  total_cues: number;
-  ai_accepted_as_is: number;
-  human_edited: number;
-  pass_rate: number;
-  recorded_at: number;
-}
-
-export interface StyleStats {
-  examples: number;
-  pinned: number;
-  term_prefs: number;
-  profiles: number;
-  films: number;
-  avg_pass_rate: number;
-  recent_pass_rates: { media_name: string; pass_rate: number; recorded_at: number }[];
-}
-
-export interface StyleMemoryPayload {
-  version: number;
-  active_profile: string;
-  profiles: StyleProfile[];
-  examples: StyleExample[];
-  term_prefs: StyleTermPref[];
-  film_metrics: StyleFilmMetric[];
-  stats: StyleStats;
-  sensitive: boolean;
-}
-
-export interface StyleCandidate {
-  index: number;
-  jp: string;
-  bad_zh: string;
-  good_zh: string;
-  score: number;
-}
-
-export interface StyleCandidatesPayload {
-  lang: string;
-  candidates: StyleCandidate[];
-  total: number;
-  with_ai: number;
-  accepted: number;
-  edited: number;
-  pass_rate: number;
-  media_key: string;
-  media_name: string;
-}
-
-export interface StylePreview {
-  profile: string;
-  count: number;
-  pinned: number;
-  dynamic: number;
-  term_prefs: number;
-  chars: number;
-  items: { id: string; jp: string; pinned: boolean }[];
-}
+export type { StyleReq } from './styleMemoryApi';
 
 // ---- 个人词库（跨片，`/api/lexicon*`）-----------------------------------------
 
 /** 一张个人词库卡（跨片知识：错写 / 语块 / 专名都能记在一张卡上）。 */
+import { styleMemoryApi } from './styleMemoryApi';
 import type {
   LexiconCard,
   LexiconExample,
@@ -1365,6 +1285,9 @@ export interface LocalVisionOcrResponse {
 }
 
 export const api = {
+  // 风格记忆库的 20 个方法整块在 `lib/styleMemoryApi.ts`（红线 11：本文件顶在预算上）。
+  ...styleMemoryApi(req),
+
   health: () => req<{ ok: boolean; version: string }>('/api/health'),
 
   config: () =>
@@ -2934,106 +2857,6 @@ export const api = {
       { method: 'POST', body: JSON.stringify(body) },
     ),
 
-  // ---- 翻译风格记忆库（对比三元组 / 词偏好 / 通过率）----------------------
-  styleMemory: () => req<StyleMemoryPayload>('/api/style-memory'),
-
-  saveStyleExample: (card: Partial<StyleExample>) =>
-    req<{ ok: boolean; action: 'created' | 'updated'; example: StyleExample | null; stats: StyleStats }>(
-      '/api/style-memory/examples',
-      { method: 'POST', body: JSON.stringify({ card }) },
-    ),
-
-  deleteStyleExample: (id: string) =>
-    req<{ ok: boolean; deleted: string; stats: StyleStats }>(
-      `/api/style-memory/examples/${encodeURIComponent(id)}`,
-      { method: 'DELETE' },
-    ),
-
-  pinStyleExample: (id: string, pinned: boolean) =>
-    req<{ ok: boolean; stats: StyleStats; count: number }>(
-      `/api/style-memory/examples/${encodeURIComponent(id)}/pin`,
-      { method: 'POST', body: JSON.stringify({ pinned }) },
-    ),
-
-  importStyleTriplets: (body: { text?: string; rows?: Record<string, unknown>[]; profile?: string }) =>
-    req<{ imported: number; skipped: number; count: number; stats: StyleStats }>(
-      '/api/style-memory/import',
-      { method: 'POST', body: JSON.stringify(body) },
-    ),
-
-  saveStyleProfile: (body: {
-    id?: string;
-    name: string;
-    description?: string;
-    max_inject?: number;
-    max_pinned?: number;
-  }) =>
-    req<{ ok: boolean; profiles: StyleProfile[]; stats: StyleStats }>(
-      '/api/style-memory/profiles',
-      { method: 'POST', body: JSON.stringify(body) },
-    ),
-
-  deleteStyleProfile: (id: string) =>
-    req<{ ok: boolean; profiles: StyleProfile[]; stats: StyleStats }>(
-      `/api/style-memory/profiles/${encodeURIComponent(id)}`,
-      { method: 'DELETE' },
-    ),
-
-  saveStyleTermPref: (body: { id?: string; profile?: string; jp: string; prefer: string; avoid?: string[] }) =>
-    req<{ ok: boolean; term_prefs: StyleTermPref[]; stats: StyleStats }>(
-      '/api/style-memory/term-prefs',
-      { method: 'POST', body: JSON.stringify(body) },
-    ),
-
-  deleteStyleTermPref: (id: string) =>
-    req<{ ok: boolean; term_prefs: StyleTermPref[]; stats: StyleStats }>(
-      `/api/style-memory/term-prefs/${encodeURIComponent(id)}`,
-      { method: 'DELETE' },
-    ),
-
-  styleCandidates: (lang?: string) =>
-    req<StyleCandidatesPayload>(
-      `/api/style-memory/candidates${lang ? `?lang=${encodeURIComponent(lang)}` : ''}`,
-    ),
-
-  stylePreviewMatch: (body: { profile?: string; from_index?: number; to_index?: number }) =>
-    req<{ preview: StylePreview; block: string }>('/api/style-memory/preview-match', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-
-  styleDistillPrompt: (body: { profile?: string; base_prompt?: string; template_id?: string }) =>
-    req<{
-      prompt: string;
-      count: number;
-      profile: string;
-      base_prompt_used?: boolean;
-      template_name?: string;
-    }>('/api/style-memory/distill-prompt', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-
-  styleFilmMetrics: (body: {
-    media_key?: string;
-    media_name?: string;
-    profile?: string;
-    total_cues: number;
-    ai_accepted_as_is: number;
-  }) =>
-    req<{ ok: boolean; stats: StyleStats }>('/api/style-memory/film-metrics', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-
-  exportStyleMemory: (body: { format: 'json' | 'tsv' | 'md'; out: string }) => {
-    const params = new URLSearchParams({ format: body.format, out: body.out });
-    return req<{ path: string; format: string; count: number; bytes: number }>(
-      `/api/style-memory/export?${params.toString()}`,
-    );
-  },
-
-  // ---- 工作区实时同步与安全模式 ---------------------------------------------
   workspaceStatus: (opts?: { timelineLimit?: number; timelineSince?: number | null }) => {
     const params = new URLSearchParams();
     if (opts?.timelineLimit) params.set('timeline_limit', String(opts.timelineLimit));

@@ -180,7 +180,11 @@ BUDGET = {
     # 3411 → 3362，预算按实测下调。
     # 2026-12-12（Wave 5 导出参数）：导出成片 API 的类型（源片 / 规划 / 请求体 /
     #              结果）整块搬进 `lib/exportApi.ts`，实测 3397 → 3214，按实测下调。
-    "desktop/renderer/src/lib/api.ts": 3214,
+    # 2026-12-13（Q2 词库 / 风格库两域）：个人词库的类型 → `lib/lexiconApi.ts`，
+    #              翻译风格库的类型 + 20 个方法 → `lib/styleMemoryApi.ts`
+    #              （方法表由 `api.ts` 用 `...styleMemoryApi(req)` 展开，零运行时环），
+    #              实测 3214 → 3016，按实测下调。
+    "desktop/renderer/src/lib/api.ts": 3016,
     "tools/kikusub/kikusub.py": 5788,
     # ---- 原有两条（前端，2026-11-13 起冻结）：
     # 2026-12-11（S9 解环）：store 删掉 cueInsert / trackRemoval 两条再导出，2990 → 2988。
