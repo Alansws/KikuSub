@@ -89,7 +89,7 @@ async function watchRevision(items: { kind: string; lang: string; mtime: number 
         setMode('ops');
         messages.push('外部 Agent 提交了结构建议，已切到结构提案视图');
       } else {
-        messages.push('外部 Agent 提交了结构建议，到「AI 润色 → 重排断句」查看');
+        messages.push('外部 Agent 提交了结构建议，到「AI 润色 → 重排润色」查看');
       }
     } else if (item.kind === 'reshape') {
       try {

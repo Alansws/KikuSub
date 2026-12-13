@@ -1,5 +1,5 @@
 /**
- * 「AI 润色」子页签记忆的纯逻辑（现场：切走再点侧栏就被扔回「只改文字」）。
+ * 「AI 润色」子页签记忆的纯逻辑（现场：切走再点侧栏就被扔回「锁轴润色」）。
  *
  * 锁死三件事：
  *   1. 任何脏值（旧版本、手改 localStorage、null）都收敛成两个合法值；
@@ -28,7 +28,7 @@ test('normalizeAiTab：只认 reshape，其余一律落回默认页', () => {
   assert.equal(normalizeAiTab('RESHAPE'), DEFAULT_AI_TAB);
 });
 
-test('默认子页签是「只改文字」（它是这一页的主线）', () => {
+test('默认子页签是「锁轴润色」（它是这一页的主线）', () => {
   assert.equal(DEFAULT_AI_TAB, 'polish');
 });
 

@@ -56,14 +56,14 @@ const EVAL = String.raw`
   const r1DefaultReshapeHidden = !isShown(reshapeEl);
 
   const reshapeTab = [...document.querySelectorAll('.ai-polish-page .mode-row .ui-seg-item')].find((el) =>
-    text(el).includes('重排断句'));
+    text(el).includes('重排润色'));
   reshapeTab?.click();
   await sleep(250);
   const r1SwitchedReshapeVisible = isShown(reshapeEl);
   const r1SwitchedPolishHidden = !isShown(polishEl);
 
   const polishTab = [...document.querySelectorAll('.ai-polish-page .mode-row .ui-seg-item')].find((el) =>
-    text(el).includes('仅改文字'));
+    text(el).includes('锁轴润色'));
   polishTab?.click();
   await sleep(200);
 
@@ -182,7 +182,7 @@ if (data.error) throw new Error(data.error);
 console.log('verify_global_improvements:', data);
 
 const checks = [
-  [data.modes.length === 2 && data.modes.some((v) => v.includes('仅改文字')) && data.modes.some((v) => v.includes('重排断句')), '双模式选项缺失'],
+  [data.modes.length === 2 && data.modes.some((v) => v.includes('锁轴润色')) && data.modes.some((v) => v.includes('重排润色')), '双模式选项缺失'],
   [data.aiNavCount === 1, 'AI 润色导航不是单入口'],
   [data.promptsNav === false, '提示词库仍占常驻导航'],
   [data.polishMounted && data.reshapeMounted, '双模式没有同时保活'],

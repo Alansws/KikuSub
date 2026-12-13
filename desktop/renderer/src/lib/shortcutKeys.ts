@@ -160,7 +160,7 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   },
   {
     id: 'view.polish',
-    label: 'AI 润色 · 仅改文字',
+    label: 'AI 润色 · 锁轴润色',
     group: '页面与导航',
     scope: 'view',
     def: 'mod+5',
@@ -168,7 +168,7 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   },
   {
     id: 'view.reshape',
-    label: 'AI 润色 · 重排断句',
+    label: 'AI 润色 · 重排润色',
     group: '页面与导航',
     scope: 'view',
     def: 'mod+6',

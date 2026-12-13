@@ -17,9 +17,10 @@ test('AI 润色在侧栏只有一个入口，提示词库退出常驻导航', ()
 });
 
 test('兼容路由仍有名字：⌘5/⌘6 落到同一 AI 润色产品叙事', () => {
-  assert.equal(viewLabel('polish'), 'AI 润色');
+  // 2026-12-14 T5：两个子页签改名为「锁轴润色 / 重排润色」（旧称 只改文字 / 重排断句）。
+  assert.equal(viewLabel('polish'), 'AI 润色 · 锁轴润色');
   assert.match(viewLabel('reshape'), /AI 润色/);
-  assert.deepEqual(viewLabel('reshape'), 'AI 润色 · 重排断句');
+  assert.deepEqual(viewLabel('reshape'), 'AI 润色 · 重排润色');
   assert.equal(stageOf('reshape').stage, '03');
   const sidebar = src('components/Sidebar.svelte');
   // 侧栏那一个「AI 润色」入口要认得两个子页签（高亮），并且落回**上次停的那一页**
@@ -46,8 +47,8 @@ test('锁轴与重排同页双模式，两个子视图都保留挂载', () => {
   const page = src('views/AiPolishPage.svelte');
   assert.match(page, /<PolishView/);
   assert.match(page, /<ReshapeView/);
-  assert.match(page, /只改文字/);
-  assert.match(page, /重排断句/);
+  assert.match(page, /锁轴润色/);
+  assert.match(page, /重排润色/);
   assert.equal((page.match(/class:mode-hidden/g) || []).length, 2);
 });
 

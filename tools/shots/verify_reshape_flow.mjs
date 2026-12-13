@@ -115,7 +115,7 @@ const HELPERS = String.raw`
     nav('AI 润色')?.click();
     await sleep(400);
     [...document.querySelectorAll('.ai-polish-page .aiw-lane-wrap .ui-seg-item')]
-      .find((el) => el.textContent.includes('重排断句'))
+      .find((el) => el.textContent.includes('重排润色'))
       ?.click();
     await sleep(1200);
   };

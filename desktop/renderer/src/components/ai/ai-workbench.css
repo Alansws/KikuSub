@@ -47,6 +47,69 @@
   max-width: 160px;
 }
 
+/* ---------- 顶栏：风格校准下拉 / 来源标注 ---------- */
+
+/*
+ * 「翻译风格校准」是图标 + 下拉的组合。2026-12-14 T4：这里原来**没有任何样式**，
+ * `<label>` 保持 inline，图标按 baseline 对齐，于是被下拉框拖到下半截——
+ * 用户看到的就是「图标与下拉错位」。
+ */
+.aiw-style-pick {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+  min-width: 0;
+  color: var(--ink-3);
+}
+
+.aiw-style-pick .aiw-style-select {
+  min-width: 0;
+}
+
+/*
+ * 建议来源标注（`外部回复` / `API 生成` / `技能文件`）。
+ *
+ * 它原来是一枚 accent 胶囊，紧挨着主操作按钮，看着像能点。改成淡灰小字：
+ * 信息还在，但不再伪装成按钮（2026-12-14 T4）。
+ */
+.aiw-entry-note {
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+/*
+ * `⋯` 菜单里由**页面**塞进去的菜单项（`ProposalMenu` 的 `extra` snippet）。
+ *
+ * `ProposalMenu` 自己的 `.pm-item` 是组件内作用域样式，页面传进去的 DOM 拿不到，
+ * 所以这里给一份同样外观的全局类，避免菜单里出现一枚「没穿衣服」的按钮。
+ */
+.aiw-menu-item {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 18px;
+  text-align: left;
+  padding: 6px var(--sp-2);
+  border-radius: var(--rad-xs);
+  cursor: default;
+  white-space: nowrap;
+}
+
+.aiw-menu-item:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.aiw-menu-item:disabled {
+  opacity: 0.45;
+}
+
 /* ---------- 胶囊 / 计数 ---------- */
 
 .aiw-chip {
@@ -606,11 +669,18 @@ button.aiw-tc:focus-visible {
   line-height: 18px;
   color: var(--ink-3);
 }
-.aiw-split-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: var(--sp-2);
+/*
+ * 空态底部的「操作在右上角」指路语（2026-12-14 T6）。
+ *
+ * 原来这里是一排和顶栏重复的主按钮（复制提示词 / 粘贴结果 / API 生成 /
+ * 导入建议文件）。三页去重后只留这一句，主操作位置永远在右上角工具栏。
+ */
+.aiw-split-hint {
+  margin: 0;
+  font-size: 11.5px;
+  line-height: 17px;
+  color: var(--ink-3);
+  opacity: 0.9;
 }
 
 /* 页级无字幕空态 */

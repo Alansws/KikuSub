@@ -119,7 +119,7 @@ const EVAL = String.raw`
 
     // 重排页粘贴弹窗：检查「折叠句内换行」默认勾选且解析时自动合行
     // 2026-12：reshape 早已不是侧栏独立项（viewMeta.ts 里它与 polish 同属
-    // 「03 原文」阶段，靠 AI 润色页里的「只改文字 / 重排断句」页签切换）。
+    // 「03 原文」阶段，靠 AI 润色页里的「锁轴润色 / 重排润色」页签切换）。
     // 旧选择器 .nav button / nav button / aside button 找「重排润色」永远落空，
     // 于是这一整段断言长期空跑（reshapeFlattenVisible 恒为 false）。
     const navPolish = [...document.querySelectorAll('.sb-item')].find((el) =>
@@ -128,7 +128,7 @@ const EVAL = String.raw`
     navPolish?.click();
     await sleep(500);
     const reshapeTab = [...document.querySelectorAll('[role="tab"]')].find((el) =>
-      (el.textContent ?? '').includes('重排断句'),
+      (el.textContent ?? '').includes('重排润色'),
     );
     reshapeTab?.click();
     await sleep(500);

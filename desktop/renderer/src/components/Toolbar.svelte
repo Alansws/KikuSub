@@ -125,7 +125,7 @@
       case 'dual':
         return '只读比较 · 编辑回核对台';
       case 'polish':
-        return '时间轴锁定 · 只改文字';
+        return '时间轴锁定 · 条数不变';
       case 'reshape':
         return '会改条数与时间码';
       case 'translate':
@@ -295,18 +295,11 @@
         </MacButton>
         <PunctCleanPanel />
       </div>
-      <MacButton
-        variant="toolbar"
-        size="sm"
-        class="top-act"
-        onclick={() => setView('polish')}
-        title="锁轴润色：按全片语境修正识别错误，只改文字、不动时间轴"
-        ariaLabel="锁轴润色"
-      >
-        <Icon name="pencil" size={12} /><span class="act-label">锁轴润色</span>
-      </MacButton>
+      <!-- 2026-12-14 T8：「锁轴润色」快捷按钮从核对台顶栏移除。
+           左侧栏已经有「AI 润色」一级入口（⌘5），顶栏这枚是纯页面跳转的重复。
+           核对台顶栏只留「清理标点 / 导出 / ⋯」三件与**当前页**直接相关的事。 -->
       <!-- 「导出」不再带 `toolbarEmph`（2026-12-10 用户报障：它单独加粗发白，
-           在「清理标点 / 锁轴润色 / 导出」三连里看着像误激活态）。三枚按钮现在
+           在「清理标点 / 导出」两连里看着像误激活态）。两枚按钮现在
            共用同一套字重、文字色与 Hover。 -->
       <MacButton
         variant="toolbar"

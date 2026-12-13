@@ -20,7 +20,6 @@
   import { openSettings } from '../lib/settings/nav.svelte';
   import {
     loadStyleMemory,
-    openStyleHarvest,
     previewStyleBatch,
     setStyleProfileChoice,
     STYLE_OFF,
@@ -187,6 +186,16 @@
 
   const apiReady = $derived(aiSetup.loaded && aiApiReady());
   const invalid = $derived(!isGapMode && Boolean(ai.proposal) && !ai.digestMatch);
+  /**
+   * 顶栏要显示的那一条错误。
+   *
+   * 服务端在「提案对不上当前字幕」时也会回一条 `源文本已变化…`——它和底部应用区的
+   * 失效灰字说的是同一件事（2026-12-14 T7）。失效时把它滤掉，顶栏不再压红带，
+   * 用户看到的是底部一句中性灰「怎么办」。
+   */
+  const shownError = $derived(
+    visibleErrors.find((text) => !(invalid && /源文本已变化/.test(text))) ?? '',
+  );
 
   const chunkList = $derived(aiChunkList());
   const activeChunk = $derived(aiBatchActive() ? aiCurrentChunk() : null);
@@ -229,7 +238,7 @@
       void loadAiProposal();
       void loadPrompts();
       void loadAiSetup(true);
-      void loadGlossary(app.media?.path ?? '');
+      untrack(() => void loadGlossary());
       void loadStyleMemory();
     }
   });
@@ -322,18 +331,13 @@
 
   const statusItems = $derived.by<StatusItem[]>(() => {
     const items: StatusItem[] = [];
-    if (invalid) {
-      items.push({
-        id: 'invalid',
-        level: 0,
-        tone: 'err',
-        text: '核对台字幕已改动，这份旧译文建议不能直接写入。',
-        actions: invalidActions,
-      });
-    } else if (isGapMode && gapFill.error) {
+    // 2026-12-14 T7：这里原来有一条 `id: 'invalid'` 的红底报错（带「更新建议 / 丢弃」
+    // 两个动作），和底部应用区的失效提示重复喊同一件事，还在顶栏制造一条红带。
+    // 现在失效只在底部以中性灰字说明，且逐行勾选/编辑置灰——用户直接重来。
+    if (isGapMode && gapFill.error) {
       items.push({ id: 'gap-err', level: 0, tone: 'err', text: gapFill.error });
-    } else if (!isGapMode && ai.proposal && visibleErrors.length) {
-      items.push({ id: 'err', level: 0, tone: 'err', text: visibleErrors[0] });
+    } else if (!isGapMode && ai.proposal && shownError) {
+      items.push({ id: 'err', level: 0, tone: 'err', text: shownError });
     } else if (rangeMismatch && proposalRange) {
       items.push({
         id: 'range-mismatch',
@@ -399,20 +403,6 @@
     if (!ai.pasteText.trim()) ai.pasteOpen = false;
   }
 </script>
-
-{#snippet invalidActions()}
-  <button
-    type="button"
-    class="aiw-link"
-    onclick={() => {
-      setAiChannel('api');
-      void startAiTranslate();
-    }}
-  >
-    更新建议
-  </button>
-  <button type="button" class="aiw-link danger" onclick={() => void discardAiProposal()}>丢弃</button>
-{/snippet}
 
 {#snippet missingActions()}
   <button type="button" class="aiw-link" onclick={jumpToFirstMissing}>定位第 1 处</button>
@@ -522,39 +512,20 @@
         data-style-pick
         onchange={(e) => setStyleProfileChoice(e.currentTarget.value)}
       >
-        <option value={STYLE_OFF}>
-          {styleProfileChoice.value === ''
-            ? styleMemory.examples.length
-              ? `风格校准：自动（${styleMemory.profiles.find((p) => p.id === (styleMemory.active || 'default'))?.name ?? '通用默认'}）`
-              : '风格校准：库里还没有样本'
-            : '风格校准：关闭'}
+        <!-- 三态必须**三个** option（2026-12-14 T4）：旧实现只给 `off` 一个 option、
+             靠文案切换假装三态，于是 `value === ''` 时没有匹配项，下拉显示错位。
+             文案统一带「风格：」前缀，一眼能分清「自动 / 关闭 / 选定分组」。 -->
+        <option value="">
+          {styleMemory.examples.length
+            ? `风格：自动（${styleMemory.profiles.find((p) => p.id === (styleMemory.active || 'default'))?.name ?? '通用默认'}）`
+            : '风格：库里还没有样本'}
         </option>
+        <option value={STYLE_OFF}>风格：关闭</option>
         {#each styleMemory.profiles as profile (profile.id)}
-          <option value={profile.id}>{profile.name}</option>
+          <option value={profile.id}>风格：{profile.name}</option>
         {/each}
       </SelectControl>
     </label>
-    <MacButton
-      variant="ghost"
-      size="sm"
-      title="从本片收割「AI 初译 vs 我的终稿」的差异句"
-      data-style-harvest-entry
-      onclick={() => void openStyleHarvest()}
-    >
-      收割差异
-    </MacButton>
-    <MacButton
-      variant="ghost"
-      size="sm"
-      title="复制前看一眼本次会带哪几条校准示范"
-      data-style-preview
-      onclick={() => {
-        const span = aiScopeSpan();
-        void previewStyleBatch(span.from, span.to);
-      }}
-    >
-      预览校准
-    </MacButton>
 
     {#if isGapMode}
       <div class="aiw-status-inline">
@@ -565,8 +536,11 @@
       </div>
     {:else if ai.proposal}
       <div class="aiw-status-inline">
+        <!-- 2026-12-14 T4：原来是一枚 `aiw-chip accent` 胶囊，紧挨着「API 生成」，
+             看着像个能点的次级按钮（实际是只读标签）。改成淡灰小字，信息还在，
+             但不再抢主操作的位置。 -->
         <span
-          class="aiw-chip accent"
+          class="aiw-entry-note"
           title={ai.proposal.entry === 'manual'
             ? '从外部模型复制提示词、再把回复粘回来的结果'
             : ai.proposal.entry === 'skill'
@@ -651,7 +625,26 @@
         onDiscard={() => void discardAiProposal()}
         onImport={() => void importAiProposal()}
         onSettings={() => openSettings('ai')}
-      />
+      >
+        {#snippet extra(close)}
+          <!-- 「预览本次校准示范」原来是一枚顶栏裸按钮（和「收割差异」挤在风格下拉旁边）。
+               2026-12-14 T4：低频动作收进 `⋯`，顶栏只留主操作。
+               `data-style-preview` 保留，`tools/shots/verify_style_memory.mjs` 靠它取证。 -->
+          <button
+            type="button"
+            class="aiw-menu-item"
+            role="menuitem"
+            data-style-preview
+            onclick={() => {
+              close();
+              const span = aiScopeSpan();
+              void previewStyleBatch(span.from, span.to);
+            }}
+          >
+            预览本次校准示范
+          </button>
+        {/snippet}
+      </ProposalMenu>
     </div>
   {/snippet}
 
@@ -738,41 +731,18 @@
                 复制提示词给外部模型，再将返回的 SRT 粘回此处，支持按时间轴自动对齐。
               {/if}
             </p>
-            <div class="aiw-split-actions">
+            <!-- 2026-12-14 T6：这里原来有一排「复制提示词 / 粘贴结果 / API 生成 / 导入建议文件」，
+                 与右上角工具栏**完全重复**，还因为位置更显眼而抢走主操作的心智。
+                 空态只留一句指路语；低频的「导入建议文件」在 `⋯` 菜单里。 -->
+            <p class="aiw-split-hint">
               {#if ai.channel === 'api'}
-                {#if apiReady}
-                  <MacButton
-                    variant="primary"
-                    size="md"
-                    onclick={startAiTranslate}
-                    disabled={ai.generating}
-                  >
-                    {ai.generating ? `生成中 ${ai.progress}%` : 'API 生成'}
-                  </MacButton>
-                {:else}
-                  <MacButton variant="primary" size="md" onclick={() => openSettings('ai')}>
-                    去设置配置 API
-                  </MacButton>
-                {/if}
-                {#if !isGapMode}
-                  <MacButton variant="secondary" size="md" onclick={importAiProposal}>
-                    导入建议文件
-                  </MacButton>
-                {/if}
+                {apiReady
+                  ? '点右上角「API 生成」开始，生成完逐条核对后写入。'
+                  : '先在设置里配好 API Key，再回右上角「API 生成」。'}
               {:else}
-                <MacButton variant="primary" size="md" onclick={() => void copyAiPrompt()}>
-                  复制提示词
-                </MacButton>
-                <MacButton variant="secondary" size="md" onclick={openPasteSheet}>
-                  粘贴结果
-                </MacButton>
-                {#if !isGapMode}
-                  <MacButton variant="ghost" size="md" onclick={importAiProposal}>
-                    导入建议文件
-                  </MacButton>
-                {/if}
+                点右上角「复制提示词」，把模型回复粘回「粘贴结果」。
               {/if}
-            </div>
+            </p>
           </div>
         </div>
       </div>
@@ -803,6 +773,7 @@
           class:no-notes={!hasNotes}
           class:changed={row.changed}
           class:off={!row.accepted}
+          class:stale={invalid}
           class:align-drift={Boolean(align && (align.drift ?? 0) > 0.5)}
           class:align-merged={align?.state === 'merged'}
           class:align-missing={align?.state === 'missing'}
@@ -831,8 +802,12 @@
             class="c-side right"
             role="button"
             tabindex="0"
-            ondblclick={() => startEdit(row.i, row.after)}
+            aria-disabled={invalid}
+            ondblclick={() => {
+              if (!invalid) startEdit(row.i, row.after);
+            }}
             onkeydown={(e) => {
+              if (invalid) return;
               if (e.key === 'Enter' || e.key === ' ') {
                 e.preventDefault();
                 startEdit(row.i, row.after);
@@ -875,8 +850,13 @@
             <button
               class="aiw-pin"
               class:on={row.accepted}
+              disabled={invalid}
               onclick={() => (isGapMode ? toggleGapAccepted(row.i) : toggleAiAccept(row.i))}
-              title={row.accepted ? '已采纳（点击排除）' : '已排除（点击采纳）'}
+              title={invalid
+                ? '建议已失效：原字幕变了，重新生成或重新粘贴后再勾选'
+                : row.accepted
+                  ? '已采纳（点击排除）'
+                  : '已排除（点击采纳）'}
               aria-label={row.accepted ? `排除第 ${row.i} 条` : `采纳第 ${row.i} 条`}
             >
               <Icon name="check" size={11} />
@@ -1090,6 +1070,18 @@
 
   .row.align-drift {
     box-shadow: inset 2px 0 0 var(--warn);
+  }
+  /*
+   * 失效态（2026-12-14 T7）：原字幕变了，这份译文建议不能再写。
+   * 顶栏的红条已经去掉，所以「点不动」必须看得出来——整表降透明度，
+   * 勾选与双击编辑都禁掉（`.off` 是「被排除」，语义不同，不复用）。
+   */
+  .row.stale {
+    opacity: 0.45;
+  }
+  .row.stale .aiw-pin,
+  .row.stale .right {
+    pointer-events: none;
   }
   .row.align-merged {
     box-shadow: inset 2px 0 0 var(--accent);

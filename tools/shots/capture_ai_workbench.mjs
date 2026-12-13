@@ -455,7 +455,7 @@ function evalFor(state, theme) {
       nav('AI 润色');
       ${sleep(600)}
       [...document.querySelectorAll('.aiw-lane-wrap .ui-seg-item')]
-        .find((el) => el.textContent.includes('重排断句'))?.click();
+        .find((el) => el.textContent.includes('重排润色'))?.click();
       ${sleep(1400)}
       [...document.querySelectorAll('.wdl-bar button')]
         .find((b) => b.textContent.trim() === '粘贴结果')?.click();
@@ -478,10 +478,12 @@ function evalFor(state, theme) {
         while (Date.now() < end && !document.querySelector('.aiw-applybar')) await sleep(120);
       })();
       await sleep(300);
-      document.querySelector('.aiw-status-inline button[aria-label="更多操作"]')?.click();
+      // 2026-12-14：溢出菜单在右上角工具栏（.aiw-actions），菜单项文案是「丢弃建议」。
+      // 旧选择器指向状态条里的 ⋯（那里从来没有这枚按钮），于是这张图其实一直没进空态。
+      document.querySelector('.aiw-actions button[aria-label="更多操作"]')?.click();
       await sleep(250);
       [...document.querySelectorAll('.pm-item')]
-        .find((b) => b.textContent.trim() === '丢弃')?.click();
+        .find((b) => b.textContent.trim() === '丢弃建议')?.click();
       await sleep(900);
       return 'ok';
     })()`;
@@ -528,7 +530,7 @@ function evalFor(state, theme) {
       nav('AI 润色');
       ${sleep(600)}
       [...document.querySelectorAll('.aiw-lane-wrap .ui-seg-item')]
-        .find((el) => el.textContent.includes('重排断句'))?.click();
+        .find((el) => el.textContent.includes('重排润色'))?.click();
       ${sleep(1600)}
       return 'ok';
     })()`;
