@@ -47,6 +47,13 @@ export interface MediaInfo {
   monitor_visual?: 'video' | 'image';
   /** 封面图的摆放方式：`contain` 不裁切（默认）/ `cover` 铺满。 */
   monitor_fit?: 'contain' | 'cover';
+  /**
+   * 封面图的**显示**尺寸（已按 EXIF 方向校正）。只在 `monitor_visual === 'image'`
+   * 时有值：核对台的画框要按原图比例铺满（D3），导出规划也要用它算偶化尺寸。
+   * 为 0 时前端退回 `<img>` 的 `naturalWidth/naturalHeight`。
+   */
+  cover_width?: number;
+  cover_height?: number;
   /** 人话版来源名：原始画面 / 480p 代理 / 自选视频 / 封面图 / 纯音频。 */
   monitor_label?: string;
   /** 磁盘上是否有 480p 缓存代理（即使当前挂着封面图也能看到）。 */

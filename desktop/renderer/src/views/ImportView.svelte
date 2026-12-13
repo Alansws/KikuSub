@@ -10,11 +10,13 @@
   import { formatBytes, formatDuration } from '../lib/time';
   import { bookmarkForPath } from '../lib/reviewBookmark.svelte';
   import {
+    activeThumbVersion,
     excludeCurrentProject,
     MAX_RECENTS,
     migrateLocalMediaState,
     recentRowMeta,
     relinkRecentEntries,
+    thumbVersion,
     type RecentItem,
     type RecentStatusItem,
   } from '../lib/recentProjects';
@@ -33,6 +35,16 @@
   let recentStatus = $state<Record<string, RecentStatusItem>>({});
   let relinkingPath = $state('');
   let ctxMenu = $state<{ x: number; y: number; item: Recent } | null>(null);
+  /**
+   * 取图失败的缩略图 URL（按完整 URL 记）。
+   *
+   * 旧实现是 `onerror={(e) => e.currentTarget.remove()}`：首次没有封面时后端 404，
+   * `<img>` 节点被直接从 DOM 抹掉；而 `App.svelte` 对 ImportView 做了 Keep-Alive
+   * （只切 `view-hidden` 不卸载），于是用户去核对台选好封面再切回来，小框里的
+   * `<img>` 早就没了，永远补不回来。现在只记一个标记，URL 变了（版本号变了）
+   * 就自动重试。
+   */
+  let failedThumbs = $state<Record<string, true>>({});
 
   /** 字幕默认导出目录：设置页可改；旧配置没有 export_dir 时退回 output_dir。 */
   const exportDir = $derived(app.config?.export_dir || app.settings?.export_dir || app.config?.output_dir || '');
@@ -123,11 +135,16 @@
     persistRecents([entry, ...prev.filter((r) => r.path !== m.path)].slice(0, MAX_RECENTS));
   });
 
-  // 连接就绪或列表变化时探测各部影片的草稿/译文进度与文件存在性
+  // 连接就绪、列表变化、切回导入页或当前工程换了监看画面时，重探一次
+  // 各影片的草稿/译文进度、文件存在性与封面图版本。
   $effect(() => {
     const connected = app.connected;
     const paths = recents.map((r) => r.path);
+    // 依赖锚点：`stamp` 一变（从核对台切回来 / 刚给当前工程换过封面图）就重探。
+    // 纯音频的封面绑定不在 `recents` 里，只靠 paths 变化是看不到的。
+    const stamp = `${app.view}|${app.media?.proxy_version ?? ''}`;
     if (!connected || !paths.length) return;
+    void stamp;
     let cancelled = false;
     void api
       .getRecentStatus(paths)
@@ -207,7 +224,17 @@
   }
 
   function coverUrl(r: Recent) {
-    return mediaThumbUrl(r.path, String(r.size));
+    return mediaThumbUrl(r.path, thumbVersion(r.size, recentStatus[r.path]));
+  }
+
+  /** 当前工程小框的缩略图：核对台一换封面，`proxy_version` 变，这里零延迟跟着变。 */
+  const activeThumbSrc = $derived(
+    app.media ? mediaThumbUrl(app.media.path, activeThumbVersion(app.media)) : '',
+  );
+
+  /** 缩略图取不到时只记标记，不清 DOM —— URL 换版本后会自动重试。 */
+  function markThumbFailed(src: string) {
+    failedThumbs[src] = true;
   }
 
   function thumbIcon(name: string) {
@@ -307,14 +334,14 @@
         <div class="active-row">
           <span class="ri">
             <Icon name={thumbIcon(app.media.name)} size={14} />
-            {#if thumbsReady}
+            {#if thumbsReady && activeThumbSrc && !failedThumbs[activeThumbSrc]}
               <img
                 class="ri-img"
-                src={mediaThumbUrl(app.media.path, String(app.media.size))}
+                src={activeThumbSrc}
                 alt=""
                 loading="lazy"
                 draggable="false"
-                onerror={(e) => e.currentTarget.remove()}
+                onerror={() => markThumbFailed(activeThumbSrc)}
               />
             {/if}
           </span>
@@ -402,14 +429,14 @@
               <button class="recent-main" onclick={() => openMedia(r.path)} title={r.path}>
                 <span class="ri">
                   <Icon name={thumbIcon(r.name)} size={13} />
-                  {#if thumbsReady}
+                  {#if thumbsReady && !failedThumbs[coverUrl(r)]}
                     <img
                       class="ri-img"
-                      src={mediaThumbUrl(r.path, String(r.size))}
+                      src={coverUrl(r)}
                       alt=""
                       loading="lazy"
                       draggable="false"
-                      onerror={(e) => e.currentTarget.remove()}
+                      onerror={() => markThumbFailed(coverUrl(r))}
                     />
                   {/if}
                   {#if bm?.progress != null}
@@ -480,14 +507,14 @@
               <button class="gcard-main" onclick={() => openMedia(r.path)} title={r.path}>
                 <span class="cover">
                   <span class="cover-fb"><Icon name={thumbIcon(r.name)} size={22} /></span>
-                  {#if thumbsReady}
+                  {#if thumbsReady && !failedThumbs[coverUrl(r)]}
                     <img
                       class="cover-img"
                       src={coverUrl(r)}
                       alt=""
                       loading="lazy"
                       draggable="false"
-                      onerror={(e) => e.currentTarget.remove()}
+                      onerror={() => markThumbFailed(coverUrl(r))}
                     />
                   {/if}
                   <span class="cover-play" aria-hidden="true"><Icon name="play" size={15} /></span>

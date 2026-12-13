@@ -23,11 +23,19 @@
     setMonitorFit,
     switchMonitorVideo,
   } from '../../lib/proxySwitch.svelte';
-  import { api } from '../../lib/api';
+  import { api, mediaThumbUrl } from '../../lib/api';
+  import { activeThumbVersion } from '../../lib/recentProjects';
   import { app, refreshMedia, startProxyJob, toast } from '../../lib/store.svelte';
   import { formatBytes, tcShort } from '../../lib/time';
 
   const media = $derived(app.media);
+
+  /** 面板左上角的小方框：挂了封面图就直接显示封面，别再画静态胶片图标。 */
+  const headThumb = $derived(
+    media && media.monitor_visual === 'image' && media.proxy_version
+      ? mediaThumbUrl(media.path, activeThumbVersion(media))
+      : '',
+  );
 
   /** 当前来源的「单选值」，与后端 `monitor_kind` / `monitor_visual` 一一对应。 */
   const sourceValue = $derived(
@@ -116,7 +124,12 @@
   {:else}
     <!-- ① 这是哪部片、现在放的是什么 -->
     <div class="ms-head">
-      <span class="ms-thumb"><Icon name="film" size={16} /></span>
+      <span class="ms-thumb">
+        <Icon name="film" size={16} />
+        {#if headThumb}
+          <img class="ms-thumb-img" src={headThumb} alt="" draggable="false" />
+        {/if}
+      </span>
       <div class="ms-meta">
         <span class="ms-name" title={media.path}>{media.name}</span>
         <span class="ms-spec">{specText || '元数据尚未就绪'}</span>
@@ -256,6 +269,7 @@
     border-bottom: 1px solid var(--line);
   }
   .ms-thumb {
+    position: relative;
     display: grid;
     place-items: center;
     width: 40px;
@@ -264,6 +278,14 @@
     border-radius: var(--rad-sm);
     background: var(--fill-2);
     color: var(--ink-3);
+    overflow: hidden;
+  }
+  .ms-thumb-img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
   }
   .ms-meta {
     display: flex;

@@ -19,6 +19,13 @@ export interface RecentStatusItem {
   translation_langs: string[];
   alt_exists: boolean;
   chapter_count: number;
+  /**
+   * 该工程是否挂了封面图（纯音频工程的封面绑定只存在于 `monitor/*.monitor.json`，
+   * 不在媒体元数据里）。缩略图 URL 的版本号要靠 `cover_version`。
+   */
+  has_cover?: boolean;
+  /** 封面图的 `大小-mtime_ns`；没有封面时是空串。 */
+  cover_version?: string;
 }
 
 export function formatRecentProgress(
@@ -85,6 +92,38 @@ export function recentBookmarkSummary(
   const countPart = hasIndex && draftCount > 0 ? `第 ${index + 1} / ${draftCount} 句` : label;
   const title = time ? `上次校对到${countPart} · ${time}` : `上次校对到${countPart}`;
   return { label, time, progress, title };
+}
+
+/**
+ * 「最近打开」缩略图 URL 的版本号：媒体大小 + 封面图版本（2026-12-13 · D2）。
+ *
+ * 纯音频工程的封面图绑定只存在于 `monitor/{stem}.{digest}.monitor.json`，媒体文件
+ * 本身一个字节都没变。旧实现只把 `media.size` 拼进 URL，于是「在核对台选好封面图
+ * 再切回导入页」时 URL 一字不变，被 `Cache-Control: private, max-age=86400`
+ * 锁在旧结果（甚至 404）上，小框永远是胶片图标。
+ */
+export function thumbVersion(size: number, status?: RecentStatusItem | null): string {
+  const cover = String(status?.cover_version ?? '').trim();
+  return cover ? `${size}-${cover}` : String(size);
+}
+
+/**
+ * 「当前工程」缩略图的版本号。
+ *
+ * 与 :func:`thumbVersion` 的区别是数据来源：当前工程读的是 `MediaInfo`
+ * （`proxy_version` 就是监看文件的 `大小-mtime_ns`），最近打开读的是
+ * `recent-status` 的 `cover_version`。两者语义一致，各自取近处的那份。
+ */
+export function activeThumbVersion(
+  media:
+    | { size: number; monitor_visual?: string; proxy_version?: string }
+    | null
+    | undefined,
+): string {
+  if (!media) return '';
+  const version =
+    media.monitor_visual === 'image' ? String(media.proxy_version ?? '').trim() : '';
+  return version ? `${media.size}-${version}` : String(media.size);
 }
 
 export function relinkRecentEntries(
