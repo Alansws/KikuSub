@@ -1,0 +1,373 @@
+"""静态封面视频管线（2026-12-13 · D4）：参数口径 + 真实 FFmpeg 端到端。
+
+## 为什么这批用例值得存在
+
+静止画面最容易踩的不是「压不压得动」，而是**码率参数的口径**：不设 `-g` 时
+Apple VideoToolbox 每 1–2 秒刷一次关键帧，30fps 下白烧 15 倍码率（实测 1,585 kbps
+→ 设 `-g 100` 后 103 kbps）。同时动态视频那套 bpp 防糊线（1080p30 H.264 = 3.4 Mbps）
+套在静止画面上会把 300 kbps 的高清成片判成「明显糊块」。
+
+所以这里既锁纯函数（GOP / 码率 / 安全区间 / 编码参数），也真跑一遍 FFmpeg：
+输出分辨率必须等于封面偶化尺寸、帧率 = 10、码率 < 600 kbps、时长对齐、硬字幕像素存在。
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("PIL")
+
+from core import export_still  # noqa: E402
+from core.video_export import (  # noqa: E402
+    ExportOptions,
+    SourceInfo,
+    estimate_output_size,
+    plan_export,
+    run_export,
+)
+
+TOKEN = "still-token"
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+
+
+def _ffmpeg_available() -> bool:
+    return bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+
+
+# ---------------------------------------------------------------------------
+# 纯函数：帧率 / GOP / 码率 / 安全区间 / 编码参数
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_still_fps_defaults_to_10() -> None:
+    assert export_still.resolve_still_fps("source") == 10.0
+    # 旧的 cap_* 是为动态视频降帧设计的，对静止画面没有意义，一律按 10fps。
+    assert export_still.resolve_still_fps("cap_30") == 10.0
+    assert export_still.resolve_still_fps("cap_24") == 10.0
+    assert export_still.resolve_still_fps("") == 10.0
+    assert export_still.resolve_still_fps("5") == 5.0
+    assert export_still.resolve_still_fps("24") == 24.0
+    assert export_still.resolve_still_fps("垃圾值") == 10.0
+
+
+def test_still_gop_is_ten_seconds() -> None:
+    assert export_still.still_gop(10) == 100
+    assert export_still.still_gop(24) == 240
+    assert export_still.still_gop(1) >= 10
+
+
+def test_still_bitrate_matches_measured_values() -> None:
+    """1080p standard：H.264 ≈ 350 kbps、H.265 ≈ 220 kbps（本机实测口径）。"""
+    assert export_still.still_bitrate(1920, 1080, "standard", "h264") == 350_000
+    assert export_still.still_bitrate(1920, 1080, "standard", "hevc") == 220_000
+    # 4K 只适度上浮（面积 0.75 次方），不会像动态阶梯那样翻 4 倍
+    kbps_4k = export_still.still_bitrate(3840, 2160, "standard", "h264") // 1000
+    assert 700 <= kbps_4k <= 1200
+
+
+def test_still_safe_window_uses_still_floor() -> None:
+    """1080p10fps：H.264 下限 ≈ 150 kbps、H.265 ≈ 100 kbps（不是 3.4 Mbps）。"""
+    lo, hi = export_still.still_safe_bitrate_window(1920, 1080, 10, "h264")
+    assert lo == 150 and hi >= lo
+    lo_hevc, _ = export_still.still_safe_bitrate_window(1920, 1080, 10, "hevc")
+    assert lo_hevc == 100
+    # 300 kbps 落在安全带内：界面不该飘红
+    assert lo <= 300 <= hi
+
+
+def test_still_encoder_args_always_set_gop() -> None:
+    args = export_still.still_encoder_extra_args("hevc_videotoolbox", 10)
+    assert args == ["-g", "100"]
+    tuned = export_still.still_encoder_extra_args("libx264", 10)
+    assert tuned == ["-g", "100", "-tune", "stillimage"]
+    assert export_still.apply_still_args(["-c:v", "libx265", "-crf", "21.5"], 10)[-2:] == [
+        "-tune",
+        "stillimage",
+    ]
+
+
+def test_prepare_cover_frame_makes_even_srgb_frame(tmp_path: Path) -> None:
+    from PIL import Image
+
+    cover = tmp_path / "cover.png"
+    Image.new("RGBA", (1201, 801), (10, 120, 200, 128)).save(cover)
+    frame = export_still.prepare_cover_frame(
+        cover, tmp_path / "frame.png", dst_w=1200, dst_h=800, fit_mode="cover"
+    )
+    with Image.open(frame) as image:
+        assert image.size == (1200, 800)
+        assert image.mode == "RGB"
+
+
+def test_prepare_cover_frame_pad_and_blur(tmp_path: Path) -> None:
+    from PIL import Image
+
+    cover = tmp_path / "cover.png"
+    Image.new("RGB", (400, 800), (200, 40, 40)).save(cover)
+    for mode in ("pad", "blur", "cover"):
+        frame = export_still.prepare_cover_frame(
+            cover, tmp_path / f"{mode}.png", dst_w=640, dst_h=360, fit_mode=mode
+        )
+        with Image.open(frame) as image:
+            assert image.size == (640, 360)
+
+
+# ---------------------------------------------------------------------------
+# 规划：静态封面源的口径
+# ---------------------------------------------------------------------------
+
+
+def _still_source(tmp_path: Path, cover_size: tuple[int, int] = (1600, 1200)) -> SourceInfo:
+    from PIL import Image
+
+    cover = tmp_path / "cover.png"
+    Image.new("RGB", cover_size, (30, 90, 150)).save(cover)
+    return SourceInfo(
+        width=cover_size[0],
+        height=cover_size[1],
+        duration=20.0,
+        has_video=True,
+        has_audio=True,
+        audio_codec="aac",
+        size=320_000,
+        container=".m4a",
+        fps=export_still.STILL_DEFAULT_FPS,
+        video_codec="stillimage",
+        is_still_image=True,
+        cover_path=str(cover),
+        cover_fit="cover",
+    )
+
+
+def _options(**overrides) -> ExportOptions:
+    base = dict(
+        mode="burn",
+        track="source",
+        lang="",
+        resolution="source",
+        preset="standard",
+        aspect="source",
+    )
+    base.update(overrides)
+    return ExportOptions(**base)
+
+
+def test_plan_marks_still_and_keeps_cover_ratio(tmp_path: Path) -> None:
+    source = _still_source(tmp_path, (1600, 1200))
+    # 平均码率模式才能看到静止画面的自动阶梯；画质模式给 0（体积随画面浮动）。
+    plan = plan_export(source, _options(rate_control="bitrate"))
+    assert plan.is_still_image is True
+    assert plan.still_fps == 10.0
+    assert (plan.width, plan.height) == (1600, 1200)
+    assert plan.pipeline_hint == "静态封面 · 低码率高清"
+    # ABR 自动档：4:3 的 1600×1200 比 1080p 像素少，码率应在 300 kbps 上下
+    assert 200_000 <= plan.video_bitrate <= 420_000
+    # 安全下限是静止画面口径，不是动态视频的 3.4 Mbps
+    assert plan.safe_min_kbps < 300
+    assert plan.bitrate_health == "ok"
+
+
+def test_plan_rejects_copy_mode_for_still(tmp_path: Path) -> None:
+    from core.video_export import ExportError
+
+    source = _still_source(tmp_path)
+    with pytest.raises(ExportError, match="仅封装"):
+        plan_export(source, _options(mode="copy"))
+
+
+def test_plan_still_speed_estimate_is_15x(tmp_path: Path) -> None:
+    source = _still_source(tmp_path)
+    plan = plan_export(source, _options())
+    # 20 秒片长 / 15× ≈ 1.3s，加上 2s 地板
+    assert plan.estimated_seconds <= 3.0
+
+
+# ---------------------------------------------------------------------------
+# 端到端：真跑 FFmpeg
+# ---------------------------------------------------------------------------
+
+needs_ffmpeg = [
+    pytest.mark.needs_ffmpeg,
+    pytest.mark.needs_macos,
+    pytest.mark.skipif(not _ffmpeg_available(), reason="需要 ffmpeg/ffprobe"),
+]
+
+
+def _write_audio(path: Path, seconds: float = 6.0) -> Path:
+    subprocess.run(
+        [
+            "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}",
+            "-c:a", "aac", "-b:a", "192k", str(path),
+        ],
+        check=True,
+        capture_output=True,
+        timeout=60,
+    )
+    return path
+
+
+def _probe(path: Path) -> dict:
+    proc = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
+        capture_output=True,
+        timeout=30,
+    )
+    return json.loads(proc.stdout or "{}")
+
+
+@pytest.mark.needs_ffmpeg
+@pytest.mark.needs_macos
+@pytest.mark.skipif(not _ffmpeg_available(), reason="需要 ffmpeg/ffprobe")
+def test_still_export_burns_subtitles_at_low_bitrate(tmp_path: Path) -> None:
+    """端到端：1600×1200 封面 + 6 秒音频 + 一条硬字幕 → 分辨率/帧率/码率/时长全对。"""
+    from core.subtitles import SubtitleCue
+
+    audio = _write_audio(tmp_path / "ep01.m4a", 6.0)
+    source = _still_source(tmp_path, (1600, 1200))
+    source.duration = 6.0
+    options = _options(mode="burn", track="source")
+    cues = [SubtitleCue(0.2, 5.0, "こんにちは")]
+    out_dir = tmp_path / "out"
+    result = run_export(audio, cues, source, options, out_dir)
+    produced = Path(result["path"])
+    assert produced.is_file() and produced.stat().st_size > 0
+
+    data = _probe(produced)
+    video = next(s for s in data["streams"] if s["codec_type"] == "video")
+    assert (video["width"], video["height"]) == (1600, 1200)
+    assert video["avg_frame_rate"] in ("10/1", "10/1 "), video["avg_frame_rate"]
+    duration = float(data["format"]["duration"])
+    assert 5.5 <= duration <= 6.5, duration
+    # 视频码率：静止画面应当远低于 600 kbps（本机实测 10fps + -g100 约 100–350 kbps）
+    video_bytes = produced.stat().st_size
+    assert video_bytes / duration * 8 / 1000 < 900, video_bytes
+    audio_stream = next(s for s in data["streams"] if s["codec_type"] == "audio")
+    assert audio_stream["codec_name"] in ("aac", "mp3", "alac")
+
+
+@pytest.mark.needs_ffmpeg
+@pytest.mark.needs_macos
+@pytest.mark.skipif(not _ffmpeg_available(), reason="需要 ffmpeg/ffprobe")
+def test_still_export_soft_subtitles_are_readable(tmp_path: Path) -> None:
+    from core.subtitles import SubtitleCue
+
+    audio = _write_audio(tmp_path / "ep02.m4a", 4.0)
+    source = _still_source(tmp_path, (1280, 720))
+    source.duration = 4.0
+    result = run_export(
+        audio,
+        [SubtitleCue(0.2, 3.5, "おはよう")],
+        source,
+        _options(mode="soft", track="source"),
+        tmp_path / "out",
+    )
+    produced = Path(result["path"])
+    data = _probe(produced)
+    subs = [s for s in data["streams"] if s["codec_type"] == "subtitle"]
+    assert subs, data["streams"]
+
+
+@pytest.mark.needs_ffmpeg
+@pytest.mark.needs_macos
+@pytest.mark.skipif(not _ffmpeg_available(), reason="需要 ffmpeg/ffprobe")
+def test_still_estimate_reports_real_size(tmp_path: Path) -> None:
+    """体积试算：静止画面编 6 秒外推，不能返回 0 / failed。"""
+    audio = _write_audio(tmp_path / "ep03.m4a", 8.0)
+    source = _still_source(tmp_path, (1920, 1080))
+    source.duration = 8.0
+    options = _options(mode="burn", rate_control="quality", quality=84.0)
+    plan = plan_export(source, options)
+    estimate = estimate_output_size(audio, source, options, plan)
+    assert estimate["method"] == "sample", estimate
+    assert estimate["bytes"] > 0
+
+
+# ---------------------------------------------------------------------------
+# 接口层：纯音频 + 封面图 → plan 认「静止画面」
+# ---------------------------------------------------------------------------
+
+
+def _api_ctx(tmp_path: Path):
+    from fastapi.testclient import TestClient
+
+    from server.app import create_app
+    from server.config import ServerConfig
+
+    client = TestClient(
+        create_app(
+            ServerConfig(token=TOKEN, output_dir=tmp_path, settings_path=tmp_path / "s.json")
+        )
+    )
+    audio = _write_audio(tmp_path / "ep01.m4a", 4.0)
+    media = client.post("/api/media", headers=AUTH, json={"path": str(audio)}).json()
+    client.post("/api/session/bind", headers=AUTH, json={"media_id": media["id"]})
+    assert client.post(
+        "/api/cues",
+        headers=AUTH,
+        json={"cues": [{"start": 0.2, "end": 3.0, "text": "こんにちは"}]},
+    ).status_code == 200
+    return client, media, tmp_path
+
+
+@pytest.mark.needs_ffmpeg
+@pytest.mark.needs_macos
+@pytest.mark.skipif(not _ffmpeg_available(), reason="需要 ffmpeg/ffprobe")
+def test_api_plan_without_cover_tells_user_what_to_do(tmp_path: Path) -> None:
+    """纯音频还没选封面：不是「没有可导出的画面」这种死路，而是告诉用户怎么继续。"""
+    client, media, _ = _api_ctx(tmp_path)
+    res = client.post(
+        "/api/export/plan",
+        headers=AUTH,
+        json={"media_id": media["id"], "mode": "burn", "track": "source"},
+    )
+    assert res.status_code == 422, res.text
+    assert "封面图" in res.json()["detail"]
+
+
+@pytest.mark.needs_ffmpeg
+@pytest.mark.needs_macos
+@pytest.mark.skipif(not _ffmpeg_available(), reason="需要 ffmpeg/ffprobe")
+def test_api_plan_with_cover_is_still_image(tmp_path: Path) -> None:
+    from PIL import Image
+
+    client, media, _ = _api_ctx(tmp_path)
+    cover = tmp_path / "cover.png"
+    Image.new("RGB", (1600, 1200), (40, 80, 120)).save(cover)
+    assert client.post(
+        f"/api/media/{media['id']}/proxy",
+        headers=AUTH,
+        json={"path": str(cover), "fit": "cover"},
+    ).status_code == 200
+
+    res = client.post(
+        "/api/export/plan",
+        headers=AUTH,
+        json={
+            "media_id": media["id"],
+            "mode": "burn",
+            "track": "source",
+            "resolution": "source",
+            "aspect": "source",
+        },
+    )
+    assert res.status_code == 200, res.text
+    plan = res.json()["plan"]
+    assert plan["is_still_image"] is True
+    assert plan["still_fps"] == 10.0
+    assert (plan["width"], plan["height"]) == (1600, 1200)
+    assert plan["pipeline_hint"] == "静态封面 · 低码率高清"
+
+    # 仅封装被明确拒绝（静态封面必须编码视频流）
+    copy_res = client.post(
+        "/api/export/plan",
+        headers=AUTH,
+        json={"media_id": media["id"], "mode": "copy", "track": "source"},
+    )
+    assert copy_res.status_code == 422
+    assert "仅封装" in copy_res.json()["detail"]

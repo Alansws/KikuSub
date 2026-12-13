@@ -105,19 +105,23 @@ def subtitle_suffix(container: str) -> str:
     return ".ass" if str(container or "").lower() == "mkv" else ".srt"
 
 
-def audio_map_args(track: str, stream_count: int = 0) -> list[str]:
+def audio_map_args(track: str, stream_count: int = 0, *, input_index: int = 0) -> list[str]:
     """`-map` 参数。`auto` = 主音轨（旧行为），`all` = 全部，`none` = 不要音频。
 
     数字形式（`"1"` / `"a:2"`）也给：用户想只留日语轨时直接选流序号。
+
+    ``input_index`` 是音频所在的**输入序号**：静态封面管线把封面图放在 0 号输入、
+    音频放到 1 号，音轨映射必须整体 +1，否则会去图片里找音轨。
     """
     mode = str(track or DEFAULT_AUDIO_TRACK).strip().lower()
+    prefix = str(int(input_index))
     if mode in ("none", "no", "mute"):
-        return ["-map", "-0:a"]
+        return ["-map", f"-{prefix}:a"]
     if mode in ("all", "keep"):
-        return ["-map", "0:a?"]
+        return ["-map", f"{prefix}:a?"]
     if mode.isdigit():
-        return ["-map", f"0:a:{int(mode)}?"]
-    return ["-map", "0:a:0?"]
+        return ["-map", f"{prefix}:a:{int(mode)}?"]
+    return ["-map", f"{prefix}:a:0?"]
 
 
 def audio_codec_args(codec: str, *, copy_ok: bool, bitrate: int = 0) -> list[str]:

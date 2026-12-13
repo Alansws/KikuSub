@@ -28,7 +28,9 @@ import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import ass, export_codec, export_container, export_filename, export_progress, fonts, obs
+from . import (
+    ass, export_codec, export_container, export_filename, export_progress, export_still, fonts, obs,
+)
 from .i18n import (
     BILINGUAL_SEP,
     bilingual_burn_cues,
@@ -445,6 +447,11 @@ class SourceInfo:
     hdr_format: str = ""
     # 全部音轨（E9）：`[{index, codec, lang, title, channels, bitrate}]`，界面按需露出选轨。
     audio_streams: list[dict] = field(default_factory=list)
+    # 静态封面（D4）：纯音频 + 封面图时由 `server/routes_export.py` 装配成
+    # `has_video=True` 的「静止画面源」，走 `core/export_still.py` 的低码率高清管线。
+    is_still_image: bool = False
+    cover_path: str = ""
+    cover_fit: str = "cover"
 
     def to_dict(self) -> dict:
         return {
@@ -468,6 +475,9 @@ class SourceInfo:
             "is_hdr": self.is_hdr,
             "hdr_format": self.hdr_format,
             "audio_streams": list(self.audio_streams),
+            "is_still_image": self.is_still_image,
+            "cover_path": self.cover_path,
+            "cover_fit": self.cover_fit,
         }
 
 
@@ -678,6 +688,10 @@ class ExportPlan:
     safe_min_kbps: int = 0
     safe_max_kbps: int = 0
     bitrate_hint: str = ""
+    # 静态封面（D4）：界面据此显示「静态封面模式 · 10fps / 10s GOP 低码率高清优化」，
+    # 并把 ABR 输入框的下限从 300 kbps 放开到 80 kbps。
+    is_still_image: bool = False
+    still_fps: float = 0.0
 
     def to_dict(self) -> dict:
         return {
@@ -727,6 +741,8 @@ class ExportPlan:
             "safe_min_kbps": self.safe_min_kbps,
             "safe_max_kbps": self.safe_max_kbps,
             "bitrate_hint": self.bitrate_hint,
+            "is_still_image": self.is_still_image,
+            "still_fps": self.still_fps,
         }
 
 
@@ -1029,7 +1045,15 @@ def plan_export(
         else []
     )
     if not source.has_video or source.width <= 0 or source.height <= 0:
-        raise ExportError("当前媒体没有可导出的视频画面（纯音频文件请直接导出字幕）")
+        raise ExportError(
+            "纯音频文件请先在核对台（或导出页预览区）选择一张封面图，再导出视频；"
+            "也可直接切到「导出字幕」导出 SRT / ASS。"
+        )
+    if source.is_still_image and options.mode == "copy":
+        raise ExportError(
+            "静态封面合成视频需要编码视频流，不支持「仅封装（不重编码）」；"
+            "请改用「烧录硬字幕」或「软字幕」。"
+        )
     if options.mode == "burn":
         if not _pillow_available():
             raise ExportError(
@@ -1148,6 +1172,11 @@ def plan_export(
         # CQ：码率不是输入，体积由画面复杂度决定。给 0 而不是编一个数 ——
         # 界面据此显示「体积随画面浮动」，想要数字就走采样试编（/api/export/estimate）。
         video_bitrate = 0
+    elif source.is_still_image:
+        # 静止画面用独立阶梯（1080p standard ≈ 350 kbps），套动态视频的阶梯会大 10 倍。
+        video_bitrate = int(options.bitrate_kbps) * 1000 or export_still.still_bitrate(
+            width, height, options.preset, options.codec
+        )
     else:
         video_bitrate = (
             int(options.bitrate_kbps) * 1000
@@ -1173,27 +1202,27 @@ def plan_export(
 
     # ABR 防呆（Wave 5）：界面要显示「原片 1080p · 9.8 Mbps」「bpp 0.061 · 安全」，
     # 并在过低 / 过高时给出可执行建议。画质模式下没有目标码率，只给安全区间参考。
-    safe_min_kbps, safe_max_kbps = export_codec.safe_bitrate_window(
-        width, height, source.fps, codec=options.codec, source_bitrate=source.video_bitrate
-    )
+    if source.is_still_image:
+        safe_min_kbps, safe_max_kbps = export_still.still_safe_bitrate_window(
+            width, height, source.fps, codec=options.codec
+        )
+    else:
+        safe_min_kbps, safe_max_kbps = export_codec.safe_bitrate_window(
+            width, height, source.fps, codec=options.codec, source_bitrate=source.video_bitrate
+        )
     effective_kbps = int(round(video_bitrate / 1000)) if video_bitrate else 0
     bpp = (
         export_codec.bitrate_bpp(effective_kbps, width, height, source.fps)
         if effective_kbps
         else 0.0
     )
-    health = (
-        export_codec.bitrate_health(
-            effective_kbps,
-            width,
-            height,
-            source.fps,
-            codec=options.codec,
-            source_bitrate=source.video_bitrate,
+    health = "ok"
+    # 静止画面的 300 kbps 就是高清，别用动态视频的 bpp 防糊线误报（D4）。
+    if not source.is_still_image and not quality_mode and effective_kbps:
+        health = export_codec.bitrate_health(
+            effective_kbps, width, height, source.fps,
+            codec=options.codec, source_bitrate=source.video_bitrate,
         )
-        if (not quality_mode and effective_kbps)
-        else "ok"
-    )
     hint = export_codec.bitrate_hint(health, safe_min_kbps, safe_max_kbps)
     if health == "low" and hint:
         warnings.append(hint)
@@ -1203,9 +1232,13 @@ def plan_export(
         warnings.append("H.265 10-bit 已启用：暗部色带更干净，编码体积约 +5%（Apple 生态原生支持）。")
 
     estimated_seconds = max(2.0, timeline / max(0.4, estimate_speed_x(source, options, plan_size=(width, height), engine=engine))) if timeline else 0.0
-    pipeline_hint = export_codec.pipeline_hint(
-        options.mode, same_size=not aspect_changed and not tonemap_hdr,
-        engine=engine, darwin=platform.system() == "Darwin",
+    pipeline_hint = (
+        "静态封面 · 低码率高清"
+        if source.is_still_image
+        else export_codec.pipeline_hint(
+            options.mode, same_size=not aspect_changed and not tonemap_hdr,
+            engine=engine, darwin=platform.system() == "Darwin",
+        )
     )
 
     if source.is_hdr and options.color_space == "keep" and options.codec == "h264":
@@ -1273,6 +1306,8 @@ def plan_export(
         safe_min_kbps=safe_min_kbps,
         safe_max_kbps=safe_max_kbps,
         bitrate_hint=hint,
+        is_still_image=source.is_still_image,
+        still_fps=export_still.resolve_still_fps(options.fps_mode, source.fps),
     )
 
 
@@ -1325,6 +1360,25 @@ def estimate_output_size(
         # 试算必须用**真正会跑的编码器**，否则「预计体积」与成片不是同一套参数。
         engine=plan.encoder_engine,
     )
+    if source.is_still_image:
+        # 静止画面每一帧都一样，按时间轴取三段没有意义：编一段 6 秒就够。
+        with tempfile.TemporaryDirectory(prefix="kikusub-estimate-") as tmp:
+            try:
+                frame = export_still.prepare_cover_frame(
+                    source.cover_path, Path(tmp) / "cover.png",
+                    dst_w=plan.width, dst_h=plan.height, fit_mode=options.fit_mode,
+                )
+            except ValueError:
+                return {"bytes": 0, "sampled_seconds": 0.0, "method": "failed"}
+            return export_still.estimate_still_size(
+                frame,
+                timeline=timeline,
+                audio_bitrate=plan.audio_bitrate,
+                encoder_variants=[
+                    export_still.apply_still_args(enc, plan.still_fps) for enc in variants
+                ],
+                fps=plan.still_fps or export_still.STILL_DEFAULT_FPS,
+            )
     filter_complex = compose_video_filter(
         "0:v",
         "v",
@@ -1422,6 +1476,9 @@ def estimate_speed_x(
     engine: str = export_codec.ENGINE_AUTO,
 ) -> float:
     """估算实际倍速（× 片长），按模式 / 编码 / **引擎** / 分辨率 / HDR 逐层打折。"""
+    if info.is_still_image:
+        # 静止画面实测 17–18×（libx264 -tune stillimage 10fps），按 15× 保守估。
+        return export_still.STILL_SPEED_X
     speed = _baseline_speed_x(options.mode, options.codec, options.performance, engine)
     width, height = plan_size
     short_side = min(width, height) if width > 0 else 1080
@@ -2192,9 +2249,25 @@ def _run_export_one(
 
     tmpdir = Path(tempfile.mkdtemp(prefix="kikusub-export-"))
     started = time.time()
+    # 静态封面（D4）：封面图在进 FFmpeg 前一次性做成最终尺寸的静态帧，
+    # 于是 EXIF 旋转 / 奇数宽高 / 透明通道 / blur 背景都只算一次。
+    still = bool(info.is_still_image)
+    still_fps = export_still.resolve_still_fps(options.fps_mode, info.fps) if still else 0.0
+    # 音频所在的输入序号：静止封面时封面图占 0 号，音频顺延到 1 号（坑 2）。
+    media_index = 1 if still else 0
+    cover_frame: Path | None = None
+    if still:
+        try:
+            cover_frame = export_still.prepare_cover_frame(
+                info.cover_path, tmpdir / "cover.png",
+                dst_w=plan.width, dst_h=plan.height, fit_mode=options.fit_mode,
+            )
+        except ValueError as exc:
+            raise ExportError(f"封面图无法用于导出：{exc}") from exc
     chapter_intervals = plan.chapters
     threads, nice_level = performance_budget(options.performance)
-    use_hw_decode = platform.system() == "Darwin" and options.mode != "copy"
+    # 静止封面没有可硬解的码流：`-hwaccel videotoolbox` 对 `-loop 1` 的 PNG 只会报错。
+    use_hw_decode = platform.system() == "Darwin" and options.mode != "copy" and not still
     # macOS `soft` 同尺寸零拷贝：解出的帧全程留在 Apple Media Engine 显存里直入
     # VideoToolbox（清单 F8 / P-B1）。只有「不改分辨率、不改画幅、不做 HDR 映射、
     # 不用 blur/pad 构图」才成立——其余情况仍走 CPU 滤镜链，否则滤镜图根本对不上。
@@ -2256,6 +2329,10 @@ def _run_export_one(
                 base_cmd += ["-hwaccel", "videotoolbox"]
                 if output_format:
                     base_cmd += ["-hwaccel_output_format", output_format]
+            if still and cover_frame is not None:
+                # 封面图必须是 0 号输入：`-ss` 只能作用于后面的音频输入，
+                # 放在 `-loop 1` 前面会把静态画面本身也 seek 掉（坑 1）。
+                base_cmd += ["-loop", "1", "-framerate", f"{still_fps:g}", "-i", str(cover_frame)]
             if window is not None:
                 # 输入前 seek：解码丢弃到精确起点（重编码 = 帧级精确），输出时间戳从 0 起，
                 # 硬字幕精灵与软字幕轨的 0 起点因此与画面严格对齐。
@@ -2276,7 +2353,9 @@ def _run_export_one(
         sprite_fps = f"{info.fps:.3f}".rstrip("0").rstrip(".") if info.fps > 1.0 else "30"
 
         # 音轨选择（E9）：默认主音轨（旧行为）；可选全部 / 指定流序号 / 无音轨。
-        audio_maps = export_container.audio_map_args(options.audio_track)
+        audio_maps = export_container.audio_map_args(
+            options.audio_track, input_index=media_index
+        )
         if options.mode == "burn":
             # 双语也只按两行排版：源/译各一行，长句由 _fit_lines 自动缩字号。
             lines_per_cue = 2
@@ -2301,7 +2380,9 @@ def _run_export_one(
                 total_duration=plan.duration,
             )
             concat_input = concat_file
-            concat_fps = f"{info.fps:.3f}".rstrip("0").rstrip(".") if info.fps > 1.0 else "30"
+            concat_fps = f"{still_fps:g}" if still else (
+                f"{info.fps:.3f}".rstrip("0").rstrip(".") if info.fps > 1.0 else "30"
+            )
             plan_block = max(2, int(round(block_h)))
             margin_px = max(0, int(round(plan.height * float(options.style.margin) / 100.0)))
             if options.style.position == "top":
@@ -2321,7 +2402,10 @@ def _run_export_one(
             )
             # concat 流是一串静止 PNG 按 duration 排开：先 fps 对齐再缩到输出尺寸，
             # 保证时间戳与主画面同一基准（实测逐帧误差 ≤ 1 帧）。
-            sub_chain = f"[1:v]fps={concat_fps},scale={plan.width}:{plan_block}:flags=bilinear,format=rgba[sub0]"
+            sub_chain = (
+                f"[{media_index + 1}:v]fps={concat_fps},"
+                f"scale={plan.width}:{plan_block}:flags=bilinear,format=rgba[sub0]"
+            )
             filter_parts = [
                 base_filter,
                 sub_chain,
@@ -2337,7 +2421,7 @@ def _run_export_one(
                 filter_complex = ""
                 map_args = ["-map", "0:v:0", *audio_maps]
                 if embed_subtitles:
-                    map_args += ["-map", "1:s:0"]
+                    map_args += ["-map", f"{media_index + 1}:s:0"]
                 stage = "正在零拷贝封装软字幕…"
             else:
                 filter_complex = compose_video_filter(
@@ -2353,12 +2437,12 @@ def _run_export_one(
                 )
                 map_args = ["-map", "[v]", *audio_maps]
                 if embed_subtitles:
-                    map_args += ["-map", "1:s:0"]
+                    map_args += ["-map", f"{media_index + 1}:s:0"]
                 stage = "正在封装软字幕并编码…"
         else:  # copy
             map_args = ["-map", "0:v:0", *audio_maps]
             if embed_subtitles:
-                map_args += ["-map", "1:s:0"]
+                map_args += ["-map", f"{media_index + 1}:s:0"]
             stage = "正在复制视频流并封装软字幕…"
 
         # 章节：burn 输出没有字幕流，可以在同一次封装里写；soft / copy 不行——
@@ -2371,7 +2455,9 @@ def _run_export_one(
             # 片段导出的章节已经是片段坐标；时长也必须用片段时长，否则末章会被拉到原片尾。
             write_ffmetadata(chapter_meta, clip_chapters, plan.duration)
             if options.mode == "burn":
-                chapter_input = 1 + len(extra_inputs) + (1 if concat_input is not None else 0)
+                chapter_input = (
+                    media_index + 1 + len(extra_inputs) + (1 if concat_input is not None else 0)
+                )
                 map_args += ["-map_chapters", str(chapter_input)]
             else:
                 stage = "正在编码（章节随后写入）…"
@@ -2421,7 +2507,9 @@ def _run_export_one(
             tail_args += ["-avoid_negative_ts", "make_zero"]
         if options.mode != "copy":
             # 仅封装是 `-c:v copy`：带 `-r` 会逼 ffmpeg 重采样，与「无损直切」矛盾。
-            tail_args += export_codec.fps_args(options.fps_mode, options.cfr, info.fps)
+            tail_args += export_codec.fps_args(
+                options.fps_mode, options.cfr, still_fps if still else info.fps
+            )
         if plan.duration > 0:
             tail_args += ["-t", f"{plan.duration:.3f}"]
         partial = out_path.with_name(f".{out_path.stem}.part{out_path.suffix}")
@@ -2448,6 +2536,9 @@ def _run_export_one(
             if use_hw_decode and plan.encoder_engine == export_codec.ENGINE_HARDWARE:
                 # 首选：硬解 + 硬编；若某格式不支持硬解，退回软解 + 硬编，最后软解 + 软编
                 variants.append(assemble_prefix(True) + encoders[0] + tail_args)
+            if still:
+                # `-g` / `-tune stillimage` 必须落在输出文件名之前，所以补在编码参数上。
+                encoders = [export_still.apply_still_args(enc, still_fps) for enc in encoders]
             for enc in encoders:
                 variants.append(assemble_prefix(False) + enc + tail_args)
 

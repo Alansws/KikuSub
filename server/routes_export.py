@@ -9,12 +9,16 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+from dataclasses import replace
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from core import export_codec, export_container, export_filename, export_presets, fonts, video_export
+from core import (
+    export_codec, export_container, export_filename, export_presets, export_still, fonts, proxy,
+    video_export,
+)
 from core import settings as settings_store
 from core.i18n import pack_bilingual_text
 from core.paths import ffmpeg_bin
@@ -150,7 +154,34 @@ def _media_info(request: Request, media_id: str):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-def _source(info) -> video_export.SourceInfo:
+def _source(info, request: Request) -> video_export.SourceInfo:
+    base = _plain_source(info)
+    if base.has_video:
+        return base
+    # 纯音频 + 已绑定封面图（D4）：装配成「静止画面源」，走 export_still 的低码率
+    # 高清管线。没有封面图时保持 has_video=False，由 plan_export 给出可执行的提示。
+    meta = proxy.read_monitor_meta(info.path, Path(request.app.state.config.output_dir))
+    if meta is None or meta["visual"] != "image":
+        return base
+    try:
+        cover_w, cover_h = export_still.probe_cover_image(meta["source"])
+    except ValueError:
+        return base
+    return replace(
+        base,
+        has_video=True,
+        is_still_image=True,
+        cover_path=str(meta["source"]),
+        cover_fit=meta["fit"],
+        width=export_still.even(cover_w),
+        height=export_still.even(cover_h),
+        fps=export_still.STILL_DEFAULT_FPS,
+        video_codec="stillimage",
+        video_bitrate=0,
+    )
+
+
+def _plain_source(info) -> video_export.SourceInfo:
     return video_export.SourceInfo(
         width=int(info.video_width or 0),
         height=int(info.video_height or 0),
@@ -453,7 +484,7 @@ def export_plan(
     session: Session = Depends(get_session),
 ) -> dict:
     info = _media_info(request, payload.media_id)
-    source = _source(info)
+    source = _source(info, request)
     options = _options(payload)
     try:
         plan = video_export.plan_export(
@@ -489,7 +520,7 @@ async def export_estimate(
     超时/取消与其它子进程一致。
     """
     info = _media_info(request, payload.media_id)
-    source = _source(info)
+    source = _source(info, request)
     options = _options(payload)
     try:
         plan = video_export.plan_export(source, options, [])
@@ -739,7 +770,7 @@ async def create_export(
     cues = list(session.review_cues)
     if not cues:
         raise ApiError("SESSION_NO_CUES", message="当前没有字幕，先转写或导入一份再导出")
-    source = _source(info)
+    source = _source(info, request)
     options = _options(payload)
     try:
         plan = video_export.plan_export(
