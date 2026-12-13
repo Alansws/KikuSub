@@ -1,0 +1,415 @@
+"""`kikusub listen` 与 `kikusub rescue`（4 候选分声道急救 + 敏感模式零正文脱敏）。
+
+从 `tools/kikusub/kikusub.py` 拆出独立模块，严守大文件行数预算红线（`kikusub.py <= 5788`），
+且不反向 import `kikusub`（通过参数接收轻量回调），避免 `__main__` 与 PyInstaller 打包态双导入。
+"""
+
+from __future__ import annotations
+
+from typing import Any, Callable
+
+
+def run_listen(
+    client: Any,
+    args: Any,
+    *,
+    cli_error: type[Exception],
+    default_engine: Callable[[Any], str],
+    poll_job: Callable[..., dict],
+    redact_text_meta: Callable[[str | None], int],
+    tc: Callable[[float], str],
+    json_out: Callable[[Any], None],
+) -> dict:
+    snapshot = client.get("/api/cues")
+    cues = snapshot.get("cues") or []
+    index = int(args.index)
+    if index < 1 or index > len(cues):
+        raise cli_error(f"第 {index} 句不存在（共 {len(cues)} 条）")
+    cue = cues[index - 1]
+    engine = args.engine or default_engine(client)
+    body = {
+        "media_id": (client.get("/api/session").get("media") or {}).get("id") or "",
+        "kind": "compare",
+        "engine": engine,
+        "separate_vocals": bool(args.separate),
+        "ranges": [
+            {
+                "index": index - 1,
+                "start": float(cue["start"]),
+                "end": float(cue["end"]),
+                "prev_end": float(cues[index - 2]["end"]) if index > 1 else None,
+                "next_start": float(cues[index]["start"]) if index < len(cues) else None,
+            }
+        ],
+    }
+    if not body["media_id"]:
+        raise cli_error("当前会话没有绑定媒体")
+    job = client.post("/api/jobs", body, actor_label=f"重听第 {index} 条")
+    job_id = str(job.get("id") or "")
+    if not job_id:
+        raise cli_error("服务端没有返回任务 id")
+    state = poll_job(
+        client,
+        job_id,
+        timeout=float(args.timeout),
+        quiet=bool(args.json),
+        action_name="重听",
+    )
+    result = state.get("result") or {}
+    text = ""
+    for item in result.get("texts") or []:
+        if int(item.get("index", -1)) == index - 1:
+            text = str(item.get("text") or "")
+            break
+    sensitive = client.is_sensitive()
+    if sensitive:
+        payload = {
+            "mode": "sensitive",
+            "redacted": True,
+            "cue": {
+                "i": index,
+                "start": cue["start"],
+                "end": cue["end"],
+                "char_count": redact_text_meta(cue.get("text")),
+            },
+            "listen": {
+                "engine": result.get("engine") or engine,
+                "engine_name": result.get("engine_name") or engine,
+                "separate": bool(result.get("separate")),
+                "char_count": redact_text_meta(text),
+                "changed": str(cue.get("text") or "").strip() != text.strip(),
+                "elapsed": result.get("elapsed"),
+            },
+        }
+    else:
+        payload = {
+            "cue": {
+                "i": index,
+                "start": cue["start"],
+                "end": cue["end"],
+                "text": cue.get("text"),
+            },
+            "listen": {
+                "engine": result.get("engine") or engine,
+                "engine_name": result.get("engine_name") or engine,
+                "separate": bool(result.get("separate")),
+                "text": text,
+                "elapsed": result.get("elapsed"),
+            },
+        }
+    if args.json:
+        json_out(payload)
+        return payload
+    print(
+        f"第 {index} 句  {tc(cue['start'])} → {tc(cue['end'])}"
+        + ("  ·  [敏感脱敏]" if sensitive else "")
+    )
+    mode = "分离人声" if payload["listen"]["separate"] else "原声"
+    if sensitive:
+        print(f"当前    [已脱敏 · {payload['cue']['char_count']}字]")
+        print(
+            f"重听    [{payload['listen']['engine_name']} · {mode}] "
+            f"[已脱敏 · {payload['listen']['char_count']}字 · "
+            f"{'有变化' if payload['listen']['changed'] else '一致'}]"
+        )
+    else:
+        print(f"当前    {cue.get('text') or '—'}")
+        print(f"重听    [{payload['listen']['engine_name']} · {mode}] {text or '—'}")
+    return payload
+
+
+def _match_candidate(candidates: list[dict], target_id: str) -> dict | None:
+    needle = target_id.strip().lower()
+    if not needle:
+        return None
+    for cand in candidates:
+        cid = str(cand.get("id") or "").strip().lower()
+        if cid == needle:
+            return cand
+    return None
+
+
+def _clean_adopt_cues(cand: dict) -> list[dict]:
+    out: list[dict] = []
+    for raw in cand.get("cues") or []:
+        text = str(raw.get("text") or "").strip()
+        if not text:
+            continue
+        try:
+            start = float(raw["start"])
+            end = float(raw["end"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if end <= start:
+            continue
+        out.append({"start": start, "end": end, "text": text})
+    return out
+
+
+def run_rescue(
+    client: Any,
+    args: Any,
+    *,
+    cli_error: type[Exception],
+    current_engine_key: Callable[[dict], str],
+    poll_job: Callable[..., dict],
+    redact_text_meta: Callable[[str | None], int],
+    tc: Callable[[float], str],
+    range_with_tc: Callable[[float, float], dict],
+    json_out: Callable[[Any], None],
+) -> dict:
+    """分声道 4 候选急救（L / R / M_lvl / M），可选 `--adopt <ID>` 原子写回。
+
+    - 只读模式走 `POST /api/jobs`（`apply="dry_run", audio_rescue=True`），绝不改写会话；
+    - 传 `--adopt <ID>` 时校验对应候选轨非空，随后复用 `/api/cues/apply-range`
+      一步写入 50 步统一历史（`⌘Z` / `kikusub undo` 可撤）；
+    - `sensitive` 模式下强制 `redacted: true`，stdout 剥离所有 `text` / `cues[].text` /
+      `baseline.text` / `audio_url`，仅输出 `id / label / cue_count / char_count / quality`；
+      `--adopt` 仍可直接在本地回环内把服务端选定轨原子写回会话。
+    """
+    s0 = float(args.start)
+    s1 = float(args.end)
+    if s0 < 0:
+        raise cli_error(f"起始时间不能为负：{s0}")
+    if s1 <= s0:
+        raise cli_error(f"时间窗不合法：--to ({s1}) 必须大于 --from ({s0})")
+
+    session = client.get("/api/session")
+    media_id = (session.get("media") or {}).get("id") or session.get("media_id") or ""
+    if not media_id:
+        raise cli_error("当前会话没有绑定媒体")
+
+    engine = (args.engine or "").strip() or current_engine_key(session)
+    body = {
+        "media_id": media_id,
+        "kind": "transcribe",
+        "engine": engine,
+        "start": s0,
+        "end": s1,
+        "keep_absolute_timeline": True,
+        "apply": "dry_run",
+        "audio_rescue": True,
+        "write_audit": False,
+        "persist_files": False,
+        "params": {},
+    }
+    job = client.post("/api/jobs", body, actor_label=f"声道急救 {tc(s0)}–{tc(s1)}")
+    job_id = str(job.get("id") or "")
+    if not job_id:
+        raise cli_error("服务端没有返回任务 id")
+    state = poll_job(
+        client,
+        job_id,
+        timeout=float(args.timeout),
+        quiet=bool(args.json),
+        action_name="声道急救",
+    )
+
+    result = state.get("result") or {}
+    rescue = result.get("rescue")
+    if not isinstance(rescue, dict):
+        raise cli_error("任务完成但服务端未返回 rescue 候选结果")
+
+    raw_candidates = [c for c in (rescue.get("candidates") or []) if isinstance(c, dict)]
+    adopt_req = str(getattr(args, "adopt", "") or "").strip()
+    adopt_info: dict[str, Any] = {}
+    if adopt_req:
+        chosen = _match_candidate(raw_candidates, adopt_req)
+        if chosen is None:
+            avail = ", ".join(str(c.get("id") or "") for c in raw_candidates) or "无"
+            raise cli_error(f"候选轨 {adopt_req!r} 不存在，可用候选：{avail}")
+        chosen_id = str(chosen.get("id") or adopt_req)
+        adopt_cues = _clean_adopt_cues(chosen)
+        if not adopt_cues:
+            raise cli_error(f"候选轨 {chosen_id} 没有可采纳的有效字幕文本，未写入")
+        adopt_start = min(c["start"] for c in adopt_cues)
+        adopt_end = max(c["end"] for c in adopt_cues)
+        label = (
+            str(getattr(args, "label", "") or "").strip()[:120]
+            or f"音频急救：采纳 {chosen_id} ({engine})"
+        )
+        res = client.post(
+            "/api/cues/apply-range",
+            {
+                "start": adopt_start,
+                "end": adopt_end,
+                "cues": adopt_cues,
+                "label": label,
+            },
+            actor_label=f"声道急救采纳 {chosen_id}",
+        )
+        res_cues = res.get("cues")
+        session_cue_count = (
+            len(res_cues) if isinstance(res_cues, list) else res.get("cue_count")
+        )
+        adopt_info = {
+            "adopted": chosen_id,
+            "inserted": int(res.get("inserted", len(adopt_cues))),
+            "removed": int(res.get("removed", 0)),
+            "target_index": res.get("target_index"),
+            "session_cue_count": session_cue_count,
+            "checkpoint_label": str(res.get("label") or label),
+        }
+
+    sensitive = client.is_sensitive()
+    out_candidates: list[dict[str, Any]] = []
+    for cand in raw_candidates:
+        raw_cues = [c for c in (cand.get("cues") or []) if isinstance(c, dict)]
+        raw_text = str(cand.get("text") or "")
+        char_count = (
+            redact_text_meta(raw_text)
+            if raw_text
+            else sum(redact_text_meta(c.get("text")) for c in raw_cues)
+        )
+        quality = dict(cand["quality"]) if isinstance(cand.get("quality"), dict) else {}
+        if sensitive:
+            out_candidates.append(
+                {
+                    "id": str(cand.get("id") or ""),
+                    "label": str(cand.get("label") or ""),
+                    "recipe": str(cand.get("recipe") or ""),
+                    "cue_count": len(raw_cues),
+                    "char_count": char_count,
+                    "quality": quality,
+                }
+            )
+        else:
+            out_candidates.append(
+                {
+                    "id": str(cand.get("id") or ""),
+                    "label": str(cand.get("label") or ""),
+                    "recipe": str(cand.get("recipe") or ""),
+                    "text": raw_text,
+                    "cue_count": len(raw_cues),
+                    "char_count": char_count,
+                    "quality": quality,
+                    "cues": [
+                        {
+                            "start": c.get("start"),
+                            "end": c.get("end"),
+                            "start_tc": tc(c.get("start") or 0.0),
+                            "end_tc": tc(c.get("end") or 0.0),
+                            "text": str(c.get("text") or ""),
+                        }
+                        for c in raw_cues
+                    ],
+                    "audio_url": str(cand.get("audio_url") or ""),
+                }
+            )
+
+    baseline = rescue.get("baseline") if isinstance(rescue.get("baseline"), dict) else {}
+    base_text = str(baseline.get("text") or "")
+    if sensitive:
+        out_baseline: dict[str, Any] = {"char_count": redact_text_meta(base_text)}
+    else:
+        out_baseline = {
+            "text": base_text,
+            "char_count": redact_text_meta(base_text),
+            "audio_url": str(baseline.get("audio_url") or ""),
+        }
+
+    rng_info = range_with_tc(s0, s1)
+    payload: dict[str, Any] = {
+        "applied": bool(adopt_info),
+        "engine": result.get("engine") or engine,
+        "range": rng_info,
+        "start_tc": rng_info["start_tc"],
+        "end_tc": rng_info["end_tc"],
+        "range_tc": rng_info["range_tc"],
+        "channels": int(rescue.get("channels") or 0),
+        "elapsed": rescue.get("elapsed"),
+        "candidate_count": len(out_candidates),
+        "candidates": out_candidates,
+        "baseline": out_baseline,
+    }
+    if adopt_info:
+        payload.update(adopt_info)
+    if sensitive:
+        payload["mode"] = "sensitive"
+        payload["redacted"] = True
+
+    if args.json:
+        json_out(payload)
+        return payload
+
+    status_tag = f"已采纳 {adopt_info['adopted']}" if adopt_info else "只读候选（未写入）"
+    print(
+        f"声道急救  {tc(s0)} → {tc(s1)}  ·  {status_tag}  ·  引擎 {payload['engine']}"
+        f"  ·  {len(out_candidates)} 轨"
+        + ("  ·  [敏感脱敏]" if sensitive else "")
+    )
+    for item in out_candidates:
+        flag = str((item.get("quality") or {}).get("flag") or "")
+        flag_tag = f" [{flag}]" if flag else ""
+        if sensitive:
+            print(
+                f"  {item['id']:<5} {item['label']}  "
+                f"[已脱敏 · {item['cue_count']}条/{item['char_count']}字]{flag_tag}"
+            )
+        else:
+            preview = str(item.get("text") or "").replace("\n", " / ") or "（没转出字）"
+            print(f"  {item['id']:<5} {item['label']}  {preview}{flag_tag}")
+    if sensitive:
+        print(f"  当前稿  [已脱敏 · {out_baseline['char_count']}字]")
+    else:
+        base_preview = base_text.replace("\n", " / ") or "（无字幕）"
+        print(f"  当前稿  {base_preview}")
+    if adopt_info:
+        print(
+            f"落盘状态  共 {adopt_info.get('session_cue_count')} 条"
+            f"（+{adopt_info.get('inserted', 0)} / -{adopt_info.get('removed', 0)}）"
+            f"  ·  检查点：{adopt_info.get('checkpoint_label') or '—'}（可用 kikusub undo 撤回）"
+        )
+    return payload
+
+
+def register_rescue_parser(
+    sub: Any,
+    child: Any,
+    *,
+    parse_timecode: Callable[[str], float],
+    job_timeout: float,
+    func: Callable[[Any, Any], dict],
+) -> Any:
+    rescue_p = sub.add_parser(
+        "rescue",
+        parents=[child],
+        help="分声道 4 候选急救（L / R / M_lvl / M），支持切引擎与 --adopt 原子采纳",
+    )
+    rescue_p.add_argument(
+        "--from",
+        dest="start",
+        type=parse_timecode,
+        required=True,
+        help="区间起始时间（秒或 MM:SS / HH:MM:SS）",
+    )
+    rescue_p.add_argument(
+        "--to",
+        dest="end",
+        type=parse_timecode,
+        required=True,
+        help="区间结束时间（秒或 MM:SS / HH:MM:SS）",
+    )
+    rescue_p.add_argument(
+        "--engine",
+        default="",
+        help="引擎 key（如 whisper / qwen；默认沿用当前主稿引擎）",
+    )
+    rescue_p.add_argument(
+        "--adopt",
+        default="",
+        help="确认采纳的候选轨 ID（如 L / R / M_lvl / M）；不传时只读返回候选，不改写会话",
+    )
+    rescue_p.add_argument(
+        "--label",
+        default="",
+        help="配合 --adopt 写入统一历史的操作说明",
+    )
+    rescue_p.add_argument(
+        "--timeout",
+        type=float,
+        default=job_timeout,
+        help="等待秒数",
+    )
+    rescue_p.set_defaults(func=func)
+    return rescue_p

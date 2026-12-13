@@ -32,6 +32,11 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+try:
+    from tools.kikusub import cmd_rescue as _cmd_rescue_mod
+except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻结态回退同级导入
+    import cmd_rescue as _cmd_rescue_mod  # type: ignore[no-redef]
+
 DEFAULT_TIMEOUT = 30.0
 JOB_TIMEOUT = 1800.0
 
@@ -1023,102 +1028,30 @@ def _poll_job(
 
 
 def cmd_listen(client: Client, args) -> dict:
-    snapshot = client.get("/api/cues")
-    cues = snapshot.get("cues") or []
-    index = int(args.index)
-    if index < 1 or index > len(cues):
-        raise CliError(f"第 {index} 句不存在（共 {len(cues)} 条）")
-    cue = cues[index - 1]
-    engine = args.engine or _default_engine(client)
-    body = {
-        "media_id": (client.get("/api/session").get("media") or {}).get("id") or "",
-        "kind": "compare",
-        "engine": engine,
-        "separate_vocals": bool(args.separate),
-        "ranges": [
-            {
-                "index": index - 1,
-                "start": float(cue["start"]),
-                "end": float(cue["end"]),
-                "prev_end": float(cues[index - 2]["end"]) if index > 1 else None,
-                "next_start": float(cues[index]["start"]) if index < len(cues) else None,
-            }
-        ],
-    }
-    if not body["media_id"]:
-        raise CliError("当前会话没有绑定媒体")
-    job = client.post("/api/jobs", body, actor_label=f"重听第 {index} 条")
-    job_id = str(job.get("id") or "")
-    if not job_id:
-        raise CliError("服务端没有返回任务 id")
-    state = _poll_job(
+    return _cmd_rescue_mod.run_listen(
         client,
-        job_id,
-        timeout=float(args.timeout),
-        quiet=bool(args.json),
-        action_name="重听",
+        args,
+        cli_error=CliError,
+        default_engine=_default_engine,
+        poll_job=_poll_job,
+        redact_text_meta=_redact_text_meta,
+        tc=_tc,
+        json_out=_json_out,
     )
-    result = state.get("result") or {}
-    text = ""
-    for item in result.get("texts") or []:
-        if int(item.get("index", -1)) == index - 1:
-            text = str(item.get("text") or "")
-            break
-    sensitive = client.is_sensitive()
-    if sensitive:
-        payload = {
-            "mode": "sensitive",
-            "redacted": True,
-            "cue": {
-                "i": index,
-                "start": cue["start"],
-                "end": cue["end"],
-                "char_count": _redact_text_meta(cue.get("text")),
-            },
-            "listen": {
-                "engine": result.get("engine") or engine,
-                "engine_name": result.get("engine_name") or engine,
-                "separate": bool(result.get("separate")),
-                "char_count": _redact_text_meta(text),
-                "changed": str(cue.get("text") or "").strip() != text.strip(),
-                "elapsed": result.get("elapsed"),
-            },
-        }
-    else:
-        payload = {
-            "cue": {
-                "i": index,
-                "start": cue["start"],
-                "end": cue["end"],
-                "text": cue.get("text"),
-            },
-            "listen": {
-                "engine": result.get("engine") or engine,
-                "engine_name": result.get("engine_name") or engine,
-                "separate": bool(result.get("separate")),
-                "text": text,
-                "elapsed": result.get("elapsed"),
-            },
-        }
-    if args.json:
-        _json_out(payload)
-        return payload
-    print(
-        f"第 {index} 句  {_tc(cue['start'])} → {_tc(cue['end'])}"
-        + ("  ·  [敏感脱敏]" if sensitive else "")
+
+
+def cmd_rescue(client: Client, args) -> dict:
+    return _cmd_rescue_mod.run_rescue(
+        client,
+        args,
+        cli_error=CliError,
+        current_engine_key=_current_engine_key,
+        poll_job=_poll_job,
+        redact_text_meta=_redact_text_meta,
+        tc=_tc,
+        range_with_tc=_range_with_tc,
+        json_out=_json_out,
     )
-    mode = "分离人声" if payload["listen"]["separate"] else "原声"
-    if sensitive:
-        print(f"当前    [已脱敏 · {payload['cue']['char_count']}字]")
-        print(
-            f"重听    [{payload['listen']['engine_name']} · {mode}] "
-            f"[已脱敏 · {payload['listen']['char_count']}字 · "
-            f"{'有变化' if payload['listen']['changed'] else '一致'}]"
-        )
-    else:
-        print(f"当前    {cue.get('text') or '—'}")
-        print(f"重听    [{payload['listen']['engine_name']} · {mode}] {text or '—'}")
-    return payload
 
 
 def cmd_retry(client: Client, args) -> dict:
@@ -5044,6 +4977,14 @@ def build_parser() -> argparse.ArgumentParser:
     retry.add_argument("--label", default="", help="写入时的检查点操作说明")
     retry.add_argument("--timeout", type=float, default=JOB_TIMEOUT, help="等待秒数")
     retry.set_defaults(func=cmd_retry)
+
+    _cmd_rescue_mod.register_rescue_parser(
+        sub,
+        child,
+        parse_timecode=parse_timecode,
+        job_timeout=JOB_TIMEOUT,
+        func=cmd_rescue,
+    )
 
     propose = sub.add_parser("propose", parents=[child], help="提交审阅提案（支持 --apply 自动打检查点并直接生效）")
     propose_sub = propose.add_subparsers(dest="kind", required=True)

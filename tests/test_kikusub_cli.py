@@ -3262,3 +3262,250 @@ def test_lexicon_against_real_server(tmp_path, capsys, monkeypatch):
     finally:
         srv.shutdown()
         srv.server_close()
+
+
+def test_rescue_cli_standard_adopt_and_sensitive_redaction(tmp_path: Path, capsys, monkeypatch):
+    """Q4-S3：`kikusub rescue` 实跑 standard 只读/采纳/撤回 与 sensitive 零正文脱敏+回环采纳。"""
+    pytest.importorskip("fastapi")
+    import socket
+    import time
+    import uvicorn
+
+    from core.pipeline import TranscribeResult
+    from core.rescue import Candidate, CandidateCue, RescueResult
+    from core.subtitles import SubtitleCue
+    from server import app as server_app
+    from server.app import create_app
+    from server.config import ServerConfig
+    from server.jobs import JobManager
+
+    monkeypatch.setattr(server_app.warmup_mod, "warmup_async", lambda _app: False)
+
+    seen_requests: list[dict] = []
+
+    class _RescueRunner:
+        def __call__(self, request, *, on_progress, cancel_event, output_dir):
+            seen_requests.append(
+                {
+                    "engine": request.engine_key,
+                    "audio_rescue": bool(request.audio_rescue),
+                    "dry_run": bool(request.dry_run),
+                    "start": request.start_s,
+                    "end": request.end_s,
+                }
+            )
+            rescue = RescueResult(
+                start=float(request.start_s or 0.0),
+                end=float(request.end_s or 0.0),
+                elapsed=0.42,
+                channels=2,
+                candidates=[
+                    Candidate(
+                        id="L",
+                        label="只留左声道",
+                        recipe="左声道 · 峰值归一化",
+                        cues=[CandidateCue(1.0, 2.5, "左声道秘密台词")],
+                        quality={"flag": "clean", "cue_count": 1},
+                        audio_url="/media/rescue/1111111111111111.wav",
+                    ),
+                    Candidate(
+                        id="R",
+                        label="只留右声道",
+                        recipe="右声道 · 峰值归一化",
+                        cues=[CandidateCue(1.0, 2.5, "右声道清楚台词")],
+                        quality={"flag": "clean", "cue_count": 1},
+                        audio_url="/media/rescue/2222222222222222.wav",
+                    ),
+                    Candidate(
+                        id="M_lvl",
+                        label="单声道 + 局部电平归一化",
+                        recipe="单声道 · 局部归一化",
+                        cues=[CandidateCue(1.0, 2.5, "ちゅぷぷっ")],
+                        quality={"flag": "noisy_sfx", "cue_count": 1},
+                        audio_url="/media/rescue/3333333333333333.wav",
+                    ),
+                    Candidate(
+                        id="M",
+                        label="单声道",
+                        recipe="单声道 · 峰值归一化",
+                        cues=[],
+                        quality={"flag": "empty", "blank": True, "cue_count": 0},
+                        audio_url="/media/rescue/4444444444444444.wav",
+                    ),
+                ],
+                baseline_audio_url="/media/rescue/5555555555555555.wav",
+            )
+            out = tmp_path / "rescue.srt"
+            out.write_text("", encoding="utf-8")
+            return TranscribeResult(
+                cues=[SubtitleCue(1.0, 2.5, "原稿糊掉台词")],
+                out_path=out,
+                out_filename=out.name,
+                elapsed=0.42,
+                char_count=6,
+                interrupted=False,
+                report_text="",
+                audit_payload="{}",
+                pending_qa=0,
+                status_summary="ok",
+                final_progress="ok",
+                preview="",
+                table=[],
+                rescue=rescue,
+            )
+
+    token = "rescue-cli-token"
+    sid = "rescue-cli-session"
+    app = create_app(
+        ServerConfig(token=token, output_dir=tmp_path, settings_path=tmp_path / "settings.json")
+    )
+    app.state.jobs = JobManager(tmp_path, runner=_RescueRunner())
+    media = tmp_path / "asmr.wav"
+    media.write_bytes(b"RIFF0000WAVE")
+    info = app.state.media.register(media)
+    session = app.state.sessions.get(sid)
+    session.media_id = info.id
+    session.media_path = str(info.path)
+    session.replace_review(
+        [
+            SubtitleCue(0.0, 0.8, "前一句"),
+            SubtitleCue(1.0, 2.5, "原稿糊掉台词"),
+            SubtitleCue(3.0, 4.0, "后一句"),
+        ],
+        label="初始",
+    )
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()
+
+    srv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_config=None))
+    thread = threading.Thread(target=srv.run, daemon=True)
+    thread.start()
+    try:
+        for _ in range(50):
+            if srv.started:
+                break
+            time.sleep(0.05)
+
+        rt = tmp_path / "runtime.json"
+        rt.write_text(
+            json.dumps(
+                {
+                    "app": "KikuSub",
+                    "port": port,
+                    "token": token,
+                    "pid": os.getpid(),
+                    "session_id": sid,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        # 1) standard 只读模式：返回 4 轨候选，会话一个字不动
+        hist_before = len(session.history)
+        assert (
+            kikusub.main(
+                ["rescue", "--from", "1.0", "--to", "2.5", "--engine", "whisper", "--json", "--runtime", str(rt)]
+            )
+            == 0
+        )
+        out1 = json.loads(capsys.readouterr().out)
+        assert seen_requests[-1]["engine"] == "whisper"
+        assert seen_requests[-1]["audio_rescue"] is True
+        assert seen_requests[-1]["dry_run"] is True
+        assert out1["applied"] is False
+        assert [c["id"] for c in out1["candidates"]] == ["L", "R", "M_lvl", "M"]
+        assert out1["candidates"][1]["text"] == "右声道清楚台词"
+        assert out1["baseline"]["text"] == "原稿糊掉台词"
+        assert len(session.history) == hist_before
+
+        # 2) standard 采纳 R：走 /api/cues/apply-range 一步入历史，kikusub undo 完整还原
+        assert (
+            kikusub.main(
+                [
+                    "rescue",
+                    "--from",
+                    "1.0",
+                    "--to",
+                    "2.5",
+                    "--engine",
+                    "whisper",
+                    "--adopt",
+                    "r",
+                    "--label",
+                    "声道急救 R",
+                    "--json",
+                    "--runtime",
+                    str(rt),
+                ]
+            )
+            == 0
+        )
+        out2 = json.loads(capsys.readouterr().out)
+        assert out2["applied"] is True
+        assert out2["adopted"] == "R"
+        assert out2["checkpoint_label"] == "声道急救 R"
+        assert [c.text for c in session.review_cues] == ["前一句", "右声道清楚台词", "后一句"]
+        assert len(session.history) == hist_before + 1
+
+        assert kikusub.main(["undo", "--json", "--runtime", str(rt)]) == 0
+        capsys.readouterr()
+        assert [c.text for c in session.review_cues] == ["前一句", "原稿糊掉台词", "后一句"]
+
+        # 3) 空轨或非法 ID 采纳被拒绝，不改会话
+        assert (
+            kikusub.main(
+                ["rescue", "--from", "1.0", "--to", "2.5", "--adopt", "M", "--json", "--runtime", str(rt)]
+            )
+            != 0
+        )
+        capsys.readouterr()
+        assert (
+            kikusub.main(
+                ["rescue", "--from", "1.0", "--to", "2.5", "--adopt", "Z", "--json", "--runtime", str(rt)]
+            )
+            != 0
+        )
+        capsys.readouterr()
+        assert [c.text for c in session.review_cues] == ["前一句", "原稿糊掉台词", "后一句"]
+
+        # 4) sensitive 模式：零正文、零 audio_url 泄露，且 --adopt 仍可回环写回
+        session.mode = "sensitive"
+        assert (
+            kikusub.main(
+                ["rescue", "--from", "1.0", "--to", "2.5", "--engine", "whisper", "--json", "--runtime", str(rt)]
+            )
+            == 0
+        )
+        raw_json = capsys.readouterr().out
+        for secret in ("左声道秘密台词", "右声道清楚台词", "原稿糊掉台词", "ちゅぷぷっ", "/media/rescue/"):
+            assert secret not in raw_json
+        out_sens = json.loads(raw_json)
+        assert out_sens["mode"] == "sensitive"
+        assert out_sens["redacted"] is True
+        for cand in out_sens["candidates"]:
+            assert "text" not in cand
+            assert "cues" not in cand
+            assert "audio_url" not in cand
+            assert set(cand.keys()) >= {"id", "label", "cue_count", "char_count", "quality"}
+        assert "text" not in out_sens["baseline"]
+        assert "audio_url" not in out_sens["baseline"]
+        assert out_sens["baseline"]["char_count"] == len("原稿糊掉台词")
+
+        # sensitive 人类输出也绝不泄露正文，且 --adopt L 在回环内成功写回
+        assert (
+            kikusub.main(
+                ["rescue", "--from", "1.0", "--to", "2.5", "--engine", "whisper", "--adopt", "L", "--runtime", str(rt)]
+            )
+            == 0
+        )
+        raw_txt = capsys.readouterr().out
+        for secret in ("左声道秘密台词", "右声道清楚台词", "原稿糊掉台词", "ちゅぷぷっ", "/media/rescue/"):
+            assert secret not in raw_txt
+        assert "[敏感脱敏]" in raw_txt
+        assert [c.text for c in session.review_cues] == ["前一句", "左声道秘密台词", "后一句"]
+    finally:
+        srv.should_exit = True
+        thread.join(timeout=5)
