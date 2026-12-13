@@ -3002,8 +3002,14 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  styleDistillPrompt: (body: { profile?: string; base_prompt?: string }) =>
-    req<{ prompt: string; count: number; profile: string }>('/api/style-memory/distill-prompt', {
+  styleDistillPrompt: (body: { profile?: string; base_prompt?: string; template_id?: string }) =>
+    req<{
+      prompt: string;
+      count: number;
+      profile: string;
+      base_prompt_used?: boolean;
+      template_name?: string;
+    }>('/api/style-memory/distill-prompt', {
       method: 'POST',
       body: JSON.stringify(body),
     }),

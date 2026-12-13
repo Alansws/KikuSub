@@ -23,6 +23,7 @@
     openStyleHarvest,
     previewStyleBatch,
     setStyleProfileChoice,
+    STYLE_OFF,
     styleMemory,
     styleProfileChoice,
   } from '../lib/styleMemory.svelte';
@@ -509,6 +510,9 @@
       <!-- 2026-12：裸 `<select>` → `SelectControl`（原来这枚下拉没有任何皮肤，
            直接吃浏览器原生外观）。`data-style-pick` 由 `SelectControl` 透传到
            `<select>` 上，`verify_style_memory.mjs` 按它取值。 -->
+      <!-- 三态（2026-12-13 / S-B2）：`''` 从没设置过（库里有样本时自动跟随当前分组）、
+           `off` 用户显式关掉、其它 = 选定分组。旧实现只有两态，于是「从没设置过」
+           被显示成「关闭」，52 条样本一次都没生效。 -->
       <SelectControl
         class="aiw-style-select"
         selectClass="aiw-select"
@@ -518,7 +522,13 @@
         data-style-pick
         onchange={(e) => setStyleProfileChoice(e.currentTarget.value)}
       >
-        <option value="">风格校准：关闭</option>
+        <option value={STYLE_OFF}>
+          {styleProfileChoice.value === ''
+            ? styleMemory.examples.length
+              ? `风格校准：自动（${styleMemory.profiles.find((p) => p.id === (styleMemory.active || 'default'))?.name ?? '通用默认'}）`
+              : '风格校准：库里还没有样本'
+            : '风格校准：关闭'}
+        </option>
         {#each styleMemory.profiles as profile (profile.id)}
           <option value={profile.id}>{profile.name}</option>
         {/each}

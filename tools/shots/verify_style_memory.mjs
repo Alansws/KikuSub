@@ -410,6 +410,8 @@ function run() {
     payload.afterNoDiffCapture,
   );
   expect(payload.stylePicker, '翻译页有风格分组下拉', payload.stylePicker);
+  // 2026-12-13（S-B2）：下拉改成三态——「关闭/自动」一枚哨兵 + 每个分组一枚。
+  // 选项数量不再是固定 3，只要「有关闭项 + 至少两个分组」就算齐全。
   expect(
     Array.isArray(payload.styleOptions) && payload.styleOptions.length >= 3,
     '下拉含「关闭 + 两个分组」',

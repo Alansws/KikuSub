@@ -108,6 +108,8 @@ interface StyleState {
   distillBusy: boolean;
   distillPrompt: string;
   distillCount: number;
+  /** 蒸馏时自动带入的翻译模板名（空串 = 用户自己粘的正文）。 */
+  distillTemplate: string;
   /** 批量导入弹窗。 */
   importOpen: boolean;
   importText: string;
@@ -139,7 +141,7 @@ export const styleMemory = $state<StyleState>({
   harvestPass: { total: 0, with_ai: 0, accepted: 0, edited: 0, pass_rate: 0 },
   harvestSelected: [],
   harvestProfile: 'default',
-  harvestMediaName: '', 
+  harvestMediaName: '',
   previewOpen: false,
   previewBusy: false,
   previewCount: 0,
@@ -152,6 +154,7 @@ export const styleMemory = $state<StyleState>({
   distillBusy: false,
   distillPrompt: '',
   distillCount: 0,
+  distillTemplate: '',
   importOpen: false,
   importText: '',
   importing: false,
@@ -579,7 +582,7 @@ export async function saveStyleHarvest(): Promise<number> {
       jp: row.jp,
       bad_zh: row.bad_zh,
       good_zh: row.good_zh,
-      source: (styleMemory.harvestPass as never as { media_name?: string }).media_name || '',
+      source: styleMemory.harvestMediaName || '',
     });
     if (example) saved += 1;
   }
@@ -623,16 +626,25 @@ export async function previewStyleBatch(from = 1, to = 0): Promise<void> {
   }
 }
 
-export async function openStyleDistill(basePrompt = ''): Promise<void> {
+/**
+ * 打开「蒸馏」抽屉。
+ *
+ * `basePrompt` 为空时**由后端自动带上当前选中的翻译模板**（S-B4 第二半）：蒸馏的
+ * 全部价值是「在我这版提示词上改写」，不带 V1 时模型只能凭空编一版。前端只负责
+ * 把用户手选的模板 id 传过去（空串 = 用当前选中那一版）。
+ */
+export async function openStyleDistill(basePrompt = '', templateId = ''): Promise<void> {
   styleMemory.distillOpen = true;
   styleMemory.distillBusy = true;
   try {
     const data = await api.styleDistillPrompt({
       profile: styleMemory.active,
       base_prompt: basePrompt,
+      template_id: templateId,
     });
     styleMemory.distillPrompt = data.prompt;
     styleMemory.distillCount = data.count;
+    styleMemory.distillTemplate = String(data.template_name || '');
   } catch (err) {
     toast((err as Error).message, 'error');
     styleMemory.distillPrompt = '';
@@ -718,16 +730,47 @@ export async function exportStyleMemory(format: 'json' | 'tsv' | 'md'): Promise<
 
 const PROFILE_KEY = 'kikusub.styleProfile';
 
-/** 上次选择的风格分组（空串 = 关闭）。翻译页与复制提示词共用这一份。 */
+/** 「用户主动关掉」的哨兵值：与「从没设置过」区分开（S-B2 的全部理由）。 */
+export const STYLE_OFF = 'off';
+
+/**
+ * 上次选择的风格分组。翻译页与复制提示词共用这一份。
+ *
+ * 三态，别再合并成两态（2026-12-13 / S-B2）：
+ * - `''`：从没设置过 → **库里有样本时自动跟随 active_profile**；
+ * - `'off'`：用户显式关掉了 → 一直关着，绝不偷偷打开；
+ * - 其它：用户选定的分组 id。
+ *
+ * 旧实现只有 `''` 与分组 id 两态，于是「从没设置过」与「主动关闭」混在一起，
+ * 而默认值是 `''` → 翻译页显示「风格校准：关闭」，用户攒了 52 条样本一次都没生效。
+ */
 export const styleProfileChoice = $state({
   value: (() => {
     try {
-      return localStorage.getItem(PROFILE_KEY) || '';
+      return localStorage.getItem(PROFILE_KEY) ?? '';
     } catch {
       return '';
     }
   })(),
 });
+
+/**
+ * 真正要用的分组：把三态收敛成「这次翻译带不带风格块」。
+ *
+ * @param exampleCount 库里现有样本条数（0 时永远返回空串——没有样本就没必要开）
+ * @param activeProfile 后端给的当前分组 id
+ */
+export function resolveStyleProfile(exampleCount: number, activeProfile = 'default'): string {
+  const choice = String(styleProfileChoice.value || '').trim();
+  if (choice === STYLE_OFF) return '';
+  if (choice) return choice;
+  return exampleCount > 0 ? (activeProfile || 'default') : '';
+}
+
+/** 显式关闭：存哨兵值，下次启动仍然是关。 */
+export function turnOffStyleProfile(): void {
+  setStyleProfileChoice(STYLE_OFF);
+}
 
 export function setStyleProfileChoice(id: string): void {
   styleProfileChoice.value = id;
@@ -740,5 +783,8 @@ export function setStyleProfileChoice(id: string): void {
 
 /** 当前翻译输出要用的分组（空串 = 关闭）。 */
 export function currentStyleProfile(): string {
-  return styleProfileChoice.value;
+  return resolveStyleProfile(
+    styleMemory.examples.length,
+    String(styleMemory.active || 'default'),
+  );
 }
