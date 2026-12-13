@@ -68,10 +68,12 @@ export async function switchMonitorVideo(purpose?: 'visual-video' | 'image' | 'v
   const mediaId = app.media.id;
   app.busy = true;
   try {
-    // 换封面图时沿用当前的摆放方式（换图不该把 [适应] 悄悄改成 [铺满]）。
+    // 换封面图时沿用当前的摆放方式（换图不该把 [适应] 悄悄改成 [铺满]）；
+    // 第一次挂封面图默认「铺满」—— 按原图比例贴合画框，零黑边零裁切（D3）。
+    const firstCover = app.media?.monitor_visual !== 'image';
     await runSwitchMonitor({ id: mediaId }, liveDeps(), {
       purpose,
-      fit: purpose === 'image' ? (app.media?.monitor_fit ?? 'contain') : undefined,
+      fit: purpose === 'image' ? (firstCover ? 'cover' : (app.media?.monitor_fit ?? 'cover')) : undefined,
     });
   } finally {
     app.busy = false;

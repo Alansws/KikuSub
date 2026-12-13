@@ -105,6 +105,14 @@ export interface ExportPlan {
   safe_max_kbps?: number;
   /** 防呆提示文案（可直接显示，空串表示无需提示）。 */
   bitrate_hint?: string;
+  /**
+   * 静态封面（D4）：纯音频 + 封面图时后端装配成「静止画面源」。
+   * 界面据此显示「静态封面模式 · 10fps / 10s GOP 低码率高清优化」，
+   * 并把 ABR 输入框下限从 300 kbps 放开到 80 kbps。
+   */
+  is_still_image?: boolean;
+  /** 静态封面实际使用的帧率（默认 10，高级设置可改）。 */
+  still_fps?: number;
 }
 
 export type ExportAspect = 'source' | '9:16' | '16:9' | '3:4' | '4:5' | '1:1';

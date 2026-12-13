@@ -1281,7 +1281,7 @@
     border-radius: var(--rad-xs);
     background: color-mix(in srgb, var(--accent) 16%, transparent);
     color: var(--accent);
-    font-size: 10px;
+    font-size: var(--fs-label);
     font-weight: 600;
   }
   .ctx-item {

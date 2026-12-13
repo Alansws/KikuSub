@@ -55,7 +55,8 @@
     toggleChapterSelection,
   } from '../lib/exportSegments';
   import { pickVideoExportDir } from '../lib/mediaPath';
-  import { monitorSrc } from '../lib/monitorSource';
+  import { monitorSrc, monitorVisual } from '../lib/monitorSource';
+  import { switchMonitorVideo } from '../lib/proxySwitch.svelte';
   import { hasBlockingModalOpen } from '../lib/modalGuard.svelte';
   import {
     app,
@@ -130,6 +131,25 @@ import { estimateState } from '../lib/estimateState.svelte';
   const duration = $derived(app.media?.duration || 0);
   const mediaFps = $derived(app.media?.video_fps && app.media.video_fps > 1 ? app.media.video_fps : 30);
   const videoSrc = $derived(monitorSrc(app.media));
+  /**
+   * 纯音频 + 封面图（D3/D4）：舞台要渲染封面 `<img>` 而不是一块黑框，
+   * 而且媒体尺寸要取封面图（导出规划 `plan.width/height` 也按它算）。
+   */
+  const visual = $derived(monitorVisual(app.media));
+  const audioWithCover = $derived(
+    Boolean(
+      app.media &&
+        !app.media.has_video &&
+        app.media.monitor_visual === 'image' &&
+        visual.poster,
+    ),
+  );
+  const stageWidth = $derived(
+    audioWithCover ? (app.media?.cover_width || 0) || 1280 : (app.media?.video_width || 1280),
+  );
+  const stageHeightPx = $derived(
+    audioWithCover ? (app.media?.cover_height || 0) || 720 : (app.media?.video_height || 720),
+  );
 
   /**
    * 源片规格（2026-12 · G1）：统一走 `lib/mediaSpec.ts`。
@@ -769,8 +789,12 @@ import { estimateState } from '../lib/estimateState.svelte';
       <ExportMonitor
       {videoSrc}
       hasMedia={Boolean(app.media)}
-      mediaWidth={app.media?.video_width || 1280}
-      mediaHeight={app.media?.video_height || 720}
+      poster={audioWithCover ? visual.poster : ''}
+      posterFit={app.media?.monitor_fit ?? 'cover'}
+      hasVideo={Boolean(app.media?.has_video)}
+      onpickcover={() => void switchMonitorVideo('image')}
+      mediaWidth={stageWidth}
+      mediaHeight={stageHeightPx}
       planWidth={plan?.width || 0}
       planHeight={plan?.height || 0}
       aspect={exporter.aspect}

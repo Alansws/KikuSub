@@ -49,8 +49,8 @@
   );
 
   const fitOptions: SegmentOption[] = [
-    { value: 'contain', label: '适应', title: '完整显示整张图，不裁切（封面常有文字）' },
-    { value: 'cover', label: '铺满', title: '填满画面，边缘会被裁掉' },
+    { value: 'cover', label: '铺满', title: '画框按封面图原比例贴合：零黑边、零裁切（推荐）' },
+    { value: 'contain', label: '适应', title: '固定 16:9 画框，完整显示整张图（非 16:9 会留黑边）' },
   ];
 
   const proxyBusy = $derived(
@@ -210,7 +210,7 @@
           <div class="ms-fit-row">
             <span class="ms-s">摆放</span>
             <SegmentedControl
-              value={media.monitor_fit ?? 'contain'}
+              value={media.monitor_fit ?? 'cover'}
               options={fitOptions}
               size="sm"
               onchange={(value) => void setMonitorFit(value as 'contain' | 'cover')}

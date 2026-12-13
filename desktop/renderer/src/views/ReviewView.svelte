@@ -1516,7 +1516,7 @@
     <ReviewStage
       {src}
       poster={visual.poster}
-      posterFit={app.media?.monitor_fit ?? 'contain'}
+      posterFit={app.media?.monitor_fit ?? 'cover'}
       hasVideo={Boolean(app.media?.has_video)}
       mediaName={app.media?.name ?? ''}
       onpickcover={() => openMonitorPanel('cover')}

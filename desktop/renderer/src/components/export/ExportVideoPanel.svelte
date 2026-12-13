@@ -35,7 +35,7 @@
     ExportRateControl,
   } from '../../lib/api';
   import { estimateState } from '../../lib/estimateState.svelte';
-  import { exportEncoderEngineLabel, exportModeHint } from '../../lib/exportLabels';
+  import { bitrateLabel, exportEncoderEngineLabel, exportModeHint } from '../../lib/exportLabels';
   import { estimateExportSize } from '../../lib/exportEstimate.svelte';
   import { PRESET_QUALITY } from '../../lib/exportPresets';
   import {
@@ -96,6 +96,9 @@
       source_video_bitrate?: number;
       safe_min_kbps?: number;
       safe_max_kbps?: number;
+      /** 静态封面（D4）：纯音频 + 封面图，后端按静止画面管线编码。 */
+      is_still_image?: boolean;
+      still_fps?: number;
       quality_tier?: string;
       ten_bit?: boolean;
       vt_spatial_aq?: boolean;
@@ -177,11 +180,31 @@
       .map((item) => ({ value: item.key, label: item.label }));
   });
 
+  /** 静态封面（D4）：纯音频 + 封面图，后端会按静止画面管线编码。 */
+  const stillMode = $derived(plan?.is_still_image === true);
+  /**
+   * 静态封面的帧率选项：10fps 是实测最优（1080p 仅 103–313 kbps、17–18× 速度），
+   * 24/30 留给「平台硬性要求」的场景，5fps 给极小体积。
+   */
+  const STILL_FPS_MODES = [
+    { key: 'source', label: '自动 10', hint: '静止画面推荐：10fps + 10 秒 GOP，码率最低' },
+    { key: '5', label: '5', hint: '体积极小；字幕起止误差约 ±100ms' },
+    { key: '15', label: '15', hint: '折中档' },
+    { key: '24', label: '24', hint: '部分剪辑软件 / 平台要求 24fps' },
+    { key: '30', label: '30', hint: '平台兼容性最好，体积约 3 倍' },
+  ];
+  const activeFpsModes = $derived(stillMode ? STILL_FPS_MODES : fpsModes);
+
+  // 静态封面必须编码视频流：如果此前停在「仅封装」，自动切回「烧录硬字幕」。
+  $effect(() => {
+    if (stillMode && exporter.mode === 'copy') setExportMode('burn');
+  });
+
   /** 折叠头 / 帧率行副标题：只在真的改帧率时才占位。 */
   const fpsSummary = $derived(
     exporter.fpsMode === 'source'
       ? undefined
-      : `${fpsModes.find((item) => item.key === exporter.fpsMode)?.label ?? exporter.fpsMode}${exporter.cfr ? ' · CFR' : ''}`,
+      : `${activeFpsModes.find((item) => item.key === exporter.fpsMode)?.label ?? exporter.fpsMode}${exporter.cfr ? ' · CFR' : ''}`,
   );
 
   const burnMode = $derived(exporter.mode === 'burn');
@@ -193,9 +216,9 @@
     modesList.map((m) => ({
       value: m.key,
       label: m.key === 'burn' ? '烧录硬字幕' : m.key === 'soft' ? '软字幕' : '仅封装',
-      title: m.hint,
+      title: stillMode && m.key === 'copy' ? '静态封面需要编码视频流，不支持仅封装' : m.hint,
       hint: exportModeHint(m.key),
-      disabled: exporter.running,
+      disabled: exporter.running || (stillMode && m.key === 'copy'),
     })),
   );
   let trackOptions = $derived<SegmentOption[]>([
@@ -401,6 +424,12 @@
 
 {#if !copyMode}
   <InsetGroup title="画质" rule>
+    {#if stillMode}
+      <div class="still-note">
+        <Icon name="film" size={12} />
+        <span>静态封面模式 · {plan?.still_fps ?? 10}fps / 10s GOP 低码率高清优化</span>
+      </div>
+    {/if}
     <InsetRow label="码控" nowrap>
       <SegmentedControl
         size="sm"
@@ -490,9 +519,9 @@
         <input
           class="bitrate mono"
           type="number"
-          min="300"
+          min={stillMode ? 80 : 300}
           max="100000"
-          step="100"
+          step={stillMode ? 50 : 100}
           value={exporter.bitrateKbps || ''}
           placeholder="自动"
           disabled={exporter.running}
@@ -533,7 +562,7 @@
               disabled={exporter.running}
               onclick={() => setExportBitrate(plan?.safe_min_kbps ?? 0)}
             >
-              修正为 {((plan?.safe_min_kbps ?? 0) / 1000).toFixed(1)} Mbps
+              修正为 {bitrateLabel(plan?.safe_min_kbps ?? 0)}
             </button>
           {/if}
         </div>
@@ -664,7 +693,7 @@
             onchange={(e) => setExportFpsMode(e.currentTarget.value)}
             ariaLabel="帧率策略"
           >
-            {#each fpsModes as item (item.key)}
+            {#each activeFpsModes as item (item.key)}
               <option value={item.key}>{item.label}</option>
             {/each}
           </SelectControl>
@@ -814,6 +843,17 @@
     pointer-events: none;
   }
 
+  .still-note {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 5px var(--sp-3);
+    margin: 0 var(--sp-2) var(--sp-1);
+    border-radius: var(--rad-control);
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    color: var(--ink-2);
+    font-size: var(--fs-label);
+  }
   .quality-block {
     display: flex;
     flex-direction: column;

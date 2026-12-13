@@ -65,6 +65,26 @@
   /** 封面图加载失败（被删 / 换盘 / 不是图片）：降级成占位提示，不留浏览器裂图。 */
   let posterBroken = $state(false);
   const showPoster = $derived(Boolean(poster) && !posterBroken);
+
+  /**
+   * 封面图的真实显示尺寸（D3）。
+   *
+   * 后端 `MediaInfo.cover_width/height` 已经按 EXIF 方向探测过一次；老服务端没这两个
+   * 字段时用 `<img>` 的 `naturalWidth/naturalHeight` 兜底，渲染层永远能贴合原图。
+   */
+  let loadedSize = $state({ w: 0, h: 0 });
+  const coverW = $derived(app.media?.cover_width || loadedSize.w);
+  const coverH = $derived(app.media?.cover_height || loadedSize.h);
+  /**
+   * 画框比例：只有「铺满」且确实有封面图时才跟图片走。
+   *
+   * 普通视频 / 「适应」一律回落到 16:9 —— 这是 `verify_phase2_shell.mjs` 看守的
+   * 硬约束（普通视频监看区必须精确 16:9、宽度上限 640px），不能因为封面图功能被改。
+   */
+  const matchFrame = $derived(showPoster && posterFit === 'cover');
+  const frameAspect = $derived(
+    matchFrame && coverW > 0 && coverH > 0 ? `${coverW} / ${coverH}` : '',
+  );
   /** 「关闭画面」只收起监看区，字幕 / 时间轴 / 声音都还在：视频节点不卸载，播放不中断。 */
   let closed = $state(false);
   let lastMediaId = '';
@@ -73,10 +93,11 @@
     if (videoEl) onvideo?.(videoEl);
   });
 
-  // 换封面图 / 换片都要重新给 <img> 一次机会。
+  // 换封面图 / 换片都要重新给 <img> 一次机会，并丢掉上一张图的尺寸。
   $effect(() => {
     void poster;
     posterBroken = false;
+    loadedSize = { w: 0, h: 0 };
   });
 
   // 换片自动打开：上一部片关掉的画面不该把下一部片也藏起来。
@@ -112,7 +133,7 @@
     class:off={closed}
     style={stageHeight ? `--stage-h:${stageHeight}px` : ''}
   >
-    <div class="frame">
+    <div class="frame" class:match={matchFrame} style={frameAspect ? `--frame-ar:${frameAspect}` : ''}>
   {#if src}
     <!-- 有封面图或关画面时 <video> 仍留在 DOM（声音要靠它），data-video-visible 供看门狗避让。 -->
     <video
@@ -138,6 +159,10 @@
       src={poster}
       alt=""
       style="object-fit:{posterFit}"
+      onload={(e) => {
+        const img = e.currentTarget as HTMLImageElement;
+        loadedSize = { w: img.naturalWidth, h: img.naturalHeight };
+      }}
       onerror={() => (posterBroken = true)}
     />
   {:else if src && !hasVideo}
@@ -276,7 +301,7 @@
     max-height: none;
   }
   .player[style*='--stage-h'] .frame {
-    width: min(100%, calc(var(--stage-h) * 16 / 9));
+    width: min(100%, calc(var(--stage-h) * var(--frame-ar, 16 / 9)));
     /* 拖高就是要「变大」：默认那 640px 上限在这一态必须让开，
        否则拖到 486 高仍然只有 640 宽，留出一圈没用的画布。 */
     max-width: none;
@@ -304,6 +329,18 @@
     display: flex;
     align-items: center;
     justify-content: center;
+  }
+  /* 封面图「贴合原图」：画框比例 = 图片比例，`object-fit:cover` 因此零裁切、零黑边。
+     宽图（21:9）受 820px 上限约束，方图自然 360×360、竖图 3:4 自然 270×360，
+     默认舞台高度内放得下，不挤压时间轴。 */
+  .frame.match {
+    width: min(100%, calc(min(360px, var(--stage-cap, 46vh)) * var(--frame-ar, 16 / 9)));
+    max-width: min(100%, 820px);
+    aspect-ratio: var(--frame-ar, 16 / 9);
+  }
+  .player[style*='--stage-h'] .frame.match {
+    width: min(100%, calc(var(--stage-h) * var(--frame-ar, 16 / 9)));
+    max-width: none;
   }
   .frame-close {
     position: absolute;
