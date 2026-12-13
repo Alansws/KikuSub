@@ -490,3 +490,80 @@ def test_local_selection_never_pulls_pinned(local_store: Path):
     """置顶示例走固定前缀，动态召回里 `max_pinned=0`。"""
     selection = style.local_selection(["すっごい立ってるわ"], profile="default", context=4096)
     assert all(not row["pinned"] for row in selection["examples"])
+
+
+# --------------------------------------------------------------------------- 分组强隔离（2026-12-13 / S-B5）
+
+
+def _two_profile_store(store: Path) -> None:
+    store.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "active_profile": "default",
+                "profiles": [
+                    {"id": "default", "name": "通用默认", "description": ""},
+                    {"id": "pf_asmr", "name": "ASMR 舔耳", "description": ""},
+                ],
+                "examples": [
+                    {
+                        "id": "sty_adult",
+                        "profile": "default",
+                        "jp": "自分でおちんぽつ出る汁",
+                        "bad_zh": "x",
+                        "good_zh": "不能让肉棒射出来",
+                    },
+                    {
+                        "id": "sty_asmr",
+                        "profile": "pf_asmr",
+                        "jp": "くっぽりと耳奥舐めて",
+                        "bad_zh": "y",
+                        "good_zh": "含住耳道最里面舔",
+                    },
+                ],
+                "term_prefs": [],
+                "film_metrics": [],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_custom_profile_does_not_inherit_default_by_default(store: Path):
+    """用户实测的串味：`GVH-710` 的露骨台词混进 `TRACK1` 舔耳。
+
+    旧实现写死 `profile in {pid, "default"}`，新建分组也甩不掉 default 的内容。
+    """
+    _two_profile_store(store)
+    selection = style.select_for_batch(["くっぽりと耳奥"], profile="pf_asmr")
+    ids = {row["id"] for row in selection["examples"]}
+    assert "sty_asmr" in ids
+    assert "sty_adult" not in ids, "自定义分组默认不继承 default"
+
+
+def test_custom_profile_can_opt_in_to_inherit(store: Path):
+    _two_profile_store(store)
+    payload = json.loads(store.read_text(encoding="utf-8"))
+    payload["profiles"][1]["inherit_default"] = True
+    store.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    selection = style.select_for_batch(["くっぽりと耳奥"], profile="pf_asmr")
+    ids = {row["id"] for row in selection["examples"]}
+    assert {"sty_asmr", "sty_adult"} <= ids
+
+
+def test_default_profile_never_pulls_custom_groups(store: Path):
+    _two_profile_store(store)
+    selection = style.select_for_batch(["おちんぽ"], profile="default")
+    ids = {row["id"] for row in selection["examples"]}
+    assert ids == {"sty_adult"}
+
+
+def test_old_store_without_inherit_default_key_still_reads(store: Path):
+    """老 JSON 没有 `inherit_default`：自定义分组一律按强隔离处理（不能默认打开）。"""
+    _two_profile_store(store)
+    payload = style.load_store()
+    asmr = next(row for row in payload["profiles"] if row["id"] == "pf_asmr")
+    assert asmr["inherit_default"] is False
+    default = next(row for row in payload["profiles"] if row["id"] == "default")
+    assert default["inherit_default"] is True

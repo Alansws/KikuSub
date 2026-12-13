@@ -22,6 +22,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import prompts as prompts_store
+from core import translation_style_mine as style_mine
 from core import sensitive as sensitive_mode
 from core import translation_style as style_store
 from core.paths import OUTPUT_DIR
@@ -90,6 +91,25 @@ class DistillRequest(BaseModel):
     base_prompt: str = Field(default="", max_length=12000)
     #: 要迭代哪一版翻译模板（空串 = 当前选中的 translate 模板）。
     template_id: str = Field(default="", max_length=80)
+
+
+class MineRequest(BaseModel):
+    """挖矿：`profile` 空串 = 全部分组（体检不该被分组挡住）。"""
+
+    profile: str = Field(default="", max_length=40)
+
+
+class BatchMoveRequest(BaseModel):
+    """把若干条样本批量移到另一个分组（10 秒拆清 52 条的那种操作）。"""
+
+    ids: list[str] = Field(default_factory=list, max_length=500)
+    profile: str = Field(default="default", max_length=40)
+
+
+class DedupeRequest(BaseModel):
+    profile: str = Field(default="", max_length=40)
+    #: 要删的样本 id（前端展示聚类结果，用户勾中的才进来）。
+    remove_ids: list[str] = Field(default_factory=list, max_length=500)
 
 
 class MetricsRequest(BaseModel):
@@ -443,6 +463,85 @@ def _translate_template(request: Request, template_id: str) -> dict:
         # 模板正文的字段名是 `content`（`core/prompts.py::_normalize_template`）。
         "content": str(row.get("content") or ""),
     }
+
+
+@router.post("/api/style-memory/mine")
+def mine_suggestions(payload: MineRequest) -> dict:
+    """0-token 挖矿：词偏好建议 + 标点规律 + 近重复组 + 置顶推荐。
+
+    只**建议**，一条都不落库：`requires_review` 恒为 true，用户点采纳才走
+    `/term-prefs` 或 `/examples/{id}/pin`。自动写进去会污染每一次翻译的召回。
+    """
+    store = style_store.load_store()
+    profile = str(payload.profile or "").strip()
+    examples = [
+        row
+        for row in store.get("examples") or []
+        if not profile or row.get("profile") in {profile, "default"}
+    ]
+    punctuation = style_mine.mine_punctuation(examples)
+    return {
+        "term_prefs": style_mine.mine_term_prefs(examples),
+        "punctuation": punctuation,
+        "punctuation_rule": style_mine.punctuation_rule_text(punctuation),
+        "duplicates": style_mine.cluster_duplicates(examples),
+        "suggested_pins": style_mine.recommend_pins(examples),
+        "profile": profile or "all",
+        "requires_review": True,
+    }
+
+
+@router.post("/api/style-memory/batch-move")
+def batch_move(
+    payload: BatchMoveRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """把多条样本批量移到指定分组（按来源影片筛出 22 条、10 秒归到「ASMR 舔耳」）。"""
+    store = style_store.load_store()
+    known = {row["id"] for row in store.get("profiles") or []}
+    target = str(payload.profile or "").strip() or "default"
+    if target not in known:
+        raise HTTPException(status_code=422, detail=f"没有这个分组：{target}")
+    wanted = {str(item).strip() for item in payload.ids if str(item).strip()}
+    if not wanted:
+        raise HTTPException(status_code=422, detail="没有选中任何样本")
+    moved = 0
+
+    def apply(current: dict) -> None:
+        nonlocal moved
+        for row in current.get("examples") or []:
+            if row.get("id") in wanted and row.get("profile") != target:
+                row["profile"] = target
+                row["updated_at"] = time.time()
+                moved += 1
+
+    style_store._mutate(None, apply)
+    note_actor_activity(
+        request, session, f"风格样本批量移入分组（{moved} 条）", category="edit"
+    )
+    return {"ok": True, "moved": moved, "profile": target}
+
+
+@router.post("/api/style-memory/dedupe")
+def dedupe(payload: DedupeRequest, request: Request, session: Session = Depends(get_session)) -> dict:
+    """删掉用户勾中的近重复变体（保留他选的「留哪条」由前端决定，这里只执行）。"""
+    store = style_store.load_store()
+    allowed = {
+        str(row.get("id") or "")
+        for row in store.get("examples") or []
+        if not payload.profile or row.get("profile") in {payload.profile, "default"}
+    }
+    doomed = [str(item).strip() for item in payload.remove_ids if str(item).strip()]
+    unknown = [item for item in doomed if item not in allowed]
+    if unknown:
+        raise HTTPException(status_code=422, detail=f"这些样本不在范围内：{unknown[:5]}")
+    deleted = 0
+    for item in doomed:
+        style_store.delete_example(item)
+        deleted += 1
+    note_actor_activity(request, session, f"清理风格近重复（{deleted} 条）", category="edit")
+    return {"ok": True, "deleted": deleted}
 
 
 @router.post("/api/style-memory/film-metrics")

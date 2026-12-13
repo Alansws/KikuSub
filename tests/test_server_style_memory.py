@@ -343,3 +343,95 @@ def test_distill_prompt_keeps_user_supplied_base(client):
     assert res.status_code == 200, res.text
     data = res.json()
     assert "我自己的翻译模板 V9" in data["prompt"]
+
+
+# --------------------------------------------------------------------------- 挖矿 / 批量迁移 / 去重（2026-12-13 / S-B5）
+
+
+def _seed_mine(client: TestClient) -> None:
+    rows = [
+        {"jp": "気持ちいい", "bad_zh": "好爽", "good_zh": "好舒服"},
+        {"jp": "気持ちいいね", "bad_zh": "很爽啊", "good_zh": "很舒服呢"},
+        {"jp": "やばい、すごい出ちゃう…", "bad_zh": "糟糕了，要出来了……", "good_zh": "不行，要出来了"},
+        {"jp": "やばい すごい出ちゃう", "bad_zh": "糟了，要出来了……", "good_zh": "不行 要出来了"},
+        {"jp": "焦らさないで", "bad_zh": "别吊足胃口", "good_zh": "别挑逗我"},
+        {"jp": "焦らされてる", "bad_zh": "被吊着胃口", "good_zh": "被挑逗着"},
+    ]
+    for row in rows:
+        assert client.post("/api/style-memory/examples", headers=AUTH, json={"card": row}).status_code == 200
+
+
+def test_mine_returns_suggestions_without_writing(client: TestClient) -> None:
+    _seed_mine(client)
+    before = client.get("/api/style-memory", headers=AUTH).json()
+    res = client.post("/api/style-memory/mine", headers=AUTH, json={"profile": ""})
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["requires_review"] is True
+    assert data["term_prefs"], "六条真实样本必须挖出词偏好"
+    assert data["punctuation"]["bad_ellipsis"] >= 2
+    assert data["duplicates"], "只差标点的变体必须被聚成一组"
+    # 挖矿绝不落库
+    after = client.get("/api/style-memory", headers=AUTH).json()
+    assert len(after["examples"]) == len(before["examples"])
+    assert after["term_prefs"] == before["term_prefs"] == []
+
+
+def test_batch_move_relocates_selected_examples(client: TestClient) -> None:
+    assert (
+        client.post(
+            "/api/style-memory/profiles",
+            headers=AUTH,
+            json={"id": "pf_asmr", "name": "ASMR 舔耳"},
+        ).status_code
+        == 200
+    )
+    _seed_mine(client)
+    store = client.get("/api/style-memory", headers=AUTH).json()
+    ids = [row["id"] for row in store["examples"]][:3]
+    res = client.post(
+        "/api/style-memory/batch-move",
+        headers=AUTH,
+        json={"ids": ids, "profile": "pf_asmr"},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["moved"] == 3
+    after = client.get("/api/style-memory", headers=AUTH).json()
+    moved = {row["id"] for row in after["examples"] if row["profile"] == "pf_asmr"}
+    assert moved == set(ids)
+
+
+def test_batch_move_rejects_unknown_profile(client: TestClient) -> None:
+    _seed_mine(client)
+    store = client.get("/api/style-memory", headers=AUTH).json()
+    res = client.post(
+        "/api/style-memory/batch-move",
+        headers=AUTH,
+        json={"ids": [store["examples"][0]["id"]], "profile": "不存在"},
+    )
+    assert res.status_code == 422
+
+
+def test_dedupe_deletes_only_selected(client: TestClient) -> None:
+    _seed_mine(client)
+    mine = client.post("/api/style-memory/mine", headers=AUTH, json={"profile": ""}).json()
+    group = mine["duplicates"][0]
+    res = client.post(
+        "/api/style-memory/dedupe",
+        headers=AUTH,
+        json={"remove_ids": group["remove_ids"]},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["deleted"] == len(group["remove_ids"])
+    after = client.get("/api/style-memory", headers=AUTH).json()
+    remaining = {row["id"] for row in after["examples"]}
+    assert group["keep_id"] in remaining
+    assert not set(group["remove_ids"]) & remaining
+
+
+def test_dedupe_refuses_ids_outside_scope(client: TestClient) -> None:
+    _seed_mine(client)
+    res = client.post(
+        "/api/style-memory/dedupe", headers=AUTH, json={"remove_ids": ["sty_not_mine"]}
+    )
+    assert res.status_code == 422

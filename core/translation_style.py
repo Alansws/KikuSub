@@ -209,7 +209,23 @@ def _default_profile() -> dict:
         "description": "",
         "max_inject": DEFAULT_MAX_TOTAL,
         "max_pinned": DEFAULT_MAX_PINNED,
+        "inherit_default": True,
     }
+
+
+def _profiles_for(store: dict, pid: str) -> set[str]:
+    """这次召回该看哪些分组（S-B5 的强隔离口径）。
+
+    规则：自己 + （自己是 default 时只有自己）+ （该分组显式勾了
+    `inherit_default` 才并上 default）。默认**不继承**，这样「ASMR 舔耳」
+    分组再也不会被 default 里的实拍台词串味。
+    """
+    if pid == "default":
+        return {"default"}
+    row = next((item for item in store.get("profiles") or [] if item["id"] == pid), None)
+    if row and row.get("inherit_default"):
+        return {pid, "default"}
+    return {pid}
 
 
 def empty_store() -> dict:
@@ -259,6 +275,11 @@ def sanitize_store(data: dict) -> dict:
                 "description": _clip(item.get("description"), 200),
                 "max_inject": max(1, min(30, int(item.get("max_inject") or DEFAULT_MAX_TOTAL))),
                 "max_pinned": max(0, min(10, int(item.get("max_pinned") or DEFAULT_MAX_PINNED))),
+                # 2026-12-13（S-B5）：自定义分组默认**不再继承 default**。旧实现
+                # 写死 `row["profile"] in {pid, "default"}`，于是 default 里混进
+                # 露骨实拍台词后，新建「ASMR 舔耳」分组也甩不掉它（实测串味）。
+                # `default` 自己恒为 True（它的"继承"就是它本身）。
+                "inherit_default": pid == "default" or bool(item.get("inherit_default")),
             }
         )
         if len(profiles) >= MAX_PROFILES:
@@ -898,10 +919,12 @@ def select_for_batch(
         batch_grams |= _content_grams(text, 3)
     joined = " ".join(batch_folded)
 
+    # S-B5：分组强隔离——默认不继承 `default`，只有显式勾了才并上。
+    scopes = _profiles_for(store, pid)
     # 词级偏好：命中即进（最省 token，且 100% 精准防踩坑）。
     term_prefs = []
     for row in store["term_prefs"]:
-        if row["profile"] not in {pid, "default"}:
+        if row["profile"] not in scopes:
             continue
         needle = fold(row["jp"])
         if needle and needle in joined:
@@ -912,7 +935,7 @@ def select_for_batch(
     pool = [
         StyleExample.from_mapping(row)
         for row in store["examples"]
-        if row["profile"] in {pid, "default"}
+        if row["profile"] in scopes
     ]
     pinned = [item for item in pool if item.pinned][:pinned_cap]
     rest = [item for item in pool if not item.pinned]
@@ -1059,12 +1082,12 @@ def build_fixed_style_prefix(
     prefs = [
         row
         for row in store["term_prefs"]
-        if row["profile"] in {pid, "default"} and str(row.get("jp") or "").strip()
+        if row["profile"] in _profiles_for(store, pid) and str(row.get("jp") or "").strip()
     ]
     pinned = [
         StyleExample.from_mapping(row)
         for row in store["examples"]
-        if row["profile"] in {pid, "default"} and bool(row.get("pinned"))
+        if row["profile"] in _profiles_for(store, pid) and bool(row.get("pinned"))
     ]
     if not prefs and not pinned:
         return ""
