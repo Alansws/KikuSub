@@ -24,6 +24,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from core import ai_proposal as proposals
 from core.audit import empty_audit_payload, load_audit_payload
+from core.bilingual_detect import BILINGUAL_FILE_RE
 from core.subtitles import SubtitleCue
 
 from .errors import ApiError
@@ -153,7 +154,10 @@ def _load_companion_i18n(i18n_path: Path, cue_count: int) -> list[TranslationTra
 
 # 旧版（≤2026-11）双语导出把原文/译文写进同一条 cue 的两行；文件名带 `.bilingual`
 # 时按行拆开，重新导入才不会显示成「日文 中文」挤在一行（开发文档 D-4）。
-_BILINGUAL_FILE_RE = re.compile(r"\.bilingual(?=\.(?:srt|vtt|ass|ssa)$)", re.IGNORECASE)
+# 2026-12-13（D6）：正则搬进 `core/bilingual_detect.py` 并放宽到兼容
+# `ep01.bilingual (2).srt`（同一天导出两次时防重名产生的那种名字）。保留这个名字
+# 给既有调用方，判定口径只有一处。
+_BILINGUAL_FILE_RE = BILINGUAL_FILE_RE
 
 
 def _store(request: Request) -> MediaStore:

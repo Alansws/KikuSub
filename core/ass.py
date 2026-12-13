@@ -225,63 +225,28 @@ def _parse_ass_events(ass_text: str) -> list[tuple[SubtitleCue, str]]:
     return events
 
 
+def parse_ass_events(ass_text: str) -> list[tuple[SubtitleCue, str]]:
+    """公开入口：`(cue, 样式名)` 列表。双语判定要靠样式名，所以这个必须对外可见。"""
+    return _parse_ass_events(ass_text)
+
+
 def ass_to_cues(ass_text: str) -> list[SubtitleCue]:
     return [cue for cue, _style in _parse_ass_events(ass_text)]
 
 
 def ass_to_bilingual(ass_text: str) -> tuple[list[SubtitleCue], list[str]] | None:
-    """从双语 ASS 中提取 `(原文 cue 列表, 等长译文列表)`；非双语则返回 ``None``。"""
+    """从双语 ASS 中提取 `(原文 cue 列表, 等长译文列表)`；非双语则返回 ``None``。
+
+    判定逻辑与 SRT/VTT 共用 `core/bilingual_detect.py`：样式名（`Secondary` / `CHS`
+    / `JP`）只是**提示**，真正的证据是跨文字体系——纯日文 ASS 里几条 `\\N` 折行、
+    两处双人重叠对白都不再被误判成双语。
+    """
+    from .bilingual_detect import split_bilingual
+
     events = _parse_ass_events(ass_text)
     if not events:
         return None
-
-    sources: list[SubtitleCue] = []
-    targets: list[str] = []
-    paired_count = 0
-    i = 0
-    n = len(events)
-    while i < n:
-        cur_cue, cur_style = events[i]
-        if i + 1 < n:
-            nxt_cue, nxt_style = events[i + 1]
-            if (
-                abs(cur_cue.start - nxt_cue.start) <= 0.05
-                and abs(cur_cue.end - nxt_cue.end) <= 0.05
-            ):
-                # 若明确标注了 Secondary / Default，Secondary 是原文，Default 是译文
-                if cur_style.lower() == "default" and nxt_style.lower() == "secondary":
-                    src_text, tr_text = nxt_cue.text, cur_cue.text
-                elif cur_style.lower() == "secondary" and nxt_style.lower() == "default":
-                    src_text, tr_text = cur_cue.text, nxt_cue.text
-                else:
-                    src_text, tr_text = cur_cue.text, nxt_cue.text
-                sources.append(SubtitleCue(cur_cue.start, cur_cue.end, src_text))
-                targets.append(tr_text)
-                paired_count += 1
-                i += 2
-                continue
-        sources.append(cur_cue)
-        targets.append("")
-        i += 1
-
-    if paired_count >= 1 and ((paired_count == 1 and n == 2) or paired_count >= 2 or paired_count * 2 >= n * 0.5):
-        if any(t for t in targets):
-            return sources, targets
-
-    # 退路：单条 `\N` 分行双语
-    ml_sources: list[SubtitleCue] = []
-    ml_targets: list[str] = []
-    ml_count = 0
-    for cue, _style in events:
-        parts = [p.strip() for p in cue.text.splitlines() if p.strip()]
-        if len(parts) >= 2:
-            ml_count += 1
-            ml_sources.append(SubtitleCue(cue.start, cue.end, parts[0]))
-            ml_targets.append(" ".join(parts[1:]))
-        else:
-            ml_sources.append(SubtitleCue(cue.start, cue.end, parts[0] if parts else ""))
-            ml_targets.append("")
-    if ml_count >= 1 and any(t for t in ml_targets):
-        return ml_sources, ml_targets
-
-    return None
+    return split_bilingual(
+        [cue for cue, _style in events],
+        styles=[style for _cue, style in events],
+    )
