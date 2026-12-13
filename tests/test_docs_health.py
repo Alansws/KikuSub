@@ -205,8 +205,14 @@ DOC_SIZE_BUDGET = {
     "AGENTS.md": 14_400,
     "DESIGN.md": 20_000,
     "tools/shots/README.md": 16_000,
-    "docs/contracts/review-console.md": 162_600,
-    "docs/contracts/ai-proposal.md": 68_000,
+    # 2026-12-13（Q1-S1/S3）：词表升 v2 实体卡，两条通道口径必须落在契约里——
+    #   `review-console` 加一行「抽屉是非模态布局列、打开即让宽」的三库边界，
+    #   `ai-proposal` 加 §3.6「asr 只送 canonical / translate 带别名 / polish 禁中文」
+    #   的通道表。两条都是「改这三条通道前不知道就会踩」的（v1 正是把中文写进日语轨
+    #   才毁稿），压不进测试名里。已按该节口径再压到极限：实测 162_658 / 68_439，
+    #   登记值 + 约 100 字节余量。
+    "docs/contracts/review-console.md": 162_760,
+    "docs/contracts/ai-proposal.md": 68_540,
     # 2026-12-12（Wave 4）：新增「字体内核与逐字回退」一节（§3.8.2.4）。那 5 条
     #   不变量都是「改之前不知道就会踩」的（FreeType 不做逐字回退 / 禁止 fontTools /
     #   整行统一基线 / 两遍绘制 / ASS 的 Default 要换安全字体），无法再压进测试名里。

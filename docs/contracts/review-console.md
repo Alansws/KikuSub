@@ -1680,6 +1680,7 @@ scheme（`dark` → dark，其余 → light），同时把外观 id 写进 `pref
 | **时间轴体检** | 从当前字幕表实时派生的可读性检查 | ≠ 听写质检（服务端队列） |
 | **第二版 / B 版** | 另一引擎的稿 | 产出轴里叫「第二版」，复核卡里叫「B」 |
 | **个人词库** | `core/lexicon.py`，用户的语言知识 | ≠ `core/glossary.py`（本片专名词表，进提示词） |
+| **专名词表抽屉** | 本片 / 本系列专名的发现与统一 | 非模态：`.workspace` 一列，打开即让宽，不盖画面 |
 | **翻译风格记忆库** | 对比三元组 + 召回 + 蒸馏 | ≠ 个人词库 |
 
 ---
@@ -1694,7 +1695,7 @@ scheme（`dark` → dark，其余 → light），同时把外观 id 写进 `pref
 | 服务端 | `tests/test_server_history.py`、`tests/test_server_jobs_range.py`、`tests/test_server_cue_paste.py`、`tests/test_review_flags.py`、`tests/test_review_bookmark.py`、`tests/test_chapters.py`、`tests/test_i18n.py`、`tests/test_server_translations.py`、`tests/test_audio_clip.py`、`tests/test_filler_clean.py`、`tests/test_server_filler.py`、`tests/test_lexicon*.py`、`tests/test_ja_romaji.py` | 服务端契约 |
 | 真界面 | `tools/shots/verify_review_transport` `verify_cue_selection`
 `verify_undo_history` `verify_cue_clipboard` `verify_cue_add_and_flag_return` `verify_review_viewport` `verify_review_defaults` `verify_review_overlays` `verify_review_cue_flags` `verify_review_2026_11_27` `verify_review_chapter_strip` `verify_scrub_pan` `verify_undo_history` `verify_cue_clipboard` `verify_cue_add_and_flag_return` `verify_delete_follows_playhead` `verify_bilingual_insert_and_adopt` `verify_translation_flow` `verify_punct_clean` `verify_filler_clean` `tools/shots/verify_chapters.mjs` `verify_chapters_flow.mjs` `verify_chapter_draft.mjs` `verify_chapter_edge.mjs` `verify_chapter_panel.mjs`
-`verify_cue_add_and_flag_return.mjs` `verify_cue_clipboard.mjs` `verify_lexicon.mjs` `verify_style_memory` `verify_phase2_shell` `verify_phase3_qa` `verify_phase4_inspector` `verify_settings_*` `verify_audio_rescue` `verify_import_page` `verify_transcribe_clean` `verify_arbitration*` | 无窗口真实界面 |
+`verify_cue_add_and_flag_return.mjs` `verify_cue_clipboard.mjs` `verify_lexicon.mjs` `verify_style_memory` `verify_phase2_shell` `verify_phase3_qa` `verify_phase4_inspector` `verify_settings_*` `verify_audio_rescue` `verify_import_page` `verify_transcribe_clean` `verify_arbitration*` `verify_glossary` | 无窗口真实界面 |
 
 ---
 

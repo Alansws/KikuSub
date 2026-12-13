@@ -45,6 +45,13 @@
 
 ---
 
+### 3.6 专名词表：一张卡、三条通道（2026-12-13 Q1）
+
+按**实体卡**存储（`GlossaryEntity`），注入按通道投影（`project_entities(kind=…)` 是唯一实现）：
+`asr` 只给 `canonical`（送别名等于教模型认错词）；`translate` 给 `canonical` + 残余 `aliases`
+→ `target`；`polish` / `reshape` 只给 `aliases → canonical`，**绝不出现中文 `target`**。
+设计与实测见清单 Q1.4.5，回归在 `tests/test_glossary*.py`。
+
 ### 3.7 提案链路的三条铁律（细则见 §0.1 / §0.2）
 
 - **时间码由结构保证**：提案里只有 `{i, text}`，`start/end` 一律取自当前 `review_cues`（D-1）。
@@ -190,7 +197,8 @@
   能匹配到覆盖率 ≥85%、两端不出章 +2s 的章节时**用章节名**（用户看到的是「章节三」，
   不是「35:58–55:31」）。B 盖住整片时默认仍是全片。
 - **统计与徽标只算当前范围**：`GET /api/alt-review?scope=auto|all|b|ch:<id>` 先切片
-  再对齐，`stats.a_count / b_count / badge` 都是范围口径；响应新增 `scope`
+  再对齐，`stats.a_count / b_count / badge` 都是范围口径（`badge` 自 2026-12-12 起是
+  **待复核区段数**，见 双引擎复核需求 §S7）；响应新增 `scope`
   （含 `options` / `hidden_a` / `hidden_b` / `would_trim` / `replace_mode` /
   `replace_count`）、`total_a`、`total_b`。**范围只影响对齐与统计**，`cues` 永远是整份 B
   （切范围不必重拉）。
