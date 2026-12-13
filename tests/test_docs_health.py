@@ -211,7 +211,11 @@ DOC_SIZE_BUDGET = {
     #   的通道表。两条都是「改这三条通道前不知道就会踩」的（v1 正是把中文写进日语轨
     #   才毁稿），压不进测试名里。已按该节口径再压到极限：实测 162_658 / 68_439，
     #   登记值 + 约 100 字节余量。
-    "docs/contracts/review-console.md": 162_760,
+    # 2026-12-13（Q3-S1/S3）：review-console §0 新增第 12 条 Audio-First 播放红线
+    #   （回前台/纯音频/封面/关画面/失焦禁写 currentTime 与 load()、播放期关后台节流、
+    #   {@attach bindVideo} 整体 untrack）及 §8 作废旧微 seek 决定，均为真实生产事故
+    #   换来的不可退让不变量，压不进测试名。实测 163_610，登记 163_700（+90 字节余量）。
+    "docs/contracts/review-console.md": 163_700,
     "docs/contracts/ai-proposal.md": 68_540,
     # 2026-12-12（Wave 4）：新增「字体内核与逐字回退」一节（§3.8.2.4）。那 5 条
     #   不变量都是「改之前不知道就会踩」的（FreeType 不做逐字回退 / 禁止 fontTools /

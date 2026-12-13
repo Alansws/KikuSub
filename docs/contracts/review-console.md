@@ -33,6 +33,7 @@
 | 9 | 不管 200% 页面缩放 | 应用没有缩放菜单，200% 不是用户路径 | `test_no_zoom200_policy.py` |
 | 10 | 字幕轨道块高固定（`LANE_H` 一档），不靠「加高」改善抓取 | 2026-11-21 试过加高，用户当天报「太高、上下太宽」 | `reviewConstants.test.mjs` + `verify_review_transport.mjs` |
 | 11 | 试听（行内 ▶ / 双击 / `⇧Space`）**重复触发必须重播**；`play.playing` 只是镜像，真源是 `<video>.paused`，暂停入口不许用 toggle 冒充 | 2026-12-12 两条报障：试听永久卡在出点、切到别的页暂停的片子自己开播——根因都是「状态镜像与 DOM 真相脱钩」 | `verify_review_audition.mjs` + `review-playback-loop.test.mjs` |
+| 12 | **Audio-First 播放红线**：回前台 / 切窗 / 纯音频 / 封面 / 关画面 / 失焦态**禁写 `currentTime` 或调 `load()`**；播放期主进程关 `backgroundThrottling`，暂停恢复；`{@attach bindVideo}` 必须整体 `untrack()` | 2026-12-13 取证：回前台 `+0.001` 冲刷音频管线致 ⌘Tab 复读；看门狗回跳毒化 `lastTime` 与纯音频误杀致 13 次重载；`bindVideo` 未 `untrack` 致冷启动 `effect_update_depth_exceeded` | `videoHealth` + `review-playback-loop` + `waveformTheme` + `verify_video_stall.mjs` |
 
 ---
 
@@ -1692,7 +1693,7 @@ scheme（`dark` → dark，其余 → light），同时把外观 id 写进 `pref
 | 层 | 文件 | 守什么 |
 | --- | --- | --- |
 | 常量 | `desktop/test/reviewConstants.test.mjs` | 单击容差 / 轨道高度 / 聚焦倍率 / 历史步数 |
-| 纯逻辑 | `desktop/test/` 下的 `selection` `timelineView` `scrub` `playbackRate` `cueSnap` `cueEdit` `frameStep` `reviewStart` `reviewViewport` `reviewMargin` `reviewBookmark*` `reviewFlags*` `reviewFlagTable` `timelineQa` `chapter*` `chapterDraft` `chapterEdge` `chapterNaming` `cueClip` `cueInsertPlan` `cueTimeNudge` `punctuation` `translation-*` `audioRescue` `reviewFocus` `cueBatch` `replace-all-cues` `diffCache` | 各功能的行为锁定 |
+| 纯逻辑 | `desktop/test/` 下的 `selection` `timelineView` `scrub` `seekGate` `playbackRate` `review-playback-loop` `videoHealth` `waveformTheme` `cueSnap` `cueEdit` `frameStep` `reviewStart` `reviewViewport` `reviewMargin` `reviewBookmark*` `reviewFlags*` `reviewFlagTable` `timelineQa` `chapter*` `chapterDraft` `chapterEdge` `chapterNaming` `cueClip` `cueInsertPlan` `cueTimeNudge` `punctuation` `translation-*` `audioRescue` `reviewFocus` `cueBatch` `replace-all-cues` `diffCache` | 各功能的行为锁定 |
 | 结构 | `popover-open-binding.test.cjs`、`layering.test.mjs`、`style-drift.test.cjs`、`design-tokens.test.mjs` | 单向绑定 / 分层 / 样式漂移 / 令牌 |
 | 服务端 | `tests/test_server_history.py`、`tests/test_server_jobs_range.py`、`tests/test_server_cue_paste.py`、`tests/test_review_flags.py`、`tests/test_review_bookmark.py`、`tests/test_chapters.py`、`tests/test_i18n.py`、`tests/test_server_translations.py`、`tests/test_audio_clip.py`、`tests/test_filler_clean.py`、`tests/test_server_filler.py`、`tests/test_lexicon*.py`、`tests/test_ja_romaji.py` | 服务端契约 |
 | 真界面 | `tools/shots/verify_review_transport` `verify_cue_selection`
@@ -1725,3 +1726,4 @@ scheme（`dark` → dark，其余 → light），同时把外观 id 写进 `pref
 | 音色目录用音色名 | 目录名 = 用户起的名字 | 用户会重命名、用中文 / 空格 |
 | 加色板时给主题单独换主色 | 某套主题用墨色按钮 | 产品否过一次；按钮、滑杆、开关统一跟主题走 |
 | `auto → light → dark → auto` 循环 | 标题栏按钮三态循环 | 跟随系统且系统浅色时要按两下才变暗 |
+| 回前台 `+0.001` 与看门狗 `+0.04` 写 `currentTime` | 试图微 seek 唤醒合成层 | 写播放中 `<video>.currentTime` 会物理冲刷音频管线致复读/顿挫；改播放期关 `backgroundThrottling` + 无音频代价重排 |
