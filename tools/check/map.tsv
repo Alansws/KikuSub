@@ -58,6 +58,7 @@ core/vad.py	pytest	tests/test_vad_backends.py tests/test_vad_energy_gate.py test
 core/timing_repair.py	pytest	tests/test_timing_repair.py tests/test_onset_pad.py
 core/text_cues_zh.py	pytest	tests/test_text_cues_zh.py tests/test_i18n.py
 core/video_export.py	pytest	tests/test_export.py tests/test_export_chapters.py tests/test_export_clip.py tests/test_export_naming.py tests/test_export_pro.py tests/test_export_quality.py tests/test_export_segments.py
+core/video_export_render.py	pytest	tests/test_ass.py tests/test_fonts.py tests/test_subtitle_spacing.py tests/test_i18n.py tests/test_export_still.py tests/test_export_pro.py tests/test_export_quality.py
 core/clip_range.py	pytest	tests/test_clip_range.py tests/test_clip_scope.py
 core/lexicon.py	pytest	tests/test_lexicon.py tests/test_lexicon_autofill.py tests/test_server_lexicon.py
 core/translation_style.py	pytest	tests/test_translation_style.py tests/test_server_style_memory.py
