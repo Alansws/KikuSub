@@ -25,7 +25,6 @@
   } from '../../lib/cueTranslate.svelte';
   import {
     app,
-    deleteCue,
     focusRange,
     isTranslationStale,
     play,
@@ -49,6 +48,7 @@
   import { tc, tcShort } from '../../lib/time';
   import { comboOf, formatCombo } from '../../lib/shortcuts.svelte';
   import { registerCueDraftCommit } from '../../lib/cueDraftCommit';
+  import { requestCueDelete } from '../../lib/reviewDelete';
   import { clipBusy, exportCueAudioClip } from '../../lib/audioClip.svelte';
   import {
     currentFlagCount,
@@ -189,10 +189,17 @@
 
   onMount(() => registerCueDraftCommit(commit));
 
+  /**
+   * 删除当前句：**走核对台的同一条路径**（2026-12-14 / T1）。
+   *
+   * 旧实现自己 `deleteCue()` 后 `play.selected = Math.max(0, play.selected - 1)`：
+   * 没 await（删第 0 句时下标仍是 0）、也没告诉核对台「刚删过一句」，于是删完按
+   * `↓` 会从顶上来的下一句再往后跳一句。现在只发一个请求，判定与锚点记账都在
+   * `ReviewView.deleteSelectedNow()` 里（`lib/reviewDelete.ts` 是那座桥）。
+   */
   function remove() {
     if (!cue) return;
-    deleteCue(play.selected);
-    play.selected = Math.max(0, play.selected - 1);
+    requestCueDelete();
   }
 
   async function flattenSource() {
@@ -506,7 +513,15 @@
       </div>
     {/if}
   {:else}
-    <div class="cue-empty">还没有字幕。到「转写」跑一次，或在音轨上右键添加一条。</div>
+    <!-- 删除后我们把 `play.selected` 设成 -1（不假装「顶上来的下一句」是当前句，
+         免得连按删除键误删它），此时这里必须告诉用户下一步按什么。 -->
+    <div class="cue-empty">
+      {#if app.cues.length}
+        这一条已删除。按 ↓ 跳到下一句，↑ 回到上一句（⌘Z 可撤销）。
+      {:else}
+        还没有字幕。到「转写」跑一次，或在音轨上右键添加一条。
+      {/if}
+    </div>
   {/if}
 </div>
 

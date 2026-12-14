@@ -59,6 +59,7 @@
   import { tcShort } from '../lib/time';
   import { isTypingTarget } from '../lib/typing';
   import { flushCueDraftForCanvas } from '../lib/cueDraftCommit';
+  import { markCueDeleted, registerCueDelete, takeDeleteAnchor } from '../lib/reviewDelete';
   import { takeCanvasFocus } from '../lib/reviewFocus';
   import { videoGateState } from '../lib/videoFallback';
   import { useBlankFrameWatch } from '../lib/blankFrameWatch.svelte';
@@ -68,6 +69,7 @@
     cueBlockAtX,
     cueDragTimes,
     planCueDrag,
+    cueDragMoved,
     cueIndexAtTime,
     cueRange,
     deleteTargets,
@@ -76,6 +78,7 @@
     laneKey,
     mergeTargetsFor,
     rangeSelection,
+    stepIndexAfterDelete,
     stepSelection,
     waveHitZone,
   } from '../lib/selection';
@@ -220,6 +223,7 @@
   } | null>(null);
   /** 底部字幕轨道多选：存块 key（`start:end`），双语同区间算一块。 */
   let laneSelection = $state<string[]>([]);
+  $effect(() => registerCueDelete(() => void deleteSelectedNow()));
   /**
    * ⇧ 连选的锚点行：最近一次普通单击 / ⌘ 单击的那一行。连选后**不移动**锚点，
    * 这样连续按 ⇧ 调整终点时始终从同一句开始扩（和 Finder 一致）。
@@ -956,12 +960,7 @@
     snapGuide = null;
     waveCursor = 'crosshair';
     if (!drag) return;
-    const moved =
-      drag.curStart !== null &&
-      drag.curEnd !== null &&
-      (Math.abs(drag.curStart - drag.start) > 1e-6 ||
-        Math.abs(drag.curEnd - drag.end) > 1e-6);
-    if (!moved) {
+    if (!cueDragMoved(drag)) {
       // 点了一下字幕块：和点表格行一样 seek，并把选区落到这一句。
       selection = { start: drag.start, end: drag.end };
       seek(drag.start + 0.02);
@@ -1195,8 +1194,8 @@
       if (ok) toast('已删除这条字幕（⌘Z 可撤销）');
     }
     laneSelection = [];
-    play.selected = Math.max(0, Math.min(anchor, app.cues.length - 1));
-    play.selectNonce += 1;
+    play.selected = -1;
+    markCueDeleted(anchor, app.cuesRevision);
   }
 
   /** 供 App 的「删除选中的字幕」快捷键调用。 */
@@ -1483,7 +1482,8 @@
     pausePlayback();
   }
   export function api_step(delta: number) {
-    const next = Math.max(0, Math.min(app.cues.length - 1, play.selected + delta));
+    const at = takeDeleteAnchor(app.cuesRevision, play.selected);
+    const next = stepIndexAfterDelete(app.cues.length, play.selected, at, delta);
     if (app.cues[next]) selectCue(next);
   }
 

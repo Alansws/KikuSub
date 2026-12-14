@@ -60,6 +60,36 @@ export function cueIndexAtTime(cues: Cue[], time: number): number {
   return -1;
 }
 
+/**
+ * 删除一句之后按 `↓` / `↑` 该落到哪一句（2026-12-14 用户报障）。
+ *
+ * 根因：`deleteSelectedNow()` 删掉下标 `anchor` 后，把 `play.selected` 设成
+ * 「顶上来的下一句 C」，但**没有 seek 播放头**（`play.time` 还停在被删句 B 的
+ * 空档里）。随后按 `↓` 走的是通用的 `selected + 1`，于是从 C 又往后跳一句到 D，
+ * C 被固定跳过——用户看到的是「删完按 ↓ 总漏一句」。
+ *
+ * 所以删除后不再假装「当前句是 C」，而是记下 `deletedAnchor`（被删的位置）：
+ *
+ * - `↓`（`delta > 0`）→ `min(anchor, count-1)`：正好是被删句之后的下一句 C；
+ * - `↑`（`delta < 0`）→ `max(0, anchor-1)`：正好是被删句之前的上一句 A；
+ * - 没有删除锚点（正常上下句导航）→ 老的 `clamp(selected + delta)`。
+ *
+ * `count === 0`（删光了）返回 `-1`，调用方据此不动选中。
+ */
+export function stepIndexAfterDelete(
+  count: number,
+  selected: number,
+  deletedAnchor: number | null,
+  delta: number,
+): number {
+  if (count <= 0) return -1;
+  if (deletedAnchor !== null) {
+    if (delta > 0) return Math.min(deletedAnchor, count - 1);
+    if (delta < 0) return Math.max(0, deletedAnchor - 1);
+  }
+  return Math.max(0, Math.min(count - 1, selected + delta));
+}
+
 /** 按轨道块的键找下标（⌘ 多选用的就是键）。 */
 export function indicesForLaneKeys(cues: readonly Cue[], keys: readonly string[]): number[] {
   if (!keys.length) return [];
@@ -355,6 +385,20 @@ export interface CueDragState {
   /** 拖动开始时冻结的前后邻居边界（0ms 贴齐，不越界）。 */
   bounds: CueNeighborBounds;
   activeGuide: number | null;
+}
+
+/**
+ * 这次拖动到底有没有改动时间？
+ *
+ * 只是「点了一下字幕块」（按下即松开、指针没动）时不能写盘，否则一次点击会
+ * 变成一步历史、还会把播放头跳走。判定抽在这里是为了给 `ReviewView` 腾行数
+ * （红线 11），同时让「阈值 1e-6」只有一处。
+ */
+export function cueDragMoved(drag: CueDragState): boolean {
+  if (drag.curStart === null || drag.curEnd === null) return false;
+  return (
+    Math.abs(drag.curStart - drag.start) > 1e-6 || Math.abs(drag.curEnd - drag.end) > 1e-6
+  );
 }
 
 export interface CueDragPlan {

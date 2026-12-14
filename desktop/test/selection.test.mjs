@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   clampCueDrag,
   cueBlockAtX,
+  cueDragMoved,
   cueDragTimes,
   cueRange,
   deleteTargets,
@@ -14,6 +15,7 @@ import {
   neighborBounds,
   planCueDrag,
   rangeSelection,
+  stepIndexAfterDelete,
   waveHitZone,
 } from '../renderer/src/lib/selection.ts';
 
@@ -405,4 +407,40 @@ test('indicesForLaneKeys：双语同区间的两条算一块，返回全部下�
   assert.deepEqual(indicesForLaneKeys(cues, ['1:2']), [0, 1]);
   assert.deepEqual(indicesForLaneKeys(cues, ['3:4']), [2]);
   assert.deepEqual(indicesForLaneKeys(cues, []), []);
+});
+
+
+// --------------------------------------------------------------------------- 删除后步进（T1）
+
+test('stepIndexAfterDelete：删中间句后 ↓ 落到顶上来的下一句，不再跳过它', () => {
+  // A(0) B(1) C(2) D(3)：删掉 B → 表变成 A C D，被删位置 anchor=1
+  assert.equal(stepIndexAfterDelete(3, -1, 1, 1), 1, '↓ 落在 C');
+  assert.equal(stepIndexAfterDelete(3, -1, 1, -1), 0, '↑ 落在 A');
+});
+
+test('stepIndexAfterDelete：删首句 / 删末句 / 删光', () => {
+  // 删首句：anchor=0 → ↓ 落在新的第 0 句，↑ 也夹在 0（不越界）
+  assert.equal(stepIndexAfterDelete(3, -1, 0, 1), 0);
+  assert.equal(stepIndexAfterDelete(3, -1, 0, -1), 0);
+  // 删末句：anchor=2（原下标 2），删完只剩 2 句 → ↓ 夹到最后一句
+  assert.equal(stepIndexAfterDelete(2, -1, 2, 1), 1);
+  assert.equal(stepIndexAfterDelete(2, -1, 2, -1), 1);
+  // 删光：没有可去的地方
+  assert.equal(stepIndexAfterDelete(0, -1, 0, 1), -1);
+  assert.equal(stepIndexAfterDelete(0, -1, 0, -1), -1);
+});
+
+test('stepIndexAfterDelete：没有删除锚点时就是普通的上下句导航', () => {
+  assert.equal(stepIndexAfterDelete(4, 1, null, 1), 2);
+  assert.equal(stepIndexAfterDelete(4, 1, null, -1), 0);
+  assert.equal(stepIndexAfterDelete(4, 0, null, -1), 0, '第一句按 ↑ 停在原地');
+  assert.equal(stepIndexAfterDelete(4, 3, null, 1), 3, '最后一句按 ↓ 停在原地');
+});
+
+test('cueDragMoved：只点一下不算拖动（不写盘、不建历史）', () => {
+  const base = { indices: [0], start: 1, end: 2, edge: 'move', anchorT: 1 };
+  assert.equal(cueDragMoved({ ...base, curStart: null, curEnd: null }), false);
+  assert.equal(cueDragMoved({ ...base, curStart: 1, curEnd: 2 }), false);
+  assert.equal(cueDragMoved({ ...base, curStart: 1.5, curEnd: 2 }), true);
+  assert.equal(cueDragMoved({ ...base, curStart: 1, curEnd: 2.5 }), true);
 });
