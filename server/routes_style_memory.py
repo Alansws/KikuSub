@@ -175,6 +175,21 @@ def _current_track(session: Session, lang: str):
     return None, ""
 
 
+def _scoped_examples(store: dict, profile: str) -> list[dict]:
+    """按分组取样本（2026-12-14 / T2）。
+
+    `profile` 为空 = 全部分组（「体检 / 挖矿」本来就不该被分组挡住）；
+    非空时走 `profiles_in_scope()`——**不再硬编码 `{profile, "default"}`**，
+    否则「新建分组里只有 3 条」也会被通用默认那几十条稀释成一份平均口味。
+    """
+    pid = str(profile or "").strip()
+    rows = list(store.get("examples") or [])
+    if not pid:
+        return rows
+    scope = style_store.profiles_in_scope(store, pid)
+    return [row for row in rows if row.get("profile") in scope]
+
+
 # --------------------------------------------------------------------------- 读
 
 
@@ -332,10 +347,19 @@ def delete_term_pref(pref_id: str, session: Session = Depends(get_session)) -> d
 @router.get("/api/style-memory/candidates")
 def get_candidates(
     lang: str = "",
-    max_items: int = 60,
+    max_items: int = 0,
+    profile: str = "",
     session: Session = Depends(get_session),
 ) -> dict:
-    """当前影片「AI 初译 vs 我的终稿」的差异候选 + 本片一次性通过率。"""
+    """当前影片「AI 初译 vs 我的终稿」的差异候选 + 本片一次性通过率。
+
+    2026-12-14（T2/T3）两处口径：
+
+    - `profile`：只按**目标分组**（空则当前分组）的已有样本去重。旧实现拿全库
+      所有分组去重，于是在新建分组里收割与 `default` 相同的一句会被当成「已入库」
+      直接消失（用户看到 0 条候选，以为收割坏了）；
+    - `max_items`：`0` = 不截断（收割抽屉要本片**全部**差异句）。
+    """
     track, code = _current_track(session, lang)
     if track is None:
         return {
@@ -349,16 +373,21 @@ def get_candidates(
             "media_key": session.media_key,
             "media_name": Path(session.media_path).name if session.media_path else "",
         }
+    store = style_store.load_store()
+    pid = str(profile or "").strip() or store.get("active_profile") or "default"
+    scope = style_store.profiles_in_scope(store, pid)
+    known = [row for row in store.get("examples") or [] if row.get("profile") in scope]
     result = style_store.extract_diff_candidates(
         session.review_cues,
         track.ai_initial,
         track.texts,
-        style_store.load_store().get("examples") or [],
-        max_items=max(1, min(200, int(max_items))),
+        known,
+        max_items=max(0, min(2000, int(max_items or 0))),
     )
     return {
         **result,
         "lang": code,
+        "profile": pid,
         "media_key": session.media_key,
         "media_name": Path(session.media_path).name if session.media_path else "",
     }
@@ -525,11 +554,7 @@ def distill_local(
     """
     store = style_store.load_store()
     profile = str(payload.profile or "").strip()
-    examples = [
-        row
-        for row in store.get("examples") or []
-        if not profile or row.get("profile") in {profile, "default"}
-    ]
+    examples = _scoped_examples(store, profile)
     settings = settings_store.load_settings(settings_path(request))
     api_key = (request.headers.get("x-ai-key") or "").strip()
     try:
@@ -583,11 +608,7 @@ def mine_suggestions(payload: MineRequest) -> dict:
     """
     store = style_store.load_store()
     profile = str(payload.profile or "").strip()
-    examples = [
-        row
-        for row in store.get("examples") or []
-        if not profile or row.get("profile") in {profile, "default"}
-    ]
+    examples = _scoped_examples(store, profile)
     punctuation = style_mine.mine_punctuation(examples)
     return {
         "term_prefs": style_mine.mine_term_prefs(examples),
@@ -636,11 +657,7 @@ def batch_move(
 def dedupe(payload: DedupeRequest, request: Request, session: Session = Depends(get_session)) -> dict:
     """删掉用户勾中的近重复变体（保留他选的「留哪条」由前端决定，这里只执行）。"""
     store = style_store.load_store()
-    allowed = {
-        str(row.get("id") or "")
-        for row in store.get("examples") or []
-        if not payload.profile or row.get("profile") in {payload.profile, "default"}
-    }
+    allowed = {str(row.get("id") or "") for row in _scoped_examples(store, payload.profile)}
     doomed = [str(item).strip() for item in payload.remove_ids if str(item).strip()]
     unknown = [item for item in doomed if item not in allowed]
     if unknown:

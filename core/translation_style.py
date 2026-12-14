@@ -214,12 +214,16 @@ def _default_profile() -> dict:
     }
 
 
-def _profiles_for(store: dict, pid: str) -> set[str]:
-    """这次召回该看哪些分组（S-B5 的强隔离口径）。
+def profiles_in_scope(store: dict, pid: str) -> set[str]:
+    """这次召回 / 去重该看哪些分组（S-B5 的强隔离口径）。
 
     规则：自己 + （自己是 default 时只有自己）+ （该分组显式勾了
     `inherit_default` 才并上 default）。默认**不继承**，这样「ASMR 舔耳」
     分组再也不会被 default 里的实拍台词串味。
+
+    2026-12-14（T2）：`candidates` / `distill_local` / `mine` / `dedupe` 也要用
+    同一份口径，所以把原来的私有函数提成公开名字——各处再写一遍
+    `{profile, "default"}` 就会复活「新建分组被通用默认挡住」的老 bug。
     """
     if pid == "default":
         return {"default"}
@@ -227,6 +231,11 @@ def _profiles_for(store: dict, pid: str) -> set[str]:
     if row and row.get("inherit_default"):
         return {pid, "default"}
     return {pid}
+
+
+def _profiles_for(store: dict, pid: str) -> set[str]:
+    """旧名字（保留：`select_for_batch` / `build_fixed_style_prefix` 在用）。"""
+    return profiles_in_scope(store, pid)
 
 
 def empty_store() -> dict:
@@ -294,18 +303,22 @@ def sanitize_store(data: dict) -> dict:
 
     examples: list[dict] = []
     seen_ids: set[str] = set()
-    seen_pairs: set[tuple[str, str]] = set()
+    #: 2026-12-14（T2）：去重键必须带 `profile`。旧实现只按 `(jp, good_zh)` 去重，
+    #: 于是「在新建分组里收录与 default 相同的一句」会在写盘时被静默吞掉——
+    #: 用户看到「已收录 1 条」但列表里没有，换个分组却又看见了那条 default 的。
+    seen_pairs: set[tuple[str, str, str]] = set()
     for raw in data.get("examples") or []:
         item = StyleExample.from_mapping(raw if isinstance(raw, dict) else {})
         if not item.jp or not item.good_zh:
             continue
-        pair = (fold(item.jp), fold(item.good_zh))
+        # 先收敛分组再算去重键：未知分组会被并进 default，顺序反了会算出两个键。
+        if item.profile not in known:
+            item.profile = "default"
+        pair = (item.profile, fold(item.jp), fold(item.good_zh))
         if pair in seen_pairs:
             continue
         if not item.id or item.id in seen_ids:
             item.id = _new_id("sty", f"{item.jp}|{item.good_zh}", seen_ids)
-        if item.profile not in known:
-            item.profile = "default"
         seen_ids.add(item.id)
         seen_pairs.add(pair)
         now = time.time()
@@ -317,7 +330,7 @@ def sanitize_store(data: dict) -> dict:
     store["examples"] = examples
 
     prefs: list[dict] = []
-    seen_pref: set[tuple[str, str]] = set()
+    seen_pref: set[tuple[str, str, str]] = set()
     for raw in data.get("term_prefs") or []:
         if not isinstance(raw, dict):
             continue
@@ -325,7 +338,8 @@ def sanitize_store(data: dict) -> dict:
         prefer = _clip(raw.get("prefer"), MAX_ZH)
         if not jp or not prefer:
             continue
-        key = (fold(jp), fold(prefer))
+        pref_profile = _clip(raw.get("profile") or "default", 40) or "default"
+        key = (pref_profile, fold(jp), fold(prefer))
         if key in seen_pref:
             continue
         seen_pref.add(key)
@@ -335,7 +349,7 @@ def sanitize_store(data: dict) -> dict:
         prefs.append(
             {
                 "id": _clip(raw.get("id"), 64) or _new_id("tp", f"{jp}|{prefer}", {p["id"] for p in prefs}),
-                "profile": _clip(raw.get("profile") or "default", 40) or "default",
+                "profile": pref_profile,
                 "jp": jp,
                 "prefer": prefer,
                 "avoid": _dedupe(avoid)[:6],
@@ -680,17 +694,73 @@ def record_film_metrics(raw: dict, *, path: str | Path | None = None) -> dict:
 # --------------------------------------------------------------------------- 批量文本解析
 
 
+#: 代码围栏（外部 AI 交回的 Markdown 里必然有）：整行跳过，不能当成样本。
+_FENCE = re.compile(r"^\s*(```|~~~)")
+#: Markdown 表格分隔行（`| --- | :---: |`）与 setext 下划线：都不是样本。
+_TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
+#: 序号 / 列表前缀：`1. ` `1、` `(1)` `- ` `・` `①`。
+_LIST_PREFIX = re.compile(r"^\s*(?:[-*・•]\s+|\d+\s*[.)、．]\s*|\(\d+\)\s*|[①-⑳]\s*)")
+#: 表头词后面的括注：`原文（日文）` → `原文`。
+_BRACKETED = re.compile(r"[（(][^）)]*[)）]")
+#: 表头行首列（`原文 | AI 初译 | 我的理想译文`）——表头不是样本。
+_HEADER_FIRST = {
+    "原文",
+    "原句",
+    "日文",
+    "日文原文",
+    "日语原文",
+    "日文原句",
+    "jp",
+    "source",
+    "original",
+    "japanese",
+}
+
+
+def _strip_table_cell(line: str) -> str:
+    """剥掉 Markdown 表格行首尾的 `|` 与两侧空白。"""
+    text = line.strip()
+    if text.startswith("|"):
+        text = text[1:]
+    if text.endswith("|"):
+        text = text[:-1]
+    return text.strip()
+
+
+def _is_header_row(parts: list[str]) -> bool:
+    """`原文 | AI 初译 | 我的理想译文` 这类表头（含英文表头）。
+
+    只认**整格就是表头词**的情形（`原文（日文）` 这类括注先剥掉再比）。
+    不能写成「首列含『原文』且后面某列含『译』」——`原文一；错译一；好译一`
+    这种正常样本会被误判成表头整行丢掉（2026-12-14 单测逮到）。
+    """
+    head = _BRACKETED.sub("", fold(parts[0])).strip(" *`_[]:|")
+    return head in _HEADER_FIRST
+
+
 def parse_triplet_text(text: str) -> list[dict]:
     """开箱批量文本：每行 `原文；AI 译文；理想译文`。
 
     分隔符自动识别全角分号 `；`、半角 `;`、Tab、竖线 `|`（取该行出现次数最多的
     那一个；并列时按这个顺序优先）。只有两列时 `bad_zh` 留空。空行与 `#` 注释跳过。
+
+    2026-12-14（T3）：外部 AI 交回来的是 **Markdown**，不是干净的三列文本。
+    这里主动剥掉代码围栏行、表格分隔行、表头行、首尾 `|` 与 `1.` / `- ` 这类
+    序号前缀——用户「复制外部 AI 的整理结果 → 粘贴导入」不该先手工洗一遍。
+    与 `formatStyleExamplesForCopy()`（前端 `lib/styleList.ts`）严格互逆：
+    那边输出 `原文；AI 初译；我的理想译文`，这边一定能原样解析回来。
     """
     rows: list[dict] = []
     seps = ("；", ";", "\t", "|")
     for raw_line in str(text or "").splitlines():
         line = raw_line.strip()
-        if not line or line.startswith("#"):
+        if not line or line.startswith("#") or _FENCE.match(line):
+            continue
+        if _TABLE_SEP.match(line):
+            continue
+        # 先剥表格竖线再剥序号（`- | a | b |` 两种顺序都要认），最后再剥一次竖线。
+        line = _strip_table_cell(_LIST_PREFIX.sub("", _strip_table_cell(line)))
+        if not line:
             continue
         counts = {sep: line.count(sep) for sep in seps}
         sep = max(seps, key=lambda key: (counts[key], -seps.index(key)))
@@ -700,6 +770,8 @@ def parse_triplet_text(text: str) -> list[dict]:
         # 连续分隔符产生的空列只在**两列**语义下有意义（`原文；；理想译文`）；
         # 这里保留空列位置，最后再按长度取前三个非空以外的规则处理。
         if len(parts) < 2:
+            continue
+        if _is_header_row(parts):
             continue
         if len(parts) == 2 or (len(parts) >= 3 and not parts[1]):
             bad, good = "", parts[-1]
@@ -751,6 +823,9 @@ def import_triplets(
                     [_clip(item, 40) for item in (raw.get("terms") or []) if _clip(item, 40)]
                 )[:MAX_TERMS],
                 profile=pid,
+                # 2026-12-14（T3）：收割抽屉一次批量入库时要把「出处影片」一起带上，
+                # 否则收下来的样本在列表里全是「没有来源」，按影片筛就没得筛了。
+                source=_clip(raw.get("source"), MAX_SOURCE),
                 created_at=now,
                 updated_at=now,
             )
@@ -796,13 +871,17 @@ def extract_diff_candidates(
     current_texts: Iterable[str],
     existing_examples: Iterable[dict] = (),
     *,
-    max_items: int = 60,
+    max_items: int = 0,
 ) -> dict:
     """找出「AI 初译 vs 人工精修」的差异句，并计算本片初译通过率。
 
     - 只改标点 / 空格 / 换行的不算（用户没表达新的译法偏好）；
     - 已入库的同一对（原文 + 理想译文）不重复给；
     - 结果按「改动幅度 + 可读性」降序，交付核对台的收割抽屉直接用。
+
+    `max_items`：`<= 0`（默认）表示**不截断**——收割抽屉要的是「本片全部差异句」。
+    旧默认 60 / 上限 200 会让一部 400 句的片子只收得下前 60 条，用户以为「收割
+    完了」，实际漏掉大半（2026-12-14 / T3）。
 
     返回 ``{candidates, total, with_ai, accepted, edited, pass_rate}``。
     """
@@ -849,8 +928,9 @@ def extract_diff_candidates(
         )
     candidates.sort(key=lambda row: (-row["score"], row["index"]))
     edited = with_ai - accepted
+    limit = max(0, int(max_items or 0))
     return {
-        "candidates": candidates[: max(1, int(max_items))],
+        "candidates": candidates[:limit] if limit else candidates,
         "total": total,
         "with_ai": with_ai,
         "accepted": accepted,
@@ -1294,6 +1374,7 @@ __all__ = [
     "StyleExample",
     "default_path",
     "empty_store",
+    "profiles_in_scope",
     "sanitize_store",
     "load_store",
     "save_store",

@@ -567,3 +567,130 @@ def test_old_store_without_inherit_default_key_still_reads(store: Path):
     assert asmr["inherit_default"] is False
     default = next(row for row in payload["profiles"] if row["id"] == "default")
     assert default["inherit_default"] is True
+
+
+# --------------------------------------------------------------------------- 分组隔离（T2）
+
+def _write_raw(store: Path, payload: dict) -> None:
+    store.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def test_same_pair_survives_in_two_profiles(store: Path):
+    """2026-12-14（T2）：去重键必须含 `profile`。
+
+    旧实现按 `(jp, good_zh)` 去重，于是「新建分组里收录与 default 相同的一句」
+    写盘时被静默吞掉——用户看到「已收录 1 条」但列表是空的。
+    """
+    _write_raw(
+        store,
+        {
+            "version": 1,
+            "active_profile": "default",
+            "profiles": [
+                {"id": "default", "name": "通用默认"},
+                {"id": "pf_asmr", "name": "ASMR"},
+            ],
+            "examples": [
+                {
+                    "id": "sty_default",
+                    "profile": "default",
+                    "jp": "我慢汁出ちゃってるなの？",
+                    "good_zh": "前列腺液都流出来了？",
+                },
+                {
+                    "id": "sty_asmr",
+                    "profile": "pf_asmr",
+                    "jp": "我慢汁出ちゃってるなの？",
+                    "good_zh": "前列腺液都流出来了？",
+                },
+            ],
+        },
+    )
+    payload = style.load_store(store)
+    ids = {row["id"] for row in payload["examples"]}
+    assert ids == {"sty_default", "sty_asmr"}, "两个分组里的同一对必须各留一条"
+
+
+def test_term_pref_dedupe_is_profile_scoped(store: Path):
+    _write_raw(
+        store,
+        {
+            "version": 1,
+            "profiles": [{"id": "default", "name": "通用默认"}, {"id": "pf_a", "name": "A"}],
+            "term_prefs": [
+                {"id": "tp_1", "profile": "default", "jp": "我慢汁", "prefer": "前列腺液"},
+                {"id": "tp_2", "profile": "pf_a", "jp": "我慢汁", "prefer": "前列腺液"},
+            ],
+        },
+    )
+    prefs = style.load_store(store)["term_prefs"]
+    assert {row["id"] for row in prefs} == {"tp_1", "tp_2"}
+
+
+def test_import_triplets_keeps_source(store: Path):
+    """收割抽屉一次批量入库要带上「出处影片」，否则列表里全是没来源。"""
+    result = style.import_triplets(
+        rows=[{"jp": "ああ", "bad_zh": "啊", "good_zh": "嗯", "source": "TRACK1 00:01:00"}],
+        profile="default",
+    )
+    assert result["imported"] == 1
+    saved = style.load_store(store)["examples"][0]
+    assert saved["source"] == "TRACK1 00:01:00"
+
+
+# --------------------------------------------------------------------------- 收割全量（T3）
+
+def test_extract_diff_candidates_max_items_zero_returns_all(store: Path):
+    """`max_items=0` = 不截断（收割抽屉要本片全部差异句）。"""
+    cues = [type("Cue", (), {"text": f"原文{i}"})() for i in range(120)]
+    ai = [f"初译{i}" for i in range(120)]
+    human = [f"终稿{i}" for i in range(120)]
+    result = style.extract_diff_candidates(cues, ai, human, [], max_items=0)
+    assert len(result["candidates"]) == 120
+    capped = style.extract_diff_candidates(cues, ai, human, [], max_items=10)
+    assert len(capped["candidates"]) == 10
+
+
+def test_parse_triplet_text_accepts_markdown_table_and_fences():
+    """外部 AI 交回的 Markdown 表格 / 代码围栏 / 序号前缀：不用手工洗就能导入。"""
+    text = "\n".join(
+        [
+            "下面是整理好的样本：",
+            "```markdown",
+            "| 原文 | AI 初译 | 我的理想译文 |",
+            "| --- | :---: | ---: |",
+            "| 我慢汁出ちゃってるなの？ | 先走汁都流出来啦？ | 前列腺液都流出来了？ |",
+            "| 焦らされて怒ってるでしょ | 被吊着胃口不爽了吧 | 被我们这样挑逗，受不了吧 |",
+            "```",
+            "",
+            "1. おはよう；早上好；早安",
+            "- いただきます|开动了|我开动了",
+            "| 原文 | 只有两列 |",
+            "| --- | --- |",
+            "| もう一杯 | 再来一杯 |",
+        ]
+    )
+    rows = style.parse_triplet_text(text)
+    assert [(row["jp"], row["bad_zh"], row["good_zh"]) for row in rows] == [
+        ("我慢汁出ちゃってるなの？", "先走汁都流出来啦？", "前列腺液都流出来了？"),
+        ("焦らされて怒ってるでしょ", "被吊着胃口不爽了吧", "被我们这样挑逗，受不了吧"),
+        ("おはよう", "早上好", "早安"),
+        ("いただきます", "开动了", "我开动了"),
+        ("もう一杯", "", "再来一杯"),
+    ]
+
+
+def test_parse_triplet_text_ignores_table_header_without_pipes():
+    """表头也可能被外部 AI 写成 `原文；AI 初译；理想译文`（分号），同样要跳过。"""
+    rows = style.parse_triplet_text("原文；AI 初译；我的理想译文\nおはよう；早上好；早安\n")
+    assert rows == [{"jp": "おはよう", "bad_zh": "早上好", "good_zh": "早安"}]
+
+
+def test_parse_triplet_text_roundtrips_copy_format():
+    """与前端 `formatStyleExamplesForCopy()` 严格互逆（那边输出「；」三列 / 两列）。"""
+    text = "おはよう；早上好；早安\nいただきます；；我开动了\n"
+    rows = style.parse_triplet_text(text)
+    assert rows == [
+        {"jp": "おはよう", "bad_zh": "早上好", "good_zh": "早安"},
+        {"jp": "いただきます", "bad_zh": "", "good_zh": "我开动了"},
+    ]

@@ -615,3 +615,71 @@ def test_distill_local_blocks_remote_in_sensitive_mode(client: TestClient, monke
     detail = res.json()["detail"]
     assert isinstance(detail, dict)
     assert detail["code"] in {"not_configured", "ai_disabled", "remote_blocked"}
+
+
+# --------------------------------------------------------------------------- 分组隔离（T2）
+
+
+def _new_profile(client: TestClient, name: str) -> str:
+    res = client.post("/api/style-memory/profiles", headers=AUTH, json={"name": name})
+    assert res.status_code == 200, res.text
+    return res.json()["profile"]["id"]
+
+
+def test_new_profile_starts_empty_and_shares_nothing(client: TestClient):
+    """新建分组从零开始：列表与统计都是 0，删除自己的条目不动 default。"""
+    _seed(client)
+    pid = _new_profile(client, "ASMR 舔耳")
+    store = client.get("/api/style-memory", headers=AUTH).json()
+    assert [row["id"] for row in store["examples"] if row["profile"] == pid] == []
+
+    # 在新建分组里收录**与 default 完全相同**的一句：不能被跨分组去重吞掉
+    res = client.post(
+        "/api/style-memory/examples",
+        headers=AUTH,
+        json={"card": {**EXAMPLE, "profile": pid}},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["example"]["profile"] == pid
+    store = client.get("/api/style-memory", headers=AUTH).json()
+    assert len(store["examples"]) == 2, "default 与新分组各留一条同内容样本"
+
+    # 删掉新分组那条：default 那条必须原封不动
+    new_id = res.json()["example"]["id"]
+    assert client.delete(f"/api/style-memory/examples/{new_id}", headers=AUTH).status_code == 200
+    store = client.get("/api/style-memory", headers=AUTH).json()
+    assert [row["profile"] for row in store["examples"]] == ["default"]
+    assert store["examples"][0]["good_zh"] == EXAMPLE["good_zh"]
+
+
+def test_candidates_are_not_blocked_by_other_profiles(client: TestClient):
+    """收割候选只按目标分组的已有样本去重（旧实现拿全库去重，新分组永远是 0 条）。"""
+    _seed(client)  # default 里已有与人工终稿完全相同的一句
+    _apply_ai(client, AI_TEXTS)
+    client.patch("/api/translations/zh-Hans/1", headers=AUTH, json={"text": HUMAN_TEXTS[1]})
+
+    assert client.get("/api/style-memory/candidates", headers=AUTH).json()["candidates"] == []
+
+    pid = _new_profile(client, "TRACK1")
+    body = client.get(
+        f"/api/style-memory/candidates?profile={pid}", headers=AUTH
+    ).json()
+    assert body["profile"] == pid
+    assert len(body["candidates"]) == 1, "新分组里这句还没收录，必须出现在候选里"
+    assert body["candidates"][0]["good_zh"] == HUMAN_TEXTS[1]
+
+
+def test_mine_and_dedupe_are_profile_scoped(client: TestClient):
+    _seed(client)
+    pid = _new_profile(client, "空分组")
+    mine = client.post("/api/style-memory/mine", headers=AUTH, json={"profile": pid}).json()
+    assert mine["term_prefs"] == [], "空分组不该被 default 的样本喂出建议"
+    assert mine["duplicates"] == []
+
+    default_id = client.get("/api/style-memory", headers=AUTH).json()["examples"][0]["id"]
+    refused = client.post(
+        "/api/style-memory/dedupe",
+        headers=AUTH,
+        json={"profile": pid, "remove_ids": [default_id]},
+    )
+    assert refused.status_code == 422, "分组外（default）的 id 不该被这个分组的清理删掉"
