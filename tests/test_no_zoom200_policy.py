@@ -54,7 +54,10 @@ def test_contracts_record_the_decision():
     assert "3.7.1 200% 页面缩放" in lifecycle, "desktop-lifecycle.md 缺 §3.7.1"
 
     console = (CONTRACTS / "review-console.md").read_text(encoding="utf-8")
-    assert "3.4.19 200% 页面缩放不在支持范围" in console, "review-console.md 缺 §3.4.19"
+    timeline = (CONTRACTS / "review" / "playback-timeline.md").read_text(encoding="utf-8")
+    assert "3.4.19 200% 页面缩放不在支持范围" in (console + timeline), (
+        "review-console.md / review/playback-timeline.md 缺 §3.4.19"
+    )
 
 
 def test_no_acceptance_script_has_a_zoom200_case():

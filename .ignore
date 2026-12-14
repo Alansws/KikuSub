@@ -1,0 +1,6 @@
+# 搜索降噪（rg / 多数代码搜索工具自动读取；不影响 git）
+# 构建产物：单行压缩 JS bundle 会把中文文案搜索结果刷屏
+desktop/renderer/dist/
+build/
+# 已归档的历史清单：保留可查，但不参与日常检索（需要时 --no-ignore 显式搜）
+docs/archive/

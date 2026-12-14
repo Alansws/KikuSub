@@ -73,6 +73,7 @@ def _checked_docs() -> list[Path]:
     """
     docs = [AGENTS, README]
     docs += sorted((DOCS / "contracts").glob("*.md"))
+    docs += sorted((DOCS / "contracts" / "review").glob("*.md"))
     docs += [DOCS / name for name in ("release.md", "review.md", "backlog.md")]
     docs += sorted((DOCS / "templates").glob("*.md"))
     return [p for p in docs if p.exists()]
@@ -221,7 +222,15 @@ DOC_SIZE_BUDGET = {
     #   撤销栈独立于 Session.history）。四条都是「改这块之前不知道就会踩」的口径，
     #   压不进测试名（测试只锁行为，锁不住「为什么不能并进 Session.history」）。
     #   已压到 1–3 行一条；实测 165_551，登记值 + 约 150 字节余量。
-    "docs/contracts/review-console.md": 165_700,
+    # 2026-12-14（T4 契约拆分）：§1–§5 拆到 `contracts/review/` 五份子契约，
+    #   索引只保留 §0 不可退让事实表 + §6–§8。实测索引 11_492、子契约见下；
+    #   总字节不变（零丢失），单份读取成本从 ~50k tokens 降到 ~3k–8k。
+    "docs/contracts/review-console.md": 11_600,
+    "docs/contracts/review/playback-timeline.md": 57_400,
+    "docs/contracts/review/editing-history.md": 44_650,
+    "docs/contracts/review/qa-and-assist.md": 29_300,
+    "docs/contracts/review/shell-and-theme.md": 17_800,
+    "docs/contracts/review/lexicon-and-style.md": 8_700,
     "docs/contracts/ai-proposal.md": 68_540,
     # 2026-12-12（Wave 4）：新增「字体内核与逐字回退」一节（§3.8.2.4）。那 5 条
     #   不变量都是「改之前不知道就会踩」的（FreeType 不做逐字回退 / 禁止 fontTools /
@@ -311,12 +320,13 @@ def test_contract_history_limit_matches_code():
     limit = match.group(1)
 
     console = (DOCS / "contracts" / "review-console.md").read_text(encoding="utf-8")
+    editing = (DOCS / "contracts" / "review" / "editing-history.md").read_text(encoding="utf-8")
     # 两处会误导实现的表述：红线表里的「≤N 步」与正文里的「**N 步统一工作区历史**」
     assert f"≤{limit} 步" in console, (
         f"review-console.md 的红线表没有写「≤{limit} 步」（代码 HISTORY_LIMIT={limit}）。\n"
         "改常量就得同步契约，否则下一个人照文档实现会写错上限。"
     )
-    assert f"**{limit} 步统一工作区历史**" in console, (
-        f"review-console.md §3.4.2 的标题不是「**{limit} 步统一工作区历史**」"
+    assert f"**{limit} 步统一工作区历史**" in editing, (
+        f"review/editing-history.md §3.4.2 的标题不是「**{limit} 步统一工作区历史**」"
         f"（代码 HISTORY_LIMIT={limit}）"
     )
