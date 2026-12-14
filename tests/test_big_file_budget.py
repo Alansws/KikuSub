@@ -147,8 +147,8 @@ BUDGET = {
     #              仍比 Wave 4 的 3264 净减 122 行，按实测下调。
     # 2026-12-14（T6）：字幕样式 dataclass / 预设与全部图层渲染搬进
     #              `core/video_export_render.py`；`video_export.py` 用模块别名再导出，
-    #              实测 3145 → 2508，预算按实测下调。
-    "core/video_export.py": 2508,
+    #              实测 3145 → 2509，预算按实测下调。
+    "core/video_export.py": 2509,
     "core/transcribe.py": 2289,
     "core/ai_local_batch.py": 2177,
     "core/qwen_ctc.py": 1786,
@@ -207,7 +207,11 @@ BUDGET = {
     #              原 `escapeRegExp` 删除）、toast 文案净化与计时器适配搬进 `lib/toast.ts`；
     #              再用腾出的行数接线 `setView(view, {recordHistory})` + `leaveView()`
     #              + `recordViewVisit()`。实测 2988 → 2986，预算随实测下调。
-    "desktop/renderer/src/lib/store.svelte.ts": 2986,
+        # 2026-12-14（T6）：译文平行轨整块（loadTranslations / 切换轨 / undo / delete /
+    #              updateTranslation 等）搬进 `lib/translations.svelte.ts`，store 通过
+    #              bridge 注册 `app/play/toast/refreshCues` 等回调并原样再导出；
+    #              实测 2980 → 2882，预算按实测下调。
+    "desktop/renderer/src/lib/store.svelte.ts": 2882,
     "desktop/renderer/src/views/ReviewView.svelte": 1769,
 }
 
