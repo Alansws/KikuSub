@@ -10,6 +10,7 @@ import test from 'node:test';
 
 import {
   configFromUi,
+  matchesPreset,
   presetSummary,
   presetTitle,
   uiPatchFromConfig,
@@ -33,6 +34,11 @@ const UI = {
   exportSrt: true,
   writeChapters: true,
   splitByChapter: false,
+  container: 'auto',
+  audioTrack: 'auto',
+  audioCodec: 'auto',
+  fpsMode: 'source',
+  cfr: false,
 };
 
 test('configFromUi 用后端字段名，默认档位不落盘', () => {
@@ -76,4 +82,77 @@ test('presetSummary 一行读得下（右栏 348px）', () => {
 test('presetTitle 标出出厂预设并带备注', () => {
   assert.equal(presetTitle({ name: 'A', builtin: true }), 'A（出厂预设）');
   assert.equal(presetTitle({ name: 'A', note: '备注' }), 'A\n备注');
+});
+
+// ---------------------------------------------------------------------------
+// P5（2026-12-14）：补全 5 个字段 + 脏态判定
+// ---------------------------------------------------------------------------
+
+test('P5：container / audioTrack / audioCodec / fpsMode / cfr 往返映射不丢', () => {
+  const ui = {
+    ...UI,
+    container: 'mkv',
+    audioTrack: 'all',
+    audioCodec: 'aac192',
+    fpsMode: 'cap_30',
+    cfr: true,
+  };
+  const config = configFromUi(ui);
+  assert.equal(config.container, 'mkv');
+  assert.equal(config.audio_track, 'all');
+  assert.equal(config.audio_codec, 'aac192');
+  assert.equal(config.fps_mode, 'cap_30');
+  assert.equal(config.cfr, true);
+  // 再套回界面：五个字段都要在补丁里
+  const patch = uiPatchFromConfig(config);
+  assert.equal(patch.container, 'mkv');
+  assert.equal(patch.audioTrack, 'all');
+  assert.equal(patch.audioCodec, 'aac192');
+  assert.equal(patch.fpsMode, 'cap_30');
+  assert.equal(patch.cfr, true);
+});
+
+test('P5：默认值不落盘（auto / source / false 都不写）', () => {
+  const config = configFromUi(UI);
+  assert.equal('container' in config, false);
+  assert.equal('audio_track' in config, false);
+  assert.equal('audio_codec' in config, false);
+  assert.equal('fps_mode' in config, false);
+  assert.equal('cfr' in config, false);
+});
+
+test('P5：cfr=false 不会被当成空值丢掉（uiPatch 的 is-empty 判定）', () => {
+  // 预设显式写 cfr:false 时必须能套回界面，否则「取消固定帧率」套不上
+  const patch = uiPatchFromConfig({ cfr: false, fps_mode: '30' });
+  assert.equal(patch.cfr, false);
+  assert.equal(patch.fpsMode, '30');
+});
+
+test('P5：matchesPreset 判定脏态（只比预设里真的写了的字段）', () => {
+  const config = { mode: 'burn', codec: 'hevc', quality: 42 };
+  assert.equal(matchesPreset({ ...UI, codec: 'hevc', quality: 42 }, config), true);
+  // 手改了画质 → 脏
+  assert.equal(matchesPreset({ ...UI, codec: 'hevc', quality: 60 }, config), false);
+  // 手改了预设没提的字段（字幕轨）→ 不脏
+  assert.equal(matchesPreset({ ...UI, track: 'target', codec: 'hevc', quality: 42 }, config), true);
+  // 浮点尾巴不算脏
+  assert.equal(matchesPreset({ ...UI, codec: 'hevc', quality: 42.4 }, config), true);
+  assert.equal(matchesPreset(null, config), false);
+  assert.equal(matchesPreset(UI, null), false);
+  assert.equal(matchesPreset(UI, {}), false, '空配置不能算「匹配」');
+});
+
+test('P5：摘要给非默认容器 / 帧率 / 音轨短标识', () => {
+  assert.equal(
+    presetSummary({ mode: 'burn', resolution: '1080p', codec: 'hevc', quality: 38, container: 'mkv' }),
+    '1080p · H.265 · 硬字幕 · 画质 38 · MKV',
+  );
+  assert.equal(
+    presetSummary({ mode: 'soft', resolution: '1080p', codec: 'h264', quality: 40, fps_mode: 'cap_30', cfr: true }),
+    '1080p · H.264 · 软字幕 · 画质 40 · ≤30fps 固定',
+  );
+  assert.equal(
+    presetSummary({ mode: 'copy', resolution: 'source', audio_track: 'all' }),
+    '原画 · 仅封装 · 全音轨',
+  );
 });

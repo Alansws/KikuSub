@@ -98,7 +98,7 @@ const EVAL = String.raw`
       await sleep(1500);
       // 先把视窗拉回全片：后面的章节色条 / 拖选断言都假定「整片可见」。
       [...document.querySelectorAll('.trim-panel .z-btn')]
-        .find((b) => text(b) === '全片')
+        .find((b) => text(b) === '适配')
         ?.click();
       await sleep(500);
 
@@ -184,12 +184,68 @@ const EVAL = String.raw`
       const chipAfterDrag = text(document.querySelector('.scope-main'));
       const inOutChip = text(document.querySelector('.trim-panel .io-readout'));
 
+      // ---- P3：框选后左右留白 + 拖出点不吞入点 + 微调不重缩放 ----
+      // 把手是 16px 热区、内部 2px 竖线居中：竖线中心 = 热区左缘 + 8。
+      const handlePos = () => {
+        const box = document.querySelector('.trim-panel .wave-track')?.getBoundingClientRect();
+        const inEl = document.querySelector('.trim-handle.in');
+        const outEl = document.querySelector('.trim-handle.out');
+        if (!box || !inEl || !outEl) return null;
+        return {
+          width: Math.round(box.width),
+          inCenter: Math.round(inEl.getBoundingClientRect().left - box.left + 8),
+          outCenter: Math.round(outEl.getBoundingClientRect().left - box.left + 8),
+        };
+      };
+      const p3 = { selected: handlePos() };
+      const outHandle = document.querySelector('.trim-handle.out');
+      if (outHandle) {
+        const r = outHandle.getBoundingClientRect();
+        const startX = r.left + r.width / 2;
+        const fire = (type, x) =>
+          outHandle.dispatchEvent(
+            new PointerEvent(type, {
+              clientX: x,
+              clientY: r.top + r.height / 2,
+              bubbles: true,
+              cancelable: true,
+              pointerId: 7,
+              pointerType: 'mouse',
+              isPrimary: true,
+            }),
+          );
+        fire('pointerdown', startX);
+        for (const dx of [8, 20, 34]) {
+          fire('pointermove', startX + dx);
+          await sleep(60);
+        }
+        fire('pointerup', startX + 34);
+        await sleep(800);
+      }
+      p3.afterOutDrag = handlePos();
+
+      // ---- P4：清除选区 = 清选区 + 视窗还原全片 ----
+      const clearBtn = [...document.querySelectorAll('.trim-panel .clear-btn')].find((b) =>
+        text(b).includes('清除选区'),
+      );
+      const hadClearBtn = Boolean(clearBtn);
+      clearBtn?.click();
+      await sleep(700);
+      const p4 = {
+        hadClearBtn,
+        chip: text(document.querySelector('.scope-main')),
+        zoomAfterClear: zoomReading(),
+        handlesGone: !document.querySelector('.trim-handle.in'),
+        // 右侧缩放栏的按钮不再叫「全片」，避免与「清除选区」混淆
+        zoomBtnLabels: [...document.querySelectorAll('.trim-panel .z-btn')].map((b) => text(b)),
+      };
+
       // ---- D3：burn 模式下叠字的字号 / 颜色随样式即时变化 ----
       // 先让播放头落在有字幕的位置，确保叠层真的在渲染。
       // 走「点波形 → 定位播放头」这条路（与用户操作一致），再等 video 的 timeupdate。
       // 先把视窗拉回全片，再按「整片秒数 → 视窗比例」定位播放头。
       const fitAll = () =>
-        [...document.querySelectorAll('.trim-panel .z-btn')].find((b) => text(b) === '全片')?.click();
+        [...document.querySelectorAll('.trim-panel .z-btn')].find((b) => text(b) === '适配')?.click();
       const seekToSecond = async (seconds) => {
         fitAll();
         await sleep(220);
@@ -317,6 +373,8 @@ const EVAL = String.raw`
           hasSplitToggle: Boolean(splitToggle),
         },
         drag: { chipFull, chipAfterDrag, inOutChip, segBoxesAfterDrag: document.querySelectorAll('.trim-panel .seg-box').length },
+        p3,
+        p4,
         captions: {
           captionBefore,
           captionAfter,
@@ -475,6 +533,55 @@ check(
   d,
 );
 check('F4：裁切台只读时间码同步跟上', /\d+:\d+/.test(d.inOutChip), d);
+
+// ---- P3：框选留白与把手 ----
+const p3 = result.p3 ?? {};
+const sel = p3.selected;
+check('P3：框选后左右两个把手都在（不是贴死在两端）', Boolean(sel), p3);
+if (sel) {
+  const leftGap = sel.inCenter / sel.width;
+  const rightGap = (sel.width - sel.outCenter) / sel.width;
+  // 判据是「两侧都留得出空隙」而不是「左右严格相等」：用户本来就在合适的缩放级别
+  // 下框选时（选区占 30%–72% 且两侧 ≥ 12%），`frameSelectionView` 刻意不重排视窗
+  // —— 此时 20% / 40% 这类不对称分布是**正确**的，硬要求 20/20 反而会跳一下。
+  const selRatio = (sel.outCenter - sel.inCenter) / sel.width;
+  check(
+    'P3：框选后两侧都留出可拖空隙（旧实现 0 边距撑满、把手贴死两端）',
+    leftGap >= 0.12 && rightGap >= 0.12 && selRatio >= 0.28 && selRatio <= 0.72,
+    { leftGap, rightGap, selRatio, ...sel },
+  );
+}
+if (sel && p3.afterOutDrag) {
+  check(
+    'P3：向右拖出点把手时入点纹丝不动（旧实现蓝线瞬间消失）',
+    Math.abs(p3.afterOutDrag.inCenter - sel.inCenter) <= 2,
+    { before: sel.inCenter, after: p3.afterOutDrag.inCenter },
+  );
+  check(
+    'P3：出点把手确实向右移动了',
+    p3.afterOutDrag.outCenter > sel.outCenter + 4,
+    { before: sel.outCenter, after: p3.afterOutDrag.outCenter },
+  );
+  check(
+    'P3：微调松手不重缩放视窗（左右留白比例不变）',
+    Math.abs(
+      (sel.width - sel.outCenter) / sel.width - (p3.afterOutDrag.width - p3.afterOutDrag.outCenter) / p3.afterOutDrag.width,
+    ) < 0.12,
+    { before: sel, after: p3.afterOutDrag },
+  );
+}
+
+// ---- P4：清除选区 ----
+const p4 = result.p4 ?? {};
+check('P4：选区态有「清除选区」按钮', p4.hadClearBtn === true, p4);
+check('P4：点「清除选区」后回到全片', (p4.chip || '').includes('全片'), p4);
+check('P4：清除选区同时把波形视野还原（缩放滑杆归 0）', p4.zoomAfterClear === 0, p4);
+check('P4：清除后把手消失（全片态没有范围可调）', p4.handlesGone === true, p4);
+check(
+  'P4：右侧缩放按钮改名「适配」，不再与「清除选区」重名',
+  (p4.zoomBtnLabels || []).includes('适配') && !(p4.zoomBtnLabels || []).includes('全片'),
+  p4,
+);
 
 // ---- D3：叠字保真 ----
 const c = result.captions;

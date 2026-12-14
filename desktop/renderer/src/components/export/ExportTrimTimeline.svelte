@@ -34,6 +34,7 @@
     spanToSlider,
     zoomTimelineView,
   } from '../../lib/timelineView';
+  import { edgePanDelta, frameSelectionView } from '../../lib/trimViewport';
 
   let {
     mediaId = '',
@@ -148,6 +149,23 @@
   const zoomSlider = $derived(
     duration > 0 ? spanToSlider(viewSpan, duration, MIN_SPAN) : 0,
   );
+
+  // 外部重置（弹层「重置全片」/ 快捷键 X / 换片）同步到波形：`scoped` 从真变假时
+  // 清掉 `lastSegKey`（否则重选同一章节不会自动聚焦）并把视窗还原全片。
+  let wasScoped = false;
+  $effect(() => {
+    const now = scoped;
+    const prev = wasScoped;
+    wasScoped = now;
+    if (prev && !now) {
+      untrack(() => {
+        lastSegKey = '';
+        savedView = null;
+        editing = null;
+        if (duration > 0) fitAll();
+      });
+    }
+  });
 
   // 换片 / 片长变化：重置视窗并拉全片概览波形当底图。
   $effect(() => {
@@ -428,9 +446,13 @@
     if (!(duration > 0)) return;
     const from = scoped ? Math.max(0, effIn) : 0;
     const to = scoped ? Math.min(duration, effOut) : duration;
-    const span = Math.max(MIN_SPAN, Math.min(duration, to - from));
     savedView = { start: viewStart, span: viewSpan };
-    setView({ start: from, span });
+    // `force: true`：这是用户明确要求「把视野收到选区」，必须重排；
+    // 但同样左右留白 ~20%，不再把蓝线/棕褐线贴死在视窗两端（否则无法继续微调）。
+    setView(frameSelectionView(from, to, duration, { start: viewStart, span: viewSpan }, {
+      force: true,
+      minSpan: MIN_SPAN,
+    }));
   }
 
   function onWheel(e: WheelEvent) {
@@ -458,19 +480,39 @@
     return clientY - wrapEl.getBoundingClientRect().top;
   }
 
-  function commitRange(start: number, end: number) {
+  /**
+   * 提交选区。
+   *
+   * `autoFocus` 只给「框选松手」用：把视窗适度放大到选区 + 左右留白，方便接着微调。
+   * **把手微调与行内输入一律 `autoFocus: false`**——每调一下松手就重缩放视窗，
+   * 会让用户根本没法对帧（旧实现三处都调同一个 `commitRange`，体验完全不可用）。
+   */
+  function commitRange(start: number, end: number, opts: { autoFocus?: boolean } = {}) {
     if (disabled) return;
     const lo = Math.max(0, Math.min(start, end));
     const hi = Math.min(duration, Math.max(start, end));
     if (hi - lo < MIN_CLIP_S) return;
     const isNearlyFull = lo <= 0.05 && hi >= duration - 0.05;
     oncommitclip?.(isNearlyFull ? FULL_CLIP : normalizeClip(customScope(lo, hi), duration));
-    if (!isNearlyFull) {
-      // 选完立刻把视窗收到这段：不然拖出来的 0.3s 选区在整片视图里只有几个像素，
-      // 用户下一步想微调把手时根本点不中。
-      savedView = { start: viewStart, span: viewSpan };
-      setView({ start: lo, span: Math.max(MIN_SPAN, hi - lo) });
-    }
+    if (isNearlyFull || opts.autoFocus !== true) return;
+    // 选完把视窗收到「这段 + 左右各留微调空隙」：旧实现 0 边距撑满，蓝线贴死 x=0、
+    // 棕褐线贴死 x=width，想再往左/往右各拖半帧对帧时把手已经出界。
+    savedView = { start: viewStart, span: viewSpan };
+    setView(
+      frameSelectionView(lo, hi, duration, { start: viewStart, span: viewSpan }, {
+        minSpan: MIN_SPAN,
+      }),
+    );
+  }
+
+  /** 清除选区并把波形还原到全片（P4：与右侧「适配」语义彻底分开）。 */
+  function resetToFull() {
+    if (disabled) return;
+    editing = null;
+    lastSegKey = '';
+    savedView = null;
+    oncommitclip?.(FULL_CLIP);
+    fitAll();
   }
 
   function beginDrag(kind: 'playhead' | 'in' | 'out' | 'range', e: PointerEvent) {
@@ -479,17 +521,26 @@
     e.preventDefault();
     e.stopPropagation();
     const target = e.currentTarget as HTMLElement;
-    target.setPointerCapture(e.pointerId);
+    // 合成事件（无窗口取证脚本）里 pointerId 可能不是活跃指针，捕获会抛 NotFoundError；
+    // 拿不到捕获不影响拖动本身（监听器挂在 target 上），别让它中断整个拖拽状态机。
+    try {
+      target.setPointerCapture(e.pointerId);
+    } catch {
+      /* 忽略：没有指针捕获也能拖 */
+    }
     const y = localY(e.clientY);
     const startTime = timeOf(e.clientX);
     dragKind = kind;
     dragMoved = false;
     dragStartTime = startTime;
-    draftIn = scoped ? Math.min(clip.start, startTime) : startTime;
-    draftOut = scoped ? Math.max(clip.end, startTime) : startTime;
-    if (kind !== 'playhead') {
-      draftIn = kind === 'in' ? (scoped ? clip.start : 0) : startTime;
-      draftOut = kind === 'out' ? (scoped ? clip.end : duration) : startTime;
+    if (kind === 'in' || kind === 'out') {
+      // **两头都严格保留原边界**：旧实现这里把另一端写成了 `startTime`（把手自身位置），
+      // 于是拖出点时左蓝线瞬间跳到右棕褐线上（等于消失），拖入点时右棕褐线消失。
+      draftIn = scoped ? clip.start : 0;
+      draftOut = scoped ? clip.end : duration;
+    } else {
+      draftIn = startTime;
+      draftOut = startTime;
     }
 
     const update = (ev: PointerEvent) => {
@@ -527,24 +578,72 @@
       onseek?.(startTime);
     }
 
+    // 触边自动平移（只给 in / out 把手）：按住蓝线往左拖、棕褐线往右拖时，
+    // 指针贴住轨道边缘就推开视野，不必「松手 → 缩小 → 再抓」。
+    let panTimer: number | undefined;
+    let lastPanAt = 0;
+    let pointerX = e.clientX;
+    const stopPan = () => {
+      if (panTimer !== undefined) {
+        clearInterval(panTimer);
+        panTimer = undefined;
+      }
+    };
+    const startPan = () => {
+      if (panTimer !== undefined) return;
+      panTimer = window.setInterval(() => {
+        const rect = wrapEl?.getBoundingClientRect();
+        if (!rect || !(rect.width > 0)) return;
+        const speed = edgePanDelta(
+          pointerX,
+          rect.left,
+          rect.width,
+          { start: viewStart, span: viewSpan },
+          duration,
+        );
+        if (speed === 0) {
+          lastPanAt = 0;
+          return;
+        }
+        const now = performance.now();
+        const dt = lastPanAt ? Math.min(0.2, (now - lastPanAt) / 1000) : 0.032;
+        lastPanAt = now;
+        setView({ start: viewStart + speed * viewSpan * dt, span: viewSpan });
+        // 视野动了，把手要跟着时间点重新钳位，否则会「拖出画面」。
+        if (kind === 'in') draftIn = Math.max(0, Math.min(draftOut - MIN_CLIP_S, timeOf(pointerX)));
+        else draftOut = Math.min(duration, Math.max(draftIn + MIN_CLIP_S, timeOf(pointerX)));
+        onscrub?.(kind === 'in' ? draftIn : draftOut);
+      }, 32);
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      pointerX = ev.clientX;
+      update(ev);
+      if (kind === 'in' || kind === 'out') startPan();
+    };
+
     const finish = () => {
-      target.removeEventListener('pointermove', update);
+      stopPan();
+      target.removeEventListener('pointermove', onMove);
       target.removeEventListener('pointerup', finish);
       target.removeEventListener('pointercancel', finish);
       const finished = dragKind;
       dragKind = null;
       if (finished === 'range') {
-        commitRange(draftIn, draftOut);
+        // 框选松手才重排视窗（留白 ~20%，不贴死）
+        commitRange(draftIn, draftOut, { autoFocus: true });
       } else if (finished === 'in' || finished === 'out') {
+        // 微调松手：**严禁重缩放视窗**，保持稳定视野继续对帧
         commitRange(
           finished === 'in' ? draftIn : effIn,
           finished === 'out' ? draftOut : effOut,
+          { autoFocus: false },
         );
         onseek?.(finished === 'in' ? draftIn : draftOut);
       }
     };
 
-    target.addEventListener('pointermove', update);
+    target.addEventListener('pointermove', onMove);
     target.addEventListener('pointerup', finish);
     target.addEventListener('pointercancel', finish);
   }
@@ -639,8 +738,15 @@
             : `全片 ${formatDuration(duration)}`}
       </span>
       {#if scoped}
-        <button type="button" class="link-btn" onclick={() => oncommitclip?.(FULL_CLIP)} {disabled}>
-          重置全片
+        <button
+          type="button"
+          class="clear-btn"
+          onclick={resetToFull}
+          {disabled}
+          title="取消当前选区并还原全片波形视图（快捷键 X），方便重新框选"
+        >
+          <Icon name="close" size={10} />
+          清除选区
         </button>
       {/if}
     </div>
@@ -684,9 +790,9 @@
         class:on={zoomRatio <= 1.05}
         onclick={fitAll}
         disabled={!(duration > 0)}
-        title="适配全片"
+        title="将波形视野缩放到整片（不改变当前选区）"
       >
-        全片
+        适配
       </button>
       <button
         type="button"
@@ -711,9 +817,6 @@
     aria-valuenow={Math.round(playTime)}
     onpointerdown={(e) => beginDrag('playhead', e)}
     onwheel={onWheel}
-    ondblclick={(e) => {
-      if (e.target === e.currentTarget) oncommitclip?.(FULL_CLIP);
-    }}
   >
     <canvas bind:this={canvasEl}></canvas>
 
@@ -814,14 +917,16 @@
     {/if}
 
     <!-- 入 / 出点把手：热区 16px，贴边内偏移，绝不裁半。
-         全片态没有范围可调：把手画在 0 与片尾只会被读成「给波形镶了两条边」。 -->
+         全片态没有范围可调：把手画在 0 与片尾只会被读成「给波形镶了两条边」。
+         定位一律 `时间点 − 8px`：按钮内部是居中的 2px 竖线，左缘贴时间点会让
+         视觉线整体偏 8px（旧实现入点偏右、出点偏左，对帧时永远差半个把手）。 -->
     {#if showHandles}
       {#if inX >= -10 && inX <= width + 10}
         <button
           type="button"
           class="trim-handle in"
           class:dragging={dragKind === 'in'}
-          style={`left:${Math.min(width - 16, Math.max(0, inX))}px`}
+          style={`left:${Math.min(width - 16, Math.max(0, inX - 8))}px`}
           onpointerdown={(e) => beginDrag('in', e)}
           {disabled}
           title={`拖动调整入点（${formatClock(effIn)}）`}
@@ -835,7 +940,7 @@
           type="button"
           class="trim-handle out"
           class:dragging={dragKind === 'out'}
-          style={`left:${Math.min(width - 16, Math.max(0, outX - 16))}px`}
+          style={`left:${Math.min(width - 16, Math.max(0, outX - 8))}px`}
           onpointerdown={(e) => beginDrag('out', e)}
           {disabled}
           title={`拖动调整出点（${formatClock(effOut)}）`}
@@ -932,18 +1037,32 @@
     color: var(--ink-2);
     font-variant-numeric: tabular-nums;
   }
-  .link-btn {
+  /* 「清除选区」：带描边的明确按钮，不再是 11px 无边框文字（旧版 cursor: default
+     且无悬停样式，既点不准也看不出能点；还和右侧缩放栏的「全片」重名）。 */
+  .clear-btn {
     appearance: none;
-    border: 0;
-    background: transparent;
-    color: var(--accent);
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 22px;
+    padding: 0 7px;
+    border: 1px solid var(--btn-line);
+    border-radius: var(--rad-control);
+    background: var(--well);
+    color: var(--ink-2);
     font: inherit;
     font-size: 11px;
-    padding: 0 2px;
-    cursor: default;
+    cursor: pointer;
+    transition: color 120ms ease, border-color 120ms ease, background 120ms ease;
   }
-  .link-btn:disabled {
+  .clear-btn:hover:not(:disabled) {
+    color: var(--ink);
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+  .clear-btn:disabled {
     opacity: 0.4;
+    cursor: default;
   }
 
   .zoom-tools {
@@ -1141,6 +1260,10 @@
     background: var(--accent);
     box-shadow: none;
     transition: width 120ms ease;
+  }
+  /* 选区短于 16px 时两个把手会互相遮挡：正在拖的那个必须置顶。 */
+  .trim-handle.dragging {
+    z-index: 7;
   }
   .trim-handle.out span {
     background: var(--warn);

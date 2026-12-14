@@ -366,9 +366,11 @@
   }
 </script>
 
+<!-- 预设卡（E4 / P5）：独立一张 surface 卡放在最顶部，不再塞进「导出成片」的
+     InsetGroup 里——那里 0 padding 会让它贴边、和下方「形式」黏连。 -->
+<ExportPresetBar />
+
 <InsetGroup title="导出成片" rule>
-  <!-- 预设条（E4）：整套配置一步套用；出厂预设不可删，可另存为新预设。 -->
-  <ExportPresetBar />
 
   <!--
     形式 = 三张选项卡（`ExportModeCards`），不是分段控件：
