@@ -32,7 +32,7 @@ if TYPE_CHECKING:  # pragma: no cover - 只为标注，运行期不 import（避
 
 #: 例句池上限（2026-12-13 由 5 放宽到 10）：实测用户 115 张卡里 0 张有多条例句，
 #: 瓶颈从来不是上限，而是「同 term 再收录直接覆盖」。放宽给「多部片 + 多时间点」留位置。
-MAX_EXAMPLES = 10
+MAX_EXAMPLES = 20
 MAX_EXAMPLE = 240
 MAX_MEANING = 200
 MAX_NOTE = 400
@@ -405,6 +405,7 @@ def merge_examples(
         if not jp:
             continue
         row = {
+            **item,
             "jp": jp,
             "zh": clip(item.get("zh"), MAX_EXAMPLE),
             "source": clip(item.get("source"), 120),
@@ -593,3 +594,255 @@ def near_form_candidates(
             )
     rows.sort(key=lambda row: -row["similarity"])
     return rows[:limit]
+
+
+# --------------------------------------------------------------------------- 存储编排（2026-12-15 从 lexicon.py 抽出控行数）
+
+
+def top_extra(data: dict) -> dict:
+    """顶层未识别字段（原样保留，避免写盘把兼容字段抹掉）。"""
+    return {
+        key: data[key]
+        for key in data
+        if key not in {"version", "cards", "fillers", "ignored_pairs"}
+    }
+
+
+def ignored_pairs_from(data: dict) -> list[str]:
+    rows = data.get("ignored_pairs") if isinstance(data.get("ignored_pairs"), list) else []
+    out: list[str] = []
+    for item in rows:
+        value = str(item).strip()
+        if value and value not in out:
+            out.append(value)
+    return out
+
+
+def snapshot_payload(data: dict) -> dict:
+    """把盘上内容归一成可回放的整份快照（含未知顶层字段与卡片额外字段）。"""
+    import copy
+
+    from . import lexicon as store
+
+    snap = copy.deepcopy(top_extra(data))
+    snap.update(
+        {
+            "version": store.LEXICON_VERSION,
+            "cards": [card.to_dict() for card in store.normalize_cards(data.get("cards") or [])],
+            "fillers": store._fillers_from(data),
+            "ignored_pairs": ignored_pairs_from(data),
+        }
+    )
+    return snap
+
+
+def history_state(path=None) -> dict:
+    from . import lexicon_history
+
+    return lexicon_history.state(path or _store().default_path())
+
+
+def mutate_store(fn, label: str = "修改词库", path=None, *, record_history: bool = True):
+    """通用「读 → 改 → 写」：``fn(cards, fillers, ignored_pairs, data)`` 就地改。
+
+    ``fn`` 返回 ``(result, changed)``；只有 changed 为真才写盘进撤销栈。
+    """
+    store = _store()
+    target = store._target(path)
+    with store._LOCK:
+        data = store._read_payload(target)
+        cards = store.normalize_cards(data.get("cards") or [])
+        fillers = store._fillers_from(data)
+        ignored = ignored_pairs_from(data)
+        result, changed = fn(cards, fillers, ignored, data)
+        if changed:
+            store._write_payload(
+                target,
+                cards,
+                fillers,
+                label=label,
+                record_history=record_history,
+                ignored_pairs=ignored,
+                top_extra=top_extra(data),
+            )
+        return result
+
+
+def _apply_snapshot(target, snapshot: dict, label: str) -> None:
+    store = _store()
+    store._write_payload(
+        target,
+        store.normalize_cards(snapshot.get("cards") or []),
+        store._fillers_from(snapshot),
+        label=label,
+        record_history=False,
+        ignored_pairs=ignored_pairs_from(snapshot),
+        top_extra=top_extra(snapshot),
+    )
+
+
+def undo_change(path=None) -> dict:
+    """撤销上一步词库写盘；返回 ``{ok, changed, label, history}``。"""
+    from . import lexicon_history
+
+    store = _store()
+    target = store._target(path)
+    with store._LOCK:
+        current = snapshot_payload(store._read_payload(target))
+        step = lexicon_history.undo(target, current)
+        if step is None:
+            return {"ok": False, "changed": False, **history_state(target)}
+        snapshot, label = step
+        _apply_snapshot(target, snapshot, label)
+        return {"ok": True, "changed": True, "label": label, **history_state(target)}
+
+
+def redo_change(path=None) -> dict:
+    """重做上一步被撤销的词库写盘。"""
+    from . import lexicon_history
+
+    store = _store()
+    target = store._target(path)
+    with store._LOCK:
+        current = snapshot_payload(store._read_payload(target))
+        step = lexicon_history.redo(target, current)
+        if step is None:
+            return {"ok": False, "changed": False, **history_state(target)}
+        snapshot, label = step
+        _apply_snapshot(target, snapshot, label)
+        return {"ok": True, "changed": True, "label": label, **history_state(target)}
+
+
+def _store():
+    from . import lexicon
+
+    return lexicon
+
+
+# --------------------------------------------------------------------------- 原子合并 / 批量操作（2026-12-15）
+
+
+def merge_tags(*groups: Iterable[str], limit: int = MAX_TAGS) -> list[str]:
+    out: list[str] = []
+    for group in groups:
+        for item in group or ():
+            value = clip(item, 32)
+            if value and value not in out:
+                out.append(value)
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def merge_cards_in_place(cards: list[Any], keep_id: str, drop_id: str):
+    """把 drop 并进 keep：例句 / 遇见 / 释义 / 笔记 / 标签 / 子卡 / 关联词全部迁移。
+
+    返回 ``(合并后的 keep 卡, 新的 cards 列表)``。找不到 / 自并抛 ``ValueError``。
+    """
+    keep_id = str(keep_id or "").strip()
+    drop_id = str(drop_id or "").strip()
+    if not keep_id or not drop_id or keep_id == drop_id:
+        raise ValueError("keep_id 与 drop_id 必须是两张不同的卡")
+    index = {card.id: card for card in cards}
+    keep = index.get(keep_id)
+    drop = index.get(drop_id)
+    if keep is None or drop is None:
+        raise ValueError("找不到要合并的词卡")
+    keep.examples = merge_examples(keep.examples, drop.examples, limit=MAX_EXAMPLES)
+    keep.encounters = max(1, int(keep.encounters or 1)) + max(1, int(drop.encounters or 1))
+    keep.last_seen_at = max(float(keep.last_seen_at or 0), float(drop.last_seen_at or 0))
+    keep.created_at = min(
+        [x for x in (float(keep.created_at or 0), float(drop.created_at or 0)) if x > 0] or [0.0]
+    )
+    keep.meaning = merge_meaning(keep.meaning, drop.meaning)
+    keep.note = merge_note(keep.note, drop.note)
+    keep.tags = merge_tags(keep.tags, drop.tags)
+    keep.mastery = max(int(keep.mastery or 0), int(drop.mastery or 0))
+    keep.review_count = max(int(keep.review_count or 0), int(drop.review_count or 0))
+    keep.lapses = max(int(getattr(keep, "lapses", 0) or 0), int(getattr(drop, "lapses", 0) or 0))
+    keep.stability_days = max(
+        float(getattr(keep, "stability_days", 0.0) or 0.0),
+        float(getattr(drop, "stability_days", 0.0) or 0.0),
+    )
+    keep.last_review_at = max(
+        float(getattr(keep, "last_review_at", 0.0) or 0.0),
+        float(getattr(drop, "last_review_at", 0.0) or 0.0),
+    )
+    if keep.parent_id == drop_id:
+        keep.parent_id = ""
+    for card in cards:
+        if card.id == drop_id or card.id == keep_id:
+            continue
+        if card.parent_id == drop_id:
+            card.parent_id = keep_id
+        related: list[str] = []
+        for rid in card.related_ids or []:
+            target = keep_id if rid == drop_id else rid
+            if target != card.id and target not in related:
+                related.append(target)
+        card.related_ids = related
+    keep.related_ids = merge_tags(
+        [rid for rid in (keep.related_ids or []) if rid != drop_id],
+        [rid for rid in (drop.related_ids or []) if rid != drop_id and rid != keep_id],
+        [], limit=12,
+    )
+    cards[:] = [card for card in cards if card.id != drop_id]
+    return keep, cards
+
+
+def batch_delete_cards(cards: list[Any], ids: Iterable[str]) -> list[str]:
+    targets = {str(item or "").strip() for item in ids or () if str(item or "").strip()}
+    if not targets:
+        raise ValueError("ids 不能为空")
+    removed = [card.id for card in cards if card.id in targets]
+    kept = [card for card in cards if card.id not in targets]
+    for removed_id in removed:
+        detach_children(kept, removed_id)
+    cards[:] = kept
+    return removed
+
+
+def batch_tag_cards(
+    cards: list[Any],
+    ids: Iterable[str],
+    *,
+    add: Iterable[str] = (),
+    remove: Iterable[str] = (),
+) -> list[str]:
+    targets = {str(item or "").strip() for item in ids or () if str(item or "").strip()}
+    if not targets:
+        raise ValueError("ids 不能为空")
+    add_rows = [clip(tag, 32) for tag in (add or ()) if clip(tag, 32)]
+    remove_rows = {clip(tag, 32) for tag in (remove or ()) if clip(tag, 32)}
+    changed: list[str] = []
+    for card in cards:
+        if card.id not in targets:
+            continue
+        before = list(card.tags or [])
+        tags = [tag for tag in before if tag not in remove_rows]
+        for tag in add_rows:
+            if tag not in tags:
+                tags.append(tag)
+        tags = tags[:MAX_TAGS]
+        if tags != before:
+            card.tags = tags
+            changed.append(card.id)
+    return changed
+
+
+def migrate_bracket_tags(cards: list[Any]) -> list[str]:
+    """把所有卡释义里的「【...】」抽成 tags 并清掉括号（幂等）。"""
+    import re
+
+    pattern = re.compile(r"【([^【】]{1,32})】")
+    changed: list[str] = []
+    for card in cards:
+        raw = str(card.meaning or "")
+        found = [m.group(1).strip() for m in pattern.finditer(raw) if m.group(1).strip()]
+        if not found:
+            continue
+        cleaned = pattern.sub("", raw).strip()
+        card.tags = merge_tags(card.tags, found)
+        card.meaning = clip(cleaned, MAX_MEANING)
+        changed.append(card.id)
+    return changed

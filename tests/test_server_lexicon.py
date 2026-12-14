@@ -756,3 +756,119 @@ def test_get_lexicon_carries_stats(client: TestClient) -> None:
     assert stats["total"] == 1
     assert stats["with_meaning"] == 1
     assert stats["sources_count"] == 1
+
+
+# --------------------------------------------------------------------------- P0/P2/P3 新接口
+
+
+def _make_client(tmp_path, monkeypatch):
+    monkeypatch.setenv("KIKUSUB_LEXICON_PATH", str(tmp_path / "lexicon.json"))
+    lexicon._HIT_DELTAS.clear()
+    config = ServerConfig(token=TOKEN, output_dir=tmp_path, settings_path=tmp_path / "settings.json")
+    return TestClient(create_app(config))
+
+
+def test_merge_and_undo_migrate_children(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _make_client(tmp_path, monkeypatch)
+    keep = _add(client, term="まだ", examples=[{"jp": "まだ", "source": "A 00:01:00"}])
+    drop = _add(client, term="还未", examples=[{"jp": "まだまだ", "source": "B 00:02:00"}])
+    child = _add(client, term="まだね", parent_id=drop["id"])
+    res = client.post(
+        "/api/lexicon/merge",
+        headers=AUTH,
+        json={"keep_id": keep["id"], "drop_id": drop["id"]},
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["card"]["encounters"] == 2
+    assert len(data["card"]["examples"]) == 2
+    assert child["id"] in [row["id"] for row in client.get("/api/lexicon", headers=AUTH).json()["cards"]]
+    kid = next(row for row in client.get("/api/lexicon", headers=AUTH).json()["cards"] if row["id"] == child["id"])
+    assert kid["parent_id"] == keep["id"]
+    undone = client.post("/api/lexicon/undo", headers=AUTH)
+    assert undone.status_code == 200 and undone.json()["ok"]
+    cards = client.get("/api/lexicon", headers=AUTH).json()["cards"]
+    assert len(cards) == 3
+    redone = client.post("/api/lexicon/redo", headers=AUTH)
+    assert redone.json()["ok"]
+
+
+def test_batch_delete_tag_and_migrate_bracket_tags(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _make_client(tmp_path, monkeypatch)
+    a = _add(client, term="【拟态词】くっぽり", meaning="【拟态词】硬邦邦的")
+    b = _add(client, term="くっぽりと", meaning="【拟态词】硬邦邦地")
+    res = client.post("/api/lexicon/migrate-bracket-tags", headers=AUTH)
+    assert res.status_code == 200 and res.json()["count"] == 2
+    cards = client.get("/api/lexicon", headers=AUTH).json()["cards"]
+    assert all("拟态词" in card["tags"] for card in cards)
+    assert all("【" not in card["meaning"] for card in cards)
+    # 幂等
+    assert client.post("/api/lexicon/migrate-bracket-tags", headers=AUTH).json()["count"] == 0
+    tagged = client.post(
+        "/api/lexicon/batch-tag",
+        headers=AUTH,
+        json={"ids": [a["id"], b["id"]], "add_tags": ["复习"], "remove_tags": []},
+    )
+    assert tagged.json()["count"] == 2
+    deleted = client.post("/api/lexicon/batch-delete", headers=AUTH, json={"ids": [a["id"]]})
+    assert deleted.json()["deleted"] == [a["id"]]
+    assert client.post("/api/lexicon/undo", headers=AUTH).json()["ok"]
+
+
+def test_family_routes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _make_client(tmp_path, monkeypatch)
+    parent = _add(client, term="我慢できない")
+    child = _add(client, term="もう我慢できない")
+    suggestions = client.post("/api/lexicon/family-suggestions", headers=AUTH).json()
+    assert suggestions["count"] >= 1
+    ignored = client.post(
+        "/api/lexicon/family-ignore",
+        headers=AUTH,
+        json={"left_id": parent["id"], "right_id": child["id"]},
+    )
+    assert ignored.json()["ok"]
+    assert client.post("/api/lexicon/family-suggestions", headers=AUTH).json()["count"] == 0
+    linked = client.post(
+        "/api/lexicon/family-link",
+        headers=AUTH,
+        json={"action": "parent", "a_id": child["id"], "b_id": parent["id"]},
+    )
+    assert linked.status_code == 200 and linked.json()["ok"]
+    cycle = client.post(
+        "/api/lexicon/family-link",
+        headers=AUTH,
+        json={"action": "parent", "a_id": parent["id"], "b_id": child["id"]},
+    )
+    assert cycle.status_code == 422
+    related = client.post(
+        "/api/lexicon/family-link",
+        headers=AUTH,
+        json={"action": "related", "a_id": parent["id"], "b_id": child["id"]},
+    )
+    assert related.status_code == 200
+    tree = client.get("/api/lexicon/family-tree", headers=AUTH).json()
+    assert tree["roots"]
+
+
+def test_review_queue_grade_restore(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _make_client(tmp_path, monkeypatch)
+    due = _add(client, term="まだ", next_review_at=1)
+    future = _add(client, term="未来", next_review_at=9_999_999_999)
+    queue = client.post("/api/lexicon/review/queue", headers=AUTH, json={"scope": "due", "limit": 20})
+    ids = [row["id"] for row in queue.json()["items"]]
+    assert due["id"] in ids and future["id"] not in ids
+    graded = client.post(
+        "/api/lexicon/review/grade",
+        headers=AUTH,
+        json={"card_id": due["id"], "grade": 3},
+    )
+    assert graded.status_code == 200
+    card = graded.json()["card"]
+    assert card["review_count"] == 1
+    restored = client.post(
+        "/api/lexicon/review/restore",
+        headers=AUTH,
+        json={"card_id": due["id"], "previous_state": {"mastery": 0, "review_count": 0}},
+    )
+    assert restored.json()["card"]["review_count"] == 0
+    assert client.post("/api/lexicon/undo", headers=AUTH).json()["ok"]

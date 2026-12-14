@@ -35,6 +35,8 @@ from core import ja_romaji
 from core import lexicon as lexicon_store
 from core import lexicon_ops
 from core import lexicon_autofill
+from core import lexicon_family
+from core import lexicon_srs
 from core import sensitive as sensitive_mode
 from core import settings as settings_store
 from core.paths import OUTPUT_DIR
@@ -124,6 +126,65 @@ class AutofillRequest(BaseModel):
     term: str = Field(min_length=1, max_length=80)
     example_jp: str = Field(default="", max_length=240)
     kind: str = Field(default="chunk", max_length=32)
+
+
+class MergeRequest(BaseModel):
+    """原子合并：把 drop_id 并进 keep_id（例句 / 遇见 / 子卡 / 关联全部迁移）。"""
+
+    keep_id: str = Field(min_length=1, max_length=64)
+    drop_id: str = Field(min_length=1, max_length=64)
+
+
+class BatchDeleteRequest(BaseModel):
+    ids: list[str] = Field(default_factory=list, max_length=5000)
+
+
+class BatchTagRequest(BaseModel):
+    ids: list[str] = Field(default_factory=list, max_length=5000)
+    add_tags: list[str] = Field(default_factory=list, max_length=32)
+    remove_tags: list[str] = Field(default_factory=list, max_length=32)
+
+
+class FamilyLinkRequest(BaseModel):
+    """词族关系：action = parent / related / batch / unlink。"""
+
+    action: str = Field(default="parent", max_length=16)
+    a_id: str = Field(default="", max_length=64)
+    b_id: str = Field(default="", max_length=64)
+    parent_id: str = Field(default="", max_length=64)
+    child_ids: list[str] = Field(default_factory=list, max_length=500)
+
+
+class FamilyIgnoreRequest(BaseModel):
+    left_id: str = Field(min_length=1, max_length=64)
+    right_id: str = Field(min_length=1, max_length=64)
+
+
+class ReviewGradeRequest(BaseModel):
+    card_id: str = Field(min_length=1, max_length=64)
+    grade: int = Field(ge=1, le=4)
+    previous_state: dict | None = None
+
+
+class ReviewQueueRequest(BaseModel):
+    scope: str = Field(default="due", max_length=16)
+    limit: int = Field(default=lexicon_srs.DEFAULT_LIMIT, ge=1, le=lexicon_store.MAX_CARDS)
+    tag: str = Field(default="", max_length=32)
+    source: str = Field(default="", max_length=120)
+    family_id: str = Field(default="", max_length=64)
+
+
+class ReviewRestoreRequest(BaseModel):
+    card_id: str = Field(min_length=1, max_length=64)
+    previous_state: dict = Field(default_factory=dict)
+
+
+def _history_block() -> dict:
+    return lexicon_store.history_state()
+
+
+def _with_history(payload: dict) -> dict:
+    return {**payload, "history": _history_block()}
 
 
 def _is_sensitive(session: Session) -> bool:
@@ -237,6 +298,7 @@ def get_lexicon(session: Session = Depends(get_session)) -> dict:
         },
         "sensitive": _is_sensitive(session),
         "redacted": False,
+        "history": _history_block(),
     }
 
 
@@ -259,7 +321,7 @@ def save_card(
             request, session, f"导入个人词库（{len(items)} 张）", category="edit"
         )
         # 批量写只回张数：前端本来就有这份 JSON，回一团 5000 张卡纯属浪费带宽。
-        return {"ok": True, "count": total, "written": len(items)}
+        return _with_history({"ok": True, "count": total, "written": len(items)})
 
     card_raw = payload.card if isinstance(payload.card, dict) else {}
     try:
@@ -269,7 +331,7 @@ def save_card(
     # 只在日志里记条数，不记词条本身（敏感片源下日志也是外泄面）。
     log.info("lexicon upsert term_len=%d", len(str(card.get("term") or "")))
     note_actor_activity(request, session, "收录个人词库 1 张", category="edit")
-    return {"ok": True, "card": card, "count": len(lexicon_store.load_cards())}
+    return _with_history({"ok": True, "card": card, "count": len(lexicon_store.load_cards())})
 
 
 @router.delete("/api/lexicon/cards/{card_id}")
@@ -281,7 +343,7 @@ def delete_card(
     """删一张卡；返回删除后的剩余张数（不存在也算成功，幂等）。"""
     remaining = lexicon_store.delete_card(card_id)
     note_actor_activity(request, session, "删除个人词库 1 张", category="edit")
-    return {"ok": True, "deleted": card_id, "count": remaining}
+    return _with_history({"ok": True, "deleted": card_id, "count": remaining})
 
 
 @router.post("/api/lexicon/import")
@@ -358,6 +420,220 @@ def autofill_card(
         ) from exc
     note_actor_activity(request, session, "AI 补全个人词库 1 张", category="edit")
     return {"ok": True, **result, "sensitive": is_sensitive, "saved": False}
+
+
+@router.post("/api/lexicon/merge")
+def merge_cards(payload: MergeRequest, session: Session = Depends(get_session)) -> dict:
+    """原子合并两卡（一次读、一次写、一步撤销）。"""
+
+    def apply(cards, fillers, ignored, data):
+        keep, updated = lexicon_ops.merge_cards_in_place(cards, payload.keep_id, payload.drop_id)
+        return keep, True
+
+    try:
+        keep = lexicon_ops.mutate_store(apply, label="合并词条")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _with_history(
+        {
+            "ok": True,
+            "card": keep.to_dict(),
+            "count": len(lexicon_store.load_cards()),
+        }
+    )
+
+
+@router.post("/api/lexicon/batch-delete")
+def batch_delete(payload: BatchDeleteRequest, session: Session = Depends(get_session)) -> dict:
+    def apply(cards, fillers, ignored, data):
+        removed = lexicon_ops.batch_delete_cards(cards, payload.ids)
+        return removed, bool(removed)
+
+    try:
+        removed = lexicon_ops.mutate_store(apply, label="批量删除词条")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _with_history({"ok": True, "deleted": removed, "count": len(lexicon_store.load_cards())})
+
+
+@router.post("/api/lexicon/batch-tag")
+def batch_tag(payload: BatchTagRequest, session: Session = Depends(get_session)) -> dict:
+    def apply(cards, fillers, ignored, data):
+        changed = lexicon_ops.batch_tag_cards(
+            cards, payload.ids, add=payload.add_tags, remove=payload.remove_tags
+        )
+        return changed, bool(changed)
+
+    try:
+        changed = lexicon_ops.mutate_store(apply, label="批量打标签")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _with_history({"ok": True, "changed": changed, "count": len(changed)})
+
+
+@router.post("/api/lexicon/migrate-bracket-tags")
+def migrate_bracket_tags(session: Session = Depends(get_session)) -> dict:
+    def apply(cards, fillers, ignored, data):
+        changed = lexicon_ops.migrate_bracket_tags(cards)
+        return changed, bool(changed)
+
+    changed = lexicon_ops.mutate_store(apply, label="括号标签转正")
+    return _with_history({"ok": True, "changed": changed, "count": len(changed)})
+
+
+@router.post("/api/lexicon/undo")
+def undo_lexicon(session: Session = Depends(get_session)) -> dict:
+    result = lexicon_store.undo_change()
+    return _with_history({"ok": bool(result.get("ok")), "label": result.get("label", "")})
+
+
+@router.post("/api/lexicon/redo")
+def redo_lexicon(session: Session = Depends(get_session)) -> dict:
+    result = lexicon_store.redo_change()
+    return _with_history({"ok": bool(result.get("ok")), "label": result.get("label", "")})
+
+
+@router.post("/api/lexicon/family-suggestions")
+def family_suggestions(session: Session = Depends(get_session)) -> dict:
+    """零联网词族发现：按母词聚合的建议簇。"""
+
+    def read(cards, fillers, ignored, data):
+        return (lexicon_family.discover_family_suggestions(cards, ignored), False)
+
+    result = lexicon_ops.mutate_store(read, label="词族发现", record_history=False)
+    return {"ok": True, **result, "sensitive": _is_sensitive(session)}
+
+
+@router.get("/api/lexicon/family-tree")
+def family_tree(session: Session = Depends(get_session)) -> dict:
+    """词族树（母卡 / 子卡 / 横向关联）。"""
+    return {"ok": True, **lexicon_family.family_tree(lexicon_store.load_cards())}
+
+
+@router.post("/api/lexicon/family-link")
+def family_link(payload: FamilyLinkRequest, session: Session = Depends(get_session)) -> dict:
+    """词族关系写入（parent / related / batch / unparent / unrelate）。"""
+    action = payload.action.strip().lower()
+
+    def apply(cards, fillers, ignored, data):
+        if action == "parent":
+            lexicon_family.link_parent(cards, payload.a_id, payload.b_id)
+        elif action == "unparent":
+            lexicon_family.link_parent(cards, payload.a_id, "")
+        elif action == "related":
+            lexicon_family.link_related(cards, payload.a_id, payload.b_id)
+        elif action == "unrelate":
+            lexicon_family.link_related(cards, payload.a_id, payload.b_id, remove=True)
+        elif action == "batch":
+            lexicon_family.batch_group_family(cards, payload.parent_id, payload.child_ids)
+        else:
+            raise HTTPException(status_code=422, detail=f"不支持的操作：{payload.action}")
+        return True, True
+
+    labels = {
+        "parent": "设置词族母卡", "unparent": "解绑词族母卡",
+        "related": "建立词族关联", "unrelate": "移除词族关联",
+        "batch": "批量设为词族",
+    }
+    if action not in labels:
+        raise HTTPException(status_code=422, detail=f"不支持的操作：{payload.action}")
+    try:
+        lexicon_ops.mutate_store(apply, label=labels[action])
+    except lexicon_family.FamilyError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _with_history({"ok": True, "cards": _card_payload(lexicon_store.load_cards())})
+
+
+@router.post("/api/lexicon/family-ignore")
+def family_ignore(payload: FamilyIgnoreRequest, session: Session = Depends(get_session)) -> dict:
+    def apply(cards, fillers, ignored, data):
+        changed = lexicon_family.ignore_pair(ignored, payload.left_id, payload.right_id)
+        return changed, changed
+
+    lexicon_ops.mutate_store(apply, label="忽略词族建议")
+    return _with_history({"ok": True})
+
+
+@router.post("/api/lexicon/review/queue")
+def review_queue(payload: ReviewQueueRequest, session: Session = Depends(get_session)) -> dict:
+    """构建到期 / 范围队列：真正读 next_review_at，未到期卡不混入 due。"""
+    cards = lexicon_store.load_cards()
+    ids = lexicon_srs.build_due_queue(
+        cards,
+        scope=payload.scope,
+        limit=payload.limit,
+        tag=payload.tag,
+        source=payload.source,
+        family_id=payload.family_id,
+    )
+    index = {card.id: card for card in cards}
+    rows = []
+    now = time.time()
+    for card_id in ids:
+        card = index.get(card_id)
+        if not card:
+            continue
+        rows.append(
+            {
+                **card.to_dict(),
+                "preview": lexicon_srs.preview_intervals(card, now=now),
+                "srs": lexicon_srs.ensure_srs(card),
+            }
+        )
+    return {
+        "ok": True,
+        "items": rows,
+        "count": len(rows),
+        "scope": payload.scope,
+        "due_count": len(lexicon_srs.due_order(cards, now=now)),
+        "history": _history_block(),
+    }
+
+
+@router.post("/api/lexicon/review/grade")
+def review_grade(payload: ReviewGradeRequest, session: Session = Depends(get_session)) -> dict:
+    """单张评分落盘：返回更新后的单卡 + 统计（前端乐观更新，不全量重载）。"""
+
+    def apply(cards, fillers, ignored, data):
+        previous = payload.previous_state or None
+        lexicon_srs.apply_review(cards, payload.card_id, payload.grade, previous_state=previous)
+        return True, True
+
+    try:
+        lexicon_ops.mutate_store(apply, label="复习评分")
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="找不到词卡") from exc
+    card = next((c for c in lexicon_store.load_cards() if c.id == payload.card_id), None)
+    if card is None:
+        raise HTTPException(status_code=404, detail="找不到词卡")
+    return {
+        "ok": True,
+        "card": {**card.to_dict(), "preview": lexicon_srs.preview_intervals(card)},
+        "stats": lexicon_store.lexicon_stats(lexicon_store.load_cards()),
+        "history": _history_block(),
+    }
+
+
+@router.post("/api/lexicon/review/restore")
+def review_restore(payload: ReviewRestoreRequest, session: Session = Depends(get_session)) -> dict:
+    """撤回一次评分（Z）：用 previous_state 写回并落盘。"""
+
+    def apply(cards, fillers, ignored, data):
+        card = next((c for c in cards if c.id == payload.card_id), None)
+        if card is None:
+            return False, False
+        lexicon_srs.restore_state(card, payload.previous_state)
+        return True, True
+
+    lexicon_ops.mutate_store(apply, label="撤回复习评分")
+    card = next((c for c in lexicon_store.load_cards() if c.id == payload.card_id), None)
+    if card is None:
+        raise HTTPException(status_code=404, detail="找不到词卡")
+    return {
+        "ok": True,
+        "card": card.to_dict(),
+        "history": _history_block(),
+    }
 
 
 @router.post("/api/lexicon/near-forms")
