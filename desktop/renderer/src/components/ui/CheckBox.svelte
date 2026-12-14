@@ -22,6 +22,11 @@
 
   let {
     checked = $bindable(false),
+    /**
+     * 半选态（2026-12-14 / T4）：表头「全选」在「选中一部分」时要显示减号。
+     * 语义按 ARIA：`aria-checked="mixed"`，点一下仍然按 `checked` 的取反处理。
+     */
+    indeterminate = false,
     disabled = false,
     size = 'md',
     ariaLabel = undefined,
@@ -30,6 +35,7 @@
     ...rest
   }: {
     checked?: boolean;
+    indeterminate?: boolean;
     disabled?: boolean;
     /** `md` = 16px（默认）；`sm` = 13px（表头 / 紧凑行）。 */
     size?: 'md' | 'sm';
@@ -55,16 +61,19 @@
 <button
   type="button"
   class="ui-check ui-check-{size}"
-  class:on={checked}
+  class:on={checked || indeterminate}
+  class:mixed={indeterminate}
   role="checkbox"
-  aria-checked={checked}
+  aria-checked={indeterminate ? 'mixed' : checked}
   aria-label={ariaLabel}
   {disabled}
   {title}
   onclick={handleClick}
   {...rest}
 >
-  {#if checked}
+  {#if indeterminate}
+    <Icon name="minus" size={size === 'sm' ? 9 : 10} />
+  {:else if checked}
     <Icon name="check" size={size === 'sm' ? 9 : 10} />
   {/if}
 </button>
@@ -102,6 +111,11 @@
     transform: scale(0.92);
   }
   .ui-check.on {
+    background: var(--control-on);
+    border-color: var(--control-on);
+  }
+  /* 半选：同底色、只是把勾换成减号（用户一眼能看出「选了一部分」）。 */
+  .ui-check.mixed {
     background: var(--control-on);
     border-color: var(--control-on);
   }

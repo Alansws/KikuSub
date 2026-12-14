@@ -77,6 +77,14 @@ export interface StyleStats {
   recent_pass_rates: { media_name: string; pass_rate: number; recorded_at: number }[];
 }
 
+/** 撤销 / 重做状态（每个写接口都会附带）。 */
+export interface StyleHistory {
+  can_undo: boolean;
+  can_redo: boolean;
+  undo_label: string;
+  redo_label: string;
+}
+
 export interface StyleMemoryPayload {
   version: number;
   active_profile: string;
@@ -85,6 +93,7 @@ export interface StyleMemoryPayload {
   term_prefs: StyleTermPref[];
   film_metrics: StyleFilmMetric[];
   stats: StyleStats;
+  history?: StyleHistory;
   sensitive: boolean;
 }
 
@@ -98,6 +107,8 @@ export interface StyleCandidate {
 
 export interface StyleCandidatesPayload {
   lang: string;
+  /** 候选是按哪个分组去重的（空请求时后端回当前分组）。 */
+  profile?: string;
   candidates: StyleCandidate[];
   total: number;
   with_ai: number;
@@ -171,10 +182,35 @@ export function styleMemoryApi(req: StyleReq) {
       }>('/api/style-memory/mine', { method: 'POST', body: JSON.stringify(body) }),
 
     batchMoveStyle: (body: { ids: string[]; profile: string }) =>
-      req<{ ok: boolean; moved: number; profile: string }>('/api/style-memory/batch-move', {
-        method: 'POST',
-        body: JSON.stringify(body),
-      }),
+      req<{ ok: boolean; moved: number; profile: string; stats: StyleStats; history: StyleHistory }>(
+        '/api/style-memory/batch-move',
+        { method: 'POST', body: JSON.stringify(body) },
+      ),
+
+    /** 一次删除多条样本（一步撤销；前端批量条只发一次请求）。 */
+    batchDeleteStyle: (body: { ids: string[] }) =>
+      req<{ ok: boolean; deleted: number; stats: StyleStats; history: StyleHistory }>(
+        '/api/style-memory/batch-delete',
+        { method: 'POST', body: JSON.stringify(body) },
+      ),
+
+    /** 一次置顶 / 取消置顶多条样本（同样一步撤销）。 */
+    batchPinStyle: (body: { ids: string[]; pinned: boolean }) =>
+      req<{
+        ok: boolean;
+        pinned: boolean;
+        count: number;
+        stats: StyleStats;
+        history: StyleHistory;
+      }>('/api/style-memory/batch-pin', { method: 'POST', body: JSON.stringify(body) }),
+
+    /** 撤销 / 重做一步风格库写操作（空栈后端回 409）。 */
+    undoStyleMemory: () => req<StyleMemoryPayload & { undone: string }>('/api/style-memory/undo', {
+      method: 'POST',
+    }),
+    redoStyleMemory: () => req<StyleMemoryPayload & { redone: string }>('/api/style-memory/redo', {
+      method: 'POST',
+    }),
 
     dedupeStyle: (body: { remove_ids: string[]; profile?: string }) =>
       req<{ ok: boolean; deleted: number }>('/api/style-memory/dedupe', {
@@ -242,10 +278,19 @@ export function styleMemoryApi(req: StyleReq) {
         { method: 'DELETE' },
       ),
 
-    styleCandidates: (lang?: string) =>
-      req<StyleCandidatesPayload>(
-        `/api/style-memory/candidates${lang ? `?lang=${encodeURIComponent(lang)}` : ''}`,
-      ),
+    /**
+     * 收割候选（2026-12-14 / T3）。
+     *
+     * `profile` 决定「按哪个分组的已有样本去重」，`maxItems = 0` 表示**不截断**
+     * （收割抽屉要本片全部差异句；旧实现固定 60 条，长片永远收不全）。
+     */
+    styleCandidates: (lang?: string, profile?: string, maxItems = 0) => {
+      const params = new URLSearchParams();
+      if (lang) params.set('lang', lang);
+      if (profile) params.set('profile', profile);
+      params.set('max_items', String(Math.max(0, Math.trunc(maxItems))));
+      return req<StyleCandidatesPayload>(`/api/style-memory/candidates?${params.toString()}`);
+    },
 
     stylePreviewMatch: (body: { profile?: string; from_index?: number; to_index?: number }) =>
       req<{ preview: StylePreview; block: string }>('/api/style-memory/preview-match', {

@@ -90,7 +90,9 @@ test('N2 SelectControl：原生 select + 保留兼容类名钩子', () => {
 test('N3 CheckBox：勾选语义 + 照抄 QaPanel 的 .check 规格', () => {
   const text = source('CheckBox.svelte');
   assert.match(text, /role="checkbox"/, '必须是 checkbox 语义（不是 switch）');
-  assert.match(text, /aria-checked=\{checked\}/, '必须暴露 aria-checked');
+  // 2026-12-14（T4）：表头「全选」需要半选态，`aria-checked` 现在是
+  // `indeterminate ? 'mixed' : checked`——两种形态都必须挂在 button 上。
+  assert.match(text, /aria-checked=\{indeterminate \? 'mixed' : checked\}/, '必须暴露 aria-checked（含 mixed）');
   assert.ok(
     !/role="switch"/.test(text),
     'CheckBox 不许用 switch 语义（N1 与 N3 语义严格分开）',

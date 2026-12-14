@@ -33,8 +33,11 @@
     activeTermPrefs,
     closeStyleEdit,
     closeStyleImport,
+    copySelectedExamples,
     copyStyleEntry,
+    copyVisibleExamples,
     createStyleProfile,
+    deleteSelectedExamples,
     deleteStyleEntry,
     exportStyleMemory,
     importStyleTriplets,
@@ -45,7 +48,12 @@
     moveSelectedExamples,
     openStyleHarvest,
     openStyleImport,
+    pinSelectedExamples,
     recordCurrentPassRate,
+    redoStyleMemory,
+    selectStyleRange,
+    toggleStyleSelectAll,
+    undoStyleMemory,
     styleSources,
     toggleStyleSelect,
     removeStyleProfile,
@@ -61,7 +69,7 @@
     toggleStylePinned,
     visibleStyleExamples,
   } from '../lib/styleMemory.svelte';
-  import { nearDuplicates, siblingCount, STYLE_FILTER_LABELS, STYLE_SORT_LABELS, type StyleFilterKey, type StyleSortKey } from '../lib/styleList';
+  import { nearDuplicates, selectAllState, siblingCount, STYLE_FILTER_LABELS, STYLE_SORT_LABELS, type StyleFilterKey, type StyleSortKey } from '../lib/styleList';
   import { filmName } from '../lib/filmName';
   import { app } from '../lib/store.svelte';
   import type { StyleExample } from '../lib/api';
@@ -100,6 +108,14 @@
    * 继承了默认库，实际列表是空的（列表用 `activeExamples()`，统计用全库，两套口径）。
    */
   const pinnedCount = $derived(allActive.filter((row) => row.pinned).length);
+  /** 表头全选框的状态：全勾 / 半选 / 一个没勾（只按当前可见列表算）。 */
+  const selectState = $derived(
+    selectAllState(
+      examples.map((row) => row.id),
+      styleMemory.selectedIds,
+    ),
+  );
+  const history = $derived(styleMemory.history);
   const passPercent = $derived(Math.round(stats.avg_pass_rate * 100));
   const profileOptions = $derived(
     profiles.map((row) => ({ value: row.id, label: row.name, title: row.description || row.name })),
@@ -184,6 +200,19 @@
     if (ok) await removeStyleProfile(styleMemory.active);
   }
 
+  /** 批量删除：一次确认、一次请求、一步撤销。 */
+  async function removeSelected() {
+    const count = styleMemory.selectedIds.length;
+    if (!count) return;
+    const ok = await confirmSheet({
+      title: `删除选中的 ${count} 条样本？`,
+      message: '删除后不再参与动态召回。',
+      confirmLabel: `删除 ${count} 条`,
+      destructive: true,
+    });
+    if (ok) await deleteSelectedExamples();
+  }
+
   async function removeExample(row: StyleExample) {
     const ok = await confirmSheet({
       title: '删除这条对比样本？',
@@ -231,6 +260,26 @@
       <p class="lead">把你精修过的译文变成对比范本 · 翻译时会按「✓ 理想」对齐</p>
     </div>
     <div class="head-actions">
+      <MacButton
+        size="sm"
+        data-sty-undo
+        disabled={!history.can_undo}
+        title={history.can_undo ? `撤回：${history.undo_label || '上一步操作'}（⌘Z）` : '没有可撤回的操作'}
+        onclick={() => void undoStyleMemory()}
+      >
+        <Icon name="undo" size={11} />
+        撤回
+      </MacButton>
+      <MacButton
+        size="sm"
+        data-sty-redo
+        disabled={!history.can_redo}
+        title={history.can_redo ? `重做：${history.redo_label || '下一步操作'}（⇧⌘Z）` : '没有可重做的操作'}
+        onclick={() => void redoStyleMemory()}
+      >
+        <Icon name="redo" size={11} />
+        重做
+      </MacButton>
       {#if app.cues.length}
         <MacButton size="sm" data-sty-harvest title="从当前影片收割 AI 初译与终稿的差异句" onclick={() => void openStyleHarvest()}>
           <Icon name="sparkle" size={11} />
@@ -462,12 +511,52 @@
         {/each}
       </SelectControl>
     </label>
+    <MacButton
+      size="sm"
+      variant="ghost"
+      data-sty-copy-all
+      disabled={!examples.length}
+      title="把当前列表复制成「原文；AI 初译；我的理想译文」（发给外部 AI 挑选后可粘回「粘贴导入」）"
+      onclick={() => void copyVisibleExamples()}
+    >
+      <Icon name="copy" size={11} />
+      复制列表
+    </MacButton>
     <span class="count">{examples.length} / {allActive.length}</span>
   </section>
 
   {#if styleMemory.selectedIds.length}
     <div class="bulk-bar" data-sty-bulk>
       <span>已选 {styleMemory.selectedIds.length} 条</span>
+      <MacButton
+        size="sm"
+        variant="ghost"
+        data-sty-bulk-copy
+        title="复制已选（三列文本，可发给外部 AI）"
+        onclick={() => void copySelectedExamples()}
+      >
+        <Icon name="copy" size={11} />
+        复制
+      </MacButton>
+      <MacButton
+        size="sm"
+        variant="ghost"
+        data-sty-bulk-pin
+        title="把已选的设为黄金置顶（每批固定带入）"
+        onclick={() => void pinSelectedExamples(true)}
+      >
+        <Icon name="star" size={11} />
+        置顶
+      </MacButton>
+      <MacButton
+        size="sm"
+        variant="ghost"
+        data-sty-bulk-unpin
+        title="取消已选的黄金置顶"
+        onclick={() => void pinSelectedExamples(false)}
+      >
+        取消置顶
+      </MacButton>
       <SelectControl
         class="sort-select"
         selectClass="sty-move"
@@ -480,6 +569,16 @@
           <option value={profile.id}>移到「{profile.name}」</option>
         {/each}
       </SelectControl>
+      <MacButton
+        size="sm"
+        variant="ghost"
+        data-sty-bulk-del
+        title="删除已选（一次确认，一步撤销）"
+        onclick={() => void removeSelected()}
+      >
+        <Icon name="trash" size={11} />
+        删除
+      </MacButton>
       <MacButton size="sm" variant="ghost" onclick={clearStyleSelect}>取消选择</MacButton>
     </div>
   {/if}
@@ -499,7 +598,16 @@
     {:else}
       <div class="rows" role="list">
         <div class="row-head">
-          <span></span>
+          <label class="row-check" title="全选 / 取消全选（只作用于当前列表）">
+            <CheckBox
+              size="sm"
+              checked={selectState === 'all'}
+              indeterminate={selectState === 'some'}
+              ariaLabel={selectState === 'all' ? '取消全选' : '全选当前列表'}
+              data-sty-select-all
+              onclick={() => toggleStyleSelectAll()}
+            />
+          </label>
           <span>日语原文</span>
           <span>✕ AI 不理想</span>
           <span>✓ 我的理想译文</span>
@@ -514,11 +622,11 @@
             data-sty-row={row.id}
             role="listitem"
           >
-            <label class="row-check" title="勾选后可批量移到别的分组">
+            <label class="row-check" title="勾选后可批量复制 / 置顶 / 移动 / 删除（⇧ 点击连选）">
               <CheckBox
                 checked={styleMemory.selectedIds.includes(row.id)}
                 ariaLabel={`勾选「${row.jp}」`}
-                onclick={() => toggleStyleSelect(row.id)}
+                onclick={(e) => (e.shiftKey ? selectStyleRange(row.id) : toggleStyleSelect(row.id))}
               />
             </label>
             <div class="cell jp">

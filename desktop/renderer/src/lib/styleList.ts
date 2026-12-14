@@ -161,3 +161,78 @@ export function styleSources(rows: StyleExample[]): { source: string; count: num
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .map(([source, count]) => ({ source, count }));
 }
+
+
+/** 复制给外部 AI / 粘贴回库用的最小行形状（收割候选也满足它）。 */
+export interface StyleCopyRow {
+  jp: string;
+  bad_zh?: string;
+  good_zh: string;
+}
+
+/**
+ * 把若干条样本格式化成「每行一条」的复制文本（2026-12-14 / T3）。
+ *
+ * 格式就是后端 `parse_triplet_text()` 能吃的那一种，**严格互逆**：
+ *
+ * - 有反例：`原文；AI 初译；我的理想译文`（三列）；
+ * - 无反例：`原文；我的理想译文`（两列，后端按「两列 = 没有 AI 初译」解析）。
+ *
+ * 这样「复制出去 → 交给外部 AI 挑选 / 总结 → 粘回『粘贴导入』」是一个闭环：
+ * 中间不需要用户手工删序号、补分号，也不需要在两边各写一份格式约定。
+ * 分隔符固定全角分号：原文是日语、译文是中文，两边都不该出现 `；`，
+ * 比 Tab / 竖线更不容易被聊天窗口吃掉。
+ */
+export function formatStyleExamplesForCopy(rows: StyleCopyRow[]): string {
+  return rows
+    .map((row) => ({
+      jp: String(row.jp ?? '').trim(),
+      bad: String(row.bad_zh ?? '').trim(),
+      good: String(row.good_zh ?? '').trim(),
+    }))
+    .filter((row) => row.jp && row.good)
+    .map((row) => (row.bad ? `${row.jp}；${row.bad}；${row.good}` : `${row.jp}；${row.good}`))
+    .join('\n');
+}
+
+
+/**
+ * ⇧ 连选：把 `fromId` 到 `toId` 之间的**可见项**整段勾上或取消（2026-12-14 / T4）。
+ *
+ * 语义照文件系统：`target` 决定这一段是「全部选中」还是「全部取消」——按 Shift 点
+ * 一个未勾的行就是选中整段，点一个已勾的行就是取消整段。区间按**当前可见列表**算
+ * （筛选 / 搜索之后看到的那一批），不会误选看不见的样本。
+ *
+ * 找不到任一锚点时退回「只勾这一条」，与单击行为一致。
+ */
+export function idsInRange(
+  visibleIds: string[],
+  fromId: string,
+  toId: string,
+  select: boolean,
+  selected: string[],
+): string[] {
+  const from = visibleIds.indexOf(fromId);
+  const to = visibleIds.indexOf(toId);
+  const current = new Set(selected);
+  if (from < 0 || to < 0) {
+    if (select) current.add(toId);
+    else current.delete(toId);
+    return [...current];
+  }
+  const lo = Math.min(from, to);
+  const hi = Math.max(from, to);
+  for (let i = lo; i <= hi; i += 1) {
+    if (select) current.add(visibleIds[i]);
+    else current.delete(visibleIds[i]);
+  }
+  return [...current];
+}
+
+/** 表头全选的状态：`all` 全勾、`some` 半选、`none` 一个都没勾。 */
+export function selectAllState(visibleIds: string[], selected: string[]): 'all' | 'some' | 'none' {
+  if (!visibleIds.length) return 'none';
+  const picked = visibleIds.filter((id) => selected.includes(id)).length;
+  if (picked === 0) return 'none';
+  return picked === visibleIds.length ? 'all' : 'some';
+}

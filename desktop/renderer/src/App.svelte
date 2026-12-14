@@ -67,7 +67,7 @@
   import { openPunctPanel } from './lib/punctuationPanel.svelte';
   import { openFillerPanel } from './lib/fillerClean.svelte';
   import { openLexiconCapture, openLexiconLookup } from './lib/lexicon.svelte';
-  import { openStyleCapture } from './lib/styleMemory.svelte';
+  import { openStyleCapture, redoStyleMemory, undoStyleMemory } from './lib/styleMemory.svelte';
   import FillerCleanSheet from './components/review/FillerCleanSheet.svelte';
   import MonitorSourcePanel from './components/review/MonitorSourcePanel.svelte';
   import LexiconCaptureSheet from './components/review/LexiconCaptureSheet.svelte';
@@ -390,6 +390,13 @@
    * 这里补一次重读（标记不在 cue 快照的返回体里）。
    */
   function historyStep(kind: 'undo' | 'redo') {
+    // 风格校准库是**跨影片的全局资产**，有自己的 50 步快照栈
+    // （`core/translation_style_history.py`）：在它那一页按 ⌘Z / ⇧⌘Z 必须撤风格库，
+    // 而不是去撤核对台字幕（那里此刻根本没有「当前句」）。
+    if (app.view === 'style') {
+      void (kind === 'undo' ? undoStyleMemory() : redoStyleMemory());
+      return;
+    }
     if (kind === 'undo') undo();
     else redo();
     void loadChapters(true);
