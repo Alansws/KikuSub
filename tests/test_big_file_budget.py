@@ -210,11 +210,11 @@ BUDGET = {
     #              原 `escapeRegExp` 删除）、toast 文案净化与计时器适配搬进 `lib/toast.ts`；
     #              再用腾出的行数接线 `setView(view, {recordHistory})` + `leaveView()`
     #              + `recordViewVisit()`。实测 2988 → 2986，预算随实测下调。
-        # 2026-12-14（T6）：译文平行轨整块（loadTranslations / 切换轨 / undo / delete /
-    #              updateTranslation 等）搬进 `lib/translations.svelte.ts`，store 通过
-    #              bridge 注册 `app/play/toast/refreshCues` 等回调并原样再导出；
-    #              实测 2980 → 2822，预算按实测下调。
-    "desktop/renderer/src/lib/store.svelte.ts": 2822,
+    # 2026-12-14（T6）：译文平行轨整块搬进 `lib/translations.svelte.ts`，导出面板状态与
+    #              `setExport*` / `startExport` 动作搬进 `lib/exportStore.svelte.ts`，
+    #              本机 TTS 状态与动作搬进 `lib/ttsStore.svelte.ts`（store 通过 bridge
+    #              注入依赖并原样再导出，组件 import 路径不变）。实测 2980 → 2822 → 2141。
+    "desktop/renderer/src/lib/store.svelte.ts": 2141,
     "desktop/renderer/src/views/ReviewView.svelte": 1769,
 }
 

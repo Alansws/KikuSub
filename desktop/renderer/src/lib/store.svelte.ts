@@ -14,18 +14,7 @@ import {
   type CueHistoryItem,
   type CueSnapshot,
   type EngineInfo,
-  type ExportAspect,
-  type ExportCodec,
-  type ExportColorSpace,
-  type ExportEncoderEngine,
-  type ExportFitMode,
-  type ExportPerformance,
-  type ExportOptionsPayload,
-  type ExportPreset,
-  type ExportRateControl,
-  type ExportPlan,
   type ExportResult,
-  type ExportStyleOptions,
   type DraftInfo,
   type JobSnapshot,
   type MediaInfo,
@@ -34,26 +23,125 @@ import {
   type ReviewBookmark,
   type ReviewSource,
   type SettingsPayload,
-  type SubtitleStylePayload,
   type TrackMode,
   type TranslationTrack,
-  type TtsDownloadStatus,
   type UncertainFlag,
   type CueExportOptions,
-  type TtsEngineInfo,
-  type TtsVoiceInfo,
-  ttsAudioUrl,
 } from './api';
 import { aiBridge } from './aiBridge';
 import { vocalSeparation } from './vocalSeparation.svelte';
 import { vocalSeparationFields } from './transcribeDefaults';
-import { estimateState, invalidateEstimate } from './estimateState.svelte';
 import { applyRebasedBases } from './translationBase';
 import { cleanToastText, createToast, toastClearTimer, toastSetTimer } from './toast';
 import { escapeRe } from './findMatches';
 import { clampSelectedIndex } from './selection';
-import { exporter, initialExportStyle, resetExportProgress } from './exportStore.svelte';
-export { exporter };
+import {
+  exporter,
+  resetExportProgress,
+  resetExportCoalesce,
+  loadExportOptions,
+  loadExportStyles,
+  saveExportStyle,
+  applyExportStylePreset,
+  updateExportStyle,
+  resetExportStyle,
+  currentExportUiState,
+  applyServerExportUi,
+  syncClientState,
+  editExportUi,
+  setExportMode,
+  setExportTrack,
+  setExportLang,
+  setExportResolution,
+  setExportChapters,
+  setExportSplitByChapter,
+  setExportClip,
+  syncExportClipSilent,
+  setExportSrt,
+  setExportOutDir,
+  setExportAspect,
+  setExportFitMode,
+  setExportColorSpace,
+  scheduleExportPlan,
+  refreshExportPlan,
+  resetExportPanel,
+  startExport,
+  cancelExport,
+  registerExportBridge,
+} from './exportStore.svelte';
+export {
+  exporter,
+  loadExportOptions,
+  loadExportStyles,
+  saveExportStyle,
+  applyExportStylePreset,
+  updateExportStyle,
+  resetExportStyle,
+  currentExportUiState,
+  syncClientState,
+  editExportUi,
+  setExportMode,
+  setExportTrack,
+  setExportLang,
+  setExportResolution,
+  setExportChapters,
+  setExportSplitByChapter,
+  setExportClip,
+  syncExportClipSilent,
+  setExportSrt,
+  setExportOutDir,
+  setExportAspect,
+  setExportFitMode,
+  setExportColorSpace,
+  scheduleExportPlan,
+  refreshExportPlan,
+  resetExportPanel,
+  startExport,
+  cancelExport,
+};
+import {
+  tts,
+  stopTts,
+  ttsVoice,
+  cloneEngineReady,
+  loadTtsVoices,
+  setTtsVoiceId,
+  setTtsDefaultKind,
+  setTtsDefaultVoiceId,
+  setTtsSpeed,
+  speakCue,
+  previewTtsVoice,
+  speakTextTagged,
+  downloadTtsModel,
+  uploadTtsVoice,
+  uploadTtsVoices,
+  extractTtsVoiceFromCue,
+  renameTtsVoice,
+  updateTtsRefText,
+  deleteTtsVoice,
+  registerTtsBridge,
+} from './ttsStore.svelte';
+export {
+  tts,
+  stopTts,
+  ttsVoice,
+  cloneEngineReady,
+  loadTtsVoices,
+  setTtsVoiceId,
+  setTtsDefaultKind,
+  setTtsDefaultVoiceId,
+  setTtsSpeed,
+  speakCue,
+  previewTtsVoice,
+  speakTextTagged,
+  downloadTtsModel,
+  uploadTtsVoice,
+  uploadTtsVoices,
+  extractTtsVoiceFromCue,
+  renameTtsVoice,
+  updateTtsRefText,
+  deleteTtsVoice,
+};
 import {
   loadTranslations, setTrackMode, setTrackLang, translationAt, isTranslationStale,
   translationPendingCounts, undoTranslation, deleteTranslation, updateTranslation,
@@ -63,7 +151,6 @@ export { loadTranslations, setTrackMode, setTrackLang, translationAt, isTranslat
 import { leaveView, recordViewVisit } from './viewHistory.svelte';
 import * as styleBridge from './styleBridge.svelte';
 import { describeRestoreReport, makeOfflineRecord } from './sessionResume';
-import * as ttsPrefs from './ttsPrefs';
 import type { SliceRequest } from './transcribeSlice';
 import {
   dualSelectionError,
@@ -75,33 +162,8 @@ import {
   reduceDownload,
   type DownloadProgress,
 } from './downloadState';
-import { clipCaption, isFullClip, normalizeClip, type ClipScope } from './clipRange';
 import { cuesWithIds, type ReplaceAllCue } from './replaceAllCues';
-import {
-  exportAspectLabel,
-  exportColorSpaceLabel,
-  exportFitModeLabel,
-  exportModeLabel,
-  exportResolutionLabel,
-  exportTrackLabel,
-  shortPath,
-} from './exportLabels';
-import {
-  buildExportJobPayload,
-  describeStyleChange,
-  exportStylePresetLabel,
-  exportUiStatesEqual,
-  patchExportFromServer,
-  previewCanvasSize,
-  type ExportUiState,
-} from './exportHelpers';
 export type { ExportUiState } from './exportHelpers';
-import {
-  DEFAULT_EXPORT_STYLE,
-  readSavedExportStyle,
-  resolveDefaultStyle,
-  saveExportStyleLocal,
-} from './exportStorage';
 import { optimisticTranscribeJob, rangeDoneText } from './transcribeJob';
 import type { ThemeId } from './themes';
 import { changedParamValues, mergeParamValues, readSavedTuning } from './tuning';
@@ -374,7 +436,7 @@ export async function toggleCueHistory(open?: boolean) {
 
 /** 点历史里的任意一步，直接回到那个状态。 */
 export async function jumpCueHistory(index: number) {
-  exportCoalesce = null;
+  resetExportCoalesce();
   try {
     const data = await api.jumpCueHistory(index);
     applyCueSnapshot(data, { applyClientState: true });
@@ -578,352 +640,8 @@ export async function replaceAllInTracks(
 // 「添加空字幕」的动作搬到了独立文件（落点判定 + 请求 + 焦点），这里只再导出，
 // 既有调用方（App.svelte 的 ⌘↩、右键菜单）不必改 import 路径。
 
-// ---------------------------------------------------------------------------
-// 本机 TTS：系统 say（零显存兜底）+ OmniVoice 零样本克隆
-// ---------------------------------------------------------------------------
 
-// 朗读偏好的初始化与迁移在 `lib/ttsPrefs.ts`（纯函数，可脱浏览器测试）。
-const prefs = {
-  getItem: (key: string) => (typeof localStorage !== 'undefined' ? localStorage.getItem(key) : null),
-};
-const initialTtsSpeed = () => ttsPrefs.initialTtsSpeed(prefs);
-const initialTtsVoiceId = () => ttsPrefs.initialTtsVoiceId(prefs);
-const initialTtsDefaultKind = () => ttsPrefs.initialTtsDefaultKind(prefs);
-const initialTtsDefaultVoiceId = () => ttsPrefs.initialTtsDefaultVoiceId(prefs);
-const clampSpeed = ttsPrefs.clampSpeed;
-
-export const tts = $state({
-  loaded: false,
-  available: false,
-  system: [] as TtsVoiceInfo[],
-  custom: [] as TtsVoiceInfo[],
-  voiceId: initialTtsVoiceId(),
-  speed: initialTtsSpeed(),
-  /** 设置页的默认朗读偏好；空字符串表示跟随当前选中的音色。 */
-  defaultKind: initialTtsDefaultKind(),
-  defaultVoiceId: initialTtsDefaultVoiceId(),
-  /** 克隆音色资产目录（outputs/voices），音色库的「在访达中打开」。 */
-  voicesDir: '',
-  engine: null as TtsEngineInfo | null,
-  download: null as TtsDownloadStatus | null,
-  loading: false,
-  playing: false,
-  /** 正在朗读 / 生成的是哪一条字幕；-1 = 音色试听，-2 = 调用方用 `tag` 标记的非字幕文本 */
-  index: -1,
-  /**
-   * 非字幕文本的播放标识（第二引擎复核卡片的「朗读对照」用）。
-   * 空串 = 按字幕下标朗读（字幕表 / TTS 卡片）。
-   */
-  tag: '',
-  filename: '',
-  error: '',
-});
-
-let ttsAudio: HTMLAudioElement | null = null;
-/** 防止「点了 A，又点 B」时 A 的慢请求回来把 B 的播放顶掉。 */
-let ttsSeq = 0;
-let ttsPollTimer: ReturnType<typeof setInterval> | null = null;
-
-function ttsAudioEl(): HTMLAudioElement {
-  if (!ttsAudio) {
-    ttsAudio = new Audio();
-    ttsAudio.preload = 'auto';
-    ttsAudio.onended = () => {
-      tts.playing = false;
-    };
-    ttsAudio.onerror = () => {
-      tts.playing = false;
-      tts.error = '音频播放失败';
-    };
-  }
-  return ttsAudio;
-}
-
-export function stopTts() {
-  ttsSeq += 1;
-  if (ttsAudio) {
-    ttsAudio.pause();
-    try {
-      ttsAudio.currentTime = 0;
-    } catch {
-      /* 还没 loadedmetadata 时忽略 */
-    }
-  }
-  tts.playing = false;
-  tts.loading = false;
-  tts.tag = '';
-}
-
-/** 当前选中的音色（找不到时返回 null，界面据此提示「音色已失效」）。 */
-export function ttsVoice(): TtsVoiceInfo | null {
-  return (
-    tts.custom.find((voice) => voice.id === tts.voiceId) ||
-    tts.system.find((voice) => voice.id === tts.voiceId) ||
-    null
-  );
-}
-
-/** 克隆模型是否真的可用（依赖装了 + 权重下了）。 */
-export function cloneEngineReady(): boolean {
-  return Boolean(tts.engine?.installed && tts.engine?.package_installed);
-}
-
-export async function loadTtsVoices() {
-  if (!app.connected) return;
-  try {
-    const data = await api.ttsVoices();
-    tts.available = data.available;
-    tts.system = data.system;
-    tts.custom = data.custom;
-    tts.engine = data.engine;
-    tts.download = data.engine.download;
-    tts.voicesDir = data.voices_dir || '';
-    const known = [...data.system, ...data.custom].some((voice) => voice.id === tts.voiceId);
-    if (!known) {
-      // 默认偏好是克隆音色时，优先用用户保存的默认音色；没有就取最近一个。
-      // 克隆音色还不存在就老实退回系统语音，不能让 TTS 变成“没有音色”。
-      const preferred =
-        tts.defaultKind === 'clone'
-          ? data.custom.find((voice) => voice.id === tts.defaultVoiceId)?.id ||
-            data.custom[0]?.id ||
-            ''
-          : '';
-      tts.voiceId =
-        preferred || data.default || data.system[0]?.id || data.custom[0]?.id || '';
-    }
-    localStorage.setItem('kikusub.ttsVoiceId', tts.voiceId);
-    tts.loaded = true;
-  } catch {
-    tts.available = false;
-    tts.loaded = true;
-  }
-}
-
-export function setTtsVoiceId(voiceId: string) {
-  tts.voiceId = voiceId;
-  localStorage.setItem('kikusub.ttsVoiceId', voiceId);
-  stopTts();
-}
-
-/**
- * 设置页切换默认朗读偏好。
- *
- * 切换后立刻把当前音色也换过去，否则用户会看到「默认设为克隆音色」但
- * TTS 面板仍选着 Kyoko，以为设置没生效。没有克隆音色时保留偏好，
- * 等用户建好音色后下次启动自动生效。
- */
-export function setTtsDefaultKind(kind: 'system' | 'clone') {
-  tts.defaultKind = kind === 'clone' ? 'clone' : 'system';
-  localStorage.setItem('kikusub.ttsDefaultKind', tts.defaultKind);
-  if (tts.defaultKind === 'clone') {
-    const target =
-      tts.custom.find((voice) => voice.id === tts.defaultVoiceId) || tts.custom[0];
-    if (target) setTtsVoiceId(target.id);
-    else stopTts();
-  } else {
-    const target = tts.system[0];
-    if (target) setTtsVoiceId(target.id);
-  }
-}
-
-/** 把某个克隆音色设为默认（音色库里的「设为默认」）。 */
-export function setTtsDefaultVoiceId(voiceId: string) {
-  if (!voiceId) {
-    tts.defaultVoiceId = '';
-    localStorage.removeItem('kikusub.ttsDefaultVoiceId');
-    return;
-  }
-  const voice = tts.custom.find((item) => item.id === voiceId);
-  if (!voice) return;
-  tts.defaultKind = 'clone';
-  tts.defaultVoiceId = voice.id;
-  localStorage.setItem('kikusub.ttsDefaultKind', 'clone');
-  localStorage.setItem('kikusub.ttsDefaultVoiceId', voice.id);
-  setTtsVoiceId(voice.id);
-}
-
-export function setTtsSpeed(speed: number) {
-  tts.speed = clampSpeed(speed);
-  localStorage.setItem('kikusub.ttsSpeed', String(tts.speed));
-  stopTts();
-}
-
-/** 朗读某一条字幕。再点一次同一条 = 停止。 */
-export async function speakCue(index: number) {
-  const cue = app.cues[index];
-  if (!cue) return;
-  if (tts.playing && tts.index === index) {
-    stopTts();
-    return;
-  }
-  await speakText(cue.text, index);
-}
-
-/** 音色管理里的「试听」：优先读当前句，没有字幕时用固定样例。 */
-export async function previewTtsVoice() {
-  if (tts.playing && tts.index === -1 && !tts.tag) {
-    stopTts();
-    return;
-  }
-  const selected = app.cues[play.selected];
-  const sample = selected?.text?.trim() || 'こんにちは。これは音色のテストです。';
-  await speakText(sample, -1);
-}
-
-/**
- * 朗读任意一段文本（「另一引擎复核」的 TTS 对照）。
- *
- * `tag` 由调用方给（例如 `so:3:alt`），界面据此判断哪个按钮在播；
- * `index=-2` 是「这段文字不属于字幕表」的哨兵，避免被字幕卡片当成当前句。
- */
-export async function speakTextTagged(text: string, tag: string) {
-  await speakText(text, -2, tag);
-}
-
-async function speakText(rawText: string, index: number, tag = '') {
-  const text = (rawText || '').trim();
-  if (!text) {
-    toast('这句没有文本，先输入日文再朗读', 'warn');
-    return;
-  }
-  const voice = ttsVoice();
-  if (!voice) {
-    toast('还没有可用音色，请先选择系统音色或新建克隆音色', 'warn');
-    return;
-  }
-  if (voice.kind === 'clone' && !cloneEngineReady()) {
-    toast('克隆模型还没就绪：先点「下载克隆模型」，或改用系统语音', 'warn');
-    return;
-  }
-  const audio = ttsAudioEl();
-  stopTts();
-  const seq = ++ttsSeq;
-  tts.loading = true;
-  tts.index = index;
-  tts.tag = tag;
-  tts.error = '';
-  try {
-    const result = await api.synthesizeTts({
-      text,
-      voice_id: voice.id,
-      speed: tts.speed,
-    });
-    if (seq !== ttsSeq) return;
-    tts.filename = result.filename;
-    audio.src = ttsAudioUrl(result.filename);
-    await audio.play();
-    if (seq !== ttsSeq) {
-      audio.pause();
-      return;
-    }
-    tts.playing = true;
-  } catch (err) {
-    if (seq === ttsSeq) {
-      tts.error = (err as Error).message;
-      toast(`TTS 失败：${(err as Error).message}`, 'error');
-    }
-  } finally {
-    if (seq === ttsSeq) tts.loading = false;
-  }
-}
-
-/** 下载 OmniVoice 权重（约 3.3GB），期间轮询进度并刷新音色列表。 */
-export async function downloadTtsModel() {
-  try {
-    tts.download = await api.downloadTtsModel();
-  } catch (err) {
-    toast(`启动下载失败：${(err as Error).message}`, 'error');
-    return;
-  }
-  if (ttsPollTimer) clearInterval(ttsPollTimer);
-  ttsPollTimer = setInterval(async () => {
-    try {
-      const status = await api.ttsModelStatus();
-      tts.download = status;
-      if (status.status === 'done' || status.status === 'error') {
-        if (ttsPollTimer) clearInterval(ttsPollTimer);
-        ttsPollTimer = null;
-        if (status.status === 'done') {
-          toast('克隆模型已就绪，可以试听日文效果了', 'info');
-        } else {
-          toast(`模型下载失败：${status.error || '未知错误'}`, 'error');
-        }
-        await loadTtsVoices();
-      }
-    } catch {
-      /* 轮询失败下一轮再试 */
-    }
-  }, 1500);
-}
-
-export async function uploadTtsVoice(name: string, path: string, refText = '') {
-  const voice = await api.uploadTtsVoice({ path, name, ref_text: refText });
-  await loadTtsVoices();
-  setTtsVoiceId(voice.id);
-  toast(`已保存音色「${voice.name}」`, 'info');
-  return voice;
-}
-
-/**
- * 一次上传多段参考音频：每段独立存成一个音色（OmniVoice 的克隆单位就是
- * 一段 3–10 秒的参考音频，不能把多段拼成同一个 embedding）。
- */
-export async function uploadTtsVoices(
-  paths: string[],
-  onProgress?: (done: number, total: number, name: string) => void,
-) {
-  const created: TtsVoiceInfo[] = [];
-  try {
-    for (let i = 0; i < paths.length; i += 1) {
-      const path = paths[i];
-      const name = path.split('/').pop()?.replace(/\.[^.]+$/, '') || '新音色';
-      onProgress?.(i, paths.length, name);
-      created.push(await api.uploadTtsVoice({ path, name }));
-      onProgress?.(i + 1, paths.length, name);
-    }
-  } finally {
-    // 中途失败也要把已经建好的音色刷出来，不能让界面上看不到它们。
-    await loadTtsVoices();
-    if (created.length) setTtsVoiceId(created[created.length - 1].id);
-  }
-  return created;
-}
-
-/** 从某句字幕在视频里的区间切出声线，建立克隆音色。 */
-export async function extractTtsVoiceFromCue(index: number, name: string, refText = '') {
-  const cue = app.cues[index];
-  if (!cue) throw new Error('这句字幕不存在');
-  if (!app.media) throw new Error('还没有导入视频，无法切片');
-  const voice = await api.extractTtsVoice({
-    media_id: app.media.id,
-    start: cue.start,
-    end: cue.end,
-    name,
-    text: (refText || cue.text).trim(),
-  });
-  await loadTtsVoices();
-  setTtsVoiceId(voice.id);
-  toast(`已从这句提取音色「${voice.name}」`, 'info');
-  return voice;
-}
-
-export async function renameTtsVoice(voiceId: string, name: string) {
-  const voice = await api.renameTtsVoice(voiceId, name);
-  await loadTtsVoices();
-  setTtsVoiceId(voice.id);
-  return voice;
-}
-
-export async function updateTtsRefText(voiceId: string, refText: string) {
-  const voice = await api.updateTtsRefText(voiceId, refText);
-  await loadTtsVoices();
-  return voice;
-}
-
-export async function deleteTtsVoice(voiceId: string) {
-  await api.deleteTtsVoice(voiceId);
-  await loadTtsVoices();
-}
+// TTS 状态与动作在 `lib/ttsStore.svelte.ts`，这里统一再导出。
 
 /** 调参状态：schema 来自 /api/params，values 按引擎分开存并落 localStorage。 */
 export const tuning = $state({
@@ -1418,420 +1136,8 @@ export async function startProxyJob(mediaId?: string, notify = true) {
 // 成片导出
 // ---------------------------------------------------------------------------
 
-let exportPlanTimer: number | undefined;
-let exportPlanSeq = 0;
 
-export async function loadExportOptions(force = false) {
-  if (!app.connected) return;
-  if (exporter.optionsLoaded && !force) return;
-  try {
-    exporter.options = await api.exportOptions();
-    exporter.optionsLoaded = true;
-  } catch (err) {
-    exporter.planError = (err as Error).message;
-  }
-}
-
-/** 样式预设与可用字体（字体是否可用必须由后端探测）。 */
-export async function loadExportStyles(force = false) {
-  if (!app.connected) return;
-  if (exporter.stylesLoaded && !force) return;
-  try {
-    const data = await api.exportStyles();
-    exporter.styles = data;
-    exporter.stylesLoaded = true;
-    exporter.styleError = '';
-    if (!initialExportStyle.saved && data.default) {
-      exporter.style = { ...data.default };
-    }
-    const font = data.fonts.find((item) => item.key === exporter.style.font);
-    if (!font?.available) {
-      const fallback = data.fonts.find((item) => item.available);
-      if (fallback) exporter.style.font = fallback.key;
-    }
-    // 样式默认值来自后端（字体可用性 / 预设），让服务端基线也知道当前值，
-    // 第一次调字号时 ⌘Z 才能退回正确的起点。
-    syncClientState(false);
-  } catch (err) {
-    exporter.styleError = (err as Error).message;
-  }
-}
-
-export function saveExportStyle() {
-  saveExportStyleLocal(exporter.style);
-}
-
-export function applyExportStylePreset(key: string) {
-  const preset = exporter.styles?.presets.find((item) => item.key === key);
-  if (!preset) return;
-  editExportUi(
-    'style.preset',
-    (_from, to) => `套用样式「${exportStylePresetLabel(to.style.preset, exporter.styles)}」`,
-    () => {
-      exporter.style = { ...preset.style };
-      saveExportStyle();
-    },
-  );
-}
-
-/** 手动微调任意样式字段；不再等同于任何预设。 */
-export function updateExportStyle(patch: Partial<SubtitleStylePayload>) {
-  const keys = Object.keys(patch) as (keyof SubtitleStylePayload)[];
-  editExportUi(
-    keys.length === 1 ? `style.${keys[0]}` : 'style.multi',
-    (from, to) => describeStyleChange(from.style, to.style, keys, exporter.styles),
-    () => {
-      exporter.style = { ...exporter.style, ...patch, preset: patch.preset ?? 'custom' };
-      saveExportStyle();
-    },
-  );
-}
-
-/** 恢复出厂样式（预设优先，缺省回后端给的 default）。 */
-export function resetExportStyle() {
-  const next = resolveDefaultStyle(exporter.styles);
-  if (!next) return;
-  editExportUi('style.reset', () => '恢复默认样式', () => {
-    exporter.style = next;
-    saveExportStyle();
-  });
-}
-
-/** 同一根滑杆 / 颜色盘连续输入多久算「一次调整」。 */
-const UI_COALESCE_SECONDS = 1.2;
-
-let exportCoalesce: { kind: string; base: ExportUiState; at: number } | null = null;
-
-export function currentExportUiState(): ExportUiState {
-  return {
-    mode: exporter.mode,
-    track: exporter.track,
-    lang: exporter.lang,
-    resolution: exporter.resolution,
-    preset: exporter.preset,
-    rateControl: exporter.rateControl,
-    quality: exporter.quality,
-    bitrateKbps: exporter.bitrateKbps,
-    engine: exporter.engine,
-    aspect: exporter.aspect,
-    fitMode: exporter.fitMode,
-    codec: exporter.codec,
-    colorSpace: exporter.colorSpace,
-    performance: exporter.performance,
-    exportSrt: exporter.exportSrt,
-    writeChapters: exporter.writeChapters,
-    splitByChapter: exporter.splitByChapter,
-    outputName: exporter.outputName,
-    fpsMode: exporter.fpsMode,
-    cfr: exporter.cfr,
-    container: exporter.container,
-    audioTrack: exporter.audioTrack,
-    audioCodec: exporter.audioCodec,
-    outDir: exporter.outDir,
-    style: { ...exporter.style },
-    clip: { ...exporter.clip },
-  };
-}
-
-/** 撤销 / 重做 / 历史跳转时恢复导出面板；只写状态，不再压历史。 */
-function applyServerExportUi(raw: Record<string, any> | null | undefined) {
-  if (!patchExportFromServer(exporter, raw, app.media?.duration || 0)) return;
-  exportCoalesce = null;
-  saveExportStyle();
-}
-
-/** 静默同步渲染层本地状态（导出设置 / AI 草稿）到服务端，不产生历史步骤。 */
-export function syncClientState(record = false, label = "同步工作区状态") {
-  if (!app.connected) return;
-  void api
-    .historyCheckpoint({
-      label,
-      export_ui: currentExportUiState(),
-      ai_draft: aiBridge.currentDraft(),
-      record,
-    })
-    .catch(() => {
-      /* 同步失败不影响本地编辑；下一次动作会再带上完整状态 */
-    });
-}
-
-/** 把一次导出设置改动记进统一历史。请求不阻塞界面；服务端负责合并连续滑动。 */
-function checkpointExportUi(label: string, kind: string) {
-  void api
-    .historyCheckpoint({
-      label,
-      export_ui: currentExportUiState(),
-      ai_draft: aiBridge.currentDraft(),
-      coalesce: kind,
-    })
-    .then(applyHistoryMeta)
-    .catch(() => {
-      /* 历史提交失败不挡住导出设置本身；下一动会再提交一次完整状态 */
-    });
-}
-
-/**
- * 执行一次导出设置改动并记入统一历史。
- *
- * `labeler(from, to)` 用改动前后的完整快照生成「这一步做了什么」。同一根滑杆的
- * 连续 `input` 事件会在 1.2 秒内合并成一步，否则拖一次字号会塞进二三十条历史。
- */
-export function editExportUi(
-  kind: string,
-  labeler: (from: ExportUiState, to: ExportUiState) => string,
-  mutate: () => void,
-) {
-  const before = currentExportUiState();
-  mutate();
-  const after = currentExportUiState();
-  // 没有实际变化（例如重复点同一个预设）不压历史
-  if (exportUiStatesEqual(before, after)) return;
-
-  const now = Date.now() / 1000;
-  if (
-    !exportCoalesce ||
-    exportCoalesce.kind !== kind ||
-    now - exportCoalesce.at > UI_COALESCE_SECONDS
-  ) {
-    exportCoalesce = { kind, base: before, at: now };
-  } else {
-    exportCoalesce.at = now;
-  }
-  checkpointExportUi(labeler(exportCoalesce.base, after), kind);
-}
-
-// ---- 导出交付参数（全部走历史，界面不得直接改 exporter.xxx） ----------------
-
-export function setExportMode(mode: ExportUiState['mode']) {
-  editExportUi(
-    'mode',
-    (from, to) => `导出形式 ${exportModeLabel(from.mode)} → ${exportModeLabel(to.mode)}`,
-    () => {
-      exporter.mode = mode;
-    },
-  );
-}
-
-export function setExportTrack(track: ExportUiState['track']) {
-  editExportUi(
-    'track',
-    (from, to) => `字幕轨 ${exportTrackLabel(from.track)} → ${exportTrackLabel(to.track)}`,
-    () => {
-      exporter.track = track;
-    },
-  );
-}
-
-export function setExportLang(lang: string) {
-  editExportUi(
-    'lang',
-    (from, to) => `译文语种 ${from.lang} → ${to.lang}`,
-    () => {
-      exporter.lang = lang;
-    },
-  );
-}
-
-export function setExportResolution(resolution: ExportUiState['resolution']) {
-  editExportUi(
-    'resolution',
-    (from, to) => `分辨率 ${exportResolutionLabel(from.resolution)} → ${exportResolutionLabel(to.resolution)}`,
-    () => {
-      exporter.resolution = resolution;
-      invalidateEstimate();
-    },
-  );
-}
-
-export function setExportChapters(enabled: boolean) {
-  editExportUi(
-    'chapters',
-    (from, to) => `写入章节标记 ${from.writeChapters ? '开' : '关'} → ${to.writeChapters ? '开' : '关'}`,
-    () => {
-      exporter.writeChapters = enabled;
-    },
-  );
-}
-
-export function setExportSplitByChapter(enabled: boolean) {
-  editExportUi(
-    'splitByChapter',
-    (from, to) => `按章拆分 ${from.splitByChapter ? '开' : '关'} → ${to.splitByChapter ? '开' : '关'}`,
-    () => {
-      exporter.splitByChapter = enabled;
-    },
-  );
-}
-
-/**
- * 处理 / 导出范围（全片 / 章节区间 / 自定义）。**润色、翻译、导出共用这一份**，
- * 所以它进统一历史：⌘Z 会把三处的范围一起退回上一步。
- */
-export function setExportClip(scope: ClipScope) {
-  const next = isFullClip(scope) ? { start: 0, end: 0, label: '' } : normalizeClip(scope, app.media?.duration || 0);
-  editExportUi(
-    'clip',
-    (from, to) => `处理范围 ${clipCaption(from.clip)} → ${clipCaption(to.clip)}`,
-    () => {
-      exporter.clip = next;
-    },
-  );
-  // 范围变了，规格卡 / 时长 / 章节表 / 主按钮文案都要跟着重算：这里显式刷新，
-  // 不依赖页面 `$effect`（导出页可能还没挂载完，或同一帧里连改两次）。
-  scheduleExportPlan(0);
-}
-
-export function syncExportClipSilent(scope: ClipScope) {
-  exporter.clip = isFullClip(scope) ? { start: 0, end: 0, label: '' } : normalizeClip(scope, app.media?.duration || 0);
-  void syncClientState(false);
-}
-
-export function setExportSrt(enabled: boolean) {
-  editExportUi(
-    'exportSrt',
-    (from, to) => `同时导出 SRT ${from.exportSrt ? '开' : '关'} → ${to.exportSrt ? '开' : '关'}`,
-    () => {
-      exporter.exportSrt = enabled;
-    },
-  );
-}
-
-export function setExportOutDir(path: string) {
-  editExportUi(
-    'outDir',
-    (from, to) => `导出位置 ${shortPath(from.outDir)} → ${shortPath(to.outDir)}`,
-    () => {
-      exporter.outDir = path;
-    },
-  );
-}
-
-export function setExportAspect(aspect: ExportAspect) {
-  editExportUi(
-    'aspect',
-    (from, to) => `画幅比例 ${exportAspectLabel(from.aspect)} → ${exportAspectLabel(to.aspect)}`,
-    () => {
-      exporter.aspect = aspect;
-    },
-  );
-}
-
-export function setExportFitMode(fitMode: ExportFitMode) {
-  editExportUi(
-    'fitMode',
-    (from, to) => `构图填充 ${exportFitModeLabel(from.fitMode)} → ${exportFitModeLabel(to.fitMode)}`,
-    () => {
-      exporter.fitMode = fitMode;
-    },
-  );
-}
-
-export function setExportColorSpace(colorSpace: ExportColorSpace) {
-  editExportUi(
-    'colorSpace',
-    (from, to) => `色彩空间 ${exportColorSpaceLabel(from.colorSpace)} → ${exportColorSpaceLabel(to.colorSpace)}`,
-    () => {
-      exporter.colorSpace = colorSpace;
-    },
-  );
-}
-
-export function scheduleExportPlan(delay = 220) {
-  clearTimeout(exportPlanTimer);
-  exportPlanTimer = window.setTimeout(() => {
-    void refreshExportPlan();
-  }, delay);
-}
-
-export async function refreshExportPlan() {
-  if (!app.connected || !app.media) return;
-  const seq = ++exportPlanSeq;
-  exporter.planLoading = true;
-  exporter.planError = '';
-  try {
-    const res = await api.exportPlan(buildExportJobPayload(app.media.id, currentExportUiState()));
-    if (seq !== exportPlanSeq) return;
-    exporter.plan = res.plan;
-    if (!exporter.outDir) exporter.outDir = res.out_dir;
-  } catch (err) {
-    if (seq !== exportPlanSeq) return;
-    exporter.plan = null;
-    exporter.planError = (err as Error).message;
-  } finally {
-    if (seq === exportPlanSeq) exporter.planLoading = false;
-  }
-}
-
-export function resetExportPanel(options: { record?: boolean; keepOutDir?: boolean } = {}) {
-  const previousOutDir = exporter.outDir;
-  const restore = () => {
-    clearTimeout(exportPlanTimer);
-    // 一条赋值（原四条）：腾出的行数给 E8 的帧率状态，预算只许变短。
-    Object.assign(exporter, { plan: null, result: null, error: '', stage: '' });
-    resetExportProgress();
-    exporter.jobId = '';
-    Object.assign(exporter, {
-      running: false, outDir: options.keepOutDir ? previousOutDir : '',
-      track: 'source', mode: 'burn', fpsMode: 'source', cfr: false,
-      container: 'auto', audioTrack: 'auto', audioCodec: 'auto',
-    });
-    invalidateEstimate();
-    Object.assign(exporter, {
-      resolution: '1080p', preset: 'standard', rateControl: 'quality', quality: 38,
-      bitrateKbps: 0, engine: 'auto', aspect: 'source', fitMode: 'cover',
-      codec: 'h264', colorSpace: 'auto', performance: 'balanced',
-    });
-    exporter.exportSrt = true;
-    exporter.writeChapters = true;
-    Object.assign(exporter, { clip: { start: 0, end: 0, label: '' }, style: { ...DEFAULT_EXPORT_STYLE } });
-  };
-  if (!options.record) {
-    restore();
-    return;
-  }
-  // 「再导一份」会清掉面板上的全部设置：这本身也该能撤回
-  editExportUi('panel.reset', () => '重置导出设置', restore);
-}
-
-export async function startExport() {
-  if (!app.media) {
-    toast('请先导入媒体', 'warn');
-    return;
-  }
-  if (exporter.running) return;
-  if (!app.cues.length) {
-    toast('当前没有字幕可导出', 'warn');
-    return;
-  }
-  if (exporter.track !== 'source' && !app.translations[exporter.lang]?.texts.length) {
-    toast(`还没有 ${exporter.lang} 译文；先在翻译页生成并应用`, 'warn');
-    return;
-  }
-  Object.assign(exporter, { running: true, error: '', result: null });
-  resetExportProgress();
-  exporter.stage = '正在创建导出任务…';
-  try {
-    const job = await api.createExport(buildExportJobPayload(app.media.id, currentExportUiState()));
-    exporter.jobId = job.id;
-    watchJob(job, 'export');
-  } catch (err) {
-    exporter.running = false;
-    exporter.error = (err as Error).message;
-    toast(`导出失败：${(err as Error).message}`, 'error');
-  }
-}
-
-export async function cancelExport() {
-  if (!exporter.jobId) return;
-  if (exporter.stage === '正在停止导出…') return;
-  try {
-    await api.cancelJob(exporter.jobId);
-    exporter.stage = '正在停止导出…';
-    toast('已发送取消指令，正在停止 ffmpeg', 'warn');
-  } catch (err) {
-    toast((err as Error).message, 'error');
-  }
-}
+// 成片导出动作在 `lib/exportStore.svelte.ts`，这里统一再导出。
 
 // ---------------------------------------------------------------------------
 // 字幕
@@ -1871,7 +1177,7 @@ export async function undo() {
   const now = Date.now() / 1000;
   if (now - lastUndoInvoke < UNDO_DEDUPE_SECONDS) return;
   lastUndoInvoke = now;
-  exportCoalesce = null;
+  resetExportCoalesce();
   try {
     const data = await api.undo();
     applyCueSnapshot(data, { applyClientState: true });
@@ -1890,7 +1196,7 @@ export async function redo() {
   const now = Date.now() / 1000;
   if (now - lastRedoInvoke < UNDO_DEDUPE_SECONDS) return;
   lastRedoInvoke = now;
-  exportCoalesce = null;
+  resetExportCoalesce();
   try {
     const data = await api.redo();
     applyCueSnapshot(data, { applyClientState: true });
@@ -2819,4 +2125,17 @@ registerTranslationsBridge({
   refreshCues,
   loadCueHistory,
   scheduleDraftSave,
+});
+
+registerTtsBridge({
+  app,
+  play,
+  toast: (...args) => toast(...(args as [string, 'info' | 'warn' | 'error' | undefined, any])),
+});
+registerExportBridge({
+  app,
+  aiBridge,
+  applyHistoryMeta,
+  watchJob,
+  toast: (...args) => toast(...(args as [string, 'info' | 'warn' | 'error' | undefined, any])),
 });
