@@ -230,7 +230,10 @@ DOC_SIZE_BUDGET = {
     "docs/contracts/review/editing-history.md": 44_650,
     "docs/contracts/review/qa-and-assist.md": 29_300,
     "docs/contracts/review/shell-and-theme.md": 17_800,
-    "docs/contracts/review/lexicon-and-style.md": 8_700,
+    # 2026-12-15（词库深度重构 P0–P5 收官）：补充 §3.4.33a 不可退让口径（多例句保真、50 步独立撤销栈、
+    #   详情抽屉禁复用全局 .field、词族防环、SRS 同公式、0600 Opus 切片与 7 天孤儿宽限期、单文件 HTML
+    #   XSS 转义与 kikusub_review_sync 幂等回导），实测 11_228，登记 11_400。
+    "docs/contracts/review/lexicon-and-style.md": 11_400,
     "docs/contracts/ai-proposal.md": 68_540,
     # 2026-12-12（Wave 4）：新增「字体内核与逐字回退」一节（§3.8.2.4）。那 5 条
     #   不变量都是「改之前不知道就会踩」的（FreeType 不做逐字回退 / 禁止 fontTools /

@@ -65,9 +65,16 @@
 - **回归**：`tools/shots/verify_lexicon.mjs`、`desktop/test/lexiconRomaji.test.mjs`、
   `desktop/test/lexiconReview.test.mjs`。
 
-#### 3.4.33a 词库 P0–P3（2026-12-15）
+#### 3.4.33a 个人词库深度重构（P0–P5，2026-12-15）
 
-见 [plan §6](../../sprints/2026-12-lexicon-redesign/plan.md)。
+- **多例句保真与原子合并**：`LexiconDraft.examples` 全量读写，编辑绝不截断 `examples[1..n]`（`MAX_EXAMPLES=20`）；`POST /api/lexicon/merge` 原子累加 `encounters`、保序合并例句（保留带 `audio_clip` 者）/释义/标签并迁移子卡与双向 `related_ids`；例句跳回核对台走 `filmName(source) === filmName(current)` + `cue_start`。
+- **50 步独立撤销栈**：`core/lexicon_history.py` 按 `lexicon.json` 路径隔离，`core/lexicon_ops.py::mutate_store()` 统一压栈（含单卡删改、合并、批量操作、词族变更、括号标签迁移、离线进度回导），`⌘Z` 在 `app.view === 'lexicon'` 时撤词库，不进 `Session.history`。
+- **三视角与右侧详情抽屉**：`LexiconView` 拆为顶栏/工具栏/网格/列表/抽屉/词族板/复习台/体检/导出；`LexiconDetailDrawer` 用 `--bg-inspector` + `--surface`（注意避免使用全局 `.field` 28px 定高类）；体检支持近形重复、`【...】` 括号标签一键转正、缺释义速补、孤儿原声统计清理。
+- **词族与零联网发现**：`core/lexicon_family.py` 维护树形 `parent_id`（防环）与双向 `related_ids`，本地三类聚族（`containment` / `stem` / `near_duplicate`）与 `ignored_pairs` 忽略对。
+- **沉浸式 SRS 复习台**：`core/lexicon_srs.py` 与 `lib/lexiconSrs.ts` 同口径（4 档评分、1 回流重测、2 不把 `mastery=1` 清零、`next_review_at` 真到期队列、Z 撤回、E 原地修词）。
+- **原片原声切片（0600）**：`core/lexicon_audio.py` 走 `ffmpeg_bin()` + `procutil.run_command` 裁剪 `[start-0.15, end+0.15]`（硬上限 8s，32kbps 单声道 Opus `.ogg`）落 `{user_data_dir}/lexicon_audio/`（`KIKUSUB_LEXICON_AUDIO_DIR` 可覆盖）；`GET /api/lexicon/audio/{filename}` 走 `?token=` + 正则白名单防穿越；删卡/删例句记 `.orphans.json` 7 天宽限期，护撤销后不丢音频。
+- **单文件交互 HTML 与进度回流**：`POST /api/lexicon/export` 支持 `card_ids` 子集、`anki_tsv` 与 `html`（`washi`/`midnight`/`studio` 三主题、可选 Base64 内嵌原声）；生成 HTML 零外链、`</script>`/`<!--` 转义、DOM `textContent` 渲染、`localStorage` 隔离保存，并可导出 `kikusub_review_sync` JSON 经 `POST /api/lexicon/review/import-progress` 幂等回导（仅 `incoming.last_review_at > card.last_review_at` 生效，单次写盘进撤销栈）。
+- **回归**：`tests/test_lexicon*.py`、`tests/test_server_lexicon.py`、`desktop/test/lexicon*.test.mjs`、`tools/shots/verify_lexicon_redesign.mjs`。
 
 #### 3.4.34 翻译风格记忆库
 

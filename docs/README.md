@@ -27,7 +27,6 @@
 | [日语引擎优化路线-2026-11.md](日语引擎优化路线-2026-11.md) | 句首补回、置信度质检、第二引擎复核的排序、验收与止损线。 |
 | [双引擎复核与工作流-需求-2026-11.md](双引擎复核与工作流-需求-2026-11.md) | Q1–Q12 拍板与 S1–S4 落地记录。行为以契约为准，这里留「为什么这么定」。 |
 | [sprints/2026-12-job-slots/plan.md](sprints/2026-12-job-slots/plan.md) | **未实施**：把全局单槽拆成 compute / io。两处开放决策还没拍板，不要按这份方案改代码。 |
-| [sprints/2026-12-lexicon-redesign/plan.md](sprints/2026-12-lexicon-redesign/plan.md) | **执行中（Phase 0–3 已落地，Phase 4–5 待做，暂不重打 app）**：多例句防丢雷与 50 步独立撤销栈、三视角+右侧详情抽屉、词族工作区与零联网智能聚族、沉浸式 SRS 复习台；原片原声切片与交互式 HTML 复习包导出尚未实施。 |
 | [sprints/2026-12-ai-batch-and-header-redesign/plan.md](sprints/2026-12-ai-batch-and-header-redesign/plan.md) | **已实施**：AI 外发分批工作流（`aiChunkPlan` 唯一引擎，根治改条数死锁与三套分批系统冲突）与润色/翻译顶栏信息架构重构（压成单条 44px 工作条）。§5 四项取舍按方案 A 落地，结论见 §7。 |
 | [sprints/2026-12-review-console-fixes/plan.md](sprints/2026-12-review-console-fixes/plan.md) | **已实施**：无极倍速（0.25×–4× 连续 + 常驻胶囊 + 对数滑杆）、添加空字幕 / 急救采纳不再踢回原文模式、AI 补译直接落轨。含行号索引、验收命令与 §9 落地结论（含三处偏差与一处待办）。 |
 | [backlog.md](backlog.md) | **待办唯一入口**。发现的问题写这里；完成时移到「已完成」并留 commit。 |
@@ -44,6 +43,7 @@
 
 | 文档 | 主题 |
 | --- | --- |
+| [2026-12-15-个人词库深度重构与交互式HTML导出-待执行清单.md](archive/2026-12-15-个人词库深度重构与交互式HTML导出-待执行清单.md) | **已实施（Phase 0–5）**：多例句防丢与 50 步独立撤销栈、三视角+右侧详情抽屉、词族工作区与零联网聚族、沉浸式 SRS 复习台、原片 Opus 原声切片（0600 + 7 天孤儿宽限期）、单文件交互式 HTML 复习包（三主题/4 题型/词族/速查/Base64 原声）与 `kikusub_review_sync` 幂等进度回流、Anki TSV 导出。 |
 | [archive/2026-12-14-核对台右侧消失修复-L1提速与省Token治理-待执行清单.md](archive/2026-12-14-核对台右侧消失修复-L1提速与省Token治理-待执行清单.md) | **已实施（T1–T6）**：核对台删句/编辑后右侧检查器整栏消失、⌘Z 撤销不恢复、检查器内误删防护与译文双 PATCH 去重；`tier.sh l1` 提速与零重跑查错；省 Token 文档/契约拆分/`.ignore`/分支收口；T6 五个超大高频文件瘦身（`kikusub.py` 5741→146、`routes_ai.py` 3227→1211、`store.svelte.ts` 2985→2141、`api.ts` 2864→1131、`video_export.py` 3145→1379）。 |
 | [archive/转录标定-AnimeWhisper-2026-11.md](archive/转录标定-AnimeWhisper-2026-11.md) | Anime Whisper 默认参数与 VAD 策略的标定（素材、测法、数字）。 |
 | [archive/转录标定-Qwen-2026-11.md](archive/转录标定-Qwen-2026-11.md) | Qwen3-ASR + CTC：分窗 VAD、内存实测、通用对齐层精度。 |
