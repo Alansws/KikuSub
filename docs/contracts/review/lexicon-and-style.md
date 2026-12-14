@@ -58,12 +58,16 @@
   ④ 例句读弹窗自记的 `captureIndex`，不读 `play.selected`。另有 0ms 重词预警与标签胶囊。
 - **词族 / 复习 / 体检（2026-12-13）**：母卡底角 `衍生 N` 胶囊、「按词族」开关聚合成组；
   **删母卡自动解绑子卡**（绝不级联误删笔记）。闪卡复习把「高频遇见 × 未掌握」顶到最前；
-  朗读走系统 `speechSynthesis`（**零外网、零模型下载**）。`POST /api/lexicon/near-forms`
+  朗读走核对台同款 TTS（零外网；系统日语音色）。`POST /api/lexicon/near-forms`
   的近形候选**把前缀关系单独标出**（派生建议「设为关联词」）。
 - **速查浮层（`⌘⇧Y`）**：只显示词条 / 罗马音 / 释义 + 编辑，不切页不动当前句。
 - **批量导入**：每行 `词条<TAB>罗马音<TAB>释义`，默认「并入」；**整表替换必须显式选**。
 - **回归**：`tools/shots/verify_lexicon.mjs`、`desktop/test/lexiconRomaji.test.mjs`、
   `desktop/test/lexiconReview.test.mjs`。
+
+#### 3.4.33a 词库 P0–P3（2026-12-15）
+
+见 [plan §6](../../sprints/2026-12-lexicon-redesign/plan.md)。
 
 #### 3.4.34 翻译风格记忆库
 
