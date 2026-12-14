@@ -533,6 +533,8 @@ export interface LocalVisionOcrRequest {
   apply?: boolean;
   prefix?: string;
   max_vlm_calls?: number;
+  replace_empty_cues?: boolean;
+  allow_vision_only_fallback?: boolean;
   max_edge?: number;
   step_s?: number;
   resolve_handoff?: boolean;

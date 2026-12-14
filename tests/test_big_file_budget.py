@@ -184,8 +184,13 @@ BUDGET = {
     #              翻译风格库的类型 + 20 个方法 → `lib/styleMemoryApi.ts`
     #              （方法表由 `api.ts` 用 `...styleMemoryApi(req)` 展开，零运行时环），
     #              实测 3214 → 3016，按实测下调。
-    "desktop/renderer/src/lib/api.ts": 2901,
-    "tools/kikusub/kikusub.py": 5788,
+    # 2026-12-14（画面文字动态多段）：`LocalVisionOcrSegment` / `LocalVisionOcrResponse`
+    #              搬进 `lib/visionOcrTypes.ts`（新增 3 个可选字段也落在那边），
+    #              实测 2901 → 2864，按实测下调。
+    "desktop/renderer/src/lib/api.ts": 2864,
+    # 2026-12-14（画面文字动态多段）：`vision-ocr` 子命令新增 `--no-replace-empty`
+    #              / `--no-vision-fallback`，摘要行多打 4 行状态，实测 5729 → 5741。
+    "tools/kikusub/kikusub.py": 5741,
     # ---- 原有两条（前端，2026-11-13 起冻结）：
     # 2026-12-11（S9 解环）：store 删掉 cueInsert / trackRemoval 两条再导出，2990 → 2988。
     # 2026-12-11（Wave 3 MRU）：切页要记 MRU、离开页要落盘草稿并交还焦点，先把两块

@@ -206,9 +206,54 @@ export async function clearResolvedHandoffs(): Promise<void> {
 }
 
 /**
- * 调用本机 LM Studio 对指定时间区间执行「帧差定位 + 高清单帧 OCR」并安全入轨。
+ * 长选区画面文字提取的前端超时（毫秒）。
+ *
+ * 30s 内 5–10 张卡，每张都要抽 1280px 单帧送本机 VLM 精校（每张 5–8s），服务端还在
+ * 精校第 4 张时前端就提前 timeout 是很典型的误报。180s 足够覆盖 180s 上限选区的
+ * 「Apple Vision 扫描 ~20s + 最多 24 次 VLM 精校」。
+ */
+export const VISUAL_TEXT_TIMEOUT_MS = 180_000;
+
+/** 正在进行的画面文字识别请求（用于「识别中」按钮点击取消）。 */
+let ocrController: AbortController | null = null;
+
+/**
+ * 取消当前正在进行的画面文字识别。
+ *
+ * 服务端是同步执行的，断开连接后它会跑完但结果被丢弃——这是有意的：
+ * 中途打断 Python 侧正在跑的单帧 OCR 只会留下半截状态，代价远大于多跑几秒。
+ */
+export function cancelVisualTextExtract(): boolean {
+  if (!ocrController) return false;
+  ocrController.abort();
+  return true;
+}
+
+/** 把一次响应翻译成人能读的一句提示（含空块替换 / 冲突 / 预算 / 未精校）。 */
+export function describeVisualTextResult(res: LocalVisionOcrResponse): string {
+  if (res.inserted > 0) {
+    const bits: string[] = [];
+    if (res.replaced_empty_cues) bits.push(`替换 ${res.replaced_empty_cues} 个空块`);
+    if (res.skipped_collisions) bits.push(`跳过 ${res.skipped_collisions} 条与非空字幕重叠`);
+    if (res.vlm_verified === false) bits.push('未经本机模型精校');
+    if (res.truncated_by_budget) bits.push('已达单次上限，缩小区间可补提');
+    const tail = bits.length ? `（${bits.join('，')}）` : '';
+    return `已提取 ${res.inserted} 条画面文字${tail}，可 ⌘Z 撤回`;
+  }
+  if (res.skipped_collisions > 0) {
+    return '检测到画面文字，但全部与已有非空字幕重叠，未覆盖原字幕';
+  }
+  if (res.found > 0) {
+    return `识别到 ${res.found} 条画面文字，但都太短或不可入轨`;
+  }
+  return '该区间未识别到有效画面文字（已忽略台标与水印）';
+}
+
+/**
+ * 调用本机 LM Studio 对指定时间区间执行「多段定位 + 高清单帧 OCR」并安全入轨。
  *
  * 成功后同步刷新字幕轨、译文轨与人耳交接队列；全流程支持 ⌘Z 单步撤回。
+ * 长选区（动态实拍连续多卡）请留足时间，必要时用 :func:`cancelVisualTextExtract` 取消。
  */
 export async function extractVisualTextRange(
   start: number,
@@ -220,7 +265,7 @@ export async function extractVisualTextRange(
     return null;
   }
   if (handoff.ocrBusy) {
-    toast('正在执行画面文字识别，请稍候');
+    toast('正在执行画面文字识别，请稍候（可点「识别中」取消）');
     return null;
   }
   const s0 = Math.max(0, Number(start) || 0);
@@ -231,32 +276,50 @@ export async function extractVisualTextRange(
   }
   handoff.ocrBusy = true;
   handoff.ocrBusyId = opts.handoffId ?? '__selection__';
+  const controller = new AbortController();
+  ocrController = controller;
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, VISUAL_TEXT_TIMEOUT_MS);
   try {
-    const res = await api.localVisionOcr({
-      start: s0,
-      end: s1,
-      apply: true,
-      resolve_handoff: true,
-      handoff_id: opts.handoffId ?? '',
-      prefix: opts.prefix ?? '',
-    });
+    const res = await api.localVisionOcr(
+      {
+        start: s0,
+        end: s1,
+        apply: true,
+        resolve_handoff: true,
+        handoff_id: opts.handoffId ?? '',
+        prefix: opts.prefix ?? '',
+        // 用户手拉的空占位块要能被打散成多条真实文字（否则整段被算作「已有字幕」）
+        replace_empty_cues: true,
+        // 0 = 自动：按实际文字卡数分配 VLM 调用，不再 6 次硬截断
+        max_vlm_calls: 0,
+        // 本机模型没起时用 Apple Vision 多帧共识兜底，不直接报错
+        allow_vision_only_fallback: true,
+      },
+      controller.signal,
+    );
     if (res.inserted > 0) {
       await Promise.all([
         refreshCues(),
         loadTranslations({ keepPref: true }),
         refreshHandoff(),
       ]);
-      toast(`已视觉提取 ${res.inserted} 条画面文字（可 ⌘Z 撤回）`);
-    } else if (res.skipped_collisions > 0) {
-      toast('检测到画面文字，但与已有音频字幕重叠，未覆盖原字幕');
-    } else {
-      toast('该区间未识别到有效画面文字（已忽略台标与水印）');
     }
+    toast(describeVisualTextResult(res));
     return res;
   } catch (err: any) {
+    if (controller.signal.aborted) {
+      toast(timedOut ? '画面文字识别超时（已等 180s），请缩小选区重试' : '已取消画面文字识别');
+      return null;
+    }
     toast(err?.message || '提取画面文字失败，请确认本机 LM Studio 已就绪', 'error');
     return null;
   } finally {
+    clearTimeout(timer);
+    ocrController = null;
     handoff.ocrBusy = false;
     handoff.ocrBusyId = '';
   }

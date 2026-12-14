@@ -1236,48 +1236,10 @@ export async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
-export interface LocalVisionOcrSegment {
-  start: number;
-  end: number;
-  start_tc: string;
-  end_tc: string;
-  range_tc: string;
-  text_kind: 'title_card' | 'notice' | 'hardsub' | 'sign' | 'none';
-  language: string;
-  char_count: number;
-  line_count: number;
-  confidence: number;
-  applied?: boolean;
-  cue_index?: number | null;
-  text?: string;
-  lines?: string[];
-}
-
-export interface LocalVisionOcrResponse {
-  start: number;
-  end: number;
-  start_tc: string;
-  end_tc: string;
-  range_tc: string;
-  mode: string;
-  thumbnails_sampled: number;
-  candidates_detected: number;
-  candidates_checked: number;
-  vlm_calls: number;
-  skipped_collisions: number;
-  found: number;
-  inserted: number;
-  applied: boolean;
-  handoff_resolved: number;
-  handoff_resolved_ids: string[];
-  segments: LocalVisionOcrSegment[];
-  sensitive: boolean;
-  redacted: boolean;
-  model: string;
-  trace_html: string;
-  elapsed_ms: number;
-  cue_count: number;
-}
+// 画面文字提取的类型搬进 `visionOcrTypes.ts`（红线 11：`api.ts` 有行数预算）。
+// 这里原样再导出，旧的 `import type { LocalVisionOcrResponse } from './api'` 保持不变。
+export type { LocalVisionOcrSegment, LocalVisionOcrResponse } from './visionOcrTypes';
+import type { LocalVisionOcrResponse } from './visionOcrTypes';
 
 export const api = {
   // 风格记忆库与个人词库的方法整块在各自的 `lib/*Api.ts`（红线 11：本文件顶在预算上）。
@@ -2132,10 +2094,11 @@ export const api = {
       resolved: number;
     }>(`/api/handoff?only_resolved=${onlyResolved ? '1' : '0'}`, { method: 'DELETE' }),
 
-  localVisionOcr: (body: LocalVisionOcrRequest) =>
+  localVisionOcr: (body: LocalVisionOcrRequest, signal?: AbortSignal) =>
     req<LocalVisionOcrResponse>('/api/ai/local-vision/ocr', {
       method: 'POST',
       body: JSON.stringify(body),
+      ...(signal ? { signal } : {}),
     }),
 
   createHandoffsBatch: (
