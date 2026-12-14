@@ -8,19 +8,23 @@
 > 这份文档只回答三件事：每层是什么、跑多久、什么时候跑。**命令以脚本为准**，
 > 这里写错会误导人，改动时请一并更新。
 
+> **硬规则**：严禁 `tier.sh | grep | head`；失败日志 `build/tmp/tier-last-fail.log`，复跑用
+> `pytest --lf -x --tb=short` 或 `tier.sh l1 --lf`；L1 ≥8 文件自动并行；git 用
+> `-c core.quotepath=false`；每域 `test_groups.py` 只算一次；入口清旧 `build/tmp/pytest-of-*`。
+
 ## 1. 四层
 
 | 层 | 命令 | 什么时候跑 | 覆盖 | 实测 |
 | --- | --- | --- | --- | --- |
 | **L0** | `tier.sh l0`（`--fast` 只跑前 4 项） | 改完即跑、commit 前 | ruff / 语法编译 / `tsc` / 静态守卫 4 件 / 文档健康+内核边界+**Python 依赖图** / `core.smoke` / `svelte-check` / **渲染层单向依赖** / **生成类型漂移** | 5–7s（9 项并行；串行 17s） |
-| **L1** | `tier.sh l1`（`--domain`、`--files`） | 每次改动，按域定向 | 见 §2 映射：`core` 26s / `server` 按路由 10–30s / `cli` 40s / `desktop/main` 2s / `renderer` 7s / `docs` 2s | 2–40s |
+| **L1** | `tier.sh l1`（`--domain`、`--files`、`--lf`） | 每次改动，按域定向 | 见 §2 映射：`core` 26s / `server` 按路由 10–30s / `cli` 40s / `desktop/main` 2s / `renderer` 7s / `docs` 2s；≥8 文件自动并行 | 2–40s |
 | **L2** | `tier.sh l2` | 合入 `main` 前 | L0 + 全量 pytest（`-n auto --dist loadfile`）+ `vite build` + 主进程用例（与 CI 同口径）；preflight 静态段只提示不判红 | ≈56s（pytest 39s + L0 9s + build/主进程/preflight） |
 | **L3** | `tier.sh l3 --shots/--pack/--preflight/--eval` | 发版前真实环境验收 | 截图矩阵 PSNR / sidecar+CLI+`.app` 装配 / `preflight.sh --with-tests` / 真实模型评测 | 82s / 2.3min（sidecar 要重打时）/ 55s / 数分钟起 |
 
 耗时是 2026-12-11 在 arm64 本机量的（Python 3.12.2 venv、Node 22、pytest 9.2、14 核）。
 机器不同会有出入，**数量级才是要记住的东西**。阶段 b（B-2）之后的改动见 §6。
 
-2026-12-11（阶段 d）L0 由 7 项变 9 项，墙钟 5.1–7.2s（并行项互相抢核，负载高时更接近上限）：新增 `layering`（渲染层单向依赖，0.6s）与 `types`（`api.gen.ts` 与 OpenAPI 逐字节比对，1.7s），并把 Python 依赖图并进 `guards2`。三个新守卫的规则见 `tests/test_import_graph.py` / `desktop/test/layering.test.mjs` / `tests/test_api_types_fresh.py` 的文件头。
+2026-12-11 L0 由 7 项变 9 项（5.1–7.2s）：新增 `layering`（渲染层单向依赖，0.6s）与 `types`（`api.gen.ts` 与 OpenAPI 逐字节比对，1.7s），并把 Python 依赖图并进 `guards2`。规则见 `tests/test_import_graph.py`、`desktop/test/layering.test.mjs`、`tests/test_api_types_fresh.py`。
 
 ### 按改动范围对应
 

@@ -18,7 +18,7 @@
 
 | # | 项 | 出处 / 为什么 | 验收 |
 | --- | --- | --- | --- |
-| 8 | **2026-12-13 跨会话问题清单（Q1–Q4；Q1 的 S1–S3 已落地）**：专名词表 v2 全链路重构、个人词库修复/衍生词块与风格校准库全链路激活、播放卡顿断音与 ⌘Tab 切窗复读根治。详见 [2026-12-13-跨会话问题调研与待执行清单.md](2026-12-13-跨会话问题调研与待执行清单.md) | 2026-12-13 跨会话集中调研收口，待统一分阶段执行 | 清单内各阶段门禁通过且 `tier.sh l2` 全绿 |
+| 8 | **2026-12-13 跨会话问题清单（Q1–Q4；Q1 的 S1–S3 已落地）**：专名词表 v2 全链路重构、个人词库修复/衍生词块与风格校准库全链路激活、播放卡顿断音与 ⌘Tab 切窗复读根治。详见 [2026-12-13-跨会话问题调研与待执行清单.md](archive/2026-12-13-跨会话问题调研与待执行清单.md) | 2026-12-13 跨会话集中调研收口，待统一分阶段执行 | 清单内各阶段门禁通过且 `tier.sh l2` 全绿 |
 
 ## P1：结构缺口
 
@@ -32,6 +32,10 @@
 | 3 | **`popIn` 未定义**（`QaPanel.svelte:398`）：`in:popIn` 指向不存在的函数，编译后是全局查找，质检浮窗的进场动画是死的 | 2026-11-13 接入 svelte-check 时发现；用户确认"先不用修" | 选定一种动画（缩放/淡入/去掉指令）并手点验证浮窗开合 |
 | 5 | **Anime Whisper 逐字对齐**：已做通用对齐层（`core/align_layer.py`，借 Qwen 的 acoustic-only CTC 头 + 人工文本）。实测单句段起点 p90 320ms / 终点 p90 477ms（去掉人工提前/停留的系统性偏移后），比原来的字符比例分配（p90 1.35s）好 4 倍，但**仍未达到 ±150ms**，所以只作为可选层 `whisper.use_ctc_alignment`（默认关，多常驻一份 Qwen 权重 5.1GB）；300s 窗口实测 CER 5.96% → 5.30%、起点 p90 0.934s → 0.745s、字幕时长中位 3.48s → 2.13s（人工 2.46s）| 2026-11 两片实测：9 个句首缺字样本扩窗直送全部恢复；两引擎错误互补；`mean_logprob` 已算但未接质检 | 对齐层默认开启后，同一素材起点 p90 进 ±150ms 且不劣化 CER；在此之前保持默认关 |
 | 6 | **日语引擎优化路线**：[docs/日语引擎优化路线-2026-11.md](日语引擎优化路线-2026-11.md)。**P0-2 评测台已入库**（`tools/eval/`：`run_clip.py` / `ab_onset.py` / `probe_window.py` / `baseline.json`）→ **P0-1 已完成：qwen 句首提前默认 400 ms**（Test 二 CER 13.42%→11.47%、句首缺字 5→1；whisper 实测 CER +1.61pt，**不启用**，记为负结果）→ P0-3a 已诊断（AUC <0.75，不上线）→ **P1-1 段一/段二已完成**（`kind="compare"` 只回文本；核对台「当前条目」与质检条目可发起复核），段三（多选批量）已完成；P1 = 第二引擎按需复核 / ForcedAligner spike / 专名词表 | 2026-11 两片实测：9 个句首缺字样本扩窗直送全部恢复；两引擎错误互补；`mean_logprob` 已算但未接质检 | 按文档 §4 各项验收；S1 结束先交 A/B scorecard，再决定后续。**注意**：评测数字只在同一解释器内可比（`.venv` 与 anaconda 的 silero-vad 5.1/6.2 不同，同片 CER 可差 2pt），卡片已记 `env` 指纹 |
+
+| 9 | **Q1-S4 Qwen3-ASR 源头热词偏置 + A/B 实测门禁**：`core/qwen_ctc.py` 支持 `glossary_prompt` 传入 `apply_transcription_request(..., prompt=...)`，pipeline 与 `routes_jobs.py` 透传系列/单片词表，`TranscribeView` 展示生效热词胶囊 | 2026-12-13 跨会话清单 Q1 剩余项（已归档，摘要见 T3 记录） | 在 `TRACK1` / `TRACK3` 上跑无窗口 A/B，记录人名命中率与 CER 变化、无复读幻觉回归后默认开启 |
+| 10 | **Q1-S5 超省 token AI 稀疏巡检 + 自动抽取词表沉淀**：`core/glossary_ai_scan*.py`（待建）（稀疏 JSON 协议 + 复用 `lexicon_autofill.resolve_target` 的 `sensitive` 本机回环硬门禁），`TranslateView` 提案卡「一键存入专名词表」 | 2026-12-13 跨会话清单 Q1 剩余项 | `tests/test_glossary_ai_scan*.py`（待建）：sensitive 拒绝远端 URL（先拒不发包）、非法下标丢弃、端到端并入巡检队列 |
+| 11 | **雨声/环境降噪复测**：`core/denoise*.py`（待建） / `M_denoise` 急救轨 / `preprocess="denoise"` 三处产品接入**本轮不做**（Phase 5A 实测 DPDFNet/GTCRN 在远距人声 vs 宽带雨噪上会同时压人声，未达标）。保留 `tools/eval/denoise_ab.py` 与 `models/denoise/` 作为复测台 | 2026-12-14 画面文字/雨声清单 T5（已归档） | 换模型（如 `OfflineSpeechDenoiserVoxLockModelConfig`）或用 `gtcrn` 只驱动 VAD（`vad_only`）时重跑同段评测；清晰对白不退化且找回 `04:22–04:34` 漏句再谈接入 |
 
 ## P2：存量债（能做则做）
 
@@ -66,7 +70,7 @@
 
 | 日期 | 项 | 提交 |
 | --- | --- | --- |
-| 2026-12-13 | **Q1-S1–S3（专名词表 v2）**：实体卡模型 + 三条通道分轨投影 + series/media 双作用域 + 纯本地 0-token 发现/巡检 + 非模态右侧抽屉（打开时主舞台让宽，绝不遮挡画面）。`TRACK1` 212 条实测：发现 5 条（2.4%）命中双主角、巡检 16 条（7.5%）并召回用户人工漏掉的 `#058`。详见清单 [§Q1.4.5](2026-12-13-跨会话问题调研与待执行清单.md) | 见 `git log` |
+| 2026-12-13 | **Q1-S1–S3（专名词表 v2）**：实体卡模型 + 三条通道分轨投影 + series/media 双作用域 + 纯本地 0-token 发现/巡检 + 非模态右侧抽屉（打开时主舞台让宽，绝不遮挡画面）。`TRACK1` 212 条实测：发现 5 条（2.4%）命中双主角、巡检 16 条（7.5%）并召回用户人工漏掉的 `#058`。详见清单 [§Q1.4.5](archive/2026-12-13-跨会话问题调研与待执行清单.md) | 见 `git log` |
 | 2026-12-12 | **2026-12-12 两批现场问题（C1–C6 + A1–A6）**：章节覆盖率随字幕刷新、音频/封面图导入与监看重设计、三层存储治理、试听落地回调与切页幂等暂停。归档记录：[2026-12-12-四项现场问题-调研与执行清单.md](archive/2026-12-12-四项现场问题-调研与执行清单.md) · [2026-12-12-试听与播放状态-四项现场问题-调研与执行清单.md](archive/2026-12-12-试听与播放状态-四项现场问题-调研与执行清单.md)（播放遗留卡顿与 ⌘Tab 复读已收口至 P0 #8 §Q3） | `c5d5c57..942290a` `0f3146f..fb5633a` |
 | 2026-12-11 | **P1-2（svelte-check 清零并进 CI）**：存量类型错误 9 → 0（`global.d.ts` 补 `*.png` 声明、`QaPanel` 补 `popIn`、`TranscriptState` 补回调包装、ReviewStage/ReviewView 对齐 Svelte 5 `@attach` 清理函数签名），基线冻结在 `desktop/test/svelte-check-baseline.json`（`errors: 0` / `warnings: 30`），CI 的 desktop job 已加 `npm run check:svelte` 一步。验收达成：`npm run check:svelte` 报 0 错且是 CI 的一步 | `163a9e2`（清零）/ `0ac6586`（进 CI） |
 | 2026-12-11 | **P1-4（契约里的数字 vs 代码）**：`tests/test_docs_health.py` 此前只查链接/路径/体积，**不读任何数字**，于是 `review-console.md` 的「≤50 步」谁也没在看。新增 `test_contract_history_limit_matches_code`：从 `server/sessions.py` 读 `HISTORY_LIMIT` 真值，再去契约里断言「≤N 步」与「**N 步统一工作区历史**」两处同时出现——方向是"文档别写过期的数"，不是反过来拿文档驱动代码。已验证：把常量改成 42 该用例立刻红，回滚后重新绿。注意 `desktop/test/reviewConstants.test.mjs` 的注释此前把文档侧推给这个文件，而这里并没有对应断言，两头都以为对方在看 | 见 `git log` |
