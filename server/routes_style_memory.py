@@ -93,6 +93,11 @@ class DistillRequest(BaseModel):
     base_prompt: str = Field(default="", max_length=12000)
     #: 要迭代哪一版翻译模板（空串 = 当前选中的 translate 模板）。
     template_id: str = Field(default="", max_length=80)
+    #: 是否把 `default`（通用默认）分组的样本一起打包。默认关：用户选哪个分组就只发哪个，
+    #: 混进通用默认会让「只针对这一部片的语感」被稀释成平均口味（2026-12-14 改）。
+    include_default: bool = False
+    #: 是否附上作为 V1 基准的翻译提示词全文。默认开：不带 V1 的蒸馏只能凭空编一版。
+    include_base_prompt: bool = True
 
 
 class DistillLocalRequest(BaseModel):
@@ -258,10 +263,38 @@ def import_examples(
     return {**result, "stats": _derive(style_store.load_store())}
 
 
+def _find_profile(store: dict, payload: ProfileRequest) -> dict:
+    """`upsert_profile()` 之后回查「刚才落库的那一条」。
+
+    优先级：显式 `id` → 折叠同名 → 列表末条。前两条覆盖了「新建（后端可能幂等复用了
+    同名分组的 id）」与「改名」两种情形；末条只是兜底，不该出现在正常路径上。
+    """
+    profiles = store.get("profiles") or []
+    pid = (payload.id or "").strip()
+    if pid:
+        hit = next((row for row in profiles if row.get("id") == pid), None)
+        if hit:
+            return hit
+    folded = style_store.fold(payload.name)
+    if folded:
+        hit = next((row for row in profiles if style_store.fold(row.get("name")) == folded), None)
+        if hit:
+            return hit
+    return profiles[-1] if profiles else {}
+
+
 @router.post("/api/style-memory/profiles")
 def save_profile(payload: ProfileRequest, session: Session = Depends(get_session)) -> dict:
     store = style_store.upsert_profile(payload.model_dump())
-    return {"ok": True, "profiles": store.get("profiles") or [], "stats": _derive(store)}
+    # `profile` 回传实际落库的那一条：前端靠它拿到 id（同名分组被幂等复用时尤其重要，
+    # 老前端取 `profiles[length-1]` 会指到一个不是刚建的分组上）。
+    saved = _find_profile(store, payload)
+    return {
+        "ok": True,
+        "profiles": store.get("profiles") or [],
+        "stats": _derive(store),
+        "profile": saved,
+    }
 
 
 @router.delete("/api/style-memory/profiles/{profile_id}")
@@ -366,29 +399,54 @@ def distill_prompt(
     2026-12-13 修 S-B4 第二半：`base_prompt` 为空时**自动带上当前选中的翻译模板**。
     旧实现要用户自己把模板正文粘进来，而蒸馏的全部价值就是「在我这版提示词上改写」；
     不带 V1 时模型只能凭空编一版，导回去反而把人自己的模板覆盖掉。
+
+    2026-12-14 三处收紧（见 docs/2026-12-14-…-风格库分组与蒸馏闭环）：
+
+    1. **分组不再无条件混入 `default`**：老实现恒定 `{pid, "default"}`，用户想只打包
+       当前分组做不到。现在只有 `pid == "default"` 或显式 `include_default` 才合并；
+    2. **全量打包**：`build_distill_prompt(..., max_items=None)`，样本 / 词偏好 / 基准模板
+       都不再静默截断（截在 `{{SRT}}` 之前会让外部模型交回一份没有占位符的模板）；
+    3. 返回 `term_pref_count` / `template_id` / `template_name` / `profile_name`，
+       前端才能显示「打包了几条、以哪一版为基准」并做占位符校验。
     """
     store = style_store.load_store()
     pid = payload.profile or store.get("active_profile") or "default"
-    examples = [row for row in store.get("examples") or [] if row.get("profile") in {pid, "default"}]
-    prefs = [row for row in store.get("term_prefs") or [] if row.get("profile") in {pid, "default"}]
+    # `default` 就是通用分组本身；其余分组只有显式要求时才把通用样本一起带上。
+    wanted = {pid} if pid == "default" else ({pid, "default"} if payload.include_default else {pid})
+    examples = [row for row in store.get("examples") or [] if row.get("profile") in wanted]
+    prefs = [row for row in store.get("term_prefs") or [] if row.get("profile") in wanted]
     profile_row = next((row for row in store["profiles"] if row["id"] == pid), None)
     base_prompt = payload.base_prompt.strip()
     template_name = ""
-    if not base_prompt:
-        template = _translate_template(request, payload.template_id)
-        base_prompt = str(template.get("content") or "").strip()
-        template_name = str(template.get("name") or "")
+    template_id = ""
+    if payload.include_base_prompt:
+        if not base_prompt:
+            template = _translate_template(request, payload.template_id)
+            base_prompt = str(template.get("content") or "").strip()
+            template_name = str(template.get("name") or "")
+            template_id = str(template.get("id") or "")
+        else:
+            # 用户自己粘了 V1 正文：仍然报出「当前选中的是哪一版」，回写时才选得中它。
+            template = _translate_template(request, payload.template_id)
+            template_name = str(template.get("name") or "")
+            template_id = str(template.get("id") or "")
+    else:
+        base_prompt = ""
     prompt = style_store.build_distill_prompt(
         examples,
         base_prompt=base_prompt,
         profile_name=(profile_row or {}).get("name", pid),
         term_prefs=prefs,
+        max_items=None,
     )
     return {
         "prompt": prompt,
         "count": len(examples),
         "profile": pid,
+        "profile_name": str((profile_row or {}).get("name") or pid),
+        "term_pref_count": len(prefs),
         "base_prompt_used": bool(base_prompt),
+        "template_id": template_id,
         "template_name": template_name,
     }
 

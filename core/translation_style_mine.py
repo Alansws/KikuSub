@@ -159,18 +159,22 @@ def mine_term_prefs(
 
     candidates = {piece: group for piece, group in support.items() if len(group) >= min_support}
     # 同一组样本撑起的长短片段只留最长的那个（「很舒服」与「舒服」是同一件事）。
+    #
+    # `merged_ids` 与 `merged` 同步维护：老实现每判一个候选，都把 `merged` 里的**全部**
+    # 条目重新求一遍 id 集合（`{...} for key, value in merged.items()` 写在生成器里），
+    # 于是总代价是 O(候选数 × 已留数 × 组大小)，样本一多就是几百万次 set 构造——
+    # 2026-12 实测点「挖出规律」直接卡死。预计算一次即可。
     merged: dict[str, list[dict]] = {}
+    merged_ids: dict[str, set[str]] = {}
     for piece in sorted(candidates, key=lambda item: (-len(item), item)):
         group_ids = {str(row.get("id") or "") for row in candidates[piece]}
         if any(
             existing_ids == group_ids and piece in existing
-            for existing, existing_ids in (
-                (key, {str(row.get("id") or "") for row in value})
-                for key, value in merged.items()
-            )
+            for existing, existing_ids in merged_ids.items()
         ):
             continue
-        merged.setdefault(piece, candidates[piece])
+        merged[piece] = candidates[piece]
+        merged_ids[piece] = group_ids
 
     suggestions: list[dict] = []
     for piece, group in merged.items():

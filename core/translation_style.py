@@ -60,7 +60,8 @@ DEFAULT_MAX_TOTAL = 12
 DEFAULT_MAX_PINNED = 5
 DEFAULT_MAX_CHARS = 1600
 
-#: 蒸馏提示词最多打包多少条样本（再多模型也读不完）。
+#: 蒸馏提示词的**可选**上限：只在调用方显式传 `max_items=MAX_DISTILL_EXAMPLES` 时生效。
+#: 默认（`max_items=None`）是全量打包——静默截断比提示词长更糟（见 `build_distill_prompt`）。
 MAX_DISTILL_EXAMPLES = 120
 
 _LOCK = threading.RLock()
@@ -428,13 +429,28 @@ def upsert_profile(
     path: str | Path | None = None,
 ) -> dict:
     pid = _clip(raw.get("id"), 40)
+    raw_name = _clip(raw.get("name"), MAX_NAME)
 
     def apply(store: dict) -> None:
         profiles = store["profiles"]
+        name = raw_name or "未命名分组"
         at = next((i for i, item in enumerate(profiles) if item["id"] == pid), -1) if pid else -1
+        if at < 0 and not pid and raw_name:
+            # 新建且不带 id：先按名字查重（折叠大小写与空白）再决定是新建还是原地更新。
+            # 前端「回车 + 失焦」曾经各发一次 POST，后端不看名字就会建出两个「成人互动」。
+            # 幂等复用已有 id 比在数据库里留两条同名分组好得多——后者用户只能手动删。
+            folded = fold(raw_name)
+            at = next(
+                (i for i, item in enumerate(profiles) if fold(item.get("name")) == folded), -1
+            )
         payload = {
-            "id": pid or _new_id("pf", _clip(raw.get("name"), MAX_NAME) or str(time.time()), {p["id"] for p in profiles}),
-            "name": _clip(raw.get("name"), MAX_NAME) or "未命名分组",
+            "id": pid
+            or (
+                profiles[at]["id"]
+                if at >= 0
+                else _new_id("pf", raw_name or str(time.time()), {p["id"] for p in profiles})
+            ),
+            "name": name,
             "description": _clip(raw.get("description"), 200),
             "max_inject": max(1, min(30, int(raw.get("max_inject") or DEFAULT_MAX_TOTAL))),
             "max_pinned": max(0, min(10, int(raw.get("max_pinned") or DEFAULT_MAX_PINNED))),
@@ -1158,25 +1174,58 @@ def build_distill_prompt(
     base_prompt: str = "",
     profile_name: str = "",
     term_prefs: Iterable[dict] = (),
-    max_items: int = MAX_DISTILL_EXAMPLES,
+    max_items: int | None = None,
 ) -> str:
-    """生成「风格规则蒸馏」元提示词：打包对比样本，让外部最强模型升级翻译模板。"""
-    rows = [row for row in (examples or ()) if isinstance(row, dict) and row.get("jp")][:max_items]
+    """生成「风格规则蒸馏」元提示词：打包对比样本，让外部最强模型升级翻译模板。
+
+    `max_items`：`None` 或 `<= 0` 表示**全量打包**（2026-12-14 起默认如此）。
+
+    以前这里硬截断 120 条样本 / 40 条词偏好 / 6000 字符基准模板，而且是静默截断：
+    用户看到「已打包」，实际发出去的是一份被砍掉尾巴的提示词——长模板被砍在
+    `{{SRT}}` 之前时，外部模型会照着「没有字幕占位符」的模板改写，回写后整条轨就废了。
+    宁可提示词长一点，也不能少给一条样本、少给一个占位符。
+    """
+    limit = 0 if max_items is None else int(max_items)
+    rows = [row for row in (examples or ()) if isinstance(row, dict) and row.get("jp")]
+    if limit > 0:
+        rows = rows[:limit]
     prefs = [row for row in (term_prefs or ()) if isinstance(row, dict) and row.get("jp")]
+    has_base = bool(base_prompt.strip())
     lines = [
         "你是翻译风格分析师。下面是我在字幕核对台里积累的「AI 初译 vs 我的精修终稿」对照样本"
         + (f"（风格分组：{profile_name}）。" if profile_name else "。"),
         "",
-        "请基于这些对比样本，输出三部分，**不要复述样本原文**：",
-        "1. 新增的硬性用词对照表（原文词 → 我的译法；只收反复出现的）；",
-        "2. 3–5 条具体避坑规则（替换空泛形容词，每条都要能直接照着改）；",
-        "3. 融合后的新版翻译提示词全文（在我给的 V1 基础上改写，保留占位符不动）。",
+        "请基于这些对比样本提炼我的翻译风格，并**严格按下面两段的标题原样分段输出**"
+        "（我会用脚本按标题截取，标题写错或改名会导致无法自动回写）：",
+        "",
+        "=== 风格规则摘要 ===",
+        "1. 硬性用词对照表：原文词 → 我的固定译法（只收反复出现的，一行一条，形如 `原文 → 译法`）；",
+        "2. 3–8 条具体可执行的语感 / 避坑规则：每条都要能直接照着改一句译文，"
+        "禁止写「更自然」「更贴切」这类空泛形容词。",
     ]
-    if base_prompt.strip():
-        lines += ["", "【当前的翻译提示词 V1】", base_prompt.strip()[:6000]]
+    if has_base:
+        lines += [
+            "",
+            "=== 新版翻译提示词全文 ===",
+            "在下面给的 V1 提示词基础上**有机融入**上面提炼的规则，输出可直接替换 V1 的完整正文。"
+            "硬性要求：",
+            "- **逐字保留所有 `{{...}}` 占位符**（如 `{{LANG}}` / `{{SRT}}` / `{{RANGE_HINT}}` / "
+            "`{{STYLE_EXAMPLES}}`），不许改名、不许删掉、不许换位置到会被漏填的地方；",
+            "- 保留 V1 的输出格式约束（只输出译文、条数与序号规则等），不要删掉；",
+            "- 这一段只放提示词正文本身，不要加解释、不要加 Markdown 代码围栏以外的多余内容。",
+        ]
+    else:
+        lines += [
+            "",
+            "=== 新版翻译提示词全文 ===",
+            "本次没有提供 V1 模板，请直接输出一段**可追加到现有翻译提示词末尾**的规则正文"
+            "（同样只放正文，不要解释）。若其中有需要占位符的地方，请沿用 `{{...}}` 写法并说明用途。",
+        ]
+    if has_base:
+        lines += ["", "【当前的翻译提示词 V1】", base_prompt.strip()]
     if prefs:
-        lines += ["", "【已确认的词偏好】"]
-        for row in prefs[:40]:
+        lines += ["", f"【已确认的词偏好（{len(prefs)} 条）】"]
+        for row in prefs:
             avoid = " / ".join(str(item) for item in (row.get("avoid") or []) if str(item))
             lines.append(
                 f"- {row.get('jp')} → {row.get('prefer')}" + (f"（不用：{avoid}）" if avoid else "")

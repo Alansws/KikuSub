@@ -345,6 +345,147 @@ def test_distill_prompt_keeps_user_supplied_base(client):
     assert "我自己的翻译模板 V9" in data["prompt"]
 
 
+# --------------------------------------------------------------------------- 分组去重 + 蒸馏闭环（2026-12-14 / T3–T4）
+
+
+def test_save_profile_is_idempotent_by_name(client: TestClient) -> None:
+    """同名分组连发两次只留一个。
+
+    前端「回车 + 失焦」曾经各发一次 `POST /api/style-memory/profiles`，后端不看名字
+    就 append，磁盘上留下两个「成人互动」——用户只能手动删。
+    """
+    first = client.post("/api/style-memory/profiles", headers=AUTH, json={"name": "成人互动"})
+    second = client.post("/api/style-memory/profiles", headers=AUTH, json={"name": "成人互动"})
+    assert first.status_code == second.status_code == 200
+    named = [row for row in second.json()["profiles"] if row["name"] == "成人互动"]
+    assert len(named) == 1, second.json()["profiles"]
+    # 两次都指向同一条：前端据此把 active 设对（老实现取 profiles[-1] 会指偏）
+    assert first.json()["profile"]["id"] == second.json()["profile"]["id"] == named[0]["id"]
+
+
+def test_save_profile_returns_saved_row_and_trims(client: TestClient) -> None:
+    res = client.post("/api/style-memory/profiles", headers=AUTH, json={"name": "  成人互动  "})
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["profile"]["name"] == "成人互动"
+    assert any(row["id"] == body["profile"]["id"] for row in body["profiles"])
+    # 原有字段一个不少（老前端还在读它们）
+    assert body["ok"] is True and body["stats"]["profiles"] >= 1
+
+
+def _bulk_seed(profile_id: str, *, examples: int, prefs: int) -> None:
+    """直接落一份大库：走 170+ 次 POST 会让这条用例慢到没人愿意跑。"""
+    from core import translation_style as style_store
+
+    store = style_store.load_store()
+    store["profiles"].append({"id": profile_id, "name": "长片专用"})
+    for index in range(examples):
+        store["examples"].append(
+            {
+                "jp": f"样本の原文{index:03d}",
+                "bad_zh": f"错译{index:03d}",
+                "good_zh": f"好译{index:03d}",
+                "profile": profile_id,
+            }
+        )
+    for index in range(prefs):
+        store["term_prefs"].append(
+            {"jp": f"词{index:03d}", "prefer": f"译{index:03d}", "profile": profile_id}
+        )
+    style_store.save_store(store)
+
+
+def test_distill_prompt_packs_all_examples_and_prefs(client: TestClient) -> None:
+    """>125 条样本、>45 条词偏好必须**全量**打包（老实现硬截断 120 / 40 且是静默的）。"""
+    _bulk_seed("pf-long", examples=130, prefs=46)
+    res = client.post(
+        "/api/style-memory/distill-prompt", headers=AUTH, json={"profile": "pf-long"}
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["count"] == 130
+    assert data["term_pref_count"] == 46
+    prompt = data["prompt"]
+    # 第 121 条正好落在老实现的截断线上，第 130 条是最后一条：一条都不能少
+    assert "样本の原文120" in prompt
+    assert "样本の原文129" in prompt
+    assert "词045 → 译045" in prompt
+    assert data["profile_name"] == "长片专用"
+
+
+def test_distill_prompt_scope_excludes_default_unless_asked(client: TestClient) -> None:
+    """`include_default=False` 只打包当前分组；显式要求时才把通用默认一起带上。"""
+    _seed(client)  # 默认分组 1 条：我慢汁出ちゃってるなの？
+    profile = client.post(
+        "/api/style-memory/profiles", headers=AUTH, json={"name": "成人互动"}
+    ).json()["profile"]
+    assert (
+        client.post(
+            "/api/style-memory/examples",
+            headers=AUTH,
+            json={
+                "card": {
+                    "jp": "専用の原文",
+                    "bad_zh": "通用错译",
+                    "good_zh": "专属译文",
+                    "profile": profile["id"],
+                }
+            },
+        ).status_code
+        == 200
+    )
+
+    only = client.post(
+        "/api/style-memory/distill-prompt", headers=AUTH, json={"profile": profile["id"]}
+    ).json()
+    assert only["count"] == 1
+    assert "専用の原文" in only["prompt"]
+    assert "我慢汁出ちゃってるなの？" not in only["prompt"]
+
+    both = client.post(
+        "/api/style-memory/distill-prompt",
+        headers=AUTH,
+        json={"profile": profile["id"], "include_default": True},
+    ).json()
+    assert both["count"] == 2
+    assert "我慢汁出ちゃってるなの？" in both["prompt"]
+
+
+def test_distill_prompt_keeps_long_base_template_intact(client: TestClient) -> None:
+    """长基准模板（>6500 字符、末尾 `{{SRT}}`）不许被截断。
+
+    老实现 `base_prompt.strip()[:6000]` 会把尾巴砍在 `{{SRT}}` 之前：外部模型照着
+    「没有字幕占位符」的模板改写，回写后整条翻译轨都填不进字幕。
+    """
+    body = "翻译规则逐条写清楚。" * 700 + "\n{{SRT}}"
+    assert len(body) > 6500
+    res = client.post(
+        "/api/style-memory/distill-prompt",
+        headers=AUTH,
+        json={"profile": "default", "base_prompt": body},
+    )
+    assert res.status_code == 200, res.text
+    prompt = res.json()["prompt"]
+    assert body in prompt
+    assert "{{SRT}}" in prompt
+
+
+def test_distill_prompt_can_skip_base_template(client: TestClient) -> None:
+    """`include_base_prompt=False`：只提炼规则，不附原模板。"""
+    _seed(client)
+    res = client.post(
+        "/api/style-memory/distill-prompt",
+        headers=AUTH,
+        json={"profile": "default", "include_base_prompt": False},
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["base_prompt_used"] is False
+    assert "【当前的翻译提示词 V1】" not in data["prompt"]
+    # 仍要求外部 AI 输出可回写的正文（没有 V1 时是「追加到末尾的规则正文」）
+    assert "=== 新版翻译提示词全文 ===" in data["prompt"]
+
+
 # --------------------------------------------------------------------------- 挖矿 / 批量迁移 / 去重（2026-12-13 / S-B5）
 
 
