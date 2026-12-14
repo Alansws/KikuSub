@@ -305,6 +305,22 @@ chmod 755 "$APP/Contents/Resources/bin/kikusub"
 codesign --force --sign - "$APP/Contents/Resources/bin/kikusub" >/dev/null 2>&1 || true
 echo "已内置 CLI：$(du -h "$APP/Contents/Resources/bin/kikusub" | cut -f1) + 运行时 $(du -sh "$APP/Contents/Resources/bin/kikusub-internal" | cut -f1)"
 
+# Apple Vision 时序文字扫描器（画面文字「动态实拍连续多段」的核心）。
+# 它只链 Vision / ImageIO / CoreGraphics，不链 AppKit —— 纯后台、零 Dock 图标。
+# 缺了不算装配失败：核心会按 `core/paths.py::vision_ocr_bin()` 返回 None 自动降级到
+# 纯 CPU 网格兜底，功能可用、多段切分精度下降（所以这里只警告，不 exit 1）。
+VISION_OCR_SRC="build/pack/dist/kikusub-vision-ocr"
+VISION_OCR_DST="$APP/Contents/Resources/bin/kikusub-vision-ocr"
+if [ -x "$VISION_OCR_SRC" ]; then
+  cp "$VISION_OCR_SRC" "$VISION_OCR_DST"
+  chmod 755 "$VISION_OCR_DST"
+  # 嵌套 Mach-O 必须自带有效签名，否则整个 .app 的 --verify --strict 会失败。
+  codesign --verify "$VISION_OCR_DST" 2>/dev/null || codesign --force --sign - "$VISION_OCR_DST" >/dev/null 2>&1 || true
+  echo "已内置 Apple Vision 扫描器：$(du -h "$VISION_OCR_DST" | cut -f1)"
+else
+  echo "⚠️ 没有 $VISION_OCR_SRC —— 画面文字会退回纯 CPU 网格兜底（先跑 bash tools/pack/build_vision_ocr.sh）" >&2
+fi
+
 echo "== 6/8 放入内置 ffmpeg / ffprobe（没有 Homebrew 也能导入视频）=="
 # 为什么要随包：macOS 不自带 ffmpeg，而从访达启动的 .app 只拿到
 # /usr/bin:/bin:/usr/sbin:/sbin，Homebrew 的 /opt/homebrew/bin 不在里面——今天

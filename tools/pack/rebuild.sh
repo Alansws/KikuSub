@@ -70,6 +70,9 @@ else
   echo "== kikusub CLI 仍是最新，跳过 =="
 fi
 
+echo "== Apple Vision 扫描器（源码比产物新才重编，< 2s）=="
+bash tools/pack/build_vision_ocr.sh
+
 echo "== 构建渲染层 =="
 (cd desktop && npm run build)
 
