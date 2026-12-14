@@ -1,12 +1,19 @@
 """视觉画面文字（On-Screen Text）轻量分段定位与高清代表帧 OCR 纯内核。
 
 纯内核模块，零 FastAPI / UI 依赖：
-1. Stage 1（纯 CPU + ffmpeg 缩略图）：按步长采样低清灰度帧，利用帧差与有效对比度切出静态
-   文字卡/提示卡平台段，并沿淡入淡出边缘回扩锁定精确起止边界；无静态平台时回退到单趟加密
-   网格 VLM 掩码定位；
-2. Stage 2（本机 LM Studio 127.0.0.1 高清 OCR）：仅对候选子段中点抽取无水印 1280px 单帧
-   送专职 OCR Prompt，过滤台标/水印/背景杂字，合并相邻同文子段；
-3. Stage 3（防音频碰撞）：与已有音频字幕做非重叠夹紧避让，严禁覆盖或删改已有口语字幕。
+1. Stage 1（三级智能路由）：
+   - `static_plateau`：按步长采样低清灰度帧，用帧差切出**背景静止**的文字卡平台段；
+   - `vision_timeline`：背景持续运动时（帧差恒大于阈值），改由 macOS 原生 Apple
+     Vision 逐帧识别文字块、按相邻帧文本相似度切出**每张卡的出现与隐藏**
+     （算法在 `core/vision_timeline.py`，非 macOS / CI 自动跳过）；
+   - `dynamic_grid`：以上都不可用时的纯 CPU 兜底（单趟加密网格 VLM 掩码，长区间分窗）；
+2. Stage 2（本机 LM Studio 127.0.0.1 高清 OCR）：仅对候选段**优选代表帧**抽取无水印
+   1280px 单帧送专职 OCR Prompt，过滤台标/水印/背景杂字，合并相邻同文子段；
+   本机模型不可用且 Apple Vision 可用时，退化为「多帧 Apple Vision 共识选优」
+   （`source="apple_vision_only"`，全程本机，零正文外泄）；
+3. Stage 3（防音频碰撞）：与已有音频字幕做非重叠夹紧避让，严禁覆盖或删改已有
+   **非空**口语字幕；空占位字幕块不参与避让，由
+   :func:`merge_ocr_segments_into_cues` 原地替换。
 """
 
 from __future__ import annotations
@@ -20,7 +27,16 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from . import ai_client, ai_vision, evidence_frames
+from . import ai_client, ai_vision, evidence_frames, vision_ocr_mac
+from .vision_timeline import (
+    TextRun,
+    VisionFrame,
+    cluster_vision_text_runs,
+    dedupe_overlapping_runs,
+    filter_watermark_blocks,
+    frames_from_scan,
+    refine_run_boundaries,
+)
 # 只为了 `SubtitleCue` 这个数据结构：必须从**不依赖 torch** 的 `core.subtitles` 拿。
 # 走 `core.transcribe` 会在 sidecar 启动时就把 torch / transformers 拉起来
 # （实测 350–600 MB、7–8 秒），而这层只做缩略图与 OCR 调用，根本不需要模型。
@@ -30,10 +46,21 @@ DEFAULT_STEP_S = 0.5
 DEFAULT_THUMB_WIDTH = 160
 DEFAULT_MAX_RANGE_S = 60.0
 HARD_MAX_RANGE_S = 180.0
-DEFAULT_MAX_VLM_CALLS = 6
+# 0 = 自动：按实际候选段数动态分配，上限 HARD_MAX_VLM_CALLS。
+# 旧默认 6 是硬截断，30s 内 5–10 张卡的长选区会被直接砍掉后半段（实测踩过）。
+DEFAULT_MAX_VLM_CALLS = 0
+HARD_MAX_VLM_CALLS = 24
 MIN_STATIC_DUR_S = 0.8
 MIN_CUE_DUR_S = 0.4
 COLLISION_PAD_S = 0.05
+# 静态平台之间只要存在这么长的一段「没被静态段覆盖」，就认为动态段需要 Vision 补扫。
+MIN_UNCOVERED_DYNAMIC_S = 2.0
+# 单次 Vision 扫描的帧数上限：180s 选区按 0.5s 抽会有 360 帧（实测 54s，太慢），
+# 这里按需放宽步长，把帧数压在 160 以内（180s → 1.125s 步长 ≈ 18s）。
+VISION_MAX_FRAMES = 160
+VISION_FRAME_WIDTH = 960
+DYNAMIC_GRID_WINDOW_S = 10.0
+DYNAMIC_GRID_SPLIT_OVER_S = 12.0
 
 _PUNCT_SPACE_RE = re.compile(r"[\s\u3000・･\-—–_「」『』【】（）()\[\]<>《》\"'‘’“”.,!?;:。、！？；：]+")
 
@@ -516,16 +543,23 @@ def build_non_overlapping_cues(
 ) -> tuple[list[dict[str, Any]], int]:
     """将画面文字段避让已有音频字幕后转换为可安全入轨的字幕条目。
 
-    严禁覆盖或删改已有音频字幕：
+    严禁覆盖或删改已有**非空**音频字幕：
     - 若与已有字幕存在边界微重叠，向空档内缩 ``pad_s``（默认 0.05s）；
     - 若完全被已有音频字幕覆盖或避让后不足 ``min_duration_s``，丢弃该候选并计入冲突跳过数；
     - 多个画面文字之间亦保持严格单调不重叠。
+
+    **空占位块（``text.strip() == ""``）不算忙碌区间**：用户「先拉一条空字幕块盖住
+    整段、再点画面文字」是设计内的用法（2026-12-14 实测踩过：不过滤空块时
+    `_subtract_busy_intervals` 扣完为空，全部识别结果被计成 `skipped_collisions`，
+    最终 `inserted == 0`，看起来像「识别不出来」）。空块由
+    :func:`merge_ocr_segments_into_cues` 原地替换。
+
     返回 ``(ready_entries, skipped_collisions)``。
     """
     busy = sorted(
         (max(0.0, float(c.start) - pad_s), float(c.end) + pad_s)
         for c in existing_cues
-        if float(c.end) > float(c.start)
+        if float(c.end) > float(c.start) and str(c.text or "").strip()
     )
     prefix_str = str(prefix or "")
     entries: list[dict[str, Any]] = []
@@ -568,7 +602,236 @@ def build_non_overlapping_cues(
     return entries, skipped
 
 
+def merge_ocr_segments_into_cues(
+    existing_cues: Sequence[SubtitleCue],
+    raw_segments: Sequence[Any],
+    *,
+    range_start: float,
+    range_end: float,
+    replace_empty_cues: bool = True,
+    min_overlap_s: float = 0.05,
+) -> tuple[list[SubtitleCue], dict[int, int], int]:
+    """把识别出的画面文字并入现有字幕轨，并「原地替换」选区内被清空的占位块。
+
+    ``raw_segments`` 是 ``extract_onscreen_text_segments`` 产出的条目（dict 或
+    :class:`OcrSegment` 均可，只读 ``start`` / ``end`` / ``text``）。
+
+    返回 ``(merged_cues, inserted_indices, replaced_empty_cues)``：
+    - ``merged_cues``：按 ``(start, end)`` 排序后的整表，可直接交给
+      ``session.replace_review(..., keep_translations=True)``；
+    - ``inserted_indices``：``{raw_segments 下标: 1 基条号}``，供响应体回填 ``cue_index``；
+    - ``replaced_empty_cues``：被替换掉的空占位块数量。
+
+    **只在真的识别到内容时才删空块**：``raw_segments`` 为空时原样保留所有空占位块
+    ——用户手拉的占位块是他自己的时间轴草稿，不能因为一次「没认出来」就消失。
+    """
+    def _field(seg: Any, name: str) -> Any:
+        return seg.get(name) if isinstance(seg, dict) else getattr(seg, name, None)
+
+    new_cues: list[tuple[int, SubtitleCue]] = []
+    for idx, seg in enumerate(raw_segments):
+        text = str(_field(seg, "text") or "")
+        if not text.strip():
+            continue
+        new_cues.append(
+            (
+                idx,
+                SubtitleCue(
+                    start=float(_field(seg, "start") or 0.0),
+                    end=float(_field(seg, "end") or 0.0),
+                    text=text,
+                ),
+            )
+        )
+
+    kept: list[SubtitleCue] = []
+    replaced = 0
+    for cue in existing_cues:
+        overlap = min(float(cue.end), float(range_end)) - max(float(cue.start), float(range_start))
+        if replace_empty_cues and new_cues and not str(cue.text or "").strip() and overlap >= min_overlap_s:
+            replaced += 1
+            continue
+        kept.append(cue)
+
+    tagged: list[tuple[SubtitleCue, int | None]] = [(cue, None) for cue in kept]
+    tagged.extend((cue, idx) for idx, cue in new_cues)
+    tagged.sort(key=lambda pair: (float(pair[0].start), float(pair[0].end)))
+    merged = [pair[0] for pair in tagged]
+    inserted = {idx: pos for pos, (_cue, idx) in enumerate(tagged, start=1) if idx is not None}
+    return merged, inserted, replaced
+
+
 # --------------------------------------------------------------------------- 全链路编排
+
+
+def vision_fallback_available() -> bool:
+    """本机能否用「Apple Vision 多帧共识」在**没有 VLM** 时兜底出条。"""
+    return vision_ocr_mac.is_available()
+
+
+def _has_uncovered_dynamic_gap(
+    segments: Sequence[StaticSegment],
+    window_start: float,
+    window_end: float,
+    *,
+    min_gap: float = MIN_UNCOVERED_DYNAMIC_S,
+) -> bool:
+    """静态段之间（或两侧）是否还有 ``>= min_gap`` 的动态画面没被覆盖。
+
+    这是 Stage 1 三级路由的判据：只有「几乎全是静态平台」时才走 `static_plateau`；
+    一旦有 2 秒以上的连续动态段，就必须交给 Apple Vision 逐帧扫（或网格兜底）。
+    """
+    if not segments:
+        return True
+    cursor = window_start
+    for seg in sorted(segments, key=lambda s: s.start):
+        if seg.start - cursor >= min_gap:
+            return True
+        cursor = max(cursor, seg.end)
+    return (window_end - cursor) >= min_gap
+
+
+def _static_candidates(
+    segments: Sequence[StaticSegment],
+    timestamps: Sequence[float],
+    thumbs: Sequence[bytes],
+) -> list[tuple[float, float, float, str, bytes | None, str | None]]:
+    """把静态平台段转成候选，并挂上最靠近 ``sample_at`` 的缩略图做像素级去重。"""
+    decoded: list[bytes] = []
+    for raw in thumbs:
+        try:
+            decoded.append(_decode_luma(raw)[2])
+        except Exception:
+            decoded.append(b"")
+    out: list[tuple[float, float, float, str, bytes | None, str | None]] = []
+    for seg in segments:
+        rep_luma: bytes | None = None
+        if timestamps and decoded:
+            nearest = min(range(len(timestamps)), key=lambda i: abs(timestamps[i] - seg.sample_at))
+            rep_luma = decoded[nearest] or None
+        out.append((seg.start, seg.end, seg.sample_at, "static_plateau", rep_luma, None))
+    return out
+
+
+def _probe_vision_frames(
+    media: str | Path,
+    timestamps: Sequence[float],
+    *,
+    duration: float | None,
+    cancel=None,
+) -> list[VisionFrame]:
+    """边界精修用的探针：每个时间点抽 ±0.25s / 0.125s 步长的几帧做一次识别。"""
+    out: list[VisionFrame] = []
+    for ts in timestamps:
+        with evidence_frames.extract_scan_jpegs(
+            media,
+            max(0.0, float(ts) - 0.25),
+            float(ts) + 0.25,
+            step_s=0.125,
+            width=VISION_FRAME_WIDTH,
+            duration=duration,
+        ) as (pts, paths):
+            if not pts:
+                continue
+            scan = vision_ocr_mac.scan_frames_dir(paths[0].parent, cancel_event=cancel)
+            out.extend(frames_from_scan(pts, scan, [p.name for p in paths]))
+    return out
+
+
+def _vision_timeline_runs(
+    media: str | Path,
+    s0: float,
+    s1: float,
+    *,
+    step_s: float,
+    duration: float | None,
+    cancel=None,
+    refine_boundaries: bool = False,
+) -> list[TextRun]:
+    """Apple Vision 逐帧扫描 → 水印过滤 → 时序聚类（可选边界精修）。"""
+    span = s1 - s0
+    eff_step = max(float(step_s), span / float(VISION_MAX_FRAMES))
+    with evidence_frames.extract_scan_jpegs(
+        media,
+        s0,
+        s1,
+        step_s=eff_step,
+        width=VISION_FRAME_WIDTH,
+        duration=duration,
+    ) as (timestamps, paths):
+        if not timestamps:
+            return []
+        scan = vision_ocr_mac.scan_frames_dir(paths[0].parent, cancel_event=cancel)
+        frames = frames_from_scan(timestamps, scan, [p.name for p in paths])
+    clean = filter_watermark_blocks(frames)
+    runs = cluster_vision_text_runs(
+        clean,
+        window_start=s0,
+        window_end=s1,
+        step_s=eff_step,
+    )
+    if refine_boundaries and runs:
+        runs = refine_run_boundaries(
+            runs[:8],
+            lambda pts: _probe_vision_frames(media, pts, duration=duration, cancel=cancel),
+            window_start=s0,
+            window_end=s1,
+        )
+    return dedupe_overlapping_runs(runs)
+
+
+def _dynamic_grid_bounds(
+    cfg: ai_client.AiConfig,
+    media: str | Path,
+    s0: float,
+    s1: float,
+    *,
+    text_frames_hint: Sequence[int] | None,
+    hint_timestamps: Sequence[float] | None,
+    duration: float | None,
+    allow_remote: bool,
+    cancel,
+    on_exchange: Callable[[dict[str, Any]], None] | None,
+) -> tuple[int, list[tuple[float, float]]]:
+    """纯 CPU 网格兜底：超过 12s 的区间按 10s 分窗扫，不再把 30s 压成 6 帧。
+
+    返回 ``(消耗的 VLM 次数, 候选包络列表)``。
+    """
+    if s1 - s0 <= DYNAMIC_GRID_SPLIT_OVER_S:
+        bounds = refine_dynamic_text_bounds(
+            cfg,
+            media,
+            s0,
+            s1,
+            text_frames_hint=text_frames_hint,
+            hint_timestamps=hint_timestamps,
+            duration=duration,
+            allow_remote=allow_remote,
+            cancel=cancel,
+            on_exchange=on_exchange,
+        )
+        return 1, bounds
+
+    calls = 0
+    bounds: list[tuple[float, float]] = []
+    cursor = s0
+    while cursor < s1 - 0.2:
+        win_end = min(s1, cursor + DYNAMIC_GRID_WINDOW_S)
+        bounds.extend(
+            refine_dynamic_text_bounds(
+                cfg,
+                media,
+                cursor,
+                win_end,
+                duration=duration,
+                allow_remote=allow_remote,
+                cancel=cancel,
+                on_exchange=on_exchange,
+            )
+        )
+        calls += 1
+        cursor = win_end
+    return calls, bounds
 
 
 def extract_onscreen_text_segments(
@@ -587,10 +850,16 @@ def extract_onscreen_text_segments(
     allow_remote: bool = False,
     text_frames_hint: Sequence[int] | None = None,
     hint_timestamps: Sequence[float] | None = None,
+    allow_vision_only_fallback: bool = True,
+    refine_boundaries: bool = False,
     cancel=None,
     on_exchange: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
-    """在 ``[start, end]`` 内执行完整的「帧差定位 → 高清单帧 OCR → 合并 → 防碰撞」纯内核流程。
+    """在 ``[start, end]`` 内执行完整的「定位 → 高清单帧 OCR → 合并 → 防碰撞」纯内核流程。
+
+    ``max_vlm_calls=0``（默认）表示**自动**：按实际候选段数分配，上限
+    :data:`HARD_MAX_VLM_CALLS`；显式传 ``1..24`` 时按调用方上限执行，超出时
+    ``truncated_by_budget=True``（前端提示缩小区间补提）。
 
     注意：返回结果中包含完整 ``text`` / ``lines``，仅供本机 Sidecar 入轨与本机留痕使用；
     服务端在 ``sensitive=True`` 模式下外返前必须经过 :func:`ai_vision.redact_ocr_segment` 脱敏。
@@ -607,10 +876,15 @@ def extract_onscreen_text_segments(
             f"单次视觉文字提取区间过长（{span:.1f}s > {HARD_MAX_RANGE_S:.0f}s），请分段执行"
         )
 
-    budget = max(1, min(12, int(max_vlm_calls)))
+    auto_budget = int(max_vlm_calls) <= 0
+    budget = (
+        HARD_MAX_VLM_CALLS
+        if auto_budget
+        else max(1, min(HARD_MAX_VLM_CALLS, int(max_vlm_calls)))
+    )
     vlm_calls = 0
 
-    # Stage 1：低清灰度缩略图帧差静态分段
+    # Stage 1：低清灰度缩略图帧差静态分段（纯 CPU，~0.3s）
     timestamps, thumbs = evidence_frames.sample_thumbnails(
         media,
         s0,
@@ -627,30 +901,38 @@ def extract_onscreen_text_segments(
         window_end=s1,
     )
 
-    candidates: list[tuple[float, float, float, str, bytes | None]] = []
+    candidates: list[tuple[float, float, float, str, bytes | None, str | None]] = []
     mode = "static_plateau"
-    if static_segs:
-        # 把每个静态平台最靠近 sample_at 的缩略图一并挂上，用于同次调用内像素级去重（避免重复识别相同黑场/过场）
-        decoded_thumbs: list[bytes] = []
-        for raw_t in thumbs:
-            try:
-                decoded_thumbs.append(_decode_luma(raw_t)[2])
-            except Exception:
-                decoded_thumbs.append(b"")
-        for seg in static_segs:
-            rep_luma: bytes | None = None
-            if timestamps and decoded_thumbs:
-                nearest_idx = min(
-                    range(len(timestamps)),
-                    key=lambda idx: abs(timestamps[idx] - seg.sample_at),
-                )
-                rep_luma = decoded_thumbs[nearest_idx] or None
-            candidates.append((seg.start, seg.end, seg.sample_at, "static_plateau", rep_luma))
+    vision_run_count = 0
+    static_candidates = _static_candidates(static_segs, timestamps, thumbs)
+
+    if static_candidates and not _has_uncovered_dynamic_gap(static_segs, s0, s1):
+        # 快路径：几乎整段都是静态平台，行为与旧版完全一致（不退化）
+        candidates = static_candidates
     else:
-        mode = "dynamic_grid"
-        if vlm_calls < budget:
-            vlm_calls += 1
-            dyn_bounds = refine_dynamic_text_bounds(
+        if vision_ocr_mac.is_available():
+            runs = _vision_timeline_runs(
+                media,
+                s0,
+                s1,
+                step_s=step_s,
+                duration=duration,
+                cancel=cancel,
+                refine_boundaries=refine_boundaries,
+            )
+            if runs:
+                mode = "vision_timeline"
+                vision_run_count = len(runs)
+                candidates = [
+                    (r.start, r.end, r.sample_at, "vision_timeline", None, r.consensus_text)
+                    for r in runs
+                ]
+        if not candidates and static_candidates:
+            # Vision 不可用 / 没扫出字，但静态平台有：沿用静态候选（比网格准）
+            candidates = static_candidates
+        elif not candidates:
+            mode = "dynamic_grid"
+            grid_calls, bounds = _dynamic_grid_bounds(
                 cfg,
                 media,
                 s0,
@@ -662,15 +944,20 @@ def extract_onscreen_text_segments(
                 cancel=cancel,
                 on_exchange=on_exchange,
             )
-            for b0, b1 in dyn_bounds:
-                candidates.append((b0, b1, round(0.5 * (b0 + b1), 3), "dynamic_grid", None))
+            vlm_calls += grid_calls
+            for b0, b1 in bounds:
+                candidates.append(
+                    (b0, b1, round(0.5 * (b0 + b1), 3), "dynamic_grid", None, None)
+                )
 
-    # Stage 2：对每个候选子段抽无水印高清单帧执行专职 OCR（同次内对像素等价候选复用结果）
+    # Stage 2：对每个候选段抽无水印高清单帧执行专职 OCR（同次内对像素等价候选复用结果）
     raw_ocr: list[OcrSegment] = []
     ocr_edge = ai_vision.clamp_ocr_max_edge(max_edge)
     checked = 0
+    truncated = False
+    vision_only_used = False
     seen_luma_cache: list[tuple[bytes, dict[str, Any]]] = []
-    for c_start, c_end, sample_at, src, rep_luma in candidates:
+    for c_start, c_end, sample_at, src, rep_luma, fallback_text in candidates:
         res: dict[str, Any] | None = None
         if rep_luma:
             for cached_luma, cached_res in seen_luma_cache:
@@ -681,6 +968,7 @@ def extract_onscreen_text_segments(
                         break
         if res is None:
             if vlm_calls >= budget:
+                truncated = True
                 break
             checked += 1
             vlm_calls += 1
@@ -690,24 +978,48 @@ def extract_onscreen_text_segments(
                 max_edge=ocr_edge,
                 duration=duration,
             )
-            res = ai_vision.extract_frame_text(
-                cfg,
-                jpeg,
-                at=sample_at,
-                allow_remote=allow_remote,
-                max_edge=ocr_edge,
-                cancel=cancel,
-                on_exchange=on_exchange,
-                trace_meta={
-                    "stage": "ocr_frame",
-                    "candidate_start": c_start,
-                    "candidate_end": c_end,
-                    "sample_at": sample_at,
-                    "source": src,
-                },
-            )
-            if rep_luma:
+            try:
+                res = ai_vision.extract_frame_text(
+                    cfg,
+                    jpeg,
+                    at=sample_at,
+                    allow_remote=allow_remote,
+                    max_edge=ocr_edge,
+                    cancel=cancel,
+                    on_exchange=on_exchange,
+                    trace_meta={
+                        "stage": "ocr_frame",
+                        "candidate_start": c_start,
+                        "candidate_end": c_end,
+                        "sample_at": sample_at,
+                        "source": src,
+                    },
+                )
+            except (ai_client.AiError, ai_vision.VisionParseError):
+                # 离线降级：本机模型没起 / 缺 mmproj 时不再 422 阻断用户，
+                # 用 Apple Vision 多帧共识直接出条（source 标注清楚，前端提示未精校）。
+                if not (allow_vision_only_fallback and fallback_text):
+                    raise
+                res = None
+            if rep_luma and res is not None:
                 seen_luma_cache.append((rep_luma, res))
+        if res is None:
+            if fallback_text:
+                vision_only_used = True
+                raw_ocr.append(
+                    OcrSegment(
+                        start=c_start,
+                        end=c_end,
+                        text=fallback_text,
+                        lines=(fallback_text,),
+                        text_kind="notice",
+                        language="unknown",
+                        confidence=0.0,
+                        sample_at=sample_at,
+                        source="apple_vision_only",
+                    )
+                )
+            continue
         if not res.get("has_meaningful_text"):
             continue
         raw_ocr.append(
@@ -732,10 +1044,13 @@ def extract_onscreen_text_segments(
     )
     return {
         "mode": mode,
+        "vision_runs": vision_run_count,
         "thumbnails_sampled": len(thumbs),
         "candidates_detected": len(candidates),
         "candidates_checked": checked,
         "vlm_calls": vlm_calls,
+        "truncated_by_budget": truncated,
+        "vlm_verified": not vision_only_used,
         "merged_count": len(merged),
         "skipped_collisions": skipped_collisions,
         "segments": cues,

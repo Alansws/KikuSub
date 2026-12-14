@@ -116,11 +116,14 @@ class LocalVisionOcrRequest(BaseModel):
     end: float = Field(gt=0.0)
     apply: bool = False
     prefix: str = Field(default="", max_length=32)
+    # 0 = 自动（按实际文字卡数分配，上限 24）；显式 1..24 时按调用方上限执行。
     max_vlm_calls: int = Field(
         default=visual_ocr.DEFAULT_MAX_VLM_CALLS,
-        ge=1,
-        le=12,
+        ge=0,
+        le=visual_ocr.HARD_MAX_VLM_CALLS,
     )
+    replace_empty_cues: bool = True
+    allow_vision_only_fallback: bool = True
     max_edge: int = Field(
         default=ai_vision.OCR_DEFAULT_MAX_EDGE,
         ge=ai_vision.OCR_MIN_EDGE_LIMIT,
@@ -833,13 +836,17 @@ def local_vision_ocr(
         timeout_s=120.0,
         allow_no_key=True,
     )
+    # 离线降级：本机模型没起 / 缺 mmproj 时，只要 Apple Vision 可用就**不再阻断**用户，
+    # 由内核用多帧共识直接出条（响应体标 vlm_verified=False，前端提示未精校）。
+    vision_only_ok = bool(payload.allow_vision_only_fallback) and visual_ocr.vision_fallback_available()
     try:
         config.ensure_ready()
     except ai_client.AiError as exc:
-        raise ApiError("AI_BAD_OUTPUT", message=exc.message, status=422) from exc
+        if not vision_only_ok:
+            raise ApiError("AI_BAD_OUTPUT", message=exc.message, status=422) from exc
 
     lm_status = ai_local_model.status(resolved_url, resolved_model)
-    if lm_status.get("available") and lm_status.get("vision") is False:
+    if lm_status.get("available") and lm_status.get("vision") is False and not vision_only_ok:
         raise HTTPException(
             status_code=422,
             detail=(
@@ -877,6 +884,7 @@ def local_vision_ocr(
             allow_remote=False,
             text_frames_hint=payload.text_frames_hint,
             hint_timestamps=payload.hint_timestamps,
+            allow_vision_only_fallback=bool(payload.allow_vision_only_fallback),
             on_exchange=recorder.make_hook(
                 kind="vision_ocr",
                 extra={"range_tc": range_tc},
@@ -897,30 +905,21 @@ def local_vision_ocr(
     applied = False
     inserted_count = 0
     inserted_indices: dict[int, int] = {}
+    replaced_empty_cues = 0
     handoff_resolved_ids: list[str] = []
 
     if payload.apply and raw_segments:
-        existing = list(session.review_cues)
-        tagged: list[tuple[SubtitleCue, int | None]] = [(cue, None) for cue in existing]
-        for seg_idx, seg in enumerate(raw_segments):
-            tagged.append(
-                (
-                    SubtitleCue(
-                        start=float(seg["start"]),
-                        end=float(seg["end"]),
-                        text=str(seg["text"]),
-                    ),
-                    seg_idx,
-                )
-            )
-        tagged.sort(key=lambda pair: (float(pair[0].start), float(pair[0].end)))
-        merged_cues = [pair[0] for pair in tagged]
-        for pos, (_cue, seg_idx) in enumerate(tagged, start=1):
-            if seg_idx is not None:
-                inserted_indices[seg_idx] = pos
+        merged_cues, inserted_indices, replaced_empty_cues = visual_ocr.merge_ocr_segments_into_cues(
+            list(session.review_cues),
+            raw_segments,
+            range_start=start,
+            range_end=end,
+            replace_empty_cues=bool(payload.replace_empty_cues),
+        )
+        suffix = f"，替换 {replaced_empty_cues} 空块" if replaced_empty_cues else ""
         session.replace_review(
             merged_cues,
-            label=f"视觉提取画面文字 {range_tc}（{len(raw_segments)} 条）",
+            label=f"视觉提取画面文字 {range_tc}（{len(raw_segments)} 条{suffix}）",
             keep_translations=True,
         )
         applied = True
@@ -991,6 +990,7 @@ def local_vision_ocr(
         "inserted": inserted_count,
         "vlm_calls": ocr_out.get("vlm_calls", 0),
         "skipped_collisions": ocr_out.get("skipped_collisions", 0),
+        "replaced_empty_cues": replaced_empty_cues,
         "handoff_resolved": len(handoff_resolved_ids),
     }
     return {
@@ -1000,11 +1000,15 @@ def local_vision_ocr(
         "end_tc": format_clock(end),
         "range_tc": range_tc,
         "mode": ocr_out.get("mode"),
+        "vision_runs": ocr_out.get("vision_runs", 0),
         "thumbnails_sampled": ocr_out.get("thumbnails_sampled", 0),
         "candidates_detected": ocr_out.get("candidates_detected", 0),
         "candidates_checked": ocr_out.get("candidates_checked", 0),
         "vlm_calls": ocr_out.get("vlm_calls", 0),
+        "truncated_by_budget": bool(ocr_out.get("truncated_by_budget")),
+        "vlm_verified": bool(ocr_out.get("vlm_verified", True)),
         "skipped_collisions": ocr_out.get("skipped_collisions", 0),
+        "replaced_empty_cues": replaced_empty_cues,
         "found": len(raw_segments),
         "inserted": inserted_count,
         "applied": applied,
