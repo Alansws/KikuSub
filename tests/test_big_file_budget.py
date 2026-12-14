@@ -146,19 +146,20 @@ BUDGET = {
     #              实测 3264 → 3145（引擎解析、ABR 护栏、零拷贝守卫与按引擎分表的耗时预估已算在内），
     #              仍比 Wave 4 的 3264 净减 122 行，按实测下调。
     # 2026-12-14（T6）：字幕样式 dataclass / 预设与全部图层渲染搬进
-    #              `core/video_export_render.py`；`video_export.py` 用模块别名再导出，
-    #              实测 3145 → 2509，预算按实测下调。
-    "core/video_export.py": 2509,
+    #              `core/video_export_render.py`，源片探测 / 导出规划 / 体积与倍速估算
+    #              搬进 `core/video_export_plan.py`；`video_export.py` 只留编码执行并
+    #              原样再导出全部符号，实测 3145 → 2509 → 1379，预算按实测下调。
+    "core/video_export.py": 1379,
     "core/transcribe.py": 2289,
     "core/ai_local_batch.py": 2177,
     "core/qwen_ctc.py": 1786,
     "core/agent_diag.py": 1227,
     "core/lexicon.py": 1078,
     # server/ 里最大的 4 个（路由 + 单槽任务 + 会话状态）：
-    # 2026-12-14（T6）：本地视觉 / 本地短批 / 本机模型域（1,811 行）搬进
-    #              `server/routes_ai_local.py`；`routes_ai.py` 只留提案/翻译/仲裁/中转，
-    #              实测 3227 → 1484，预算按实测下调。
-    "server/routes_ai.py": 1484,
+    # 2026-12-14（T6）：本地视觉 / 本地短批 / 本机模型域搬进 `server/routes_ai_local.py`，
+    #              单句 AI 判定与单句补译搬进 `server/routes_ai_arbitrate.py`；
+    #              `routes_ai.py` 只留配置/提案/翻译/中转，实测 3227 → 1484 → 1211，预算按实测下调。
+    "server/routes_ai.py": 1211,
     "server/jobs.py": 2471,
     "server/sessions.py": 2121,
     # 2026-12-11（S2）：共享私有实现搬进 server/payloads.py，1599 → 1510。
@@ -194,12 +195,15 @@ BUDGET = {
     #              搬进 `lib/visionOcrTypes.ts`（新增 3 个可选字段也落在那边），
     #              实测 2901 → 2864，按实测下调。
     # 2026-12-14（T6）：本机 TTS 的接口形状/方法 → `lib/ttsApi.ts`，AI 配置/单句判定/
-    #              提案/结构建议/断句重排接口 → `lib/aiApi.ts`（都只 import type 取形状，
-    #              零运行期环）。实测 2864 → 2521，预算按实测下调。
-    "desktop/renderer/src/lib/api.ts": 2521,
-    # 2026-12-14（T6）：argparse 整块（930 行）搬到 `tools/kikusub/cmd_parser.py`；
-    #              `kikusub.py` 只留命令实现与构建器 10 行接线，实测 5741 → 4869。
-    "tools/kikusub/kikusub.py": 4869,
+    #              提案/结构建议/断句重排接口 → `lib/aiApi.ts`，字幕/章节/译文轨/复核/词库/质检
+    #              → `lib/cuesApi.ts`，任务/报告/交接单/工作区状态 → `lib/opsApi.ts`，设置/诊断/模板
+    #              → `lib/settingsApi.ts`（均只 import type 取形状，零运行期环）。实测 2864 → 2521 → 1131。
+    "desktop/renderer/src/lib/api.ts": 1131,
+    # 2026-12-14（T6）：argparse 整块（930 行）搬到 `tools/kikusub/cmd_parser.py`，
+    #              公共基础设施抽到 `cli_common.py`，四大命令族按域拆到
+    #              `cmd_cues.py` / `cmd_ai.py` / `cmd_export.py` / `cmd_diag.py`；
+    #              `kikusub.py` 只留入口分发与符号再导出，实测 5741 → 4869 → 146。
+    "tools/kikusub/kikusub.py": 146,
     # ---- 原有两条（前端，2026-11-13 起冻结）：
     # 2026-12-11（S9 解环）：store 删掉 cueInsert / trackRemoval 两条再导出，2990 → 2988。
     # 2026-12-11（Wave 3 MRU）：切页要记 MRU、离开页要落盘草稿并交还焦点，先把两块
@@ -207,11 +211,11 @@ BUDGET = {
     #              原 `escapeRegExp` 删除）、toast 文案净化与计时器适配搬进 `lib/toast.ts`；
     #              再用腾出的行数接线 `setView(view, {recordHistory})` + `leaveView()`
     #              + `recordViewVisit()`。实测 2988 → 2986，预算随实测下调。
-        # 2026-12-14（T6）：译文平行轨整块（loadTranslations / 切换轨 / undo / delete /
-    #              updateTranslation 等）搬进 `lib/translations.svelte.ts`，store 通过
-    #              bridge 注册 `app/play/toast/refreshCues` 等回调并原样再导出；
-    #              实测 2980 → 2822，预算按实测下调。
-    "desktop/renderer/src/lib/store.svelte.ts": 2822,
+    # 2026-12-14（T6）：译文平行轨整块搬进 `lib/translations.svelte.ts`，导出面板状态与
+    #              `setExport*` / `startExport` 动作搬进 `lib/exportStore.svelte.ts`，
+    #              本机 TTS 状态与动作搬进 `lib/ttsStore.svelte.ts`（store 通过 bridge
+    #              注入依赖并原样再导出，组件 import 路径不变）。实测 2980 → 2822 → 2141。
+    "desktop/renderer/src/lib/store.svelte.ts": 2141,
     "desktop/renderer/src/views/ReviewView.svelte": 1769,
 }
 

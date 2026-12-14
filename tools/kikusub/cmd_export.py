@@ -1,0 +1,512 @@
+"""`kikusub` 转写/任务查询/成片导出命令族（T6 从 kikusub.py 拆出）。"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+try:
+    from tools.kikusub.cli_common import (
+        JOB_TIMEOUT,
+        CliError,
+    Client,
+    _fmt_dur,
+    _format_job_progress_line,
+    _json_out,
+    _parse_param_overrides,
+    _poll_job,
+    _range_with_tc,
+    _resolve_cli_chapter_window,
+    _resolve_transcribe_engine_and_params,
+    _tc,
+    )
+except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻结态回退同级导入
+    from cli_common import (  # type: ignore[no-redef]
+        JOB_TIMEOUT,
+        CliError,
+    Client,
+    _fmt_dur,
+    _format_job_progress_line,
+    _json_out,
+    _parse_param_overrides,
+    _poll_job,
+    _range_with_tc,
+    _resolve_cli_chapter_window,
+    _resolve_transcribe_engine_and_params,
+    _tc,
+    )
+
+
+def cmd_transcribe(client: Client, args) -> dict:
+    session = client.get("/api/session")
+    media_id = (session.get("media") or {}).get("id") or session.get("media_id") or ""
+    if not media_id:
+        raise CliError("当前会话没有绑定媒体，请先运行 `kikusub open <media_path>`")
+
+    start = float(args.start) if args.start is not None else None
+    end = float(args.end) if args.end is not None else None
+    chapter_arg = str(getattr(args, "chapter", "") or "").strip()
+    if chapter_arg and (start is None and end is None):
+        start, end, _ = _resolve_cli_chapter_window(client, chapter_arg)
+    if start is not None and start < 0:
+        raise CliError(f"起始时间不能为负：{start}")
+    if start is not None and end is not None and end <= start:
+        raise CliError(f"时间窗不合法：--to ({end}) 必须大于 --from ({start})")
+
+    apply_mode = str(args.apply or "replace").strip()
+    if apply_mode == "replace_range" and start is None:
+        raise CliError("`--apply replace_range` 需要填写 `--from` 起始时间")
+
+    engine, params = _resolve_transcribe_engine_and_params(
+        client,
+        str(args.engine or ""),
+        str(args.preset or ""),
+    )
+    overrides = _parse_param_overrides(engine, getattr(args, "param", None))
+    if overrides:
+        params = {**params, **overrides}
+    dual_engine = str(args.dual or "").strip()
+    if dual_engine and dual_engine == engine:
+        raise CliError(f"主引擎与副引擎不能相同：{engine}")
+
+    kind = "dual" if dual_engine else "transcribe"
+    body: dict = {
+        "media_id": media_id,
+        "kind": kind,
+        "engine": engine,
+        "output_format": str(args.format or "SRT").upper(),
+        "save_beside": bool(getattr(args, "save_beside", False)),
+        "keep_absolute_timeline": True,
+        "apply": apply_mode,
+        "write_audit": True,
+        "persist_files": True,
+        "separate_vocals": bool(args.separate),
+        "separate_mode": args.separate or "vad_only",
+        "params": params,
+    }
+    if apply_mode == "replace_range":
+        body["short_clip_fallback"] = False
+    if dual_engine:
+        body["secondary_engine"] = dual_engine
+    if start is not None:
+        body["start"] = start
+    if end is not None:
+        body["end"] = end
+    if bool(getattr(args, "alt_review", False)):
+        body["alt_review"] = True
+    if getattr(args, "label", ""):
+        body["checkpoint_label"] = str(args.label).strip()[:120]
+
+    job = client.post(
+        "/api/jobs",
+        body,
+        actor_label=("转写探针（dry-run）" if apply_mode == "dry_run" else "提交转写任务"),
+    )
+    job_id = str(job.get("id") or "")
+    if not job_id:
+        raise CliError("服务端没有返回任务 id")
+
+    rng_info = _range_with_tc(start, end) if (start is not None or end is not None) else None
+    if bool(getattr(args, "run_async", False)):
+        async_payload: dict = {
+            "job_id": job_id,
+            "status": job.get("status") or "queued",
+            "kind": kind,
+            "engine": engine,
+            "dual": bool(dual_engine),
+            "apply": apply_mode,
+            "format": body["output_format"],
+            "separate": args.separate or None,
+            "range": rng_info,
+            "start_tc": rng_info["start_tc"] if rng_info else None,
+            "end_tc": rng_info["end_tc"] if rng_info else None,
+            "range_tc": rng_info["range_tc"] if rng_info else "",
+            "next_cmd": f"kikusub job wait {job_id} --json",
+        }
+        if dual_engine:
+            async_payload["secondary_engine"] = dual_engine
+        if args.json:
+            _json_out(async_payload)
+            return async_payload
+        print(f"已提交后台任务  {job_id}  ·  {kind} ({engine}{(' + ' + dual_engine) if dual_engine else ''})")
+        print(f"等待完成：{async_payload['next_cmd']}")
+        return async_payload
+
+    state = _poll_job(
+        client,
+        job_id,
+        timeout=float(args.timeout),
+        quiet=bool(getattr(args, "quiet", False)),
+        action_name="双引擎转写" if dual_engine else "转写",
+    )
+    result = state.get("result") or {}
+    report = result.get("report") if isinstance(result.get("report"), dict) else {}
+    quality = report.get("quality") if isinstance(report.get("quality"), dict) else {}
+    raw_cues = result.get("cues") or []
+    cue_count = (
+        int(result["cue_count"])
+        if result.get("cue_count") is not None
+        else len(raw_cues)
+    )
+    sensitive = client.is_sensitive()
+
+    payload: dict = {
+        "job_id": job_id,
+        "status": state.get("status") or "done",
+        "kind": kind,
+        "engine": result.get("engine") or engine,
+        "dual": bool(dual_engine or result.get("dual")),
+        "apply": apply_mode,
+        "format": body["output_format"],
+        "separate": args.separate or None,
+        "preset": str(args.preset or "").strip() or None,
+        "range": rng_info,
+        "start_tc": rng_info["start_tc"] if rng_info else None,
+        "end_tc": rng_info["end_tc"] if rng_info else None,
+        "range_tc": rng_info["range_tc"] if rng_info else "",
+        "cue_count": cue_count,
+        "char_count": result.get("char_count"),
+        "pending_qa": result.get("pending_qa", 0),
+        "elapsed": result.get("elapsed"),
+        "out_path": result.get("out_path") or None,
+        "export_dir": result.get("export_dir") or None,
+        "quality": quality,
+        "summary": result.get("summary") or result.get("status_summary") or "",
+        "warnings": list(result.get("warnings") or []),
+    }
+    if payload["dual"]:
+        payload["primary_engine"] = result.get("primary_engine") or engine
+        payload["secondary_engine"] = result.get("secondary_engine") or dual_engine
+        payload["primary_cues"] = result.get("primary_cues", cue_count)
+        payload["secondary_cues"] = result.get("secondary_cues")
+        payload["ensemble_count"] = result.get("ensemble_count", 0)
+        if result.get("secondary_error"):
+            payload["secondary_error"] = result["secondary_error"]
+        if result.get("secondary_cancelled"):
+            payload["secondary_cancelled"] = True
+    if sensitive:
+        payload["mode"] = "sensitive"
+        payload["redacted"] = True
+
+    if args.json:
+        _json_out(payload)
+        return payload
+
+    title = (
+        f"双引擎转写完成  {payload['primary_engine']} + {payload['secondary_engine']}"
+        if payload["dual"]
+        else f"转写完成  {payload['engine']}"
+    )
+    elapsed_str = f" · {float(payload['elapsed']):.1f}s" if payload.get("elapsed") is not None else ""
+    print(f"{title}  ·  {cue_count} 条{elapsed_str}" + ("  ·  [敏感脱敏]" if sensitive else ""))
+    if payload.get("range"):
+        r = payload["range"]
+        r_start = _tc(r["start"]) if r["start"] is not None else "00:00"
+        r_end = _tc(r["end"]) if r["end"] is not None else "片尾"
+        print(f"范围    {r_start} → {r_end}  ·  apply={apply_mode}")
+    if payload.get("dual"):
+        print(
+            f"双引擎  主稿 {payload.get('primary_cues', 0)} 条 · "
+            f"第二列 {payload.get('secondary_cues', 0) or 0} 条 · "
+            f"补漏建议 {payload.get('ensemble_count', 0)} 条"
+        )
+        if payload.get("secondary_error"):
+            print(f"副引擎  失败：{payload['secondary_error']}")
+    if quality:
+        q_str = "  ".join(f"{k}={v}" for k, v in quality.items() if v)
+        if q_str:
+            print(f"质检    {q_str}")
+    if payload.get("out_path"):
+        print(f"输出    {payload['out_path']}")
+    if payload.get("summary"):
+        print(f"摘要    {payload['summary']}")
+    return payload
+
+
+def cmd_job(client: Client, args) -> dict:
+    """查看、阻塞等待或取消后台重任务（替代多路 sleep 轮询）。"""
+    action = str(getattr(args, "job_action", "") or "").strip()
+    job_id = str(getattr(args, "job_id", "") or "").strip()
+
+    if action == "status":
+        if job_id:
+            snap = client.get(f"/api/jobs/{job_id}", timeout=15)
+            payload = {
+                "job": {k: v for k, v in snap.items() if k != "result"},
+                "has_result": snap.get("result") is not None,
+            }
+        else:
+            active_res = client.get("/api/jobs", timeout=15)
+            ws = client.get("/api/workspace/status", timeout=15)
+            active = active_res.get("active")
+            payload = {
+                "active_job": {k: v for k, v in active.items() if k != "result"}
+                if isinstance(active, dict)
+                else None,
+                "active_local_batch": ws.get("active_local_batch"),
+                "active_scope": ws.get("active_scope"),
+            }
+        if args.json:
+            _json_out(payload)
+            return payload
+        cur = payload.get("job") or payload.get("active_job") or payload.get("active_local_batch")
+        if not cur:
+            print("当前没有正在运行的后台任务")
+            return payload
+        print(
+            f"任务 {cur.get('id', '—')}  ·  {cur.get('kind', '—')}  ·  {cur.get('status', '—')}  ·  "
+            f"{_format_job_progress_line(cur)}"
+        )
+        return payload
+
+    if action == "wait":
+        if not job_id:
+            active_res = client.get("/api/jobs", timeout=15)
+            active = active_res.get("active")
+            if not isinstance(active, dict) or not active.get("id"):
+                raise CliError("当前没有正在运行的后台任务；请指定 <job_id>")
+            job_id = str(active["id"])
+        state = _poll_job(
+            client,
+            job_id,
+            timeout=float(getattr(args, "timeout", JOB_TIMEOUT)),
+            quiet=bool(getattr(args, "quiet", False)),
+            action_name="后台任务",
+            poll_interval=max(0.2, float(getattr(args, "interval", 0.5))),
+        )
+        result = state.get("result") if isinstance(state.get("result"), dict) else {}
+        sensitive = client.is_sensitive()
+        summary_result = {
+            k: v
+            for k, v in result.items()
+            if k not in {"cues", "texts", "srt_text"}
+        }
+        payload = {
+            "job_id": job_id,
+            "kind": state.get("kind"),
+            "status": state.get("status") or "done",
+            "percent": state.get("percent", 100),
+            "stage": state.get("stage", ""),
+            "elapsed_s": state.get("elapsed_s", state.get("elapsed", 0.0)),
+            "cue_count": result.get("cue_count"),
+            "result": summary_result,
+        }
+        if sensitive:
+            payload["mode"] = "sensitive"
+            payload["redacted"] = True
+        if args.json:
+            _json_out(payload)
+            return payload
+        print(
+            f"任务完成  {job_id}  ·  {payload.get('kind') or 'job'}  ·  "
+            f"耗时 {_fmt_dur(payload.get('elapsed_s')) or '0s'}"
+            + (f"  ·  {payload['cue_count']} 条" if payload.get("cue_count") is not None else "")
+        )
+        return payload
+
+    if action == "cancel":
+        if not job_id:
+            active_res = client.get("/api/jobs", timeout=15)
+            active = active_res.get("active")
+            if isinstance(active, dict) and active.get("id"):
+                job_id = str(active["id"])
+            else:
+                res = client.post("/api/ai/local-batch/cancel", {}, timeout=15)
+                if args.json:
+                    _json_out(res)
+                    return res
+                print("已发送本地批处理停止指令" if res.get("cancelled") else "当前没有正在运行的任务")
+                return res
+        res = client.delete(f"/api/jobs/{job_id}", timeout=15)
+        payload = {"job_id": job_id, "cancelled": bool(res.get("cancelled"))}
+        if args.json:
+            _json_out(payload)
+            return payload
+        print(f"已发送取消指令：{job_id}" if payload["cancelled"] else f"任务 {job_id} 已结束或不可取消")
+        return payload
+
+    raise CliError(f"未知的 job 子命令：{action}")
+
+
+def cmd_export(client: Client, args) -> dict:
+    action = str(getattr(args, "export_action", "") or "").strip()
+    track = str(getattr(args, "track", "source") or "source").strip().lower()
+    lang = str(getattr(args, "lang", "") or "").strip()
+    if track in ("target", "both") and not lang:
+        raise CliError("导出译文或双语时必须指定 --lang（如 zh-Hans）")
+
+    start = float(args.start) if getattr(args, "start", None) is not None else None
+    end = float(args.end) if getattr(args, "end", None) is not None else None
+    chapter_arg = str(getattr(args, "chapter", "") or "").strip()
+    if chapter_arg and (start is None and end is None):
+        start, end, _ = _resolve_cli_chapter_window(client, chapter_arg)
+    if start is not None and start < 0:
+        raise CliError(f"起始时间不能为负：{start}")
+    if start is not None and end is not None and end <= start:
+        raise CliError(f"时间窗不合法：--to ({end}) 必须大于 --from ({start})")
+    export_rng = _range_with_tc(start, end) if (start is not None or end is not None) else None
+
+    if action == "srt":
+        sensitive = client.is_sensitive()
+        fmt = str(getattr(args, "format", "SRT") or "SRT").strip().upper()
+        keep_abs = bool(getattr(args, "keep_absolute", False))
+        body = {
+            "format": fmt,
+            "track": track,
+            "lang": lang,
+            "clip_start": start if start is not None else 0.0,
+            "clip_end": end if end is not None else 0.0,
+            "clip_label": str(getattr(args, "clip_label", "") or "").strip(),
+            "keep_absolute_timeline": keep_abs,
+        }
+        data = client.post("/api/cues/export", body, timeout=60)
+        timeline = str(
+            data.get("timeline")
+            or (
+                "absolute"
+                if (start is None and end is None) or keep_abs
+                else "clip_relative"
+            )
+        )
+        # 严禁将整份字幕正文回显到 stdout（常规模式防刷屏，敏感模式零泄露）
+        payload: dict = {
+            "path": data.get("path"),
+            "name": data.get("name"),
+            "requested_name": data.get("requested_name"),
+            "renamed": bool(data.get("renamed")),
+            "format": data.get("format") or fmt,
+            "count": data.get("count", 0),
+            "track": data.get("track") or track,
+            "lang": data.get("lang") or lang,
+            "clip": data.get("clip"),
+            "timeline": timeline,
+            "first_cue_tc": data.get("first_cue_tc"),
+            "last_cue_tc": data.get("last_cue_tc"),
+            "range": export_rng,
+            "start_tc": export_rng["start_tc"] if export_rng else None,
+            "end_tc": export_rng["end_tc"] if export_rng else None,
+            "range_tc": export_rng["range_tc"] if export_rng else "",
+            "skipped": data.get("skipped", 0),
+            "char_count": len(str(data.get("text") or "")),
+        }
+        if sensitive:
+            payload["mode"] = "sensitive"
+            payload["redacted"] = True
+        if args.json:
+            _json_out(payload)
+            return payload
+        track_desc = f"{payload['track']}/{payload['lang']}" if payload.get("lang") else payload["track"]
+        tag = "  ·  [敏感脱敏]" if sensitive else ""
+        print(
+            f"已导出字幕  {payload['format']}  ·  {track_desc}  ·  {payload['count']} 条{tag}"
+        )
+        print(f"路径    {payload.get('path')}")
+        tl_label = "片段归零" if timeline == "clip_relative" else "原片绝对时间轴"
+        span_desc = (
+            f"  ({payload['first_cue_tc']}–{payload['last_cue_tc']})"
+            if payload.get("first_cue_tc") and payload.get("last_cue_tc")
+            else ""
+        )
+        print(f"时间轴  {tl_label} ({timeline}){span_desc}")
+        if payload.get("renamed"):
+            print(f"说明    同名内容不同，已另存为 {payload.get('name')}")
+        if payload.get("skipped"):
+            print(f"跳过    {payload['skipped']} 条空译文")
+        return payload
+
+    if action == "video":
+        session = client.get("/api/session")
+        media_id = (session.get("media") or {}).get("id") or session.get("media_id") or ""
+        if not media_id:
+            raise CliError("当前会话没有绑定媒体，请先运行 `kikusub open <media_path>`")
+        out_dir_raw = str(getattr(args, "out_dir", "") or "").strip()
+        out_dir = str(Path(out_dir_raw).expanduser().resolve()) if out_dir_raw else ""
+        body = {
+            "media_id": media_id,
+            "mode": str(getattr(args, "mode", "burn") or "burn"),
+            "track": track,
+            "lang": lang,
+            "resolution": str(getattr(args, "resolution", "1080p") or "1080p"),
+            "preset": str(getattr(args, "preset", "balanced") or "balanced"),
+            "aspect": str(getattr(args, "aspect", "source") or "source"),
+            "fit_mode": str(getattr(args, "fit_mode", "cover") or "cover"),
+            "codec": str(getattr(args, "codec", "h264") or "h264"),
+            "color_space": str(getattr(args, "color_space", "auto") or "auto"),
+            "performance": str(getattr(args, "performance", "balanced") or "balanced"),
+            "export_srt": not bool(getattr(args, "no_srt", False)),
+            "write_chapters": not bool(getattr(args, "no_chapters", False)),
+            "clip_start": start if start is not None else 0.0,
+            "clip_end": end if end is not None else 0.0,
+            "clip_label": str(getattr(args, "clip_label", "") or "").strip(),
+            "out_dir": out_dir,
+        }
+        if bool(getattr(args, "plan_only", False)):
+            res = client.post("/api/export/plan", body, timeout=60)
+            payload = {"plan_only": True, **res}
+            if args.json:
+                _json_out(payload)
+                return payload
+            plan = res.get("plan") or {}
+            size_str = (
+                f"{plan.get('width')}x{plan.get('height')}"
+                if plan.get("width") and plan.get("height")
+                else body["resolution"]
+            )
+            print(
+                f"导出预案  mode={body['mode']}  ·  track={track}"
+                f"{('/' + lang) if lang else ''}  ·  {size_str}  ·  {body['codec']} / {body['preset']}"
+            )
+            print(f"目录    {res.get('out_dir') or '—'}")
+            if plan.get("estimated_mb") is not None:
+                print(f"预估    约 {float(plan['estimated_mb']):.1f} MB")
+            if not res.get("fonts_ok", True):
+                print(f"字体    警告：{res.get('font_error') or '不可用'}")
+            for warn in plan.get("warnings") or []:
+                print(f"提醒    {warn}")
+            return payload
+
+        job = client.post("/api/export", body, timeout=60)
+        job_id = str(job.get("id") or "")
+        if not job_id:
+            raise CliError("服务端没有返回导出任务 id")
+        state = _poll_job(
+            client,
+            job_id,
+            timeout=float(args.timeout),
+            quiet=bool(getattr(args, "quiet", False)),
+            action_name="成片导出",
+        )
+        result = state.get("result") or {}
+        payload = {
+            "plan_only": False,
+            "job_id": job_id,
+            "status": state.get("status") or "done",
+            "path": result.get("path"),
+            "name": result.get("name"),
+            "size": result.get("size"),
+            "elapsed": result.get("elapsed"),
+            "srt_path": result.get("srt_path"),
+            "mode": body["mode"],
+            "track": track,
+            "lang": lang,
+            "range": export_rng,
+            "start_tc": export_rng["start_tc"] if export_rng else None,
+            "end_tc": export_rng["end_tc"] if export_rng else None,
+            "range_tc": export_rng["range_tc"] if export_rng else "",
+            "preset": body["preset"],
+            "resolution": body["resolution"],
+            "codec": body["codec"],
+        }
+        if args.json:
+            _json_out(payload)
+            return payload
+        size_mb = float(payload["size"] or 0) / (1024 * 1024) if payload.get("size") else 0.0
+        elapsed_str = f" · {float(payload['elapsed']):.1f}s" if payload.get("elapsed") is not None else ""
+        size_part = f" · {size_mb:.1f} MB" if size_mb > 0 else ""
+        print(f"成片已导出  {payload.get('name') or '—'}{size_part}{elapsed_str}")
+        print(f"路径    {payload.get('path') or '—'}")
+        if payload.get("srt_path"):
+            print(f"附带    {payload['srt_path']}")
+        return payload
+
+    raise CliError(f"未知的 export 子命令：{action}")
+

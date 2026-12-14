@@ -51,6 +51,8 @@ const EXPORT_WRITERS = new Set([
   // 输出文件名 setter（2026-12-13 E5）：同样只在 `editExportUi` 回调里写
   // `exporter.outputName`，连续打字由合并窗口压成一条历史。
   'lib/exportFilenameState.svelte.ts',
+  // 导出状态与 `setExport*` 动作宿主（2026-12-14 T6 从 store.svelte.ts 抽出）。
+  'lib/exportStore.svelte.ts',
 ]);
 
 const SOURCE_RE = /\.(ts|svelte|js)$/;

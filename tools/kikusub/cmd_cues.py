@@ -1,0 +1,1304 @@
+"""`kikusub` 工程/字幕/章节/作用域/清理命令族（T6 从 kikusub.py 拆出）。"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+try:
+    from tools.kikusub.cli_common import (
+        CliError,
+    Client,
+    _alt_rows,
+    _cue_metrics,
+    _db,
+    _edit_summary,
+    _json_out,
+    _parse_cli_time,
+    _parse_indices_spec,
+    _redact_text_meta,
+    _require_1based_index,
+    _resolve_cli_scope_cues,
+    _tc,
+    auto_checkpoint,
+    table,
+    )
+except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻结态回退同级导入
+    from cli_common import (  # type: ignore[no-redef]
+        CliError,
+    Client,
+    _alt_rows,
+    _cue_metrics,
+    _db,
+    _edit_summary,
+    _json_out,
+    _parse_cli_time,
+    _parse_indices_spec,
+    _redact_text_meta,
+    _require_1based_index,
+    _resolve_cli_scope_cues,
+    _tc,
+    auto_checkpoint,
+    table,
+    )
+
+
+def cmd_project(client: Client, args) -> dict:
+    config = client.get("/api/config")
+    session = client.get("/api/session")
+    cues = client.get("/api/cues")
+    proposals = client.get("/api/proposals/status")
+    media = session.get("media") or {}
+    source = session.get("review_source") or {}
+    payload = {
+        "app": {
+            "version": config.get("version"),
+            "url": client.base,
+            "pid": client.pid,
+        },
+        "media": {
+            "path": media.get("path"),
+            "name": media.get("name") or (Path(media.get("path") or "").name),
+            "duration": media.get("duration"),
+            "id": media.get("id") or session.get("media_id"),
+        },
+        "cues": {
+            "count": cues.get("count", 0),
+            "digest": cues.get("digest"),
+            "source": source,
+        },
+        "mode": session.get("mode") or "standard",
+        "sensitive": bool(session.get("sensitive")),
+        "workspace_revision": session.get("workspace_revision", 0),
+        "active_scope": session.get("active_scope"),
+        "proposals": proposals.get("items") or [],
+        "output_dir": config.get("output_dir"),
+        "export_dir": config.get("export_dir"),
+    }
+    if args.json:
+        _json_out(payload)
+        return payload
+    print(f"KikuSub {config.get('version') or '?'}  ·  {client.base}  ·  pid {client.pid}")
+    if media:
+        print(
+            f"媒体    {media.get('path') or '—'}\n"
+            f"        {_tc(float(media.get('duration') or 0))}  ·  id {media.get('id') or '—'}"
+        )
+    else:
+        print("媒体    —（还没打开影片）")
+    print(
+        f"字幕    {cues.get('count', 0)} 条  ·  来源 {source.get('engine') or '—'}"
+        f"  ·  {source.get('name') or '—'}"
+    )
+    print(f"指纹    {cues.get('digest') or '—'}")
+    print(f"模式    {payload['mode']}" + ("（敏感零泄露隔离）" if payload["sensitive"] else ""))
+    scope_info = payload.get("active_scope")
+    if isinstance(scope_info, dict):
+        cue_span = (
+            f" · #{scope_info['cue_from']}–#{scope_info['cue_to']} ({scope_info.get('cue_count', 0)} 条)"
+            if scope_info.get("cue_from") is not None
+            else ""
+        )
+        print(f"作用域  {scope_info.get('label') or '已锁定'} ({scope_info.get('range_tc') or ''}){cue_span}")
+    items = payload["proposals"]
+    if items:
+        print("提案    " + "、".join(f"{item['kind']}{('/' + item['lang']) if item.get('lang') else ''}" for item in items))
+    else:
+        print("提案    —")
+    print(f"导出    {config.get('export_dir') or '—'}")
+    return payload
+
+
+def cmd_open(client: Client, args) -> dict:
+    raw_path = str(args.path or "").strip()
+    if not raw_path:
+        raise CliError("请提供本地媒体文件路径")
+    media_path = str(Path(raw_path).expanduser().resolve())
+    media = client.post("/api/media", {"path": media_path})
+    media_id = str(media.get("id") or "")
+    if not media_id:
+        raise CliError("服务端未返回媒体 id")
+    bound = client.post("/api/session/bind", {"media_id": media_id})
+    mode = str(bound.get("mode") or "standard")
+    sensitive = bool(bound.get("sensitive")) or mode == "sensitive"
+    client._sensitive_cache = sensitive
+
+    bookmark_raw = bound.get("bookmark")
+    bookmark_out = bookmark_raw
+    if sensitive and isinstance(bookmark_raw, dict) and "text" in bookmark_raw:
+        bookmark_out = {k: v for k, v in bookmark_raw.items() if k != "text"}
+        bookmark_out["char_count"] = _redact_text_meta(bookmark_raw.get("text"))
+
+    media_out = bound.get("media") or media
+    payload: dict = {
+        "media": media_out,
+        "review_cleared": bool(bound.get("review_cleared")),
+        "alt_review": bound.get("alt_review"),
+        "bookmark": bookmark_out,
+        "mode": mode,
+        "sensitive": sensitive,
+    }
+    if sensitive:
+        payload["redacted"] = True
+
+    if args.json:
+        _json_out(payload)
+        return payload
+
+    name = media_out.get("name") or Path(media_path).name
+    dur = float(media_out.get("duration") or 0.0)
+    print(f"已打开  {name}  ·  {_tc(dur)}  ·  id {media_id}")
+    print(f"路径    {media_out.get('path') or media_path}")
+    print(f"模式    {mode}" + ("（敏感零泄露隔离）" if sensitive else ""))
+    if payload["review_cleared"]:
+        print("状态    已切换影片并同步工作区（旧字幕已清空）")
+    alt = payload.get("alt_review")
+    if isinstance(alt, dict) and (alt.get("has") or alt.get("count")):
+        print(f"第二版  已恢复 {alt.get('count', 0)} 条（{alt.get('engine') or '—'}）")
+    return payload
+
+
+def cmd_cues(client: Client, args) -> dict:
+    sensitive = client.is_sensitive()
+    snapshot = client.get("/api/cues")
+    cues = snapshot.get("cues") or []
+    total = len(cues)
+    start, end, scope_meta = _resolve_cli_scope_cues(
+        client,
+        cues,
+        chapter=str(getattr(args, "chapter", "") or "").strip(),
+        from_time=getattr(args, "from_time", None),
+        to_time=getattr(args, "to_time", None),
+        from_index=getattr(args, "start", None),
+        to_index=getattr(args, "end", None),
+        all_scopes=bool(getattr(args, "all_scopes", False)),
+    )
+    window = cues[start - 1 : end] if total > 0 and start <= end else []
+    for offset, cue in enumerate(window, start=start):
+        cue["i"] = offset
+
+    metric_payload = _cue_metrics(client, start, end, not args.no_metrics)
+    metrics = metric_payload["items"]
+    alt = _alt_rows(client) if args.with_b else {}
+    items = []
+    for cue in window:
+        index = cue["i"]
+        text = str(cue.get("text") or "")
+        item: dict = {
+            "i": index,
+            "start": cue.get("start"),
+            "end": cue.get("end"),
+            "start_tc": _tc(cue.get("start") or 0.0),
+            "end_tc": _tc(cue.get("end") or 0.0),
+            "raw_dbfs": (metrics.get(index) or {}).get("raw_dbfs"),
+            "vocals_dbfs": (metrics.get(index) or {}).get("vocals_dbfs"),
+        }
+        if sensitive:
+            item["char_count"] = _redact_text_meta(text)
+        else:
+            item["text"] = text
+        if args.with_b:
+            row = alt.get(index)
+            if sensitive:
+                item["b_char_count"] = _redact_text_meta((row or {}).get("b_text")) if row else 0
+                item["b_kind"] = (row or {}).get("kind")
+                item["b_ratio"] = (row or {}).get("ratio")
+            else:
+                item["b_text"] = (row or {}).get("b_text")
+                item["b_kind"] = (row or {}).get("kind")
+        items.append(item)
+    payload: dict = {
+        "total": total,
+        "from": start,
+        "to": end,
+        "scope": scope_meta,
+        "vocals_cached": metric_payload["vocals_cached"],
+        "items": items,
+    }
+    if sensitive:
+        payload["mode"] = "sensitive"
+        payload["redacted"] = True
+    if args.json:
+        _json_out(payload)
+        return payload
+    headers = ["#", "开始", "结束", "raw dBFS", "vocals dBFS", "文本"]
+    if args.with_b:
+        headers.insert(5, "B 版")
+    rows = []
+    for item in items:
+        row = [
+            str(item["i"]),
+            _tc(item["start"]),
+            _tc(item["end"]),
+            _db(item["raw_dbfs"]),
+            _db(item["vocals_dbfs"]),
+        ]
+        if args.with_b:
+            if sensitive:
+                b_cnt = item.get("b_char_count") or 0
+                row.append(f"[已脱敏 · {b_cnt}字]" if b_cnt else "—")
+            else:
+                row.append(item.get("b_text") or "—")
+        if sensitive:
+            row.append(f"[已脱敏 · {item.get('char_count', 0)}字]")
+        else:
+            row.append(item.get("text") or "")
+        rows.append(row)
+    print(table(headers, rows, max_widths=[6, 8, 8, 9, 11] + ([40] if args.with_b else []) + [60]))
+    tag = " · [敏感脱敏]" if sensitive else ""
+    print(f"\n{total} 条 · 显示第 {start}–{end} 条 · 人声缓存 {'有' if payload['vocals_cached'] else '无'}{tag}")
+    return payload
+
+
+def cmd_cue(client: Client, args) -> dict:
+    sensitive = client.is_sensitive()
+    index = int(args.index)
+    raw_payload = client.get(f"/api/evidence/cues/{index}?with_b={'1' if args.with_b else '0'}")
+    evidence: dict = {}
+    if args.evidence:
+        folder = Path(args.evidence).expanduser() / f"cue-{index:04d}"
+        folder.mkdir(parents=True, exist_ok=True)
+        if sensitive:
+            evidence["frame_blocked"] = True
+            evidence["frame_hint"] = (
+                "敏感隔离模式（sensitive）下禁止导出画面帧，"
+                f"请改用：kikusub local-llm vision --from {raw_payload.get('start', 0)} --to {raw_payload.get('end', 0)}"
+            )
+        else:
+            frame = client.get(f"/api/evidence/cues/{index}/frame", raw=True, timeout=90)
+            (folder / "frame.jpg").write_bytes(frame)
+            evidence["frame"] = str(folder / "frame.jpg")
+        audio = client.get(f"/api/evidence/cues/{index}/audio?track=original", raw=True, timeout=90)
+        (folder / "audio-original.wav").write_bytes(audio)
+        evidence["audio"] = str(folder / "audio-original.wav")
+        if raw_payload.get("vocals_cached"):
+            try:
+                vocals = client.get(
+                    f"/api/evidence/cues/{index}/audio?track=vocals", raw=True, timeout=90
+                )
+                (folder / "audio-vocals.wav").write_bytes(vocals)
+                evidence["vocals"] = str(folder / "audio-vocals.wav")
+            except CliError as exc:
+                evidence["vocals_error"] = str(exc)
+
+    if sensitive:
+        b_raw = raw_payload.get("b")
+        b_safe = None
+        if isinstance(b_raw, dict):
+            b_safe = {
+                "char_count": _redact_text_meta(b_raw.get("text")),
+                "kind": b_raw.get("kind"),
+                "ratio": b_raw.get("ratio"),
+            }
+        payload: dict = {
+            "i": raw_payload.get("i", index),
+            "start": raw_payload.get("start"),
+            "end": raw_payload.get("end"),
+            "char_count": _redact_text_meta(raw_payload.get("text")),
+            "raw_dbfs": raw_payload.get("raw_dbfs"),
+            "vocals_dbfs": raw_payload.get("vocals_dbfs"),
+            "vocals_cached": raw_payload.get("vocals_cached"),
+            "b": b_safe,
+            "evidence": evidence,
+            "mode": "sensitive",
+            "redacted": True,
+        }
+    else:
+        payload = {**raw_payload, "evidence": evidence}
+
+    if args.json:
+        _json_out(payload)
+        return payload
+    print(
+        f"第 {index} 句  {_tc(payload['start'])} → {_tc(payload['end'])}"
+        + ("  ·  [敏感脱敏]" if sensitive else "")
+    )
+    if sensitive:
+        print(f"原文    [已脱敏 · {payload.get('char_count', 0)}字]")
+        if args.with_b:
+            b = payload.get("b")
+            print(f"B 版    [已脱敏 · {b.get('char_count', 0)}字]" if b else "B 版    —")
+    else:
+        print(f"原文    {payload.get('text') or '—'}")
+        if args.with_b:
+            b = payload.get("b")
+            print(f"B 版    {b.get('text') if b else '—'}")
+    print(
+        f"电平    raw {_db(payload.get('raw_dbfs'))} dBFS  ·  "
+        f"vocals {_db(payload.get('vocals_dbfs'))} dBFS"
+        + ("" if payload.get("vocals_cached") else "（未缓存分离人声）")
+    )
+    if evidence:
+        print("证据    " + "  ".join(f"{key}={value}" for key, value in evidence.items()))
+    return payload
+
+
+def cmd_edit(client: Client, args) -> dict:
+    index = _require_1based_index(args.index)
+    if args.text is None and args.start is None and args.end is None:
+        raise CliError("至少需要提供 --text、--start 或 --end 之一")
+    sensitive = client.is_sensitive()
+    if sensitive and args.text is not None:
+        raise CliError(
+            "敏感隔离模式（sensitive）禁止在命令行参数中明文传 --text 改写字幕，"
+            "请改用 `kikusub local-llm` / `kikusub relay` 或 `kikusub propose --file ... --apply`"
+        )
+    body: dict = {}
+    if args.text is not None:
+        body["text"] = args.text
+    if args.start is not None:
+        body["start"] = float(args.start)
+    if args.end is not None:
+        body["end"] = float(args.end)
+    if getattr(args, "label", ""):
+        body["label"] = str(args.label).strip()[:120]
+    snap = client.patch(f"/api/cues/{index - 1}", body)
+    cues = snap.get("cues") or []
+    updated = cues[index - 1] if 0 <= index - 1 < len(cues) else None
+    cue_out = None
+    if updated is not None:
+        cue_out = (
+            {
+                "i": index,
+                "start": updated.get("start"),
+                "end": updated.get("end"),
+                "char_count": _redact_text_meta(updated.get("text")),
+            }
+            if sensitive
+            else {
+                "i": index,
+                "start": updated.get("start"),
+                "end": updated.get("end"),
+                "text": updated.get("text"),
+            }
+        )
+    payload = _edit_summary(snap, sensitive=sensitive, index=index, cue=cue_out)
+    if args.json:
+        _json_out(payload)
+        return payload
+    print(f"已更新  第 {index} 条（共 {payload['count']} 条 · 可用 kikusub undo 撤回）")
+    return payload
+
+
+def cmd_retime(client: Client, args) -> dict:
+    index = _require_1based_index(args.index)
+    if args.start is None and args.end is None:
+        raise CliError("retime 至少需要提供 --start 或 --end 之一")
+    sensitive = client.is_sensitive()
+    body: dict = {}
+    if args.start is not None:
+        body["start"] = float(args.start)
+    if args.end is not None:
+        body["end"] = float(args.end)
+    body["label"] = str(getattr(args, "label", "") or "").strip()[:120] or f"调整第 {index} 条时间"
+    snap = client.patch(f"/api/cues/{index - 1}", body)
+    cues = snap.get("cues") or []
+    updated = cues[index - 1] if 0 <= index - 1 < len(cues) else None
+    payload = _edit_summary(
+        snap,
+        sensitive=sensitive,
+        index=index,
+        start=updated.get("start") if updated else args.start,
+        end=updated.get("end") if updated else args.end,
+    )
+    if args.json:
+        _json_out(payload)
+        return payload
+    print(
+        f"已调时  第 {index} 条  {_tc(float(payload['start'] or 0))} → {_tc(float(payload['end'] or 0))}"
+    )
+    return payload
+
+
+def cmd_merge(client: Client, args) -> dict:
+    indices_1 = [_require_1based_index(i) for i in (args.indices or [])]
+    if len(set(indices_1)) < 2:
+        raise CliError("合并至少需要 2 条连续字幕（如：kikusub merge 12 13）")
+    sensitive = client.is_sensitive()
+    indices_0 = sorted({i - 1 for i in indices_1})
+    snap = client.post("/api/cues/merge", {"indices": indices_0})
+    merged_index = int(snap.get("index", indices_0[0])) + 1
+    payload = _edit_summary(
+        snap,
+        sensitive=sensitive,
+        merged_indices=sorted(set(indices_1)),
+        index=merged_index,
+    )
+    if args.json:
+        _json_out(payload)
+        return payload
+    print(f"已合并  第 {payload['merged_indices']} 条 → 第 {merged_index} 条（共 {payload['count']} 条）")
+    return payload
+
+
+def cmd_split(client: Client, args) -> dict:
+    index = _require_1based_index(args.index)
+    at_s = float(args.at)
+    sensitive = client.is_sensitive()
+    snap = client.post(f"/api/cues/{index - 1}/split", {"at": at_s})
+    new_index = int(snap.get("new_index", index)) + 1
+    payload = _edit_summary(
+        snap,
+        sensitive=sensitive,
+        index=index,
+        new_index=new_index,
+        at=at_s,
+    )
+    if args.json:
+        _json_out(payload)
+        return payload
+    print(f"已拆分  第 {index} 条 @ {at_s:.2f}s → 第 {index} / {new_index} 条（共 {payload['count']} 条）")
+    return payload
+
+
+def cmd_delete(client: Client, args) -> dict:
+    indices_1 = sorted({_require_1based_index(i) for i in (args.indices or [])})
+    if not indices_1:
+        raise CliError("请至少提供 1 个要删除的条号")
+    sensitive = client.is_sensitive()
+    if len(indices_1) == 1:
+        snap = client.delete(f"/api/cues/{indices_1[0] - 1}")
+    else:
+        snap = client.post("/api/cues/delete", {"indices": [i - 1 for i in indices_1]})
+    payload = _edit_summary(
+        snap,
+        sensitive=sensitive,
+        deleted=indices_1,
+        removed=snap.get("removed", len(indices_1)),
+    )
+    if args.json:
+        _json_out(payload)
+        return payload
+    print(f"已删除  {payload['removed']} 条（{indices_1}，剩余 {payload['count']} 条）")
+    return payload
+
+
+def cmd_insert(client: Client, args) -> dict:
+    s0 = float(args.start)
+    s1 = float(args.end)
+    if s0 < 0 or s1 <= s0:
+        raise CliError(f"时间区间不合法：{s0} → {s1}")
+    text = str(args.text or "")
+    sensitive = client.is_sensitive()
+    if sensitive and text.strip():
+        raise CliError(
+            "敏感隔离模式（sensitive）禁止在命令行参数中明文传 --text 插入字幕，"
+            "请改用 `kikusub retry --apply` 或本地提案/中转文件导入"
+        )
+    if args.after is not None:
+        after = int(args.after)
+        if after < 0:
+            raise CliError(f"--after 不能为负：{after}（0 表示插在第 1 条之前）")
+        target = after
+    else:
+        cues = (client.get("/api/cues").get("cues") or [])
+        target = len(cues)
+        for pos, cue in enumerate(cues):
+            if float(cue.get("start") or 0.0) > s0:
+                target = pos
+                break
+    body: dict = {
+        "index": target,
+        "start": s0,
+        "end": s1,
+        "text": text,
+    }
+    if getattr(args, "label", ""):
+        body["label"] = str(args.label).strip()[:120]
+    snap = client.post(f"/api/cues/{target}/insert", body)
+    inserted_1 = int(snap.get("index", target)) + 1
+    payload = _edit_summary(
+        snap,
+        sensitive=sensitive,
+        index=inserted_1,
+        start=s0,
+        end=s1,
+        char_count=_redact_text_meta(text),
+    )
+    if args.json:
+        _json_out(payload)
+        return payload
+    print(f"已插入  第 {inserted_1} 条  {_tc(s0)} → {_tc(s1)}（共 {payload['count']} 条）")
+    return payload
+
+
+def cmd_status(client: Client, args) -> dict:
+    payload = client.get("/api/proposals/status")
+    workspace = None
+    try:
+        workspace = client.get("/api/workspace/status")
+    except CliError:
+        workspace = None
+    if workspace is not None:
+        payload = {**payload, "workspace": workspace}
+    if args.json:
+        _json_out(payload)
+        return payload
+    if workspace is not None:
+        print(
+            f"工作区版本  r{workspace.get('workspace_revision', 0)}  ·  模式 {workspace.get('mode', 'standard')}"
+            f"  ·  字幕 {workspace.get('cue_count', 0)} 条"
+        )
+        tr_map = workspace.get("translations") or {}
+        for lang, info in tr_map.items():
+            print(
+                f"译文轨[{lang}]  已译 {info.get('translated', 0)}/{info.get('total', 0)}"
+                f"  ·  缺译 {info.get('missing', 0)}  ·  过期 {info.get('stale', 0)}"
+            )
+        act = workspace.get("agent_activity")
+        if isinstance(act, dict) and act.get("label"):
+            print(f"最近动态    [{act.get('source') or 'cli'}] {act['label']}")
+    print(f"提案版本  {payload.get('revision') or '—'}")
+    for item in payload.get("items") or []:
+        print(f"  {item['kind']:<10} {item.get('lang') or '':<8} {item['path']}")
+    return payload
+
+
+def cmd_mode(client: Client, args) -> dict:
+    target = getattr(args, "target", None)
+    if target:
+        payload = client.post(
+            "/api/session/mode",
+            {"mode": target, "remember": not bool(getattr(args, "no_remember", False))},
+        )
+    else:
+        payload = client.get("/api/session/mode")
+    if args.json:
+        _json_out(payload)
+        return payload
+    mode = payload.get("mode") or "standard"
+    desc = "敏感零泄露隔离" if mode == "sensitive" else "常规模式"
+    rem = "已按影片记忆" if payload.get("remembered") else "仅本次会话"
+    print(f"安全模式  {mode}（{desc} · {rem}）")
+    return payload
+
+
+def cmd_checkpoint(client: Client, args) -> dict:
+    label = str(args.label or "").strip()
+    if not label:
+        raise CliError("检查点说明不能为空")
+    snap = auto_checkpoint(client, label, enabled=True) or {}
+    payload = {
+        "label": label,
+        "count": snap.get("count", 0),
+        "can_undo": bool(snap.get("can_undo")),
+        "can_redo": bool(snap.get("can_redo")),
+        "undo_label": snap.get("undo_label") or "",
+        "redo_label": snap.get("redo_label") or "",
+    }
+    if args.json:
+        _json_out(payload)
+        return payload
+    print(f"已打检查点  {label}（{payload['count']} 条字幕，可用 kikusub undo 或 ⌘Z 撤回）")
+    return payload
+
+
+def cmd_undo(client: Client, args) -> dict:
+    snap = client.post("/api/cues/undo", {})
+    payload = {
+        "undone": snap.get("undone") or "",
+        "count": snap.get("count", 0),
+        "can_undo": bool(snap.get("can_undo")),
+        "can_redo": bool(snap.get("can_redo")),
+        "undo_label": snap.get("undo_label") or "",
+        "redo_label": snap.get("redo_label") or "",
+    }
+    if args.json:
+        _json_out(payload)
+        return payload
+    print(f"已撤回  {payload['undone']}（当前 {payload['count']} 条字幕）")
+    return payload
+
+
+def cmd_redo(client: Client, args) -> dict:
+    snap = client.post("/api/cues/redo", {})
+    payload = {
+        "redone": snap.get("redone") or "",
+        "count": snap.get("count", 0),
+        "can_undo": bool(snap.get("can_undo")),
+        "can_redo": bool(snap.get("can_redo")),
+        "undo_label": snap.get("undo_label") or "",
+        "redo_label": snap.get("redo_label") or "",
+    }
+    if args.json:
+        _json_out(payload)
+        return payload
+    print(f"已重做  {payload['redone']}（当前 {payload['count']} 条字幕）")
+    return payload
+
+
+def cmd_history(client: Client, args) -> dict:
+    jump_id = getattr(args, "jump", None)
+    if jump_id is not None:
+        snap = client.post("/api/cues/history/jump", {"index": int(jump_id)})
+        payload = {
+            "jumped_to": int(jump_id),
+            "label": snap.get("label") or "",
+            "count": snap.get("count", 0),
+            "can_undo": bool(snap.get("can_undo")),
+            "can_redo": bool(snap.get("can_redo")),
+        }
+        if args.json:
+            _json_out(payload)
+            return payload
+        print(f"已跳转至历史 #{payload['jumped_to']}  {payload['label']}（{payload['count']} 条字幕）")
+        return payload
+
+    data = client.get("/api/cues/history")
+    items = list(data.get("items") or [])
+    limit = int(getattr(args, "limit", 0) or 0)
+    shown = items[-limit:] if limit > 0 else items
+    payload = {**data, "items": shown, "total": len(items)}
+    if args.json:
+        _json_out(payload)
+        return payload
+    if not shown:
+        print("历史为空")
+        return payload
+    state_labels = {"current": "当前", "past": "可撤回", "undone": "已撤回"}
+    rows = [
+        [
+            str(item.get("id", "")),
+            state_labels.get(str(item.get("state") or ""), str(item.get("state") or "")),
+            str(item.get("cue_count", 0)),
+            str(item.get("label") or ""),
+        ]
+        for item in shown
+    ]
+    print(table(["#", "状态", "条数", "操作说明"], rows, max_widths=[4, 8, 6, 56]))
+    return payload
+
+
+def _resolve_chapter_mark(marks: list[dict], query: str) -> tuple[int, dict]:
+    """在 `/api/chapters` 返回的 marks 中按 ID → 精确标题 → 唯一子串解析章节。"""
+    raw = str(query or "").strip()
+    if raw.startswith("ch:"):
+        raw = raw[3:].strip()
+    if not raw:
+        raise CliError("章节名或 ID 不能为空")
+    if not marks:
+        raise CliError("当前影片还没有章节标记")
+    q_low = raw.casefold()
+    for idx, m in enumerate(marks):
+        if str(m.get("id") or "") == raw:
+            return idx, m
+    exact = [idx for idx, m in enumerate(marks) if str(m.get("title") or "").strip().casefold() == q_low]
+    if len(exact) == 1:
+        return exact[0], marks[exact[0]]
+    if len(exact) > 1:
+        ids = ", ".join(str(marks[i].get("id") or "") for i in exact)
+        raise CliError(f"存在多个同名章节「{raw}」，请改用章节 ID：{ids}")
+    sub = [idx for idx, m in enumerate(marks) if q_low in str(m.get("title") or "").strip().casefold()]
+    if len(sub) == 1:
+        return sub[0], marks[sub[0]]
+    if len(sub) > 1:
+        names = ", ".join(f"{marks[i].get('title') or marks[i].get('id')}({marks[i].get('id')})" for i in sub[:6])
+        raise CliError(f"章节关键字「{raw}」匹配到多个章节：{names}")
+    avail = ", ".join(f"{m.get('title') or m.get('id')}({m.get('id')})" for m in marks[:8])
+    raise CliError(f"找不到章节「{query}」（当前可用：{avail}）")
+
+
+def cmd_chapters(client: Client, args) -> dict:
+    action = str(getattr(args, "chapters_action", "") or "").strip()
+
+    if action == "list":
+        payload = client.get("/api/chapters")
+        out_arg = str(getattr(args, "out", "") or "").strip()
+        if out_arg:
+            out_path = Path(out_arg).expanduser().resolve()
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(
+                json.dumps(
+                    {
+                        "marks": payload.get("marks") or [],
+                        "count": payload.get("count", 0),
+                        "duration": payload.get("duration", 0.0),
+                        "media_path": payload.get("media_path") or "",
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            payload = {**payload, "out_file": str(out_path)}
+        if args.json:
+            _json_out(payload)
+            return payload
+        marks = payload.get("marks") or []
+        if not marks:
+            print("章节标记为空")
+            if payload.get("out_file"):
+                print(f"文件    {payload['out_file']}")
+            return payload
+        rows = []
+        for idx, mark in enumerate(marks, start=1):
+            start_s = float(mark.get("start") or 0.0)
+            end_val = mark.get("end")
+            end_str = "—" if end_val is None else (mark.get("end_tc") or _tc(float(end_val)))
+            kind_str = "时刻点" if end_val is None else "区间"
+            cov = mark.get("coverage") or {}
+            if cov.get("cue_count"):
+                cue_str = f"#{cov.get('cue_from')}–#{cov.get('cue_to')} ({cov.get('cue_count')})"
+                tr_str = f"{cov.get('translated_count', 0)}/{cov.get('cue_count', 0)}"
+            else:
+                cue_str = "0"
+                tr_str = "—"
+            rows.append(
+                [
+                    str(idx),
+                    mark.get("start_tc") or _tc(start_s),
+                    end_str,
+                    kind_str,
+                    cue_str,
+                    tr_str,
+                    str(mark.get("title") or ""),
+                ]
+            )
+        print(table(["#", "起点", "终点", "类型", "字幕条号", "已译", "标题"], rows, max_widths=[4, 9, 9, 6, 16, 8, 44]))
+        print(f"\n共 {len(marks)} 条标记（片长 {_tc(float(payload.get('duration') or 0.0))}）")
+        if payload.get("out_of_order_numbers"):
+            print("提示    检测到章节模板编号顺序倒挂，可执行 `kikusub chapters renumber` 按时间重排")
+        gaps = payload.get("uncovered_gaps") or []
+        if gaps and any(m.get("end") is not None for m in marks):
+            gap_preview = "、".join(str(g.get("range_tc") or "") for g in gaps[:3])
+            print(f"空档    {len(gaps)} 段未划章（{gap_preview}{'…' if len(gaps) > 3 else ''}）")
+        if payload.get("out_file"):
+            print(f"文件    {payload['out_file']}")
+        return payload
+
+    if action == "add":
+        start_val = _parse_cli_time(args.start, "--from")
+        end_val = _parse_cli_time(args.end, "--to") if getattr(args, "end", None) is not None else None
+        if end_val is not None and end_val - start_val < 0.2:
+            raise CliError(f"终点 {_tc(end_val)} 必须至少晚于起点 {_tc(start_val)} 0.2 秒")
+        body: dict = {
+            "start": start_val,
+            "end": end_val,
+            "title": str(getattr(args, "title", "") or "").strip(),
+        }
+        if getattr(args, "auto_renumber", None) is not None:
+            body["auto_renumber"] = bool(args.auto_renumber)
+        payload = client.post("/api/chapters/add", body)
+        if args.json:
+            _json_out(payload)
+            return payload
+        added = payload.get("added") or {}
+        kind_str = "章节" if added.get("end") is not None else "时刻点"
+        print(
+            f"已添加{kind_str}  {added.get('title') or added.get('id')}  "
+            f"({added.get('range_tc') or _tc(start_val)})  ·  共 {payload.get('count', 0)} 条"
+            + ("  ·  已同步活跃作用域" if payload.get("scope_refreshed") else "")
+            + "（可用 kikusub undo 或 ⌘Z 撤回）"
+        )
+        return payload
+
+    if action == "rename":
+        new_title = str(getattr(args, "to", "") or "").strip()
+        if not new_title:
+            raise CliError("--to 新标题不能为空")
+        cur = client.get("/api/chapters")
+        marks = list(cur.get("marks") or [])
+        idx, target = _resolve_chapter_mark(marks, args.target)
+        old_title = str(target.get("title") or target.get("id") or "")
+        next_marks = [
+            {
+                "id": str(m.get("id") or ""),
+                "start": float(m.get("start") or 0.0),
+                "end": None if m.get("end") is None else float(m.get("end")),
+                "title": new_title if i == idx else str(m.get("title") or ""),
+            }
+            for i, m in enumerate(marks)
+        ]
+        payload = client.post(
+            "/api/chapters",
+            {"marks": next_marks, "label": f"重命名章节 {old_title} → {new_title}"},
+        )
+        if args.json:
+            _json_out(payload)
+            return payload
+        print(
+            f"已重命名章节  {old_title} → {new_title}"
+            + ("  ·  已同步活跃作用域" if payload.get("scope_refreshed") else "")
+            + "（可用 kikusub undo 或 ⌘Z 撤回）"
+        )
+        return payload
+
+    if action == "remove":
+        cur = client.get("/api/chapters")
+        marks = list(cur.get("marks") or [])
+        idx, target = _resolve_chapter_mark(marks, args.target)
+        removed_title = str(target.get("title") or target.get("id") or "")
+        next_marks = [
+            {
+                "id": str(m.get("id") or ""),
+                "start": float(m.get("start") or 0.0),
+                "end": None if m.get("end") is None else float(m.get("end")),
+                "title": str(m.get("title") or ""),
+            }
+            for i, m in enumerate(marks)
+            if i != idx
+        ]
+        auto_renum = getattr(args, "auto_renumber", None)
+        if auto_renum is None:
+            try:
+                cfg = (client.get("/api/settings") or {}).get("settings") or {}
+                auto_renum = bool(cfg.get("chapter_auto_renumber", True))
+            except Exception:
+                auto_renum = False
+        payload = client.post(
+            "/api/chapters",
+            {
+                "marks": next_marks,
+                "label": f"删除章节 {removed_title}",
+                "auto_renumber": bool(auto_renum) and target.get("end") is not None,
+            },
+        )
+        if args.json:
+            _json_out(payload)
+            return payload
+        print(
+            f"已删除章节  {removed_title}  ·  剩余 {payload.get('count', len(next_marks))} 条"
+            + ("  ·  已同步活跃作用域" if payload.get("scope_refreshed") else "")
+            + "（可用 kikusub undo 或 ⌘Z 撤回）"
+        )
+        return payload
+
+    if action == "renumber":
+        only_auto = not bool(getattr(args, "all", False))
+        payload = client.post("/api/chapters/renumber", {"only_auto": only_auto})
+        if args.json:
+            _json_out(payload)
+            return payload
+        changed = int(payload.get("changed") or 0)
+        if changed == 0:
+            print("章节编号已按时间有序，无需重排")
+        else:
+            print(
+                f"已按时间重排章节编号  更新 {changed} 章"
+                + ("  ·  已同步活跃作用域" if payload.get("scope_refreshed") else "")
+                + "（可用 kikusub undo 或 ⌘Z 撤回）"
+            )
+        return payload
+
+    if action == "split":
+        split_at = _parse_cli_time(args.at, "--at")
+        body = {"target": str(args.target), "at": split_at}
+        if getattr(args, "auto_renumber", None) is not None:
+            body["auto_renumber"] = bool(args.auto_renumber)
+        payload = client.post("/api/chapters/split", body)
+        if args.json:
+            _json_out(payload)
+            return payload
+        tgt = payload.get("split_target") or {}
+        print(
+            f"已拆分章节  {tgt.get('title') or args.target} @ {_tc(split_at)}  ·  共 {payload.get('count', 0)} 条"
+            + ("  ·  已同步活跃作用域" if payload.get("scope_refreshed") else "")
+            + "（可用 kikusub undo 或 ⌘Z 撤回）"
+        )
+        return payload
+
+    if action == "set":
+        src_path = Path(args.file).expanduser()
+        if not src_path.exists():
+            raise CliError(f"章节 JSON 文件不存在：{src_path}")
+        try:
+            raw = json.loads(src_path.read_text(encoding="utf-8-sig"))
+        except ValueError as exc:
+            raise CliError(f"不是合法的章节 JSON：{src_path}（{exc}）") from exc
+        raw_marks = raw.get("marks") if isinstance(raw, dict) else raw
+        if not isinstance(raw_marks, list):
+            raise CliError('章节 JSON 需为数组或包含 "marks" 数组的对象')
+        marks: list[dict] = []
+        for idx, item in enumerate(raw_marks, start=1):
+            if not isinstance(item, dict):
+                raise CliError(f"第 {idx} 条章节标记必须是对象")
+            try:
+                start_val = float(item.get("start", 0.0))
+            except (TypeError, ValueError) as exc:
+                raise CliError(f"第 {idx} 条章节 start 不合法：{item.get('start')!r}") from exc
+            if start_val < 0:
+                raise CliError(f"第 {idx} 条章节 start 不能为负：{start_val}")
+            raw_end = item.get("end")
+            end_val: float | None = None
+            if raw_end is not None and raw_end != "":
+                try:
+                    end_val = float(raw_end)
+                except (TypeError, ValueError) as exc:
+                    raise CliError(f"第 {idx} 条章节 end 不合法：{raw_end!r}") from exc
+                if end_val < 0:
+                    raise CliError(f"第 {idx} 条章节 end 不能为负：{end_val}")
+            marks.append(
+                {
+                    "id": str(item.get("id") or "").strip(),
+                    "start": start_val,
+                    "end": end_val,
+                    "title": str(item.get("title") or "").strip(),
+                }
+            )
+        label = str(getattr(args, "label", "") or "").strip()[:120] or f"CLI 更新章节（{len(marks)} 条）"
+        payload = client.post("/api/chapters", {"marks": marks, "label": label})
+        if args.json:
+            _json_out(payload)
+            return payload
+        print(
+            f"已更新章节  共 {payload.get('count', len(marks))} 条标记"
+            f"（可用 kikusub undo 或 ⌘Z 撤回）"
+        )
+        return payload
+
+    raise CliError(f"未知的 chapters 子命令：{action}")
+
+
+def cmd_scope(client: Client, args) -> dict:
+    action = str(getattr(args, "scope_action", "show") or "show").strip().lower()
+    if action == "show":
+        payload = client.get("/api/workspace/scope")
+        if args.json:
+            _json_out(payload)
+            return payload
+        sc = payload.get("active_scope")
+        if not sc:
+            print("当前未锁定作用域（默认覆盖整片）")
+            return payload
+        cue_span = (
+            f"  ·  #{sc['cue_from']}–#{sc['cue_to']} ({sc.get('cue_count', 0)} 条)"
+            if sc.get("cue_from") is not None
+            else "  ·  暂无字幕"
+        )
+        print(f"当前作用域  [{sc.get('kind')}] {sc.get('label')}  ·  {sc.get('range_tc')}{cue_span}")
+        return payload
+
+    if action == "clear":
+        payload = client.delete("/api/workspace/scope")
+        if args.json:
+            _json_out(payload)
+            return payload
+        print("已解除工作作用域锁定（恢复整片视图）")
+        return payload
+
+    if action == "set":
+        chapter = str(getattr(args, "chapter", "") or "").strip()
+        start = getattr(args, "start", None)
+        end = getattr(args, "end", None)
+        label = str(getattr(args, "label", "") or "").strip()
+        if not chapter and (start is None or end is None):
+            raise CliError("kikusub scope set 需要提供 --chapter，或同时提供 --from 与 --to")
+        body: dict = {"chapter": chapter, "label": label}
+        if start is not None:
+            body["start"] = float(start)
+        if end is not None:
+            body["end"] = float(end)
+        payload = client.put("/api/workspace/scope", body)
+        if args.json:
+            _json_out(payload)
+            return payload
+        sc = payload.get("active_scope") or {}
+        cue_span = (
+            f"  ·  #{sc['cue_from']}–#{sc['cue_to']} ({sc.get('cue_count', 0)} 条)"
+            if sc.get("cue_from") is not None
+            else ""
+        )
+        print(f"已锁定作用域  {sc.get('label')}  ·  {sc.get('range_tc')}{cue_span}")
+        return payload
+
+    raise CliError(f"未知的 scope 子命令：{action}")
+
+
+def cmd_clean_punct(client: Client, args) -> dict:
+    if bool(getattr(args, "dry_run", False)) and bool(getattr(args, "apply", False)):
+        raise CliError("--dry-run 与 --apply 不能同时使用")
+    dry_run = not bool(getattr(args, "apply", False))
+    body: dict = {
+        "chapter": str(getattr(args, "chapter", "") or "").strip(),
+        "start": getattr(args, "from_time", None),
+        "end": getattr(args, "to_time", None),
+        "from_index": getattr(args, "start", None),
+        "to_index": getattr(args, "end", None),
+        "all_scopes": bool(getattr(args, "all_scopes", False)),
+        "tracks": str(getattr(args, "tracks", "both") or "both").strip(),
+        "lang": str(getattr(args, "lang", "") or "").strip(),
+        "mid": str(getattr(args, "mid", "delete") or "delete").strip(),
+        "ellipsis": str(getattr(args, "ellipsis", "trailing") or "trailing").strip(),
+        "target_ellipsis": str(getattr(args, "target_ellipsis", "trailing") or "trailing").strip(),
+        "target_pause": str(getattr(args, "pause", "half") or "half").strip(),
+        "target_collapse": not bool(getattr(args, "no_collapse", False)),
+        "flatten_newlines": bool(getattr(args, "flatten_newlines", False)),
+        "skip_long_cards": not bool(getattr(args, "include_long_cards", False)),
+        "dry_run": dry_run,
+        "label": str(getattr(args, "label", "") or "").strip(),
+    }
+    payload = client.post("/api/cues/clean-punct", body, timeout=60)
+    if args.json:
+        _json_out(payload)
+        return payload
+
+    span = payload.get("range") or {}
+    mode_tag = "已应用" if payload.get("applied") else ("预览" if payload.get("dry_run") else "无变化")
+    print(
+        f"标点清理（{mode_tag}）  第 {span.get('from', 1)}–{span.get('to', '?')} 条"
+        f"（共 {payload.get('total_in_scope', 0)} 条）· tracks={payload.get('tracks')}"
+    )
+    print(
+        f"  变动    原文 {payload.get('changed_source', 0)} 条 · 译文 {payload.get('changed_target', 0)} 条"
+        f"  （行尾 {payload.get('end_marks', 0)} 处 · 句中 {payload.get('mid_marks', 0)} 处 · 跳过 {payload.get('skipped', 0)} 条）"
+    )
+    if payload.get("lang"):
+        print(
+            f"  译文轨  {payload['lang']} · pause={payload.get('options', {}).get('target_pause', 'half')}"
+            f" · stale={payload.get('stale_count', 0)}"
+        )
+    if payload.get("applied"):
+        print(f"  历史    {payload.get('label') or '已写入统一历史栈'}（kikusub undo 可一步撤回）")
+    elif payload.get("dry_run") and (
+        payload.get("changed_source", 0) or payload.get("changed_target", 0)
+    ):
+        print("  提示    当前为预览模式，加 --apply 写入工作区。")
+    if not payload.get("redacted"):
+        samples = payload.get("samples") or []
+        if samples:
+            rows = [
+                [
+                    f"#{s.get('index')}",
+                    "原文" if s.get("track") == "source" else "译文",
+                    str(s.get("before") or ""),
+                    str(s.get("after") or ""),
+                ]
+                for s in samples[:8]
+            ]
+            print(table(["条号", "轨道", "清理前", "清理后"], rows))
+    return payload
+
+
+def _filler_cli_payload(payload: dict, *, sensitive: bool, cli_indices: list[int] | None) -> dict:
+    """CLI 的 `--json` 载荷：Agent 要能直接拿去拼提示词，所以字段固定下来。
+
+    sensitive 模式把 `hits` / `samples`（都是正文片段）整块去掉，只留结构，
+    与 `clean-punct` 的脱敏口径一致。
+    """
+    out: dict = {
+        "applied": bool(payload.get("applied")),
+        "dry_run": bool(payload.get("dry_run")),
+        "tier": payload.get("tier") or "safe",
+        "range": payload.get("range") or {},
+        "total_in_scope": payload.get("total_in_scope", 0),
+        "hit_count": len(payload.get("changed") or []),
+        "changed": list(payload.get("changed") or []),
+        "applied_indices": list(payload.get("applied_indices") or []),
+        "removed_count": payload.get("removed", 0),
+        "label": payload.get("label") or "",
+        "can_undo": bool(payload.get("can_undo")),
+        "words": payload.get("words") or {"extra": 0, "muted": 0},
+        "scope": payload.get("scope"),
+        "redacted": bool(sensitive),
+        "mode": "sensitive" if sensitive else "standard",
+    }
+    if cli_indices is not None:
+        out["requested_indices"] = [value + 1 for value in cli_indices]
+    if not sensitive:
+        out["hits"] = list(payload.get("hits") or [])
+        out["samples"] = list(payload.get("samples") or [])
+    return out
+
+
+def cmd_clean_fillers(client: Client, args) -> dict:
+    """句首语气词清理：未传 `--apply` 即预览，`--indices` 只应用勾选的条号。
+
+    语义与 `cmd_clean_punct` 五条一致：预览 = 「dry_run 走同一个内核函数」；`--apply`
+    一步压入统一历史；sensitive 模式只回统计与命中数、不回正文；`--indices` 与
+    「作用域锁」可以叠加（作用域先夹一遍，再看条号）。
+    """
+    if bool(getattr(args, "dry_run", False)) and bool(getattr(args, "apply", False)):
+        raise CliError("--dry-run 与 --apply 不能同时使用")
+    dry_run = not bool(getattr(args, "apply", False))
+    sensitive = client.is_sensitive()
+
+    indices: list[int] | None = None
+    spec = str(getattr(args, "indices", "") or "").strip()
+    if spec:
+        # CLI 的条号是 1 基（用户看到的那一列），接口收的是 0 基下标。
+        indices = [value - 1 for value in _parse_indices_spec(spec)]
+        if not indices:
+            raise CliError(f"--indices 没有解析出任何条号：{spec}")
+
+    body: dict = {
+        "chapter": str(getattr(args, "chapter", "") or "").strip(),
+        "start": getattr(args, "from_time", None),
+        "end": getattr(args, "to_time", None),
+        "from_index": getattr(args, "start", None),
+        "to_index": getattr(args, "end", None),
+        "all_scopes": bool(getattr(args, "all_scopes", False)),
+        "tier": str(getattr(args, "tier", "safe") or "safe").strip(),
+        "dry_run": dry_run,
+        "label": str(getattr(args, "label", "") or "").strip(),
+    }
+    if indices is not None:
+        body["indices"] = indices
+
+    payload = client.post("/api/cues/clean-fillers", body, timeout=60)
+    if args.json:
+        _json_out(_filler_cli_payload(payload, sensitive=sensitive, cli_indices=indices))
+        return payload
+
+    span = payload.get("range") or {}
+    hits = payload.get("changed") or []
+    applied = payload.get("applied_indices") or []
+    mode_tag = "已应用" if payload.get("applied") else ("预览" if payload.get("dry_run") else "无变化")
+    print(
+        f"句首语气词（{mode_tag}）  第 {span.get('from', 1)}–{span.get('to', '?')} 条"
+        f"（共 {payload.get('total_in_scope', 0)} 条）· tier={payload.get('tier')}"
+    )
+    print(
+        f"  命中    {len(hits)} 条"
+        f"  ·  剥掉 {payload.get('removed', 0)} 个词"
+        f"  ·  本次写回 {len(applied)} 条"
+    )
+    if payload.get("words"):
+        words = payload["words"]
+        print(f"  词表    自加 {words.get('extra', 0)} 条  ·  别删 {words.get('muted', 0)} 条")
+    if payload.get("applied"):
+        print(f"  历史    {payload.get('label') or '已写入统一历史栈'}（kikusub undo 可一步撤回）")
+    elif payload.get("dry_run") and hits:
+        print("  提示    当前为预览模式，加 --apply 写入工作区（或用 --indices 12,40-44 只应用选中条号）。")
+    if sensitive:
+        print("  模式    敏感隔离（只回条数，不回显字幕正文）")
+    else:
+        samples = payload.get("samples") or []
+        if samples:
+            rows = [
+                [
+                    f"#{item.get('index')}",
+                    " / ".join(str(w) for w in (item.get("removed") or [])),
+                    str(item.get("before") or ""),
+                    str(item.get("after") or ""),
+                ]
+                for item in samples[:8]
+            ]
+            print(table(["条号", "剥掉", "清理前", "清理后"], rows, max_widths=[6, 18, 34, 34]))
+            if len(hits) > len(samples):
+                print(f"…另 {len(hits) - len(samples)} 条命中（--json 可看全部）")
+    return payload
+
+
+def cmd_fillers(client: Client, args) -> dict:
+    """句首词表读改：`list` / `add`（归安全档）/ `mute` / `unmute` / `remove`。
+
+    与 `cmd_glossary` 同一条守卫：sensitive 模式下不回显词条正文，也不接受
+    `add` 的明文参数（词条本身就是内容）。`add` 没有 `--tier`——「加了但不删」
+    用 `mute`，这条必须与 ``{"extra": [], "muted": []}`` 的 schema 严格一致。
+    """
+    action = str(getattr(args, "fillers_action", "") or "").strip()
+    sensitive = client.is_sensitive()
+
+    if action == "list":
+        data = client.get("/api/fillers")
+        builtin = data.get("builtin") or {}
+        extra = list(data.get("extra") or [])
+        muted = list(data.get("muted") or [])
+        payload: dict = {
+            "extra": extra,
+            "muted": muted,
+            "extra_count": data.get("extra_count", len(extra)),
+            "muted_count": data.get("muted_count", len(muted)),
+            "builtin": builtin,
+            "redacted": bool(data.get("redacted") or sensitive),
+        }
+        if sensitive:
+            payload.update({"extra": [], "muted": [], "mode": "sensitive"})
+            if args.json:
+                _json_out(payload)
+                return payload
+            print(
+                f"句首词表  自加 {payload['extra_count']} 条  ·  "
+                f"别删 {payload['muted_count']} 条  ·  [敏感脱敏]"
+            )
+            print(
+                f"内置档    安全档 {builtin.get('safe_count', 0)} 个字面  ·  "
+                f"敏感档 {builtin.get('sensitive_count', 0)} 个字面"
+            )
+            print("提示      敏感模式下不回显词条正文；增删仍可用（本机侧已脱敏）")
+            return payload
+        if args.json:
+            _json_out(payload)
+            return payload
+        print(
+            f"句首词表  自加 {payload['extra_count']} 条  ·  别删 {payload['muted_count']} 条  ·  "
+            f"内置安全档 {builtin.get('safe_count', 0)} 个字面 / 敏感档 {builtin.get('sensitive_count', 0)} 个字面"
+        )
+        if extra:
+            print(f"\n自加（一律归安全档）：{' '.join(extra)}")
+        if muted:
+            print(f"别删（优先级最高）：{' '.join(muted)}")
+        if not extra and not muted:
+            print("\n还没有自加词与别删词。加词用 `kikusub fillers add うぅ`，别删用 `kikusub fillers mute ん`。")
+        return payload
+
+    if action == "add":
+        if sensitive:
+            raise CliError(
+                "敏感隔离模式（sensitive）禁止在命令行参数中明文传词条，"
+                "请改用 `kikusub fillers mute <词>` 屏蔽，或先在常规模式下加词"
+            )
+        term = str(getattr(args, "term", "") or "").strip()
+        if not term:
+            raise CliError("要加入句首词表的词不能为空")
+        current = client.get("/api/fillers")
+        extra = list(current.get("extra") or [])
+        if term not in extra:
+            extra.append(term)
+        saved = client.post("/api/fillers", {"extra": extra})
+        payload = {
+            "added": term not in (current.get("extra") or []),
+            "term": term,
+            "extra_count": saved.get("extra_count", len(extra)),
+            "muted_count": saved.get("muted_count", 0),
+            "tier": "safe",
+        }
+        if args.json:
+            _json_out(payload)
+            return payload
+        verb = "已加入安全档" if payload["added"] else "已在安全档里"
+        print(f"{verb}  {term}（自加 {payload['extra_count']} 条）")
+        return payload
+
+    if action in {"mute", "unmute", "remove"}:
+        term = str(getattr(args, "term", "") or "").strip()
+        if not term:
+            raise CliError("要处理的词不能为空")
+        current = client.get("/api/fillers")
+        extra = list(current.get("extra") or [])
+        muted = list(current.get("muted") or [])
+        if action == "mute":
+            if term not in muted:
+                muted.append(term)
+            body: dict = {"muted": muted}
+            # 「别再删这个词」与「我自加过它」是互斥的：留着 extra 会让面板一直显示它可删。
+            if term in extra:
+                extra = [item for item in extra if item != term]
+                body["extra"] = extra
+        elif action == "unmute":
+            muted = [item for item in muted if item != term]
+            body = {"muted": muted}
+        else:
+            extra = [item for item in extra if item != term]
+            muted = [item for item in muted if item != term]
+            body = {"extra": extra, "muted": muted}
+        saved = client.post("/api/fillers", body)
+        payload = {
+            "action": action,
+            "term": term,
+            "extra_count": saved.get("extra_count", len(extra)),
+            "muted_count": saved.get("muted_count", len(muted)),
+        }
+        if args.json:
+            _json_out(payload)
+            return payload
+        verb = {"mute": "已设为不再删", "unmute": "已恢复可删", "remove": "已移除"}[action]
+        print(
+            f"{verb}  {term}（自加 {payload['extra_count']} 条 · "
+            f"别删 {payload['muted_count']} 条）"
+        )
+        return payload
+
+    raise CliError(f"未知的 fillers 子命令：{action}")
+
