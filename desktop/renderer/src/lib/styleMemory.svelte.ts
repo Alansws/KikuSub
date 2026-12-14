@@ -216,11 +216,19 @@ export const styleMemory = $state<StyleState>({
   exporting: false,
 });
 
-/** 当前分组下的样例（`default` 分组同时收编未分组的老数据）。 */
+/**
+ * 当前分组下的样例——**严格等于**当前分组（2026-12-14 / T2）。
+ *
+ * 旧实现写死 `row.profile === active || row.profile === 'default'`：新建一个空分组，
+ * 列表里立刻出现全部 `default` 条目，而且它们的 `id` 与 default 里那几条**完全相同**
+ * ——在新分组里删一条，删掉的是 default 里的原数据。用户看到的是「新建的分组继承了
+ * 默认库」，删一条还连坐两边。
+ *
+ * 需要看「通用默认 + 本分组」时不该改这里，而是把条目**真的**移进这个分组
+ * （批量条「移到分组」），或者给分组打开 `inherit_default`（召回侧的口径）。
+ */
 export function activeExamples(): StyleExample[] {
-  return styleMemory.examples.filter(
-    (row) => row.profile === styleMemory.active || row.profile === 'default',
-  );
+  return styleMemory.examples.filter((row) => row.profile === styleMemory.active);
 }
 
 /**
@@ -250,9 +258,7 @@ export function setStyleQuery(query: string): void {
 }
 
 export function activeTermPrefs(): StyleTermPref[] {
-  return styleMemory.term_prefs.filter(
-    (row) => row.profile === styleMemory.active || row.profile === 'default',
-  );
+  return styleMemory.term_prefs.filter((row) => row.profile === styleMemory.active);
 }
 
 export function activeProfileName(): string {
@@ -294,6 +300,9 @@ export async function loadStyleMemory(force = false): Promise<void> {
 export function setActiveStyleProfile(id: string): void {
   if (!id) return;
   styleMemory.active = id;
+  // 选中集合是按「上一个分组的可见列表」勾出来的：切组后必须清空，
+  // 否则批量删除 / 移动会作用到已经看不见的样本上（T2/T4）。
+  styleMemory.selectedIds = [];
 }
 
 function toCard(draft: StyleDraft): Partial<StyleExample> {

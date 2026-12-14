@@ -92,6 +92,14 @@
   const prefs = $derived(activeTermPrefs());
   const profiles = $derived(styleMemory.profiles);
   const stats = $derived(styleMemory.stats);
+  /**
+   * 顶栏统计必须按**当前分组**算（2026-12-14 / T2）。
+   *
+   * 旧实现直接读 `stats.examples / pinned / term_prefs`（全库聚合），于是切到一个
+   * 刚建的空分组，顶上仍写着「52 条对比样本 · 12 黄金置顶」——用户据此以为新分组
+   * 继承了默认库，实际列表是空的（列表用 `activeExamples()`，统计用全库，两套口径）。
+   */
+  const pinnedCount = $derived(allActive.filter((row) => row.pinned).length);
   const passPercent = $derived(Math.round(stats.avg_pass_rate * 100));
   const profileOptions = $derived(
     profiles.map((row) => ({ value: row.id, label: row.name, title: row.description || row.name })),
@@ -271,7 +279,11 @@
       value={styleMemory.active}
       size="sm"
       ariaLabel="风格分组"
-      onchange={(value) => setActiveStyleProfile(value)}
+      onchange={(value) => {
+        setActiveStyleProfile(value);
+        // 来源下拉的选项来自上一个分组的样本：切组后旧选择可能根本不存在。
+        sourceFilter = '';
+      }}
     />
     {#if newProfileOpen}
       <input
@@ -302,16 +314,16 @@
     {/if}
 
     <div class="stats">
-      <span class="stat"><b>{stats.examples}</b> 条对比样本</span>
+      <span class="stat"><b>{allActive.length}</b> 条对比样本</span>
       <span class="dot"></span>
-      <span class="stat"><b>{stats.pinned}</b> 黄金置顶</span>
+      <span class="stat"><b>{pinnedCount}</b> 黄金置顶</span>
       <span class="dot"></span>
       <span class="stat" class:tone-accent={stats.films > 0}>
         近 5 片平均初译通过率 <b>{passPercent}%</b>
       </span>
-      {#if stats.term_prefs}
+      {#if prefs.length}
         <span class="dot"></span>
-        <span class="stat"><b>{stats.term_prefs}</b> 条词偏好</span>
+        <span class="stat"><b>{prefs.length}</b> 条词偏好</span>
       {/if}
     </div>
   </div>
