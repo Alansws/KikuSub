@@ -122,6 +122,11 @@ server/*	group	server
 tests/*	self	-
 
 # ---------------------------------------------------------------- tools
+tools/kikusub/cli_common.py	group	cli
+tools/kikusub/cmd_ai.py	group	cli
+tools/kikusub/cmd_cues.py	group	cli
+tools/kikusub/cmd_diag.py	group	cli
+tools/kikusub/cmd_export.py	group	cli
 tools/kikusub/cmd_parser.py	group	cli
 tools/kikusub/*	group	cli
 tools/check/*	group	guard

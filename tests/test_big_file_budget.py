@@ -197,9 +197,11 @@ BUDGET = {
     #              提案/结构建议/断句重排接口 → `lib/aiApi.ts`（都只 import type 取形状，
     #              零运行期环）。实测 2864 → 2521，预算按实测下调。
     "desktop/renderer/src/lib/api.ts": 2521,
-    # 2026-12-14（T6）：argparse 整块（930 行）搬到 `tools/kikusub/cmd_parser.py`；
-    #              `kikusub.py` 只留命令实现与构建器 10 行接线，实测 5741 → 4869。
-    "tools/kikusub/kikusub.py": 4869,
+    # 2026-12-14（T6）：argparse 整块（930 行）搬到 `tools/kikusub/cmd_parser.py`，
+    #              公共基础设施抽到 `cli_common.py`，四大命令族按域拆到
+    #              `cmd_cues.py` / `cmd_ai.py` / `cmd_export.py` / `cmd_diag.py`；
+    #              `kikusub.py` 只留入口分发与符号再导出，实测 5741 → 4869 → 146。
+    "tools/kikusub/kikusub.py": 146,
     # ---- 原有两条（前端，2026-11-13 起冻结）：
     # 2026-12-11（S9 解环）：store 删掉 cueInsert / trackRemoval 两条再导出，2990 → 2988。
     # 2026-12-11（Wave 3 MRU）：切页要记 MRU、离开页要落盘草稿并交还焦点，先把两块
