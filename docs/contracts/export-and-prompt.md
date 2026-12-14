@@ -111,6 +111,11 @@
     最后一个镜头被砍掉。回归：`tests/test_export.py::test_burn_subtitle_timing_and_full_duration`
     （同时锁紧挨两句、0.1 秒超短字幕、句后立刻消失、成片总时长）。
     `burn` 的章节输入序号 = `1 + 精灵/附加输入数 + (concat 流存在则 1)`。
+  - **图层高度必须除以 `sprite_scale` 还原**（2026-12-14）：`block_h` 是绘制分辨率下的
+    高度，漏除就得到「宽 2×、高 1×」的 2:1 压扁字幕。`sprite_scale` 只在
+    `export_compose.sprite_scale_for()` 决定（动态短边 >1440 用 0.5，**静态封面 >2160 才降**）；
+    静态封面的 `src_w/src_h` 传 `plan` 尺寸（`prepare_cover_frame` 已是最终帧）。
+    回归：`test_export_still.py::test_still_2000x1500_burn_does_not_squash_text`。
 - **编码引擎三态与性能三档**（2026-12 重建；Wave 5 把「引擎」与「性能」解耦）：
   - **编码引擎 `encoder_engine`（默认 `auto`）**：`auto` 的推荐口径由
     `export_codec.resolve_engine()` 决定 —— H.265 走硬编；H.264 画质优先在 `quiet`
@@ -537,6 +542,16 @@
   `WINDOW_MODE.visible`（无窗口整块 no-op）；终态必须复位图标；`powerSaveBlocker`
   成对释放且只 `prevent-app-suspension`；绘制只由进度事件驱动（**禁止 rAF**）+ 1s 节流。
   通知只在窗口不在前台时发。
+- **进度必须真的到 100%**（2026-12-14）：编码段用**浮点** `progress_pct` 并封顶
+  `0.995`（写章节时 `0.985`），落盘后 `run_export` 补发 `ratio=1.0 / 100.0 / eta=0`；
+  只靠整型 `pct` 会算出 `0.10+0.99×0.89 = 98.11%`。前端 `terminalPatch(done)` 必须同时
+  刷 `telemetry.percentFloat=100` 与 `run.etaS=0`。
+- **Dock 图标复位三级兜底**（2026-12-14）：打包版 `build/` 不进 bundle，底图按
+  `build/icon.png` → `resources/icon.icns` → 渲染层 `dock:begin` 送的 `basePngDataUrl`
+  依次尝试，全缺时用空图清覆盖（回落 bundle 图标），**绝不静默跳过**；终态按
+  `holdingSource` 判定而非一律读 `exporter.result`（先导出再转写会让 `finish()` 永不调用），
+  去重只压通知（`finish({silent})`）。徽标几何：胶囊 `inset=0.025·size`、两枚高
+  `0.25·size`、字号 `0.92·胶囊高`、字重 800，宽度超限按 `fitFontSize` 收缩。
 - **暂停只对导出**：`CancelToken.pause()` 闸门 → `SIGSTOP`/`SIGCONT`；取消/退出前必须先
   `SIGCONT` 再 terminate。转写不许硬冻。
 - **预设**：`export_presets.json` 与转写 `presets.json` 隔离；`builtin:` 不可删/不可原地
@@ -556,6 +571,13 @@
   无效 Range 返回 416；无 Range 才退回 `FileResponse`。**不要**再把 `stream_media`
   改回裸 `FileResponse`。`tests/test_server_api.py` 与 `tests/test_proxy.py` 的
   Range 用例是这条的回归保护。
+- **封面缩略图缓存 300 秒**（2026-12-14）：URL 已带 `v=`（有封面 `cover_version`、
+  无封面 `{size}-none`），24h 强缓存会让「刚清掉封面」继续显示旧图。
+- **批量绑封面 `POST /api/media/cover`**（2026-12-14）：`{paths, cover_path, fit?,
+  include_siblings?}`，**不需要先打开工程**（老链路 `/api/media/{id}/proxy` 必须先注册
+  `media_id`，导入页的同专辑音频因此永远空白）。`include_siblings` 只带**同目录其它
+  音频**（视频不参与），封面非法整体拒绝（`COVER_NOT_IMAGE` / `COVER_NOT_FOUND`）。
+  `recent-status` 每项新增 `is_audio` / `cover_path`，前端禁止再按 `isCurrent` 硬编码。
 
 #### 3.8.4 日志清理与复制
 
