@@ -215,11 +215,7 @@ def discover_family_suggestions(
             },
         )
         if not any(child["child_id"] == row["child_id"] for child in cluster["children"]):
-            cluster["children"].append(
-                {
-                    **{k: v for k, v in row.items() if k not in {"parent_id", "parent_term"}},
-                }
-            )
+            cluster["children"].append(dict(row))
         cluster["score"] = max(cluster["score"], row["score"])
         if row["kind"] == "containment":
             cluster["kind"] = "containment"

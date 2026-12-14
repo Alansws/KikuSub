@@ -101,6 +101,14 @@ class SearchRequest(BaseModel):
     sort: str = Field(default="updated_desc", max_length=32)
 
 
+class ExportRequest(BaseModel):
+    """导出（P0/P1）：可指定 card_ids 子集；正文仍只落磁盘 0600，不回 HTTP。"""
+
+    format: str = Field(default="json", max_length=16)
+    out: str = Field(default="", max_length=1024)
+    card_ids: list[str] | None = None
+
+
 class NearFormRequest(BaseModel):
     """近形重复候选体检（`くっぽり` vs `くっぽりと`、`最初` vs `最初は`）。"""
 
@@ -729,6 +737,42 @@ def export_cards(
         "bytes": target.stat().st_size if target.exists() else 0,
         "sensitive": is_sensitive,
         "redacted": is_sensitive,
+    }
+
+
+@router.post("/api/lexicon/export")
+def export_cards_post(
+    payload: ExportRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """导出指定子集（已勾选 / 当前筛选）到文件；响应只回路径与条数。"""
+    fmt = str(payload.format or "json").strip().lower()
+    if fmt not in EXPORT_FORMATS:
+        raise HTTPException(status_code=422, detail=f"不支持的导出格式：{payload.format}")
+    cards = lexicon_store.load_cards()
+    if payload.card_ids is not None:
+        wanted = set(payload.card_ids)
+        cards = [card for card in cards if card.id in wanted]
+    if payload.out.strip():
+        target = Path(payload.out).expanduser()
+        if not target.is_absolute():
+            raise HTTPException(status_code=422, detail="out 必须是绝对路径")
+    else:
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        target = _export_dir(request) / f"lexicon-{stamp}.{fmt}"
+    try:
+        _write_export(target, fmt, cards)
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"导出失败：{exc}") from exc
+    note_actor_activity(request, session, f"导出个人词库（{len(cards)} 张）", category="export")
+    return {
+        "path": str(target),
+        "format": fmt,
+        "count": len(cards),
+        "bytes": target.stat().st_size if target.exists() else 0,
+        "sensitive": _is_sensitive(session),
+        "redacted": False,
     }
 
 

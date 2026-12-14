@@ -29,7 +29,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Literal
 
-from . import lexicon_history as _history
 from . import lexicon_ops
 from .ja_romaji import auto_romaji
 from .lexicon_ops import MAX_EXAMPLE, MAX_MEANING, MAX_NOTE
@@ -431,41 +430,8 @@ def _backup_payload(path: Path) -> None:
         log.warning("词库滚动备份失败：%s（%s）", path, exc)
 
 
-def _write_payload(
-    path: Path,
-    cards: list[Card],
-    fillers: dict[str, list[str]],
-    *,
-    label: str = "修改词库",
-    record_history: bool = True,
-    ignored_pairs: list[str] | None = None,
-    top_extra: dict | None = None,
-) -> None:
-    """唯一写盘入口：先压撤销快照，再备份、合并 hits、0600 原子落盘。"""
-    if record_history:
-        _history.push(path, lexicon_ops.snapshot_payload(_read_payload(path)), label)
-    _backup_payload(path)
-    # 合并只在内存里累加的 hits（必须合并，不能重读文件覆盖）
-    for card in cards:
-        card.hits += _HIT_DELTAS.pop(card.id, 0)
-    _HIT_DELTAS.clear()
-    payload = copy.deepcopy(top_extra or {})
-    payload.update(
-        {
-            "version": LEXICON_VERSION,
-            "cards": [card.to_dict() for card in cards],
-            "fillers": {
-                "extra": list(fillers.get("extra") or []),
-                "muted": list(fillers.get("muted") or []),
-            },
-            "ignored_pairs": list(ignored_pairs or []),
-        }
-    )
-    write_text_atomic(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
-    chmod_private(path)
-
-
-# 撤销 / 改写的存储编排在 lexicon_ops（控行数），这里保留公开别名。
+# 写盘 / 撤销 / 改写的存储编排在 lexicon_ops（控行数），这里保留公开别名。
+_write_payload = lexicon_ops.write_payload
 history_state = lexicon_ops.history_state
 _mutate = lexicon_ops.mutate_store
 undo_change = lexicon_ops.undo_change

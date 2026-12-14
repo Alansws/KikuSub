@@ -404,8 +404,11 @@ def merge_examples(
         jp = clip(item.get("jp"), MAX_EXAMPLE)
         if not jp:
             continue
+        extra_keys = (
+            "seen_at", "cue_start", "cue_end", "audio_clip",
+        )
         row = {
-            **item,
+            **{key: item[key] for key in extra_keys if key in item},
             "jp": jp,
             "zh": clip(item.get("zh"), MAX_EXAMPLE),
             "source": clip(item.get("source"), 120),
@@ -597,6 +600,48 @@ def near_form_candidates(
 
 
 # --------------------------------------------------------------------------- 存储编排（2026-12-15 从 lexicon.py 抽出控行数）
+
+
+def write_payload(
+    path,
+    cards,
+    fillers,
+    *,
+    label: str = "修改词库",
+    record_history: bool = True,
+    ignored_pairs=None,
+    top_extra=None,
+) -> None:
+    """唯一写盘入口：先压撤销快照，再备份、合并 hits、0600 原子落盘。"""
+    import copy
+    import json
+
+    from . import lexicon_history
+    from .textio import write_text_atomic
+
+    store = _store()
+    if record_history:
+        lexicon_history.push(path, snapshot_payload(store._read_payload(path)), label)
+    store._backup_payload(path)
+    for card in cards:
+        card.hits += store._HIT_DELTAS.pop(card.id, 0)
+    store._HIT_DELTAS.clear()
+    payload = copy.deepcopy(top_extra or {})
+    payload.update(
+        {
+            "version": store.LEXICON_VERSION,
+            "cards": [card.to_dict() for card in cards],
+            "fillers": {
+                "extra": list(fillers.get("extra") or []),
+                "muted": list(fillers.get("muted") or []),
+            },
+            "ignored_pairs": list(ignored_pairs or []),
+        }
+    )
+    write_text_atomic(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    store.chmod_private(path)
+
+
 
 
 def top_extra(data: dict) -> dict:
