@@ -194,9 +194,10 @@ BUDGET = {
     #              搬进 `lib/visionOcrTypes.ts`（新增 3 个可选字段也落在那边），
     #              实测 2901 → 2864，按实测下调。
     # 2026-12-14（T6）：本机 TTS 的接口形状/方法 → `lib/ttsApi.ts`，AI 配置/单句判定/
-    #              提案/结构建议/断句重排接口 → `lib/aiApi.ts`（都只 import type 取形状，
-    #              零运行期环）。实测 2864 → 2521，预算按实测下调。
-    "desktop/renderer/src/lib/api.ts": 2521,
+    #              提案/结构建议/断句重排接口 → `lib/aiApi.ts`，字幕/章节/译文轨/复核/词库/质检
+    #              → `lib/cuesApi.ts`，任务/报告/交接单/工作区状态 → `lib/opsApi.ts`，设置/诊断/模板
+    #              → `lib/settingsApi.ts`（均只 import type 取形状，零运行期环）。实测 2864 → 2521 → 1131。
+    "desktop/renderer/src/lib/api.ts": 1131,
     # 2026-12-14（T6）：argparse 整块（930 行）搬到 `tools/kikusub/cmd_parser.py`，
     #              公共基础设施抽到 `cli_common.py`，四大命令族按域拆到
     #              `cmd_cues.py` / `cmd_ai.py` / `cmd_export.py` / `cmd_diag.py`；
