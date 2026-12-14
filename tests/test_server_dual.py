@@ -302,7 +302,7 @@ def test_dual_requests_share_range_and_vad_only_separation(make_client, tmp_path
 
 def test_aligned_b_refs_blocks_grazing_neighbor_overlap():
     """#333 现场：上一句 B 轨仅擦边重叠 0.2s（覆盖率 <0.25 且中点在 A 外）不得渗入当前句参考。"""
-    from server.routes_ai import _aligned_b_refs
+    from server.routes_ai_local import _aligned_b_refs
 
     a_cues = [
         SubtitleCue(8507.0, 8509.192, "私の手まんこで気持ちいいの?"),
