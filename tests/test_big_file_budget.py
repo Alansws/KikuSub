@@ -146,9 +146,10 @@ BUDGET = {
     #              实测 3264 → 3145（引擎解析、ABR 护栏、零拷贝守卫与按引擎分表的耗时预估已算在内），
     #              仍比 Wave 4 的 3264 净减 122 行，按实测下调。
     # 2026-12-14（T6）：字幕样式 dataclass / 预设与全部图层渲染搬进
-    #              `core/video_export_render.py`；`video_export.py` 用模块别名再导出，
-    #              实测 3145 → 2509，预算按实测下调。
-    "core/video_export.py": 2509,
+    #              `core/video_export_render.py`，源片探测 / 导出规划 / 体积与倍速估算
+    #              搬进 `core/video_export_plan.py`；`video_export.py` 只留编码执行并
+    #              原样再导出全部符号，实测 3145 → 2509 → 1379，预算按实测下调。
+    "core/video_export.py": 1379,
     "core/transcribe.py": 2289,
     "core/ai_local_batch.py": 2177,
     "core/qwen_ctc.py": 1786,
