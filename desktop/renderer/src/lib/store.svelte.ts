@@ -52,9 +52,16 @@ import { applyRebasedBases } from './translationBase';
 import { cleanToastText, createToast, toastClearTimer, toastSetTimer } from './toast';
 import { escapeRe } from './findMatches';
 import { clampSelectedIndex } from './selection';
+import { exporter, initialExportStyle, resetExportProgress } from './exportStore.svelte';
+export { exporter };
+import {
+  loadTranslations, setTrackMode, setTrackLang, translationAt, isTranslationStale,
+  translationPendingCounts, undoTranslation, deleteTranslation, updateTranslation,
+  registerTranslationsBridge,
+} from './translations.svelte';
+export { loadTranslations, setTrackMode, setTrackLang, translationAt, isTranslationStale, translationPendingCounts, undoTranslation, deleteTranslation, updateTranslation };
 import { leaveView, recordViewVisit } from './viewHistory.svelte';
 import * as styleBridge from './styleBridge.svelte';
-import { countPending, cueIsStale } from './translationStatus';
 import { describeRestoreReport, makeOfflineRecord } from './sessionResume';
 import * as ttsPrefs from './ttsPrefs';
 import type { SliceRequest } from './transcribeSlice';
@@ -936,71 +943,9 @@ export const settings = $state({
   download: null as DownloadProgress | null,
 });
 
-/** 烧录样式：字段与 core/video_export.py 的 SubtitleStyle 一一对应。 */
-const initialExportStyle = readSavedExportStyle();
-
 /** 成片导出面板状态。 */
-export const exporter = $state({
-  options: null as null | ExportOptionsPayload,
-  mode: 'burn' as 'burn' | 'soft' | 'copy',
-  track: 'source' as 'source' | 'target' | 'both',
-  lang: 'zh-Hans',
-  resolution: '1080p' as 'source' | '2160p' | '1440p' | '1080p' | '720p' | '480p',
-  /** 感知画质档位（Wave 5 的 5 档；旧 small/balanced/high/ultra 由 store 归一）。 */
-  preset: 'standard' as ExportPreset,
-  /** 码控两态：quality = 恒定质量（默认）；bitrate = 平均码率。 */
-  rateControl: 'quality' as ExportRateControl,
-  /** 统一画质刻度 0–100（高 = 好）。38 = standard ≈ RF 21.5 ≈ 硬编 CQ 66。 */
-  quality: 38,
-  /** 平均码率（kbps）；0 = 按档位阶梯自动。 */
-  bitrateKbps: 0,
-  /** 编码引擎策略：auto = 智能推荐（默认）；hardware / software 强制指定。 */
-  engine: 'auto' as ExportEncoderEngine,
-  aspect: 'source' as ExportAspect,
-  fitMode: 'cover' as ExportFitMode,
-  codec: 'h264' as ExportCodec,
-  colorSpace: 'auto' as ExportColorSpace,
-  performance: 'balanced' as ExportPerformance,
-  outDir: '',
-  exportSrt: true,
-  /** 有章节 / 时刻点标记时是否写进输出容器（默认开启）。 */
-  writeChapters: true,
-  splitByChapter: false,
-  outputName: '', // 输出文件名（E5）；留空 = 默认模板
-  fpsMode: 'source', // 帧率策略（E8）
-  cfr: false,
-  container: 'auto', // 容器（E9）：auto / mp4 / mkv
-  audioTrack: 'auto', // 音轨（E9）：auto / all / none / 流序号
-  audioCodec: 'auto', // 音频编码（E9）：auto / aac192 / aac128 / none
-  /** 处理 / 导出范围（`end <= 0` = 全片）：润色、翻译、导出三处共用同一份。 */
-  clip: { start: 0, end: 0, label: '' } as ClipScope,
-  /** 烧录样式（仅 mode='burn' 生效）。 */
-  style: initialExportStyle.style,
-  styles: null as ExportStyleOptions | null,
-  stylesLoaded: false,
-  styleError: '',
-  plan: null as ExportPlan | null,
-  planLoading: false,
-  planError: '',
-  running: false,
-  progress: 0,
-  speed: '',
-  stage: '',
-  outS: 0,
-  /** 进度卡的附加读数：剩余秒数与拆章批次（后端 extras 透传）。 */
-  run: { etaS: null as number | null, batchIndex: 0, batchTotal: 0, batchLabel: '' },
-  result: null as ExportResult | null,
-  error: '',
-  jobId: '',
-  optionsLoaded: false,
-});
 
 /** 清空进度相关字段（续跑 / 重置 / 新建任务三处共用，别各写一遍）。 */
-function resetExportProgress() {
-  // 一行赋值（原先是四条语句）：腾出的行数给 E5 的 `outputName`，预算只许变短。
-  Object.assign(exporter, { progress: 0, outS: 0, speed: '', run: { etaS: null, batchIndex: 0, batchTotal: 0, batchLabel: '' } });
-}
-
 /** 质检队列（浮标面板用）。 */
 export const qa = $state({
   open: false,
@@ -2772,117 +2717,6 @@ export async function qaAction(cmd: {
 
 
 // ---------------------------------------------------------------------------
-// 译文平行轨
-// ---------------------------------------------------------------------------
-
-export async function loadTranslations(opts: { keepPref?: boolean } = {}) {
-  try {
-    const data = await api.getTranslations();
-    const map: Record<string, TranslationTrack> = {};
-    for (const item of data.items) map[item.lang] = item;
-    app.translations = map;
-    app.translationsRevision += 1;
-    // 当前语种没有轨时退回原文，避免界面停在"译文"却没有内容（换片恢复前先保留偏好）
-    if (!opts.keepPref && app.track !== 'source' && !map[app.trackLang]) app.track = 'source';
-    return data;
-  } catch {
-    app.translations = {};
-    app.translationsRevision += 1;
-    return null;
-  }
-}
-
-export function setTrackMode(mode: TrackMode) {
-  app.track = mode;
-  if (app.media?.path) {
-    writeMediaTrackPref(app.media.path, { track: mode, lang: app.trackLang });
-  }
-  try {
-    localStorage.setItem('kikusub.track', mode);
-  } catch {
-    /* 隐私模式下写不进去，忽略 */
-  }
-}
-
-export function setTrackLang(lang: string) {
-  app.trackLang = lang;
-  if (app.media?.path) {
-    writeMediaTrackPref(app.media.path, { track: app.track, lang });
-  }
-  try {
-    localStorage.setItem('kikusub.trackLang', lang);
-  } catch {
-    /* 同上 */
-  }
-  if (!app.translations[lang]) setTrackMode('source');
-}
-
-/** 当前显示语种下、第 i 条的译文（原文模式下返回空串）。 */
-export function translationAt(index: number): string {
-  if (app.track === 'source') return '';
-  return app.translations[app.trackLang]?.texts[index] ?? '';
-}
-
-/**
- * 这一条的译文是否已经过期（有译文、但原文改过）。
- *
- * 本地按 `base`（生成译文时的原文快照）实时比较，而不是读服务端返回的 `stale`：
- * 用户改一句原文后界面要立刻变黄，不该等下一次请求。服务端那份仍保留给 API 消费者。
- * 空译文是「待译」，由 `translationPendingCounts()` 单独计数（见 lib/translationStatus.ts）。
- */
-export function isTranslationStale(index: number): boolean {
-  return cueIsStale(app.translations[app.trackLang], index, app.cues);
-}
-
-/** 当前语种下「待译 / 原文已改」的条数；原文模式不计。 */
-export function translationPendingCounts() {
-  if (app.track === 'source') return { gap: 0, stale: 0 };
-  return countPending(app.translations[app.trackLang], app.cues);
-}
-
-export async function undoTranslation(lang = app.trackLang) {
-  try {
-    const res = await api.undoTranslation(lang);
-    await loadTranslations();
-    // 「撤回上一版译文」本身也是统一历史的一步；刷新 can_undo / undo_label。
-    if (res.undone) {
-      await refreshCues();
-      scheduleDraftSave();
-    }
-    toast(res.undone ? '已退回上一版译文' : '这个语种没有更早的译文了', res.undone ? 'info' : 'warn');
-  } catch (err) {
-    toast((err as Error).message, 'error');
-  }
-}
-
-export async function deleteTranslation(lang = app.trackLang) {
-  try {
-    await api.deleteTranslation(lang);
-    await loadTranslations();
-    await refreshCues();
-    scheduleDraftSave();
-    toast(`已删除 ${lang} 译文`);
-  } catch (err) {
-    toast((err as Error).message, 'error');
-  }
-}
-
-
-/** 改某一条译文（三种显示模式下右侧检查器都用它）。 */
-export async function updateTranslation(index: number, text: string) {
-  const lang = app.trackLang;
-  if (!lang) return;
-  try {
-    await api.patchTranslation(lang, index, text);
-    await loadTranslations();
-    void loadCueHistory();
-    scheduleDraftSave();
-  } catch (err) {
-    toast((err as Error).message, 'error');
-  }
-}
-
-// ---------------------------------------------------------------------------
 // 设置 / 引擎配置
 // ---------------------------------------------------------------------------
 
@@ -2978,3 +2812,11 @@ export async function downloadVadAsset(key: string) {
   await runDownload(key, info?.label ?? key, () => api.downloadVadAsset(key));
 }
 
+registerTranslationsBridge({
+  app,
+  play,
+  toast: (...args) => toast(...(args as [string, 'info' | 'warn' | 'error' | undefined, any])),
+  refreshCues,
+  loadCueHistory,
+  scheduleDraftSave,
+});

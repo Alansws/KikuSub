@@ -17,7 +17,7 @@ import {
 } from '../renderer/src/lib/exportStyleRender.ts';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const BACKEND = path.resolve(HERE, '..', '..', 'core', 'video_export.py');
+const BACKEND = path.resolve(HERE, '..', '..', 'core', 'video_export_render.py');
 /** 字体表的准一真源（2026-12 Wave 4 起从 video_export 抽到 core/fonts.py）。 */
 const FONT_MODULE = path.resolve(HERE, '..', '..', 'core', 'fonts.py');
 

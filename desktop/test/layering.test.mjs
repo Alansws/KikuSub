@@ -184,11 +184,35 @@ function pureTsImportsRunes({ files, graph }) {
   return out.sort();
 }
 
+/**
+ * 纯 `import type` 说明符（独立成行）。TS 编译后整体擦除，不产生运行期环；
+ * 只给 T4（环检测）用，T3 的冻结存量仍按源码 import 统计。
+ */
+function typeOnlySpecsOf(source) {
+  const out = new Set();
+  for (const match of source.matchAll(/^[ \t]*import\s+type\b[^;]*?from\s*['"]([^'"]+)['"]/gm)) {
+    out.add(match[1]);
+  }
+  return out;
+}
+
 /** Tarjan：返回所有强连通分量（>1 个成员，或自环），每个分量记一条。 */
 function libCycles({ files, staticGraph }) {
   const libs = files.filter((f) => layerOf(rel(f)) === 'lib');
   const inLib = new Set(libs);
-  const edges = new Map(libs.map((f) => [f, (staticGraph.get(f) ?? []).filter((t) => inLib.has(t))]));
+  const edges = new Map(libs.map((f) => {
+    const typeSpecs = typeOnlySpecsOf(stripComments(fs.readFileSync(f, 'utf8')));
+    const typeTargets = new Set([...typeSpecs].map((spec) => resolveSpec(f, spec)).filter(Boolean));
+    // 去掉纯 `import type` 行后重新取说明符：同一目标若两边都有，仍按运行期边算。
+    const runtimeSource = stripComments(fs.readFileSync(f, 'utf8')).replace(
+      /^[ \t]*import\s+type\b[^;]*?from\s*['"][^'"]+['"]\s*;?/gm,
+      '',
+    );
+    const runtimeTargets = new Set(
+      specsOf(runtimeSource).staticSpecs.map((spec) => resolveSpec(f, spec)).filter(Boolean),
+    );
+    return [f, (staticGraph.get(f) ?? []).filter((t) => inLib.has(t) && runtimeTargets.has(t))];
+  }));
 
   let counter = 0;
   const index = new Map();

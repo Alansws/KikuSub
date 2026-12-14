@@ -58,6 +58,7 @@ core/vad.py	pytest	tests/test_vad_backends.py tests/test_vad_energy_gate.py test
 core/timing_repair.py	pytest	tests/test_timing_repair.py tests/test_onset_pad.py
 core/text_cues_zh.py	pytest	tests/test_text_cues_zh.py tests/test_i18n.py
 core/video_export.py	pytest	tests/test_export.py tests/test_export_chapters.py tests/test_export_clip.py tests/test_export_naming.py tests/test_export_pro.py tests/test_export_quality.py tests/test_export_segments.py
+core/video_export_render.py	pytest	tests/test_ass.py tests/test_fonts.py tests/test_subtitle_spacing.py tests/test_i18n.py tests/test_export_still.py tests/test_export_pro.py tests/test_export_quality.py
 core/clip_range.py	pytest	tests/test_clip_range.py tests/test_clip_scope.py
 core/lexicon.py	pytest	tests/test_lexicon.py tests/test_lexicon_autofill.py tests/test_server_lexicon.py
 core/translation_style.py	pytest	tests/test_translation_style.py tests/test_server_style_memory.py
@@ -98,6 +99,7 @@ server/routes_storage.py	pytest	tests/test_storage.py
 server/media.py	pytest	tests/test_media_probe.py tests/test_params_unknown_keys.py tests/test_kikusub_cli_chapters.py tests/test_response_models.py tests/test_routes_chapters.py tests/test_proxy.py
 server/errors.py	pytest	tests/test_output_dir.py tests/test_server_errors.py tests/test_error_codes.py
 server/routes_ai.py	pytest	tests/test_server_ai.py tests/test_server_qa.py
+server/routes_ai_local.py	pytest	tests/test_local_ai_routes_split.py tests/test_local_vision_ocr.py tests/test_local_llm_hardening.py tests/test_server_dual.py tests/test_phase4_cockpit_telemetry.py
 server/routes_evidence.py	pytest	tests/test_server_evidence.py
 server/routes_proposals.py	pytest	tests/test_server_proposals.py
 server/routes_structure.py	pytest	tests/test_server_structure.py
@@ -120,6 +122,7 @@ server/*	group	server
 tests/*	self	-
 
 # ---------------------------------------------------------------- tools
+tools/kikusub/cmd_parser.py	group	cli
 tools/kikusub/*	group	cli
 tools/check/*	group	guard
 tools/gen/*	pytest	tests/test_api_types_fresh.py tests/test_response_models.py
