@@ -219,13 +219,15 @@ declare global {
         source?: 'export' | 'transcribe' | 'proxy';
       } | null): void;
       /** 长任务开始：持有 `prevent-app-suspension` 防休眠锁（成对释放）。 */
-      dockBegin?(): void;
+      dockBegin?(payload?: { basePngDataUrl?: string }): void;
       /** 终态：复位图标 + 释放休眠锁 + （窗口不在前台时）发系统通知。 */
       dockFinish?(payload: {
         status: 'done' | 'error' | 'cancelled';
         title?: string;
         body?: string;
         targetPath?: string;
+        /** 只复位图标、不弹通知/不弹跳（同一结果重复收尾时用）。 */
+        silent?: boolean;
       }): void;
       getSetupState(): Promise<SetupState>;
       completeSetup(modelsDir: string): Promise<{ ok: boolean; modelsDir: string }>;

@@ -72,9 +72,26 @@ function shouldNotify({ focused = false, status = '' } = {}) {
 }
 
 /**
+ * 默认底图候选（按顺序尝试）。打包版 `build/` **不进 bundle**——`desktop/package.json`
+ * 的 `build.files` 只带 `main/**` 与 `renderer/dist/**`，`build/pack/KikuSub.app/
+ * Contents/Resources/` 里只有 `icon.icns`。只认 `build/icon.png` 会让 `loadBase()`
+ * 返回 null，`reset()` 静默跳过，Dock 图标永远停在最后一张进度图（2026-12-14 实测）。
+ */
+function defaultIconPaths() {
+  const path = require('node:path');
+  const resources = process.resourcesPath || '';
+  return [
+    path.join(__dirname, '..', 'build', 'icon.png'),
+    resources ? path.join(resources, 'icon.icns') : '',
+    resources ? path.join(resources, 'build', 'icon.png') : '',
+  ].filter(Boolean);
+}
+
+/**
  * @param {{
  *   enabled?: boolean,
  *   iconPath?: string,
+ *   iconPaths?: string[],
  *   isDev?: boolean,
  *   deps?: Record<string, any>,
  *   log?: (line: string) => void,
@@ -84,7 +101,10 @@ function createDockProgress(options = {}) {
   const deps = options.deps || electronDeps();
   const log = typeof options.log === 'function' ? options.log : () => {};
   const enabled = Boolean(options.enabled);
-  const iconPath = String(options.iconPath || '');
+  const candidates = (Array.isArray(options.iconPaths) ? options.iconPaths : [options.iconPath])
+    .map((item) => String(item || ''))
+    .filter(Boolean);
+  const iconPaths = candidates.length > 0 ? candidates : defaultIconPaths();
   const isDev = Boolean(options.isDev);
   const windowRef =
     typeof options.windowRef === 'function' ? options.windowRef : () => null;
@@ -106,23 +126,41 @@ function createDockProgress(options = {}) {
 
   /** 底图只读一次：256×256 PNG 约 15–25KB，重读没有意义。 */
   function loadBase() {
-    if (baseImage || !iconPath) return baseImage;
+    if (baseImage) return baseImage;
     const nativeImage = deps.nativeImage;
-    if (!nativeImage) return null;
+    if (!nativeImage || iconPaths.length === 0) return null;
     try {
       const fs = require('node:fs');
-      if (!fs.existsSync(iconPath)) return null;
-      baseImage = nativeImage.createFromPath(iconPath);
-      if (baseImage && !baseImage.isEmpty()) {
-        baseDataUrl = baseImage.toDataURL();
-      } else {
-        baseImage = null;
+      for (const candidate of iconPaths) {
+        if (!fs.existsSync(candidate)) continue;
+        const image = nativeImage.createFromPath(candidate);
+        if (!image || image.isEmpty()) continue;
+        baseImage = image;
+        baseDataUrl = image.toDataURL();
+        return baseImage;
       }
+      log(`[dock] 底图候选都不存在：${iconPaths.join(' / ')}`);
     } catch (err) {
       log(`[dock] 读取底图失败 ${err && err.message ? err.message : err}`);
-      baseImage = null;
     }
+    baseImage = null;
     return baseImage;
+  }
+
+  /** 渲染层随 `dock:begin` / `dock:progress` 发来的底图：底图文件全缺时的二道兜底。 */
+  function cacheBase(payload) {
+    if (baseImage || !payload || !payload.basePngDataUrl) return;
+    const nativeImage = deps.nativeImage;
+    if (!nativeImage) return;
+    try {
+      const image = nativeImage.createFromDataURL(String(payload.basePngDataUrl));
+      if (image && !image.isEmpty()) {
+        baseImage = image;
+        baseDataUrl = image.toDataURL();
+      }
+    } catch (err) {
+      log(`[dock] 缓存底图失败 ${err && err.message ? err.message : err}`);
+    }
   }
 
   function setIcon(image) {
@@ -134,6 +172,26 @@ function createDockProgress(options = {}) {
       return true;
     } catch (err) {
       log(`[dock] setIcon 失败 ${err && err.message ? err.message : err}`);
+      return false;
+    }
+  }
+
+  /**
+   * 清掉自定义 Dock 覆盖（macOS 回落到 bundle Info.plist 的原图标）。
+   * 空 `NativeImage` 传给 `setIcon` 等价于 `setApplicationIconImage:nil`——
+   * 这是底图缺失时**唯一**能保证「图标不残留」的兜底，绝不允许静默跳过。
+   */
+  function clearIcon() {
+    const target = dock();
+    if (!canTouch() || !target) return false;
+    try {
+      const nativeImage = deps.nativeImage;
+      const blank = nativeImage && nativeImage.createEmpty ? nativeImage.createEmpty() : null;
+      target.setIcon(blank);
+      stats.setIcon += 1;
+      return true;
+    } catch (err) {
+      log(`[dock] 清空覆盖图标失败 ${err && err.message ? err.message : err}`);
       return false;
     }
   }
@@ -151,7 +209,8 @@ function createDockProgress(options = {}) {
     lastSignature = '';
     if (!canTouch()) return;
     const base = loadBase();
-    if (base) setIcon(base);
+    if (base && setIcon(base)) return;
+    clearIcon();
   }
 
   /**
@@ -164,6 +223,7 @@ function createDockProgress(options = {}) {
       reset();
       return false;
     }
+    cacheBase(payload);
     const signature = `${payload.percentText || ''}|${payload.etaText || ''}|${payload.state || ''}`;
     if (signature === lastSignature) return false;
     const nativeImage = deps.nativeImage;
@@ -182,8 +242,9 @@ function createDockProgress(options = {}) {
   }
 
   /** 开始防休眠：只防「应用/系统挂起」，**不阻止显示器息屏**（省电、不亮屏扰民）。 */
-  function begin() {
+  function begin(payload) {
     if (!canTouch()) return null;
+    cacheBase(payload);
     const blocker = deps.powerSaveBlocker;
     if (!blocker || blockerId !== null) return blockerId;
     try {
@@ -272,9 +333,11 @@ function createDockProgress(options = {}) {
   }
 
   /** 终态收尾：复位图标 + 释放休眠锁 + （窗口不在前台时）弹通知。 */
-  function finish({ status = 'done', title = '', body = '', targetPath = '' } = {}) {
+  function finish({ status = 'done', title = '', body = '', targetPath = '', silent = false } = {}) {
     reset();
     releaseBlocker();
+    // `silent`：图标与休眠锁必须复位，但通知/弹跳去重（同一个结果被重复收尾时）。
+    if (silent) return false;
     if (status === 'done') bounce();
     return notify({ title, body, targetPath, status });
   }
@@ -322,6 +385,7 @@ function install(config = {}) {
   const instance = createDockProgress({
     enabled: config.enabled,
     iconPath: config.iconPath,
+    iconPaths: config.iconPaths,
     isDev: config.isDev,
     deps: config.deps,
     log: config.log,
@@ -332,7 +396,7 @@ function install(config = {}) {
   const ipcMain = config.ipcMain;
   if (ipcMain && typeof ipcMain.on === 'function') {
     ipcMain.on('dock:progress', (_event, payload) => instance.set(payload));
-    ipcMain.on('dock:begin', () => instance.begin());
+    ipcMain.on('dock:begin', (_event, payload) => instance.begin(payload));
     ipcMain.on('dock:finish', (_event, payload) => instance.finish(payload || {}));
   }
   // 开发模式：Dock 默认是 Electron 图标，换成应用图标（打包版走 Info.plist）。
@@ -346,6 +410,7 @@ function install(config = {}) {
 module.exports = {
   createDockProgress,
   install,
+  defaultIconPaths,
   formatDockPercent,
   formatDockEta,
   shouldNotify,

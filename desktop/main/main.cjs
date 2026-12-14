@@ -1460,7 +1460,6 @@ if (!app.requestSingleInstanceLock()) {
     // 退出复位也在模块内部挂好，主进程不留状态。
     dockProgress.install({
       ipcMain, getWindow: () => win, isDev: IS_DEV, log: mainLog,
-      iconPath: path.join(DESKTOP_ROOT, 'build', 'icon.png'),
       enabled: WINDOW_MODE.visible && process.platform === 'darwin',
     });
     // 不显示窗口时也别在 Dock 留图标：Dock 图标本身就是用户会看见的「弹出来」。

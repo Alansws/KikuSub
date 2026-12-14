@@ -97,7 +97,7 @@ contextBridge.exposeInMainWorld('kikusub', {
   // 只送「已经画好的 PNG + 两行文本」，渲染层拿不到任何原生能力；
   // 主进程在无窗口模式下整块 no-op，所以这里不必自己判断窗口模式。
   setDockProgress: (payload) => ipcRenderer.send('dock:progress', payload ?? null),
-  dockBegin: () => ipcRenderer.send('dock:begin'),
+  dockBegin: (payload) => ipcRenderer.send('dock:begin', payload || {}),
   /** 终态：复位图标 + 释放防休眠锁 + （窗口不在前台时）发系统通知。 */
   dockFinish: (payload) => ipcRenderer.send('dock:finish', payload || {}),
 

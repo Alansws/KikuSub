@@ -97,7 +97,7 @@ import {
 import { optimisticTranscribeJob, rangeDoneText } from './transcribeJob';
 import type { ThemeId } from './themes';
 import { changedParamValues, mergeParamValues, readSavedTuning } from './tuning';
-import { applyProgressEvent, terminalPatch } from './exportProgress';
+import { applyProgressEvent, telemetryOf, terminalPatch } from './exportProgress';
 import { markExplicitJump } from './reviewViewport';
 import { isSubtitlePath, pickSubtitleStartDir, pickVideoExportDir } from './mediaPath';
 import {
@@ -2410,10 +2410,12 @@ function watchJob(initial: JobSnapshot, kind: 'transcribe' | 'proxy' | 'export')
         };
       }
       if (kind === 'export') {
-        // 只取需要的四个字段（`exporter` 比 ExportProgressFields 多出很多东西）。
+        // `exporter` 比 ExportProgressFields 多出很多东西：这里只取需要的字段，
+        // 且必须带上 `telemetry`（漏传会让每条事件都从 EMPTY_TELEMETRY 重建）。
         const { progress, stage, outS, speed, run } = exporter;
-        const { percent, ...rest } = applyProgressEvent({ percent: progress, stage, outS, speed, run }, ev);
-        Object.assign(exporter, { progress: percent, ...rest }, terminalPatch(ev) ?? {});
+        const prev = { percent: progress, stage, outS, speed, run, telemetry: telemetryOf(exporter) };
+        const { percent, ...rest } = applyProgressEvent(prev, ev);
+        Object.assign(exporter, { progress: percent, ...rest }, terminalPatch(ev, prev) ?? {});
         if (ev.type === 'done') {
           toast(
             `成片已导出：${exporter.result?.name ?? ''}${exporter.result?.srt_path ? '（含 SRT）' : ''}`,

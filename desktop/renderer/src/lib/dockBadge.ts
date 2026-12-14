@@ -78,11 +78,11 @@ export function capsuleSpecs(
   const specs: CapsuleSpec[] = [
     {
       text: payload.percentText,
-      top: Math.round(size * 0.44),
-      height: Math.round(size * 0.23),
+      top: Math.round(size * 0.43),
+      height: Math.round(size * 0.25),
       fill: paused
-        ? ['rgba(196, 132, 24, 0.90)', 'rgba(168, 108, 16, 0.92)']
-        : ['rgba(46, 134, 68, 0.88)', 'rgba(34, 108, 54, 0.90)'],
+        ? ['rgba(196, 132, 24, 0.92)', 'rgba(168, 108, 16, 0.94)']
+        : ['rgba(46, 134, 68, 0.90)', 'rgba(34, 108, 54, 0.92)'],
       stroke: 'rgba(255, 255, 255, 0.22)',
     },
   ];
@@ -90,12 +90,23 @@ export function capsuleSpecs(
     specs.push({
       text: payload.etaText,
       top: Math.round(size * 0.71),
-      height: Math.round(size * 0.23),
-      fill: ['rgba(128, 68, 72, 0.88)', 'rgba(102, 50, 54, 0.90)'],
+      height: Math.round(size * 0.25),
+      fill: ['rgba(128, 68, 72, 0.90)', 'rgba(102, 50, 54, 0.92)'],
       stroke: 'rgba(255, 255, 255, 0.22)',
     });
   }
   return specs;
+}
+
+/**
+ * 字号自适应：量出来比可用内宽还宽就按比例收缩，绝不撞胶囊左右圆弧。
+ *
+ * 纯函数（不碰 ctx）：`node --test` 可以直接锁「100.0% / 已暂停」这类最长文案。
+ */
+export function fitFontSize(base: number, measured: number, maxWidth: number): number {
+  if (!(base > 0) || !(measured > 0) || !(maxWidth > 0)) return Math.max(0, base);
+  if (measured <= maxWidth) return base;
+  return Math.max(8, Math.floor(base * (maxWidth / measured)));
 }
 
 type Ctx = CanvasRenderingContext2D;
@@ -134,7 +145,8 @@ export function drawDockBadge(
     roundRect(ctx, 0, 0, size, size, size * 0.22);
     ctx.fill();
   }
-  const inset = Math.round(size * 0.07);
+  // 胶囊几乎铺满图标宽（略微跨出 squircle 边缘，与 HandBrake 比例一致）。
+  const inset = Math.round(size * 0.025);
   const width = size - inset * 2;
   for (const spec of capsuleSpecs(payload, size)) {
     const gradient = ctx.createLinearGradient(0, spec.top, 0, spec.top + spec.height);
@@ -153,14 +165,32 @@ export function drawDockBadge(
     roundRect(ctx, inset, spec.top, width, spec.height, spec.height / 2);
     ctx.stroke();
 
-    const fontSize = Math.round(spec.height * 0.62);
-    ctx.font = `700 ${fontSize}px -apple-system, "SF Pro Display", "Helvetica Neue", sans-serif`;
+    // 字号按胶囊高度的 92% 起算（旧值 62% 让数字只占胶囊 44%，Dock 缩到 64px
+    // 就看不清了）；量出来太宽再按比例收缩，保证不撞左右圆弧。
+    const baseFontSize = Math.round(spec.height * 0.92);
+    const fontStack = '-apple-system, "SF Pro Display", "Helvetica Neue", sans-serif';
+    ctx.font = `800 ${baseFontSize}px ${fontStack}`;
+    const measured = ctx.measureText(spec.text).width;
+    const fontSize = fitFontSize(baseFontSize, measured, width - spec.height * 0.42);
+    if (fontSize !== baseFontSize) ctx.font = `800 ${fontSize}px ${fontStack}`;
+
+    // 光学垂直居中：纯数字用 `middle` 基线会偏下 ~4%，按墨迹上下沿算真实几何中心。
+    const metrics = ctx.measureText(spec.text);
+    const ascent = metrics.actualBoundingBoxAscent;
+    const descent = metrics.actualBoundingBoxDescent;
+    const hasInk = Number.isFinite(ascent) && Number.isFinite(descent) && ascent > 0;
+    const centerY = spec.top + spec.height / 2;
     ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.35)';
-    ctx.fillText(spec.text, size / 2, spec.top + spec.height / 2 + fontSize * 0.06);
+    ctx.textBaseline = hasInk ? 'alphabetic' : 'middle';
+    const baselineY = hasInk ? centerY + (ascent - descent) / 2 : centerY + fontSize * 0.04;
+    ctx.save();
+    // 柔和投影（替代旧实现「复制一遍黑字往下挪」的生硬描影）。
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.50)';
+    ctx.shadowBlur = size * 0.02;
+    ctx.shadowOffsetY = size * 0.01;
     ctx.fillStyle = '#FFFFFF';
-    ctx.fillText(spec.text, size / 2, spec.top + spec.height / 2);
+    ctx.fillText(spec.text, size / 2, baselineY);
+    ctx.restore();
   }
 }
 

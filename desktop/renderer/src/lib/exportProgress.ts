@@ -242,13 +242,27 @@ export interface ExportTerminalPatch {
   progress?: number;
   /** done 时写入的结果对象。 */
   result?: unknown;
+  /** done 时整块替换的遥测（浮点百分比同步到 100）。 */
+  telemetry?: ExportTelemetry;
+  /** done 时整块替换的 ETA 读数。 */
+  run?: ExportRunInfo;
 }
 
 export function terminalPatch(
   ev: ExportProgressEvent & { message?: string; job?: { result?: unknown } },
+  previous?: { telemetry?: ExportTelemetry; run?: ExportRunInfo },
 ): ExportTerminalPatch | null {
   if (ev.type === 'done') {
-    return { running: false, progress: 100, error: '', result: ev.job?.result ?? null };
+    // 只置 `progress: 100` 是不够的：界面与 Dock 徽标读的是 `telemetry.percentFloat`
+    // 与 `run.etaS`，两者不刷新就会永远停在「98.1% / 0:00」。
+    return {
+      running: false,
+      progress: 100,
+      error: '',
+      result: ev.job?.result ?? null,
+      telemetry: { ...(previous?.telemetry ?? EMPTY_TELEMETRY), percentFloat: 100, paused: false },
+      run: { ...(previous?.run ?? { etaS: 0, batchIndex: 0, batchTotal: 0, batchLabel: '' }), etaS: 0 },
+    };
   }
   if (ev.type === 'error') return { running: false, error: ev.message || '导出失败' };
   if (ev.type === 'cancelled') return { running: false, error: '', stage: '已取消' };

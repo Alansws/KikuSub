@@ -116,12 +116,15 @@ test('isTerminalEvent 只认 done / error / cancelled', () => {
 });
 
 test('terminalPatch：done 置 100 并带结果，error 带原因，cancelled 改文案', () => {
-  assert.deepEqual(terminalPatch({ type: 'done', job: { result: { name: 'a.mp4' } } }), {
-    running: false,
-    progress: 100,
-    error: '',
-    result: { name: 'a.mp4' },
-  });
+  const done = terminalPatch({ type: 'done', job: { result: { name: 'a.mp4' } } });
+  assert.equal(done.running, false);
+  assert.equal(done.progress, 100);
+  assert.equal(done.error, '');
+  assert.deepEqual(done.result, { name: 'a.mp4' });
+  // 没有上一次遥测时给默认值（浮点百分比同步到 100、ETA 归零）
+  assert.equal(done.telemetry.percentFloat, 100);
+  assert.equal(done.telemetry.paused, false);
+  assert.equal(done.run.etaS, 0);
   assert.deepEqual(terminalPatch({ type: 'error', message: '磁盘满了' }), {
     running: false,
     error: '磁盘满了',
@@ -132,6 +135,35 @@ test('terminalPatch：done 置 100 并带结果，error 带原因，cancelled �
     stage: '已取消',
   });
   assert.equal(terminalPatch({ type: 'progress' }), null);
+});
+
+test('terminalPatch：done 保留上一次遥测读数，只把百分比与 ETA 收尾', () => {
+  const previous = {
+    telemetry: {
+      percentFloat: 98.11,
+      fps: 24,
+      avgFps: 23.5,
+      speedX: 1.2,
+      writtenBytes: 1024,
+      bitrateKbps: 900,
+      outS: 12,
+      elapsedS: 9,
+      totalS: 12.2,
+      targetName: 'ep01.mp4',
+      phaseIndex: 2,
+      phaseTotal: 2,
+      phaseLabel: '视频编码',
+      paused: false,
+    },
+    run: { etaS: 0.3, batchIndex: 1, batchTotal: 2, batchLabel: '第 1 章' },
+  };
+  const patch = terminalPatch({ type: 'done', job: { result: { path: '/o/ep01.mp4' } } }, previous);
+  // 98.11% 必须真的变成 100（界面与 Dock 徽标读的是 percentFloat）
+  assert.equal(patch.telemetry.percentFloat, 100);
+  assert.equal(patch.telemetry.fps, 24, '其它读数不该被抹掉');
+  assert.equal(patch.telemetry.targetName, 'ep01.mp4');
+  assert.equal(patch.run.etaS, 0);
+  assert.equal(patch.run.batchLabel, '第 1 章');
 });
 
 test('遥测：progress_pct 给小数百分比，且单调不减', () => {

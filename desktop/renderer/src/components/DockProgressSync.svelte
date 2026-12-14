@@ -27,6 +27,8 @@
   let lastSignature = '';
   let lastAt = 0;
   let holding = false;
+  /** 谁持有 Dock：导出 / 转写 / 代理。终态必须按来源判定，不能一律读 `exporter.result`。 */
+  let holdingSource: 'export' | 'transcribe' | 'proxy' | '' = '';
   let finishedFor = '';
 
   onMount(() => {
@@ -41,10 +43,33 @@
     };
   });
 
+  /**
+   * 未叠加徽标的底图（PNG data URL）。
+   *
+   * 打包版 `build/icon.png` 不进 bundle，主进程的 `loadBase()` 可能一个候选都读不到；
+   * 这里随 `dock:begin` 送一份底图过去当二道兜底，保证复位时**永远有图可回**。
+   */
+  function basePng(): string {
+    if (!baseImage) return '';
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 256;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return '';
+      ctx.clearRect(0, 0, 256, 256);
+      ctx.drawImage(baseImage, 0, 0, 256, 256);
+      return canvas.toDataURL('image/png');
+    } catch {
+      return '';
+    }
+  }
+
   function push(payload: ReturnType<typeof dockBadgePayload>, source: 'export' | 'transcribe' | 'proxy') {
     if (!holding) {
       holding = true;
-      window.kikusub.dockBegin?.();
+      holdingSource = source;
+      window.kikusub.dockBegin?.({ basePngDataUrl: basePng() });
     }
     const signature = dockBadgeSignature(payload);
     const now = Date.now();
@@ -56,11 +81,48 @@
     window.kikusub.setDockProgress?.({ ...payload, pngDataUrl, source });
   }
 
-  function finish(status: 'done' | 'error' | 'cancelled', title: string, body: string, targetPath = '') {
+  function finish(
+    status: 'done' | 'error' | 'cancelled',
+    title: string,
+    body: string,
+    targetPath = '',
+    silent = false,
+  ) {
     if (!holding) return;
     holding = false;
+    holdingSource = '';
     lastSignature = '';
-    window.kikusub.dockFinish?.({ status, title, body, targetPath });
+    window.kikusub.dockFinish?.({ status, title, body, targetPath, silent });
+  }
+
+  /** 导出终态：错误 → 失败；无结果 → 取消；有结果 → 完成（同一结果只弹一次通知）。 */
+  function finishExport() {
+    const result = exporter.result;
+    if (exporter.error) {
+      finish('error', '任务失败', exporter.error);
+      return;
+    }
+    if (!result) {
+      finish('cancelled', '任务已取消', '');
+      return;
+    }
+    const outputs = result.outputs ?? [];
+    const body =
+      outputs.length > 1
+        ? `已导出 ${outputs.length} 个文件 · 共 ${bytesText(result.size)}`
+        : `${result.name} · ${bytesText(result.size)} · 耗时 ${clockText(result.elapsed)}`;
+    // 去重只压通知/弹跳：图标与休眠锁**必须**复位，否则 Dock 永远停在最后一张进度图。
+    const duplicate = finishedFor === result.path;
+    finishedFor = result.path;
+    finish('done', '成片导出完成', body, result.path, duplicate);
+  }
+
+  /** 转写 / 代理终态：按 `app.job.status` 收尾（不看 `exporter.result`）。 */
+  function finishJob() {
+    const status = String(app.job?.status || '');
+    if (status === 'error') finish('error', '任务失败', String(app.job?.error || '任务失败'));
+    else if (status === 'done') finish('done', '任务完成', '');
+    else finish('cancelled', '任务已取消', '');
   }
 
   $effect(() => {
@@ -87,21 +149,10 @@
       );
       return;
     }
-    if (holding) {
-      const result = exporter.result;
-      if (exporter.error) {
-        finish('error', '任务失败', exporter.error);
-      } else if (!result) {
-        finish('cancelled', '任务已取消', '');
-      } else if (finishedFor !== result.path) {
-        finishedFor = result.path;
-        const outputs = result.outputs ?? [];
-        const body =
-          outputs.length > 1
-            ? `已导出 ${outputs.length} 个文件 · 共 ${bytesText(result.size)}`
-            : `${result.name} · ${bytesText(result.size)} · 耗时 ${clockText(result.elapsed)}`;
-        finish('done', '成片导出完成', body, result.path);
-      }
-    }
+    if (!holding) return;
+    // 关键：按**持有者**判定终态。旧实现一律读 `exporter.result`，于是「先导出过一部片、
+    // 再跑转写」时既无 error 又命中 `finishedFor === result.path`，finish() 永远不调用。
+    if (holdingSource === 'export') finishExport();
+    else finishJob();
   });
 </script>

@@ -168,3 +168,82 @@ test('formatDockEta / formatDockPercent / shouldNotify 的边界', () => {
   assert.equal(shouldNotify({ focused: true, status: 'done' }), false);
   assert.equal(shouldNotify({ focused: false, status: 'cancelled' }), false);
 });
+
+// ---------------------------------------------------------------------------
+// P2（2026-12-14）：底图候选、渲染层底图兜底、终态绝不静默跳过
+// ---------------------------------------------------------------------------
+
+/** 底图候选里第一个不存在、第二个存在（用本测试文件冒充一张真图）。 */
+const MISSING = path.join(__dirname, 'no-such-dir', 'icon.png');
+
+test('iconPaths 依次尝试：第一个缺失时用第二个', () => {
+  const { deps, calls, windowRef } = fakeDeps();
+  const seen = [];
+  deps.nativeImage.createFromPath = (p) => {
+    seen.push(p);
+    return { isEmpty: () => false, toDataURL: () => 'data:image/png;base64,EEEE' };
+  };
+  const dock = createDockProgress({
+    enabled: true,
+    iconPaths: [MISSING, __filename],
+    deps,
+    windowRef,
+  });
+  dock.reset();
+  assert.deepEqual(seen, [__filename], '缺失的候选不该送去解码');
+  assert.equal(calls.setIcon, 1);
+});
+
+test('底图候选全缺时用空图清掉覆盖图标（绝不静默跳过）', () => {
+  const { deps, calls, windowRef } = fakeDeps();
+  let cleared = 0;
+  const icons = [];
+  deps.app.dock.setIcon = (image) => {
+    icons.push(image);
+    calls.setIcon += 1;
+  };
+  deps.nativeImage.createEmpty = () => {
+    cleared += 1;
+    return { isEmpty: () => true };
+  };
+  const dock = createDockProgress({
+    enabled: true,
+    iconPaths: [MISSING],
+    deps,
+    windowRef,
+  });
+  dock.set({ pngDataUrl: 'data:image/png;base64,FFFF', percentText: '98.1%', etaText: '0:00' });
+  dock.reset();
+  assert.equal(cleared, 1, '底图缺失时必须走 createEmpty 兜底');
+  assert.equal(calls.setIcon, 2, '复位必须真的调用 setIcon（旧实现静默跳过）');
+  assert.ok(icons.at(-1) && icons.at(-1).isEmpty(), '最后一张必须是空图而不是进度图');
+});
+
+test('渲染层随 begin 送来的底图可当二道兜底', () => {
+  const { deps, calls, windowRef } = fakeDeps();
+  const urls = [];
+  deps.nativeImage.createFromDataURL = (url) => {
+    urls.push(url);
+    return { isEmpty: () => false, toDataURL: () => url };
+  };
+  const dock = createDockProgress({ enabled: true, iconPaths: [MISSING], deps, windowRef });
+  dock.begin({ basePngDataUrl: 'data:image/png;base64,R0lGOD' });
+  dock.set({ pngDataUrl: 'data:image/png;base64,GGGG', percentText: '42.0%', etaText: '1:00' });
+  dock.reset();
+  assert.equal(urls.filter((u) => u === 'data:image/png;base64,R0lGOD').length, 1, '底图只解析一次');
+  assert.equal(dock._debug().hasBase, true, '复位时有底图可用，不必退到空图');
+  assert.equal(calls.setIcon, 2);
+});
+
+test('silent 收尾：复位图标与释放休眠锁，但不弹通知/不弹跳', () => {
+  const { deps, calls, windowRef } = fakeDeps({ focused: false });
+  const dock = createDockProgress({ enabled: true, iconPaths: [__filename], deps, windowRef });
+  dock.begin();
+  dock.set({ pngDataUrl: 'data:image/png;base64,HHHH', percentText: '100.0%', etaText: '0:00' });
+  const before = calls.setIcon;
+  dock.finish({ status: 'done', title: '成片导出完成', body: 'x.mp4', silent: true });
+  assert.equal(calls.stop, 1, 'silent 也必须释放休眠锁');
+  assert.ok(calls.setIcon > before, 'silent 也必须复位图标');
+  assert.equal(calls.bounce, 0);
+  assert.equal(calls.notifications.length, 0);
+});
