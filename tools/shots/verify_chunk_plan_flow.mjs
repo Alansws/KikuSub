@@ -57,7 +57,7 @@ const HELPERS = String.raw`
     nav('AI 润色')?.click();
     await sleep(400);
     [...document.querySelectorAll('.ai-polish-page .aiw-lane-wrap .ui-seg-item')]
-      .find((el) => el.textContent.includes('重排断句'))
+      .find((el) => el.textContent.includes('重排润色'))
       ?.click();
     await sleep(1400);
   };
@@ -158,9 +158,9 @@ const FLOW = `(async () => {
   await sleep(1200);
   out.afterCopy = snapshot();
 
-  // 4) 只改文字页：粘 220 行 → 应用 → 打勾并自动切到第 2 批（Q4）
+  // 4) 锁轴润色页：粘 220 行 → 应用 → 打勾并自动切到第 2 批（Q4）
   [...document.querySelectorAll('.ai-polish-page .aiw-lane-wrap .ui-seg-item')]
-    .find((el) => el.textContent.includes('只改文字'))?.click();
+    .find((el) => el.textContent.includes('锁轴润色'))?.click();
   await sleep(1600);
   out.polishEnter = polishState();
   byText('复制提示词', document.querySelector('.polish'))?.click();

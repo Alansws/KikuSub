@@ -1,20 +1,39 @@
-"""项目级专名词表 / 术语表：数据结构、归一化、边车落盘与提示词注入。
+"""项目级专名词表 v2（Entity-Centric Glossary）：实体卡、作用域、通道投影与边车落盘。
 
-按当前媒体身份（路径 + 大小 + mtime）隔离保存：
-``{output_dir}/glossary/{stem}.{指纹}.glossary.json``；
-未绑定媒体时落到 ``{output_dir}/glossary/default.glossary.json``。
+## 为什么从 v1 升到 v2（2026-12-13 调研 Q1）
 
-同一套词表同时服务「锁轴润色」「重排润色」与「双语翻译」：
-- 手动通道：在 `/api/ai/prompt` 与 `/api/ai/reshape/prompt` 生成的提示词末尾自动附带术语约束；
-- 自动 API：在 `core.ai_polish` 与 `core.ai_translate` 里注入用户词表，且用户词表优先级高于自动抽取。
+v1 只有扁平 ``src → dst``（以 ``src`` 去重），却同时喂给「日语润色」「断句重排」与
+「中文翻译」三条通道。实测三种填法全都坏：
+
+- 填 ``甘夏 → カンナ``：管得了原文错词，管不了译文译名；
+- 填 ``甘夏 → 环奈``：日语润色会把中文写进日语轨；
+- 填 ``カンナ → 环奈``：管不了原文里散着的一堆错词 ``甘夏 / 栞菜 / 叶``。
+
+根因是**一张表被当成三种语义用**。v2 把「一个角色 / 术语」收成一张**实体卡**
+（:class:`GlossaryEntity`），再按通道投影：原文轨只拿 ``aliases → canonical``，
+译文轨只拿 ``canonical + aliases → target``，ASR 只拿 ``canonical``。
+
+## 作用域（``scope``）
+
+词表默认按**媒体父目录**共享（``series``）——``RJ01737618/WAV/TRACK1..5`` 共享同一对
+角色，切轨不用重录；媒体躺在 ``Downloads`` / ``Desktop`` 这类通用大根目录时自动退回
+``media``（单片隔离），否则不同散片会互相串词表。
+
+## 向下兼容
+
+``version: 1`` 的旧文件读入时**无损折叠**成实体卡（按 ``dst`` 聚合、日文 ``src`` +
+中文 ``dst`` 拆成 ``canonical/target``），见 :func:`migrate_v1_entries`。
+``GlossaryEntry`` 保留为读旧格式与 CLI 的兼容视图。
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
-from dataclasses import dataclass
+import secrets
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable
 
@@ -23,17 +42,143 @@ from . import sidecar
 
 log = logging.getLogger(__name__)
 
-GLOSSARY_VERSION = 1
+GLOSSARY_VERSION = 2
 MAX_ENTRIES = 200
+MAX_ALIASES = 24
 MAX_TERM = 60
 MAX_NOTE = 120
+MAX_READING = 60
+
+#: 实体类型：只有 ``person`` / ``term`` / ``place`` / ``other``，前端据此显示标签。
+KINDS = ("person", "term", "place", "other")
+
+#: 作用域：``series``（同目录系列共享，默认）/ ``media``（仅本片）。
+SCOPES = ("series", "media")
+
+#: 这几类目录是「通用大根目录」：媒体直接躺在这里时按单片隔离，避免不同散片串词表。
+#: 判定只看**父目录名**（不递归 cmp 整条路径），因为用户的实际布局千奇百怪，
+#: 而稳定的信号只有「这一层是不是一个特意建的作品目录」。
+GENERIC_ROOTS = (
+    "downloads",
+    "desktop",
+    "documents",
+    "movies",
+    "music",
+    "pictures",
+    "volumes",
+    "tmp",
+    "temp",
+    "公共",
+    "下载",
+    "桌面",
+    "文稿",
+    "影片",
+)
 
 _SEP_RE = re.compile(r"\s*(?:->|→|\t|：|:|=)\s*")
+#: 中日文判据：假名或汉字任一出现即视为日文侧（用作 v1 → v2 折叠时的启发式）。
+_KANA_RE = re.compile(r"[ぁ-ゟ゠-ヿ]")
+_HAN_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]")
+_CJK_PUNCT_RE = re.compile(r"[\s\u3000-\u303f\uff00-\uffef]")
+
+
+def _id_token() -> str:
+    """稳定 ID 的随机段：只在**新建**实体时生成一次，之后存盘跟随实体。"""
+    return secrets.token_hex(4)
+
+
+def _clean(value: object, limit: int) -> str:
+    return re.sub(r"\s+", " ", str(value or "")).strip()[:limit]
+
+
+# --------------------------------------------------------------------------- 实体卡
+
+
+@dataclass
+class GlossaryEntity:
+    """一个角色 / 术语的**唯一**真相：规范写法、读音、译名与 ASR 错词池。
+
+    - ``canonical``：原文规范写法（``カンナ`` / ``Orchestrator``），原文轨的替换目标；
+    - ``reading``：原文读音（``かんな`` / ``kanna``），0-token 音近扫描的锚点；
+    - ``target``：目标语译名（``环奈``），**只**进译文通道，可空；
+    - ``aliases``：ASR 错词池（``甘夏 / 栞菜 / 栞那 / 叶``），只进原文轨与译文轨；
+    - ``asr_hint``：是否作为热词注入 ASR（只送 ``canonical``，绝不送别名）。
+    """
+
+    id: str = field(default_factory=lambda: f"ent_{_id_token()}")
+    kind: str = "person"
+    canonical: str = ""
+    reading: str = ""
+    target: str = ""
+    aliases: list[str] = field(default_factory=list)
+    note: str = ""
+    asr_hint: bool = True
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "kind": self.kind,
+            "canonical": self.canonical,
+            "reading": self.reading,
+            "target": self.target,
+            "aliases": list(self.aliases),
+            "note": self.note,
+            "asr_hint": bool(self.asr_hint),
+        }
+
+    @classmethod
+    def from_mapping(cls, raw: dict | "GlossaryEntity") -> "GlossaryEntity":
+        if isinstance(raw, GlossaryEntity):
+            return cls(
+                id=raw.id,
+                kind=raw.kind,
+                canonical=_clean(raw.canonical, MAX_TERM),
+                reading=_clean(raw.reading, MAX_READING),
+                target=_clean(raw.target, MAX_TERM),
+                aliases=[_clean(a, MAX_TERM) for a in raw.aliases if _clean(a, MAX_TERM)],
+                note=_clean(raw.note, MAX_NOTE),
+                asr_hint=bool(raw.asr_hint),
+            )
+        data = raw or {}
+        kind = str(data.get("kind") or "person").strip().lower()
+        if kind not in KINDS:
+            kind = "other"
+        raw_aliases = data.get("aliases")
+        aliases: list[str] = []
+        if isinstance(raw_aliases, (list, tuple)):
+            for item in raw_aliases:
+                text = _clean(item, MAX_TERM)
+                if text and text not in aliases:
+                    aliases.append(text)
+        elif isinstance(raw_aliases, str):
+            for item in re.split(r"[,，、/|\s]+", raw_aliases):
+                text = _clean(item, MAX_TERM)
+                if text and text not in aliases:
+                    aliases.append(text)
+        canonical = _clean(
+            data.get("canonical") or data.get("src") or data.get("source"), MAX_TERM
+        )
+        target = _clean(data.get("target") or data.get("dst"), MAX_TERM)
+        aliases = [a for a in aliases if a != canonical][:MAX_ALIASES]
+        return cls(
+            id=_clean(data.get("id"), 40) or f"ent_{_id_token()}",
+            kind=kind,
+            canonical=canonical,
+            reading=_clean(data.get("reading"), MAX_READING),
+            target=target,
+            aliases=aliases,
+            note=_clean(data.get("note"), MAX_NOTE),
+            asr_hint=bool(data.get("asr_hint", True)),
+        )
 
 
 @dataclass
 class GlossaryEntry:
-    """一条专名词条：`src` 原文 → `dst` 指定写法或译法。"""
+    """v1 兼容视图（``src → dst``）：只在读旧 JSON、CLI 与既有测试里出现。
+
+    真正参与注入的是 :class:`GlossaryEntity`；两者之间由
+    :func:`migrate_v1_entries` / :func:`legacy_view` 单向转换。
+    """
 
     src: str
     dst: str
@@ -57,11 +202,56 @@ class GlossaryEntry:
         return cls(src=src, dst=dst, note=note)
 
 
-def store_path(output_dir: str | Path, media_path: str | Path = "") -> Path:
-    """词表边车：`{output_dir}/glossary/{stem}.{指纹}.glossary.json`。
+# --------------------------------------------------------------------------- 作用域
 
-    空路径落 `default.glossary.json`——词表是**跨片**的，没有「当前媒体」时也要有地方放。
+
+def _dir_digest(folder: str) -> str:
+    """系列目录的稳定摘要：跨机器 / 跨会话同一目录必须算出同一串。"""
+    return hashlib.sha1(folder.encode("utf-8")).hexdigest()[:12]
+
+
+def resolve_scope(media_path: str | Path, scope: str = "series") -> tuple[str, str]:
+    """决定这份词表归谁：``(作用域, 分组键)``。
+
+    返回 ``("series", 绝对父目录)`` 或 ``("media", 媒体绝对路径)``。
+    显式传 ``scope="media"`` 或父目录是通用大根目录（:data:`GENERIC_ROOTS`）时退回单片。
+    没有媒体（还没导入片子）时也是单片——那时只剩 ``default.glossary.json``。
     """
+    raw = str(media_path or "").strip()
+    if not raw:
+        return "media", ""
+    path = Path(raw).expanduser()
+    try:
+        resolved = path.resolve()
+    except OSError:
+        resolved = path
+    want = str(scope or "series").strip().lower()
+    if want not in SCOPES:
+        want = "series"
+    parent = resolved.parent
+    if want == "media" or not parent.name or parent.name.lower() in GENERIC_ROOTS:
+        return "media", str(resolved)
+    return "series", str(parent)
+
+
+def store_path(
+    output_dir: str | Path,
+    media_path: str | Path = "",
+    *,
+    scope: str = "series",
+) -> Path:
+    """词表边车路径。
+
+    - 系列作用域：``{output_dir}/glossary/series.{目录摘要}.glossary.json``
+      （同一目录下所有音轨 / 分集共享一份）；
+    - 单片作用域：``{output_dir}/glossary/{stem}.{指纹}.glossary.json``
+      （v1 的路径原样保留，旧文件不动就能读到）；
+    - 没有媒体：``{output_dir}/glossary/default.glossary.json``（v1 跨片占位）。
+    """
+    kind, key = resolve_scope(media_path, scope)
+    base = Path(output_dir) / "glossary"
+    if kind == "series" and key:
+        return base / f"series.{_dir_digest(key)}.glossary.json"
     return sidecar.sidecar_path(
         output_dir,
         media_path,
@@ -72,32 +262,230 @@ def store_path(output_dir: str | Path, media_path: str | Path = "") -> Path:
     )
 
 
-def normalize_entries(raw: Iterable[dict | GlossaryEntry]) -> list[GlossaryEntry]:
-    """清洗、去重（后写入覆盖同 `src` 前项）并限制上限。"""
-    deduped: dict[str, GlossaryEntry] = {}
+# --------------------------------------------------------------------------- 归一化 / 迁移
+
+
+def normalize_entities(raw: Iterable[dict | GlossaryEntity] | None) -> list[GlossaryEntity]:
+    """清洗、去重（同 ``canonical`` 后者覆盖前者）并限制上限。
+
+    别名做**跨实体**互斥：同一个错词只能归一个角色，否则批量替换时两条法条打架。
+    先到先得——用户的录入顺序就是他的判断顺序。
+    """
+    deduped: dict[str, GlossaryEntity] = {}
+    claimed: set[str] = set()
     for item in raw or ():
-        entry = GlossaryEntry.from_mapping(item)
-        if not entry.src or not entry.dst:
+        entity = GlossaryEntity.from_mapping(item)
+        if not entity.canonical:
             continue
-        if entry.src in deduped:
-            # 保留既有位置但更新值
-            deduped[entry.src] = entry
+        entity.aliases = [a for a in entity.aliases if a not in claimed][:MAX_ALIASES]
+        if entity.canonical in claimed:
+            # 规范名已被别的实体占用：把后来者的别名并进去，而不是制造两个同名片。
+            host = next((e for e in deduped.values() if e.canonical == entity.canonical), None)
+            if host is not None:
+                host.aliases = list(dict.fromkeys([*host.aliases, *entity.aliases]))[:MAX_ALIASES]
+                if not host.target and entity.target:
+                    host.target = entity.target
+                if not host.reading and entity.reading:
+                    host.reading = entity.reading
+            continue
+        if entity.canonical in deduped:
+            deduped[entity.canonical] = entity
         elif len(deduped) < MAX_ENTRIES:
-            deduped[entry.src] = entry
+            deduped[entity.canonical] = entity
+            claimed.add(entity.canonical)
+            claimed.update(entity.aliases)
     return list(deduped.values())
 
 
-def load_glossary(output_dir: str | Path, media_path: str | Path = "") -> list[GlossaryEntry]:
-    """读取项目词表；不存在或损坏时返回空列表。"""
-    path = store_path(output_dir, media_path)
+#: **简体中文特有字**（日文不用的字形）。它只用来给 v1 折叠加一层「这确实是译文」
+#: 的正证据，所以刻意只收最常用的一批，而不是整张简繁对照表：漏收的后果是
+#: 「按原文纠错处理」（可修复），误收的后果是「中文写进日语轨」（毁稿）。
+_SIMPLIFIED_ONLY = set(
+    "这们个么让过还对问题时学习电话欢喜见谁车马门问间闻言说语认识讲论议"
+    "钱银铁错钢长发头买卖读书写画卫办务东气凤风鸟鱼龙龟岁历"
+    "击节艺叶号台账单电器开关闭启谈讨证据实验测检"
+    "级组织统计计划标准标记记录储觉视听应该"
+    "认真际业务产业农业"
+    "妇科术医疗药医院"
+    "优秀质力"
+    "红黑绿蓝黄紫橙粉灰"
+    "爱情感"
+    "结紧张开"
+    "变转化成为"
+    "涨无脸谁"
+    "汤婆婆们"
+)
+
+
+def _has_simplified_chinese(text: str) -> bool:
+    return any(ch in _SIMPLIFIED_ONLY for ch in str(text or ""))
+
+
+def _has_kana(text: str) -> bool:
+    return bool(_KANA_RE.search(text))
+
+
+def _hiragana_only(text: str) -> bool:
+    """整串只有平假名／长音符（`きおう` / `かんな`）。
+
+    这是「原文纠错」的最强信号：**平假名不承载专名**。`カンナ`（片假名）是名字，
+    `きおう`（平假名）只是「这台机器把这个音听成了别的汉字」。
+    """
+    return bool(text) and all(
+        ("ぁ" <= ch <= "ゖ") or ch in "ー〜～" or ch.isspace() for ch in str(text)
+    )
+
+
+def _has_han(text: str) -> bool:
+    return bool(_HAN_RE.search(text))
+
+
+def migrate_v1_entries(raw_entries: Iterable[dict | GlossaryEntry] | None) -> list[GlossaryEntity]:
+    """把 v1 的扁平 ``src → dst`` 无损折叠成 v2 实体卡。
+
+    折叠规则（按顺序命中第一条，覆盖用户落盘的全部真实形态）：
+
+    | 条件 | 判为 | 例子 |
+    | --- | --- | --- |
+    | ``dst`` 含假名（日文写法） | **原文纠错**：``canonical=dst`` / ``aliases=[src]`` | ``甘夏 → カンナ``、``エリ → エリー`` |
+    | ``dst`` 含简体中文特有字 | **翻译**：``canonical=src`` / ``target=dst`` | ``千尋 → 千寻``、``ハク → 白龙`` |
+    | 其余 | **原文纠错**（默认） | ``きおう → 気圧``、``ARCADE → Orchestrator``、``ギンギン → 収まる`` |
+    | 同 ``dst`` 的多条 | 合并成一张卡的别名池 | 5 条 ``… → Orchestrator`` |
+
+    「``src`` 只有平假名」这一条是唯一需要直觉的地方：**平假名不承载专名**，
+    所以 `きおう → 気圧` 不可能是译名，只能是「这个音被听成了另一个汉字」。
+    反过来说，片假名（``ハク`` / ``カンナ``）是名字，它的 ``dst`` 若是汉字，
+    就是译名（``ハク → 白龙``）。
+    """
+    grouped: dict[str, GlossaryEntity] = {}
+    for item in raw_entries or ():
+        entry = GlossaryEntry.from_mapping(item)
+        if not entry.src or not entry.dst or entry.src == entry.dst:
+            continue
+        src, dst = entry.src, entry.dst
+        # 判据（按代价不对称设计）：**只有拿到「dst 是译文」的正证据才判为翻译**，
+        # 其余一律按原文纠错处理。两种错的代价不对称：
+        # - 纠错对误判成翻译：只是原文错词没被自动改，用户还能在巡检里再抓；
+        # - 翻译对误判成纠错：中文会被塞进日语润色提示词，**属于会毁稿的错**。
+        # 正证据：dst 不带假名，且（src 含汉字，或 dst 含简体中文特有字）。
+        as_translation = not _has_kana(dst) and (
+            _has_han(src)
+            or _has_simplified_chinese(dst)
+            # 片假名单独出现时是名字（`ギンギン`），它的汉字 dst 就是译名。
+            or (_has_kana(src) and _has_simplified_chinese(dst))
+        )
+        as_correction = not as_translation
+        if as_correction:
+            host = grouped.get(dst)
+            if host is None:
+                grouped[dst] = GlossaryEntity(
+                    kind="person", canonical=dst, aliases=[src], note=entry.note
+                )
+            else:
+                if src not in host.aliases:
+                    host.aliases.append(src)
+                if entry.note and not host.note:
+                    host.note = entry.note
+            continue
+        host = grouped.get(src)
+        if host is None:
+            grouped[src] = GlossaryEntity(
+                kind="person", canonical=src, target=dst, note=entry.note
+            )
+        else:
+            host.target = host.target or dst
+            if entry.note and not host.note:
+                host.note = entry.note
+    return normalize_entities(grouped.values())
+
+
+def legacy_view(entities: Iterable[dict | GlossaryEntity]) -> list[dict]:
+    """实体卡 → v1 ``{src, dst, note}`` 视图（CLI / 旧调用方用）。
+
+    只输出 **``aliases → canonical``** 这一侧：那是 v1 唯一语义正确的用法，
+    其余（``target`` / 空译名）在这里没有位置，也不该有——译文通道看
+    :func:`format_prompt_block` 的 ``kind="translate"`` 投影。
+    """
+    out: list[dict] = []
+    for entity in normalize_entities(entities):
+        for alias in entity.aliases:
+            out.append({"src": alias, "dst": entity.canonical, "note": entity.note})
+    return out
+
+
+# --------------------------------------------------------------------------- 落盘
+
+
+def _read_payload(path: Path) -> dict | None:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return []
-    raw_entries = data.get("entries") if isinstance(data, dict) else data
-    if not isinstance(raw_entries, list):
-        return []
-    return normalize_entries(raw_entries)
+        return None
+    if isinstance(data, list):
+        return {"version": 1, "entries": data}
+    return data if isinstance(data, dict) else None
+
+
+def load_entities(
+    output_dir: str | Path,
+    media_path: str | Path = "",
+    *,
+    scope: str = "series",
+) -> list[GlossaryEntity]:
+    """读取当前作用域的词表；不存在 / 损坏时返回空列表。
+
+    顺序固定为「先读本次作用域，读不到再读单片边车」：系列作用域是从 v1 的单片
+    文件升上来的，用户体感必须是「切轨之后人名还在」，而不是「词表突然空了」。
+    """
+    candidates = [store_path(output_dir, media_path, scope=scope)]
+    if str(scope or "series").lower() != "media":
+        media_only = store_path(output_dir, media_path, scope="media")
+        if media_only not in candidates:
+            candidates.append(media_only)
+    for path in candidates:
+        data = _read_payload(path)
+        if not data:
+            continue
+        if int(data.get("version") or 1) >= 2 and isinstance(data.get("entities"), list):
+            return normalize_entities(data["entities"])
+        raw_entries = data.get("entries")
+        if isinstance(raw_entries, list):
+            return migrate_v1_entries(raw_entries)
+    return []
+
+
+def save_entities(
+    output_dir: str | Path,
+    media_path: str | Path,
+    entities: Iterable[dict | GlossaryEntity],
+    *,
+    scope: str = "series",
+) -> Path:
+    """原子落盘 v2 词表；空列表也写回可读 JSON 以便显式清空。"""
+    path = store_path(output_dir, media_path, scope=scope)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    normalized = normalize_entities(entities)
+    payload = {
+        "version": GLOSSARY_VERSION,
+        "scope": str(scope or "series").lower() if str(scope or "series").lower() in SCOPES else "series",
+        "group": resolve_scope(media_path, scope)[1],
+        "media_path": str(media_path or ""),
+        "entities": [entity.to_dict() for entity in normalized],
+    }
+    write_text_atomic(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    return path
+
+
+# --------------------------------------------------------------------------- v1 兼容入口
+
+
+def load_glossary(output_dir: str | Path, media_path: str | Path = "") -> list[GlossaryEntry]:
+    """读 v1 视图（内部走 v2 实体卡再投影），既有调用方不必改。"""
+    entities = load_entities(output_dir, media_path)
+    out: list[GlossaryEntry] = []
+    for item in legacy_view(entities):
+        out.append(GlossaryEntry(src=item["src"], dst=item["dst"], note=item["note"]))
+    return out
 
 
 def save_glossary(
@@ -105,21 +493,34 @@ def save_glossary(
     media_path: str | Path,
     entries: Iterable[dict | GlossaryEntry],
 ) -> Path:
-    """原子落盘项目词表；空列表也写回可读 JSON 以便显式清空。"""
-    path = store_path(output_dir, media_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    normalized = normalize_entries(entries)
-    payload = {
-        "version": GLOSSARY_VERSION,
-        "media_path": str(media_path or ""),
-        "entries": [entry.to_dict() for entry in normalized],
-    }
-    write_text_atomic(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
-    return path
+    """按 v1 语义（``src → dst``）写入，落成 v2 实体卡。"""
+    raw = [
+        item.to_dict() if isinstance(item, GlossaryEntry) else dict(item or {})
+        for item in entries or ()
+    ]
+    return save_entities(output_dir, media_path, migrate_v1_entries(raw))
 
 
-def parse_bulk_text(text: str) -> list[GlossaryEntry]:
-    """从多行文本解析词条：支持 `->` / `→` / `=` / `:` / `：` / Tab 分隔。"""
+def normalize_entries(raw: Iterable[dict | GlossaryEntry]) -> list[GlossaryEntry]:
+    """清洗、去重（后写入覆盖同 ``src`` 前项）并限制上限（v1 视图）。"""
+    deduped: dict[str, GlossaryEntry] = {}
+    for item in raw or ():
+        entry = GlossaryEntry.from_mapping(item)
+        if not entry.src or not entry.dst:
+            continue
+        if entry.src in deduped:
+            deduped[entry.src] = entry
+        elif len(deduped) < MAX_ENTRIES:
+            deduped[entry.src] = entry
+    return list(deduped.values())
+
+
+def parse_bulk_text(text: str) -> list[GlossaryEntity]:
+    """从多行文本解析词条：支持 `->` / `→` / `=` / `:` / `：` / Tab 分隔。
+
+    解析出来的仍是 ``src → dst``，所以直接走 :func:`migrate_v1_entries` 折叠——
+    人工批量粘贴与读旧文件用的是**同一条**折叠规则，不可能出现两种语义。
+    """
     parsed: list[GlossaryEntry] = []
     for raw_line in str(text or "").splitlines():
         line = raw_line.strip()
@@ -146,48 +547,207 @@ def parse_bulk_text(text: str) -> list[GlossaryEntry]:
                 dst = rest
         if src and dst:
             parsed.append(GlossaryEntry(src=src[:MAX_TERM], dst=dst[:MAX_TERM], note=note[:MAX_NOTE]))
-    return normalize_entries(parsed)
+    return migrate_v1_entries(parsed)
+
+
+# --------------------------------------------------------------------------- 通道投影
+
+
+def project_entities(
+    entities: Iterable[dict | GlossaryEntity] | None,
+    *,
+    kind: str = "translate",
+) -> list[dict]:
+    """按输出通道投影成提示词条目（**这是「精神分裂」的唯一解药**）。
+
+    - ``asr``：只给 ``canonical``（热词偏置绝不吃别名，否则等于教模型认错词）；
+    - ``translate``：``canonical`` + 残余别名 → ``target`` + ``note``（译文轨负责
+      兜住原文轨还没改干净的那些别名）；
+    - 其余（``polish`` / ``reshape`` / ``anime``）：``aliases → canonical``，
+      **绝不带中文 ``target``**，否则日语润色会把中文写进日语轨。
+    """
+    chan = str(kind or "translate").strip().lower()
+    out: list[dict] = []
+    for entity in _coerce_entities(entities):
+        if chan == "asr":
+            if entity.asr_hint and entity.canonical:
+                item = {"canonical": entity.canonical}
+                if entity.reading:
+                    item["reading"] = entity.reading
+                out.append(item)
+            continue
+        if chan == "translate":
+            if not entity.target:
+                continue
+            item = {"canonical": entity.canonical, "target": entity.target}
+            if entity.aliases:
+                item["aliases"] = list(entity.aliases)
+            if entity.note:
+                item["note"] = entity.note
+            out.append(item)
+            continue
+        if not entity.aliases:
+            continue
+        # 兜底闸门：原文轨的 canonical 一旦带着简体中文特有字，说明这张卡其实是
+        # 一条「译名」，把它塞进日语润色只会让模型输出中文（毁稿）。宁可这条不投影。
+        if _has_simplified_chinese(entity.canonical):
+            continue
+        item = {"aliases": list(entity.aliases), "canonical": entity.canonical}
+        if entity.reading:
+            item["reading"] = entity.reading
+        out.append(item)
+    return out
+
+
+def format_fixed_glossary(glossary: Iterable[dict | GlossaryEntity] | None, *, kind: str) -> str:
+    """旧名字兼容：`core.ai_local_batch` 的固定 system 前缀（现由本模块实现）。"""
+    return format_fixed_block(glossary, kind=kind)
 
 
 def format_prompt_block(
-    entries: Iterable[GlossaryEntry | dict],
+    entities: Iterable[dict | GlossaryEntity | GlossaryEntry],
     *,
     kind: str = "translate",
 ) -> str:
-    """格式化为追加到手动提示词末尾的专名词表约束块；空词表返回空串。"""
-    normalized = normalize_entries(entries)
-    if not normalized:
+    """格式化为追加到手动提示词末尾的专名约束块；空词表返回空串。
+
+    ``kind="translate"`` 与 ``kind="polish"`` / ``"reshape"`` 是**两块不同的法条**：
+    前者管译名统一，后者管原文写法统一。传 v1 的 ``{src, dst}`` 也能工作
+    （自动走一遍折叠），所以旧调用方不需要改签名。
+    """
+    items = _coerce_entities(entities)
+    projected = project_entities(items, kind=kind)
+    if not projected:
         return ""
-    header = (
-        "【专名词表（译文必须严格统一）】"
-        if kind == "translate"
-        else "【专名词表（人名与术语必须按以下写法统一）】"
-    )
-    lines = [header]
-    for entry in normalized:
-        item = f"- {entry.src} → {entry.dst}"
-        if entry.note:
-            item += f"（{entry.note}）"
-        lines.append(item)
+    chan = str(kind or "translate").strip().lower()
+    if chan == "asr":
+        return "【专名热词（转写偏置）】\n" + "、".join(
+            str(item["canonical"]) for item in projected
+        )
+    if chan == "translate":
+        lines = ["【专名词表（译文必须严格统一）】"]
+        for item in projected:
+            src = str(item["canonical"])
+            if item.get("aliases"):
+                src += "（含：" + "、".join(item["aliases"]) + "）"
+            line = f"- {src} → {item['target']}"
+            if item.get("note"):
+                line += f"（{item['note']}）"
+            lines.append(line)
+        return "\n".join(lines)
+    lines = ["【专名词表（人名与术语必须按以下写法统一）】"]
+    for item in projected:
+        src = "、".join(item["aliases"])
+        line = f"- {src} → {item['canonical']}"
+        if item.get("reading"):
+            line += f"（读音 {item['reading']}）"
+        lines.append(line)
     return "\n".join(lines)
 
 
-def _prompt_item(entry: GlossaryEntry) -> dict:
-    item = {"src": entry.src, "dst": entry.dst}
-    if entry.note:
-        item["note"] = entry.note
-    return item
+# --------------------------------------------------------------------------- 批量通道（本地短批 / 固定 system）
+
+
+def normalize_prompt_items(glossary: Iterable[dict | GlossaryEntity] | None) -> list[dict]:
+    """规范化成 ``{src, dst, note?}``（v1 形状，供提案的 ``glossary`` 字段与旧消费方）。
+
+    **按 ``canonical → target``** 取：提案里记的是这次替换法条，原文侧写规范名、
+    译文侧写译名。没有 ``target`` 的实体（只统一原文的角色）退化成
+    ``canonical → canonical``，不会被当成一条「翻译成自己」的噪声法条。
+    """
+    out: list[dict] = []
+    for item in project_entities(glossary, kind="translate")[:MAX_ENTRIES]:
+        canonical = str(item.get("canonical") or "")
+        if not canonical:
+            continue
+        out.append(
+            {
+                "src": canonical,
+                "dst": str(item.get("target") or canonical),
+                **({"note": str(item["note"])} if item.get("note") else {}),
+            }
+        )
+    return out
+
+
+def format_fixed_block(glossary: Iterable[dict | GlossaryEntity] | None, *, kind: str = "translate") -> str:
+    """本地短批的**固定字节前缀**（拼进 system 才能命中 KV Prefix Cache）。
+
+    两条通道各投影一次、绝不混用：
+
+    - ``translate``：``canonical -> target``，并把残余别名括起来提醒模型；
+    - 其余（``polish`` 等原文轨）：``aliases => canonical`` + 读音。
+      **绝不出现中文 target**——那是 v1 把中文写进日语轨的直接原因。
+    """
+    if not glossary:
+        return ""
+    chan = "translate" if str(kind or "").strip().lower() == "translate" else "polish"
+    lines: list[str] = []
+    for item in project_entities(glossary, kind=chan)[:MAX_ENTRIES]:
+        if chan == "translate":
+            line = f"- {item['canonical']} -> {item['target']}"
+            if item.get("aliases"):
+                line += f"（原文还可能是：{'、'.join(item['aliases'])}）"
+        else:
+            line = f"- {'、'.join(item['aliases'])} => {item['canonical']}"
+            if item.get("reading"):
+                line += f"（读音 {item['reading']}）"
+        lines.append(line)
+    if not lines:
+        return ""
+    return "\n\n【固定专名词表（严格遵守）】\n" + "\n".join(lines)
+
+
+def _coerce_entities(
+    raw: Iterable[dict | GlossaryEntity | GlossaryEntry] | None,
+) -> list[GlossaryEntity]:
+    """把「可能是 v1 条目、也可能是 v2 实体」的混合输入统一成实体卡。
+
+    判据：带 ``canonical`` / ``entities`` 语义的走 v2；纯 ``src → dst`` 的走折叠。
+    这条兼容层让 ``ai_translate`` / ``relay`` / CLI 都不必先迁移才有正确行为。
+    """
+    items = list(raw or ())
+    if not items:
+        return []
+    if any(
+        isinstance(item, GlossaryEntity)
+        or (isinstance(item, dict) and ("canonical" in item or "aliases" in item))
+        for item in items
+    ):
+        return normalize_entities(items)
+    legacy: list[dict] = []
+    for item in items:
+        if isinstance(item, GlossaryEntry):
+            legacy.append(item.to_dict())
+        elif isinstance(item, dict):
+            legacy.append(dict(item))
+    return migrate_v1_entries(legacy)
+
+
+def _prompt_item(item: GlossaryEntity, kind: str) -> dict:
+    """v1 形状的提示词条目（给只认 ``src → dst`` 的旧消费方）。"""
+    return {"src": item.canonical, "dst": item.target or item.canonical}
 
 
 def merge_glossaries(
-    user_entries: Iterable[dict | GlossaryEntry] | None,
-    auto_entries: Iterable[dict | GlossaryEntry] | None,
+    user_entries: Iterable[dict | GlossaryEntity | GlossaryEntry] | None,
+    auto_entries: Iterable[dict | GlossaryEntity | GlossaryEntry] | None,
 ) -> list[dict]:
-    """合并用户词表与自动抽取词表；用户词条优先且覆盖同 `src` 自动词条。"""
+    """合并用户词表与自动抽取词表；用户词条优先且覆盖同 ``src`` 自动词条。
+
+    自动抽取也走同一套 v2 实体（``extract_glossary`` 抽出来的就是 ``src → dst``，
+    在这里折叠），所以它不会与用户词表打架——用户卡已含该别名时自动条目被忽略。
+    """
     merged: dict[str, dict] = {}
-    for item in normalize_entries(user_entries or ()):
-        merged[item.src] = _prompt_item(item)
-    for item in normalize_entries(auto_entries or ()):
-        if item.src not in merged and len(merged) < MAX_ENTRIES:
-            merged[item.src] = _prompt_item(item)
+    claimed: set[str] = set()
+    for item in _coerce_entities(user_entries):
+        merged[item.canonical] = _prompt_item(item, "translate")
+        claimed.add(item.canonical)
+        claimed.update(item.aliases)
+    for item in _coerce_entities(auto_entries):
+        if item.canonical in claimed or len(merged) >= MAX_ENTRIES:
+            continue
+        merged[item.canonical] = _prompt_item(item, "translate")
+        claimed.add(item.canonical)
+        claimed.update(item.aliases)
     return list(merged.values())

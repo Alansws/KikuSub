@@ -206,6 +206,7 @@
           size="sm"
           onclick={importSubtitleFromExport}
           disabled={!app.connected || running}
+          title="导入 .srt / .vtt / .ass 字幕作为核对基线；支持直接导入双语字幕，自动拆为原文 + 译文两轨"
         >
           <Icon name="doc" size={11} />导入原文
         </MacButton>

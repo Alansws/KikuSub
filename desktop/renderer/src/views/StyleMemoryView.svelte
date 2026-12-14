@@ -33,16 +33,29 @@
     activeTermPrefs,
     closeStyleEdit,
     closeStyleImport,
+    copySelectedExamples,
     copyStyleEntry,
+    copyVisibleExamples,
     createStyleProfile,
+    deleteSelectedExamples,
     deleteStyleEntry,
     exportStyleMemory,
     importStyleTriplets,
     loadStyleMemory,
     openStyleDistill,
     openStyleEdit,
+    clearStyleSelect,
+    moveSelectedExamples,
     openStyleHarvest,
     openStyleImport,
+    pinSelectedExamples,
+    recordCurrentPassRate,
+    redoStyleMemory,
+    selectStyleRange,
+    toggleStyleSelectAll,
+    undoStyleMemory,
+    styleSources,
+    toggleStyleSelect,
     removeStyleProfile,
     removeStyleTermPref,
     saveStyleEdit,
@@ -56,25 +69,53 @@
     toggleStylePinned,
     visibleStyleExamples,
   } from '../lib/styleMemory.svelte';
-  import { nearDuplicates, siblingCount, STYLE_FILTER_LABELS, STYLE_SORT_LABELS, type StyleFilterKey, type StyleSortKey } from '../lib/styleList';
+  import { nearDuplicates, selectAllState, siblingCount, STYLE_FILTER_LABELS, STYLE_SORT_LABELS, type StyleFilterKey, type StyleSortKey } from '../lib/styleList';
+  import { filmName } from '../lib/filmName';
   import { app } from '../lib/store.svelte';
   import type { StyleExample } from '../lib/api';
 
   let exportMenu = $state(false);
   let newProfileOpen = $state(false);
   let newProfileName = $state('');
+  /** 防重入：回车提交后输入框被卸载会再触发一次 `blur`。 */
+  let profileSaving = $state(false);
   let newProfileEl = $state<HTMLInputElement | null>(null);
   let termsOpen = $state(false);
   let termJp = $state('');
   let termPrefer = $state('');
   let termAvoid = $state('');
   let quickJpEl = $state<HTMLTextAreaElement | null>(null);
+  /** 按来源影片筛（实测 52 条里 TRACK1 22 条、GVH-710 3 条）：`''` = 不筛。 */
+  let sourceFilter = $state('');
 
-  const examples = $derived(visibleStyleExamples());
   const allActive = $derived(activeExamples());
+  /** 库里出现过的来源影片（按条数降序）。 */
+  const sourceFilms = $derived(styleSources(allActive));
+  const allVisible = $derived(visibleStyleExamples());
+  const examples = $derived(
+    sourceFilter
+      ? allVisible.filter((row) => filmName(row.source) === sourceFilter)
+      : allVisible,
+  );
   const prefs = $derived(activeTermPrefs());
   const profiles = $derived(styleMemory.profiles);
   const stats = $derived(styleMemory.stats);
+  /**
+   * 顶栏统计必须按**当前分组**算（2026-12-14 / T2）。
+   *
+   * 旧实现直接读 `stats.examples / pinned / term_prefs`（全库聚合），于是切到一个
+   * 刚建的空分组，顶上仍写着「52 条对比样本 · 12 黄金置顶」——用户据此以为新分组
+   * 继承了默认库，实际列表是空的（列表用 `activeExamples()`，统计用全库，两套口径）。
+   */
+  const pinnedCount = $derived(allActive.filter((row) => row.pinned).length);
+  /** 表头全选框的状态：全勾 / 半选 / 一个没勾（只按当前可见列表算）。 */
+  const selectState = $derived(
+    selectAllState(
+      examples.map((row) => row.id),
+      styleMemory.selectedIds,
+    ),
+  );
+  const history = $derived(styleMemory.history);
   const passPercent = $derived(Math.round(stats.avg_pass_rate * 100));
   const profileOptions = $derived(
     profiles.map((row) => ({ value: row.id, label: row.name, title: row.description || row.name })),
@@ -102,6 +143,8 @@
 
   onMount(() => {
     void loadStyleMemory(true);
+    // 打开风格库页也顺手记一次本片通过率（导出与切页之外的第三个时机）。
+    void recordCurrentPassRate();
   });
 
   function pinLabel(row: StyleExample): string {
@@ -115,9 +158,35 @@
     newProfileEl?.focus();
   }
 
+  /**
+   * 提交新建分组。
+   *
+   * 防重入是必须的：回车提交时输入框被卸载 → 触发 `blur` → 再进这里一次。
+   * 老实现没有锁，两次都读到同一个 `newProfileName`，于是在磁盘上建出两个同名分组。
+   * 顺序也很关键——**先**关面板并清空名字，再发请求：即便后续 `blur` 再来一次，
+   * 名字已经空了，第二次直接返回。
+   */
   async function commitProfile() {
-    const ok = await createStyleProfile(newProfileName);
-    if (ok) newProfileOpen = false;
+    if (profileSaving || !newProfileOpen) return;
+    const name = newProfileName.trim();
+    if (!name) {
+      cancelProfile();
+      return;
+    }
+    profileSaving = true;
+    newProfileOpen = false;
+    newProfileName = '';
+    try {
+      await createStyleProfile(name);
+    } finally {
+      profileSaving = false;
+    }
+  }
+
+  /** 取消：先清名字再关面板，避免卸载时 `blur` 拿着旧名字去建分组。 */
+  function cancelProfile() {
+    newProfileName = '';
+    newProfileOpen = false;
   }
 
   async function confirmDeleteProfile() {
@@ -129,6 +198,19 @@
       destructive: true,
     });
     if (ok) await removeStyleProfile(styleMemory.active);
+  }
+
+  /** 批量删除：一次确认、一次请求、一步撤销。 */
+  async function removeSelected() {
+    const count = styleMemory.selectedIds.length;
+    if (!count) return;
+    const ok = await confirmSheet({
+      title: `删除选中的 ${count} 条样本？`,
+      message: '删除后不再参与动态召回。',
+      confirmLabel: `删除 ${count} 条`,
+      destructive: true,
+    });
+    if (ok) await deleteSelectedExamples();
   }
 
   async function removeExample(row: StyleExample) {
@@ -178,6 +260,26 @@
       <p class="lead">把你精修过的译文变成对比范本 · 翻译时会按「✓ 理想」对齐</p>
     </div>
     <div class="head-actions">
+      <MacButton
+        size="sm"
+        data-sty-undo
+        disabled={!history.can_undo}
+        title={history.can_undo ? `撤回：${history.undo_label || '上一步操作'}（⌘Z）` : '没有可撤回的操作'}
+        onclick={() => void undoStyleMemory()}
+      >
+        <Icon name="undo" size={11} />
+        撤回
+      </MacButton>
+      <MacButton
+        size="sm"
+        data-sty-redo
+        disabled={!history.can_redo}
+        title={history.can_redo ? `重做：${history.redo_label || '下一步操作'}（⇧⌘Z）` : '没有可重做的操作'}
+        onclick={() => void redoStyleMemory()}
+      >
+        <Icon name="redo" size={11} />
+        重做
+      </MacButton>
       {#if app.cues.length}
         <MacButton size="sm" data-sty-harvest title="从当前影片收割 AI 初译与终稿的差异句" onclick={() => void openStyleHarvest()}>
           <Icon name="sparkle" size={11} />
@@ -226,7 +328,11 @@
       value={styleMemory.active}
       size="sm"
       ariaLabel="风格分组"
-      onchange={(value) => setActiveStyleProfile(value)}
+      onchange={(value) => {
+        setActiveStyleProfile(value);
+        // 来源下拉的选项来自上一个分组的样本：切组后旧选择可能根本不存在。
+        sourceFilter = '';
+      }}
     />
     {#if newProfileOpen}
       <input
@@ -235,8 +341,13 @@
         bind:value={newProfileName}
         placeholder="新分组名（如：成人互动）"
         onkeydown={(e) => {
-          if (e.key === 'Enter' && !e.isComposing) void commitProfile();
-          if (e.key === 'Escape') newProfileOpen = false;
+          if (e.key === 'Enter' && !e.isComposing) {
+            e.preventDefault();
+            void commitProfile();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            cancelProfile();
+          }
         }}
         onblur={() => void commitProfile()}
       />
@@ -252,16 +363,16 @@
     {/if}
 
     <div class="stats">
-      <span class="stat"><b>{stats.examples}</b> 条对比样本</span>
+      <span class="stat"><b>{allActive.length}</b> 条对比样本</span>
       <span class="dot"></span>
-      <span class="stat"><b>{stats.pinned}</b> 黄金置顶</span>
+      <span class="stat"><b>{pinnedCount}</b> 黄金置顶</span>
       <span class="dot"></span>
       <span class="stat" class:tone-accent={stats.films > 0}>
         近 5 片平均初译通过率 <b>{passPercent}%</b>
       </span>
-      {#if stats.term_prefs}
+      {#if prefs.length}
         <span class="dot"></span>
-        <span class="stat"><b>{stats.term_prefs}</b> 条词偏好</span>
+        <span class="stat"><b>{prefs.length}</b> 条词偏好</span>
       {/if}
     </div>
   </div>
@@ -365,6 +476,25 @@
       ariaLabel="分段筛选"
       onchange={(value) => setStyleFilter(value as StyleFilterKey)}
     />
+    {#if sourceFilms.length > 1 || sourceFilter}
+      <label class="sort">
+        <span>来源</span>
+        <SelectControl
+          class="sort-select"
+          selectClass="sty-source"
+          size="md"
+          value={sourceFilter}
+          ariaLabel="按来源影片筛选"
+          data-sty-source
+          onchange={(e) => (sourceFilter = e.currentTarget.value)}
+        >
+          <option value="">全部影片</option>
+          {#each sourceFilms as film (film.source)}
+            <option value={film.source}>{film.source}（{film.count}）</option>
+          {/each}
+        </SelectControl>
+      </label>
+    {/if}
     <label class="sort">
       <span>排序</span>
       <!-- 2026-12：裸 `<select>` → `SelectControl`。 -->
@@ -381,8 +511,77 @@
         {/each}
       </SelectControl>
     </label>
+    <MacButton
+      size="sm"
+      variant="ghost"
+      data-sty-copy-all
+      disabled={!examples.length}
+      title="把当前列表复制成「原文；AI 初译；我的理想译文」（发给外部 AI 挑选后可粘回「粘贴导入」）"
+      onclick={() => void copyVisibleExamples()}
+    >
+      <Icon name="copy" size={11} />
+      复制列表
+    </MacButton>
     <span class="count">{examples.length} / {allActive.length}</span>
   </section>
+
+  {#if styleMemory.selectedIds.length}
+    <div class="bulk-bar" data-sty-bulk>
+      <span>已选 {styleMemory.selectedIds.length} 条</span>
+      <MacButton
+        size="sm"
+        variant="ghost"
+        data-sty-bulk-copy
+        title="复制已选（三列文本，可发给外部 AI）"
+        onclick={() => void copySelectedExamples()}
+      >
+        <Icon name="copy" size={11} />
+        复制
+      </MacButton>
+      <MacButton
+        size="sm"
+        variant="ghost"
+        data-sty-bulk-pin
+        title="把已选的设为黄金置顶（每批固定带入）"
+        onclick={() => void pinSelectedExamples(true)}
+      >
+        <Icon name="star" size={11} />
+        置顶
+      </MacButton>
+      <MacButton
+        size="sm"
+        variant="ghost"
+        data-sty-bulk-unpin
+        title="取消已选的黄金置顶"
+        onclick={() => void pinSelectedExamples(false)}
+      >
+        取消置顶
+      </MacButton>
+      <SelectControl
+        class="sort-select"
+        selectClass="sty-move"
+        value={styleMemory.active}
+        ariaLabel="移到哪个分组"
+        data-sty-bulk-target
+        onchange={(e) => void moveSelectedExamples(e.currentTarget.value)}
+      >
+        {#each profiles as profile (profile.id)}
+          <option value={profile.id}>移到「{profile.name}」</option>
+        {/each}
+      </SelectControl>
+      <MacButton
+        size="sm"
+        variant="ghost"
+        data-sty-bulk-del
+        title="删除已选（一次确认，一步撤销）"
+        onclick={() => void removeSelected()}
+      >
+        <Icon name="trash" size={11} />
+        删除
+      </MacButton>
+      <MacButton size="sm" variant="ghost" onclick={clearStyleSelect}>取消选择</MacButton>
+    </div>
+  {/if}
 
   <div class="list-scroll">
     {#if !styleMemory.loaded}
@@ -399,6 +598,16 @@
     {:else}
       <div class="rows" role="list">
         <div class="row-head">
+          <label class="row-check" title="全选 / 取消全选（只作用于当前列表）">
+            <CheckBox
+              size="sm"
+              checked={selectState === 'all'}
+              indeterminate={selectState === 'some'}
+              ariaLabel={selectState === 'all' ? '取消全选' : '全选当前列表'}
+              data-sty-select-all
+              onclick={() => toggleStyleSelectAll()}
+            />
+          </label>
           <span>日语原文</span>
           <span>✕ AI 不理想</span>
           <span>✓ 我的理想译文</span>
@@ -406,7 +615,20 @@
         </div>
         {#each examples as row (row.id)}
           {@const siblings = siblingCount(allActive, row)}
-          <div class="row" class:pinned={row.pinned} data-sty-row={row.id} role="listitem">
+          <div
+            class="row"
+            class:pinned={row.pinned}
+            class:selected={styleMemory.selectedIds.includes(row.id)}
+            data-sty-row={row.id}
+            role="listitem"
+          >
+            <label class="row-check" title="勾选后可批量复制 / 置顶 / 移动 / 删除（⇧ 点击连选）">
+              <CheckBox
+                checked={styleMemory.selectedIds.includes(row.id)}
+                ariaLabel={`勾选「${row.jp}」`}
+                onclick={(e) => (e.shiftKey ? selectStyleRange(row.id) : toggleStyleSelect(row.id))}
+              />
+            </label>
             <div class="cell jp">
               <span class="jp-text">{row.jp}</span>
               {#if row.terms?.length}
@@ -984,7 +1206,8 @@
   .row-head,
   .row {
     display: grid;
-    grid-template-columns: minmax(180px, 1.1fr) minmax(160px, 1fr) minmax(200px, 1.3fr) 92px;
+    /* 2026-12-13：最左多一列 22px 勾选框（批量迁移用），其余列宽不变。 */
+    grid-template-columns: 22px minmax(180px, 1.1fr) minmax(160px, 1fr) minmax(200px, 1.3fr) 92px;
     gap: var(--sp-3);
     align-items: start;
     padding: var(--sp-2) var(--sp-3);
@@ -1006,6 +1229,9 @@
   }
   .row:hover {
     background: var(--row-hover);
+  }
+  .row.selected {
+    background: var(--accent-soft);
   }
   .row.pinned::before {
     content: '';
@@ -1305,6 +1531,26 @@
     width: 100%;
     gap: var(--sp-3);
   }
+  /* ---- 多选与批量迁移 ---- */
+  .bulk-bar {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 5px var(--sp-3);
+    border-radius: var(--rad-control);
+    background: var(--accent-soft);
+    font-size: var(--fs-label);
+    color: var(--ink-2);
+  }
+  .bulk-bar > span {
+    flex: 1 1 auto;
+  }
+  .row-check {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+  }
+
   .import-hint {
     flex: 1;
     min-width: 0;

@@ -1,24 +1,56 @@
 <script lang="ts">
   /**
-   * 全片收官「批量收割」抽屉（2026-12-11）。
+   * 全片收官「批量收割」抽屉（2026-12-11，2026-12-14 / T3 重做）。
    *
-   * 列出当前影片所有「AI 初译 vs 我精修后」的差异句，默认勾选前 15 条；点「批量入库」
-   * 一次性沉淀，同时把本片「初译通过率」写进 film_metrics——那就是复利曲线的一手数据。
+   * 列出当前影片**全部**「AI 初译 vs 我精修后」的差异句（不再只给前 60 条），
+   * 默认全选；顶部可以选目标分组、也可以直接新建一个空分组（这部片单独的语感）；
+   * 「批量入库」是**一次请求**（一步撤销），同时把本片「初译通过率」写进
+   * film_metrics——那是复利曲线的一手数据。
    *
-   * 候选来自 `GET /api/style-memory/candidates`（服务端只给真的改了译法的句子：
-   * 仅改标点 / 已入库 / 未译的都不会出现）。
+   * 闭环的另外半截：抽屉里还能「复制已选」把三列文本发给外部 AI 精选，
+   * 挑好的结果用「粘贴导入」原样贴回来（格式严格互逆）。
+   *
+   * 候选来自 `GET /api/style-memory/candidates?profile=…&max_items=0`
+   * （服务端只给真的改了译法的句子：仅改标点 / 已入库 / 未译的都不会出现）。
    */
   import Icon from '../Icon.svelte';
-  import { CheckBox, MacButton, ModalSheet } from '../ui';
+  import { CheckBox, MacButton, ModalSheet, SelectControl } from '../ui';
   import {
     closeStyleHarvest,
+    copyHarvestSelected,
+    createHarvestProfile,
     saveStyleHarvest,
+    selectAllHarvest,
+    setHarvestProfile,
     styleMemory,
     toggleHarvestIndex,
   } from '../../lib/styleMemory.svelte';
 
   const passPercent = $derived(Math.round(styleMemory.harvestPass.pass_rate * 100));
   const selected = $derived(styleMemory.harvestSelected.length);
+  const total = $derived(styleMemory.harvestCandidates.length);
+  const allSelected = $derived(total > 0 && selected === total);
+  /** 新建分组输入框（回车 / 失焦提交；用 `saving` 防重入，与风格库页同一条经验）。 */
+  let newProfile = $state('');
+  let newProfileOpen = $state(false);
+  let creating = $state(false);
+
+  async function commitNewProfile(): Promise<void> {
+    const name = newProfile.trim();
+    if (creating || !name) {
+      newProfileOpen = false;
+      newProfile = '';
+      return;
+    }
+    creating = true;
+    newProfileOpen = false;
+    newProfile = '';
+    try {
+      await createHarvestProfile(name);
+    } finally {
+      creating = false;
+    }
+  }
 </script>
 
 <ModalSheet
@@ -29,6 +61,56 @@
   onclose={closeStyleHarvest}
 >
   <div class="harvest">
+    <div class="target-bar">
+      <span class="target-label">收进分组</span>
+      <SelectControl
+        class="target-select"
+        selectClass="harvest-profile"
+        size="md"
+        value={styleMemory.harvestProfile}
+        ariaLabel="收割到哪个分组"
+        data-sty-harvest-profile
+        onchange={(e) => void setHarvestProfile(e.currentTarget.value)}
+      >
+        {#each styleMemory.profiles as profile (profile.id)}
+          <option value={profile.id}>{profile.name}</option>
+        {/each}
+      </SelectControl>
+      {#if newProfileOpen}
+        <input
+          class="target-new"
+          bind:value={newProfile}
+          placeholder="新分组名（回车创建）"
+          onkeydown={(e) => {
+            if (e.key === 'Enter' && !e.isComposing) {
+              e.preventDefault();
+              void commitNewProfile();
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              newProfileOpen = false;
+              newProfile = '';
+            }
+          }}
+          onblur={() => void commitNewProfile()}
+        />
+      {:else}
+        <button type="button" class="target-add" title="新建一个空分组，收割直接收进它" onclick={() => (newProfileOpen = true)}>
+          + 新建分组
+        </button>
+      {/if}
+      <span class="target-spacer"></span>
+      {#if total}
+        <button
+          type="button"
+          class="select-all"
+          data-sty-harvest-all
+          onclick={() => selectAllHarvest(!allSelected)}
+        >
+          {allSelected ? '取消全选' : `全选（${total} 条）`}
+        </button>
+      {/if}
+    </div>
+
     <div class="pass-bar">
       <span class="pass-title">本片初译通过率</span>
       <span class="pass-num">{passPercent}%</span>
@@ -70,9 +152,19 @@
     <div class="foot">
       <span class="hint">
         <Icon name="sparkle" size={10} />
-        已选 {selected} 条 · 入库后可在「风格校准」页继续置顶 / 备注
+        已选 {selected} / {total} 条 · 入库后可在「风格校准」页继续置顶 / 备注
       </span>
       <div class="acts">
+        <MacButton
+          size="sm"
+          variant="ghost"
+          data-sty-harvest-copy
+          disabled={!selected}
+          title="复制「原文；AI 初译；我的理想译文」，发给外部 AI 挑选后可用「粘贴导入」贴回来"
+          onclick={() => void copyHarvestSelected()}
+        >
+          复制已选
+        </MacButton>
         <MacButton size="sm" variant="ghost" onclick={closeStyleHarvest}>稍后再说</MacButton>
         <MacButton
           size="sm"
@@ -95,6 +187,52 @@
     padding: var(--sp-2) var(--sp-4) var(--sp-3);
     min-height: 320px;
     max-height: 56vh;
+  }
+  .target-bar {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+  }
+  .target-label {
+    letter-spacing: 0.02em;
+  }
+  .target-select :global(.harvest-profile) {
+    height: 26px;
+    font-size: var(--fs-sm);
+    color: var(--ink-2);
+  }
+  .target-add,
+  .select-all {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    padding: 2px var(--sp-1);
+    cursor: default;
+  }
+  .target-add:hover,
+  .select-all:hover {
+    color: var(--ink);
+  }
+  .target-spacer {
+    flex: 1 1 auto;
+  }
+  .target-new {
+    width: 160px;
+    height: 24px;
+    padding: 0 var(--sp-2);
+    border-radius: var(--rad-control);
+    border: 1px solid var(--accent-ui);
+    background: var(--input-bg);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+    font: inherit;
+    font-size: var(--fs-sm);
+    color: var(--ink);
+    outline: none;
   }
   .pass-bar {
     display: flex;

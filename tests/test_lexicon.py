@@ -64,12 +64,16 @@ def test_romaji_fills_kana_only_when_empty(store: Path) -> None:
 
 
 def test_upsert_by_term_keeps_single_card(store: Path) -> None:
-    """同一 term（含假名折叠等价）只留一张，且保留原 id。"""
+    """同一 term（含假名折叠等价）只留一张，且保留原 id。
+
+    2026-12-13 起「没带 id 的同 term 写入」= **再次遇见**：释义非破坏性合并
+    （`旧；新`），不再整字段覆盖。编辑口径另有 `test_edit_does_not_bump_encounters`。
+    """
     first = lexicon.upsert_card(_sample())
     second = lexicon.upsert_card({"term": "ぎんぎん", "meaning": "第二次写入"})
     assert second["id"] == first["id"]
     assert len(lexicon.load_cards()) == 1
-    assert lexicon.load_cards()[0].meaning == "第二次写入"
+    assert lexicon.load_cards()[0].meaning == "硬邦邦的；勃起得很厉害；第二次写入"
 
 
 def test_upsert_keeps_hits(store: Path) -> None:
@@ -427,13 +431,13 @@ def test_import_merge_keeps_existing_cards(store: Path) -> None:
 
 
 def test_import_merge_updates_same_term_in_place(store: Path) -> None:
-    """并入同一词条时是更新（保留 id），不是再插一张。"""
+    """并入同一词条时是更新（保留 id），不是再插一张；释义非破坏性合并。"""
     first = lexicon.upsert_card(_sample())
     lexicon.import_payload("ギンギン\tkingking\t新的释义\n", mode="merge")
     cards = lexicon.load_cards()
     assert len(cards) == 1
     assert cards[0].id == first["id"]
-    assert cards[0].meaning == "新的释义"
+    assert cards[0].meaning == "硬邦邦的；勃起得很厉害；新的释义"
 
 
 def test_import_replace_still_replaces(store: Path) -> None:
@@ -511,7 +515,9 @@ def test_lexicon_stats_collects_sources():
     ]
     stats = lexicon.lexicon_stats(cards)
     assert stats["sources_count"] == 2
-    assert stats["top_sources"][0] == {"source": "DMOW-132 00:01:00", "count": 2}
+    # 2026-12-13：来源按**影片名**聚合（剥掉尾部时间码）。旧口径把
+    # `DMOW-132 00:01:00` 与 `DMOW-132 00:08:47` 算成两部片，实测把 3 部片报成 48 部。
+    assert stats["top_sources"][0] == {"source": "DMOW-132", "count": 2}
 
 
 def test_search_sort_romaji_asc_and_missing_meaning(store: Path):

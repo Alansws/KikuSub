@@ -160,7 +160,7 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   },
   {
     id: 'view.polish',
-    label: 'AI 润色 · 仅改文字',
+    label: 'AI 润色 · 锁轴润色',
     group: '页面与导航',
     scope: 'view',
     def: 'mod+5',
@@ -168,7 +168,7 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   },
   {
     id: 'view.reshape',
-    label: 'AI 润色 · 重排断句',
+    label: 'AI 润色 · 重排润色',
     group: '页面与导航',
     scope: 'view',
     def: 'mod+6',
@@ -372,6 +372,14 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
     scope: 'review',
     def: 'o',
     note: '先把时刻点设为章首（章节面板「补终点」），再缩放到终点位置',
+  },
+  {
+    id: 'review.addChapterPoint',
+    label: '章节：在播放头插时刻点',
+    group: '字幕与时间轴编辑',
+    scope: 'review',
+    def: 'm',
+    note: '随时可用（含 I/O 标起止草稿进行中）；不中断当前草稿',
   },
   {
     id: 'review.toggleSnap',

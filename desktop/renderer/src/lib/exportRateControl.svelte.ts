@@ -126,3 +126,70 @@ export function setExportEngine(engine: ExportEncoderEngine) {
     },
   );
 }
+
+/**
+ * 帧率策略（E8）：`source` / `cap_30` / `cap_24` / `30` / `60`。
+ *
+ * 改帧率会让 VideoToolbox 零拷贝失效（要在封装层重采样），这条由后端
+ * `resolve_fps` 自动判定，界面不必再提示——但画质/体积会随之变化，所以
+ * 一并作废采样试算的结果。
+ */
+export function setExportFpsMode(mode: string) {
+  editExportUi(
+    'fps',
+    (from: ExportUiState, to: ExportUiState) => `帧率 ${from.fpsMode} → ${to.fpsMode}`,
+    () => {
+      exporter.fpsMode = String(mode || 'source');
+      invalidateEstimate();
+    },
+  );
+}
+
+/** 固定帧率（CFR）：勾上后时间基恒定，手机 VFR 录屏烧字幕不再尾段微漂。 */
+export function setExportCfr(enabled: boolean) {
+  editExportUi(
+    'cfr',
+    (from: ExportUiState, to: ExportUiState) => `固定帧率 ${from.cfr ? '开' : '关'} → ${to.cfr ? '开' : '关'}`,
+    () => {
+      exporter.cfr = Boolean(enabled);
+    },
+  );
+}
+
+/**
+ * 容器（E9）：`auto` / `mp4` / `mkv`。
+ *
+ * 选 MKV 时软字幕会以 **ASS 样式轨**封装（保留字体/描边/双语排版），
+ * 这是 MP4 的 mov_text 做不到的；代价是 QuickTime 打不开。
+ */
+export function setExportContainer(container: string) {
+  editExportUi(
+    'container',
+    (from: ExportUiState, to: ExportUiState) => `容器 ${from.container} → ${to.container}`,
+    () => {
+      exporter.container = String(container || 'auto');
+    },
+  );
+}
+
+/** 音轨选择（E9）：只在源片有 ≥2 条音轨时才值得露出来。 */
+export function setExportAudioTrack(track: string) {
+  editExportUi(
+    'audioTrack',
+    (from: ExportUiState, to: ExportUiState) => `音轨 ${from.audioTrack} → ${to.audioTrack}`,
+    () => {
+      exporter.audioTrack = String(track || 'auto');
+    },
+  );
+}
+
+/** 音频编码档位（E9）：auto = 可直通则直通；也支持强制 AAC 192k / 128k / 不要音频。 */
+export function setExportAudioCodec(codec: string) {
+  editExportUi(
+    'audioCodec',
+    (from: ExportUiState, to: ExportUiState) => `音频 ${from.audioCodec} → ${to.audioCodec}`,
+    () => {
+      exporter.audioCodec = String(codec || 'auto');
+    },
+  );
+}

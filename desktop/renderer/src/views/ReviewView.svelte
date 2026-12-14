@@ -25,7 +25,7 @@
   import ReviewContextMenu from '../components/review/ReviewContextMenu.svelte';
   import ReviewVoiceDialog from '../components/review/ReviewVoiceDialog.svelte';
   import { api, logEvent } from '../lib/api';
-  import { monitorSrc } from '../lib/monitorSource';
+  import { monitorVisual } from '../lib/monitorSource';
   import {
     app,
     applyCueTimes,
@@ -59,19 +59,17 @@
   import { tcShort } from '../lib/time';
   import { isTypingTarget } from '../lib/typing';
   import { flushCueDraftForCanvas } from '../lib/cueDraftCommit';
+  import { clearDeleteAnchor, markCueDeleted, registerCueDelete, takeDeleteAnchor } from '../lib/reviewDelete';
   import { takeCanvasFocus } from '../lib/reviewFocus';
-  import {
-    BLANK_FRAME_TIMEOUT_MS,
-    hasDecodedFrame,
-    needsBlankFrameWatch,
-    videoGateState,
-  } from '../lib/videoFallback';
+  import { videoGateState } from '../lib/videoFallback';
+  import { useBlankFrameWatch } from '../lib/blankFrameWatch.svelte';
   import {
     type CueBlock,
     clampCueDrag,
     cueBlockAtX,
     cueDragTimes,
     planCueDrag,
+    cueDragMoved,
     cueIndexAtTime,
     cueRange,
     deleteTargets,
@@ -80,6 +78,7 @@
     laneKey,
     mergeTargetsFor,
     rangeSelection,
+    stepIndexAfterDelete,
     stepSelection,
     waveHitZone,
   } from '../lib/selection';
@@ -102,6 +101,9 @@
   } from '../lib/reviewCues';
   import { collectSnapTargets, snapCueTimes, snapThreshold } from '../lib/cueSnap';
   import { createScrubber, createScrubPan } from '../lib/scrub';
+  import { createSeekGate } from '../lib/seekGate';
+  import { bindStallProbe, createVideoStallProbe } from '../lib/videoStallProbe';
+  import { openMonitorPanel } from '../lib/monitorPanel.svelte';
   import {
     bindVideoFramePump,
     createFramePump,
@@ -109,7 +111,13 @@
     needsPlaybackFrames,
   } from '../lib/reviewPlaybackLoop';
   import { snapPrefs } from '../lib/snapPrefs.svelte';
-  import { attachVideo, detachVideo, resetRate } from '../lib/transport.svelte';
+  import {
+    attachVideo,
+    detachVideo,
+    pausePlayback,
+    resetRate,
+    togglePlayback,
+  } from '../lib/transport.svelte';
   import {
     clampTimelineView,
     focusTimelineSpan,
@@ -120,7 +128,7 @@
     zoomTimelineView,
   } from '../lib/timelineView';
   import { roundRect } from '../lib/waveformDraw';
-  import { binsForWidth, paintReviewCanvas } from '../lib/waveformCanvas';
+  import { binsForWidth, createFrameScheduler, paintReviewCanvas } from '../lib/waveformCanvas';
   import { appearance } from '../lib/appearanceState.svelte';
   import {
     cachedPeaks,
@@ -155,11 +163,6 @@
   let peaksSpan = $state(0);
   let loadingPeaks = $state(false);
   let videoFailed = $state(false);
-  /** 已经解出第一帧：黑屏兜底计时据此取消，提示也就不会再出现。 */
-  let videoDecoded = $state(false);
-  /** container / codec 片子的兜底计时已到；首帧一到立刻清掉。 */
-  let blankTimedOut = $state(false);
-  let blankTimer: number | undefined;
   let scrollTop = $state(0);
   let viewH = $state(0);
   let waveW = $state(0);
@@ -220,6 +223,7 @@
   } | null>(null);
   /** 底部字幕轨道多选：存块 key（`start:end`），双语同区间算一块。 */
   let laneSelection = $state<string[]>([]);
+  $effect(() => registerCueDelete(() => void deleteSelectedNow()));
   /**
    * ⇧ 连选的锚点行：最近一次普通单击 / ⌘ 单击的那一行。连选后**不移动**锚点，
    * 这样连续按 ⇧ 调整终点时始终从同一句开始扩（和 Finder 一致）。
@@ -237,8 +241,20 @@
   let lastRevealed = -1;
 
   // 有代理就走代理：Chromium 解不开 MKV / HEVC，原片喂进去只会黑屏。
-  const src = $derived(monitorSrc(app.media));
+  // 挂了封面图时 `video` 退回原片（声音仍要从片源出），画面由 `.poster` 层负责。
+  const visual = $derived(monitorVisual(app.media));
+  const src = $derived(visual.video);
   const proxyBusy = $derived(proxyJobBusy());
+  // 黑屏兜底计时（容器卡死时 `<video>` 可能既不报 error 也不触发 loadedmetadata）。
+  // 生命周期与判定都在 lib/blankFrameWatch，这里只保留接线。
+  const blankWatch = useBlankFrameWatch({
+    getVideo: () => video,
+    getMedia: () => app.media,
+    getSrc: () => src,
+    onReset: () => {
+      videoFailed = false;
+    },
+  });
   const videoGate = $derived(
     videoGateState({
       hasMedia: Boolean(app.media),
@@ -247,51 +263,9 @@
       proxyReady: Boolean(app.media?.proxy_ready),
       proxyBusy,
       failed: videoFailed,
-      blankTimedOut,
+      blankTimedOut: blankWatch.timedOut,
     }),
   );
-
-  /**
-   * 黑屏兜底：容器卡死时 `<video>` 可能既不报 error 也不触发 loadedmetadata，
-   * 所以计时从「拿到媒体 / 切到代理」开始，而不是等元数据。
-   * 首帧（loadeddata）一到立即取消；正常码率的片子不会进入这里。
-   */
-  $effect(() => {
-    void src; // 换片、代理就绪换源都要重新计时
-    const media = app.media;
-    // 复看/切回核对台时元素可能已经缓存了解好的帧，不要重新开计时。
-    const decodedNow = Boolean(
-      video && hasDecodedFrame(video.readyState, video.videoWidth),
-    );
-    videoFailed = false;
-    videoDecoded = decodedNow;
-    blankTimedOut = false;
-    if (blankTimer !== undefined) {
-      clearTimeout(blankTimer);
-      blankTimer = undefined;
-    }
-    if (
-      media &&
-      !decodedNow &&
-      needsBlankFrameWatch({
-        hasMedia: true,
-        hasVideo: Boolean(media.has_video),
-        proxyReason: media.proxy_reason,
-        proxyReady: Boolean(media.proxy_ready),
-      })
-    ) {
-      blankTimer = window.setTimeout(() => {
-        blankTimer = undefined;
-        if (!videoDecoded) blankTimedOut = true;
-      }, BLANK_FRAME_TIMEOUT_MS);
-    }
-    return () => {
-      if (blankTimer !== undefined) {
-        clearTimeout(blankTimer);
-        blankTimer = undefined;
-      }
-    };
-  });
 
   // 当前播放到的字幕。双语 SRT 的两行区间完全相同，必须一起显示。
   // 纯计算在 lib/reviewCues（二分查找 + 分块 + 轨道拼行），这里只保留依赖。
@@ -501,6 +475,8 @@
     });
   }
 
+  const drawScheduler = createFrameScheduler(draw);
+
   $effect(() => {
     void peaks;
     void viewStart;
@@ -515,23 +491,29 @@
     void waveW;
     void snapGuide;
     void play.time;
-    requestAnimationFrame(draw);
+    drawScheduler.schedule();
   });
 
   $effect(() => {
     if (!waveWrap) return;
     const ro = new ResizeObserver(() => {
       waveW = waveWrap?.clientWidth ?? 0;
-      requestAnimationFrame(draw);
+      drawScheduler.schedule();
     });
     ro.observe(waveWrap);
     waveW = waveWrap.clientWidth;
-    return () => ro.disconnect();
+    return () => { ro.disconnect(); drawScheduler.cancel(); };
   });
 
   // ---------------- 播放头 / 擦洗 ----------------
 
-  // 擦洗：拖动播放头或进度条时，play.time 立刻跟手，video.currentTime 每帧最多写一次，
+  // 所有写 `video.currentTime` 的路径（连点章节 / 拖播放头 / 逐帧 / 现场恢复）都过
+  // 这一道单飞闸门：一次只有一个在途 seek，其余只覆盖「最新落点」。
+  // 连点 40 次章节时旧代码会同时砸 40 个 seek，Chromium 不断中止再开新的，
+  // 画面就停在旧帧上「卡死」——这是问题二的 A 类根因。
+  const seekGate = createSeekGate({ getVideo: () => video });
+
+  // 擦洗：拖动播放头或进度条时，play.time 立刻跟手，video.currentTime 最多每 110ms 写一次，
   // 避免一次拖动触发上百个 seek 请求把解码器拖死。状态机在 lib/scrub.ts。
   const scrub = createScrubber({
     getVideo: () => video,
@@ -542,6 +524,9 @@
       play.stopAt = 0;
     },
     onFinish: (t) => revealPlayhead(t),
+    seek: (t) => seekGate.request(t),
+    // 松手落点必须精确：走闸门的 exact 通道，等落点兑现后再恢复播放。
+    flushSeek: (t, onLanded) => seekGate.request(t, { exact: true, onLanded }),
   });
 
   /**
@@ -575,6 +560,8 @@
     },
     duration: () => duration,
     clampView: (start, span) => clampTimelineView(start, span, duration, MIN_SPAN),
+    // 有在途 seek 时不许判停：那时 currentTime 还是旧位置（试听会被立刻掐掉）。
+    seeking: () => seekGate.busy,
   });
   const playbackLoop = createFramePump({
     shouldRun: () =>
@@ -586,16 +573,38 @@
       }),
     frame: () => playhead.step(),
   });
+  // 停滞看门狗：双轨判活（时间 + 解码帧数），nudge → reload → give-up 分级恢复。
+  // 采样只在播放时跑（暂停 0 定时器），判定逻辑在 lib/videoHealth.ts。
+  const stallProbe = createVideoStallProbe({
+    getVideo: () => video,
+    hasVideo: () => Boolean(app.media?.has_video),
+    onStall: (action, detail) => {
+      logEvent(action === 'give-up' ? 'error' : 'warn', `video-${action === 'give-up' ? 'stall' : 'recover'}`, detail);
+      if (action === 'give-up') toast('画面解码停滞，可尝试重新打开或压制代理', 'error');
+    },
+  });
 
   function bindVideo(node: HTMLVideoElement) {
-    video = node;
-    untrack(() => attachVideo(node));
-    const unbindLoop = bindVideoFramePump(node, playbackLoop);
-    return () => {
-      unbindLoop();
-      detachVideo(node);
-      video = null;
-    };
+    // `{@attach}` 运行在 tracked $effect 内：必须整体 untrack，否则 pump.kick()->shouldRun()
+    // 读到刚写过的 video / play.stopAt 会触发无限拆装循环（effect_update_depth_exceeded）。
+    return untrack(() => {
+      video = node;
+      attachVideo(node);
+      const unbindLoop = bindVideoFramePump(node, playbackLoop, document, window, {
+        onForeground: () => stallProbe.restart(),
+      });
+      // 暂停 / 播完把镜像归零；verify_video_stall.mjs 读 __kikusubVideoHealth 断言无误杀。
+      const unbindHealth = bindStallProbe(node, stallProbe, () => (play.playing = false));
+      (window as any).__kikusubVideoHealth = stallProbe.counts;
+      return () => untrack(() => {
+        unbindHealth();
+        // 组件级闸门只能 cancel 不能 dispose（`{#if src}` 重建节点后仍要继续用）。
+        seekGate.cancel();
+        unbindLoop();
+        detachVideo(node);
+        video = null;
+      });
+    });
   }
 
   // 播放状态或擦洗状态变化时唤醒帧泵：暂停/擦洗完就自然停转，不用额外收尾。
@@ -627,7 +636,7 @@
     if (!resizeStart) return;
     resizeStart = null;
     localStorage.setItem('kikusub.waveHeight', String(Math.round(waveHeight)));
-    requestAnimationFrame(draw);
+    drawScheduler.schedule();
   }
 
   // 所有「定位」入口都通过 seekNonce 进来，视频与播放头不会各走各的
@@ -639,20 +648,23 @@
     // 只依赖 nonce：play.time / playAfterSeek 用 untrack 读，否则「读一下再写回」
     // 会让这个 effect 自己触发自己（effect_update_depth_exceeded）。
     const request = untrack(() => ({ time: play.time, play: play.playAfterSeek }));
+    // 消费即清：本 effect 是它唯一的读者，留着 true 只会在下一次跳转时多播一次。
+    play.playAfterSeek = false;
     const t = Math.max(0, Math.min(request.time, video?.duration || duration || request.time));
     // 暂停时的跳转也要让播放头可见（跟随开启时）；视频尚未绑定也要平移波形
     untrack(() => revealPlayhead(t));
     if (!video) return;
     scrub.cancel(t);
-    try {
-      video.currentTime = t;
-    } catch {
-      /* 媒体还没就绪 */
-    }
-    if (request.play) {
-      play.playAfterSeek = false;
-      void video.play().catch(() => {});
-    }
+    // 走闸门而不是直写：连点章节时只保留最后一个落点，不把解码器踩死。
+    // 起播必须等**落点兑现**（`onLanded`）——闸门可能把这次请求排队、甚至整条去重，
+    // 那时立刻 `play()` 播的是上一处位置（常常在出点之后），下一帧就被判「已到出点」
+    // 而暂停：现场症状就是「试听跳到片段结尾，然后再也播不动」。
+    seekGate.request(t, {
+      exact: true,
+      onLanded: () => {
+        if (request.play && video && video.paused) void video.play().catch(() => {});
+      },
+    });
   });
 
   /**
@@ -758,11 +770,8 @@
     activeGuide: number | null;
   } | null = null;
 
-  function togglePlay() {
-    if (!video) return;
-    if (video.paused) void video.play().catch(() => {});
-    else video.pause();
-  }
+  // 播放 / 暂停的动作层在 `lib/transport.svelte.ts`（本文件只剩别名，省行数预算）。
+  const togglePlay = togglePlayback;
 
   /** 指针按在画布上：先 flush 草稿 + 移走文本焦点，否则空格仍被当成打字（见 lib/reviewFocus.ts）。 */
   const canvasFocus = (e: PointerEvent) =>
@@ -831,10 +840,10 @@
     const first = step.kept ? i : indicesForLaneKeys(app.cues, step.keys)[0];
     const target = first >= 0 ? first : i;
     rangeAnchor = i;
-    play.selected = target;
+    clearDeleteAnchor(); play.selected = target;
     // 播放头也要过去：否则「按播放头同步当前行」的 effect 会把当前行抢回上一句。
     seek(app.cues[target].start + 0.02);
-    requestAnimationFrame(draw);
+    drawScheduler.schedule();
   }
 
   /**
@@ -853,8 +862,8 @@
     // 默认视窗是全片，长选区两端拖不住：只在选区比视窗宽时缩到刚好装下（不放大、不 seek）。
     const span = range.end - range.start;
     if (span > viewSpan) setView(range.start - Math.max(0.2, span * 0.06), span * 1.12);
-    play.selected = i;
-    requestAnimationFrame(draw);
+    clearDeleteAnchor(); play.selected = i;
+    drawScheduler.schedule();
   }
 
   function beginPlayhead(t: number, clientX: number) {
@@ -896,7 +905,7 @@
     waveCursor = plan.cursor;
     selection = null;
     // 检查器与表格跟着正在调整的这句走
-    if (block.indices.length) play.selected = block.indices[0];
+    if (block.indices.length) { clearDeleteAnchor(); play.selected = block.indices[0]; }
   }
 
   function updateCueDrag(t: number) {
@@ -939,7 +948,7 @@
       x: Math.max(44, Math.min(Math.max(44, waveW - 44), xOf(mid))),
       label: `${tcShort(start)} → ${tcShort(end)}`,
     };
-    requestAnimationFrame(draw);
+    drawScheduler.schedule();
   }
 
   function finishCueDrag() {
@@ -951,12 +960,7 @@
     snapGuide = null;
     waveCursor = 'crosshair';
     if (!drag) return;
-    const moved =
-      drag.curStart !== null &&
-      drag.curEnd !== null &&
-      (Math.abs(drag.curStart - drag.start) > 1e-6 ||
-        Math.abs(drag.curEnd - drag.end) > 1e-6);
-    if (!moved) {
+    if (!cueDragMoved(drag)) {
       // 点了一下字幕块：和点表格行一样 seek，并把选区落到这一句。
       selection = { start: drag.start, end: drag.end };
       seek(drag.start + 0.02);
@@ -1053,7 +1057,7 @@
       }
       if (laneSelection.length) {
         laneSelection = [];
-        requestAnimationFrame(draw);
+        drawScheduler.schedule();
       }
       dragMode = 'pending';
       dragAnchor = t;
@@ -1160,7 +1164,7 @@
     e.preventDefault();
     const t = Math.max(0, Math.min(duration || Number.POSITIVE_INFINITY, timeAt(e.clientX)));
     const hit = cueIndexAtTime(app.cues, t);
-    if (hit >= 0) play.selected = hit;
+    if (hit >= 0) { clearDeleteAnchor(); play.selected = hit; }
     menuAt(e, t, hit);
   }
 
@@ -1168,7 +1172,7 @@
   function onCueContextMenu(e: MouseEvent, index: number) {
     e.preventDefault();
     e.stopPropagation();
-    play.selected = index;
+    clearDeleteAnchor(); play.selected = index;
     menuAt(e, app.cues[index]?.start ?? timeAt(e.clientX), index);
   }
 
@@ -1183,15 +1187,14 @@
       return;
     }
     const anchor = Math.min(...indices);
-    if (indices.length > 1) {
-      await deleteCues(indices);
-    } else {
-      const ok = await deleteCue(indices[0]);
-      if (ok) toast('已删除这条字幕（⌘Z 可撤销）');
-    }
+    const ok = indices.length > 1 ? (await deleteCues(indices)) > 0 : await deleteCue(indices[0]);
+    if (!ok) return;
+    if (indices.length === 1) toast('已删除这条字幕（⌘Z 可撤销）');
     laneSelection = [];
-    play.selected = Math.max(0, Math.min(anchor, app.cues.length - 1));
+    lastRevealed = -1;
+    play.selected = app.cues.length ? Math.min(anchor, app.cues.length - 1) : -1;
     play.selectNonce += 1;
+    markCueDeleted(anchor, app.cuesRevision, app.translationsRevision);
   }
 
   /** 供 App 的「删除选中的字幕」快捷键调用。 */
@@ -1301,7 +1304,7 @@
   function selectCue(i: number, doSeek = true, withRange = false) {
     const cue = app.cues[i];
     if (!cue) return;
-    play.selected = i;
+    clearDeleteAnchor(); play.selected = i;
     rangeAnchor = i;
     // 普通单击 = 单选。集合必须同步成 {这一句}，否则之后 ⌘ 点第二句只能得到一条。
     laneSelection = [laneKey(cue)];
@@ -1401,7 +1404,7 @@
       revealRow(first);
       return;
     }
-    if (!selectedInBlock && play.selected !== first) play.selected = first;
+    if (!selectedInBlock && play.selected !== first) { clearDeleteAnchor(); play.selected = first; }
     revealRow(selectedInBlock ? play.selected : first);
   });
 
@@ -1473,8 +1476,13 @@
   export function api_play() {
     togglePlay();
   }
+  /** 只暂停，不切换（离开核对台时用；幂等，见 `lib/transport.svelte.ts`）。 */
+  export function api_pause() {
+    pausePlayback();
+  }
   export function api_step(delta: number) {
-    const next = Math.max(0, Math.min(app.cues.length - 1, play.selected + delta));
+    const at = takeDeleteAnchor(app.cuesRevision, app.translationsRevision);
+    const next = stepIndexAfterDelete(app.cues.length, play.selected, at, delta);
     if (app.cues[next]) selectCue(next);
   }
 
@@ -1506,6 +1514,11 @@
   <div class="stage">
     <ReviewStage
       {src}
+      poster={visual.poster}
+      posterFit={app.media?.monitor_fit ?? 'cover'}
+      hasVideo={Boolean(app.media?.has_video)}
+      mediaName={app.media?.name ?? ''}
+      onpickcover={() => openMonitorPanel('cover')}
       {captionLines}
       {stageHeight}
       maxStageHeight={maxStageHeight}
@@ -1516,31 +1529,23 @@
       attach={bindVideo}
       onerror={(el) => {
         videoFailed = true;
-        if (blankTimer !== undefined) {
-          clearTimeout(blankTimer);
-          blankTimer = undefined;
-        }
+        blankWatch.failed();
         logEvent('warn', 'video-error', `code=${el.error?.code ?? '?'} src=${el.currentSrc.slice(0, 160)}`);
       }}
       onloadedmetadata={(el) => {
         videoFailed = false;
         play.duration = el.duration || duration;
         const t = play.time;
-        if (t > 0.2) el.currentTime = t;
+        // 探针发起的 video.load() 会自行恢复 currentTime，这里让位避免双重 seek 冲刷音频。
+        if (t > 0.2 && !stallProbe.reloading) el.currentTime = t;
         // 现场的恢复 effect 等这个开关：metadata 之前 seek 会被浏览器丢掉
         videoMetaReady = true;
       }}
       onloadeddata={(el) => {
         // 首帧真正出来：兜底计时与提示都作废（慢盘误判最多闪一下）。
         // videoWidth 为 0 说明容器读到了但视频轨道解不出来，仍要按黑屏处理。
-        if (!hasDecodedFrame(el.readyState, el.videoWidth)) return;
-        videoDecoded = true;
+        if (!blankWatch.firstFrame(el)) return;
         videoFailed = false;
-        blankTimedOut = false;
-        if (blankTimer !== undefined) {
-          clearTimeout(blankTimer);
-          blankTimer = undefined;
-        }
       }}
       onstartproxy={() => void startProxyJob()}
       onimportproxy={() => void switchMonitorVideo()}

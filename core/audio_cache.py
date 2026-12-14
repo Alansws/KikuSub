@@ -395,15 +395,33 @@ def peaks_window(
     return duration, [round(min(1.0, v / peak), 3) for v in values]
 
 
-def prune(max_bytes: int = DEFAULT_MAX_BYTES) -> None:
-    """按 mtime 淘汰旧 wav；最近 PRUNE_GRACE_S 内被访问/修改的文件一律跳过。"""
-    if not CACHE_DIR.exists():
-        return
+def prune(
+    max_bytes: int = DEFAULT_MAX_BYTES,
+    *,
+    cache_dir: Path | None = None,
+    grace_s: float = PRUNE_GRACE_S,
+) -> tuple[int, int]:
+    """按 mtime 淘汰旧 wav；最近 ``grace_s`` 内被访问/修改的文件一律跳过。
+
+    返回 ``(删除个数, 释放字节)``。
+
+    **``cache_dir`` / ``grace_s`` 是可选的**（2026-12-12 · C5）：默认参数与旧行为完全一致，
+    后台自动维护照旧；但设置页的「清理」必须显式传 ``cache_dir=output_dir/.cache/audio``
+    与 ``grace_s=0``——模块全局 ``CACHE_DIR`` 指向的是**开发者本机真实目录**，
+    裸调 ``prune(0)`` 会把用户/开发者的 3.4 GB 缓存连同正在用的文件一起清空，
+    跑单测时更会误删真实数据。
+    """
+    target = Path(cache_dir) if cache_dir is not None else CACHE_DIR
+    if not target.exists():
+        return (0, 0)
 
     now = time.time()
     entries: list[tuple[float, int, Path]] = []
     total = 0
-    for path in CACHE_DIR.glob("*.wav*"):
+    for path in target.glob("*.wav*"):
+        # `.part` 是正在写的临时文件：删了会让录制/解码直接失败。
+        if ".part" in path.name:
+            continue
         try:
             stat = path.stat()
         except OSError:
@@ -412,8 +430,10 @@ def prune(max_bytes: int = DEFAULT_MAX_BYTES) -> None:
         entries.append((stat.st_mtime, stat.st_size, path))
 
     if total <= max_bytes:
-        return
+        return (0, 0)
 
+    removed = 0
+    freed = 0
     entries.sort(key=lambda item: item[0])
     for mtime, size, path in entries:
         if total <= max_bytes:
@@ -422,10 +442,13 @@ def prune(max_bytes: int = DEFAULT_MAX_BYTES) -> None:
             last_seen = max(mtime, path.stat().st_atime)
         except OSError:
             continue
-        if now - last_seen < PRUNE_GRACE_S:
+        if now - last_seen < grace_s:
             continue
         try:
             path.unlink()
         except OSError:
             continue
         total -= size
+        removed += 1
+        freed += size
+    return (removed, freed)

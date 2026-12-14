@@ -44,6 +44,7 @@ ERRORS: dict[str, ErrorSpec] = {
         # ---- 任务槽 ----
         _spec("JOB_BUSY", 409, "当前有任务在跑", "等它结束，或先取消再试", True),
         _spec("JOB_NOT_FOUND", 404, "任务不存在或已结束"),
+        _spec("JOB_NOT_PAUSABLE", 409, "这个任务不能暂停", "只有编码中的成片导出支持暂停"),
         # ---- 会话 / 媒体 ----
         _spec("SESSION_NO_CUES", 409, "当前没有字幕", "先转写或导入一份字幕"),
         _spec("SESSION_NO_MEDIA", 409, "还没有绑定媒体", "先打开一部影片"),
@@ -51,6 +52,10 @@ ERRORS: dict[str, ErrorSpec] = {
         _spec("MEDIA_UNREADABLE", 422, "媒体文件读不了", "确认文件没损坏、格式受支持"),
         _spec("MEDIA_MOVED", 409, "媒体文件已被移走", "重新定位文件或重新导入"),
         _spec("MEDIA_UNSUPPORTED", 422, "不支持这个封装或编码"),
+        # 导入页「最近打开」批量绑封面（P7）：不需要先打开工程，所以错误码按
+        # 「封面图本身有问题」而不是「媒体有问题」来分。
+        _spec("COVER_NOT_FOUND", 400, "封面图不存在", "重新选一张本地图片"),
+        _spec("COVER_NOT_IMAGE", 400, "不是支持的图片格式", "支持 JPG / PNG / WebP / BMP / AVIF"),
         # ---- 外部工具 / 磁盘 ----
         _spec("FFMPEG_NOT_FOUND", 503, "找不到 ffmpeg", "安装 ffmpeg 或在设置里指定路径"),
         _spec("FFMPEG_FAILED", 502, "音视频处理失败", "看诊断包里的 ffmpeg 错误尾巴", True),

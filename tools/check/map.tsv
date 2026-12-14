@@ -16,6 +16,33 @@
 docs/*	pytest	tests/test_docs_health.py
 
 # ---------------------------------------------------------------- core：按模块精确映射
+core/ai_translate_cue.py	pytest	tests/test_ai_translate_cue.py
+core/ass.py	pytest	tests/test_ass.py tests/test_fonts.py tests/test_bilingual_import.py
+core/bilingual_detect.py	pytest	tests/test_bilingual_import.py
+core/evidence_frames.py	pytest	tests/test_ai_vision.py tests/test_server_evidence.py tests/test_local_vision_ocr.py tests/test_visual_ocr.py tests/test_vision_timeline.py
+core/export_codec.py	pytest	tests/test_export_quality.py tests/test_export_codec.py tests/test_export_pause.py
+core/export_compose.py	pytest	tests/test_export_still.py
+core/export_container.py	pytest	tests/test_export_container.py
+core/export_filename.py	pytest	tests/test_export_filename.py
+core/export_presets.py	pytest	tests/test_export_presets.py tests/test_export_presets_api.py
+core/export_progress.py	pytest	tests/test_export_progress.py
+core/export_still.py	pytest	tests/test_export_still.py
+core/glossary_scan.py	pytest	tests/test_glossary_scan.py
+core/ja_romaji.py	pytest	tests/test_server_lexicon.py tests/test_ja_romaji.py tests/test_lexicon.py
+core/lexicon_ops.py	pytest	tests/test_lexicon_ops.py
+core/nonverbal.py	pytest	tests/test_nonverbal_filter.py tests/test_nonverbal_qa.py
+core/proxy.py	pytest	tests/test_media_cover.py tests/test_proxy.py tests/test_pipeline.py
+core/relay.py	pytest	tests/test_relay.py
+core/sidecar.py	pytest	tests/test_sidecar_parity.py
+core/storage.py	pytest	tests/test_storage.py
+core/style_distill_local.py	pytest	tests/test_server_style_memory.py tests/test_style_distill_local.py
+core/subtitles.py	pytest	tests/test_ass.py tests/test_fonts.py tests/test_bilingual_import.py tests/test_reshape.py tests/test_subtitle_spacing.py tests/test_nonverbal_filter.py tests/test_short_clip.py tests/test_export_pro.py tests/test_export_still.py tests/test_export_container.py
+core/thumbnails.py	pytest	tests/test_thumbnails.py
+core/translation_style_history.py	pytest	tests/test_translation_style.py
+core/translation_style_mine.py	pytest	tests/test_translation_style_mine.py
+core/vision_ocr_mac.py	pytest	tests/test_vision_timeline.py
+core/vision_timeline.py	pytest	tests/test_vision_timeline.py
+core/visual_ocr.py	pytest	tests/test_local_vision_ocr.py tests/test_visual_ocr.py tests/test_vision_timeline.py
 core/ai_proposal.py	pytest	tests/test_ai_proposal.py tests/test_server_proposals.py tests/test_server_ai.py
 core/ai_structure.py	pytest	tests/test_ai_structure.py tests/test_server_structure.py
 core/ai_polish.py	pytest	tests/test_ai_polish.py tests/test_ai_gap.py
@@ -63,6 +90,13 @@ core/paths.py	pytest	tests/test_paths_cwd.py tests/test_core_boundary.py
 core/*	group	core
 
 # ---------------------------------------------------------------- server：按路由精确映射
+server/routes_cues.py	pytest	tests/test_server_api.py tests/test_server_translations.py tests/test_server_history.py tests/test_server_cue_paste.py tests/test_server_cue_replace_ids.py tests/test_server_alt_review.py tests/test_review_flags.py tests/test_routes_clean_punct.py
+server/routes_glossary.py	pytest	tests/test_glossary.py tests/test_server_lexicon.py
+server/routes_media.py	pytest	tests/test_server_api.py tests/test_media_cover.py tests/test_proxy.py tests/test_storage.py tests/test_thumbnails.py tests/test_workspace_persistence.py
+server/routes_reshape.py	pytest	tests/test_server_proposals.py tests/test_reshape.py tests/test_glossary.py
+server/routes_storage.py	pytest	tests/test_storage.py
+server/media.py	pytest	tests/test_media_probe.py tests/test_params_unknown_keys.py tests/test_kikusub_cli_chapters.py tests/test_response_models.py tests/test_routes_chapters.py tests/test_proxy.py
+server/errors.py	pytest	tests/test_output_dir.py tests/test_server_errors.py tests/test_error_codes.py
 server/routes_ai.py	pytest	tests/test_server_ai.py tests/test_server_qa.py
 server/routes_evidence.py	pytest	tests/test_server_evidence.py
 server/routes_proposals.py	pytest	tests/test_server_proposals.py

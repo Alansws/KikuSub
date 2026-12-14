@@ -7,7 +7,12 @@
  *   2. 底栏展示轻量「Agent 动态」提示条（含摘要与 ⌘Z 可撤回），不弹窗不抢焦点；
  *   3. 外部切换 `sensitive` 模式后，底栏自动显示「敏感隔离」徽标；
  *   4. 用户正在文本框编辑时，外部并发改字幕不覆盖用户输入，底栏弹出非阻塞「外部已更新 · 刷新」按钮，
- *      点击后立即拉齐最新字幕。
+ *      点击后立即拉齐最新字幕；
+ *   5. 章节覆盖率是字幕的派生量：外部把一条字幕挪进原本空的章节窗口后，
+ *      章节徽标 3 秒内自己从「0 句」变成「1 句」（问题一回归，2026-12-12）；
+ *   6. 先建章（0 句）→ 写入字幕 → 应用译文：徽标自己补齐「N 句」+「已译 N/N」，
+ *      即使中间刻意制造过一次「编辑态 defer」（`seenRevs` 已推进、轮询不再触发）。
+ *      这是 2026-12-14 T1 的三处漏刷点回归：闸门排队补刷 + GUI 写入兜底 + 页签即时拉齐。
  *
  * 全程走 `--screenshot` 静默路径（透明窗口取帧），严守无窗口铁律。
  */
@@ -29,6 +34,16 @@ const CUES = [
   { start: 0.2, end: 1.8, text: 'おはようございます' },
   { start: 4.0, end: 6.0, text: '今日はいい天気ですね' },
   { start: 8.0, end: 10.0, text: 'また明日' },
+];
+
+/**
+ * 问题一（章节覆盖率）的夹具：第 1 章刻意落在两条字幕之间的空档（2.2–3.8，0 句），
+ * 第 2 章盖住第 2 条字幕（1 句）。后面把第 1 条字幕的时间挪进第 1 章，
+ * 徽标必须自己从「0 句」变成「1 句」。
+ */
+const CHAPTERS = [
+  { id: 'seed-ch-1', start: 2.2, end: 3.8, title: '空章节' },
+  { id: 'seed-ch-2', start: 4.0, end: 6.2, title: '有字幕的章节' },
 ];
 
 const EVAL = String.raw`
@@ -91,7 +106,8 @@ const EVAL = String.raw`
     });
     out.modeStatus = modeRes.status;
     const badge = await waitFor(
-      () => document.querySelector('.statusbar .st-badge.sensitive')?.textContent?.trim() || '',
+      () =>
+        document.querySelector('.statusbar .ui-badge.ui-badge-warn')?.textContent?.trim() || '',
       3000,
     );
     out.sensitiveBadge = badge.val || '';
@@ -127,6 +143,120 @@ const EVAL = String.raw`
     } else {
       out.noTextarea = true;
     }
+
+    // 4) 章节覆盖率随字幕刷新（问题一回归）：把第 1 条字幕的时间挪进「空章节」的窗口，
+    //    徽标必须在 3 秒内自己从「0 句」变成「1 句」——覆盖率是后端按当前字幕现算的，
+    //    但章节修订号并不动，修好之前这里永远停在「0 句」。
+    document.activeElement?.blur?.();
+    await sleep(200);
+    const tab = [...document.querySelectorAll('.insp-tab')].find((el) =>
+      (el.textContent || '').trim().startsWith('章节'),
+    );
+    tab?.click();
+    await sleep(400);
+    const chapterPills = () =>
+      [...document.querySelectorAll('.chapters-panel .item')].map((item) => {
+        const badge = item.querySelector('.pill.neutral');
+        const m = (badge?.textContent || '').match(/(\d+)\s*句/);
+        return {
+          title: (item.querySelector('.t')?.textContent || '').trim(),
+          cues: m ? Number(m[1]) : null,
+        };
+      });
+    out.chaptersTabFound = Boolean(tab);
+    out.chapterPillsBefore = chapterPills();
+    const pillFor = (title) =>
+      [...document.querySelectorAll('.chapters-panel .item')]
+        .map((item) => {
+          const badge = item.querySelector('.pill.neutral');
+          const m = (badge?.textContent || '').match(/(\d+)\s*句/);
+          return {
+            title: (item.querySelector('.t')?.textContent || '').trim(),
+            cues: m ? Number(m[1]) : null,
+            translated: (item.querySelector('.pill.ok, .pill.accent')?.textContent || '').trim(),
+          };
+        })
+        .find((row) => row.title === title) || null;
+    const moveRes = await fetch(base + '/api/cues/0', {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ start: 2.4, end: 3.6, label: '把第 1 句移进空章节' }),
+    });
+    out.moveStatus = moveRes.status;
+    const grew = await waitFor(() => {
+      const first = chapterPills()[0];
+      return first && first.cues === 1 ? first : null;
+    }, 3000);
+    out.coverageElapsedMs = grew.elapsedMs;
+    out.chapterPillsAfter = grew.val || chapterPills()[0] || null;
+
+    // 5) 先建章（0 句）→ 写入字幕 → 应用译文（2026-12-14 T1）
+    //    中间刻意制造一次「编辑态 defer」：焦点在文本框里时外部改字幕，workspaceSync 会把
+    //    这一轮记成 deferred 并**推进 seenRevs**，之后轮询再也不触发——这正是老实现
+    //    「章节卡片一直停在 0 句」的第三个漏刷点。修好后：闸门补刷 + GUI 写入兜底
+    //    + 切到章节页签即时拉齐，三条路任一条都能把徽标补回来。
+    const marks = [
+      { id: 'seed-ch-1', start: 2.2, end: 3.8, title: '空章节' },
+      { id: 'seed-ch-2', start: 4.0, end: 6.2, title: '有字幕的章节' },
+      { id: 'fresh-ch', start: 10.2, end: 11.8, title: '新章' },
+    ];
+    const chapRes = await fetch(base + '/api/chapters', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ marks, label: '新建空章节' }),
+    });
+    out.newChapterStatus = chapRes.status;
+    // 新章节要等下一轮轮询（1.5s）才进 DOM；面板即使不可见也在 DOM 里，直接按标题取。
+    const freshAppeared = await waitFor(() => pillFor('新章'), 5000);
+    out.freshChapterBefore = freshAppeared.val;
+
+    // 编辑态 defer：文本框在当前条目页签里，章节页签激活时它是 display:none，
+    // 根本 focus 不上——先切回「当前条目」再聚焦，才能真的走到 isUserEditingText() 那条分支。
+    const cueTab = [...document.querySelectorAll('.insp-tab')][0];
+    cueTab?.click();
+    await sleep(300);
+    const editArea =
+      document.querySelector('textarea.cue-text') || document.querySelector('.inspector textarea');
+    editArea?.focus();
+    out.editFocused = document.activeElement?.tagName === 'TEXTAREA';
+    const deferMove = await fetch(base + '/api/cues/2', {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ start: 10.4, end: 11.6, label: '把第 3 句挪进新章' }),
+    });
+    out.deferMoveStatus = deferMove.status;
+    const deferred2 = await waitFor(
+      () => document.querySelector('.statusbar .st-action.warn')?.textContent?.trim() || '',
+      4000,
+    );
+    out.deferSeen = /刷新/.test(deferred2.val || '');
+    document.activeElement?.blur?.();
+    await sleep(200);
+    document.querySelector('.statusbar .st-action.warn')?.click();
+    const freshGrew = await waitFor(() => {
+      const row = pillFor('新章');
+      return row && row.cues === 1 ? row : null;
+    }, 4000);
+    out.freshChapterAfterCues = freshGrew.val;
+
+    // 应用一版译文：译文修订号推进但章节表不动，徽标必须自己变成「已译 1/1」。
+    const trRes = await fetch(base + '/api/translations', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ lang: 'zh-Hans', texts: ['早上好', '今天天气真好', '明天见'] }),
+    });
+    out.translationStatus = trRes.status;
+    const translated = await waitFor(() => {
+      const row = pillFor('新章');
+      return row && /已译\s*1\/1/.test(row.translated) ? row : null;
+    }, 5000);
+    out.freshChapterTranslated = translated.val;
+
+    // 收尾：切回「章节」页签（截图取证用）
+    [...document.querySelectorAll('.insp-tab')]
+      .find((el) => (el.textContent || '').trim().startsWith('章节'))
+      ?.click();
+    await sleep(300);
 
     return out;
   })()
@@ -170,6 +300,7 @@ function seed() {
     JSON.stringify({
       mediaPath: MEDIA,
       cues: CUES,
+      chapters: CHAPTERS,
       view: 'review',
     }),
   );
@@ -277,6 +408,37 @@ async function main() {
     }),
   );
   check('点击非阻塞刷新提示后立即同步最新字幕', data.flushedOk === true);
+  check(
+    '章节页签可打开且空章节初始显示 0 句',
+    data.chaptersTabFound === true && data.chapterPillsBefore?.[0]?.cues === 0,
+    JSON.stringify({ tab: data.chaptersTabFound, before: data.chapterPillsBefore }),
+  );
+  check('外部改字幕时间成功', data.moveStatus === 200, String(data.moveStatus));
+  check(
+    `字幕进章节后 3 秒内徽标 0 句 → 1 句（耗时 ${data.coverageElapsedMs}ms）`,
+    data.chapterPillsAfter?.cues === 1 && data.coverageElapsedMs <= 3000,
+    JSON.stringify({ after: data.chapterPillsAfter, ms: data.coverageElapsedMs }),
+  );
+  // 2026-12-14 T1：先建章 → 写字幕 → 应用译文，中间含一次编辑态 defer
+  check('新建空章节成功', data.newChapterStatus === 200, String(data.newChapterStatus));
+  check(
+    '新章节初始显示 0 句',
+    data.freshChapterBefore?.cues === 0,
+    JSON.stringify(data.freshChapterBefore),
+  );
+  check('编辑态下外部改字幕仍被推迟（制造 defer 场景）', data.deferSeen === true);
+  check('外部改字幕时间成功（挪进新章）', data.deferMoveStatus === 200, String(data.deferMoveStatus));
+  check(
+    '补刷后新章节自己变成 1 句（不靠手动改章节）',
+    data.freshChapterAfterCues?.cues === 1,
+    JSON.stringify(data.freshChapterAfterCues),
+  );
+  check('应用译文成功', data.translationStatus === 200 || data.translationStatus === 201, String(data.translationStatus));
+  check(
+    '应用译文后徽标自动变「已译 1/1」',
+    /已译\s*1\/1/.test(data.freshChapterTranslated?.translated || ''),
+    JSON.stringify(data.freshChapterTranslated),
+  );
 
   if (fs.existsSync(SHOT)) console.log(`\n截图：${SHOT}`);
   if (failures.length) {

@@ -65,6 +65,20 @@ export function isTextEntryElement(el: EditableLike | null | undefined): boolean
 }
 
 /**
+ * 焦点元素是否在右侧检查器里（`.inspector` / `[data-inspector]`）。
+ *
+ * 检查器里的按钮、滑杆、空白卡片都能接焦点；物理 Backspace / Delete 与
+ * `review.deleteCue` 默认 Enter 如果在检查器里触发，用户改完一句顺手按一下就
+ * 把当前句删了。左侧波形 / 字幕表的键位不受影响。
+ */
+export function isInsideInspector(target: EventTarget | null): boolean {
+  const el = target as Element | null;
+  if (!el || typeof (el as Element).closest !== 'function') return false;
+  if (typeof Element !== 'undefined' && !(el instanceof Element)) return false;
+  return Boolean((el as Element).closest('.inspector, [data-inspector]'));
+}
+
+/**
  * 指针按在核对台画布上时，要不要「先 flush 草稿 + blur」。
  *
  * 只回答「焦点是否还在某个文本框里」；具体提交哪一个草稿由调用方

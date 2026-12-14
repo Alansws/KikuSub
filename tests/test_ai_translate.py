@@ -63,7 +63,10 @@ def test_prompt_has_no_timestamps_and_absolute_index():
     )
     assert [it["i"] for it in data["items"]] == [1, 2, 3]
     assert data["dst_lang"] == "简体中文"
-    assert data["glossary"] == [{"src": "雨", "dst": "雨"}]
+    # 2026-12-13（Q1-S1）：翻译通道按「canonical + 残余别名 → target」投影。
+    # 同形同义的词条（`雨 → 雨`）折叠后没有别名、也没有可译的一侧，因此不会成为
+    # 一条「翻译成自己」的噪声法条——这是刻意行为，不是丢数据。
+    assert data["glossary"] == []
     assert "start" not in json.dumps(data) and "end" not in json.dumps(data)
 
 
@@ -109,9 +112,10 @@ def test_multi_chunk_runs_glossary_once_then_chunks(monkeypatch):
     assert state["chunk_calls"] == 3
     assert len(glossary) == 1
     assert proposal["glossary"] == glossary
-    # 术语表注入了每一块
+    # 术语表注入了每一块（2026-12-13 Q1-S1：翻译通道按 canonical → target 投影，
+    # 提案里记的仍是 v1 形状的 `{src, dst}`，两条口径各自独立）。
     for payload in state["chunk_payloads"]:
-        assert payload["glossary"] == glossary
+        assert payload["glossary"] == [{"canonical": "雨", "target": "rain"}]
 
 
 def test_glossary_failure_degrades_instead_of_aborting(monkeypatch):

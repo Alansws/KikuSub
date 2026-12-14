@@ -277,10 +277,15 @@ function run(size, theme) {
     `      await sleep(1000);\n      try { localStorage.setItem('kikusub.appearance', ${JSON.stringify(theme)}); } catch {}\n      document.documentElement.dataset.theme = ${JSON.stringify(theme)};`,
   );
 
+  // 本机 shell 常带着 ELECTRON_RUN_AS_NODE=1（Node 版 Electron）：不清掉就会退化成纯 Node，
+  // 表现为 `Cannot read properties of undefined (reading 'isPackaged')` 秒退。
+  const childEnv = { ...process.env };
+  delete childEnv.ELECTRON_RUN_AS_NODE;
+  delete childEnv.NODE_OPTIONS;
   const stdout = execFileSync('npx', ['electron', ...args], {
     cwd: path.join(ROOT, 'desktop'),
     env: {
-      ...process.env,
+      ...childEnv,
       KIKUSUB_WIN_SIZE: size,
       KIKUSUB_DEV_SEED: seed,
       KIKUSUB_SHOT_DELAY: '5600',

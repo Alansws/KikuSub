@@ -40,15 +40,72 @@ function safeStat(target) {
 }
 
 /**
- * 本次运行产生的临时产物。
+ * 从文件名推断「它属于哪部片」（`mediaStem`）。
  *
- * `sinceMs` 用进程启动时间：只把这一次运行新写的文件拿来问用户，避免把历史
- * 项目里仍有用的素材/字幕一股脑列出来。传 0 表示列出全部（诊断用）。
+ * - 代理：`EP01.123456789_preview.mp4` → `EP01`（与 `core/proxy.py::proxy_paths` 同口径）；
+ * - 碎片字幕：`EP01.00m40s-00m52s.srt` → `EP01`（在区间标记处截断）。
+ *
+ * 猜不出来就返回空串：调用方一律按「安全侧」处理（默认保留）。
  */
-function listCleanupCandidates(outputDir, sinceMs = 0) {
+function mediaStemOf(name, kind) {
+  const base = String(name || '');
+  if (kind === 'proxy') {
+    const match = base.match(/^(.*)_\d+_preview\.mp4$/i);
+    return match ? match[1] : '';
+  }
+  const tag = RANGE_TAG.exec(base) || OPEN_TAG.exec(base);
+  if (!tag || tag.index <= 0) return '';
+  return base.slice(0, tag.index).replace(/[._-]+$/, '');
+}
+
+/**
+ * 这个碎片字幕是否已经被「工程字幕」取代。
+ *
+ * 只做 `existsSync` + 体积检查（**绝不**在同步的 before-quit 里 `JSON.parse`
+ * 几十 MB 的 workspace.json）：空文件不算快照。
+ */
+function isSupersededFragment(dir, stem) {
+  if (!stem) return false;
+  const candidates = [];
+  try {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      if (!entry.name.startsWith(`${stem}.`)) continue;
+      if (entry.name.endsWith('.workspace.json') || entry.name === `${stem}.autosave_draft.srt`) {
+        candidates.push(entry.name);
+      }
+    }
+  } catch {
+    return false;
+  }
+  for (const name of candidates) {
+    const stat = safeStat(path.join(dir, name));
+    if (stat && stat.size > 0) return true;
+  }
+  return false;
+}
+
+/**
+ * 退出前的临时产物清单（`sinceMs` = 0 表示全量）。
+ *
+ * 每一条都带「删了会怎样」的判据，供面板分组与默认勾选：
+ *
+ * | 字段 | 含义 |
+ * | --- | --- |
+ * | `mediaStem` | 属于哪部片（猜不出是 `''`） |
+ * | `regenerable` | 能不能重建（代理总能重压；碎片字幕要看是否已被工程字幕取代） |
+ * | `superseded` | 碎片字幕：同 stem 已有非空工程快照 / 暂存草稿 |
+ * | `current` | 是否属于当前打开的那部片 |
+ * | `defaultKeep` | 按策略表算出的默认值（见 `computeDefaultKeep`） |
+ * | `group` | `proxy` / `fragment`（面板分组用） |
+ */
+function listCleanupCandidates(outputDir, sinceMs = 0, options = {}) {
   const out = path.resolve(outputDir);
   const items = [];
   const threshold = Number(sinceMs) || 0;
+  const currentStem = options.currentMediaPath
+    ? path.basename(String(options.currentMediaPath), path.extname(String(options.currentMediaPath)))
+    : '';
 
   const collect = (dir, kind) => {
     let entries;
@@ -63,15 +120,25 @@ function listCleanupCandidates(outputDir, sinceMs = 0) {
       const isFragment = kind === 'fragment' && isFragmentSubtitle(entry.name);
       const isProxy = kind === 'proxy' && entry.name.toLowerCase().endsWith('.mp4');
       if (!isFragment && !isProxy) continue;
+      if (isProxy && entry.name.toLowerCase().includes('.part.')) continue;
       const stat = safeStat(full);
       if (!stat) continue;
       if (threshold && stat.mtimeMs < threshold) continue;
+      const mediaStem = mediaStemOf(entry.name, kind);
+      const superseded = isFragment ? isSupersededFragment(out, mediaStem) : false;
+      const current = Boolean(mediaStem) && mediaStem === currentStem;
       items.push({
         path: full,
         name: entry.name,
         kind,
+        group: kind,
         size: stat.size,
         mtime: stat.mtimeMs,
+        mediaStem,
+        regenerable: isProxy ? true : superseded,
+        superseded,
+        current,
+        defaultKeep: computeDefaultKeep({ kind, mediaStem, current, superseded }),
       });
     }
   };
@@ -84,6 +151,81 @@ function listCleanupCandidates(outputDir, sinceMs = 0) {
     return a.name.localeCompare(b.name, 'zh-Hans-CN');
   });
   return items;
+}
+
+/**
+ * 默认保留策略（纯函数，写死判据，不让渲染层猜）：
+ *
+ * - 代理 · 属于当前打开的片 → **保留**（重压要几分钟 CPU，退出不该默认把它删了）
+ * - 代理 · 其它片 → 删除（可重建）
+ * - 碎片字幕 · 已被工程字幕取代 → 删除
+ * - 碎片字幕 · 没有工程快照 → **保留**（可能是唯一副本）
+ * - 猜不出属于哪部片 / 解析失败 → **保留**（安全侧）
+ */
+function computeDefaultKeep(item) {
+  if (!item || !item.mediaStem) return true;
+  if (item.kind === 'proxy') return Boolean(item.current);
+  if (item.kind === 'fragment') return !item.superseded;
+  return true;
+}
+
+/** 按策略算出要保留的路径列表（`auto-*` 三条策略共用）。 */
+function resolveKeepByPolicy(policy, items = []) {
+  const list = Array.isArray(items) ? items : [];
+  if (policy === 'auto-keep') return list.map((item) => item.path);
+  if (policy === 'auto-delete') return [];
+  if (policy === 'auto-default') {
+    return list.filter((item) => computeDefaultKeep(item)).map((item) => item.path);
+  }
+  return [];
+}
+
+const GROUP_LABEL = { proxy: '视频代理', fragment: '片段字幕' };
+const GROUP_NOTE = {
+  proxy: '可重建：重压约几分钟。当前影片的代理默认保留。',
+  fragment: '已被当前工程字幕覆盖的默认删除；没有工程快照的默认保留（可能是唯一副本）。',
+};
+
+/** 面板顶部的汇总：分组计数 / 体积 / 默认保留数（主进程算，渲染层只展示）。 */
+function summarizeCleanup(items = []) {
+  const list = Array.isArray(items) ? items : [];
+  const groups = new Map();
+  let bytes = 0;
+  let keepBytes = 0;
+  let keepCount = 0;
+  for (const item of list) {
+    const key = item.kind === 'proxy' ? 'proxy' : 'fragment';
+    const group = groups.get(key) || {
+      kind: key,
+      label: GROUP_LABEL[key],
+      note: GROUP_NOTE[key],
+      count: 0,
+      bytes: 0,
+      defaultKeepCount: 0,
+      defaultKeepBytes: 0,
+      regenerable: key === 'proxy',
+    };
+    const size = Number(item.size) || 0;
+    group.count += 1;
+    group.bytes += size;
+    if (computeDefaultKeep(item)) {
+      group.defaultKeepCount += 1;
+      group.defaultKeepBytes += size;
+      keepBytes += size;
+      keepCount += 1;
+    }
+    groups.set(key, group);
+    bytes += size;
+  }
+  return {
+    count: list.length,
+    bytes,
+    keepCount,
+    keepBytes,
+    deleteCount: list.length - keepCount,
+    deleteBytes: Math.max(0, bytes - keepBytes),
+    groups: Array.from(groups.values()),
+  };
 }
 
 /**
@@ -188,6 +330,10 @@ function pruneLogs(logDir, options = {}) {
 }
 
 module.exports = {
+  computeDefaultKeep,
+  mediaStemOf,
+  resolveKeepByPolicy,
+  summarizeCleanup,
   deleteCleanupCandidates,
   isFragmentSubtitle,
   listCleanupCandidates,

@@ -84,7 +84,7 @@ sidecar 也可单独启动：`python -m server --port 0`，stdout 首行是 `{"e
 
 | 你要改的东西 | 先读 | 关键契约 |
 | --- | --- | --- |
-| 核对台交互、字幕块聚合、选区、时间线缩放、主题令牌、历史、查找替换、TTS | [docs/contracts/review-console.md](docs/contracts/review-console.md) | 单击/框选阈值、50 步统一历史、`duration/69` 缩放、主题覆盖块、选区 clamp |
+| 核对台交互（索引 + 子契约） | [docs/contracts/review-console.md](docs/contracts/review-console.md) | 单击/框选阈值、50 步历史、`duration/69`、主题覆盖块、选区 clamp；§1–§5 在 `docs/contracts/review/` |
 | 启动/退出清理、日志与诊断、模型目录、快捷键、单实例、截图开关、**无窗口模式** | [docs/contracts/desktop-lifecycle.md](docs/contracts/desktop-lifecycle.md) | 退出前清理顺序、日志留存、`--screenshot` 取证开关、窗口可见性判定（§3.7） |
 | AI 提案 / 双源 / 结构建议 / 断句重排 / 翻译轨 / 技能 | [docs/contracts/ai-proposal.md](docs/contracts/ai-proposal.md) | 源指纹 digest / digest_b、结构校验、`apply_polish()`、D-1～D-6、A1–A10、结构建议 3.7.5 |
 | 提示词模板、成片导出、手动代理、媒体 Range | [docs/contracts/export-and-prompt.md](docs/contracts/export-and-prompt.md) | 导出设置必须走 `setExport*`、代理写 `*.part.mp4` 再 rename |
@@ -149,8 +149,9 @@ sidecar 也可单独启动：`python -m server --port 0`，stdout 首行是 `{"e
 ### 验证时机（改什么 → 必跑什么）
 
 唯一入口 `tools/check/tier.sh`：**L0** 静态（≈6s）→ **L1** 按改动域 → **L2** 合并前全量 →
-**L3** 发版前真实环境。分层口径、`map.tsv` 映射、实测耗时与 CI 对齐**全部**在
-[contracts/verification-tiers.md](docs/contracts/verification-tiers.md)，这里只留三条最容易搞错的：
+**L3** 发版前真实环境。**严禁**对 `tier.sh` 接 `| grep ... | head`；查错用
+`pytest --lf -x --tb=short` 或读 `build/tmp/tier-last-fail.log`。L1 选中 ≥8 文件自动并行；分层、映射与 CI 对齐见
+[contracts/verification-tiers.md](docs/contracts/verification-tiers.md)，这里只留三条：
 
 1. **「看一眼界面」≠「出一个包」**：看界面用 `bash tools/dev/shot.sh`；`rebuild.sh` 是出包。
    两者差两个数量级。

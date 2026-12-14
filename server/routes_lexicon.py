@@ -33,6 +33,7 @@ from pydantic import BaseModel, Field
 
 from core import ja_romaji
 from core import lexicon as lexicon_store
+from core import lexicon_ops
 from core import lexicon_autofill
 from core import sensitive as sensitive_mode
 from core import settings as settings_store
@@ -96,6 +97,12 @@ class SearchRequest(BaseModel):
     kind: str = Field(default="", max_length=32)
     limit: int = Field(default=0, ge=0, le=lexicon_store.MAX_CARDS)
     sort: str = Field(default="updated_desc", max_length=32)
+
+
+class NearFormRequest(BaseModel):
+    """近形重复候选体检（`くっぽり` vs `くっぽりと`、`最初` vs `最初は`）。"""
+
+    limit: int = Field(default=40, ge=1, le=200)
 
 
 class RomajiRequest(BaseModel):
@@ -351,6 +358,28 @@ def autofill_card(
         ) from exc
     note_actor_activity(request, session, "AI 补全个人词库 1 张", category="edit")
     return {"ok": True, **result, "sensitive": is_sensitive, "saved": False}
+
+
+@router.post("/api/lexicon/near-forms")
+def near_form_candidates(
+    payload: NearFormRequest,
+    session: Session = Depends(get_session),
+) -> dict:
+    """找出「近形重复候选」：纯本地相似度比对，不联网。
+
+    前缀关系（`我慢` → `我慢できない`）单独标出来——那是语法派生，建议**设为关联词**
+    而不是合并。用户的用法是「一键合并（保留较标准形式并叠加遇见次数与例句）
+    或设为关联词」。
+    """
+    cards = lexicon_store.load_cards()
+    rows = lexicon_ops.near_form_candidates(cards, limit=payload.limit)
+    return {
+        "items": rows,
+        "count": len(rows),
+        "profile": "prefix = 派生关系（建议设为关联词）",
+        "sensitive": _is_sensitive(session),
+        "redacted": False,
+    }
 
 
 @router.post("/api/lexicon/romaji")

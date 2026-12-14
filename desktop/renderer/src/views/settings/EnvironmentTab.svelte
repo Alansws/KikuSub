@@ -11,6 +11,7 @@
   import HardwareMetrics from '../../components/settings/env/HardwareMetrics.svelte';
   import PathManager from '../../components/settings/env/PathManager.svelte';
   import LogPanel from '../../components/settings/env/LogPanel.svelte';
+  import StorageCard from '../../components/settings/env/StorageCard.svelte';
   import { diagnostics, loadDiagnostics, sizeText } from '../../lib/settings/diagnostics.svelte';
 
   const diag = $derived(diagnostics.data);
@@ -44,6 +45,13 @@
     caption="配置模型、缓存与字幕导出目录；内部缓存路径按需展开查看。"
   >
     <PathManager />
+  </SettingsSection>
+
+  <SettingsSection
+    title="存储"
+    caption="音频缓存、代理与各类派生文件的占用；随时可以清理，不必等到退出。"
+  >
+    <StorageCard />
   </SettingsSection>
 
   <SettingsSection

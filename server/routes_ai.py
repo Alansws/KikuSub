@@ -48,7 +48,6 @@ from core import prompts as prompt_store
 from core import relay as relay_store
 from core import sensitive as sensitive_mode
 from core import settings as settings_store
-from core import translation_style as style_store
 from core.subtitles import SubtitleCue, cues_to_srt
 from core.textio import write_text_atomic
 from core import visual_ocr
@@ -57,6 +56,7 @@ from .deps import get_session, media_duration, media_path as resolve_media_path,
 from .errors import ApiError, from_ai_error
 from .jobs import JobConflict
 from .payloads import _media_stem, _snapshot, _output_dir, arbitrate_target as _arbitrate_target
+from . import routes_style_memory as style_memory_routes
 from .security import require_token
 from .sessions import Session, TranslationTrack
 
@@ -116,11 +116,14 @@ class LocalVisionOcrRequest(BaseModel):
     end: float = Field(gt=0.0)
     apply: bool = False
     prefix: str = Field(default="", max_length=32)
+    # 0 = 自动（按实际文字卡数分配，上限 24）；显式 1..24 时按调用方上限执行。
     max_vlm_calls: int = Field(
         default=visual_ocr.DEFAULT_MAX_VLM_CALLS,
-        ge=1,
-        le=12,
+        ge=0,
+        le=visual_ocr.HARD_MAX_VLM_CALLS,
     )
+    replace_empty_cues: bool = True
+    allow_vision_only_fallback: bool = True
     max_edge: int = Field(
         default=ai_vision.OCR_DEFAULT_MAX_EDGE,
         ge=ai_vision.OCR_MIN_EDGE_LIMIT,
@@ -163,6 +166,9 @@ class LocalBatchRequest(BaseModel):
     base_url: str = ""
     model: str = ""
     allow_remote: bool = False
+    #: 翻译通道的风格分组（空串 = 关闭）。2026-12-13：本地短批此前完全没接风格库，
+    #: 而用户精校的敏感片主力就走这条通道，52 条样本一次都没生效过。
+    style_profile: str = ""
 
 
 class RelayExportRequest(BaseModel):
@@ -206,6 +212,9 @@ class TranslateCueRequest(BaseModel):
 
     index: int = Field(ge=0)
     lang: str = ""
+    #: 风格分组（空串 = 关闭）。单句补译此前完全没接风格库，补一句的口吻
+    #: 与整片精修过的风格对不上（用户 2026-12-13 报障的 S-B3）。
+    style_profile: str = ""
 
 
 class AiJobRequest(BaseModel):
@@ -827,13 +836,17 @@ def local_vision_ocr(
         timeout_s=120.0,
         allow_no_key=True,
     )
+    # 离线降级：本机模型没起 / 缺 mmproj 时，只要 Apple Vision 可用就**不再阻断**用户，
+    # 由内核用多帧共识直接出条（响应体标 vlm_verified=False，前端提示未精校）。
+    vision_only_ok = bool(payload.allow_vision_only_fallback) and visual_ocr.vision_fallback_available()
     try:
         config.ensure_ready()
     except ai_client.AiError as exc:
-        raise ApiError("AI_BAD_OUTPUT", message=exc.message, status=422) from exc
+        if not vision_only_ok:
+            raise ApiError("AI_BAD_OUTPUT", message=exc.message, status=422) from exc
 
     lm_status = ai_local_model.status(resolved_url, resolved_model)
-    if lm_status.get("available") and lm_status.get("vision") is False:
+    if lm_status.get("available") and lm_status.get("vision") is False and not vision_only_ok:
         raise HTTPException(
             status_code=422,
             detail=(
@@ -871,6 +884,7 @@ def local_vision_ocr(
             allow_remote=False,
             text_frames_hint=payload.text_frames_hint,
             hint_timestamps=payload.hint_timestamps,
+            allow_vision_only_fallback=bool(payload.allow_vision_only_fallback),
             on_exchange=recorder.make_hook(
                 kind="vision_ocr",
                 extra={"range_tc": range_tc},
@@ -891,30 +905,21 @@ def local_vision_ocr(
     applied = False
     inserted_count = 0
     inserted_indices: dict[int, int] = {}
+    replaced_empty_cues = 0
     handoff_resolved_ids: list[str] = []
 
     if payload.apply and raw_segments:
-        existing = list(session.review_cues)
-        tagged: list[tuple[SubtitleCue, int | None]] = [(cue, None) for cue in existing]
-        for seg_idx, seg in enumerate(raw_segments):
-            tagged.append(
-                (
-                    SubtitleCue(
-                        start=float(seg["start"]),
-                        end=float(seg["end"]),
-                        text=str(seg["text"]),
-                    ),
-                    seg_idx,
-                )
-            )
-        tagged.sort(key=lambda pair: (float(pair[0].start), float(pair[0].end)))
-        merged_cues = [pair[0] for pair in tagged]
-        for pos, (_cue, seg_idx) in enumerate(tagged, start=1):
-            if seg_idx is not None:
-                inserted_indices[seg_idx] = pos
+        merged_cues, inserted_indices, replaced_empty_cues = visual_ocr.merge_ocr_segments_into_cues(
+            list(session.review_cues),
+            raw_segments,
+            range_start=start,
+            range_end=end,
+            replace_empty_cues=bool(payload.replace_empty_cues),
+        )
+        suffix = f"，替换 {replaced_empty_cues} 空块" if replaced_empty_cues else ""
         session.replace_review(
             merged_cues,
-            label=f"视觉提取画面文字 {range_tc}（{len(raw_segments)} 条）",
+            label=f"视觉提取画面文字 {range_tc}（{len(raw_segments)} 条{suffix}）",
             keep_translations=True,
         )
         applied = True
@@ -985,6 +990,7 @@ def local_vision_ocr(
         "inserted": inserted_count,
         "vlm_calls": ocr_out.get("vlm_calls", 0),
         "skipped_collisions": ocr_out.get("skipped_collisions", 0),
+        "replaced_empty_cues": replaced_empty_cues,
         "handoff_resolved": len(handoff_resolved_ids),
     }
     return {
@@ -994,11 +1000,15 @@ def local_vision_ocr(
         "end_tc": format_clock(end),
         "range_tc": range_tc,
         "mode": ocr_out.get("mode"),
+        "vision_runs": ocr_out.get("vision_runs", 0),
         "thumbnails_sampled": ocr_out.get("thumbnails_sampled", 0),
         "candidates_detected": ocr_out.get("candidates_detected", 0),
         "candidates_checked": ocr_out.get("candidates_checked", 0),
         "vlm_calls": ocr_out.get("vlm_calls", 0),
+        "truncated_by_budget": bool(ocr_out.get("truncated_by_budget")),
+        "vlm_verified": bool(ocr_out.get("vlm_verified", True)),
         "skipped_collisions": ocr_out.get("skipped_collisions", 0),
+        "replaced_empty_cues": replaced_empty_cues,
         "found": len(raw_segments),
         "inserted": inserted_count,
         "applied": applied,
@@ -1426,7 +1436,7 @@ def _execute_local_batch(
 
     glossary_entries = [
         entry.to_dict()
-        for entry in glossary_store.load_glossary(
+        for entry in glossary_store.load_entities(
             _output_dir(request),
             session.media_path,
         )
@@ -2019,6 +2029,7 @@ def _execute_local_batch(
             existing_translations=existing_scope_texts,
             prior_pairs=prior_pairs,
             glossary=glossary_entries,
+            style_profile=str(payload.style_profile or "").strip(),
             cancel=cancel_ev,
             allow_partial=allow_partial,
             on_exchange=trace_hook,
@@ -2151,7 +2162,7 @@ def export_relay(
     alt_cues = list(session.alt_review.cues) if session.alt_review else None
     glossary_entries = [
         entry.to_dict()
-        for entry in glossary_store.load_glossary(
+        for entry in glossary_store.load_entities(
             _output_dir(request),
             session.media_path,
         )
@@ -2544,6 +2555,7 @@ def translate_cue(payload: TranslateCueRequest, request: Request, session: Sessi
             # 与单句判定同一条 Qwen3 策略：不加 /no_think 时答案全进
             # reasoning_content，content 为空，重试两次就报 502。
             no_think="qwen" in config.model.lower() or "think" in config.model.lower(),
+            style_profile=str(payload.style_profile or "").strip(),
         )
     except ai_client.AiError as exc:
         detail = (
@@ -2717,20 +2729,13 @@ def get_manual_prompt(
         raise HTTPException(status_code=422, detail=f"片段范围不合法：第 {start}–{end} 条")
     full = (first, last) == (1, total)
     content_full = (start, end) == (first, last)
-    glossary_entries = glossary_store.load_glossary(
+    glossary_entries = glossary_store.load_entities(
         _output_dir(request),
         session.media_path,
     )
     glossary_block = glossary_store.format_prompt_block(glossary_entries, kind=kind)
     # 翻译风格记忆库：只服务翻译出口（润色不注入——串题材的代价比收益大）。
-    style_selection: dict = {"examples": [], "term_prefs": []}
-    style_block = ""
-    if kind == "translate" and str(style_profile or "").strip() not in {"", "off", "关闭"}:
-        style_selection = style_store.select_for_batch(
-            [str(cue.text or "") for cue in cues[start - 1 : end]],
-            profile=str(style_profile).strip(),
-        )
-        style_block = style_store.format_style_block(style_selection)
+    style_texts = [str(cue.text or "") for cue in cues[start - 1 : end]] if kind == "translate" else []
     # 补译批次（2026-11-25）：只复制「待译」的 N 条，而不是整段。
     # 序号用全片条号，回填才能按条号落位；模板仍然用用户当前选中的那一个。
     try:
@@ -2773,11 +2778,9 @@ def get_manual_prompt(
             prompt = prompt.rstrip() + "\n\n" + context
         if glossary_block:
             prompt = prompt.rstrip() + "\n\n" + glossary_block
-        if style_block:
-            if "{{STYLE_EXAMPLES}}" in prompt:
-                prompt = prompt.replace("{{STYLE_EXAMPLES}}", style_block)
-            else:
-                prompt = prompt.rstrip() + "\n\n" + style_block
+        prompt, style_count = style_memory_routes.append_style_to_prompt(
+            prompt, style_texts, style_profile
+        )
         return {
             "prompt": prompt,
             "count": len(sparse),
@@ -2785,7 +2788,7 @@ def get_manual_prompt(
             "lang": lang,
             "chars": len(prompt),
             "glossary_count": len(glossary_entries),
-            "style_count": len(style_selection.get("examples") or []),
+            "style_count": style_count,
             "style_profile": str(style_profile or ""),
             "mode": "single",
             "from": sparse[0],
@@ -2869,11 +2872,8 @@ def get_manual_prompt(
         raise HTTPException(status_code=500, detail="提示词库为空")
     if glossary_block:
         prompt = prompt.rstrip() + "\n\n" + glossary_block
-    if style_block:
-        if "{{STYLE_EXAMPLES}}" in prompt:
-            prompt = prompt.replace("{{STYLE_EXAMPLES}}", style_block)
-        else:
-            prompt = prompt.rstrip() + "\n\n" + style_block
+    # 拼装 + 记账一处实现：手动复制也是「真的用了这些示范」。
+    prompt, style_count = style_memory_routes.append_style_to_prompt(prompt, style_texts, style_profile)
     return {
         "prompt": prompt,
         "count": len(content_cues),
@@ -2881,7 +2881,7 @@ def get_manual_prompt(
         "lang": lang,
         "chars": len(prompt),
         "glossary_count": len(glossary_entries),
-        "style_count": len(style_selection.get("examples") or []),
+        "style_count": style_count,
         "style_profile": str(style_profile or ""),
         "mode": "single",
         "from": start,

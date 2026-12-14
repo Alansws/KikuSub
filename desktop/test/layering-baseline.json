@@ -9,6 +9,7 @@
     "lib/devSeed.ts -> lib/audioRescue.svelte.ts",
     "lib/devSeed.ts -> lib/chapters.svelte.ts",
     "lib/devSeed.ts -> lib/confirmSheet.svelte.ts",
+    "lib/devSeed.ts -> lib/glossary.svelte.ts",
     "lib/devSeed.ts -> lib/handoff.svelte.ts",
     "lib/devSeed.ts -> lib/lexicon.svelte.ts",
     "lib/devSeed.ts -> lib/secondOpinion.svelte.ts",

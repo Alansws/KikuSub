@@ -47,6 +47,45 @@ export interface RescuePayload {
   baseline: { text: string; audio_url: string };
 }
 
+/** 候选条顶栏「就地切引擎」的一个可选项（来自引擎注册表的 `reviewable` 能力位）。 */
+export interface RescueEngineOption {
+  key: string;
+  label: string;
+  shortLabel: string;
+  installed: boolean;
+}
+
+/**
+ * 音频急救候选条可用的引擎切换列表（纯函数，读注册表 `reviewable` 能力位，不硬编码 key 白名单）。
+ *
+ * - 只列出已启用且 `reviewable === true`（实现 `transcribe_window`）的引擎；
+ * - 若传入 `enabledKeys`（来自 `app.settings.enabled_engines`），以其为准，否则回退 `engine.enabled`。
+ */
+export function rescueEngineOptions(
+  engines: ReadonlyArray<{
+    key: string;
+    label?: string;
+    short_label?: string;
+    enabled?: boolean;
+    installed?: boolean;
+    reviewable?: boolean;
+  }>,
+  enabledKeys?: ReadonlyArray<string> | null,
+): RescueEngineOption[] {
+  const enabledSet = Array.isArray(enabledKeys) ? new Set(enabledKeys) : null;
+  return (engines ?? [])
+    .filter((engine) => {
+      if (!engine || !engine.key || !engine.reviewable) return false;
+      return enabledSet ? enabledSet.has(engine.key) : Boolean(engine.enabled);
+    })
+    .map((engine) => ({
+      key: engine.key,
+      label: String(engine.label || engine.key),
+      shortLabel: String(engine.short_label || engine.label || engine.key),
+      installed: Boolean(engine.installed),
+    }));
+}
+
 /** 服务端固定顺序；这里的常量只用于校验 / 展示，不重新排序。 */
 export const CANDIDATE_ORDER = ['L', 'R', 'M_lvl', 'M'] as const;
 

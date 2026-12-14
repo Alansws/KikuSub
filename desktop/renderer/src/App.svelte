@@ -1,10 +1,14 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
+  import { isInsideInspector } from './lib/reviewFocus';
+  import type { CleanupFile, CleanupSummary, QuitCleanupPolicy, QuitPromptPayload } from './global';
   import Icon from './components/Icon.svelte';
   import Sidebar from './components/Sidebar.svelte';
   import Toolbar from './components/Toolbar.svelte';
   import StatusBar from './components/StatusBar.svelte';
+  import DockProgressSync from './components/DockProgressSync.svelte';
   import AgentMonitorDrawer from './components/AgentMonitorDrawer.svelte';
+  import GlossaryDrawer from './components/glossary/GlossaryDrawer.svelte';
   import Inspector from './components/Inspector.svelte';
   import QaPanel from './components/QaPanel.svelte';
   import ArbitrationDialog from './components/ArbitrationDialog.svelte';
@@ -57,14 +61,16 @@
   } from './lib/store.svelte';
   import { comboMatches, comboOf, resolveShortcut, shortcuts } from './lib/shortcuts.svelte';
   import { toggleLastView } from './lib/viewHistory.svelte';
+  import { openAiPolish, rememberAiTab } from './lib/aiTab.svelte';
   import { hasBlockingModalOpen } from './lib/modalGuard.svelte';
   import { toggleAppearance } from './lib/appearanceState.svelte';
   import { handleRescueKey } from './lib/audioRescue.svelte';
   import { openPunctPanel } from './lib/punctuationPanel.svelte';
   import { openFillerPanel } from './lib/fillerClean.svelte';
   import { openLexiconCapture, openLexiconLookup } from './lib/lexicon.svelte';
-  import { openStyleCapture } from './lib/styleMemory.svelte';
+  import { openStyleCapture, redoStyleMemory, undoStyleMemory } from './lib/styleMemory.svelte';
   import FillerCleanSheet from './components/review/FillerCleanSheet.svelte';
+  import MonitorSourcePanel from './components/review/MonitorSourcePanel.svelte';
   import LexiconCaptureSheet from './components/review/LexiconCaptureSheet.svelte';
   import LexiconImportSheet from './components/review/LexiconImportSheet.svelte';
   import LexiconLookupPopover from './components/review/LexiconLookupPopover.svelte';
@@ -74,12 +80,14 @@
   import StylePreviewSheet from './components/review/StylePreviewSheet.svelte';
   import { markBookmark, gotoBookmark } from './lib/reviewBookmark.svelte';
   import { stepFlag, toggleCurrentFlag } from './lib/reviewFlags.svelte';
-  import { revealMonitorFile, switchMonitorVideo } from './lib/proxySwitch.svelte';
+  import { openMonitorPanel } from './lib/monitorPanel.svelte';
   import { refreshAltReview } from './lib/dualReview.svelte';
   import {
+    addPointAtPlayhead,
     cancelChapterDraft,
     chapters,
     loadChapters,
+    refreshChapterCoverage,
     saveChapterDraft,
     setChapterDraftEdge,
   } from './lib/chapters.svelte';
@@ -110,6 +118,7 @@
   let engine = $state('whisper');
   let review: {
     api_play: () => void;
+    api_pause: () => void;
     api_step: (d: number) => void;
     api_focus: () => void;
     api_deleteSelected: () => void;
@@ -136,7 +145,10 @@
     untrack(() => {
       if (!visitedViews.has(view)) visitedViews = new Set([...visitedViews, view]);
     });
-    if (view !== 'review' && play.playing) review?.api_play();
+    // 离开核对台就暂停。必须用**幂等**的 api_pause()：这里原来调的是 api_play()
+    // （toggle），而 play.playing 在「播到出点自动停」之后会停在 true，于是这一行
+    // 把暂停着的片子重新拉起来（点左下角「风格校准」就自己开播）。
+    if (view !== 'review') review?.api_pause();
   });
 
   $effect(() => {
@@ -164,10 +176,17 @@
     ffmpeg: string;
   } | null>(null);
   let setupLoading = $state(true);
-  let quitFiles = $state<
-    { path: string; name: string; kind: 'fragment' | 'proxy'; size: number; mtime: number }[]
-  >([]);
+  let quitFiles = $state<CleanupFile[]>([]);
+  let quitSummary = $state<CleanupSummary | null>(null);
+  let quitPolicy = $state<QuitCleanupPolicy>('ask');
   let quitBusy = $state(false);
+
+  /** 主进程给的 `{files, summary, policy}` 一律走这里，`quit:prompt` 与 `quit:get` 同口径。 */
+  function applyQuitPayload(payload: QuitPromptPayload | null) {
+    quitFiles = payload?.files ?? [];
+    quitSummary = payload?.summary ?? null;
+    quitPolicy = payload?.policy ?? 'ask';
+  }
 
   $effect(() => {
     let alive = true;
@@ -194,7 +213,7 @@
 
   $effect(() => {
     const offPrompt = window.kikusub?.onQuitPrompt?.((payload) => {
-      quitFiles = payload.files ?? [];
+      applyQuitPayload(payload);
       quitBusy = false;
     });
     const offCancelled = window.kikusub?.onQuitCancelled?.(() => {
@@ -210,7 +229,7 @@
     window.kikusub
       ?.getQuitPrompt?.()
       .then((payload) => {
-        if (payload?.files?.length) quitFiles = payload.files;
+        if (payload?.files?.length) applyQuitPayload(payload);
       })
       .catch(() => {});
     return () => {
@@ -297,10 +316,10 @@
     if (setup) setup = { ...setup, firstRun: false };
   }
 
-  async function confirmQuit(keep: string[]) {
+  async function confirmQuit(keep: string[], remember = false) {
     quitBusy = true;
     try {
-      await window.kikusub.confirmQuit(keep);
+      await window.kikusub.confirmQuit(keep, remember);
     } catch (err) {
       quitBusy = false;
       toast(`退出清理失败：${(err as Error).message}`, 'error');
@@ -309,6 +328,7 @@
 
   async function cancelQuit() {
     quitFiles = [];
+    quitSummary = null;
     quitBusy = false;
     await window.kikusub.cancelQuit?.();
   }
@@ -350,11 +370,34 @@
     return () => window.clearTimeout(id);
   });
 
+  // ---------------- 章节覆盖率兜底 ----------------
+  // 覆盖率（每章「N 句 / 已译 N/N」）是字幕与译文的派生量，但 `chapters_rev` 不会跟着涨：
+  // GUI 自己写入字幕（转写落库 / 粘贴外部译稿）、应用或修改译文都只 bump cues / translations。
+  // `workspaceSync` 那条轮询在「焦点在输入框里」时会把这一轮判成 `defer` 并推进 `seenRevs`，
+  // 之后再也不触发——这就是「章节卡片一直停在 0 句」的第三个漏刷点。
+  // 这里按 250ms 防抖再兜一层：只要字幕 / 译文修订号动过，就把覆盖率拉齐。
+  $effect(() => {
+    void app.connected;
+    void app.media?.id;
+    void app.cuesRevision;
+    void app.translationsRevision;
+    if (!app.connected || !chapters.marks.length) return;
+    const id = window.setTimeout(() => void refreshChapterCoverage(), 250);
+    return () => window.clearTimeout(id);
+  });
+
   /**
    * 撤销 / 重做：章节标记和字幕在同一条历史里，服务端已经回滚，
    * 这里补一次重读（标记不在 cue 快照的返回体里）。
    */
   function historyStep(kind: 'undo' | 'redo') {
+    // 风格校准库是**跨影片的全局资产**，有自己的 50 步快照栈
+    // （`core/translation_style_history.py`）：在它那一页按 ⌘Z / ⇧⌘Z 必须撤风格库，
+    // 而不是去撤核对台字幕（那里此刻根本没有「当前句」）。
+    if (app.view === 'style') {
+      void (kind === 'undo' ? undoStyleMemory() : redoStyleMemory());
+      return;
+    }
     if (kind === 'undo') undo();
     else redo();
     void loadChapters(true);
@@ -380,6 +423,9 @@
           review?.api_step(1);
           break;
         case 'view':
+          // 菜单里两个 AI 子页是**显式**选择（「仅改文字」/「重排断句」），直进并记住；
+          // 侧栏那一个入口才走「回到上次停的那一页」。
+          if (ev.view === 'polish' || ev.view === 'reshape') rememberAiTab(ev.view);
           setView(ev.view as View);
           break;
         case 'inspector':
@@ -412,7 +458,7 @@
           void startProxyJob();
           break;
         case 'import-proxy':
-          void switchMonitorVideo();
+          openMonitorPanel();
           break;
         case 'clear-original':
           void clearOriginalTrack();
@@ -476,7 +522,7 @@
 
   // ---------------- 快捷键 ----------------
   /** 执行一个可自定义快捷键对应的动作。 */
-  function runShortcut(id: string) {
+  function runShortcut(id: string, keyTarget: EventTarget | null = null) {
     switch (id) {
       case 'shortcuts.open':
         shortcuts.open = !shortcuts.open;
@@ -514,6 +560,10 @@
       case 'review.chapterEnd':
         if (app.view === 'review' && app.media) setChapterDraftEdge('end', play.time);
         return;
+      // 时刻点是「随手标记」，草稿进行中也必须能按：不中断当前 `I` / `O` 草稿。
+      case 'review.addChapterPoint':
+        if (app.view === 'review' && app.media) void addPointAtPlayhead();
+        return;
       case 'review.splitAtPlayhead':
         void splitSelectedAtPlayhead();
         return;
@@ -545,7 +595,10 @@
         resetRate();
         return;
       case 'review.deleteCue':
-        if (app.view === 'review') review?.api_deleteSelected();
+        // 右侧检查器内只认它自己的「删除」按钮：改完一句顺手按 Enter 不该删句。
+        if (app.view === 'review' && !isInsideInspector(keyTarget)) {
+          review?.api_deleteSelected();
+        }
         return;
       case 'review.addCue': {
         if (app.view !== 'review') setView('review');
@@ -612,9 +665,12 @@
         setView('dual');
         return;
       case 'view.polish':
-        setView('polish');
+        // ⌘5 = 「打开 AI 润色」，落回上次停的子页签（与侧栏同一个入口）。
+        openAiPolish();
         return;
       case 'view.reshape':
+        // ⌘6 是显式子页签：直进重排断句，并把它记成「上次停的那一页」。
+        rememberAiTab('reshape');
         setView('reshape');
         return;
       case 'view.translate':
@@ -654,6 +710,7 @@
     'review.outPoint',
     'review.chapterStart',
     'review.chapterEnd',
+    'review.addChapterPoint',
     'review.splitAtPlayhead',
     'review.markBookmark',
     'review.gotoBookmark',
@@ -807,15 +864,21 @@
       e.preventDefault();
       // 步进允许按住连发；离散编辑动作只认第一次按下，避免长按切出一串字幕。
       if (e.repeat && NO_REPEAT_ACTIONS.has(action.id)) return;
-      runShortcut(action.id);
+      runShortcut(action.id, e.target);
       return;
     }
 
     if (typing) return;
 
     // 物理 Delete / Backspace 始终可以删除选中的字幕（多选时一起删），
-    // 不必先记住默认的 Enter；文本框里不触发。
-    if (app.view === 'review' && (e.key === 'Backspace' || e.key === 'Delete')) {
+    // 不必先记住默认的 Enter；文本框里不触发。检查器内与按钮焦点上不触发，
+    // 否则右侧改完一句点卡片空白 / 按钮后顺手按退格就把当前句删了。
+    if (
+      app.view === 'review' &&
+      (e.key === 'Backspace' || e.key === 'Delete') &&
+      !isInsideInspector(target) &&
+      target?.tagName !== 'BUTTON'
+    ) {
       e.preventDefault();
       review?.api_deleteSelected();
       return;
@@ -853,6 +916,9 @@
   $effect(() => {
     // 窗口标题跟着媒体走，Dock 与 Mission Control 才对得上
     window.kikusub.setTitle(app.media ? `${app.media.name} — KikuSub` : 'KikuSub');
+    // 同一个 $effect 里顺手把「当前媒体」告诉主进程：退出清理靠它认出
+    // 「当前影片的代理」（默认保留，其它影片的代理才默认删）。
+    window.kikusub.setCurrentMedia(app.media?.path ?? '');
   });
 </script>
 
@@ -922,6 +988,14 @@
           <Inspector />
         {/if}
 
+        <!--
+          专名词表抽屉（2026-12-13 Q1-S3）：**全局只挂一次**，且是 `.workspace`
+          里的一列（不是 position: fixed 的浮层）。这样主舞台会让出宽度给它，
+          **画面与字幕表永远不被遮挡**——v1 的 ModalSheet 居中弹窗正是死在这一点上。
+          原来 Polish / Translate / Reshape 三个视图各挂一份，打开会出现三份。
+        -->
+        <GlossaryDrawer />
+
         {#if qa.floating}
           <QaPanel mode="floating" />
         {/if}
@@ -933,6 +1007,8 @@
 
       <AgentMonitorDrawer />
       <StatusBar {engine} />
+      <!-- 不渲染任何东西：只把导出/转写进度推到 macOS Dock（无窗口模式下主进程 no-op） -->
+      <DockProgressSync />
     </div>
   </div>
 </div>
@@ -980,7 +1056,14 @@
 {/if}
 
 {#if !app.quitting && quitFiles.length}
-  <QuitPrompt files={quitFiles} busy={quitBusy} onconfirm={confirmQuit} oncancel={cancelQuit} />
+  <QuitPrompt
+    files={quitFiles}
+    summary={quitSummary}
+    policy={quitPolicy}
+    busy={quitBusy}
+    onconfirm={confirmQuit}
+    oncancel={cancelQuit}
+  />
 {/if}
 
 <WindowDropOverlay active={dragging} />
@@ -991,6 +1074,11 @@
      Toolbar 有 backdrop-filter，那会给 position:fixed 的后代另造一个包含块，
      模态浮窗会被夹在 48px 标题栏里（实测顶部直接被裁掉）。 -->
 <FillerCleanSheet />
+
+<!-- 监看画面（问题三 B）：与上面两张同一条挂载口径——Toolbar 的 backdrop-filter 会把
+     position: fixed 的后代夹进标题栏。三个入口（⋯ 菜单 / 菜单栏 / 纯音频占位）共用
+     lib/monitorPanel.svelte.ts 里的同一份开关状态。 -->
+<MonitorSourcePanel />
 
 <!-- 个人词库：收录面板与速查浮层同样必须挂在 App 根上。
      `Toolbar` 有 backdrop-filter，会给 position: fixed 的后代另造一个包含块

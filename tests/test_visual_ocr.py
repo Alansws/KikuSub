@@ -224,6 +224,127 @@ def test_build_non_overlapping_cues_respects_existing_audio_and_prefix():
     assert prefixed[0]["text"] == "【画面】双声道提示"
 
 
+# --------------------------------------------------------------------------- 空占位块与原地替换（T1）
+
+
+def test_build_non_overlapping_cues_ignores_empty_placeholder_cues():
+    """空占位块不能拦住画面文字（2026-12-14 实测：整段被扣空，inserted=0）。"""
+    existing = [
+        SubtitleCue(start=10.0, end=12.0, text="おはよう"),
+        SubtitleCue(start=299.0, end=329.0, text="   "),
+        SubtitleCue(start=330.0, end=333.0, text="ありがとう"),
+    ]
+    segs = [
+        visual_ocr.OcrSegment(
+            start=300.0,
+            end=304.5,
+            text="カード1",
+            lines=("カード1",),
+            text_kind="notice",
+            language="ja",
+            confidence=0.9,
+            sample_at=302.0,
+        ),
+        visual_ocr.OcrSegment(
+            start=305.0,
+            end=310.5,
+            text="カード2",
+            lines=("カード2",),
+            text_kind="notice",
+            language="ja",
+            confidence=0.9,
+            sample_at=307.0,
+        ),
+    ]
+    entries, skipped = visual_ocr.build_non_overlapping_cues(segs, existing)
+    assert skipped == 0
+    assert [e["text"] for e in entries] == ["カード1", "カード2"]
+    # 空块不再把整段扣空：起止时间原样保留
+    assert entries[0]["start"] == pytest.approx(300.0)
+    assert entries[1]["end"] == pytest.approx(310.5)
+
+
+def test_build_non_overlapping_cues_still_avoids_non_empty_speech():
+    """空块放行，但非空口语仍严格避让（铁律不变）。"""
+    existing = [
+        SubtitleCue(start=299.0, end=329.0, text=""),  # 空占位
+        SubtitleCue(start=305.0, end=310.0, text="長いセリフ"),  # 非空口语
+    ]
+    segs = [
+        visual_ocr.OcrSegment(
+            start=306.0,
+            end=309.0,
+            text="背景招牌",
+            lines=("背景招牌",),
+            text_kind="sign",
+            language="ja",
+            confidence=0.8,
+            sample_at=307.5,
+        )
+    ]
+    entries, skipped = visual_ocr.build_non_overlapping_cues(segs, existing)
+    assert entries == []
+    assert skipped == 1
+
+
+def test_merge_ocr_segments_into_cues_replaces_empty_placeholder():
+    existing = [
+        SubtitleCue(start=10.0, end=12.0, text="おはよう"),
+        SubtitleCue(start=299.0, end=329.0, text=""),
+        SubtitleCue(start=330.0, end=333.0, text="ありがとう"),
+    ]
+    raw = [
+        {"start": 299.75 + i * 6.0, "end": 304.75 + i * 6.0, "text": f"カード{i + 1}"}
+        for i in range(5)
+    ]
+    merged, inserted, replaced = visual_ocr.merge_ocr_segments_into_cues(
+        existing, raw, range_start=299.0, range_end=329.0
+    )
+    assert replaced == 1
+    assert len(merged) == 7
+    assert [c.text for c in merged] == [
+        "おはよう",
+        "カード1",
+        "カード2",
+        "カード3",
+        "カード4",
+        "カード5",
+        "ありがとう",
+    ]
+    assert inserted == {0: 2, 1: 3, 2: 4, 3: 5, 4: 6}
+
+
+def test_merge_ocr_segments_into_cues_keeps_empty_when_nothing_found():
+    """识别 0 条时不许删用户的空占位块。"""
+    existing = [SubtitleCue(start=299.0, end=329.0, text="")]
+    merged, inserted, replaced = visual_ocr.merge_ocr_segments_into_cues(
+        existing, [], range_start=299.0, range_end=329.0
+    )
+    assert replaced == 0
+    assert inserted == {}
+    assert len(merged) == 1
+
+
+def test_merge_ocr_segments_into_cues_respects_opt_out():
+    existing = [SubtitleCue(start=299.0, end=329.0, text="")]
+    raw = [{"start": 300.0, "end": 304.0, "text": "カード"}]
+    merged, _inserted, replaced = visual_ocr.merge_ocr_segments_into_cues(
+        existing, raw, range_start=299.0, range_end=329.0, replace_empty_cues=False
+    )
+    assert replaced == 0
+    assert len(merged) == 2
+
+
+def test_merge_ocr_segments_into_cues_ignores_empty_out_of_range():
+    existing = [SubtitleCue(start=100.0, end=110.0, text="")]
+    raw = [{"start": 300.0, "end": 304.0, "text": "カード"}]
+    merged, _inserted, replaced = visual_ocr.merge_ocr_segments_into_cues(
+        existing, raw, range_start=299.0, range_end=329.0
+    )
+    assert replaced == 0
+    assert len(merged) == 2
+
+
 # --------------------------------------------------------------------------- 全链路编排 Mock
 
 
@@ -233,6 +354,10 @@ def test_extract_onscreen_text_segments_static_and_dynamic_paths(monkeypatch):
         model="qwen3-vl",
         allow_no_key=True,
     )
+    # 这条用例覆盖的是**没有 Apple Vision 时的纯 CPU 兜底**（Linux / CI 形态）。
+    # 开发机上 `build_vision_ocr.sh` 已经把二进制编出来了，必须显式钉成「不可用」，
+    # 否则 Stage 1 会走 vision_timeline，测的就不是网格路径了。
+    monkeypatch.setattr(visual_ocr.vision_ocr_mac, "is_available", lambda: False)
 
     # 1) 静态卡路径：不走动态网格，仅调用 1 次高清单帧 OCR
     ts_static = [round(30.0 + i * 0.5, 2) for i in range(16)]

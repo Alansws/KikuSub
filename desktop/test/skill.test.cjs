@@ -101,6 +101,39 @@ test('SOP 里有个人词库这一步，且与 glossary 分得清', () => {
   );
 });
 
+/**
+ * Q4-S4 消融瘦身守卫（2026-12-13）：
+ * - 声道优先急救 `kikusub rescue --from T1 --to T2 --engine whisper` 写入 SOP 与 cli-reference；
+ * - 默认链路不再把 `local-llm arbitrate` / `local-llm structure` 作为必跑命令，防止退回负优化。
+ */
+test('SOP 已瘦身：声道急救优先，移除默认 arbitrate / structure 必跑命令', () => {
+  const skillDoc = fs.readFileSync(path.join(SOURCE, 'SKILL.md'), 'utf8');
+  assert.ok(
+    skillDoc.includes('kikusub rescue --from T1 --to T2 --engine whisper'),
+    'SOP 缺少声道优先急救命令示例',
+  );
+  assert.ok(
+    skillDoc.includes('默认不再执行 `local-llm arbitrate`'),
+    'SOP 未明确移除默认 arbitrate',
+  );
+  assert.ok(
+    skillDoc.includes('默认不再执行 `local-llm structure`'),
+    'SOP 未明确移除默认 structure',
+  );
+  assert.ok(
+    !skillDoc.includes('kikusub local-llm arbitrate '),
+    'SOP 中不应再把 local-llm arbitrate 写为默认执行命令',
+  );
+  assert.ok(
+    !skillDoc.includes('kikusub local-llm structure '),
+    'SOP 中不应再把 local-llm structure 写为默认执行命令',
+  );
+
+  const cliRef = fs.readFileSync(path.join(SOURCE, 'references', 'cli-reference.md'), 'utf8');
+  assert.ok(cliRef.includes('`kikusub rescue`'), 'cli-reference 表格缺 rescue 一行');
+  assert.ok(cliRef.includes('kikusub rescue --json'), 'cli-reference 缺 rescue --json 字段速查');
+});
+
 test('默认目标根是 DSH 会扫描的 ~/.agents/skills', () => {
   const home = path.join(os.tmpdir(), 'kikusub-home');
   const target = defaultTargetDir({ home });

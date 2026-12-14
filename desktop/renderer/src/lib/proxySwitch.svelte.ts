@@ -38,8 +38,8 @@ function busyWithProxy(): boolean {
 /** 真实副作用：主进程原生框 + HTTP 代理接口 + 媒体刷新。 */
 function liveDeps(): MonitorDeps {
   return {
-    pickMedia: () => window.kikusub.pickMedia(),
-    attach: (mediaId, path) => api.attachProxy(mediaId, path),
+    pickMedia: (opts) => window.kikusub.pickMedia(opts),
+    attach: (mediaId, path, opts) => api.attachProxy(mediaId, path, opts?.fit),
     detach: (mediaId) => api.detachProxy(mediaId),
     refreshMedia: () => refreshMedia(),
     reveal: (path) => window.kikusub.revealInFinder(path),
@@ -49,12 +49,14 @@ function liveDeps(): MonitorDeps {
 }
 
 /**
- * 选一个视频文件当监看画面。
+ * 选一个文件当监看画面（视频或封面图）。
  *
- * 不校验「是不是软件压的代理」：用户想让核对台看原片或自己的剪辑，都是合理选择。
- * 唯一的拦截是「代理任务正在跑」——那时换源会和压制写盘抢同一块状态。
+ * `purpose` 决定原生框的过滤器：`visual-video` 只选视频、`image` 只选图片、
+ * 缺省两者都能选。不校验「是不是软件压的代理」：用户想让核对台看原片、
+ * 自己的剪辑或一张封面图，都是合理选择。唯一的拦截是「代理任务正在跑」——
+ * 那时换源会和压制写盘抢同一块状态。
  */
-export async function switchMonitorVideo() {
+export async function switchMonitorVideo(purpose?: 'visual-video' | 'image' | 'visual') {
   if (!app.media) {
     toast('请先导入媒体', 'warn');
     return;
@@ -66,7 +68,13 @@ export async function switchMonitorVideo() {
   const mediaId = app.media.id;
   app.busy = true;
   try {
-    await runSwitchMonitor({ id: mediaId }, liveDeps());
+    // 换封面图时沿用当前的摆放方式（换图不该把 [适应] 悄悄改成 [铺满]）；
+    // 第一次挂封面图默认「铺满」—— 按原图比例贴合画框，零黑边零裁切（D3）。
+    const firstCover = app.media?.monitor_visual !== 'image';
+    await runSwitchMonitor({ id: mediaId }, liveDeps(), {
+      purpose,
+      fit: purpose === 'image' ? (firstCover ? 'cover' : (app.media?.monitor_fit ?? 'cover')) : undefined,
+    });
   } finally {
     app.busy = false;
   }
@@ -82,6 +90,22 @@ export async function clearMonitorOverride() {
   app.busy = true;
   try {
     await runClearMonitor({ id: app.media.id, monitor_kind: app.media.monitor_kind }, liveDeps());
+  } finally {
+    app.busy = false;
+  }
+}
+
+/** 切换封面图的摆放方式（[适应 | 铺满]）：同一份 path 再 attach 一次即可，无需新端点。 */
+export async function setMonitorFit(fit: 'contain' | 'cover') {
+  const media = app.media;
+  if (!media || media.monitor_visual !== 'image' || !media.monitor_path) return;
+  if (media.monitor_fit === fit) return;
+  app.busy = true;
+  try {
+    await api.attachProxy(media.id, media.monitor_path, fit);
+    await refreshMedia();
+  } catch (err) {
+    toast(`切换画面摆放失败：${(err as Error).message}`, 'error');
   } finally {
     app.busy = false;
   }

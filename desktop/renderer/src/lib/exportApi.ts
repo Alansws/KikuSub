@@ -27,6 +27,15 @@ export interface ExportSourceInfo {
   color_primaries?: string;
   is_hdr?: boolean;
   hdr_format?: string;
+  /** 全部音轨（E9）：`{index, codec, lang, title, channels, bitrate}`。 */
+  audio_streams?: {
+    index: number;
+    codec: string;
+    lang: string;
+    title: string;
+    channels: number;
+    bitrate: number;
+  }[];
 }
 export interface ExportPlan {
   mode: 'burn' | 'soft' | 'copy';
@@ -57,6 +66,8 @@ export interface ExportPlan {
   aspect_changed?: boolean;
   segments?: ClipInfo[];
   output_count?: number;
+  /** 即将生成的最终文件名（E5）：多章拆分时是首章示例。 */
+  planned_filename?: string;
   /** 开了「按章拆分」但后端判定只能出 1 个成片（段被归一化成一段）。 */
   split_downgraded?: boolean;
   pipeline_hint?: string;
@@ -94,6 +105,14 @@ export interface ExportPlan {
   safe_max_kbps?: number;
   /** 防呆提示文案（可直接显示，空串表示无需提示）。 */
   bitrate_hint?: string;
+  /**
+   * 静态封面（D4）：纯音频 + 封面图时后端装配成「静止画面源」。
+   * 界面据此显示「静态封面模式 · 10fps / 10s GOP 低码率高清优化」，
+   * 并把 ABR 输入框下限从 300 kbps 放开到 80 kbps。
+   */
+  is_still_image?: boolean;
+  /** 静态封面实际使用的帧率（默认 10，高级设置可改）。 */
+  still_fps?: number;
 }
 
 export type ExportAspect = 'source' | '9:16' | '16:9' | '3:4' | '4:5' | '1:1';
@@ -115,6 +134,14 @@ export interface ExportOptionsPayload {
   legacy_presets?: Record<string, ExportPreset>;
   rate_controls?: { key: ExportRateControl; label: string; hint: string }[];
   encoder_engines?: { key: ExportEncoderEngine; label: string; hint: string }[];
+  /** 帧率策略（E8）：source / cap_30 / cap_24 / 30 / 60。 */
+  fps_modes?: { key: string; label: string; hint: string }[];
+  /** 容器（E9）。 */
+  containers?: { key: string; label: string; hint: string }[];
+  /** 音轨策略（E9）。 */
+  audio_tracks?: { key: string; label: string; hint: string }[];
+  /** 音频编码档位（E9）。 */
+  audio_codecs?: { key: string; label: string; hint: string }[];
   quality?: {
     min: number;
     max: number;
@@ -181,7 +208,32 @@ export interface ExportJobPayload {
   segments?: { start: number; end: number; label?: string; chapter_id?: string }[];
   split_by_chapter?: boolean;
   out_dir?: string;
+  /** 输出文件名（E5）：整名优先；空 = 服务端按模板生成。 */
+  output_name?: string;
+  /** 命名模板（`{stem}` / `{res}` / `{codec}` …）。 */
+  name_template?: string;
+  /** 帧率策略（E8）。 */
+  fps_mode?: string;
+  /** 固定帧率（E8）。 */
+  cfr?: boolean;
+  /** 容器（E9）：auto / mp4 / mkv。 */
+  container?: string;
+  /** 音轨（E9）：auto / all / none / 流序号。 */
+  audio_track?: string;
+  /** 音频编码（E9）：auto / aac192 / aac128 / none。 */
+  audio_codec?: string;
   style?: SubtitleStylePayload;
+}
+
+/** 一次导出的**真实**管线（E6）：计划是硬编不代表真跑了硬编。 */
+export interface ExportPipelineInfo {
+  actual_encoder: string;
+  engine: string;
+  hardware: boolean;
+  zero_copy: boolean;
+  audio_copy: boolean;
+  /** 硬件候选失败、回退到软编的次数。>0 就是「怎么变慢了」的答案。 */
+  fallbacks: number;
 }
 
 export interface ExportResult {
@@ -210,6 +262,8 @@ export interface ExportResult {
   srt_path?: string;
   /** 片段导出信息；全片时为空对象。 */
   clip?: ClipInfo;
+  /** 真实编码管线（旧内核没有这个键）。 */
+  pipeline?: ExportPipelineInfo;
   aspect?: ExportAspect;
   fit_mode?: ExportFitMode;
   codec?: ExportCodec;

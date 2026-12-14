@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from core import translation_style as style
+from core import translation_style_history as style_history
 
 
 @pytest.fixture()
@@ -384,3 +385,425 @@ def test_run_translate_bumps_used_count_of_injected_examples(store: Path, monkey
     tr.run_translate(["我慢汁出ちゃってるなの？"], cfg, dst_lang="zh-Hans")
     rows = {row["id"]: row for row in style.load_store()["examples"]}
     assert rows[saved["id"]]["used_count"] == 1
+
+
+# --------------------------------------------------------------------------- 本地短批打包（2026-12-13 / S-B1）
+
+#: 本地短批专用的种子：一条词偏好 + 一条黄金置顶 + 两条普通样本。
+LOCAL_SEED = {
+    "version": 1,
+    "active_profile": "default",
+    "profiles": [
+        {"id": "default", "name": "通用默认", "description": "", "max_inject": 12, "max_pinned": 5}
+    ],
+    "examples": [
+        {
+            "id": "sty_pin",
+            "jp": "すっごい立ってるわ",
+            "bad_zh": "翘得好厉害呀",
+            "good_zh": "勃起得好厉害",
+            "pinned": True,
+            "used_count": 0,
+        },
+        {
+            "id": "sty_plain1",
+            "jp": "気持ちいい",
+            "bad_zh": "爽",
+            "good_zh": "舒服",
+            "used_count": 0,
+        },
+        {
+            "id": "sty_plain2",
+            "jp": "焦らす",
+            "bad_zh": "吊足胃口",
+            "good_zh": "挑逗",
+            "used_count": 0,
+        },
+    ],
+    "term_prefs": [
+        {"id": "tp_1", "profile": "default", "jp": "我慢", "prefer": "忍耐", "avoid": ["憋"]}
+    ],
+    "film_metrics": [],
+}
+
+
+@pytest.fixture()
+def local_store(store: Path):
+    store.write_text(json.dumps(LOCAL_SEED, ensure_ascii=False), encoding="utf-8")
+    return store
+
+
+@pytest.mark.parametrize(
+    "context,expected",
+    [
+        (2048, (3, 400)),
+        (4096, (6, 800)),
+        (8192, (10, 1400)),
+        (16384, (10, 1400)),
+        (0, (3, 400)),
+    ],
+)
+def test_local_batch_budget_follows_context_tier(context, expected):
+    assert style.local_batch_budget(context) == expected
+
+
+def test_fixed_style_prefix_is_byte_identical_across_calls(local_store: Path):
+    """Prefix Cache 的全部前提：同一份固定前缀必须字节级不变。"""
+    first = style.build_fixed_style_prefix("default")
+    second = style.build_fixed_style_prefix("default")
+    assert first == second
+    assert first.strip(), "有词偏好与置顶示例时不该是空块"
+    assert "我慢 → 忍耐" in first
+    assert "すっごい立ってるわ" in first
+
+
+def test_fixed_style_prefix_excludes_dynamic_examples(local_store: Path):
+    """非置顶示例是**每批动态**的，绝不能进固定前缀（否则缓存必然失效）。"""
+    fixed = style.build_fixed_style_prefix("default")
+    assert "気持ちいい" not in fixed
+    assert "焦らす" not in fixed
+
+
+def test_fixed_style_prefix_empty_without_content(store: Path):
+    assert style.build_fixed_style_prefix("default") == ""
+
+
+def test_local_dynamic_block_only_has_unpinned(local_store: Path):
+    selection = style.select_for_batch(
+        ["気持ちいい"], profile="default", max_total=6, max_chars=800
+    )
+    block = style.format_local_dynamic_block(selection)
+    assert "気持ちいい" in block
+    # 置顶示例已经在固定前缀里，动态块不能再复述一遍（同一份内容出现两次浪费上下文）
+    assert "すっごい立ってるわ" not in block
+
+
+def test_local_selection_respects_tier_budget(local_store: Path):
+    """2048 档位只给 3 条 / 400 字符：本地小上下文里示范不能挤掉正文。"""
+    texts = [f"テスト台詞{i}番目" for i in range(30)]
+    tight = style.local_selection(texts, profile="default", context=2048)
+    loose = style.local_selection(texts, profile="default", context=8192)
+    assert tight["chars"] <= 400
+    assert loose["chars"] >= tight["chars"]
+
+
+def test_local_selection_never_pulls_pinned(local_store: Path):
+    """置顶示例走固定前缀，动态召回里 `max_pinned=0`。"""
+    selection = style.local_selection(["すっごい立ってるわ"], profile="default", context=4096)
+    assert all(not row["pinned"] for row in selection["examples"])
+
+
+# --------------------------------------------------------------------------- 分组强隔离（2026-12-13 / S-B5）
+
+
+def _two_profile_store(store: Path) -> None:
+    store.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "active_profile": "default",
+                "profiles": [
+                    {"id": "default", "name": "通用默认", "description": ""},
+                    {"id": "pf_asmr", "name": "ASMR 舔耳", "description": ""},
+                ],
+                "examples": [
+                    {
+                        "id": "sty_adult",
+                        "profile": "default",
+                        "jp": "自分でおちんぽつ出る汁",
+                        "bad_zh": "x",
+                        "good_zh": "不能让肉棒射出来",
+                    },
+                    {
+                        "id": "sty_asmr",
+                        "profile": "pf_asmr",
+                        "jp": "くっぽりと耳奥舐めて",
+                        "bad_zh": "y",
+                        "good_zh": "含住耳道最里面舔",
+                    },
+                ],
+                "term_prefs": [],
+                "film_metrics": [],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_custom_profile_does_not_inherit_default_by_default(store: Path):
+    """用户实测的串味：`GVH-710` 的露骨台词混进 `TRACK1` 舔耳。
+
+    旧实现写死 `profile in {pid, "default"}`，新建分组也甩不掉 default 的内容。
+    """
+    _two_profile_store(store)
+    selection = style.select_for_batch(["くっぽりと耳奥"], profile="pf_asmr")
+    ids = {row["id"] for row in selection["examples"]}
+    assert "sty_asmr" in ids
+    assert "sty_adult" not in ids, "自定义分组默认不继承 default"
+
+
+def test_custom_profile_can_opt_in_to_inherit(store: Path):
+    _two_profile_store(store)
+    payload = json.loads(store.read_text(encoding="utf-8"))
+    payload["profiles"][1]["inherit_default"] = True
+    store.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+    selection = style.select_for_batch(["くっぽりと耳奥"], profile="pf_asmr")
+    ids = {row["id"] for row in selection["examples"]}
+    assert {"sty_asmr", "sty_adult"} <= ids
+
+
+def test_default_profile_never_pulls_custom_groups(store: Path):
+    _two_profile_store(store)
+    selection = style.select_for_batch(["おちんぽ"], profile="default")
+    ids = {row["id"] for row in selection["examples"]}
+    assert ids == {"sty_adult"}
+
+
+def test_old_store_without_inherit_default_key_still_reads(store: Path):
+    """老 JSON 没有 `inherit_default`：自定义分组一律按强隔离处理（不能默认打开）。"""
+    _two_profile_store(store)
+    payload = style.load_store()
+    asmr = next(row for row in payload["profiles"] if row["id"] == "pf_asmr")
+    assert asmr["inherit_default"] is False
+    default = next(row for row in payload["profiles"] if row["id"] == "default")
+    assert default["inherit_default"] is True
+
+
+# --------------------------------------------------------------------------- 分组隔离（T2）
+
+def _write_raw(store: Path, payload: dict) -> None:
+    store.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def test_same_pair_survives_in_two_profiles(store: Path):
+    """2026-12-14（T2）：去重键必须含 `profile`。
+
+    旧实现按 `(jp, good_zh)` 去重，于是「新建分组里收录与 default 相同的一句」
+    写盘时被静默吞掉——用户看到「已收录 1 条」但列表是空的。
+    """
+    _write_raw(
+        store,
+        {
+            "version": 1,
+            "active_profile": "default",
+            "profiles": [
+                {"id": "default", "name": "通用默认"},
+                {"id": "pf_asmr", "name": "ASMR"},
+            ],
+            "examples": [
+                {
+                    "id": "sty_default",
+                    "profile": "default",
+                    "jp": "我慢汁出ちゃってるなの？",
+                    "good_zh": "前列腺液都流出来了？",
+                },
+                {
+                    "id": "sty_asmr",
+                    "profile": "pf_asmr",
+                    "jp": "我慢汁出ちゃってるなの？",
+                    "good_zh": "前列腺液都流出来了？",
+                },
+            ],
+        },
+    )
+    payload = style.load_store(store)
+    ids = {row["id"] for row in payload["examples"]}
+    assert ids == {"sty_default", "sty_asmr"}, "两个分组里的同一对必须各留一条"
+
+
+def test_term_pref_dedupe_is_profile_scoped(store: Path):
+    _write_raw(
+        store,
+        {
+            "version": 1,
+            "profiles": [{"id": "default", "name": "通用默认"}, {"id": "pf_a", "name": "A"}],
+            "term_prefs": [
+                {"id": "tp_1", "profile": "default", "jp": "我慢汁", "prefer": "前列腺液"},
+                {"id": "tp_2", "profile": "pf_a", "jp": "我慢汁", "prefer": "前列腺液"},
+            ],
+        },
+    )
+    prefs = style.load_store(store)["term_prefs"]
+    assert {row["id"] for row in prefs} == {"tp_1", "tp_2"}
+
+
+def test_import_triplets_keeps_source(store: Path):
+    """收割抽屉一次批量入库要带上「出处影片」，否则列表里全是没来源。"""
+    result = style.import_triplets(
+        rows=[{"jp": "ああ", "bad_zh": "啊", "good_zh": "嗯", "source": "TRACK1 00:01:00"}],
+        profile="default",
+    )
+    assert result["imported"] == 1
+    saved = style.load_store(store)["examples"][0]
+    assert saved["source"] == "TRACK1 00:01:00"
+
+
+# --------------------------------------------------------------------------- 收割全量（T3）
+
+def test_extract_diff_candidates_max_items_zero_returns_all(store: Path):
+    """`max_items=0` = 不截断（收割抽屉要本片全部差异句）。"""
+    cues = [type("Cue", (), {"text": f"原文{i}"})() for i in range(120)]
+    ai = [f"初译{i}" for i in range(120)]
+    human = [f"终稿{i}" for i in range(120)]
+    result = style.extract_diff_candidates(cues, ai, human, [], max_items=0)
+    assert len(result["candidates"]) == 120
+    capped = style.extract_diff_candidates(cues, ai, human, [], max_items=10)
+    assert len(capped["candidates"]) == 10
+
+
+def test_parse_triplet_text_accepts_markdown_table_and_fences():
+    """外部 AI 交回的 Markdown 表格 / 代码围栏 / 序号前缀：不用手工洗就能导入。"""
+    text = "\n".join(
+        [
+            "下面是整理好的样本：",
+            "```markdown",
+            "| 原文 | AI 初译 | 我的理想译文 |",
+            "| --- | :---: | ---: |",
+            "| 我慢汁出ちゃってるなの？ | 先走汁都流出来啦？ | 前列腺液都流出来了？ |",
+            "| 焦らされて怒ってるでしょ | 被吊着胃口不爽了吧 | 被我们这样挑逗，受不了吧 |",
+            "```",
+            "",
+            "1. おはよう；早上好；早安",
+            "- いただきます|开动了|我开动了",
+            "| 原文 | 只有两列 |",
+            "| --- | --- |",
+            "| もう一杯 | 再来一杯 |",
+        ]
+    )
+    rows = style.parse_triplet_text(text)
+    assert [(row["jp"], row["bad_zh"], row["good_zh"]) for row in rows] == [
+        ("我慢汁出ちゃってるなの？", "先走汁都流出来啦？", "前列腺液都流出来了？"),
+        ("焦らされて怒ってるでしょ", "被吊着胃口不爽了吧", "被我们这样挑逗，受不了吧"),
+        ("おはよう", "早上好", "早安"),
+        ("いただきます", "开动了", "我开动了"),
+        ("もう一杯", "", "再来一杯"),
+    ]
+
+
+def test_parse_triplet_text_ignores_table_header_without_pipes():
+    """表头也可能被外部 AI 写成 `原文；AI 初译；理想译文`（分号），同样要跳过。"""
+    rows = style.parse_triplet_text("原文；AI 初译；我的理想译文\nおはよう；早上好；早安\n")
+    assert rows == [{"jp": "おはよう", "bad_zh": "早上好", "good_zh": "早安"}]
+
+
+def test_parse_triplet_text_roundtrips_copy_format():
+    """与前端 `formatStyleExamplesForCopy()` 严格互逆（那边输出「；」三列 / 两列）。"""
+    text = "おはよう；早上好；早安\nいただきます；；我开动了\n"
+    rows = style.parse_triplet_text(text)
+    assert rows == [
+        {"jp": "おはよう", "bad_zh": "早上好", "good_zh": "早安"},
+        {"jp": "いただきます", "bad_zh": "", "good_zh": "我开动了"},
+    ]
+
+
+# --------------------------------------------------------------------------- 撤销 / 重做（T5）
+
+def test_undo_restores_deleted_example(store: Path):
+    _state, saved, _action = style.upsert_example_with_item(_example())
+    assert len(style.load_store(store)["examples"]) == 1
+    style.delete_example(saved["id"], path=store)
+    assert style.load_store(store)["examples"] == []
+
+    undone = style.undo_store(store)
+    assert undone is not None
+    assert undone["label"] == "删除 1 条样本"
+    assert [row["id"] for row in undone["store"]["examples"]] == [saved["id"]]
+    assert undone["history"]["can_undo"] is True
+    assert undone["history"]["can_redo"] is True
+
+    redone = style.redo_store(store)
+    assert redone is not None
+    assert redone["store"]["examples"] == []
+    assert style.load_store(store)["examples"] == [], "重做要真的落盘"
+
+
+def test_undo_on_empty_history_returns_none(store: Path):
+    assert style.undo_store(store) is None
+    assert style.redo_store(store) is None
+    assert style.history_state(store) == {
+        "can_undo": False,
+        "can_redo": False,
+        "undo_label": "",
+        "redo_label": "",
+    }
+
+
+def test_bump_used_and_metrics_stay_out_of_history(store: Path):
+    """自动写入不进撤销栈：否则 ⌘Z 撤到的是「命中次数 +1」。"""
+    _state, saved, _action = style.upsert_example_with_item(_example())
+    style.history.clear(store)
+    style.bump_used([saved["id"]], path=store)
+    style.record_film_metrics({"media_key": "ep", "total_cues": 10}, path=store)
+    assert style.history_state(store)["can_undo"] is False
+
+
+def test_new_operation_clears_redo_stack(store: Path):
+    _state, saved, _action = style.upsert_example_with_item(_example())
+    style.delete_example(saved["id"], path=store)
+    assert style.undo_store(store) is not None
+    assert style.history_state(store)["can_redo"] is True
+    style.upsert_example_with_item(_example(jp="別の文", good_zh="另一句"))
+    assert style.history_state(store)["can_redo"] is False, "新操作必须让重做失效"
+
+
+def test_history_keeps_only_fifty_steps(store: Path):
+    for index in range(55):
+        style.upsert_example_with_item(_example(jp=f"原文{index}", good_zh=f"译文{index}"))
+    undone = 0
+    while style.undo_store(store) is not None:
+        undone += 1
+    assert undone == style_history.MAX_STEPS, "只留最近 50 步"
+
+
+def test_batch_operations_are_single_history_step(store: Path):
+    ids = []
+    for index in range(3):
+        _state, saved, _action = style.upsert_example_with_item(
+            _example(jp=f"原文{index}", good_zh=f"译文{index}")
+        )
+        ids.append(saved["id"])
+    style.history.clear(store)
+
+    # 夹具里的样本本来就是置顶的：取消置顶才算真的改动。
+    style.set_examples_pinned(ids, False, path=store)
+    assert style.history_state(store)["undo_label"] == "批量取消置顶 3 条"
+
+    style.delete_examples(ids, path=store)
+    assert len(style.load_store(store)["examples"]) == 0
+    undone = style.undo_store(store)
+    assert undone is not None and len(undone["store"]["examples"]) == 3
+    undone = style.undo_store(store)
+    assert undone is not None and len(undone["store"]["examples"]) == 3
+    assert all(row["pinned"] for row in undone["store"]["examples"]), "一步撤销回到取消置顶前"
+
+
+def test_move_examples_is_one_step_and_counts(store: Path):
+    style.upsert_profile({"id": "pf_a", "name": "A"}, path=store)
+    _state, saved, _action = style.upsert_example_with_item(_example())
+    style.history.clear(store)
+    payload, moved = style.move_examples([saved["id"]], "pf_a", path=store)
+    assert moved == 1
+    assert payload["examples"][0]["profile"] == "pf_a"
+    undone = style.undo_store(store)
+    assert undone is not None
+    assert undone["store"]["examples"][0]["profile"] == "default"
+
+
+def test_history_is_isolated_by_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """两个库文件各有各的栈（pytest 临时路径不能互相串台）。"""
+    first = tmp_path / "a.json"
+    second = tmp_path / "b.json"
+    style.upsert_example_with_item(_example(), path=first)
+    assert style.history_state(first)["can_undo"] is True
+    assert style.history_state(second)["can_undo"] is False
+
+
+def test_profile_delete_can_be_undone(store: Path):
+    style.upsert_profile({"id": "pf_a", "name": "A"}, path=store)
+    _state, _saved, _action = style.upsert_example_with_item(_example(profile="pf_a"))
+    style.delete_profile("pf_a", path=store)
+    undone = style.undo_store(store)
+    assert undone is not None
+    assert [row["id"] for row in undone["store"]["profiles"]] == ["default", "pf_a"]
+    assert undone["store"]["examples"][0]["profile"] == "pf_a"

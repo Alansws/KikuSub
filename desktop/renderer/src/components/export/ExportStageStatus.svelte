@@ -17,6 +17,14 @@
   import { MacButton, ModalSheet, PopoverControl } from '../ui';
   import { doneHeadline, donePrimaryLabel, doneRows, doneSheetSubtitle } from '../../lib/exportDone';
   import type { ExportPlan, ExportResult } from '../../lib/api';
+  import { telemetryOf, type ExportTelemetry } from '../../lib/exportProgress';
+  import {
+    etaChipText,
+    percentText,
+    phaseText,
+    telemetryLine,
+    telemetryTooltip,
+  } from '../../lib/exportTelemetryText';
 
   let {
     plan = null,
@@ -24,8 +32,11 @@
     estimateLabel = '—',
     running = false,
     progress = 0,
+    telemetry = null,
+    pipelineInfo = '',
     stageText = '',
     etaText = '',
+    etaS = null,
     batchText = '',
     done = null,
     error = '',
@@ -33,14 +44,22 @@
     warnings = [],
     onCancel = () => {},
     onLocate = () => {},
+    onPause = () => {},
+    onResume = () => {},
   }: {
     plan?: ExportPlan | null;
     specLabel?: string;
     estimateLabel?: string;
     running?: boolean;
     progress?: number;
+    /** HandBrake 级遥测（fps / 均帧 / 倍速 / 已写体积 / 阶段 / 目标文件名）。 */
+    telemetry?: ExportTelemetry | null;
+    /** 实际编码管线（`hevc_videotoolbox · 音频直通`），悬停气泡用。 */
+    pipelineInfo?: string;
     stageText?: string;
     etaText?: string;
+    /** 剩余秒数（数值版）：行 1 的 `剩 00:31` 与 Dock 胶囊共用同一份。 */
+    etaS?: number | null;
     batchText?: string;
     done?: ExportResult | null;
     error?: string;
@@ -49,6 +68,9 @@
     warnings?: string[];
     onCancel?: () => void;
     onLocate?: () => void;
+    /** 编码中暂停（SIGSTOP）：长片遇到临时重负载时让出算力，不废掉已编部分。 */
+    onPause?: () => void;
+    onResume?: () => void;
   } = $props();
 
   let sheetOpen = $state(false);
@@ -57,6 +79,20 @@
   /** 四态：idle / running / done / error。名字不叫 `state`（会和 `$state` 撞）。 */
   const phase = $derived(error ? 'error' : done ? 'done' : running ? 'running' : 'idle');
   const warnCount = $derived(warnings.length);
+  /** 遥测缺省时给一份空读数，模板里不用到处 `?.`。 */
+  const t = $derived(telemetry ?? telemetryOf(null));
+  const percentShown = $derived(t.percentFloat > 0 ? t.percentFloat : progress);
+  const phaseShown = $derived(phaseText(t));
+  const etaChip = $derived(etaChipText(etaS));
+  const tele = $derived(telemetryLine(t));
+  const hoverDetail = $derived(
+    telemetryTooltip(t, {
+      stage: stageText,
+      target: t.targetName,
+      path: outDir,
+      pipeline: pipelineInfo,
+    }),
+  );
 </script>
 
 <div class="stage-status" data-state={phase}>
@@ -80,23 +116,51 @@
       <MacButton size="sm" variant="secondary" onclick={() => (sheetOpen = true)}>文件清单</MacButton>
     </div>
     <div class="status-line">
-      <span class="status-k">{specLabel}</span>
-      <span class="status-v mono">{estimateLabel}</span>
+      {#if pipelineInfo}
+        <!-- E6：真实管线（硬编 / 软编 / 零拷贝 / 音频直通 / 回退次数）一眼可见 -->
+        <span class="status-k">编码管线</span>
+        <span class="status-v mono" title={pipelineInfo}>{pipelineInfo}</span>
+        <span class="status-spacer"></span>
+        <span class="status-k">{specLabel}</span>
+      {:else}
+        <span class="status-k">{specLabel}</span>
+        <span class="status-v mono">{estimateLabel}</span>
+      {/if}
     </div>
   {:else if running}
+    <!-- 行 1：阶段 · 状态 · 目标文件名 | 小数百分比 · 剩余 · [暂停] [取消] -->
     <div class="status-line">
       <span class="spin"></span>
+      {#if phaseShown}<span class="status-k mono">{phaseShown}</span>{/if}
       <b class="run-title">{stageText || '正在导出…'}</b>
-      <span class="status-v mono">{progress}%</span>
-      {#if etaText}<span class="status-k">{etaText}</span>{/if}
-      {#if batchText}<span class="status-k">{batchText}</span>{/if}
+      {#if t.targetName}
+        <span class="status-v mono run-name" title={t.targetName}>{t.targetName}</span>
+      {/if}
       <span class="status-spacer"></span>
+      {#if t.paused}
+        <span class="status-k paused">已暂停</span>
+      {:else}
+        <span class="status-v mono pct" title={percentText(t.percentFloat, 2)}>
+          {percentText(percentShown)}
+        </span>
+        {#if etaChip}<span class="status-k mono">{etaChip}</span>{/if}
+      {/if}
+      {#if batchText}<span class="status-k">{batchText}</span>{/if}
+      {#if t.paused}
+        <MacButton size="sm" variant="secondary" onclick={onResume} title="接着编码，已编好的部分不会重来">
+          继续
+        </MacButton>
+      {:else}
+        <MacButton size="sm" variant="ghost" onclick={onPause} title="暂停编码（可随时继续）">暂停</MacButton>
+      {/if}
       <MacButton size="sm" variant="ghost" onclick={onCancel} disabled={stageText === '正在停止导出…'}>
         {stageText === '正在停止导出…' ? '停止中…' : '取消'}
       </MacButton>
     </div>
-    <div class="status-line">
-      <div class="run-bar"><i style="width:{Math.max(2, progress)}%"></i></div>
+    <!-- 行 2：进度条 + HandBrake 级遥测（fps · 均帧 · 倍速 · 已编/总长 · 体积） -->
+    <div class="status-line" title={hoverDetail}>
+      <div class="run-bar"><i style="width:{Math.max(2, Math.min(100, percentShown))}%"></i></div>
+      {#if tele}<span class="tele mono">{tele}</span>{/if}
     </div>
   {:else}
     <div class="status-line">
@@ -225,8 +289,39 @@
     flex: 0 0 auto;
     font-size: 12px;
   }
+  /* 行 1 的目标文件名：占剩余空间、超长省略（`title` 给全文），绝不折行。 */
+  .run-name {
+    flex: 0 1 auto;
+    max-width: 46%;
+    color: var(--ink-2);
+  }
+  /* 小数百分比与剩余时间：等宽数字，跳动时不推挤相邻元素。 */
+  .pct {
+    flex: 0 0 auto;
+    font-size: var(--fs-sm);
+    font-weight: 600;
+    color: var(--ink);
+    font-variant-numeric: tabular-nums;
+  }
+  .paused {
+    flex: 0 0 auto;
+    color: var(--warn);
+    font-weight: 600;
+  }
+  /* 行 2 遥测串：先省略体积/时长，保住 fps · 均帧 · 倍速。 */
+  .tele {
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 58%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
   .run-bar {
     flex: 1 1 auto;
+    min-width: 96px;
     height: 4px;
     border-radius: 2px;
     background: var(--well);

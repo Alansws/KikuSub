@@ -453,7 +453,7 @@ def test_import_legacy_bilingual_two_line_cue_is_split(ctx, tmp_path):
 
 
 def test_import_plain_multiline_srt_keeps_lines(ctx, tmp_path):
-    """普通 SRT 的多行 cue 不做拆分：只有 .bilingual 文件名才按双语处理。"""
+    """同语种折行的普通 SRT 不拆：双语判定看内容，不看文件名（D6/B1）。"""
     client, tmp_path = ctx
     plain = tmp_path / "episode.srt"
     plain.write_text("1\n00:00:00,000 --> 00:00:01,000\n長い行\n折り返し\n", encoding="utf-8")

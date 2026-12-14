@@ -1,7 +1,7 @@
 """core.tts：音色仓库、切片去静音、缓存与资源回收。
 
 这些用例刻意不加载 OmniVoice 模型（3GB / 十秒级），克隆推理的验收在
-`tests/test_server_tts.py` 的 `KIKUSUB_TEST_TTS_MODEL=1` 开关用例里单独跑。
+本文件的 `KIKUSUB_TEST_TTS_MODEL=1` 开关用例（`test_omnivoice_clone_roundtrip`）里单独跑。
 """
 
 from __future__ import annotations

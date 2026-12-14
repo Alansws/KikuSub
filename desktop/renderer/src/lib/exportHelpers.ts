@@ -45,6 +45,18 @@ export interface ExportUiState {
   exportSrt: boolean;
   writeChapters: boolean;
   splitByChapter: boolean;
+  /** 输出文件名（E5）；空 = 默认模板。 */
+  outputName: string;
+  /** 帧率策略（E8）：source / cap_30 / cap_24 / 30 / 60。 */
+  fpsMode: string;
+  /** 固定帧率（E8）。 */
+  cfr: boolean;
+  /** 容器（E9）：auto / mp4 / mkv。 */
+  container: string;
+  /** 音轨（E9）：auto / all / none / 流序号。 */
+  audioTrack: string;
+  /** 音频编码（E9）：auto / aac192 / aac128 / none。 */
+  audioCodec: string;
   outDir: string;
   style: SubtitleStylePayload;
   clip: ClipScope;
@@ -289,6 +301,12 @@ export function buildExportJobPayload(mediaId: string, state: ExportUiState): Ex
       chapter_id: segment.chapterId,
     })),
     out_dir: state.outDir,
+    output_name: state.outputName,
+    fps_mode: state.fpsMode,
+    cfr: state.cfr,
+    container: state.container,
+    audio_track: state.audioTrack,
+    audio_codec: state.audioCodec,
     style: state.style,
   };
 }

@@ -43,7 +43,15 @@
   import { confirmSheet } from '../lib/confirmSheet.svelte';
   import { type AlignStats, alignDoneText } from '../lib/transcribeJob';
   import { vocalSeparation } from '../lib/vocalSeparation.svelte';
-  import { tick } from 'svelte';
+  import { glossary, loadGlossary, openGlossary } from '../lib/glossary.svelte';
+  import { tick, untrack } from 'svelte';
+
+  // 进转写页拉一次词表：入口胶囊上的「已定 N 个专名」必须是真的，不是点了才算。
+  // 函数内部状态读取全在 untrack 里（2026-12-14 T1：否则与其它页互相唤醒）。
+  $effect(() => {
+    void app.media?.id;
+    untrack(() => void loadGlossary());
+  });
 
   let { engine = $bindable('whisper') }: { engine?: string } = $props();
 
@@ -649,6 +657,23 @@
               <span>首次使用会先下载 {currentEngine.approx_label}；下载完成后自动开始，期间可取消。</span>
             </div>
           {/if}
+
+          <!--
+            专名热词入口（2026-12-13 Q1-S3）：词表里 `asr_hint=True` 的规范写法
+            会作为 ASR 热词偏置的来源。这里只显示「本片/本系列已定几个专名」，
+            **不改任何转写参数**——偏置是否真正生效由 Q1-S4 的 A/B 实测决定。
+          -->
+          <InsetRow
+            label="专名词表"
+            sublabel={glossary.entries.length
+              ? `本片已定 ${glossary.entries.length} 个专名，可作 ASR 热词`
+              : '先定人名，转写时才能按规范写法偏置'}
+          >
+            <MacButton variant="secondary" size="sm" onclick={() => openGlossary('discover')}>
+              <Icon name="book" size={11} />
+              {glossary.entries.length ? '维护词表' : '发现人名'}
+            </MacButton>
+          </InsetRow>
         </InsetGroup>
 
         {#if transcribeTask.target === 'both'}

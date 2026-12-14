@@ -32,6 +32,11 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
+try:
+    from tools.kikusub import cmd_rescue as _cmd_rescue_mod
+except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻结态回退同级导入
+    import cmd_rescue as _cmd_rescue_mod  # type: ignore[no-redef]
+
 DEFAULT_TIMEOUT = 30.0
 JOB_TIMEOUT = 1800.0
 
@@ -1023,102 +1028,30 @@ def _poll_job(
 
 
 def cmd_listen(client: Client, args) -> dict:
-    snapshot = client.get("/api/cues")
-    cues = snapshot.get("cues") or []
-    index = int(args.index)
-    if index < 1 or index > len(cues):
-        raise CliError(f"第 {index} 句不存在（共 {len(cues)} 条）")
-    cue = cues[index - 1]
-    engine = args.engine or _default_engine(client)
-    body = {
-        "media_id": (client.get("/api/session").get("media") or {}).get("id") or "",
-        "kind": "compare",
-        "engine": engine,
-        "separate_vocals": bool(args.separate),
-        "ranges": [
-            {
-                "index": index - 1,
-                "start": float(cue["start"]),
-                "end": float(cue["end"]),
-                "prev_end": float(cues[index - 2]["end"]) if index > 1 else None,
-                "next_start": float(cues[index]["start"]) if index < len(cues) else None,
-            }
-        ],
-    }
-    if not body["media_id"]:
-        raise CliError("当前会话没有绑定媒体")
-    job = client.post("/api/jobs", body, actor_label=f"重听第 {index} 条")
-    job_id = str(job.get("id") or "")
-    if not job_id:
-        raise CliError("服务端没有返回任务 id")
-    state = _poll_job(
+    return _cmd_rescue_mod.run_listen(
         client,
-        job_id,
-        timeout=float(args.timeout),
-        quiet=bool(args.json),
-        action_name="重听",
+        args,
+        cli_error=CliError,
+        default_engine=_default_engine,
+        poll_job=_poll_job,
+        redact_text_meta=_redact_text_meta,
+        tc=_tc,
+        json_out=_json_out,
     )
-    result = state.get("result") or {}
-    text = ""
-    for item in result.get("texts") or []:
-        if int(item.get("index", -1)) == index - 1:
-            text = str(item.get("text") or "")
-            break
-    sensitive = client.is_sensitive()
-    if sensitive:
-        payload = {
-            "mode": "sensitive",
-            "redacted": True,
-            "cue": {
-                "i": index,
-                "start": cue["start"],
-                "end": cue["end"],
-                "char_count": _redact_text_meta(cue.get("text")),
-            },
-            "listen": {
-                "engine": result.get("engine") or engine,
-                "engine_name": result.get("engine_name") or engine,
-                "separate": bool(result.get("separate")),
-                "char_count": _redact_text_meta(text),
-                "changed": str(cue.get("text") or "").strip() != text.strip(),
-                "elapsed": result.get("elapsed"),
-            },
-        }
-    else:
-        payload = {
-            "cue": {
-                "i": index,
-                "start": cue["start"],
-                "end": cue["end"],
-                "text": cue.get("text"),
-            },
-            "listen": {
-                "engine": result.get("engine") or engine,
-                "engine_name": result.get("engine_name") or engine,
-                "separate": bool(result.get("separate")),
-                "text": text,
-                "elapsed": result.get("elapsed"),
-            },
-        }
-    if args.json:
-        _json_out(payload)
-        return payload
-    print(
-        f"第 {index} 句  {_tc(cue['start'])} → {_tc(cue['end'])}"
-        + ("  ·  [敏感脱敏]" if sensitive else "")
+
+
+def cmd_rescue(client: Client, args) -> dict:
+    return _cmd_rescue_mod.run_rescue(
+        client,
+        args,
+        cli_error=CliError,
+        current_engine_key=_current_engine_key,
+        poll_job=_poll_job,
+        redact_text_meta=_redact_text_meta,
+        tc=_tc,
+        range_with_tc=_range_with_tc,
+        json_out=_json_out,
     )
-    mode = "分离人声" if payload["listen"]["separate"] else "原声"
-    if sensitive:
-        print(f"当前    [已脱敏 · {payload['cue']['char_count']}字]")
-        print(
-            f"重听    [{payload['listen']['engine_name']} · {mode}] "
-            f"[已脱敏 · {payload['listen']['char_count']}字 · "
-            f"{'有变化' if payload['listen']['changed'] else '一致'}]"
-        )
-    else:
-        print(f"当前    {cue.get('text') or '—'}")
-        print(f"重听    [{payload['listen']['engine_name']} · {mode}] {text or '—'}")
-    return payload
 
 
 def cmd_retry(client: Client, args) -> dict:
@@ -2774,7 +2707,9 @@ def cmd_local_llm(client: Client, args) -> dict:
             "end": end,
             "apply": bool(getattr(args, "apply", False)),
             "prefix": str(getattr(args, "prefix", "") or ""),
-            "max_vlm_calls": int(getattr(args, "max_vlm_calls", 6)),
+            "max_vlm_calls": int(getattr(args, "max_vlm_calls", 0)),
+            "replace_empty_cues": not bool(getattr(args, "no_replace_empty", False)),
+            "allow_vision_only_fallback": not bool(getattr(args, "no_vision_fallback", False)),
             "max_edge": int(getattr(args, "max_edge", 1280)),
             "step_s": float(getattr(args, "step_s", 0.5)),
             "resolve_handoff": not bool(getattr(args, "no_resolve_handoff", False)),
@@ -2805,6 +2740,14 @@ def cmd_local_llm(client: Client, args) -> dict:
             f"发现 {payload.get('found', 0)} 条 · {applied_tag} · "
             f"VLM {payload.get('vlm_calls', 0)} 次 · {payload.get('elapsed_ms', 0)}ms）"
         )
+        if payload.get("vision_runs"):
+            print(f"  Apple Vision 切出 {payload.get('vision_runs')} 段文字卡")
+        if payload.get("replaced_empty_cues"):
+            print(f"  已原地替换空占位字幕块：{payload.get('replaced_empty_cues')} 个")
+        if payload.get("truncated_by_budget"):
+            print("  ⚠ 已达单次 VLM 调用上限，后半段文字卡未精校（缩小区间可补提）")
+        if payload.get("vlm_verified") is False:
+            print("  ⚠ 未经本机多模态模型精校（Apple Vision 多帧共识直接出条）")
         if payload.get("handoff_resolved"):
             print(f"  已自动消化人耳交接：{payload.get('handoff_resolved')} 项")
         for seg in payload.get("segments") or []:
@@ -5045,6 +4988,14 @@ def build_parser() -> argparse.ArgumentParser:
     retry.add_argument("--timeout", type=float, default=JOB_TIMEOUT, help="等待秒数")
     retry.set_defaults(func=cmd_retry)
 
+    _cmd_rescue_mod.register_rescue_parser(
+        sub,
+        child,
+        parse_timecode=parse_timecode,
+        job_timeout=JOB_TIMEOUT,
+        func=cmd_rescue,
+    )
+
     propose = sub.add_parser("propose", parents=[child], help="提交审阅提案（支持 --apply 自动打检查点并直接生效）")
     propose_sub = propose.add_subparsers(dest="kind", required=True)
 
@@ -5208,13 +5159,15 @@ def build_parser() -> argparse.ArgumentParser:
     llm_ocr = llm_sub.add_parser(
         "vision-ocr",
         parents=[child],
-        help="本机高清单帧画面文字（On-Screen Text）边界定位与 OCR 入轨",
+        help="画面文字（On-Screen Text）多段定位与 OCR 入轨：动态实拍镜头里连续多张解说卡也能切出各自的出现/隐藏时间",
     )
     llm_ocr.add_argument("--from", dest="start", type=parse_timecode, required=True, help="起始时间（秒或 MM:SS）")
     llm_ocr.add_argument("--to", dest="end", type=parse_timecode, required=True, help="结束时间（秒或 MM:SS）")
     llm_ocr.add_argument("--apply", action="store_true", help="将识别出的画面文字安全插入字幕轨（单步可撤销，译文保序）")
     llm_ocr.add_argument("--prefix", default="", help="可选条目前缀（默认留空纯文本，如 '【画面】'）")
-    llm_ocr.add_argument("--max-calls", dest="max_vlm_calls", type=int, default=6, help="最大本机 VLM 调用次数（1–12，默认 6）")
+    llm_ocr.add_argument("--max-calls", dest="max_vlm_calls", type=int, default=0, help="本机 VLM 调用上限（0=自动按文字卡数分配，上限 24；默认 0）")
+    llm_ocr.add_argument("--no-replace-empty", action="store_true", help="不把选区内空占位字幕块原地替换成识别结果（默认替换）")
+    llm_ocr.add_argument("--no-vision-fallback", action="store_true", help="本机模型不可用时直接报错，不用 Apple Vision 多帧共识兜底")
     llm_ocr.add_argument("--max-edge", type=int, default=1280, help="单帧高清 OCR 最长边像素（320–1920，默认 1280）")
     llm_ocr.add_argument("--step", dest="step_s", type=float, default=0.5, help="帧差缩略图采样步长（秒，默认 0.5）")
     llm_ocr.add_argument("--no-resolve-handoff", action="store_true", help="入轨时不自动消化重叠的视觉/静音人耳交接项")

@@ -45,6 +45,13 @@
 
 ---
 
+### 3.6 专名词表：一张卡、三条通道（2026-12-13 Q1）
+
+按**实体卡**存储（`GlossaryEntity`），注入按通道投影（`project_entities(kind=…)` 是唯一实现）：
+`asr` 只给 `canonical`（送别名等于教模型认错词）；`translate` 给 `canonical` + 残余 `aliases`
+→ `target`；`polish` / `reshape` 只给 `aliases → canonical`，**绝不出现中文 `target`**。
+设计与实测见清单 Q1.4.5，回归在 `tests/test_glossary*.py`。
+
 ### 3.7 提案链路的三条铁律（细则见 §0.1 / §0.2）
 
 - **时间码由结构保证**：提案里只有 `{i, text}`，`start/end` 一律取自当前 `review_cues`（D-1）。
@@ -190,7 +197,8 @@
   能匹配到覆盖率 ≥85%、两端不出章 +2s 的章节时**用章节名**（用户看到的是「章节三」，
   不是「35:58–55:31」）。B 盖住整片时默认仍是全片。
 - **统计与徽标只算当前范围**：`GET /api/alt-review?scope=auto|all|b|ch:<id>` 先切片
-  再对齐，`stats.a_count / b_count / badge` 都是范围口径；响应新增 `scope`
+  再对齐，`stats.a_count / b_count / badge` 都是范围口径（`badge` 自 2026-12-12 起是
+  **待复核区段数**，见 双引擎复核需求 §S7）；响应新增 `scope`
   （含 `options` / `hidden_a` / `hidden_b` / `would_trim` / `replace_mode` /
   `replace_count`）、`total_a`、`total_b`。**范围只影响对齐与统计**，`cues` 永远是整份 B
   （切范围不必重拉）。
@@ -675,46 +683,47 @@
 > 它与个人词库（`core/lexicon.py`）**完全分离**：个人词库已退出提示词链路，只给人看；
 > 本库只服务翻译出口。
 
-- **落盘**：`core/translation_style.py`，路径 `~/Library/Application Support/KikuSub/
-  translation_style.json`（`paths.STYLE_MEMORY_PATH`，`KIKUSUB_STYLE_MEMORY_PATH`
-  可覆盖），0600 + 非空 `.bak` 滚动备份 + 模块锁 + 原子写。schema v1：
-  `profiles`（id / name / description / max_inject / max_pinned）、`examples`
-  （jp / bad_zh / good_zh / reason / terms / pinned / source / used_count / 时间戳）、
-  `term_prefs`（jp → prefer / avoid[]）、`film_metrics`（media_key + pass_rate）。
-- **采集口径 `ai_initial`**：`Session.TranslationTrack` 新增逐条对齐的 `ai_initial`
-  （与 `texts` 等长；旧快照缺字段时整段丢弃而不是错位）。写入时机：整轨 AI 应用 /
-  粘贴外部译稿 / **双语字幕导入**（`set_translation(ai_initial=texts)`）、补译回填与
-  提案应用（`ai_indices = 写入下标`）。**人工单句 `patch_translation` 永不覆盖它**；删除 /
-  插入 / 切割 / 合并 / 局部重转（`remap_track`）/ 工作区快照都同步搬移长度。
-- **差异候选**：`extract_diff_candidates(cues, ai_initial, current_texts, existing)`。
-  只改标点 / 空格的不算；已入库的同一对跳过；未译的位置跳过；按「改动幅度 + 可读性」
-  排序，并算本片一次性通过率 `accepted / with_ai`。响应带 `media_key/name`，收割抽屉
-  入库时一起写 `film_metrics`。
+- **落盘**：`core/translation_style.py`，`paths.STYLE_MEMORY_PATH`（`KIKUSUB_STYLE_MEMORY_PATH`
+  可覆盖），0600 + 非空 `.bak` 滚动备份 + 模块锁 + 原子写。schema v1：`profiles`
+  （id / name / description / max_inject / max_pinned / **inherit_default**）、`examples`
+  （jp / bad_zh / good_zh / reason / terms / pinned / source / used_count）、`term_prefs`、
+  `film_metrics`。
+- **采集口径 `ai_initial`**：`Session.TranslationTrack` 的逐条对齐 `ai_initial`（与 `texts`
+  等长；旧快照缺字段时整段丢弃而不是错位）。写入时机：整轨 AI 应用 / 粘贴外部译稿 /
+  双语字幕导入 / 补译回填。**人工单句 `patch_translation` 永不覆盖**。
+- **差异候选**：`extract_diff_candidates(cues, ai_initial, current_texts, existing)`。只改
+  标点 / 空格的不算；已入库的跳过；未译的跳过；按「改动幅度 + 可读性」排序，并算通过率。
 - **动态召回 `select_for_batch(batch_jp, profile, max_total=12, max_pinned=5,
-  max_chars=1600)`**：① 黄金置顶先占位（默认 ≤5）；② `term_prefs` 假名折叠后命中
-  即进「词汇偏好」小节；③ 其余按「词锚点 5.0 / 汉字·片假名词根重叠 3.0 / 字符 2·3-gram
-  1.5 / 反例丰富度 0.5」打分；④ 全程硬截断条数与字符数，超出时 `truncated=true`。
+  max_chars=1600)`**：① 黄金置顶先占位（≤5）；② `term_prefs` 假名折叠后命中即进「词汇偏好」
+  小节；③ 其余按「词锚点 5.0 / 汉字·片假名词根重叠 3.0 / 字符 2·3-gram 1.5 / 反例丰富度
+  0.5」打分；④ 硬截断条数与字符数。
 - **示范块 `format_style_block()`**：标题「【翻译风格校准示例」+ 词汇偏好行 +
-  编号的 `原文 / ✕ 避免 / ✓ 理想 / 备注`。手动提示词通道支持模板里写
-  `{{STYLE_EXAMPLES}}`；没写占位符时附在提示词末尾（不进 JSON 键）。自动 API 翻译
-  在**每块**的 user 消息后附本块动态召回（`core/ai_translate._run_chunk`），
+  编号的 `原文 / ✕ 避免 / ✓ 理想 / 备注`。手动通道支持模板里写 `{{STYLE_EXAMPLES}}`；
+  没写占位符时附在末尾。自动 API 翻译在**每块**的 user 消息后附本块动态召回，
   润色出口不注入（不串题材）。
 - **接口** `server/routes_style_memory.py`：`GET /api/style-memory`（全量 + `stats`）、
   examples / profiles / term-prefs 增删改与 `/pin`、`POST /import`、`GET /candidates`、
-  `POST /preview-match`（预览条数 / 字符 / 命中项，**不推进 `used_count`**）、
-  `POST /distill-prompt`、`POST /film-metrics`、`GET /export?format=json|tsv|md`（只回路径与条数）。
+  `POST /preview-match`（**不推进 `used_count`**）、`POST /distill-prompt`、`POST /distill-local`、
+  `POST /mine`、`POST /batch-move`、`POST /dedupe`、`POST /film-metrics`、`GET /export`。
 
   **写入回执（W2-1）**：`POST /examples` 由 `upsert_example_with_item()` 直接返回本次落盘的
   那一行 + `action: created|updated`，**禁止再按 `fold()` 反查**；`fold()` 必须与 `_clip()`
-  同源（NFKC + 连续空白折叠），否则双空格 / Tab / 换行的原文会反查失败 → 前端静默失败。
-  `used_count` 只在真发翻译请求（`run_translate` 校验通过后 `bump_used()`）时推进。
-- **蒸馏 `build_distill_prompt()`**：打包当前分组样本 + 词偏好 + 用户 V1 提示词，
-  要求外部模型输出「硬性用词对照表 / 3–5 条具体避坑规则 / 融合后的 V2 全文」。
-  界面一键复制去外部模型，产出的 V2 存进「提示词库 → 翻译」，完成
-  「单句纠偏 → Few-Shot → 规则蒸馏升级模板 → 下一片通过率跃升」的闭环。
-- **界面入口**：一级页「风格校准」、翻译页下拉 +「收割差异」、核对台译文标题栏
-  「记入风格校准」（**有原文就常驻**，`ai_initial` 为空也能收）、右键菜单同名项、收割抽屉、
-  蒸馏弹窗。预填两种情形与列表口径（`updated_at` 降序 / 搜索 / 分段 / 近重复）见
-  [review-console.md §3.4.34](review-console.md) 与 `lib/styleList.ts`。
-- **回归**：`tests/test_{translation_style,server_style_memory}.py`、
-  `desktop/test/styleList.test.mjs`、`tools/shots/{verify,capture}_style_memory*.mjs`。
+  同源，否则双空格 / Tab / 换行的原文会反查失败 → 前端静默失败。
+- **蒸馏 `build_distill_prompt()`**：打包当前分组样本 + 词偏好 + 用户 V1 提示词，要求外部
+  模型输出「硬性用词对照表 / 3–5 条避坑规则 / 融合后的 V2 全文」。V2 存进「提示词库 → 翻译」。
+- **界面入口**：一级页「风格校准」、翻译页下拉 +「收割差异」、核对台「记入风格校准」
+  （**有原文就常驻**）、右键菜单同名项、收割抽屉、蒸馏弹窗。列表口径见
+  [review-console.md §3.4.34](review-console.md)。
+- **全链路通电 + 挖矿 + 分组隔离 + 本机蒸馏（2026-12-13，Q2-S4/S5/S6）**：
+  此前 52 条真实样本 `used_count` **全部为 0**（本地短批通道根本没有 `style_profile`）。
+  十条不可退让条款（实测数字见 [2026-12-13 清单 §Q2.4.5](../archive/2026-12-13-跨会话问题调研与待执行清单.md)）：
+  ① **固定与动态必须分处两地**（固定进 system 吃 KV Prefix Cache，动态进 user 消息）；②
+  **本地短批预算按上下文档位裁剪**（2048 → 3 条/400 字）；
+  ③ **单句补译的示范必须极少**（≤ 2 条 / 400 字）；④ **两条出口共用一份拼装与记账**；
+  ⑤ **前端三态**（`''` 自动跟随 / `'off'` 显式关 / 分组 id）；⑥ **挖矿只建议**；
+  ⑦ **分组默认不继承 default**（`inherit_default` 默认 `False`，**老 JSON 缺键时同样按强隔离
+  处理**——缺键当继承等于开后门）；⑧ **本机蒸馏三条硬约束**（发请求前拒绝非回环地址 / 回包
+  不合规降级安全 / 结果只是草稿）；⑨ **通过率要自动记**；⑩ **改原文要联动**（只同步 `jp`，
+  不动用户写的译文）。
+
+- **回归**：`tests/test_{translation_style,translation_style_mine,style_distill_local,server_style_memory}.py`。

@@ -13,13 +13,33 @@
  * 它是会话快照的一部分，不需要额外请求。
  */
 
-import { api, type StyleCandidate, type StyleExample, type StyleProfile, type StyleStats, type StyleTermPref } from './api';
+import {
+  api,
+  type StyleCandidate,
+  type StyleExample,
+  type StyleProfile,
+  type StyleStats,
+  type StyleTermPref,
+} from './api';
+import { loadPrompts, prompts, promptSelectedId } from './promptStore.svelte';
+import {
+  createPromptTemplate,
+  savePromptTemplate,
+  selectPromptTemplate,
+} from './promptStore.svelte';
 import { app, play, toast, translationAt, updateTranslation } from './store.svelte';
 import {
+  formatStyleExamplesForCopy,
+  idsInRange,
+  normalizeForMatch,
+  selectAllState,
   styleListRows,
+  type StyleCopyRow,
   type StyleFilterKey,
   type StyleSortKey,
 } from './styleList';
+// `StyleHistory` 直接从接口模块取：`api.ts` 顶在行数预算上，再导一个类型就得加行。
+import type { StyleHistory } from './styleMemoryApi';
 
 export interface StyleDraft {
   id: string;
@@ -55,6 +75,22 @@ function emptyDraft(profile = 'default'): StyleDraft {
     source: '',
     profile,
   };
+}
+
+/**
+ * 一条词偏好建议（本机直跑蒸馏的草稿行用）。
+ *
+ * `support` / `example_ids` 是可选的：本机蒸馏没有「出现 N 次」这个概念，只有
+ * 后端挖矿接口（`/api/style-memory/mine`）会给。挖矿的 UI 已在 2026-12-14 移除，
+ * 但接口与类型保留——本机蒸馏仍按这个形状回传草稿。
+ */
+export interface MineTermPref {
+  jp: string;
+  prefer: string;
+  avoid: string[];
+  support?: number;
+  example_ids?: string[];
+  requires_review: boolean;
 }
 
 interface StyleState {
@@ -108,6 +144,32 @@ interface StyleState {
   distillBusy: boolean;
   distillPrompt: string;
   distillCount: number;
+  /** 蒸馏时自动带入的翻译模板名（空串 = 用户自己粘的正文 / 不附模板）。 */
+  distillTemplate: string;
+  /** 蒸馏打包的分组（默认当前分组；可在弹窗里改）。 */
+  distillProfile: string;
+  /** 该分组的显示名（服务端回传；弹窗统计行与模板命名用）。 */
+  distillProfileName: string;
+  /** 是否把「通用默认」分组一起打包（默认关：只提炼当前分组的语感）。 */
+  distillIncludeDefault: boolean;
+  /** 作为 V1 基准的翻译模板 id（`__none__` = 只提炼规则、不附原模板）。 */
+  distillTemplateId: string;
+  /** 本次打包进去的词偏好条数（弹窗顶部统计行用）。 */
+  distillTermPrefCount: number;
+  /** 基准模板正文：回写时校验占位符的对照物。 */
+  distillBaseContent: string;
+  /** 批量分组迁移的选中集合。 */
+  selectedIds: string[];
+  /** ⇧ 连选的锚点（上一次普通勾选 / 连选落点的那一行 id）。 */
+  lastSelectedId: string;
+  /** 撤销 / 重做状态（服务端每个写接口都回，按钮禁用态只读它）。 */
+  history: StyleHistory;
+  movingProfile: string;
+  /** 本机直跑蒸馏的草稿（S-B6）：勾中的才写进库。 */
+  distillLocalBusy: boolean;
+  distillPrefs: MineTermPref[];
+  distillRules: string[];
+  distillError: string;
   /** 批量导入弹窗。 */
   importOpen: boolean;
   importText: string;
@@ -139,7 +201,7 @@ export const styleMemory = $state<StyleState>({
   harvestPass: { total: 0, with_ai: 0, accepted: 0, edited: 0, pass_rate: 0 },
   harvestSelected: [],
   harvestProfile: 'default',
-  harvestMediaName: '', 
+  harvestMediaName: '',
   previewOpen: false,
   previewBusy: false,
   previewCount: 0,
@@ -152,17 +214,40 @@ export const styleMemory = $state<StyleState>({
   distillBusy: false,
   distillPrompt: '',
   distillCount: 0,
+  distillTemplate: '',
+  distillProfile: '',
+  distillProfileName: '',
+  distillIncludeDefault: false,
+  distillTemplateId: '',
+  distillTermPrefCount: 0,
+  distillBaseContent: '',
+  selectedIds: [],
+  lastSelectedId: '',
+  history: { can_undo: false, can_redo: false, undo_label: '', redo_label: '' },
+  movingProfile: '',
+  distillLocalBusy: false,
+  distillPrefs: [],
+  distillRules: [],
+  distillError: '',
   importOpen: false,
   importText: '',
   importing: false,
   exporting: false,
 });
 
-/** 当前分组下的样例（`default` 分组同时收编未分组的老数据）。 */
+/**
+ * 当前分组下的样例——**严格等于**当前分组（2026-12-14 / T2）。
+ *
+ * 旧实现写死 `row.profile === active || row.profile === 'default'`：新建一个空分组，
+ * 列表里立刻出现全部 `default` 条目，而且它们的 `id` 与 default 里那几条**完全相同**
+ * ——在新分组里删一条，删掉的是 default 里的原数据。用户看到的是「新建的分组继承了
+ * 默认库」，删一条还连坐两边。
+ *
+ * 需要看「通用默认 + 本分组」时不该改这里，而是把条目**真的**移进这个分组
+ * （批量条「移到分组」），或者给分组打开 `inherit_default`（召回侧的口径）。
+ */
 export function activeExamples(): StyleExample[] {
-  return styleMemory.examples.filter(
-    (row) => row.profile === styleMemory.active || row.profile === 'default',
-  );
+  return styleMemory.examples.filter((row) => row.profile === styleMemory.active);
 }
 
 /**
@@ -192,9 +277,7 @@ export function setStyleQuery(query: string): void {
 }
 
 export function activeTermPrefs(): StyleTermPref[] {
-  return styleMemory.term_prefs.filter(
-    (row) => row.profile === styleMemory.active || row.profile === 'default',
-  );
+  return styleMemory.term_prefs.filter((row) => row.profile === styleMemory.active);
 }
 
 export function activeProfileName(): string {
@@ -207,12 +290,14 @@ function applyPayload(data: {
   term_prefs?: StyleTermPref[];
   active_profile?: string;
   stats?: StyleStats;
+  history?: StyleHistory;
 }) {
   if (data.profiles) styleMemory.profiles = data.profiles;
   if (data.examples) styleMemory.examples = data.examples;
   if (data.term_prefs) styleMemory.term_prefs = data.term_prefs;
   if (data.active_profile) styleMemory.active = data.active_profile;
   if (data.stats) styleMemory.stats = data.stats;
+  if (data.history) styleMemory.history = data.history;
 }
 
 export async function loadStyleMemory(force = false): Promise<void> {
@@ -225,6 +310,7 @@ export async function loadStyleMemory(force = false): Promise<void> {
     styleMemory.term_prefs = data.term_prefs;
     styleMemory.active = data.active_profile || 'default';
     styleMemory.stats = data.stats;
+    styleMemory.history = data.history ?? styleMemory.history;
     styleMemory.loaded = true;
   } catch (err) {
     toast((err as Error).message, 'error');
@@ -236,6 +322,9 @@ export async function loadStyleMemory(force = false): Promise<void> {
 export function setActiveStyleProfile(id: string): void {
   if (!id) return;
   styleMemory.active = id;
+  // 选中集合是按「上一个分组的可见列表」勾出来的：切组后必须清空，
+  // 否则批量删除 / 移动会作用到已经看不见的样本上（T2/T4）。
+  styleMemory.selectedIds = [];
 }
 
 function toCard(draft: StyleDraft): Partial<StyleExample> {
@@ -352,6 +441,34 @@ export async function copyStyleEntry(row: StyleExample): Promise<void> {
   }
 }
 
+/**
+ * 把一批样本写成「原文；AI 初译；理想译文」并放到剪贴板（2026-12-14 / T3）。
+ *
+ * 格式与后端 `parse_triplet_text()` 严格互逆（实现见 `lib/styleList.ts`），
+ * 所以「复制出去 → 外部 AI 挑几条 → 粘回『粘贴导入』」是一个闭环，
+ * 中间不需要手工清洗。
+ */
+export async function copyStyleRows(rows: StyleCopyRow[], okText: string): Promise<void> {
+  const text = formatStyleExamplesForCopy(rows);
+  if (!text) {
+    toast('没有可复制的内容（原文与理想译文都不能空着）', 'warn');
+    return;
+  }
+  try {
+    if (window.kikusub?.writeClipboard) await window.kikusub.writeClipboard(text);
+    else await navigator.clipboard.writeText(text);
+    toast(okText);
+  } catch (err) {
+    toast((err as Error).message, 'error');
+  }
+}
+
+/** 复制当前可见列表（筛选 / 搜索之后看到的那一批）。 */
+export async function copyVisibleExamples(): Promise<void> {
+  const rows = visibleStyleExamples();
+  await copyStyleRows(rows, `已复制当前列表 ${rows.length} 条`);
+}
+
 export async function deleteStyleEntry(id: string): Promise<void> {
   try {
     const data = await api.deleteStyleExample(id);
@@ -375,19 +492,33 @@ export async function toggleStylePinned(example: StyleExample): Promise<void> {
 
 /* ---------------------------------------------------------------- 分组 / 词偏好 */
 
+/**
+ * 新建分组。
+ *
+ * 单飞锁：`StyleMemoryView` 里回车与失焦会各调一次（回车后输入框被卸载 → `blur`），
+ * 没有锁就会并发两个 `POST`，后端即便按名字去重也白做一次写盘 + 备份。
+ */
+let profileSaving = false;
+
 export async function createStyleProfile(name: string): Promise<boolean> {
   const value = String(name || '').trim();
   if (!value) return false;
+  if (profileSaving) return false;
+  profileSaving = true;
   try {
     const data = await api.saveStyleProfile({ name: value });
     styleMemory.profiles = data.profiles;
     styleMemory.stats = data.stats;
-    const created = data.profiles[data.profiles.length - 1];
+    // 以服务端回传的那一条为准：同名分组被幂等复用时它不在末尾，
+    // 老实现取 `profiles[length - 1]` 会把 active 指到一个不是刚建的分组上。
+    const created = data.profile ?? data.profiles[data.profiles.length - 1];
     if (created) styleMemory.active = created.id;
     return true;
   } catch (err) {
     toast((err as Error).message, 'error');
     return false;
+  } finally {
+    profileSaving = false;
   }
 }
 
@@ -529,12 +660,27 @@ export async function saveStyleCapture(): Promise<boolean> {
 
 /* ---------------------------------------------------------------- 全片收割 */
 
-export async function openStyleHarvest(): Promise<void> {
+/**
+ * 打开收割抽屉（2026-12-14 / T3 重做）。
+ *
+ * 三条与旧实现的差别：
+ *
+ * 1. **候选按目标分组去重**（`profile`），不是全库——新分组里收割与 default
+ *    相同的一句不该被当成「已入库」直接消失；
+ * 2. **全量**（`maxItems = 0`）：旧实现固定 60 条，400 句的片子永远收不全；
+ * 3. **默认全选**（旧实现只勾前 15 条，用户以为「收割完了」，实际只收了 15 条）。
+ */
+export async function openStyleHarvest(profile = ''): Promise<void> {
   styleMemory.harvestOpen = true;
+  styleMemory.harvestProfile = profile || styleMemory.active || 'default';
+  await reloadStyleHarvest();
+}
+
+/** 按当前目标分组重拉候选（切分组 / 新建分组 / 入库后都走它）。 */
+export async function reloadStyleHarvest(): Promise<void> {
   styleMemory.harvestLoading = true;
-  styleMemory.harvestProfile = styleMemory.active;
   try {
-    const data = await api.styleCandidates(app.trackLang);
+    const data = await api.styleCandidates(app.trackLang, styleMemory.harvestProfile, 0);
     styleMemory.harvestCandidates = data.candidates;
     styleMemory.harvestPass = {
       total: data.total,
@@ -543,11 +689,12 @@ export async function openStyleHarvest(): Promise<void> {
       edited: data.edited,
       pass_rate: data.pass_rate,
     };
-    styleMemory.harvestSelected = data.candidates.slice(0, 15).map((row) => row.index);
+    styleMemory.harvestSelected = data.candidates.map((row) => row.index);
     styleMemory.harvestMediaName = data.media_name || '';
   } catch (err) {
     toast((err as Error).message, 'error');
     styleMemory.harvestCandidates = [];
+    styleMemory.harvestSelected = [];
   } finally {
     styleMemory.harvestLoading = false;
   }
@@ -557,45 +704,115 @@ export function closeStyleHarvest(): void {
   styleMemory.harvestOpen = false;
 }
 
+/** 换目标分组：候选要按新分组重新算「哪些已经入库了」。 */
+export async function setHarvestProfile(id: string): Promise<void> {
+  const next = String(id || '').trim();
+  if (!next || next === styleMemory.harvestProfile) return;
+  styleMemory.harvestProfile = next;
+  await reloadStyleHarvest();
+}
+
+/**
+ * 在收割抽屉里直接新建一个空分组并切过去（「这部片单独一个语感」的入口）。
+ *
+ * 不新建分组的话，用户得先关掉抽屉、去顶栏建组、再回来收割——那条路径上
+ * 90% 的人会把样本收进 `default`，之后再想拆开就要靠批量迁移。
+ */
+export async function createHarvestProfile(name: string): Promise<boolean> {
+  const value = String(name || '').trim();
+  if (!value) return false;
+  try {
+    const data = await api.saveStyleProfile({ name: value });
+    styleMemory.profiles = data.profiles;
+    const created = data.profile ?? data.profiles[data.profiles.length - 1];
+    if (!created) return false;
+    styleMemory.harvestProfile = created.id;
+    await reloadStyleHarvest();
+    toast(`已新建分组「${created.name}」，收割会直接收进这里`);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
 export function toggleHarvestIndex(index: number): void {
   styleMemory.harvestSelected = styleMemory.harvestSelected.includes(index)
     ? styleMemory.harvestSelected.filter((item) => item !== index)
     : [...styleMemory.harvestSelected, index];
 }
 
-/** 批量入库选中句 + 记本片通过率（一次操作，失败逐条提示）。 */
-export async function saveStyleHarvest(): Promise<number> {
-  const chosen = styleMemory.harvestCandidates.filter((row) =>
+/** 全选 / 取消全选（抽屉顶部那颗按钮；默认已经是全选）。 */
+export function selectAllHarvest(all: boolean): void {
+  styleMemory.harvestSelected = all ? styleMemory.harvestCandidates.map((row) => row.index) : [];
+}
+
+function harvestRows(): StyleCopyRow[] {
+  return styleMemory.harvestCandidates.filter((row) =>
     styleMemory.harvestSelected.includes(row.index),
   );
+}
+
+/**
+ * 批量入库选中句 + 记本片通过率：**一次请求 = 一次写盘 = 一步撤销**。
+ *
+ * 旧实现 `for (const row of chosen) await saveStyleEntry(...)`：收 40 条就是 40 次
+ * 写盘、40 次 `.bak` 滚动，用户按一次 ⌘Z 只撤回一条。现在整批走
+ * `POST /api/style-memory/import`（服务端一次 `_mutate`）。
+ */
+export async function saveStyleHarvest(): Promise<number> {
+  const chosen = harvestRows();
   if (!chosen.length) {
     toast('先勾选要收录的句子', 'warn');
     return 0;
   }
-  let saved = 0;
-  for (const row of chosen) {
-    const example = await saveStyleEntry({
-      ...emptyDraft(styleMemory.harvestProfile),
-      jp: row.jp,
-      bad_zh: row.bad_zh,
-      good_zh: row.good_zh,
-      source: (styleMemory.harvestPass as never as { media_name?: string }).media_name || '',
-    });
-    if (example) saved += 1;
-  }
+  styleMemory.saving = true;
   try {
-    await api.styleFilmMetrics({
+    const data = await api.importStyleTriplets({
       profile: styleMemory.harvestProfile,
-      total_cues: styleMemory.harvestPass.with_ai,
-      ai_accepted_as_is: styleMemory.harvestPass.accepted,
+      rows: chosen.map((row) => ({
+        jp: row.jp,
+        bad_zh: row.bad_zh,
+        good_zh: row.good_zh,
+        source: styleMemory.harvestMediaName || '',
+      })),
     });
-  } catch {
-    /* 通过率是附加指标：写失败不拦住已入库的样本 */
+    try {
+      await api.styleFilmMetrics({
+        profile: styleMemory.harvestProfile,
+        total_cues: styleMemory.harvestPass.with_ai,
+        ai_accepted_as_is: styleMemory.harvestPass.accepted,
+      });
+    } catch {
+      /* 通过率是附加指标：写失败不拦住已入库的样本 */
+    }
+    await loadStyleMemory(true);
+    // 收割完直接停在这个分组：用户接下来要置顶 / 改备注 / 提炼规则。
+    setActiveStyleProfile(styleMemory.harvestProfile);
+    styleMemory.harvestOpen = false;
+    const skipped = data.skipped ? ` · 跳过 ${data.skipped} 条重复` : '';
+    toast(
+      `已沉淀 ${data.imported} 条对比样本${skipped} · 本片初译通过率 ${Math.round(
+        styleMemory.harvestPass.pass_rate * 100,
+      )}%`,
+    );
+    return data.imported;
+  } catch (err) {
+    toast(`收割失败：${(err as Error).message}`, 'error');
+    return 0;
+  } finally {
+    styleMemory.saving = false;
   }
-  await loadStyleMemory(true);
-  styleMemory.harvestOpen = false;
-  toast(`已沉淀 ${saved} 条对比样本 · 本片初译通过率 ${Math.round(styleMemory.harvestPass.pass_rate * 100)}%`);
-  return saved;
+}
+
+/** 把勾中的候选复制成「原文；AI 初译；理想译文」，交给外部 AI 精选。 */
+export async function copyHarvestSelected(): Promise<void> {
+  const rows = harvestRows();
+  if (!rows.length) {
+    toast('先勾选要复制的句子', 'warn');
+    return;
+  }
+  await copyStyleRows(rows, `已复制 ${rows.length} 条（原文；AI 初译；我的理想译文）`);
 }
 
 /* ---------------------------------------------------------------- 批次预览 / 蒸馏 / 导入导出 */
@@ -623,16 +840,64 @@ export async function previewStyleBatch(from = 1, to = 0): Promise<void> {
   }
 }
 
-export async function openStyleDistill(basePrompt = ''): Promise<void> {
+/** 「只提炼规则、不附原模板」在下拉里的哨兵值（模板 id 不会长这样）。 */
+export const DISTILL_NO_TEMPLATE = '__none__';
+
+/**
+ * 打开「提炼风格规则」弹窗。
+ *
+ * 2026-12-14 改成「先读模板库，再按当前配置请求」：弹窗顶部有分组 / 模板两个下拉，
+ * 都要有真实选项可选，所以 `loadPrompts()` 必须**在请求之前**完成——否则首次打开
+ * 时下拉是空的，用户会以为「没有模板」。
+ *
+ * `basePrompt` 仍保留（历史调用点会传用户手粘的正文）：传了就以它为准，
+ * 但模板下拉依然显示当前选中项，回写时才选得中。
+ */
+export async function openStyleDistill(basePrompt = '', templateId = ''): Promise<void> {
   styleMemory.distillOpen = true;
   styleMemory.distillBusy = true;
+  styleMemory.distillProfile = styleMemory.active || 'default';
+  styleMemory.distillIncludeDefault = false;
+  styleMemory.distillBaseContent = '';
+  // 先读模板库再定「基准模板」：`promptSelectedId()` 在库还没加载时返回空串，
+  // 那样首次打开会默认成「不附原模板」——正好丢掉蒸馏最有价值的那一半。
+  await loadPrompts();
+  styleMemory.distillTemplateId =
+    templateId || promptSelectedId('translate') || DISTILL_NO_TEMPLATE;
+  await reloadStyleDistill(basePrompt);
+}
+
+/**
+ * 按当前配置重新打包提示词（弹窗里改任一项都会调它）。
+ *
+ * 空 `basePrompt` + `distillTemplateId === __none__` 时后端不加载基准模板，
+ * 提示词变成「只输出可追加的规则正文」那一支——这正是「不想动现有模板」的用法。
+ */
+export async function reloadStyleDistill(basePrompt = ''): Promise<void> {
+  const pid = styleMemory.distillProfile || styleMemory.active || 'default';
+  const attachBase = styleMemory.distillTemplateId !== DISTILL_NO_TEMPLATE;
+  styleMemory.distillBusy = true;
   try {
+    await loadPrompts();
     const data = await api.styleDistillPrompt({
-      profile: styleMemory.active,
+      profile: pid,
       base_prompt: basePrompt,
+      template_id: attachBase ? styleMemory.distillTemplateId : '',
+      include_default: styleMemory.distillIncludeDefault,
+      include_base_prompt: attachBase,
     });
     styleMemory.distillPrompt = data.prompt;
     styleMemory.distillCount = data.count;
+    styleMemory.distillTermPrefCount = Number(data.term_pref_count ?? 0);
+    styleMemory.distillProfileName = String(data.profile_name || pid);
+    styleMemory.distillTemplate = String(data.template_name || '');
+    // 占位符校验的对照物：拿用户真正要覆盖的那一版模板正文。
+    const template =
+      prompts.items.find((item) => item.id === (data.template_id || styleMemory.distillTemplateId)) ??
+      null;
+    styleMemory.distillBaseContent = attachBase
+      ? (template?.content ?? '')
+      : '';
   } catch (err) {
     toast((err as Error).message, 'error');
     styleMemory.distillPrompt = '';
@@ -650,6 +915,329 @@ export async function copyStyleDistill(): Promise<void> {
     toast('已复制蒸馏提示词 · 粘给外部模型即可');
   } catch (err) {
     toast((err as Error).message, 'error');
+  }
+}
+
+/* ---------------------------------------------------------------- 蒸馏回写（2026-12-14） */
+
+/**
+ * 把外部 AI 交回的正文**另存为一版新的翻译模板并启用**。
+ *
+ * 这是闭环的落点：老实现到此为止，用户得关弹窗、进「提示词库」、自己建模板、
+ * 再肉眼核对占位符——中间任何一步漏掉，翻译就静默产出 0 条字幕。
+ */
+export async function saveDistilledAsTemplate(name: string, content: string): Promise<boolean> {
+  const title = String(name || '').trim();
+  const body = String(content || '').trim();
+  if (!title || !body) return false;
+  const created = await createPromptTemplate(title, body, '由风格库蒸馏生成', 'translate');
+  if (!created) return false;
+  await selectPromptTemplate(created, 'translate');
+  toast(`已新建并启用翻译模板「${title}」`);
+  return true;
+}
+
+/** 直接覆盖「作为基准的那一版」自定义模板并启用（内置模板不许改，由弹窗禁用）。 */
+export async function updateDistilledTemplate(id: string, content: string): Promise<boolean> {
+  const body = String(content || '').trim();
+  if (!id || !body) return false;
+  const ok = await savePromptTemplate(id, { content: body });
+  if (!ok) return false;
+  await selectPromptTemplate(id, 'translate');
+  const name = prompts.items.find((item) => item.id === id)?.name ?? id;
+  toast(`已更新并启用翻译模板「${name}」`);
+  return true;
+}
+
+/* ---------------------------------------------------------------- 批量分组迁移 */
+
+export function toggleStyleSelect(id: string): void {
+  styleMemory.selectedIds = styleMemory.selectedIds.includes(id)
+    ? styleMemory.selectedIds.filter((item) => item !== id)
+    : [...styleMemory.selectedIds, id];
+  styleMemory.lastSelectedId = id;
+}
+
+/**
+ * ⇧ 连选：从上次勾选的那一行到这一行，把**可见项**整段勾上 / 取消（2026-12-14 / T4）。
+ *
+ * 区间按当前可见列表算（筛选 / 搜索之后的顺序），与文件系统的语义一致；
+ * 具体计算在 `lib/styleList.ts::idsInRange`（有单测）。
+ */
+export function selectStyleRange(id: string): void {
+  const ids = visibleStyleExamples().map((row) => row.id);
+  const select = !styleMemory.selectedIds.includes(id);
+  styleMemory.selectedIds = idsInRange(
+    ids,
+    styleMemory.lastSelectedId || id,
+    id,
+    select,
+    styleMemory.selectedIds,
+  );
+  styleMemory.lastSelectedId = id;
+}
+
+/** 表头全选 / 取消全选（只作用于当前可见列表，不会把筛选外的样本勾进来）。 */
+export function toggleStyleSelectAll(): void {
+  const ids = visibleStyleExamples().map((row) => row.id);
+  const next = new Set(styleMemory.selectedIds);
+  if (selectAllState(ids, styleMemory.selectedIds) === 'all') {
+    for (const id of ids) next.delete(id);
+  } else {
+    for (const id of ids) next.add(id);
+  }
+  styleMemory.selectedIds = [...next];
+}
+
+export function clearStyleSelect(): void {
+  styleMemory.selectedIds = [];
+  styleMemory.lastSelectedId = '';
+}
+
+function selectedIdList(): string[] {
+  return [...styleMemory.selectedIds];
+}
+
+function profileNameOf(id: string): string {
+  return styleMemory.profiles.find((row) => row.id === id)?.name ?? id;
+}
+
+/**
+ * 把选中的样本批量移到指定分组（10 秒拆清 52 条的那种操作）。
+ *
+ * 2026-12-14（T4）：toast 里打印分组**显示名**。旧实现打的是 `profile === 'default'
+ * ? '通用默认' : profile`，而 `profile` 是 `pf_xxxx` 这样的 id——用户看到
+ * 「已把 12 条移到「pf_1a2b3c4d」」，不知道移去了哪。
+ */
+export async function moveSelectedExamples(profile: string): Promise<boolean> {
+  const ids = selectedIdList();
+  if (!ids.length) {
+    toast('先勾选要移动的样本', 'warn');
+    return false;
+  }
+  try {
+    const data = await api.batchMoveStyle({ ids, profile });
+    styleMemory.selectedIds = [];
+    await loadStyleMemory(true);
+    toast(`已把 ${data.moved} 条移到「${profileNameOf(profile)}」`);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/** 复制已选（三列文本，交给外部 AI 或笔记）。 */
+export async function copySelectedExamples(): Promise<void> {
+  const chosen = styleMemory.examples.filter((row) => styleMemory.selectedIds.includes(row.id));
+  if (!chosen.length) {
+    toast('先勾选要复制的样本', 'warn');
+    return;
+  }
+  await copyStyleRows(chosen, `已复制 ${chosen.length} 条（原文；AI 初译；我的理想译文）`);
+}
+
+/** 批量置顶 / 取消置顶（一次写盘 = 一步撤销）。 */
+export async function pinSelectedExamples(pinned: boolean): Promise<boolean> {
+  const ids = selectedIdList();
+  if (!ids.length) {
+    toast('先勾选要操作的样本', 'warn');
+    return false;
+  }
+  try {
+    const data = await api.batchPinStyle({ ids, pinned });
+    await loadStyleMemory(true);
+    toast(`${pinned ? '已置顶' : '已取消置顶'} ${data.count} 条样本`);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/** 批量删除（确认由调用方做；服务端一次写盘 = 一步撤销）。 */
+export async function deleteSelectedExamples(): Promise<boolean> {
+  const ids = selectedIdList();
+  if (!ids.length) {
+    toast('先勾选要删除的样本', 'warn');
+    return false;
+  }
+  try {
+    const data = await api.batchDeleteStyle({ ids });
+    styleMemory.selectedIds = [];
+    await loadStyleMemory(true);
+    toast(`已删除 ${data.deleted} 条样本（⌘Z 可撤销）`);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/* ---------------------------------------------------------------- 撤销 / 重做 */
+
+/**
+ * 撤销一步风格库写操作（2026-12-14 / T5）。
+ *
+ * 服务端回整份 store，这里**整份替换**：不做字段级反向操作，也就不会漏掉
+ * 「删分组时样本归到 default」这种连带效果。撤销后清空选中集合——那些 id
+ * 可能已经不存在了，留着会让批量条对着空气操作。
+ */
+export async function undoStyleMemory(): Promise<boolean> {
+  try {
+    const data = await api.undoStyleMemory();
+    applyPayload(data);
+    styleMemory.selectedIds = [];
+    toast(`已撤销：${data.undone || '上一步操作'}`);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+export async function redoStyleMemory(): Promise<boolean> {
+  try {
+    const data = await api.redoStyleMemory();
+    applyPayload(data);
+    styleMemory.selectedIds = [];
+    toast(`已重做：${data.redone || '下一步操作'}`);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/** 按来源影片筛出样本（实现在纯模块 `lib/styleList.ts`，可被 node --test 直接加载）。 */
+export { styleSources } from './styleList';
+
+/**
+ * 本机直跑蒸馏：让本地模型直接给出词偏好与规则草稿（不落盘）。
+ *
+ * sensitive 模式下服务端会在**发请求之前**拒绝远端地址；失败时只给一句人话。
+ */
+export async function runStyleDistillLocal(): Promise<void> {
+  styleMemory.distillLocalBusy = true;
+  styleMemory.distillError = '';
+  try {
+    const data = await api.styleDistillLocal({ profile: styleMemory.active });
+    styleMemory.distillPrefs = data.term_prefs;
+    styleMemory.distillRules = data.rules;
+  } catch (err) {
+    const detail = (err as Error).message;
+    styleMemory.distillError = detail;
+    styleMemory.distillPrefs = [];
+    styleMemory.distillRules = [];
+  } finally {
+    styleMemory.distillLocalBusy = false;
+  }
+}
+
+/** 把勾中的词偏好草稿写进库（走既有 `/term-prefs` 接口）。 */
+export async function saveDistilledPrefs(): Promise<number> {
+  let saved = 0;
+  for (const row of styleMemory.distillPrefs) {
+    const data = await api.saveStyleTermPref({
+      profile: styleMemory.active || 'default',
+      jp: row.jp,
+      prefer: row.prefer,
+      avoid: row.avoid,
+    });
+    if (data) saved += 1;
+  }
+  if (saved) {
+    styleMemory.distillPrefs = [];
+    await loadStyleMemory(true);
+    toast(`已写入 ${saved} 条词偏好 · 之后翻译会按它对齐`);
+  }
+  return saved;
+}
+
+/* ---------------------------------------------------------------- 改原文联动提醒 */
+
+/**
+ * 风格库里存着这句原文吗？（改原文后提醒同步用）
+ *
+ * 用户实测：`ごくごく` 被 ASR 听错后收了进风格库，后来在核对台把它改成
+ * `ガクガク`，风格库里那条**仍然留着错听文本**——它会继续作为 Few-Shot 喂给模型，
+ * 教模型「这么译是对的」。所以改完原文要提醒一句。
+ */
+export function findStyleByJp(jp: string, profile = ''): StyleExample[] {
+  const needle = normalizeForMatch(jp);
+  if (!needle) return [];
+  const scope = profile || styleMemory.active;
+  return styleMemory.examples.filter(
+    (row) =>
+      String(row.profile || 'default') === scope &&
+      normalizeForMatch(row.jp) === needle,
+  );
+}
+
+/**
+ * 改完原文后调用：找出同一句旧文本的风格样本，返回需要提醒的条数。
+ *
+ * 只**提醒**，不自动改——自动改会覆盖用户当初写下的对照（那可能正是他想保留的
+ * 「当时 AI 怎么翻的」）。用户点了才走 `/examples` 更新。
+ */
+export async function syncStyleAfterSourceEdit(
+  oldJp: string,
+  newJp: string,
+): Promise<number> {
+  const stale = findStyleByJp(oldJp);
+  if (!stale.length || !newJp.trim()) return 0;
+  const ids = stale.map((row) => row.id).filter(Boolean);
+  if (!ids.length) return 0;
+  try {
+    // 同步的是**原文**：译文是用户自己的终稿，不该被这次改动作动。
+    for (const id of ids) {
+      const row = styleMemory.examples.find((item) => item.id === id);
+      if (!row) continue;
+      await api.saveStyleExample({ id, jp: newJp.trim() });
+    }
+    await loadStyleMemory(true);
+    toast(`已同步 ${ids.length} 条风格样本的原文（旧文本已过时）`);
+    return ids.length;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return 0;
+  }
+}
+
+/* ---------------------------------------------------------------- 通过率快照 */
+
+/**
+ * 记下「本片的初译通过率」——复利看板的数据来源。
+ *
+ * 现状：只有「全片收割 → 批量入库」才写 `film_metrics`，走单句采集的用户
+ * 永远是 `0%`，看板看着像没积累。改成：**导出字幕 / 切走影片 / 打开风格库页**
+ * 时自动记一次（轻量、不打扰：没有 AI 初译就不记）。
+ */
+export async function recordCurrentPassRate(): Promise<boolean> {
+  const track = app.translations?.[app.trackLang];
+  const list = track?.ai_initial || [];
+  const texts = track?.texts || [];
+  let withAi = 0;
+  let accepted = 0;
+  for (let index = 0; index < list.length; index += 1) {
+    const ai = String(list[index] ?? '').trim();
+    if (!ai) continue;
+    withAi += 1;
+    const now = String(texts[index] ?? '').trim();
+    if (now === ai) accepted += 1;
+  }
+  if (!withAi) return false; // 没有 AI 初译就没有通过率可言
+  try {
+    await api.styleFilmMetrics({
+      profile: styleMemory.active || 'default',
+      total_cues: withAi,
+      ai_accepted_as_is: accepted,
+    });
+    await loadStyleMemory(true);
+    return true;
+  } catch {
+    // 通过率是附加指标：写失败不打断用户正在做的事。
+    return false;
   }
 }
 
@@ -718,16 +1306,47 @@ export async function exportStyleMemory(format: 'json' | 'tsv' | 'md'): Promise<
 
 const PROFILE_KEY = 'kikusub.styleProfile';
 
-/** 上次选择的风格分组（空串 = 关闭）。翻译页与复制提示词共用这一份。 */
+/** 「用户主动关掉」的哨兵值：与「从没设置过」区分开（S-B2 的全部理由）。 */
+export const STYLE_OFF = 'off';
+
+/**
+ * 上次选择的风格分组。翻译页与复制提示词共用这一份。
+ *
+ * 三态，别再合并成两态（2026-12-13 / S-B2）：
+ * - `''`：从没设置过 → **库里有样本时自动跟随 active_profile**；
+ * - `'off'`：用户显式关掉了 → 一直关着，绝不偷偷打开；
+ * - 其它：用户选定的分组 id。
+ *
+ * 旧实现只有 `''` 与分组 id 两态，于是「从没设置过」与「主动关闭」混在一起，
+ * 而默认值是 `''` → 翻译页显示「风格校准：关闭」，用户攒了 52 条样本一次都没生效。
+ */
 export const styleProfileChoice = $state({
   value: (() => {
     try {
-      return localStorage.getItem(PROFILE_KEY) || '';
+      return localStorage.getItem(PROFILE_KEY) ?? '';
     } catch {
       return '';
     }
   })(),
 });
+
+/**
+ * 真正要用的分组：把三态收敛成「这次翻译带不带风格块」。
+ *
+ * @param exampleCount 库里现有样本条数（0 时永远返回空串——没有样本就没必要开）
+ * @param activeProfile 后端给的当前分组 id
+ */
+export function resolveStyleProfile(exampleCount: number, activeProfile = 'default'): string {
+  const choice = String(styleProfileChoice.value || '').trim();
+  if (choice === STYLE_OFF) return '';
+  if (choice) return choice;
+  return exampleCount > 0 ? (activeProfile || 'default') : '';
+}
+
+/** 显式关闭：存哨兵值，下次启动仍然是关。 */
+export function turnOffStyleProfile(): void {
+  setStyleProfileChoice(STYLE_OFF);
+}
 
 export function setStyleProfileChoice(id: string): void {
   styleProfileChoice.value = id;
@@ -740,5 +1359,8 @@ export function setStyleProfileChoice(id: string): void {
 
 /** 当前翻译输出要用的分组（空串 = 关闭）。 */
 export function currentStyleProfile(): string {
-  return styleProfileChoice.value;
+  return resolveStyleProfile(
+    styleMemory.examples.length,
+    String(styleMemory.active || 'default'),
+  );
 }

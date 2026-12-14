@@ -21,6 +21,7 @@
   } from '../ui';
   import Icon from '../Icon.svelte';
   import ExportModeCards from './ExportModeCards.svelte';
+  import ExportPresetBar from './ExportPresetBar.svelte';
   import ExportStyleInline from './ExportStyleInline.svelte';
   import { chapters } from '../../lib/chapters.svelte';
   import type {
@@ -34,10 +35,15 @@
     ExportRateControl,
   } from '../../lib/api';
   import { estimateState } from '../../lib/estimateState.svelte';
-  import { exportEncoderEngineLabel, exportModeHint } from '../../lib/exportLabels';
+  import { bitrateLabel, exportEncoderEngineLabel, exportModeHint } from '../../lib/exportLabels';
   import { estimateExportSize } from '../../lib/exportEstimate.svelte';
   import { PRESET_QUALITY } from '../../lib/exportPresets';
   import {
+    setExportAudioCodec,
+    setExportAudioTrack,
+    setExportCfr,
+    setExportContainer,
+    setExportFpsMode,
     setExportBitrate,
     setExportBitrateRatio,
     setExportCodec,
@@ -90,10 +96,19 @@
       source_video_bitrate?: number;
       safe_min_kbps?: number;
       safe_max_kbps?: number;
+      /** 静态封面（D4）：纯音频 + 封面图，后端按静止画面管线编码。 */
+      is_still_image?: boolean;
+      still_fps?: number;
       quality_tier?: string;
       ten_bit?: boolean;
       vt_spatial_aq?: boolean;
-      source?: { width: number; height: number; video_bitrate?: number };
+      source?: {
+        width: number;
+        height: number;
+        video_bitrate?: number;
+        /** 全部音轨（E9）：多音轨时才露出「音轨」选择行。 */
+        audio_streams?: { index: number; codec: string; lang: string; title: string; channels: number }[];
+      };
     } | null;
   } = $props();
 
@@ -122,6 +137,88 @@
   let perfList = $derived(options?.performances ?? []);
   let rateControlList = $derived(options?.rate_controls ?? []);
   let engineList = $derived(options?.encoder_engines ?? []);
+  let fpsModes = $derived(
+    options?.fps_modes ?? [
+      { key: 'source', label: '与源相同', hint: '不改帧率' },
+      { key: 'cap_30', label: '最高 30', hint: '高于 30fps 时降到 30' },
+      { key: 'cap_24', label: '最高 24', hint: '高于 24fps 时降到 24' },
+      { key: '30', label: '固定 30', hint: '一律 30fps' },
+      { key: '60', label: '固定 60', hint: '一律 60fps' },
+    ],
+  );
+  let containerList = $derived(
+    options?.containers ?? [
+      { key: 'auto', label: '自动', hint: '' },
+      { key: 'mp4', label: 'MP4', hint: '' },
+      { key: 'mkv', label: 'MKV', hint: '' },
+    ],
+  );
+  let audioCodecList = $derived(
+    options?.audio_codecs ?? [
+      { key: 'auto', label: '自动', hint: '' },
+      { key: 'aac192', label: 'AAC 192k', hint: '' },
+      { key: 'aac128', label: 'AAC 128k', hint: '' },
+      { key: 'none', label: '不要音频', hint: '' },
+    ],
+  );
+  /** 源片音轨清单：只有 ≥2 条时才露出「音轨」行（单音轨影片界面零增量）。 */
+  const audioStreams = $derived(plan?.source?.audio_streams ?? []);
+  const audioTrackOptions = $derived.by(() => {
+    const base = options?.audio_tracks ?? [
+      { key: 'auto', label: '主音轨', hint: '' },
+      { key: 'all', label: '全部音轨', hint: '' },
+      { key: 'none', label: '无音轨', hint: '' },
+    ];
+    // 每条真实音轨也给一个选项：`#2 日本語 AAC 2ch`
+    const extra = audioStreams.map((stream) => ({
+      key: String(stream.index),
+      label: `#${stream.index + 1} ${[stream.title, stream.lang, stream.codec?.toUpperCase()].filter(Boolean).join(' ')}`.trim(),
+      hint: `${stream.channels || '?'} 声道`,
+    }));
+    return [...base.filter((item) => item.key !== 'all'), ...extra, base.find((item) => item.key === 'all')!]
+      .filter(Boolean)
+      .map((item) => ({ value: item.key, label: item.label }));
+  });
+
+  /** 静态封面（D4）：纯音频 + 封面图，后端会按静止画面管线编码。 */
+  const stillMode = $derived(plan?.is_still_image === true);
+  /**
+   * 静态封面的帧率选项：10fps 是实测最优（1080p 仅 103–313 kbps、17–18× 速度），
+   * 24/30 留给「平台硬性要求」的场景，5fps 给极小体积。
+   */
+  const STILL_FPS_MODES = [
+    { key: 'source', label: '自动 10', hint: '静止画面推荐：10fps + 10 秒 GOP，码率最低' },
+    { key: '5', label: '5', hint: '体积极小；字幕起止误差约 ±100ms' },
+    { key: '15', label: '15', hint: '折中档' },
+    { key: '24', label: '24', hint: '部分剪辑软件 / 平台要求 24fps' },
+    { key: '30', label: '30', hint: '平台兼容性最好，体积约 3 倍' },
+  ];
+  const activeFpsModes = $derived(stillMode ? STILL_FPS_MODES : fpsModes);
+
+  // 静态封面必须编码视频流：如果此前停在「仅封装」，自动切回「烧录硬字幕」。
+  $effect(() => {
+    if (stillMode && exporter.mode === 'copy') setExportMode('burn');
+  });
+
+  /**
+   * 静态封面的分辨率默认「原始」：画框已经按封面比例贴合，输出尺寸就该等于封面
+   * 偶化后的真实尺寸（1600×1200 就出 1600×1200）。只在换片后自动做一次，
+   * 之后用户手动选 1080p 不会被抢回去。
+   */
+  let stillAutoResolution = '';
+  $effect(() => {
+    const id = app.media?.id ?? '';
+    if (!stillMode || !id || stillAutoResolution === id) return;
+    stillAutoResolution = id;
+    if (exporter.resolution !== 'source') setExportResolution('source');
+  });
+
+  /** 折叠头 / 帧率行副标题：只在真的改帧率时才占位。 */
+  const fpsSummary = $derived(
+    exporter.fpsMode === 'source'
+      ? undefined
+      : `${activeFpsModes.find((item) => item.key === exporter.fpsMode)?.label ?? exporter.fpsMode}${exporter.cfr ? ' · CFR' : ''}`,
+  );
 
   const burnMode = $derived(exporter.mode === 'burn');
   const copyMode = $derived(exporter.mode === 'copy');
@@ -132,9 +229,9 @@
     modesList.map((m) => ({
       value: m.key,
       label: m.key === 'burn' ? '烧录硬字幕' : m.key === 'soft' ? '软字幕' : '仅封装',
-      title: m.hint,
+      title: stillMode && m.key === 'copy' ? '静态封面需要编码视频流，不支持仅封装' : m.hint,
       hint: exportModeHint(m.key),
-      disabled: exporter.running,
+      disabled: exporter.running || (stillMode && m.key === 'copy'),
     })),
   );
   let trackOptions = $derived<SegmentOption[]>([
@@ -269,7 +366,12 @@
   }
 </script>
 
+<!-- 预设卡（E4 / P5）：独立一张 surface 卡放在最顶部，不再塞进「导出成片」的
+     InsetGroup 里——那里 0 padding 会让它贴边、和下方「形式」黏连。 -->
+<ExportPresetBar />
+
 <InsetGroup title="导出成片" rule>
+
   <!--
     形式 = 三张选项卡（`ExportModeCards`），不是分段控件：
     348px 下三段文字宽度不等会让选中块乱跳，`InsetRow` 的 flex 布局还会把控件
@@ -337,6 +439,12 @@
 
 {#if !copyMode}
   <InsetGroup title="画质" rule>
+    {#if stillMode}
+      <div class="still-note">
+        <Icon name="film" size={12} />
+        <span>静态封面模式 · {plan?.still_fps ?? 10}fps / 10s GOP 低码率高清优化</span>
+      </div>
+    {/if}
     <InsetRow label="码控" nowrap>
       <SegmentedControl
         size="sm"
@@ -426,9 +534,9 @@
         <input
           class="bitrate mono"
           type="number"
-          min="300"
+          min={stillMode ? 80 : 300}
           max="100000"
-          step="100"
+          step={stillMode ? 50 : 100}
           value={exporter.bitrateKbps || ''}
           placeholder="自动"
           disabled={exporter.running}
@@ -469,7 +577,7 @@
               disabled={exporter.running}
               onclick={() => setExportBitrate(plan?.safe_min_kbps ?? 0)}
             >
-              修正为 {((plan?.safe_min_kbps ?? 0) / 1000).toFixed(1)} Mbps
+              修正为 {bitrateLabel(plan?.safe_min_kbps ?? 0)}
             </button>
           {/if}
         </div>
@@ -528,6 +636,92 @@
             />
           </InsetRow>
         {/if}
+
+        <!--
+          容器（E9）：MKV 可封 ASS 样式软字幕（保留字体/描边/双语排版），
+          MP4 兼容性最好但软字幕只能是 mov_text。默认「自动」= 旧行为。
+        -->
+        <InsetRow
+          label="容器"
+          info="MKV 能封 ASS 样式软字幕（字体/描边/双语排版完整保留）；MP4 兼容性最好但软字幕会丢样式。"
+          sublabel={exporter.container === 'mkv' ? 'MKV · ASS 样式软字幕' : undefined}
+          nowrap
+        >
+          <SelectControl
+            selectClass="insp-select"
+            value={exporter.container}
+            disabled={exporter.running}
+            onchange={(e) => setExportContainer(e.currentTarget.value)}
+            ariaLabel="容器"
+          >
+            {#each containerList as item (item.key)}
+              <option value={item.key}>{item.label}</option>
+            {/each}
+          </SelectControl>
+        </InsetRow>
+
+        {#if audioStreams.length > 1}
+          <!-- 多音轨才露出：单音轨影片不占一行 -->
+          <InsetRow label="音轨" info="双语影片常见「日语原声 + 国语配音」；默认只留主音轨。" nowrap>
+            <SelectControl
+              selectClass="insp-select"
+              value={exporter.audioTrack}
+              disabled={exporter.running}
+              onchange={(e) => setExportAudioTrack(e.currentTarget.value)}
+              ariaLabel="音轨选择"
+            >
+              {#each audioTrackOptions as item (item.value)}
+                <option value={item.value}>{item.label}</option>
+              {/each}
+            </SelectControl>
+          </InsetRow>
+        {/if}
+
+        <InsetRow label="音频" info="自动：源是 AAC/MP3/AC3 等可直接封装时直通（不损音质、不耗时）。" nowrap>
+          <SelectControl
+            selectClass="insp-select"
+            value={exporter.audioCodec}
+            disabled={exporter.running}
+            onchange={(e) => setExportAudioCodec(e.currentTarget.value)}
+            ariaLabel="音频编码"
+          >
+            {#each audioCodecList as item (item.key)}
+              <option value={item.key}>{item.label}</option>
+            {/each}
+          </SelectControl>
+        </InsetRow>
+
+        <!--
+          帧率（E8）：默认「与源相同」= 完全不碰，行为与旧版一致。
+          只降不升的 `cap_*` 给 59.94fps 素材省体积；`cfr` 解决手机 VFR 烧字幕的尾段微漂。
+        -->
+        <InsetRow
+          label="帧率"
+          info="与源相同最安全；「最高 30 / 24」只降不升。改帧率会关闭硬件零拷贝（需重采样）。"
+          sublabel={fpsSummary}
+          nowrap
+        >
+          <SelectControl
+            selectClass="insp-select"
+            value={exporter.fpsMode}
+            disabled={exporter.running}
+            onchange={(e) => setExportFpsMode(e.currentTarget.value)}
+            ariaLabel="帧率策略"
+          >
+            {#each activeFpsModes as item (item.key)}
+              <option value={item.key}>{item.label}</option>
+            {/each}
+          </SelectControl>
+        </InsetRow>
+
+        <InsetRow label="固定帧率" info="勾选后时间基恒定（CFR）；手机可变帧率录屏烧硬字幕不再尾段微漂。">
+          <ToggleSwitch
+            checked={exporter.cfr}
+            disabled={exporter.running}
+            ariaLabel="固定帧率"
+            onclick={() => setExportCfr(!exporter.cfr)}
+          />
+        </InsetRow>
 
         <InsetRow label="编码格式" info={activeCodecHint} nowrap>
           <SegmentedControl
@@ -664,6 +858,17 @@
     pointer-events: none;
   }
 
+  .still-note {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 5px var(--sp-3);
+    margin: 0 var(--sp-2) var(--sp-1);
+    border-radius: var(--rad-control);
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    color: var(--ink-2);
+    font-size: var(--fs-label);
+  }
   .quality-block {
     display: flex;
     flex-direction: column;

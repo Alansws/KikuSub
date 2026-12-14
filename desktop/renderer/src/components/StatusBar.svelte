@@ -9,7 +9,9 @@
   import Icon from './Icon.svelte';
   import DraftDock from './DraftDock.svelte';
   import { Badge } from './ui';
-  import { app, qa, toggleQaPanel } from '../lib/store.svelte';
+  import { app, exporter, qa, setView, toggleQaPanel } from '../lib/store.svelte';
+  import { telemetryOf } from '../lib/exportProgress';
+  import { etaChipText, percentText } from '../lib/exportTelemetryText';
   import {
     agentTaskLabel,
     flushDeferredSync,
@@ -101,7 +103,8 @@
   });
 
   const showSeparateJobBadge = $derived(
-    app.job?.status === 'running' && (!activeTask || activeTask.id !== app.job.id),
+    (app.job?.status === 'running' || app.job?.status === 'paused') &&
+      (!activeTask || activeTask.id !== app.job.id),
   );
 </script>
 
@@ -161,10 +164,32 @@
     <span class="sb-sep" aria-hidden="true"></span>
   {/if}
   {#if showSeparateJobBadge && app.job}
-    <span class="st-item" title="后台任务进度">
-      {app.job.kind === 'proxy' ? '压制代理' : app.job.kind === 'export' ? '导出成片' : '转写'}
-      {app.job.percent}%
-    </span>
+    <!--
+      长任务胶囊（2026-12-13 E1）：导出时显示「小数百分比 · 剩余时间」并可点回导出页。
+      切去核对台/翻译页以后，用户不用猜还剩多久——底栏就是常驻读数位。
+    -->
+    {@const jobTelemetry = app.job.kind === 'export' ? telemetryOf(exporter) : null}
+    {@const jobPercent = jobTelemetry?.percentFloat || app.job.percent || 0}
+    {@const jobEta = etaChipText(app.job.kind === 'export' ? exporter.run.etaS : null)}
+    <button
+      class="st-action job"
+      class:live={app.job.status === 'running' || app.job.status === 'paused'}
+      title={`${app.job.stage || '后台任务进行中'}（点击回到导出页）`}
+      data-testid="export-job-capsule"
+      onclick={() => setView('export')}
+    >
+      <i class="act-dot" class:live={app.job.status === 'running'} aria-hidden="true"></i>
+      <span class="act-text">
+        {app.job.kind === 'proxy' ? '压制代理' : app.job.kind === 'export' ? '导出成片' : '转写'}
+        {percentText(jobPercent)}
+        {#if jobEta}<span class="job-eta">{jobEta}</span>{/if}
+      </span>
+      <span
+        class="act-progress"
+        style:width={`${Math.max(3, Math.min(100, jobPercent))}%`}
+        aria-hidden="true"
+      ></span>
+    </button>
   {/if}
   <button class="qa" class:on={qa.open} onclick={() => toggleQaPanel()} title="质检待核队列">
     <Icon name="search" size={11} />
@@ -280,6 +305,16 @@
     background: var(--accent);
     transition: width 240ms var(--ease);
     pointer-events: none;
+  }
+  /* 长任务胶囊：与 Agent 胶囊同款，但底边细条代表这次任务的百分比。 */
+  .st-action.job {
+    position: relative;
+    overflow: hidden;
+  }
+  .job-eta {
+    margin-left: var(--sp-1);
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
   }
   .qa {
     appearance: none;

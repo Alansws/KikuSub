@@ -372,3 +372,129 @@ def test_streaming_cmd_uses_multicore_cpu_not_videotoolbox():
     assert cmd[cmd.index("-threads") + 1] == "0"
     assert "-hwaccel" not in cmd
     assert "CPU" in stage or "CPU" in note
+
+
+# ---------------------------------------------------------------- 监看画面 = 视频或封面图
+# 2026-12-12（问题三 B）：「代理」这个词只描述实现手段，用户真正要控制的是「核对台画面
+# 放什么」。所以指针升到 v2，多出 visual / fit；图片与视频走同一个 attach 入口。
+
+
+def _make_image(path: Path) -> Path:
+    """1×1 PNG 的字节（服务端不解码校验，只要求存在可读）。"""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(
+        bytes.fromhex(
+            "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4"
+            "890000000a49444154789c6360000002000100ffff03000006000557bfabd400"
+            "00000049454e44ae426082"
+        )
+    )
+    return path
+
+
+def test_monitor_pointer_v2_records_visual_and_fit(media, tmp_path):
+    """封面图指针：visual=image + fit 落盘，源图一个字节都不动。"""
+    cover = _make_image(tmp_path / "outside" / "cover.png")
+    before = cover.read_bytes()
+    marker = proxy.write_monitor_source(media, cover, tmp_path, fit="cover")
+    meta = proxy.read_monitor_meta(media, tmp_path)
+    assert meta == {"source": cover.resolve(), "visual": "image", "fit": "cover"}
+    # read_monitor_source 的返回契约不变（Path | None），旧调用方零改动
+    assert proxy.read_monitor_source(media, tmp_path) == cover.resolve()
+    payload = marker.read_text(encoding="utf-8")
+    assert '"version": 2' in payload
+    # 只记指针：不复制、不进 web_proxies/
+    assert not (tmp_path / "web_proxies").exists()
+    assert cover.read_bytes() == before
+
+
+def test_monitor_pointer_v1_still_readable(media, tmp_path):
+    """v1 指针（没有 visual / fit）继续可读：按后缀推断 visual，fit 缺省 contain。"""
+    import json
+
+    cover = _make_image(tmp_path / "outside" / "cover.jpg")
+    marker = proxy.monitor_path(media, tmp_path)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "media_path": str(media.resolve()),
+                "source": cover.resolve().as_posix(),
+                "at": 0,
+            }
+        ),
+        encoding="utf-8",
+    )
+    meta = proxy.read_monitor_meta(media, tmp_path)
+    assert meta is not None
+    assert meta["visual"] == "image"
+    assert meta["fit"] == "contain"
+    assert proxy.read_monitor_source(media, tmp_path) == cover.resolve()
+
+
+def test_monitor_pointer_rejects_unknown_fit(media, tmp_path):
+    cover = _make_image(tmp_path / "outside" / "cover.png")
+    with pytest.raises(ValueError):
+        proxy.write_monitor_source(media, cover, tmp_path, fit="stretch")
+
+
+def test_attach_proxy_accepts_image_and_clear_returns_to_source(tmp_path):
+    """纯音频的主场景：选一张封面图 → monitor_visual=image → 清除后回原片。"""
+    client, auth = _client(tmp_path)
+    audio = tmp_path / "track.wav"
+    audio.write_bytes(b"a" * 100)
+    media = client.post("/api/media", headers=auth, json={"path": str(audio)}).json()
+    cover = _make_image(tmp_path / "art" / "cover.png")
+
+    resp = client.post(
+        f"/api/media/{media['id']}/proxy",
+        headers=auth,
+        json={"path": str(cover), "fit": "cover"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["monitor_visual"] == "image"
+    assert body["monitor_fit"] == "cover"
+    assert body["monitor_label"] == "封面图"
+    assert body["monitor_kind"] == "external"
+    assert body["proxy_ready"] is True  # 语义扩展：?proxy=1 有内容可读
+    assert body["monitor_path"] == str(cover.resolve())
+    assert cover.exists()
+
+    cleared = client.delete(f"/api/media/{media['id']}/proxy", headers=auth).json()
+    assert cleared["monitor_visual"] == "video"
+    assert cleared["monitor_fit"] == "contain"
+    assert cleared["monitor_kind"] == "source"
+    assert cleared["proxy_ready"] is False
+    assert cleared["monitor_path"] == str(audio.resolve())
+    assert cover.exists(), "清除监看覆盖绝不能碰用户的图"
+
+
+def test_attach_proxy_rejects_unknown_suffix(tmp_path):
+    client, auth = _client(tmp_path)
+    source = tmp_path / "clip.mkv"
+    source.write_bytes(b"v" * 100)
+    media = client.post("/api/media", headers=auth, json={"path": str(source)}).json()
+    junk = tmp_path / "notes.txt"
+    junk.write_text("hello", encoding="utf-8")
+    resp = client.post(
+        f"/api/media/{media['id']}/proxy", headers=auth, json={"path": str(junk)}
+    )
+    assert resp.status_code == 400
+    assert "视频或图片" in resp.json()["message"]
+
+
+def test_proxy_stream_serves_image_mime(tmp_path):
+    """`?proxy=1` 读封面图必须给 image/png：否则 <img> 会拿到 octet-stream 当下载。"""
+    client, auth = _client(tmp_path)
+    audio = tmp_path / "track.wav"
+    audio.write_bytes(b"a" * 100)
+    media = client.post("/api/media", headers=auth, json={"path": str(audio)}).json()
+    cover = _make_image(tmp_path / "art" / "cover.png")
+    client.post(f"/api/media/{media['id']}/proxy", headers=auth, json={"path": str(cover)})
+
+    resp = client.get(f"/media/{media['id']}?token=proxy-api&proxy=1")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "image/png"
+    assert resp.content == cover.read_bytes()

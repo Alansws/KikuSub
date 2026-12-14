@@ -22,16 +22,15 @@ from __future__ import annotations
 
 import json
 import logging
-import re
 import threading
 import time
-import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Literal
 
-from .dual_review import fold_kana
+from . import lexicon_ops
 from .ja_romaji import auto_romaji
+from .lexicon_ops import MAX_EXAMPLE, MAX_MEANING, MAX_NOTE
 from .romaji_kana import fold_script, is_kana_only
 from .textio import write_text_atomic
 
@@ -40,13 +39,11 @@ log = logging.getLogger(__name__)
 LEXICON_VERSION = 1
 MAX_CARDS = 5000
 MAX_TERM = 80
-MAX_MEANING = 200
-MAX_ROMANJI = 80
-MAX_EXAMPLE = 240
-MAX_EXAMPLES = 5
-MAX_WRONG_FORMS = 12
-MAX_NOTE = 400
-MAX_TAGS = 12
+MAX_ROMANJI = lexicon_ops.MAX_ROMANJI
+#: 例句池上限（2026-12-13 由 5 放宽到 10，定义在 `lexicon_ops` 里与合并逻辑同源）。
+MAX_EXAMPLES = lexicon_ops.MAX_EXAMPLES
+MAX_WRONG_FORMS = lexicon_ops.MAX_WRONG_FORMS
+MAX_TAGS = lexicon_ops.MAX_TAGS
 
 #: 提示词注入上限（执行方案 §2.6：5000 条全塞会撑爆上下文，还会串题材）。
 MAX_PROMPT_HITS = 30
@@ -62,8 +59,6 @@ Kind = Literal["mishearing", "chunk", "term"]
 _LOCK = threading.RLock()
 #: 只存在内存里的命中增量：`{card_id: delta}`，下一次真实写盘时合并。
 _HIT_DELTAS: dict[str, int] = {}
-
-_ASCII_LETTER = re.compile(r"[A-Za-z]")
 
 
 # --------------------------------------------------------------------------- 路径
@@ -115,17 +110,13 @@ def _clip(value: Any, limit: int) -> str:
 
 
 def normalize_query(text: str) -> str:
-    """NFKC + 去首尾空白（搜索口径的第一步，唯一实现）。"""
-    return unicodedata.normalize("NFKC", str(text or "")).strip()
+    """NFKC + 去首尾空白（唯一实现在 `lexicon_ops.normalize_query`）。"""
+    return lexicon_ops.normalize_query(text)
 
 
 def _fold_key(text: str) -> str:
-    """折叠假名后的小写键：`キンキン` 与 `きんきん` 自动等价。"""
-    return fold_kana(normalize_query(text)).lower()
-
-
-def _is_ascii_token(text: str) -> bool:
-    return bool(_ASCII_LETTER.search(text)) and all(ord(ch) < 0x80 for ch in text)
+    """折叠假名后的小写键（唯一实现在 `lexicon_ops.fold_key`）。"""
+    return lexicon_ops.fold_key(text)
 
 
 # --------------------------------------------------------------------------- 卡片
@@ -133,7 +124,17 @@ def _is_ascii_token(text: str) -> bool:
 
 @dataclass
 class Card:
-    """一张卡：既记「我错过」，也记「它是什么」。"""
+    """一张卡：既记「我错过」，也记「它是什么」。
+
+    2026-12-13 起多了两簇字段，都是**可选、零迁移风险**的：
+
+    - 复现统计：``encounters``（遇见过几次）/ ``last_seen_at``（最近一次）；
+    - 词族与复习：``parent_id``（衍生自哪张母卡）/ ``related_ids``（横向近形）/
+      ``mastery``（0–3 掌握度）/ ``review_count``（复习过几次）/ ``next_review_at``。
+
+    旧 `lexicon.json` 里没有这些键，`from_mapping` 给默认值时**永不丢老卡**：
+    `encounters` 回落 `max(1, len(examples))`，`last_seen_at` 回落 `updated_at`。
+    """
 
     id: str = ""
     term: str = ""
@@ -149,6 +150,14 @@ class Card:
     created_at: float = 0.0
     updated_at: float = 0.0
     hits: int = 0
+    # -- 2026-12-13 --
+    encounters: int = 1
+    last_seen_at: float = 0.0
+    parent_id: str = ""
+    related_ids: list[str] = field(default_factory=list)
+    mastery: int = 0
+    review_count: int = 0
+    next_review_at: float = 0.0
 
     def to_dict(self) -> dict:
         return {
@@ -166,6 +175,13 @@ class Card:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "hits": self.hits,
+            "encounters": self.encounters,
+            "last_seen_at": self.last_seen_at,
+            "parent_id": self.parent_id,
+            "related_ids": list(self.related_ids),
+            "mastery": self.mastery,
+            "review_count": self.review_count,
+            "next_review_at": self.next_review_at,
         }
 
     @classmethod
@@ -204,6 +220,18 @@ class Card:
             )
             if len(examples) >= MAX_EXAMPLES:
                 break
+        created = float(data.get("created_at") or 0.0)
+        updated = float(data.get("updated_at") or 0.0)
+        related = [
+            _clip(item, 64) for item in (data.get("related_ids") or []) if _clip(item, 64)
+        ]
+        # 老卡没有 `encounters`：按「已经留下几条例句」回填，至少 1（永不丢老卡）。
+        raw_encounters = data.get("encounters")
+        encounters = (
+            max(1, int(raw_encounters))
+            if isinstance(raw_encounters, (int, float)) and int(raw_encounters) > 0
+            else max(1, len(examples))
+        )
         return cls(
             id=_clip(data.get("id"), 64),
             term=_clip(data.get("term"), MAX_TERM),
@@ -216,9 +244,17 @@ class Card:
             tags=_dedupe(tags)[:MAX_TAGS],
             examples=examples,
             note=_clip(data.get("note"), MAX_NOTE),
-            created_at=float(data.get("created_at") or 0.0),
-            updated_at=float(data.get("updated_at") or 0.0),
+            created_at=created,
+            updated_at=updated,
             hits=max(0, int(data.get("hits") or 0)),
+            encounters=encounters,
+            # `last_seen_at` 缺失时回落 `updated_at`：老卡「最近一次遇见」= 最后一次改它。
+            last_seen_at=float(data.get("last_seen_at") or updated),
+            parent_id=_clip(data.get("parent_id"), 64),
+            related_ids=_dedupe(related)[:12],
+            mastery=max(0, min(3, int(data.get("mastery") or 0))),
+            review_count=max(0, int(data.get("review_count") or 0)),
+            next_review_at=float(data.get("next_review_at") or 0.0),
         )
 
 
@@ -413,14 +449,18 @@ def upsert_card(raw: dict | Card, path: str | Path | None = None) -> dict:
 
     整段「读 → 改 → 写」持锁：否则并发的词表增删会被这次写冲掉。
     批量场景走 :func:`upsert_cards`（一次读写），不要把这条循环调用——每次都要重写整份 JSON。
+
+    2026-12-13 起返回的卡里多了 ``action`` / ``added_examples`` 两个**说明字段**：
+    前端 toast 要能分清「新建了」「改好了」「又遇见一次（第 3 次）· 追加了本句例句」。
+    它们不落盘（`_write_payload` 写的是 `Card.to_dict()`）。
     """
     target = _target(path)
     with _LOCK:
         index = _CardIndex(load_cards(target))
         fillers = load_fillers(target)
-        card = _apply_upsert(index, raw)
+        card, meta = _apply_upsert(index, raw)
         _write_payload(target, index.cards, fillers)
-        return card.to_dict()
+        return {**card.to_dict(), **meta}
 
 
 def upsert_cards(items: Iterable[dict | Card], path: str | Path | None = None) -> int:
@@ -479,15 +519,30 @@ class _CardIndex:
             self._index_at(position, card)
 
 
-def _apply_upsert(index: _CardIndex, raw: dict | Card) -> Card:
-    """把一张卡合并进索引（就地），返回合并后的卡。"""
+def _apply_upsert(index: _CardIndex, raw: dict | Card) -> tuple[Card, dict]:
+    """把一张卡合并进索引（就地），返回 ``(合并后的卡, 这次做了什么)``。
+
+    两条路径刻意分开（2026-12-13，用户实测 `ゆっくり` 的老例句被覆盖掉之后定的）：
+
+    - **编辑**（请求带了 `id`）：原地改字段，``encounters`` 不动——改错别字不等于
+      又遇见了一次；
+    - **再次遇见**（没带 `id`，但 `term` 折叠后命中已有卡）：``encounters += 1``、
+      刷新 ``last_seen_at``、例句**去重追加**、释义与备注非破坏性合并。
+
+    ``meta`` 形状：``{"action": "created"|"updated"|"encountered", "added_examples": n}``。
+    """
     now = time.time()
     incoming = _fill_romaji(Card.from_mapping(raw))
     if not incoming.term:
         raise ValueError("term 不能为空")
+    # 请求体统一成 dict：批量导入传的是 `Card` 对象（`parse_bulk_text` 的产物），
+    # 而「这次提了哪些字段」的判断必须有键名可用，否则合并逻辑会被整段跳过。
+    request: dict = raw.to_dict() if isinstance(raw, Card) else (raw if isinstance(raw, dict) else {})
+    carried_id = bool(str(request.get("id") or "").strip())
     position = index.find(incoming)
     if position >= 0:
         card = index.cards[position]
+        is_edit = carried_id
         # 局部更新：请求里**没提**的字段沿用旧值。前端只发改过的/非空字段，缺字段
         # 不等于「把它清空」；尤其是手改过的 `romaji`，不能被自动补全抢回去。
         if isinstance(raw, dict):
@@ -502,35 +557,90 @@ def _apply_upsert(index: _CardIndex, raw: dict | Card) -> Card:
                 (("examples",), "examples"),
                 (("note",), "note"),
                 (("kind",), "kind"),
+                (("parent_id",), "parent_id"),
+                (("related_ids",), "related_ids"),
+                (("mastery",), "mastery"),
+                (("review_count",), "review_count"),
+                (("next_review_at",), "next_review_at"),
             ):
                 if any(name in raw for name in names):
                     continue
                 setattr(incoming, key, getattr(card, key))
+        meta = {"action": "updated", "added_examples": 0}
+        if is_edit:
+            # 改词条后不能让旧读音残留：`ドキドキする` 改成别的词，`reading`
+            # 还留着「どきどきすること」是一眼可见的脏数据（用户实测到过）。
+            _refresh_derived(incoming, card, request)
+        else:
+            plan = lexicon_ops.plan_encounter(card, request, now=now)
+            incoming.examples = plan["examples"]
+            incoming.meaning = plan["meaning"]
+            incoming.note = plan["note"]
+            incoming.encounters = plan["encounters"]
+            incoming.last_seen_at = plan["last_seen_at"]
+            # 再次遇见但这次没带新例句：沿用旧的，别把例句池清空。
+            meta = {"action": "encountered", "added_examples": plan["added_examples"]}
         incoming.id = card.id
         incoming.created_at = card.created_at or now
         incoming.updated_at = now
+        if is_edit:
+            # 编辑不动复现次数，也不动「最近一次遇见」（那只由真正的遇见推进）。
+            incoming.encounters = max(1, int(card.encounters or 1))
+            incoming.last_seen_at = card.last_seen_at or card.updated_at or now
         # 编辑不该清零命中次数：hits 只由 match / 速查推进
         incoming.hits = card.hits + _HIT_DELTAS.pop(card.id, 0)
         index.put(position, incoming)
-        return incoming
+        return incoming, meta
     incoming.id = incoming.id or _new_id(incoming.term, set(index.by_id))
     incoming.created_at = now
     incoming.updated_at = now
+    incoming.encounters = max(1, int(incoming.encounters or 1))
+    incoming.last_seen_at = incoming.last_seen_at or now
     index.append(incoming)
     index.drop_oldest_if_over()
-    return incoming
+    return incoming, {"action": "created", "added_examples": len(incoming.examples)}
+
+
+def _refresh_derived(incoming: Card, previous: Card, raw: dict) -> None:
+    """改词条时同步纠正**派生字段**，但绝不覆盖用户手填的值。
+
+    只有两种情况会重算：
+
+    - `reading`（假名）在旧卡上是「从纯假名词条折出来的」或为空 → 重新折/清空；
+    - `romaji` 在旧卡上等于 `ja_romaji` 对**旧词条**的自动结果 → 按新词条重算。
+
+    判据是「旧值是否恰好等于系统会对旧词条算出的值」——这是唯一能区分
+    「用户手写 `karada`」与「系统给 `身体` 的 `shintai`」的确定性办法。
+    """
+    if lexicon_ops.fold_key(incoming.term) == lexicon_ops.fold_key(previous.term):
+        return
+    old_term = previous.term
+    if "reading" not in raw:
+        auto_old = fold_script(old_term) if is_kana_only(old_term) else ""
+        if not previous.reading or previous.reading == auto_old:
+            incoming.reading = fold_script(incoming.term) if is_kana_only(incoming.term) else ""
+    if "romaji" not in raw:
+        auto_old = auto_romaji(old_term)
+        if not previous.romaji or (auto_old and previous.romaji == auto_old):
+            incoming.romaji = auto_romaji(incoming.term)
 
 
 def delete_card(card_id: str, path: str | Path | None = None) -> int:
-    """删一张卡，返回删除后的剩余张数。"""
+    """删一张卡，返回删除后的剩余张数。
+
+    2026-12-13：删母卡时**自动解绑**指向它的衍生卡（`parent_id` 清空），
+    衍生卡保留为独立卡——绝不级联误删用户手写的笔记。
+    """
     target = _target(path)
     with _LOCK:
         data = _read_payload(target)
         cards = normalize_cards(data.get("cards") or [])
         fillers = _fillers_from(data)
-        kept = [card for card in cards if card.id != str(card_id or "").strip()]
-        _HIT_DELTAS.pop(str(card_id or "").strip(), None)
+        removed = str(card_id or "").strip()
+        kept = [card for card in cards if card.id != removed]
+        _HIT_DELTAS.pop(removed, None)
         if len(kept) != len(cards):
+            lexicon_ops.detach_children(kept, removed)
             _write_payload(target, kept, fillers)
         return len(kept)
 
@@ -634,101 +744,16 @@ def backfill_romaji(path: str | Path | None = None) -> dict:
 
 
 def lexicon_stats(cards: Iterable[Card], *, now: float | None = None) -> dict:
-    """词库的紧凑统计（页头统计条与 `GET /api/lexicon` 共用，纯函数）。
+    """词库统计（实现在 :func:`core.lexicon_ops.lexicon_stats`，与前端同源）。
 
-    三个数字回答三个真实问题：**总共有多少**、**这周新学了什么**、
-    **还有多少条没写中文释义**（看片时来不及写的那些，事后要一批补齐）。
-    `top_sources` 只列前 5 部片：列表页不需要「来源全表」，那是导出的事。
+    2026-12-13 修「来源 48 部片」：来源按**影片名**聚合（剥掉尾部时间码），
+    另加 `encounters_total` / `repeated` 两个复现指标。
     """
-    items = list(cards or ())
-    stamp = time.time() if now is None else float(now)
-    week = 7 * 24 * 3600
-    month = 30 * 24 * 3600
-    sources: dict[str, int] = {}
-    with_meaning = 0
-    added_7d = 0
-    added_30d = 0
-    for card in items:
-        if str(card.meaning or "").strip():
-            with_meaning += 1
-        created = float(card.created_at or 0.0)
-        if created and stamp - created <= week:
-            added_7d += 1
-        if created and stamp - created <= month:
-            added_30d += 1
-        for example in card.examples or ():
-            source = str(example.get("source") or "").strip()
-            if source:
-                sources[source] = sources.get(source, 0) + 1
-    top = sorted(sources.items(), key=lambda row: (-row[1], row[0]))[:5]
-    return {
-        "total": len(items),
-        "with_meaning": with_meaning,
-        "missing_meaning": len(items) - with_meaning,
-        "added_7d": added_7d,
-        "added_30d": added_30d,
-        "sources_count": len(sources),
-        "top_sources": [{"source": name, "count": count} for name, count in top],
-    }
-
-
-def _compact(text: str) -> str:
-    """折叠假名并去掉空白 / 连字符：`te manko`、`temanko`、`te-manko` 等价。"""
-    return re.sub(r"[\s\-]", "", _fold_key(text))
-
-
-def _search_score(
-    card: Card, needle_folded: str, needle_raw: str, needle_compact: str
-) -> int:
-    """命中档位：词条精确 > 词条 > 读音 > 释义 / 备注 / 例句 / 出处。
-
-    `kind`（错听 / 语块 / 专名）**不参与**打分与分流（2026-12-11：个人词库回归
-    「极简词汇本」，分类不再是业务逻辑）。
-    """
-    if _fold_key(card.term) == needle_folded:
-        return 0
-    if needle_compact and needle_compact in _compact(card.term):
-        return 1
-    # 错写形态是旧词库里的主力检索入口（`キンキン` 搜 `ギンギン`）：字段本身降级为
-    # 兼容字段，但搜索必须继续认它，否则老用户的记忆路径会断。
-    for form in card.wrong_forms:
-        if needle_compact and needle_compact in _compact(form):
-            return 1
-    if needle_compact and (
-        needle_compact in _compact(card.romaji) or needle_compact in _compact(card.reading)
-    ):
-        return 2
-    needle_lower = needle_raw.lower()
-    if needle_raw:
-        for text in (card.meaning, card.note):
-            if needle_lower in normalize_query(text).lower():
-                return 3
-        for example in card.examples:
-            if needle_lower in normalize_query(example.get("jp")).lower():
-                return 3
-            if needle_lower in normalize_query(example.get("zh")).lower():
-                return 3
-            if needle_lower in normalize_query(example.get("source")).lower():
-                return 3
-    if needle_folded in _fold_key(card.term):
-        return 3
-    return -1
+    return lexicon_ops.lexicon_stats(cards, now=now)
 
 
 #: `search_cards(sort=...)` 的四个合法口径（前端下拉的唯一定义处）。
-SEARCH_SORTS = ("updated_desc", "created_desc", "romaji_asc", "missing_meaning_first")
-
-
-def _sort_key(sort: str):
-    """排序键；未知值回落到「最近更新」。"""
-    if sort == "created_desc":
-        return lambda c: (-c.created_at, c.term)
-    if sort == "romaji_asc":
-        # 没罗马音的排最后（它们多半是还没补全的词条，不该占住列表顶部）。
-        return lambda c: (not c.romaji.strip(), c.romaji.casefold(), c.term)
-    if sort == "missing_meaning_first":
-        return lambda c: (bool(c.meaning.strip()), -c.updated_at, c.term)
-    return lambda c: (-c.updated_at, c.term)
+SEARCH_SORTS = lexicon_ops.SEARCH_SORTS
 
 
 def search_cards(
@@ -745,18 +770,10 @@ def search_cards(
     搜索字段（2026-12-11 重构后）：`term` / `romaji`（**忽略空格与连字符**）/
     `reading` / `meaning` / `note` / `examples[].jp` / `examples[].source`。
     `kind` 仍可作为显式过滤器传入（向后兼容），但不再有权重、也不再有默认值。
+    打分与排序规则在 :mod:`core.lexicon_ops`（纯函数、可单测）。
     """
-    raw = normalize_query(query)
-    folded = _fold_key(raw)
-    compact = _compact(raw)
     tag_filter = {str(t).strip() for t in (tags or ()) if str(t).strip()}
     kind_filter = str(kind or "").strip().lower()
-    cap = max(1, int(limit or DEFAULT_SEARCH_LIMIT))
-    order = str(sort or "updated_desc").strip().lower()
-    if order not in SEARCH_SORTS:
-        order = "updated_desc"
-    key = _sort_key(order)
-
     cards = load_cards(path)
     if tag_filter or kind_filter:
         cards = [
@@ -765,61 +782,21 @@ def search_cards(
             if (not tag_filter or tag_filter & set(card.tags))
             and (not kind_filter or card.kind == kind_filter)
         ]
-    if not raw:
-        rows = sorted(cards, key=key)[:cap]
-        return {"items": [c.to_dict() for c in rows], "total": len(cards), "sort": order}
-
-    scored: list[tuple[int, int, float, Card]] = []
-    for card in cards:
-        score = _search_score(card, folded, raw, compact)
-        if score < 0:
-            continue
-        scored.append((score, -card.hits, card.updated_at, card))
-    # 两次稳定排序：先按用户选的排序口径铺底，再按「命中档位 > 命中次数」收上来。
-    scored.sort(key=lambda row: key(row[3]))
-    scored.sort(key=lambda row: (row[0], row[1]))
-    rows = [card for _s, _h, _u, card in scored[:cap]]
-    return {"items": [c.to_dict() for c in rows], "total": len(scored), "sort": order}
+    ranked = lexicon_ops.rank_cards(
+        cards,
+        query,
+        limit=max(1, int(limit or DEFAULT_SEARCH_LIMIT)),
+        sort=sort,
+    )
+    order = str(sort or "updated_desc").strip().lower()
+    return {
+        "items": [c.to_dict() for c in ranked["items"]],
+        "total": ranked["total"],
+        "sort": order if order in SEARCH_SORTS else "updated_desc",
+    }
 
 
 # --------------------------------------------------------------------------- 匹配（给提示词 / Agent）
-
-
-def _match_len(text: str) -> int:
-    return len(_fold_key(text).replace(" ", "").replace("\u3000", ""))
-
-
-def _ascii_word_span(text: str, needle: str, *, ignore_case: bool = True) -> int:
-    """ASCII 错写必须**左右是非字母边界**：`kingking` 不许命中 `askingking` 的中段。"""
-    hay = text.lower() if ignore_case else text
-    pin = needle.lower() if ignore_case else needle
-    if not pin:
-        return 0
-    count = 0
-    start = 0
-    while True:
-        found = hay.find(pin, start)
-        if found < 0:
-            return count
-        left = hay[found - 1] if found > 0 else ""
-        right = hay[found + len(pin)] if found + len(pin) < len(hay) else ""
-        if not _ASCII_LETTER.match(left or " ") and not _ASCII_LETTER.match(right or " "):
-            count += 1
-        start = found + 1
-
-
-def _count_occurrences(
-    texts: list[str], folded_texts: list[str], needle: str
-) -> tuple[int, str]:
-    """返回 `(批次内出现次数, 实际命中的错写形态)`。日文子串、ASCII 走词边界。"""
-    if not needle:
-        return 0, ""
-    if _is_ascii_token(needle):
-        return sum(_ascii_word_span(text, needle) for text in texts), needle
-    pin = _fold_key(needle)
-    if not pin:
-        return 0, ""
-    return sum(text.count(pin) for text in folded_texts), needle
 
 
 def match_cards(
@@ -830,56 +807,10 @@ def match_cards(
 ) -> dict:
     """按当前批次字幕做预匹配（**只认 `term` 与 `wrong_forms`**，宁缺勿滥）。
 
-    三条硬规则：最短长度门槛（折叠假名并去空白后 < 2 不参与）、ASCII 词边界、
-    截断排序固定（wrong_forms > term → 命中长度降序 → 频次降序 → hits 降序 → term 字典序）。
+    排序与门槛规则在 :func:`core.lexicon_ops.rank_matches`。
     """
-    batch = [str(t or "") for t in (texts or ())]
-    folded = [_fold_key(t) for t in batch]
-    cards = load_cards(path)
-    cap = max(1, int(limit or MAX_PROMPT_HITS))
-
-    rows: list[dict] = []
-    for card in cards:
-        matched_forms: list[tuple[str, int]] = []
-        term_count, term_hit = (0, "")
-        if _match_len(card.term) >= MIN_MATCH_LEN and not _is_ascii_token(card.term):
-            term_count, term_hit = _count_occurrences(batch, folded, card.term)
-        for form in card.wrong_forms:
-            if _match_len(form) < MIN_MATCH_LEN:
-                continue
-            count, hit = _count_occurrences(batch, folded, form)
-            if count:
-                matched_forms.append((hit, count))
-        total = term_count + sum(count for _f, count in matched_forms)
-        if not total:
-            continue
-        wrong_count = sum(count for _f, count in matched_forms)
-        # 排序键：wrong_forms 命中优先（0），term 命中其次（1）
-        bucket = 0 if wrong_count else 1
-        longest = max(
-            [len(_fold_key(form)) for form, _c in matched_forms]
-            + ([] if wrong_count else [len(_fold_key(card.term))])
-        )
-        matched = matched_forms[0][0] if matched_forms else term_hit
-        rows.append(
-            {
-                "card": card,
-                "count": total,
-                "matched": matched,
-                "bucket": bucket,
-                "longest": longest,
-            }
-        )
-    rows.sort(
-        key=lambda row: (
-            row["bucket"],
-            -row["longest"],
-            -row["count"],
-            -row["card"].hits,
-            row["card"].term,
-        )
-    )
-    picked = rows[:cap]
+    ranked = lexicon_ops.rank_matches(load_cards(path), texts, limit=limit)
+    picked = ranked["rows"]
     for row in picked:
         _HIT_DELTAS[row["card"].id] = _HIT_DELTAS.get(row["card"].id, 0) + 1
     return {
@@ -895,7 +826,7 @@ def match_cards(
             for row in picked
         ],
         "count": len(picked),
-        "total": len(rows),
+        "total": ranked["total"],
         "redacted": False,
     }
 
@@ -966,28 +897,11 @@ def format_prompt_block(
 
 
 def parse_bulk_text(text: str) -> list[Card]:
-    """纯文本导入：每行 `词条<TAB>罗马音<TAB>释义`（Tab 硬分隔，释义里可以有空格）。
+    """纯文本导入（实现在 :func:`core.lexicon_ops.parse_bulk_text`）。
 
-    2026-12-11 起第二列是**罗马音**（词库回归「日语 + 读音 + 中文释义」三要素）。
-    旧格式里第二列是「错写形态」：那种行现在会落进 `romaji`，UI 不展示错写；
-    老数据请用 JSON 备份导入（`import_payload` 的 `cards` 分支原样保留所有字段）。
+    每行 `词条<TAB>罗马音<TAB>释义`（Tab 硬分隔，释义里可以有空格）。
     """
-    cards: list[Card] = []
-    for raw_line in str(text or "").splitlines():
-        line = raw_line.rstrip("\n")
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
-        parts = [seg.strip() for seg in line.split("\t")]
-        if len(parts) < 2 or not parts[0]:
-            continue
-        cards.append(
-            Card(
-                term=parts[0][:MAX_TERM],
-                romaji=parts[1][:MAX_ROMANJI] if parts[1] else "",
-                meaning=parts[2][:MAX_MEANING] if len(parts) > 2 else "",
-            )
-        )
-    return cards
+    return lexicon_ops.parse_bulk_text(text)
 
 
 #: `import_payload` 的两种口径。

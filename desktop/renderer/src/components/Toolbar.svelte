@@ -24,20 +24,16 @@
   import {
     app,
     cueHistory,
+    importSubtitleFromExport,
     jumpCueHistory,
     loadCueHistory,
     redo,
     setView,
-    startProxyJob,
     toggleCueHistory,
     undo,
   } from '../lib/store.svelte';
   import { loadChapters } from '../lib/chapters.svelte';
-  import {
-    clearMonitorOverride,
-    revealMonitorFile,
-    switchMonitorVideo,
-  } from '../lib/proxySwitch.svelte';
+  import { openMonitorPanel } from '../lib/monitorPanel.svelte';
   import { formatBytes, formatDuration } from '../lib/time';
   import { mediaSpec, mediaSpecLine } from '../lib/mediaSpec';
   import { closePunctPanel, openPunctPanel, punctPanel } from '../lib/punctuationPanel.svelte';
@@ -72,9 +68,6 @@
     const parts = path.split(/[\\/]/);
     return parts[parts.length - 1] || path;
   });
-  const proxyLabel = $derived(
-    proxyBusy ? '压制中…' : monitorKind === 'proxy' ? '代理已就绪' : '压制代理',
-  );
   const proxyHint = $derived(
     proxyBusy
       ? '正在后台压制 480p 监看代理（进度见标题栏右侧的胶囊）'
@@ -132,7 +125,7 @@
       case 'dual':
         return '只读比较 · 编辑回核对台';
       case 'polish':
-        return '时间轴锁定 · 只改文字';
+        return '时间轴锁定 · 条数不变';
       case 'reshape':
         return '会改条数与时间码';
       case 'translate':
@@ -164,16 +157,6 @@
       app.theme === 'dark' ? appearanceName('light') : appearanceName('dark')
     }（⇧⌘A）`,
   );
-
-  function runProxy() {
-    moreOpen = false;
-    void startProxyJob();
-  }
-
-  function importProxy() {
-    moreOpen = false;
-    void switchMonitorVideo();
-  }
 
   function deleteOriginal() {
     moreOpen = false;
@@ -246,14 +229,12 @@
       <i class="ps-dot" aria-hidden="true"></i>
       {#if proxyBusy}
         <span>代理 {proxyPct}%</span>
-      {:else if monitorKind === 'external'}
-        <span>自选画面</span>
-      {:else if monitorKind === 'proxy'}
-        <span>监看代理</span>
-      {:else if app.media.needs_proxy}
+      {:else if app.media.needs_proxy && !app.media.proxy_ready}
         <span>需代理</span>
       {:else}
-        <span>原始画面</span>
+        <!-- 来源名直接由服务端算（原始画面 / 480p 代理 / 自选视频 / 封面图 / 纯音频）：
+             前端不再自己拼「自选画面 / 监看代理」这套第二套词。 -->
+        <span>{app.media.monitor_label || '原始画面'}</span>
       {/if}
     </Badge>
   {/if}
@@ -314,18 +295,11 @@
         </MacButton>
         <PunctCleanPanel />
       </div>
-      <MacButton
-        variant="toolbar"
-        size="sm"
-        class="top-act"
-        onclick={() => setView('polish')}
-        title="锁轴润色：按全片语境修正识别错误，只改文字、不动时间轴"
-        ariaLabel="锁轴润色"
-      >
-        <Icon name="pencil" size={12} /><span class="act-label">锁轴润色</span>
-      </MacButton>
+      <!-- 2026-12-14 T8：「锁轴润色」快捷按钮从核对台顶栏移除。
+           左侧栏已经有「AI 润色」一级入口（⌘5），顶栏这枚是纯页面跳转的重复。
+           核对台顶栏只留「清理标点 / 导出 / ⋯」三件与**当前页**直接相关的事。 -->
       <!-- 「导出」不再带 `toolbarEmph`（2026-12-10 用户报障：它单独加粗发白，
-           在「清理标点 / 锁轴润色 / 导出」三连里看着像误激活态）。三枚按钮现在
+           在「清理标点 / 导出」两连里看着像误激活态）。两枚按钮现在
            共用同一套字重、文字色与 Hover。 -->
       <MacButton
         variant="toolbar"
@@ -388,71 +362,43 @@
             <button
               class="menu-item"
               role="menuitem"
-              onclick={runProxy}
-              disabled={jobBusy || monitorKind === 'proxy' || !app.media}
-              title={proxyHint}
+              onclick={() => {
+                moreOpen = false;
+                openMonitorPanel();
+              }}
+              disabled={!app.media}
+              title="选择核对台画面上放什么：原片 / 480p 代理 / 自选视频 / 封面图（只记路径，不改原文件）"
             >
               <Icon name="film" size={12} />
-              <span class="mi-label">{proxyLabel}</span>
-              <span class="mi-sub">{monitorKind === 'proxy' ? '已就绪' : '480p'}</span>
+              <span class="mi-label">监看画面</span>
+              <span class="mi-sub">{app.media?.monitor_label || '原始画面'}</span>
             </button>
-            <button
-              class="menu-item"
-              role="menuitem"
-              onclick={importProxy}
-              disabled={jobBusy || !app.media}
-              title={monitorKind === 'external'
-                ? '换一个文件作为核对台监看画面（原片 / 代理 / 任意本地视频都行；只记路径，不改原文件）'
-                : '指定核对台监看画面放哪个文件：原片、已有代理或任意本地视频都行（只记路径，不改原文件）'}
-            >
-              <Icon name="tray" size={12} />
-              <span class="mi-label">导入代理</span>
-              <span class="mi-sub">{monitorKind === 'external' ? '替换现有' : '已有文件'}</span>
-            </button>
-            {#if monitorKind === 'external' && app.media?.monitor_path !== app.media?.path}
-              <button
-                class="menu-item"
-                role="menuitem"
-                onclick={() => {
-                  moreOpen = false;
-                  void clearMonitorOverride();
-                }}
-                disabled={jobBusy}
-                title="丢掉手动指定的监看文件，回到自动选择（缓存代理 → 原片）"
-              >
-                <Icon name="undo" size={12} />
-                <span class="mi-label">回到自动监看</span>
-                <span class="mi-sub">清除选择</span>
-              </button>
-            {/if}
+
+            <div class="mi-sep" role="separator"></div>
+
             <!--
-              2026-12（§1.2 方案 A）：「在访达中显示当前监看文件」原来挂在顶栏那颗
-              看起来像只读胶囊的 `.proxy-state` 上（隐藏点击）。顶栏胶囊改成纯只读
-              Badge 之后，这个能力搬到这里 —— 有文字、有图标、在菜单里，用户找得到。
+              G7 曾把「导入原文 / 导入译文」从这里删掉，结果用户想就地换一份基线
+              （尤其是双语交付文件）必须跳回转写页或导入页，删完原文后甚至在同一个
+              菜单里找不到「再导入一份」——动线断裂。这里补回**一个**入口：
+              双语字幕会自动拆成原文 + 译文两轨，所以不必再单独放「导入译文」
+              （右侧检查器贴着译文轨已有上下文更强的入口）。
             -->
             <button
               class="menu-item"
               role="menuitem"
               onclick={() => {
                 moreOpen = false;
-                void revealMonitorFile();
+                void importSubtitleFromExport();
               }}
-              disabled={!app.media}
-              title={`在访达中显示当前核对台正在播放的文件：${monitorName}`}
+              disabled={jobBusy}
+              title="导入 .srt / .vtt / .ass 字幕作为核对基线；双语字幕会自动拆分为原文 + 译文双轨（⌘Z 可撤回）"
             >
-              <Icon name="folder" size={12} />
-              <span class="mi-label">在访达中显示</span>
-              <span class="mi-sub">监看文件</span>
+              <Icon name="doc" size={12} />
+              <span class="mi-label">导入字幕（支持双语）</span>
+              <span class="mi-sub">自动拆双语</span>
             </button>
 
             <div class="mi-sep" role="separator"></div>
-
-            <!--
-              「导入原文字幕 / 导入译文字幕」已从本菜单删除（G7）：
-              核对台右侧检查器的译文轨操作里已有「导入译文」（上下文更强：贴着那一轨），
-              主进程「字幕与代理」菜单也还有同名项。顶栏再放一份就是第三个入口。
-              导入原文仍可从转写页「已有字幕」卡与导入页进入。
-            -->
 
             <button
               class="menu-item"

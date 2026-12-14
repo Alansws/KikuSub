@@ -19,9 +19,9 @@ from pydantic import BaseModel, Field
 
 from core import ai_gap
 from core import ai_proposal as proposals
-from core.ass import ass_to_bilingual
+from core import bilingual_detect
 from core.i18n import merge_translation_texts, pending_indices
-from core.subtitles import SubtitleCue, align_translation_texts, cues_from_subtitle_file, split_bilingual_cues
+from core.subtitles import SubtitleCue, align_translation_texts, cues_from_subtitle_file
 
 from .errors import ApiError
 from .deps import get_session, note_actor_activity
@@ -164,17 +164,12 @@ def import_translation(
 
     if not imported:
         raise HTTPException(status_code=422, detail="没有从该文件里解析出字幕")
-    is_bilingual_name = ".bilingual." in path.name.lower() or path.stem.lower().endswith(".bilingual")
+    # 与「导入原文」共用同一套判定：文件名只作信任提示，真正的证据是跨文字体系。
     texts: list[str] | None = None
-    bilingual_split = None
-    if path.suffix.lower() in {".ass", ".ssa"}:
-        try:
-            bilingual_split = ass_to_bilingual(path.read_text(encoding="utf-8-sig", errors="replace"))
-        except OSError:
-            bilingual_split = None
-    else:
-        bilingual_split = split_bilingual_cues(imported, allow_multiline=is_bilingual_name)
-    if bilingual_split is not None and (is_bilingual_name or len(imported) != len(cues)):
+    bilingual_split = bilingual_detect.split_bilingual_file(path, imported)
+    if bilingual_split is not None and (
+        bilingual_detect.is_bilingual_name(path.name) or len(imported) != len(cues)
+    ):
         extracted = [
             SubtitleCue(src.start, src.end, txt)
             for src, txt in zip(bilingual_split[0], bilingual_split[1])

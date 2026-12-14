@@ -21,6 +21,10 @@
   let {
     videoSrc = '',
     hasMedia = false,
+    hasVideo = true,
+    poster = '',
+    posterFit = 'cover',
+    onpickcover,
     mediaWidth = 1280,
     mediaHeight = 720,
     planWidth = 0,
@@ -56,6 +60,14 @@
   }: {
     videoSrc?: string;
     hasMedia?: boolean;
+    /** 片源本身有没有视频轨；纯音频且未挂封面时给一张引导卡，而不是黑框报错。 */
+    hasVideo?: boolean;
+    /** 纯音频 + 封面图（D3）：封面图的 `?proxy=1` 地址；空串表示没有封面。 */
+    poster?: string;
+    /** 引导卡里的「选择封面图」。 */
+    onpickcover?: () => void;
+    /** 封面图怎么摆：`cover` 铺满（默认）/ `contain` 完整显示。 */
+    posterFit?: 'cover' | 'contain';
     mediaWidth?: number;
     mediaHeight?: number;
     planWidth?: number;
@@ -268,11 +280,17 @@
         style={`aspect-ratio:${frameRatio.toFixed(4)};`}
       >
           {#if videoSrc && !videoFailed}
+            <!--
+              纯音频 + 封面图时 `<video>` 必须留在 DOM 里：声音、seek、倍速、入出点
+              循环全靠它，只是把画面设成透明让封面 `<img>` 露出来（`pointer-events:none`
+              避免它抢走点击播放）。
+            -->
             <video
               bind:this={videoEl}
               src={srcSuspended ? undefined : videoSrc}
               preload="auto"
               playsinline
+              class:hidden-by-poster={Boolean(poster)}
               style={`object-fit:${videoObjectFit};`}
               ontimeupdate={handleTimeUpdate}
               onplay={() => onplaystate?.(true)}
@@ -285,6 +303,23 @@
             </video>
           {:else}
             <div class="preview-empty">当前监看视频无法播放；可到核对台压制代理。</div>
+          {/if}
+
+          {#if poster}
+            <img class="monitor-poster" src={poster} alt="" style={`object-fit:${posterFit};`} />
+          {:else if !hasVideo}
+            <!--
+              纯音频还没选封面图（D4）：这里本来会是一块黑框 + 「无法播放」。
+              说清「差什么、怎么补」，并给一颗直通按钮；右侧「导出字幕」页签不受影响。
+            -->
+            <div class="still-guide">
+              <Icon name="wave" size={22} />
+              <div class="still-guide-title">纯音频工程还没有绑定封面图</div>
+              <div class="still-guide-sub">选择一张封面图后即可导出带字幕的视频</div>
+              <MacButton variant="primary" size="sm" onclick={() => onpickcover?.()}>
+                选择封面图
+              </MacButton>
+            </div>
           {/if}
 
           {#if captionsVisible && liveCaptionLines.length}
@@ -563,6 +598,37 @@
   }
   .canvas-box img {
     object-fit: contain;
+  }
+  /* 纯音频 + 封面图：`<video>` 透明留底负责出声，封面图铺在上面。 */
+  .still-guide {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-2);
+    padding: var(--sp-4);
+    text-align: center;
+    color: var(--ink-3);
+  }
+  .still-guide-title {
+    font-size: var(--fs-sm);
+    font-weight: 550;
+    color: var(--ink-2);
+  }
+  .still-guide-sub {
+    font-size: var(--fs-label);
+  }
+  .canvas-box video.hidden-by-poster {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .canvas-box .monitor-poster {
+    position: absolute;
+    inset: 0;
+    z-index: 0;
   }
   .canvas-box.busy img,
   .zoom-wrap.busy img {

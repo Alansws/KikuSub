@@ -29,6 +29,8 @@ from . import obs
 from . import ai_proposal as proposals
 from . import ai_structure
 from . import ai_translate
+from . import glossary as glossary_store
+from . import translation_style as style_store
 from . import dual_review
 from . import structure_heuristics
 from .subtitles import SubtitleCue
@@ -301,46 +303,6 @@ def plan_batches(
     return out
 
 
-def _normalize_glossary(glossary: list | None) -> list[dict[str, str]]:
-    """兼容 dict 与 GlossaryEntry 对象，统一产出可 JSON 序列化的词表列表。"""
-    if not glossary:
-        return []
-    out: list[dict[str, str]] = []
-    for item in glossary[:MAX_GLOSSARY_ITEMS]:
-        if isinstance(item, dict):
-            src = str(item.get("src") or "").strip()
-            dst = str(item.get("dst") or "").strip()
-        else:
-            src = str(getattr(item, "src", "") or "").strip()
-            dst = str(getattr(item, "dst", "") or "").strip()
-        if src and dst:
-            out.append({"src": src, "dst": dst})
-    return out
-
-
-def format_fixed_glossary(
-    glossary: list | None,
-    *,
-    kind: str,
-) -> str:
-    """把项目词表格式化为稳定字节前缀，拼入固定 system 以最大化命中 KV Prefix Cache。"""
-    entries = _normalize_glossary(glossary)
-    if not entries:
-        return ""
-    lines: list[str] = []
-    for item in entries:
-        src = item["src"]
-        dst = item["dst"]
-        if kind == "translate":
-            lines.append(f"- {src} -> {dst}")
-        else:
-            lines.append(f"- {src} => {dst}")
-    if not lines:
-        return ""
-    title = "【固定专名词表（严格遵守）】"
-    return f"\n\n{title}\n" + "\n".join(lines)
-
-
 _LOCAL_POLISH_DUAL_ADDON = """
 补充说明（双引擎对照模式）：
 - 部分条目附带 "b" 字段，它是第二引擎（如 Whisper）在同一时间段的对照转写结果；
@@ -355,8 +317,14 @@ def build_batch_system(
     dst_lang: str = "zh-Hans",
     glossary: list[dict] | None = None,
     dual: bool = False,
+    style_profile: str = "",
 ) -> str:
-    """构造同批任务全程字节级不变的固定 system prompt（含固定词表前缀）。"""
+    """构造同批任务全程字节级不变的固定 system prompt（含固定词表 + 风格前缀）。
+
+    ``style_profile`` 非空时，把**全片不变**的风格约束（词偏好 + 黄金置顶示例）
+    追加到 system 尾部。它们字节级不变，所以 LM Studio 的 KV Prefix Cache 能整段命中；
+    每批动态召回的示例走 user 消息（:func:`core.translation_style.local_selection`）。
+    """
     k = normalize_kind(kind)
     if k == "polish":
         base = (
@@ -374,7 +342,9 @@ def build_batch_system(
         base = _LOCAL_STRUCTURE_SYSTEM_JA
     else:
         return ""
-    return base + format_fixed_glossary(glossary, kind=k)
+    if k == "translate" and style_profile:
+        base = base + "\n\n" + style_store.build_fixed_style_prefix(style_profile)
+    return base + glossary_store.format_fixed_block(glossary, kind=k)
 
 
 def ensure_local_context(
@@ -1009,6 +979,7 @@ def run_local_translate(
     prior_pairs: list[dict[str, str]] | None = None,
     glossary: list[dict] | None = None,
     source_path: str = "",
+    style_profile: str = "",
     ensure_context: bool = True,
     cancel=None,
     allow_partial: bool = False,
@@ -1043,8 +1014,16 @@ def run_local_translate(
         incremental = False
 
     system = build_batch_system(
-        "translate", lang=src_lang, dst_lang=dst_lang, glossary=glossary
+        "translate",
+        lang=src_lang,
+        dst_lang=dst_lang,
+        glossary=glossary,
+        style_profile=style_profile,
     )
+    # 这一段 system 必须字节级不变（含风格固定前缀），否则 LM Studio 的
+    # KV Prefix Cache 每批都会失效。下面的动态示例只进 user 消息。
+    #: 这次真的发给模型的风格示例 id（校验通过后才推进 used_count）。
+    style_used: set[str] = set()
 
     seed_pairs = [
         {"src": str(p.get("src") or ""), "dst": str(p.get("dst") or "")}
@@ -1141,6 +1120,19 @@ def run_local_translate(
             )
         ctx_pairs = _pairs_before_idx(first_i, rolling_pairs, prev_last)
         user_msg = _build_translate_user_for_indices(orig_map, idxs, ctx_pairs)
+        # 风格库动态召回：按**这一批的台词**挑示例，并随实际上下文档位裁剪预算。
+        if style_profile:
+            selection = style_store.local_selection(
+                [orig_map.get(i, "") for i in idxs],
+                profile=style_profile,
+                context=ctx_effective,
+            )
+            dynamic = style_store.format_local_dynamic_block(selection)
+            if dynamic:
+                user_msg = f"{user_msg}\n\n{dynamic}"
+                style_used.update(
+                    str(row.get("id") or "") for row in selection.get("examples") or []
+                )
         t0 = time.perf_counter()
         last_exc: Exception | None = None
         got: dict[int, dict[str, str]] | None = None
@@ -1291,7 +1283,7 @@ def run_local_translate(
         items=items,
         model=cfg.model,
         entry="local-batch",
-        glossary=_normalize_glossary(glossary),
+        glossary=glossary_store.normalize_prompt_items(glossary),
         chunks=len(batch_stats),
         source_path=source_path,
         cue_span=cue_span,
@@ -1319,6 +1311,14 @@ def run_local_translate(
         "changed_indices": translated_indices,
         "batch_stats": batch_stats,
     }
+    # 走到这里说明上面的提案校验已通过（不通过会抛 AiError）；这时才推进风格样本
+    # 命中数，失败不留痕迹——与 `core.ai_translate` 的 W2-2 口径一致。
+    if style_profile and style_used:
+        try:
+            style_store.bump_used(style_used)
+            stats["style_hits"] = len(style_used)
+        except OSError as exc:  # pragma: no cover - 写盘失败只降级为警告
+            log.warning("推进风格样本命中次数失败：%s", exc)
     return proposal, [*check.warnings, *extra_warnings], stats
 
 

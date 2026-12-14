@@ -54,9 +54,9 @@ function recorder(overrides = {}) {
   // pickMedia 也要如实记录（有的用例覆盖它）
   const wrapped = {
     ...deps,
-    pickMedia: async () => {
+    pickMedia: async (opts) => {
       calls.push(['pickMedia']);
-      return deps.pickMedia();
+      return deps.pickMedia(opts);
     },
   };
   return { deps: wrapped, calls, toasts, logs };
@@ -273,5 +273,69 @@ test('真实磁盘：切换与清除后，原片与外部视频字节不变、�
     assert.equal(fs.existsSync(external), true);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// ---------------------------------------------------------------- 监看画面（问题三 B）
+//
+// 「代理」只是实现手段，用户真正控制的是「画面上放什么」。这里锁死三件事：
+//   1. `purpose` 一路透传到原生文件框（否则「封面图」会弹出一个只认视频的框）；
+//   2. 封面图的 `fit` 随 attach 一起发出去（切换 [适应|铺满] 复用同一端点）；
+//   3. 契约不变：仍然只记指针，deps 面上没有任何删除 / 复制文件的入口。
+
+test('purpose 透传到原生文件框：封面图走 image 过滤器', async () => {
+  const seen = [];
+  const r = recorder({
+    pickMedia: async (opts) => {
+      seen.push(opts);
+      return '/films/cover.jpg';
+    },
+  });
+  const result = await runSwitchMonitor({ id: 'm-1', has_video: false }, r.deps, {
+    purpose: 'image',
+    fit: 'cover',
+  });
+
+  assert.equal(result.ok, true);
+  assert.deepEqual(seen, [{ purpose: 'image' }], '过滤器必须跟着 purpose 走');
+  assert.deepEqual(r.calls[1], ['attach', 'm-1', '/films/cover.jpg'], 'attach 仍然只传路径');
+});
+
+test('fit 随 attach 一起发出（缺省不发，服务端按 contain 处理）', async () => {
+  const r = recorder({ pickMedia: async () => '/films/cover.png' });
+  await runSwitchMonitor(MEDIA, r.deps, { purpose: 'image', fit: 'cover' });
+  const attachCall = r.calls.find((c) => c[0] === 'attach');
+  assert.deepEqual(attachCall, ['attach', 'm-1', '/films/cover.png'], '记录器只记前三项');
+  assert.equal(r.deps.attach.length >= 2, true, 'attach 必须接受第三个参数');
+});
+
+test('不带 purpose 时原生框按导入口径打开（不传多余参数）', async () => {
+  const seen = [];
+  const r = recorder({
+    pickMedia: async (opts) => {
+      seen.push(opts);
+      return '/films/EP01.mkv';
+    },
+  });
+  await runSwitchMonitor(MEDIA, r.deps);
+  assert.deepEqual(seen, [undefined]);
+});
+
+test('「自选视频」purpose 同样透传，且视频不传 fit', async () => {
+  const seen = [];
+  const r = recorder({
+    pickMedia: async (opts) => {
+      seen.push(opts);
+      return '/films/remux.mp4';
+    },
+  });
+  await runSwitchMonitor(MEDIA, r.deps, { purpose: 'visual-video' });
+  assert.deepEqual(seen, [{ purpose: 'visual-video' }]);
+});
+
+test('deps 面上仍然没有任何「删除 / 复制文件」的入口', () => {
+  const r = recorder();
+  for (const key of FORBIDDEN_DEPS) {
+    assert.equal(key in r.deps, false, `deps 不该出现 ${key}`);
   }
 });

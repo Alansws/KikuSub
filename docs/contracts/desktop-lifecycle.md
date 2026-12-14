@@ -78,9 +78,9 @@
 #### 退出前清理（⌘Q / 关窗）
 
 - 主进程 `before-quit` 与 `win.on('close')` 都拦截：扫描 `outputs/` 顶层的时间区间碎字幕
-  与 `outputs/web_proxies/*.mp4`，通过 `quit:prompt` 交给渲染进程逐个勾选。
-- **默认全部不勾选，不勾选即删除**；勾选才保留。面板没有可询问的窗口时宁可保留文件，
-  绝不无人确认就删。没有候选时不弹空面板，直接退出。
+  与 `outputs/web_proxies/*.mp4`，通过 `quit:prompt` 交给渲染进程。
+- **默认值由主进程按判据算好，渲染层只展示与回传 `keep`**（2026-12-12 重设计，见下）。
+  面板没有可询问的窗口时宁可保留文件，绝不无人确认就删。没有候选时不弹空面板，直接退出。
 - **退出两阶段 Flush（2026-12 K-1 新增，顺序不可交换）**：`beginQuitTeardown()` →
   `flushWorkspaceBeforeQuit()`（`POST /api/session/flush`，硬超时 1500ms）→
   `stopSidecarAndWait()` → 删临时文件。刷盘必须**在**杀 sidecar 之前：反了就是请求发出去时
@@ -120,6 +120,48 @@
   `01h02m03s`、`from_`/`to_`）。`isFragmentSubtitle()` 必须排除
   `*.autosave_draft.srt` / `*.reviewed.srt` / `*.clean.srt`：核对工作稿与成片不是临时碎片，
   不能因为媒体名里带区间标记就在退出时被默认删除。
+
+#### 退出前清理：三层存储治理（2026-12-12）
+
+旧实现只有「碎片字幕 + 代理」两类、默认全删、逐文件勾选；本机实测 `.cache/audio`
+**3.4 GB** 却完全没被提及。现在分三层：**L1** 后端自动维护（日志轮转 / 诊断包留 5 份 /
+音频缓存 4 GB 上限 / 预览缓存 24 份）；**L2** 退出确认（分组卡片 + 默认策略 + 记住选择）；
+**L3** 设置页「存储」卡（`core/storage.py` + `server/routes_storage.py`，随时可清）。
+
+**默认策略表**（`desktop/main/files.cjs::computeDefaultKeep()`，纯函数）：
+
+| 类型 | 默认 | 判据 |
+| --- | --- | --- |
+| `proxy`，属于当前打开的媒体 | **保留** | `mediaStem` 命中 `window:set-media` |
+| `proxy`，其它媒体 | 删除 | 可重建 |
+| `fragment`，同 stem 有非空 `*.workspace.json` / `*.autosave_draft.srt` | 删除 | 已被工程字幕替代 |
+| `fragment`，没有工程快照 | **保留** | 可能是唯一副本 |
+| 未知 / 解析失败 | **保留** | 安全侧 |
+
+- 候选字段：`mediaStem` / `regenerable` / `superseded` / `current` / `defaultKeep` / `group`。
+  `superseded` 只做 `existsSync` + 体积检查——**绝不在同步的 before-quit 里 `JSON.parse`**
+  几十 MB 的 workspace.json。
+- 主进程原先不知道「当前打开哪部片」，无法判断哪些代理属于它（于是默认全删）。新增单向
+  通道 `window:set-media`（`App.svelte` 在 `setTitle` 的同一个 `$effect` 里发）。
+- 策略存 `preferences.json::quitCleanup`：`ask`（默认）/ `auto-default` / `auto-keep` /
+  `auto-delete`。**`auto-default` 必需**：「当前保留 + 其它清理」既不是全留也不是全删。
+  `policy !== 'ask'` 时 `beforeQuit()` / `windowClose()` 跳过 prompt 直接收尾，但仍走
+  `executeFinalQuit()`——1.5s ACK 超时与 2 秒双击 ⌘Q 两条逃生舱不变。
+- `quit:prompt` 与 `quit:get` 必须返回**完全一致**的 `{files, summary, policy}`
+  （`quitCleanup.cjs::quitPayload`）：页面可能比 `before-quit` 晚挂载。
+- `quit:confirm(keepPaths, remember)`：勾「以后按这次的选择自动处理」时落盘策略
+  （全留 → `auto-keep`、全删 → `auto-delete`、混合 → `auto-default`）；`quit:get-policy` /
+  `quit:set-policy` 供设置页随时改回 `ask`。
+- **`main.cjs` 有 1537 行预算**：六条 `quit:*` IPC 收在 `quitCleanup.cjs::registerQuitIpc()`，
+  策略读写收在 `createCleanupPolicyStore()`。
+- 渲染层不做删除判断：`QuitPrompt.svelte` 只按 `summary` 分组展示「是什么 / 删了会怎样 / 多大」，
+  勾选初始值直接取 `defaultKeep`；底部按钮写清数量与体积。
+- **安全红线**：永不删除 `*.autosave_draft.srt` / `*.review_draft` / `*.reviewed.srt` /
+  `*.clean.srt` / `*.zh-Hans.srt` / `outputs/monitor/*.json` / `outputs/chapters/*.json` /
+  `*.workspace.json` / 用户原片 / 自选视频 / 封面图。删除只允许主进程捕获的候选路径。
+- `outputs/eval`、`monitor/`、`chapters/`、`covers/` **永远不进存储清单**。清理遇到相关任务
+  在跑返回 **409**。`core/audio_cache.prune()` 必须显式传 `cache_dir`——裸调 `prune(0)`
+  会打到模块全局 `CACHE_DIR`（开发者本机真实缓存）。
 
 #### sidecar 的 cwd 与「原地重打包」（2026-11 修复）
 

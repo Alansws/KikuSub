@@ -20,6 +20,7 @@ export interface ErrorLike {
 export const ERROR_TEXT: Record<string, string> = {
   JOB_BUSY: '当前有任务在跑，等它结束再试',
   JOB_NOT_FOUND: '这个任务已经结束了',
+  JOB_NOT_PAUSABLE: '只有编码中的成片导出可以暂停',
 
   SESSION_NO_CUES: '当前还没有字幕，先转写或导入一份',
   SESSION_NO_MEDIA: '还没有打开影片',
@@ -27,6 +28,8 @@ export const ERROR_TEXT: Record<string, string> = {
   MEDIA_UNREADABLE: '影片读不了，可能已损坏或格式不支持',
   MEDIA_MOVED: '影片文件被移走了，请重新定位',
   MEDIA_UNSUPPORTED: '不支持这个封装或编码',
+  COVER_NOT_FOUND: '封面图不存在，重新选一张',
+  COVER_NOT_IMAGE: '不是支持的图片格式（JPG / PNG / WebP）',
 
   FFMPEG_NOT_FOUND: '找不到 ffmpeg，装好后再试',
   FFMPEG_FAILED: '音视频处理失败',

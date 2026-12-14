@@ -19,6 +19,7 @@ import {
   candidateSpan,
   normalizeText,
   qualityHint,
+  rescueEngineOptions,
   rescueExportName,
   rescueLead,
   rescueTitle,
@@ -250,4 +251,26 @@ test('candidateSpan：没有可用 cue 时退回 fallback', () => {
   const empty = candidate('M', []);
   assert.deepEqual(candidateSpan(empty, { start: 2, end: 5 }), { start: 2, end: 5 });
   assert.deepEqual(candidateSpan(null, null), { start: 0, end: 0 });
+});
+
+// ---------------------------------------------------------------------------
+// 就地切引擎（Q4-S2）：按注册表 reviewable 能力位 + 启用状态过滤
+// ---------------------------------------------------------------------------
+
+test('rescueEngineOptions：只保留 reviewable 且已启用的引擎，按注册表顺序给出', () => {
+  const engines = [
+    { key: 'whisper', label: 'Anime Whisper', short_label: 'Whisper', enabled: true, installed: true, reviewable: true },
+    { key: 'qwen', label: 'Qwen3-ASR + CTC', short_label: 'Qwen3', enabled: true, installed: true, reviewable: true },
+    { key: 'firered', label: 'FireRedASR2-AED', short_label: 'FireRed', enabled: false, installed: false, reviewable: true },
+    { key: 'legacy', label: 'NoWindow', short_label: 'NW', enabled: true, installed: true, reviewable: false },
+  ];
+  assert.deepEqual(rescueEngineOptions(engines), [
+    { key: 'whisper', label: 'Anime Whisper', shortLabel: 'Whisper', installed: true },
+    { key: 'qwen', label: 'Qwen3-ASR + CTC', shortLabel: 'Qwen3', installed: true },
+  ]);
+  // settings.enabled_engines 存在时以其为准（覆盖 engine.enabled）
+  assert.deepEqual(rescueEngineOptions(engines, ['qwen', 'firered']), [
+    { key: 'qwen', label: 'Qwen3-ASR + CTC', shortLabel: 'Qwen3', installed: true },
+    { key: 'firered', label: 'FireRedASR2-AED', shortLabel: 'FireRed', installed: false },
+  ]);
 });

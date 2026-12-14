@@ -151,9 +151,13 @@ const EVAL = String.raw`
       }
     })();
 
-    // 2) 切去双引擎复核再切回核对台（视图会被整体重建）
+    // 2) 切去双引擎复核再切回核对台
+    //    2026-12 起核心页是 Keep-Alive（App.svelte 的 visitedViews）：切页只换 display，
+    //    视图**不卸载**。所以这里断言的是「还在 DOM 里但不可见」，不是「被销毁」——
+    //    旧断言（!wave()）会把 Keep-Alive 当成 bug，也会和下面「切回来不重新请求 /peaks」自相矛盾。
     await clickSidebar('双引擎复核');
-    const leftReview = !wave();
+    const waveAfterLeave = wave();
+    const leftReview = Boolean(waveAfterLeave) && waveAfterLeave.offsetParent === null;
     const requestsBeforeReturn = peakRequests.length;
     await clickSidebar('核对台');
     await waitFor(() => wave() && document.querySelector('video'));
@@ -290,7 +294,7 @@ check(
 );
 
 // 2) 切页面回来恢复现场
-check('切去别的页面后核对台真的卸载了', result.leftReview === true);
+check('切走后核对台只是隐藏（Keep-Alive，不重建）', result.leftReview === true);
 check(
   '切回来恢复缩放',
   Math.abs(Number(result.zoomAfterReturn) - Number(result.zoomBeforeSwitch)) < 0.6,

@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import math
 import re
 import tempfile
@@ -336,6 +337,101 @@ def extract_single_frame_jpeg(
         except FrameExtractError:
             _run_one(max(0.0, ts - 0.15), out)
         return out.read_bytes()
+
+
+@contextlib.contextmanager
+def extract_scan_jpegs(
+    media: str | Path,
+    start: float,
+    end: float,
+    *,
+    step_s: float = 0.5,
+    width: int = 960,
+    max_frames: int = 400,
+    duration: float | None = None,
+    timeout: float = 90.0,
+):
+    """一次 ffmpeg 命令批量抽出 ``[start, end]`` 内的**彩色 JPEG** 帧序列。
+
+    与 :func:`sample_thumbnails` 的区别：那边是给纯 CPU 帧差用的低清灰度 PGM；
+    这边是喂给 Apple Vision 的彩色 JPEG（960px 足够识别小字，又比 1280px 快 2 倍）。
+
+    刻意写成上下文管理器：帧是临时文件，调用方必须在 ``with`` 块内用完，
+    块一结束目录即被删除——避免长选区（180s ≈ 360 帧）在磁盘上留垃圾。
+
+    产出 ``(timestamps, paths)``：
+    - ``timestamps`` 优先取 ffmpeg ``showinfo`` 的真实 PTS（``start + pts``），
+      拿不到时退回 ``start + (idx + 0.5) * step_s``；
+    - ``paths`` 与 ``timestamps`` 一一对应、按时间升序。
+    """
+    s0 = max(0.0, float(start))
+    s1 = max(s0, float(end))
+    if duration is not None and duration > 0:
+        s1 = min(s1, float(duration))
+    span = s1 - s0
+    if span <= 0.05:
+        yield [], []
+        return
+
+    eff_step = max(0.0625, float(step_s))
+    cap = max(2, min(600, int(max_frames)))
+    if span / eff_step > cap:
+        eff_step = span / float(cap)
+    fps = 1.0 / eff_step
+    target_w = max(160, min(1920, (int(width) // 2) * 2))
+
+    with tempfile.TemporaryDirectory(prefix="kikusub-scan-") as tmp:
+        tmp_dir = Path(tmp)
+        pattern = tmp_dir / "f_%04d.jpg"
+        cmd = [
+            ffmpeg_bin(),
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "info",
+            "-ss",
+            f"{s0:.3f}",
+            "-t",
+            f"{span:.3f}",
+            "-i",
+            str(media),
+            "-an",
+            "-sn",
+            "-dn",
+            "-vf",
+            f"fps={fps:.6f},scale='min(iw,{target_w})':-2,showinfo",
+            "-q:v",
+            "4",
+            "-frames:v",
+            str(cap + 2),
+            "-y",
+            str(pattern),
+        ]
+        try:
+            res = run_command(cmd, timeout=timeout)
+        except CommandTimeout as exc:
+            raise FrameExtractTimeout("批量抽帧（Apple Vision 扫描）超时") from exc
+
+        files = sorted(tmp_dir.glob("f_*.jpg"))
+        if res.returncode != 0 and not files:
+            detail = (res.stderr or "").strip().splitlines()
+            raise FrameExtractError(
+                f"批量抽帧失败：{detail[-1] if detail else 'ffmpeg 未产出图片'}"
+            )
+
+        pts_matches = [float(m.group(1)) for m in _SHOWINFO_PTS_RE.finditer(res.stderr or "")]
+        timestamps: list[float] = []
+        paths: list[Path] = []
+        for idx, path in enumerate(files):
+            if not path.stat().st_size:
+                continue
+            if idx < len(pts_matches):
+                ts = s0 + max(0.0, pts_matches[idx])
+            else:
+                ts = s0 + (idx + 0.5) * eff_step
+            timestamps.append(round(min(s1, max(s0, ts)), 3))
+            paths.append(path)
+        yield timestamps, paths
 
 
 def parse_pgm_frame(data: bytes) -> tuple[int, int, bytes]:

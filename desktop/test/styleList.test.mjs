@@ -12,9 +12,12 @@ import test from 'node:test';
 
 import {
   filterStyleExamples,
+  formatStyleExamplesForCopy,
+  idsInRange,
   nearDuplicates,
   normalizeForMatch,
   segmentStyleExamples,
+  selectAllState,
   siblingCount,
   sortStyleExamples,
   styleListRows,
@@ -148,4 +151,39 @@ test('管线顺序：分段 → 搜索 → 排序', () => {
     styleListRows(rows, { query: 'あ', sort: 'updated' }).map((r) => r.id),
     ['b', 'c', 'a'],
   );
+});
+
+// --------------------------------------------------------------------------- 复制 / 连选（T3/T4）
+
+test('formatStyleExamplesForCopy：三列 / 两列与 parse_triplet_text 互逆', () => {
+  const rows = [
+    { jp: 'おはよう', bad_zh: '早上好', good_zh: '早安' },
+    { jp: 'いただきます', bad_zh: '', good_zh: '我开动了' },
+    { jp: '  もう一杯  ', bad_zh: '  再来一杯  ', good_zh: ' 再来一碗 ' },
+    { jp: '', bad_zh: 'x', good_zh: 'y' },
+  ];
+  assert.equal(
+    formatStyleExamplesForCopy(rows),
+    ['おはよう；早上好；早安', 'いただきます；我开动了', 'もう一杯；再来一杯；再来一碗'].join('\n'),
+  );
+});
+
+test('formatStyleExamplesForCopy：空列表返回空串（不产出空行）', () => {
+  assert.equal(formatStyleExamplesForCopy([]), '');
+});
+
+test('idsInRange：⇧ 连选按可见顺序整段勾上 / 取消', () => {
+  const visible = ['a', 'b', 'c', 'd'];
+  assert.deepEqual(idsInRange(visible, 'a', 'c', true, []), ['a', 'b', 'c']);
+  assert.deepEqual(idsInRange(visible, 'c', 'a', true, []), ['a', 'b', 'c'], '反向连选同一段');
+  assert.deepEqual(idsInRange(visible, 'b', 'd', false, ['a', 'b', 'c', 'd']), ['a']);
+  // 锚点不在可见列表里（筛选后旧锚点消失）：退化成只勾这一条
+  assert.deepEqual(idsInRange(visible, 'zz', 'b', true, []), ['b']);
+});
+
+test('selectAllState：全勾 / 半选 / 一个没勾', () => {
+  assert.equal(selectAllState(['a', 'b'], []), 'none');
+  assert.equal(selectAllState(['a', 'b'], ['a']), 'some');
+  assert.equal(selectAllState(['a', 'b'], ['a', 'b']), 'all');
+  assert.equal(selectAllState([], []), 'none', '空列表不该显示成「全选」');
 });

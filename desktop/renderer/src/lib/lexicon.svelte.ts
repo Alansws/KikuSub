@@ -14,16 +14,34 @@
  *   现场读 `selectionStart` 永远是空串，所以由 `CuePane` 提前存一份（5 分钟有效）。
  *
  * 罗马音自动生成走后端 `POST /api/lexicon/romaji`（macOS 系统分词器，带汉字也能出）：
- * 纯假名的快路径先在本地算（零延迟），汉字词条 150ms 防抖后再问服务端；用户手动改过
- * 的字段永不被自动值覆盖（`romajiTouched`）。
+ * 纯假名的快路径先在本地算（零延迟），汉字词条 150ms 防抖后再问服务端。判断「该不该
+ * 覆盖」的是 `lib/lexiconRomaji.ts` 的状态机（不是「用户碰过没有」，而是「这个值是不是
+ * 系统写的」）——旧实现用 `romajiTouched` 一个布尔，首次自动生成就把自己锁死了。
  *
  * 为什么所有状态都在这里而不是组件里：`store.svelte.ts` 与 `ReviewView.svelte`
  * 有行数预算（红线 11），这一层一行都不加它们。
  */
 
 import { api, type LexiconCard, type LexiconPayload } from './api';
+import { filmName, filmNames } from './filmName.ts';
 import { isKanaOnly, kanaToRomaji } from './lexiconKana';
-import { app, play, toast, translationAt } from './store.svelte';
+import { nextMastery, nextReviewAt, reviewOrder } from './lexiconReview';
+import {
+  acceptAutoRomaji,
+  applyManualRomaji,
+  createRomajiState,
+  duplicateMessage,
+  findDuplicate,
+  planRomajiForTerm,
+  shouldApplyRomaji,
+  type LexiconDuplicateHint,
+  type RomajiState,
+} from './lexiconRomaji';
+
+/** 重词预警文案 / 0ms 重词查询（弹窗、速记条与单测共用一处实现）。 */
+export { duplicateMessage, findDuplicate };
+export type { LexiconDuplicateHint };
+import { app, loadTtsVoices, play, speakTextTagged, stopTts, toast, translationAt, tts } from './store.svelte';
 
 /** 选区快照的有效期：5 分钟（执行方案 §2.4）。 */
 export const SELECTION_TTL_MS = 5 * 60 * 1000;
@@ -37,6 +55,8 @@ export interface LexiconDraft {
   exampleZh: string;
   source: string;
   note: string;
+  /** 快捷标签（2026-12-13）：接住用户手写的 `【拟态词】`/`【语法】`。 */
+  tags: string[];
 }
 
 export type LexiconMode = 'cue' | 'new' | 'edit';
@@ -59,6 +79,7 @@ function emptyDraft(): LexiconDraft {
     exampleZh: '',
     source: '',
     note: '',
+    tags: [],
   };
 }
 
@@ -75,10 +96,20 @@ interface LexiconState {
   editing: LexiconCard | null;
   /** 例句原文是否锁定（`cue` 模式锁成当前句）。 */
   exampleLocked: boolean;
-  /** 自动补罗马音时用户是否手改过（改过就不再覆盖）。 */
-  romajiTouched: boolean;
+  /** 这张卡是从哪一句打开的（右键哪句就记哪句，不再跟着 `play.selected` 漂）。 */
+  captureIndex: number;
+  /** 罗马音自动生成状态机（`lib/lexiconRomaji.ts`）：谁是自动值、用户是否接管。 */
+  romaji: RomajiState;
+  /** 录入期的 0ms 重词预警（命中已有卡时给横幅用）。 */
+  duplicate: LexiconDuplicateHint | null;
+  /** 衍生词块的母卡（`parent_id`）：收录时带上是「顺手记衍生」。 */
+  parentId: string;
   /** 折叠区「例句与备注」是否展开。 */
   examplesOpen: boolean;
+  /** 「体检」面板（近形重复 + 缺释义 + 合并候选）。 */
+  healthOpen: boolean;
+  healthBusy: boolean;
+  healthRows: NearFormRow[];
   /** 批量导入弹窗。 */
   importOpen: boolean;
   /** 速查浮层。 */
@@ -113,8 +144,14 @@ export const lexicon = $state<LexiconState>({
   mode: 'cue',
   editing: null,
   exampleLocked: false,
-  romajiTouched: false,
+  captureIndex: -1,
+  romaji: createRomajiState(),
+  duplicate: null,
+  parentId: '',
   examplesOpen: false,
+  healthOpen: false,
+  healthBusy: false,
+  healthRows: [],
   importOpen: false,
   lookupOpen: false,
   lookupQuery: '',
@@ -198,8 +235,10 @@ export function exampleSource(index = play.selected): string {
 export const WHOLE_CUE_TERM_LIMIT = 8;
 
 /** 打开收录面板：预填当前句与「最近一次选区」。 */
-export function openLexiconCapture(opts: { term?: string; index?: number } = {}) {
+export function openLexiconCapture(opts: { term?: string; index?: number; parentId?: string } = {}) {
   const index = opts.index ?? play.selected;
+  // 2026-12-13：显式记住「这张卡属于哪一句」。旧实现只存一个临时参数，组件又去读
+  // `play.selected`，于是右键第 87 句、面板显示第 87 句、保存的却是第 12 句的例句。
   const cue = app.cues[index];
   const picked = (opts.term ?? recentSelection()).trim();
   const draft = emptyDraft();
@@ -211,10 +250,15 @@ export function openLexiconCapture(opts: { term?: string; index?: number } = {})
   lexicon.draft = draft;
   lexicon.mode = 'cue';
   lexicon.editing = null;
+  lexicon.captureIndex = index;
+  lexicon.parentId = String(opts.parentId || '');
   lexicon.exampleLocked = Boolean(cue);
-  lexicon.romajiTouched = false;
+  lexicon.romaji = createRomajiState();
+  lexicon.duplicate = null;
   lexicon.examplesOpen = false;
   lexicon.captureOpen = true;
+  // 预填了词条但罗马音空着：打开就算一次（旧实现要等用户再敲一个键）。
+  void primeRomaji();
 }
 
 /** 「+ 新建词条」：不绑字幕，只有词条必填。 */
@@ -222,10 +266,19 @@ export function openLexiconNew() {
   lexicon.draft = emptyDraft();
   lexicon.mode = 'new';
   lexicon.editing = null;
+  lexicon.captureIndex = -1;
   lexicon.exampleLocked = false;
-  lexicon.romajiTouched = false;
+  lexicon.romaji = createRomajiState();
+  lexicon.duplicate = null;
   lexicon.examplesOpen = false;
   lexicon.captureOpen = true;
+}
+
+/** 打开弹窗时预填了词条却没读音：立刻补一次（预填常来自「整句填入」）。 */
+export async function primeRomaji(): Promise<void> {
+  const term = lexicon.draft.term.trim();
+  if (!term || lexicon.draft.romaji.trim()) return;
+  await onLexiconTermChange(term);
 }
 
 /** 从一张已有卡打开编辑弹窗（大页面 / 速查浮层共用）。 */
@@ -241,11 +294,17 @@ export function openLexiconEdit(card: LexiconCard | null | undefined) {
     exampleZh: first?.zh ?? '',
     source: first?.source ?? '',
     note: card.note ?? '',
+    tags: [...(card.tags ?? [])],
   };
   lexicon.mode = 'edit';
   lexicon.editing = card;
+  lexicon.captureIndex = -1;
+  lexicon.parentId = String(card.parent_id || '');
   lexicon.exampleLocked = false;
-  lexicon.romajiTouched = Boolean(card.romaji);
+  // 编辑时把「现有罗马音」登记成自动值：用户改词条仍会重算，但不等于他手写过。
+  lexicon.romaji = createRomajiState();
+  acceptAutoRomaji(lexicon.romaji, card.romaji ?? '');
+  lexicon.duplicate = findDuplicate(lexicon.cards, card.term ?? '', card.id);
   lexicon.examplesOpen = Boolean(first?.jp || card.note);
   lexicon.captureOpen = true;
 }
@@ -259,73 +318,116 @@ export function prepareNextCapture() {
     exampleZh: keep.exampleZh,
     source: keep.source,
   };
-  lexicon.romajiTouched = false;
+  lexicon.romaji = createRomajiState();
+  lexicon.duplicate = null;
 }
 
 export function closeLexiconCapture() {
   lexicon.captureOpen = false;
   lexicon.editing = null;
   lexicon.exampleLocked = false;
+  lexicon.captureIndex = -1;
+  lexicon.parentId = '';
+  lexicon.duplicate = null;
 }
 
 /* ---------------------------------------------------------------- 罗马音 */
 
+let romajiTimer: ReturnType<typeof setTimeout> | null = null;
+
 /**
- * 本地即时补全：纯假名立刻出罗马音；带汉字先留空，等 150ms 防抖后的服务端结果。
- * 只补「空着且用户没改过」的字段。
+ * **词条变化的唯一入口**（收录面板与编辑弹窗都走它）。
+ *
+ * 状态机在 `lib/lexiconRomaji.ts`：判断的是「当前值是不是系统写的」，而不是
+ * 「用户有没有碰过」。于是删词重打、改词、手动清空都能正确重算，而用户手写的
+ * `karada（不读shintai）` 仍然永远不会被覆盖。
  */
+export async function onLexiconTermChange(term: string): Promise<void> {
+  const value = String(term || '');
+  lexicon.draft.term = value;
+  lexicon.duplicate = findDuplicate(
+    lexicon.cards,
+    value,
+    lexicon.mode === 'edit' ? (lexicon.editing?.id ?? '') : '',
+  );
+  const plan = planRomajiForTerm(
+    lexicon.romaji,
+    value,
+    lexicon.draft.romaji,
+    isKanaOnly(value.trim()),
+  );
+  if (!plan.compute) return;
+  if (romajiTimer) clearTimeout(romajiTimer);
+  if (plan.debounce <= 0) {
+    await applyRomaji(value, plan.seq);
+    return;
+  }
+  romajiTimer = setTimeout(() => {
+    romajiTimer = null;
+    void applyRomaji(value, plan.seq);
+  }, plan.debounce);
+}
+
+/** 真正去算一次读音并写入（本地纯假名 0ms，带汉字问系统分词器）。 */
+async function applyRomaji(term: string, seq: number): Promise<void> {
+  const value = String(term || '').trim();
+  if (!value) return;
+  let romaji = '';
+  if (isKanaOnly(value)) romaji = kanaToRomaji(value.normalize('NFKC'));
+  if (!romaji) romaji = await fetchRomaji(value);
+  if (!romaji) return;
+  if (!shouldApplyRomaji(lexicon.romaji, seq, value, lexicon.draft.term, lexicon.draft.romaji)) {
+    return;
+  }
+  lexicon.draft.romaji = romaji;
+  acceptAutoRomaji(lexicon.romaji, romaji);
+}
+
+/** 用户手改罗马音：只有改成**别的非空值**才交出控制权；清空等于交还系统。 */
+export function onLexiconRomajiInput(value: string): void {
+  lexicon.draft.romaji = value;
+  applyManualRomaji(lexicon.romaji, value);
+}
+
+/** 兼容旧名（外部脚本 / 旧组件可能还在调）：现在等价于「用户手改了一次」。 */
+export function markRomajiTouched(): void {
+  applyManualRomaji(lexicon.romaji, lexicon.draft.romaji);
+}
+
+/** 「↻ 重新生成」：无视当前是否手写，强制按词条重算一次。 */
+export async function regenerateRomaji(): Promise<void> {
+  lexicon.romaji.manual = false;
+  lexicon.romaji.lastAuto = '';
+  lexicon.draft.romaji = '';
+  await onLexiconTermChange(lexicon.draft.term);
+}
+
+/** 旧接口：只补纯假名的本地读音（保留给页面顶部速记条）。 */
 export function autofillFromTerm(): boolean {
   const draft = lexicon.draft;
-  if (lexicon.romajiTouched || draft.romaji.trim()) return false;
+  const plan = planRomajiForTerm(lexicon.romaji, draft.term, draft.romaji, true);
+  if (!plan.compute) return false;
   const term = draft.term.trim();
-  // 纯假名在本地一步转完（零延迟）；带汉字的交给防抖后的服务端（requestRomaji）。
   if (!isKanaOnly(term)) return false;
   const romaji = kanaToRomaji(term);
   if (!romaji) return false;
   draft.romaji = romaji;
+  acceptAutoRomaji(lexicon.romaji, romaji);
   return true;
 }
 
-/** 手改罗马音：之后的自动补全不再覆盖它。 */
-export function markRomajiTouched(): void {
-  lexicon.romajiTouched = true;
-}
-
-let romajiSeq = 0;
-
 /**
- * 服务端补全（带汉字）：150ms 防抖由调用方做，这里只按序号丢弃过期回包。
- * `target` 默认给收录面板；空格则用本地表兜底，绝不把「算不出来」写进字段。
+ * 服务端补全（带汉字）：按序号丢弃过期回包。
+ * 收敛在 :func:`applyRomaji` 里，这里保留旧签名（外部调用点还在）。
  */
 export async function requestRomaji(term: string): Promise<string | null> {
   const value = String(term || '').trim();
-  const seq = ++romajiSeq;
-  const draft = lexicon.draft;
-  if (!value || draft.romaji.trim() || lexicon.romajiTouched) return null;
-  // 纯假名不必问服务端：本地表就是唯一实现，少一次往返。
-  if (isKanaOnly(value)) {
-    const local = kanaToRomaji(value.normalize('NFKC'));
-    if (local) {
-      draft.romaji = local;
-      return local;
-    }
-  }
-  try {
-    const data = await api.lexiconRomaji(value);
-    if (seq !== romajiSeq) return null;
-    if (draft.term.trim() !== value || draft.romaji.trim() || lexicon.romajiTouched) return null;
-    if (data.romaji) {
-      draft.romaji = data.romaji;
-      return data.romaji;
-    }
-    return null;
-  } catch {
-    // 读音补全是锦上添花：服务端出错就安静地留空，不打断录入。
-    return null;
-  }
+  if (!value) return null;
+  const before = lexicon.draft.romaji;
+  await onLexiconTermChange(value);
+  const after = lexicon.draft.romaji;
+  return after !== before ? after : null;
 }
-
-
 
 /* ---------------------------------------------------------------- 保存 */
 
@@ -339,6 +441,9 @@ export function draftToCard(draft: LexiconDraft, id = ''): Partial<LexiconCard> 
   if (draft.romaji.trim()) card.romaji = draft.romaji.trim();
   if (draft.meaning.trim()) card.meaning = draft.meaning.trim();
   if (draft.note.trim()) card.note = draft.note.trim();
+  if (draft.tags.length) card.tags = [...draft.tags];
+  // 衍生词块：带上母卡 id（新建卡才需要，编辑时母卡关系另有接口改）。
+  if (!id && lexicon.parentId) card.parent_id = lexicon.parentId;
   if (draft.exampleJp.trim()) {
     card.examples = [
       {
@@ -352,6 +457,26 @@ export function draftToCard(draft: LexiconDraft, id = ''): Partial<LexiconCard> 
     card.examples = [];
   }
   return card;
+}
+
+/**
+ * 保存后的一句话反馈（新建 / 编辑 / **再次遇见** 三种口径分开说）。
+ *
+ * 用户实测的痛点：`ゆっくり` 第二次收录时界面只回一句「已收录」，看不出
+ * 「又遇见了一次、老例句还在」——于是不敢再收，怕覆盖。
+ */
+export function saveBanner(
+  action: string,
+  term: string,
+  encounters?: number,
+  addedExamples?: number,
+): string {
+  if (action === 'encountered') {
+    const times = Math.max(2, Number(encounters ?? 2));
+    const tail = addedExamples ? ' · 已追加本句例句' : ' · 老例句保留';
+    return `再次遇见「${term}」（第 ${times} 次）${tail}`;
+  }
+  return `已收录「${term}」`;
 }
 
 /** 保存当前草稿（`keepOpen` = 保存并继续收录下一词）。 */
@@ -374,16 +499,18 @@ export async function saveLexiconDraft(keepOpen = false): Promise<LexiconCard | 
       // 冷启动后只存了一条时，内存里可能只有这一条：悄悄拉回全量（2026-12-11 报障）。
       if (!wasLoaded) void loadLexicon(true);
     }
+    const action = saved?.action ?? (wasEdit ? 'updated' : 'created');
+    const label = saved?.term ?? card.term;
     if (keepOpen && !wasEdit) {
       prepareNextCapture();
-      toast(`已收录「${saved?.term ?? card.term}」· 接着说下一个词`);
+      toast(`${saveBanner(action, label, saved?.encounters, saved?.added_examples)} · 接着说下一个词`);
     } else {
       lexicon.captureOpen = false;
       lexicon.editing = null;
       toast(
         wasEdit
-          ? `已更新「${saved?.term ?? card.term}」`
-          : `已收录「${saved?.term ?? card.term}」（⌘Z 不涉及词库：它不属于任何一部片子的历史）`,
+          ? `已更新「${label}」`
+          : `${saveBanner(action, label, saved?.encounters, saved?.added_examples)}（⌘Z 不涉及词库：它不属于任何一部片子的历史）`,
       );
     }
     return saved;
@@ -498,20 +625,301 @@ export function setLexiconSource(value: string): void {
   lexicon.source = value;
 }
 
+/* ---------------------------------------------------------------- 体检 */
+
+/** 跑一次体检：找出近形重复候选（纯本地比对，不联网）。 */
+export async function runLexiconHealth(): Promise<void> {
+  lexicon.healthOpen = true;
+  lexicon.healthBusy = true;
+  try {
+    const data = await api.lexiconNearForms({ limit: 40 });
+    lexicon.healthRows = data.items;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    lexicon.healthRows = [];
+  } finally {
+    lexicon.healthBusy = false;
+  }
+}
+
+export function closeLexiconHealth(): void {
+  lexicon.healthOpen = false;
+}
+
+/**
+ * 合并两个词条：保留 `keepId` 那张，把另一张的例句与遇见次数叠加过去。
+ *
+ * 「保留较长 / 标准的那条」由用户选（界面给两个按钮），这里只执行。
+ * 合并是**有损**的，所以前端必须先走 `confirmSheet`。
+ */
+export async function mergeLexiconCards(
+  keepId: string,
+  dropId: string,
+): Promise<boolean> {
+  const keep = lexicon.cards.find((item) => item.id === keepId);
+  const drop = lexicon.cards.find((item) => item.id === dropId);
+  if (!keep || !drop) return false;
+  try {
+    await api.saveLexiconCard({
+      id: keep.id,
+      term: keep.term,
+      examples: [...(keep.examples ?? []), ...(drop.examples ?? [])].slice(0, 10),
+      meaning: keep.meaning?.trim() || drop.meaning?.trim() || '',
+      note: [keep.note, drop.note].filter(Boolean).join('\n'),
+      encounters: Math.max(Number(keep.encounters ?? 1), Number(drop.encounters ?? 1)),
+    });
+    await deleteLexiconCard(drop.id);
+    await loadLexicon(true);
+    toast(`已把「${drop.term}」并进「${keep.term}」`);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/** 把两张卡设为「关联词」（不改内容，只建立横向关系）。 */
+export async function relateLexiconCards(aId: string, bId: string): Promise<boolean> {
+  const a = lexicon.cards.find((item) => item.id === aId);
+  const b = lexicon.cards.find((item) => item.id === bId);
+  if (!a || !b) return false;
+  try {
+    await api.saveLexiconCard({
+      id: a.id,
+      term: a.term,
+      related_ids: Array.from(new Set([...(a.related_ids ?? []), b.id])),
+    });
+    await api.saveLexiconCard({
+      id: b.id,
+      term: b.term,
+      related_ids: Array.from(new Set([...(b.related_ids ?? []), a.id])),
+    });
+    await loadLexicon(true);
+    toast(`已把「${a.term}」与「${b.term}」设为关联词`);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/* ---------------------------------------------------------------- 闪卡复习 */
+
+/** 一条近形重复候选。 */
+export interface NearFormRow {
+  left_id: string;
+  left_term: string;
+  right_id: string;
+  right_term: string;
+  similarity: number;
+  /** true = 前缀关系（派生），建议设为关联词而不是合并。 */
+  prefix: boolean;
+}
+
+/** 复习弹窗的当前状态。 */
+export const lexiconReview = $state({
+  open: false,
+  /** 当前这一张（按 `reviewOrder` 排好的序列里的第几张）。 */
+  index: 0,
+  /** 出题顺序（卡片 id）。 */
+  order: [] as string[],
+  /** 翻面了没。 */
+  flipped: false,
+  busy: false,
+});
+
+/** 打开复习：按调度排好序，取出要复习的卡片 id 序列。 */
+export function openLexiconReview(scope: 'all' | 'repeated' | 'family' = 'all'): void {
+  const rows = visibleLexiconCards();
+  const pool =
+    scope === 'repeated'
+      ? rows.filter((card) => Number(card.encounters ?? 1) >= 2)
+      : rows;
+  const ordered = reviewOrder(
+    pool.map((card) => ({
+      id: card.id,
+      term: card.term ?? '',
+      meaning: card.meaning ?? '',
+      romaji: card.romaji ?? '',
+      encounters: Number(card.encounters ?? 1),
+      mastery: Number(card.mastery ?? 0),
+      review_count: Number(card.review_count ?? 0),
+    })),
+  );
+  lexiconReview.order = ordered.map((row) => row.id);
+  lexiconReview.index = 0;
+  lexiconReview.flipped = false;
+  lexiconReview.open = lexiconReview.order.length > 0;
+  if (!lexiconReview.open) toast('这个范围里没有可复习的词条', 'warn');
+}
+
+export function closeLexiconReview(): void {
+  lexiconReview.open = false;
+}
+
+/** 复习当前这张（翻面）。 */
+export function flipLexiconReview(): void {
+  lexiconReview.flipped = !lexiconReview.flipped;
+}
+
+/** 给当前这张打分（1 没记住 / 2 模糊 / 3 熟了），写回掌握度并翻到下一张。 */
+export async function gradeLexiconReview(grade: 1 | 2 | 3): Promise<void> {
+  const id = lexiconReview.order[lexiconReview.index];
+  const card = lexicon.cards.find((item) => item.id === id);
+  if (!card) {
+    advanceLexiconReview();
+    return;
+  }
+  const mastery = nextMastery(Number(card.mastery ?? 0), grade);
+  const nextAt = nextReviewAt(Number(card.mastery ?? 0), grade, Date.now() / 1000);
+  lexiconReview.busy = true;
+  try {
+    await api.saveLexiconCard({
+      id: card.id,
+      term: card.term,
+      mastery,
+      review_count: Number(card.review_count ?? 0) + 1,
+      next_review_at: nextAt,
+    });
+    await loadLexicon(true);
+  } catch (err) {
+    toast((err as Error).message, 'error');
+  } finally {
+    lexiconReview.busy = false;
+  }
+  advanceLexiconReview();
+}
+
+function advanceLexiconReview(): void {
+  if (lexiconReview.index + 1 >= lexiconReview.order.length) {
+    lexiconReview.open = false;
+    toast('这一轮复习完成');
+    return;
+  }
+  lexiconReview.index += 1;
+  lexiconReview.flipped = false;
+}
+
+/**
+ * 一张卡的 TTS 播放标识（`lex:<id>`）。
+ *
+ * 与 `lib/store.svelte.ts` 的 `tts.tag` 配套：`speakTextTagged()` 用 `index=-2`
+ * 表示「这段文字不属于字幕表」，靠 `tag` 区分是谁在播。导出成函数，是为了让
+ * `LexiconView` 判断「这张卡在播吗」时不必自己拼字符串（拼错就永远不亮）。
+ */
+export function cardTtsTag(id: string): string {
+  return `lex:${id}`;
+}
+
+/**
+ * 朗读一张卡的词条——**与核对台同一套 TTS**（2026-12-14 T3）。
+ *
+ * 旧实现走 `lexiconReview.ts:speakJapanese()`（浏览器原生 `speechSynthesis`）：
+ * 音色生硬、无视用户在核对台选的克隆音色（OmniVoice）与语速 `tts.speed`，
+ * 同一个词在两处听起来像两个人念的。现在统一走 `store` 的
+ * `loadTtsVoices()` + `speakTextTagged()`，再点同一张卡即停。
+ */
+export async function speakCard(card: LexiconCard | null | undefined): Promise<void> {
+  if (!card?.term) return;
+  const tag = cardTtsTag(card.id);
+  // 正在播 / 正在生成这一张：再点一次是「停」，不是「重播」。
+  if (tts.tag === tag && (tts.playing || tts.loading)) {
+    stopTts();
+    return;
+  }
+  // 没进过核对台时音色列表是空的，`speakText` 会误报「还没有可用音色」——
+  // 先补齐音色表，再交给它按当前默认音色（系统语音或克隆音色）朗读。
+  if (!tts.loaded) await loadTtsVoices();
+  await speakTextTagged(card.term, tag);
+}
+
+/* ---------------------------------------------------------------- 词族（衍生词块） */
+
+/** `parent_id → 子卡 id 列表`（按 `updated_at` 降序），给「衍生 N」角标用。 */
+export function familyIndex(cards: LexiconCard[] = lexicon.cards): Record<string, string[]> {
+  const index: Record<string, { stamp: number; id: string }[]> = {};
+  for (const card of cards) {
+    const parent = String(card.parent_id ?? '').trim();
+    if (!parent) continue;
+    (index[parent] ??= []).push({ stamp: Number(card.updated_at || 0), id: card.id });
+  }
+  const out: Record<string, string[]> = {};
+  for (const [key, rows] of Object.entries(index)) {
+    out[key] = rows.sort((a, b) => b.stamp - a.stamp).map((row) => row.id);
+  }
+  return out;
+}
+
+/**
+ * 按词族归组后的行序列（`byFamily` 视图用）：母卡在前、衍生卡紧随其后。
+ *
+ * 没有 `parent_id` 的卡按原顺序单独成行；`parent_id` 指向的母卡不在当前
+ * 视图里（被筛掉了）时，衍生卡也自己成行——绝不会因为筛选而"消失"。
+ */
+export function segmentFamily(
+  rows: LexiconCard[],
+  byFamily: boolean,
+): { card: LexiconCard; depth: number; parentTerm: string }[] {
+  if (!byFamily) return rows.map((card) => ({ card, depth: 0, parentTerm: '' }));
+  const byId = new Map(rows.map((card) => [card.id, card]));
+  const children: Record<string, LexiconCard[]> = {};
+  const roots: LexiconCard[] = [];
+  for (const card of rows) {
+    const parent = String(card.parent_id ?? '').trim();
+    if (parent && byId.has(parent) && parent !== card.id) {
+      (children[parent] ??= []).push(card);
+    } else {
+      roots.push(card);
+    }
+  }
+  const out: { card: LexiconCard; depth: number; parentTerm: string }[] = [];
+  const walk = (card: LexiconCard, depth: number, parentTerm: string) => {
+    // 深度上限 4：防「A 衍生自 B、B 又衍生自 A」的脏数据把渲染拖成环。
+    if (depth > 4) return;
+    out.push({ card, depth, parentTerm });
+    for (const child of children[card.id] ?? []) walk(child, depth + 1, card.term);
+  };
+  for (const card of roots) walk(card, 0, '');
+  return out;
+}
+
+/** 一张卡有没有衍生子卡（角标 `衍生 N`）。 */
+export function hasFamily(card: LexiconCard, index: Record<string, string[]>): boolean {
+  return Boolean(index[card.id]?.length);
+}
+
+/** 打开「+ 添衍生词块」：预填母卡关系，例句不继承（衍生语块通常来自另一句）。 */
+export function captureDerivedFrom(card: LexiconCard): void {
+  if (!card?.id) return;
+  openLexiconCapture({ parentId: card.id, term: '' });
+  lexicon.draft.exampleJp = '';
+  lexicon.draft.exampleZh = '';
+  lexicon.draft.source = '';
+  lexicon.exampleLocked = false;
+  lexicon.examplesOpen = false;
+}
+
 /** 一张卡的来源影片名（`GVH-710_restored 00:29:40` → `GVH-710_restored`）。 */
 export function sourceFilm(card: LexiconCard): string {
-  const raw = String(card.examples?.[0]?.source || '').trim();
-  if (!raw) return '';
-  // 结尾的时间码（` 00:29:40` / ` 1:02:03`）不属于影片名。
-  return raw.replace(/\s+\d{1,2}:\d{2}:\d{2}$/, '').trim() || raw;
+  // 口径只有 `lib/filmName.ts` 一处（与后端 `core.lexicon_ops.film_name` 同一张正则表）。
+  // 旧实现只看 `examples[0]`、只剥 HH:MM:SS、不剥 `.mp4`，于是同一部片裂成多个来源。
+  for (const example of card.examples ?? []) {
+    const name = filmName(example?.source);
+    if (name) return name;
+  }
+  return '';
+}
+
+/** 一张卡涉及的全部影片名（去重）：一张卡可能跨两部片，筛选时任一部命中即可。 */
+export function cardFilms(card: LexiconCard): string[] {
+  return filmNames((card.examples ?? []).map((example) => example?.source));
 }
 
 /** 词库里出现过的影片名（按词条数降序），给来源筛选下拉用。 */
 export function lexiconSourceOptions(cards: LexiconCard[] = lexicon.cards): { source: string; count: number }[] {
   const counts: Record<string, number> = {};
   for (const card of cards) {
-    const film = sourceFilm(card);
-    if (film) counts[film] = (counts[film] ?? 0) + 1;
+    for (const film of cardFilms(card)) counts[film] = (counts[film] ?? 0) + 1;
   }
   return Object.entries(counts)
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
@@ -544,7 +952,7 @@ export function visibleLexiconCards(): LexiconCard[] {
         .map((id) => lexicon.cards.find((card) => card.id === id))
         .filter(Boolean) as LexiconCard[])
     : [...lexicon.cards];
-  const scoped = lexicon.source ? base.filter((card) => sourceFilm(card) === lexicon.source) : base;
+  const scoped = lexicon.source ? base.filter((card) => cardFilms(card).includes(lexicon.source)) : base;
   const filtered =
     lexicon.filter === 'all'
       ? scoped
@@ -600,10 +1008,9 @@ export function lexiconStats(cards: LexiconCard[] = lexicon.cards, now = Date.no
     const created = Number(card.created_at || 0);
     if (created && now - created <= 7 * 86400) added7d += 1;
     if (created && now - created <= 30 * 86400) added30d += 1;
-    for (const example of card.examples ?? []) {
-      const source = String(example.source || '').trim();
-      if (source) sources[source] = (sources[source] ?? 0) + 1;
-    }
+    // 一部片一张票：同一张卡在同一部片里出现 3 次，不该把「来源片数」撑成 3。
+    // 口径与 `core.lexicon_ops.lexicon_stats` 的 `seen` 集合一致。
+    for (const film of cardFilms(card)) sources[film] = (sources[film] ?? 0) + 1;
   }
   const top = Object.entries(sources)
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))

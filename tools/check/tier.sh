@@ -44,6 +44,9 @@ if [ "$JSON" = "1" ]; then exec 3>&1 1>&2; fi
 # 表现为 tmp_path 用例整片 FileExistsError（假红）。
 export TMPDIR="${KIKUSUB_TIER_TMPDIR:-$REPO_ROOT/build/tmp}"
 mkdir -p "$TMPDIR" 2>/dev/null || true
+# 过期 pytest 临时目录（>24h）会自动堆积到几百 MB；每次入口顺手清掉。
+find "$TMPDIR" -mindepth 1 -maxdepth 1 -type d -name 'pytest-of-*' -mmin +1440 \
+  -exec rm -rf -- {} + 2>/dev/null || true
 
 # 同理：Agent 环境会注入 sitecustomize shim（PYTHONPATH），它同样会拦 mkdir。
 case "${PYTHONPATH:-}" in
@@ -186,15 +189,22 @@ resolve_rule() {
   [ -n "$best_kind" ] && printf '%s\t%s\n' "$best_kind" "$best_payload"
 }
 
-domain_files() { "$PY" tools/check/test_groups.py "$1"; }
+domain_files() {
+  local cache="$TMP/domain-$1.txt"
+  if [ ! -s "$cache" ]; then
+    "$PY" tools/check/test_groups.py "$1" > "$cache"
+  fi
+  cat "$cache"
+}
 
 l1() {
-  local domain="" files="" base="main"
+  local domain="" files="" base="main" last_failed=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --domain) domain="${2:?}"; shift 2 ;;
       --files)  shift; while [ $# -gt 0 ] && [ "${1#--}" = "$1" ]; do files="$files $1"; shift; done ;;
       --base)   base="${2:?}"; shift 2 ;;
+      --lf)     last_failed=1; shift ;;
       *) echo "l1 未知参数：$1" >&2; return 2 ;;
     esac
   done
@@ -217,8 +227,9 @@ l1() {
     else
       local mb
       mb="$(git merge-base HEAD "$base" 2>/dev/null || true)"
-      { [ -n "$mb" ] && git diff --name-only "$mb" -- . ; git diff --name-only ;
-        git ls-files --others --exclude-standard ; } \
+      { [ -n "$mb" ] && git -c core.quotepath=false diff --name-only "$mb" -- . ;
+        git -c core.quotepath=false diff --name-only ;
+        git -c core.quotepath=false ls-files --others --exclude-standard ; } \
         | sed '/^$/d' | sort -u > "$changed"
     fi
 
@@ -278,14 +289,31 @@ l1() {
   fi
 
   local fail=0 t0 t1 s
-  if [ -n "$targets" ]; then
+  local fail_log="$REPO_ROOT/build/tmp/tier-last-fail.log"
+  if [ -n "$targets" ] || [ "$last_failed" = "1" ]; then
     t0="$(now)"
-    if "$PY" -m pytest -q $targets; then
+    local run_log="$TMP/pytest-run.log"
+    local jobs=()
+    if [ "$last_failed" = "1" ]; then
+      jobs=("--lf")
+    else
+      local n_t0; n_t0="$(printf '%s' "$targets" | wc -w | tr -d ' ')"
+      # 定向跑文件少时单进程更快；>=8 个文件才值得付 xdist 启动成本。
+      if [ "$n_t0" -ge 8 ] && [ "${#PYTEST_JOBS[@]}" -gt 0 ]; then
+        jobs=(${PYTEST_JOBS[@]+"${PYTEST_JOBS[@]}"})
+      fi
+    fi
+    if "$PY" -m pytest -q ${jobs[@]+"${jobs[@]}"} $targets > "$run_log" 2>&1; then
       t1="$(now)"; record "pytest" 1 "$(elapsed "$t0" "$t1")"
       say "✅ pytest 通过（$(elapsed "$t0" "$t1")s）"
     else
       t1="$(now)"; record "pytest" 0 "$(elapsed "$t0" "$t1")"; fail=$((fail + 1))
-      say "❌ pytest 失败"
+      mkdir -p "$(dirname "$fail_log")" 2>/dev/null || true
+      cp "$run_log" "$fail_log" 2>/dev/null || true
+      say "❌ pytest 失败（完整输出：build/tmp/tier-last-fail.log）"
+      sed -n '/^FAILED /p' "$run_log" | sed 's/^/  /'
+      say "↻ 快速复跑：../.venv/bin/python -m pytest --lf -x --tb=short"
+      say "  （或：bash tools/check/tier.sh l1 --lf）"
     fi
   fi
   for s in $scripts; do

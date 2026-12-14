@@ -7,7 +7,6 @@
   import Icon from '../components/Icon.svelte';
   import AiApplyBar from '../components/ai/AiApplyBar.svelte';
   import ChunkRail from '../components/ai/ChunkRail.svelte';
-  import GlossaryDrawer from '../components/ai/GlossaryDrawer.svelte';
   import ProposalMenu from '../components/ai/ProposalMenu.svelte';
   import ScopeChunkPopover from '../components/ai/ScopeChunkPopover.svelte';
   import SourceTemplatePopover from '../components/ai/SourceTemplatePopover.svelte';
@@ -16,7 +15,7 @@
   import AiConfirmSheet from '../components/ai/AiConfirmSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
-  import { CheckBox, InfoTooltip, MacButton, PopoverControl, SegmentedControl } from '../components/ui';
+  import { CheckBox, InfoTooltip, MacButton, SegmentedControl } from '../components/ui';
   import '../components/ai/ai-workbench.css';
   import { openSettings } from '../lib/settings/nav.svelte';
   import { untrack } from 'svelte';
@@ -54,11 +53,11 @@
     syncAiChunkScope,
     toggleAiAccept,
   } from '../lib/aiWorkspace.svelte';
-  import { mediaUrl } from '../lib/api';
+  import { monitorSrc } from '../lib/monitorSource';
   import { clipSpan } from '../lib/clipRange';
   import { altEngineLabel, dual, refreshAltReview } from '../lib/dualReview.svelte';
   import { DiffCache } from '../lib/diffCache';
-  import { glossary, loadGlossary } from '../lib/glossary.svelte';
+  import { glossary, loadGlossary, openGlossary } from '../lib/glossary.svelte';
   import { bRefsFor } from '../lib/previewDiff';
   import { loadPrompts, promptItemsFor, prompts, selectPromptTemplate } from '../lib/promptStore.svelte';
   import { recallScroll, rememberScroll } from '../lib/scrollMemory';
@@ -74,13 +73,11 @@
   let bCollapsed = $state(false);
   let sourceOpen = $state(false);
   let scopeOpen = $state(false);
-  /** P6-5：失效横幅里「重新生成」的二次确认弹层。 */
-  let regenConfirmOpen = $state(false);
   let showNotes = $state(false);
   let listEl = $state<HTMLDivElement | null>(null);
 
   const mediaSrc = $derived(
-    app.media ? mediaUrl(app.media.id, Boolean(app.media.proxy_ready), app.media.proxy_version) : '',
+    monitorSrc(app.media),
   );
 
   const polishTemplates = $derived(
@@ -179,6 +176,15 @@
   const hasAnyNotes = $derived(Boolean(ai.proposal) && rows.some((row) => row.note.trim().length > 0));
   const dualVisible = $derived(ai.mode === 'dual' && !bCollapsed);
   const invalid = $derived(Boolean(ai.proposal) && !ai.digestMatch);
+  /**
+   * 顶栏要显示的那一条错误（2026-12-14 T7）。
+   *
+   * 服务端在「提案对不上当前字幕」时回的 `源文本已变化…` 与底部应用区的失效灰字
+   * 重复；失效时滤掉它，顶栏不再压红带，底部一句中性灰说清「怎么办」。
+   */
+  const shownError = $derived(
+    visibleErrors.find((text) => !(invalid && /源文本已变化/.test(text))) ?? '',
+  );
 
   const sourceSummary = $derived(ai.mode === 'dual' ? '双源 A+B' : '单源');
 
@@ -240,7 +246,7 @@
       void loadPrompts();
       void refreshAltReview();
       void loadAiSetup(true);
-      void loadGlossary(app.media?.path ?? '');
+      untrack(() => void loadGlossary());
     }
   });
 
@@ -336,9 +342,6 @@
     }
   }
 
-  /** P6-5：二次确认里要给用户看「用哪个模型、大概多久」。 */
-  const aiModelLabel = $derived(aiSetup.model || '（未配置模型）');
-
   /**
    * P6-3：提案来源压成一个词（图标 + 一个词）。
    *
@@ -372,16 +375,6 @@
     return `${statusPillLabel}\n来源：${source}\n${model}\n${dup}`;
   });
 
-  const regenEtaLabel = $derived.by(() => {
-    const n = batch.count || app.cues.length;
-    // 经验值：本机/外部 API 每 200 条一块，一块约 20–60 秒。
-    const chunks = Math.max(1, Math.ceil(n / 200));
-    const lo = chunks * 20;
-    const hi = chunks * 60;
-    const fmt = (s: number) => (s < 60 ? `${s} 秒` : `${Math.round(s / 60)} 分钟`);
-    return `约 ${fmt(lo)}–${fmt(hi)}（${n} 条）`;
-  });
-
   function focusOnMount(node: HTMLTextAreaElement) {
     node.focus();
     node.select();
@@ -389,20 +382,15 @@
 
   const statusItems = $derived.by<StatusItem[]>(() => {
     const items: StatusItem[] = [];
-    if (invalid) {
-      items.push({
-        id: 'invalid',
-        level: 0,
-        tone: 'err',
-        text: '核对台字幕已改动，这份旧建议不能直接写入。',
-        actions: invalidActions,
-      });
-    } else if (visibleErrors.length) {
+    // 2026-12-14 T7：原来这里有一条 `id: 'invalid'` 的红底报错（带「重新生成 / 丢弃」），
+    // 和底部应用区的失效提示重复，还在顶栏压出一条红带。现在失效只在底部以中性灰字
+    // 说明，整表置灰禁点——用户直接重新生成即可，不必先关掉一条报错。
+    if (shownError) {
       items.push({
         id: 'err',
         level: 0,
         tone: 'err',
-        text: visibleErrors[0],
+        text: shownError,
       });
     } else if (rangeMismatch && proposalRange) {
       items.push({
@@ -423,39 +411,6 @@
     return items;
   });
 </script>
-
-{#snippet invalidActions()}
-  <PopoverControl bind:open={regenConfirmOpen} align="right" width={300} ariaLabel="重新生成确认">
-    {#snippet trigger({ toggle })}
-      <button type="button" class="aiw-link" onclick={toggle}>重新生成</button>
-    {/snippet}
-    {#snippet children({ close })}
-      <div class="regen-confirm">
-        <div class="rc-title">用外部 API 重新生成？</div>
-        <div class="rc-row"><span>模型</span><b>{aiModelLabel}</b></div>
-        <div class="rc-row"><span>预计</span><b>{regenEtaLabel}</b></div>
-        <div class="rc-note">
-          会按当前批次范围重新请求一次；生成过程中可随时点击停止中断。
-        </div>
-        <div class="rc-actions">
-          <MacButton variant="ghost" size="sm" onclick={close}>取消</MacButton>
-          <MacButton
-            variant="primary"
-            size="sm"
-            onclick={() => {
-              close();
-              setAiChannel('api');
-              void startAiPolish();
-            }}
-          >
-            确认生成
-          </MacButton>
-        </div>
-      </div>
-    {/snippet}
-  </PopoverControl>
-  <button type="button" class="aiw-link danger" onclick={() => void discardAiProposal()}>丢弃</button>
-{/snippet}
 
 {#snippet diffCell(row: (typeof rows)[number])}
   <!--
@@ -494,7 +449,7 @@
         />
       {/if}
       <InfoTooltip
-        text="时间轴锁定：条数与时间码 1:1 不动，应用后回核对台逐句对照。若断句本身有误请切到「重排断句」。"
+        text="时间轴锁定：条数与时间码 1:1 不动，应用后回核对台逐句对照。若断句本身有误请切到「重排润色」。"
         placement="bottom"
       />
     </div>
@@ -544,7 +499,7 @@
       variant="secondary"
       size="sm"
       active={glossary.entries.length > 0}
-      onclick={() => (glossary.open = true)}
+      onclick={() => openGlossary('entities')}
       title="维护本片人名与术语写法，复制提示词与自动 API 都会自动带入"
     >
       <Icon name="book" size={11} />
@@ -745,37 +700,17 @@
                 复制提示词给外部模型，再将返回的 SRT 粘回此处逐条对比与采纳。
               {/if}
             </p>
-            <div class="aiw-split-actions">
+            <!-- 2026-12-14 T6：这里原来有一排与右上角工具栏完全重复的主按钮。
+                 空态只留一句指路语；「导入建议文件」在 `⋯` 菜单里。 -->
+            <p class="aiw-split-hint">
               {#if ai.channel === 'api'}
-                {#if apiReady}
-                  <MacButton
-                    variant="primary"
-                    size="md"
-                    onclick={startAiPolish}
-                    disabled={ai.generating}
-                  >
-                    {ai.generating ? `生成中 ${ai.progress}%` : 'API 生成'}
-                  </MacButton>
-                {:else}
-                  <MacButton variant="primary" size="md" onclick={() => openSettings('ai')}>
-                    去设置配置 API
-                  </MacButton>
-                {/if}
-                <MacButton variant="secondary" size="md" onclick={importAiProposal}>
-                  导入建议文件
-                </MacButton>
+                {apiReady
+                  ? '点右上角「API 生成」开始，生成完逐条对比后采纳。'
+                  : '先在设置里配好 API Key，再回右上角「API 生成」。'}
               {:else}
-                <MacButton variant="primary" size="md" onclick={() => void copyAiPrompt()}>
-                  复制提示词
-                </MacButton>
-                <MacButton variant="secondary" size="md" onclick={openPasteSheet}>
-                  粘贴结果
-                </MacButton>
-                <MacButton variant="secondary" size="md" onclick={importAiProposal}>
-                  导入建议文件
-                </MacButton>
+                点右上角「复制提示词」，把模型回复粘回「粘贴结果」。
               {/if}
-            </div>
+            </p>
           </div>
         </div>
       </div>
@@ -957,7 +892,6 @@
   />
 {/if}
 
-<GlossaryDrawer />
 
 <style>
   .aiw-lane-wrap {
@@ -999,39 +933,9 @@
     vertical-align: middle;
   }
 
-  /* P6-5：失效横幅的「重新生成」二次确认弹层。 */
-  .regen-confirm {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-  }
-  .rc-title {
-    font-size: var(--fs-ui);
-    font-weight: 600;
-    color: var(--ink);
-  }
-  .rc-row {
-    display: flex;
-    justify-content: space-between;
-    gap: var(--sp-3);
-    font-size: 12px;
-    color: var(--ink-3);
-  }
-  .rc-row b {
-    color: var(--ink);
-    font-weight: 550;
-  }
-  .rc-note {
-    font-size: 11px;
-    line-height: 16px;
-    color: var(--ink-3);
-  }
-  .rc-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: var(--sp-2);
-    margin-top: var(--sp-1);
-  }
+  /* P6-5：失效横幅的「重新生成」二次确认弹层。
+     2026-12-14 T7：横幅与弹层一起移除——重新生成改由右上角「API 生成」承担，
+     这里不再留一套没人用的样式。 */
 
   .polish-empty-cols {
     grid-template-columns: 88px minmax(0, 1fr) minmax(0, 1fr);

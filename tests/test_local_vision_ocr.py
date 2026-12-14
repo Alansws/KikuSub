@@ -283,3 +283,163 @@ def test_local_vision_exposes_ocr_recommended_and_text_frames(ocr_app, monkeypat
     assert d["speech_likely"] is False
     assert d["text_frames"] == [2, 3]
     assert d["ocr_recommended"] is True
+
+
+# --------------------------------------------------------------------------- 空占位块原地替换（T1）
+
+
+@pytest.fixture()
+def placeholder_app(tmp_path: Path):
+    """预置「首尾口语 + 中间一条覆盖 04:59–05:29 的空占位块」与同步译文轨。"""
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text(
+        json.dumps(
+            {
+                "ai_arbitrate_base_url": "http://127.0.0.1:1234/v1",
+                "ai_arbitrate_model": "qwen3-vl-local",
+            }
+        ),
+        encoding="utf-8",
+    )
+    app = create_app(
+        ServerConfig(token=TOKEN, output_dir=tmp_path, settings_path=settings_file)
+    )
+    client = TestClient(app)
+    media = tmp_path / "demo.mp4"
+    media.write_bytes(b"fake-video-bytes")
+    media_id = client.post("/api/media", headers=AUTH, json={"path": str(media)}).json()["id"]
+    client.post("/api/session/bind", headers=AUTH, json={"media_id": media_id})
+
+    cues = [
+        {"start": 10.0, "end": 12.0, "text": "おはよう"},
+        {"start": 299.0, "end": 329.0, "text": ""},
+        {"start": 330.0, "end": 333.0, "text": "ありがとう"},
+    ]
+    r_cues = client.post("/api/cues", headers=AUTH, json={"cues": cues, "label": "导入初始字幕"})
+    assert r_cues.status_code == 200, r_cues.text
+    r_tr = client.post(
+        "/api/translations",
+        headers=AUTH,
+        json={"lang": "zh-Hans", "texts": ["早上好", "", "谢谢"]},
+    )
+    assert r_tr.status_code == 201, r_tr.text
+    return client
+
+
+def _mock_five_cards(monkeypatch, *, count: int = 5):
+    """模拟 30s 内 5 张画面文字卡（间隔 6.5s、每张 5s）。"""
+    segments = [
+        {
+            "start": round(299.75 + i * 6.5, 3),
+            "end": round(304.75 + i * 6.5, 3),
+            "text": f"カード{i + 1}",
+            "lines": [f"カード{i + 1}"],
+            "text_kind": "notice",
+            "language": "ja",
+            "confidence": 0.92,
+            "sample_at": round(302.25 + i * 6.5, 3),
+            "source": "vision_timeline",
+            "char_count": len(f"カード{i + 1}"),
+            "line_count": 1,
+        }
+        for i in range(count)
+    ]
+
+    def fake_extract(*args, **kwargs):
+        return {
+            "mode": "vision_timeline",
+            "vision_runs": count,
+            "thumbnails_sampled": 60,
+            "candidates_detected": count,
+            "candidates_checked": count,
+            "vlm_calls": count,
+            "truncated_by_budget": False,
+            "vlm_verified": True,
+            "merged_count": count,
+            "skipped_collisions": 0,
+            "segments": segments,
+        }
+
+    monkeypatch.setattr(visual_ocr, "extract_onscreen_text_segments", fake_extract)
+
+
+def test_local_vision_ocr_replaces_empty_placeholder_and_undoes_in_one_step(placeholder_app, monkeypatch):
+    _mock_five_cards(monkeypatch)
+
+    r = placeholder_app.post(
+        "/api/ai/local-vision/ocr",
+        headers=AUTH,
+        json={"start": 299.0, "end": 329.0, "apply": True, "replace_empty_cues": True},
+    )
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["applied"] is True
+    assert data["inserted"] == 5
+    assert data["replaced_empty_cues"] == 1
+    assert data["mode"] == "vision_timeline"
+    assert data["vlm_verified"] is True
+    assert data["truncated_by_budget"] is False
+    assert data["cue_count"] == 7
+    assert [s["cue_index"] for s in data["segments"]] == [2, 3, 4, 5, 6]
+
+    cues_after = placeholder_app.get("/api/cues", headers=AUTH).json()["cues"]
+    assert [c["text"] for c in cues_after] == [
+        "おはよう",
+        "カード1",
+        "カード2",
+        "カード3",
+        "カード4",
+        "カード5",
+        "ありがとう",
+    ]
+    # 空块被替换掉，没有留下任何空文本字幕
+    assert all(c["text"].strip() for c in cues_after)
+
+    # 译文轨：首尾不漂移，中间 5 条留空待译，且零误标 stale
+    tr_after = placeholder_app.get("/api/translations", headers=AUTH).json()["items"][0]
+    assert tr_after["texts"] == ["早上好", "", "", "", "", "", "谢谢"]
+    assert tr_after["stale"] == []
+
+    # 一步 ⌘Z：原 3 条（含空占位块）与译文轨 100% 复原
+    r_undo = placeholder_app.post("/api/cues/undo", headers=AUTH)
+    assert r_undo.status_code == 200, r_undo.text
+    cues_undone = placeholder_app.get("/api/cues", headers=AUTH).json()["cues"]
+    assert [(c["start"], c["text"]) for c in cues_undone] == [
+        (10.0, "おはよう"),
+        (299.0, ""),
+        (330.0, "ありがとう"),
+    ]
+    tr_undone = placeholder_app.get("/api/translations", headers=AUTH).json()["items"][0]
+    assert tr_undone["texts"] == ["早上好", "", "谢谢"]
+    assert tr_undone["stale"] == []
+
+
+def test_local_vision_ocr_keeps_empty_placeholder_when_nothing_found(placeholder_app, monkeypatch):
+    _mock_five_cards(monkeypatch, count=0)
+
+    r = placeholder_app.post(
+        "/api/ai/local-vision/ocr",
+        headers=AUTH,
+        json={"start": 299.0, "end": 329.0, "apply": True},
+    )
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["found"] == 0
+    assert data["replaced_empty_cues"] == 0
+    assert data["cue_count"] == 3
+    cues_now = placeholder_app.get("/api/cues", headers=AUTH).json()["cues"]
+    assert [c["text"] for c in cues_now] == ["おはよう", "", "ありがとう"]
+
+
+def test_local_vision_ocr_can_opt_out_of_empty_replacement(placeholder_app, monkeypatch):
+    _mock_five_cards(monkeypatch)
+
+    r = placeholder_app.post(
+        "/api/ai/local-vision/ocr",
+        headers=AUTH,
+        json={"start": 299.0, "end": 329.0, "apply": True, "replace_empty_cues": False},
+    )
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["replaced_empty_cues"] == 0
+    assert data["cue_count"] == 8  # 空占位块保留，5 条插在它前后

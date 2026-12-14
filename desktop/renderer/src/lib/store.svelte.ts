@@ -51,7 +51,9 @@ import { estimateState, invalidateEstimate } from './estimateState.svelte';
 import { applyRebasedBases } from './translationBase';
 import { cleanToastText, createToast, toastClearTimer, toastSetTimer } from './toast';
 import { escapeRe } from './findMatches';
+import { clampSelectedIndex } from './selection';
 import { leaveView, recordViewVisit } from './viewHistory.svelte';
+import * as styleBridge from './styleBridge.svelte';
 import { countPending, cueIsStale } from './translationStatus';
 import { describeRestoreReport, makeOfflineRecord } from './sessionResume';
 import * as ttsPrefs from './ttsPrefs';
@@ -96,9 +98,9 @@ import {
 import { optimisticTranscribeJob, rangeDoneText } from './transcribeJob';
 import type { ThemeId } from './themes';
 import { changedParamValues, mergeParamValues, readSavedTuning } from './tuning';
-import { applyProgressEvent, terminalPatch } from './exportProgress';
+import { applyProgressEvent, telemetryOf, terminalPatch } from './exportProgress';
 import { markExplicitJump } from './reviewViewport';
-import { isSubtitlePath, pickVideoExportDir } from './mediaPath';
+import { isSubtitlePath, pickSubtitleStartDir, pickVideoExportDir } from './mediaPath';
 import {
   LAST_MEDIA_KEY,
   readLastMedia,
@@ -228,6 +230,8 @@ export const app = $state({
 export const play = $state({
   time: 0,
   playing: false,
+  /** 正在播但还没解出画面（`readyState < 2`）：只用于舞台角标/日志，不新增第二个播放按钮。 */
+  stalled: false,
   selected: 0,
   duration: 0,
   /** 每次「请求跳到某处」自增，核对屏据此真正设置 video.currentTime。 */
@@ -371,9 +375,7 @@ export async function jumpCueHistory(index: number) {
     // 历史里可能从「导入字幕」跳回「转写结果」：质检队列的可用性跟着来源变。
     await refreshQa();
     scheduleDraftSave();
-    if (play.selected >= app.cues.length) {
-      play.selected = Math.max(0, app.cues.length - 1);
-    }
+    play.selected = clampSelectedIndex(play.selected, app.cues.length);
     // 时间线里条数可能变了：强制表格滚到当前选中行，别让它停在旧位置
     play.selectNonce += 1;
     toast(`已回到：${data.label}`);
@@ -964,6 +966,12 @@ export const exporter = $state({
   /** 有章节 / 时刻点标记时是否写进输出容器（默认开启）。 */
   writeChapters: true,
   splitByChapter: false,
+  outputName: '', // 输出文件名（E5）；留空 = 默认模板
+  fpsMode: 'source', // 帧率策略（E8）
+  cfr: false,
+  container: 'auto', // 容器（E9）：auto / mp4 / mkv
+  audioTrack: 'auto', // 音轨（E9）：auto / all / none / 流序号
+  audioCodec: 'auto', // 音频编码（E9）：auto / aac192 / aac128 / none
   /** 处理 / 导出范围（`end <= 0` = 全片）：润色、翻译、导出三处共用同一份。 */
   clip: { start: 0, end: 0, label: '' } as ClipScope,
   /** 烧录样式（仅 mode='burn' 生效）。 */
@@ -989,10 +997,8 @@ export const exporter = $state({
 
 /** 清空进度相关字段（续跑 / 重置 / 新建任务三处共用，别各写一遍）。 */
 function resetExportProgress() {
-  exporter.progress = 0;
-  exporter.outS = 0;
-  exporter.speed = '';
-  exporter.run = { etaS: null, batchIndex: 0, batchTotal: 0, batchLabel: '' };
+  // 一行赋值（原先是四条语句）：腾出的行数给 E5 的 `outputName`，预算只许变短。
+  Object.assign(exporter, { progress: 0, outS: 0, speed: '', run: { etaS: null, batchIndex: 0, batchTotal: 0, batchLabel: '' } });
 }
 
 /** 质检队列（浮标面板用）。 */
@@ -1389,11 +1395,8 @@ export async function openSubtitle(
 
 /** 从设置里的导出文件夹挑一个字幕导入核对台（换基线，不动当前媒体）。 */
 export async function importSubtitleFromExport() {
-  const dir = app.config?.export_dir || app.config?.output_dir || '';
-  if (!dir) {
-    toast('还没有可用的导出文件夹，请先到设置里选择', 'warn');
-    return;
-  }
+  // 起始目录逐级回退：导出目录 → 当前媒体所在目录 → 运行数据目录（D5）。
+  const dir = pickSubtitleStartDir(app.config, app.media?.path);
   const file = await window.kikusub.pickSubtitle(dir);
   if (file) await openSubtitle(file);
 }
@@ -1444,6 +1447,11 @@ export async function startProxyJob(mediaId?: string, notify = true) {
   }
   if (!mediaId && app.media?.monitor_kind === 'proxy') {
     if (notify) toast('当前媒体已经有代理，无需再压', 'warn');
+    return false;
+  }
+  // 纯音频没有画面可压：代理链路只服务视频，这里直接拦住（否则会压出一份空 mp4）。
+  if (!mediaId && app.media && !app.media.has_video) {
+    if (notify) toast('纯音频不需要压制代理：画面可以用封面图', 'warn');
     return false;
   }
   if (app.job && (app.job.status === 'running' || app.job.status === 'queued')) {
@@ -1568,6 +1576,12 @@ export function currentExportUiState(): ExportUiState {
     exportSrt: exporter.exportSrt,
     writeChapters: exporter.writeChapters,
     splitByChapter: exporter.splitByChapter,
+    outputName: exporter.outputName,
+    fpsMode: exporter.fpsMode,
+    cfr: exporter.cfr,
+    container: exporter.container,
+    audioTrack: exporter.audioTrack,
+    audioCodec: exporter.audioCodec,
     outDir: exporter.outDir,
     style: { ...exporter.style },
     clip: { ...exporter.clip },
@@ -1807,32 +1821,24 @@ export function resetExportPanel(options: { record?: boolean; keepOutDir?: boole
   const previousOutDir = exporter.outDir;
   const restore = () => {
     clearTimeout(exportPlanTimer);
-    exporter.plan = null;
-    exporter.result = null;
-    exporter.error = '';
-    exporter.stage = '';
+    // 一条赋值（原四条）：腾出的行数给 E8 的帧率状态，预算只许变短。
+    Object.assign(exporter, { plan: null, result: null, error: '', stage: '' });
     resetExportProgress();
-    exporter.running = false;
     exporter.jobId = '';
-    exporter.outDir = options.keepOutDir ? previousOutDir : '';
-    exporter.track = 'source';
-    exporter.mode = 'burn';
-    exporter.resolution = '1080p';
-    exporter.preset = 'standard';
-    exporter.rateControl = 'quality';
-    exporter.quality = 38;
-    exporter.bitrateKbps = 0;
-    exporter.engine = 'auto';
+    Object.assign(exporter, {
+      running: false, outDir: options.keepOutDir ? previousOutDir : '',
+      track: 'source', mode: 'burn', fpsMode: 'source', cfr: false,
+      container: 'auto', audioTrack: 'auto', audioCodec: 'auto',
+    });
     invalidateEstimate();
-    exporter.aspect = 'source';
-    exporter.fitMode = 'cover';
-    exporter.codec = 'h264';
-    exporter.colorSpace = 'auto';
-    exporter.performance = 'balanced';
+    Object.assign(exporter, {
+      resolution: '1080p', preset: 'standard', rateControl: 'quality', quality: 38,
+      bitrateKbps: 0, engine: 'auto', aspect: 'source', fitMode: 'cover',
+      codec: 'h264', colorSpace: 'auto', performance: 'balanced',
+    });
     exporter.exportSrt = true;
     exporter.writeChapters = true;
-    exporter.clip = { start: 0, end: 0, label: '' };
-    exporter.style = { ...DEFAULT_EXPORT_STYLE };
+    Object.assign(exporter, { clip: { start: 0, end: 0, label: '' }, style: { ...DEFAULT_EXPORT_STYLE } });
   };
   if (!options.record) {
     restore();
@@ -1856,9 +1862,7 @@ export async function startExport() {
     toast(`还没有 ${exporter.lang} 译文；先在翻译页生成并应用`, 'warn');
     return;
   }
-  exporter.running = true;
-  exporter.error = '';
-  exporter.result = null;
+  Object.assign(exporter, { running: true, error: '', result: null });
   resetExportProgress();
   exporter.stage = '正在创建导出任务…';
   try {
@@ -1928,9 +1932,7 @@ export async function undo() {
     applyCueSnapshot(data, { applyClientState: true });
     await loadTranslations();
     await refreshQa();
-    if (play.selected >= app.cues.length) {
-      play.selected = Math.max(0, app.cues.length - 1);
-    }
+    play.selected = clampSelectedIndex(play.selected, app.cues.length);
     play.selectNonce += 1;
     scheduleDraftSave();
     toast(data.undone ? `已撤回：${data.undone}` : '已撤回');
@@ -1949,9 +1951,7 @@ export async function redo() {
     applyCueSnapshot(data, { applyClientState: true });
     await loadTranslations();
     await refreshQa();
-    if (play.selected >= app.cues.length) {
-      play.selected = Math.max(0, app.cues.length - 1);
-    }
+    play.selected = clampSelectedIndex(play.selected, app.cues.length);
     play.selectNonce += 1;
     scheduleDraftSave();
     toast(data.redone ? `已重做：${data.redone}` : '已重做');
@@ -1961,14 +1961,21 @@ export async function redo() {
 }
 
 export async function updateCue(index: number, patch: Partial<Cue>, label = '') {
+  const previousText = typeof patch.text === 'string' ? app.cues[index]?.text ?? '' : '';
   try {
     applyCueSnapshot(await api.patchCue(index, patch, label));
     scheduleDraftSave();
+    // 改了原文 → 同句旧文本的风格样本会过时（继续当 Few-Shot 就是教模型照错听翻）。
+    if (typeof patch.text === 'string' && previousText && patch.text !== previousText) {
+      void styleBridge.notifyStyleSourceChanged(previousText, patch.text);
+    }
   } catch (err) {
     toast((err as Error).message, 'error');
     await refreshCues();
   }
 }
+
+
 
 export async function deleteCue(index: number): Promise<boolean> {
   try {
@@ -2200,6 +2207,7 @@ export async function exportCues(
     const label = res.track === 'both' ? '双语' : res.track === 'target' ? '译文' : '原文';
     const skipped = res.skipped ? `，跳过 ${res.skipped} 条空译文` : '';
     toast(`已导出${label} ${format}：${res.path.split('/').pop()}（${res.count} 条${skipped}）`);
+    void styleBridge.recordPassRateQuietly(); // 交付即复利：记一次本片初译通过率
     return res;
   } catch (err) {
     toast((err as Error).message, 'error');
@@ -2397,10 +2405,12 @@ function watchJob(initial: JobSnapshot, kind: 'transcribe' | 'proxy' | 'export')
         };
       }
       if (kind === 'export') {
-        // 只取需要的四个字段（`exporter` 比 ExportProgressFields 多出很多东西）。
+        // `exporter` 比 ExportProgressFields 多出很多东西：这里只取需要的字段，
+        // 且必须带上 `telemetry`（漏传会让每条事件都从 EMPTY_TELEMETRY 重建）。
         const { progress, stage, outS, speed, run } = exporter;
-        const { percent, ...rest } = applyProgressEvent({ percent: progress, stage, outS, speed, run }, ev);
-        Object.assign(exporter, { progress: percent, ...rest }, terminalPatch(ev) ?? {});
+        const prev = { percent: progress, stage, outS, speed, run, telemetry: telemetryOf(exporter) };
+        const { percent, ...rest } = applyProgressEvent(prev, ev);
+        Object.assign(exporter, { progress: percent, ...rest }, terminalPatch(ev, prev) ?? {});
         if (ev.type === 'done') {
           toast(
             `成片已导出：${exporter.result?.name ?? ''}${exporter.result?.srt_path ? '（含 SRT）' : ''}`,
@@ -2437,11 +2447,11 @@ function watchJob(initial: JobSnapshot, kind: 'transcribe' | 'proxy' | 'export')
 
 async function onJobDone(job: JobSnapshot, kind: 'transcribe' | 'proxy' | 'export') {
   if (kind === 'export') {
-    exporter.running = false;
-    exporter.progress = 100;
-    exporter.stage = '成片已导出';
-    exporter.result = (job.result ?? null) as ExportResult | null;
-    exporter.error = '';
+    // 一条赋值（原五条）：腾出的行数给 E9 的容器 / 音轨状态。
+    Object.assign(exporter, {
+      running: false, progress: 100, stage: '成片已导出',
+      result: (job.result ?? null) as ExportResult | null, error: '',
+    });
     return;
   }
   if (kind === 'proxy') {

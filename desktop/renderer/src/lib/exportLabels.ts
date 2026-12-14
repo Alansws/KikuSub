@@ -119,3 +119,15 @@ export function exportPerformanceLabel(perf: string): string {
     ({ quiet: '后台流畅', balanced: '平衡', max: '性能拉满' } as Record<string, string>)[perf] ?? perf
   );
 }
+
+/**
+ * 码率的「人话」标签（2026-12-13 · D4）。
+ *
+ * 静态封面的安全下限约 150 kbps，旧写法 `(kbps/1000).toFixed(1) + ' Mbps'` 会把它
+ * 显示成「修正为 0.2 Mbps」——一个看着像 bug 的数字。低于 1000 kbps 一律按 kbps 显示。
+ */
+export function bitrateLabel(kbps: number): string {
+  const value = Math.max(0, Math.round(Number(kbps) || 0));
+  if (value <= 0) return '—';
+  return value >= 1000 ? `${(value / 1000).toFixed(1)} Mbps` : `${value} kbps`;
+}

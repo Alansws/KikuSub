@@ -20,15 +20,43 @@ export const transport = $state({
   rate: 1,
 });
 
-/** 绑定 `<video>`：新元素（例如切代理后重建）沿用当前倍速。 */
+let lastPlaybackActive = false;
+let unbindPlaybackActive: (() => void) | null = null;
+
+/** 通知主进程当前是否在播放：播放期间关闭后台节流、暂停即恢复省电（同值去重）。 */
+function reportPlaybackActive(active: boolean): void {
+  const next = Boolean(active);
+  if (next === lastPlaybackActive) return;
+  lastPlaybackActive = next;
+  window.kikusub?.setPlaybackActive?.(next);
+}
+
+/** 绑定 `<video>`：新元素（例如切代理后重建）沿用当前倍速，并向主进程同步播放态。 */
 export function attachVideo(node: HTMLVideoElement): void {
+  unbindPlaybackActive?.();
   transport.video = node;
   node.playbackRate = transport.rate;
   node.preservesPitch = true;
+  const onPlay = () => reportPlaybackActive(true);
+  const onStop = () => reportPlaybackActive(false);
+  node.addEventListener('play', onPlay);
+  node.addEventListener('pause', onStop);
+  node.addEventListener('ended', onStop);
+  reportPlaybackActive(!node.paused && !node.ended);
+  unbindPlaybackActive = () => {
+    node.removeEventListener('play', onPlay);
+    node.removeEventListener('pause', onStop);
+    node.removeEventListener('ended', onStop);
+    reportPlaybackActive(false);
+  };
 }
 
 export function detachVideo(node: HTMLVideoElement): void {
-  if (transport.video === node) transport.video = null;
+  if (transport.video === node) {
+    unbindPlaybackActive?.();
+    unbindPlaybackActive = null;
+    transport.video = null;
+  }
 }
 
 function mediaDuration(): number {
@@ -92,6 +120,41 @@ function applyRate(rate: number): void {
 function playIfPaused(): void {
   const video = transport.video;
   if (video?.paused) void video.play().catch(() => {});
+}
+
+/**
+ * 播放 / 暂停切换（空格、走带条按钮、菜单、`api_play`）。
+ *
+ * **乐观写 `play.playing`**：帧泵只在真的需要帧时才跑（暂停态 0fps），所以
+ * 「按下暂停」之后可能再也不会有一帧来纠正镜像。镜像一旦停在 true，离开核对台的
+ * 守卫（`App.svelte` 切页 effect）就会读到「还在播」，把暂停的视频重新拉起来。
+ */
+export function togglePlayback(): void {
+  const video = transport.video;
+  if (!video) return;
+  if (video.paused) {
+    play.playing = true;
+    void video.play().catch(() => {
+      play.playing = false;
+    });
+  } else {
+    video.pause();
+    play.playing = false;
+  }
+}
+
+/**
+ * 只暂停，不切换（离开核对台时用）。
+ *
+ * 必须是幂等的：对已暂停的元素再 `pause()` 什么都不发生。用 `play.playing` 做前置
+ * 条件只会把「镜像说谎」变成「自己开播」——现场就是点左下角「风格校准」时暂停着的
+ * 片子自己开始播。
+ */
+export function pausePlayback(): void {
+  const video = transport.video;
+  if (video && !video.paused) video.pause();
+  play.playing = false;
+  play.stopAt = 0;
 }
 
 /**

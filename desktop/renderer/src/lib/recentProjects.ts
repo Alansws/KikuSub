@@ -19,6 +19,17 @@ export interface RecentStatusItem {
   translation_langs: string[];
   alt_exists: boolean;
   chapter_count: number;
+  /**
+   * 该工程是否挂了封面图（纯音频工程的封面绑定只存在于 `monitor/*.monitor.json`，
+   * 不在媒体元数据里）。缩略图 URL 的版本号要靠 `cover_version`。
+   */
+  has_cover?: boolean;
+  /** 封面图的 `大小-mtime_ns`；没有封面时是空串。 */
+  cover_version?: string;
+  /** 纯音频（没有视频轨）：决定缩略图占位图标与「能不能设封面」。 */
+  is_audio?: boolean;
+  /** 已绑定的封面图绝对路径；没有时为空串。 */
+  cover_path?: string;
 }
 
 export function formatRecentProgress(
@@ -85,6 +96,161 @@ export function recentBookmarkSummary(
   const countPart = hasIndex && draftCount > 0 ? `第 ${index + 1} / ${draftCount} 句` : label;
   const title = time ? `上次校对到${countPart} · ${time}` : `上次校对到${countPart}`;
   return { label, time, progress, title };
+}
+
+/**
+ * 「最近打开」缩略图 URL 的版本号：媒体大小 + 封面图版本（2026-12-13 · D2）。
+ *
+ * 纯音频工程的封面图绑定只存在于 `monitor/{stem}.{digest}.monitor.json`，媒体文件
+ * 本身一个字节都没变。旧实现只把 `media.size` 拼进 URL，于是「在核对台选好封面图
+ * 再切回导入页」时 URL 一字不变，被 `Cache-Control: private, max-age=86400`
+ * 锁在旧结果（甚至 404）上，小框永远是胶片图标。
+ */
+export function thumbVersion(size: number, status?: RecentStatusItem | null): string {
+  const cover = String(status?.cover_version ?? '').trim();
+  // 无封面时也要带一个稳定的「none」段：否则「曾经有封面 → 清掉封面」后 URL 退回
+  // `v={size}`，与最早的 404 缓存同键，浏览器会继续显示旧图（P7）。
+  return cover ? `${size}-${cover}` : `${size}-none`;
+}
+
+/**
+ * 「当前工程」缩略图的版本号。
+ *
+ * 与 :func:`thumbVersion` 的区别是数据来源：当前工程读的是 `MediaInfo`
+ * （`proxy_version` 就是监看文件的 `大小-mtime_ns`），最近打开读的是
+ * `recent-status` 的 `cover_version`。两者语义一致，各自取近处的那份。
+ */
+export function activeThumbVersion(
+  media:
+    | { size: number; monitor_visual?: string; proxy_version?: string }
+    | null
+    | undefined,
+): string {
+  if (!media) return '';
+  const version =
+    media.monitor_visual === 'image' ? String(media.proxy_version ?? '').trim() : '';
+  return version ? `${media.size}-${version}` : String(media.size);
+}
+
+/**
+ * 导入页右键菜单的动作（2026-12-13 · D1）。
+ *
+ * 为什么要建一张描述符表而不是在模板里写 `{#if}`：菜单项随四种状态变化
+ * （当前工程 / 最近打开 × 文件在 / 文件已移动），加上「纯音频才有设置封面」，
+ * 组合数比看上去多。抽成纯函数后可以用 `node --test` 直接锁住每一格，
+ * 模板只负责渲染 + 派发。
+ */
+export type ImportMenuAction =
+  | 'open-media'
+  | 'resume-review'
+  | 'goto-transcribe'
+  | 'relink'
+  | 'reveal'
+  | 'copy-path'
+  | 'set-cover'
+  | 'apply-cover-siblings'
+  | 'remove-recent';
+
+export interface ImportMenuItem {
+  action: ImportMenuAction;
+  label: string;
+  /** `Icon.svelte` 的图标名。 */
+  icon: string;
+  /** 右侧灰字副注。 */
+  hint?: string;
+  disabled?: boolean;
+  danger?: boolean;
+  /** 在这一项之前画一条分隔线。 */
+  sep?: boolean;
+}
+
+export interface ImportMenuOptions {
+  /** 这一行就是当前打开的工程（`app.media.path` 与之相同）。 */
+  isCurrent: boolean;
+  /** 媒体文件已经不在了。 */
+  missing: boolean;
+  /** 该路径还在「最近打开」列表里（决定要不要给「移除记录」）。 */
+  inRecents: boolean;
+  /**
+   * 纯音频（没有视频轨）。
+   *
+   * 2026-12-14 P7：**非当前项也要传真实值**。旧实现导入页对「最近打开」硬编码
+   * `false`，于是同专辑的 `TRACK2..5` 在列表里连「设置封面图」都不给——用户只能
+   * 挨个打开工程再挂图。
+   */
+  isAudioOnly: boolean;
+  /** 同目录还有几条其它音频（>0 时给「应用此封面到同目录音频」）。 */
+  siblingCount?: number;
+}
+
+/**
+ * 生成导入页右键菜单的条目。
+ *
+ * 「当前工程」与「最近打开」的差异只在一处语义：前者**已经在打开了**，
+ * 所以「打开素材」换成「继续核对 / 前往转写」；其余文件级动作（访达定位、
+ * 复制路径、移除记录）完全一致。
+ */
+export function buildImportContextMenu(opts: ImportMenuOptions): ImportMenuItem[] {
+  const items: ImportMenuItem[] = [];
+  if (opts.missing) {
+    items.push({ action: 'relink', label: '重新关联文件', icon: 'refresh' });
+    items.push({
+      action: 'reveal',
+      label: '在访达中显示',
+      icon: 'folder',
+      hint: '文件已移动',
+      disabled: true,
+    });
+  } else if (opts.isCurrent) {
+    items.push({ action: 'resume-review', label: '继续核对', icon: 'play' });
+    items.push({ action: 'goto-transcribe', label: '前往转写', icon: 'mic' });
+    items.push({ action: 'reveal', label: '在访达中显示', icon: 'folder' });
+  } else {
+    items.push({ action: 'open-media', label: '打开素材', icon: 'play' });
+    items.push({ action: 'reveal', label: '在访达中显示', icon: 'folder' });
+  }
+  items.push({ action: 'copy-path', label: '复制文件路径', icon: 'copy' });
+  if (opts.isAudioOnly && !opts.missing) {
+    items.push({ action: 'set-cover', label: '选择封面图', icon: 'swatch' });
+    // 同专辑多轨（ASMR / 广播剧 / 有声书）几乎一定共用一张封面：
+    // 一条音频挂完图，直接把同目录其余轨也写掉，省得挨个右键。
+    // 目录里还有几条只有后端知道（`include_siblings`），所以计数是「已知的」。
+    const count = opts.siblingCount ?? 0;
+    items.push({
+      action: 'apply-cover-siblings',
+      label: count > 0 ? `此封面应用到同目录 ${count} 条音频` : '应用此封面到同目录音频',
+      icon: 'grid',
+    });
+  }
+  if (opts.inRecents) {
+    items.push({
+      action: 'remove-recent',
+      label: '从最近打开中移除',
+      icon: 'trash',
+      // 当前工程移除记录 ≠ 关闭工程：文案要说清，否则用户不敢点。
+      hint: opts.isCurrent ? '保留当前打开' : '不删除文件',
+      danger: true,
+      sep: true,
+    });
+  }
+  return items;
+}
+
+/** 菜单尺寸常量：与 `ImportView.svelte` 里 `.ctx-head` / `.ctx-item` / `.ctx-sep` 一致。 */
+const MENU_HEAD_H = 30;
+const MENU_ITEM_H = 28;
+const MENU_SEP_H = 9;
+const MENU_PAD_H = 8;
+
+/**
+ * 按条目数估算菜单高度。
+ *
+ * 旧实现把 `menuH` 硬编码成 184（约 5 项），可「当前工程 + 纯音频 + 在最近打开里」
+ * 会长到 6 项 —— 菜单贴底时被窗口边缘截断，最后一项点不到。
+ */
+export function importMenuHeight(items: ImportMenuItem[]): number {
+  const separators = items.filter((item) => item.sep).length;
+  return MENU_PAD_H + MENU_HEAD_H + items.length * MENU_ITEM_H + separators * MENU_SEP_H;
 }
 
 export function relinkRecentEntries(

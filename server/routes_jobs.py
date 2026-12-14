@@ -661,6 +661,30 @@ def cancel_job(job_id: str, request: Request) -> dict:
     return {"cancelled": cancelled}
 
 
+@router.post("/api/jobs/{job_id}/pause")
+def pause_job(job_id: str, request: Request) -> dict:
+    """暂停编码中的导出（`SIGSTOP`）。转写 / 代理不支持，返回 409。"""
+    try:
+        changed = _manager(request).set_paused(job_id, True)
+    except JobNotFound as exc:
+        raise ApiError("JOB_NOT_FOUND") from exc
+    if not changed:
+        raise ApiError("JOB_NOT_PAUSABLE", message="这个任务不能暂停（只支持编码中的成片导出）")
+    return {"paused": True}
+
+
+@router.post("/api/jobs/{job_id}/resume")
+def resume_job(job_id: str, request: Request) -> dict:
+    """恢复被暂停的导出（`SIGCONT`）。"""
+    try:
+        changed = _manager(request).set_paused(job_id, False)
+    except JobNotFound as exc:
+        raise ApiError("JOB_NOT_FOUND") from exc
+    if not changed:
+        raise ApiError("JOB_NOT_PAUSABLE", message="这个任务当前不在暂停状态")
+    return {"paused": False}
+
+
 @router.websocket("/ws/jobs/{job_id}")
 async def job_stream(websocket: WebSocket, job_id: str) -> None:
     if not token_ok(websocket):

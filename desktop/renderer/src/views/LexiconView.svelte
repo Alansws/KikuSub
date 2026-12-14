@@ -18,36 +18,69 @@
    */
   import { onMount, tick } from 'svelte';
   import Icon from '../components/Icon.svelte';
-  import { MacButton, SegmentedControl, SelectControl, type SegmentOption } from '../components/ui';
+  import {
+    IconButton,
+    MacButton,
+    ModalSheet,
+    SegmentedControl,
+    SelectControl,
+    type SegmentOption,
+  } from '../components/ui';
   import { confirmSheet } from '../lib/confirmSheet.svelte';
   import {
     addQuickEntry,
     backfillRomaji,
     copyLexiconTerm,
     deleteLexiconCard,
+    duplicateMessage,
     exportLexicon,
     fetchRomaji,
+    findDuplicate,
     isIncomplete,
     lexicon,
     lexiconStats,
     loadLexicon,
     localRomaji,
     lexiconSourceOptions,
-    markRomajiTouched,
     nextIncompleteCard,
+    closeLexiconHealth,
+    closeLexiconReview,
+    flipLexiconReview,
+    gradeLexiconReview,
+    lexiconReview,
+    openLexiconCapture,
     openLexiconEdit,
+    openLexiconReview,
+    mergeLexiconCards,
+    relateLexiconCards,
+    runLexiconHealth,
     openLexiconImport,
     openLexiconNew,
     saveInlineMeaning,
+    speakCard,
+    cardTtsTag,
     searchLexiconCards,
+    familyIndex,
+    captureDerivedFrom,
+    segmentFamily,
     setLexiconFilter,
     setLexiconSort,
     setLexiconSource,
     visibleLexiconCards,
+    type LexiconDuplicateHint,
     type LexiconMask,
     type LexiconSort,
     type LexiconViewMode,
   } from '../lib/lexicon.svelte';
+    import {
+    acceptAutoRomaji,
+    applyManualRomaji,
+    createRomajiState,
+    planRomajiForTerm,
+    shouldApplyRomaji,
+  } from '../lib/lexiconRomaji';
+  import { isKanaOnly } from '../lib/lexiconKana';
+  import { app, loadTtsVoices, play, setView, tts } from '../lib/store.svelte';
   import type { LexiconCard } from '../lib/api';
 
   const filterOptions: SegmentOption[] = [
@@ -73,16 +106,21 @@
 
   let viewMode = $state<LexiconViewMode>('grid');
   let mask = $state<LexiconMask>('off');
+  /** 按词族归组（把「我慢する → 我慢できない → …」聚成一组对照记）。 */
+  let byFamily = $state(false);
   let exportMenu = $state(false);
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
 
   let quickTerm = $state('');
   let quickRomaji = $state('');
   let quickMeaning = $state('');
-  let quickRomajiTouched = $state(false);
   let quickBusy = $state(false);
   let quickTimer: ReturnType<typeof setTimeout> | null = null;
   let quickTermEl = $state<HTMLInputElement | null>(null);
+  /** 速记条的罗马音也走同一套状态机（与收录弹窗同源，避免两处行为漂开）。 */
+  const quickRomajiState = createRomajiState();
+  /** 速记条的重词预警（0ms 纯本地，命中已有卡就提示「这是第 N 次」）。 */
+  let quickDuplicate = $state<LexiconDuplicateHint | null>(null);
 
   /** 背诵遮罩：当前临时揭晓的卡 / 展开例句的卡 / 原地编辑中的卡。 */
   let revealed = $state<Record<string, boolean>>({});
@@ -93,6 +131,8 @@
 
   const stats = $derived(lexiconStats());
   const rows = $derived(visibleLexiconCards());
+  /** 词族索引（`parent_id → 子卡 id`）：给「衍生 N」角标与母卡定位用。 */
+  const families = $derived(familyIndex());
   const sourceOptions = $derived(lexiconSourceOptions());
   const missingRomaji = $derived(
     lexicon.cards.filter((card) => !String(card.romaji ?? '').trim()).length,
@@ -101,11 +141,26 @@
   onMount(() => {
     // 进页面永远静默刷新一次全量（`ready` 之前不渲染空态，避免闪一下）。
     void loadLexicon(true);
+    // 音色表要在**这里**补齐（2026-12-14 T3）：卡片朗读走的是核对台那套 TTS，
+    // 没进过核对台时 `tts.loaded` 还是 false，点了按钮才去拉会先闪一次误报。
+    if (!tts.loaded) void loadTtsVoices();
     return () => {
       if (searchTimer) clearTimeout(searchTimer);
       if (quickTimer) clearTimeout(quickTimer);
     };
   });
+
+  /** 这张卡当前的朗读状态（loading / playing），驱动按钮的按压态与提示文案。 */
+  function ttsHint(card: LexiconCard): string {
+    const tag = cardTtsTag(card.id);
+    if (tts.loading && tts.tag === tag) return '正在生成…';
+    if (tts.playing && tts.tag === tag) return '再点停止';
+    return '核对台同款音色 · 再点停止';
+  }
+
+  function ttsActive(card: LexiconCard): boolean {
+    return tts.playing && tts.tag === cardTtsTag(card.id);
+  }
 
   function onSearch(value: string) {
     if (searchTimer) clearTimeout(searchTimer);
@@ -117,27 +172,42 @@
 
   /* ------------------------------------------------------------ 内联速记 */
 
+  /**
+   * 速记条词条变化：与收录弹窗共用 `planRomajiForTerm` 状态机。
+   *
+   * 旧实现在这里也用了 `quickRomajiTouched` 布尔——同一个 Bug：首次自动生成后
+   * 就再也不刷新。现在「改了词 → 重算、手改过 → 不覆盖、清空 → 交还系统」三态一致。
+   */
   function onQuickTerm(value: string) {
     quickTerm = value;
-    if (quickRomajiTouched) return;
-    const local = localRomaji(value);
-    if (local) {
-      quickRomaji = local;
+    quickDuplicate = findDuplicate(lexicon.cards, value);
+    const plan = planRomajiForTerm(quickRomajiState, value, quickRomaji, isKanaOnly(value.trim()));
+    if (!plan.compute) return;
+    if (quickTimer) clearTimeout(quickTimer);
+    if (plan.debounce <= 0) {
+      void applyQuickRomaji(value, plan.seq);
       return;
     }
-    if (quickTimer) clearTimeout(quickTimer);
-    const snapshot = value;
-    quickTimer = setTimeout(async () => {
+    quickTimer = setTimeout(() => {
       quickTimer = null;
-      if (quickRomajiTouched || quickTerm !== snapshot) return;
-      const romaji = await fetchRomaji(snapshot);
-      if (!quickRomajiTouched && quickTerm === snapshot) quickRomaji = romaji;
-    }, 150);
+      void applyQuickRomaji(value, plan.seq);
+    }, plan.debounce);
+  }
+
+  async function applyQuickRomaji(term: string, seq: number) {
+    const value = term.trim();
+    if (!value) return;
+    let romaji = localRomaji(value);
+    if (!romaji) romaji = await fetchRomaji(value);
+    if (!romaji) return;
+    if (!shouldApplyRomaji(quickRomajiState, seq, value, quickTerm, quickRomaji)) return;
+    quickRomaji = romaji;
+    acceptAutoRomaji(quickRomajiState, romaji);
   }
 
   function onQuickRomaji(value: string) {
     quickRomaji = value;
-    quickRomajiTouched = true;
+    applyManualRomaji(quickRomajiState, value);
   }
 
   async function submitQuick() {
@@ -153,7 +223,9 @@
     quickTerm = '';
     quickRomaji = '';
     quickMeaning = '';
-    quickRomajiTouched = false;
+    quickDuplicate = null;
+    quickRomajiState.manual = false;
+    quickRomajiState.lastAuto = '';
     await tick();
     quickTermEl?.focus();
   }
@@ -215,6 +287,45 @@
     await exportLexicon(format);
   }
 
+  /** 当前核对台媒体的出处前缀（用来判断某条例句能不能跳回试听）。 */
+  const currentSource = $derived.by(() => {
+    const name = app.media?.name ?? '';
+    return name.replace(/\.[^.]+$/, '');
+  });
+
+  /** `×N` 角标的 hover 文案：多久以前遇见的。 */
+  function formatSeen(stamp: number): string {
+    const days = Math.floor((Date.now() / 1000 - Number(stamp || 0)) / 86400);
+    if (days <= 0) return '今天';
+    if (days === 1) return '昨天';
+    return `${days} 天前`;
+  }
+
+  /** 点衍生卡的母卡角标：切到母卡（用搜索把它顶到第一屏最稳）。 */
+  function locateParent(card: LexiconCard) {
+    const parent = String(card.parent_id ?? '').trim();
+    if (!parent) return;
+    const target = lexicon.cards.find((item) => item.id === parent);
+    if (target) void searchLexiconCards(target.term);
+  }
+
+  /**
+   * 例句出处可点击跳回核对台试听——**只有当前媒体相符时**才可点。
+   *
+   * 我们只知道出处是「片名 00:12:34」这种字符串（刻意不存绝对路径，跨片迁移不失效），
+   * 所以匹配不到当前媒体时宁可不给跳转，也不跳到一个猜出来的位置。
+   */
+  function jumpToExample(source: string) {
+    const match = /(\d{1,2}):(\d{2}):(\d{2})\s*$/.exec(source);
+    if (!match) return;
+    const seconds =
+      Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
+    const at = app.cues.findIndex((cue) => cue.start <= seconds && seconds < cue.end);
+    if (at < 0) return;
+    setView('review');
+    play.selected = at;
+  }
+
   function maskClass(card: LexiconCard, field: 'term' | 'meaning'): boolean {
     if (mask === 'off') return false;
     if (revealed[card.id]) return false;
@@ -222,7 +333,23 @@
   }
 </script>
 
-<svelte:window onclick={() => (exportMenu = false)} />
+<svelte:window
+  onclick={() => (exportMenu = false)}
+  onkeydown={(e: KeyboardEvent) => {
+    // 闪卡复习的键盘手势：Space 翻面，1/2/3 记录（只在复习弹窗开着时接管）。
+    if (!lexiconReview.open) return;
+    if (e.key === ' ' || e.key === 'Spacebar') {
+      e.preventDefault();
+      flipLexiconReview();
+      return;
+    }
+    if (!lexiconReview.flipped) return;
+    if (e.key === '1' || e.key === '2' || e.key === '3') {
+      e.preventDefault();
+      void gradeLexiconReview(Number(e.key) as 1 | 2 | 3);
+    }
+  }}
+/>
 
 <main class="lex-page" data-lex-page>
   <header class="lex-head">
@@ -243,6 +370,24 @@
           补齐罗马音（{missingRomaji}）
         </MacButton>
       {/if}
+      <MacButton
+        size="sm"
+        title="体检：找近形重复（くっぽり / くっぽりと）、缺释义，可一键合并或设为关联词"
+        data-lex-health-open
+        onclick={() => void runLexiconHealth()}
+      >
+        <Icon name="sparkle" size={11} />
+        体检
+      </MacButton>
+      <MacButton
+        size="sm"
+        title="沉浸式闪卡复习：随机乱序、Space 翻面、1/2/3 记录掌握度"
+        data-lex-review-open
+        onclick={() => openLexiconReview('all')}
+      >
+        <Icon name="book" size={11} />
+        开始复习
+      </MacButton>
       <MacButton size="sm" title="批量粘贴导入" data-lex-import-open onclick={openLexiconImport}>
         <Icon name="tray" size={11} />
         导入
@@ -357,6 +502,30 @@
     </MacButton>
   </section>
 
+  {#if quickDuplicate}
+    {@const hint = quickDuplicate}
+    <div class="dup-banner" class:near={hint.kind === 'near'} data-lex-dup>
+      <Icon name="info" size={11} />
+      <span>{duplicateMessage(hint, quickTerm)}</span>
+      {#if hint.kind === 'near'}
+        <MacButton size="sm" variant="ghost" onclick={() => onQuickTerm(hint.term)}>
+          改回「{hint.term}」
+        </MacButton>
+      {:else}
+        <MacButton
+          size="sm"
+          variant="ghost"
+          onclick={() => {
+            const card = lexicon.cards.find((item) => item.id === hint.id);
+            if (card) openLexiconEdit(card);
+          }}
+        >
+          查看旧卡
+        </MacButton>
+      {/if}
+    </div>
+  {/if}
+
   <section class="controls" aria-label="查找与展示">
     <div class="search">
       <Icon name="search" size={12} />
@@ -427,6 +596,17 @@
     {/if}
 
     <div class="right-controls">
+      <MacButton
+        size="sm"
+        active={byFamily}
+        title={byFamily ? '收起词族分组，回到平铺复习' : '按词族归组，把衍生词块挂在母卡下'}
+        ariaPressed={byFamily}
+        data-lex-family
+        onclick={() => (byFamily = !byFamily)}
+      >
+        <Icon name="family" size={11} />
+        按词族
+      </MacButton>
       <SegmentedControl
         options={viewOptions}
         value={viewMode}
@@ -461,8 +641,26 @@
       </div>
     {:else if viewMode === 'grid'}
       <div class="grid">
-        {#each rows as card (card.id)}
-          <article class="card" class:is-masked={mask !== 'off'} data-lex-card={card.id}>
+        {#each segmentFamily(rows, byFamily) as entry (entry.card.id)}
+          {@const card = entry.card}
+          <article
+            class="card"
+            class:is-masked={mask !== 'off'}
+            class:derived={entry.depth > 0}
+            data-lex-card={card.id}
+            data-lex-depth={entry.depth}
+          >
+            {#if entry.depth > 0 && entry.parentTerm}
+              <button
+                type="button"
+                class="parent-badge"
+                title="定位母卡「{entry.parentTerm}」"
+                onclick={() => locateParent(card)}
+              >
+                <Icon name="corner-down-right" size={9} />
+                {entry.parentTerm}
+              </button>
+            {/if}
             <div class="card-head">
               <h2
                 class="term"
@@ -472,34 +670,43 @@
               >
                 {maskClass(card, 'term') ? '•••••' : card.term}
               </h2>
+              {#if (card.encounters ?? 1) >= 2}
+                <span
+                  class="encounter-badge mono"
+                  title="遇见过 {card.encounters} 次{card.last_seen_at
+                    ? ` · 最近：${formatSeen(card.last_seen_at)}`
+                    : ''}"
+                >
+                  ×{card.encounters}
+                </span>
+              {/if}
               <div class="card-acts">
-                <button
-                  type="button"
-                  class="mini"
-                  title="编辑词条"
-                  aria-label="编辑词条"
-                  onclick={() => openLexiconEdit(card)}
-                >
+                <IconButton label="编辑词条" small onclick={() => openLexiconEdit(card)}>
                   <Icon name="pencil" size={11} />
-                </button>
-                <button
-                  type="button"
-                  class="mini"
-                  title="复制词条"
-                  aria-label="复制词条"
-                  onclick={() => void copyLexiconTerm(card)}
-                >
+                </IconButton>
+                <IconButton label="复制词条" small onclick={() => void copyLexiconTerm(card)}>
                   <Icon name="copy" size={11} />
-                </button>
-                <button
-                  type="button"
-                  class="mini danger"
-                  title="删除词条"
-                  aria-label="删除词条"
-                  onclick={() => void removeCard(card)}
+                </IconButton>
+                <IconButton
+                  label="朗读词条"
+                  hint={ttsHint(card)}
+                  active={ttsActive(card)}
+                  small
+                  onclick={() => void speakCard(card)}
                 >
+                  <Icon name="speaker" size={11} />
+                </IconButton>
+                <IconButton
+                  label="添加衍生词块"
+                  hint="挂在这张卡下"
+                  small
+                  onclick={() => captureDerivedFrom(card)}
+                >
+                  <Icon name="family" size={11} />
+                </IconButton>
+                <IconButton label="删除词条" small onclick={() => void removeCard(card)}>
                   <Icon name="trash" size={11} />
-                </button>
+                </IconButton>
               </div>
             </div>
 
@@ -546,6 +753,17 @@
                   {card.examples[0].source}
                 </span>
               {/if}
+              {#if families[card.id]?.length}
+                <button
+                  type="button"
+                  class="family-pill"
+                  title="这个母卡下有 {families[card.id].length} 条衍生词块，点击只看这一族"
+                  onclick={() => byFamily = true}
+                >
+                  <Icon name="family" size={9} />
+                  衍生 {families[card.id].length}
+                </button>
+              {/if}
               {#if exampleLine(card) || card.note}
                 <button
                   type="button"
@@ -556,20 +774,37 @@
                   <Icon name={openExamples[card.id] ? 'chevron-down' : 'chevron-right'} size={9} />
                   {openExamples[card.id]
                     ? '收起'
-                    : exampleLine(card)
-                      ? '例句'
-                      : '备注'}
+                    : (card.examples?.length ?? 0) > 1
+                      ? `例句 (${card.examples.length})`
+                      : exampleLine(card)
+                        ? '例句'
+                        : '备注'}
                 </button>
               {/if}
             </div>
             {#if openExamples[card.id] && (exampleLine(card) || card.note)}
               <div class="example">
-                {#if card.examples?.[0]?.jp}
-                  <p class="ex-jp">{card.examples[0].jp}</p>
-                {/if}
-                {#if card.examples?.[0]?.zh}
-                  <p class="ex-zh">{card.examples[0].zh}</p>
-                {/if}
+                {#each card.examples ?? [] as example, index (index)}
+                  {#if example.jp}
+                    <p class="ex-jp">{example.jp}</p>
+                  {/if}
+                  {#if example.zh}
+                    <p class="ex-zh">{example.zh}</p>
+                  {/if}
+                  {#if example.source}
+                    <button
+                      type="button"
+                      class="ex-src"
+                      title={example.source === currentSource
+                        ? '跳回核对台这一句试听'
+                        : '这条例句属于另一部片，只能在核对台打开它时跳转'}
+                      disabled={example.source !== currentSource}
+                      onclick={() => jumpToExample(example.source)}
+                    >
+                      {example.source}
+                    </button>
+                  {/if}
+                {/each}
                 {#if card.note}
                   <p class="ex-note">{card.note}</p>
                 {/if}
@@ -616,24 +851,12 @@
             {/if}
             <span class="r-source">{card.examples?.[0]?.source || ''}</span>
             <div class="card-acts">
-              <button
-                type="button"
-                class="mini"
-                title="编辑词条"
-                aria-label="编辑词条"
-                onclick={() => openLexiconEdit(card)}
-              >
+              <IconButton label="编辑词条" small onclick={() => openLexiconEdit(card)}>
                 <Icon name="pencil" size={11} />
-              </button>
-              <button
-                type="button"
-                class="mini danger"
-                title="删除词条"
-                aria-label="删除词条"
-                onclick={() => void removeCard(card)}
-              >
+              </IconButton>
+              <IconButton label="删除词条" small onclick={() => void removeCard(card)}>
                 <Icon name="trash" size={11} />
-              </button>
+              </IconButton>
             </div>
           </div>
         {/each}
@@ -642,7 +865,252 @@
   </div>
 </main>
 
+<!-- 体检：近形重复候选 + 缺释义，一键合并或设为关联词 -->
+<ModalSheet
+  bind:open={lexicon.healthOpen}
+  title="词库体检"
+  subtitle="近形重复（只差标点或一两个字）、缺释义的词条都在这里"
+  width={680}
+  onclose={closeLexiconHealth}
+>
+  <div class="health" data-lex-health>
+    {#if lexicon.healthBusy}
+      <p class="flash">正在比对…</p>
+    {:else if !lexicon.healthRows.length}
+      <p class="flash">没有发现近形重复，词库挺干净的。</p>
+    {:else}
+      {#each lexicon.healthRows as row (row.left_id + ':' + row.right_id)}
+        <div class="health-row" data-lex-health-row>
+          <span class="health-pair">
+            <span class="health-term">{row.left_term}</span>
+            <span class="health-vs">↔</span>
+            <span class="health-term">{row.right_term}</span>
+          </span>
+          <span class="health-sim mono">{Math.round(row.similarity * 100)}%</span>
+          {#if row.prefix}
+            <span class="health-kind">派生关系</span>
+          {/if}
+          <div class="health-acts">
+            <MacButton size="sm" variant="ghost" onclick={() => void mergeLexiconCards(row.left_id, row.right_id)}>
+              并进「{row.left_term}」
+            </MacButton>
+            <MacButton size="sm" variant="ghost" onclick={() => void mergeLexiconCards(row.right_id, row.left_id)}>
+              并进「{row.right_term}」
+            </MacButton>
+            <MacButton size="sm" variant="ghost" onclick={() => void relateLexiconCards(row.left_id, row.right_id)}>
+              设为关联词
+            </MacButton>
+          </div>
+        </div>
+      {/each}
+    {/if}
+  </div>
+
+  {#snippet footer()}
+    <div class="flash-foot-line">
+      <span class="hint">合并会删掉其中一条（不可撤销）</span>
+      <MacButton size="sm" variant="ghost" onclick={closeLexiconHealth}>关闭</MacButton>
+    </div>
+  {/snippet}
+</ModalSheet>
+
+<!-- 沉浸式闪卡复习：Space 翻面，1/2/3 记录「没记住 / 模糊 / 熟了」 -->
+<ModalSheet
+  bind:open={lexiconReview.open}
+  title="闪卡复习"
+  subtitle={`第 ${Math.min(lexiconReview.index + 1, lexiconReview.order.length)} / ${lexiconReview.order.length} 张 · 高频遇见且没掌握的排在最前`}
+  width={520}
+  onclose={closeLexiconReview}
+>
+  {@const currentId = lexiconReview.order[lexiconReview.index]}
+  {@const current = lexicon.cards.find((item) => item.id === currentId)}
+  {#if current}
+    <div class="flash" data-lex-flash>
+      <div class="flash-term">
+        {#if lexiconReview.flipped}
+          <span class="flash-meaning">{current.meaning || '（这张还没写释义）'}</span>
+        {:else}
+          <span class="flash-jp">{current.term}</span>
+          {#if current.romaji?.trim()}
+            <span class="flash-romaji mono">{current.romaji}</span>
+          {/if}
+        {/if}
+      </div>
+      <button
+        type="button"
+        class="flash-flip"
+        data-lex-flash-flip
+        onclick={() => flipLexiconReview()}
+      >
+        {lexiconReview.flipped ? '盖回去' : '看答案（Space）'}
+      </button>
+      {#if lexiconReview.flipped}
+        <div class="flash-grades">
+          <button type="button" class="grade g1" data-lex-grade="1" onclick={() => void gradeLexiconReview(1)}>
+            1 没记住
+          </button>
+          <button type="button" class="grade g2" data-lex-grade="2" onclick={() => void gradeLexiconReview(2)}>
+            2 模糊
+          </button>
+          <button type="button" class="grade g3" data-lex-grade="3" onclick={() => void gradeLexiconReview(3)}>
+            3 熟了
+          </button>
+        </div>
+      {/if}
+      <div class="flash-foot">
+        <IconButton
+          label="朗读词条"
+          hint={ttsHint(current)}
+          active={ttsActive(current)}
+          small
+          onclick={() => void speakCard(current)}
+        >
+          <Icon name="speaker" size={11} />
+        </IconButton>
+        {#if (current.encounters ?? 1) >= 2}
+          <span class="flash-enc mono">遇见过 {current.encounters} 次</span>
+        {/if}
+      </div>
+    </div>
+  {:else}
+    <div class="flash">这一轮已经复习完了。</div>
+  {/if}
+
+  {#snippet footer()}
+    <div class="flash-foot-line">
+      <span class="hint">Space 翻面 · 1 / 2 / 3 记录</span>
+      <MacButton size="sm" variant="ghost" onclick={closeLexiconReview}>结束</MacButton>
+    </div>
+  {/snippet}
+</ModalSheet>
+
 <style>
+  /* ---- 闪卡复习（2026-12-13） ---- */
+  /* ---- 体检面板 ---- */
+  .health {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    padding: var(--sp-3) var(--sp-4);
+    max-height: 60vh;
+    overflow: auto;
+  }
+  .health-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-2);
+    border-radius: var(--rad-control);
+    background: var(--well);
+  }
+  .health-pair {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    font-family: var(--font-cue);
+    color: var(--ink);
+  }
+  .health-vs {
+    color: var(--ink-3);
+  }
+  .health-sim {
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+  }
+  .health-kind {
+    font-size: var(--fs-label);
+    color: var(--accent-text);
+  }
+  .health-acts {
+    margin-left: auto;
+    display: inline-flex;
+    gap: var(--sp-1);
+  }
+
+  .flash {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: var(--sp-4) var(--sp-4) var(--sp-3);
+    min-height: 220px;
+    justify-content: center;
+  }
+  .flash-term {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--sp-1);
+    text-align: center;
+  }
+  .flash-jp {
+    font-family: var(--font-cue);
+    font-size: 30px;
+    font-weight: 600;
+    color: var(--ink);
+  }
+  .flash-romaji {
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+  }
+  .flash-meaning {
+    font-size: 20px;
+    color: var(--ink);
+  }
+  .flash-flip {
+    appearance: none;
+    border: 0.5px solid var(--line-2);
+    border-radius: var(--rad-control);
+    background: var(--well);
+    padding: var(--sp-2) var(--sp-4);
+    font: inherit;
+    font-size: var(--fs-sm);
+    color: var(--ink-2);
+    cursor: default;
+  }
+  .flash-flip:hover {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  .flash-grades {
+    display: flex;
+    gap: var(--sp-2);
+  }
+  .grade {
+    appearance: none;
+    border: 0.5px solid var(--line-2);
+    border-radius: var(--rad-control);
+    background: var(--surface);
+    padding: var(--sp-2) var(--sp-3);
+    font: inherit;
+    font-size: var(--fs-sm);
+    color: var(--ink-2);
+    cursor: default;
+  }
+  .grade:hover {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  .grade.g1:hover {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+  .flash-foot {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  .flash-enc {
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+  }
+  .flash-foot-line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+  }
+
   .lex-page {
     flex: 1;
     min-height: 0;
@@ -939,6 +1407,63 @@
     transform: translateY(-1px);
     box-shadow: var(--shadow-pop);
   }
+  /* 衍生卡：左侧一道细导引线 + 缩进，一眼看出它属于上面那张母卡。 */
+  .card.derived {
+    margin-left: 14px;
+    border-left: 2px solid var(--accent-soft);
+  }
+  .parent-badge {
+    align-self: flex-start;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    font: inherit;
+    font-size: var(--fs-mono);
+    color: var(--ink-3);
+    cursor: default;
+  }
+  .parent-badge:hover {
+    color: var(--accent-text);
+  }
+  /* 「衍生 N」轻胶囊：母卡底角，点一下切到词族视图。 */
+  .family-pill {
+    appearance: none;
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 0 6px;
+    height: 17px;
+    border-radius: var(--rad-pill);
+    border: 0.5px solid var(--line-2);
+    background: var(--fill);
+    font: inherit;
+    font-size: var(--fs-mono);
+    color: var(--ink-2);
+    cursor: default;
+  }
+  .family-pill:hover {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  /* `×3` 遇见角标：等宽数字，不抢标题的视觉重量。 */
+  .encounter-badge {
+    flex: 0 0 auto;
+    align-self: flex-start;
+    margin-top: var(--sp-1);
+    padding: 0 5px;
+    height: 16px;
+    display: inline-flex;
+    align-items: center;
+    border-radius: var(--rad-chip);
+    background: var(--well);
+    font-size: var(--fs-mono);
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
   .card-head {
     display: flex;
     align-items: flex-start;
@@ -973,26 +1498,7 @@
   .row:hover .card-acts {
     opacity: 1;
   }
-  .mini {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    width: 22px;
-    height: 22px;
-    border-radius: 5px;
-    display: grid;
-    place-items: center;
-    color: var(--ink-3);
-    cursor: default;
-  }
-  .mini:hover {
-    background: var(--fill);
-    color: var(--ink);
-  }
-  .mini.danger:hover {
-    color: var(--danger);
-    background: var(--danger-soft);
-  }
+
   .romaji {
     align-self: flex-start;
     display: inline-flex;
@@ -1131,6 +1637,45 @@
     margin-top: 3px !important;
     color: var(--ink-3);
     font-size: 11px !important;
+  }
+  /* 例句出处：能与当前媒体对上时可点（跳回核对台试听），否则灰着只做说明。 */
+  .ex-src {
+    appearance: none;
+    margin-top: var(--sp-1);
+    border: 0;
+    background: transparent;
+    padding: 0;
+    font: inherit;
+    font-size: var(--fs-mono);
+    color: var(--accent-text);
+    cursor: default;
+  }
+  .ex-src:disabled {
+    color: var(--ink-3);
+    cursor: default;
+  }
+  .ex-src:not(:disabled):hover {
+    text-decoration: underline;
+  }
+
+  /* 速记条的重词预警：与收录弹窗同一种柔和横幅（不是错误，不报警色）。 */
+  .dup-banner {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 6px var(--sp-3);
+    border-radius: var(--rad-control);
+    background: var(--accent-soft);
+    border: 0.5px solid var(--line-2);
+    font-size: var(--fs-label);
+    color: var(--ink-2);
+  }
+  .dup-banner.near {
+    background: var(--well);
+  }
+  .dup-banner > span {
+    flex: 1 1 auto;
+    min-width: 0;
   }
 
   .rows {

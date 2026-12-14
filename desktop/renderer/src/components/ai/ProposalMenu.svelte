@@ -36,7 +36,8 @@
     onDiscard?: () => void;
     onImport?: () => void;
     onSettings?: () => void;
-    extra?: Snippet;
+    /** 页面自带的低频项（插在「导入建议文件」之后）。参数是 `close`，点完自己收菜单。 */
+    extra?: Snippet<[() => void]>;
   } = $props();
 
   let open = $state(false);
@@ -102,7 +103,7 @@
         <div class="pm-sep" role="separator"></div>
       {/if}
 
-      {#if extra}{@render extra()}{/if}
+      {#if extra}{@render extra(close)}{/if}
 
       {#if !apiReady}
         <button

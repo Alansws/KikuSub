@@ -194,21 +194,46 @@ def strip_webvtt(text: str) -> str:
     return "\n".join(body)
 
 
+def strip_cue_markup(text: str) -> str:
+    """剥掉样式标签（`<font>` / `<i>` / `{\\an8}`）并整理行；只留台词正文。
+
+    与 `core.punctuation_clean.clean_cue_text`（标点规范化）不是一件事：这里只处理
+    「看起来像字幕文件语法」的东西，不碰句读。
+    """
+    from .bilingual_detect import strip_inline_tags
+
+    cleaned = strip_inline_tags(text)
+    return "\n".join(line.strip() for line in cleaned.splitlines() if line.strip())
+
+
 def cues_from_subtitle_file(path: str | Path) -> list[SubtitleCue]:
     """读取本地 .srt / .vtt / .ass / .ssa 并解析成 cue；文件读失败会抛 ``OSError``。
 
     原文轨与译文轨导入共用这一个解析入口，避免两个接口的格式处理悄悄分叉。
+    编码兜底（UTF-16 / GB18030 / CP932）与样式标签清理都在这里做一次，下游拿到的
+    正文是干净的——否则 `{\\an8}` 会进核对台和 AI 提示词。
     """
+    from .bilingual_detect import read_subtitle_text
+
     file = Path(path)
-    text = file.read_text(encoding="utf-8-sig", errors="replace")
+    text = read_subtitle_text(file)
     suffix = file.suffix.lower()
     if suffix in {".ass", ".ssa"}:
         from .ass import ass_to_cues
 
-        return ass_to_cues(text)
+        return _markup_free(ass_to_cues(text))
     if suffix == ".vtt":
         text = strip_webvtt(text)
-    return srt_to_cues(text)
+    return _markup_free(srt_to_cues(text))
+
+
+def _markup_free(cues: list[SubtitleCue]) -> list[SubtitleCue]:
+    out: list[SubtitleCue] = []
+    for cue in cues:
+        cleaned = strip_cue_markup(cue.text)
+        if cleaned:
+            out.append(SubtitleCue(cue.start, cue.end, cleaned))
+    return out
 
 
 def align_translation_texts(
@@ -268,66 +293,17 @@ def split_bilingual_cues(
 ) -> tuple[list[SubtitleCue], list[str]] | None:
     """将双语字幕拆分为「原文 cue 列表 + 等长译文文本列表」。
 
-    支持两种常见双语排法：
-    1. 同时间轴成对两条（KikuSub 官方双语 SRT：先原文一条，紧接着同起止时间的译文一条）；
-    2. 单条双行（旧版或外部双语 SRT：同一条 cue 内第一行为原文，第二行及以后为译文）。
+    判定与语序校正全部在 `core/bilingual_detect.py`（相邻成对、非相邻同时间戳分组、
+    单条多行三条路径共用一套跨文字体系证据），这里只保留历史签名给旧调用方。
+
+    ``allow_multiline`` 的语义仍是「文件名已声明为双语交付文件」：它放宽成对比例门槛，
+    并保留旧版「一条 cue 两行 = 原文 + 译文」的无条件拆分口径。
 
     未识别为双语（或没有任何非空译文）时返回 ``None``。
     """
-    if not cues:
-        return None
+    from .bilingual_detect import split_bilingual
 
-    # 1. 同时间轴成对两条（要求绝大多数文本是单行，避免误伤普通多行字幕）
-    paired_sources: list[SubtitleCue] = []
-    paired_targets: list[str] = []
-    paired_count = 0
-    i = 0
-    n = len(cues)
-    while i < n:
-        cur = cues[i]
-        if i + 1 < n:
-            nxt = cues[i + 1]
-            if (
-                abs(cur.start - nxt.start) <= 0.05
-                and abs(cur.end - nxt.end) <= 0.05
-                and "\n" not in cur.text
-                and "\n" not in nxt.text
-            ):
-                paired_sources.append(SubtitleCue(cur.start, cur.end, cur.text.strip()))
-                paired_targets.append(nxt.text.strip())
-                paired_count += 1
-                i += 2
-                continue
-        paired_sources.append(SubtitleCue(cur.start, cur.end, cur.text.strip()))
-        paired_targets.append("")
-        i += 1
-
-    if paired_count >= 1 and (
-        (paired_count == 1 and n == 2)
-        or paired_count >= 2
-        or paired_count * 2 >= n * 0.5
-    ):
-        if any(t for t in paired_targets):
-            return paired_sources, paired_targets
-
-    # 2. 单条多行（第一行原文，其余行合并为译文）
-    if allow_multiline:
-        multiline_count = 0
-        ml_sources: list[SubtitleCue] = []
-        ml_targets: list[str] = []
-        for cue in cues:
-            lines = [line.strip() for line in str(cue.text or "").splitlines() if line.strip()]
-            if len(lines) >= 2:
-                multiline_count += 1
-                ml_sources.append(SubtitleCue(cue.start, cue.end, lines[0]))
-                ml_targets.append(" ".join(lines[1:]))
-            else:
-                ml_sources.append(SubtitleCue(cue.start, cue.end, lines[0] if lines else ""))
-                ml_targets.append("")
-        if multiline_count >= 1 and any(t for t in ml_targets):
-            return ml_sources, ml_targets
-
-    return None
+    return split_bilingual(cues, trusted_name=allow_multiline)
 
 
 def split_multiline_cues(cues: list[SubtitleCue]) -> tuple[list[SubtitleCue], int]:

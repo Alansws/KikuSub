@@ -18,6 +18,7 @@ from dataclasses import dataclass
 
 from . import ai_client as client
 from . import ai_proposal as proposals
+from . import glossary as glossary_store
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +30,9 @@ SYSTEM_PROMPT_DUAL = """你是日语影视字幕校对员。用户会给出同�
 - B 是参考稿（带序号与时间戳），只用来核对 A 的错听、漏字与断句。
 
 只修正 A 里「明显的识别错误」：同音字/近音字、助词、活用、断词、人名与术语、标点。
+若输入包含 glossary，它是**原文侧的写法法条**：把其中的 aliases（错听写法）改写成
+canonical（规范写法），并保留 reading 的读音口径。词表里**不会**出现中文或任何译文——
+输出必须是纯日语，绝不把译文写进 A。
 严禁：改写风格、增删/拆分/合并 A 的条目、把 B 的句子拼接或追加到 A、翻译、加解释。
 必须为 A 的每一条都返回一条结果（没改也原样返回），i 使用 A 的全局序号。
 只输出 JSON：{"items":[{"i":1,"text":"…","note":"…"}]}"""
@@ -38,7 +42,8 @@ SYSTEM_PROMPT = """你是日语影视字幕校对员。输入是一段已由 ASR
 只修正「明显的识别错误」：
 - 同音字/近音字误识（例：きおう→気圧 属误识，需按上下文改回）
 - 助词、活用、断词错误
-- 人名、专有名词、作品内术语的一致性
+- 人名、专有名词、作品内术语的一致性（含 glossary 里 aliases → canonical 的改写；
+  该词表是**原文侧**法条，不含中文或译文，输出必须保持纯日语）
 - 标点与全角半角
 
 严禁：
@@ -183,7 +188,7 @@ def build_user_prompt(
             ],
         }
         if glossary:
-            payload["glossary"] = glossary
+            payload["glossary"] = glossary_store.project_entities(glossary, kind="polish")
         return json.dumps(payload, ensure_ascii=False)
     before = texts[max(0, chunk.start - ctx) : chunk.start]
     after = texts[chunk.end : chunk.end + ctx]
@@ -196,7 +201,7 @@ def build_user_prompt(
         "items": [{"i": i + 1, "text": texts[i]} for i in range(chunk.start, chunk.end)],
     }
     if glossary:
-        payload["glossary"] = glossary
+        payload["glossary"] = glossary_store.project_entities(glossary, kind="polish")
     return json.dumps(payload, ensure_ascii=False)
 
 

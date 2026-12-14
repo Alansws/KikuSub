@@ -13,10 +13,11 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from core import bilingual_detect
 from core import export_naming
 from core import sensitive as sensitive_mode
 from core import settings as settings_store
-from core.ass import ass_to_bilingual, cues_to_ass
+from core.ass import cues_to_ass
 from core.audit import load_audit_payload
 from core.clip_range import (
     clip_tag,
@@ -43,7 +44,6 @@ from core.subtitles import (
     cues_to_srt,
     cues_to_txt,
     cues_to_vtt,
-    split_bilingual_cues,
     srt_to_cues,
 )
 from core.textio import next_available_path, write_text_atomic
@@ -53,7 +53,6 @@ from .errors import ApiError
 
 log = logging.getLogger(__name__)
 from .payloads import (
-    _BILINGUAL_FILE_RE,
     _draft_stem,
     _load_companion_i18n,
     _media_stem,
@@ -372,22 +371,19 @@ def import_cues(
     if not cues:
         raise HTTPException(status_code=422, detail="没有从该文件里解析出字幕")
 
-    is_bilingual_name = bool(_BILINGUAL_FILE_RE.search(path.name))
-    bilingual_split = None
-    if path.suffix.lower() in {".ass", ".ssa"}:
-        try:
-            raw_ass = path.read_text(encoding="utf-8-sig", errors="replace")
-            bilingual_split = ass_to_bilingual(raw_ass)
-        except OSError:
-            bilingual_split = None
-    else:
-        bilingual_split = split_bilingual_cues(cues, allow_multiline=is_bilingual_name)
-    bilingual_imported = False
+    # 双语判定只看内容（`core/bilingual_detect.py`）：文件名 `.bilingual` 只是「信任提示」，
+    # 外部字幕组的 `ep01.zh-ja.srt`、中文在上日文在下、ASS 两块不相邻都走同一条路径。
+    bilingual_split = bilingual_detect.split_bilingual_file(path, cues)
     imported_langs: list[str] = []
+    bilingual_imported = bilingual_split is not None
+    target_lang = ""
     if bilingual_split is not None:
         cues, bilingual_targets = bilingual_split
-        bilingual_imported = True
-        log.info("导入双语字幕：拆分为原文与译文轨 | file=%s | cues=%d", path.name, len(cues))
+        target_lang = bilingual_detect.detect_target_lang(bilingual_targets, path.name)
+        log.info(
+            "导入双语字幕：拆分为原文与译文轨 | file=%s | cues=%d | lang=%s",
+            path.name, len(cues), target_lang,
+        )
 
     label = f"导入字幕（{len(cues)} 条）"
     _cache_disk_qa(session)
@@ -408,17 +404,18 @@ def import_cues(
         },
         record=False,
     )
-    # 导入会整表替换：与旧表条数对不上的译文轨已经无法逐条对齐，直接丢弃，否则核对台会
-    # 继续显示上一版的译文（看起来像“新字幕的译文”）。先清理再压历史，保证快照一致。
+    # 导入会整表替换：双语文件自带的译文轨就是新的对齐结果，旧轨（哪怕条数恰好相同）
+    # 也已与这份原文无关，全部丢弃；非双语原位重导时只丢条数对不上的错位轨。
+    # 先清理再压历史，保证快照一致。
     for lang in list(session.translations):
-        if len(session.translations[lang].texts) != len(cues):
+        if bilingual_imported or len(session.translations[lang].texts) != len(cues):
             session.drop_translation(lang, record=False)
             log.info("导入字幕时丢弃错位的译文轨 | lang=%s", lang)
 
     if bilingual_imported:
         session.set_translation(
             TranslationTrack(
-                lang="zh-Hans",
+                lang=target_lang,
                 texts=bilingual_targets,
                 base=[cue.text for cue in cues],
                 entry="import",
@@ -427,7 +424,7 @@ def import_cues(
             # 双语导入的译文就是这一轮初译：缺 ai_initial 时核对台永远看不到差异。
             ai_initial=list(bilingual_targets),
         )
-        imported_langs.append("zh-Hans")
+        imported_langs.append(target_lang)
     elif path.name.endswith(".autosave_draft.srt"):
         companion_i18n = path.with_name(f"{path.stem}.i18n.json")
         for track in _load_companion_i18n(companion_i18n, len(cues)):
@@ -440,7 +437,7 @@ def import_cues(
         extra["translations"] = sorted(imported_langs)
     if bilingual_imported:
         extra["bilingual_imported"] = True
-        extra["translation_lang"] = "zh-Hans"
+        extra["translation_lang"] = target_lang
     return {**_snapshot(session, rebased=rebased), **extra}
 
 

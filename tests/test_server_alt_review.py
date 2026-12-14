@@ -713,7 +713,9 @@ def test_alt_review_diff_ignores_punctuation_by_default(make_client, tmp_path):
     strict = client.get("/api/alt-review?diff=1&ignore_punct=0", headers=AUTH).json()
     assert strict["ignore_punct"] is False
     assert strict["stats"]["diff"] == 2
-    assert strict["stats"]["badge"] == 2
+    # 2026-12-12：徽标改数「待复核分歧区段」，两行都只是标点差异（相似度 ≈1），
+    # 都判为近似同一句 → 0 个区段。严格比对的行数依旧如实记在 diff 里。
+    assert strict["stats"]["badge"] == 0
     assert strict["stats"]["punct_only"] == 0
     assert [row["kind"] for row in strict["rows"]] == ["diff", "diff"]
 

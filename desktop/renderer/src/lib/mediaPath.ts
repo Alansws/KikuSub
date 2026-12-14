@@ -34,3 +34,26 @@ export function pickVideoExportDir(config: {
 } | null | undefined): string {
   return config?.video_export_dir || config?.export_dir || config?.output_dir || '';
 }
+
+/**
+ * 文件所在目录（macOS 用 `/`，Windows 兼容 `\`）；没有分隔符或只有根时返回空串。
+ */
+export function mediaParentDir(path: string | null | undefined): string {
+  const raw = String(path || '');
+  const index = Math.max(raw.lastIndexOf('/'), raw.lastIndexOf('\\'));
+  return index > 0 ? raw.slice(0, index) : '';
+}
+
+/**
+ * 「导入字幕」文件对话框的起始目录（2026-12-13 · D5）。
+ *
+ * 导出目录 → 当前媒体所在目录 → 运行数据目录。旧实现在前两者都为空时直接 toast
+ * 拦截、不弹对话框；可主进程 `pickSubtitle()` 本来就带 `baseDir()` 兜底，
+ * 于是用户「明明可以选文件」却被挡住了——这层拦截是纯粹的动线断裂。
+ */
+export function pickSubtitleStartDir(
+  config: { export_dir?: string; output_dir?: string } | null | undefined,
+  mediaPath: string | null | undefined,
+): string {
+  return config?.export_dir || mediaParentDir(mediaPath) || config?.output_dir || '';
+}

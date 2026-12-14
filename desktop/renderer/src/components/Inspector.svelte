@@ -18,6 +18,7 @@
    * 第三种选中语法会把「这一屏哪个控件是分段」搞混；二是台本页签本来就是
    * 「翻到哪一叠纸」，底线比涂色更像纸上的标记。
    */
+  import { untrack } from 'svelte';
   import Icon from './Icon.svelte';
   import QaPanel from './QaPanel.svelte';
   import ChaptersPanel from './ChaptersPanel.svelte';
@@ -31,7 +32,7 @@
     refreshDraftInfo,
     setInspectorTab,
   } from '../lib/store.svelte';
-  import { chapterCount } from '../lib/chapters.svelte';
+  import { chapterCount, refreshChapterCoverage } from '../lib/chapters.svelte';
   import { handoff, refreshHandoff } from '../lib/handoff.svelte';
   import { timelineQaIssues } from '../lib/timelineQa';
   import { dismissedSetFor, mediaDismissKey } from '../lib/timelineQaDismiss.svelte';
@@ -100,6 +101,20 @@
       void loadTtsVoices();
       void refreshHandoff();
     }
+  });
+
+  /**
+   * 切到「章节」页签时立刻拉齐一次覆盖率。
+   *
+   * 用户主动翻到这一页就是「我现在要看每章多少句」，等 1.5s 轮询才更新是不可接受的；
+   * 而覆盖率只能靠轮询或字幕/译文修订号推进来刷新，翻页签本身不动任何修订号。
+   * `untrack` 包住调用：`refreshChapterCoverage()` 内部会写 `chapters.marks`，
+   * 不隔离就会把本 effect 变成「写自己依赖」的循环。
+   */
+  $effect(() => {
+    if (!app.inspectorOpen || app.inspectorTab !== 'chapters') return;
+    if (!app.connected || !app.media?.path) return;
+    untrack(() => void refreshChapterCoverage());
   });
 </script>
 

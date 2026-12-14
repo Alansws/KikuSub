@@ -36,8 +36,13 @@ export type PickedPath = string | null | undefined;
  * - `reveal`：Finder 定位（`revealInFinder`）。
  */
 export interface MonitorDeps {
-  pickMedia: () => Promise<PickedPath>;
-  attach: (mediaId: string, path: string) => Promise<unknown>;
+  /** `opts.purpose`：`visual-video` 只选视频 / `image` 只选图片（见 mediaFilters.cjs）。 */
+  pickMedia: (opts?: { purpose?: string }) => Promise<PickedPath>;
+  attach: (
+    mediaId: string,
+    path: string,
+    opts?: { fit?: 'contain' | 'cover' },
+  ) => Promise<unknown>;
   detach: (mediaId: string) => Promise<unknown>;
   refreshMedia: () => Promise<unknown>;
   reveal: (path: string) => Promise<unknown>;
@@ -52,6 +57,16 @@ export interface MonitorTarget {
   path?: string;
   monitor_path?: string;
   monitor_kind?: 'external' | 'proxy' | 'source';
+  monitor_visual?: 'video' | 'image';
+  monitor_fit?: 'contain' | 'cover';
+}
+
+/** 「监看画面」面板选文件时的用途与摆放方式。 */
+export interface SwitchOptions {
+  /** `visual-video` 只选视频 / `image` 只选图片 / 缺省两者都能选。 */
+  purpose?: string;
+  /** 只对封面图有意义：contain 不裁切（默认）/ cover 铺满。 */
+  fit?: 'contain' | 'cover';
 }
 
 export type MonitorResult =
@@ -76,6 +91,7 @@ export function baseName(path: string): string {
 export async function runSwitchMonitor(
   media: MonitorTarget | null | undefined,
   deps: MonitorDeps,
+  opts: SwitchOptions = {},
 ): Promise<MonitorResult> {
   if (!media?.id) {
     deps.toast?.('请先导入媒体', 'warn');
@@ -83,7 +99,7 @@ export async function runSwitchMonitor(
   }
   let picked: PickedPath;
   try {
-    picked = await deps.pickMedia();
+    picked = await deps.pickMedia(opts.purpose ? { purpose: opts.purpose } : undefined);
   } catch (err) {
     // 原生框抛错（权限 / 已销毁）：不当作「选了文件」，也不发请求。
     deps.toast?.(`打开文件选择失败：${(err as Error).message}`, 'error');
@@ -97,7 +113,8 @@ export async function runSwitchMonitor(
   try {
     deps.log?.('info', 'monitor-switch', path);
     // 只传路径：服务端写一个指针 JSON，不复制 / 不硬链接 / 不改写源文件。
-    await deps.attach(media.id, path);
+    // `fit` 只对封面图有意义，视频传了也会被服务端忽略成 contain。
+    await deps.attach(media.id, path, opts.fit ? { fit: opts.fit } : undefined);
     await deps.refreshMedia();
     deps.toast?.(`监看画面已切换到「${baseName(path)}」（只记路径，原文件未被改动）`);
     return { ok: true, action: 'attach', path };

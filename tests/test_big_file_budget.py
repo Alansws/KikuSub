@@ -168,7 +168,11 @@ BUDGET = {
     #              （before-quit / window-close / quit:prompt+ack / quit:confirm /
     #               quit:cancel / 双击 ⌘Q 强制退，共 11 条单测覆盖）。
     #              实测 1769 → 1537，预算按实测下调。
-    "desktop/main/main.cjs": 1537,
+    # 2026-12-12（第二批）：取证参数解析（--screenshot 路径 / 等待 / 窗口尺寸）与
+    #              「取证静音」判定搬进 `desktop/main/windowmode.cjs`
+    #              （`resolveShotOptions` / `shouldMuteShotAudio`，纯函数、可单测），
+    #              实测 1537 → 1529，预算按实测下调。
+    "desktop/main/main.cjs": 1529,
     # 2026-12-11（G4 轨 A 首批）：6 个请求体改用生成类型、删掉手写的
     # LocalVisionOcrRequest，3426 → 3416，预算按实测下调。
     # 2026-12-12（Wave 4）：导出域请求体（样式 / 字幕导出）整块搬进
@@ -176,8 +180,17 @@ BUDGET = {
     # 3411 → 3362，预算按实测下调。
     # 2026-12-12（Wave 5 导出参数）：导出成片 API 的类型（源片 / 规划 / 请求体 /
     #              结果）整块搬进 `lib/exportApi.ts`，实测 3397 → 3214，按实测下调。
-    "desktop/renderer/src/lib/api.ts": 3214,
-    "tools/kikusub/kikusub.py": 5788,
+    # 2026-12-13（Q2 词库 / 风格库两域）：个人词库的类型 → `lib/lexiconApi.ts`，
+    #              翻译风格库的类型 + 20 个方法 → `lib/styleMemoryApi.ts`
+    #              （方法表由 `api.ts` 用 `...styleMemoryApi(req)` 展开，零运行时环），
+    #              实测 3214 → 3016，按实测下调。
+    # 2026-12-14（画面文字动态多段）：`LocalVisionOcrSegment` / `LocalVisionOcrResponse`
+    #              搬进 `lib/visionOcrTypes.ts`（新增 3 个可选字段也落在那边），
+    #              实测 2901 → 2864，按实测下调。
+    "desktop/renderer/src/lib/api.ts": 2864,
+    # 2026-12-14（画面文字动态多段）：`vision-ocr` 子命令新增 `--no-replace-empty`
+    #              / `--no-vision-fallback`，摘要行多打 4 行状态，实测 5729 → 5741。
+    "tools/kikusub/kikusub.py": 5741,
     # ---- 原有两条（前端，2026-11-13 起冻结）：
     # 2026-12-11（S9 解环）：store 删掉 cueInsert / trackRemoval 两条再导出，2990 → 2988。
     # 2026-12-11（Wave 3 MRU）：切页要记 MRU、离开页要落盘草稿并交还焦点，先把两块

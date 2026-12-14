@@ -286,6 +286,7 @@ def export_relay_bundle(
     target_dir.mkdir(parents=True, exist_ok=True)
 
     glossary_entries = list(glossary or [])
+    # 按通道投影：翻译包只带「译名法条」，润色包只带「原文写法法条」。
     glossary_block = glossary_store.format_prompt_block(glossary_entries, kind=kind_clean)
 
     for batch in batches:

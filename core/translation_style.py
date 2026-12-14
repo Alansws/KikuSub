@@ -27,6 +27,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
@@ -36,8 +37,9 @@ import time
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
+from . import translation_style_history as history
 from .dual_review import fold_kana
 from .textio import write_text_atomic
 
@@ -60,7 +62,8 @@ DEFAULT_MAX_TOTAL = 12
 DEFAULT_MAX_PINNED = 5
 DEFAULT_MAX_CHARS = 1600
 
-#: 蒸馏提示词最多打包多少条样本（再多模型也读不完）。
+#: 蒸馏提示词的**可选**上限：只在调用方显式传 `max_items=MAX_DISTILL_EXAMPLES` 时生效。
+#: 默认（`max_items=None`）是全量打包——静默截断比提示词长更糟（见 `build_distill_prompt`）。
 MAX_DISTILL_EXAMPLES = 120
 
 _LOCK = threading.RLock()
@@ -209,7 +212,32 @@ def _default_profile() -> dict:
         "description": "",
         "max_inject": DEFAULT_MAX_TOTAL,
         "max_pinned": DEFAULT_MAX_PINNED,
+        "inherit_default": True,
     }
+
+
+def profiles_in_scope(store: dict, pid: str) -> set[str]:
+    """这次召回 / 去重该看哪些分组（S-B5 的强隔离口径）。
+
+    规则：自己 + （自己是 default 时只有自己）+ （该分组显式勾了
+    `inherit_default` 才并上 default）。默认**不继承**，这样「ASMR 舔耳」
+    分组再也不会被 default 里的实拍台词串味。
+
+    2026-12-14（T2）：`candidates` / `distill_local` / `mine` / `dedupe` 也要用
+    同一份口径，所以把原来的私有函数提成公开名字——各处再写一遍
+    `{profile, "default"}` 就会复活「新建分组被通用默认挡住」的老 bug。
+    """
+    if pid == "default":
+        return {"default"}
+    row = next((item for item in store.get("profiles") or [] if item["id"] == pid), None)
+    if row and row.get("inherit_default"):
+        return {pid, "default"}
+    return {pid}
+
+
+def _profiles_for(store: dict, pid: str) -> set[str]:
+    """旧名字（保留：`select_for_batch` / `build_fixed_style_prefix` 在用）。"""
+    return profiles_in_scope(store, pid)
 
 
 def empty_store() -> dict:
@@ -259,6 +287,11 @@ def sanitize_store(data: dict) -> dict:
                 "description": _clip(item.get("description"), 200),
                 "max_inject": max(1, min(30, int(item.get("max_inject") or DEFAULT_MAX_TOTAL))),
                 "max_pinned": max(0, min(10, int(item.get("max_pinned") or DEFAULT_MAX_PINNED))),
+                # 2026-12-13（S-B5）：自定义分组默认**不再继承 default**。旧实现
+                # 写死 `row["profile"] in {pid, "default"}`，于是 default 里混进
+                # 露骨实拍台词后，新建「ASMR 舔耳」分组也甩不掉它（实测串味）。
+                # `default` 自己恒为 True（它的"继承"就是它本身）。
+                "inherit_default": pid == "default" or bool(item.get("inherit_default")),
             }
         )
         if len(profiles) >= MAX_PROFILES:
@@ -272,18 +305,22 @@ def sanitize_store(data: dict) -> dict:
 
     examples: list[dict] = []
     seen_ids: set[str] = set()
-    seen_pairs: set[tuple[str, str]] = set()
+    #: 2026-12-14（T2）：去重键必须带 `profile`。旧实现只按 `(jp, good_zh)` 去重，
+    #: 于是「在新建分组里收录与 default 相同的一句」会在写盘时被静默吞掉——
+    #: 用户看到「已收录 1 条」但列表里没有，换个分组却又看见了那条 default 的。
+    seen_pairs: set[tuple[str, str, str]] = set()
     for raw in data.get("examples") or []:
         item = StyleExample.from_mapping(raw if isinstance(raw, dict) else {})
         if not item.jp or not item.good_zh:
             continue
-        pair = (fold(item.jp), fold(item.good_zh))
+        # 先收敛分组再算去重键：未知分组会被并进 default，顺序反了会算出两个键。
+        if item.profile not in known:
+            item.profile = "default"
+        pair = (item.profile, fold(item.jp), fold(item.good_zh))
         if pair in seen_pairs:
             continue
         if not item.id or item.id in seen_ids:
             item.id = _new_id("sty", f"{item.jp}|{item.good_zh}", seen_ids)
-        if item.profile not in known:
-            item.profile = "default"
         seen_ids.add(item.id)
         seen_pairs.add(pair)
         now = time.time()
@@ -295,7 +332,7 @@ def sanitize_store(data: dict) -> dict:
     store["examples"] = examples
 
     prefs: list[dict] = []
-    seen_pref: set[tuple[str, str]] = set()
+    seen_pref: set[tuple[str, str, str]] = set()
     for raw in data.get("term_prefs") or []:
         if not isinstance(raw, dict):
             continue
@@ -303,7 +340,8 @@ def sanitize_store(data: dict) -> dict:
         prefer = _clip(raw.get("prefer"), MAX_ZH)
         if not jp or not prefer:
             continue
-        key = (fold(jp), fold(prefer))
+        pref_profile = _clip(raw.get("profile") or "default", 40) or "default"
+        key = (pref_profile, fold(jp), fold(prefer))
         if key in seen_pref:
             continue
         seen_pref.add(key)
@@ -313,7 +351,7 @@ def sanitize_store(data: dict) -> dict:
         prefs.append(
             {
                 "id": _clip(raw.get("id"), 64) or _new_id("tp", f"{jp}|{prefer}", {p["id"] for p in prefs}),
-                "profile": _clip(raw.get("profile") or "default", 40) or "default",
+                "profile": pref_profile,
                 "jp": jp,
                 "prefer": prefer,
                 "avoid": _dedupe(avoid)[:6],
@@ -368,15 +406,18 @@ def _backup_payload(path: Path) -> None:
         log.warning("翻译风格库备份失败：%s（%s）", path, exc)
 
 
+def _write_payload(target: Path, payload: dict) -> None:
+    """落盘一份已 `sanitize_store` 过的 payload（备份 + 原子写 + 0600）。"""
+    _backup_payload(target)
+    write_text_atomic(target, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    chmod_private(target)
+
+
 def save_store(store: dict, path: str | Path | None = None) -> dict:
     target = _target(path)
     with _LOCK:
         payload = sanitize_store(store)
-        _backup_payload(target)
-        write_text_atomic(
-            target, json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
-        )
-        chmod_private(target)
+        _write_payload(target, payload)
         return payload
 
 
@@ -389,15 +430,32 @@ def load_store(path: str | Path | None = None) -> dict:
 # --------------------------------------------------------------------------- 写操作
 
 
-def _mutate(path: str | Path | None, fn) -> dict:
+def _mutate(
+    path: str | Path | None,
+    fn,
+    *,
+    label: str | Callable[[], str] = "",
+    record_history: bool = True,
+) -> dict:
+    """读 → 改 → 落盘；默认给这次写入留一步撤销（2026-12-14 / T5）。
+
+    `label` 可以是**可调用对象**：批量操作的条数要等 `fn` 跑完才知道
+    （「批量删除 12 条样本」里的 12）。`record_history=False` 只给自动写入用
+    （`bump_used` / `record_film_metrics`）——那种写盘不是用户动作，进撤销栈会
+    把「刚删掉一条」挤到很深的层里，用户按 ⌘Z 撤到的是「命中次数 +1」。
+
+    只有**内容真的变了**才压栈：`payload != before` 挡住了「点保存但一个字没改」
+    这类空操作，否则撤销栈会被无意义的步数占满。
+    """
     target = _target(path)
     with _LOCK:
         store = _read_payload(target)
+        before = copy.deepcopy(store) if record_history else None
         fn(store)
         payload = sanitize_store(store)
-        _backup_payload(target)
-        write_text_atomic(target, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
-        chmod_private(target)
+        _write_payload(target, payload)
+        if before is not None and payload != before:
+            history.push(target, before, label() if callable(label) else label)
         return payload
 
 
@@ -407,13 +465,28 @@ def upsert_profile(
     path: str | Path | None = None,
 ) -> dict:
     pid = _clip(raw.get("id"), 40)
+    raw_name = _clip(raw.get("name"), MAX_NAME)
 
     def apply(store: dict) -> None:
         profiles = store["profiles"]
+        name = raw_name or "未命名分组"
         at = next((i for i, item in enumerate(profiles) if item["id"] == pid), -1) if pid else -1
+        if at < 0 and not pid and raw_name:
+            # 新建且不带 id：先按名字查重（折叠大小写与空白）再决定是新建还是原地更新。
+            # 前端「回车 + 失焦」曾经各发一次 POST，后端不看名字就会建出两个「成人互动」。
+            # 幂等复用已有 id 比在数据库里留两条同名分组好得多——后者用户只能手动删。
+            folded = fold(raw_name)
+            at = next(
+                (i for i, item in enumerate(profiles) if fold(item.get("name")) == folded), -1
+            )
         payload = {
-            "id": pid or _new_id("pf", _clip(raw.get("name"), MAX_NAME) or str(time.time()), {p["id"] for p in profiles}),
-            "name": _clip(raw.get("name"), MAX_NAME) or "未命名分组",
+            "id": pid
+            or (
+                profiles[at]["id"]
+                if at >= 0
+                else _new_id("pf", raw_name or str(time.time()), {p["id"] for p in profiles})
+            ),
+            "name": name,
             "description": _clip(raw.get("description"), 200),
             "max_inject": max(1, min(30, int(raw.get("max_inject") or DEFAULT_MAX_TOTAL))),
             "max_pinned": max(0, min(10, int(raw.get("max_pinned") or DEFAULT_MAX_PINNED))),
@@ -425,7 +498,7 @@ def upsert_profile(
         if store["active_profile"] not in {p["id"] for p in profiles}:
             store["active_profile"] = "default"
 
-    return _mutate(path, apply)
+    return _mutate(path, apply, label="保存分组")
 
 
 def delete_profile(profile_id: str, *, path: str | Path | None = None) -> dict:
@@ -444,7 +517,7 @@ def delete_profile(profile_id: str, *, path: str | Path | None = None) -> dict:
         if store["active_profile"] == pid:
             store["active_profile"] = "default"
 
-    return _mutate(path, apply)
+    return _mutate(path, apply, label="删除分组")
 
 
 def upsert_example_with_item(
@@ -503,7 +576,11 @@ def upsert_example_with_item(
             outcome["action"] = "created"
         outcome["saved"] = store["examples"][at if at >= 0 else -1]
 
-    store = _mutate(path, apply)
+    store = _mutate(
+        path,
+        apply,
+        label=lambda: "更新风格样本" if outcome["action"] == "updated" else "收录风格样本",
+    )
     return store, outcome["saved"], outcome["action"]
 
 
@@ -533,7 +610,8 @@ def bump_used(example_ids: Iterable[str], *, path: str | Path | None = None) -> 
                 row["used_count"] = int(row.get("used_count") or 0) + 1
                 hits["n"] += 1
 
-    _mutate(path, apply)
+    # 自动写入（翻译真正发出去时才推进）：不进撤销栈，否则 ⌘Z 撤到「命中次数 +1」。
+    _mutate(path, apply, record_history=False)
     return hits["n"]
 
 
@@ -544,6 +622,7 @@ def delete_example(example_id: str, *, path: str | Path | None = None) -> dict:
         lambda store: store.__setitem__(
             "examples", [row for row in store["examples"] if row["id"] != eid]
         ),
+        label="删除 1 条样本",
     )
 
 
@@ -558,7 +637,7 @@ def set_example_pinned(
                 row["pinned"] = bool(pinned)
                 row["updated_at"] = time.time()
 
-    return _mutate(path, apply)
+    return _mutate(path, apply, label="置顶样本" if pinned else "取消置顶")
 
 
 def upsert_term_pref(raw: dict, *, path: str | Path | None = None) -> dict:
@@ -596,7 +675,7 @@ def upsert_term_pref(raw: dict, *, path: str | Path | None = None) -> dict:
             )
             store["term_prefs"].append(payload)
 
-    return _mutate(path, apply)
+    return _mutate(path, apply, label="保存词偏好")
 
 
 def delete_term_pref(pref_id: str, *, path: str | Path | None = None) -> dict:
@@ -606,6 +685,7 @@ def delete_term_pref(pref_id: str, *, path: str | Path | None = None) -> dict:
         lambda store: store.__setitem__(
             "term_prefs", [row for row in store["term_prefs"] if row["id"] != pid]
         ),
+        label="删除词偏好",
     )
 
 
@@ -637,10 +717,155 @@ def record_film_metrics(raw: dict, *, path: str | Path | None = None) -> dict:
         else:
             store["film_metrics"].append(payload)
 
-    return _mutate(path, apply)
+    # 通过率是自动采集的指标（导出 / 切片 / 打开风格库页都会写），不进撤销栈。
+    return _mutate(path, apply, record_history=False)
+
+
+# --------------------------------------------------------------------------- 批量操作
+
+
+def _wanted_ids(ids: Iterable[str]) -> set[str]:
+    return {_clip(item, 64) for item in (ids or ()) if _clip(item, 64)}
+
+
+def delete_examples(ids: Iterable[str], *, path: str | Path | None = None) -> dict:
+    """批量删除：**一次写盘 = 一步撤销**（逐条 `delete_example` 会留下 N 步）。"""
+    wanted = _wanted_ids(ids)
+
+    def apply(store: dict) -> None:
+        store["examples"] = [row for row in store["examples"] if row["id"] not in wanted]
+
+    return _mutate(path, apply, label=f"批量删除 {len(wanted)} 条样本")
+
+
+def set_examples_pinned(
+    ids: Iterable[str], pinned: bool, *, path: str | Path | None = None
+) -> dict:
+    """批量置顶 / 取消置顶（同样一次写盘）。"""
+    wanted = _wanted_ids(ids)
+
+    def apply(store: dict) -> None:
+        now = time.time()
+        for row in store["examples"]:
+            if row["id"] in wanted and bool(row["pinned"]) != bool(pinned):
+                row["pinned"] = bool(pinned)
+                row["updated_at"] = now
+
+    return _mutate(
+        path, apply, label=("批量置顶 " if pinned else "批量取消置顶 ") + f"{len(wanted)} 条"
+    )
+
+
+def move_examples(
+    ids: Iterable[str], profile: str, *, path: str | Path | None = None
+) -> tuple[dict, int]:
+    """批量移到另一个分组；返回 `(store, 真正移动的条数)`。
+
+    2026-12-14（T4）：从路由里的 `style_store._mutate(None, apply)` 搬进来——
+    跨模块调私有函数既绕过了 label，也拿不到「这一步撤销叫什么」。
+    """
+    target = _clip(profile, 40) or "default"
+    wanted = _wanted_ids(ids)
+    moved: dict[str, int] = {"n": 0}
+
+    def apply(store: dict) -> None:
+        for row in store["examples"]:
+            if row["id"] in wanted and row["profile"] != target:
+                row["profile"] = target
+                row["updated_at"] = time.time()
+                moved["n"] += 1
+
+    store = _mutate(path, apply, label=lambda: f"批量移入分组（{moved['n']} 条）")
+    return store, moved["n"]
+
+
+# --------------------------------------------------------------------------- 撤销 / 重做
+
+
+def history_state(path: str | Path | None = None) -> dict:
+    """`{can_undo, can_redo, undo_label, redo_label}`（空栈时 label 为空串）。"""
+    return history.state(_target(path))
+
+
+def _restore(path: str | Path | None, snapshot: dict) -> dict:
+    """把一份历史快照写回磁盘，并返回落盘后的 store（再 sanitize 一次，防老格式）。"""
+    target = _target(path)
+    payload = sanitize_store(copy.deepcopy(snapshot))
+    _write_payload(target, payload)
+    return payload
+
+
+def undo_store(path: str | Path | None = None) -> dict | None:
+    """撤销一步；空栈返回 None。返回 `{store, label, history}`。"""
+    target = _target(path)
+    with _LOCK:
+        current = _read_payload(target)
+        popped = history.undo(target, current)
+        if popped is None:
+            return None
+        snapshot, label = popped
+        payload = _restore(target, snapshot)
+        return {"store": payload, "label": label, "history": history.state(target)}
+
+
+def redo_store(path: str | Path | None = None) -> dict | None:
+    """重做一步；空栈返回 None。返回 `{store, label, history}`。"""
+    target = _target(path)
+    with _LOCK:
+        current = _read_payload(target)
+        popped = history.redo(target, current)
+        if popped is None:
+            return None
+        snapshot, label = popped
+        payload = _restore(target, snapshot)
+        return {"store": payload, "label": label, "history": history.state(target)}
 
 
 # --------------------------------------------------------------------------- 批量文本解析
+
+
+#: 代码围栏（外部 AI 交回的 Markdown 里必然有）：整行跳过，不能当成样本。
+_FENCE = re.compile(r"^\s*(```|~~~)")
+#: Markdown 表格分隔行（`| --- | :---: |`）与 setext 下划线：都不是样本。
+_TABLE_SEP = re.compile(r"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$")
+#: 序号 / 列表前缀：`1. ` `1、` `(1)` `- ` `・` `①`。
+_LIST_PREFIX = re.compile(r"^\s*(?:[-*・•]\s+|\d+\s*[.)、．]\s*|\(\d+\)\s*|[①-⑳]\s*)")
+#: 表头词后面的括注：`原文（日文）` → `原文`。
+_BRACKETED = re.compile(r"[（(][^）)]*[)）]")
+#: 表头行首列（`原文 | AI 初译 | 我的理想译文`）——表头不是样本。
+_HEADER_FIRST = {
+    "原文",
+    "原句",
+    "日文",
+    "日文原文",
+    "日语原文",
+    "日文原句",
+    "jp",
+    "source",
+    "original",
+    "japanese",
+}
+
+
+def _strip_table_cell(line: str) -> str:
+    """剥掉 Markdown 表格行首尾的 `|` 与两侧空白。"""
+    text = line.strip()
+    if text.startswith("|"):
+        text = text[1:]
+    if text.endswith("|"):
+        text = text[:-1]
+    return text.strip()
+
+
+def _is_header_row(parts: list[str]) -> bool:
+    """`原文 | AI 初译 | 我的理想译文` 这类表头（含英文表头）。
+
+    只认**整格就是表头词**的情形（`原文（日文）` 这类括注先剥掉再比）。
+    不能写成「首列含『原文』且后面某列含『译』」——`原文一；错译一；好译一`
+    这种正常样本会被误判成表头整行丢掉（2026-12-14 单测逮到）。
+    """
+    head = _BRACKETED.sub("", fold(parts[0])).strip(" *`_[]:|")
+    return head in _HEADER_FIRST
 
 
 def parse_triplet_text(text: str) -> list[dict]:
@@ -648,12 +873,24 @@ def parse_triplet_text(text: str) -> list[dict]:
 
     分隔符自动识别全角分号 `；`、半角 `;`、Tab、竖线 `|`（取该行出现次数最多的
     那一个；并列时按这个顺序优先）。只有两列时 `bad_zh` 留空。空行与 `#` 注释跳过。
+
+    2026-12-14（T3）：外部 AI 交回来的是 **Markdown**，不是干净的三列文本。
+    这里主动剥掉代码围栏行、表格分隔行、表头行、首尾 `|` 与 `1.` / `- ` 这类
+    序号前缀——用户「复制外部 AI 的整理结果 → 粘贴导入」不该先手工洗一遍。
+    与 `formatStyleExamplesForCopy()`（前端 `lib/styleList.ts`）严格互逆：
+    那边输出 `原文；AI 初译；我的理想译文`，这边一定能原样解析回来。
     """
     rows: list[dict] = []
     seps = ("；", ";", "\t", "|")
     for raw_line in str(text or "").splitlines():
         line = raw_line.strip()
-        if not line or line.startswith("#"):
+        if not line or line.startswith("#") or _FENCE.match(line):
+            continue
+        if _TABLE_SEP.match(line):
+            continue
+        # 先剥表格竖线再剥序号（`- | a | b |` 两种顺序都要认），最后再剥一次竖线。
+        line = _strip_table_cell(_LIST_PREFIX.sub("", _strip_table_cell(line)))
+        if not line:
             continue
         counts = {sep: line.count(sep) for sep in seps}
         sep = max(seps, key=lambda key: (counts[key], -seps.index(key)))
@@ -663,6 +900,8 @@ def parse_triplet_text(text: str) -> list[dict]:
         # 连续分隔符产生的空列只在**两列**语义下有意义（`原文；；理想译文`）；
         # 这里保留空列位置，最后再按长度取前三个非空以外的规则处理。
         if len(parts) < 2:
+            continue
+        if _is_header_row(parts):
             continue
         if len(parts) == 2 or (len(parts) >= 3 and not parts[1]):
             bad, good = "", parts[-1]
@@ -685,6 +924,7 @@ def import_triplets(
     """批量入库；返回 `{imported, skipped, count}`（同内容重复导入不会变成两条）。"""
     incoming = list(rows or []) if rows is not None else parse_triplet_text(text)
     pid = _clip(profile, 40) or "default"
+    added: dict[str, int] = {"n": 0}
 
     def apply(store: dict) -> None:
         if pid not in {row["id"] for row in store["profiles"]}:
@@ -714,6 +954,9 @@ def import_triplets(
                     [_clip(item, 40) for item in (raw.get("terms") or []) if _clip(item, 40)]
                 )[:MAX_TERMS],
                 profile=pid,
+                # 2026-12-14（T3）：收割抽屉一次批量入库时要把「出处影片」一起带上，
+                # 否则收下来的样本在列表里全是「没有来源」，按影片筛就没得筛了。
+                source=_clip(raw.get("source"), MAX_SOURCE),
                 created_at=now,
                 updated_at=now,
             )
@@ -721,11 +964,12 @@ def import_triplets(
                 "sty", f"{example.jp}|{example.good_zh}", {row["id"] for row in store["examples"]}
             )
             store["examples"].append(example.to_dict())
+            added["n"] += 1
             if len(store["examples"]) >= MAX_EXAMPLES:
                 break
 
     before = len(load_store(path)["examples"])
-    store = _mutate(path, apply)
+    store = _mutate(path, apply, label=lambda: f"批量导入风格样本（{added['n']} 条）")
     after = len(store["examples"])
     return {
         "imported": max(0, after - before),
@@ -759,13 +1003,17 @@ def extract_diff_candidates(
     current_texts: Iterable[str],
     existing_examples: Iterable[dict] = (),
     *,
-    max_items: int = 60,
+    max_items: int = 0,
 ) -> dict:
     """找出「AI 初译 vs 人工精修」的差异句，并计算本片初译通过率。
 
     - 只改标点 / 空格 / 换行的不算（用户没表达新的译法偏好）；
     - 已入库的同一对（原文 + 理想译文）不重复给；
     - 结果按「改动幅度 + 可读性」降序，交付核对台的收割抽屉直接用。
+
+    `max_items`：`<= 0`（默认）表示**不截断**——收割抽屉要的是「本片全部差异句」。
+    旧默认 60 / 上限 200 会让一部 400 句的片子只收得下前 60 条，用户以为「收割
+    完了」，实际漏掉大半（2026-12-14 / T3）。
 
     返回 ``{candidates, total, with_ai, accepted, edited, pass_rate}``。
     """
@@ -812,8 +1060,9 @@ def extract_diff_candidates(
         )
     candidates.sort(key=lambda row: (-row["score"], row["index"]))
     edited = with_ai - accepted
+    limit = max(0, int(max_items or 0))
     return {
-        "candidates": candidates[: max(1, int(max_items))],
+        "candidates": candidates[:limit] if limit else candidates,
         "total": total,
         "with_ai": with_ai,
         "accepted": accepted,
@@ -898,10 +1147,12 @@ def select_for_batch(
         batch_grams |= _content_grams(text, 3)
     joined = " ".join(batch_folded)
 
+    # S-B5：分组强隔离——默认不继承 `default`，只有显式勾了才并上。
+    scopes = _profiles_for(store, pid)
     # 词级偏好：命中即进（最省 token，且 100% 精准防踩坑）。
     term_prefs = []
     for row in store["term_prefs"]:
-        if row["profile"] not in {pid, "default"}:
+        if row["profile"] not in scopes:
             continue
         needle = fold(row["jp"])
         if needle and needle in joined:
@@ -912,7 +1163,7 @@ def select_for_batch(
     pool = [
         StyleExample.from_mapping(row)
         for row in store["examples"]
-        if row["profile"] in {pid, "default"}
+        if row["profile"] in scopes
     ]
     pinned = [item for item in pool if item.pinned][:pinned_cap]
     rest = [item for item in pool if not item.pinned]
@@ -1007,6 +1258,125 @@ def format_preview(selection: dict) -> dict:
     }
 
 
+# --------------------------------------------------------------------------- 本地短批打包（KV Prefix Cache 友好）
+
+
+#: 本地模型上下文档位 → 每批动态召回的预算 `(示例条数, 字符上限)`。
+#: 用户主力走本机 LM Studio 短批（2048 context），那里塞 12 条示范会挤掉正文。
+LOCAL_BATCH_TIERS: tuple[tuple[int, int, int], ...] = (
+    (2048, 3, 400),
+    (4096, 6, 800),
+    (8192, 10, 1400),
+)
+
+#: 本地短批 system 尾部固定块的标题（同一份内容字节级不变才能吃上 Prefix Cache）。
+LOCAL_STYLE_FIXED_TITLE = "【翻译风格固定约束（全片不变）】"
+#: 本地短批 user 消息里动态示例块的标题（每批不同，不能进 system）。
+LOCAL_STYLE_DYNAMIC_TITLE = "【本批风格参考（按这几句台词召回）】"
+
+
+def local_batch_budget(context: int | None) -> tuple[int, int]:
+    """按本地模型的实际上下文档位给 `(示例条数, 字符上限)`。
+
+    档位取「不超过实际 context 的最大一档」；比最小档还小时用最小档但把字符
+    上限再压一半——宁可少给示范，也不让示范挤掉要翻译的正文。
+    """
+    ctx = int(context or 0)
+    if ctx <= 0:
+        return LOCAL_BATCH_TIERS[0][1], LOCAL_BATCH_TIERS[0][2]
+    for limit, count, chars in LOCAL_BATCH_TIERS:
+        if ctx <= limit:
+            return count, chars
+    return LOCAL_BATCH_TIERS[-1][1], LOCAL_BATCH_TIERS[-1][2]
+
+
+def build_fixed_style_prefix(
+    profile: str = "",
+    *,
+    path: str | Path | None = None,
+) -> str:
+    """全片固定、**字节级不变**的风格前缀（`term_prefs` + 黄金置顶示例）。
+
+    为什么必须固定：LM Studio 的 KV Prefix Cache 只在前缀逐字节相同时命中。
+    把动态召回的示例混进来会让每批前缀都不同，缓存全部失效，2048 context 下
+    重算一遍 prompt 就是几十秒。所以这里只放「全片不会变」的那部分。
+
+    没有任何内容时返回空串（调用方直接把 system 原样用）。
+    """
+    store = load_store(path)
+    pid = _clip(profile, 40) or store.get("active_profile") or "default"
+    if pid not in {row["id"] for row in store["profiles"]}:
+        pid = "default"
+    prefs = [
+        row
+        for row in store["term_prefs"]
+        if row["profile"] in _profiles_for(store, pid) and str(row.get("jp") or "").strip()
+    ]
+    pinned = [
+        StyleExample.from_mapping(row)
+        for row in store["examples"]
+        if row["profile"] in _profiles_for(store, pid) and bool(row.get("pinned"))
+    ]
+    if not prefs and not pinned:
+        return ""
+    lines = [LOCAL_STYLE_FIXED_TITLE]
+    if prefs:
+        parts = []
+        for row in prefs[:12]:
+            avoid = [str(item) for item in (row.get("avoid") or []) if str(item)]
+            tail = f"（不用：{' / '.join(avoid)}）" if avoid else ""
+            parts.append(f"{row.get('jp')} → {row.get('prefer')}{tail}")
+        lines.append("词汇偏好：" + "；".join(parts))
+    for row in pinned[:5]:
+        lines.append(f"原文：{row.jp}")
+        if row.bad_zh:
+            lines.append(f"  ✕ 避免：{row.bad_zh}")
+        lines.append(f"  ✓ 理想：{row.good_zh}")
+    return "\n".join(lines)
+
+
+def format_local_dynamic_block(selection: dict) -> str:
+    """每批动态召回的小块（只放非置顶示例，置顶已进固定前缀）。
+
+    与 :func:`format_style_block` 的区别：这里**不复述**置顶示例（否则同一份内容
+    在 prompt 里出现两次），也不带大标题——本地小上下文里省下的每 20 字都有用。
+    """
+    examples = [
+        row
+        for row in (selection or {}).get("examples") or []
+        if row.get("jp") and not row.get("pinned")
+    ]
+    if not examples:
+        return ""
+    lines = [LOCAL_STYLE_DYNAMIC_TITLE]
+    for row in examples:
+        lines.append(f"· {row['jp']}")
+        if row.get("bad_zh"):
+            lines.append(f"  ✕ {row['bad_zh']}")
+        lines.append(f"  ✓ {row['good_zh']}")
+    return "\n".join(lines)
+
+
+def local_selection(
+    batch_jp: Iterable[str],
+    *,
+    profile: str = "",
+    context: int | None = None,
+    path: str | Path | None = None,
+) -> dict:
+    """本地短批的一次召回：按上下文档位裁剪，且**不再重复**已进固定前缀的置顶示例。"""
+    count, chars = local_batch_budget(context)
+    selection = select_for_batch(
+        batch_jp,
+        profile=profile,
+        max_total=count,
+        max_pinned=0,
+        max_chars=chars,
+        path=path,
+    )
+    return selection
+
+
 # --------------------------------------------------------------------------- 蒸馏
 
 
@@ -1016,25 +1386,58 @@ def build_distill_prompt(
     base_prompt: str = "",
     profile_name: str = "",
     term_prefs: Iterable[dict] = (),
-    max_items: int = MAX_DISTILL_EXAMPLES,
+    max_items: int | None = None,
 ) -> str:
-    """生成「风格规则蒸馏」元提示词：打包对比样本，让外部最强模型升级翻译模板。"""
-    rows = [row for row in (examples or ()) if isinstance(row, dict) and row.get("jp")][:max_items]
+    """生成「风格规则蒸馏」元提示词：打包对比样本，让外部最强模型升级翻译模板。
+
+    `max_items`：`None` 或 `<= 0` 表示**全量打包**（2026-12-14 起默认如此）。
+
+    以前这里硬截断 120 条样本 / 40 条词偏好 / 6000 字符基准模板，而且是静默截断：
+    用户看到「已打包」，实际发出去的是一份被砍掉尾巴的提示词——长模板被砍在
+    `{{SRT}}` 之前时，外部模型会照着「没有字幕占位符」的模板改写，回写后整条轨就废了。
+    宁可提示词长一点，也不能少给一条样本、少给一个占位符。
+    """
+    limit = 0 if max_items is None else int(max_items)
+    rows = [row for row in (examples or ()) if isinstance(row, dict) and row.get("jp")]
+    if limit > 0:
+        rows = rows[:limit]
     prefs = [row for row in (term_prefs or ()) if isinstance(row, dict) and row.get("jp")]
+    has_base = bool(base_prompt.strip())
     lines = [
         "你是翻译风格分析师。下面是我在字幕核对台里积累的「AI 初译 vs 我的精修终稿」对照样本"
         + (f"（风格分组：{profile_name}）。" if profile_name else "。"),
         "",
-        "请基于这些对比样本，输出三部分，**不要复述样本原文**：",
-        "1. 新增的硬性用词对照表（原文词 → 我的译法；只收反复出现的）；",
-        "2. 3–5 条具体避坑规则（替换空泛形容词，每条都要能直接照着改）；",
-        "3. 融合后的新版翻译提示词全文（在我给的 V1 基础上改写，保留占位符不动）。",
+        "请基于这些对比样本提炼我的翻译风格，并**严格按下面两段的标题原样分段输出**"
+        "（我会用脚本按标题截取，标题写错或改名会导致无法自动回写）：",
+        "",
+        "=== 风格规则摘要 ===",
+        "1. 硬性用词对照表：原文词 → 我的固定译法（只收反复出现的，一行一条，形如 `原文 → 译法`）；",
+        "2. 3–8 条具体可执行的语感 / 避坑规则：每条都要能直接照着改一句译文，"
+        "禁止写「更自然」「更贴切」这类空泛形容词。",
     ]
-    if base_prompt.strip():
-        lines += ["", "【当前的翻译提示词 V1】", base_prompt.strip()[:6000]]
+    if has_base:
+        lines += [
+            "",
+            "=== 新版翻译提示词全文 ===",
+            "在下面给的 V1 提示词基础上**有机融入**上面提炼的规则，输出可直接替换 V1 的完整正文。"
+            "硬性要求：",
+            "- **逐字保留所有 `{{...}}` 占位符**（如 `{{LANG}}` / `{{SRT}}` / `{{RANGE_HINT}}` / "
+            "`{{STYLE_EXAMPLES}}`），不许改名、不许删掉、不许换位置到会被漏填的地方；",
+            "- 保留 V1 的输出格式约束（只输出译文、条数与序号规则等），不要删掉；",
+            "- 这一段只放提示词正文本身，不要加解释、不要加 Markdown 代码围栏以外的多余内容。",
+        ]
+    else:
+        lines += [
+            "",
+            "=== 新版翻译提示词全文 ===",
+            "本次没有提供 V1 模板，请直接输出一段**可追加到现有翻译提示词末尾**的规则正文"
+            "（同样只放正文，不要解释）。若其中有需要占位符的地方，请沿用 `{{...}}` 写法并说明用途。",
+        ]
+    if has_base:
+        lines += ["", "【当前的翻译提示词 V1】", base_prompt.strip()]
     if prefs:
-        lines += ["", "【已确认的词偏好】"]
-        for row in prefs[:40]:
+        lines += ["", f"【已确认的词偏好（{len(prefs)} 条）】"]
+        for row in prefs:
             avoid = " / ".join(str(item) for item in (row.get("avoid") or []) if str(item))
             lines.append(
                 f"- {row.get('jp')} → {row.get('prefer')}" + (f"（不用：{avoid}）" if avoid else "")
@@ -1103,6 +1506,7 @@ __all__ = [
     "StyleExample",
     "default_path",
     "empty_store",
+    "profiles_in_scope",
     "sanitize_store",
     "load_store",
     "save_store",
@@ -1115,12 +1519,22 @@ __all__ = [
     "set_example_pinned",
     "upsert_term_pref",
     "delete_term_pref",
+    "delete_examples",
+    "set_examples_pinned",
+    "move_examples",
+    "history_state",
+    "undo_store",
+    "redo_store",
     "record_film_metrics",
     "parse_triplet_text",
     "import_triplets",
     "extract_diff_candidates",
     "select_for_batch",
     "format_style_block",
+    "local_batch_budget",
+    "build_fixed_style_prefix",
+    "format_local_dynamic_block",
+    "local_selection",
     "format_preview",
     "build_distill_prompt",
     "export_payload",

@@ -24,7 +24,8 @@ import {
   type WorkspaceRevisions,
   type WorkspaceStatus,
 } from './api';
-import { loadChapters } from './chapters.svelte';
+import { loadChapters, refreshChapterCoverage } from './chapters.svelte';
+import { coverageSyncPlan, type CueSyncOutcome } from './chapterCoverage';
 import { refreshAltReview } from './dualReview.svelte';
 import { loadGlossary } from './glossary.svelte';
 import {
@@ -164,7 +165,21 @@ function recordActivity(activity: AgentActivity | null): void {
   }
 }
 
-async function syncCuesIfChanged(editing: boolean): Promise<boolean> {
+/** 把一个域记进「待用户确认后拉齐」的队列，并点亮底栏提示。 */
+function markDeferred(domain: string): void {
+  if (!workspaceSync.deferredDomains.includes(domain)) {
+    workspaceSync.deferredDomains = [...workspaceSync.deferredDomains, domain];
+  }
+  workspaceSync.deferredRefresh = true;
+}
+
+/**
+ * 拉一次字幕并与本地比对。
+ *
+ * 返回值是三态而不是布尔：调用方（覆盖率刷新）必须能区分「内容真的来自外部、被我推迟了」
+ * 与「内容和本地一样、这次只是用户自己在文本框里改的」——后者绝不能弹「外部已更新 · 刷新」。
+ */
+async function syncCuesIfChanged(editing: boolean): Promise<CueSyncOutcome> {
   const snap = await api.getCues();
   const sameContent =
     cuesEqual(app.cues, snap.cues) &&
@@ -172,16 +187,13 @@ async function syncCuesIfChanged(editing: boolean): Promise<boolean> {
     app.canRedo === snap.can_redo &&
     app.undoLabel === (snap.undo_label ?? app.undoLabel) &&
     app.redoLabel === (snap.redo_label ?? app.redoLabel);
-  if (sameContent) return false;
+  if (sameContent) return 'unchanged';
   if (editing) {
-    if (!workspaceSync.deferredDomains.includes('cues')) {
-      workspaceSync.deferredDomains = [...workspaceSync.deferredDomains, 'cues'];
-    }
-    workspaceSync.deferredRefresh = true;
-    return false;
+    markDeferred('cues');
+    return 'deferred';
   }
   applyCueSnapshot(snap);
-  return true;
+  return 'applied';
 }
 
 async function syncMediaSwitch(mediaId: string): Promise<void> {
@@ -202,7 +214,7 @@ async function syncMediaSwitch(mediaId: string): Promise<void> {
     loadTranslations({ keepPref: true }),
     refreshQa(),
     loadChapters(true),
-    loadGlossary(app.media?.path ?? '', true),
+    loadGlossary(true),
     refreshAltReview(),
   ]);
 }
@@ -242,6 +254,18 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
     // 首次同步时若服务端字幕条数与本地不同（例如打开前 CLI 已经写入），立即对齐一次。
     if (status.cue_count !== app.cues.length && !isUserEditingText()) {
       await syncCuesIfChanged(false);
+      // 覆盖率是字幕的派生量：字幕刚被外部对齐，章节徽标也得跟上，
+      // 否则首屏就是「字幕 12 句、章节 0 句」（章节还没加载时这里是空操作）。
+      await refreshChapterCoverage();
+    } else if (
+      // 条数对得上，覆盖率仍可能是旧的：典型是「先建章 → 再转写落库」（章节表首轮只有 0 句）
+      // 或「先转写 → 再粘外部译稿」（待译 / 已译计数）。这时 `cues_rev` 早就涨过了，
+      // 首轮不补这一次，下一轮 `seenRevs` 一推进就再也不会刷。
+      // 有内容才刷：空片不必为 0 句 0 译去打一次请求。
+      !isUserEditingText() &&
+      (status.cue_count > 0 || (status.revisions?.translations ?? 0) > 0)
+    ) {
+      await refreshChapterCoverage();
     }
     return;
   }
@@ -267,19 +291,25 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
   const tasks: Promise<unknown>[] = [];
   let touched = false;
 
-  if (next.cues > prev.cues) {
-    tasks.push(
-      syncCuesIfChanged(editing).then((changed) => {
-        if (changed) touched = true;
-      }),
-    );
-  }
-  if (next.translations > prev.translations) {
+  const cuesAdvanced = next.cues > prev.cues;
+  const translationsAdvanced = next.translations > prev.translations;
+  const qaAdvanced = next.qa > prev.qa;
+  const chaptersAdvanced = next.chapters > prev.chapters;
+
+  // 字幕这一路要先把「到底是不是外部改动」问清楚，覆盖率才能决定跟着刷新还是跟着推迟。
+  // 收成一个可等待的 promise 挂到 tasks 里，不额外增加往返，也不阻塞其它域。
+  let cuesOutcome: CueSyncOutcome = 'unchanged';
+  const cuesTask: Promise<void> = cuesAdvanced
+    ? syncCuesIfChanged(editing).then((outcome) => {
+        cuesOutcome = outcome;
+        if (outcome === 'applied') touched = true;
+      })
+    : Promise.resolve();
+  if (cuesAdvanced) tasks.push(cuesTask);
+
+  if (translationsAdvanced) {
     if (editing) {
-      if (!workspaceSync.deferredDomains.includes('translations')) {
-        workspaceSync.deferredDomains = [...workspaceSync.deferredDomains, 'translations'];
-      }
-      workspaceSync.deferredRefresh = true;
+      markDeferred('translations');
     } else {
       tasks.push(
         loadTranslations({ keepPref: true }).then(() => {
@@ -288,23 +318,45 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
       );
     }
   }
-  if (next.qa > prev.qa) {
+  if (qaAdvanced) {
     tasks.push(
       refreshQa().then(() => {
         touched = true;
       }),
     );
   }
-  if (next.chapters > prev.chapters) {
+  if (chaptersAdvanced) {
     tasks.push(
       loadChapters(true).then(() => {
         touched = true;
       }),
     );
   }
+  // 覆盖率是 cues 的派生量（后端每次 GET /api/chapters 现算，不缓存）：字幕 / 译文 / 质检
+  // 推进时章节修订号并不动，所以这里必须单独触发一次「只合并 coverage」的刷新，
+  // 否则 Agent 分章转录完成后章节徽标永远停在「0 句」。
+  // 判断放在 cuesTask 之后：只有字幕**真的因外部改动**被推迟时才连覆盖率一起推迟；
+  // 用户自己在输入框里改字幕（sameContent）只刷新派生字段，绝不弹「外部已更新」。
+  if (!chaptersAdvanced && (cuesAdvanced || translationsAdvanced || qaAdvanced)) {
+    tasks.push(
+      cuesTask.then(() => {
+        const plan = coverageSyncPlan({
+          cuesAdvanced,
+          translationsAdvanced,
+          qaAdvanced,
+          chaptersAdvanced,
+          editing,
+          cuesOutcome,
+        });
+        if (plan === 'defer') markDeferred('chapters');
+        else if (plan === 'refresh') return refreshChapterCoverage();
+        return undefined;
+      }),
+    );
+  }
   if (next.glossary > prev.glossary) {
     tasks.push(
-      loadGlossary(app.media?.path ?? '', true).then(() => {
+      loadGlossary(true).then(() => {
         touched = true;
       }),
     );
@@ -347,6 +399,11 @@ export async function flushDeferredSync(): Promise<void> {
     }
     if (domains.includes('translations')) {
       await loadTranslations({ keepPref: true });
+    }
+    // 字幕 / 译文拉齐之后，章节覆盖率（派生量）也必须跟着拉一次，
+    // 否则「外部已更新 · 刷新」只修好了表格、章节徽标还是旧的。
+    if (domains.includes('chapters') || domains.includes('cues') || domains.includes('translations')) {
+      await refreshChapterCoverage();
     }
     workspaceSync.lastSyncedAt = Date.now();
     toast('已同步最新外部改动');

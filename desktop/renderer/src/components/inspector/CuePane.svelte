@@ -25,7 +25,6 @@
   } from '../../lib/cueTranslate.svelte';
   import {
     app,
-    deleteCue,
     focusRange,
     isTranslationStale,
     play,
@@ -49,6 +48,7 @@
   import { tc, tcShort } from '../../lib/time';
   import { comboOf, formatCombo } from '../../lib/shortcuts.svelte';
   import { registerCueDraftCommit } from '../../lib/cueDraftCommit';
+  import { requestCueDelete } from '../../lib/reviewDelete';
   import { clipBusy, exportCueAudioClip } from '../../lib/audioClip.svelte';
   import {
     currentFlagCount,
@@ -101,6 +101,8 @@
   let targetEl = $state<HTMLTextAreaElement | null>(null);
   /** 上一次原文提交还没回包时记下 `id:text`，避免 blur 与 flush 双触发重复 PATCH。 */
   let pendingSourceKey = '';
+  /** 译文同理：`lang:id:text`，消除同毫秒双 PATCH 与双步历史。 */
+  let pendingTargetKey = '';
 
   const sourceDirty = $derived(Boolean(cue && app.track !== 'target' && draft !== cue.text));
   const targetDirty = $derived(
@@ -148,11 +150,11 @@
       return;
     }
     if (app.track === 'target') {
-      if (targetChanged) await updateTranslation(index, nextTarget);
+      if (targetChanged) await commitTarget(index, nextTarget);
       return;
     }
     if (sourceChanged) await commitSource(index, nextSource);
-    if (targetChanged) await updateTranslation(index, nextTarget);
+    if (targetChanged) await commitTarget(index, nextTarget);
   }
 
   /**
@@ -181,6 +183,24 @@
     return c && c.id ? c.id : `#${index}`;
   }
 
+  /**
+   * 提交译文：与 `commitSource` 同一套防重入锁。
+   *
+   * 2026-12-14 现场日志：改完译文点波形 / 表行失焦时，`flushCueDraftForCanvas` 与
+   * textarea 自身的 `onblur` 在同一毫秒各发一次 `PATCH /api/translations/...`，
+   * 既制造重复请求又压了两步历史。回包前按 `lang:cueId:text` 锁住第二次。
+   */
+  async function commitTarget(index: number, text: string) {
+    const key = `${app.trackLang}:${cueIdAt(index)}:${text}`;
+    if (pendingTargetKey === key) return;
+    pendingTargetKey = key;
+    try {
+      await updateTranslation(index, text);
+    } finally {
+      if (pendingTargetKey === key) pendingTargetKey = '';
+    }
+  }
+
   function revertDraft() {
     if (!cue) return;
     draft = cue.text;
@@ -189,10 +209,17 @@
 
   onMount(() => registerCueDraftCommit(commit));
 
+  /**
+   * 删除当前句：**走核对台的同一条路径**（2026-12-14 / T1）。
+   *
+   * 旧实现自己 `deleteCue()` 后 `play.selected = Math.max(0, play.selected - 1)`：
+   * 没 await（删第 0 句时下标仍是 0）、也没告诉核对台「刚删过一句」，于是删完按
+   * `↓` 会从顶上来的下一句再往后跳一句。现在只发一个请求，判定与锚点记账都在
+   * `ReviewView.deleteSelectedNow()` 里（`lib/reviewDelete.ts` 是那座桥）。
+   */
   function remove() {
     if (!cue) return;
-    deleteCue(play.selected);
-    play.selected = Math.max(0, play.selected - 1);
+    requestCueDelete();
   }
 
   async function flattenSource() {
@@ -506,7 +533,15 @@
       </div>
     {/if}
   {:else}
-    <div class="cue-empty">还没有字幕。到「转写」跑一次，或在音轨上右键添加一条。</div>
+    <!-- 删除后仍选中顶上来的下一句（只有删光才会 selected=-1）；真没选中时
+         明确告诉用户点一句 / 按 ↓，不要拿「这一条已删除」误导。 -->
+    <div class="cue-empty">
+      {#if app.cues.length}
+        未选中字幕，点选左侧任意一句或按 ↓ 选择。
+      {:else}
+        还没有字幕。到「转写」跑一次，或在音轨上右键添加一条。
+      {/if}
+    </div>
   {/if}
 </div>
 

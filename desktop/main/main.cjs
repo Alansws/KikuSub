@@ -31,11 +31,15 @@ const launchguard = require('./launchguard.cjs');
 const skill = require('./skill.cjs');
 const cli = require('./cli.cjs');
 const windowmode = require('./windowmode.cjs');
+const dockProgress = require('./dockProgress.cjs');
 const isolation = require('./isolation.cjs');
 const { createSidecarLifecycle } = require('./sidecarLifecycle.cjs');
 const { createQuitCoordinator } = require('./quitCoordinator.cjs');
+const { createCleanupPolicyStore, registerQuitIpc, quitPayload } = require('./quitCleanup.cjs');
+const { resolveKeepByPolicy } = require('./files.cjs');
 const { createPrefs } = require('./prefs.cjs');
 const { attachRendererConsoleThrottle } = require('./logThrottle.cjs');
+const { filtersForPurpose, importFilters } = require('./mediaFilters.cjs');
 const {
   deleteCleanupCandidates,
   listCleanupCandidates,
@@ -93,27 +97,11 @@ if (!IS_DEV && APP_ISOLATION.dataDirName) {
   app.exit(1);
 }
 
-// 截图路径优先取环境变量：打包后的 .app 直接带 `--screenshot=` 会被 Chromium
-// 的命令行解析器拒掉（bad option），环境变量没有这个问题。
-const SHOT_ARG = process.argv.find((a) => a.startsWith('--screenshot'));
-const SHOT_PATH =
-  process.env.KIKUSUB_SHOT || (SHOT_ARG ? SHOT_ARG.split('=')[1] || '/tmp/kikusub-app.png' : null);
-// 截图前等多久：要盖住「sidecar 启动 + 首帧数据」的时间，默认 5.5s
-const SHOT_DELAY_MS = Number(process.env.KIKUSUB_SHOT_DELAY || 5500);
-// 开发截图用：KIKUSUB_WIN_SIZE=1440x900 覆盖默认窗口尺寸，方便按设计稿视口核对。
-const WIN_SIZE = /^(\d{3,4})x(\d{3,4})$/.exec(process.env.KIKUSUB_WIN_SIZE || '');
-/**
- * 截图取证的窗口尺寸可以**低于生产最小窗宽**（2026-11-26 Batch 2）。
- *
- * 生产窗口最小 1080×680（DESIGN.md / lifecycle §3.7）；紧凑模式媒体查询是
- * `max-width: 900px`，若截图也受 1080 下限约束，`verify_phase2_shell.mjs`
- * 的 880px 用例永远只会量到 1080，断言「侧栏 52px」必红。生产下限不改，
- * 只在 `--screenshot`（透明窗口、show:false、用户看不见）路径里放宽到
- * 请求尺寸；人类窗口与打包版仍然 1080×680 起。
- */
-const SHOT_SIZE = IS_DEV && SHOT_PATH && WIN_SIZE
-  ? { width: Number(WIN_SIZE[1]), height: Number(WIN_SIZE[2]) }
-  : null;
+// 取证参数（路径 / 等待 / 尺寸）与「静音」判定都在 windowmode.cjs，这里只执行。
+const SHOT = windowmode.resolveShotOptions(process.argv, process.env);
+const SHOT_PATH = SHOT.shotPath;
+const SHOT_DELAY_MS = SHOT.delayMs;
+const SHOT_SIZE = IS_DEV && SHOT_PATH && SHOT.size ? SHOT.size : null;
 
 // 无窗口铁律（AGENTS.md §0.5）：开发模式默认不弹窗，截图模式永不弹窗。
 // 判定本身是纯函数（desktop/main/windowmode.cjs），这里只负责按结果执行。
@@ -122,6 +110,10 @@ const WINDOW_MODE = windowmode.resolveWindowMode({
   shotPath: SHOT_PATH,
   env: process.env,
 });
+// 取证全程静音：断言只读 DOM 状态，出声是纯干扰（判定与开关语义见 windowmode.cjs）。
+if (windowmode.shouldMuteShotAudio({ shotPath: SHOT_PATH, env: process.env })) {
+  app.commandLine.appendSwitch('mute-audio');
+}
 
 // 开发模式下固定 userData：Electron 的单实例锁跟着 userData 走，如果每次
 // 启动都带不同的 --user-data-dir，就会真的跑出第二个 Electron，Dock 里
@@ -655,8 +647,8 @@ if (process.env.KIKUSUB_DEV_SEED) {
 
 function createWindow() {
   win = new BrowserWindow({
-    width: IS_DEV && WIN_SIZE ? Number(WIN_SIZE[1]) : 1360,
-    height: IS_DEV && WIN_SIZE ? Number(WIN_SIZE[2]) : 838,
+    width: IS_DEV && SHOT.size ? SHOT.size.width : 1360,
+    height: IS_DEV && SHOT.size ? SHOT.size.height : 838,
     minWidth: SHOT_SIZE ? Math.min(1080, SHOT_SIZE.width) : 1080,
     minHeight: SHOT_SIZE ? Math.min(680, SHOT_SIZE.height) : 680,
     show: false,
@@ -814,10 +806,12 @@ async function captureAndQuit() {
 // 退出前清理（选区碎 SRT / 视频代理）
 // ---------------------------------------------------------------------------
 
+let currentMediaPath = ''; // 渲染层报的当前媒体，退出清理据此认「当前影片」
+const cleanupPolicy = createCleanupPolicyStore({ loadPreferences, savePreferences });
+
+// 不按进程启动时间过滤：用户要求「每次 ⌘Q 都问」，包括上次崩溃/强退留下的碎片。
 function sessionCleanupCandidates() {
-  // 不按进程启动时间过滤：用户要求「每次 ⌘Q 都问」，包括上次崩溃/强退留下的
-  // 碎片字幕与代理。sinceMs=0 表示列出当前输出目录里的全部候选。
-  return listCleanupCandidates(path.join(baseDir(), 'outputs'), 0);
+  return listCleanupCandidates(path.join(baseDir(), 'outputs'), 0, { currentMediaPath });
 }
 
 /**
@@ -852,6 +846,11 @@ const quit = createQuitCoordinator({
   onTeardown: () => {
     quitting = true;
   },
+  // 退出前清理策略：`ask` 之外的三档跳过模态框直接收尾（逃生舱与刷盘顺序不变）。
+  getPolicy: cleanupPolicy.get,
+  setPolicy: cleanupPolicy.set,
+  resolveKeep: resolveKeepByPolicy,
+  promptPayload: (files) => quitPayload(files, cleanupPolicy.get()),
 });
 
 // ---------------------------------------------------------------------------
@@ -894,11 +893,11 @@ function buildMenu() {
         {
           label: '字幕与代理',
           submenu: [
-            { label: '导入原文字幕…', click: send('menu:import-subtitle') },
+            { label: '导入字幕（原文 / 双语）…', click: send('menu:import-subtitle') },
             { label: '导入译文字幕…', click: send('menu:import-translation') },
             { type: 'separator' },
             { label: '压制监看代理', click: send('menu:proxy') },
-            { label: '切换监看视频…', click: send('menu:import-proxy') },
+            { label: '监看画面…', click: send('menu:import-proxy') },
             { type: 'separator' },
             { label: '删除原文字幕…', click: send('menu:clear-original') },
             { label: '删除译文字幕…', click: send('menu:clear-translation') },
@@ -937,8 +936,8 @@ function buildMenu() {
         { label: '转写', click: send('menu:view', 'transcribe') },
         { label: '核对台', click: send('menu:view', 'review') },
         { label: '双引擎复核', click: send('menu:view', 'dual') },
-        { label: 'AI 润色 · 仅改文字', click: send('menu:view', 'polish') },
-        { label: 'AI 润色 · 重排断句', click: send('menu:view', 'reshape') },
+        { label: 'AI 润色 · 锁轴润色', click: send('menu:view', 'polish') },
+        { label: 'AI 润色 · 重排润色', click: send('menu:view', 'reshape') },
         { label: '双语翻译', click: send('menu:view', 'translate') },
         { label: '导出', click: send('menu:view', 'export') },
         { label: '任务详报', click: send('menu:view', 'report') },
@@ -978,16 +977,13 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-async function pickMedia(notify = false) {
+async function pickMedia(notify = false, opts = {}) {
   if (!win) return null;
+  const purpose = opts?.purpose;
   const result = await dialog.showOpenDialog(win, {
-    title: '选择音视频或字幕',
+    title: purpose ? '选择监看画面' : '选择音视频或字幕',
     properties: ['openFile'],
-    filters: [
-      { name: '音视频', extensions: ['mkv', 'mp4', 'mov', 'm4v', 'webm', 'avi', 'ts', 'flv', 'wmv', 'mpg', 'mpeg', 'ogv'] },
-      { name: '字幕', extensions: ['srt', 'vtt'] },
-      { name: '全部文件', extensions: ['*'] },
-    ],
+    filters: filtersForPurpose(purpose),
   });
   if (result.canceled || !result.filePaths.length) return null;
   const file = result.filePaths[0];
@@ -1180,7 +1176,7 @@ ipcMain.handle('app:info', () => ({
   totalMemBytes: os.totalmem(),
 }));
 
-ipcMain.handle('dialog:pick-media', () => pickMedia());
+ipcMain.handle('dialog:pick-media', (_e, opts) => pickMedia(false, opts));
 ipcMain.handle('dialog:pick-subtitle', (_e, defaultDir, title) =>
     pickSubtitle(defaultDir, title),
   );
@@ -1333,20 +1329,8 @@ ipcMain.handle('setup:set-models-dir', (_event, chosen) => {
   return { ok: true, modelsDir: target };
 });
 
-// ---- 退出清理 ----
-// `quit:get`：页面可能比 before-quit 晚挂载，启动时补问一次当前待确认的清单。
-ipcMain.handle('quit:get', () => {
-  const files = quit.pendingFiles();
-  return files ? { files } : null;
-});
-
-// 渲染层收到 `quit:prompt` 后立刻回执：主进程据此确认「模态框真的挂出来了」，
-// 1.5s 内没有回执就按「渲染层卡死」处理（跳过模态框、保留文件、直接退出）。
-ipcMain.on('quit:ack', () => quit.ack());
-
-ipcMain.handle('quit:confirm', (_event, keepPaths) => quit.confirm(keepPaths));
-
-ipcMain.handle('quit:cancel', () => quit.cancel());
+// 六条 quit:* IPC 收在 quitCleanup.cjs（main.cjs 有 1537 行预算）
+registerQuitIpc(ipcMain, quit, { getPolicy: cleanupPolicy.get, setPolicy: cleanupPolicy.set });
 
 ipcMain.handle('dev:seed', () => {
   console.log('[seed] 渲染进程来取种子:', devSeed ? 'ok' : 'null');
@@ -1392,6 +1376,11 @@ ipcMain.on('window:set-dirty', (_e, dirty) => {
   if (win) win.setDocumentEdited(Boolean(dirty));
 });
 
+// 主进程原先不知道当前打开哪部片，退出清理因此无法判断哪些代理属于它（于是默认全删）。
+ipcMain.on('window:set-media', (_e, mediaPath) => {
+  currentMediaPath = typeof mediaPath === 'string' ? mediaPath : '';
+});
+
 ipcMain.on('window:set-appearance', (_e, appearance) => {
   // 存的是**偏好**（auto / light / dark）：冷启动首帧要按同一个值设 vibrancy。
   // 'mincho' / 'cool' 不再出现在这里 —— 明朝已降为字幕字体，与明暗正交。
@@ -1403,6 +1392,10 @@ ipcMain.on('window:set-appearance', (_e, appearance) => {
   } catch {
     /* 外观写盘失败不影响本次切换 */
   }
+});
+
+ipcMain.on('playback:set-active', (_e, active) => {
+  if (win && !win.isDestroyed() && !SHOT_PATH) win.webContents.setBackgroundThrottling(!active);
 });
 
 // ---------------------------------------------------------------------------
@@ -1462,16 +1455,13 @@ if (!app.requestSingleInstanceLock()) {
       mainLog(`[main] unhandledRejection ${reason && reason.stack ? reason.stack : reason}`);
     });
     buildMenu();
-    // 开发模式 Dock 默认是 Electron 图标；带上应用图标，避免和真正的
-    // Electron 进程混淆。打包后 Info.plist 会直接使用 icon.icns。
-    if (IS_DEV && process.platform === 'darwin' && app.dock) {
-      const iconPath = path.join(DESKTOP_ROOT, 'build', 'icon.png');
-      try {
-        if (fs.existsSync(iconPath)) app.dock.setIcon(iconPath);
-      } catch {
-        /* 图标问题不能挡启动 */
-      }
-    }
+    // Dock 图标 / 双胶囊进度 / 防休眠 / 完成通知统一在 dockProgress.cjs：
+    // `enabled` 绑 WINDOW_MODE.visible，无窗口模式下整块 no-op（AGENTS.md §0.5）；
+    // 退出复位也在模块内部挂好，主进程不留状态。
+    dockProgress.install({
+      ipcMain, getWindow: () => win, isDev: IS_DEV, log: mainLog,
+      enabled: WINDOW_MODE.visible && process.platform === 'darwin',
+    });
     // 不显示窗口时也别在 Dock 留图标：Dock 图标本身就是用户会看见的「弹出来」。
     if (!WINDOW_MODE.visible && process.platform === 'darwin' && app.dock) {
       try {

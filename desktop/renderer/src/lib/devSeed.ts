@@ -25,6 +25,7 @@ import {
 import { loadChapters, chapters } from './chapters.svelte';
 import { openHandoffPanel, refreshHandoff } from './handoff.svelte';
 import { loadLexicon } from './lexicon.svelte';
+import { glossary, loadGlossary } from './glossary.svelte';
 import { transcribeTask } from './transcribeTask.svelte';
 import { applyDevAgentCockpit } from './workspaceSync.svelte';
 import { confirmSheet } from './confirmSheet.svelte';
@@ -39,6 +40,7 @@ import {
   setView,
   toast,
   tts,
+  undo,
 } from './store.svelte';
 
 export async function applyDevSeed(seed: {
@@ -214,6 +216,25 @@ export async function applyDevSeed(seed: {
         importLexicon: (body: { payload?: unknown; text?: string }) => api.importLexicon(body),
         deleteLexiconCard: (id: string) => api.deleteLexiconCard(id),
         api,
+        // 专名词表 v2（2026-12-13 Q1-S3）：截图 / 回归要先用真实接口写几张实体卡，
+        // 再截抽屉三个分区，否则界面只能截到空状态。
+        saveGlossaryEntities: (payload: {
+          entities: Record<string, unknown>[];
+          scope?: 'series' | 'media';
+        }) => api.saveGlossary(payload as never),
+        reloadGlossary: () => loadGlossary(true),
+        // 与 ⌘Z 走同一条 50 步历史（`undo()` 是工具栏撤销按钮的实现）。
+        undo: () => undo(),
+        scanGlossary: (body: Record<string, unknown>) => api.glossaryScan(body),
+        glossaryState: () => ({
+          open: glossary.open,
+          tab: glossary.tab,
+          scope: glossary.scope,
+          count: glossary.entries.length,
+          anchors: glossary.anchors?.length ?? null,
+          exact: glossary.scan?.exact?.length ?? null,
+          phonetic: glossary.scan?.phonetic?.length ?? null,
+        }),
         // 无窗口验收需要切换视图并构造离线/保留现场；只存在于 devApi 种子模式。
         app,
         setView,

@@ -301,3 +301,472 @@ def test_film_metrics(client: TestClient):
     stats = res.json()["stats"]
     assert stats["films"] == 1
     assert stats["avg_pass_rate"] == 0.5
+
+
+# --------------------------------------------------------------------------- 蒸馏带上当前模板（2026-12-13 / S-B4）
+
+
+def test_distill_prompt_carries_current_translate_template(client):
+    """`base_prompt` 为空时自动带上当前选中的翻译模板正文。
+
+    蒸馏的全部价值是「在我这版提示词上改写」；不带 V1 时模型只能凭空编一版，
+    导回去反而覆盖掉用户自己的模板。
+    """
+    from core import prompts as prompts_store
+
+    _seed(client)
+    library = prompts_store.load_library(settings_path=client.app.state.config.settings_path)
+    template = prompts_store.find_template(
+        library, None, category=prompts_store.CATEGORY_TRANSLATE
+    )
+    assert template is not None
+    body_marker = str(template.get("body") or "")[:20]
+
+    res = client.post(
+        "/api/style-memory/distill-prompt", headers=AUTH, json={"profile": "default"}
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["base_prompt_used"] is True
+    assert data["template_name"] == template["name"]
+    assert body_marker in data["prompt"]
+
+
+def test_distill_prompt_keeps_user_supplied_base(client):
+    """用户自己粘了正文时以他为准，不去覆盖。"""
+    _seed(client)
+    res = client.post(
+        "/api/style-memory/distill-prompt",
+        headers=AUTH,
+        json={"profile": "default", "base_prompt": "我自己的翻译模板 V9"},
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert "我自己的翻译模板 V9" in data["prompt"]
+
+
+# --------------------------------------------------------------------------- 分组去重 + 蒸馏闭环（2026-12-14 / T3–T4）
+
+
+def test_save_profile_is_idempotent_by_name(client: TestClient) -> None:
+    """同名分组连发两次只留一个。
+
+    前端「回车 + 失焦」曾经各发一次 `POST /api/style-memory/profiles`，后端不看名字
+    就 append，磁盘上留下两个「成人互动」——用户只能手动删。
+    """
+    first = client.post("/api/style-memory/profiles", headers=AUTH, json={"name": "成人互动"})
+    second = client.post("/api/style-memory/profiles", headers=AUTH, json={"name": "成人互动"})
+    assert first.status_code == second.status_code == 200
+    named = [row for row in second.json()["profiles"] if row["name"] == "成人互动"]
+    assert len(named) == 1, second.json()["profiles"]
+    # 两次都指向同一条：前端据此把 active 设对（老实现取 profiles[-1] 会指偏）
+    assert first.json()["profile"]["id"] == second.json()["profile"]["id"] == named[0]["id"]
+
+
+def test_save_profile_returns_saved_row_and_trims(client: TestClient) -> None:
+    res = client.post("/api/style-memory/profiles", headers=AUTH, json={"name": "  成人互动  "})
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["profile"]["name"] == "成人互动"
+    assert any(row["id"] == body["profile"]["id"] for row in body["profiles"])
+    # 原有字段一个不少（老前端还在读它们）
+    assert body["ok"] is True and body["stats"]["profiles"] >= 1
+
+
+def _bulk_seed(profile_id: str, *, examples: int, prefs: int) -> None:
+    """直接落一份大库：走 170+ 次 POST 会让这条用例慢到没人愿意跑。"""
+    from core import translation_style as style_store
+
+    store = style_store.load_store()
+    store["profiles"].append({"id": profile_id, "name": "长片专用"})
+    for index in range(examples):
+        store["examples"].append(
+            {
+                "jp": f"样本の原文{index:03d}",
+                "bad_zh": f"错译{index:03d}",
+                "good_zh": f"好译{index:03d}",
+                "profile": profile_id,
+            }
+        )
+    for index in range(prefs):
+        store["term_prefs"].append(
+            {"jp": f"词{index:03d}", "prefer": f"译{index:03d}", "profile": profile_id}
+        )
+    style_store.save_store(store)
+
+
+def test_distill_prompt_packs_all_examples_and_prefs(client: TestClient) -> None:
+    """>125 条样本、>45 条词偏好必须**全量**打包（老实现硬截断 120 / 40 且是静默的）。"""
+    _bulk_seed("pf-long", examples=130, prefs=46)
+    res = client.post(
+        "/api/style-memory/distill-prompt", headers=AUTH, json={"profile": "pf-long"}
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["count"] == 130
+    assert data["term_pref_count"] == 46
+    prompt = data["prompt"]
+    # 第 121 条正好落在老实现的截断线上，第 130 条是最后一条：一条都不能少
+    assert "样本の原文120" in prompt
+    assert "样本の原文129" in prompt
+    assert "词045 → 译045" in prompt
+    assert data["profile_name"] == "长片专用"
+
+
+def test_distill_prompt_scope_excludes_default_unless_asked(client: TestClient) -> None:
+    """`include_default=False` 只打包当前分组；显式要求时才把通用默认一起带上。"""
+    _seed(client)  # 默认分组 1 条：我慢汁出ちゃってるなの？
+    profile = client.post(
+        "/api/style-memory/profiles", headers=AUTH, json={"name": "成人互动"}
+    ).json()["profile"]
+    assert (
+        client.post(
+            "/api/style-memory/examples",
+            headers=AUTH,
+            json={
+                "card": {
+                    "jp": "専用の原文",
+                    "bad_zh": "通用错译",
+                    "good_zh": "专属译文",
+                    "profile": profile["id"],
+                }
+            },
+        ).status_code
+        == 200
+    )
+
+    only = client.post(
+        "/api/style-memory/distill-prompt", headers=AUTH, json={"profile": profile["id"]}
+    ).json()
+    assert only["count"] == 1
+    assert "専用の原文" in only["prompt"]
+    assert "我慢汁出ちゃってるなの？" not in only["prompt"]
+
+    both = client.post(
+        "/api/style-memory/distill-prompt",
+        headers=AUTH,
+        json={"profile": profile["id"], "include_default": True},
+    ).json()
+    assert both["count"] == 2
+    assert "我慢汁出ちゃってるなの？" in both["prompt"]
+
+
+def test_distill_prompt_keeps_long_base_template_intact(client: TestClient) -> None:
+    """长基准模板（>6500 字符、末尾 `{{SRT}}`）不许被截断。
+
+    老实现 `base_prompt.strip()[:6000]` 会把尾巴砍在 `{{SRT}}` 之前：外部模型照着
+    「没有字幕占位符」的模板改写，回写后整条翻译轨都填不进字幕。
+    """
+    body = "翻译规则逐条写清楚。" * 700 + "\n{{SRT}}"
+    assert len(body) > 6500
+    res = client.post(
+        "/api/style-memory/distill-prompt",
+        headers=AUTH,
+        json={"profile": "default", "base_prompt": body},
+    )
+    assert res.status_code == 200, res.text
+    prompt = res.json()["prompt"]
+    assert body in prompt
+    assert "{{SRT}}" in prompt
+
+
+def test_distill_prompt_can_skip_base_template(client: TestClient) -> None:
+    """`include_base_prompt=False`：只提炼规则，不附原模板。"""
+    _seed(client)
+    res = client.post(
+        "/api/style-memory/distill-prompt",
+        headers=AUTH,
+        json={"profile": "default", "include_base_prompt": False},
+    )
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["base_prompt_used"] is False
+    assert "【当前的翻译提示词 V1】" not in data["prompt"]
+    # 仍要求外部 AI 输出可回写的正文（没有 V1 时是「追加到末尾的规则正文」）
+    assert "=== 新版翻译提示词全文 ===" in data["prompt"]
+
+
+# --------------------------------------------------------------------------- 挖矿 / 批量迁移 / 去重（2026-12-13 / S-B5）
+
+
+def _seed_mine(client: TestClient) -> None:
+    rows = [
+        {"jp": "気持ちいい", "bad_zh": "好爽", "good_zh": "好舒服"},
+        {"jp": "気持ちいいね", "bad_zh": "很爽啊", "good_zh": "很舒服呢"},
+        {"jp": "やばい、すごい出ちゃう…", "bad_zh": "糟糕了，要出来了……", "good_zh": "不行，要出来了"},
+        {"jp": "やばい すごい出ちゃう", "bad_zh": "糟了，要出来了……", "good_zh": "不行 要出来了"},
+        {"jp": "焦らさないで", "bad_zh": "别吊足胃口", "good_zh": "别挑逗我"},
+        {"jp": "焦らされてる", "bad_zh": "被吊着胃口", "good_zh": "被挑逗着"},
+    ]
+    for row in rows:
+        assert client.post("/api/style-memory/examples", headers=AUTH, json={"card": row}).status_code == 200
+
+
+def test_mine_returns_suggestions_without_writing(client: TestClient) -> None:
+    _seed_mine(client)
+    before = client.get("/api/style-memory", headers=AUTH).json()
+    res = client.post("/api/style-memory/mine", headers=AUTH, json={"profile": ""})
+    assert res.status_code == 200, res.text
+    data = res.json()
+    assert data["requires_review"] is True
+    assert data["term_prefs"], "六条真实样本必须挖出词偏好"
+    assert data["punctuation"]["bad_ellipsis"] >= 2
+    assert data["duplicates"], "只差标点的变体必须被聚成一组"
+    # 挖矿绝不落库
+    after = client.get("/api/style-memory", headers=AUTH).json()
+    assert len(after["examples"]) == len(before["examples"])
+    assert after["term_prefs"] == before["term_prefs"] == []
+
+
+def test_batch_move_relocates_selected_examples(client: TestClient) -> None:
+    assert (
+        client.post(
+            "/api/style-memory/profiles",
+            headers=AUTH,
+            json={"id": "pf_asmr", "name": "ASMR 舔耳"},
+        ).status_code
+        == 200
+    )
+    _seed_mine(client)
+    store = client.get("/api/style-memory", headers=AUTH).json()
+    ids = [row["id"] for row in store["examples"]][:3]
+    res = client.post(
+        "/api/style-memory/batch-move",
+        headers=AUTH,
+        json={"ids": ids, "profile": "pf_asmr"},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["moved"] == 3
+    after = client.get("/api/style-memory", headers=AUTH).json()
+    moved = {row["id"] for row in after["examples"] if row["profile"] == "pf_asmr"}
+    assert moved == set(ids)
+
+
+def test_batch_move_rejects_unknown_profile(client: TestClient) -> None:
+    _seed_mine(client)
+    store = client.get("/api/style-memory", headers=AUTH).json()
+    res = client.post(
+        "/api/style-memory/batch-move",
+        headers=AUTH,
+        json={"ids": [store["examples"][0]["id"]], "profile": "不存在"},
+    )
+    assert res.status_code == 422
+
+
+def test_dedupe_deletes_only_selected(client: TestClient) -> None:
+    _seed_mine(client)
+    mine = client.post("/api/style-memory/mine", headers=AUTH, json={"profile": ""}).json()
+    group = mine["duplicates"][0]
+    res = client.post(
+        "/api/style-memory/dedupe",
+        headers=AUTH,
+        json={"remove_ids": group["remove_ids"]},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["deleted"] == len(group["remove_ids"])
+    after = client.get("/api/style-memory", headers=AUTH).json()
+    remaining = {row["id"] for row in after["examples"]}
+    assert group["keep_id"] in remaining
+    assert not set(group["remove_ids"]) & remaining
+
+
+def test_dedupe_refuses_ids_outside_scope(client: TestClient) -> None:
+    _seed_mine(client)
+    res = client.post(
+        "/api/style-memory/dedupe", headers=AUTH, json={"remove_ids": ["sty_not_mine"]}
+    )
+    assert res.status_code == 422
+
+
+# --------------------------------------------------------------------------- 本机直跑蒸馏（2026-12-13 / S-B6）
+
+
+def test_distill_local_returns_draft_without_saving(client: TestClient, monkeypatch) -> None:
+    """本机直跑只给草稿：一条都不写进库，界面勾选后才落。"""
+    from core import style_distill_local
+
+    _seed(client)
+    captured: dict = {}
+
+    def fake_chat(cfg, system, prompt, **_kwargs):
+        captured["prompt"] = prompt
+        return {
+            "term_prefs": [{"jp": "我慢汁", "prefer": "前列腺液", "avoid": ["先走汁"]}],
+            "rules": ["句尾不要用省略号收尾"],
+        }
+
+    # 直接测内核即可：路由层只做参数收敛与错误码映射。
+    out = style_distill_local.distill_local(
+        [EXAMPLE], settings={"ai_enabled": True, "ai_base_url": "http://127.0.0.1:1/v1", "ai_model": "m"}, chat=fake_chat
+    )
+    assert out["term_prefs"][0]["jp"] == "我慢汁"
+    assert out["requires_review"] is True
+    # 库里没有被写进词偏好
+    after = client.get("/api/style-memory", headers=AUTH).json()
+    assert after["term_prefs"] == []
+
+
+def test_distill_local_blocks_remote_in_sensitive_mode(client: TestClient, monkeypatch) -> None:
+    """敏感模式 + 远端地址：服务端必须在发请求之前拒绝（422 + remote_blocked）。"""
+    _seed(client)
+    res = client.post("/api/style-memory/distill-local", headers=AUTH, json={"profile": "default"})
+    # 没配 AI 时也应是 422（结构化错误码），而不是 500
+    assert res.status_code == 422
+    detail = res.json()["detail"]
+    assert isinstance(detail, dict)
+    assert detail["code"] in {"not_configured", "ai_disabled", "remote_blocked"}
+
+
+# --------------------------------------------------------------------------- 分组隔离（T2）
+
+
+def _new_profile(client: TestClient, name: str) -> str:
+    res = client.post("/api/style-memory/profiles", headers=AUTH, json={"name": name})
+    assert res.status_code == 200, res.text
+    return res.json()["profile"]["id"]
+
+
+def test_new_profile_starts_empty_and_shares_nothing(client: TestClient):
+    """新建分组从零开始：列表与统计都是 0，删除自己的条目不动 default。"""
+    _seed(client)
+    pid = _new_profile(client, "ASMR 舔耳")
+    store = client.get("/api/style-memory", headers=AUTH).json()
+    assert [row["id"] for row in store["examples"] if row["profile"] == pid] == []
+
+    # 在新建分组里收录**与 default 完全相同**的一句：不能被跨分组去重吞掉
+    res = client.post(
+        "/api/style-memory/examples",
+        headers=AUTH,
+        json={"card": {**EXAMPLE, "profile": pid}},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["example"]["profile"] == pid
+    store = client.get("/api/style-memory", headers=AUTH).json()
+    assert len(store["examples"]) == 2, "default 与新分组各留一条同内容样本"
+
+    # 删掉新分组那条：default 那条必须原封不动
+    new_id = res.json()["example"]["id"]
+    assert client.delete(f"/api/style-memory/examples/{new_id}", headers=AUTH).status_code == 200
+    store = client.get("/api/style-memory", headers=AUTH).json()
+    assert [row["profile"] for row in store["examples"]] == ["default"]
+    assert store["examples"][0]["good_zh"] == EXAMPLE["good_zh"]
+
+
+def test_candidates_are_not_blocked_by_other_profiles(client: TestClient):
+    """收割候选只按目标分组的已有样本去重（旧实现拿全库去重，新分组永远是 0 条）。"""
+    _seed(client)  # default 里已有与人工终稿完全相同的一句
+    _apply_ai(client, AI_TEXTS)
+    client.patch("/api/translations/zh-Hans/1", headers=AUTH, json={"text": HUMAN_TEXTS[1]})
+
+    assert client.get("/api/style-memory/candidates", headers=AUTH).json()["candidates"] == []
+
+    pid = _new_profile(client, "TRACK1")
+    body = client.get(
+        f"/api/style-memory/candidates?profile={pid}", headers=AUTH
+    ).json()
+    assert body["profile"] == pid
+    assert len(body["candidates"]) == 1, "新分组里这句还没收录，必须出现在候选里"
+    assert body["candidates"][0]["good_zh"] == HUMAN_TEXTS[1]
+
+
+def test_mine_and_dedupe_are_profile_scoped(client: TestClient):
+    _seed(client)
+    pid = _new_profile(client, "空分组")
+    mine = client.post("/api/style-memory/mine", headers=AUTH, json={"profile": pid}).json()
+    assert mine["term_prefs"] == [], "空分组不该被 default 的样本喂出建议"
+    assert mine["duplicates"] == []
+
+    default_id = client.get("/api/style-memory", headers=AUTH).json()["examples"][0]["id"]
+    refused = client.post(
+        "/api/style-memory/dedupe",
+        headers=AUTH,
+        json={"profile": pid, "remove_ids": [default_id]},
+    )
+    assert refused.status_code == 422, "分组外（default）的 id 不该被这个分组的清理删掉"
+
+
+# --------------------------------------------------------------------------- 批量与撤销（T4/T5）
+
+
+def _seed_many(client: TestClient, count: int) -> list[str]:
+    ids = []
+    for index in range(count):
+        res = client.post(
+            "/api/style-memory/examples",
+            headers=AUTH,
+            json={"card": {"jp": f"原文{index}", "good_zh": f"译文{index}", "pinned": False}},
+        )
+        assert res.status_code == 200, res.text
+        ids.append(res.json()["example"]["id"])
+    return ids
+
+
+def test_batch_delete_is_one_undo_step(client: TestClient):
+    ids = _seed_many(client, 3)
+    res = client.post(
+        "/api/style-memory/batch-delete", headers=AUTH, json={"ids": ids[:2]}
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["deleted"] == 2
+    assert body["stats"]["examples"] == 1
+    assert body["history"]["can_undo"] is True
+    assert body["history"]["undo_label"] == "批量删除 2 条样本"
+
+    undone = client.post("/api/style-memory/undo", headers=AUTH)
+    assert undone.status_code == 200, undone.text
+    assert undone.json()["stats"]["examples"] == 3, "一步撤销要全部回来"
+    assert undone.json()["undone"] == "批量删除 2 条样本"
+
+
+def test_batch_pin_and_move_report_history(client: TestClient):
+    ids = _seed_many(client, 2)
+    pinned = client.post(
+        "/api/style-memory/batch-pin", headers=AUTH, json={"ids": ids, "pinned": True}
+    )
+    assert pinned.status_code == 200, pinned.text
+    assert pinned.json()["history"]["undo_label"] == "批量置顶 2 条"
+
+    pid = _new_profile(client, "目标分组")
+    moved = client.post(
+        "/api/style-memory/batch-move", headers=AUTH, json={"ids": ids, "profile": pid}
+    )
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["moved"] == 2
+    assert moved.json()["stats"]["examples"] == 2
+
+    undone = client.post("/api/style-memory/undo", headers=AUTH).json()
+    assert [row["profile"] for row in undone["examples"]].count(pid) == 0, "撤销移动"
+
+
+def test_undo_redo_roundtrip_over_http(client: TestClient):
+    body = _seed(client)
+    example_id = body["examples"][0]["id"]
+    assert client.delete(f"/api/style-memory/examples/{example_id}", headers=AUTH).status_code == 200
+
+    undone = client.post("/api/style-memory/undo", headers=AUTH)
+    assert undone.status_code == 200, undone.text
+    payload = undone.json()
+    assert payload["stats"]["examples"] == 1
+    assert payload["examples"][0]["id"] == example_id
+    assert payload["history"]["can_redo"] is True
+    assert payload["history"]["redo_label"] == "删除 1 条样本"
+
+    redone = client.post("/api/style-memory/redo", headers=AUTH)
+    assert redone.status_code == 200, redone.text
+    assert redone.json()["stats"]["examples"] == 0
+    assert client.get("/api/style-memory", headers=AUTH).json()["examples"] == []
+
+
+def test_undo_on_empty_stack_is_409(client: TestClient):
+    assert client.post("/api/style-memory/undo", headers=AUTH).status_code == 409
+    assert client.post("/api/style-memory/redo", headers=AUTH).status_code == 409
+
+
+def test_get_store_exposes_history(client: TestClient):
+    assert client.get("/api/style-memory", headers=AUTH).json()["history"] == {
+        "can_undo": False,
+        "can_redo": False,
+        "undo_label": "",
+        "redo_label": "",
+    }

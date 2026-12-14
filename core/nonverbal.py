@@ -52,8 +52,8 @@ TIER_A_ORAL_STEMS: tuple[str, ...] = (
     "ずぷ",
 )
 
-# 支持末尾「る」自然连读的词根（じゅるる / ぢゅるる / ちゅるる / くちゅる / ぐちゅる）
-_RU_REPEAT_STEMS = frozenset({"じゅる", "ぢゅる", "ちゅる"})
+# 支持尾假名自然叠字连读的词根（じゅるる / ぢゅるる / ちゅるる / ちゅぷぷ / ぢゅぷぷ）
+_TAIL_REPEAT_STEMS = frozenset({"じゅる", "ぢゅる", "ちゅる", "ちゅぷ", "ぢゅぷ"})
 _OPT_RU_STEMS = frozenset({"くちゅ", "ぐちゅ"})
 
 _ORAL_TAIL_ELONG = r"[ぁぃぅぇぉァィゥェォー~〜っッ]*"
@@ -63,8 +63,8 @@ def _compile_oral_atom_pattern() -> str:
     parts: list[str] = []
     for stem in TIER_A_ORAL_STEMS:
         kata = _hira_to_kata(stem)
-        if stem in _RU_REPEAT_STEMS:
-            # じゅる+ / ジュル+（涵盖 じゅる / じゅるる / じゅるるる）
+        if stem in _TAIL_REPEAT_STEMS:
+            # じゅる+ / ちゅぷ+（涵盖 じゅるる / ちゅぷぷ / チュププ 等尾假名自然叠字）
             hira_pat = stem[:-1] + stem[-1] + "+"
             kata_pat = kata[:-1] + kata[-1] + "+"
         elif stem in _OPT_RU_STEMS:
@@ -198,6 +198,19 @@ def _build_tier_b_tokens() -> frozenset[str]:
         "うぅ",
         "うー",
         "くっ",
+        "くぅ",
+        "くぅっ",
+        "くぅん",
+        "くぅんっ",
+        "くーん",
+        "くーんっ",
+        "ふぅん",
+        "ふぅんっ",
+        "はぅ",
+        "はぅっ",
+        "はぅん",
+        "んぅ",
+        "んぅっ",
         "ひゃっ",
         "やっ",
     }
@@ -205,9 +218,9 @@ def _build_tier_b_tokens() -> frozenset[str]:
     for stem in TIER_A_ORAL_STEMS:
         tokens.add(stem)
         tokens.add(stem + "っ")
-        if stem in _RU_REPEAT_STEMS:
-            tokens.add(stem + "る")
-            tokens.add(stem + "るっ")
+        if stem in _TAIL_REPEAT_STEMS:
+            tokens.add(stem + stem[-1])
+            tokens.add(stem + stem[-1] + "っ")
         elif stem in _OPT_RU_STEMS:
             tokens.add(stem + "る")
             tokens.add(stem + "るっ")

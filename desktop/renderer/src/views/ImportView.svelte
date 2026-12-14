@@ -10,14 +10,22 @@
   import { formatBytes, formatDuration } from '../lib/time';
   import { bookmarkForPath } from '../lib/reviewBookmark.svelte';
   import {
+    activeThumbVersion,
+    buildImportContextMenu,
     excludeCurrentProject,
+    importMenuHeight,
     MAX_RECENTS,
     migrateLocalMediaState,
     recentRowMeta,
     relinkRecentEntries,
+    thumbVersion,
+    type ImportMenuItem,
     type RecentItem,
     type RecentStatusItem,
   } from '../lib/recentProjects';
+  import { clampMenuPoint } from '../lib/reviewCues';
+  import { switchMonitorVideo } from '../lib/proxySwitch.svelte';
+  import { audioSiblings } from '../lib/mediaCoverApi';
 
   type Recent = RecentItem;
   type RecentView = 'list' | 'grid';
@@ -32,7 +40,23 @@
   let recentView = $state<RecentView>('list');
   let recentStatus = $state<Record<string, RecentStatusItem>>({});
   let relinkingPath = $state('');
-  let ctxMenu = $state<{ x: number; y: number; item: Recent } | null>(null);
+  /**
+   * 右键菜单。`isCurrent` 区分「当前工程卡」与「最近打开的一行」——两者的
+   * 「打开素材」语义不同（前者已经在打开，只能是继续核对 / 前往转写）。
+   */
+  let ctxMenu = $state<{ x: number; y: number; item: Recent; isCurrent: boolean } | null>(
+    null,
+  );
+  /**
+   * 取图失败的缩略图 URL（按完整 URL 记）。
+   *
+   * 旧实现是 `onerror={(e) => e.currentTarget.remove()}`：首次没有封面时后端 404，
+   * `<img>` 节点被直接从 DOM 抹掉；而 `App.svelte` 对 ImportView 做了 Keep-Alive
+   * （只切 `view-hidden` 不卸载），于是用户去核对台选好封面再切回来，小框里的
+   * `<img>` 早就没了，永远补不回来。现在只记一个标记，URL 变了（版本号变了）
+   * 就自动重试。
+   */
+  let failedThumbs = $state<Record<string, true>>({});
 
   /** 字幕默认导出目录：设置页可改；旧配置没有 export_dir 时退回 output_dir。 */
   const exportDir = $derived(app.config?.export_dir || app.settings?.export_dir || app.config?.output_dir || '');
@@ -123,16 +147,27 @@
     persistRecents([entry, ...prev.filter((r) => r.path !== m.path)].slice(0, MAX_RECENTS));
   });
 
-  // 连接就绪或列表变化时探测各部影片的草稿/译文进度与文件存在性
+  // 连接就绪、列表变化、切回导入页或当前工程换了监看画面时，重探一次
+  // 各影片的草稿/译文进度、文件存在性与封面图版本。
   $effect(() => {
     const connected = app.connected;
     const paths = recents.map((r) => r.path);
+    // 依赖锚点：`stamp` 一变（从核对台切回来 / 刚给当前工程换过封面图）就重探。
+    // 纯音频的封面绑定不在 `recents` 里，只靠 paths 变化是看不到的。
+    const stamp = `${app.view}|${app.media?.proxy_version ?? ''}`;
     if (!connected || !paths.length) return;
+    void stamp;
     let cancelled = false;
     void api
       .getRecentStatus(paths)
       .then((res) => {
-        if (!cancelled) recentStatus = res.items ?? {};
+        if (cancelled) return;
+        recentStatus = res.items ?? {};
+        // 每次状态刷新都把「取图失败」的标记清掉：缩略图 URL 带版本号，换了封面
+        // 就是新 URL；但**没有封面 → 有封面 → 又没有封面**这类来回会让旧 URL 的
+        // 404 标记一直挂在那儿（Keep-Alive 下 DOM 不重建，图就永远不回来）。
+        // 代价只是真 404 的图会再请求一次，换来「状态一变就一定重试」。
+        failedThumbs = {};
       })
       .catch(() => {
         /* 探测失败不影响打开 */
@@ -207,12 +242,22 @@
   }
 
   function coverUrl(r: Recent) {
-    return mediaThumbUrl(r.path, String(r.size));
+    return mediaThumbUrl(r.path, thumbVersion(r.size, recentStatus[r.path]));
+  }
+
+  /** 当前工程小框的缩略图：核对台一换封面，`proxy_version` 变，这里零延迟跟着变。 */
+  const activeThumbSrc = $derived(
+    app.media ? mediaThumbUrl(app.media.path, activeThumbVersion(app.media)) : '',
+  );
+
+  /** 缩略图取不到时只记标记，不清 DOM —— URL 换版本后会自动重试。 */
+  function markThumbFailed(src: string) {
+    failedThumbs[src] = true;
   }
 
   function thumbIcon(name: string) {
     const ext = (name.split('.').pop() || '').toLowerCase();
-    if (['wav', 'mp3', 'flac', 'm4a', 'aac', 'ogg', 'opus', 'wma', 'aiff'].includes(ext)) {
+    if (['wav', 'mp3', 'flac', 'm4a', 'aac', 'ogg', 'opus', 'wma', 'aiff', 'aif'].includes(ext)) {
       return 'wave';
     }
     if (['srt', 'vtt', 'txt'].includes(ext)) return 'doc';
@@ -222,41 +267,169 @@
   function openRecentMenu(e: MouseEvent, item: Recent) {
     e.preventDefault();
     e.stopPropagation();
-    const menuW = 228;
-    const menuH = 184;
-    const x = Math.max(8, Math.min(e.clientX, window.innerWidth - menuW - 8));
-    const y = Math.max(8, Math.min(e.clientY, window.innerHeight - menuH - 8));
-    ctxMenu = { x, y, item };
+    ctxMenu = { ...clampMenuPoint(e.clientX, e.clientY, { width: innerWidth, height: innerHeight }, {
+      width: CTX_MENU_W,
+      height: importMenuHeight(menuItemsFor(item, false)),
+    }), item, isCurrent: false };
   }
 
-  function ctxOpenMedia(item: Recent) {
-    ctxMenu = null;
-    void openMedia(item.path);
+  /** 当前工程卡与「最近打开」共用同一个菜单，只是动作语义不同。 */
+  function openCurrentMenu(e: MouseEvent) {
+    const media = app.media;
+    if (!media) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const item: Recent = {
+      path: media.path,
+      name: media.name,
+      size: media.size,
+      duration: media.duration,
+      at: Date.now(),
+    };
+    ctxMenu = { ...clampMenuPoint(e.clientX, e.clientY, { width: innerWidth, height: innerHeight }, {
+      width: CTX_MENU_W,
+      height: importMenuHeight(menuItemsFor(item, true)),
+    }), item, isCurrent: true };
   }
 
-  function ctxRevealInFinder(item: Recent) {
-    ctxMenu = null;
-    void window.kikusub.revealInFinder(item.path);
+  const CTX_MENU_W = 228;
+
+  /** 某个媒体行该有哪些菜单项（纯函数在 `lib/recentProjects.ts`，这里只喂状态）。 */
+  function menuItemsFor(item: Recent, isCurrent: boolean): ImportMenuItem[] {
+    const status = recentStatus[item.path];
+    return buildImportContextMenu({
+      isCurrent,
+      // 当前工程的媒体文件刚打开过，`exists` 缺省按「在」处理。
+      missing: status ? status.exists === false : false,
+      inRecents: recents.some((r) => r.path === item.path),
+      // 2026-12-14 P7：非当前项也要按真实类型判定。旧实现硬编码 `false`，同专辑的
+      // TRACK2..5 在「最近打开」里连「设置封面图」都没有——那些卡片只能永远空白。
+      isAudioOnly: isCurrent
+        ? Boolean(app.media && !app.media.has_video)
+        : (status?.is_audio ?? thumbIcon(item.name) === 'wave'),
+      siblingCount: siblingAudioCount(item.path),
+    });
   }
 
-  function ctxRelink(item: Recent) {
+  /** 同目录还有几条音频（只用已知的「最近打开」+ 当前工程估算，精确集合交给后端）。 */
+  function siblingAudioCount(path: string): number {
+    const known = [
+      ...recents.map((r) => r.path),
+      ...(app.media?.path ? [app.media.path] : []),
+    ];
+    return audioSiblings(path, known).length;
+  }
+
+  function ctxAction(action: ImportMenuItem['action'], item: Recent) {
+    // `ctxMenu` 下面立刻被清空：当前项的语义要先取出来。
+    const isCurrent = ctxMenu?.isCurrent ?? false;
     ctxMenu = null;
-    void relink(item.path);
+    switch (action) {
+      case 'open-media':
+        void openMedia(item.path);
+        return;
+      case 'resume-review':
+        setView('review');
+        return;
+      case 'goto-transcribe':
+        setView('transcribe');
+        return;
+      case 'relink':
+        void relink(item.path);
+        return;
+      case 'reveal':
+        void window.kikusub.revealInFinder(item.path);
+        return;
+      case 'copy-path':
+        void ctxCopyPath(item);
+        return;
+      case 'set-cover':
+        void setCoverFor(item, isCurrent);
+        return;
+      case 'apply-cover-siblings':
+        void applyCoverToSiblings(item);
+        return;
+      case 'remove-recent':
+        removeRecent(item.path);
+        return;
+    }
+  }
+
+  /**
+   * 给某一行设封面。
+   *
+   * - 当前工程：走老链路 `switchMonitorVideo('image')`（会同时刷新 `app.media`，
+   *   核对台画面立刻跟着变）；
+   * - 「最近打开」的音频项：**没有打开过工程**，只能走 `POST /api/media/cover`
+   *   直接写指针，然后重探 `recent-status` 让缩略图换版本号。
+   */
+  async function setCoverFor(item: Recent, isCurrent: boolean) {
+    if (isCurrent) {
+      await switchMonitorVideo('image');
+      return;
+    }
+    const picked = await window.kikusub.pickMedia({ purpose: 'image' });
+    if (!picked) return;
+    await bindCover([item.path], picked, false);
+  }
+
+  /** 把这一项**已绑定的封面**应用到同目录其它音频（同专辑多轨）。 */
+  async function applyCoverToSiblings(item: Recent) {
+    const existing = recentStatus[item.path]?.cover_path || '';
+    let cover = existing;
+    if (!cover) {
+      // 还没挂封面：先让用户选一张，再一次性铺给同目录所有音频。
+      const picked = await window.kikusub.pickMedia({ purpose: 'image' });
+      if (!picked) return;
+      cover = picked;
+    }
+    await bindCover([item.path], cover, true);
+  }
+
+  /** 批量写封面指针 → 重探状态（缩略图靠 `cover_version` 换 URL）。 */
+  async function bindCover(paths: string[], coverPath: string, includeSiblings: boolean) {
+    try {
+      const res = await api.bindMediaCover({
+        paths,
+        cover_path: coverPath,
+        fit: 'cover',
+        include_siblings: includeSiblings,
+      });
+      await refreshRecentStatus();
+      const count = res.written?.length ?? 0;
+      if (count === 0) {
+        toast('封面没能写入，检查图片格式或文件权限', 'warn');
+        return;
+      }
+      toast(
+        count > 1 ? `已给 ${count} 条音频设为同一张封面` : '已设置封面图',
+        'info',
+      );
+    } catch (err) {
+      toast(`设置封面失败：${(err as Error).message}`, 'error');
+    }
+  }
+
+  /** 单独重探一次（绑完封面后立刻要新版本号，不能等下一次 effect）。 */
+  async function refreshRecentStatus() {
+    const paths = recents.map((r) => r.path);
+    if (!paths.length) return;
+    try {
+      const res = await api.getRecentStatus(paths);
+      recentStatus = res.items ?? {};
+      failedThumbs = {};
+    } catch {
+      /* 探测失败不影响已写入的指针 */
+    }
   }
 
   async function ctxCopyPath(item: Recent) {
-    ctxMenu = null;
     try {
       await navigator.clipboard.writeText(item.path);
       toast('已复制文件路径', 'info');
     } catch {
       toast('复制路径失败', 'error');
     }
-  }
-
-  function ctxRemove(item: Recent) {
-    ctxMenu = null;
-    removeRecent(item.path);
   }
 </script>
 
@@ -270,14 +443,14 @@
   <div class="import-col">
     <PageHeader
       title="导入素材"
-      subtitle="拖入任意视频或字幕文件即可打开，不会复制原文件。"
+      subtitle="拖入视频、音频或字幕即可打开，不会复制原文件。"
     >
       {#if exportDir}
         <MacButton
           variant="secondary"
           size="md"
           onclick={importFromExport}
-          title="从导出文件夹选择原文字幕并导入核对台"
+          title="选择 .srt / .vtt / .ass 字幕导入核对台；支持直接导入双语字幕，自动拆为原文 + 译文两轨"
         >
           <Icon name="doc" size={12} />导入原文
         </MacButton>
@@ -304,17 +477,21 @@
 
     {#if app.media}
       <InsetGroup title="当前工程">
-        <div class="active-row">
+        <!--
+          D1（2026-12-13）：当前工程卡也要能右键。P1-1 把当前工程从「最近打开」
+          里剔掉之后，用户在这里右键「在访达中显示 / 复制路径」的入口整个消失了。
+        -->
+        <div class="active-row" oncontextmenu={openCurrentMenu}>
           <span class="ri">
             <Icon name={thumbIcon(app.media.name)} size={14} />
-            {#if thumbsReady}
+            {#if thumbsReady && activeThumbSrc && !failedThumbs[activeThumbSrc]}
               <img
                 class="ri-img"
-                src={mediaThumbUrl(app.media.path, String(app.media.size))}
+                src={activeThumbSrc}
                 alt=""
-                loading="lazy"
+                decoding="async"
                 draggable="false"
-                onerror={(e) => e.currentTarget.remove()}
+                onerror={() => markThumbFailed(activeThumbSrc)}
               />
             {/if}
           </span>
@@ -368,6 +545,8 @@
             <code>.mkv</code>
             <code>.mp4</code>
             <code>.mov</code>
+            <code>.wav</code>
+            <code>.mp3</code>
             <code>.srt</code>
             <code>.vtt</code>
           </div>
@@ -400,14 +579,14 @@
               <button class="recent-main" onclick={() => openMedia(r.path)} title={r.path}>
                 <span class="ri">
                   <Icon name={thumbIcon(r.name)} size={13} />
-                  {#if thumbsReady}
+                  {#if thumbsReady && !failedThumbs[coverUrl(r)]}
                     <img
                       class="ri-img"
-                      src={mediaThumbUrl(r.path, String(r.size))}
+                      src={coverUrl(r)}
                       alt=""
-                      loading="lazy"
+                      decoding="async"
                       draggable="false"
-                      onerror={(e) => e.currentTarget.remove()}
+                      onerror={() => markThumbFailed(coverUrl(r))}
                     />
                   {/if}
                   {#if bm?.progress != null}
@@ -478,14 +657,14 @@
               <button class="gcard-main" onclick={() => openMedia(r.path)} title={r.path}>
                 <span class="cover">
                   <span class="cover-fb"><Icon name={thumbIcon(r.name)} size={22} /></span>
-                  {#if thumbsReady}
+                  {#if thumbsReady && !failedThumbs[coverUrl(r)]}
                     <img
                       class="cover-img"
                       src={coverUrl(r)}
                       alt=""
-                      loading="lazy"
+                      decoding="async"
                       draggable="false"
-                      onerror={(e) => e.currentTarget.remove()}
+                      onerror={() => markThumbFailed(coverUrl(r))}
                     />
                   {/if}
                   <span class="cover-play" aria-hidden="true"><Icon name="play" size={15} /></span>
@@ -545,7 +724,8 @@
 
     {#if ctxMenu}
       {@const item = ctxMenu.item}
-      {@const missing = recentStatus[item.path]?.exists === false}
+      {@const isCurrent = ctxMenu.isCurrent}
+      {@const items = menuItemsFor(item, isCurrent)}
       <button
         class="ctx-backdrop"
         use:portal
@@ -561,41 +741,32 @@
         use:portal
         style="left:{ctxMenu.x}px;top:{ctxMenu.y}px"
         role="menu"
-        aria-label="媒体文件操作"
+        aria-label={isCurrent ? '当前工程操作' : '媒体文件操作'}
       >
         <div class="ctx-head" title={item.path}>
           <span class="ctx-title">{item.name}</span>
+          {#if isCurrent}
+            <span class="ctx-badge">当前</span>
+          {/if}
         </div>
-        {#if missing}
-          <button class="ctx-item" role="menuitem" onclick={() => ctxRelink(item)}>
-            <Icon name="refresh" size={13} />
-            <span class="ctx-label">重新关联文件</span>
+        {#each items as entry (entry.action)}
+          {#if entry.sep}
+            <div class="ctx-sep" role="separator"></div>
+          {/if}
+          <button
+            class="ctx-item"
+            class:danger={entry.danger === true}
+            role="menuitem"
+            disabled={entry.disabled === true}
+            onclick={() => ctxAction(entry.action, item)}
+          >
+            <Icon name={entry.icon} size={13} />
+            <span class="ctx-label">{entry.label}</span>
+            {#if entry.hint}
+              <span class="ctx-hint">{entry.hint}</span>
+            {/if}
           </button>
-          <button class="ctx-item" role="menuitem" disabled>
-            <Icon name="folder" size={13} />
-            <span class="ctx-label">在访达中显示</span>
-            <span class="ctx-hint">文件已移动</span>
-          </button>
-        {:else}
-          <button class="ctx-item" role="menuitem" onclick={() => ctxOpenMedia(item)}>
-            <Icon name="play" size={13} />
-            <span class="ctx-label">打开素材</span>
-          </button>
-          <button class="ctx-item" role="menuitem" onclick={() => ctxRevealInFinder(item)}>
-            <Icon name="folder" size={13} />
-            <span class="ctx-label">在访达中显示</span>
-          </button>
-        {/if}
-        <button class="ctx-item" role="menuitem" onclick={() => void ctxCopyPath(item)}>
-          <Icon name="copy" size={13} />
-          <span class="ctx-label">复制文件路径</span>
-        </button>
-        <div class="ctx-sep" role="separator"></div>
-        <button class="ctx-item danger" role="menuitem" onclick={() => ctxRemove(item)}>
-          <Icon name="trash" size={13} />
-          <span class="ctx-label">从最近打开中移除</span>
-          <span class="ctx-hint">不删除文件</span>
-        </button>
+        {/each}
       </div>
     {/if}
   </div>
@@ -1178,6 +1349,9 @@
     box-shadow: var(--shadow-pop);
   }
   .ctx-head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
     padding: var(--sp-1) var(--sp-2) 5px;
     margin-bottom: var(--sp-1);
     border-bottom: 0.5px solid var(--line-2);
@@ -1186,10 +1360,21 @@
     min-width: 0;
   }
   .ctx-title {
-    display: block;
+    flex: 1;
+    min-width: 0;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  /* 「当前」徽标：菜单头部一眼看出这一行是正在打开的工程。 */
+  .ctx-badge {
+    flex: 0 0 auto;
+    padding: 1px 5px;
+    border-radius: var(--rad-xs);
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    color: var(--accent);
+    font-size: var(--fs-label);
+    font-weight: 600;
   }
   .ctx-item {
     appearance: none;

@@ -30,7 +30,13 @@ from functools import lru_cache
 
 from .romaji_kana import fold_script, is_kana_only, kana_romaji
 
-__all__ = ["auto_romaji", "auto_romaji_with_source", "tokenizer_available"]
+__all__ = [
+    "auto_romaji",
+    "auto_romaji_with_source",
+    "tokenizer_available",
+    "word_readings",
+    "apply_spoken_fixes",
+]
 
 #: `kCFStringEncodingUTF8`（CoreFoundation 常量，见 CFStringEncodingExt.h）。
 _UTF8 = 0x08000100
@@ -72,6 +78,32 @@ _SPACE_AROUND_HYPHEN = re.compile(r"\s*-\s*")
 _MERGE_AFTER = frozenset(
     {"te", "de", "ta", "da", "teru", "deru", "re", "ru", "masu", "masen", "mashita", "nai"}
 )
+
+#: 助词 `は` / `へ` 要按**口语**读（`wa` / `e`）。分词器一律给书面音 `ha` / `he`，
+#: 于是 `最初は` → `saisho ha`、`私は` → `watakushi ha`——用户实测到的脏读音之一。
+#: 只在「独立成词」时替换（`:func:`_via_parts` 的逐词结果里，词形恰好是 `は`），
+#: 绝不做全串替换：`はな` / `はい` 这些实词的 `ha` 必须原样留着。
+_PARTICLE_SPOKEN = {"は": "wa", "へ": "e"}
+
+#: 高频口语词的确定性读音覆写（词形 → 罗马音）。
+#: 用户实测三条：`身体` 被读成 `shintai`（口语是 `karada`）、`私` 被读成 `watakushi`
+#: （口语是 `watashi`）。这类偏差不是分词器的 bug——书面语确实那么读——所以只能
+#: 用一张**极小、可维护**的表逐条钉住，而不是放宽任何启发式。
+#: 表只对「词形完全等于左边」的整词生效，绝不参与部分匹配。
+_SPOKEN_OVERRIDES = {
+    "身体": "karada",
+    "私": "watashi",
+    "金玉": "kintama",
+    "一人": "hitori",
+    "今日": "kyou",
+    "本当": "hontou",
+    "大丈夫": "daijoubu",
+    "気持ち": "kimochi",
+    "気持ちいい": "kimochi ii",
+}
+
+#: 词尾孤立促音（`弱っ`）的拖尾：分词器把 `っ` 转成 `tsu`，口语里它是被截断的顿挫。
+_TRAILING_SOKUON = re.compile(r"tsu$")
 
 
 class _CFRange(ctypes.Structure):
@@ -150,8 +182,44 @@ def tokenizer_available() -> bool:
     return _cf() is not None
 
 
-def _via_tokenizer(text: str) -> str | None:
-    """逐词取拉丁转写；平台不支持或调用失败返回 `None`（交给降级路径）。"""
+def word_readings(text: str) -> list[tuple[str, str]]:
+    """**逐词**取 ``(词形, 拉丁转写)``；平台不支持 / 调用失败返回空列表。
+
+    专名巡检（`core/glossary_scan.py`）必须按**词边界**比对读音：跨词滑窗子串匹配
+    会把 `時間なら (jikan nara)` 拼成 `kanna`，实测 212 条里立刻多出 72 条噪声。
+    所以这里把分词结果原样交出去，调用方自己决定要不要拼相邻两词。
+    """
+    parts = _via_parts(text)
+    return apply_spoken_fixes(parts) if parts else []
+
+
+def apply_spoken_fixes(parts: list[tuple[str, str]]) -> list[tuple[str, str]]:
+    """把逐词 ``(词形, 书面读音)`` 收敛成**口语读音**（确定性、可单测）。
+
+    三件事，全部只在词边界上做：
+
+    1. 助词 `は` / `へ` 读 `wa` / `e`（`最初は` → `saisho wa`）；
+    2. 高频口语词按 :data:`_SPOKEN_OVERRIDES` 覆写（`身体` → `karada`）；
+    3. 词尾孤立促音去掉 `tsu` 拖尾（`弱っ` → `yowa`）——`っ` 出现在词尾说明
+       这个词被截断了，口语里没有 `tsu` 这个音节。
+    """
+    out: list[tuple[str, str]] = []
+    for original, latin in parts:
+        word = str(original or "")
+        value = str(latin or "").strip()
+        override = _SPOKEN_OVERRIDES.get(word)
+        if override:
+            value = override
+        elif word in _PARTICLE_SPOKEN:
+            value = _PARTICLE_SPOKEN[word]
+        elif word.endswith("っ") and _TRAILING_SOKUON.search(value):
+            value = _TRAILING_SOKUON.sub("", value)
+        out.append((original, _normalize(value)))
+    return out
+
+
+def _via_parts(text: str) -> list[tuple[str, str]] | None:
+    """逐词 ``(原词, 拉丁转写)``；含助动词连写合并（`し|て` → `shite`）。"""
     cf = _cf()
     if cf is None:
         return None
@@ -193,7 +261,7 @@ def _via_tokenizer(text: str) -> str | None:
         cf.release(locale)
     if not parts:
         return None
-    merged: list[str] = []
+    merged: list[tuple[str, str]] = []
     previous = ""
     for original, latin in parts:
         chunk = latin.strip()
@@ -202,11 +270,19 @@ def _via_tokenizer(text: str) -> str | None:
         # 助动词连写：`し|て` → `shite`、`聞こえ|てる` → `kikoeteru`；
         # 前置词是汉字（`耳元|で`）时不连，保留可读的词间空格。
         if merged and chunk in _MERGE_AFTER and _ends_with_kana(previous):
-            merged[-1] = f"{merged[-1]}{chunk}"
+            merged[-1] = (f"{merged[-1][0]}{original}", f"{merged[-1][1]}{chunk}")
         else:
-            merged.append(chunk)
+            merged.append((original, chunk))
         previous = original
-    return " ".join(merged) or None
+    return merged or None
+
+
+def _via_tokenizer(text: str) -> str | None:
+    parts = _via_parts(text)
+    if not parts:
+        return None
+    fixed = apply_spoken_fixes(parts)
+    return " ".join(latin for _, latin in fixed if latin) or None
 
 
 def _normalize(raw: str) -> str:

@@ -26,6 +26,7 @@ import json
 import re
 
 from . import ai_client as client
+from . import translation_style as style_store
 from .ai_translate import lang_name
 
 MAX_CONTEXT_CUES = 4
@@ -35,6 +36,10 @@ MAX_OUT_CHARS = 120
 MAX_NOTE_CHARS = 60
 # user 消息总预算（字符）。本地 2048 context + 中日文分词差异留足余量。
 MAX_PROMPT_CHARS = 1200
+#: 单句补译里风格示范的**字符**预算：这是 2048 context 的本地模型，示范不能喧宾夺主。
+MAX_STYLE_CHARS = 400
+#: 至多带几条对照示例（再多会把「这一句」埋掉）。
+MAX_STYLE_EXAMPLES = 2
 
 _WS_RE = re.compile(r"\s+")
 _TIME_RE = re.compile(r"\d{1,2}:\d{2}:\d{2}(?:[,.]\d{1,3})?")
@@ -130,6 +135,38 @@ def parse_result(data: object) -> dict:
     return {"text": text, "note": note}
 
 
+def build_style_hint(
+    text: str,
+    *,
+    style_profile: str = "",
+    path: str | None = None,
+) -> tuple[str, list[str]]:
+    """给单句补译挑极少量风格参考：返回 ``(提示块, 命中的示例 id)``。
+
+    预算刻意很小（≤ 400 字符、≤ 2 条）：单句补译跑在 2048 context 的本地模型上，
+    示范一多，模型就开始照着示范编，而不是翻这一句。带的是**词偏好 + 最相关
+    对照**，够对齐口吻就行。
+
+    命中 id 由调用方在「真的把这条提示词发出去」之后推进 `used_count`。
+    """
+    profile = str(style_profile or "").strip()
+    if not profile:
+        return "", []
+    selection = style_store.select_for_batch(
+        [text],
+        profile=profile,
+        max_total=MAX_STYLE_EXAMPLES,
+        max_pinned=1,
+        max_chars=MAX_STYLE_CHARS,
+        path=path,
+    )
+    block = style_store.format_style_block(selection)
+    if not block:
+        return "", []
+    ids = [str(row.get("id") or "") for row in selection.get("examples") or [] if row.get("id")]
+    return block, ids
+
+
 def translate_cue(
     text: str,
     cfg: client.AiConfig,
@@ -140,6 +177,7 @@ def translate_cue(
     refs: object = (),
     no_think: bool = False,
     cancel=None,
+    style_profile: str = "",
 ) -> dict:
     """翻一条。失败抛 :class:`CueTranslateError` / ``ai_client.AiError``。
 
@@ -155,6 +193,10 @@ def translate_cue(
     system = SYSTEM_PROMPT.replace("__LANG__", lang_name(dst_lang))
     if no_think:
         system += "\n\n/no_think"
+    # 风格校准：只带极少量的词偏好 + 至多 2 条对照（见 build_style_hint 的预算）。
+    style_block, style_ids = build_style_hint(text, style_profile=style_profile)
+    if style_block:
+        system += "\n\n" + style_block
     prompt = build_prompt(target, before=before, after=after, refs=refs, dst_lang=dst_lang)
     # 本地推理模型（Qwen3 系）会用 assistant 前缀把输出钉成 JSON；云端模型走正常模式。
     prefill = '{"text": "' if client.is_local_url(cfg.base_url) else ""
@@ -169,7 +211,15 @@ def translate_cue(
             assistant_prefill=prefill,
         )
         try:
-            return parse_result(data)
+            result = parse_result(data)
         except CueTranslateError as exc:
             last = exc
+        else:
+            # 真正用上了这些示范才推进命中数（失败不留痕迹）。
+            if style_ids:
+                try:
+                    style_store.bump_used(style_ids)
+                except OSError:
+                    pass
+            return result
     raise last or CueTranslateError("模型没有返回可用的译文")

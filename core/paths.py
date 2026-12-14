@@ -34,6 +34,13 @@ FFMPEG_ENV_FILE = "KIKUSUB_FFMPEG"
 FFPROBE_ENV_FILE = "KIKUSUB_FFPROBE"
 FFMPEG_ENV_DIR = "KIKUSUB_FFMPEG_DIR"
 
+# Apple Vision 时序文字扫描器（`tools/vision_ocr_mac/` 编出的原生 CLI）。
+# 它**不是**系统工具：只有 macOS 上、且本仓库/安装包自带才有。所以这里返回
+# `None` 而不是像 ffmpeg 那样退回裸名字——上层靠 None 判断「这台机器没有」，
+# 从而平滑降级到纯 CPU 的网格兜底（见 core/visual_ocr.py 的三级路由）。
+VISION_OCR_ENV_FILE = "KIKUSUB_VISION_OCR"
+VISION_OCR_NAME = "kikusub-vision-ocr"
+
 
 def _env_path(name: str, default: Path) -> Path:
     raw = (os.environ.get(name) or "").strip()
@@ -177,6 +184,30 @@ def ffmpeg_bin() -> str:
 def ffprobe_bin() -> str:
     """ffprobe 的绝对路径（同 :func:`ffmpeg_bin`，找不到时退回裸名字）。"""
     return _resolve_tool("ffprobe", FFPROBE_ENV_FILE)
+
+
+def vision_ocr_bin() -> str | None:
+    """``kikusub-vision-ocr`` 的绝对路径；这台机器没有时返回 ``None``。
+
+    解析顺序（与 ffmpeg 同一套思路，但**没有** PATH 兜底）：
+
+    1. ``KIKUSUB_VISION_OCR``：显式文件路径（验收脚本 / 单测用它注入假实现）；
+    2. 包内 ``Contents/Resources/bin/kikusub-vision-ocr``（随 .app 分发）；
+    3. 开发态 ``build/pack/dist/kikusub-vision-ocr``（``build_vision_ocr.sh`` 的产物）。
+
+    刻意不写裸命令名去 ``shutil.which``：这个名字属于本仓库，系统里不可能有，
+    返回裸名字只会让上层拿到一个必然 ``FileNotFoundError`` 的路径，反而更难判空。
+    """
+    explicit = _explicit_tool(VISION_OCR_NAME, VISION_OCR_ENV_FILE)
+    if explicit:
+        return explicit
+    bundled = bundled_bin_dir() / VISION_OCR_NAME
+    if _executable(bundled):
+        return str(bundled)
+    dev = ROOT / "build" / "pack" / "dist" / VISION_OCR_NAME
+    if _executable(dev):
+        return str(dev)
+    return None
 
 
 def install_bundled_bin_path() -> list[str]:

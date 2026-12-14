@@ -10,7 +10,6 @@
   import Icon from '../components/Icon.svelte';
   import AiApplyBar from '../components/ai/AiApplyBar.svelte';
   import ChunkRail from '../components/ai/ChunkRail.svelte';
-  import GlossaryDrawer from '../components/ai/GlossaryDrawer.svelte';
   import ProposalMenu from '../components/ai/ProposalMenu.svelte';
   import ScopeChunkPopover from '../components/ai/ScopeChunkPopover.svelte';
   import SourceTemplatePopover from '../components/ai/SourceTemplatePopover.svelte';
@@ -18,13 +17,14 @@
   import SrtPasteSheet from '../components/ai/SrtPasteSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
-  import { CheckBox, InfoTooltip, MacButton, PopoverControl } from '../components/ui';
+  import { CheckBox, InfoTooltip, MacButton, PopoverControl, SegmentedControl, type SegmentOption } from '../components/ui';
   import '../components/ai/ai-workbench.css';
   import { untrack } from 'svelte';
   import { confirmSheet } from '../lib/confirmSheet.svelte';
-  import { mediaUrl, type StructureOpView } from '../lib/api';
+  import { type StructureOpView } from '../lib/api';
+  import { monitorSrc } from '../lib/monitorSource';
   import type { AiSegment } from '../lib/aiSegments';
-  import { glossary, loadGlossary } from '../lib/glossary.svelte';
+  import { glossary, loadGlossary, openGlossary } from '../lib/glossary.svelte';
   import { alignPreviewRows, bRefsFor, type PreviewRow } from '../lib/previewDiff';
   import {
     activeDraft,
@@ -88,7 +88,7 @@
   import { app, exporter, loadTranslations, setView, toast } from '../lib/store.svelte';
   import { tcShort } from '../lib/time';
   import { mediaUnplayable } from '../lib/videoFallback';
-  import { loadAiProposal } from '../lib/aiWorkspace.svelte';
+  import { loadAiProposal, aiApiReady, aiSetup } from '../lib/aiWorkspace.svelte';
   import { externalProposals, loadExternalReshape } from '../lib/externalProposals.svelte';
 
   let { modeTabs = undefined }: { modeTabs?: Snippet } = $props();
@@ -100,8 +100,32 @@
   let scopeOpen = $state(false);
 
   const mediaSrc = $derived(
-    app.media ? mediaUrl(app.media.id, Boolean(app.media.proxy_ready), app.media.proxy_version) : '',
+    monitorSrc(app.media),
   );
+
+  /**
+   * 「自动 API / 外部手动」通道（2026-12-14 T5）。
+   *
+   * 重排**不新增**后端直调管线（控复杂度），但顶栏要和锁轴润色**同一个位置、同一组控件**：
+   * 旧实现重排页没有这组开关，从锁轴润色切过来顶栏会突然少一截、跳一下。
+   * 这里固定选中「外部手动」，把「自动 API」置灰并用 tooltip 说明原因。
+   */
+  const apiReady = $derived(aiSetup.loaded && aiApiReady());
+  const channelOptions: SegmentOption[] = [
+    {
+      value: 'api',
+      label: '自动 API',
+      icon: 'sparkle',
+      disabled: true,
+      title: '重排会改写时间轴，当前仅支持外部手动',
+    },
+    {
+      value: 'manual',
+      label: '外部手动',
+      icon: 'paste',
+      title: '复制提示词到网页版 / 任意聊天模型，再把回复粘回来',
+    },
+  ];
 
   const segment = $derived(currentSegment());
   const draft = $derived(activeDraft());
@@ -267,7 +291,7 @@
     void app.media?.id;
     if (!app.connected) return;
     if (untrack(() => syncReshapeMedia())) opsPasting = false;
-    void loadGlossary(app.media?.path ?? '');
+    untrack(() => void loadGlossary());
   });
 
   $effect(() => {
@@ -610,6 +634,17 @@
   {#snippet left()}
     <div class="aiw-lane-wrap">
       {@render modeTabs?.()}
+      <!-- 与 PolishView 同位置同控件（2026-12-14 T5）：切页时顶栏不再少一截。 -->
+      {#if apiReady}
+        <SegmentedControl
+          size="sm"
+          class="aiw-lane-seg"
+          options={channelOptions}
+          value="manual"
+          ariaLabel="执行通道"
+          onchange={() => {}}
+        />
+      {/if}
       {#if isOps}
         <span class="aiw-chip">局部结构修补（JSON）</span>
         <button type="button" class="aiw-link" onclick={() => switchMode('rewrite')}>
@@ -617,7 +652,7 @@
         </button>
       {/if}
       <InfoTooltip
-        text="重排会改条数与时间码，整批替换前先过体检；如果只是改字不改轴，切到「只改文字」。"
+        text="重排会改条数与时间码，整批替换前先过体检；如果只是改字不改轴，切到「锁轴润色」。"
         placement="bottom"
       />
     </div>
@@ -670,7 +705,7 @@
       variant="secondary"
       size="sm"
       active={glossary.entries.length > 0}
-      onclick={() => (glossary.open = true)}
+      onclick={() => openGlossary('entities')}
       title="维护本片人名与术语写法，复制提示词都会自动带入"
     >
       <Icon name="book" size={11} />
@@ -1082,23 +1117,8 @@
                 <p class="aiw-split-sub">
                   复制提示词给外部模型重排断句，再将返回的 SRT 粘回此处体检与对比。
                 </p>
-                <div class="aiw-split-actions">
-                  <MacButton
-                    variant="primary"
-                    size="md"
-                    onclick={() => void copyPrompt()}
-                    disabled={!app.cues.length || reshape.stale || reshape.loadingPrompt}
-                  >
-                    复制提示词
-                  </MacButton>
-                  <MacButton
-                    variant="secondary"
-                    size="md"
-                    onclick={() => setPasteOpen(true)}
-                  >
-                    粘贴结果
-                  </MacButton>
-                </div>
+                <!-- 2026-12-14 T6：与右上角工具栏重复的主按钮已移除，空态只留指路语。 -->
+                <p class="aiw-split-hint">点右上角「复制提示词」，把模型回复粘回「粘贴结果」。</p>
               </div>
             </div>
           </div>
@@ -1198,7 +1218,6 @@
   onclose={() => setPasteOpen(false)}
 />
 
-<GlossaryDrawer />
 
 <style>
   .aiw-lane-wrap {

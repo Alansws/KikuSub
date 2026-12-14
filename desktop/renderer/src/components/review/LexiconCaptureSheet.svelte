@@ -11,42 +11,57 @@
    * - 折叠区：例句与备注（核对台收录时默认勾上「顺手记下当前句」）。
    *
    * `⌘↵` 保存，`⌘⇧↵` 保存并继续收录下一词（`cue` 模式）。焦点在打开时自动落到词条。
+   *
+   * 2026-12-13 三处用户报障的修法：
+   * 1. **选区填入时灵时不灵**——旧实现的按钮在 `.lx-quote` 的 `onmouseup` 里，
+   *    点按钮 → mousedown 清空浏览器选区 → mouseup 冒泡回来把 `picked` 置空 →
+   *    click 时无事可做。现在选区监听挪到 `document` 的 `selectionchange`，只在
+   *    「选区非空且落在原句段落内」时更新，点按钮绝不清空；按钮自己
+   *    `onmousedown` 阻止默认行为，保住选区不闪灭。
+   * 2. **快捷键写反**——旧代码 `save(!e.shiftKey && isCue)` 让 `⌘↵` 走了「保存并继续」。
+   * 3. **例句错位**——例句不再读 `play.selected`，读弹窗自己记下的 `captureIndex`。
    */
   import { tick } from 'svelte';
   import Icon from '../Icon.svelte';
-  import { CheckBox, MacButton, ModalSheet } from '../ui';
+  import { CheckBox, IconButton, MacButton, ModalSheet } from '../ui';
   import {
-    autofillFromTerm,
     closeLexiconCapture,
-    fetchRomaji,
+    duplicateMessage,
     lexicon,
-    localRomaji,
-    markRomajiTouched,
+    onLexiconRomajiInput,
+    onLexiconTermChange,
+    openLexiconEdit,
+    regenerateRomaji,
     saveLexiconDraft,
   } from '../../lib/lexicon.svelte';
-  import { app, play } from '../../lib/store.svelte';
+  import { app } from '../../lib/store.svelte';
+  import { QUICK_TAGS, extractBracketTags, stripBracketTags } from '../../lib/lexiconReview';
 
   let termEl = $state<HTMLInputElement | null>(null);
-  let quoteEl = $state<HTMLDivElement | null>(null);
+  /** 只绑原句**段落**本身：三击 / 拖过下沿不会把按钮文案也划进选区。 */
+  let quoteEl = $state<HTMLParagraphElement | null>(null);
   /** 原句上划中的那段文字（松手后保留，点「选区填入」才真的写进去）。 */
   let picked = $state('');
-  let romajiTimer: ReturnType<typeof setTimeout> | null = null;
 
   const mode = $derived(lexicon.mode);
   const isEdit = $derived(mode === 'edit');
   const isCue = $derived(mode === 'cue');
   const title = $derived(isEdit ? '编辑词条' : isCue ? '收入个人词库' : '新建词条');
 
+  /** 弹窗自己记下的那一句（右键哪句就记哪句，绝不跟着播放头漂）。 */
+  const captureIndex = $derived(lexicon.captureIndex);
+  const captureCue = $derived(captureIndex >= 0 ? app.cues[captureIndex] : undefined);
+
   const subtitle = $derived.by(() => {
     if (isEdit) return '改完直接保存 · 同一条词条不会变成两条';
     if (!isCue) return '只有词条是必填的，其余可以以后补';
-    const cue = app.cues[play.selected];
+    const cue = captureCue;
     if (!cue) return '当前没有选中句 · 也可以自由录入';
     const text = cue.text.length > 24 ? `${cue.text.slice(0, 24)}…` : cue.text;
-    return `第 ${play.selected + 1} 句「${text}」`;
+    return `第 ${captureIndex + 1} 句「${text}」`;
   });
 
-  const cueText = $derived(isCue ? (app.cues[play.selected]?.text ?? '') : '');
+  const cueText = $derived(isCue ? (captureCue?.text ?? '') : '');
   const useCueExample = $derived(lexicon.draft.exampleJp.trim().length > 0);
 
   /** 打开时把焦点放到词条（长度 80 已预填时全选，直接覆盖重打）。 */
@@ -59,47 +74,29 @@
   });
 
   function onTerm(value: string) {
-    lexicon.draft.term = value;
-    // 纯假名本地立刻出；带汉字走 150ms 防抖后的系统分词器。
-    if (lexicon.romajiTouched || lexicon.draft.romaji.trim()) return;
-    const local = localRomaji(value);
-    if (local) {
-      lexicon.draft.romaji = local;
-      return;
-    }
-    if (romajiTimer) clearTimeout(romajiTimer);
-    const snapshot = value;
-    romajiTimer = setTimeout(async () => {
-      romajiTimer = null;
-      if (lexicon.romajiTouched || lexicon.draft.term !== snapshot) return;
-      const romaji = await fetchRomaji(snapshot);
-      if (!lexicon.romajiTouched && lexicon.draft.term === snapshot) {
-        lexicon.draft.romaji = romaji;
-      }
-    }, 150);
+    void onLexiconTermChange(value);
   }
 
   function onRomaji(value: string) {
-    lexicon.draft.romaji = value;
-    markRomajiTouched();
-    autofillFromTerm();
+    onLexiconRomajiInput(value);
   }
 
-  /** 在原句上划选：取落点所在的那个引用块里的选区，别把标题也一起带上。 */
-  function readSelection() {
+  /**
+   * 选区变化：**只在真的落在原句段落内**才更新 `picked`。
+   *
+   * 用 `document` 的 `selectionchange` 而不是容器上的 `mouseup`：划到容器外松手
+   * 也要能收到（旧实现那种情况按钮会一直是灰的）。而「点击按钮那一刻选区塌陷」
+   * 不再把 `picked` 清空——点按钮就是要用上一次的选区，清掉等于自废功能。
+   */
+  function syncSelection() {
     const host = quoteEl;
     const sel = typeof window !== 'undefined' ? window.getSelection() : null;
-    if (!host || !sel || sel.rangeCount === 0 || sel.isCollapsed) {
-      picked = '';
-      return;
-    }
+    if (!host || !sel || sel.rangeCount === 0) return;
     const text = String(sel.toString() ?? '').trim();
-    if (!text) {
-      picked = '';
-      return;
-    }
+    if (!text) return;
     const range = sel.getRangeAt(0);
-    picked = host.contains(range.commonAncestorContainer) ? text.slice(0, 80) : '';
+    if (!host.contains(range.commonAncestorContainer)) return;
+    picked = text.slice(0, 80);
   }
 
   function fillFromSelection() {
@@ -119,17 +116,38 @@
 
   function onKeydown(e: KeyboardEvent) {
     if (!(e.metaKey || e.ctrlKey) || e.key !== 'Enter') return;
+    // 与页脚提示一致：`⌘↵` 保存，`⌘⇧↵` 保存并继续（旧实现把这两条写反了）。
     e.preventDefault();
-    void save(!e.shiftKey && isCue);
+    void save(e.shiftKey && isCue);
+  }
+
+  /** 快捷标签胶囊：点一下加/去（不填无负担）。 */
+  function toggleQuickTag(tag: string) {
+    const tags = lexicon.draft.tags;
+    lexicon.draft.tags = tags.includes(tag) ? tags.filter((item) => item !== tag) : [...tags, tag];
+  }
+
+  /** 把释义里手写的「【拟态词】」一键转成正式标签（并从释义里去掉括号）。 */
+  function adoptBracketTags() {
+    const found = extractBracketTags(lexicon.draft.meaning);
+    if (!found.length) return;
+    lexicon.draft.tags = Array.from(new Set([...lexicon.draft.tags, ...found]));
+    lexicon.draft.meaning = stripBracketTags(lexicon.draft.meaning);
+  }
+
+  /** 「查看旧卡」：关掉当前弹窗，直接打开命中的那张已有卡的编辑面板。 */
+  function editDuplicate(hint: { id: string }) {
+    const card = lexicon.cards.find((item) => item.id === hint.id);
+    if (!card) return;
+    closeLexiconCapture();
+    openLexiconEdit(card);
   }
 
   function close() {
-    if (romajiTimer) clearTimeout(romajiTimer);
     closeLexiconCapture();
   }
 
   async function save(keepOpen: boolean) {
-    if (romajiTimer) clearTimeout(romajiTimer);
     const saved = await saveLexiconDraft(keepOpen);
     if (!saved) return;
     await tick();
@@ -138,7 +156,8 @@
   }
 </script>
 
-<svelte:window onkeydown={onKeydown} />
+<svelte:window onkeydown={onKeydown} onmouseup={syncSelection} />
+<svelte:document onselectionchange={syncSelection} />
 
 <ModalSheet
   bind:open={lexicon.captureOpen}
@@ -148,11 +167,32 @@
   onclose={close}
 >
   <div class="lx-sheet">
+    {#if lexicon.parentId}
+      <div class="lx-parent">
+        <Icon name="corner-down-right" size={10} />
+        衍生自
+        <MacButton
+          size="sm"
+          variant="link"
+          onclick={() => onTerm(lexicon.cards.find((c) => c.id === lexicon.parentId)?.term ?? '')}
+        >
+          {lexicon.cards.find((c) => c.id === lexicon.parentId)?.term ?? '母卡'}
+        </MacButton>
+      </div>
+    {/if}
     {#if isCue}
-      <div class="lx-quote" bind:this={quoteEl} onmouseup={readSelection} onkeyup={readSelection}>
-        <p class="lx-quote-text" role="textbox" tabindex="0" data-lex-quote>{cueText || '当前没有选中句'}</p>
+      <div class="lx-quote">
+        <p class="lx-quote-text" bind:this={quoteEl} role="textbox" tabindex="0" data-lex-quote>{cueText || '当前没有选中句'}</p>
         <div class="lx-quote-acts">
-          <MacButton size="sm" variant="ghost" disabled={!picked} onclick={fillFromSelection}>
+          <!-- `onmousedown` 阻止默认行为：否则按下按钮的瞬间浏览器就清空选区，
+               随后 `click` 里的 `picked` 已经是空的（旧实现「时灵时不灵」的真因）。 -->
+          <MacButton
+            size="sm"
+            variant="ghost"
+            disabled={!picked}
+            onmousedown={(e: MouseEvent) => e.preventDefault()}
+            onclick={fillFromSelection}
+          >
             选区填入
           </MacButton>
           <MacButton size="sm" variant="ghost" disabled={!cueText.trim()} onclick={fillWholeCue}>
@@ -180,18 +220,48 @@
         />
       </label>
 
+      {#if lexicon.duplicate}
+        {@const hint = lexicon.duplicate}
+        <div class="lx-dup" class:near={hint.kind === 'near'}>
+          <Icon name="info" size={11} />
+          <span class="lx-dup-text">{duplicateMessage(hint, lexicon.draft.term)}</span>
+          <div class="lx-dup-acts">
+            {#if hint.kind === 'exact'}
+              <MacButton size="sm" variant="ghost" onclick={() => editDuplicate(hint)}>
+                查看旧卡
+              </MacButton>
+            {:else}
+              <MacButton size="sm" variant="ghost" onclick={() => onTerm(hint.term)}>
+                改回「{hint.term}」
+              </MacButton>
+            {/if}
+          </div>
+        </div>
+      {/if}
+
       <div class="lx-row">
         <label class="lx-field">
           <span class="lx-label">罗马音</span>
-          <input
-            class="lx-input lx-mono"
-            data-lex-romaji
-            value={lexicon.draft.romaji}
-            placeholder="自动生成，可改"
-            autocomplete="off"
-            spellcheck="false"
-            oninput={(e) => onRomaji(e.currentTarget.value)}
-          />
+          <div class="lx-romaji">
+            <input
+              class="lx-input lx-mono"
+              data-lex-romaji
+              value={lexicon.draft.romaji}
+              placeholder="自动生成，可改"
+              autocomplete="off"
+              spellcheck="false"
+              oninput={(e) => onRomaji(e.currentTarget.value)}
+            />
+            <IconButton
+              label="重新生成罗马音"
+              hint="按当前词条重算"
+              small
+              class="lx-regen"
+              onclick={() => void regenerateRomaji()}
+            >
+              <Icon name="refresh" size={11} />
+            </IconButton>
+          </div>
         </label>
         <label class="lx-field">
           <span class="lx-label">我的中文释义（选填）</span>
@@ -259,6 +329,35 @@
               oninput={(e) => (lexicon.draft.exampleZh = e.currentTarget.value)}
             ></textarea>
           </label>
+          <div class="lx-field">
+            <span class="lx-label">快捷标签（选填）</span>
+            <div class="lx-tags">
+              {#each QUICK_TAGS as tag (tag)}
+                <button
+                  type="button"
+                  class="lx-tag"
+                  class:on={lexicon.draft.tags.includes(tag)}
+                  aria-pressed={lexicon.draft.tags.includes(tag)}
+                  data-lex-tag={tag}
+                  onclick={() => toggleQuickTag(tag)}
+                >
+                  {tag}
+                </button>
+              {/each}
+            </div>
+            {#if extractBracketTags(lexicon.draft.meaning).length}
+              <p class="lx-tag-hint">
+                释义里写着「{extractBracketTags(lexicon.draft.meaning).join('」「')}」——
+                <button
+                  type="button"
+                  class="lx-tag-link"
+                  onclick={() => adoptBracketTags()}
+                >
+                  一键转成标签
+                </button>
+              </p>
+            {/if}
+          </div>
           <label class="lx-field">
             <span class="lx-label">备注（选填）</span>
             <input
@@ -338,10 +437,127 @@
     white-space: nowrap;
   }
 
+  /* 重词预警条：柔和横幅，不用警示红——「又遇见一次」是好事，不是错误。 */
+  .lx-dup {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 6px var(--sp-2);
+    border-radius: var(--rad-control);
+    background: var(--accent-soft);
+    border: 0.5px solid var(--line-2);
+    font-size: var(--fs-label);
+    line-height: 1.5;
+    color: var(--ink-2);
+  }
+  .lx-dup.near {
+    background: var(--well);
+  }
+  .lx-dup-text {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .lx-dup-acts {
+    flex: 0 0 auto;
+    display: inline-flex;
+    gap: var(--sp-1);
+  }
+
+  /* 衍生词块的母卡徽章（`↳ 衍生自：耳舐め`）。 */
+  .lx-parent {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+  }
+  .lx-parent-link {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    font: inherit;
+    font-size: 11px;
+    color: var(--accent-text);
+    cursor: default;
+    text-decoration: underline dotted;
+  }
+
+  /* 快捷标签胶囊：极轻，点一下加/去。 */
+  .lx-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+  }
+  .lx-tag {
+    appearance: none;
+    border: 0.5px solid var(--line-2);
+    border-radius: var(--rad-pill);
+    background: transparent;
+    padding: 1px var(--sp-2);
+    font: inherit;
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    cursor: default;
+  }
+  .lx-tag:hover {
+    background: var(--well);
+    color: var(--ink-2);
+  }
+  .lx-tag.on {
+    background: var(--accent-soft);
+    border-color: transparent;
+    color: var(--accent-text);
+  }
+  .lx-tag-hint {
+    margin: 0;
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+  }
+  .lx-tag-link {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    padding: 0;
+    font: inherit;
+    font-size: var(--fs-label);
+    color: var(--accent-text);
+    cursor: default;
+    text-decoration: underline dotted;
+  }
+
   .lx-fields {
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
+  }
+  /* 罗马音框 + 「↻ 重新生成」：按钮贴在框右内侧，不额外占一行高度。 */
+  .lx-romaji {
+    position: relative;
+    display: flex;
+    align-items: center;
+  }
+  .lx-romaji .lx-input {
+    padding-right: 28px;
+  }
+  .lx-regen {
+    position: absolute;
+    right: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border: 0;
+    border-radius: var(--rad-chip);
+    background: transparent;
+    color: var(--ink-3);
+    cursor: default;
+    transition: color var(--dur) var(--ease), background var(--dur) var(--ease);
+  }
+  .lx-regen:hover {
+    color: var(--ink);
+    background: var(--hover);
   }
   .lx-row {
     display: grid;

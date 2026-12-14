@@ -113,3 +113,20 @@ def test_invalid_frame_rate_falls_back_to_unknown(
         ],
     )
     assert info.video_fps == 0.0
+
+def test_media_suffixes_cover_common_audio_aliases() -> None:
+    """纯音频后缀必须齐全，`.aif` 与 `.aiff` 是同一格式的两种写法。
+
+    2026-12-12：桌面端文件框漏了音频（导入页选不了 MP3 / WAV），顺手把后端也补齐
+    `.aif`，两边同口径。这条只锁后端白名单，前端那一半在
+    `desktop/test/mediaFilters.test.mjs`。
+    """
+    for suffix in (
+        ".wav", ".mp3", ".flac", ".m4a", ".aac",
+        ".ogg", ".opus", ".wma", ".aiff", ".aif",
+    ):
+        assert suffix in media.MEDIA_SUFFIXES, f"{suffix} 不在媒体白名单里"
+    # 视频后缀不许被顺手删掉
+    assert {".mkv", ".mp4", ".mov", ".webm"} <= media.MEDIA_SUFFIXES
+    # 白名单里的项必须都是小写带点，否则 `path.suffix.lower()` 的比对会失效
+    assert all(item.startswith(".") and item == item.lower() for item in media.MEDIA_SUFFIXES)

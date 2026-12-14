@@ -169,7 +169,12 @@
         <button
           type="button"
           class="quiet"
-          onclick={() => setExportClip({ start: 0, end: 0, label: '' })}
+          title="清除自定义选区与章节勾选，回到整片（波形视野同时还原）"
+          onclick={() => {
+            setExportClip({ start: 0, end: 0, label: '' });
+            // 点完就收起：旧实现弹层留在原地，用户以为没生效。
+            open = false;
+          }}
         >
           重置全片
         </button>

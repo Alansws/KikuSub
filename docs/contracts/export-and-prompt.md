@@ -111,6 +111,11 @@
     最后一个镜头被砍掉。回归：`tests/test_export.py::test_burn_subtitle_timing_and_full_duration`
     （同时锁紧挨两句、0.1 秒超短字幕、句后立刻消失、成片总时长）。
     `burn` 的章节输入序号 = `1 + 精灵/附加输入数 + (concat 流存在则 1)`。
+  - **图层高度必须除以 `sprite_scale` 还原**（2026-12-14）：`block_h` 是绘制分辨率下的
+    高度，漏除就得到「宽 2×、高 1×」的 2:1 压扁字幕。`sprite_scale` 只在
+    `export_compose.sprite_scale_for()` 决定（动态短边 >1440 用 0.5，**静态封面 >2160 才降**）；
+    静态封面的 `src_w/src_h` 传 `plan` 尺寸（`prepare_cover_frame` 已是最终帧）。
+    回归：`test_export_still.py::test_still_2000x1500_burn_does_not_squash_text`。
 - **编码引擎三态与性能三档**（2026-12 重建；Wave 5 把「引擎」与「性能」解耦）：
   - **编码引擎 `encoder_engine`（默认 `auto`）**：`auto` 的推荐口径由
     `export_codec.resolve_engine()` 决定 —— H.265 走硬编；H.264 画质优先在 `quiet`
@@ -490,32 +495,73 @@
   固定功能块在这一档反而不如多核软解。**不要为了「看起来用了硬件」把它改回
   `-hwaccel videotoolbox`**；VideoToolbox 方案仍保留在 `create_proxy()` 的回退链里，
   x264 不可用时会自动尝试。
-- **监看来源由用户决定：只记指针，永不复制 / 改写外部文件（2026-11-27 重做）**：
-  2026-11-25 及以前，「导入代理」会把用户选中的文件硬链接 / 符号链接 / 复制进
-  `web_proxies/` 的标准代理路径，并拒绝把原片当代理。2026-11-27 用户要求「核对台
-  放什么视频完全由用户自己决定」，于是改成**纯指针**：
-  - `POST /api/media/{id}/proxy`（`path`）→ `MediaStore.attach_proxy()` →
-    `core.proxy.write_monitor_source()`：只在 `{output_dir}/monitor/{stem}.{路径指纹}.monitor.json`
-    写一个 JSON（含 `media_path`），**不复制、不硬链接、不符号链接、不改写**源文件；
-    原片、缓存代理、任意本地视频都合法，不再有「不能选原片」的拦截。
-  - `DELETE /api/media/{id}/proxy` → `detach_proxy()`：只删那个 JSON，回到
-    「缓存代理 → 原片」的自动选择；`web_proxies/` 与用户文件都不动。
-  - `MediaInfo.monitor_path` = 核对台此刻真正要读的绝对路径（`?proxy=1` 直接读它），
-    `monitor_kind` = `external`（用户指定）/ `proxy`（软件压的缓存）/ `source`（原片）。
-    `proxy_version`（大小 + `mtime_ns`）照旧随 `GET /api/media` 返回，前端拼成
-    `?proxy=1&v=…`，否则 `<video>` 会继续播 URL 相同的旧缓存。
-  - **安全底线（不可回退）**：`web_proxies/` 只放软件自己压出来的 480p 缓存；
-    退出清理（`desktop/main/files.cjs` 只扫 `outputs/web_proxies/*.mp4` 与草稿片段）
-    与 `clear_monitor_source()` 都碰不到用户原片 / 外部视频。指针文件里带片源
-    路径指纹，同名不同目录的两部片不会串台；源文件被移走时指针**失效但不删除**，
-    回到缓存代理，用户把它插回来仍然有效。
-  - 标题栏的「监看代理」胶囊（原片时显示「原始画面」、用户指定时显示「自选画面」）
-    **点一下就在 Finder 里定位当前文件**（`revealInFinder(media.monitor_path || media.path)`）；
-    压制 / 换文件 / 回到自动监看仍在「⋯」里（最后一项只在 `external` 且不是原片时出现）。
-  - `openMedia()` 完全不再自动起压制任务。`tests/test_proxy.py` 与
-    `tests/test_server_api.py` 守着「外部文件字节不变 / 缓存目录不许多东西 / 清除只删指针」。
-- 画面提示文案不要写成「无法解码」这种绝对结论：`bitrate` 只是「能播但拖动卡」，
-  而 `container` / `codec` 用「无法直接播放」即可。
+- **监看画面由用户决定：只记指针，永不复制 / 改写外部文件（2026-11-27 起）**：
+  `POST /api/media/{id}/proxy` → `attach_proxy()` → `core.proxy.write_monitor_source()`
+  只在 `{output_dir}/monitor/{stem}.{路径指纹}.monitor.json` 写一个 JSON，**不复制、
+  不硬链接、不改写**源文件；`DELETE` 只删那个 JSON。安全底线：`web_proxies/` 只放
+  软件压的 480p 缓存，退出清理与 `clear_monitor_source()` 都碰不到用户文件；源文件
+  被移走时指针**失效但不删除**。`openMedia()` 不再自动起压制任务。
+- 画面提示文案不要写成「无法解码」这种绝对结论：`bitrate` 是「能播但拖动卡」，
+  `container` / `codec` 用「无法直接播放」。
+
+#### 3.8.3.2 「代理」→「监看画面」（2026-12-12）
+
+「代理」只是实现手段；用户真正控制的是**画面上放什么**。两个正交轴：画面来源
+（原片 / 480p 代理 / 自选视频 / 封面图 / 纯音频占位）与解码负担（要不要压）。
+
+- 指针 **v2**：`{version:2, media_path, source, visual, fit, at}`。`read_monitor_meta()` 返回
+  `{source, visual, fit}`，`read_monitor_source()` 仍返回 `Path | None`；v1 指针继续可读
+  （后缀推断 `visual`、`fit` 缺省 contain）。
+- `monitor_kind` 不动：图片 = `external` + `visual=image`，清除逻辑零改动。
+  `attach_proxy(..., fit=None)` 接受视频与图片后缀；`[适应|铺满]` 复用同一端点
+  （同 `path` 再带 `fit`）。
+- `MediaInfo` 新增 `monitor_visual / monitor_fit / monitor_label / cached_proxy_ready /
+  cached_proxy_size`；`monitor_label`（原始画面 / 480p 代理 / 自选视频 / 封面图 / 纯音频）
+  是唯一真源，前端不再拼第二套词。
+- **`proxy_ready` = 「`?proxy=1` 有内容可读」**（图片也算）：所有「能不能播视频」的判定
+  必须同时看 `monitor_visual`（`videoFallback.mediaUnplayable()`）。`monitorVisual()` 给出
+  `{video, poster}`；Translate / Polish / Reshape / Dual 必须走 `monitorSrc()`。
+- 入口收敛：`⋯` 只剩「监看画面」→ `MonitorSourcePanel`（`ModalSheet`，**不用**
+  `PopoverControl`：菜单项点下即消失，锚点无处可依）。
+- 舞台：有封面图时 `<video>` 留在 DOM（声音靠它）但 `opacity:0`，上叠 `.poster`
+  （`z-index:1`，低于 `.caption`(2) 与 `.frame-close`(3)）；纯音频无封面时显示占位层。
+  图片模式声音走原片，MKV / HEVC 可能解不出音轨（给提示，不写转码分支）。纯音频不压
+  代理；`?proxy=1` 的 MIME 必须含图片。
+
+#### 3.8.2.5 导出体验对标 HandBrake（2026-12-13，E1–E9）
+
+> 来源与执行记录：[2026-12-13-导出体验对标HandBrake](../archive/2026-12-13-导出体验对标HandBrake-调研与待执行建议.md)。
+> 这里只留**改之前不知道就会踩**的不变量。
+
+- **进度数学只有一份**：解析 / ETA / 均帧在 `core/export_progress.py`，`video_export.py`
+  只负责起进程与读队列。ETA = 10s 滑窗速度 ×0.65 + 累计平均 ×0.35；片头 1.5s 内不给
+  ETA；**暂停时长必须从分母扣掉**；按章拆分按整批算总剩余（透传单章会「切章暴涨」）。
+- **任务条恒 64px 两行**（§3.8.2.3）：行 1 = 阶段 · 状态 · 目标文件名 | 1 位小数百分比 ·
+  `剩 00:31`；行 2 = 进度条 + `fps（均帧）· 倍速 · 已编/总长 · 体积`。禁止换行。
+- **Dock 双胶囊**（`desktop/main/dockProgress.cjs` + `lib/dockBadge.ts`）：`enabled` 绑
+  `WINDOW_MODE.visible`（无窗口整块 no-op）；终态必须复位图标；`powerSaveBlocker`
+  成对释放且只 `prevent-app-suspension`；绘制只由进度事件驱动（**禁止 rAF**）+ 1s 节流。
+  通知只在窗口不在前台时发。
+- **进度必须真的到 100%**（2026-12-14）：编码段用**浮点** `progress_pct` 并封顶
+  `0.995`（写章节时 `0.985`），落盘后 `run_export` 补发 `ratio=1.0 / 100.0 / eta=0`；
+  只靠整型 `pct` 会算出 `0.10+0.99×0.89 = 98.11%`。前端 `terminalPatch(done)` 必须同时
+  刷 `telemetry.percentFloat=100` 与 `run.etaS=0`。
+- **Dock 图标复位三级兜底**（2026-12-14）：打包版 `build/` 不进 bundle，底图按
+  `build/icon.png` → `resources/icon.icns` → 渲染层 `dock:begin` 送的 `basePngDataUrl`
+  依次尝试，全缺时用空图清覆盖（回落 bundle 图标），**绝不静默跳过**；终态按
+  `holdingSource` 判定而非一律读 `exporter.result`（先导出再转写会让 `finish()` 永不调用），
+  去重只压通知（`finish({silent})`）。徽标几何：胶囊 `inset=0.025·size`、两枚高
+  `0.25·size`、字号 `0.92·胶囊高`、字重 800，宽度超限按 `fitFontSize` 收缩。
+- **暂停只对导出**：`CancelToken.pause()` 闸门 → `SIGSTOP`/`SIGCONT`；取消/退出前必须先
+  `SIGCONT` 再 terminate。转写不许硬冻。
+- **预设**：`export_presets.json` 与转写 `presets.json` 隔离；`builtin:` 不可删/不可原地
+  改写；切换预设 = **一步历史**。
+- **文件名**：预览与落盘同一实现（`core/export_filename.py`，`plan.planned_filename`）；
+  非法字符净化、重名走 `next_available_path`。
+- **真实管线**：`result.pipeline.actual_encoder/fallbacks` 必须回显（计划硬编≠真跑硬编）。
+- **帧率**：走输出侧 `-r`（`fps=` 滤镜会毁零拷贝）；**改帧率必须自动关零拷贝**。
+- **容器**：MKV 才封 `-c:s ass`（保样式），MP4 仍 `mov_text`；显式 MP4 装不下时降级
+  MKV + 警告。`container/audio_track/audio_codec` 的默认值必须等于旧行为。
 
 #### 3.8.3.1 媒体 Range（2026-11 修复）
 
@@ -525,6 +571,13 @@
   无效 Range 返回 416；无 Range 才退回 `FileResponse`。**不要**再把 `stream_media`
   改回裸 `FileResponse`。`tests/test_server_api.py` 与 `tests/test_proxy.py` 的
   Range 用例是这条的回归保护。
+- **封面缩略图缓存 300 秒**（2026-12-14）：URL 已带 `v=`（有封面 `cover_version`、
+  无封面 `{size}-none`），24h 强缓存会让「刚清掉封面」继续显示旧图。
+- **批量绑封面 `POST /api/media/cover`**（2026-12-14）：`{paths, cover_path, fit?,
+  include_siblings?}`，**不需要先打开工程**（老链路 `/api/media/{id}/proxy` 必须先注册
+  `media_id`，导入页的同专辑音频因此永远空白）。`include_siblings` 只带**同目录其它
+  音频**（视频不参与），封面非法整体拒绝（`COVER_NOT_IMAGE` / `COVER_NOT_FOUND`）。
+  `recent-status` 每项新增 `is_audio` / `cover_path`，前端禁止再按 `isCurrent` 硬编码。
 
 #### 3.8.4 日志清理与复制
 

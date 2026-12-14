@@ -24,6 +24,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from core import ai_proposal as proposals
 from core.audit import empty_audit_payload, load_audit_payload
+from core.bilingual_detect import BILINGUAL_FILE_RE
 from core.subtitles import SubtitleCue
 
 from .errors import ApiError
@@ -153,7 +154,10 @@ def _load_companion_i18n(i18n_path: Path, cue_count: int) -> list[TranslationTra
 
 # 旧版（≤2026-11）双语导出把原文/译文写进同一条 cue 的两行；文件名带 `.bilingual`
 # 时按行拆开，重新导入才不会显示成「日文 中文」挤在一行（开发文档 D-4）。
-_BILINGUAL_FILE_RE = re.compile(r"\.bilingual(?=\.(?:srt|vtt|ass|ssa)$)", re.IGNORECASE)
+# 2026-12-13（D6）：正则搬进 `core/bilingual_detect.py` 并放宽到兼容
+# `ep01.bilingual (2).srt`（同一天导出两次时防重名产生的那种名字）。保留这个名字
+# 给既有调用方，判定口径只有一处。
+_BILINGUAL_FILE_RE = BILINGUAL_FILE_RE
 
 
 def _store(request: Request) -> MediaStore:
@@ -263,6 +267,15 @@ def _guess_media_type(path: Path) -> str:
         ".ogg": "audio/ogg",
         ".opus": "audio/opus",
         ".aac": "audio/aac",
+        # 监看画面可以是一张封面图：不补这几项，`<img src="?proxy=1">` 会拿到
+        # application/octet-stream 被浏览器当下载处理（图裂）。
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".png": "image/png",
+        ".webp": "image/webp",
+        ".bmp": "image/bmp",
+        ".avif": "image/avif",
+        ".gif": "image/gif",
     }.get(suffix, "application/octet-stream")
 
 
@@ -334,3 +347,117 @@ def arbitrate_target(settings: dict) -> tuple[str, str, bool]:
     )
     model = str(settings.get("ai_arbitrate_model") or settings.get("ai_model") or "")
     return base_url, model, override
+
+
+# 导出进度事件透传的字段白名单（唯一实现，2026-12-13 E1）。
+# 新增读数只改这里，不要在 `jobs.py` 里再抄一份——旧实现漏了 `fps` / `total_size`，
+# 前端因此只能画整数百分比。
+_EXPORT_PROGRESS_KEYS = (
+    "out_s",
+    "speed",
+    "eta_s",
+    "avg_speed",
+    "fps",
+    "avg_fps",
+    "total_size",
+    "bitrate_kbps",
+    "frame",
+    "elapsed_s",
+    "progress_pct",
+    "batch_index",
+    "batch_total",
+    "current_label",
+    "batch_done_s",
+    "batch_total_s",
+    "target_name",
+    "phase_index",
+    "phase_total",
+    "phase_label",
+    "paused",
+)
+
+
+def export_progress_payload(
+    ratio: float, percent: int, stage: str, extra: dict | None = None
+) -> dict:
+    """一条导出进度事件的完整响应体（HandBrake 级读数）。
+
+    `percent` 仍是整数（旧客户端 / CLI / 单测都读它），`progress_pct` 是浮点，
+    界面显示小数百分比靠后者。空值不占键，前端按缺省处理。
+    """
+    payload: dict = {
+        "type": "progress",
+        "ratio": round(float(ratio), 4),
+        "percent": int(percent),
+        "stage": str(stage or ""),
+        "job_percent": int(percent),
+    }
+    source = extra or {}
+    for key in _EXPORT_PROGRESS_KEYS:
+        value = source.get(key)
+        if value is None:
+            continue
+        payload[key] = round(value, 2) if key == "out_s" else value
+    return payload
+
+
+def paused_payload(job, paused: bool) -> dict:
+    """暂停 / 恢复的进度事件（`job` 快照让前端一次拿到全部状态）。"""
+    return {
+        "type": "progress",
+        "percent": job.percent,
+        "ratio": job.ratio,
+        "stage": "已暂停（点「继续」接着编）" if paused else job.stage,
+        "paused": bool(paused),
+        "job": job.snapshot(),
+    }
+
+
+# 进度文案里的「3/12 条」「[1/2]」——转写 / 导出共用的吞吐口径（2026-12-13 从
+# `jobs.py` 搬来：`JobRecord.update_telemetry` 整段是纯计算，不该占单槽任务的行数）。
+_PROGRESS_SEG_RE = re.compile(r"(\d+)\s*/\s*(\d+)\s*(段|条|批|窗)")
+_PASS_PREFIX_RE = re.compile(r"(\[\d+/\d+\])")
+
+
+def update_job_telemetry(job, ratio: float, stage: str, now: float | None = None) -> None:
+    """按阶段内「段/条」滑动窗口推算吞吐速率与剩余时间 ETA（兜底比例法）。
+
+    逐字搬自 `JobRecord.update_telemetry`，行为与数字口径完全一致：
+    有 `3/12 条` 这类进度串时用窗口速率，没有时退回「已耗时 × 剩余比例」。
+    """
+    import time as _time
+
+    ts = float(now if now is not None else _time.time())
+    elapsed = max(0.0, ts - job.started_at) if job.started_at else 0.0
+    match = _PROGRESS_SEG_RE.search(str(stage or ""))
+    if match:
+        done = int(match.group(1))
+        total = int(match.group(2))
+        unit = match.group(3)
+        prefix = _PASS_PREFIX_RE.search(str(stage or ""))
+        pass_tag = prefix.group(1) if prefix else ""
+        key = f"{pass_tag}:{total}:{unit}"
+        if key != job._seg_key:
+            job._seg_key = key
+            job._seg_samples.clear()
+            if done >= 0:
+                job._seg_samples.append((ts, done))
+        elif not job._seg_samples or done > job._seg_samples[-1][1]:
+            job._seg_samples.append((ts, done))
+        if len(job._seg_samples) >= 2 and total > 0:
+            dt = job._seg_samples[-1][0] - job._seg_samples[0][0]
+            dd = job._seg_samples[-1][1] - job._seg_samples[0][1]
+            if dt > 0.05 and dd > 0:
+                rate = dd / dt
+                job.rate_label = (
+                    f"{rate:.1f} {unit}/秒" if rate >= 0.5 else f"{rate * 60.0:.1f} {unit}/分"
+                )
+                remaining = max(0, total - done)
+                job.eta_s = round(
+                    ((remaining + total) if pass_tag == "[1/2]" else remaining) / rate, 1
+                )
+                return
+    if ratio > 0.03 and ratio < 1.0 and elapsed >= 2.0:
+        job.eta_s = round(min(36000.0, elapsed * (1.0 - ratio) / ratio), 1)
+    elif ratio >= 1.0:
+        job.eta_s = 0.0

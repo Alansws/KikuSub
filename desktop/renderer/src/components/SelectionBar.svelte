@@ -15,7 +15,7 @@
   import { tcShort } from '../lib/time';
   import { vocalSeparation } from '../lib/vocalSeparation.svelte';
   import { audioRescue, rescueBar, rescueRange } from '../lib/audioRescue.svelte';
-  import { extractVisualTextRange, handoff } from '../lib/handoff.svelte';
+  import { extractVisualTextRange, cancelVisualTextExtract, handoff } from '../lib/handoff.svelte';
 
   let {
     selection = null,
@@ -54,8 +54,16 @@
     if (selection) onClearSelection();
   }
 
+  /** 识别进行中时按钮变成「取消」：长选区可能要跑几十秒，必须能中途放弃。 */
+  const ocrBusyHere = $derived(handoff.ocrBusy && handoff.ocrBusyId === '__selection__');
+
   function extractSelectionOcr() {
-    if (!selection || handoff.ocrBusy) return;
+    if (!selection) return;
+    if (handoff.ocrBusy) {
+      // 本次选区正在识别 → 取消；别的入口在跑 → 只提示，不打断它
+      if (ocrBusyHere) cancelVisualTextExtract();
+      return;
+    }
     void extractVisualTextRange(selection.start, selection.end);
   }
 </script>
@@ -134,11 +142,13 @@
             size="sm"
             class="hud-btn"
             onclick={extractSelectionOcr}
-            disabled={handoff.ocrBusy || rangeBusy}
-            title="调用本机多模态模型提取选区内的屏幕提示卡/标题卡文字并安全入轨（可 ⌘Z 撤回）"
+            disabled={rangeBusy || (handoff.ocrBusy && !ocrBusyHere)}
+            title={ocrBusyHere
+              ? '点击取消当前画面文字识别'
+              : '提取选区内的画面文字：动态实拍镜头里连续多张解说卡会自动切出各自的出现/隐藏时间；选中空占位块时会原地替换成多条（可 ⌘Z 一步撤回）'}
           >
-            {#if handoff.ocrBusy && handoff.ocrBusyId === '__selection__'}
-              <span class="spin"></span>识别中
+            {#if ocrBusyHere}
+              <span class="spin"></span>取消
             {:else}
               <Icon name="sparkle" size={11} />画面文字
             {/if}

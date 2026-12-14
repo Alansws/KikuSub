@@ -20,8 +20,49 @@ export interface CleanupFile {
   path: string;
   name: string;
   kind: 'fragment' | 'proxy';
+  /** 分组键（与 `kind` 同值，面板按它分组）。 */
+  group?: 'fragment' | 'proxy';
   size: number;
   mtime: number;
+  /** 属于哪部片（从文件名推断；猜不出是空串）。 */
+  mediaStem?: string;
+  /** 能否重建（代理恒为真；碎片字幕看是否已被工程字幕取代）。 */
+  regenerable?: boolean;
+  /** 碎片字幕：同 stem 已有非空工程快照 / 暂存草稿。 */
+  superseded?: boolean;
+  /** 是否属于当前打开的那部片。 */
+  current?: boolean;
+  /** 主进程按策略表算出的默认值（面板据此预勾选）。 */
+  defaultKeep?: boolean;
+}
+
+/** 退出面板的分组汇总（主进程算，渲染层只展示）。 */
+export interface CleanupSummary {
+  count: number;
+  bytes: number;
+  keepCount: number;
+  keepBytes: number;
+  deleteCount: number;
+  deleteBytes: number;
+  groups: {
+    kind: 'fragment' | 'proxy';
+    label: string;
+    note: string;
+    count: number;
+    bytes: number;
+    defaultKeepCount: number;
+    defaultKeepBytes: number;
+    regenerable: boolean;
+  }[];
+}
+
+/** 退出前清理策略：`ask` 每次询问 / `auto-default` 按推荐 / `auto-keep` 全留 / `auto-delete` 全删。 */
+export type QuitCleanupPolicy = 'ask' | 'auto-default' | 'auto-keep' | 'auto-delete';
+
+export interface QuitPromptPayload {
+  files: CleanupFile[];
+  summary: CleanupSummary;
+  policy: QuitCleanupPolicy;
 }
 
 export interface MenuEvent {
@@ -75,7 +116,8 @@ declare global {
       onSidecarDown(cb: (info: { code: number | null; signal: string | null }) => void): () => void;
       /** 手动重启内核（崩溃自动重连用完之后的手动出口）。 */
       restartSidecar(): Promise<boolean>;
-      pickMedia(): Promise<string | null>;
+      /** `purpose`：`visual` 视频或图片 / `visual-video` 只选视频 / `image` 只选图片。 */
+      pickMedia(opts?: { purpose?: string }): Promise<string | null>;
       pickSubtitle(defaultDir?: string, title?: string): Promise<string | null>;
       /** TTS 克隆音色的参考音频（wav/mp3/…），返回绝对路径。 */
       pickAudio(defaultDir?: string): Promise<string[]>;
@@ -160,18 +202,49 @@ declare global {
       openPath(target: string): Promise<string>;
       setTitle(title: string): void;
       setDocumentEdited(dirty: boolean): void;
+      /** 报告「当前打开的媒体」：退出清理据此认出「当前影片的代理」（默认保留）。 */
+      setCurrentMedia(mediaPath: string): void;
       setAppearance(appearance: 'auto' | 'light' | 'dark'): void;
+      /** 通知主进程播放态：播放时临时关闭 backgroundThrottling，暂停即恢复省电。 */
+      setPlaybackActive?(active: boolean): void;
+      /**
+       * Dock 双胶囊进度：只送「已画好的 PNG + 两行文本」，主进程负责
+       * `app.dock.setIcon`。无窗口模式下主进程整块 no-op（AGENTS.md §0.5）。
+       */
+      setDockProgress?(payload: {
+        pngDataUrl: string;
+        percentText: string;
+        etaText: string;
+        state: 'running' | 'paused';
+        source?: 'export' | 'transcribe' | 'proxy';
+      } | null): void;
+      /** 长任务开始：持有 `prevent-app-suspension` 防休眠锁（成对释放）。 */
+      dockBegin?(payload?: { basePngDataUrl?: string }): void;
+      /** 终态：复位图标 + 释放休眠锁 + （窗口不在前台时）发系统通知。 */
+      dockFinish?(payload: {
+        status: 'done' | 'error' | 'cancelled';
+        title?: string;
+        body?: string;
+        targetPath?: string;
+        /** 只复位图标、不弹通知/不弹跳（同一结果重复收尾时用）。 */
+        silent?: boolean;
+      }): void;
       getSetupState(): Promise<SetupState>;
       completeSetup(modelsDir: string): Promise<{ ok: boolean; modelsDir: string }>;
       pickModelsDir(): Promise<string | null>;
       setModelsDir(modelsDir: string): Promise<{ ok: boolean; modelsDir: string }>;
       onMenu(cb: (ev: MenuEvent) => void): () => void;
-      onQuitPrompt(cb: (payload: { files: CleanupFile[] }) => void): () => void;
+      onQuitPrompt(cb: (payload: QuitPromptPayload) => void): () => void;
       onQuitCancelled(cb: () => void): () => void;
       /** 主进程已在退出：之后的 sidecar:down 是收尾，不是内核崩溃（preload.cjs 的 app:quitting） */
       onQuitting(cb: () => void): () => void;
-      getQuitPrompt(): Promise<{ files: CleanupFile[] } | null>;
-      confirmQuit(keepPaths: string[]): Promise<{ ok: boolean; removed: number; failed: number }>;
+      getQuitPrompt(): Promise<QuitPromptPayload | null>;
+      confirmQuit(
+        keepPaths: string[],
+        remember?: boolean,
+      ): Promise<{ ok: boolean; removed: number; failed: number }>;
+      getQuitPolicy(): Promise<QuitCleanupPolicy>;
+      setQuitPolicy(policy: QuitCleanupPolicy): Promise<QuitCleanupPolicy>;
       cancelQuit(): Promise<void>;
       onFileOpened(cb: (path: string) => void): () => void;
       getPathForFile(file: File): string;

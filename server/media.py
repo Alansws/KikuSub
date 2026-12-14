@@ -10,28 +10,35 @@ id 取「解析后绝对路径」的哈希，因此重复导入同一文件是�
 from __future__ import annotations
 
 import hashlib
+import logging
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from core import audio_cache, proxy, video_export
+from core import audio_cache, export_container, proxy, thumbnails, video_export
 from core.paths import OUTPUT_DIR, ffprobe_bin
 from core.procutil import CommandCancelled, CommandTimeout, run_command
 
+log = logging.getLogger(__name__)
+
 # 与 core.paths / desktop 导入入口保持一致；这里只做快速失败，真正的解码能力由 ffmpeg 决定。
+# `.aif` 是 `.aiff` 的常见同义后缀（AIFF 有大小端两种写法），桌面端文件框两组都列了。
 MEDIA_SUFFIXES = {
     ".mkv", ".mp4", ".mov", ".m4v", ".webm", ".avi", ".ts", ".flv",
     ".wmv", ".mpg", ".mpeg", ".ogv",
-    ".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".aiff",
+    ".wav", ".mp3", ".flac", ".m4a", ".aac", ".ogg", ".opus", ".wma", ".aiff", ".aif",
 }
 
 # Chromium 能直接解的视频容器；其余走代理（阶段 4 接上自动压制）。
 WEB_SAFE_SUFFIXES = {".mp4", ".m4v", ".webm"}
 WEB_SAFE_CODECS = {"h264", "vp8", "vp9", "av1"}
-# 手动导入的代理必须是视频容器；音频文件挂上去只会得到一块黑屏。
+# 手动导入的监看画面：视频容器或一张封面图。
 VIDEO_SUFFIXES = {
     ".mkv", ".mp4", ".mov", ".m4v", ".webm", ".avi", ".ts", ".flv", ".wmv", ".mpg", ".mpeg", ".ogv",
 }
+# 图片不校验可解码性（浏览器会兜底），但校验文件存在与可读。
+VISUAL_VIDEO_SUFFIXES = VIDEO_SUFFIXES
+VISUAL_IMAGE_SUFFIXES = proxy.IMAGE_SUFFIXES
 # 高于这个码率即使容器/编码都能播，拖动也会很卡（典型蓝光 H.264 原盘）。
 # 它不是「能不能播」的判断，而是「要不要建议压一份监看代理」的阈值；界面仍可手动压制。
 HIGH_BITRATE_BPS = 25_000_000
@@ -65,6 +72,9 @@ class MediaInfo:
     color_primaries: str = ""
     is_hdr: bool = False
     hdr_format: str = ""
+    # 全部音轨（E9）：`[{index, codec, lang, title, channels, bitrate}]`。
+    # 单音轨影片界面上不会因此多一行，只有 ≥2 条时才露出「音轨」选择。
+    audio_streams: list = field(default_factory=list)
     has_video: bool = False
     # 是否已经存在压好的 480p 监看代理。由 MediaStore 在探测时刷新。
     proxy_ready: bool = False
@@ -76,6 +86,20 @@ class MediaInfo:
     external_source: Path | None = None
     # 反映「核对台此刻真正在放哪个文件」的绝对路径，供 Finder 定位用。
     monitor_path: str = ""
+    # 「监看画面」的两个正交轴（2026-12-12 重设计）：
+    # `monitor_visual` 决定舞台上是 <video> 还是一张封面图；`monitor_fit` 只管图片怎么摆。
+    # 指针 v2 里持久化，重启后 fit 不丢（v1 指针按后缀推断 visual、fit 缺省 contain）。
+    monitor_visual: str = "video"
+    monitor_fit: str = "contain"
+    # 封面图的**显示**尺寸（已按 EXIF 方向校正）；只在 `monitor_visual == "image"`
+    # 时有值。核对台的画框要按原图比例铺满（D3），导出规划也要用它算偶化尺寸，
+    # 所以后端探测一次、前端直接用，不必等 `<img>` 的 onload。
+    cover_width: int = 0
+    cover_height: int = 0
+    # 磁盘上是否有 480p 缓存代理 + 它多大：即使当前挂着封面图也要能看到
+    # 「已就绪 · 86 MB」，否则用户会以为代理没了。
+    cached_proxy_ready: bool = False
+    cached_proxy_size: int = 0
 
     @property
     def suffix(self) -> str:
@@ -93,6 +117,19 @@ class MediaInfo:
         if self.video_bitrate >= HIGH_BITRATE_BPS:
             return "bitrate"
         return ""
+
+    @property
+    def monitor_label(self) -> str:
+        """顶栏胶囊与面板里的「当前画面」文案：原始画面 / 480p 代理 / 自选视频 / 封面图 / 纯音频。"""
+        if self.monitor_visual == "image":
+            return "封面图"
+        if not self.has_video:
+            return "纯音频"
+        if self.monitor_kind == "external":
+            return "自选视频"
+        if self.monitor_kind == "proxy":
+            return "480p 代理"
+        return "原始画面"
 
     @property
     def needs_proxy(self) -> bool:
@@ -126,6 +163,7 @@ class MediaInfo:
             "color_primaries": self.color_primaries,
             "is_hdr": self.is_hdr,
             "hdr_format": self.hdr_format,
+            "audio_streams": list(self.audio_streams),
             "has_video": self.has_video,
             "needs_proxy": self.needs_proxy,
             "proxy_reason": self.proxy_reason,
@@ -133,6 +171,13 @@ class MediaInfo:
             "proxy_version": self.proxy_version,
             "monitor_path": self.monitor_path or str(self.path),
             "monitor_kind": self.monitor_kind,
+            "monitor_visual": self.monitor_visual,
+            "monitor_fit": self.monitor_fit,
+            "cover_width": self.cover_width,
+            "cover_height": self.cover_height,
+            "monitor_label": self.monitor_label,
+            "cached_proxy_ready": self.cached_proxy_ready,
+            "cached_proxy_size": self.cached_proxy_size,
         }
 
 
@@ -150,8 +195,8 @@ def _ffprobe_json(path: Path) -> dict:
                 "-show_entries",
                 "format=duration,bit_rate:"
                 "stream=codec_type,codec_name,width,height,bit_rate,avg_frame_rate,r_frame_rate,"
-                "pix_fmt,color_space,color_transfer,color_primaries:"
-                "stream_tags=rotate:stream_side_data=rotation",
+                "pix_fmt,color_space,color_transfer,color_primaries,channels:"
+                "stream_tags=rotate,language,title:stream_side_data=rotation",
                 "-of", "json", str(path),
             ],
             timeout=FFPROBE_TIMEOUT_S,
@@ -287,6 +332,7 @@ class MediaStore:
                     info.video_bitrate = 0
             elif kind == "audio" and not info.audio_codec:
                 info.audio_codec = codec
+        info.audio_streams = export_container.collect_audio_streams(data.get("streams") or [])
         if info.video_bitrate <= 0:
             try:
                 info.video_bitrate = int(fmt.get("bit_rate") or 0)
@@ -309,8 +355,8 @@ class MediaStore:
     def proxy_path(self, info: MediaInfo) -> Path | None:
         """监看画面实际要读的文件来源。
 
-        用户指定优先（外部视频 / 原片都算合法），其次才是缓存代理；两者都没有
-        才是 None（前端继续播原片）。指针每次都重读：它是**唯一的**外部视频
+        用户指定优先（外部视频 / 原片 / 封面图都算合法），其次才是缓存代理；两者都
+        没有才是 None（前端继续播原片）。指针每次都重读：它是**唯一的**外部画面
         记录，缓存它会让「清除监看覆盖」永远不生效。
         """
         external = proxy.read_monitor_source(info.path, self._output_dir)
@@ -320,12 +366,40 @@ class MediaStore:
         return self.cached_proxy_path(info)
 
     def _refresh_proxy(self, info: MediaInfo) -> Path | None:
-        """刷新 ``proxy_ready`` / ``proxy_version`` / ``monitor_path``，返回当前来源。
+        """刷新监看画面的全部派生字段，返回当前来源。
 
-        `proxy_version` 取文件大小 + `mtime_ns`：换一份监看视频后前端把它拼到
-        `?proxy=1&v=…` 上，`<video>` 才会真正换源，而不是继续播旧缓存。
+        `proxy_version` 取文件大小 + `mtime_ns`：换一份监看画面后前端把它拼到
+        `?proxy=1&v=…` 上，`<video>` / `<img>` 才会真正换源，而不是继续读旧缓存。
+
+        **`proxy_ready` 的语义扩展为「`?proxy=1` 有内容可读」**（图片也算），
+        所以所有依赖它的判定必须同时看 `monitor_visual`，否则会把封面图
+        当成「代理已就绪」的可播视频（`lib/videoFallback.ts` 已按这条改）。
         """
-        found = self.proxy_path(info)
+        meta = proxy.read_monitor_meta(info.path, self._output_dir)
+        info.external_source = meta["source"] if meta else None
+        info.monitor_visual = meta["visual"] if meta else "video"
+        info.monitor_fit = meta["fit"] if meta else "contain"
+        info.cover_width, info.cover_height = 0, 0
+        if meta is not None and meta["visual"] == "image":
+            try:
+                info.cover_width, info.cover_height = thumbnails.probe_image_size(
+                    meta["source"]
+                )
+            except thumbnails.ThumbnailError as exc:
+                # 图能选中但解不出来（极少见）：画框退回 16:9，前端 onload 再校正。
+                log.info("封面图尺寸探测失败 | %s | %s", meta["source"], exc)
+
+        cached = self.cached_proxy_path(info)
+        info.cached_proxy_ready = cached is not None
+        info.cached_proxy_size = 0
+        if cached is not None:
+            try:
+                info.cached_proxy_size = cached.stat().st_size
+            except OSError:
+                # 文件恰好在这两次 stat 之间被换掉：先报 ready，下一次 describe 会修正。
+                pass
+
+        found = info.external_source if info.external_source is not None else cached
         info.proxy_ready = found is not None
         info.proxy_version = ""
         info.monitor_path = str(found or info.path)
@@ -334,29 +408,41 @@ class MediaStore:
                 stat = found.stat()
                 info.proxy_version = f"{stat.st_size}-{stat.st_mtime_ns}"
             except OSError:
-                # 文件恰好在这两次 stat 之间被换掉：先报 ready，下一次 describe 会修正。
                 pass
         return found
 
-    def attach_proxy(self, media_id: str, source_path: str | Path) -> MediaInfo:
-        """指定核对台的监看画面放哪个文件。
+    def attach_proxy(
+        self,
+        media_id: str,
+        source_path: str | Path,
+        *,
+        fit: str | None = None,
+    ) -> MediaInfo:
+        """指定核对台的监看画面放哪个文件（视频 / 一张封面图）。
 
         **只写指针**（`{stem}.monitor.json`），源文件一个字节都不碰：
-        用户选原片、选代理、选任意本地视频都是合法选择（2026-11-27 用户要求
-        「画面放什么完全由用户决定」）。``?proxy=1`` 与重启后的 导入都会照它读。
+        用户选原片、选代理、选任意本地视频、选一张封面图都是合法选择
+        （2026-11-27 用户要求「画面放什么完全由用户决定」）。
+
+        视频与图片走同一个入口，区别只在指针里的 `visual`（按后缀推断）：
+        图片不解码校验（浏览器兜底），只校验存在与可读。`fit` 只对图片有意义，
+        切换 `[适应 | 铺满]` 时用同一份 `path` 再调一次即可。
         """
         info = self.get(media_id)
         source = Path(source_path).expanduser()
         try:
             source = source.resolve(strict=True)
         except OSError as exc:
-            raise MediaError(f"监看视频不存在：{source_path}") from exc
+            raise MediaError(f"监看画面不存在：{source_path}") from exc
         if not source.is_file():
             raise MediaError(f"不是普通文件：{source}")
-        if source.suffix.lower() not in VIDEO_SUFFIXES:
-            raise MediaError(f"监看视频必须是视频文件：{source.suffix or '（无扩展名）'}")
+        suffix = source.suffix.lower()
+        if suffix not in VISUAL_VIDEO_SUFFIXES and suffix not in VISUAL_IMAGE_SUFFIXES:
+            raise MediaError(
+                f"监看画面必须是视频或图片：{suffix or '（无扩展名）'}"
+            )
         try:
-            proxy.write_monitor_source(info.path, source, self._output_dir)
+            proxy.write_monitor_source(info.path, source, self._output_dir, fit=fit)
         except (OSError, ValueError) as exc:
             raise MediaError(f"切换监看画面失败：{exc}") from exc
         self._refresh_proxy(info)

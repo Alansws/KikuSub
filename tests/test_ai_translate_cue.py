@@ -8,6 +8,7 @@ import pytest
 
 from core import ai_client
 from core import ai_translate_cue as cue
+from core import ai_translate_cue as ai_translate_cue
 
 
 def test_prompt_carries_context_and_existing_translation_but_no_timecode():
@@ -115,3 +116,73 @@ def test_translate_cue_no_think_switch_is_opt_in(monkeypatch):
     assert "/no_think" not in seen[0]
     cue.translate_cue("わかってる？", _config(), dst_lang="zh-Hans", no_think=True)
     assert seen[1].rstrip().endswith("/no_think")
+
+
+# --------------------------------------------------------------------------- 风格校准（2026-12-13 / S-B3）
+
+
+def _style_store(tmp_path, monkeypatch):
+    from core import translation_style as style_store
+
+    path = tmp_path / "style.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "active_profile": "default",
+                "profiles": [
+                    {
+                        "id": "default",
+                        "name": "通用默认",
+                        "description": "",
+                        "max_inject": 12,
+                        "max_pinned": 5,
+                    }
+                ],
+                "examples": [
+                    {
+                        "id": "sty_plain",
+                        "jp": "気持ちいい",
+                        "bad_zh": "爽",
+                        "good_zh": "舒服",
+                    },
+                    {
+                        "id": "sty_far",
+                        "jp": "まったく関係のない台詞",
+                        "bad_zh": "x",
+                        "good_zh": "y",
+                    },
+                ],
+                "term_prefs": [],
+                "film_metrics": [],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("KIKUSUB_STYLE_MEMORY_PATH", str(path))
+    return style_store, path
+
+
+def test_build_style_hint_is_off_by_default(tmp_path, monkeypatch):
+    style_store, _path = _style_store(tmp_path, monkeypatch)
+    block, ids = ai_translate_cue.build_style_hint("気持ちいい")
+    assert block == ""
+    assert ids == []
+
+
+def test_build_style_hint_picks_relevant_example(tmp_path, monkeypatch):
+    style_store, _path = _style_store(tmp_path, monkeypatch)
+    block, ids = ai_translate_cue.build_style_hint("気持ちいい", style_profile="default")
+    assert "気持ちいい" in block
+    assert "舒服" in block
+    assert "sty_plain" in ids
+
+
+def test_build_style_hint_respects_small_budget(tmp_path, monkeypatch):
+    """单句补译跑 2048 context：示范块必须压得住，不能把这一句埋掉。"""
+    style_store, _path = _style_store(tmp_path, monkeypatch)
+    block, _ids = ai_translate_cue.build_style_hint(
+        "気持ちいい まったく関係のない台詞", style_profile="default"
+    )
+    assert len(block) <= ai_translate_cue.MAX_STYLE_CHARS + 200

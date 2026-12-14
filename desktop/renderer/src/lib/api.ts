@@ -10,37 +10,10 @@
 import type { ApplyRangeRequest, ApplyStructureRequest, ChaptersRequest, LocalVisionOcrRequest, RenumberChaptersRequest, SplitChapterRequest } from './api.gen';
 export type { LocalVisionOcrRequest };
 
-export interface MediaInfo {
-  id: string;
-  name: string;
-  path: string;
-  size: number;
-  duration: number;
-  video_codec: string;
-  audio_codec: string;
-  video_width: number;
-  video_height: number;
-  video_bitrate: number;
-  /** 源视频平均帧率；纯音频 / 未知时缺省或 0（前端按 30fps 兜底）。 */
-  video_fps?: number;
-  video_rotation?: number;
-  pix_fmt?: string;
-  color_space?: string;
-  color_transfer?: string;
-  color_primaries?: string;
-  is_hdr?: boolean;
-  hdr_format?: string;
-  has_video: boolean;
-  needs_proxy: boolean;
-  proxy_reason: string;
-  proxy_ready: boolean;
-  /** 代理文件版本（大小 + mtime）；重新导入代理后 URL 会带上它来避开缓存。 */
-  proxy_version?: string;
-  /** 核对台此刻真正在播的文件绝对路径（Finder 定位用）。缺省 = 原片。 */
-  monitor_path?: string;
-  /** 监看来源：`external` 用户指定 / `proxy` 软件压的缓存 / `source` 原片。 */
-  monitor_kind?: 'external' | 'proxy' | 'source';
-}
+// 媒体资源的形状搬进了 `mediaTypes.ts`（红线 11：`api.ts` 有行数预算）。
+// 这里原样再导出，旧的 `import { MediaInfo } from './api'` 保持不变。
+export type { MediaInfo } from './mediaTypes';
+import type { MediaInfo } from './mediaTypes';
 
 export interface EngineInfo {
   key: string;
@@ -410,158 +383,48 @@ export interface FillersPayload {
   redacted?: boolean;
 }
 
-// ---- 翻译风格记忆库 --------------------------------------------------------
 
-export interface StyleExample {
-  id: string;
-  profile: string;
-  jp: string;
-  bad_zh: string;
-  good_zh: string;
-  reason: string;
-  terms: string[];
-  pinned: boolean;
-  source: string;
-  used_count: number;
-  created_at: number;
-  updated_at: number;
-}
+export type {
+  StyleCandidate,
+  StyleCandidatesPayload,
+  StyleExample,
+  StyleFilmMetric,
+  StyleMemoryPayload,
+  StylePreview,
+  StyleProfile,
+  StyleStats,
+  StyleTermPref,
+} from './styleMemoryApi';
 
-export interface StyleProfile {
-  id: string;
-  name: string;
-  description: string;
-  max_inject: number;
-  max_pinned: number;
-}
-
-export interface StyleTermPref {
-  id: string;
-  profile: string;
-  jp: string;
-  prefer: string;
-  avoid: string[];
-  updated_at: number;
-}
-
-export interface StyleFilmMetric {
-  media_key: string;
-  media_name: string;
-  profile: string;
-  total_cues: number;
-  ai_accepted_as_is: number;
-  human_edited: number;
-  pass_rate: number;
-  recorded_at: number;
-}
-
-export interface StyleStats {
-  examples: number;
-  pinned: number;
-  term_prefs: number;
-  profiles: number;
-  films: number;
-  avg_pass_rate: number;
-  recent_pass_rates: { media_name: string; pass_rate: number; recorded_at: number }[];
-}
-
-export interface StyleMemoryPayload {
-  version: number;
-  active_profile: string;
-  profiles: StyleProfile[];
-  examples: StyleExample[];
-  term_prefs: StyleTermPref[];
-  film_metrics: StyleFilmMetric[];
-  stats: StyleStats;
-  sensitive: boolean;
-}
-
-export interface StyleCandidate {
-  index: number;
-  jp: string;
-  bad_zh: string;
-  good_zh: string;
-  score: number;
-}
-
-export interface StyleCandidatesPayload {
-  lang: string;
-  candidates: StyleCandidate[];
-  total: number;
-  with_ai: number;
-  accepted: number;
-  edited: number;
-  pass_rate: number;
-  media_key: string;
-  media_name: string;
-}
-
-export interface StylePreview {
-  profile: string;
-  count: number;
-  pinned: number;
-  dynamic: number;
-  term_prefs: number;
-  chars: number;
-  items: { id: string; jp: string; pinned: boolean }[];
-}
+export type { StyleReq } from './styleMemoryApi';
 
 // ---- 个人词库（跨片，`/api/lexicon*`）-----------------------------------------
 
 /** 一张个人词库卡（跨片知识：错写 / 语块 / 专名都能记在一张卡上）。 */
-export interface LexiconCard {
-  id: string;
-  /** 正确写法。 */
-  term: string;
-  /** 假名；空时由后端用罗马音自动补。 */
-  reading: string;
-  romaji: string;
-  meaning: string;
-  /** 惯用译法（「提示」不是「法条」，与本片词表的 dst 不是一回事）。 */
-  preferred_zh: string;
-  /** 错写形态数组；匹配时每一项都做假名折叠。 */
-  wrong_forms: string[];
-  kind: 'mishearing' | 'chunk' | 'term';
-  tags: string[];
-  examples: { jp: string; zh: string; source: string }[];
-  note: string;
-  created_at: number;
-  updated_at: number;
-  /** 速查 / 匹配命中次数（只在内存累加，随下一次真实写盘合并）。 */
-  hits: number;
-}
+import { lexiconApi } from './lexiconApi'; import { exportControlApi, exportPresetsApi } from './exportPresetsApi';
+import { styleMemoryApi } from './styleMemoryApi'; import { mediaCoverApi } from './mediaCoverApi';
+import type {
+  LexiconCard,
+  LexiconExample,
+  LexiconFamily,
+  LexiconNearForm,
+  LexiconPayload,
+  LexiconSaveResult,
+  LexiconStats,
+} from './lexiconApi';
 
-/** 词库统计（页头统计条与 `GET /api/lexicon` 共用一份口径）。 */
-export interface LexiconStats {
-  total: number;
-  with_meaning: number;
-  missing_meaning: number;
-  added_7d: number;
-  added_30d: number;
-  sources_count: number;
-  top_sources: { source: string; count: number }[];
-}
-
-export interface LexiconPayload {
-  cards: LexiconCard[];
-  count: number;
-  stats?: LexiconStats;
-  fillers: { extra: string[]; muted: string[] };
-  limits: { max_cards: number; max_prompt_hits: number; min_match_len: number };
-  sensitive: boolean;
-  redacted: boolean;
-}
+export type {
+  LexiconCard,
+  LexiconExample,
+  LexiconNearForm,
+  LexiconFamily,
+  LexiconPayload,
+  LexiconSaveResult,
+  LexiconStats,
+};
 
 /** `/api/lexicon/match` 的一项：命中项带「实际命中的形态」与「本批出现几次」。 */
-export interface LexiconMatchItem {
-  id: string;
-  term: string;
-  matched: string;
-  kind: LexiconCard['kind'];
-  count: number;
-  /** sensitive 模式下服务端会去掉这个字段。 */
-  preferred_zh?: string;
-}
+export type { LexiconMatchItem } from './lexiconApi';
 
 /** 历史时间线上的一步。past=可点回去；current=当前状态；undone=可重做。 */
 export interface CueHistoryItem {
@@ -879,8 +742,16 @@ export interface DualStats {
   b_count: number;
   /** 被 ``ignore_punct`` 忽略的「仅标点 / 空白不同」行数（解释性统计）。 */
   punct_only: number;
-  /** 侧栏徽标只统计 ~（文本不同）条数；`ignore_punct` 下已排除仅标点差异。 */
+  /**
+   * 侧栏徽标 = **待复核的分歧区段数**（2026-12-12 改口径）。
+   *
+   * 不是差异行数：同一处断句漂移会在对齐里连续拉开十几行，按行数会把一处
+   * 问题数成十几个。区段把首尾相接（间隔 ≤2s）的分歧并成一处，相似度 ≥0.85
+   * 的近似句与一两个字的拟声不占名额。行数仍在 diff / only_a / only_b 里。
+   */
   badge: number;
+  /** 上面那些区段里一共多少个分歧行（解释「平均一处几行」，不参与徽标）。 */
+  block_rows: number;
 }
 
 export interface DualScopeOption {
@@ -1073,7 +944,7 @@ export interface ReshapePromptPayload {
 export interface JobSnapshot {
   id: string;
   kind: string;
-  status: 'queued' | 'running' | 'cancelling' | 'done' | 'error' | 'cancelled';
+  status: 'queued' | 'running' | 'paused' | 'cancelling' | 'done' | 'error' | 'cancelled';
   ratio: number;
   percent: number;
   stage: string;
@@ -1365,50 +1236,16 @@ export async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
-export interface LocalVisionOcrSegment {
-  start: number;
-  end: number;
-  start_tc: string;
-  end_tc: string;
-  range_tc: string;
-  text_kind: 'title_card' | 'notice' | 'hardsub' | 'sign' | 'none';
-  language: string;
-  char_count: number;
-  line_count: number;
-  confidence: number;
-  applied?: boolean;
-  cue_index?: number | null;
-  text?: string;
-  lines?: string[];
-}
-
-export interface LocalVisionOcrResponse {
-  start: number;
-  end: number;
-  start_tc: string;
-  end_tc: string;
-  range_tc: string;
-  mode: string;
-  thumbnails_sampled: number;
-  candidates_detected: number;
-  candidates_checked: number;
-  vlm_calls: number;
-  skipped_collisions: number;
-  found: number;
-  inserted: number;
-  applied: boolean;
-  handoff_resolved: number;
-  handoff_resolved_ids: string[];
-  segments: LocalVisionOcrSegment[];
-  sensitive: boolean;
-  redacted: boolean;
-  model: string;
-  trace_html: string;
-  elapsed_ms: number;
-  cue_count: number;
-}
+// 画面文字提取的类型搬进 `visionOcrTypes.ts`（红线 11：`api.ts` 有行数预算）。
+// 这里原样再导出，旧的 `import type { LocalVisionOcrResponse } from './api'` 保持不变。
+export type { LocalVisionOcrSegment, LocalVisionOcrResponse } from './visionOcrTypes';
+import type { LocalVisionOcrResponse } from './visionOcrTypes';
 
 export const api = {
+  // 风格记忆库与个人词库的方法整块在各自的 `lib/*Api.ts`（红线 11：本文件顶在预算上）。
+  ...styleMemoryApi(req),
+  ...lexiconApi(req), ...exportPresetsApi(req), ...exportControlApi(req), ...mediaCoverApi(req),
+
   health: () => req<{ ok: boolean; version: string }>('/api/health'),
 
   config: () =>
@@ -1431,11 +1268,14 @@ export const api = {
 
   getMedia: (id: string) => req<MediaInfo>(`/api/media/${id}`),
 
-  /** 指定核对台监看画面放哪个文件（代理 / 原片 / 任意本地视频），只记指针。 */
-  attachProxy: (mediaId: string, path: string) =>
+  /**
+   * 指定核对台监看画面放哪个文件（代理 / 原片 / 自选视频 / 封面图），只记指针。
+   * `fit` 只对封面图有意义：切换 [适应 | 铺满] 时用同一份 path 再调一次即可。
+   */
+  attachProxy: (mediaId: string, path: string, fit?: 'contain' | 'cover') =>
     req<MediaInfo>(`/api/media/${mediaId}/proxy`, {
       method: 'POST',
-      body: JSON.stringify({ path }),
+      body: JSON.stringify(fit ? { path, fit } : { path }),
     }),
 
   /** 丢掉「监看覆盖」，回到缓存代理 / 原片。只删指针，不碰任何视频文件。 */
@@ -2254,10 +2094,11 @@ export const api = {
       resolved: number;
     }>(`/api/handoff?only_resolved=${onlyResolved ? '1' : '0'}`, { method: 'DELETE' }),
 
-  localVisionOcr: (body: LocalVisionOcrRequest) =>
+  localVisionOcr: (body: LocalVisionOcrRequest, signal?: AbortSignal) =>
     req<LocalVisionOcrResponse>('/api/ai/local-vision/ocr', {
       method: 'POST',
       body: JSON.stringify(body),
+      ...(signal ? { signal } : {}),
     }),
 
   createHandoffsBatch: (
@@ -2803,14 +2644,32 @@ export const api = {
       media_path: string;
     }>('/api/glossary'),
 
-  saveGlossary: (entries: { src: string; dst: string; note?: string }[]) =>
+  // 专名巡检 / 发现（2026-12-13 Q1-S3）：形状与实现在 `lib/glossaryApi.ts`，
+  // 这里只做薄转发，保住 `api.ts` 的行数预算（红线 11）。
+  glossaryScan: (body: Record<string, unknown>) =>
+    req<Record<string, unknown>>('/api/glossary/scan', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  /**
+   * 保存专名词表。**两种形状都收**（2026-12-13 Q1-S3）：
+   * v2 实体卡 `{ entities, scope }`，或 v1 条目数组 `[{src, dst}]`。
+   * 形状不同、落点相同——服务端折成实体卡再落盘，所以这里不做任何转换。
+   */
+  saveGlossary: (
+    body:
+      | { src: string; dst: string; note?: string }[]
+      | { entities: unknown[]; scope?: string },
+  ) =>
     req<{
+      entities: { id: string; canonical: string; aliases: string[] }[];
       entries: { src: string; dst: string; note: string }[];
       count: number;
+      scope: string;
       media_path: string;
     }>('/api/glossary', {
       method: 'POST',
-      body: JSON.stringify({ entries }),
+      body: JSON.stringify(Array.isArray(body) ? { entries: body } : body),
     }),
 
   // ---- 句首语气词清理与用户词表 ---------------------------------------------
@@ -2846,211 +2705,6 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
-  // ---- 个人词库 -------------------------------------------------------------
-  /** 全量卡片（≤5000，不分页）+ 句首词表两段 + 位置上限。 */
-  lexicon: () => req<LexiconPayload>('/api/lexicon'),
-
-  /** 新增或按 `id` / 同 `term` 更新一张卡（`reading` 空时后端用罗马音自动补）。 */
-  saveLexiconCard: (card: Partial<LexiconCard>) =>
-    req<{ ok: boolean; card: LexiconCard; count: number }>('/api/lexicon/cards', {
-      method: 'POST',
-      body: JSON.stringify({ card }),
-    }),
-
-  /** 批量 upsert（走一次读写；返回张数，不回卡片）。 */
-  saveLexiconCards: (cards: Partial<LexiconCard>[]) =>
-    req<{ ok: boolean; count: number; written: number }>('/api/lexicon/cards', {
-      method: 'POST',
-      body: JSON.stringify({ cards }),
-    }),
-
-  deleteLexiconCard: (id: string) =>
-    req<{ ok: boolean; deleted: string; count: number }>(
-      `/api/lexicon/cards/${encodeURIComponent(id)}`,
-      { method: 'DELETE' },
-    ),
-
-  /**
-   * 导入：`payload`（JSON 数组 / `{cards}`）或 `text`（Tab 分隔纯文本）。
-   *
-   * `mode` 两档：`merge`（界面默认，并入现有词库）/ `replace`（整表替换，恢复备份）。
-   */
-  importLexicon: (body: {
-    payload?: unknown;
-    text?: string;
-    mode?: 'merge' | 'replace';
-  }) =>
-    req<{ imported: number; skipped: number; count: number; mode: string }>('/api/lexicon/import', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-
-  /**
-   * 导出到**文件**：响应里只有路径 / 条数 / 字节数，没有词条正文。
-   * `out` 必须是绝对路径（原生保存对话框给的那个）。
-   */
-  exportLexicon: (body: { format: 'json' | 'csv' | 'md'; out: string }) => {
-    const params = new URLSearchParams({ format: body.format, out: body.out });
-    return req<{
-      path: string;
-      format: string;
-      count: number;
-      bytes: number;
-      sensitive: boolean;
-      redacted: boolean;
-    }>(`/api/lexicon/export?${params.toString()}`);
-  },
-
-  /** 人用的搜索（多字段子串、长尾）：规则只在 `core/lexicon.py`。 */
-  searchLexicon: (body: {
-    query: string;
-    kind?: string;
-    tags?: string[];
-    limit?: number;
-    sort?: 'updated_desc' | 'created_desc' | 'romaji_asc' | 'missing_meaning_first';
-  }) =>
-    req<{ items: LexiconCard[]; total: number; query: string; sort?: string }>(
-      '/api/lexicon/search',
-      { method: 'POST', body: JSON.stringify(body) },
-    ),
-
-  /** 词条 → 罗马音（纯本地、无状态、不写盘；带汉字走 macOS 系统分词器）。 */
-  lexiconRomaji: (term: string) =>
-    req<{ term: string; romaji: string; source: string }>('/api/lexicon/romaji', {
-      method: 'POST',
-      body: JSON.stringify({ term }),
-    }),
-
-  /** 一键补齐历史词条的空白罗马音（只补空字段）。 */
-  lexiconBackfillRomaji: () =>
-    req<{ ok: boolean; updated: number; total: number; missing: number }>(
-      '/api/lexicon/backfill-romaji',
-      { method: 'POST' },
-    ),
-
-  /**
-   * AI 补全：给一个词条，回建议的读音 / 罗马音 / 释义（**只回建议，不落盘**）。
-   *
-   * 三条口径：①敏感模式下服务端只许发往本机回环地址，云端会被 422 `remote_blocked`
-   * 挡在发请求之前；②失败回 `{code, message}` 的结构化 detail，界面按 `code` 给
-   * 文案；③返回里的 `saved` 恒为 false —— 填进表单等用户核对。
-   */
-  autofillLexicon: (body: { term: string; example_jp?: string; kind?: string; key?: string }) =>
-    req<{
-      ok: boolean;
-      reading: string;
-      romaji: string;
-      meaning: string;
-      term: string;
-      sensitive: boolean;
-      saved: boolean;
-    }>('/api/lexicon/autofill', {
-      method: 'POST',
-      body: JSON.stringify({ term: body.term, example_jp: body.example_jp ?? '', kind: body.kind ?? 'mishearing' }),
-      headers: body.key ? { 'X-AI-Key': body.key } : {},
-    }),
-
-  /** 按当前批次字幕预匹配（只认 `term` 与 `wrong_forms`）。 */
-  matchLexicon: (body: { texts: string[]; limit?: number }) =>
-    req<{ items: LexiconMatchItem[]; count: number; total: number; sensitive?: boolean }>(
-      '/api/lexicon/match',
-      { method: 'POST', body: JSON.stringify(body) },
-    ),
-
-  // ---- 翻译风格记忆库（对比三元组 / 词偏好 / 通过率）----------------------
-  styleMemory: () => req<StyleMemoryPayload>('/api/style-memory'),
-
-  saveStyleExample: (card: Partial<StyleExample>) =>
-    req<{ ok: boolean; action: 'created' | 'updated'; example: StyleExample | null; stats: StyleStats }>(
-      '/api/style-memory/examples',
-      { method: 'POST', body: JSON.stringify({ card }) },
-    ),
-
-  deleteStyleExample: (id: string) =>
-    req<{ ok: boolean; deleted: string; stats: StyleStats }>(
-      `/api/style-memory/examples/${encodeURIComponent(id)}`,
-      { method: 'DELETE' },
-    ),
-
-  pinStyleExample: (id: string, pinned: boolean) =>
-    req<{ ok: boolean; stats: StyleStats; count: number }>(
-      `/api/style-memory/examples/${encodeURIComponent(id)}/pin`,
-      { method: 'POST', body: JSON.stringify({ pinned }) },
-    ),
-
-  importStyleTriplets: (body: { text?: string; rows?: Record<string, unknown>[]; profile?: string }) =>
-    req<{ imported: number; skipped: number; count: number; stats: StyleStats }>(
-      '/api/style-memory/import',
-      { method: 'POST', body: JSON.stringify(body) },
-    ),
-
-  saveStyleProfile: (body: {
-    id?: string;
-    name: string;
-    description?: string;
-    max_inject?: number;
-    max_pinned?: number;
-  }) =>
-    req<{ ok: boolean; profiles: StyleProfile[]; stats: StyleStats }>(
-      '/api/style-memory/profiles',
-      { method: 'POST', body: JSON.stringify(body) },
-    ),
-
-  deleteStyleProfile: (id: string) =>
-    req<{ ok: boolean; profiles: StyleProfile[]; stats: StyleStats }>(
-      `/api/style-memory/profiles/${encodeURIComponent(id)}`,
-      { method: 'DELETE' },
-    ),
-
-  saveStyleTermPref: (body: { id?: string; profile?: string; jp: string; prefer: string; avoid?: string[] }) =>
-    req<{ ok: boolean; term_prefs: StyleTermPref[]; stats: StyleStats }>(
-      '/api/style-memory/term-prefs',
-      { method: 'POST', body: JSON.stringify(body) },
-    ),
-
-  deleteStyleTermPref: (id: string) =>
-    req<{ ok: boolean; term_prefs: StyleTermPref[]; stats: StyleStats }>(
-      `/api/style-memory/term-prefs/${encodeURIComponent(id)}`,
-      { method: 'DELETE' },
-    ),
-
-  styleCandidates: (lang?: string) =>
-    req<StyleCandidatesPayload>(
-      `/api/style-memory/candidates${lang ? `?lang=${encodeURIComponent(lang)}` : ''}`,
-    ),
-
-  stylePreviewMatch: (body: { profile?: string; from_index?: number; to_index?: number }) =>
-    req<{ preview: StylePreview; block: string }>('/api/style-memory/preview-match', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-
-  styleDistillPrompt: (body: { profile?: string; base_prompt?: string }) =>
-    req<{ prompt: string; count: number; profile: string }>('/api/style-memory/distill-prompt', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-
-  styleFilmMetrics: (body: {
-    media_key?: string;
-    media_name?: string;
-    profile?: string;
-    total_cues: number;
-    ai_accepted_as_is: number;
-  }) =>
-    req<{ ok: boolean; stats: StyleStats }>('/api/style-memory/film-metrics', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-
-  exportStyleMemory: (body: { format: 'json' | 'tsv' | 'md'; out: string }) => {
-    const params = new URLSearchParams({ format: body.format, out: body.out });
-    return req<{ path: string; format: string; count: number; bytes: number }>(
-      `/api/style-memory/export?${params.toString()}`,
-    );
-  },
-
-  // ---- 工作区实时同步与安全模式 ---------------------------------------------
   workspaceStatus: (opts?: { timelineLimit?: number; timelineSince?: number | null }) => {
     const params = new URLSearchParams();
     if (opts?.timelineLimit) params.set('timeline_limit', String(opts.timelineLimit));

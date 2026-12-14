@@ -10,7 +10,7 @@
   import '../components/ai/ai-workbench.css';
   import { app, focusRange, jumpToCue, setView, toast } from '../lib/store.svelte';
   import { chooseTarget } from '../lib/transcribeTask.svelte';
-  import { mediaUrl } from '../lib/api';
+  import { monitorSrc } from '../lib/monitorSource';
   import { confirmSheet } from '../lib/confirmSheet.svelte';
   import { mediaUnplayable } from '../lib/videoFallback';
   import {
@@ -51,7 +51,7 @@
   let listEl = $state<HTMLDivElement | null>(null);
 
   const mediaSrc = $derived(
-    app.media ? mediaUrl(app.media.id, Boolean(app.media.proxy_ready), app.media.proxy_version) : '',
+    monitorSrc(app.media),
   );
 
   const stats = $derived(dual.stats);
@@ -450,6 +450,13 @@
                 <span class="chip only-a">− 仅 A <b>{stats?.only_a ?? 0}</b></span>
                 <span class="chip only-b">+ 仅 B <b>{stats?.only_b ?? 0}</b></span>
               </div>
+              <p class="stats-note">
+                侧栏数字是<b>待复核区段</b>
+                <b class="block-count">{stats?.badge ?? 0}</b>
+                段 —— 上面四项合计
+                <b>{diffTotal}</b>
+                行，首尾相接（间隔 ≤2 秒）的分歧并成一段，相似度 ≥85% 的措辞微调与一两字的语气词不计。
+              </p>
             </div>
           </div>
         {/snippet}
@@ -813,6 +820,22 @@
   .chip.diff b { color: var(--warn); }
   .chip.only-a b { color: var(--danger); }
   .chip.only-b b { color: var(--accent-text); }
+
+  /* 统计口径脚注：把「行数」与「区段数」两个口径摆在一起，避免读成互相矛盾的两个数。 */
+  .stats-note {
+    margin: var(--sp-2) 0 0;
+    font-size: 11px;
+    line-height: 1.6;
+    color: var(--ink-3);
+  }
+  .stats-note b {
+    font-weight: 600;
+    color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
+  }
+  .stats-note b.block-count {
+    color: var(--accent-text);
+  }
 
   .scope-chip {
     font-size: 10.5px;

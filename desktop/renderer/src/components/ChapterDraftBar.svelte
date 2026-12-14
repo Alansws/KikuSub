@@ -9,6 +9,7 @@
   import Icon from './Icon.svelte';
   import { FloatingPill, MacButton } from './ui';
   import {
+    addPointAtPlayhead,
     cancelChapterDraft,
     chapters,
     saveChapterDraft,
@@ -74,6 +75,16 @@
       />
 
       <div class="draft-btns">
+        <MacButton
+          variant="ghost"
+          size="sm"
+          class="hud-btn"
+          disabled={chapters.saving}
+          onclick={() => void addPointAtPlayhead()}
+          title="在播放头插一个时刻点（M）：不中断当前草稿，拖进度条中途也能随手打点"
+        >
+          + 时刻点 <kbd>M</kbd>
+        </MacButton>
         <MacButton
           variant="ghost"
           size="sm"

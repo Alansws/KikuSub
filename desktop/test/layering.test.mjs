@@ -44,6 +44,13 @@ const EXPORT_WRITERS = new Set([
   // 进导出页时的默认值回填（目录 / 语种 / 字幕轨）：**刻意不进历史**，
   // 否则每进一次导出页就往 50 步撤销栈里塞 2–3 条假记录（D-1 §7 纠偏 1）。
   'lib/exportDefaults.svelte.ts',
+  // 套用导出预设（2026-12-13 E4）：整包写入必须在**一次** `editExportUi` 里完成，
+  // 否则点一次预设会往 50 步撤销栈压 6–8 条记录。写入只发生在回调内，与
+  // `exportRateControl.svelte.ts` 同构。
+  'lib/exportPresetState.svelte.ts',
+  // 输出文件名 setter（2026-12-13 E5）：同样只在 `editExportUi` 回调里写
+  // `exporter.outputName`，连续打字由合并窗口压成一条历史。
+  'lib/exportFilenameState.svelte.ts',
 ]);
 
 const SOURCE_RE = /\.(ts|svelte|js)$/;

@@ -307,7 +307,7 @@ const EVAL = String.raw`
       await waitFor(() => document.querySelector('.ai-polish-page'));
       await sleep(300);
       [...document.querySelectorAll('.ai-polish-page .mode-row .ui-seg-item')]
-        .find((el) => text(el).includes('重排断句'))
+        .find((el) => text(el).includes('重排润色'))
         ?.click();
       await waitFor(() => document.querySelector('.reshape'));
       await sleep(1200);

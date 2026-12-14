@@ -73,6 +73,7 @@ def _checked_docs() -> list[Path]:
     """
     docs = [AGENTS, README]
     docs += sorted((DOCS / "contracts").glob("*.md"))
+    docs += sorted((DOCS / "contracts" / "review").glob("*.md"))
     docs += [DOCS / name for name in ("release.md", "review.md", "backlog.md")]
     docs += sorted((DOCS / "templates").glob("*.md"))
     return [p for p in docs if p.exists()]
@@ -198,12 +199,39 @@ def test_agents_md_stays_an_index():
 # 数值口径：`len(text.encode("utf-8"))`，与 AGENTS.md 那条一致。
 
 # 维护方式：每压完一份就把它的实测值（+少量余量）登记进来，只许下调。
+# 例外（唯一一次上调，2026-12-12）：review-console §0 新增第 11 条「试听重复触发必须重播 /
+# `play.playing` 只是镜像」——两条用户报障换来的不可退让事实，压到 0.5 KB 后仍差 501 字节；
+# 再压就得删旧条文，代价比这 0.6 KB 大。实测 162_501，登记 162_600。
 DOC_SIZE_BUDGET = {
     "AGENTS.md": 14_400,
     "DESIGN.md": 20_000,
     "tools/shots/README.md": 16_000,
-    "docs/contracts/review-console.md": 162_000,
-    "docs/contracts/ai-proposal.md": 68_000,
+    # 2026-12-13（Q1-S1/S3）：词表升 v2 实体卡，两条通道口径必须落在契约里——
+    #   `review-console` 加一行「抽屉是非模态布局列、打开即让宽」的三库边界，
+    #   `ai-proposal` 加 §3.6「asr 只送 canonical / translate 带别名 / polish 禁中文」
+    #   的通道表。两条都是「改这三条通道前不知道就会踩」的（v1 正是把中文写进日语轨
+    #   才毁稿），压不进测试名里。已按该节口径再压到极限：实测 162_658 / 68_439，
+    #   登记值 + 约 100 字节余量。
+    # 2026-12-13（Q3-S1/S3）：review-console §0 新增第 12 条 Audio-First 播放红线
+    #   （回前台/纯音频/封面/关画面/失焦禁写 currentTime 与 load()、播放期关后台节流、
+    #   {@attach bindVideo} 整体 untrack）及 §8 作废旧微 seek 决定，均为真实生产事故
+    #   换来的不可退让不变量，压不进测试名。实测 163_610，登记 163_700（+90 字节余量）。
+    # 2026-12-14（删句步进 / 风格库 T2–T5）：新增两条——①「删一句后按 ↓ 必须落到顶上来的
+    #   下一句」（旧实现把 selected 设成下一句却不 seek，↓ 又走 selected+1，固定跳过一句）；
+    #   ② 风格库四条不可退让（分组严格隔离 / 收割全量且一次写盘 / 复制与粘贴互逆 /
+    #   撤销栈独立于 Session.history）。四条都是「改这块之前不知道就会踩」的口径，
+    #   压不进测试名（测试只锁行为，锁不住「为什么不能并进 Session.history」）。
+    #   已压到 1–3 行一条；实测 165_551，登记值 + 约 150 字节余量。
+    # 2026-12-14（T4 契约拆分）：§1–§5 拆到 `contracts/review/` 五份子契约，
+    #   索引只保留 §0 不可退让事实表 + §6–§8。实测索引 11_492、子契约见下；
+    #   总字节不变（零丢失），单份读取成本从 ~50k tokens 降到 ~3k–8k。
+    "docs/contracts/review-console.md": 11_600,
+    "docs/contracts/review/playback-timeline.md": 57_400,
+    "docs/contracts/review/editing-history.md": 44_650,
+    "docs/contracts/review/qa-and-assist.md": 29_300,
+    "docs/contracts/review/shell-and-theme.md": 17_800,
+    "docs/contracts/review/lexicon-and-style.md": 8_700,
+    "docs/contracts/ai-proposal.md": 68_540,
     # 2026-12-12（Wave 4）：新增「字体内核与逐字回退」一节（§3.8.2.4）。那 5 条
     #   不变量都是「改之前不知道就会踩」的（FreeType 不做逐字回退 / 禁止 fontTools /
     #   整行统一基线 / 两遍绘制 / ASS 的 Default 要换安全字体），无法再压进测试名里。
@@ -213,13 +241,31 @@ DOC_SIZE_BUDGET = {
     #   VT 的 spatial_aq/cabac/main10、零拷贝为什么不能带 -color_*。这些全是「改之前
     #   不知道就会踩」的不变量（旧曲线/旧 -prio_speed 都出过用户可见事故），
     #   实测 49_006，按「实测值 + 约 50 字节余量」登记。其余条目不动。
-    "docs/contracts/export-and-prompt.md": 49_060,
+    # 2026-12-13（导出体验对标 HandBrake，E1–E9）：新增 §3.8.2.5 一段不变量——
+    #   进度数学只有一份 / 任务条恒 64px 两行 / Dock 无窗口 no-op 且终态复位 /
+    #   暂停必须先 SIGCONT 再 terminate / 预设一步历史 / 文件名预览与落盘同一实现 /
+    #   真实管线必须回显 / 改帧率必关零拷贝 / MKV 才封 ASS。这九条每一条都对应一次
+    #   用户可见事故的形态，无法压进测试名里；实测 51_131，按「实测值 + 约 70 字节
+    #   余量」登记。上一轮 49_060 的余量本来只剩 ~50 字节，压不进去。
+    # 2026-12-14（P1/P2/P6/P7）：新增四条「改之前不知道就会踩」的不变量——
+    #   ① 图层高度必须除以 `sprite_scale`（漏除＝2:1 压扁字幕，实测墨迹比 6.18→12.73）；
+    #   ② 进度必须补发 100%（整型 pct 封顶 99 → 界面永远 98.11%）；
+    #   ③ Dock 底图三级兜底（打包版 build/ 不进 bundle）与按 holdingSource 收尾；
+    #   ④ 批量绑封面端点 `POST /api/media/cover` 的 include_siblings 边界。
+    #   四条都已压到 1–3 行，再压只能删旧条文；实测 53_312，登记值 + 约 90 字节余量。
+    "docs/contracts/export-and-prompt.md": 53_400,
     # 2026-12-12（内存生命周期 P0）：退出序列新增「flush → 卸载本机 LM Studio 模型 →
     #   stopSidecarAndWait → 删临时文件」与「1.5s 无 ACK 兜底 / 双击 ⌘Q 强制退」。
     #   这四条是**改退出代码前不知道就会踩**的不变量（顺序颠倒＝刷盘请求打向已死端口；
     #   不等进程树＝孤儿 sidecar 占几 GB），无法压进测试名里。实测 27_195，按实测值
     #   + 约 100 字节余量登记。
-    "docs/contracts/desktop-lifecycle.md": 27_300,
+    # 2026-12-12（问题四 C5）：新增「退出前清理：三层存储治理」——默认策略表（当前影片
+    #   代理保留 / 无快照碎片保留 / 未知一律保留）、`quitCleanup` 四档策略与 `auto-default`
+    #   为什么必需、`quit:prompt` 与 `quit:get` 必须同口径、`window:set-media` 这条新通道、
+    #   以及「裸调 audio_cache.prune(0) 会打到真实 CACHE_DIR」这条会**删掉用户数据**的红线。
+    #   全部是「改之前不知道就会踩」的不变量，压不进测试名。实测 30_518，按实测值 + 约
+    #   100 字节余量登记（原 27_300 是按旧的两类清单定的）。
+    "docs/contracts/desktop-lifecycle.md": 30_700,
     "docs/contracts/params-and-presets.md": 19_000,
     # 2026-12-12（内存生命周期 P0/P1/P2）：新增「内存生命周期专项」——六条必须一直成立的
     #   释放/`$effect` 纪律（清理不许 import torch / 共享缓存收口 / 冷启动不预热 /
@@ -274,12 +320,13 @@ def test_contract_history_limit_matches_code():
     limit = match.group(1)
 
     console = (DOCS / "contracts" / "review-console.md").read_text(encoding="utf-8")
+    editing = (DOCS / "contracts" / "review" / "editing-history.md").read_text(encoding="utf-8")
     # 两处会误导实现的表述：红线表里的「≤N 步」与正文里的「**N 步统一工作区历史**」
     assert f"≤{limit} 步" in console, (
         f"review-console.md 的红线表没有写「≤{limit} 步」（代码 HISTORY_LIMIT={limit}）。\n"
         "改常量就得同步契约，否则下一个人照文档实现会写错上限。"
     )
-    assert f"**{limit} 步统一工作区历史**" in console, (
-        f"review-console.md §3.4.2 的标题不是「**{limit} 步统一工作区历史**」"
+    assert f"**{limit} 步统一工作区历史**" in editing, (
+        f"review/editing-history.md §3.4.2 的标题不是「**{limit} 步统一工作区历史**」"
         f"（代码 HISTORY_LIMIT={limit}）"
     )

@@ -302,14 +302,27 @@ const EVAL = String.raw`
     // 桥是 contextBridge 暴露的只读对象：换不掉就**绝不点**导入（会弹原生文件框，
     // 违反无窗口铁律）。这条链路的产品行为由 Python 接口测试守着。
     if (bridgeStub) {
+      // 2026-12-12（问题三 B）：⋯ 菜单的四项收敛成一项「监看画面」，
+      // 选文件 / 在访达中显示 / 回到自动监看都搬进了 MonitorSourcePanel（ModalSheet）。
+      document.querySelector('.more')?.click();
+      await sleep(200);
       [...document.querySelectorAll('.more-menu .menu-item')]
-        .find((n) => n.textContent.includes('导入代理'))
+        .find((n) => n.textContent.includes('监看画面'))
         ?.click();
+      await sleep(400);
+      const sheetOpt = (text) =>
+        [...document.querySelectorAll('.ui-sheet .ms-opt')].find((n) =>
+          n.textContent.includes(text),
+        );
+      sheetOpt('自选视频')?.click();
       await sleep(1500);
       monitorLabel = document.querySelector('.proxy-state')?.textContent.trim() ?? '';
       monitorTitle = document.querySelector('.proxy-state')?.getAttribute('title') ?? '';
-      // 2026-12（§1.2 方案 A）：顶栏 `.proxy-state` 已改成**纯只读 Badge**，
-      // 「在访达中显示」搬到 `⋯` 菜单里。这里改为点菜单项 —— 顺带守住
+      // 面板还开着：先关掉再走后面的菜单动作（Esc 由 ModalSheet 自己吃）。
+      document.querySelector('.ui-sheet-close')?.click();
+      await sleep(250);
+      // 2026-12（§1.2 方案 A）：顶栏 .proxy-state 已改成**纯只读 Badge**，
+      // 「在访达中显示」搬到监看画面面板里。这里改为点面板按钮 —— 顺带守住
       // 「胶囊不再有隐藏点击」这条新契约（见下方 check）。
       capsuleRevealed = (() => {
         document.querySelector('.proxy-state')?.click();
@@ -318,20 +331,28 @@ const EVAL = String.raw`
       document.querySelector('.more')?.click();
       await sleep(200);
       [...document.querySelectorAll('.more-menu .menu-item')]
+        .find((n) => n.textContent.includes('监看画面'))
+        ?.click();
+      await sleep(400);
+      [
+        ...document.querySelectorAll('.ui-sheet .ms-actions button, .ui-sheet .ms-actions .ui-btn'),
+      ]
         .find((n) => n.textContent.includes('在访达中显示'))
         ?.click();
-      await sleep(300);
+      await sleep(400);
       revealed.push(...revealCalls);
-      document.querySelector('.more')?.click();
-      await sleep(200);
-      monitorMenu2 = [...document.querySelectorAll('.more-menu .menu-item')].map((n) =>
+      monitorMenu2 = [...document.querySelectorAll('.ui-sheet .ms-opt')].map((n) =>
         n.textContent.trim(),
       );
-      [...document.querySelectorAll('.more-menu .menu-item')]
+      [
+        ...document.querySelectorAll('.ui-sheet .ms-actions button, .ui-sheet .ms-actions .ui-btn'),
+      ]
         .find((n) => n.textContent.includes('回到自动监看'))
         ?.click();
       await sleep(1500);
       monitorLabel2 = document.querySelector('.proxy-state')?.textContent.trim() ?? '';
+      document.querySelector('.ui-sheet-close')?.click();
+      await sleep(250);
     } else {
       // 关掉还开着的「⋯」菜单，避免挡住后面的右键菜单。
       // 2026-12-10：菜单迁到 PopoverControl 之后透明 backdrop 已经删掉，
@@ -646,9 +667,10 @@ check(
 
 // 4. 监看文件
 check(
-  '「⋯」菜单保留生成代理与导入代理',
-  result.monitorMenu.some((text) => text.includes('压制代理')) &&
-    result.monitorMenu.some((text) => text.includes('导入代理')),
+  '「⋯」菜单只剩一个「监看画面」入口（代理三件套已收敛进面板）',
+  result.monitorMenu.some((text) => text.includes('监看画面')) &&
+    !result.monitorMenu.some((text) => text.includes('导入代理')) &&
+    !result.monitorMenu.some((text) => text.includes('在访达中显示')),
   result.monitorMenu,
 );
 check(
@@ -657,7 +679,11 @@ check(
   result.monitorTitle,
 );
 if (result.bridgeStub) {
-  check('选原片 / 自选文件后显示「自选画面」', result.monitorLabel.includes('自选画面'), result.monitorLabel);
+  check(
+    '选原片 / 自选文件后胶囊显示来源名「自选视频」',
+    result.monitorLabel.includes('自选视频'),
+    result.monitorLabel,
+  );
   check(
     '胶囊 title 换成自选监看文件名',
     result.monitorTitle.includes('monitor.mp4'),
@@ -675,8 +701,7 @@ if (result.bridgeStub) {
   );
   check(
     '清除选择后回到自动监看（原始画面）',
-    result.monitorMenu2.some((text) => text.includes('回到自动监看')) &&
-      result.monitorLabel2.includes('原始画面'),
+    result.monitorLabel2.includes('原始画面'),
     { menu: result.monitorMenu2, label: result.monitorLabel2 },
   );
 } else {

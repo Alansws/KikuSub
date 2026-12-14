@@ -36,7 +36,8 @@ contextBridge.exposeInMainWorld('kikusub', {
   restartSidecar: () => ipcRenderer.invoke('sidecar:restart'),
 
   // 原生对话框
-  pickMedia: () => ipcRenderer.invoke('dialog:pick-media'),
+  // `opts.purpose`（visual / visual-video / image）决定原生框的过滤器，见 mediaFilters.cjs。
+  pickMedia: (opts) => ipcRenderer.invoke('dialog:pick-media', opts),
   // 默认打开导出文件夹，只让用户挑字幕；设置页用 pickDirectory 选导出目录
   pickSubtitle: (defaultDir, title) =>
     ipcRenderer.invoke('dialog:pick-subtitle', defaultDir, title),
@@ -83,10 +84,22 @@ contextBridge.exposeInMainWorld('kikusub', {
 
   // 窗口状态
   setTitle: (title) => ipcRenderer.send('window:set-title', title),
+  // 当前媒体路径：退出清理靠它认出「当前影片的代理」（默认保留）
+  setCurrentMedia: (mediaPath) => ipcRenderer.send('window:set-media', mediaPath),
   setDocumentEdited: (dirty) => ipcRenderer.send('window:set-dirty', dirty),
   // 外观偏好 → 原生 vibrancy / 红绿灯跟着明暗走；
   // 传的是偏好（auto/light/dark），主进程在 auto 时设 nativeTheme.themeSource='system'
   setAppearance: (appearance) => ipcRenderer.send('window:set-appearance', appearance),
+  // 播放期间临时关闭后台节流：切去浏览器对台本时视频轨不休眠，暂停即恢复空闲省电
+  setPlaybackActive: (active) => ipcRenderer.send('playback:set-active', Boolean(active)),
+
+  // 长任务 Dock 双胶囊进度（`desktop/main/dockProgress.cjs`）。
+  // 只送「已经画好的 PNG + 两行文本」，渲染层拿不到任何原生能力；
+  // 主进程在无窗口模式下整块 no-op，所以这里不必自己判断窗口模式。
+  setDockProgress: (payload) => ipcRenderer.send('dock:progress', payload ?? null),
+  dockBegin: (payload) => ipcRenderer.send('dock:begin', payload || {}),
+  /** 终态：复位图标 + 释放防休眠锁 + （窗口不在前台时）发系统通知。 */
+  dockFinish: (payload) => ipcRenderer.send('dock:finish', payload || {}),
 
   // 首次启动向导 / 模型目录
   getSetupState: () => ipcRenderer.invoke('setup:get'),
@@ -108,7 +121,9 @@ contextBridge.exposeInMainWorld('kikusub', {
   onQuitting: (cb) => on('app:quitting', cb),
   // 页面可能比 before-quit 晚挂载：启动时补问一次当前待确认的清理清单
   getQuitPrompt: () => ipcRenderer.invoke('quit:get'),
-  confirmQuit: (keepPaths) => ipcRenderer.invoke('quit:confirm', keepPaths),
+  confirmQuit: (keepPaths, remember) => ipcRenderer.invoke('quit:confirm', keepPaths, remember),
+  getQuitPolicy: () => ipcRenderer.invoke('quit:get-policy'),
+  setQuitPolicy: (policy) => ipcRenderer.invoke('quit:set-policy', policy),
   cancelQuit: () => ipcRenderer.invoke('quit:cancel'),
 
   // 菜单事件
