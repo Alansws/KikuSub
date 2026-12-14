@@ -121,6 +121,16 @@ class BatchMoveRequest(BaseModel):
     profile: str = Field(default="default", max_length=40)
 
 
+class BatchIdsRequest(BaseModel):
+    """批量删 / 批量置顶的入参（2026-12-14 / T4）。"""
+
+    ids: list[str] = Field(default_factory=list, max_length=500)
+
+
+class BatchPinRequest(BatchIdsRequest):
+    pinned: bool = True
+
+
 class DedupeRequest(BaseModel):
     profile: str = Field(default="", max_length=40)
     #: 要删的样本 id（前端展示聚类结果，用户勾中的才进来）。
@@ -137,6 +147,11 @@ class MetricsRequest(BaseModel):
 
 def _export_dir(request: Request) -> Path:
     return Path(getattr(request.app.state.config, "output_dir", OUTPUT_DIR)) / "exports"
+
+
+def _history() -> dict:
+    """撤销 / 重做状态（每个写接口都附带，前端按钮的禁用态只读它）。"""
+    return style_store.history_state()
 
 
 def _derive(store: dict) -> dict:
@@ -199,6 +214,7 @@ def get_style_memory(session: Session = Depends(get_session)) -> dict:
     return {
         **store,
         "stats": _derive(store),
+        "history": _history(),
         "sensitive": session.mode == sensitive_mode.MODE_SENSITIVE,
         "redacted": False,
     }
@@ -230,6 +246,7 @@ def save_example(
         "action": action,
         "example": saved or None,
         "stats": _derive(store),
+        "history": _history(),
     }
 
 
@@ -241,7 +258,7 @@ def delete_example(
 ) -> dict:
     store = style_store.delete_example(example_id)
     note_actor_activity(request, session, "翻译风格库：删除 1 条对照", category="edit")
-    return {"ok": True, "deleted": example_id, "stats": _derive(store)}
+    return {"ok": True, "deleted": example_id, "stats": _derive(store), "history": _history()}
 
 
 @router.post("/api/style-memory/examples/{example_id}/pin")
@@ -251,7 +268,12 @@ def pin_example(
     session: Session = Depends(get_session),
 ) -> dict:
     store = style_store.set_example_pinned(example_id, payload.pinned)
-    return {"ok": True, "stats": _derive(store), "count": len(store.get("examples") or [])}
+    return {
+        "ok": True,
+        "stats": _derive(store),
+        "count": len(store.get("examples") or []),
+        "history": _history(),
+    }
 
 
 @router.post("/api/style-memory/import")
@@ -275,7 +297,7 @@ def import_examples(
         f"翻译风格库：批量导入（{result.get('imported', 0)} 条）",
         category="edit",
     )
-    return {**result, "stats": _derive(style_store.load_store())}
+    return {**result, "stats": _derive(style_store.load_store()), "history": _history()}
 
 
 def _find_profile(store: dict, payload: ProfileRequest) -> dict:
@@ -309,6 +331,7 @@ def save_profile(payload: ProfileRequest, session: Session = Depends(get_session
         "profiles": store.get("profiles") or [],
         "stats": _derive(store),
         "profile": saved,
+        "history": _history(),
     }
 
 
@@ -323,7 +346,12 @@ def delete_profile(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     note_actor_activity(request, session, "翻译风格库：删除一个分组", category="edit")
-    return {"ok": True, "profiles": store.get("profiles") or [], "stats": _derive(store)}
+    return {
+        "ok": True,
+        "profiles": store.get("profiles") or [],
+        "stats": _derive(store),
+        "history": _history(),
+    }
 
 
 @router.post("/api/style-memory/term-prefs")
@@ -332,13 +360,23 @@ def save_term_pref(payload: TermPrefRequest, session: Session = Depends(get_sess
         store = style_store.upsert_term_pref(payload.model_dump())
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return {"ok": True, "term_prefs": store.get("term_prefs") or [], "stats": _derive(store)}
+    return {
+        "ok": True,
+        "term_prefs": store.get("term_prefs") or [],
+        "stats": _derive(store),
+        "history": _history(),
+    }
 
 
 @router.delete("/api/style-memory/term-prefs/{pref_id}")
 def delete_term_pref(pref_id: str, session: Session = Depends(get_session)) -> dict:
     store = style_store.delete_term_pref(pref_id)
-    return {"ok": True, "term_prefs": store.get("term_prefs") or [], "stats": _derive(store)}
+    return {
+        "ok": True,
+        "term_prefs": store.get("term_prefs") or [],
+        "stats": _derive(store),
+        "history": _history(),
+    }
 
 
 # --------------------------------------------------------------------------- 采集与召回
@@ -636,21 +674,102 @@ def batch_move(
     wanted = {str(item).strip() for item in payload.ids if str(item).strip()}
     if not wanted:
         raise HTTPException(status_code=422, detail="没有选中任何样本")
-    moved = 0
-
-    def apply(current: dict) -> None:
-        nonlocal moved
-        for row in current.get("examples") or []:
-            if row.get("id") in wanted and row.get("profile") != target:
-                row["profile"] = target
-                row["updated_at"] = time.time()
-                moved += 1
-
-    style_store._mutate(None, apply)
+    store, moved = style_store.move_examples(wanted, target)
     note_actor_activity(
         request, session, f"风格样本批量移入分组（{moved} 条）", category="edit"
     )
-    return {"ok": True, "moved": moved, "profile": target}
+    return {
+        "ok": True,
+        "moved": moved,
+        "profile": target,
+        "stats": _derive(store),
+        "history": _history(),
+    }
+
+
+@router.post("/api/style-memory/batch-delete")
+def batch_delete(
+    payload: BatchIdsRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """一次删除多条样本（一步撤销，前端批量条只发一次请求）。"""
+    wanted = {str(item).strip() for item in payload.ids if str(item).strip()}
+    if not wanted:
+        raise HTTPException(status_code=422, detail="没有选中任何样本")
+    store = style_store.delete_examples(wanted)
+    note_actor_activity(
+        request, session, f"翻译风格库：批量删除 {len(wanted)} 条样本", category="edit"
+    )
+    return {
+        "ok": True,
+        "deleted": len(wanted),
+        "stats": _derive(store),
+        "history": _history(),
+    }
+
+
+@router.post("/api/style-memory/batch-pin")
+def batch_pin(
+    payload: BatchPinRequest,
+    session: Session = Depends(get_session),
+) -> dict:
+    """一次置顶 / 取消置顶多条样本（同样一步撤销）。"""
+    wanted = {str(item).strip() for item in payload.ids if str(item).strip()}
+    if not wanted:
+        raise HTTPException(status_code=422, detail="没有选中任何样本")
+    store = style_store.set_examples_pinned(wanted, payload.pinned)
+    return {
+        "ok": True,
+        "pinned": bool(payload.pinned),
+        "count": len(wanted),
+        "stats": _derive(store),
+        "history": _history(),
+    }
+
+
+# --------------------------------------------------------------------------- 撤销 / 重做
+
+
+def _store_payload(store: dict, session: Session) -> dict:
+    """整份 store + 统计 + 敏感态（撤销 / 重做要一次性替换前端全部状态）。"""
+    return {
+        **store,
+        "stats": _derive(store),
+        "history": _history(),
+        "sensitive": session.mode == sensitive_mode.MODE_SENSITIVE,
+        "redacted": False,
+    }
+
+
+@router.post("/api/style-memory/undo")
+def undo_style_memory(
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """撤销上一步风格库写操作；空栈返回 409（前端据此提示「没有可撤销的操作」）。"""
+    result = style_store.undo_store()
+    if result is None:
+        raise HTTPException(status_code=409, detail="没有可撤销的操作")
+    note_actor_activity(
+        request, session, f"翻译风格库：撤销「{result['label'] or '上一次操作'}」", category="edit"
+    )
+    return {**_store_payload(result["store"], session), "undone": result["label"]}
+
+
+@router.post("/api/style-memory/redo")
+def redo_style_memory(
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """重做下一步风格库写操作；空栈返回 409。"""
+    result = style_store.redo_store()
+    if result is None:
+        raise HTTPException(status_code=409, detail="没有可重做的操作")
+    note_actor_activity(
+        request, session, f"翻译风格库：重做「{result['label'] or '下一步操作'}」", category="edit"
+    )
+    return {**_store_payload(result["store"], session), "redone": result["label"]}
 
 
 @router.post("/api/style-memory/dedupe")
@@ -662,12 +781,15 @@ def dedupe(payload: DedupeRequest, request: Request, session: Session = Depends(
     unknown = [item for item in doomed if item not in allowed]
     if unknown:
         raise HTTPException(status_code=422, detail=f"这些样本不在范围内：{unknown[:5]}")
-    deleted = 0
-    for item in doomed:
-        style_store.delete_example(item)
-        deleted += 1
-    note_actor_activity(request, session, f"清理风格近重复（{deleted} 条）", category="edit")
-    return {"ok": True, "deleted": deleted}
+    # 一次写盘 = 一步撤销（旧实现逐条 delete_example，删 12 条就留 12 步历史）。
+    store = style_store.delete_examples(doomed)
+    note_actor_activity(request, session, f"清理风格近重复（{len(doomed)} 条）", category="edit")
+    return {
+        "ok": True,
+        "deleted": len(doomed),
+        "stats": _derive(store),
+        "history": _history(),
+    }
 
 
 @router.post("/api/style-memory/film-metrics")

@@ -27,6 +27,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
@@ -36,8 +37,9 @@ import time
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
+from . import translation_style_history as history
 from .dual_review import fold_kana
 from .textio import write_text_atomic
 
@@ -404,15 +406,18 @@ def _backup_payload(path: Path) -> None:
         log.warning("翻译风格库备份失败：%s（%s）", path, exc)
 
 
+def _write_payload(target: Path, payload: dict) -> None:
+    """落盘一份已 `sanitize_store` 过的 payload（备份 + 原子写 + 0600）。"""
+    _backup_payload(target)
+    write_text_atomic(target, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    chmod_private(target)
+
+
 def save_store(store: dict, path: str | Path | None = None) -> dict:
     target = _target(path)
     with _LOCK:
         payload = sanitize_store(store)
-        _backup_payload(target)
-        write_text_atomic(
-            target, json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
-        )
-        chmod_private(target)
+        _write_payload(target, payload)
         return payload
 
 
@@ -425,15 +430,32 @@ def load_store(path: str | Path | None = None) -> dict:
 # --------------------------------------------------------------------------- 写操作
 
 
-def _mutate(path: str | Path | None, fn) -> dict:
+def _mutate(
+    path: str | Path | None,
+    fn,
+    *,
+    label: str | Callable[[], str] = "",
+    record_history: bool = True,
+) -> dict:
+    """读 → 改 → 落盘；默认给这次写入留一步撤销（2026-12-14 / T5）。
+
+    `label` 可以是**可调用对象**：批量操作的条数要等 `fn` 跑完才知道
+    （「批量删除 12 条样本」里的 12）。`record_history=False` 只给自动写入用
+    （`bump_used` / `record_film_metrics`）——那种写盘不是用户动作，进撤销栈会
+    把「刚删掉一条」挤到很深的层里，用户按 ⌘Z 撤到的是「命中次数 +1」。
+
+    只有**内容真的变了**才压栈：`payload != before` 挡住了「点保存但一个字没改」
+    这类空操作，否则撤销栈会被无意义的步数占满。
+    """
     target = _target(path)
     with _LOCK:
         store = _read_payload(target)
+        before = copy.deepcopy(store) if record_history else None
         fn(store)
         payload = sanitize_store(store)
-        _backup_payload(target)
-        write_text_atomic(target, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
-        chmod_private(target)
+        _write_payload(target, payload)
+        if before is not None and payload != before:
+            history.push(target, before, label() if callable(label) else label)
         return payload
 
 
@@ -476,7 +498,7 @@ def upsert_profile(
         if store["active_profile"] not in {p["id"] for p in profiles}:
             store["active_profile"] = "default"
 
-    return _mutate(path, apply)
+    return _mutate(path, apply, label="保存分组")
 
 
 def delete_profile(profile_id: str, *, path: str | Path | None = None) -> dict:
@@ -495,7 +517,7 @@ def delete_profile(profile_id: str, *, path: str | Path | None = None) -> dict:
         if store["active_profile"] == pid:
             store["active_profile"] = "default"
 
-    return _mutate(path, apply)
+    return _mutate(path, apply, label="删除分组")
 
 
 def upsert_example_with_item(
@@ -554,7 +576,11 @@ def upsert_example_with_item(
             outcome["action"] = "created"
         outcome["saved"] = store["examples"][at if at >= 0 else -1]
 
-    store = _mutate(path, apply)
+    store = _mutate(
+        path,
+        apply,
+        label=lambda: "更新风格样本" if outcome["action"] == "updated" else "收录风格样本",
+    )
     return store, outcome["saved"], outcome["action"]
 
 
@@ -584,7 +610,8 @@ def bump_used(example_ids: Iterable[str], *, path: str | Path | None = None) -> 
                 row["used_count"] = int(row.get("used_count") or 0) + 1
                 hits["n"] += 1
 
-    _mutate(path, apply)
+    # 自动写入（翻译真正发出去时才推进）：不进撤销栈，否则 ⌘Z 撤到「命中次数 +1」。
+    _mutate(path, apply, record_history=False)
     return hits["n"]
 
 
@@ -595,6 +622,7 @@ def delete_example(example_id: str, *, path: str | Path | None = None) -> dict:
         lambda store: store.__setitem__(
             "examples", [row for row in store["examples"] if row["id"] != eid]
         ),
+        label="删除 1 条样本",
     )
 
 
@@ -609,7 +637,7 @@ def set_example_pinned(
                 row["pinned"] = bool(pinned)
                 row["updated_at"] = time.time()
 
-    return _mutate(path, apply)
+    return _mutate(path, apply, label="置顶样本" if pinned else "取消置顶")
 
 
 def upsert_term_pref(raw: dict, *, path: str | Path | None = None) -> dict:
@@ -647,7 +675,7 @@ def upsert_term_pref(raw: dict, *, path: str | Path | None = None) -> dict:
             )
             store["term_prefs"].append(payload)
 
-    return _mutate(path, apply)
+    return _mutate(path, apply, label="保存词偏好")
 
 
 def delete_term_pref(pref_id: str, *, path: str | Path | None = None) -> dict:
@@ -657,6 +685,7 @@ def delete_term_pref(pref_id: str, *, path: str | Path | None = None) -> dict:
         lambda store: store.__setitem__(
             "term_prefs", [row for row in store["term_prefs"] if row["id"] != pid]
         ),
+        label="删除词偏好",
     )
 
 
@@ -688,7 +717,108 @@ def record_film_metrics(raw: dict, *, path: str | Path | None = None) -> dict:
         else:
             store["film_metrics"].append(payload)
 
-    return _mutate(path, apply)
+    # 通过率是自动采集的指标（导出 / 切片 / 打开风格库页都会写），不进撤销栈。
+    return _mutate(path, apply, record_history=False)
+
+
+# --------------------------------------------------------------------------- 批量操作
+
+
+def _wanted_ids(ids: Iterable[str]) -> set[str]:
+    return {_clip(item, 64) for item in (ids or ()) if _clip(item, 64)}
+
+
+def delete_examples(ids: Iterable[str], *, path: str | Path | None = None) -> dict:
+    """批量删除：**一次写盘 = 一步撤销**（逐条 `delete_example` 会留下 N 步）。"""
+    wanted = _wanted_ids(ids)
+
+    def apply(store: dict) -> None:
+        store["examples"] = [row for row in store["examples"] if row["id"] not in wanted]
+
+    return _mutate(path, apply, label=f"批量删除 {len(wanted)} 条样本")
+
+
+def set_examples_pinned(
+    ids: Iterable[str], pinned: bool, *, path: str | Path | None = None
+) -> dict:
+    """批量置顶 / 取消置顶（同样一次写盘）。"""
+    wanted = _wanted_ids(ids)
+
+    def apply(store: dict) -> None:
+        now = time.time()
+        for row in store["examples"]:
+            if row["id"] in wanted and bool(row["pinned"]) != bool(pinned):
+                row["pinned"] = bool(pinned)
+                row["updated_at"] = now
+
+    return _mutate(
+        path, apply, label=("批量置顶 " if pinned else "批量取消置顶 ") + f"{len(wanted)} 条"
+    )
+
+
+def move_examples(
+    ids: Iterable[str], profile: str, *, path: str | Path | None = None
+) -> tuple[dict, int]:
+    """批量移到另一个分组；返回 `(store, 真正移动的条数)`。
+
+    2026-12-14（T4）：从路由里的 `style_store._mutate(None, apply)` 搬进来——
+    跨模块调私有函数既绕过了 label，也拿不到「这一步撤销叫什么」。
+    """
+    target = _clip(profile, 40) or "default"
+    wanted = _wanted_ids(ids)
+    moved: dict[str, int] = {"n": 0}
+
+    def apply(store: dict) -> None:
+        for row in store["examples"]:
+            if row["id"] in wanted and row["profile"] != target:
+                row["profile"] = target
+                row["updated_at"] = time.time()
+                moved["n"] += 1
+
+    store = _mutate(path, apply, label=lambda: f"批量移入分组（{moved['n']} 条）")
+    return store, moved["n"]
+
+
+# --------------------------------------------------------------------------- 撤销 / 重做
+
+
+def history_state(path: str | Path | None = None) -> dict:
+    """`{can_undo, can_redo, undo_label, redo_label}`（空栈时 label 为空串）。"""
+    return history.state(_target(path))
+
+
+def _restore(path: str | Path | None, snapshot: dict) -> dict:
+    """把一份历史快照写回磁盘，并返回落盘后的 store（再 sanitize 一次，防老格式）。"""
+    target = _target(path)
+    payload = sanitize_store(copy.deepcopy(snapshot))
+    _write_payload(target, payload)
+    return payload
+
+
+def undo_store(path: str | Path | None = None) -> dict | None:
+    """撤销一步；空栈返回 None。返回 `{store, label, history}`。"""
+    target = _target(path)
+    with _LOCK:
+        current = _read_payload(target)
+        popped = history.undo(target, current)
+        if popped is None:
+            return None
+        snapshot, label = popped
+        payload = _restore(target, snapshot)
+        return {"store": payload, "label": label, "history": history.state(target)}
+
+
+def redo_store(path: str | Path | None = None) -> dict | None:
+    """重做一步；空栈返回 None。返回 `{store, label, history}`。"""
+    target = _target(path)
+    with _LOCK:
+        current = _read_payload(target)
+        popped = history.redo(target, current)
+        if popped is None:
+            return None
+        snapshot, label = popped
+        payload = _restore(target, snapshot)
+        return {"store": payload, "label": label, "history": history.state(target)}
 
 
 # --------------------------------------------------------------------------- 批量文本解析
@@ -794,6 +924,7 @@ def import_triplets(
     """批量入库；返回 `{imported, skipped, count}`（同内容重复导入不会变成两条）。"""
     incoming = list(rows or []) if rows is not None else parse_triplet_text(text)
     pid = _clip(profile, 40) or "default"
+    added: dict[str, int] = {"n": 0}
 
     def apply(store: dict) -> None:
         if pid not in {row["id"] for row in store["profiles"]}:
@@ -833,11 +964,12 @@ def import_triplets(
                 "sty", f"{example.jp}|{example.good_zh}", {row["id"] for row in store["examples"]}
             )
             store["examples"].append(example.to_dict())
+            added["n"] += 1
             if len(store["examples"]) >= MAX_EXAMPLES:
                 break
 
     before = len(load_store(path)["examples"])
-    store = _mutate(path, apply)
+    store = _mutate(path, apply, label=lambda: f"批量导入风格样本（{added['n']} 条）")
     after = len(store["examples"])
     return {
         "imported": max(0, after - before),
@@ -1387,6 +1519,12 @@ __all__ = [
     "set_example_pinned",
     "upsert_term_pref",
     "delete_term_pref",
+    "delete_examples",
+    "set_examples_pinned",
+    "move_examples",
+    "history_state",
+    "undo_store",
+    "redo_store",
     "record_film_metrics",
     "parse_triplet_text",
     "import_triplets",

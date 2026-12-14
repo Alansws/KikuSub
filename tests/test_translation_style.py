@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from core import translation_style as style
+from core import translation_style_history as style_history
 
 
 @pytest.fixture()
@@ -694,3 +695,115 @@ def test_parse_triplet_text_roundtrips_copy_format():
         {"jp": "おはよう", "bad_zh": "早上好", "good_zh": "早安"},
         {"jp": "いただきます", "bad_zh": "", "good_zh": "我开动了"},
     ]
+
+
+# --------------------------------------------------------------------------- 撤销 / 重做（T5）
+
+def test_undo_restores_deleted_example(store: Path):
+    _state, saved, _action = style.upsert_example_with_item(_example())
+    assert len(style.load_store(store)["examples"]) == 1
+    style.delete_example(saved["id"], path=store)
+    assert style.load_store(store)["examples"] == []
+
+    undone = style.undo_store(store)
+    assert undone is not None
+    assert undone["label"] == "删除 1 条样本"
+    assert [row["id"] for row in undone["store"]["examples"]] == [saved["id"]]
+    assert undone["history"]["can_undo"] is True
+    assert undone["history"]["can_redo"] is True
+
+    redone = style.redo_store(store)
+    assert redone is not None
+    assert redone["store"]["examples"] == []
+    assert style.load_store(store)["examples"] == [], "重做要真的落盘"
+
+
+def test_undo_on_empty_history_returns_none(store: Path):
+    assert style.undo_store(store) is None
+    assert style.redo_store(store) is None
+    assert style.history_state(store) == {
+        "can_undo": False,
+        "can_redo": False,
+        "undo_label": "",
+        "redo_label": "",
+    }
+
+
+def test_bump_used_and_metrics_stay_out_of_history(store: Path):
+    """自动写入不进撤销栈：否则 ⌘Z 撤到的是「命中次数 +1」。"""
+    _state, saved, _action = style.upsert_example_with_item(_example())
+    style.history.clear(store)
+    style.bump_used([saved["id"]], path=store)
+    style.record_film_metrics({"media_key": "ep", "total_cues": 10}, path=store)
+    assert style.history_state(store)["can_undo"] is False
+
+
+def test_new_operation_clears_redo_stack(store: Path):
+    _state, saved, _action = style.upsert_example_with_item(_example())
+    style.delete_example(saved["id"], path=store)
+    assert style.undo_store(store) is not None
+    assert style.history_state(store)["can_redo"] is True
+    style.upsert_example_with_item(_example(jp="別の文", good_zh="另一句"))
+    assert style.history_state(store)["can_redo"] is False, "新操作必须让重做失效"
+
+
+def test_history_keeps_only_fifty_steps(store: Path):
+    for index in range(55):
+        style.upsert_example_with_item(_example(jp=f"原文{index}", good_zh=f"译文{index}"))
+    undone = 0
+    while style.undo_store(store) is not None:
+        undone += 1
+    assert undone == style_history.MAX_STEPS, "只留最近 50 步"
+
+
+def test_batch_operations_are_single_history_step(store: Path):
+    ids = []
+    for index in range(3):
+        _state, saved, _action = style.upsert_example_with_item(
+            _example(jp=f"原文{index}", good_zh=f"译文{index}")
+        )
+        ids.append(saved["id"])
+    style.history.clear(store)
+
+    # 夹具里的样本本来就是置顶的：取消置顶才算真的改动。
+    style.set_examples_pinned(ids, False, path=store)
+    assert style.history_state(store)["undo_label"] == "批量取消置顶 3 条"
+
+    style.delete_examples(ids, path=store)
+    assert len(style.load_store(store)["examples"]) == 0
+    undone = style.undo_store(store)
+    assert undone is not None and len(undone["store"]["examples"]) == 3
+    undone = style.undo_store(store)
+    assert undone is not None and len(undone["store"]["examples"]) == 3
+    assert all(row["pinned"] for row in undone["store"]["examples"]), "一步撤销回到取消置顶前"
+
+
+def test_move_examples_is_one_step_and_counts(store: Path):
+    style.upsert_profile({"id": "pf_a", "name": "A"}, path=store)
+    _state, saved, _action = style.upsert_example_with_item(_example())
+    style.history.clear(store)
+    payload, moved = style.move_examples([saved["id"]], "pf_a", path=store)
+    assert moved == 1
+    assert payload["examples"][0]["profile"] == "pf_a"
+    undone = style.undo_store(store)
+    assert undone is not None
+    assert undone["store"]["examples"][0]["profile"] == "default"
+
+
+def test_history_is_isolated_by_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """两个库文件各有各的栈（pytest 临时路径不能互相串台）。"""
+    first = tmp_path / "a.json"
+    second = tmp_path / "b.json"
+    style.upsert_example_with_item(_example(), path=first)
+    assert style.history_state(first)["can_undo"] is True
+    assert style.history_state(second)["can_undo"] is False
+
+
+def test_profile_delete_can_be_undone(store: Path):
+    style.upsert_profile({"id": "pf_a", "name": "A"}, path=store)
+    _state, _saved, _action = style.upsert_example_with_item(_example(profile="pf_a"))
+    style.delete_profile("pf_a", path=store)
+    undone = style.undo_store(store)
+    assert undone is not None
+    assert [row["id"] for row in undone["store"]["profiles"]] == ["default", "pf_a"]
+    assert undone["store"]["examples"][0]["profile"] == "pf_a"

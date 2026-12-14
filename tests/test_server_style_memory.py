@@ -683,3 +683,90 @@ def test_mine_and_dedupe_are_profile_scoped(client: TestClient):
         json={"profile": pid, "remove_ids": [default_id]},
     )
     assert refused.status_code == 422, "分组外（default）的 id 不该被这个分组的清理删掉"
+
+
+# --------------------------------------------------------------------------- 批量与撤销（T4/T5）
+
+
+def _seed_many(client: TestClient, count: int) -> list[str]:
+    ids = []
+    for index in range(count):
+        res = client.post(
+            "/api/style-memory/examples",
+            headers=AUTH,
+            json={"card": {"jp": f"原文{index}", "good_zh": f"译文{index}", "pinned": False}},
+        )
+        assert res.status_code == 200, res.text
+        ids.append(res.json()["example"]["id"])
+    return ids
+
+
+def test_batch_delete_is_one_undo_step(client: TestClient):
+    ids = _seed_many(client, 3)
+    res = client.post(
+        "/api/style-memory/batch-delete", headers=AUTH, json={"ids": ids[:2]}
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["deleted"] == 2
+    assert body["stats"]["examples"] == 1
+    assert body["history"]["can_undo"] is True
+    assert body["history"]["undo_label"] == "批量删除 2 条样本"
+
+    undone = client.post("/api/style-memory/undo", headers=AUTH)
+    assert undone.status_code == 200, undone.text
+    assert undone.json()["stats"]["examples"] == 3, "一步撤销要全部回来"
+    assert undone.json()["undone"] == "批量删除 2 条样本"
+
+
+def test_batch_pin_and_move_report_history(client: TestClient):
+    ids = _seed_many(client, 2)
+    pinned = client.post(
+        "/api/style-memory/batch-pin", headers=AUTH, json={"ids": ids, "pinned": True}
+    )
+    assert pinned.status_code == 200, pinned.text
+    assert pinned.json()["history"]["undo_label"] == "批量置顶 2 条"
+
+    pid = _new_profile(client, "目标分组")
+    moved = client.post(
+        "/api/style-memory/batch-move", headers=AUTH, json={"ids": ids, "profile": pid}
+    )
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["moved"] == 2
+    assert moved.json()["stats"]["examples"] == 2
+
+    undone = client.post("/api/style-memory/undo", headers=AUTH).json()
+    assert [row["profile"] for row in undone["examples"]].count(pid) == 0, "撤销移动"
+
+
+def test_undo_redo_roundtrip_over_http(client: TestClient):
+    body = _seed(client)
+    example_id = body["examples"][0]["id"]
+    assert client.delete(f"/api/style-memory/examples/{example_id}", headers=AUTH).status_code == 200
+
+    undone = client.post("/api/style-memory/undo", headers=AUTH)
+    assert undone.status_code == 200, undone.text
+    payload = undone.json()
+    assert payload["stats"]["examples"] == 1
+    assert payload["examples"][0]["id"] == example_id
+    assert payload["history"]["can_redo"] is True
+    assert payload["history"]["redo_label"] == "删除 1 条样本"
+
+    redone = client.post("/api/style-memory/redo", headers=AUTH)
+    assert redone.status_code == 200, redone.text
+    assert redone.json()["stats"]["examples"] == 0
+    assert client.get("/api/style-memory", headers=AUTH).json()["examples"] == []
+
+
+def test_undo_on_empty_stack_is_409(client: TestClient):
+    assert client.post("/api/style-memory/undo", headers=AUTH).status_code == 409
+    assert client.post("/api/style-memory/redo", headers=AUTH).status_code == 409
+
+
+def test_get_store_exposes_history(client: TestClient):
+    assert client.get("/api/style-memory", headers=AUTH).json()["history"] == {
+        "can_undo": False,
+        "can_redo": False,
+        "undo_label": "",
+        "redo_label": "",
+    }
