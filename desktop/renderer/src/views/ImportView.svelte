@@ -25,6 +25,7 @@
   } from '../lib/recentProjects';
   import { clampMenuPoint } from '../lib/reviewCues';
   import { switchMonitorVideo } from '../lib/proxySwitch.svelte';
+  import { audioSiblings } from '../lib/mediaCoverApi';
 
   type Recent = RecentItem;
   type RecentView = 'list' | 'grid';
@@ -160,7 +161,13 @@
     void api
       .getRecentStatus(paths)
       .then((res) => {
-        if (!cancelled) recentStatus = res.items ?? {};
+        if (cancelled) return;
+        recentStatus = res.items ?? {};
+        // 每次状态刷新都把「取图失败」的标记清掉：缩略图 URL 带版本号，换了封面
+        // 就是新 URL；但**没有封面 → 有封面 → 又没有封面**这类来回会让旧 URL 的
+        // 404 标记一直挂在那儿（Keep-Alive 下 DOM 不重建，图就永远不回来）。
+        // 代价只是真 404 的图会再请求一次，换来「状态一变就一定重试」。
+        failedThumbs = {};
       })
       .catch(() => {
         /* 探测失败不影响打开 */
@@ -295,13 +302,27 @@
       // 当前工程的媒体文件刚打开过，`exists` 缺省按「在」处理。
       missing: status ? status.exists === false : false,
       inRecents: recents.some((r) => r.path === item.path),
+      // 2026-12-14 P7：非当前项也要按真实类型判定。旧实现硬编码 `false`，同专辑的
+      // TRACK2..5 在「最近打开」里连「设置封面图」都没有——那些卡片只能永远空白。
       isAudioOnly: isCurrent
         ? Boolean(app.media && !app.media.has_video)
-        : false,
+        : (status?.is_audio ?? thumbIcon(item.name) === 'wave'),
+      siblingCount: siblingAudioCount(item.path),
     });
   }
 
+  /** 同目录还有几条音频（只用已知的「最近打开」+ 当前工程估算，精确集合交给后端）。 */
+  function siblingAudioCount(path: string): number {
+    const known = [
+      ...recents.map((r) => r.path),
+      ...(app.media?.path ? [app.media.path] : []),
+    ];
+    return audioSiblings(path, known).length;
+  }
+
   function ctxAction(action: ImportMenuItem['action'], item: Recent) {
+    // `ctxMenu` 下面立刻被清空：当前项的语义要先取出来。
+    const isCurrent = ctxMenu?.isCurrent ?? false;
     ctxMenu = null;
     switch (action) {
       case 'open-media':
@@ -323,11 +344,82 @@
         void ctxCopyPath(item);
         return;
       case 'set-cover':
-        void switchMonitorVideo('image');
+        void setCoverFor(item, isCurrent);
+        return;
+      case 'apply-cover-siblings':
+        void applyCoverToSiblings(item);
         return;
       case 'remove-recent':
         removeRecent(item.path);
         return;
+    }
+  }
+
+  /**
+   * 给某一行设封面。
+   *
+   * - 当前工程：走老链路 `switchMonitorVideo('image')`（会同时刷新 `app.media`，
+   *   核对台画面立刻跟着变）；
+   * - 「最近打开」的音频项：**没有打开过工程**，只能走 `POST /api/media/cover`
+   *   直接写指针，然后重探 `recent-status` 让缩略图换版本号。
+   */
+  async function setCoverFor(item: Recent, isCurrent: boolean) {
+    if (isCurrent) {
+      await switchMonitorVideo('image');
+      return;
+    }
+    const picked = await window.kikusub.pickMedia({ purpose: 'image' });
+    if (!picked) return;
+    await bindCover([item.path], picked, false);
+  }
+
+  /** 把这一项**已绑定的封面**应用到同目录其它音频（同专辑多轨）。 */
+  async function applyCoverToSiblings(item: Recent) {
+    const existing = recentStatus[item.path]?.cover_path || '';
+    let cover = existing;
+    if (!cover) {
+      // 还没挂封面：先让用户选一张，再一次性铺给同目录所有音频。
+      const picked = await window.kikusub.pickMedia({ purpose: 'image' });
+      if (!picked) return;
+      cover = picked;
+    }
+    await bindCover([item.path], cover, true);
+  }
+
+  /** 批量写封面指针 → 重探状态（缩略图靠 `cover_version` 换 URL）。 */
+  async function bindCover(paths: string[], coverPath: string, includeSiblings: boolean) {
+    try {
+      const res = await api.bindMediaCover({
+        paths,
+        cover_path: coverPath,
+        fit: 'cover',
+        include_siblings: includeSiblings,
+      });
+      await refreshRecentStatus();
+      const count = res.written?.length ?? 0;
+      if (count === 0) {
+        toast('封面没能写入，检查图片格式或文件权限', 'warn');
+        return;
+      }
+      toast(
+        count > 1 ? `已给 ${count} 条音频设为同一张封面` : '已设置封面图',
+        'info',
+      );
+    } catch (err) {
+      toast(`设置封面失败：${(err as Error).message}`, 'error');
+    }
+  }
+
+  /** 单独重探一次（绑完封面后立刻要新版本号，不能等下一次 effect）。 */
+  async function refreshRecentStatus() {
+    const paths = recents.map((r) => r.path);
+    if (!paths.length) return;
+    try {
+      const res = await api.getRecentStatus(paths);
+      recentStatus = res.items ?? {};
+      failedThumbs = {};
+    } catch {
+      /* 探测失败不影响已写入的指针 */
     }
   }
 
@@ -397,7 +489,7 @@
                 class="ri-img"
                 src={activeThumbSrc}
                 alt=""
-                loading="lazy"
+                decoding="async"
                 draggable="false"
                 onerror={() => markThumbFailed(activeThumbSrc)}
               />
@@ -492,7 +584,7 @@
                       class="ri-img"
                       src={coverUrl(r)}
                       alt=""
-                      loading="lazy"
+                      decoding="async"
                       draggable="false"
                       onerror={() => markThumbFailed(coverUrl(r))}
                     />
@@ -570,7 +662,7 @@
                       class="cover-img"
                       src={coverUrl(r)}
                       alt=""
-                      loading="lazy"
+                      decoding="async"
                       draggable="false"
                       onerror={() => markThumbFailed(coverUrl(r))}
                     />

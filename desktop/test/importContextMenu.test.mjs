@@ -44,19 +44,47 @@ test('当前工程：打开素材换成继续核对 + 前往转写', () => {
   ]);
 });
 
-test('当前工程 + 纯音频：多出设置封面图', () => {
+test('当前工程 + 纯音频：多出设置封面图与「应用到同目录」', () => {
   assert.deepEqual(actions({ ...BASE, isCurrent: true, isAudioOnly: true }), [
     'resume-review',
     'goto-transcribe',
     'reveal',
     'copy-path',
     'set-cover',
+    'apply-cover-siblings',
     'remove-recent',
   ]);
 });
 
-test('最近打开即使挂着封面图也不给「设置封面」', () => {
-  assert.equal(actions({ ...BASE, isAudioOnly: true }).includes('set-cover'), false);
+test('P7：最近打开的音频项也能设封面（旧实现硬编码 isAudioOnly=false）', () => {
+  assert.deepEqual(actions({ ...BASE, isAudioOnly: true }), [
+    'open-media',
+    'reveal',
+    'copy-path',
+    'set-cover',
+    'apply-cover-siblings',
+    'remove-recent',
+  ]);
+});
+
+test('P7：视频项不给设封面（避免把视频工程画面换成一张图）', () => {
+  const list = actions({ ...BASE, isAudioOnly: false });
+  assert.equal(list.includes('set-cover'), false);
+  assert.equal(list.includes('apply-cover-siblings'), false);
+});
+
+test('P7：同目录已知兄弟音频数写进文案', () => {
+  const items = buildImportContextMenu({ ...BASE, isAudioOnly: true, siblingCount: 3 });
+  const item = items.find((i) => i.action === 'apply-cover-siblings');
+  assert.ok(item.label.includes('3'), item.label);
+  // 数量未知时也给入口（真实兄弟集合由后端 include_siblings 扫描目录）
+  const unknown = buildImportContextMenu({ ...BASE, isAudioOnly: true });
+  assert.ok(unknown.some((i) => i.action === 'apply-cover-siblings'));
+});
+
+test('P7：文件已移动时不给设封面（指针指向不存在的文件没意义）', () => {
+  const list = actions({ ...BASE, isAudioOnly: true, missing: true });
+  assert.equal(list.includes('set-cover'), false);
 });
 
 test('当前工程文件已移动：不给继续核对，只给重新关联', () => {
@@ -95,6 +123,7 @@ test('菜单高度按条目数估算，不再硬编码 184', () => {
     buildImportContextMenu({ ...BASE, isCurrent: true, isAudioOnly: true }),
   );
   assert.ok(long > short, `${long} 应大于 ${short}`);
-  // 6 项 + 1 分隔线的实际高度（旧硬编码 184 会把最后一项顶出窗口）
-  assert.equal(long, 8 + 30 + 6 * 28 + 9);
+  // 7 项（含设置封面 + 应用到同目录）+ 1 分隔线的实际高度
+  // （旧硬编码 184 会把最后一项顶出窗口）
+  assert.equal(long, 8 + 30 + 7 * 28 + 9);
 });

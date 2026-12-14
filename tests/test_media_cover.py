@@ -178,3 +178,119 @@ def test_relink_migrates_cover_pointer_and_workspace(ctx) -> None:
     # 重连后缩略图仍然给封面
     thumb = client.get("/api/media/thumb", params={"path": str(moved), "token": TOKEN})
     assert thumb.status_code == 200
+
+
+# ---------------------------------------------------------------------------
+# P7（2026-12-14）：导入页批量绑封面 + 纯音频判定 + 缓存头
+# ---------------------------------------------------------------------------
+
+
+def test_recent_status_flags_audio_and_cover_path(ctx) -> None:
+    """`recent_status` 要能告诉导入页「这是纯音频」以及「当前封面在哪」。"""
+    client, _out, tmp = ctx
+    wav = _write_wav(tmp / "track1.wav")
+    cover = _write_cover(tmp / "cover.png")
+    client.post("/api/media/cover", headers=AUTH, json={"paths": [str(wav)], "cover_path": str(cover)})
+
+    item = client.post(
+        "/api/media/recent-status", headers=AUTH, json={"paths": [str(wav)]}
+    ).json()["items"][str(wav)]
+    assert item["is_audio"] is True
+    assert item["has_cover"] is True
+    assert item["cover_path"] == str(cover.resolve())
+
+    # 视频文件不是纯音频
+    mp4 = tmp / "clip.mp4"
+    mp4.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64)
+    video_item = client.post(
+        "/api/media/recent-status", headers=AUTH, json={"paths": [str(mp4)]}
+    ).json()["items"][str(mp4)]
+    assert video_item["is_audio"] is False
+
+
+def test_bind_cover_without_opening_media(ctx) -> None:
+    """同专辑多轨：TRACK2..5 没被打开过也要能一次写掉封面指针。"""
+    client, out_dir, tmp = ctx
+    tracks = [_write_wav(tmp / f"TRACK{i}.wav") for i in range(1, 6)]
+    cover = _write_cover(tmp / "cover.png")
+    # TRACK1 走「打开工程 + 核对台设封面」的老链路（用户在核对台给它挂的图）
+    info = _open_media(client, tracks[0])
+    assert client.post(
+        f"/api/media/{info['id']}/proxy",
+        headers=AUTH,
+        json={"path": str(cover), "fit": "cover"},
+    ).status_code == 200
+
+    res = client.post(
+        "/api/media/cover",
+        headers=AUTH,
+        json={"paths": [str(p) for p in tracks[1:]], "cover_path": str(cover), "fit": "cover"},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert len(body["written"]) == 4 and body["skipped"] == []
+
+    # 五条轨道全部有封面指针，且缩略图都能出图
+    for track in tracks:
+        meta = proxy.read_monitor_meta(track, out_dir)
+        assert meta is not None and meta["visual"] == "image", track
+        thumb = client.get("/api/media/thumb", params={"path": str(track), "token": TOKEN})
+        assert thumb.status_code == 200, (track, thumb.text)
+
+
+def test_bind_cover_rejects_non_image_and_missing(ctx) -> None:
+    client, _out, tmp = ctx
+    wav = _write_wav(tmp / "track.wav")
+    fake = tmp / "notes.txt"
+    fake.write_text("not an image", encoding="utf-8")
+
+    bad_type = client.post(
+        "/api/media/cover", headers=AUTH, json={"paths": [str(wav)], "cover_path": str(fake)}
+    )
+    assert bad_type.status_code == 400, bad_type.text
+    missing = client.post(
+        "/api/media/cover",
+        headers=AUTH,
+        json={"paths": [str(wav)], "cover_path": str(tmp / "nope.png")},
+    )
+    assert missing.status_code == 400, missing.text
+    # 整体拒绝：一条指针都不许写
+    assert proxy.read_monitor_meta(wav, tmp / "out") is None
+
+
+def test_thumb_cache_header_is_short(ctx) -> None:
+    """带 `v=` 版本号的缩略图不需要 24 小时强缓存（清封面后会读旧图）。"""
+    client, _out, tmp = ctx
+    wav = _write_wav(tmp / "track.wav")
+    cover = _write_cover(tmp / "cover.png")
+    client.post("/api/media/cover", headers=AUTH, json={"paths": [str(wav)], "cover_path": str(cover)})
+    thumb = client.get("/api/media/thumb", params={"path": str(wav), "token": TOKEN})
+    assert thumb.status_code == 200
+    cache = thumb.headers["cache-control"]
+    assert "max-age=300" in cache and "must-revalidate" in cache
+
+
+def test_bind_cover_include_siblings(ctx) -> None:
+    """`include_siblings` 一次把同目录其它音频写掉，视频文件不受影响。"""
+    client, out_dir, tmp = ctx
+    album = tmp / "WAV"
+    album.mkdir()
+    tracks = [_write_wav(album / f"TRACK{i}.wav") for i in range(1, 4)]
+    video = album / "bonus.mp4"
+    video.write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 64)
+    cover = _write_cover(tmp / "cover.png")
+
+    res = client.post(
+        "/api/media/cover",
+        headers=AUTH,
+        json={"paths": [str(tracks[0])], "cover_path": str(cover), "include_siblings": True},
+    )
+    assert res.status_code == 200, res.text
+    written = {Path(p).name for p in res.json()["written"]}
+    assert written == {"TRACK1.wav", "TRACK2.wav", "TRACK3.wav"}, written
+
+    for track in tracks:
+        meta = proxy.read_monitor_meta(track, out_dir)
+        assert meta is not None and meta["visual"] == "image", track
+    # 同目录的视频不许被顺手改成封面
+    assert proxy.read_monitor_meta(video, out_dir) is None

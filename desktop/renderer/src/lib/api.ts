@@ -402,7 +402,7 @@ export type { StyleReq } from './styleMemoryApi';
 
 /** 一张个人词库卡（跨片知识：错写 / 语块 / 专名都能记在一张卡上）。 */
 import { lexiconApi } from './lexiconApi'; import { exportControlApi, exportPresetsApi } from './exportPresetsApi';
-import { styleMemoryApi } from './styleMemoryApi';
+import { styleMemoryApi } from './styleMemoryApi'; import { mediaCoverApi } from './mediaCoverApi';
 import type {
   LexiconCard,
   LexiconExample,
@@ -1282,7 +1282,7 @@ export interface LocalVisionOcrResponse {
 export const api = {
   // 风格记忆库与个人词库的方法整块在各自的 `lib/*Api.ts`（红线 11：本文件顶在预算上）。
   ...styleMemoryApi(req),
-  ...lexiconApi(req), ...exportPresetsApi(req), ...exportControlApi(req),
+  ...lexiconApi(req), ...exportPresetsApi(req), ...exportControlApi(req), ...mediaCoverApi(req),
 
   health: () => req<{ ok: boolean; version: string }>('/api/health'),
 

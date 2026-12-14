@@ -26,6 +26,10 @@ export interface RecentStatusItem {
   has_cover?: boolean;
   /** 封面图的 `大小-mtime_ns`；没有封面时是空串。 */
   cover_version?: string;
+  /** 纯音频（没有视频轨）：决定缩略图占位图标与「能不能设封面」。 */
+  is_audio?: boolean;
+  /** 已绑定的封面图绝对路径；没有时为空串。 */
+  cover_path?: string;
 }
 
 export function formatRecentProgress(
@@ -104,7 +108,9 @@ export function recentBookmarkSummary(
  */
 export function thumbVersion(size: number, status?: RecentStatusItem | null): string {
   const cover = String(status?.cover_version ?? '').trim();
-  return cover ? `${size}-${cover}` : String(size);
+  // 无封面时也要带一个稳定的「none」段：否则「曾经有封面 → 清掉封面」后 URL 退回
+  // `v={size}`，与最早的 404 缓存同键，浏览器会继续显示旧图（P7）。
+  return cover ? `${size}-${cover}` : `${size}-none`;
 }
 
 /**
@@ -142,6 +148,7 @@ export type ImportMenuAction =
   | 'reveal'
   | 'copy-path'
   | 'set-cover'
+  | 'apply-cover-siblings'
   | 'remove-recent';
 
 export interface ImportMenuItem {
@@ -164,8 +171,16 @@ export interface ImportMenuOptions {
   missing: boolean;
   /** 该路径还在「最近打开」列表里（决定要不要给「移除记录」）。 */
   inRecents: boolean;
-  /** 纯音频（没有视频轨）：当前工程的菜单里额外给「选择封面图」。 */
+  /**
+   * 纯音频（没有视频轨）。
+   *
+   * 2026-12-14 P7：**非当前项也要传真实值**。旧实现导入页对「最近打开」硬编码
+   * `false`，于是同专辑的 `TRACK2..5` 在列表里连「设置封面图」都不给——用户只能
+   * 挨个打开工程再挂图。
+   */
   isAudioOnly: boolean;
+  /** 同目录还有几条其它音频（>0 时给「应用此封面到同目录音频」）。 */
+  siblingCount?: number;
 }
 
 /**
@@ -195,8 +210,17 @@ export function buildImportContextMenu(opts: ImportMenuOptions): ImportMenuItem[
     items.push({ action: 'reveal', label: '在访达中显示', icon: 'folder' });
   }
   items.push({ action: 'copy-path', label: '复制文件路径', icon: 'copy' });
-  if (opts.isCurrent && opts.isAudioOnly && !opts.missing) {
+  if (opts.isAudioOnly && !opts.missing) {
     items.push({ action: 'set-cover', label: '选择封面图', icon: 'swatch' });
+    // 同专辑多轨（ASMR / 广播剧 / 有声书）几乎一定共用一张封面：
+    // 一条音频挂完图，直接把同目录其余轨也写掉，省得挨个右键。
+    // 目录里还有几条只有后端知道（`include_siblings`），所以计数是「已知的」。
+    const count = opts.siblingCount ?? 0;
+    items.push({
+      action: 'apply-cover-siblings',
+      label: count > 0 ? `此封面应用到同目录 ${count} 条音频` : '应用此封面到同目录音频',
+      icon: 'grid',
+    });
   }
   if (opts.inRecents) {
     items.push({

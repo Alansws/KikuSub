@@ -280,7 +280,7 @@
               openNaming(true);
             }}
           >
-            另存为新预设…
+            另存为新预设
           </button>
           <button
             type="button"
@@ -292,7 +292,7 @@
               openNaming(false);
             }}
           >
-            编辑名称与备注…
+            编辑名称与备注
           </button>
           <div class="menu-sep"></div>
           <button

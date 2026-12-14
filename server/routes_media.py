@@ -30,6 +30,7 @@ from core.thumbnails import ThumbnailError, image_thumbnail_for, thumbnail_for
 
 from .errors import ApiError
 from .media import MEDIA_SUFFIXES, MediaError
+from .media import VIDEO_SUFFIXES as _VIDEO_SUFFIXES
 from .payloads import (
     _draft_stem,
     _info_or_400,
@@ -48,6 +49,10 @@ log = logging.getLogger(__name__)
 # 波形档位上限：超过这个数前端也画不出来，纯粹浪费 CPU 与带宽。
 MAX_BINS = 400_000
 
+# 纯音频后缀 = 支持导入的媒体里去掉视频容器。导入页据此决定「画波形图标 / 允许设封面」。
+AUDIO_SUFFIXES = MEDIA_SUFFIXES - _VIDEO_SUFFIXES
+IMAGE_SUFFIXES = proxy.IMAGE_SUFFIXES
+
 
 class ImportRequest(BaseModel):
     path: str = Field(min_length=1, description="本地绝对路径（桌面端拖入/文件对话框得到）")
@@ -63,6 +68,25 @@ class ImportProxyRequest(BaseModel):
 
 class RecentStatusRequest(BaseModel):
     paths: list[str] = Field(default_factory=list)
+
+
+class MediaCoverRequest(BaseModel):
+    """给「还没打开的最近项目」直接绑定封面图（批量）。
+
+    旧链路只有 `POST /api/media/{id}/proxy`，必须先打开工程注册 `media_id`；
+    导入页面对「最近打开」里的其他音频轨（同专辑 `TRACK2..N`）根本没法设封面，
+    于是那些卡片永远是空白波形占位框。
+    """
+
+    paths: list[str] = Field(min_length=1, description="要绑定封面的媒体绝对路径列表")
+    cover_path: str = Field(min_length=1, description="封面图绝对路径")
+    fit: Literal["contain", "cover"] | None = Field(
+        default=None, description="cover 铺满（默认）/ contain 不裁切"
+    )
+    include_siblings: bool = Field(
+        default=False,
+        description="同时给这些媒体**同目录下的其它音频文件**写同一张封面（同专辑多轨）",
+    )
 
 
 class RelinkRequest(BaseModel):
@@ -148,7 +172,9 @@ def get_media_thumb(
     return FileResponse(
         thumb,
         media_type="image/jpeg",
-        headers={"Cache-Control": "private, max-age=86400"},
+        # 缩略图 URL 已经带 `v=` 版本参数（有封面时是 `cover_version`，无封面是 `size-none`），
+        # 24 小时的强缓存会让「刚清掉封面」的工程继续显示旧图——300s + 必须回源足够。
+        headers={"Cache-Control": "private, max-age=300, must-revalidate"},
     )
 
 
@@ -249,9 +275,11 @@ def recent_status(payload: RecentStatusRequest, request: Request) -> dict:
         # （或首次挂上封面）时 URL 一字不变，浏览器会一直读 404 的旧缓存。
         cover_version = ""
         has_cover = False
+        cover_path = ""
         meta = proxy.read_monitor_meta(source, output_dir) if exists else None
         if meta is not None and meta["visual"] == "image":
             has_cover = True
+            cover_path = str(meta["source"])
             try:
                 stat = meta["source"].stat()
                 cover_version = f"{stat.st_size}-{stat.st_mtime_ns}"
@@ -268,8 +296,75 @@ def recent_status(payload: RecentStatusRequest, request: Request) -> dict:
             "chapter_count": chapter_count,
             "has_cover": has_cover,
             "cover_version": cover_version,
+            # 导入页要按它决定「这一项能不能右键设封面 / 画波形图标」：
+            # 纯音频（ASMR / 广播剧 / 有声书）没有视频轨，旧实现硬编码 isAudioOnly=false
+            # 把它们全当视频，连右键菜单都不给。
+            "is_audio": source.suffix.lower() in AUDIO_SUFFIXES,
+            "cover_path": cover_path,
         }
     return {"items": items}
+
+
+@router.post("/api/media/cover", dependencies=[Depends(require_token)])
+def bind_media_cover(payload: MediaCoverRequest, request: Request) -> dict:
+    """给一批媒体直接写封面指针（**不需要先打开工程**）。
+
+    用途是导入页的「最近打开」：同专辑多轨音频（`TRACK1..5.wav`）共用一张封面，
+    在核对台给 TRACK1 挂上之后，右键「应用此封面到同目录音频」一次把其余轨的
+    `.monitor.json` 都写掉——这样不仅导入页缩略图统一，之后打开 TRACK2 进核对台
+    与导出页也直接带上同一张封面。
+
+    只写 JSON 指针，不复制图片、不动媒体文件。非法封面（不是图片 / 不存在）整体
+    拒绝，避免只写了一半。
+    """
+    cover = Path(payload.cover_path).expanduser()
+    try:
+        cover = cover.resolve(strict=True)
+    except OSError as exc:
+        raise ApiError("COVER_NOT_FOUND", message=f"封面图不存在：{payload.cover_path}") from exc
+    if cover.suffix.lower() not in IMAGE_SUFFIXES:
+        raise ApiError("COVER_NOT_IMAGE", message=f"不是支持的图片格式：{cover.name}")
+    output_dir = _output_dir(request)
+    fit = payload.fit or "cover"
+    written: list[str] = []
+    skipped: list[str] = []
+    targets: list[Path] = []
+    for raw in payload.paths[:200]:
+        raw_str = str(raw or "").strip()
+        if not raw_str:
+            continue
+        media = Path(raw_str).expanduser()
+        if media.suffix.lower() not in MEDIA_SUFFIXES:
+            skipped.append(raw_str)
+            continue
+        targets.append(media)
+        if not payload.include_siblings:
+            continue
+        # 同专辑多轨：把同目录里**其它音频**一起写掉（视频不参与——误改视频工程的
+        # 封面会让核对台画面变成一张图，用户会以为软件坏了）。
+        try:
+            siblings = sorted(
+                item for item in media.parent.iterdir()
+                if item.is_file()
+                and item != media
+                and item.suffix.lower() in AUDIO_SUFFIXES
+            )
+        except OSError:
+            siblings = []
+        targets.extend(siblings)
+    seen: set[str] = set()
+    for media in targets:
+        key = str(media)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            proxy.write_monitor_source(media, cover, output_dir, visual="image", fit=fit)
+            written.append(key)
+        except (OSError, ValueError) as exc:
+            log.info("写封面指针失败 | %s | %s", key, exc)
+            skipped.append(key)
+    return {"ok": True, "written": written, "skipped": skipped, "cover_path": str(cover)}
 
 
 @router.post("/api/media/relink", dependencies=[Depends(require_token)])

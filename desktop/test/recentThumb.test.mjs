@@ -11,13 +11,15 @@ import test from 'node:test';
 
 import { activeThumbVersion, thumbVersion } from '../renderer/src/lib/recentProjects.ts';
 
-test('thumbVersion: 没有封面时退回媒体大小', () => {
-  assert.equal(thumbVersion(1024), '1024');
-  assert.equal(thumbVersion(1024, undefined), '1024');
-  assert.equal(thumbVersion(1024, null), '1024');
+test('thumbVersion: 没有封面时也带一个稳定的 none 段', () => {
+  // P7：`1024` 与「曾经有封面、后来清掉」的 URL 不能同键，否则浏览器会一直
+  // 显示旧图（24h 强缓存）。统一加 `-none` 让「无封面」也是一个独立版本。
+  assert.equal(thumbVersion(1024), '1024-none');
+  assert.equal(thumbVersion(1024, undefined), '1024-none');
+  assert.equal(thumbVersion(1024, null), '1024-none');
   assert.equal(
     thumbVersion(1024, { exists: true, draft_count: 0, draft_saved_at: 0, translation_langs: [], alt_exists: false, chapter_count: 0 }),
-    '1024',
+    '1024-none',
   );
 });
 
@@ -33,6 +35,22 @@ test('thumbVersion: 有封面时拼上 cover_version', () => {
     cover_version: '204800-1734000000000000',
   };
   assert.equal(thumbVersion(1024, status), '1024-204800-1734000000000000');
+});
+
+test('P7：清掉封面后 URL 必须变（不能命中「无封面」的旧缓存）', () => {
+  const base = {
+    exists: true,
+    draft_count: 0,
+    draft_saved_at: 0,
+    translation_langs: [],
+    alt_exists: false,
+    chapter_count: 0,
+  };
+  const none = thumbVersion(1024, base);
+  const withCover = thumbVersion(1024, { ...base, has_cover: true, cover_version: '100-1' });
+  const cleared = thumbVersion(1024, { ...base, has_cover: false, cover_version: '' });
+  assert.notEqual(none, withCover);
+  assert.equal(none, cleared);
 });
 
 test('thumbVersion: 换一张封面图 URL 必须变', () => {
@@ -58,7 +76,7 @@ test('thumbVersion: 空白 cover_version 视为没有封面', () => {
     alt_exists: false,
     chapter_count: 0,
   };
-  assert.equal(thumbVersion(7, { ...base, cover_version: '   ' }), '7');
+  assert.equal(thumbVersion(7, { ...base, cover_version: '   ' }), '7-none');
 });
 
 test('activeThumbVersion: 视频工程只看媒体大小', () => {
