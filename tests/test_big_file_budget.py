@@ -156,10 +156,10 @@ BUDGET = {
     "core/agent_diag.py": 1227,
     "core/lexicon.py": 1078,
     # server/ 里最大的 4 个（路由 + 单槽任务 + 会话状态）：
-    # 2026-12-14（T6）：本地视觉 / 本地短批 / 本机模型域（1,811 行）搬进
-    #              `server/routes_ai_local.py`；`routes_ai.py` 只留提案/翻译/仲裁/中转，
-    #              实测 3227 → 1484，预算按实测下调。
-    "server/routes_ai.py": 1484,
+    # 2026-12-14（T6）：本地视觉 / 本地短批 / 本机模型域搬进 `server/routes_ai_local.py`，
+    #              单句 AI 判定与单句补译搬进 `server/routes_ai_arbitrate.py`；
+    #              `routes_ai.py` 只留配置/提案/翻译/中转，实测 3227 → 1484 → 1211，预算按实测下调。
+    "server/routes_ai.py": 1211,
     "server/jobs.py": 2471,
     "server/sessions.py": 2121,
     # 2026-12-11（S2）：共享私有实现搬进 server/payloads.py，1599 → 1510。
