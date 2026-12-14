@@ -215,7 +215,13 @@ DOC_SIZE_BUDGET = {
     #   （回前台/纯音频/封面/关画面/失焦禁写 currentTime 与 load()、播放期关后台节流、
     #   {@attach bindVideo} 整体 untrack）及 §8 作废旧微 seek 决定，均为真实生产事故
     #   换来的不可退让不变量，压不进测试名。实测 163_610，登记 163_700（+90 字节余量）。
-    "docs/contracts/review-console.md": 163_700,
+    # 2026-12-14（删句步进 / 风格库 T2–T5）：新增两条——①「删一句后按 ↓ 必须落到顶上来的
+    #   下一句」（旧实现把 selected 设成下一句却不 seek，↓ 又走 selected+1，固定跳过一句）；
+    #   ② 风格库四条不可退让（分组严格隔离 / 收割全量且一次写盘 / 复制与粘贴互逆 /
+    #   撤销栈独立于 Session.history）。四条都是「改这块之前不知道就会踩」的口径，
+    #   压不进测试名（测试只锁行为，锁不住「为什么不能并进 Session.history」）。
+    #   已压到 1–3 行一条；实测 165_551，登记值 + 约 150 字节余量。
+    "docs/contracts/review-console.md": 165_700,
     "docs/contracts/ai-proposal.md": 68_540,
     # 2026-12-12（Wave 4）：新增「字体内核与逐字回退」一节（§3.8.2.4）。那 5 条
     #   不变量都是「改之前不知道就会踩」的（FreeType 不做逐字回退 / 禁止 fontTools /

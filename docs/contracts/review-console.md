@@ -809,6 +809,13 @@ scheme（`dark` → dark，其余 → light），同时把外观 id 写进 `pref
   播放头继续往前走）**仍然整批删除**——那批是用户显式选出来的。
   回归：`desktop/test/selection.test.mjs` 的 `deleteTargets` 用例 +
   `tools/shots/verify_delete_follows_playhead.mjs`。
+- **删除后按 `↓` 必须落到「顶上来的下一句」**（2026-12-14 用户报障）。旧实现删完把
+  `play.selected` 设成下一句 C 却没 seek，`↓` 走 `selected + 1` 又跳到 D，C 被固定跳过。
+  现在删完 `play.selected = -1`（不把未预览的下一句当「当前句」，连按删除键不会误删它）
+  并记下锚点；`↓`/`↑` 落点由 `stepIndexAfterDelete()` 决定（`min(anchor, count-1)` /
+  `max(0, anchor-1)`），锚点在「显式选中」或 `cuesRevision` 变化后失效
+  （`lib/reviewDelete.ts::takeDeleteAnchor`）。检查器的垃圾桶按钮不再自己删，走同一路径。
+  回归：`desktop/test/selection.test.mjs`。
 - **选区工具条只有一根**（`SelectionBar`）：块多选与时间选区可以同时存在（⇧ 连选就是两者同时成立），
   不能再按「有块多选就藏掉时间选区」二选一——那会把 ⇧ 连选后的「转写选区 / 同步到转写页」一起藏掉。
   工具条先报块数、再报时间范围，删除与转写按钮按各自条件出现；关闭按钮一次清掉两种选择。
@@ -1670,6 +1677,20 @@ scheme（`dark` → dark，其余 → light），同时把外观 id 写进 `pref
   是 0-token 挖矿的采纳条（**只建议，采纳才落库**）；列表可勾选 → 底部**批量迁移栏**，
   工具条加「来源」筛选；「提炼风格规则」里加**本机直接提炼**（与「复制给外部模型」并列）；
   核对台改原文后同句旧样本会被同步（只同步 `jp`）。
+- **2026-12-14（T2–T5）四条不可退让**：
+  1. **分组严格隔离**：`activeExamples()` / `activeTermPrefs()` 与顶栏统计只认
+     `row.profile === active`；后端 `sanitize_store()` 去重键带 `profile`，
+     `candidates` / `distill_local` / `mine` / `dedupe` 走 `profiles_in_scope()`
+     （旧实现并上 `default`，新建空分组会显示默认条目且 `id` 相同，删一条连坐两边）；
+  2. **收割全量 + 单次写盘**：`max_items=0` 不截断，抽屉默认全选、可选/新建分组，
+     入库一次 `POST /import`——一次收割 = 一次写盘 = 一步撤销；
+  3. **复制与粘贴互逆**：`formatStyleExamplesForCopy()` ↔ `parse_triplet_text()`
+     （后者跳过 Markdown 围栏 / 表格分隔行 / 表头 / 序号），外部 AI 整理的结果可直接粘回；
+  4. **撤销栈独立**：`core/translation_style_history.py` 的 50 步快照栈（按路径隔离），
+     **不并进 `Session.history`**；`bump_used` / `record_film_metrics` 不进栈；
+     `⌘Z` 在 `app.view === 'style'` 时撤风格库，其余页面仍是字幕历史。
+  回归：`desktop/test/styleList.test.mjs`、`tests/test_translation_style.py`、
+  `tests/test_server_style_memory.py`。
 
 ## 6. 术语与命名（跨节唯一口径）
 
