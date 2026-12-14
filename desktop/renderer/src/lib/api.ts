@@ -8,7 +8,15 @@
 
 // 请求体形状由后端 OpenAPI 生成（tools/gen/ts_types.py）；手写副本会静默漂移。
 import type { ApplyRangeRequest, ApplyStructureRequest, ChaptersRequest, LocalVisionOcrRequest, RenumberChaptersRequest, SplitChapterRequest } from './api.gen';
-export type { LocalVisionOcrRequest };
+export type { ApplyStructureRequest, LocalVisionOcrRequest };
+export type {
+  TtsVoiceInfo,
+  TtsDownloadStatus,
+  TtsModelVerify,
+  TtsEngineInfo,
+  TtsVoicesPayload,
+  TtsResult,
+} from './ttsApi';
 
 // 媒体资源的形状搬进了 `mediaTypes.ts`（红线 11：`api.ts` 有行数预算）。
 // 这里原样再导出，旧的 `import { MediaInfo } from './api'` 保持不变。
@@ -403,6 +411,8 @@ export type { StyleReq } from './styleMemoryApi';
 /** 一张个人词库卡（跨片知识：错写 / 语块 / 专名都能记在一张卡上）。 */
 import { lexiconApi } from './lexiconApi'; import { exportControlApi, exportPresetsApi } from './exportPresetsApi';
 import { styleMemoryApi } from './styleMemoryApi'; import { mediaCoverApi } from './mediaCoverApi';
+import { ttsApi } from './ttsApi';
+import { aiApi } from './aiApi';
 import type {
   LexiconCard,
   LexiconExample,
@@ -447,88 +457,6 @@ export interface CueHistory {
 }
 
 /** 一个可用音色：系统 say 音色或克隆音色（kind 区分）。 */
-export interface TtsVoiceInfo {
-  id: string;
-  name: string;
-  engine: 'mac_say' | 'omnivoice' | string;
-  kind: 'system' | 'clone' | string;
-  locale: string;
-  sample: string;
-  duration: number;
-  ref_text: string;
-  created_at: number;
-  source: Record<string, unknown>;
-}
-
-/** 兼容旧命名（Inspector/store 都从 TtsVoiceInfo 走）。 */
-export interface TtsDownloadStatus {
-  status: 'idle' | 'running' | 'done' | 'error' | string;
-  percent: number;
-  stage: string;
-  error: string;
-  bytes: number;
-  total: number;
-  installed: boolean;
-  missing?: string[];
-  model_dir: string;
-  repo: string;
-}
-
-export interface TtsModelVerify {
-  installed: boolean;
-  missing: string[];
-  model_dir: string;
-  repo: string;
-  bytes: number;
-  package_installed?: boolean;
-}
-
-export interface TtsEngineInfo {
-  key: string;
-  label: string;
-  repo: string;
-  model_dir: string;
-  approx_label: string;
-  min_ram_gb: number;
-  downloadable: boolean;
-  package_installed: boolean;
-  installed: boolean;
-  loaded: boolean;
-  device: string;
-  steps: number;
-  error: string;
-  max_chars: number;
-  download: TtsDownloadStatus;
-}
-
-export interface TtsVoicesPayload {
-  available: boolean;
-  platform: string;
-  max_chars: number;
-  say_max_chars: number;
-  default: string;
-  default_name: string;
-  /** 克隆音色资产目录（outputs/voices）。 */
-  voices_dir: string;
-  system: TtsVoiceInfo[];
-  custom: TtsVoiceInfo[];
-  voices: TtsVoiceInfo[];
-  speeds: number[];
-  engine: TtsEngineInfo;
-  say: { available: boolean; default: string; platform: string };
-}
-
-export interface TtsResult {
-  filename: string;
-  voice_id: string;
-  voice_name: string;
-  engine: string;
-  cached: boolean;
-  duration: number;
-  elapsed: number;
-}
-
-/** 核对工作草稿（临时全量保存）的落盘状态。 */
 export interface DraftInfo {
   exists: boolean;
   path: string;
@@ -1245,6 +1173,8 @@ export const api = {
   // 风格记忆库与个人词库的方法整块在各自的 `lib/*Api.ts`（红线 11：本文件顶在预算上）。
   ...styleMemoryApi(req),
   ...lexiconApi(req), ...exportPresetsApi(req), ...exportControlApi(req), ...mediaCoverApi(req),
+  ...ttsApi(req),
+  ...aiApi(req),
 
   health: () => req<{ ok: boolean; version: string }>('/api/health'),
 
@@ -2348,279 +2278,6 @@ export const api = {
       `/api/translations/${encodeURIComponent(lang)}`,
       { method: 'DELETE' },
     ),
-
-  // ---- 本机 TTS（系统 say / OmniVoice 克隆）--------------------------------
-  ttsVoices: () => req<TtsVoicesPayload>('/api/tts/voices'),
-
-  ttsStatus: () => req<TtsEngineInfo>('/api/tts/status'),
-
-  synthesizeTts: (body: { text: string; voice_id?: string; speed?: number }) =>
-    req<TtsResult>('/api/tts/synthesize', { method: 'POST', body: JSON.stringify(body) }),
-
-  /** 从视频指定区间切一句参考音频，建立克隆音色。 */
-  extractTtsVoice: (body: {
-    media_id?: string;
-    path?: string;
-    start: number;
-    end: number;
-    name: string;
-    text?: string;
-    pad?: number;
-  }) =>
-    req<TtsVoiceInfo>('/api/tts/voices/extract-from-media', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-
-  uploadTtsVoice: (body: { path: string; name: string; ref_text?: string }) =>
-    req<TtsVoiceInfo>('/api/tts/voices/upload', {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-
-  renameTtsVoice: (voiceId: string, name: string) =>
-    req<TtsVoiceInfo>(`/api/tts/voices/${encodeURIComponent(voiceId)}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ name }),
-    }),
-
-  updateTtsRefText: (voiceId: string, refText: string) =>
-    req<TtsVoiceInfo>(`/api/tts/voices/${encodeURIComponent(voiceId)}/ref-text`, {
-      method: 'PUT',
-      body: JSON.stringify({ ref_text: refText }),
-    }),
-
-  deleteTtsVoice: (voiceId: string) =>
-    req<{ ok: boolean }>(`/api/tts/voices/${encodeURIComponent(voiceId)}`, {
-      method: 'DELETE',
-    }),
-
-  downloadTtsModel: () =>
-    req<TtsDownloadStatus>('/api/tts/model/download', { method: 'POST' }),
-
-  ttsModelStatus: () => req<TtsDownloadStatus>('/api/tts/model/status'),
-
-  /** 只读校验 OmniVoice 权重，不弹下载、不占任务槽。 */
-  verifyTtsModel: () => req<TtsModelVerify>('/api/tts/model/verify'),
-
-  // ---- AI 配置与生成 -------------------------------------------------------
-  getAiConfig: () => req<AiConfig>('/api/ai/config'),
-
-  patchAiConfig: (patch: Partial<{
-    enabled: boolean;
-    base_url: string;
-    model: string;
-    chunk_cues: number;
-    translate_chunk_cues: number;
-    context_cues: number;
-    arbitrate_base_url: string;
-    arbitrate_model: string;
-    local_context: number;
-    auto_arbitrate: boolean;
-  }>) => req<AiConfig>('/api/ai/config', { method: 'PATCH', body: JSON.stringify(patch) }),
-
-  localModelStatus: () => req<LocalModelStatus>('/api/ai/local-model/status'),
-
-  loadLocalModel: (context: number) =>
-    req<LocalModelLoadResult>('/api/ai/local-model/load', {
-      method: 'POST',
-      body: JSON.stringify({ context }),
-    }),
-
-  arbitrateAi: (
-    payload: AiArbitrationRequest,
-    opts: {
-      globalKey: string;
-      arbitrateKey?: string;
-      useArbitrate: boolean;
-      signal?: AbortSignal;
-    },
-  ) =>
-    req<AiArbitrationResult>('/api/ai/arbitrate', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-      headers: {
-        'X-AI-Key': opts.globalKey,
-        ...(opts.useArbitrate ? { 'X-AI-Arbitrate-Key': opts.arbitrateKey || '' } : {}),
-      },
-      signal: opts.signal,
-    }),
-
-  /** 让单句判定模型把第 index 条原文翻成 lang；不写轨、不进历史。 */
-  translateCue: (
-    payload: { index: number; lang?: string },
-    opts: { globalKey: string; arbitrateKey?: string; useArbitrate: boolean; signal?: AbortSignal },
-  ) =>
-    req<AiTranslateCueResult>('/api/ai/translate-cue', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-      headers: {
-        'X-AI-Key': opts.globalKey,
-        ...(opts.useArbitrate ? { 'X-AI-Arbitrate-Key': opts.arbitrateKey || '' } : {}),
-      },
-      signal: opts.signal,
-    }),
-
-  testAi: (payload: { base_url: string; model: string }, key: string) =>
-    req<{ ok: boolean; latency_ms: number; model: string; host: string }>('/api/ai/test', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-      // 只在这一跳带上 key；它不落盘、不进日志
-      headers: { 'X-AI-Key': key },
-    }),
-
-  createAiJob: (
-    payload: {
-      kind?: 'polish' | 'translate';
-      base_url: string;
-      model: string;
-      chunk_cues: number;
-      context_cues: number;
-      lang: string;
-      dst_lang?: string;
-      mode?: 'single' | 'dual';
-      /** 处理范围（1 基、含两端）：只生成这一段的提案。 */
-      from_index?: number;
-      to_index?: number;
-      /** 补译范围：仅翻译指定全片 1 基条号。 */
-      indices?: number[];
-      /** 翻译风格校准分组（只对 translate 生效；空串 = 关闭）。 */
-      style_profile?: string;
-    },
-    key: string,
-  ) =>
-    req<JobSnapshot>('/api/ai/jobs', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-      headers: { 'X-AI-Key': key },
-    }),
-
-  // ---- AI 提案（M1：读取 / 另存 / 应用）------------------------------------
-  getAiProposal: (kind: 'polish' | 'translate' = 'polish', lang = '') => {
-    const q = new URLSearchParams({ kind });
-    if (lang) q.set('lang', lang);
-    return req<AiProposalPayload>(`/api/ai/proposal?${q}`);
-  },
-
-  saveAiProposal: (proposal: AiProposal, kind: 'polish' | 'translate' = 'polish', lang = '') =>
-    req<{ path: string; count: number; warnings: string[] }>('/api/ai/proposal', {
-      method: 'POST',
-      body: JSON.stringify({ kind, lang, proposal }),
-    }),
-
-  importAiProposal: (path: string, kind: 'polish' | 'translate' = 'polish', lang = '') =>
-    req<{ path: string; from: string; count: number; warnings: string[] }>('/api/ai/proposal/import', {
-      method: 'POST',
-      body: JSON.stringify({ path, kind, lang }),
-    }),
-
-  applyAiProposal: (payload: {
-    kind?: 'polish' | 'translate';
-    lang?: string;
-    accept?: number[] | null;
-    edits?: Record<number, string>;
-    proposal?: AiProposal;
-  }) =>
-    req<{
-      cues: Cue[];
-      count: number;
-      can_undo: boolean;
-      can_redo: boolean;
-      changed: number;
-      warnings: string[];
-    }>('/api/ai/apply', { method: 'POST', body: JSON.stringify(payload) }),
-
-
-  // ---- 结构建议（Phase 1：合并 / 改时间 / 改文字 / 新增 / 删除）------------
-  getStructure: () => req<StructurePayload>('/api/ai/structure'),
-
-  parseStructure: (text: string) =>
-    req<StructurePayload>('/api/ai/structure/from-json', {
-      method: 'POST',
-      body: JSON.stringify({ text }),
-    }),
-
-  applyStructure: (payload: ApplyStructureRequest) =>
-    req<StructureApplyPayload>('/api/ai/structure/apply', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-
-  deleteStructure: () =>
-    req<{ removed: boolean; path: string }>('/api/ai/structure', { method: 'DELETE' }),
-
-  getStructurePrompt: (mode: 'single' | 'dual' = 'single') =>
-    req<{ prompt: string; count: number; chars: number; mode: string; alt_count: number }>(
-      `/api/ai/structure/prompt?mode=${mode}`,
-    ),
-
-  // ---- 断句重排（整份换稿：条数与时间码都可变）----------------------------
-  getReshapePrompt: (
-    mode: 'single' | 'dual',
-    from = 1,
-    to: number | null = null,
-    templateId = '',
-  ) => {
-    const query = new URLSearchParams({
-      mode,
-      from_index: String(from),
-    });
-    if (to !== null) query.set('to_index', String(to));
-    if (templateId) query.set('template_id', templateId);
-    return req<ReshapePromptPayload>(`/api/ai/reshape/prompt?${query.toString()}`);
-  },
-
-  parseReshape: (text: string, from: number, to: number | null, flattenNewlines = true) =>
-    req<ReshapeDraft & { flattened_newlines?: number }>('/api/ai/reshape/from-text', {
-      method: 'POST',
-      body: JSON.stringify({
-        text,
-        from_index: from,
-        to_index: to,
-        flatten_newlines: flattenNewlines,
-      }),
-    }),
-
-  applyReshape: (payload: {
-    cues: Cue[];
-    from_index: number;
-    to_index: number | null;
-    digest: string;
-    label?: string;
-  }) =>
-    req<ReshapeApplyPayload>('/api/ai/reshape/apply', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-
-  /** 四类提案文件的存在性/版本（2 秒轮询用；只 stat，不拉正文）。 */
-  proposalStatus: () =>
-    req<{
-      media_stem: string;
-      revision: string;
-      items: {
-        kind: 'polish' | 'translate' | 'structure' | 'reshape';
-        lang: string;
-        path: string;
-        name: string;
-        mtime: number;
-        mtime_ns: number;
-        size: number;
-      }[];
-    }>('/api/proposals/status'),
-
-  /** 外部 agent 落盘的断句重排提案（只读预览；应用仍走 /apply）。 */
-  getReshapeProposal: () =>
-    req<{
-      path: string;
-      stale: boolean;
-      source: Record<string, any>;
-      cues: Cue[];
-      text: string;
-      diagnostics: Record<string, any>;
-      notes: string[];
-      range: { from: number; to: number; total: number };
-    }>('/api/ai/reshape/proposal'),
 
   qaAction: (cmd: { id: string; action: string; status?: string; resolution?: string }) =>
     req<{
