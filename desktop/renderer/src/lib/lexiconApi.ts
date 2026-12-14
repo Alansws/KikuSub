@@ -17,11 +17,15 @@ export interface LexiconMatchItem {
   preferred_zh?: string;
 }
 
-/** 一条例句：原文 + 译文 + 出处（`片名 00:12:34`）。 */
+/** 一条例句：原文 + 译文 + 出处（`片名 00:12:34`）；后几个字段为 P0 增量。 */
 export interface LexiconExample {
   jp: string;
   zh: string;
   source: string;
+  seen_at?: number;
+  cue_start?: number;
+  cue_end?: number;
+  audio_clip?: string;
 }
 
 /**
@@ -62,6 +66,13 @@ export interface LexiconCard {
   mastery?: number;
   review_count?: number;
   next_review_at?: number;
+  /** 自适应 SRS（2026-12-15；老卡由 mastery 折算）。 */
+  stability_days?: number;
+  difficulty?: number;
+  lapses?: number;
+  last_review_at?: number;
+  /** 评分响应附带的四档间隔文案。 */
+  preview?: Record<string, string>;
   /** 落盘动作说明（只出现在保存响应里，不写进词典文件）。 */
   action?: 'created' | 'updated' | 'encountered';
   /** 这次追加了几条例句（`action === 'encountered'` 时有意义）。 */
@@ -91,6 +102,15 @@ export interface LexiconPayload {
   limits: { max_cards: number; max_prompt_hits: number; min_match_len: number };
   sensitive: boolean;
   redacted: boolean;
+  history?: LexiconHistory;
+}
+
+/** 个人词库独立撤销栈的状态。 */
+export interface LexiconHistory {
+  can_undo: boolean;
+  can_redo: boolean;
+  undo_label: string;
+  redo_label: string;
 }
 
 /** 保存一张卡的响应（`card` 里带 `action` / `added_examples`）。 */
@@ -131,6 +151,35 @@ export function lexiconApi(req: LexiconReq) {
     /** 全量卡片（≤5000，不分页）+ 句首词表两段 + 位置上限。 */
     lexicon: () => req<LexiconPayload>('/api/lexicon'),
 
+    /** 个人词库独立 50 步撤销 / 重做（Q0-4）。 */
+    undoLexicon: () => req<{ ok: boolean; label: string; history: LexiconHistory }>('/api/lexicon/undo', { method: 'POST' }),
+    redoLexicon: () => req<{ ok: boolean; label: string; history: LexiconHistory }>('/api/lexicon/redo', { method: 'POST' }),
+
+    /** 原子合并（例句 / 遇见 / 释义 / 标签 / 子卡 / 关联全部迁移，一步撤销）。 */
+    mergeLexicon: (keep_id: string, drop_id: string) =>
+      req<{ ok: boolean; card: LexiconCard; count: number; history?: LexiconHistory }>('/api/lexicon/merge', {
+        method: 'POST',
+        body: JSON.stringify({ keep_id, drop_id }),
+      }),
+
+    batchDeleteLexicon: (ids: string[]) =>
+      req<{ ok: boolean; deleted: string[]; count: number; history?: LexiconHistory }>('/api/lexicon/batch-delete', {
+        method: 'POST',
+        body: JSON.stringify({ ids }),
+      }),
+
+    batchTagLexicon: (body: { ids: string[]; add_tags?: string[]; remove_tags?: string[] }) =>
+      req<{ ok: boolean; changed: string[]; count: number; history?: LexiconHistory }>('/api/lexicon/batch-tag', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+
+    migrateBracketTags: () =>
+      req<{ ok: boolean; changed: string[]; count: number; history?: LexiconHistory }>(
+        '/api/lexicon/migrate-bracket-tags',
+        { method: 'POST' },
+      ),
+
     /** 新增或按 `id` / 同 `term` 更新一张卡（`reading` 空时后端用罗马音自动补）。 */
     saveLexiconCard: (card: Partial<LexiconCard>) =>
       req<{ ok: boolean; card: LexiconCard; count: number }>('/api/lexicon/cards', {
@@ -146,7 +195,7 @@ export function lexiconApi(req: LexiconReq) {
       }),
 
     deleteLexiconCard: (id: string) =>
-      req<{ ok: boolean; deleted: string; count: number }>(
+      req<{ ok: boolean; deleted: string; count: number; history?: LexiconHistory }>(
         `/api/lexicon/cards/${encodeURIComponent(id)}`,
         { method: 'DELETE' },
       ),
@@ -170,6 +219,16 @@ export function lexiconApi(req: LexiconReq) {
      * 导出到**文件**：响应里只有路径 / 条数 / 字节数，没有词条正文。
      * `out` 必须是绝对路径（原生保存对话框给的那个）。
      */
+    exportLexiconPost: (body: { format: string; out: string; card_ids?: string[] | null }) =>
+      req<{
+        path: string;
+        format: string;
+        count: number;
+        bytes: number;
+        sensitive: boolean;
+        redacted: boolean;
+      }>('/api/lexicon/export', { method: 'POST', body: JSON.stringify(body) }),
+
     exportLexicon: (body: { format: 'json' | 'csv' | 'md'; out: string }) => {
       const params = new URLSearchParams({ format: body.format, out: body.out });
       return req<{
@@ -241,6 +300,70 @@ export function lexiconApi(req: LexiconReq) {
         headers: body.key ? { 'X-AI-Key': body.key } : {},
       }),
 
+    /** 词族发现 / 关系 / 忽略（P2）。 */
+    lexiconFamilySuggestions: () =>
+      req<{
+        ok: boolean;
+        clusters: LexiconFamilyCluster[];
+        pairs: LexiconFamilySuggestion[];
+        count: number;
+        sensitive: boolean;
+      }>('/api/lexicon/family-suggestions', { method: 'POST' }),
+
+    lexiconFamilyTree: () =>
+      req<{ ok: boolean; roots: LexiconFamilyRoot[]; ungrouped: string[] }>(
+        '/api/lexicon/family-tree',
+      ),
+
+    lexiconFamilyLink: (body: {
+      action: string;
+      a_id?: string;
+      b_id?: string;
+      parent_id?: string;
+      child_ids?: string[];
+    }) =>
+      req<{ ok: boolean; cards?: LexiconCard[]; history?: LexiconHistory }>(
+        '/api/lexicon/family-link',
+        { method: 'POST', body: JSON.stringify(body) },
+      ),
+
+    lexiconFamilyIgnore: (left_id: string, right_id: string) =>
+      req<{ ok: boolean; history?: LexiconHistory }>('/api/lexicon/family-ignore', {
+        method: 'POST',
+        body: JSON.stringify({ left_id, right_id }),
+      }),
+
+    /** 复习队列 / 评分 / 撤回（P3）。 */
+    lexiconReviewQueue: (body: {
+      scope?: string;
+      limit?: number;
+      tag?: string;
+      source?: string;
+      family_id?: string;
+    }) =>
+      req<{
+        ok: boolean;
+        items: (LexiconCard & { preview?: Record<string, string>; srs?: Record<string, unknown> })[];
+        count: number;
+        scope: string;
+        due_count: number;
+        history?: LexiconHistory;
+      }>('/api/lexicon/review/queue', { method: 'POST', body: JSON.stringify(body) }),
+
+    lexiconReviewGrade: (body: { card_id: string; grade: 1 | 2 | 3 | 4; previous_state?: unknown }) =>
+      req<{
+        ok: boolean;
+        card: LexiconCard;
+        stats: LexiconStats;
+        history?: LexiconHistory;
+      }>('/api/lexicon/review/grade', { method: 'POST', body: JSON.stringify(body) }),
+
+    lexiconReviewRestore: (body: { card_id: string; previous_state: Record<string, unknown> }) =>
+      req<{ ok: boolean; card: LexiconCard; history?: LexiconHistory }>(
+        '/api/lexicon/review/restore',
+        { method: 'POST', body: JSON.stringify(body) },
+      ),
+
     /** 按当前批次字幕预匹配（只认 `term` 与 `wrong_forms`）。 */
     matchLexicon: (body: { texts: string[]; limit?: number }) =>
       req<{ items: LexiconMatchItem[]; count: number; total: number; sensitive?: boolean }>(
@@ -249,3 +372,38 @@ export function lexiconApi(req: LexiconReq) {
       )
   };
 }
+
+
+/** 词族建议（含聚合簇）。 */
+export interface LexiconFamilySuggestion {
+  kind: string;
+  parent_id: string;
+  parent_term: string;
+  child_id: string;
+  child_term: string;
+  score: number;
+  action: string;
+  reason: string;
+  key: string;
+}
+
+export interface LexiconFamilyCluster {
+  parent_id: string;
+  parent_term: string;
+  kind: string;
+  children: LexiconFamilySuggestion[];
+  score: number;
+}
+
+export interface LexiconFamilyRoot {
+  id: string;
+  term: string;
+  romaji: string;
+  meaning: string;
+  encounters: number;
+  children: { id: string; term: string; romaji: string; meaning: string; encounters: number }[];
+  related: { id: string; term: string; romaji: string }[];
+}
+
+/** 词族新建类型：按需要扩展（P2）。 */
+export type FamilyScope = 'all' | 'due' | 'repeated' | 'source' | 'family' | 'tag' | 'unmastered';

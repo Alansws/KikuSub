@@ -7,7 +7,10 @@
  *   1. `page`        —— 独立大页面（页头统计 + 内联速记 + 卡片网格）；
  *   2. `page-list`   —— 紧凑列表 + 「遮日语」背诵遮罩；
  *   3. `capture`     —— 核对台收录弹窗（原句凹槽 + 三栏 + 折叠例句）；
- *   4. `lookup`      —— `⌘⇧Y` 速查浮层。
+ *   4. `lookup`      —— `⌘⇧Y` 速查浮层；
+ *   5. `drawer`      —— 多例句卡片右侧详情抽屉；
+ *   6. `family`      —— 词族工作区（发现建议 + 词族容器卡）；
+ *   7. `review`      —— 沉浸式 SRS 复习台（翻面展开）。
  *
  * 每张都跑 Light 与 Dark 两遍。**这个脚本只出图，不做断言**（断言在
  * `verify_lexicon.mjs`）；出来的 PNG 用 `read_image` 人工审阅。
@@ -30,6 +33,7 @@ const OUT = path.join(BASE, 'shots');
 const MEDIA = path.join(BASE, 'media.mp4');
 const SEED = path.join(BASE, 'seed.json');
 const LEXICON = path.join(BASE, 'lexicon.json');
+const REDESIGN_LEXICON = path.join(BASE, 'lexicon-redesign.json');
 
 const CUES = [
   { start: 0.4, end: 1.6, text: '耳元で囁いて' },
@@ -143,11 +147,48 @@ const LOOKUP = `(async () => {
   return 'ok';
 })()`;
 
+const OPEN_NEW_PAGE = `
+  ${OPEN_PAGE}
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+`;
+
+const DRAWER = `(async () => {
+  ${OPEN_NEW_PAGE}
+  document.querySelector('[data-lex-card="lex_mada"] .term')?.click();
+  await until(() => document.querySelector('[data-lex-drawer]'), 5000);
+  await wait(500);
+  return 'ok';
+})()`;
+
+const FAMILY = `(async () => {
+  ${OPEN_NEW_PAGE}
+  [...document.querySelectorAll('[data-lex-page] button')].find((el) => (el.textContent || '').includes('词族工作区'))?.click();
+  await until(() => document.querySelector('[data-lex-family-board]'), 5000);
+  await until(() => document.querySelectorAll('[data-lex-family-suggestion]').length > 0, 8000);
+  const adopt = [...document.querySelectorAll('[data-lex-family-suggestion] button')].find((el) => (el.textContent || '').includes('采纳建族'));
+  adopt?.click();
+  await until(() => document.querySelectorAll('[data-lex-family-root]').length > 0, 8000);
+  await wait(700);
+  return 'ok';
+})()`;
+
+const REVIEW = `(async () => {
+  ${OPEN_NEW_PAGE}
+  [...document.querySelectorAll('[data-lex-page] .ui-seg-item')].find((el) => (el.querySelector('.ui-seg-label')?.textContent || '').trim() === '复习')?.click();
+  await until(() => document.querySelector('[data-lex-flash]'), 8000);
+  document.querySelector('[data-lex-flash-flip]')?.click();
+  await wait(500);
+  return 'ok';
+})()`;
+
 const STATES = [
   { name: 'page', eval: PAGE },
   { name: 'page-list', eval: PAGE_LIST },
   { name: 'capture', eval: CAPTURE },
   { name: 'lookup', eval: LOOKUP },
+  { name: 'drawer', eval: DRAWER },
+  { name: 'family', eval: FAMILY },
+  { name: 'review', eval: REVIEW },
 ];
 
 function prepare() {
@@ -164,10 +205,13 @@ function prepare() {
     JSON.stringify({ mediaPath: MEDIA, cues: CUES, qaOpen: false, devApi: true }, null, 2),
   );
   fs.copyFileSync(path.join(ROOT, 'tools', 'shots', 'lexicon-seed.json'), LEXICON);
+  fs.copyFileSync(path.join(ROOT, 'tools', 'shots', 'lexicon-redesign-seed.json'), REDESIGN_LEXICON);
 }
 
 function run(state, theme) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kikusub-lx-shot-'));
+  const useRedesign = ['drawer', 'family', 'review'].includes(state.name);
+  if (useRedesign) fs.copyFileSync(REDESIGN_LEXICON, LEXICON);
   const shot = path.join(OUT, `${state.name}-${theme}.png`);
   const env = {
     ...process.env,

@@ -1,0 +1,129 @@
+{
+  "version": 1,
+  "cards": [
+    {
+      "id": "lex_mada",
+      "term": "まだ",
+      "romaji": "mada",
+      "meaning": "还；尚未",
+      "tags": [
+        "高频语块"
+      ],
+      "examples": [
+        {
+          "jp": "まだまだ",
+          "zh": "还早着呢",
+          "source": "DEMO-001 00:00:01"
+        },
+        {
+          "jp": "まだ我慢できる",
+          "zh": "还能忍着",
+          "source": "DEMO-002 00:00:02"
+        }
+      ],
+      "note": "叠词「まだまだ」表示强调，口语里常用来拖延或装傻。",
+      "encounters": 3,
+      "mastery": 1,
+      "next_review_at": 1,
+      "created_at": 1796900000,
+      "updated_at": 1796900000
+    },
+    {
+      "id": "lex_madamada",
+      "term": "まだまだ",
+      "romaji": "madamada",
+      "meaning": "还早着呢",
+      "tags": [],
+      "examples": [
+        {
+          "jp": "まだまだ",
+          "zh": "还早着呢",
+          "source": "DEMO-001 00:00:01"
+        }
+      ],
+      "note": "",
+      "encounters": 1,
+      "mastery": 0,
+      "created_at": 1796890000,
+      "updated_at": 1796890000
+    },
+    {
+      "id": "lex_gaman",
+      "term": "我慢できない",
+      "romaji": "gaman dekinai",
+      "meaning": "忍不住",
+      "tags": [
+        "语法句式"
+      ],
+      "examples": [
+        {
+          "jp": "もう我慢できない",
+          "zh": "已经忍不住了",
+          "source": "DEMO-002 00:00:02"
+        }
+      ],
+      "note": "",
+      "encounters": 2,
+      "mastery": 0,
+      "created_at": 1796880000,
+      "updated_at": 1796880000
+    },
+    {
+      "id": "lex_mou",
+      "term": "もう我慢できない",
+      "romaji": "mou gaman dekinai",
+      "meaning": "已经忍不住了",
+      "tags": [],
+      "examples": [
+        {
+          "jp": "もう我慢できない",
+          "zh": "已经忍不住了",
+          "source": "DEMO-002 00:00:02"
+        }
+      ],
+      "note": "",
+      "encounters": 1,
+      "mastery": 0,
+      "created_at": 1796870000,
+      "updated_at": 1796870000
+    },
+    {
+      "id": "lex_mimi",
+      "term": "耳元で",
+      "romaji": "mimimoto de",
+      "meaning": "在耳边",
+      "tags": [
+        "高频语块"
+      ],
+      "examples": [
+        {
+          "jp": "耳元で囁く",
+          "zh": "在耳边低语",
+          "source": "DEMO-003 00:00:03"
+        }
+      ],
+      "note": "",
+      "encounters": 2,
+      "mastery": 0,
+      "created_at": 1796860000,
+      "updated_at": 1796860000
+    },
+    {
+      "id": "lex_mimid",
+      "term": "耳元で囁く",
+      "romaji": "mimimoto de sasayaku",
+      "meaning": "在耳边低语",
+      "tags": [],
+      "examples": [],
+      "note": "",
+      "encounters": 1,
+      "mastery": 0,
+      "created_at": 1796850000,
+      "updated_at": 1796850000
+    }
+  ],
+  "fillers": {
+    "extra": [],
+    "muted": []
+  }
+}

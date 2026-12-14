@@ -33,6 +33,11 @@
     openLexiconEdit,
     regenerateRomaji,
     saveLexiconDraft,
+    addDraftExample,
+    removeDraftExample,
+    promoteDraftExample,
+    updateDraftExample,
+    syncDraftPrimaryExample,
   } from '../../lib/lexicon.svelte';
   import { app } from '../../lib/store.svelte';
   import { QUICK_TAGS, extractBracketTags, stripBracketTags } from '../../lib/lexiconReview';
@@ -239,6 +244,47 @@
         </div>
       {/if}
 
+      {#if isEdit && lexicon.draft.examples.length > 1}
+        <div class="lx-examples" data-lex-edit-examples>
+          <span class="lx-label">已有例句（{lexicon.draft.examples.length}）· 全部保留</span>
+          {#each lexicon.draft.examples as example, index (index)}
+            <div class="lx-example-row">
+              <span class="lx-example-text">
+                {#if index === 0}<span class="lx-primary">主</span>{/if}
+                {example.jp || '（空例句）'}
+              </span>
+              <span class="lx-example-acts">
+                {#if index > 0}
+                  <MacButton size="sm" variant="ghost" title="设为首条主例句" onclick={() => promoteDraftExample(index)}>设为主</MacButton>
+                {/if}
+                <MacButton size="sm" variant="ghost" title="删除这条例句" onclick={() => removeDraftExample(index)}>删除</MacButton>
+              </span>
+            </div>
+          {/each}
+          <MacButton size="sm" variant="ghost" onclick={addDraftExample}>+ 再加一条</MacButton>
+        </div>
+      {:else if isEdit && lexicon.draft.examples.length === 1}
+        <div class="lx-examples">
+          <span class="lx-label">例句（1）· 可增删</span>
+          <MacButton size="sm" variant="ghost" onclick={addDraftExample}>+ 再加一条例句</MacButton>
+        </div>
+      {/if}
+
+      {#if lexicon.mode !== 'edit' && lexicon.duplicate?.kind === 'exact'}
+        {@const existing = lexicon.cards.find((item) => item.id === lexicon.duplicate?.id)}
+        {#if existing}
+          <details class="lx-existing" data-lex-existing-preview>
+            <summary>
+              已有旧释义 + 已有 {existing.examples?.length ?? 0} 条例句
+            </summary>
+            <p class="lx-existing-meaning">{existing.meaning?.trim() || '（旧卡还没有释义）'}</p>
+            {#each (existing.examples ?? []).slice(0, 6) as example, index (index)}
+              <p class="lx-existing-ex">{example.jp}</p>
+            {/each}
+          </details>
+        {/if}
+      {/if}
+
       <div class="lx-row">
         <label class="lx-field">
           <span class="lx-label">罗马音</span>
@@ -317,7 +363,10 @@
               rows="2"
               value={lexicon.draft.exampleJp}
               readonly={lexicon.exampleLocked}
-              oninput={(e) => (lexicon.draft.exampleJp = e.currentTarget.value)}
+              oninput={(e) => {
+                lexicon.draft.exampleJp = e.currentTarget.value;
+                if (isEdit) syncDraftPrimaryExample();
+              }}
             ></textarea>
           </label>
           <label class="lx-field">
@@ -326,7 +375,10 @@
               class="lx-input lx-area"
               rows="2"
               value={lexicon.draft.exampleZh}
-              oninput={(e) => (lexicon.draft.exampleZh = e.currentTarget.value)}
+              oninput={(e) => {
+                lexicon.draft.exampleZh = e.currentTarget.value;
+                if (isEdit) syncDraftPrimaryExample();
+              }}
             ></textarea>
           </label>
           <div class="lx-field">
@@ -402,6 +454,59 @@
 </ModalSheet>
 
 <style>
+  .lx-existing {
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--rad-control);
+    background: var(--well);
+    font-size: var(--fs-sm);
+  }
+  .lx-existing summary {
+    color: var(--accent-text);
+    cursor: default;
+  }
+  .lx-existing-meaning {
+    margin: var(--sp-2) 0 0;
+    color: var(--ink);
+  }
+  .lx-existing-ex {
+    margin: var(--sp-1) 0 0;
+    font-family: var(--font-cue);
+    color: var(--ink-2);
+  }
+  .lx-examples {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--rad-control);
+    background: var(--well);
+  }
+  .lx-example-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+  }
+  .lx-example-text {
+    font-size: var(--fs-sm);
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+  .lx-primary {
+    display: inline-block;
+    margin-right: var(--sp-1);
+    padding: 0 var(--sp-1);
+    border-radius: var(--rad-pill);
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    font-size: var(--fs-label);
+  }
+  .lx-example-acts {
+    display: inline-flex;
+    gap: var(--sp-1);
+    flex: 0 0 auto;
+  }
+
   .lx-sheet {
     display: flex;
     flex-direction: column;

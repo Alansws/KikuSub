@@ -67,7 +67,7 @@
   import { handleRescueKey } from './lib/audioRescue.svelte';
   import { openPunctPanel } from './lib/punctuationPanel.svelte';
   import { openFillerPanel } from './lib/fillerClean.svelte';
-  import { openLexiconCapture, openLexiconLookup } from './lib/lexicon.svelte';
+  import { openLexiconCapture, openLexiconLookup, undoLexicon, redoLexicon } from './lib/lexicon.svelte';
   import { openStyleCapture, redoStyleMemory, undoStyleMemory } from './lib/styleMemory.svelte';
   import FillerCleanSheet from './components/review/FillerCleanSheet.svelte';
   import MonitorSourcePanel from './components/review/MonitorSourcePanel.svelte';
@@ -396,6 +396,12 @@
     // 而不是去撤核对台字幕（那里此刻根本没有「当前句」）。
     if (app.view === 'style') {
       void (kind === 'undo' ? undoStyleMemory() : redoStyleMemory());
+      return;
+    }
+    // 个人词库同样是跨影片全局资产：它在自己的页面上按 ⌘Z / ⇧⌘Z 撤词库的独立撤销栈
+    // （`core/lexicon_history.py`），而不是去撤核对台字幕（那里此刻没有当前句）。
+    if (app.view === 'lexicon') {
+      void (kind === 'undo' ? undoLexicon() : redoLexicon());
       return;
     }
     if (kind === 'undo') undo();

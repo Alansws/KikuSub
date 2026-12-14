@@ -146,7 +146,7 @@ const EVAL = String.raw`
 
     // ---- ② 原地改释义（拿一张空释义的种子卡）
     const emptyCard = [...document.querySelectorAll('[data-lex-card]')].find(
-      (el) => text(el.querySelector('.meaning')) === '点击补充释义…',
+      (el) => text(el.querySelector('.meaning')) === '点击补充释义',
     );
     out.foundEmptyCard = Boolean(emptyCard);
     click(emptyCard?.querySelector('.meaning'));

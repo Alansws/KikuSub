@@ -1,0 +1,260 @@
+<script lang="ts">
+  /** 词库高密度紧凑列表（P1-1）：补齐 ×N / 标签 / 掌握度 / 多选与 Shift 连选，整行打开详情。 */
+  import Icon from '../Icon.svelte';
+  import { MacButton } from '../ui';
+  import { lexicon, familyIndex, toggleSelectCard, selectAllVisible, openLexiconDrawer } from '../../lib/lexicon.svelte';
+  import type { LexiconCard } from '../../lib/lexiconApi';
+
+  let {
+    cards = [],
+    mask = 'off',
+    visibleIds = [],
+    onReveal = undefined,
+    onEdit = undefined,
+    onDelete = undefined,
+  }: {
+    cards?: LexiconCard[];
+    mask?: 'off' | 'meaning' | 'term';
+    visibleIds?: string[];
+    onReveal?: (card: LexiconCard) => void;
+    onEdit?: (card: LexiconCard) => void;
+    onDelete?: (card: LexiconCard) => void;
+  } = $props();
+
+  const families = $derived(familyIndex());
+  const allSelected = $derived(cards.length > 0 && cards.every((card) => lexicon.selectedIds.includes(card.id)));
+
+  function masked(card: LexiconCard, field: 'term' | 'meaning'): boolean {
+    return mask === field && !(lexicon.drawerId === card.id);
+  }
+</script>
+
+<div class="list-head">
+  {#if lexicon.selecting}
+    <input
+      type="checkbox"
+      aria-label="全选当前列表"
+      checked={allSelected}
+      onchange={() => selectAllVisible(visibleIds)}
+    />
+  {/if}
+  <span class="col-term">词条</span>
+  <span class="col-romaji">罗马音</span>
+  <span class="col-meaning">释义</span>
+  <span class="col-tags">标签</span>
+  <span class="col-meta">掌握度</span>
+</div>
+<div class="rows">
+  {#each cards as card (card.id)}
+    <div
+      class="row"
+      class:selected={lexicon.selectedIds.includes(card.id)}
+      data-lex-row={card.id}
+      onclick={(e) => {
+        if (lexicon.selecting) toggleSelectCard(card.id, visibleIds, e);
+        else openLexiconDrawer(card.id);
+      }}
+    >
+      {#if lexicon.selecting}
+        <input
+          type="checkbox"
+          aria-label="选择「{card.term}」"
+          checked={lexicon.selectedIds.includes(card.id)}
+          onclick={(e) => e.stopPropagation()}
+          onchange={(e) => toggleSelectCard(card.id, visibleIds, e as unknown as MouseEvent)}
+        />
+      {/if}
+      <div class="r-term" class:masked={masked(card, 'term')}>
+        {masked(card, 'term') ? '•••••' : card.term}
+        {#if (card.encounters ?? 1) >= 2}
+          <span class="encounter-badge mono">×{card.encounters}</span>
+        {/if}
+      </div>
+      <div class="r-romaji mono">{card.romaji?.trim() || '—'}</div>
+      <button
+        type="button"
+        class="r-meaning"
+        class:is-empty={!card.meaning?.trim()}
+        onclick={(e) => {
+          e.stopPropagation();
+          if (masked(card, 'meaning')) onReveal?.(card);
+          else openLexiconDrawer(card.id);
+        }}
+      >
+        {masked(card, 'meaning') ? '遮罩中' : card.meaning?.trim() || '点击补充释义'}
+      </button>
+      <div class="r-tags">
+        {#each (card.tags ?? []).slice(0, 2) as tag (tag)}
+          <span class="tag-pill">{tag}</span>
+        {/each}
+        {#if families[card.id]?.length}
+          <span class="family-pill"><Icon name="family" size={9} />{families[card.id].length}</span>
+        {/if}
+      </div>
+      <div class="r-meta">
+        <span class="mastery" title="掌握度 {card.mastery ?? 0}/3">
+          {#each [0, 1, 2] as level}
+            <i class:on={Number(card.mastery ?? 0) > level}></i>
+          {/each}
+        </span>
+        <span class="example-count" title="例句数">{card.examples?.length ?? 0}例</span>
+        <span class="row-acts" onclick={(e) => e.stopPropagation()}>
+          <MacButton size="sm" variant="ghost" title="编辑词条" onclick={() => onEdit?.(card)}>
+            编辑
+          </MacButton>
+          <MacButton size="sm" variant="ghost" title="删除词条" onclick={() => onDelete?.(card)}>
+            删除
+          </MacButton>
+        </span>
+      </div>
+    </div>
+  {/each}
+</div>
+
+<style>
+  .list-head,
+  .row {
+    display: grid;
+    grid-template-columns: 34px minmax(170px, 1.25fr) minmax(110px, 0.8fr) minmax(180px, 1.4fr) minmax(110px, 0.7fr) minmax(150px, 0.8fr);
+    align-items: center;
+    gap: var(--sp-3);
+    padding: var(--sp-2) var(--sp-3);
+  }
+  .list-head {
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    padding-bottom: var(--sp-1);
+  }
+  .list-head:not(:has(input)) {
+    grid-template-columns: 0 minmax(170px, 1.25fr) minmax(110px, 0.8fr) minmax(180px, 1.4fr) minmax(110px, 0.7fr) minmax(150px, 0.8fr);
+  }
+  .rows {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .row {
+    border-radius: var(--rad-control);
+    background: var(--surface);
+    min-height: 38px;
+    cursor: default;
+  }
+  .row:hover {
+    background: var(--raise);
+  }
+  .row.selected {
+    background: var(--accent-soft);
+  }
+  .r-term {
+    font-family: var(--font-cue);
+    font-size: var(--fs-heading);
+    color: var(--ink);
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .r-term.masked {
+    color: var(--ink-3);
+  }
+  .encounter-badge {
+    font-size: var(--fs-mono);
+    color: var(--ink-2);
+    padding: 1px var(--sp-1);
+    border-radius: var(--rad-pill);
+    background: var(--well);
+  }
+  .r-romaji {
+    font-size: var(--fs-mono);
+    color: var(--ink-3);
+    overflow-wrap: anywhere;
+  }
+  .r-meaning {
+    appearance: none;
+    border: 0;
+    padding: 0;
+    background: none;
+    text-align: left;
+    font: inherit;
+    font-size: var(--fs-sm);
+    color: var(--ink-2);
+    cursor: default;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .r-meaning.is-empty {
+    color: var(--ink-3);
+    font-style: italic;
+  }
+  .r-tags,
+  .r-meta {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-width: 0;
+    flex-wrap: wrap;
+  }
+  .tag-pill,
+  .family-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px var(--sp-2);
+    border-radius: var(--rad-pill);
+    background: var(--well);
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+  .family-pill {
+    color: var(--accent-text);
+    background: var(--accent-soft);
+  }
+  .mastery {
+    display: inline-flex;
+    gap: 3px;
+  }
+  .mastery i {
+    width: 5px;
+    height: 5px;
+    border-radius: var(--rad-pill);
+    background: var(--line);
+  }
+  .mastery i.on {
+    background: var(--accent);
+  }
+  .example-count {
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+  .row-acts {
+    margin-left: auto;
+    display: inline-flex;
+    gap: 2px;
+    opacity: 0.25;
+    transition: opacity var(--dur-fast) var(--ease);
+  }
+  .row:hover .row-acts,
+  .row:focus-within .row-acts {
+    opacity: 1;
+  }
+  @media (max-width: 1080px) {
+    .list-head,
+    .row {
+      grid-template-columns: 34px minmax(130px, 1.2fr) minmax(90px, 0.8fr) minmax(120px, 1.2fr) minmax(80px, 0.6fr);
+    }
+    .list-head:not(:has(input)),
+    .row {
+      grid-template-columns: 0 minmax(130px, 1.2fr) minmax(90px, 0.8fr) minmax(120px, 1.2fr) minmax(80px, 0.6fr);
+    }
+    .r-tags,
+    .col-tags,
+    .r-romaji,
+    .col-romaji {
+      display: none;
+    }
+  }
+</style>
