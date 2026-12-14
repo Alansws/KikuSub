@@ -22,6 +22,7 @@
   } from '../../lib/lexicon.svelte';
   import { QUICK_TAGS } from '../../lib/lexiconReview';
   import { filmName } from '../../lib/filmName';
+  import { playExampleClip, clipActive } from '../../lib/lexiconAudio.svelte';
   import { app, jumpToCue, setView, tts } from '../../lib/store.svelte';
   import type { LexiconCard, LexiconExample } from '../../lib/lexiconApi';
 
@@ -179,14 +180,14 @@
     <header class="drawer-head">
       <div class="drawer-term">
         <h2>{card.term}</h2>
-        <button
-          type="button"
-          class="romaji-btn mono"
+        <MacButton
+          size="sm"
+          variant="link"
           title="点击重算或手改罗马音"
           onclick={() => openLexiconEdit(card)}
         >
-          {card.romaji?.trim() || '—'}
-        </button>
+          <span class="mono">{card.romaji?.trim() || '—'}</span>
+        </MacButton>
       </div>
       <div class="head-actions">
         <IconButton
@@ -222,7 +223,7 @@
       </section>
 
       <InsetGroup title="释义与笔记">
-        <div class="field">
+        <div class="drawer-field">
           <span class="field-label">中文释义</span>
           <textarea
             class="field-area"
@@ -233,7 +234,7 @@
             onblur={() => void saveContent()}
           ></textarea>
         </div>
-        <div class="field">
+        <div class="drawer-field">
           <span class="field-label">深度笔记</span>
           <textarea
             class="field-area"
@@ -249,22 +250,23 @@
       <InsetGroup title="标签">
         <div class="tag-row">
           {#each tags as tag (tag)}
-            <button
-              type="button"
-              class="tag on"
+            <MacButton
+              size="sm"
+              variant="ghost"
+              active
               title="点击移除"
               onclick={() => void toggleTag(tag)}
             >
               {tag} ×
-            </button>
+            </MacButton>
           {/each}
         </div>
         <div class="tag-row quick-tags">
           {#each QUICK_TAGS as tag (tag)}
             {#if !tags.includes(tag)}
-              <button type="button" class="tag" onclick={() => void toggleTag(tag)}>
+              <MacButton size="sm" variant="ghost" onclick={() => void toggleTag(tag)}>
                 + {tag}
-              </button>
+              </MacButton>
             {/if}
           {/each}
         </div>
@@ -345,8 +347,12 @@
                   {/if}
                   <span class="example-acts">
                     <IconButton
-                      label="朗读这条例句"
-                      onclick={() => void speakLexiconText(example.jp ?? '', `lex-drawer-ex-${index}`)}
+                      label={example.audio_clip ? '播放原片原声' : '朗读这条例句'}
+                      active={clipActive(`lex-drawer-ex-${index}`)}
+                      onclick={() =>
+                        void playExampleClip(`lex-drawer-ex-${index}`, example, () =>
+                          speakLexiconText(example.jp ?? '', `lex-drawer-ex-${index}`),
+                        )}
                     >
                       <Icon name="speaker" size={10} />
                     </IconButton>
@@ -377,9 +383,9 @@
           <span class="field-label">母卡</span>
           {#if parent}
             <div class="chip-row">
-              <button type="button" class="chip" onclick={() => (lexicon.drawerId = parent.id)}>
+              <MacButton size="sm" variant="ghost" onclick={() => (lexicon.drawerId = parent.id)}>
                 {parent.term}
-              </button>
+              </MacButton>
               <MacButton size="sm" variant="ghost" onclick={() => void linkLexiconParent(card.id, '')}>
                 解绑
               </MacButton>
@@ -410,9 +416,9 @@
           {#if children.length}
             <div class="chip-row">
               {#each children as child (child.id)}
-                <button type="button" class="chip" onclick={() => (lexicon.drawerId = child.id)}>
+                <MacButton size="sm" variant="ghost" onclick={() => (lexicon.drawerId = child.id)}>
                   {child.term}
-                </button>
+                </MacButton>
               {/each}
             </div>
           {:else}
@@ -429,17 +435,17 @@
             <div class="chip-row">
               {#each related as item (item.id)}
                 <span class="chip-wrap">
-                  <button type="button" class="chip" onclick={() => (lexicon.drawerId = item.id)}>
+                  <MacButton size="sm" variant="ghost" onclick={() => (lexicon.drawerId = item.id)}>
                     {item.term}
-                  </button>
-                  <button
-                    type="button"
-                    class="chip-remove"
-                    aria-label="移除与「{item.term}」的关联"
+                  </MacButton>
+                  <IconButton
+                    label="移除与「{item.term}」的关联"
+                    hint="移除关联"
+                    small
                     onclick={() => void linkLexiconRelated(card.id, item.id, true)}
                   >
-                    ×
-                  </button>
+                    <Icon name="close" size={9} />
+                  </IconButton>
                 </span>
               {/each}
             </div>
@@ -530,6 +536,9 @@
     gap: var(--sp-3);
     padding: 0 var(--sp-3) var(--sp-3);
   }
+  .drawer-body > :global(*) {
+    flex-shrink: 0;
+  }
   .mastery-row {
     display: flex;
     align-items: center;
@@ -554,13 +563,13 @@
     font-size: var(--fs-label);
     color: var(--ink-3);
   }
-  .field {
+  .drawer-field {
     display: flex;
     flex-direction: column;
     gap: var(--sp-1);
     padding: var(--sp-2) var(--sp-3);
   }
-  .field + .field {
+  .drawer-field + .drawer-field {
     border-top: 0.5px solid var(--separator-soft);
   }
   .field-label {
@@ -753,7 +762,7 @@
       right: var(--sp-3);
       bottom: var(--sp-3);
       width: min(360px, calc(100% - var(--sp-6)));
-      z-index: 20;
+      z-index: 15;
       box-shadow: var(--shadow-pop);
     }
   }

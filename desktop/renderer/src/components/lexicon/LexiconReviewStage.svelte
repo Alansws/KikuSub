@@ -31,6 +31,7 @@
   } from '../../lib/lexiconReviewStore.svelte';
   import { highlightTermParts, clozeParts, resolveQuestionType } from '../../lib/lexiconQuestion';
   import { filmName } from '../../lib/filmName';
+  import { playExampleClip, clipActive } from '../../lib/lexiconAudio.svelte';
   import { app, tts } from '../../lib/store.svelte';
 
   const scopeOptions: SegmentOption[] = [
@@ -92,14 +93,33 @@
     return highlightTermParts(jp, card?.term ?? '');
   }
 
-  function speakExample(example: { jp?: string }, tag: string) {
-    void speakLexiconText(example.jp ?? '', tag);
+  function speakExample(example: { jp?: string; audio_clip?: string }, tag: string) {
+    void playExampleClip(tag, example, () => speakLexiconText(example.jp ?? '', tag));
   }
 
   function examplePlayable(source: string): boolean {
     const current = (app.media?.name ?? '').replace(/\.[^.]+$/, '');
     return Boolean(current) && filmName(source) === filmName(current);
   }
+
+  function speakListeningCard() {
+    if (!card) return;
+    if (firstExample?.audio_clip) {
+      void playExampleClip('lex-listen', firstExample, () => speakCard(card));
+    } else {
+      void speakCard(card);
+    }
+  }
+
+  let lastSpokenKey = '';
+  $effect(() => {
+    if (!reviewStage.open || reviewStage.finished || reviewStage.flipped || !card) return;
+    if (type !== 'listening' || !reviewStage.autoSpeak) return;
+    const key = `${card.id}:${reviewStage.index}`;
+    if (lastSpokenKey === key) return;
+    lastSpokenKey = key;
+    speakListeningCard();
+  });
 
   function onKey(e: KeyboardEvent) {
     if (!reviewStage.open) return;
@@ -112,15 +132,26 @@
       return;
     }
     if (reviewStage.finished) return;
+    if (e.key === 'z' || e.key === 'Z') {
+      e.preventDefault();
+      void undoReviewGrade();
+      return;
+    }
+    if (e.key === 'r' && !e.shiftKey) {
+      e.preventDefault();
+      if (type === 'listening') speakListeningCard();
+      else if (card) void speakCard(card);
+      return;
+    }
+    if (e.key === 'R' && e.shiftKey) {
+      e.preventDefault();
+      if (firstExample) speakExample(firstExample, 'lex-ex-first');
+      return;
+    }
     if (!reviewStage.flipped) return;
     if (e.key === '1' || e.key === '2' || e.key === '3' || e.key === '4') {
       e.preventDefault();
       void gradeReview(Number(e.key) as 1 | 2 | 3 | 4);
-      return;
-    }
-    if (e.key === 'z' || e.key === 'Z') {
-      e.preventDefault();
-      void undoReviewGrade();
       return;
     }
     if (e.key === 'e' || e.key === 'E') {
@@ -128,14 +159,6 @@
       editing = true;
       meaningDraft = card?.meaning ?? '';
       void openReviewInlineEdit();
-    }
-    if (e.key === 'r' && !e.shiftKey) {
-      e.preventDefault();
-      if (card) void speakCard(card);
-    }
-    if (e.key === 'R' && e.shiftKey) {
-      e.preventDefault();
-      if (firstExample) speakExample(firstExample, 'lex-ex-first');
     }
   }
 </script>
@@ -203,9 +226,9 @@
               {#each reviewStage.wrongIds as id (id)}
                 {@const row = lexicon.cards.find((item) => item.id === id)}
                 {#if row}
-                  <button type="button" class="wrong-pill" onclick={() => (lexicon.drawerId = row.id)}>
+                  <MacButton size="sm" variant="ghost" onclick={() => (lexicon.drawerId = row.id)}>
                     {row.term}
-                  </button>
+                  </MacButton>
                 {/if}
               {/each}
             </div>
@@ -312,9 +335,9 @@
                     <i style:height={`${12 + ((i * 7) % 26)}px`}></i>
                   {/each}
                 </div>
-                <button type="button" class="replay" onclick={() => void speakCard(card)}>
+                <MacButton size="sm" onclick={speakListeningCard}>
                   <Icon name="speaker" size={14} /> 重听（R）
-                </button>
+                </MacButton>
                 <p class="hint-only">只凭发音回忆这个词的写法与意思</p>
               {:else}
                 <span class="term-text">{card.term}</span>
@@ -351,10 +374,15 @@
                       <div class="ex-foot">
                         {#if example.source}<span class="ex-source mono">{example.source}</span>{/if}
                         <span class="ex-acts">
-                          <button type="button" class="ex-btn" title="朗读这条例句" onclick={() => speakExample(example, `lex-ex-${index}`)}>
-                            <Icon name="speaker" size={10} /> 朗读
-                          </button>
-
+                          <MacButton
+                            size="sm"
+                            variant="ghost"
+                            active={clipActive(`lex-ex-${index}`)}
+                            title={example.audio_clip ? '播放原片原声' : '朗读这条例句'}
+                            onclick={() => speakExample(example, `lex-ex-${index}`)}
+                          >
+                            <Icon name="speaker" size={10} /> {example.audio_clip ? '原声' : '朗读'}
+                          </MacButton>
                         </span>
                       </div>
                     </div>

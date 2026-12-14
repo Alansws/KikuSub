@@ -207,6 +207,7 @@
                 <button
                   type="button"
                   class="branch-card"
+                  data-row-hit
                   title={child.meaning || child.term}
                   onclick={() => openLexiconDrawer(child.id)}
                 >
@@ -241,9 +242,9 @@
             <footer class="related-row">
               <span class="muted">↔ 横向关联</span>
               {#each family.related as item (item.id)}
-                <button type="button" class="related-pill" onclick={() => openLexiconDrawer(item.id)}>
+                <MacButton size="sm" variant="ghost" onclick={() => openLexiconDrawer(item.id)}>
                   {item.term}
-                </button>
+                </MacButton>
               {/each}
             </footer>
           {/if}
@@ -254,20 +255,20 @@
 
   {#if tree.ungrouped.length}
     <div class="ungrouped">
-      <button type="button" class="ungrouped-head" aria-expanded="false">
+      <div class="ungrouped-head">
         <Icon name="chevron-right" size={10} />
         未归组词条（{tree.ungrouped.length}）
-      </button>
+      </div>
       <div class="ungrouped-list">
         {#each tree.ungrouped.slice(0, 60) as card (card.id)}
-          <button
-            type="button"
-            class="ungrouped-chip"
+          <MacButton
+            size="sm"
+            variant="ghost"
             title="打开详情，可设为已有词族的母卡或衍生"
             onclick={() => openLexiconDrawer(card.id)}
           >
             {card.term}
-          </button>
+          </MacButton>
         {/each}
         {#if tree.ungrouped.length > 60}
           <span class="muted">另有 {tree.ungrouped.length - 60} 个</span>

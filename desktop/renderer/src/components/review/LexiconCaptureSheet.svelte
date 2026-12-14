@@ -40,6 +40,7 @@
     syncDraftPrimaryExample,
   } from '../../lib/lexicon.svelte';
   import { app } from '../../lib/store.svelte';
+  import { audioPref, setCaptureAudio } from '../../lib/lexiconAudio.svelte';
   import { QUICK_TAGS, extractBracketTags, stripBracketTags } from '../../lib/lexiconReview';
 
   let termEl = $state<HTMLInputElement | null>(null);
@@ -354,6 +355,16 @@
                 }}
               />
               顺手记下当前句作为参考例句
+            </label>
+          {/if}
+          {#if isCue && app.media}
+            <label class="lx-check" data-lex-capture-audio>
+              <CheckBox
+                checked={audioPref.capture}
+                ariaLabel="顺手保存本句原声切片"
+                onclick={() => setCaptureAudio(!audioPref.capture)}
+              />
+              顺手保存本句原声切片（2–8 秒 Opus，仅本地）
             </label>
           {/if}
           <label class="lx-field">

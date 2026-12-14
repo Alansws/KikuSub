@@ -219,12 +219,21 @@ export function lexiconApi(req: LexiconReq) {
      * 导出到**文件**：响应里只有路径 / 条数 / 字节数，没有词条正文。
      * `out` 必须是绝对路径（原生保存对话框给的那个）。
      */
-    exportLexiconPost: (body: { format: string; out: string; card_ids?: string[] | null }) =>
+    exportLexiconPost: (body: {
+      format: string;
+      out: string;
+      card_ids?: string[] | null;
+      html_theme?: 'washi' | 'midnight' | 'studio';
+      embed_audio?: boolean;
+    }) =>
       req<{
         path: string;
         format: string;
         count: number;
         bytes: number;
+        audio_count?: number;
+        audio_missing?: number;
+        theme?: string;
         sensitive: boolean;
         redacted: boolean;
       }>('/api/lexicon/export', { method: 'POST', body: JSON.stringify(body) }),
@@ -361,6 +370,31 @@ export function lexiconApi(req: LexiconReq) {
     lexiconReviewRestore: (body: { card_id: string; previous_state: Record<string, unknown> }) =>
       req<{ ok: boolean; card: LexiconCard; history?: LexiconHistory }>(
         '/api/lexicon/review/restore',
+        { method: 'POST', body: JSON.stringify(body) },
+      ),
+
+    /** 裁剪当前句的原片原声切片（P4）：只回文件名，不返回音频正文。 */
+    captureLexiconClip: (body: { card_id?: string; start: number; end: number }) =>
+      req<{ ok: boolean; audio_clip: string; start: number; end: number; duration: number; bytes: number }>(
+        '/api/lexicon/capture-clip',
+        { method: 'POST', body: JSON.stringify(body) },
+      ),
+
+    lexiconAudioStats: () =>
+      req<{ ok: boolean; clips: number; total_bytes: number; referenced: number; orphans: number }>(
+        '/api/lexicon/audio-stats',
+      ),
+
+    sweepLexiconAudio: () =>
+      req<{ ok: boolean; marked: number; removed: number; kept: number; clips: number; total_bytes: number; referenced: number; orphans: number }>(
+        '/api/lexicon/audio-sweep',
+        { method: 'POST' },
+      ),
+
+    /** 导入离线 HTML 复习进度（P5）：传原生对话框拾取的 JSON 路径。 */
+    importLexiconProgress: (body: { path?: string; records?: Record<string, unknown>[] }) =>
+      req<{ ok: boolean; matched: number; updated: number; skipped: number; history?: LexiconHistory }>(
+        '/api/lexicon/review/import-progress',
         { method: 'POST', body: JSON.stringify(body) },
       ),
 

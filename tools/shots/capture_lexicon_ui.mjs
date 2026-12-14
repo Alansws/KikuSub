@@ -181,6 +181,14 @@ const REVIEW = `(async () => {
   return 'ok';
 })()`;
 
+const EXPORT_SHEET = `(async () => {
+  ${OPEN_NEW_PAGE}
+  document.querySelector('[data-lex-export]')?.click();
+  await until(() => document.querySelector('[data-lex-export-sheet]'), 4000);
+  await wait(400);
+  return 'ok';
+})()`;
+
 const STATES = [
   { name: 'page', eval: PAGE },
   { name: 'page-list', eval: PAGE_LIST },
@@ -189,6 +197,7 @@ const STATES = [
   { name: 'drawer', eval: DRAWER },
   { name: 'family', eval: FAMILY },
   { name: 'review', eval: REVIEW },
+  { name: 'export', eval: EXPORT_SHEET },
 ];
 
 function prepare() {
@@ -210,7 +219,7 @@ function prepare() {
 
 function run(state, theme) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kikusub-lx-shot-'));
-  const useRedesign = ['drawer', 'family', 'review'].includes(state.name);
+  const useRedesign = ['drawer', 'family', 'review', 'export'].includes(state.name);
   if (useRedesign) fs.copyFileSync(REDESIGN_LEXICON, LEXICON);
   const shot = path.join(OUT, `${state.name}-${theme}.png`);
   const env = {
@@ -222,6 +231,7 @@ function run(state, theme) {
     KIKUSUB_DATA_DIR: path.join(dir, 'data'),
     KIKUSUB_PREFERENCES_PATH: path.join(dir, 'prefs.json'),
     KIKUSUB_LEXICON_PATH: LEXICON,
+    KIKUSUB_LEXICON_AUDIO_DIR: path.join(dir, 'lexicon_audio'),
     KIKUSUB_DEV_SEED: SEED,
     KIKUSUB_DEV_EVAL: theme === 'dark'
       ? `document.documentElement.dataset.theme='dark';localStorage.setItem('kikusub.appearance','dark');\n${state.eval}`

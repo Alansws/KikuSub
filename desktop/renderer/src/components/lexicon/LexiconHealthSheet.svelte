@@ -9,17 +9,24 @@
     relateLexiconCards,
     migrateBracketTags,
     openLexiconDrawer,
+    sweepLexiconOrphanAudio,
     isIncomplete,
   } from '../../lib/lexicon.svelte';
   import { extractBracketTags } from '../../lib/lexiconReview';
-  import { isDue } from '../../lib/lexiconSrs';
 
   const tabs: SegmentOption[] = [
     { value: 'near', label: '近形重复' },
     { value: 'brackets', label: '括号标签转正' },
     { value: 'missing', label: '缺释义速补' },
+    { value: 'audio', label: '原声切片' },
   ];
   let tab = $state('near');
+
+  function formatBytes(bytes: number): string {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  }
 
   const bracketCards = $derived(
     lexicon.cards.filter((card) => extractBracketTags(card.meaning ?? '').length > 0),
@@ -88,7 +95,7 @@
       {:else}
         <p class="muted">没有需要转正的括号标签。</p>
       {/if}
-    {:else}
+    {:else if tab === 'missing'}
       {#if !missingCards.length}
         <p class="muted">所有词条都写好释义了。</p>
       {:else}
@@ -105,6 +112,32 @@
             <p class="muted">另有 {missingCards.length - 30} 条</p>
           {/if}
         </div>
+      {/if}
+    {:else}
+      {#if lexicon.audioStats}
+        <div class="bracket-preview" data-lex-health-audio>
+          <div class="bracket-row">
+            <span>本地切片总数</span>
+            <span class="mono">{lexicon.audioStats.clips} 个 · {formatBytes(lexicon.audioStats.total_bytes)}</span>
+          </div>
+          <div class="bracket-row">
+            <span>当前词卡引用</span>
+            <span class="mono">{lexicon.audioStats.referenced} 个</span>
+          </div>
+          <div class="bracket-row">
+            <span>孤儿切片（已无词卡引用，默认保留 7 天以供撤销）</span>
+            <span class="mono">{lexicon.audioStats.orphans} 个</span>
+          </div>
+        </div>
+        {#if lexicon.audioStats.orphans > 0}
+          <MacButton variant="primary" size="sm" onclick={() => void sweepLexiconOrphanAudio()}>
+            立即清理 {lexicon.audioStats.orphans} 个孤儿切片
+          </MacButton>
+        {:else}
+          <p class="muted">没有孤儿原声切片需要清理。</p>
+        {/if}
+      {:else}
+        <p class="muted">尚未生成原声切片。</p>
       {/if}
     {/if}
   </div>

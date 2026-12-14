@@ -22,14 +22,12 @@
     onHealth = undefined,
     onImport = undefined,
     onExport = undefined,
-    exportOpen = $bindable(false),
   }: {
     view?: 'library' | 'family' | 'review';
     onNew?: () => void;
     onHealth?: () => void;
     onImport?: () => void;
     onExport?: () => void;
-    exportOpen?: boolean;
   } = $props();
 
   const stats = $derived(lexiconStats());
@@ -134,33 +132,19 @@
         开始复习
       </MacButton>
     {/if}
-    <MacButton size="sm" title="批量粘贴导入" data-lex-import-open onclick={() => onImport?.()}>
+    <MacButton size="sm" title="批量粘贴导入 / 同步离线复习进度" data-lex-import-open onclick={() => onImport?.()}>
       <Icon name="tray" size={11} />
       导入
     </MacButton>
-    <div class="menu-anchor" onclick={(e) => e.stopPropagation()}>
-      <MacButton
-        size="sm"
-        ariaHaspopup="menu"
-        ariaExpanded={exportOpen}
-        data-lex-export
-        title="导出 JSON / CSV / Markdown（可仅导出已选）"
-        onclick={() => {
-          exportOpen = !exportOpen;
-          if (exportOpen) onExport?.();
-        }}
-      >
-        <Icon name="export" size={11} />
-        导出
-      </MacButton>
-      {#if exportOpen}
-        <div class="menu" role="menu">
-          <button type="button" role="menuitem" onclick={() => onExport?.()}>
-            打开导出面板
-          </button>
-        </div>
-      {/if}
-    </div>
+    <MacButton
+      size="sm"
+      data-lex-export
+      title="导出交互 HTML 复习包 / Anki TSV / JSON / CSV / Markdown（可仅导出已选）"
+      onclick={() => onExport?.()}
+    >
+      <Icon name="export" size={11} />
+      导出
+    </MacButton>
     <MacButton variant="primary" size="sm" title="新建一条词条" data-lex-new onclick={() => onNew?.()}>
       <Icon name="plus" size={11} />
       新建
@@ -231,37 +215,5 @@
   .head-actions :global(.ui-btn) {
     flex: 0 0 auto;
     white-space: nowrap;
-  }
-  .menu-anchor {
-    position: relative;
-  }
-  .menu {
-    position: absolute;
-    top: calc(100% + var(--sp-1));
-    right: 0;
-    z-index: 10;
-    min-width: 200px;
-    display: flex;
-    flex-direction: column;
-    padding: var(--sp-1);
-    border-radius: var(--rad-card);
-    border: 0.5px solid var(--line);
-    background: var(--raise);
-    box-shadow: var(--shadow-card);
-  }
-  .menu button {
-    appearance: none;
-    border: 0;
-    background: none;
-    padding: var(--sp-2) var(--sp-3);
-    border-radius: var(--rad-control);
-    text-align: left;
-    font: inherit;
-    font-size: var(--fs-sm);
-    color: var(--ink-2);
-  }
-  .menu button:hover {
-    background: var(--accent-soft);
-    color: var(--accent-text);
   }
 </style>

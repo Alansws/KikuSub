@@ -5,7 +5,7 @@
    */
   import { tick } from 'svelte';
   import Icon from '../Icon.svelte';
-  import { IconButton } from '../ui';
+  import { CheckBox, IconButton } from '../ui';
   import {
     isIncomplete,
     lexicon,
@@ -115,13 +115,14 @@
     >
       <div class="card-head">
         {#if lexicon.selecting}
-          <input
-            type="checkbox"
-            class="sel-box"
-            aria-label="选择「{card.term}」"
+          <CheckBox
+            size="sm"
+            ariaLabel="选择「{card.term}」"
             checked={lexicon.selectedIds.includes(card.id)}
-            onclick={(e) => e.stopPropagation()}
-            onchange={(e) => toggleSelectCard(card.id, visibleIds, e as unknown as MouseEvent)}
+            onclick={(e: MouseEvent) => {
+              e.stopPropagation();
+              toggleSelectCard(card.id, visibleIds, e);
+            }}
           />
         {/if}
         <h2

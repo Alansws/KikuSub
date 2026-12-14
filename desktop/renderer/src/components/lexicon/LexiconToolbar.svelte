@@ -5,7 +5,7 @@
    */
   import { tick } from 'svelte';
   import Icon from '../Icon.svelte';
-  import { MacButton, SegmentedControl, SelectControl, type SegmentOption } from '../ui';
+  import { IconButton, MacButton, SegmentedControl, SelectControl, type SegmentOption } from '../ui';
   import { findDuplicate, duplicateMessage, lexicon, localRomaji, fetchRomaji, openLexiconEdit, addQuickEntry, searchLexiconCards, setLexiconFilter, setLexiconSort, setLexiconSource, setLexiconTag, lexiconSourceOptions, lexiconTagOptions, toggleSelecting, selectAllVisible } from '../../lib/lexicon.svelte';
   import { acceptAutoRomaji, applyManualRomaji, createRomajiState, planRomajiForTerm, shouldApplyRomaji } from '../../lib/lexiconRomaji';
   import { isKanaOnly } from '../../lib/lexiconKana';
@@ -220,15 +220,13 @@
         oninput={(e) => onSearch(e.currentTarget.value)}
       />
       {#if lexicon.query}
-        <button
-          type="button"
-          class="clear"
-          title="清空搜索"
-          aria-label="清空搜索"
+        <IconButton
+          label="清空搜索"
+          small
           onclick={() => void searchLexiconCards('')}
         >
           <Icon name="close" size={10} />
-        </button>
+        </IconButton>
       {/if}
     </div>
 

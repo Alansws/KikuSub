@@ -81,10 +81,34 @@ const EVAL = String.raw`
     window.addEventListener('error', (e) => out.errors.push(String(e.message || e)));
     window.addEventListener('unhandledrejection', (e) => out.errors.push(String(e.reason)));
 
+    // 收录弹窗：有媒体时出现「顺手保存本句原声切片」，保存后详情抽屉出现「播放原片原声」
+    await until(() => document.querySelectorAll('.row').length >= 1, 10000);
+    const firstRow = document.querySelectorAll('.row')[0];
+    firstRow?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 520, clientY: 360 }));
+    await sleep(300);
+    [...document.querySelectorAll('.ctx-menu .ctx-item')].find((el) => (el.textContent || '').includes('收入个人词库'))?.click();
+    await until(() => document.querySelector('.ui-sheet [data-lex-term]'), 4000);
+    document.querySelector('.lx-fold-toggle')?.click();
+    await sleep(250);
+    out.captureAudioVisible = Boolean(document.querySelector('[data-lex-capture-audio]'));
+    const termInput = document.querySelector('.ui-sheet [data-lex-term]');
+    if (termInput) {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      setter.call(termInput, 'テスト音声');
+      termInput.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    click(document.querySelector('[data-lex-save]'));
+    await until(() => !document.querySelector('.ui-sheet [data-lex-term]'), 8000);
+    await sleep(400);
+
     if (!(await until(() => sidebar('个人词库'), 20000))) return JSON.stringify({ error: '没有侧栏入口' });
     click(sidebar('个人词库'));
-    await until(() => document.querySelectorAll('[data-lex-card]').length >= 6, 10000);
+    await until(() => document.querySelectorAll('[data-lex-card]').length >= 7, 10000);
     out.initialCards = document.querySelectorAll('[data-lex-card]').length;
+    const audioCard = [...document.querySelectorAll('[data-lex-card]')].find((el) => (el.textContent || '').includes('テスト音声'));
+    click(audioCard?.querySelector('.term'));
+    await until(() => document.querySelector('[data-lex-drawer]'), 4000);
+    out.capturedHasOriginalAudio = Boolean(document.querySelector('[data-lex-drawer] button[aria-label="播放原片原声"]'));
 
     // 详情抽屉：打开「まだ」看到完整两条例句
     const mada = document.querySelector('[data-lex-card="lex_mada"]');
@@ -114,7 +138,7 @@ const EVAL = String.raw`
     // 多选批量条
     click(document.querySelector('[data-lex-select-mode]'));
     await sleep(200);
-    click(document.querySelector('[data-lex-card="lex_mada"] input[type="checkbox"]'));
+    click(document.querySelector('[data-lex-card="lex_mada"] [role="checkbox"], [data-lex-card="lex_mada"] input[type="checkbox"]'));
     await until(() => document.querySelector('[data-lex-bulk-bar]'), 3000);
     out.bulkBar = Boolean(document.querySelector('[data-lex-bulk-bar]'));
     click(document.querySelector('[data-lex-select-mode]'));
@@ -163,6 +187,13 @@ const EVAL = String.raw`
     out.afterUndo = Boolean(document.querySelector('[data-lex-flash]'));
     out.beforeTerm = beforeTerm;
 
+    // 导出弹窗：交互 HTML 主题与进度回流入口存在
+    click(document.querySelector('[data-lex-export]'));
+    await until(() => document.querySelector('[data-lex-export-sheet]'), 4000);
+    out.exportSheetOpen = Boolean(document.querySelector('[data-lex-export-sheet]'));
+    out.exportHtmlOpts = Boolean(document.querySelector('[data-lex-export-html-opts]'));
+    out.exportSyncRow = Boolean(document.querySelector('[data-lex-sync-row]'));
+
     return JSON.stringify(out);
   })()
 `;
@@ -172,7 +203,8 @@ function prepare() {
   fs.mkdirSync(OUT, { recursive: true });
   execFileSync('ffmpeg', [
     '-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=0x223344:s=320x180:d=6',
-    '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-preset', 'ultrafast', MEDIA,
+    '-f', 'lavfi', '-i', 'sine=frequency=440:duration=6',
+    '-shortest', '-pix_fmt', 'yuv420p', '-c:v', 'libx264', '-preset', 'ultrafast', '-c:a', 'aac', MEDIA,
   ]);
   fs.writeFileSync(LEXICON, JSON.stringify({ version: 1, cards: CARDS, fillers: { extra: [], muted: [] } }, null, 2));
   fs.writeFileSync(SEED, JSON.stringify({ mediaPath: MEDIA, cues: CUES, devApi: true }));
@@ -189,6 +221,7 @@ function main() {
     KIKUSUB_DATA_DIR: path.join(BASE, 'data'),
     KIKUSUB_PREFERENCES_PATH: path.join(BASE, 'prefs.json'),
     KIKUSUB_LEXICON_PATH: LEXICON,
+    KIKUSUB_LEXICON_AUDIO_DIR: path.join(BASE, 'lexicon_audio'),
     KIKUSUB_DEV_SEED: SEED,
     KIKUSUB_DEV_EVAL: EVAL,
   };
@@ -218,6 +251,8 @@ function main() {
   }
   const failures = [];
   const expect = (cond, label, actual) => { if (!cond) failures.push(`${label}（实际：${JSON.stringify(actual)}）`); };
+  expect(payload.captureAudioVisible, '收录弹窗出现原声切片开关', payload.captureAudioVisible);
+  expect(payload.capturedHasOriginalAudio, '收录后抽屉显示播放原片原声', payload.capturedHasOriginalAudio);
   expect(payload.drawerOpen, '详情抽屉打开', payload.drawerOpen);
   expect(payload.drawerExamples === 2, '抽屉展示完整 2 条例句', payload.drawerExamples);
   expect(payload.editExampleRows === 2, '编辑弹窗展示完整 2 条例句', payload.editExampleRows);
@@ -232,6 +267,9 @@ function main() {
   expect(payload.gradeButtons === 4, '4 档评分按钮', payload.gradeButtons);
   expect(payload.afterGrade1, '1 回流后仍有当前卡', payload.afterGrade1);
   expect(payload.afterUndo, 'Z 撤回后仍有当前卡', payload.afterUndo);
+  expect(payload.exportSheetOpen, '导出弹窗打开', payload.exportSheetOpen);
+  expect(payload.exportHtmlOpts, '导出弹窗展示 HTML 主题与原声选项', payload.exportHtmlOpts);
+  expect(payload.exportSyncRow, '导出弹窗展示离线进度回流入口', payload.exportSyncRow);
   expect(payload.errors.length === 0, '页面无运行时错误', payload.errors);
   if (failures.length) {
     console.error('❌ 词库新界面回归失败：\n  · ' + failures.join('\n  · '));

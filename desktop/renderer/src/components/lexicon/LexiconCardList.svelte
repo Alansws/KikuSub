@@ -1,7 +1,7 @@
 <script lang="ts">
   /** 词库高密度紧凑列表（P1-1）：补齐 ×N / 标签 / 掌握度 / 多选与 Shift 连选，整行打开详情。 */
   import Icon from '../Icon.svelte';
-  import { MacButton } from '../ui';
+  import { CheckBox, MacButton } from '../ui';
   import { lexicon, familyIndex, toggleSelectCard, selectAllVisible, openLexiconDrawer } from '../../lib/lexicon.svelte';
   import type { LexiconCard } from '../../lib/lexiconApi';
 
@@ -31,11 +31,11 @@
 
 <div class="list-head">
   {#if lexicon.selecting}
-    <input
-      type="checkbox"
-      aria-label="全选当前列表"
+    <CheckBox
+      size="sm"
+      ariaLabel="全选当前列表"
       checked={allSelected}
-      onchange={() => selectAllVisible(visibleIds)}
+      onclick={() => selectAllVisible(visibleIds)}
     />
   {/if}
   <span class="col-term">词条</span>
@@ -56,12 +56,14 @@
       }}
     >
       {#if lexicon.selecting}
-        <input
-          type="checkbox"
-          aria-label="选择「{card.term}」"
+        <CheckBox
+          size="sm"
+          ariaLabel="选择「{card.term}」"
           checked={lexicon.selectedIds.includes(card.id)}
-          onclick={(e) => e.stopPropagation()}
-          onchange={(e) => toggleSelectCard(card.id, visibleIds, e as unknown as MouseEvent)}
+          onclick={(e: MouseEvent) => {
+            e.stopPropagation();
+            toggleSelectCard(card.id, visibleIds, e);
+          }}
         />
       {/if}
       <div class="r-term" class:masked={masked(card, 'term')}>
@@ -125,7 +127,7 @@
     color: var(--ink-3);
     padding-bottom: var(--sp-1);
   }
-  .list-head:not(:has(input)) {
+  .list-head:not(:has([role="checkbox"])) {
     grid-template-columns: 0 minmax(170px, 1.25fr) minmax(110px, 0.8fr) minmax(180px, 1.4fr) minmax(110px, 0.7fr) minmax(150px, 0.8fr);
   }
   .rows {

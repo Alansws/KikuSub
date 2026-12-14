@@ -26,6 +26,12 @@ import { api, type LexiconCard, type LexiconExample, type LexiconPayload } from 
 import { filmName, filmNames } from './filmName.ts';
 import { isKanaOnly, kanaToRomaji } from './lexiconKana';
 import { isDue } from './lexiconSrs';
+import { audioPref, captureClipForCue } from './lexiconAudio.svelte';
+import {
+  exportSavePlan,
+  type ExportFormat,
+  type HtmlTheme,
+} from './lexiconExport';
 import {
   acceptAutoRomaji,
   applyManualRomaji,
@@ -155,6 +161,8 @@ interface LexiconState {
   selectedIds: string[];
   /** P1：右侧详情抽屉当前卡片 id。 */
   drawerId: string;
+  /** P4：体检原声统计。 */
+  audioStats: { clips: number; total_bytes: number; referenced: number; orphans: number } | null;
 }
 
 export const lexicon = $state<LexiconState>({
@@ -199,6 +207,7 @@ export const lexicon = $state<LexiconState>({
   selecting: false,
   selectedIds: [],
   drawerId: '',
+  audioStats: null,
 });
 
 /* ---------------------------------------------------------------- 选区快照 */
@@ -649,6 +658,27 @@ export async function saveLexiconDraft(keepOpen = false): Promise<LexiconCard | 
   const wasLoaded = lexicon.loaded;
   lexicon.saving = true;
   try {
+    const cue = lexicon.mode === 'cue' ? app.cues[lexicon.captureIndex] : undefined;
+    const wantClip =
+      Boolean(cue) &&
+      audioPref.capture &&
+      !wasEdit &&
+      Boolean(card.examples?.length) &&
+      Number.isFinite(Number(cue?.start)) &&
+      Number.isFinite(Number(cue?.end));
+    let audioClip = '';
+    if (wantClip && cue) {
+      try {
+        audioClip = await captureClipForCue(
+          lexicon.duplicate?.id ?? '',
+          Number(cue.start),
+          Number(cue.end),
+        );
+        if (audioClip && card.examples?.[0]) card.examples[0] = { ...card.examples[0], audio_clip: audioClip };
+      } catch {
+        // 原声是加分项：裁剪失败（无音轨 / ffmpeg 不可用）不打断收录。
+      }
+    }
     const data = await api.saveLexiconCard(card);
     applyLexiconHistory((data as { history?: any }).history);
     const saved = data.card as LexiconCard;
@@ -810,13 +840,37 @@ export async function runLexiconHealth(): Promise<void> {
   lexicon.healthOpen = true;
   lexicon.healthBusy = true;
   try {
-    const data = await api.lexiconNearForms({ limit: 40 });
+    const [data, audio] = await Promise.all([
+      api.lexiconNearForms({ limit: 40 }),
+      api.lexiconAudioStats().catch(() => null),
+    ]);
     lexicon.healthRows = data.items;
+    lexicon.audioStats = audio ? {
+      clips: audio.clips,
+      total_bytes: audio.total_bytes,
+      referenced: audio.referenced,
+      orphans: audio.orphans,
+    } : null;
   } catch (err) {
     toast((err as Error).message, 'error');
     lexicon.healthRows = [];
   } finally {
     lexicon.healthBusy = false;
+  }
+}
+
+export async function sweepLexiconOrphanAudio(): Promise<void> {
+  try {
+    const res = await api.sweepLexiconAudio();
+    lexicon.audioStats = {
+      clips: res.clips,
+      total_bytes: res.total_bytes,
+      referenced: res.referenced,
+      orphans: res.orphans,
+    };
+    toast(res.removed ? `已清理 ${res.removed} 个孤儿原声切片` : '没有待清理的孤儿原声切片');
+  } catch (err) {
+    toast((err as Error).message, 'error');
   }
 }
 
@@ -1237,29 +1291,98 @@ export async function migrateBracketTags(): Promise<boolean> {
   }
 }
 
-/** 导出当前已选 / 指定子集到文件（正文只落磁盘）。 */
-export async function exportLexiconSubset(
-  ids: string[] | null,
-  format: 'json' | 'csv' | 'md' = 'json',
-): Promise<string | null> {
+export interface ExportSubsetResult {
+  path: string;
+  format: ExportFormat;
+  count: number;
+  bytes: number;
+  audio_count: number;
+  audio_missing: number;
+  theme: string;
+}
+
+/** 导出当前已选 / 指定子集到文件（正文只落磁盘 0600，绝不出 HTTP）。 */
+export async function exportLexiconSubset(opts: {
+  ids: string[] | null;
+  format?: ExportFormat;
+  html_theme?: HtmlTheme;
+  embed_audio?: boolean;
+}): Promise<ExportSubsetResult | null> {
   if (lexicon.exporting) return null;
+  const format = opts.format ?? 'html';
   const bridge = typeof window !== 'undefined' ? window.kikusub : undefined;
   if (!bridge?.pickSavePath) {
     toast('当前环境不支持原生保存对话框（请用桌面版导出）', 'error');
     return null;
   }
-  const picked = await bridge.pickSavePath(`lexicon.${format}`, [{ name: '词库', extensions: [format] }], '导出词库');
+  const plan = exportSavePlan(format);
+  const suggested = lastExportDir ? `${lastExportDir}/${plan.defaultName}` : plan.defaultName;
+  const picked = await bridge.pickSavePath(suggested, plan.filters, '导出个人词库');
   if (!picked) return null;
   lexicon.exporting = true;
   try {
-    const data = await api.exportLexiconPost({ format, out: picked, card_ids: ids });
-    toast(`已导出 ${Number(data.count ?? 0)} 张词库（${data.path}）`);
-    return data.path;
+    const data = await api.exportLexiconPost({
+      format,
+      out: picked,
+      card_ids: opts.ids,
+      html_theme: opts.html_theme,
+      embed_audio: opts.embed_audio,
+    });
+    const path = String(data.path || picked);
+    const cut = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+    if (cut > 0) lastExportDir = path.slice(0, cut);
+    const count = Number(data.count ?? 0);
+    if (format === 'html') {
+      toast(
+        `已导出 ${count} 张交互式 HTML 复习包`,
+        'info',
+        { label: '在默认浏览器打开', run: () => void window.kikusub?.openPath?.(path) },
+      );
+    } else {
+      toast(
+        `已导出 ${count} 张词库（${path}）`,
+        'info',
+        { label: '在访达中显示', run: () => void window.kikusub?.revealInFinder?.(path) },
+      );
+    }
+    return {
+      path,
+      format,
+      count,
+      bytes: Number(data.bytes ?? 0),
+      audio_count: Number(data.audio_count ?? 0),
+      audio_missing: Number(data.audio_missing ?? 0),
+      theme: String(data.theme ?? ''),
+    };
   } catch (err) {
     toast(`导出失败：${(err as Error).message}`, 'error');
     return null;
   } finally {
     lexicon.exporting = false;
+  }
+}
+
+/** 同步离线 HTML 导出的复习进度（幂等、防旧进度倒灌、单次写盘可撤回）。 */
+export async function importLexiconReviewProgress(
+  records: Record<string, unknown>[],
+): Promise<{ matched: number; updated: number; skipped: number } | null> {
+  try {
+    const data = await api.importLexiconProgress({ records });
+    applyLexiconHistory(data.history);
+    if (data.updated > 0) await loadLexicon(true);
+    toast(
+      data.updated > 0
+        ? `已同步离线复习进度：更新 ${data.updated} 张（匹配 ${data.matched} 张，⌘Z 可撤回）`
+        : `已是最新复习进度（匹配 ${data.matched} 张，未产生覆盖）`,
+    );
+    return {
+      matched: Number(data.matched ?? 0),
+      updated: Number(data.updated ?? 0),
+      skipped: Number(data.skipped ?? 0),
+    };
+  } catch (err) {
+    toast(`同步复习进度失败：${(err as Error).message}`, 'error');
+    return null;
   }
 }
 

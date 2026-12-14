@@ -243,6 +243,7 @@ export type { StyleReq } from './styleMemoryApi';
 /** 一张个人词库卡（跨片知识：错写 / 语块 / 专名都能记在一张卡上）。 */
 import { lexiconApi } from './lexiconApi'; import { exportControlApi, exportPresetsApi } from './exportPresetsApi';
 import { styleMemoryApi } from './styleMemoryApi'; import { mediaCoverApi } from './mediaCoverApi';
+
 import { ttsApi } from './ttsApi';
 import { aiApi } from './aiApi';
 import type {
@@ -656,11 +657,9 @@ export function mediaThumbUrl(path: string, version = '') {
   return `${BASE}/api/media/thumb?${q}`;
 }
 
-/** TTS 音频地址：`<audio>` 同样发不了 Authorization 头，走 `?token=`。 */
-export function ttsAudioUrl(filename: string) {
-  const q = new URLSearchParams({ token: TOKEN });
-  return `${BASE}/media/tts/${encodeURIComponent(filename)}?${q}`;
-}
+/** TTS / 词库原声地址：`<audio>` 发不了 Authorization 头，走 `?token=`。 */
+export function ttsAudioUrl(filename: string) { const q = new URLSearchParams({ token: TOKEN }); return `${BASE}/media/tts/${encodeURIComponent(filename)}?${q}`; }
+export function lexiconAudioUrl(filename: string) { const q = new URLSearchParams({ token: TOKEN }); return `${BASE}/api/lexicon/audio/${encodeURIComponent(filename)}?${q}`; }
 
 /**
  * 音频急救候选地址。
@@ -752,8 +751,7 @@ export async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
   return data as T;
 }
 
-// 画面文字提取的类型搬进 `visionOcrTypes.ts`（红线 11：`api.ts` 有行数预算）。
-// 这里原样再导出，旧的 `import type { LocalVisionOcrResponse } from './api'` 保持不变。
+// 画面文字提取类型在 visionOcrTypes.ts（红线 11：api.ts 有行数预算）。
 export type { LocalVisionOcrSegment, LocalVisionOcrResponse } from './visionOcrTypes';
 import type { LocalVisionOcrResponse } from './visionOcrTypes';
 

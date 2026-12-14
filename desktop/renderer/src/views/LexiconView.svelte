@@ -6,7 +6,7 @@
    */
   import { onMount } from 'svelte';
   import Icon from '../components/Icon.svelte';
-  import { MacButton, ModalSheet, SegmentedControl } from '../components/ui';
+  import { MacButton, ModalSheet, SegmentedControl, SelectControl } from '../components/ui';
   import LexiconHeader from '../components/lexicon/LexiconHeader.svelte';
   import LexiconToolbar from '../components/lexicon/LexiconToolbar.svelte';
   import LexiconCardGrid from '../components/lexicon/LexiconCardGrid.svelte';
@@ -49,7 +49,6 @@
   let mask = $state<LexiconMask>('off');
   let revealId = $state('');
   let exportOpen = $state(false);
-  let exportMenu = $state(false);
   let bulkMenu = $state<'' | 'tag' | 'family'>('');
   let bulkTag = $state('');
   let bulkParent = $state('');
@@ -155,7 +154,6 @@
 <main class="lex-page" data-lex-page>
   <LexiconHeader
     bind:view
-    bind:exportOpen={exportMenu}
     onNew={openLexiconNew}
     onHealth={() => void runLexiconHealth()}
     onImport={openLexiconImport}
@@ -172,15 +170,15 @@
         <LexiconToolbar bind:viewMode bind:mask visibleIds={rowIds} />
 
         <div class="controls-line">
-          <button
-            type="button"
-            class="family-toggle"
+          <MacButton
+            size="sm"
+            variant="ghost"
             title="切到词族工作区（母词 / 衍生 / 横向关联）"
             onclick={() => (view = 'family')}
           >
             <Icon name="family" size={11} />
             词族工作区
-          </button>
+          </MacButton>
           {#if mask !== 'off'}
             <span class="muted">背诵遮罩：{mask === 'meaning' ? '遮中文' : '遮日语'} · 点击单卡揭晓</span>
           {/if}
@@ -201,7 +199,7 @@
             <MacButton size="sm" variant="destructive" onclick={() => void onBulkDelete()}>
               删除已选
             </MacButton>
-            <button type="button" class="bulk-clear" onclick={clearSelection}>清空选择</button>
+            <MacButton size="sm" variant="ghost" onclick={clearSelection}>清空选择</MacButton>
             {#if bulkMenu === 'tag'}
               <div class="bulk-panel">
                 <input
@@ -215,12 +213,17 @@
               </div>
             {:else if bulkMenu === 'family'}
               <div class="bulk-panel">
-                <select value={bulkParent} onchange={(e) => (bulkParent = e.currentTarget.value)} aria-label="选择母卡">
+                <SelectControl
+                  size="sm"
+                  value={bulkParent}
+                  ariaLabel="选择母卡"
+                  onchange={(e) => (bulkParent = e.currentTarget.value)}
+                >
                   <option value="">选择母卡</option>
                   {#each lexicon.cards.filter((card) => lexicon.selectedIds.includes(card.id)) as option (option.id)}
                     <option value={option.id}>{option.term}</option>
                   {/each}
-                </select>
+                </SelectControl>
                 <MacButton size="sm" variant="primary" disabled={!bulkParent} onclick={() => void applyBulkFamily()}>挂为子卡</MacButton>
               </div>
             {/if}
@@ -318,20 +321,6 @@
     gap: var(--sp-2);
     min-height: 20px;
   }
-  .family-toggle {
-    appearance: none;
-    border: 0;
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    padding: 1px var(--sp-2);
-    border-radius: var(--rad-pill);
-    background: var(--accent-soft);
-    color: var(--accent-text);
-    font: inherit;
-    font-size: var(--fs-label);
-    cursor: default;
-  }
   .muted {
     font-size: var(--fs-label);
     color: var(--ink-3);
@@ -352,24 +341,13 @@
   .bulk-count b {
     color: var(--accent-text);
   }
-  .bulk-clear {
-    appearance: none;
-    border: 0;
-    background: none;
-    padding: 0;
-    font: inherit;
-    font-size: var(--fs-label);
-    color: var(--ink-3);
-    cursor: default;
-  }
   .bulk-panel {
     display: flex;
     align-items: center;
     gap: var(--sp-2);
     width: 100%;
   }
-  .bulk-panel input,
-  .bulk-panel select {
+  .bulk-panel input {
     height: 24px;
     padding: 0 var(--sp-2);
     border-radius: var(--rad-control);
