@@ -213,10 +213,16 @@ export function styleMemoryApi(req: StyleReq) {
       max_inject?: number;
       max_pinned?: number;
     }) =>
-      req<{ ok: boolean; profiles: StyleProfile[]; stats: StyleStats }>(
-        '/api/style-memory/profiles',
-        { method: 'POST', body: JSON.stringify(body) },
-      ),
+      req<{
+        ok: boolean;
+        profiles: StyleProfile[];
+        stats: StyleStats;
+        /** 实际落库的那一条（同名分组被后端幂等复用时，它不是 `profiles[-1]`）。 */
+        profile?: StyleProfile;
+      }>('/api/style-memory/profiles', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
 
     deleteStyleProfile: (id: string) =>
       req<{ ok: boolean; profiles: StyleProfile[]; stats: StyleStats }>(
@@ -247,12 +253,25 @@ export function styleMemoryApi(req: StyleReq) {
         body: JSON.stringify(body),
       }),
 
-    styleDistillPrompt: (body: { profile?: string; base_prompt?: string; template_id?: string }) =>
+    styleDistillPrompt: (body: {
+      profile?: string;
+      base_prompt?: string;
+      template_id?: string;
+      /** 是否把 `default`（通用默认）分组的样本一起打包（默认 false）。 */
+      include_default?: boolean;
+      /** 是否附上作为 V1 基准的翻译提示词全文（默认 true）。 */
+      include_base_prompt?: boolean;
+    }) =>
       req<{
         prompt: string;
         count: number;
         profile: string;
+        /** 分组显示名（`profile` 是 id）。 */
+        profile_name?: string;
+        /** 本次打包进去的词偏好条数（前端据此显示「一条不丢」）。 */
+        term_pref_count?: number;
         base_prompt_used?: boolean;
+        template_id?: string;
         template_name?: string;
       }>('/api/style-memory/distill-prompt', {
         method: 'POST',

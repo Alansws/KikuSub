@@ -257,6 +257,15 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
       // 覆盖率是字幕的派生量：字幕刚被外部对齐，章节徽标也得跟上，
       // 否则首屏就是「字幕 12 句、章节 0 句」（章节还没加载时这里是空操作）。
       await refreshChapterCoverage();
+    } else if (
+      // 条数对得上，覆盖率仍可能是旧的：典型是「先建章 → 再转写落库」（章节表首轮只有 0 句）
+      // 或「先转写 → 再粘外部译稿」（待译 / 已译计数）。这时 `cues_rev` 早就涨过了，
+      // 首轮不补这一次，下一轮 `seenRevs` 一推进就再也不会刷。
+      // 有内容才刷：空片不必为 0 句 0 译去打一次请求。
+      !isUserEditingText() &&
+      (status.cue_count > 0 || (status.revisions?.translations ?? 0) > 0)
+    ) {
+      await refreshChapterCoverage();
     }
     return;
   }

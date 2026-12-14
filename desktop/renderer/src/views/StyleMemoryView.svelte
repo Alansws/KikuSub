@@ -41,17 +41,11 @@
     loadStyleMemory,
     openStyleDistill,
     openStyleEdit,
-    adoptMinedPin,
-    adoptMinedPref,
     clearStyleSelect,
-    closeStyleMine,
-    copyStyleRule,
     moveSelectedExamples,
     openStyleHarvest,
     openStyleImport,
     recordCurrentPassRate,
-    removeMinedDuplicates,
-    runStyleMine,
     styleSources,
     toggleStyleSelect,
     removeStyleProfile,
@@ -75,6 +69,8 @@
   let exportMenu = $state(false);
   let newProfileOpen = $state(false);
   let newProfileName = $state('');
+  /** 防重入：回车提交后输入框被卸载会再触发一次 `blur`。 */
+  let profileSaving = $state(false);
   let newProfileEl = $state<HTMLInputElement | null>(null);
   let termsOpen = $state(false);
   let termJp = $state('');
@@ -138,9 +134,35 @@
     newProfileEl?.focus();
   }
 
+  /**
+   * 提交新建分组。
+   *
+   * 防重入是必须的：回车提交时输入框被卸载 → 触发 `blur` → 再进这里一次。
+   * 老实现没有锁，两次都读到同一个 `newProfileName`，于是在磁盘上建出两个同名分组。
+   * 顺序也很关键——**先**关面板并清空名字，再发请求：即便后续 `blur` 再来一次，
+   * 名字已经空了，第二次直接返回。
+   */
   async function commitProfile() {
-    const ok = await createStyleProfile(newProfileName);
-    if (ok) newProfileOpen = false;
+    if (profileSaving || !newProfileOpen) return;
+    const name = newProfileName.trim();
+    if (!name) {
+      cancelProfile();
+      return;
+    }
+    profileSaving = true;
+    newProfileOpen = false;
+    newProfileName = '';
+    try {
+      await createStyleProfile(name);
+    } finally {
+      profileSaving = false;
+    }
+  }
+
+  /** 取消：先清名字再关面板，避免卸载时 `blur` 拿着旧名字去建分组。 */
+  function cancelProfile() {
+    newProfileName = '';
+    newProfileOpen = false;
   }
 
   async function confirmDeleteProfile() {
@@ -213,15 +235,6 @@
       </MacButton>
       <MacButton
         size="sm"
-        data-sty-mine
-        title="从已有样本里挖出重复出现的词偏好、标点规律与近重复（纯本地 0 token）"
-        onclick={() => void runStyleMine()}
-      >
-        <Icon name="sparkle" size={11} />
-        挖出规律
-      </MacButton>
-      <MacButton
-        size="sm"
         data-sty-distill
         title="把样本打包成蒸馏提示词，交给更强的模型升级翻译 V2"
         onclick={() => void openStyleDistill()}
@@ -267,8 +280,13 @@
         bind:value={newProfileName}
         placeholder="新分组名（如：成人互动）"
         onkeydown={(e) => {
-          if (e.key === 'Enter' && !e.isComposing) void commitProfile();
-          if (e.key === 'Escape') newProfileOpen = false;
+          if (e.key === 'Enter' && !e.isComposing) {
+            e.preventDefault();
+            void commitProfile();
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            cancelProfile();
+          }
         }}
         onblur={() => void commitProfile()}
       />
@@ -699,97 +717,6 @@
           保存
         </MacButton>
       </div>
-    </div>
-  {/snippet}
-</ModalSheet>
-
-<!-- 0-token 挖矿：把已躺在样本里的规律摆出来，采纳才落库（S-B5） -->
-<ModalSheet
-  bind:open={styleMemory.mineOpen}
-  title="从样本里挖出的规律"
-  subtitle="纯本地统计，不联网、不花 token · 每条都要你点「采纳」才会写进库"
-  width={720}
-  onclose={closeStyleMine}
->
-  <div class="mine" data-sty-mine-sheet>
-    {#if styleMemory.mineBusy}
-      <p class="mine-empty">正在统计…</p>
-    {:else}
-      {#if styleMemory.mineRule}
-        <section class="mine-sec">
-          <h3>标点规律</h3>
-          <p class="mine-rule">{styleMemory.mineRule}</p>
-          <div class="mine-acts">
-            <MacButton size="sm" variant="ghost" data-sty-mine-copy-rule onclick={() => void copyStyleRule()}>
-              复制这条规则
-            </MacButton>
-          </div>
-        </section>
-      {/if}
-
-      {#if styleMemory.mineTermPrefs.length}
-        <section class="mine-sec">
-          <h3>词偏好建议（{styleMemory.mineTermPrefs.length}）</h3>
-          <p class="mine-tip">比整句示范省得多，而且 100% 命中这几种说法。</p>
-          {#each styleMemory.mineTermPrefs as row (row.jp)}
-            <div class="mine-row" data-sty-mine-pref>
-              <span class="mine-jp">{row.jp}</span>
-              <span class="mine-arrow">→</span>
-              <span class="mine-good">{row.prefer}</span>
-              {#if row.avoid.length}
-                <span class="mine-avoid">不用：{row.avoid.join(' / ')}</span>
-              {/if}
-              <span class="mine-support">出现 {row.support} 次</span>
-              <MacButton size="sm" variant="ghost" onclick={() => void adoptMinedPref(row)}>
-                采纳
-              </MacButton>
-            </div>
-          {/each}
-        </section>
-      {/if}
-
-      {#if styleMemory.mineDuplicates.length}
-        <section class="mine-sec">
-          <h3>近重复（{styleMemory.mineDuplicates.length} 组）</h3>
-          <p class="mine-tip">只差标点或空格的变体，保留最早那条、删掉其余的。</p>
-          {#each styleMemory.mineDuplicates as group (group.key)}
-            <div class="mine-row" data-sty-mine-dup>
-              <span class="mine-dup-terms">{group.terms.join(' ／ ')}</span>
-              <span class="mine-support">{group.remove_ids.length} 条可清理</span>
-              <MacButton size="sm" variant="ghost" onclick={() => void removeMinedDuplicates(group)}>
-                只留最早那条
-              </MacButton>
-            </div>
-          {/each}
-        </section>
-      {/if}
-
-      {#if styleMemory.minePins.length}
-        <section class="mine-sec">
-          <h3>黄金置顶推荐（{styleMemory.minePins.length}）</h3>
-          <p class="mine-tip">还没有置顶时，这几条最能体现「差在哪」。</p>
-          {#each styleMemory.minePins as pin (pin.id)}
-            <div class="mine-row" data-sty-mine-pin>
-              <span class="mine-jp">{pin.jp}</span>
-              <span class="mine-good">{pin.good_zh}</span>
-              <MacButton size="sm" variant="ghost" onclick={() => void adoptMinedPin(pin)}>
-                置顶
-              </MacButton>
-            </div>
-          {/each}
-        </section>
-      {/if}
-
-      {#if !styleMemory.mineRule && !styleMemory.mineTermPrefs.length && !styleMemory.mineDuplicates.length && !styleMemory.minePins.length}
-        <p class="mine-empty">样本还太少（或已经很干净），没有可采纳的建议。</p>
-      {/if}
-    {/if}
-  </div>
-
-  {#snippet footer()}
-    <div class="foot">
-      <span class="hint">挖矿只读 · 采纳才落库</span>
-      <MacButton size="sm" variant="ghost" onclick={closeStyleMine}>知道了</MacButton>
     </div>
   {/snippet}
 </ModalSheet>
@@ -1484,84 +1411,6 @@
     width: 100%;
     gap: var(--sp-3);
   }
-  /* ---- 挖矿弹窗（2026-12-13 / S-B5） ---- */
-  .mine {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-3);
-    padding: var(--sp-3) var(--sp-4);
-    max-height: 60vh;
-    overflow: auto;
-  }
-  .mine-sec {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-1);
-  }
-  .mine-sec h3 {
-    margin: 0;
-    font-size: var(--fs-section);
-    font-weight: 600;
-    color: var(--ink);
-  }
-  .mine-tip,
-  .mine-empty {
-    margin: 0;
-    font-size: var(--fs-label);
-    color: var(--ink-3);
-  }
-  .mine-rule {
-    margin: 0;
-    padding: var(--sp-2) var(--sp-3);
-    border-radius: var(--rad-control);
-    background: var(--accent-soft);
-    font-size: var(--fs-sm);
-    line-height: 1.6;
-    color: var(--ink-2);
-  }
-  .mine-acts {
-    display: flex;
-    gap: var(--sp-2);
-  }
-  .mine-row {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    padding: 5px var(--sp-2);
-    border-radius: var(--rad-control);
-    background: var(--well);
-    font-size: var(--fs-sm);
-  }
-  .mine-jp {
-    font-family: var(--font-cue);
-    color: var(--ink);
-  }
-  .mine-arrow {
-    color: var(--ink-3);
-  }
-  .mine-good {
-    color: var(--accent-text);
-  }
-  .mine-avoid {
-    font-size: var(--fs-label);
-    color: var(--ink-3);
-  }
-  .mine-support {
-    margin-left: auto;
-    font-size: var(--fs-label);
-    color: var(--ink-3);
-    font-variant-numeric: tabular-nums;
-  }
-  .mine-dup-terms {
-    flex: 1 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-family: var(--font-cue);
-    color: var(--ink-2);
-  }
-
   /* ---- 多选与批量迁移 ---- */
   .bulk-bar {
     display: flex;

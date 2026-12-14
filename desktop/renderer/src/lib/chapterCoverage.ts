@@ -61,6 +61,55 @@ export function coverageSyncPlan(input: CoveragePlanInput): CoveragePlan {
 }
 
 /**
+ * 覆盖率刷新的闸门：`loading` / `saving` 期间收到的请求**不能丢**，只能排队。
+ *
+ * 老实现是「忙就 `return`」——这一丢就是永久的：`workspaceSync` 已经把这个版本号记进
+ * `seenRevs`，下一轮轮询不会再触发；而 `refreshChapterCoverage()` 自己也不会重试。
+ * 于是「刚建好章节 → 立刻写入字幕」这条最常见的路径上，徽标永远停在「0 句」。
+ *
+ * 用法（见 `chapters.svelte.ts`）：
+ * - 每次想刷新就 `request(busy)`：`'run'` 立刻发，`'queued'` 已记下；
+ * - `loadChapters` / `persist` / `renumberChapters` / `splitChapterAtPlayhead` 的
+ *   `finally` 里 `release()`：`'run'` 表示这期间攒过请求、现在补一次。
+ *
+ * 用类而不是两个布尔，是为了让「排队 → 补发」这条状态机成为可 `node --test` 的纯逻辑
+ * （`chapters.svelte.ts` 里有 runes，测不了）。
+ */
+export class CoverageGate {
+  private pending = false;
+
+  /** 是否有攒着没发的请求。 */
+  get dirty(): boolean {
+    return this.pending;
+  }
+
+  /** 收到一次刷新请求：忙则排队，不忙就放行。 */
+  request(busy: boolean): 'run' | 'queued' {
+    if (!busy) return 'run';
+    this.pending = true;
+    return 'queued';
+  }
+
+  /**
+   * 忙完了：有待补的请求就清标记并返回 `'run'`。
+   *
+   * 清标记是**必须**的：`release()` 之后调用方会再走一次 `refreshChapterCoverage()`，
+   * 那次若又撞上忙（例如整表加载失败后重试），`request()` 会重新排队，
+   * 而不是沿用旧标记——否则两个方向都成了死循环。
+   */
+  release(): 'run' | 'idle' {
+    if (!this.pending) return 'idle';
+    this.pending = false;
+    return 'run';
+  }
+
+  /** 换片 / 断开连接时清空：上一部片攒下的请求不该刷到新片上。 */
+  reset(): void {
+    this.pending = false;
+  }
+}
+
+/**
  * 覆盖率是否等价。
  *
  * 每次轮询拿到的都是新解析出来的 JSON 对象，引用永远不同；不做深比较的话

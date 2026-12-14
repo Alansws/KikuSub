@@ -16,7 +16,7 @@ import {
   type ChapterMark,
   type ChaptersPayload,
 } from './api';
-import { mergeCoverage } from './chapterCoverage';
+import { CoverageGate, mergeCoverage } from './chapterCoverage';
 import {
   autoChapterName,
   DEFAULT_CHAPTER_TEMPLATE,
@@ -221,6 +221,9 @@ export async function loadChapters(force = false): Promise<void> {
     chapters.uncoveredGaps = [];
   } finally {
     chapters.loading = false;
+    // 加载期间被闸门挡下的覆盖率请求在这里补一次（典型：首屏 loadChapters 还没回来，
+    // workspaceSync 的首轮同步已经想刷覆盖率）。
+    flushCoverageIfDirty();
   }
 }
 
@@ -230,28 +233,56 @@ export async function loadChapters(force = false): Promise<void> {
 let coverageSeq = 0;
 
 /**
+ * 忙（`loading` / `saving`）期间收到的覆盖率刷新请求排在这里，忙完补一次。
+ * 逻辑本身在 `chapterCoverage.ts::CoverageGate`（纯函数，可 `node --test`）。
+ */
+const coverageGate = new CoverageGate();
+
+/**
+ * 「当前片章节还没加载过 → 自动整表加载一次」的去重键。
+ *
+ * 只自动拉一次是必须的：`loadChapters` 失败时不会写 `forPath`，若每次补刷都再拉一遍，
+ * 「补刷 → 加载 → 补刷」就成环了。
+ */
+let coverageAutoLoadFor = '';
+
+/** 忙完了补刷一次（`loadChapters` / `persist` / `renumber` / `split` 的 `finally` 调用）。 */
+function flushCoverageIfDirty(): void {
+  if (coverageGate.release() === 'run') void refreshChapterCoverage();
+}
+
+/**
  * 只刷新章节覆盖率（`cue_count` / 已译 / 过期 / 人耳 / 质检），**不整表替换**。
  *
  * 触发时机：字幕 / 译文 / 质检任一推进而章节表本身没动——典型场景就是 Agent 分章转录，
  * 后端落库只 `bump("cues")`，`chapters_rev` 不动，于是徽标一直显示「0 句」。
  *
- * 三条纪律：
+ * 四条纪律：
  * - 只合 `coverage` 与 `activeScope`：用户正拖端点 / 正改标题时界面不能弹回去；
  * - 与整表加载 / 整表提交互斥（`loading` / `saving` 闸门），避免两份响应互相覆盖；
+ * - 被闸门挡下的请求**不丢**，排进 `coverageGate`，等 `finally` 补一次（2026-12-14）；
  * - 失败**静默**：`loadChapters` 的 catch 会清空面板，这里绝不能走同一条路
  *   （一次网络抖动就把用户的章节列表清掉，比句数晚两秒更新糟得多）。
  */
 export async function refreshChapterCoverage(): Promise<void> {
   const path = currentPath();
-  if (!path || !app.connected || chapters.saving || chapters.loading) return;
+  if (!path || !app.connected) return;
+  if (coverageGate.request(chapters.loading || chapters.saving) === 'queued') return;
+  // 当前片章节还没加载过（`forPath` 不匹配）：这里只做增量合并，整表交给 `loadChapters`。
+  if (chapters.forPath !== path) {
+    if (coverageAutoLoadFor !== path) {
+      coverageAutoLoadFor = path;
+      void loadChapters(true);
+    }
+    return;
+  }
+  coverageAutoLoadFor = '';
   const seq = ++coverageSeq;
   const loadMark = loadSeq;
   try {
     const data = await api.getChapters();
     // 换片、整表重载、或又有一次更新的覆盖率请求：这份响应已经过期，直接丢掉。
     if (currentPath() !== path || seq !== coverageSeq || loadSeq !== loadMark) return;
-    // 章节还没加载过（`forPath` 不匹配）：交给整表加载，这里只做增量。
-    if (chapters.forPath !== path) return;
     const next = mergeCoverage(chapters.marks, data.marks);
     if (next !== chapters.marks) chapters.marks = next;
     if (data.active_scope !== undefined) chapters.activeScope = data.active_scope ?? null;
@@ -289,11 +320,19 @@ async function persist(next: ChapterMark[], label: string): Promise<boolean> {
     return false;
   } finally {
     chapters.saving = false;
+    // 保存期间（新建章节 / 改端点）收到的覆盖率请求不能丢：补一次。
+    flushCoverageIfDirty();
   }
 }
 
-/** 在播放头插一个时刻点（标题为空时给一个可改的默认名）。 */
-export async function addPointAtPlayhead(title = ''): Promise<void> {
+/**
+ * 在播放头插一个时刻点（标题为空时给一个可改的默认名）。
+ *
+ * 返回是否落库成功：调用方（面板 / 浮动草稿条 / 快捷键 `M`）据此决定要不要清空输入框。
+ * **不动 `chapters.draft`**——草稿（`I` / `O` 标起止进行中）与时刻点是两件事，
+ * 底层 `applyPayload()` 本来就会保留 `draft`，插点不该把用户标了一半的章节丢掉。
+ */
+export async function addPointAtPlayhead(title = ''): Promise<boolean> {
   const start = Math.max(0, Math.min(play.time, play.duration || play.time));
   const mark: ChapterMark = {
     id: newId(),
@@ -301,7 +340,9 @@ export async function addPointAtPlayhead(title = ''): Promise<void> {
     end: null,
     title: (title || '').trim() || `时刻点 ${timecode(start)}`,
   };
-  await persist([...chapters.marks, mark], `新建时刻点「${mark.title}」`);
+  const ok = await persist([...chapters.marks, mark], `新建时刻点「${mark.title}」`);
+  if (ok) toast(`已插时刻点「${mark.title}」（${timecode(start)}）`);
+  return ok;
 }
 
 /** 直接按起止时间（秒）新建一条区间章节（单步历史，遵循自动重排偏好）。 */
@@ -385,6 +426,7 @@ export async function renumberChapters(onlyAuto = true): Promise<boolean> {
     return false;
   } finally {
     chapters.saving = false;
+    flushCoverageIfDirty();
   }
 }
 
@@ -423,6 +465,7 @@ export async function splitChapterAtPlayhead(id: string): Promise<boolean> {
     return false;
   } finally {
     chapters.saving = false;
+    flushCoverageIfDirty();
   }
 }
 
@@ -491,6 +534,9 @@ export function clearChaptersState(): void {
   chapters.forPath = '';
   chapters.selection = null;
   chapters.draft = null;
+  // 上一部片攒下的覆盖率请求不该刷到新片上。
+  coverageGate.reset();
+  coverageAutoLoadFor = '';
 }
 
 // ---------------------------------------------------------------- 章节草稿

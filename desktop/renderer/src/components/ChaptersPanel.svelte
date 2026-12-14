@@ -42,10 +42,12 @@
   } from '../lib/clipRange';
   import { openHandoffPanel } from '../lib/handoff.svelte';
   import { openQaPanel } from '../lib/qaView.svelte';
-  import { exporter, play, refreshQa, setExportClip, toast } from '../lib/store.svelte';
+  import { app, exporter, play, refreshQa, setExportClip, toast } from '../lib/store.svelte';
   import { formatDuration, parseTimeInput, tcShort } from '../lib/time';
 
   let title = $state('');
+  /** 草稿态专用的时刻点标题（与 `title` / `draft.title` 三者互不影响）。 */
+  let pointTitle = $state('');
   let manualOpen = $state(false);
   let manualStart = $state('');
   let manualEnd = $state('');
@@ -146,6 +148,18 @@
   function addPoint() {
     const text = title.trim();
     title = '';
+    void addPointAtPlayhead(text);
+  }
+
+  /**
+   * 草稿进行中插时刻点：**独立输入框**，不碰 `draft.title`。
+   *
+   * 草稿的标题属于「正在标起止的那一章」，时刻点的标题是另一条标记的名字；
+   * 共用一个变量会让用户打完点后草稿标题被清掉（2026-12 实测）。
+   */
+  function addPointFromDraft() {
+    const text = pointTitle.trim();
+    pointTitle = '';
     void addPointAtPlayhead(text);
   }
 
@@ -364,6 +378,37 @@
       {#if shortDraft}
         <p class="err">{draftError}</p>
       {/if}
+      <!--
+        草稿态也要能打时刻点（2026-12-14）：以前 `+ 时刻点` 只活在非草稿分支里，
+        一按 `I` 就整条消失，用户只能先取消草稿再打点。底层 `applyPayload()` 一直
+        保留 `chapters.draft`，所以这里只是把入口补回来。
+      -->
+      <div class="draft-point">
+        <input
+          class="ch-point-title"
+          type="text"
+          maxlength="120"
+          bind:value={pointTitle}
+          disabled={chapters.saving}
+          placeholder="时刻点标题（留空自动命名）"
+          aria-label="时刻点标题"
+          onkeydown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              addPointFromDraft();
+            }
+          }}
+        />
+        <MacButton
+          variant="ghost"
+          size="sm"
+          disabled={chapters.saving}
+          onclick={addPointFromDraft}
+          title="在播放头插一个时刻点，草稿保持不动"
+        >
+          <Icon name="flag" size={10} /> 插时刻点 <kbd>M</kbd>
+        </MacButton>
+      </div>
     </div>
   {:else}
     <div class="compose">
@@ -487,7 +532,7 @@
           disabled={chapters.saving}
           title="在当前播放头插入一个关键时刻点"
         >
-          <Icon name="flag" size={10} /> + 时刻点
+          <Icon name="flag" size={10} /> + 时刻点 <kbd>M</kbd>
         </button>
         {#if splittableAtPlayhead}
           <button
@@ -541,6 +586,16 @@
         {@const active = isActiveScope(mark)}
         {@const ord = rangeOrdinalMap.get(mark.id)}
         {@const cov = mark.coverage}
+        <!--
+          译文进度按**当前译文轨**取：`coverage.translations[lang]` 才是这条轨的真实计数。
+          只有该语言没有条目（例如当前轨刚建、后端还没算）时才退回全片口径
+          `translated_count / missing_count / stale_count`——直接读全片口径会在
+          用户切到 `ja` / 双语另一条轨时显示成另一条轨的数字。
+        -->
+        {@const trackCov = cov?.translations?.[app.trackLang]}
+        {@const translated = trackCov ? trackCov.translated : (cov?.translated_count ?? 0)}
+        {@const missing = trackCov ? trackCov.missing : (cov?.missing_count ?? 0)}
+        {@const stale = trackCov ? trackCov.stale : (cov?.stale_count ?? 0)}
         <li
           class="item"
           class:point={!isRange}
@@ -616,15 +671,15 @@
                       {cov.cue_count} 句
                     </span>
                     {#if cov.cue_count > 0}
-                      {#if cov.translated_count === cov.cue_count && cov.stale_count === 0}
-                        <span class="pill ok">已译 {cov.translated_count}/{cov.cue_count}</span>
-                      {:else if cov.translated_count > 0}
-                        <span class="pill accent">已译 {cov.translated_count}/{cov.cue_count}</span>
+                      {#if translated === cov.cue_count && stale === 0}
+                        <span class="pill ok">已译 {translated}/{cov.cue_count}</span>
+                      {:else if translated > 0}
+                        <span class="pill accent">已译 {translated}/{cov.cue_count}</span>
                       {:else}
-                        <span class="pill muted">待译 {cov.missing_count}</span>
+                        <span class="pill muted">待译 {missing}</span>
                       {/if}
-                      {#if cov.stale_count > 0}
-                        <span class="pill warn">过期 {cov.stale_count}</span>
+                      {#if stale > 0}
+                        <span class="pill warn">过期 {stale}</span>
                       {/if}
                     {/if}
                     {#if cov.handoff_pending > 0}
@@ -1344,6 +1399,31 @@
     display: flex;
     flex-wrap: wrap;
     gap: 6px;
+  }
+
+  /* 草稿卡片底部那一行「插时刻点」：输入框吃掉剩余宽度，按钮靠右。 */
+  .draft-point {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    padding-top: 5px;
+    border-top: 1px dashed var(--line);
+  }
+
+  .ch-point-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 22px;
+    padding: 0 var(--sp-2);
+    font-size: 11.5px;
+    border-radius: var(--rad-control);
+    border: 1px solid var(--well-line);
+    background: var(--well);
+    color: var(--ink);
+  }
+
+  .draft-point :global(.ui-btn) {
+    flex: none;
   }
 
   kbd {

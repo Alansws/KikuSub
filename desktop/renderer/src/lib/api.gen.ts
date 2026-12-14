@@ -310,6 +310,8 @@ export interface DistillRequest {
   profile?: string;
   base_prompt?: string;
   template_id?: string;
+  include_default?: boolean;
+  include_base_prompt?: boolean;
 }
 
 export interface EngineParamsResponse {

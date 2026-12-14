@@ -9,6 +9,9 @@
  *   - 端点越界（终点早于起点）只提示、草稿不动；
  *   - Esc 撤草稿：列表不变、不产生历史；
  *   - 保存 = 一步历史，⌘Z 回到时刻点。
+ *   - 草稿中途插时刻点（2026-12-14 T2）：`I` 起草稿 → 跳到中途 → 快捷键 `M` /
+ *     浮动草稿条 `+ 时刻点` / 面板草稿卡「插时刻点」各打一个点，草稿全程不丢；
+ *     最后 `O` + `Enter` 保存，章节区间与内部时刻点全部保留。
  *
  * 走主进程 `--screenshot` 静默路径（透明窗口 + capturePage + app.exit），
  * 桌面上不出现。断言失败退出码非 0。
@@ -103,17 +106,22 @@ const EVAL = String.raw`
       );
     const bandCount = () => document.querySelectorAll('.chapter-track .draft-band').length;
     const toastText = () => document.querySelector('.toast')?.textContent.trim() ?? '';
+    // 「补起点 / 补终点」是 text-op 文本按钮（没有 aria-label），按文字兜住两种写法。
     const opButton = (label) =>
       [...document.querySelectorAll('.chapters-panel .item button')].find(
-        (el) => el.getAttribute('aria-label') === label,
+        (el) =>
+          el.getAttribute('aria-label') === label ||
+          (el.textContent || '').trim() === label,
       );
     const buttonByText = (text) =>
       [...document.querySelectorAll('.chapters-panel .draft button')].find((el) =>
         (el.textContent || '').includes(text),
       );
     const tc = (text) => {
-      const m = (text || '').match(/(\d+):(\d+)\.(\d+)/);
-      return m ? Number(m[1]) * 60 + Number(m[2]) + Number(m[3]) / 1000 : null;
+      // 面板里的 .times 是 0:10→0:45 这种紧凑写法，草稿槽位则是 00:10.000：
+      // 毫秒段必须是可选的，否则 tc() 返回 null，near() 全假（这条脚本曾因此整片飘红）。
+      const m = (text || '').match(/(\d+):(\d+)(?:\.(\d+))?/);
+      return m ? Number(m[1]) * 60 + Number(m[2]) + Number(m[3] || 0) / 1000 : null;
     };
     const timesOf = (index) => {
       const nodes = items()[index]?.querySelectorAll('.times') ?? [];
@@ -129,10 +137,17 @@ const EVAL = String.raw`
 
     const initial = { items: itemText(), points: pointCount(), ranges: rangeCount() };
 
-    // 1) 没有草稿时按 I：只提示，不凭空建标记
+    // 1) 没有草稿时按 I：自动开一份自由草稿（入点 = 播放头），但**不新建标记**
+    await clickAt(2);
     await press('i', { code: 'KeyI' });
     const noDraftToast = toastText();
-    const afterNoDraft = items().length;
+    const afterNoDraft = {
+      items: items().length,
+      draft: Boolean(draftEl()),
+      slots: draftSlots(),
+    };
+    await press('Escape', { code: 'Escape' });
+    const afterCancelFirst = { draft: Boolean(draftEl()), items: items().length };
 
     // 2) 补起点：时刻点当章末，起点随播放头
     opButton('补起点')?.click();
@@ -192,10 +207,66 @@ const EVAL = String.raw`
       points: pointCount(),
     };
 
+    // 7) 草稿中途插时刻点（2026-12-14 T2）
+    //    老实现把「+ 时刻点」放在非草稿分支里，一按 I 整条消失；浮动草稿条也没有这个按钮。
+    //    这里三条入口各打一个点，全程草稿必须在。
+    const setInput = (el, value) => {
+      if (!el) return false;
+      const proto =
+        el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    };
+    await clickAt(10);
+    await press('i', { code: 'KeyI' });
+    const midDraft = { exists: Boolean(draftEl()), slots: draftSlots() };
+
+    await clickAt(20);
+    await press('m', { code: 'KeyM', wait: 500 });
+    const afterKeyM = { draft: Boolean(draftEl()), points: pointCount(), toast: toastText() };
+
+    await clickAt(30);
+    const barPointBtn = [...document.querySelectorAll('.draft-bar button')].find((el) =>
+      (el.textContent || '').includes('时刻点'),
+    );
+    barPointBtn?.click();
+    await sleep(500);
+    const afterBarM = {
+      found: Boolean(barPointBtn),
+      draft: Boolean(draftEl()),
+      points: pointCount(),
+    };
+
+    await clickAt(40);
+    const panelPointInput = document.querySelector('.chapters-panel .ch-point-title');
+    setInput(panelPointInput, '面板插点');
+    await sleep(150);
+    buttonByText('插时刻点')?.click();
+    await sleep(500);
+    const afterPanelM = {
+      draft: Boolean(draftEl()),
+      points: pointCount(),
+      items: itemText(),
+    };
+
+    await clickAt(45);
+    await press('o', { code: 'KeyO' });
+    await press('Enter', { code: 'Enter', wait: 700 });
+    const withPoints = {
+      ranges: rangeCount(),
+      points: pointCount(),
+      track: ranges().length,
+      items: itemText(),
+      times: timesOf(0),
+      draft: Boolean(draftEl()),
+    };
+
     return JSON.stringify({
       initial,
       noDraftToast,
       afterNoDraft,
+      afterCancelFirst,
       draftOpened,
       afterStart,
       saved,
@@ -205,6 +276,11 @@ const EVAL = String.raw`
       reverseSaved,
       rejected,
       cancelled,
+      midDraft,
+      afterKeyM,
+      afterBarM,
+      afterPanelM,
+      withPoints,
     });
   })()
 `;
@@ -310,9 +386,17 @@ const result = run();
 
 check('初始只有一条时刻点', result.initial.points === 1 && result.initial.ranges === 0, result.initial);
 check(
-  '没有草稿时按 I 只提示，不新建标记',
-  result.noDraftToast.includes('草稿') && result.afterNoDraft === 1,
-  { toast: result.noDraftToast, count: result.afterNoDraft },
+  '没有草稿时按 I 自动开自由草稿（入点 = 播放头），不新建标记',
+  result.noDraftToast.includes('入点') &&
+    result.afterNoDraft.draft === true &&
+    result.afterNoDraft.items === 1 &&
+    near(tc(result.afterNoDraft.slots[0]), 2, 0.5),
+  result.afterNoDraft,
+);
+check(
+  'Esc 撤掉这份自由草稿：列表仍是 1 条',
+  result.afterCancelFirst.draft === false && result.afterCancelFirst.items === 1,
+  result.afterCancelFirst,
 );
 check(
   '补起点：草稿出现、起点待定、终点是那个时刻点',
@@ -370,6 +454,47 @@ check(
     result.cancelled.points === 1 &&
     result.cancelled.items.length === 1,
   result.cancelled,
+);
+
+// ---- 草稿中途插时刻点（2026-12-14 T2）
+check(
+  '按 I 起草稿：面板出现草稿卡',
+  result.midDraft.exists && near(tc(result.midDraft.slots[0]), 10, 0.4),
+  result.midDraft,
+);
+check(
+  '草稿进行中按 M 插时刻点，草稿不丢',
+  result.afterKeyM.draft === true && result.afterKeyM.points === 2,
+  result.afterKeyM,
+);
+check(
+  '插点后给出「已插时刻点」提示',
+  result.afterKeyM.toast.includes('已插时刻点'),
+  result.afterKeyM.toast,
+);
+check(
+  '浮动草稿条的「+ 时刻点」也能插',
+  result.afterBarM.found === true &&
+    result.afterBarM.draft === true &&
+    result.afterBarM.points === 3,
+  result.afterBarM,
+);
+check(
+  '面板草稿卡「插时刻点」也能插（自定义标题）',
+  result.afterPanelM.draft === true &&
+    result.afterPanelM.points === 4 &&
+    result.afterPanelM.items.some((row) => row.includes('面板插点')),
+  result.afterPanelM,
+);
+check(
+  '按 O + Enter 保存：章节区间与内部 3 个时刻点全部保留',
+  result.withPoints.ranges === 1 &&
+    result.withPoints.points === 4 &&
+    result.withPoints.track === 5 &&
+    near(result.withPoints.times.start, 10, 0.4) &&
+    near(result.withPoints.times.end, 45, 0.4) &&
+    result.withPoints.draft === false,
+  result.withPoints,
 );
 
 console.log(`\n截图：${SHOT}`);

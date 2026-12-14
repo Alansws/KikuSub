@@ -14,6 +14,12 @@
  */
 
 import { api, type StyleCandidate, type StyleExample, type StyleProfile, type StyleStats, type StyleTermPref } from './api';
+import { loadPrompts, prompts, promptSelectedId } from './promptStore.svelte';
+import {
+  createPromptTemplate,
+  savePromptTemplate,
+  selectPromptTemplate,
+} from './promptStore.svelte';
 import { app, play, toast, translationAt, updateTranslation } from './store.svelte';
 import {
   normalizeForMatch,
@@ -59,10 +65,11 @@ function emptyDraft(profile = 'default'): StyleDraft {
 }
 
 /**
- * 一条词偏好建议（挖矿与本机蒸馏共用）。
+ * 一条词偏好建议（本机直跑蒸馏的草稿行用）。
  *
- * `support` / `example_ids` 只有挖矿会给（本机蒸馏没有「出现 N 次」这个概念），
- * 所以它们是可选的。
+ * `support` / `example_ids` 是可选的：本机蒸馏没有「出现 N 次」这个概念，只有
+ * 后端挖矿接口（`/api/style-memory/mine`）会给。挖矿的 UI 已在 2026-12-14 移除，
+ * 但接口与类型保留——本机蒸馏仍按这个形状回传草稿。
  */
 export interface MineTermPref {
   jp: string;
@@ -70,25 +77,6 @@ export interface MineTermPref {
   avoid: string[];
   support?: number;
   example_ids?: string[];
-  requires_review: boolean;
-}
-
-/** 挖矿给的一组近重复（保留 `keep_id`，其余可一键清理）。 */
-export interface MineDuplicate {
-  key: string;
-  keep_id: string;
-  remove_ids: string[];
-  terms: string[];
-  similarity: number;
-}
-
-/** 挖矿推荐的黄金置顶候选。 */
-export interface MinePin {
-  id: string;
-  jp: string;
-  good_zh: string;
-  bad_zh: string;
-  reason: string;
   requires_review: boolean;
 }
 
@@ -143,16 +131,20 @@ interface StyleState {
   distillBusy: boolean;
   distillPrompt: string;
   distillCount: number;
-  /** 蒸馏时自动带入的翻译模板名（空串 = 用户自己粘的正文）。 */
+  /** 蒸馏时自动带入的翻译模板名（空串 = 用户自己粘的正文 / 不附模板）。 */
   distillTemplate: string;
-  /** 0-token 挖矿结果（S-B5）：全部是「建议」，采纳才落库。 */
-  mineOpen: boolean;
-  mineBusy: boolean;
-  mineTermPrefs: MineTermPref[];
-  mineDuplicates: MineDuplicate[];
-  minePins: MinePin[];
-  minePunctuation: { total: number; bad_ellipsis: number; good_ellipsis: number; bad_ratio: number; good_ratio: number; removed_ratio: number; suggest_rule: boolean };
-  mineRule: string;
+  /** 蒸馏打包的分组（默认当前分组；可在弹窗里改）。 */
+  distillProfile: string;
+  /** 该分组的显示名（服务端回传；弹窗统计行与模板命名用）。 */
+  distillProfileName: string;
+  /** 是否把「通用默认」分组一起打包（默认关：只提炼当前分组的语感）。 */
+  distillIncludeDefault: boolean;
+  /** 作为 V1 基准的翻译模板 id（`__none__` = 只提炼规则、不附原模板）。 */
+  distillTemplateId: string;
+  /** 本次打包进去的词偏好条数（弹窗顶部统计行用）。 */
+  distillTermPrefCount: number;
+  /** 基准模板正文：回写时校验占位符的对照物。 */
+  distillBaseContent: string;
   /** 批量分组迁移的选中集合。 */
   selectedIds: string[];
   movingProfile: string;
@@ -206,13 +198,12 @@ export const styleMemory = $state<StyleState>({
   distillPrompt: '',
   distillCount: 0,
   distillTemplate: '',
-  mineOpen: false,
-  mineBusy: false,
-  mineTermPrefs: [],
-  mineDuplicates: [],
-  minePins: [],
-  minePunctuation: { total: 0, bad_ellipsis: 0, good_ellipsis: 0, bad_ratio: 0, good_ratio: 0, removed_ratio: 0, suggest_rule: false },
-  mineRule: '',
+  distillProfile: '',
+  distillProfileName: '',
+  distillIncludeDefault: false,
+  distillTemplateId: '',
+  distillTermPrefCount: 0,
+  distillBaseContent: '',
   selectedIds: [],
   movingProfile: '',
   distillLocalBusy: false,
@@ -442,19 +433,33 @@ export async function toggleStylePinned(example: StyleExample): Promise<void> {
 
 /* ---------------------------------------------------------------- 分组 / 词偏好 */
 
+/**
+ * 新建分组。
+ *
+ * 单飞锁：`StyleMemoryView` 里回车与失焦会各调一次（回车后输入框被卸载 → `blur`），
+ * 没有锁就会并发两个 `POST`，后端即便按名字去重也白做一次写盘 + 备份。
+ */
+let profileSaving = false;
+
 export async function createStyleProfile(name: string): Promise<boolean> {
   const value = String(name || '').trim();
   if (!value) return false;
+  if (profileSaving) return false;
+  profileSaving = true;
   try {
     const data = await api.saveStyleProfile({ name: value });
     styleMemory.profiles = data.profiles;
     styleMemory.stats = data.stats;
-    const created = data.profiles[data.profiles.length - 1];
+    // 以服务端回传的那一条为准：同名分组被幂等复用时它不在末尾，
+    // 老实现取 `profiles[length - 1]` 会把 active 指到一个不是刚建的分组上。
+    const created = data.profile ?? data.profiles[data.profiles.length - 1];
     if (created) styleMemory.active = created.id;
     return true;
   } catch (err) {
     toast((err as Error).message, 'error');
     return false;
+  } finally {
+    profileSaving = false;
   }
 }
 
@@ -690,25 +695,64 @@ export async function previewStyleBatch(from = 1, to = 0): Promise<void> {
   }
 }
 
+/** 「只提炼规则、不附原模板」在下拉里的哨兵值（模板 id 不会长这样）。 */
+export const DISTILL_NO_TEMPLATE = '__none__';
+
 /**
- * 打开「蒸馏」抽屉。
+ * 打开「提炼风格规则」弹窗。
  *
- * `basePrompt` 为空时**由后端自动带上当前选中的翻译模板**（S-B4 第二半）：蒸馏的
- * 全部价值是「在我这版提示词上改写」，不带 V1 时模型只能凭空编一版。前端只负责
- * 把用户手选的模板 id 传过去（空串 = 用当前选中那一版）。
+ * 2026-12-14 改成「先读模板库，再按当前配置请求」：弹窗顶部有分组 / 模板两个下拉，
+ * 都要有真实选项可选，所以 `loadPrompts()` 必须**在请求之前**完成——否则首次打开
+ * 时下拉是空的，用户会以为「没有模板」。
+ *
+ * `basePrompt` 仍保留（历史调用点会传用户手粘的正文）：传了就以它为准，
+ * 但模板下拉依然显示当前选中项，回写时才选得中。
  */
 export async function openStyleDistill(basePrompt = '', templateId = ''): Promise<void> {
   styleMemory.distillOpen = true;
   styleMemory.distillBusy = true;
+  styleMemory.distillProfile = styleMemory.active || 'default';
+  styleMemory.distillIncludeDefault = false;
+  styleMemory.distillBaseContent = '';
+  // 先读模板库再定「基准模板」：`promptSelectedId()` 在库还没加载时返回空串，
+  // 那样首次打开会默认成「不附原模板」——正好丢掉蒸馏最有价值的那一半。
+  await loadPrompts();
+  styleMemory.distillTemplateId =
+    templateId || promptSelectedId('translate') || DISTILL_NO_TEMPLATE;
+  await reloadStyleDistill(basePrompt);
+}
+
+/**
+ * 按当前配置重新打包提示词（弹窗里改任一项都会调它）。
+ *
+ * 空 `basePrompt` + `distillTemplateId === __none__` 时后端不加载基准模板，
+ * 提示词变成「只输出可追加的规则正文」那一支——这正是「不想动现有模板」的用法。
+ */
+export async function reloadStyleDistill(basePrompt = ''): Promise<void> {
+  const pid = styleMemory.distillProfile || styleMemory.active || 'default';
+  const attachBase = styleMemory.distillTemplateId !== DISTILL_NO_TEMPLATE;
+  styleMemory.distillBusy = true;
   try {
+    await loadPrompts();
     const data = await api.styleDistillPrompt({
-      profile: styleMemory.active,
+      profile: pid,
       base_prompt: basePrompt,
-      template_id: templateId,
+      template_id: attachBase ? styleMemory.distillTemplateId : '',
+      include_default: styleMemory.distillIncludeDefault,
+      include_base_prompt: attachBase,
     });
     styleMemory.distillPrompt = data.prompt;
     styleMemory.distillCount = data.count;
+    styleMemory.distillTermPrefCount = Number(data.term_pref_count ?? 0);
+    styleMemory.distillProfileName = String(data.profile_name || pid);
     styleMemory.distillTemplate = String(data.template_name || '');
+    // 占位符校验的对照物：拿用户真正要覆盖的那一版模板正文。
+    const template =
+      prompts.items.find((item) => item.id === (data.template_id || styleMemory.distillTemplateId)) ??
+      null;
+    styleMemory.distillBaseContent = attachBase
+      ? (template?.content ?? '')
+      : '';
   } catch (err) {
     toast((err as Error).message, 'error');
     styleMemory.distillPrompt = '';
@@ -729,98 +773,35 @@ export async function copyStyleDistill(): Promise<void> {
   }
 }
 
-/* ---------------------------------------------------------------- 0-token 挖矿（S-B5） */
+/* ---------------------------------------------------------------- 蒸馏回写（2026-12-14） */
 
 /**
- * 跑一次挖矿：词偏好建议 + 标点规律 + 近重复组 + 置顶推荐。
+ * 把外部 AI 交回的正文**另存为一版新的翻译模板并启用**。
  *
- * 一条都不落库。采纳动作各自走既有接口（`/term-prefs`、`/pin`、`/dedupe`），
- * 挖矿只负责「把已经躺在样本里的规律摆出来让人点一下」。
+ * 这是闭环的落点：老实现到此为止，用户得关弹窗、进「提示词库」、自己建模板、
+ * 再肉眼核对占位符——中间任何一步漏掉，翻译就静默产出 0 条字幕。
  */
-export async function runStyleMine(): Promise<void> {
-  styleMemory.mineOpen = true;
-  styleMemory.mineBusy = true;
-  try {
-    const data = await api.styleMine({ profile: '' });
-    styleMemory.mineTermPrefs = data.term_prefs;
-    styleMemory.mineDuplicates = data.duplicates;
-    styleMemory.minePins = data.suggested_pins;
-    styleMemory.minePunctuation = data.punctuation;
-    styleMemory.mineRule = data.punctuation_rule;
-  } catch (err) {
-    toast((err as Error).message, 'error');
-    styleMemory.mineTermPrefs = [];
-    styleMemory.mineDuplicates = [];
-    styleMemory.minePins = [];
-    styleMemory.mineRule = '';
-  } finally {
-    styleMemory.mineBusy = false;
-  }
-}
-
-export function closeStyleMine(): void {
-  styleMemory.mineOpen = false;
-}
-
-/** 采纳一条词偏好建议（写进库，之后每次翻译都会带上它）。 */
-export async function adoptMinedPref(suggestion: MineTermPref): Promise<boolean> {
-  const data = await api.saveStyleTermPref({
-    profile: styleMemory.active || 'default',
-    jp: suggestion.jp,
-    prefer: suggestion.prefer,
-    avoid: suggestion.avoid,
-  });
-  if (!data) return false;
-  styleMemory.mineTermPrefs = styleMemory.mineTermPrefs.filter(
-    (row) => row.jp !== suggestion.jp,
-  );
-  await loadStyleMemory(true);
-  toast(`已采纳「${suggestion.jp} → ${suggestion.prefer}」· 之后翻译会按它对齐`);
+export async function saveDistilledAsTemplate(name: string, content: string): Promise<boolean> {
+  const title = String(name || '').trim();
+  const body = String(content || '').trim();
+  if (!title || !body) return false;
+  const created = await createPromptTemplate(title, body, '由风格库蒸馏生成', 'translate');
+  if (!created) return false;
+  await selectPromptTemplate(created, 'translate');
+  toast(`已新建并启用翻译模板「${title}」`);
   return true;
 }
 
-/** 一键清理一组近重复（保留用户原始那条，删掉只差标点的变体）。 */
-export async function removeMinedDuplicates(group: MineDuplicate): Promise<boolean> {
-  if (!group.remove_ids.length) return false;
-  try {
-    const data = await api.dedupeStyle({ remove_ids: group.remove_ids });
-    styleMemory.mineDuplicates = styleMemory.mineDuplicates.filter(
-      (row) => row.key !== group.key,
-    );
-    await loadStyleMemory(true);
-    toast(`已清理 ${data.deleted} 条近重复（保留最早那条）`);
-    return true;
-  } catch (err) {
-    toast((err as Error).message, 'error');
-    return false;
-  }
-}
-
-/** 采纳推荐置顶（黄金示范每批固定带入）。 */
-export async function adoptMinedPin(pin: MinePin): Promise<boolean> {
-  try {
-    await api.pinStyleExample(pin.id, true);
-    styleMemory.minePins = styleMemory.minePins.filter((row) => row.id !== pin.id);
-    await loadStyleMemory(true);
-    toast(`已置顶「${pin.jp}」为黄金示范`);
-    return true;
-  } catch (err) {
-    toast((err as Error).message, 'error');
-    return false;
-  }
-}
-
-/** 把挖出的标点规则复制走（粘进提示词模板 / 技能里）。 */
-export async function copyStyleRule(): Promise<void> {
-  const text = styleMemory.mineRule.trim();
-  if (!text) return;
-  try {
-    if (window.kikusub?.writeClipboard) await window.kikusub.writeClipboard(text);
-    else await navigator.clipboard.writeText(text);
-    toast('已复制这条规则 · 粘进翻译提示词或技能里即可');
-  } catch (err) {
-    toast((err as Error).message, 'error');
-  }
+/** 直接覆盖「作为基准的那一版」自定义模板并启用（内置模板不许改，由弹窗禁用）。 */
+export async function updateDistilledTemplate(id: string, content: string): Promise<boolean> {
+  const body = String(content || '').trim();
+  if (!id || !body) return false;
+  const ok = await savePromptTemplate(id, { content: body });
+  if (!ok) return false;
+  await selectPromptTemplate(id, 'translate');
+  const name = prompts.items.find((item) => item.id === id)?.name ?? id;
+  toast(`已更新并启用翻译模板「${name}」`);
+  return true;
 }
 
 /* ---------------------------------------------------------------- 批量分组迁移 */

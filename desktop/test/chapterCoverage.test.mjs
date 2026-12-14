@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { coverageEqual, coverageSyncPlan, mergeCoverage } from '../renderer/src/lib/chapterCoverage.ts';
+import { CoverageGate, coverageEqual, coverageSyncPlan, mergeCoverage } from '../renderer/src/lib/chapterCoverage.ts';
 
 function cov(overrides = {}) {
   return {
@@ -172,4 +172,65 @@ test('章节修订号同时推进：整表刷新已含覆盖率，不重复请�
 
 test('什么都没推进：跳过', () => {
   assert.equal(plan(), 'skip');
+});
+
+// ── 覆盖率刷新闸门（T1-fix：loading/saving 期间刷新被丢弃，2026-12-14） ─────────
+//
+// 背景：`refreshChapterCoverage()` 老实现是「`loading` / `saving` 就 `return`」。
+// 这一丢是永久的——`workspaceSync` 已把版本号记进 `seenRevs`，下一轮不会再触发，
+// 于是「刚建好章节 → 立刻写入字幕」这条最常见的路径上，徽标永远停在「0 句」。
+// 下面几条把「排队 → 忙完补一次」的状态机钉死。
+
+test('闸门空闲：请求立刻放行，不留脏标记', () => {
+  const gate = new CoverageGate();
+  assert.equal(gate.request(false), 'run');
+  assert.equal(gate.dirty, false);
+  assert.equal(gate.release(), 'idle', '没攒过请求就不该补刷');
+});
+
+test('闸门忙：请求排队，不会丢', () => {
+  const gate = new CoverageGate();
+  assert.equal(gate.request(true), 'queued');
+  assert.equal(gate.dirty, true);
+  // 忙期间再来几次也只攒一个标记（不会排成 N 次补刷）
+  assert.equal(gate.request(true), 'queued');
+  assert.equal(gate.dirty, true);
+});
+
+test('忙完补一次：release 返回 run，且只补一次', () => {
+  const gate = new CoverageGate();
+  gate.request(true);
+  assert.equal(gate.release(), 'run');
+  assert.equal(gate.dirty, false);
+  assert.equal(gate.release(), 'idle', '补过一次就必须清零，否则会无限补刷');
+});
+
+test('「建章 → 立刻写字幕」完整时序：0 句徽标最终会被刷新', () => {
+  const gate = new CoverageGate();
+  // 1) 建章提交开始（saving = true），字幕随之推进触发刷新 → 被挡下排队
+  let saving = true;
+  assert.equal(gate.request(saving), 'queued');
+  // 2) 保存请求返回，finally 里 saving = false 再 release
+  saving = false;
+  assert.equal(gate.release(), 'run');
+  // 3) 补刷那一次请求在空闲态发出，正常放行
+  assert.equal(gate.request(saving), 'run');
+});
+
+test('release 之后又撞上忙：重新排队而不是沿用旧标记', () => {
+  const gate = new CoverageGate();
+  gate.request(true);
+  assert.equal(gate.release(), 'run');
+  // 补刷那一轮又撞上整表加载（例如 `forPath` 不匹配触发的 loadChapters）
+  assert.equal(gate.request(true), 'queued');
+  assert.equal(gate.release(), 'run', '新一轮的请求必须还能补发');
+  assert.equal(gate.release(), 'idle');
+});
+
+test('reset（换片）：上一部片攒的请求不刷到新片上', () => {
+  const gate = new CoverageGate();
+  gate.request(true);
+  gate.reset();
+  assert.equal(gate.dirty, false);
+  assert.equal(gate.release(), 'idle');
 });

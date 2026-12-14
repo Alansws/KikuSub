@@ -185,14 +185,70 @@ const EVAL = String.raw`
     await until(() => document.querySelectorAll('.pref-row').length >= 3, 6000);
     out.prefRows = document.querySelectorAll('.pref-row').length;
 
-    // ---- ⑤ 蒸馏
+    // ---- ⑤ 蒸馏（2026-12-14：两步闭环）
+    // 「挖出规律」已按用户要求移除，这里顺手断言它不再出现（防回归复活）。
+    out.mineButtonGone = !document.querySelector('[data-sty-mine]');
     click(document.querySelector('[data-sty-distill]'));
-    const promptEl = await until(() => document.querySelector('.distill textarea'), 8000);
+    // 弹窗一打开就渲染 textarea（此时还在打包，value 是空的）：要等**有内容**才算就绪。
+    const promptEl = await until(() => {
+      const el = document.querySelector('.distill textarea');
+      return el && el.value ? el : null;
+    }, 12000);
     out.distillOpened = Boolean(promptEl);
     out.distillHasSample = (promptEl?.value || '').includes('我慢汁出ちゃってるなの？');
     out.distillHasBase = (promptEl?.value || '').includes('V1');
-    click(buttonByText(document.querySelector('.ui-sheet-foot'), '关闭'));
-    await sleep(300);
+    // 顶部统计行：全量打包（样本数 / 词偏好数 / 字符数）
+    out.distillStat = text(document.querySelector('[data-sty-distill-stat]'));
+    out.distillHasScope = Boolean(document.querySelector('[data-sty-distill-profile]'));
+    out.distillHasTemplatePick = Boolean(document.querySelector('[data-sty-distill-template]'));
+
+    // 从提示词里切出「V1 基准正文」，再当成外部 AI 的回复粘回去：
+    // 这样占位符天然齐全，能一路走到「另存为新翻译模板并启用」。
+    const promptVal = promptEl?.value || '';
+    const v1At = promptVal.indexOf('【当前的翻译提示词 V1】');
+    const afterV1 = v1At >= 0 ? promptVal.slice(v1At + '【当前的翻译提示词 V1】'.length) : '';
+    // V1 正文到下一个方括号小节为止（后面紧跟词偏好与对比样本）。
+    const cutAt = afterV1.search(/\n\n【/);
+    const baseBody = (cutAt >= 0 ? afterV1.slice(0, cutAt) : afterV1).trim();
+    out.baseHasSrt = baseBody.includes('{{SRT}}');
+    const nextBody = baseBody + '\n\n补充规则：句尾不要用「啦」，生理词一律直译。';
+
+    click(document.querySelector('[data-sty-distill-reply-toggle]'));
+    const replyBox = await until(() => document.querySelector('[data-sty-distill-reply]'), 4000);
+    out.replyOpened = Boolean(replyBox);
+    // 用波浪号围栏而不是反引号：这段 EVAL 本身写在模板字符串里，反引号会截断它。
+    setInput(
+      replyBox,
+      '好的，下面是提炼结果。\n\n=== 风格规则摘要 ===\n1. 我慢汁 → 前列腺液\n2. 句尾不要用「啦」\n\n' +
+        '=== 新版翻译提示词全文 ===\n~~~markdown\n' +
+        nextBody +
+        '\n~~~\n\n上面这版已经融入规则，直接用即可。',
+    );
+    await sleep(150);
+    click(document.querySelector('[data-sty-distill-extract]'));
+    const finalBox = await until(() => document.querySelector('[data-sty-distill-final]'), 4000);
+    out.extractedContent = finalBox?.value || '';
+    out.extractedNoFence = !out.extractedContent.includes(String.fromCharCode(96, 96, 96));
+    out.extractedNoChatter = !out.extractedContent.includes('好的，下面是提炼结果');
+    out.extractedKeepsSrt = out.extractedContent.includes('{{SRT}}');
+    out.suggestedName = document.querySelector('[data-sty-distill-name]')?.value || '';
+    out.missingWarned = Boolean(document.querySelector('[data-sty-distill-missing]'));
+    click(document.querySelector('[data-sty-distill-save-new]'));
+    await until(() => !document.querySelector('[data-sty-distill-final]'), 10000);
+    out.distillClosedAfterSave = !document.querySelector('[data-sty-distill-final]');
+    const promptsAfter = (await until(() => window.__kikusubDevApi, 20000))
+      ? await window.__kikusubDevApi.api.getPrompts()
+      : { templates: [], selected: '' };
+    const createdTemplate = (promptsAfter.templates || []).find(
+      (row) => row.name === out.suggestedName && row.category === 'translate',
+    );
+    out.templateCreated = Boolean(createdTemplate);
+    out.templateEnabled = Boolean(createdTemplate) && promptsAfter.selected === createdTemplate.id;
+    out.templateHasBody = Boolean(createdTemplate) && createdTemplate.content.includes('{{SRT}}');
+    if (document.querySelector('.distill')) {
+      click(buttonByText(document.querySelector('.ui-sheet-foot'), '关闭'));
+      await sleep(300);
+    }
 
     // ---- ⑥ 批量导入
     click(document.querySelector('[data-sty-import]'));
@@ -303,7 +359,7 @@ const EVAL = String.raw`
     out.styleValue = document.querySelector('[data-style-pick]')?.value ?? '';
 
     // ---- ⑩ 预览本次示范（不写盘、不推进 used_count）
-    // 2026-12-14 T4：这枚入口从顶栏裸按钮收进了右上角 `⋯` 菜单，所以先开菜单。
+    // 2026-12-14 T4：这枚入口从顶栏裸按钮收进了右上角「更多操作」菜单，所以先开菜单。
     click(document.querySelector('[aria-label="更多操作"]'));
     await sleep(250);
     click(document.querySelector('[data-style-preview]'));
@@ -313,6 +369,69 @@ const EVAL = String.raw`
     click(buttonByText(document.querySelector('.ui-sheet-foot'), '知道了'));
     await sleep(250);
     out.previewClosed = !document.querySelector('.prev');
+
+    // ---- ②c 新建分组：回车 / 失焦 / Escape 各只产生一个（或零个）
+    // 老实现那个输入框同时绑了 onkeydown(Enter) 与 onblur，且没有防重入：
+    // 回车提交时输入框被卸载 → 触发 blur → 再发一次 POST，磁盘上就多出一个同名分组。
+    click(sidebar('风格校准'));
+    await sleep(700);
+    const groupCount = () =>
+      document.querySelectorAll('.profile-bar .ui-seg [role="tab"]').length;
+    const groupNames = () =>
+      [...document.querySelectorAll('.profile-bar .ui-seg [role="tab"]')].map((el) =>
+        (el.textContent || '').trim(),
+      );
+    out.groupsBefore = groupCount();
+
+    // ① 回车
+    click(document.querySelector('.profile-add'));
+    let box2 = await until(() => document.querySelector('.profile-new'), 4000);
+    setInput(box2, '回车分组');
+    await sleep(120);
+    box2?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+    );
+    await sleep(1200);
+    out.afterEnterGroups = groupCount();
+    out.enterGroupCount = groupNames().filter((name) => name === '回车分组').length;
+
+    // ② 失焦
+    click(document.querySelector('.profile-add'));
+    box2 = await until(() => document.querySelector('.profile-new'), 4000);
+    setInput(box2, '失焦分组');
+    await sleep(120);
+    box2?.dispatchEvent(new FocusEvent('blur', { bubbles: false }));
+    await sleep(1200);
+    out.afterBlurGroups = groupCount();
+    out.blurGroupCount = groupNames().filter((name) => name === '失焦分组').length;
+
+    // ③ Escape：一个都不该建
+    click(document.querySelector('.profile-add'));
+    box2 = await until(() => document.querySelector('.profile-new'), 4000);
+    setInput(box2, '取消分组');
+    await sleep(120);
+    box2?.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+    );
+    await sleep(1000);
+    out.afterEscapeGroups = groupCount();
+    out.escapeGroupCount = groupNames().filter((name) => name === '取消分组').length;
+    out.escapeInputGone = !document.querySelector('.profile-new');
+
+    // 切回「通用默认」：后面的蒸馏 / 导入都假设当前分组是它。
+    click(
+      [...document.querySelectorAll('.profile-bar .ui-seg [role="tab"]')].find(
+        (el) => (el.textContent || '').trim() === '通用默认',
+      ),
+    );
+    await sleep(800);
+    out.activeBackToDefault = Boolean(
+      [...document.querySelectorAll('.profile-bar .ui-seg [role="tab"]')].find(
+        (el) =>
+          (el.textContent || '').trim() === '通用默认' &&
+          (el.getAttribute('aria-selected') === 'true' || el.classList.contains('on')),
+      ),
+    );
 
     return JSON.stringify(out);
   })()
@@ -385,11 +504,54 @@ function run() {
   expect(payload.editPrefill === '来，尝尝', '编辑弹窗预填原文/理想', payload.editPrefill);
   expect(payload.afterEdit === 6, '编辑不新增条目', payload.afterEdit);
   expect(payload.editApplied, '编辑结果落到列表', payload.editApplied);
+  // 2026-12-14 T3：回车 / 失焦 / Escape 三种提交路径
+  expect(
+    payload.enterGroupCount === 1 && payload.afterEnterGroups === payload.groupsBefore + 1,
+    '回车只新建 1 个分组',
+    { count: payload.enterGroupCount, groups: payload.afterEnterGroups, before: payload.groupsBefore },
+  );
+  expect(
+    payload.blurGroupCount === 1 && payload.afterBlurGroups === payload.groupsBefore + 2,
+    '失焦只新建 1 个分组',
+    { count: payload.blurGroupCount, groups: payload.afterBlurGroups },
+  );
+  expect(
+    payload.escapeGroupCount === 0 && payload.afterEscapeGroups === payload.groupsBefore + 2,
+    'Escape 不建分组',
+    { count: payload.escapeGroupCount, groups: payload.afterEscapeGroups },
+  );
+  expect(payload.escapeInputGone, 'Escape 关闭输入框', payload.escapeInputGone);
   expect(String(payload.statsAfterPin || '').includes('4 黄金置顶'), '置顶后黄金 +1', payload.statsAfterPin);
   expect(payload.prefRows === 3, '词偏好新增一行', payload.prefRows);
+  // 2026-12-14：用户不需要「挖出规律」，入口必须真的没了
+  expect(payload.mineButtonGone, '「挖出规律」按钮已移除', payload.mineButtonGone);
   expect(payload.distillOpened, '蒸馏弹窗打开', payload.distillOpened);
   expect(payload.distillHasSample, '蒸馏提示词包含样本正文', payload.distillHasSample);
   expect(payload.distillHasBase, '蒸馏提示词带 V1 模板', payload.distillHasBase);
+  expect(
+    String(payload.distillStat || '').includes('条对比样本') &&
+      String(payload.distillStat || '').includes('条词偏好') &&
+      String(payload.distillStat || '').includes('字符'),
+    '统计行给出样本 / 词偏好 / 字符数',
+    payload.distillStat,
+  );
+  expect(payload.distillHasScope, '弹窗可选风格分组', payload.distillHasScope);
+  expect(payload.distillHasTemplatePick, '弹窗可选基准模板', payload.distillHasTemplatePick);
+  expect(payload.baseHasSrt, 'V1 基准正文带 {{SRT}}', payload.baseHasSrt);
+  expect(payload.replyOpened, '粘贴框可展开', payload.replyOpened);
+  expect(payload.extractedNoFence, '自动提取剥掉了代码围栏', payload.extractedContent);
+  expect(payload.extractedNoChatter, '自动提取去掉了开场客套话', payload.extractedContent);
+  expect(payload.extractedKeepsSrt, '提取后 {{SRT}} 仍在', payload.extractedContent);
+  expect(
+    String(payload.suggestedName || '').includes('V2'),
+    '新模板名自动带版本号',
+    payload.suggestedName,
+  );
+  expect(payload.missingWarned === false, '占位符齐全时不报警', payload.missingWarned);
+  expect(payload.distillClosedAfterSave, '另存后弹窗关闭', payload.distillClosedAfterSave);
+  expect(payload.templateCreated, '新翻译模板已落库', payload.suggestedName);
+  expect(payload.templateEnabled, '新模板已启用为当前翻译模板', payload.templateEnabled);
+  expect(payload.templateHasBody, '新模板正文保留 {{SRT}}', payload.templateHasBody);
   expect(payload.afterImport === 8, '批量导入 +2', payload.afterImport);
   expect(payload.harvestCandidates >= 1, '收割抽屉出现候选', payload.harvestCandidates);
   expect(String(payload.harvestPass || '').includes('通过率'), '收割抽屉通过率', payload.harvestPass);

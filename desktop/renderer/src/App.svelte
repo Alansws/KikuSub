@@ -82,9 +82,11 @@
   import { openMonitorPanel } from './lib/monitorPanel.svelte';
   import { refreshAltReview } from './lib/dualReview.svelte';
   import {
+    addPointAtPlayhead,
     cancelChapterDraft,
     chapters,
     loadChapters,
+    refreshChapterCoverage,
     saveChapterDraft,
     setChapterDraftEdge,
   } from './lib/chapters.svelte';
@@ -367,6 +369,22 @@
     return () => window.clearTimeout(id);
   });
 
+  // ---------------- 章节覆盖率兜底 ----------------
+  // 覆盖率（每章「N 句 / 已译 N/N」）是字幕与译文的派生量，但 `chapters_rev` 不会跟着涨：
+  // GUI 自己写入字幕（转写落库 / 粘贴外部译稿）、应用或修改译文都只 bump cues / translations。
+  // `workspaceSync` 那条轮询在「焦点在输入框里」时会把这一轮判成 `defer` 并推进 `seenRevs`，
+  // 之后再也不触发——这就是「章节卡片一直停在 0 句」的第三个漏刷点。
+  // 这里按 250ms 防抖再兜一层：只要字幕 / 译文修订号动过，就把覆盖率拉齐。
+  $effect(() => {
+    void app.connected;
+    void app.media?.id;
+    void app.cuesRevision;
+    void app.translationsRevision;
+    if (!app.connected || !chapters.marks.length) return;
+    const id = window.setTimeout(() => void refreshChapterCoverage(), 250);
+    return () => window.clearTimeout(id);
+  });
+
   /**
    * 撤销 / 重做：章节标记和字幕在同一条历史里，服务端已经回滚，
    * 这里补一次重读（标记不在 cue 快照的返回体里）。
@@ -534,6 +552,10 @@
       case 'review.chapterEnd':
         if (app.view === 'review' && app.media) setChapterDraftEdge('end', play.time);
         return;
+      // 时刻点是「随手标记」，草稿进行中也必须能按：不中断当前 `I` / `O` 草稿。
+      case 'review.addChapterPoint':
+        if (app.view === 'review' && app.media) void addPointAtPlayhead();
+        return;
       case 'review.splitAtPlayhead':
         void splitSelectedAtPlayhead();
         return;
@@ -677,6 +699,7 @@
     'review.outPoint',
     'review.chapterStart',
     'review.chapterEnd',
+    'review.addChapterPoint',
     'review.splitAtPlayhead',
     'review.markBookmark',
     'review.gotoBookmark',
