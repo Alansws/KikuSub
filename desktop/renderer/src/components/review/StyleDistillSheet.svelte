@@ -56,7 +56,9 @@
   const canUpdateExisting = $derived(
     Boolean(baseTemplate && !baseTemplate.builtin) && styleMemory.distillTemplateId !== DISTILL_NO_TEMPLATE,
   );
-  const canSave = $derived(Boolean(nextContent.trim()) && missing.length === 0);
+  const canSave = $derived(
+    Boolean(nextContent.trim()) && Boolean(nextName.trim()) && missing.length === 0,
+  );
   const profileOptions = $derived(
     styleMemory.profiles.map((row) => ({ value: row.id, label: row.name })),
   );
@@ -268,7 +270,7 @@
               variant="primary"
               data-sty-distill-save-new
               disabled={!canSave}
-              title={missing.length ? '先补齐缺失的占位符' : '另存为一版新的翻译模板并立刻启用'}
+              title={!nextName.trim() ? '先给新模板起个名字' : missing.length ? '先补齐缺失的占位符' : '另存为一版新的翻译模板并立刻启用'}
               onclick={() => void saveAsNew()}
             >
               另存为新翻译模板并启用
