@@ -29,6 +29,7 @@ import time
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from core import ja_romaji
@@ -37,12 +38,14 @@ from core import lexicon_ops
 from core import lexicon_autofill
 from core import lexicon_family
 from core import lexicon_srs
+from core import lexicon_audio
+from core import lexicon_html_export
 from core import sensitive as sensitive_mode
 from core import settings as settings_store
 from core.paths import OUTPUT_DIR
 from core.textio import write_text_atomic
 
-from .deps import get_session, note_actor_activity, settings_path
+from .deps import get_session, media_path, note_actor_activity, settings_path
 from .security import require_token
 from .sessions import Session
 
@@ -55,7 +58,7 @@ MAX_MATCH_TEXTS = 5000
 #: 导入体上限（字符）：5000 张满字段卡约 2.5MB，留一倍余量。
 MAX_IMPORT_TEXT = 8_000_000
 #: `GET /api/lexicon/export` 允许的格式（2026-12-11 加 Markdown：直接丢进 Obsidian）。
-EXPORT_FORMATS = ("json", "csv", "md")
+EXPORT_FORMATS = ("json", "csv", "md", "html", "anki_tsv")
 
 #: CSV 的列口径（2026-12-11 精简）：只留「我自己会看」的字段，顺序就是阅读顺序。
 #: 兼容字段（reading / preferred_zh / wrong_forms / kind / tags / hits）仍随 JSON 导出，
@@ -102,11 +105,28 @@ class SearchRequest(BaseModel):
 
 
 class ExportRequest(BaseModel):
-    """导出（P0/P1）：可指定 card_ids 子集；正文仍只落磁盘 0600，不回 HTTP。"""
+    """导出（P0/P1/P5）：可指定子集、HTML 主题与是否内嵌原声；正文仍只落磁盘 0600。"""
 
     format: str = Field(default="json", max_length=16)
     out: str = Field(default="", max_length=1024)
     card_ids: list[str] | None = None
+    html_theme: str = Field(default=lexicon_html_export.DEFAULT_THEME, max_length=16)
+    embed_audio: bool = True
+
+
+class CaptureClipRequest(BaseModel):
+    """裁剪一条例句的原片原声（P4）：起止时间来自字幕 cue。"""
+
+    card_id: str = Field(default="", max_length=64)
+    start: float = Field(ge=0)
+    end: float = Field(gt=0)
+
+
+class ReviewProgressImportRequest(BaseModel):
+    """离线 HTML 复习进度回导：直接传 records，或传原生对话框拾取的 JSON 路径。"""
+
+    path: str = Field(default="", max_length=1024)
+    records: list[dict] | None = None
 
 
 class NearFormRequest(BaseModel):
@@ -243,9 +263,17 @@ def _markdown_table(cards: list[lexicon_store.Card]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _write_export(path: Path, fmt: str, cards: list[lexicon_store.Card]) -> None:
-    """原子写导出文件，并 0600 收权限（词条本身是内容）。"""
+def _write_export(
+    path: Path,
+    fmt: str,
+    cards: list[lexicon_store.Card],
+    *,
+    html_theme: str = lexicon_html_export.DEFAULT_THEME,
+    embed_audio: bool = True,
+) -> dict:
+    """原子写导出文件，并 0600 收权限（词条本身是内容）。返回导出统计。"""
     path.parent.mkdir(parents=True, exist_ok=True)
+    stats: dict = {"audio_count": 0, "audio_missing": 0, "theme": html_theme}
     if fmt == "csv":
         buffer = io.StringIO()
         writer = csv.writer(buffer)
@@ -268,6 +296,13 @@ def _write_export(path: Path, fmt: str, cards: list[lexicon_store.Card]) -> None
         body = buffer.getvalue()
     elif fmt == "md":
         body = _markdown_table(cards)
+    elif fmt == "html":
+        body, html_stats = lexicon_html_export.render_html(
+            cards, theme=html_theme, embed_audio=embed_audio
+        )
+        stats.update(html_stats)
+    elif fmt == "anki_tsv":
+        body = lexicon_html_export.anki_tsv(cards)
     else:
         body = json.dumps(
             {
@@ -280,6 +315,8 @@ def _write_export(path: Path, fmt: str, cards: list[lexicon_store.Card]) -> None
         ) + "\n"
     write_text_atomic(path, body)
     lexicon_store.chmod_private(path)
+    return stats
+
 
 # --------------------------------------------------------------------------- 读写
 
@@ -695,6 +732,93 @@ def backfill_romaji(
     return {"ok": True, **result}
 
 
+@router.post("/api/lexicon/capture-clip")
+def capture_clip(
+    payload: CaptureClipRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """把当前句的原片原声裁成 2–8 秒 Opus/Ogg 切片（0600），只回文件名不回音频。"""
+    media = media_path(request, session)
+    if not media:
+        raise HTTPException(status_code=409, detail="当前没有已加载的媒体，无法裁剪原声")
+    try:
+        result = lexicon_audio.clip_audio(
+            media, payload.start, payload.end, card_id=payload.card_id
+        )
+    except lexicon_audio.LexiconAudioError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"ok": True, **result}
+
+
+@router.get("/api/lexicon/audio/{filename}")
+def lexicon_audio_stream(filename: str, request: Request) -> FileResponse:
+    """原声切片流（``<audio>`` 用 ``?token=`` 鉴权）；只认白名单文件名。"""
+    path = lexicon_audio.resolve_clip(filename)
+    if path is None:
+        raise HTTPException(status_code=404, detail="原声切片不存在")
+    return FileResponse(
+        path,
+        media_type="audio/ogg",
+        headers={"Cache-Control": "private, max-age=86400"},
+    )
+
+
+@router.get("/api/lexicon/audio-stats")
+def lexicon_audio_stats() -> dict:
+    """原声切片数量、总字节与孤儿数量统计（给体检面板用）。"""
+    cards = lexicon_store.load_cards()
+    return {"ok": True, **lexicon_audio.audio_stats(cards)}
+
+
+@router.post("/api/lexicon/audio-sweep")
+def lexicon_audio_sweep() -> dict:
+    """手动立即清理已不再被任何卡片引用的孤儿原声切片。"""
+    cards = lexicon_store.load_cards()
+    result = lexicon_audio.sweep_orphans(cards, grace_s=0)
+    stats = lexicon_audio.audio_stats(cards)
+    return {"ok": True, **result, **stats}
+
+
+@router.post("/api/lexicon/review/import-progress")
+def review_import_progress(
+    payload: ReviewProgressImportRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """离线 HTML 复习进度回导：按 id 合并、仅 last_review_at 更新者生效、单次写盘进撤销栈。"""
+    records = payload.records
+    if records is None and payload.path.strip():
+        src = Path(payload.path.strip()).expanduser()
+        if not src.is_absolute():
+            raise HTTPException(status_code=422, detail="进度文件必须是绝对路径")
+        try:
+            raw = json.loads(src.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=f"无法读取进度文件：{src.name}") from exc
+        if not isinstance(raw, dict) or raw.get("kind") != lexicon_html_export.SYNC_KIND:
+            raise HTTPException(status_code=422, detail="不是 KikuSub 离线复习进度文件")
+        records = raw.get("records") if isinstance(raw.get("records"), list) else []
+    if not isinstance(records, list):
+        raise HTTPException(status_code=422, detail="records 必须是数组")
+    if len(records) > lexicon_store.MAX_CARDS * 2:
+        raise HTTPException(status_code=422, detail="进度记录过多")
+
+    def apply(cards, fillers, ignored, data):
+        result = lexicon_srs.merge_progress(cards, records or [])
+        return result, bool(result.get("updated"))
+
+    try:
+        result = lexicon_ops.mutate_store(apply, label="导入离线复习进度")
+    except Exception as exc:  # noqa: BLE001 - 合并失败给 422 而不是 500
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    note_actor_activity(
+        request, session,
+        f"导入离线复习进度（更新 {result.get('updated', 0)} 张）", category="edit",
+    )
+    return _with_history({"ok": True, **result})
+
+
 @router.get("/api/lexicon/export")
 def export_cards(
     request: Request,
@@ -720,7 +844,7 @@ def export_cards(
         stamp = time.strftime("%Y%m%d-%H%M%S")
         target = _export_dir(request) / f"lexicon-{stamp}.{fmt}"
     try:
-        _write_export(target, fmt, cards)
+        stats = _write_export(target, fmt, cards)
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"导出失败：{exc}") from exc
     is_sensitive = _is_sensitive(session)
@@ -735,6 +859,7 @@ def export_cards(
         "format": fmt,
         "count": len(cards),
         "bytes": target.stat().st_size if target.exists() else 0,
+        "audio_count": int(stats.get("audio_count") or 0),
         "sensitive": is_sensitive,
         "redacted": is_sensitive,
     }
@@ -762,15 +887,27 @@ def export_cards_post(
         stamp = time.strftime("%Y%m%d-%H%M%S")
         target = _export_dir(request) / f"lexicon-{stamp}.{fmt}"
     try:
-        _write_export(target, fmt, cards)
+        stats = _write_export(
+            target, fmt, cards,
+            html_theme=payload.html_theme,
+            embed_audio=payload.embed_audio,
+        )
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"导出失败：{exc}") from exc
-    note_actor_activity(request, session, f"导出个人词库（{len(cards)} 张）", category="export")
+    if _is_sensitive(session):
+        log.info("lexicon_export sensitive=true count=%d format=%s", len(cards), fmt)
+    note_actor_activity(
+        request, session,
+        f"导出个人词库（{len(cards)} 张 · {fmt}）", category="export",
+    )
     return {
         "path": str(target),
         "format": fmt,
         "count": len(cards),
         "bytes": target.stat().st_size if target.exists() else 0,
+        "audio_count": int(stats.get("audio_count") or 0),
+        "audio_missing": int(stats.get("audio_missing") or 0),
+        "theme": str(stats.get("theme") or ""),
         "sensitive": _is_sensitive(session),
         "redacted": False,
     }

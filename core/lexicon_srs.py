@@ -255,8 +255,54 @@ def build_due_queue(
     return [c.id for c in ordered[:cap]]
 
 
+def merge_progress(cards: Iterable[Any], records: Iterable[dict]) -> dict:
+    """合并离线复习进度：按 id 匹配，只推进 last_review_at 更新的记录（幂等、防旧进度倒灌）。
+
+    只接受七个 SRS 字段（mastery / stability_days / difficulty / lapses /
+    review_count / next_review_at / last_review_at），缺失或非法值跳过，绝不触碰
+    词条正文、例句与词族关系。返回 ``{matched, updated, skipped}``（就地改 cards）。
+    """
+    index = {str(getattr(card, "id", "") or ""): card for card in cards or ()}
+    matched = 0
+    updated = 0
+    skipped = 0
+    for record in records or ():
+        if not isinstance(record, dict):
+            skipped += 1
+            continue
+        card_id = str(record.get("id") or "").strip()
+        card = index.get(card_id)
+        if card is None:
+            skipped += 1
+            continue
+        matched += 1
+        try:
+            incoming_at = float(record.get("last_review_at") or 0.0)
+        except (TypeError, ValueError):
+            skipped += 1
+            continue
+        current_at = _f(card, "last_review_at")
+        if incoming_at <= current_at:
+            skipped += 1
+            continue
+        fields = {
+            "mastery": max(0, min(3, _i(record, "mastery"))),
+            "stability_days": max(0.0, min(365.0, _f(record, "stability_days"))),
+            "difficulty": max(0.0, min(1.0, _f(record, "difficulty", 0.3))),
+            "lapses": max(0, _i(record, "lapses")),
+            "review_count": max(0, _i(record, "review_count")),
+            "next_review_at": max(0.0, _f(record, "next_review_at")),
+            "last_review_at": max(0.0, incoming_at),
+        }
+        for key, value in fields.items():
+            setattr(card, key, value)
+        card.updated_at = max(_f(card, "updated_at"), incoming_at)
+        updated += 1
+    return {"matched": matched, "updated": updated, "skipped": skipped}
+
+
 __all__ = [
     "GRADES", "DEFAULT_LIMIT", "ensure_srs", "grade_card", "preview_intervals",
     "is_due", "is_new", "due_order", "apply_review", "restore_state",
-    "build_due_queue", "mastery_for_stability",
+    "build_due_queue", "mastery_for_stability", "merge_progress",
 ]

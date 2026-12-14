@@ -20,12 +20,15 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import time
 import unicodedata
 from typing import TYPE_CHECKING, Any, Iterable
 
 from .dual_review import fold_kana
+
+log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:  # pragma: no cover - 只为标注，运行期不 import（避免环）
     from .lexicon import Card
@@ -415,6 +418,13 @@ def merge_examples(
         }
         key = _example_key(row)
         if key in seen:
+            # 同一句两边都出现时，不带音频的一份不能把带原声切片的那条挤掉。
+            for at, prev in enumerate(out):
+                if _example_key(prev) != key:
+                    continue
+                if row.get("audio_clip") and not prev.get("audio_clip"):
+                    out[at] = row
+                break
             continue
         seen.add(key)
         out.append(row)
@@ -640,6 +650,12 @@ def write_payload(
     )
     write_text_atomic(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     store.chmod_private(path)
+    try:
+        from . import lexicon_audio
+
+        lexicon_audio.sweep_orphans(cards)
+    except Exception:  # noqa: BLE001 - 孤儿清理失败绝不影响词库正常写盘
+        log.debug("词库原声孤儿清理失败", exc_info=True)
 
 
 
