@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
   clampCueDrag,
+  clampSelectedIndex,
   cueBlockAtX,
   cueDragMoved,
   cueDragTimes,
@@ -18,6 +19,11 @@ import {
   stepIndexAfterDelete,
   waveHitZone,
 } from '../renderer/src/lib/selection.ts';
+import {
+  clearDeleteAnchor,
+  markCueDeleted,
+  takeDeleteAnchor,
+} from '../renderer/src/lib/reviewDelete.ts';
 
 function cue(start, end, text = '') {
   return { start, end, text };
@@ -443,4 +449,60 @@ test('cueDragMoved：只点一下不算拖动（不写盘、不建历史）', ()
   assert.equal(cueDragMoved({ ...base, curStart: 1, curEnd: 2 }), false);
   assert.equal(cueDragMoved({ ...base, curStart: 1.5, curEnd: 2 }), true);
   assert.equal(cueDragMoved({ ...base, curStart: 1, curEnd: 2.5 }), true);
+});
+
+// --------------------------------------------------------------------------- 2026-12-14 右侧消失修复
+
+test('clampSelectedIndex：撤销 / 重做 / 历史跳转把 -1 夹回有效范围', () => {
+  assert.equal(clampSelectedIndex(-1, 3), 0);
+  assert.equal(clampSelectedIndex(5, 3), 2);
+  assert.equal(clampSelectedIndex(1, 3), 1);
+  assert.equal(clampSelectedIndex(0, 0), -1);
+  assert.equal(clampSelectedIndex(-1, 0), -1);
+});
+
+test('reviewDelete 锚点：selected>=0 也消费，版本变化 / 显式清空即作废', () => {
+  clearDeleteAnchor();
+  assert.equal(takeDeleteAnchor(1, 1), null);
+
+  // 删句后立即消费：此时 play.selected 已指向顶上来的下一句（>=0），仍然算数
+  markCueDeleted(4, 10, 20);
+  assert.equal(takeDeleteAnchor(10, 20), 4);
+  // 消费一次就清空
+  assert.equal(takeDeleteAnchor(10, 20), null);
+
+  // 字幕表版本变了（编辑原文 / 撤销）→ 作废
+  markCueDeleted(4, 10, 20);
+  assert.equal(takeDeleteAnchor(11, 20), null);
+  assert.equal(takeDeleteAnchor(10, 20), null, '版本作废时也要清空');
+
+  // 译文轨版本变了（编辑 C 的译文）→ 作废
+  markCueDeleted(4, 10, 20);
+  assert.equal(takeDeleteAnchor(10, 21), null);
+
+  // 显式选句 → 立即作废
+  markCueDeleted(4, 10, 20);
+  clearDeleteAnchor();
+  assert.equal(takeDeleteAnchor(10, 20), null);
+});
+
+test('删句后 ↓ 落 C；编辑 C 后锚点作废，↓ 落 D', () => {
+  // A B C D，删 B(anchor=1) → 表变成 A C D
+  const afterDelete = ['A', 'C', 'D'];
+  let cuesRev = 10;
+  let trRev = 20;
+  markCueDeleted(1, cuesRev, trRev);
+  let selected = Math.min(1, afterDelete.length - 1); // 右侧立刻显示 C
+  let at = takeDeleteAnchor(cuesRev, trRev);
+  // 不编辑直接 ↓：落到 anchor=1（C），绝不跳过它
+  assert.equal(stepIndexAfterDelete(afterDelete.length, selected, at, 1), 1);
+  selected = stepIndexAfterDelete(afterDelete.length, selected, at, 1);
+
+  // 重新删一次后，用户先在右侧改了 C → 版本变化使锚点作废
+  markCueDeleted(1, cuesRev, trRev);
+  cuesRev += 1;
+  at = takeDeleteAnchor(cuesRev, trRev);
+  assert.equal(at, null);
+  // 普通上下句导航：从 C(1) ↓ 落到 D(2)
+  assert.equal(stepIndexAfterDelete(afterDelete.length, selected, at, 1), 2);
 });

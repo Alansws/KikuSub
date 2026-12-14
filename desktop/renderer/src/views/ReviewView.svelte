@@ -59,7 +59,7 @@
   import { tcShort } from '../lib/time';
   import { isTypingTarget } from '../lib/typing';
   import { flushCueDraftForCanvas } from '../lib/cueDraftCommit';
-  import { markCueDeleted, registerCueDelete, takeDeleteAnchor } from '../lib/reviewDelete';
+  import { clearDeleteAnchor, markCueDeleted, registerCueDelete, takeDeleteAnchor } from '../lib/reviewDelete';
   import { takeCanvasFocus } from '../lib/reviewFocus';
   import { videoGateState } from '../lib/videoFallback';
   import { useBlankFrameWatch } from '../lib/blankFrameWatch.svelte';
@@ -840,7 +840,7 @@
     const first = step.kept ? i : indicesForLaneKeys(app.cues, step.keys)[0];
     const target = first >= 0 ? first : i;
     rangeAnchor = i;
-    play.selected = target;
+    clearDeleteAnchor(); play.selected = target;
     // 播放头也要过去：否则「按播放头同步当前行」的 effect 会把当前行抢回上一句。
     seek(app.cues[target].start + 0.02);
     drawScheduler.schedule();
@@ -862,7 +862,7 @@
     // 默认视窗是全片，长选区两端拖不住：只在选区比视窗宽时缩到刚好装下（不放大、不 seek）。
     const span = range.end - range.start;
     if (span > viewSpan) setView(range.start - Math.max(0.2, span * 0.06), span * 1.12);
-    play.selected = i;
+    clearDeleteAnchor(); play.selected = i;
     drawScheduler.schedule();
   }
 
@@ -905,7 +905,7 @@
     waveCursor = plan.cursor;
     selection = null;
     // 检查器与表格跟着正在调整的这句走
-    if (block.indices.length) play.selected = block.indices[0];
+    if (block.indices.length) { clearDeleteAnchor(); play.selected = block.indices[0]; }
   }
 
   function updateCueDrag(t: number) {
@@ -1164,7 +1164,7 @@
     e.preventDefault();
     const t = Math.max(0, Math.min(duration || Number.POSITIVE_INFINITY, timeAt(e.clientX)));
     const hit = cueIndexAtTime(app.cues, t);
-    if (hit >= 0) play.selected = hit;
+    if (hit >= 0) { clearDeleteAnchor(); play.selected = hit; }
     menuAt(e, t, hit);
   }
 
@@ -1172,7 +1172,7 @@
   function onCueContextMenu(e: MouseEvent, index: number) {
     e.preventDefault();
     e.stopPropagation();
-    play.selected = index;
+    clearDeleteAnchor(); play.selected = index;
     menuAt(e, app.cues[index]?.start ?? timeAt(e.clientX), index);
   }
 
@@ -1187,15 +1187,14 @@
       return;
     }
     const anchor = Math.min(...indices);
-    if (indices.length > 1) {
-      await deleteCues(indices);
-    } else {
-      const ok = await deleteCue(indices[0]);
-      if (ok) toast('已删除这条字幕（⌘Z 可撤销）');
-    }
+    const ok = indices.length > 1 ? (await deleteCues(indices)) > 0 : await deleteCue(indices[0]);
+    if (!ok) return;
+    if (indices.length === 1) toast('已删除这条字幕（⌘Z 可撤销）');
     laneSelection = [];
-    play.selected = -1;
-    markCueDeleted(anchor, app.cuesRevision);
+    lastRevealed = -1;
+    play.selected = app.cues.length ? Math.min(anchor, app.cues.length - 1) : -1;
+    play.selectNonce += 1;
+    markCueDeleted(anchor, app.cuesRevision, app.translationsRevision);
   }
 
   /** 供 App 的「删除选中的字幕」快捷键调用。 */
@@ -1305,7 +1304,7 @@
   function selectCue(i: number, doSeek = true, withRange = false) {
     const cue = app.cues[i];
     if (!cue) return;
-    play.selected = i;
+    clearDeleteAnchor(); play.selected = i;
     rangeAnchor = i;
     // 普通单击 = 单选。集合必须同步成 {这一句}，否则之后 ⌘ 点第二句只能得到一条。
     laneSelection = [laneKey(cue)];
@@ -1405,7 +1404,7 @@
       revealRow(first);
       return;
     }
-    if (!selectedInBlock && play.selected !== first) play.selected = first;
+    if (!selectedInBlock && play.selected !== first) { clearDeleteAnchor(); play.selected = first; }
     revealRow(selectedInBlock ? play.selected : first);
   });
 
@@ -1482,7 +1481,7 @@
     pausePlayback();
   }
   export function api_step(delta: number) {
-    const at = takeDeleteAnchor(app.cuesRevision, play.selected);
+    const at = takeDeleteAnchor(app.cuesRevision, app.translationsRevision);
     const next = stepIndexAfterDelete(app.cues.length, play.selected, at, delta);
     if (app.cues[next]) selectCue(next);
   }

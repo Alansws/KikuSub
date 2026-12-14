@@ -90,6 +90,18 @@ export function stepIndexAfterDelete(
   return Math.max(0, Math.min(count - 1, selected + delta));
 }
 
+/**
+ * 选中下标夹到合法范围（撤销 / 重做 / 历史跳转兜底）。
+ *
+ * 删光字幕时 `play.selected` 会是 -1；撤销把字幕找回来后，旧实现只夹了上界，
+ * 右侧检查器继续停在「这一条已删除」。`count <= 0` 返回 -1，否则夹到
+ * `[0, count - 1]`。
+ */
+export function clampSelectedIndex(selected: number, count: number): number {
+  if (count <= 0) return -1;
+  return Math.max(0, Math.min(count - 1, selected));
+}
+
 /** 按轨道块的键找下标（⌘ 多选用的就是键）。 */
 export function indicesForLaneKeys(cues: readonly Cue[], keys: readonly string[]): number[] {
   if (!keys.length) return [];

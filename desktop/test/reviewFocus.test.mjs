@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  isInsideInspector,
   isTextEntryElement,
   shouldFlushOnCanvasPointer,
 } from '../renderer/src/lib/reviewFocus.ts';
@@ -36,4 +37,37 @@ test('只有焦点真的在文本框里时，画布上的指针才触发 flush +
   assert.equal(shouldFlushOnCanvasPointer(el('INPUT', { type: 'range' })), false);
   assert.equal(shouldFlushOnCanvasPointer(el('BUTTON')), false);
   assert.equal(shouldFlushOnCanvasPointer(null), false);
+});
+
+// --------------------------------------------------------------------------- 2026-12-14 检查器内防误删
+
+test('isInsideInspector：检查器内部元素为真，左侧画布 / body / 空值均假', () => {
+  // 用一个最小 Element 模拟 closest：命中 '.inspector' 或 '[data-inspector]'
+  class FakeElement {
+    constructor(inside) {
+      this.inside = inside;
+    }
+    closest(selector) {
+      return this.inside && selector.includes('inspector') ? {} : null;
+    }
+  }
+  const original = globalThis.Element;
+  globalThis.Element = FakeElement;
+  try {
+    const inside = new FakeElement(true);
+    const outside = new FakeElement(false);
+    assert.equal(isInsideInspector(inside), true);
+    assert.equal(isInsideInspector(outside), false);
+    assert.equal(isInsideInspector(null), false);
+    // 非 Element 的事件目标（window / document）不算在检查器里
+    assert.equal(isInsideInspector({ tagName: 'BODY' }), false);
+  } finally {
+    if (original === undefined) delete globalThis.Element;
+    else globalThis.Element = original;
+  }
+});
+
+test('isInsideInspector：没有 DOM（node 环境）时返回 false 不抛错', () => {
+  assert.equal(isInsideInspector({}), false);
+  assert.equal(isInsideInspector(undefined), false);
 });

@@ -37,27 +37,33 @@ export function requestCueDelete(): void {
  *
  * 为什么放在模块里而不是 `ReviewView` 的 `$state`：没有任何界面依赖它（只有
  * `api_step()` 在按键回调里读一次），而放进去要占掉 `ReviewView` 已到顶的行数
- * 预算（红线 11）。`cuesRevision` 一起存：撤销 / 重做 / 转写把整张表换了之后，
- * 「被删句之后」这个位置已经没有意义。
+ * 预算（红线 11）。
+ *
+ * 为什么同时记字幕表版本与译文轨版本：删除后 `play.selected` 不再是 -1（而是顶上
+ * 来的下一句），所以不能再拿 `selected < 0` 判断「锚点还有效」；任何一次编辑
+ * （改原文 bump cuesRevision、改译文 bump translationsRevision）都会让锚点自动作废。
+ * 用户一旦显式选了别的句，也会由 `clearDeleteAnchor()` 立即作废。
  */
-let anchor: { at: number; rev: number } | null = null;
+let anchor: { at: number; cuesRev: number; trRev: number } | null = null;
 
-/** 删除成功后记下被删位置与当时的表版本。 */
-export function markCueDeleted(at: number, revision: number): void {
-  anchor = { at, rev: revision };
+/** 删除成功后记下被删位置与当时的字幕 / 译文版本。 */
+export function markCueDeleted(at: number, cuesRev: number, trRev: number): void {
+  anchor = { at, cuesRev, trRev };
+}
+
+/** 显式选句 / 播放头切到新块时作废锚点。 */
+export function clearDeleteAnchor(): void {
+  anchor = null;
 }
 
 /**
- * 锚点还「算数」吗？返回 `null` 表示按普通上下句导航走。
- *
- * 两条失效条件：
- *
- * 1. `selected >= 0`：删除后我们把 `play.selected` 设成 -1（不假装顶上来的下一句
- *    是「当前句」），所以它变回真实下标就说明用户已经显式选过某句 / 播放头进了
- *    一句——此时再按 `↓` 应该从那一句往后走，不该跳回被删位置；
- * 2. `revision` 变了：整表被替换过（撤销 / 重做 / 转写 / 切割），锚点作废。
+ * 消费删除锚点：只要存在且字幕表与译文轨版本都没变，就返回锚点位置并清空；
+ * 任一版本变了（编辑 C 后的 cuesRevision / translationsRevision 变化）也清空并
+ * 返回 null，让 `↓` 走普通的上下句导航。
  */
-export function takeDeleteAnchor(revision: number, selected: number): number | null {
-  if (!anchor || anchor.rev !== revision || selected >= 0) return null;
-  return anchor.at;
+export function takeDeleteAnchor(cuesRev: number, trRev: number): number | null {
+  const current = anchor;
+  anchor = null;
+  if (!current || current.cuesRev !== cuesRev || current.trRev !== trRev) return null;
+  return current.at;
 }

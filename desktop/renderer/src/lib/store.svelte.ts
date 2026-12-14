@@ -51,6 +51,7 @@ import { estimateState, invalidateEstimate } from './estimateState.svelte';
 import { applyRebasedBases } from './translationBase';
 import { cleanToastText, createToast, toastClearTimer, toastSetTimer } from './toast';
 import { escapeRe } from './findMatches';
+import { clampSelectedIndex } from './selection';
 import { leaveView, recordViewVisit } from './viewHistory.svelte';
 import * as styleBridge from './styleBridge.svelte';
 import { countPending, cueIsStale } from './translationStatus';
@@ -374,9 +375,7 @@ export async function jumpCueHistory(index: number) {
     // 历史里可能从「导入字幕」跳回「转写结果」：质检队列的可用性跟着来源变。
     await refreshQa();
     scheduleDraftSave();
-    if (play.selected >= app.cues.length) {
-      play.selected = Math.max(0, app.cues.length - 1);
-    }
+    play.selected = clampSelectedIndex(play.selected, app.cues.length);
     // 时间线里条数可能变了：强制表格滚到当前选中行，别让它停在旧位置
     play.selectNonce += 1;
     toast(`已回到：${data.label}`);
@@ -1933,9 +1932,7 @@ export async function undo() {
     applyCueSnapshot(data, { applyClientState: true });
     await loadTranslations();
     await refreshQa();
-    if (play.selected >= app.cues.length) {
-      play.selected = Math.max(0, app.cues.length - 1);
-    }
+    play.selected = clampSelectedIndex(play.selected, app.cues.length);
     play.selectNonce += 1;
     scheduleDraftSave();
     toast(data.undone ? `已撤回：${data.undone}` : '已撤回');
@@ -1954,9 +1951,7 @@ export async function redo() {
     applyCueSnapshot(data, { applyClientState: true });
     await loadTranslations();
     await refreshQa();
-    if (play.selected >= app.cues.length) {
-      play.selected = Math.max(0, app.cues.length - 1);
-    }
+    play.selected = clampSelectedIndex(play.selected, app.cues.length);
     play.selectNonce += 1;
     scheduleDraftSave();
     toast(data.redone ? `已重做：${data.redone}` : '已重做');

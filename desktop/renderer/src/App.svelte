@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick, untrack } from 'svelte';
+  import { isInsideInspector } from './lib/reviewFocus';
   import type { CleanupFile, CleanupSummary, QuitCleanupPolicy, QuitPromptPayload } from './global';
   import Icon from './components/Icon.svelte';
   import Sidebar from './components/Sidebar.svelte';
@@ -521,7 +522,7 @@
 
   // ---------------- 快捷键 ----------------
   /** 执行一个可自定义快捷键对应的动作。 */
-  function runShortcut(id: string) {
+  function runShortcut(id: string, keyTarget: EventTarget | null = null) {
     switch (id) {
       case 'shortcuts.open':
         shortcuts.open = !shortcuts.open;
@@ -594,7 +595,10 @@
         resetRate();
         return;
       case 'review.deleteCue':
-        if (app.view === 'review') review?.api_deleteSelected();
+        // 右侧检查器内只认它自己的「删除」按钮：改完一句顺手按 Enter 不该删句。
+        if (app.view === 'review' && !isInsideInspector(keyTarget)) {
+          review?.api_deleteSelected();
+        }
         return;
       case 'review.addCue': {
         if (app.view !== 'review') setView('review');
@@ -860,15 +864,21 @@
       e.preventDefault();
       // 步进允许按住连发；离散编辑动作只认第一次按下，避免长按切出一串字幕。
       if (e.repeat && NO_REPEAT_ACTIONS.has(action.id)) return;
-      runShortcut(action.id);
+      runShortcut(action.id, e.target);
       return;
     }
 
     if (typing) return;
 
     // 物理 Delete / Backspace 始终可以删除选中的字幕（多选时一起删），
-    // 不必先记住默认的 Enter；文本框里不触发。
-    if (app.view === 'review' && (e.key === 'Backspace' || e.key === 'Delete')) {
+    // 不必先记住默认的 Enter；文本框里不触发。检查器内与按钮焦点上不触发，
+    // 否则右侧改完一句点卡片空白 / 按钮后顺手按退格就把当前句删了。
+    if (
+      app.view === 'review' &&
+      (e.key === 'Backspace' || e.key === 'Delete') &&
+      !isInsideInspector(target) &&
+      target?.tagName !== 'BUTTON'
+    ) {
       e.preventDefault();
       review?.api_deleteSelected();
       return;
