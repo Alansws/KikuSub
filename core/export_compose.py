@@ -119,3 +119,74 @@ def compose_video_filter(
         f"scale={dst_w}:{dst_h}:force_original_aspect_ratio=increase:flags=lanczos,"
         f"crop={dst_w}:{dst_h},setsar=1{color_tail}[{out_label}]"
     )
+
+
+def sprite_scale_for(plan_w: int, plan_h: int, *, still: bool = False) -> float:
+    """字幕图层按几成分辨率绘制（再放大到输出尺寸以控内存）。
+
+    动态视频在短边 > 1440（4K 源）时用半分辨率图层；**静态封面不跟这条走**：
+    封面图常常是 2000×1500 / 3000×2250 这类高清图，短边一旦超过 1440 就半分辨率
+    渲染再双线性放大，字幕边缘会明显发虚，而 10fps 静止画面的编码开销本来就极低。
+    封面只有短边 > 2160 才降采样。
+    """
+    short = min(int(plan_w), int(plan_h))
+    return 0.5 if short > (2160 if still else 1440) else 1.0
+
+
+def sprite_draw_width(plan_w: int, scale: float) -> int:
+    """字幕图层实际绘制的像素宽度（与 `_render_cue_strip` 的取整口径必须一致）。"""
+    return max(2, int(round(int(plan_w) * max(0.4, min(1.0, float(scale))))))
+
+
+def burn_geometry(
+    plan_h: int, block_h: int, sprite_scale: float, *, margin_pct: float, position: str
+) -> tuple[int, int]:
+    """字幕图层在成片上的像素高度与纵坐标，返回 ``(plan_block, overlay_y)``。
+
+    关键：``block_h`` 是**绘制分辨率**下的高度（半分辨率图层时就是半分辨率高度），
+    必须除以 ``sprite_scale`` 还原到输出分辨率，否则宽按 ``plan.width`` 放大、高却
+    保持原值，字幕会被横向拉伸成 2:1（2026-12-14 实测的成品损坏就是这个）。
+    """
+    scale = max(0.01, float(sprite_scale))
+    plan_block = even(max(2, int(round(int(block_h) / scale))))
+    margin_px = max(0, int(round(int(plan_h) * float(margin_pct) / 100.0)))
+    y = margin_px if position == "top" else int(plan_h) - plan_block - margin_px
+    return plan_block, max(0, y)
+
+
+def burn_overlay_chain(
+    *,
+    src_w: int,
+    src_h: int,
+    plan_w: int,
+    plan_h: int,
+    fit_mode: str,
+    tonemap_hdr: bool,
+    sub_index: int,
+    concat_fps: str,
+    draw_w: int,
+    block_h: int,
+    sprite_scale: float,
+    margin_pct: float,
+    position: str,
+) -> tuple[str, int]:
+    """硬字幕的完整 ``filter_complex``：主画面 → 字幕流 fps 对齐/缩放 → 单次 overlay。
+
+    返回 ``(filter_complex, plan_block)``。字幕层只在尺寸真的不同时才插 ``scale``：
+    1:1 时多这一跳纯属白烧一次全帧重采样。
+    """
+    base = compose_video_filter(
+        "0:v", "base0", src_w=src_w, src_h=src_h, dst_w=plan_w, dst_h=plan_h,
+        fit_mode=fit_mode, tonemap_hdr=tonemap_hdr, ensure_yuv420p=True,
+    )
+    plan_block, overlay_y = burn_geometry(
+        plan_h, block_h, sprite_scale, margin_pct=margin_pct, position=position
+    )
+    sub = f"[{sub_index}:v]fps={concat_fps}"
+    if draw_w != int(plan_w) or int(block_h) != plan_block:
+        sub += f",scale={plan_w}:{plan_block}:flags=bilinear"
+    sub += ",format=rgba[sub0]"
+    return (
+        ";".join([base, sub, f"[base0][sub0]overlay=0:{overlay_y}:shortest=1:eof_action=pass[vout]"]),
+        plan_block,
+    )

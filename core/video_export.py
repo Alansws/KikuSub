@@ -1780,7 +1780,7 @@ def _render_cue_strip(
     from PIL import Image
 
     scale = max(0.4, min(1.0, float(scale)))
-    draw_w = max(2, int(round(out_w * scale)))
+    draw_w = export_compose.sprite_draw_width(out_w, scale)
     draw_h = max(2, int(round(out_h * scale)))
     metrics = style_metrics(style, draw_h, width=draw_w, lines=lines_per_cue)
     block_h = metrics.block_h
@@ -2351,7 +2351,6 @@ def _run_export_one(
         map_args: list[str] = []
         stage = "正在准备导出…"
         burn_base = 0.0
-        sprite_scale = 1.0
         keep_10bit_hdr = bool(
             info.is_hdr and not plan.tonemap_hdr and options.codec == "hevc" and options.mode == "soft"
         )
@@ -2364,12 +2363,12 @@ def _run_export_one(
         if options.mode == "burn":
             # 双语也只按两行排版：源/译各一行，长句由 _fit_lines 自动缩字号。
             lines_per_cue = 2
-            # 仅 4K（短边 > 1440）用半分辨率图层再放大以控内存；1080p 及以下直接按输出尺寸渲染。
-            if min(plan.width, plan.height) > 1440:
-                sprite_scale = 0.5
+            # 静态封面在进 FFmpeg 前已被 `export_still.prepare_cover_frame` 做成最终
+            # 尺寸的静态帧，所以滤镜链要按「源 == 目标」喂（否则会二次缩放/二次模糊）。
+            sprite_scale = export_compose.sprite_scale_for(plan.width, plan.height, still=still)
+            burn_base = 0.10
             # P-B3：单路 `ffconcat` 透明字幕流 + **一个** overlay，取代旧实现
             # 「17 路 -loop 1 PNG 常驻输入 + 60 层嵌套 if(between(...)) 的 crop + 17 级 overlay」。
-            burn_base = 0.10
             _entries, _blank, concat_file, block_h = _render_cue_strip(
                 burn_cues,
                 out_w=plan.width,
@@ -2388,35 +2387,23 @@ def _run_export_one(
             concat_fps = f"{still_fps:g}" if still else (
                 f"{info.fps:.3f}".rstrip("0").rstrip(".") if info.fps > 1.0 else "30"
             )
-            plan_block = max(2, int(round(block_h)))
-            margin_px = max(0, int(round(plan.height * float(options.style.margin) / 100.0)))
-            if options.style.position == "top":
-                overlay_y = margin_px
-            else:
-                overlay_y = plan.height - plan_block - margin_px
-            base_filter = compose_video_filter(
-                "0:v",
-                "base0",
-                src_w=info.width,
-                src_h=info.height,
-                dst_w=plan.width,
-                dst_h=plan.height,
-                fit_mode=options.fit_mode,
-                tonemap_hdr=plan.tonemap_hdr,
-                ensure_yuv420p=True,
-            )
             # concat 流是一串静止 PNG 按 duration 排开：先 fps 对齐再缩到输出尺寸，
             # 保证时间戳与主画面同一基准（实测逐帧误差 ≤ 1 帧）。
-            sub_chain = (
-                f"[{media_index + 1}:v]fps={concat_fps},"
-                f"scale={plan.width}:{plan_block}:flags=bilinear,format=rgba[sub0]"
+            filter_complex, _plan_block = export_compose.burn_overlay_chain(
+                src_w=plan.width if still else info.width,
+                src_h=plan.height if still else info.height,
+                plan_w=plan.width,
+                plan_h=plan.height,
+                fit_mode=options.fit_mode,
+                tonemap_hdr=plan.tonemap_hdr,
+                sub_index=media_index + 1,
+                concat_fps=concat_fps,
+                draw_w=export_compose.sprite_draw_width(plan.width, sprite_scale),
+                block_h=block_h,
+                sprite_scale=sprite_scale,
+                margin_pct=options.style.margin,
+                position=options.style.position,
             )
-            filter_parts = [
-                base_filter,
-                sub_chain,
-                f"[base0][sub0]overlay=0:{max(0, overlay_y)}:shortest=1:eof_action=pass[vout]",
-            ]
-            filter_complex = ";".join(filter_parts)
             map_args = ["-map", "[vout]", *audio_maps]
             stage = "正在烧录字幕并编码…"
         elif options.mode == "soft":
@@ -2560,15 +2547,19 @@ def _run_export_one(
         def progress(out_s: float, pct: int | None, extras: dict | None = None) -> None:
             if on_progress is None:
                 return
-            if pct is None:
-                ratio = progress_base
-            else:
-                ratio = progress_base + (pct / 100.0) * (0.99 - progress_base)
+            # 百分比优先用浮点读数：`pct` 是 int，99.99% 被截断成 99，硬字幕模式算出来
+            # 就是 0.10 + 0.99×0.89 = 98.11% —— 用户看到进度永远停在 98.1%。
+            # 编码段封顶 0.995（要二次写章节时 0.985），余量留给章节 remux 与收尾。
+            exact = (extras or {}).get("progress_pct")
+            frac = (float(exact) if exact is not None else float(pct or 0)) / 100.0
+            cap = 0.985 if has_chapter_phase else 0.995
+            ratio = progress_base + max(0.0, min(1.0, frac)) * (cap - progress_base)
             payload: dict = {"out_s": out_s, "progress_pct": round(ratio * 100.0, 2)}
             for key in ("speed", "fps", "eta_s", "avg_speed", "avg_fps",
                         "total_size", "bitrate_kbps", "frame", "elapsed_s"):
                 value = (extras or {}).get(key)
-                if value:
+                # `eta_s == 0.0` 是「就剩最后一帧」，不能被当成空值丢掉。
+                if value is not None:
                     payload[key] = value
             index, total, label = export_progress.phase_for(
                 options.mode, ratio, progress_base, stage, has_chapter_phase=has_chapter_phase
@@ -2686,6 +2677,13 @@ def _run_export_one(
                 pass
         else:
             raise ExportError(f"导出失败：{last_error}")
+
+        # 编码段只封顶到 0.995：落盘后必须补一次 100%，否则界面与 Dock 永远停在 99.x%
+        # 等一个不会来的事件（多段拼接那条路自己会发）。
+        if on_progress is not None:
+            done_extra = {"out_s": round(plan.duration, 3), "progress_pct": 100.0,
+                          "eta_s": 0.0, "target_name": out_path.name}
+            on_progress(1.0, "成片已导出", done_extra)
 
         log.info(
             "导出管线 | mode=%s codec=%s perf=%s | 零拷贝=%s 音频直通=%s 拼接段数=%d",

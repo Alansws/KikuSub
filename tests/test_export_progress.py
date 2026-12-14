@@ -182,3 +182,22 @@ def test_should_emit_throttles_but_never_stalls_on_flat_percent():
     assert tracker.should_emit() is False
     clock.tick(2.0)  # 百分比没动，但已经超过 SAME_PCT_REFRESH_S
     assert tracker.should_emit() is True
+
+
+# ---------------------------------------------------------------------------
+# P2（2026-12-14）：编码段进度必须能走到 100%，不能停在 98.1%
+# ---------------------------------------------------------------------------
+
+
+def test_pump_keeps_float_percent_instead_of_truncating_to_int():
+    """`pump` 交给 `on_progress` 的整型 pct 最高只有 99，浮点读数必须单独透传。"""
+    clock = FakeClock()
+    tracker = _tracker(duration=100.0, clock=clock)
+    tracker.feed("out_time_us", "99990000")  # 99.99s / 100s
+    seen: list[dict] = []
+    ep.pump(tracker, lambda out_s, pct, extras: seen.append({"pct": pct, "extras": extras}), 100.0)
+    assert seen, "pump 必须上报一次"
+    assert seen[-1]["pct"] == 99, "整型口径仍是 99（旧客户端/CLI 读它）"
+    # 浮点读数保留了真实进度，`video_export.progress` 靠它算比例
+    assert seen[-1]["extras"]["progress_pct"] == pytest.approx(99.99)
+

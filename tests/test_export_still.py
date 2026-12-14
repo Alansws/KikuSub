@@ -385,3 +385,160 @@ def test_audio_passthrough_extends_to_mkv_only() -> None:
     aac = SourceInfo(has_audio=True, audio_codec="aac")
     assert source_audio_copyable(aac) is True
     assert source_audio_copyable(SourceInfo(has_audio=False), "mkv") is False
+
+
+# ---------------------------------------------------------------------------
+# P1（2026-12-14）：高清封面 + 硬字幕的图层高度还原
+# ---------------------------------------------------------------------------
+
+
+def test_sprite_scale_keeps_still_cover_at_full_resolution() -> None:
+    """静态封面短边 1441–2160 不降采样（否则字幕被双线性放大发虚）。"""
+    from core import export_compose
+
+    assert export_compose.sprite_scale_for(3840, 2160) == 0.5  # 动态 4K 沿用半分辨率
+    assert export_compose.sprite_scale_for(1920, 1080) == 1.0
+    assert export_compose.sprite_scale_for(2000, 1500, still=True) == 1.0  # 现场封面
+    assert export_compose.sprite_scale_for(2880, 2160, still=True) == 1.0  # 短边正好 2160
+    assert export_compose.sprite_scale_for(3840, 2160, still=True) == 1.0  # 4K UHD 仍全分辨率
+    assert export_compose.sprite_scale_for(5120, 2880, still=True) == 0.5  # 超 4K 才降
+
+
+def test_burn_geometry_restores_block_height() -> None:
+    """半分辨率图层的 block_h 必须除以 sprite_scale 还原，否则字幕被拉成 2:1。"""
+    from core import export_compose
+
+    full, _ = export_compose.burn_geometry(2160, 240, 1.0, margin_pct=5, position="bottom")
+    half, _ = export_compose.burn_geometry(2160, 120, 0.5, margin_pct=5, position="bottom")
+    assert full == half == 240
+
+
+def _scale_from_chain(chain: str) -> tuple[int, int] | None:
+    import re
+
+    hit = re.search(r"scale=(\d+):(\d+):flags=bilinear", chain)
+    return (int(hit.group(1)), int(hit.group(2))) if hit else None
+
+
+def test_burn_overlay_chain_keeps_subtitle_aspect() -> None:
+    """4K 动态（半分辨率图层）缩放后宽高比与绘制图层偏差 < 1%；封面 1:1 不插 scale。"""
+    from core import export_compose
+
+    draw_w = export_compose.sprite_draw_width(3840, 0.5)
+    chain, plan_block = export_compose.burn_overlay_chain(
+        src_w=3840, src_h=2160, plan_w=3840, plan_h=2160, fit_mode="cover",
+        tonemap_hdr=False, sub_index=1, concat_fps="30", draw_w=draw_w, block_h=150,
+        sprite_scale=0.5, margin_pct=4.5, position="bottom",
+    )
+    assert _scale_from_chain(chain) == (3840, plan_block)
+    assert abs(plan_block - 300) <= 2
+    assert abs((3840 / plan_block) - (draw_w / 150)) / (draw_w / 150) < 0.01
+
+    chain_still, _ = export_compose.burn_overlay_chain(
+        src_w=2000, src_h=1500, plan_w=2000, plan_h=1500, fit_mode="cover",
+        tonemap_hdr=False, sub_index=1, concat_fps="10", draw_w=2000, block_h=240,
+        sprite_scale=1.0, margin_pct=4.5, position="bottom",
+    )
+    assert "scale=" not in chain_still
+    assert "overlay=0:" in chain_still
+
+
+def _ink_box(image, bg: tuple[int, int, int] | None):
+    """非背景像素的外接框 (宽, 高)；`bg=None` 时按 alpha 判定。"""
+    from PIL import Image, ImageChops
+
+    if bg is None:
+        mask = image.getchannel("A").point(lambda v: 255 if v > 8 else 0)
+    else:
+        flat = Image.new("RGB", image.size, bg)
+        mask = ImageChops.difference(image.convert("RGB"), flat).convert("L")
+        mask = mask.point(lambda v: 255 if v > 18 else 0)
+    box = mask.getbbox()
+    return (box[2] - box[0], box[3] - box[1]) if box else None
+
+
+@pytest.mark.needs_ffmpeg
+@pytest.mark.needs_macos
+@pytest.mark.skipif(not _ffmpeg_available(), reason="需要 ffmpeg/ffprobe")
+def test_still_2000x1500_burn_does_not_squash_text(tmp_path: Path) -> None:
+    """2000×1500 封面 + 硬字幕：成片字幕墨迹宽高比必须与排版图层一致。
+
+    回归 2026-12-14 的成品损坏：宽被放大 2×、高保持 1×，文字被压扁成 2:1。
+    """
+    from PIL import Image
+
+    from core.subtitles import SubtitleCue
+    from core.video_export import SubtitleStyle, _render_cue_strip
+
+    audio = _write_audio(tmp_path / "sq.m4a", 4.0)
+    source = _still_source(tmp_path, (2000, 1500))
+    source.duration = 4.0
+    cue = SubtitleCue(0.2, 3.6, "こんにちは世界")
+    result = run_export(
+        audio, [cue], source, _options(mode="burn", track="source"), tmp_path / "out"
+    )
+    assert (result["width"], result["height"]) == (2000, 1500)
+    produced = Path(result["path"])
+
+    # 参考：同一句按全分辨率排版出来的图层墨迹宽高比
+    ref_dir = tmp_path / "ref"
+    ref_dir.mkdir()
+    entries, _blank, _concat, block_h = _render_cue_strip(
+        [cue], out_w=2000, out_h=1500, lines_per_cue=2,
+        style=SubtitleStyle(), tmpdir=ref_dir, scale=1.0,
+    )
+    ref_box = _ink_box(Image.open(entries[0][2]).convert("RGBA"), bg=None)
+    assert ref_box is not None
+
+    frame_path = tmp_path / "frame.png"
+    subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-ss", "1.5",
+         "-i", str(produced), "-frames:v", "1", str(frame_path)],
+        check=True, capture_output=True, timeout=60,
+    )
+    got_box = _ink_box(Image.open(frame_path).convert("RGB"), bg=(30, 90, 150))
+    assert got_box is not None, "成片里找不到字幕墨迹"
+
+    ref_ratio = ref_box[0] / ref_box[1]
+    got_ratio = got_box[0] / got_box[1]
+    # 压扁 2:1 时 got_ratio 会接近 ref_ratio 的两倍；±10% 容忍抗锯齿与编码噪声
+    assert abs(got_ratio - ref_ratio) / ref_ratio < 0.10, (got_ratio, ref_ratio)
+    # 墨迹高度也不许被压掉一半（压扁时只有排版高度的一半）
+    assert got_box[1] >= ref_box[1] * 0.90, (got_box, ref_box, block_h)
+
+
+@pytest.mark.needs_ffmpeg
+@pytest.mark.needs_macos
+@pytest.mark.skipif(not _ffmpeg_available(), reason="需要 ffmpeg/ffprobe")
+def test_still_burn_reports_full_progress(tmp_path: Path) -> None:
+    """单段导出的进度必须真的走到 100%，不能停在 98.1%（2026-12-14 实测）。"""
+    from core.subtitles import SubtitleCue
+
+    audio = _write_audio(tmp_path / "pg.m4a", 4.0)
+    source = _still_source(tmp_path, (1600, 1200))
+    source.duration = 4.0
+    events: list[tuple[float, str, dict]] = []
+    run_export(
+        audio,
+        [SubtitleCue(0.2, 3.6, "こんにちは")],
+        source,
+        _options(mode="burn", track="source"),
+        tmp_path / "out",
+        on_progress=lambda ratio, stage, extra: events.append((ratio, stage, extra)),
+    )
+    assert events, "导出过程中必须有进度事件"
+    # 服务端（`server/jobs.py::on_progress`）对比例做单调钳制，界面看到的是钳制后的值
+    monotonic: list[float] = []
+    for ratio, _stage, _extra in events:
+        monotonic.append(max(monotonic[-1] if monotonic else 0.0, ratio))
+    # 编码段能越过旧的 0.9811 天花板
+    assert max(monotonic) >= 0.99, max(monotonic)
+    # 终态事件：ratio == 1.0、progress_pct == 100.0、eta 归零、带输出名
+    last_ratio, last_stage, last_extra = events[-1]
+    assert last_ratio == pytest.approx(1.0)
+    assert monotonic[-1] == pytest.approx(1.0)
+    assert last_stage == "成片已导出"
+    assert last_extra["progress_pct"] == pytest.approx(100.0)
+    assert last_extra["eta_s"] == pytest.approx(0.0)
+    assert last_extra["target_name"].endswith(".mp4")
+
