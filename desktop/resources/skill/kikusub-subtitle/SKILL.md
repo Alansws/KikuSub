@@ -136,7 +136,7 @@ kikusub transcribe --engine parakeet --json
      ```bash
      kikusub local-llm vision-ocr --from T1 --to T2 --apply --json
      ```
-     默认保留干净纯文本（可选 `--prefix "【画面】"`），自动避让已有口语字幕、保持译文轨索引对齐且单步可撤；成功入轨后无需登记人耳交接，若返回 `inserted: 0`（确认仅水印/杂字）且无开口则直接跳过。
+     默认保留干净纯文本（可选 `--prefix "【画面】"`），自动避让已有口语字幕、保持译文轨索引对齐且单步可撤；**动态实拍镜头里连续多张解说卡**会逐张切出各自的出现/隐藏时间（macOS 原生 Apple Vision 全帧扫描 + 时序聚类，再逐段优选代表帧送 VLM 精校，水印/台标自动滤除）；选中区域内若只有一条**空占位字幕块**，默认把它原地替换成识别出的多条（`--no-replace-empty` 可关闭，仍是一步 ⌘Z 撤回）。成功入轨后无需登记人耳交接，若返回 `inserted: 0`（确认仅水印/杂字）且无开口则直接跳过。
 2. **首选方案 · 4 候选分声道急救（舔耳 / 双耳 ASMR / 混音糊段收益最大）**：
    ```bash
    # 只读拆 L / R / M_lvl / M 四轨重听，优先切 AnimeWhisper（不改会话）
@@ -282,7 +282,7 @@ VAD 得分、字数、相似度与状态码，将视觉理解与文本润色/翻
          ```bash
          kikusub local-llm vision-ocr --from T1 --to T2 --apply --json
          ```
-         本机 Sidecar ↔ 本机 LM Studio 闭环完成帧差精定位、1280px 高清单帧 OCR 与安全入轨（不覆盖已有口语、保持译文保序、单步可撤，敏感模式响应严格零正文，仅返时间段/类别/字数/置信度）。若 `inserted > 0`，无需再把纯提示卡/标题卡写进「待人耳听音」队列，改在交付摘要中单列「自动提取画面文字 N 条（时间段）」（且会顺着后续 `clean-punct` / `translate` 一并收口）；若 `inserted == 0`（确认是台标水印/无有效文字）且无开口，直接判定静音过场跳过。
+         本机 Sidecar ↔ 本机 LM Studio 闭环完成多段定位、1280px 高清单帧 OCR 与安全入轨（不覆盖已有**非空**口语、保持译文保序、单步可撤，敏感模式响应严格零正文，仅返时间段/类别/字数/置信度）。背景持续运动的实拍镜头走 `mode=vision_timeline`：Apple Vision 逐帧识别后按文本相似度切段，30s 内 5 张卡会得到 5 条各自的时间码（误差 ≤0.25s），不再压成一整条。`--max-calls 0`（默认）按文字卡数自动分配调用；返回 `vlm_verified: false` 表示本机模型未参与（Apple Vision 多帧共识兜底），此时仍需人工抽查汉字。若 `inserted > 0`，无需再把纯提示卡/标题卡写进「待人耳听音」队列，改在交付摘要中单列「自动提取画面文字 N 条（时间段）」（且会顺着后续 `clean-punct` / `translate` 一并收口）；若 `inserted == 0`（确认是台标水印/无有效文字）且无开口，直接判定静音过场跳过。
      - **`vision: false`（当前模型不支持视觉 / 缺 `mmproj`）**：**跳过所有 `local-llm vision` 调用（不要反复试错）**，走标准声学降级路径：仅凭 `probe` 波形 `raw_dbfs`/`vocals_dbfs` + `scan-gaps` VAD 峰值 + `diff` 双引擎对照来驱动重识，并在最终交付报告中向用户说明「本机模型未启用视觉头，视觉通道已跳过」。
 
 4. **盲操补漏与声道优先急救（原生 `qa adopt` + `rescue --engine whisper` 优先，禁盲扫长纯音效）**：
