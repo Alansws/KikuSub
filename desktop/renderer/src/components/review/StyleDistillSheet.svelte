@@ -436,7 +436,7 @@
     border-radius: 50%;
     background: var(--accent-soft);
     color: var(--accent-text);
-    font-size: 10px;
+    font-size: var(--fs-label);
     font-weight: 700;
   }
   .step-tip {
@@ -591,7 +591,7 @@
     width: 100%;
   }
   .hint {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
   }
 </style>

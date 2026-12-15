@@ -246,7 +246,7 @@
     color: var(--ink);
   }
   .tts-pop-engine {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
     padding: 1px 6px;
     border-radius: var(--rad-pill);

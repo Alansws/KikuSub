@@ -430,7 +430,7 @@
     height: 17px;
     padding: 0 6px;
     border-radius: var(--rad-pill);
-    font-size: 10px;
+    font-size: var(--fs-label);
     font-weight: 500;
   }
   .ad-pill.warn {
@@ -475,7 +475,7 @@
   .ad-scope-tc {
     margin-left: auto;
     font-family: var(--font-mono);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     opacity: 0.85;
     flex: 0 0 auto;
   }
@@ -489,7 +489,7 @@
     border-radius: var(--rad-control);
     background: var(--fill);
     border: 1px solid var(--line-2);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
     white-space: nowrap;
     overflow: hidden;
@@ -603,7 +603,7 @@
     background: var(--fill);
     border: 1px solid var(--line-2);
     color: var(--ink-2);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -611,7 +611,7 @@
   }
   .ad-tag.mono {
     font-family: var(--font-mono);
-    font-size: 10px;
+    font-size: var(--fs-label);
   }
   .ad-task-actions {
     display: flex;
@@ -678,7 +678,7 @@
     color: var(--ink-3);
   }
   .ad-sec-hint {
-    font-size: 10px;
+    font-size: var(--fs-label);
     opacity: 0.85;
   }
   .ad-empty {
@@ -727,7 +727,7 @@
   }
   .ad-time {
     font-family: var(--font-mono);
-    font-size: 10px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
     flex: 0 0 auto;
   }
@@ -745,7 +745,7 @@
   }
   .ad-delta {
     flex: 0 0 auto;
-    font-size: 10px;
+    font-size: var(--fs-label);
     padding: 0 5px;
     height: 16px;
     line-height: 16px;
@@ -795,7 +795,7 @@
     border-radius: var(--rad-pill);
     background: var(--warn);
     color: var(--on-accent);
-    font-size: 10px;
+    font-size: var(--fs-label);
     font-weight: 600;
     display: grid;
     place-items: center;

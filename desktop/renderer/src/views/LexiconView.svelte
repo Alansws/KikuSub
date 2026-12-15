@@ -179,7 +179,7 @@
 
           {#if mask !== 'off'}
             <div class="mask-hint">
-              背诵遮罩：{mask === 'meaning' ? '遮中文' : '遮日语'} · 点击单卡揭晓
+              背诵遮罩：{mask === 'meaning' ? '遮释义' : '遮日语'} · 点击单卡揭晓
             </div>
           {/if}
 

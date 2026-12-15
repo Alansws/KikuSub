@@ -107,8 +107,8 @@ export function createWaveformThemeCache(deps: WaveformThemeCacheDeps = {}): Wav
       resolveCssColor(css.getPropertyValue(name).trim(), doc, getStyle) || fallback;
     const accent = token('--accent', '#376aaa');
     return {
-      sep: token('--separator-soft', 'rgba(0,0,0,.06)'),
-      sepStrong: token('--separator', 'rgba(0,0,0,.1)'),
+      sep: token('--ruler-tick', '') || token('--separator-soft', 'rgba(0,0,0,.06)'),
+      sepStrong: token('--ruler-tick-major', '') || token('--separator', 'rgba(0,0,0,.1)'),
       waveColor: token('--wave', '#7b8a99'),
       accent,
       accentUi: token('--accent-ui', accent),

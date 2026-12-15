@@ -157,6 +157,7 @@ export const ai = $state({
   /** 手动粘贴通道：把网页版模型的回复解析成提案 */
   pasteOpen: false,
   pasteText: '',
+  pasteError: '',
   parsing: false,
   /** 正在生成提案（后台任务） */
   generating: false,
@@ -267,7 +268,7 @@ export function aiEntryLabel(): string {
   const entry = ai.proposal?.entry;
   if (entry === 'manual') return '外部回复';
   if (entry === 'cli') return '命令行 Agent';
-  if (entry === 'skill') return 'Agent 文件';
+  if (entry === 'skill') return 'Agent 生成';
   return '本机生成';
 }
 
@@ -1035,6 +1036,7 @@ export async function copyPromptTemplateForCategory(id: string, category: Prompt
  * 长片分段时，新结果只覆盖当前段的序号区间，之前已回填的段保留。
  */
 export async function parseAiPastedSrt() {
+  ai.pasteError = '';
   const text = ai.pasteText.trim();
   if (!text) {
     toast('先把模型返回的 SRT 粘进来', 'warn');
@@ -1131,6 +1133,7 @@ export async function parseAiPastedSrt() {
     if (chunk) ai.chunkDraft = { ...ai.chunkDraft, [chunk.id]: true };
     ai.pasteOpen = false;
     ai.pasteText = '';
+    ai.pasteError = '';
     const where = chunk
       ? `第 ${chunk.index}/${ai.chunkPlan.chunks.length} 批（第 ${content.from}–${content.to} 条）`
       : '';
@@ -1160,6 +1163,7 @@ export async function parseAiPastedSrt() {
     // 标记成"已加载"，避免 $effect 又去拉磁盘上的旧提案把它顶掉
     ai.loadedFor = aiContextKey();
   } catch (err) {
+    ai.pasteError = (err as Error).message;
     toast((err as Error).message, 'error');
   } finally {
     ai.parsing = false;

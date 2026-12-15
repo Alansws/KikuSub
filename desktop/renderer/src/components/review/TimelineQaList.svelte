@@ -763,7 +763,7 @@
     color: var(--ink-2);
     border-radius: var(--rad-sm);
     padding: 2px 7px;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     line-height: 1.4;
     cursor: pointer;
     font-variant-numeric: tabular-nums;
@@ -800,7 +800,7 @@
   .filters-wrap :global(.ui-seg-item) {
     padding: 0 3px;
     gap: 2px;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     min-width: 0;
   }
   .dismissed-pill {
@@ -812,7 +812,7 @@
     border-radius: var(--rad-control);
     padding: 0 6px;
     height: 24px;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     font-variant-numeric: tabular-nums;
     cursor: pointer;
     white-space: nowrap;
@@ -929,7 +929,7 @@
     white-space: nowrap;
   }
   .sev {
-    font-size: 9.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
     border: 1px solid var(--line);
     border-radius: 3px;
@@ -944,7 +944,7 @@
   .time {
     margin-left: auto;
     font-family: var(--font-mono);
-    font-size: 10px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
@@ -963,7 +963,7 @@
     max-width: 100%;
   }
   .detail {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     line-height: 15px;
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
@@ -981,7 +981,7 @@
     display: flex;
     flex-direction: column;
     gap: 3px;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     font-variant-numeric: tabular-nums;
   }
   .ie-trow {
@@ -1010,7 +1010,7 @@
     border-radius: 3px;
     padding: 0 var(--sp-1);
     height: 18px;
-    font-size: 10px;
+    font-size: var(--fs-label);
     font-family: var(--font-mono);
     cursor: pointer;
   }

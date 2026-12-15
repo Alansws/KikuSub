@@ -121,7 +121,7 @@
   }
 </script>
 
-<ModalSheet bind:open title="导出与离线复习同步" subtitle="正文只落磁盘（0600），绝不出 HTTP；支持单文件交互 HTML 与进度回流" width={600}>
+<ModalSheet bind:open title="导出与离线复习同步" subtitle="导出单文件离线复习包，或把复习进度合并回来" width={600}>
   <div class="export-sheet" data-lex-export-sheet>
     <div class="export-block">
       <span class="export-label">导出范围</span>
@@ -176,7 +176,7 @@
             ariaLabel="内嵌原片原声切片"
             onclick={() => (embedAudio = !embedAudio)}
           />
-          <span>内嵌原片原声切片（Base64 离线可听，无切片自动走浏览器日语音色）</span>
+          <span>内嵌原片原声切片（离线可听；没有切片时使用系统语音）</span>
         </label>
         <p class="export-hint">
           本次将打包 <b>{targetCards.length}</b> 张词卡
@@ -194,7 +194,7 @@
         {/if}
       </div>
     {:else}
-      <p class="export-hint">将导出 <b>{targetCards.length}</b> 条词卡为 {format === 'anki_tsv' ? 'Anki TSV（#separator:tab）' : format.toUpperCase()}。</p>
+      <p class="export-hint">将导出 <b>{targetCards.length}</b> 条词卡为 {format === 'anki_tsv' ? 'Anki TSV' : format.toUpperCase()}。</p>
     {/if}
 
     {#if lastExport}
@@ -219,7 +219,7 @@
     <div class="sync-row" data-lex-sync-row>
       <div class="sync-copy">
         <span class="export-label">离线复习进度回流</span>
-        <span class="muted">在导出的 HTML 里刷完词后点「导出复习进度」，把 JSON 选回这里合并 SRS（幂等、不倒灌、可 ⌘Z）。</span>
+        <span class="muted">在导出的 HTML 里刷完词后点「导出复习进度」，把进度文件选回这里合并（可 ⌘Z 撤回）。</span>
       </div>
       <input
         bind:this={syncInput}

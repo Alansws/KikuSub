@@ -1058,7 +1058,7 @@
     color: var(--ink-2);
     border-radius: var(--rad-sm);
     padding: 2px 7px;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     line-height: 1.4;
     cursor: pointer;
     font-variant-numeric: tabular-nums;

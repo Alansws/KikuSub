@@ -439,7 +439,7 @@
     line-height: 13px;
     padding: 0 var(--sp-1);
     border-radius: 3px;
-    font-size: 9.5px;
+    font-size: var(--fs-label);
     font-weight: 500;
     color: var(--accent-text);
     background: color-mix(in srgb, var(--surface) 84%, var(--accent-soft));
@@ -557,7 +557,7 @@
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
-    font-size: 10px;
+    font-size: var(--fs-label);
     line-height: 13px;
     padding: 0 var(--sp-1);
     border-radius: 3px;
@@ -583,7 +583,7 @@
     border-radius: 3px;
     background: var(--accent);
     color: var(--on-accent);
-    font-size: 10px;
+    font-size: var(--fs-label);
     font-variant-numeric: tabular-nums;
     font-family: var(--font-mono);
     white-space: nowrap;

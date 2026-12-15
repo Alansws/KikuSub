@@ -77,11 +77,11 @@
     <div class="sq-layer">
       <div class="sq-layer-head">
         <span class="sq-layer-title">
-          L1 确定命中 <b>{scan.exact.length}</b> 处
+          确定命中 <b>{scan.exact.length}</b> 处
         </span>
         {#if scan.exact.length}
           <MacButton
-            variant="primary"
+            variant="secondary"
             size="sm"
             disabled={applying}
             onclick={() => onapply('exact')}
@@ -125,12 +125,12 @@
     <div class="sq-layer">
       <div class="sq-layer-head">
         <span class="sq-layer-title">
-          L2 疑似误听 <b>{scan.phonetic.length}</b> 处
+          疑似误听 <b>{scan.phonetic.length}</b> 处
           <span class="sq-hint">听一遍再决定 · 绝不自动改</span>
         </span>
         {#if pickedCount}
           <MacButton
-            variant="primary"
+            variant="secondary"
             size="sm"
             disabled={applying}
             onclick={() => onapply('picked')}

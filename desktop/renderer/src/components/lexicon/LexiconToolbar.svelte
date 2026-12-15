@@ -35,7 +35,7 @@
   ];
   const maskOptions: SegmentOption[] = [
     { value: 'off', label: '正常', title: '不遮挡' },
-    { value: 'meaning', label: '遮中文', title: '遮住释义，悬停或点击单卡揭晓' },
+    { value: 'meaning', label: '遮释义', title: '遮住释义，悬停或点击单卡揭晓' },
     { value: 'term', label: '遮日语', title: '遮住日语，练「看到中文想日语」' },
   ];
   const sortOptions: { value: LexiconSort; label: string }[] = [

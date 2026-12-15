@@ -130,7 +130,7 @@
     appearance: none;
     border: 0;
     background: transparent;
-    color: var(--ink-2);
+    color: var(--seg-ink);
     font-family: var(--font-sans);
     font-size: 12.5px;
     font-weight: 450;
@@ -161,8 +161,8 @@
     color: var(--ink);
   }
   .ui-seg-item.active {
-    background: var(--raise);
-    color: var(--ink);
+    background: var(--seg-active-bg);
+    color: var(--seg-ink-on);
     font-weight: 550;
     box-shadow: var(--shadow-seg);
   }
@@ -202,7 +202,7 @@
    */
   .ui-seg-badge {
     font-family: var(--font-mono);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     font-variant-numeric: tabular-nums;
     color: var(--ink-3);
   }

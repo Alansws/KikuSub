@@ -182,7 +182,7 @@
     box-shadow: inset 0 0 0 1px var(--well-line);
     color: var(--ink-3);
     font-family: var(--font-mono);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     line-height: 1;

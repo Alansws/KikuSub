@@ -3,7 +3,7 @@
    * 日志与诊断：紧凑 InsetGroup 面板 + MacButton 操作条 + 可折叠原文。
    */
   import Icon from '../../Icon.svelte';
-  import { InsetGroup, MacButton } from '../../ui';
+  import { InlineNotice, InsetGroup, MacButton } from '../../ui';
   import {
     cleanOldLogs,
     clearAllLogs,
@@ -71,10 +71,9 @@
   </div>
 
   {#if logBig}
-    <div class="log-warn">
-      <Icon name="warn" size={12} />
+    <InlineNotice tone="warn" class="log-warn">
       <span>日志已超过 {sizeText(diag?.log_bytes ?? 0)}，可点「清空全部日志」释放空间（不影响字幕和设置）。</span>
-    </div>
+    </InlineNotice>
   {/if}
 
   {#if problems.length}
@@ -151,13 +150,10 @@
     margin-left: auto;
   }
   .log-warn {
-    display: flex;
     align-items: center;
-    gap: 6px;
-    padding: var(--sp-2) var(--sp-4);
+    border-radius: 0;
     border-top: 0.5px solid var(--line-2);
-    background: var(--warn-soft);
-    color: var(--warn);
+    padding: var(--sp-2) var(--sp-4);
     font-size: var(--fs-label);
   }
   .log-problems,
@@ -166,11 +162,12 @@
     padding: var(--sp-3) var(--sp-4);
     border-top: 0.5px solid var(--line-2);
     font-family: var(--font-mono);
-    font-size: 11.5px;
-    line-height: 1.5;
+    font-size: var(--fs-label);
+    line-height: 1.55;
     color: var(--ink-2);
-    white-space: pre-wrap;
-    word-break: break-all;
+    /* 日志按原行显示，长行横向滚动，绝不把 `-> 200` 拆成两行。 */
+    white-space: pre;
+    word-break: normal;
     max-height: 120px;
     overflow: auto;
     user-select: text;

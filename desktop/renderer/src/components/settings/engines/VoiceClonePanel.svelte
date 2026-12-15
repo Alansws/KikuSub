@@ -205,7 +205,7 @@
     border: 1px solid var(--ink-3);
     display: grid;
     place-items: center;
-    font-size: 9.5px;
+    font-size: var(--fs-label);
     line-height: 1;
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;

@@ -200,7 +200,7 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   },
   {
     id: 'view.style',
-    label: '风格校准',
+    label: '风格校准库',
     group: '页面与导航',
     scope: 'view',
     // ⌘0 让 ⌘1..⌘9 + ⌘0 连续；本应用**没有缩放菜单**（lifecycle §3.7.1），
@@ -508,7 +508,7 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   },
   {
     id: 'review.captureStyle',
-    label: '把当前句记入风格校准',
+    label: '把当前句记入风格库',
     group: '核对、标记与收集',
     scope: 'review',
     // 与「记入风格校准」按钮同一个入口（lib/styleMemory.svelte.ts::openStyleCapture）。

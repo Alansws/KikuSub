@@ -355,7 +355,7 @@
     background: var(--warn-soft);
     color: var(--warn);
     font: inherit;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     cursor: default;
   }
   .warn-chip:hover {
@@ -397,7 +397,7 @@
     border-radius: 3px;
     background: var(--accent-soft);
     color: var(--accent-text);
-    font-size: 9px;
+    font-size: var(--fs-label);
     font-weight: 700;
     letter-spacing: 0.02em;
   }
@@ -414,7 +414,7 @@
     color: var(--ink);
   }
   .meta {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
   }

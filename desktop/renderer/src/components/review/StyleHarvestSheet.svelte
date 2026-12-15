@@ -152,7 +152,7 @@
     <div class="foot">
       <span class="hint">
         <Icon name="sparkle" size={10} />
-        已选 {selected} / {total} 条 · 入库后可在「风格校准」页继续置顶 / 备注
+        已选 {selected} / {total} 条 · 入库后可在「风格校准库」页继续置顶 / 备注
       </span>
       <div class="acts">
         <MacButton
@@ -254,7 +254,7 @@
     font-variant-numeric: tabular-nums;
   }
   .pass-detail {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     opacity: 0.82;
   }
   .list {
@@ -328,7 +328,7 @@
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
   }
   .acts {

@@ -551,14 +551,14 @@
     gap: 5px;
     overflow: hidden;
     white-space: nowrap;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     line-height: 14px;
     color: var(--ink-3);
   }
   /* 「当前稿 / 另一引擎」是角色，引擎名是值：角色加粗一点，值可以截断 */
   .so-role {
     flex: 0 0 auto;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     font-weight: 600;
     color: var(--ink-2);
   }

@@ -654,7 +654,7 @@ export async function saveStyleCapture(): Promise<boolean> {
     }
   }
   styleMemory.captureOpen = false;
-  toast(saved.action === 'updated' ? '已更新已有样本' : '已记入风格校准库');
+  toast(saved.action === 'updated' ? '已更新已有样本' : '已记入风格库');
   return true;
 }
 

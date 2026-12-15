@@ -812,7 +812,7 @@
   }
   .kbd {
     font-family: var(--font-mono);
-    font-size: 10px;
+    font-size: var(--fs-label);
     font-weight: 600;
     padding: 0 var(--sp-1);
     height: 15px;

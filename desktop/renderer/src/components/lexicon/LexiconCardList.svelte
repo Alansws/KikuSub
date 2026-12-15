@@ -29,6 +29,7 @@
   }
 </script>
 
+<div class="lex-list" class:selecting={lexicon.selecting}>
 <div class="list-head">
   {#if lexicon.selecting}
     <CheckBox
@@ -123,23 +124,34 @@
     </div>
   {/each}
 </div>
+</div>
 
 <style>
   .list-head,
   .row {
     display: grid;
-    grid-template-columns: 34px minmax(170px, 1.25fr) minmax(110px, 0.8fr) minmax(180px, 1.4fr) minmax(110px, 0.7fr) minmax(150px, 0.8fr);
+    /* 非多选态没有勾选列：列数必须真的少一列，否则首列会被挤进 34px 里折成竖排。 */
+    grid-template-columns:
+      minmax(170px, 1.25fr) minmax(110px, 0.8fr) minmax(180px, 1.4fr)
+      minmax(110px, 0.7fr) minmax(150px, 0.8fr);
     align-items: center;
     gap: var(--sp-3);
     padding: var(--sp-2) var(--sp-3);
+  }
+  .lex-list.selecting .list-head,
+  .lex-list.selecting .row {
+    grid-template-columns:
+      34px minmax(170px, 1.25fr) minmax(110px, 0.8fr) minmax(180px, 1.4fr)
+      minmax(110px, 0.7fr) minmax(150px, 0.8fr);
   }
   .list-head {
     font-size: var(--fs-label);
     color: var(--ink-3);
     padding-bottom: var(--sp-1);
   }
-  .list-head:not(:has([role="checkbox"])) {
-    grid-template-columns: 0 minmax(170px, 1.25fr) minmax(110px, 0.8fr) minmax(180px, 1.4fr) minmax(110px, 0.7fr) minmax(150px, 0.8fr);
+  .list-head > span {
+    min-width: 0;
+    white-space: nowrap;
   }
   .rows {
     display: flex;
@@ -166,20 +178,25 @@
     align-items: center;
     gap: var(--sp-1);
     min-width: 0;
-    overflow-wrap: anywhere;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .r-term.masked {
     color: var(--ink-3);
+    letter-spacing: 0.08em;
   }
   .encounter-meta {
-    font-size: 11px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
     white-space: nowrap;
   }
   .r-romaji {
     font-size: var(--fs-mono);
     color: var(--ink-3);
-    overflow-wrap: anywhere;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .r-meaning {
     appearance: none;
@@ -263,11 +280,11 @@
   @media (max-width: 1080px) {
     .list-head,
     .row {
-      grid-template-columns: 34px minmax(130px, 1.2fr) minmax(90px, 0.8fr) minmax(120px, 1.2fr) minmax(80px, 0.6fr);
+      grid-template-columns: minmax(130px, 1.2fr) minmax(140px, 1.4fr) minmax(140px, 0.8fr);
     }
-    .list-head:not(:has(input)),
-    .row {
-      grid-template-columns: 0 minmax(130px, 1.2fr) minmax(90px, 0.8fr) minmax(120px, 1.2fr) minmax(80px, 0.6fr);
+    .lex-list.selecting .list-head,
+    .lex-list.selecting .row {
+      grid-template-columns: 34px minmax(130px, 1.2fr) minmax(140px, 1.4fr) minmax(140px, 0.8fr);
     }
     .r-tags,
     .col-tags,

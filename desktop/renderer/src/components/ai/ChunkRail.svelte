@@ -216,10 +216,10 @@
   }
   .pill-count {
     color: var(--ink-3);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
   }
   .pill-mark {
-    font-size: 10px;
+    font-size: var(--fs-label);
     line-height: 1;
     color: var(--success);
   }

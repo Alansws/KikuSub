@@ -194,7 +194,7 @@
   }
   .lookup-count {
     font-family: var(--font-mono);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     font-weight: 400;
     color: var(--ink-3);
   }
@@ -284,7 +284,7 @@
     color: var(--ink);
   }
   .hit-romaji {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
   }
   .hit-meaning {
@@ -308,7 +308,7 @@
     border-top: 0.5px solid var(--line-2);
   }
   .foot-note {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
     overflow: hidden;
     text-overflow: ellipsis;

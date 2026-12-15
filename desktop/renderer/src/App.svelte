@@ -1114,6 +1114,18 @@
     {#if app.toastAction}
       <button type="button" class="toast-act" onclick={runToastAction}>{app.toastAction.label}</button>
     {/if}
+    <button
+      type="button"
+      class="toast-close"
+      aria-label="关闭提示"
+      title="关闭提示"
+      onclick={() => {
+        app.toast = '';
+        app.toastAction = null;
+      }}
+    >
+      <Icon name="close" size={11} />
+    </button>
   </div>
 {/if}
 
@@ -1216,27 +1228,45 @@
   .toast {
     animation: toastIn 180ms var(--ease) both;
     position: fixed;
-    left: 50%;
-    bottom: 44px;
-    transform: translateX(-50%);
+    right: var(--sp-4);
+    bottom: calc(var(--statusbar-h) + 12px);
     background: var(--hud-bg);
     border: 1px solid var(--hud-border);
     backdrop-filter: var(--hud-blur);
     -webkit-backdrop-filter: var(--hud-blur);
     color: var(--hud-ink);
     font-size: 12.5px;
-    padding: var(--sp-2) 14px;
-    border-radius: var(--rad-pill);
+    line-height: 18px;
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--rad-card);
     box-shadow: var(--hud-shadow);
     z-index: 250;
-    max-width: 70vw;
-    text-align: center;
+    max-width: min(360px, calc(100vw - 32px));
+    text-align: left;
     display: flex;
     align-items: center;
     gap: var(--sp-2);
   }
   .toast-text {
     min-width: 0;
+  }
+  .toast-close {
+    appearance: none;
+    flex: 0 0 auto;
+    width: 20px;
+    height: 20px;
+    margin: -2px -4px -2px 0;
+    border: 0;
+    border-radius: var(--rad-control);
+    background: transparent;
+    color: var(--hud-ink-2);
+    display: grid;
+    place-items: center;
+    cursor: pointer;
+  }
+  .toast-close:hover {
+    background: rgba(255, 255, 255, 0.14);
+    color: var(--hud-ink);
   }
   /* toast 上的动作（「在访达中显示」）：一次性，不占版面。 */
   .toast-act {
@@ -1258,11 +1288,11 @@
   @keyframes toastIn {
     from {
       opacity: 0;
-      transform: translate(-50%, 6px);
+      transform: translateY(6px);
     }
     to {
       opacity: 1;
-      transform: translate(-50%, 0);
+      transform: none;
     }
   }
   .toast.warn {

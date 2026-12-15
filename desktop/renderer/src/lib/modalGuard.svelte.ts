@@ -35,7 +35,7 @@ import { styleMemory } from './styleMemory.svelte';
 export function blockingModalReason(extra = false): string {
   if (extra) return '退出清理';
   if (shortcuts.open) return '键盘快捷键';
-  if (styleMemory.captureOpen) return '记入风格校准';
+  if (styleMemory.captureOpen) return '记入风格库';
   if (styleMemory.editOpen) return '编辑风格样本';
   if (styleMemory.harvestOpen) return '全片收割';
   if (styleMemory.distillOpen) return '提炼风格规则';

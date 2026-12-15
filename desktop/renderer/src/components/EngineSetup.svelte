@@ -540,7 +540,7 @@
     height: 17px;
     padding: 0 5px;
     border-radius: var(--rad-xs);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     line-height: 17px;
     color: var(--ink-3);
     background: var(--well);

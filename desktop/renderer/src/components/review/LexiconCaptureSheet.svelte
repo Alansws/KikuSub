@@ -605,7 +605,7 @@
     margin-top: 3px;
   }
   .lx-picked {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--accent-text);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -823,7 +823,7 @@
     min-width: 0;
   }
   .lx-label {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     letter-spacing: 0.02em;
     color: var(--ink-3);
   }
@@ -895,7 +895,7 @@
     border-radius: var(--rad-pill);
     background: var(--accent-soft);
     color: var(--accent-text);
-    font-size: 10px;
+    font-size: var(--fs-label);
     line-height: 15px;
   }
   .lx-fold-body {
@@ -921,7 +921,7 @@
     width: 100%;
   }
   .lx-foot-hint {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
   }
   .lx-foot-acts {

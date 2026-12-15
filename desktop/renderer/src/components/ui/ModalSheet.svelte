@@ -196,6 +196,9 @@
     min-height: 0;
     overflow-y: auto;
     padding: var(--sp-4) var(--sp-5);
+    /* 底部安全渐隐：内容滚动到底部时不会在 Footer 上沿被硬切成半行。 */
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 10px), transparent 100%);
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 10px), transparent 100%);
   }
 
   .ui-sheet-foot {

@@ -86,7 +86,7 @@ export const UTILITY_ITEMS: NavItem[] = [
   { view: 'lexicon', icon: 'book', label: '个人词库' },
   // 风格校准库：翻译复利飞轮的入口。Wave 3 起占 ⌘0，让 ⌘1..⌘9 + ⌘0 连续
   // （本应用没有缩放菜单，⌘0 不会和「实际大小」抢键，见 lifecycle §3.7.1）。
-  { view: 'style', icon: 'sparkle', label: '风格校准' },
+  { view: 'style', icon: 'sparkle', label: '风格校准库' },
   { view: 'settings', icon: 'gear', label: '设置' },
 ];
 
@@ -103,7 +103,7 @@ const LABELS: Record<View, string> = {
   report: '任务详报',
   settings: '设置',
   lexicon: '个人词库',
-  style: '风格校准',
+  style: '风格校准库',
 };
 
 /** 页面的展示名（标题栏面包屑、空态文案、无障碍名都读它）。 */

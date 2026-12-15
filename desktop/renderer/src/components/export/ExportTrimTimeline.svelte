@@ -1014,7 +1014,7 @@
   }
   .tag {
     font-family: var(--font-mono);
-    font-size: 9.5px;
+    font-size: var(--fs-label);
     font-weight: 700;
     padding: 1px var(--sp-1);
     border-radius: 3px;
@@ -1139,7 +1139,7 @@
     background: transparent;
     color: var(--ink-3);
     font: inherit;
-    font-size: 10px;
+    font-size: var(--fs-label);
     text-align: left;
     overflow: hidden;
     cursor: default;
@@ -1190,7 +1190,7 @@
     border-radius: 4px;
     background: var(--ink);
     color: var(--canvas);
-    font-size: 10px;
+    font-size: var(--fs-label);
     white-space: nowrap;
     pointer-events: none;
   }
@@ -1302,7 +1302,7 @@
     transform: translateX(-50%);
     background: var(--ink);
     color: var(--canvas);
-    font-size: 10px;
+    font-size: var(--fs-label);
     line-height: 14px;
     height: 14px;
     padding: 0 var(--sp-1);

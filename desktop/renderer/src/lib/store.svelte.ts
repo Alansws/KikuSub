@@ -1674,7 +1674,7 @@ function watchJob(initial: JobSnapshot, kind: 'transcribe' | 'proxy' | 'export')
       if (ev.type === 'error') {
         // 质检补录失败不能把该条算成已处理
         app.qaFillId = '';
-        toast(`处理失败：${ev.message || ''}`, 'error');
+        toast(kind === 'transcribe' ? '转写引擎异常中断，详情见任务报告' : `处理失败：${ev.message || ''}`, 'error');
         logEvent('error', 'job-failed', `${kind} ${ev.job?.id ?? ''}`, ev.message);
       }
       if (ev.type === 'cancelled') {

@@ -1000,7 +1000,7 @@
     display: flex;
     flex-direction: column;
     gap: 2px;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
   }
 
@@ -1040,7 +1040,7 @@
   }
 
   .gap-label {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     font-weight: 500;
     color: var(--accent-text);
   }
@@ -1092,7 +1092,7 @@
   }
 
   .section-hint {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1157,7 +1157,7 @@
 
   .ord {
     flex: none;
-    font-size: 10px;
+    font-size: var(--fs-label);
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     padding: 0 var(--sp-1);
@@ -1175,7 +1175,7 @@
 
   .kind {
     color: var(--accent);
-    font-size: 10px;
+    font-size: var(--fs-label);
     width: 12px;
     text-align: center;
     flex: none;
@@ -1197,7 +1197,7 @@
 
   .times {
     flex: none;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
@@ -1225,7 +1225,7 @@
     height: 17px;
     padding: 0 5px;
     border-radius: 4px;
-    font-size: 10px;
+    font-size: var(--fs-label);
     line-height: 17px;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
@@ -1301,7 +1301,7 @@
     border: 1px solid var(--btn-line);
     background: var(--raise);
     color: var(--ink-2);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     font-weight: 500;
     cursor: pointer;
     white-space: nowrap;
@@ -1325,7 +1325,7 @@
     border: 1px solid var(--line);
     background: transparent;
     color: var(--ink-2);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     cursor: pointer;
   }
 
@@ -1452,7 +1452,7 @@
   }
 
   .draft-slot .k {
-    font-size: 10px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
   }
 
@@ -1512,7 +1512,7 @@
 
   kbd {
     font: inherit;
-    font-size: 9.5px;
+    font-size: var(--fs-label);
     padding: 0 3px;
     border-radius: 3px;
     border: 1px solid var(--line);

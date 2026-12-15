@@ -331,7 +331,7 @@
         title="把这一句的「AI 初译 vs 我的终稿」记进风格校准库：下次翻译按你的修法对齐"
       >
         <Icon name="star" size={12} />
-        <span class="ctx-label">记入风格校准</span>
+        <span class="ctx-label">记入风格库</span>
         <span class="ctx-hint">对比三元组</span>
       </button>
       <div class="ctx-sep"></div>

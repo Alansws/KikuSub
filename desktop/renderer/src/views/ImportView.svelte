@@ -81,6 +81,7 @@
   const withoutCurrent = $derived(excludeCurrentProject(recents, currentPath));
   const onlyCurrentLeft = $derived(!withoutCurrent.length && recents.length > 0);
   const visibleRecents = $derived(onlyCurrentLeft ? recents.slice(0, 1) : withoutCurrent);
+  const hasTranslation = $derived(Object.keys(app.translations).length > 0);
 
   /**
    * P1-3：列表视图与画廊视图**共用一份派生结果**。
@@ -502,14 +503,14 @@
               <span aria-hidden="true">·</span>
               <span>{formatDuration(app.media.duration)}</span>
               <span aria-hidden="true">·</span>
-              <span>{app.cues.length} 条字幕</span>
+              <span>{app.cues.length} 条{hasTranslation ? '（含译文）' : ''}</span>
             </div>
           </div>
           <div class="active-ops">
             <MacButton variant="secondary" size="sm" onclick={() => setView('transcribe')}>
               转写
             </MacButton>
-            <MacButton variant="primary" size="sm" onclick={() => setView('review')}>
+            <MacButton variant="secondary" size="sm" onclick={() => setView('review')}>
               继续核对
             </MacButton>
           </div>
@@ -649,7 +650,6 @@
         <div class="gallery">
           {#each visibleRecents as r, index (r.path)}
             {@const meta = recentMetaByPath.get(r.path)}
-            {@const specs = meta?.specs ?? []}
             {@const progressText = meta?.progressText ?? ''}
             {@const bm = meta?.bookmark ?? null}
             {@const missing = meta?.missing === true}
@@ -680,12 +680,7 @@
                 <span class="gcard-body">
                   <span class="gcard-name">{r.name}</span>
                   <span class="gcard-meta">
-                    {formatBytes(r.size)} · {when(r.at)}{specs.length ? ` · ${specs.slice(0, 2).join(' · ')}` : ''}
-                    {#if missing}
-                      · <span class="rb missing">文件已移动</span>
-                    {:else if progressText}
-                      <span class="sr-only rb">{progressText}</span>
-                    {/if}
+                    {formatBytes(r.size)} · {when(r.at)}{progressText ? ` · ${progressText}` : ''}
                   </span>
                   {#if bm}
                     <span class="gcard-resume" title={bm.title}>
@@ -797,7 +792,7 @@
 
   .kbd-hint {
     font-family: var(--font-mono);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     padding: 1px 5px;
     border-radius: var(--rad-xs);
     background: color-mix(in srgb, var(--on-accent) 18%, transparent);
@@ -1059,7 +1054,7 @@
   }
   .rn-missing {
     flex: 0 0 auto;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     line-height: 15px;
     padding: 0 5px;
     border-radius: var(--rad-xs);
@@ -1097,7 +1092,7 @@
   }
   .recent-resume-time {
     font-family: var(--font-mono);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     opacity: 0.85;
   }
   .rb.missing {
@@ -1238,7 +1233,7 @@
     background: rgba(0, 0, 0, 0.62);
     color: #fff;
     font-family: var(--font-mono);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     line-height: 1.5;
     font-variant-numeric: tabular-nums;
   }

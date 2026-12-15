@@ -335,7 +335,7 @@
   }
   .rescue-note {
     flex: 0 0 auto;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--hud-warn);
   }
   .rescue-engines {
@@ -359,7 +359,7 @@
     background: transparent;
     color: var(--hud-ink-2);
     font: inherit;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     font-weight: 500;
     line-height: 1;
     cursor: pointer;
@@ -381,7 +381,7 @@
   }
   .rescue-sec {
     flex: 0 0 auto;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--hud-ink-2);
     font-variant-numeric: tabular-nums;
     font-family: var(--font-mono);
@@ -436,7 +436,7 @@
   .rescue-key {
     flex: 0 0 14px;
     text-align: center;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     font-weight: 600;
     color: var(--hud-ink-2);
     font-family: var(--font-mono);
@@ -480,7 +480,7 @@
   .rescue-more,
   .rescue-quality {
     flex: 0 0 auto;
-    font-size: 10px;
+    font-size: var(--fs-label);
     color: var(--hud-ink-2);
     white-space: nowrap;
   }
@@ -543,7 +543,7 @@
   .rescue-hint {
     flex: 1 1 auto;
     min-width: 0;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--hud-ink-2);
     white-space: nowrap;
     overflow: hidden;
@@ -551,7 +551,7 @@
   }
   .rescue-hint kbd {
     font-family: var(--font-mono);
-    font-size: 10px;
+    font-size: var(--fs-label);
     padding: 0 3px;
     border-radius: 3px;
     border: 1px solid rgba(255, 255, 255, 0.18);

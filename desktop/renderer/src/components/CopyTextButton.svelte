@@ -107,6 +107,6 @@
   }
   .copy.compact {
     height: 21px;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
   }
 </style>

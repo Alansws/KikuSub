@@ -22,6 +22,7 @@
   } from '../../lib/lexicon.svelte';
   import LexiconTagPicker from './LexiconTagPicker.svelte';
   import { filmName } from '../../lib/filmName';
+  import { formatNextReviewLabel } from '../../lib/lexiconReview';
   import { playExampleClip, clipActive } from '../../lib/lexiconAudio.svelte';
   import { app, jumpToCue, setView, tts } from '../../lib/store.svelte';
   import type { LexiconCard, LexiconExample } from '../../lib/lexiconApi';
@@ -202,11 +203,9 @@
           {/each}
         </span>
         <span class="muted">{masteredLabel(Number(card.mastery ?? 0))}</span>
-        {#if Number(card.next_review_at ?? 0) > 0}
-          <span class="muted">
-            下次复习：{new Date(Number(card.next_review_at) * 1000).toLocaleDateString('zh-CN')}
-          </span>
-        {/if}
+        <span class="muted">
+          下次复习：{formatNextReviewLabel(card.next_review_at)}
+        </span>
         {#if (card.encounters ?? 1) >= 2}
           <span class="muted">遇见 {card.encounters} 次</span>
         {/if}

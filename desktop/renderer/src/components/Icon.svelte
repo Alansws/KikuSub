@@ -3,7 +3,7 @@
    * 图标：内联 SVG，模拟 SF Symbols 的线条风格。
    * 零 emoji 是这次改造里收益/成本比最高的一条（见规划 §6）。
    */
-  let { name, size = 15 }: { name: string; size?: number } = $props();
+  let { name, size = 16 }: { name: string; size?: number } = $props();
 
   const STROKE: Record<string, string> = {
     tray: '<path d="M2 9.5V12a1.5 1.5 0 0 0 1.5 1.5h9A1.5 1.5 0 0 0 14 12V9.5"/><path d="M2 9.5h3l1 2h4l1-2h3"/><path d="M8 2v5.5"/><path d="M5.8 5.3 8 7.5l2.2-2.2"/>',
@@ -129,6 +129,7 @@
     pause:
       '<rect x="4" y="3" width="2.6" height="10" rx=".9"/><rect x="9.4" y="3" width="2.6" height="10" rx=".9"/>',
     stop: '<rect x="4" y="4" width="8" height="8" rx="1.6"/>',
+    'star-fill': '<path d="M8 1.9l1.75 3.72 4.05.52-2.98 2.83.76 4.02L8 10.98l-3.58 2.01.76-4.02L2.2 6.14l4.05-.52z"/>',
   };
 </script>
 
@@ -143,7 +144,7 @@
     height={size}
     fill="none"
     stroke="currentColor"
-    stroke-width="1.4"
+    stroke-width="1.5"
     stroke-linecap="round"
     stroke-linejoin="round"
     aria-hidden="true"

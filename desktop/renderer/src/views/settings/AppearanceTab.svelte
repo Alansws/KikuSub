@@ -26,7 +26,6 @@
     APPEARANCE_SHOTS,
     CUE_FONTS,
     PALETTES,
-    appearanceName,
     cueFontName,
     paletteName,
     type ThemeId,
@@ -41,7 +40,7 @@
   <SettingsSection
     title="外观"
     caption="默认跟随系统：白天是日间校样，入夜自动切夜间配音间。需要在长时间夜间工作时锁定深色，才用下面的覆盖。"
-    meta={`当前偏好：${appearanceName(appearance.preference)} → ${resolvedName}`}
+    meta={`当前：${resolvedName}`}
   >
     <AppearancePicker
       current={appearance.preference}

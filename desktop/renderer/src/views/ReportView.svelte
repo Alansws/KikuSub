@@ -3,6 +3,7 @@
   import PageHeader from '../components/PageHeader.svelte';
   import { InsetGroup, InsetRow, MacButton } from '../components/ui';
   import { formatDisplayPath } from '../lib/formatPath';
+  import { openSettings } from '../lib/settings/nav.svelte';
   import {
     app,
     exportCues,
@@ -18,6 +19,10 @@
   });
 
   const report = $derived(app.report);
+  /** 最近一次转写失败时，即使磁盘上还有旧报告，任务报告也只讲这次失败。 */
+  const failedJob = $derived(
+    app.job && app.job.kind === 'transcribe' && app.job.status === 'error' ? app.job : null,
+  );
   const q = $derived(report?.quality);
   const reviewSource = $derived(app.reviewSource);
   const sourceMismatch = $derived.by(() => {
@@ -94,7 +99,33 @@
 
 <div class="report-wrap">
   <div class="report-col">
-    {#if !report}
+    {#if failedJob}
+      <PageHeader
+        title="转写任务报告"
+        subtitle={`${app.media?.name ?? ''} · 本次任务未完成`}
+      >
+        <MacButton variant="secondary" size="sm" onclick={() => setView('transcribe')}>
+          回到转写页
+        </MacButton>
+      </PageHeader>
+      <div class="banner">
+        <Icon name="warn" size={12} />
+        <span>转写引擎异常中断。技术详情只留在报告与日志里，方便排查或反馈时复制。</span>
+      </div>
+      <InsetGroup title="失败详情" description="完整日志可在「环境与诊断」查看">
+        <div class="failure-body">
+          <pre class="failure-code" data-report-error>{failedJob.error || '未记录错误信息'}</pre>
+          <div class="failure-actions">
+            <MacButton variant="secondary" size="sm" onclick={() => openSettings('env')}>
+              <Icon name="doc" size={11} />查看日志
+            </MacButton>
+            <MacButton variant="secondary" size="sm" onclick={() => setView('transcribe')}>
+              <Icon name="refresh" size={11} />回到转写页重试
+            </MacButton>
+          </div>
+        </div>
+      </InsetGroup>
+    {:else if !report}
       <div class="report-empty">
         <span class="empty-ico"><Icon name="report" size={22} /></span>
         <div class="empty-title">还没有任务报告</div>
@@ -614,5 +645,31 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     max-width: 420px;
+  }
+  .failure-body {
+    padding: var(--sp-3) var(--sp-4);
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+  }
+  .failure-code {
+    margin: 0;
+    padding: var(--sp-3);
+    border-radius: var(--rad-control);
+    background: var(--well);
+    font-family: var(--font-mono);
+    font-size: var(--fs-label);
+    line-height: 1.55;
+    color: var(--ink-2);
+    white-space: pre-wrap;
+    word-break: break-word;
+    user-select: text;
+    max-height: 260px;
+    overflow: auto;
+  }
+  .failure-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
   }
 </style>

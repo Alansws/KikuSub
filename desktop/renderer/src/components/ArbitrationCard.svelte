@@ -390,7 +390,7 @@
   }
   .arb-head b {
     flex: 0 0 auto;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     line-height: 14px;
     font-weight: 600;
     color: var(--accent-hover);
@@ -431,7 +431,7 @@
   }
   .arb-hint-label {
     flex: 0 0 auto;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     font-weight: 600;
     color: var(--ink-3);
   }
@@ -462,7 +462,7 @@
     gap: var(--sp-2);
     padding: 2px 0 2px;
     border-top: 1px dashed var(--line-2);
-    font-size: 10px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
   }
   .arb-hint:focus-within .arb-hint-foot {

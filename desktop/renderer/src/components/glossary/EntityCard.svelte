@@ -284,7 +284,7 @@
     border-radius: var(--rad-pill);
     background: transparent;
     color: var(--ink-3);
-    font-size: 10px;
+    font-size: var(--fs-label);
     font-family: var(--font-mono);
     letter-spacing: 0.02em;
     cursor: pointer;

@@ -64,7 +64,7 @@
 
 <ModalSheet
   bind:open={styleMemory.captureOpen}
-  title="记入风格校准"
+  title="记入风格库"
   subtitle="AI 初译 vs 我的终稿 · 下次翻译会按「✓ 理想」对齐"
   width={620}
   onclose={() => (styleMemory.captureOpen = false)}
@@ -154,7 +154,7 @@
             styleMemory.saving}
           onclick={() => void save()}
         >
-          收进风格库
+          记入风格库
         </MacButton>
       </div>
     </div>
@@ -183,12 +183,12 @@
     display: inline-flex;
     align-items: baseline;
     gap: 6px;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
     letter-spacing: 0.02em;
   }
   .lb-hint {
-    font-size: 10px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
     opacity: 0.72;
   }
@@ -223,7 +223,7 @@
     font-size: 14px;
   }
   .bad {
-    color: var(--danger);
+    color: var(--ink);
   }
   .good {
     color: var(--ink);
@@ -245,7 +245,7 @@
     align-items: center;
     gap: 5px;
     margin: 0;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     line-height: 1.5;
     color: var(--warn);
   }
@@ -260,7 +260,7 @@
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
   }
   .acts {

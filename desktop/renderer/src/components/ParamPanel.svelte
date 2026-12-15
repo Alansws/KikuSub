@@ -343,7 +343,7 @@
 
   .scope-tag {
     font-style: normal;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
     margin-left: var(--sp-1);
   }

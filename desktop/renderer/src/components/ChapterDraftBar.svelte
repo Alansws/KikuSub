@@ -233,7 +233,7 @@
   }
   kbd {
     font: inherit;
-    font-size: 9.5px;
+    font-size: var(--fs-label);
     margin-left: 2px;
     padding: 0 3px;
     border-radius: 3px;

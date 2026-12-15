@@ -350,13 +350,13 @@
             onclick={() => openStyleCapture()}
             title="把「AI 初译 vs 你改后的译文」记进风格校准库：下次翻译按你的修法对齐"
           >
-            记入风格校准
+            记入风格库
           </MacButton>
         {:else}
           <!-- 纯图标动作 → `IconButton`（`label` 必填，自动出 aria-label + title）。 -->
           <IconButton
             class="style-star"
-            label="记入风格校准"
+            label="记入风格库"
             hint="这句没有 AI 初译也可以先收一条，⌘↵ 提交"
             onclick={() => openStyleCapture()}
             data-style-capture
@@ -740,7 +740,7 @@
   }
   .metric-pill {
     font-family: var(--font-mono);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     line-height: 16px;
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
@@ -762,7 +762,7 @@
     border: 1px solid color-mix(in srgb, var(--warn) 36%, transparent);
     background: var(--warn-soft);
     color: var(--warn);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     font-weight: 500;
     line-height: 16px;
     white-space: nowrap;

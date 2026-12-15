@@ -110,7 +110,7 @@
           {/if}
         </div>
         <div class="rail-actions">
-          <MacButton variant="primary" size="sm" onclick={() => setView('review')} disabled={running}>
+          <MacButton variant="secondary" size="sm" onclick={() => setView('review')} disabled={running}>
             <Icon name="listcheck" size={11} />去核对台
           </MacButton>
         </div>

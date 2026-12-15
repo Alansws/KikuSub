@@ -446,7 +446,7 @@
     border-radius: var(--rad-xs);
     background: var(--well);
     color: var(--ink-2);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     letter-spacing: 0.02em;
   }
   .warn-text {

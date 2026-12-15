@@ -380,7 +380,7 @@
     color: var(--ink-2);
     border-radius: var(--rad-sm);
     padding: 2px 7px;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     line-height: 1.4;
     cursor: pointer;
     font-variant-numeric: tabular-nums;
@@ -401,7 +401,7 @@
     font-weight: 600;
   }
   .ch-tag {
-    font-size: 10px;
+    font-size: var(--fs-label);
     padding: 1px 5px;
     border-radius: 4px;
     background: var(--accent-soft);
@@ -412,7 +412,7 @@
     white-space: nowrap;
   }
   .ocr-tag {
-    font-size: 10px;
+    font-size: var(--fs-label);
     font-weight: 500;
     padding: 1px 5px;
     border-radius: 4px;
@@ -528,7 +528,7 @@
     color: var(--ink);
   }
   .dur {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     font-variant-numeric: tabular-nums;
     color: var(--ink-3);
     background: var(--fill);
@@ -536,7 +536,7 @@
     border-radius: 4px;
   }
   .between {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--accent);
     min-width: 0;
     overflow: hidden;
@@ -561,7 +561,7 @@
     margin-top: 2px;
   }
   .chip {
-    font-size: 10px;
+    font-size: var(--fs-label);
     line-height: 1.3;
     padding: 1px 5px;
     border-radius: 4px;

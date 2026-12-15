@@ -474,7 +474,7 @@
   .sc-rail-n {
     margin-left: auto;
     font-family: var(--font-mono);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
   }
@@ -550,7 +550,7 @@
     border-radius: var(--rad-pill);
     background: var(--accent-soft);
     color: var(--accent-text);
-    font-size: 10px;
+    font-size: var(--fs-label);
     line-height: 15px;
     letter-spacing: 0.02em;
   }

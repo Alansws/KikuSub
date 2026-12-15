@@ -294,7 +294,7 @@
   }
   .act-undo {
     color: var(--ink-3);
-    font-size: 10px;
+    font-size: var(--fs-label);
     flex: 0 0 auto;
   }
   .act-progress {
@@ -345,7 +345,7 @@
     border-radius: var(--rad-pill);
     background: var(--accent);
     color: var(--on-accent);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     display: grid;

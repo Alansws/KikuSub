@@ -1130,8 +1130,11 @@ import { estimateState } from '../lib/estimateState.svelte';
   }
   .inspector-head {
     padding: var(--sp-3) var(--sp-3) var(--sp-2);
-    border-bottom: 0.5px solid var(--line-2);
+    border-bottom: 1px solid var(--line);
+    background: var(--bg-inspector);
     flex: 0 0 auto;
+    position: relative;
+    z-index: 1;
   }
   .inspector-body {
     flex: 1 1 auto;
@@ -1142,6 +1145,9 @@ import { estimateState } from '../lib/estimateState.svelte';
     flex-direction: column;
     /* 16px：分组标题是 11.5px 灰字，12px 的组间距会让它像「浮在两块卡片的缝里」。 */
     gap: var(--sp-4);
+    /* 滚动内容从顶部出去时淡出，不再在页签下方硬切出半行字。 */
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 10px);
+    mask-image: linear-gradient(to bottom, transparent 0, #000 10px);
   }
   .inspector-foot {
     flex: 0 0 auto;

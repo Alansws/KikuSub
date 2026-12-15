@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import Icon from '../components/Icon.svelte';
-  import { InfoTooltip, InsetGroup, InsetRow, MacButton } from '../components/ui';
+  import { InfoTooltip, InlineNotice, InsetGroup, InsetRow, MacButton } from '../components/ui';
   import { copyPromptTemplateForCategory } from '../lib/aiWorkspace.svelte';
   import {
     createPromptTemplate,
@@ -282,10 +282,10 @@
     <div class="master-head">
       <div class="master-titles">
         <h1 class="master-title">提示词库</h1>
-        <span class="cue-count">{app.cues.length} 条字幕</span>
+        <span class="cue-count">{prompts.items.length} 个模板</span>
       </div>
       <MacButton
-        variant="primary"
+        variant="secondary"
         size="sm"
         onclick={() => beginEdit('__new__')}
         disabled={Boolean(editingId)}
@@ -360,10 +360,9 @@
   <!-- 右侧 Detail 详情与编辑器 -->
   <section class="detail" aria-label="模板详情">
     {#if prompts.error}
-      <div class="err-bar">
-        <Icon name="warn" size={12} />
+      <InlineNotice tone="danger" class="err-bar">
         <span>{prompts.error}</span>
-      </div>
+      </InlineNotice>
     {/if}
 
     {#if isNew || editingItem}
@@ -641,7 +640,7 @@
   }
   .cat-count {
     font-family: var(--font-mono);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     font-variant-numeric: tabular-nums;
     opacity: 0.8;
   }
@@ -699,7 +698,7 @@
 
   .badge {
     flex: 0 0 auto;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     line-height: 16px;
     padding: 0 6px;
     border-radius: var(--rad-pill);
@@ -723,12 +722,9 @@
     background: var(--canvas);
   }
   .err-bar {
-    display: flex;
     align-items: center;
-    gap: 6px;
+    border-radius: 0;
     padding: var(--sp-2) var(--sp-5);
-    background: var(--danger-soft);
-    color: var(--danger);
     font-size: 12px;
   }
 

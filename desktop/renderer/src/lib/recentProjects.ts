@@ -40,8 +40,11 @@ export function formatRecentProgress(
   const parts: string[] = [];
   if (!status.exists) parts.push('文件已移动');
   if (status.draft_count > 0) {
-    parts.push(`${status.draft_count} 条`);
-    if (status.translation_langs.length > 0) parts.push('含译文');
+    parts.push(
+      status.translation_langs.length > 0
+        ? `${status.draft_count} 条（含译文）`
+        : `${status.draft_count} 条`,
+    );
   }
   if (status.alt_exists) parts.push('双引擎');
   if (status.chapter_count > 0) parts.push(`${status.chapter_count} 章节`);

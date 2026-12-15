@@ -395,6 +395,7 @@
   }
 
   function openPasteSheet() {
+    ai.pasteError = '';
     ai.pasteOpen = true;
   }
 
@@ -518,7 +519,7 @@
         <option value="">
           {styleMemory.examples.length
             ? `风格：自动（${styleMemory.profiles.find((p) => p.id === (styleMemory.active || 'default'))?.name ?? '通用默认'}）`
-            : '风格：库里还没有样本'}
+            : '风格：默认'}
         </option>
         <option value={STYLE_OFF}>风格：关闭</option>
         {#each styleMemory.profiles as profile (profile.id)}
@@ -547,7 +548,7 @@
               ? '由随包 Agent 技能写出的提案文件'
               : '在本机「API 生成」里调用模型得到的结果'}
         >{aiEntryLabel()}</span>
-        {#if ai.proposal.model && ai.proposal.model !== 'manual-paste'}
+        {#if ai.proposal.model && ai.proposal.model !== 'manual-paste' && ai.proposal.entry !== 'skill'}
           <span class="aiw-mono">{ai.proposal.model}</span>
         {/if}
       </div>
@@ -901,6 +902,8 @@
     replaceWarning={hasProposal}
     showFlattenNewlines={!isGapMode}
     bind:flattenNewlines={ai.flattenNewlines}
+    error={ai.pasteError}
+    onValueChange={() => (ai.pasteError = '')}
     onParse={parsePaste}
     onImportFile={isGapMode ? undefined : importAiProposal}
   />
@@ -1000,7 +1003,7 @@
   }
   .idx {
     font-family: var(--font-mono);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     line-height: 14px;
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
@@ -1023,9 +1026,14 @@
     border: 1px solid transparent;
     transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
   }
-  .row.changed .right {
-    background: var(--accent-soft);
-    border-color: var(--accent-line);
+  .right:hover {
+    border-color: var(--line);
+    background: var(--row-hover);
+  }
+  .right:focus-within {
+    border-color: var(--accent-ui);
+    background: var(--input-bg);
+    box-shadow: 0 0 0 2px var(--accent-soft);
   }
   .row.changed .left {
     color: var(--ink);
@@ -1039,7 +1047,7 @@
     padding: 3px 5px;
     border-radius: var(--rad-xs);
     border: 1px solid var(--accent);
-    background: var(--well-focus);
+    background: var(--input-bg);
     color: var(--ink);
     outline: none;
   }
@@ -1093,7 +1101,7 @@
   .align-tag {
     margin-top: 2px;
     align-self: flex-start;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     line-height: 15px;
     padding: 0 5px;
     border-radius: var(--rad-xs);

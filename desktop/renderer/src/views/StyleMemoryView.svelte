@@ -281,7 +281,7 @@
         重做
       </MacButton>
       {#if app.cues.length}
-        <MacButton size="sm" data-sty-harvest title="从当前影片收割 AI 初译与终稿的差异句" onclick={() => void openStyleHarvest()}>
+        <MacButton size="sm" variant="primary" data-sty-harvest title="从当前影片收割 AI 初译与终稿的差异句" onclick={() => void openStyleHarvest()}>
           <Icon name="sparkle" size={11} />
           从本片收割
         </MacButton>
@@ -292,6 +292,7 @@
       </MacButton>
       <MacButton
         size="sm"
+        variant={app.cues.length ? 'secondary' : 'primary'}
         data-sty-distill
         title="把样本打包成蒸馏提示词，交给更强的模型升级翻译 V2"
         onclick={() => void openStyleDistill()}
@@ -429,10 +430,10 @@
         aria-pressed={styleMemory.quick.pinned}
         onclick={() => (styleMemory.quick.pinned = !styleMemory.quick.pinned)}
       >
-        <Icon name="star" size={12} />
+        <Icon name={styleMemory.quick.pinned ? 'star-fill' : 'star'} size={12} />
       </button>
       <MacButton
-        variant="primary"
+        variant="secondary"
         size="md"
         data-sty-quick-add
         disabled={!styleMemory.quick.jp.trim() || !styleMemory.quick.good_zh.trim() || styleMemory.saving}
@@ -519,7 +520,7 @@
       title="把当前列表复制成「原文；AI 初译；我的理想译文」（发给外部 AI 挑选后可粘回「粘贴导入」）"
       onclick={() => void copyVisibleExamples()}
     >
-      <Icon name="copy" size={11} />
+      <Icon name="copy" size={13} />
       复制列表
     </MacButton>
     <span class="count">{examples.length} / {allActive.length}</span>
@@ -535,7 +536,7 @@
         title="复制已选（三列文本，可发给外部 AI）"
         onclick={() => void copySelectedExamples()}
       >
-        <Icon name="copy" size={11} />
+        <Icon name="copy" size={13} />
         复制
       </MacButton>
       <MacButton
@@ -576,7 +577,7 @@
         title="删除已选（一次确认，一步撤销）"
         onclick={() => void removeSelected()}
       >
-        <Icon name="trash" size={11} />
+        <Icon name="trash" size={13} />
         删除
       </MacButton>
       <MacButton size="sm" variant="ghost" onclick={clearStyleSelect}>取消选择</MacButton>
@@ -649,7 +650,7 @@
                 aria-label={pinLabel(row)}
                 onclick={() => void toggleStylePinned(row)}
               >
-                <Icon name="star" size={11} />
+                <Icon name={row.pinned ? 'star-fill' : 'star'} size={13} />
               </button>
               <button
                 type="button"
@@ -659,7 +660,7 @@
                 aria-label="编辑这条样本"
                 onclick={() => openStyleEdit(row)}
               >
-                <Icon name="pencil" size={11} />
+                <Icon name="pencil" size={13} />
               </button>
               <button
                 type="button"
@@ -669,7 +670,7 @@
                 aria-label="复制三列"
                 onclick={() => void copyStyleEntry(row)}
               >
-                <Icon name="copy" size={11} />
+                <Icon name="copy" size={13} />
               </button>
               <button
                 type="button"
@@ -679,7 +680,7 @@
                 aria-label="删除这条样本"
                 onclick={() => void removeExample(row)}
               >
-                <Icon name="trash" size={11} />
+                <Icon name="trash" size={13} />
               </button>
             </div>
             <div class="meta">
@@ -696,7 +697,7 @@
     <div class="prefs-wrap">
       <InsetGroup
         title="高频词译法偏好"
-        description="按假名折叠后子串命中即注入提示词：`我慢汁 → 前列腺液（不用：先走汁）`，比整句示范更省 token。"
+        description="按假名折叠后子串命中即注入提示词：`我慢汁 → 前列腺液（不用：先走汁）`，比整句示范更省篇幅。"
       >
         <button
           type="button"
@@ -1025,7 +1026,7 @@
     box-shadow: 0 0 0 3px var(--accent-soft);
   }
   .qf-label {
-    font-size: 10px;
+    font-size: var(--fs-label);
     letter-spacing: 0.02em;
     color: var(--ink-3);
   }
@@ -1068,7 +1069,7 @@
     align-items: center;
     gap: 5px;
     margin: 0;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     line-height: 1.4;
     color: var(--warn);
   }
@@ -1102,7 +1103,7 @@
     align-items: center;
     gap: var(--sp-1);
     margin: 0;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     line-height: 1.4;
     color: var(--warn);
   }
@@ -1182,7 +1183,7 @@
   .count {
     margin-left: auto;
     font-family: var(--font-mono);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
   }
@@ -1213,7 +1214,7 @@
     padding: var(--sp-2) var(--sp-3);
   }
   .row-head {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     letter-spacing: 0.02em;
     color: var(--ink-3);
     border-bottom: 0.5px solid var(--line-2);
@@ -1259,14 +1260,11 @@
     display: block;
     margin-top: 2px;
     font-family: var(--font-mono);
-    font-size: 9.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
   }
   .cell.bad {
-    color: var(--danger);
-    text-decoration: line-through;
-    text-decoration-thickness: 1px;
-    opacity: 0.84;
+    color: color-mix(in srgb, var(--danger) 62%, var(--ink-2));
   }
   .cell.good {
     color: var(--ink-2);
@@ -1274,7 +1272,7 @@
   .reason {
     display: block;
     margin-top: 2px;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
   }
   .acts {
@@ -1306,7 +1304,7 @@
     border-radius: var(--rad-pill);
     background: var(--fill);
     color: var(--ink-3);
-    font-size: 10px;
+    font-size: var(--fs-label);
     line-height: 16px;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -1320,8 +1318,8 @@
     appearance: none;
     border: 0;
     background: transparent;
-    width: 22px;
-    height: 22px;
+    width: 24px;
+    height: 24px;
     border-radius: 5px;
     display: grid;
     place-items: center;
@@ -1373,7 +1371,7 @@
     border-radius: var(--rad-pill);
     background: var(--fill);
     font-family: var(--font-mono);
-    font-size: 10px;
+    font-size: var(--fs-label);
     line-height: 15px;
   }
   .prefs-body {
@@ -1405,7 +1403,7 @@
     color: var(--ink-2);
   }
   .pref-avoid {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
     margin-left: auto;
   }
@@ -1492,7 +1490,7 @@
     font-size: 13.5px;
   }
   .in.bad {
-    color: var(--danger);
+    color: var(--ink);
   }
   .cols {
     display: grid;
@@ -1506,7 +1504,7 @@
     min-width: 0;
   }
   .lb {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
     letter-spacing: 0.02em;
   }
@@ -1554,11 +1552,11 @@
   .import-hint {
     flex: 1;
     min-width: 0;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
   }
   .hint {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
   }
   .acts2 {

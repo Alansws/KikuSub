@@ -120,6 +120,7 @@
   } = $props();
 
   let rowsNode = $state<HTMLDivElement | null>(null);
+  let scrolled = $state(false);
   let findNode = $state<HTMLInputElement | null>(null);
 
   /** 正在导出片段的那一句（`-1` = 空闲）：导出中把行内按钮禁用，避免重复落盘。 */
@@ -301,7 +302,11 @@
   <div
     class="rows"
     bind:this={rowsNode}
-    onscroll={(e) => onscroll(e.currentTarget.scrollTop)}
+    class:scrolled
+    onscroll={(e) => {
+      scrolled = e.currentTarget.scrollTop > 0;
+      onscroll(e.currentTarget.scrollTop);
+    }}
   >
     {#if !view.rows.length && view.total === 0}
       <div class="empty-rows">还没有字幕。到「转写」跑一次，或导入 SRT。</div>
@@ -352,7 +357,7 @@
                  （没标记时只是不可见）：否则有旗的行会把序号挤左 14px，
                  整张表的句号列就歪成锯齿了。 -->
             <span class="cue-flag" class:on={flagged} title={flagged ? '人工标记「待回听 / 低把握」' : ''}>
-              {#if flagged}<Icon name="flag" size={10} />{/if}
+              {#if flagged}<Icon name="flag" size={12} />{/if}
             </span>
           </div>
           <div class="c-t">{tcShort(cue.start)}</div>
@@ -445,7 +450,7 @@
               aria-label={flagged ? '取消疑难标记' : '标记为疑难句'}
               aria-pressed={flagged}
             >
-              <Icon name="flag" size={10} />
+              <Icon name="flag" size={12} />
             </button>
             <button
               class="row-btn row-clip-btn"
@@ -457,7 +462,7 @@
               title="导出这一句的音频片段（无损 WAV，前后各留 0.5 秒）"
               aria-label="导出这一句的音频片段"
             >
-              <Icon name="export" size={10} />
+              <Icon name="export" size={12} />
             </button>
             <button
               class="row-btn"
@@ -468,7 +473,7 @@
               title="试听此句"
               aria-label="试听此句"
             >
-              <Icon name="play" size={10} />
+              <Icon name="play" size={12} />
             </button>
             <button
               class="row-btn"
@@ -480,7 +485,7 @@
               title="单独重转此句（只替换这一条）"
               aria-label="单独重转此句"
             >
-              <Icon name="wave" size={10} />
+              <Icon name="wave" size={12} />
             </button>
           </div>
         </div>
@@ -527,6 +532,8 @@
     position: relative;
     height: 28px;
     flex: 0 0 28px;
+    background: var(--surface);
+    z-index: 2;
     font-size: var(--fs-label);
     line-height: 16px;
     font-weight: 500;
@@ -564,6 +571,11 @@
     mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent 100%);
     -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent 100%);
   }
+  /* 已经滚离顶部时，第一行被视口裁到的上沿淡出，而不是硬切成半截字。 */
+  .rows.scrolled {
+    mask-image: linear-gradient(to bottom, transparent 0, #000 10px, #000 calc(100% - 18px), transparent 100%);
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 10px, #000 calc(100% - 18px), transparent 100%);
+  }
 
   /* ---------------- 页边（签名动作） ---------------- */
   /* 44px 不是缩进，是**页边**：右缘一条 1px 线把它和正文分开，像台本纸印好的那一列。
@@ -587,7 +599,7 @@
     color: var(--ink-3);
   }
   .cue-margin.active {
-    color: var(--danger);
+    color: var(--accent-text);
   }
   .cue-margin.active::before {
     content: '';
@@ -596,7 +608,7 @@
     top: 0;
     bottom: 0;
     width: 2px;
-    background: var(--danger);
+    background: var(--accent-ui);
   }
 
   /* 疑难标记：页边里固定的一格，装一枚 10px 小旗（人工「待回听」）。
@@ -674,7 +686,7 @@
     font-family: var(--font-mono);
   }
   .cue-margin.active .c-idx {
-    color: var(--danger);
+    color: var(--accent-text);
     font-weight: 600;
   }
   .c-t {
@@ -776,8 +788,8 @@
     border: 0;
     background: transparent;
     color: var(--ink-3);
-    width: 18px;
-    height: 19px;
+    width: 20px;
+    height: 20px;
     border-radius: 4px;
     display: grid;
     place-items: center;

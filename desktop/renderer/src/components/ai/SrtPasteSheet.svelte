@@ -17,6 +17,7 @@
     flattenNewlines = $bindable(true),
     acceptExt = '.srt',
     hint = '',
+    error = '',
     onParse,
     onImportFile = undefined,
     onclose = undefined,
@@ -36,6 +37,7 @@
     flattenNewlines?: boolean;
     acceptExt?: '.srt' | '.json';
     hint?: string;
+    error?: string;
     onParse: () => void | Promise<void>;
     onImportFile?: () => void | Promise<void>;
     onclose?: () => void;
@@ -61,6 +63,23 @@
     }
     return trimmed.split(/\r?\n\s*\r?\n/).filter((b) => b.includes('-->')).length;
   });
+
+  /** 本地能直接看出的无效输入：按钮置灰并在其上方说明原因，不再静默无反应。 */
+  const invalidReason = $derived.by(() => {
+    const trimmed = value.trim();
+    if (!trimmed) return '';
+    if (acceptExt === '.json') {
+      try {
+        JSON.parse(trimmed);
+        return '';
+      } catch {
+        return '内容不是有效的 JSON 提案文件';
+      }
+    }
+    if (blockEstimate > 0) return '';
+    return '没有识别到 SRT 时间轴：每条需要一行 00:00:01,000 --> 00:00:02,000';
+  });
+  const shownError = $derived(error || invalidReason);
 
   $effect(() => {
     if (!open) {
@@ -229,24 +248,29 @@
       </div>
 
       <div class="paste-foot-actions">
-        <MacButton
-          variant="secondary"
-          size="md"
-          onclick={() => {
-            open = false;
-            onclose?.();
-          }}
-        >
-          取消
-        </MacButton>
-        <MacButton
-          variant="primary"
-          size="md"
-          disabled={parsing || !value.trim()}
-          onclick={() => void onParse()}
-        >
-          {parsing ? '解析中…' : parseLabel}
-        </MacButton>
+        {#if shownError}
+          <span class="paste-error" role="alert">{shownError}</span>
+        {/if}
+        <div class="paste-foot-btns">
+          <MacButton
+            variant="secondary"
+            size="md"
+            onclick={() => {
+              open = false;
+              onclose?.();
+            }}
+          >
+            取消
+          </MacButton>
+          <MacButton
+            variant="primary"
+            size="md"
+            disabled={parsing || !value.trim() || Boolean(invalidReason)}
+            onclick={() => void onParse()}
+          >
+            {parsing ? '解析中…' : parseLabel}
+          </MacButton>
+        </div>
       </div>
     </div>
   {/snippet}
@@ -363,9 +387,23 @@
   }
 
   .paste-foot-actions {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: var(--sp-1);
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .paste-foot-btns {
     display: inline-flex;
     align-items: center;
     gap: var(--sp-2);
-    flex: 0 0 auto;
+  }
+  .paste-error {
+    max-width: 340px;
+    font-size: var(--fs-label);
+    line-height: 16px;
+    color: var(--danger);
+    text-align: right;
   }
 </style>

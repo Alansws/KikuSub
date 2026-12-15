@@ -49,7 +49,7 @@
     <span class="aiw-applybar-note">原字幕已变动，请重新生成或重新粘贴后再写入</span>
   {:else}
     <span class="aiw-hint">
-      ⌘Z 一次整批退回{changed ? ` · 改动 ${changed}` : ''}{accepted && requireAccepted
+      ⌘Z 一次整批退回{changed ? ` · 改动 ${changed}` : ''}{accepted
         ? ` · 采纳 ${accepted}`
         : ''}
     </span>

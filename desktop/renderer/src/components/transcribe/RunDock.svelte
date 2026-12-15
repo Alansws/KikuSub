@@ -72,10 +72,10 @@
           {#if statusNote}<span class="status-note">{statusNote}</span>{/if}
         </div>
       {:else if state === 'error'}
-        <div class="status err">
+        <div class="status err" title={error}>
           <Icon name="warn" size={12} />
-          <span class="status-text">{statusText || '转写失败'}</span>
-          <span class="status-note err" title={error}>{error}</span>
+          <span class="status-text">{statusText || '转写引擎异常中断'}</span>
+          <span class="status-note err">可在任务报告中查看详情</span>
         </div>
       {/if}
 

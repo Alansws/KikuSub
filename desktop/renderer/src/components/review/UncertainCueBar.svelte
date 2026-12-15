@@ -103,7 +103,7 @@
     background: var(--warn-soft);
     color: var(--warn);
     font: inherit;
-    font-size: 10px;
+    font-size: var(--fs-label);
     font-weight: 600;
     font-variant-numeric: tabular-nums;
     display: inline-flex;

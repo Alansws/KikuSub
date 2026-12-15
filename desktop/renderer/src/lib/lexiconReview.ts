@@ -84,6 +84,20 @@ export function nextReviewAt(mastery: number, grade: ReviewGrade, now: number): 
   return Math.floor(now) + days * 86400;
 }
 
+/**
+ * 把 `next_review_at`（秒级时间戳）格式化成抽屉里的「下次复习」日期。
+ *
+ * 0 / 缺失 / 早于 2000 年的值（旧数据里出现过 epoch 0，直接渲染成 1970/1/1）
+ * 都视为「未安排」——这是「还没排期」，不是 1970 年 1 月 1 日。
+ */
+export function formatNextReviewLabel(value: unknown): string {
+  const ts = Number(value ?? 0);
+  if (!Number.isFinite(ts) || ts <= 0) return '未安排';
+  const date = new Date(ts * 1000);
+  if (Number.isNaN(date.getTime()) || date.getFullYear() < 2000) return '未安排';
+  return date.toLocaleDateString('zh-CN');
+}
+
 /* ---------------------------------------------------------------- 朗读 */
 
 /** 系统里有没有可用的日语音色。 */

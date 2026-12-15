@@ -231,7 +231,7 @@
   }
   .shot-cue {
     font-family: var(--font-cue);
-    font-size: 8px;
+    font-size: var(--fs-label);
     line-height: 1.3;
     color: var(--shot-ink);
     opacity: 0.72;

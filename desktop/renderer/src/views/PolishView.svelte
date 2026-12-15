@@ -298,6 +298,7 @@
   }
 
   function openPasteSheet() {
+    ai.pasteError = '';
     ai.pasteOpen = true;
   }
 
@@ -352,7 +353,7 @@
     const entry = ai.proposal?.entry ?? 'api';
     if (entry === 'manual') return '外部回复';
     if (entry === 'cli') return 'Agent 命令行';
-    if (entry === 'skill') return 'Agent 文件';
+    if (entry === 'skill') return 'Agent 生成';
     return '本机生成';
   });
 
@@ -368,9 +369,11 @@
             ? '由随包 Agent 技能写出的提案文件'
             : '在本机「生成润色建议」里调用模型得到的结果';
     const model =
-      ai.proposal?.model && ai.proposal.model !== 'manual-paste'
-        ? `模型：${ai.proposal.model}`
-        : '模型：未记录';
+      entry === 'skill'
+        ? '来源：随包 Agent'
+        : ai.proposal?.model && ai.proposal.model !== 'manual-paste'
+          ? `模型：${ai.proposal.model}`
+          : '模型：未记录';
     const dup = ai.proposal?.source.digest_b ? '双源：是（B 版参与比对）' : '双源：否';
     return `${statusPillLabel}\n来源：${source}\n${model}\n${dup}`;
   });
@@ -724,12 +727,10 @@
           <span class="ref-head">B · {altEngineLabel()}（参考）</span>
         {/if}
         <span class="final-head">
-          AI 终稿
+          AI 终稿（双击可改）
           <!-- P6-4：失效时表头挂一枚灰标，配合整表降透明，说明勾选为什么点不动。 -->
           {#if invalid}
             <span class="stale-chip" title="源文本已变化，这份建议已失效">已失效</span>
-          {:else}
-            <span class="aiw-hint">双击可改</span>
           {/if}
         </span>
         <span></span>
@@ -887,6 +888,8 @@
     parseLabel={aiBatchActive() ? '解析并回填本批' : '解析成建议'}
     replaceWarning={Boolean(ai.proposal)}
     hint="条数不符整段拒绝 · ⌘Enter 解析"
+    error={ai.pasteError}
+    onValueChange={() => (ai.pasteError = '')}
     onParse={parsePaste}
     onImportFile={importAiProposal}
   />
@@ -927,7 +930,7 @@
     background: var(--fill);
     box-shadow: inset 0 0 0 1px var(--well-line);
     color: var(--ink-3);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     font-weight: 600;
     letter-spacing: 0.01em;
     vertical-align: middle;
@@ -993,9 +996,15 @@
     border: 1px solid transparent;
     transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
   }
-  .aiw-row.changed .final-cell {
-    background: var(--accent-soft);
-    border-color: var(--accent-line);
+  /* 可编辑格默认保持干净白底：蓝底只留给选中/命中，不能让人误以为它被禁用。 */
+  .final-cell:hover {
+    border-color: var(--line);
+    background: var(--row-hover);
+  }
+  .final-cell:focus-within {
+    border-color: var(--accent-ui);
+    background: var(--input-bg);
+    box-shadow: 0 0 0 2px var(--accent-soft);
   }
   .final-cell textarea {
     width: 100%;
@@ -1006,7 +1015,7 @@
     padding: 3px 5px;
     border-radius: var(--rad-xs);
     border: 1px solid var(--accent);
-    background: var(--well-focus);
+    background: var(--input-bg);
     color: var(--ink);
     outline: none;
   }

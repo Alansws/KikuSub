@@ -58,12 +58,13 @@
   }
 </script>
 
-<div class="settings">
-  <div class="set-content">
-    <div class="set-nav-wrap">
-      <SettingsNav {tab} engineCount={engines.length} onchange={select} />
-    </div>
+<div class="settings-shell">
+  <div class="set-nav-wrap">
+    <SettingsNav {tab} engineCount={engines.length} onchange={select} />
+  </div>
 
+  <div class="settings">
+    <div class="set-content">
     {#if tab === 'engines'}
       <div id="set-pane-engines" class="pane" role="tabpanel" aria-labelledby="set-tab-engines">
         <EngineTab />
@@ -90,10 +91,31 @@
     <div class="about">
       KikuSub · 本地优先的日语字幕工作台。所有音视频与模型都在本机处理，不上传。
     </div>
+    </div>
   </div>
 </div>
 
 <style>
+  .settings-shell {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    background: var(--canvas);
+  }
+  /* 页签固定在滚动容器之外：内容再长也不会从页签上方的缝隙露出半截文字。 */
+  .set-nav-wrap {
+    flex: 0 0 auto;
+    padding: var(--sp-2) var(--sp-6);
+    border-bottom: 1px solid var(--line);
+    background: var(--canvas);
+    display: flex;
+    justify-content: center;
+  }
+  .set-nav-wrap > :global(.set-nav) {
+    width: 100%;
+    max-width: 640px;
+  }
   .settings {
     flex: 1;
     min-height: 0;
@@ -111,13 +133,6 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-5);
-  }
-  .set-nav-wrap {
-    position: sticky;
-    top: 0;
-    z-index: 5;
-    padding: var(--sp-1) 0;
-    background: var(--canvas);
   }
   .pane {
     min-width: 0;

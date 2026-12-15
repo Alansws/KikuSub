@@ -3,6 +3,7 @@
   import {
     CheckBox,
     InfoTooltip,
+    InlineNotice,
     InsetGroup,
     InsetRow,
     MacButton,
@@ -453,7 +454,11 @@
         summary={dockSummary}
         detail={plan.hint}
         blocked={plan.blocked}
-        buttonLabel={plan.button}
+        buttonLabel={dockState === 'error'
+          ? transcribeTask.target === 'alt'
+            ? '重试生成第二版'
+            : '重试转写'
+          : plan.button}
         disabled={!app.media || !app.connected || !hasEnabledEngine}
         state={dockState}
         {pct}
@@ -468,12 +473,21 @@
         onreveal={revealSaved}
       >
         {#snippet extraActions()}
+          {#if dockState === 'error'}
+            <MacButton variant="ghost" size="sm" onclick={() => openSettings('env')} title="打开环境与诊断查看日志">
+              <Icon name="doc" size={11} />查看日志
+            </MacButton>
+          {/if}
           <MacButton
             variant="secondary"
             size="sm"
             onclick={() => setView('report')}
-            disabled={!app.report}
-            title={app.report ? '查看本次转写的任务详报' : '跑完一次转写后才有报告'}
+            disabled={!app.report && !(dockState === 'error' && app.job)}
+            title={dockState === 'error' && app.job
+              ? '查看本次失败的任务报告'
+              : app.report
+                ? '查看本次转写的任务详报'
+                : '跑完一次转写后才有报告'}
           >
             <Icon name="report" size={11} />任务报告
           </MacButton>
@@ -588,10 +602,9 @@
           {/if}
 
           {#if plan.warning}
-            <div class="inline-warn">
-              <Icon name="warn" size={12} />
+            <InlineNotice tone="warn" class="inline-warn">
               <span>{plan.warning}</span>
-            </div>
+            </InlineNotice>
           {/if}
 
           <InsetRow
@@ -652,10 +665,9 @@
           />
 
           {#if currentEngine && !currentEngine.installed}
-            <div class="inline-warn">
-              <Icon name="warn" size={12} />
+            <InlineNotice tone="warn" class="inline-warn">
               <span>首次使用会先下载 {currentEngine.approx_label}；下载完成后自动开始，期间可取消。</span>
-            </div>
+            </InlineNotice>
           {/if}
 
           <!--
@@ -749,8 +761,8 @@
   .top-strip {
     flex: 0 0 auto;
     padding: 0 var(--sp-8);
-    border-bottom: 0.5px solid var(--line);
-    background: color-mix(in srgb, var(--paper) 65%, var(--canvas));
+    border-bottom: 1px solid var(--line);
+    background: var(--canvas);
     min-width: 0;
   }
   .top-strip-inner {
@@ -764,6 +776,8 @@
     flex: 1;
     min-height: 0;
     padding: var(--sp-5) var(--sp-8) var(--sp-10);
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 10px);
+    mask-image: linear-gradient(to bottom, transparent 0, #000 10px);
   }
 
   .tr-layout {
@@ -831,14 +845,11 @@
   }
 
   .inline-warn {
-    display: flex;
     align-items: center;
-    gap: 6px;
-    padding: var(--sp-2) var(--sp-4);
+    border-radius: 0;
     border-top: 0.5px solid var(--line-2);
+    padding: var(--sp-2) var(--sp-4);
     font-size: 11.5px;
-    color: var(--warn);
-    background: color-mix(in srgb, var(--warn) 6%, transparent);
   }
 
   .duo-primary {

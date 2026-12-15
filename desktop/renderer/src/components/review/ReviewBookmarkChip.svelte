@@ -141,7 +141,7 @@
     background: var(--accent-soft);
     color: var(--accent-text);
     font: inherit;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     line-height: 1;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;

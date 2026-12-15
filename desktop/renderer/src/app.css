@@ -340,6 +340,7 @@
   /* ---------- 9. 分段 / Bento / 占用条 / Inset ---------- */
   --seg-track: var(--well);
   --seg-thumb: var(--raise);
+  --seg-active-bg: var(--raise);
   --seg-thumb-ring: transparent;
   --seg-thumb-shadow: var(--shadow-seg);
   --seg-ink: var(--ink-2);
@@ -368,6 +369,9 @@
   --inset-line: var(--line-2);
   --bg-inset: var(--inset-bg);
   --switch-knob: #ffffff;
+  /* 时间轴刻度：深色下单独提亮，别用全局 12% 白的发丝线去画刻度。 */
+  --ruler-tick: var(--separator-soft);
+  --ruler-tick-major: var(--separator);
 }
 
 /* ============================================================
@@ -389,8 +393,8 @@ html[data-theme='dark'] {
   --input-bg-focus: color-mix(in srgb, var(--input-bg) 94%, var(--ink));
   --input-shadow: inset 0 1px 1.5px rgba(0, 0, 0, 0.22);
   --ink: oklch(0.96 0.003 var(--hue));
-  --ink-2: oklch(0.76 0.006 var(--hue));
-  --ink-3: oklch(0.65 0.006 var(--hue));
+  --ink-2: oklch(0.78 0.006 var(--hue));
+  --ink-3: oklch(0.72 0.006 var(--hue));
   --rule: oklch(0.315 0.006 var(--hue));
   --accent: oklch(0.50 0.10 var(--hue));
   --accent-hover: oklch(0.55 0.10 var(--hue));
@@ -465,6 +469,11 @@ html[data-theme='dark'] {
 
   --seg-thumb-ring: transparent;
   --seg-thumb-shadow: var(--shadow-seg);
+  --seg-active-bg: oklch(0.38 0.006 var(--hue));
+  --seg-ink: oklch(0.70 0.006 var(--hue));
+  --seg-ink-on: var(--ink);
+  --ruler-tick: color-mix(in srgb, #ffffff 26%, transparent);
+  --ruler-tick-major: color-mix(in srgb, #ffffff 44%, transparent);
 
   --bento-bg: var(--surface);
   --hero-bg: var(--surface);
@@ -800,6 +809,18 @@ body {
   background: var(--warn-soft);
   color: var(--warn);
 }
+.note-box.danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.note-box.success {
+  background: var(--success-soft);
+  color: var(--success);
+}
+.note-box .note-body {
+  flex: 1 1 auto;
+  min-width: 0;
+}
 .note-box .note-icon {
   flex: 0 0 auto;
   margin-top: 1px;
@@ -988,7 +1009,7 @@ body {
 /* 当前条：页边 2px 朱线 + 序号转朱（台本的「正在对这一句」） */
 .cue-margin.active {
   position: relative;
-  color: var(--danger);
+  color: var(--accent-text);
 }
 .cue-margin.active::before {
   content: '';
@@ -997,7 +1018,7 @@ body {
   top: 0;
   bottom: 0;
   width: 2px;
-  background: var(--danger);
+  background: var(--accent-ui);
 }
 
 /* ---------- 滚动条（overlay 风格） ---------- */

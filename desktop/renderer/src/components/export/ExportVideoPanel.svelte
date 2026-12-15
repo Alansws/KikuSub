@@ -319,6 +319,8 @@
     if (!base) return '';
     return plan?.ten_bit ? `${base} · 10-bit` : base;
   });
+  /** 首层只留「H.264 软编」这类短标签，CRF/CQ 数值收进悬停提示。 */
+  let nativeShort = $derived(nativeHint.split(' · ')[0] || '');
   /** 原片视频码率（Mbps）：ABR 快捷档与防呆提示的参照。 */
   let sourceMbps = $derived(
     ((plan?.source_video_bitrate ?? plan?.source?.video_bitrate ?? 0) / 1_000_000) || 0,
@@ -487,7 +489,10 @@
           <output class="num mono">{exporter.quality}</output>
         </div>
         {#if nativeHint}
-          <div class="meta-pill mono" title={activeEngineHint}>{nativeHint}</div>
+          <div
+            class="meta-pill mono"
+            title={`${nativeHint}${activeEngineHint ? ` · ${activeEngineHint}` : ''}`}
+          >{nativeShort}</div>
         {/if}
       </div>
 
@@ -942,7 +947,7 @@
     border-radius: var(--rad-xs);
     background: var(--well);
     color: var(--ink-2);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     font-variant-numeric: tabular-nums;
   }
   .value {
@@ -967,7 +972,7 @@
   }
   .ratio-src {
     color: var(--ink-3);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     font-variant-numeric: tabular-nums;
   }
   .ratios {
@@ -977,7 +982,7 @@
   }
   .chip.ratio {
     height: 24px;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
   }
   /* 防呆提示：过低 = 危险色（可一键修正），高于原片 = 柔和提醒（不拦人）。 */
   .guard {
@@ -1082,7 +1087,7 @@
     /* ink-3 对比度太低，长摘要读不清；min-width:0 让 ellipsis 真的生效 */
     color: var(--ink-2);
     min-width: 0;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1092,7 +1097,7 @@
     border-radius: 3px;
     background: var(--accent-soft);
     color: var(--accent-text);
-    font-size: 9px;
+    font-size: var(--fs-label);
     font-weight: 700;
   }
   /* R2：图标旋转，几何中心稳定，不受字体基线影响 */

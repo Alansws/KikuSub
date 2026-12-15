@@ -120,7 +120,7 @@
     gap: var(--sp-2);
   }
   .hint {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
   }
 </style>

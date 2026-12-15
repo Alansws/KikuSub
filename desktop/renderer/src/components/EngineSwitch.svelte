@@ -342,7 +342,7 @@
   }
   .ec-item-meta {
     flex: 0 0 auto;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;

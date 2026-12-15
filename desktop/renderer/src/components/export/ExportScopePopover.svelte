@@ -234,7 +234,7 @@
     max-width: 196px;
   }
   .scope-count {
-    font-size: 10px;
+    font-size: var(--fs-label);
     line-height: 1;
     padding: 2px 5px;
     border-radius: 99px;

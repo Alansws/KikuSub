@@ -1254,7 +1254,7 @@
     gap: var(--sp-1);
   }
   .ops-group-title {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
   }
   .op-row {
@@ -1272,7 +1272,7 @@
     background: var(--danger-soft);
   }
   .op-badge {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     padding: 0 var(--sp-1);
     border-radius: 3px;
     background: var(--fill);
@@ -1281,7 +1281,7 @@
   }
   .op-idx {
     font-family: var(--font-mono);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
     white-space: nowrap;
   }
@@ -1304,16 +1304,16 @@
   }
   .op-dim,
   .op-reason {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
   }
   .op-conflict {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--danger);
   }
   .op-time {
     font-family: var(--font-mono);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
     white-space: nowrap;
   }
@@ -1460,7 +1460,7 @@
     align-items: center;
     gap: 3px;
     margin-top: 2px;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--warn);
   }
   .new-cell textarea {

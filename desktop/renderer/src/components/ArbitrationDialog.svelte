@@ -552,7 +552,7 @@
     color: var(--ink);
   }
   .dlg-title span {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -562,7 +562,7 @@
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
   }
   .dlg-body {
@@ -679,7 +679,7 @@
     gap: var(--sp-2);
   }
   .msg-role {
-    font-size: 10px;
+    font-size: var(--fs-label);
     font-weight: 600;
     color: var(--accent-hover);
   }
@@ -690,7 +690,7 @@
     background: transparent;
     color: var(--ink-3);
     font: inherit;
-    font-size: 10px;
+    font-size: var(--fs-label);
     line-height: 1.2;
     padding: 0;
     cursor: pointer;
@@ -717,7 +717,7 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    font-size: 10px;
+    font-size: var(--fs-label);
     color: var(--accent-hover);
   }
   .msg-tts {
@@ -733,7 +733,7 @@
     background: transparent;
     color: var(--ink-2);
     font: inherit;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     cursor: pointer;
   }
   .msg-tts:hover:not(:disabled),
@@ -760,7 +760,7 @@
   }
   .msg-note {
     margin: var(--sp-1) 0 0;
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
     user-select: text;
     -webkit-user-select: text;
@@ -817,7 +817,7 @@
     flex: 1 1 auto;
     min-width: 0;
     text-align: right;
-    font-size: 10px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
   }
   .dlg-error {

@@ -3,6 +3,7 @@ export { default as CheckBox } from './CheckBox.svelte';
 export { default as FloatingPill } from './FloatingPill.svelte';
 export { default as IconButton } from './IconButton.svelte';
 export { default as InfoTooltip } from './InfoTooltip.svelte';
+export { default as InlineNotice } from './InlineNotice.svelte';
 export { default as InsetGroup } from './InsetGroup.svelte';
 export { default as InsetRow } from './InsetRow.svelte';
 export { default as MacButton } from './MacButton.svelte';

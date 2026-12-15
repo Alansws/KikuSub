@@ -253,7 +253,7 @@
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     line-height: 14px;
     color: var(--ink-3);
     white-space: nowrap;

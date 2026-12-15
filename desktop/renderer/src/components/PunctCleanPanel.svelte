@@ -527,7 +527,7 @@
     color: var(--ink-2);
   }
   .pp-badge {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     line-height: 15px;
     padding: 0 5px;
     border-radius: var(--rad-pill);

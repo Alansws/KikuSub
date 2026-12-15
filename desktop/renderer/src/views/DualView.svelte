@@ -467,7 +467,7 @@
   {#snippet right()}
     {#if dual.exists}
       <MacButton
-        variant={replaceIsDestructive(scope) ? 'destructive' : 'primary'}
+        variant={replaceIsDestructive(scope) ? 'destructive' : 'secondary'}
         size="sm"
         class="overwrite {replaceIsDestructive(scope) ? 'danger' : 'safe'}"
         onclick={replaceAll}
@@ -690,7 +690,7 @@
     white-space: nowrap;
   }
   .ver b {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     font-weight: 700;
     color: var(--ink-3);
   }
@@ -838,7 +838,7 @@
   }
 
   .scope-chip {
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     color: var(--accent-text);
     background: var(--accent-soft);
     padding: 0 6px;
@@ -930,7 +930,7 @@
     border-radius: 3px;
     background: var(--accent-soft);
     color: var(--accent-text);
-    font-size: 10px;
+    font-size: var(--fs-label);
     font-style: normal;
     font-weight: 600;
   }
@@ -990,7 +990,7 @@
   }
   .idx {
     font-family: var(--font-mono);
-    font-size: 10.5px;
+    font-size: var(--fs-label);
     line-height: 14px;
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
