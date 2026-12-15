@@ -176,8 +176,8 @@ fi
 
 # ---------------------------------------------------------------- 7. 图标
 echo
-echo "[7/9] 应用图标（唯一源 docs/app-icon.png）"
-ICON="docs/app-icon.png"
+echo "[7/9] 应用图标（唯一源 assets/app-icon.png）"
+ICON="assets/app-icon.png"
 if [ ! -f "${ICON}" ]; then
   fail "缺少 ${ICON} —— build_app.sh 会直接退出"
 else
@@ -186,7 +186,7 @@ else
     SIZE="$("${PY}" - <<'PY' 2>/dev/null || true
 try:
     from PIL import Image
-    with Image.open("docs/app-icon.png") as im:
+    with Image.open("assets/app-icon.png") as im:
         print("%dx%d/%s" % (im.width, im.height, im.mode))
 except Exception:
     pass

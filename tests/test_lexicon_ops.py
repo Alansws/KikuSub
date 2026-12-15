@@ -87,12 +87,13 @@ def test_merge_examples_drops_exact_repeats_only():
     assert len(merged) == 1
 
 
-def test_merge_examples_caps_at_ten():
+def test_merge_examples_caps_at_twenty():
     existing = [
-        {"jp": f"句{i}", "source": f"TRACK1 00:0{i}:00"} for i in range(10)
+        {"jp": f"句{i}", "source": f"TRACK1 00:0{i}:00"} for i in range(20)
     ]
     merged = lexicon_ops.merge_examples(existing, [{"jp": "新句", "source": "TRACK2 00:00:01"}])
-    assert len(merged) == 10
+    assert len(merged) == 20
+    assert merged[0]["jp"] == "新句"
     assert merged[0]["jp"] == "新句"
 
 
@@ -303,3 +304,100 @@ def test_delete_parent_unbinds_children(store):
     assert len(cards) == 1
     assert cards[0].term == "耳元で囁く"
     assert cards[0].parent_id == ""
+
+
+# --------------------------------------------------------------------------- P0 合并 / 撤销
+
+
+def test_merge_cards_adds_encounters_and_migrates_children():
+    from core import lexicon
+
+    cards = [
+        lexicon.Card(
+            id="keep", term="まだ", meaning="还", tags=["a"],
+            examples=[{"jp": "まだ", "source": "A 00:01:00"}], encounters=2,
+        ),
+        lexicon.Card(
+            id="drop", term="还未", meaning="还未", tags=["b"],
+            examples=[{"jp": "まだまだ", "source": "B 00:02:00"}], encounters=3,
+        ),
+        lexicon.Card(id="child", term="まだね", parent_id="drop"),
+        lexicon.Card(id="rel", term="まだか", related_ids=["drop"]),
+    ]
+    keep, updated = lexicon_ops.merge_cards_in_place(cards, "keep", "drop")
+    assert keep.encounters == 5
+    assert len(keep.examples) == 2
+    assert keep.tags == ["a", "b"]
+    assert len(updated) == 3
+    assert next(c for c in updated if c.id == "child").parent_id == "keep"
+    assert next(c for c in updated if c.id == "rel").related_ids == ["keep"]
+
+
+def test_merge_cards_rejects_self():
+    with pytest.raises(ValueError):
+        lexicon_ops.merge_cards_in_place([], "a", "a")
+
+
+def test_batch_delete_detaches_children():
+    from core import lexicon
+
+    cards = [lexicon.Card(id="p", term="P"), lexicon.Card(id="c", term="C", parent_id="p")]
+    removed = lexicon_ops.batch_delete_cards(cards, ["p"])
+    assert removed == ["p"]
+    assert cards[0].parent_id == ""
+
+
+def test_undo_redo_stack_is_path_isolated(store):
+    lexicon.upsert_card({"term": "まだ", "meaning": "还"})
+    core = lexicon.upsert_card({"term": "まだ", "meaning": "还"})
+    lexicon.upsert_card({"id": core["id"], "term": "まだ", "meaning": "已经"})
+    state = lexicon.history_state()
+    assert state["can_undo"] is True
+    first = lexicon.undo_change()
+    assert first["ok"] is True
+    assert lexicon.load_cards()[0].meaning == "还"
+    redo = lexicon.redo_change()
+    assert redo["ok"] is True
+    assert lexicon.load_cards()[0].meaning == "已经"
+
+
+def test_undo_stack_caps_at_50(store):
+    for index in range(55):
+        lexicon.upsert_card({"term": f"語{index}"})
+    from core import lexicon_history
+
+    assert lexicon_history.state(store)["can_undo"] is True
+    count = 0
+    while lexicon.undo_change()["ok"]:
+        count += 1
+    assert count == 50
+
+
+def test_rename_tag_merges_into_existing_and_dedupes():
+    from core import lexicon
+
+    cards = [
+        lexicon.Card(id="a", term="A", tags=["拟态词", "口语"]),
+        lexicon.Card(id="b", term="B", tags=["拟声拟态", "拟态词"]),
+        lexicon.Card(id="c", term="C", tags=["语法"]),
+    ]
+    changed = lexicon_ops.rename_tag_in_place(cards, "拟态词", "拟声拟态")
+    assert changed == ["a", "b"]
+    assert cards[0].tags == ["拟声拟态", "口语"]
+    assert cards[1].tags == ["拟声拟态"]
+    assert cards[2].tags == ["语法"]
+    assert lexicon_ops.rename_tag_in_place(cards, "不存在", "X") == []
+
+
+def test_delete_tag_removes_from_all_cards():
+    from core import lexicon
+
+    cards = [
+        lexicon.Card(id="a", term="A", tags=["旧", "留"]),
+        lexicon.Card(id="b", term="B", tags=["旧"]),
+    ]
+    changed = lexicon_ops.delete_tag_in_place(cards, "旧")
+    assert changed == ["a", "b"]
+    assert cards[0].tags == ["留"]
+    assert cards[1].tags == []
+    assert lexicon_ops.delete_tag_in_place(cards, "旧") == []

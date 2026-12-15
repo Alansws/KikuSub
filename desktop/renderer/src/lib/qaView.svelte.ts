@@ -6,7 +6,6 @@
  * 子组件可能被卸载重建。将子页签、筛选器与章节筛选统一收拢到此处，保证切页签
  * 100% 记忆用户最后停留位置，彻底杜绝「切回质检待核被强制跳回人耳交接」的回归。
  */
-import type { ChapterMark } from './api';
 import { app, qa, setView } from './store.svelte';
 
 export type QaSource = 'handoff' | 'timeline' | 'listen';
@@ -86,47 +85,8 @@ export function openQaPanel(target: QaSource, chapterId = ''): void {
   }
 }
 
-export interface QaChapterRange {
-  id: string;
-  title: string;
-  start: number;
-  end: number;
-}
-
-/** 将章节标记归一化为按时间排序的闭开区间，供人耳交接 / 时间轴 / 听写补漏三栏共用。 */
-export function buildQaChapterRanges(
-  marks: readonly ChapterMark[],
-  duration: number,
-): QaChapterRange[] {
-  if (!marks.length) return [];
-  const dur = Number(duration || 0);
-  const ordered = [...marks].sort((a, b) => Number(a.start) - Number(b.start));
-  return ordered.map((m, idx) => {
-    const s0 = Number(m.start || 0);
-    let s1 = m.end !== null && m.end !== undefined ? Number(m.end) : 0;
-    if (m.end === null || m.end === undefined) {
-      const next = ordered.slice(idx + 1).find((n) => Number(n.start) > s0);
-      s1 = next ? Number(next.start) : dur > s0 ? dur : s0 + 1;
-    }
-    return {
-      id: m.id,
-      title: m.title || `章节 ${idx + 1}`,
-      start: s0,
-      end: Math.max(s0, s1),
-    };
-  });
-}
-
-/** 判断一个时间区间 `[start, end]` 是否落在指定章节内。 */
-export function spanInChapter(
-  start: number,
-  end: number,
-  chapter: QaChapterRange,
-): boolean {
-  const s = Number(start || 0);
-  const e = Number(end ?? s);
-  if (e <= s) {
-    return s >= chapter.start && s < chapter.end;
-  }
-  return e > chapter.start && s < chapter.end;
-}
+export {
+  buildQaChapterRanges,
+  spanInChapter,
+  type QaChapterRange,
+} from './qaChapterRange';

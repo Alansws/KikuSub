@@ -157,8 +157,8 @@
   --surface: oklch(1 0 var(--hue));
   --raise: oklch(1 0 var(--hue));
   --raise-hover: color-mix(in srgb, var(--raise) 96%, var(--ink));
-  --well: oklch(0.90 0.006 var(--hue));
-  --well-hover: oklch(0.87 0.006 var(--hue));
+  --well: oklch(0.935 0.006 var(--hue));
+  --well-hover: oklch(0.905 0.006 var(--hue));
   --input-bg: oklch(0.99 0.002 var(--hue));
   --ink: oklch(0.24 0.004 var(--hue));
   --ink-2: oklch(0.43 0.006 var(--hue));
@@ -189,7 +189,7 @@
   --fill-a: 5%;
   --fill-strong-a: 9%;
   --row-hover-a: 3.5%;
-  --well-line-a: 14%;
+  --well-line-a: 11%;
   --btn-line-hover-a: 24%;
   --sb-active-bg: color-mix(in srgb, var(--accent-ui) 11%, transparent);
   --accent-soft-color: var(--accent-ui);

@@ -185,16 +185,16 @@ def _marks() -> list[ChapterMark]:
 
 
 def test_shift_chapters_matches_user_example() -> None:
-    """0:10 章节1 + 22:55 发射点，裁剪 [10s, 1462s] → 0:00 与 22:45。"""
+    """0:10 章节1 + 22:55 发射点，裁剪 [10s, 1462s] → 0:00 与 22:45；导出只写区间章节。"""
     shifted = shift_chapters_to_clip(_marks(), 10.0, 1462.0)
     assert [(m.start, m.end, m.title) for m in shifted] == [
         (0.0, 1452.0, "章节1"),
         (1365.0, None, "发射点"),
     ]
     layout = chapter_store.layout_chapters(shifted, 1452.0)
+    # 时刻点不是章节：不再把「章节1」从 22:45 处切碎，导出仍只有 1 段
     assert [(c.start_ms, c.end_ms, c.title) for c in layout] == [
-        (0, 1365_000, "章节1"),
-        (1365_000, 1452_000, "发射点"),
+        (0, 1452_000, "章节1"),
     ]
 
 

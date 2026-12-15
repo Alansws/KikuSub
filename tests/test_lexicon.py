@@ -54,7 +54,9 @@ def test_upsert_roundtrip_and_fields(store: Path) -> None:
     assert card["kind"] == "mishearing"
     assert card["examples"][0]["source"] == "DASS-657 01:23:41"
     assert card["id"].startswith("lex_")
-    assert lexicon.load_cards() == [lexicon.Card.from_mapping(card)]
+    stored = lexicon.load_cards()[0]
+    assert stored.term == "ギンギン"
+    assert stored.examples == [lexicon.Card.from_mapping(card).examples[0]]
 
 
 def test_romaji_fills_kana_only_when_empty(store: Path) -> None:

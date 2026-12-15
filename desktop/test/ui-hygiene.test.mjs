@@ -201,6 +201,16 @@ const STRUCTURAL_CLASSES = [
   'ex-src', // 例句出处小字（同片时可点跳回核对台试听，10px）
   'flash-flip', // 闪卡复习的「看答案」大按钮（居中主操作，不是一枚 24px 图标按钮）
   'grade', // 闪卡复习的三档评分按钮（1/2/3 横排，宽度按文字）
+  'tag-pill', // 词库卡片/列表内的标签胶囊（点击即筛选，16px 紧凑胶囊，换 MacButton 会撑高行/卡）
+  'tp-x', // 标签选择器已选标签的移除 × 微按钮（12px 内嵌，压在胶囊内）
+  'tp-chip', // 标签选择器候选标签胶囊（联想/快捷点选）
+  'meaning', // 词库卡片内点击显隐的遮罩释义文本行（非动作按钮）
+  'r-meaning', // 词库列表行内点击显隐的遮罩释义文本单元格
+  'missing-row', // 词库体检缺释义列表的整行可点击条（同 op-row）
+  'attach-item', // 词族挂靠弹层的整行可点击词条（同 op-row）
+  'ungrouped-term', // 未归组词条行的词名点击区（打开详情抽屉）
+  'discover-toggle', // 词族页「潜在词族建议」整行折叠触发头
+  'ungrouped-head', // 词族页「未归组词条」整行折叠触发头
 ];
 
 function bareActionButtons() {

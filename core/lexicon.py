@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import threading
@@ -150,7 +151,6 @@ class Card:
     created_at: float = 0.0
     updated_at: float = 0.0
     hits: int = 0
-    # -- 2026-12-13 --
     encounters: int = 1
     last_seen_at: float = 0.0
     parent_id: str = ""
@@ -158,31 +158,21 @@ class Card:
     mastery: int = 0
     review_count: int = 0
     next_review_at: float = 0.0
+    # -- 2026-12-15 自适应 SRS（老卡由 mastery 折算） --
+    stability_days: float = 0.0
+    difficulty: float = 0.3
+    lapses: int = 0
+    last_review_at: float = 0.0
+    # 未识别字段原样保留，避免编辑 / 合并把兼容字段抹掉。
+    extra: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
-        return {
-            "id": self.id,
-            "term": self.term,
-            "reading": self.reading,
-            "romaji": self.romaji,
-            "meaning": self.meaning,
-            "preferred_zh": self.preferred_zh,
-            "wrong_forms": list(self.wrong_forms),
-            "kind": self.kind,
-            "tags": list(self.tags),
-            "examples": [dict(item) for item in self.examples],
-            "note": self.note,
-            "created_at": self.created_at,
-            "updated_at": self.updated_at,
-            "hits": self.hits,
-            "encounters": self.encounters,
-            "last_seen_at": self.last_seen_at,
-            "parent_id": self.parent_id,
-            "related_ids": list(self.related_ids),
-            "mastery": self.mastery,
-            "review_count": self.review_count,
-            "next_review_at": self.next_review_at,
-        }
+        data = copy.deepcopy(self.extra)
+        for key, value in vars(self).items():
+            if key == "extra":
+                continue
+            data[key] = copy.deepcopy(value)
+        return data
 
     @classmethod
     def from_mapping(cls, raw: dict | "Card") -> "Card":
@@ -211,13 +201,15 @@ class Card:
             jp = _clip(item.get("jp"), MAX_EXAMPLE)
             if not jp:
                 continue
-            examples.append(
+            row = copy.deepcopy(item)
+            row.update(
                 {
                     "jp": jp,
                     "zh": _clip(item.get("zh"), MAX_EXAMPLE),
                     "source": _clip(item.get("source"), 120),
                 }
             )
+            examples.append(row)
             if len(examples) >= MAX_EXAMPLES:
                 break
         created = float(data.get("created_at") or 0.0)
@@ -232,6 +224,25 @@ class Card:
             if isinstance(raw_encounters, (int, float)) and int(raw_encounters) > 0
             else max(1, len(examples))
         )
+        mastery = max(0, min(3, int(data.get("mastery") or 0)))
+        raw_stability = data.get("stability_days")
+        if isinstance(raw_stability, (int, float)) and float(raw_stability) >= 0:
+            stability = float(raw_stability)
+        else:
+            stability = (0.0, 1.0, 3.0, 7.0)[mastery]
+        raw_difficulty = data.get("difficulty")
+        difficulty = (
+            max(0.0, min(1.0, float(raw_difficulty)))
+            if isinstance(raw_difficulty, (int, float))
+            else 0.3
+        )
+        known = {
+            "id", "term", "reading", "romaji", "meaning", "preferred_zh",
+            "wrong_forms", "wrong", "kind", "tags", "examples", "note",
+            "created_at", "updated_at", "hits", "encounters", "last_seen_at",
+            "parent_id", "related_ids", "mastery", "review_count", "next_review_at",
+            "stability_days", "difficulty", "lapses", "last_review_at",
+        }
         return cls(
             id=_clip(data.get("id"), 64),
             term=_clip(data.get("term"), MAX_TERM),
@@ -252,9 +263,14 @@ class Card:
             last_seen_at=float(data.get("last_seen_at") or updated),
             parent_id=_clip(data.get("parent_id"), 64),
             related_ids=_dedupe(related)[:12],
-            mastery=max(0, min(3, int(data.get("mastery") or 0))),
+            mastery=mastery,
             review_count=max(0, int(data.get("review_count") or 0)),
             next_review_at=float(data.get("next_review_at") or 0.0),
+            stability_days=stability,
+            difficulty=difficulty,
+            lapses=max(0, int(data.get("lapses") or 0)),
+            last_review_at=float(data.get("last_review_at") or 0.0),
+            extra={key: copy.deepcopy(value) for key, value in data.items() if key not in known},
         )
 
 
@@ -360,18 +376,27 @@ def _evict(cards: list[Card], limit: int) -> list[Card]:
 # --------------------------------------------------------------------------- 文件
 
 
+def _empty_payload() -> dict:
+    return {
+        "version": LEXICON_VERSION,
+        "cards": [],
+        "fillers": {"extra": [], "muted": []},
+        "ignored_pairs": [],
+    }
+
+
 def _read_payload(path: Path) -> dict:
     """读整份文件；不存在 / 损坏都退回空库并 warning（绝不抛给界面）。"""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {"version": LEXICON_VERSION, "cards": [], "fillers": {"extra": [], "muted": []}}
+        return _empty_payload()
     except (OSError, ValueError) as exc:
         log.warning("词库文件损坏，按空库处理：%s（%s）", path, exc)
-        return {"version": LEXICON_VERSION, "cards": [], "fillers": {"extra": [], "muted": []}}
+        return _empty_payload()
     if not isinstance(data, dict):
         log.warning("词库文件结构不是对象，按空库处理：%s", path)
-        return {"version": LEXICON_VERSION, "cards": [], "fillers": {"extra": [], "muted": []}}
+        return _empty_payload()
     return data
 
 
@@ -405,25 +430,14 @@ def _backup_payload(path: Path) -> None:
         log.warning("词库滚动备份失败：%s（%s）", path, exc)
 
 
-def _write_payload(path: Path, cards: list[Card], fillers: dict[str, list[str]]) -> None:
-    _backup_payload(path)
-    # 合并只在内存里累加的 hits（必须合并，不能重读文件覆盖）
-    for card in cards:
-        card.hits += _HIT_DELTAS.pop(card.id, 0)
-    _HIT_DELTAS.clear()
-    payload = {
-        "version": LEXICON_VERSION,
-        "cards": [card.to_dict() for card in cards],
-        "fillers": {
-            "extra": list(fillers.get("extra") or []),
-            "muted": list(fillers.get("muted") or []),
-        },
-    }
-    write_text_atomic(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
-    chmod_private(path)
-
-
-# --------------------------------------------------------------------------- 读
+# 写盘 / 撤销 / 改写的存储编排在 lexicon_ops（控行数），这里保留公开别名。
+_write_payload = lexicon_ops.write_payload
+history_state = lexicon_ops.history_state
+_mutate = lexicon_ops.mutate_store
+undo_change = lexicon_ops.undo_change
+redo_change = lexicon_ops.redo_change
+_top_extra = lexicon_ops.top_extra
+_ignored_pairs_from = lexicon_ops.ignored_pairs_from
 
 
 def load_cards(path: str | Path | None = None) -> list[Card]:
@@ -459,7 +473,13 @@ def upsert_card(raw: dict | Card, path: str | Path | None = None) -> dict:
         index = _CardIndex(load_cards(target))
         fillers = load_fillers(target)
         card, meta = _apply_upsert(index, raw)
-        _write_payload(target, index.cards, fillers)
+        raw_data = _read_payload(target)
+        _write_payload(
+            target, index.cards, fillers,
+            label=("编辑词条" if meta.get("action") == "updated" else "收录词条"),
+            top_extra=_top_extra(raw_data),
+            ignored_pairs=_ignored_pairs_from(raw_data),
+        )
         return {**card.to_dict(), **meta}
 
 
@@ -477,7 +497,12 @@ def upsert_cards(items: Iterable[dict | Card], path: str | Path | None = None) -
         index = _CardIndex(cards)
         for item in items or ():
             _apply_upsert(index, item)
-        _write_payload(target, index.cards, fillers)
+        raw_data = _read_payload(target)
+        _write_payload(
+            target, index.cards, fillers,
+            label="批量更新词条", top_extra=_top_extra(raw_data),
+            ignored_pairs=_ignored_pairs_from(raw_data),
+        )
         return len(index.cards)
 
 
@@ -562,6 +587,10 @@ def _apply_upsert(index: _CardIndex, raw: dict | Card) -> tuple[Card, dict]:
                 (("mastery",), "mastery"),
                 (("review_count",), "review_count"),
                 (("next_review_at",), "next_review_at"),
+                (("stability_days",), "stability_days"),
+                (("difficulty",), "difficulty"),
+                (("lapses",), "lapses"),
+                (("last_review_at",), "last_review_at"),
             ):
                 if any(name in raw for name in names):
                     continue
@@ -641,7 +670,11 @@ def delete_card(card_id: str, path: str | Path | None = None) -> int:
         _HIT_DELTAS.pop(removed, None)
         if len(kept) != len(cards):
             lexicon_ops.detach_children(kept, removed)
-            _write_payload(target, kept, fillers)
+            _write_payload(
+                target, kept, fillers,
+                label="删除词条", top_extra=_top_extra(data),
+                ignored_pairs=_ignored_pairs_from(data),
+            )
         return len(kept)
 
 
@@ -661,7 +694,7 @@ def set_fillers(
             fillers["extra"] = _dedupe([str(x).strip() for x in extra if str(x).strip()])
         if muted is not None:
             fillers["muted"] = _dedupe([str(x).strip() for x in muted if str(x).strip()])
-        _write_payload(target, cards, fillers)
+        _write_payload(target, cards, fillers, label="修改句首词表", top_extra=_top_extra(data), ignored_pairs=_ignored_pairs_from(data))
         return fillers
 
 
@@ -687,7 +720,7 @@ def update_fillers(
             fillers["extra"] = [x for x in fillers["extra"] if x != remove_extra.strip()]
         if remove_muted.strip():
             fillers["muted"] = [x for x in fillers["muted"] if x != remove_muted.strip()]
-        _write_payload(target, cards, fillers)
+        _write_payload(target, cards, fillers, label="修改句首词表", top_extra=_top_extra(data), ignored_pairs=_ignored_pairs_from(data))
         return fillers
 
 
@@ -707,7 +740,11 @@ def replace_all(cards: Iterable[dict | Card], path: str | Path | None = None) ->
             card.updated_at = card.updated_at or now
             normalized.append(card)
         stored = normalize_cards(normalized)
-        _write_payload(target, stored, fillers)
+        _write_payload(
+            target, stored, fillers,
+            label="整表替换词库", top_extra=_top_extra(data),
+            ignored_pairs=_ignored_pairs_from(data),
+        )
         return len(stored)
 
 
@@ -739,7 +776,11 @@ def backfill_romaji(path: str | Path | None = None) -> dict:
                 updated += 1
         fillers = _fillers_from(data)
         if updated:
-            _write_payload(target, cards, fillers)
+            _write_payload(
+                target, cards, fillers,
+                label="补齐罗马音", top_extra=_top_extra(data),
+                ignored_pairs=_ignored_pairs_from(data),
+            )
         return {"updated": updated, "total": len(cards), "missing": missing}
 
 

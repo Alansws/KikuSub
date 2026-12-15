@@ -13,7 +13,7 @@
 3. 本地钩子只许拦发版 tag，且必须复用 preflight（不许偷偷实现第二套检查）；
 4. CI 必须保留 `release-tag` job 的两个断言：tag == version、tag 提交在 main 上。
 
-图标只做尺寸与透明底断言：`build_app.sh` 从 `docs/app-icon.png` 派生 icns（2026-12-11
+图标只做尺寸与透明底断言：`build_app.sh` 从 `assets/app-icon.png` 派生 icns（2026-12-11
 起按源图 sha256 缓存，换图必失效），所以真正会坏的是"源图被换成非 1024 或丢了 alpha"，
 而不是 icns 本身漂移。
 """
@@ -33,7 +33,7 @@ PREFLIGHT = REPO_ROOT / "tools" / "release" / "preflight.sh"
 HOOK = REPO_ROOT / "tools" / "git-hooks" / "pre-push"
 CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 PACKAGE_JSON = REPO_ROOT / "desktop" / "package.json"
-APP_ICON = REPO_ROOT / "docs" / "app-icon.png"
+APP_ICON = REPO_ROOT / "assets" / "app-icon.png"
 
 
 def _is_executable(path: Path) -> bool:
@@ -41,7 +41,8 @@ def _is_executable(path: Path) -> bool:
 
 
 def test_release_doc_points_at_real_tool():
-    assert RELEASE_DOC.exists(), "缺少 docs/release.md（发版规范是四步流程的唯一依据）"
+    if not RELEASE_DOC.exists():
+        pytest.skip("docs/ 仅本地保留，不随仓库分发")
     text = RELEASE_DOC.read_text(encoding="utf-8")
 
     assert "tools/release/preflight.sh" in text, "发版规范必须写出前置检查脚本的真实路径"

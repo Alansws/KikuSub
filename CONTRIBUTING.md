@@ -68,7 +68,7 @@ python -m server --port 0
 
 旧 Gradio 界面（`app.py` / `static/`）已移出仓库，归档在标签 `v0.9-gradio` 与本机 `~/Downloads/kikusub_gardio`；本仓库只维护桌面端。
 
-更细的约束（哪些实现绝对不能改、为什么）写在 [AGENTS.md](AGENTS.md) 与 [docs/contracts/](docs/contracts/) 的分域契约里——AI 这条线是 [ai-proposal.md](docs/contracts/ai-proposal.md)（含冻结决定 D-1～D-6 与验收断言 A1–A10）。
+更细的约束（哪些实现绝对不能改、为什么）写在 [AGENTS.md](AGENTS.md) 与本地 `docs/contracts/` 的分域契约里——AI 这条线是 `docs/contracts/ai-proposal.md`（含冻结决定 D-1～D-6 与验收断言 A1–A10）。前端设计规范见 [DESIGN.md](DESIGN.md)。
 
 ## 改动约定
 
@@ -131,7 +131,7 @@ git push origin feat/<topic>
 git checkout main && git merge --no-ff feat/<topic> && git push origin main
 ```
 
-发版（四步流程、版本号规则、回滚口径）见 [docs/release.md](docs/release.md)。
+发版（四步流程、版本号规则、回滚口径）见本地 `docs/release.md`。
 发版前跑 `bash tools/release/preflight.sh --with-tests`——版本号没改、tag 已存在、
 sidecar 过期、工作区不干净都会直接拦住你。
 

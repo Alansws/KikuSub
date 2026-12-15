@@ -126,8 +126,9 @@ const EVAL = String.raw`
     out.initialCards = document.querySelectorAll('[data-lex-card]').length;
     out.statLine = text(document.querySelector('.stats'));
 
-    // ---- ① 顶部内联速记：带汉字 → 服务端罗马音 → Enter 存
-    const quickTerm = document.querySelector('[data-lex-quick-term]');
+    // ---- ① 顶部内联速记：默认折叠 → 展开 → 带汉字 → 服务端罗马音 → Enter 存
+    click(document.querySelector('[data-lex-quick-toggle]'));
+    const quickTerm = await until(() => document.querySelector('[data-lex-quick-term]'), 3000);
     setInput(quickTerm, ${JSON.stringify(EXPECT.quickTerm)});
     await sleep(900);
     out.quickRomaji = document.querySelector('[data-lex-quick-romaji]')?.value ?? '';
@@ -146,7 +147,7 @@ const EVAL = String.raw`
 
     // ---- ② 原地改释义（拿一张空释义的种子卡）
     const emptyCard = [...document.querySelectorAll('[data-lex-card]')].find(
-      (el) => text(el.querySelector('.meaning')) === '点击补充释义…',
+      (el) => text(el.querySelector('.meaning')) === '点击补充释义',
     );
     out.foundEmptyCard = Boolean(emptyCard);
     click(emptyCard?.querySelector('.meaning'));

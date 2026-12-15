@@ -572,7 +572,7 @@ button.aiw-tc:focus-visible {
 
 /* 行末采纳勾
    P6-2：勾选态改成**克制版**（深灰底 + 细蓝勾），不再实心 --accent 白勾抢走
-   全文一半的视觉权重。命中区用 ::after 补到 28px（PRODUCT.md 无障碍基线）。 */
+   全文一半的视觉权重。命中区用 ::after 补到 28px（DESIGN.md 无障碍基线）。 */
 .aiw-pin {
   appearance: none;
   position: relative;

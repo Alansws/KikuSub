@@ -29,18 +29,23 @@ import time
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from core import ja_romaji
 from core import lexicon as lexicon_store
 from core import lexicon_ops
 from core import lexicon_autofill
+from core import lexicon_family
+from core import lexicon_srs
+from core import lexicon_audio
+from core import lexicon_html_export
 from core import sensitive as sensitive_mode
 from core import settings as settings_store
 from core.paths import OUTPUT_DIR
 from core.textio import write_text_atomic
 
-from .deps import get_session, note_actor_activity, settings_path
+from .deps import get_session, media_path, note_actor_activity, settings_path
 from .security import require_token
 from .sessions import Session
 
@@ -53,7 +58,7 @@ MAX_MATCH_TEXTS = 5000
 #: 导入体上限（字符）：5000 张满字段卡约 2.5MB，留一倍余量。
 MAX_IMPORT_TEXT = 8_000_000
 #: `GET /api/lexicon/export` 允许的格式（2026-12-11 加 Markdown：直接丢进 Obsidian）。
-EXPORT_FORMATS = ("json", "csv", "md")
+EXPORT_FORMATS = ("json", "csv", "md", "html", "anki_tsv")
 
 #: CSV 的列口径（2026-12-11 精简）：只留「我自己会看」的字段，顺序就是阅读顺序。
 #: 兼容字段（reading / preferred_zh / wrong_forms / kind / tags / hits）仍随 JSON 导出，
@@ -99,6 +104,31 @@ class SearchRequest(BaseModel):
     sort: str = Field(default="updated_desc", max_length=32)
 
 
+class ExportRequest(BaseModel):
+    """导出（P0/P1/P5）：可指定子集、HTML 主题与是否内嵌原声；正文仍只落磁盘 0600。"""
+
+    format: str = Field(default="json", max_length=16)
+    out: str = Field(default="", max_length=1024)
+    card_ids: list[str] | None = None
+    html_theme: str = Field(default=lexicon_html_export.DEFAULT_THEME, max_length=16)
+    embed_audio: bool = True
+
+
+class CaptureClipRequest(BaseModel):
+    """裁剪一条例句的原片原声（P4）：起止时间来自字幕 cue。"""
+
+    card_id: str = Field(default="", max_length=64)
+    start: float = Field(ge=0)
+    end: float = Field(gt=0)
+
+
+class ReviewProgressImportRequest(BaseModel):
+    """离线 HTML 复习进度回导：直接传 records，或传原生对话框拾取的 JSON 路径。"""
+
+    path: str = Field(default="", max_length=1024)
+    records: list[dict] | None = None
+
+
 class NearFormRequest(BaseModel):
     """近形重复候选体检（`くっぽり` vs `くっぽりと`、`最初` vs `最初は`）。"""
 
@@ -124,6 +154,74 @@ class AutofillRequest(BaseModel):
     term: str = Field(min_length=1, max_length=80)
     example_jp: str = Field(default="", max_length=240)
     kind: str = Field(default="chunk", max_length=32)
+
+
+class MergeRequest(BaseModel):
+    """原子合并：把 drop_id 并进 keep_id（例句 / 遇见 / 子卡 / 关联全部迁移）。"""
+
+    keep_id: str = Field(min_length=1, max_length=64)
+    drop_id: str = Field(min_length=1, max_length=64)
+
+
+class BatchDeleteRequest(BaseModel):
+    ids: list[str] = Field(default_factory=list, max_length=5000)
+
+
+class BatchTagRequest(BaseModel):
+    ids: list[str] = Field(default_factory=list, max_length=5000)
+    add_tags: list[str] = Field(default_factory=list, max_length=32)
+    remove_tags: list[str] = Field(default_factory=list, max_length=32)
+
+
+class FamilyLinkRequest(BaseModel):
+    """词族关系：action = parent / related / batch / unlink。"""
+
+    action: str = Field(default="parent", max_length=16)
+    a_id: str = Field(default="", max_length=64)
+    b_id: str = Field(default="", max_length=64)
+    parent_id: str = Field(default="", max_length=64)
+    child_ids: list[str] = Field(default_factory=list, max_length=500)
+
+
+class FamilyIgnoreRequest(BaseModel):
+    left_id: str = Field(min_length=1, max_length=64)
+    right_id: str = Field(min_length=1, max_length=64)
+
+
+class TagRenameRequest(BaseModel):
+    old_tag: str = Field(min_length=1, max_length=32)
+    new_tag: str = Field(min_length=1, max_length=32)
+
+
+class TagDeleteRequest(BaseModel):
+    tag: str = Field(min_length=1, max_length=32)
+
+
+class ReviewGradeRequest(BaseModel):
+    card_id: str = Field(min_length=1, max_length=64)
+    grade: int = Field(ge=1, le=4)
+    previous_state: dict | None = None
+
+
+class ReviewQueueRequest(BaseModel):
+    scope: str = Field(default="due", max_length=16)
+    limit: int = Field(default=lexicon_srs.DEFAULT_LIMIT, ge=1, le=lexicon_store.MAX_CARDS)
+    tag: str = Field(default="", max_length=32)
+    source: str = Field(default="", max_length=120)
+    family_id: str = Field(default="", max_length=64)
+
+
+class ReviewRestoreRequest(BaseModel):
+    card_id: str = Field(min_length=1, max_length=64)
+    previous_state: dict = Field(default_factory=dict)
+
+
+def _history_block() -> dict:
+    return lexicon_store.history_state()
+
+
+def _with_history(payload: dict) -> dict:
+    return {**payload, "history": _history_block()}
 
 
 def _is_sensitive(session: Session) -> bool:
@@ -174,9 +272,17 @@ def _markdown_table(cards: list[lexicon_store.Card]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _write_export(path: Path, fmt: str, cards: list[lexicon_store.Card]) -> None:
-    """原子写导出文件，并 0600 收权限（词条本身是内容）。"""
+def _write_export(
+    path: Path,
+    fmt: str,
+    cards: list[lexicon_store.Card],
+    *,
+    html_theme: str = lexicon_html_export.DEFAULT_THEME,
+    embed_audio: bool = True,
+) -> dict:
+    """原子写导出文件，并 0600 收权限（词条本身是内容）。返回导出统计。"""
     path.parent.mkdir(parents=True, exist_ok=True)
+    stats: dict = {"audio_count": 0, "audio_missing": 0, "theme": html_theme}
     if fmt == "csv":
         buffer = io.StringIO()
         writer = csv.writer(buffer)
@@ -199,6 +305,13 @@ def _write_export(path: Path, fmt: str, cards: list[lexicon_store.Card]) -> None
         body = buffer.getvalue()
     elif fmt == "md":
         body = _markdown_table(cards)
+    elif fmt == "html":
+        body, html_stats = lexicon_html_export.render_html(
+            cards, theme=html_theme, embed_audio=embed_audio
+        )
+        stats.update(html_stats)
+    elif fmt == "anki_tsv":
+        body = lexicon_html_export.anki_tsv(cards)
     else:
         body = json.dumps(
             {
@@ -211,6 +324,8 @@ def _write_export(path: Path, fmt: str, cards: list[lexicon_store.Card]) -> None
         ) + "\n"
     write_text_atomic(path, body)
     lexicon_store.chmod_private(path)
+    return stats
+
 
 # --------------------------------------------------------------------------- 读写
 
@@ -237,6 +352,7 @@ def get_lexicon(session: Session = Depends(get_session)) -> dict:
         },
         "sensitive": _is_sensitive(session),
         "redacted": False,
+        "history": _history_block(),
     }
 
 
@@ -259,7 +375,7 @@ def save_card(
             request, session, f"导入个人词库（{len(items)} 张）", category="edit"
         )
         # 批量写只回张数：前端本来就有这份 JSON，回一团 5000 张卡纯属浪费带宽。
-        return {"ok": True, "count": total, "written": len(items)}
+        return _with_history({"ok": True, "count": total, "written": len(items)})
 
     card_raw = payload.card if isinstance(payload.card, dict) else {}
     try:
@@ -269,7 +385,7 @@ def save_card(
     # 只在日志里记条数，不记词条本身（敏感片源下日志也是外泄面）。
     log.info("lexicon upsert term_len=%d", len(str(card.get("term") or "")))
     note_actor_activity(request, session, "收录个人词库 1 张", category="edit")
-    return {"ok": True, "card": card, "count": len(lexicon_store.load_cards())}
+    return _with_history({"ok": True, "card": card, "count": len(lexicon_store.load_cards())})
 
 
 @router.delete("/api/lexicon/cards/{card_id}")
@@ -281,7 +397,7 @@ def delete_card(
     """删一张卡；返回删除后的剩余张数（不存在也算成功，幂等）。"""
     remaining = lexicon_store.delete_card(card_id)
     note_actor_activity(request, session, "删除个人词库 1 张", category="edit")
-    return {"ok": True, "deleted": card_id, "count": remaining}
+    return _with_history({"ok": True, "deleted": card_id, "count": remaining})
 
 
 @router.post("/api/lexicon/import")
@@ -360,6 +476,274 @@ def autofill_card(
     return {"ok": True, **result, "sensitive": is_sensitive, "saved": False}
 
 
+@router.post("/api/lexicon/merge")
+def merge_cards(payload: MergeRequest, session: Session = Depends(get_session)) -> dict:
+    """原子合并两卡（一次读、一次写、一步撤销）。"""
+
+    def apply(cards, fillers, ignored, data):
+        keep, updated = lexicon_ops.merge_cards_in_place(cards, payload.keep_id, payload.drop_id)
+        return keep, True
+
+    try:
+        keep = lexicon_ops.mutate_store(apply, label="合并词条")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _with_history(
+        {
+            "ok": True,
+            "card": keep.to_dict(),
+            "count": len(lexicon_store.load_cards()),
+        }
+    )
+
+
+@router.post("/api/lexicon/batch-delete")
+def batch_delete(payload: BatchDeleteRequest, session: Session = Depends(get_session)) -> dict:
+    def apply(cards, fillers, ignored, data):
+        removed = lexicon_ops.batch_delete_cards(cards, payload.ids)
+        return removed, bool(removed)
+
+    try:
+        removed = lexicon_ops.mutate_store(apply, label="批量删除词条")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _with_history({"ok": True, "deleted": removed, "count": len(lexicon_store.load_cards())})
+
+
+@router.post("/api/lexicon/batch-tag")
+def batch_tag(payload: BatchTagRequest, session: Session = Depends(get_session)) -> dict:
+    def apply(cards, fillers, ignored, data):
+        changed = lexicon_ops.batch_tag_cards(
+            cards, payload.ids, add=payload.add_tags, remove=payload.remove_tags
+        )
+        return changed, bool(changed)
+
+    try:
+        changed = lexicon_ops.mutate_store(apply, label="批量打标签")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _with_history({"ok": True, "changed": changed, "count": len(changed)})
+
+
+@router.post("/api/lexicon/tags/rename")
+def rename_tag(payload: TagRenameRequest, session: Session = Depends(get_session)) -> dict:
+    """标签重命名 / 合并：目标标签已存在时自动合并去重，单次落盘 + 一步 ⌘Z。"""
+    old = payload.old_tag.strip()
+    new = payload.new_tag.strip()
+    if not old or not new:
+        raise HTTPException(status_code=422, detail="标签不能为空")
+
+    def apply(cards, fillers, ignored, data):
+        changed = lexicon_ops.rename_tag_in_place(cards, old, new)
+        return changed, bool(changed)
+
+    label = "合并标签" if old != new else "重命名标签"
+    try:
+        changed = lexicon_ops.mutate_store(apply, label=label)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _with_history({"ok": True, "changed": changed, "count": len(changed)})
+
+
+@router.post("/api/lexicon/tags/delete")
+def delete_tag(payload: TagDeleteRequest, session: Session = Depends(get_session)) -> dict:
+    """全局删除标签（从所有卡上移除），单次落盘 + 一步 ⌘Z。"""
+    tag = payload.tag.strip()
+    if not tag:
+        raise HTTPException(status_code=422, detail="标签不能为空")
+
+    def apply(cards, fillers, ignored, data):
+        changed = lexicon_ops.delete_tag_in_place(cards, tag)
+        return changed, bool(changed)
+
+    try:
+        changed = lexicon_ops.mutate_store(apply, label="删除标签")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _with_history({"ok": True, "changed": changed, "count": len(changed)})
+
+
+@router.post("/api/lexicon/migrate-bracket-tags")
+def migrate_bracket_tags(session: Session = Depends(get_session)) -> dict:
+    def apply(cards, fillers, ignored, data):
+        changed = lexicon_ops.migrate_bracket_tags(cards)
+        return changed, bool(changed)
+
+    changed = lexicon_ops.mutate_store(apply, label="括号标签转正")
+    return _with_history({"ok": True, "changed": changed, "count": len(changed)})
+
+
+@router.post("/api/lexicon/undo")
+def undo_lexicon(session: Session = Depends(get_session)) -> dict:
+    result = lexicon_store.undo_change()
+    return _with_history({"ok": bool(result.get("ok")), "label": result.get("label", "")})
+
+
+@router.post("/api/lexicon/redo")
+def redo_lexicon(session: Session = Depends(get_session)) -> dict:
+    result = lexicon_store.redo_change()
+    return _with_history({"ok": bool(result.get("ok")), "label": result.get("label", "")})
+
+
+@router.post("/api/lexicon/family-suggestions")
+def family_suggestions(session: Session = Depends(get_session)) -> dict:
+    """零联网词族发现：按母词聚合的建议簇。"""
+
+    def read(cards, fillers, ignored, data):
+        return (lexicon_family.discover_family_suggestions(cards, ignored), False)
+
+    result = lexicon_ops.mutate_store(read, label="词族发现", record_history=False)
+    return {"ok": True, **result, "sensitive": _is_sensitive(session)}
+
+
+@router.get("/api/lexicon/family-tree")
+def family_tree(session: Session = Depends(get_session)) -> dict:
+    """词族树（母卡 / 子卡 / 横向关联）。"""
+    return {"ok": True, **lexicon_family.family_tree(lexicon_store.load_cards())}
+
+
+@router.post("/api/lexicon/family-link")
+def family_link(payload: FamilyLinkRequest, session: Session = Depends(get_session)) -> dict:
+    """词族关系写入（parent / related / batch / unparent / unrelate）。"""
+    action = payload.action.strip().lower()
+
+    def apply(cards, fillers, ignored, data):
+        if action == "parent":
+            lexicon_family.link_parent(cards, payload.a_id, payload.b_id)
+        elif action == "unparent":
+            lexicon_family.link_parent(cards, payload.a_id, "")
+        elif action == "related":
+            lexicon_family.link_related(cards, payload.a_id, payload.b_id)
+        elif action == "unrelate":
+            lexicon_family.link_related(cards, payload.a_id, payload.b_id, remove=True)
+        elif action == "batch":
+            lexicon_family.batch_group_family(cards, payload.parent_id, payload.child_ids)
+        else:
+            raise HTTPException(status_code=422, detail=f"不支持的操作：{payload.action}")
+        return True, True
+
+    labels = {
+        "parent": "设置词族母卡", "unparent": "解绑词族母卡",
+        "related": "建立词族关联", "unrelate": "移除词族关联",
+        "batch": "批量设为词族",
+    }
+    if action not in labels:
+        raise HTTPException(status_code=422, detail=f"不支持的操作：{payload.action}")
+    try:
+        lexicon_ops.mutate_store(apply, label=labels[action])
+    except lexicon_family.FamilyError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _with_history({"ok": True, "cards": _card_payload(lexicon_store.load_cards())})
+
+
+@router.post("/api/lexicon/family-ignore-all")
+def family_ignore_all(session: Session = Depends(get_session)) -> dict:
+    """一键忽略当前全部潜在词族建议（单次落盘 + 一步 ⌘Z）。"""
+
+    def apply(cards, fillers, ignored, data):
+        result = lexicon_family.discover_family_suggestions(cards, ignored)
+        added = 0
+        for row in result.get("pairs") or []:
+            if lexicon_family.ignore_pair(ignored, row["parent_id"], row["child_id"]):
+                added += 1
+        return added, added > 0
+
+    added = lexicon_ops.mutate_store(apply, label="忽略全部词族建议")
+    return _with_history({"ok": True, "ignored": added})
+
+
+@router.post("/api/lexicon/family-ignore")
+def family_ignore(payload: FamilyIgnoreRequest, session: Session = Depends(get_session)) -> dict:
+    def apply(cards, fillers, ignored, data):
+        changed = lexicon_family.ignore_pair(ignored, payload.left_id, payload.right_id)
+        return changed, changed
+
+    lexicon_ops.mutate_store(apply, label="忽略词族建议")
+    return _with_history({"ok": True})
+
+
+@router.post("/api/lexicon/review/queue")
+def review_queue(payload: ReviewQueueRequest, session: Session = Depends(get_session)) -> dict:
+    """构建到期 / 范围队列：真正读 next_review_at，未到期卡不混入 due。"""
+    cards = lexicon_store.load_cards()
+    ids = lexicon_srs.build_due_queue(
+        cards,
+        scope=payload.scope,
+        limit=payload.limit,
+        tag=payload.tag,
+        source=payload.source,
+        family_id=payload.family_id,
+    )
+    index = {card.id: card for card in cards}
+    rows = []
+    now = time.time()
+    for card_id in ids:
+        card = index.get(card_id)
+        if not card:
+            continue
+        rows.append(
+            {
+                **card.to_dict(),
+                "preview": lexicon_srs.preview_intervals(card, now=now),
+                "srs": lexicon_srs.ensure_srs(card),
+            }
+        )
+    return {
+        "ok": True,
+        "items": rows,
+        "count": len(rows),
+        "scope": payload.scope,
+        "due_count": len(lexicon_srs.due_order(cards, now=now)),
+        "history": _history_block(),
+    }
+
+
+@router.post("/api/lexicon/review/grade")
+def review_grade(payload: ReviewGradeRequest, session: Session = Depends(get_session)) -> dict:
+    """单张评分落盘：返回更新后的单卡 + 统计（前端乐观更新，不全量重载）。"""
+
+    def apply(cards, fillers, ignored, data):
+        previous = payload.previous_state or None
+        lexicon_srs.apply_review(cards, payload.card_id, payload.grade, previous_state=previous)
+        return True, True
+
+    try:
+        lexicon_ops.mutate_store(apply, label="复习评分")
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="找不到词卡") from exc
+    card = next((c for c in lexicon_store.load_cards() if c.id == payload.card_id), None)
+    if card is None:
+        raise HTTPException(status_code=404, detail="找不到词卡")
+    return {
+        "ok": True,
+        "card": {**card.to_dict(), "preview": lexicon_srs.preview_intervals(card)},
+        "stats": lexicon_store.lexicon_stats(lexicon_store.load_cards()),
+        "history": _history_block(),
+    }
+
+
+@router.post("/api/lexicon/review/restore")
+def review_restore(payload: ReviewRestoreRequest, session: Session = Depends(get_session)) -> dict:
+    """撤回一次评分（Z）：用 previous_state 写回并落盘。"""
+
+    def apply(cards, fillers, ignored, data):
+        card = next((c for c in cards if c.id == payload.card_id), None)
+        if card is None:
+            return False, False
+        lexicon_srs.restore_state(card, payload.previous_state)
+        return True, True
+
+    lexicon_ops.mutate_store(apply, label="撤回复习评分")
+    card = next((c for c in lexicon_store.load_cards() if c.id == payload.card_id), None)
+    if card is None:
+        raise HTTPException(status_code=404, detail="找不到词卡")
+    return {
+        "ok": True,
+        "card": card.to_dict(),
+        "history": _history_block(),
+    }
+
+
 @router.post("/api/lexicon/near-forms")
 def near_form_candidates(
     payload: NearFormRequest,
@@ -411,6 +795,93 @@ def backfill_romaji(
     return {"ok": True, **result}
 
 
+@router.post("/api/lexicon/capture-clip")
+def capture_clip(
+    payload: CaptureClipRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """把当前句的原片原声裁成 2–8 秒 Opus/Ogg 切片（0600），只回文件名不回音频。"""
+    media = media_path(request, session)
+    if not media:
+        raise HTTPException(status_code=409, detail="当前没有已加载的媒体，无法裁剪原声")
+    try:
+        result = lexicon_audio.clip_audio(
+            media, payload.start, payload.end, card_id=payload.card_id
+        )
+    except lexicon_audio.LexiconAudioError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"ok": True, **result}
+
+
+@router.get("/api/lexicon/audio/{filename}")
+def lexicon_audio_stream(filename: str, request: Request) -> FileResponse:
+    """原声切片流（``<audio>`` 用 ``?token=`` 鉴权）；只认白名单文件名。"""
+    path = lexicon_audio.resolve_clip(filename)
+    if path is None:
+        raise HTTPException(status_code=404, detail="原声切片不存在")
+    return FileResponse(
+        path,
+        media_type="audio/ogg",
+        headers={"Cache-Control": "private, max-age=86400"},
+    )
+
+
+@router.get("/api/lexicon/audio-stats")
+def lexicon_audio_stats() -> dict:
+    """原声切片数量、总字节与孤儿数量统计（给体检面板用）。"""
+    cards = lexicon_store.load_cards()
+    return {"ok": True, **lexicon_audio.audio_stats(cards)}
+
+
+@router.post("/api/lexicon/audio-sweep")
+def lexicon_audio_sweep() -> dict:
+    """手动立即清理已不再被任何卡片引用的孤儿原声切片。"""
+    cards = lexicon_store.load_cards()
+    result = lexicon_audio.sweep_orphans(cards, grace_s=0)
+    stats = lexicon_audio.audio_stats(cards)
+    return {"ok": True, **result, **stats}
+
+
+@router.post("/api/lexicon/review/import-progress")
+def review_import_progress(
+    payload: ReviewProgressImportRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """离线 HTML 复习进度回导：按 id 合并、仅 last_review_at 更新者生效、单次写盘进撤销栈。"""
+    records = payload.records
+    if records is None and payload.path.strip():
+        src = Path(payload.path.strip()).expanduser()
+        if not src.is_absolute():
+            raise HTTPException(status_code=422, detail="进度文件必须是绝对路径")
+        try:
+            raw = json.loads(src.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=f"无法读取进度文件：{src.name}") from exc
+        if not isinstance(raw, dict) or raw.get("kind") != lexicon_html_export.SYNC_KIND:
+            raise HTTPException(status_code=422, detail="不是 KikuSub 离线复习进度文件")
+        records = raw.get("records") if isinstance(raw.get("records"), list) else []
+    if not isinstance(records, list):
+        raise HTTPException(status_code=422, detail="records 必须是数组")
+    if len(records) > lexicon_store.MAX_CARDS * 2:
+        raise HTTPException(status_code=422, detail="进度记录过多")
+
+    def apply(cards, fillers, ignored, data):
+        result = lexicon_srs.merge_progress(cards, records or [])
+        return result, bool(result.get("updated"))
+
+    try:
+        result = lexicon_ops.mutate_store(apply, label="导入离线复习进度")
+    except Exception as exc:  # noqa: BLE001 - 合并失败给 422 而不是 500
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    note_actor_activity(
+        request, session,
+        f"导入离线复习进度（更新 {result.get('updated', 0)} 张）", category="edit",
+    )
+    return _with_history({"ok": True, **result})
+
+
 @router.get("/api/lexicon/export")
 def export_cards(
     request: Request,
@@ -436,7 +907,7 @@ def export_cards(
         stamp = time.strftime("%Y%m%d-%H%M%S")
         target = _export_dir(request) / f"lexicon-{stamp}.{fmt}"
     try:
-        _write_export(target, fmt, cards)
+        stats = _write_export(target, fmt, cards)
     except OSError as exc:
         raise HTTPException(status_code=500, detail=f"导出失败：{exc}") from exc
     is_sensitive = _is_sensitive(session)
@@ -451,8 +922,57 @@ def export_cards(
         "format": fmt,
         "count": len(cards),
         "bytes": target.stat().st_size if target.exists() else 0,
+        "audio_count": int(stats.get("audio_count") or 0),
         "sensitive": is_sensitive,
         "redacted": is_sensitive,
+    }
+
+
+@router.post("/api/lexicon/export")
+def export_cards_post(
+    payload: ExportRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """导出指定子集（已勾选 / 当前筛选）到文件；响应只回路径与条数。"""
+    fmt = str(payload.format or "json").strip().lower()
+    if fmt not in EXPORT_FORMATS:
+        raise HTTPException(status_code=422, detail=f"不支持的导出格式：{payload.format}")
+    cards = lexicon_store.load_cards()
+    if payload.card_ids is not None:
+        wanted = set(payload.card_ids)
+        cards = [card for card in cards if card.id in wanted]
+    if payload.out.strip():
+        target = Path(payload.out).expanduser()
+        if not target.is_absolute():
+            raise HTTPException(status_code=422, detail="out 必须是绝对路径")
+    else:
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        target = _export_dir(request) / f"lexicon-{stamp}.{fmt}"
+    try:
+        stats = _write_export(
+            target, fmt, cards,
+            html_theme=payload.html_theme,
+            embed_audio=payload.embed_audio,
+        )
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=f"导出失败：{exc}") from exc
+    if _is_sensitive(session):
+        log.info("lexicon_export sensitive=true count=%d format=%s", len(cards), fmt)
+    note_actor_activity(
+        request, session,
+        f"导出个人词库（{len(cards)} 张 · {fmt}）", category="export",
+    )
+    return {
+        "path": str(target),
+        "format": fmt,
+        "count": len(cards),
+        "bytes": target.stat().st_size if target.exists() else 0,
+        "audio_count": int(stats.get("audio_count") or 0),
+        "audio_missing": int(stats.get("audio_missing") or 0),
+        "theme": str(stats.get("theme") or ""),
+        "sensitive": _is_sensitive(session),
+        "redacted": False,
     }
 
 

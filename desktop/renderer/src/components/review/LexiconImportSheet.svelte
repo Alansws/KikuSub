@@ -10,11 +10,14 @@
    * 解析规则**只有后端一份**（`core.lexicon.parse_bulk_text` / `import_payload`）：
    * 这里只负责把两段文本原样发过去，成功后刷新全量，绝不自己 split 一遍。
    */
-  import { closeLexiconImport, importLexicon, lexicon } from '../../lib/lexicon.svelte';
+  import { closeLexiconImport, importLexicon, importLexiconReviewProgress, lexicon } from '../../lib/lexicon.svelte';
+  import { parseReviewSyncPayload } from '../../lib/lexiconExport';
+  import { toast } from '../../lib/store.svelte';
   import { MacButton, ModalSheet, SegmentedControl } from '../ui';
 
   let importText = $state('');
   let importing = $state(false);
+  let progressInput = $state<HTMLInputElement | null>(null);
   let lastResult = $state<{ imported: number; skipped: number } | null>(null);
   /**
    * 并入 / 整表替换。**默认合并**：导入是不可撤销的跨片操作，用户贴三行新词时不
@@ -42,6 +45,26 @@
         lastResult = result;
         importText = '';
       }
+    } finally {
+      importing = false;
+    }
+  }
+
+  async function onPickProgress(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file || importing) return;
+    importing = true;
+    try {
+      const parsed = parseReviewSyncPayload(await file.text());
+      if (!parsed.ok) {
+        toast(parsed.error, 'warn');
+        return;
+      }
+      await importLexiconReviewProgress(parsed.records);
+    } catch (err) {
+      toast(`读取进度失败：${(err as Error).message}`, 'error');
     } finally {
       importing = false;
     }
@@ -95,6 +118,16 @@
           {mode === 'replace' ? '已整表替换' : '已并入'} {lastResult.imported} 条 · 跳过 {lastResult.skipped} 条
         </span>
       {/if}
+      <input
+        bind:this={progressInput}
+        type="file"
+        accept=".json,application/json"
+        class="lx-hidden-file"
+        onchange={(e) => void onPickProgress(e)}
+      />
+      <MacButton variant="secondary" size="sm" disabled={importing} onclick={() => progressInput?.click()}>
+        同步离线 HTML 进度
+      </MacButton>
       <MacButton variant="secondary" size="sm" onclick={closeLexiconImport}>关闭</MacButton>
       <MacButton
         variant="primary"
@@ -169,5 +202,8 @@
     font-size: 11px;
     color: var(--ink-2);
     font-variant-numeric: tabular-nums;
+  }
+  .lx-hidden-file {
+    display: none;
   }
 </style>

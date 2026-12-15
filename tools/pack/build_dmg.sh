@@ -13,7 +13,7 @@
 #
 # 卷图标：直接 create -srcfolder 出来的 dmg，在访达里是一个白色通用磁盘。
 # 先做 UDRW 中间镜像 → 挂载 → 放 .VolumeIcon.icns + SetFile -a C → 卸载 → 转 UDZO，
-# 下载后的 .dmg 才会显示应用图标（和 .app 用同一张 docs/app-icon.png）。
+# 下载后的 .dmg 才会显示应用图标（和 .app 用同一张 assets/app-icon.png）。
 #
 # 产出：build/pack/dist/KikuSub-<version>-<arch>.dmg
 #
@@ -69,7 +69,7 @@ ditto "$APP" "$STAGE/KikuSub.app"
 [ -L "$STAGE/Applications" ] || ln -s /Applications "$STAGE/Applications"
 
 echo "== 2/4 准备卷图标 =="
-ICON_SRC="docs/app-icon.png"
+ICON_SRC="assets/app-icon.png"
 ICNS="desktop/build/icon.icns"
 HAVE_VOLICON=0
 if [ -f "$ICON_SRC" ]; then

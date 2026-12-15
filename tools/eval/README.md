@@ -202,7 +202,7 @@ Whisper 的模型级调用在 `transcribe.py::_decode` 闭包里，硬拷一份 
 
 `baseline.json` 是 2026-11-13 第一遍实测（内置默认参数）的四条记录，`id` 为
 `test1.whisper` / `test1.qwen` / `test2.whisper` / `test2.qwen`，出处见
-[docs/日语引擎优化路线-2026-11.md](../../docs/日语引擎优化路线-2026-11.md) §1。
+[docs/日语引擎优化路线-2026-11.md](../../docs/archive/日语引擎优化路线-2026-11.md) §1。
 四组都用 `.venv/bin/python` + `run_clip.py` 复采过，CER 与条数与 §1 逐项一致
 （12.97 / 13.42 / 9.80 / 15.48），所以它既是对照，也是「工具没有偷偷改管线」的证据。
 每条记录带 `env`（python / torch / transformers / silero-vad / numpy）：换了环境，

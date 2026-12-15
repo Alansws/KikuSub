@@ -22,10 +22,16 @@
  * 有行数预算（红线 11），这一层一行都不加它们。
  */
 
-import { api, type LexiconCard, type LexiconPayload } from './api';
+import { api, type LexiconCard, type LexiconExample, type LexiconPayload } from './api';
 import { filmName, filmNames } from './filmName.ts';
 import { isKanaOnly, kanaToRomaji } from './lexiconKana';
-import { nextMastery, nextReviewAt, reviewOrder } from './lexiconReview';
+import { isDue } from './lexiconSrs';
+import { audioPref, captureClipForCue } from './lexiconAudio.svelte';
+import {
+  exportSavePlan,
+  type ExportFormat,
+  type HtmlTheme,
+} from './lexiconExport';
 import {
   acceptAutoRomaji,
   applyManualRomaji,
@@ -57,12 +63,22 @@ export interface LexiconDraft {
   note: string;
   /** 快捷标签（2026-12-13）：接住用户手写的 `【拟态词】`/`【语法】`。 */
   tags: string[];
+  /** P0-1（2026-12-15）：完整例句数组——编辑弹窗不再只读写 `examples[0]`。 */
+  examples: LexiconExample[];
+}
+
+/** 例句池里正在编辑的一条（供旧版单例句字段兼容）。 */
+export interface LexiconExampleDraftChange {
+  index: number;
+  jp: string;
+  zh: string;
+  source: string;
 }
 
 export type LexiconMode = 'cue' | 'new' | 'edit';
 
-/** 页内筛选：全部 / 待补释义 / 最近 7 天（执行方案 §3.2 的三个胶囊）。 */
-export type LexiconFilter = 'all' | 'incomplete' | 'recent';
+/** 页内筛选（P1 升级）：全部 / 今日待复习 / 高频 ×2 / 待补释义 / 近 7 天。 */
+export type LexiconFilter = 'all' | 'due' | 'repeated' | 'incomplete' | 'recent';
 /** 排序口径：与后端 `core.lexicon.SEARCH_SORTS` 一致。 */
 export type LexiconSort = 'updated_desc' | 'created_desc' | 'romaji_asc' | 'missing_meaning_first';
 /** 展示模式：卡片网格 / 紧凑列表。 */
@@ -80,6 +96,7 @@ function emptyDraft(): LexiconDraft {
     source: '',
     note: '',
     tags: [],
+    examples: [],
   };
 }
 
@@ -128,10 +145,24 @@ interface LexiconState {
   query: string;
   /** 来源影片筛选（空串 = 全部）。 */
   source: string;
+  /** 标签筛选（空串 = 全部）。 */
+  tag: string;
   hits: string[] | null;
   searching: boolean;
   /** 首次进入页面后是否已经拉过全量（用于「不闪空态」）。 */
   ready: boolean;
+  /** P0-4：独立 50 步撤销栈状态。 */
+  canUndo: boolean;
+  canRedo: boolean;
+  undoLabel: string;
+  redoLabel: string;
+  /** P1：多选模式与选中 id。 */
+  selecting: boolean;
+  selectedIds: string[];
+  /** P1：右侧详情抽屉当前卡片 id。 */
+  drawerId: string;
+  /** P4：体检原声统计。 */
+  audioStats: { clips: number; total_bytes: number; referenced: number; orphans: number } | null;
 }
 
 export const lexicon = $state<LexiconState>({
@@ -165,9 +196,18 @@ export const lexicon = $state<LexiconState>({
   sort: 'updated_desc',
   query: '',
   source: '',
+  tag: '',
   hits: null,
   searching: false,
   ready: false,
+  canUndo: false,
+  canRedo: false,
+  undoLabel: '',
+  redoLabel: '',
+  selecting: false,
+  selectedIds: [],
+  drawerId: '',
+  audioStats: null,
 });
 
 /* ---------------------------------------------------------------- 选区快照 */
@@ -194,6 +234,44 @@ export function clearRecentSelection() {
 
 /* ---------------------------------------------------------------- 读取 */
 
+/** 同步撤销栈状态（每次写接口响应里都会带）。 */
+export function applyLexiconHistory(history: {
+  can_undo?: boolean;
+  can_redo?: boolean;
+  undo_label?: string;
+  redo_label?: string;
+} | null | undefined): void {
+  if (!history) return;
+  lexicon.canUndo = Boolean(history.can_undo);
+  lexicon.canRedo = Boolean(history.can_redo);
+  lexicon.undoLabel = String(history.undo_label ?? '');
+  lexicon.redoLabel = String(history.redo_label ?? '');
+}
+
+/** 撤销词库上一步操作（词库页 ⌘Z 走这里，不碰字幕历史）。 */
+export async function undoLexicon(): Promise<void> {
+  try {
+    const data = await api.undoLexicon();
+    applyLexiconHistory(data.history);
+    await loadLexicon(true);
+    toast(data.ok ? `已撤回：${data.label || '词库操作'}` : '没有可撤回的词库操作', data.ok ? 'info' : 'warn');
+  } catch (err) {
+    toast((err as Error).message, 'error');
+  }
+}
+
+/** 重做词库上一步被撤回的操作。 */
+export async function redoLexicon(): Promise<void> {
+  try {
+    const data = await api.redoLexicon();
+    applyLexiconHistory(data.history);
+    await loadLexicon(true);
+    toast(data.ok ? `已重做：${data.label || '词库操作'}` : '没有可重做的词库操作', data.ok ? 'info' : 'warn');
+  } catch (err) {
+    toast((err as Error).message, 'error');
+  }
+}
+
 /** 全量卡片（首次调用时拉一次；`force=true` 强制刷新）。 */
 export async function loadLexicon(force = false): Promise<LexiconPayload | null> {
   if (lexicon.loaded && !force) {
@@ -208,6 +286,7 @@ export async function loadLexicon(force = false): Promise<LexiconPayload | null>
     lexicon.sensitive = Boolean(data.sensitive);
     lexicon.loaded = true;
     lexicon.ready = true;
+    if (data.history) applyLexiconHistory(data.history);
     return data;
   } catch (err) {
     toast((err as Error).message, 'error');
@@ -236,6 +315,8 @@ export const WHOLE_CUE_TERM_LIMIT = 8;
 
 /** 打开收录面板：预填当前句与「最近一次选区」。 */
 export function openLexiconCapture(opts: { term?: string; index?: number; parentId?: string } = {}) {
+  // 从核对台直接打开收录弹窗时，词库可能还没拉过：补一次，母卡选择器才有候选。
+  if (!lexicon.loaded) void loadLexicon();
   const index = opts.index ?? play.selected;
   // 2026-12-13：显式记住「这张卡属于哪一句」。旧实现只存一个临时参数，组件又去读
   // `play.selected`，于是右键第 87 句、面板显示第 87 句、保存的却是第 12 句的例句。
@@ -247,6 +328,19 @@ export function openLexiconCapture(opts: { term?: string; index?: number; parent
   draft.exampleJp = (cue?.text || '').slice(0, 240);
   draft.exampleZh = translationAt(index).slice(0, 240);
   draft.source = exampleSource(index);
+  const cueRow = app.cues[index];
+  if (draft.exampleJp.trim()) {
+    draft.examples = [
+      {
+        jp: draft.exampleJp.slice(0, 240),
+        zh: draft.exampleZh.slice(0, 240),
+        source: draft.source,
+        cue_start: cueRow ? Math.max(0, Number(cueRow.start) || 0) : undefined,
+        cue_end: cueRow ? Math.max(0, Number(cueRow.end) || 0) : undefined,
+        seen_at: Math.floor(Date.now() / 1000),
+      },
+    ];
+  }
   lexicon.draft = draft;
   lexicon.mode = 'cue';
   lexicon.editing = null;
@@ -266,6 +360,7 @@ export function openLexiconNew() {
   lexicon.draft = emptyDraft();
   lexicon.mode = 'new';
   lexicon.editing = null;
+  lexicon.parentId = '';
   lexicon.captureIndex = -1;
   lexicon.exampleLocked = false;
   lexicon.romaji = createRomajiState();
@@ -295,6 +390,8 @@ export function openLexiconEdit(card: LexiconCard | null | undefined) {
     source: first?.source ?? '',
     note: card.note ?? '',
     tags: [...(card.tags ?? [])],
+    // P0-1：深拷贝完整例句数组（含 cue_start/audio_clip 等扩展字段）。
+    examples: (card.examples ?? []).map((item) => ({ ...item })),
   };
   lexicon.mode = 'edit';
   lexicon.editing = card;
@@ -329,6 +426,69 @@ export function closeLexiconCapture() {
   lexicon.captureIndex = -1;
   lexicon.parentId = '';
   lexicon.duplicate = null;
+}
+
+/* ---------------------------------------------------------------- 多例句草稿（P0-1） */
+
+/** 把旧式单例句字段同步进 examples[0]（兼容旧弹窗的输入）。 */
+export function syncDraftPrimaryExample(): void {
+  const draft = lexicon.draft;
+  const jp = draft.exampleJp.trim();
+  if (!jp) return;
+  if (!draft.examples.length) {
+    draft.examples = [
+      { jp, zh: draft.exampleZh.trim(), source: draft.source.trim() },
+    ];
+    return;
+  }
+  draft.examples[0] = {
+    ...draft.examples[0],
+    jp,
+    zh: draft.exampleZh.trim(),
+    source: draft.source.trim(),
+  };
+}
+
+/** 编辑弹窗里增 / 改 / 删 / 设主例句的草稿动作（保存前只改内存，不落盘）。 */
+export function addDraftExample(): void {
+  lexicon.draft.examples = [
+    ...lexicon.draft.examples,
+    { jp: lexicon.draft.exampleJp.trim(), zh: lexicon.draft.exampleZh.trim(), source: lexicon.draft.source.trim() },
+  ];
+}
+
+export function removeDraftExample(index: number): void {
+  const rows = lexicon.draft.examples.slice();
+  if (index < 0 || index >= rows.length) return;
+  rows.splice(index, 1);
+  lexicon.draft.examples = rows;
+  const first = rows[0];
+  lexicon.draft.exampleJp = first?.jp ?? '';
+  lexicon.draft.exampleZh = first?.zh ?? '';
+  lexicon.draft.source = first?.source ?? '';
+}
+
+export function promoteDraftExample(index: number): void {
+  const rows = lexicon.draft.examples.slice();
+  if (index <= 0 || index >= rows.length) return;
+  const [picked] = rows.splice(index, 1);
+  rows.unshift(picked);
+  lexicon.draft.examples = rows;
+  lexicon.draft.exampleJp = picked.jp;
+  lexicon.draft.exampleZh = picked.zh;
+  lexicon.draft.source = picked.source;
+}
+
+export function updateDraftExample(index: number, patch: Partial<LexiconExample>): void {
+  const rows = lexicon.draft.examples.slice();
+  if (index < 0 || index >= rows.length) return;
+  rows[index] = { ...rows[index], ...patch };
+  lexicon.draft.examples = rows;
+  if (index === 0) {
+    lexicon.draft.exampleJp = rows[index].jp ?? '';
+    lexicon.draft.exampleZh = rows[index].zh ?? '';
+    lexicon.draft.source = rows[index].source ?? '';
+  }
 }
 
 /* ---------------------------------------------------------------- 罗马音 */
@@ -442,9 +602,19 @@ export function draftToCard(draft: LexiconDraft, id = ''): Partial<LexiconCard> 
   if (draft.meaning.trim()) card.meaning = draft.meaning.trim();
   if (draft.note.trim()) card.note = draft.note.trim();
   if (draft.tags.length) card.tags = [...draft.tags];
-  // 衍生词块：带上母卡 id（新建卡才需要，编辑时母卡关系另有接口改）。
-  if (!id && lexicon.parentId) card.parent_id = lexicon.parentId;
-  if (draft.exampleJp.trim()) {
+  // 衍生词块 / 词族归属：新建与编辑弹窗都直接带上母卡（编辑时清空 = 解绑，单次落盘）。
+  if (lexicon.parentId) card.parent_id = lexicon.parentId;
+  else if (id) card.parent_id = '';
+  // P0-1：完整例句数组优先；旧调用方只填 exampleJp 时退回单条构造。
+  const rows = (draft.examples ?? []).filter((item) => String(item?.jp ?? '').trim());
+  if (rows.length) {
+    card.examples = rows.map((item) => ({
+      ...item,
+      jp: String(item.jp ?? '').trim().slice(0, 240),
+      zh: String(item.zh ?? '').trim().slice(0, 240),
+      source: String(item.source ?? '').trim(),
+    }));
+  } else if (draft.exampleJp.trim()) {
     card.examples = [
       {
         jp: draft.exampleJp.trim().slice(0, 240),
@@ -492,7 +662,29 @@ export async function saveLexiconDraft(keepOpen = false): Promise<LexiconCard | 
   const wasLoaded = lexicon.loaded;
   lexicon.saving = true;
   try {
+    const cue = lexicon.mode === 'cue' ? app.cues[lexicon.captureIndex] : undefined;
+    const wantClip =
+      Boolean(cue) &&
+      audioPref.capture &&
+      !wasEdit &&
+      Boolean(card.examples?.length) &&
+      Number.isFinite(Number(cue?.start)) &&
+      Number.isFinite(Number(cue?.end));
+    let audioClip = '';
+    if (wantClip && cue) {
+      try {
+        audioClip = await captureClipForCue(
+          lexicon.duplicate?.id ?? '',
+          Number(cue.start),
+          Number(cue.end),
+        );
+        if (audioClip && card.examples?.[0]) card.examples[0] = { ...card.examples[0], audio_clip: audioClip };
+      } catch {
+        // 原声是加分项：裁剪失败（无音轨 / ffmpeg 不可用）不打断收录。
+      }
+    }
     const data = await api.saveLexiconCard(card);
+    applyLexiconHistory((data as { history?: any }).history);
     const saved = data.card as LexiconCard;
     if (saved) {
       patchCard(saved);
@@ -510,7 +702,7 @@ export async function saveLexiconDraft(keepOpen = false): Promise<LexiconCard | 
       toast(
         wasEdit
           ? `已更新「${label}」`
-          : `${saveBanner(action, label, saved?.encounters, saved?.added_examples)}（⌘Z 不涉及词库：它不属于任何一部片子的历史）`,
+          : `${saveBanner(action, label, saved?.encounters, saved?.added_examples)}（⌘Z 可撤回）`,
       );
     }
     return saved;
@@ -560,6 +752,23 @@ export async function saveInlineMeaning(card: LexiconCard, meaning: string): Pro
   }
 }
 
+/** 供复习台 / 抽屉等组件同步单卡（单卡评分后乐观更新，不全量重载）。 */
+export function patchLexiconCard(saved: LexiconCard): void {
+  patchCard(saved);
+}
+
+/** 朗读任意一段日语文本（例句 / 挖空），与卡 TTS 同一路由。 */
+export async function speakLexiconText(text: string, tag: string): Promise<void> {
+  const value = String(text ?? '').trim();
+  if (!value) return;
+  if (tts.tag === tag && (tts.playing || tts.loading)) {
+    stopTts();
+    return;
+  }
+  if (!tts.loaded) await loadTtsVoices();
+  await speakTextTagged(value, tag);
+}
+
 /** 把一张落盘后的卡同步进内存里的两处列表（全量 / 速查）。 */
 function patchCard(saved: LexiconCard): void {
   const at = lexicon.cards.findIndex((item) => item.id === saved.id);
@@ -574,7 +783,10 @@ export async function deleteLexiconCard(id: string): Promise<boolean> {
   if (!id) return false;
   try {
     const data = await api.deleteLexiconCard(id);
+    applyLexiconHistory((data as { history?: any }).history);
     lexicon.cards = lexicon.cards.filter((item) => item.id !== id);
+    lexicon.selectedIds = lexicon.selectedIds.filter((hit) => hit !== id);
+    if (lexicon.drawerId === id) lexicon.drawerId = '';
     lexicon.lookupItems = lexicon.lookupItems.filter((item) => item.id !== id);
     if (lexicon.hits) lexicon.hits = lexicon.hits.filter((hit) => hit !== id);
     toast(`已删除 1 张（剩 ${Number(data.count ?? lexicon.cards.length)} 张）`);
@@ -632,13 +844,37 @@ export async function runLexiconHealth(): Promise<void> {
   lexicon.healthOpen = true;
   lexicon.healthBusy = true;
   try {
-    const data = await api.lexiconNearForms({ limit: 40 });
+    const [data, audio] = await Promise.all([
+      api.lexiconNearForms({ limit: 40 }),
+      api.lexiconAudioStats().catch(() => null),
+    ]);
     lexicon.healthRows = data.items;
+    lexicon.audioStats = audio ? {
+      clips: audio.clips,
+      total_bytes: audio.total_bytes,
+      referenced: audio.referenced,
+      orphans: audio.orphans,
+    } : null;
   } catch (err) {
     toast((err as Error).message, 'error');
     lexicon.healthRows = [];
   } finally {
     lexicon.healthBusy = false;
+  }
+}
+
+export async function sweepLexiconOrphanAudio(): Promise<void> {
+  try {
+    const res = await api.sweepLexiconAudio();
+    lexicon.audioStats = {
+      clips: res.clips,
+      total_bytes: res.total_bytes,
+      referenced: res.referenced,
+      orphans: res.orphans,
+    };
+    toast(res.removed ? `已清理 ${res.removed} 个孤儿原声切片` : '没有待清理的孤儿原声切片');
+  } catch (err) {
+    toast((err as Error).message, 'error');
   }
 }
 
@@ -660,17 +896,11 @@ export async function mergeLexiconCards(
   const drop = lexicon.cards.find((item) => item.id === dropId);
   if (!keep || !drop) return false;
   try {
-    await api.saveLexiconCard({
-      id: keep.id,
-      term: keep.term,
-      examples: [...(keep.examples ?? []), ...(drop.examples ?? [])].slice(0, 10),
-      meaning: keep.meaning?.trim() || drop.meaning?.trim() || '',
-      note: [keep.note, drop.note].filter(Boolean).join('\n'),
-      encounters: Math.max(Number(keep.encounters ?? 1), Number(drop.encounters ?? 1)),
-    });
-    await deleteLexiconCard(drop.id);
+    const data = await api.mergeLexicon(keep.id, drop.id);
+    applyLexiconHistory(data.history);
     await loadLexicon(true);
-    toast(`已把「${drop.term}」并进「${keep.term}」`);
+    if (lexicon.drawerId === drop.id) lexicon.drawerId = keep.id;
+    toast(`已把「${drop.term}」并进「${keep.term}」（⌘Z 可撤回）`);
     return true;
   } catch (err) {
     toast((err as Error).message, 'error');
@@ -684,18 +914,10 @@ export async function relateLexiconCards(aId: string, bId: string): Promise<bool
   const b = lexicon.cards.find((item) => item.id === bId);
   if (!a || !b) return false;
   try {
-    await api.saveLexiconCard({
-      id: a.id,
-      term: a.term,
-      related_ids: Array.from(new Set([...(a.related_ids ?? []), b.id])),
-    });
-    await api.saveLexiconCard({
-      id: b.id,
-      term: b.term,
-      related_ids: Array.from(new Set([...(b.related_ids ?? []), a.id])),
-    });
+    const data = await api.lexiconFamilyLink({ action: 'related', a_id: a.id, b_id: b.id });
+    applyLexiconHistory(data.history);
     await loadLexicon(true);
-    toast(`已把「${a.term}」与「${b.term}」设为关联词`);
+    toast(`已把「${a.term}」与「${b.term}」设为关联词（⌘Z 可撤回）`);
     return true;
   } catch (err) {
     toast((err as Error).message, 'error');
@@ -703,101 +925,22 @@ export async function relateLexiconCards(aId: string, bId: string): Promise<bool
   }
 }
 
-/* ---------------------------------------------------------------- 闪卡复习 */
-
-/** 一条近形重复候选。 */
+/** 一条近形重复候选（旧体检 / 词族提示共用）。 */
 export interface NearFormRow {
   left_id: string;
   left_term: string;
   right_id: string;
   right_term: string;
   similarity: number;
-  /** true = 前缀关系（派生），建议设为关联词而不是合并。 */
   prefix: boolean;
 }
 
-/** 复习弹窗的当前状态。 */
-export const lexiconReview = $state({
-  open: false,
-  /** 当前这一张（按 `reviewOrder` 排好的序列里的第几张）。 */
-  index: 0,
-  /** 出题顺序（卡片 id）。 */
-  order: [] as string[],
-  /** 翻面了没。 */
-  flipped: false,
-  busy: false,
-});
+/* ---------------------------------------------------------------- 复习兼容接口 */
 
-/** 打开复习：按调度排好序，取出要复习的卡片 id 序列。 */
+/** 兼容旧调用：打开沉浸式复习台（旧弹窗已在下线）。 */
 export function openLexiconReview(scope: 'all' | 'repeated' | 'family' = 'all'): void {
-  const rows = visibleLexiconCards();
-  const pool =
-    scope === 'repeated'
-      ? rows.filter((card) => Number(card.encounters ?? 1) >= 2)
-      : rows;
-  const ordered = reviewOrder(
-    pool.map((card) => ({
-      id: card.id,
-      term: card.term ?? '',
-      meaning: card.meaning ?? '',
-      romaji: card.romaji ?? '',
-      encounters: Number(card.encounters ?? 1),
-      mastery: Number(card.mastery ?? 0),
-      review_count: Number(card.review_count ?? 0),
-    })),
-  );
-  lexiconReview.order = ordered.map((row) => row.id);
-  lexiconReview.index = 0;
-  lexiconReview.flipped = false;
-  lexiconReview.open = lexiconReview.order.length > 0;
-  if (!lexiconReview.open) toast('这个范围里没有可复习的词条', 'warn');
-}
-
-export function closeLexiconReview(): void {
-  lexiconReview.open = false;
-}
-
-/** 复习当前这张（翻面）。 */
-export function flipLexiconReview(): void {
-  lexiconReview.flipped = !lexiconReview.flipped;
-}
-
-/** 给当前这张打分（1 没记住 / 2 模糊 / 3 熟了），写回掌握度并翻到下一张。 */
-export async function gradeLexiconReview(grade: 1 | 2 | 3): Promise<void> {
-  const id = lexiconReview.order[lexiconReview.index];
-  const card = lexicon.cards.find((item) => item.id === id);
-  if (!card) {
-    advanceLexiconReview();
-    return;
-  }
-  const mastery = nextMastery(Number(card.mastery ?? 0), grade);
-  const nextAt = nextReviewAt(Number(card.mastery ?? 0), grade, Date.now() / 1000);
-  lexiconReview.busy = true;
-  try {
-    await api.saveLexiconCard({
-      id: card.id,
-      term: card.term,
-      mastery,
-      review_count: Number(card.review_count ?? 0) + 1,
-      next_review_at: nextAt,
-    });
-    await loadLexicon(true);
-  } catch (err) {
-    toast((err as Error).message, 'error');
-  } finally {
-    lexiconReview.busy = false;
-  }
-  advanceLexiconReview();
-}
-
-function advanceLexiconReview(): void {
-  if (lexiconReview.index + 1 >= lexiconReview.order.length) {
-    lexiconReview.open = false;
-    toast('这一轮复习完成');
-    return;
-  }
-  lexiconReview.index += 1;
-  lexiconReview.flipped = false;
+  lexicon.drawerId = '';
+  void import('./lexiconReviewStore.svelte').then((mod) => mod.openReviewStage(scope === 'repeated' ? 'repeated' : 'due'));
 }
 
 /**
@@ -899,6 +1042,122 @@ export function captureDerivedFrom(card: LexiconCard): void {
   lexicon.examplesOpen = false;
 }
 
+/** 新建 / 编辑弹窗里选择「所属母卡（词族）」；空串 = 不归属 / 解绑。 */
+export function setLexiconDraftParent(parentId: string): void {
+  lexicon.parentId = String(parentId || '');
+}
+
+/** 词族母卡候选：排除自己与自己的后代（防成环）。 */
+export function lexiconParentCandidates(cardId = ''): LexiconCard[] {
+  if (!cardId) return lexicon.cards;
+  const blocked = new Set<string>([cardId]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const card of lexicon.cards) {
+      const parent = String(card.parent_id ?? '').trim();
+      if (parent && blocked.has(parent) && !blocked.has(card.id)) {
+        blocked.add(card.id);
+        grew = true;
+      }
+    }
+  }
+  return lexicon.cards.filter((card) => !blocked.has(card.id));
+}
+
+/** 一键忽略当前全部潜在词族建议（单次落盘 + 一步撤销）。 */
+export async function ignoreAllFamilySuggestions(): Promise<boolean> {
+  try {
+    const data = await api.lexiconFamilyIgnoreAll();
+    applyLexiconHistory(data.history);
+    toast(`已忽略全部 ${Number(data.ignored ?? 0)} 条潜在词族建议（⌘Z 可撤回）`);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/** 标签重命名 / 合并（目标已存在即自动合并去重）。 */
+export async function renameLexiconTag(oldTag: string, newTag: string): Promise<boolean> {
+  const from = String(oldTag || '').trim();
+  const to = String(newTag || '').trim();
+  if (!from || !to) {
+    toast('标签不能为空', 'warn');
+    return false;
+  }
+  if (from === to) return false;
+  try {
+    const data = await api.renameLexiconTag(from, to);
+    applyLexiconHistory(data.history);
+    await loadLexicon(true);
+    if (lexicon.tag === from) lexicon.tag = to;
+    const n = Number(data.count ?? 0);
+    toast(
+      n
+        ? `已把标签「${from}」重命名为「${to}」（影响 ${n} 张，⌘Z 可撤回）`
+        : `没有词条使用标签「${from}」`,
+    );
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/** 全局删除标签（从所有卡上移除）。 */
+export async function deleteLexiconTag(tag: string): Promise<boolean> {
+  const value = String(tag || '').trim();
+  if (!value) return false;
+  try {
+    const data = await api.deleteLexiconTag(value);
+    applyLexiconHistory(data.history);
+    await loadLexicon(true);
+    if (lexicon.tag === value) lexicon.tag = '';
+    toast(`已删除标签「${value}」（影响 ${Number(data.count ?? 0)} 张，⌘Z 可撤回）`);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/** 新建词族：创建母卡，并可选顺手创建第一张衍生子卡。 */
+export async function createLexiconFamily(input: {
+  term: string;
+  romaji?: string;
+  meaning?: string;
+  childTerm?: string;
+}): Promise<LexiconCard | null> {
+  const term = String(input.term || '').trim();
+  if (!term) {
+    toast('先填母卡词条', 'warn');
+    return null;
+  }
+  try {
+    const parentRes = await api.saveLexiconCard({
+      term,
+      ...(input.romaji?.trim() ? { romaji: input.romaji.trim() } : {}),
+      ...(input.meaning?.trim() ? { meaning: input.meaning.trim() } : {}),
+    });
+    applyLexiconHistory((parentRes as { history?: any }).history);
+    const parent = parentRes.card as LexiconCard;
+    if (parent) patchCard(parent);
+    const childTerm = String(input.childTerm || '').trim();
+    if (parent && childTerm) {
+      const childRes = await api.saveLexiconCard({ term: childTerm, parent_id: parent.id });
+      applyLexiconHistory((childRes as { history?: any }).history);
+      if (childRes.card) patchCard(childRes.card as LexiconCard);
+    }
+    await loadLexicon(true);
+    toast(childTerm ? `已新建词族「${term}」与子卡「${childTerm}」` : `已新建词族母卡「${term}」，可继续添子卡`);
+    return parent;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return null;
+  }
+}
+
 /** 一张卡的来源影片名（`GVH-710_restored 00:29:40` → `GVH-710_restored`）。 */
 export function sourceFilm(card: LexiconCard): string {
   // 口径只有 `lib/filmName.ts` 一处（与后端 `core.lexicon_ops.film_name` 同一张正则表）。
@@ -945,6 +1204,308 @@ export function setLexiconSort(value: LexiconSort): void {
   lexicon.sort = value;
 }
 
+export function setLexiconTag(value: string): void {
+  lexicon.tag = value;
+}
+
+/** 词库里出现过的标签（按词条数降序），给标签筛选下拉用。 */
+export function lexiconTagOptions(cards: LexiconCard[] = lexicon.cards): { tag: string; count: number }[] {
+  const counts: Record<string, number> = {};
+  for (const card of cards) {
+    for (const tag of card.tags ?? []) {
+      const value = String(tag ?? '').trim();
+      if (value) counts[value] = (counts[value] ?? 0) + 1;
+    }
+  }
+  return Object.entries(counts)
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .map(([tag, count]) => ({ tag, count }));
+}
+
+/** 今日到期数（三视角「复习」徽标用）。 */
+export function dueCardCount(cards: LexiconCard[] = lexicon.cards): number {
+  const now = Date.now() / 1000;
+  return cards.filter((card) => isDue(card, now)).length;
+}
+
+/* ---------------------------------------------------------------- 多选 / 详情抽屉（P1） */
+
+export function toggleSelecting(): void {
+  lexicon.selecting = !lexicon.selecting;
+  if (!lexicon.selecting) lexicon.selectedIds = [];
+}
+
+export function toggleSelectCard(id: string, ordered?: string[], event?: Pick<MouseEvent, 'shiftKey'>): void {
+  const current = lexicon.selectedIds;
+  if (event?.shiftKey && current.length && ordered?.length) {
+    const anchor = current[current.length - 1];
+    const from = ordered.indexOf(anchor);
+    const to = ordered.indexOf(id);
+    if (from >= 0 && to >= 0) {
+      const [start, end] = from <= to ? [from, to] : [to, from];
+      lexicon.selectedIds = Array.from(new Set([...current, ...ordered.slice(start, end + 1)]));
+      return;
+    }
+  }
+  lexicon.selectedIds = current.includes(id)
+    ? current.filter((hit) => hit !== id)
+    : [...current, id];
+}
+
+export function selectAllVisible(ids: string[]): void {
+  const allSelected = ids.length > 0 && ids.every((id) => lexicon.selectedIds.includes(id));
+  lexicon.selectedIds = allSelected ? [] : [...ids];
+}
+
+export function clearSelection(): void {
+  lexicon.selectedIds = [];
+}
+
+export function openLexiconDrawer(id: string): void {
+  lexicon.drawerId = id;
+}
+
+export function closeLexiconDrawer(): void {
+  lexicon.drawerId = '';
+}
+
+/** 保存从详情抽屉 / 编辑处返回的单卡（共享内存内同步）。 */
+export function syncCard(card: LexiconCard): void {
+  patchCard(card);
+}
+
+/** 详情抽屉：保存词条字段（释义 / 笔记 / 罗马音 / 标签）。 */
+export async function saveCardFields(
+  card: LexiconCard,
+  patch: Partial<LexiconCard>,
+): Promise<LexiconCard | null> {
+  try {
+    const data = await api.saveLexiconCard({ ...patch, id: card.id, term: patch.term ?? card.term });
+    applyLexiconHistory((data as { history?: any }).history);
+    patchCard(data.card);
+    return data.card;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return null;
+  }
+}
+
+/** 设置 / 解绑母卡（P2）：child 挂到 parent，空 parent 解绑。 */
+export async function linkLexiconParent(childId: string, parentId: string): Promise<boolean> {
+  try {
+    const data = await api.lexiconFamilyLink({ action: parentId ? 'parent' : 'unparent', a_id: childId, b_id: parentId });
+    applyLexiconHistory(data.history);
+    await loadLexicon(true);
+    toast(parentId ? '已设置词族母卡（⌘Z 可撤回）' : '已解绑母卡（⌘Z 可撤回）');
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/** 横向关联词：双向维护 related_ids，remove=true 解绑。 */
+export async function linkLexiconRelated(aId: string, bId: string, remove = false): Promise<boolean> {
+  try {
+    const data = await api.lexiconFamilyLink({ action: remove ? 'unrelate' : 'related', a_id: aId, b_id: bId });
+    applyLexiconHistory(data.history);
+    await loadLexicon(true);
+    toast(remove ? '已移除横向关联（⌘Z 可撤回）' : '已建立横向关联（⌘Z 可撤回）');
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/** 忽略一条词族建议。 */
+export async function ignoreFamilySuggestion(leftId: string, rightId: string): Promise<boolean> {
+  try {
+    const data = await api.lexiconFamilyIgnore(leftId, rightId);
+    applyLexiconHistory(data.history);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/** 恢复一条母卡关系（撤销用：linkLexiconParent 的空 parent）。 */
+
+/** 保存一张卡的全部例句数组（详情抽屉时间线用）。 */
+export async function saveCardExamples(card: LexiconCard, examples: LexiconExample[]): Promise<boolean> {
+  try {
+    const data = await api.saveLexiconCard({ id: card.id, term: card.term, examples });
+    applyLexiconHistory((data as { history?: any }).history);
+    patchCard(data.card);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/** 批量删除（一次写盘、一步撤销）。 */
+export async function batchDeleteLexicon(ids: string[]): Promise<boolean> {
+  if (!ids.length) return false;
+  try {
+    const data = await api.batchDeleteLexicon(ids);
+    applyLexiconHistory(data.history);
+    const gone = new Set(ids);
+    lexicon.cards = lexicon.cards.filter((card) => !gone.has(card.id));
+    lexicon.selectedIds = lexicon.selectedIds.filter((id) => !gone.has(id));
+    if (gone.has(lexicon.drawerId)) lexicon.drawerId = '';
+    toast(`已删除 ${ids.length} 张（⌘Z 可撤回）`);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/** 批量打标签（加 / 去，一次写盘、一步撤销）。 */
+export async function batchTagLexicon(
+  ids: string[],
+  add: string[] = [],
+  remove: string[] = [],
+): Promise<boolean> {
+  if (!ids.length || (!add.length && !remove.length)) return false;
+  try {
+    const data = await api.batchTagLexicon({ ids, add_tags: add, remove_tags: remove });
+    applyLexiconHistory(data.history);
+    await loadLexicon(true);
+    toast(`已更新 ${data.count ?? ids.length} 张的标签（⌘Z 可撤回）`);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/** 批量设为词族（挂到指定母卡）。 */
+export async function batchGroupLexicon(parentId: string, childIds: string[]): Promise<boolean> {
+  if (!parentId || !childIds.length) return false;
+  try {
+    const data = await api.lexiconFamilyLink({ action: 'batch', parent_id: parentId, child_ids: childIds });
+    applyLexiconHistory(data.history);
+    await loadLexicon(true);
+    toast(`已把 ${childIds.length} 个词条挂进词族（⌘Z 可撤回）`);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/** 括号标签批量转正（一键清理『【...】』）。 */
+export async function migrateBracketTags(): Promise<boolean> {
+  try {
+    const data = await api.migrateBracketTags();
+    applyLexiconHistory(data.history);
+    await loadLexicon(true);
+    toast(data.count ? `已转正 ${data.count} 条词的括号标签（⌘Z 可撤回）` : '没有需要转正的括号标签');
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+export interface ExportSubsetResult {
+  path: string;
+  format: ExportFormat;
+  count: number;
+  bytes: number;
+  audio_count: number;
+  audio_missing: number;
+  theme: string;
+}
+
+/** 导出当前已选 / 指定子集到文件（正文只落磁盘 0600，绝不出 HTTP）。 */
+export async function exportLexiconSubset(opts: {
+  ids: string[] | null;
+  format?: ExportFormat;
+  html_theme?: HtmlTheme;
+  embed_audio?: boolean;
+}): Promise<ExportSubsetResult | null> {
+  if (lexicon.exporting) return null;
+  const format = opts.format ?? 'html';
+  const bridge = typeof window !== 'undefined' ? window.kikusub : undefined;
+  if (!bridge?.pickSavePath) {
+    toast('当前环境不支持原生保存对话框（请用桌面版导出）', 'error');
+    return null;
+  }
+  const plan = exportSavePlan(format);
+  const suggested = lastExportDir ? `${lastExportDir}/${plan.defaultName}` : plan.defaultName;
+  const picked = await bridge.pickSavePath(suggested, plan.filters, '导出个人词库');
+  if (!picked) return null;
+  lexicon.exporting = true;
+  try {
+    const data = await api.exportLexiconPost({
+      format,
+      out: picked,
+      card_ids: opts.ids,
+      html_theme: opts.html_theme,
+      embed_audio: opts.embed_audio,
+    });
+    const path = String(data.path || picked);
+    const cut = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+    if (cut > 0) lastExportDir = path.slice(0, cut);
+    const count = Number(data.count ?? 0);
+    if (format === 'html') {
+      toast(
+        `已导出 ${count} 张交互式 HTML 复习包`,
+        'info',
+        { label: '在默认浏览器打开', run: () => void window.kikusub?.openPath?.(path) },
+      );
+    } else {
+      toast(
+        `已导出 ${count} 张词库（${path}）`,
+        'info',
+        { label: '在访达中显示', run: () => void window.kikusub?.revealInFinder?.(path) },
+      );
+    }
+    return {
+      path,
+      format,
+      count,
+      bytes: Number(data.bytes ?? 0),
+      audio_count: Number(data.audio_count ?? 0),
+      audio_missing: Number(data.audio_missing ?? 0),
+      theme: String(data.theme ?? ''),
+    };
+  } catch (err) {
+    toast(`导出失败：${(err as Error).message}`, 'error');
+    return null;
+  } finally {
+    lexicon.exporting = false;
+  }
+}
+
+/** 同步离线 HTML 导出的复习进度（幂等、防旧进度倒灌、单次写盘可撤回）。 */
+export async function importLexiconReviewProgress(
+  records: Record<string, unknown>[],
+): Promise<{ matched: number; updated: number; skipped: number } | null> {
+  try {
+    const data = await api.importLexiconProgress({ records });
+    applyLexiconHistory(data.history);
+    if (data.updated > 0) await loadLexicon(true);
+    toast(
+      data.updated > 0
+        ? `已同步离线复习进度：更新 ${data.updated} 张（匹配 ${data.matched} 张，⌘Z 可撤回）`
+        : `已是最新复习进度（匹配 ${data.matched} 张，未产生覆盖）`,
+    );
+    return {
+      matched: Number(data.matched ?? 0),
+      updated: Number(data.updated ?? 0),
+      skipped: Number(data.skipped ?? 0),
+    };
+  } catch (err) {
+    toast(`同步复习进度失败：${(err as Error).message}`, 'error');
+    return null;
+  }
+}
+
 /** 当前该显示哪些卡（纯函数，给组件算 `$derived`）。 */
 export function visibleLexiconCards(): LexiconCard[] {
   const base = lexicon.hits
@@ -952,13 +1513,22 @@ export function visibleLexiconCards(): LexiconCard[] {
         .map((id) => lexicon.cards.find((card) => card.id === id))
         .filter(Boolean) as LexiconCard[])
     : [...lexicon.cards];
-  const scoped = lexicon.source ? base.filter((card) => cardFilms(card).includes(lexicon.source)) : base;
+  const now = Date.now() / 1000;
+  const scoped = base.filter(
+    (card) =>
+      (!lexicon.source || cardFilms(card).includes(lexicon.source)) &&
+      (!lexicon.tag || (card.tags ?? []).includes(lexicon.tag)),
+  );
   const filtered =
     lexicon.filter === 'all'
       ? scoped
-      : lexicon.filter === 'incomplete'
-        ? scoped.filter(isIncomplete)
-        : scoped.filter((card) => Date.now() / 1000 - Number(card.created_at || 0) <= 7 * 86400);
+      : lexicon.filter === 'due'
+        ? scoped.filter((card) => isDue(card, now))
+        : lexicon.filter === 'repeated'
+          ? scoped.filter((card) => Number(card.encounters ?? 1) >= 2)
+          : lexicon.filter === 'incomplete'
+            ? scoped.filter(isIncomplete)
+            : scoped.filter((card) => now - Number(card.created_at || 0) <= 7 * 86400);
   if (lexicon.hits) return filtered;
   // 没有搜索时前端排序（搜索结果的顺序是后端的相关性顺序，不能重排）。
   return [...filtered].sort(sortKey(lexicon.sort));

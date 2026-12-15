@@ -280,11 +280,14 @@ def test_propose_rejection_surfaces_errors(server, tmp_path, capsys):
 
 
 def test_connect_rejects_dead_pid(tmp_path, capsys, monkeypatch):
+    from tools.kikusub import cli_common
+
     path = tmp_path / "runtime.json"
     path.write_text(json.dumps({"port": 1, "token": "t", "pid": 999999, "session_id": "x"}), "utf-8")
     # 只留显式候选：本机若真开着 KikuSub，connect 会按设计回退到运行中的实例，
     # 让这条「旧 pid」断言失效（测试不该依赖用户桌面上有没有开 App）。
     monkeypatch.setattr(kikusub, "runtime_candidates", lambda explicit=None: [path])
+    monkeypatch.setattr(cli_common, "runtime_candidates", lambda explicit=None: [path])
     code = kikusub.main(["project", "--runtime", str(path)])
     assert code == 3
     assert "已退出" in capsys.readouterr().err

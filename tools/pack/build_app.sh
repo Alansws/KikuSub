@@ -88,13 +88,13 @@ if [ -x "$CLI" ]; then
 fi
 
 echo "== 0/8 生成应用图标 =="
-# 唯一图标源是 docs/app-icon.png（1024×1024、带 alpha、圆角与投影已烘进图里）。
+# 唯一图标源是 assets/app-icon.png（1024×1024、带 alpha、圆角与投影已烘进图里）。
 # 用它重渲染整套 iconset，而不是把某张扁平 PNG 直接转 icns：
 # 直接转的话 Finder 在深色背景下会露出白角，或者沿用上一版缓存图。
 # 旧波形 logo（docs/archive/logo-waveform.*）只是历史资产，不再参与打包——
 # 缺图标必须立刻失败，否则会静默装出一个图标过时的 .app。
-if [ ! -f "docs/app-icon.png" ]; then
-  echo "❌ 缺少 docs/app-icon.png（应用图标唯一源）；没有它不允许继续装配" >&2
+if [ ! -f "assets/app-icon.png" ]; then
+  echo "❌ 缺少 assets/app-icon.png（应用图标唯一源）；没有它不允许继续装配" >&2
   exit 1
 fi
 mkdir -p "$PACK_DIR" desktop/build
@@ -103,13 +103,13 @@ mkdir -p "$PACK_DIR" desktop/build
 touch "$PACK_DIR/.metadata_never_index"
 # icns 按源图内容哈希缓存：图标没变就不重跑 swift + iconutil（实测省 1.3s/次）。
 # 缓存键是 PNG 的 sha256，所以换图标一定会失效，不会装出一个图标过时的 .app。
-ICON_HASH="$(shasum -a 256 docs/app-icon.png | cut -d' ' -f1)"
+ICON_HASH="$(shasum -a 256 assets/app-icon.png | cut -d' ' -f1)"
 ICON_CACHE="$PACK_DIR/.icon-cache/$ICON_HASH.icns"
 if [ -f "$ICON_CACHE" ]; then
   cp "$ICON_CACHE" "$PACK_DIR/icon.icns"
 else
   rm_tree "$PACK_DIR/icon.iconset"
-  swift tools/pack/make_icon.swift docs/app-icon.png "$PACK_DIR/icon.iconset"
+  swift tools/pack/make_icon.swift assets/app-icon.png "$PACK_DIR/icon.iconset"
   iconutil -c icns "$PACK_DIR/icon.iconset" -o "$PACK_DIR/icon.icns"
   mkdir -p "$(dirname "$ICON_CACHE")"
   cp "$PACK_DIR/icon.icns" "$ICON_CACHE"
@@ -118,7 +118,7 @@ fi
 cp "$PACK_DIR/icon.icns" desktop/build/icon.icns
 # 开发模式（npx electron .）没有 Info.plist，Dock 图标走 desktop/build/icon.png。
 # 这里一起刷新，否则改完图标跑开发模式仍是上一次拷进去的旧图。
-cp docs/app-icon.png desktop/build/icon.png
+cp assets/app-icon.png desktop/build/icon.png
 
 echo "== 1/8 复制 Electron 框架 =="
 # 旧实例还在跑时 rm -rf 会把它的 cwd 和正在读的文件一起抽走：sidecar 是 detached 的，

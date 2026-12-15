@@ -102,7 +102,11 @@ class ChapterOut(BaseModel):
 class ChaptersPayloadResponse(BaseModel):
     marks: list[ChapterMarkOut]
     chapters: list[ChapterOut]
+    # 兼容既有字段：标记总条数（区间章节 + 时刻点）
     count: int
+    # 明确区分：区间章节数 / 独立时刻点数（互不充数）
+    chapter_count: int
+    point_count: int
     duration: float
     media_path: str | None = None
     out_of_order_numbers: bool
@@ -258,12 +262,15 @@ def _payload(session: Session, request: Request) -> dict:
 
     ordered_marks = list(session.chapters)
     marks_out: list[dict] = []
-    for idx, mark in enumerate(ordered_marks):
-        eff_end = chapter_store.effective_mark_end(ordered_marks, idx, duration)
+    for mark in ordered_marks:
         m_dict = mark.to_dict()
-        m_dict["coverage"] = _coverage_for_window(
-            session, mark.start, eff_end, handoffs, qa_items, qa_statuses
-        )
+        if mark.end is not None:
+            # 只有区间章节才有「区间覆盖率」；时刻点是零宽书签，不充数。
+            m_dict["coverage"] = _coverage_for_window(
+                session, mark.start, mark.end, handoffs, qa_items, qa_statuses
+            )
+        else:
+            m_dict["coverage"] = {}
         marks_out.append(m_dict)
 
     chapters_out: list[dict] = []
@@ -287,6 +294,8 @@ def _payload(session: Session, request: Request) -> dict:
         # 导出/播放器实际会看到的区间：前端用它显示「写入后是这几段」
         "chapters": chapters_out,
         "count": len(session.chapters),
+        "chapter_count": sum(1 for mark in ordered_marks if mark.end is not None),
+        "point_count": sum(1 for mark in ordered_marks if mark.end is None),
         "duration": duration,
         "media_path": session.media_path,
         "out_of_order_numbers": out_of_order,
@@ -303,6 +312,8 @@ def get_chapters(request: Request, session: Session = Depends(get_session)) -> d
             "marks": [],
             "chapters": [],
             "count": 0,
+            "chapter_count": 0,
+            "point_count": 0,
             "duration": 0.0,
             "media_path": "",
             "out_of_order_numbers": False,
