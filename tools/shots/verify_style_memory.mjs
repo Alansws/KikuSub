@@ -141,7 +141,12 @@ const EVAL = String.raw`
     out.initialRows = rows().length;
     out.statsLine = text(document.querySelector('[data-sty-page] .stats'));
 
-    // ---- ② 快速录入（三列已升级为 2 行 textarea）
+    // ---- ② 快速录入（默认折叠为「记一条对比」入口，先展开再填三列）
+    if (!document.querySelector('.sty-page .quick')) {
+      click(document.querySelector('[data-sty-quick-toggle]'));
+      await until(() => document.querySelector('.sty-page .quick'), 3000);
+      await sleep(150);
+    }
     const quick = document.querySelector('.sty-page .quick');
     setInput(quick.querySelector('[data-sty-quick-jp]'), 'どうぞ召し上がれ');
     setInput(quick.querySelector('[data-sty-quick-bad]'), '请享用吧');
@@ -250,7 +255,9 @@ const EVAL = String.raw`
       await sleep(300);
     }
 
-    // ---- ⑥ 批量导入
+    // ---- ⑥ 批量导入（低频入口收进页头「⋯」菜单）
+    click(document.querySelector('[data-sty-more]'));
+    await sleep(200);
     click(document.querySelector('[data-sty-import]'));
     const box = await until(() => document.querySelector('[data-sty-import-box]'), 6000);
     setInput(box, 'またね；下次见；回头见\nもう一回言って；再说一次；再说一遍');

@@ -100,6 +100,9 @@ const EVAL = String.raw`
     out.afterStyleClick = view();
 
     // ---- ② 在风格校准输入框里打字，焦点留在框内（⌥Q 的主要用法）
+    // 录入卡默认折叠：先点开「记一条对比」入口再取输入框。
+    document.querySelector('[data-sty-quick-toggle]')?.click();
+    await sleep(200);
     const jp = document.querySelector('[data-sty-quick-jp]');
     jp?.focus();
     setInput(jp, 'どうぞ召し上がれ');

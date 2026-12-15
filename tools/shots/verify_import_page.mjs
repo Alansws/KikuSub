@@ -58,7 +58,14 @@ const EVAL = String.raw`
 
     const delBtn = q('.recent-del');
     const delOpacity = delBtn ? getComputedStyle(delBtn).opacity : null;
+    const revealBtn = q('.recent-reveal');
+    const revealOpacity = revealBtn ? getComputedStyle(revealBtn).opacity : null;
     const headerBtns = [...document.querySelectorAll('.page-actions button')].map((el) => text(el));
+    q('.page-actions button[aria-label="导入更多操作"]')?.click();
+    await sleep(180);
+    const moreLabels = [...document.querySelectorAll('.more-menu .more-item')].map((el) => text(el));
+    q('.page-actions button[aria-label="导入更多操作"]')?.click();
+    await sleep(80);
 
     const out = {
       hasDropzone: Boolean(q('.dropzone')),
@@ -68,6 +75,9 @@ const EVAL = String.raw`
       hasActiveProject: Boolean(q('.active-row')),
       libraryTitle: text(q('.library-title')),
       headerBtns,
+      moreLabels,
+      hasRevealAction: Boolean(revealBtn),
+      revealOpacity,
       delOpacity,
       ellipsisButtons: [...document.querySelectorAll('.import-pane button')]
         .map((el) => text(el))
@@ -171,11 +181,20 @@ function main() {
     hasDashedBorder: data.hasDashedBorder,
   });
   check(
-    '页头提供「打开文件 ⌘O」「导入原文」「导出文件夹」',
+    '页头提供「打开文件 ⌘O」「导入原文」',
     data.headerBtns.some((b) => b.includes('打开文件')) &&
-      data.headerBtns.some((b) => b.includes('导入原文')) &&
-      data.headerBtns.some((b) => b.includes('导出文件夹')),
+      data.headerBtns.some((b) => b.includes('导入原文')),
     data.headerBtns,
+  );
+  check(
+    '低频「导出文件夹」收进 ⋯ 菜单',
+    (data.moreLabels || []).some((label) => label.includes('导出文件夹')),
+    data.moreLabels,
+  );
+  check(
+    '列表行 hover 操作含「在访达中显示」与「移除」',
+    data.hasRevealAction === true && data.revealOpacity === '0' && data.delOpacity === '0',
+    { revealOpacity: data.revealOpacity, delOpacity: data.delOpacity },
   );
   check('有片时显示「当前工程」卡片', data.hasActiveProject === true);
   check('「最近打开」媒体库为主角', data.libraryTitle === '最近打开' && data.listRows > 0, data);

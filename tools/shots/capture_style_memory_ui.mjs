@@ -117,6 +117,9 @@ const PAGE = `(async () => {
   click(sidebar('风格校准'));
   await until(() => document.querySelector('[data-sty-page]'));
   await until(() => document.querySelectorAll('[data-sty-row]').length >= 5);
+  // 录入卡默认折叠：截图时点开「记一条对比」展示展开态
+  click(document.querySelector('[data-sty-quick-toggle]'));
+  await sleep(200);
   // 展开词偏好卡片，让「独立 InsetGroup 卡片」也进画面
   click(document.querySelector('[data-sty-prefs-toggle]'));
   await sleep(700);

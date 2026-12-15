@@ -54,6 +54,7 @@ const ALLOWED = new Map([
   ['views/ImportView.svelte::.ctx-backdrop', '导入页右键菜单遮罩（70）'],
   ['components/tts/TtsManagerModal.svelte::.tts-modal-root', '音色库独立小窗（60）：use:portal 挂在 body，居中模态'],
   ['components/settings/FloatingPreferencesWindow.svelte::.pref-window', '可拖动 / 可缩放的偏好小窗（120）：portal + clampFloatBox'],
+  ['components/review/LexiconLookupPopover.svelte::.lookup-scrim', '词库速查的轻遮罩（270）：use:portal 铺满视口，层级低于 PopoverControl（280）'],
   // ---- 模态 / 全屏遮罩（作用就是铺满视口，不是贴着触发器展开） ----
   ['App.svelte::.overlay', '首启 / 内核未连接 / 退出中的全屏遮罩（200），必须盖住整窗'],
   ['components/EngineSetup.svelte::.setup-overlay', '引擎安装向导的模态层（320）'],
@@ -75,6 +76,7 @@ const ALLOWED = new Map([
   ['components/ui/FloatingPill.svelte::.ui-pill-bottom-center', 'FloatingPill 的定位变体（40）：常驻提示条，不是触发器弹层'],
   ['components/ui/FloatingPill.svelte::.ui-pill-bottom-right', 'FloatingPill 的定位变体（40）'],
   ['components/ui/FloatingPill.svelte::.ui-pill-top-center', 'FloatingPill 的定位变体（40）'],
+  ['views/StyleMemoryView.svelte::.bulk-bar', '风格库多选浮动底栏（20）：页面内常驻操作条，不是贴着触发器展开的浮层'],
 ]);
 
 /** 取 `<style>` 块（首个；这些组件都只有一块）。 */
