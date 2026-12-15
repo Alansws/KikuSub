@@ -62,9 +62,10 @@ def test_markdown_links_resolve():
             target = match.group(1)
             if target.startswith(("http://", "https://", "mailto:", "#")):
                 continue
-            if not DOCS.exists() and target.startswith(("docs/", "../docs/")):
+            resolved = (path.parent / target).resolve()
+            if not DOCS.exists() and resolved.is_relative_to(DOCS.resolve()):
                 continue
-            if not (path.parent / target).exists():
+            if not resolved.exists():
                 broken.append(f"{path.relative_to(REPO_ROOT)}: {target}")
 
     assert broken == [], "存在失效的 md 链接（改文件名/挪目录后忘了同步）：\n" + "\n".join(broken)
