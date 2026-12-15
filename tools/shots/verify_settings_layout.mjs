@@ -180,6 +180,31 @@ const EVAL = String.raw`
         clipped: uniq(clipped),
       };
     }
+    // 交互回归：no-drag 声明 / 真实点击关闭按钮且无「完成」/ 点击外部空白可关闭
+    const appRegion = winCs.getPropertyValue('-webkit-app-region').trim();
+    const footerHasDone = [...prefWin.querySelectorAll('.pref-foot button')].some(
+      (b) => (b.textContent || '').trim() === '完成',
+    );
+    const closeBtn = prefWin.querySelector('.pref-close');
+    closeBtn?.click();
+    await sleep(220);
+    const closedByButton = !document.querySelector('.pref-window');
+    // 重新打开设置窗（走侧栏设置入口）
+    document.querySelector('.sb-item[data-settings-toggle]')?.click();
+    await sleep(900);
+    const reopened = Boolean(document.querySelector('.pref-window'));
+    // 点击设置窗外部空白区域（由捕获阶段 pointerdown 监听关闭）
+    document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, clientX: 4, clientY: 4 }));
+    await sleep(220);
+    const closedByOutside = !document.querySelector('.pref-window');
+    result.interactions = {
+      appRegion,
+      footerHasDone,
+      hasCloseBtn: Boolean(closeBtn),
+      closedByButton,
+      reopened,
+      closedByOutside,
+    };
     return JSON.stringify(result);
   })()
 `;
@@ -249,6 +274,27 @@ for (const testCase of CASES) {
     `${testCase.name} · 偏好设置标题栏可自由拖动（dx=${result.floating?.movedX}, dy=${result.floating?.movedY}）`,
     Math.abs((result.floating?.movedX ?? 0) - 48) <= 2 && Math.abs((result.floating?.movedY ?? 0) - 24) <= 2,
     result.floating,
+  );
+
+  check(
+    `${testCase.name} · 设置窗声明 -webkit-app-region: no-drag`,
+    result.interactions?.appRegion === 'no-drag',
+    result.interactions,
+  );
+  check(
+    `${testCase.name} · 设置窗 Footer 不再有「完成」按钮`,
+    result.interactions?.footerHasDone === false,
+    result.interactions,
+  );
+  check(
+    `${testCase.name} · 真实点击右上角关闭按钮可关闭设置窗`,
+    result.interactions?.hasCloseBtn === true && result.interactions?.closedByButton === true,
+    result.interactions,
+  );
+  check(
+    `${testCase.name} · 点击设置窗外部空白可关闭设置窗`,
+    result.interactions?.reopened === true && result.interactions?.closedByOutside === true,
+    result.interactions,
   );
 
   for (const tab of TABS) {
