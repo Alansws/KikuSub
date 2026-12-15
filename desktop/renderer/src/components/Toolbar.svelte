@@ -292,6 +292,7 @@
       onclick={() => toggleSettings()}
       title="偏好设置（⌘,）"
       ariaLabel="偏好设置"
+      data-settings-toggle=""
     >
       <Icon name="gear" size={14} />
     </MacButton>

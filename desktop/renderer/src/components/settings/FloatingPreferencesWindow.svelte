@@ -39,7 +39,8 @@
     return clampFloatBox(
       {
         x: Math.round((vp.w - w) / 2),
-        y: Math.round(Math.max(36, (vp.h - h) / 2)),
+        // 下限 56：避开主顶栏 48px（--topbar-h）的 -webkit-app-region: drag 命中带。
+        y: Math.round(Math.max(56, (vp.h - h) / 2)),
         w,
         h,
       },
@@ -53,6 +54,7 @@
     return parseFloatBox(localStorage.getItem(STORAGE_KEY), viewport(), BOX_OPTIONS) ?? centeredBox();
   }
 
+  let winEl = $state<HTMLElement | null>(null);
   let box = $state<FloatBox>(loadBox());
   let dragState = $state<{ sx: number; sy: number; x: number; y: number } | null>(null);
   let resizeState = $state<{ sx: number; sy: number; w: number; h: number } | null>(null);
@@ -157,13 +159,34 @@
       box = clampFloatBox(box, viewport(), BOX_OPTIONS);
       persist();
     };
+    // 捕获阶段监听：点浮窗外空白即收起；排除内部弹出层与设置开关按钮
+    // （否则 pointerdown 关窗后，同一手势的 click 又把设置打开，形成闪关竞态）。
+    const onOutsidePointerDown = (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      const target = e.target as Node | null;
+      if (!target || winEl?.contains(target)) return;
+      if (
+        target instanceof Element &&
+        target.closest(
+          '.ui-pop, .ui-tip, .ui-sheet-backdrop, .tts-modal-root, .vd, .vd-backdrop, [data-settings-toggle]',
+        )
+      ) {
+        return;
+      }
+      closeSettings();
+    };
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    window.addEventListener('pointerdown', onOutsidePointerDown, true);
+    return () => {
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('pointerdown', onOutsidePointerDown, true);
+    };
   });
 </script>
 
 {#if settingsNav.open}
   <section
+    bind:this={winEl}
     use:portal
     class="pref-window"
     class:dragging
@@ -187,14 +210,14 @@
       </div>
       <MacButton
         variant="ghost"
-        size="sm"
+        size="md"
         icon
         class="pref-close"
         onclick={closeSettings}
         title="关闭偏好设置（Esc）"
         ariaLabel="关闭偏好设置"
       >
-        <Icon name="close" size={12} />
+        <Icon name="close" size={13} />
       </MacButton>
     </header>
 
@@ -204,7 +227,6 @@
 
     <footer class="pref-foot">
       <span class="pref-about">KikuSub · 本地优先的日语字幕工作台。所有音视频与模型都在本机处理，不上传。</span>
-      <MacButton variant="primary" size="sm" onclick={closeSettings}>完成</MacButton>
     </footer>
 
     <div
@@ -231,6 +253,7 @@
       0 24px 64px rgba(0, 0, 0, 0.28),
       0 4px 16px rgba(0, 0, 0, 0.12);
     animation: prefWinIn 160ms var(--ease) both;
+    -webkit-app-region: no-drag;
   }
   .pref-window.dragging,
   .pref-window.resizing {
@@ -262,6 +285,10 @@
     cursor: grab;
     touch-action: none;
     user-select: none;
+    -webkit-app-region: no-drag;
+  }
+  .pref-titlebar :global(button) {
+    -webkit-app-region: no-drag;
   }
   .pref-window.dragging .pref-titlebar {
     cursor: grabbing;
@@ -299,10 +326,10 @@
   }
 
   .pref-foot {
-    flex: 0 0 48px;
+    flex: 0 0 36px;
     display: flex;
     align-items: center;
-    justify-content: space-between;
+    justify-content: flex-start;
     gap: var(--sp-4);
     padding: 0 var(--sp-4);
     border-top: 0.5px solid var(--line);

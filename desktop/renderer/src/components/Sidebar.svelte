@@ -158,6 +158,7 @@
         title={keyOf(item.view) ? `${item.label}（${keyOf(item.view)}）` : item.label}
         aria-label={keyOf(item.view) ? `${item.label}（${keyOf(item.view)}）` : item.label}
         aria-current={item.view !== 'settings' && isActive(item.view) ? 'page' : undefined}
+        data-settings-toggle={item.view === 'settings' ? '' : undefined}
       >
         <span class="ico"><Icon name={item.icon} /></span>
         <span class="sb-text">{item.label}</span>

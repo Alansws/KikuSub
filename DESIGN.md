@@ -174,7 +174,7 @@ macOS 原生专业媒体工作台（Native Pro Media Workstation），质感对�
 13. **`ModalSheet.svelte`**：居中模态（`--scrim`、`--raise`、12px 圆角、标题 + 内容 + 右对齐 Footer、`Esc` 关闭）。
 14. **`FloatingPill.svelte`**：暗色毛玻璃 HUD 胶囊（`--hud-bg` + `--hud-blur` + `--hud-border` + `--hud-shadow` + 999px 圆角）。
 15. **`InfoTooltip.svelte`**：14px `ⓘ` 触发，`portal` 防溢出与自动翻转。
-16. **`FloatingPreferencesWindow.svelte`**：悬空可拖动可缩放设置窗（默认 860×600，最小 600×440），4 页签（引擎 / 外观 / Agent 与 AI / 环境与诊断），`Esc` 收起；Footer 常驻品牌说明与「完成」。
+16. **`FloatingPreferencesWindow.svelte`**：悬空可拖动可缩放设置窗（默认 860×600，最小 600×440），4 页签（引擎 / 外观 / Agent 与 AI / 环境与诊断），支持右上角关闭按钮、点击外部空白与 `Esc` 收起；Footer 常驻品牌说明。
 17. **`WindowDropOverlay.svelte`**：全窗口原生拖拽高亮遮罩。
 18. **`InlineNotice.svelte`**：统一行内提示条（`tone: info | warn | danger | success` + 图标 + 可选 `icon`）。
 19. **`EmptyState.svelte`**：空态唯一原语，`size="page | panel"` 两档 + `icon` / `title` / `text` / `hint` / `actions`；页面级不套白卡并承接唯一 primary，面板级紧凑无边框。
