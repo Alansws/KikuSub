@@ -110,13 +110,11 @@ desktop/.userdata*/
 # Electron dev profile (fixed userData for single-instance lock)
 .dev-userdata/
 
-# 静默截图矩阵的当次产出（基线在 docs/images/shots/baseline/，需要时手工覆盖过去）
-docs/images/shots/current/
-# AI 三页专用矩阵（capture_ai_workbench.mjs）的当次产出，同上
-docs/images/shots/current-ai/
+# 本地文档与视觉评审/截图证据目录（可能含测试样本与敏感信息，仅本地保留，永不推远端）
+/docs/
 
 # 开发期 sidecar 的 pid / stdout（含一次性 token，绝不入库）
 .runtime/
 
-# 设计探索期的本地原型与截图（不入库；实现依据是 docs/前端界面优化执行清单-2026-12.md）
+# 设计探索期的本地原型与截图（不入库）
 .oil-ui/

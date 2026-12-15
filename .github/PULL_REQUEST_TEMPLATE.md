@@ -1,6 +1,6 @@
 <!--
 提交 PR 时按这份模板写。三项必填：改了什么 / 为什么 / 怎么验证。
-自审清单在 docs/review.md；发版流程在 docs/release.md。
+自审清单在本地 docs/review.md；发版流程在本地 docs/release.md。
 只填必要的，不要为了填满而堆废话。
 -->
 
@@ -33,7 +33,7 @@
 - [ ] 新增用例"删掉会有人疼"；没有为了变绿放宽断言
 - [ ] 复用了已有基建；新写的"通用"东西在下面说明了为什么
 - [ ] 没踩 `AGENTS.md` §4 的红线
-- [ ] 文档已同步（`AGENTS.md` 索引 / `docs/contracts/` / 路径引用）
+- [ ] 文档已同步（`AGENTS.md` / `DESIGN.md` / `README*.md` / 路径引用）
 - [ ] 提交按层拆（`core,server` / `desktop` / `docs`）
 
 </details>
