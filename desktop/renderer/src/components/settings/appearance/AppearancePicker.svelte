@@ -113,7 +113,7 @@
   .appearance-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--sp-3);
+    gap: var(--sp-2);
     padding: var(--sp-3);
   }
   @media (max-width: 640px) {
@@ -150,7 +150,7 @@
     --shot-gap: 4px;
     --shot-pad: 6px;
     display: flex;
-    height: 88px;
+    height: 78px;
     border-radius: var(--rad-shot);
     overflow: hidden;
     border: 1px solid var(--shot-rule);

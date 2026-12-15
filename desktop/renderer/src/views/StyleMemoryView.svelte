@@ -74,7 +74,8 @@
   import { app } from '../lib/store.svelte';
   import type { StyleExample } from '../lib/api';
 
-  let exportMenu = $state(false);
+  let moreOpen = $state(false);
+  let quickOpen = $state(false);
   let newProfileOpen = $state(false);
   let newProfileName = $state('');
   /** 防重入：回车提交后输入框被卸载会再触发一次 `blur`。 */
@@ -89,6 +90,15 @@
   let sourceFilter = $state('');
 
   const allActive = $derived(activeExamples());
+  /** 录入卡默认折叠；有草稿（或用户点开）才展开。 */
+  const quickExpanded = $derived(
+    quickOpen ||
+      Boolean(
+        styleMemory.quick.jp.trim() ||
+          styleMemory.quick.bad_zh.trim() ||
+          styleMemory.quick.good_zh.trim(),
+      ),
+  );
   /** 库里出现过的来源影片（按条数降序）。 */
   const sourceFilms = $derived(styleSources(allActive));
   const allVisible = $derived(visibleStyleExamples());
@@ -237,8 +247,8 @@
     if (styleMemory.saving) return;
     const ok = await submitStyleQuick();
     if (!ok) return;
+    quickOpen = false;
     await tick();
-    quickJpEl?.focus();
   }
 
   /** 回车提交、`⇧↵` 换行（两行足够长句，多行仍可 Shift 保留）。 */
@@ -251,72 +261,134 @@
   }
 </script>
 
-<svelte:window onclick={() => (exportMenu = false)} />
+<svelte:window onclick={() => (moreOpen = false)} />
 
-<main class="sty-page" data-sty-page>
+<main class="sty-page" class:has-bulk={styleMemory.selectedIds.length > 0} data-sty-page>
   <header class="sty-head">
     <div class="titles">
       <h1>风格校准库</h1>
       <p class="lead">把你精修过的译文变成对比范本 · 翻译时会按「✓ 理想」对齐</p>
     </div>
     <div class="head-actions">
-      <MacButton
-        size="sm"
-        data-sty-undo
-        disabled={!history.can_undo}
-        title={history.can_undo ? `撤回：${history.undo_label || '上一步操作'}（⌘Z）` : '没有可撤回的操作'}
-        onclick={() => void undoStyleMemory()}
-      >
-        <Icon name="undo" size={11} />
-        撤回
-      </MacButton>
-      <MacButton
-        size="sm"
-        data-sty-redo
-        disabled={!history.can_redo}
-        title={history.can_redo ? `重做：${history.redo_label || '下一步操作'}（⇧⌘Z）` : '没有可重做的操作'}
-        onclick={() => void redoStyleMemory()}
-      >
-        <Icon name="redo" size={11} />
-        重做
-      </MacButton>
       {#if app.cues.length}
-        <MacButton size="sm" variant="primary" data-sty-harvest title="从当前影片收割 AI 初译与终稿的差异句" onclick={() => void openStyleHarvest()}>
+        <MacButton
+          size="sm"
+          variant="primary"
+          data-sty-harvest
+          title="从当前影片收割 AI 初译与终稿的差异句"
+          onclick={() => void openStyleHarvest()}
+        >
           <Icon name="sparkle" size={11} />
           从本片收割
         </MacButton>
+        <MacButton
+          size="sm"
+          variant="secondary"
+          data-sty-distill
+          title="把样本打包成蒸馏提示词，交给更强的模型升级翻译 V2"
+          onclick={() => void openStyleDistill()}
+        >
+          <Icon name="sparkle" size={11} />
+          提炼风格规则
+        </MacButton>
+      {:else}
+        <MacButton
+          size="sm"
+          variant="primary"
+          data-sty-distill
+          title="把样本打包成蒸馏提示词，交给更强的模型升级翻译 V2"
+          onclick={() => void openStyleDistill()}
+        >
+          <Icon name="sparkle" size={11} />
+          提炼风格规则
+        </MacButton>
       {/if}
-      <MacButton size="sm" data-sty-import title="批量粘贴三列文本" onclick={openStyleImport}>
-        <Icon name="tray" size={11} />
-        粘贴导入
-      </MacButton>
-      <MacButton
-        size="sm"
-        variant={app.cues.length ? 'secondary' : 'primary'}
-        data-sty-distill
-        title="把样本打包成蒸馏提示词，交给更强的模型升级翻译 V2"
-        onclick={() => void openStyleDistill()}
-      >
-        <Icon name="sparkle" size={11} />
-        提炼风格规则
-      </MacButton>
       <div class="menu-anchor" onclick={(e) => e.stopPropagation()}>
         <MacButton
           size="sm"
-          data-sty-export
+          variant="ghost"
+          icon
+          data-sty-more
           ariaHaspopup="menu"
-          ariaExpanded={exportMenu}
-          title="导出为 JSON / TSV / Markdown"
-          onclick={() => (exportMenu = !exportMenu)}
+          ariaExpanded={moreOpen}
+          title="更多操作：粘贴导入 / 导出 / 撤回重做"
+          ariaLabel="风格库更多操作"
+          onclick={() => (moreOpen = !moreOpen)}
         >
-          <Icon name="export" size={11} />
-          导出
+          <Icon name="more" size={14} />
         </MacButton>
-        {#if exportMenu}
-          <div class="menu" role="menu">
-            <button type="button" role="menuitem" onclick={() => void exportStyleMemory('json')}>JSON 备份</button>
-            <button type="button" role="menuitem" onclick={() => void exportStyleMemory('tsv')}>TSV 表格</button>
-            <button type="button" role="menuitem" onclick={() => void exportStyleMemory('md')}>Markdown 表格</button>
+        {#if moreOpen}
+          <div class="menu" role="menu" data-sty-menu>
+            <button
+              type="button"
+              role="menuitem"
+              data-sty-import
+              onclick={() => {
+                moreOpen = false;
+                openStyleImport();
+              }}
+            >
+              <Icon name="tray" size={11} />粘贴导入
+            </button>
+            <div class="menu-sep" role="separator"></div>
+            <button
+              type="button"
+              role="menuitem"
+              data-sty-export
+              onclick={() => {
+                moreOpen = false;
+                void exportStyleMemory('json');
+              }}
+            >
+              <Icon name="export" size={11} />导出 JSON 备份
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onclick={() => {
+                moreOpen = false;
+                void exportStyleMemory('tsv');
+              }}
+            >
+              <Icon name="export" size={11} />导出 TSV 表格
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onclick={() => {
+                moreOpen = false;
+                void exportStyleMemory('md');
+              }}
+            >
+              <Icon name="export" size={11} />导出 Markdown 表格
+            </button>
+            <div class="menu-sep" role="separator"></div>
+            <button
+              type="button"
+              role="menuitem"
+              data-sty-undo
+              disabled={!history.can_undo}
+              title={history.can_undo ? `撤回：${history.undo_label || '上一步操作'}（⌘Z）` : '没有可撤回的操作'}
+              onclick={() => {
+                moreOpen = false;
+                void undoStyleMemory();
+              }}
+            >
+              <Icon name="undo" size={11} />撤回
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              data-sty-redo
+              disabled={!history.can_redo}
+              title={history.can_redo ? `重做：${history.redo_label || '下一步操作'}（⇧⌘Z）` : '没有可重做的操作'}
+              onclick={() => {
+                moreOpen = false;
+                void redoStyleMemory();
+              }}
+            >
+              <Icon name="redo" size={11} />重做
+            </button>
           </div>
         {/if}
       </div>
@@ -378,79 +450,94 @@
     </div>
   </div>
 
-  <!-- 录入卡：三列 2 行自适应 textarea（长句完整可见，不横向裁切） -->
-  <section class="quick" aria-label="快速录入">
-    <div class="quick-fields">
-      <label class="qf">
-        <span class="qf-label">日语原文</span>
-        <textarea
-          bind:this={quickJpEl}
-          class="qf-area jp"
-          data-sty-quick-jp
-          rows="2"
-          bind:value={styleMemory.quick.jp}
-          placeholder="焦らされて怒ってるでしょ"
-          autocomplete="off"
-          spellcheck="false"
-          onkeydown={onQuickKey}
-        ></textarea>
-      </label>
-      <label class="qf">
-        <span class="qf-label bad">✕ AI 不理想（选填）</span>
-        <textarea
-          class="qf-area bad"
-          data-sty-quick-bad
-          rows="2"
-          bind:value={styleMemory.quick.bad_zh}
-          placeholder="被吊着胃口不爽了吧"
-          autocomplete="off"
-          onkeydown={onQuickKey}
-        ></textarea>
-      </label>
-      <label class="qf">
-        <span class="qf-label good">✓ 我的理想译文</span>
-        <textarea
-          class="qf-area good"
-          data-sty-quick-good
-          rows="2"
-          bind:value={styleMemory.quick.good_zh}
-          placeholder="被我们这样挑逗，受不了吧"
-          autocomplete="off"
-          onkeydown={onQuickKey}
-        ></textarea>
-      </label>
-    </div>
-    <div class="quick-acts">
-      <button
-        type="button"
-        class="pin-toggle"
-        class:on={styleMemory.quick.pinned}
-        title={styleMemory.quick.pinned ? '已置顶为黄金示范' : '置顶为黄金示范'}
-        aria-label={styleMemory.quick.pinned ? '取消置顶' : '置顶为黄金示范'}
-        aria-pressed={styleMemory.quick.pinned}
-        onclick={() => (styleMemory.quick.pinned = !styleMemory.quick.pinned)}
-      >
-        <Icon name={styleMemory.quick.pinned ? 'star-fill' : 'star'} size={12} />
-      </button>
-      <MacButton
-        variant="secondary"
-        size="md"
-        data-sty-quick-add
-        disabled={!styleMemory.quick.jp.trim() || !styleMemory.quick.good_zh.trim() || styleMemory.saving}
-        title="加入库（⌘↵，同内容不会重复）"
-        onclick={() => void submitQuick()}
-      >
-        加入库 ⌘↵
-      </MacButton>
-    </div>
-    {#if quickDuplicates.length}
-      <p class="quick-dup" role="note" title={quickDuplicates[0].good_zh}>
-        <Icon name="warn" size={10} />
-        这句已收过 {quickDuplicates.length} 种别的译法（{quickDuplicates[0].good_zh.slice(0, 20)}）·
-        提交会并列一条
-      </p>
-    {/if}
-  </section>
+  <!-- 录入入口默认折叠为一行；点击展开三列对照录入卡（有草稿时自动保持展开）。 -->
+  {#if !quickExpanded}
+    <button
+      type="button"
+      class="quick-toggle"
+      data-sty-quick-toggle
+      aria-expanded="false"
+      onclick={() => (quickOpen = true)}
+    >
+      <span class="quick-toggle-main"><Icon name="plus" size={12} />记一条对比</span>
+      <span class="quick-toggle-hint">原文 · AI 不理想 · 我的理想译文</span>
+    </button>
+  {:else}
+    <section class="quick" aria-label="快速录入">
+      <div class="quick-fields">
+        <label class="qf">
+          <span class="qf-label">日语原文</span>
+          <textarea
+            bind:this={quickJpEl}
+            class="qf-area jp"
+            data-sty-quick-jp
+            rows="2"
+            bind:value={styleMemory.quick.jp}
+            placeholder="粘贴或输入日语原文"
+            autocomplete="off"
+            spellcheck="false"
+            onkeydown={onQuickKey}
+          ></textarea>
+        </label>
+        <label class="qf">
+          <span class="qf-label bad">✕ AI 不理想（选填）</span>
+          <textarea
+            class="qf-area bad"
+            data-sty-quick-bad
+            rows="2"
+            bind:value={styleMemory.quick.bad_zh}
+            placeholder="AI 译得不理想的地方"
+            autocomplete="off"
+            spellcheck="false"
+            onkeydown={onQuickKey}
+          ></textarea>
+        </label>
+        <label class="qf">
+          <span class="qf-label good">✓ 我的理想译文</span>
+          <textarea
+            class="qf-area good"
+            data-sty-quick-good
+            rows="2"
+            bind:value={styleMemory.quick.good_zh}
+            placeholder="你希望的中文译法"
+            autocomplete="off"
+            spellcheck="false"
+            onkeydown={onQuickKey}
+          ></textarea>
+        </label>
+      </div>
+      <div class="quick-acts">
+        <button
+          type="button"
+          class="pin-toggle"
+          class:on={styleMemory.quick.pinned}
+          title={styleMemory.quick.pinned ? '已置顶为黄金示范' : '置顶为黄金示范'}
+          aria-label={styleMemory.quick.pinned ? '取消置顶' : '置顶为黄金示范'}
+          aria-pressed={styleMemory.quick.pinned}
+          onclick={() => (styleMemory.quick.pinned = !styleMemory.quick.pinned)}
+        >
+          <Icon name={styleMemory.quick.pinned ? 'star-fill' : 'star'} size={12} />
+        </button>
+        <MacButton
+          variant="secondary"
+          size="md"
+          data-sty-quick-add
+          disabled={!styleMemory.quick.jp.trim() || !styleMemory.quick.good_zh.trim() || styleMemory.saving}
+          title="加入库（⌘↵，同内容不会重复）"
+          onclick={() => void submitQuick()}
+        >
+          加入库 ⌘↵
+        </MacButton>
+      </div>
+      {#if quickDuplicates.length}
+        <p class="quick-dup" role="note" title={quickDuplicates[0].good_zh}>
+          <Icon name="warn" size={10} />
+          这句已收过 {quickDuplicates.length} 种别的译法（{quickDuplicates[0].good_zh.slice(0, 20)}）·
+          提交会并列一条
+        </p>
+      {/if}
+    </section>
+  {/if}
 
   <!-- 工具条：搜索 + 分段 + 排序 -->
   <section class="tools" aria-label="筛选与排序">
@@ -572,7 +659,7 @@
       </SelectControl>
       <MacButton
         size="sm"
-        variant="ghost"
+        variant="destructive"
         data-sty-bulk-del
         title="删除已选（一次确认，一步撤销）"
         onclick={() => void removeSelected()}
@@ -844,6 +931,7 @@
 
 <style>
   .sty-page {
+    position: relative;
     flex: 1;
     min-height: 0;
     height: 100%;
@@ -915,10 +1003,22 @@
     border-radius: 6px;
     color: var(--ink-2);
     cursor: default;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    white-space: nowrap;
   }
-  .menu button:hover {
+  .menu button:hover:not(:disabled) {
     background: var(--fill);
     color: var(--ink);
+  }
+  .menu button:disabled {
+    opacity: 0.4;
+  }
+  .menu-sep {
+    height: 0.5px;
+    margin: var(--sp-1) var(--sp-1);
+    background: var(--line-2);
   }
 
   .profile-bar {
@@ -983,7 +1083,44 @@
     background: var(--line-2);
   }
 
-  /* ---------------- 录入卡 ---------------- */
+  /* ---------------- 录入入口 / 录入卡 ---------------- */
+  .quick-toggle {
+    appearance: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    width: 100%;
+    height: 34px;
+    padding: 0 var(--sp-3);
+    border: 0.5px solid var(--line);
+    border-radius: var(--rad-card);
+    background: var(--surface);
+    box-shadow: var(--shadow-card);
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--fs-body);
+    cursor: default;
+    transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+  }
+  .quick-toggle:hover {
+    background: var(--row-hover);
+    color: var(--ink);
+  }
+  .quick-toggle-main {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    font-weight: 550;
+    color: var(--ink);
+  }
+  .quick-toggle-hint {
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .quick {
     display: flex;
     flex-wrap: wrap;
@@ -1530,18 +1667,32 @@
     gap: var(--sp-3);
   }
   /* ---- 多选与批量迁移 ---- */
+  /* 多选批量条：居中浮动底栏，脱离文档流，出现/消失都不挤压上方工具条与筛选条。 */
   .bulk-bar {
+    position: absolute;
+    left: 50%;
+    bottom: var(--sp-4);
+    transform: translateX(-50%);
+    z-index: 20;
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    padding: 5px var(--sp-3);
-    border-radius: var(--rad-control);
-    background: var(--accent-soft);
+    max-width: calc(100% - var(--sp-8));
+    padding: 6px var(--sp-3);
+    border-radius: var(--rad-card);
+    border: 0.5px solid var(--line);
+    background: var(--raise);
+    box-shadow: var(--shadow-pop);
     font-size: var(--fs-label);
     color: var(--ink-2);
+    white-space: nowrap;
   }
   .bulk-bar > span {
-    flex: 1 1 auto;
+    flex: 0 1 auto;
+    margin-right: var(--sp-1);
+  }
+  .sty-page.has-bulk .list-scroll {
+    padding-bottom: 56px;
   }
   .row-check {
     flex: 0 0 auto;

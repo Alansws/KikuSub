@@ -250,8 +250,8 @@
   .export-sheet {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-3);
-    padding: var(--sp-3) var(--sp-4);
+    gap: var(--sp-4);
+    padding: var(--sp-1) 0 var(--sp-2);
   }
   .export-block {
     display: flex;
@@ -262,13 +262,13 @@
     font-size: var(--fs-label);
     color: var(--ink-3);
   }
+  /* 子区只用发丝线分段，不再在弹窗里再套一层灰底圆角卡。 */
   .html-opts {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-2);
-    padding: var(--sp-3);
-    border-radius: var(--rad-control);
-    background: var(--well);
+    gap: var(--sp-3);
+    padding-top: var(--sp-3);
+    border-top: 0.5px solid var(--line-2);
   }
   .audio-row {
     display: flex;
@@ -328,10 +328,8 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-3);
-    padding: var(--sp-2) var(--sp-3);
-    border-radius: var(--rad-control);
-    border: 0.5px solid var(--line-2);
-    background: var(--surface);
+    padding-top: var(--sp-3);
+    border-top: 0.5px solid var(--line-2);
   }
   .sync-copy {
     display: flex;

@@ -17,7 +17,7 @@
   import SrtPasteSheet from '../components/ai/SrtPasteSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
-  import { CheckBox, InfoTooltip, MacButton, PopoverControl, SegmentedControl, type SegmentOption } from '../components/ui';
+  import { CheckBox, EmptyState, InfoTooltip, MacButton, PopoverControl, SegmentedControl, type SegmentOption } from '../components/ui';
   import '../components/ai/ai-workbench.css';
   import { untrack } from 'svelte';
   import { confirmSheet } from '../lib/confirmSheet.svelte';
@@ -132,6 +132,8 @@
   const templates = $derived(promptItemsFor(promptCategory()));
   const activeTemplate = $derived(promptSelectedId(promptCategory()));
   const isOps = $derived(reshape.mode === 'ops');
+  /** 页面级空态（无字幕 / 重排尚无新稿）：不套整页白卡，由居中空态承接唯一 Primary。 */
+  const isEmpty = $derived(!app.cues.length || (!isOps && !draft));
 
   const scopeSpan = $derived(reshapeScopeSpan());
   const batch = $derived(reshapeChunkSpan());
@@ -750,7 +752,7 @@
 
     <div class="aiw-actions">
       <MacButton
-        variant={pendingPaste ? 'secondary' : 'primary'}
+        variant={pendingPaste || isEmpty ? 'secondary' : 'primary'}
         size="sm"
         title={copyTitle}
         onclick={() => void copyPrompt()}
@@ -761,7 +763,7 @@
         {(isOps ? structure.promptLoading : reshape.loadingPrompt) ? '准备中…' : '复制提示词'}
       </MacButton>
       <MacButton
-        variant={pendingPaste ? 'primary' : 'secondary'}
+        variant={pendingPaste && !isEmpty ? 'primary' : 'secondary'}
         size="sm"
         onclick={() => setPasteOpen(true)}
         disabled={!app.cues.length}
@@ -808,8 +810,9 @@
       「覆盖/应用」按钮必须迁进主画布（原来在左栏第 3 步）。
     -->
 
-    <section class="preview wdl-surface">
+    <section class="preview wdl-surface" class:is-empty={isEmpty}>
       <!-- 本段速览：原来是一整块 InsetGroup，现在浓缩成标题右侧一行元信息（P7-2） -->
+      {#if !isEmpty}
       <div class="preview-head">
         <span class="preview-title">{isOps ? '原稿预览' : '本段预览'}</span>
         {#if isOps}
@@ -841,16 +844,31 @@
           />
         {/if}
       </div>
+      {/if}
 
       {#if !app.cues.length}
-        <div class="aiw-empty">
-          <div class="aiw-empty-title">还没有字幕</div>
-          <div class="aiw-empty-text">先在转写页跑一次，或从导入页导入一份 SRT，再回来重排断句。</div>
-          <div class="empty-actions">
-            <MacButton variant="primary" size="sm" onclick={() => setView('transcribe')}>去转写页</MacButton>
-            <MacButton variant="secondary" size="sm" onclick={() => setView('import')}>导入字幕</MacButton>
-          </div>
-        </div>
+        <EmptyState
+          icon="split"
+          title="还没有字幕"
+          text="先在转写页跑一次，或从导入页导入一份 SRT，再回来重排断句。"
+        >
+          {#snippet actions()}
+            <MacButton variant="primary" size="md" onclick={() => setView('transcribe')}>去转写页</MacButton>
+            <MacButton variant="secondary" size="md" onclick={() => setView('import')}>导入字幕</MacButton>
+          {/snippet}
+        </EmptyState>
+      {:else if isEmpty}
+        <EmptyState
+          icon="split"
+          title="还没有粘贴重排结果"
+          text="复制提示词给外部模型重排断句，再将返回的 SRT 粘回此处体检与对比。"
+          hint="「导入建议文件」在右上角 ⋯ 菜单里。"
+        >
+          {#snippet actions()}
+            <MacButton variant="primary" size="md" onclick={() => void copyPrompt()}>复制提示词</MacButton>
+            <MacButton variant="secondary" size="md" onclick={() => setPasteOpen(true)}>粘贴结果</MacButton>
+          {/snippet}
+        </EmptyState>
       {:else if isOps}
         <!--
           P7-5：结构建议的逐项勾选列表**直接铺进主画布**（它原来在左侧栏）。
@@ -1076,53 +1094,6 @@
             {/each}
           </div>
         </div>
-      {:else}
-        <div class="aiw-table">
-          <div class="aiw-cols preview-cols ref-single-split">
-            <span>时间码</span>
-            <span>原文 · 第 {range.from}–{range.to} 条</span>
-            <span>重排新稿</span>
-          </div>
-          <div class="aiw-split-body">
-            <div class="aiw-split-left">
-              {#each segmentCues as cue, index (index)}
-                {@const key = `reshape-ref:${range.from + index}`}
-                {@const playing = audition.key === key}
-                <div class="aiw-row preview-row ref-single">
-                  <div class="aiw-time">
-                    <span class="aiw-tc">{tcShort(cue.start)}</span>
-                    <span class="aiw-idx">#{range.from + index}</span>
-                  </div>
-                  <div class="aiw-cell">{cue.text}</div>
-                  <button
-                    type="button"
-                    class="row-play-btn"
-                    class:on={playing}
-                    onclick={() =>
-                      playSlice(key, cue.start, cue.end, cue.text, `#${range.from + index}`)}
-                    title={playing ? '停止试听' : '试听这一句'}
-                    aria-label={playing ? '停止试听' : `试听第 ${range.from + index} 句`}
-                  >
-                    <Icon name={playing ? 'pause' : 'play'} size={10} />
-                  </button>
-                </div>
-              {/each}
-            </div>
-            <div class="aiw-split-right">
-              <div class="aiw-split-empty">
-                <span class="aiw-split-icon">
-                  <Icon name="split" size={18} />
-                </span>
-                <h3 class="aiw-split-title">还没有粘贴重排结果</h3>
-                <p class="aiw-split-sub">
-                  复制提示词给外部模型重排断句，再将返回的 SRT 粘回此处体检与对比。
-                </p>
-                <!-- 2026-12-14 T6：与右上角工具栏重复的主按钮已移除，空态只留指路语。 -->
-                <p class="aiw-split-hint">点右上角「复制提示词」，把模型回复粘回「粘贴结果」。</p>
-              </div>
-            </div>
-          </div>
-        </div>
       {/if}
 
       {#if app.cues.length && isOps && structure.ops.length}
@@ -1329,6 +1300,13 @@
     box-shadow: var(--shadow-card);
     border: 0.5px solid var(--line-2);
     overflow: hidden;
+  }
+  .preview.is-empty {
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    overflow: visible;
   }
   .preview-head {
     flex: 0 0 auto;

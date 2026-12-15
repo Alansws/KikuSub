@@ -3,7 +3,7 @@
    * 日志与诊断：紧凑 InsetGroup 面板 + MacButton 操作条 + 可折叠原文。
    */
   import Icon from '../../Icon.svelte';
-  import { InlineNotice, InsetGroup, MacButton } from '../../ui';
+  import { InlineNotice, InsetGroup, MacButton, PopoverControl } from '../../ui';
   import {
     cleanOldLogs,
     clearAllLogs,
@@ -21,6 +21,7 @@
   const tailLines = $derived((diag?.log_tail ?? '').split('\n').filter(Boolean).length);
   const logBig = $derived((diag?.log_bytes ?? 0) > 8 * 1024 * 1024);
   const lastBundle = $derived(diagnostics.lastBundle);
+  let moreOpen = $state(false);
 </script>
 
 <InsetGroup>
@@ -41,7 +42,7 @@
   {/if}
 
   <div class="log-actions">
-    <MacButton variant="primary" size="sm" onclick={exportDiagBundle} disabled={diagnostics.exporting}>
+    <MacButton variant="secondary" size="sm" onclick={exportDiagBundle} disabled={diagnostics.exporting}>
       <Icon name="tray" size={11} />
       {diagnostics.exporting ? '打包中…' : '导出诊断包'}
     </MacButton>
@@ -49,18 +50,57 @@
       <Icon name="copy" size={11} />
       {diagnostics.copying === 'diag' ? '已复制' : '复制精简诊断'}
     </MacButton>
-    <MacButton variant="secondary" size="sm" onclick={copyRecentLogs}>
-      <Icon name="copy" size={11} />
-      {diagnostics.copying === 'log' ? '已复制' : '复制最近日志'}
-    </MacButton>
     <MacButton variant="secondary" size="sm" onclick={() => openPath(diag?.paths.log_dir ?? '')}>
       <Icon name="folder" size={11} />打开日志目录
     </MacButton>
-    <MacButton variant="secondary" size="sm" onclick={cleanOldLogs} disabled={diagnostics.cleaning}>
-      <Icon name="refresh" size={11} />
-      {diagnostics.cleaning ? '清理中…' : '清理旧日志'}
-    </MacButton>
-    <MacButton variant="destructive" size="sm" onclick={clearAllLogs} disabled={diagnostics.cleaning}>
+    <PopoverControl bind:open={moreOpen} align="right" width={180} ariaLabel="更多日志操作">
+      {#snippet trigger({ open: isOpen, toggle })}
+        <MacButton
+          variant="ghost"
+          size="sm"
+          icon
+          active={isOpen}
+          onclick={toggle}
+          title="更多日志操作"
+          ariaLabel="更多日志操作"
+          ariaExpanded={isOpen}
+          ariaHaspopup="menu"
+        >
+          <Icon name="more" size={13} />
+        </MacButton>
+      {/snippet}
+      {#snippet children({ close })}
+        <div class="log-menu" role="menu">
+          <button
+            type="button"
+            class="log-menu-item"
+            role="menuitem"
+            onclick={() => {
+              close();
+              void copyRecentLogs();
+            }}
+          >
+            <Icon name="copy" size={11} />
+            <span>{diagnostics.copying === 'log' ? '已复制' : '复制最近日志'}</span>
+          </button>
+          <button
+            type="button"
+            class="log-menu-item"
+            role="menuitem"
+            disabled={diagnostics.cleaning}
+            onclick={() => {
+              close();
+              void cleanOldLogs();
+            }}
+          >
+            <Icon name="refresh" size={11} />
+            <span>{diagnostics.cleaning ? '清理中…' : '清理旧日志'}</span>
+          </button>
+        </div>
+      {/snippet}
+    </PopoverControl>
+    <span class="log-sep" aria-hidden="true"></span>
+    <MacButton variant="ghost" size="sm" class="log-clear" onclick={clearAllLogs} disabled={diagnostics.cleaning}>
       <Icon name="trash" size={11} />清空全部日志
     </MacButton>
     <span class="log-refresh">
@@ -145,6 +185,47 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .log-menu {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .log-menu-item {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--fs-body);
+    line-height: var(--lh-body);
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    height: 28px;
+    padding: 0 var(--sp-2);
+    border-radius: var(--rad-control);
+    text-align: left;
+    cursor: default;
+  }
+  .log-menu-item:hover:not(:disabled) {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  .log-menu-item:disabled {
+    opacity: 0.45;
+  }
+  .log-sep {
+    width: 1px;
+    height: 16px;
+    background: var(--line-2);
+    margin: 0 2px;
+  }
+  .log-actions :global(.log-clear) {
+    color: var(--danger);
+  }
+  .log-actions :global(.log-clear:hover:not(:disabled)) {
+    background: var(--danger-soft);
   }
   .log-refresh {
     margin-left: auto;

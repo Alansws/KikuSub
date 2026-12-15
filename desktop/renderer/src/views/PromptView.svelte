@@ -324,10 +324,6 @@
                 class="tpl-item"
                 class:viewed={isViewed}
                 onclick={() => selectItem(cat.id, item.id)}
-                ondblclick={() => {
-                  selectItem(cat.id, item.id);
-                  void beginEdit(item.id);
-                }}
               >
                 <div class="tpl-top">
                   <span class="tpl-name">{item.name}</span>
@@ -337,9 +333,9 @@
                     <span class="badge">内置</span>
                   {/if}
                 </div>
-                {#if item.description}
-                  <div class="tpl-sub">{item.description}</div>
-                {/if}
+                <div class="tpl-sub" class:placeholder={!item.description}>
+                  {item.description || '未填写说明'}
+                </div>
               </button>
             {/each}
 
@@ -349,6 +345,7 @@
                   <span class="tpl-name">{draftName || '新模板'}</span>
                   <span class="badge active">未保存</span>
                 </div>
+                <div class="tpl-sub placeholder">尚未保存</div>
               </div>
             {/if}
           </div>
@@ -505,9 +502,6 @@
             <InsetRow label="用途说明">
               <span class="row-val">{viewedItem.description || '未填写说明'}</span>
             </InsetRow>
-            <InsetRow label="字符规模">
-              <span class="row-val mono">{viewedItem.content.length.toLocaleString()} 字符</span>
-            </InsetRow>
             {#if usedVars.length}
               <InsetRow label="占位变量" info="复制时自动替换为当前字幕内容与目标语种">
                 <div class="var-pills">
@@ -519,16 +513,10 @@
             {/if}
           </InsetGroup>
 
-          <div
-            class="prompt-card"
-            role="region"
-            aria-label="提示词正文预览"
-            ondblclick={() => void beginEdit(viewedItem.id)}
-            title="双击进入编辑"
-          >
+          <div class="prompt-card" role="region" aria-label="提示词正文预览">
             <div class="prompt-head">
               <span>Prompt 正文</span>
-              <span class="prompt-tip">双击正文可编辑</span>
+              <span class="prompt-meta">{viewedItem.content.length.toLocaleString()} 字符</span>
             </div>
             <div class="prompt-body">
               {#if viewedItem.content}
@@ -650,6 +638,7 @@
     flex-direction: column;
     gap: 2px;
   }
+  /* 列表项固定两行等高：名称一行 + 说明一行（缺失时占位），切换分类时列表不跳动。 */
   .tpl-item {
     appearance: none;
     border: 0;
@@ -657,13 +646,16 @@
     color: var(--ink);
     font: inherit;
     width: 100%;
+    height: 50px;
     padding: 7px 10px;
     border-radius: var(--rad-control);
     text-align: left;
     display: flex;
     flex-direction: column;
+    justify-content: center;
     gap: 2px;
     cursor: default;
+    overflow: hidden;
     transition: background var(--dur-fast) var(--ease);
   }
   .tpl-item:hover {
@@ -689,11 +681,15 @@
     white-space: nowrap;
   }
   .tpl-sub {
-    font-size: 11px;
+    font-size: var(--fs-label);
+    line-height: 16px;
     color: var(--ink-3);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .tpl-sub.placeholder {
+    opacity: 0.55;
   }
 
   .badge {
@@ -834,9 +830,11 @@
     font-weight: 600;
     color: var(--ink-2);
   }
-  .prompt-tip {
+  .prompt-meta {
+    font-family: var(--font-mono);
     font-weight: 400;
     color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
   }
   .prompt-body {
     padding: var(--sp-4);

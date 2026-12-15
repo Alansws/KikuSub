@@ -138,10 +138,11 @@
         variant="secondary"
         size="sm"
         onclick={() => void readClipboard()}
-        title="从系统剪贴板读取内容并填入下方"
+        title="从系统剪贴板读取内容并填入下方（⌘V）"
       >
         <Icon name="paste" size={12} />
-        <span>⌘V 读取剪贴板</span>
+        <kbd class="paste-kbd">⌘V</kbd>
+        <span>读取剪贴板</span>
       </MacButton>
 
       {#if onImportFile}
@@ -340,6 +341,18 @@
     background: var(--accent-soft);
   }
 
+
+  .paste-kbd {
+    font-family: var(--font-mono);
+    font-size: var(--fs-label);
+    line-height: 16px;
+    padding: 1px 5px;
+    margin: 0 2px;
+    border-radius: var(--rad-xs);
+    background: var(--fill);
+    color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
+  }
   .paste-box {
     width: 100%;
     min-height: 240px;

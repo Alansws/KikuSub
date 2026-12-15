@@ -6,7 +6,7 @@
   import Icon from '../components/Icon.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
-  import { CheckBox, InfoTooltip, MacButton, PopoverControl, SegmentedControl } from '../components/ui';
+  import { CheckBox, EmptyState, InfoTooltip, MacButton, PopoverControl, SegmentedControl } from '../components/ui';
   import '../components/ai/ai-workbench.css';
   import { app, focusRange, jumpToCue, setView, toast } from '../lib/store.svelte';
   import { chooseTarget } from '../lib/transcribeTask.svelte';
@@ -313,7 +313,7 @@
   }
 </script>
 
-<WorkbenchDiffLayout framed={true} class="dual">
+<WorkbenchDiffLayout framed={dual.exists} class="dual">
   {#snippet left()}
     {#if dual.exists}
       <SegmentedControl
@@ -510,8 +510,6 @@
           </div>
         {/snippet}
       </PopoverControl>
-    {:else}
-      <MacButton variant="secondary" size="sm" onclick={goTranscribe}>去转写页</MacButton>
     {/if}
   {/snippet}
 
@@ -530,17 +528,16 @@
   {#if dual.loading && !dual.rows.length}
     <div class="blank"><div class="et">正在对齐两份字幕…</div></div>
   {:else if !dual.exists}
-    <div class="blank">
-      <span class="blank-icon"><Icon name="rows" size={22} /></span>
-      <div class="et">还没有第二版字幕</div>
-      <div class="es">
-        在转写页把产出选成「第二版」并换一个引擎转写，或直接导入已有字幕作为 B 版对照。
-      </div>
-      <div class="ea">
+    <EmptyState
+      icon="rows"
+      title="还没有第二版字幕"
+      text="在转写页把产出选成「第二版」并换一个引擎转写，或直接导入已有字幕作为 B 版对照。"
+    >
+      {#snippet actions()}
         <MacButton variant="primary" size="md" onclick={goTranscribe}>去转写页生成第二版</MacButton>
         <MacButton variant="secondary" size="md" onclick={importB}>导入已有字幕作为 B 版</MacButton>
-      </div>
-    </div>
+      {/snippet}
+    </EmptyState>
   {:else}
     <div class="cols">
       <span class="c-time">时间码</span>
@@ -554,15 +551,14 @@
 
     {#if !rows.length}
       <div class="blank small">
-        <Icon name="check" size={20} />
-        <div class="et">{scoped ? `「${scopeName(scope)}」没有匹配条目` : '没有匹配条目'}</div>
-        <div class="es">
-          {#if scoped}
-            {scopeEmptyHint(scope)} 切换到「全部」可以查看本段全量对照。
-          {:else}
-            两份字幕在当前过滤条件下没有差异，切换到「全部」可以查看全量对照。
-          {/if}
-        </div>
+        <EmptyState
+          size="panel"
+          icon="check"
+          title={scoped ? `「${scopeName(scope)}」没有匹配条目` : '没有匹配条目'}
+          text={scoped
+            ? `${scopeEmptyHint(scope)} 切换到「全部」可以查看本段全量对照。`
+            : '两份字幕在当前过滤条件下没有差异，切换到「全部」可以查看全量对照。'}
+        />
       </div>
     {:else}
       <div class="list" bind:this={listEl} onscroll={onListScroll}>

@@ -441,9 +441,9 @@
     display: flex;
     flex-direction: column;
     min-height: 0;
-    border-radius: var(--rad-panel);
+    /* 抽屉是检查器列，不是浮在页面上的第二张卡：去掉圆角与卡片阴影，只留左发丝线。 */
+    border-left: 0.5px solid var(--line);
     background: var(--bg-inspector);
-    box-shadow: var(--shadow-card);
     overflow: hidden;
   }
   .drawer-head {
@@ -550,7 +550,6 @@
     outline: none;
     min-height: 46px;
     flex: 0 0 auto;
-    background: var(--raise);
   }
   .field-area:focus {
     border-color: var(--accent-ring-color);
@@ -600,16 +599,18 @@
   .examples {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-2);
-    padding: var(--sp-2) var(--sp-3);
+    gap: 0;
+    padding: var(--sp-1) var(--sp-3);
   }
+  /* 例句行不再套灰底小卡：白卡内只留发丝线分隔，避免「白卡套白卡再套灰框」。 */
   .example-row {
     display: flex;
     flex-direction: column;
     gap: var(--sp-1);
-    padding: var(--sp-2);
-    border-radius: var(--rad-control);
-    background: var(--well);
+    padding: var(--sp-2) 0;
+  }
+  .example-row + .example-row {
+    border-top: 0.5px solid var(--separator-soft);
   }
   .example-row input {
     height: 26px;

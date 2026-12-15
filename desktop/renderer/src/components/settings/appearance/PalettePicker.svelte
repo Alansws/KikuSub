@@ -50,6 +50,7 @@
         type="button"
         aria-pressed={current === card.id}
         aria-label={`界面配色：${card.name}。${card.note}`}
+        title={`${card.name}：${card.note}`}
         onclick={() => onselect(card.id)}
       >
         <span class="shot" style={shotStyle(card.shot)} aria-hidden="true">
@@ -83,15 +84,16 @@
 </InsetGroup>
 
 <style>
+  /* 4 套色板同排一屏可见（配合 860×600 偏好窗）：紧凑卡高 + 4 列。 */
   .palette-grid {
     display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--sp-3);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--sp-2);
     padding: var(--sp-3);
   }
-  @media (max-width: 520px) {
+  @media (max-width: 680px) {
     .palette-grid {
-      grid-template-columns: minmax(0, 1fr);
+      grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
 
@@ -99,13 +101,13 @@
     appearance: none;
     text-align: left;
     font: inherit;
-    padding: var(--sp-2);
+    padding: 6px;
     border-radius: var(--rad-control);
     border: 0;
     background: var(--well);
     display: flex;
     flex-direction: column;
-    gap: var(--sp-2);
+    gap: var(--sp-1);
     min-width: 0;
     cursor: default;
     transition:
@@ -121,21 +123,21 @@
   }
 
   .shot {
-    --shot-gap: 3px;
-    --shot-pad: 6px;
+    --shot-gap: 2px;
+    --shot-pad: 4px;
     display: flex;
-    height: 70px;
+    height: 48px;
     border-radius: var(--rad-shot);
     overflow: hidden;
     border: 1px solid var(--shot-rule);
     background: var(--shot-canvas);
   }
   .shot-rail {
-    width: 28px;
-    flex: 0 0 28px;
+    width: 20px;
+    flex: 0 0 20px;
     background: var(--shot-paper);
     border-right: 1px solid var(--shot-rule);
-    padding: 5px var(--sp-1);
+    padding: var(--sp-1) 3px;
     display: flex;
     flex-direction: column;
     gap: var(--shot-gap);
@@ -173,7 +175,7 @@
     border-radius: 3px;
     background: var(--shot-card);
     border: 1px solid var(--shot-rule);
-    padding: 5px;
+    padding: 3px;
     display: flex;
     flex-direction: column;
     gap: var(--shot-gap);
@@ -188,15 +190,7 @@
     opacity: 0.8;
   }
   .shot-line {
-    display: block;
-    height: 2px;
-    width: 76%;
-    border-radius: 1px;
-    background: var(--shot-ink);
-    opacity: 0.22;
-  }
-  .shot-line.short {
-    width: 58%;
+    display: none;
   }
   .shot-btn {
     display: block;
@@ -210,8 +204,8 @@
   .card-meta {
     display: flex;
     align-items: flex-start;
-    gap: var(--sp-2);
-    padding: 0 var(--sp-1);
+    gap: var(--sp-1);
+    padding: 0 2px;
   }
   .card-copy {
     min-width: 0;
@@ -220,7 +214,7 @@
     gap: 1px;
   }
   .card-name {
-    font-size: var(--fs-ui);
+    font-size: var(--fs-sm);
     font-weight: 600;
     color: var(--ink);
     min-width: 0;
@@ -229,12 +223,15 @@
     white-space: nowrap;
   }
   .card-note {
-    font-size: 11px;
-    line-height: 15px;
+    font-size: var(--fs-label);
+    line-height: 14px;
     color: var(--ink-3);
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    min-height: 28px;
   }
   .card-check {
     margin-left: auto;

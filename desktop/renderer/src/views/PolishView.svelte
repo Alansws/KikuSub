@@ -15,7 +15,7 @@
   import AiConfirmSheet from '../components/ai/AiConfirmSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
-  import { CheckBox, InfoTooltip, MacButton, SegmentedControl } from '../components/ui';
+  import { CheckBox, EmptyState, InfoTooltip, MacButton, SegmentedControl } from '../components/ui';
   import '../components/ai/ai-workbench.css';
   import { openSettings } from '../lib/settings/nav.svelte';
   import { untrack } from 'svelte';
@@ -88,6 +88,8 @@
   );
 
   const apiReady = $derived(aiSetup.loaded && aiApiReady());
+  /** 页面级空态（无字幕 / 无提案）：不套整页白卡，由居中空态承接唯一 Primary。 */
+  const isEmpty = $derived(!app.cues.length || !ai.proposal);
 
   const channelOptions = $derived([
     {
@@ -434,7 +436,7 @@
 {/snippet}
 
 <WorkbenchDiffLayout
-  framed={true}
+  framed={!isEmpty}
   progress={ai.generating ? ai.progress : null}
   class="polish"
 >
@@ -575,7 +577,7 @@
         </MacButton>
       {:else}
         <MacButton
-          variant={pendingPaste ? 'secondary' : 'primary'}
+          variant={pendingPaste || isEmpty ? 'secondary' : 'primary'}
           size="sm"
           onclick={() => void copyAiPrompt()}
           disabled={!app.cues.length}
@@ -631,93 +633,48 @@
   {/snippet}
 
   {#if !app.cues.length}
-    <div class="aiw-empty">
-      <div class="aiw-empty-title">还没有字幕</div>
-      <div class="aiw-empty-text">先在转写页跑一次，或从导入页导入一份 SRT。</div>
-      <div class="empty-actions">
-        <MacButton variant="primary" size="sm" onclick={() => setView('transcribe')}>去转写页</MacButton>
-        <MacButton variant="secondary" size="sm" onclick={() => setView('import')}>导入字幕</MacButton>
-      </div>
-    </div>
+    <EmptyState
+      icon="pencil"
+      title="还没有字幕"
+      text="先在转写页跑一次，或从导入页导入一份 SRT。"
+    >
+      {#snippet actions()}
+        <MacButton variant="primary" size="md" onclick={() => setView('transcribe')}>去转写页</MacButton>
+        <MacButton variant="secondary" size="md" onclick={() => setView('import')}>导入字幕</MacButton>
+      {/snippet}
+    </EmptyState>
   {:else if !ai.proposal}
-    <div class="aiw-table">
-      <div class="aiw-cols polish-empty-cols" class:dual={dualVisible}>
-        <span>时间码</span>
-        <span>A · 核对台（只读）</span>
-        {#if dualVisible}
-          <span class="ref-head">B · {altEngineLabel()}（参考）</span>
+    <EmptyState
+      icon={ai.channel === 'api' ? 'sparkle' : 'paste'}
+      title="还没有润色建议"
+      text={ai.channel === 'api'
+        ? '调用本机配置的模型，按全片语境修正错别字与听写偏差，时间轴保持 1:1 不动。'
+        : '复制提示词给外部模型，再将返回的 SRT 粘回来逐条对比与采纳。'}
+      hint={ai.channel === 'api'
+        ? (apiReady ? '生成后可逐条对比、手改并采纳。' : '先在设置里配好 API Key。')
+        : '「导入建议文件」在右上角 ⋯ 菜单里。'}
+    >
+      {#snippet actions()}
+        {#if ai.channel === 'api'}
+          <MacButton
+            variant="primary"
+            size="md"
+            onclick={startAiPolish}
+            disabled={ai.generating || !apiReady}
+          >
+            {ai.generating ? `生成中 ${ai.progress}%` : 'API 生成'}
+          </MacButton>
+          {#if !apiReady && aiSetup.loaded}
+            <MacButton variant="secondary" size="md" onclick={() => openSettings('ai')}>去设置</MacButton>
+          {/if}
+        {:else}
+          <MacButton variant="primary" size="md" onclick={() => void copyAiPrompt()}>
+            复制提示词
+          </MacButton>
+          <MacButton variant="secondary" size="md" onclick={openPasteSheet}>粘贴结果</MacButton>
         {/if}
-        <span>AI 终稿</span>
-      </div>
-
-      <div class="aiw-split-body">
-        <div class="aiw-split-left" bind:this={listEl} onscroll={onListScroll}>
-          {#each segmentRows as row (row.i)}
-            {@const ref = bRefs[row.i - 1]}
-            {@const playing = audition.key === `polish:${row.i}`}
-            <div class="aiw-row polish-left-row" class:dual={dualVisible}>
-              <div class="aiw-time">
-                <button class="aiw-tc" onclick={() => goto(row)} title="回到核对台定位这一句">
-                  {tcShort(row.start)}
-                </button>
-                <span class="aiw-idx">#{row.i}</span>
-              </div>
-
-              <div class="aiw-cell">{@render diffCell(row)}</div>
-
-              {#if dualVisible}
-                <div
-                  class="aiw-cell dim ref-cell"
-                  title={ref
-                    ? `B#${ref.first + 1}${ref.last > ref.first ? `–B#${ref.last + 1}` : ''}`
-                    : '这一段没有时间重叠的 B 条目'}
-                >
-                  {ref?.text ?? ''}
-                </div>
-              {/if}
-
-              <button
-                type="button"
-                class="row-play-btn"
-                class:on={playing}
-                onclick={() => playRow(row)}
-                title={playing ? '停止试听' : '试听这一句'}
-                aria-label={playing ? '停止试听' : `试听第 ${row.i} 句`}
-              >
-                <Icon name={playing ? 'pause' : 'play'} size={10} />
-              </button>
-            </div>
-          {/each}
-        </div>
-
-        <div class="aiw-split-right">
-          <div class="aiw-split-empty">
-            <span class="aiw-split-icon">
-              <Icon name={ai.channel === 'api' ? 'sparkle' : 'paste'} size={18} />
-            </span>
-            <h3 class="aiw-split-title">还没有润色建议</h3>
-            <p class="aiw-split-sub">
-              {#if ai.channel === 'api'}
-                调用本机配置的模型，按全片语境修正错别字与听写偏差，时间轴保持 1:1 不动。
-              {:else}
-                复制提示词给外部模型，再将返回的 SRT 粘回此处逐条对比与采纳。
-              {/if}
-            </p>
-            <!-- 2026-12-14 T6：这里原来有一排与右上角工具栏完全重复的主按钮。
-                 空态只留一句指路语；「导入建议文件」在 `⋯` 菜单里。 -->
-            <p class="aiw-split-hint">
-              {#if ai.channel === 'api'}
-                {apiReady
-                  ? '点右上角「API 生成」开始，生成完逐条对比后采纳。'
-                  : '先在设置里配好 API Key，再回右上角「API 生成」。'}
-              {:else}
-                点右上角「复制提示词」，把模型回复粘回「粘贴结果」。
-              {/if}
-            </p>
-          </div>
-        </div>
-      </div>
-    </div>
+      {/snippet}
+    </EmptyState>
   {:else}
     <div class="aiw-table">
       <div class="aiw-cols" class:dual={dualVisible}>

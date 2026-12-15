@@ -15,7 +15,7 @@
   import AiConfirmSheet from '../components/ai/AiConfirmSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
-  import { InfoTooltip, MacButton, SegmentedControl, SelectControl } from '../components/ui';
+  import { EmptyState, InfoTooltip, MacButton, SegmentedControl, SelectControl } from '../components/ui';
   import '../components/ai/ai-workbench.css';
   import { openSettings } from '../lib/settings/nav.svelte';
   import {
@@ -100,6 +100,8 @@
   const gapTotalCount = $derived(gapCounts.pending + gapCounts.stale);
   const isGapMode = $derived(gapFill.scopeMode === 'gap');
   const hasProposal = $derived(isGapMode ? gapFill.items.length > 0 : Boolean(ai.proposal));
+  /** 页面级空态（无字幕 / 无提案）：不套整页白卡，由居中空态承接唯一 Primary。 */
+  const isEmpty = $derived(!app.cues.length || !hasProposal);
 
   const alignmentRows = $derived(
     new Map((ai.proposal?.alignment?.rows ?? []).map((row) => [row.i, row])),
@@ -410,7 +412,7 @@
 {/snippet}
 
 <WorkbenchDiffLayout
-  framed={true}
+  framed={!isEmpty}
   progress={ai.generating ? ai.progress : null}
   class="ai"
 >
@@ -582,7 +584,7 @@
           </MacButton>
         {/if}
         <MacButton
-          variant="primary"
+          variant={isEmpty ? 'secondary' : 'primary'}
           size="sm"
           onclick={startAiTranslate}
           disabled={ai.generating || !app.cues.length || !apiReady}
@@ -594,7 +596,7 @@
         </MacButton>
       {:else}
         <MacButton
-          variant={pendingPaste ? 'secondary' : 'primary'}
+          variant={pendingPaste || isEmpty ? 'secondary' : 'primary'}
           size="sm"
           onclick={() => void copyAiPrompt()}
           disabled={!app.cues.length}
@@ -671,83 +673,56 @@
   {/snippet}
 
   {#if ai.loading && !isGapMode}
-    <div class="aiw-empty">
-      <div class="aiw-empty-title">正在读取建议…</div>
-    </div>
+    <EmptyState icon="doc" title="正在读取建议…" />
   {:else if !app.cues.length}
-    <div class="aiw-empty">
-      <div class="aiw-empty-title">还没有字幕</div>
-      <div class="aiw-empty-text">先转写或导入一份日文字幕，翻译只读取核对台里的原文一列。</div>
-      <div class="empty-actions">
-        <MacButton variant="primary" size="sm" onclick={() => setView('transcribe')}>去转写页</MacButton>
-        <MacButton variant="secondary" size="sm" onclick={() => setView('import')}>导入字幕</MacButton>
-      </div>
-    </div>
+    <EmptyState
+      icon="doc"
+      title="还没有字幕"
+      text="先转写或导入一份日文字幕，翻译只读取核对台里的原文一列。"
+    >
+      {#snippet actions()}
+        <MacButton variant="primary" size="md" onclick={() => setView('transcribe')}>去转写页</MacButton>
+        <MacButton variant="secondary" size="md" onclick={() => setView('import')}>导入字幕</MacButton>
+      {/snippet}
+    </EmptyState>
+  {:else if !hasProposal && isGapMode}
+    <EmptyState
+      icon="check"
+      title="没有待补译文"
+      text="当前范围里的译文都已补齐，无需补译。"
+    />
   {:else if !hasProposal}
-    <div class="aiw-table">
-      <div class="aiw-cols translate-empty-cols">
-        <span>时间码</span>
-        <span>原文（只读）</span>
-        <span>{isGapMode ? '待补译文' : 'AI 译文'}</span>
-      </div>
-
-      <div class="aiw-split-body">
-        <div class="aiw-split-left">
-          {#each scopedRows as row (row.i)}
-            {@const playing = audition.key === `translate:${row.i}`}
-            <div class="aiw-row translate-left-row">
-              <div class="aiw-time">
-                <button class="aiw-tc" onclick={() => goto(row)} title="回到核对台定位这一句">
-                  {tcShort(row.start)}
-                </button>
-                <span class="aiw-idx">#{row.i}</span>
-              </div>
-              <div class="aiw-cell">{row.before}</div>
-              <button
-                type="button"
-                class="row-play-btn"
-                class:on={playing}
-                onclick={() => playRow(row)}
-                title={playing ? '停止试听' : '试听这一句'}
-                aria-label={playing ? '停止试听' : `试听第 ${row.i} 句`}
-              >
-                <Icon name={playing ? 'pause' : 'play'} size={10} />
-              </button>
-            </div>
-          {/each}
-        </div>
-
-        <div class="aiw-split-right">
-          <div class="aiw-split-empty">
-            <span class="aiw-split-icon">
-              <Icon name={ai.channel === 'api' ? 'sparkle' : 'paste'} size={18} />
-            </span>
-            <h3 class="aiw-split-title">{isGapMode ? '仅处理待译与过期条目' : '还没有译文建议'}</h3>
-            <p class="aiw-split-sub">
-              {#if isGapMode}
-                当前范围共 {gapTargetSet.size} 条待补；已有译文会原样保留。
-              {:else if ai.channel === 'api'}
-                将原文翻译为「{ai.lang === 'en' ? 'English' : ai.lang === 'zh-Hant' ? '繁體中文' : '简体中文'}」，写入平行译文轨，原文与时间轴不改。
-              {:else}
-                复制提示词给外部模型，再将返回的 SRT 粘回此处，支持按时间轴自动对齐。
-              {/if}
-            </p>
-            <!-- 2026-12-14 T6：这里原来有一排「复制提示词 / 粘贴结果 / API 生成 / 导入建议文件」，
-                 与右上角工具栏**完全重复**，还因为位置更显眼而抢走主操作的心智。
-                 空态只留一句指路语；低频的「导入建议文件」在 `⋯` 菜单里。 -->
-            <p class="aiw-split-hint">
-              {#if ai.channel === 'api'}
-                {apiReady
-                  ? '点右上角「API 生成」开始，生成完逐条核对后写入。'
-                  : '先在设置里配好 API Key，再回右上角「API 生成」。'}
-              {:else}
-                点右上角「复制提示词」，把模型回复粘回「粘贴结果」。
-              {/if}
-            </p>
-          </div>
-        </div>
-      </div>
-    </div>
+    <EmptyState
+      icon={ai.channel === 'api' ? 'sparkle' : 'paste'}
+      title="还没有译文建议"
+      text={ai.channel === 'api'
+        ? `将原文翻译为「${ai.lang === 'en' ? 'English' : ai.lang === 'zh-Hant' ? '繁體中文' : '简体中文'}」，写入平行译文轨，原文与时间轴不改。`
+        : '复制提示词给外部模型，再将返回的 SRT 粘回来，支持按时间轴自动对齐。'}
+      hint={ai.channel === 'api'
+        ? (apiReady ? '生成后可逐条核对并写入平行译文轨。' : '先在设置里配好 API Key。')
+        : '「导入建议文件」在右上角 ⋯ 菜单里。'}
+    >
+      {#snippet actions()}
+        {#if ai.channel === 'api'}
+          <MacButton
+            variant="primary"
+            size="md"
+            onclick={startAiTranslate}
+            disabled={ai.generating || !apiReady}
+          >
+            {ai.generating ? `生成中 ${ai.progress}%` : 'API 生成'}
+          </MacButton>
+          {#if !apiReady && aiSetup.loaded}
+            <MacButton variant="secondary" size="md" onclick={() => openSettings('ai')}>去设置</MacButton>
+          {/if}
+        {:else}
+          <MacButton variant="primary" size="md" onclick={() => void copyAiPrompt()}>
+            复制提示词
+          </MacButton>
+          <MacButton variant="secondary" size="md" onclick={openPasteSheet}>粘贴结果</MacButton>
+        {/if}
+      {/snippet}
+    </EmptyState>
   {:else if !visible.length}
     <div class="aiw-inline-empty">
       <Icon name="check" size={16} />

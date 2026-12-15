@@ -60,7 +60,7 @@
   width={780}
   onclose={closeStyleHarvest}
 >
-  <div class="harvest">
+  <div class="harvest" class:is-empty={!total && !styleMemory.harvestLoading}>
     <div class="target-bar">
       <span class="target-label">收进分组</span>
       <SelectControl
@@ -150,31 +150,37 @@
 
   {#snippet footer()}
     <div class="foot">
-      <span class="hint">
-        <Icon name="sparkle" size={10} />
-        已选 {selected} / {total} 条 · 入库后可在「风格校准库」页继续置顶 / 备注
-      </span>
-      <div class="acts">
-        <MacButton
-          size="sm"
-          variant="ghost"
-          data-sty-harvest-copy
-          disabled={!selected}
-          title="复制「原文；AI 初译；我的理想译文」，发给外部 AI 挑选后可用「粘贴导入」贴回来"
-          onclick={() => void copyHarvestSelected()}
-        >
-          复制已选
-        </MacButton>
-        <MacButton size="sm" variant="ghost" onclick={closeStyleHarvest}>稍后再说</MacButton>
-        <MacButton
-          size="sm"
-          variant="primary"
-          disabled={!selected || styleMemory.saving}
-          onclick={() => void saveStyleHarvest()}
-        >
-          批量入库（{selected}）
-        </MacButton>
-      </div>
+      {#if total}
+        <span class="hint">
+          <Icon name="sparkle" size={10} />
+          已选 {selected} / {total} 条 · 入库后可在「风格校准库」页继续置顶 / 备注
+        </span>
+        <div class="acts">
+          <MacButton
+            size="sm"
+            variant="ghost"
+            data-sty-harvest-copy
+            disabled={!selected}
+            title="复制「原文；AI 初译；我的理想译文」，发给外部 AI 挑选后可用「粘贴导入」贴回来"
+            onclick={() => void copyHarvestSelected()}
+          >
+            复制已选
+          </MacButton>
+          <MacButton
+            size="sm"
+            variant="primary"
+            disabled={!selected || styleMemory.saving}
+            onclick={() => void saveStyleHarvest()}
+          >
+            批量入库（{selected}）
+          </MacButton>
+        </div>
+      {:else}
+        <span class="hint"></span>
+        <div class="acts">
+          <MacButton size="sm" variant="secondary" onclick={closeStyleHarvest}>关闭</MacButton>
+        </div>
+      {/if}
     </div>
   {/snippet}
 </ModalSheet>
@@ -187,6 +193,13 @@
     padding: var(--sp-2) var(--sp-4) var(--sp-3);
     min-height: 320px;
     max-height: 56vh;
+  }
+  /* 空态高度随内容自适应收缩，不再留一大片白框。 */
+  .harvest.is-empty {
+    min-height: 0;
+  }
+  .harvest.is-empty .list {
+    flex: 0 0 auto;
   }
   .target-bar {
     display: flex;

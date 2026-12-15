@@ -1,5 +1,6 @@
 export { default as Badge } from './Badge.svelte';
 export { default as CheckBox } from './CheckBox.svelte';
+export { default as EmptyState } from './EmptyState.svelte';
 export { default as FloatingPill } from './FloatingPill.svelte';
 export { default as IconButton } from './IconButton.svelte';
 export { default as InfoTooltip } from './InfoTooltip.svelte';

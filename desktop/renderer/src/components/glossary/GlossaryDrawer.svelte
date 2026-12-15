@@ -24,7 +24,7 @@
    */
   import Icon from '../Icon.svelte';
   import { untrack } from 'svelte';
-  import { IconButton, MacButton, SegmentedControl } from '../ui';
+  import { IconButton, MacButton, SegmentedControl, SelectControl } from '../ui';
   import EntityCard from './EntityCard.svelte';
   import DiscoverPanel from './DiscoverPanel.svelte';
   import ScanQueuePanel from './ScanQueuePanel.svelte';
@@ -157,15 +157,20 @@
           <Icon name="book" size={12} />
           专名词表
         </span>
-        <SegmentedControl
-          options={[
-            { value: 'series', label: '本系列目录' },
-            { value: 'media', label: '仅本片' },
-          ]}
-          value={glossary.scope}
+        <SelectControl
+          class="gl-scope"
+          selectClass="gl-scope-select"
           size="sm"
-          onchange={(value) => void switchScope(value)}
-        />
+          value={glossary.scope}
+          ariaLabel="词表作用范围"
+          title={glossary.scope === 'series'
+            ? '本系列目录：同目录下的其它音轨 / 分集共享这份词表'
+            : '仅本片：只对当前影片生效'}
+          onchange={(e) => void switchScope(e.currentTarget.value)}
+        >
+          <option value="series">本系列目录</option>
+          <option value="media">仅本片</option>
+        </SelectControl>
       </div>
       <IconButton label="关闭专名词表" size="sm" onclick={() => (glossary.open = false)}>
         <Icon name="close" size={12} />
@@ -185,23 +190,9 @@
     <div class="gl-body">
       {#if glossary.tab === 'entities'}
         <div class="gl-actions">
-          <MacButton variant="secondary" size="sm" disabled={glossary.discovering} onclick={() => void discoverAnchors()}>
-            <Icon name="search" size={11} />
-            <span>发现人名</span>
-          </MacButton>
-          <MacButton
-            variant="secondary"
-            size="sm"
-            disabled={glossary.scanning || !glossary.entries.length}
-            onclick={() => void scanFilm()}
-          >
-            <Icon name="listcheck" size={11} />
-            <span>全片巡检</span>
-          </MacButton>
-          <div class="gl-grow"></div>
-          <MacButton variant="ghost" size="sm" disabled={glossary.saving} onclick={() => void addEntity()}>
+          <MacButton variant="secondary" size="sm" disabled={glossary.saving} onclick={() => void addEntity()}>
             <Icon name="plus" size={11} />
-            <span>新建</span>
+            <span>新建专名卡</span>
           </MacButton>
         </div>
 
@@ -209,7 +200,7 @@
           <p class="gl-hint">读取中…</p>
         {:else if !glossary.entries.length}
           <p class="gl-hint">
-            还没有专名卡。点「发现人名」让程序把全片压成几条候选，或直接「新建」一个角色。
+            还没有专名卡。切到「发现人名」让程序把全片压成几条候选，或直接「新建专名卡」。
             名字定下来之后，润色 / 重排 / 翻译都会按它统一，ASR 热词也只用规范写法。
           </p>
         {:else}
@@ -259,13 +250,10 @@
       </span>
       <div class="gl-foot-actions">
         {#if glossary.entries.length}
-          <MacButton variant="ghost" size="sm" disabled={glossary.saving} onclick={() => void clearAll()}>
+          <MacButton variant="destructive" size="sm" class="gl-clear" disabled={glossary.saving} onclick={() => void clearAll()}>
             清空词表
           </MacButton>
         {/if}
-        <span class="gl-scope-note">
-          {glossary.scope === 'series' ? '同目录音轨 / 分集共享' : '仅当前影片'}
-        </span>
       </div>
     </div>
   </aside>
@@ -314,6 +302,15 @@
     color: var(--ink);
     font-size: var(--fs-body);
     font-weight: 600;
+  }
+  .gl-head-main :global(.gl-scope) {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .gl-head-main :global(.gl-scope-select) {
+    height: 24px;
+    font-size: var(--fs-label);
+    color: var(--ink-2);
   }
   .gl-tabs {
     padding: 0 var(--sp-3);
@@ -374,9 +371,7 @@
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-  }
-  .gl-scope-note {
-    color: var(--ink-3);
-    font-size: var(--fs-label);
+    padding-left: var(--sp-3);
+    border-left: 0.5px solid var(--line-2);
   }
 </style>

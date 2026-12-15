@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * 独立悬空、可自由拖动的 macOS 偏好设置浮动窗口（720×620）。
+   * 独立悬空、可自由拖动的 macOS 偏好设置浮动窗口（860×600）。
    *
    * 保持单 Electron BrowserWindow 架构以兼容全部无窗口回归脚本，
    * 浮于当前工作区上方且无全屏遮罩阻挡，可拖到一侧边看边调参数。
@@ -13,7 +13,8 @@
   import { clampFloatBox, parseFloatBox, type FloatBox, type FloatBoxOptions } from '../../lib/floatBox';
   import { closeSettings, settingsNav } from '../../lib/settings/nav.svelte';
 
-  const STORAGE_KEY = 'kikusub.prefsWindow.v1';
+  // v2：默认尺寸从 720×620 放大到 860×600；旧位置/尺寸不沿用，避免首次打开仍是小窗。
+  const STORAGE_KEY = 'kikusub.prefsWindow.v2';
   // minW 从 540 提到 600（2026-12-09）：设置页那时加了第 5 个页签「个人词库」，
   // 540 下任何 5 项组合都会挤（现状 4 页签在 540 也已经差 4px，属于既有隐患，
   // 顺手收口）。600 下前两项缩成「引擎」「外观」后余 4.6px，720（默认）余 22.6px。
@@ -22,8 +23,8 @@
     margin: 16,
     minW: 600,
     minH: 440,
-    preferredW: 720,
-    preferredH: 620,
+    preferredW: 860,
+    preferredH: 600,
   };
 
   function viewport() {
@@ -33,8 +34,8 @@
 
   function centeredBox(): FloatBox {
     const vp = viewport();
-    const w = Math.min(720, Math.max(600, vp.w - 32));
-    const h = Math.min(620, Math.max(440, vp.h - 64));
+    const w = Math.min(860, Math.max(600, vp.w - 32));
+    const h = Math.min(600, Math.max(440, vp.h - 64));
     return clampFloatBox(
       {
         x: Math.round((vp.w - w) / 2),
@@ -201,6 +202,11 @@
       <SettingsView />
     </div>
 
+    <footer class="pref-foot">
+      <span class="pref-about">KikuSub · 本地优先的日语字幕工作台。所有音视频与模型都在本机处理，不上传。</span>
+      <MacButton variant="primary" size="sm" onclick={closeSettings}>完成</MacButton>
+    </footer>
+
     <div
       class="pref-resize"
       role="separator"
@@ -292,6 +298,24 @@
     overflow: hidden;
   }
 
+  .pref-foot {
+    flex: 0 0 48px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-4);
+    padding: 0 var(--sp-4);
+    border-top: 0.5px solid var(--line);
+    background: var(--canvas);
+  }
+  .pref-about {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+  }
   .pref-resize {
     position: absolute;
     right: 0;

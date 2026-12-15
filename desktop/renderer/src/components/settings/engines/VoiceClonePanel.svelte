@@ -70,7 +70,7 @@
             {ttsPrefs.checking ? '校验中…' : '校验文件'}
           </MacButton>
         {:else}
-          <MacButton variant="primary" size="sm" onclick={onDownloadTts} disabled={running || !packageReady}>
+          <MacButton variant="secondary" size="sm" onclick={onDownloadTts} disabled={running || !packageReady}>
             <Icon name="export" size={11} />
             {packageReady ? '下载模型' : '依赖缺失'}
           </MacButton>

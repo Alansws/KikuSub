@@ -62,13 +62,6 @@
     return download && download.key === key ? download : null;
   }
 
-  function statusFor(list: typeof engines): string {
-    if (!list.length) return '';
-    const installed = list.filter((engine) => engine.installed).length;
-    const enabled = list.filter((engine) => engine.enabled).length;
-    return `${installed} 个已安装 · ${enabled} 个启用`;
-  }
-
   function onRefresh() {
     void loadSettings(true);
     void loadTtsVoices();
@@ -104,7 +97,6 @@
   <SettingsSection
     title="日语主力引擎"
     caption={GROUP_CAPTIONS.ja}
-    meta={statusFor(jaEngines)}
     layout="grid2"
   >
     {#each jaEngines as engine (engine.key)}
@@ -141,7 +133,6 @@
   <SettingsSection
     title="中文可选引擎"
     caption={GROUP_CAPTIONS.zh}
-    meta={statusFor(zhEngines)}
     layout="grid2"
   >
     {#each zhEngines as engine (engine.key)}
@@ -162,7 +153,6 @@
     <SettingsSection
       title="英语与欧洲多语引擎"
       caption={GROUP_CAPTIONS.en}
-      meta={statusFor(enEngines)}
       layout="grid2"
     >
       {#each enEngines as engine (engine.key)}

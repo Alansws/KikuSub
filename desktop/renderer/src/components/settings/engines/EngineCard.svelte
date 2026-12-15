@@ -78,13 +78,21 @@
     {#if metrics.length}
       <div class="caps">
         {#each metrics as metric (metric.key)}
-          <CapabilityMeter
-            label={metric.label}
-            value={metric.value}
-            bar={metric.bar}
-            tone={metric.tone}
-            detail={metric.detail}
-          />
+          {#if metric.key === 'speed'}
+            <CapabilityMeter
+              label={metric.label}
+              value={metric.value}
+              bar={metric.bar}
+              tone={metric.tone}
+              detail={metric.detail}
+            />
+          {:else}
+            <!-- 时间轴误差 / 内存是绝对量，不是「完成度」：用纯文本行，避免被读成进度条。 -->
+            <div class="spec-row" title={metric.detail}>
+              <span class="spec-k">{metric.label}</span>
+              <span class="spec-v">{metric.value}</span>
+            </div>
+          {/if}
         {/each}
       </div>
     {:else if highlights.length}
@@ -131,7 +139,7 @@
       </MacButton>
       {#if !engine.installed}
         <MacButton
-          variant="primary"
+          variant="secondary"
           size="sm"
           disabled={primaryDisabled}
           onclick={onDownload}
@@ -143,7 +151,7 @@
           {engine.downloadable ? (failed ? '重试下载' : '下载模型') : '需手动安装'}
         </MacButton>
       {:else if failed}
-        <MacButton variant="primary" size="sm" disabled={primaryDisabled} onclick={onDownload}>
+        <MacButton variant="secondary" size="sm" disabled={primaryDisabled} onclick={onDownload}>
           <Icon name="refresh" size={11} />重试
         </MacButton>
       {/if}

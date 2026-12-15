@@ -88,9 +88,6 @@
       </div>
     {/if}
 
-    <div class="about">
-      KikuSub · 本地优先的日语字幕工作台。所有音视频与模型都在本机处理，不上传。
-    </div>
     </div>
   </div>
 </div>
@@ -114,7 +111,7 @@
   }
   .set-nav-wrap > :global(.set-nav) {
     width: 100%;
-    max-width: 640px;
+    max-width: 720px;
   }
   .settings {
     flex: 1;
@@ -124,7 +121,7 @@
     background: var(--canvas);
     padding: var(--sp-4) var(--sp-6) var(--sp-8);
     display: grid;
-    grid-template-columns: minmax(0, 640px);
+    grid-template-columns: minmax(0, 720px);
     justify-content: center;
     align-content: start;
   }
@@ -136,14 +133,5 @@
   }
   .pane {
     min-width: 0;
-  }
-  .about {
-    margin-top: var(--sp-4);
-    padding-top: var(--sp-3);
-    border-top: 0.5px solid var(--line-2);
-    font-size: var(--fs-label);
-    color: var(--ink-3);
-    text-align: center;
-    font-variant-numeric: tabular-nums;
   }
 </style>

@@ -22,6 +22,7 @@
     searchLexicon,
   } from '../../lib/lexicon.svelte';
   import { app, play } from '../../lib/store.svelte';
+  import { portal } from '../../lib/portal';
 
   let queryEl = $state<HTMLInputElement | null>(null);
   let debounce: ReturnType<typeof setTimeout> | null = null;
@@ -49,6 +50,19 @@
     return `第 ${play.selected + 1} 句「${text}」`;
   });
 </script>
+
+{#if lexicon.lookupOpen}
+  <!-- 速查是「临时盖过当前页面」的搜索态：加一层轻遮罩聚焦浮层，点击遮罩即关闭。
+       普通锚定菜单不加遮罩；这里 z-index 270 低于 PopoverControl 的 280。 -->
+  <button
+    type="button"
+    class="lookup-scrim"
+    use:portal
+    tabindex="-1"
+    aria-label="关闭词库速查"
+    onclick={closeLexiconLookup}
+  ></button>
+{/if}
 
 <PopoverControl
   bind:open={lexicon.lookupOpen}
@@ -160,6 +174,24 @@
 </PopoverControl>
 
 <style>
+  .lookup-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 270;
+    border: 0;
+    padding: 0;
+    margin: 0;
+    background: color-mix(in srgb, var(--scrim) 58%, transparent);
+    backdrop-filter: blur(1.5px);
+    -webkit-backdrop-filter: blur(1.5px);
+    cursor: default;
+    animation: lookupScrimIn 140ms var(--ease) both;
+  }
+  @keyframes lookupScrimIn {
+    from {
+      opacity: 0;
+    }
+  }
   .lex-anchor {
     display: block;
     width: 1px;

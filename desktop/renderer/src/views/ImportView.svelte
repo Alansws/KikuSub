@@ -3,7 +3,7 @@
   import Icon from '../components/Icon.svelte';
   import PageHeader from '../components/PageHeader.svelte';
   import OfflineSessionCard from '../components/OfflineSessionCard.svelte';
-  import { InsetGroup, MacButton, SegmentedControl, type SegmentOption } from '../components/ui';
+  import { EmptyState, InsetGroup, MacButton, PopoverControl, SegmentedControl, type SegmentOption } from '../components/ui';
   import { app, openMedia, openSubtitle, relinkOfflineSession, setView, toast } from '../lib/store.svelte';
   import { api, mediaThumbUrl } from '../lib/api';
   import { portal } from '../lib/portal';
@@ -40,6 +40,7 @@
   let recentView = $state<RecentView>('list');
   let recentStatus = $state<Record<string, RecentStatusItem>>({});
   let relinkingPath = $state('');
+  let moreOpen = $state(false);
   /**
    * 右键菜单。`isCurrent` 区分「当前工程卡」与「最近打开的一行」——两者的
    * 「打开素材」语义不同（前者已经在打开，只能是继续核对 / 前往转写）。
@@ -440,7 +441,7 @@
   }}
 />
 
-<div class="import-pane" onscroll={() => { if (ctxMenu) ctxMenu = null; }}>
+<div class="import-pane" class:is-empty={!recents.length} onscroll={() => { if (ctxMenu) ctxMenu = null; }}>
   <div class="import-col">
     <PageHeader
       title="导入素材"
@@ -455,23 +456,53 @@
         >
           <Icon name="doc" size={12} />导入原文
         </MacButton>
+      {/if}
+      {#if visibleRecents.length}
         <MacButton
-          variant="secondary"
+          variant="primary"
           size="md"
-          onclick={openExportFolder}
-          title={`在访达中打开导出文件夹：${exportDir}`}
+          onclick={pick}
+          title="选择视频、音频或字幕文件（⌘O）"
         >
-          <Icon name="folder" size={12} />导出文件夹
+          <Icon name="plus" size={12} />打开文件 <kbd class="kbd-hint">⌘O</kbd>
         </MacButton>
       {/if}
-      <MacButton
-        variant="primary"
-        size="md"
-        onclick={pick}
-        title="选择视频、音频或字幕文件（⌘O）"
-      >
-        <Icon name="plus" size={12} />打开文件 <kbd class="kbd-hint">⌘O</kbd>
-      </MacButton>
+      {#if exportDir}
+        <PopoverControl bind:open={moreOpen} align="right" width={190} ariaLabel="导入更多操作">
+          {#snippet trigger({ open: isOpen, toggle })}
+            <MacButton
+              variant="ghost"
+              size="md"
+              icon
+              active={isOpen}
+              onclick={toggle}
+              title="更多操作：导出文件夹"
+              ariaLabel="导入更多操作"
+              ariaExpanded={isOpen}
+              ariaHaspopup="menu"
+            >
+              <Icon name="more" size={14} />
+            </MacButton>
+          {/snippet}
+          {#snippet children({ close })}
+            <div class="more-menu" role="menu">
+              <button
+                type="button"
+                class="more-item"
+                role="menuitem"
+                title={`在访达中打开导出文件夹：${exportDir}`}
+                onclick={() => {
+                  close();
+                  openExportFolder();
+                }}
+              >
+                <Icon name="folder" size={12} />
+                <span>导出文件夹</span>
+              </button>
+            </div>
+          {/snippet}
+        </PopoverControl>
+      {/if}
     </PageHeader>
 
     <OfflineSessionCard />
@@ -519,14 +550,12 @@
     {/if}
 
     <section class="library-sec" aria-label="最近打开媒体库">
-      <div class="library-head">
-        <div class="library-title-wrap">
-          <h2 class="library-title">最近打开</h2>
-          {#if recents.length}
+      {#if recents.length}
+        <div class="library-head">
+          <div class="library-title-wrap">
+            <h2 class="library-title">最近打开</h2>
             <span class="library-count">{recents.length}</span>
-          {/if}
-        </div>
-        {#if recents.length}
+          </div>
           <SegmentedControl
             options={VIEW_OPTIONS}
             value={recentView}
@@ -534,39 +563,40 @@
             ariaLabel="最近打开的显示方式"
             onchange={(v) => setRecentView(v as RecentView)}
           />
-        {/if}
-      </div>
+        </div>
+      {/if}
 
       {#if !recents.length}
-        <div class="library-empty">
-          <span class="empty-ico"><Icon name="film" size={22} /></span>
-          <div class="empty-title">还没有最近打开的素材</div>
-          <div class="empty-sub">支持将文件直接拖入窗口，或点击右上角「打开文件 (⌘O)」</div>
-          <div class="empty-exts">
-            <code>.mkv</code>
-            <code>.mp4</code>
-            <code>.mov</code>
-            <code>.wav</code>
-            <code>.mp3</code>
-            <code>.srt</code>
-            <code>.vtt</code>
-          </div>
-          <MacButton variant="primary" size="md" onclick={pick}>
-            <Icon name="plus" size={12} />打开文件
-          </MacButton>
+        <div class="page-empty-wrap">
+          <EmptyState
+            icon="film"
+            title="还没有最近打开的素材"
+            text="支持常见视频、音频与字幕格式，也可以直接拖入窗口。"
+          >
+            {#snippet actions()}
+              <MacButton variant="primary" size="md" onclick={pick}>
+                <Icon name="plus" size={12} />打开文件 <kbd class="kbd-hint">⌘O</kbd>
+              </MacButton>
+            {/snippet}
+          </EmptyState>
         </div>
       {:else if !visibleRecents.length}
         <!--
           P1-1：有历史记录，但它们全是当前这一个工程（已被过滤掉）。
           这时显示一句「没有其他工程」，而不是留一片空白让人以为列表坏了。
         -->
-        <div class="library-empty">
-          <span class="empty-ico"><Icon name="film" size={22} /></span>
-          <div class="empty-title">没有其他工程</div>
-          <div class="empty-sub">当前打开的就是最近用的那一个；换一部片或导入另一份字幕试试</div>
-          <MacButton variant="primary" size="md" onclick={pick}>
-            <Icon name="plus" size={12} />打开文件
-          </MacButton>
+        <div class="page-empty-wrap">
+          <EmptyState
+            icon="film"
+            title="没有其他工程"
+            text="当前打开的就是最近用的那一个；换一部片或导入另一份字幕试试。"
+          >
+            {#snippet actions()}
+              <MacButton variant="primary" size="md" onclick={pick}>
+                <Icon name="plus" size={12} />打开文件
+              </MacButton>
+            {/snippet}
+          </EmptyState>
         </div>
       {:else if recentView === 'list'}
         <div class="recent-card">
@@ -576,7 +606,11 @@
             {@const progressText = meta?.progressText ?? ''}
             {@const bm = meta?.bookmark ?? null}
             {@const missing = meta?.missing === true}
-            <div class="recent-row" oncontextmenu={(e) => openRecentMenu(e, r)}>
+            <div
+              class="recent-row"
+              class:is-current={r.path === currentPath}
+              oncontextmenu={(e) => openRecentMenu(e, r)}
+            >
               <button class="recent-main" onclick={() => openMedia(r.path)} title={r.path}>
                 <span class="ri">
                   <Icon name={thumbIcon(r.name)} size={13} />
@@ -599,6 +633,9 @@
                 <span class="rn-wrap">
                   <span class="rn-top">
                     <span class="rn">{r.name}</span>
+                    {#if r.path === currentPath}
+                      <span class="rn-current">当前</span>
+                    {/if}
                     {#if missing}
                       <span class="rn-missing">文件已移动</span>
                     {/if}
@@ -636,6 +673,14 @@
                 </div>
               {/if}
               <button
+                class="recent-reveal"
+                onclick={() => void window.kikusub.revealInFinder(r.path)}
+                title="在访达中显示"
+                aria-label={`在访达中显示 ${r.name}`}
+              >
+                <Icon name="folder" size={12} />
+              </button>
+              <button
                 class="recent-del"
                 onclick={() => removeRecent(r.path)}
                 title="从最近打开中移除（不删除文件）"
@@ -653,7 +698,12 @@
             {@const progressText = meta?.progressText ?? ''}
             {@const bm = meta?.bookmark ?? null}
             {@const missing = meta?.missing === true}
-            <div class="gcard" style={`--i:${index}`} oncontextmenu={(e) => openRecentMenu(e, r)}>
+            <div
+              class="gcard"
+              class:is-current={r.path === currentPath}
+              style={`--i:${index}`}
+              oncontextmenu={(e) => openRecentMenu(e, r)}
+            >
               <button class="gcard-main" onclick={() => openMedia(r.path)} title={r.path}>
                 <span class="cover">
                   <span class="cover-fb"><Icon name={thumbIcon(r.name)} size={22} /></span>
@@ -678,7 +728,12 @@
                   {/if}
                 </span>
                 <span class="gcard-body">
-                  <span class="gcard-name">{r.name}</span>
+                  <span class="gcard-name-row">
+                    <span class="gcard-name">{r.name}</span>
+                    {#if r.path === currentPath}
+                      <span class="rn-current">当前</span>
+                    {/if}
+                  </span>
                   <span class="gcard-meta">
                     {formatBytes(r.size)} · {when(r.at)}{progressText ? ` · ${progressText}` : ''}
                   </span>
@@ -779,12 +834,49 @@
     align-content: start;
     background: var(--canvas);
   }
+  .import-pane.is-empty {
+    align-content: stretch;
+  }
 
   .import-col {
     display: flex;
     flex-direction: column;
     gap: var(--sp-5);
     min-width: 0;
+  }
+  .import-pane.is-empty .import-col {
+    min-height: 100%;
+  }
+  .page-empty-wrap {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+  }
+  .more-menu {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .more-item {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--fs-body);
+    line-height: var(--lh-body);
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    height: 28px;
+    padding: 0 var(--sp-2);
+    border-radius: var(--rad-control);
+    text-align: left;
+    cursor: default;
+  }
+  .more-item:hover {
+    background: var(--accent-soft);
+    color: var(--accent-text);
   }
   .import-col :global(.page-head) {
     margin-bottom: 0;
@@ -873,52 +965,6 @@
     color: var(--ink-3);
   }
 
-  .library-empty {
-    background: var(--surface);
-    border-radius: var(--rad-card);
-    box-shadow: var(--shadow-card);
-    padding: var(--sp-10) var(--sp-6);
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    text-align: center;
-    gap: var(--sp-2);
-  }
-  .empty-ico {
-    width: 44px;
-    height: 44px;
-    border-radius: var(--rad-card);
-    background: var(--well);
-    color: var(--ink-2);
-    display: grid;
-    place-items: center;
-    margin-bottom: var(--sp-1);
-  }
-  .empty-title {
-    font-size: 14px;
-    font-weight: 600;
-    color: var(--ink);
-  }
-  .empty-sub {
-    font-size: 12px;
-    color: var(--ink-3);
-    margin-bottom: var(--sp-1);
-  }
-  .empty-exts {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-    margin-bottom: var(--sp-3);
-  }
-  .empty-exts code {
-    font-family: var(--font-mono);
-    font-size: 11px;
-    background: var(--well);
-    color: var(--ink-2);
-    padding: 2px 6px;
-    border-radius: var(--rad-xs);
-  }
 
   /* 列表视图（--surface 圆角卡片） */
   .recent-card {
@@ -963,16 +1009,16 @@
     cursor: default;
   }
 
+  .recent-reveal,
   .recent-del {
     appearance: none;
     border: 0;
     background: transparent;
     color: var(--ink-3);
-    width: 30px;
-    height: 30px;
-    margin-right: var(--sp-2);
+    width: 28px;
+    height: 28px;
     border-radius: var(--rad-control);
-    flex: 0 0 30px;
+    flex: 0 0 28px;
     display: grid;
     place-items: center;
     cursor: default;
@@ -983,10 +1029,24 @@
       color var(--dur-fast) var(--ease),
       background var(--dur-fast) var(--ease);
   }
+  .recent-reveal {
+    margin-left: var(--sp-1);
+  }
+  .recent-del {
+    margin-right: var(--sp-2);
+  }
+  .recent-row:hover .recent-reveal,
+  .recent-row:focus-within .recent-reveal,
   .recent-row:hover .recent-del,
   .recent-row:focus-within .recent-del {
     opacity: 0.65;
     pointer-events: auto;
+  }
+  .recent-reveal:hover,
+  .recent-reveal:focus-visible {
+    opacity: 1 !important;
+    color: var(--accent-text);
+    background: var(--accent-soft);
   }
   .recent-del:hover,
   .recent-del:focus-visible {
@@ -1051,6 +1111,16 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .rn-current {
+    flex: 0 0 auto;
+    font-size: var(--fs-label);
+    line-height: 15px;
+    padding: 0 5px;
+    border-radius: var(--rad-xs);
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    font-weight: 550;
   }
   .rn-missing {
     flex: 0 0 auto;
@@ -1277,6 +1347,12 @@
     flex-direction: column;
     gap: 2px;
     padding: 0 var(--sp-1) var(--sp-1);
+    min-width: 0;
+  }
+  .gcard-name-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
     min-width: 0;
   }
   .gcard-name {

@@ -130,8 +130,10 @@
     void save(e.shiftKey && isCue);
   }
 
-  /** 「所属母卡（词族）」可搜索选择器：候选排除自己与自己的后代。 */
+  /** 「所属母卡（词族）」可搜索选择器：默认折叠为一行触发条，点击才展开搜索与候选。 */
   let parentQuery = $state('');
+  let parentPickerOpen = $state(false);
+  let parentSearchEl = $state<HTMLInputElement | null>(null);
   const parentCandidates = $derived.by(() => {
     const editingId = lexicon.editing?.id ?? '';
     const needle = parentQuery.trim().toLowerCase();
@@ -167,7 +169,26 @@
   }
 
   function close() {
+    parentPickerOpen = false;
+    parentQuery = '';
     closeLexiconCapture();
+  }
+
+  async function openParentPicker() {
+    parentPickerOpen = true;
+    parentQuery = '';
+    await tick();
+    parentSearchEl?.focus();
+  }
+
+  function closeParentPicker() {
+    parentPickerOpen = false;
+    parentQuery = '';
+  }
+
+  function pickParent(id: string) {
+    setLexiconDraftParent(id);
+    closeParentPicker();
   }
 
   async function save(keepOpen: boolean) {
@@ -364,49 +385,66 @@
               data-lex-parent-clear
               onclick={() => {
                 setLexiconDraftParent('');
-                parentQuery = '';
+                closeParentPicker();
               }}
             >
               解绑
             </button>
           </div>
         {/if}
-        <input
-          class="lx-input"
-          value={parentQuery}
-          data-lex-parent-search
-          placeholder={currentParent ? '搜索并更换母卡…' : '搜索母卡词条（留空则不归属）'}
-          autocomplete="off"
-          oninput={(e) => (parentQuery = e.currentTarget.value)}
-          onkeydown={(e) => {
-            if (e.key === 'Enter' && !e.isComposing && parentCandidates.length) {
-              e.preventDefault();
-              setLexiconDraftParent(parentCandidates[0].id);
-              parentQuery = '';
-            }
-          }}
-        />
-        {#if parentQuery.trim() || (parentCandidates.length && !currentParent)}
-          <div class="lx-parent-list">
-            {#each parentCandidates as option (option.id)}
-              <button
-                type="button"
-                class="lx-parent-option"
-                data-lex-parent-option={option.id}
-                onclick={() => {
-                  setLexiconDraftParent(option.id);
-                  parentQuery = '';
-                }}
-              >
-                <span class="lx-parent-term">{option.term}</span>
-                {#if option.meaning}
-                  <span class="lx-parent-meaning">{option.meaning}</span>
-                {/if}
+        {#if !parentPickerOpen}
+          <button
+            type="button"
+            class="lx-parent-trigger"
+            data-lex-parent-trigger
+            aria-expanded="false"
+            title="点击搜索并选择母卡"
+            onclick={() => void openParentPicker()}
+          >
+            <span>{currentParent ? '更换母卡…' : '选择母卡…'}</span>
+            <Icon name="chevron-down" size={10} />
+          </button>
+        {:else}
+          <div class="lx-parent-picker">
+            <input
+              bind:this={parentSearchEl}
+              class="lx-input"
+              value={parentQuery}
+              data-lex-parent-search
+              placeholder="搜索母卡词条（留空则不归属）"
+              autocomplete="off"
+              oninput={(e) => (parentQuery = e.currentTarget.value)}
+              onkeydown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  closeParentPicker();
+                } else if (e.key === 'Enter' && !e.isComposing && parentCandidates.length) {
+                  e.preventDefault();
+                  pickParent(parentCandidates[0].id);
+                }
+              }}
+            />
+            <div class="lx-parent-list">
+              {#each parentCandidates as option (option.id)}
+                <button
+                  type="button"
+                  class="lx-parent-option"
+                  data-lex-parent-option={option.id}
+                  onclick={() => pickParent(option.id)}
+                >
+                  <span class="lx-parent-term">{option.term}</span>
+                  {#if option.meaning}
+                    <span class="lx-parent-meaning">{option.meaning}</span>
+                  {/if}
+                </button>
+              {/each}
+              {#if !parentCandidates.length}
+                <span class="lx-parent-empty">没有匹配的词条</span>
+              {/if}
+              <button type="button" class="lx-parent-option lx-parent-cancel" onclick={closeParentPicker}>
+                取消选择
               </button>
-            {/each}
-            {#if !parentCandidates.length}
-              <span class="lx-parent-empty">没有匹配的词条</span>
-            {/if}
+            </div>
           </div>
         {/if}
       </div>
@@ -581,7 +619,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-3);
-    padding: var(--sp-3) var(--sp-4) var(--sp-2);
+    padding: var(--sp-3) var(--sp-4) var(--sp-3);
   }
 
   .lx-quote {
@@ -681,6 +719,37 @@
   .lx-parent-unbind:hover {
     text-decoration: underline;
   }
+  .lx-parent-trigger {
+    appearance: none;
+    width: 100%;
+    height: 30px;
+    padding: 0 9px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    border-radius: var(--rad-control);
+    border: 1px solid var(--well-line);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
+    color: var(--ink-2);
+    font: inherit;
+    font-size: 12.5px;
+    cursor: default;
+    transition:
+      background var(--dur) var(--ease),
+      border-color var(--dur) var(--ease);
+  }
+  .lx-parent-trigger:hover {
+    background: var(--input-bg-hover);
+    border-color: var(--accent-line);
+    color: var(--ink);
+  }
+  .lx-parent-picker {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+  }
   .lx-parent-list {
     display: flex;
     flex-direction: column;
@@ -689,8 +758,11 @@
     border-radius: var(--rad-control);
     border: 1px solid var(--line-2);
     background: var(--surface);
-    max-height: 150px;
+    max-height: 132px;
     overflow: auto;
+  }
+  .lx-parent-cancel {
+    color: var(--ink-3);
   }
   .lx-parent-option {
     appearance: none;
@@ -813,7 +885,8 @@
   }
   .lx-row {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+    /* 罗马音（含空格与长词）比释义更需要宽度。 */
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
     gap: var(--sp-2);
   }
   .lx-field {

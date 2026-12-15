@@ -159,7 +159,7 @@
   </div>
 
   <div class="hero-foot">
-    <MacButton variant="primary" size="sm" onclick={onSetup}>
+    <MacButton variant="secondary" size="sm" onclick={onSetup}>
       <Icon name="export" size={11} />运行首次配置
     </MacButton>
     <MacButton variant="secondary" size="sm" onclick={onRefresh} disabled={busy}>
