@@ -19,7 +19,6 @@
     addChapterFromGap,
     addPointAtPlayhead,
     addRangeChapter,
-    beginChapterDraft,
     cancelChapterDraft,
     chapters,
     removeMark,
@@ -53,10 +52,17 @@
   let manualEnd = $state('');
   let manualError = $state('');
   /** 正在编辑的那一条（同一时间只允许一条，避免多个输入框抢历史）。 */
-  let editing = $state<{ id: string; title: string; start: string; end: string } | null>(null);
+  let editing = $state<{
+    id: string;
+    title: string;
+    start: string;
+    end: string;
+    isRange: boolean;
+  } | null>(null);
 
   const orderedMarks = $derived([...chapters.marks].sort((a, b) => a.start - b.start));
-  const rangeMarks = $derived(orderedMarks.filter((m) => m.end !== null));
+  const rangeMarks = $derived(orderedMarks.filter((m) => m.end !== null && m.end > m.start));
+  const pointMarks = $derived(orderedMarks.filter((m) => m.end === null));
   const hasSelection = $derived(
     Boolean(chapters.selection && chapters.selection.end - chapters.selection.start >= 0.2),
   );
@@ -211,6 +217,7 @@
       title: mark.title,
       start: tcShort(mark.start),
       end: mark.end === null ? '' : tcShort(mark.end),
+      isRange: mark.end !== null,
     };
   }
 
@@ -220,13 +227,22 @@
     editing = null;
     const start = parseTimeInput(draftEdit.start);
     if (start === null) return;
-    const end = parseTimeInput(draftEdit.end);
-    const patch: { start: number; end: number | null; title: string } = {
+    if (draftEdit.isRange) {
+      const end = parseTimeInput(draftEdit.end);
+      // 章节必须有有效终点；清空或过短视为取消本次编辑，不把章节偷偷降级成时刻点
+      if (end === null || end - start < 0.2) return;
+      void updateMark(draftEdit.id, {
+        start,
+        end,
+        title: draftEdit.title.trim() || `章节 ${tcShort(start)}`,
+      });
+      return;
+    }
+    void updateMark(draftEdit.id, {
       start,
-      end: end !== null && end > start ? end : null,
+      end: null,
       title: draftEdit.title.trim() || `时刻点 ${tcShort(start)}`,
-    };
-    void updateMark(draftEdit.id, patch);
+    });
   }
 
   function cancelEdit() {
@@ -257,9 +273,9 @@
   <header class="panel-head">
     <div class="head-left">
       <b>章节</b>
-      <span class="count" title="时刻点会自动衔接到下一个标记或片尾；导出时按顺序写入容器">
-        {rangeMarks.length} 章{#if orderedMarks.length > rangeMarks.length} · {orderedMarks.length - rangeMarks.length} 点{/if}
-        {#if chapters.layoutCount && chapters.layoutCount !== orderedMarks.length}
+      <span class="count" title="区间章节会写入导出容器；时刻点是独立书签，不切分章节、不充数">
+        {rangeMarks.length} 章{#if pointMarks.length} · {pointMarks.length} 点{/if}
+        {#if chapters.layoutCount && chapters.layoutCount !== rangeMarks.length}
           · 导出 {chapters.layoutCount} 段
         {/if}
       </span>
@@ -579,91 +595,85 @@
     <p class="chapter-empty">
       还没有章节：核对台随时按 <kbd>I</kbd> 设入点、移到结尾按 <kbd>O</kbd> 设出点，再按 <kbd>Enter</kbd> 即可快速建章。
     </p>
-  {:else if orderedMarks.length}
-    <ul class="list">
-      {#each orderedMarks as mark (mark.id)}
-        {@const isRange = mark.end !== null}
-        {@const active = isActiveScope(mark)}
-        {@const ord = rangeOrdinalMap.get(mark.id)}
-        {@const cov = mark.coverage}
-        <!--
-          译文进度按**当前译文轨**取：`coverage.translations[lang]` 才是这条轨的真实计数。
-          只有该语言没有条目（例如当前轨刚建、后端还没算）时才退回全片口径
-          `translated_count / missing_count / stale_count`——直接读全片口径会在
-          用户切到 `ja` / 双语另一条轨时显示成另一条轨的数字。
-        -->
-        {@const trackCov = cov?.translations?.[app.trackLang]}
-        {@const translated = trackCov ? trackCov.translated : (cov?.translated_count ?? 0)}
-        {@const missing = trackCov ? trackCov.missing : (cov?.missing_count ?? 0)}
-        {@const stale = trackCov ? trackCov.stale : (cov?.stale_count ?? 0)}
-        <li
-          class="item"
-          class:point={!isRange}
-          class:active-scope={active}
-          class:is-draft={draft?.from === mark.id}
-        >
-          {#if editing && editing.id === mark.id}
-            <div class="edit">
-              <input
-                class="e-title"
-                type="text"
-                bind:value={editing.title}
-                maxlength="120"
-                placeholder="标题"
-                onkeydown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    commitEdit();
-                  } else if (e.key === 'Escape') {
-                    cancelEdit();
-                  }
-                }}
-              />
-              <div class="e-times">
-                <input class="e-time" type="text" bind:value={editing.start} title="起点（mm:ss.mmm）" />
-                <span>→</span>
+  {:else if rangeMarks.length || pointMarks.length}
+    {#if rangeMarks.length}
+      <ul class="list" aria-label="章节列表">
+        {#each rangeMarks as mark (mark.id)}
+          {@const active = isActiveScope(mark)}
+          {@const ord = rangeOrdinalMap.get(mark.id)}
+          {@const cov = mark.coverage}
+          <!--
+            译文进度按**当前译文轨**取：`coverage.translations[lang]` 才是这条轨的真实计数。
+            只有该语言没有条目（例如当前轨刚建、后端还没算）时才退回全片口径
+            `translated_count / missing_count / stale_count`——直接读全片口径会在
+            用户切到 `ja` / 双语另一条轨时显示成另一条轨的数字。
+          -->
+          {@const trackCov = cov?.translations?.[app.trackLang]}
+          {@const translated = trackCov ? trackCov.translated : (cov?.translated_count ?? 0)}
+          {@const missing = trackCov ? trackCov.missing : (cov?.missing_count ?? 0)}
+          {@const stale = trackCov ? trackCov.stale : (cov?.stale_count ?? 0)}
+          <li
+            class="item"
+            class:active-scope={active}
+            class:is-draft={draft?.from === mark.id}
+          >
+            {#if editing && editing.id === mark.id}
+              <div class="edit">
                 <input
-                  class="e-time"
+                  class="e-title"
                   type="text"
-                  bind:value={editing.end}
-                  title="终点；留空 = 时刻点（自动衔接到下一个标记或片尾）"
-                  placeholder="片尾"
+                  bind:value={editing.title}
+                  maxlength="120"
+                  placeholder="标题"
+                  onkeydown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      commitEdit();
+                    } else if (e.key === 'Escape') {
+                      cancelEdit();
+                    }
+                  }}
                 />
+                <div class="e-times">
+                  <input class="e-time" type="text" bind:value={editing.start} title="起点（mm:ss.mmm）" />
+                  <span>→</span>
+                  <input
+                    class="e-time"
+                    type="text"
+                    bind:value={editing.end}
+                    title="终点（mm:ss.mmm）"
+                    placeholder="终点"
+                  />
+                </div>
+                <div class="e-actions">
+                  <MacButton variant="primary" size="sm" onclick={commitEdit}>保存</MacButton>
+                  <MacButton variant="ghost" size="sm" onclick={cancelEdit}>取消</MacButton>
+                </div>
               </div>
-              <div class="e-actions">
-                <MacButton variant="primary" size="sm" onclick={commitEdit}>保存</MacButton>
-                <MacButton variant="ghost" size="sm" onclick={cancelEdit}>取消</MacButton>
+            {:else}
+              <div class="row-top">
+                <button
+                  class="jump"
+                  onclick={() => seekToMark(mark.id)}
+                  title={`跳到 ${formatClock(mark.start)}`}
+                >
+                  {#if ord}
+                    <span class="ord">#{ord}</span>
+                  {/if}
+                  <span class="t">{mark.title || '未命名'}</span>
+                  {#if active}
+                    <span class="active-dot" title="当前活跃处理范围 / Agent 作用域"></span>
+                  {/if}
+                </button>
+                <span class="times">
+                  {#if mark.end !== null}
+                    {formatClock(mark.start)}→{formatClock(mark.end)} · {compactDur(
+                      mark.end - mark.start,
+                    )}
+                  {/if}
+                </span>
               </div>
-            </div>
-          {:else}
-            <div class="row-top">
-              <button
-                class="jump"
-                onclick={() => seekToMark(mark.id)}
-                title={`跳到 ${formatClock(mark.start)}`}
-              >
-                {#if isRange && ord}
-                  <span class="ord">#{ord}</span>
-                {:else}
-                  <span class="kind" aria-hidden="true">◆</span>
-                {/if}
-                <span class="t">{mark.title || '未命名'}</span>
-                {#if active}
-                  <span class="active-dot" title="当前活跃处理范围 / Agent 作用域"></span>
-                {/if}
-              </button>
-              <span class="times">
-                {#if isRange && mark.end !== null}
-                  {formatClock(mark.start)}→{formatClock(mark.end)} · {compactDur(
-                    mark.end - mark.start,
-                  )}
-                {:else}
-                  {formatClock(mark.start)}
-                {/if}
-              </span>
-            </div>
 
-            {#if isRange}
               <div class="row-bottom">
                 <div class="pills">
                   {#if cov}
@@ -756,51 +766,91 @@
                   </button>
                 </div>
               </div>
-            {:else}
-              <div class="row-bottom point-ops">
-                <span class="pill muted">时刻点</span>
-                <div class="row-actions">
-                  <button
-                    type="button"
-                    class="text-op"
-                    onclick={() => beginChapterDraft(mark.id, 'start')}
-                    title="以此刻为章节起点，再按 O 补终点"
-                  >
-                    补终点
-                  </button>
-                  <button
-                    type="button"
-                    class="text-op"
-                    onclick={() => beginChapterDraft(mark.id, 'end')}
-                    title="以此刻为章节终点，再按 I 补起点"
-                  >
-                    补起点
-                  </button>
-                  <button
-                    type="button"
-                    class="iconbtn"
-                    onclick={() => beginEdit(mark)}
-                    title="编辑标题与时间"
-                    aria-label="编辑时刻点"
-                  >
-                    <Icon name="pencil" size={11} />
-                  </button>
-                  <button
-                    type="button"
-                    class="iconbtn"
-                    onclick={() => void removeMark(mark.id)}
-                    title="删除时刻点（可 ⌘Z 撤回）"
-                    aria-label="删除时刻点"
-                  >
-                    <Icon name="trash" size={11} />
-                  </button>
-                </div>
-              </div>
             {/if}
-          {/if}
-        </li>
-      {/each}
-    </ul>
+          </li>
+        {/each}
+      </ul>
+    {:else}
+      <p class="chapter-empty">
+        还没有区间章节：按 <kbd>I</kbd> / <kbd>O</kbd> 标起止新建。下面的时刻点是独立书签，不会自动变成章节。
+      </p>
+    {/if}
+
+    {#if pointMarks.length}
+      <section class="points-section" aria-label="独立时刻点">
+        <header class="section-head">
+          <b>时刻点</b>
+          <span class="section-hint">{pointMarks.length} 个 · 独立书签，不切分章节、不写入导出容器</span>
+        </header>
+        <ul class="list point-list">
+          {#each pointMarks as mark (mark.id)}
+            <li class="item point" class:is-draft={draft?.from === mark.id}>
+              {#if editing && editing.id === mark.id}
+                <div class="edit">
+                  <input
+                    class="e-title"
+                    type="text"
+                    bind:value={editing.title}
+                    maxlength="120"
+                    placeholder="时刻点标题"
+                    onkeydown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitEdit();
+                      } else if (e.key === 'Escape') {
+                        cancelEdit();
+                      }
+                    }}
+                  />
+                  <div class="e-times">
+                    <input class="e-time" type="text" bind:value={editing.start} title="时刻（mm:ss.mmm）" />
+                  </div>
+                  <div class="e-actions">
+                    <MacButton variant="primary" size="sm" onclick={commitEdit}>保存</MacButton>
+                    <MacButton variant="ghost" size="sm" onclick={cancelEdit}>取消</MacButton>
+                  </div>
+                </div>
+              {:else}
+                <div class="row-top">
+                  <button
+                    class="jump"
+                    onclick={() => seekToMark(mark.id)}
+                    title={`跳到 ${formatClock(mark.start)}`}
+                  >
+                    <span class="kind" aria-hidden="true">◆</span>
+                    <span class="t">{mark.title || '未命名'}</span>
+                  </button>
+                  <span class="times">{formatClock(mark.start)}</span>
+                </div>
+                <div class="row-bottom point-ops">
+                  <span class="pill muted">时刻点</span>
+                  <div class="row-actions">
+                    <button
+                      type="button"
+                      class="iconbtn"
+                      onclick={() => beginEdit(mark)}
+                      title="改名或调整时间"
+                      aria-label="编辑时刻点"
+                    >
+                      <Icon name="pencil" size={11} />
+                    </button>
+                    <button
+                      type="button"
+                      class="iconbtn"
+                      onclick={() => void removeMark(mark.id)}
+                      title="删除时刻点（可 ⌘Z 撤回）"
+                      aria-label="删除时刻点"
+                    >
+                      <Icon name="trash" size={11} />
+                    </button>
+                  </div>
+                </div>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      </section>
+    {/if}
   {/if}
 </section>
 
@@ -1021,6 +1071,40 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-1);
+  }
+
+  .points-section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+  }
+
+  .section-head {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    padding: 2px 2px 0;
+  }
+
+  .section-head b {
+    font-size: 11.5px;
+    color: var(--ink-2);
+  }
+
+  .section-hint {
+    font-size: 10.5px;
+    color: var(--ink-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .point-list {
+    gap: 0;
+  }
+
+  .item.point {
+    gap: 2px;
   }
 
   .item {

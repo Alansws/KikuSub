@@ -66,8 +66,14 @@ export const chapters = $state({
   draft: null as ChapterDraft | null,
 });
 
+/** 区间章节数（`end !== null` 且 `end > start`）；时刻点不计入。 */
 export function chapterCount(): number {
-  return chapters.marks.length;
+  return chapters.marks.filter((mark) => mark.end !== null && mark.end > mark.start).length;
+}
+
+/** 独立时刻点数（`end === null`）；不充作章节、不切分章节。 */
+export function pointCount(): number {
+  return chapters.marks.filter((mark) => mark.end === null).length;
 }
 
 /**
