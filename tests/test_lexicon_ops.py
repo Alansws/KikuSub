@@ -371,3 +371,33 @@ def test_undo_stack_caps_at_50(store):
     while lexicon.undo_change()["ok"]:
         count += 1
     assert count == 50
+
+
+def test_rename_tag_merges_into_existing_and_dedupes():
+    from core import lexicon
+
+    cards = [
+        lexicon.Card(id="a", term="A", tags=["拟态词", "口语"]),
+        lexicon.Card(id="b", term="B", tags=["拟声拟态", "拟态词"]),
+        lexicon.Card(id="c", term="C", tags=["语法"]),
+    ]
+    changed = lexicon_ops.rename_tag_in_place(cards, "拟态词", "拟声拟态")
+    assert changed == ["a", "b"]
+    assert cards[0].tags == ["拟声拟态", "口语"]
+    assert cards[1].tags == ["拟声拟态"]
+    assert cards[2].tags == ["语法"]
+    assert lexicon_ops.rename_tag_in_place(cards, "不存在", "X") == []
+
+
+def test_delete_tag_removes_from_all_cards():
+    from core import lexicon
+
+    cards = [
+        lexicon.Card(id="a", term="A", tags=["旧", "留"]),
+        lexicon.Card(id="b", term="B", tags=["旧"]),
+    ]
+    changed = lexicon_ops.delete_tag_in_place(cards, "旧")
+    assert changed == ["a", "b"]
+    assert cards[0].tags == ["留"]
+    assert cards[1].tags == []
+    assert lexicon_ops.delete_tag_in_place(cards, "旧") == []

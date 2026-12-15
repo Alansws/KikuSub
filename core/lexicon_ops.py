@@ -891,6 +891,48 @@ def batch_tag_cards(
     return changed
 
 
+def rename_tag_in_place(cards: list[Any], old_tag: str, new_tag: str) -> list[str]:
+    """把标签 ``old_tag`` 重命名 / 合并为 ``new_tag``（目标已存在则自动去重合并）。"""
+    old = clip(old_tag, 32)
+    new = clip(new_tag, 32)
+    if not old:
+        raise ValueError("旧标签不能为空")
+    if not new:
+        raise ValueError("新标签不能为空")
+    if old == new:
+        return []
+    changed: list[str] = []
+    for card in cards:
+        before = list(card.tags or [])
+        if old not in before:
+            continue
+        merged: list[str] = []
+        for tag in before:
+            value = new if tag == old else tag
+            if value and value not in merged:
+                merged.append(value)
+        merged = merged[:MAX_TAGS]
+        if merged != before:
+            card.tags = merged
+            changed.append(card.id)
+    return changed
+
+
+def delete_tag_in_place(cards: list[Any], tag: str) -> list[str]:
+    """全局删除标签：从所有卡上移除（不改其他标签顺序）。"""
+    target = clip(tag, 32)
+    if not target:
+        raise ValueError("标签不能为空")
+    changed: list[str] = []
+    for card in cards:
+        before = list(card.tags or [])
+        if target not in before:
+            continue
+        card.tags = [item for item in before if item != target]
+        changed.append(card.id)
+    return changed
+
+
 def migrate_bracket_tags(cards: list[Any]) -> list[str]:
     """把所有卡释义里的「【...】」抽成 tags 并清掉括号（幂等）。"""
     import re

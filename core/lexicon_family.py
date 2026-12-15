@@ -138,6 +138,47 @@ def _suggestion(
     }
 
 
+# 只由助词 / 助动词构成的「尾巴」不算构词差异（より ← よりも、最初 ← 最初は 这类噪声）。
+_FUNCTION_PIECES = (
+    "ている", "ています", "ていた", "ていて", "てる", "てた", "ておく", "てしまう", "てみる",
+    "ました", "ません", "でした", "です", "ます", "だ", "た", "て", "で", "し", "は", "が",
+    "を", "に", "と", "も", "の", "へ", "や", "ね", "よ", "な", "さ", "か", "わ", "ば",
+    "より", "から", "まで", "など", "って", "たら", "なら", "れば", "ちゃう", "じゃう",
+    "ない", "なかった", "たい", "たかった", "そう", "らしい", "っぽい",
+)
+
+
+def _is_function_only(text: str) -> bool:
+    """``text`` 能否被完全切分成助词 / 助动词片段（空串也算）。"""
+    if not text:
+        return True
+    dp = [False] * (len(text) + 1)
+    dp[0] = True
+    for i in range(len(text)):
+        if not dp[i]:
+            continue
+        for piece in _FUNCTION_PIECES:
+            if text.startswith(piece, i):
+                dp[i + len(piece)] = True
+    return dp[len(text)]
+
+
+def _is_function_tail(shorter: str, longer: str) -> bool:
+    """长词只是短词后面粘了助词 / 助动词（短词必须是长词的子串）。"""
+    at = longer.find(shorter)
+    if at < 0:
+        return False
+    extra = longer[:at] + longer[at + len(shorter) :]
+    return _is_function_only(extra)
+
+
+def _prefix_len(a: str, b: str) -> int:
+    n = 0
+    while n < min(len(a), len(b)) and a[n] == b[n]:
+        n += 1
+    return n
+
+
 def _stem_ok(a: str, b: str) -> bool:
     if not a or not b or a == b:
         return False
@@ -147,10 +188,7 @@ def _stem_ok(a: str, b: str) -> bool:
     shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
     if longer.startswith(shorter * 2):
         return True
-    prefix = 0
-    while prefix < min(len(a), len(b)) and a[prefix] == b[prefix]:
-        prefix += 1
-    return prefix >= 2
+    return _prefix_len(a, b) >= 2
 
 
 def discover_family_suggestions(
@@ -174,22 +212,35 @@ def discover_family_suggestions(
             shorter, longer = (left, right) if len(a) <= len(b) else (right, left)
             sa, sb = by_fold(shorter.term), by_fold(longer.term)
             if len(sa) >= MIN_CONTAIN_LEN and sa in sb and sa != sb:
+                # 只是多粘了一个助词 / 助动词尾巴（よりも / 最初は）不是构词关系
+                if _is_function_tail(sa, sb):
+                    continue
+                # 过短子串（2 字）的 containment 降权，避免把巧合子串顶到首屏
+                base = len(sa) / max(1, len(sb))
+                weight = 0.75 if len(sa) <= MIN_CONTAIN_LEN else 1.0
                 pairs.append(
                     _suggestion(
                         "containment", shorter, longer,
-                        score=len(sa) / max(1, len(sb)),
+                        score=base * weight,
                         action="link", reason=f"「{shorter.term}」是「{longer.term}」的构词成分",
                     )
                 )
                 continue
             score = lexicon_ops.similarity(a, b)
-            if not (longer.term.startswith(shorter.term) or _stem_ok(sa, sb)) and score < lexicon_ops.NEAR_FORM_FLOOR:
+            stem = _stem_ok(sa, sb)
+            if stem and _is_function_tail(sa, sb):
                 continue
-            if _stem_ok(sa, sb):
+            if not (longer.term.startswith(shorter.term) or stem) and score < lexicon_ops.NEAR_FORM_FLOOR:
+                continue
+            if stem:
+                # 共享前缀只有 2 字时降权（叠词不受影响）
+                shorter_f, longer_f = (sa, sb) if len(sa) <= len(sb) else (sb, sa)
+                redup = longer_f.startswith(shorter_f * 2)
+                weight = 1.0 if redup or _prefix_len(sa, sb) >= 3 else 0.8
                 pairs.append(
                     _suggestion(
                         "stem", shorter, longer,
-                        score=score, action="link",
+                        score=score * weight, action="link",
                         reason="共享词干或叠词关系",
                     )
                 )

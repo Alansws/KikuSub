@@ -872,3 +872,50 @@ def test_review_queue_grade_restore(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     )
     assert restored.json()["card"]["review_count"] == 0
     assert client.post("/api/lexicon/undo", headers=AUTH).json()["ok"]
+
+
+def test_tag_rename_merge_delete_routes_are_atomic_and_undoable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _make_client(tmp_path, monkeypatch)
+    a = _add(client, term="くっぽり", tags=["拟态词", "口语"])
+    b = _add(client, term="くっぽりと", tags=["拟声拟态", "拟态词"])
+    c = _add(client, term="まだ", tags=["语法"])
+    # 重命名 / 合并：目标已存在 → 自动合并去重，单步可撤回
+    res = client.post(
+        "/api/lexicon/tags/rename",
+        headers=AUTH,
+        json={"old_tag": "拟态词", "new_tag": "拟声拟态"},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["ok"] is True and body["count"] == 2
+    cards = {row["id"]: row for row in client.get("/api/lexicon", headers=AUTH).json()["cards"]}
+    assert cards[a["id"]]["tags"] == ["拟声拟态", "口语"]
+    assert cards[b["id"]]["tags"] == ["拟声拟态"]
+    assert cards[c["id"]]["tags"] == ["语法"]
+    assert client.post("/api/lexicon/undo", headers=AUTH).json()["ok"]
+    restored = {row["id"]: row for row in client.get("/api/lexicon", headers=AUTH).json()["cards"]}
+    assert restored[a["id"]]["tags"] == ["拟态词", "口语"]
+    # 全局删除：单次落盘，一步撤回
+    deleted = client.post("/api/lexicon/tags/delete", headers=AUTH, json={"tag": "拟态词"})
+    assert deleted.status_code == 200 and deleted.json()["count"] == 2
+    after = {row["id"]: row for row in client.get("/api/lexicon", headers=AUTH).json()["cards"]}
+    assert all("拟态词" not in row["tags"] for row in after.values())
+    assert client.post("/api/lexicon/undo", headers=AUTH).json()["ok"]
+    again = {row["id"]: row for row in client.get("/api/lexicon", headers=AUTH).json()["cards"]}
+    assert "拟态词" in again[a["id"]]["tags"]
+
+
+def test_family_ignore_all_route(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _make_client(tmp_path, monkeypatch)
+    _add(client, term="我慢できない")
+    _add(client, term="もう我慢できない")
+    _add(client, term="まだ")
+    _add(client, term="まだまだ")
+    before = client.post("/api/lexicon/family-suggestions", headers=AUTH).json()
+    assert before["count"] >= 2
+    res = client.post("/api/lexicon/family-ignore-all", headers=AUTH)
+    assert res.status_code == 200 and res.json()["ignored"] == before["count"]
+    after = client.post("/api/lexicon/family-suggestions", headers=AUTH).json()
+    assert after["count"] == 0
+    assert client.post("/api/lexicon/undo", headers=AUTH).json()["ok"]
+    assert client.post("/api/lexicon/family-suggestions", headers=AUTH).json()["count"] == before["count"]

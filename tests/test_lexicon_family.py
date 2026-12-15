@@ -78,3 +78,29 @@ def test_ignore_pair_idempotent() -> None:
     assert lexicon_family.ignore_pair(ignored, "b", "a") is True
     assert lexicon_family.ignore_pair(ignored, "a", "b") is False
     assert ignored == ["a|b"]
+
+
+def test_particle_tail_noise_is_not_suggested() -> None:
+    """只多粘一个助词 / 助动词尾巴不算词族（より ← よりも、最初 ← 最初は）。"""
+    cards = [
+        _card("a", "より"),
+        _card("b", "よりも"),
+        _card("c", "最初"),
+        _card("d", "最初は"),
+    ]
+    rows = lexicon_family.discover_family_suggestions(cards)["pairs"]
+    assert rows == []
+
+
+def test_real_containment_survives_noise_filter() -> None:
+    cards = [
+        _card("a", "我慢できない"),
+        _card("b", "もう我慢できない"),
+        _card("c", "耳元で"),
+        _card("d", "耳元で囁く"),
+    ]
+    rows = lexicon_family.discover_family_suggestions(cards)["pairs"]
+    keys = {(row["parent_id"], row["child_id"]) for row in rows}
+    assert ("a", "b") in keys and ("c", "d") in keys
+    # 2 字子串 containment 被降权（分数 < 1），不会因为巧合子串顶到最高分
+    assert all(row["score"] <= 1.0 for row in rows)

@@ -188,6 +188,15 @@ class FamilyIgnoreRequest(BaseModel):
     right_id: str = Field(min_length=1, max_length=64)
 
 
+class TagRenameRequest(BaseModel):
+    old_tag: str = Field(min_length=1, max_length=32)
+    new_tag: str = Field(min_length=1, max_length=32)
+
+
+class TagDeleteRequest(BaseModel):
+    tag: str = Field(min_length=1, max_length=32)
+
+
 class ReviewGradeRequest(BaseModel):
     card_id: str = Field(min_length=1, max_length=64)
     grade: int = Field(ge=1, le=4)
@@ -516,6 +525,44 @@ def batch_tag(payload: BatchTagRequest, session: Session = Depends(get_session))
     return _with_history({"ok": True, "changed": changed, "count": len(changed)})
 
 
+@router.post("/api/lexicon/tags/rename")
+def rename_tag(payload: TagRenameRequest, session: Session = Depends(get_session)) -> dict:
+    """标签重命名 / 合并：目标标签已存在时自动合并去重，单次落盘 + 一步 ⌘Z。"""
+    old = payload.old_tag.strip()
+    new = payload.new_tag.strip()
+    if not old or not new:
+        raise HTTPException(status_code=422, detail="标签不能为空")
+
+    def apply(cards, fillers, ignored, data):
+        changed = lexicon_ops.rename_tag_in_place(cards, old, new)
+        return changed, bool(changed)
+
+    label = "合并标签" if old != new else "重命名标签"
+    try:
+        changed = lexicon_ops.mutate_store(apply, label=label)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _with_history({"ok": True, "changed": changed, "count": len(changed)})
+
+
+@router.post("/api/lexicon/tags/delete")
+def delete_tag(payload: TagDeleteRequest, session: Session = Depends(get_session)) -> dict:
+    """全局删除标签（从所有卡上移除），单次落盘 + 一步 ⌘Z。"""
+    tag = payload.tag.strip()
+    if not tag:
+        raise HTTPException(status_code=422, detail="标签不能为空")
+
+    def apply(cards, fillers, ignored, data):
+        changed = lexicon_ops.delete_tag_in_place(cards, tag)
+        return changed, bool(changed)
+
+    try:
+        changed = lexicon_ops.mutate_store(apply, label="删除标签")
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _with_history({"ok": True, "changed": changed, "count": len(changed)})
+
+
 @router.post("/api/lexicon/migrate-bracket-tags")
 def migrate_bracket_tags(session: Session = Depends(get_session)) -> dict:
     def apply(cards, fillers, ignored, data):
@@ -587,6 +634,22 @@ def family_link(payload: FamilyLinkRequest, session: Session = Depends(get_sessi
     except lexicon_family.FamilyError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return _with_history({"ok": True, "cards": _card_payload(lexicon_store.load_cards())})
+
+
+@router.post("/api/lexicon/family-ignore-all")
+def family_ignore_all(session: Session = Depends(get_session)) -> dict:
+    """一键忽略当前全部潜在词族建议（单次落盘 + 一步 ⌘Z）。"""
+
+    def apply(cards, fillers, ignored, data):
+        result = lexicon_family.discover_family_suggestions(cards, ignored)
+        added = 0
+        for row in result.get("pairs") or []:
+            if lexicon_family.ignore_pair(ignored, row["parent_id"], row["child_id"]):
+                added += 1
+        return added, added > 0
+
+    added = lexicon_ops.mutate_store(apply, label="忽略全部词族建议")
+    return _with_history({"ok": True, "ignored": added})
 
 
 @router.post("/api/lexicon/family-ignore")
