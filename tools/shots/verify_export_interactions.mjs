@@ -324,6 +324,28 @@ const EVAL = String.raw`
       buttonByText(document.querySelector('.inspector-head'), '导出字幕')?.click();
       await sleep(600);
       const subtitlePanel = Boolean(document.querySelector('.inspector-body'));
+      // Stage 4C：切到「导出字幕」时左舞台同步切换成字幕预览（视频 / 规格条 / 波形全部退场）。
+      const subtitleStage = {
+        preview: Boolean(document.querySelector('.subtitle-stage')),
+        rows: document.querySelectorAll('.subtitle-stage .sp-row').length,
+        summary: text(document.querySelector('.subtitle-stage .sp-summary')),
+        monitorGone: !document.querySelector('.export-stage .stage-monitor'),
+        statusGone: !document.querySelector('.export-stage .stage-status'),
+        timelineGone: !document.querySelector('.export-stage .trim-panel'),
+        dockSummary: text(document.querySelector('.foot-summary')),
+      };
+      // 再切回「导出成片」：视频舞台恢复
+      buttonByText(document.querySelector('.inspector-head'), '导出成片')?.click();
+      await sleep(500);
+      const videoStageBack = {
+        monitor: Boolean(document.querySelector('.export-stage .stage-monitor')),
+        status: Boolean(document.querySelector('.export-stage .stage-status')),
+        timeline: Boolean(document.querySelector('.export-stage .trim-panel')),
+        previewGone: !document.querySelector('.subtitle-stage'),
+        footSummaryGone: !document.querySelector('.foot-summary'),
+      };
+      buttonByText(document.querySelector('.inspector-head'), '导出字幕')?.click();
+      await sleep(500);
 
       // ---- W1：轨道按钮真的可点 + 只一颗主按钮 + 摘要同步 ----
       const trackSeg = document.querySelector('[aria-label="字幕文件轨道"]');
@@ -384,7 +406,7 @@ const EVAL = String.raw`
 
 
         },
-        tabs: { subtitlePanel, assHasStyle },
+        tabs: { subtitlePanel, assHasStyle, subtitleStage, videoStageBack },
         wave1: { trackStates, subtitleButtons },
         progressUi,
       };
@@ -598,6 +620,27 @@ check('D3：再点一次能恢复', c.shownAfterToggle === true, c);
 // ---- 右侧 2 页签 ----
 check('D2：「导出字幕」页签可打开', result.tabs.subtitlePanel === true, result.tabs);
 check('D2：ASS 时内联出现字幕样式（不是平级页签）', result.tabs.assHasStyle === true, result.tabs);
+// ---- Stage 4C：页签联动左舞台 ----
+const ss = result.tabs.subtitleStage;
+check(
+  '4C：切到「导出字幕」左舞台换成字幕预览（摘要 + 行列表）',
+  ss?.preview === true && ss.rows >= 3 && /SRT/.test(ss.summary || ''),
+  ss,
+);
+check(
+  '4C：「导出字幕」下视频监看 / 编码规格条 / 波形裁切台全部退场',
+  ss?.monitorGone === true && ss?.statusGone === true && ss?.timelineGone === true,
+  ss,
+);
+check(
+  '4C：切回「导出成片」恢复视频舞台，且不再显示重复的预计摘要',
+  result.tabs.videoStageBack?.monitor === true &&
+    result.tabs.videoStageBack?.status === true &&
+    result.tabs.videoStageBack?.timeline === true &&
+    result.tabs.videoStageBack?.previewGone === true &&
+    result.tabs.videoStageBack?.footSummaryGone === true,
+  result.tabs.videoStageBack,
+);
 
 // ---- W1：导出字幕轨道 / 主按钮 / 摘要 ----
 const w1 = result.wave1;

@@ -178,7 +178,7 @@ const evalScript = (bPath) => `
       const banner = text(q('.scope-banner'));
       const chips = [...document.querySelectorAll('.chip')].map((el) => text(el));
       const ver = [...document.querySelectorAll('.ver')].map((el) => text(el));
-      const replace = document.querySelector('.btn.overwrite');
+      const replace = document.querySelector('.overwrite');
       const badge = text(document.querySelector('.sb-item.alt .sb-badge, .sb-item:nth-child(4) .sb-badge'));
       return {
         tabs,
@@ -210,24 +210,25 @@ const evalScript = (bPath) => `
     await sleep(700);
     out.back = await readScope();
 
-    // 写回：window.confirm 打桩（脚本里不点系统按钮），并记录弹窗文案
+    // 写回：确认改走全局 ConfirmSheetHost（ModalSheet），读弹窗正文再点确认。
     const confirms = [];
-    const realConfirm = window.confirm;
-    window.confirm = (msg) => {
-      confirms.push(String(msg));
-      return true;
-    };
     const before = await json('/api/cues');
     // 写回按钮早已从裸 button.btn.overwrite 迁到 MacButton（渲染出来是
     // .ui-btn.overwrite，没有 .btn），旧选择器 .btn.overwrite 从此恒为 null。
     const replaceBtn = document.querySelector('.overwrite');
     out.replaceLabelBeforeClick = text(replaceBtn);
     replaceBtn?.click();
+    const sheet = await until(() => document.querySelector('.ui-sheet .confirm-message'), 5000);
+    if (sheet) {
+      confirms.push(text(sheet));
+      [...document.querySelectorAll('.ui-sheet button')]
+        .find((b) => text(b) === '覆盖')
+        ?.click();
+    }
     const wrote = await until(async () => {
       const now = await json('/api/cues');
       return Array.isArray(now.cues) && now.cues.length !== before.cues.length ? now : null;
     }, 15000);
-    window.confirm = realConfirm;
     out.confirms = confirms;
     out.after = {
       count: wrote?.cues?.length ?? null,

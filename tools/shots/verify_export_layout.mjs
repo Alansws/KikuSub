@@ -162,6 +162,20 @@ const EVAL = String.raw`
         .filter(Boolean),
       summary: specText(document.querySelector('.foot-summary')),
       specWell: specText(document.querySelector('.stage-status')),
+      statusLines: document.querySelectorAll('.stage-status .status-line').length,
+      dock: (() => {
+        const name = document.querySelector('.name-preview');
+        const dir = document.querySelector('.dock-dir .out-path');
+        if (!name || !dir) return null;
+        return {
+          nameValue: name.value,
+          nameTitle: name.getAttribute('title') || '',
+          nameFits: name.scrollWidth <= name.clientWidth + 1,
+          dirText: specText(dir),
+          dirTitle: dir.getAttribute('title') || '',
+          dirFont: getComputedStyle(dir).fontFamily,
+        };
+      })(),
       backToReview: [...document.querySelectorAll('.monitor-top button')]
         .map((b) => (b.textContent || '').trim())
         .filter((t) => t.includes('回到核对台')).length,
@@ -278,9 +292,22 @@ check(
   { deadZone: wide.deadZone, viewport: wide.viewport, canvas: wide.canvas },
 );
 check(
-  'P4-4：右下摘要只留核心预估（不含分辨率 / 平台推荐）',
-  wide.summary.startsWith('预计') && !/\d+×\d+/.test(wide.summary),
+  '底部 Dock 不再重复「预计」摘要（规格/预计只在左舞台任务条出现一次）',
+  wide.summary === '',
   { summary: wide.summary },
+);
+check('空闲态舞台任务条压成单行摘要', wide.statusLines === 1, { statusLines: wide.statusLines });
+check(
+  '底部 Dock 文件名独占一行且完整显示（不截断）',
+  Boolean(wide.dock?.nameValue) && wide.dock.nameFits === true,
+  wide.dock,
+);
+check(
+  '底部 Dock 目录弱化（~ 缩写/中间省略，hover title 为完整路径）',
+  Boolean(wide.dock?.dirText) &&
+    wide.dock.dirText.includes('…') &&
+    wide.dock.dirTitle.length > wide.dock.dirText.length,
+  wide.dock,
 );
 check(
   'P4-3：底部任务条一处说清输出规格与预计体积耗时',

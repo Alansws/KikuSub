@@ -75,6 +75,11 @@ const EVAL = String.raw`
       const rateRow = rowByLabel('码控');
       result.rateRow = text(rateRow?.querySelector('.ui-row-right'));
       result.chips = [...document.querySelectorAll('.quality-block .chip')].map((b) => text(b));
+      result.chipRows = new Set(
+        [...document.querySelectorAll('.quality-block .chip')].map((b) =>
+          Math.round(b.getBoundingClientRect().top),
+        ),
+      ).size;
       result.slider = document.querySelector('.quality-block .slider')?.value ?? null;
       const nativeEl = document.querySelector('.quality-block .meta-pill');
       result.native = text(nativeEl) + ' ' + (nativeEl ? nativeEl.getAttribute('title') || '' : '');
@@ -211,6 +216,7 @@ if (!res.ok) {
 
 check('码控行有「画质优先 / 码率优先」两个选项', /画质优先/.test(res.rateRow) && /码率优先/.test(res.rateRow), res.rateRow);
 check('五个感知档位都在', res.chips.length === 5, res.chips.join(' / '));
+check('五个感知档位收拢为单行', res.chipRows === 1, res.chipRows);
 check('默认画质 = 38（标准均衡）', res.slider === '38', res.slider);
 check('真实引擎 / 原生刻度胶囊照实显示', /软编/.test(res.native) && /CRF 21\.5/.test(res.native), res.native);
 check('任务条说 CQ 而不是编一个码率', /CQ 38/.test(res.specQuality), res.specQuality);

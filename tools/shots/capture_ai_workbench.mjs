@@ -420,7 +420,8 @@ function evalFor(state, theme) {
       await sleep(250);
       document.querySelector('.wdl-params-btn')?.click();
       ${sleep(1200)}
-      document.querySelector('.aiw-check input')?.click();
+      // 4D：双源默认折叠 B 栏；截基线时展开 B 栏，同时验证折叠图标可展开。
+      document.querySelector('.aiw-actions button[aria-label="展开 B 栏"]')?.click();
       ${sleep(300)}
       return 'ok';
     })()`;
@@ -438,7 +439,7 @@ function evalFor(state, theme) {
         .find((b) => b.textContent.trim() === '外部手动')?.click();
       await sleep(250);
       [...document.querySelectorAll('.wdl-bar button')]
-        .find((b) => b.textContent.trim() === '粘贴回复')?.click();
+        .find((b) => b.textContent.trim() === '粘贴结果')?.click();
       ${sleep(500)}
       const box = document.querySelector('.ui-sheet .paste-box');
       if (box) {

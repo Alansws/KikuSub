@@ -363,7 +363,7 @@ function main() {
       data.selects.length >= 2 &&
         data.selects.every((h) => Math.abs(h - 26) < 0.5) &&
         data.rowButtons.every((h) => Math.abs(h - 24) < 0.5),
-      { selects: data.selects, buttons: data.rowButtons },
+      { selects: data.selects, buttons: data.rowButtons, controls: data.controls.map((c) => ({ cls: c.cls, h: c.h })) },
     );
 
     // ---- 6. 动作文案没有尾部省略号

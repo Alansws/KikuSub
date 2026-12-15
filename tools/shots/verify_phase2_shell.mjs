@@ -334,11 +334,20 @@ const EVAL = String.raw`
     const statusInkNode = document.querySelector('.statusbar .st-item');
     const statusInkColor = statusInkNode ? getComputedStyle(statusInkNode).color : '';
     const docNode = document.querySelector('.titlebar .doc');
+    const reviewHead = rect('.review-head');
+    const stageRect = rect('.stage');
     const relocated = {
       statusSpec: (specNode?.textContent || '').trim(),
       // 规格的新唯一出口：顶栏片名的悬停气泡。
       docTitle: (docNode?.getAttribute('title') || '').trim(),
+      // Stage 4A：页面级上下文（监看来源徽标）回到核对台页头，标题栏不再承载它。
       toolbarProxy: (document.querySelector('.titlebar .proxy-state')?.textContent || '').trim(),
+      reviewHeaderProxy: (document.querySelector('.review-head .proxy-state')?.textContent || '').trim(),
+      titlebarPageActions: document.querySelectorAll(
+        '.titlebar .top-act, .titlebar .proxy-state, .titlebar .ec, .titlebar .more, .titlebar .proxy-chip',
+      ).length,
+      reviewHead,
+      stageTop: stageRect?.y ?? -1,
       statusInk: barBg && statusInkColor ? ratio(statusInkColor, token('--paper')) : 0,
     };
 
@@ -472,7 +481,22 @@ check(
   /\d+×\d+/.test(light.relocated.docTitle) && /fps/i.test(light.relocated.docTitle),
   light.relocated,
 );
-check('代理状态在标题栏文件信息旁', light.relocated.toolbarProxy.length > 0, light.relocated);
+check(
+  '代理状态在核对台页头工具条（不再挂在窗口标题栏）',
+  light.relocated.reviewHeaderProxy.length > 0 && light.relocated.toolbarProxy === '',
+  light.relocated,
+);
+check(
+  '标题栏不再承载页面级操作（引擎 / 清理标点 / 导出 / 更多 / 监看徽标）',
+  light.relocated.titlebarPageActions === 0,
+  light.relocated.titlebarPageActions,
+);
+check(
+  '核对台页头工具条（40px）位于舞台上方',
+  light.relocated.reviewHead?.h === 40 &&
+    light.relocated.reviewHead.y + light.relocated.reviewHead.h <= light.relocated.stageTop,
+  { head: light.relocated.reviewHead, stageTop: light.relocated.stageTop },
+);
 check('舞台有可拖高度分隔条（6px 命中区）', light.stage.splitterH === 6, light.stage);
 check('舞台上没有自己的状态条', light.stage.hasPinfo === false, light.stage);
 

@@ -101,12 +101,17 @@ const EVAL = String.raw`
     const enter = (el) =>
       el?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     const click = (el) => el?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    // 页面上同时挂着其它视图的隐藏分段（列表 / 整片 / SRT …）：必须限定在本页
-    // controls 里找，否则「列表」会点到双引擎复核那一组。
-    const seg = (label) =>
-      [...document.querySelectorAll('[data-lex-page] .controls .ui-seg-item')].find(
-        (el) => (el.textContent ?? '').trim() === label,
+    // 4E：视图切换是图标分段（title 区分），遮罩收进菜单弹层。
+    const viewSeg = (titlePart) =>
+      [...document.querySelectorAll('[data-lex-page] .controls .view-seg .ui-seg-item')].find(
+        (el) => (el.getAttribute('title') || '').includes(titlePart),
       );
+    const setMask = async (value) => {
+      click(document.querySelector('[data-lex-mask-trigger]'));
+      await sleep(220);
+      click(document.querySelector('[data-lex-mask-option="' + value + '"]'));
+      await sleep(280);
+    };
     const texts = (sel) => [...document.querySelectorAll(sel)].map((el) => text(el));
     const toast = () => text(document.querySelector('.toast'));
     const sidebar = (label) =>
@@ -125,6 +130,15 @@ const EVAL = String.raw`
     await until(() => document.querySelectorAll('[data-lex-card]').length >= ${EXPECT.total}, 8000);
     out.initialCards = document.querySelectorAll('[data-lex-card]').length;
     out.statLine = text(document.querySelector('.stats'));
+    // 4E：工具条单行（不换行）+ 筛选弹层含筛选/排序/影片/标签
+    const controls = document.querySelector('[data-lex-page] .controls');
+    out.toolbarHeight = Math.round(controls.getBoundingClientRect().height);
+    click(document.querySelector('[data-lex-filter-trigger]'));
+    await sleep(280);
+    out.filterPanel = Boolean(document.querySelector('[data-lex-filter-panel]'));
+    out.filterRows = document.querySelectorAll('[data-lex-filter-panel] .fp-row').length;
+    document.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    await sleep(220);
 
     // ---- ① 顶部内联速记：默认折叠 → 展开 → 带汉字 → 服务端罗马音 → Enter 存
     click(document.querySelector('[data-lex-quick-toggle]'));
@@ -163,8 +177,7 @@ const EVAL = String.raw`
     );
 
     // ---- ③ 背诵遮罩
-    click(seg('遮释义'));
-    await sleep(280);
+    await setMask('meaning');
     out.maskedCount = (texts('[data-lex-card] .meaning')).filter(
       (value) => value === '遮罩中 · 点击揭晓',
     ).length;
@@ -176,14 +189,13 @@ const EVAL = String.raw`
     await sleep(220);
     out.maskRevealsOnClick =
       Boolean(maskedCard) && text(maskedCard.querySelector('.meaning')) !== '遮罩中 · 点击揭晓';
-    click(seg('正常'));
-    await sleep(200);
+    await setMask('off');
 
     // ---- ④ 紧凑列表
-    click(seg('列表'));
+    click(viewSeg('紧凑列表'));
     await sleep(300);
     out.listRows = document.querySelectorAll('[data-lex-row]').length;
-    click(seg('卡片'));
+    click(viewSeg('卡片网格'));
     await sleep(250);
 
     // ---- ⑤ 搜索（罗马音；空格/连字符不敏感是后端口径，这里只验前端接线）
@@ -311,6 +323,9 @@ function run() {
   };
   expect(payload.initialCards === EXPECT.total, '种子卡片数量', payload.initialCards);
   expect(String(payload.statLine || '').includes(`${EXPECT.total} 条`), '统计条', payload.statLine);
+  expect(payload.toolbarHeight > 0 && payload.toolbarHeight <= 36, '工具条单行不换行', payload.toolbarHeight);
+  expect(payload.filterPanel, '筛选弹层可打开', payload.filterPanel);
+  expect(payload.filterRows >= 2, '筛选弹层含筛选/排序等分组', payload.filterRows);
   expect(Boolean(payload.quickRomaji), '内联速记自动罗马音', payload.quickRomaji);
   expect(
     payload.quickRomaji && payload.quickRomaji !== EXPECT.quickTerm,

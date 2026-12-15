@@ -104,7 +104,7 @@ const evalScript = (bPath) => `
     // 打开「筛选与范围」Popover
     document.querySelector('.dual-filter-btn')?.click();
     await sleep(300);
-    const boxes = () => [...document.querySelectorAll('.df-checks .chk input')];
+    const boxes = () => [...document.querySelectorAll('.df-checks .chk [role="checkbox"]')];
     out.chkCount = boxes().length;
 
     // 默认时间序下，找相似度 0% 的那一行（当店、魔族）
@@ -123,6 +123,7 @@ const evalScript = (bPath) => `
         insMarks: [...low.querySelectorAll('.c-side.b mark.ins')].map((m) => m.textContent),
         delMarks: [...low.querySelectorAll('.c-side.a mark.del')].map((m) => m.textContent),
         markClass: low.querySelector('.mark')?.className ?? '',
+        markText: text(low.querySelector('.mark')),
         markTitle: low.querySelector('.mark')?.getAttribute('title') ?? '',
         hasAdopt: Boolean(low.querySelector('.act-btn.adopt')),
       };
@@ -285,6 +286,7 @@ function main() {
     JSON.stringify(data.low?.insMarks),
   );
   check('对照标记带 low 类（描边）', (data.low?.markClass ?? '').includes('low'), data.low?.markClass);
+  check('对照徽标是自解释文案（修改 / 仅 A / 仅 B）', ['修改', '仅 A', '仅 B'].includes(data.low?.markText ?? ''), data.low?.markText);
   check(
     'title 说明这是专名/幻觉那一档',
     (data.low?.markTitle ?? '').includes('专名') ||

@@ -197,7 +197,7 @@ test('迁移后的弹层不再自己写 position / z-index', () => {
     ['components/inspector/TrackBar.svelte', '.tb-menu-inner'],
     ['components/PunctCleanPanel.svelte', '.punct-panel'],
     ['components/EngineSwitch.svelte', '.ec-menu-inner'],
-    ['components/Toolbar.svelte', '.more-menu-inner'],
+    ['components/review/ReviewHeader.svelte', '.more-menu-inner'],
     ['components/Toolbar.svelte', '.hist-panel-inner'],
   ];
 

@@ -48,9 +48,8 @@ const evalScript = (state) => `
     }
     await sleep(600);
 
-    const bothBtn = [...document.querySelectorAll('.ui-seg-item')].find(
-      (el) => text(el) === '两版一起',
-    );
+    // Stage 4B：「产出」升级为页面级三卡（主稿 / 第二版 / 两版一起）。
+    const bothBtn = document.querySelector('[data-output-mode="both"]');
     bothBtn?.click();
     await sleep(400);
     if (${JSON.stringify(state)} === 'engines') {
@@ -62,6 +61,39 @@ const evalScript = (state) => `
       .map((el) => text(el))
       .filter((label) => label && (label.includes('…') || label.includes('...')));
 
+    // 打开参数抽屉，检查预设行默认只留「预设 ⌄ + 存为预设」（Svelte 更新 DOM 要等一拍）
+    q('.expert-head')?.click();
+    await sleep(220);
+    const presetBarEl = q('.preset-bar');
+    const presetBar = presetBarEl
+      ? {
+          select: Boolean(presetBarEl.querySelector('select')),
+          buttons: [...presetBarEl.querySelectorAll('button')].map(text),
+          disabledButtons: [...presetBarEl.querySelectorAll('button:disabled')].map(text),
+        }
+      : null;
+
+    // 「存为预设」点击后展开命名输入，取消后收起
+    const savePresetBtn = [...(presetBarEl?.querySelectorAll('button') ?? [])].find((el) =>
+      text(el)?.includes('存为预设'),
+    );
+    savePresetBtn?.click();
+    await sleep(180);
+    const presetNamingOpens = Boolean(q('.preset-form input[aria-label="新预设名称"]'));
+    const cancelBtn = [...document.querySelectorAll('.preset-form button')].find(
+      (el) => text(el) === '取消',
+    );
+    cancelBtn?.click();
+    await sleep(180);
+    const presetNamingCloses = !q('.preset-form');
+
+    // 参数展开时切换产出：抽屉保持展开（状态不丢失）
+    document.querySelector('[data-output-mode="primary"]')?.click();
+    await sleep(220);
+    const drawerStaysOpen = Boolean(q('.expert-body'));
+    document.querySelector('[data-output-mode="both"]')?.click();
+    await sleep(220);
+
     const out = {
       hasStepWizard: Boolean(q('.step') || q('.step-idx')),
       hasBottomDockWrap: Boolean(q('.dock-wrap')),
@@ -71,6 +103,27 @@ const evalScript = (state) => `
       engineRows: document.querySelectorAll('.engine-row').length,
       duoFieldExists: Boolean(q('.duo-field')),
       ellipsisButtons,
+      // ---- Stage 4B 断言 ----
+      modeCards: [...document.querySelectorAll('[data-output-mode]')].map((el) => ({
+        key: el.getAttribute('data-output-mode'),
+        checked: el.getAttribute('aria-checked') === 'true',
+      })),
+      hasScopePill: Boolean(q('.scope-pill')),
+      waveRangeToggle: Boolean(q('.wave-strip [aria-label="本次范围"]')),
+      railPosition: getComputedStyle(q('.tr-rail')).position,
+      glossaryOutsideEngines: (() => {
+        const card = [...document.querySelectorAll('.tr-main .ui-group-card')].find((el) =>
+          (el.textContent || '').includes('专名词表'),
+        );
+        return Boolean(card) && !(card.textContent || '').includes('Anime Whisper');
+      })(),
+      outputGroupTitle: [...document.querySelectorAll('.tr-main .ui-group-title')].some(
+        (el) => text(el) === '输出设置',
+      ),
+      presetBar,
+      presetNamingOpens,
+      presetNamingCloses,
+      drawerStaysOpen,
     };
 
     const manageBtn = [...document.querySelectorAll('.ui-group-action button')].find((el) =>
@@ -180,6 +233,27 @@ function main() {
     check('「两版一起」副引擎选择器存在', data.duoFieldExists === true);
     check('点击「管理引擎」直达设置页「引擎与模型」', data.engineTabSelected === true);
     check('整页没有带尾省略号的按钮', (data.ellipsisButtons ?? []).length === 0, data.ellipsisButtons);
+    // ---- Stage 4B ----
+    check(
+      '产出升级为页面级三卡（主稿 / 第二版 / 两版一起），「两版一起」已选中',
+      (data.modeCards ?? []).length === 3 &&
+        (data.modeCards ?? []).some((c) => c.key === 'both' && c.checked),
+      data.modeCards,
+    );
+    check('波形头部去掉重复的「整片」徽标', data.hasScopePill === false);
+    check('「整片 / 区间」切换并入波形头部', data.waveRangeToggle === true);
+    check('右栏为 Sticky 摘要（position: sticky）', data.railPosition === 'sticky', data.railPosition);
+    check('专名词表已移出识别引擎卡、独立成行', data.glossaryOutsideEngines === true);
+    check('「转写配置」已收拢为「输出设置」', data.outputGroupTitle === true);
+    check(
+      '预设行默认只留「预设 ⌄ + 存为预设」（无灰禁用按钮）',
+      data.presetBar?.select === true &&
+        (data.presetBar?.buttons ?? []).some((b) => b.includes('存为预设')) &&
+        (data.presetBar?.disabledButtons ?? []).length === 0,
+      data.presetBar,
+    );
+    check('「存为预设」展开命名输入、取消后收起', data.presetNamingOpens && data.presetNamingCloses, data);
+    check('参数展开时切换产出，抽屉不收起（状态不丢失）', data.drawerStaysOpen === true, data.drawerStaysOpen);
     console.log(`  截图：${shot} / ${engines.shot}`);
   }
 

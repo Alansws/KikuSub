@@ -62,6 +62,8 @@ const EVAL = String.raw`
       );
     const buttonByText = (label, root = document) =>
       [...root.querySelectorAll('button')].find((el) => text(el) === label);
+    // Stage 4B：「产出」从分段控件升级为页面级三卡（data-output-mode = primary / alt / both）。
+    const outputMode = (key) => document.querySelector('[data-output-mode="' + key + '"]');
     const dock = () => document.querySelector('.dock');
     const dockPlan = () => text(dock()?.querySelector('.plan'));
     const dockDetail = () => text(dock()?.querySelector('.detail'));
@@ -118,7 +120,7 @@ const EVAL = String.raw`
       };
 
       // 3) 产出切到第二版：按钮与说明都改口，核对台不动
-      buttonByText('第二版')?.click();
+      outputMode('alt')?.click();
       await sleep(300);
       const alt = {
         plan: dockPlan(),
@@ -158,7 +160,10 @@ const EVAL = String.raw`
       const chapterItem = [...document.querySelectorAll('.chapters-panel .item')].find((el) =>
         el.textContent.includes('章节一'),
       );
-      const useChapter = chapterItem?.querySelector('button[aria-label="加入转写选区"]');
+      // 章节行的入口按钮现名「局部转写此章」（旧名「加入转写选区」保留兼容匹配）。
+      const useChapter = chapterItem?.querySelector(
+        'button[aria-label="局部转写此章"], button[aria-label="加入转写选区"]',
+      );
       useChapter?.click();
       await waitFor(() => document.querySelector('.dock'));
       await sleep(600);
@@ -194,7 +199,7 @@ const EVAL = String.raw`
       };
 
       // 8) 右栏推荐：主稿来自 Whisper → 一键切 Qwen3 + 第二版（用户报障的那个动作）
-      buttonByText('主稿')?.click();
+      outputMode('primary')?.click();
       await sleep(400);
       const suggestButton = buttonByText('用 Qwen3-ASR + CTC 生成第二版');
       const railBeforeSuggest = text(document.querySelector('.state[aria-label="现在的稿"]'));

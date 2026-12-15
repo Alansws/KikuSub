@@ -70,13 +70,15 @@ const OPEN_PAGE = `
 /** `page`：默认卡片网格。 */
 const PAGE = `(async () => { ${OPEN_PAGE} return 'ok'; })()`;
 
-/** `page-list`：紧凑列表 + 遮日语。 */
+/** `page-list`：紧凑列表 + 遮日语（4E：图标视图切换 + 遮罩菜单）。 */
 const PAGE_LIST = `(async () => {
   ${OPEN_PAGE}
-  const segs = [...document.querySelectorAll('[data-lex-page] .controls .ui-seg-item')];
-  segs.find((el) => el.textContent.trim() === '列表')?.click();
+  const segs = [...document.querySelectorAll('[data-lex-page] .controls .view-seg .ui-seg-item')];
+  segs.find((el) => (el.getAttribute('title') || '').includes('紧凑列表'))?.click();
   await sleep(350);
-  segs.find((el) => el.textContent.trim() === '遮日语')?.click();
+  document.querySelector('[data-lex-mask-trigger]')?.click();
+  await sleep(220);
+  document.querySelector('[data-lex-mask-option="term"]')?.click();
   await sleep(350);
   return 'ok';
 })()`;

@@ -66,8 +66,8 @@ const EVAL = String.raw`
 
       const vp = { w: window.innerWidth, h: window.innerHeight };
 
-      // 顶栏三枚动作按钮：清理标点 / 锁轴润色 / 导出
-      const topActs = [...document.querySelectorAll('.top-actions .top-act')];
+      // 核对台页头工具条的动作按钮：清理标点 / 导出（Stage 4A 起从窗口标题栏下移到页头）
+      const topActs = [...document.querySelectorAll('.review-head .top-act')];
       const acts = topActs.map((el) => {
         const cs = getComputedStyle(el);
         return {
@@ -194,7 +194,7 @@ for (const theme of ['light', 'dark']) {
   }
 
   console.log(`\n[${theme}] 视口 ${r.viewport.w}×${r.viewport.h}`);
-  check('顶栏有三枚动作按钮', r.acts.length >= 3, r.acts.map((a) => a.label));
+  check('核对台页头有动作按钮（清理标点 / 导出）', r.acts.length >= 2, r.acts.map((a) => a.label));
   const weights = new Set(r.acts.map((a) => a.fontWeight));
   const colors = new Set(r.acts.map((a) => a.color));
   check(

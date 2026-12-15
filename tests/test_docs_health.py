@@ -217,7 +217,9 @@ def test_agents_md_stays_an_index():
 # 再压就得删旧条文，代价比这 0.6 KB 大。实测 162_501，登记 162_600。
 DOC_SIZE_BUDGET = {
     "AGENTS.md": 14_400,
-    "DESIGN.md": 20_000,
+    # 2026-12-16（Stage 4D/4E）：§3.4 增第 14 条 AI 工作台与双引擎、第 15 条个人词库工具条/卡片/复习规范，
+    #   实测约 20.9KB，登记 20_950（+约 50 字节余量）。
+    "DESIGN.md": 20_950,
     "tools/shots/README.md": 16_000,
     # 2026-12-13（Q1-S1/S3）：词表升 v2 实体卡，两条通道口径必须落在契约里——
     #   `review-console` 加一行「抽屉是非模态布局列、打开即让宽」的三库边界，
@@ -246,8 +248,10 @@ DOC_SIZE_BUDGET = {
     # 2026-12-15（词库深度重构 P0–P5 收官）：补充 §3.4.33a 不可退让口径（多例句保真、50 步独立撤销栈、
     #   详情抽屉禁复用全局 .field、词族防环、SRS 同公式、0600 Opus 切片与 7 天孤儿宽限期、单文件 HTML
     #   XSS 转义与 kikusub_review_sync 幂等回导），实测 11_228，登记 11_400。
-    "docs/contracts/review/lexicon-and-style.md": 11_400,
-    "docs/contracts/ai-proposal.md": 68_540,
+    "docs/contracts/review/lexicon-and-style.md": 11_800,
+    # 2026-12-16（Stage 4D）：§3.7.3.1 与 §3.7.12 补双引擎徽标 / 三段工具栏 / 行内轻提示 / 表头三态全选，
+    #   实测 69_379，登记 69_500（+约 120 字节余量）。
+    "docs/contracts/ai-proposal.md": 69_500,
     # 2026-12-12（Wave 4）：新增「字体内核与逐字回退」一节（§3.8.2.4）。那 5 条
     #   不变量都是「改之前不知道就会踩」的（FreeType 不做逐字回退 / 禁止 fontTools /
     #   整行统一基线 / 两遍绘制 / ASS 的 Default 要换安全字体），无法再压进测试名里。

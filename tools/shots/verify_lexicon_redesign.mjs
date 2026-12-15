@@ -116,6 +116,8 @@ const EVAL = String.raw`
     await until(() => document.querySelector('[data-lex-drawer]'), 4000);
     out.drawerOpen = Boolean(document.querySelector('[data-lex-drawer]'));
     out.drawerExamples = document.querySelectorAll('[data-lex-example-row]').length;
+    const toolbar = document.querySelector('[data-lex-page] .controls');
+    out.toolbarHeightWithDrawer = toolbar ? Math.round(toolbar.getBoundingClientRect().height) : 0;
 
     // 编辑弹窗：保留完整 2 条例句列表
     click(document.querySelector('[data-lex-card="lex_mada"] button[title="编辑词条"]'));
@@ -258,6 +260,7 @@ function main() {
   expect(payload.capturedHasOriginalAudio, '收录后抽屉显示播放原片原声', payload.capturedHasOriginalAudio);
   expect(payload.drawerOpen, '详情抽屉打开', payload.drawerOpen);
   expect(payload.drawerExamples === 2, '抽屉展示完整 2 条例句', payload.drawerExamples);
+  expect(payload.toolbarHeightWithDrawer > 0 && payload.toolbarHeightWithDrawer <= 36, '开抽屉时工具条仍单行', payload.toolbarHeightWithDrawer);
   expect(payload.editExampleRows === 2, '编辑弹窗展示完整 2 条例句', payload.editExampleRows);
   expect(payload.afterEditDrawerExamples === 2, '编辑保存后仍保留 2 条例句', payload.afterEditDrawerExamples);
   expect(String(payload.afterEditMeaning || '').includes('已改'), '编辑释义已落盘', payload.afterEditMeaning);
