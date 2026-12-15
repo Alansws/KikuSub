@@ -33,6 +33,7 @@
     undo,
   } from '../lib/store.svelte';
   import { loadChapters } from '../lib/chapters.svelte';
+  import { lexicon, redoLexicon, undoLexicon } from '../lib/lexicon.svelte';
   import { openMonitorPanel } from '../lib/monitorPanel.svelte';
   import { formatBytes, formatDuration } from '../lib/time';
   import { mediaSpec, mediaSpecLine } from '../lib/mediaSpec';
@@ -173,8 +174,27 @@
   }
 
   // 统一历史：字幕 / 译文 / 质检 / 导出设置 / AI 草稿共用一个 cursor。
-  const undoInfo = $derived({ label: app.canUndo ? app.undoLabel || '上一步' : '' });
-  const redoInfo = $derived({ label: app.canRedo ? app.redoLabel || '下一步' : '' });
+  // 个人词库有自己独立的 50 步撤销栈（与 App.svelte ⌘Z 口径一致）：在词库页时
+  // 全局顶栏的撤销 / 重做直连词库栈，不再依赖词库页头重复渲染第二对按钮。
+  const inLexicon = $derived(app.view === 'lexicon');
+  const undoInfo = $derived(
+    inLexicon
+      ? { label: lexicon.canUndo ? lexicon.undoLabel || '上一步' : '' }
+      : { label: app.canUndo ? app.undoLabel || '上一步' : '' },
+  );
+  const redoInfo = $derived(
+    inLexicon
+      ? { label: lexicon.canRedo ? lexicon.redoLabel || '下一步' : '' }
+      : { label: app.canRedo ? app.redoLabel || '下一步' : '' },
+  );
+  function doUndo() {
+    if (inLexicon) void undoLexicon();
+    else undo();
+  }
+  function doRedo() {
+    if (inLexicon) void redoLexicon();
+    else redo();
+  }
   const cueSteps = $derived(Math.max(0, cueHistory.cursor));
   const historyRows = $derived(
     cueHistory.items.map((item) => ({ item, index: item.id })).reverse(),
@@ -433,7 +453,7 @@
       variant="ghost"
       size="sm"
       icon
-      onclick={undo}
+      onclick={doUndo}
       disabled={!undoInfo.label}
       title={undoInfo.label ? `撤回：${undoInfo.label}（⌘Z）` : '没有可撤回的操作'}
       ariaLabel="撤回"
@@ -444,7 +464,7 @@
       variant="ghost"
       size="sm"
       icon
-      onclick={redo}
+      onclick={doRedo}
       disabled={!redoInfo.label}
       title={redoInfo.label ? `重做：${redoInfo.label}（⇧⌘Z）` : '没有可重做的操作'}
       ariaLabel="重做"
@@ -458,6 +478,7 @@
          `toggleCueHistory()` / `loadCueHistory()` 从未被调用，面板一直显示空态
          （「还没有可回溯的操作」），而服务端其实记满了 50 步。必须 `bind:open`，
          并且触发器回调要走 store 的 `toggleCueHistory()`，否则打开时不会拉取。 -->
+    {#if !inLexicon}
     <PopoverControl
       bind:open={cueHistory.open}
       align="right"
@@ -535,6 +556,7 @@
         </div>
       {/snippet}
     </PopoverControl>
+    {/if}
 
     <MacButton
       variant="ghost"

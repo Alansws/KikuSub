@@ -174,6 +174,19 @@ export function lexiconApi(req: LexiconReq) {
         body: JSON.stringify(body),
       }),
 
+    /** 标签重命名 / 合并（目标已存在即自动合并去重）与全局删除：单次落盘 + 一步撤销。 */
+    renameLexiconTag: (old_tag: string, new_tag: string) =>
+      req<{ ok: boolean; changed: string[]; count: number; history?: LexiconHistory }>(
+        '/api/lexicon/tags/rename',
+        { method: 'POST', body: JSON.stringify({ old_tag, new_tag }) },
+      ),
+
+    deleteLexiconTag: (tag: string) =>
+      req<{ ok: boolean; changed: string[]; count: number; history?: LexiconHistory }>(
+        '/api/lexicon/tags/delete',
+        { method: 'POST', body: JSON.stringify({ tag }) },
+      ),
+
     migrateBracketTags: () =>
       req<{ ok: boolean; changed: string[]; count: number; history?: LexiconHistory }>(
         '/api/lexicon/migrate-bracket-tags',
@@ -341,6 +354,12 @@ export function lexiconApi(req: LexiconReq) {
         method: 'POST',
         body: JSON.stringify({ left_id, right_id }),
       }),
+
+    lexiconFamilyIgnoreAll: () =>
+      req<{ ok: boolean; ignored: number; history?: LexiconHistory }>(
+        '/api/lexicon/family-ignore-all',
+        { method: 'POST' },
+      ),
 
     /** 复习队列 / 评分 / 撤回（P3）。 */
     lexiconReviewQueue: (body: {

@@ -1,7 +1,8 @@
 <script lang="ts">
   /**
-   * 词库工具栏（P1-1）：内联速记条 + 搜索 + 状态/影片/标签/排序筛选
-   * + 卡片/列表切换 + 背诵遮罩 + 多选开关；词条数据全部来自 `lib/lexicon.svelte.ts`。
+   * 词库工具栏（P1-1，2026-12-15 瘦身为单行工具条）：
+   * 顶部轻量「快速收录」折叠入口（默认折叠）+ 单行工具条：
+   * 搜索（白底细边）· 筛选 · 排序 / 影片 / 标签（紧凑下拉）· 多选 / 卡片列表 / 背诵遮罩。
    */
   import { tick } from 'svelte';
   import Icon from '../Icon.svelte';
@@ -21,12 +22,12 @@
     visibleIds?: string[];
   } = $props();
 
-  const filterOptions: SegmentOption[] = [
-    { value: 'all', label: '全部', title: '不筛选' },
-    { value: 'due', label: '今日待复习', title: '按 next_review_at 到期' },
-    { value: 'repeated', label: '高频 ×2', title: '遇见 ≥2 次的词' },
-    { value: 'incomplete', label: '待补释义', title: '还没写中文释义的词条' },
-    { value: 'recent', label: '近 7 天', title: '这周新收录的' },
+  const filterOptions: { value: LexiconFilter; label: string }[] = [
+    { value: 'all', label: '全部' },
+    { value: 'due', label: '今日待复习' },
+    { value: 'repeated', label: '高频 ×2' },
+    { value: 'incomplete', label: '待补释义' },
+    { value: 'recent', label: '近 7 天' },
   ];
   const viewOptions: SegmentOption[] = [
     { value: 'grid', label: '卡片', title: '卡片网格：大字日语 + 罗马音 + 释义' },
@@ -53,7 +54,8 @@
   let quickTermEl = $state<HTMLInputElement | null>(null);
   const quickRomajiState = createRomajiState();
   let quickDuplicate = $state<LexiconDuplicateHint | null>(null);
-  let quickOpen = $state(true);
+  /** 快速收录默认折叠，释放首屏空间。 */
+  let quickOpen = $state(false);
 
   const sourceOptions = $derived(lexiconSourceOptions());
   const tagOptions = $derived(lexiconTagOptions());
@@ -113,19 +115,17 @@
     await tick();
     quickTermEl?.focus();
   }
+
+  async function toggleQuick() {
+    quickOpen = !quickOpen;
+    if (quickOpen) {
+      await tick();
+      quickTermEl?.focus();
+    }
+  }
 </script>
 
 <section class="quick-wrap" aria-label="快速收录与查找">
-  <button
-    type="button"
-    class="quick-toggle"
-    aria-expanded={quickOpen}
-    onclick={() => (quickOpen = !quickOpen)}
-  >
-    <Icon name={quickOpen ? 'chevron-down' : 'chevron-right'} size={10} />
-    快速收录
-  </button>
-
   {#if quickOpen}
     <section class="quick" aria-label="快速收录">
       <div class="quick-fields">
@@ -214,9 +214,10 @@
       <Icon name="search" size={12} />
       <input
         value={lexicon.query}
-        placeholder="搜日语、罗马音、释义、备注、出处（空格与连字符不敏感）"
+        placeholder="搜日语、罗马音、释义、备注、出处"
         autocomplete="off"
         spellcheck="false"
+        data-lex-search
         oninput={(e) => onSearch(e.currentTarget.value)}
       />
       {#if lexicon.query}
@@ -230,65 +231,76 @@
       {/if}
     </div>
 
-    <SegmentedControl
-      options={filterOptions}
-      value={lexicon.filter}
-      size="sm"
-      ariaLabel="筛选"
-      onchange={(value) => setLexiconFilter(value as LexiconFilter)}
-    />
+    <button
+      type="button"
+      class="quick-toggle"
+      class:open={quickOpen}
+      aria-expanded={quickOpen}
+      data-lex-quick-toggle
+      onclick={() => void toggleQuick()}
+    >
+      <Icon name="plus" size={10} />
+      快速收录
+    </button>
 
-    <label class="sort">
-      <span>排序</span>
-      <SelectControl
-        class="sort-select"
-        selectClass="lex-sort"
-        value={lexicon.sort}
-        ariaLabel="排序方式"
-        onchange={(e) => setLexiconSort(e.currentTarget.value as LexiconSort)}
-      >
-        {#each sortOptions as option (option.value)}
-          <option value={option.value}>{option.label}</option>
-        {/each}
-      </SelectControl>
-    </label>
+    <SelectControl
+      class="compact-select"
+      selectClass="lex-filter"
+      value={lexicon.filter}
+      ariaLabel="筛选"
+      title="快捷筛选"
+      onchange={(e) => setLexiconFilter(e.currentTarget.value as LexiconFilter)}
+    >
+      {#each filterOptions as option (option.value)}
+        <option value={option.value}>筛选：{option.label}</option>
+      {/each}
+    </SelectControl>
+
+    <SelectControl
+      class="compact-select"
+      selectClass="lex-sort"
+      value={lexicon.sort}
+      ariaLabel="排序方式"
+      title="排序"
+      onchange={(e) => setLexiconSort(e.currentTarget.value as LexiconSort)}
+    >
+      {#each sortOptions as option (option.value)}
+        <option value={option.value}>排序：{option.label}</option>
+      {/each}
+    </SelectControl>
 
     {#if sourceOptions.length > 1 || lexicon.source}
-      <label class="sort">
-        <span>影片</span>
-        <SelectControl
-          class="sort-select"
-          selectClass="lex-source"
-          value={lexicon.source}
-          ariaLabel="按来源影片筛选"
-          data-lex-source
-          onchange={(e) => setLexiconSource(e.currentTarget.value)}
-        >
-          <option value="">全部影片</option>
-          {#each sourceOptions as option (option.source)}
-            <option value={option.source}>{option.source}（{option.count}）</option>
-          {/each}
-        </SelectControl>
-      </label>
+      <SelectControl
+        class="compact-select"
+        selectClass="lex-source"
+        value={lexicon.source}
+        ariaLabel="按来源影片筛选"
+        title="按来源影片筛选"
+        data-lex-source
+        onchange={(e) => setLexiconSource(e.currentTarget.value)}
+      >
+        <option value="">影片：全部</option>
+        {#each sourceOptions as option (option.source)}
+          <option value={option.source}>{option.source}（{option.count}）</option>
+        {/each}
+      </SelectControl>
     {/if}
 
     {#if tagOptions.length || lexicon.tag}
-      <label class="sort">
-        <span>标签</span>
-        <SelectControl
-          class="sort-select"
-          selectClass="lex-tag"
-          value={lexicon.tag}
-          ariaLabel="按标签筛选"
-          data-lex-tag-filter
-          onchange={(e) => setLexiconTag(e.currentTarget.value)}
-        >
-          <option value="">全部标签</option>
-          {#each tagOptions as option (option.tag)}
-            <option value={option.tag}>{option.tag}（{option.count}）</option>
-          {/each}
-        </SelectControl>
-      </label>
+      <SelectControl
+        class="compact-select"
+        selectClass="lex-tag"
+        value={lexicon.tag}
+        ariaLabel="按标签筛选"
+        title="按标签筛选"
+        data-lex-tag-filter
+        onchange={(e) => setLexiconTag(e.currentTarget.value)}
+      >
+        <option value="">标签：全部</option>
+        {#each tagOptions as option (option.tag)}
+          <option value={option.tag}>{option.tag}（{option.count}）</option>
+        {/each}
+      </SelectControl>
     {/if}
 
     <div class="right-controls">
@@ -339,16 +351,24 @@
   }
   .quick-toggle {
     appearance: none;
-    align-self: flex-start;
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
-    border: 0;
-    padding: 0;
-    background: none;
-    color: var(--ink-3);
+    height: 30px;
+    padding: 0 var(--sp-2);
+    border-radius: var(--rad-control);
+    border: 1px solid var(--line-2);
+    background: transparent;
+    color: var(--ink-2);
     font: inherit;
     font-size: var(--fs-label);
+    white-space: nowrap;
+    cursor: default;
+  }
+  .quick-toggle:hover,
+  .quick-toggle.open {
+    background: var(--fill);
+    color: var(--ink);
   }
   .quick {
     display: flex;
@@ -357,7 +377,7 @@
     padding: var(--sp-2) var(--sp-3);
     border-radius: var(--rad-card);
     background: var(--surface);
-    box-shadow: var(--surface-bevel);
+    box-shadow: var(--shadow-card);
   }
   .quick-fields {
     flex: 1;
@@ -373,8 +393,11 @@
     flex-direction: column;
     gap: var(--sp-1);
   }
-  .qf-term {
-    flex: 1.25;
+  .qf-romaji {
+    flex: 0.8;
+  }
+  .qf-meaning {
+    flex: 1.2;
   }
   .qf-label {
     font-size: var(--fs-label);
@@ -385,7 +408,7 @@
     height: 28px;
     padding: 0 var(--sp-2);
     border-radius: var(--rad-control);
-    border: 0.5px solid var(--line-2);
+    border: 1px solid var(--line-2);
     background: var(--input-bg);
     color: var(--ink);
     font: inherit;
@@ -422,15 +445,22 @@
   }
   .search {
     position: relative;
-    flex: 1 1 220px;
-    min-width: 170px;
+    flex: 1 1 200px;
+    min-width: 160px;
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    height: 28px;
+    height: 30px;
     padding: 0 var(--sp-2);
     border-radius: var(--rad-control);
-    background: var(--well);
+    border: 1px solid var(--line-2);
+    background: var(--input-bg);
+    box-shadow: var(--shadow-card);
+    color: var(--ink-3);
+  }
+  .search:focus-within {
+    border-color: var(--accent-ring-color);
+    box-shadow: 0 0 0 2px var(--accent-ring);
   }
   .search input {
     flex: 1;
@@ -442,21 +472,21 @@
     font: inherit;
     font-size: var(--fs-sm);
   }
-  .search .clear {
-    appearance: none;
-    border: 0;
-    background: none;
-    padding: var(--sp-1);
-    color: var(--ink-3);
-    display: inline-flex;
+  .compact-select {
+    flex: 0 0 auto;
   }
-  .sort {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
+  .controls :global(.compact-select select),
+  .controls :global(.lex-filter),
+  .controls :global(.lex-sort),
+  .controls :global(.lex-source),
+  .controls :global(.lex-tag) {
+    height: 30px;
+    border-radius: var(--rad-control);
+    border: 1px solid var(--line-2);
+    background-color: var(--input-bg);
+    box-shadow: var(--shadow-card);
     font-size: var(--fs-label);
-    color: var(--ink-3);
-    white-space: nowrap;
+    color: var(--ink-2);
   }
   .right-controls {
     margin-left: auto;

@@ -315,6 +315,8 @@ export const WHOLE_CUE_TERM_LIMIT = 8;
 
 /** 打开收录面板：预填当前句与「最近一次选区」。 */
 export function openLexiconCapture(opts: { term?: string; index?: number; parentId?: string } = {}) {
+  // 从核对台直接打开收录弹窗时，词库可能还没拉过：补一次，母卡选择器才有候选。
+  if (!lexicon.loaded) void loadLexicon();
   const index = opts.index ?? play.selected;
   // 2026-12-13：显式记住「这张卡属于哪一句」。旧实现只存一个临时参数，组件又去读
   // `play.selected`，于是右键第 87 句、面板显示第 87 句、保存的却是第 12 句的例句。
@@ -358,6 +360,7 @@ export function openLexiconNew() {
   lexicon.draft = emptyDraft();
   lexicon.mode = 'new';
   lexicon.editing = null;
+  lexicon.parentId = '';
   lexicon.captureIndex = -1;
   lexicon.exampleLocked = false;
   lexicon.romaji = createRomajiState();
@@ -599,8 +602,9 @@ export function draftToCard(draft: LexiconDraft, id = ''): Partial<LexiconCard> 
   if (draft.meaning.trim()) card.meaning = draft.meaning.trim();
   if (draft.note.trim()) card.note = draft.note.trim();
   if (draft.tags.length) card.tags = [...draft.tags];
-  // 衍生词块：带上母卡 id（新建卡才需要，编辑时母卡关系另有接口改）。
-  if (!id && lexicon.parentId) card.parent_id = lexicon.parentId;
+  // 衍生词块 / 词族归属：新建与编辑弹窗都直接带上母卡（编辑时清空 = 解绑，单次落盘）。
+  if (lexicon.parentId) card.parent_id = lexicon.parentId;
+  else if (id) card.parent_id = '';
   // P0-1：完整例句数组优先；旧调用方只填 exampleJp 时退回单条构造。
   const rows = (draft.examples ?? []).filter((item) => String(item?.jp ?? '').trim());
   if (rows.length) {
@@ -1036,6 +1040,122 @@ export function captureDerivedFrom(card: LexiconCard): void {
   lexicon.draft.source = '';
   lexicon.exampleLocked = false;
   lexicon.examplesOpen = false;
+}
+
+/** 新建 / 编辑弹窗里选择「所属母卡（词族）」；空串 = 不归属 / 解绑。 */
+export function setLexiconDraftParent(parentId: string): void {
+  lexicon.parentId = String(parentId || '');
+}
+
+/** 词族母卡候选：排除自己与自己的后代（防成环）。 */
+export function lexiconParentCandidates(cardId = ''): LexiconCard[] {
+  if (!cardId) return lexicon.cards;
+  const blocked = new Set<string>([cardId]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const card of lexicon.cards) {
+      const parent = String(card.parent_id ?? '').trim();
+      if (parent && blocked.has(parent) && !blocked.has(card.id)) {
+        blocked.add(card.id);
+        grew = true;
+      }
+    }
+  }
+  return lexicon.cards.filter((card) => !blocked.has(card.id));
+}
+
+/** 一键忽略当前全部潜在词族建议（单次落盘 + 一步撤销）。 */
+export async function ignoreAllFamilySuggestions(): Promise<boolean> {
+  try {
+    const data = await api.lexiconFamilyIgnoreAll();
+    applyLexiconHistory(data.history);
+    toast(`已忽略全部 ${Number(data.ignored ?? 0)} 条潜在词族建议（⌘Z 可撤回）`);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/** 标签重命名 / 合并（目标已存在即自动合并去重）。 */
+export async function renameLexiconTag(oldTag: string, newTag: string): Promise<boolean> {
+  const from = String(oldTag || '').trim();
+  const to = String(newTag || '').trim();
+  if (!from || !to) {
+    toast('标签不能为空', 'warn');
+    return false;
+  }
+  if (from === to) return false;
+  try {
+    const data = await api.renameLexiconTag(from, to);
+    applyLexiconHistory(data.history);
+    await loadLexicon(true);
+    if (lexicon.tag === from) lexicon.tag = to;
+    const n = Number(data.count ?? 0);
+    toast(
+      n
+        ? `已把标签「${from}」重命名为「${to}」（影响 ${n} 张，⌘Z 可撤回）`
+        : `没有词条使用标签「${from}」`,
+    );
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/** 全局删除标签（从所有卡上移除）。 */
+export async function deleteLexiconTag(tag: string): Promise<boolean> {
+  const value = String(tag || '').trim();
+  if (!value) return false;
+  try {
+    const data = await api.deleteLexiconTag(value);
+    applyLexiconHistory(data.history);
+    await loadLexicon(true);
+    if (lexicon.tag === value) lexicon.tag = '';
+    toast(`已删除标签「${value}」（影响 ${Number(data.count ?? 0)} 张，⌘Z 可撤回）`);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  }
+}
+
+/** 新建词族：创建母卡，并可选顺手创建第一张衍生子卡。 */
+export async function createLexiconFamily(input: {
+  term: string;
+  romaji?: string;
+  meaning?: string;
+  childTerm?: string;
+}): Promise<LexiconCard | null> {
+  const term = String(input.term || '').trim();
+  if (!term) {
+    toast('先填母卡词条', 'warn');
+    return null;
+  }
+  try {
+    const parentRes = await api.saveLexiconCard({
+      term,
+      ...(input.romaji?.trim() ? { romaji: input.romaji.trim() } : {}),
+      ...(input.meaning?.trim() ? { meaning: input.meaning.trim() } : {}),
+    });
+    applyLexiconHistory((parentRes as { history?: any }).history);
+    const parent = parentRes.card as LexiconCard;
+    if (parent) patchCard(parent);
+    const childTerm = String(input.childTerm || '').trim();
+    if (parent && childTerm) {
+      const childRes = await api.saveLexiconCard({ term: childTerm, parent_id: parent.id });
+      applyLexiconHistory((childRes as { history?: any }).history);
+      if (childRes.card) patchCard(childRes.card as LexiconCard);
+    }
+    await loadLexicon(true);
+    toast(childTerm ? `已新建词族「${term}」与子卡「${childTerm}」` : `已新建词族母卡「${term}」，可继续添子卡`);
+    return parent;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return null;
+  }
 }
 
 /** 一张卡的来源影片名（`GVH-710_restored 00:29:40` → `GVH-710_restored`）。 */

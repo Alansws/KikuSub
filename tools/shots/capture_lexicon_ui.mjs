@@ -162,8 +162,9 @@ const DRAWER = `(async () => {
 
 const FAMILY = `(async () => {
   ${OPEN_NEW_PAGE}
-  [...document.querySelectorAll('[data-lex-page] button')].find((el) => (el.textContent || '').includes('词族工作区'))?.click();
+  [...document.querySelectorAll('[data-lex-page] .ui-seg-item')].find((el) => (el.querySelector('.ui-seg-label')?.textContent || el.textContent || '').trim() === '词族')?.click();
   await until(() => document.querySelector('[data-lex-family-board]'), 5000);
+  document.querySelector('[data-lex-discover-toggle]')?.click();
   await until(() => document.querySelectorAll('[data-lex-family-suggestion]').length > 0, 8000);
   const adopt = [...document.querySelectorAll('[data-lex-family-suggestion] button')].find((el) => (el.textContent || '').includes('采纳建族'));
   adopt?.click();
@@ -183,6 +184,8 @@ const REVIEW = `(async () => {
 
 const EXPORT_SHEET = `(async () => {
   ${OPEN_NEW_PAGE}
+  document.querySelector('[data-lex-more]')?.click();
+  await until(() => document.querySelector('[data-lex-export]'), 2000);
   document.querySelector('[data-lex-export]')?.click();
   await until(() => document.querySelector('[data-lex-export-sheet]'), 4000);
   await wait(400);

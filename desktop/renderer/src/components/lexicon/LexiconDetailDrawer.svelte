@@ -20,7 +20,7 @@
     openLexiconEdit,
     captureDerivedFrom,
   } from '../../lib/lexicon.svelte';
-  import { QUICK_TAGS } from '../../lib/lexiconReview';
+  import LexiconTagPicker from './LexiconTagPicker.svelte';
   import { filmName } from '../../lib/filmName';
   import { playExampleClip, clipActive } from '../../lib/lexiconAudio.svelte';
   import { app, jumpToCue, setView, tts } from '../../lib/store.svelte';
@@ -32,7 +32,6 @@
 
   let meaning = $state('');
   let note = $state('');
-  let tagInput = $state('');
   let tags = $state<string[]>([]);
   let examples = $state<LexiconExample[]>([]);
   let dirtyKey = $state('');
@@ -77,18 +76,9 @@
     });
   }
 
-  async function toggleTag(tag: string) {
-    tags = tags.includes(tag) ? tags.filter((item) => item !== tag) : [...tags, tag];
+  async function applyTags(next: string[]) {
+    tags = next;
     if (card) await saveCardFields(card, { tags });
-  }
-
-  async function addTag() {
-    const value = tagInput.trim();
-    if (!value || !card) return;
-    tagInput = '';
-    if (tags.includes(value)) return;
-    tags = [...tags, value];
-    await saveCardFields(card, { tags });
   }
 
   async function commitExamples() {
@@ -248,38 +238,8 @@
       </InsetGroup>
 
       <InsetGroup title="标签">
-        <div class="tag-row">
-          {#each tags as tag (tag)}
-            <MacButton
-              size="sm"
-              variant="ghost"
-              active
-              title="点击移除"
-              onclick={() => void toggleTag(tag)}
-            >
-              {tag} ×
-            </MacButton>
-          {/each}
-        </div>
-        <div class="tag-row quick-tags">
-          {#each QUICK_TAGS as tag (tag)}
-            {#if !tags.includes(tag)}
-              <MacButton size="sm" variant="ghost" onclick={() => void toggleTag(tag)}>
-                + {tag}
-              </MacButton>
-            {/if}
-          {/each}
-        </div>
-        <div class="tag-add">
-          <input
-            value={tagInput}
-            placeholder="回车添加自定义标签"
-            autocomplete="off"
-            oninput={(e) => (tagInput = e.currentTarget.value)}
-            onkeydown={(e) => {
-              if (e.key === 'Enter' && !e.isComposing) void addTag();
-            }}
-          />
+        <div class="drawer-tags">
+          <LexiconTagPicker selected={tags} onchange={(next) => void applyTags(next)} />
         </div>
       </InsetGroup>
 
@@ -765,5 +725,8 @@
       z-index: 15;
       box-shadow: var(--shadow-pop);
     }
+  }
+  .drawer-tags {
+    padding: var(--sp-1) 0;
   }
 </style>

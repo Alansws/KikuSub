@@ -38,10 +38,13 @@
     promoteDraftExample,
     updateDraftExample,
     syncDraftPrimaryExample,
+    setLexiconDraftParent,
+    lexiconParentCandidates,
   } from '../../lib/lexicon.svelte';
   import { app } from '../../lib/store.svelte';
   import { audioPref, setCaptureAudio } from '../../lib/lexiconAudio.svelte';
-  import { QUICK_TAGS, extractBracketTags, stripBracketTags } from '../../lib/lexiconReview';
+  import { extractBracketTags, stripBracketTags } from '../../lib/lexiconReview';
+  import LexiconTagPicker from '../lexicon/LexiconTagPicker.svelte';
 
   let termEl = $state<HTMLInputElement | null>(null);
   /** 只绑原句**段落**本身：三击 / 拖过下沿不会把按钮文案也划进选区。 */
@@ -127,11 +130,25 @@
     void save(e.shiftKey && isCue);
   }
 
-  /** 快捷标签胶囊：点一下加/去（不填无负担）。 */
-  function toggleQuickTag(tag: string) {
-    const tags = lexicon.draft.tags;
-    lexicon.draft.tags = tags.includes(tag) ? tags.filter((item) => item !== tag) : [...tags, tag];
-  }
+  /** 「所属母卡（词族）」可搜索选择器：候选排除自己与自己的后代。 */
+  let parentQuery = $state('');
+  const parentCandidates = $derived.by(() => {
+    const editingId = lexicon.editing?.id ?? '';
+    const needle = parentQuery.trim().toLowerCase();
+    return lexiconParentCandidates(editingId)
+      .filter((card) => card.id !== lexicon.parentId)
+      .filter(
+        (card) =>
+          !needle ||
+          [card.term, card.romaji, card.meaning].some((field) =>
+            String(field ?? '').toLowerCase().includes(needle),
+          ),
+      )
+      .slice(0, 8);
+  });
+  const currentParent = $derived(
+    lexicon.parentId ? lexicon.cards.find((card) => card.id === lexicon.parentId) ?? null : null,
+  );
 
   /** 把释义里手写的「【拟态词】」一键转成正式标签（并从释义里去掉括号）。 */
   function adoptBracketTags() {
@@ -173,19 +190,6 @@
   onclose={close}
 >
   <div class="lx-sheet">
-    {#if lexicon.parentId}
-      <div class="lx-parent">
-        <Icon name="corner-down-right" size={10} />
-        衍生自
-        <MacButton
-          size="sm"
-          variant="link"
-          onclick={() => onTerm(lexicon.cards.find((c) => c.id === lexicon.parentId)?.term ?? '')}
-        >
-          {lexicon.cards.find((c) => c.id === lexicon.parentId)?.term ?? '母卡'}
-        </MacButton>
-      </div>
-    {/if}
     {#if isCue}
       <div class="lx-quote">
         <p class="lx-quote-text" bind:this={quoteEl} role="textbox" tabindex="0" data-lex-quote>{cueText || '当前没有选中句'}</p>
@@ -322,6 +326,90 @@
           />
         </label>
       </div>
+
+      <div class="lx-field">
+        <span class="lx-label">标签（选填）</span>
+        <LexiconTagPicker
+          selected={lexicon.draft.tags}
+          placeholder="输入标签回车，或点已有 / 预置标签"
+          onchange={(next) => (lexicon.draft.tags = next)}
+        />
+        {#if extractBracketTags(lexicon.draft.meaning).length}
+          <p class="lx-tag-hint">
+            释义里写着「{extractBracketTags(lexicon.draft.meaning).join('」「')}」——
+            <button
+              type="button"
+              class="lx-tag-link"
+              onclick={() => adoptBracketTags()}
+            >
+              一键转成标签
+            </button>
+          </p>
+        {/if}
+      </div>
+
+      <div class="lx-field lx-parent-field" data-lex-parent-field>
+        <span class="lx-label">所属母卡（词族，选填）</span>
+        {#if currentParent}
+          <div class="lx-parent-chip">
+            <Icon name="corner-down-right" size={10} />
+            <span class="lx-parent-term">{currentParent.term}</span>
+            {#if currentParent.meaning}
+              <span class="lx-parent-meaning">{currentParent.meaning}</span>
+            {/if}
+            <button
+              type="button"
+              class="lx-parent-unbind"
+              title="解绑母卡"
+              data-lex-parent-clear
+              onclick={() => {
+                setLexiconDraftParent('');
+                parentQuery = '';
+              }}
+            >
+              解绑
+            </button>
+          </div>
+        {/if}
+        <input
+          class="lx-input"
+          value={parentQuery}
+          data-lex-parent-search
+          placeholder={currentParent ? '搜索并更换母卡…' : '搜索母卡词条（留空则不归属）'}
+          autocomplete="off"
+          oninput={(e) => (parentQuery = e.currentTarget.value)}
+          onkeydown={(e) => {
+            if (e.key === 'Enter' && !e.isComposing && parentCandidates.length) {
+              e.preventDefault();
+              setLexiconDraftParent(parentCandidates[0].id);
+              parentQuery = '';
+            }
+          }}
+        />
+        {#if parentQuery.trim() || (parentCandidates.length && !currentParent)}
+          <div class="lx-parent-list">
+            {#each parentCandidates as option (option.id)}
+              <button
+                type="button"
+                class="lx-parent-option"
+                data-lex-parent-option={option.id}
+                onclick={() => {
+                  setLexiconDraftParent(option.id);
+                  parentQuery = '';
+                }}
+              >
+                <span class="lx-parent-term">{option.term}</span>
+                {#if option.meaning}
+                  <span class="lx-parent-meaning">{option.meaning}</span>
+                {/if}
+              </button>
+            {/each}
+            {#if !parentCandidates.length}
+              <span class="lx-parent-empty">没有匹配的词条</span>
+            {/if}
+          </div>
+        {/if}
+      </div>
     </div>
 
     <div class="lx-fold">
@@ -392,35 +480,6 @@
               }}
             ></textarea>
           </label>
-          <div class="lx-field">
-            <span class="lx-label">快捷标签（选填）</span>
-            <div class="lx-tags">
-              {#each QUICK_TAGS as tag (tag)}
-                <button
-                  type="button"
-                  class="lx-tag"
-                  class:on={lexicon.draft.tags.includes(tag)}
-                  aria-pressed={lexicon.draft.tags.includes(tag)}
-                  data-lex-tag={tag}
-                  onclick={() => toggleQuickTag(tag)}
-                >
-                  {tag}
-                </button>
-              {/each}
-            </div>
-            {#if extractBracketTags(lexicon.draft.meaning).length}
-              <p class="lx-tag-hint">
-                释义里写着「{extractBracketTags(lexicon.draft.meaning).join('」「')}」——
-                <button
-                  type="button"
-                  class="lx-tag-link"
-                  onclick={() => adoptBracketTags()}
-                >
-                  一键转成标签
-                </button>
-              </p>
-            {/if}
-          </div>
           <label class="lx-field">
             <span class="lx-label">备注（选填）</span>
             <input
@@ -579,7 +638,84 @@
     gap: var(--sp-1);
   }
 
-  /* 衍生词块的母卡徽章（`↳ 衍生自：耳舐め`）。 */
+  /* 所属母卡（词族）选择器。 */
+  .lx-parent-field {
+    position: relative;
+  }
+  .lx-parent-chip {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    padding: 4px var(--sp-2);
+    border-radius: var(--rad-control);
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    font-size: var(--fs-sm);
+    min-width: 0;
+  }
+  .lx-parent-term {
+    font-family: var(--font-cue);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .lx-parent-meaning {
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    min-width: 0;
+  }
+  .lx-parent-unbind {
+    appearance: none;
+    margin-left: auto;
+    border: 0;
+    padding: 0 var(--sp-1);
+    background: transparent;
+    color: var(--accent-text);
+    font: inherit;
+    font-size: var(--fs-label);
+    cursor: default;
+    flex: none;
+  }
+  .lx-parent-unbind:hover {
+    text-decoration: underline;
+  }
+  .lx-parent-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: var(--sp-1);
+    border-radius: var(--rad-control);
+    border: 1px solid var(--line-2);
+    background: var(--surface);
+    max-height: 150px;
+    overflow: auto;
+  }
+  .lx-parent-option {
+    appearance: none;
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-2);
+    min-height: 26px;
+    padding: 2px var(--sp-2);
+    border: 0;
+    border-radius: var(--rad-xs);
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--fs-sm);
+    text-align: left;
+    cursor: default;
+  }
+  .lx-parent-option:hover {
+    background: var(--fill);
+  }
+  .lx-parent-empty {
+    padding: 2px var(--sp-2);
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+  }
   .lx-parent {
     display: inline-flex;
     align-items: center;

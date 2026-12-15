@@ -1,20 +1,25 @@
 <script lang="ts">
   /**
-   * 词库卡片网格（P1-1）：清爽 4 要素——词条 + ×N + 掌握度点 / 罗马音 /
-   * 释义（单击原地改 + Tab 连打）/ 底栏（标签 + 影片/例句数 + 词族 N）。
+   * 词库卡片网格（P1-1，2026-12-15 视觉精修）：
+   * - Hover 操作条绝对定位浮现在右上角，不挤占日语词条宽度；新增「+ 添衍生」直达入口；
+   * - 文字层级：词条 17px 加粗 --ink → 罗马音 12px --ink-3 → 释义 13px --ink-2 两行截断；
+   * - 元数据降噪：影片/例句数与 ×N 改为无底色淡灰小字；标签可点击直接筛选；
+   *   仅标签 / 词族胶囊保留极淡底色；掌握度三圆点收进底栏右侧。
    */
   import { tick } from 'svelte';
   import Icon from '../Icon.svelte';
   import { CheckBox, IconButton } from '../ui';
   import {
+    captureDerivedFrom,
+    familyIndex,
     isIncomplete,
     lexicon,
     nextIncompleteCard,
-    saveInlineMeaning,
     openLexiconDrawer,
+    saveInlineMeaning,
+    setLexiconTag,
     toggleSelectCard,
   } from '../../lib/lexicon.svelte';
-  import { familyIndex } from '../../lib/lexicon.svelte';
   import type { LexiconCard } from '../../lib/lexiconApi';
 
   let {
@@ -48,7 +53,6 @@
   let inlineId = $state('');
   let inlineValue = $state('');
   let inlineEl = $state<HTMLInputElement | null>(null);
-  let lastSelectEvent = null as MouseEvent | null;
 
   const families = $derived(familyIndex());
 
@@ -101,6 +105,11 @@
     }
     return names.size;
   }
+
+  function filterByTag(tag: string, e: MouseEvent) {
+    e.stopPropagation();
+    setLexiconTag(lexicon.tag === tag ? '' : tag);
+  }
 </script>
 
 <div class="grid">
@@ -113,7 +122,7 @@
       data-lex-depth="0"
       onclick={(e) => selectCard(card, e)}
     >
-      <div class="card-head">
+      <div class="card-acts" onclick={(e) => e.stopPropagation()}>
         {#if lexicon.selecting}
           <CheckBox
             size="sm"
@@ -125,59 +134,50 @@
             }}
           />
         {/if}
-        <h2
-          class="term"
-          class:masked={masked(card, 'term')}
-          title={masked(card, 'term') ? '点击揭晓' : card.term}
-          onclick={(e) => {
-            e.stopPropagation();
-            if (masked(card, 'term')) onReveal?.(card);
-            else openLexiconDrawer(card.id);
-          }}
+        <IconButton
+          label="添加衍生子卡"
+          hint="以这张卡为母卡新建衍生词"
+          size="sm"
+          class="act-derive"
+          onclick={() => captureDerivedFrom(card)}
         >
-          {masked(card, 'term') ? '•••••' : card.term}
-        </h2>
-        {#if (card.encounters ?? 1) >= 2}
-          <span
-            class="encounter-badge mono"
-            title="遇见过 {card.encounters} 次{card.last_seen_at
-              ? ` · 最近：${formatSeen(card.last_seen_at)}`
-              : ''}"
-          >
-            ×{card.encounters}
-          </span>
-        {/if}
-        <div class="card-acts" onclick={(e) => e.stopPropagation()}>
-          <IconButton label="编辑词条" size="sm" onclick={() => onEdit?.(card)}>
-            <Icon name="pencil" size={11} />
-          </IconButton>
-          <IconButton label="复制词条" size="sm" onclick={() => onCopy?.(card)}>
-            <Icon name="copy" size={11} />
-          </IconButton>
-          <IconButton
-            label="朗读词条"
-            hint={ttsHint?.(card)}
-            active={ttsActive?.(card)}
-            size="sm"
-            onclick={() => onSpeak?.(card)}
-          >
-            <Icon name="speaker" size={11} />
-          </IconButton>
-          <IconButton label="删除词条" size="sm" onclick={() => onDelete?.(card)}>
-            <Icon name="trash" size={11} />
-          </IconButton>
-        </div>
+          <Icon name="family" size={11} />
+        </IconButton>
+        <IconButton label="编辑词条" size="sm" onclick={() => onEdit?.(card)}>
+          <Icon name="pencil" size={11} />
+        </IconButton>
+        <IconButton label="复制词条" size="sm" onclick={() => onCopy?.(card)}>
+          <Icon name="copy" size={11} />
+        </IconButton>
+        <IconButton
+          label="朗读词条"
+          hint={ttsHint?.(card)}
+          active={ttsActive?.(card)}
+          size="sm"
+          onclick={() => onSpeak?.(card)}
+        >
+          <Icon name="speaker" size={11} />
+        </IconButton>
+        <IconButton label="删除词条" size="sm" onclick={() => onDelete?.(card)}>
+          <Icon name="trash" size={11} />
+        </IconButton>
       </div>
 
-      <div class="sub-row">
-        <span class="romaji mono" class:is-empty={!card.romaji?.trim()}>
-          {card.romaji?.trim() || '—'}
-        </span>
-        <span class="mastery" title="掌握度 {card.mastery ?? 0}/3">
-          {#each [0, 1, 2] as level}
-            <i class:on={Number(card.mastery ?? 0) > level}></i>
-          {/each}
-        </span>
+      <h2
+        class="term"
+        class:masked={masked(card, 'term')}
+        title={masked(card, 'term') ? '点击揭晓' : card.term}
+        onclick={(e) => {
+          e.stopPropagation();
+          if (masked(card, 'term')) onReveal?.(card);
+          else openLexiconDrawer(card.id);
+        }}
+      >
+        {masked(card, 'term') ? '•••••' : card.term}
+      </h2>
+
+      <div class="romaji mono" class:is-empty={!card.romaji?.trim()}>
+        {card.romaji?.trim() || '—'}
       </div>
 
       {#if inlineId === card.id}
@@ -207,7 +207,7 @@
           type="button"
           class="meaning"
           class:is-empty={!card.meaning?.trim()}
-          title="单击原地修改释义"
+          title={card.meaning?.trim() ? `${card.meaning} · 单击原地修改` : '单击原地修改释义'}
           onclick={(e) => {
             e.stopPropagation();
             void startInline(card);
@@ -219,12 +219,30 @@
 
       <div class="card-foot">
         {#each (card.tags ?? []).slice(0, 3) as tag (tag)}
-          <span class="tag-pill">{tag}</span>
+          <button
+            type="button"
+            class="tag-pill"
+            class:on={lexicon.tag === tag}
+            title={lexicon.tag === tag ? `取消「${tag}」筛选` : `只看标签「${tag}」`}
+            onclick={(e) => filterByTag(tag, e)}
+          >
+            {tag}
+          </button>
         {/each}
         {#if (card.examples?.length ?? 0) > 0 || (card.encounters ?? 1) > 1}
           <span class="meta">
             <Icon name="film" size={9} />
             {filmCount(card)}部片 · {card.examples?.length ?? 0}例
+          </span>
+        {/if}
+        {#if (card.encounters ?? 1) >= 2}
+          <span
+            class="meta enc"
+            title="遇见过 {card.encounters} 次{card.last_seen_at
+              ? ` · 最近：${formatSeen(card.last_seen_at)}`
+              : ''}"
+          >
+            ×{card.encounters}
           </span>
         {/if}
         {#if families[card.id]?.length || card.parent_id}
@@ -243,6 +261,11 @@
             {families[card.id]?.length ? `家族 ${families[card.id].length}` : '词族'}
           </button>
         {/if}
+        <span class="mastery" title="掌握度 {card.mastery ?? 0}/3">
+          {#each [0, 1, 2] as level}
+            <i class:on={Number(card.mastery ?? 0) > level}></i>
+          {/each}
+        </span>
       </div>
     </article>
   {/each}
@@ -257,102 +280,86 @@
     padding-bottom: var(--sp-4);
   }
   .card {
+    position: relative;
     display: flex;
     flex-direction: column;
-    gap: var(--sp-2);
+    gap: var(--sp-1);
     padding: var(--sp-3);
     border-radius: var(--rad-card);
     background: var(--surface);
     box-shadow: var(--shadow-card);
     min-width: 0;
+    transition: box-shadow var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease);
+  }
+  .card:hover {
+    box-shadow: var(--shadow-card), 0 0 0 0.5px var(--line-2);
   }
   .card.selected {
     outline: 1.5px solid var(--accent-ring-color);
     background: var(--accent-soft);
   }
-  .card-head {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--sp-2);
-    min-width: 0;
-  }
-  .sel-box {
-    margin: 3px 0 0;
-    accent-color: var(--accent);
-  }
-  .term {
-    flex: 1;
-    min-width: 0;
-    margin: 0;
-    font-family: var(--font-cue);
-    font-size: 20px;
-    font-weight: 600;
-    line-height: 1.25;
-    color: var(--ink);
-    overflow-wrap: anywhere;
-  }
-  .term.masked {
-    color: var(--ink-3);
-  }
-  .encounter-badge {
-    flex: 0 0 auto;
-    padding: 1px var(--sp-2);
-    border-radius: var(--rad-pill);
-    background: var(--well);
-    color: var(--ink-2);
-    font-size: var(--fs-mono);
-  }
   .card-acts {
+    position: absolute;
+    top: var(--sp-2);
+    right: var(--sp-2);
+    z-index: 1;
     display: inline-flex;
+    align-items: center;
     gap: 1px;
-    opacity: 0.15;
+    padding: 1px var(--sp-1);
+    border-radius: var(--rad-control);
+    background: var(--raise);
+    box-shadow: var(--shadow-btn);
+    opacity: 0;
+    pointer-events: none;
     transition: opacity var(--dur-fast) var(--ease);
   }
   .card:hover .card-acts,
   .card:focus-within .card-acts {
     opacity: 1;
+    pointer-events: auto;
   }
-  .sub-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-2);
+  .term {
+    margin: 0;
+    padding-right: var(--sp-1);
+    font-family: var(--font-cue);
+    font-size: 17px;
+    font-weight: 650;
+    line-height: 1.3;
+    color: var(--ink);
+    overflow-wrap: anywhere;
+    cursor: default;
+  }
+  .term.masked {
+    color: var(--ink-3);
   }
   .romaji {
-    font-size: var(--fs-mono);
+    font-size: 12px;
+    line-height: 1.35;
     color: var(--ink-3);
     overflow-wrap: anywhere;
   }
   .romaji.is-empty {
     opacity: 0.5;
   }
-  .mastery {
-    display: inline-flex;
-    gap: 3px;
-    flex: 0 0 auto;
-  }
-  .mastery i {
-    width: 5px;
-    height: 5px;
-    border-radius: var(--rad-pill);
-    background: var(--line);
-  }
-  .mastery i.on {
-    background: var(--accent);
-  }
   .meaning {
     appearance: none;
     border: 0;
+    margin-top: var(--sp-2);
     padding: 0;
     background: none;
     text-align: left;
     font: inherit;
-    font-size: var(--fs-ui);
-    line-height: 1.45;
+    font-size: 13px;
+    line-height: 1.5;
     color: var(--ink-2);
     cursor: default;
-    white-space: pre-wrap;
     overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    min-height: 39px;
   }
   .meaning:hover {
     color: var(--ink);
@@ -365,9 +372,10 @@
   .inline-edit {
     width: 100%;
     height: 24px;
+    margin-top: var(--sp-2);
     padding: 0 var(--sp-2);
     border-radius: var(--rad-control);
-    border: 0.5px solid var(--accent-ring-color);
+    border: 1px solid var(--accent-ring-color);
     background: var(--input-bg);
     color: var(--ink);
     font: inherit;
@@ -381,27 +389,60 @@
     gap: var(--sp-1);
     flex-wrap: wrap;
     margin-top: auto;
+    padding-top: var(--sp-2);
+    min-height: 22px;
   }
   .tag-pill,
-  .meta,
   .family-pill {
+    appearance: none;
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    padding: 1px var(--sp-2);
+    height: 18px;
+    padding: 0 var(--sp-2);
+    border: 0;
     border-radius: var(--rad-pill);
-    font-size: var(--fs-label);
-    line-height: 1.4;
-    color: var(--ink-3);
-    background: var(--well);
+    font: inherit;
+    font-size: 11px;
+    line-height: 1;
     white-space: nowrap;
+    cursor: default;
+  }
+  .tag-pill {
+    background: var(--fill);
+    color: var(--ink-2);
+  }
+  .tag-pill:hover,
+  .tag-pill.on {
+    background: var(--accent-soft);
+    color: var(--accent-text);
   }
   .family-pill {
-    appearance: none;
-    border: 0;
-    font: inherit;
-    font-size: var(--fs-label);
-    color: var(--accent-text);
     background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  .meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+  .mastery {
+    display: inline-flex;
+    gap: 3px;
+    margin-left: auto;
+    flex: 0 0 auto;
+  }
+  .mastery i {
+    width: 5px;
+    height: 5px;
+    border-radius: var(--rad-pill);
+    background: var(--line);
+  }
+  .mastery i.on {
+    background: var(--accent);
   }
 </style>

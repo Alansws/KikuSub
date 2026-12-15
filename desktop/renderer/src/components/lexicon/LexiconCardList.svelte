@@ -2,7 +2,7 @@
   /** 词库高密度紧凑列表（P1-1）：补齐 ×N / 标签 / 掌握度 / 多选与 Shift 连选，整行打开详情。 */
   import Icon from '../Icon.svelte';
   import { CheckBox, MacButton } from '../ui';
-  import { lexicon, familyIndex, toggleSelectCard, selectAllVisible, openLexiconDrawer } from '../../lib/lexicon.svelte';
+  import { lexicon, familyIndex, toggleSelectCard, selectAllVisible, openLexiconDrawer, setLexiconTag } from '../../lib/lexicon.svelte';
   import type { LexiconCard } from '../../lib/lexiconApi';
 
   let {
@@ -69,7 +69,7 @@
       <div class="r-term" class:masked={masked(card, 'term')}>
         {masked(card, 'term') ? '•••••' : card.term}
         {#if (card.encounters ?? 1) >= 2}
-          <span class="encounter-badge mono">×{card.encounters}</span>
+          <span class="encounter-meta mono" title="遇见过 {card.encounters} 次">×{card.encounters}</span>
         {/if}
       </div>
       <div class="r-romaji mono">{card.romaji?.trim() || '—'}</div>
@@ -87,7 +87,18 @@
       </button>
       <div class="r-tags">
         {#each (card.tags ?? []).slice(0, 2) as tag (tag)}
-          <span class="tag-pill">{tag}</span>
+          <button
+            type="button"
+            class="tag-pill"
+            class:on={lexicon.tag === tag}
+            title={lexicon.tag === tag ? `取消「${tag}」筛选` : `只看标签「${tag}」`}
+            onclick={(e) => {
+              e.stopPropagation();
+              setLexiconTag(lexicon.tag === tag ? '' : tag);
+            }}
+          >
+            {tag}
+          </button>
         {/each}
         {#if families[card.id]?.length}
           <span class="family-pill"><Icon name="family" size={9} />{families[card.id].length}</span>
@@ -160,12 +171,10 @@
   .r-term.masked {
     color: var(--ink-3);
   }
-  .encounter-badge {
-    font-size: var(--fs-mono);
-    color: var(--ink-2);
-    padding: 1px var(--sp-1);
-    border-radius: var(--rad-pill);
-    background: var(--well);
+  .encounter-meta {
+    font-size: 11px;
+    color: var(--ink-3);
+    white-space: nowrap;
   }
   .r-romaji {
     font-size: var(--fs-mono);
@@ -204,11 +213,19 @@
     align-items: center;
     gap: 3px;
     padding: 1px var(--sp-2);
+    border: 0;
     border-radius: var(--rad-pill);
-    background: var(--well);
+    background: var(--fill);
+    font: inherit;
     font-size: var(--fs-label);
-    color: var(--ink-3);
+    color: var(--ink-2);
     white-space: nowrap;
+    cursor: default;
+  }
+  .tag-pill:hover,
+  .tag-pill.on {
+    background: var(--accent-soft);
+    color: var(--accent-text);
   }
   .family-pill {
     color: var(--accent-text);

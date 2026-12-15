@@ -145,9 +145,10 @@ const EVAL = String.raw`
     await sleep(200);
 
     // 词族工作区 + 采纳建族 + ⌘Z 撤销
-    const preview = [...document.querySelectorAll('[data-lex-page] button')].find((el) => (el.textContent || '').includes('词族工作区'));
-    click(preview);
+    const familySeg = [...document.querySelectorAll('[data-lex-page] .ui-seg-item')].find((el) => (el.querySelector('.ui-seg-label')?.textContent || el.textContent || '').trim() === '词族');
+    click(familySeg);
     await until(() => document.querySelector('[data-lex-family-board]'), 4000);
+    click(document.querySelector('[data-lex-discover-toggle]'));
     await until(() => document.querySelectorAll('[data-lex-family-suggestion]').length > 0, 8000);
     out.suggestions = document.querySelectorAll('[data-lex-family-suggestion]').length;
     const adoptBtn = [...document.querySelectorAll('[data-lex-family-suggestion] button')].find((el) => (el.textContent || '').includes('采纳建族') || (el.textContent || '').includes('合并重复'));
@@ -188,6 +189,8 @@ const EVAL = String.raw`
     out.beforeTerm = beforeTerm;
 
     // 导出弹窗：交互 HTML 主题与进度回流入口存在
+    click(document.querySelector('[data-lex-more]'));
+    await until(() => document.querySelector('[data-lex-export]'), 2000);
     click(document.querySelector('[data-lex-export]'));
     await until(() => document.querySelector('[data-lex-export-sheet]'), 4000);
     out.exportSheetOpen = Boolean(document.querySelector('[data-lex-export-sheet]'));
