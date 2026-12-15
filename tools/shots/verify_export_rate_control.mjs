@@ -76,7 +76,8 @@ const EVAL = String.raw`
       result.rateRow = text(rateRow?.querySelector('.ui-row-right'));
       result.chips = [...document.querySelectorAll('.quality-block .chip')].map((b) => text(b));
       result.slider = document.querySelector('.quality-block .slider')?.value ?? null;
-      result.native = text(document.querySelector('.quality-block .meta-pill'));
+      const nativeEl = document.querySelector('.quality-block .meta-pill');
+      result.native = text(nativeEl) + ' ' + (nativeEl ? nativeEl.getAttribute('title') || '' : '');
       result.specQuality = text(document.querySelector('.stage-status'));
 
       // ---- 2. 字幕配色在首层可见 ----
@@ -90,7 +91,8 @@ const EVAL = String.raw`
       slider.dispatchEvent(new Event('input', { bubbles: true }));
       await sleep(1200);
       result.sliderAfter = document.querySelector('.quality-block .slider')?.value ?? null;
-      result.nativeAfter = text(document.querySelector('.quality-block .meta-pill'));
+      const nativeAfterEl = document.querySelector('.quality-block .meta-pill');
+      result.nativeAfter = text(nativeAfterEl) + ' ' + (nativeAfterEl ? nativeAfterEl.getAttribute('title') || '' : '');
       result.specAfter = text(document.querySelector('.stage-status'));
 
       // ---- 4. 试算体积（画质优先下唯一诚实的体积口径）----
@@ -118,7 +120,8 @@ const EVAL = String.raw`
       // ---- 6. 切回画质优先，状态是连续的（不是重置）----
       buttonByText(rateRow, '画质优先')?.click();
       await sleep(700);
-      result.backToQuality = text(document.querySelector('.quality-block .meta-pill'));
+      const backEl = document.querySelector('.quality-block .meta-pill');
+      result.backToQuality = text(backEl) + ' ' + (backEl ? backEl.getAttribute('title') || '' : '');
       return { ok: true, ...result };
     } catch (err) {
       return { ok: false, error: String(err && err.stack ? err.stack : err) };

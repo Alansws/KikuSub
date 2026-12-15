@@ -125,7 +125,9 @@ const EVAL = String.raw`
           if (el.children.length === 0 && (el.textContent || '').trim() && !el.classList.contains('set-path')) {
             const cs = getComputedStyle(el);
             const ellipsis = cs.textOverflow === 'ellipsis';
-            if (!ellipsis && el.scrollWidth > el.clientWidth + 3 && el.clientWidth > 20) {
+            // 日志代码块按设计横向滚动（white-space: pre），不算被盒子截断。
+            const scrollX = cs.overflowX === 'auto' || cs.overflowX === 'scroll';
+            if (!ellipsis && !scrollX && el.scrollWidth > el.clientWidth + 3 && el.clientWidth > 20) {
               clipped.push({ y, el: label(el), sw: el.scrollWidth, cw: el.clientWidth });
             }
           }

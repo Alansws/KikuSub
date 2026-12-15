@@ -163,7 +163,7 @@ const EVAL = String.raw`
     );
 
     // ---- ③ 背诵遮罩
-    click(seg('遮中文'));
+    click(seg('遮释义'));
     await sleep(280);
     out.maskedCount = (texts('[data-lex-card] .meaning')).filter(
       (value) => value === '遮罩中 · 点击揭晓',
@@ -321,7 +321,7 @@ function run() {
   expect(payload.quickCleared, '速记后输入框清空', payload.quickCleared);
   expect(payload.inlineOpened, '原地改释义打开输入框', payload.inlineOpened);
   expect(payload.inlineSaved, '原地改释义落盘', payload.inlineSaved);
-  expect(payload.maskedCount > 0, '遮中文真的遮住释义', payload.maskedCount);
+  expect(payload.maskedCount > 0, '遮释义真的遮住释义', payload.maskedCount);
   expect(payload.maskRevealsOnClick, '单击揭晓遮罩', payload.maskRevealsOnClick);
   expect(payload.listRows === EXPECT.total + 1, '列表模式行数', payload.listRows);
   expect(

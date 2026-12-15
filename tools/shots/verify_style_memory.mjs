@@ -306,7 +306,7 @@ const EVAL = String.raw`
     const isOn = (el) =>
       !el ? false : el.type === 'checkbox' ? Boolean(el.checked) : el.getAttribute('aria-checked') === 'true';
     out.captureWriteBackDefault = isOn(document.querySelector('[data-sty-capture-writeback]'));
-    const saveBtn = buttonByText(document.querySelector('.ui-sheet-foot'), '收进风格库');
+    const saveBtn = buttonByText(document.querySelector('.ui-sheet-foot'), '记入风格库');
     out.captureSaveDisabled = Boolean(saveBtn?.disabled);
     click(saveBtn);
     await sleep(900);
@@ -560,7 +560,7 @@ function run() {
   expect(payload.captureBad, '确认条预填 AI 初译', payload.captureBad);
   expect(payload.captureGood, '确认条预填我的终稿', payload.captureGood);
   expect(payload.afterCapture === payload.afterHarvest + 1, '单句收录后样本 +1', payload.afterCapture);
-  expect(payload.captureToast === '已记入风格校准库', '单句收录 toast', payload.captureToast);
+  expect(payload.captureToast === '已记入风格库', '单句收录 toast', payload.captureToast);
   expect(payload.captureWriteBackDefault === false, '有差异时默认不写回译文', payload.captureWriteBackDefault);
   expect(payload.noDiffEntry, '没有 AI 初译差异也有入口', payload.noDiffEntry);
   expect(payload.noDiffIsIcon, '无差异时收成小星（不挤爆 348px）', payload.noDiffIsIcon);

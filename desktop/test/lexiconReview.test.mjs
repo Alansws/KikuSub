@@ -16,6 +16,7 @@ import {
   nextIntervalDays,
   nextMastery,
   nextReviewAt,
+  formatNextReviewLabel,
   reviewOrder,
   speakJapanese,
   stripBracketTags,
@@ -80,6 +81,16 @@ test('nextReviewAt 按间隔推算到将来', () => {
   const now = 1_700_000_000;
   assert.equal(nextReviewAt(0, 3, now), now + 86400);
   assert.equal(nextReviewAt(0, 1, now), now);
+});
+
+test('formatNextReviewLabel：无排期 / epoch 0 显示未安排，有效日期显示日期', () => {
+  assert.equal(formatNextReviewLabel(0), '未安排');
+  assert.equal(formatNextReviewLabel(null), '未安排');
+  assert.equal(formatNextReviewLabel(undefined), '未安排');
+  assert.equal(formatNextReviewLabel(1), '未安排', '1970/1/1 这类 epoch 残值也按未安排');
+  const label = formatNextReviewLabel(1_700_000_000);
+  assert.notEqual(label, '未安排');
+  assert.match(label, /^\d{4}\//);
 });
 
 /* ------------------------------------------------------------------ 朗读 */

@@ -74,7 +74,7 @@ test('formatRecentProgress formats counts, translation, alt, chapters and missin
     },
     '断点 #42',
   );
-  assert.equal(label, '120 条 · 含译文 · 双引擎 · 3 章节 · 断点 #42');
+  assert.equal(label, '120 条（含译文） · 双引擎 · 3 章节 · 断点 #42');
 
   const missing = formatRecentProgress({
     exists: false,

@@ -240,9 +240,9 @@ console.log(`输出目录 ${OUT} · 视口 ${SIZE} · 外观 ${THEME}`);
   const { shot, data } = shoot('error', STATES.error);
   console.log(`\n[error] ${shot}`);
   check('失败态有 .status.err', data.statusTone.includes('err'), data.statusTone);
-  check('失败原因可见（不是空行）', (data.statusText || '').includes('NoneType'), data.statusText);
+  check('失败态显示人话提示（不直露原始异常）', (data.statusText || '').includes('转写引擎异常中断') && !(data.statusText || '').includes('NoneType'), data.statusText);
   check('失败态没有进度条（进度不再假装在跑）', !data.meter, data.meter);
-  check('失败后主按钮仍在（可直接重跑）', data.button === '生成第二版', data.button);
+  check('失败后主按钮变为重试（可直接重跑）', data.button === '重试生成第二版', data.button);
 }
 
 // --- 待开始 ---------------------------------------------------------------
