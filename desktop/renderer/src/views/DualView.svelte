@@ -74,7 +74,7 @@
    * 全部 12（中性灰）/ 差异 5（warn 琥珀）/ 仅 A 3（danger 红）/ 仅 B（accent 蓝）。
    *
    * 旧代码只有「仅 A」有框（`badgeTone: 'danger'`），其余三个是纯文字，
-   * 看起来像样式坏了。而且颜色成了唯一的信息载体 —— `PRODUCT.md` 的无障碍
+   * 看起来像样式坏了。而且颜色成了唯一的信息载体 —— `DESIGN.md` 的无障碍
    * 要求不认这个。现在四个的形状一致，靠**颜色 + 位置**区分。
    */
   const filterOptions = $derived([

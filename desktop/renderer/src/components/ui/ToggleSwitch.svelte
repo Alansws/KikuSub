@@ -16,7 +16,7 @@
    *
    * - 38 × 22px，圆角 11px；滑块 18px，开启位移 16px。
    * - 开启 `--control-on`（= `--accent`）底 + 白滑块；关闭 `--fill-strong` 底。
-   * - 命中区 ≥ 28×28（`PRODUCT.md` 无障碍基线：桌面默认控件 ≥28×28）。
+   * - 命中区 ≥ 28×28（`DESIGN.md` 无障碍基线：桌面默认控件 ≥28×28）。
    * - `:focus-visible` 2px `--accent-ring`。
    */
   import type { Snippet } from 'svelte';

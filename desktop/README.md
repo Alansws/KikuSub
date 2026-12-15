@@ -1,7 +1,7 @@
 # KikuSub 桌面外壳（Electron + Svelte）
 
 Electron 主进程 + Svelte 5 渲染层，Python sidecar 提供内核。用户文档见仓库根目录的
-[README.md](../README.md)，实现约束见 [AGENTS.md](../AGENTS.md) 的契约索引，正文在 [docs/contracts/](../docs/contracts/)（核对台 / 桌面生命周期 / AI 提案 / 导出与提示词）。
+[README.md](../README.md)，实现约束见 [AGENTS.md](../AGENTS.md)（前端视觉必先读 [DESIGN.md](../DESIGN.md)），本地分域契约在 `docs/contracts/`。
 
 ## 跑起来
 
@@ -30,7 +30,7 @@ env -u ELECTRON_RUN_AS_NODE -u NODE_OPTIONS KIKUSUB_ALLOW_WINDOW=1 npx electron 
 userData 走，所以即使命令行里带了不同的 `--user-data-dir`，也只会有一个 Electron / Dock 图标。
 确实要并行调试多个实例时显式加 `KIKUSUB_ALLOW_MULTIPLE=1`；`--screenshot` 取证模式会自动跳过这条限制。
 
-应用图标源是 `../docs/app-icon.png`（1024 透明底），`tools/pack/make_icon.swift` 生成
+应用图标源是 `../assets/app-icon.png`（1024 透明底），`tools/pack/make_icon.swift` 生成
 `build/icon.icns`；开发模式的 Dock 图标直接用 `build/icon.png`。
 
 ## 结构

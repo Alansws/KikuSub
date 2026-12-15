@@ -20,6 +20,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DOCS = REPO_ROOT / "docs"
 README = DOCS / "README.md"
@@ -59,6 +61,8 @@ def test_markdown_links_resolve():
         for match in re.finditer(r"\[[^\]]*\]\(([^)#\s]+)\)", text):
             target = match.group(1)
             if target.startswith(("http://", "https://", "mailto:", "#")):
+                continue
+            if not DOCS.exists() and target.startswith(("docs/", "../docs/")):
                 continue
             if not (path.parent / target).exists():
                 broken.append(f"{path.relative_to(REPO_ROOT)}: {target}")
@@ -106,6 +110,8 @@ def test_docs_point_at_real_paths():
             # glob / 占位符 / 说明性写法不校验
             if any(ch in raw for ch in "*<>{}…（）： "):
                 continue
+            if raw.startswith("docs/") and not DOCS.exists():
+                continue
             if not (REPO_ROOT / raw).exists():
                 broken.append(f"{path.relative_to(REPO_ROOT)}: `{raw}`")
 
@@ -120,6 +126,8 @@ def test_every_doc_is_indexed():
     不做这条，文档会一直长——包括已经没人看的。`archive/` 与 `sprints/` 例外：
     前者由历史记录表统一收录，后者是轮次记录（README 里按目录收录）。
     """
+    if not DOCS.exists():
+        pytest.skip("docs/ 仅本地保留，不随仓库分发")
     readme = README.read_text(encoding="utf-8")
     missing: list[str] = []
 
@@ -143,6 +151,8 @@ def test_every_doc_is_indexed():
 
 def test_archived_docs_are_marked_forbidden():
     """归档件必须有「禁止照它改代码」的标注，且文件名能被一眼认出是归档。"""
+    if not DOCS.exists():
+        pytest.skip("docs/ 仅本地保留，不随仓库分发")
     offenders: list[str] = []
     for path in sorted((DOCS / "archive").glob("*.md")):
         text = _strip_frontmatter(path.read_text(encoding="utf-8"))
@@ -159,6 +169,8 @@ def test_current_docs_section_does_not_point_into_archive():
 
     2026-11-13 的问题正是这个：一份已过期的方案文档被列在「现行文档」第一条。
     """
+    if not DOCS.exists():
+        pytest.skip("docs/ 仅本地保留，不随仓库分发")
     text = README.read_text(encoding="utf-8")
     history_at = text.find("## 历史记录")
     assert history_at != -1, "docs/README.md 的「## 历史记录」章节被改名或删掉了"
@@ -285,7 +297,10 @@ DOC_SIZE_BUDGET = {
 def test_contract_docs_stay_within_budget():
     """契约文档体积只许变短：胖了就是「每次改这块都要先读几万字」。"""
     offenders: list[str] = []
+    has_docs = DOCS.exists()
     for rel, budget in DOC_SIZE_BUDGET.items():
+        if rel.startswith("docs/") and not has_docs:
+            continue
         path = REPO_ROOT / rel
         assert path.exists(), f"预算表里的文档不见了：{rel}（改路径时同步更新 DOC_SIZE_BUDGET）"
         size = len(path.read_text(encoding="utf-8").encode("utf-8"))
@@ -317,6 +332,8 @@ def test_contract_docs_stay_within_budget():
 
 def test_contract_history_limit_matches_code():
     """契约里的「50 步」必须等于 `server/sessions.py` 的 `HISTORY_LIMIT`。"""
+    if not DOCS.exists():
+        pytest.skip("docs/ 仅本地保留，不随仓库分发")
     sessions = (REPO_ROOT / "server" / "sessions.py").read_text(encoding="utf-8")
     match = re.search(r"^HISTORY_LIMIT\s*=\s*(\d+)", sessions, re.MULTILINE)
     assert match, "server/sessions.py 里找不到 HISTORY_LIMIT（改常量名时同步更新本用例）"

@@ -18,7 +18,7 @@
    * - `hint` 可选，拼进 `title`（例如快捷键 `⌘Z`、长说明）；
    * - `active` 映射到 `aria-pressed` + 标准按压态（`--accent-soft`）；
    * - 正方形：`sm 24px` / `md 28px` / `lg 32px`，命中区 ≥ 28×28
-   *   （`PRODUCT.md` 无障碍基线）。
+   *   （`DESIGN.md` 无障碍基线）。
    */
   import type { Snippet } from 'svelte';
   import MacButton from './MacButton.svelte';

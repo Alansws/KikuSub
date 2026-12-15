@@ -153,7 +153,7 @@ node tools/shots/capture_ai_workbench.mjs --out /tmp/ai-current --compare docs/i
 
 ## 3. README 成品图
 
-`docs/images/*.jpg` 由同一套无窗口路径生成，只是种子与片源不同。
+`assets/images/*.jpg` 由同一套无窗口路径生成，只是种子与片源不同。
 
 - 种子：`tools/shots/readme-seed.json`（12 条演示台词 + 一版中文译文 + 一份「另一引擎」结果，
   时间挪到《言叶之庭》约 2:00 的桥段——不挪的话首帧是黑场，首屏截图是一整块黑）。
