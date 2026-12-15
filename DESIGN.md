@@ -36,6 +36,10 @@ macOS 原生专业媒体工作台（Native Pro Media Workstation），质感对�
 10. **禁止 sticky 叠层穿帮**：固定页签、表头、底部操作区必须与滚动内容物理分离（Header + ScrollBody + Footer 三段 flex）；滚动边缘约 10px 渐隐，已滚离顶部时首行才淡出。
 11. **禁止首层外露技术实现**：原始异常、CRF / CQ 数值、内部层级码（L1 / L2）、调试文件名只进 Tooltip / 任务报告 / 日志；首层只留自然语言与短标签（如「H.264 软编」）。
 12. **禁止低于 11px 的字号与静默置灰**：全站最小字号 11px（`--fs-label`），不再出现 8–10.5px 字面量；不可用按钮附近必须给出一行原因。
+13. **禁止整页白卡套空态**：无字幕 / 无提案 / 无工程等页面级空态直接居中于画布（`EmptyState` 页面档：40px 图标座 + 15px 标题 + 一句说明 + ≤2 动作），不再包一层白色大卡；空态承接本屏唯一 primary，顶栏同名动作相应降为 secondary。
+14. **禁止把绝对量画成进度条**：能力指标只有真正同语种可比的连续量（如速度倍率）才用细条；时间轴误差、内存占用等绝对量用「标签 — 数值」文字行，避免被读成完成度。
+15. **禁止同一导航/编辑出现两套入口**：Tab 下方不再平铺与 Tab 同名的操作按钮；模板类页面只保留显式「编辑」按钮，不再同时承诺双击正文进入编辑。
+16. **禁止弹窗主按钮与内容动作争抢**：模态/悬空弹窗的 primary 归 Footer 的确认或「完成」；弹窗内卡片动作（首次配置、下载模型等）用 secondary，避免同屏多个实心蓝。
 
 ## 2. 表面层级与双主题语义 Token
 
@@ -134,7 +138,10 @@ macOS 原生专业媒体工作台（Native Pro Media Workstation），质感对�
 4. **静音列表交互**：行内操作平时隐藏或极弱化，仅 Hover / 选中行浮现。
 5. **卡片排版**：操作图标绝对定位（右上 `var(--sp-2)`）并在 Hover 浮现；词条 17px `--ink` → 罗马音 12px `--ink-3` → 释义 13px `--ink-2`（两行截断）；状态收进底栏右侧。
 6. **图标与点击区**：默认 `16px` / `1.5px` 描边；密集工具行可用 `12–14px`，可点击图标必须走 `IconButton` / `MacButton icon`（`label`/`title` 必填，命中区 ≥24px），禁止重叠伪元素扩热区。
-7. **提示条与浮层**：行内提示统一 `InlineNotice`（info/warn/danger/success 四态，图标 + 语义色）；Toast 固定**右下角**（底栏上方 12px、宽 ≤360px、可关闭、可内联动作），不压表格行或底部操作条；ModalSheet 内容区与 Footer 分离并带底部渐隐。
+7. **提示条与浮层**：行内提示统一 `InlineNotice`（info/warn/danger/success 四态，图标 + 语义色）；Toast 固定**右下角**（底栏上方 12px、宽 ≤360px、可关闭、可内联动作），不压表格行或底部操作条；ModalSheet 内容区与 Footer 分离并带底部渐隐；全屏搜索类速查（如词库 `⌘⇧Y`）可在浮层下加轻遮罩并点击关闭，普通锚定菜单不加遮罩。
+8. **空态只有两档**：页面级（`EmptyState size="page"`，居中于画布、不套白卡、≤2 动作）与面板级（`size="panel"`，紧凑无边框、≤1 动作）；弹窗空态高度随内容自适应收缩，不再用固定 `min-height` 撑出大白框。
+9. **指标与进度**：进度条只表示「已完成比例」；相对速度可用归一化细条，误差 / 内存 / 体积等绝对值用等宽数字文本行（`tabular-nums`）。
+10. **设置悬空窗**：默认 `860×600`、最小 `600×440`，内容列上限 `720px`；标题栏、页签栏、Footer 与滚动内容物理分离，品牌说明只在 Footer 出现一次，外观页四套色板同排一屏可见。
 
 ### 3.5 无障碍与交互底线
 - 控件视觉尺寸 `sm 24 / md 28 / lg 32px`；命中区最小 `24×24px`，非密集区域优先 `md 28px`；密集工具行以 24px + 间距防误触，禁止重叠伪元素扩热区；正文 ≥13px，仅计数/时间码/标签用 11–12px。
@@ -158,9 +165,10 @@ macOS 原生专业媒体工作台（Native Pro Media Workstation），质感对�
 13. **`ModalSheet.svelte`**：居中模态（`--scrim`、`--raise`、12px 圆角、标题 + 内容 + 右对齐 Footer、`Esc` 关闭）。
 14. **`FloatingPill.svelte`**：暗色毛玻璃 HUD 胶囊（`--hud-bg` + `--hud-blur` + `--hud-border` + `--hud-shadow` + 999px 圆角）。
 15. **`InfoTooltip.svelte`**：14px `ⓘ` 触发，`portal` 防溢出与自动翻转。
-16. **`FloatingPreferencesWindow.svelte`**：悬空可拖动可缩放设置窗（默认 720×620，最小 600×440），4 页签（引擎 / 外观 / Agent 与 AI / 环境与诊断），`Esc` 收起。
+16. **`FloatingPreferencesWindow.svelte`**：悬空可拖动可缩放设置窗（默认 860×600，最小 600×440），4 页签（引擎 / 外观 / Agent 与 AI / 环境与诊断），`Esc` 收起；Footer 常驻品牌说明与唯一 primary「完成」，设置页签固定在滚动区外。
 17. **`WindowDropOverlay.svelte`**：全窗口原生拖拽高亮遮罩。
 18. **`InlineNotice.svelte`**：统一行内提示条（`tone: info | warn | danger | success` + 图标 + 可选 `icon`），复用 `.note-box` 语义色。
+19. **`EmptyState.svelte`**：空态唯一原语，`size="page | panel"` 两档 + `icon` / `title` / `text` / `hint` / `actions`；页面级不套白卡并承接唯一 primary，面板级紧凑无边框。
 
 ## 5. 页面空间骨架分类（13 视图全映射）
 
@@ -168,7 +176,7 @@ macOS 原生专业媒体工作台（Native Pro Media Workstation），质感对�
 | :--- | :--- | :--- |
 | **A · Preview-First + Inspector** | `review`（核对台）<br>`export`（导出） | 暗色监看/预览舞台（`--stage-bg`）为视觉主角 + 右侧检查器（`--inspector-w` 348px，专名词表抽屉 `--glossary-w` 420px）。导出页右栏顶部分段 `[ 导出成片 \| 导出字幕 ]` 固定在滚动区外。 |
 | **B · Full-Width Diff Workbench** | `dual`（双引擎复核）<br>`polish`（锁轴润色）<br>`reshape`（重排润色）<br>`translate`（双语翻译）<br>`style`（风格校准库） | 全宽双栏/三栏大画布（`polish` 与 `reshape` 共用 `AiPolishPage`）；顶部紧凑工具条（模式/筛选 + 批次参数 + 主按钮）；`--canvas` 托起圆角 `--surface` 画布；行内操作 Hover 浮现；外部手动走右栏空态 + `SrtPasteSheet`；统一行内试听。`style` 为 `原文 \| ✕ AI 不理想 \| ✓ 我的理想译文 \| 备注` 对照表变体。 |
-| **C · Centered Inset Grouped Flow** | `settings`（悬空设置窗）<br>`transcribe`（转写）<br>`import`（导入）<br>`prompts`（提示词库）<br>`report`（任务详报）<br>`lexicon`（个人词库） | `settings` 为悬空窗承载 640px 居中流，页签固定在滚动区外 + `InsetGroup`；`transcribe` 为波形范围条 + 参数 + 引擎列表；`import` 为媒体库启动台；`prompts`/`report` 走居中流；`lexicon` 为三视角（词库/词族/复习）+ 共用详情抽屉 + ≤2 层顶栏（全局 `Toolbar` 直连词库撤销栈，快速收录默认折叠）。 |
+| **C · Centered Inset Grouped Flow** | `settings`（悬空设置窗）<br>`transcribe`（转写）<br>`import`（导入）<br>`prompts`（提示词库）<br>`report`（任务详报）<br>`lexicon`（个人词库） | `settings` 为悬空窗承载 720px 居中流，页签固定在滚动区外 + `InsetGroup`，外观页四套色板同排一屏；`transcribe` 为波形范围条 + 参数 + 引擎列表；`import` 为媒体库启动台，空态居中于画布；`prompts`/`report` 走居中流；`lexicon` 为三视角（词库/词族/复习）+ 共用详情抽屉 + ≤2 层顶栏（全局 `Toolbar` 直连词库撤销栈，快速收录默认折叠）。 |
 
 ## 6. 交互微动效与无障碍基线
 - 动效：`--ease: cubic-bezier(0.2, 0.7, 0.2, 1)`；Hover 120ms；Popover/Sheet 180ms；尊重 `prefers-reduced-motion`。
