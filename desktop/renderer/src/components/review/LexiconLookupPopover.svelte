@@ -36,11 +36,24 @@
     }, 120);
   }
 
-  async function focusSearch() {
-    await tick();
-    queryEl?.focus();
-    queryEl?.select();
-  }
+  // 打开即把光标落进输入框：portal 先把面板移入 body，tick + rAF 后再聚焦定位才稳。
+  $effect(() => {
+    if (!lexicon.lookupOpen) return;
+    let cancelled = false;
+    let raf = 0;
+    void tick().then(() => {
+      if (cancelled) return;
+      raf = requestAnimationFrame(() => {
+        if (cancelled || !queryEl) return;
+        queryEl.focus({ preventScroll: true });
+        if (queryEl.value) queryEl.select();
+      });
+    });
+    return () => {
+      cancelled = true;
+      if (raf) cancelAnimationFrame(raf);
+    };
+  });
 
   /** 当前句摘要：底部「+ 收录当前句」按钮的提示。 */
   const cueLabel = $derived.by(() => {
@@ -116,7 +129,6 @@
               void searchLexicon(lexicon.lookupQuery);
             }
           }}
-          onfocus={() => void focusSearch()}
         />
         {#if lexicon.lookupQuery}
           <button
@@ -236,10 +248,25 @@
     gap: 6px;
     margin: 0 var(--sp-2) 6px;
     padding: 0 var(--sp-2);
-    height: 28px;
-    border-radius: 7px;
-    background: var(--well);
+    height: var(--ctl-h);
+    border-radius: var(--rad-control);
+    border: 1px solid var(--well-line);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
     color: var(--ink-3);
+    transition:
+      background var(--dur-fast) var(--ease),
+      border-color var(--dur-fast) var(--ease),
+      box-shadow var(--dur-fast) var(--ease);
+  }
+  .lookup-search:hover {
+    background: var(--input-bg-hover);
+  }
+  .lookup-search:focus-within {
+    background: var(--input-bg-focus);
+    border-color: var(--accent-ui);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+    color: var(--ink-2);
   }
   .lookup-search input {
     flex: 1;
@@ -251,6 +278,11 @@
     font: inherit;
     font-size: 12px;
     color: var(--ink);
+    user-select: text;
+    caret-color: var(--accent-ui);
+  }
+  .lookup-search input::placeholder {
+    color: var(--ink-3);
   }
   .clear {
     appearance: none;
