@@ -22,7 +22,7 @@
  * 3. 检查器 / 滚动区没有因弹层而产生的横向溢出；
  * 4. 标题（音色名）、引擎标签、音色下拉框、`0.8× / 1.0× / 1.2×` 三档、
  *    `截取建音色` / `管理音色` 两个动作全部在弹层矩形内且宽度 > 0；
- * 5. 检查器仍是 348px（窄栏前提没被绕过）。
+ * 5. 检查器是 368px（Stage 5 加宽后的窄栏前提）；弹层锚定在「试听 ▾」下方且不跨出检查器列。
  *
  * 用法：
  *   node tools/shots/verify_tts_panel_fit.mjs
@@ -89,6 +89,8 @@ const EVAL = String.raw`
       const aside = document.querySelector('.inspector');
       const insScroll = document.querySelector('.ins-scroll');
       const panelBox = box(panel);
+      const inspectorBox = box(aside);
+      const splitBox = box(document.querySelector('.tts-split') || more);
       const vp = { w: window.innerWidth, h: window.innerHeight };
 
       // 弹层内该出现的每一块：标题、引擎、下拉框、三档速度、两个底部动作
@@ -128,6 +130,11 @@ const EVAL = String.raw`
           panelBox.top >= 0 &&
           panelBox.right <= vp.w &&
           panelBox.bottom <= vp.h,
+        panelInsideInspector:
+          panelBox.left >= inspectorBox.left - 1 && panelBox.right <= inspectorBox.right + 1,
+        panelBelowTrigger: panelBox.top >= splitBox.bottom - 1,
+        inspector: inspectorBox,
+        split: splitBox,
         title: text(panel.querySelector('.tts-pop-title')),
         engine: text(panel.querySelector('.tts-pop-engine')),
         asideWidth: Math.round(aside.getBoundingClientRect().width),
@@ -230,9 +237,14 @@ if (r.error) {
 
 console.log(`视口 ${r.viewport.w}×${r.viewport.h} · 检查器 ${r.asideWidth}px · 弹层 ${r.panel.w}×${r.panel.h}`);
 check('「朗读 ▾」弹层已展开', Boolean(r.panel), r);
-check('检查器仍是 348px 窄栏', r.asideWidth === 348, r.asideWidth);
+check('检查器是 368px（Stage 5 加宽后的窄栏）', r.asideWidth === 368, r.asideWidth);
 check('弹层 portal 到 body（不在检查器子树里）', r.panelParentIsBody === true, r.panel);
 check('弹层完整落在视口内', r.panelInViewport === true, r.panel);
+check('弹层锚定在试听下方且不跨出检查器列', r.panelInsideInspector === true && r.panelBelowTrigger === true, {
+  panel: r.panel,
+  inspector: r.inspector,
+  split: r.split,
+});
 check('弹层没有坍缩', r.panel.w >= 80 && r.panel.h >= 40, r.panel);
 check('标题写的是音色名', r.title.length > 0, r.title);
 check('引擎标签可见', r.engine.length > 0, r.engine);

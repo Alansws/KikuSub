@@ -86,13 +86,20 @@ const CHAPTERS_EVAL = `(async () => { ${COMMON}
 
 const QA_EVAL = `(async () => { ${COMMON}
   tab('质检待核')?.click();
-  const source = await until(
-    () => [...document.querySelectorAll('.qa-panel .source-tabs .ui-seg-item')].find((b) => (b.textContent || '').includes('时间轴')),
-    8000,
-  );
-  source?.click();
-  await sleep(700);
-  const pills = [...document.querySelectorAll('.qa-panel .chapter-pills .ch-pill')].map((el) =>
+  const sourceSel = await until(() => document.querySelector('.qa-panel .qa-source-sel'), 8000);
+  if (sourceSel) {
+    const opt = [...sourceSel.options].find((o) => (o.textContent || '').includes('时间轴'));
+    if (opt) {
+      sourceSel.value = opt.value;
+      sourceSel.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  }
+  await sleep(400);
+  // Stage 5：章节筛选收进筛选条右侧的漏斗弹层，打开后读取 .chapter-pills .ch-pill。
+  document.querySelector('.qa-panel .qa-chapter-btn')?.click();
+  await until(() => document.querySelector('.qa-chapter-pop .ch-pill'), 3000);
+  await sleep(200);
+  const pills = [...document.querySelectorAll('.qa-chapter-pop .chapter-pills .ch-pill, .chapter-pills .ch-pill')].map((el) =>
     (el.textContent || '').replace(/\\s+/g, ' ').trim(),
   );
   return JSON.stringify({ pills });

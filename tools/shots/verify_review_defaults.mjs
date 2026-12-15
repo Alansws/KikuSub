@@ -105,7 +105,7 @@ const EVAL = String.raw`
       // 2026-12-10：B4 之后检查器只有一条 .cue-actions 高频操作行
       // （旧的 .actions / .actions.edit-row 两行已合并，选择器随之更新）。
       actionTop: rowTops('.cue-actions')[0] ?? null,
-      listenTop: rowTops('.tts-listen')[0] ?? null,
+      listenTop: rowTops('.listen-orig')[0] ?? null,
       moreTop: rowTops('.tts-more')[0] ?? null,
       actionRowCount: document.querySelectorAll('.cue-actions').length,
       // 2026-12-10：B4 把音色下拉框收进了按需弹层，操作行里只剩 [🔊 ▾]；

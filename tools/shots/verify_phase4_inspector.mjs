@@ -177,11 +177,18 @@ const EVAL = String.raw`
     await sleep(150);
     out.ttsModalClosed = !document.querySelector('.tts-modal-card');
 
-    // 9. 检查器操作行：切分已撤掉，导出片段是**有文字**的按钮（原来是无文案喇叭图标）
+    // 9. 检查器操作行：切分已撤掉；导出片段 / 删除收进 ⋯ 菜单（Stage 5），菜单项带文字与 title
     out.inspectorHasSplitBtn = Boolean(document.querySelector('.cue-actions .split-cue'));
-    const clipBtn = document.querySelector('.cue-actions [data-export-clip]');
+    out.cueActionsHasMore = Boolean(document.querySelector('.cue-actions .cue-more'));
+    document.querySelector('.cue-actions .cue-more')?.click();
+    await until(() => document.querySelector('.cue-more-menu [data-export-clip]'), 3000);
+    await sleep(120);
+    const clipBtn = document.querySelector('.cue-more-menu [data-export-clip]');
     out.inspectorExportLabel = text(clipBtn);
     out.inspectorExportTitle = clipBtn?.getAttribute('title') ?? '';
+    out.inspectorMenuHasDelete = Boolean(document.querySelector('.cue-more-menu [data-cue-delete]'));
+    document.querySelector('.cue-actions .cue-more')?.click();
+    await sleep(150);
     // 切分仍在右键菜单里（不是消失，只是不再占用检查器的高频操作行）。
     // 2026-12-09 同时修了「表格行右键时切分项不出现」的老 bug（判据原本拿的是
     // 这句的起点）。这里直接从表格行右键，不许先挪播放头。
@@ -200,20 +207,22 @@ const EVAL = String.raw`
 
     // 10. 顶层页签保活验证（切去质检→时间轴→章节→质检→当前条目）
     findInspTab('质检待核')?.click();
-    await until(() => document.querySelectorAll('.qa-panel.docked .source-tabs .ui-seg-item').length === 3);
-    const tlBtn = [...document.querySelectorAll('.qa-panel.docked .source-tabs .ui-seg-item')].find(
-      (b) => (b.textContent ?? '').includes('时间轴'),
-    );
-    tlBtn?.click();
+    await until(() => document.querySelector('.qa-panel.docked .qa-source-sel'));
+    const srcSel = document.querySelector('.qa-panel.docked .qa-source-sel');
+    if (srcSel) {
+      const opt = [...srcSel.options].find((o) => (o.textContent ?? '').includes('时间轴'));
+      if (opt) {
+        srcSel.value = opt.value;
+        srcSel.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }
     await sleep(160);
     findInspTab('章节')?.click();
     await sleep(160);
     findInspTab('质检待核')?.click();
     await sleep(180);
-    const activeSrc = [...document.querySelectorAll('.qa-panel.docked .source-tabs .ui-seg-item')].find(
-      (b) => b.getAttribute('aria-pressed') === 'true' || b.classList.contains('active'),
-    );
-    out.qaSourceKeptAlive = text(activeSrc);
+    const srcSel2 = document.querySelector('.qa-panel.docked .qa-source-sel');
+    out.qaSourceKeptAlive = srcSel2 ? text(srcSel2.options[srcSel2.selectedIndex]) : '';
 
     // 回到「当前条目」并选中第 1 句，留在干净默认态供亮色截图复核
     findInspTab('当前条目')?.click();
@@ -338,9 +347,16 @@ function main() {
     data,
   );
   check(
-    '导出片段在检查器里是有文字的按钮（不再是找不到的无文案喇叭）',
-    data.inspectorExportLabel === '导出' && /导出这一句的音频片段/.test(data.inspectorExportTitle ?? ''),
-    { label: data.inspectorExportLabel, title: data.inspectorExportTitle },
+    '导出片段 / 删除收进操作行 ⋯ 菜单，菜单项带文字与说明',
+    data.cueActionsHasMore === true &&
+      (data.inspectorExportLabel ?? '').includes('导出') &&
+      /导出这一句的音频片段/.test(data.inspectorExportTitle ?? '') &&
+      data.inspectorMenuHasDelete === true,
+    {
+      label: data.inspectorExportLabel,
+      title: data.inspectorExportTitle,
+      hasDelete: data.inspectorMenuHasDelete,
+    },
   );
   check('右键菜单带疑难标记与音频片段两个入口', data.menuHasFlag === true && data.menuHasClip === true, data.menuLabels);
   check('顶层三页签切换保活，质检子页签严格停留在「时间轴」', (data.qaSourceKeptAlive ?? '').includes('时间轴'), data.qaSourceKeptAlive);

@@ -117,7 +117,7 @@ const EVAL = String.raw`
       (b.textContent || '').includes('采用 B 版'),
     );
     out.bAdoptDisabled = Boolean(bAdopt?.disabled);
-    out.bBadges = [...document.querySelectorAll('.so-badge')].map(text);
+    out.bBadges = [...document.querySelectorAll('.second-opinion .ui-badge')].map(text);
 
     stage = 'draft-typing';
     // 输入草稿 -> 切到另一句 -> 切回来：线程缓存应保留草稿。
@@ -155,7 +155,7 @@ const EVAL = String.raw`
     out.dialogCopyButtons = dialog?.querySelectorAll('.msg.ai .copy').length ?? 0;
     out.userUndoButtons = [...(dialog?.querySelectorAll('.msg.user .msg-undo') || [])].map(text);
     out.dialogRejudgeLabel = text(dialog?.querySelector('.dlg-links .link'));
-    out.dialogSendLabel = text(dialog?.querySelector('.dlg-actions .btn.primary'));
+    out.dialogSendLabel = text(dialog?.querySelector('.dlg-actions .ui-btn-primary'));
     out.selectable = {
       ctx: getComputedStyle(dialog.querySelector('.ctx-text')).userSelect,
       ai: getComputedStyle(dialog.querySelector('.msg.ai .msg-text')).userSelect,
@@ -275,7 +275,7 @@ const EVAL = String.raw`
       rejudgeLabel: text(actionDialog.querySelector('.dlg-links .link')),
       footerUndoGone: ![...actionDialog.querySelectorAll('.dlg-links .link')].some((button) =>
         (text(button) || '').includes('撤回上一轮')),
-      sendDisabledEmpty: Boolean(actionDialog.querySelector('.dlg-actions .btn.primary')?.disabled),
+      sendDisabledEmpty: Boolean(actionDialog.querySelector('.dlg-actions .ui-btn-primary')?.disabled),
     };
 
     stage = 'final-followup';
@@ -284,9 +284,9 @@ const EVAL = String.raw`
     dialogInput.value = '截图用追问';
     dialogInput.dispatchEvent(new Event('input', { bubbles: true }));
     await sleep(100);
-    out.dialogSendEnabledWithDraft = !actionDialog.querySelector('.dlg-actions .btn.primary')
+    out.dialogSendEnabledWithDraft = !actionDialog.querySelector('.dlg-actions .ui-btn-primary')
       ?.disabled;
-    actionDialog.querySelector('.dlg-actions .btn.primary').click();
+    actionDialog.querySelector('.dlg-actions .ui-btn-primary').click();
     await waitFor(() => arbitrateCalls.length >= 3, 6000);
     await waitFor(() => document.querySelectorAll('.arb-dialog .msg.user').length >= 1, 5000);
     await sleep(150);

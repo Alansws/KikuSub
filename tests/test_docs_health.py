@@ -217,9 +217,10 @@ def test_agents_md_stays_an_index():
 # 再压就得删旧条文，代价比这 0.6 KB 大。实测 162_501，登记 162_600。
 DOC_SIZE_BUDGET = {
     "AGENTS.md": 14_400,
-    # 2026-12-16（Stage 4D/4E）：§3.4 增第 14 条 AI 工作台与双引擎、第 15 条个人词库工具条/卡片/复习规范，
-    #   实测约 20.9KB，登记 20_950（+约 50 字节余量）。
-    "DESIGN.md": 20_950,
+    # 2026-12-16（Stage 4D/4E）：§3.4 增第 14 条 AI 工作台与双引擎、第 15 条个人词库工具条/卡片/复习规范。
+    # 2026-12-16（Stage 5）：§3.4 增第 16 条核对台工作台（368px / 质检单行 Chips / 章节收拢 / 走带三组 / 表格合并列），
+    #   实测 21_558，登记 21_650（+约 90 字节余量）。
+    "DESIGN.md": 21_650,
     "tools/shots/README.md": 16_000,
     # 2026-12-13（Q1-S1/S3）：词表升 v2 实体卡，两条通道口径必须落在契约里——
     #   `review-console` 加一行「抽屉是非模态布局列、打开即让宽」的三库边界，
@@ -243,8 +244,11 @@ DOC_SIZE_BUDGET = {
     "docs/contracts/review-console.md": 11_600,
     "docs/contracts/review/playback-timeline.md": 57_400,
     "docs/contracts/review/editing-history.md": 44_650,
-    "docs/contracts/review/qa-and-assist.md": 29_300,
-    "docs/contracts/review/shell-and-theme.md": 17_800,
+    # 2026-12-16（Stage 5）：新增 §3.4.31 核对台视觉收口契约（单行筛选 / 章节收拢 / 试听 Split Button /
+    #   三版对照层级 / 走带三组 / 表格合并列 / 顺带修复的刷新循环与撤销竞态），实测 32_120，登记 32_200。
+    "docs/contracts/review/qa-and-assist.md": 32_200,
+    # 2026-12-16（Stage 5）：§3.4.12 外壳补检查器 368px 与右栏两层口径，实测 18_022，登记 18_100。
+    "docs/contracts/review/shell-and-theme.md": 18_100,
     # 2026-12-15（词库深度重构 P0–P5 收官）：补充 §3.4.33a 不可退让口径（多例句保真、50 步独立撤销栈、
     #   详情抽屉禁复用全局 .field、词族防环、SRS 同公式、0600 Opus 切片与 7 天孤儿宽限期、单文件 HTML
     #   XSS 转义与 kikusub_review_sync 幂等回导），实测 11_228，登记 11_400。

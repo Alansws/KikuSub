@@ -62,8 +62,20 @@ const EVAL = String.raw`
     const rows = () => [...document.querySelectorAll('.row')];
     const inspTabs = () => [...document.querySelectorAll('.insp-tab')];
     const findInspTab = (label) => inspTabs().find((b) => (b.textContent ?? '').includes(label));
-    const sourceBtns = () => [...document.querySelectorAll('.qa-panel.docked .source-tabs .ui-seg-item')];
-    const findSource = (label) => sourceBtns().find((b) => (b.textContent ?? '').includes(label));
+    const sourceSel = () => document.querySelector('.qa-panel.docked .qa-source-sel');
+    const sourceLabels = () => [...(sourceSel()?.options ?? [])].map((o) => text(o).replace(/\s*\(\d+\)$/, '').trim());
+    const setSource = (label) => {
+      const sel = sourceSel();
+      if (!sel) return;
+      const opt = [...sel.options].find((o) => (o.textContent ?? '').includes(label));
+      if (!opt) return;
+      sel.value = opt.value;
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    const activeSource = () => {
+      const sel = sourceSel();
+      return sel ? text(sel.options[sel.selectedIndex]) : null;
+    };
     const tqaCards = () => [...document.querySelectorAll('.tqa .item')];
 
     if (!(await until(() => rows().length >= 6 && document.querySelector('.line.sub')))) {
@@ -73,17 +85,19 @@ const EVAL = String.raw`
 
     // 切到「质检待核」顶层页签
     findInspTab('质检待核')?.click();
-    await until(() => sourceBtns().length === 3);
+    await until(() => sourceSel() && sourceLabels().length === 3);
     await sleep(250);
 
     const out = {};
     out.dockedHasRedundantHead = Boolean(document.querySelector('.qa-panel.docked .qa-head'));
-    out.subTabOrder = sourceBtns().map((b) => text(b).replace(/\s*\d+$/, '').trim());
+    out.subTabOrder = sourceLabels();
+    out.qaBarHeight = Math.round(document.querySelector('.qa-bar')?.getBoundingClientRect().height ?? 0);
+    out.hasNestedSeg = Boolean(document.querySelector('.qa-panel.docked .ui-seg'));
 
-    // 先点一次「人耳交接」，再切「时间轴」
-    findSource('人耳交接')?.click();
+    // 先选一次「人耳交接」，再切「时间轴」
+    setSource('人耳交接');
     await sleep(150);
-    findSource('时间轴')?.click();
+    setSource('时间轴');
     await until(() => tqaCards().length >= 3);
     await sleep(200);
 
@@ -91,10 +105,9 @@ const EVAL = String.raw`
     findInspTab('当前条目')?.click();
     await sleep(200);
     findInspTab('质检待核')?.click();
-    await until(() => sourceBtns().length === 3);
+    await until(() => sourceSel() && sourceLabels().length === 3);
     await sleep(250);
-    const activeSourceEl = sourceBtns().find((b) => b.getAttribute('aria-pressed') === 'true' || b.classList.contains('active'));
-    out.sourceAfterTabRoundtrip = text(activeSourceEl);
+    out.sourceAfterTabRoundtrip = activeSource();
 
     // 检查初始时间轴问题卡片
     const snapshotCards = () =>
@@ -111,10 +124,10 @@ const EVAL = String.raw`
     dismissBtn?.click();
     await sleep(250);
     out.cardsAfterDismiss = snapshotCards().map((c) => c.kind);
-    out.dismissedPillText = text(document.querySelector('.tqa .dismissed-pill'));
+    out.dismissedPillText = text(document.querySelector('.qa-panel .dismissed-pill'));
 
     // 点开已忽略列表并恢复
-    document.querySelector('.tqa .dismissed-pill')?.click();
+    document.querySelector('.qa-panel .dismissed-pill')?.click();
     await sleep(200);
     out.dismissedViewCount = tqaCards().length;
     const restoreBtn = [...document.querySelectorAll('.tqa .item .acts button')].find((b) => text(b).includes('恢复提示'));
@@ -231,6 +244,10 @@ function main() {
   if (data.error) throw new Error(`${data.error} (${JSON.stringify(data)})`);
 
   check('停靠态已砍掉重复的 44px .qa-head 标题栏', data.dockedHasRedundantHead === false, data.dockedHasRedundantHead);
+  check('质检导航压成单行筛选条（无嵌套分段控件）', (data.qaBarHeight ?? 99) <= 44 && data.hasNestedSeg === false, {
+    qaBarHeight: data.qaBarHeight,
+    hasNestedSeg: data.hasNestedSeg,
+  });
   check(
     '子页签顺序为「人耳交接 | 时间轴 | 听写补漏」',
     JSON.stringify(data.subTabOrder) === JSON.stringify(['人耳交接', '时间轴', '听写补漏']),
@@ -277,7 +294,11 @@ function main() {
       await sleep(300);
       [...document.querySelectorAll('.insp-tab')].find((b) => (b.textContent ?? '').includes('质检待核'))?.click();
       await sleep(250);
-      [...document.querySelectorAll('.qa-panel.docked .source-tabs .ui-seg-item')].find((b) => (b.textContent ?? '').includes('时间轴'))?.click();
+      const sel = document.querySelector('.qa-panel.docked .qa-source-sel');
+      if (sel) {
+        const opt = [...sel.options].find((o) => (o.textContent ?? '').includes('时间轴'));
+        if (opt) { sel.value = opt.value; sel.dispatchEvent(new Event('change', { bubbles: true })); }
+      }
       await sleep(300);
       return JSON.stringify({ ok: true, theme: document.documentElement.dataset.theme });
     })()

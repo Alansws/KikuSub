@@ -138,6 +138,9 @@ const EVAL = String.raw`
     tab('章节')?.click();
     await waitFor(() => document.querySelector('.chapters-panel'));
     const emptyText = document.querySelector('.chapters-panel .chapter-empty')?.textContent.trim() ?? '';
+    // Stage 5：新建区默认折叠，先点页头「新建章节」展开再取标题框。
+    document.querySelector('.chapters-panel .new-chapter-btn')?.click();
+    await waitFor(() => document.querySelector('.chapters-panel .ch-title'));
 
     // 2) 播放头插时刻点：填标题 → 点「+ 时刻点」
     //    注意：回车（submitNew）在有选区时建区间、否则进入「草稿」流程（还要设终点再保存），
@@ -147,8 +150,13 @@ const EVAL = String.raw`
     input.focus();
     input.value = '倒计时开始';
     input.dispatchEvent(new Event('input', { bubbles: true }));
-    const addPointBtn = buttonByText(document.querySelector('.chapters-panel'), '+ 时刻点');
-    if (!addPointBtn) throw new Error('找不到「+ 时刻点」按钮——章节面板的次级动作改名了');
+    // Stage 5：插入时刻点收进页头 ⋯ 菜单（.chapter-menu）。
+    document.querySelector('.chapters-panel .chapter-more')?.click();
+    await waitFor(() => document.querySelector('.chapter-menu .cm-item'));
+    const addPointBtn = [...document.querySelectorAll('.chapter-menu .cm-item')].find((b) =>
+      (b.textContent || '').includes('插入时刻点'),
+    );
+    if (!addPointBtn) throw new Error('找不到「插入时刻点」菜单项——章节菜单改名了');
     addPointBtn.click();
     await waitFor(() => items().length === 1);
     const afterPoint = { count: items().length, text: itemText(), flags: flags().length };
@@ -156,8 +164,12 @@ const EVAL = String.raw`
     // 3) 选区设为章节：先框选 20–34s，再点按钮
     await dragSelect(20, 34);
     const hasSelection = Boolean(document.querySelector('.sel-bar'));
-    const addRangeBtn = buttonByText(document.querySelector('.chapters-panel'), '选区新建');
-    if (!addRangeBtn) throw new Error('找不到「选区新建」按钮——章节面板的区间入口改名了');
+    document.querySelector('.chapters-panel .chapter-more')?.click();
+    await waitFor(() => document.querySelector('.chapter-menu .cm-item'));
+    const addRangeBtn = [...document.querySelectorAll('.chapter-menu .cm-item')].find((b) =>
+      (b.textContent || '').includes('用选区新建'),
+    );
+    if (!addRangeBtn) throw new Error('找不到「用选区新建」菜单项——章节菜单改名了');
     addRangeBtn.click();
     await waitFor(() => items().length === 2);
     await sleep(200);

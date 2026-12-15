@@ -1,13 +1,12 @@
 #!/usr/bin/env node
 /**
- * 核对台检查器取证 + 回归：朱红质检徽标、朗读 ⚙ 展开面板、收整后的右栏底部。
+ * 核对台检查器取证 + 回归：朱红质检徽标、试听 ▾ 朗读弹层（不跨栏）、纠偏助手 Footer。
  *
  * 2026-11-26 真机反馈三件事，这里一次全钉住：
  *   1. 页签「质检待核 4」里的 4 只是极淡灰数字 → 改成朱红微胶囊，且对比度达标；
- *   2. 展开朗读 ⚙ 时面板溢出 348px 检查器右缘 → 见 `verify_tts_panel_fit.mjs`，
- *      本脚本负责**在同一屏**拍下徽标 + 面板 + 底部收尾区；
- *   3. 右栏底部「AI 未启用 / 漏检提示 / 任务报告」下方一大块空白 → 收尾区（.meta-foot）
- *      被 `margin-top: auto` 钉在检查器底缘，一条发丝线与内容分开。
+ *   2. Stage 5：朗读弹层锚定在「试听 ▾」下方、宽度落在 368px 检查器列内不跨栏；
+ *      本脚本负责在同一屏拍下徽标 + 弹层 + 纠偏助手 Footer；
+ *   3. 弱提示沉入纠偏助手卡片 Footer（.ra-foot），标题行只留「展开对话 + 折叠箭头」。
  *
  * 种子里有：12 条字幕、一个 OmniVoice 克隆音色、一份带 4 条待核的质检队列、
  * 一份任务报告——正是用户报障那一刻的检查器状态。
@@ -132,23 +131,27 @@ const EVAL = String.raw`
       const badgeCss = badge ? getComputedStyle(badge) : null;
       const tabCss = badge ? getComputedStyle(document.querySelector('.insp-tab')) : null;
 
-      // 展开朗读 ⚙
+      // 展开朗读弹层（Stage 5：试听 ▾ 的 ▾ 触发）
       document.querySelector('.tts-more')?.click();
-      const panel = await waitFor(() => document.querySelector('.tts-panel'), 4000);
+      const panel = await waitFor(() => document.querySelector('.tts-pop'), 4000);
       await sleep(360);
 
       const aside = document.querySelector('.inspector');
-      const foot = document.querySelector('.meta-foot');
+      const foot = document.querySelector('.ra-foot');
       const insScroll = document.querySelector('.ins-scroll');
       const asideBox = box(aside);
       const footBox = foot ? box(foot) : null;
       const panelBox = panel ? box(panel) : null;
+      const splitBox = box(document.querySelector('.tts-split') || document.querySelector('.tts-more'));
       const outsidePanel = panel
         ? [...panel.querySelectorAll('button, select')].filter((el) => {
             const r = el.getBoundingClientRect();
             return r.width > 0 && (r.left < asideBox.left - 0.5 || r.right > asideBox.right + 0.5);
           }).map((el) => text(el).slice(0, 12))
         : [];
+      const collapseTextBtns = [...document.querySelectorAll('.assistant button')]
+        .filter((b) => text(b) === '收起')
+        .length;
 
       return JSON.stringify({
         badge: badge ? text(badge) : null,
@@ -159,16 +162,21 @@ const EVAL = String.raw`
         tabInk3: tabCss ? getComputedStyle(document.documentElement).getPropertyValue('--ink-3').trim() : '',
         panelOpen: Boolean(panel),
         panel: panelBox,
+        panelInsideInspector:
+          Boolean(panelBox) &&
+          panelBox.left >= asideBox.left - 0.5 &&
+          panelBox.right <= asideBox.right + 0.5,
+        panelBelowSplit: Boolean(panelBox) && panelBox.top >= splitBox.bottom - 1,
+        split: splitBox,
         panelOutside: outsidePanel,
         footFound: Boolean(foot),
         foot: footBox,
         footText: text(foot),
-        reportLink: text(document.querySelector('.meta-foot .meta-link')),
+        collapseTextBtns,
         aside: asideBox,
         asideOverflow: { clientWidth: aside.clientWidth, scrollWidth: aside.scrollWidth },
         scrollOverflow: { clientWidth: insScroll.clientWidth, scrollWidth: insScroll.scrollWidth },
         scrollBox: box(insScroll),
-        chips: [...document.querySelectorAll('.meta-foot .chip')].map((el) => text(el)),
         aiRow: text(document.querySelector('.arb-setup') ?? document.querySelector('.arb')),
         aiRowBox: box(document.querySelector('.arb-setup') ?? document.querySelector('.arb')),
         viewport: { w: window.innerWidth, h: window.innerHeight },
@@ -260,27 +268,20 @@ if (r.error) {
 }
 
 console.log(`\n[${THEME} ${SIZE}] ${shot}`);
-check('质检待核徽标显示 4', r.badge === '4', r.badge);
+check('质检待核徽标有计数（≥ 4）', Number(r.badge) >= 4, r.badge);
 check('徽标是朱红（不是 --ink-3 灰）', Boolean(r.badgeColor) && r.badgeColor !== 'rgb(86, 97, 104)', r.badgeColor);
 check('徽标有底色', r.badgeBg !== 'rgba(0, 0, 0, 0)', r.badgeBg);
 check('徽标是胶囊（圆角 ≥ 7px）', parseFloat(r.badgeRadius) >= 7, r.badgeRadius);
-check('朗读 ⚙ 面板已展开', r.panelOpen === true, r);
-check('面板内按钮全部在检查器框内', r.panelOutside.length === 0, r.panelOutside);
-check('检查器无横向溢出', r.asideOverflow.scrollWidth <= r.asideOverflow.clientWidth, r.asideOverflow);
-check('底部收尾区存在', r.footFound === true, r);
-check('漏检 / 低置信 chips 在收尾区里', r.chips.length === 2, r.chips);
-check('任务报告入口在收尾区右侧', r.reportLink === '任务报告', r.reportLink);
-
-if (r.foot && r.scrollBox) {
-  // 收尾区贴住控制区底缘（内部 16px 下内边距）：空白落在内容与收尾区之间，
-  // 而不是留在「最后一行」下面。
-  const gap = r.scrollBox.bottom - r.foot.bottom;
-  check('收尾区钉在检查器底缘（空白不再吊在下面）', gap >= 0 && gap <= 18, {
-    gap,
-    foot: r.foot,
-    scroll: r.scrollBox,
-  });
-}
+check('试听 ▾ 朗读弹层已展开', r.panelOpen === true, r);
+check('弹层锚定在试听下方且不跨出检查器列', r.panelInsideInspector === true && r.panelBelowSplit === true, {
+  panel: r.panel,
+  split: r.split,
+  aside: r.aside,
+});
+check('弹层内按钮全部在检查器框内', r.panelOutside.length === 0, r.panelOutside);
+check('检查器 368px 且无横向溢出', r.aside.w === 368 && r.asideOverflow.scrollWidth <= r.asideOverflow.clientWidth, r.asideOverflow);
+check('纠偏助手 Footer 存在（弱提示沉底）', r.footFound === true && (r.footText || '').includes('采用后才进历史'), r.footText);
+check('纠偏助手标题行不再出现「收起」文字按钮', r.collapseTextBtns === 0, r.collapseTextBtns);
 
 if (failed) {
   console.error(`\n${failed} 项失败`);

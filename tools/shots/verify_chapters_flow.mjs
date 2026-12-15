@@ -133,7 +133,6 @@ function makeEval(theme) {
 
       const initialTitles = readTitles();
       const hasOrderBannerBefore = Boolean(document.querySelector('.chapters-panel .order-banner'));
-      const hasGapStrip = Boolean(document.querySelector('.chapters-panel .gap-strip'));
       const pillsText = [...document.querySelectorAll('.chapters-panel .pill')].map((el) =>
         (el.textContent || '').trim(),
       );
@@ -165,11 +164,14 @@ function makeEval(theme) {
       if (expBtn) {
         expBtn.click();
         await sleep(500);
-        const sel = document.querySelector('.clip-scope select');
-        if (sel) {
-          scopeOptionTexts = [...sel.options].map((o) => (o.textContent || '').trim());
-          const opt = sel.options[sel.selectedIndex];
-          scopeSelectSelected = opt ? (opt.textContent || '').trim() : '';
+        // Stage 4C 起导出页范围入口改为 ExportScopePopover：胶囊文本 + title 摘要。
+        const bar = document.querySelector('.scope-bar');
+        if (bar) {
+          const chip = (bar.querySelector('.scope-text')?.textContent || '').trim();
+          const main = bar.querySelector('.scope-main');
+          const title = (main?.getAttribute('title') || '').trim();
+          scopeSelectSelected = (chip + ' ' + title).trim();
+          scopeOptionTexts = [chip, title];
         }
       }
 
@@ -192,8 +194,10 @@ function makeEval(theme) {
       window.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'z', code: 'KeyZ', metaKey: true, bubbles: true }),
       );
-      await sleep(550);
+      await sleep(800);
       const titlesAfterUndo = readTitles();
+      const undoToast = document.querySelector('.toast')?.textContent?.trim() || '';
+      const histAfterUndo = document.querySelectorAll('.hist-item, .history-list li').length;
 
       // 6. 重新重排回有序态，然后测试全局 I/O 自由建章浮条（用空白段快捷按钮或 I/O 键）
       const renumBtn2 = document.querySelector('.chapters-panel .order-banner button');
@@ -202,8 +206,13 @@ function makeEval(theme) {
         await sleep(450);
       }
 
-      // 点空白段按钮打开两端就绪的自由草稿，验证浮动 ChapterDraftBar 渲染
-      const gapBtn = document.querySelector('.chapters-panel .gap-strip button');
+      // 打开章节 ⋯ 菜单点「补建空白段章节」打开两端就绪的自由草稿，验证浮动 ChapterDraftBar 渲染
+      document.querySelector('.chapters-panel .chapter-more')?.click();
+      await sleep(220);
+      const gapBtn = [...document.querySelectorAll('.chapter-menu .cm-item')].find((b) =>
+        (b.textContent || '').includes('补建空白段章节'),
+      );
+      const hasGapStrip = Boolean(gapBtn);
       if (gapBtn) {
         gapBtn.click();
         await sleep(350);
@@ -243,6 +252,8 @@ function makeEval(theme) {
         scopeSelectSelected,
         scopeOptionTexts,
         titlesAfterUndo,
+        undoToast,
+        histAfterUndo,
         hasDraftBarFromGap,
         titlesAfterGapSave,
         draftClosedAfterEnter,
@@ -278,7 +289,8 @@ function runTheme(theme, shotPath) {
   return new Promise((resolve, reject) => {
     const child = spawn(
       'npx',
-      ['electron', '.', `--user-data-dir=${profile}`, `--screenshot=${shotPath}`],
+      ['electron', '.', `--user-data-dir=${profile}`, `--screenshot=${shotPath}`,
+        ...(process.env.KIKUSUB_SHOT_ELECTRON_ARGS || '').split(/\s+/).filter(Boolean)],
       { cwd: path.join(ROOT, 'desktop'), env },
     );
     let stdout = '';
@@ -336,7 +348,7 @@ function assertResult(res, shotPath) {
     throw new Error(`ClipScopePicker 未同步重排新名或缺少进度：${res.scopeSelectSelected}`);
   }
   if (JSON.stringify(res.titlesAfterUndo) !== JSON.stringify(['章节三', '章节一', '章节二'])) {
-    throw new Error(`⌘Z 单步撤销未恢复原章节名：${JSON.stringify(res.titlesAfterUndo)}`);
+    throw new Error(`⌘Z 单步撤销未恢复原章节名：${JSON.stringify(res.titlesAfterUndo)} toast=${res.undoToast}`);
   }
   if (!res.hasDraftBarFromGap || !res.draftClosedAfterEnter) {
     throw new Error(`空白段草稿条或 Enter 保存异常：${JSON.stringify({ hasDraftBarFromGap: res.hasDraftBarFromGap, draftClosedAfterEnter: res.draftClosedAfterEnter })}`);
