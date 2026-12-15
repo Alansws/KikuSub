@@ -6,14 +6,13 @@
    * 人类最后只需聚焦这里：点击任意一条即可跳到对应波形选区试听、手动补录后标为已解决。
    */
   import Icon from '../Icon.svelte';
-  import { MacButton, SegmentedControl, type SegmentOption } from '../ui';
+  import { MacButton } from '../ui';
   import { chapters } from '../../lib/chapters.svelte';
   import {
     buildQaChapterRanges,
     qaView,
     setQaChapter,
     spanInChapter,
-    type HandoffFilter,
   } from '../../lib/qaView.svelte';
   import { app, focusRange, setView } from '../../lib/store.svelte';
   import {
@@ -32,16 +31,6 @@
   const chapterRanges = $derived(
     buildQaChapterRanges(chapters.marks ?? [], Number(app.media?.duration ?? 0)),
   );
-  const chapterPills = $derived(
-    chapterRanges.map((ch) => ({
-      ...ch,
-      count: handoff.items.filter((it) => {
-        if (it.chapter_id) return it.chapter_id === ch.id;
-        return spanInChapter(Number(it.start), Number(it.end), ch);
-      }).length,
-    })),
-  );
-
   $effect(() => {
     if (qaView.chapterId !== 'all' && !chapterRanges.some((c) => c.id === qaView.chapterId)) {
       setQaChapter('all');
@@ -57,31 +46,6 @@
       return spanInChapter(Number(it.start), Number(it.end), ch);
     });
   });
-
-  const scopedPending = $derived(chapterScoped.filter((it) => it.status === 'pending').length);
-  const scopedResolved = $derived(chapterScoped.filter((it) => it.status === 'resolved').length);
-
-  const filterOptions = $derived<SegmentOption[]>([
-    {
-      value: 'pending',
-      label: '待核',
-      badge: scopedPending || undefined,
-      badgeTone: scopedPending && qaView.handoffFilter !== 'pending' ? 'warn' : undefined,
-      title: '等待人耳听音确认的片段',
-    },
-    {
-      value: 'resolved',
-      label: '已解决',
-      badge: scopedResolved || undefined,
-      title: '已处理完成的片段',
-    },
-    {
-      value: 'all',
-      label: '全部',
-      badge: chapterScoped.length || undefined,
-      title: '查看全部交接记录',
-    },
-  ]);
 
   const ordered = $derived(
     [...chapterScoped].sort((a, b) => {
@@ -156,42 +120,6 @@
 
 <div class="ho">
   {#if app.media}
-    {#if chapterPills.length > 0 && handoff.total > 0}
-      <div class="chapter-pills" role="group" aria-label="按章节筛选人耳交接">
-        <button
-          type="button"
-          class="ch-pill"
-          class:active={qaView.chapterId === 'all'}
-          onclick={() => setQaChapter('all')}
-        >
-          全部 ({handoff.total})
-        </button>
-        {#each chapterPills as ch (ch.id)}
-          <button
-            type="button"
-            class="ch-pill"
-            class:active={qaView.chapterId === ch.id}
-            onclick={() => setQaChapter(ch.id)}
-            title={`${ch.title} (${ch.count})`}
-          >
-            {ch.title} ({ch.count})
-          </button>
-        {/each}
-      </div>
-    {/if}
-    <div class="filters-wrap">
-      <SegmentedControl
-        class="filters"
-        options={filterOptions}
-        value={qaView.handoffFilter}
-        size="sm"
-        block
-        ariaLabel="人耳交接筛选"
-        onchange={(v) => {
-          qaView.handoffFilter = v as HandoffFilter;
-        }}
-      />
-    </div>
     {#if handoff.resolved > 0 || handoff.error}
       <div class="batch-bar">
         <span class="batch-meta">

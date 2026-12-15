@@ -285,8 +285,11 @@
   {/if}
 
   <div class="thead">
-    <div class="c-margin" title="页边：已核打勾、有译文蓝铅笔、待核朱点；当前句落朱线"></div>
-    <div class="c-t">开始</div>
+    <div class="c-margin" title="页边：已核打勾、有译文蓝铅笔、待核朱点；当前句落主题蓝线"></div>
+    <div class="c-start">
+      <span class="th-top">条号</span>
+      <span class="th-bot">开始</span>
+    </div>
     <div class="c-t">结束</div>
     <div class="c-dur">时长</div>
     <div class="c-text">字幕文本</div>
@@ -348,20 +351,17 @@
                 <i></i>
               {/if}
             </span>
-            <span class="c-idx">{i + 1}</span>
-            <!-- 疑难句记号：页边**最右**一格的一枚小旗，与质检记号（朱点 / 打勾 /
-                 蓝铅笔）各占一格。2026-12-09 修 bug：它原来是绝对定位在页边左缘的
-                 浮层，正好压在质检记号上面——页边同时有质检与人工两种记号时，
-                 两个图形会叠成一团（用户截图里那个糊掉的图标就是它）。
-                 现在它参与 flex 排布、排在序号右边，并且**这一格永远占位**
-                 （没标记时只是不可见）：否则有旗的行会把序号挤左 14px，
-                 整张表的句号列就歪成锯齿了。 -->
+            <!-- 疑难句记号：页边最右一格的一枚小旗（永远占位，避免序号左右跳）。 -->
             <span class="cue-flag" class:on={flagged} title={flagged ? '人工标记「待回听 / 低把握」' : ''}>
               {#if flagged}<Icon name="flag" size={12} />{/if}
             </span>
           </div>
-          <div class="c-t">{tcShort(cue.start)}</div>
-          <div class="c-t">{tcShort(cue.end)}</div>
+          <!-- Stage 5：条号与开始时间合并成双行一格，省出一列宽度给字幕文本。 -->
+          <div class="c-start">
+            <span class="c-idx">{i + 1}</span>
+            <span class="c-t start">{tcShort(cue.start)}</span>
+          </div>
+          <div class="c-t end">{tcShort(cue.end)}</div>
           <div class="c-dur">{(cue.end - cue.start).toFixed(2)}s</div>
           <div class="c-text" class:dual={view.track === 'both'}>
             {#if view.track === 'target'}
@@ -512,7 +512,7 @@
   .thead,
   .row {
     display: grid;
-    grid-template-columns: var(--cue-margin-w) 84px 84px 46px minmax(0, 1fr) 84px;
+    grid-template-columns: var(--cue-margin-w) 82px 78px 44px minmax(0, 1fr) 104px;
     align-items: center;
   }
   /* 表头右端的一簇：贴表格右缘顶格（`--sp-2` = 8px），断点徽章永远钉在最右上角，
@@ -585,11 +585,36 @@
     align-self: stretch;
     display: flex;
     align-items: center;
-    gap: 2px;
-    padding: 0 4px 0 var(--sp-1);
+    gap: 1px;
+    padding: 0 2px 0 3px;
     border-right: 1px solid var(--rule);
     min-width: 0;
     overflow: hidden;
+  }
+  /* 条号 + 开始时间合并列（双行）。 */
+  .c-start {
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 0;
+    min-width: 0;
+    padding-left: 10px;
+    line-height: 12px;
+  }
+  .thead .c-start {
+    padding-left: 10px;
+    color: var(--ink-3);
+    font-family: var(--font-sans);
+    font-size: var(--fs-label);
+    line-height: 12px;
+    font-weight: 500;
+    letter-spacing: 0.06em;
+  }
+  .th-top,
+  .th-bot {
+    display: block;
+    white-space: nowrap;
   }
   .cue-margin {
     position: relative;
@@ -678,12 +703,16 @@
      比正文退后一档，读数才不抢台词。 */
   .c-idx {
     flex: 0 0 auto;
-    margin-left: auto;
     font-size: var(--fs-mono);
-    line-height: 16px;
+    line-height: 12px;
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
     font-family: var(--font-mono);
+  }
+  .c-start .c-t {
+    padding-left: 0;
+    line-height: 12px;
+    font-size: var(--fs-mono);
   }
   .cue-margin.active .c-idx {
     color: var(--accent-text);
@@ -697,6 +726,9 @@
     color: var(--ink-2);
     font-variant-numeric: tabular-nums;
     letter-spacing: -0.01em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .c-dur {
     padding-left: 10px;
@@ -773,8 +805,8 @@
     display: flex;
     justify-content: flex-end;
     align-items: center;
-    gap: 2px;
-    padding-right: 6px;
+    gap: 0;
+    padding-right: 2px;
     opacity: 0;
     transition: opacity 120ms var(--ease);
   }
@@ -783,23 +815,18 @@
   .row.row-cur .c-acts {
     opacity: 1;
   }
+  /* Stage 5：行内操作统一 24px 点击区 + Tooltip（title / aria-label 必填）。 */
   .row-btn {
     appearance: none;
     border: 0;
     background: transparent;
     color: var(--ink-3);
-    width: 20px;
-    height: 20px;
-    border-radius: 4px;
+    width: 24px;
+    height: 24px;
+    border-radius: 5px;
     display: grid;
     place-items: center;
     position: relative;
-  }
-  /* 视觉 19px，热区 24px：伪元素只扩大命中范围，不改变行高与列宽 */
-  .row-btn::after {
-    content: '';
-    position: absolute;
-    inset: -2.5px -2px;
   }
   .row-btn:hover {
     background: var(--fill-strong);
@@ -905,14 +932,14 @@
     /* 1360 默认窗口：时间码各让 6px 给字幕文本 */
     .thead,
     .row {
-      grid-template-columns: var(--cue-margin-w) 78px 78px 46px minmax(0, 1fr) 84px;
+      grid-template-columns: var(--cue-margin-w) 76px 72px 42px minmax(0, 1fr) 104px;
     }
   }
 
   @media (max-width: 1220px) {
     .thead,
     .row {
-      grid-template-columns: var(--cue-margin-w) 72px 72px 44px minmax(0, 1fr) 76px;
+      grid-template-columns: var(--cue-margin-w) 70px 68px 40px minmax(0, 1fr) 100px;
     }
     .c-t,
     .c-dur {

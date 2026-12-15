@@ -14,7 +14,7 @@
    */
   import { onMount, tick } from 'svelte';
   import Icon from '../Icon.svelte';
-  import { IconButton, MacButton, SegmentedControl, type SegmentOption } from '../ui';
+  import { IconButton, MacButton, PopoverControl, SegmentedControl, type SegmentOption } from '../ui';
   import ReviewAssistant from './ReviewAssistant.svelte';
   import TtsControls from './TtsControls.svelte';
   import TrackBar from './TrackBar.svelte';
@@ -28,7 +28,6 @@
     focusRange,
     isTranslationStale,
     play,
-    previewRange,
     setTrackMode,
     toast,
     translationAt,
@@ -112,6 +111,12 @@
 
   const srcMetrics = $derived(cueInlineMetrics(draft, cueDuration));
   const trMetrics = $derived(cueInlineMetrics(draftTr, cueDuration, app.trackLang));
+
+  let moreOpen = $state(false);
+  $effect(() => {
+    void play.selected;
+    moreOpen = false;
+  });
 
   let seenEditNonce = play.editNonce;
   $effect(() => {
@@ -547,33 +552,16 @@
 
 {#if cue}
   <!--
-    单行高频操作栏（2026-12 前端优化 · P3-1 / P3-2，定稿见清单 A1）。
-
-    顺序与形态（**不许折行**，verify_phase4_inspector / verify_review_defaults 有断言）：
-      1. `▶ 试听`（原片原声）—— 保留文字 + 微底色，主操作。
-         日语精校里听原声永远比听 TTS 高频，所以它留在第一位、不许降级成裸图标。
-      2. TTS 喇叭 —— 提到紧挨试听的第 2 位，26px 热区。
-         **class `.tts-listen` 不能改名**（verify_review_defaults.mjs:100 用
-         `rowTops('.tts-listen')[0]` 取它顶边，:281-288 断言它与试听同一行）。
-      3-5. 聚焦 / 导出 / 复制 —— 统一 MacButton ghost 皮肤（图标 + 保留文字）。
-      6. 删除 —— 同 ghost 皮肤，仅 Hover 显红。
-    切分不在这一行（在右键菜单里）—— verify_phase4_inspector.mjs:335 断言
-    检查器里**没有**切分按钮。
+    Stage 5：操作行统一为「试听 ▾ Split Button + 聚焦 + 复制 + ⋯」。
+    - 试听 ▾（TtsControls）：主按钮试听原声，▾ 弹层锚定在试听下方（朗读当前句 / 音色 / 语速）；
+    - 聚焦 / 复制：同一档 ghost 图标 + 文字；
+    - ⋯：低频动作收进菜单（导出音频片段 / 删除此句）。
+    切分仍在右键菜单里，检查器里不出现切分按钮。
   -->
   <div class="cue-actions">
-    <MacButton
-      variant="secondary"
-      size="sm"
-      class="listen-orig"
-      onclick={() => previewRange(cue.start, cue.end)}
-      title="试听原片这一句的原声（右侧喇叭为 TTS 朗读）"
-    >
-      <Icon name="play" size={11} /><span>试听</span>
-    </MacButton>
     <div class="tts-slot">
       <TtsControls index={play.selected} />
     </div>
-    <span class="act-sep" aria-hidden="true"></span>
     <MacButton
       variant="ghost"
       size="sm"
@@ -581,63 +569,81 @@
       onclick={() => focusRange(cue.start, cue.end)}
       title="在波形上聚焦放大这一句（69×）"
     >
-      <Icon name="search" size={11} /><span>聚焦</span>
+      <Icon name="search" size={12} /><span>聚焦</span>
     </MacButton>
-    <!--
-      导出这一句的音频片段：**任意字幕**都能导，与是否疑难无关。
-      2026-12-09：这里曾是裸喇叭图标，与 TTS 喇叭撞脸，用户报「找不到导出按钮」。
-      现在是有文字的第二档按钮，文案必须保住「导出」二字 ——
-      verify_phase4_inspector.mjs:340 断言 `inspectorExportLabel === '导出'`。
-    -->
     <MacButton
       variant="ghost"
       size="sm"
-      class="export-clip cue-act"
-      data-export-clip
-      onclick={() => void exportCueAudioClip(play.selected)}
-      disabled={clipBusy.index >= 0}
-      title="导出这一句的音频片段（无损 WAV，前后各留 0.5 秒；默认存到上次的目录）"
-      ariaLabel="导出这一句的音频片段"
-    >
-      {#if clipBusy.index === play.selected}
-        <span class="clip-spin" aria-hidden="true"></span><span>导出中</span>
-      {:else}
-        <Icon name="export" size={11} /><span>导出</span>
-      {/if}
-    </MacButton>
-    <!--
-      复制：348px 的检查器里，6 个按钮全带文字会溢出右缘
-      （verify_phase4_inspector.mjs:326 断言 maxRight <= inspectorRect.right + 1）。
-      这一枚是纯图标 + tooltip —— 它本来就不是高频动作（⌘C 也能做）。
-      2026-12：迁到 `IconButton`，`label` 必填，aria-label 与 title 由原语保证。
-    -->
-    <IconButton
-      label="复制这句字幕"
-      hint={formatCombo(comboOf('review.copyCue'))}
+      class="copy-cue cue-act"
       data-copy-cue
       onclick={() => copySelectedCue()}
+      title={`复制这句字幕（${formatCombo(comboOf('review.copyCue'))}）`}
     >
-      <Icon name="copy" size={12} />
-    </IconButton>
-    <span class="act-sep" aria-hidden="true"></span>
-    <!--
-      删除：受 50 步统一撤销 `⌘Z` 保护的单条编辑删除（R10）。
-      视觉隔离 + hover 显危险色，**不弹 ConfirmSheetHost** —— 精校是高频流，
-      每次删一句都弹窗会打断。它保持 ghost 尺寸，不撑爆 348px。
-    -->
-    <MacButton
-      variant="ghost"
-      size="sm"
-      class="cue-act cue-del"
-      onclick={remove}
-      title="删除此句（可 ⌘Z 撤销）"
-      ariaLabel="删除此句"
-    >
-      <Icon name="trash" size={11} /><span>删除</span>
+      <Icon name="copy" size={12} /><span>复制</span>
     </MacButton>
+    <span class="act-sep" aria-hidden="true"></span>
+    <span class="grow"></span>
+    <PopoverControl
+      bind:open={moreOpen}
+      align="right"
+      width={204}
+      variant="menu"
+      panelClass="cue-more-menu"
+      ariaLabel="更多条目操作"
+      onclose={() => (moreOpen = false)}
+    >
+      {#snippet trigger({ open: isOpen, toggle })}
+        <MacButton
+          variant="ghost"
+          size="sm"
+          icon
+          active={isOpen}
+          class="cue-more"
+          ariaLabel="更多条目操作"
+          ariaExpanded={isOpen}
+          title="更多：导出音频片段 / 删除此句"
+          onclick={toggle}
+        >
+          <Icon name="more" size={13} />
+        </MacButton>
+      {/snippet}
+      {#snippet children()}
+        <div class="cue-more-inner" role="menu" aria-label="更多条目操作">
+          <button
+            type="button"
+            class="cue-menu-item"
+            role="menuitem"
+            data-export-clip
+            onclick={() => {
+              moreOpen = false;
+              void exportCueAudioClip(play.selected);
+            }}
+            disabled={clipBusy.index >= 0}
+            title="导出这一句的音频片段（无损 WAV，前后各留 0.5 秒；默认存到上次的目录）"
+          >
+            <Icon name="export" size={12} />
+            <span class="cmi-label">{clipBusy.index === play.selected ? '导出中…' : '导出音频片段'}</span>
+            <span class="cmi-sub">WAV</span>
+          </button>
+          <button
+            type="button"
+            class="cue-menu-item danger"
+            role="menuitem"
+            data-cue-delete
+            onclick={() => {
+              moreOpen = false;
+              remove();
+            }}
+            title="删除此句（可 ⌘Z 撤销）"
+          >
+            <Icon name="trash" size={12} />
+            <span class="cmi-label">删除此句</span>
+          </button>
+        </div>
+      {/snippet}
+    </PopoverControl>
   </div>
 {/if}
-
 
 {#if cueClip.value}
   <div class="clip-strip" aria-label="字幕剪贴板">
@@ -912,6 +918,63 @@
   .cue-actions :global(.cue-del:hover:not(:disabled)) {
     color: var(--danger);
     background: var(--danger-soft);
+  }
+
+  .cue-actions .grow {
+    flex: 1 1 auto;
+  }
+  .cue-actions :global(.cue-more) {
+    width: 26px;
+    height: 26px;
+    color: var(--ink-2);
+  }
+  .cue-more-inner {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .cue-menu-item {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: 12px;
+    width: 100%;
+    height: 28px;
+    padding: 0 var(--sp-2);
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    text-align: left;
+    cursor: default;
+  }
+  .cue-menu-item:hover:not(:disabled) {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  .cue-menu-item:disabled {
+    opacity: 0.42;
+  }
+  .cue-menu-item.danger {
+    color: var(--danger);
+  }
+  .cue-menu-item.danger:hover:not(:disabled) {
+    background: var(--danger-soft);
+    color: var(--danger);
+  }
+  .cmi-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .cmi-sub {
+    flex: 0 0 auto;
+    font-size: var(--fs-label);
+    color: var(--ink-3);
   }
 
   /* TTS 紧挨试听（第 2 位），26px 热区。 */

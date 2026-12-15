@@ -41,7 +41,6 @@
     onZoomAt,
     onZoomSlider,
     onFit,
-    onFocusPlayhead,
     onToggleFollow,
     onDelete,
     onTranscribe,
@@ -71,7 +70,6 @@
     onZoomAt: (time: number, factor: number) => void;
     onZoomSlider: (e: Event) => void;
     onFit: () => void;
-    onFocusPlayhead: () => void;
     onToggleFollow: () => void;
     onDelete: () => void;
     onTranscribe: () => void;
@@ -128,8 +126,12 @@
 
   <!-- 缩放 / 全景 / 聚焦 / 跟随（2026-11-24 Phase 2：与播放行合并成一条 34px）。
        润色 / 导出在顶栏，代理与原文 / 译文轨的导入删除在「⋯」里。 -->
-  <div class="tl-sep"></div>
-  <div class="zoom-group">
+  <div class="tl-sep" aria-hidden="true"></div>
+  <!-- 第二组：波形缩放 / 适配（与左侧播放倍速用图标区分：缩放=放大镜，倍速=仪表盘）。 -->
+  <div class="zoom-group" role="group" aria-label="波形缩放与适配">
+    <span class="zoom-ico" title="波形缩放倍率（不是播放倍速）" aria-hidden="true">
+      <Icon name="search" size={11} />
+    </span>
     <MacButton
       variant="ghost"
       size="sm"
@@ -164,11 +166,12 @@
     >
       <Icon name="plus" size={12} />
     </MacButton>
-    <span class="zoom-x">{zoomX >= 10 ? Math.round(zoomX) : zoomX.toFixed(1)}×</span>
+    <span class="zoom-x" title="波形缩放倍率（不是播放倍速）">{zoomX >= 10 ? Math.round(zoomX) : zoomX.toFixed(1)}×</span>
   </div>
   <MacButton variant="ghost" size="sm" class="mini-text" onclick={onFit} title="显示全片">全景</MacButton>
-  <MacButton variant="ghost" size="sm" class="mini-text" onclick={onFocusPlayhead} title="聚焦到播放头并放大">聚焦</MacButton>
+  <div class="tl-sep" aria-hidden="true"></div>
   <div class="grow"></div>
+  <!-- 第三组：跟随 / 专名 / 选区与章节上下文。 -->
   <!--
     跟随是**布尔开关**（§2.3「布尔开关状态」一栏）：工具栏里用
     `MacButton ghost` 的标准 pressed 态（`--accent-soft` + `--accent-text`），
@@ -328,6 +331,12 @@
     align-items: center;
     gap: var(--sp-1);
     flex: 0 0 auto;
+  }
+  .zoom-ico {
+    display: inline-flex;
+    align-items: center;
+    color: var(--ink-3);
+    margin-right: 1px;
   }
   .transport :global(.zbtn) {
     flex: 0 0 20px;

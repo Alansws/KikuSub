@@ -29,7 +29,7 @@ export const GLOSSARY_WIDTH = 420;
 /**
  * 打开抽屉时留给主舞台的**最小可用宽度**。
  *
- * 实测 1440 窗口下：侧栏 220 + 检查器 348 + 抽屉 420 = 988，
+ * 实测 1440 窗口下：侧栏 220 + 检查器 368 + 抽屉 420 = 1008，
  * 字幕列只剩 452px 且表格被压成一条——「不遮挡」变成了「挤没」。
  * 所以打开抽屉时，如果剩下的宽度不足以让核对台正常阅读，
  * 就自动收起检查器（它能用 ⧉ 一键叫回），把宽度让给抽屉。
@@ -97,7 +97,7 @@ export function openGlossary(tab: GlossaryTab = 'entities'): void {
   // 只在核对台做这件事：抽屉开在别的页面时，检查器本来就不在布局里。
   const viewport = typeof window === 'undefined' ? 0 : window.innerWidth;
   const sidebar = sidebarPrefs.collapsed ? 52 : 220;
-  const inspector = app.view === 'review' && app.inspectorOpen ? 348 : 0;
+  const inspector = app.view === 'review' && app.inspectorOpen ? 368 : 0;
   if (viewport && viewport - sidebar - inspector - GLOSSARY_WIDTH < MIN_STAGE_WIDTH) {
     app.inspectorOpen = false;
   }

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   /**
    * 导出范围胶囊（2026-12-10 重做）。
    *
@@ -53,7 +54,8 @@
 
   $effect(() => {
     void app.media?.id;
-    void loadChapters();
+    // untrack：loadChapters 会读写 chapters 状态，直接调用会被 $effect 追踪成刷新循环。
+    untrack(() => void loadChapters());
   });
 
   // 只有「有字幕的章节」能被勾选：先跳过没做字幕的章节再优化，是清单里的明确要求。

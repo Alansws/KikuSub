@@ -30,7 +30,6 @@
     cancelSecondOpinion,
     currentEngineLabel,
     currentEngineShortLabel,
-    dismissAlternative,
     hasAlternative,
     resultEngineLabel,
     retrySecondOpinion,
@@ -47,7 +46,6 @@
     arbitration,
     hasArbitration,
     loadArbitrationConfig,
-    openArbitrationDialog,
     runArbitration,
     takeAutoArbitrationKey,
   } from '../lib/arbitration.svelte';
@@ -151,11 +149,6 @@
     void runSecondOpinion([index]);
   }
 
-  /** 「展开对话」原来在 ArbitrationCard 的标题行里；三版合流后标题行只有一个。 */
-  function expandDialog() {
-    openArbitrationDialog(index);
-  }
-
   function retry() {
     retrySecondOpinion();
   }
@@ -235,29 +228,14 @@
           </SelectControl>
         {/if}
       </div>
-      <!-- 标题行两个入口同档（都 ghost）：展开多轮对话 / 收起本卡。 -->
-      <MacButton
-        variant="ghost"
-        size="sm"
-        class="so-expand arb-expand"
-        onclick={expandDialog}
-        title="展开多轮对话浮窗：完整历史、每轮朗读与采用"
-      >
-        <Icon name="display" size={11} />
-        <span>展开对话</span>
-      </MacButton>
-      {#if has}
-        <MacButton
-          variant="ghost"
-          size="sm"
-          class="so-collapse"
-          onclick={() => dismissAlternative()}
-          title="收起这一句的三版对照（不写回字幕）"
-        >
-          收起
-        </MacButton>
-      {/if}
     </div>
+
+    {#if has && !diff.equal && text.trim() && altText.trim()}
+      <div class="so-legend" aria-label="差异图例">
+        <span class="lg-item"><i class="lg-sw del" aria-hidden="true"></i>仅当前稿</span>
+        <span class="lg-item"><i class="lg-sw ins" aria-hidden="true"></i>仅另一引擎</span>
+      </div>
+    {/if}
 
     {#if running}
       <div
@@ -606,6 +584,41 @@
     user-select: text;
     -webkit-user-select: text;
     cursor: text;
+  }
+  /* Stage 5 层级：当前稿是主文本（15px）；另一引擎稿是 Diff（13px + 增删图例）。 */
+  .so-card.alt .so-text {
+    font-size: 13px;
+    line-height: 1.55;
+    font-weight: 450;
+    color: var(--ink-2);
+  }
+  .so-legend {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    font-size: var(--fs-label);
+    line-height: 16px;
+    color: var(--ink-3);
+  }
+  .lg-item {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    white-space: nowrap;
+  }
+  .lg-sw {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+  }
+  .lg-sw.del {
+    background: color-mix(in srgb, var(--danger) 22%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 40%, transparent);
+  }
+  .lg-sw.ins {
+    background: color-mix(in srgb, var(--success) 26%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--success) 40%, transparent);
   }
   .so-text.blank {
     color: var(--ink-3);

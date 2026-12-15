@@ -38,6 +38,8 @@
       '<path d="M6.2 4.2A6.6 6.6 0 0 1 8 3.9c4 0 6.4 4.1 6.4 4.1a11 11 0 0 1-2 2.5"/><path d="M4.1 5.3A11 11 0 0 0 1.6 8S4 12.1 8 12.1a6.5 6.5 0 0 0 2.4-.5"/><path d="M2.6 2.6 13.4 13.4"/>',
     grid: '<rect x="2" y="2.6" width="5.2" height="4.8" rx="1"/><rect x="8.8" y="2.6" width="5.2" height="4.8" rx="1"/><rect x="2" y="8.6" width="5.2" height="4.8" rx="1"/><rect x="8.8" y="8.6" width="5.2" height="4.8" rx="1"/>',
     search: '<circle cx="7.2" cy="7.2" r="4.4"/><path d="M10.6 10.6 13.6 13.6"/>',
+    // 筛选（Stage 5）：漏斗轮廓，用于质检「按章节筛选」与列表过滤入口。
+    filter: '<path d="M2.2 3.2h11.6l-4.4 5.2v4.4l-2.8 1.2V8.4z"/>',
     warn: '<path d="M8 4.4v4.2"/><circle cx="8" cy="11.4" r=".85" fill="currentColor" stroke="none"/>',
     check: '<path d="M3 8.4 6.3 11.7 13 5"/>',
     folder:

@@ -9,7 +9,7 @@
    * 4. 顶部批量操作：「一键清理换行」「一键对齐全部」「恢复已忽略」，全部走一步 ⌘Z 历史。
    */
   import Icon from '../Icon.svelte';
-  import { MacButton, SegmentedControl, type SegmentOption } from '../ui';
+  import { MacButton } from '../ui';
   import { api } from '../../lib/api';
   import { chapters } from '../../lib/chapters.svelte';
   import { flattenNewlines } from '../../lib/punctuation';
@@ -75,13 +75,6 @@
   const chapterRanges = $derived(
     buildQaChapterRanges(chapters.marks ?? [], Number(app.media?.duration ?? 0)),
   );
-  const chapterPills = $derived(
-    chapterRanges.map((ch) => ({
-      ...ch,
-      count: activeAll.filter((it) => spanInChapter(it.start, it.end, ch)).length,
-    })),
-  );
-
   $effect(() => {
     if (qaView.chapterId !== 'all' && !chapterRanges.some((c) => c.id === qaView.chapterId)) {
       setQaChapter('all');
@@ -130,28 +123,11 @@
     { key: 'newline', label: '换行', kinds: ['newline'] },
   ];
 
-  function countOf(kinds: TimelineQaKind[]): number {
-    return kinds.reduce((sum, kind) => sum + Number(counts[kind] ?? 0), 0);
-  }
-
   $effect(() => {
     if (qaView.timelineFilter === 'dismissed' && dismissedScoped.length === 0) {
       qaView.timelineFilter = 'all';
     }
   });
-
-  const filterOptions = $derived<SegmentOption[]>(
-    FILTERS.map((item) => {
-      const n = countOf(item.kinds);
-      return {
-        value: item.key,
-        label: item.label,
-        badge: n || undefined,
-        badgeTone: item.key !== 'all' && qaView.timelineFilter !== item.key ? 'warn' : undefined,
-        title: `只看${item.label}`,
-      };
-    }),
-  );
 
   const shown = $derived.by(() => {
     if (qaView.timelineFilter === 'dismissed') return dismissedScoped;
@@ -457,60 +433,6 @@
 
 <div class="tqa">
   {#if app.cues.length}
-    {#if chapterPills.length > 0 && (activeAll.length > 0 || dismissedAll.length > 0)}
-      <div class="chapter-pills" role="group" aria-label="按章节筛选时间轴问题">
-        <button
-          type="button"
-          class="ch-pill"
-          class:active={qaView.chapterId === 'all'}
-          onclick={() => setQaChapter('all')}
-        >
-          全部 ({activeAll.length})
-        </button>
-        {#each chapterPills as ch (ch.id)}
-          <button
-            type="button"
-            class="ch-pill"
-            class:active={qaView.chapterId === ch.id}
-            onclick={() => setQaChapter(ch.id)}
-            title={`${ch.title} (${ch.count})`}
-          >
-            {ch.title} ({ch.count})
-          </button>
-        {/each}
-      </div>
-    {/if}
-
-    <div class="filters-row">
-      <div class="filters-wrap">
-        <SegmentedControl
-          class="filters"
-          options={filterOptions}
-          value={qaView.timelineFilter === 'dismissed' ? '' : qaView.timelineFilter}
-          size="sm"
-          block
-          ariaLabel="时间轴问题类型"
-          onchange={(v) => {
-            qaView.timelineFilter = v as TimelineFilter;
-          }}
-        />
-      </div>
-      {#if dismissedScoped.length > 0}
-        <button
-          type="button"
-          class="dismissed-pill"
-          class:active={qaView.timelineFilter === 'dismissed'}
-          onclick={() => {
-            qaView.timelineFilter =
-              qaView.timelineFilter === 'dismissed' ? 'all' : 'dismissed';
-          }}
-          title="查看或恢复已忽略的时间轴提示"
-        >
-          已忽略 {dismissedScoped.length}
-        </button>
-      {/if}
-    </div>
-
     {#if qaView.timelineFilter === 'dismissed'}
       <div class="batch-bar">
         <span class="batch-meta">已忽略 {dismissedScoped.length} 处提示</span>

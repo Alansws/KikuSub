@@ -35,6 +35,7 @@
     arbitrationRecord,
     arbitrationThreadStale,
     loadArbitrationConfig,
+    openArbitrationDialog,
     runArbitration,
     usesArbitrateOverride,
   } from '../../lib/arbitration.svelte';
@@ -93,6 +94,10 @@
     userToggle = expanded ? 'closed' : 'open';
   }
 
+  function expandDialog() {
+    openArbitrationDialog(index);
+  }
+
   function quickSecondOpinion() {
     userToggle = 'open';
     if (readyEngine && !busy) {
@@ -135,8 +140,6 @@
           {#if status.tone === 'busy'}<span class="ra-pulse" aria-hidden="true"></span>{/if}
           {status.label}
         </span>
-      {:else if readyShort}
-        <span class="ra-hint">可用 {readyShort} 重听</span>
       {/if}
     </button>
 
@@ -162,6 +165,18 @@
         >
           AI判定
         </MacButton>
+      {:else}
+        <!-- Stage 5：标题行只保留「展开对话」+ 折叠箭头；去掉与折叠箭头打架的「收起」。 -->
+        <MacButton
+          variant="ghost"
+          size="sm"
+          class="ra-expand arb-expand"
+          onclick={expandDialog}
+          title="展开多轮对话浮窗：完整历史、每轮朗读与采用"
+        >
+          <Icon name="display" size={11} />
+          <span>展开对话</span>
+        </MacButton>
       {/if}
       <MacButton
         variant="ghost"
@@ -181,6 +196,12 @@
   {#if expanded}
     <div class="ra-body">
       <SecondOpinionCard {index} {text} embedded />
+    </div>
+    <div class="ra-foot">
+      <span>采用后才进历史</span>
+      {#if readyShort}
+        <span>可用 {readyShort} 重听</span>
+      {/if}
     </div>
   {/if}
 </div>
@@ -294,6 +315,13 @@
     align-items: center;
     gap: 2px;
   }
+  .ra-acts :global(.ra-expand) {
+    height: 24px;
+    padding: 0 6px;
+    gap: var(--sp-1);
+    font-size: 11px;
+    color: var(--ink-2);
+  }
   .ra-acts :global(.ra-quick-b),
   .ra-acts :global(.ra-quick-ai) {
     height: 24px;
@@ -317,5 +345,18 @@
      否则标题条下方会出现两条线和约 8px 的空气，看起来像断了一截。 */
   .ra-body {
     min-width: 0;
+  }
+  /* 弱提示沉入卡片 Footer：采用口径与可用引擎只在这里说一次。 */
+  .ra-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: 5px var(--sp-3) 6px;
+    border-top: 0.5px solid var(--line);
+    font-size: var(--fs-label);
+    line-height: 16px;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
   }
 </style>

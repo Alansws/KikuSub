@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte';
   /**
    * 「处理范围 / 导出范围」选择器：润色、翻译、导出三处共用同一个组件。
    *
@@ -63,7 +64,7 @@
   $effect(() => {
     // 章节随影片保存：进入任一页面都把它读进来（换片后旧列表会被服务端清掉）。
     void app.media?.id;
-    void loadChapters();
+    untrack(() => void loadChapters());
   });
 
   $effect(() => {

@@ -114,3 +114,23 @@ export function clampMenuPoint(
     y: Math.max(margin, Math.min(clientY, viewport.height - height - margin)),
   };
 }
+
+/** 与 `time.ts::tcShort` 同格式（本模块保持零运行时导入，`node --test` 可直接加载）。 */
+function shortTc(sec: number): string {
+  const ms = Math.max(0, Math.round(sec * 1000));
+  const pad = (n: number, w = 2) => String(n).padStart(w, '0');
+  const m = Math.floor(ms / 60000);
+  const rest = ms - m * 60000;
+  return `${pad(m)}:${pad(Math.floor(rest / 1000))}.${pad(rest % 1000, 3)}`;
+}
+
+/** 波形字幕色条悬停提示（Stage 5）：`#N 起 → 止 · 文本摘要`。 */
+export function cueHoverTip(
+  cues: readonly Cue[],
+  block: { indices: number[]; start: number; end: number },
+): string {
+  const idx = block.indices[0] ?? -1;
+  const raw = (idx >= 0 ? cues[idx]?.text ?? '' : '').replace(/\s+/g, ' ').trim();
+  const text = raw.length > 16 ? `${raw.slice(0, 16)}…` : raw;
+  return `#${idx + 1} ${shortTc(block.start)} → ${shortTc(block.end)}${text ? ` · ${text}` : ''}`;
+}

@@ -13,7 +13,7 @@
   import Icon from './Icon.svelte';
   import TimelineQaList from './review/TimelineQaList.svelte';
   import HandoffList from './review/HandoffList.svelte';
-  import { MacButton, SegmentedControl, type SegmentOption } from './ui';
+  import { IconButton, MacButton, PopoverControl, SelectControl } from './ui';
 
   function popIn(_node: Element, { duration = 160 } = {}) {
     return {
@@ -45,7 +45,7 @@
   } from '../lib/secondOpinion.svelte';
   import { jobBusy } from '../lib/jobState';
   import { tcShort } from '../lib/time';
-  import { timelineQaIssues } from '../lib/timelineQa';
+  import { timelineQaCounts, timelineQaIssues, type TimelineQaKind } from '../lib/timelineQa';
   import { dismissedSetFor, mediaDismissKey } from '../lib/timelineQaDismiss.svelte';
   import { chapters } from '../lib/chapters.svelte';
   import {
@@ -55,9 +55,11 @@
     setQaSource,
     spanInChapter,
     syncQaViewMedia,
+    type HandoffFilter,
     type ListenFilter,
     type ListenGroup,
     type QaSource,
+    type TimelineFilter,
   } from '../lib/qaView.svelte';
   import { consumeHandoffOpenTrigger, handoff, refreshHandoff } from '../lib/handoff.svelte';
   import { untrack } from 'svelte';
@@ -302,40 +304,56 @@
     activeTrack && activeTrack.texts.length === app.cues.length ? activeTrack.texts : undefined,
   );
   const dismissedTimeline = $derived(dismissedSetFor(mediaKey));
-  const timelineCount = $derived(
+  const timelineAllIssues = $derived(
     timelineQaIssues(app.cues, {
       fps: app.media?.video_fps,
       translations: translationTexts,
       targetLang: app.trackLang,
-    }).filter((it) => !dismissedTimeline.has(it.id)).length,
+    }),
   );
+  const timelineActiveAll = $derived(timelineAllIssues.filter((it) => !dismissedTimeline.has(it.id)));
+  const timelineDismissedAll = $derived(timelineAllIssues.filter((it) => dismissedTimeline.has(it.id)));
+  const timelineCount = $derived(timelineActiveAll.length);
 
   const listenPendingTotal = $derived(detached ? 0 : Number(counts.pending ?? 0));
 
-  /** Q1=A：子页签顺序「人耳交接 | 时间轴 | 听写补漏」，优先高频验收并严格记忆用户选择。 */
-  const sourceOptions = $derived<SegmentOption[]>([
+  /**
+   * Q1=A：来源顺序「人耳交接 | 时间轴 | 听写补漏」，优先高频验收并严格记忆用户选择。
+   * Stage 5：三层 Tab 压成「单行筛选条 + 列表」——来源收进紧凑下拉，筛选项是同一行
+   * 横向可滚的 Chips，下面直接接列表，不再堆第二/第三行凹槽分段。
+   */
+  const sourceOptions = $derived<{ value: QaSource; label: string; count: number; title: string }[]>([
     {
       value: 'handoff',
       label: '人耳交接',
-      badge: handoff.pending || undefined,
-      badgeTone: handoff.pending ? 'warn' : undefined,
+      count: handoff.pending,
       title: '人耳交接：Agent 多轮重识仍未收敛，留给人耳兜底确认的时间段',
     },
     {
       value: 'timeline',
       label: '时间轴',
-      badge: timelineCount || undefined,
-      badgeTone: timelineCount ? 'warn' : undefined,
+      count: timelineCount,
       title: '时间轴体检：阅读速度（含译文）、单条超时、闪轴、碰撞与句内硬换行（实时计算）',
     },
     {
       value: 'listen',
       label: '听写补漏',
-      badge: listenPendingTotal || undefined,
-      badgeTone: listenPendingTotal ? 'danger' : undefined,
+      count: listenPendingTotal,
       title: '听写补漏：未覆盖空白与双引擎补漏队列（服务端落盘）',
     },
   ]);
+
+  const TIMELINE_FILTERS: {
+    key: Exclude<TimelineFilter, 'dismissed'>;
+    label: string;
+    kinds: TimelineQaKind[];
+  }[] = [
+    { key: 'all', label: '全部', kinds: ['cps', 'flash', 'ghost', 'overlap', 'gap', 'newline'] },
+    { key: 'read', label: '速度', kinds: ['cps'] },
+    { key: 'time', label: '长短', kinds: ['flash', 'ghost'] },
+    { key: 'collide', label: '碰撞', kinds: ['overlap', 'gap'] },
+    { key: 'newline', label: '换行', kinds: ['newline'] },
+  ];
 
   const byGroup = $derived<Record<string, number>>(counts.by_group ?? {});
   const groupOf = (item: any): string =>
@@ -343,12 +361,6 @@
 
   const chapterRanges = $derived(
     buildQaChapterRanges(chapters.marks ?? [], Number(app.media?.duration ?? 0)),
-  );
-  const listenChapterPills = $derived(
-    chapterRanges.map((ch) => ({
-      ...ch,
-      count: items.filter((it) => spanInChapter(Number(it.start), Number(it.end), ch)).length,
-    })),
   );
 
   $effect(() => {
@@ -362,6 +374,66 @@
       ? null
       : (chapterRanges.find((c) => c.id === qaView.chapterId) ?? null),
   );
+
+  const timelineActiveScoped = $derived(
+    activeChapter
+      ? timelineActiveAll.filter((it) => spanInChapter(it.start, it.end, activeChapter))
+      : timelineActiveAll,
+  );
+  const timelineDismissedScoped = $derived(
+    activeChapter
+      ? timelineDismissedAll.filter((it) => spanInChapter(it.start, it.end, activeChapter))
+      : timelineDismissedAll,
+  );
+  const timelineCounts = $derived(timelineQaCounts(timelineActiveScoped));
+  const timelineFilterChips = $derived(
+    TIMELINE_FILTERS.map((item) => ({
+      key: item.key,
+      label: item.label,
+      count: item.kinds.reduce((sum, kind) => sum + Number(timelineCounts[kind] ?? 0), 0),
+    })),
+  );
+
+  const handoffScoped = $derived.by(() => {
+    if (qaView.chapterId === 'all') return handoff.items;
+    const ch = chapterRanges.find((c) => c.id === qaView.chapterId);
+    if (!ch) return handoff.items;
+    return handoff.items.filter((it) =>
+      it.chapter_id ? it.chapter_id === ch.id : spanInChapter(Number(it.start), Number(it.end), ch),
+    );
+  });
+  const handoffPendingScoped = $derived(
+    handoffScoped.filter((it) => it.status === 'pending').length,
+  );
+  const handoffResolvedScoped = $derived(
+    handoffScoped.filter((it) => it.status === 'resolved').length,
+  );
+
+  /** 章节筛选弹层里的选项：按当前来源各自计数（全部 = 当前来源未按章节过滤的总数）。 */
+  const chapterFilterPills = $derived.by(() => {
+    if (!chapterRanges.length) return [];
+    return chapterRanges.map((ch) => {
+      let count = 0;
+      if (qaView.source === 'timeline') {
+        count = timelineActiveAll.filter((it) => spanInChapter(it.start, it.end, ch)).length;
+      } else if (qaView.source === 'handoff') {
+        count = handoff.items.filter((it) =>
+          it.chapter_id
+            ? it.chapter_id === ch.id
+            : spanInChapter(Number(it.start), Number(it.end), ch),
+        ).length;
+      } else {
+        count = items.filter((it) => spanInChapter(Number(it.start), Number(it.end), ch)).length;
+      }
+      return { ...ch, count };
+    });
+  });
+  const chapterTotal = $derived.by(() => {
+    if (qaView.source === 'timeline') return timelineActiveAll.length;
+    if (qaView.source === 'handoff') return handoff.total;
+    return items.length;
+  });
+  let chapterPopOpen = $state(false);
 
   const scopedListenItems = $derived(
     activeChapter
@@ -450,16 +522,6 @@
   const viewPending = $derived(
     groupItems.filter((item) => statusOf(item.id) === 'pending').length,
   );
-  const groupOptions = $derived<SegmentOption[]>([
-    { value: 'miss', label: '漏检', badge: missCount || undefined },
-    { value: 'low', label: '低置信', badge: lowCount || undefined },
-    { value: 'all', label: '全部' },
-  ]);
-  const filterOptions = $derived<SegmentOption[]>([
-    { value: 'pending', label: '待核', badge: viewPending || undefined },
-    { value: 'done', label: '已核' },
-    { value: 'all', label: '全部' },
-  ]);
 
   function locate(item: any) {
     setView('review');
@@ -633,53 +695,196 @@
       </header>
     {/if}
 
-    <div class="source-tabs-wrap" class:docked-bar={mode === 'docked'}>
-      <div class="source-seg-wrap">
-        <SegmentedControl
-          class="source-tabs"
-          options={sourceOptions}
-          value={qaView.source}
-          size="sm"
-          block
-          ariaLabel="质检来源"
-          onchange={(v) => switchSource(v as QaSource)}
-        />
-      </div>
-      {#if mode === 'docked'}
-        <div class="source-tools">
-          {#if qaView.source === 'handoff'}
-            <MacButton
-              variant="ghost"
-              size="sm"
-              icon
-              onclick={() => void refreshHandoff()}
-              title="刷新人耳交接队列"
-              ariaLabel="刷新人耳交接队列"
+    <!--
+      Stage 5：单行筛选条（来源下拉 + 横向 Chips + 章节筛选 + 工具），下面直接接列表。
+      原来「来源分段 / 章节胶囊 / 类型分段」三层导航占掉约 100px 垂直空间。
+    -->
+    <div class="qa-bar" class:floating-bar={mode === 'floating'}>
+      <SelectControl
+        class="qa-source"
+        selectClass="qa-source-sel"
+        size="sm"
+        value={qaView.source}
+        ariaLabel="质检来源"
+        title="切换质检来源"
+        onchange={(e) => switchSource(e.currentTarget.value as QaSource)}
+      >
+        {#each sourceOptions as opt (opt.value)}
+          <option value={opt.value} title={opt.title}>
+            {opt.label}{opt.count ? ` (${opt.count})` : ''}
+          </option>
+        {/each}
+      </SelectControl>
+
+      <div class="qa-chips" role="group" aria-label="筛选">
+        {#if qaView.source === 'timeline'}
+          {#each timelineFilterChips as chip (chip.key)}
+            <button
+              type="button"
+              class="qa-chip"
+              class:active={qaView.timelineFilter === chip.key}
+              aria-pressed={qaView.timelineFilter === chip.key}
+              onclick={() => {
+                qaView.timelineFilter = chip.key;
+              }}
+              title={`只看${chip.label}`}
             >
-              <Icon name="refresh" size={11} />
-            </MacButton>
-          {:else if qaView.source === 'listen'}
-            <MacButton
-              variant="ghost"
-              size="sm"
-              icon
-              onclick={() => refreshQa()}
-              title="刷新听写补漏队列"
-              ariaLabel="刷新听写补漏队列"
+              {chip.label}{#if chip.count}<span class="qc">{chip.count}</span>{/if}
+            </button>
+          {/each}
+          {#if timelineDismissedScoped.length > 0}
+            <button
+              type="button"
+              class="qa-chip dismissed-pill"
+              class:active={qaView.timelineFilter === 'dismissed'}
+              aria-pressed={qaView.timelineFilter === 'dismissed'}
+              onclick={() => {
+                qaView.timelineFilter =
+                  qaView.timelineFilter === 'dismissed' ? 'all' : 'dismissed';
+              }}
+              title="查看或恢复已忽略的时间轴提示"
             >
-              <Icon name="refresh" size={11} />
-            </MacButton>
+              已忽略 <span class="qc">{timelineDismissedScoped.length}</span>
+            </button>
           {/if}
-          <MacButton
-            variant="ghost"
-            size="sm"
-            icon
+        {:else if qaView.source === 'handoff'}
+          {#each [
+            { key: 'pending', label: '待核', count: handoffPendingScoped, title: '等待人耳听音确认的片段' },
+            { key: 'resolved', label: '已解决', count: handoffResolvedScoped, title: '已处理完成的片段' },
+            { key: 'all', label: '全部', count: handoffScoped.length, title: '查看全部交接记录' },
+          ] as chip (chip.key)}
+            <button
+              type="button"
+              class="qa-chip"
+              class:active={qaView.handoffFilter === chip.key}
+              aria-pressed={qaView.handoffFilter === chip.key}
+              onclick={() => {
+                qaView.handoffFilter = chip.key as HandoffFilter;
+              }}
+              title={chip.title}
+            >
+              {chip.label}{#if chip.count}<span class="qc">{chip.count}</span>{/if}
+            </button>
+          {/each}
+        {:else}
+          {#each [
+            { key: 'pending', label: '待核', count: viewPending },
+            { key: 'done', label: '已核', count: viewDone },
+            { key: 'all', label: '全部', count: viewTotal },
+          ] as chip (chip.key)}
+            <button
+              type="button"
+              class="qa-chip"
+              class:active={qaView.listenFilter === chip.key}
+              aria-pressed={qaView.listenFilter === chip.key}
+              onclick={() => {
+                qaView.listenFilter = chip.key as ListenFilter;
+              }}
+              title={`核对状态：${chip.label}`}
+            >
+              {chip.label}{#if chip.count}<span class="qc">{chip.count}</span>{/if}
+            </button>
+          {/each}
+          {#if hasLowGroup}
+            <span class="qa-div" aria-hidden="true"></span>
+            {#each [
+              { key: 'miss', label: '漏检', count: missCount },
+              { key: 'low', label: '低置信', count: lowCount },
+              { key: 'all', label: '全部', count: viewTotal },
+            ] as chip (chip.key)}
+              <button
+                type="button"
+                class="qa-chip"
+                class:active={effectiveGroup === chip.key}
+                aria-pressed={effectiveGroup === chip.key}
+                onclick={() => {
+                  qaView.listenGroup = chip.key as ListenGroup;
+                }}
+                title={`问题类型：${chip.label}`}
+              >
+                {chip.label}{#if chip.count}<span class="qc">{chip.count}</span>{/if}
+              </button>
+            {/each}
+          {/if}
+        {/if}
+      </div>
+
+      {#if chapterRanges.length > 0 && app.cues.length}
+        <PopoverControl
+          bind:open={chapterPopOpen}
+          align="right"
+          width={228}
+          panelClass="qa-chapter-pop"
+          ariaLabel="按章节筛选"
+        >
+          {#snippet trigger({ open: isOpen, toggle })}
+            <IconButton
+              class="qa-chapter-btn"
+              label="按章节筛选"
+              hint={qaView.chapterId === 'all'
+                ? '全部章节'
+                : (chapterRanges.find((c) => c.id === qaView.chapterId)?.title || '已选章节')}
+              active={isOpen || qaView.chapterId !== 'all'}
+              onclick={toggle}
+            >
+              <Icon name="filter" size={13} />
+            </IconButton>
+          {/snippet}
+          {#snippet children({ close })}
+            <div class="chapter-pills" role="group" aria-label="按章节筛选">
+              <button
+                type="button"
+                class="ch-pill"
+                class:active={qaView.chapterId === 'all'}
+                onclick={() => {
+                  setQaChapter('all');
+                  close();
+                }}
+              >
+                全部 ({chapterTotal})
+              </button>
+              {#each chapterFilterPills as ch (ch.id)}
+                <button
+                  type="button"
+                  class="ch-pill"
+                  class:active={qaView.chapterId === ch.id}
+                  onclick={() => {
+                    setQaChapter(ch.id);
+                    close();
+                  }}
+                  title={`${ch.title} (${ch.count})`}
+                >
+                  {ch.title} ({ch.count})
+                </button>
+              {/each}
+            </div>
+          {/snippet}
+        </PopoverControl>
+      {/if}
+
+      {#if mode === 'docked'}
+        <div class="qa-tools">
+          {#if qaView.source === 'handoff'}
+            <IconButton
+              class="qa-tool"
+              label="刷新人耳交接队列"
+              onclick={() => void refreshHandoff()}
+            >
+              <Icon name="refresh" size={11} />
+            </IconButton>
+          {:else if qaView.source === 'listen'}
+            <IconButton class="qa-tool" label="刷新听写补漏队列" onclick={() => refreshQa()}>
+              <Icon name="refresh" size={11} />
+            </IconButton>
+          {/if}
+          <IconButton
+            class="qa-tool"
+            label="弹出为浮窗"
+            hint="可拖到任意位置"
             onclick={() => setQaFloating(true)}
-            title="弹出为浮窗（可拖到任意位置）"
-            ariaLabel="弹出为浮窗"
           >
             <Icon name="export" size={11} />
-          </MacButton>
+          </IconButton>
         </div>
       {/if}
     </div>
@@ -688,74 +893,12 @@
       <div class="tqa-host"><TimelineQaList /></div>
     {:else if qaView.source === 'handoff'}
       <div class="tqa-host"><HandoffList /></div>
-    {:else if !detached && items.length}
-      {#if listenChapterPills.length > 0}
-        <div class="chapter-pills" role="group" aria-label="按章节筛选听写补漏">
-          <button
-            type="button"
-            class="ch-pill"
-            class:active={qaView.chapterId === 'all'}
-            onclick={() => setQaChapter('all')}
-          >
-            全部 ({items.length})
-          </button>
-          {#each listenChapterPills as ch (ch.id)}
-            <button
-              type="button"
-              class="ch-pill"
-              class:active={qaView.chapterId === ch.id}
-              onclick={() => setQaChapter(ch.id)}
-              title={`${ch.title} (${ch.count})`}
-            >
-              {ch.title} ({ch.count})
-            </button>
-          {/each}
-        </div>
-      {/if}
-
+    {:else if qaView.source === 'listen'}
+    {#if !detached && items.length}
       <div class="progress" aria-hidden="true">
         <i style="width:{viewTotal ? (viewDone / viewTotal) * 100 : 0}%"></i>
       </div>
-
-      <div class="filters">
-        {#if hasLowGroup}
-          <SegmentedControl
-            class="groups"
-            options={groupOptions}
-            value={qaView.listenGroup}
-            size="sm"
-            ariaLabel="问题类型"
-            onchange={(v) => {
-              qaView.listenGroup = v as ListenGroup;
-            }}
-          />
-        {/if}
-        <SegmentedControl
-          class="tabs"
-          options={filterOptions}
-          value={qaView.listenFilter}
-          size="sm"
-          ariaLabel="核对状态"
-          onchange={(v) => {
-            qaView.listenFilter = v as ListenFilter;
-          }}
-        />
-        {#if viewPending > 0}
-          <MacButton
-            variant="ghost"
-            size="sm"
-            icon
-            onclick={jumpNext}
-            title="定位到下一条待核"
-            ariaLabel="定位到下一条待核"
-          >
-            <Icon name="play" size={10} />
-          </MacButton>
-        {/if}
-      </div>
     {/if}
-
-    {#if qaView.source === 'listen'}
     <div class="qa-body">
       {#if detached}
         <div class="empty">
@@ -1015,68 +1158,138 @@
     user-select: none;
   }
 
-  .source-tabs-wrap {
+  /* Stage 5 单行筛选条：来源下拉 + 横向可滚 Chips + 章节筛选 + 工具图标。 */
+  .qa-bar {
     display: flex;
     align-items: center;
-    gap: var(--sp-1);
-    padding: 0 var(--sp-2) var(--sp-2);
+    gap: 6px;
+    padding: var(--sp-2) var(--sp-2) 6px var(--sp-3);
     flex: 0 0 auto;
     min-width: 0;
     max-width: 100%;
     overflow: hidden;
+    box-shadow: inset 0 -1px 0 var(--separator-soft);
   }
-  .source-tabs-wrap.docked-bar {
-    padding: var(--sp-2) var(--sp-2) 6px;
+  .qa-bar.floating-bar {
+    padding: var(--sp-1) var(--sp-2) 6px;
   }
-  .source-seg-wrap {
+  .qa-bar :global(.qa-source) {
+    flex: 0 0 auto;
+    max-width: 118px;
+  }
+  .qa-bar :global(.qa-source-sel) {
+    height: 24px;
+    font-size: 11.5px;
+    font-weight: 550;
+    padding: 0 var(--sp-6) 0 var(--sp-2);
+  }
+  .qa-chips {
     flex: 1 1 auto;
     min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+    padding: 1px 0;
+    mask-image: linear-gradient(to right, #000 calc(100% - 10px), transparent 100%);
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 10px), transparent 100%);
   }
-  .source-tools {
+  .qa-chips::-webkit-scrollbar {
+    display: none;
+  }
+  .qa-chip {
+    appearance: none;
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 24px;
+    padding: 0 var(--sp-2);
+    border: 1px solid transparent;
+    border-radius: var(--rad-pill);
+    background: var(--fill);
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--fs-label);
+    line-height: 16px;
+    font-weight: 500;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease),
+      border-color var(--dur-fast) var(--ease);
+  }
+  .qa-chip:hover {
+    background: var(--fill-strong);
+    color: var(--ink);
+  }
+  .qa-chip.active {
+    background: var(--accent-soft);
+    border-color: var(--accent-line);
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+  .qa-chip .qc {
+    font-family: var(--font-mono);
+    font-size: var(--fs-label);
+    font-variant-numeric: tabular-nums;
+    opacity: 0.72;
+  }
+  .qa-div {
+    flex: 0 0 1px;
+    width: 1px;
+    height: 14px;
+    background: var(--line);
+    margin: 0 1px;
+  }
+  .qa-bar :global(.qa-chapter-btn),
+  .qa-bar :global(.qa-tool) {
+    flex: 0 0 auto;
+    width: 24px;
+    height: 24px;
+  }
+  .qa-tools {
     display: inline-flex;
     align-items: center;
     gap: 2px;
     flex: 0 0 auto;
   }
-  .source-tabs-wrap :global(.ui-seg-item) {
-    padding: 0 var(--sp-1);
-    gap: 3px;
-    font-size: 11px;
-    min-width: 0;
-  }
   .chapter-pills {
     display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-1);
-    padding: 0 var(--sp-2) 6px;
-    flex: 0 0 auto;
+    flex-direction: column;
+    gap: 2px;
+    padding: 0;
+    min-width: 0;
   }
   .ch-pill {
     appearance: none;
-    border: 1px solid var(--line);
-    background: var(--fill);
+    border: 0;
+    background: transparent;
     color: var(--ink-2);
-    border-radius: var(--rad-sm);
-    padding: 2px 7px;
-    font-size: var(--fs-label);
-    line-height: 1.4;
+    border-radius: 4px;
+    padding: 0 var(--sp-2);
+    height: 26px;
+    font: inherit;
+    font-size: 12px;
+    line-height: 26px;
+    text-align: left;
     cursor: pointer;
     font-variant-numeric: tabular-nums;
-    max-width: 140px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease),
-      color var(--dur-fast) var(--ease);
+    transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
   }
   .ch-pill:hover {
-    border-color: var(--line-2);
+    background: var(--fill);
     color: var(--ink);
   }
   .ch-pill.active {
     background: var(--accent-soft);
-    border-color: var(--accent);
-    color: var(--accent);
+    color: var(--accent-text);
     font-weight: 600;
   }
   .tqa-host {
@@ -1181,21 +1394,6 @@
       var(--accent)
     );
     transition: width 260ms var(--ease);
-  }
-
-  .filters {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: var(--sp-1);
-    padding: 6px var(--sp-3) var(--sp-2);
-    flex: 0 0 auto;
-    box-shadow: inset 0 -1px 0 var(--separator-soft);
-  }
-  .filters :global(.ui-seg-item) {
-    padding: 0 7px;
-    font-size: 11.5px;
   }
 
   .qa-body {
@@ -1526,12 +1724,6 @@
     }
     .empty {
       padding: 18px 14px;
-    }
-    .filters {
-      flex-wrap: wrap;
-    }
-    .tabs {
-      margin-left: auto;
     }
   }
 </style>

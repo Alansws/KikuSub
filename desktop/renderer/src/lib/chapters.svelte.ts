@@ -152,6 +152,9 @@ function syncExporterClip(marks: readonly ChapterMark[], matchedId = ''): void {
     const segments = clip.segments.map((seg) =>
       seg.chapterId === matchedId && title ? { ...seg, label: title } : seg,
     );
+    // 只有标题真的变了才静默同步：无条件写 exporter.clip 会触发导出页 / 同步副作用，
+    // 在「设为范围」+ 章节重排的链路上曾把前端打进刷新循环（2026-12-16 Stage 5 实测）。
+    if (segments.every((seg, i) => seg.label === clip.segments![i].label)) return;
     syncExportClipSilent({ ...clip, segments });
     return;
   }

@@ -13,6 +13,7 @@
    *    手写 `position: absolute` 会被祖先的 `overflow` 裁掉
    *    （`desktop/test/popover-portal-guard.test.cjs` 拦这条）。
    */
+  import Icon from '../Icon.svelte';
   import { MacButton, PopoverControl } from '../ui';
   import { PRESETS, rateToSlider, sliderToRate, speedLabel } from '../../lib/playbackRate';
   import { setRate, transport } from '../../lib/transport.svelte';
@@ -39,12 +40,12 @@
         class="mini-text tp-rate"
         active={open}
         onclick={toggle}
-        title="倍速（点开连续调节）"
+        title="播放倍速（点开连续调节；不是波形缩放）"
         ariaLabel="播放倍速"
         ariaHaspopup="dialog"
         ariaExpanded={open}
       >
-        {label}
+        <Icon name="gauge" size={11} /><span class="tp-rate-val">{label}</span>
       </MacButton>
     {/snippet}
 
@@ -95,9 +96,10 @@
     flex: 0 0 auto;
   }
   .rate-control :global(.tp-rate) {
-    height: 18px;
-    min-width: 34px;
-    padding: 0 var(--sp-1);
+    height: 22px;
+    min-width: 42px;
+    padding: 0 6px;
+    gap: var(--sp-1);
     color: var(--accent-text);
     font-size: 11px;
     font-variant-numeric: tabular-nums;

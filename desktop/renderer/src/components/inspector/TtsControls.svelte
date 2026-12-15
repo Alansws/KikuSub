@@ -24,6 +24,7 @@
     app,
     cloneEngineReady,
     setTtsSpeed,
+    previewRange,
     setTtsVoiceId,
     speakCue,
     stopTts,
@@ -94,42 +95,37 @@
 
 <PopoverControl
   bind:open={popOpen}
-  align="right"
+  align="left"
   width={248}
   panelClass="tts-pop"
-  ariaLabel="朗读音色与语速"
+  ariaLabel="试听与朗读选项"
 >
   {#snippet trigger({ open: isOpen, toggle })}
-    <div class="tts-split">
+    <!-- Stage 5：`试听 ▾` 合并 Split Button。主按钮试听原声；▾ 弹层锚定在试听下方（左对齐）
+         且宽度 248 落在 368px 检查器列内，不再跨栏压住舞台/走带。 -->
+    <div class="tts-split listen-split">
       <MacButton
         variant="secondary"
         size="sm"
-        icon
-        active={playingThis}
-        class="tts-listen {playingThis ? 'playing' : ''}"
-        onclick={() => speakCue(index)}
-        disabled={!cue || blocked}
-        title={playTitle}
-        ariaLabel={playingThis ? '停止朗读' : '朗读当前句'}
+        class="listen-orig"
+        onclick={() => {
+          popOpen = false;
+          if (cue) previewRange(cue.start, cue.end);
+        }}
+        title="试听这一句的原声（右侧 ▾ 选择 TTS 朗读与音色）"
       >
-        {#if loadingThis}
-          <span class="spin"></span>
-        {:else if playingThis}
-          <Icon name="stop" size={10} />
-        {:else}
-          <Icon name="speaker" size={12} />
-        {/if}
+        <Icon name="play" size={11} /><span>试听</span>
       </MacButton>
       <MacButton
-        variant="ghost"
+        variant="secondary"
         size="sm"
         icon
         active={isOpen}
         class="tts-more {isOpen ? 'on' : ''}"
         onclick={toggle}
         ariaExpanded={isOpen}
-        title="切换朗读音色、语速或管理克隆音色"
-        ariaLabel="朗读音色与语速"
+        title="TTS 朗读当前句 / 切换音色与语速"
+        ariaLabel="朗读选项"
       >
         <Icon name="chevron-down" size={10} />
       </MacButton>
@@ -142,6 +138,24 @@
       <span class="tts-pop-title">{voiceLabel}</span>
       <span class="tts-pop-engine">{engineLabel}</span>
     </div>
+
+    <MacButton
+      variant="secondary"
+      size="sm"
+      class="tts-listen {playingThis ? 'playing' : ''}"
+      onclick={() => speakCue(index)}
+      disabled={!cue || blocked}
+      title={playTitle}
+      ariaLabel={playingThis ? '停止朗读' : '朗读当前句'}
+    >
+      {#if loadingThis}
+        <span class="spin"></span><span>生成中…</span>
+      {:else if playingThis}
+        <Icon name="stop" size={10} /><span>停止朗读</span>
+      {:else}
+        <Icon name="speaker" size={12} /><span>朗读当前句</span>
+      {/if}
+    </MacButton>
 
     <label class="tts-pop-field">
       <span>音色</span>
@@ -214,19 +228,43 @@
 />
 
 <style>
+  /* Split Button：两段贴合（中间一条发丝线），整体圆角。 */
   .tts-split {
     display: inline-flex;
     align-items: center;
-    gap: 2px;
+    gap: 0;
   }
-  .tts-split :global(.tts-listen.playing) {
+  .tts-split :global(.listen-orig) {
+    height: 26px;
+    padding: 0 var(--sp-2);
+    gap: var(--sp-1);
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+    border-right-width: 0;
+    white-space: nowrap;
+  }
+  .tts-split :global(.tts-more) {
+    width: 22px;
+    height: 26px;
+    padding: 0;
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+    color: var(--ink-2);
+  }
+  /* 弹层里的主朗读动作：整行宽、左对齐图标 + 文案。 */
+  :global(.tts-pop .tts-listen) {
+    width: 100%;
+    height: 28px;
+    margin-bottom: var(--sp-2);
+    justify-content: flex-start;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 550;
+  }
+  :global(.tts-pop .tts-listen.playing) {
     border-color: var(--accent-line);
     background: var(--accent-soft);
     color: var(--accent-text);
-  }
-  .tts-split :global(.tts-more) {
-    width: 20px;
-    padding: 0;
   }
 
   /* 弹层本体（.tts-pop）的外框、阴影、z-index 由 `PopoverControl` 统一给，

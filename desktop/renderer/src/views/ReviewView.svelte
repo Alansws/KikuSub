@@ -98,6 +98,7 @@
     captionLinesAt,
     clampMenuPoint,
     cueDisplayText,
+    cueHoverTip,
     cueIndexAtTimeExclusive,
   } from '../lib/reviewCues';
   import { collectSnapTargets, snapCueTimes, snapThreshold } from '../lib/cueSnap';
@@ -185,10 +186,7 @@
   const duration = $derived(app.media?.duration ?? 0);
   let viewStart = $state(0);
   let viewSpan = $state(60);
-  /**
-   * `<video>` 的元数据是否就绪。历史现场的播放头必须等到这一刻再 seek：
-   * 早于 loadedmetadata 写 currentTime 会被浏览器丢掉，用户看到的是「没恢复」。
-   */
+  /** `<video>` 元数据就绪后才 seek 历史播放头（早于 loadedmetadata 写 currentTime 会被丢掉）。 */
   let videoMetaReady = $state(false);
   /** 已经为哪部影片恢复过现场（每次换片只恢复一次）。 */
   let restoreDoneFor = '';
@@ -198,11 +196,7 @@
   let preFitView = $state<{ start: number; span: number } | null>(null);
   /** 拖字幕块时命中的参考线；松开 / 取消即清空。 */
   let snapGuide = $state<number | null>(null);
-  /**
-   * 跟随是「用户偏好」，不是临时状态：
-   * 只由用户点按钮改变，并持久化。缩放/平移波形、单击跳转、点字幕行、
-   * 点底部字幕块都不许把它悄悄关掉（这些都被用户报成 bug）。
-   */
+  /** 跟随是持久化用户偏好：只由按钮改变，缩放 / 平移 / 跳转 / 点行都不许悄悄关掉它。 */
   let follow = $state(localStorage.getItem('kikusub.follow') !== '0');
   let selection = $state<{ start: number; end: number } | null>(null);
 
@@ -987,10 +981,16 @@
       const block = cueBlockAtX(app.cues, pt.x, xOf);
       if (!block) {
         if (hoverKey) hoverKey = '';
+        cueTip = null;
         waveCursor = 'crosshair';
         return;
       }
       if (hoverKey !== block.key) hoverKey = block.key;
+      const midX = (xOf(block.start) + xOf(block.end)) / 2;
+      cueTip = {
+        x: Math.max(72, Math.min(Math.max(72, waveW - 72), midX)),
+        label: cueHoverTip(app.cues, block),
+      };
       const pixelWidth = Math.abs(xOf(block.end) - xOf(block.start));
       const onEdge =
         pixelWidth >= EDGE * 3 &&
@@ -1000,6 +1000,7 @@
       return;
     }
     if (hoverKey) hoverKey = '';
+    if (dragMode === 'none') cueTip = null;
     waveCursor = 'crosshair';
   }
 
@@ -1574,7 +1575,6 @@
     onZoomAt={zoomAt}
     onZoomSlider={zoomSliderInput}
     onFit={fit}
-    onFocusPlayhead={focusPlayhead}
     onToggleFollow={toggleFollow}
     onDelete={deleteSelectedNow}
     onTranscribe={transcribeSelection}
@@ -1612,6 +1612,7 @@
       onpointerleave={(e) => {
         if (dragMode === 'none') {
           hoverKey = '';
+          cueTip = null;
           waveCursor = 'crosshair';
         }
       }}

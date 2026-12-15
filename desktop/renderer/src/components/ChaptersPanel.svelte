@@ -12,7 +12,7 @@
    *    点击「人耳 N」直跳人耳交接并预选该章。
    */
   import Icon from './Icon.svelte';
-  import { MacButton } from './ui';
+  import { IconButton, MacButton, PopoverControl } from './ui';
   import type { ChapterGap, ChapterMark } from '../lib/api';
   import {
     addChapterByTimes,
@@ -33,12 +33,8 @@
     useChapterAsTranscribe,
   } from '../lib/chapters.svelte';
   import { pendingEdge, readyError, span as draftSpan } from '../lib/chapterDraft';
-  import {
-    clipCaption,
-    formatClock,
-    isFullClip,
-    scopeForChapter,
-  } from '../lib/clipRange';
+  import { clipCaption, formatClock, isFullClip } from '../lib/clipRange';
+  import { scopeForChapterSelection } from '../lib/exportSegments';
   import { openHandoffPanel } from '../lib/handoff.svelte';
   import { openQaPanel } from '../lib/qaView.svelte';
   import { app, exporter, play, refreshQa, setExportClip, toast } from '../lib/store.svelte';
@@ -47,6 +43,9 @@
   let title = $state('');
   /** 草稿态专用的时刻点标题（与 `title` / `draft.title` 三者互不影响）。 */
   let pointTitle = $state('');
+  /** Stage 5：创建区默认折叠，页头只留「＋ 新建章节」+ 次级下拉（⋯）。 */
+  let composeOpen = $state(false);
+  let moreOpen = $state(false);
   let manualOpen = $state(false);
   let manualStart = $state('');
   let manualEnd = $state('');
@@ -131,6 +130,7 @@
   function submitNew() {
     const text = title.trim();
     title = '';
+    composeOpen = false;
     if (hasSelection && chapters.selection) {
       void addRangeChapter(chapters.selection, text);
     } else {
@@ -148,12 +148,14 @@
   function startIoDraft() {
     const text = title.trim();
     title = '';
+    composeOpen = false;
     startFreeChapterDraft(text);
   }
 
   function addPoint() {
     const text = title.trim();
     title = '';
+    composeOpen = false;
     void addPointAtPlayhead(text);
   }
 
@@ -172,17 +174,30 @@
   function addRange() {
     const text = title.trim();
     title = '';
+    composeOpen = false;
     void addRangeChapter(chapters.selection, text);
   }
 
   function toggleManual() {
     manualOpen = !manualOpen;
     manualError = '';
+    if (manualOpen) composeOpen = true;
     if (manualOpen && !manualStart && !manualEnd) {
       manualStart = formatClock(play.time);
       const endDefault = play.duration > play.time + 30 ? play.time + 60 : play.duration || play.time + 60;
       manualEnd = formatClock(Math.min(endDefault, play.duration || endDefault));
     }
+  }
+
+  function openManual() {
+    moreOpen = false;
+    if (!manualOpen) toggleManual();
+    else composeOpen = true;
+  }
+
+  function fromMenu(action: () => void) {
+    moreOpen = false;
+    action();
   }
 
   async function submitManual() {
@@ -208,6 +223,7 @@
       manualStart = '';
       manualEnd = '';
       manualOpen = false;
+      composeOpen = false;
     }
   }
 
@@ -252,13 +268,10 @@
   /** 把区间章节设为「处理范围」：润色、翻译、导出三处共用这一份。 */
   function useAsClip(mark: ChapterMark) {
     if (mark.end === null) return;
-    const scope = scopeForChapter({
-      id: mark.id,
-      title: mark.title || '未命名章节',
-      start: mark.start,
-      end: mark.end,
-      label: mark.title,
-    });
+    // Stage 4C 起导出 / 处理范围走 segments 模型：单章也要包成一段，
+    // 这样 ExportScopePopover 能显示章节名并按该章 coverage 计句数（2 条），
+    // 重命名 / 重排后标题自动同步。
+    const scope = scopeForChapterSelection([mark], [mark.id]);
     setExportClip(scope);
     toast(`处理范围已设为 ${clipCaption(scope)}（润色 / 翻译 / 导出通用）`);
   }
@@ -280,18 +293,141 @@
         {/if}
       </span>
     </div>
-    {#if rangeMarks.length >= 2}
+    <div class="head-acts">
       <MacButton
-        variant="ghost"
+        variant={composeOpen ? 'secondary' : 'primary'}
         size="sm"
-        class="renum-head-btn"
-        disabled={chapters.saving}
-        onclick={() => void renumberChapters(true)}
-        title="按时间升序重新编排自动模板编号（保留自定义章节名，⌘Z 可撤回）"
+        class="new-chapter-btn"
+        active={composeOpen}
+        ariaExpanded={composeOpen}
+        onclick={() => {
+          composeOpen = !composeOpen;
+          if (!composeOpen) manualOpen = false;
+        }}
+        title="展开新建区：输入标题后按 Enter 创建，或从右侧 ⋯ 选择选区新建 / 标起止 / 手填起止"
       >
-        <Icon name="refresh" size={10} /> 重排编号
+        <Icon name="plus" size={11} /> 新建章节
       </MacButton>
-    {/if}
+      <PopoverControl
+        bind:open={moreOpen}
+        align="right"
+        width={228}
+        variant="menu"
+        panelClass="chapter-menu"
+        ariaLabel="更多章节操作"
+        onclose={() => (moreOpen = false)}
+      >
+        {#snippet trigger({ open: isOpen, toggle })}
+          <IconButton
+            class="chapter-more"
+            label="更多章节操作"
+            hint="选区新建 / 标起止 / 时刻点 / 重排"
+            active={isOpen}
+            ariaExpanded={isOpen}
+            onclick={toggle}
+          >
+            <Icon name="more" size={13} />
+          </IconButton>
+        {/snippet}
+        {#snippet children()}
+          <div class="chapter-menu-inner" role="menu" aria-label="更多章节操作">
+            <button
+              type="button"
+              class="cm-item"
+              role="menuitem"
+              disabled={chapters.saving || !hasSelection}
+              onclick={() => fromMenu(addRange)}
+              title={hasSelection
+                ? '把当前波形选区直接建为区间章节'
+                : '先在波形上框选一段（或先播放并拖选）'}
+            >
+              <Icon name="range" size={12} />
+              <span class="cm-label">用选区新建</span>
+              <span class="cm-sub">{hasSelection ? '当前选区' : '未框选'}</span>
+            </button>
+            <button
+              type="button"
+              class="cm-item"
+              role="menuitem"
+              disabled={chapters.saving}
+              onclick={() => fromMenu(startIoDraft)}
+              title="以当前播放头为入点启动标起止草稿（快捷键 I / O）"
+            >
+              <Icon name="flag" size={12} />
+              <span class="cm-label">标起止新建</span>
+              <span class="cm-sub">I / O</span>
+            </button>
+            <button
+              type="button"
+              class="cm-item"
+              role="menuitem"
+              disabled={chapters.saving}
+              onclick={openManual}
+              title="直接输入起止时间新建章节"
+            >
+              <Icon name="pencil" size={12} />
+              <span class="cm-label">手填起止</span>
+            </button>
+            <div class="cm-sep" role="separator"></div>
+            <button
+              type="button"
+              class="cm-item"
+              role="menuitem"
+              disabled={chapters.saving}
+              onclick={() => fromMenu(addPoint)}
+              title="在当前播放头插入一个关键时刻点（快捷键 M）"
+            >
+              <Icon name="flag" size={12} />
+              <span class="cm-label">插入时刻点</span>
+              <span class="cm-sub">M</span>
+            </button>
+            {#if splittableAtPlayhead}
+              <button
+                type="button"
+                class="cm-item"
+                role="menuitem"
+                disabled={chapters.saving}
+                onclick={() => fromMenu(() => void splitChapterAtPlayhead(splittableAtPlayhead.id))}
+                title={`在 ${tcShort(play.time)} 将「${splittableAtPlayhead.title}」一分为二`}
+              >
+                <Icon name="split" size={12} />
+                <span class="cm-label">拆分「{splittableAtPlayhead.title}」</span>
+              </button>
+            {/if}
+            {#if rangeMarks.length >= 2}
+              <button
+                type="button"
+                class="cm-item"
+                role="menuitem"
+                disabled={chapters.saving}
+                onclick={() => fromMenu(() => void renumberChapters(true))}
+                title="按时间升序重新编排自动模板编号（保留自定义章节名，⌘Z 可撤回）"
+              >
+                <Icon name="refresh" size={12} />
+                <span class="cm-label">重排编号</span>
+              </button>
+            {/if}
+            {#if suggestedGap && !draft}
+              <div class="cm-sep" role="separator"></div>
+              <button
+                type="button"
+                class="cm-item"
+                role="menuitem"
+                disabled={chapters.saving}
+                onclick={() => fromMenu(() => addChapterFromGap(suggestedGap))}
+                title={`将未划章空白段 ${formatClock(suggestedGap.start)} → ${formatClock(
+                  suggestedGap.end,
+                )}（${compactDur(suggestedGap.duration)}）填入新建草稿，可微调后保存`}
+              >
+                <Icon name="plus" size={12} />
+                <span class="cm-label">补建空白段章节</span>
+                <span class="cm-sub">{compactDur(suggestedGap.duration)}</span>
+              </button>
+            {/if}
+          </div>
+        {/snippet}
+      </PopoverControl>
+    </div>
   </header>
 
   {#if chapters.outOfOrderNumbers}
@@ -368,19 +504,19 @@
           variant="secondary"
           size="sm"
           disabled={Boolean(isAnchoredDraft && draftPending && draftPending !== 'start')}
-          title="把当前播放头设为入点（I）"
+          title="把当前播放头设为入点（快捷键 I）"
           onclick={() => setChapterDraftEdge('start', play.time)}
         >
-          设为入点 <kbd>I</kbd>
+          设为入点
         </MacButton>
         <MacButton
           variant="secondary"
           size="sm"
           disabled={Boolean(isAnchoredDraft && draftPending && draftPending !== 'end')}
-          title="把当前播放头设为出点（O）"
+          title="把当前播放头设为出点（快捷键 O）"
           onclick={() => setChapterDraftEdge('end', play.time)}
         >
-          设为出点 <kbd>O</kbd>
+          设为出点
         </MacButton>
         <MacButton
           variant="primary"
@@ -420,13 +556,13 @@
           size="sm"
           disabled={chapters.saving}
           onclick={addPointFromDraft}
-          title="在播放头插一个时刻点，草稿保持不动"
+          title="在播放头插一个时刻点（快捷键 M），草稿保持不动"
         >
-          <Icon name="flag" size={10} /> 插时刻点 <kbd>M</kbd>
+          <Icon name="flag" size={10} /> 插时刻点
         </MacButton>
       </div>
     </div>
-  {:else}
+  {:else if composeOpen}
     <div class="compose">
       <input
         class="ch-title"
@@ -443,9 +579,9 @@
           size="sm"
           onclick={startIoDraft}
           disabled={chapters.saving}
-          title="以当前播放头为入点启动 I/O 选章草稿（也可随时在核对台直接按 I / O）"
+          title="以当前播放头为入点启动标起止草稿（快捷键 I / O，也可随时在核对台直接按）"
         >
-          <Icon name="range" size={10} /> 标起止 <kbd>I</kbd><kbd>O</kbd>
+          <Icon name="range" size={10} /> 标起止
         </MacButton>
         <MacButton
           variant={hasSelection ? 'primary' : 'secondary'}
@@ -530,10 +666,10 @@
             <p class="err">{manualError}</p>
           {/if}
           <div class="manual-actions">
-            <MacButton variant="primary" size="sm" onclick={() => void submitManual()} disabled={chapters.saving}>
+            <MacButton variant="secondary" size="sm" onclick={() => void submitManual()} disabled={chapters.saving}>
               新建章节
             </MacButton>
-            <MacButton variant="ghost" size="sm" onclick={() => (manualOpen = false)}>
+            <MacButton variant="secondary" size="sm" onclick={() => (manualOpen = false)}>
               收起
             </MacButton>
           </div>
@@ -546,9 +682,9 @@
           class="sub-link"
           onclick={addPoint}
           disabled={chapters.saving}
-          title="在当前播放头插入一个关键时刻点"
+          title="在当前播放头插入一个关键时刻点（快捷键 M）"
         >
-          <Icon name="flag" size={10} /> + 时刻点 <kbd>M</kbd>
+          <Icon name="flag" size={10} /> + 时刻点
         </button>
         {#if splittableAtPlayhead}
           <button
@@ -565,35 +701,13 @@
     </div>
   {/if}
 
-  {#if suggestedGap && !draft}
-    <div class="gap-strip">
-      <div class="gap-info">
-        <span class="gap-label">未划章空白段</span>
-        <span class="gap-tc">
-          {formatClock(suggestedGap.start)} → {formatClock(suggestedGap.end)} · {compactDur(
-            suggestedGap.duration,
-          )}
-        </span>
-      </div>
-      <MacButton
-        variant="secondary"
-        size="sm"
-        class="gap-btn"
-        onclick={() => addChapterFromGap(suggestedGap)}
-        title="将此空白段填入新建草稿，可微调后保存"
-      >
-        补建空白段章节
-      </MacButton>
-    </div>
-  {/if}
-
   {#if chapters.error}
     <p class="err">{chapters.error}</p>
   {/if}
 
   {#if !orderedMarks.length && !draft}
     <p class="chapter-empty">
-      还没有章节：核对台随时按 <kbd>I</kbd> 设入点、移到结尾按 <kbd>O</kbd> 设出点，再按 <kbd>Enter</kbd> 即可快速建章。
+      还没有章节：点「＋ 新建章节」输入标题即可创建，或在核对台按 I 设入点、移到结尾按 O 设出点，再按 Enter 快速建章。
     </p>
   {:else if rangeMarks.length || pointMarks.length}
     {#if rangeMarks.length}
@@ -772,7 +886,7 @@
       </ul>
     {:else}
       <p class="chapter-empty">
-        还没有区间章节：按 <kbd>I</kbd> / <kbd>O</kbd> 标起止新建。下面的时刻点是独立书签，不会自动变成章节。
+        还没有区间章节：按 I / O 标起止新建，或从「＋ 新建章节」旁的下拉选择选区新建。下面的时刻点是独立书签，不会自动变成章节。
       </p>
     {/if}
 
@@ -878,6 +992,71 @@
     align-items: baseline;
     gap: 6px;
     min-width: 0;
+  }
+
+  .head-acts {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    flex: 0 0 auto;
+  }
+  .chapters-panel :global(.new-chapter-btn) {
+    height: 24px;
+    padding: 0 var(--sp-2);
+    gap: var(--sp-1);
+    font-size: 11.5px;
+  }
+  .chapters-panel :global(.chapter-more) {
+    width: 24px;
+    height: 24px;
+    font-size: 14px;
+  }
+  .chapter-menu-inner {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+  }
+  .cm-item {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: 12px;
+    width: 100%;
+    height: 28px;
+    padding: 0 var(--sp-2);
+    border-radius: 4px;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    text-align: left;
+    cursor: default;
+  }
+  .cm-item:hover:not(:disabled) {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
+  .cm-item:disabled {
+    opacity: 0.42;
+  }
+  .cm-label {
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .cm-sub {
+    flex: 0 0 auto;
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .cm-sep {
+    height: 1px;
+    margin: var(--sp-1) 6px;
+    background: var(--line-2);
   }
 
   .panel-head b {

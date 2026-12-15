@@ -404,9 +404,10 @@
       void (kind === 'undo' ? undoLexicon() : redoLexicon());
       return;
     }
-    if (kind === 'undo') undo();
-    else redo();
-    void loadChapters(true);
+    // 章节标记与字幕共用服务端同一条历史：必须等撤回 / 重做回包后再重读章节，
+    // 否则 loadChapters 可能抢在 undo 落库前拿到旧标题（2026-12-16 Stage 5 实测竞态）。
+    const step = kind === 'undo' ? undo() : redo();
+    void step.then(() => loadChapters(true));
   }
 
   // ---------------- 菜单 ----------------
