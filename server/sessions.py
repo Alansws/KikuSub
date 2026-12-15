@@ -1540,7 +1540,8 @@ class Session:
         才是「一次操作 = 一步 ⌘Z」。
         """
         with self.lock:
-            self.ensure_baseline()
+            # 在写入新章节前固定起始状态：否则首次编辑时基线会记成新值，⌘Z 退不回原状。
+            self._ensure_baseline()
 
             def as_mark(item):
                 if isinstance(item, ChapterMark):
