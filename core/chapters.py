@@ -1,22 +1,24 @@
 """章节 / 时刻点标记：数据结构、归一化、持久化与 FFMETADATA 生成。
 
-## 两种形态
+## 两种形态（互不切分、互不充数，2026-12-15 解耦）
 
-- **场景区间**（`end` 有值）：`00:00 → 23:30 场景1`；
-- **关键时刻点**（`end` 为 None）：`23:30 倒计时开始`、`25:10 发射点`。
+- **章节**（`end` 有值）：`00:00 → 23:30 场景1`，会写入导出容器、参与覆盖率与章节检索；
+- **时刻点**（`end` 为 None）：`23:30 倒计时开始`、`25:10 发射点`，只是独立的书签。
 
-时刻点在写进容器前必须变成区间：结束时间取**下一个标记的起点或片尾**。播放器
-（IINA / QuickTime / VLC）只认「有起点和终点的章节列表」，把时刻点原样丢进去
-会被直接忽略，用户点了也跳不过去。
+时刻点**不是章节**：它不会把章节切碎、不会虚增章节数、不会进入导出容器，
+也不会被 `find_chapter()` / `chapter_for_interval()` 命中。唯一例外是「全表只有
+时刻点、没有任何区间章节」的兼容场景（旧文件 / 只打了点的影片）：`layout_chapters()`
+在区间数为 0 时回退为把时刻点按其起点衔接到下一标记或片尾，避免播放器里一个章节都读不到。
 
 ## 归一化规则
 
 1. 按 `start` 升序（稳定排序，同一时刻保留输入顺序）；
 2. `start` 夹进 `[0, duration]`，`end` 夹进 `[start, duration]`；
-3. 区间不超过下一个标记的起点（防重叠：后一个标记一旦开始，前一个必须结束）；
-4. 归一化后长度 < 1ms 的条目丢弃（重复起点 / 片尾之后的标记），
+3. 区间不超过下一个**区间章节**的起点（防重叠：后一个章节一旦开始，前一个必须结束；
+   章节内部或章节之间的时刻点不会截断章节）；
+4. 归一化后长度 < 1ms 的区间丢弃（重复起点 / 片尾之后的标记），
    `FFMETADATA1` 不允许空章节；
-5. 最后一个标记的终点 = 片尾（`duration`），没有片长信息时用起点 + 1 秒兜底。
+5. 最后一个章节的终点 = 片尾（`duration`），没有片长信息时用起点 + 1 秒兜底。
 
 **这里不写「必须从 0 开始」**：用户把第一个标记放在 23:30 是合法的，0–23:30
 本来就没有章节。播放器会把它显示成第一个可跳转点。
@@ -232,20 +234,37 @@ def layout_chapters(
     duration: float = 0.0,
     *,
     pad_start: bool = True,
+    include_points: bool | None = None,
 ) -> list[Chapter]:
-    """归一化 + 衔接：时刻点结束于下一个标记起点（或片尾），区间不重叠。
+    """归一化 + 布局：**只布局区间章节（`end is not None`）**，时刻点不参与切分。
 
     返回的列表已经满足 ffmetadata 的要求：按时间升序、每段
     `0 <= start < end`、段与段不重叠。
 
-    ``pad_start``（默认开）在第一个标记晚于 0 时补一个「开场」章节。原因不是
+    ``include_points``：
+    - ``None``（默认）：仅当全表**没有任何区间章节**时，回退为把时刻点按
+      「起点 → 下一个标记起点 / 片尾」布局，兼容旧文件 / 只打点的影片；
+    - ``True``：显式把时刻点也按旧规则布局（调用方明确要兼容时用）；
+    - ``False``：只布局区间章节，没有区间章节就返回空表。
+
+    ``pad_start``（默认开）在第一个章节晚于 0 时补一个「开场」章节。原因不是
     审美：**MP4 的章节是一条文本轨，ffmpeg 会把首章强制拉回 0**——不补的话
-    「12s 的时刻点」在 MP4 里会变成从 0s 开始的章节，用户点它跳到片头而不是
+    「12s 的章节」在 MP4 里会变成从 0s 开始的章节，用户点它跳到片头而不是
     12s。补一段 0→首个起点既保住真实起点，也让 MKV / MP4 的章节表一致。
     传 ``pad_start=False`` 可得到「忠实于标记」的布局（测试与 API 预览各取所需）。
     """
     d = max(0.0, _safe_float(duration))
-    ordered = normalize_marks(marks, d)
+    normalized = normalize_marks(marks, d)
+    ranges = [mark for mark in normalized if mark.end is not None]
+    if include_points is True:
+        ordered = normalized
+    elif ranges:
+        ordered = ranges
+    elif include_points is False:
+        return []
+    else:
+        # 没有区间章节时的兼容回退：仅当 include_points 为 None 才走到这里
+        ordered = normalized
     chapters: list[Chapter] = []
     last_end = 0.0
     for index, mark in enumerate(ordered):
@@ -261,7 +280,7 @@ def layout_chapters(
         if next_start is None:
             next_start = d if d > 0 else start + 1.0
         end = mark.end if mark.end is not None else next_start
-        # 防重叠：后一个标记开始之前必须结束
+        # 防重叠：后一个章节开始之前必须结束
         end = min(end, next_start)
         # 结束时间在最后一条之后：跟片尾对齐（没有片长也不越过下一个起点）
         if index == len(ordered) - 1 and d > 0:
@@ -347,15 +366,18 @@ def effective_mark_end(
 def find_chapter(
     marks: Iterable[ChapterMark], query: str, duration: float = 0.0
 ) -> dict:
-    """按章节 ID 或标题解析章节区间，附带可读时间码。"""
+    """按章节 ID 或标题解析**区间章节**的区间，附带可读时间码。
+
+    时刻点（`end is None`）不是章节，不参与匹配。
+    """
     raw = str(query or "").strip()
     if raw.startswith("ch:"):
         raw = raw[3:].strip()
     if not raw:
         raise ValueError("章节名或 ID 不能为空")
-    ordered = normalize_marks(marks, duration)
+    ordered = [mark for mark in normalize_marks(marks, duration) if mark.end is not None]
     if not ordered:
-        raise ValueError("当前影片还没有章节标记")
+        raise ValueError("当前影片还没有区间章节（时刻点不是章节）")
 
     q_low = raw.casefold()
     matched_idx: int | None = None
@@ -415,8 +437,11 @@ def chapter_for_interval(
     end: float,
     duration: float = 0.0,
 ) -> dict | None:
-    """找出与给定时间区间最匹配的章节（优先中点命中，其次最大重叠）。"""
-    ordered = normalize_marks(marks, duration)
+    """找出与给定时间区间最匹配的**区间章节**（优先中点命中，其次最大重叠）。
+
+    时刻点不是章节，不参与匹配，也不会被当作「到片尾的区间」。
+    """
+    ordered = [mark for mark in normalize_marks(marks, duration) if mark.end is not None]
     if not ordered:
         return None
     s0 = float(start)

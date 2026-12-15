@@ -47,11 +47,26 @@ pytestmark = [
 ]
 
 DURATION = 6.0
+# 3 章首尾相接 + 内部 4 个时刻点（时刻点不切分章节、不充数、不写入容器）。
 # 两条标记首尾相接：MP4 的章节是一条文本轨，ffmpeg 会把「空档」并进上一章，
 # 所以容器级回归用连续区间（空档语义由 tests/test_chapters.py 的纯函数用例覆盖）。
 MARKS = [
-    {"id": "scene-1", "start": 0.0, "end": 4.0, "title": "场景1 / 开场"},
-    {"id": "point-1", "start": 4.0, "end": None, "title": "关键时刻; #倒计时"},
+    {"id": "scene-1", "start": 0.0, "end": 2.0, "title": "场景1 / 开场"},
+    {"id": "point-1", "start": 0.5, "end": None, "title": "关键时刻; #倒计时"},
+    {"id": "scene-2", "start": 2.0, "end": 4.0, "title": "场景2 / 中段"},
+    {"id": "point-2", "start": 2.5, "end": None, "title": "内部点一"},
+    {"id": "point-3", "start": 3.5, "end": None, "title": "内部点二"},
+    {"id": "scene-3", "start": 4.0, "end": 6.0, "title": "场景3 / 结尾"},
+    {"id": "point-4", "start": 5.0, "end": None, "title": "内部点三"},
+]
+ALL_TITLES = [
+    "场景1 / 开场",
+    "关键时刻; #倒计时",
+    "场景2 / 中段",
+    "内部点一",
+    "内部点二",
+    "场景3 / 结尾",
+    "内部点三",
 ]
 
 
@@ -133,18 +148,21 @@ def _export(client: TestClient, media: dict, mode: str, **extra) -> dict:
 
 def _assert_chapters(result: dict) -> None:
     chapters = _chapters(result["path"])
-    assert len(chapters) == 2, chapters
-    first, second = chapters
-    assert first["tags"]["title"] == "场景1 / 开场"
-    assert float(first["start_time"]) == pytest.approx(0.0, abs=0.01)
-    assert float(first["end_time"]) == pytest.approx(4.0, abs=0.01)
-    # 时刻点自动衔接到片尾（这里 4.0 → 6.0）
-    assert second["tags"]["title"] == "关键时刻; #倒计时"
-    assert float(second["start_time"]) == pytest.approx(4.0, abs=0.01)
-    assert float(second["end_time"]) == pytest.approx(DURATION, abs=0.05)
+    # 3 章 + 内部 4 时刻点 → 导出仍 3 段；时刻点不切碎章节、不虚增章节
+    assert len(chapters) == 3, chapters
+    assert [c["tags"]["title"] for c in chapters] == [
+        "场景1 / 开场",
+        "场景2 / 中段",
+        "场景3 / 结尾",
+    ]
+    expected = [(0.0, 2.0), (2.0, 4.0), (4.0, DURATION)]
+    for chapter, (start, end) in zip(chapters, expected):
+        assert float(chapter["start_time"]) == pytest.approx(start, abs=0.02)
+        assert float(chapter["end_time"]) == pytest.approx(end, abs=0.05)
     # 有序、不重叠（播放器跳转的前提）
-    assert float(first["end_time"]) <= float(second["start_time"]) + 0.001
-    assert result["chapters"] == 2
+    for prev, nxt in zip(chapters, chapters[1:]):
+        assert float(prev["end_time"]) <= float(nxt["start_time"]) + 0.001
+    assert result["chapters"] == 3
 
 
 def test_copy_export_writes_chapters_fast(ctx) -> None:
@@ -201,7 +219,11 @@ def test_plan_previews_chapter_layout(ctx) -> None:
     )
     assert res.status_code == 200, res.text
     plan = res.json()["plan"]
-    assert [(c["start"], c["end"]) for c in plan["chapters"]] == [(0.0, 4.0), (4.0, DURATION)]
+    assert [(c["start"], c["end"]) for c in plan["chapters"]] == [
+        (0.0, 2.0),
+        (2.0, 4.0),
+        (4.0, DURATION),
+    ]
 
 
 def test_chapter_undo_restores_list_and_disk(ctx, tmp_path: Path) -> None:
@@ -222,10 +244,10 @@ def test_chapter_undo_restores_list_and_disk(ctx, tmp_path: Path) -> None:
     undo = client.post("/api/cues/undo", headers=AUTH)
     assert undo.status_code == 200, undo.text
     marks = client.get("/api/chapters", headers=AUTH).json()["marks"]
-    assert [m["title"] for m in marks] == ["场景1 / 开场", "关键时刻; #倒计时"]
+    assert [m["title"] for m in marks] == ALL_TITLES
 
     # 边车文件也要回到撤销后的版本（重启 / 换会话都能读到）
     from core import chapters as chapter_store
 
     stored = chapter_store.load_marks(tmp_path, media["path"])
-    assert [m.title for m in stored] == ["场景1 / 开场", "关键时刻; #倒计时"]
+    assert [m.title for m in stored] == ALL_TITLES

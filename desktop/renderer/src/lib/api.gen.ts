@@ -204,6 +204,8 @@ export interface ChaptersPayloadResponse {
   marks: ChapterMarkOut[];
   chapters: ChapterOut[];
   count: number;
+  chapter_count: number;
+  point_count: number;
   duration: number;
   media_path?: string | null;
   out_of_order_numbers: boolean;
@@ -222,6 +224,8 @@ export interface ChaptersSaveResponse {
   marks: ChapterMarkOut[];
   chapters: ChapterOut[];
   count: number;
+  chapter_count: number;
+  point_count: number;
   duration: number;
   media_path?: string | null;
   out_of_order_numbers: boolean;

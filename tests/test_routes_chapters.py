@@ -154,3 +154,41 @@ def test_save_chapters_refreshes_active_scope_by_id_or_bounds(chapters_env):
     assert body["scope_refreshed"] is True
     assert body["active_scope"]["label"] == "高潮对话"
     assert body["active_scope"]["chapter_id"] == "c1"
+
+
+def test_three_chapters_with_four_internal_points_keep_counts_and_no_point_coverage(chapters_env):
+    """3 章 + 内部 4 时刻点：章节数仍为 3、导出仍 3 段，时刻点不算覆盖率。"""
+    client, _app, session, headers, _tmp, _media = chapters_env
+    session.set_chapters(
+        [
+            ChapterMark(id="c1", start=0.0, end=600.0, title="章节一"),
+            ChapterMark(id="p1", start=100.0, end=None, title="时刻点A"),
+            ChapterMark(id="c2", start=600.0, end=1200.0, title="章节二"),
+            ChapterMark(id="p2", start=700.0, end=None, title="时刻点B"),
+            ChapterMark(id="p3", start=900.0, end=None, title="时刻点C"),
+            ChapterMark(id="c3", start=1200.0, end=1800.0, title="章节三"),
+            ChapterMark(id="p4", start=1500.0, end=None, title="时刻点D"),
+        ],
+        label="3 章 + 4 时刻点",
+        duration=3600.0,
+    )
+    resp = client.get("/api/chapters", headers=headers)
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["chapter_count"] == 3
+    assert data["point_count"] == 4
+    # 兼容既有字段：count 仍是标记总条数
+    assert data["count"] == 7
+    assert [(c["start"], c["end"], c["title"]) for c in data["chapters"]] == [
+        (0.0, 600.0, "章节一"),
+        (600.0, 1200.0, "章节二"),
+        (1200.0, 1800.0, "章节三"),
+    ]
+    by_id = {m["id"]: m for m in data["marks"]}
+    for pid in ("p1", "p2", "p3", "p4"):
+        assert by_id[pid]["end"] is None
+        # 时刻点不再计算区间覆盖率，也不充作章节
+        assert by_id[pid]["coverage"] == {}
+    assert "cue_count" in by_id["c1"]["coverage"]
+    # 空白段只按区间章节计算：1800→3600 是唯一 ≥30s 的未覆盖段
+    assert [(g["start"], g["end"]) for g in data["uncovered_gaps"]] == [(1800.0, 3600.0)]

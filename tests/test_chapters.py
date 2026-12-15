@@ -17,11 +17,50 @@ def mark(start: float, end: float | None = None, title: str = "", id: str = "") 
     return ChapterMark(id=id or f"m{start}", start=start, end=end, title=title)
 
 
-def test_point_mark_ends_at_next_mark_or_tail():
-    marks = [mark(0, 10, "场景1"), mark(23.5, None, "倒计时开始"), mark(25.166, None, "发射点")]
+def test_points_do_not_split_chapters_and_point_only_layout_falls_back():
+    # 章节内部/之间的时刻点不切分章节、不充数：3 章 + 4 个内部时刻点 → 仍只有 3 段
+    marks = [
+        mark(0, 10, "场景1", id="c1"),
+        mark(1.0, None, "点1", id="p1"),
+        mark(5.0, None, "点2", id="p2"),
+        mark(10, 20, "场景2", id="c2"),
+        mark(12.0, None, "点3", id="p3"),
+        mark(20, 30, "场景3", id="c3"),
+        mark(25.0, None, "点4", id="p4"),
+    ]
     laid = chapters.layout_chapters(marks, 30, pad_start=False)
-    assert [(c.start, c.end) for c in laid] == [(0, 10), (23.5, 25.166), (25.166, 30)]
-    assert [c.title for c in laid] == ["场景1", "倒计时开始", "发射点"]
+    assert [(c.start, c.end, c.title) for c in laid] == [
+        (0, 10, "场景1"),
+        (10, 20, "场景2"),
+        (20, 30, "场景3"),
+    ]
+    # 兼容回退：全表没有任何区间章节时，时刻点仍按旧规则衔接到下一标记 / 片尾
+    only_points = [mark(23.5, None, "倒计时开始"), mark(25.166, None, "发射点")]
+    laid_points = chapters.layout_chapters(only_points, 30, pad_start=False)
+    assert [(c.start, c.end) for c in laid_points] == [(23.5, 25.166), (25.166, 30)]
+    assert [c.title for c in laid_points] == ["倒计时开始", "发射点"]
+    # 显式关闭回退：只有时刻点时导出为空
+    assert chapters.layout_chapters(only_points, 30, include_points=False) == []
+
+
+def test_find_chapter_and_interval_matching_ignore_points():
+    import pytest
+
+    marks = [
+        mark(0, 10, "场景1", id="c1"),
+        mark(5.0, None, "内部时刻点", id="p1"),
+        mark(10, 20, "场景2", id="c2"),
+    ]
+    with pytest.raises(ValueError, match="找不到章节"):
+        chapters.find_chapter(marks, "内部时刻点", 30)
+    with pytest.raises(ValueError, match="找不到章节"):
+        chapters.find_chapter(marks, "p1", 30)
+    assert chapters.find_chapter(marks, "场景1", 30)["end"] == 10
+    # 时刻点不在任何章节之外凭空生成区间；落在章节内时命中的是真章节
+    hit = chapters.chapter_for_interval(marks, 5.0, 5.0, 30)
+    assert hit and hit["id"] == "c1" and hit["end"] == 10
+    # 只有时刻点 → 没有章节可匹配
+    assert chapters.chapter_for_interval([mark(5.0, None, "点")], 5.0, 6.0, 30) is None
 
 
 def test_marks_are_sorted_even_if_input_is_shuffled():
