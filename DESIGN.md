@@ -33,6 +33,8 @@ KikuSub 是一款 **macOS 原生专业媒体工作台（Native Pro Media Worksta
 4. **禁止在界面里写长段灰色说明书与 SaaS 问卷编号**：禁止 `01 / 02 / 03` 填表步骤和控件上方大段灰色小字；必要解释一律进 `ⓘ` Tooltip 或触发时展示。
 5. **禁止在 Diff 列表刷屏重复徽标与常驻厚边框按钮**：禁止出现 220 次相同的红框药丸（如 `[整句不同 · 看彩色片段]`）及每行常驻 `[▶ 试听] [✓ 采纳 B]` 方框阵列；行内操作平时隐藏，仅 Hover / 焦点行优雅浮现。
 6. **禁止页面底部叠加网页风 sticky footer bar**：上下文主动作由 `48px` Unified Toolbar 或右侧 Inspector 承接，窗口底部仅保留 `24px` 只读 `StatusBar`。
+7. **禁止滥用 `--well`**：`--well` 只做 `SegmentedControl` 凹槽与小型底座；输入框统一 `--input-bg` + `--line-2` 细边；重复元数据（影片/例句数、`×N`）去底色用 `--ink-3` 纯文字，仅标签/词族胶囊留 `--fill` / `--accent-soft`。
+8. **禁止多行工具栏与重复控件**：浏览型页面顶栏 ≤ 2 层；不重复全局 `Toolbar` 已有的撤销/重做；低频工具收进 `⋯` `PopoverControl`；快速录入默认折叠。
 
 ---
 
@@ -43,10 +45,7 @@ KikuSub 是一款 **macOS 原生专业媒体工作台（Native Pro Media Worksta
 亮色是「浅灰微染底盘托起圆角浮层」的经典 macOS 景深，同时**强制视频监看舞台保持深色**，
 彻底消除「白纸上贴黑膏药」的割裂感。
 
-**色值不在本文件**：全部由 `desktop/renderer/src/app.css` 的 OKLCH 色阶生成，
-元数据（JSON 形态的语义映射）在文件头的 `tokens:` 段；两边由
-`desktop/test/design-tokens.test.mjs` 与 `theme-preview.test.mjs` 双向对账。
-要改颜色改 `app.css`，再用 `batch` 截图看效果，**不要在这里抄 hex**。
+**色值不在本文件**：由 `desktop/renderer/src/app.css` 的 OKLCH 色阶生成，由 `design-tokens.test.mjs` 与 `theme-preview.test.mjs` 对账；改色只改 `app.css`，不要在这里抄 hex。
 
 | 语义角色 | CSS Token | 用途与物理隐喻 |
 | :--- | :--- | :--- |
@@ -87,10 +86,7 @@ KikuSub 是一款 **macOS 原生专业媒体工作台（Native Pro Media Worksta
 | 波形色 | `--wave` / `--wave-played` | 未播中性冷灰 / 已播柔和钢蓝 |
 | 语义状态 | `--danger` / `--warn` / `--success` | 错误、警告、通过（同步降饱和） |
 
-> **亮度方向是硬约束**（`verify_phase2_shell.mjs` 直接断言，不是靠肉眼）：
-> 亮色 `--well` 比台面/铬件暗，亮色抬升层不比台面暗；暗色 `--well` 沉在画布与铬件以下，
-> 暗色 `--raise` 与 `--surface` 都比 `--canvas` 亮。**凹槽不许提亮**——提亮会把输入框 /
-> 滑块底槽读成「浮在表面」，那正是用户报的「泛白青灰雾感」。
+> **亮度方向是硬约束**（`verify_phase2_shell.mjs` 直接断言）：亮色 `--well` 暗于台面/铬件、抬升层不暗于台面；暗色 `--well` 沉在画布与铬件以下，`--raise`/`--surface` 亮于 `--canvas`。**凹槽不许提亮**。
 
 ### 2.3 专用语义 Token（Diff 与毛玻璃 HUD）
 - **Diff 通透差异色**：
@@ -143,7 +139,7 @@ KikuSub 是一款 **macOS 原生专业媒体工作台（Native Pro Media Worksta
 | Meta / Timecode | `11px / 16px` | `400–500` | `0.01em` | 时间码、条号、计数、快捷键（**强制 `tabular-nums`**） |
 
 ### 3.3 间距与圆角刻度
-- **间距刻度（4px 基准，必须保留全部 `--sp-*` 变量）**：`--sp-1: 4px`、`--sp-2: 8px`、`--sp-3: 12px`、`--sp-4: 16px`、`--sp-5: 20px`、`--sp-6: 24px`、`--sp-8: 32px`、`--sp-10: 40px`、`--sp-12: 48px`、`--sp-16: 64px`。所有 `.svelte` 样式的间距属性必须使用 `var(--sp-N)`。
+- **间距刻度（4px 基准，必须保留全部 `--sp-*` 变量）**：`--sp-1: 4px` … `--sp-16: 64px`（4/8/12/16/20/24/32/40/48/64）；`.svelte` 样式的间距属性必须使用 `var(--sp-N)`。
 - **圆角刻度**：`4px` 微标记 / `6px` 按钮与输入框 / `7px` 分段凹槽 / `10px` InsetGroup 卡片与 Diff 画布 / `12px` Popover 与 ModalSheet / `999px` HUD 胶囊。
 
 ### 3.4 信息密度四条铁律
@@ -151,6 +147,7 @@ KikuSub 是一款 **macOS 原生专业媒体工作台（Native Pro Media Worksta
 2. **强制 `tabular-nums`**：时间码、条号、进度百分比、文件大小、码率、内存、耗时一律等宽对齐，禁止数字跳动。
 3. **首屏控件预算**：单屏核心控件组不超过 3–4 组；低频参数（如批次数 `1~301 / 每批 150`、高级引擎参数）一律收进 `PopoverControl` 或折叠分组。
 4. **静音列表交互**：比对表行内操作按钮平时隐藏或极弱化，仅在 Hover 或键盘选中行浮现，让双栏文字保持阅读通透感。
+5. **卡片排版与 Hover 铁律**：卡内操作图标一律绝对定位（右上 `var(--sp-2)`）并在 Hover/焦点以 `--raise` 轻底浮现，不常驻占位挤占主标题；词条 17px `--ink` → 罗马音 12px `--ink-3`（间距 2–4px）→ 释义 13px `--ink-2`（间距 8–12px，两行截断保网格齐整）；掌握度等状态收进底栏右侧。
 
 ---
 
@@ -159,7 +156,7 @@ KikuSub 是一款 **macOS 原生专业媒体工作台（Native Pro Media Worksta
 所有基础原语统一沉淀于 `desktop/renderer/src/components/ui/`，Phase 2–5 页面内禁止私写散装按钮与矩形单选框。
 
 1. **Unified Toolbar（`Toolbar.svelte`）**：高度 `48px`（`--topbar-h: 48px`），横跨整窗；`trafficLightPosition: { x: 19, y: 18 }`。左区放侧栏开关与当前文档标题/关键规格；中区放极简上下文标题或视图分段（严禁与页内导航重复）；右区放页面主动作按钮、溢出菜单 `⋯`、撤销/重做/历史、明暗切换、检查器开关。
-2. **Borderless Sidebar（`Sidebar.svelte`）**：展开 `220px` / 收起 `52px`。保留 4 段任务组（`准备`、`核对`、`原文`、`交付`，无 `01–04` 编号前缀）与 `⌘1..⌘8` 绑定；底部**工具区**放三件不带段号的东西——个人词库（`⌘9`，条目右侧显示实时词条数）、风格校准（无全局键）、设置（`⌘,`）。选中态为无边框柔和主题色半透明圆角填充（`--sb-active-bg`：Light `11%` / Dark `18%` `--accent-ui`），文字与图标为高可读 `--accent-text`、字重 `600`。**绝对禁止鼠标点击后残留 `:focus` 边框或 `inset box-shadow`**，仅纯键盘导航 `:focus-visible` 显示焦点提示。
+2. **Borderless Sidebar（`Sidebar.svelte`）**：展开 `220px` / 收起 `52px`。4 段任务组（`准备`/`核对`/`原文`/`交付`，无编号前缀）与 `⌘1..⌘8`；底部工具区：个人词库（`⌘9`，实时条目数）、风格校准、设置（`⌘,`）。选中态为无边框 `--sb-active-bg` 圆角填充、`--accent-text` 字重 `600`；禁止点击残留 `:focus` 边框，仅 `:focus-visible` 显示焦点提示。
 3. **`SegmentedControl.svelte`**：凹槽背景 `--well`，内边距 `2px`，圆角 `7px`。选项高度 `24px`（`sm`）/ `26px`（`md`），未选中透明无边框，选中态为 `--raise` 浮起滑块 + `--shadow-seg` + `--ink` 字重 `550`。
 4. **`InsetGroup.svelte` & `InsetRow.svelte`**：圆角 `10px`，`--surface` 底色 + `--shadow-card`。行最小高度 `40px`（紧凑 `36px`），水平内边距 `16px`，左短标（可选 `InfoTooltip`）+ 右侧对齐控件；行间 `0.5px` `var(--line-2)` 分割线左缩进 `16px`。
 5. **`MacButton.svelte`**：统一按钮原语，5 变体 `primary`（`--accent` 实心 + 白字）/ `secondary`（`--raise` + `1px` `--btn-line` + `--shadow-btn`）/ `ghost`（透明，Hover `--fill`）/ `link`（`--accent-text` 无底无框，Hover 下划线；只给跳转/查看/打开）/ `destructive`；3 尺寸 `sm 24px` / `md 28px` / `lg 32px`。
@@ -170,7 +167,7 @@ KikuSub 是一款 **macOS 原生专业媒体工作台（Native Pro Media Worksta
 10. **`ModalSheet.svelte`**：居中模态浮窗（`--scrim` 遮罩、`--raise`、`12px` 圆角、标题区 + 内容区 + 右对齐按钮区、`Esc` 关闭）。
 11. **`FloatingPill.svelte`**：暗色毛玻璃 HUD 悬浮胶囊（`--hud-bg` + `--hud-blur` + `--hud-border` + `--hud-shadow` + `999px` 圆角），绝对定位悬浮，不引发布局高度跳动。
 12. **`InfoTooltip.svelte`**：`14px` 轻量 `ⓘ` 图标触发，通过 `portal` 挂载至 `document.body` 并带视口边缘防溢出与自动翻转，悬停或聚焦浮现深色说明气泡。
-13. **`FloatingPreferencesWindow.svelte`**：独立悬空、可按住标题栏自由拖动的 macOS 偏好设置浮动窗口（默认 `720px × 620px`），浮于当前工作区上方且无遮罩阻挡，支持 `Esc` / 关闭钮收起。
+13. **`FloatingPreferencesWindow.svelte`**：独立悬空可拖动设置窗（`720px × 620px`），浮于工作区上方无遮罩，`Esc` 收起。
 14. **`WindowDropOverlay.svelte`**：全窗口原生拖拽高亮遮罩（居中半透明提示卡片 + 强调色内描边），替代导入页的网页虚线框。
 
 ---
@@ -180,14 +177,14 @@ KikuSub 是一款 **macOS 原生专业媒体工作台（Native Pro Media Worksta
 | 骨架类型 | 适用页面 | 空间结构与核心准则 |
 | :--- | :--- | :--- |
 | **A · Preview-First + Inspector** | `review`（核对台）<br>`export`（导出） | 暗色监看/预览舞台（`--stage-bg`）占视觉主角 + 右侧 `348px–360px` 检查器。导出页**视觉反转**：左侧 55%–60% 实时预览舞台，右侧 Inspector 顶部分段 `[ 字幕文件 | 导出成片 | 字幕样式 ]`，消除 35+ 控件平铺与底部 sticky bar。 |
-| **B · Full-Width Diff Workbench** | `dual`（双引擎复核）<br>`polish`（锁轴润色）<br>`translate`（双语翻译）<br>`reshape`（重排润色）<br>`style`（风格校准） | **严格保留全宽双栏/三栏大画布，绝不缩进侧栏**。顶部收敛为 1 条紧凑 Toolbar（主过滤分段/模式 + `BatchParamsPopover` + 主按钮），`--canvas` 底盘托起一整张圆角 `--surface` 对照画布；行内操作 Hover 浮现；外部手动走右栏空态引导 + `SrtPasteSheet`（零挖坑 `textarea`）；统一提供行内 Hover 试听 + `AuditionMiniBar` 悬浮胶囊。`style` 是同一骨架的「对照表」变体：一行一条 `原文 | ✕ 避免 | ✓ 理想 | 备注`，右侧固定置顶与删除。 |
-| **C · Centered Inset Grouped Flow** | `settings`（独立悬空设置窗）<br>`transcribe`（转写）<br>`import`（导入）<br>`prompts`（提示词库）<br>`report`（任务详报）<br>`lexicon`（个人词库） | `settings` 采用独立悬空可拖动浮窗（`720×620`）承载居中 `640px` 流 + 顶部凹槽四页签 + `InsetGroup`；`transcribe` 去除 `01/02/03` 问卷与底部 sticky bar，改为顶部波形范围缩略条 + `InsetGroup` 参数 + 列表行引擎选择；`import` 去除中央网页虚线框与 480p 技术小作文，转型媒体库启动台；`prompts`/`report` 并入居中 `InsetGroup` 流；`lexicon` 用同一条流承载「页头统计 + 内联速记条 + 卡片网格」，卡片主视觉只有三行（日语 / 罗马音 / 释义），例句与备注折叠在底角。 |
+| **B · Full-Width Diff Workbench** | `dual`（双引擎复核）<br>`polish`（锁轴润色）<br>`translate`（双语翻译）<br>`reshape`（重排润色）<br>`style`（风格校准） | **保留全宽双栏/三栏大画布，不缩进侧栏**。顶部 1 条紧凑 Toolbar（主过滤分段/模式 + `BatchParamsPopover` + 主按钮），`--canvas` 托起圆角 `--surface` 对照画布；行内操作 Hover 浮现；外部手动走右栏空态 + `SrtPasteSheet`；统一行内试听 + `AuditionMiniBar`。`style` 为对照表变体：`原文 | ✕ 避免 | ✓ 理想 | 备注`，右侧置顶与删除。 |
+| **C · Centered Inset Grouped Flow** | `settings`（独立悬空设置窗）<br>`transcribe`（转写）<br>`import`（导入）<br>`prompts`（提示词库）<br>`report`（任务详报）<br>`lexicon`（个人词库） | `settings` 为独立悬空可拖动浮窗（`720×620`）承载 `640px` 居中流 + 凹槽页签 + `InsetGroup`；`transcribe` 为波形范围条 + `InsetGroup` 参数 + 引擎列表；`import` 为媒体库启动台；`prompts`/`report` 走居中 `InsetGroup` 流；`lexicon` 为三视角（词库/词族/复习）+ 共用详情抽屉 + 2 层顶栏：全局 `Toolbar` 直连词库撤销栈，页头仅视角分段 + 开始复习 + `+ 新建` + `⋯` 低频工具；快速收录默认折叠，筛选/排序/视图单行工具条；卡片三行（17px 词条/12px 罗马音/13px 两行释义），Hover 操作条绝对定位，元数据去底色；词族首屏为用户词族树（建议默认折叠、去灰砖），未归组默认折叠且支持搜索与一键挂母卡。 |
 
 ---
 
 ## 6. 交互微动效与无障碍基线
 
-- **动效曲线**：`--ease: cubic-bezier(0.2, 0.7, 0.2, 1)`；按钮/Hover `120ms`；Popover/Sheet/面板 `180ms`；严格尊重 `@media (prefers-reduced-motion: reduce)`。
+- **动效曲线**：`--ease: cubic-bezier(0.2, 0.7, 0.2, 1)`；Hover `120ms`；Popover/Sheet `180ms`；尊重 `prefers-reduced-motion`。
 - **快捷键与焦点边界**：任何视觉重构不得修改 `desktop/renderer/src/lib/shortcutKeys.ts` 快捷键映射、`docs/contracts/review-console.md` 的交互契约（`CLICK_SLOP=4px`、`RULER_H=17px`、`LANE_H=17px`、`duration/69` 聚焦缩放、50 步统一历史），且不劫持文本框内原生编辑键。
 
 ---
@@ -195,4 +192,4 @@ KikuSub 是一款 **macOS 原生专业媒体工作台（Native Pro Media Worksta
 ## 7. 自动化视觉守卫与验收口径
 
 - **无窗口铁律**：验证一律通过 `cd desktop && npm run build && npm run check && npm run check:svelte && npm run test:main` 及 `--screenshot` / `tools/shots/*.mjs` 静默执行，严禁弹出可见应用窗口。
-- **双主题实测**：每个重构阶段必须同时产出 Light Mode 与 Pro Dark Mode 截图，通过 `read_file`/`read_image` 人工视觉审阅，并同步通过 `theme-preview.test.mjs`、`style-drift.test.cjs`、`test_big_file_budget.py` 自动化守卫。
+- **双主题实测**：每个重构阶段产出 Light / Pro Dark 截图并审阅，通过 `theme-preview.test.mjs`、`style-drift.test.cjs`、`test_big_file_budget.py`。
