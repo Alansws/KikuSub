@@ -33,6 +33,7 @@
 | [review.md](review.md) | 合入 `main` 前的自审清单。 |
 | [release.md](release.md) | 发版四步、版本号、分支模型、回滚。 |
 | [templates/feature-plan.md](templates/feature-plan.md) | 方案模板：界面怎么变、改动范围、取舍、怎么验收。 |
+| [2026-12-15-时刻点解耦-词库词族标签与前端视觉重构-待执行清单.md](2026-12-15-时刻点解耦-词库词族标签与前端视觉重构-待执行清单.md) | **待执行（T1–T4）**：时刻点与章节彻底解耦、个人词库词族/未归组抽屉 Bug/衍生子卡直达流程、Tag 系统完善、词库前端视觉瘦身去灰砖与 `DESIGN.md` 规范更新。 |
 | [../README.md](../README.md) · [../README_EN.md](../README_EN.md) | 用户安装与使用说明。截图不随文字改动自动更新。 |
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | 开发环境、测试与提交流程。 |
 
