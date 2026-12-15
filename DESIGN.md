@@ -1,7 +1,7 @@
 ---
 name: KikuSub
 version: "2.0"
-updated: 2026-12-16 01:57
+updated: 2026-12-16 03:21
 description: macOS Native Pro Media Workstation Design System (Light Studio + Pro Dark Studio).
 palette_hues:
   cobalt: 255
@@ -150,6 +150,7 @@ macOS 原生专业媒体工作台（Native Pro Media Workstation），质感对�
 13. **导出页页签联动左舞台**：切「导出字幕」时左舞台换字幕预览（摘要 + 行列表，ASS 附深底样式样张），视频 / 编码规格 / 波形退场；形式用紧凑 Radio 行，质量档位单行；空闲态任务条单行，底部 Dock 两行（弱化目录 + 完整文件名），不重复「预计」。
 14. **AI 工作台与双引擎**：工具栏三段——左模式/通道、中来源/语言/范围/词表/风格与「只看改动」、右主次动作 + 折叠 B 栏图标 + `⋯`（来源/模型收进 `⋯`）；润色/翻译用行内轻提示条（改动率过高给「只看改动 / 回退」）；可编辑列默认透明、表头三态全选；双引擎去全表左缘竖条，改自解释徽标（一致 / 修改 / 仅 A / 仅 B），支持单行采用 B。
 15. **个人词库**：工具条单行不换行（搜索 + 快速收录 + 筛选弹层 + 多选 + 视图图标切换 + 遮罩菜单），开详情抽屉只收缩搜索框；卡片约 115px、Hover 操作浮现；词族建议有待处理高亮；沉浸复习配置收进「设置」弹层，4 档评分为红/橙/绿/蓝大按钮。
+16. **核对台工作台（Stage 5）**：检查器 `368px`；右栏最多 2 层——质检为「来源下拉 + 单行横向 Chips + 章节筛选弹层」，章节页头只留「＋ 新建章节」+ `⋯` 菜单（快捷键只进 Tooltip）。操作行 = `试听 ▾` Split Button（▾ 弹层锚定试听下方不跨栏，内含朗读/音色/语速）+ `聚焦` + `复制` + `⋯`；纠偏助手只留「展开对话」+ 折叠箭头，主稿 15px / 另一引擎 Diff 13px + 图例，弱提示入 Footer。走带条三组（播放/倍速 ｜ 缩放/适配 ｜ 跟随/专名），倍速/缩放用图标区分并去掉重复「聚焦」；字幕表条号 + 开始时间合并双行（页边只留记号 + 旗），行内操作 24px + Tooltip，波形色条悬停出 Tooltip。
 
 ### 3.5 无障碍与交互底线
 - 控件视觉尺寸 `sm 24 / md 28 / lg 32px`；命中区最小 `24×24px`，非密集优先 `md`；密集工具行 24px + 间距防误触，禁重叠伪元素扩热区；正文 ≥13px，仅计数/时间码/标签用 11–12px。
@@ -182,7 +183,7 @@ macOS 原生专业媒体工作台（Native Pro Media Workstation），质感对�
 
 | 骨架类型 | 适用页面 | 空间结构与核心准则 |
 | :--- | :--- | :--- |
-| **A · Preview-First + Inspector** | `review`（核对台）<br>`export`（导出） | 暗色舞台（`--stage-bg`）+ 右侧检查器（`--inspector-w` 348px，词表抽屉 `--glossary-w` 420px）。核对台上方 40px 页头 `ReviewHeader`（引擎 / 监看徽标 / 清理标点 / `⋯` / 导出）。导出右栏顶部分段 `[ 导出成片 \| 导出字幕 ]` 固定在滚动区外，切字幕换预览。 |
+| **A · Preview-First + Inspector** | `review`（核对台）<br>`export`（导出） | 暗色舞台（`--stage-bg`）+ 右侧检查器（`--inspector-w` 368px，词表抽屉 `--glossary-w` 420px）。核对台上方 40px 页头 `ReviewHeader`（引擎 / 监看徽标 / 清理标点 / `⋯` / 导出）。导出右栏顶部分段 `[ 导出成片 \| 导出字幕 ]` 固定在滚动区外，切字幕换预览。 |
 | **B · Full-Width Diff Workbench** | `dual`（双引擎复核）<br>`polish`（锁轴润色）<br>`reshape`（重排润色）<br>`translate`（双语翻译）<br>`style`（风格校准库） | 全宽双栏/三栏画布（`polish`/`reshape` 共用 `AiPolishPage`）；顶部紧凑工具条；`--canvas` 托起 `--surface` 画布；行内操作 Hover 浮现；外部手动走右栏空态 + `SrtPasteSheet`；统一行内试听。`style` 为 `原文 \| ✕ AI 不理想 \| ✓ 我的理想译文 \| 备注` 对照表。 |
 | **C · Centered Inset Grouped Flow** | `settings`（悬空设置窗）<br>`transcribe`（转写）<br>`import`（导入）<br>`prompts`（提示词库）<br>`report`（任务详报）<br>`lexicon`（个人词库） | `settings` 悬空窗 720px 居中流（页签固定 + `InsetGroup`，四套色板同屏）；`transcribe` 产出选卡 + 波形 + 输出设置 + 引擎列表 + Sticky 摘要；`import` 媒体库启动台；`prompts`/`report` 居中流；`lexicon` 三视角 + 详情抽屉 + 顶栏直连词库撤销栈。 |
 
