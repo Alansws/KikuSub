@@ -33,9 +33,9 @@ export function exportTrackLabel(track: string): string {
 export function exportModeHint(mode: string): string {
   return (
     ({
-      burn: '画进画面 · 全平台通用 · 需重编码',
-      soft: '独立字幕轨 · 可开关 · 仍需编码',
-      copy: '不重编码 · 几秒出片 · 画质不可改',
+      burn: '画进画面 · 需重编码',
+      soft: '可开关 · 仍需编码',
+      copy: '不重编码 · 几秒出片',
     } as Record<string, string>)[mode] ?? ''
   );
 }

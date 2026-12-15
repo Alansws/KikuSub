@@ -372,12 +372,11 @@
      InsetGroup 里——那里 0 padding 会让它贴边、和下方「形式」黏连。 -->
 <ExportPresetBar />
 
-<InsetGroup title="导出成片" rule>
+<!-- Stage 4C：不再重复写「导出成片」小节标题（右栏 Tab 已经是它）；形式改成紧凑 Radio 行。 -->
+<InsetGroup>
 
   <!--
-    形式 = 三张选项卡（`ExportModeCards`），不是分段控件：
-    348px 下三段文字宽度不等会让选中块乱跳，`InsetRow` 的 flex 布局还会把控件
-    挤到第二行右对齐。这里改成「标签在上、控件占满整行」，结构上不可能换行。
+    形式 = 紧凑 Radio 行（`ExportModeCards`）：标签 + 一行代价短语，结构上不可能换行。
   -->
   <div class="mode-field">
     <div class="field-head">
@@ -880,10 +879,10 @@
     gap: var(--sp-2);
     padding: var(--sp-2) var(--sp-4) var(--sp-3);
   }
-  /* 5 个感知档位排成 3 + 2 两行：348px 右栏里 4 字档名不会被截断。 */
+  /* Stage 4C：5 个感知档位收拢为单行（11px 档名 + 小内边距，348px 右栏放得下）。 */
   .chips {
     display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: var(--sp-1);
   }
   /* R2：显式居中，不依赖 UA 默认值（.chip 是 grid item，inline-flex 不影响列宽） */
@@ -894,8 +893,8 @@
     justify-content: center;
     text-align: center;
     line-height: 1;
-    height: 26px;
-    padding: 0 var(--sp-1);
+    height: 24px;
+    padding: 0 2px;
     border: 1px solid var(--btn-line);
     border-radius: var(--rad-control);
     background: var(--raise);

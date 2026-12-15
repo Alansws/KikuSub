@@ -137,6 +137,7 @@
       <MacButton
         variant="secondary"
         size="sm"
+        class="paste-clip-btn"
         onclick={() => void readClipboard()}
         title="从系统剪贴板读取内容并填入下方（⌘V）"
       >
@@ -278,6 +279,9 @@
 </ModalSheet>
 
 <style>
+  :global(.paste-clip-btn) {
+    gap: 7px;
+  }
   .paste {
     display: flex;
     flex-direction: column;
@@ -347,7 +351,7 @@
     font-size: var(--fs-label);
     line-height: 16px;
     padding: 1px 5px;
-    margin: 0 2px;
+    margin: 0 3px;
     border-radius: var(--rad-xs);
     background: var(--fill);
     color: var(--ink-2);

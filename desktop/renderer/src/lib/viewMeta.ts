@@ -28,7 +28,7 @@ export interface NavItem {
 }
 
 export interface NavGroup {
-  /** 段号：四段是任务阶段，不是装饰（01 准备 → 02 核对 → 03 原文 → 04 交付）。 */
+  /** 段号：三段是任务阶段，不是装饰（01 准备 → 02 核对 → 03 交付）。 */
   stage: string;
   /** 段名。 */
   label: string;
@@ -36,7 +36,12 @@ export interface NavGroup {
 }
 
 /**
- * 四段导航。
+ * 三段导航（2026-12-16 · Stage 4A 合并单一项的「原文」分组）。
+ *
+ * 旧版是四段（准备 / 核对 / 原文 / 交付），但「原文」下只有 AI 润色一项——
+ * 一个分组标题只托着一行，视觉上比合并进相邻阶段更重。现在 AI 润色归入
+ * 「核对」（核对台 → 双引擎复核 → AI 润色，都是把原文稿子弄对），交付只留
+ * 双语翻译与导出。段号随之收成 01 / 02 / 03。
  *
  * **段内顺序必须保持不变**：`⌘1..⌘9` 与这张表一一对应（见 lib/shortcutKeys.ts），
  * 主进程「显示」菜单也是这个顺序；调顺序等于把快捷键和菜单一起打乱。
@@ -61,17 +66,11 @@ export const NAV_GROUPS: NavGroup[] = [
     items: [
       { view: 'review', icon: 'listcheck', label: '核对台' },
       { view: 'dual', icon: 'rows', label: '双引擎复核' },
-    ],
-  },
-  {
-    stage: '03',
-    label: '原文',
-    items: [
       { view: 'polish', icon: 'pencil', label: 'AI 润色' },
     ],
   },
   {
-    stage: '04',
+    stage: '03',
     label: '交付',
     items: [
       { view: 'translate', icon: 'quote', label: '双语翻译' },
@@ -117,8 +116,8 @@ export function viewLabel(view: View): string {
  * 辅助页不装作是四段里的一步：它们的段号是空串，标题栏只显示页名。
  */
 export function stageOf(view: View): { stage: string; label: string } {
-  // ⌘6 的兼容路由与 AI 润色同属「原文」阶段，不因侧栏合并丢掉面包屑。
-  if (view === 'reshape') return { stage: '03', label: viewLabel(view) };
+  // ⌘6 的兼容路由与 AI 润色同属一个阶段，不因侧栏合并丢掉面包屑。
+  if (view === 'reshape') return { stage: '02', label: viewLabel(view) };
   for (const group of NAV_GROUPS) {
     if (group.items.some((item) => item.view === view)) {
       return { stage: group.stage, label: viewLabel(view) };

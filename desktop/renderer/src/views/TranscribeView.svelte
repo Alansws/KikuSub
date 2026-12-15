@@ -13,6 +13,7 @@
     type SegmentOption,
   } from '../components/ui';
   import EngineChoiceList from '../components/transcribe/EngineChoiceList.svelte';
+  import OutputModeCards from '../components/transcribe/OutputModeCards.svelte';
   import ExpertParamsDrawer from '../components/transcribe/ExpertParamsDrawer.svelte';
   import RunDock from '../components/transcribe/RunDock.svelte';
   import TranscriptState from '../components/transcribe/TranscriptState.svelte';
@@ -300,26 +301,6 @@
     { value: 'range', label: '区间', title: '只处理指定起止时间；留空任一端按片头 / 片尾算' },
   ];
 
-  const targetOptions = $derived<SegmentOption[]>([
-    { value: 'primary', label: '主稿', title: '转写结果写进核对台（主稿）' },
-    {
-      value: 'alt',
-      label: '第二版',
-      disabled: !cues.length,
-      title: cues.length
-        ? '只写第二版（双引擎复核的 B），核对台不动'
-        : '先有一版主稿，第二版才有东西可对照',
-    },
-    {
-      value: 'both',
-      label: '两版一起',
-      disabled: !dualCandidates.length,
-      title: dualCandidates.length
-        ? '顺序跑两个引擎：主稿进核对台，副稿进第二版'
-        : '需要再启用一个日语引擎',
-    },
-  ]);
-
   const applyOptions = $derived<SegmentOption[]>(
     plan.choices.map((opt) => ({
       value: opt.key,
@@ -499,6 +480,13 @@
   <div class="main-scroll">
     <div class="tr-layout">
       <div class="tr-main">
+        <OutputModeCards
+          value={transcribeTask.target}
+          hasCues={cues.length > 0}
+          dualCount={dualCandidates.length}
+          onchange={(v) => chooseTarget(v)}
+        />
+
         <InsetGroup title="范围与波形">
           <WaveformScopeStrip
             mediaId={app.media?.id ?? ''}
@@ -507,26 +495,24 @@
             {startSec}
             {endSec}
             isRange={rangeEditing}
-            {scopeText}
             {sourceText}
             onSelectRange={handleWaveformRange}
-          />
-
-          <InsetRow
-            label="范围"
-            info="先整片跑一遍，再对不确定的段落用「区间」重转；区间结果保留原片绝对时间轴。"
           >
-            <SegmentedControl
-              options={scopeOptions}
-              value={rangeEditing ? 'range' : 'full'}
-              size="sm"
-              ariaLabel="本次范围"
-              onchange={(v) => {
-                if (v === 'full') useWhole();
-                else void startRangeEditing();
-              }}
-            />
-          </InsetRow>
+            {#snippet actions()}
+              <!-- 范围切换与波形合并成同一组（Stage 4B）：去掉重复的「整片」徽标，
+                   右上只留「整片 / 区间」；波形本身可直接拖选区间。 -->
+              <SegmentedControl
+                options={scopeOptions}
+                value={rangeEditing ? 'range' : 'full'}
+                size="sm"
+                ariaLabel="本次范围"
+                onchange={(v) => {
+                  if (v === 'full') useWhole();
+                  else void startRangeEditing();
+                }}
+              />
+            {/snippet}
+          </WaveformScopeStrip>
 
           {#if rangeEditing}
             <InsetRow
@@ -572,24 +558,12 @@
           {/if}
         </InsetGroup>
 
-        <InsetGroup title="转写配置">
-          <InsetRow
-            label="产出"
-            info="主稿写进核对台；第二版只做对照，不会改动主稿。"
-          >
-            <SegmentedControl
-              options={targetOptions}
-              value={transcribeTask.target}
-              size="sm"
-              ariaLabel="本次产出"
-              onchange={(v) => chooseTarget(v as 'primary' | 'alt' | 'both')}
-            />
-          </InsetRow>
-
+        <InsetGroup title="输出设置">
           {#if plan.choices.length}
             <InsetRow
               label="写入方式"
               info={applyHint(plan.apply, ctx)}
+              compact
             >
               <SegmentedControl
                 options={applyOptions}
@@ -610,6 +584,7 @@
           <InsetRow
             label="人声分离"
             info="使用 Demucs 分离背景音乐与人声；首次下载约 80 MB 权重并自动缓存，换引擎重转可复用。"
+            compact
           >
             <!-- P2-3：这是**开关语义**（开 / 关分离），换 ui/ToggleSwitch。 -->
             <ToggleSwitch
@@ -628,6 +603,7 @@
               info={vocalSeparation.mode === 'vad_only'
                 ? '切分看干净人声、识别听原声，保住日语清辅音细节。'
                 : '分离人声直接送识别，仅在人声被彻底盖死时使用。'}
+              compact
             >
               <SegmentedControl
                 options={sepModeOptions}
@@ -641,6 +617,7 @@
           <InsetRow
             label="输出格式"
             info="转写完成后自动写入导出文件夹的字幕格式"
+            compact
           >
             <SegmentedControl
               options={formatOptions}
@@ -669,12 +646,14 @@
               <span>首次使用会先下载 {currentEngine.approx_label}；下载完成后自动开始，期间可取消。</span>
             </InlineNotice>
           {/if}
+        </InsetGroup>
 
-          <!--
-            专名热词入口（2026-12-13 Q1-S3）：词表里 `asr_hint=True` 的规范写法
-            会作为 ASR 热词偏置的来源。这里只显示「本片/本系列已定几个专名」，
-            **不改任何转写参数**——偏置是否真正生效由 Q1-S4 的 A/B 实测决定。
-          -->
+        <!--
+          专名词表（2026-12-13 Q1-S3；Stage 4B 移出「识别引擎」卡独立成行）：
+          它不是第三个引擎，而是词表入口。词表里 `asr_hint=True` 的规范写法会作为
+          ASR 热词偏置的来源；这里只显示「本片已定几个专名」，不改任何转写参数。
+        -->
+        <InsetGroup>
           <InsetRow
             label="专名词表"
             sublabel={glossary.entries.length
@@ -795,8 +774,16 @@
     flex-direction: column;
     gap: var(--sp-5);
   }
+  /* 右栏 Sticky 紧凑摘要（Stage 4B）：主列滚动时右栏始终锚定可见；
+     窗口太矮时右栏内部自己滚，不把底部入口挤没。 */
   .tr-rail {
     min-width: 0;
+    position: sticky;
+    top: 0;
+    align-self: start;
+    max-height: calc(100vh - var(--topbar-h) - var(--statusbar-h) - 128px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
   }
 
   .range-controls {
@@ -906,6 +893,11 @@
   @media (max-width: 960px) {
     .tr-layout {
       grid-template-columns: minmax(0, 1fr);
+    }
+    .tr-rail {
+      position: static;
+      max-height: none;
+      overflow: visible;
     }
   }
   @media (max-width: 900px) {

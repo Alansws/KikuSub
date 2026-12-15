@@ -81,29 +81,29 @@
     {
       value: 'all',
       label: '全部',
-      badge: dual.rows.length ? String(dual.rows.length) : undefined,
-      badgeTone: dual.rows.length ? ('muted' as const) : undefined,
+      badge: String(dual.rows.length),
+      badgeTone: 'muted' as const,
       title: '显示当前范围的全部对照行',
     },
     {
       value: 'diff',
       label: '差异',
-      badge: diffTotal ? String(diffTotal) : undefined,
-      badgeTone: diffTotal ? ('warn' as const) : undefined,
+      badge: String(diffTotal),
+      badgeTone: 'warn' as const,
       title: '只看文本不同、仅 A、仅 B 的差异行',
     },
     {
       value: 'only_a',
       label: '仅 A',
-      badge: stats?.only_a ? String(stats.only_a) : undefined,
-      badgeTone: stats?.only_a ? ('danger' as const) : undefined,
+      badge: String(stats?.only_a ?? 0),
+      badgeTone: 'danger' as const,
       title: '只看 A 独有（B 漏句）',
     },
     {
       value: 'only_b',
       label: '仅 B',
-      badge: stats?.only_b ? String(stats.only_b) : undefined,
-      badgeTone: stats?.only_b ? ('accent' as const) : undefined,
+      badge: String(stats?.only_b ?? 0),
+      badgeTone: 'accent' as const,
       title: '只看 B 独有（A 漏句）',
     },
   ]);
@@ -219,7 +219,7 @@
       mediaSrc,
       unplayable: mediaUnplayable(app.media),
       tc: tcShort(row.start),
-      label: row.a_indices.length ? `#${row.a_indices[0] + 1}` : `B#${(row.b_indices[0] ?? 0) + 1}`,
+      label: row.a_indices.length ? `#${row.a_indices[0] + 1}` : '仅 B',
       text: row.a_text || row.b_text,
     });
   }
@@ -325,8 +325,8 @@
       />
       <InfoTooltip
         text={sourceLabel
-          ? `${sourceLabel}。A 列只读，单句采用只改文本不动时间轴，红色为 A 独有，绿色为 B 独有。`
-          : 'A 列只读，单句采用只改文本不动时间轴；红色为 A 独有，绿色为 B 独有。'}
+          ? `${sourceLabel}。A 列只读，单行「采用 B」只改文本不动时间轴；徽标标出修改、仅 A、仅 B。`
+          : 'A 列只读，单行「采用 B」只改文本不动时间轴；徽标标出修改、仅 A、仅 B。'}
         placement="bottom"
         label="对照说明"
       />
@@ -445,10 +445,10 @@
                 {/if}
               </div>
               <div class="stats">
-                <span class="chip same">= 一致 <b>{stats?.same ?? 0}</b></span>
-                <span class="chip diff">~ 不同 <b>{stats?.diff ?? 0}</b></span>
-                <span class="chip only-a">− 仅 A <b>{stats?.only_a ?? 0}</b></span>
-                <span class="chip only-b">+ 仅 B <b>{stats?.only_b ?? 0}</b></span>
+                <span class="chip same">一致 <b>{stats?.same ?? 0}</b></span>
+                <span class="chip diff">修改 <b>{stats?.diff ?? 0}</b></span>
+                <span class="chip only-a">仅 A <b>{stats?.only_a ?? 0}</b></span>
+                <span class="chip only-b">仅 B <b>{stats?.only_b ?? 0}</b></span>
               </div>
               <p class="stats-note">
                 侧栏数字是<b>待复核区段</b>
@@ -542,7 +542,7 @@
     <div class="cols">
       <span class="c-time">时间码</span>
       <span class="c-side">A · 核对台当前版本（只读）{#if scoped}<i class="col-scope">仅本段</i>{/if}</span>
-      <span class="c-mark" title="= 文本一致 · ~ 文本不同 · − 仅 A 有 · + 仅 B 有；带琥珀描边的表示整句差异过大">
+      <span class="c-mark" title="徽标：一致 · 修改 · 仅 A 有 · 仅 B 有；带琥珀描边的表示整句差异过大">
         对照
       </span>
       <span class="c-side">B · {altEngineLabel()}（只读参考）</span>
@@ -570,6 +570,7 @@
             class="row kind-{row.kind}"
             class:anchor={dual.anchor === key}
             class:auditioning={playing}
+            data-kind={row.kind}
             data-low={low ? 'true' : undefined}
           >
             <button
@@ -580,7 +581,6 @@
               <span class="tc">{tcShort(row.start)}</span>
               <span class="idx">
                 {#if row.a_indices.length}#{row.a_indices[0] + 1}{/if}
-                {#if row.b_indices.length}B#{row.b_indices[0] + 1}{/if}
               </span>
             </button>
 
@@ -616,7 +616,7 @@
                       ? '仅 A 有（B 漏句）'
                       : '仅 B 有（A 漏句）'}
               >
-                {row.kind === 'same' ? '=' : row.kind === 'diff' ? '~' : row.kind === 'only_a' ? '−' : '+'}
+                {row.kind === 'same' ? '一致' : row.kind === 'diff' ? '修改' : row.kind === 'only_a' ? '仅 A' : '仅 B'}
               </span>
             </div>
 
@@ -896,7 +896,7 @@
   .cols,
   .row {
     display: grid;
-    grid-template-columns: 88px minmax(0, 1fr) 36px minmax(0, 1fr) 120px;
+    grid-template-columns: 88px minmax(0, 1fr) 48px minmax(0, 1fr) 116px;
     column-gap: var(--sp-4);
     align-items: start;
     padding: var(--sp-2) var(--sp-4);
@@ -947,15 +947,8 @@
   .row:hover {
     background: var(--row-hover);
   }
-  .row.kind-diff {
-    box-shadow: inset 2px 0 0 var(--diff-mod-gutter);
-  }
-  .row.kind-only_a {
-    box-shadow: inset 2px 0 0 var(--danger);
-  }
-  .row.kind-only_b {
-    box-shadow: inset 2px 0 0 var(--accent);
-  }
+  /* 2026-12 4D：去掉全表左缘红/绿/蓝竖条（每行都带一条像报错），
+     差异类型改由中间的自解释小徽标（一致 / 修改 / 仅 A / 仅 B）承担。 */
   .row.anchor {
     background: var(--accent-soft);
     box-shadow: inset 2px 0 0 var(--accent);
@@ -1009,15 +1002,17 @@
     place-items: center;
   }
   .mark {
-    width: 20px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     height: 20px;
+    padding: 0 6px;
     border-radius: 5px;
-    display: grid;
-    place-items: center;
-    font-family: var(--font-mono);
-    font-size: 12.5px;
-    font-weight: 700;
+    font-family: var(--font-sans);
+    font-size: var(--fs-label);
+    font-weight: 600;
     line-height: 1;
+    white-space: nowrap;
   }
   .mark.same {
     color: var(--ink-3);
@@ -1129,7 +1124,7 @@
   @media (max-width: 900px) {
     .cols,
     .row {
-      grid-template-columns: 74px minmax(0, 1fr) 28px minmax(0, 1fr) 56px;
+      grid-template-columns: 74px minmax(0, 1fr) 44px minmax(0, 1fr) 60px;
       column-gap: var(--sp-2);
       padding: var(--sp-2) var(--sp-3);
     }

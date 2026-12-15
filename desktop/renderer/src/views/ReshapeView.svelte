@@ -861,7 +861,7 @@
         <EmptyState
           icon="split"
           title="还没有粘贴重排结果"
-          text="复制提示词给外部模型重排断句，再将返回的 SRT 粘回此处体检与对比。"
+          text="复制提示词给外部模型重排，再把 SRT 粘回来体检对比。"
           hint="「导入建议文件」在右上角 ⋯ 菜单里。"
         >
           {#snippet actions()}
@@ -1102,7 +1102,6 @@
           accepted={selectedStructureCount()}
           changed={structure.ops.length}
           requireAccepted={true}
-          showChangedOnly={false}
           showSelectAll={true}
           busy={structure.applying}
           onAll={setAllStructureOps}
@@ -1129,7 +1128,6 @@
         <AiApplyBar
           applyLabel="应用到核对台"
           requireAccepted={false}
-          showChangedOnly={false}
           showSelectAll={false}
           busy={reshape.applying}
           invalid={reshape.stale}

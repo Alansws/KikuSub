@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * 侧栏：四段导航（01 准备 / 02 核对 / 03 原文 / 04 交付）+ 底部工具页。
+   * 侧栏：三段导航（01 准备 / 02 核对 / 03 交付）+ 底部工具页。
    *
    * 名字与分组来自 `lib/viewMeta.ts`——那里是唯一来源，标题栏面包屑、
    * 主进程菜单、快捷键面板都读同一份，避免「侧栏叫锁轴润色、菜单还叫润色」。
@@ -122,19 +122,24 @@
           >
             <span class="ico"><Icon name={item.icon} /></span>
             <span class="sb-text">{item.label}</span>
-            {#if countOf(item.view)}
-              <span
-                class="sb-count"
-                class:alt={item.view === 'dual'}
-                title={item.view === 'dual'
-                  ? `待复核的分歧区段数（${dual.stats?.block_rows ?? 0} 行分歧，同一处断句漂移只算一段）`
-                  : ''}
-              >
-                {countOf(item.view)}
-              </span>
-            {:else}
-              <kbd class="sb-key" aria-hidden="true">{keyOf(item.view)}</kbd>
-            {/if}
+            <!-- 右侧两轨（Stage 4A）：计数常驻自己的槽位，快捷键独立占最右槽位，
+                 两者不再互相顶掉；快捷键在悬停 / 聚焦时浮现（工具组常驻）。 -->
+            <span class="sb-meta">
+              {#if countOf(item.view)}
+                <span
+                  class="sb-count"
+                  class:alt={item.view === 'dual'}
+                  title={item.view === 'dual'
+                    ? `待复核的分歧区段数（${dual.stats?.block_rows ?? 0} 行分歧，同一处断句漂移只算一段）`
+                    : ''}
+                >
+                  {countOf(item.view)}
+                </span>
+              {/if}
+              {#if keyOf(item.view)}
+                <kbd class="sb-key" aria-hidden="true">{keyOf(item.view)}</kbd>
+              {/if}
+            </span>
           </button>
         {/each}
       </div>
@@ -156,11 +161,14 @@
       >
         <span class="ico"><Icon name={item.icon} /></span>
         <span class="sb-text">{item.label}</span>
-        {#if countOf(item.view)}
-          <span class="sb-count" title="词库里的词条数">{countOf(item.view)}</span>
-        {:else}
-          <kbd class="sb-key" aria-hidden="true">{keyOf(item.view)}</kbd>
-        {/if}
+        <span class="sb-meta">
+          {#if countOf(item.view)}
+            <span class="sb-count" title="词库里的词条数">{countOf(item.view)}</span>
+          {/if}
+          {#if keyOf(item.view)}
+            <kbd class="sb-key" aria-hidden="true">{keyOf(item.view)}</kbd>
+          {/if}
+        </span>
       </button>
     {/each}
   </nav>
@@ -286,6 +294,13 @@
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  /* 右侧元信息轨：计数与快捷键各占一槽，互不覆盖 */
+  .sb-meta {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+  }
   .sb-count {
     min-width: 16px;
     text-align: right;
@@ -310,14 +325,19 @@
     color: var(--accent-text);
   }
 
-  /* 快捷键只在悬停/聚焦时出现，常驻会变成一片杂音 */
+  /* 快捷键固定占最右一槽（min-width 给 ⌘1 / ⌘, 留够宽度，悬停不抖）；
+     导航分组统一悬停 / 聚焦浮现（含激活项，常驻会变成一片杂音），工具组常驻；
+     计数始终留在自己左侧的槽位，两者互不顶替。 */
   .sb-key {
+    min-width: 24px;
+    text-align: right;
     font-family: var(--font-mono);
     font-size: 11px;
     line-height: 16px;
     color: var(--ink-3);
     opacity: 0;
     flex: 0 0 auto;
+    transition: opacity var(--dur) var(--ease);
   }
   .sb-item:hover .sb-key,
   .sb-item:focus-visible .sb-key {
@@ -326,7 +346,8 @@
   .sb-foot .sb-key {
     opacity: 1;
   }
-  .sb-item.active .sb-key {
+  .sb-item.active:hover .sb-key,
+  .sb-item.active:focus-visible .sb-key {
     color: var(--accent-text);
     opacity: 0.78;
   }

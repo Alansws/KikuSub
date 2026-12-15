@@ -86,10 +86,11 @@
     「Whisper 日语通稿 · 自然断句」。不要再补第二个按钮。
 
     菜单本身也从手写 absolute 弹层迁到了这里：旧实现挂在 `.engine-switch` 里
-    （`position: absolute; top: calc(100% + 7px)`），而它的祖先 `header.titlebar`
-    有 `backdrop-filter`——那会给 `position: fixed` 的后代另造包含块。这个菜单现在是
-    `absolute`，暂时没踩到，但同一条谱系已经让 FillerCleanSheet 与速查浮层各坏过一次
-    （见 `App.svelte` 的挂载注释）。迁过来之后层级、翻转与贴边夹紧都归原语管。
+    （`position: absolute; top: calc(100% + 7px)`）。曾经它挂在 `header.titlebar` 里，
+    而标题栏有 `backdrop-filter`，会给 `position: fixed` 的后代另造包含块（同一条谱系
+    让 FillerCleanSheet 与速查浮层各坏过一次，见 `App.svelte` 的挂载注释）。
+    2026-12-16 Stage 4A 起它挂在核对台页头 `ReviewHeader.svelte`，层级、翻转与贴边夹紧
+    仍全部归 `PopoverControl` 管。
   -->
   <PopoverControl
     bind:open

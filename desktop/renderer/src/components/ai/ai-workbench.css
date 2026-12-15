@@ -67,6 +67,13 @@
   min-width: 0;
 }
 
+/* 顶栏 Popover 里的提示词模板下拉与其它 26px 控件同高（2026-12 4D 修复：
+   之前 .tpl-wrap 作用域样式没命中子组件根节点，实测只有 24px）。 */
+.ui-select.ui-select-md .aiw-select.tpl-select {
+  height: 26px;
+  max-width: 240px;
+}
+
 /*
  * 建议来源标注（`外部回复` / `API 生成` / `技能文件`）。
  *
@@ -206,11 +213,16 @@ button.aiw-chip:hover {
 .aiw-link:disabled {
   color: var(--ink-3);
 }
-.aiw-link.danger {
+.aiw-link.danger,
+.ui-btn.aiw-link-danger {
   color: var(--danger);
 }
 .aiw-link.danger:hover:not(:disabled) {
   background: var(--danger-soft);
+}
+.ui-btn.aiw-link-danger:hover:not(:disabled) {
+  color: var(--danger);
+  text-decoration: underline;
 }
 
 .aiw-source {
@@ -754,6 +766,7 @@ button.aiw-tc:focus-visible {
 
 /* 顶部告警条 */
 .aiw-banner {
+  flex: 0 0 auto;
   display: flex;
   align-items: center;
   gap: var(--sp-2);
@@ -774,6 +787,21 @@ button.aiw-tc:focus-visible {
   background: var(--accent-soft);
   color: var(--accent-text);
 }
+
+/* 2026-12 4D：润色 / 翻译的行内轻提示条 —— 去饱和底色，只留发丝线与语义图标。 */
+.aiw-banner.is-inline {
+  background: transparent;
+  color: var(--ink-2);
+  min-height: 28px;
+  padding: 5px var(--sp-4);
+  font-size: 12px;
+  line-height: 18px;
+}
+.aiw-banner.is-inline .status-ico { color: var(--ink-3); }
+.aiw-banner.is-inline.err .status-ico { color: var(--danger); }
+.aiw-banner.is-inline.warn .status-ico { color: var(--warn); }
+.aiw-banner.is-inline.info .status-ico { color: var(--accent-text); }
+.aiw-banner.is-inline .aiw-link { font-size: 12px; padding: 1px 4px; }
 
 @media (prefers-reduced-motion: reduce) {
   .aiw-progress > i {

@@ -317,6 +317,12 @@
 </InsetGroup>
 
 <style>
+  /* Stage 4C：色值 / 数值读数统一 11px 等宽（此前 class="mono" 在本组件里没有定义，
+     hex 实际回落到无衬线）。 */
+  .mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
   /* R1：网格左右各留 16px，和分组标题同一条基线（原来只有上下内边距，
      六个按钮直接压在卡片圆角上，最右一列被裁掉，看着像「文字不居中」）。 */
   .preset-grid {

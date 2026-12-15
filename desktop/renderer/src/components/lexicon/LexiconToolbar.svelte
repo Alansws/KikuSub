@@ -1,13 +1,37 @@
 <script lang="ts">
   /**
-   * 词库工具栏（P1-1，2026-12-15 瘦身为单行工具条）：
-   * 顶部轻量「快速收录」折叠入口（默认折叠）+ 单行工具条：
-   * 搜索（白底细边）· 筛选 · 排序 / 影片 / 标签（紧凑下拉）· 多选 / 卡片列表 / 背诵遮罩。
+   * 词库工具栏（P1-1，2026-12-15 瘦身为单行工具条；2026-12 4E 收敛）：
+   * 单行不换行：搜索 · 快速收录（默认折叠）· 筛选弹层（筛选/排序/影片/标签）·
+   * 多选 · 视图切换（图标）· 遮罩菜单。打开详情抽屉时搜索框收缩，工具条绝不折行。
    */
   import { tick } from 'svelte';
   import Icon from '../Icon.svelte';
-  import { IconButton, MacButton, SegmentedControl, SelectControl, type SegmentOption } from '../ui';
-  import { findDuplicate, duplicateMessage, lexicon, localRomaji, fetchRomaji, openLexiconEdit, addQuickEntry, searchLexiconCards, setLexiconFilter, setLexiconSort, setLexiconSource, setLexiconTag, lexiconSourceOptions, lexiconTagOptions, toggleSelecting, selectAllVisible } from '../../lib/lexicon.svelte';
+  import {
+    IconButton,
+    MacButton,
+    PopoverControl,
+    SegmentedControl,
+    SelectControl,
+    type SegmentOption,
+  } from '../ui';
+  import {
+    findDuplicate,
+    duplicateMessage,
+    lexicon,
+    localRomaji,
+    fetchRomaji,
+    openLexiconEdit,
+    addQuickEntry,
+    searchLexiconCards,
+    setLexiconFilter,
+    setLexiconSort,
+    setLexiconSource,
+    setLexiconTag,
+    lexiconSourceOptions,
+    lexiconTagOptions,
+    toggleSelecting,
+    selectAllVisible,
+  } from '../../lib/lexicon.svelte';
   import { acceptAutoRomaji, applyManualRomaji, createRomajiState, planRomajiForTerm, shouldApplyRomaji } from '../../lib/lexiconRomaji';
   import { isKanaOnly } from '../../lib/lexiconKana';
   import type { LexiconFilter, LexiconMask, LexiconSort, LexiconViewMode, LexiconDuplicateHint } from '../../lib/lexicon.svelte';
@@ -30,8 +54,8 @@
     { value: 'recent', label: '近 7 天' },
   ];
   const viewOptions: SegmentOption[] = [
-    { value: 'grid', label: '卡片', title: '卡片网格：大字日语 + 罗马音 + 释义' },
-    { value: 'list', label: '列表', title: '紧凑列表：高密度翻查' },
+    { value: 'grid', label: '', icon: 'grid', title: '卡片网格：大字日语 + 罗马音 + 释义' },
+    { value: 'list', label: '', icon: 'rows', title: '紧凑列表：高密度翻查' },
   ];
   const maskOptions: SegmentOption[] = [
     { value: 'off', label: '正常', title: '不遮挡' },
@@ -56,9 +80,27 @@
   let quickDuplicate = $state<LexiconDuplicateHint | null>(null);
   /** 快速收录默认折叠，释放首屏空间。 */
   let quickOpen = $state(false);
+  let filterOpen = $state(false);
+  let maskOpen = $state(false);
 
   const sourceOptions = $derived(lexiconSourceOptions());
   const tagOptions = $derived(lexiconTagOptions());
+  const filterActiveCount = $derived(
+    (lexicon.filter !== 'all' ? 1 : 0) +
+      (lexicon.sort !== 'updated_desc' ? 1 : 0) +
+      (lexicon.source ? 1 : 0) +
+      (lexicon.tag ? 1 : 0),
+  );
+  const maskLabel = $derived(
+    mask === 'meaning' ? '遮释义' : mask === 'term' ? '遮日语' : '遮罩',
+  );
+
+  function resetFilters() {
+    setLexiconFilter('all');
+    setLexiconSort('updated_desc');
+    setLexiconSource('');
+    setLexiconTag('');
+  }
 
   function onSearch(value: string) {
     if (searchTimer) clearTimeout(searchTimer);
@@ -214,7 +256,8 @@
       <Icon name="search" size={12} />
       <input
         value={lexicon.query}
-        placeholder="搜日语、罗马音、释义、备注、出处"
+        placeholder="搜日语、罗马音、释义"
+        title="搜日语、罗马音、释义、备注、出处"
         autocomplete="off"
         spellcheck="false"
         data-lex-search
@@ -223,7 +266,7 @@
       {#if lexicon.query}
         <IconButton
           label="清空搜索"
-          small
+          size="sm"
           onclick={() => void searchLexiconCards('')}
         >
           <Icon name="close" size={10} />
@@ -243,68 +286,115 @@
       快速收录
     </button>
 
-    <SelectControl
-      class="compact-select"
-      selectClass="lex-filter"
-      value={lexicon.filter}
-      ariaLabel="筛选"
-      title="快捷筛选"
-      onchange={(e) => setLexiconFilter(e.currentTarget.value as LexiconFilter)}
+    <PopoverControl
+      bind:open={filterOpen}
+      align="right"
+      width={304}
+      ariaLabel="筛选与排序"
+      panelClass="lex-filter-pop"
     >
-      {#each filterOptions as option (option.value)}
-        <option value={option.value}>筛选：{option.label}</option>
-      {/each}
-    </SelectControl>
-
-    <SelectControl
-      class="compact-select"
-      selectClass="lex-sort"
-      value={lexicon.sort}
-      ariaLabel="排序方式"
-      title="排序"
-      onchange={(e) => setLexiconSort(e.currentTarget.value as LexiconSort)}
-    >
-      {#each sortOptions as option (option.value)}
-        <option value={option.value}>排序：{option.label}</option>
-      {/each}
-    </SelectControl>
-
-    {#if sourceOptions.length > 1 || lexicon.source}
-      <SelectControl
-        class="compact-select"
-        selectClass="lex-source"
-        value={lexicon.source}
-        ariaLabel="按来源影片筛选"
-        title="按来源影片筛选"
-        data-lex-source
-        onchange={(e) => setLexiconSource(e.currentTarget.value)}
-      >
-        <option value="">影片：全部</option>
-        {#each sourceOptions as option (option.source)}
-          <option value={option.source}>{option.source}（{option.count}）</option>
-        {/each}
-      </SelectControl>
-    {/if}
-
-    {#if tagOptions.length || lexicon.tag}
-      <SelectControl
-        class="compact-select"
-        selectClass="lex-tag"
-        value={lexicon.tag}
-        ariaLabel="按标签筛选"
-        title="按标签筛选"
-        data-lex-tag-filter
-        onchange={(e) => setLexiconTag(e.currentTarget.value)}
-      >
-        <option value="">标签：全部</option>
-        {#each tagOptions as option (option.tag)}
-          <option value={option.tag}>{option.tag}（{option.count}）</option>
-        {/each}
-      </SelectControl>
-    {/if}
+      {#snippet trigger({ open: isOpen, toggle })}
+        <MacButton
+          variant="secondary"
+          size="sm"
+          class="lex-filter-btn"
+          active={isOpen || filterActiveCount > 0}
+          ariaExpanded={isOpen}
+          ariaHaspopup="dialog"
+          data-lex-filter-trigger
+          title="筛选、排序、影片与标签"
+          onclick={toggle}
+        >
+          <Icon name="sliders" size={11} />
+          <span>筛选</span>
+          {#if filterActiveCount > 0}
+            <span class="filter-badge">{filterActiveCount}</span>
+          {/if}
+          <Icon name="chevron-down" size={10} />
+        </MacButton>
+      {/snippet}
+      {#snippet children()}
+        <div class="filter-panel" data-lex-filter-panel>
+          <div class="fp-row">
+            <span class="fp-k">筛选</span>
+            <SelectControl
+              class="compact-select"
+              selectClass="lex-filter"
+              value={lexicon.filter}
+              ariaLabel="筛选"
+              title="快捷筛选"
+              onchange={(e) => setLexiconFilter(e.currentTarget.value as LexiconFilter)}
+            >
+              {#each filterOptions as option (option.value)}
+                <option value={option.value}>{option.label}</option>
+              {/each}
+            </SelectControl>
+          </div>
+          <div class="fp-row">
+            <span class="fp-k">排序</span>
+            <SelectControl
+              class="compact-select"
+              selectClass="lex-sort"
+              value={lexicon.sort}
+              ariaLabel="排序方式"
+              title="排序"
+              onchange={(e) => setLexiconSort(e.currentTarget.value as LexiconSort)}
+            >
+              {#each sortOptions as option (option.value)}
+                <option value={option.value}>{option.label}</option>
+              {/each}
+            </SelectControl>
+          </div>
+          {#if sourceOptions.length > 1 || lexicon.source}
+            <div class="fp-row">
+              <span class="fp-k">影片</span>
+              <SelectControl
+                class="compact-select"
+                selectClass="lex-source"
+                value={lexicon.source}
+                ariaLabel="按来源影片筛选"
+                title="按来源影片筛选"
+                data-lex-source
+                onchange={(e) => setLexiconSource(e.currentTarget.value)}
+              >
+                <option value="">全部影片</option>
+                {#each sourceOptions as option (option.source)}
+                  <option value={option.source}>{option.source}（{option.count}）</option>
+                {/each}
+              </SelectControl>
+            </div>
+          {/if}
+          {#if tagOptions.length || lexicon.tag}
+            <div class="fp-row">
+              <span class="fp-k">标签</span>
+              <SelectControl
+                class="compact-select"
+                selectClass="lex-tag"
+                value={lexicon.tag}
+                ariaLabel="按标签筛选"
+                title="按标签筛选"
+                data-lex-tag-filter
+                onchange={(e) => setLexiconTag(e.currentTarget.value)}
+              >
+                <option value="">全部标签</option>
+                {#each tagOptions as option (option.tag)}
+                  <option value={option.tag}>{option.tag}（{option.count}）</option>
+                {/each}
+              </SelectControl>
+            </div>
+          {/if}
+          {#if filterActiveCount > 0}
+            <div class="fp-foot">
+              <MacButton variant="link" size="sm" onclick={resetFilters}>重置筛选</MacButton>
+            </div>
+          {/if}
+        </div>
+      {/snippet}
+    </PopoverControl>
 
     <div class="right-controls">
       <MacButton
+        variant="ghost"
         size="sm"
         active={lexicon.selecting}
         title="多选：勾选后可批量打标签 / 设为词族 / 导出 / 删除"
@@ -317,8 +407,8 @@
       </MacButton>
       {#if lexicon.selecting}
         <MacButton
-          size="sm"
           variant="ghost"
+          size="sm"
           title="全选当前筛选结果"
           onclick={() => selectAllVisible(visibleIds)}
         >
@@ -326,19 +416,61 @@
         </MacButton>
       {/if}
       <SegmentedControl
+        class="view-seg"
         options={viewOptions}
         value={viewMode}
         size="sm"
         ariaLabel="展示模式"
         onchange={(value) => (viewMode = value as LexiconViewMode)}
       />
-      <SegmentedControl
-        options={maskOptions}
-        value={mask}
-        size="sm"
+      <PopoverControl
+        bind:open={maskOpen}
+        align="right"
+        width={190}
+        variant="menu"
         ariaLabel="背诵遮罩"
-        onchange={(value) => (mask = value as LexiconMask)}
-      />
+        panelClass="lex-mask-pop"
+      >
+        {#snippet trigger({ open: isOpen, toggle })}
+          <MacButton
+            variant="secondary"
+            size="sm"
+            class="lex-mask-btn"
+            active={isOpen || mask !== 'off'}
+            ariaExpanded={isOpen}
+            ariaHaspopup="menu"
+            data-lex-mask-trigger
+            title="背诵遮罩"
+            onclick={toggle}
+          >
+            <Icon name={mask === 'off' ? 'eye' : 'eye-off'} size={11} />
+            <span>{maskLabel}</span>
+            <Icon name="chevron-down" size={10} />
+          </MacButton>
+        {/snippet}
+        {#snippet children({ close })}
+          <div class="mask-menu" role="menu" aria-label="背诵遮罩">
+            {#each maskOptions as option (option.value)}
+              <button
+                type="button"
+                class="mask-item"
+                class:on={mask === option.value}
+                role="menuitem"
+                aria-checked={mask === option.value}
+                data-lex-mask-option={option.value}
+                title={option.title}
+                onclick={() => {
+                  mask = option.value as LexiconMask;
+                  close();
+                }}
+              >
+                <span>{option.label}</span>
+                {#if mask === option.value}<Icon name="check" size={11} />{/if}
+              </button>
+            {/each}
+          </div>
+        {/snippet}
+      </PopoverControl>
     </div>
   </section>
 </section>
@@ -348,9 +480,11 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
+    min-width: 0;
   }
   .quick-toggle {
     appearance: none;
+    flex: 0 0 auto;
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
@@ -441,12 +575,14 @@
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    flex-wrap: wrap;
+    /* 4E：单行不换行；开详情抽屉时由搜索框收缩吸收宽度差。 */
+    flex-wrap: nowrap;
+    min-width: 0;
   }
   .search {
     position: relative;
-    flex: 1 1 200px;
-    min-width: 160px;
+    flex: 1 1 0;
+    min-width: 80px;
     display: flex;
     align-items: center;
     gap: var(--sp-2);
@@ -471,27 +607,98 @@
     color: var(--ink);
     font: inherit;
     font-size: var(--fs-sm);
+    text-overflow: ellipsis;
   }
-  .compact-select {
+  .right-controls {
     flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
   }
-  .controls :global(.compact-select select),
-  .controls :global(.lex-filter),
-  .controls :global(.lex-sort),
-  .controls :global(.lex-source),
-  .controls :global(.lex-tag) {
-    height: 30px;
+  .view-seg :global(.ui-seg-label:empty) {
+    display: none;
+  }
+  .view-seg :global(.ui-seg-item) {
+    padding: 0 7px;
+  }
+  .filter-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 15px;
+    height: 15px;
+    padding: 0 var(--sp-1);
+    border-radius: var(--rad-pill);
+    background: var(--accent-soft);
+    color: var(--accent-text);
+    font-size: var(--fs-label);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .filter-panel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    padding: var(--sp-1);
+  }
+  .fp-row {
+    display: grid;
+    grid-template-columns: 40px minmax(0, 1fr);
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  .fp-k {
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+  .fp-row :global(.ui-select) {
+    width: 100%;
+  }
+  .fp-row :global(select) {
+    width: 100%;
+    height: 28px;
     border-radius: var(--rad-control);
     border: 1px solid var(--line-2);
     background-color: var(--input-bg);
     box-shadow: var(--shadow-card);
-    font-size: var(--fs-label);
+    font-size: var(--fs-sm);
     color: var(--ink-2);
   }
-  .right-controls {
-    margin-left: auto;
-    display: inline-flex;
+  .fp-foot {
+    display: flex;
+    justify-content: flex-end;
+    padding-top: var(--sp-1);
+    border-top: 0.5px solid var(--line-2);
+  }
+  .mask-menu {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: var(--sp-1);
+  }
+  .mask-item {
+    appearance: none;
+    display: flex;
     align-items: center;
+    justify-content: space-between;
     gap: var(--sp-2);
+    min-height: 30px;
+    padding: 0 var(--sp-2);
+    border: 0;
+    border-radius: var(--rad-control);
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--fs-sm);
+    text-align: left;
+    cursor: default;
+  }
+  .mask-item:hover {
+    background: var(--hover);
+  }
+  .mask-item.on {
+    background: var(--accent-soft);
+    color: var(--accent-text);
   }
 </style>

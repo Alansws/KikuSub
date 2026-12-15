@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * 清理标点浮层（核对台顶栏）。
+   * 清理标点浮层（核对台页头工具条 `ReviewHeader.svelte`）。
    *
    * 形态取舍：不做模态确认框。这个应用里只有快捷键面板和退出确认是模态的，一个
    * 批量小操作每次弹窗会让熟练用户烦；但整表改写又需要「看得见影响范围」。所以
@@ -162,9 +162,9 @@
   const newSegments = (text: string) => segments(text, (ch) => ch === ' ' || ch === '\u3000');
 
   /**
-   * 面板的定位锚点：顶栏那枚「清理标点」按钮（用 `data-punct-trigger` 认）。
+   * 面板的定位锚点：页头那枚「清理标点」按钮（用 `data-punct-trigger` 认）。
    *
-   * 触发器在 `Toolbar.svelte`、面板在这里，所以不能直接用 `PopoverControl`
+   * 触发器在 `ReviewHeader.svelte`、面板在这里，所以不能直接用 `PopoverControl`
    * （它要求触发器与面板同组件）。改用 `lib/popoverAnchor.ts` 的 action——
    * 同样 portal 到 body、同样走 `computePopoverPosition()` 的翻转与夹紧。
    */

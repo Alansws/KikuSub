@@ -236,8 +236,12 @@
       <button
         type="button"
         class="discover-toggle"
+        class:pending={clusters.length > 0}
         aria-expanded={open}
         data-lex-discover-toggle
+        title={clusters.length > 0
+          ? `有 ${clusters.length} 组待处理建议，点击展开`
+          : '本地比对词形给出的潜在词族建议'}
         onclick={() => (open = !open)}
       >
         <Icon name={open ? 'chevron-down' : 'chevron-right'} size={11} />
@@ -665,6 +669,28 @@
   .discover-count {
     color: var(--accent-text);
     font-variant-numeric: tabular-nums;
+  }
+  /* 4E：有未处理建议时高亮整个入口 + 计数胶囊，一眼看出还有待办。 */
+  .discover-toggle.pending {
+    background: var(--accent-soft);
+    border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+    color: var(--accent-text);
+    font-weight: 550;
+  }
+  .discover-toggle.pending:hover {
+    background: color-mix(in srgb, var(--accent-soft) 72%, var(--surface));
+    color: var(--accent-text);
+  }
+  .discover-toggle.pending .discover-count {
+    display: inline-flex;
+    align-items: center;
+    height: 17px;
+    padding: 0 6px;
+    border-radius: var(--rad-pill);
+    background: var(--accent);
+    color: var(--on-accent);
+    font-size: var(--fs-label);
+    font-weight: 600;
   }
   .discover-body {
     display: flex;

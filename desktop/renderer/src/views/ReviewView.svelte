@@ -18,6 +18,7 @@
    * - 质检面板通过 store 的 focusRange 定位到这里，跳转是真的跳。
    */
   import { tick as nextTick, untrack } from 'svelte';
+  import ReviewHeader from '../components/review/ReviewHeader.svelte';
   import ReviewTransport from '../components/review/ReviewTransport.svelte';
   import ReviewWaveTrack from '../components/review/ReviewWaveTrack.svelte';
   import ReviewStage from '../components/review/ReviewStage.svelte';
@@ -151,7 +152,7 @@
     stageMaxHeight,
   } from '../lib/stagePrefs';
 
-  let { engine = 'whisper' }: { engine?: string } = $props();
+  let { engine = $bindable('whisper') }: { engine?: string } = $props();
 
   let video = $state<HTMLVideoElement | null>(null);
   let waveWrap = $state<HTMLDivElement | null>(null);
@@ -1511,6 +1512,7 @@
 </script>
 
 <div class="review">
+  <ReviewHeader bind:engine />
   <div class="stage">
     <ReviewStage
       {src}
@@ -1763,5 +1765,4 @@
        各自的组件（ReviewStage / ReviewTable / ReviewTransport）：Svelte 的
        scoped 样式到不了子组件，写在这里的三条从来就没生效过。 */
   }
-
 </style>

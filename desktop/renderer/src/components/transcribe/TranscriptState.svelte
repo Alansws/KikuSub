@@ -225,18 +225,19 @@
 </aside>
 
 <style>
+  /* 紧凑摘要（Stage 4B）：右栏吸顶后要在常见窗口高度里尽量一屏放下四组卡片。 */
   .state {
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: var(--sp-4);
+    gap: var(--sp-3);
   }
 
   .rail-card {
-    padding: var(--sp-3) var(--sp-4);
+    padding: var(--sp-2) var(--sp-3) var(--sp-3);
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: var(--sp-1);
   }
 
   .rail-head {

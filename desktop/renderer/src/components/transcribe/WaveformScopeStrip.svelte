@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte';
   import { api } from '../../lib/api';
   import { formatDuration, tcShort } from '../../lib/time';
 
@@ -11,8 +12,8 @@
     startSec = null,
     endSec = null,
     isRange = false,
-    scopeText = '整片',
     sourceText = '',
+    actions = undefined,
     onSelectRange,
   }: {
     mediaId?: string;
@@ -21,8 +22,9 @@
     startSec?: number | null;
     endSec?: number | null;
     isRange?: boolean;
-    scopeText?: string;
     sourceText?: string;
+    /** 右上角的「整片 / 区间」切换（Stage 4B：与波形合并成同一组，不再单独占一行）。 */
+    actions?: Snippet;
     onSelectRange?: (startText: string, endText: string) => void;
   } = $props();
 
@@ -146,20 +148,24 @@
 <div class="wave-strip" class:has-media={Boolean(mediaId)}>
   <div class="wave-meta">
     <div class="wave-left">
-      <span class="scope-pill" class:range={isRange}>{scopeText}</span>
       {#if sourceText}
         <span class="scope-source hint">{sourceText}</span>
+      {:else}
+        <span class="wave-hint">{isRange ? '拖动两端手柄可微调区间' : '在波形上拖动即可选择区间'}</span>
       {/if}
     </div>
-    <div class="wave-times">
-      {#if duration > 0}
-        <span>{tcShort(effectiveStart)}</span>
-        <span aria-hidden="true">–</span>
-        <span>{tcShort(effectiveEnd)}</span>
-        <span class="wave-dur">({formatDuration(selectionDuration)} / {formatDuration(duration)})</span>
-      {:else}
-        <span>未导入媒体</span>
-      {/if}
+    <div class="wave-right">
+      <div class="wave-times">
+        {#if duration > 0}
+          <span>{tcShort(effectiveStart)}</span>
+          <span aria-hidden="true">–</span>
+          <span>{tcShort(effectiveEnd)}</span>
+          <span class="wave-dur">({formatDuration(selectionDuration)} / {formatDuration(duration)})</span>
+        {:else}
+          <span>未导入媒体</span>
+        {/if}
+      </div>
+      {#if actions}{@render actions()}{/if}
     </div>
   </div>
 
@@ -244,29 +250,21 @@
     gap: var(--sp-2);
     min-width: 0;
   }
-  .scope-pill {
-    display: inline-flex;
-    align-items: center;
-    height: 20px;
-    padding: 0 var(--sp-2);
-    border-radius: var(--rad-pill);
-    background: var(--well);
-    color: var(--ink-2);
-    font-size: 11px;
-    font-weight: 550;
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-  }
-  .scope-pill.range {
-    background: var(--accent-soft);
-    color: var(--accent-text);
-  }
-  .scope-source {
+  .scope-source,
+  .wave-hint {
     font-size: 11px;
     color: var(--ink-3);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .wave-right {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-3);
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    min-width: 0;
   }
   .wave-times {
     display: inline-flex;
@@ -276,6 +274,7 @@
     font-size: 11px;
     color: var(--ink-2);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
   }
   .wave-dur {
     color: var(--ink-3);

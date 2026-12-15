@@ -12,8 +12,13 @@
   let { engine }: { engine: string } = $props();
 
   let open = $state(false);
-  let picked = $state('');
+  // 重挂载（切产出 / 切页回来）时把已激活的预设接回下拉，避免「当前预设：X」与「未选择」打架。
+  let picked = $state(
+    tuning.activePresetEngine === engine ? tuning.activePreset : '',
+  );
   let presetName = $state('');
+  /** 预设行默认只留「预设 ⌄ + 存为预设」，点「存为预设」才展开命名输入（Stage 4B）。 */
+  let naming = $state(false);
 
   const presetsForEngine = $derived(tuning.presets.filter((p) => p.engine === engine));
   const deletablePreset = $derived(
@@ -54,8 +59,17 @@
   }
 
   async function onSave() {
-    await savePresetAs(presetName || picked, engine);
+    const name = presetName.trim();
+    if (!name) return;
+    await savePresetAs(name, engine);
+    picked = name;
     presetName = '';
+    naming = false;
+  }
+
+  function toggleNaming() {
+    naming = !naming;
+    if (!naming) presetName = '';
   }
 
   async function onDelete() {
@@ -91,6 +105,8 @@
 
   {#if open}
     <div class="expert-body" id="expert-params-body">
+      <!-- 预设行（Stage 4B）：默认只留「预设 ⌄ + 存为预设」；删除只在有已选预设时出现，
+           不再常驻三个灰掉的禁用态控件。按钮文案不带尾省略号（全站动作标签口径）。 -->
       <div class="preset-bar">
         <span class="pb-label">预设</span>
         <!-- 2026-12：裸 `<select>` → `SelectControl`。 -->
@@ -107,35 +123,52 @@
             <option value={p.name}>{p.name}</option>
           {/each}
         </SelectControl>
-        <input
-          class="preset-input"
-          bind:value={presetName}
-          placeholder="存为新预设"
-          aria-label="新预设名称"
-          onkeydown={(e) => {
-            if (e.key === 'Enter') onSave();
-          }}
-        />
         <MacButton
           variant="secondary"
           size="sm"
-          onclick={onSave}
-          disabled={!presetName.trim() && !picked}
+          active={naming}
+          onclick={toggleNaming}
+          title="把当前参数存为新预设"
         >
-          <Icon name="check" size={11} />保存
+          <Icon name="plus" size={11} />存为预设
         </MacButton>
-        <MacButton
-          variant="ghost"
-          size="sm"
-          icon
-          onclick={onDelete}
-          disabled={!deletablePreset}
-          title="删除当前引擎的已选预设"
-          ariaLabel="删除预设"
-        >
-          <Icon name="trash" size={11} />
-        </MacButton>
+        {#if deletablePreset}
+          <MacButton
+            variant="ghost"
+            size="sm"
+            icon
+            onclick={onDelete}
+            title={`删除当前引擎的已选预设「${deletablePreset}」`}
+            ariaLabel="删除预设"
+          >
+            <Icon name="trash" size={11} />
+          </MacButton>
+        {/if}
       </div>
+
+      {#if naming}
+        <div class="preset-form">
+          <input
+            class="preset-input"
+            bind:value={presetName}
+            placeholder="新预设名称"
+            aria-label="新预设名称"
+            onkeydown={(e) => {
+              if (e.key === 'Enter') void onSave();
+              else if (e.key === 'Escape') toggleNaming();
+            }}
+          />
+          <MacButton
+            variant="secondary"
+            size="sm"
+            onclick={() => void onSave()}
+            disabled={!presetName.trim()}
+          >
+            <Icon name="check" size={11} />保存
+          </MacButton>
+          <MacButton variant="ghost" size="sm" onclick={toggleNaming}>取消</MacButton>
+        </div>
+      {/if}
 
       <ParamPanel {engine} />
     </div>
@@ -233,8 +266,15 @@
     max-width: 220px;
     min-width: 140px;
   }
+  .preset-form {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    min-width: 0;
+  }
   .preset-input {
-    width: 150px;
+    width: 180px;
     height: 26px;
     padding: 0 var(--sp-2);
     border-radius: var(--rad-control);

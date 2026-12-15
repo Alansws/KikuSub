@@ -274,17 +274,18 @@
 <style>
   .grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(238px, 1fr));
-    gap: var(--sp-3);
+    grid-template-columns: repeat(auto-fill, minmax(224px, 1fr));
+    gap: var(--sp-2);
     align-content: start;
     padding-bottom: var(--sp-4);
   }
+  /* 4E：卡片压高提密（约 115px），Hover 操作条浮在右上不占正文宽度。 */
   .card {
     position: relative;
     display: flex;
     flex-direction: column;
-    gap: var(--sp-1);
-    padding: var(--sp-3);
+    gap: 2px;
+    padding: var(--sp-2) var(--sp-3);
     border-radius: var(--rad-card);
     background: var(--surface);
     box-shadow: var(--shadow-card);
@@ -300,8 +301,8 @@
   }
   .card-acts {
     position: absolute;
-    top: var(--sp-2);
-    right: var(--sp-2);
+    top: 4px;
+    right: 6px;
     z-index: 1;
     display: inline-flex;
     align-items: center;
@@ -323,9 +324,9 @@
     margin: 0;
     padding-right: var(--sp-1);
     font-family: var(--font-cue);
-    font-size: 17px;
+    font-size: 16px;
     font-weight: 650;
-    line-height: 1.3;
+    line-height: 1.25;
     color: var(--ink);
     overflow-wrap: anywhere;
     cursor: default;
@@ -334,8 +335,8 @@
     color: var(--ink-3);
   }
   .romaji {
-    font-size: 12px;
-    line-height: 1.35;
+    font-size: 11px;
+    line-height: 1.3;
     color: var(--ink-3);
     overflow-wrap: anywhere;
   }
@@ -345,13 +346,13 @@
   .meaning {
     appearance: none;
     border: 0;
-    margin-top: var(--sp-2);
+    margin-top: var(--sp-1);
     padding: 0;
     background: none;
     text-align: left;
     font: inherit;
-    font-size: 13px;
-    line-height: 1.5;
+    font-size: 12.5px;
+    line-height: 1.45;
     color: var(--ink-2);
     cursor: default;
     overflow-wrap: anywhere;
@@ -359,7 +360,7 @@
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
-    min-height: 39px;
+    min-height: 36px;
   }
   .meaning:hover {
     color: var(--ink);
@@ -372,7 +373,7 @@
   .inline-edit {
     width: 100%;
     height: 24px;
-    margin-top: var(--sp-2);
+    margin-top: var(--sp-1);
     padding: 0 var(--sp-2);
     border-radius: var(--rad-control);
     border: 1px solid var(--accent-ring-color);
@@ -387,10 +388,11 @@
     display: flex;
     align-items: center;
     gap: var(--sp-1);
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    overflow: hidden;
     margin-top: auto;
-    padding-top: var(--sp-2);
-    min-height: 22px;
+    padding-top: var(--sp-1);
+    min-height: 18px;
   }
   .tag-pill,
   .family-pill {
@@ -398,8 +400,8 @@
     display: inline-flex;
     align-items: center;
     gap: 3px;
-    height: 18px;
-    padding: 0 var(--sp-2);
+    height: 17px;
+    padding: 0 6px;
     border: 0;
     border-radius: var(--rad-pill);
     font: inherit;

@@ -37,7 +37,7 @@
     min-width: 0;
     max-width: 240px;
   }
-  .tpl-wrap :global(.tpl-select) {
+  .tpl-wrap :global(.aiw-select.tpl-select) {
     max-width: 240px;
     height: 26px;
   }

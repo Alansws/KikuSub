@@ -15,7 +15,7 @@
   import AiConfirmSheet from '../components/ai/AiConfirmSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
-  import { CheckBox, EmptyState, InfoTooltip, MacButton, SegmentedControl } from '../components/ui';
+  import { CheckBox, EmptyState, IconButton, InfoTooltip, MacButton, SegmentedControl } from '../components/ui';
   import '../components/ai/ai-workbench.css';
   import { openSettings } from '../lib/settings/nav.svelte';
   import { untrack } from 'svelte';
@@ -70,7 +70,8 @@
 
   let editing = $state(0);
   let draft = $state('');
-  let bCollapsed = $state(false);
+  // 4D：双源默认折叠 B 栏，给终稿更多宽度；右上角图标按钮随时展开。
+  let bCollapsed = $state(true);
   let sourceOpen = $state(false);
   let scopeOpen = $state(false);
   let showNotes = $state(false);
@@ -175,6 +176,11 @@
   const visible = $derived(
     ai.proposal && ai.changedOnly ? segmentRows.filter((r) => r.changed) : segmentRows,
   );
+  const visibleChanged = $derived(visible.filter((r) => r.changed));
+  const allVisibleAccepted = $derived(
+    visibleChanged.length > 0 && visibleChanged.every((r) => r.accepted),
+  );
+  const someVisibleAccepted = $derived(visibleChanged.some((r) => r.accepted));
   const hasAnyNotes = $derived(Boolean(ai.proposal) && rows.some((row) => row.note.trim().length > 0));
   const dualVisible = $derived(ai.mode === 'dual' && !bCollapsed);
   const invalid = $derived(Boolean(ai.proposal) && !ai.digestMatch);
@@ -380,6 +386,19 @@
     return `${statusPillLabel}\n来源：${source}\n${model}\n${dup}`;
   });
 
+  /** 4D：来源 / 模型不再挂在工具栏，收进 ⋯ 菜单顶部一行。 */
+  const proposalNote = $derived.by(() => {
+    const entry = ai.proposal?.entry ?? 'api';
+    const model =
+      entry === 'skill'
+        ? '随包 Agent'
+        : ai.proposal?.model && ai.proposal.model !== 'manual-paste'
+          ? ai.proposal.model
+          : '模型未记录';
+    const dup = ai.proposal?.source.digest_b ? ' · 双源' : '';
+    return `来源：${statusPillLabel} · ${model}${dup}`;
+  });
+
   function focusOnMount(node: HTMLTextAreaElement) {
     node.focus();
     node.select();
@@ -411,11 +430,42 @@
         level: 2,
         tone: 'warn',
         text: warning,
+        // 4D：改动率过高时给「只看改动 / 回退」快捷链接，不用去底部或 ⋯ 里找。
+        actions: /改动率|整体改写/.test(warning) ? warningActions : undefined,
       });
     });
     return items;
   });
 </script>
+
+{#snippet warningActions()}
+  <MacButton variant="link" size="sm" onclick={() => (ai.changedOnly = true)}>只看改动</MacButton>
+  <MacButton
+    variant="link"
+    size="sm"
+    class="aiw-link-danger"
+    title="丢弃这份建议，回到空态"
+    onclick={() => void discardAiProposal()}
+  >
+    回退
+  </MacButton>
+{/snippet}
+
+{#snippet menuExtra(close: () => void)}
+  {#if hasAnyNotes}
+    <button
+      type="button"
+      class="aiw-menu-item"
+      role="menuitem"
+      onclick={() => {
+        close();
+        showNotes = !showNotes;
+      }}
+    >
+      {showNotes ? '隐藏理由' : '显示理由'}
+    </button>
+  {/if}
+{/snippet}
 
 {#snippet diffCell(row: (typeof rows)[number])}
   <!--
@@ -515,26 +565,16 @@
     </MacButton>
 
     {#if ai.proposal}
-      <div class="aiw-status-inline">
-        <span
-          class="aiw-chip accent aiw-status-pill"
-          title={statusPillTitle}
-          aria-label={statusPillTitle}
-        >
-          <Icon name={ai.proposal.entry === 'manual' ? 'paste' : 'sparkle'} size={11} />
-          <span>{statusPillLabel}</span>
-        </span>
-        {#if ai.mode === 'dual'}
-          <MacButton
-            variant="ghost"
-            size="sm"
-            onclick={() => (bCollapsed = !bCollapsed)}
-            title="折叠 B 栏，给终稿更多宽度"
-          >
-            {bCollapsed ? '展开 B 栏' : '折叠 B 栏'}
-          </MacButton>
-        {/if}
-      </div>
+      <MacButton
+        variant="ghost"
+        size="sm"
+        active={ai.changedOnly}
+        ariaPressed={ai.changedOnly}
+        onclick={() => (ai.changedOnly = !ai.changedOnly)}
+        title={ai.changedOnly ? '当前只显示有改动的行（点击看全量）' : '只显示有改动的行'}
+      >
+        只看改动
+      </MacButton>
     {:else if ai.loading}
       <span class="aiw-hint">正在读取建议…</span>
     {/if}
@@ -597,11 +637,25 @@
           {pendingPaste ? `粘贴第 ${ai.chunkIndex} 批结果` : '粘贴结果'}
         </MacButton>
       {/if}
+      {#if ai.proposal && ai.mode === 'dual' && dual.exists}
+        <IconButton
+          variant="ghost"
+          size="sm"
+          label={bCollapsed ? '展开 B 栏' : '折叠 B 栏'}
+          active={bCollapsed}
+          onclick={() => (bCollapsed = !bCollapsed)}
+        >
+          <Icon name="panel-right" size={13} />
+        </IconButton>
+      {/if}
       <ProposalMenu
         loading={ai.loading}
         generating={ai.generating}
         saving={ai.saving}
         apiReady={apiReady}
+        sourceNote={proposalNote}
+        sourceTitle={statusPillTitle}
+        extra={menuExtra}
         onReload={() => void loadAiProposal(true).then(() => clearDiffCache())}
         onSaveAs={() => void saveAiProposalAs()}
         onDiscard={() => void discardAiProposal()}
@@ -628,7 +682,7 @@
 
   {#snippet status()}
     {#if statusItems.length}
-      <StatusStrip items={statusItems} />
+      <StatusStrip items={statusItems} variant="inline" />
     {/if}
   {/snippet}
 
@@ -690,7 +744,17 @@
             <span class="stale-chip" title="源文本已变化，这份建议已失效">已失效</span>
           {/if}
         </span>
-        <span></span>
+        <span class="head-check">
+          <CheckBox
+            size="sm"
+            checked={allVisibleAccepted}
+            indeterminate={someVisibleAccepted && !allVisibleAccepted}
+            disabled={invalid || !visibleChanged.length}
+            ariaLabel="全选当前列表"
+            title={allVisibleAccepted ? '取消全选当前列表' : '全选当前列表'}
+            onclick={() => setAllAiAccept(!allVisibleAccepted)}
+          />
+        </span>
       </div>
 
       <div class="aiw-list" bind:this={listEl} onscroll={onListScroll}>
@@ -817,20 +881,10 @@
       changed={changedCount}
       busy={ai.applying}
       invalid={invalid}
-      changedOnly={ai.changedOnly}
-      onChangedOnly={(value) => (ai.changedOnly = value)}
+      showSelectAll={false}
       onAll={setAllAiAccept}
       onApply={applyAiAcceptedDiffs}
-    >
-      {#snippet extra()}
-        {#if hasAnyNotes}
-          <label class="aiw-check" title="在终稿下方显示逐条理由">
-            <CheckBox bind:checked={showNotes} ariaLabel="显示备注" />
-            理由
-          </label>
-        {/if}
-      {/snippet}
-    </AiApplyBar>
+    />
   {/if}
 </WorkbenchDiffLayout>
 
@@ -870,11 +924,11 @@
 
   .aiw-cols,
   .aiw-row {
-    grid-template-columns: 88px minmax(0, 1fr) minmax(0, 1.15fr) 54px;
+    grid-template-columns: 88px minmax(0, 1fr) minmax(0, 1.15fr) 64px;
   }
   .aiw-cols.dual,
   .aiw-row.dual {
-    grid-template-columns: 88px minmax(0, 0.9fr) minmax(0, 0.9fr) minmax(0, 1.15fr) 54px;
+    grid-template-columns: 88px minmax(0, 0.9fr) minmax(0, 0.9fr) minmax(0, 1.15fr) 64px;
   }
 
   /* P6-4：表头的「已失效」灰标。 */
@@ -945,6 +999,7 @@
   }
 
   .final-cell {
+    background: transparent;
     border-radius: var(--rad-control);
     padding: 2px 6px;
     margin: -2px -6px;
@@ -994,6 +1049,12 @@
     color: var(--ink-3);
     white-space: pre-wrap;
     word-break: break-word;
+  }
+  .head-check {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding-right: 2px;
   }
   .pin-cell {
     display: flex;

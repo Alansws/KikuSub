@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import { CheckBox, MacButton } from '../ui';
+  import { MacButton } from '../ui';
 
   let {
     applyLabel,
@@ -9,12 +9,9 @@
     busy = false,
     requireAccepted = true,
     invalid = false,
-    changedOnly = true,
-    showChangedOnly = true,
     showSelectAll = true,
     applyDisabled = false,
     applyTitle = '',
-    onChangedOnly = () => {},
     onAll = () => {},
     onApply,
     summary,
@@ -26,12 +23,9 @@
     busy?: boolean;
     requireAccepted?: boolean;
     invalid?: boolean;
-    changedOnly?: boolean;
-    showChangedOnly?: boolean;
     showSelectAll?: boolean;
     applyDisabled?: boolean;
     applyTitle?: string;
-    onChangedOnly?: (value: boolean) => void;
     onAll?: (value: boolean) => void;
     onApply: () => void;
     summary?: Snippet;
@@ -48,23 +42,12 @@
          按钮本身保持 disabled——用户直接重来，不用先处理一条报错。 -->
     <span class="aiw-applybar-note">原字幕已变动，请重新生成或重新粘贴后再写入</span>
   {:else}
+    <!-- 2026-12 4D：底部只留统计状态；「只看改动」回到顶部工具条，全选改由表头三态勾承担。 -->
     <span class="aiw-hint">
-      ⌘Z 一次整批退回{changed ? ` · 改动 ${changed}` : ''}{accepted
-        ? ` · 采纳 ${accepted}`
-        : ''}
+      ⌘Z 一次整批退回 · 改动 {changed} · 采纳 {accepted}
     </span>
   {/if}
   <div class="aiw-spacer"></div>
-  {#if showChangedOnly}
-    <label class="aiw-check">
-      <CheckBox
-        checked={changedOnly}
-        ariaLabel="只看改动"
-        onclick={() => onChangedOnly(!changedOnly)}
-      />
-      只看改动
-    </label>
-  {/if}
   {#if showSelectAll}
     <MacButton variant="ghost" size="sm" onclick={() => onAll(true)}>全选</MacButton>
     <MacButton variant="ghost" size="sm" onclick={() => onAll(false)}>全不选</MacButton>

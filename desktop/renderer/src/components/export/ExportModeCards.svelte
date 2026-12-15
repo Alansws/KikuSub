@@ -1,18 +1,17 @@
 <script lang="ts">
   /**
-   * 为什么不是分段控件：348px 的检查器里，「烧录硬字幕 / 软字幕 / 仅封装」三个
-   * 标签字数 5/3/3，分段控件按内容自适应宽度 → 三段不等宽、切换时选中块宽度乱跳；
-   * 而且 `InsetRow` 的左列 `flex: 1 1 160px` 会让右侧放不下，控件被挤到第二行
-   * 右对齐（用户 2026-12-10 截图里那个「右边放不下就往下移」）。
+   * 导出形式选择（Stage 4C · 紧凑 Radio 行）。
    *
-   * 改成分段选项卡后：标签在上、控件占满整行，**结构上不可能换行**。
-   * 三张卡都常驻一行「代价」短语——**不是**只给选中项看：
-   * ① 选之前就能横向比较（要不要重编码、多久出片）；
-   * ② 切换时卡片高度不变，下面的「字幕轨 / 分辨率」不会跟着跳。
+   * 2026-12-16：从三张纵向大卡压成三行紧凑 Radio（每行 30px，左侧 Check 圆标）。
+   * 每行常驻「档名 + 一行代价短语」——选之前就能横向比较，切换时行高不变；
+   * 348px 右栏里不再被三张卡吃掉 ~180px 高度。
+   *
+   * 注意：`SegmentOption` 的 `hint` 是短代价短语，`title` 是完整说明（悬浮 + 无障碍）。
    */
+  import Icon from '../Icon.svelte';
   import type { SegmentOption } from '../ui';
 
-  /** `hint` 是卡片里那一行短语，`title` 是完整说明（悬浮 + 无障碍）。 */
+  /** `hint` 是行内短说明，`title` 是完整说明（悬浮 + 无障碍）。 */
   type ModeCardOption = SegmentOption & { hint?: string };
 
   let {
@@ -37,20 +36,20 @@
       aria-checked={active}
       class="mode-card"
       class:active
-      {disabled}
+      disabled={disabled || Boolean(opt.disabled)}
       title={opt.title}
       onclick={() => {
         if (active) return;
         onchange?.(opt.value);
       }}
     >
-      <span class="mode-text">
-        <span class="mode-title">{opt.label}</span>
-        {#if opt.hint || opt.title}
-          <span class="mode-hint">{opt.hint || opt.title}</span>
-        {/if}
+      <span class="mode-check" aria-hidden="true">
+        {#if active}<Icon name="check" size={9} />{/if}
       </span>
-      <span class="mode-dot" aria-hidden="true"></span>
+      <span class="mode-title">{opt.label}</span>
+      {#if opt.hint || opt.title}
+        <span class="mode-hint">{opt.hint || opt.title}</span>
+      {/if}
     </button>
   {/each}
 </div>
@@ -59,32 +58,30 @@
   .mode-cards {
     display: flex;
     flex-direction: column;
-    gap: 6px;
   }
   .mode-card {
     appearance: none;
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: var(--sp-2);
     width: 100%;
-    padding: var(--sp-2) 10px var(--sp-2) var(--sp-3);
-    border: 1px solid var(--btn-line);
-    border-radius: var(--rad-control);
-    background: var(--raise);
+    height: 30px;
+    padding: 0 var(--sp-4);
+    border: 0;
+    background: transparent;
     color: var(--ink);
     font: inherit;
     text-align: left;
     cursor: default;
-    transition:
-      border-color var(--dur-fast) var(--ease),
-      background var(--dur-fast) var(--ease);
+    transition: background var(--dur-fast) var(--ease);
+  }
+  .mode-card + .mode-card {
+    border-top: 0.5px solid var(--line-2);
   }
   .mode-card:hover:not(:disabled):not(.active) {
-    border-color: var(--btn-line-hover);
-    background: var(--raise-hover);
+    background: var(--row-hover);
   }
   .mode-card.active {
-    border-color: var(--accent);
     background: var(--accent-soft);
   }
   .mode-card:disabled {
@@ -92,35 +89,9 @@
   }
   .mode-card:focus-visible {
     outline: 2px solid var(--accent-ring);
-    outline-offset: 1px;
+    outline-offset: -2px;
   }
-  .mode-text {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    min-width: 0;
-    flex: 1 1 auto;
-  }
-  .mode-title {
-    font-size: 12.5px;
-    line-height: 17px;
-  }
-  .mode-card.active .mode-title {
-    font-weight: 550;
-  }
-  /* 后果说明最多两行：后端 hint 是一整句，超过就截断并交给 title 兜底。
-     `text-wrap: pretty` 避免末行只剩「码。」这种孤字。 */
-  .mode-hint {
-    font-size: 11px;
-    line-height: 15px;
-    color: var(--ink-2);
-    text-wrap: pretty;
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-  }
-  .mode-dot {
+  .mode-check {
     flex: 0 0 auto;
     width: 14px;
     height: 14px;
@@ -128,15 +99,34 @@
     border: 1.5px solid var(--line-strong);
     display: grid;
     place-items: center;
+    color: var(--on-accent);
   }
-  .mode-card.active .mode-dot {
+  .mode-card.active .mode-check {
     border-color: var(--accent);
-  }
-  .mode-card.active .mode-dot::after {
-    content: '';
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
     background: var(--accent);
+  }
+  .mode-title {
+    flex: 0 0 auto;
+    font-size: 12.5px;
+    line-height: 17px;
+    white-space: nowrap;
+  }
+  .mode-card.active .mode-title {
+    font-weight: 600;
+    color: var(--accent-text);
+  }
+  .mode-hint {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 11px;
+    line-height: 15px;
+    color: var(--ink-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .mode-card.active .mode-hint {
+    color: var(--accent-text);
+    opacity: 0.82;
   }
 </style>

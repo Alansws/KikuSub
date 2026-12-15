@@ -270,7 +270,7 @@
     margin-left: auto;
     display: inline-flex;
     gap: 2px;
-    opacity: 0.25;
+    opacity: 0;
     transition: opacity var(--dur-fast) var(--ease);
   }
   .row:hover .row-acts,

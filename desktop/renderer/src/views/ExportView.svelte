@@ -18,6 +18,7 @@
   import ExportScopePopover from '../components/export/ExportScopePopover.svelte';
   import ExportStageStatus from '../components/export/ExportStageStatus.svelte';
   import ExportSubtitlePanel from '../components/export/ExportSubtitlePanel.svelte';
+  import ExportSubtitlePreview from '../components/export/ExportSubtitlePreview.svelte';
   import ExportVideoPanel from '../components/export/ExportVideoPanel.svelte';
   import ExportTrimTimeline from '../components/export/ExportTrimTimeline.svelte';
   import {
@@ -108,6 +109,7 @@ import { estimateState } from '../lib/estimateState.svelte';
   } from '../lib/exportSubtitle.svelte';
   import { exportSpec, exportSpecLabel } from '../lib/exportSpec';
   import { mediaSpec, sourceSpecLine } from '../lib/mediaSpec';
+  import { formatDisplayPath } from '../lib/formatPath';
   import { isTypingTarget } from '../lib/typing';
 
   type InspectorTab = 'video' | 'subtitle';
@@ -532,6 +534,11 @@ import { estimateState } from '../lib/estimateState.svelte';
    */
   const plannedFilename = $derived(plan?.planned_filename ?? '');
   const filenamePreview = $derived(exporter.outputName || plannedFilename || '按默认规则生成');
+  /** 目录弱化显示：home → ~、超长中间省略（完整路径留在 title）。 */
+  const outDirDisplay = $derived(formatDisplayPath(exporter.outDir || ''));
+  const fullOutputTitle = $derived(
+    exporter.outDir ? `${exporter.outDir.replace(/\/+$/, '')}/${filenamePreview}` : filenamePreview,
+  );
   let editingName = $state(false);
   let nameDraft = $state('');
   let nameInput = $state<HTMLInputElement | null>(null);
@@ -779,7 +786,14 @@ import { estimateState } from '../lib/estimateState.svelte';
       - 右端：「字幕显隐」+「竖屏安全区」（仅竖屏）+「回到核对台」；
       - 顶栏**不再有手输起止时间框**（F4 的根因），时间码只在下方裁切台以只读胶囊出现。
   -->
-  <section class="export-stage">
+  <section class="export-stage" class:subtitle-stage-wrap={inspectorTab === 'subtitle'}>
+    {#if inspectorTab === 'subtitle'}
+      <!--
+        Stage 4C：切到「导出字幕」时左舞台同步切换——视频监看 / 编码规格 /
+        入出点波形只属于成片导出，这里换成字幕预览（摘要 + 样式效果 + 行列表）。
+      -->
+      <ExportSubtitlePreview {scoped} clip={exporter.clip} scopeCount={scopeSpan.count} />
+    {:else}
     <!--
       P4-9：舞台合并成一个滚动上下文 —— 监视器 + 规格卡在 `.stage-scroll` 里滚，
       裁切台固定在舞台底部（`flex: 0 0 auto`）。原来舞台与裁切台各滚一次，
@@ -891,6 +905,7 @@ import { estimateState } from '../lib/estimateState.svelte';
         ontogglechapter={toggleChapter}
       />
     {/if}
+    {/if}
   </section>
 
   <!-- 右侧固定宽度 macOS Inspector -->
@@ -940,9 +955,10 @@ import { estimateState } from '../lib/estimateState.svelte';
       主按钮文案按「全片 / 单段 / 合并多章 / 按章拆分」四种语义给出，不再永远写「开始导出」。
     -->
     <div class="inspector-foot">
+      <!-- 两行元信息（Stage 4C）：① 弱化的输出目录（~ 缩写 + 中间省略，hover 全路径）② 完整文件名。 -->
       <div class="dock-dir">
         <Icon name="folder" size={11} />
-        <span class="out-path mono" title={exporter.outDir}>{exporter.outDir || '—'}</span>
+        <span class="out-path" title={exporter.outDir || '未设置输出目录'}>{outDirDisplay}</span>
         <MacButton variant="ghost" size="sm" onclick={chooseOutDir} disabled={exporter.running}>
           更改
         </MacButton>
@@ -957,13 +973,9 @@ import { estimateState } from '../lib/estimateState.svelte';
       <!--
         另存为（E5）：导出前所见即所得。只读预览 + 点一下就地编辑；
         留空 = 回到默认模板，非法字符由 `setExportOutputName` 净化。
+        文件名独占一行（不再被「文件名」标签挤窄），完整显示 + hover 全路径。
       -->
       <div class="dock-name">
-        <span class="dock-name-label">文件名</span>
-        <!--
-          一个输入框承担「预览 → 就地编辑」：`readonly` 时点一下变可写（不额外占高度，
-          也不引入第二套控件）。用 `<input>` 而不是按钮：这里天然是文本框语义。
-        -->
         <input
           class="name-preview mono"
           class:custom={Boolean(exporter.outputName)}
@@ -972,7 +984,7 @@ import { estimateState } from '../lib/estimateState.svelte';
           readonly={!editingName || exporter.running}
           aria-label="输出文件名"
           placeholder="留空使用默认模板"
-          title={editingName ? '回车确认，Esc 取消' : `${filenamePreview}（点击改名，留空用默认模板）`}
+          title={editingName ? '回车确认，Esc 取消' : `${fullOutputTitle}（点击改名，留空用默认模板）`}
           bind:this={nameInput}
           onclick={() => {
             if (!editingName && !exporter.running) beginEditName();
@@ -994,7 +1006,10 @@ import { estimateState } from '../lib/estimateState.svelte';
           </MacButton>
         {/if}
       </div>
-      <div class="foot-summary">{dockSummary}</div>
+      {#if inspectorTab === 'subtitle'}
+        <!-- 字幕页签的摘要（格式 · 轨道 · 条数）；成片页签的规格/预计只在左舞台任务条出现一次。 -->
+        <div class="foot-summary">{dockSummary}</div>
+      {/if}
       <div class="actions">
         {#if inspectorTab === 'subtitle'}
           <MacButton
@@ -1181,26 +1196,26 @@ import { estimateState } from '../lib/estimateState.svelte';
     gap: var(--sp-1);
     min-width: 0;
   }
-  .dock-name-label {
-    flex: 0 0 auto;
-    font-size: var(--fs-label);
-    color: var(--ink-3);
-  }
   .name-preview {
     flex: 1 1 auto;
     min-width: 0;
-    height: 22px;
+    width: 100%;
+    height: 24px;
     padding: 0 var(--sp-1);
+    margin-left: calc(var(--sp-1) * -1);
     border: 0.5px solid transparent;
     border-radius: var(--rad-control);
     background: transparent;
-    color: var(--ink-2);
+    color: var(--ink);
     font: inherit;
-    font-size: var(--fs-label);
+    font-size: 11.5px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
     cursor: text;
+  }
+  .name-preview:hover:not(.editing) {
+    background: var(--fill);
   }
   .name-preview:read-only {
     cursor: text;
@@ -1274,16 +1289,17 @@ import { estimateState } from '../lib/estimateState.svelte';
     opacity: 0.55;
   }
 
+  /* 目录行弱化：11px、--ink-3、左对齐；home 缩写与中间省略在 `formatDisplayPath` 里算。 */
   .out-path {
     flex: 1 1 90px;
     min-width: 0;
     font-weight: 400;
-    font-size: 11.5px;
-    color: var(--ink-2);
+    font-size: 11px;
+    color: var(--ink-3);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    text-align: right;
+    text-align: left;
   }
   .mono {
     font-family: var(--font-mono);

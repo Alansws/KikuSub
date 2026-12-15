@@ -6,6 +6,9 @@
    * 这里只显示**优先级最高的一条**，其余收进「详情 N 条」；文案由调用方给，
    * 统一说人话 + 动作导向（更新建议 / 定位 / 丢弃 / 重新定计划…）。
    *
+   * 2026-12 4D：润色 / 翻译改用 `variant="inline"` 的行内轻提示条——去掉整条
+   * 高饱和底色，只留发丝线与语义色图标；快捷链接（只看改动 / 回退）仍走 actions。
+   *
    * 用法：把三页原来的 `{#snippet banners()}` 内容换成若干 `<StatusItem>` 风格的
    * `items` 数组；每条 `{ tone, text, actions?, detail? }`。
    */
@@ -28,9 +31,11 @@
   let {
     items = [],
     actions = undefined,
+    variant = 'banner' as 'banner' | 'inline',
   }: {
     items?: StatusItem[];
     actions?: Snippet;
+    variant?: 'banner' | 'inline';
   } = $props();
 
   const sorted = $derived([...items].sort((a, b) => (a.level ?? 2) - (b.level ?? 2)));
@@ -39,8 +44,12 @@
 </script>
 
 {#if primary}
-  <div class="status-strip aiw-banner {primary.tone ?? 'warn'}" role="status">
-    <Icon name="warn" size={11} />
+  <div
+    class="status-strip aiw-banner {primary.tone ?? 'warn'}"
+    class:is-inline={variant === 'inline'}
+    role="status"
+  >
+    <span class="status-ico"><Icon name={primary.tone === 'err' || primary.tone === 'warn' ? 'warn' : 'info'} size={12} /></span>
     <span class="status-text">{primary.text}</span>
     {#if primary.actions}{@render primary.actions()}{/if}
     {#if rest.length}
@@ -68,6 +77,7 @@
 
 <style>
   .status-strip { display: flex; align-items: center; gap: var(--sp-2); min-height: 31px; }
+  .status-ico { display: inline-flex; align-items: center; flex: 0 0 auto; }
   .status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   .spacer { flex: 1; }
   .status-details { display: flex; flex-direction: column; gap: var(--sp-2); padding: var(--sp-2); }

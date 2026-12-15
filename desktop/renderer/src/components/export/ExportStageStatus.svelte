@@ -163,18 +163,13 @@
       {#if tele}<span class="tele mono">{tele}</span>{/if}
     </div>
   {:else}
-    <div class="status-line">
+    <!-- Stage 4C：空闲态压成单行摘要（管线说明进 title）；卡片仍保持 64px 定高契约。 -->
+    <div class="status-line" title={plan?.pipeline_hint ?? ''}>
       <span class="status-k">输出规格</span>
       <span class="status-v mono">{specLabel || '正在估算输出…'}</span>
       <span class="status-spacer"></span>
-      <span class="status-k">预计</span>
-      <span class="status-v mono">{estimateLabel}</span>
-    </div>
-    <div class="status-line">
-      <span class="status-k hint" title={plan?.pipeline_hint ?? ''}>{plan?.pipeline_hint ?? ''}</span>
       {#if warnCount}
-        <span class="status-spacer"></span>
-        <!-- 警告不再占一行：合并成一颗按钮，浮层走 portal（祖先 overflow:hidden 裁不到） -->
+        <!-- 警告合并成一颗按钮，浮层走 portal（祖先 overflow:hidden 裁不到） -->
         <PopoverControl bind:open={warnOpen} align="right" width={320} ariaLabel="导出提示">
           {#snippet trigger({ toggle })}
             <button type="button" class="warn-chip" aria-expanded={warnOpen} onclick={toggle}>
@@ -190,6 +185,8 @@
           {/snippet}
         </PopoverControl>
       {/if}
+      <span class="status-k">预计</span>
+      <span class="status-v mono">{estimateLabel}</span>
     </div>
   {/if}
 </div>

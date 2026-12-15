@@ -15,7 +15,7 @@
   import AiConfirmSheet from '../components/ai/AiConfirmSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
-  import { EmptyState, InfoTooltip, MacButton, SegmentedControl, SelectControl } from '../components/ui';
+  import { CheckBox, EmptyState, InfoTooltip, MacButton, SegmentedControl, SelectControl } from '../components/ui';
   import '../components/ai/ai-workbench.css';
   import { openSettings } from '../lib/settings/nav.svelte';
   import {
@@ -172,6 +172,11 @@
   const visible = $derived(
     hasProposal && ai.changedOnly ? scopedRows.filter((r) => r.changed) : scopedRows,
   );
+  const visibleChanged = $derived(visible.filter((r) => r.changed));
+  const allVisibleAccepted = $derived(
+    visibleChanged.length > 0 && visibleChanged.every((r) => r.accepted),
+  );
+  const someVisibleAccepted = $derived(visibleChanged.some((r) => r.accepted));
   const hasNotes = $derived(!isGapMode && scopedRows.some((r) => r.note.trim().length > 0));
   const translateTemplates = $derived(promptItemsFor('translate'));
   const alignment = $derived(isGapMode ? null : (ai.proposal?.alignment ?? null));
@@ -284,6 +289,19 @@
 
   const sourceSummary = $derived(`${langLabel} 译文`);
 
+  /** 4D：来源 / 模型收进 ⋯ 菜单顶部一行，工具栏不再外露 `Agent 文件 fake-demo`。 */
+  const proposalNote = $derived.by(() => {
+    if (!ai.proposal) return '';
+    const entry = ai.proposal.entry;
+    const model =
+      entry === 'skill'
+        ? '随包 Agent'
+        : ai.proposal.model && ai.proposal.model !== 'manual-paste'
+          ? ai.proposal.model
+          : '模型未记录';
+    return `来源：${aiEntryLabel()} · ${model}`;
+  });
+
   $effect(() => {
     void exporter.clip.start;
     void exporter.clip.end;
@@ -372,6 +390,7 @@
         level: 2,
         tone: 'warn',
         text: warning,
+        actions: !isGapMode && /改动率|整体改写/.test(warning) ? warningActions : undefined,
       });
     });
     return items;
@@ -409,6 +428,19 @@
 
 {#snippet missingActions()}
   <button type="button" class="aiw-link" onclick={jumpToFirstMissing}>定位第 1 处</button>
+{/snippet}
+
+{#snippet warningActions()}
+  <MacButton variant="link" size="sm" onclick={() => (ai.changedOnly = true)}>只看改动</MacButton>
+  <MacButton
+    variant="link"
+    size="sm"
+    class="aiw-link-danger"
+    title="丢弃这份建议，回到空态"
+    onclick={() => void discardAiProposal()}
+  >
+    回退
+  </MacButton>
 {/snippet}
 
 <WorkbenchDiffLayout
@@ -537,23 +569,17 @@
           <button type="button" class="aiw-link danger" onclick={discardGapItems}>丢弃</button>
         {/if}
       </div>
-    {:else if ai.proposal}
-      <div class="aiw-status-inline">
-        <!-- 2026-12-14 T4：原来是一枚 `aiw-chip accent` 胶囊，紧挨着「API 生成」，
-             看着像个能点的次级按钮（实际是只读标签）。改成淡灰小字，信息还在，
-             但不再抢主操作的位置。 -->
-        <span
-          class="aiw-entry-note"
-          title={ai.proposal.entry === 'manual'
-            ? '从外部模型复制提示词、再把回复粘回来的结果'
-            : ai.proposal.entry === 'skill'
-              ? '由随包 Agent 技能写出的提案文件'
-              : '在本机「API 生成」里调用模型得到的结果'}
-        >{aiEntryLabel()}</span>
-        {#if ai.proposal.model && ai.proposal.model !== 'manual-paste' && ai.proposal.entry !== 'skill'}
-          <span class="aiw-mono">{ai.proposal.model}</span>
-        {/if}
-      </div>
+    {:else if hasProposal}
+      <MacButton
+        variant="ghost"
+        size="sm"
+        active={ai.changedOnly}
+        ariaPressed={ai.changedOnly}
+        onclick={() => (ai.changedOnly = !ai.changedOnly)}
+        title={ai.changedOnly ? '当前只显示有改动的行（点击看全量）' : '只显示有改动的行'}
+      >
+        只看改动
+      </MacButton>
     {:else if ai.loading}
       <span class="aiw-hint">正在读取建议…</span>
     {/if}
@@ -623,6 +649,7 @@
         generating={ai.generating}
         saving={ai.saving}
         apiReady={apiReady}
+        sourceNote={proposalNote}
         onReload={() => void loadAiProposal(true)}
         onSaveAs={() => void saveAiProposalAs()}
         onDiscard={() => void discardAiProposal()}
@@ -668,7 +695,7 @@
 
   {#snippet status()}
     {#if statusItems.length}
-      <StatusStrip items={statusItems} />
+      <StatusStrip items={statusItems} variant="inline" />
     {/if}
   {/snippet}
 
@@ -689,7 +716,7 @@
     <EmptyState
       icon="check"
       title="没有待补译文"
-      text="当前范围里的译文都已补齐，无需补译。"
+      text="当前范围里的译文都已补齐。"
     />
   {:else if !hasProposal}
     <EmptyState
@@ -697,7 +724,7 @@
       title="还没有译文建议"
       text={ai.channel === 'api'
         ? `将原文翻译为「${ai.lang === 'en' ? 'English' : ai.lang === 'zh-Hant' ? '繁體中文' : '简体中文'}」，写入平行译文轨，原文与时间轴不改。`
-        : '复制提示词给外部模型，再将返回的 SRT 粘回来，支持按时间轴自动对齐。'}
+        : '复制提示词给外部模型翻译，再把 SRT 粘回来按时间轴对齐。'}
       hint={ai.channel === 'api'
         ? (apiReady ? '生成后可逐条核对并写入平行译文轨。' : '先在设置里配好 API Key。')
         : '「导入建议文件」在右上角 ⋯ 菜单里。'}
@@ -737,7 +764,17 @@
       <span class="c-side">原文（只读）</span>
       <span class="c-side">AI 译文（双击可改）</span>
       {#if hasNotes}<span class="c-note">理由</span>{/if}
-      <span></span>
+      <span class="head-check">
+        <CheckBox
+          size="sm"
+          checked={allVisibleAccepted}
+          indeterminate={someVisibleAccepted && !allVisibleAccepted}
+          disabled={invalid || !visibleChanged.length}
+          ariaLabel="全选当前列表"
+          title={allVisibleAccepted ? '取消全选当前列表' : '全选当前列表'}
+          onclick={() => (isGapMode ? setAllGapAccepted(!allVisibleAccepted) : setAllAiAccept(!allVisibleAccepted))}
+        />
+      </span>
     </div>
 
     <div class="list">
@@ -849,8 +886,7 @@
       requireAccepted={isGapMode}
       busy={isGapMode ? gapFill.stage === 'applying' : ai.applying}
       invalid={invalid}
-      changedOnly={ai.changedOnly}
-      onChangedOnly={(value) => (ai.changedOnly = value)}
+      showSelectAll={false}
       onAll={(value) => (isGapMode ? setAllGapAccepted(value) : setAllAiAccept(value))}
       onApply={() => (isGapMode ? void applyGapFill({ stay: true }) : void applyAiProposal())}
     >
@@ -910,14 +946,14 @@
   .cols,
   .row {
     display: grid;
-    grid-template-columns: 88px minmax(0, 1fr) minmax(0, 1fr) 78px 54px;
+    grid-template-columns: 88px minmax(0, 1fr) minmax(0, 1fr) 78px 64px;
     gap: var(--sp-3);
     align-items: start;
     padding: var(--sp-2) var(--sp-4);
   }
   .cols.no-notes,
   .row.no-notes {
-    grid-template-columns: 88px minmax(0, 1fr) minmax(0, 1fr) 54px;
+    grid-template-columns: 88px minmax(0, 1fr) minmax(0, 1fr) 64px;
   }
   .cols {
     position: sticky;
@@ -993,6 +1029,7 @@
     color: var(--ink-2);
   }
   .right {
+    background: transparent;
     border-radius: var(--rad-control);
     padding: 2px 6px;
     margin: -2px -6px;
@@ -1038,6 +1075,12 @@
   .c-note {
     font-size: 12px;
     color: var(--ink-3);
+  }
+  .head-check {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding-right: 2px;
   }
   .row-actions {
     display: flex;

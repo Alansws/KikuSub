@@ -11,12 +11,13 @@ export function tc(sec: number, withMs = true): string {
   return withMs ? `${base}.${pad(Math.round((s - Math.floor(s)) * 1000), 3)}` : base;
 }
 
-/** 表格里的紧凑时间码：MM:SS.mmm */
+/** 表格里的紧凑时间码：MM:SS.mmm（先整体取整到毫秒，避免 .9996 进位成四位数毫秒） */
 export function tcShort(sec: number): string {
-  const s = Math.max(0, sec);
-  const m = Math.floor(s / 60);
-  const rest = s % 60;
-  return `${pad(m)}:${pad(Math.floor(rest))}.${pad(Math.round((rest % 1) * 1000), 3)}`;
+  const totalMs = Math.max(0, Math.round(sec * 1000));
+  const m = Math.floor(totalMs / 60000);
+  const rest = totalMs - m * 60000;
+  const whole = Math.floor(rest / 1000);
+  return `${pad(m)}:${pad(whole)}.${pad(rest - whole * 1000, 3)}`;
 }
 
 export function formatBytes(n: number): string {

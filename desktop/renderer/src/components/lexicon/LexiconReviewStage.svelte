@@ -4,7 +4,7 @@
    * 翻面展开式语境闪卡 + 4 档带间隔预览评分 + 本轮错题回流 + E 原地修词 + Z 撤回 + 战报。
    */
   import Icon from '../Icon.svelte';
-  import { MacButton, SegmentedControl, SelectControl, type SegmentOption } from '../ui';
+  import { MacButton, PopoverControl, SegmentedControl, type SegmentOption } from '../ui';
   import {
     lexicon,
     speakLexiconText,
@@ -56,8 +56,18 @@
 
   let editing = $state(false);
   let meaningDraft = $state('');
+  let settingsOpen = $state(false);
 
   const card = $derived(reviewCurrentCard());
+  const scopeLabel = $derived(
+    scopeOptions.find((option) => option.value === reviewStage.scope)?.label ?? '今日到期',
+  );
+  const typeLabel = $derived(
+    typeOptions.find((option) => option.value === reviewStage.questionType)?.label ?? '认读',
+  );
+  const limitLabel = $derived(
+    reviewStage.limit ? `${reviewStage.limit} 张` : '全部',
+  );
   const type = $derived(
     card
       ? resolveQuestionType(reviewStage.questionType as ReviewQuestionType, card, true)
@@ -174,8 +184,86 @@
         {#if reviewStage.wrongIds.length && reviewStage.finished}
           <span class="warn-change">错词 {reviewStage.wrongIds.length}</span>
         {/if}
+        {#if !reviewStage.finished}
+          <span class="config-summary" data-lex-review-summary>{scopeLabel} · {typeLabel} · {limitLabel}</span>
+        {/if}
       </div>
       <div class="head-actions">
+        {#if !reviewStage.finished}
+          <PopoverControl
+            bind:open={settingsOpen}
+            align="right"
+            width={420}
+            ariaLabel="复习设置"
+            panelClass="review-config-pop"
+          >
+            {#snippet trigger({ open: isOpen, toggle })}
+              <MacButton
+                size="sm"
+                variant="secondary"
+                active={isOpen}
+                ariaExpanded={isOpen}
+                ariaHaspopup="dialog"
+                data-lex-review-settings-trigger
+                title="范围 / 题型 / 配额 / 罗马音与自动朗读"
+                onclick={toggle}
+              >
+                <Icon name="sliders" size={11} />
+                设置
+                <Icon name="chevron-down" size={10} />
+              </MacButton>
+            {/snippet}
+            {#snippet children()}
+              <div class="review-config" data-lex-review-settings>
+                <div class="rc-row">
+                  <span class="rc-k">范围</span>
+                  <SegmentedControl options={scopeOptions} value={reviewStage.scope} size="sm" ariaLabel="复习范围" onchange={setScope} />
+                </div>
+                <div class="rc-row">
+                  <span class="rc-k">题型</span>
+                  <SegmentedControl
+                    options={typeOptions}
+                    value={reviewStage.questionType}
+                    size="sm"
+                    ariaLabel="复习题型"
+                    onchange={(value) => (reviewStage.questionType = value as ReviewQuestionType)}
+                  />
+                </div>
+                <div class="rc-row">
+                  <span class="rc-k">配额</span>
+                  <SegmentedControl
+                    options={limitOptions}
+                    value={String(reviewStage.limit)}
+                    size="sm"
+                    ariaLabel="每日上限"
+                    onchange={setLimit}
+                  />
+                </div>
+                <div class="rc-toggles">
+                  <MacButton
+                    size="sm"
+                    variant="ghost"
+                    active={reviewStage.showRomaji}
+                    ariaPressed={reviewStage.showRomaji}
+                    onclick={() => (reviewStage.showRomaji = !reviewStage.showRomaji)}
+                  >
+                    罗马音
+                  </MacButton>
+                  <MacButton
+                    size="sm"
+                    variant="ghost"
+                    active={reviewStage.autoSpeak}
+                    ariaPressed={reviewStage.autoSpeak}
+                    onclick={() => (reviewStage.autoSpeak = !reviewStage.autoSpeak)}
+                  >
+                    自动朗读
+                  </MacButton>
+                  <span class="muted">今日到期 {due} 张</span>
+                </div>
+              </div>
+            {/snippet}
+          </PopoverControl>
+        {/if}
         {#if reviewStage.undoStack.length && !reviewStage.finished}
           <MacButton size="sm" variant="ghost" title="Z 撤回上一张评分" onclick={() => void undoReviewGrade()}>
             <Icon name="undo" size={11} /> 撤回
@@ -248,54 +336,6 @@
         </div>
       </div>
     {:else}
-      <div class="config-bar" aria-label="复习配置">
-        <div class="config-block">
-          <span class="config-label">范围</span>
-          <SegmentedControl options={scopeOptions} value={reviewStage.scope} size="sm" ariaLabel="复习范围" onchange={setScope} />
-        </div>
-        <div class="config-block">
-          <span class="config-label">题型</span>
-          <SegmentedControl
-            options={typeOptions}
-            value={reviewStage.questionType}
-            size="sm"
-            ariaLabel="复习题型"
-            onchange={(value) => (reviewStage.questionType = value as ReviewQuestionType)}
-          />
-        </div>
-        <div class="config-block">
-          <span class="config-label">配额</span>
-          <SegmentedControl
-            options={limitOptions}
-            value={String(reviewStage.limit)}
-            size="sm"
-            ariaLabel="每日上限"
-            onchange={setLimit}
-          />
-        </div>
-        <div class="config-toggles">
-          <MacButton
-            size="sm"
-            variant="ghost"
-            active={reviewStage.showRomaji}
-            ariaPressed={reviewStage.showRomaji}
-            onclick={() => (reviewStage.showRomaji = !reviewStage.showRomaji)}
-          >
-            罗马音
-          </MacButton>
-          <MacButton
-            size="sm"
-            variant="ghost"
-            active={reviewStage.autoSpeak}
-            ariaPressed={reviewStage.autoSpeak}
-            onclick={() => (reviewStage.autoSpeak = !reviewStage.autoSpeak)}
-          >
-            自动朗读
-          </MacButton>
-          <span class="muted">今日到期 {due} 张</span>
-        </div>
-      </div>
-
       {#if reviewStage.loading}
         <div class="stage-empty">正在构建今日队列…</div>
       {:else if !card}
@@ -505,29 +545,44 @@
     font-size: var(--fs-label);
     color: var(--danger);
   }
-  .config-bar {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    flex-wrap: wrap;
-    padding: var(--sp-2) var(--sp-3);
-    border-radius: var(--rad-control);
-    background: var(--well);
-  }
-  .config-block {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-  }
-  .config-label {
+    .config-summary {
     font-size: var(--fs-label);
     color: var(--ink-3);
+    white-space: nowrap;
   }
-  .config-toggles {
-    margin-left: auto;
-    display: inline-flex;
+  .review-config {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    padding: var(--sp-1);
+  }
+  .rc-row {
+    display: grid;
+    grid-template-columns: 40px minmax(0, 1fr);
     align-items: center;
     gap: var(--sp-2);
+  }
+  .rc-row :global(.ui-seg) {
+    width: 100%;
+  }
+  .rc-row :global(.ui-seg-item) {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .rc-k {
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+  .rc-toggles {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding-top: var(--sp-2);
+    border-top: 0.5px solid var(--line-2);
+  }
+  .rc-toggles .muted {
+    margin-left: auto;
   }
   .stage-empty {
     flex: 1;
@@ -751,41 +806,71 @@
     opacity: 0.7;
     margin-left: var(--sp-1);
   }
+    /* 4E：放大 4 档评分按钮并按「红 / 橙 / 绿 / 蓝」语义着色。 */
   .grades {
     display: grid;
-    grid-template-columns: repeat(4, minmax(108px, 1fr));
-    gap: var(--sp-2);
+    grid-template-columns: repeat(4, minmax(132px, 1fr));
+    gap: var(--sp-3);
     width: 100%;
-    max-width: 720px;
+    max-width: 820px;
   }
   .grade {
     appearance: none;
-    border: 0.5px solid var(--line-2);
-    border-radius: var(--rad-control);
-    background: var(--surface);
-    padding: var(--sp-2) var(--sp-2);
+    --g: var(--accent-text);
+    --g-soft: var(--accent-soft);
+    border: 1px solid color-mix(in srgb, var(--g) 30%, transparent);
+    border-radius: var(--rad-card);
+    background: var(--g-soft);
+    padding: var(--sp-3) var(--sp-3);
+    min-height: 78px;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 2px;
+    justify-content: center;
+    gap: 3px;
     font: inherit;
-    color: var(--ink-2);
+    color: var(--ink);
     cursor: default;
+    transition: border-color var(--dur-fast) var(--ease), transform var(--dur-fast) var(--ease),
+      background var(--dur-fast) var(--ease);
   }
-  .grade:hover {
-    background: var(--accent-soft);
-    color: var(--accent-text);
+  .grade-1 {
+    --g: var(--danger);
+    --g-soft: var(--danger-soft);
   }
-  .grade-1:hover {
-    background: var(--danger-soft);
-    color: var(--danger);
+  .grade-2 {
+    --g: var(--warn);
+    --g-soft: var(--warn-soft);
+  }
+  .grade-3 {
+    --g: var(--success);
+    --g-soft: var(--success-soft);
+  }
+  .grade-4 {
+    --g: var(--accent-text);
+    --g-soft: var(--accent-soft);
+  }
+  .grade:hover:not(:disabled) {
+    border-color: var(--g);
+    background: color-mix(in srgb, var(--g-soft) 72%, var(--surface));
+  }
+  .grade:active:not(:disabled) {
+    transform: translateY(0.5px);
+  }
+  .grade:disabled {
+    opacity: 0.55;
   }
   .grade-num {
-    font-size: var(--fs-heading);
-    font-weight: 650;
+    font-size: 20px;
+    line-height: 22px;
+    font-weight: 700;
+    color: var(--g);
+    font-variant-numeric: tabular-nums;
   }
   .grade-label {
-    font-size: var(--fs-sm);
+    font-size: var(--fs-ui);
+    font-weight: 600;
+    color: var(--ink);
   }
   .grade-interval {
     font-size: var(--fs-label);

@@ -17,6 +17,8 @@
     apiReady = true,
     showProposal = true,
     showImport = true,
+    sourceNote = '',
+    sourceTitle = '',
     onReload,
     onSaveAs,
     onDiscard,
@@ -31,6 +33,9 @@
     apiReady?: boolean;
     showProposal?: boolean;
     showImport?: boolean;
+    /** 建议来源 / 模型（4D：不再外露在工具栏，收进 ⋯ 菜单顶部一行）。 */
+    sourceNote?: string;
+    sourceTitle?: string;
     onReload?: () => void;
     onSaveAs?: () => void;
     onDiscard?: () => void;
@@ -62,6 +67,10 @@
 
   {#snippet children({ close })}
     <div class="pm-menu" role="menu">
+      {#if sourceNote}
+        <div class="pm-meta" title={sourceTitle || sourceNote}>{sourceNote}</div>
+        <div class="pm-sep" role="separator"></div>
+      {/if}
       {#if showProposal}
         <button
           type="button"
@@ -143,6 +152,17 @@
     gap: 2px;
     margin: calc(-1 * var(--sp-2));
     padding: var(--sp-1);
+  }
+
+  .pm-meta {
+    max-width: 100%;
+    padding: 2px var(--sp-2) 4px;
+    font-size: var(--fs-label);
+    line-height: 15px;
+    color: var(--ink-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .pm-item {

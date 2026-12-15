@@ -937,7 +937,7 @@
 
 <div class="shell">
   <!-- 标题栏横跨整窗：红绿灯永远落在它里面，侧栏不必再为原生控件让位 -->
-  <Toolbar bind:engine />
+  <Toolbar />
 
   <div class="shell-body">
     <Sidebar />
@@ -952,7 +952,7 @@
             <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'transcribe'}><TranscribeView bind:engine /></div>
           {/if}
           {#if visitedViews.has('review')}
-            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'review'}><ReviewView bind:this={review} {engine} /></div>
+            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'review'}><ReviewView bind:this={review} bind:engine /></div>
           {/if}
           {#if visitedViews.has('dual')}
             <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'dual'}><DualView /></div>
