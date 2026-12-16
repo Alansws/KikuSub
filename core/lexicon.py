@@ -31,7 +31,7 @@ from typing import Any, Iterable, Literal
 
 from . import lexicon_ops
 from .ja_romaji import auto_romaji
-from .lexicon_ops import MAX_EXAMPLE, MAX_MEANING, MAX_NOTE
+from .lexicon_ops import MAX_EXAMPLE, MAX_MEANING, MAX_NOTE, TermConflictError
 from .romaji_kana import fold_script, is_kana_only
 from .textio import write_text_atomic
 
@@ -332,32 +332,39 @@ def normalize_cards(raw: Iterable[dict | Card]) -> list[Card]:
     同 `term` 的重复卡按 **term 折叠键** 去重（不是按 id）：用户手改过 id 也仍算同一张，
     否则搜「ギンギン」会冒出两张一模一样的卡。
     """
-    by_key: dict[str, Card] = {}
-    order: list[str] = []
+    result: list[Card] = []
+    by_term: dict[str, int] = {}
+    by_id: dict[str, int] = {}
     for item in raw or ():
         if not isinstance(item, (dict, Card)):
             continue
         card = _fill_romaji(Card.from_mapping(item))
         if not card.term:
             continue
-        # id 优先、否则按 term 折叠键；两者都指向「同一张卡」
-        key = f"id:{card.id}" if card.id else f"term:{_fold_key(card.term)}"
-        term_key = f"term:{_fold_key(card.term)}"
-        alias = next((k for k in (key, term_key) if k in by_key), "")
-        if alias:
-            # 保留既有位置与 id / created_at，值以这次写入的为准
-            previous = by_key.pop(alias)
-            order = [k for k in order if k != alias]
+        term_key = _fold_key(card.term)
+        idx = by_term.get(term_key)
+        if idx is None and card.id:
+            idx = by_id.get(card.id)
+        if idx is not None:
+            previous = result[idx]
             card.id = card.id or previous.id
             card.created_at = card.created_at or previous.created_at
             card.updated_at = card.updated_at or previous.updated_at
-            key = alias
-        by_key[key] = card
-        order.append(key)
+            if previous.id and by_id.get(previous.id) == idx:
+                by_id.pop(previous.id, None)
+            prev_term = _fold_key(previous.term)
+            if prev_term and by_term.get(prev_term) == idx:
+                by_term.pop(prev_term, None)
+            result[idx] = card
+        else:
+            idx = len(result)
+            result.append(card)
+        if card.id:
+            by_id[card.id] = idx
+        by_term[term_key] = idx
 
     final: list[Card] = []
-    for key in order:
-        card = by_key[key]
+    for card in result:
         if not card.id:
             card.id = _new_id(card.term, {c.id for c in final})
         final.append(card)
@@ -527,6 +534,12 @@ class _CardIndex:
         return self.by_term.get(_fold_key(incoming.term), -1)
 
     def put(self, position: int, card: Card) -> None:
+        old = self.cards[position]
+        if old.id and self.by_id.get(old.id) == position:
+            del self.by_id[old.id]
+        old_key = _fold_key(old.term)
+        if old_key and self.by_term.get(old_key) == position:
+            del self.by_term[old_key]
         self.cards[position] = card
         self._index_at(position, card)
 
@@ -568,6 +581,17 @@ def _apply_upsert(index: _CardIndex, raw: dict | Card) -> tuple[Card, dict]:
     if position >= 0:
         card = index.cards[position]
         is_edit = carried_id
+        if is_edit:
+            other_pos = index.by_term.get(_fold_key(incoming.term), -1)
+            if other_pos >= 0 and other_pos != position:
+                other = index.cards[other_pos]
+                if other.id != card.id:
+                    raise TermConflictError(
+                        f"词库中已存在「{other.term}」",
+                        conflict_id=other.id,
+                        conflict_term=other.term,
+                        incoming_id=card.id,
+                    )
         # 局部更新：请求里**没提**的字段沿用旧值。前端只发改过的/非空字段，缺字段
         # 不等于「把它清空」；尤其是手改过的 `romaji`，不能被自动补全抢回去。
         if isinstance(raw, dict):

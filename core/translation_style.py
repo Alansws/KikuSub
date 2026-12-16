@@ -597,7 +597,29 @@ def upsert_example_with_item(
         apply,
         label=lambda: "更新风格样本" if outcome["action"] == "updated" else "收录风格样本",
     )
-    return store, outcome["saved"], outcome["action"]
+    saved = outcome["saved"]
+    saved_id = saved.get("id")
+    actual = next((row for row in store["examples"] if row["id"] == saved_id), None)
+    if actual is None:
+        key = (
+            saved.get("profile", "default"),
+            fold(saved.get("jp", "")),
+            fold(saved.get("good_zh", "")),
+        )
+        actual = next(
+            (
+                row
+                for row in store["examples"]
+                if (
+                    row.get("profile", "default"),
+                    fold(row.get("jp", "")),
+                    fold(row.get("good_zh", "")),
+                )
+                == key
+            ),
+            saved,
+        )
+    return store, actual, outcome["action"]
 
 
 def upsert_example(raw: dict, *, path: str | Path | None = None) -> dict:

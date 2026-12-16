@@ -380,6 +380,16 @@ def save_card(
     card_raw = payload.card if isinstance(payload.card, dict) else {}
     try:
         card = lexicon_store.upsert_card(card_raw)
+    except lexicon_store.TermConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "term_conflict",
+                "message": str(exc),
+                "conflict_id": exc.conflict_id,
+                "conflict_term": exc.conflict_term,
+            },
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     # 只在日志里记条数，不记词条本身（敏感片源下日志也是外泄面）。

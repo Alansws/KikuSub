@@ -58,6 +58,23 @@ _MEDIA_EXT = re.compile(
 _ASCII_LETTER = re.compile(r"[A-Za-z]")
 
 
+class TermConflictError(ValueError):
+    """编辑词条改名时撞上另一张已有词卡的 term 折叠键。"""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        conflict_id: str,
+        conflict_term: str,
+        incoming_id: str,
+    ) -> None:
+        super().__init__(message)
+        self.conflict_id = conflict_id
+        self.conflict_term = conflict_term
+        self.incoming_id = incoming_id
+
+
 def normalize_query(text: str) -> str:
     """NFKC + 去首尾空白（搜索口径的第一步，唯一实现）。"""
     return unicodedata.normalize("NFKC", str(text or "")).strip()
@@ -845,6 +862,10 @@ def merge_cards_in_place(cards: list[Any], keep_id: str, drop_id: str):
         float(getattr(keep, "last_review_at", 0.0) or 0.0),
         float(getattr(drop, "last_review_at", 0.0) or 0.0),
     )
+    keep_next = float(getattr(keep, "next_review_at", 0.0) or 0.0)
+    drop_next = float(getattr(drop, "next_review_at", 0.0) or 0.0)
+    keep.next_review_at = max(keep_next, drop_next) if (keep_next > 0 or drop_next > 0) else 0.0
+    keep.updated_at = time.time()
     if keep.parent_id == drop_id:
         keep.parent_id = ""
     for card in cards:
@@ -858,11 +879,14 @@ def merge_cards_in_place(cards: list[Any], keep_id: str, drop_id: str):
             if target != card.id and target not in related:
                 related.append(target)
         card.related_ids = related
-    keep.related_ids = merge_tags(
-        [rid for rid in (keep.related_ids or []) if rid != drop_id],
-        [rid for rid in (drop.related_ids or []) if rid != drop_id and rid != keep_id],
-        [], limit=12,
-    )
+    merged_related: list[str] = []
+    for raw_rid in (*(keep.related_ids or ()), *(drop.related_ids or ())):
+        rid = clip(str(raw_rid or "").strip(), 64)
+        if rid and rid not in (keep_id, drop_id) and rid not in merged_related:
+            merged_related.append(rid)
+            if len(merged_related) >= 12:
+                break
+    keep.related_ids = merged_related
     cards[:] = [card for card in cards if card.id != drop_id]
     return keep, cards
 
