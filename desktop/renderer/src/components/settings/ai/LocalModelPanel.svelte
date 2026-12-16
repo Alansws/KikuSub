@@ -15,6 +15,7 @@
     toggleAutoArbitrate,
     unloadLocalModel,
   } from '../../../lib/settings/aiConfig.svelte';
+  import { arbitration, setExternalContextCues } from '../../../lib/arbitration.svelte';
 
   const cfg = $derived(aiState.cfg);
   const showArbKey = $derived(
@@ -151,6 +152,31 @@
       />
     </InsetRow>
 
+    <InsetRow
+      label="外部复制上下文句数"
+      labelClass="set-row-title"
+      info="纠偏助手复制到外部 AI 时前后各附带的原文句数（0–30，默认 10）。"
+    >
+      <input
+        class="ai-input mono arb-ctx-input"
+        type="number"
+        min="0"
+        max="30"
+        step="1"
+        value={arbitration.externalContextCues}
+        aria-label="外部复制上下文句数"
+        onchange={(e) => {
+          const el = e.currentTarget as HTMLInputElement;
+          el.value = String(setExternalContextCues(Number(el.value)));
+        }}
+        onblur={(e) => {
+          const el = e.currentTarget as HTMLInputElement;
+          el.value = String(setExternalContextCues(Number(el.value)));
+        }}
+      />
+      <span class="arb-ctx-unit">句</span>
+    </InsetRow>
+
     <InsetRow label="连接测试" labelClass="set-row-title">
       {#if aiState.arbTestMsg}
         <span
@@ -183,6 +209,15 @@
 <style>
   .ai-wide {
     min-width: 220px;
+  }
+  .arb-ctx-input {
+    width: 68px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .arb-ctx-unit {
+    font-size: var(--fs-sm);
+    color: var(--ink-2);
   }
   .test-msg {
     font-size: var(--fs-label);

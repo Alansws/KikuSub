@@ -40,6 +40,20 @@ export interface ReviewEngineChoice {
 }
 
 /**
+ * 只有「记忆的偏好确实是在当前主引擎下手动选的」才沿用；
+ * 主引擎一旦切换，丢弃旧偏好，交给 pickReviewEngine 自动做互斥默认（Qwen ↔ Whisper）。
+ */
+export function resolvePreferredReviewEngine(
+  preferred: string,
+  preferredForMain: string,
+  currentMain: string,
+): string {
+  if (!preferred || !currentMain) return '';
+  if (preferredForMain !== currentMain) return '';
+  return preferred === currentMain ? '' : preferred;
+}
+
+/**
  * 选出「另一引擎」。
  *
  * 用户选过且仍然可用就尊重用户；否则退回两引擎互斥的默认（当前是 Qwen 就用

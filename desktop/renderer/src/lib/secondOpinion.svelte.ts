@@ -20,6 +20,7 @@ import {
   buildRanges,
   cueIndexForRange,
   pickReviewEngine,
+  resolvePreferredReviewEngine,
   sharesLanguage,
   type ReviewEngineChoice,
 } from './secondOpinion';
@@ -50,17 +51,21 @@ export const secondOpinion = $state({
 
 /** 复核引擎的持久化偏好（纯界面状态，跟 TTS 音色一样留在渲染层）。 */
 const REVIEW_ENGINE_KEY = 'kikusub.secondOpinionEngine';
+const REVIEW_ENGINE_MAIN_KEY = 'kikusub.secondOpinionEngineMain';
 
-function initialReviewEngine(): string {
+function initialReviewEngine(storageKey = REVIEW_ENGINE_KEY): string {
   try {
-    return localStorage.getItem(REVIEW_ENGINE_KEY) || '';
+    return localStorage.getItem(storageKey) || '';
   } catch {
     /* 隐私模式 / 存储不可用时按未选择处理 */
   }
   return '';
 }
 
-const reviewEngine = $state({ preferred: initialReviewEngine() });
+const reviewEngine = $state({
+  preferred: initialReviewEngine(REVIEW_ENGINE_KEY),
+  preferredForMain: initialReviewEngine(REVIEW_ENGINE_MAIN_KEY),
+});
 
 export interface ReviewEngineCandidate extends ReviewEngineChoice {
   /** 工具栏 / 下拉里用的短名（与引擎卡的显示口径一致）。 */
@@ -92,37 +97,36 @@ function engineEnabled(key: string): boolean {
 }
 
 /**
- * 当前稿是哪个引擎转的。
+ * 当前核对台锚定的主引擎。
  *
- * 优先 `review_source.engine`：用户可能在转写页把引擎切成了别的，但核对台这张
- * 稿还是上一个引擎的——「另一引擎」要相对**这张稿**，不是相对下拉框。
- * 导入稿识别不出引擎时退回转写页当前选择，与旧行为一致。
+ * 优先跟随核对台左上角主引擎 `app.engine`；若未设置再退回 `review_source.engine`。
+ * 这样左上角切换引擎时，右侧纠偏助手的「当前引擎」和「另一引擎」会同步联动。
  */
 export function currentEngineKey(): string {
-  return String(app.reviewSource?.engine || '') || app.engine;
+  return app.engine || String(app.reviewSource?.engine || '');
 }
 
 export function currentEngineLabel(): string {
-  const fromSource = String(app.reviewSource?.engine || '');
+  const current = currentEngineKey();
   if (
-    !fromSource &&
+    !current &&
     (app.reviewSource?.kind === 'import' || app.reviewSource?.kind === 'draft')
   ) {
     // 导入 / 草稿识别不出引擎时不要假冒转写页当前选择。
     return '当前稿';
   }
-  return engineLabel(fromSource || app.engine);
+  return engineLabel(current);
 }
 
 export function currentEngineShortLabel(): string {
-  const fromSource = String(app.reviewSource?.engine || '');
+  const current = currentEngineKey();
   if (
-    !fromSource &&
+    !current &&
     (app.reviewSource?.kind === 'import' || app.reviewSource?.kind === 'draft')
   ) {
     return '当前稿';
   }
-  return engineShortLabel(fromSource || app.engine);
+  return engineShortLabel(current);
 }
 
 /**
@@ -156,7 +160,13 @@ export function reviewEngineCandidates(): ReviewEngineCandidate[] {
 
 /** 真正可用的复核引擎；空串表示没有（按钮禁用）。 */
 export function selectedReviewEngine(): string {
-  return pickReviewEngine(reviewEngineCandidates(), currentEngineKey(), reviewEngine.preferred);
+  const current = currentEngineKey();
+  const effectivePreferred = resolvePreferredReviewEngine(
+    reviewEngine.preferred,
+    reviewEngine.preferredForMain,
+    current,
+  );
+  return pickReviewEngine(reviewEngineCandidates(), current, effectivePreferred);
 }
 
 export function selectedReviewEngineLabel(): string {
@@ -172,9 +182,12 @@ export function selectedReviewEngineShortLabel(): string {
 /** 用户在下拉里改「另一引擎」。只接受候选里的引擎，避免落进一个不可用的 key。 */
 export function setReviewEngine(key: string): void {
   if (!reviewEngineCandidates().some((engine) => engine.key === key)) return;
+  const current = currentEngineKey();
   reviewEngine.preferred = key;
+  reviewEngine.preferredForMain = current;
   try {
     localStorage.setItem(REVIEW_ENGINE_KEY, key);
+    localStorage.setItem(REVIEW_ENGINE_MAIN_KEY, current);
   } catch {
     /* 存不下不影响本次使用 */
   }

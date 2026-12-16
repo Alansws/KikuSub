@@ -21,6 +21,7 @@
     canUndoArbitrationFollowUp,
     cancelArbitration,
     closeArbitrationDialog,
+    copyArbitrationForExternal,
     loadArbitrationConfig,
     rejudgeArbitration,
     resetArbitrationThread,
@@ -471,6 +472,14 @@
           {/if}
           <button class="link" type="button" onclick={reset} title="清掉这一句的临时对话与结果">
             重置对话
+          </button>
+          <button
+            class="link"
+            type="button"
+            onclick={() => void copyArbitrationForExternal(index)}
+            title="复制上下文与线索给外部 AI"
+          >
+            复制到外部
           </button>
         </div>
         <span class="dlg-budget">{draft.length}/{MAX_HINT_CHARS} · 只发送文本</span>

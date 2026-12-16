@@ -20,6 +20,7 @@
     arbitrateModelName,
     adoptArbitration,
     cancelArbitration,
+    copyArbitrationForExternal,
     loadArbitrationConfig,
     rejudgeArbitration,
     resetArbitrationThread,
@@ -146,7 +147,29 @@
     if (arbitration.runningIndex >= 0) cancelArbitration();
   });
 
+  let copiedExt = $state(false);
+  let copyExtTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearCopyExtTimer() {
+    if (copyExtTimer !== null) {
+      clearTimeout(copyExtTimer);
+      copyExtTimer = null;
+    }
+  }
+
+  async function copyExternal() {
+    const ok = await copyArbitrationForExternal(index);
+    if (!ok) return;
+    copiedExt = true;
+    clearCopyExtTimer();
+    copyExtTimer = setTimeout(() => {
+      copiedExt = false;
+      copyExtTimer = null;
+    }, 1500);
+  }
+
   onDestroy(() => {
+    clearCopyExtTimer();
     if (arbitration.runningIndex >= 0) cancelArbitration();
   });
 
@@ -197,7 +220,7 @@
       event.preventDefault();
       if (hasResult) {
         if (draft.trim()) sendFollowUp();
-      } else {
+      } else if (!setupHint) {
         runInitial();
       }
     }
@@ -228,15 +251,16 @@
       <Icon name="sparkle" size={12} />
       <span>重置对话后重新开始</span>
     </MacButton>
-  {:else if setupHint && !record}
-    <div class="arb-setup">
-      <p class="arb-tip warn">{setupHint}</p>
-      <MacButton variant="ghost" size="sm" class="arb-run inline" onclick={goSettings} title="打开设置 → AI 优化">
-        <Icon name="gear" size={11} />
-        <span>{cfg ? '去设置' : '重试读取配置'}</span>
-      </MacButton>
-    </div>
   {:else}
+    {#if setupHint && !record}
+      <div class="arb-setup">
+        <p class="arb-tip warn">{setupHint}</p>
+        <MacButton variant="ghost" size="sm" class="arb-run inline" onclick={goSettings} title="打开设置 → AI 优化">
+          <Icon name="gear" size={11} />
+          <span>{cfg ? '去设置' : '重试读取配置'}</span>
+        </MacButton>
+      </div>
+    {/if}
     {#if record}
       <article class="arb-card" bind:this={cardEl}>
         <div class="arb-head arb-card-head">
@@ -299,7 +323,7 @@
     {#if error}
       <p class="arb-tip warn">{error}</p>
     {/if}
-    {#if setupHint}
+    {#if setupHint && record}
       <p class="arb-tip warn">{setupHint}</p>
     {/if}
 
@@ -347,22 +371,36 @@
         <span>{arbitration.stage || 'AI 正在判定…'}</span>
         <MacButton variant="ghost" size="sm" class="arb-link" onclick={() => cancelArbitration()}>取消</MacButton>
       </div>
-    {:else if !setupHint}
-      <MacButton
-        variant="secondary"
-        size="sm"
-        class="arb-run"
-        onclick={hasResult ? rejudge : runInitial}
-        disabled={busyElsewhere || !hasMaterials}
-        title={!hasMaterials
-          ? '这一句还没有可发送的文本、线索或上下文'
-          : busyElsewhere
-            ? 'AI 正在判定另一句，等它完成或取消后再试'
-            : mainTitle}
-      >
-        <Icon name="sparkle" size={12} />
-        <span>{busyElsewhere ? 'AI 正在判定另一句…' : mainLabel}</span>
-      </MacButton>
+    {:else}
+      <div class="arb-run-row">
+        {#if !setupHint}
+          <MacButton
+            variant="secondary"
+            size="sm"
+            class="arb-run"
+            onclick={hasResult ? rejudge : runInitial}
+            disabled={busyElsewhere || !hasMaterials}
+            title={!hasMaterials
+              ? '这一句还没有可发送的文本、线索或上下文'
+              : busyElsewhere
+                ? 'AI 正在判定另一句，等它完成或取消后再试'
+                : mainTitle}
+          >
+            <Icon name="sparkle" size={12} />
+            <span>{busyElsewhere ? 'AI 正在判定另一句…' : mainLabel}</span>
+          </MacButton>
+        {/if}
+        <MacButton
+          variant="ghost"
+          size="sm"
+          class="arb-copy-ext"
+          onclick={copyExternal}
+          title="复制上下文与线索给外部 AI"
+        >
+          <Icon name={copiedExt ? 'check' : 'copy'} size={11} />
+          <span>{copiedExt ? '已复制' : '复制到外部'}</span>
+        </MacButton>
+      </div>
     {/if}
   {/if}
 </section>
@@ -552,6 +590,15 @@
   }
   .arb :global(.arb-run) {
     align-self: flex-start;
+  }
+  .arb-run-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+  }
+  .arb-run-row :global(.arb-copy-ext) {
+    color: var(--ink-2);
   }
   .arb-setup {
     display: flex;

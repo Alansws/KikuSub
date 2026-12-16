@@ -30,6 +30,11 @@ import {
   type ArbitrationRequestMode,
   type ArbitrationThread,
 } from './arbitration';
+import {
+  buildExternalInferencePrompt,
+  readExternalCopyContext,
+  writeExternalCopyContext,
+} from './arbitrationExternalCopy';
 import { app, toast, updateCue } from './store.svelte';
 
 const MAX_THREADS = 60;
@@ -52,6 +57,8 @@ export const arbitration = $state({
   /** 多轮对话浮窗：固定在打开时那一句，不随选中跳动。 */
   dialogOpen: false,
   dialogIndex: -1,
+  /** 「复制到外部」附带的上下句数（0–30，默认 10，存 localStorage）。 */
+  externalContextCues: readExternalCopyContext(),
 });
 
 let inflight: AbortController | null = null;
@@ -542,6 +549,42 @@ export async function adoptArbitration(index: number): Promise<void> {
     note: record.note,
     model: record.model,
   });
+}
+
+export function setExternalContextCues(n: number): number {
+  const saved = writeExternalCopyContext(n);
+  arbitration.externalContextCues = saved;
+  return saved;
+}
+
+export async function copyArbitrationForExternal(index: number): Promise<boolean> {
+  const cue = app.cues[index];
+  if (!cue) return false;
+  const radius = arbitration.externalContextCues;
+  const prompt = buildExternalInferencePrompt({
+    cues: app.cues,
+    index,
+    contextRadius: radius,
+    textA: cue.text,
+    textB: alternativeText(index),
+    hint: arbitrationDraft(index),
+    lang: arbitrationLang(),
+  });
+  try {
+    if (window.kikusub?.writeClipboard) {
+      const ok = await window.kikusub.writeClipboard(prompt);
+      if (ok === false) throw new Error('剪贴板写入失败');
+    } else if (navigator.clipboard) {
+      await navigator.clipboard.writeText(prompt);
+    } else {
+      throw new Error('当前环境没有剪贴板');
+    }
+    toast(`已复制到剪贴板，可直接粘贴给外部 AI（上下各最多 ${radius} 句原文）`);
+    return true;
+  } catch {
+    toast('复制失败，请检查系统剪贴板权限', 'warn');
+    return false;
+  }
 }
 
 /** 仅开发截图：灌一份假的第三版结果 / 对话，避免为看卡片真加载本地模型。 */
