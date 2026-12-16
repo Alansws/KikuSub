@@ -51,7 +51,7 @@
   import { chapters, loadChapters, seekToMark } from '../lib/chapters.svelte';
   import { switchMonitorVideo } from '../lib/proxySwitch.svelte';
   import { cueMarks } from '../lib/reviewMargin';
-  import { flagFilter, refocusAfterFlagFilter } from '../lib/reviewFlags.svelte';
+  import { flagFilter, refocusAfterFlagFilter, resetFlagFilter, syncFlagFilterProjection } from '../lib/reviewFlags.svelte';
   import { exportRowClip, toggleRowFlag } from '../lib/reviewRowActions.svelte';
   import { scrollRowFor, tableProjection } from '../lib/reviewFlagTable';
   import { scrollRowIntoView } from '../lib/reviewScroll';
@@ -389,7 +389,7 @@
     hoverKey = '';
     dragKey = '';
     cueTip = null;
-    lastRevealed = -1;
+    lastRevealed = -1; resetFlagFilter();
   });
 
   // ---------------- 波形包络 ----------------
@@ -1193,7 +1193,7 @@
     if (!ok) return;
     if (indices.length === 1) toast('已删除这条字幕（⌘Z 可撤销）');
     laneSelection = [];
-    lastRevealed = -1;
+    lastRevealed = -1; resetFlagFilter();
     play.selected = app.cues.length ? Math.min(anchor, app.cues.length - 1) : -1;
     play.selectNonce += 1;
     markCueDeleted(anchor, app.cuesRevision, app.translationsRevision);
@@ -1438,8 +1438,8 @@
 
   // 疑难筛选进出后重新定位（作废滚动去重锚点 + 选中最近的一句），逻辑在 lib。
   $effect(() => {
-    void flagFilter.only;
-    lastRevealed = -1;
+    syncFlagFilterProjection(rows.filtered);
+    lastRevealed = -1; resetFlagFilter();
     void nextTick().then(refocusAfterFlagFilter);
   });
 
@@ -1453,7 +1453,7 @@
     const hit = untrack(() => cueIndex);
     const target = hit >= 0 ? hit : untrack(() => play.selected);
     if (target < 0 || target >= app.cues.length) return;
-    lastRevealed = -1;
+    lastRevealed = -1; resetFlagFilter();
     play.selected = target;
     play.selectNonce += 1;
     void nextTick().then(() => revealRow(target));

@@ -49,6 +49,7 @@ export async function toggleCurrentFlag(): Promise<boolean> {
   try {
     const data = await api.toggleUncertain({ index, cue_id: cue.id ?? '' });
     applyCueSnapshot(data);
+    if (flagFilter.only && currentFlagCount() === 0) resetFlagFilter();
     toast(
       data.flagged
         ? `第 ${index + 1} 句已标记为待回听（⌘Z 可撤回）`
@@ -81,6 +82,7 @@ export async function clearAllFlags() {
     return;
   }
   await setFlaggedCueIds([], '清除全部疑难句标记');
+  resetFlagFilter();
   toast('已清除全部疑难标记（⌘Z 可撤回）');
 }
 
@@ -111,6 +113,7 @@ export function enableFlagFilter(): boolean {
     toast('还没有疑难句：先给需要回听的句子打标记', 'warn');
     return false;
   }
+  if (flagFilter.only) return true;
   flagFilter.only = true;
   pinnedCue = play.selected >= 0 ? play.selected : -1;
   return true;
@@ -118,6 +121,17 @@ export function enableFlagFilter(): boolean {
 
 export function disableFlagFilter() {
   flagFilter.only = false;
+}
+
+/** 复位筛选状态与锚点（用于换片、清空全部、或标记归零自动退出）。 */
+export function resetFlagFilter() {
+  flagFilter.only = false;
+  pinnedCue = -1;
+}
+
+/** 当筛选投影因标记归零而自动退出时，同步复位 `flagFilter.only` 与 `pinnedCue`。 */
+export function syncFlagFilterProjection(filtered: boolean) {
+  if (flagFilter.only && !filtered) resetFlagFilter();
 }
 
 export function toggleFlagFilter() {

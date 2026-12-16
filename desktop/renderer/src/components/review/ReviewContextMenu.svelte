@@ -19,7 +19,7 @@
   import { chooseSplitTime } from '../../lib/timelineQa';
   import { portal } from '../../lib/portal';
   import { tcShort } from '../../lib/time';
-  import { currentFlagCount, flagFilter, toggleCurrentFlag } from '../../lib/reviewFlags.svelte';
+  import { clearAllFlags, currentFlagCount, flagFilter, toggleCurrentFlag, toggleFlagFilter } from '../../lib/reviewFlags.svelte';
   import { cueRangeForAdd } from '../../lib/cueInsertPlan';
   import { clipBusy, exportCueAudioClip } from '../../lib/audioClip.svelte';
   import { isCueFlagged } from '../../lib/reviewFlags';
@@ -271,7 +271,7 @@
           class:on={flagFilter.only}
           onclick={() => {
             menu = null;
-            flagFilter.only = !flagFilter.only;
+            toggleFlagFilter();
           }}
           role="menuitem"
           title={flagFilter.only
@@ -281,6 +281,19 @@
           <Icon name="listcheck" size={12} />
           <span class="ctx-label">{flagFilter.only ? '显示全部字幕' : '只看疑难句'}</span>
           <span class="ctx-hint">{flagTotal} 条</span>
+        </button>
+        <button
+          class="ctx-item"
+          onclick={() => {
+            menu = null;
+            void clearAllFlags();
+          }}
+          role="menuitem"
+          title="清除全片所有疑难标记（⌘Z 可撤回）"
+        >
+          <Icon name="close" size={12} />
+          <span class="ctx-label">清除全部疑难标记</span>
+          <span class="ctx-hint">⌘Z 可撤回</span>
         </button>
       {/if}
       <div class="ctx-sep"></div>

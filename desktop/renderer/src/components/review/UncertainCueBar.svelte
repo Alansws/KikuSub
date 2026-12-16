@@ -17,8 +17,8 @@
   import Icon from '../Icon.svelte';
   import { app, play } from '../../lib/store.svelte';
   import {
-    clearAllFlags,
     currentFlagCount,
+    disableFlagFilter,
     flagFilter,
     stepFlag,
     toggleFlagFilter,
@@ -72,9 +72,9 @@
       <button
         type="button"
         class="fg-step"
-        onclick={() => void clearAllFlags()}
-        title="清除全部疑难标记（一次 ⌘Z 可撤回）"
-        aria-label="清除全部疑难标记"
+        onclick={disableFlagFilter}
+        title="退出疑难筛选，回到全量字幕列表"
+        aria-label="退出疑难筛选"
       >
         <Icon name="close" size={9} />
       </button>

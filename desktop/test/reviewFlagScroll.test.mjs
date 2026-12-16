@@ -5,9 +5,15 @@
  * 之后在波形上点刚看过的那条字幕，表格也不跟过去（要先点旁边一条再点回来才跳）。
  */
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 import { scrollRowFor, tableProjection } from '../renderer/src/lib/reviewFlagTable.ts';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const readSrc = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 
 const cue = (id, start, end, text = 'x') => ({ id, start, end, text });
 const flag = (id) => ({ id, start: 0, end: 1, text: 'x', at: 1 });
@@ -63,4 +69,25 @@ test('全量模式的行号不受当前虚拟窗口影响（不按 rowStart 平�
   // 用户滚到第 3 行时窗口起点是 3；此时要滚到第 4 句，绝对行号仍是 4
   const p = tableProjection(CUES, FLAGS, false, 3, 5, ROW_H);
   assert.equal(scrollRowFor(p, 4, false), 4);
+});
+
+test('回归契约：表头 × 退出筛选、右键菜单走 toggleFlagFilter、视图与状态机自动复位', () => {
+  const barSrc = readSrc('renderer/src/components/review/UncertainCueBar.svelte');
+  assert.match(barSrc, /onclick=\{disableFlagFilter\}/);
+  assert.doesNotMatch(barSrc, /clearAllFlags/);
+
+  const menuSrc = readSrc('renderer/src/components/review/ReviewContextMenu.svelte');
+  assert.doesNotMatch(menuSrc, /flagFilter\.only\s*=/);
+  assert.match(menuSrc, /toggleFlagFilter\(\)/);
+  assert.match(menuSrc, /clearAllFlags\(\)/);
+
+  const viewSrc = readSrc('renderer/src/views/ReviewView.svelte');
+  assert.match(viewSrc, /syncFlagFilterProjection\(rows\.filtered\)/);
+  assert.match(viewSrc, /resetFlagFilter\(\)/);
+
+  const storeSrc = readSrc('renderer/src/lib/reviewFlags.svelte.ts');
+  assert.match(storeSrc, /export function resetFlagFilter\(\)[\s\S]*flagFilter\.only = false;\s*pinnedCue = -1;/);
+  assert.match(storeSrc, /export function syncFlagFilterProjection\(filtered: boolean\)[\s\S]*if \(flagFilter\.only && !filtered\) resetFlagFilter\(\);/);
+  assert.match(storeSrc, /export async function clearAllFlags\(\)[\s\S]*resetFlagFilter\(\);/);
+  assert.match(storeSrc, /export async function toggleCurrentFlag\(\)[\s\S]*if \(flagFilter\.only && currentFlagCount\(\) === 0\) resetFlagFilter\(\);/);
 });
