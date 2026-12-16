@@ -87,7 +87,7 @@
   <InsetRow
     label="命令行工具"
     labelClass="set-row-title"
-    info="软链至 ~/.local/bin/kikusub，供外部 Agent 附着控制应用并实时同步界面。"
+    info="软链至 ~/.local/bin/kikusub，供外部 Agent 联动控制。"
   >
     <span class="set-path path-trunc" title={cliState.info?.linkPath ?? ''}>
       {cliState.info?.linkPath || '~/.local/bin/kikusub'}
@@ -103,7 +103,7 @@
   <InsetRow
     label="Agent 技能"
     labelClass="set-row-title"
-    info="安装至 ~/.agents/skills/kikusub-subtitle，提供常规与敏感隔离双模式流程。"
+    info="安装至 ~/.agents/skills/kikusub-subtitle，支持双模式流程。"
   >
     <span class="set-path path-trunc" title={skillState.info?.targetDir ?? ''}>
       {skillState.info?.targetDir || '~/.agents/skills/kikusub-subtitle'}
@@ -120,7 +120,7 @@
   {#if showHint && hint}
     <InsetRow
       label="PATH 配置"
-      info="macOS 默认不包含 ~/.local/bin；执行右侧命令写入 ~/.zshrc 后重开终端。"
+      info="将 ~/.local/bin 写入 ~/.zshrc 后重开终端生效。"
     >
       <code class="cli-cmd" title={hint.command}>{hint.command}</code>
       <MacButton variant="ghost" size="sm" onclick={() => void copyHint()}>复制命令</MacButton>

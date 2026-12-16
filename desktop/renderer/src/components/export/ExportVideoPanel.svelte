@@ -483,7 +483,7 @@
             oninput={onQualityInput}
             disabled={exporter.running}
             aria-label="导出画质"
-            title="安全带滑杆：最左 ≈ RF 25（保底清晰不糊），最右 ≈ RF 15.5（真实高画质），不再有马赛克档"
+            title="画质滑杆：左保底清晰（RF25），右高画质（RF15.5）"
           />
           <output class="num mono">{exporter.quality}</output>
         </div>
@@ -629,7 +629,7 @@
         {#if showFitRow}
           <InsetRow
             label="构图填充"
-            info="当目标画幅与原片不同时的适配方式：居中裁切满屏 / 原画模糊背景 / 黑边保留。"
+            info="画幅不匹配时的填充方式：裁切满屏 / 模糊背景 / 黑边。"
           >
             <SegmentedControl
               size="sm"
@@ -647,7 +647,7 @@
         -->
         <InsetRow
           label="容器"
-          info="MKV 能封 ASS 样式软字幕（字体/描边/双语排版完整保留）；MP4 兼容性最好但软字幕会丢样式。"
+          info="MKV 保留 ASS 软字幕样式；MP4 兼容性好但软字幕无样式。"
           sublabel={exporter.container === 'mkv' ? 'MKV · ASS 样式软字幕' : undefined}
           nowrap
         >
@@ -681,7 +681,7 @@
           </InsetRow>
         {/if}
 
-        <InsetRow label="音频" info="自动：源是 AAC/MP3/AC3 等可直接封装时直通（不损音质、不耗时）。" nowrap>
+        <InsetRow label="音频" info="自动模式在源音轨兼容时直接无损拷贝，不重新编码。" nowrap>
           <SelectControl
             selectClass="insp-select"
             value={exporter.audioCodec}
@@ -701,7 +701,7 @@
         -->
         <InsetRow
           label="帧率"
-          info="与源相同最安全；「最高 30 / 24」只降不升。改帧率会关闭硬件零拷贝（需重采样）。"
+          info="与源相同最稳；限制帧率会关闭零拷贝并重采样。"
           sublabel={fpsSummary}
           nowrap
         >

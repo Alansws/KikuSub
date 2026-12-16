@@ -116,7 +116,7 @@
   {#if vadAssets.length}
     <SettingsSection
       title="辅助权重（切分器 / 强制对齐）"
-      caption="WhisperSeg 供 Anime Whisper 切分使用；Qwen3-ForcedAligner-0.6B 为中文与多语提供逐字毫秒级强制对齐。"
+      caption="WhisperSeg 负责切分；Qwen3-ForcedAligner 负责逐字精对齐。"
     >
       {#each vadAssets as asset (asset.key)}
         <VadAssetCard

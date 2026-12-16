@@ -39,7 +39,7 @@
 <div class="sections">
   <SettingsSection
     title="外观"
-    caption="默认跟随系统：白天是日间校样，入夜自动切夜间配音间。需要在长时间夜间工作时锁定深色，才用下面的覆盖。"
+    caption="默认跟随系统日夜自动切换，也可手动锁定明暗。"
     meta={`当前：${resolvedName}`}
   >
     <AppearancePicker
@@ -53,7 +53,7 @@
 
   <SettingsSection
     title="界面配色"
-    caption="四套双模主题色板，明暗独立调校，切换后立即生效，不影响字体、字号与排版。"
+    caption="四套双模色板，实时切换，不影响字号与排版。"
     meta={`当前：${paletteName(appearance.palette)}`}
   >
     <PalettePicker
@@ -65,7 +65,7 @@
 
   <SettingsSection
     title="字幕字体"
-    caption="只换字幕（原文与译文）的字体，不改配色、字号与密度。黑体扫读更稳，明朝更接近成片观感。"
+    caption="仅切换字幕正文（原文/译文）字体；黑体易扫读，明朝近成片。"
     meta={`当前：${cueFontName(appearance.cueFont)}（${CUE_FONTS.length} 种）`}
   >
     <CueFontPicker current={appearance.cueFont} onselect={(id) => setCueFont(id)} />
@@ -73,7 +73,7 @@
 
   <SettingsSection
     title="章节命名"
-    caption="把时刻点补成区间、或框选一段设为章节时，按片中顺序自动起名。自己起过名字的章节不会被改。"
+    caption="按顺序自动命名新建章节，不覆盖手动命名。"
   >
     <ChapterNaming />
   </SettingsSection>

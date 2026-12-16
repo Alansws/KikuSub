@@ -231,7 +231,7 @@
                 class="act"
                 disabled={itemBusy || handoff.ocrBusy}
                 onclick={() => void extractOcr(item)}
-                title="调用本机多模态模型定位并识别该区间的画面文字/提示卡，安全插入字幕轨（可 ⌘Z 撤回）"
+                title="用本机多模态模型识别画面文字并插入字幕"
               >
                 {#if ocrRunning}
                   <span class="mini-spin" aria-hidden="true"></span>提取中…

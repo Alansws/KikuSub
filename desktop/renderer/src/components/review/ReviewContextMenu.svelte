@@ -291,7 +291,7 @@
         disabled={clipRunning}
         role="menuitem"
         data-ctx-clip
-        title="把这一句的原声抽成无损 WAV（前后各留 0.5 秒），用系统保存对话框选位置"
+        title="导出本句无损 WAV 音频（前后留 0.5s）"
       >
         <Icon name="export" size={12} />
         <span class="ctx-label">导出这句音频片段</span>
@@ -328,7 +328,7 @@
         onclick={captureStyleHere}
         role="menuitem"
         data-ctx-style
-        title="把这一句的「AI 初译 vs 我的终稿」记进风格校准库：下次翻译按你的修法对齐"
+        title="收录本句译法到风格校准库"
       >
         <Icon name="star" size={12} />
         <span class="ctx-label">记入风格库</span>

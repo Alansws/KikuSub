@@ -228,7 +228,7 @@
             />
             <span>严格要求条数一致</span>
           </span>
-          <InfoTooltip text="默认关闭：带时间轴的译文按时间戳对齐原句槽位，合并与空缺会高亮标记" />
+          <InfoTooltip text="关闭时按时间戳对齐原句，合并与空缺会高亮标出。" />
         {/if}
         {#if showFlattenNewlines}
           <span

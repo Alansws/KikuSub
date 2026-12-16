@@ -64,7 +64,7 @@
           value={sliderPos}
           style="--rate-pct:{sliderPos}%"
           oninput={onSlide}
-          title="拖动连续调节（1 / 3 各 ±0.1，⇧1 / ⇧3 各 ±0.5，⇧2 归 1×）"
+          title="拖动调速（1/3 ±0.1×，⇧2 归 1×）"
           aria-label="播放倍速"
           data-rate-slider
         />

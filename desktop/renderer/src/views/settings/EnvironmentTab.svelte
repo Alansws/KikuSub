@@ -56,7 +56,7 @@
 
   <SettingsSection
     title="日志与诊断"
-    caption="遇到问题点「导出诊断包」：一个 zip 装齐日志、环境、工程结构（不含字幕正文与密钥），可直接发给 AI 分析。"
+    caption="打包日志、环境与工程结构（不含字幕与密钥），便于排障。"
     meta={logMeta}
   >
     <LogPanel />

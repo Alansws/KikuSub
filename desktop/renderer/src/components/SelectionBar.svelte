@@ -109,14 +109,14 @@
           </MacButton>
           <label
             class="sel-sep"
-            title="人声分离（强 BGM / 歌曲）：只对本次选区生效；首次会下载约 80MB 权重，分离结果会缓存"
+            title="对当前选区启用人声分离（首次约 80MB）"
           >
             <CheckBox bind:checked={vocalSeparation.enabled} ariaLabel="人声分离" />
             <span>分离</span>
           </label>
           <label
             class="sel-sep sel-rescue"
-            title="音频急救：从原始立体声取音，生成 4 条候选轨（左声道 / 右声道 / 单声道 / 单声道+局部电平归一化）供逐条试听。勾上后「转写选区」只生成候选、不写字幕；听完点「采纳」才写入（一步 ⌘Z 可退）。"
+            title="生成 4 轨音频候选试听，采纳后才写字幕"
           >
             <CheckBox bind:checked={audioRescue.enabled} ariaLabel="音频急救" />
             <span>急救</span>

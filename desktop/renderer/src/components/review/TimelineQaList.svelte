@@ -532,7 +532,7 @@
               class="act"
               onclick={() => void flattenAllNewlines()}
               disabled={flatteningAll}
-              title="将当前范围内所有口语字幕的句内硬换行合为单行（原文与译文同步，⌘Z 可一步撤回）"
+              title="合并范围内句内换行（原文/译文同步，可 ⌘Z）"
             >
               {flatteningAll ? '清理中…' : `清理换行 (${newlineCount})`}
             </MacButton>

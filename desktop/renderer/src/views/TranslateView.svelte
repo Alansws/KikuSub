@@ -461,7 +461,7 @@
         />
       {/if}
       <InfoTooltip
-        text="译文走平行轨：原文与时间轴都不动，应用后回核对台双语对照。"
+        text="译文写入独立平行轨，不改动原文与时间轴。"
         placement="bottom"
       />
     </div>

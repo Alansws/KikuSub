@@ -654,7 +654,7 @@
         </button>
       {/if}
       <InfoTooltip
-        text="重排会改条数与时间码，整批替换前先过体检；如果只是改字不改轴，切到「锁轴润色」。"
+        text="会调整条数与时间码；仅改字不改轴请切「锁轴润色」。"
         placement="bottom"
       />
     </div>
@@ -838,7 +838,7 @@
           <!-- P7-4：图例收进 ⓘ，卡片头只留「原稿 N → 新稿 M」 -->
           <span class="aiw-chip">{countBefore} → {countAfter}</span>
           <InfoTooltip
-            text="= 同（未变） · ~ 改（文字变了） · − 删（这一条被合并掉） · + 增（新切出来的一条）"
+            text="= 未变 · ~ 修改 · − 合并删除 · + 新切分"
             placement="bottom"
             label="对照符号说明"
           />

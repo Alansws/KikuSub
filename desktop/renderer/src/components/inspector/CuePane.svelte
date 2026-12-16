@@ -619,7 +619,7 @@
               void exportCueAudioClip(play.selected);
             }}
             disabled={clipBusy.index >= 0}
-            title="导出这一句的音频片段（无损 WAV，前后各留 0.5 秒；默认存到上次的目录）"
+            title="导出本句无损 WAV（前后留 0.5s）"
           >
             <Icon name="export" size={12} />
             <span class="cmi-label">{clipBusy.index === play.selected ? '导出中…' : '导出音频片段'}</span>

@@ -304,7 +304,7 @@
           composeOpen = !composeOpen;
           if (!composeOpen) manualOpen = false;
         }}
-        title="展开新建区：输入标题后按 Enter 创建，或从右侧 ⋯ 选择选区新建 / 标起止 / 手填起止"
+        title="新建章节（回车保存，更多方式见 ⋯）"
       >
         <Icon name="plus" size={11} /> 新建章节
       </MacButton>
@@ -415,9 +415,7 @@
                 role="menuitem"
                 disabled={chapters.saving}
                 onclick={() => fromMenu(() => addChapterFromGap(suggestedGap))}
-                title={`将未划章空白段 ${formatClock(suggestedGap.start)} → ${formatClock(
-                  suggestedGap.end,
-                )}（${compactDur(suggestedGap.duration)}）填入新建草稿，可微调后保存`}
+                title={`填入未划章空白段 ${formatClock(suggestedGap.start)}→${formatClock(suggestedGap.end)}`}
               >
                 <Icon name="plus" size={12} />
                 <span class="cm-label">补建空白段章节</span>

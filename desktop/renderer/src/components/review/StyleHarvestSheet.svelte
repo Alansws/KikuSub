@@ -161,7 +161,7 @@
             variant="ghost"
             data-sty-harvest-copy
             disabled={!selected}
-            title="复制「原文；AI 初译；我的理想译文」，发给外部 AI 挑选后可用「粘贴导入」贴回来"
+            title="复制对照文本供外部 AI 挑选"
             onclick={() => void copyHarvestSelected()}
           >
             复制已选

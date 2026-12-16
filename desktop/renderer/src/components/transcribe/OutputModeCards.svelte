@@ -58,7 +58,7 @@
 <div class="output-mode">
   <div class="om-head">
     <span class="om-title">本次产出</span>
-    <InfoTooltip text="主稿写进核对台；第二版只做对照，不会改动主稿；两版一起会顺序跑两个引擎（需 12GB 以上内存）。" />
+    <InfoTooltip text="主稿进核对台；第二版仅对照；两版同跑需 12GB+ 内存。" />
   </div>
   <div class="om-grid" role="radiogroup" aria-label="本次产出">
     {#each cards as card (card.key)}

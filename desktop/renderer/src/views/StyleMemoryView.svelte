@@ -330,7 +330,6 @@
 </script>
 
 <svelte:window
-  onclick={() => (moreOpen = false)}
   onkeydown={(e) => {
     if (e.key !== 'Escape') return;
     if (!styleMemory.selectedIds.length) return;
@@ -381,21 +380,32 @@
           提炼风格规则
         </MacButton>
       {/if}
-      <div class="menu-anchor" onclick={(e) => e.stopPropagation()}>
-        <MacButton
-          size="sm"
-          variant="ghost"
-          icon
-          data-sty-more
-          ariaHaspopup="menu"
-          ariaExpanded={moreOpen}
-          title="更多操作：粘贴导入 / 导出 / 撤回重做"
-          ariaLabel="风格库更多操作"
-          onclick={() => (moreOpen = !moreOpen)}
-        >
-          <Icon name="more" size={14} />
-        </MacButton>
-        {#if moreOpen}
+      <PopoverControl
+        bind:open={moreOpen}
+        align="right"
+        width={184}
+        variant="menu"
+        panelClass="sty-more-pop"
+        ariaLabel="风格库更多操作"
+        onclose={() => (moreOpen = false)}
+      >
+        {#snippet trigger({ open: isOpen, toggle })}
+          <MacButton
+            size="sm"
+            variant="ghost"
+            icon
+            active={isOpen}
+            data-sty-more
+            ariaHaspopup="menu"
+            ariaExpanded={isOpen}
+            title="更多操作：粘贴导入 / 导出 / 撤回重做"
+            ariaLabel="风格库更多操作"
+            onclick={toggle}
+          >
+            <Icon name="more" size={14} />
+          </MacButton>
+        {/snippet}
+        {#snippet children()}
           <div class="menu" role="menu" data-sty-menu>
             <button
               type="button"
@@ -468,8 +478,8 @@
               <Icon name="redo" size={11} />重做
             </button>
           </div>
-        {/if}
-      </div>
+        {/snippet}
+      </PopoverControl>
     </div>
   </header>
 
@@ -682,7 +692,7 @@
       variant="ghost"
       data-sty-copy-all
       disabled={!examples.length}
-      title="把当前列表复制成「原文；AI 初译；我的理想译文」（发给外部 AI 挑选后可粘回「粘贴导入」）"
+      title="复制对照文本供外部 AI 挑选"
       onclick={() => void copyVisibleExamples()}
     >
       <Icon name="copy" size={13} />
@@ -890,7 +900,13 @@
                 <Icon name="pencil" size={13} />
               </button>
               <PopoverControl
-                open={rowMoveId === row.id}
+                bind:open={
+                  () => rowMoveId === row.id,
+                  (v) => {
+                    if (v) rowMoveId = row.id;
+                    else if (rowMoveId === row.id) rowMoveId = '';
+                  }
+                }
                 align="right"
                 width={252}
                 ariaLabel="移动或复制到其他分组"
@@ -1210,22 +1226,10 @@
     flex: 0 0 auto;
     white-space: nowrap;
   }
-  .menu-anchor {
-    position: relative;
-  }
   .menu {
-    position: absolute;
-    top: calc(100% + 4px);
-    right: 0;
-    z-index: 10;
-    min-width: 170px;
     display: flex;
     flex-direction: column;
-    padding: var(--sp-1);
-    border-radius: var(--rad-card);
-    border: 0.5px solid var(--line);
-    background: var(--raise);
-    box-shadow: var(--shadow-card);
+    gap: 1px;
   }
   .menu button {
     appearance: none;

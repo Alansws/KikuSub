@@ -584,7 +584,7 @@
 
           <InsetRow
             label="人声分离"
-            info="使用 Demucs 分离背景音乐与人声；首次下载约 80 MB 权重并自动缓存，换引擎重转可复用。"
+            info="用 Demucs 分离人声与伴奏；首次下载 80MB 并自动缓存。"
             compact
           >
             <!-- P2-3：这是**开关语义**（开 / 关分离），换 ui/ToggleSwitch。 -->

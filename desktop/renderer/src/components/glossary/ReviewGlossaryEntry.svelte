@@ -36,7 +36,7 @@
   size="sm"
   active={glossary.entries.length > 0}
   onclick={() => openGlossary('entities')}
-  title="本片 / 本系列的人名与术语：发现人名、全片巡检、一键统一（润色 / 重排 / 翻译共用）"
+  title="管理本片专名与术语，全片统一替换"
 >
   <Icon name="book" size={11} />
   <span>专名</span>

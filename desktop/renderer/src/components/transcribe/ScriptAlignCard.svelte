@@ -222,7 +222,7 @@
 
   <InsetRow
     label="目标规范"
-    info="影视通用按 0.7–7s（日文 0.35–7s）切分；DLsite 音声规范要求单条 1–12s"
+    info="影视通用 0.7–7s（日语 0.35–7s）；DLsite 规范 1–12s。"
     compact
   >
     <SegmentedControl
@@ -234,7 +234,7 @@
   </InsetRow>
   <InsetRow
     label="锚定引擎"
-    info="先用轻量 ASR 生成骨架把台本行锚定到时间窗，再由 Qwen3-ForcedAligner 逐字精对齐；勾选「复用当前转写」时直接用当前字幕作骨架、不再跑 ASR"
+    info="先用 ASR 锚定时间窗，再逐字精对齐；勾选复用则跳过 ASR。"
     compact
   >
     <SelectControl
@@ -263,7 +263,7 @@
   </InsetRow>
   <InsetRow
     label="人声分离辅助 VAD"
-    info="强 BGM / 歌曲时先做 Demucs 人声分离，仅用于 VAD 切分（识别仍听原声）；首次约 80 MB 权重"
+    info="强 BGM 时先分离人声辅助切分（识别仍听原声，首次下 80MB）。"
     compact
   >
     <ToggleSwitch

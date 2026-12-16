@@ -325,8 +325,8 @@
       />
       <InfoTooltip
         text={sourceLabel
-          ? `${sourceLabel}。A 列只读，单行「采用 B」只改文本不动时间轴；徽标标出修改、仅 A、仅 B。`
-          : 'A 列只读，单行「采用 B」只改文本不动时间轴；徽标标出修改、仅 A、仅 B。'}
+          ? `${sourceLabel}。A 列只读，采用 B 只改字不动轴。`
+          : 'A 列只读，单行采用 B 只改文本不动时间轴。'}
         placement="bottom"
         label="对照说明"
       />
@@ -654,7 +654,7 @@
                   class="act-btn adopt"
                   onclick={() => void adopt(row)}
                   disabled={dual.adopting >= 0}
-                  title="把 A 这一句换成 B 的措辞（只换文本，时间轴保持核对台；一步历史，⌘Z 可撤回）"
+                  title="用 B 版替换此句文本（时间轴不变，可 ⌘Z）"
                   ariaLabel={`采用第二句：第 ${(row.a_indices[0] ?? 0) + 1} 条`}
                 >
                   <Icon name="check" size={10} />

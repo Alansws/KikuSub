@@ -235,7 +235,7 @@
       <div class="pp-checks">
         <label
           class="pp-chk"
-          title="把单条字幕内的硬换行合并为单行（CJK 直接拼接，英文补空格）；与标点清理同步一步 ⌘Z"
+          title="合并句内多余换行（可 ⌘Z 撤回）"
         >
           <CheckBox
             checked={punctPanel.flattenNewlines}

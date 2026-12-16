@@ -32,7 +32,7 @@
     <InsetRow
       label="服务地址"
       labelClass="set-row-title"
-      info="本地 LM Studio 默认 http://127.0.0.1:1234/v1；留空则单句判定跟随下方直调接口。"
+      info="LM Studio 默认 127.0.0.1:1234/v1；留空则沿用直调接口。"
     >
       <input
         class="ai-input mono ai-wide"
@@ -92,7 +92,7 @@
           : aiState.localModel.loaded
             ? `已加载 · ${aiState.localModel.contextLength ?? '—'}${aiState.localModel.message ? ` · ${aiState.localModel.message}` : ''}`
             : `未加载${aiState.localModel.message ? ` · ${aiState.localModel.message}` : ''}`}
-        info="仅对 LM Studio 生效：2048 适合看图/仲裁，4096 适合短批润色翻译。"
+        info="仅 LM Studio 生效：2048 适合仲裁，4096 适合短批润色。"
       >
         <!-- 2026-12：裸 `<select>` → `SelectControl`（`selectClass` 保住 `.ai-input` 钩子）。 -->
         <SelectControl
