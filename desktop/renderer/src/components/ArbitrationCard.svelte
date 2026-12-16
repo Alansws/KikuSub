@@ -82,11 +82,11 @@
     hasResult ? rejudgeButtonLabel(hasHistory) : runLabel,
   );
   const mainTitle = $derived.by(() => {
-    if (!hasResult) return '只发送文本，调用会计入你的模型额度';
+    if (!hasResult) return '按当前线索与上下文判定（消耗模型额度）';
     if (hasHistory) {
-      return '清空这一句的追问记录与 AI 回复，按原始 A/B 与上下文重新判定；输入框里新写的线索会作为本次线索';
+      return '清空追问并按当前线索重新判定';
     }
-    return '按原始 A/B 与上下文重新判定；输入框里新写的线索会作为本次线索';
+    return '按当前线索重新判定';
   });
   const context = $derived(contextFor(app.cues, index));
   const hasMaterials = $derived(
@@ -311,7 +311,7 @@
         <textarea
           id={hintId}
           rows="1"
-          title="空耳 / 罗马音都行：例「斯国一 / sugoi」。只发送文本，不发送时间轴、音频或截图"
+          title="输入空耳或罗马音线索（仅发文本）"
           maxlength={MAX_HINT_CHARS}
           value={draft}
           placeholder={hasResult ? '补充线索或继续追问' : '例：斯国一 / sugoi / 像「やばい」'}
@@ -325,9 +325,7 @@
             class="arb-send-followup"
             onclick={sendFollowUp}
             disabled={!canSendFollowUp}
-            title={!draft.trim()
-              ? '先在输入框里写下一条新线索'
-              : '把输入框里的线索追加到当前对话并追问 AI（⌘↩）'}
+            title={!draft.trim() ? '先输入新线索' : '追加线索继续追问（⌘↩）'}
           >发送追问</MacButton>
         {/if}
       </div>
@@ -414,14 +412,23 @@
     display: flex;
     flex-direction: column;
     gap: 0;
-    padding: 1px 6px;
+    padding: 2px var(--sp-2);
     border: 1px solid var(--well-line);
-    border-radius: 7px;
-    background: var(--well);
+    border-radius: var(--rad-control);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
+    transition:
+      background var(--dur-fast) var(--ease),
+      border-color var(--dur-fast) var(--ease),
+      box-shadow var(--dur-fast) var(--ease);
+  }
+  .arb-hint:hover {
+    background: var(--input-bg-hover);
   }
   .arb-hint:focus-within {
-    border-color: var(--accent-line);
-    box-shadow: 0 0 0 2px var(--accent-soft);
+    background: var(--input-bg-focus);
+    border-color: var(--accent-ui);
+    box-shadow: 0 0 0 3px var(--accent-soft);
   }
   .arb-hint-row {
     display: flex;
@@ -446,7 +453,7 @@
     background: transparent;
     color: var(--ink);
     font: inherit;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     line-height: 1.45;
   }
   .arb-hint textarea:focus {
