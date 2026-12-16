@@ -549,3 +549,38 @@ def test_delete_and_merge_persist_uncertain_sidecar(tmp_path):
     saved = review_flags.load_uncertain(tmp_path, str(tmp_path / "ep.mkv"))
     assert len(saved) == 1
     assert saved[0]["text"] == merged.json()["cues"][1]["text"]
+
+
+def test_set_uncertain_clear_as_first_action_is_undoable(tmp_path):
+    """刚打开影片（history 为空）直接清空全部标记，一次 undo 必须完整恢复内存与磁盘边车。"""
+    from server.sessions import Session
+
+    media_path = str(tmp_path / "ep.mkv")
+    cues = [
+        SubtitleCue(start=0.0, end=1.0, text="一", id="c1"),
+        SubtitleCue(start=1.0, end=2.0, text="二", id="c2"),
+        SubtitleCue(start=2.0, end=3.0, text="三", id="c3"),
+        SubtitleCue(start=3.0, end=4.0, text="四", id="c4"),
+    ]
+    flags = [
+        review_flags.UncertainFlag(id=c.id, start=c.start, end=c.end, text=c.text, at=1.0).to_dict()
+        for c in cues[:3]
+    ]
+    review_flags.save_uncertain(tmp_path, media_path, flags)
+
+    session = Session(id="s1")
+    session.review_cues = cues
+    session.sync_uncertain(media_path=media_path, output_dir=tmp_path, restore=True)
+    assert session.history == []
+    assert [item["id"] for item in session.uncertain] == ["c1", "c2", "c3"]
+
+    cleared = session.set_uncertain([], label="清除全部疑难句标记")
+    assert cleared == []
+    assert session.uncertain == []
+    assert session.can_undo is True
+    assert review_flags.load_uncertain(tmp_path, media_path) == []
+
+    assert session.undo() == "清除全部疑难句标记"
+    assert [item["id"] for item in session.uncertain] == ["c1", "c2", "c3"]
+    saved = review_flags.load_uncertain(tmp_path, media_path)
+    assert [item["id"] for item in saved] == ["c1", "c2", "c3"]

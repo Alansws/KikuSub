@@ -1760,19 +1760,14 @@ class Session:
                 cue = by_id.get(cue_id)
                 if cue is None:
                     continue
-                kept.append(
-                    UncertainFlag(
-                        id=cue.id,
-                        start=cue.start,
-                        end=cue.end,
-                        text=cue.text,
-                        at=now,
-                    ).to_dict()
-                )
+                kept.append(UncertainFlag(
+                    id=cue.id, start=cue.start, end=cue.end, text=cue.text, at=now,
+                ).to_dict())
+            if record:
+                self.ensure_baseline()
             self.uncertain = normalize_flags(kept)
             self._persist_uncertain()
             if record:
-                self.ensure_baseline()
                 self._record((label or "更新疑难句标记").strip()[:120])
                 self.bump("cues")
             else:
