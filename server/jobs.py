@@ -1405,13 +1405,16 @@ class JobManager:
             self._registry.finish(job.token)
 
     def _proxy_progress(self, job: JobRecord, event: dict) -> None:
-        percent = event.get("percent")
-        if percent is not None:
+        if (percent := event.get("percent")) is not None:
             # 与转写一致：只取单调最大值，进度条绝不倒走
             job.ratio = max(job.ratio, max(0.0, min(1.0, percent / 100.0)))
             job.percent = int(job.ratio * 100)
         job.stage = str(event.get("stage") or job.stage)
-        self._emit(job, {"type": "progress", **event, "job_percent": job.percent})
+        if (eta := event.get("eta_s")) is not None:
+            job.eta_s = round(max(0.0, float(eta)), 2)
+        elif job.ratio > 0:
+            job.update_telemetry(job.ratio, job.stage)
+        self._emit(job, {"type": "progress", **event, "job_percent": job.percent, "eta_s": job.eta_s, "progress_pct": event.get("progress_pct", job.percent), "elapsed_s": job.snapshot()["elapsed_s"]})
 
     def _run_transcribe(
         self,

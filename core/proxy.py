@@ -27,6 +27,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from .export_progress import ProgressTracker
 from .paths import OUTPUT_DIR, ffmpeg_bin, ffprobe_bin
 from .procutil import (
     SPAWN_LOCK,
@@ -428,21 +429,30 @@ def run_proxy_job(
     drop_broken_proxy(partial)
 
     duration = probe_duration(media_path)
+    tracker = ProgressTracker(duration) if duration and duration > 0 else None
     cmd, stage_text, note = build_streaming_cmd(media_path, partial)
 
-    def emit(percent, out_s, speed, stage=None, note_text=None):
+    def emit(percent, out_s, speed, stage=None, note_text=None, snap=None):
         if on_progress is None:
             return
-        on_progress(
-            {
-                "percent": percent,
-                "out_s": round(out_s, 2),
-                "duration": round(duration, 2),
-                "speed": speed,
-                "stage": stage or "正在压制 480p 流畅监看代理…",
-                "note": note_text or note,
-            }
-        )
+        event = {
+            "percent": percent,
+            "out_s": round(out_s, 2),
+            "duration": round(duration, 2),
+            "speed": speed,
+            "stage": stage or "正在压制 480p 流畅监看代理…",
+            "note": note_text or note,
+        }
+        if snap is not None:
+            event.update(
+                {
+                    "progress_pct": round(snap.percent, 2),
+                    "eta_s": round(snap.eta_s, 2) if snap.eta_s is not None else None,
+                    "avg_speed": round(snap.avg_speed_x, 3),
+                    "elapsed_s": round(snap.elapsed_s, 2),
+                }
+            )
+        on_progress(event)
 
     emit(None, 0.0, "1.0x", stage_text, "初始化编码器")
 
@@ -486,23 +496,29 @@ def run_proxy_job(
                         max_out_s = max(max_out_s, float(value) / 1_000_000.0)
                     except ValueError:
                         pass
+                    if tracker is not None:
+                        tracker.feed("out_time_us", value)
                 elif key == "speed" and value.endswith("x"):
                     speed = value
+                    if tracker is not None:
+                        tracker.feed("speed", value)
 
             now = time.time()
             if now - last_emit < PROGRESS_INTERVAL_S:
                 continue
-            percent = (
-                int(min(99.0, max(0.0, (max_out_s / duration) * 100)))
-                if duration > 0
-                else None
-            )
+            snap = None
+            if tracker is not None:
+                tracker.sample()
+                snap = tracker.snapshot()
+                percent = int(snap.percent)
+            else:
+                percent = None
             # 百分比没变就不刷新（只偶尔补一次速度），避免无意义重绘造成闪烁
             if percent == last_pct and now - last_emit < 1.5:
                 continue
             last_pct = percent
             last_emit = now
-            emit(percent, max_out_s, speed)
+            emit(percent, max_out_s, speed, snap=snap)
 
         if cancelled:
             raise CommandCancelled("代理压制已取消")
