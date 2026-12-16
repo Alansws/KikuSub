@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -461,3 +462,25 @@ def update_job_telemetry(job, ratio: float, stage: str, now: float | None = None
         job.eta_s = round(min(36000.0, elapsed * (1.0 - ratio) / ratio), 1)
     elif ratio >= 1.0:
         job.eta_s = 0.0
+
+
+def offer_queue(queue, event: dict) -> None:
+    """非阻塞投递；队列满说明消费端跟不上，丢掉最旧的一条。"""
+    try:
+        queue.put_nowait(event)
+    except asyncio.QueueFull:
+        try:
+            queue.get_nowait()
+            queue.put_nowait(event)
+        except (asyncio.QueueEmpty, asyncio.QueueFull):
+            pass
+
+
+_CLAMP_TRIM_RE = re.compile(r"[\.\-—―~～♪♫\"'`]+")
+
+
+def clean_text_key(text: str) -> str:
+    """轻量文本归一：去标点空白 + 片假名转平假名，用于邻句泄露与去重比对。"""
+    from core.dual_review import compare_key, fold_kana
+
+    return _CLAMP_TRIM_RE.sub("", fold_kana(compare_key(text, ignore_punct=True)))

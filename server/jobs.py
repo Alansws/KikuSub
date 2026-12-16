@@ -16,7 +16,6 @@ from __future__ import annotations
 import asyncio
 import difflib
 import logging
-import re
 import threading
 import time
 import uuid
@@ -81,15 +80,6 @@ def _range_similarity(
         ratio = round(difflib.SequenceMatcher(None, old_text, new_text).ratio(), 4)
     return len(old_in_range), ratio
 
-
-_CLAMP_TRIM_RE = re.compile(r"[\.\-—―~～♪♫\"'`]+")
-
-
-def _clean_text_key(text: str) -> str:
-    """轻量文本归一：去标点空白 + 片假名转平假名，用于邻句泄露与去重比对。"""
-    from core.dual_review import compare_key, fold_kana
-
-    return _CLAMP_TRIM_RE.sub("", fold_kana(compare_key(text, ignore_punct=True)))
 
 
 def _clip_retry_request_to_gap(
@@ -182,11 +172,11 @@ def _clamp_fresh_to_kept(
             continue
 
         if strict:
-            fk = _clean_text_key(cue.text)
+            fk = payloads.clean_text_key(cue.text)
             if invaded_neighbors:
                 leaked = False
                 for nb in invaded_neighbors:
-                    nk = _clean_text_key(nb.text)
+                    nk = payloads.clean_text_key(nb.text)
                     if not fk:
                         leaked = True
                         break
@@ -213,7 +203,7 @@ def _clamp_fresh_to_kept(
                     gap = max(0.0, s - float(other.end), float(other.start) - e)
                     if gap > 0.5:
                         continue
-                    nk = _clean_text_key(other.text)
+                    nk = payloads.clean_text_key(other.text)
                     if not nk:
                         continue
                     if fk == nk or (len(fk) >= 3 and (nk.endswith(fk) or nk.startswith(fk))):
@@ -1171,6 +1161,7 @@ class JobManager:
             "export",
             "compare",
             "dual",
+            "script-align",
         }:
             try:
                 self._on_heavy_job(f"{kind} 启动")
@@ -1200,6 +1191,46 @@ class JobManager:
             daemon=True,
             name=f"kikusub-job-{job.id}",
         ).start()
+
+    def start_custom_job(
+        self,
+        kind: str,
+        label: str,
+        fn,
+        *,
+        session_id: str = "",
+        loop: asyncio.AbstractEventLoop | None = None,
+        model: str = "",
+        scope_label: str = "",
+    ) -> JobRecord:
+        """通用单槽任务：`fn(job, progress)` 在 worker 线程里执行并返回 result dict。"""
+        job = self._launch(kind, label, session_id, loop, scope_label=scope_label, model=model)
+        self._spawn(self._run_custom_job, job, fn)
+        return job
+
+    def _run_custom_job(self, job: JobRecord, fn) -> None:
+        job.status = "running"
+        job.started_at = time.time()
+        self._emit(job, {"type": "start", "job": job.snapshot()})
+        try:
+            result = fn(job, lambda ratio, stage: self._progress(job, ratio, stage))
+            job.ratio, job.percent = 1.0, 100
+            job.result = result if isinstance(result, dict) else {}
+            job.status = "done"
+            job.finished_at = time.time()
+            self._emit(job, {"type": "done", "job": job.snapshot()})
+        except CommandCancelled:
+            job.status = "cancelled"
+            job.error = "任务已取消"
+            job.finished_at = time.time()
+            self._emit(job, {"type": "cancelled", "message": job.error, "job": job.snapshot()})
+        except Exception as exc:  # noqa: BLE001
+            job.status = "error"
+            job.error = str(exc) or exc.__class__.__name__
+            job.finished_at = time.time()
+            self._emit(job, {"type": "error", "message": job.error, "job": job.snapshot()})
+        finally:
+            self._registry.finish(job.token)
 
     def _run_compare(
         self,
@@ -2424,26 +2455,14 @@ class JobManager:
         for queue, loop in subscribers:
             if loop is not None and loop.is_running():
                 try:
-                    loop.call_soon_threadsafe(_offer, queue, event)
+                    loop.call_soon_threadsafe(payloads.offer_queue, queue, event)
                 except RuntimeError:
                     # 事件循环已关闭（进程收尾），静默丢弃即可
                     pass
             else:
-                _offer(queue, event)
+                payloads.offer_queue(queue, event)
 
     def _prune_locked(self) -> None:
         # 条数受控 ≠ 内存受控：每条 `result` 可能挂着几千条字幕与质检表，
         # 所以除最近几条外的已完成任务会一并裁成摘要（见 `job_retention`）。
         prune_jobs(self._jobs, JOB_RETENTION)
-
-
-def _offer(queue: asyncio.Queue, event: dict) -> None:
-    """非阻塞投递；队列满说明消费端跟不上，丢掉最旧的一条。"""
-    try:
-        queue.put_nowait(event)
-    except asyncio.QueueFull:
-        try:
-            queue.get_nowait()
-            queue.put_nowait(event)
-        except (asyncio.QueueEmpty, asyncio.QueueFull):
-            pass
