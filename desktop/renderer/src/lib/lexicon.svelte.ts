@@ -23,6 +23,8 @@
  */
 
 import { api, type LexiconCard, type LexiconExample, type LexiconPayload } from './api';
+import type { LexiconMeaningMode } from './lexiconApi';
+export type { LexiconMeaningMode };
 import { filmName, filmNames } from './filmName.ts';
 import { isKanaOnly, kanaToRomaji } from './lexiconKana';
 import { isDue } from './lexiconSrs';
@@ -65,6 +67,10 @@ export interface LexiconDraft {
   tags: string[];
   /** P0-1（2026-12-15）：完整例句数组——编辑弹窗不再只读写 `examples[0]`。 */
   examples: LexiconExample[];
+  /** 重复遇见时的释义处理策略（默认 append，命中旧卡且有释义时可在弹窗切换）。 */
+  meaningMode: LexiconMeaningMode;
+  /** 编辑模式下当前正在编辑的例句索引。 */
+  activeExampleIdx: number;
 }
 
 /** 例句池里正在编辑的一条（供旧版单例句字段兼容）。 */
@@ -97,6 +103,8 @@ function emptyDraft(): LexiconDraft {
     note: '',
     tags: [],
     examples: [],
+    meaningMode: 'append',
+    activeExampleIdx: 0,
   };
 }
 
@@ -430,23 +438,43 @@ export function closeLexiconCapture() {
 
 /* ---------------------------------------------------------------- 多例句草稿（P0-1） */
 
-/** 把旧式单例句字段同步进 examples[0]（兼容旧弹窗的输入）。 */
-export function syncDraftPrimaryExample(): void {
+/** 选中编辑弹窗里的某一条例句，并将其字段同步到输入框。 */
+export function selectDraftExample(index: number): void {
+  const rows = lexicon.draft.examples;
+  if (index < 0 || index >= rows.length) return;
+  lexicon.draft.activeExampleIdx = index;
+  const picked = rows[index];
+  lexicon.draft.exampleJp = picked?.jp ?? '';
+  lexicon.draft.exampleZh = picked?.zh ?? '';
+  lexicon.draft.source = picked?.source ?? '';
+}
+
+/** 把当前例句输入框写回 `examples[activeExampleIdx]`。 */
+export function syncActiveExample(): void {
   const draft = lexicon.draft;
   const jp = draft.exampleJp.trim();
-  if (!jp) return;
   if (!draft.examples.length) {
+    if (!jp) return;
     draft.examples = [
       { jp, zh: draft.exampleZh.trim(), source: draft.source.trim() },
     ];
+    draft.activeExampleIdx = 0;
     return;
   }
-  draft.examples[0] = {
-    ...draft.examples[0],
+  const idx = Math.max(0, Math.min(draft.activeExampleIdx, draft.examples.length - 1));
+  draft.activeExampleIdx = idx;
+  if (!jp) return;
+  draft.examples[idx] = {
+    ...draft.examples[idx],
     jp,
     zh: draft.exampleZh.trim(),
     source: draft.source.trim(),
   };
+}
+
+/** 把旧式单例句字段同步进当前例句（兼容旧弹窗的输入）。 */
+export function syncDraftPrimaryExample(): void {
+  syncActiveExample();
 }
 
 /** 编辑弹窗里增 / 改 / 删 / 设主例句的草稿动作（保存前只改内存，不落盘）。 */
@@ -462,10 +490,12 @@ export function removeDraftExample(index: number): void {
   if (index < 0 || index >= rows.length) return;
   rows.splice(index, 1);
   lexicon.draft.examples = rows;
-  const first = rows[0];
-  lexicon.draft.exampleJp = first?.jp ?? '';
-  lexicon.draft.exampleZh = first?.zh ?? '';
-  lexicon.draft.source = first?.source ?? '';
+  const nextIdx = rows.length ? Math.min(index, rows.length - 1) : 0;
+  lexicon.draft.activeExampleIdx = nextIdx;
+  const cur = rows[nextIdx];
+  lexicon.draft.exampleJp = cur?.jp ?? '';
+  lexicon.draft.exampleZh = cur?.zh ?? '';
+  lexicon.draft.source = cur?.source ?? '';
 }
 
 export function promoteDraftExample(index: number): void {
@@ -474,6 +504,7 @@ export function promoteDraftExample(index: number): void {
   const [picked] = rows.splice(index, 1);
   rows.unshift(picked);
   lexicon.draft.examples = rows;
+  lexicon.draft.activeExampleIdx = 0;
   lexicon.draft.exampleJp = picked.jp;
   lexicon.draft.exampleZh = picked.zh;
   lexicon.draft.source = picked.source;
@@ -484,7 +515,7 @@ export function updateDraftExample(index: number, patch: Partial<LexiconExample>
   if (index < 0 || index >= rows.length) return;
   rows[index] = { ...rows[index], ...patch };
   lexicon.draft.examples = rows;
-  if (index === 0) {
+  if (index === lexicon.draft.activeExampleIdx) {
     lexicon.draft.exampleJp = rows[index].jp ?? '';
     lexicon.draft.exampleZh = rows[index].zh ?? '';
     lexicon.draft.source = rows[index].source ?? '';
@@ -654,7 +685,14 @@ export async function saveLexiconDraft(keepOpen = false): Promise<LexiconCard | 
   if (lexicon.saving) return null;
   const editing = lexicon.editing;
   const wasEdit = lexicon.mode === 'edit';
-  const card = draftToCard(lexicon.draft, wasEdit ? (editing?.id ?? '') : '');
+  if (wasEdit) syncActiveExample();
+  const card: Partial<LexiconCard> & { meaning_mode?: LexiconMeaningMode } = draftToCard(
+    lexicon.draft,
+    wasEdit ? (editing?.id ?? '') : '',
+  );
+  if (lexicon.mode === 'cue' && lexicon.duplicate?.kind === 'exact') {
+    card.meaning_mode = lexicon.draft.meaningMode;
+  }
   if (!card.term) {
     toast('先填一个词条再保存', 'warn');
     return null;

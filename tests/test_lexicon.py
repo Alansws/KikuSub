@@ -539,3 +539,18 @@ def test_search_romaji_ignores_spaces_and_hyphens(store: Path):
     assert lexicon.search_cards("mimimoto")["total"] == 1
     assert lexicon.search_cards("mimimotode")["total"] == 1
     assert lexicon.search_cards("MIMIMOTO-DE")["total"] == 1
+
+
+def test_upsert_card_respects_meaning_mode_without_persisting_it(store: Path):
+    lexicon.upsert_card({"term": "情けなく", "meaning": "没出息的；丢人的"})
+    kept = lexicon.upsert_card({"term": "情けなく", "meaning": "可怜的", "meaning_mode": "keep"})
+    assert kept["action"] == "encountered"
+    assert kept["meaning"] == "没出息的；丢人的"
+    assert "meaning_mode" not in kept
+
+    appended = lexicon.upsert_card({"term": "情けなく", "meaning": "丢人的；羞耻的"})
+    assert appended["meaning"] == "没出息的；丢人的；羞耻的"
+
+    replaced = lexicon.upsert_card({"term": "情けなく", "meaning": "可怜地", "meaning_mode": "replace"})
+    assert replaced["meaning"] == "可怜地"
+    assert lexicon.load_cards()[0].meaning == "可怜地"

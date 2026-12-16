@@ -401,3 +401,22 @@ def test_delete_tag_removes_from_all_cards():
     assert cards[0].tags == ["留"]
     assert cards[1].tags == []
     assert lexicon_ops.delete_tag_in_place(cards, "旧") == []
+
+
+def test_plan_encounter_meaning_modes():
+    from core import lexicon
+
+    card = lexicon.Card(id="a", term="情けなく", meaning="没出息的；丢人的")
+    # keep：忽略新释义
+    kept = lexicon_ops.plan_encounter(card, {"meaning": "可怜的"}, now=10.0, meaning_mode="keep")
+    assert kept["meaning"] == "没出息的；丢人的"
+    # replace：覆盖旧释义（空串则保留旧释义以免误清空）
+    replaced = lexicon_ops.plan_encounter(card, {"meaning": "可怜地；丢人地"}, now=10.0, meaning_mode="replace")
+    assert replaced["meaning"] == "可怜地；丢人地"
+    empty_replace = lexicon_ops.plan_encounter(card, {"meaning": "  "}, now=10.0, meaning_mode="replace")
+    assert empty_replace["meaning"] == "没出息的；丢人的"
+    # append（及默认）：拆义项去重拼接
+    appended = lexicon_ops.plan_encounter(card, {"meaning": "丢人的; 羞耻的"}, now=10.0, meaning_mode="append")
+    assert appended["meaning"] == "没出息的；丢人的；羞耻的"
+    defaulted = lexicon_ops.plan_encounter(card, {"meaning": "丢人的；羞耻的"}, now=10.0)
+    assert defaulted["meaning"] == "没出息的；丢人的；羞耻的"

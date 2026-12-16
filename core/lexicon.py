@@ -241,7 +241,7 @@ class Card:
             "wrong_forms", "wrong", "kind", "tags", "examples", "note",
             "created_at", "updated_at", "hits", "encounters", "last_seen_at",
             "parent_id", "related_ids", "mastery", "review_count", "next_review_at",
-            "stability_days", "difficulty", "lapses", "last_review_at",
+            "stability_days", "difficulty", "lapses", "last_review_at", "meaning_mode",
         }
         return cls(
             id=_clip(data.get("id"), 64),
@@ -601,7 +601,8 @@ def _apply_upsert(index: _CardIndex, raw: dict | Card) -> tuple[Card, dict]:
             # 还留着「どきどきすること」是一眼可见的脏数据（用户实测到过）。
             _refresh_derived(incoming, card, request)
         else:
-            plan = lexicon_ops.plan_encounter(card, request, now=now)
+            meaning_mode = str(raw.get("meaning_mode") or "append").strip().lower() if isinstance(raw, dict) else "append"
+            plan = lexicon_ops.plan_encounter(card, request, now=now, meaning_mode=meaning_mode)
             incoming.examples = plan["examples"]
             incoming.meaning = plan["meaning"]
             incoming.note = plan["note"]
