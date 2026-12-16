@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import time
 from pathlib import Path
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
@@ -64,6 +65,11 @@ class ProfileRequest(BaseModel):
     description: str = Field(default="", max_length=200)
     max_inject: int = Field(default=style_store.DEFAULT_MAX_TOTAL, ge=1, le=30)
     max_pinned: int = Field(default=style_store.DEFAULT_MAX_PINNED, ge=0, le=10)
+    activate: bool = False
+
+
+class ActiveProfileRequest(BaseModel):
+    profile: str = Field(default="default", max_length=40)
 
 
 class TermPrefRequest(BaseModel):
@@ -119,6 +125,7 @@ class BatchMoveRequest(BaseModel):
 
     ids: list[str] = Field(default_factory=list, max_length=500)
     profile: str = Field(default="default", max_length=40)
+    mode: Literal["move", "copy"] = "move"
 
 
 class BatchIdsRequest(BaseModel):
@@ -322,7 +329,7 @@ def _find_profile(store: dict, payload: ProfileRequest) -> dict:
 
 @router.post("/api/style-memory/profiles")
 def save_profile(payload: ProfileRequest, session: Session = Depends(get_session)) -> dict:
-    store = style_store.upsert_profile(payload.model_dump())
+    store = style_store.upsert_profile(payload.model_dump(), activate=payload.activate)
     # `profile` 回传实际落库的那一条：前端靠它拿到 id（同名分组被幂等复用时尤其重要，
     # 老前端取 `profiles[length-1]` 会指到一个不是刚建的分组上）。
     saved = _find_profile(store, payload)
@@ -331,8 +338,18 @@ def save_profile(payload: ProfileRequest, session: Session = Depends(get_session
         "profiles": store.get("profiles") or [],
         "stats": _derive(store),
         "profile": saved,
+        "active_profile": store.get("active_profile", "default"),
         "history": _history(),
     }
+
+
+@router.put("/api/style-memory/active-profile")
+def set_active_profile(payload: ActiveProfileRequest) -> dict:
+    try:
+        store = style_store.set_active_profile(payload.profile)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"ok": True, "active_profile": store.get("active_profile", "default")}
 
 
 @router.delete("/api/style-memory/profiles/{profile_id}")
@@ -674,13 +691,31 @@ def batch_move(
     wanted = {str(item).strip() for item in payload.ids if str(item).strip()}
     if not wanted:
         raise HTTPException(status_code=422, detail="没有选中任何样本")
-    store, moved = style_store.move_examples(wanted, target)
+    if payload.mode == "copy":
+        store, copied, skipped = style_store.copy_examples(wanted, target)
+        note_actor_activity(
+            request, session, f"风格样本批量复制到分组（{copied} 条）", category="edit"
+        )
+        return {
+            "ok": True,
+            "mode": "copy",
+            "moved": 0,
+            "copied": copied,
+            "skipped": skipped,
+            "profile": target,
+            "stats": _derive(store),
+            "history": _history(),
+        }
+    store, moved, skipped = style_store.move_examples_with_stats(wanted, target)
     note_actor_activity(
         request, session, f"风格样本批量移入分组（{moved} 条）", category="edit"
     )
     return {
         "ok": True,
+        "mode": "move",
         "moved": moved,
+        "copied": 0,
+        "skipped": skipped,
         "profile": target,
         "stats": _derive(store),
         "history": _history(),

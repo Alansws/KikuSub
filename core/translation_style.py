@@ -462,10 +462,12 @@ def _mutate(
 def upsert_profile(
     raw: dict,
     *,
+    activate: bool = False,
     path: str | Path | None = None,
 ) -> dict:
     pid = _clip(raw.get("id"), 40)
     raw_name = _clip(raw.get("name"), MAX_NAME)
+    should_activate = bool(activate or raw.get("activate"))
 
     def apply(store: dict) -> None:
         profiles = store["profiles"]
@@ -495,6 +497,8 @@ def upsert_profile(
             profiles[at] = {**profiles[at], **payload}
         else:
             profiles.append(payload)
+        if should_activate:
+            store["active_profile"] = payload["id"]
         if store["active_profile"] not in {p["id"] for p in profiles}:
             store["active_profile"] = "default"
 
@@ -518,6 +522,18 @@ def delete_profile(profile_id: str, *, path: str | Path | None = None) -> dict:
             store["active_profile"] = "default"
 
     return _mutate(path, apply, label="删除分组")
+
+
+def set_active_profile(profile_id: str, *, path: str | Path | None = None) -> dict:
+    """切换「当前分组」偏好并落盘；不污染 50 步 ⌘Z 撤销栈。"""
+    pid = _clip(profile_id, 40) or "default"
+
+    def apply(store: dict) -> None:
+        if pid not in {p["id"] for p in store["profiles"]}:
+            raise ValueError(f"没有这个分组：{pid}")
+        store["active_profile"] = pid
+
+    return _mutate(path, apply, record_history=False)
 
 
 def upsert_example_with_item(
@@ -756,6 +772,44 @@ def set_examples_pinned(
     )
 
 
+def move_examples_with_stats(
+    ids: Iterable[str], profile: str, *, path: str | Path | None = None
+) -> tuple[dict, int, int]:
+    """批量移到另一个分组；返回 `(store, moved, skipped)`。
+
+    - 原分组不再保留被选中的条目（包括目标已有同内容而被去重的那部分）；
+    - 目标分组已有相同 `(jp, good_zh)` 时从原分组移除但不重复写入，计入 `skipped`；
+    - 整次操作一次写盘 = 一步撤销。
+    """
+    target = _clip(profile, 40) or "default"
+    wanted = _wanted_ids(ids)
+    stats = {"moved": 0, "skipped": 0}
+
+    def apply(store: dict) -> None:
+        now = time.time()
+        target_pairs = {
+            (fold(row["jp"]), fold(row["good_zh"]))
+            for row in store["examples"]
+            if row["profile"] == target
+        }
+        kept: list[dict] = []
+        for row in store["examples"]:
+            if row["id"] in wanted and row["profile"] != target:
+                pair = (fold(row["jp"]), fold(row["good_zh"]))
+                if pair in target_pairs:
+                    stats["skipped"] += 1
+                    continue
+                row["profile"] = target
+                row["updated_at"] = now
+                target_pairs.add(pair)
+                stats["moved"] += 1
+            kept.append(row)
+        store["examples"] = kept
+
+    store = _mutate(path, apply, label=lambda: f"批量移入分组（{stats['moved']} 条）")
+    return store, stats["moved"], stats["skipped"]
+
+
 def move_examples(
     ids: Iterable[str], profile: str, *, path: str | Path | None = None
 ) -> tuple[dict, int]:
@@ -764,19 +818,51 @@ def move_examples(
     2026-12-14（T4）：从路由里的 `style_store._mutate(None, apply)` 搬进来——
     跨模块调私有函数既绕过了 label，也拿不到「这一步撤销叫什么」。
     """
+    store, moved, _skipped = move_examples_with_stats(ids, profile, path=path)
+    return store, moved
+
+
+def copy_examples(
+    ids: Iterable[str], profile: str, *, path: str | Path | None = None
+) -> tuple[dict, int, int]:
+    """批量复制到另一个分组（原分组原样保留）；返回 `(store, copied, skipped)`。"""
     target = _clip(profile, 40) or "default"
     wanted = _wanted_ids(ids)
-    moved: dict[str, int] = {"n": 0}
+    stats = {"copied": 0, "skipped": 0}
 
     def apply(store: dict) -> None:
-        for row in store["examples"]:
-            if row["id"] in wanted and row["profile"] != target:
-                row["profile"] = target
-                row["updated_at"] = time.time()
-                moved["n"] += 1
+        now = time.time()
+        target_pairs = {
+            (fold(row["jp"]), fold(row["good_zh"]))
+            for row in store["examples"]
+            if row["profile"] == target
+        }
+        seen_ids = {row["id"] for row in store["examples"]}
+        snapshot = list(store["examples"])
+        for row in snapshot:
+            if row["id"] not in wanted or row["profile"] == target:
+                continue
+            if len(store["examples"]) >= MAX_EXAMPLES:
+                break
+            pair = (fold(row["jp"]), fold(row["good_zh"]))
+            if pair in target_pairs:
+                stats["skipped"] += 1
+                continue
+            cloned = copy.deepcopy(row)
+            cloned["id"] = _new_id(
+                "sty", f"{target}|{row['jp']}|{row['good_zh']}", seen_ids
+            )
+            cloned["profile"] = target
+            cloned["used_count"] = 0
+            cloned["created_at"] = now
+            cloned["updated_at"] = now
+            store["examples"].append(cloned)
+            seen_ids.add(cloned["id"])
+            target_pairs.add(pair)
+            stats["copied"] += 1
 
-    store = _mutate(path, apply, label=lambda: f"批量移入分组（{moved['n']} 条）")
-    return store, moved["n"]
+    store = _mutate(path, apply, label=lambda: f"批量复制到分组（{stats['copied']} 条）")
+    return store, stats["copied"], stats["skipped"]
 
 
 # --------------------------------------------------------------------------- 撤销 / 重做
@@ -1512,6 +1598,7 @@ __all__ = [
     "save_store",
     "upsert_profile",
     "delete_profile",
+    "set_active_profile",
     "upsert_example",
     "upsert_example_with_item",
     "bump_used",
@@ -1522,6 +1609,8 @@ __all__ = [
     "delete_examples",
     "set_examples_pinned",
     "move_examples",
+    "move_examples_with_stats",
+    "copy_examples",
     "history_state",
     "undo_store",
     "redo_store",
