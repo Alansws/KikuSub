@@ -770,3 +770,96 @@ def test_get_store_exposes_history(client: TestClient):
         "undo_label": "",
         "redo_label": "",
     }
+
+
+def test_active_profile_endpoint_and_upsert_activate(client: TestClient):
+    res = client.post(
+        "/api/style-memory/profiles",
+        headers=AUTH,
+        json={"name": "成人互动", "activate": True},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    pid = body["profile"]["id"]
+    assert body["active_profile"] == pid
+    assert client.get("/api/style-memory", headers=AUTH).json()["active_profile"] == pid
+
+    switched = client.put(
+        "/api/style-memory/active-profile", headers=AUTH, json={"profile": "default"}
+    )
+    assert switched.status_code == 200, switched.text
+    assert switched.json()["active_profile"] == "default"
+    assert client.get("/api/style-memory", headers=AUTH).json()["active_profile"] == "default"
+
+    missing = client.put(
+        "/api/style-memory/active-profile", headers=AUTH, json={"profile": "pf_missing"}
+    )
+    assert missing.status_code == 422
+
+
+def test_batch_move_supports_move_and_copy_modes(client: TestClient):
+    ids = _seed_many(client, 3)
+    pid = _new_profile(client, "目标分组")
+
+    copied = client.post(
+        "/api/style-memory/batch-move",
+        headers=AUTH,
+        json={"ids": ids[:1], "profile": pid, "mode": "copy"},
+    )
+    assert copied.status_code == 200, copied.text
+    copy_body = copied.json()
+    assert copy_body["mode"] == "copy"
+    assert copy_body["copied"] == 1
+    assert copy_body["moved"] == 0
+    assert copy_body["skipped"] == 0
+    assert copy_body["history"]["can_undo"] is True
+
+    store = client.get("/api/style-memory", headers=AUTH).json()
+    assert len([row for row in store["examples"] if row["profile"] == "default"]) == 3
+    assert len([row for row in store["examples"] if row["profile"] == pid]) == 1
+
+    undone = client.post("/api/style-memory/undo", headers=AUTH)
+    assert undone.status_code == 200, undone.text
+    assert len([row for row in undone.json()["examples"] if row["profile"] == pid]) == 0
+
+    moved = client.post(
+        "/api/style-memory/batch-move",
+        headers=AUTH,
+        json={"ids": ids[:2], "profile": pid},
+    )
+    assert moved.status_code == 200, moved.text
+    move_body = moved.json()
+    assert move_body["mode"] == "move"
+    assert move_body["moved"] == 2
+    assert move_body["copied"] == 0
+    assert move_body["skipped"] == 0
+    assert move_body["history"]["can_undo"] is True
+    store = client.get("/api/style-memory", headers=AUTH).json()
+    assert len([row for row in store["examples"] if row["profile"] == "default"]) == 1
+    assert len([row for row in store["examples"] if row["profile"] == pid]) == 2
+
+    # 复制后原分组保留；再把同一批「移动」到已有同内容的目标 → 原分组移除且去重，moved=0 skipped=2
+    dup_copy = client.post(
+        "/api/style-memory/batch-move",
+        headers=AUTH,
+        json={"ids": [ids[2]], "profile": pid, "mode": "copy"},
+    )
+    assert dup_copy.status_code == 200 and dup_copy.json()["copied"] == 1
+    dedup_move = client.post(
+        "/api/style-memory/batch-move",
+        headers=AUTH,
+        json={"ids": [ids[2]], "profile": pid, "mode": "move"},
+    )
+    assert dedup_move.status_code == 200, dedup_move.text
+    dedup_body = dedup_move.json()
+    assert dedup_body["mode"] == "move"
+    assert dedup_body["moved"] == 0
+    assert dedup_body["skipped"] == 1
+    store = client.get("/api/style-memory", headers=AUTH).json()
+    assert len([row for row in store["examples"] if row["profile"] == "default"]) == 0
+    assert len([row for row in store["examples"] if row["profile"] == pid]) == 3
+
+    undo_dedup = client.post("/api/style-memory/undo", headers=AUTH)
+    assert undo_dedup.status_code == 200, undo_dedup.text
+    restored = undo_dedup.json()["examples"]
+    assert len([row for row in restored if row["profile"] == "default"]) == 1

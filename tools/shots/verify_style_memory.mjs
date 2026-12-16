@@ -440,6 +440,111 @@ const EVAL = String.raw`
       ),
     );
 
+    // ---- ⑪ 核对台单句收录：目标分组可选，保存后自动停在该分组
+    await dev.api.patchTranslation('zh-Hans', 1, '硬邦邦的');
+    await dev.reloadTranslations();
+    click(sidebar('核对台'));
+    await until(() => document.querySelectorAll('.row').length >= 3, 8000);
+    await sleep(600);
+    [...document.querySelectorAll('.row')][1]?.click();
+    await sleep(700);
+    click(document.querySelector('[data-style-capture]'));
+    const capProf = await until(() => document.querySelector('[data-sty-capture-profile]'), 5000);
+    out.captureProfileControl = Boolean(capProf);
+    if (capProf) {
+      const selSetter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
+      selSetter.call(capProf, 'pf_adul');
+      capProf.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+    await sleep(200);
+    click(document.querySelector('[data-sty-capture-save]'));
+    const capToast = await until(() => {
+      const t = text(document.querySelector('.toast'));
+      return t && t.includes('成人互动') ? t : null;
+    }, 6000);
+    out.captureToAdultToast = capToast || text(document.querySelector('.toast'));
+    click(sidebar('风格校准'));
+    await sleep(900);
+    const activeTab = () =>
+      [...document.querySelectorAll('.profile-bar .ui-seg [role="tab"]')].find(
+        (el) => el.getAttribute('aria-selected') === 'true' || el.classList.contains('on'),
+      );
+    out.captureActiveName = text(activeTab());
+    out.captureAdultRows = rows().length;
+    out.captureAdultHasNew = [...rows()].some((row) =>
+      (row.textContent || '').includes('硬邦邦的'),
+    );
+
+    // ---- ⑫ 整行点击选中 + 批量「复制（原组保留）」/「移动（原组移除）」
+    const tabByName = (name) =>
+      [...document.querySelectorAll('.profile-bar .ui-seg [role="tab"]')].find(
+        (el) => (el.textContent || '').trim() === name,
+      );
+    click(tabByName('通用默认'));
+    await sleep(800);
+    const defaultBefore = rows().length;
+    out.batchDefaultBefore = defaultBefore;
+    const adultCount = async () => {
+      click(tabByName('成人互动'));
+      await sleep(700);
+      const n = rows().length;
+      click(tabByName('通用默认'));
+      await sleep(700);
+      return n;
+    };
+    const adultBefore = await adultCount();
+    out.batchAdultBefore = adultBefore;
+
+    // 整行点击（点行体而非 16px 勾选框）
+    rows()[0]?.querySelector('.cell.jp')?.click();
+    await sleep(300);
+    out.rowClickSelected = Boolean(document.querySelector('[data-sty-bulk]'));
+    click(document.querySelector('[data-sty-bulk-move-trigger]'));
+    const copyPanel = await until(
+      () => document.querySelector('.sty-move-pop [data-sty-transfer-mode]'),
+      4000,
+    );
+    out.bulkMovePanel = Boolean(copyPanel);
+    const copyTab = [...(copyPanel || document).querySelectorAll('[role="tab"]')].find((el) =>
+      (el.textContent || '').includes('复制'),
+    );
+    click(copyTab);
+    await sleep(200);
+    click(document.querySelector('.sty-move-pop [data-sty-move-option="pf_adul"]'));
+    const copyToast = await until(() => {
+      const t = text(document.querySelector('.toast'));
+      return t && t.includes('已复制') ? t : null;
+    }, 6000);
+    out.bulkCopyToast = copyToast || text(document.querySelector('.toast'));
+    out.batchDefaultAfterCopy = rows().length;
+    const adultAfterCopy = await adultCount();
+    out.batchAdultAfterCopy = adultAfterCopy;
+
+    // 再整行勾选另一条（避开刚复制过的那条）→ 移动（原组移除）
+    rows()[1]?.querySelector('.cell.jp')?.click();
+    await sleep(300);
+    click(document.querySelector('[data-sty-bulk-move-trigger]'));
+    const movePanel = await until(
+      () => document.querySelector('.sty-move-pop [data-sty-transfer-mode]'),
+      4000,
+    );
+    const moveTab = [...(movePanel || document).querySelectorAll('[role="tab"]')].find((el) =>
+      (el.textContent || '').includes('移动'),
+    );
+    click(moveTab);
+    await sleep(200);
+    click(document.querySelector('.sty-move-pop [data-sty-move-option="pf_adul"]'));
+    const moveToast = await until(() => {
+      const t = text(document.querySelector('.toast'));
+      return t && t.includes('已移动') ? t : null;
+    }, 6000);
+    out.bulkMoveToast = moveToast || text(document.querySelector('.toast'));
+    await until(() => rows().length === defaultBefore - 1, 6000);
+    out.batchDefaultAfterMove = rows().length;
+    out.batchStillDefault = text(activeTab()) === '通用默认';
+    const adultAfterMove = await adultCount();
+    out.batchAdultAfterMove = adultAfterMove;
+
     return JSON.stringify(out);
   })()
 `;
@@ -597,6 +702,44 @@ function run() {
     payload.previewChips,
   );
   expect(payload.previewClosed, '预览可关闭', payload.previewClosed);
+  // 2026-12-16：单句收录选目标分组 + 批量移动/复制语义
+  expect(payload.captureProfileControl, '单句收录弹窗有目标分组下拉', payload.captureProfileControl);
+  expect(
+    String(payload.captureToAdultToast || '').includes('成人互动'),
+    '单句收录到非默认分组的 toast 带分组名',
+    payload.captureToAdultToast,
+  );
+  expect(payload.captureActiveName === '成人互动', '保存后自动停在目标分组', payload.captureActiveName);
+  expect(payload.captureAdultHasNew, '单句已落入目标分组', payload.captureAdultHasNew);
+  expect(payload.rowClickSelected, '点击行体即可勾选', payload.rowClickSelected);
+  expect(payload.bulkMovePanel, '批量条有移动/复制弹层', payload.bulkMovePanel);
+  expect(
+    String(payload.bulkCopyToast || '').includes('原分组已保留'),
+    '复制语义提示原组保留',
+    payload.bulkCopyToast,
+  );
+  expect(
+    payload.batchDefaultAfterCopy === payload.batchDefaultBefore &&
+      payload.batchAdultAfterCopy === payload.batchAdultBefore + 1,
+    '复制后原组条数不变、目标 +1',
+    { d: payload.batchDefaultAfterCopy, a: payload.batchAdultAfterCopy, before: payload.batchDefaultBefore },
+  );
+  expect(
+    String(payload.bulkMoveToast || '').includes('原分组已移除'),
+    '移动语义提示原组移除',
+    payload.bulkMoveToast,
+  );
+  expect(
+    payload.batchDefaultAfterMove === payload.batchDefaultBefore - 1 &&
+      payload.batchStillDefault &&
+      payload.batchAdultAfterMove === payload.batchAdultAfterCopy + 1,
+    '移动后原组 -1、目标 +1 且视图留在原分组',
+    {
+      d: payload.batchDefaultAfterMove,
+      a: payload.batchAdultAfterMove,
+      still: payload.batchStillDefault,
+    },
+  );
 
   if (failures.length) {
     console.error('❌ 风格校准库回归失败：');

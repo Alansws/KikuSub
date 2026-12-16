@@ -807,3 +807,78 @@ def test_profile_delete_can_be_undone(store: Path):
     assert undone is not None
     assert [row["id"] for row in undone["store"]["profiles"]] == ["default", "pf_a"]
     assert undone["store"]["examples"][0]["profile"] == "pf_a"
+
+
+def test_set_active_profile_persists_without_polluting_undo(store: Path):
+    saved = style.upsert_profile({"name": "成人互动"}, path=store)
+    pid = saved["profiles"][-1]["id"]
+    style.history.clear(store)
+
+    style.set_active_profile(pid, path=store)
+    assert style.load_store(store)["active_profile"] == pid
+    assert style.history_state(store)["can_undo"] is False, "切换分组不能进撤销栈"
+
+    with pytest.raises(ValueError):
+        style.set_active_profile("pf_missing", path=store)
+
+
+def test_move_examples_removes_from_source_and_dedupes_target(store: Path):
+    style.upsert_profile({"id": "pf_a", "name": "A"}, path=store)
+    _state, first, _action = style.upsert_example_with_item(
+        _example(jp="甲原文", good_zh="甲译文"), path=store
+    )
+    _state, second, _action = style.upsert_example_with_item(
+        _example(jp="乙原文", good_zh="乙译文"), path=store
+    )
+    style.upsert_example({"profile": "pf_a", "jp": "乙原文", "good_zh": "乙译文"}, path=store)
+    style.history.clear(store)
+
+    payload, moved, skipped = style.move_examples_with_stats(
+        [first["id"], second["id"]], "pf_a", path=store
+    )
+    assert moved == 1
+    assert skipped == 1
+    assert [row for row in payload["examples"] if row["profile"] == "default"] == []
+    target_rows = [row for row in payload["examples"] if row["profile"] == "pf_a"]
+    assert len(target_rows) == 2
+    assert len({(row["jp"], row["good_zh"]) for row in target_rows}) == 2
+
+    undone = style.undo_store(store)
+    assert undone is not None
+    assert len([row for row in undone["store"]["examples"] if row["profile"] == "default"]) == 2
+    assert len([row for row in undone["store"]["examples"] if row["profile"] == "pf_a"]) == 1
+
+
+def test_copy_examples_keeps_source_and_assigns_new_ids(store: Path):
+    style.upsert_profile({"id": "pf_a", "name": "A"}, path=store)
+    _state, first, _action = style.upsert_example_with_item(
+        _example(jp="甲原文", good_zh="甲译文"), path=store
+    )
+    _state, second, _action = style.upsert_example_with_item(
+        _example(jp="乙原文", good_zh="乙译文"), path=store
+    )
+    style.history.clear(store)
+
+    payload, copied, skipped = style.copy_examples(
+        [first["id"], second["id"]], "pf_a", path=store
+    )
+    assert copied == 2
+    assert skipped == 0
+    source = {row["id"] for row in payload["examples"] if row["profile"] == "default"}
+    assert source == {first["id"], second["id"]}
+    copied_rows = [row for row in payload["examples"] if row["profile"] == "pf_a"]
+    assert len(copied_rows) == 2
+    assert all(row["id"] not in source for row in copied_rows)
+    assert all(row["used_count"] == 0 for row in copied_rows)
+
+    again, copied_again, skipped_again = style.copy_examples(
+        [first["id"], second["id"]], "pf_a", path=store
+    )
+    assert copied_again == 0
+    assert skipped_again == 2
+    assert len(again["examples"]) == 4
+
+    undone = style.undo_store(store)
+    assert undone is not None
+    assert len(undone["store"]["examples"]) == 2
+    assert all(row["profile"] == "default" for row in undone["store"]["examples"])
