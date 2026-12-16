@@ -120,6 +120,9 @@ sidecar 也可单独启动：`python -m server --port 0`，stdout 首行是 `{"e
 - 改动前保持 `git status` 干净；按改动范围跑验证，环境依赖用例按 `pytest.ini` marker 排除；基线 `python -m core.smoke`。
 - **改 `.svelte` 后必跑** `npm run check:svelte`（`desktop/test/svelte-check-baseline.json` 错误数冻结为 **0**，只许保持不许升）。
 - 合入 `main` 前过一遍 [docs/review.md](docs/review.md)；重复踩坑沉淀进红线、契约或测试（如 `desktop/test/svelte-imports.test.cjs`）。
+- **测试编写准则**：
+  - **只 Mock 边界，不新增私有函数（`_*`）Mock**；
+  - **禁止在功能迭代中顺手删除/弱化旧测试**（清理必须先跑 `pytest --durations=25` 出只读体检清单，再单独提交，且不得触碰 `@pytest.mark.regression` 语义）。
 
 ### 验证时机（改什么 → 必跑什么）
 

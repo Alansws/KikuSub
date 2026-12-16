@@ -61,14 +61,14 @@ python -m server --port 0
 | 路径 | 改动入口 |
 | --- | --- |
 | `desktop/main/` | Electron 主进程：窗口、菜单、sidecar 生命周期、首次启动、退出清理、密钥存储、技能安装 |
-| `desktop/renderer/src/` | Svelte 5 渲染层：`views/` 是 13 个视图（四段工作流 + 提示词库 / 任务详报 + 工具区的个人词库与风格校准），`lib/store.svelte.ts` 是工作区状态、`lib/aiWorkspace.svelte.ts` 是提案与双源润色、`lib/aiChunkPlan.ts` 是唯一分批引擎 |
+| `desktop/renderer/src/` | Svelte 5 渲染层：`views/` 包含四段工作流（导入 / 转写 / 核对 / 双引擎 / AI 润色与重排 / 双语翻译 / 提示词库 / 交付导出 / 任务详报）与个人词库、风格校准、偏好设置；`lib/store.svelte.ts` 是工作区状态、`lib/aiWorkspace.svelte.ts` 是提案与双源润色、`lib/aiChunkPlan.ts` 是唯一分批引擎 |
 | `server/` | FastAPI 服务层：`/api/*`、`/media/*`、`/ws/jobs/*`；路由按领域拆在 `routes_*.py` |
-| `core/` | 算法内核（无 UI 依赖）：VAD、引擎、断句、覆盖率、提案、翻译、设置、日志 |
+| `core/` | 算法内核（无 UI 依赖）：VAD、引擎、台本强制对齐、断句、覆盖率、提案、翻译、词库与风格库、存储与受管媒体库、设置、导出规划 |
 | `core/ai_proposal.py` | 提案契约：digest、结构校验、`apply_polish()`。**前端不得自己算 digest 或另写校验** |
 
-旧 Gradio 界面（`app.py` / `static/`）已移出仓库，归档在标签 `v0.9-gradio` 与本机 `~/Downloads/kikusub_gardio`；本仓库只维护桌面端。
+旧 Gradio 界面（`app.py` / `static/`）已移出仓库，归档在标签 `v0.9-gradio`；本仓库只维护桌面端。
 
-更细的约束（哪些实现绝对不能改、为什么）写在 [AGENTS.md](AGENTS.md) 与本地 `docs/contracts/` 的分域契约里——AI 这条线是 `docs/contracts/ai-proposal.md`（含冻结决定 D-1～D-6 与验收断言 A1–A10）。前端设计规范见 [DESIGN.md](DESIGN.md)。
+更细的约束（哪些实现绝对不能改、为什么）写在 [AGENTS.md](AGENTS.md) 与本地 `docs/contracts/` 的分域契约里——AI 这条线是 `docs/contracts/ai-proposal.md`（含冻结决定 D-1～D-6 与验收断言 A1–A14）。前端设计规范见 [DESIGN.md](DESIGN.md)。
 
 ## 改动约定
 
@@ -101,20 +101,19 @@ AI 结果只有一种形态：`{i, text}` 的提案文件，不含时间戳。�
 
 ```bash
 source .venv/bin/activate
-pytest -q
-ruff check .
-
-cd desktop && npm run test:main
+bash tools/check/tier.sh l0            # 静态守卫（~6s）
+bash tools/check/tier.sh l2            # 合并前全量门禁（pytest + ruff + tsc + svelte-check + test:main）
 ```
 
-- Python 用例覆盖内核、服务层、AI 提案与译文轨；不涉及推理的用例不需要模型
+- Python 用例覆盖内核、服务层、AI 提案、译文轨、受管媒体库与双端契约（`tests/fixtures/`）；不涉及推理的用例不需要模型
+- **测试编写准则**：只 Mock 系统边界，不新增私有函数（`_*`）Mock；禁止在功能迭代中顺手删除旧测试或触碰 `@pytest.mark.regression` 语义
 - 想看"哪块没人管"：`bash tools/check/coverage.sh`（HTML 明细在 `build/coverage/index.html`）；
   **不设覆盖率门槛**——模型推理 / ffmpeg 子进程 / Electron 主进程这些路径在测试里根本跑不到，
   硬设百分比只会逼人写没意义的测试
 - 环境依赖的用例带 marker（`needs_ffmpeg` / `needs_macos` / `needs_model` / `integration`），
   本机缺什么就 `-m "not needs_macos"` 排除，详见 `pytest.ini`
-- `npm run test:main` 覆盖退出清理、密钥加解密、技能安装与模板导入检查
-- 通了界面才能确认的改动（拖动、缩放、跟随、双语行高）请附截图或录屏，`desktop/README.md` 里有自截图脚本
+- `npm run test:main` 覆盖退出清理、片段双端契约、密钥加解密、技能安装与前端架构守卫
+- 涉及界面的改动请走无窗口截图回归（`tools/shots/`）并检视截图，见 `desktop/README.md`
 
 ## 分支与发版
 
