@@ -341,7 +341,7 @@
             class="lx-input"
             data-lex-meaning
             value={lexicon.draft.meaning}
-            placeholder="在耳边"
+            placeholder="输入中文释义（选填）"
             autocomplete="off"
             oninput={(e) => (lexicon.draft.meaning = e.currentTarget.value)}
           />
@@ -480,17 +480,17 @@
                   lexicon.draft.source = '';
                 }}
               />
-              顺手记下当前句作为参考例句
+              记下当前句作为参考例句
             </label>
           {/if}
           {#if isCue && app.media}
             <label class="lx-check" data-lex-capture-audio>
               <CheckBox
                 checked={audioPref.capture}
-                ariaLabel="顺手保存本句原声切片"
+                ariaLabel="保存本句原声切片"
                 onclick={() => setCaptureAudio(!audioPref.capture)}
               />
-              顺手保存本句原声切片（2–8 秒 Opus，仅本地）
+              保存本句原声切片（2–8 秒 Opus，仅本地）
             </label>
           {/if}
           <label class="lx-field">
@@ -565,7 +565,8 @@
   .lx-existing {
     padding: var(--sp-2) var(--sp-3);
     border-radius: var(--rad-control);
-    background: var(--well);
+    background: var(--canvas);
+    border: 0.5px solid var(--line-2);
     font-size: var(--fs-sm);
   }
   .lx-existing summary {
@@ -587,7 +588,8 @@
     gap: var(--sp-2);
     padding: var(--sp-2) var(--sp-3);
     border-radius: var(--rad-control);
-    background: var(--well);
+    background: var(--canvas);
+    border: 0.5px solid var(--line-2);
   }
   .lx-example-row {
     display: flex;
@@ -625,8 +627,9 @@
   .lx-quote {
     padding: var(--sp-2) var(--sp-3);
     border-radius: var(--rad-control);
-    background: var(--well);
+    background: var(--canvas);
     border: 0.5px solid var(--line-2);
+    border-left: 2px solid var(--rule);
     user-select: text;
   }
   .lx-quote-text {
@@ -664,7 +667,8 @@
     color: var(--ink-2);
   }
   .lx-dup.near {
-    background: var(--well);
+    background: var(--warn-soft);
+    border: 0.5px solid var(--line-2);
   }
   .lx-dup-text {
     flex: 1 1 auto;
@@ -825,7 +829,7 @@
     cursor: default;
   }
   .lx-tag:hover {
-    background: var(--well);
+    background: var(--canvas);
     color: var(--ink-2);
   }
   .lx-tag.on {

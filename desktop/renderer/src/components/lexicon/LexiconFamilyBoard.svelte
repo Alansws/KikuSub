@@ -541,7 +541,7 @@
 <ModalSheet
   bind:open={createOpen}
   title="新建词族"
-  subtitle="先建母卡，再可选顺手填第一张衍生子卡"
+  subtitle="先建母卡，再可选填第一张衍生子卡"
   width={480}
 >
   <div class="fc" data-lex-family-create>
