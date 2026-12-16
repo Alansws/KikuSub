@@ -335,3 +335,35 @@ def test_no_think_and_budget_still_hold_with_candidate():
     assert len(user) <= arb.MAX_USER_CHARS
     assert len(system) + len(user) <= 1900
     assert user.endswith("/no_think")
+
+
+def test_hint_unlocks_skeleton_and_distinguishes_mixed_clue_with_note_first():
+    """有线索时解除 single/dual 骨架锁，混合线索不误当纯读音，note_first 先输出 note 且不超预算。"""
+    single_sys, _ = arb.build_prompt(
+        lang="ja",
+        text_a="全く関係ない幻聴",
+        text_b="",
+        hint="这里听起来像 konnani suru no，是在问要这么做吗",
+        note_first=True,
+    )
+    assert "以已识别到的一版为骨架" not in single_sys
+    assert "允许整句推翻重写" in single_sys
+    assert "混合听音线索" in single_sys
+    assert single_sys.index('"note"') < single_sys.index('"text"')
+
+    dual_sys, dual_user = arb.build_prompt(
+        lang="ja",
+        text_a="全く同じ幻聴",
+        text_b="全くおなじ幻聴",
+        hint="这里听起来像 konnani suru no，是在问要这么做吗",
+        before=["前" * 300 for _ in range(5)],
+        after=["後" * 300 for _ in range(5)],
+        no_think=True,
+        note_first=True,
+    )
+    assert "只许择一写法" not in dual_sys or "不受‘以已识别版本为骨架’或‘只许择一写法’的限制" in dual_sys
+    assert "用户线索（发音提示 / 语义推测）" in dual_user
+    assert "こんなにするの" in dual_user
+    assert len(dual_user) <= arb.MAX_USER_CHARS
+    assert len(dual_sys) + len(dual_user) <= 1900
+    assert dual_user.endswith("/no_think")

@@ -162,3 +162,13 @@ def test_to_romaji_never_raises_on_garbage():
     """线上会收到任意串（面板边打边算），转换器不许抛异常。"""
     for junk in ("ｓｕｇｏｉ", "っっっ", "ーー", "んんん", "s" * 400, "漢" * 400, None, 42):
         rk.to_romaji(junk if junk is not None else "")
+
+
+def test_extract_romaji_candidates_from_mixed_hints():
+    """混合自然语言里的罗马音片段要能抽出来，英文技术词干扰不误抽。"""
+    assert rk.extract_romaji_candidates("听起来像 konnani suru no，意思是这么做吗") == "こんなにするの"
+    assert rk.candidate_line("听起来像 konnani suru no，意思是这么做吗") == "こんなにするの"
+    assert rk.extract_romaji_candidates("这里 BGM 太大了帮我猜一下") == ""
+    assert rk.extract_romaji_candidates("ASR 和 TTS 的 ass 都不对") == ""
+    assert rk.candidate_line("你刚才说的那句") == ""
+    assert rk.extract_romaji_candidates("前面听起来像 sugoi，后面听起来又像 sugoi 或者 yabai 这样") == "すごい / やばい"

@@ -873,6 +873,35 @@ def test_arbitrate_local_override_does_not_forward_global_key(ctx, monkeypatch):
     assert seen["key"] == ""
 
 
+def test_arbitrate_local_uses_note_first_prefill_when_hint_or_history_present(ctx, monkeypatch):
+    client, _ = ctx
+    _set_local_ai(client)
+    seen = {}
+
+    def fake_chat(config, system, user, **kw):
+        seen["prefill"] = kw.get("assistant_prefill")
+        seen["system"] = system
+        return {"note": "先拆解读音再结合前文", "text": "こんなにするの"}
+
+    monkeypatch.setattr("core.ai_client.chat_json", fake_chat)
+    res = client.post(
+        "/api/ai/arbitrate",
+        headers=AUTH,
+        json={
+            "text_a": "幻聴",
+            "text_b": "",
+            "hint": "听起来像 konnani suru no",
+            "before": ["ちょっと待って"],
+            "after": [],
+            "lang": "ja",
+        },
+    )
+    assert res.status_code == 200, res.text
+    assert seen["prefill"] == '{"note": "'
+    assert seen["system"].index('"note"') < seen["system"].index('"text"')
+    assert res.json()["text"] == "こんなにするの"
+
+
 # --------------------------------------------------------------------------- 本地上下文档位 / 自动判定
 
 

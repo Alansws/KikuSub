@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
   otherEngineKey,
   pickReviewEngine,
+  resolvePreferredReviewEngine,
   sharesLanguage,
 } from '../renderer/src/lib/secondOpinion.ts';
 import { charDiff } from '../renderer/src/lib/textDiff.ts';
@@ -122,4 +123,30 @@ test('pickReviewEngine 只从已启用且已下载的引擎里挑', () => {
     ),
     'qwen',
   );
+});
+
+test('resolvePreferredReviewEngine 主引擎切换时自动互斥，同主引擎保留手动选择', () => {
+  const choices = [
+    { key: 'whisper', label: 'Anime Whisper', enabled: true, installed: true },
+    { key: 'qwen', label: 'Qwen3-ASR + CTC', enabled: true, installed: true },
+    { key: 'firered', label: 'FireRedASR2-AED', enabled: true, installed: true },
+  ];
+  // 在 qwen 下手动选择了 firered：同主引擎下保留 firered
+  const sameMainPref = resolvePreferredReviewEngine('firered', 'qwen', 'qwen');
+  assert.equal(sameMainPref, 'firered');
+  assert.equal(pickReviewEngine(choices, 'qwen', sameMainPref), 'firered');
+
+  // 主引擎从 qwen 切到 whisper：旧偏好失效，自动互斥切回 qwen
+  const switchedToWhisper = resolvePreferredReviewEngine('firered', 'qwen', 'whisper');
+  assert.equal(switchedToWhisper, '');
+  assert.equal(pickReviewEngine(choices, 'whisper', switchedToWhisper), 'qwen');
+
+  // 反向：在 whisper 下选了 qwen（或旧缓存无 preferredForMain），主引擎切到 qwen 时自动互斥切回 whisper
+  const switchedToQwen = resolvePreferredReviewEngine('qwen', 'whisper', 'qwen');
+  assert.equal(switchedToQwen, '');
+  assert.equal(pickReviewEngine(choices, 'qwen', switchedToQwen), 'whisper');
+
+  const legacyNoMain = resolvePreferredReviewEngine('qwen', '', 'qwen');
+  assert.equal(legacyNoMain, '');
+  assert.equal(pickReviewEngine(choices, 'qwen', legacyNoMain), 'whisper');
 });
