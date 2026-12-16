@@ -82,7 +82,13 @@ test('回归契约：表头 × 退出筛选、右键菜单走 toggleFlagFilter�
   assert.match(menuSrc, /clearAllFlags\(\)/);
 
   const viewSrc = readSrc('renderer/src/views/ReviewView.svelte');
-  assert.match(viewSrc, /syncFlagFilterProjection\(rows\.filtered\)/);
+  assert.match(viewSrc, /const flagFiltered = \$derived\(rows\.filtered\);/);
+  assert.match(viewSrc, /syncFlagFilterProjection\(filtered\)/);
+  assert.match(viewSrc, /filtered === prevFlagFiltered/);
+  const flagEffect = viewSrc.match(/let prevFlagFiltered = false;\s*\$effect\(\(\) => \{([\s\S]*?)\}\);/);
+  assert.ok(flagEffect, 'missing flagFiltered $effect block');
+  assert.doesNotMatch(flagEffect[1], /resetFlagFilter\(/);
+  assert.doesNotMatch(flagEffect[1], /rows\.filtered/);
   assert.match(viewSrc, /resetFlagFilter\(\)/);
 
   const storeSrc = readSrc('renderer/src/lib/reviewFlags.svelte.ts');

@@ -293,9 +293,8 @@
   const rowStart = $derived(vwin.start);
   const rowEnd = $derived(vwin.end);
   /** 表格行投影：虚拟窗口 + 疑难筛选 + 页边记号，一次算完（`lib/reviewFlagTable.ts`）。 */
-  const rows = $derived(
-    tableProjection(app.cues, app.uncertain, flagFilter.only, rowStart, rowEnd, rowHeight),
-  );
+  const rows = $derived(tableProjection(app.cues, app.uncertain, flagFilter.only, rowStart, rowEnd, rowHeight));
+  const flagFiltered = $derived(rows.filtered);
 
   const zoomX = $derived(duration > 0 ? Math.max(1, duration / Math.max(viewSpan, 0.001)) : 1);
   const progressPct = $derived(
@@ -389,7 +388,7 @@
     hoverKey = '';
     dragKey = '';
     cueTip = null;
-    lastRevealed = -1; resetFlagFilter();
+    prevFlagFiltered = false; lastRevealed = -1; resetFlagFilter();
   });
 
   // ---------------- 波形包络 ----------------
@@ -1193,7 +1192,7 @@
     if (!ok) return;
     if (indices.length === 1) toast('已删除这条字幕（⌘Z 可撤销）');
     laneSelection = [];
-    lastRevealed = -1; resetFlagFilter();
+    lastRevealed = -1;
     play.selected = app.cues.length ? Math.min(anchor, app.cues.length - 1) : -1;
     play.selectNonce += 1;
     markCueDeleted(anchor, app.cuesRevision, app.translationsRevision);
@@ -1437,14 +1436,15 @@
   });
 
   // 疑难筛选进出后重新定位（作废滚动去重锚点 + 选中最近的一句），逻辑在 lib。
+  let prevFlagFiltered = false;
   $effect(() => {
-    syncFlagFilterProjection(rows.filtered);
-    lastRevealed = -1; resetFlagFilter();
+    const filtered = flagFiltered;
+    syncFlagFilterProjection(filtered);
+    if (filtered === prevFlagFiltered) return;
+    prevFlagFiltered = filtered; lastRevealed = -1;
     void nextTick().then(refocusAfterFlagFilter);
   });
-
-  // 切回「原文 / 译文 / 双语」时，表格要滚到当前时间对应的那一句。
-  // 双语是双行高，行位置会整体变化；必须等 DOM 更新后再 revealRow。
+  // 切回「原文 / 译文 / 双语」时，表格要滚到当前时间对应的那一句（双语双行高，等 DOM 更新后 revealRow）。
   let lastTrackKey = `${app.track}:${app.trackLang}`;
   $effect(() => {
     const key = `${app.track}:${app.trackLang}`;
@@ -1453,7 +1453,7 @@
     const hit = untrack(() => cueIndex);
     const target = hit >= 0 ? hit : untrack(() => play.selected);
     if (target < 0 || target >= app.cues.length) return;
-    lastRevealed = -1; resetFlagFilter();
+    lastRevealed = -1;
     play.selected = target;
     play.selectNonce += 1;
     void nextTick().then(() => revealRow(target));
