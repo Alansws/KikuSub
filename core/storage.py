@@ -19,7 +19,10 @@
 
 from __future__ import annotations
 
+import json
+import re
 import shutil
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,12 +32,47 @@ from core import audio_cache, diag_bundle, logging_setup
 CATEGORY_KEYS = (
     "audio_cache",
     "proxies",
+    "fragments",
     "preview_cache",
     "thumbnails",
     "tts_cache",
+    "traces",
     "diagnostics",
     "logs",
 )
+
+ORPHAN_PROXY_PART_AGE_S = 3600.0
+SUBTITLE_EXTS = {".srt", ".vtt", ".txt"}
+RANGE_TAG_RE = re.compile(r"_(?:(?:\d+)h)?\d+m\d+s-(?:(?:\d+)h)?\d+m\d+s(?=[._-]|$)")
+OPEN_TAG_RE = re.compile(r"_(?:from|to)_(?:(?:\d+)h)?\d+m\d+s(?=[._-]|$)")
+WORKING_SUFFIX_RE = re.compile(r"\.(?:autosave_draft|review_draft|reviewed|clean)$")
+TRANSLATION_SUFFIX_RE = re.compile(r"\.(?:[a-z]{2,3}(?:-[a-z]{2,4})?|bilingual)$")
+_PROXY_STEM_RE = re.compile(r"^(.*)_\d+_preview\.mp4$", re.IGNORECASE)
+
+
+def is_fragment_subtitle(name: str) -> bool:
+    """文件名本身是否是「区间转写」产物（与 desktop/main/files.cjs::isFragmentSubtitle 对齐）。"""
+    raw = str(name or "")
+    lower = raw.lower()
+    ext = Path(lower).suffix
+    if ext not in SUBTITLE_EXTS:
+        return False
+    stem = lower[: -len(ext)] if ext else lower
+    if WORKING_SUFFIX_RE.search(stem) or TRANSLATION_SUFFIX_RE.search(stem):
+        return False
+    return bool(RANGE_TAG_RE.search(raw) or OPEN_TAG_RE.search(raw))
+
+
+def media_stem_of(name: str, kind: str = "fragment") -> str:
+    """从文件名推断所属媒体 stem（与 desktop/main/files.cjs::mediaStemOf 对齐）。"""
+    base = str(name or "")
+    if kind == "proxy":
+        m = _PROXY_STEM_RE.match(base)
+        return m.group(1) if m else ""
+    m = RANGE_TAG_RE.search(base) or OPEN_TAG_RE.search(base)
+    if m is None or m.start() <= 0:
+        return ""
+    return base[: m.start()].rstrip("._-")
 
 
 @dataclass(slots=True)
@@ -48,6 +86,8 @@ class Category:
     regenerable: bool
     #: 一句话解释「这是什么 / 删了会怎样」。
     note: str
+    #: 是否受保护（如媒体资源库，绝不允许清理）。
+    protected: bool = False
 
     def to_dict(self) -> dict:
         return {
@@ -57,6 +97,7 @@ class Category:
             "bytes": self.bytes,
             "files": self.files,
             "regenerable": self.regenerable,
+            "protected": self.protected,
             "note": self.note,
         }
 
@@ -88,6 +129,117 @@ def _dir_usage(path: Path, *, patterns: tuple[str, ...], skip: tuple[str, ...] =
     return (total, count)
 
 
+def _is_superseded_fragment(root: Path, sub_path: Path) -> bool:
+    """片段字幕是否已被非空工程快照或非空草稿覆盖。"""
+    if not sub_path.is_file() or not is_fragment_subtitle(sub_path.name):
+        return False
+    stem = media_stem_of(sub_path.name, "fragment")
+    if not stem:
+        return False
+    draft = root / f"{stem}.autosave_draft.srt"
+    try:
+        if draft.is_file() and draft.stat().st_size > 0:
+            return True
+    except OSError:
+        pass
+    try:
+        for entry in root.iterdir():
+            if not entry.is_file():
+                continue
+            if not (entry.name.startswith(f"{stem}.") and entry.name.endswith(".workspace.json")):
+                continue
+            try:
+                data = json.loads(entry.read_text(encoding="utf-8-sig"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(data, dict) and isinstance(data.get("cues"), list) and len(data["cues"]) > 0:
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def _superseded_fragments(root: Path) -> list[Path]:
+    if not root.is_dir():
+        return []
+    result: list[Path] = []
+    try:
+        for item in root.iterdir():
+            if item.suffix.lower() in SUBTITLE_EXTS and _is_superseded_fragment(root, item):
+                result.append(item)
+    except OSError:
+        return []
+    return result
+
+
+def _proxy_usage(proxies_dir: Path) -> tuple[int, int]:
+    total, count = _dir_usage(proxies_dir, patterns=("*.mp4",), skip=(".part.",))
+    now = time.time()
+    try:
+        for part in proxies_dir.glob("*.part.mp4"):
+            if not part.is_file():
+                continue
+            st = part.stat()
+            if now - st.st_mtime >= ORPHAN_PROXY_PART_AGE_S:
+                total += st.st_size
+                count += 1
+    except OSError:
+        pass
+    return (total, count)
+
+
+def _traces_dirs(root: Path) -> tuple[Path, Path, Path]:
+    return (root / "rescue", root / "local_llm_traces", root / "agent_runs")
+
+
+def _traces_usage(root: Path) -> tuple[int, int]:
+    total = 0
+    count = 0
+    for folder in _traces_dirs(root):
+        if not folder.is_dir():
+            continue
+        for item in folder.rglob("*"):
+            try:
+                if item.is_file():
+                    total += item.stat().st_size
+                    count += 1
+            except OSError:
+                continue
+    return (total, count)
+
+
+def _library_dir(root: Path) -> Path:
+    try:
+        from core.settings import load_settings
+
+        custom = str(load_settings().get("library_dir") or "").strip()
+        if custom:
+            return Path(custom).expanduser()
+    except Exception:
+        pass
+    return root / "library"
+
+
+def _library_usage(lib_dir: Path) -> tuple[int, int]:
+    total = 0
+    count = 0
+    if not lib_dir.is_dir():
+        return (0, 0)
+    try:
+        for item in lib_dir.rglob("*"):
+            if item.name.endswith(".part"):
+                continue
+            try:
+                if item.is_file():
+                    total += item.stat().st_size
+                    count += 1
+            except OSError:
+                continue
+    except OSError:
+        return (0, 0)
+    return (total, count)
+
+
 def _categories(output_dir: Path) -> list[Category]:
     root = Path(output_dir)
     audio_dir = root / ".cache" / "audio"
@@ -97,14 +249,20 @@ def _categories(output_dir: Path) -> list[Category]:
     tts_dir = root / "tts_cache"
     diag_dir = root / "diagnostics"
     logs_dir = root / "logs"
+    lib_dir = _library_dir(root)
 
     audio_bytes, audio_files = _dir_usage(audio_dir, patterns=("*.wav*",), skip=(".part",))
-    proxy_bytes, proxy_files = _dir_usage(proxies_dir, patterns=("*.mp4",), skip=(".part.",))
+    proxy_bytes, proxy_files = _proxy_usage(proxies_dir)
+    frag_items = _superseded_fragments(root)
+    frag_bytes = sum(p.stat().st_size for p in frag_items if p.is_file())
+    frag_files = len(frag_items)
     preview_bytes, preview_files = _dir_usage(preview_dir, patterns=("*.png",))
     thumb_bytes, thumb_files = _dir_usage(thumbs_dir, patterns=("*",))
     tts_bytes, tts_files = _dir_usage(tts_dir, patterns=("*",))
+    traces_bytes, traces_files = _traces_usage(root)
     diag_bytes, diag_files = _dir_usage(diag_dir, patterns=("*.zip",))
     log_bytes, log_files = _dir_usage(logs_dir, patterns=("*.log", "*.log.*"))
+    lib_bytes, lib_files = _library_usage(lib_dir)
 
     return [
         Category(
@@ -123,7 +281,16 @@ def _categories(output_dir: Path) -> list[Category]:
             bytes=proxy_bytes,
             files=proxy_files,
             regenerable=True,
-            note="480p 监看代理；删了可以重压（几分钟 CPU）。",
+            note="480p 监看代理及过期半成品；删了可以重压（几分钟 CPU）。",
+        ),
+        Category(
+            key="fragments",
+            label="片段字幕（已覆盖）",
+            path=root,
+            bytes=frag_bytes,
+            files=frag_files,
+            regenerable=True,
+            note="局部转写产生的片段字幕，已被完整工程覆盖；删了不影响主字幕。",
         ),
         Category(
             key="preview_cache",
@@ -153,6 +320,15 @@ def _categories(output_dir: Path) -> list[Category]:
             note="本机 TTS 生成的音频片段；重配音会重新合成。",
         ),
         Category(
+            key="traces",
+            label="急救与调试缓存",
+            path=root / "local_llm_traces",
+            bytes=traces_bytes,
+            files=traces_files,
+            regenerable=True,
+            note="音轨急救候选、本机 LLM 交互留痕与 Agent 运行诊断；删了只清调试记录。",
+        ),
+        Category(
             key="diagnostics",
             label="诊断包",
             path=diag_dir,
@@ -170,14 +346,24 @@ def _categories(output_dir: Path) -> list[Category]:
             regenerable=False,
             note="只删轮转备份（*.log.N）；正在写的 kikusub.log / main.log 永不删除。",
         ),
+        Category(
+            key="library",
+            label="媒体资源库（受保护）",
+            path=lib_dir,
+            bytes=lib_bytes,
+            files=lib_files,
+            regenerable=False,
+            protected=True,
+            note="拷贝入库的受管媒体原片；受保护，绝不纳入自动或一键清理。",
+        ),
     ]
 
 
 def storage_usage(output_dir: Path | str) -> dict:
-    """盘点 7 类可清理目录。返回 `{total, categories: [...]}`。"""
+    """盘点可清理目录与受保护资源库。返回 `{total, categories: [...]}`。"""
     cats = _categories(Path(output_dir))
     return {
-        "total": sum(cat.bytes for cat in cats),
+        "total": sum(cat.bytes for cat in cats if not cat.protected),
         "categories": [cat.to_dict() for cat in cats],
     }
 
@@ -223,7 +409,49 @@ def prune_category(output_dir: Path | str, key: str) -> dict:
         )
         return {"key": key, "removed": removed, "freed": freed}
     if key == "proxies":
-        removed, freed = _prune_plain(root / "web_proxies", patterns=("*.mp4",), skip=(".part.",))
+        proxies_dir = root / "web_proxies"
+        removed, freed = _prune_plain(proxies_dir, patterns=("*.mp4",), skip=(".part.",))
+        now = time.time()
+        if proxies_dir.is_dir():
+            for part in proxies_dir.glob("*.part.mp4"):
+                try:
+                    if not part.is_file():
+                        continue
+                    st = part.stat()
+                    if now - st.st_mtime >= ORPHAN_PROXY_PART_AGE_S:
+                        part.unlink()
+                        removed += 1
+                        freed += st.st_size
+                except OSError:
+                    continue
+        return {"key": key, "removed": removed, "freed": freed}
+    if key == "fragments":
+        removed = 0
+        freed = 0
+        for item in _superseded_fragments(root):
+            try:
+                size = item.stat().st_size
+                item.unlink()
+                removed += 1
+                freed += size
+            except OSError:
+                continue
+        return {"key": key, "removed": removed, "freed": freed}
+    if key == "traces":
+        removed = 0
+        freed = 0
+        for folder in _traces_dirs(root):
+            if not folder.is_dir():
+                continue
+            for item in list(folder.rglob("*")):
+                try:
+                    if item.is_file():
+                        size = item.stat().st_size
+                        item.unlink()
+                        removed += 1
+                        freed += size
+                except OSError:
+                    continue
         return {"key": key, "removed": removed, "freed": freed}
     if key == "preview_cache":
         removed, freed = _prune_plain(root / "preview_cache", patterns=("*.png",))
@@ -254,7 +482,7 @@ def prune_regenerable(output_dir: Path | str) -> dict:
     freed = 0
     keys: list[str] = []
     for cat in _categories(Path(output_dir)):
-        if not cat.regenerable:
+        if not cat.regenerable or cat.protected:
             continue
         result = prune_category(output_dir, cat.key)
         if result["removed"] or result["freed"]:

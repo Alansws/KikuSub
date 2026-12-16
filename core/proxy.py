@@ -26,6 +26,7 @@ import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Sequence
 
 from .export_progress import ProgressTracker
 from .paths import OUTPUT_DIR, ffmpeg_bin, ffprobe_bin
@@ -49,7 +50,95 @@ PROXIES_DIR = OUTPUT_DIR / "web_proxies"
 # 这样「web_proxies/ 里只有软件自己压出来的缓存」永远成立（退出清理也只看那里）。
 MONITOR_DIR = "monitor"
 MIN_PROXY_BYTES = 50 * 1024
+PROXY_MAX_BYTES = 8 * 1024**3
+ORPHAN_PART_AGE_S = 3600.0
 PROGRESS_INTERVAL_S = 0.3
+
+
+def _proxy_max_bytes() -> int:
+    raw = os.environ.get("KIKUSUB_PROXY_MAX_BYTES", "").strip()
+    if raw:
+        try:
+            val = int(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    return PROXY_MAX_BYTES
+
+
+def prune_proxy_cache(
+    proxy_dir: Path | None = None,
+    *,
+    keep_paths: Sequence[Path | str] = (),
+    max_bytes: int | None = None,
+) -> tuple[int, int]:
+    """按 mtime 从旧到新淘汰超出上限的非活跃 `*_preview.mp4`，并清理超过 1 小时的孤儿 `*.part.mp4`。"""
+    folder = Path(proxy_dir) if proxy_dir is not None else proxies_dir()
+    if not folder.is_dir():
+        return (0, 0)
+
+    keep_resolved: set[Path] = set()
+    for kp in keep_paths:
+        try:
+            keep_resolved.add(Path(kp).resolve())
+        except OSError:
+            keep_resolved.add(Path(kp).absolute())
+
+    removed = 0
+    freed = 0
+    now = time.time()
+
+    # 1. 清理超过 1 小时的孤儿 *.part.mp4
+    for part in folder.glob("*.part.mp4"):
+        if not part.is_file():
+            continue
+        try:
+            if part.resolve() in keep_resolved:
+                continue
+            st = part.stat()
+            if now - st.st_mtime >= ORPHAN_PART_AGE_S:
+                part.unlink()
+                removed += 1
+                freed += st.st_size
+        except OSError:
+            continue
+
+    # 2. 按 mtime LRU 淘汰 *_preview.mp4
+    limit = _proxy_max_bytes() if max_bytes is None else max(0, int(max_bytes))
+    entries: list[tuple[float, int, Path, bool]] = []
+    total_bytes = 0
+    for item in folder.glob("*_preview.mp4"):
+        if not item.is_file():
+            continue
+        try:
+            st = item.stat()
+            is_kept = item.resolve() in keep_resolved
+        except OSError:
+            continue
+        total_bytes += st.st_size
+        entries.append((st.st_mtime, st.st_size, item, is_kept))
+
+    if total_bytes <= limit:
+        return (removed, freed)
+
+    entries.sort(key=lambda row: row[0])  # 最旧的在前
+    for _mtime, size, item, is_kept in entries:
+        if total_bytes <= limit:
+            break
+        if is_kept:
+            continue
+        try:
+            item.unlink()
+            total_bytes -= size
+            removed += 1
+            freed += size
+        except OSError:
+            continue
+
+    if removed:
+        log.info("代理缓存 LRU 清理 | removed=%d freed=%d", removed, freed)
+    return (removed, freed)
 
 ProgressCb = "callable"
 
@@ -309,7 +398,8 @@ def build_streaming_cmd(media_path: Path, dest: Path) -> tuple[list[str], str, s
             ffmpeg_bin(), "-y", "-nostdin", "-threads", "0",
             "-i", str(media_path),
             "-vf", "scale=-2:480,format=yuv420p",
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "20",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "24",
+            "-maxrate", "1800k", "-bufsize", "3600k",
             "-c:a", "aac", "-b:a", "128k",
             "-movflags", "+faststart",
             "-progress", "pipe:1",
@@ -555,6 +645,7 @@ def run_proxy_job(
             ok = False
 
     if ok:
+        prune_proxy_cache(standard.parent, keep_paths=(standard,))
         emit(100 if duration > 0 else None, duration or max_out_s, speed,
              "压制完成，正在载入监看画面…", "收尾：生成波形峰值")
         log.info("代理压制完成 | %s", standard.name)
@@ -581,6 +672,7 @@ def run_proxy_job(
             log.exception("回退代理 rename 失败 | %s", partial.name)
             drop_broken_proxy(partial)
             raise RuntimeError("代理压制未能成功（回退方案 rename 失败）")
+        prune_proxy_cache(standard.parent, keep_paths=(standard,))
         log.info("代理回退压制完成 | %s", standard.name)
         return ProxyResult(
             path=standard,

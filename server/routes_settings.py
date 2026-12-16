@@ -71,6 +71,9 @@ class SettingsPatch(BaseModel):
     chapter_auto_renumber: bool | None = None
     # 个人词库注入档位（off / polish）：只注入本批次命中的那几条，默认 off。
     lexicon_inject: str | None = None
+    # 媒体入库策略（leave / copy / ask）与自定义资源库目录。
+    media_import_mode: str | None = None
+    library_dir: str | None = None
 
 
 class ClientLog(BaseModel):
@@ -244,6 +247,15 @@ def patch_settings(payload: SettingsPatch, request: Request) -> dict:
                 detail="lexicon_inject 只支持 off / polish（翻译注入是独立改动，本次不做）",
             )
         patch["lexicon_inject"] = payload.lexicon_inject
+    if payload.media_import_mode is not None:
+        if payload.media_import_mode not in settings_store.MEDIA_IMPORT_MODES:
+            raise HTTPException(
+                status_code=422,
+                detail="media_import_mode 只支持 leave / copy / ask",
+            )
+        patch["media_import_mode"] = payload.media_import_mode
+    if payload.library_dir is not None:
+        patch["library_dir"] = _validate_dir(payload.library_dir, "媒体资源库目录")
     if not patch:
         raise HTTPException(status_code=422, detail="没有需要更新的字段")
 

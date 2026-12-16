@@ -535,7 +535,7 @@ class Session:
             persister = self.persister
             if persister is not None:
                 # 只有「真的存进快照的域」才值得落盘：质检 / 词表 / 第二版各自有边车。
-                if any(d in ("cues", "translations", "chapters") for d in domains):
+                if not domains or any(d in ("cues", "translations", "chapters", "export_ui", "ai_draft", "mode") for d in domains):
                     persister.schedule()
             return self.workspace_revision
 

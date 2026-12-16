@@ -12,6 +12,7 @@ Agent、后端本地批处理。
 
 from __future__ import annotations
 
+import copy
 import logging
 import threading
 import time
@@ -97,8 +98,14 @@ class WorkspacePersister:
         """把当前状态编成快照字典（不落盘）。"""
         session = self._session
         if not session.review_cues and not session.translations:
-            # 空工程 + 无译文：没有值得保存的东西。清空核对台由上层显式调 `save`。
-            return None
+            target = self.path()
+            has_existing = target is not None and (
+                target.is_file() or target.with_name(f"{target.name}.bak").is_file()
+            )
+            if not has_existing and not session.export_ui and not session.ai_draft:
+                # 从未落盘且内存全空：没有值得保存的东西。
+                # 若磁盘上已有快照，则说明用户主动清空了字幕，必须写空快照覆盖以防重启复活。
+                return None
         translations = {
             lang: track.to_dict() for lang, track in (session.translations or {}).items()
         }
@@ -319,8 +326,32 @@ def _apply_payload(
         )
         for item in raw_cues
     ]
+    mode_val = payload.get("mode")
+    if isinstance(mode_val, str) and mode_val in ("standard", "sensitive"):
+        session.mode = mode_val
+    export_ui = payload.get("export_ui")
+    if isinstance(export_ui, dict) and export_ui:
+        session.export_ui = copy.deepcopy(export_ui)
+    ai_draft = payload.get("ai_draft")
+    if isinstance(ai_draft, dict) and ai_draft:
+        session.ai_draft = copy.deepcopy(ai_draft)
+    try:
+        session.playhead = float(payload.get("playhead") or 0.0)
+    except (TypeError, ValueError):
+        session.playhead = 0.0
+
     if not cues:
-        return {"restored": False, "cues": 0, "translations": {}, "aligned": {}, "dropped": []}
+        return {
+            "restored": False,
+            "cues": 0,
+            "translations": {},
+            "aligned": {},
+            "dropped": [],
+            "playhead": session.playhead,
+            "mode": session.mode,
+            "export_ui": copy.deepcopy(session.export_ui) if session.export_ui else {},
+            "ai_draft": copy.deepcopy(session.ai_draft) if session.ai_draft else {},
+        }
 
     reference = saved_cues or raw_cues
     session.review_cues = cues
@@ -328,10 +359,6 @@ def _apply_payload(
     if isinstance(source, dict) and source:
         session.review_source = dict(source)
     session.track_pref = dict(payload.get("track_pref") or {})
-    try:
-        session.playhead = float(payload.get("playhead") or 0.0)
-    except (TypeError, ValueError):
-        session.playhead = 0.0
 
     restored: dict[str, int] = {}
     aligned: dict[str, dict] = {}
@@ -389,6 +416,10 @@ def _apply_payload(
         "translations": restored,
         "aligned": aligned,
         "dropped": dropped,
+        "playhead": session.playhead,
+        "mode": session.mode,
+        "export_ui": copy.deepcopy(session.export_ui) if session.export_ui else {},
+        "ai_draft": copy.deepcopy(session.ai_draft) if session.ai_draft else {},
     }
 
 

@@ -53,6 +53,8 @@ LOCAL_LLM_IDLE_RANGE = (0, 86400)
 LEXICON_INJECT_CHOICES = ("off", "polish")
 DEFAULT_LEXICON_INJECT = "off"
 
+MEDIA_IMPORT_MODES = ("leave", "copy", "ask")
+
 DEFAULTS: dict = {
     "enabled_engines": list(engines.DEFAULT_ENABLED),
     "export_dir": "",
@@ -91,6 +93,9 @@ DEFAULTS: dict = {
     # 只注入「本批次命中」的那几条，且只有两档。默认关：个人库是提示不是法条，
     # 没人主动开就不该出现在任何提示词里。
     "lexicon_inject": DEFAULT_LEXICON_INJECT,
+    # ---- 媒体入库策略（仿 FCP：保留在原位 / 拷贝到资源库 / 每次询问）----
+    "media_import_mode": "leave",
+    "library_dir": "",
 }
 
 def _normalize(raw: dict | None) -> dict:
@@ -155,6 +160,12 @@ def _normalize(raw: dict | None) -> dict:
         value = raw.get(key)
         if isinstance(value, int) and not isinstance(value, bool):
             data[key] = max(low, min(high, value))
+    import_mode = raw.get("media_import_mode")
+    if isinstance(import_mode, str) and import_mode.strip() in MEDIA_IMPORT_MODES:
+        data["media_import_mode"] = import_mode.strip()
+    lib_dir = raw.get("library_dir")
+    if isinstance(lib_dir, str):
+        data["library_dir"] = lib_dir.strip()
     return data
 
 
@@ -260,6 +271,8 @@ def save_settings(patch: dict, path: Path | None = None) -> dict:
         "auto_unload_local_llm_on_quit",
         "local_llm_idle_seconds",
         "lexicon_inject",
+        "media_import_mode",
+        "library_dir",
     ):
         if key in patch:
             merged[key] = patch[key]

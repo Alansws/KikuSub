@@ -335,6 +335,15 @@ def bind_media(payload: BindRequest, request: Request, session: Session = Depend
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     changed = session.media_id != info.id
     previous_media_path = str(session.media_path or "")
+    # 工作区自动保存：换片时**必须先**让上一部片的保存器把脏数据刷盘并停掉，
+    # 再切换 media_id / reset_for_media() 并给新片挂一个新的。否则最后一秒的改动会丢失或串片。
+    from .workspace import WorkspacePersister, load_for_session
+
+    output_dir = request.app.state.config.output_dir
+    previous = getattr(session, "persister", None)
+    if previous is not None and getattr(previous, "_session", None) is session:
+        session.persister = None
+        previous.stop()
     session.media_id = info.id
     session.media_path = str(info.path)
     if changed:
@@ -380,18 +389,10 @@ def bind_media(payload: BindRequest, request: Request, session: Session = Depend
         output_dir=request.app.state.config.output_dir,
     )
     note_actor_activity(request, session, f"打开媒体：{info.name}")
-    # 工作区自动保存：换片时先让上一部片的保存器把脏数据刷盘并停掉，
-    # 再给新片挂一个新的。顺序不能反，否则上一部片最后一秒的改动会写进新片的快照。
-    from .workspace import WorkspacePersister, load_for_session
-
-    output_dir = request.app.state.config.output_dir
-    previous = getattr(session, "persister", None)
-    if previous is not None and getattr(previous, "_session", None) is session:
-        previous.stop()
-    session.media_key = media_cache_key(session.media_path)
-    session.persister = WorkspacePersister(session, output_dir)
     # 无损快照优先；没有就只读迁移旧版 `.autosave_draft.srt + .i18n.json`。
     # 它在边车恢复之后执行，因为快照里还带着章节 / 断点 / 疑难标记。
+    session.media_key = media_cache_key(session.media_path)
+    session.persister = WorkspacePersister(session, output_dir)
     workspace = load_for_session(session, output_dir)
     if workspace.get("restored"):
         log.info(
@@ -411,6 +412,12 @@ def bind_media(payload: BindRequest, request: Request, session: Session = Depend
         "mode": session.mode,
         "sensitive": session.mode == MODE_SENSITIVE,
         "workspace": workspace,
+        "export_ui": dict(session.export_ui) if session.export_ui else {},
+        "ai_draft": dict(session.ai_draft) if session.ai_draft else {},
+        "playhead": float(getattr(session, "playhead", 0.0) or 0.0),
+        "restored_export_ui": dict(session.export_ui) if session.export_ui else {},
+        "restored_ai_draft": dict(session.ai_draft) if session.ai_draft else {},
+        "restored_mode": session.mode,
     }
 
 
@@ -425,7 +432,6 @@ class FlushRequest(BaseModel):
 def flush_workspace(
     payload: FlushRequest | None = None,
     request: Request = None,
-    session: Session = Depends(get_session),
 ) -> dict:
     """**同步**把工作区落盘，供主进程在 `before-quit` 里阻塞等待。
 
@@ -436,16 +442,41 @@ def flush_workspace(
     `stop=true` 会顺手停掉防抖计时器，供「确定要退出了」时使用。
     """
     output_dir = request.app.state.config.output_dir if request is not None else ""
+    sessions_mgr = request.app.state.sessions if request is not None else None
+    stop = bool(payload is not None and payload.stop)
+    sid = request.headers.get("X-Kikusub-Session") if request is not None else None
+    session = sessions_mgr.peek(sid) if (sessions_mgr is not None and sid) else None
+
+    if session is None:
+        flushed = sessions_mgr.flush_all(stop=stop) if sessions_mgr is not None else 0
+        all_sessions = sessions_mgr.all() if sessions_mgr is not None else []
+        total_cues = sum(len(getattr(s, "review_cues", []) or []) for s in all_sessions)
+        return {
+            "ok": True,
+            "flushed_sessions": flushed,
+            "total_cues": total_cues,
+            "cues": total_cues,
+            "translations": [],
+            "path": "",
+            "reason": payload.reason if payload is not None else "manual",
+        }
+
     saved = workspace_store.save_now(session, output_dir or ".") if output_dir else {"ok": False}
-    stopped = 0
-    if payload is not None and payload.stop:
-        stopped = request.app.state.sessions.flush_all(stop=True)
+    flushed = 1 if saved.get("ok") else 0
+    if stop and sessions_mgr is not None:
+        flushed = max(flushed, sessions_mgr.flush_all(stop=True))
     persister = getattr(session, "persister", None)
-    if persister is not None and payload is not None and payload.stop:
+    if persister is not None and stop:
         persister.stop(flush=False)
+    total_cues = (
+        sum(len(getattr(s, "review_cues", []) or []) for s in sessions_mgr.all())
+        if (stop and sessions_mgr is not None)
+        else len(session.review_cues)
+    )
     return {
         "ok": bool(saved.get("ok")) or not session.review_cues,
-        "flushed_sessions": stopped,
+        "flushed_sessions": flushed,
+        "total_cues": total_cues,
         "cues": len(session.review_cues),
         "translations": sorted(session.translations),
         "path": saved.get("path", ""),

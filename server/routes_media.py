@@ -18,11 +18,14 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from core import obs
-from core import proxy
+from core import media_library, obs, proxy
+from core import settings as settings_store
 from core.chapters import load_marks, store_path as chapters_store_path
 from core.glossary import store_path as glossary_store_path
+from core.handoff import store_path as handoff_store_path
 from core.review_bookmark import store_path as bookmark_store_path
+from core.review_flags import store_path as flags_store_path
+from core.sensitive import store_path as sensitive_store_path
 from core.subtitles import srt_to_cues
 from core.textio import write_text_atomic
 from core.workspace_snapshot import load_workspace, workspace_path
@@ -56,6 +59,14 @@ IMAGE_SUFFIXES = proxy.IMAGE_SUFFIXES
 
 class ImportRequest(BaseModel):
     path: str = Field(min_length=1, description="本地绝对路径（桌面端拖入/文件对话框得到）")
+    import_mode: Literal["leave", "copy"] | None = Field(
+        default=None,
+        description="导入策略：leave（保留在原位）/ copy（拷贝到资源库）；不传按 leave",
+    )
+
+
+class ConsolidateRequest(BaseModel):
+    path: str = Field(min_length=1, description="要整理入库的外部媒体路径")
 
 
 class ImportProxyRequest(BaseModel):
@@ -96,19 +107,32 @@ class RelinkRequest(BaseModel):
 
 
 
+def _lib_dir(request: Request) -> Path:
+    output_dir = _output_dir(request)
+    custom = str(settings_store.load_settings().get("library_dir") or "").strip()
+    return media_library.library_dir(output_dir, custom)
+
+
 @router.post("/api/media", dependencies=[Depends(require_token)])
 def import_media(payload: ImportRequest, request: Request) -> dict:
-    """按路径导入（不是上传）。同一路径重复导入是幂等的。
-
-    这条是「打开很慢」的第一现场：ffprobe 可能吃掉几秒，所以整段都打点，
-    并把素材规模（大小/时长/有无视频轨）一起记下来——只看路径没法判断慢在哪。
-    """
+    """按路径导入（不是上传）。当 `import_mode == "copy"` 时先拷贝到受管资源库再注册。"""
     source = Path(payload.path).expanduser()
+    lib_dir = _lib_dir(request)
     started = time.perf_counter()
+    target_path = payload.path
+    copied_from = ""
     try:
-        info = _store(request).register(payload.path)
+        if payload.import_mode == "copy":
+            copied = media_library.copy_to_library(source, lib_dir)
+            target_path = str(copied)
+            if copied != source.resolve():
+                copied_from = str(source)
+        info = _store(request).register(target_path)
         data = _store(request).describe(info.id)
-    except MediaError as exc:
+        data["managed"] = media_library.is_managed_media(data.get("path") or target_path, lib_dir)
+        if copied_from:
+            data["source_path"] = copied_from
+    except (MediaError, OSError, FileNotFoundError) as exc:
         obs.emit(
             "media.open",
             ok=False,
@@ -225,6 +249,7 @@ def _find_keyed(base: Path, old_stem: str, old_key: str, suffix: str) -> Path | 
 def recent_status(payload: RecentStatusRequest, request: Request) -> dict:
     """批量探测「最近打开」媒体的存在性与草稿/译文/第二版/章节进度。"""
     output_dir = _output_dir(request)
+    lib_dir = _lib_dir(request)
     items: dict[str, dict] = {}
     for raw in payload.paths[:50]:
         raw_str = str(raw or "").strip()
@@ -300,6 +325,7 @@ def recent_status(payload: RecentStatusRequest, request: Request) -> dict:
             # 纯音频（ASMR / 广播剧 / 有声书）没有视频轨，旧实现硬编码 isAudioOnly=false
             # 把它们全当视频，连右键菜单都不给。
             "is_audio": source.suffix.lower() in AUDIO_SUFFIXES,
+            "managed": media_library.is_managed_media(source, lib_dir),
             "cover_path": cover_path,
         }
     return {"items": items}
@@ -367,25 +393,8 @@ def bind_media_cover(payload: MediaCoverRequest, request: Request) -> dict:
     return {"ok": True, "written": written, "skipped": skipped, "cover_path": str(cover)}
 
 
-@router.post("/api/media/relink", dependencies=[Depends(require_token)])
-def relink_media(payload: RelinkRequest, request: Request) -> dict:
-    """媒体移动或重命名后，把旧路径的草稿、译文与边车进度安全复制到新路径。"""
-    new_p = Path(payload.new_path).expanduser()
-    try:
-        new_p = new_p.resolve(strict=True)
-    except OSError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=f"新媒体文件不存在：{payload.new_path}",
-        ) from exc
-    if not new_p.is_file():
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"目标不是文件：{new_p}",
-        )
-
-    old_p = Path(payload.old_path).expanduser()
-    output_dir = _output_dir(request)
+def _relink_media_files(old_p: Path, new_p: Path, output_dir: Path) -> list[str]:
+    """将旧媒体路径的所有草稿、快照与 7 域边车迁移到新媒体路径。"""
     old_stem = _draft_stem(old_p.stem)
     new_stem = _draft_stem(new_p.stem)
     migrated: list[str] = []
@@ -413,15 +422,30 @@ def relink_media(payload: RelinkRequest, request: Request) -> dict:
             migrated,
         )
 
-    chap_src = _find(".chapters.json")
+    chap_dst = chapters_store_path(output_dir, new_p)
+    chap_src = _find_keyed(chap_dst.parent, old_stem, old_key, ".chapters.json") or _find(".chapters.json")
     if chap_src is not None:
-        _copy_if_missing(chap_src, chapters_store_path(output_dir, new_p), migrated)
+        _copy_if_missing(chap_src, chap_dst, migrated)
 
-    bm_src = _find(".bookmark.json")
+    bm_dst = bookmark_store_path(output_dir, new_p)
+    bm_src = _find_keyed(bm_dst.parent, old_stem, old_key, ".bookmark.json") or _find(".bookmark.json")
     if bm_src is not None:
-        _copy_json_with_media_path(
-            bm_src, bookmark_store_path(output_dir, new_p), new_str, migrated
-        )
+        _copy_json_with_media_path(bm_src, bm_dst, new_str, migrated)
+
+    flags_dst = flags_store_path(output_dir, new_p)
+    flags_src = _find_keyed(flags_dst.parent, old_stem, old_key, ".uncertain.json")
+    if flags_src is not None:
+        _copy_json_with_media_path(flags_src, flags_dst, new_str, migrated)
+
+    handoff_dst = handoff_store_path(output_dir, new_p)
+    handoff_src = _find_keyed(handoff_dst.parent, old_stem, old_key, ".handoff.json")
+    if handoff_src is not None:
+        _copy_json_with_media_path(handoff_src, handoff_dst, new_str, migrated)
+
+    mode_dst = sensitive_store_path(output_dir, new_p)
+    mode_src = _find_keyed(mode_dst.parent, old_stem, old_key, ".mode.json")
+    if mode_src is not None:
+        _copy_json_with_media_path(mode_src, mode_dst, new_str, migrated)
 
     gl_src = _find(".glossary.json")
     if gl_src is None:
@@ -432,26 +456,83 @@ def relink_media(payload: RelinkRequest, request: Request) -> dict:
         )
         gl_src = gl_matches[0] if gl_matches else None
     if gl_src is not None:
-        # 同目录改名时 v2 系列作用域路径不变（只按父目录算），这次复制是幂等的；
-        # 跨目录改名才有意义——v1 的单片边车按新指纹搬一份，旧文件不删。
         _copy_json_with_media_path(
             gl_src, glossary_store_path(output_dir, new_p), new_str, migrated
         )
 
-    # 封面图 / 自定义监看画面的指针（D2 断点③）：老 relink 漏了它，音频改名后
-    # 封面绑定就断了。`source`（封面图本身）不动，只把 `media_path` 改成新路径。
     monitor_src = _find_keyed(output_dir / proxy.MONITOR_DIR, old_stem, old_key, ".monitor.json")
     if monitor_src is not None:
         _copy_json_with_media_path(
             monitor_src, proxy.monitor_path(new_p, output_dir), new_str, migrated
         )
 
-    # 新版工作区快照（K-1）：字幕 + 译文 + 章节全在一个文件里，漏迁等于丢工程。
     ws_src = _find_keyed(output_dir, old_stem, old_key, ".workspace.json")
     if ws_src is not None:
         _copy_if_missing(ws_src, workspace_path(output_dir, new_p, new_key), migrated)
 
-    return {"ok": True, "old_path": str(old_p), "new_path": new_str, "migrated": migrated}
+    return migrated
+
+
+@router.post("/api/media/relink", dependencies=[Depends(require_token)])
+def relink_media(payload: RelinkRequest, request: Request) -> dict:
+    """媒体移动或重命名后，把旧路径的草稿、译文与边车进度安全复制到新路径。"""
+    new_p = Path(payload.new_path).expanduser()
+    try:
+        new_p = new_p.resolve(strict=True)
+    except OSError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"新媒体文件不存在：{payload.new_path}",
+        ) from exc
+    if not new_p.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"目标不是文件：{new_p}",
+        )
+
+    old_p = Path(payload.old_path).expanduser()
+    output_dir = _output_dir(request)
+    migrated = _relink_media_files(old_p, new_p, output_dir)
+    return {"ok": True, "old_path": str(old_p), "new_path": str(new_p), "migrated": migrated}
+
+
+@router.post("/api/media/consolidate", dependencies=[Depends(require_token)])
+def consolidate_media(payload: ConsolidateRequest, request: Request) -> dict:
+    """将外部工程媒体拷贝到受管资源库，并无缝迁移工作区快照、草稿与 7 域边车。"""
+    old_p = Path(payload.path).expanduser()
+    try:
+        resolved_old = old_p.resolve(strict=True)
+    except OSError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"原媒体文件不存在：{payload.path}",
+        ) from exc
+    if not resolved_old.is_file():
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"目标不是文件：{resolved_old}",
+        )
+
+    output_dir = _output_dir(request)
+    lib_dir = _lib_dir(request)
+    try:
+        new_p = media_library.copy_to_library(resolved_old, lib_dir)
+    except OSError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"拷贝到资源库失败：{exc}",
+        ) from exc
+
+    migrated: list[str] = []
+    if new_p != resolved_old:
+        migrated = _relink_media_files(resolved_old, new_p, output_dir)
+    return {
+        "ok": True,
+        "old_path": str(resolved_old),
+        "new_path": str(new_p),
+        "migrated": migrated,
+        "managed": True,
+    }
 
 
 @router.get("/api/media/{media_id}", dependencies=[Depends(require_token)])

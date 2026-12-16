@@ -78,13 +78,13 @@ def storage_prune(payload: PruneRequest, request: Request) -> dict:
         )
 
     running = _running_kinds(request)
-    if key == "audio_cache" and (running & AUDIO_KINDS):
+    if key in ("audio_cache", "regenerable") and (running & AUDIO_KINDS):
         raise ApiError(
             "JOB_BUSY",
             message="正在转写 / 复核，音频缓存正在被读取",
             hint="等任务结束或先取消，再清理音频缓存。",
         )
-    if key == "proxies" and (running & PROXY_KINDS):
+    if key in ("proxies", "regenerable") and (running & PROXY_KINDS):
         raise ApiError(
             "JOB_BUSY",
             message="正在压制代理，代理目录正在被写入",
