@@ -4,7 +4,7 @@
 对应数据文件：presets.json
 
 **预设与引擎强绑定**（2026-11-14）：参数键本来就带引擎前缀（`qwen.*` /
-`sensevoice.*`），把 Qwen 的预设套到 Whisper 上只会得到一份半生效的配置。
+`firered.*`），把 Qwen 的预设套到 Whisper 上只会得到一份半生效的配置。
 所以这里的规则是：
 
 - 保存时必须给出合法引擎，落盘前用 `core.params.normalize()` 收敛成该引擎的

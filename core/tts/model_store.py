@@ -9,10 +9,9 @@ from __future__ import annotations
 
 import logging
 import threading
-import time
 from pathlib import Path
 
-from .clone_engine import REPO_ID, missing_model_files, model_installed
+from .clone_engine import REPO_ID, missing_model_files
 
 log = logging.getLogger(__name__)
 
@@ -156,17 +155,3 @@ class ModelDownloader:
             stop.set()
             with self._lock:
                 self._status["total"] = total
-
-
-def download_status(model_dir: Path | str) -> dict:
-    """无状态查询：给还没创建 downloader 的调用方用。"""
-    root = Path(model_dir).expanduser()
-    installed = model_installed(root)
-    return {
-        "status": "done" if installed else "idle",
-        "percent": 100 if installed else 0,
-        "installed": installed,
-        "model_dir": str(root),
-        "repo": REPO_ID,
-        "time": time.time(),
-    }

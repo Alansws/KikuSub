@@ -103,9 +103,9 @@ class SherpaAsrConfig:
     cue_pad_s: float = 0.10
     # CPU 线程数：默认 2，Apple Silicon 上 2–4 性价比最高（再高收益递减）。
     num_threads: int = 2
-    # 仅 SenseVoice 有意义：auto / zh / en / ja / ko / yue。
+    # 识别语种提示（auto / zh / en / ja / ko / yue），FireRedASR2-AED 忽略。
     language: str = "auto"
-    # SenseVoice 的逆文本归一化（数字、标点）；关掉输出就是无标点的一串字。
+    # FireRedASR2-AED 的中文逆文本归一化（数字、时刻等）；关掉保留原始数字写法。
     use_itn: bool = True
     # FireRedASR2 没有标点；开启后用 FireRedPunc 补（ONNX，约 160 MB，随引擎一起下载）。
     use_punc: bool = True
@@ -124,7 +124,7 @@ class _SherpaEngine:
     """sherpa-onnx 离线识别器的共用外壳。"""
 
     # 只有没有 token 时间戳、且原始输出无标点的引擎（FireRed）才需要标点恢复。
-    # SenseVoice 用 `use_itn` 直接输出标点，再跑一遍 punc 反而会多出符号。
+    # 已自带标点的识别器若再跑一遍 punc 反而可能多出冗余符号。
     supports_punc = False
     # FireRed 原生无 ITN，启用后走纯 Python `itn_zh.normalize_zh_text` 规整数字与时刻。
     supports_itn = False

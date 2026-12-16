@@ -40,7 +40,7 @@ from core.subtitles import cues_to_srt
 from .deps import get_session, note_actor_activity, settings_path
 from .errors import ApiError
 from .jobs import JobConflict
-from .payloads import _media_stem, _snapshot, _output_dir
+from .payloads import _media_stem, _snapshot, _output_dir, ai_settings as _ai_settings
 from .routes_ai_local import router
 from . import routes_ai_arbitrate as _arbitrate_routes  # noqa: E402, F401
 from . import routes_style_memory as style_memory_routes
@@ -162,13 +162,6 @@ def _normalize(kind: str, lang: str) -> tuple[str, str]:
     if kind == "translate" and not lang:
         raise HTTPException(status_code=422, detail="翻译提案必须指定目标语种")
     return kind, lang
-
-
-
-
-
-def _ai_settings(request: Request) -> dict:
-    return settings_store.load_settings(settings_path(request))
 
 
 def _config_payload(settings: dict) -> dict:

@@ -52,10 +52,6 @@ WARNING_LIMIT = 20
 # --------------------------------------------------------------------------- 源指纹
 
 
-def texts_of(cues: list[SubtitleCue]) -> list[str]:
-    return [cue.text for cue in cues]
-
-
 def source_digest(texts: list[str]) -> str:
     """源文本列表的 sha256（契约见文档 §3.2，agent 必须能逐字节复现）。
 

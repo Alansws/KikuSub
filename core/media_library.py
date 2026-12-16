@@ -14,6 +14,7 @@ import hashlib
 import os
 import shutil
 import sys
+import uuid
 from pathlib import Path
 from typing import Callable
 
@@ -66,30 +67,30 @@ def copy_to_library(
 
     lib.mkdir(parents=True, exist_ok=True)
     target = lib / _target_name(src)
-    src_size = src.stat().st_size
+    src_st = src.stat()
+    src_size = src_st.st_size
 
-    # 幂等去重：同路径哈希目标已存在且体积一致时直接复用
+    # 幂等去重：同路径哈希目标已存在且体积与修改时间一致（1ms 容差）时直接复用
     if target.is_file():
         try:
-            if target.stat().st_size == src_size:
+            target_st = target.stat()
+            if (
+                target_st.st_size == src_size
+                and abs(target_st.st_mtime_ns - src_st.st_mtime_ns) < 1_000_000
+            ):
                 if progress_cb is not None:
                     progress_cb(src_size, src_size)
                 return target
         except OSError:
             pass
 
-    tmp = target.with_name(f"{target.name}.part")
-    try:
-        if tmp.exists():
-            tmp.unlink()
-    except OSError:
-        pass
+    tmp = target.with_name(f"{target.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.part")
 
     try:
         cloned = False
         if sys.platform == "darwin" and Path("/bin/cp").is_file():
             try:
-                proc = run_command(["/bin/cp", "-c", str(src), str(tmp)], timeout=60)
+                proc = run_command(["/bin/cp", "-c", "-p", str(src), str(tmp)], timeout=60)
                 ok = proc.returncode == 0
             except Exception:
                 ok = False

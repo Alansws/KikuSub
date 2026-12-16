@@ -30,11 +30,6 @@ SHARED_TARGETS: tuple[tuple[str, str], ...] = (
 )
 
 
-def loaded_keys() -> list[str]:
-    """当前进程里已 import 的共享模块（只读，供诊断接口用）。"""
-    return [key for key, name in SHARED_TARGETS if name in sys.modules]
-
-
 def release_shared_caches() -> list[str]:
     """卸载已加载的共享缓存，返回真正卸掉的键。"""
     released: list[str] = []

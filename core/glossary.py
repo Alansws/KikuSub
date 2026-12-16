@@ -501,20 +501,6 @@ def save_glossary(
     return save_entities(output_dir, media_path, migrate_v1_entries(raw))
 
 
-def normalize_entries(raw: Iterable[dict | GlossaryEntry]) -> list[GlossaryEntry]:
-    """清洗、去重（后写入覆盖同 ``src`` 前项）并限制上限（v1 视图）。"""
-    deduped: dict[str, GlossaryEntry] = {}
-    for item in raw or ():
-        entry = GlossaryEntry.from_mapping(item)
-        if not entry.src or not entry.dst:
-            continue
-        if entry.src in deduped:
-            deduped[entry.src] = entry
-        elif len(deduped) < MAX_ENTRIES:
-            deduped[entry.src] = entry
-    return list(deduped.values())
-
-
 def parse_bulk_text(text: str) -> list[GlossaryEntity]:
     """从多行文本解析词条：支持 `->` / `→` / `=` / `:` / `：` / Tab 分隔。
 
@@ -597,11 +583,6 @@ def project_entities(
             item["reading"] = entity.reading
         out.append(item)
     return out
-
-
-def format_fixed_glossary(glossary: Iterable[dict | GlossaryEntity] | None, *, kind: str) -> str:
-    """旧名字兼容：`core.ai_local_batch` 的固定 system 前缀（现由本模块实现）。"""
-    return format_fixed_block(glossary, kind=kind)
 
 
 def format_prompt_block(

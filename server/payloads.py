@@ -24,6 +24,7 @@ from fastapi import Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from core import ai_proposal as proposals
+from core import settings as settings_store
 from core.audit import empty_audit_payload, load_audit_payload
 from core.bilingual_detect import BILINGUAL_FILE_RE
 from core.subtitles import SubtitleCue
@@ -53,6 +54,13 @@ def _output_dir(request: Request) -> Path:
             hint="重启应用；仍然失败请导出诊断包",
         )
     return Path(raw)
+
+
+def ai_settings(request: Request) -> dict:
+    """读取当前请求的全局设置字典（统一走 `deps.settings_path`）。"""
+    from .deps import settings_path
+
+    return settings_store.load_settings(settings_path(request))
 
 
 def _to_dicts(cues: list[SubtitleCue]) -> list[dict]:

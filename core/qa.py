@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .audit import _audit_ensure_item_cues, _audit_match_cues, _parse_audit_payload, empty_audit_payload, make_audit_payload, write_audit_payload
-from .cues import _cues_to_dicts, _unique_sorted_cues
+from .cues import _unique_sorted_cues
 from .subtitles import SubtitleCue, format_srt_timestamp
 
 log = logging.getLogger(__name__)
@@ -608,7 +608,3 @@ def batch_adopt_or_mark(
             "ids": touched_ids,
         },
     )
-
-
-def cues_as_dicts(cues: list[SubtitleCue]) -> list[dict]:
-    return _cues_to_dicts(cues)
