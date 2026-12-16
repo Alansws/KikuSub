@@ -54,8 +54,8 @@
   );
 
   const fitOptions: SegmentOption[] = [
-    { value: 'cover', label: '铺满', title: '画框按封面图原比例贴合：零黑边、零裁切（推荐）' },
-    { value: 'contain', label: '适应', title: '固定 16:9 画框，完整显示整张图（非 16:9 会留黑边）' },
+    { value: 'cover', label: '铺满', title: '填满画框，无黑边（可能裁切边缘）' },
+    { value: 'contain', label: '适应', title: '完整显示整张图，不裁切（留黑边）' },
   ];
 
   const proxyBusy = $derived(
@@ -164,7 +164,7 @@
   {:else}
     <div class="ms-body">
       <!-- ① 这是哪部片、现在放的是什么 -->
-      <div class="ms-card ms-summary">
+      <div class="ms-summary">
         <span class="ms-thumb">
           <Icon name="film" size={16} />
           {#if headThumb}
@@ -174,7 +174,6 @@
         <div class="ms-meta">
           <span class="ms-name" title={media.path}>{media.name}</span>
           <span class="ms-spec">{specText || '元数据尚未就绪'}</span>
-          <span class="ms-now">当前：{media.monitor_label || '原始画面'}</span>
         </div>
         <span class="ms-badge">
           <Badge tone={sourceBadge.tone}>{sourceBadge.label}</Badge>
@@ -183,7 +182,7 @@
 
       <!-- ② 代理状态 / 实时进度 -->
       {#if !audioOnly}
-        <div class="ms-card ms-proxy">
+        <div class="ms-proxy">
           {#if proxyBusy}
             <div class="ms-proxy-head">
               <span class="ms-live">
@@ -388,16 +387,12 @@
     gap: var(--sp-4);
     min-width: 0;
   }
-  .ms-card {
-    background: var(--well);
-    border: 1px solid var(--well-line);
-    border-radius: var(--rad-card);
-    padding: var(--sp-3);
-  }
   .ms-summary {
     display: flex;
     align-items: center;
     gap: var(--sp-3);
+    padding-bottom: var(--sp-3);
+    border-bottom: 0.5px solid var(--line-2);
   }
   .ms-thumb {
     position: relative;
@@ -408,7 +403,7 @@
     flex: 0 0 44px;
     border-radius: var(--rad-control);
     background: var(--stage-bg);
-    border: 1px solid var(--well-line);
+    border: 1px solid var(--line-2);
     color: var(--ink-3);
     overflow: hidden;
   }
@@ -428,22 +423,16 @@
   }
   .ms-name {
     font-size: var(--fs-ui);
-    font-weight: 500;
+    font-weight: 600;
     color: var(--ink);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .ms-spec,
-  .ms-now {
+  .ms-spec {
     font-size: var(--fs-label);
+    font-variant-numeric: tabular-nums;
     color: var(--ink-3);
-  }
-  .ms-now {
-    color: var(--accent-ui);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
   }
   .ms-badge {
     flex: 0 0 auto;
@@ -454,6 +443,9 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--rad-control);
+    background: var(--fill);
   }
   .ms-proxy-head,
   .ms-proxy-line {
@@ -538,25 +530,29 @@
   .ms-list {
     display: flex;
     flex-direction: column;
-    gap: 2px;
-    padding: var(--sp-1);
-    background: var(--well);
-    border: 1px solid var(--well-line);
+    gap: 0;
+    padding: 0;
+    background: transparent;
+    border: 1px solid var(--line);
     border-radius: var(--rad-card);
+    overflow: hidden;
   }
   .ms-opt {
     display: flex;
     flex-direction: column;
-    border-radius: var(--rad-control);
-    padding: var(--sp-2) var(--sp-3);
+    border-radius: 0;
+    padding: var(--sp-3);
+    background: transparent;
     transition: background var(--dur-fast) var(--ease);
   }
+  .ms-opt + .ms-opt {
+    border-top: 0.5px solid var(--line-2);
+  }
   .ms-opt:not(.on):hover {
-    background: var(--fill);
+    background: var(--row-hover);
   }
   .ms-opt.on {
-    background: var(--surface);
-    box-shadow: var(--shadow-card), inset 0 0 0 1px var(--accent-line);
+    background: var(--accent-soft);
   }
   .ms-opt.highlight {
     outline: 1.5px solid var(--accent-ui);
@@ -587,7 +583,7 @@
     height: 15px;
     flex: 0 0 15px;
     border-radius: var(--rad-pill);
-    border: 1.5px solid var(--well-line);
+    border: 1.5px solid var(--line);
     box-sizing: border-box;
     background: transparent;
   }
@@ -601,7 +597,7 @@
   .ms-opt.on .ms-dot {
     border-color: var(--accent);
     background: var(--accent);
-    box-shadow: inset 0 0 0 3px var(--surface);
+    box-shadow: inset 0 0 0 3px var(--raise);
   }
   .ms-text {
     display: flex;
@@ -613,6 +609,9 @@
   .ms-t {
     font-size: var(--fs-sm);
     color: var(--ink);
+  }
+  .ms-opt.on .ms-t {
+    font-weight: 550;
   }
   .ms-s {
     font-size: var(--fs-label);
