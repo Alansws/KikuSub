@@ -2,14 +2,21 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  DLSITE_LANG_PROFILES,
   KIND_META,
   LANG_PROFILES,
   chooseSplitTime,
+  detectCharsetIssues,
   detectLang,
+  detectOmissionPlaceholder,
+  isMultiSpeakerNewline,
   minGapMs,
   plainLength,
   planAllTimelineFixes,
+  planCharsetFix,
   planTimelineFix,
+  sanitizeCueText,
+  timelineKindLabel,
   timelineQaCounts,
   timelineQaIssues,
   weightedLength,
@@ -335,4 +342,251 @@ test('timelineQaDismiss：按媒体指纹持久化忽略、去重、单条恢复
   const cleared = clearMediaDismissed(removed, '/movies/a.mp4');
   assert.equal(cleared['/movies/a.mp4'], undefined);
   assert.deepEqual(cleared['/movies/b.mp4'], ['cps:1:2']);
+});
+
+// ---------------------------------------------------------------------------
+// DLsite 音声规范预设（preset: 'dlsite'）
+// ---------------------------------------------------------------------------
+
+const DL = { preset: 'dlsite' };
+const dlKinds = (cues, extra = {}) =>
+  kinds(timelineQaIssues(cues, { preset: 'dlsite', ...extra }));
+
+test('dlsite 阈值：三语种统一 1s–12s（0.5s 硬下限），CPS 沿用温和阈值', () => {
+  for (const lang of ['zh', 'ja', 'en']) {
+    assert.equal(DLSITE_LANG_PROFILES[lang].minDur, 1.0);
+    assert.equal(DLSITE_LANG_PROFILES[lang].minDurHard, 0.5);
+    assert.equal(DLSITE_LANG_PROFILES[lang].maxDur, 12);
+  }
+  assert.equal(DLSITE_LANG_PROFILES.zh.cps, 12);
+  assert.equal(DLSITE_LANG_PROFILES.zh.cpsHard, 16);
+  assert.equal(DLSITE_LANG_PROFILES.ja.cps, 10);
+  assert.equal(DLSITE_LANG_PROFILES.ja.cpsHard, 13);
+  assert.equal(DLSITE_LANG_PROFILES.en.cps, 22);
+  assert.equal(DLSITE_LANG_PROFILES.en.cpsHard, 28);
+  // 标准档阈值不受影响
+  assert.equal(LANG_PROFILES.ja.minDur, 0.35);
+  assert.equal(LANG_PROFILES.zh.maxDur, 7);
+  assert.equal(KIND_META.ghost.label, '单条超时（>7s）');
+  assert.equal(timelineKindLabel('ghost'), '单条超时（>7s）');
+  assert.equal(timelineKindLabel('ghost', 'dlsite'), '单条超时（>12s）');
+  assert.ok(KIND_META.charset.label.includes('乱码'));
+  assert.ok(KIND_META.omit.label.includes('省略'));
+});
+
+test('dlsite 闪轴：0.8s 日文在 standard 通过、在 dlsite 报 flash；0.4s 为 error', () => {
+  assert.deepEqual(kinds(timelineQaIssues([cue(0, 0.8, 'そう')])), []);
+  const warn = timelineQaIssues([cue(0, 0.8, 'そう')], DL);
+  assert.deepEqual(kinds(warn), ['flash']);
+  assert.equal(warn[0].severity, 'warn');
+  assert.match(warn[0].detail, /DLsite 规范建议 ≥ 1000ms/);
+
+  const hard = timelineQaIssues([cue(0, 0.4, 'そう')], DL);
+  assert.deepEqual(kinds(hard), ['flash']);
+  assert.equal(hard[0].severity, 'error');
+
+  // 正好 1.0s 达到下限 → 不报
+  assert.deepEqual(dlKinds([cue(0, 1.0, 'そう')]), []);
+});
+
+test('dlsite 超时：10.5s standard 报 ghost、dlsite 通过；12.5s 报 ghost 且标明 DLsite 上限', () => {
+  assert.deepEqual(kinds(timelineQaIssues([cue(0, 10.5, 'ゆっくり')])), ['ghost']);
+  assert.deepEqual(dlKinds([cue(0, 10.5, 'ゆっくり')]), []);
+  assert.deepEqual(dlKinds([cue(0, 12.0, 'ゆっくり')]), []);
+
+  const ghost = timelineQaIssues([cue(0, 12.5, 'ゆっくり')], DL);
+  assert.deepEqual(kinds(ghost), ['ghost']);
+  assert.equal(ghost[0].severity, 'warn');
+  assert.match(ghost[0].detail, /超过 12s（DLsite 规范上限）/);
+});
+
+test('dlsite 多人对白 - 换行豁免：每行都以 - / ー 空格 开头才豁免', () => {
+  assert.equal(isMultiSpeakerNewline('-私の名前は太郎\n-私は花子'), true);
+  assert.equal(isMultiSpeakerNewline('- 你好\n- 你好'), true);
+  assert.equal(isMultiSpeakerNewline('－甲\n—乙'), true);
+  assert.equal(isMultiSpeakerNewline('ー あ\nー い'), true);
+  assert.equal(isMultiSpeakerNewline('- 甲\n乙'), false);
+  assert.equal(isMultiSpeakerNewline('- 甲'), false);
+  assert.equal(isMultiSpeakerNewline('甲\n\n乙'), false);
+  assert.equal(isMultiSpeakerNewline(''), false);
+
+  // 多人对白换行在 dlsite 下豁免
+  assert.deepEqual(dlKinds([cue(0, 2, '- 甲\n- 乙')]), []);
+  assert.deepEqual(dlKinds([cue(0, 2, '-私の名前は太郎\n-私は花子')]), []);
+  // 译文轨同样豁免
+  assert.deepEqual(
+    dlKinds([cue(0, 2, 'あいう')], { translations: ['- 甲\n- 乙'], targetLang: 'zh-Hans' }),
+    [],
+  );
+
+  // 普通两行仍报 newline，提示 DLsite 规则
+  const nl = timelineQaIssues([cue(0, 2, '甲\n乙')], DL);
+  assert.deepEqual(kinds(nl), ['newline']);
+  assert.match(nl[0].detail, /DLsite 规范原则禁止换行（仅多人同条对话以 "- " 开头时允许）/);
+  assert.equal(nl[0].fix, 'flatten');
+
+  // 原文豁免但译文普通两行 → 仍报译文换行
+  const trNl = timelineQaIssues([cue(0, 2, '- 甲\n- 乙')], {
+    preset: 'dlsite',
+    translations: ['甲\n乙'],
+    targetLang: 'zh-Hans',
+  });
+  assert.deepEqual(kinds(trNl), ['newline']);
+  assert.equal(trNl[0].track, 'target');
+
+  // 标准档不做多人对白豁免（隔离性）
+  assert.deepEqual(kinds(timelineQaIssues([cue(0, 2, '- 甲\n- 乙')])), ['newline']);
+});
+
+test('dlsite 字符合规：中文 / 日文常规全角标点零误报', () => {
+  assert.deepEqual(detectCharsetIssues('「你好……真的吗？——是的，没错！」'), []);
+  assert.deepEqual(detectCharsetIssues('「あ、い。」『う』（え）【お】《か》……——・～ー？'), []);
+  assert.deepEqual(dlKinds([cue(0, 2, '「你好……真的吗？——是的，没错！」')]), []);
+  assert.deepEqual(dlKinds([cue(0, 3, '「あ、い。」『う』（え）【お】《か》……——・～ー？')]), []);
+  assert.deepEqual(
+    dlKinds([cue(0, 2, 'あいう')], {
+      translations: ['你好，世界！……（真的）？'],
+      targetLang: 'zh-Hans',
+    }),
+    [],
+  );
+  // 中文行里的弯引号不按「英文行」误报
+  assert.deepEqual(detectCharsetIssues('“你好”'), []);
+});
+
+test('dlsite 字符合规：命中乱码 / 控制符 / 残留标签 / 署名 / 英文弯引号，并给出净化结果', () => {
+  const codes = (text, lang) => detectCharsetIssues(text, lang).map((f) => f.code);
+
+  assert.deepEqual(codes('你好\uFFFD'), ['replacement']);
+  assert.deepEqual(codes('あ\u0007い'), ['control']);
+  assert.deepEqual(codes('{\\an8}あいう'), ['tag']);
+  assert.deepEqual(codes('<font color="red">x</font>'), ['tag']);
+  assert.deepEqual(codes('<i>text</i>'), ['tag']);
+  assert.deepEqual(codes('Translated by XX'), ['signature']);
+  assert.deepEqual(codes('译者：某某'), ['signature']);
+  assert.deepEqual(codes('翻訳：某人'), ['signature']);
+  assert.deepEqual(codes('Hello “world”', 'en'), ['en-punct']);
+  assert.deepEqual(codes('Hello，world', 'en'), ['en-punct']);
+  assert.deepEqual(codes('Hello, world', 'en'), []);
+  // 署名不可自动净化
+  assert.equal(detectCharsetIssues('Translated by XX')[0].fixable, false);
+
+  assert.equal(sanitizeCueText('Hello “world”', 'en'), 'Hello "world"');
+  assert.equal(sanitizeCueText('Hello ‘world’', 'en'), "Hello 'world'");
+  assert.equal(sanitizeCueText('Hello，world！', 'en'), 'Hello,world!');
+  assert.equal(sanitizeCueText('{\\an8}あいう', 'ja'), 'あいう');
+  assert.equal(sanitizeCueText('你好\uFFFD\u0007', 'zh'), '你好');
+  assert.equal(sanitizeCueText('<i>text</i>', 'en'), 'text');
+  assert.equal(sanitizeCueText('你好，世界！', 'zh-Hans'), '你好，世界！');
+  // 署名不静默删正文
+  assert.equal(sanitizeCueText('Translated by XX', 'en'), 'Translated by XX');
+
+  // 卡片命中 charset 并带一键净化动作
+  const hit = timelineQaIssues([cue(0, 2, '{\\an8}你好\uFFFD')], DL);
+  assert.deepEqual(kinds(hit), ['charset']);
+  assert.equal(hit[0].fix, 'sanitize');
+  assert.equal(hit[0].severity, 'warn');
+  assert.equal(hit[0].dismissible, true);
+  assert.match(hit[0].detail, /原文：.*残留样式标签/);
+
+  // 仅署名泄露：只提示人工删改，不给自动净化
+  const sig = timelineQaIssues([cue(0, 2, 'Translated by XX')], DL);
+  assert.deepEqual(kinds(sig), ['charset']);
+  assert.equal(sig[0].fix, null);
+  assert.match(sig[0].detail, /需人工删改/);
+
+  // 译文轨同样检查
+  const tr = timelineQaIssues([cue(0, 2, 'あいう')], {
+    preset: 'dlsite',
+    translations: ['Hello “world”'],
+    targetLang: 'en',
+  });
+  assert.deepEqual(kinds(tr), ['charset']);
+  assert.equal(tr[0].track, 'target');
+  assert.equal(tr[0].fix, 'sanitize');
+
+  // 标准档不启用字符合规（隔离性）
+  assert.deepEqual(kinds(timelineQaIssues([cue(0, 2, '{\\an8}你好\uFFFD')])), []);
+});
+
+test('dlsite 省略占位词：以下略 / 同上 / ditto 命中 omit，标准档不启用', () => {
+  assert.equal(detectOmissionPlaceholder('（以下略）'), true);
+  assert.equal(detectOmissionPlaceholder('同上'), true);
+  assert.equal(detectOmissionPlaceholder('略'), true);
+  assert.equal(detectOmissionPlaceholder('ditto'), true);
+  assert.equal(detectOmissionPlaceholder('Same as above'), true);
+  assert.equal(detectOmissionPlaceholder('你好（以下略）'), true);
+  assert.equal(detectOmissionPlaceholder('你好（同上）'), true);
+  assert.equal(detectOmissionPlaceholder('省略'), true);
+  assert.equal(detectOmissionPlaceholder('你好'), false);
+  assert.equal(detectOmissionPlaceholder('……'), false);
+  assert.equal(detectOmissionPlaceholder(''), false);
+
+  const hit = timelineQaIssues([cue(0, 2, '（以下略）')], DL);
+  assert.deepEqual(kinds(hit), ['omit']);
+  assert.equal(hit[0].severity, 'warn');
+  assert.equal(hit[0].dismissible, true);
+  assert.equal(hit[0].fix, null);
+  assert.match(hit[0].detail, /疑似省略占位词/);
+
+  const tr = timelineQaIssues([cue(0, 2, 'あいう')], {
+    preset: 'dlsite',
+    translations: ['同上'],
+    targetLang: 'zh-Hans',
+  });
+  assert.deepEqual(kinds(tr), ['omit']);
+  assert.equal(tr[0].track, 'target');
+
+  assert.deepEqual(kinds(timelineQaIssues([cue(0, 2, '（以下略）')])), []);
+
+  // counts 包含新类别
+  const counts = timelineQaCounts(timelineQaIssues([cue(0, 2, '（以下略）')], DL));
+  assert.equal(counts.omit, 1);
+  assert.equal(counts.charset, 0);
+});
+
+test('dlsite 间隙文案弱化帧率表述，碰撞仍为不可忽略 error', () => {
+  const gap = timelineQaIssues([cue(0, 2, 'あいう'), cue(2.04, 4, 'えお')], DL);
+  assert.deepEqual(kinds(gap), ['gap']);
+  assert.equal(gap[0].detail, '间隙仅 40ms · 建议贴齐为 0ms 无缝衔接');
+
+  const overlap = timelineQaIssues([cue(0, 2, 'あいう'), cue(1.5, 3.5, 'えお')], DL);
+  assert.deepEqual(kinds(overlap), ['overlap']);
+  assert.equal(overlap[0].severity, 'error');
+  assert.equal(overlap[0].dismissible, false);
+
+  // 标准档保持原帧率文案
+  const stdGap = timelineQaIssues([cue(0, 1, 'あいう'), cue(1.04, 2, 'えお')], { fps: 24 });
+  assert.match(stdGap[0].detail, /短于 2 帧（83ms）/);
+});
+
+test('planCharsetFix：一键净化只改命中行，原文译文同步，署名不静默删', () => {
+  const cues = [cue(0, 2, '{\\an8}你好\uFFFD'), cue(3, 5, '正常')];
+  const translations = ['Hello “world”', 'ok'];
+  const issues = timelineQaIssues(cues, {
+    preset: 'dlsite',
+    translations,
+    targetLang: 'en',
+  });
+  const issue = issues.find((it) => it.kind === 'charset');
+  assert.ok(issue);
+  assert.deepEqual(issue.indices, [0]);
+  assert.equal(issue.track, 'both');
+
+  const plan = planCharsetFix(issue, cues, { translations, targetLang: 'en' });
+  assert.deepEqual(plan, [
+    { index: 0, track: 'source', text: '你好' },
+    { index: 0, track: 'target', text: 'Hello "world"' },
+  ]);
+
+  // 仅署名泄露：没有可自动净化的变化
+  const sigCues = [cue(0, 2, 'Translated by XX')];
+  const sigIssue = timelineQaIssues(sigCues, DL).find((it) => it.kind === 'charset');
+  assert.ok(sigIssue);
+  assert.deepEqual(planCharsetFix(sigIssue, sigCues), []);
+
+  // 非 charset 问题返回空
+  const cpsIssue = timelineQaIssues([cue(0, 1, '一二三四五六七八九十十一十二十三')], DL)[0];
+  assert.notEqual(cpsIssue.kind, 'charset');
+  assert.deepEqual(planCharsetFix(cpsIssue, cues), []);
 });
