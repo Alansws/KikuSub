@@ -179,14 +179,15 @@
 
   .ec {
     appearance: none;
-    height: 30px;
+    height: 26px;
     display: flex;
     align-items: center;
     gap: 7px;
     padding: 0 var(--sp-2) 0 9px;
-    border: 1px solid var(--separator-soft);
-    border-radius: 8px;
-    background: var(--fill);
+    border: 1px solid var(--btn-line);
+    border-radius: var(--rad-control);
+    background: var(--raise);
+    box-shadow: var(--shadow-btn);
     color: var(--ink);
     font: inherit;
     cursor: default;
@@ -196,13 +197,12 @@
       box-shadow var(--dur) var(--ease);
   }
   .ec:hover {
-    border-color: var(--accent-line);
-    background: var(--accent-soft);
+    background: var(--raise-hover);
+    border-color: var(--btn-line-hover);
   }
   .ec.open {
-    border-color: var(--accent-ring);
-    background: var(--accent-soft);
-    box-shadow: 0 0 0 3px var(--accent-soft);
+    border-color: var(--accent-ui);
+    box-shadow: 0 0 0 2px var(--accent-soft);
   }
   .ec-dot,
   .ec-item-dot {
@@ -211,12 +211,10 @@
     border-radius: 50%;
     flex: 0 0 6px;
     background: var(--warn);
-    box-shadow: 0 0 0 2px var(--warn-soft);
   }
   .ec-dot.ready,
   .ec-item-dot.ready {
     background: var(--success);
-    box-shadow: 0 0 0 2px var(--success-soft);
   }
   .ec-name {
     font-size: 12.5px;

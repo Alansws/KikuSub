@@ -15,7 +15,7 @@
    */
   import Icon from '../Icon.svelte';
   import EngineSwitch from '../EngineSwitch.svelte';
-  import { Badge, MacButton, PopoverControl } from '../ui';
+  import { MacButton, PopoverControl } from '../ui';
   import PunctCleanPanel from '../PunctCleanPanel.svelte';
   import { openFillerPanel } from '../../lib/fillerClean.svelte';
   import { clearOriginalTrack, removeTranslationTrack } from '../../lib/trackRemoval.svelte';
@@ -78,14 +78,12 @@
       </MacButton>
     {/if}
 
-    <!--
-      监看画面状态：**纯只读徽标**（2026-12 §1.2 顶栏「原始画面」胶囊，方案 A）。
-      它描述的是核对台舞台正在放什么，属于页面上下文，所以跟着页头走；
-      「在访达中显示」在右侧「⋯」菜单里。
-    -->
+    <!-- 监看画面来源按钮：点击直达「监看画面 / 压制 480p 代理」面板。 -->
     {#if app.media}
       <span class="rh-sep" aria-hidden="true"></span>
-      <Badge
+      <MacButton
+        variant="secondary"
+        size="sm"
         class="proxy-state {proxyBusy
           ? 'busy'
           : app.media.proxy_ready
@@ -93,16 +91,9 @@
             : app.media.needs_proxy
               ? 'warn'
               : ''}"
-        tone={proxyBusy
-          ? 'info'
-          : app.media.proxy_ready
-            ? 'ok'
-            : app.media.needs_proxy
-              ? 'warn'
-              : 'neutral'}
-        title={proxyBusy
-          ? proxyHint
-          : `当前核对台正在播放：${monitorName}（在「⋯」菜单里可在访达中显示）`}
+        onclick={() => openMonitorPanel()}
+        ariaLabel="监看画面与代理设置"
+        title={proxyBusy ? '正在后台压制 480p 代理' : '切换监看画面或压制 480p 代理'}
       >
         <i class="ps-dot" aria-hidden="true"></i>
         {#if proxyBusy}
@@ -114,7 +105,7 @@
                前端不再自己拼「自选画面 / 监看代理」这套第二套词。 -->
           <span>{app.media.monitor_label || '原始画面'}</span>
         {/if}
-      </Badge>
+      </MacButton>
     {/if}
   </div>
 
@@ -128,7 +119,7 @@
         data-punct-trigger
         ariaExpanded={punctPanel.open}
         onclick={() => (punctPanel.open ? closePunctPanel() : openPunctPanel())}
-        title="清理整轨里多余的标点（可只清原文 / 只清译文 / 两轨一起；译文的句中语义标点保留，只清行尾与重复；条数与时间轴不变；⌘⇧L）"
+        title="清理多余标点（⌘⇧L）"
         ariaLabel="清理标点"
       >
         <Icon name="punct" size={12} /><span class="act-label">清理标点</span>
@@ -156,7 +147,7 @@
           class="more {isMoreOpen ? 'on' : ''}"
           ariaLabel="更多"
           ariaExpanded={isMoreOpen}
-          title="更多：代理 / 原文轨 / 译文轨"
+          title="更多：语气词 / 导入字幕 / 删除轨道"
           onclick={toggle}
           >⋯</MacButton
         >
@@ -172,28 +163,11 @@
               openFillerPanel();
             }}
             disabled={jobBusy || !app.cues.length}
-            title="清理句首的「あっ」「あー」「んっ」（先看命中再决定删；只改文字，时间码不动；⌘⇧J）"
+            title="批量筛查并清理句首语气词（⌘⇧J）"
           >
             <Icon name="filler" size={12} />
             <span class="mi-label">清理句首语气词</span>
             <span class="mi-sub">⌘⇧J</span>
-          </button>
-
-          <div class="mi-sep" role="separator"></div>
-
-          <button
-            class="menu-item"
-            role="menuitem"
-            onclick={() => {
-              moreOpen = false;
-              openMonitorPanel();
-            }}
-            disabled={!app.media}
-            title="选择核对台画面上放什么：原片 / 480p 代理 / 自选视频 / 封面图（只记路径，不改原文件）"
-          >
-            <Icon name="film" size={12} />
-            <span class="mi-label">监看画面</span>
-            <span class="mi-sub">{app.media?.monitor_label || '原始画面'}</span>
           </button>
 
           <div class="mi-sep" role="separator"></div>
@@ -213,7 +187,7 @@
               void importSubtitleFromExport();
             }}
             disabled={jobBusy}
-            title="导入 .srt / .vtt / .ass 字幕作为核对基线；双语字幕会自动拆分为原文 + 译文双轨（⌘Z 可撤回）"
+            title="导入字幕基线，自动拆分双语（可 ⌘Z）"
           >
             <Icon name="doc" size={12} />
             <span class="mi-label">导入字幕（支持双语）</span>
@@ -227,7 +201,7 @@
             role="menuitem"
             onclick={deleteOriginal}
             disabled={jobBusy || !app.cues.length}
-            title="删除全部原文字幕与时间轴；所有译文轨会一起清空，⌘Z 可撤回"
+            title="清空原文与全部译文轨（可 ⌘Z）"
           >
             <Icon name="trash" size={12} />
             <span class="mi-label">删除原文字幕</span>
@@ -238,7 +212,7 @@
             role="menuitem"
             onclick={deleteTranslation}
             disabled={jobBusy || !hasTranslation}
-            title="只删除当前语种的译文轨，原文与时间轴保留"
+            title="仅清空当前语种译文轨"
           >
             <Icon name="trash" size={12} />
             <span class="mi-label">删除译文字幕</span>
@@ -248,13 +222,14 @@
       {/snippet}
     </PopoverControl>
 
-    <!-- 「导出」与「清理标点」共用同一套字重、文字色与 Hover（不带强调态）。 -->
+    <span class="rh-sep" aria-hidden="true"></span>
+
     <MacButton
-      variant="toolbar"
+      variant="secondary"
       size="sm"
-      class="top-act"
+      class="top-act export-act"
       onclick={() => setView('export')}
-      title="把当前时间轴导出为字幕或带字幕的成片"
+      title="前往导出字幕或压制成片"
       ariaLabel="导出"
     >
       <Icon name="export" size={12} /><span class="act-label">导出</span>
@@ -297,34 +272,42 @@
     flex: 0 0 1px;
   }
 
-  /* 监看画面状态：只读 Badge，与引擎胶囊同一行；无 hover、无 pointer。 */
+  /* 监看画面来源按钮：与引擎胶囊同一行，点击打开监看/代理面板。 */
   .review-head :global(.proxy-state) {
     flex: 0 0 auto;
-    height: 22px;
-    border-radius: 11px;
+    height: 26px;
+    border-radius: var(--rad-control);
     gap: 5px;
-    font-size: var(--fs-label);
+    font-size: var(--fs-sm);
+    padding: 0 var(--sp-2);
+    color: var(--ink);
   }
   .ps-dot {
-    width: 5px;
-    height: 5px;
-    flex: 0 0 5px;
+    width: 6px;
+    height: 6px;
+    flex: 0 0 6px;
     border-radius: 50%;
-    background: currentColor;
-    opacity: 0.55;
-  }
-  .review-head :global(.proxy-state.ready) {
-    color: var(--success);
+    background: var(--ink-3);
+    opacity: 1;
   }
   .review-head :global(.proxy-state.ready .ps-dot) {
-    opacity: 1;
+    background: var(--success);
   }
   .review-head :global(.proxy-state.warn) {
     color: var(--warn);
   }
+  .review-head :global(.proxy-state.warn .ps-dot) {
+    background: var(--warn);
+  }
   .review-head :global(.proxy-state.busy) {
     color: var(--accent-text);
     border-color: var(--accent-line);
+  }
+  .review-head :global(.proxy-state.busy .ps-dot) {
+    background: var(--accent-ui);
+  }
+  .review-head :global(.export-act) {
+    height: 26px;
   }
 
   .punct-wrap {
