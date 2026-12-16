@@ -186,6 +186,9 @@ test('旧 .switch 类已全站退役（app.css 与组件都必须为 0）', () =
  * 豁免靠**类名白名单**判定，加新白名单必须在同一行写理由。
  */
 const STRUCTURAL_CLASSES = [
+  'ins-scrim', // 紧凑检查器的透明关闭遮罩层（无可见图形，不是动作按钮；同 ModalSheet scrim 豁免）
+  'toast-act', // 右下角 Toast 内的行内文字动作链接（行内微操作，换 MacButton 会撑高提示条）
+  'toast-close', // 右下角 Toast 的 18px 关闭图标按钮（压在提示条行高内）
   'row-btn', // 核对表行内悬浮图标（18×19，热区靠伪元素，撑不开就压行高）
   'fg-step', // 疑难句筛选的上/下/清除微按钮（15×18）
   'fg-count', // 疑难句计数开关（18px，表头零增高约束）
