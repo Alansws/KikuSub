@@ -151,12 +151,11 @@ ${sleepHelper}
       await sleep(520);
       await seekToSecond(1.2);
 
-      // 展开「字体 / 字重 / 描边 / 位置」折叠区
-      const detail = document.querySelector('.detail-toggle');
-      if (detail && detail.getAttribute('aria-expanded') !== 'true') {
-        detail.click();
-        await sleep(360);
-      }
+      // 切到「样式」子页签（无需展开折叠）
+      const subtab = (label) =>
+        [...document.querySelectorAll('.exp-subtab')].find((b) => text(b).startsWith(label));
+      subtab('样式')?.click();
+      await sleep(360);
       // 首次定位时播放器可能还没就绪（第一帧还没解出来），这里再定位一次，
       // 保证后面读 live-caption 的字体变量时叠层真的在渲染。
       await seekToSecond(1.2);
@@ -210,12 +209,9 @@ ${sleepHelper}
       if (secondarySelect && pinned) await setSelect(secondarySelect, 'auto');
 
       if ('${state}' === 'monitor') {
-        // 折叠样式区，让截图聚焦画面上的双语叠字（副行独立字体）
-        const detail2 = document.querySelector('.detail-toggle');
-        if (detail2 && detail2.getAttribute('aria-expanded') === 'true') {
-          detail2.click();
-          await sleep(320);
-        }
+        // 切回「常规」子页签，让截图聚焦画面上的双语叠字（副行独立字体）
+        subtab('常规')?.click();
+        await sleep(320);
         document.querySelector('.inspector-body')?.scrollTo({ top: 0 });
         await seekToSecond(1.2);
       } else {

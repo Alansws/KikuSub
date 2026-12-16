@@ -276,7 +276,13 @@ const EVAL = String.raw`
         return { fontSize: cs.fontSize, color: cs.color, text: text(el) };
       })();
 
-      // 点大字号滑杆（字号 = 样式区第一根滑杆）
+      // 点大字号滑杆（切到「样式」子页签，字号 = 样式区第一根滑杆）
+      const subtab = (label) =>
+        [...document.querySelectorAll('.export-inspector .exp-subtab')].find((b) =>
+          text(b).startsWith(label),
+        );
+      subtab('样式')?.click();
+      await sleep(250);
       const styleSliders = [...document.querySelectorAll('.export-inspector input[type="range"]')];
       const sizeSlider = styleSliders.find((el) => el.getAttribute('aria-label') === '字幕字号');
       let captionAfter = null;
@@ -289,6 +295,8 @@ const EVAL = String.raw`
       }
 
       // 软字幕模式也必须叠字（D3：所有模式可看）
+      subtab('常规')?.click();
+      await sleep(200);
       buttonByText(document.querySelector('.export-inspector'), '软字幕')?.click();
       await sleep(700);
       const captionSoft = text(document.querySelector('.live-caption'));
@@ -376,9 +384,7 @@ const EVAL = String.raw`
       buttonByText(document.querySelector('.export-inspector'), 'ASS')?.click();
       await sleep(500);
       const assHasStyle = Boolean(
-        [...document.querySelectorAll('.inspector-body *')].find((el) =>
-          (el.textContent || '').includes('字幕样式'),
-        ),
+        document.querySelector('.inspector-body .style-stack .preset-grid'),
       );
       // 留在「导出字幕」页签收尾：截图直接记录单主按钮 + 双语选中态（W1 证据）。
 

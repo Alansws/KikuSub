@@ -222,15 +222,8 @@ const EVAL = String.raw`
     sidebar('导出')?.click();
     await waitFor(() => document.querySelector('.export-view'));
     await sleep(500);
-    // 「章节标记 / 随片字幕」在「高级设置」折叠区里（仅封装模式整块收起）：
-    // 先确保不是仅封装，再把折叠区展开，否则这两个开关根本不在 DOM 里。
-    if (!document.querySelector('.export-view .advanced-head')) {
-      buttonByText(document.querySelector('.export-view'), '软字幕')?.click();
-      await sleep(500);
-    }
-    const advHead = document.querySelector('.export-view .advanced-head');
-    if (advHead?.getAttribute('aria-expanded') === 'false') advHead.click();
-    await sleep(400);
+    // 「章节标记 / 随片字幕」已常驻于「常规」子页签首层（无需展开高级设置）。
+    await sleep(300);
     // 章节开关已从「label.chk + input」改成 InsetRow + ToggleSwitch（role=switch，
     // 状态在 aria-checked 上），数量写在行的 sublabel（「写入 N 段」）。
     const chapterSwitch = document.querySelector('[aria-label="写入章节标记"]');

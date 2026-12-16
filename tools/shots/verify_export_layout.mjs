@@ -315,8 +315,8 @@ check(
   { specWell: wide.specWell },
 );
 check(
-  'P3-5：右栏宽度 = 348px（与核对台对齐）',
-  wide.inspectorWidth === 348,
+  'P3-5：右栏宽度 = 368px（与核对台对齐）',
+  wide.inspectorWidth === 368,
   { inspectorWidth: wide.inspectorWidth },
 );
 check(

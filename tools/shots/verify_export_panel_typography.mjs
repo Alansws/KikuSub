@@ -56,14 +56,88 @@ const EVAL = String.raw`
     );
     navItem?.click();
     await sleep(1500);
-    // 等「字幕样式」分组（烧录模式才有）与画质读数回来
-    await waitFor(() => document.querySelector('.preset-grid'));
+    await waitFor(() => document.querySelector('.exp-subtab'));
     await sleep(900);
 
     const inspector = document.querySelector('.export-inspector');
     if (!inspector) return JSON.stringify({ error: '没有 .export-inspector' });
 
     const round = (n) => Math.round(n * 10) / 10;
+    const subtab = (label) =>
+      [...inspector.querySelectorAll('.exp-subtab')].find((el) =>
+        (el.textContent || '').trim().startsWith(label),
+      );
+
+    // 3) 技术读数必须在 .meta-pill 里（位于「常规」子页签画质 headerAction）
+    const rfNode = [...inspector.querySelectorAll('*')].find(
+      (el) => el.children.length === 0 && /≈ RF/.test(el.textContent || ''),
+    );
+    const rfInfo = rfNode
+      ? {
+          text: (rfNode.textContent || '').trim(),
+          inPill: Boolean(rfNode.closest('.meta-pill')),
+          cls: String(rfNode.className || ''),
+        }
+      : null;
+
+    const clipped = [];
+    const offCenter = [];
+    const overflows = [];
+    let totalButtons = 0;
+
+    const scanTab = () => {
+      const buttons = [...inspector.querySelectorAll('button')].filter(
+        (el) => el.offsetParent !== null || el.getClientRects().length > 0,
+      );
+      totalButtons += buttons.length;
+      for (const el of buttons) {
+        const label = (el.textContent || '').trim().slice(0, 18);
+        if (el.scrollWidth > el.clientWidth + 1) {
+          clipped.push({ label, cls: String(el.className).slice(0, 40), scrollWidth: el.scrollWidth, clientWidth: el.clientWidth });
+        }
+        const onlyText =
+          el.childNodes.length === 1 && el.firstChild.nodeType === Node.TEXT_NODE;
+        if (!onlyText || !label) continue;
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const textBox = range.getBoundingClientRect();
+        const box = el.getBoundingClientRect();
+        if (!textBox.width || !box.width) continue;
+        const dx = textBox.left + textBox.width / 2 - (box.left + box.width / 2);
+        const dy = textBox.top + textBox.height / 2 - (box.top + box.height / 2);
+        if (Math.abs(dx) > 1 || Math.abs(dy) > 2) {
+          offCenter.push({ label, dx: round(dx), dy: round(dy) });
+        }
+      }
+      for (const el of inspector.querySelectorAll('*')) {
+        if (!(el instanceof HTMLElement)) continue;
+        if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0) {
+          const style = getComputedStyle(el);
+          if (style.overflowX === 'auto' || style.overflowX === 'scroll') continue;
+          if (style.textOverflow === 'ellipsis' && style.overflowX === 'hidden') continue;
+          overflows.push({
+            tag: el.tagName.toLowerCase(),
+            cls: String(el.className).slice(0, 40),
+            scrollWidth: el.scrollWidth,
+            clientWidth: el.clientWidth,
+          });
+        }
+      }
+    };
+
+    // 扫描「常规」
+    scanTab();
+
+    // 切到「编码」扫描无横向溢出
+    subtab('编码')?.click();
+    await sleep(300);
+    scanTab();
+
+    // 切到「样式」等待 .preset-grid，测 R1 预设网格 + R3 hex + 按钮 + 溢出
+    subtab('样式')?.click();
+    await waitFor(() => document.querySelector('.preset-grid'));
+    await sleep(300);
+    scanTab();
 
     // 1) 预设网格 vs 分组标题 vs 卡片
     const grid = document.querySelector('.preset-grid');
@@ -98,45 +172,6 @@ const EVAL = String.raw`
         }
       : null;
 
-    // 2) 按钮裁切 + 文字居中
-    const clipped = [];
-    const offCenter = [];
-    const buttons = [...inspector.querySelectorAll('button')].filter(
-      (el) => el.offsetParent !== null || el.getClientRects().length > 0,
-    );
-    for (const el of buttons) {
-      const label = (el.textContent || '').trim().slice(0, 18);
-      if (el.scrollWidth > el.clientWidth + 1) {
-        clipped.push({ label, cls: String(el.className).slice(0, 40), scrollWidth: el.scrollWidth, clientWidth: el.clientWidth });
-      }
-      // 只测「单个文本节点」的按钮：图标按钮、多子元素按钮不适用居中口径
-      const onlyText =
-        el.childNodes.length === 1 && el.firstChild.nodeType === Node.TEXT_NODE;
-      if (!onlyText || !label) continue;
-      const range = document.createRange();
-      range.selectNodeContents(el);
-      const textBox = range.getBoundingClientRect();
-      const box = el.getBoundingClientRect();
-      if (!textBox.width || !box.width) continue;
-      const dx = textBox.left + textBox.width / 2 - (box.left + box.width / 2);
-      const dy = textBox.top + textBox.height / 2 - (box.top + box.height / 2);
-      if (Math.abs(dx) > 1 || Math.abs(dy) > 2) {
-        offCenter.push({ label, dx: round(dx), dy: round(dy) });
-      }
-    }
-
-    // 3) 技术读数必须在 .meta-pill 里
-    const rfNode = [...inspector.querySelectorAll('*')].find(
-      (el) => el.children.length === 0 && /≈ RF/.test(el.textContent || ''),
-    );
-    const rfInfo = rfNode
-      ? {
-          text: (rfNode.textContent || '').trim(),
-          inPill: Boolean(rfNode.closest('.meta-pill')),
-          cls: String(rfNode.className || ''),
-        }
-      : null;
-
     // 4) hex 有容器（有底色）
     const hexes = [...inspector.querySelectorAll('.color-hex')].map((el) => {
       const bg = getComputedStyle(el).backgroundColor;
@@ -147,25 +182,6 @@ const EVAL = String.raw`
       };
     });
 
-    // 5) 348px 面板内没有横向溢出（按钮的 scrollWidth 检查在上面，这里扫所有元素）
-    const overflows = [];
-    for (const el of inspector.querySelectorAll('*')) {
-      if (!(el instanceof HTMLElement)) continue;
-      if (el.scrollWidth > el.clientWidth + 1 && el.clientWidth > 0) {
-        const style = getComputedStyle(el);
-        // 有意为之的横向滚动容器（波形 / 表格）不算
-        if (style.overflowX === 'auto' || style.overflowX === 'scroll') continue;
-        // 有意为之的省略号截断（输出目录、文件名）不算：scrollWidth 天然大于 clientWidth
-        if (style.textOverflow === 'ellipsis' && style.overflowX === 'hidden') continue;
-        overflows.push({
-          tag: el.tagName.toLowerCase(),
-          cls: String(el.className).slice(0, 40),
-          scrollWidth: el.scrollWidth,
-          clientWidth: el.clientWidth,
-        });
-      }
-    }
-
     // 断言都取完了：把「字幕样式」滚进视野，截图里能看到这轮改的那几块
     grid?.scrollIntoView({ block: 'center' });
     await sleep(400);
@@ -173,19 +189,13 @@ const EVAL = String.raw`
     return JSON.stringify({
       inspectorWidth: Math.round(inspector.getBoundingClientRect().width),
       gridInfo,
-      buttonCount: buttons.length,
+      buttonCount: totalButtons,
       clipped,
       offCenter,
       rfInfo,
       hexes,
       overflows: overflows.slice(0, 8),
       overflowCount: overflows.length,
-      advancedHeadPad: (() => {
-        const el = document.querySelector('.advanced-head');
-        if (!el) return null;
-        const s = getComputedStyle(el);
-        return { paddingLeft: s.paddingLeft, paddingRight: s.paddingRight, color: getComputedStyle(el).color };
-      })(),
     });
   })()
 `;
@@ -263,7 +273,7 @@ if (r.error) {
 }
 
 const g = r.gridInfo;
-check('导出右栏宽度 = 348px', r.inspectorWidth === 348, { w: r.inspectorWidth });
+check('导出右栏宽度 = 368px', r.inspectorWidth === 368, { w: r.inspectorWidth });
 check('六个字幕预设都在', g && g.presetCount === 6, g);
 
 check(
@@ -301,14 +311,7 @@ check(
   r.hexes.length >= 2 && r.hexes.every((h) => !h.transparent),
   r.hexes,
 );
-check(
-  'R1：高级设置折叠头左右内边距 16px',
-  r.advancedHeadPad &&
-    r.advancedHeadPad.paddingLeft === '16px' &&
-    r.advancedHeadPad.paddingRight === '16px',
-  r.advancedHeadPad,
-);
-check('348px 面板内没有横向溢出元素', r.overflowCount === 0, r.overflows);
+check('368px 面板内没有横向溢出元素', r.overflowCount === 0, r.overflows);
 
 console.log(`\n截图：${SHOT}`);
 if (failures) {

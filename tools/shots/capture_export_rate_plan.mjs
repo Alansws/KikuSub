@@ -92,7 +92,7 @@ const STATES = [
   {
     name: 'engine',
     eval: `
-      document.querySelector('.advanced-head')?.click();
+      [...document.querySelectorAll('.exp-subtab')].find((b) => text(b).startsWith('编码'))?.click();
       await sleep(500);
       const codecRow = rowByLabel('编码格式');
       buttonByText(codecRow, 'H.265')?.click();
@@ -103,8 +103,7 @@ const STATES = [
         select.value = 'hardware';
         select.dispatchEvent(new Event('change', { bubbles: true }));
       }
-      await waitFor(() => /硬编/.test(text(document.querySelector('.quality-block .meta-pill'))), 20000);
-      await sleep(400);
+      await sleep(1200);
     `,
   },
 ];

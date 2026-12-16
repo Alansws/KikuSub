@@ -81,14 +81,20 @@ const EVAL = String.raw`
         ),
       ).size;
       result.slider = document.querySelector('.quality-block .slider')?.value ?? null;
-      const nativeEl = document.querySelector('.quality-block .meta-pill');
+      const nativeEl = document.querySelector('.inspector-body .meta-pill');
       result.native = text(nativeEl) + ' ' + (nativeEl ? nativeEl.getAttribute('title') || '' : '');
       result.specQuality = text(document.querySelector('.stage-status'));
 
-      // ---- 2. 字幕配色在首层可见 ----
+      // ---- 2. 字幕配色在「样式」子页签直接可见 ----
+      const subtab = (label) =>
+        [...document.querySelectorAll('.exp-subtab')].find((b) => text(b).startsWith(label));
+      subtab('样式')?.click();
+      await sleep(220);
       const colors = [...document.querySelectorAll('.inspector-body input[type="color"]')];
       result.colorCount = colors.length;
       result.colorVisible = colors.filter((el) => el.getBoundingClientRect().height > 0).length;
+      subtab('常规')?.click();
+      await sleep(220);
 
       // ---- 3. 拖画质到 90，任务条与等效刻度都要跟上 ----
       const slider = document.querySelector('.quality-block .slider');
@@ -96,7 +102,7 @@ const EVAL = String.raw`
       slider.dispatchEvent(new Event('input', { bubbles: true }));
       await sleep(1200);
       result.sliderAfter = document.querySelector('.quality-block .slider')?.value ?? null;
-      const nativeAfterEl = document.querySelector('.quality-block .meta-pill');
+      const nativeAfterEl = document.querySelector('.inspector-body .meta-pill');
       result.nativeAfter = text(nativeAfterEl) + ' ' + (nativeAfterEl ? nativeAfterEl.getAttribute('title') || '' : '');
       result.specAfter = text(document.querySelector('.stage-status'));
 
@@ -109,7 +115,7 @@ const EVAL = String.raw`
         }, 40000)) || rowValue('体积');
 
       // ---- 5. 切码率优先 → 填 8000 → 规格卡变 Mbps ----
-      buttonByText(rateRow, '码率优先')?.click();
+      buttonByText(rowByLabel('码控'), '码率优先')?.click();
       await sleep(700);
       const input = document.querySelector('.inspector-body .bitrate');
       result.bitrateInput = Boolean(input);
@@ -123,9 +129,9 @@ const EVAL = String.raw`
       }
 
       // ---- 6. 切回画质优先，状态是连续的（不是重置）----
-      buttonByText(rateRow, '画质优先')?.click();
+      buttonByText(rowByLabel('码控'), '画质优先')?.click();
       await sleep(700);
-      const backEl = document.querySelector('.quality-block .meta-pill');
+      const backEl = document.querySelector('.inspector-body .meta-pill');
       result.backToQuality = text(backEl) + ' ' + (backEl ? backEl.getAttribute('title') || '' : '');
       return { ok: true, ...result };
     } catch (err) {
