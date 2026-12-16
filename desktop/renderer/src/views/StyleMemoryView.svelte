@@ -23,6 +23,7 @@
     InsetGroup,
     MacButton,
     ModalSheet,
+    PopoverControl,
     SegmentedControl,
     SelectControl,
     type SegmentOption,
@@ -36,6 +37,7 @@
     copySelectedExamples,
     copyStyleEntry,
     copyVisibleExamples,
+    createProfileAndTransfer,
     createStyleProfile,
     deleteSelectedExamples,
     deleteStyleEntry,
@@ -67,6 +69,7 @@
     styleMemory,
     submitStyleQuick,
     toggleStylePinned,
+    transferExamples,
     visibleStyleExamples,
   } from '../lib/styleMemory.svelte';
   import { nearDuplicates, selectAllState, siblingCount, STYLE_FILTER_LABELS, STYLE_SORT_LABELS, type StyleFilterKey, type StyleSortKey } from '../lib/styleList';
@@ -88,6 +91,16 @@
   let quickJpEl = $state<HTMLTextAreaElement | null>(null);
   /** 按来源影片筛（实测 52 条里 TRACK1 22 条、GVH-710 3 条）：`''` = 不筛。 */
   let sourceFilter = $state('');
+  /** 批量条「移到 / 复制」弹层。 */
+  let bulkMoveOpen = $state(false);
+  let transferMode = $state<'move' | 'copy'>('move');
+  let bulkNewGroup = $state('');
+  let bulkCreating = $state(false);
+  /** 行内快捷「移到 / 复制」弹层（当前打开的那一行 id；空串 = 都关着）。 */
+  let rowMoveId = $state('');
+  let rowTransferMode = $state<'move' | 'copy'>('move');
+  let rowNewGroup = $state('');
+  let rowCreating = $state(false);
 
   const allActive = $derived(activeExamples());
   /** 录入卡默认折叠；有草稿（或用户点开）才展开。 */
@@ -144,12 +157,67 @@
     nearDuplicates(allActive, { jp: styleMemory.quick.jp, good_zh: styleMemory.quick.good_zh }),
   );
   const editDuplicates = $derived(
-    nearDuplicates(allActive, {
-      jp: styleMemory.edit.jp,
-      good_zh: styleMemory.edit.good_zh,
-      id: styleMemory.edit.id,
-    }),
+    nearDuplicates(
+      styleMemory.examples.filter(
+        (row) => row.profile === (styleMemory.edit.profile || 'default'),
+      ),
+      {
+        jp: styleMemory.edit.jp,
+        good_zh: styleMemory.edit.good_zh,
+        id: styleMemory.edit.id,
+      },
+    ),
   );
+  const otherProfiles = $derived(profiles.filter((row) => row.id !== styleMemory.active));
+  const transferOptions = [
+    { value: 'move', label: '移动（原组移除）' },
+    { value: 'copy', label: '复制（原组保留）' },
+  ];
+
+  /** 整行点击勾选（避开按钮 / 输入框 / 勾选框 / 行内操作区 / 划选文字）。 */
+  function onRowClick(e: MouseEvent, id: string): void {
+    const target = e.target as HTMLElement | null;
+    if (
+      target?.closest(
+        'button, input, textarea, select, a, label, [role="checkbox"], .acts',
+      )
+    ) {
+      return;
+    }
+    if (window.getSelection()?.toString().trim()) return;
+    if (e.shiftKey) selectStyleRange(id);
+    else toggleStyleSelect(id);
+  }
+
+  async function submitBulkNewGroup(close: () => void): Promise<void> {
+    const name = bulkNewGroup.trim();
+    if (bulkCreating || !name) return;
+    bulkCreating = true;
+    try {
+      const ok = await createProfileAndTransfer([...styleMemory.selectedIds], name, transferMode);
+      if (ok) {
+        bulkNewGroup = '';
+        close();
+      }
+    } finally {
+      bulkCreating = false;
+    }
+  }
+
+  async function submitRowNewGroup(rowId: string, close: () => void): Promise<void> {
+    const name = rowNewGroup.trim();
+    if (rowCreating || !name) return;
+    rowCreating = true;
+    try {
+      const ok = await createProfileAndTransfer([rowId], name, rowTransferMode);
+      if (ok) {
+        rowNewGroup = '';
+        close();
+      }
+    } finally {
+      rowCreating = false;
+    }
+  }
 
   onMount(() => {
     void loadStyleMemory(true);
@@ -261,7 +329,17 @@
   }
 </script>
 
-<svelte:window onclick={() => (moreOpen = false)} />
+<svelte:window
+  onclick={() => (moreOpen = false)}
+  onkeydown={(e) => {
+    if (e.key !== 'Escape') return;
+    if (!styleMemory.selectedIds.length) return;
+    if (styleMemory.editOpen || styleMemory.importOpen || newProfileOpen) return;
+    const el = e.target as HTMLElement | null;
+    if (el?.closest('input, textarea, select, [contenteditable="true"]')) return;
+    clearStyleSelect();
+  }}
+/>
 
 <main class="sty-page" class:has-bulk={styleMemory.selectedIds.length > 0} data-sty-page>
   <header class="sty-head">
@@ -645,18 +723,79 @@
       >
         取消置顶
       </MacButton>
-      <SelectControl
-        class="sort-select"
-        selectClass="sty-move"
-        value={styleMemory.active}
-        ariaLabel="移到哪个分组"
-        data-sty-bulk-target
-        onchange={(e) => void moveSelectedExamples(e.currentTarget.value)}
+      <PopoverControl
+        bind:open={bulkMoveOpen}
+        align="right"
+        width={264}
+        ariaLabel="移动或复制到分组"
+        panelClass="sty-move-pop"
       >
-        {#each profiles as profile (profile.id)}
-          <option value={profile.id}>移到「{profile.name}」</option>
-        {/each}
-      </SelectControl>
+        {#snippet trigger({ toggle })}
+          <MacButton
+            size="sm"
+            variant="secondary"
+            data-sty-bulk-move-trigger
+            data-sty-bulk-target
+            onclick={toggle}
+          >
+            <Icon name="folder" size={12} />
+            移到 / 复制
+            <Icon name="chevron-down" size={10} />
+          </MacButton>
+        {/snippet}
+        {#snippet children({ close })}
+          <div class="move-panel" data-sty-transfer-mode>
+            <SegmentedControl
+              size="sm"
+              value={transferMode}
+              options={transferOptions}
+              ariaLabel="转移方式"
+              onchange={(v) => (transferMode = v as 'move' | 'copy')}
+            />
+            <div class="move-list">
+              {#each otherProfiles as profile (profile.id)}
+                <button
+                  type="button"
+                  class="move-opt"
+                  data-sty-move-option={profile.id}
+                  onclick={() => {
+                    void moveSelectedExamples(profile.id, transferMode);
+                    close();
+                  }}
+                >
+                  <Icon name="folder" size={12} />
+                  <span>{profile.name}</span>
+                </button>
+              {:else}
+                <p class="move-empty">还没有其他分组，在下方新建即可</p>
+              {/each}
+            </div>
+            <div class="move-new">
+              <input
+                class="move-new-input"
+                data-sty-move-new-input
+                bind:value={bulkNewGroup}
+                placeholder="新分组名（回车即执行）"
+                onkeydown={(e) => {
+                  if (e.key === 'Enter' && !e.isComposing) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    void submitBulkNewGroup(close);
+                  }
+                }}
+              />
+              <MacButton
+                size="sm"
+                variant="secondary"
+                disabled={bulkCreating || !bulkNewGroup.trim()}
+                onclick={() => void submitBulkNewGroup(close)}
+              >
+                创建
+              </MacButton>
+            </div>
+          </div>
+        {/snippet}
+      </PopoverControl>
       <MacButton
         size="sm"
         variant="destructive"
@@ -709,6 +848,7 @@
             class:selected={styleMemory.selectedIds.includes(row.id)}
             data-sty-row={row.id}
             role="listitem"
+            onclick={(e) => onRowClick(e, row.id)}
           >
             <label class="row-check" title="勾选后可批量复制 / 置顶 / 移动 / 删除（⇧ 点击连选）">
               <CheckBox
@@ -749,6 +889,85 @@
               >
                 <Icon name="pencil" size={13} />
               </button>
+              <PopoverControl
+                open={rowMoveId === row.id}
+                align="right"
+                width={252}
+                ariaLabel="移动或复制到其他分组"
+                panelClass="sty-move-pop"
+                onclose={() => {
+                  if (rowMoveId === row.id) rowMoveId = '';
+                }}
+              >
+                {#snippet trigger()}
+                  <button
+                    type="button"
+                    class="mini"
+                    data-sty-row-move={row.id}
+                    title="移动或复制到其他分组"
+                    aria-label="移动或复制到其他分组"
+                    onclick={() => {
+                      rowTransferMode = 'move';
+                      rowNewGroup = '';
+                      rowMoveId = rowMoveId === row.id ? '' : row.id;
+                    }}
+                  >
+                    <Icon name="folder" size={13} />
+                  </button>
+                {/snippet}
+                {#snippet children({ close })}
+                  <div class="move-panel">
+                    <SegmentedControl
+                      size="sm"
+                      value={rowTransferMode}
+                      options={transferOptions}
+                      ariaLabel="转移方式"
+                      onchange={(v) => (rowTransferMode = v as 'move' | 'copy')}
+                    />
+                    <div class="move-list">
+                      {#each otherProfiles as profile (profile.id)}
+                        <button
+                          type="button"
+                          class="move-opt"
+                          data-sty-row-move-option={profile.id}
+                          onclick={() => {
+                            void transferExamples([row.id], profile.id, rowTransferMode);
+                            close();
+                          }}
+                        >
+                          <Icon name="folder" size={12} />
+                          <span>{profile.name}</span>
+                        </button>
+                      {:else}
+                        <p class="move-empty">还没有其他分组，在下方新建即可</p>
+                      {/each}
+                    </div>
+                    <div class="move-new">
+                      <input
+                        class="move-new-input"
+                        data-sty-row-move-new
+                        bind:value={rowNewGroup}
+                        placeholder="新分组名（回车即执行）"
+                        onkeydown={(e) => {
+                          if (e.key === 'Enter' && !e.isComposing) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            void submitRowNewGroup(row.id, close);
+                          }
+                        }}
+                      />
+                      <MacButton
+                        size="sm"
+                        variant="secondary"
+                        disabled={rowCreating || !rowNewGroup.trim()}
+                        onclick={() => void submitRowNewGroup(row.id, close)}
+                      >
+                        创建
+                      </MacButton>
+                    </div>
+                  </div>
+                {/snippet}
+              </PopoverControl>
               <button
                 type="button"
                 class="mini"
@@ -898,6 +1117,22 @@
         <input class="in" bind:value={styleMemory.edit.terms} placeholder="我慢汁, 立ってる" />
       </label>
     </div>
+    <label class="f">
+      <span class="lb">所属分组</span>
+      <SelectControl
+        class="sort-select"
+        selectClass="edit-profile"
+        size="md"
+        value={styleMemory.edit.profile || 'default'}
+        ariaLabel="所属分组"
+        data-sty-edit-profile
+        onchange={(e) => (styleMemory.edit.profile = e.currentTarget.value)}
+      >
+        {#each profiles as profile (profile.id)}
+          <option value={profile.id}>{profile.name}</option>
+        {/each}
+      </SelectControl>
+    </label>
     <label class="check">
       <CheckBox bind:checked={styleMemory.edit.pinned} ariaLabel="置顶这条样本" />
       置顶为黄金示范（每批固定带入，稳定全片语感）
@@ -1345,7 +1580,7 @@
   .row {
     display: grid;
     /* 2026-12-13：最左多一列 22px 勾选框（批量迁移用），其余列宽不变。 */
-    grid-template-columns: 22px minmax(180px, 1.1fr) minmax(160px, 1fr) minmax(200px, 1.3fr) 92px;
+    grid-template-columns: 22px minmax(180px, 1.1fr) minmax(160px, 1fr) minmax(200px, 1.3fr) 116px;
     gap: var(--sp-3);
     align-items: start;
     padding: var(--sp-2) var(--sp-3);
@@ -1359,6 +1594,7 @@
   }
   .row {
     position: relative;
+    cursor: default;
     border-bottom: 0.5px solid var(--line-2);
     transition: background var(--dur-fast) var(--ease);
   }
@@ -1690,6 +1926,64 @@
   .bulk-bar > span {
     flex: 0 1 auto;
     margin-right: var(--sp-1);
+  }
+  .move-panel {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+  .move-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-height: 220px;
+    overflow-y: auto;
+  }
+  .move-opt {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    font-size: var(--fs-sm);
+    color: var(--ink-2);
+    text-align: left;
+    padding: 6px var(--sp-2);
+    border-radius: var(--rad-control);
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    cursor: default;
+  }
+  .move-opt:hover {
+    background: var(--fill);
+    color: var(--ink);
+  }
+  .move-empty {
+    margin: 0;
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+  }
+  .move-new {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  .move-new-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 26px;
+    padding: 0 var(--sp-2);
+    border-radius: var(--rad-control);
+    border: 1px solid var(--well-line);
+    background: var(--input-bg);
+    font: inherit;
+    font-size: var(--fs-sm);
+    color: var(--ink);
+    outline: none;
+  }
+  .move-new-input:focus {
+    border-color: var(--accent-ui);
+    box-shadow: 0 0 0 3px var(--accent-soft);
   }
   .sty-page.has-bulk .list-scroll {
     padding-bottom: 56px;

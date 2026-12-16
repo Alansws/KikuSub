@@ -304,11 +304,17 @@ export async function loadStyleMemory(force = false): Promise<void> {
   if (styleMemory.loaded && !force) return;
   styleMemory.loading = true;
   try {
+    const wasLoaded = styleMemory.loaded;
+    const previousActive = styleMemory.active;
     const data = await api.styleMemory();
     styleMemory.profiles = data.profiles;
     styleMemory.examples = data.examples;
     styleMemory.term_prefs = data.term_prefs;
-    styleMemory.active = data.active_profile || 'default';
+    if (!wasLoaded) {
+      styleMemory.active = data.active_profile || 'default';
+    } else if (!data.profiles.some((row) => row.id === previousActive)) {
+      styleMemory.active = data.active_profile || 'default';
+    }
     styleMemory.stats = data.stats;
     styleMemory.history = data.history ?? styleMemory.history;
     styleMemory.loaded = true;
@@ -321,10 +327,13 @@ export async function loadStyleMemory(force = false): Promise<void> {
 
 export function setActiveStyleProfile(id: string): void {
   if (!id) return;
+  const changed = styleMemory.active !== id;
   styleMemory.active = id;
   // 选中集合是按「上一个分组的可见列表」勾出来的：切组后必须清空，
   // 否则批量删除 / 移动会作用到已经看不见的样本上（T2/T4）。
   styleMemory.selectedIds = [];
+  styleMemory.lastSelectedId = '';
+  if (changed) void api.setActiveStyleProfile(id).catch(() => {});
 }
 
 function toCard(draft: StyleDraft): Partial<StyleExample> {
@@ -500,26 +509,49 @@ export async function toggleStylePinned(example: StyleExample): Promise<void> {
  */
 let profileSaving = false;
 
-export async function createStyleProfile(name: string): Promise<boolean> {
+async function createStyleProfileItem(
+  name: string,
+  activate = true,
+): Promise<StyleProfile | null> {
   const value = String(name || '').trim();
-  if (!value) return false;
-  if (profileSaving) return false;
+  if (!value) return null;
+  if (profileSaving) return null;
   profileSaving = true;
   try {
-    const data = await api.saveStyleProfile({ name: value });
+    const data = await api.saveStyleProfile({ name: value, activate });
     styleMemory.profiles = data.profiles;
     styleMemory.stats = data.stats;
+    if (data.history) styleMemory.history = data.history;
     // 以服务端回传的那一条为准：同名分组被幂等复用时它不在末尾，
     // 老实现取 `profiles[length - 1]` 会把 active 指到一个不是刚建的分组上。
-    const created = data.profile ?? data.profiles[data.profiles.length - 1];
-    if (created) styleMemory.active = created.id;
-    return true;
+    const created = data.profile ?? data.profiles[data.profiles.length - 1] ?? null;
+    if (created && activate) {
+      styleMemory.active = data.active_profile || created.id;
+      styleMemory.selectedIds = [];
+      styleMemory.lastSelectedId = '';
+    }
+    return created;
   } catch (err) {
     toast((err as Error).message, 'error');
-    return false;
+    return null;
   } finally {
     profileSaving = false;
   }
+}
+
+export async function createStyleProfile(name: string): Promise<boolean> {
+  const created = await createStyleProfileItem(name, true);
+  return Boolean(created);
+}
+
+/** 单句收录弹窗行内 `+ 新建分组`：新建后立即成为本次与后续单句收录的目标分组。 */
+export async function createCaptureProfile(name: string): Promise<boolean> {
+  const created = await createStyleProfileItem(name, true);
+  if (!created) return false;
+  styleMemory.capture.profile = created.id;
+  styleMemory.active = created.id;
+  toast(`已新建分组「${created.name}」，本次与后续单句收录将默认进这里`);
+  return true;
 }
 
 export async function removeStyleProfile(id: string): Promise<void> {
@@ -620,7 +652,7 @@ export function openStyleCapture(index = play.selected): void {
   const current = String(translationAt(index) || '').trim().slice(0, 240);
   const withDiff = Boolean(ai) && ai !== current;
   styleMemory.capture = {
-    ...emptyDraft(styleMemory.active),
+    ...emptyDraft(styleMemory.active || 'default'),
     jp,
     bad_zh: withDiff ? ai : current,
     good_zh: withDiff ? current : '',
@@ -629,6 +661,15 @@ export function openStyleCapture(index = play.selected): void {
   // 情形 1 三列已齐，不需要写回（当前译文就是理想译文）；情形 2 才需要。
   styleMemory.captureWriteBack = !withDiff;
   styleMemory.captureOpen = true;
+  if (!styleMemory.loaded) {
+    const before = styleMemory.active || 'default';
+    void loadStyleMemory().then(() => {
+      // 仅在用户尚未手动切换弹窗目标分组时，同步服务端持久化的 active_profile
+      if (styleMemory.captureOpen && styleMemory.capture.profile === before) {
+        styleMemory.capture.profile = styleMemory.active || 'default';
+      }
+    });
+  }
 }
 
 function cueIndexLabel(index: number): string {
@@ -654,7 +695,13 @@ export async function saveStyleCapture(): Promise<boolean> {
     }
   }
   styleMemory.captureOpen = false;
-  toast(saved.action === 'updated' ? '已更新已有样本' : '已记入风格库');
+  const target = saved.example.profile || styleMemory.capture.profile || 'default';
+  styleMemory.capture.profile = target;
+  // 之后在核对台连续单句添加都自动落在刚选 / 刚建的分组里
+  if (target !== styleMemory.active) setActiveStyleProfile(target);
+  if (saved.action === 'updated') toast('已更新已有样本');
+  else if (target === 'default') toast('已记入风格库');
+  else toast(`已记入「${profileNameOf(target)}」`);
   return true;
 }
 
@@ -1009,22 +1056,71 @@ function profileNameOf(id: string): string {
  * ? '通用默认' : profile`，而 `profile` 是 `pf_xxxx` 这样的 id——用户看到
  * 「已把 12 条移到「pf_1a2b3c4d」」，不知道移去了哪。
  */
-export async function moveSelectedExamples(profile: string): Promise<boolean> {
-  const ids = selectedIdList();
+export async function transferExamples(
+  ids: string[],
+  profile: string,
+  mode: 'move' | 'copy' = 'move',
+): Promise<boolean> {
   if (!ids.length) {
-    toast('先勾选要移动的样本', 'warn');
+    toast(mode === 'copy' ? '先勾选要复制的样本' : '先勾选要移动的样本', 'warn');
     return false;
   }
   try {
-    const data = await api.batchMoveStyle({ ids, profile });
-    styleMemory.selectedIds = [];
+    const data = await api.batchMoveStyle({ ids, profile, mode });
+    const chosen = new Set(ids);
+    if (styleMemory.selectedIds.some((id) => chosen.has(id))) {
+      styleMemory.selectedIds = styleMemory.selectedIds.filter((id) => !chosen.has(id));
+      if (!styleMemory.selectedIds.length) styleMemory.lastSelectedId = '';
+    }
     await loadStyleMemory(true);
-    toast(`已把 ${data.moved} 条移到「${profileNameOf(profile)}」`);
+    const name = profileNameOf(profile);
+    const skipped = data.skipped ?? 0;
+    if (mode === 'copy') {
+      const copied = data.copied ?? 0;
+      const skipNote = skipped > 0 ? `（${skipped} 条目标已有，已跳过）` : '';
+      if (copied > 0) toast(`已复制 ${copied} 条到「${name}」${skipNote}（原分组已保留）`);
+      else if (skipped > 0) toast(`「${name}」里都已有相同样本，无需重复复制`);
+    } else {
+      const moved = data.moved ?? 0;
+      const skipNote = skipped > 0 ? `（${skipped} 条目标已有，已去重）` : '';
+      if (moved > 0) toast(`已移动 ${moved} 条到「${name}」${skipNote}（原分组已移除，⌘Z 可撤回）`);
+      else if (skipped > 0) toast(`目标分组「${name}」已有相同样本，已从当前分组去重移除 ${skipped} 条`);
+    }
     return true;
   } catch (err) {
     toast((err as Error).message, 'error');
     return false;
   }
+}
+
+/**
+ * 把选中的样本批量移到 / 复制到指定分组（10 秒拆清 52 条的那种操作）。
+ *
+ * 2026-12-14（T4）：toast 里打印分组**显示名**。旧实现打的是 `profile === 'default'
+ * ? '通用默认' : profile`，而 `profile` 是 `pf_xxxx` 这样的 id——用户看到
+ * 「已把 12 条移到「pf_1a2b3c4d」」，不知道移去了哪。
+ */
+export async function moveSelectedExamples(
+  profile: string,
+  mode: 'move' | 'copy' = 'move',
+): Promise<boolean> {
+  return transferExamples(selectedIdList(), profile, mode);
+}
+
+/** 在移动/复制弹层里行内新建分组并立刻把选中的样本移入 / 复制进去（不切走当前视图）。 */
+export async function createProfileAndTransfer(
+  ids: string[],
+  name: string,
+  mode: 'move' | 'copy' = 'move',
+): Promise<boolean> {
+  const value = String(name || '').trim();
+  if (!value) {
+    toast('先填新分组名', 'warn');
+    return false;
+  }
+  const created = await createStyleProfileItem(value, false);
+  if (!created) return false;
+  return transferExamples(ids, created.id, mode);
 }
 
 /** 复制已选（三列文本，交给外部 AI 或笔记）。 */

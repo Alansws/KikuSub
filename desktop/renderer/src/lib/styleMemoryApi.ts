@@ -181,11 +181,27 @@ export function styleMemoryApi(req: StyleReq) {
         requires_review: boolean;
       }>('/api/style-memory/mine', { method: 'POST', body: JSON.stringify(body) }),
 
-    batchMoveStyle: (body: { ids: string[]; profile: string }) =>
-      req<{ ok: boolean; moved: number; profile: string; stats: StyleStats; history: StyleHistory }>(
-        '/api/style-memory/batch-move',
-        { method: 'POST', body: JSON.stringify(body) },
-      ),
+    batchMoveStyle: (body: { ids: string[]; profile: string; mode?: 'move' | 'copy' }) =>
+      req<{
+        ok: boolean;
+        mode?: 'move' | 'copy';
+        moved: number;
+        copied?: number;
+        skipped?: number;
+        profile: string;
+        stats: StyleStats;
+        history: StyleHistory;
+      }>('/api/style-memory/batch-move', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+
+    /** 持久化「当前分组」偏好（不污染撤销栈）。 */
+    setActiveStyleProfile: (profile: string) =>
+      req<{ ok: boolean; active_profile: string }>('/api/style-memory/active-profile', {
+        method: 'PUT',
+        body: JSON.stringify({ profile }),
+      }),
 
     /** 一次删除多条样本（一步撤销；前端批量条只发一次请求）。 */
     batchDeleteStyle: (body: { ids: string[] }) =>
@@ -248,6 +264,7 @@ export function styleMemoryApi(req: StyleReq) {
       description?: string;
       max_inject?: number;
       max_pinned?: number;
+      activate?: boolean;
     }) =>
       req<{
         ok: boolean;
@@ -255,6 +272,8 @@ export function styleMemoryApi(req: StyleReq) {
         stats: StyleStats;
         /** 实际落库的那一条（同名分组被后端幂等复用时，它不是 `profiles[-1]`）。 */
         profile?: StyleProfile;
+        active_profile?: string;
+        history?: StyleHistory;
       }>('/api/style-memory/profiles', {
         method: 'POST',
         body: JSON.stringify(body),

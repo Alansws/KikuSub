@@ -14,16 +14,46 @@
    */
   import { tick, untrack } from 'svelte';
   import Icon from '../Icon.svelte';
-  import { CheckBox, MacButton, ModalSheet } from '../ui';
-  import { activeExamples, saveStyleCapture, styleMemory } from '../../lib/styleMemory.svelte';
+  import { CheckBox, MacButton, ModalSheet, SelectControl } from '../ui';
+  import {
+    createCaptureProfile,
+    saveStyleCapture,
+    styleMemory,
+  } from '../../lib/styleMemory.svelte';
   import { nearDuplicates } from '../../lib/styleList';
 
   let goodEl = $state<HTMLTextAreaElement | null>(null);
   let jpEl = $state<HTMLInputElement | null>(null);
+  /** 行内新建分组输入框（回车 / 失焦提交；`creating` 防重入）。 */
+  let newProfile = $state('');
+  let newProfileOpen = $state(false);
+  let creating = $state(false);
 
-  /** 同原文、不同理想译文的已有样本（轻量提示，不阻止提交）。 */
+  async function commitNewProfile(): Promise<void> {
+    const name = newProfile.trim();
+    if (creating || !name) {
+      newProfileOpen = false;
+      newProfile = '';
+      return;
+    }
+    creating = true;
+    newProfileOpen = false;
+    newProfile = '';
+    try {
+      await createCaptureProfile(name);
+    } finally {
+      creating = false;
+    }
+  }
+
+  /** 同原文、不同理想译文的已有样本：按当前弹窗选中的目标分组计算。 */
+  const targetExamples = $derived(
+    styleMemory.examples.filter(
+      (row) => row.profile === (styleMemory.capture.profile || 'default'),
+    ),
+  );
   const siblings = $derived(
-    nearDuplicates(activeExamples(), {
+    nearDuplicates(targetExamples, {
       jp: styleMemory.capture.jp,
       good_zh: styleMemory.capture.good_zh,
       id: styleMemory.capture.id,
@@ -70,6 +100,52 @@
   onclose={() => (styleMemory.captureOpen = false)}
 >
   <div class="caps">
+    <div class="target-bar">
+      <span class="target-label">收进分组</span>
+      <SelectControl
+        class="target-select"
+        selectClass="capture-profile"
+        size="md"
+        value={styleMemory.capture.profile || 'default'}
+        ariaLabel="收进哪个分组"
+        data-sty-capture-profile
+        onchange={(e) => (styleMemory.capture.profile = e.currentTarget.value)}
+      >
+        {#each styleMemory.profiles as profile (profile.id)}
+          <option value={profile.id}>{profile.name}</option>
+        {/each}
+      </SelectControl>
+      {#if newProfileOpen}
+        <input
+          class="target-new"
+          data-sty-capture-new-profile
+          bind:value={newProfile}
+          placeholder="新分组名（回车创建）"
+          onkeydown={(e) => {
+            if (e.key === 'Enter' && !e.isComposing) {
+              e.preventDefault();
+              e.stopPropagation();
+              void commitNewProfile();
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              newProfileOpen = false;
+              newProfile = '';
+            }
+          }}
+          onblur={() => void commitNewProfile()}
+        />
+      {:else}
+        <button
+          type="button"
+          class="target-add"
+          title="新建一个空分组，本次与后续单句收录直接进它"
+          onclick={() => (newProfileOpen = true)}
+        >
+          + 新建分组
+        </button>
+      {/if}
+    </div>
     <label class="f">
       <span class="lb">
         日语原文
@@ -167,6 +243,47 @@
     flex-direction: column;
     gap: var(--sp-2);
     padding: var(--sp-2) var(--sp-4) var(--sp-3);
+  }
+  .target-bar {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+  }
+  .target-label {
+    letter-spacing: 0.02em;
+  }
+  .target-select :global(.capture-profile) {
+    height: 26px;
+    font-size: var(--fs-sm);
+    color: var(--ink-2);
+  }
+  .target-add {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    font: inherit;
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    padding: 2px var(--sp-1);
+    cursor: default;
+  }
+  .target-add:hover {
+    color: var(--ink);
+  }
+  .target-new {
+    width: 160px;
+    height: 24px;
+    padding: 0 var(--sp-2);
+    border-radius: var(--rad-control);
+    border: 1px solid var(--accent-ui);
+    background: var(--input-bg);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+    font: inherit;
+    font-size: var(--fs-sm);
+    color: var(--ink);
+    outline: none;
   }
   .cols {
     display: grid;
