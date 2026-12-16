@@ -309,6 +309,7 @@
       fps: app.media?.video_fps,
       translations: translationTexts,
       targetLang: app.trackLang,
+      preset: qaView.timelinePreset,
     }),
   );
   const timelineActiveAll = $derived(timelineAllIssues.filter((it) => !dismissedTimeline.has(it.id)));
@@ -348,11 +349,16 @@
     label: string;
     kinds: TimelineQaKind[];
   }[] = [
-    { key: 'all', label: '全部', kinds: ['cps', 'flash', 'ghost', 'overlap', 'gap', 'newline'] },
+    {
+      key: 'all',
+      label: '全部',
+      kinds: ['cps', 'flash', 'ghost', 'overlap', 'gap', 'newline', 'charset', 'omit'],
+    },
     { key: 'read', label: '速度', kinds: ['cps'] },
     { key: 'time', label: '长短', kinds: ['flash', 'ghost'] },
     { key: 'collide', label: '碰撞', kinds: ['overlap', 'gap'] },
     { key: 'newline', label: '换行', kinds: ['newline'] },
+    { key: 'text', label: '规范', kinds: ['charset', 'omit'] },
   ];
 
   const byGroup = $derived<Record<string, number>>(counts.by_group ?? {});

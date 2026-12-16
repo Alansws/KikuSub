@@ -211,6 +211,44 @@ export interface GlossaryEntry {
   note: string;
 }
 
+export interface ScriptCleanPayload {
+  strip_brackets?: boolean;
+  strip_sfx?: boolean;
+  strip_speakers?: boolean;
+  strip_separators?: boolean;
+}
+
+export interface ScriptParseStats {
+  total_lines: number;
+  kept_lines: number;
+  removed_lines: number;
+  stripped_brackets: number;
+  removed_annotations: number;
+  removed_sfx: number;
+  removed_separators: number;
+  removed_speakers: number;
+}
+
+export interface ScriptParseResult {
+  text: string;
+  line_count: number;
+  lines: Array<{ line_no: number; text: string }>;
+  stats: ScriptParseStats;
+  source: string;
+}
+
+export interface ScriptAlignStartPayload {
+  media_id: string;
+  lines?: string[];
+  text?: string;
+  preset?: 'standard' | 'dlsite';
+  engine?: string;
+  language?: string;
+  reuse_existing_cues?: boolean;
+  separate_vocals?: boolean;
+  max_chunk_s?: number;
+}
+
 export function opsApi(req: OpsReq) {
   return {
   // ---- 任务 ----
@@ -430,6 +468,19 @@ export function opsApi(req: OpsReq) {
     req<SessionModeState>('/api/session/mode', {
       method: 'POST',
       body: JSON.stringify({ mode, remember }),
+    }),
+
+  // ---- 已有台本强制对齐（Phase 2） ----
+  parseScript: (payload: { text?: string; path?: string; options?: ScriptCleanPayload }) =>
+    req<ScriptParseResult>('/api/script/parse', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  startScriptAlign: (payload: ScriptAlignStartPayload) =>
+    req<JobSnapshot>('/api/script/align', {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
 
   };

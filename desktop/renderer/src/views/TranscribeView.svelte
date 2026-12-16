@@ -13,6 +13,7 @@
     type SegmentOption,
   } from '../components/ui';
   import EngineChoiceList from '../components/transcribe/EngineChoiceList.svelte';
+  import ScriptAlignCard from '../components/transcribe/ScriptAlignCard.svelte';
   import OutputModeCards from '../components/transcribe/OutputModeCards.svelte';
   import ExpertParamsDrawer from '../components/transcribe/ExpertParamsDrawer.svelte';
   import RunDock from '../components/transcribe/RunDock.svelte';
@@ -666,6 +667,8 @@
             </MacButton>
           </InsetRow>
         </InsetGroup>
+
+        <ScriptAlignCard />
 
         {#if transcribeTask.target === 'both'}
           <InsetGroup

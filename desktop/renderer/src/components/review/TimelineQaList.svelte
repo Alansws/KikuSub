@@ -9,7 +9,7 @@
    * 4. 顶部批量操作：「一键清理换行」「一键对齐全部」「恢复已忽略」，全部走一步 ⌘Z 历史。
    */
   import Icon from '../Icon.svelte';
-  import { MacButton } from '../ui';
+  import { MacButton, SelectControl } from '../ui';
   import { api } from '../../lib/api';
   import { chapters } from '../../lib/chapters.svelte';
   import { flattenNewlines } from '../../lib/punctuation';
@@ -18,6 +18,7 @@
     buildQaChapterRanges,
     qaView,
     setQaChapter,
+    setTimelinePreset,
     spanInChapter,
     type TimelineFilter,
   } from '../../lib/qaView.svelte';
@@ -36,16 +37,19 @@
   } from '../../lib/store.svelte';
   import { tcShort } from '../../lib/time';
   import {
-    KIND_META,
+    DLSITE_LANG_PROFILES,
     LANG_PROFILES,
     chooseSplitTime,
     minGapMs,
     planAllTimelineFixes,
+    planCharsetFix,
     planTimelineFix,
+    timelineKindLabel,
     timelineQaCounts,
     timelineQaIssues,
     type TimelineQaIssue,
     type TimelineQaKind,
+    type TimelineQaPreset,
   } from '../../lib/timelineQa';
   import {
     dismissTimelineIssue,
@@ -67,6 +71,7 @@
       fps: app.media?.video_fps,
       translations: translationTexts,
       targetLang: app.trackLang,
+      preset: qaView.timelinePreset,
     }),
   );
   const activeAll = $derived(allIssues.filter((it) => !dismissedIds.has(it.id)));
@@ -116,11 +121,21 @@
   let editSaving = $state(false);
 
   const FILTERS: { key: Exclude<TimelineFilter, 'dismissed'>; label: string; kinds: TimelineQaKind[] }[] = [
-    { key: 'all', label: '全部', kinds: ['cps', 'flash', 'ghost', 'overlap', 'gap', 'newline'] },
+    {
+      key: 'all',
+      label: '全部',
+      kinds: ['cps', 'flash', 'ghost', 'overlap', 'gap', 'newline', 'charset', 'omit'],
+    },
     { key: 'read', label: '速度', kinds: ['cps'] },
     { key: 'time', label: '长短', kinds: ['flash', 'ghost'] },
     { key: 'collide', label: '碰撞', kinds: ['overlap', 'gap'] },
     { key: 'newline', label: '换行', kinds: ['newline'] },
+    { key: 'text', label: '规范', kinds: ['charset', 'omit'] },
+  ];
+
+  const PRESET_OPTIONS: { value: TimelineQaPreset; label: string }[] = [
+    { value: 'standard', label: '影视通用' },
+    { value: 'dlsite', label: 'DLsite 音声' },
   ];
 
   $effect(() => {
@@ -304,6 +319,57 @@
     }
   }
 
+  /** 一键净化 `charset` 卡片：清掉控制符 / 乱码 / 残留标签与英文行弯引号，一步 ⌘Z 可撤回。 */
+  async function sanitizeIssue(issue: TimelineQaIssue) {
+    if (busyId) return;
+    busyId = issue.id;
+    try {
+      const plan = planCharsetFix(issue, app.cues, {
+        translations: translationTexts,
+        targetLang: app.trackLang,
+      });
+      if (!plan.length) {
+        toast('这条没有可自动净化的字符（署名等请手动删改）');
+        return;
+      }
+      const srcMap = new Map<number, string>();
+      const trMap = new Map<number, string>();
+      for (const change of plan) {
+        if (change.track === 'source') srcMap.set(change.index, change.text);
+        else trMap.set(change.index, change.text);
+      }
+      const nextCues = srcMap.size
+        ? cuesWithIds(
+            app.cues,
+            app.cues.map((c, idx) => srcMap.get(idx) ?? c.text),
+          )
+        : undefined;
+      const nextTexts =
+        trMap.size && translationTexts
+          ? translationTexts.map((t, idx) => trMap.get(idx) ?? t)
+          : undefined;
+      const nextAfter =
+        shown.find((it, i) => i > shown.findIndex((x) => x.id === issue.id)) ??
+        shown.find((it) => it.id !== issue.id);
+      const data = await api.replaceAll({
+        label: '净化特殊字符 / 残留标签',
+        cues: nextCues,
+        lang: nextTexts ? app.trackLang : '',
+        texts: nextTexts,
+      });
+      applyCueSnapshot(data);
+      if (nextTexts) await loadTranslations({ keepPref: true });
+      scheduleDraftSave();
+      void loadCueHistory();
+      toast('已净化特殊字符 / 残留标签（⌘Z 可撤回）');
+      if (nextAfter) locate(nextAfter);
+    } catch (err) {
+      toast((err as Error).message || '净化失败', 'error');
+    } finally {
+      busyId = '';
+    }
+  }
+
   async function splitIssue(issue: TimelineQaIssue) {
     if (busyId) return;
     const cue = app.cues[issue.cue_index];
@@ -432,6 +498,19 @@
 </script>
 
 <div class="tqa">
+  <div class="preset-bar">
+    <span class="preset-title">体检规范</span>
+    <SelectControl
+      class="tqa-preset"
+      selectClass="tqa-preset-sel"
+      size="sm"
+      value={qaView.timelinePreset}
+      options={PRESET_OPTIONS}
+      ariaLabel="时间轴体检规范"
+      title="切换时间轴体检采用的规范（影视通用 / DLsite 音声）"
+      onchange={(e) => setTimelinePreset(e.currentTarget.value as TimelineQaPreset)}
+    />
+  </div>
   {#if app.cues.length}
     {#if qaView.timelineFilter === 'dismissed'}
       <div class="batch-bar">
@@ -491,8 +570,14 @@
             : `没有「${FILTERS.find((f) => f.key === qaView.timelineFilter)?.label ?? '已忽略'}」问题`}
         </div>
         <div class="tqa-empty-sub">
-          标准：中文 ≤ {LANG_PROFILES.zh.cps}、日文 ≤ {LANG_PROFILES.ja.cps}、英文 ≤
-          {LANG_PROFILES.en.cps} 字/秒；日文 ≥ {LANG_PROFILES.ja.minDur}s、单条 ≤ {LANG_PROFILES.zh.maxDur}s；间隙 ≥ {gapMs}ms。
+          {#if qaView.timelinePreset === 'dlsite'}
+            标准：单条 {DLSITE_LANG_PROFILES.ja.minDur}s–{DLSITE_LANG_PROFILES.ja.maxDur}s；仅多人对白(-
+            )允许换行；CPS 中文 ≤ {DLSITE_LANG_PROFILES.zh.cps}、日文 ≤ {DLSITE_LANG_PROFILES.ja.cps}、英文 ≤
+            {DLSITE_LANG_PROFILES.en.cps} 字/秒；间隙 ≥ {gapMs}ms（碰撞必须消除）。
+          {:else}
+            标准：中文 ≤ {LANG_PROFILES.zh.cps}、日文 ≤ {LANG_PROFILES.ja.cps}、英文 ≤
+            {LANG_PROFILES.en.cps} 字/秒；日文 ≥ {LANG_PROFILES.ja.minDur}s、单条 ≤ {LANG_PROFILES.zh.maxDur}s；间隙 ≥ {gapMs}ms。
+          {/if}
         </div>
       </div>
     {:else}
@@ -508,7 +593,7 @@
           <button class="main" onclick={() => locate(issue)} title="定位到这一句">
             <span class="line1">
               <i class="dot" aria-hidden="true"></i>
-              <span class="kind">{KIND_META[issue.kind].label}</span>
+              <span class="kind">{timelineKindLabel(issue.kind, qaView.timelinePreset)}</span>
               <span class="sev">{severityLabel(issue)}</span>
               <span class="time">
                 {tcShort(issue.start)}{issue.kind === 'gap' || issue.kind === 'overlap'
@@ -614,6 +699,19 @@
                 </MacButton>
               {/if}
 
+              {#if issue.fix === 'sanitize'}
+                <MacButton
+                  variant="primary"
+                  size="sm"
+                  class="act"
+                  disabled={busyId === issue.id}
+                  onclick={() => void sanitizeIssue(issue)}
+                  title="清除控制符、乱码与残留样式标签（英文行弯引号转半角，⌘Z 可撤回）"
+                >
+                  {busyId === issue.id ? '净化中…' : '一键净化'}
+                </MacButton>
+              {/if}
+
               {#if canSplit}
                 <MacButton
                   variant={issue.kind === 'ghost' ? 'secondary' : 'ghost'}
@@ -670,6 +768,28 @@
     min-height: 0;
     height: 100%;
     color: var(--ink);
+  }
+  .preset-bar {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 2px var(--sp-2) 6px;
+    flex: 0 0 auto;
+    min-width: 0;
+  }
+  .preset-title {
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+  .preset-bar :global(.tqa-preset) {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .preset-bar :global(.tqa-preset-sel) {
+    height: 22px;
+    font-size: var(--fs-label);
+    font-weight: 550;
   }
   .chapter-pills {
     display: flex;

@@ -39,8 +39,7 @@ contextBridge.exposeInMainWorld('kikusub', {
   // `opts.purpose`（visual / visual-video / image）决定原生框的过滤器，见 mediaFilters.cjs。
   pickMedia: (opts) => ipcRenderer.invoke('dialog:pick-media', opts),
   // 默认打开导出文件夹，只让用户挑字幕；设置页用 pickDirectory 选导出目录
-  pickSubtitle: (defaultDir, title) =>
-    ipcRenderer.invoke('dialog:pick-subtitle', defaultDir, title),
+  pickSubtitle: (defaultDir, title, exts) => ipcRenderer.invoke('dialog:pick-subtitle', defaultDir, title, exts),
   // 克隆音色的参考音频：只读路径，转换与落盘都在 Python 侧
   pickAudio: (defaultDir) => ipcRenderer.invoke('dialog:pick-audio', defaultDir),
   pickProposal: (defaultDir) => ipcRenderer.invoke('dialog:pick-proposal', defaultDir),

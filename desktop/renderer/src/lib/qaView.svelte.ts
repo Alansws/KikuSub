@@ -7,14 +7,23 @@
  * 100% 记忆用户最后停留位置，彻底杜绝「切回质检待核被强制跳回人耳交接」的回归。
  */
 import { app, qa, setView } from './store.svelte';
+import type { TimelineQaPreset } from './timelineQa';
 
 export type QaSource = 'handoff' | 'timeline' | 'listen';
 export type HandoffFilter = 'pending' | 'resolved' | 'all';
-export type TimelineFilter = 'all' | 'read' | 'time' | 'collide' | 'newline' | 'dismissed';
+export type TimelineFilter =
+  | 'all'
+  | 'read'
+  | 'time'
+  | 'collide'
+  | 'newline'
+  | 'text'
+  | 'dismissed';
 export type ListenFilter = 'pending' | 'done' | 'all';
 export type ListenGroup = 'miss' | 'low' | 'all';
 
 const SOURCE_KEY = 'kikusub.qaSource';
+const PRESET_KEY = 'kikusub.timelineQaPreset';
 
 function readSavedSource(): QaSource {
   if (typeof localStorage === 'undefined') return 'handoff';
@@ -27,11 +36,23 @@ function readSavedSource(): QaSource {
   return 'handoff';
 }
 
+function readSavedPreset(): TimelineQaPreset {
+  if (typeof localStorage === 'undefined') return 'standard';
+  try {
+    const raw = localStorage.getItem(PRESET_KEY);
+    if (raw === 'standard' || raw === 'dlsite') return raw;
+  } catch {
+    /* 隐私模式忽略 */
+  }
+  return 'standard';
+}
+
 export const qaView = $state<{
   source: QaSource;
   chapterId: string;
   handoffFilter: HandoffFilter;
   timelineFilter: TimelineFilter;
+  timelinePreset: TimelineQaPreset;
   listenFilter: ListenFilter;
   listenGroup: ListenGroup;
   mediaKey: string;
@@ -40,6 +61,7 @@ export const qaView = $state<{
   chapterId: 'all',
   handoffFilter: 'pending',
   timelineFilter: 'all',
+  timelinePreset: readSavedPreset(),
   listenFilter: 'pending',
   listenGroup: 'miss',
   mediaKey: '',
@@ -50,6 +72,18 @@ export function setQaSource(next: QaSource): void {
   if (typeof localStorage !== 'undefined') {
     try {
       localStorage.setItem(SOURCE_KEY, next);
+    } catch {
+      /* 忽略存储失败 */
+    }
+  }
+}
+
+/** 切换时间轴体检规范（`standard` 影视通用 / `dlsite` DLsite 音声），并持久化偏好。 */
+export function setTimelinePreset(next: TimelineQaPreset): void {
+  qaView.timelinePreset = next === 'dlsite' ? 'dlsite' : 'standard';
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(PRESET_KEY, qaView.timelinePreset);
     } catch {
       /* 忽略存储失败 */
     }

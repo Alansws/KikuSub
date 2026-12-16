@@ -1017,7 +1017,7 @@ async function pickProposal(defaultDir) {
   return result.filePaths[0];
 }
 
-async function pickSubtitle(defaultDir, title) {
+async function pickSubtitle(defaultDir, title, exts = ['srt', 'vtt', 'ass', 'ssa']) {
   if (!win) return null;
   let defaultPath = typeof defaultDir === 'string' && defaultDir.trim() ? defaultDir.trim() : '';
   try {
@@ -1035,7 +1035,7 @@ async function pickSubtitle(defaultDir, title) {
     defaultPath,
     properties: ['openFile'],
     filters: [
-      { name: '字幕', extensions: ['srt', 'vtt', 'ass', 'ssa'] },
+      { name: exts.includes('docx') ? '台本' : '字幕', extensions: exts },
       { name: '全部文件', extensions: ['*'] },
     ],
   });
@@ -1177,9 +1177,7 @@ ipcMain.handle('app:info', () => ({
 }));
 
 ipcMain.handle('dialog:pick-media', (_e, opts) => pickMedia(false, opts));
-ipcMain.handle('dialog:pick-subtitle', (_e, defaultDir, title) =>
-    pickSubtitle(defaultDir, title),
-  );
+ipcMain.handle('dialog:pick-subtitle', (_e, defaultDir, title, exts) => pickSubtitle(defaultDir, title, exts));
 ipcMain.handle('dialog:pick-audio', (_e, defaultDir) => pickAudio(defaultDir));
 // 核对台「导出音频片段」的原生保存对话框（返回完整路径，取消为 null）
 ipcMain.handle('dialog:save-path', (_e, defaultPath, filters, title) =>

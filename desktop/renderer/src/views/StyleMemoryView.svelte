@@ -739,7 +739,7 @@
             onclick={toggle}
           >
             <Icon name="folder" size={12} />
-            移到 / 复制
+            移到或复制
             <Icon name="chevron-down" size={10} />
           </MacButton>
         {/snippet}

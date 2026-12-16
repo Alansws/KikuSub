@@ -35,6 +35,7 @@
   import { chapterCount, refreshChapterCoverage } from '../lib/chapters.svelte';
   import { handoff, refreshHandoff } from '../lib/handoff.svelte';
   import { timelineQaIssues } from '../lib/timelineQa';
+  import { qaView } from '../lib/qaView.svelte';
   import { dismissedSetFor, mediaDismissKey } from '../lib/timelineQaDismiss.svelte';
 
   let qaMounted = $state(app.inspectorTab === 'qa');
@@ -60,6 +61,7 @@
       fps: app.media?.video_fps,
       translations: activeTranslationTexts,
       targetLang: app.trackLang,
+      preset: qaView.timelinePreset,
     }).filter((it) => !dismissedTimeline.has(it.id)),
   );
   const timelineCount = $derived(timelineActive.length);

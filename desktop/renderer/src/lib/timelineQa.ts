@@ -31,12 +31,31 @@
  *
  * **间隙**沿用「≥2 帧」（`minGapMs`）；最短时长中文 / 英文 0.7s、日文 0.5s、最长 7s。
  *
+ * ## DLsite 音声规范预设（`opts.preset === 'dlsite'`，默认 `standard` 与现网逐字节一致）
+ *
+ * - 三语种统一 `minDur = 1.0s`（warn）、`minDurHard = 0.5s`（error）、`maxDur = 12s`（warn），
+ *   见 `DLSITE_LANG_PROFILES`；CPS 沿用现有温和阈值；
+ * - 多人对白换行豁免 `isMultiSpeakerNewline()`：每行都以 `-` / `－` / `—` / `ー ` 开头时不报 newline；
+ * - 字符合规 `detectCharsetIssues()`：乱码 / 非法控制符 / 残留 ASS·HTML 标签 / 译者署名 /
+ *   纯英文行的全角标点与弯引号（`sanitizeCueText()` 一键净化，署名仅提示人工删改）；
+ * - 省略占位词 `detectOmissionPlaceholder()`：「以下略 / 同上 / 略 / ditto」等（`omit`）。
+ *
  * 零运行时依赖（只 import 类型），`node --test` 可直接加载。
  */
 import type { Cue } from './api';
 
-export type TimelineQaKind = 'cps' | 'flash' | 'ghost' | 'overlap' | 'gap' | 'newline';
+export type TimelineQaKind =
+  | 'cps'
+  | 'flash'
+  | 'ghost'
+  | 'overlap'
+  | 'gap'
+  | 'newline'
+  | 'charset'
+  | 'omit';
 export type TimelineQaSeverity = 'warn' | 'error';
+/** 体检规范：`standard` 影视通用（默认，与现网逐字节一致）/ `dlsite` DLsite 音声规范。 */
+export type TimelineQaPreset = 'standard' | 'dlsite';
 
 export interface TimelineQaIssue {
   id: string;
@@ -58,8 +77,8 @@ export interface TimelineQaIssue {
   detail: string;
   /** 问题所属轨（双语平行轨 CPS / 句内换行时标识来自原文、译文或双轨）。 */
   track?: 'source' | 'target' | 'both';
-  /** 修复动作的键：`overlap` / `gap` 为 align，`newline` 为 flatten，其余为 null。 */
-  fix: 'align' | 'flatten' | null;
+  /** 修复动作的键：`overlap` / `gap` 为 align，`newline` 为 flatten，`charset` 为 sanitize，其余为 null。 */
+  fix: 'align' | 'flatten' | 'sanitize' | null;
   /** 是否允许「忽略此条（持久化）」：时间轴硬碰撞不可忽略，其余均可忽略。 */
   dismissible: boolean;
 }
@@ -73,11 +92,13 @@ export interface TimelineQaOptions {
   targetLang?: string;
   /** 是否检查口语字幕中的句内硬换行（默认 true）。 */
   checkNewlines?: boolean;
-  /** 检查句内硬换行时是否跳过 `>7s` 的静态长驻多行画面提示卡（默认 true）。 */
+  /** 检查句内硬换行时是否跳过 `>maxDur` 的静态长驻多行画面提示卡（默认 true）。 */
   skipLongCardsForNewline?: boolean;
+  /** 体检规范（默认 `standard` 影视通用；`dlsite` 启用 DLsite 音声规范）。 */
+  preset?: TimelineQaPreset;
 }
 
-interface LangProfile {
+export interface LangProfile {
   /** 超过它算「超速」（warn）。 */
   cps: number;
   /** 超过它算「明显超速」（error）。 */
@@ -107,6 +128,17 @@ export const LANG_PROFILES: Record<'zh' | 'ja' | 'en', LangProfile> = {
 };
 
 /**
+ * DLsite 音声规范（仅 `preset === 'dlsite'` 生效）：
+ * - 三语种统一 `minDur = 1.0s`（warn）、`minDurHard = 0.5s`（error）、`maxDur = 12s`（warn）；
+ * - CPS 不新增单行硬字数上限，沿用现有温和阈值（中 12/16、日 10/13、英 22/28）。
+ */
+export const DLSITE_LANG_PROFILES: Record<'zh' | 'ja' | 'en', LangProfile> = {
+  zh: { ...LANG_PROFILES.zh, minDur: 1.0, minDurHard: 0.5, maxDur: 12 },
+  ja: { ...LANG_PROFILES.ja, minDur: 1.0, minDurHard: 0.5, maxDur: 12 },
+  en: { ...LANG_PROFILES.en, minDur: 1.0, minDurHard: 0.5, maxDur: 12 },
+};
+
+/**
  * 官方对中文给的是一个**区间**（12–15），所以 `cps`（推荐上限）与 `cpsHard`
  * （明显超速）在中文档上是两个不同的官方数字；日文 / 英文官方只给一条 `cps`，
  * error 档按中文那一档的 ×1.25 比例换算。三档口径见 `LANG_PROFILES` 上方注释。
@@ -126,7 +158,18 @@ export const KIND_META: Record<
   overlap: { label: '时间轴碰撞', short: '碰撞', icon: '叠' },
   gap: { label: '间隙过短', short: '间隙', icon: '隙' },
   newline: { label: '句内硬换行', short: '换行', icon: '折' },
+  charset: { label: '乱码 / 禁带文本', short: '规范', icon: '净' },
+  omit: { label: '省略占位词', short: '省略', icon: '略' },
 };
+
+/** 展示用类别标题：DLsite 规范下「单条超时」上限是 12s（标准档保持 >7s）。 */
+export function timelineKindLabel(
+  kind: TimelineQaKind,
+  preset: TimelineQaPreset = 'standard',
+): string {
+  if (preset === 'dlsite' && kind === 'ghost') return '单条超时（>12s）';
+  return KIND_META[kind].label;
+}
 
 const KANA = /[\u3040-\u30ff]/u;
 const HAN = /[\u3400-\u9fff]/u;
@@ -296,6 +339,115 @@ function hasInlineNewline(text: string): boolean {
 }
 
 /**
+ * DLsite 多人对白换行豁免：按 `\r?\n` 拆出非空行，行数 ≥ 2 且**每一行**都以
+ * `-` / `－` / `—` / `ー ` 开头（如 `-私の名前は太郎\n-私は花子`、`- 你好\n- 你好`）。
+ */
+export function isMultiSpeakerNewline(text: string): boolean {
+  const lines = String(text ?? '')
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .filter((line) => line.trim().length > 0);
+  if (lines.length < 2) return false;
+  return lines.every((line) => /^\s*(?:[-－—]|ー\s)/u.test(line));
+}
+
+/** 替换乱码符 U+FFFD 与非法控制字符（保留 \t \n \r）。 */
+const CTRL_CHARS_TEST = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/u;
+const CTRL_CHARS_GLOBAL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/gu;
+const ASS_OVERRIDE_TEST = /\{\\[^}]+\}/u;
+const ASS_OVERRIDE_GLOBAL = /\{\\[^}]+\}/gu;
+const HTML_TAG_TEST = /<\/?(?:i|b|u|font|span|br)\b[^>]*>/iu;
+const HTML_TAG_GLOBAL = /<\/?(?:i|b|u|font|span|br)\b[^>]*>/giu;
+const SIGNATURE_RE = /\btranslated\s+by\b|译者\s*[:：]|翻译\s*[:：]\s*\S+|訳\s*[:：]/iu;
+/** 仅当该行判定为纯英文时，混入的全角标点 / 易乱码弯引号。 */
+const EN_BAD_PUNCT_RE = /[“”‘’＂＇，。！？；：（）【】]/u;
+const EN_BAD_PUNCT_GLOBAL = /[“”‘’＂＇，。！？；：（）【】]/gu;
+const EN_PUNCT_MAP: Record<string, string> = {
+  '“': '"',
+  '”': '"',
+  '‘': "'",
+  '’': "'",
+  '＂': '"',
+  '＇': "'",
+  '，': ',',
+  '。': '.',
+  '！': '!',
+  '？': '?',
+  '；': ';',
+  '：': ':',
+  '（': '(',
+  '）': ')',
+  '【': '[',
+  '】': ']',
+};
+
+export type CharsetIssueCode = 'replacement' | 'control' | 'tag' | 'signature' | 'en-punct';
+
+export interface CharsetFinding {
+  code: CharsetIssueCode;
+  /** 中文说明，如「含替换乱码符」。 */
+  label: string;
+  /** 是否可由 `sanitizeCueText` 一键净化（译者署名只能人工删改）。 */
+  fixable: boolean;
+}
+
+/**
+ * DLsite 字符合规检查（原文与译文轨均查，零误伤简体 / 繁体中文与日文全角标点）：
+ * 只拦截 ① 替换乱码符 / 非法控制字符；② 残留 ASS / HTML 样式标签；③ 译者署名泄露；
+ * ④ 纯英文行混入全角标点或弯引号。
+ */
+export function detectCharsetIssues(text: string, langHint?: string): CharsetFinding[] {
+  const raw = String(text ?? '');
+  if (!raw) return [];
+  const findings: CharsetFinding[] = [];
+  if (raw.includes('\uFFFD')) {
+    findings.push({ code: 'replacement', label: '含替换乱码符', fixable: true });
+  }
+  if (CTRL_CHARS_TEST.test(raw)) {
+    findings.push({ code: 'control', label: '含非法控制字符', fixable: true });
+  }
+  if (ASS_OVERRIDE_TEST.test(raw) || HTML_TAG_TEST.test(raw)) {
+    findings.push({ code: 'tag', label: '残留样式标签', fixable: true });
+  }
+  if (SIGNATURE_RE.test(raw)) {
+    findings.push({ code: 'signature', label: '疑似译者署名泄露（需人工删改）', fixable: false });
+  }
+  if (detectTrackLang(raw, langHint) === 'en' && EN_BAD_PUNCT_RE.test(raw)) {
+    findings.push({ code: 'en-punct', label: '英文行混入全角标点 / 弯引号', fixable: true });
+  }
+  return findings;
+}
+
+/**
+ * 一键净化：去掉控制符、`\uFFFD`、残留 ASS / HTML 标签；纯英文行把全角标点与弯引号
+ * 换成半角 ASCII。译者署名不静默删正文（留给人工处理），中文 / 日文全角标点一律不动。
+ */
+export function sanitizeCueText(text: string, langHint?: string): string {
+  const raw = String(text ?? '');
+  if (!raw) return raw;
+  let next = raw
+    .replace(CTRL_CHARS_GLOBAL, '')
+    .replace(/\uFFFD/gu, '')
+    .replace(ASS_OVERRIDE_GLOBAL, '')
+    .replace(HTML_TAG_GLOBAL, '');
+  if (detectTrackLang(next, langHint) === 'en') {
+    next = next.replace(EN_BAD_PUNCT_GLOBAL, (ch) => EN_PUNCT_MAP[ch] ?? ch);
+  }
+  return next;
+}
+
+const OMIT_WHOLE_RE =
+  /^(?:[\s（(【\[「『]*(?:以下略|同上|略|省略|同前|略同|ditto|same as above)[\s）)】\]」』。\.…]*)+$/iu;
+const OMIT_INLINE_RE = /(?:（|\(|【|\[)\s*(?:以下略|同上|省略)\s*(?:）|\)|】|\])/u;
+
+/** 偷懒省略占位词（「以下略 / 同上 / 略 / ditto」或括号包裹形式）。 */
+export function detectOmissionPlaceholder(text: string): boolean {
+  const raw = String(text ?? '').trim();
+  if (!raw) return false;
+  return OMIT_WHOLE_RE.test(raw) || OMIT_INLINE_RE.test(raw);
+}
+
+/**
  * 计算原地「切分」的落刀时间点：
  * - 若当前播放头落在 `(start + 0.1, end - 0.1)` 区间内，直接在播放头处切分；
  * - 否则取本句中点 `(start + end) / 2`；
@@ -334,12 +486,14 @@ export function timelineQaIssues(
   const translations = opts.translations;
   const checkNewlines = opts.checkNewlines !== false;
   const skipLongCardsForNewline = opts.skipLongCardsForNewline !== false;
+  const isDlsite = opts.preset === 'dlsite';
+  const profiles = isDlsite ? DLSITE_LANG_PROFILES : LANG_PROFILES;
   const blocks = timeBlocks(cues);
 
   for (const block of blocks) {
     const duration = Math.max(0, block.end - block.start);
     const text = textOf(cues, block.indices);
-    const profile = LANG_PROFILES[detectLang(text)];
+    const profile = profiles[detectLang(text)];
 
     // 原文同区间多行 + 平行译文轨分别按各自语言算阅读量，取「相对各自上限最紧」的那一行：
     // 这样中文译文超速（即使日文未超速）或英文译文超速都能准确抓出。
@@ -361,7 +515,7 @@ export function timelineQaIssues(
       const rowText = visibleText(raw).trim();
       if (!rowText) return;
       const rowLang = detectTrackLang(rowText, langHint);
-      const rowProfile = LANG_PROFILES[rowLang];
+      const rowProfile = profiles[rowLang];
       const reading = rowLang === 'en' ? plainLength(rowText) : weightedLength(rowText);
       const value = reading / Math.max(duration, MIN_CPS_DURATION);
       const ratio = value / rowProfile.cps;
@@ -381,7 +535,7 @@ export function timelineQaIssues(
         if (tr) evalRow(tr, 'target', opts.targetLang);
       }
     }
-    const cpsProfile = LANG_PROFILES[best.lang];
+    const cpsProfile = profiles[best.lang];
 
     if (best.text && best.cps > cpsProfile.cps) {
       // 「明显读不完」= 超过 cpsHard（中文 16 / 日文 13 / 英文 28）。
@@ -417,7 +571,9 @@ export function timelineQaIssues(
         prev_indices: [],
         next_indices: [],
         text,
-        detail: `只有 ${(duration * 1000).toFixed(0)}ms · ${profile.label}建议 ≥ ${(profile.minDur * 1000).toFixed(0)}ms`,
+        detail: isDlsite
+          ? `只有 ${(duration * 1000).toFixed(0)}ms · DLsite 规范建议 ≥ ${(profile.minDur * 1000).toFixed(0)}ms`
+          : `只有 ${(duration * 1000).toFixed(0)}ms · ${profile.label}建议 ≥ ${(profile.minDur * 1000).toFixed(0)}ms`,
         fix: null,
         dismissible: true,
       });
@@ -436,9 +592,11 @@ export function timelineQaIssues(
         prev_indices: [],
         next_indices: [],
         text,
-        detail: staticHint
-          ? `${duration.toFixed(2)}s · 超过 ${profile.maxDur}s（若是静态画面提示卡可直接忽略，否则建议切分）`
-          : `${duration.toFixed(2)}s · 超过 ${profile.maxDur}s（建议在播放头切分成两条）`,
+        detail: isDlsite
+          ? `${duration.toFixed(2)}s · 超过 ${profile.maxDur}s（DLsite 规范上限）`
+          : staticHint
+            ? `${duration.toFixed(2)}s · 超过 ${profile.maxDur}s（若是静态画面提示卡可直接忽略，否则建议切分）`
+            : `${duration.toFixed(2)}s · 超过 ${profile.maxDur}s（建议在播放头切分成两条）`,
         fix: null,
         dismissible: true,
       });
@@ -449,17 +607,27 @@ export function timelineQaIssues(
       let trHasNl = false;
       let trSample = '';
       for (const index of block.indices) {
-        if (hasInlineNewline(cues[index]?.text ?? '')) srcHasNl = true;
+        const srcText = String(cues[index]?.text ?? '');
+        if (
+          hasInlineNewline(srcText) &&
+          !(isDlsite && isMultiSpeakerNewline(srcText))
+        ) {
+          srcHasNl = true;
+        }
         if (translations && index < translations.length && hasInlineNewline(translations[index] ?? '')) {
-          trHasNl = true;
-          if (!trSample) trSample = String(translations[index] ?? '').trim();
+          const trText = String(translations[index] ?? '');
+          if (!(isDlsite && isMultiSpeakerNewline(trText))) {
+            trHasNl = true;
+            if (!trSample) trSample = trText.trim();
+          }
         }
       }
       if (srcHasNl || trHasNl) {
         const nlTrack: 'source' | 'target' | 'both' =
           srcHasNl && trHasNl ? 'both' : srcHasNl ? 'source' : 'target';
-        const nlDetail =
-          nlTrack === 'both'
+        const nlDetail = isDlsite
+          ? 'DLsite 规范原则禁止换行（仅多人同条对话以 "- " 开头时允许）'
+          : nlTrack === 'both'
             ? '原文与译文含句内硬换行 · 建议合为单行（播放器与烧录器会自动折行）'
             : nlTrack === 'source'
               ? '原文含句内硬换行 · 建议合为单行（长句请拆条而非回车折行）'
@@ -478,6 +646,97 @@ export function timelineQaIssues(
           detail: nlDetail,
           track: nlTrack,
           fix: 'flatten',
+          dismissible: true,
+        });
+      }
+    }
+
+    // DLsite 规范专属：字符合规（乱码 / 控制符 / 残留标签 / 译者署名 / 英文行全角标点）与省略占位词。
+    if (isDlsite) {
+      const charsetRows: { track: 'source' | 'target'; labels: string[]; sample: string }[] = [];
+      let charsetFixable = false;
+      const omitTracks: ('source' | 'target')[] = [];
+      let omitSample = '';
+      for (const index of block.indices) {
+        const rows: { track: 'source' | 'target'; raw: string; langHint?: string }[] = [
+          { track: 'source', raw: String(cues[index]?.text ?? '') },
+        ];
+        if (translations && index < translations.length && translations[index]) {
+          rows.push({
+            track: 'target',
+            raw: String(translations[index] ?? ''),
+            langHint: opts.targetLang,
+          });
+        }
+        for (const row of rows) {
+          const raw = row.raw;
+          if (!raw.trim()) continue;
+          const findings = detectCharsetIssues(raw, row.langHint);
+          if (findings.length) {
+            const labels: string[] = [];
+            for (const finding of findings) {
+              if (finding.fixable) charsetFixable = true;
+              if (!labels.includes(finding.label)) labels.push(finding.label);
+            }
+            const existing = charsetRows.find((item) => item.track === row.track);
+            if (existing) {
+              for (const label of labels) {
+                if (!existing.labels.includes(label)) existing.labels.push(label);
+              }
+            } else {
+              charsetRows.push({ track: row.track, labels, sample: raw.trim() });
+            }
+          }
+          if (detectOmissionPlaceholder(raw)) {
+            if (!omitTracks.includes(row.track)) omitTracks.push(row.track);
+            if (!omitSample) omitSample = raw.trim();
+          }
+        }
+      }
+      if (charsetRows.length) {
+        const hasSrc = charsetRows.some((row) => row.track === 'source');
+        const hasTr = charsetRows.some((row) => row.track === 'target');
+        const charsetTrack: 'source' | 'target' | 'both' =
+          hasSrc && hasTr ? 'both' : hasSrc ? 'source' : 'target';
+        const detailParts = charsetRows.map((row) => {
+          const prefix = row.track === 'target' ? '译文' : '原文';
+          return `${prefix}：${row.labels.join('、')}`;
+        });
+        if (!charsetFixable) detailParts.push('需人工删改');
+        issues.push({
+          id: `charset:${block.start}:${block.end}`,
+          kind: 'charset',
+          severity: 'warn',
+          start: block.start,
+          end: block.end,
+          cue_index: block.indices[0],
+          indices: [...block.indices],
+          prev_indices: [],
+          next_indices: [],
+          text: charsetRows[0].sample,
+          detail: detailParts.join('；'),
+          track: charsetTrack,
+          fix: charsetFixable ? 'sanitize' : null,
+          dismissible: true,
+        });
+      }
+      if (omitTracks.length) {
+        const omitTrack: 'source' | 'target' | 'both' =
+          omitTracks.length > 1 ? 'both' : omitTracks[0];
+        issues.push({
+          id: `omit:${block.start}:${block.end}`,
+          kind: 'omit',
+          severity: 'warn',
+          start: block.start,
+          end: block.end,
+          cue_index: block.indices[0],
+          indices: [...block.indices],
+          prev_indices: [],
+          next_indices: [],
+          text: omitSample || text,
+          detail: '疑似省略占位词（DLsite 规范要求重复台词也需完整翻译，不可写「以下略/同上」）',
+          track: omitTrack,
+          fix: null,
           dismissible: true,
         });
       }
@@ -517,7 +776,9 @@ export function timelineQaIssues(
         prev_indices: [...prev.indices],
         next_indices: [...next.indices],
         text: `${textOf(cues, prev.indices).slice(0, 24)} ／ ${textOf(cues, next.indices).slice(0, 24)}`,
-        detail: `间隙只有 ${deltaMs}ms · 短于 2 帧（${minGap}ms），播放器容易闪`,
+        detail: isDlsite
+          ? `间隙仅 ${deltaMs}ms · 建议贴齐为 0ms 无缝衔接`
+          : `间隙只有 ${deltaMs}ms · 短于 2 帧（${minGap}ms），播放器容易闪`,
         fix: 'align',
         dismissible: true,
       });
@@ -540,6 +801,8 @@ export function timelineQaCounts(
     overlap: 0,
     gap: 0,
     newline: 0,
+    charset: 0,
+    omit: 0,
   };
   for (const issue of issues) counts[issue.kind] += 1;
   return counts;
@@ -618,6 +881,42 @@ export function planTimelineFix(
     return changes.length ? changes : null;
   }
   return null;
+}
+
+export interface CueTextChange {
+  index: number;
+  track: 'source' | 'target';
+  text: string;
+}
+
+/**
+ * 「一键净化」的落点：只对 `charset` 卡片涉及的条目做 `sanitizeCueText`，
+ * 原文与译文同步计算；只返回真正变化的行（提交由调用方走一次整表替换，一步 ⌘Z）。
+ * 译者署名不在净化范围内（`sanitizeCueText` 不会删正文），需要人工删改。
+ */
+export function planCharsetFix(
+  issue: TimelineQaIssue,
+  cues: readonly Cue[],
+  opts: { translations?: readonly string[]; targetLang?: string } = {},
+): CueTextChange[] {
+  if (issue.kind !== 'charset') return [];
+  const changes: CueTextChange[] = [];
+  for (const index of issue.indices) {
+    const cue = cues[index];
+    if (cue) {
+      const next = sanitizeCueText(cue.text, undefined);
+      if (next !== cue.text) changes.push({ index, track: 'source', text: next });
+    }
+    const tr =
+      opts.translations && index < opts.translations.length
+        ? opts.translations[index]
+        : undefined;
+    if (tr != null) {
+      const next = sanitizeCueText(tr, opts.targetLang);
+      if (next !== tr) changes.push({ index, track: 'target', text: next });
+    }
+  }
+  return changes;
 }
 
 export interface BatchTimelineFixPlan {

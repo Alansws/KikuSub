@@ -118,7 +118,7 @@ declare global {
       restartSidecar(): Promise<boolean>;
       /** `purpose`：`visual` 视频或图片 / `visual-video` 只选视频 / `image` 只选图片。 */
       pickMedia(opts?: { purpose?: string }): Promise<string | null>;
-      pickSubtitle(defaultDir?: string, title?: string): Promise<string | null>;
+      pickSubtitle(defaultDir?: string, title?: string, exts?: string[]): Promise<string | null>;
       /** TTS 克隆音色的参考音频（wav/mp3/…），返回绝对路径。 */
       pickAudio(defaultDir?: string): Promise<string[]>;
       pickProposal(defaultDir?: string): Promise<string | null>;
