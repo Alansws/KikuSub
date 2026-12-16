@@ -20,7 +20,11 @@ from __future__ import annotations
 
 import pytest
 
-from core import glossary, glossary_scan
+from core import glossary, glossary_scan, ja_romaji
+
+requires_tokenizer = pytest.mark.skipif(
+    not ja_romaji.tokenizer_available(), reason="需要 macOS CoreFoundation 分词器"
+)
 
 
 def _cue(index: int, start: float, text: str) -> dict:
@@ -156,6 +160,7 @@ def test_scan_exact_hits_aliases_and_is_replaceable(cues, alt_cues):
     assert all(hit["tier"] == "exact" for hit in result["exact"])
 
 
+@requires_tokenizer
 def test_scan_phonetic_queue_keeps_similar_ordinary_words(cues, alt_cues):
     """音近普通词只进待审队列（Tier 2），绝不与 exact 混在一起。"""
     result = glossary_scan.scan_entities(cues, _entities(), alt_cues=alt_cues)
@@ -164,6 +169,7 @@ def test_scan_phonetic_queue_keeps_similar_ordinary_words(cues, alt_cues):
     assert (16, "こんな") in phonetic
 
 
+@requires_tokenizer
 def test_scan_weights_dual_engine_disagreement(cues, alt_cues):
     """主稿 `感覚` vs 副稿 `彼女`：两条稿子都不可信时提权进队列。"""
     result = glossary_scan.scan_entities(cues, _entities(), alt_cues=alt_cues)
@@ -174,6 +180,7 @@ def test_scan_weights_dual_engine_disagreement(cues, alt_cues):
     assert "双引擎分歧" in hit["reason"] or "首音节" in hit["reason"]
 
 
+@requires_tokenizer
 def test_scan_never_flags_the_canonical_spelling_itself():
     """`私の名前はエリ` 里的 `エリ` 就是规范写法：**不是**疑似误听。
 
@@ -185,6 +192,7 @@ def test_scan_never_flags_the_canonical_spelling_itself():
     assert result["phonetic"] == [], result["phonetic"]
 
 
+@requires_tokenizer
 def test_scan_drops_trailing_grammar_particles(cues, alt_cues):
     """句尾 `かな` 的读音与 `かんな` 只差 0.05：不滤就把正常句子全捞进来。"""
     result = glossary_scan.scan_entities(cues, _entities(), alt_cues=alt_cues)
@@ -192,6 +200,7 @@ def test_scan_drops_trailing_grammar_particles(cues, alt_cues):
     assert "かな" not in spans
 
 
+@requires_tokenizer
 def test_scan_candidate_ratio_stays_below_ten_percent():
     """真实素材上的关键指标：212 条只压出十几条待审（实测 7.5%）。
 
@@ -218,6 +227,7 @@ def test_scan_without_alt_still_works(cues):
     assert any(hit["cue_index"] == 3 for hit in result["exact"])
 
 
+@requires_tokenizer
 def test_scan_does_not_match_across_word_boundaries(cues):
     """跨词滑窗会把 `時間なら (jikan nara)` 拼成 `kanna`——这条必须永不复活。"""
     tricky = [_cue(1, 0.0, "時間なら大丈夫"), _cue(2, 5.0, "機嫌ならいい")]
