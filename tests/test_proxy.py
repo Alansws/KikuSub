@@ -498,3 +498,78 @@ def test_proxy_stream_serves_image_mime(tmp_path):
     assert resp.status_code == 200
     assert resp.headers["content-type"] == "image/png"
     assert resp.content == cover.read_bytes()
+
+
+def test_run_proxy_job_emits_eta_and_float_progress(media, tmp_path, monkeypatch):
+    """压制代理复用 ProgressTracker：越过预热期后事件带 eta_s 与浮点 progress_pct。"""
+    clock = {"now": 100.0}
+
+    class _FakeTime:
+        @staticmethod
+        def time():
+            return clock["now"]
+
+        @staticmethod
+        def monotonic():
+            return clock["now"]
+
+        @staticmethod
+        def perf_counter():
+            return clock["now"]
+
+    lines = [
+        "out_time_us=5000000\n",
+        "speed=8.0x\n",
+        "out_time_us=10000000\n",
+        "out_time_us=15000000\n",
+        "out_time_us=20000000\n",
+        "out_time_us=25000000\n",
+    ]
+
+    class _FakeProc:
+        def __init__(self, cmd, **kwargs):
+            self.cmd = cmd
+            self.pid = 424242
+            self.returncode = None
+            self.index = 0
+            self.stdout = self
+
+        def readline(self):
+            if self.index >= len(lines):
+                self.returncode = 0
+                return ""
+            line = lines[self.index]
+            self.index += 1
+            clock["now"] += 0.6
+            return line
+
+        def poll(self):
+            return self.returncode
+
+        def wait(self, timeout=None):
+            self.returncode = 0
+            dest = Path(self.cmd[-1])
+            dest.write_bytes(b"0" * (proxy.MIN_PROXY_BYTES + 64))
+            return 0
+
+    real_tracker = proxy.ProgressTracker
+    monkeypatch.setattr(proxy, "time", _FakeTime)
+    monkeypatch.setattr(
+        proxy,
+        "ProgressTracker",
+        lambda duration: real_tracker(duration, clock=_FakeTime.monotonic),
+    )
+    monkeypatch.setattr(proxy, "probe_duration", lambda _path: 100.0)
+    monkeypatch.setattr(proxy.subprocess, "Popen", _FakeProc)
+
+    events: list[dict] = []
+    result = proxy.run_proxy_job(media, on_progress=events.append, output_dir=tmp_path)
+
+    assert result.reused is False
+    assert result.path.exists()
+    with_eta = [e for e in events if e.get("eta_s") is not None]
+    assert with_eta, events
+    assert all(e["eta_s"] > 0 for e in with_eta)
+    assert all(isinstance(e["progress_pct"], float) for e in with_eta)
+    assert any(0 < e["progress_pct"] < 100 for e in with_eta)
+    assert all(isinstance(e["percent"], int) for e in with_eta)

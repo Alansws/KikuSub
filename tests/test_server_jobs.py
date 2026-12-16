@@ -544,3 +544,44 @@ def test_replace_range_checkpoint_label_and_single_undo(make_client, tmp_path):
     restored = client.get("/api/cues", headers=AUTH_SESSION).json()["cues"]
     assert [c["text"] for c in restored] == ["前", "旧台詞", "後"]
 
+
+def test_proxy_progress_writes_eta_and_exposes_in_status(make_client, tmp_path, monkeypatch):
+    """代理进度事件必须把 eta_s 回写到 job，并透出到 active_job 快照。"""
+    from core import proxy as proxy_mod
+
+    release = threading.Event()
+    started = threading.Event()
+
+    def fake_run(media_path, *, on_progress=None, cancel_event=None, output_dir=None):
+        on_progress(
+            {
+                "percent": 34,
+                "progress_pct": 34.0,
+                "eta_s": 84.5,
+                "stage": "正在压制 480p 流畅监看代理…",
+            }
+        )
+        started.set()
+        release.wait(5)
+        return proxy_mod.ProxyResult(
+            path=tmp_path / "proxy.mp4", duration=100.0, elapsed=1.0, size=1024
+        )
+
+    monkeypatch.setattr(proxy_mod, "run_proxy_job", fake_run)
+    client = make_client()
+    media_id = _import_media(client, tmp_path)
+    created = client.post(
+        "/api/jobs", headers=AUTH, json={"media_id": media_id, "kind": "proxy"}
+    )
+    assert created.status_code == 201, created.text
+    job_id = created.json()["id"]
+    assert started.wait(5)
+    try:
+        snap = client.get(f"/api/jobs/{job_id}", headers=AUTH).json()
+        assert snap["eta_s"] == 84.5
+        status = client.get("/api/workspace/status", headers=AUTH_SESSION).json()
+        assert status["active_job"]["eta_s"] == 84.5
+    finally:
+        release.set()
+    done = _wait_done(client, job_id)
+    assert done["status"] == "done"
