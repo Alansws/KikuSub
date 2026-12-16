@@ -255,7 +255,7 @@
           title="更多预设操作"
           onclick={toggle}
         >
-          ⋯
+          <Icon name="more" size={13} />
         </button>
       {/snippet}
       {#snippet children({ close })}
@@ -264,13 +264,13 @@
             type="button"
             class="menu-item"
             disabled={!current || Boolean(current.builtin) || busy}
-            title={current?.builtin ? '出厂预设不可原地改写' : '把当前配置写回该预设'}
+            title={current?.builtin ? '出厂预设不可原地改写' : '把当前配置写回该预设，或修改名称与备注'}
             onclick={() => {
               close();
               openNaming(false);
             }}
           >
-            更新「{current?.name ?? '当前预设'}」
+            更新或编辑「{current?.name ?? '当前预设'}」
           </button>
           <button
             type="button"
@@ -281,18 +281,6 @@
             }}
           >
             另存为新预设
-          </button>
-          <button
-            type="button"
-            class="menu-item"
-            disabled={!current || Boolean(current.builtin)}
-            title={current?.builtin ? '出厂预设不可重命名' : '修改名称与备注'}
-            onclick={() => {
-              close();
-              openNaming(false);
-            }}
-          >
-            编辑名称与备注
           </button>
           <div class="menu-sep"></div>
           <button
@@ -428,17 +416,19 @@
     padding: 0 7px;
     border: 1px solid var(--btn-line);
     border-radius: var(--rad-control);
-    background: var(--well);
+    background: var(--raise);
+    box-shadow: var(--shadow-btn);
     color: var(--ink-2);
     font: inherit;
     font-size: var(--fs-label);
     cursor: pointer;
     white-space: nowrap;
-    transition: color 120ms ease, border-color 120ms ease;
+    transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
   }
   .preset-act:hover:not(:disabled) {
+    background: var(--raise-hover);
+    border-color: var(--btn-line-hover);
     color: var(--ink);
-    border-color: var(--accent);
   }
   .preset-act.icon-only {
     padding: 0 5px;

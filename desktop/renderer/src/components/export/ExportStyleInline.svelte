@@ -5,11 +5,8 @@
    * 只在「烧录硬字幕」或「ASS」时出现——它本来就是这两种目标的子配置，不再是
    * 与「导出成片 / 导出字幕」平级的死页签（D2）。
    *
-   * 首层只放最高频的：6 个预设 2×3 网格 + 字号 / 边距两根滑杆；
-   * 字体、字重、描边、位置、阴影、颜色、双语副行全部收进「展开详细样式」折叠区
-   * （默认收起，偏好记住）。
+   * 无折叠三分组结构：样式预设 / 字体与配色 / 版式与双语，全部单行不折行。
    */
-  import Icon from '../Icon.svelte';
   import { InsetGroup, InsetRow, MacButton, SegmentedControl, SelectControl, ToggleSwitch, type SegmentOption } from '../ui';
   import type { SubtitleStylePayload } from '../../lib/api';
   import {
@@ -28,10 +25,6 @@
     showBilingual?: boolean;
   } = $props();
 
-  const DETAIL_KEY = 'kikusub.exportStyleDetailOpen';
-  let detailOpen = $state(
-    typeof localStorage !== 'undefined' && localStorage.getItem(DETAIL_KEY) === '1',
-  );
   let ranges = $derived(
     exporter.styles?.ranges ?? {
       size: [0.7, 1.6] as [number, number],
@@ -78,15 +71,6 @@
     { value: 'top', label: '顶部', disabled: exporter.running },
   ]);
 
-  function toggleDetail() {
-    detailOpen = !detailOpen;
-    try {
-      localStorage.setItem(DETAIL_KEY, detailOpen ? '1' : '0');
-    } catch {
-      /* 存储不可用时只影响偏好记忆 */
-    }
-  }
-
   function sameNumber(a: number, b: number): boolean {
     return Math.abs(a - b) < 0.005;
   }
@@ -109,118 +93,57 @@
   let matchedPreset = $derived(presets.find((preset) => styleMatches(preset.style))?.key ?? '');
 </script>
 
-<InsetGroup title="字幕样式">
-  {#snippet headerAction()}
-    <MacButton variant="ghost" size="sm" onclick={resetExportStyle} disabled={exporter.running}>
-      恢复默认
-    </MacButton>
-  {/snippet}
+<div class="style-stack" data-scope={scope}>
+  <InsetGroup title="样式预设">
+    {#snippet headerAction()}
+      <MacButton variant="ghost" size="sm" onclick={resetExportStyle} disabled={exporter.running}>
+        恢复默认
+      </MacButton>
+    {/snippet}
 
-  <div class="preset-grid">
-    {#each presets as preset (preset.key)}
-      <button
-        type="button"
-        class="style-preset"
-        class:on={matchedPreset === preset.key}
-        onclick={() => applyExportStylePreset(preset.key)}
-        disabled={exporter.running}
-        title={preset.hint}
-      >
-        {preset.label}
-      </button>
-    {/each}
-  </div>
+    <div class="preset-grid">
+      {#each presets as preset (preset.key)}
+        <button
+          type="button"
+          class="style-preset"
+          class:on={matchedPreset === preset.key}
+          onclick={() => applyExportStylePreset(preset.key)}
+          disabled={exporter.running}
+          title={preset.hint}
+        >
+          {preset.label}
+        </button>
+      {/each}
+    </div>
+  </InsetGroup>
 
-  <InsetRow label="字号" compact>
-    <input
-      class="slider"
-      type="range"
-      min={ranges.size[0]}
-      max={ranges.size[1]}
-      step="0.02"
-      value={exporter.style.size}
-      oninput={(e) => updateExportStyle({ size: Number(e.currentTarget.value) })}
-      disabled={exporter.running}
-      aria-label="字幕字号"
-    />
-    <span class="num mono">{Math.round(exporter.style.size * 100)}%</span>
-  </InsetRow>
-
-  <InsetRow label="边距" compact>
-    <input
-      class="slider"
-      type="range"
-      min={ranges.margin[0]}
-      max={ranges.margin[1]}
-      step="0.1"
-      value={exporter.style.margin}
-      oninput={(e) => updateExportStyle({ margin: Number(e.currentTarget.value) })}
-      disabled={exporter.running}
-      aria-label="字幕边距"
-    />
-    <span class="num mono">{exporter.style.margin.toFixed(1)}%</span>
-  </InsetRow>
-
-  <!-- R4：一行只回答一件事。原来「颜色 | 主行[色块] #FFFFFF | 描边[色块] #000000」
-       在 348px 里塞了 6 个元素，hex 是 10px 裸文本，挤成一团。 -->
-  <div class="color-block">
-    <span class="color-title">颜色</span>
-    <label class="color-line">
-      <span class="color-k">主行</span>
-      <input
-        class="color"
-        type="color"
-        aria-label="主行文字色"
-        value={exporter.style.fill}
-        oninput={(e) => updateExportStyle({ fill: e.currentTarget.value.toUpperCase() })}
-        disabled={exporter.running}
-      />
-      <span class="color-hex mono">{exporter.style.fill}</span>
-    </label>
-    <label class="color-line">
-      <span class="color-k">描边</span>
-      <input
-        class="color"
-        type="color"
-        aria-label="描边色"
-        value={exporter.style.outline_color}
-        oninput={(e) => updateExportStyle({ outline_color: e.currentTarget.value.toUpperCase() })}
-        disabled={exporter.running}
-      />
-      <span class="color-hex mono">{exporter.style.outline_color}</span>
-    </label>
-  </div>
-
-  <button type="button" class="detail-toggle" aria-expanded={detailOpen} onclick={toggleDetail}>
-    <span class="chev" class:open={detailOpen}><Icon name="chevron-right" size={11} /></span>
-    {detailOpen ? '收起详细样式' : '展开详细样式'}
-  </button>
-
-  {#if detailOpen}
+  <InsetGroup title="字体与配色">
     <InsetRow label="字体" compact nowrap>
-      <SelectControl
-        selectClass="insp-select"
-        value={exporter.style.font}
-        onchange={(e) => updateExportStyle({ font: (e.currentTarget as HTMLSelectElement).value })}
-        disabled={exporter.running}
-        ariaLabel="字幕字体"
-      >
-        {#each fontGroups as group (group.key)}
-          <optgroup label={group.label}>
-            {#each group.items as font (font.key)}
-              <option value={font.key} disabled={!font.available}>
-                {font.label}{font.available ? ` · ${font.coverage}` : '（不可用）'}
-              </option>
-            {/each}
-          </optgroup>
-        {/each}
-      </SelectControl>
+      <div class="select-cap">
+        <SelectControl
+          selectClass="insp-select"
+          value={exporter.style.font}
+          onchange={(e) => updateExportStyle({ font: (e.currentTarget as HTMLSelectElement).value })}
+          disabled={exporter.running}
+          ariaLabel="字幕字体"
+        >
+          {#each fontGroups as group (group.key)}
+            <optgroup label={group.label}>
+              {#each group.items as font (font.key)}
+                <option value={font.key} disabled={!font.available}>
+                  {font.label}{font.available ? ` · ${font.coverage}` : '（不可用）'}
+                </option>
+              {/each}
+            </optgroup>
+          {/each}
+        </SelectControl>
+      </div>
     </InsetRow>
     {#if fontNote}
       <p class="font-note">{fontNote}</p>
     {/if}
 
-    <InsetRow label="字重" compact>
+    <InsetRow label="字重" compact nowrap>
       <SegmentedControl
         size="sm"
         value={exporter.style.weight}
@@ -230,9 +153,26 @@
       />
     </InsetRow>
 
-    <InsetRow label="描边" compact>
+    <div class="slider-line">
+      <span class="slider-label">字号</span>
       <input
-        class="slider"
+        class="mac-slider"
+        type="range"
+        min={ranges.size[0]}
+        max={ranges.size[1]}
+        step="0.02"
+        value={exporter.style.size}
+        oninput={(e) => updateExportStyle({ size: Number(e.currentTarget.value) })}
+        disabled={exporter.running}
+        aria-label="字幕字号"
+      />
+      <span class="num mono">{Math.round(exporter.style.size * 100)}%</span>
+    </div>
+
+    <div class="slider-line">
+      <span class="slider-label">描边</span>
+      <input
+        class="mac-slider"
         type="range"
         min={ranges.outline[0]}
         max={ranges.outline[1]}
@@ -243,9 +183,45 @@
         aria-label="字幕描边"
       />
       <span class="num mono">{Math.round(exporter.style.outline * 100)}%</span>
+    </div>
+
+    <InsetRow label="主行颜色" compact nowrap>
+      <label class="swatch-pair">
+        <input
+          class="color-swatch"
+          type="color"
+          aria-label="主行文字色"
+          value={exporter.style.fill}
+          oninput={(e) => updateExportStyle({ fill: e.currentTarget.value.toUpperCase() })}
+          disabled={exporter.running}
+        />
+        <span class="color-hex mono">{exporter.style.fill}</span>
+      </label>
     </InsetRow>
 
-    <InsetRow label="位置" compact>
+    <InsetRow label="描边颜色" compact nowrap>
+      <label class="swatch-pair">
+        <input
+          class="color-swatch"
+          type="color"
+          aria-label="描边色"
+          value={exporter.style.outline_color}
+          oninput={(e) => updateExportStyle({ outline_color: e.currentTarget.value.toUpperCase() })}
+          disabled={exporter.running}
+        />
+        <span class="color-hex mono">{exporter.style.outline_color}</span>
+      </label>
+    </InsetRow>
+
+    {#if exporter.styles && !exporter.styles.fonts_ok}
+      <div class="warn-text">{exporter.styles.font_error}</div>
+    {:else if exporter.styleError}
+      <div class="warn-text">{exporter.styleError}</div>
+    {/if}
+  </InsetGroup>
+
+  <InsetGroup title="版式与双语">
+    <InsetRow label="位置" compact nowrap>
       <SegmentedControl
         size="sm"
         value={exporter.style.position}
@@ -255,7 +231,23 @@
       />
     </InsetRow>
 
-    <InsetRow label="阴影" compact>
+    <div class="slider-line">
+      <span class="slider-label">边距</span>
+      <input
+        class="mac-slider"
+        type="range"
+        min={ranges.margin[0]}
+        max={ranges.margin[1]}
+        step="0.1"
+        value={exporter.style.margin}
+        oninput={(e) => updateExportStyle({ margin: Number(e.currentTarget.value) })}
+        disabled={exporter.running}
+        aria-label="字幕边距"
+      />
+      <span class="num mono">{exporter.style.margin.toFixed(1)}%</span>
+    </div>
+
+    <InsetRow label="阴影" compact nowrap>
       <ToggleSwitch
         size="sm"
         checked={exporter.style.shadow}
@@ -265,9 +257,10 @@
     </InsetRow>
 
     {#if showBilingual}
-      <InsetRow label="原文比例" compact>
+      <div class="slider-line">
+        <span class="slider-label">原文比例</span>
         <input
-          class="slider"
+          class="mac-slider"
           type="range"
           min={secRange[0]}
           max={secRange[1]}
@@ -278,62 +271,61 @@
           aria-label="双语原文比例"
         />
         <span class="num mono">{Math.round((exporter.style.secondary_scale ?? 0.78) * 100)}%</span>
-      </InsetRow>
+      </div>
 
       <InsetRow label="原文字体" compact nowrap>
-        <SelectControl
-          selectClass="insp-select"
-          value={exporter.style.secondary_font ?? 'auto'}
-          onchange={(e) =>
-            updateExportStyle({ secondary_font: (e.currentTarget as HTMLSelectElement).value })}
-          disabled={exporter.running}
-          ariaLabel="双语原文字体"
-        >
-          <option value="auto">自动匹配（同风格日文字体）</option>
-          {#each secondaryOptions as font (font.key)}
-            <option value={font.key}>{font.label} · {font.coverage}</option>
-          {/each}
-        </SelectControl>
+        <div class="select-cap">
+          <SelectControl
+            selectClass="insp-select"
+            value={exporter.style.secondary_font ?? 'auto'}
+            onchange={(e) =>
+              updateExportStyle({ secondary_font: (e.currentTarget as HTMLSelectElement).value })}
+            disabled={exporter.running}
+            ariaLabel="双语原文字体"
+          >
+            <option value="auto">自动匹配（同风格日文字体）</option>
+            {#each secondaryOptions as font (font.key)}
+              <option value={font.key}>{font.label} · {font.coverage}</option>
+            {/each}
+          </SelectControl>
+        </div>
       </InsetRow>
 
-      <InsetRow label="原文颜色" compact>
-        <input
-          class="color"
-          type="color"
-          aria-label="原文颜色"
-          value={exporter.style.secondary_fill ?? '#E6E6E6'}
-          oninput={(e) => updateExportStyle({ secondary_fill: e.currentTarget.value.toUpperCase() })}
-          disabled={exporter.running}
-        />
+      <InsetRow label="原文颜色" compact nowrap>
+        <label class="swatch-pair">
+          <input
+            class="color-swatch"
+            type="color"
+            aria-label="原文颜色"
+            value={exporter.style.secondary_fill ?? '#E6E6E6'}
+            oninput={(e) => updateExportStyle({ secondary_fill: e.currentTarget.value.toUpperCase() })}
+            disabled={exporter.running}
+          />
+          <span class="color-hex mono">{exporter.style.secondary_fill ?? '#E6E6E6'}</span>
+        </label>
       </InsetRow>
     {/if}
-  {/if}
-
-  {#if exporter.styles && !exporter.styles.fonts_ok}
-    <div class="warn-text">{exporter.styles.font_error}</div>
-  {:else if exporter.styleError}
-    <div class="warn-text">{exporter.styleError}</div>
-  {/if}
-</InsetGroup>
+  </InsetGroup>
+</div>
 
 <style>
-  /* Stage 4C：色值 / 数值读数统一 11px 等宽（此前 class="mono" 在本组件里没有定义，
-     hex 实际回落到无衬线）。 */
+  .style-stack {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+  }
   .mono {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
-  /* R1：网格左右各留 16px，和分组标题同一条基线（原来只有上下内边距，
-     六个按钮直接压在卡片圆角上，最右一列被裁掉，看着像「文字不居中」）。 */
   .preset-grid {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: var(--sp-1);
-    padding: var(--sp-1) var(--sp-4);
+    padding: var(--sp-2) var(--sp-4);
   }
   .style-preset {
     appearance: none;
-    /* R2：显式居中，不依赖 UA 默认的 text-align */
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -346,7 +338,7 @@
     background: var(--raise);
     color: var(--ink-2);
     font: inherit;
-    font-size: 11.5px;
+    font-size: var(--fs-label);
     cursor: default;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -364,89 +356,101 @@
   .style-preset:disabled {
     opacity: 0.5;
   }
-  .detail-toggle {
-    appearance: none;
+  .select-cap {
+    width: 100%;
+    max-width: 210px;
+    min-width: 0;
+  }
+  .slider-line {
+    position: relative;
     display: flex;
     align-items: center;
-    gap: 6px;
-    width: 100%;
-    height: 38px;
+    gap: var(--sp-2);
+    min-height: 34px;
     padding: 0 var(--sp-4);
-    /* 与上面的颜色块分隔：之前是 border:0 + 透明背景，读起来像「一段没排版的文字」 */
-    border: 0;
-    border-top: 0.5px solid var(--line-2);
-    background: transparent;
+  }
+  .slider-line::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: var(--sp-4);
+    right: 0;
+    height: 0.5px;
+    background: var(--line-2);
+  }
+  .slider-label {
+    flex: 0 0 56px;
+    width: 56px;
+    font-size: var(--fs-ui);
     color: var(--ink);
-    font: inherit;
-    font-size: 12px;
-    text-align: left;
-    cursor: default;
+    white-space: nowrap;
   }
-  .detail-toggle:hover {
-    background: var(--row-hover);
-  }
-  .chev {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 12px;
-    height: 12px;
-    color: var(--ink-3);
-    transition: transform 120ms ease;
-  }
-  .chev.open {
-    transform: rotate(90deg);
-  }
-  .slider {
+  .mac-slider {
+    -webkit-appearance: none;
+    appearance: none;
     flex: 1 1 auto;
     min-width: 0;
-    accent-color: var(--accent);
+    height: 16px;
+    background: transparent;
+    cursor: default;
   }
-  /* 字体提示：只说「中文缺字怎么补」，一行克制灰字，不再堆参数 */
+  .mac-slider::-webkit-slider-runnable-track {
+    height: 3px;
+    border-radius: 2px;
+    background: var(--well-hover);
+  }
+  .mac-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 14px;
+    height: 14px;
+    margin-top: -5.5px;
+    border-radius: 50%;
+    background: var(--raise);
+    border: 0.5px solid var(--btn-line-hover);
+    box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.22);
+  }
+  .mac-slider:focus-visible::-webkit-slider-thumb {
+    border-color: var(--accent-ui);
+    box-shadow: 0 0 0 2px var(--accent-ring);
+  }
   .font-note {
-    margin: -2px var(--sp-4) 8px;
-    font-size: 11px;
+    margin: -2px var(--sp-4) var(--sp-2);
+    font-size: var(--fs-label);
     line-height: 1.45;
     color: var(--ink-3);
   }
   .num {
+    flex: 0 0 38px;
     min-width: 38px;
     text-align: right;
-    font-size: 11px;
+    font-size: var(--fs-label);
     color: var(--ink-2);
   }
-  .color {
-    width: 26px;
-    height: 22px;
-    padding: 0;
-    border: 1px solid var(--btn-line);
-    border-radius: 5px;
-    background: var(--raise);
-  }
-  /* R4：颜色拆成两行「主行 / 描边」，每行只回答一件事 */
-  .color-block {
-    display: grid;
-    gap: 6px;
-    padding: 6px var(--sp-4) 10px;
-  }
-  .color-title {
-    font-size: var(--fs-ui);
-    color: var(--ink);
-  }
-  .color-line {
-    display: flex;
+  .swatch-pair {
+    display: inline-flex;
     align-items: center;
     gap: var(--sp-2);
-    height: 26px;
     cursor: default;
   }
-  .color-k {
-    width: 28px;
-    flex: 0 0 28px;
-    font-size: 11px;
-    color: var(--ink-3);
+  .color-swatch {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0.5px solid var(--btn-line-hover);
+    border-radius: var(--rad-xs);
+    background: transparent;
+    cursor: default;
+    overflow: hidden;
   }
-  /* R3：hex 不再裸文本，给它一个 --well 容器 */
+  .color-swatch::-webkit-color-swatch-wrapper {
+    padding: 0;
+  }
+  .color-swatch::-webkit-color-swatch {
+    border: 0;
+    border-radius: 3px;
+  }
   .color-hex {
     padding: 1px 6px;
     border-radius: var(--rad-xs);
@@ -456,8 +460,8 @@
     letter-spacing: 0.02em;
   }
   .warn-text {
-    padding: var(--sp-1) 2px;
+    padding: var(--sp-1) var(--sp-4) var(--sp-2);
     color: var(--warn);
-    font-size: 11px;
+    font-size: var(--fs-label);
   }
 </style>

@@ -1221,25 +1221,15 @@ import { estimateState } from '../lib/estimateState.svelte';
     cursor: text;
   }
   .name-preview.editing {
-    border-color: var(--line);
-    background: var(--well);
+    border-color: var(--accent-ui);
+    background: var(--input-bg);
+    box-shadow: 0 0 0 2px var(--accent-soft), var(--input-shadow);
     color: var(--ink);
+    outline: none;
   }
   .name-preview.custom {
     color: var(--ink);
     font-weight: 550;
-  }
-  .name-input {
-    flex: 1 1 auto;
-    min-width: 0;
-    height: 22px;
-    padding: 0 var(--sp-2);
-    border-radius: var(--rad-control);
-    border: 0.5px solid var(--line);
-    background: var(--well);
-    color: var(--ink);
-    font: inherit;
-    font-size: var(--fs-label);
   }
   .foot-summary {
     font-size: 11px;

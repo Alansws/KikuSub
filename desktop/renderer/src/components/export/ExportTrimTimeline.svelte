@@ -1099,8 +1099,31 @@
     opacity: 0.4;
   }
   .zoom-slider {
+    -webkit-appearance: none;
+    appearance: none;
     width: 96px;
-    accent-color: var(--accent);
+    height: 16px;
+    background: transparent;
+    cursor: default;
+  }
+  .zoom-slider::-webkit-slider-runnable-track {
+    height: 3px;
+    border-radius: 2px;
+    background: var(--well-hover);
+  }
+  .zoom-slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 14px;
+    height: 14px;
+    margin-top: -5.5px;
+    border-radius: 50%;
+    background: var(--raise);
+    border: 0.5px solid var(--btn-line-hover);
+    box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.22);
+  }
+  .zoom-slider:focus-visible::-webkit-slider-thumb {
+    border-color: var(--accent-ui);
+    box-shadow: 0 0 0 2px var(--accent-ring);
   }
 
   .wave-track {

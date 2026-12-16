@@ -16,6 +16,7 @@
     InsetRow,
     SegmentedControl,
     SelectControl,
+    TabBar,
     ToggleSwitch,
     type SegmentOption,
   } from '../ui';
@@ -35,7 +36,7 @@
     ExportRateControl,
   } from '../../lib/api';
   import { estimateState } from '../../lib/estimateState.svelte';
-  import { bitrateLabel, exportEncoderEngineLabel, exportModeHint } from '../../lib/exportLabels';
+  import { bitrateLabel, exportModeHint } from '../../lib/exportLabels';
   import { estimateExportSize } from '../../lib/exportEstimate.svelte';
   import { PRESET_QUALITY } from '../../lib/exportPresets';
   import {
@@ -112,19 +113,8 @@
     } | null;
   } = $props();
 
-  const DETAIL_KEY = 'kikusub.exportAdvancedOpen';
-  let advancedOpen = $state(
-    typeof localStorage !== 'undefined' && localStorage.getItem(DETAIL_KEY) === '1',
-  );
-
-  function toggleAdvanced() {
-    advancedOpen = !advancedOpen;
-    try {
-      localStorage.setItem(DETAIL_KEY, advancedOpen ? '1' : '0');
-    } catch {
-      /* 存储不可用时只影响偏好记忆 */
-    }
-  }
+  type VideoSubTab = 'general' | 'style' | 'encode';
+  let subTab = $state<VideoSubTab>('general');
 
   let options = $derived(exporter.options);
   let modesList = $derived(options?.modes ?? []);
@@ -225,6 +215,26 @@
   const qualityMode = $derived(exporter.rateControl === 'quality');
   const showFitRow = $derived(Boolean(plan?.aspect_changed || exporter.aspect !== 'source'));
 
+  $effect(() => {
+    if (!burnMode && subTab === 'style') subTab = 'general';
+  });
+
+  let subTabOptions = $derived<SegmentOption[]>([
+    { value: 'general', label: '常规' },
+    {
+      value: 'style',
+      label: '样式',
+      disabled: !burnMode,
+      title: burnMode ? '硬字幕字体、字号与配色' : '仅烧录硬字幕支持自定义样式',
+    },
+    {
+      value: 'encode',
+      label: '编码',
+      badge: app.media?.is_hdr ? 'HDR' : undefined,
+      badgeTone: 'accent',
+    },
+  ]);
+
   let modeOptions = $derived<SegmentOption[]>(
     modesList.map((m) => ({
       value: m.key,
@@ -253,7 +263,6 @@
   let rateControlOptions = $derived<SegmentOption[]>(
     rateControlList.map((r) => ({ value: r.key, label: r.label, title: r.hint })),
   );
-  let activeCodecHint = $derived(codecList.find((c) => c.key === exporter.codec)?.hint ?? '');
   let activeColorHint = $derived(
     colorSpaceList.find((c) => c.key === exporter.colorSpace)?.hint ?? '',
   );
@@ -267,28 +276,9 @@
       disabled: exporter.running,
     })),
   );
-  let engineLabel = $derived(exportEncoderEngineLabel(exporter.engine));
   let activeEngineHint = $derived(
     engineList.find((item) => item.key === exporter.engine)?.hint ?? '',
   );
-
-  /** 折叠头的一行摘要：画质 84 · H.264 · 原比例 · 平衡。 */
-  let advancedSummary = $derived.by(() => {
-    const parts: string[] = [];
-    if (!copyMode) {
-      parts.push(
-        qualityMode
-          ? `画质 ${exporter.quality}`
-          : `${(exporter.bitrateKbps / 1000).toFixed(1)} Mbps`,
-      );
-    }
-    parts.push(exporter.codec === 'hevc' ? 'H.265' : 'H.264');
-    parts.push(engineLabel);
-    const aspect = aspectList.find((a) => a.key === exporter.aspect);
-    parts.push(aspect?.label ?? '原比例');
-    parts.push(perfList.find((p) => p.key === exporter.performance)?.label ?? '平衡');
-    return parts.join(' · ');
-  });
 
   /** 当前画质命中的感知档位（滑杆停在 38 时「标准均衡」跟着亮；±1 容差吸住整数步进）。 */
   let matchedPreset = $derived(
@@ -372,460 +362,439 @@
      InsetGroup 里——那里 0 padding 会让它贴边、和下方「形式」黏连。 -->
 <ExportPresetBar />
 
-<!-- Stage 4C：不再重复写「导出成片」小节标题（右栏 Tab 已经是它）；形式改成紧凑 Radio 行。 -->
-<InsetGroup>
+<div class="subtab-bar">
+  <TabBar
+    value={subTab}
+    options={subTabOptions}
+    itemClass="exp-subtab"
+    ariaLabel="成片设置分类"
+    onchange={(v) => (subTab = v as VideoSubTab)}
+  />
+</div>
 
-  <!--
-    形式 = 紧凑 Radio 行（`ExportModeCards`）：标签 + 一行代价短语，结构上不可能换行。
-  -->
-  <div class="mode-field">
-    <div class="field-head">
-      <span class="field-label">形式</span>
-      <InfoTooltip text={modeInfoText} />
-    </div>
-    <ExportModeCards
-      options={modeOptions}
-      value={exporter.mode}
-      disabled={exporter.running}
-      onchange={(v) => setExportMode(v as 'burn' | 'soft' | 'copy')}
-    />
-  </div>
-
-  <InsetRow label="字幕轨" nowrap>
-    <SegmentedControl
-      size="sm"
-      value={exporter.track}
-      options={trackOptions}
-      ariaLabel="成片字幕轨"
-      onchange={(v) => setExportTrack(v as 'source' | 'target' | 'both')}
-    />
-  </InsetRow>
-
-  {#if exporter.track !== 'source'}
-    <InsetRow label="译文语种" nowrap>
-      <SelectControl
-        selectClass="insp-select"
-        value={exporter.lang}
-        onchange={(e) => setExportLang((e.currentTarget as HTMLSelectElement).value)}
-        ariaLabel="译文语种"
-        title="选择译文语种"
-      >
-        {#each translationLangs as lang (lang)}
-          <option value={lang}>{lang}</option>
-        {/each}
-      </SelectControl>
-    </InsetRow>
-  {/if}
-
-  {#if copyMode}
-    <InsetRow label="画质">
-      <span class="value-note">无损复制</span>
-    </InsetRow>
-  {:else}
-    <InsetRow label="分辨率" nowrap>
-      <SelectControl
-        selectClass="insp-select"
-        value={exporter.resolution}
-        disabled={exporter.running}
-        onchange={(e) => setExportResolution((e.currentTarget as HTMLSelectElement).value as 'source' | '2160p' | '1440p' | '1080p' | '720p' | '480p')}
-        ariaLabel="分辨率"
-      >
-        {#each resolutionList as res (res.key)}
-          <option value={res.key}>{res.label}</option>
-        {/each}
-      </SelectControl>
-    </InsetRow>
-  {/if}
-</InsetGroup>
-
-{#if !copyMode}
-  <InsetGroup title="画质" rule>
-    {#if stillMode}
-      <div class="still-note">
-        <Icon name="film" size={12} />
-        <span>静态封面模式 · {plan?.still_fps ?? 10}fps / 10s GOP 低码率高清优化</span>
+{#if subTab === 'general'}
+  <InsetGroup>
+    <div class="mode-field">
+      <div class="field-head">
+        <span class="field-label">形式</span>
+        <InfoTooltip text={modeInfoText} />
       </div>
-    {/if}
-    <InsetRow label="码控" nowrap>
+      <ExportModeCards
+        options={modeOptions}
+        value={exporter.mode}
+        disabled={exporter.running}
+        onchange={(v) => setExportMode(v as 'burn' | 'soft' | 'copy')}
+      />
+    </div>
+
+    <InsetRow label="字幕轨" nowrap>
       <SegmentedControl
         size="sm"
-        value={exporter.rateControl}
-        options={rateControlOptions}
-        ariaLabel="码率控制方式"
-        onchange={(v) => setExportRateControl(v as ExportRateControl)}
+        value={exporter.track}
+        options={trackOptions}
+        ariaLabel="成片字幕轨"
+        onchange={(v) => setExportTrack(v as 'source' | 'target' | 'both')}
       />
     </InsetRow>
 
-    {#if qualityMode}
-      <div class="quality-block">
-        <div class="chips">
-          {#each presetList as preset (preset.key)}
-            <button
-              type="button"
-              class="chip"
-              class:on={matchedPreset === preset.key}
-              title={`${preset.label}：${preset.hint}`}
-              disabled={exporter.running}
-              onclick={() => setExportQualityPreset(preset.key as ExportPreset)}
-            >
-              {preset.label}
-            </button>
+    {#if exporter.track !== 'source'}
+      <InsetRow label="译文语种" nowrap>
+        <SelectControl
+          selectClass="insp-select"
+          value={exporter.lang}
+          onchange={(e) => setExportLang((e.currentTarget as HTMLSelectElement).value)}
+          ariaLabel="译文语种"
+          title="选择译文语种"
+        >
+          {#each translationLangs as lang (lang)}
+            <option value={lang}>{lang}</option>
           {/each}
-        </div>
-        <div class="slider-row">
-          <input
-            class="slider"
-            type="range"
-            min="1"
-            max="100"
-            step="1"
-            value={exporter.quality}
-            oninput={onQualityInput}
-            disabled={exporter.running}
-            aria-label="导出画质"
-            title="画质滑杆：左保底清晰（RF25），右高画质（RF15.5）"
-          />
-          <output class="num mono">{exporter.quality}</output>
-        </div>
-        {#if nativeHint}
-          <div
-            class="meta-pill mono"
-            title={`${nativeHint}${activeEngineHint ? ` · ${activeEngineHint}` : ''}`}
-          >{nativeShort}</div>
-        {/if}
-      </div>
+        </SelectControl>
+      </InsetRow>
+    {/if}
 
-      <InsetRow label="体积" nowrap>
-        {#if estimateState.busy}
-          <span class="value-note">试算中…</span>
-        {:else if estimateText}
-          <span class="value mono">{estimateText}</span>
-          <button
-            type="button"
-            class="mini"
-            disabled={exporter.running}
-            onclick={() => void estimateExportSize()}
-          >
-            重算
-          </button>
-        {:else if estimateState.method === 'failed'}
-          <span class="value-note">试算失败</span>
-          <button
-            type="button"
-            class="mini"
-            disabled={exporter.running}
-            onclick={() => void estimateExportSize()}
-          >
-            重试
-          </button>
-        {:else}
-          <!-- R3：不再是裸说明句。四个字与「试算中… / ≈ 1.4 GB」同一语义族，
-               解释进按钮 title，行内只留「值 + 一个按钮」。 -->
-          <span class="value">未试算</span>
-          <button
-            type="button"
-            class="mini"
-            disabled={exporter.running}
-            title="画质优先下体积取决于画面复杂度；点『试算』用三段采样真编估算（±20%）"
-            onclick={() => void estimateExportSize()}
-          >
-            试算
-          </button>
-        {/if}
+    {#if copyMode}
+      <InsetRow label="画质">
+        <span class="value-note">无损复制</span>
       </InsetRow>
     {:else}
-      <InsetRow label="平均码率" nowrap>
-        <input
-          class="bitrate mono"
-          type="number"
-          min={stillMode ? 80 : 300}
-          max="100000"
-          step={stillMode ? 50 : 100}
-          value={exporter.bitrateKbps || ''}
-          placeholder="自动"
+      <InsetRow label="分辨率" nowrap>
+        <SelectControl
+          selectClass="insp-select"
+          value={exporter.resolution}
           disabled={exporter.running}
-          onchange={onBitrateInput}
-          aria-label="平均码率（kbps）"
+          onchange={(e) => setExportResolution((e.currentTarget as HTMLSelectElement).value as 'source' | '2160p' | '1440p' | '1080p' | '720p' | '480p')}
+          ariaLabel="分辨率"
+        >
+          {#each resolutionList as res (res.key)}
+            <option value={res.key}>{res.label}</option>
+          {/each}
+        </SelectControl>
+      </InsetRow>
+    {/if}
+  </InsetGroup>
+
+  {#if !copyMode}
+    <InsetGroup title="画质" rule>
+      {#snippet headerAction()}
+        {#if nativeHint}
+          <span
+            class="meta-pill mono"
+            title={`${nativeHint}${activeEngineHint ? ` · ${activeEngineHint}` : ''}`}
+          >{nativeShort}</span>
+        {/if}
+      {/snippet}
+
+      {#if stillMode}
+        <div class="still-note">
+          <Icon name="film" size={12} />
+          <span>静态封面模式 · {plan?.still_fps ?? 10}fps / 10s GOP 低码率高清优化</span>
+        </div>
+      {/if}
+      <InsetRow label="码控" nowrap>
+        <SegmentedControl
+          size="sm"
+          value={exporter.rateControl}
+          options={rateControlOptions}
+          ariaLabel="码率控制方式"
+          onchange={(v) => setExportRateControl(v as ExportRateControl)}
         />
-        <span class="unit">kbps</span>
       </InsetRow>
 
-      {#if sourceMbps > 0}
-        <div class="ratio-row">
-          <span class="ratio-src mono">原片 {sourceResolution} · {sourceMbps.toFixed(1)} Mbps</span>
-          <div class="ratios">
-            {#each BITRATE_RATIOS as item (item.ratio)}
+      {#if qualityMode}
+        <div class="quality-block">
+          <div class="chips">
+            {#each presetList as preset (preset.key)}
               <button
                 type="button"
-                class="chip ratio"
-                class:on={Math.abs(bitrateRatio - item.ratio) < 0.03}
-                title={item.hint}
+                class="chip"
+                class:on={matchedPreset === preset.key}
+                title={`${preset.label}：${preset.hint}`}
                 disabled={exporter.running}
-                onclick={() => setExportBitrateRatio(item.ratio, plan?.source_video_bitrate ?? 0)}
+                onclick={() => setExportQualityPreset(preset.key as ExportPreset)}
               >
-                {item.label}
+                {preset.label}
               </button>
             {/each}
           </div>
+          <div class="slider-row">
+            <input
+              class="slider"
+              type="range"
+              min="1"
+              max="100"
+              step="1"
+              value={exporter.quality}
+              oninput={onQualityInput}
+              disabled={exporter.running}
+              aria-label="导出画质"
+              title="画质滑杆：左保底清晰（RF25），右高画质（RF15.5）"
+            />
+            <output class="num mono">{exporter.quality}</output>
+          </div>
         </div>
-      {/if}
 
-      {#if bitrateLow || bitrateHigh}
-        <div class="guard" class:low={bitrateLow}>
-          <Icon name="warn" size={12} />
-          <span class="guard-text">{plan?.bitrate_hint}</span>
-          {#if bitrateLow && plan?.safe_min_kbps}
+        <InsetRow label="体积" nowrap>
+          {#if estimateState.busy}
+            <span class="value-note">试算中…</span>
+          {:else if estimateText}
+            <span class="value mono">{estimateText}</span>
             <button
               type="button"
               class="mini"
               disabled={exporter.running}
-              onclick={() => setExportBitrate(plan?.safe_min_kbps ?? 0)}
+              onclick={() => void estimateExportSize()}
             >
-              修正为 {bitrateLabel(plan?.safe_min_kbps ?? 0)}
+              重算
+            </button>
+          {:else if estimateState.method === 'failed'}
+            <span class="value-note">试算失败</span>
+            <button
+              type="button"
+              class="mini"
+              disabled={exporter.running}
+              onclick={() => void estimateExportSize()}
+            >
+              重试
+            </button>
+          {:else}
+            <span class="value">未试算</span>
+            <button
+              type="button"
+              class="mini"
+              disabled={exporter.running}
+              title="画质优先下体积取决于画面复杂度；点『试算』用三段采样真编估算（±20%）"
+              onclick={() => void estimateExportSize()}
+            >
+              试算
             </button>
           {/if}
-        </div>
-      {/if}
-
-      <InsetRow label="预计体积" nowrap>
-        {#if !exporter.bitrateKbps && effectiveKbps}
-          <span class="value-note mono">自动 {effectiveKbps} kbps</span>
-        {/if}
-        <span class="value mono">{bitrateBytes ? `≈ ${formatBytes(bitrateBytes)}` : '—'}</span>
-      </InsetRow>
-    {/if}
-  </InsetGroup>
-{/if}
-
-{#if burnMode}
-  <ExportStyleInline scope="burn" showBilingual={exporter.track === 'both'} />
-{/if}
-
-{#if !copyMode}
-  <div class="advanced">
-    <button type="button" class="advanced-head" aria-expanded={advancedOpen} onclick={toggleAdvanced}>
-      <span class="chev" class:open={advancedOpen}><Icon name="chevron-right" size={11} /></span>
-      <span class="advanced-title">高级设置</span>
-      {#if app.media?.is_hdr}<span class="badge">HDR</span>{/if}
-      <span class="advanced-summary mono" title={advancedSummary}>{advancedSummary}</span>
-    </button>
-
-    {#if advancedOpen}
-      <InsetGroup title="画幅与编码" rule>
-        <InsetRow label="画幅比例" nowrap>
-          <SelectControl
-            selectClass="insp-select"
-            value={exporter.aspect}
-            disabled={exporter.running}
-            onchange={(e) => setExportAspect((e.currentTarget as HTMLSelectElement).value as ExportAspect)}
-            ariaLabel="画幅比例"
-          >
-            {#each aspectList as item (item.key)}
-              <option value={item.key}>{item.label}</option>
-            {/each}
-          </SelectControl>
         </InsetRow>
-
-        {#if showFitRow}
-          <InsetRow
-            label="构图填充"
-            info="画幅不匹配时的填充方式：裁切满屏 / 模糊背景 / 黑边。"
-          >
-            <SegmentedControl
-              size="sm"
-              value={exporter.fitMode}
-              options={fitModeOptions}
-              ariaLabel="构图填充"
-              onchange={(v) => setExportFitMode(v as 'cover' | 'blur' | 'pad')}
-            />
-          </InsetRow>
-        {/if}
-
-        <!--
-          容器（E9）：MKV 可封 ASS 样式软字幕（保留字体/描边/双语排版），
-          MP4 兼容性最好但软字幕只能是 mov_text。默认「自动」= 旧行为。
-        -->
-        <InsetRow
-          label="容器"
-          info="MKV 保留 ASS 软字幕样式；MP4 兼容性好但软字幕无样式。"
-          sublabel={exporter.container === 'mkv' ? 'MKV · ASS 样式软字幕' : undefined}
-          nowrap
-        >
-          <SelectControl
-            selectClass="insp-select"
-            value={exporter.container}
+      {:else}
+        <InsetRow label="平均码率" nowrap>
+          <input
+            class="bitrate mono"
+            type="number"
+            min={stillMode ? 80 : 300}
+            max="100000"
+            step={stillMode ? 50 : 100}
+            value={exporter.bitrateKbps || ''}
+            placeholder="自动"
             disabled={exporter.running}
-            onchange={(e) => setExportContainer(e.currentTarget.value)}
-            ariaLabel="容器"
-          >
-            {#each containerList as item (item.key)}
-              <option value={item.key}>{item.label}</option>
-            {/each}
-          </SelectControl>
-        </InsetRow>
-
-        {#if audioStreams.length > 1}
-          <!-- 多音轨才露出：单音轨影片不占一行 -->
-          <InsetRow label="音轨" info="双语影片常见「日语原声 + 国语配音」；默认只留主音轨。" nowrap>
-            <SelectControl
-              selectClass="insp-select"
-              value={exporter.audioTrack}
-              disabled={exporter.running}
-              onchange={(e) => setExportAudioTrack(e.currentTarget.value)}
-              ariaLabel="音轨选择"
-            >
-              {#each audioTrackOptions as item (item.value)}
-                <option value={item.value}>{item.label}</option>
-              {/each}
-            </SelectControl>
-          </InsetRow>
-        {/if}
-
-        <InsetRow label="音频" info="自动模式在源音轨兼容时直接无损拷贝，不重新编码。" nowrap>
-          <SelectControl
-            selectClass="insp-select"
-            value={exporter.audioCodec}
-            disabled={exporter.running}
-            onchange={(e) => setExportAudioCodec(e.currentTarget.value)}
-            ariaLabel="音频编码"
-          >
-            {#each audioCodecList as item (item.key)}
-              <option value={item.key}>{item.label}</option>
-            {/each}
-          </SelectControl>
-        </InsetRow>
-
-        <!--
-          帧率（E8）：默认「与源相同」= 完全不碰，行为与旧版一致。
-          只降不升的 `cap_*` 给 59.94fps 素材省体积；`cfr` 解决手机 VFR 烧字幕的尾段微漂。
-        -->
-        <InsetRow
-          label="帧率"
-          info="与源相同最稳；限制帧率会关闭零拷贝并重采样。"
-          sublabel={fpsSummary}
-          nowrap
-        >
-          <SelectControl
-            selectClass="insp-select"
-            value={exporter.fpsMode}
-            disabled={exporter.running}
-            onchange={(e) => setExportFpsMode(e.currentTarget.value)}
-            ariaLabel="帧率策略"
-          >
-            {#each activeFpsModes as item (item.key)}
-              <option value={item.key}>{item.label}</option>
-            {/each}
-          </SelectControl>
-        </InsetRow>
-
-        <InsetRow label="固定帧率" info="勾选后时间基恒定（CFR）；手机可变帧率录屏烧硬字幕不再尾段微漂。">
-          <ToggleSwitch
-            checked={exporter.cfr}
-            disabled={exporter.running}
-            ariaLabel="固定帧率"
-            onclick={() => setExportCfr(!exporter.cfr)}
+            onchange={onBitrateInput}
+            aria-label="平均码率（kbps）"
           />
+          <span class="unit">kbps</span>
         </InsetRow>
 
-        <InsetRow label="编码格式" info={activeCodecHint} nowrap>
+        {#if sourceMbps > 0}
+          <div class="ratio-row">
+            <span class="ratio-src mono">原片 {sourceResolution} · {sourceMbps.toFixed(1)} Mbps</span>
+            <div class="ratios">
+              {#each BITRATE_RATIOS as item (item.ratio)}
+                <button
+                  type="button"
+                  class="chip ratio"
+                  class:on={Math.abs(bitrateRatio - item.ratio) < 0.03}
+                  title={item.hint}
+                  disabled={exporter.running}
+                  onclick={() => setExportBitrateRatio(item.ratio, plan?.source_video_bitrate ?? 0)}
+                >
+                  {item.label}
+                </button>
+              {/each}
+            </div>
+          </div>
+        {/if}
+
+        {#if bitrateLow || bitrateHigh}
+          <div class="guard" class:low={bitrateLow}>
+            <Icon name="warn" size={12} />
+            <span class="guard-text">{plan?.bitrate_hint}</span>
+            {#if bitrateLow && plan?.safe_min_kbps}
+              <button
+                type="button"
+                class="mini"
+                disabled={exporter.running}
+                onclick={() => setExportBitrate(plan?.safe_min_kbps ?? 0)}
+              >
+                修正为 {bitrateLabel(plan?.safe_min_kbps ?? 0)}
+              </button>
+            {/if}
+          </div>
+        {/if}
+
+        <InsetRow label="预计体积" nowrap>
+          {#if !exporter.bitrateKbps && effectiveKbps}
+            <span class="value-note mono">自动 {effectiveKbps} kbps</span>
+          {/if}
+          <span class="value mono">{bitrateBytes ? `≈ ${formatBytes(bitrateBytes)}` : '—'}</span>
+        </InsetRow>
+      {/if}
+    </InsetGroup>
+  {/if}
+
+  <InsetGroup title="附属输出">
+    <InsetRow label="章节标记" sublabel={writeCount ? `写入 ${writeCount} 段` : '暂无'}>
+      <ToggleSwitch
+        size="sm"
+        checked={exporter.writeChapters && writeCount > 0}
+        disabled={!writeCount || exporter.running}
+        ariaLabel="写入章节标记"
+        title="按起点排序写入容器；IINA 等播放器可直接跳转（时刻点也会成为可跳转章节）"
+        onclick={() => setExportChapters(!exporter.writeChapters)}
+      />
+    </InsetRow>
+
+    <InsetRow label="随片字幕">
+      <ToggleSwitch
+        size="sm"
+        checked={exporter.exportSrt}
+        ariaLabel="同时导出 SRT"
+        title="除成片外，另存一份与当前时间轴一致的 SRT 字幕文件"
+        onclick={() => setExportSrt(!exporter.exportSrt)}
+      />
+    </InsetRow>
+  </InsetGroup>
+
+  {#if scoped && copyMode}
+    <p class="foot-note">
+      仅封装按关键帧切片（{formatDuration(scopeLength)}）；要精确到帧请改用烧录或软字幕。
+    </p>
+  {/if}
+{:else if subTab === 'style'}
+  {#if burnMode}
+    <ExportStyleInline scope="burn" showBilingual={exporter.track === 'both'} />
+  {/if}
+{:else if subTab === 'encode'}
+  {#if !copyMode}
+    <InsetGroup title="画面与帧率">
+      <InsetRow label="画幅比例" nowrap>
+        <SelectControl
+          selectClass="insp-select"
+          value={exporter.aspect}
+          disabled={exporter.running}
+          onchange={(e) => setExportAspect((e.currentTarget as HTMLSelectElement).value as ExportAspect)}
+          ariaLabel="画幅比例"
+        >
+          {#each aspectList as item (item.key)}
+            <option value={item.key}>{item.label}</option>
+          {/each}
+        </SelectControl>
+      </InsetRow>
+
+      {#if showFitRow}
+        <InsetRow label="构图填充" nowrap>
           <SegmentedControl
             size="sm"
-            value={exporter.codec}
-            options={codecOptions}
-            ariaLabel="视频编码格式"
-            onchange={(v) => setExportCodec(v as 'h264' | 'hevc')}
+            value={exporter.fitMode}
+            options={fitModeOptions}
+            ariaLabel="构图填充"
+            onchange={(v) => setExportFitMode(v as 'cover' | 'blur' | 'pad')}
           />
         </InsetRow>
+      {/if}
 
-        <InsetRow
-          label="编码引擎"
-          info={activeEngineHint}
-          sublabel={plan?.pipeline_hint || undefined}
-          nowrap
+      <InsetRow label="帧率" sublabel={fpsSummary} nowrap>
+        <SelectControl
+          selectClass="insp-select"
+          value={exporter.fpsMode}
+          disabled={exporter.running}
+          onchange={(e) => setExportFpsMode(e.currentTarget.value)}
+          ariaLabel="帧率策略"
+          title="与源相同最稳；限制帧率会关闭零拷贝并重采样"
         >
-          <SelectControl
-            selectClass="insp-select"
-            value={exporter.engine}
-            disabled={exporter.running}
-            onchange={(e) => setExportEngine((e.currentTarget as HTMLSelectElement).value as ExportEncoderEngine)}
-            ariaLabel="编码引擎"
-            title={activeEngineHint}
-          >
-            {#each engineList as item (item.key)}
-              <option value={item.key}>{item.label}</option>
-            {/each}
-          </SelectControl>
-        </InsetRow>
+          {#each activeFpsModes as item (item.key)}
+            <option value={item.key}>{item.label}</option>
+          {/each}
+        </SelectControl>
+      </InsetRow>
 
-        <InsetRow
-          label="色彩空间"
-          sublabel={app.media?.is_hdr ? `检测到 ${app.media.hdr_format || 'HDR'}` : undefined}
-          info={activeColorHint}
-          nowrap
+      <InsetRow label="固定帧率" info="启用恒定帧率（CFR），避免手机录屏烧字幕尾段漂移。">
+        <ToggleSwitch
+          checked={exporter.cfr}
+          disabled={exporter.running}
+          ariaLabel="固定帧率"
+          onclick={() => setExportCfr(!exporter.cfr)}
+        />
+      </InsetRow>
+
+      <InsetRow
+        label="色彩空间"
+        sublabel={app.media?.is_hdr ? `检测到 ${app.media.hdr_format || 'HDR'}` : undefined}
+        info={activeColorHint}
+        nowrap
+      >
+        <SelectControl
+          selectClass="insp-select"
+          value={exporter.colorSpace}
+          disabled={exporter.running}
+          onchange={(e) => setExportColorSpace((e.currentTarget as HTMLSelectElement).value as ExportColorSpace)}
+          ariaLabel="色彩空间"
+          title={activeColorHint}
         >
-          <SelectControl
-            selectClass="insp-select"
-            value={exporter.colorSpace}
-            disabled={exporter.running}
-            onchange={(e) => setExportColorSpace((e.currentTarget as HTMLSelectElement).value as ExportColorSpace)}
-            ariaLabel="色彩空间"
-            title={activeColorHint}
-          >
-            {#each colorSpaceList as cs (cs.key)}
-              <option value={cs.key}>{cs.key === 'auto' ? '自动' : cs.label}</option>
-            {/each}
-          </SelectControl>
-        </InsetRow>
+          {#each colorSpaceList as cs (cs.key)}
+            <option value={cs.key}>{cs.key === 'auto' ? '自动' : cs.label}</option>
+          {/each}
+        </SelectControl>
+      </InsetRow>
+    </InsetGroup>
 
-        <InsetRow
-          label="性能档位"
-          info={activePerfHint}
-          sublabel={plan?.pipeline_hint || undefined}
-          nowrap
+    <InsetGroup title="编码与性能" description={plan?.pipeline_hint || ''}>
+      <InsetRow label="编码格式" nowrap>
+        <SegmentedControl
+          size="sm"
+          value={exporter.codec}
+          options={codecOptions}
+          ariaLabel="视频编码格式"
+          onchange={(v) => setExportCodec(v as 'h264' | 'hevc')}
+        />
+      </InsetRow>
+
+      <InsetRow label="编码引擎" nowrap>
+        <SelectControl
+          selectClass="insp-select"
+          value={exporter.engine}
+          disabled={exporter.running}
+          onchange={(e) => setExportEngine((e.currentTarget as HTMLSelectElement).value as ExportEncoderEngine)}
+          ariaLabel="编码引擎"
+          title={activeEngineHint}
         >
-          <SelectControl
-            selectClass="insp-select"
-            value={exporter.performance}
-            disabled={exporter.running}
-            onchange={(e) => setExportPerformance((e.currentTarget as HTMLSelectElement).value as ExportPerformance)}
-            ariaLabel="性能档位"
-            title={activePerfHint}
-          >
-            {#each perfList as p (p.key)}
-              <option value={p.key}>{p.label}</option>
-            {/each}
-          </SelectControl>
-        </InsetRow>
+          {#each engineList as item (item.key)}
+            <option value={item.key}>{item.label}</option>
+          {/each}
+        </SelectControl>
+      </InsetRow>
 
-        <InsetRow label="章节标记" sublabel={writeCount ? `写入 ${writeCount} 段` : '暂无'}>
-          <ToggleSwitch
-            size="sm"
-            checked={exporter.writeChapters && writeCount > 0}
-            disabled={!writeCount || exporter.running}
-            ariaLabel="写入章节标记"
-            title="按起点排序写入容器；IINA 等播放器可直接跳转（时刻点也会成为可跳转章节）"
-            onclick={() => setExportChapters(!exporter.writeChapters)}
-          />
-        </InsetRow>
+      <InsetRow label="性能档位" nowrap>
+        <SelectControl
+          selectClass="insp-select"
+          value={exporter.performance}
+          disabled={exporter.running}
+          onchange={(e) => setExportPerformance((e.currentTarget as HTMLSelectElement).value as ExportPerformance)}
+          ariaLabel="性能档位"
+          title={activePerfHint}
+        >
+          {#each perfList as p (p.key)}
+            <option value={p.key}>{p.label}</option>
+          {/each}
+        </SelectControl>
+      </InsetRow>
+    </InsetGroup>
+  {/if}
 
-        <InsetRow label="随片字幕">
-          <ToggleSwitch
-            size="sm"
-            checked={exporter.exportSrt}
-            ariaLabel="同时导出 SRT"
-            title="除成片外，另存一份与当前时间轴一致的 SRT 字幕文件"
-            onclick={() => setExportSrt(!exporter.exportSrt)}
-          />
-        </InsetRow>
-      </InsetGroup>
+  <InsetGroup title="容器与音频">
+    <InsetRow
+      label="容器"
+      info="MKV 保留 ASS 软字幕样式；MP4 兼容性好但软字幕无样式。"
+      sublabel={exporter.container === 'mkv' ? 'MKV · ASS 样式软字幕' : undefined}
+      nowrap
+    >
+      <SelectControl
+        selectClass="insp-select"
+        value={exporter.container}
+        disabled={exporter.running}
+        onchange={(e) => setExportContainer(e.currentTarget.value)}
+        ariaLabel="容器"
+      >
+        {#each containerList as item (item.key)}
+          <option value={item.key}>{item.label}</option>
+        {/each}
+      </SelectControl>
+    </InsetRow>
+
+    {#if audioStreams.length > 1}
+      <InsetRow label="音轨" nowrap>
+        <SelectControl
+          selectClass="insp-select"
+          value={exporter.audioTrack}
+          disabled={exporter.running}
+          onchange={(e) => setExportAudioTrack(e.currentTarget.value)}
+          ariaLabel="音轨选择"
+          title="双语影片常见「日语原声 + 国语配音」；默认只留主音轨"
+        >
+          {#each audioTrackOptions as item (item.value)}
+            <option value={item.value}>{item.label}</option>
+          {/each}
+        </SelectControl>
+      </InsetRow>
     {/if}
-  </div>
-{/if}
 
-{#if scoped && copyMode}
-  <p class="foot-note">
-    仅封装按关键帧切片（{formatDuration(scopeLength)}）；要精确到帧请改用烧录或软字幕。
-  </p>
+    <InsetRow label="音频" nowrap>
+      <SelectControl
+        selectClass="insp-select"
+        value={exporter.audioCodec}
+        disabled={exporter.running}
+        onchange={(e) => setExportAudioCodec(e.currentTarget.value)}
+        ariaLabel="音频编码"
+        title="自动模式在源音轨兼容时直接无损拷贝，不重新编码"
+      >
+        {#each audioCodecList as item (item.key)}
+          <option value={item.key}>{item.label}</option>
+        {/each}
+      </SelectControl>
+    </InsetRow>
+  </InsetGroup>
 {/if}
 
 <style>
@@ -835,6 +804,12 @@
    * 与 `InsetRow` 的 padding 对齐（左右 16px），它替代了一行普通 row，
    * 所以下方第一条 row 的分隔线要自己补（`.ui-row` 的 `::before` 只处理 row 之间）。
    */
+  .subtab-bar {
+    height: 32px;
+    padding: 0 var(--sp-1);
+    border-bottom: 0.5px solid var(--line);
+    margin-bottom: var(--sp-1);
+  }
   .mode-field {
     position: relative;
     padding: 8px var(--sp-4) 12px;
@@ -924,21 +899,42 @@
     gap: var(--sp-2);
   }
   .slider {
+    -webkit-appearance: none;
+    appearance: none;
     flex: 1 1 auto;
     min-width: 0;
-    accent-color: var(--accent);
+    height: 16px;
+    background: transparent;
+    cursor: default;
+  }
+  .slider::-webkit-slider-runnable-track {
+    height: 3px;
+    border-radius: 2px;
+    background: var(--well-hover);
+  }
+  .slider::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 14px;
+    height: 14px;
+    margin-top: -5.5px;
+    border-radius: 50%;
+    background: var(--raise);
+    border: 0.5px solid var(--btn-line-hover);
+    box-shadow: 0 1px 2.5px rgba(0, 0, 0, 0.22);
+  }
+  .slider:focus-visible::-webkit-slider-thumb {
+    border-color: var(--accent-ui);
+    box-shadow: 0 0 0 2px var(--accent-ring);
   }
   .num {
     min-width: 26px;
     text-align: right;
-    font-size: 12px;
+    font-size: var(--fs-sm);
     font-weight: 550;
     color: var(--ink);
     font-variant-numeric: tabular-nums;
   }
-  /* R3：技术读数必须有容器，不再孤零零挂在滑杆下方 */
   .meta-pill {
-    align-self: flex-end;
     display: inline-flex;
     align-items: center;
     height: 18px;
@@ -1052,65 +1048,6 @@
   }
   .mini:disabled {
     opacity: 0.5;
-  }
-  .advanced {
-    margin-top: var(--sp-2);
-  }
-  .advanced-head {
-    appearance: none;
-    display: flex;
-    align-items: center;
-    gap: var(--sp-1);
-    width: 100%;
-    /* R1：8px → 16px，与分组标题同一条基线（原来摘要贴着右边框） */
-    min-height: 32px;
-    padding: 6px var(--sp-4);
-    border: 1px solid var(--btn-line);
-    border-radius: var(--rad-control);
-    background: var(--raise);
-    color: var(--ink-2);
-    font: inherit;
-    font-size: 11.5px;
-    text-align: left;
-    cursor: default;
-  }
-  .advanced-head:hover {
-    border-color: var(--btn-line-hover);
-  }
-  .advanced-title {
-    color: var(--ink);
-    flex: 0 0 auto;
-  }
-  .advanced-summary {
-    margin-left: auto;
-    /* ink-3 对比度太低，长摘要读不清；min-width:0 让 ellipsis 真的生效 */
-    color: var(--ink-2);
-    min-width: 0;
-    font-size: var(--fs-label);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .badge {
-    padding: 0 var(--sp-1);
-    border-radius: 3px;
-    background: var(--accent-soft);
-    color: var(--accent-text);
-    font-size: var(--fs-label);
-    font-weight: 700;
-  }
-  /* R2：图标旋转，几何中心稳定，不受字体基线影响 */
-  .chev {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 12px;
-    height: 12px;
-    color: var(--ink-3);
-    transition: transform 120ms ease;
-  }
-  .chev.open {
-    transform: rotate(90deg);
   }
   .foot-note {
     margin: var(--sp-2) 0 0;
