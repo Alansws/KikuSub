@@ -280,36 +280,40 @@
       <span class="sa-ready"><Icon name="check" size={11} />就绪</span>
     </InsetRow>
   {:else if asset}
-    <InlineNotice tone="warn" class="sa-notice">
-      <div class="sa-notice-body">
-        <span>
-          尚未安装 {asset.label}（约 {(asset.approx_bytes / 1024 ** 3).toFixed(2)} GB），首次对齐前需先下载。
-        </span>
-        <MacButton
-          variant="secondary"
-          size="sm"
-          onclick={() => void downloadAlignerAsset()}
-          disabled={Boolean(downloading)}
-        >
-          {downloading ? `下载中 ${downloading.percent}%` : '下载对齐模型'}
-        </MacButton>
-      </div>
-      {#if downloadFailed}
-        <div class="sa-download-err">{downloadFailed.stage}</div>
-      {/if}
-    </InlineNotice>
+    <div class="sa-model-notice">
+      <InlineNotice tone="warn">
+        <div class="sa-notice-body">
+          <span>
+            尚未安装 {asset.label}（约 {(asset.approx_bytes / 1024 ** 3).toFixed(2)} GB），首次对齐前需先下载。
+          </span>
+          <MacButton
+            variant="secondary"
+            size="sm"
+            onclick={() => void downloadAlignerAsset()}
+            disabled={Boolean(downloading)}
+          >
+            {downloading ? `下载中 ${downloading.percent}%` : '下载对齐模型'}
+          </MacButton>
+        </div>
+        {#if downloadFailed}
+          <div class="sa-download-err">{downloadFailed.stage}</div>
+        {/if}
+      </InlineNotice>
+    </div>
   {:else}
-    <InlineNotice tone="info" class="sa-notice">
-      <div class="sa-notice-body">
-        <span>正在检查对齐模型状态…</span>
-        <MacButton variant="ghost" size="sm" onclick={refreshScriptAlignAsset}>刷新</MacButton>
-      </div>
-    </InlineNotice>
+    <div class="sa-model-notice">
+      <InlineNotice tone="info">
+        <div class="sa-notice-body">
+          <span>正在检查对齐模型状态…</span>
+          <MacButton variant="ghost" size="sm" onclick={refreshScriptAlignAsset}>刷新</MacButton>
+        </div>
+      </InlineNotice>
+    </div>
   {/if}
 
   <div class="sa-block sa-submit">
     {#if scriptAlign.result}
-      <InlineNotice tone="success" class="sa-notice">
+      <InlineNotice tone="success">
         <div class="sa-notice-body">
           <span>
             已对齐 {scriptAlign.result.cue_count} 条字幕{scriptAlign.result.unmatched
@@ -323,7 +327,7 @@
       </InlineNotice>
     {/if}
     {#if scriptAlign.error}
-      <InlineNotice tone="danger" class="sa-notice">{scriptAlign.error}</InlineNotice>
+      <InlineNotice tone="danger">{scriptAlign.error}</InlineNotice>
     {/if}
     <div class="sa-actions">
       {#if scriptAlign.running}
@@ -427,7 +431,7 @@
     color: var(--success);
     white-space: nowrap;
   }
-  .sa-notice {
+  .sa-model-notice {
     margin: var(--sp-2) var(--sp-4);
   }
   .sa-notice-body {
