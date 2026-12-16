@@ -341,3 +341,17 @@ def test_relink_migrates_flags_handoff_and_sensitive_sidecars(tmp_path: Path):
     assert flags_store_path(out, new_media).is_file()
     assert handoff_store_path(out, new_media).is_file()
     assert sensitive_store_path(out, new_media).is_file()
+
+
+def test_storage_usage_respects_custom_library_dir(tmp_path: Path):
+    out = tmp_path / "outputs"
+    out.mkdir(parents=True)
+    _write(out / "library" / "default.mp4", 111)
+    custom_lib = tmp_path / "custom_library"
+    _write(custom_lib / "custom.mp4", 2222)
+
+    usage = storage.storage_usage(out, library_dir=custom_lib)
+    by_key = {c["key"]: c for c in usage["categories"]}
+    assert by_key["library"]["files"] == 1
+    assert by_key["library"]["bytes"] == 2222
+    assert Path(by_key["library"]["path"]) == custom_lib
