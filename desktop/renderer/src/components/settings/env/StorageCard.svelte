@@ -16,14 +16,23 @@
   import { confirmSheet } from '../../../lib/confirmSheet.svelte';
   import { storageApi, type StorageCategory, type StorageUsage } from '../../../lib/storageApi';
   import { formatBytes } from '../../../lib/time';
+  import { api } from '../../../lib/api';
   import { openPath } from '../../../lib/settings/paths.svelte';
   import { toast } from '../../../lib/store.svelte';
+  import type { MediaImportMode } from '../../../lib/mediaImportApi';
   import type { QuitCleanupPolicy } from '../../../global';
 
   let usage = $state<StorageUsage | null>(null);
   let loading = $state(false);
   let busy = $state('');
   let policy = $state<QuitCleanupPolicy>('ask');
+  let importMode = $state<MediaImportMode>('leave');
+
+  const importModeOptions: SegmentOption[] = [
+    { value: 'leave', label: '保留在原位', title: '不复制原片，零额外磁盘占用（默认）' },
+    { value: 'copy', label: '拷贝到资源库', title: '导入时复制到受管媒体库，删原片不影响工程' },
+    { value: 'ask', label: '每次询问', title: '导入文件时弹窗选择保留或拷贝' },
+  ];
 
   const policyOptions: SegmentOption[] = [
     { value: 'ask', label: '每次询问', title: '退出时弹面板逐项确认（默认）' },
@@ -53,6 +62,22 @@
       policy = (await window.kikusub.getQuitPolicy?.()) ?? 'ask';
     } catch {
       policy = 'ask';
+    }
+    try {
+      const s = await api.getSettings();
+      importMode = s.settings.media_import_mode ?? 'leave';
+    } catch {
+      importMode = 'leave';
+    }
+  }
+
+  async function changeImportMode(next: string) {
+    const value = next as MediaImportMode;
+    try {
+      const s = await api.patchSettings({ media_import_mode: value });
+      importMode = s.settings.media_import_mode ?? value;
+    } catch (err) {
+      toast(`保存导入策略失败：${(err as Error).message}`, 'error');
     }
   }
 
@@ -129,14 +154,25 @@
       </span>
       <span class="st-size">{formatBytes(cat.bytes)}</span>
       <span class="st-files">{cat.files ? `${cat.files} 个` : '—'}</span>
-      <MacButton
-        variant="secondary"
-        size="sm"
-        disabled={Boolean(busy) || cat.bytes === 0}
-        onclick={() => void prune(cat)}
-      >
-        {busy === cat.key ? '清理中…' : '清理'}
-      </MacButton>
+      {#if cat.protected}
+        <MacButton
+          variant="secondary"
+          size="sm"
+          disabled={!cat.path}
+          onclick={() => void openPath(cat.path)}
+        >
+          打开
+        </MacButton>
+      {:else}
+        <MacButton
+          variant="secondary"
+          size="sm"
+          disabled={Boolean(busy) || cat.bytes === 0}
+          onclick={() => void prune(cat)}
+        >
+          {busy === cat.key ? '清理中…' : '清理'}
+        </MacButton>
+      {/if}
     </div>
   {/each}
 
@@ -152,6 +188,16 @@
     >
       {busy === 'regenerable' ? '清理中…' : '全部可重建项清理'}
     </MacButton>
+  </div>
+
+  <div class="st-policy">
+    <span class="st-policy-label">导入媒体策略</span>
+    <SegmentedControl
+      value={importMode}
+      options={importModeOptions}
+      size="sm"
+      onchange={(value) => void changeImportMode(value)}
+    />
   </div>
 
   <div class="st-policy">

@@ -34,10 +34,11 @@
     oncancel: () => void;
   } = $props();
 
-  /** 默认勾选 = 主进程给的 `defaultKeep`（破坏性动作不该是默认值）。 */
-  let keep = $state<Record<string, boolean>>(
-    Object.fromEntries(files.map((file) => [file.path, file.defaultKeep ?? true])),
-  );
+  /** 默认勾选 = 主进程给的 `defaultKeep`（破坏性动作不该是默认值），随 files 变更重置。 */
+  let keep = $state<Record<string, boolean>>({});
+  $effect(() => {
+    keep = Object.fromEntries(files.map((file) => [file.path, file.defaultKeep ?? true]));
+  });
   let remember = $state(false);
   let expanded = $state<Record<string, boolean>>({});
 
@@ -105,6 +106,7 @@
 >
   <div class="quit-body">
     {#each groups as group (group.kind)}
+      {@const selectedKeepCount = files.filter((file) => file.kind === group.kind && keep[file.path]).length}
       <section class="card">
         <header class="card-head">
           <span class="card-title">{group.label}</span>
@@ -140,7 +142,10 @@
           <p class="card-note">{group.note}</p>
         {/if}
         <p class="card-default">
-          默认保留 {group.defaultKeepCount} / {group.count} 个
+          已选保留 {selectedKeepCount} / {group.count} 个
+          {#if group.defaultKeepCount !== selectedKeepCount}
+            <span class="card-default-hint">（默认推荐 {group.defaultKeepCount}）</span>
+          {/if}
         </p>
 
         {#if expanded[group.kind]}

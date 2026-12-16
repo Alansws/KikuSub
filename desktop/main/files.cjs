@@ -79,8 +79,30 @@ function isSupersededFragment(dir, stem) {
     return false;
   }
   for (const name of candidates) {
-    const stat = safeStat(path.join(dir, name));
-    if (stat && stat.size > 0) return true;
+    const full = path.join(dir, name);
+    const stat = safeStat(full);
+    if (!stat || stat.size <= 0) continue;
+    if (name.endsWith('.autosave_draft.srt')) return true;
+    try {
+      // 超大快照（>10MB）不走全量同步 JSON.parse，改读前 64KB 检查非空 cues 信号或保守返回 false
+      if (stat.size > 10 * 1024 * 1024) {
+        const fd = fs.openSync(full, 'r');
+        try {
+          const buf = Buffer.alloc(65536);
+          const n = fs.readSync(fd, buf, 0, buf.length, 0);
+          const head = buf.slice(0, n).toString('utf8').replace(/^\uFEFF/, '');
+          if (/"cues"\s*:\s*\[[^\]]/.test(head)) return true;
+        } finally {
+          fs.closeSync(fd);
+        }
+        continue;
+      }
+      const raw = fs.readFileSync(full, 'utf8').replace(/^\uFEFF/, '');
+      const parsed = JSON.parse(raw);
+      if (parsed && Array.isArray(parsed.cues) && parsed.cues.length > 0) return true;
+    } catch {
+      continue;
+    }
   }
   return false;
 }
@@ -336,6 +358,7 @@ module.exports = {
   summarizeCleanup,
   deleteCleanupCandidates,
   isFragmentSubtitle,
+  isSupersededFragment,
   listCleanupCandidates,
   pruneLogs,
 };

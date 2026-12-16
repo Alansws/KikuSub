@@ -18,6 +18,7 @@ export interface StorageCategory {
   bytes: number;
   files: number;
   regenerable: boolean;
+  protected?: boolean;
   note: string;
 }
 

@@ -58,6 +58,7 @@ export interface AppSettings {
   chapter_auto_renumber?: boolean;
   /** 个人词库注入档位：`off`（默认）/ `polish`（只在锁轴润色时注入）。 */
   lexicon_inject?: 'off' | 'polish';
+  media_import_mode?: 'leave' | 'copy' | 'ask'; library_dir?: string;
   /**
    * 单句判定模型的地址 / 模型名覆盖（空串 = 沿用全局 AI 配置）。
    *
@@ -883,7 +884,7 @@ export const api = {
 
   // ---- 会话 ----
   bindSession: (mediaId: string) =>
-    req<{ id: string; media: MediaInfo; workspace?: WorkspaceRestoreReport }>(
+    req<{ id: string; media: MediaInfo; workspace?: WorkspaceRestoreReport; export_ui?: Record<string, any>; playhead?: number }>(
       '/api/session/bind',
       {
         method: 'POST',

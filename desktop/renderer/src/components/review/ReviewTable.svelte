@@ -286,10 +286,8 @@
 
   <div class="thead">
     <div class="c-margin" title="页边：已核打勾、有译文蓝铅笔、待核朱点；当前句落主题蓝线"></div>
-    <div class="c-start">
-      <span class="th-top">条号</span>
-      <span class="th-bot">开始</span>
-    </div>
+    <div class="c-idx-col">条号</div>
+    <div class="c-t">开始</div>
     <div class="c-t">结束</div>
     <div class="c-dur">时长</div>
     <div class="c-text">字幕文本</div>
@@ -356,11 +354,8 @@
               {#if flagged}<Icon name="flag" size={12} />{/if}
             </span>
           </div>
-          <!-- Stage 5：条号与开始时间合并成双行一格，省出一列宽度给字幕文本。 -->
-          <div class="c-start">
-            <span class="c-idx">{i + 1}</span>
-            <span class="c-t start">{tcShort(cue.start)}</span>
-          </div>
+          <div class="c-idx-col"><span class="c-idx">{i + 1}</span></div>
+          <div class="c-t start">{tcShort(cue.start)}</div>
           <div class="c-t end">{tcShort(cue.end)}</div>
           <div class="c-dur">{(cue.end - cue.start).toFixed(2)}s</div>
           <div class="c-text" class:dual={view.track === 'both'}>
@@ -512,7 +507,7 @@
   .thead,
   .row {
     display: grid;
-    grid-template-columns: var(--cue-margin-w) 82px 78px 44px minmax(0, 1fr) 104px;
+    grid-template-columns: var(--cue-margin-w) 46px 78px 78px 44px minmax(0, 1fr) 104px;
     align-items: center;
   }
   /* 表头右端的一簇：贴表格右缘顶格（`--sp-2` = 8px），断点徽章永远钉在最右上角，
@@ -591,30 +586,13 @@
     min-width: 0;
     overflow: hidden;
   }
-  /* 条号 + 开始时间合并列（双行）。 */
-  .c-start {
-    align-self: stretch;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    gap: 0;
-    min-width: 0;
-    padding-left: 10px;
-    line-height: 12px;
-  }
-  .thead .c-start {
-    padding-left: 10px;
-    color: var(--ink-3);
-    font-family: var(--font-sans);
-    font-size: var(--fs-label);
-    line-height: 12px;
-    font-weight: 500;
-    letter-spacing: 0.06em;
-  }
-  .th-top,
-  .th-bot {
-    display: block;
+  /* 独立条号列：与开始/结束时间同行对齐。 */
+  .c-idx-col {
+    padding-left: var(--sp-2);
+    text-align: left;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .cue-margin {
     position: relative;
@@ -704,17 +682,13 @@
   .c-idx {
     flex: 0 0 auto;
     font-size: var(--fs-mono);
-    line-height: 12px;
+    line-height: 16px;
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
     font-family: var(--font-mono);
   }
-  .c-start .c-t {
-    padding-left: 0;
-    line-height: 12px;
-    font-size: var(--fs-mono);
-  }
-  .cue-margin.active .c-idx {
+  .row.row-sel .c-idx,
+  .row.playing .c-idx {
     color: var(--accent-text);
     font-weight: 600;
   }
@@ -932,14 +906,14 @@
     /* 1360 默认窗口：时间码各让 6px 给字幕文本 */
     .thead,
     .row {
-      grid-template-columns: var(--cue-margin-w) 76px 72px 42px minmax(0, 1fr) 104px;
+      grid-template-columns: var(--cue-margin-w) 42px 72px 72px 42px minmax(0, 1fr) 104px;
     }
   }
 
   @media (max-width: 1220px) {
     .thead,
     .row {
-      grid-template-columns: var(--cue-margin-w) 70px 68px 40px minmax(0, 1fr) 100px;
+      grid-template-columns: var(--cue-margin-w) 38px 68px 68px 40px minmax(0, 1fr) 100px;
     }
     .c-t,
     .c-dur {

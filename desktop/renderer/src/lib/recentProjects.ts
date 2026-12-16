@@ -30,6 +30,8 @@ export interface RecentStatusItem {
   is_audio?: boolean;
   /** 已绑定的封面图绝对路径；没有时为空串。 */
   cover_path?: string;
+  /** 是否已位于受管媒体资源库内。 */
+  managed?: boolean;
 }
 
 export function formatRecentProgress(
@@ -152,6 +154,7 @@ export type ImportMenuAction =
   | 'copy-path'
   | 'set-cover'
   | 'apply-cover-siblings'
+  | 'consolidate'
   | 'remove-recent';
 
 export interface ImportMenuItem {
@@ -184,6 +187,8 @@ export interface ImportMenuOptions {
   isAudioOnly: boolean;
   /** 同目录还有几条其它音频（>0 时给「应用此封面到同目录音频」）。 */
   siblingCount?: number;
+  /** 是否已位于受管媒体资源库内。 */
+  managed?: boolean;
 }
 
 /**
@@ -223,6 +228,14 @@ export function buildImportContextMenu(opts: ImportMenuOptions): ImportMenuItem[
       action: 'apply-cover-siblings',
       label: count > 0 ? `此封面应用到同目录 ${count} 条音频` : '应用此封面到同目录音频',
       icon: 'grid',
+    });
+  }
+  if (!opts.missing && opts.managed === false) {
+    items.push({
+      action: 'consolidate',
+      label: '拷贝原片到资源库',
+      icon: 'folder',
+      hint: '防原片丢失',
     });
   }
   if (opts.inRecents) {

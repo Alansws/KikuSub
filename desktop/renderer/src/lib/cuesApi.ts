@@ -237,6 +237,10 @@ export interface WorkspaceRestoreReport {
   aligned: Record<string, { matched: number; total: number }>;
   dropped: string[];
   source: 'workspace' | 'legacy' | 'none' | string;
+  playhead?: number;
+  mode?: string;
+  export_ui?: Record<string, any>;
+  ai_draft?: Record<string, any>;
 }
 
 export type TrackMode = 'source' | 'target' | 'both';

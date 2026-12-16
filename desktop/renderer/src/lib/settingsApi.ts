@@ -40,6 +40,8 @@ export function settingsApi(req: SettingsReq) {
     chapter_name_template?: string;
     chapter_auto_renumber?: boolean;
     lexicon_inject?: 'off' | 'polish';
+    media_import_mode?: 'leave' | 'copy' | 'ask';
+    library_dir?: string;
   }) =>
     req<SettingsPayload>('/api/settings', {
       method: 'PATCH',

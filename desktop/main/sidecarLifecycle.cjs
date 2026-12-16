@@ -183,8 +183,22 @@ function createSidecarLifecycle({
             },
           },
           (res) => {
-            res.resume();
-            done(res.statusCode >= 200 && res.statusCode < 300);
+            const chunks = [];
+            res.on('data', (chunk) => chunks.push(chunk));
+            res.on('end', () => {
+              const ok = res.statusCode >= 200 && res.statusCode < 300;
+              if (ok && path === '/api/session/flush' && chunks.length) {
+                try {
+                  const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+                  log(
+                    `[quit] flush ok sessions=${parsed.flushed_sessions ?? 0} total_cues=${parsed.total_cues ?? parsed.cues ?? 0}`,
+                  );
+                } catch {
+                  /* 忽略解析失败 */
+                }
+              }
+              done(ok);
+            });
           },
         );
       } catch (err) {

@@ -941,30 +941,27 @@ export async function openMedia(
   try {
     const info = await api.importMedia(path);
     app.media = info;
-    // 服务端 bind 时已把工作区快照（字幕/译文/章节/断点/轨偏好）恢复进会话，
-    // 这里只把「有对齐或丢弃」的异常如实说出来（正常恢复不打扰）。
-    const restored = (await api.bindSession(info.id)).workspace;
+    // 服务端 bind 时已恢复工作区快照；优先应用后端恢复的 export_ui，否则重置面板。
+    const bindRes = await api.bindSession(info.id);
+    const restored = bindRes.workspace;
     const restoreNote = describeRestoreReport(restored);
     if (restoreNote) toast(`已恢复上次工程${restoreNote}`, 'warn');
-    resetExportPanel({ record: false });
+    const savedExportUi = bindRes.export_ui ?? restored?.export_ui;
+    if (savedExportUi && Object.keys(savedExportUi).length) applyServerExportUi(savedExportUi);
+    else resetExportPanel({ record: false });
     exporter.outDir = pickVideoExportDir(app.config);
     void syncClientState(false);
     // 走 setView 收口：MRU 与「离开页落盘」只在这一处发生。
     // `recordHistory` 由调用方决定：冷启动接上次会话时传 false（不制造假历史）。
     setView('review', { recordHistory: opts.recordHistory });
-    app.inspectorTab = 'cue';
-    app.report = null;
-    app.lastSavedPath = '';
-    app.lastExportPath = '';
-    app.job = null;
-    app.jobMeta = null;
-    app.qaFillId = '';
-    app.reviewSource = null;
+    app.inspectorTab = 'cue'; app.report = null; app.lastSavedPath = ''; app.lastExportPath = '';
+    app.job = null; app.jobMeta = null; app.qaFillId = ''; app.reviewSource = null;
     await refreshCues();
     await loadTranslations({ keepPref: true });
     await refreshQa();
     await refreshDraftInfo();
-    play.time = 0;
+    const savedPlayhead = Number(bindRes.playhead ?? restored?.playhead ?? 0);
+    play.time = Number.isFinite(savedPlayhead) && savedPlayhead > 0 && (!info.duration || savedPlayhead < info.duration) ? savedPlayhead : 0;
     play.selected = 0;
     play.focus = null;
     rememberLastMedia(info.path);
