@@ -128,6 +128,7 @@ def test_quality_mode_has_no_target_bitrate() -> None:
             quality=38,
             engine=export_codec.ENGINE_HARDWARE,
             features=FULL_CAPS,
+            hw=True,
         )
         for args in (hardware, software):
             assert "-b:v" not in args
@@ -140,6 +141,7 @@ def test_quality_mode_has_no_target_bitrate() -> None:
         quality=38,
         engine=export_codec.ENGINE_HARDWARE,
         features=FULL_CAPS,
+        hw=True,
     )
     assert hardware[hardware.index("-q:v") + 1] == "71"
     assert software[software.index("-crf") + 1] == "21.5"
@@ -149,14 +151,14 @@ def test_hardware_flags_are_enabled_when_supported() -> None:
     """W5-3：VT 统一开 `-spatial_aq 1`；H.264 额外开 `-coder cabac`。"""
     h264_hw, _ = video_export._encoder_args(
         0, codec="h264", rate_control="quality", quality=38,
-        engine=export_codec.ENGINE_HARDWARE, features=FULL_CAPS,
+        engine=export_codec.ENGINE_HARDWARE, features=FULL_CAPS, hw=True,
     )
     assert "-spatial_aq" in h264_hw
     assert h264_hw[h264_hw.index("-spatial_aq") + 1] == "1"
     assert h264_hw[h264_hw.index("-coder") + 1] == "cabac"
     hevc_hw, _ = video_export._encoder_args(
         0, codec="hevc", rate_control="quality", quality=38,
-        engine=export_codec.ENGINE_HARDWARE, features=FULL_CAPS,
+        engine=export_codec.ENGINE_HARDWARE, features=FULL_CAPS, hw=True,
     )
     assert hevc_hw[hevc_hw.index("-spatial_aq") + 1] == "1"
     assert "-coder" not in hevc_hw
@@ -165,6 +167,7 @@ def test_hardware_flags_are_enabled_when_supported() -> None:
         0, codec="h264", rate_control="quality", quality=38,
         engine=export_codec.ENGINE_HARDWARE,
         features={"spatial_aq": False, "cabac": False, "main10": False},
+        hw=True,
     )
     assert "-spatial_aq" not in bare_hw
     assert "-coder" not in bare_hw
@@ -175,13 +178,13 @@ def test_max_profile_does_not_secretly_degrade_high_quality() -> None:
     for quality in (58, 79, 95):
         hw, sw = video_export._encoder_args(
             0, codec="hevc", rate_control="quality", quality=quality,
-            performance="max", engine=export_codec.ENGINE_HARDWARE, features=FULL_CAPS,
+            performance="max", engine=export_codec.ENGINE_HARDWARE, features=FULL_CAPS, hw=True,
         )
         assert "-prio_speed" not in hw, quality
         assert sw[sw.index("-preset") + 1] == "medium"
     hw, _ = video_export._encoder_args(
         0, codec="h264", rate_control="quality", quality=95,
-        performance="max", engine=export_codec.ENGINE_HARDWARE, features=FULL_CAPS,
+        performance="max", engine=export_codec.ENGINE_HARDWARE, features=FULL_CAPS, hw=True,
     )
     assert "-prio_speed" not in hw
 
@@ -191,26 +194,26 @@ def test_engine_three_states_pick_the_expected_encoder() -> None:
     # H.265 默认走硬编（auto），失败再回退软编。
     auto_hevc = video_export._encoder_args(
         0, codec="hevc", rate_control="quality", quality=38,
-        engine=export_codec.ENGINE_AUTO, features=FULL_CAPS,
+        engine=export_codec.ENGINE_AUTO, features=FULL_CAPS, hw=True,
     )
     assert len(auto_hevc) == 2
     assert "hevc_videotoolbox" in auto_hevc[0]
     # H.264 画质优先默认走软编（同体积画质更好），只有回退项是硬编。
     auto_h264 = video_export._encoder_args(
         0, codec="h264", rate_control="quality", quality=38,
-        engine=export_codec.ENGINE_AUTO, features=FULL_CAPS,
+        engine=export_codec.ENGINE_AUTO, features=FULL_CAPS, hw=True,
     )
     assert "libx264" in auto_h264[0]
     # 强制软编只有一个候选，不再偷偷切硬编。
     forced_sw = video_export._encoder_args(
         0, codec="hevc", rate_control="quality", quality=38,
-        engine=export_codec.ENGINE_SOFTWARE, features=FULL_CAPS,
+        engine=export_codec.ENGINE_SOFTWARE, features=FULL_CAPS, hw=True,
     )
     assert len(forced_sw) == 1 and "libx265" in forced_sw[0]
     # 强制硬编先硬后软。
     forced_hw = video_export._encoder_args(
         0, codec="hevc", rate_control="quality", quality=38,
-        engine=export_codec.ENGINE_HARDWARE, features=FULL_CAPS,
+        engine=export_codec.ENGINE_HARDWARE, features=FULL_CAPS, hw=True,
     )
     assert "hevc_videotoolbox" in forced_hw[0] and "libx265" in forced_hw[1]
 
@@ -220,14 +223,14 @@ def test_sdr_hevc_stays_8bit_but_hdr_passthrough_is_10bit() -> None:
     for quality in (12, 58, 95):
         hw, _ = video_export._encoder_args(
             0, codec="hevc", rate_control="quality", quality=quality,
-            engine=export_codec.ENGINE_HARDWARE, features=FULL_CAPS,
+            engine=export_codec.ENGINE_HARDWARE, features=FULL_CAPS, hw=True,
         )
         assert hw[hw.index("-profile:v") + 1] == "main", quality
         assert "p010le" not in hw
     hdr, _ = video_export._encoder_args(
         0, codec="hevc", rate_control="quality", quality=58,
         keep_10bit_hdr=True,
-        engine=export_codec.ENGINE_HARDWARE, features=FULL_CAPS,
+        engine=export_codec.ENGINE_HARDWARE, features=FULL_CAPS, hw=True,
     )
     assert hdr[hdr.index("-profile:v") + 1] == "main10"
     assert "p010le" in hdr
@@ -237,7 +240,7 @@ def test_bitrate_mode_is_average_not_constant() -> None:
     """ABR：`-b:v` 是平均值，`-maxrate` 留 1.45 倍峰值余量（恒定码率才会削复杂画面）。"""
     hardware, software = video_export._encoder_args(
         8_000_000, codec="h264", rate_control="bitrate",
-        engine=export_codec.ENGINE_HARDWARE, features=FULL_CAPS,
+        engine=export_codec.ENGINE_HARDWARE, features=FULL_CAPS, hw=True,
     )
     for args in (hardware, software):
         assert args[args.index("-b:v") + 1] == "8000000"

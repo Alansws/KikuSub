@@ -106,13 +106,13 @@ def test_auto_engine_matches_the_documented_strategy() -> None:
 def test_hardware_args_carry_aq_and_cabac() -> None:
     h264, _ = export_codec.encoder_args(
         0, codec="h264", rate_control="quality", quality=38,
-        engine=export_codec.ENGINE_HARDWARE, features=CAPS,
+        engine=export_codec.ENGINE_HARDWARE, features=CAPS, hw=True,
     )
     assert h264[h264.index("-spatial_aq") + 1] == "1"
     assert h264[h264.index("-coder") + 1] == "cabac"
     hevc, _ = export_codec.encoder_args(
         0, codec="hevc", rate_control="quality", quality=38,
-        engine=export_codec.ENGINE_HARDWARE, features=CAPS,
+        engine=export_codec.ENGINE_HARDWARE, features=CAPS, hw=True,
     )
     assert hevc[hevc.index("-spatial_aq") + 1] == "1"
     assert "-coder" not in hevc
@@ -122,13 +122,13 @@ def test_high_quality_tiers_never_get_prio_speed() -> None:
     for quality in (58, 79, 95):
         args, _ = export_codec.encoder_args(
             0, codec="hevc", rate_control="quality", quality=quality,
-            performance="max", engine=export_codec.ENGINE_HARDWARE, features=CAPS,
+            performance="max", engine=export_codec.ENGINE_HARDWARE, features=CAPS, hw=True,
         )
         assert "-prio_speed" not in args
     # 码率优先的低画质档才允许牺牲帧级优化换速度。
     fast, _ = export_codec.encoder_args(
         4_000_000, codec="hevc", rate_control="bitrate", quality=38,
-        performance="max", engine=export_codec.ENGINE_HARDWARE, features=CAPS,
+        performance="max", engine=export_codec.ENGINE_HARDWARE, features=CAPS, hw=True,
     )
     assert fast[fast.index("-prio_speed") + 1] == "1"
 
@@ -138,6 +138,7 @@ def test_compatibility_switch_omits_unsupported_flags() -> None:
         0, codec="h264", rate_control="quality", quality=38,
         engine=export_codec.ENGINE_HARDWARE,
         features={"spatial_aq": False, "cabac": False, "main10": False},
+        hw=True,
     )
     assert "-spatial_aq" not in args and "-coder" not in args
 

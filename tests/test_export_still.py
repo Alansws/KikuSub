@@ -39,6 +39,21 @@ def _ffmpeg_available() -> bool:
     return bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 
 
+def _cjk_font_available() -> bool:
+    try:
+        from core import video_export
+
+        ok, _ = video_export.font_status()
+        return ok
+    except Exception:  # noqa: BLE001
+        return False
+
+
+needs_cjk_font = pytest.mark.skipif(
+    not _cjk_font_available(), reason="需要 macOS 中文字体（硬字幕烧录）"
+)
+
+
 # ---------------------------------------------------------------------------
 # 纯函数：帧率 / GOP / 码率 / 安全区间 / 编码参数
 # ---------------------------------------------------------------------------
@@ -160,7 +175,8 @@ def _options(**overrides) -> ExportOptions:
 def test_plan_marks_still_and_keeps_cover_ratio(tmp_path: Path) -> None:
     source = _still_source(tmp_path, (1600, 1200))
     # 平均码率模式才能看到静止画面的自动阶梯；画质模式给 0（体积随画面浮动）。
-    plan = plan_export(source, _options(rate_control="bitrate"))
+    # 规划字段与字幕模式无关，用 soft 避免 Linux CI 因缺少 macOS 字体跳过。
+    plan = plan_export(source, _options(mode="soft", rate_control="bitrate"))
     assert plan.is_still_image is True
     assert plan.still_fps == 10.0
     assert (plan.width, plan.height) == (1600, 1200)
@@ -182,7 +198,7 @@ def test_plan_rejects_copy_mode_for_still(tmp_path: Path) -> None:
 
 def test_plan_still_speed_estimate_is_15x(tmp_path: Path) -> None:
     source = _still_source(tmp_path)
-    plan = plan_export(source, _options())
+    plan = plan_export(source, _options(mode="soft"))
     # 20 秒片长 / 15× ≈ 1.3s，加上 2s 地板
     assert plan.estimated_seconds <= 3.0
 
@@ -224,6 +240,7 @@ def _probe(path: Path) -> dict:
 @pytest.mark.needs_ffmpeg
 @pytest.mark.needs_macos
 @pytest.mark.skipif(not _ffmpeg_available(), reason="需要 ffmpeg/ffprobe")
+@needs_cjk_font
 def test_still_export_burns_subtitles_at_low_bitrate(tmp_path: Path) -> None:
     """端到端：1600×1200 封面 + 6 秒音频 + 一条硬字幕 → 分辨率/帧率/码率/时长全对。"""
     from core.subtitles import SubtitleCue
@@ -276,6 +293,7 @@ def test_still_export_soft_subtitles_are_readable(tmp_path: Path) -> None:
 @pytest.mark.needs_ffmpeg
 @pytest.mark.needs_macos
 @pytest.mark.skipif(not _ffmpeg_available(), reason="需要 ffmpeg/ffprobe")
+@needs_cjk_font
 def test_still_estimate_reports_real_size(tmp_path: Path) -> None:
     """体积试算：静止画面编 6 秒外推，不能返回 0 / failed。"""
     audio = _write_audio(tmp_path / "ep03.m4a", 8.0)
@@ -350,7 +368,7 @@ def test_api_plan_with_cover_is_still_image(tmp_path: Path) -> None:
         headers=AUTH,
         json={
             "media_id": media["id"],
-            "mode": "burn",
+            "mode": "soft",
             "track": "source",
             "resolution": "source",
             "aspect": "source",
@@ -460,6 +478,7 @@ def _ink_box(image, bg: tuple[int, int, int] | None):
 @pytest.mark.needs_ffmpeg
 @pytest.mark.needs_macos
 @pytest.mark.skipif(not _ffmpeg_available(), reason="需要 ffmpeg/ffprobe")
+@needs_cjk_font
 def test_still_2000x1500_burn_does_not_squash_text(tmp_path: Path) -> None:
     """2000×1500 封面 + 硬字幕：成片字幕墨迹宽高比必须与排版图层一致。
 
@@ -510,6 +529,7 @@ def test_still_2000x1500_burn_does_not_squash_text(tmp_path: Path) -> None:
 @pytest.mark.needs_ffmpeg
 @pytest.mark.needs_macos
 @pytest.mark.skipif(not _ffmpeg_available(), reason="需要 ffmpeg/ffprobe")
+@needs_cjk_font
 def test_still_burn_reports_full_progress(tmp_path: Path) -> None:
     """单段导出的进度必须真的走到 100%，不能停在 98.1%（2026-12-14 实测）。"""
     from core.subtitles import SubtitleCue

@@ -27,8 +27,18 @@ DOCS = REPO_ROOT / "docs"
 README = DOCS / "README.md"
 AGENTS = REPO_ROOT / "AGENTS.md"
 
-# 构建产物、依赖、外部设计资产：里面的 md 与路径不归本仓库管
-SKIP_DIRS = {"build", "node_modules", ".venv", ".oil-ui", ".git", "dist", ".pytest-tmp", "__pycache__"}
+# 构建产物、依赖、模型权重、外部设计资产：里面的 md 与路径不归本仓库管
+SKIP_DIRS = {
+    "build",
+    "node_modules",
+    ".venv",
+    ".oil-ui",
+    ".git",
+    "dist",
+    ".pytest-tmp",
+    "__pycache__",
+    "models",
+}
 
 # 反引号路径的白名单顶层目录：只检查"像仓库内路径"的东西，避免把 `foo.md` 这类泛称误判
 PATH_ROOTS = ("core/", "server/", "desktop/", "docs/", "tests/", "tools/", ".github/")

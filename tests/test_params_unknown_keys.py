@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 from core import params as param_specs
 from server.app import create_app
 from server.config import ServerConfig
+from server.jobs import JobManager
 
 AUTH = {"Authorization": "Bearer test-token"}
 
@@ -67,6 +68,7 @@ def test_normalize_still_tolerates_unknown_keys() -> None:
 @pytest.fixture
 def client(tmp_path: Path):
     app = create_app(ServerConfig(token="test-token", output_dir=tmp_path))
+    app.state.jobs = JobManager(tmp_path, runner=lambda *a, **k: None)
     media = tmp_path / "sample.mp4"
     media.write_bytes(b"fake-media")
     from server.media import MediaInfo

@@ -107,7 +107,7 @@ def test_job_runs_to_completion_and_reports_result(make_client, tmp_path):
 
 
 def test_websocket_streams_progress_then_done(make_client, tmp_path):
-    client = make_client()
+    client = make_client(_SlowRunner(tmp_path, steps=8, delay=0.02))
     media_id = _import_media(client, tmp_path)
     job_id = client.post("/api/jobs", headers=AUTH, json={"media_id": media_id}).json()["id"]
 

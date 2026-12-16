@@ -570,6 +570,7 @@ def encoder_args(
     quality: float = DEFAULT_QUALITY,
     engine: str = ENGINE_AUTO,
     features: dict[str, bool] | None = None,
+    hw: bool | None = None,
 ) -> list[list[str]]:
     """返回依次尝试的编码参数：先主引擎，失败再回退另一种。
 
@@ -584,10 +585,12 @@ def encoder_args(
     传入 `auto` 时在这里再解析一次，方便单测直接调用。
     """
     caps = features if features is not None else video_toolbox_features()
+    has_hw = hardware_available() if hw is None else bool(hw)
     profile = performance if performance in PERFORMANCE_PROFILES else "balanced"
-    resolved = engine if engine in (ENGINE_HARDWARE, ENGINE_SOFTWARE) else resolve_engine(
-        codec, rate_control, performance, engine
-    )
+    if engine in (ENGINE_HARDWARE, ENGINE_SOFTWARE):
+        resolved = ENGINE_HARDWARE if (engine == ENGINE_HARDWARE and has_hw) else ENGINE_SOFTWARE
+    else:
+        resolved = resolve_engine(codec, rate_control, performance, engine, hw=has_hw)
     ten_bit = use_10bit(
         codec, keep_10bit_hdr=keep_10bit_hdr, rate_control=rate_control, quality=quality
     )
@@ -676,7 +679,7 @@ def encoder_args(
     hardware = hardware_hevc() if str(codec).lower() == "hevc" else hardware_h264()
     software = software_hevc() if str(codec).lower() == "hevc" else software_h264()
     if resolved == ENGINE_HARDWARE:
-        return [hardware, software] if hardware_available() else [software]
+        return [hardware, software] if has_hw else [software]
     return [software]
 
 

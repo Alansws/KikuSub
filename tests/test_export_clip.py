@@ -40,8 +40,8 @@ CUES = [
     {"start": 10.0, "end": 12.0, "text": "尾部句"},
     {"start": 13.0, "end": 14.0, "text": "片段之后"},
 ]
-# 两段区间章节首尾相接（时刻点与章节解耦后，零宽时刻点不再充当章节）；内部与片段外时刻点不切碎章节。
-# 裁剪后：章节1 = 0 → 7.5；发射点 = 7.5 → 10（片段内）。
+# 两段区间章节首尾相接；默认开启 include_chapter_points 后，片段内时刻点以 `◆ ` 前缀切分所在区间，片段外时刻点仍被丢掉。
+# 裁剪后：章节1 = 0 → 3.0；◆ 内部时刻点 = 3.0 → 7.5；发射点 = 7.5 → 10（片段内）。
 MARKS = [
     {"id": "scene-1", "start": 0.0, "end": 9.5, "title": "章节1"},
     {"id": "point-in", "start": 5.0, "end": None, "title": "内部时刻点"},
@@ -161,10 +161,16 @@ def _export(client: TestClient, media: dict, mode: str, **extra) -> dict:
 
 def _assert_clip_chapters(result: dict) -> None:
     chapters = _chapters(result["path"])
-    assert [c["tags"]["title"] for c in chapters] == ["章节1", "发射点"], chapters
-    first, second = chapters
+    assert [c["tags"]["title"] for c in chapters] == [
+        "章节1",
+        "◆ 内部时刻点",
+        "发射点",
+    ], chapters
+    first, mid, second = chapters
     assert float(first["start_time"]) == pytest.approx(0.0, abs=0.02)
-    assert float(first["end_time"]) == pytest.approx(7.5, abs=0.02)
+    assert float(first["end_time"]) == pytest.approx(3.0, abs=0.02)
+    assert float(mid["start_time"]) == pytest.approx(3.0, abs=0.02)
+    assert float(mid["end_time"]) == pytest.approx(7.5, abs=0.02)
     # 22:55 → 22:45 的同一条规则：原片 9.5s 在片段里是 7.5s
     assert float(second["start_time"]) == pytest.approx(7.5, abs=0.02)
     assert float(second["end_time"]) == pytest.approx(CLIP_LENGTH, abs=0.1)
@@ -264,9 +270,34 @@ def test_plan_reports_clip_and_keyframe_warning(ctx) -> None:
     assert plan["duration"] == pytest.approx(CLIP_LENGTH)
     assert plan["clip"]["start"] == pytest.approx(CLIP_START)
     assert plan["clip"]["label"]
-    assert [(c["start"], c["end"]) for c in plan["chapters"]] == [(0.0, 7.5), (7.5, CLIP_LENGTH)]
+    assert [(c["start"], c["end"]) for c in plan["chapters"]] == [
+        (0.0, 3.0),
+        (3.0, 7.5),
+        (7.5, CLIP_LENGTH),
+    ]
     assert any("关键帧" in warning for warning in plan["warnings"])
     assert any("片段导出" in warning for warning in plan["warnings"])
+
+    no_points = client.post(
+        "/api/export/plan",
+        headers=AUTH,
+        json={
+            "media_id": media["id"],
+            "mode": "copy",
+            "track": "source",
+            "resolution": "1080p",
+            "preset": "balanced",
+            "clip_start": CLIP_START,
+            "clip_end": CLIP_END,
+            "write_chapters": True,
+            "include_chapter_points": False,
+        },
+    )
+    assert no_points.status_code == 200, no_points.text
+    assert [(c["start"], c["end"]) for c in no_points.json()["plan"]["chapters"]] == [
+        (0.0, 7.5),
+        (7.5, CLIP_LENGTH),
+    ]
 
 
 def test_subtitle_only_export_is_shifted_and_tagged(ctx) -> None:

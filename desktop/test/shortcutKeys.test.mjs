@@ -76,12 +76,13 @@ test('⌥Q 实录：e.key=œ / code=KeyQ / altKey → alt+q，且不误判 ⌘Q'
 });
 
 test('⌃⌘S 与 ⌘S 区分开（ctrl 修饰键进注册表）', () => {
+  // Linux CI 下 Node 22 的 navigator.platform 为 Linux，IS_MAC 为 false；显式传 true 测 macOS 键位。
   const both = press('s', { code: 'KeyS', meta: true, ctrl: true });
-  assert.equal(comboFromEvent(both), 'mod+ctrl+s');
-  assert.equal(comboMatches(both, 'ctrl+mod+s'), true, '书写顺序不影响匹配');
+  assert.equal(comboFromEvent(both, true), 'mod+ctrl+s');
+  assert.equal(comboMatches(both, 'ctrl+mod+s', true), true, '书写顺序不影响匹配');
   assert.equal(canonicalCombo('ctrl+mod+s'), canonicalCombo('mod+ctrl+s'));
-  assert.equal(comboMatches(both, 'mod+s'), false, '⌃⌘S 不能触发 ⌘S');
-  assert.equal(comboMatches(press('s', { code: 'KeyS', meta: true }), 'ctrl+mod+s'), false);
+  assert.equal(comboMatches(both, 'mod+s', true), false, '⌃⌘S 不能触发 ⌘S');
+  assert.equal(comboMatches(press('s', { code: 'KeyS', meta: true }), 'ctrl+mod+s', true), false);
 });
 
 test('parseCombo / formatCombo / comboToKeys：一个组合拆成多枚键帽', () => {

@@ -719,14 +719,13 @@ export function canonicalCombo(combo: string): string {
   return parts.join('+');
 }
 
-export function comboFromEvent(e: KeyboardEvent): string | null {
+export function comboFromEvent(e: KeyboardEvent, isMac: boolean = IS_MAC): string | null {
   const key = eventKey(e);
   if (['meta', 'control', 'alt', 'shift'].includes(key)) return null;
   // Escape 保留给「取消 / 关闭」，不作为可绑定键
   if (key === 'escape') return null;
-  const mac = IS_MAC;
-  const mod = mac ? e.metaKey : e.metaKey || e.ctrlKey;
-  const ctrl = mac ? e.ctrlKey : false;
+  const mod = isMac ? e.metaKey : e.metaKey || e.ctrlKey;
+  const ctrl = isMac ? e.ctrlKey : false;
   const parts: string[] = [];
   if (mod) parts.push('mod');
   if (ctrl) parts.push('ctrl');
@@ -736,12 +735,11 @@ export function comboFromEvent(e: KeyboardEvent): string | null {
   return parts.join('+');
 }
 
-export function comboMatches(e: KeyboardEvent, combo: string): boolean {
+export function comboMatches(e: KeyboardEvent, combo: string, isMac: boolean = IS_MAC): boolean {
   const parsed = parseCombo(combo);
   if (!parsed.key) return false;
-  const mac = IS_MAC;
-  const hasMod = mac ? e.metaKey : e.metaKey || e.ctrlKey;
-  const hasCtrl = mac ? e.ctrlKey : false;
+  const hasMod = isMac ? e.metaKey : e.metaKey || e.ctrlKey;
+  const hasCtrl = isMac ? e.ctrlKey : false;
   if (parsed.mod !== hasMod) return false;
   if (parsed.ctrl !== hasCtrl) return false;
   if (parsed.alt !== Boolean(e.altKey)) return false;
