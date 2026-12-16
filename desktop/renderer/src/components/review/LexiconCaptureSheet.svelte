@@ -28,6 +28,7 @@
     closeLexiconCapture,
     duplicateMessage,
     lexicon,
+    mergeLexiconCards,
     onLexiconRomajiInput,
     onLexiconTermChange,
     openLexiconEdit,
@@ -38,6 +39,7 @@
     promoteDraftExample,
     selectDraftExample,
     syncActiveExample,
+    toggleCueExample,
     setLexiconDraftParent,
     lexiconParentCandidates,
     type LexiconMeaningMode,
@@ -79,6 +81,7 @@
   const exactDupWithMeaning = $derived(
     isCue && lexicon.duplicate?.kind === 'exact' && Boolean(dupCard?.meaning?.trim()),
   );
+  const isEditTermConflict = $derived(isEdit && lexicon.duplicate?.kind === 'exact');
   const activeEx = $derived(lexicon.draft.examples[lexicon.draft.activeExampleIdx]);
   const activeExMeta = $derived(
     isEdit && lexicon.draft.examples.length
@@ -215,6 +218,13 @@
     openLexiconEdit(card);
   }
 
+  async function mergeDuplicate(hint: { id: string }) {
+    const dropId = lexicon.editing?.id ?? '';
+    if (!dropId || !hint.id) return;
+    const ok = await mergeLexiconCards(hint.id, dropId);
+    if (ok) close();
+  }
+
   function close() {
     parentPickerOpen = false;
     parentQuery = '';
@@ -303,14 +313,20 @@
         <div class="lx-dup" class:near={hint.kind === 'near'}>
           <Icon name="info" size={11} />
           <span class="lx-dup-text">
-            {#if hint.kind === 'near' && dupCard?.meaning?.trim()}
+            {#if isEditTermConflict}
+              词库中已存在「{hint.term}」，不能直接重命名为重复词条
+            {:else if hint.kind === 'near' && dupCard?.meaning?.trim()}
               词库已有近形词「{hint.term}」（{dupCard.meaning.trim()}）— 确认作为独立词条保存，还是改回「{hint.term}」？
             {:else}
               {duplicateMessage(hint, lexicon.draft.term)}
             {/if}
           </span>
           <div class="lx-dup-acts">
-            {#if hint.kind === 'exact'}
+            {#if isEditTermConflict}
+              <MacButton size="sm" variant="ghost" onclick={() => void mergeDuplicate(hint)}>
+                合并到已有卡片
+              </MacButton>
+            {:else if hint.kind === 'exact'}
               <MacButton size="sm" variant="ghost" onclick={() => editDuplicate(hint)}>
                 查看旧卡
               </MacButton>
@@ -609,9 +625,7 @@
                 ariaLabel="当前句已作为参考例句，点一下清空"
                 onclick={() => {
                   if (!useCueExample) return;
-                  lexicon.draft.exampleJp = '';
-                  lexicon.draft.exampleZh = '';
-                  lexicon.draft.source = '';
+                  toggleCueExample(false);
                 }}
               />
               记下当前句作为参考例句
@@ -636,7 +650,7 @@
               readonly={lexicon.exampleLocked}
               oninput={(e) => {
                 lexicon.draft.exampleJp = e.currentTarget.value;
-                if (isEdit) syncActiveExample();
+                if (lexicon.draft.examples.length > 0) syncActiveExample();
               }}
             ></textarea>
           </label>
@@ -648,7 +662,7 @@
               value={lexicon.draft.exampleZh}
               oninput={(e) => {
                 lexicon.draft.exampleZh = e.currentTarget.value;
-                if (isEdit) syncActiveExample();
+                if (lexicon.draft.examples.length > 0) syncActiveExample();
               }}
             ></textarea>
           </label>
@@ -674,7 +688,7 @@
         <MacButton
           size="sm"
           data-lex-save
-          disabled={!lexicon.draft.term.trim() || lexicon.saving}
+          disabled={!lexicon.draft.term.trim() || lexicon.saving || isEditTermConflict}
           onclick={() => void save(false)}
         >
           保存

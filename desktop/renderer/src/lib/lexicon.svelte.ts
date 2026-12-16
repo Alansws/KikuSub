@@ -54,24 +54,16 @@ import { app, loadTtsVoices, play, speakTextTagged, stopTts, toast, translationA
 /** 选区快照的有效期：5 分钟（执行方案 §2.4）。 */
 export const SELECTION_TTL_MS = 5 * 60 * 1000;
 
-/** 收录面板 / 编辑弹窗的字段（2026-12-11 起只有这些）。 */
-export interface LexiconDraft {
-  term: string;
-  romaji: string;
-  meaning: string;
-  exampleJp: string;
-  exampleZh: string;
-  source: string;
-  note: string;
-  /** 快捷标签（2026-12-13）：接住用户手写的 `【拟态词】`/`【语法】`。 */
-  tags: string[];
-  /** P0-1（2026-12-15）：完整例句数组——编辑弹窗不再只读写 `examples[0]`。 */
-  examples: LexiconExample[];
-  /** 重复遇见时的释义处理策略（默认 append，命中旧卡且有释义时可在弹窗切换）。 */
-  meaningMode: LexiconMeaningMode;
-  /** 编辑模式下当前正在编辑的例句索引。 */
-  activeExampleIdx: number;
-}
+import {
+  addDraftExample as addDraftExampleToDraft,
+  draftToCard as draftToCardPure,
+  emptyDraft,
+  syncActiveExample as syncActiveExampleOnDraft,
+  toggleCueExample as toggleCueExampleOnDraft,
+  type CueExampleMeta,
+  type LexiconDraft,
+} from './lexiconDraft';
+export type { CueExampleMeta, LexiconDraft };
 
 /** 例句池里正在编辑的一条（供旧版单例句字段兼容）。 */
 export interface LexiconExampleDraftChange {
@@ -91,22 +83,6 @@ export type LexiconSort = 'updated_desc' | 'created_desc' | 'romaji_asc' | 'miss
 export type LexiconViewMode = 'grid' | 'list';
 /** 背诵遮罩：正常 / 遮中文 / 遮日语。 */
 export type LexiconMask = 'off' | 'meaning' | 'term';
-
-function emptyDraft(): LexiconDraft {
-  return {
-    term: '',
-    romaji: '',
-    meaning: '',
-    exampleJp: '',
-    exampleZh: '',
-    source: '',
-    note: '',
-    tags: [],
-    examples: [],
-    meaningMode: 'append',
-    activeExampleIdx: 0,
-  };
-}
 
 interface LexiconState {
   /** 全量卡片（≤5000，服务端不分页）。 */
@@ -297,6 +273,21 @@ export async function loadLexicon(force = false): Promise<LexiconPayload | null>
     if (data.history) applyLexiconHistory(data.history);
     return data;
   } catch (err) {
+    const apiErr = err as { status?: number; message?: string };
+    if (apiErr?.status === 409) {
+      let msg = '词库中已存在同名词条，请先合并或修改词条名';
+      try {
+        const parsed = JSON.parse(String(apiErr.message || ''));
+        if (parsed?.detail?.code === 'term_conflict' && parsed?.detail?.message) {
+          msg = `${parsed.detail.message}，不能直接重命名为重复词条`;
+        }
+      } catch {
+        // ignore non-JSON body
+      }
+      toast(msg, 'warn');
+      void loadLexicon(true);
+      return null;
+    }
     toast((err as Error).message, 'error');
     return null;
   } finally {
@@ -414,14 +405,28 @@ export function openLexiconEdit(card: LexiconCard | null | undefined) {
   lexicon.captureOpen = true;
 }
 
-/** 「保存并继续收录下一词」：保留例句与出处，清空其余字段。 */
+/** 「保存并继续收录下一词」：保留例句与出处（含 cue 时间戳），清空其余字段。 */
 export function prepareNextCapture() {
   const keep = lexicon.draft;
+  const firstEx = keep.examples?.[0];
+  const hasExample = Boolean(keep.exampleJp.trim());
   lexicon.draft = {
     ...emptyDraft(),
     exampleJp: keep.exampleJp,
     exampleZh: keep.exampleZh,
     source: keep.source,
+    examples: hasExample
+      ? [
+          {
+            jp: keep.exampleJp.trim().slice(0, 240),
+            zh: keep.exampleZh.trim().slice(0, 240),
+            source: keep.source.trim(),
+            ...(firstEx?.cue_start !== undefined ? { cue_start: firstEx.cue_start } : {}),
+            ...(firstEx?.cue_end !== undefined ? { cue_end: firstEx.cue_end } : {}),
+            ...(firstEx?.seen_at !== undefined ? { seen_at: firstEx.seen_at } : {}),
+          },
+        ]
+      : [],
   };
   lexicon.romaji = createRomajiState();
   lexicon.duplicate = null;
@@ -451,25 +456,12 @@ export function selectDraftExample(index: number): void {
 
 /** 把当前例句输入框写回 `examples[activeExampleIdx]`。 */
 export function syncActiveExample(): void {
-  const draft = lexicon.draft;
-  const jp = draft.exampleJp.trim();
-  if (!draft.examples.length) {
-    if (!jp) return;
-    draft.examples = [
-      { jp, zh: draft.exampleZh.trim(), source: draft.source.trim() },
-    ];
-    draft.activeExampleIdx = 0;
-    return;
-  }
-  const idx = Math.max(0, Math.min(draft.activeExampleIdx, draft.examples.length - 1));
-  draft.activeExampleIdx = idx;
-  if (!jp) return;
-  draft.examples[idx] = {
-    ...draft.examples[idx],
-    jp,
-    zh: draft.exampleZh.trim(),
-    source: draft.source.trim(),
-  };
+  syncActiveExampleOnDraft(lexicon.draft);
+}
+
+/** `cue` 模式勾选/取消勾选参考例句，同步维护 `examples` 与输入框。 */
+export function toggleCueExample(checked: boolean, cueMeta?: CueExampleMeta): void {
+  toggleCueExampleOnDraft(lexicon.draft, checked, cueMeta);
 }
 
 /** 把旧式单例句字段同步进当前例句（兼容旧弹窗的输入）。 */
@@ -479,10 +471,8 @@ export function syncDraftPrimaryExample(): void {
 
 /** 编辑弹窗里增 / 改 / 删 / 设主例句的草稿动作（保存前只改内存，不落盘）。 */
 export function addDraftExample(): void {
-  lexicon.draft.examples = [
-    ...lexicon.draft.examples,
-    { jp: lexicon.draft.exampleJp.trim(), zh: lexicon.draft.exampleZh.trim(), source: lexicon.draft.source.trim() },
-  ];
+  addDraftExampleToDraft(lexicon.draft);
+  lexicon.examplesOpen = true;
 }
 
 export function removeDraftExample(index: number): void {
@@ -627,37 +617,7 @@ export async function requestRomaji(term: string): Promise<string | null> {
  * `id` 必须带上，否则改词条文字会新建一张卡。
  */
 export function draftToCard(draft: LexiconDraft, id = ''): Partial<LexiconCard> {
-  const card: Partial<LexiconCard> = { term: draft.term.trim() };
-  if (id) card.id = id;
-  if (draft.romaji.trim()) card.romaji = draft.romaji.trim();
-  if (draft.meaning.trim()) card.meaning = draft.meaning.trim();
-  if (draft.note.trim()) card.note = draft.note.trim();
-  if (draft.tags.length) card.tags = [...draft.tags];
-  // 衍生词块 / 词族归属：新建与编辑弹窗都直接带上母卡（编辑时清空 = 解绑，单次落盘）。
-  if (lexicon.parentId) card.parent_id = lexicon.parentId;
-  else if (id) card.parent_id = '';
-  // P0-1：完整例句数组优先；旧调用方只填 exampleJp 时退回单条构造。
-  const rows = (draft.examples ?? []).filter((item) => String(item?.jp ?? '').trim());
-  if (rows.length) {
-    card.examples = rows.map((item) => ({
-      ...item,
-      jp: String(item.jp ?? '').trim().slice(0, 240),
-      zh: String(item.zh ?? '').trim().slice(0, 240),
-      source: String(item.source ?? '').trim(),
-    }));
-  } else if (draft.exampleJp.trim()) {
-    card.examples = [
-      {
-        jp: draft.exampleJp.trim().slice(0, 240),
-        zh: draft.exampleZh.trim().slice(0, 240),
-        source: draft.source.trim(),
-      },
-    ];
-  } else if (id) {
-    // 编辑模式清空例句 = 明确要删掉它（不传字段会被后端当成「没提这件事」而保留）。
-    card.examples = [];
-  }
-  return card;
+  return draftToCardPure(draft, id, lexicon.parentId);
 }
 
 /**
@@ -685,7 +645,11 @@ export async function saveLexiconDraft(keepOpen = false): Promise<LexiconCard | 
   if (lexicon.saving) return null;
   const editing = lexicon.editing;
   const wasEdit = lexicon.mode === 'edit';
-  if (wasEdit) syncActiveExample();
+  if (wasEdit && lexicon.duplicate?.kind === 'exact') {
+    toast(`词库中已存在「${lexicon.duplicate.term}」，不能直接重命名为重复词条`, 'warn');
+    return null;
+  }
+  if (wasEdit || lexicon.draft.examples.length > 0) syncActiveExample();
   const card: Partial<LexiconCard> & { meaning_mode?: LexiconMeaningMode } = draftToCard(
     lexicon.draft,
     wasEdit ? (editing?.id ?? '') : '',
@@ -745,6 +709,21 @@ export async function saveLexiconDraft(keepOpen = false): Promise<LexiconCard | 
     }
     return saved;
   } catch (err) {
+    const apiErr = err as { status?: number; message?: string };
+    if (apiErr?.status === 409) {
+      let msg = '词库中已存在同名词条，请先合并或修改词条名';
+      try {
+        const parsed = JSON.parse(String(apiErr.message || ''));
+        if (parsed?.detail?.code === 'term_conflict' && parsed?.detail?.message) {
+          msg = `${parsed.detail.message}，不能直接重命名为重复词条`;
+        }
+      } catch {
+        // ignore non-JSON body
+      }
+      toast(msg, 'warn');
+      void loadLexicon(true);
+      return null;
+    }
     toast((err as Error).message, 'error');
     return null;
   } finally {
