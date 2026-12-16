@@ -104,7 +104,7 @@ def _run_alt_job(client: TestClient, media_id: str, **extra) -> dict:
     deadline = time.time() + 10
     snap = client.get(f"/api/jobs/{job_id}", headers=AUTH).json()
     while snap["status"] not in {"done", "error", "cancelled"} and time.time() < deadline:
-        time.sleep(0.02)
+        time.sleep(0.005)
         snap = client.get(f"/api/jobs/{job_id}", headers=AUTH).json()
     return snap
 
@@ -446,7 +446,7 @@ def test_separate_vocals_full_film_is_not_rejected(make_client, tmp_path):
             break
         import time
 
-        time.sleep(0.01)
+        time.sleep(0.005)
     assert snapshot["status"] == "done", snapshot
     request = client.app.state.jobs._runner.last_request
     assert request.separate_vocals is True
@@ -479,7 +479,7 @@ def test_separate_vocals_range_reaches_pipeline(make_client, tmp_path):
             break
         import time
 
-        time.sleep(0.01)
+        time.sleep(0.005)
     assert snapshot["status"] == "done", snapshot
     assert client.app.state.jobs._runner.last_request.separate_vocals is True
     assert client.app.state.jobs._runner.last_request.separate_mode == "vad_only"
@@ -509,7 +509,7 @@ def test_separate_mode_to_asr_reaches_pipeline(make_client, tmp_path):
             break
         import time
 
-        time.sleep(0.01)
+        time.sleep(0.005)
     assert snapshot["status"] == "done", snapshot
     assert client.app.state.jobs._runner.last_request.separate_mode == "to_asr"
 

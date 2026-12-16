@@ -500,6 +500,44 @@ def test_proxy_stream_serves_image_mime(tmp_path):
     assert resp.content == cover.read_bytes()
 
 
+def test_streaming_cmd_uses_veryfast_and_maxrate():
+    cmd, _, _ = proxy.build_streaming_cmd(Path("clip.mp4"), Path("dest.mp4"))
+    assert cmd[cmd.index("-preset") + 1] == "veryfast"
+    assert cmd[cmd.index("-crf") + 1] == "24"
+    assert cmd[cmd.index("-maxrate") + 1] == "1800k"
+    assert cmd[cmd.index("-bufsize") + 1] == "3600k"
+
+
+def test_prune_proxy_cache_lru_and_keeps_active(tmp_path):
+    import os
+    import time
+
+    folder = tmp_path / "web_proxies"
+    folder.mkdir(parents=True)
+    old_p = _make(folder / "old_1_preview.mp4", size=1000)
+    mid_p = _make(folder / "mid_2_preview.mp4", size=1000)
+    keep_p = _make(folder / "keep_3_preview.mp4", size=1000)
+    orphan_part = _make(folder / "orphan_4_preview.part.mp4", size=500)
+    fresh_part = _make(folder / "fresh_5_preview.part.mp4", size=500)
+
+    now = time.time()
+    os.utime(old_p, (now - 300, now - 300))
+    os.utime(mid_p, (now - 200, now - 200))
+    os.utime(keep_p, (now - 400, now - 400))  # 最旧但被 keep_paths 保护
+    os.utime(orphan_part, (now - 7200, now - 7200))  # 超过 1 小时孤儿
+
+    removed, freed = proxy.prune_proxy_cache(
+        folder, keep_paths=(keep_p,), max_bytes=2000
+    )
+    assert not orphan_part.exists()
+    assert fresh_part.exists()
+    assert not old_p.exists()
+    assert mid_p.exists()
+    assert keep_p.exists()
+    assert removed == 2
+    assert freed == 1500
+
+
 def test_run_proxy_job_emits_eta_and_float_progress(media, tmp_path, monkeypatch):
     """压制代理复用 ProgressTracker：越过预热期后事件带 eta_s 与浮点 progress_pct。"""
     clock = {"now": 100.0}

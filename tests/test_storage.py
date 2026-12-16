@@ -38,7 +38,7 @@ def out(tmp_path: Path) -> Path:
 
 def test_usage_covers_seven_categories(out: Path):
     payload = storage.storage_usage(out)
-    keys = [cat["key"] for cat in payload["categories"]]
+    keys = [cat["key"] for cat in payload["categories"] if not cat.get("protected")]
     assert keys == list(storage.CATEGORY_KEYS)
     assert payload["total"] == 0
 
@@ -68,7 +68,7 @@ def test_user_assets_never_enter_the_list(out: Path):
     """eval / monitor / chapters / covers 是用户资产，绝不能出现在可清理清单里。"""
     for rel in ["eval/x.mp4", "monitor/ep.monitor.json", "chapters/ep.json", "covers/ep.jpg"]:
         _write(out / rel)
-    keys = [cat["key"] for cat in storage.storage_usage(out)["categories"]]
+    keys = [cat["key"] for cat in storage.storage_usage(out)["categories"] if not cat.get("protected")]
     assert keys == list(storage.CATEGORY_KEYS)
     paths = [cat["path"] for cat in storage.storage_usage(out)["categories"]]
     for rel in ["eval", "monitor", "chapters", "covers"]:
@@ -197,6 +197,7 @@ def test_api_prune_rejects_unknown_key(tmp_path: Path):
     assert resp.status_code == 422
 
 
+@pytest.mark.regression
 def test_api_prune_returns_409_while_transcribing(tmp_path: Path):
     """转写正在读 `.cache/audio`：这时删文件会让任务失败在半路。"""
     client, auth = _client(tmp_path)
@@ -207,6 +208,7 @@ def test_api_prune_returns_409_while_transcribing(tmp_path: Path):
     assert "转写" in resp.json()["message"]
 
 
+@pytest.mark.regression
 def test_api_prune_returns_409_while_proxy_job_runs(tmp_path: Path):
     client, auth = _client(tmp_path)
     client.app.state.jobs.running_kinds = lambda: {"proxy"}  # type: ignore[attr-defined]
@@ -234,3 +236,108 @@ def test_prune_grace_zero_is_respected(tmp_path: Path):
     removed, freed = audio_cache.prune(0, cache_dir=cache, grace_s=0)
     assert (removed, freed) == (1, 1024)
     assert not target.exists()
+
+
+@pytest.mark.regression
+@pytest.mark.parametrize("kind", ["transcribe", "proxy"])
+def test_api_prune_regenerable_returns_409_while_jobs_run(tmp_path: Path, kind: str):
+    """点「全部可重建项清理」时，转写或代理任务在跑都必须返回 409 且不删文件。"""
+    out = tmp_path / "outputs"
+    audio_file = _write(out / ".cache" / "audio" / "a.wav", 1024)
+    proxy_file = _write(out / "web_proxies" / "a.mp4", 2048)
+    client, auth = _client(tmp_path)
+    client.app.state.jobs.running_kinds = lambda: {kind}  # type: ignore[attr-defined]
+    resp = client.post("/api/storage/prune", headers=auth, json={"key": "regenerable"})
+    assert resp.status_code == 409
+    assert audio_file.exists()
+    assert proxy_file.exists()
+
+
+@pytest.mark.regression
+def test_storage_fragments_traces_orphan_part_and_protected_library(out: Path):
+    import json
+    import os
+    import time
+
+    # 1. fragments：只有被非空 workspace.json 覆盖的片段才统计和清理
+    _write(out / "ep1_00m00s-00m10s.sensevoice.srt", 100)
+    _write(out / "ep2_00m00s-00m10s.sensevoice.srt", 100)  # ep2 无工程，不能算
+    _write(out / "ep3_00m00s-00m10s.sensevoice.srt", 100)  # ep3 工程为空，不能算
+    (out / "ep1.abc.workspace.json").write_text(
+        json.dumps({"cues": [{"start": 0, "end": 1, "text": "ok"}]}), encoding="utf-8"
+    )
+    (out / "ep3.def.workspace.json").write_text(json.dumps({"cues": []}), encoding="utf-8")
+
+    # 2. traces：rescue + local_llm_traces + agent_runs
+    _write(out / "rescue" / "a.wav", 200)
+    _write(out / "local_llm_traces" / "t.jsonl", 300)
+    _write(out / "agent_runs" / "r.json", 400)
+
+    # 3. 过期孤儿 .part.mp4 纳入 proxies，新鲜 .part.mp4 保留
+    orphan = _write(out / "web_proxies" / "old.part.mp4", 500)
+    fresh = _write(out / "web_proxies" / "fresh.part.mp4", 500)
+    old_t = time.time() - 7200
+    os.utime(orphan, (old_t, old_t))
+
+    # 4. library：受保护，绝不纳入可清理和 total
+    lib_file = _write(out / "library" / "movie.12345678.mp4", 5000)
+
+    usage = storage.storage_usage(out)
+    by_key = {c["key"]: c for c in usage["categories"]}
+    assert by_key["fragments"]["files"] == 1
+    assert by_key["fragments"]["bytes"] == 100
+    assert by_key["traces"]["files"] == 3
+    assert by_key["traces"]["bytes"] == 900
+    assert by_key["proxies"]["files"] == 1
+    assert by_key["proxies"]["bytes"] == 500
+    assert by_key["library"]["protected"] is True
+    assert by_key["library"]["regenerable"] is False
+    assert by_key["library"]["bytes"] == 5000
+    assert usage["total"] == 1500
+
+    with pytest.raises(ValueError):
+        storage.prune_category(out, "library")
+
+    res = storage.prune_regenerable(out)
+    assert set(res["keys"]) >= {"fragments", "traces", "proxies"}
+    assert not (out / "ep1_00m00s-00m10s.sensevoice.srt").exists()
+    assert (out / "ep2_00m00s-00m10s.sensevoice.srt").exists()
+    assert (out / "ep3_00m00s-00m10s.sensevoice.srt").exists()
+    assert not orphan.exists()
+    assert fresh.exists()
+    assert lib_file.exists()
+
+
+@pytest.mark.regression
+def test_relink_migrates_flags_handoff_and_sensitive_sidecars(tmp_path: Path):
+    import json
+    from core.handoff import store_path as handoff_store_path
+    from core.review_flags import store_path as flags_store_path
+    from core.sensitive import store_path as sensitive_store_path
+
+    out = tmp_path / "outputs"
+    old_media = tmp_path / "old" / "ep.mp4"
+    new_media = tmp_path / "new" / "ep_renamed.mp4"
+    old_media.parent.mkdir(parents=True)
+    new_media.parent.mkdir(parents=True)
+    old_media.write_bytes(b"video-data")
+    new_media.write_bytes(b"video-data")
+
+    for fn, payload in [
+        (flags_store_path(out, old_media), {"media_path": str(old_media), "uncertain": [1]}),
+        (handoff_store_path(out, old_media), {"media_path": str(old_media), "items": ["x"]}),
+        (sensitive_store_path(out, old_media), {"media_path": str(old_media), "mode": "sensitive"}),
+    ]:
+        fn.parent.mkdir(parents=True, exist_ok=True)
+        fn.write_text(json.dumps(payload), encoding="utf-8")
+
+    client, auth = _client(tmp_path)
+    resp = client.post(
+        "/api/media/relink",
+        headers=auth,
+        json={"old_path": str(old_media), "new_path": str(new_media)},
+    )
+    assert resp.status_code == 200, resp.text
+    assert flags_store_path(out, new_media).is_file()
+    assert handoff_store_path(out, new_media).is_file()
+    assert sensitive_store_path(out, new_media).is_file()

@@ -156,7 +156,7 @@ test('listCleanupCandidates 带上 mediaStem / current / superseded / defaultKee
   // 工程快照按**媒体** stem 命名（`core/workspace_snapshot.workspace_path`：
   // `{stem}.{media_key}.workspace.json`），所以两份碎片都算「已被取代」；
   // 再删掉它，验证「没有快照 → 保留」这一侧。
-  fs.writeFileSync(path.join(dir, 'EP01.abc123.workspace.json'), '{"cues":[]}');
+  fs.writeFileSync(path.join(dir, 'EP01.abc123.workspace.json'), '{"cues":[{"start":0,"end":1,"text":"x"}]}');
 
   const items = listCleanupCandidates(dir, 0, { currentMediaPath: '/films/EP01.mkv' });
   const byName = Object.fromEntries(items.map((item) => [item.name, item]));
@@ -245,4 +245,23 @@ test('summarizeCleanup 空清单不炸', () => {
   assert.equal(summary.count, 0);
   assert.deepEqual(summary.groups, []);
   assert.equal(summarizeCleanup(undefined).count, 0);
+});
+
+test('空 .workspace.json 不得判定片段字幕为已覆盖', () => {
+  const dir = tmpdir();
+  fs.writeFileSync(path.join(dir, 'EP01_00m01s-00m05s.srt'), '1\n00:00:01,000 --> 00:00:02,000\nhi\n');
+  fs.writeFileSync(path.join(dir, 'EP01.abc123.workspace.json'), JSON.stringify({ cues: [] }));
+
+  const items = listCleanupCandidates(dir, 0, {});
+  assert.equal(items.length, 1);
+  assert.equal(items[0].superseded, false);
+  assert.equal(items[0].defaultKeep, true);
+
+  fs.writeFileSync(
+    path.join(dir, 'EP01.abc123.workspace.json'),
+    JSON.stringify({ cues: [{ start: 0, end: 1, text: 'ok' }] }),
+  );
+  const itemsAfter = listCleanupCandidates(dir, 0, {});
+  assert.equal(itemsAfter[0].superseded, true);
+  assert.equal(itemsAfter[0].defaultKeep, false);
 });

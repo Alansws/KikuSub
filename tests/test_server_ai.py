@@ -323,7 +323,7 @@ def _wait_job(client, job_id: str, timeout: float = 5.0) -> dict:
         body = client.get(f"/api/jobs/{job_id}", headers=AUTH).json()
         if body["status"] in ("done", "error", "cancelled"):
             return body
-        time.sleep(0.02)
+        time.sleep(0.005)
     raise AssertionError(f"任务没有在 {timeout}s 内结束")
 
 
@@ -377,11 +377,15 @@ def test_create_ai_job_writes_proposal(ctx, monkeypatch):
 
 
 def test_create_ai_job_conflict_while_busy(ctx, monkeypatch):
+    import threading
     from core import ai_polish, ai_proposal
-    import time as _time
+
+    started = threading.Event()
+    gate = threading.Event()
 
     def slow_run(texts, config, **kw):
-        _time.sleep(0.3)
+        started.set()
+        gate.wait(timeout=2.0)
         return (
             ai_proposal.build_proposal(
                 kind="polish",
@@ -400,8 +404,10 @@ def test_create_ai_job_conflict_while_busy(ctx, monkeypatch):
     _enable_ai(client)
     first = client.post("/api/ai/jobs", headers={**AUTH, "X-AI-Key": "k"}, json={})
     assert first.status_code == 201
+    assert started.wait(timeout=2.0)
     second = client.post("/api/ai/jobs", headers={**AUTH, "X-AI-Key": "k"}, json={})
     assert second.status_code == 409
+    gate.set()
     _wait_job(client, first.json()["id"])
 
 

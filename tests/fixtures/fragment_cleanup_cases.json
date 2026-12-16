@@ -1,0 +1,99 @@
+{
+  "description": "Shared Python (core/storage.py) and Node (desktop/main/files.cjs) contract for fragment subtitle detection, media stem extraction, and superseded checks.",
+  "fragment_names": [
+    { "name": "AVSA-367_restored_43m30s-01h45m09s.AnimeWhisper.srt", "expected": true },
+    { "name": "HJMO-501-U_00m05s-01h09m20s.Qwen3-ASR.srt", "expected": true },
+    { "name": "ep01_00m10s-02m30s.vtt", "expected": true },
+    { "name": "ep01_from_01m00s.srt", "expected": true },
+    { "name": "ep01_to_05m20s.txt", "expected": true },
+    { "name": "ep01_00m10s-02m30s.part_cancelled.srt", "expected": true },
+    { "name": "剧集_05m00s-05m15s.qwen.srt", "expected": true },
+    { "name": "ep01.srt", "expected": false },
+    { "name": "ep01.AnimeWhisper.srt", "expected": false },
+    { "name": "ep01.autosave_draft.srt", "expected": false },
+    { "name": "ep01_00m10s-02m30s.autosave_draft.srt", "expected": false },
+    { "name": "ep01_00m10s-02m30s.review_draft.srt", "expected": false },
+    { "name": "ep01_00m10s-02m30s.reviewed.srt", "expected": false },
+    { "name": "ep01_00m10s-02m30s.clean.srt", "expected": false },
+    { "name": "ep01_00m10s-02m30s.zh-Hans.srt", "expected": false },
+    { "name": "ep01_00m10s-02m30s.bilingual.srt", "expected": false },
+    { "name": "ep01_00m10s-02m30s.en.vtt", "expected": false },
+    { "name": "ep01.workspace.json", "expected": false },
+    { "name": "ep01_12345_preview.mp4", "expected": false },
+    { "name": "2026-11-10.txt", "expected": false }
+  ],
+  "media_stems": [
+    { "name": "AVSA-367_restored_43m30s-01h45m09s.AnimeWhisper.srt", "kind": "fragment", "expected": "AVSA-367_restored" },
+    { "name": "HJMO-501-U_00m05s-01h09m20s.Qwen3-ASR.srt", "kind": "fragment", "expected": "HJMO-501-U" },
+    { "name": "剧集 第01话_05m00s-05m15s.srt", "kind": "fragment", "expected": "剧集 第01话" },
+    { "name": "剧集_from_00m10s.vtt", "kind": "fragment", "expected": "剧集" },
+    { "name": "字幕_01h02m03s-01h02m10s.part_cancelled.srt", "kind": "fragment", "expected": "字幕" },
+    { "name": "_00m10s-00m20s.srt", "kind": "fragment", "expected": "" },
+    { "name": "ep01.srt", "kind": "fragment", "expected": "" },
+    { "name": "EP01_123456789_preview.mp4", "kind": "proxy", "expected": "EP01" },
+    { "name": "我的电影 - 01_98765_preview.mp4", "kind": "proxy", "expected": "我的电影 - 01" },
+    { "name": "随机文件.mp4", "kind": "proxy", "expected": "" }
+  ],
+  "superseded_scenarios": [
+    {
+      "id": "non_empty_workspace_json",
+      "fragment": "ep01_00m10s-02m30s.AnimeWhisper.srt",
+      "stem": "ep01",
+      "files": {
+        "ep01.abc123.workspace.json": "{\"cues\":[{\"start\":0,\"end\":1,\"text\":\"hi\"}]}"
+      },
+      "bom_files": [],
+      "expected": true
+    },
+    {
+      "id": "bom_non_empty_workspace_json",
+      "fragment": "ep01_00m10s-02m30s.Qwen3-ASR.srt",
+      "stem": "ep01",
+      "files": {
+        "ep01.bom.workspace.json": "{\"cues\":[{\"start\":1,\"end\":2,\"text\":\"bom\"}]}"
+      },
+      "bom_files": ["ep01.bom.workspace.json"],
+      "expected": true
+    },
+    {
+      "id": "empty_cues_workspace_json",
+      "fragment": "ep02_00m10s-02m30s.srt",
+      "stem": "ep02",
+      "files": {
+        "ep02.empty.workspace.json": "{\"cues\":[]}"
+      },
+      "bom_files": [],
+      "expected": false
+    },
+    {
+      "id": "corrupt_workspace_json",
+      "fragment": "ep03_00m10s-02m30s.srt",
+      "stem": "ep03",
+      "files": {
+        "ep03.bad.workspace.json": "{not valid json"
+      },
+      "bom_files": [],
+      "expected": false
+    },
+    {
+      "id": "non_empty_autosave_draft",
+      "fragment": "ep04_00m10s-02m30s.vtt",
+      "stem": "ep04",
+      "files": {
+        "ep04.autosave_draft.srt": "1\n00:00:00,000 --> 00:00:01,000\nhello\n"
+      },
+      "bom_files": [],
+      "expected": true
+    },
+    {
+      "id": "zero_byte_autosave_draft",
+      "fragment": "ep05_00m10s-02m30s.txt",
+      "stem": "ep05",
+      "files": {
+        "ep05.autosave_draft.srt": ""
+      },
+      "bom_files": [],
+      "expected": false
+    }
+  ]
+}

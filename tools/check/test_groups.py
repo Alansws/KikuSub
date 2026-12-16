@@ -41,7 +41,7 @@ GUARD = {
 # CLI 域：文件名前缀（它们会起子进程跑 tools/kikusub，setup 成本最高）
 CLI_PREFIX = (
     "test_kikusub_cli",
-    "test_cli_v2_iteration",
+    "test_cli_",
     "test_handoff",
     "test_phase5_e2e_acceptance",
     "test_phase2_qa_retry_diag",

@@ -51,7 +51,7 @@ def _result(tmp_path: Path) -> TranscribeResult:
 class _SlowRunner:
     """发几帧进度、等一小会儿，再返回结果。"""
 
-    def __init__(self, tmp_path: Path, steps: int = 3, delay: float = 0.02) -> None:
+    def __init__(self, tmp_path: Path, steps: int = 3, delay: float = 0.005) -> None:
         self.tmp_path = tmp_path
         self.steps = steps
         self.delay = delay
@@ -98,7 +98,7 @@ def test_job_runs_to_completion_and_reports_result(make_client, tmp_path):
         snapshot = client.get(f"/api/jobs/{job_id}", headers=AUTH).json()
         if snapshot["status"] in {"done", "error"}:
             break
-        time.sleep(0.02)
+        time.sleep(0.005)
 
     assert snapshot["status"] == "done"
     assert snapshot["percent"] == 100
@@ -151,11 +151,11 @@ def test_second_job_is_rejected_while_one_runs(make_client, tmp_path):
 
 
 def test_cancel_marks_job_cancelled(make_client, tmp_path):
-    client = make_client(_SlowRunner(tmp_path, steps=40, delay=0.05))
+    client = make_client(_SlowRunner(tmp_path, steps=40, delay=0.01))
     media_id = _import_media(client, tmp_path)
     job_id = client.post("/api/jobs", headers=AUTH, json={"media_id": media_id}).json()["id"]
 
-    time.sleep(0.05)
+    time.sleep(0.01)
     assert client.delete(f"/api/jobs/{job_id}", headers=AUTH).json()["cancelled"] is True
 
     deadline = time.time() + 10
@@ -163,7 +163,7 @@ def test_cancel_marks_job_cancelled(make_client, tmp_path):
         snapshot = client.get(f"/api/jobs/{job_id}", headers=AUTH).json()
         if snapshot["status"] in {"cancelled", "error", "done"}:
             break
-        time.sleep(0.02)
+        time.sleep(0.005)
     assert snapshot["status"] == "cancelled"
 
 
@@ -238,7 +238,7 @@ def _wait_done(client: TestClient, job_id: str) -> dict:
         snapshot = client.get(f"/api/jobs/{job_id}", headers=AUTH_SESSION).json()
         if snapshot["status"] in {"done", "error", "cancelled"}:
             return snapshot
-        time.sleep(0.02)
+        time.sleep(0.005)
     raise AssertionError(f"任务未在限定时间内结束：{snapshot}")
 
 
@@ -390,7 +390,7 @@ def test_transcribe_uses_configured_export_dir(tmp_path: Path) -> None:
         snapshot = client.get(f"/api/jobs/{job_id}", headers=AUTH).json()
         if snapshot["status"] in {"done", "error"}:
             break
-        time.sleep(0.02)
+        time.sleep(0.005)
 
     assert snapshot["status"] == "done", snapshot
     assert captured["request_export_dir"] == export_dir.resolve()

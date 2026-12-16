@@ -28,6 +28,8 @@ import pytest
 from core import chapters, glossary, handoff, review_bookmark, review_flags, sensitive, sidecar
 from server import sessions
 
+pytestmark = pytest.mark.regression
+
 
 # ---------------------------------------------------------------- 旧实现（标准答案）
 def _legacy_identity(media_path) -> str:

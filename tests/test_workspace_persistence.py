@@ -22,6 +22,8 @@ import pytest
 
 pytest.importorskip("fastapi")
 
+pytestmark = pytest.mark.regression
+
 from fastapi.testclient import TestClient  # noqa: E402
 
 from core.workspace_snapshot import (  # noqa: E402
@@ -196,8 +198,11 @@ def test_empty_cue_translation_survives_restart(tmp_path: Path) -> None:
     assert by_lang["zh-Hans"]["texts"] == ["一译", "二译", "三译"]
 
 
-def test_server_autosaves_without_renderer(tmp_path: Path) -> None:
+def test_server_autosaves_without_renderer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """CLI / Agent 写译文后**不调** `/api/cues/draft` 也必须落盘（缺陷 1）。"""
+    import server.workspace as ws_mod
+
+    monkeypatch.setattr(ws_mod, "DEBOUNCE_SECONDS", 0.005)
     client = make_client(tmp_path)
     open_media(client, tmp_path)
     set_cues(client, [{"start": 0.0, "end": 1.0, "text": "一"}])
@@ -212,7 +217,7 @@ def test_server_autosaves_without_renderer(tmp_path: Path) -> None:
             payload = json.loads(found[0].read_text(encoding="utf-8"))
             if payload.get("translations", {}).get("zh-Hans"):
                 break
-        time.sleep(0.1)
+        time.sleep(0.005)
     assert found, "服务端没有自动落盘工作区快照"
     payload = json.loads(found[0].read_text(encoding="utf-8"))
     assert payload["translations"]["zh-Hans"]["texts"] == ["一译"]
@@ -330,3 +335,80 @@ def test_track_pref_and_playhead_persist(tmp_path: Path) -> None:
     assert bound.status_code == 200
     restored = bound.json()["workspace"]
     assert restored["restored"] is True
+
+
+def test_switch_project_flushes_pending_debounce_without_leakage(tmp_path: Path) -> None:
+    """切工程时旧工程防抖未落盘的修改必须完整写入旧 `.workspace.json`，不串写到新工程。"""
+    dir_a = tmp_path / "proj_a"
+    dir_b = tmp_path / "proj_b"
+    dir_a.mkdir()
+    dir_b.mkdir()
+    file_a = dir_a / "a.mp4"
+    file_b = dir_b / "b.mp4"
+    file_a.write_bytes(b"movie-a-content")
+    file_b.write_bytes(b"movie-b-content")
+
+    client = make_client(tmp_path)
+    id_a = client.post("/api/media", headers=auth(), json={"path": str(file_a)}).json()["id"]
+    client.post("/api/session/bind", headers=auth(), json={"media_id": id_a})
+    # 不调用 flush，模拟 500ms 防抖窗口内直接切工程
+    set_cues(client, [{"start": 0.0, "end": 1.5, "text": "未落盘的 A 字幕"}])
+
+    id_b = client.post("/api/media", headers=auth(), json={"path": str(file_b)}).json()["id"]
+    client.post("/api/session/bind", headers=auth(), json={"media_id": id_b})
+    assert client.get("/api/cues", headers=auth()).json()["count"] == 0
+
+    # 新建全新客户端重新打开 A：刚才防抖窗口内的字幕必须已完整落盘并恢复
+    client2 = make_client(tmp_path)
+    id_a2 = client2.post("/api/media", headers=auth(), json={"path": str(file_a)}).json()["id"]
+    bound_a2 = client2.post("/api/session/bind", headers=auth(), json={"media_id": id_a2}).json()
+    assert bound_a2["workspace"]["restored"] is True
+    assert bound_a2["workspace"]["cues"] == 1
+    assert client2.get("/api/cues", headers=auth()).json()["cues"][0]["text"] == "未落盘的 A 字幕"
+
+
+def test_export_ui_ai_draft_and_mode_persist_and_restore(tmp_path: Path) -> None:
+    """export_ui、ai_draft、mode 落盘后重绑同一媒体能完整恢复。"""
+    client = make_client(tmp_path)
+    media_id = open_media(client, tmp_path)
+    client.post("/api/session/bind", headers=auth(), json={"media_id": media_id})
+    set_cues(client, [{"start": 0.0, "end": 1.0, "text": "一"}])
+
+    session = client.app.state.sessions.all()[0]
+    session.checkpoint(
+        "修改导出与AI草稿",
+        export_ui={"crf": 18, "preset": "slow", "burn": True},
+        ai_draft={"prompt": "润色", "items": [{"idx": 0, "text": "一·改"}]},
+    )
+    session.mode = "sensitive"
+    session.bump("mode")
+    client.post("/api/session/flush", headers=auth(), json={"reason": "test"})
+
+    client2 = make_client(tmp_path)
+    media_id2 = open_media(client2, tmp_path)
+    bound = client2.post("/api/session/bind", headers=auth(), json={"media_id": media_id2})
+    assert bound.status_code == 200
+    body = bound.json()
+    assert body["restored_export_ui"] == {"crf": 18, "preset": "slow", "burn": True}
+    assert body["restored_ai_draft"] == {"prompt": "润色", "items": [{"idx": 0, "text": "一·改"}]}
+    assert body["restored_mode"] == "sensitive"
+    assert body["workspace"]["export_ui"] == {"crf": 18, "preset": "slow", "burn": True}
+
+
+def test_clear_cues_then_flush_does_not_resurrect(tmp_path: Path) -> None:
+    """清空全部字幕并 flush 后重新绑定，字幕保持为空不复活。"""
+    client = make_client(tmp_path)
+    media_id = open_media(client, tmp_path)
+    client.post("/api/session/bind", headers=auth(), json={"media_id": media_id})
+    set_cues(client, [{"start": 0.0, "end": 1.0, "text": "旧字幕"}])
+    client.post("/api/session/flush", headers=auth(), json={"reason": "test"})
+
+    # 清空全部字幕并 flush
+    set_cues(client, [])
+    client.post("/api/session/flush", headers=auth(), json={"reason": "clear"})
+
+    client2 = make_client(tmp_path)
+    media_id2 = open_media(client2, tmp_path)
+    client2.post("/api/session/bind", headers=auth(), json={"media_id": media_id2})
+    snap = client2.get("/api/cues", headers=auth()).json()
+    assert snap["count"] == 0
