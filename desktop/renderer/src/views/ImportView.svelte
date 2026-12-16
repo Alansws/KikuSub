@@ -3,7 +3,8 @@
   import Icon from '../components/Icon.svelte';
   import PageHeader from '../components/PageHeader.svelte';
   import OfflineSessionCard from '../components/OfflineSessionCard.svelte';
-  import { EmptyState, InsetGroup, MacButton, PopoverControl, SegmentedControl, type SegmentOption } from '../components/ui';
+  import ImportModeDialog from '../components/ImportModeDialog.svelte';
+  import { EmptyState, InsetGroup, MacButton, SegmentedControl, type SegmentOption } from '../components/ui';
   import { app, openMedia, openSubtitle, relinkOfflineSession, setView, toast } from '../lib/store.svelte';
   import { api, mediaThumbUrl } from '../lib/api';
   import { portal } from '../lib/portal';
@@ -26,6 +27,7 @@
   import { clampMenuPoint } from '../lib/reviewCues';
   import { switchMonitorVideo } from '../lib/proxySwitch.svelte';
   import { audioSiblings } from '../lib/mediaCoverApi';
+  import { consolidateMedia, importMediaWithMode, type MediaImportMode } from '../lib/mediaImportApi';
 
   type Recent = RecentItem;
   type RecentView = 'list' | 'grid';
@@ -40,7 +42,23 @@
   let recentView = $state<RecentView>('list');
   let recentStatus = $state<Record<string, RecentStatusItem>>({});
   let relinkingPath = $state('');
-  let moreOpen = $state(false);
+  let mediaImportMode = $state<MediaImportMode>('leave');
+  let pendingImport = $state<{ path: string; name: string } | null>(null);
+
+  $effect(() => {
+    if (!app.connected) return;
+    void api.getSettings().then((s) => {
+      mediaImportMode = s.settings.media_import_mode ?? 'leave';
+    }).catch(() => {});
+  });
+
+  const importSubtitle = $derived(
+    mediaImportMode === 'copy'
+      ? '拖入或选择媒体将自动拷贝到受管资源库，删原片不影响工程。'
+      : mediaImportMode === 'ask'
+        ? '导入视频或音频时将询问「保留在原位」或「拷贝到资源库」。'
+        : '拖入视频、音频或字幕即可打开，不会复制原文件。',
+  );
   /**
    * 右键菜单。`isCurrent` 区分「当前工程卡」与「最近打开的一行」——两者的
    * 「打开素材」语义不同（前者已经在打开，只能是继续核对 / 前往转写）。
@@ -228,11 +246,72 @@
     if (file) await openSubtitle(file);
   }
 
+  async function importWithPolicy(file: string) {
+    if (/\.(srt|vtt|ass)$/i.test(file)) {
+      await openMedia(file);
+      return;
+    }
+    if (mediaImportMode === 'copy') {
+      try {
+        const info = await importMediaWithMode(file, 'copy');
+        await openMedia(info.path);
+      } catch (err) {
+        toast(`拷贝入库失败：${(err as Error).message}`, 'error');
+      }
+      return;
+    }
+    if (mediaImportMode === 'ask') {
+      pendingImport = { path: file, name: file.split(/[\\/]/).pop() || file };
+      return;
+    }
+    await openMedia(file);
+  }
+
+  async function handleImportChoice(mode: 'leave' | 'copy', remember: boolean) {
+    const target = pendingImport;
+    pendingImport = null;
+    if (!target) return;
+    if (remember) {
+      try {
+        const s = await api.patchSettings({ media_import_mode: mode });
+        mediaImportMode = s.settings.media_import_mode ?? mode;
+      } catch {
+        /* 忽略保存失败，仍继续本次导入 */
+      }
+    }
+    if (mode === 'copy') {
+      try {
+        const info = await importMediaWithMode(target.path, 'copy');
+        await openMedia(info.path);
+      } catch (err) {
+        toast(`拷贝入库失败：${(err as Error).message}`, 'error');
+      }
+      return;
+    }
+    await openMedia(target.path);
+  }
+
+  async function consolidate(path: string, isCurrent: boolean) {
+    try {
+      const res = await consolidateMedia(path);
+      migrateLocalMediaState(path, res.new_path);
+      persistRecents(relinkRecentEntries(untrack(() => recents), path, res.new_path));
+      toast(
+        res.migrated.length
+          ? `已拷贝到资源库并迁移 ${res.migrated.length} 项进度`
+          : '已拷贝原片到资源库',
+      );
+      if (isCurrent) await openMedia(res.new_path);
+    } catch (err) {
+      toast(`拷贝入库失败：${(err as Error).message}`, 'error');
+    }
+  }
+
   async function pick() {
     const file = await window.kikusub.pickMedia();
     if (!file) return;
     if (app.lastSessionOffline && !app.media) await relinkOfflineSession(file);
-    else await openMedia(file);
+    else await importWithPolicy(file);
   }
 
   function when(at: number) {
@@ -310,6 +389,7 @@
         ? Boolean(app.media && !app.media.has_video)
         : (status?.is_audio ?? thumbIcon(item.name) === 'wave'),
       siblingCount: siblingAudioCount(item.path),
+      managed: isCurrent ? Boolean((app.media as any)?.managed) : status?.managed,
     });
   }
 
@@ -350,6 +430,9 @@
         return;
       case 'apply-cover-siblings':
         void applyCoverToSiblings(item);
+        return;
+      case 'consolidate':
+        void consolidate(item.path, isCurrent);
         return;
       case 'remove-recent':
         removeRecent(item.path);
@@ -445,14 +528,22 @@
   <div class="import-col">
     <PageHeader
       title="导入素材"
-      subtitle="拖入视频、音频或字幕即可打开，不会复制原文件。"
+      subtitle={importSubtitle}
     >
       {#if exportDir}
         <MacButton
           variant="secondary"
           size="md"
+          onclick={openExportFolder}
+          title="在访达中打开导出目录"
+        >
+          <Icon name="folder" size={12} />导出目录
+        </MacButton>
+        <MacButton
+          variant="secondary"
+          size="md"
           onclick={importFromExport}
-          title="选择 .srt / .vtt / .ass 字幕导入核对台；支持直接导入双语字幕，自动拆为原文 + 译文两轨"
+          title="导入 SRT/VTT/ASS，自动拆分双语"
         >
           <Icon name="doc" size={12} />导入原文
         </MacButton>
@@ -462,46 +553,10 @@
           variant="primary"
           size="md"
           onclick={pick}
-          title="选择视频、音频或字幕文件（⌘O）"
+          title="打开视频、音频或字幕（⌘O）"
         >
           <Icon name="plus" size={12} />打开文件 <kbd class="kbd-hint">⌘O</kbd>
         </MacButton>
-      {/if}
-      {#if exportDir}
-        <PopoverControl bind:open={moreOpen} align="right" width={190} ariaLabel="导入更多操作">
-          {#snippet trigger({ open: isOpen, toggle })}
-            <MacButton
-              variant="ghost"
-              size="md"
-              icon
-              active={isOpen}
-              onclick={toggle}
-              title="更多操作：导出文件夹"
-              ariaLabel="导入更多操作"
-              ariaExpanded={isOpen}
-              ariaHaspopup="menu"
-            >
-              <Icon name="more" size={14} />
-            </MacButton>
-          {/snippet}
-          {#snippet children({ close })}
-            <div class="more-menu" role="menu">
-              <button
-                type="button"
-                class="more-item"
-                role="menuitem"
-                title={`在访达中打开导出文件夹：${exportDir}`}
-                onclick={() => {
-                  close();
-                  openExportFolder();
-                }}
-              >
-                <Icon name="folder" size={12} />
-                <span>导出文件夹</span>
-              </button>
-            </div>
-          {/snippet}
-        </PopoverControl>
       {/if}
     </PageHeader>
 
@@ -666,7 +721,7 @@
                     size="sm"
                     disabled={relinkingPath === r.path}
                     onclick={() => void relink(r.path)}
-                    title="媒体文件已移动或重命名，重新选择文件以延续草稿与译文进度"
+                    title="重新定位已移动的文件以保留进度"
                   >
                     重新关联
                   </MacButton>
@@ -752,7 +807,7 @@
                     size="sm"
                     disabled={relinkingPath === r.path}
                     onclick={() => void relink(r.path)}
-                    title="媒体文件已移动或重命名，重新选择文件以延续草稿与译文进度"
+                    title="重新定位已移动的文件以保留进度"
                   >
                     重新关联
                   </MacButton>
@@ -819,6 +874,15 @@
         {/each}
       </div>
     {/if}
+
+    <ImportModeDialog
+      open={Boolean(pendingImport)}
+      fileName={pendingImport?.name ?? ''}
+      onchoose={(mode, remember) => void handleImportChoice(mode, remember)}
+      oncancel={() => {
+        pendingImport = null;
+      }}
+    />
   </div>
 </div>
 
@@ -851,32 +915,6 @@
     flex: 1;
     min-height: 0;
     display: flex;
-  }
-  .more-menu {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-  }
-  .more-item {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    color: var(--ink);
-    font: inherit;
-    font-size: var(--fs-body);
-    line-height: var(--lh-body);
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    height: 28px;
-    padding: 0 var(--sp-2);
-    border-radius: var(--rad-control);
-    text-align: left;
-    cursor: default;
-  }
-  .more-item:hover {
-    background: var(--accent-soft);
-    color: var(--accent-text);
   }
   .import-col :global(.page-head) {
     margin-bottom: 0;
