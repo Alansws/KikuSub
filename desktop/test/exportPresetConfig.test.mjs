@@ -156,3 +156,12 @@ test('P5：摘要给非默认容器 / 帧率 / 音轨短标识', () => {
     '原画 · 仅封装 · 全音轨',
   );
 });
+
+test('include_chapter_points：默认 true 不落盘，显式 false 往返保留', () => {
+  const defaultCfg = configFromUi({ ...UI, includeChapterPoints: true });
+  assert.equal('include_chapter_points' in defaultCfg, false);
+  const offCfg = configFromUi({ ...UI, includeChapterPoints: false });
+  assert.equal(offCfg.include_chapter_points, false);
+  const patch = uiPatchFromConfig(offCfg);
+  assert.equal(patch.includeChapterPoints, false);
+});

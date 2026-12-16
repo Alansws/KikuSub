@@ -311,3 +311,46 @@ def test_find_uncovered_gaps():
         (300.0, 400.0, 100.0),
     ]
     assert gaps[0]["range_tc"] == "00:00–01:40"
+
+
+def test_layout_chapters_include_points_with_prefix() -> None:
+    marks = [
+        ChapterMark(id="r1", start=0.0, end=20.0, title="开场"),
+        ChapterMark(id="p1", start=8.0, end=None, title="高能时刻"),
+        ChapterMark(id="r2", start=20.0, end=40.0, title="中段"),
+        ChapterMark(id="p2", start=30.0, end=None, title="◆ 已有前缀"),
+    ]
+    laid_out = chapters.layout_chapters(
+        marks, duration=40.0, include_points=True, point_prefix="◆ "
+    )
+    assert [(c.start, c.end, c.title) for c in laid_out] == [
+        (0.0, 8.0, "开场"),
+        (8.0, 20.0, "◆ 高能时刻"),
+        (20.0, 30.0, "中段"),
+        (30.0, 40.0, "◆ 已有前缀"),
+    ]
+
+
+def test_layout_chapters_range_wins_same_ms_as_point() -> None:
+    marks = [
+        ChapterMark(id="p0", start=10.0001, end=None, title="重合点"),
+        ChapterMark(id="r1", start=10.0004, end=25.0, title="主章节"),
+    ]
+    laid_out = chapters.layout_chapters(
+        marks, duration=25.0, pad_start=False, include_points=True, point_prefix="◆ "
+    )
+    assert [(c.start, c.end, c.title) for c in laid_out] == [
+        (10.0, 25.0, "主章节"),
+    ]
+
+
+def test_ffmetadata_text_passes_include_points() -> None:
+    marks = [
+        ChapterMark(id="r1", start=0.0, end=10.0, title="章节一"),
+        ChapterMark(id="p1", start=5.0, end=None, title="跳转点"),
+    ]
+    text = chapters.ffmetadata_text(
+        marks, duration=10.0, include_points=True, point_prefix="◆ "
+    )
+    assert "title=章节一" in text
+    assert "title=◆ 跳转点" in text

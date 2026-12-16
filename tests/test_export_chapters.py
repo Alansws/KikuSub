@@ -148,21 +148,33 @@ def _export(client: TestClient, media: dict, mode: str, **extra) -> dict:
 
 def _assert_chapters(result: dict) -> None:
     chapters = _chapters(result["path"])
-    # 3 章 + 内部 4 时刻点 → 导出仍 3 段；时刻点不切碎章节、不虚增章节
-    assert len(chapters) == 3, chapters
+    # 默认开启 include_chapter_points：3 章 + 内部 4 时刻点 → 7 个有序不重叠跳转条目
+    assert len(chapters) == 7, chapters
     assert [c["tags"]["title"] for c in chapters] == [
         "场景1 / 开场",
+        "◆ 关键时刻; #倒计时",
         "场景2 / 中段",
+        "◆ 内部点一",
+        "◆ 内部点二",
         "场景3 / 结尾",
+        "◆ 内部点三",
     ]
-    expected = [(0.0, 2.0), (2.0, 4.0), (4.0, DURATION)]
+    expected = [
+        (0.0, 0.5),
+        (0.5, 2.0),
+        (2.0, 2.5),
+        (2.5, 3.5),
+        (3.5, 4.0),
+        (4.0, 5.0),
+        (5.0, DURATION),
+    ]
     for chapter, (start, end) in zip(chapters, expected):
         assert float(chapter["start_time"]) == pytest.approx(start, abs=0.02)
         assert float(chapter["end_time"]) == pytest.approx(end, abs=0.05)
     # 有序、不重叠（播放器跳转的前提）
     for prev, nxt in zip(chapters, chapters[1:]):
         assert float(prev["end_time"]) <= float(nxt["start_time"]) + 0.001
-    assert result["chapters"] == 3
+    assert result["chapters"] == 7
 
 
 def test_copy_export_writes_chapters_fast(ctx) -> None:
@@ -197,6 +209,19 @@ def test_burn_export_writes_chapters(ctx) -> None:
     _assert_chapters(result)
 
 
+def test_copy_export_excludes_points_when_disabled(ctx) -> None:
+    client, media, _ = ctx
+    result = _export(client, media, "copy", include_chapter_points=False)
+    chapters = _chapters(result["path"])
+    assert len(chapters) == 3, chapters
+    assert [c["tags"]["title"] for c in chapters] == [
+        "场景1 / 开场",
+        "场景2 / 中段",
+        "场景3 / 结尾",
+    ]
+    assert result["chapters"] == 3
+
+
 def test_write_chapters_switch_off(ctx) -> None:
     client, media, _ = ctx
     result = _export(client, media, "copy", write_chapters=False)
@@ -220,9 +245,13 @@ def test_plan_previews_chapter_layout(ctx) -> None:
     assert res.status_code == 200, res.text
     plan = res.json()["plan"]
     assert [(c["start"], c["end"]) for c in plan["chapters"]] == [
-        (0.0, 2.0),
-        (2.0, 4.0),
-        (4.0, DURATION),
+        (0.0, 0.5),
+        (0.5, 2.0),
+        (2.0, 2.5),
+        (2.5, 3.5),
+        (3.5, 4.0),
+        (4.0, 5.0),
+        (5.0, DURATION),
     ]
 
 
