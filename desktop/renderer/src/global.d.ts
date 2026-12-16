@@ -216,7 +216,18 @@ declare global {
         percentText: string;
         etaText: string;
         state: 'running' | 'paused';
-        source?: 'export' | 'transcribe' | 'proxy';
+        source?:
+          | 'export'
+          | 'transcribe'
+          | 'dual'
+          | 'proxy'
+          | 'ai-polish'
+          | 'ai-translate'
+          | 'download'
+          | 'script-align'
+          | 'compare'
+          | 'local-batch'
+          | 'external';
       } | null): void;
       /** 长任务开始：持有 `prevent-app-suspension` 防休眠锁（成对释放）。 */
       dockBegin?(payload?: { basePngDataUrl?: string }): void;

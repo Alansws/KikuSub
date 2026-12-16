@@ -162,6 +162,11 @@ export const ai = $state({
   /** 正在生成提案（后台任务） */
   generating: false,
   progress: 0,
+  /** 浮点百分比（Dock 1 位小数用）与剩余秒数（未知为 null）。 */
+  progressPct: 0,
+  etaS: null as number | null,
+  /** 最近一次生成任务失败的原因（供 Dock 终态通知；正常/取消为空串）。 */
+  jobError: '',
   stage: '',
   jobId: '',
   /** 已点停止、正在断连（按钮置灰，防重复点击）。 */
@@ -1288,11 +1293,18 @@ function onAiJobEvent(ev: any) {
     ai.progress = Math.max(ai.progress, Number(ev.job.percent ?? 0));
     if (ev.job.stage) ai.stage = ev.job.stage;
   }
+  if (ev?.type === 'progress') {
+    ai.progressPct = Number(ev.progress_pct ?? ev.percent ?? ai.progress);
+    ai.etaS = typeof ev.eta_s === 'number' ? ev.eta_s : (ev.job?.eta_s ?? null);
+  }
   if (ev?.type === 'done') {
     ai.generating = false;
     ai.cancelling = false;
     ai.jobId = '';
     ai.progress = 100;
+    ai.progressPct = 100;
+    ai.etaS = null;
+    ai.jobError = '';
     aiStream?.();
     aiStream = null;
     const res = ev.job?.result;
@@ -1315,6 +1327,9 @@ function onAiJobEvent(ev: any) {
     ai.generating = false;
     ai.cancelling = false;
     ai.jobId = '';
+    ai.progressPct = 0;
+    ai.etaS = null;
+    ai.jobError = String(ev.message || '生成建议失败');
     aiStream?.();
     aiStream = null;
     toast(ev.message || '生成建议失败', 'error');
@@ -1322,6 +1337,9 @@ function onAiJobEvent(ev: any) {
     ai.generating = false;
     ai.cancelling = false;
     ai.jobId = '';
+    ai.progressPct = 0;
+    ai.etaS = null;
+    ai.jobError = '';
     aiStream?.();
     aiStream = null;
     // 已完成的块**保留**：取消不等于整份作废（清单 §2.1 第三条）。
@@ -1407,6 +1425,9 @@ async function startAiGeneration(kind: 'polish' | 'translate') {
   ai.generating = true;
   ai.cancelling = false;
   ai.progress = 0;
+  ai.progressPct = 0;
+  ai.etaS = null;
+  ai.jobError = '';
   ai.stage = isGapMode
     ? `正在补译（${gapTargets.length} 条）…`
     : scoped

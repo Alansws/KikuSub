@@ -18,6 +18,9 @@ export interface JobSnapshot {
   started_at: number;
   finished_at: number;
   elapsed: number;
+  eta_s?: number | null;
+  progress_pct?: number;
+  elapsed_s?: number;
   result: Record<string, any> | null;
 }
 
@@ -33,6 +36,10 @@ export interface JobEvent {
   speed?: string;
   /** 指数平滑后的剩余秒数（后端 `_progress_reader` 算，避免剩余时间乱跳）。 */
   eta_s?: number;
+  /** 浮点百分比（0–100，保留 1 位小数显示用）。 */
+  progress_pct?: number;
+  /** 已耗时（秒）。 */
+  elapsed_s?: number;
   /** 后端实测平均倍速（平滑后）。 */
   avg_speed?: number;
   /** 拆章导出：当前第几章 / 共几章 / 章名。 */

@@ -40,6 +40,8 @@ import {
 } from './store.svelte';
 
 const POLL_MS = 1500;
+/** 窗口不可见但仍有外部 CLI / 本地批处理任务时的低频保活间隔（省电，同时让 Dock 持续刷新）。 */
+const BACKGROUND_POLL_MS = 3000;
 const TIMELINE_CAP = 80;
 
 export const workspaceSync = $state({
@@ -527,8 +529,20 @@ export function applyDevAgentCockpit(seed: {
 export function startWorkspaceSync(): void {
   if (started) return;
   started = true;
+  let lastHiddenPoll = 0;
   const kick = () => {
-    if (document.visibilityState === 'visible') void pollWorkspaceOnce();
+    if (document.visibilityState === 'visible') {
+      lastHiddenPoll = 0;
+      void pollWorkspaceOnce();
+      return;
+    }
+    // 后台没有外部任务时保持彻底暂停省电；有 activeLocalBatch / activeJob 时降频保活，
+    // 否则 Dock 上的外部 CLI 任务进度与 ETA 会冻结在切走前的那一帧。
+    if (!isAgentTaskRunning()) return;
+    const now = Date.now();
+    if (now - lastHiddenPoll < BACKGROUND_POLL_MS) return;
+    lastHiddenPoll = now;
+    void pollWorkspaceOnce();
   };
   timer = window.setInterval(kick, POLL_MS);
   document.addEventListener('visibilitychange', kick);

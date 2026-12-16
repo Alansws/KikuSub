@@ -1,10 +1,11 @@
 <script lang="ts">
   /**
-   * Dock 双胶囊进度 + 防休眠 + 完成通知的**唯一接线点**（2026-12-13 E2/E3）。
+   * Dock 双胶囊进度 + 防休眠 + 完成通知的**唯一接线点**（2026-12-13 E2/E3；2026-12-16 全任务统一）。
    *
-   * 为什么是独立组件而不是塞进 `StatusBar`：它不渲染任何东西，只订阅
-   * `exporter` / `app.job` 并把「已画好的 PNG + 两行文本」推给主进程。
-   * 挂一次就够，界面组件不必知道 Dock 的存在。
+   * 为什么是独立组件而不是塞进 `StatusBar`：它不渲染任何东西，只把
+   * `selectActiveDockTask()` 选出的当前长任务画成「已画好的 PNG + 两行文本」推给主进程。
+   * 任务优先级与 ETA 来源全在纯函数模块 `lib/dockTask.ts`（零 Svelte 依赖、可单测），
+   * 这里只负责接线与节流。
    *
    * 三条纪律：
    * 1. **不用 rAF**：导出时窗口常在后台，rAF 会被挂起 → Dock 停在第一帧；
@@ -14,11 +15,21 @@
    */
   import { onMount } from 'svelte';
   import iconUrl from '../assets/app-icon.png';
-  import { app, exporter } from '../lib/store.svelte';
+  import { app, exporter, settings } from '../lib/store.svelte';
   import { workspaceSync } from '../lib/workspaceSync.svelte';
-  import { telemetryOf } from '../lib/exportProgress';
+  import { ai } from '../lib/aiWorkspace.svelte';
+  import { scriptAlign } from '../lib/scriptAlign.svelte';
+  import { secondOpinion } from '../lib/secondOpinion.svelte';
   import { composeDockBadge, dockBadgePayload, dockBadgeSignature } from '../lib/dockBadge';
   import { bytesText, clockText } from '../lib/exportTelemetryText';
+  import type { ExportTelemetry } from '../lib/exportProgress';
+  import {
+    dockCompletionMessage,
+    selectActiveDockTask,
+    type DockSource,
+    type DockTaskSnapshot,
+    type DockTerminalStatus,
+  } from '../lib/dockTask';
 
   /** 节流窗口：1s 一次（导出 1 小时 ≈ 3600 次绘制，可忽略）。 */
   const THROTTLE_MS = 1000;
@@ -27,9 +38,24 @@
   let lastSignature = '';
   let lastAt = 0;
   let holding = false;
-  /** 谁持有 Dock：导出 / 转写 / 代理。终态必须按来源判定，不能一律读 `exporter.result`。 */
-  let holdingSource: 'export' | 'transcribe' | 'proxy' | '' = '';
+  /** 谁持有 Dock（全工作流任务来源）。终态必须按来源判定，不能一律读 `exporter.result`。 */
+  let holdingSource: DockSource | '' = '';
+  let holdingId = '';
   let finishedFor = '';
+
+  /** 全工作流统一选择器：优先级 1–8 见 `lib/dockTask.ts`。 */
+  const active = $derived(
+    selectActiveDockTask({
+      exporter,
+      job: app.job,
+      ai,
+      scriptAlign,
+      secondOpinion,
+      download: settings.download,
+      activeLocalBatch: workspaceSync.activeLocalBatch,
+      activeJob: workspaceSync.activeJob,
+    }),
+  );
 
   onMount(() => {
     const img = new Image();
@@ -65,12 +91,28 @@
     }
   }
 
-  function push(payload: ReturnType<typeof dockBadgePayload>, source: 'export' | 'transcribe' | 'proxy') {
+  function push(task: DockTaskSnapshot) {
+    if (holding && (holdingSource !== task.source || holdingId !== task.id)) {
+      // 单槽任务理论上不会并发；若出现切换，静默复位旧持有再接管，避免残留脏图标/休眠锁。
+      window.kikusub.dockFinish?.({ status: 'cancelled', silent: true });
+      holding = false;
+      holdingSource = '';
+      holdingId = '';
+      lastSignature = '';
+    }
     if (!holding) {
       holding = true;
-      holdingSource = source;
+      holdingSource = task.source;
+      holdingId = task.id;
+      if (task.source === 'export') finishedFor = '';
+      lastSignature = '';
       window.kikusub.dockBegin?.({ basePngDataUrl: basePng() });
     }
+    const payload = dockBadgePayload(
+      { percentFloat: task.percentFloat } as ExportTelemetry,
+      task.etaS,
+      task.paused,
+    );
     const signature = dockBadgeSignature(payload);
     const now = Date.now();
     if (signature === lastSignature && now - lastAt < THROTTLE_MS) return;
@@ -78,81 +120,123 @@
     lastAt = now;
     const pngDataUrl = composeDockBadge(baseImage, payload);
     if (!pngDataUrl) return;
-    window.kikusub.setDockProgress?.({ ...payload, pngDataUrl, source });
+    window.kikusub.setDockProgress?.({ ...payload, pngDataUrl, source: task.source });
   }
 
-  function finish(
-    status: 'done' | 'error' | 'cancelled',
-    title: string,
-    body: string,
-    targetPath = '',
-    silent = false,
-  ) {
-    if (!holding) return;
+  interface Completion {
+    status: DockTerminalStatus;
+    error: string;
+    body: string;
+    targetPath: string;
+  }
+
+  /** 按持有来源读取对应状态源的终态，不跨任务乱读。 */
+  function completionOf(source: DockSource): Completion {
+    if (source === 'export') {
+      if (exporter.error) return { status: 'error', error: exporter.error, body: '', targetPath: '' };
+      const result = exporter.result;
+      if (!result) return { status: 'cancelled', error: '', body: '', targetPath: '' };
+      const outputs = result.outputs ?? [];
+      const body =
+        outputs.length > 1
+          ? `已导出 ${outputs.length} 个文件 · 共 ${bytesText(result.size)}`
+          : `${result.name} · ${bytesText(result.size)} · 耗时 ${clockText(result.elapsed)}`;
+      return { status: 'done', error: '', body, targetPath: result.path };
+    }
+    if (source === 'ai-polish' || source === 'ai-translate') {
+      if (ai.jobError) return { status: 'error', error: ai.jobError, body: '', targetPath: '' };
+      if (ai.progress >= 100) return { status: 'done', error: '', body: '', targetPath: '' };
+      return { status: 'cancelled', error: '', body: '', targetPath: '' };
+    }
+    if (source === 'compare') {
+      if (secondOpinion.status === 'error') {
+        return { status: 'error', error: secondOpinion.error || '复核失败', body: '', targetPath: '' };
+      }
+      if (secondOpinion.status === 'done') return { status: 'done', error: '', body: '', targetPath: '' };
+      return { status: 'cancelled', error: '', body: '', targetPath: '' };
+    }
+    if (source === 'download') {
+      const dl = settings.download;
+      if (dl?.status === 'error') return { status: 'error', error: dl.stage || '下载失败', body: '', targetPath: '' };
+      if (dl?.status === 'done') {
+        return { status: 'done', error: '', body: dl.label ? `${dl.label} 已就绪` : '', targetPath: '' };
+      }
+      return { status: 'cancelled', error: '', body: '', targetPath: '' };
+    }
+    if (source === 'local-batch') {
+      const batch = workspaceSync.activeLocalBatch;
+      if (batch && batch.status === 'error') {
+        return { status: 'error', error: batch.stage || '本地批处理失败', body: '', targetPath: '' };
+      }
+      if (batch && batch.status === 'cancelled') {
+        return { status: 'cancelled', error: '', body: '', targetPath: '' };
+      }
+      return { status: 'done', error: '', body: batch?.stage || '', targetPath: '' };
+    }
+    if (source === 'external') {
+      const job = workspaceSync.activeJob;
+      if (job && job.status === 'error') {
+        return { status: 'error', error: job.stage || '后台任务失败', body: '', targetPath: '' };
+      }
+      if (job && job.status === 'cancelled') {
+        return { status: 'cancelled', error: '', body: '', targetPath: '' };
+      }
+      return { status: 'done', error: '', body: job?.stage || '', targetPath: '' };
+    }
+    // app.job 系：transcribe / dual / proxy / script-align
+    if (source === 'script-align' && scriptAlign.error) {
+      return { status: 'error', error: scriptAlign.error, body: '', targetPath: '' };
+    }
+    const status = String(app.job?.status || '');
+    if (status === 'error') {
+      return { status: 'error', error: String(app.job?.error || '任务失败'), body: '', targetPath: '' };
+    }
+    if (status === 'done') {
+      return { status: 'done', error: '', body: String(app.job?.stage || ''), targetPath: '' };
+    }
+    if (source === 'script-align' && scriptAlign.result) {
+      return { status: 'done', error: '', body: scriptAlign.stage || '', targetPath: '' };
+    }
+    return { status: 'cancelled', error: '', body: '', targetPath: '' };
+  }
+
+  function finishCurrent() {
+    if (!holding || !holdingSource) return;
+    const source = holdingSource;
+    const info = completionOf(source);
+    const kind = source === 'external' ? String(workspaceSync.activeJob?.kind || '') : '';
+    const copy = dockCompletionMessage(source, info.status, {
+      error: info.error,
+      body: info.body,
+      kind,
+    });
+    // 去重只压通知/弹跳：图标与休眠锁**必须**复位，否则 Dock 永远停在最后一张进度图。
+    let silent = false;
+    if (source === 'export' && info.status === 'done') {
+      const resultPath = exporter.result?.path || '';
+      const duplicate = finishedFor === resultPath;
+      finishedFor = resultPath;
+      silent = duplicate;
+    }
     holding = false;
     holdingSource = '';
+    holdingId = '';
     lastSignature = '';
-    window.kikusub.dockFinish?.({ status, title, body, targetPath, silent });
-  }
-
-  /** 导出终态：错误 → 失败；无结果 → 取消；有结果 → 完成（同一结果只弹一次通知）。 */
-  function finishExport() {
-    const result = exporter.result;
-    if (exporter.error) {
-      finish('error', '任务失败', exporter.error);
-      return;
-    }
-    if (!result) {
-      finish('cancelled', '任务已取消', '');
-      return;
-    }
-    const outputs = result.outputs ?? [];
-    const body =
-      outputs.length > 1
-        ? `已导出 ${outputs.length} 个文件 · 共 ${bytesText(result.size)}`
-        : `${result.name} · ${bytesText(result.size)} · 耗时 ${clockText(result.elapsed)}`;
-    // 去重只压通知/弹跳：图标与休眠锁**必须**复位，否则 Dock 永远停在最后一张进度图。
-    const duplicate = finishedFor === result.path;
-    finishedFor = result.path;
-    finish('done', '成片导出完成', body, result.path, duplicate);
-  }
-
-  /** 转写 / 代理终态：按 `app.job.status` 收尾（不看 `exporter.result`）。 */
-  function finishJob() {
-    const status = String(app.job?.status || '');
-    if (status === 'error') finish('error', '任务失败', String(app.job?.error || '任务失败'));
-    else if (status === 'done') finish('done', '任务完成', '');
-    else finish('cancelled', '任务已取消', '');
+    window.kikusub.dockFinish?.({
+      status: info.status,
+      title: copy.title,
+      body: copy.body,
+      targetPath: info.targetPath,
+      silent,
+    });
   }
 
   $effect(() => {
-    // 依赖收集：running / 进度 / 遥测 / 结果 / 错误都要参与。
-    const running = exporter.running;
-    const telemetry = telemetryOf(exporter);
-    const etaS = exporter.run.etaS;
-    const job = app.job;
-
-    if (running) {
-      finishedFor = '';
-      push(dockBadgePayload(telemetry, etaS, telemetry.paused), 'export');
+    const task = active;
+    if (task) {
+      push(task);
       return;
     }
-    // 转写 / 压制代理复用同一条 Dock 通道（决策 #1：长任务都值得在 Dock 上看剩余时间）。
-    if (job && job.status === 'running' && (app.jobKind === 'transcribe' || app.jobKind === 'proxy')) {
-      const percent = Number(job.percent ?? 0);
-      push(
-        dockBadgePayload(
-          { ...telemetry, percentFloat: percent, fps: 0, avgFps: 0 },
-          workspaceSync.activeJob?.eta_s ?? null,
-        ),
-        app.jobKind,
-      );
-      return;
-    }
-    if (!holding) return;
-    // 关键：按**持有者**判定终态。旧实现一律读 `exporter.result`，于是「先导出过一部片、
-    // 再跑转写」时既无 error 又命中 `finishedFor === result.path`，finish() 永远不调用。
-    if (holdingSource === 'export') finishExport();
-    else finishJob();
+    if (holding) finishCurrent();
   });
 </script>

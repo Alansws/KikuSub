@@ -14,14 +14,16 @@ export interface DownloadProgress {
   percent: number;
   stage: string;
   status: 'running' | 'done' | 'error';
+  /** 后端估算的剩余秒数（未知为 null）。 */
+  etaS?: number | null;
 }
 
 export function beginDownload(key: string, label: string): DownloadProgress {
-  return { key, label, percent: 0, stage: '准备下载…', status: 'running' };
+  return { key, label, percent: 0, stage: '准备下载…', status: 'running', etaS: null };
 }
 
 export function failedDownload(key: string, label: string, message: string): DownloadProgress {
-  return { key, label, percent: 0, stage: message || '下载失败', status: 'error' };
+  return { key, label, percent: 0, stage: message || '下载失败', status: 'error', etaS: null };
 }
 
 /**
@@ -40,6 +42,7 @@ export function reduceDownload(
       ...current,
       percent: Math.max(current.percent, event.job.percent),
       stage: event.job.stage || current.stage,
+      etaS: event.job.eta_s ?? current.etaS ?? null,
     };
   }
   if (event.type === 'progress') {
@@ -47,13 +50,14 @@ export function reduceDownload(
       ...current,
       percent: Math.max(current.percent, event.percent ?? event.job_percent ?? 0),
       stage: event.stage || current.stage,
+      etaS: event.eta_s ?? current.etaS ?? null,
     };
   }
   if (event.type === 'done') {
-    return { ...current, percent: 100, stage: '下载完成', status: 'done' };
+    return { ...current, percent: 100, stage: '下载完成', status: 'done', etaS: 0 };
   }
   if (event.type === 'error') {
-    return { ...current, stage: event.message || '下载失败', status: 'error' };
+    return { ...current, stage: event.message || '下载失败', status: 'error', etaS: null };
   }
   return current;
 }

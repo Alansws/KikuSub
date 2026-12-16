@@ -34,6 +34,7 @@ import { vocalSeparationFields } from './transcribeDefaults';
 import { applyRebasedBases } from './translationBase';
 import { cleanToastText, createToast, toastClearTimer, toastSetTimer } from './toast';
 import { escapeRe } from './findMatches';
+import { applyJobProgress } from './dockTask';
 import { clampSelectedIndex } from './selection';
 import {
   exporter,
@@ -1649,11 +1650,7 @@ function watchJob(initial: JobSnapshot, kind: 'transcribe' | 'proxy' | 'export')
     async (ev) => {
       if (ev.job) app.job = ev.job;
       if (ev.type === 'progress' && (kind === 'transcribe' || kind === 'proxy') && app.job) {
-        app.job = {
-          ...app.job,
-          percent: ev.job_percent ?? Math.round((ev.ratio ?? 0) * 100),
-          stage: ev.stage || app.job.stage,
-        };
+        app.job = applyJobProgress(app.job, ev);
       }
       if (kind === 'export') {
         // `exporter` 比 ExportProgressFields 多出很多东西：这里只取需要的字段，

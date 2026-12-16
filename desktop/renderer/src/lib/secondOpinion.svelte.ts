@@ -32,6 +32,8 @@ export const secondOpinion = $state({
   engine: '',
   jobId: '',
   ratio: 0,
+  /** 后端估算的剩余秒数（未知为 null），供 Dock 胶囊使用。 */
+  etaS: null as number | null,
   stage: '',
   /**
    * 字幕下标 → { 这条字幕当时的起止时间, 另一引擎的文本 }。
@@ -188,6 +190,7 @@ function reset(): void {
   secondOpinion.engine = '';
   secondOpinion.jobId = '';
   secondOpinion.ratio = 0;
+  secondOpinion.etaS = null;
   secondOpinion.stage = '';
   secondOpinion.records = {};
   secondOpinion.requested = [];
@@ -218,6 +221,7 @@ export function alternativeText(index: number): string {
 function onEvent(event: JobEvent): void {
   if (event.type === 'progress') {
     secondOpinion.ratio = Math.max(secondOpinion.ratio, event.ratio ?? 0);
+    secondOpinion.etaS = typeof event.eta_s === 'number' ? event.eta_s : null;
     if (event.stage) secondOpinion.stage = event.stage;
     return;
   }
@@ -237,11 +241,13 @@ function onEvent(event: JobEvent): void {
     secondOpinion.records = next;
     secondOpinion.status = 'done';
     secondOpinion.ratio = 1;
+    secondOpinion.etaS = null;
     secondOpinion.stage = '';
     return;
   }
   if (event.type === 'error') {
     secondOpinion.status = 'error';
+    secondOpinion.etaS = null;
     secondOpinion.error = event.message || '复核失败';
     return;
   }

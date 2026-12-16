@@ -59,6 +59,9 @@ export const scriptAlign = $state({
   running: false,
   jobId: '',
   percent: 0,
+  /** 浮点百分比（Dock 1 位小数用）与剩余秒数（未知为 null）。 */
+  percentFloat: 0,
+  etaS: null as number | null,
   stage: '',
   error: '',
   result: null as ScriptAlignResultSummary | null,
@@ -151,6 +154,8 @@ export function resetScriptAlign(): void {
   scriptAlign.error = '';
   scriptAlign.result = null;
   scriptAlign.percent = 0;
+  scriptAlign.percentFloat = 0;
+  scriptAlign.etaS = null;
   scriptAlign.stage = '';
 }
 
@@ -173,6 +178,8 @@ export function cancelScriptAlign(): void {
 async function onScriptAlignDone(job: JobSnapshot): Promise<void> {
   scriptAlign.running = false;
   scriptAlign.percent = 100;
+  scriptAlign.percentFloat = 100;
+  scriptAlign.etaS = null;
   scriptAlign.stage = '台本强制对齐完成';
   const res = job.result || {};
   const summary: ScriptAlignResultSummary = {
@@ -208,6 +215,8 @@ function subscribeScriptAlign(job: JobSnapshot): void {
     }
     if (ev.type === 'progress') {
       scriptAlign.percent = ev.percent ?? Math.round((ev.ratio ?? 0) * 100);
+      scriptAlign.percentFloat = ev.progress_pct ?? ev.percent ?? scriptAlign.percent;
+      scriptAlign.etaS = typeof ev.eta_s === 'number' ? ev.eta_s : null;
       if (ev.stage) scriptAlign.stage = ev.stage;
     }
     if (ev.type === 'done' && ev.job) {
@@ -215,12 +224,14 @@ function subscribeScriptAlign(job: JobSnapshot): void {
     }
     if (ev.type === 'error') {
       scriptAlign.running = false;
+      scriptAlign.etaS = null;
       scriptAlign.error = ev.message || '台本对齐失败';
       scriptAlign.stage = '';
       toast(scriptAlign.error, 'error');
     }
     if (ev.type === 'cancelled') {
       scriptAlign.running = false;
+      scriptAlign.etaS = null;
       scriptAlign.stage = '';
       toast('台本对齐已取消', 'warn');
     }
@@ -248,6 +259,8 @@ export async function submitScriptAlign(): Promise<void> {
   scriptAlign.result = null;
   scriptAlign.running = true;
   scriptAlign.percent = 0;
+  scriptAlign.percentFloat = 0;
+  scriptAlign.etaS = null;
   scriptAlign.stage = '正在提交台本对齐…';
   try {
     const job = await api.startScriptAlign({

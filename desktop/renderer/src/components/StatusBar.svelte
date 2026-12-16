@@ -170,7 +170,7 @@
     -->
     {@const jobTelemetry = app.job.kind === 'export' ? telemetryOf(exporter) : null}
     {@const jobPercent = jobTelemetry?.percentFloat || app.job.percent || 0}
-    {@const jobEta = etaChipText(app.job.kind === 'export' ? exporter.run.etaS : null)}
+    {@const jobEta = etaChipText(app.job.kind === 'export' ? exporter.run.etaS : (app.job.eta_s ?? null))}
     <button
       class="st-action job"
       class:live={app.job.status === 'running' || app.job.status === 'paused'}
