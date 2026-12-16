@@ -235,6 +235,7 @@ def layout_chapters(
     *,
     pad_start: bool = True,
     include_points: bool | None = None,
+    point_prefix: str = "",
 ) -> list[Chapter]:
     """归一化 + 布局：**只布局区间章节（`end is not None`）**，时刻点不参与切分。
 
@@ -257,7 +258,19 @@ def layout_chapters(
     normalized = normalize_marks(marks, d)
     ranges = [mark for mark in normalized if mark.end is not None]
     if include_points is True:
-        ordered = normalized
+        if ranges:
+            # 区间章节与时刻点同毫秒重合时，区间章节优先（不让时刻点占掉区间起点）
+            ordered = [
+                mark
+                for mark in normalized
+                if mark.end is not None
+                or not any(abs(r.start - mark.start) < MIN_CHAPTER_S for r in ranges)
+            ]
+            ordered.sort(
+                key=lambda m: (round(m.start, 3), 0 if m.end is not None else 1)
+            )
+        else:
+            ordered = normalized
     elif ranges:
         ordered = ranges
     elif include_points is False:
@@ -291,6 +304,13 @@ def layout_chapters(
             else:
                 continue
         title = (mark.title or f"章节 {len(chapters) + 1}").strip()[:MAX_TITLE]
+        if (
+            point_prefix
+            and ranges
+            and mark.end is None
+            and not title.startswith(point_prefix.strip())
+        ):
+            title = f"{point_prefix}{title}"[:MAX_TITLE]
         chapters.append(Chapter(start=round(start, 3), end=round(end, 3), title=title))
         last_end = end
     if pad_start and chapters and chapters[0].start > MIN_CHAPTER_S:
@@ -318,9 +338,17 @@ def escape_ffmetadata(value: str) -> str:
     return "".join(escaped)
 
 
-def ffmetadata_text(marks: Iterable[ChapterMark], duration: float = 0.0) -> str:
+def ffmetadata_text(
+    marks: Iterable[ChapterMark],
+    duration: float = 0.0,
+    *,
+    include_points: bool | None = None,
+    point_prefix: str = "",
+) -> str:
     """生成 `-map_chapters` 用的 FFMETADATA 文件内容（TIMEBASE=1/1000）。"""
-    chapters = layout_chapters(marks, duration)
+    chapters = layout_chapters(
+        marks, duration, include_points=include_points, point_prefix=point_prefix
+    )
     lines = [FFMETADATA_HEADER]
     for chapter in chapters:
         lines.append("[CHAPTER]")
@@ -333,11 +361,21 @@ def ffmetadata_text(marks: Iterable[ChapterMark], duration: float = 0.0) -> str:
 
 
 def write_ffmetadata(
-    path: str | Path, marks: Iterable[ChapterMark], duration: float = 0.0
+    path: str | Path,
+    marks: Iterable[ChapterMark],
+    duration: float = 0.0,
+    *,
+    include_points: bool | None = None,
+    point_prefix: str = "",
 ) -> Path:
     """把 FFMETADATA 写到 `path`（UTF-8，无 BOM）。返回路径。"""
     target = Path(path)
-    target.write_text(ffmetadata_text(marks, duration), encoding="utf-8")
+    target.write_text(
+        ffmetadata_text(
+            marks, duration, include_points=include_points, point_prefix=point_prefix
+        ),
+        encoding="utf-8",
+    )
     return target
 
 

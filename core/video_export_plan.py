@@ -238,6 +238,7 @@ class ExportOptions:
     export_srt: bool = True
     # 有标记时默认写入章节（导出页的开关走 setExportChapters，进统一历史）
     write_chapters: bool = True
+    include_chapter_points: bool = True
     # 片段导出（0 / 0 = 全片）：只输出 [clip_start, clip_end] 这一段，字幕、软字幕轨、
     # 硬字幕精灵与 ffmetadata 章节都平移到片段坐标（见 core/clip_range.py）。
     clip_start: float = 0.0
@@ -751,8 +752,15 @@ def plan_export(
     # 前端据此给一条明确提示，而不是照旧写「N 个文件」。
     split_downgraded = bool(options.split_by_chapter and options.segments and not seg_list)
     # 章节在规划里就要算好：导出页要显示「写入后是这几段」，编码阶段不再改口径。
+    include_points = True if options.include_chapter_points else None
+    point_prefix = "◆ " if options.include_chapter_points else ""
     chapters = (
-        [chapter.to_dict() for chapter in layout_chapters(clip_marks, timeline)]
+        [
+            chapter.to_dict()
+            for chapter in layout_chapters(
+                clip_marks, timeline, include_points=include_points, point_prefix=point_prefix
+            )
+        ]
         if (options.write_chapters and marks)
         else []
     )

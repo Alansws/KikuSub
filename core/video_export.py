@@ -682,7 +682,7 @@ def _run_export_one(
         if chapter_intervals:
             chapter_meta = tmpdir / "chapters.ffmetadata"
             # 片段导出的章节已经是片段坐标；时长也必须用片段时长，否则末章会被拉到原片尾。
-            write_ffmetadata(chapter_meta, clip_chapters, plan.duration)
+            write_ffmetadata(chapter_meta, clip_chapters, plan.duration, include_points=True if options.include_chapter_points else None, point_prefix="◆ " if options.include_chapter_points else "")
             if options.mode == "burn":
                 chapter_input = (
                     media_index + 1 + len(extra_inputs) + (1 if concat_input is not None else 0)
@@ -1168,7 +1168,7 @@ def _run_export_merged(
             remux_cmd += ["-i", str(srt_path)]
         if plan.chapters and merged_chapters:
             chapter_meta = tmpdir / "merged.ffmetadata"
-            write_ffmetadata(chapter_meta, merged_chapters, total)
+            write_ffmetadata(chapter_meta, merged_chapters, total, include_points=True if options.include_chapter_points else None, point_prefix="◆ " if options.include_chapter_points else "")
             remux_cmd += ["-i", str(chapter_meta)]
         remux_cmd += ["-map", "0"]
         if embed:

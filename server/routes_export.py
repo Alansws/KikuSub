@@ -89,6 +89,7 @@ class ExportRequest(BaseModel):
     export_srt: bool = True
     # 有章节 / 时刻点标记时写入容器（ffmetadata + -map_chapters）。
     write_chapters: bool = True
+    include_chapter_points: bool = True
     # 片段范围（0 / 0 = 全片）：只导出这一段，字幕与章节平移到 0 起。
     clip_start: float = 0.0
     clip_end: float = 0.0
@@ -233,6 +234,7 @@ def _options(payload: ExportRequest) -> video_export.ExportOptions:
         performance=payload.performance,
         export_srt=payload.export_srt,
         write_chapters=payload.write_chapters,
+        include_chapter_points=payload.include_chapter_points,
         clip_start=payload.clip_start,
         clip_end=payload.clip_end,
         clip_label=payload.clip_label.strip(),

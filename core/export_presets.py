@@ -55,6 +55,7 @@ CONFIG_KEYS = (
     "performance",
     "export_srt",
     "write_chapters",
+    "include_chapter_points",
     "split_by_chapter",
     "container",
     "audio_track",
