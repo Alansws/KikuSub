@@ -99,6 +99,7 @@ def arbitrate_cue(payload: ArbitrateRequest, request: Request) -> dict:
     # Qwen3 系推理模型默认把答案写进 reasoning_content、content 为空；/no_think
     # 是它认识的软开关。只对 model 名带 qwen/think 的模型追加，避免影响其它模型。
     model_lower = config.model.lower()
+    use_note_first = bool(hint or has_history)
     system, user = ai_arbitrate.build_prompt(
         lang=payload.lang,
         text_a=text_a,
@@ -110,10 +111,15 @@ def arbitrate_cue(payload: ArbitrateRequest, request: Request) -> dict:
             {"role": item.role, "text": item.text} for item in payload.history
         ],
         no_think="qwen" in model_lower or "think" in model_lower,
+        note_first=use_note_first,
     )
     # 本地推理模型（尤其 Qwen3 系）用 assistant 前缀把输出钉成 JSON；云端模型
     # 走正常 JSON 模式，避免个别网关不接受 assistant 预填。
-    prefill = '{"text": "' if ai_client.is_local_url(base_url) else ""
+    prefill = (
+        ('{"note": "' if use_note_first else '{"text": "')
+        if ai_client.is_local_url(base_url)
+        else ""
+    )
     trace_hook = None
     if ai_client.is_loopback_url(base_url):
         release_idle_asr(request, "本地单句判定前让出显存")

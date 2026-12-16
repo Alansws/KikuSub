@@ -31,7 +31,7 @@ from .romaji_kana import candidate_line, is_latin_hint
 
 MAX_CONTEXT_CUES = 3
 MAX_TEXT_CHARS = 300
-MAX_NOTE_CHARS = 80
+MAX_NOTE_CHARS = 120
 MAX_CONTEXT_CHARS = 200
 
 # 追问材料的上限；真正的约束见 ``MAX_USER_CHARS``（本地 2048 context）。
@@ -185,22 +185,31 @@ def _materials_mode(text_a: str, text_b: str) -> str:
     return "blind"
 
 
+def _classify_hint(clue: str) -> str:
+    if not clue:
+        return "none"
+    if is_latin_hint(clue):
+        return "romaji"
+    return "mixed"
+
+
 def _system_prompt(
     lang: str,
     *,
     mode: str,
     has_hint: bool,
     has_history: bool,
-    hint_is_soundalike: bool = False,
+    hint_kind: str = "none",
     candidate: str = "",
     ab_is_foreign: bool = False,
+    note_first: bool = False,
 ) -> str:
     """按语种与材料组合组织 system prompt；输出契约始终是同一份 JSON。
 
-    ``hint_is_soundalike`` 表示线索是「读音」（罗马音 / 空耳 / 中文谐音），
+    ``hint_kind`` 区分纯罗马音（``romaji``）、混合线索（``mixed``）与无线索（``none``）；
     ``ab_is_foreign`` 表示 A/B 本身已经不是日语表记（多半是上一轮被拉丁串污染）。
-    这两种情况都要放开「只许在原文本上小改」的约束——否则「ほら、こんなに…」相对
-    一个拉丁串就是「整句重写」，模型会被自己的规则拦住，只能继续输出拉丁串。
+    有用户线索或 A/B 被污染时都要放开「只许在原文本上小改」的约束——否则正确还原
+    相对原稿就是「整句重写」，模型会被自己的规则拦住。
     """
     if lang == "ja":
         base = (
@@ -264,25 +273,38 @@ def _system_prompt(
             "此时以听音线索为准整句还原成日语，不受「只许择一写法」限制。"
         )
 
-    mode_guard = {
-        "dual": f"两版各有对错时可以合并成一句最自然的{{target}}；{dual_same_sound_guard}",
-        "same": "两版一致时优先保留原文；只有上下文或线索明确指向另一句时才改。",
-        "single": (
-            "以已识别到的一版为骨架，只改有明显发音依据的错误，不要整句重写成无关内容。"
-            if not ab_is_foreign
-            else "已识别到的一版不是日语表记（罗马音 / 拉丁串），"
-            "不要以它为骨架；请根据听音线索与上下文整句还原成日语。"
-        ),
-        "blind": "线索与上下文不足时，给出最可能的还原，并在 note 里写明不确定。",
-    }[mode].format(target=target)
+    if has_hint:
+        mode_guard = (
+            "用户主动提供了听音或语义线索；原 ASR 识别的 A/B 稿很可能是严重幻听或完全不可用。"
+            "若用户线索与 A/B 冲突，必须以用户线索和前后文为准，允许整句推翻重写，"
+            "不受‘以已识别版本为骨架’或‘只许择一写法’的限制。"
+        )
+    else:
+        mode_guard = {
+            "dual": f"两版各有对错时可以合并成一句最自然的{{target}}；{dual_same_sound_guard}",
+            "same": "两版一致时优先保留原文；只有上下文或线索明确指向另一句时才改。",
+            "single": (
+                "以已识别到的一版为骨架，只改有明显发音依据的错误，不要整句重写成无关内容。"
+                if not ab_is_foreign
+                else "已识别到的一版不是日语表记（罗马音 / 拉丁串），"
+                "不要以它为骨架；请根据听音线索与上下文整句还原成日语。"
+            ),
+            "blind": "线索与上下文不足时，给出最可能的还原，并在 note 里写明不确定。",
+        }[mode].format(target=target)
 
     guidance: list[str] = []
-    if has_hint and hint_is_soundalike:
+    if hint_kind == "romaji" and lang == "ja":
         # 这是「空耳 → 日语表记」这条任务的定义，缺了它模型只会把线索复述一遍。
         guidance.append(
-            "用户给的是**读音线索**（听音线索：罗马音 / 空耳 / 中文谐音），不是成品字幕文本。"
+            "用户给的是**读音线索**（罗马音 / 空耳），不是成品字幕文本。"
             "你的任务是把这个读音还原成最可能的日语表记，再结合前后文与 A/B 校正；"
             "线索里的拉丁字母和中文只是发音提示，绝不能出现在输出里。"
+        )
+    elif hint_kind == "mixed" and lang == "ja":
+        guidance.append(
+            "用户提供了混合听音线索（可能同时包含零散空耳发音、中文谐音与自然语言语义推测）。"
+            "请先理解用户的自然语言意图与发音提示，结合前后文还原成最自然的日语表记；"
+            "不要把中文说明字面当成空耳直译，也绝不在输出里照抄线索里的中文或拉丁字母。"
         )
     elif has_hint:
         guidance.append(
@@ -303,6 +325,12 @@ def _system_prompt(
         guidance.append("有前后文时，保持人物称呼、口吻与话题连贯。")
     guidance_text = "\n".join(f"- {line}" for line in guidance)
 
+    json_contract = (
+        f'严格输出 JSON，不要 markdown 代码块：{{"note": "先用不超过 60 字拆解空耳读音并结合上下文语义推理", "text": "最终{target}文本"}}'
+        if note_first
+        else '严格输出 JSON，不要 markdown 代码块：{"text": "...", "note": "不超过 40 字的判断理由"}'
+    )
+
     return f"""{base}
 
 {mode_line}
@@ -313,7 +341,7 @@ def _system_prompt(
 {script_rule}
 - 文本可能很短（一个词或一句口头禅）；不要为了通顺补写没有依据的内容。
 - 只输出这一句的{target}文本：不要时间码、不要解释、不要翻译、不要补句号、不要输出前后文。
-严格输出 JSON，不要 markdown 代码块：{{"text": "...", "note": "不超过 40 字的判断理由"}}"""
+{json_contract}"""
 
 
 def _user_prefix(mode: str) -> str:
@@ -371,6 +399,7 @@ def build_prompt(
     hint: str = "",
     history: object = (),
     no_think: bool = False,
+    note_first: bool = False,
 ) -> tuple[str, str]:
     """构造 (system, user)。user 里只有文本，**绝不**出现时间码。
 
@@ -393,9 +422,7 @@ def build_prompt(
 
     # 空耳任务只在日语车道启用：中文素材的读音线索不是这条链路要解决的问题，
     # 硬加一条「必须输出假名」的规则会反伤中文稿。
-    hint_is_soundalike = bool(clue) and code == "ja" and (
-        is_latin_hint(clue) or bool(re.search(r"[\u4e00-\u9fff]", clue))
-    )
+    hint_kind = _classify_hint(clue)
     candidate = candidate_line(clue) if (clue and code == "ja") else ""
     if candidate and candidate in (a, b):
         candidate = ""  # 候选等于 A/B 时没有信息量，只会挤占预算
@@ -432,7 +459,11 @@ def build_prompt(
             lines.append(prefix + item["text"])
         sections.append("\n".join(lines))
     if clue:
-        hint_title = "【听音线索（用户最新补充）】" if not hint_is_soundalike else "【听音线索（用户最新补充的读音）】"
+        hint_title = (
+            "【听音线索（用户最新补充的读音）】"
+            if hint_kind == "romaji"
+            else "【用户线索（发音提示 / 语义推测）】"
+        )
         sections.append(hint_title + "\n" + clue)
     if candidate:
         sections.append(
@@ -449,9 +480,10 @@ def build_prompt(
         mode=mode,
         has_hint=bool(clue),
         has_history=bool(messages),
-        hint_is_soundalike=hint_is_soundalike,
+        hint_kind=hint_kind,
         candidate=candidate,
         ab_is_foreign=ab_is_foreign,
+        note_first=note_first,
     )
     return system, user
 

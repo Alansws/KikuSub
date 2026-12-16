@@ -203,10 +203,51 @@ def to_kana(hint: str) -> RomajiKana:
     return RomajiKana("", 0.0, 0)
 
 
+_LATIN_SPAN_RE = re.compile(r"[A-Za-z][A-Za-z\s,'-]{1,}[A-Za-z]")
+_VOWEL_RE = re.compile(r"[aeiou]")
+_NON_ROMAJI_TERMS = frozenset({
+    "ok", "ai", "asr", "tts", "bgm", "srt", "vtt", "ass",
+    "jp", "ja", "zh", "en", "ng", "op", "ed",
+})
+
+
+def extract_romaji_candidates(hint: str) -> str:
+    """从纯罗马音或「中文说明 + 罗马音」混合线索中抽取假名候选。"""
+    text = str(hint or "").strip()
+    if not text:
+        return ""
+    if is_latin_hint(text):
+        return to_kana(text).text
+
+    seen: set[str] = set()
+    candidates: list[str] = []
+    for match in _LATIN_SPAN_RE.finditer(text):
+        span = match.group(0).strip(" \t\r\n,'-")
+        if len(span) < 3:
+            continue
+        lowered = span.lower()
+        if not _VOWEL_RE.search(lowered):
+            continue
+        words = [w for w in _NON_LATIN_RE.split(lowered) if w]
+        if not words or all(w in _NON_ROMAJI_TERMS for w in words):
+            continue
+        res = _segment(span)
+        if res.text and res.confidence >= MIN_CONFIDENCE and res.text not in seen:
+            seen.add(res.text)
+            candidates.append(res.text)
+
+    if candidates:
+        return " / ".join(candidates)
+
+    for zh, kana in _CJK_HINTS.items():
+        if zh in text:
+            return kana
+    return ""
+
+
 def candidate_line(hint: str) -> str:
     """提示词里那一行候选；不可靠时返回空串（宁可不给，别误导模型）。"""
-    result = to_kana(hint)
-    return result.text if result else ""
+    return extract_romaji_candidates(hint)
 
 
 # =========================================================================== 反向：假名 → 罗马音
