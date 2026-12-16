@@ -204,6 +204,7 @@ const STRUCTURAL_CLASSES = [
   'ex-src', // 例句出处小字（同片时可点跳回核对台试听，10px）
   'flash-flip', // 闪卡复习的「看答案」大按钮（居中主操作，不是一枚 24px 图标按钮）
   'grade', // 闪卡复习的三档评分按钮（1/2/3 横排，宽度按文字）
+  'im-card', // 导入模式选择大卡片（整张卡片作为选项，非行内小按钮）
   'tag-pill', // 词库卡片/列表内的标签胶囊（点击即筛选，16px 紧凑胶囊，换 MacButton 会撑高行/卡）
   'tp-x', // 标签选择器已选标签的移除 × 微按钮（12px 内嵌，压在胶囊内）
   'tp-chip', // 标签选择器候选标签胶囊（联想/快捷点选）
@@ -366,6 +367,27 @@ test('font-size 字面量只降不升（棘轮基线）', () => {
     `font-size 字面量从基线 ${baseline.fontSizeLiterals} 涨到 ${total}。` +
       '新写的请用 var(--fs-label / --fs-sm / --fs-ui / --fs-body / --fs-heading)。',
   );
+});
+
+// ---------------------------------------------------------------- 6. 表面材质与触发语义守卫
+
+test('ArbitrationCard 线索输入槽使用 --input-bg，禁止回流 --well', () => {
+  const file = FILES.find((f) => f.rel === 'components/ArbitrationCard.svelte');
+  assert.ok(file, '未找到 components/ArbitrationCard.svelte');
+  const { css } = cssOf(file.raw);
+  const rule = css.match(/\.arb-hint\s*\{([^}]*)\}/);
+  assert.ok(rule, 'ArbitrationCard.svelte 中未找到 .arb-hint 样式规则');
+  assert.ok(rule[1].includes('--input-bg'), '.arb-hint 必须使用 --input-bg 作为输入槽背景');
+  assert.ok(!/background\s*:\s*var\(--well\)/.test(rule[1]), '.arb-hint 禁止回流 background: var(--well)');
+});
+
+test('ReviewHeader 监看来源按钮（打开面板）禁止带 chevron-down 箭头', () => {
+  const file = FILES.find((f) => f.rel === 'components/review/ReviewHeader.svelte');
+  assert.ok(file, '未找到 components/review/ReviewHeader.svelte');
+  const markup = markupOf(file.raw);
+  const btn = markup.match(/<MacButton[\s\S]*?class="proxy-state[\s\S]*?<\/MacButton>/);
+  assert.ok(btn, 'ReviewHeader.svelte 中未找到 class="proxy-state" 的 MacButton');
+  assert.ok(!btn[0].includes('chevron-down'), '监看来源按钮点击打开独立面板，禁止带 chevron-down');
 });
 
 // ---------------------------------------------------------------- 基线维护
