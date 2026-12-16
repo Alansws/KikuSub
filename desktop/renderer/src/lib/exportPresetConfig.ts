@@ -29,6 +29,7 @@ export interface ExportUiSnapshot {
   performance: 'quiet' | 'balanced' | 'max';
   exportSrt: boolean;
   writeChapters: boolean;
+  includeChapterPoints?: boolean;
   splitByChapter: boolean;
   /** S4：容器（`auto` / `mp4` / `mkv`）。 */
   container: string;
@@ -61,6 +62,7 @@ const BACKEND_TO_UI: Record<string, keyof ExportUiSnapshot> = {
   performance: 'performance',
   export_srt: 'exportSrt',
   write_chapters: 'writeChapters',
+  include_chapter_points: 'includeChapterPoints',
   split_by_chapter: 'splitByChapter',
   container: 'container',
   audio_track: 'audioTrack',
@@ -107,6 +109,7 @@ export function configFromUi(ui: ExportUiSnapshot): ExportPresetConfig {
   if (ui.audioCodec && ui.audioCodec !== 'auto') config.audio_codec = ui.audioCodec;
   if (ui.fpsMode && ui.fpsMode !== 'source') config.fps_mode = ui.fpsMode;
   if (ui.cfr) config.cfr = true;
+  if (ui.includeChapterPoints === false) config.include_chapter_points = false;
   return config;
 }
 

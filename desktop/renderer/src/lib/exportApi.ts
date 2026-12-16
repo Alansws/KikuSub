@@ -200,6 +200,8 @@ export interface ExportJobPayload {
   export_srt?: boolean;
   /** 把章节 / 时刻点标记写进容器（默认开启）。 */
   write_chapters?: boolean;
+  /** 导出章节时是否一并包含时刻点（默认开启）。 */
+  include_chapter_points?: boolean;
   /** 片段导出（0 / 0 = 全片）：只导出这一段，字幕与章节平移到 0 起。 */
   clip_start?: number;
   clip_end?: number;

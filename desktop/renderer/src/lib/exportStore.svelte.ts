@@ -93,6 +93,8 @@ export const exporter = $state({
   exportSrt: true,
   /** 有章节 / 时刻点标记时是否写进输出容器（默认开启）。 */
   writeChapters: true,
+  /** 导出章节时是否一并包含时刻点（默认开启）。 */
+  includeChapterPoints: true,
   splitByChapter: false,
   outputName: '', // 输出文件名（E5）；留空 = 默认模板
   fpsMode: 'source', // 帧率策略（E8）
@@ -236,6 +238,7 @@ export function currentExportUiState(): ExportUiState {
     performance: exporter.performance,
     exportSrt: exporter.exportSrt,
     writeChapters: exporter.writeChapters,
+    includeChapterPoints: exporter.includeChapterPoints,
     splitByChapter: exporter.splitByChapter,
     outputName: exporter.outputName,
     fpsMode: exporter.fpsMode,
@@ -365,6 +368,19 @@ export function setExportChapters(enabled: boolean) {
     (from, to) => `写入章节标记 ${from.writeChapters ? '开' : '关'} → ${to.writeChapters ? '开' : '关'}`,
     () => {
       exporter.writeChapters = enabled;
+      scheduleExportPlan(0);
+    },
+  );
+}
+
+export function setExportChapterPoints(enabled: boolean) {
+  editExportUi(
+    'chapterPoints',
+    (from, to) =>
+      `包含时刻点 ${from.includeChapterPoints ? '开' : '关'} → ${to.includeChapterPoints ? '开' : '关'}`,
+    () => {
+      exporter.includeChapterPoints = enabled;
+      scheduleExportPlan(0);
     },
   );
 }
@@ -499,6 +515,7 @@ export function resetExportPanel(options: { record?: boolean; keepOutDir?: boole
     });
     exporter.exportSrt = true;
     exporter.writeChapters = true;
+    exporter.includeChapterPoints = true;
     Object.assign(exporter, { clip: { start: 0, end: 0, label: '' }, style: { ...DEFAULT_EXPORT_STYLE } });
   };
   if (!options.record) {

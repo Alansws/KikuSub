@@ -367,6 +367,7 @@
 <style>
   /* 独立一张 surface 卡：不再是 InsetGroup 里贴边的裸行。 */
   .preset-card {
+    flex: 0 0 auto;
     display: flex;
     flex-direction: column;
     gap: var(--sp-1);

@@ -24,7 +24,7 @@
   import ExportModeCards from './ExportModeCards.svelte';
   import ExportPresetBar from './ExportPresetBar.svelte';
   import ExportStyleInline from './ExportStyleInline.svelte';
-  import { chapters } from '../../lib/chapters.svelte';
+  import { chapters, pointCount } from '../../lib/chapters.svelte';
   import type {
     ExportAspect,
     ExportCodec,
@@ -38,6 +38,7 @@
   import { estimateState } from '../../lib/estimateState.svelte';
   import { bitrateLabel, exportModeHint } from '../../lib/exportLabels';
   import { estimateExportSize } from '../../lib/exportEstimate.svelte';
+  import { setExportChapterPoints } from '../../lib/exportStore.svelte';
   import { PRESET_QUALITY } from '../../lib/exportPresets';
   import {
     setExportAudioCodec,
@@ -100,6 +101,7 @@
       /** 静态封面（D4）：纯音频 + 封面图，后端按静止画面管线编码。 */
       is_still_image?: boolean;
       still_fps?: number;
+      chapters?: { start: number; end: number; title: string }[];
       quality_tier?: string;
       ten_bit?: boolean;
       vt_spatial_aq?: boolean;
@@ -295,9 +297,18 @@
    * `chapters.layoutCount`；还没拿到 payload 时退回「区间标记数」，
    * 绝不把时刻点算成章节（2026-12-10 用户截图里「章节标记 6 个」= 3 章 + 3 点）。
    */
-  let writeCount = $derived(
-    chapters.layoutCount || chapters.marks.filter((mark) => mark.end !== null).length,
-  );
+  let rangeCount = $derived(chapters.marks.filter((mark) => mark.end !== null).length);
+  let ptsCount = $derived(pointCount());
+  let writeCount = $derived.by(() => {
+    if (exporter.includeChapterPoints) {
+      if (exporter.writeChapters && plan?.chapters?.length) return plan.chapters.length;
+      if (chapters.layoutCount) {
+        return rangeCount ? chapters.layoutCount + ptsCount : chapters.layoutCount;
+      }
+      return rangeCount + ptsCount;
+    }
+    return chapters.layoutCount || rangeCount;
+  });
   /**
    * 真实引擎 / 原生刻度胶囊：服务端 `encoder_label` 是唯一真源
    * （`H.265 硬编 · VT CQ 72 + 空间 AQ` / `H.264 软编 · CRF 21.5`）。
@@ -437,6 +448,12 @@
   {#if !copyMode}
     <InsetGroup title="画质" rule>
       {#snippet headerAction()}
+        {#if stillMode}
+          <span
+            class="meta-pill"
+            title={`静态封面 · ${plan?.still_fps ?? 10}fps 低码率`}
+          >静态封面</span>
+        {/if}
         {#if nativeHint}
           <span
             class="meta-pill mono"
@@ -445,12 +462,6 @@
         {/if}
       {/snippet}
 
-      {#if stillMode}
-        <div class="still-note">
-          <Icon name="film" size={12} />
-          <span>静态封面模式 · {plan?.still_fps ?? 10}fps / 10s GOP 低码率高清优化</span>
-        </div>
-      {/if}
       <InsetRow label="码控" nowrap>
         <SegmentedControl
           size="sm"
@@ -601,10 +612,27 @@
         checked={exporter.writeChapters && writeCount > 0}
         disabled={!writeCount || exporter.running}
         ariaLabel="写入章节标记"
-        title="按起点排序写入容器；IINA 等播放器可直接跳转（时刻点也会成为可跳转章节）"
+        title="写入章节到容器（IINA 可跳转）"
         onclick={() => setExportChapters(!exporter.writeChapters)}
       />
     </InsetRow>
+
+    {#if exporter.writeChapters && ptsCount > 0}
+      <InsetRow
+        label="包含时刻点"
+        sublabel={`附加 ${ptsCount} 个跳转点`}
+        info="将时刻点以「◆ 标题」一并写入容器章节表，方便播放器直接跳转。"
+      >
+        <ToggleSwitch
+          size="sm"
+          checked={exporter.includeChapterPoints}
+          disabled={exporter.running}
+          ariaLabel="导出时包含时刻点"
+          title="时刻点作为可跳转条目写入容器"
+          onclick={() => setExportChapterPoints(!exporter.includeChapterPoints)}
+        />
+      </InsetRow>
+    {/if}
 
     <InsetRow label="随片字幕">
       <ToggleSwitch
@@ -805,10 +833,10 @@
    * 所以下方第一条 row 的分隔线要自己补（`.ui-row` 的 `::before` 只处理 row 之间）。
    */
   .subtab-bar {
+    flex: 0 0 auto;
     height: 32px;
     padding: 0 var(--sp-1);
     border-bottom: 0.5px solid var(--line);
-    margin-bottom: var(--sp-1);
   }
   .mode-field {
     position: relative;
@@ -837,17 +865,6 @@
     pointer-events: none;
   }
 
-  .still-note {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    padding: 5px var(--sp-3);
-    margin: 0 var(--sp-2) var(--sp-1);
-    border-radius: var(--rad-control);
-    background: color-mix(in srgb, var(--accent) 10%, transparent);
-    color: var(--ink-2);
-    font-size: var(--fs-label);
-  }
   .quality-block {
     display: flex;
     flex-direction: column;

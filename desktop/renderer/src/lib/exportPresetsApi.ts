@@ -27,6 +27,7 @@ export interface ExportPresetConfig {
   performance?: 'quiet' | 'balanced' | 'max';
   export_srt?: boolean;
   write_chapters?: boolean;
+  include_chapter_points?: boolean;
   split_by_chapter?: boolean;
   /** S4：容器显式选择（`mp4` / `mkv`）。 */
   container?: 'mp4' | 'mkv';
