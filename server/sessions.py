@@ -505,6 +505,7 @@ class Session:
     playhead: float = 0.0
     # 工作区自动保存器（`server/workspace.py`）。绑定媒体后挂上；未挂时 bump 不落盘。
     persister: Any = field(default=None, repr=False)
+    on_workspace_event: Any = field(default=None, repr=False)
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
 
     # -- 工作区版本号 / 活动态 / 安全模式 -----------------------------------
@@ -537,6 +538,8 @@ class Session:
                 # 只有「真的存进快照的域」才值得落盘：质检 / 词表 / 第二版各自有边车。
                 if not domains or any(d in ("cues", "translations", "chapters", "export_ui", "ai_draft", "mode") for d in domains):
                     persister.schedule()
+            if self.on_workspace_event is not None:
+                self.on_workspace_event({"type": "workspace_changed", "session_id": self.id, "rev": self.workspace_revision, "domains": list(domains), "ts": self.updated_at})
             return self.workspace_revision
 
     def revisions(self) -> dict[str, int]:
@@ -2051,9 +2054,10 @@ def _load_alt_file(path: Path) -> dict | None:
 class SessionStore:
     """线程安全的会话表。"""
 
-    def __init__(self) -> None:
+    def __init__(self, on_workspace_event=None) -> None:
         self._lock = threading.RLock()
         self._sessions: dict[str, Session] = {}
+        self._on_workspace_event = on_workspace_event
 
     def get(self, session_id: str | None) -> Session:
         with self._lock:
@@ -2063,7 +2067,7 @@ class SessionStore:
                     found.updated_at = time.time()
                     return found
             sid = session_id or uuid.uuid4().hex
-            session = Session(id=sid)
+            session = Session(id=sid, on_workspace_event=self._on_workspace_event)
             self._sessions[sid] = session
             self._prune_locked()
             return session

@@ -45,7 +45,7 @@ from .routes_ai_local import router
 from . import routes_ai_arbitrate as _arbitrate_routes  # noqa: E402, F401
 from . import routes_style_memory as style_memory_routes
 from .sessions import Session, TranslationTrack
-
+from .ws_workspace import emit_workspace_event
 
 log = logging.getLogger("kikusub.server.ai")
 
@@ -1066,6 +1066,7 @@ def save_proposal(
     path.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(path, proposals.dump_proposal(data))
     session.bump()
+    emit_workspace_event(request.app, {"type": "proposals_changed", "session_id": session.id, "kind": kind})
     note_actor_activity(
         request,
         session,
@@ -1098,6 +1099,7 @@ def delete_proposal(
         raise HTTPException(status_code=500, detail=f"删除提案失败：{exc}") from exc
     if removed:
         session.bump()
+        emit_workspace_event(request.app, {"type": "proposals_changed", "session_id": session.id, "kind": kind})
         note_actor_activity(request, session, f"删除 AI {kind} 提案")
     return {"removed": removed, "path": str(path)}
 
@@ -1138,6 +1140,7 @@ def import_proposal(
     dest.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(dest, proposals.dump_proposal(data))
     session.bump()
+    emit_workspace_event(request.app, {"type": "proposals_changed", "session_id": session.id, "kind": kind})
     note_actor_activity(
         request,
         session,

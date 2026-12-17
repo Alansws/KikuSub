@@ -64,6 +64,7 @@ from .routes_translations import router as translations_router
 from .routes_tts import router as tts_router
 from .security import require_token
 from .sessions import SessionStore
+from .ws_workspace import WorkspaceEventHub, router as ws_workspace_router
 from . import warmup as warmup_mod
 
 log = logging.getLogger("kikusub.server")
@@ -215,7 +216,8 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     # 由后台预热线程写入；设置页/底部状态栏在预热完成前显示“检测中”。
     app.state.device = "unknown"
     app.state.media = MediaStore(output_dir=config.output_dir)
-    app.state.sessions = SessionStore()
+    app.state.ws_hub = WorkspaceEventHub()
+    app.state.sessions = SessionStore(on_workspace_event=app.state.ws_hub.publish)
     app.state.presets = PresetStore()
     # TTS 的引擎是懒加载的：这里只建管理器，不 import torch、不占显存。
     app.state.tts = TTSManager(config.output_dir, model_dir=config.tts_model_dir)
@@ -248,6 +250,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         config.output_dir,
         on_heavy_job=_release_before_heavy,
         settings_path=config.settings_path,
+        on_workspace_event=app.state.ws_hub.publish,
     )
 
     # 渲染进程可能以 file:// 或 vite dev server 为 origin 发请求；真正的门是 token，
@@ -477,6 +480,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     app.include_router(reshape_router)
     app.include_router(alt_review_router)
     app.include_router(translations_router)
+    app.include_router(ws_workspace_router)
     # 本机 TTS 的音频流走 /media/tts/*（?token= 鉴权），必须在 media 路由之后也不冲突
     app.include_router(tts_router)
 
