@@ -963,7 +963,7 @@ export async function copyAiPrompt() {
       rangeFrom: scoped ? span.from : undefined,
       rangeTo: scoped ? span.to : undefined,
       styleProfile: ai.kind === 'translate' ? currentStyleProfile() : '',
-      background: readProjectBackground(app.mediaPath),
+      background: readProjectBackground(app.media?.path ?? ''),
     });
     if (window.kikusub?.writeClipboard) {
       await window.kikusub.writeClipboard(res.prompt);
@@ -1001,7 +1001,7 @@ export async function copyPromptTemplateForCategory(id: string, category: Prompt
     return false;
   }
   try {
-    const background = readProjectBackground(app.mediaPath);
+    const background = readProjectBackground(app.media?.path ?? '');
     // 断句重排走自己的接口：它的提示词不是 1:1 提案，混用会把润色模板发出去。
     const res =
       category === 'reshape_single' || category === 'reshape_dual'

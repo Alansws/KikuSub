@@ -28,6 +28,7 @@ try:
     from tools.kikusub import cmd_export as _cmd_export_mod
     from tools.kikusub import cmd_parser as _cmd_parser_mod
     from tools.kikusub import cmd_rescue as _cmd_rescue_mod
+    from tools.kikusub import cmd_ui as _cmd_ui_mod
 except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻结态回退同级导入
     import cli_common as _cli_common  # type: ignore[no-redef]
     import cmd_ai as _cmd_ai_mod  # type: ignore[no-redef]
@@ -36,6 +37,7 @@ except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻�
     import cmd_export as _cmd_export_mod  # type: ignore[no-redef]
     import cmd_parser as _cmd_parser_mod  # type: ignore[no-redef]
     import cmd_rescue as _cmd_rescue_mod  # type: ignore[no-redef]
+    import cmd_ui as _cmd_ui_mod  # type: ignore[no-redef]
 
 # 保持对测试及外部调用方原有的模块符号兼容（再导出 cli_common 公共符号）。
 DEFAULT_TIMEOUT = _cli_common.DEFAULT_TIMEOUT
@@ -54,7 +56,7 @@ table = _cli_common.table
 _parse_indices_spec = _cli_common._parse_indices_spec
 _parse_param_overrides = _cli_common._parse_param_overrides
 
-_CMD_MODULES = (_cmd_cues_mod, _cmd_ai_mod, _cmd_export_mod, _cmd_diag_mod)
+_CMD_MODULES = (_cmd_cues_mod, _cmd_ai_mod, _cmd_export_mod, _cmd_diag_mod, _cmd_ui_mod)
 
 
 def cmd_listen(client: Client, args) -> dict:
@@ -117,14 +119,8 @@ def main(argv: list[str] | None = None) -> int:
         client = connect(args.runtime)
         cmd_name = str(getattr(args, "command", "") or "")
         for sub_attr in (
-            "job_action",
-            "scope_action",
-            "local_llm_action",
-            "handoff_action",
-            "relay_action",
-            "chapters_action",
-            "glossary_action",
-            "export_action",
+            "job_action", "scope_action", "local_llm_action", "handoff_action",
+            "relay_action", "chapters_action", "glossary_action", "export_action", "ui_action",
         ):
             sub_val = getattr(args, sub_attr, None)
             if sub_val:
