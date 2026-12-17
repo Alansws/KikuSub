@@ -41,10 +41,18 @@ import {
   toast,
 } from './store.svelte';
 import { translationsEqual } from './workspaceSyncHelpers';
+import {
+  acquireWorkspaceSocket,
+  ensureWorkspaceSocket,
+  onWorkspaceEvent,
+  releaseWorkspaceSocket,
+  workspaceSocket,
+} from './workspaceSocket.svelte';
 
-const POLL_MS = 1500;
+/** WS 断连时的降级轮询间隔（正常连通时不触发定时轮询）。 */
+const FALLBACK_POLL_MS = 8000;
 /** 窗口不可见但仍有外部 CLI / 本地批处理任务时的低频保活间隔（省电，同时让 Dock 持续刷新）。 */
-const BACKGROUND_POLL_MS = 3000;
+const BACKGROUND_POLL_MS = 8000;
 const TIMELINE_CAP = 80;
 
 export const workspaceSync = $state({
@@ -66,6 +74,8 @@ export const workspaceSync = $state({
 });
 
 let timer: number | undefined;
+let unsubWs: (() => void) | null = null;
+let kickHandler: (() => void) | null = null;
 let started = false;
 let polling = false;
 let seenRevs: WorkspaceRevisions | null = null;
@@ -560,21 +570,36 @@ export function startWorkspaceSync(): void {
   if (started) return;
   started = true;
   let lastHiddenPoll = 0;
+  acquireWorkspaceSocket();
+  unsubWs = onWorkspaceEvent((ev) => {
+    if (ev.type === 'workspace_changed' || ev.type === 'job_progress' || ev.type === 'connected') {
+      if (document.visibilityState === 'visible' || isAgentTaskRunning()) {
+        void pollWorkspaceOnce();
+      }
+    }
+  });
   const kick = () => {
     if (document.visibilityState === 'visible') {
       lastHiddenPoll = 0;
+      ensureWorkspaceSocket();
       void pollWorkspaceOnce();
       return;
     }
-    // 后台没有外部任务时保持彻底暂停省电；有 activeLocalBatch / activeJob 时降频保活，
-    // 否则 Dock 上的外部 CLI 任务进度与 ETA 会冻结在切走前的那一帧。
     if (!isAgentTaskRunning()) return;
     const now = Date.now();
     if (now - lastHiddenPoll < BACKGROUND_POLL_MS) return;
     lastHiddenPoll = now;
     void pollWorkspaceOnce();
   };
-  timer = window.setInterval(kick, POLL_MS);
+  kickHandler = kick;
+  timer = window.setInterval(() => {
+    if (document.visibilityState === 'visible') {
+      // WS 正常连通时关闭定时轮询；仅断连期间降级为 >=8s 慢速轮询
+      if (!workspaceSocket.connected) void pollWorkspaceOnce();
+      return;
+    }
+    if (isAgentTaskRunning()) void pollWorkspaceOnce();
+  }, FALLBACK_POLL_MS);
   document.addEventListener('visibilitychange', kick);
   window.addEventListener('focus', kick);
   void pollWorkspaceOnce();
@@ -604,6 +629,16 @@ export function resetWorkspaceSync(): void {
 export function stopWorkspaceSync(): void {
   if (timer !== undefined) window.clearInterval(timer);
   timer = undefined;
+  if (unsubWs) {
+    unsubWs();
+    unsubWs = null;
+  }
+  if (kickHandler) {
+    document.removeEventListener('visibilitychange', kickHandler);
+    window.removeEventListener('focus', kickHandler);
+    kickHandler = null;
+  }
+  releaseWorkspaceSocket();
   started = false;
   devOverride = false;
   resetWorkspaceSync();

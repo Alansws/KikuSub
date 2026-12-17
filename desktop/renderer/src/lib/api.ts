@@ -538,7 +538,6 @@ export interface ReshapePromptPayload {
   category: string;
 }
 
-
 let BASE = '';
 let TOKEN = '';
 
@@ -558,6 +557,7 @@ const SID = (() => {
   return value;
 })();
 
+export function wsUrl(path: string): string { return `${BASE.replace(/^http/, 'ws')}${path}?token=${encodeURIComponent(TOKEN)}`; }
 export function setEndpoint(port: number, token: string) {
   BASE = `http://127.0.0.1:${port}`;
   TOKEN = token;
@@ -923,7 +923,7 @@ export const api = {
 
   /** 订阅任务进度。返回一个解绑函数。 */
   streamJob(id: string, onEvent: (ev: JobEvent) => void, onClose?: () => void) {
-    const ws = new WebSocket(`${BASE.replace('http', 'ws')}/ws/jobs/${id}?token=${encodeURIComponent(TOKEN)}`);
+    const ws = new WebSocket(wsUrl(`/ws/jobs/${id}`));
     ws.onmessage = (msg) => {
       try {
         onEvent(JSON.parse(msg.data));
