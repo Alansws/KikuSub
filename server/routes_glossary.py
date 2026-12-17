@@ -20,15 +20,17 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from core import ai_client
 from core import glossary as glossary_store
+from core import glossary_extract
 from core import glossary_scan
 from core.subtitles import SubtitleCue
 
 from .deps import get_session, note_actor_activity
-from .payloads import _output_dir, _snapshot
+from .payloads import _output_dir, _snapshot, ai_settings
 from .security import require_token
 from .sessions import Session
 
@@ -89,6 +91,29 @@ class GlossaryApplyRequest(BaseModel):
     cue_indices: list[int] = Field(default_factory=list, max_length=20000)
     replace_targets: bool = True
     label: str = Field(default="", max_length=120)
+
+
+class GlobalGlossaryRequest(BaseModel):
+    entities: list[GlossaryEntityPayload] = Field(
+        default_factory=list,
+        max_length=glossary_store.MAX_ENTRIES,
+    )
+    seed_starter: bool = False
+
+
+class GlobalGlossaryPromoteRequest(BaseModel):
+    entities: list[GlossaryEntityPayload] = Field(
+        default_factory=list,
+        max_length=glossary_store.MAX_ENTRIES,
+    )
+
+
+class GlossaryExtractPromptRequest(BaseModel):
+    max_chars: int = Field(default=18000, ge=1000, le=60000)
+
+
+class GlossaryExtractParseRequest(BaseModel):
+    raw_text: str = Field(default="", max_length=200000)
 
 
 def _payload(entries: list[glossary_store.GlossaryEntity], media_path: str, scope: str) -> dict:
@@ -326,3 +351,144 @@ def apply_glossary(
         "touched": plan.touched,
         "unmatched": plan.unmatched,
     }
+
+
+@router.get("/api/glossary/global")
+def get_global_glossary(request: Request) -> dict:
+    """读取唯一全局总库（默认绝不自动注入翻译/润色提示词）。"""
+    out_dir = _output_dir(request)
+    entities = glossary_store.load_global_glossary(out_dir, seed_if_missing=False)
+    return {
+        "entities": entities,
+        "count": len(entities),
+        "path": str(glossary_store.global_store_path(out_dir)),
+        "starter_count": len(glossary_store.STARTER_GLOBAL_ENTITIES),
+    }
+
+
+@router.post("/api/glossary/global")
+def save_global_glossary(payload: GlobalGlossaryRequest, request: Request) -> dict:
+    """保存整份全局总库，或按需一键导入常用日语人名种子。"""
+    out_dir = _output_dir(request)
+    if payload.seed_starter and not payload.entities:
+        res = glossary_store.promote_to_global(out_dir, glossary_store.STARTER_GLOBAL_ENTITIES)
+        saved = res["entities"]
+    else:
+        raw = [item.model_dump() for item in payload.entities]
+        saved = glossary_store.save_global_glossary(out_dir, raw)
+    return {
+        "entities": saved,
+        "count": len(saved),
+        "path": str(glossary_store.global_store_path(out_dir)),
+        "starter_count": len(glossary_store.STARTER_GLOBAL_ENTITIES),
+    }
+
+
+@router.post("/api/glossary/global/promote")
+def promote_global_glossary(payload: GlobalGlossaryPromoteRequest, request: Request) -> dict:
+    """将当前工程词条单向沉淀到全局总库。"""
+    out_dir = _output_dir(request)
+    raw = [item.model_dump() for item in payload.entities]
+    return glossary_store.promote_to_global(out_dir, raw)
+
+
+@router.post("/api/glossary/global/match")
+def match_global_glossary(request: Request, session: Session = Depends(get_session)) -> dict:
+    """0-token 扫描当前字幕，匹配全局总库中尚未引入本工程的熟人名。"""
+    cues = session.review_cues
+    if not cues:
+        return {"matches": [], "count": 0}
+    out_dir = _output_dir(request)
+    global_entities = glossary_store.load_global_glossary(out_dir, seed_if_missing=False)
+    if not global_entities:
+        return {"matches": [], "count": 0}
+    current = glossary_store.load_entities(
+        out_dir, session.media_path, scope=_effective_scope(request, session, "")
+    )
+    existing_canonicals = {e.canonical for e in current if e.canonical}
+    matches = glossary_store.match_global_entities(
+        _cue_rows(cues),
+        global_entities,
+        existing_canonicals=existing_canonicals,
+    )
+    return {"matches": matches, "count": len(matches)}
+
+
+@router.post("/api/glossary/extract-prompt")
+def build_glossary_extract_prompt(
+    payload: GlossaryExtractPromptRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """生成外部手动复制的专名提取提示词。"""
+    cues = session.review_cues
+    alt = session.alt_review
+    existing = glossary_store.load_entities(
+        _output_dir(request), session.media_path, scope=_effective_scope(request, session, "")
+    )
+    return glossary_extract.build_extract_prompt(
+        _cue_rows(cues),
+        alt_cues=_cue_rows(list(alt.cues)) if alt and alt.cues else None,
+        existing=existing,
+        max_chars=int(payload.max_chars),
+    )
+
+
+@router.post("/api/glossary/extract-parse")
+def parse_glossary_extract_reply(
+    payload: GlossaryExtractParseRequest,
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """宽容解析外部大模型返回的专名列表。"""
+    existing = glossary_store.load_entities(
+        _output_dir(request), session.media_path, scope=_effective_scope(request, session, "")
+    )
+    existing_canonicals = {e.canonical for e in existing if e.canonical}
+    candidates = glossary_extract.parse_extract_reply(
+        payload.raw_text,
+        existing_canonicals=existing_canonicals,
+    )
+    return {"candidates": candidates, "count": len(candidates)}
+
+
+@router.post("/api/glossary/extract")
+def extract_glossary_via_api(
+    request: Request,
+    session: Session = Depends(get_session),
+) -> dict:
+    """调用已配置的 OpenAI 兼容接口自动提取专名候选。"""
+    settings = ai_settings(request)
+    base_url = str(settings.get("ai_base_url") or "").strip()
+    model = str(settings.get("ai_model") or "").strip()
+    key = (request.headers.get("x-ai-key") or "").strip()
+    allow_no_key = ai_client.is_local_url(base_url)
+    if not base_url or not model or (not key and not allow_no_key):
+        raise HTTPException(
+            status_code=400,
+            detail="请先在设置中配置 AI API，或切换为外部手动模式",
+        )
+    cues = session.review_cues
+    if not cues:
+        return {"candidates": [], "count": 0}
+    alt = session.alt_review
+    existing = glossary_store.load_entities(
+        _output_dir(request), session.media_path, scope=_effective_scope(request, session, "")
+    )
+    cfg = ai_client.AiConfig(
+        base_url=base_url,
+        model=model,
+        api_key=key,
+        timeout_s=120.0,
+        allow_no_key=allow_no_key,
+    )
+    try:
+        candidates = glossary_extract.extract_entities_via_api(
+            cfg,
+            _cue_rows(cues),
+            alt_cues=_cue_rows(list(alt.cues)) if alt and alt.cues else None,
+            existing=existing,
+        )
+    except ai_client.AiError as exc:
+        raise HTTPException(status_code=exc.status or 424, detail=exc.message) from exc
+    return {"candidates": candidates, "count": len(candidates)}
