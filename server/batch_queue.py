@@ -21,7 +21,7 @@ from typing import Callable
 
 log = logging.getLogger("kikusub.server.batch")
 
-VALID_STEPS = ("transcribe", "polish", "reshape", "translate", "export")
+VALID_STEPS = ("transcribe", "polish", "translate", "export")
 TERMINAL_STATUSES = frozenset({"done", "failed", "cancelled"})
 
 
@@ -413,6 +413,33 @@ class BatchQueueManager:
             time.sleep(0.25)
         raise RuntimeError("队列已停止")
 
+    def _build_ai_config(self, saved: dict):
+        from core import ai_client
+
+        base_url = str(saved.get("ai_base_url") or "").strip()
+        model = str(saved.get("ai_model") or "").strip()
+        api_key = str(
+            saved.get("ai_api_key")
+            or os.environ.get("KIKUSUB_AI_KEY")
+            or os.environ.get("OPENAI_API_KEY")
+            or ""
+        ).strip()
+        allow_no_key = ai_client.is_local_url(base_url)
+        if not api_key and not allow_no_key:
+            raise RuntimeError("未配置有效的 AI API Key（请先配置本地模型地址或提供 API Key）")
+        cfg = ai_client.AiConfig(
+            base_url=base_url,
+            api_key=api_key,
+            model=model,
+            timeout_s=180.0,
+            allow_no_key=allow_no_key,
+        )
+        try:
+            cfg.ensure_ready()
+        except ai_client.AiError as exc:
+            raise RuntimeError(exc.message) from exc
+        return cfg
+
     def _default_step_runner(self, item: BatchItem, step: str) -> dict | None:
         if self._media is None or self._sessions is None or self._jobs is None:
             raise RuntimeError("BatchQueueManager 缺少 media/sessions/jobs 依赖")
@@ -455,21 +482,19 @@ class BatchQueueManager:
             session = self._sessions.open_or_create(info, actor="batch")
 
         if step == "polish":
+            from core import ai_proposal as proposals
             from core import settings as settings_store
-            from core.ai_client import AiConfig
 
             saved = settings_store.load_settings(self._settings_path)
-            cfg = AiConfig(
-                base_url=str(saved.get("ai_base_url") or ""),
-                api_key=str(saved.get("ai_api_key") or ""),
-                model=str(saved.get("ai_model") or ""),
-            )
+            cfg = self._build_ai_config(saved)
+            self._output_dir.mkdir(parents=True, exist_ok=True)
             out_path = self._output_dir / f"{session.id}_batch_polish.json"
+            chunk_cues = int(saved.get("ai_max_chunk_cues") or saved.get("ai_chunk_cues") or 40)
             self._wait_job(
                 lambda: self._jobs.start_ai_polish(
                     session=session,
                     config=cfg,
-                    chunk_cues=int(saved.get("ai_chunk_cues") or 40),
+                    chunk_cues=chunk_cues,
                     context_cues=int(saved.get("ai_context_cues") or 5),
                     lang=item.target_lang,
                     source_path=str(media_path),
@@ -477,18 +502,27 @@ class BatchQueueManager:
                     session_id=session.id,
                 )
             )
+            if out_path.exists():
+                proposal = proposals.load_proposal(out_path)
+                cues = list(getattr(session, "review_cues", None) or [])
+                new_cues, changed = proposals.apply_polish_range(
+                    cues,
+                    list(proposal.get("items") or []),
+                    None,
+                )
+                if changed > 0:
+                    session.replace_review(new_cues, label=f"批量队列润色（{changed} 处）")
             return {"session_id": session.id}
 
         if step == "translate":
+            from core import ai_proposal as proposals
             from core import settings as settings_store
-            from core.ai_client import AiConfig
+            from core.i18n import merge_translation_texts
+            from .sessions import TranslationTrack
 
             saved = settings_store.load_settings(self._settings_path)
-            cfg = AiConfig(
-                base_url=str(saved.get("ai_base_url") or ""),
-                api_key=str(saved.get("ai_api_key") or ""),
-                model=str(saved.get("ai_model") or ""),
-            )
+            cfg = self._build_ai_config(saved)
+            self._output_dir.mkdir(parents=True, exist_ok=True)
             out_path = self._output_dir / f"{session.id}_batch_translate.json"
             self._wait_job(
                 lambda: self._jobs.start_ai_translate(
@@ -502,15 +536,35 @@ class BatchQueueManager:
                     session_id=session.id,
                 )
             )
-            return {"session_id": session.id}
-
-        if step == "reshape":
-            from core.ai_reshape import build_reshape_draft
-
-            cues = list(getattr(session, "review_cues", None) or [])
-            if not cues:
-                raise RuntimeError("当前会话没有可重排的字幕")
-            build_reshape_draft(cues)
+            if out_path.exists():
+                proposal = proposals.load_proposal(out_path)
+                cues = list(getattr(session, "review_cues", None) or [])
+                updates = {
+                    int(it["i"]) - 1: str(it.get("after") or "")
+                    for it in proposal.get("items") or []
+                    if isinstance(it, dict) and isinstance(it.get("i"), int)
+                }
+                if updates and cues:
+                    track = session.translations.get(item.target_lang)
+                    merged_texts, merged_base, _changed, _kept = merge_translation_texts(
+                        [c.text for c in cues],
+                        track.texts if track is not None else None,
+                        track.base if track is not None else None,
+                        updates,
+                        skip_empty=True,
+                        sync_unchanged_base=True,
+                    )
+                    session.set_translation(
+                        TranslationTrack(
+                            lang=item.target_lang,
+                            texts=merged_texts,
+                            base=merged_base,
+                            created_at=track.created_at if track is not None else time.time(),
+                            entry="ai",
+                        ),
+                        label=f"批量队列翻译 {item.target_lang}（{len(updates)} 条）",
+                        ai_indices=set(updates.keys()),
+                    )
             return {"session_id": session.id}
 
         if step == "export":
