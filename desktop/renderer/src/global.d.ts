@@ -200,6 +200,16 @@ declare global {
       clearMainLog(): Promise<{ removed: number; freed: number }>;
       revealInFinder(target: string): Promise<void>;
       openPath(target: string): Promise<string>;
+      popupContextMenu?(
+        items: {
+          id?: string;
+          label?: string;
+          type?: 'normal' | 'separator' | 'submenu';
+          enabled?: boolean;
+          accelerator?: string;
+          submenu?: unknown[];
+        }[],
+      ): Promise<{ actionId: string | null } | null>;
       setTitle(title: string): void;
       setDocumentEdited(dirty: boolean): void;
       /** 报告「当前打开的媒体」：退出清理据此认出「当前影片的代理」（默认保留）。 */

@@ -89,6 +89,7 @@ contextBridge.exposeInMainWorld('kikusub', {
   // 文件操作（只给「在访达中显示」，不给读写）
   revealInFinder: (target) => ipcRenderer.invoke('shell:reveal', target),
   openPath: (target) => ipcRenderer.invoke('shell:open', target),
+  popupContextMenu: (items) => ipcRenderer.invoke('context-menu:popup', items),
 
   // 窗口状态
   setTitle: (title) => ipcRenderer.send('window:set-title', title),

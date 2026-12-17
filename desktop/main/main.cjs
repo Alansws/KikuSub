@@ -44,6 +44,7 @@ const {
 const { createPrefs } = require('./prefs.cjs');
 const { attachRendererConsoleThrottle } = require('./logThrottle.cjs');
 const { filtersForPurpose, importFilters } = require('./mediaFilters.cjs');
+const { registerContextMenuIpc } = require('./contextMenu.cjs');
 
 const DESKTOP_ROOT = path.resolve(__dirname, '..');
 const REPO_ROOT = path.resolve(DESKTOP_ROOT, '..');
@@ -1347,6 +1348,7 @@ ipcMain.handle('clipboard:write', (_e, text) => {
 });
 
 ipcMain.handle('logs:clear-main', () => clearMainLogs());
+registerContextMenuIpc({ ipcMain, Menu, BrowserWindow, isHeadless: () => !WINDOW_MODE.visible });
 
 ipcMain.handle('shell:reveal', (_e, target) => {
   if (typeof target === 'string' && target) shell.showItemInFolder(target);

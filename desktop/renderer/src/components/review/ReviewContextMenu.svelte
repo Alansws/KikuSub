@@ -197,9 +197,133 @@
     play.selected = index;
     void exportCueAudioClip(index);
   }
+
+  let domMenuVisible = $state(false);
+
+  function buildNativeItems(m: ContextMenuState) {
+    const items: { id?: string; label?: string; type?: 'normal' | 'separator'; enabled?: boolean }[] = [
+      {
+        label: `${tcShort(m.t)}  ${
+          m.index >= 0
+            ? `第 ${m.index + 1} 句`
+            : addRange
+              ? `选区 ${(addRange.end - addRange.start).toFixed(2)} 秒`
+              : '0.8 秒'
+        }`,
+        enabled: false,
+      },
+      { type: 'separator' },
+    ];
+
+    if (m.merge.length >= 2) {
+      items.push({ id: 'merge', label: `合并这 ${m.merge.length} 句字幕` });
+      items.push({ type: 'separator' });
+    } else if (m.mergeBlocked) {
+      items.push({ label: `无法合并（${m.mergeBlocked}）`, enabled: false });
+      items.push({ type: 'separator' });
+    }
+
+    if (m.index >= 0) {
+      if (canSplit) items.push({ id: 'split', label: '切割字幕' });
+      items.push({ id: 'toggle-flag', label: targetFlagged ? '取消疑难标记' : '标记为疑难句' });
+      if (flagTotal > 0) {
+        items.push({
+          id: 'toggle-flag-filter',
+          label: flagFilter.only ? '显示全部字幕' : `只看疑难句（${flagTotal} 条）`,
+        });
+        items.push({ id: 'clear-flags', label: '清除全部疑难标记' });
+      }
+      items.push({ type: 'separator' });
+      items.push({ id: 'export-clip', label: '导出这句音频片段', enabled: !clipRunning });
+      items.push({ id: 'new-voice', label: '以此句音频新建音色' });
+      items.push({ id: 'audition', label: '试听这句原声' });
+      items.push({ type: 'separator' });
+      items.push({ id: 'capture-lexicon', label: '收入个人词库' });
+      items.push({ id: 'capture-style', label: '记入风格库' });
+      items.push({ type: 'separator' });
+    }
+    items.push({ id: 'add-cue', label: '添加字幕' });
+    return items;
+  }
+
+  function runNativeAction(actionId: string | null, m: ContextMenuState) {
+    if (!actionId) {
+      menu = null;
+      return;
+    }
+    switch (actionId) {
+      case 'merge':
+        mergeHere(m.merge);
+        return;
+      case 'split':
+        splitHere();
+        return;
+      case 'toggle-flag':
+        toggleFlagHere();
+        return;
+      case 'toggle-flag-filter':
+        menu = null;
+        toggleFlagFilter();
+        return;
+      case 'clear-flags':
+        menu = null;
+        void clearAllFlags();
+        return;
+      case 'export-clip':
+        exportClipHere();
+        return;
+      case 'new-voice':
+        openVoiceDialog(m.index);
+        return;
+      case 'audition':
+        audition();
+        return;
+      case 'capture-lexicon':
+        captureLexiconHere();
+        return;
+      case 'capture-style':
+        captureStyleHere();
+        return;
+      case 'add-cue':
+        void addCueHere();
+        return;
+      default:
+        menu = null;
+    }
+  }
+
+  $effect(() => {
+    const m = menu;
+    if (!m) {
+      domMenuVisible = false;
+      return;
+    }
+    const popup = window.kikusub?.popupContextMenu;
+    if (typeof popup !== 'function') {
+      domMenuVisible = true;
+      return;
+    }
+    domMenuVisible = false;
+    let cancelled = false;
+    void popup(buildNativeItems(m))
+      .then((res) => {
+        if (cancelled || menu !== m) return;
+        if (res === null) {
+          domMenuVisible = true;
+          return;
+        }
+        runNativeAction(res.actionId, m);
+      })
+      .catch(() => {
+        if (!cancelled && menu === m) domMenuVisible = true;
+      });
+    return () => {
+      cancelled = true;
+    };
+  });
 </script>
 
-{#if menu}
+{#if menu && domMenuVisible}
   <button
     class="ctx-backdrop"
     use:portal

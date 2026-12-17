@@ -15,6 +15,8 @@
   import FirstRun from './components/FirstRun.svelte';
   import QuitPrompt from './components/QuitPrompt.svelte';
   import ShortcutsDialog from './components/ShortcutsDialog.svelte';
+  import CommandPaletteHost from './components/CommandPaletteHost.svelte';
+  import { commandPalette } from './lib/commandPalette.svelte';
   import { MacButton, WindowDropOverlay } from './components/ui';
   import ImportView from './views/ImportView.svelte';
   import TranscribeView from './views/TranscribeView.svelte';
@@ -536,6 +538,9 @@
       case 'shortcuts.open':
         shortcuts.open = !shortcuts.open;
         return;
+      case 'commandPalette.open':
+        commandPalette.open = !commandPalette.open;
+        return;
       case 'review.togglePlay':
         if (app.view === 'review') review?.api_play();
         return;
@@ -756,6 +761,12 @@
       return;
     }
 
+    if (commandPalette.open && e.key === 'Escape') {
+      e.preventDefault();
+      commandPalette.open = false;
+      return;
+    }
+
     if (shortcuts.open && e.key === 'Escape') {
       e.preventDefault();
       shortcuts.open = false;
@@ -807,6 +818,11 @@
     // 穿透：否则弹窗期间按 Space / Delete / Enter / ⌘1..9 会改到背景里的核对台
     // （误删字幕、偷偷切页）。判定集中在 lib/modalGuard.svelte.ts，这里只做分流。
     if (hasBlockingModalOpen(quitFiles.length > 0)) {
+      if (commandPalette.open && comboMatches(e, comboOf('commandPalette.open'))) {
+        e.preventDefault();
+        commandPalette.open = false;
+        return;
+      }
       if (shortcuts.open && comboMatches(e, comboOf('shortcuts.open'))) {
         e.preventDefault();
         shortcuts.open = false;
@@ -1111,6 +1127,7 @@
   <LexiconLookupPopover />
 </div>
 <ShortcutsDialog />
+<CommandPaletteHost />
 
 {#if app.toast}
   <div class="toast" class:warn={app.toastKind === 'warn'} class:error={app.toastKind === 'error'}>
