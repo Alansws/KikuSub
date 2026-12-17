@@ -34,7 +34,7 @@
   } from '../lib/store.svelte';
   import { chapterCount, refreshChapterCoverage } from '../lib/chapters.svelte';
   import { handoff, refreshHandoff } from '../lib/handoff.svelte';
-  import { timelineQaIssues } from '../lib/timelineQa';
+  import { summarizeQaState } from '../lib/qaSummary';
   import { qaView } from '../lib/qaView.svelte';
   import { dismissedSetFor, mediaDismissKey } from '../lib/timelineQaDismiss.svelte';
 
@@ -46,30 +46,23 @@
     if (app.inspectorTab === 'chapters') chaptersMounted = true;
   });
 
-  const qaDetached = $derived(
-    qa.payload?.detached === true ||
-      (qa.payload === null && app.reviewSource?.kind === 'import'),
-  );
-  const qaPending = $derived(qaDetached ? 0 : Number(qa.payload?.counts?.pending ?? 0));
   const activeTrack = $derived(app.translations[app.trackLang]);
   const activeTranslationTexts = $derived(
     activeTrack && activeTrack.texts.length === app.cues.length ? activeTrack.texts : undefined,
   );
-  const dismissedTimeline = $derived(dismissedSetFor(mediaDismissKey(app.media)));
-  const timelineActive = $derived(
-    timelineQaIssues(app.cues, {
-      fps: app.media?.video_fps,
+  const qaSummary = $derived(
+    summarizeQaState({
+      qaPayload: qa.payload,
+      reviewSourceKind: app.reviewSource?.kind,
+      handoffPending: handoff.pending,
+      cues: app.cues,
+      videoFps: app.media?.video_fps,
       translations: activeTranslationTexts,
       targetLang: app.trackLang,
-      preset: qaView.timelinePreset,
-    }).filter((it) => !dismissedTimeline.has(it.id)),
+      timelinePreset: qaView.timelinePreset,
+      dismissedTimelineIds: dismissedSetFor(mediaDismissKey(app.media)),
+    }),
   );
-  const timelineCount = $derived(timelineActive.length);
-  const timelineErrors = $derived(
-    timelineActive.filter((it) => it.severity === 'error').length,
-  );
-  const mustPending = $derived(qaPending + handoff.pending);
-  const qaTotalBadge = $derived(mustPending + timelineCount);
   const chaptersTotal = $derived(chapterCount());
 
   const tabOptions = $derived<SegmentOption[]>([
@@ -77,13 +70,9 @@
     {
       value: 'qa',
       label: '质检待核',
-      title: `质检待核队列（人耳交接 ${handoff.pending} · 时间轴 ${timelineCount} · 听写补漏 ${qaPending}）`,
-      badge: qaTotalBadge || undefined,
-      badgeTone: qaPending
-        ? 'danger'
-        : handoff.pending || timelineErrors
-          ? 'warn'
-          : undefined,
+      title: qaSummary.title,
+      badge: qaSummary.totalBadge || undefined,
+      badgeTone: qaSummary.badgeTone,
       badgeClass: 'tab-badge',
     },
     {

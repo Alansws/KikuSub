@@ -758,8 +758,6 @@
     flex: 1;
     min-height: 0;
     padding: var(--sp-5) var(--sp-8) var(--sp-10);
-    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 10px);
-    mask-image: linear-gradient(to bottom, transparent 0, #000 10px);
   }
 
   .tr-layout {

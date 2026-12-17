@@ -1,0 +1,129 @@
+/**
+ * 底栏与工作区同步相关的纯逻辑工具（零 runes / 零 Svelte 依赖，`node --test` 可直接加载）。
+ */
+import type { TranslationTrack } from './api';
+
+export interface DraftSnapshotLike {
+  saving: boolean;
+  exists: boolean;
+  saved_at: number;
+  count: number;
+  path: string;
+}
+
+export interface DraftStatusDisplay {
+  label: string;
+  title: string;
+  pending: boolean;
+}
+
+function stringArraysEqual(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  const lhs = a ?? [];
+  const rhs = b ?? [];
+  if (lhs.length !== rhs.length) return false;
+  for (let i = 0; i < lhs.length; i += 1) {
+    if (lhs[i] !== rhs[i]) return false;
+  }
+  return true;
+}
+
+/**
+ * 比较本地平行译文映射与服务端返回列表是否内容完全一致。
+ * 用于过滤「用户自己编辑译文引发的修订号上涨」，避免误弹「外部已更新 · 刷新」。
+ */
+export function translationsEqual(
+  localMap: Record<string, TranslationTrack>,
+  incomingItems: readonly TranslationTrack[],
+): boolean {
+  const localLangs = Object.keys(localMap);
+  if (localLangs.length !== incomingItems.length) return false;
+  const seen = new Set<string>();
+  for (const item of incomingItems) {
+    if (seen.has(item.lang)) return false;
+    seen.add(item.lang);
+    const local = localMap[item.lang];
+    if (!local) return false;
+    if (!stringArraysEqual(local.texts, item.texts)) return false;
+    if (!stringArraysEqual(local.base, item.base)) return false;
+  }
+  return true;
+}
+
+/**
+ * 判断底栏「质检」按钮是否处于激活高亮态。
+ * 浮窗模式只看面板是否打开；停靠模式要求面板打开且处于核对台的「质检待核」页签。
+ */
+export function isQaButtonActive(input: {
+  floating: boolean;
+  open: boolean;
+  inspectorOpen: boolean;
+  inspectorTab: string;
+  view: string;
+}): boolean {
+  if (input.floating) return Boolean(input.open);
+  return Boolean(
+    input.open && input.inspectorOpen && input.inspectorTab === 'qa' && input.view === 'review',
+  );
+}
+
+/** 后台长任务胶囊点击后应跳转的工作区视图。 */
+export function jobTargetView(kind: string | undefined): 'export' | 'review' | 'transcribe' {
+  if (kind === 'export') return 'export';
+  if (kind === 'proxy') return 'review';
+  return 'transcribe';
+}
+
+/** 后台长任务胶囊的悬停提示文案。 */
+export function jobActionTitle(kind: string | undefined, stage?: string): string {
+  const target = jobTargetView(kind);
+  const dest = target === 'export' ? '导出页' : target === 'review' ? '核对台' : '转写页';
+  return `${stage || '后台任务进行中'}（点击回到${dest}）`;
+}
+
+/**
+ * 格式化底栏工作草稿状态文案与提示，兜底 `saved_at <= 0` 并在条数漂移时给出提示。
+ */
+export function formatDraftStatus(
+  draft: DraftSnapshotLike,
+  currentCueCount: number,
+): DraftStatusDisplay {
+  const baseTitle = draft.path
+    ? `工作草稿：${draft.path}（⌘S 暂存，不影响导出文件）`
+    : '工作草稿会用「文件 → 暂存工作草稿（⌘S）」写入运行数据目录';
+
+  if (draft.saving) {
+    return {
+      label: '正在暂存…',
+      title: draft.path ? baseTitle : '正在写入工作草稿…',
+      pending: false,
+    };
+  }
+  if (!draft.exists) {
+    return {
+      label: '草稿未暂存',
+      title: '工作草稿会用「文件 → 暂存工作草稿（⌘S）」写入运行数据目录',
+      pending: true,
+    };
+  }
+
+  const hasValidTime = draft.saved_at > 0 && Number.isFinite(draft.saved_at);
+  const when = hasValidTime
+    ? new Date(draft.saved_at * 1000).toLocaleTimeString('zh-CN', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false,
+      })
+    : '';
+  const baseLabel = when ? `已暂存 ${when} · ${draft.count} 条` : `已暂存 · ${draft.count} 条`;
+  const drifted = currentCueCount > 0 && draft.count !== currentCueCount;
+  const label = drifted ? `${baseLabel}（当前 ${currentCueCount} 条）` : baseLabel;
+  const title = drifted
+    ? `${baseTitle}；当前字幕共 ${currentCueCount} 条，与已暂存的 ${draft.count} 条不一致，建议按 ⌘S 更新草稿`
+    : baseTitle;
+
+  return {
+    label,
+    title,
+    pending: drifted,
+  };
+}

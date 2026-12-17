@@ -539,3 +539,72 @@ def test_search_romaji_ignores_spaces_and_hyphens(store: Path):
     assert lexicon.search_cards("mimimoto")["total"] == 1
     assert lexicon.search_cards("mimimotode")["total"] == 1
     assert lexicon.search_cards("MIMIMOTO-DE")["total"] == 1
+
+
+def test_upsert_card_respects_meaning_mode_without_persisting_it(store: Path):
+    lexicon.upsert_card({"term": "情けなく", "meaning": "没出息的；丢人的"})
+    kept = lexicon.upsert_card({"term": "情けなく", "meaning": "可怜的", "meaning_mode": "keep"})
+    assert kept["action"] == "encountered"
+    assert kept["meaning"] == "没出息的；丢人的"
+    assert "meaning_mode" not in kept
+
+    appended = lexicon.upsert_card({"term": "情けなく", "meaning": "丢人的；羞耻的"})
+    assert appended["meaning"] == "没出息的；丢人的；羞耻的"
+
+    replaced = lexicon.upsert_card({"term": "情けなく", "meaning": "可怜地", "meaning_mode": "replace"})
+    assert replaced["meaning"] == "可怜地"
+    assert lexicon.load_cards()[0].meaning == "可怜地"
+
+
+def test_edit_term_conflict_raises_without_polluting(store: Path):
+    import pytest
+
+    a = lexicon.upsert_card({"term": "ギンギン", "meaning": "硬"})
+    b = lexicon.upsert_card({"term": "飲む", "meaning": "喝"})
+    with pytest.raises(lexicon.TermConflictError) as exc_info:
+        lexicon.upsert_card({"id": b["id"], "term": "ぎんぎん", "meaning": "改了"})
+    assert exc_info.value.conflict_id == a["id"]
+    assert exc_info.value.conflict_term == "ギンギン"
+    assert exc_info.value.incoming_id == b["id"]
+    cards = {c.id: c for c in lexicon.load_cards()}
+    assert cards[a["id"]].term == "ギンギン"
+    assert cards[a["id"]].meaning == "硬"
+    assert cards[b["id"]].term == "飲む"
+    assert cards[b["id"]].meaning == "喝"
+
+
+def test_batch_upsert_cards_cleans_stale_index_after_rename(store: Path):
+    a = lexicon.upsert_card({"term": "甲", "meaning": "old"})
+    total = lexicon.upsert_cards([
+        {"id": a["id"], "term": "丙", "meaning": "renamed"},
+        {"term": "甲", "meaning": "new"},
+    ])
+    assert total == 2
+    cards = lexicon.load_cards()
+    by_term = {c.term: c for c in cards}
+    assert set(by_term) == {"丙", "甲"}
+    assert by_term["丙"].id == a["id"]
+    assert by_term["甲"].id != a["id"]
+
+
+def test_batch_upsert_cards_atomic_on_term_conflict(store: Path):
+    import pytest
+
+    lexicon.upsert_card({"term": "甲", "meaning": "one"})
+    b = lexicon.upsert_card({"term": "乙", "meaning": "two"})
+    with pytest.raises(lexicon.TermConflictError):
+        lexicon.upsert_cards([
+            {"term": "丙", "meaning": "three"},
+            {"id": b["id"], "term": "甲", "meaning": "conflict"},
+        ])
+    terms = [c.term for c in lexicon.load_cards()]
+    assert set(terms) == {"甲", "乙"}
+
+
+def test_normalize_cards_dedupes_different_ids_with_same_term():
+    cards = lexicon.normalize_cards([
+        {"id": "id_1", "term": "ギンギン", "meaning": "first"},
+        {"id": "id_2", "term": "ギンギン", "meaning": "second"},
+    ])
+    assert len(cards) == 1
+    assert cards[0].meaning == "second"

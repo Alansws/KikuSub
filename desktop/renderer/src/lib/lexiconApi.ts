@@ -113,6 +113,9 @@ export interface LexiconHistory {
   redo_label: string;
 }
 
+/** 重复遇见时的释义合并策略（仅作为请求动作参数，不落盘）。 */
+export type LexiconMeaningMode = 'keep' | 'append' | 'replace';
+
 /** 保存一张卡的响应（`card` 里带 `action` / `added_examples`）。 */
 export interface LexiconSaveResult {
   ok: boolean;
@@ -194,7 +197,7 @@ export function lexiconApi(req: LexiconReq) {
       ),
 
     /** 新增或按 `id` / 同 `term` 更新一张卡（`reading` 空时后端用罗马音自动补）。 */
-    saveLexiconCard: (card: Partial<LexiconCard>) =>
+    saveLexiconCard: (card: Partial<LexiconCard> & { meaning_mode?: LexiconMeaningMode }) =>
       req<{ ok: boolean; card: LexiconCard; count: number }>('/api/lexicon/cards', {
         method: 'POST',
         body: JSON.stringify({ card }),

@@ -154,3 +154,45 @@ def test_api_consolidate_migrates_workspace_and_sidecars(tmp_path: Path) -> None
     st = client.post("/api/media/recent-status", headers=auth, json={"paths": [str(new_p)]})
     assert st.status_code == 200
     assert st.json()["items"][str(new_p)]["managed"] is True
+
+
+def test_copy_to_library_same_size_updated_mtime_recopies(tmp_path: Path) -> None:
+    import os
+
+    lib = tmp_path / "outputs" / "library"
+    src = tmp_path / "downloads" / "ep01.mp4"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(b"payload-version-1")
+
+    first = media_library.copy_to_library(src, lib)
+    assert first.read_bytes() == b"payload-version-1"
+    old_st = src.stat()
+
+    # 原地覆写等字节数新内容，并确保 mtime 推进超过 1ms 容差
+    src.write_bytes(b"payload-version-2")
+    os.utime(src, ns=(old_st.st_atime_ns, old_st.st_mtime_ns + 2_000_000_000))
+
+    second = media_library.copy_to_library(src, lib)
+    assert second == first
+    assert second.read_bytes() == b"payload-version-2"
+
+
+def test_copy_to_library_concurrent_same_source_no_part_leftover(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    lib = tmp_path / "outputs" / "library"
+    src = tmp_path / "downloads" / "concurrent.mp4"
+    src.parent.mkdir(parents=True)
+    payload = b"concurrent-media-bytes-" * 4096
+    src.write_bytes(payload)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(media_library.copy_to_library, src, lib)
+        f2 = pool.submit(media_library.copy_to_library, src, lib)
+        p1 = f1.result(timeout=30)
+        p2 = f2.result(timeout=30)
+
+    assert p1 == p2
+    assert p1.is_file()
+    assert p1.read_bytes() == payload
+    assert list(lib.glob("*.part")) == []

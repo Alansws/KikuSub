@@ -11,17 +11,12 @@ from fastapi import Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import ai_arbitrate, ai_client, ai_translate_cue
-from core import settings as settings_store
 
-from .deps import get_session, settings_path
+from .deps import get_session
 from .errors import ApiError, from_ai_error
-from .payloads import arbitrate_target as _arbitrate_target
+from .payloads import ai_settings as _ai_settings, arbitrate_target as _arbitrate_target
 from .routes_ai_local import make_trace_recorder, release_idle_asr, router
 from .sessions import Session
-
-
-def _ai_settings(request: Request) -> dict:
-    return settings_store.load_settings(settings_path(request))
 
 
 class ArbitrateHistoryItem(BaseModel):

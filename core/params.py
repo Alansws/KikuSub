@@ -499,10 +499,6 @@ def defaults_for(engine: str) -> dict:
     return {spec.key: spec.default for spec in specs_for(engine)}
 
 
-def all_defaults() -> dict:
-    return {spec.key: spec.default for spec in SPECS}
-
-
 def coerce(spec: ParamSpec, raw) -> bool | float | int | str:
     if spec.kind == "bool":
         if isinstance(raw, str):

@@ -379,10 +379,6 @@ def write_ffmetadata(
     return target
 
 
-def has_chapters(marks: Iterable[ChapterMark], duration: float = 0.0) -> bool:
-    return bool(layout_chapters(marks, duration))
-
-
 def effective_mark_end(
     ordered: list[ChapterMark], index: int, duration: float = 0.0
 ) -> float:

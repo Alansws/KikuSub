@@ -77,6 +77,27 @@ const EVAL = String.raw`
     const click = (el) => el && el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
     const key = (k, extra = {}) => window.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...extra }));
     const sidebar = (label) => [...document.querySelectorAll('.sb-item')].find((el) => (el.getAttribute('aria-label') || '').startsWith(label));
+    const auditOverflow = (rootSel) => {
+      const root = document.querySelector(rootSel);
+      if (!root) return ['missing:' + rootSel];
+      const rRect = root.getBoundingClientRect();
+      const hits = [];
+      for (const el of root.querySelectorAll('.ui-seg, .ui-seg-item, .lx-field, .lx-label-row, button, input')) {
+        const style = getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') continue;
+        const rect = el.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) continue;
+        const canScrollX = style.overflowX === 'auto' || style.overflowX === 'scroll';
+        const ellipsis = style.textOverflow === 'ellipsis';
+        if (!canScrollX && !ellipsis && el.scrollWidth > el.clientWidth + 2) {
+          hits.push('scrollOverflow:' + el.className + ':' + (el.textContent || '').trim().slice(0, 20) + '(' + el.scrollWidth + '>' + el.clientWidth + ')');
+        }
+        if (rect.right > rRect.right + 2) {
+          hits.push('rightClip:' + el.className + ':' + (el.textContent || '').trim().slice(0, 20) + '(' + Math.round(rect.right) + '>' + Math.round(rRect.right) + ')');
+        }
+      }
+      return hits;
+    };
     const out = { errors: [] };
     window.addEventListener('error', (e) => out.errors.push(String(e.message || e)));
     window.addEventListener('unhandledrejection', (e) => out.errors.push(String(e.reason)));
@@ -94,12 +115,32 @@ const EVAL = String.raw`
     const termInput = document.querySelector('.ui-sheet [data-lex-term]');
     if (termInput) {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+      // 重词收录态溢出检查：填入已有词条「まだ」触发 3 档 SegmentedControl
+      setter.call(termInput, 'まだ');
+      termInput.dispatchEvent(new Event('input', { bubbles: true }));
+      await until(() => document.querySelector('.ui-sheet .ui-seg'), 4000);
+      await sleep(150);
+      out.dupCaptureOverflow = auditOverflow('.ui-sheet');
+
       setter.call(termInput, 'テスト音声');
       termInput.dispatchEvent(new Event('input', { bubbles: true }));
     }
     click(document.querySelector('[data-lex-save]'));
     await until(() => !document.querySelector('.ui-sheet [data-lex-term]'), 8000);
     await sleep(400);
+
+    // ⌘⇧Y 速查 → 点击词条编辑互斥检查
+    key('y', { metaKey: true, shiftKey: true });
+    await until(() => document.querySelector('.lookup .hit'), 6000);
+    click(document.querySelector('.lookup .hit'));
+    await until(() => document.querySelector('.ui-sheet [data-lex-term]'), 4000);
+    await sleep(150);
+    out.lookupClosedOnEdit = !document.querySelector('.lookup') && !document.querySelector('.lookup-scrim');
+    out.editOpenedFromLookup = Boolean(document.querySelector('.ui-sheet [data-lex-term]'));
+    out.editSheetOverflow = auditOverflow('.ui-sheet');
+    key('Escape');
+    await until(() => !document.querySelector('.ui-sheet [data-lex-term]'), 4000);
+    await sleep(250);
 
     if (!(await until(() => sidebar('个人词库'), 20000))) return JSON.stringify({ error: '没有侧栏入口' });
     click(sidebar('个人词库'));
@@ -257,6 +298,10 @@ function main() {
   const failures = [];
   const expect = (cond, label, actual) => { if (!cond) failures.push(`${label}（实际：${JSON.stringify(actual)}）`); };
   expect(payload.captureAudioVisible, '收录弹窗出现原声切片开关', payload.captureAudioVisible);
+  expect(Array.isArray(payload.dupCaptureOverflow) && payload.dupCaptureOverflow.length === 0, '重词收录弹窗无文字或边界溢出', payload.dupCaptureOverflow);
+  expect(payload.lookupClosedOnEdit === true, '⌘⇧Y 速查点击词条后速查浮层与遮罩关闭', payload.lookupClosedOnEdit);
+  expect(payload.editOpenedFromLookup === true, '⌘⇧Y 速查点击词条后编辑弹窗打开', payload.editOpenedFromLookup);
+  expect(Array.isArray(payload.editSheetOverflow) && payload.editSheetOverflow.length === 0, '速查跳转编辑弹窗无几何溢出', payload.editSheetOverflow);
   expect(payload.capturedHasOriginalAudio, '收录后抽屉显示播放原片原声', payload.capturedHasOriginalAudio);
   expect(payload.drawerOpen, '详情抽屉打开', payload.drawerOpen);
   expect(payload.drawerExamples === 2, '抽屉展示完整 2 条例句', payload.drawerExamples);

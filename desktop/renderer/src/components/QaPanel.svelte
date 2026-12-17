@@ -1201,8 +1201,6 @@
     scrollbar-width: none;
     -webkit-overflow-scrolling: touch;
     padding: 1px 0;
-    mask-image: linear-gradient(to right, #000 calc(100% - 10px), transparent 100%);
-    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 10px), transparent 100%);
   }
   .qa-chips::-webkit-scrollbar {
     display: none;

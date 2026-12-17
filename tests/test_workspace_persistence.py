@@ -412,3 +412,57 @@ def test_clear_cues_then_flush_does_not_resurrect(tmp_path: Path) -> None:
     client2.post("/api/session/bind", headers=auth(), json={"media_id": media_id2})
     snap = client2.get("/api/cues", headers=auth()).json()
     assert snap["count"] == 0
+
+
+def test_relink_brackets_filename_after_delete_migrates_sidecars_and_workspace_media_path(
+    tmp_path: Path,
+) -> None:
+    """原文件名含方括号且原文件已删除时，relink 能迁移 chapters/glossary/workspace 并更新 media_path。"""
+    import json
+    from core.chapters import ChapterMark, load_marks, save_marks
+    from core.glossary import store_path as glossary_store_path
+    from core.workspace_snapshot import build_snapshot, load_workspace, save_workspace, workspace_path
+    from server.sessions import media_cache_key
+
+    client = make_client(tmp_path)
+    out = tmp_path
+
+    old_media = tmp_path / "old" / "[VCB-Studio] Ep01 [1080p].mkv"
+    new_media = tmp_path / "new" / "[VCB-Studio] Ep01 [1080p] (2).mkv"
+    old_media.parent.mkdir(parents=True)
+    new_media.parent.mkdir(parents=True)
+    old_media.write_bytes(b"old-mkv-bytes")
+    new_media.write_bytes(b"new-mkv-bytes")
+
+    old_key = media_cache_key(old_media)
+    ws = build_snapshot(
+        cues=[{"start": 0.0, "end": 1.0, "text": "こんにちは"}],
+        translations={},
+        media_path=str(old_media),
+        media_key=old_key,
+    )
+    save_workspace(workspace_path(out, old_media, old_key), ws)
+    save_marks(out, old_media, [ChapterMark(id="c1", start=0.0, title="OP")])
+    gl_path = glossary_store_path(out, old_media, scope="media")
+    gl_path.parent.mkdir(parents=True, exist_ok=True)
+    gl_path.write_text(
+        json.dumps({"media_path": str(old_media), "entries": [{"src": "A", "dst": "甲"}]}),
+        encoding="utf-8",
+    )
+
+    # 删除原文件，强制走 stem glob 兜底
+    old_media.unlink()
+
+    resp = client.post(
+        "/api/media/relink",
+        headers=auth(),
+        json={"old_path": str(old_media), "new_path": str(new_media)},
+    )
+    assert resp.status_code == 200, resp.text
+
+    new_key = media_cache_key(new_media)
+    assert len(load_marks(out, new_media)) == 1
+    assert glossary_store_path(out, new_media).is_file()
+    restored_ws = load_workspace(workspace_path(out, new_media, new_key))
+    assert restored_ws is not None
+    assert restored_ws["media_path"] == str(new_media)

@@ -46,6 +46,9 @@ macOS 原生专业媒体工作台（Native Pro Media Workstation），质感对�
 19. **禁止用下拉箭头 `chevron-down` 伪装弹窗/面板触发器**：向下箭头仅限原地展开下拉菜单或锚定列表（`SelectControl` / `PopoverControl` 菜单）；点击打开独立面板或模态弹窗的按钮严禁带 `chevron-down`。
 20. **禁止对业务特定入口使用无文字裸图标，且主按钮固定居右**：只有全局高共识通用动作（关闭、更多 `⋯`、搜索、撤销/重做、播放、复制、删除、设置齿轮）允许纯 `IconButton`；业务特定入口（如「导出目录」）必须带 2–4 字短标签。页面页头与弹窗操作组中，唯一 `primary` 按钮必须固定位于最右侧。
 21. **禁止把长段说明书搬运进 `InfoTooltip` 或原生 `title`**：微文案实行硬预算——控件悬停 `title` **≤ 18 字**（动词短语 + 可选快捷键，不解释原理、不拼接绝对路径）；`InfoTooltip`（`ⓘ`）气泡 **≤ 35 字**（1–2 个短句说明后果或选项差异，禁止复述整段功能手册）。
+22. **禁止在窄列（`< 280px`）中塞入 ≥ 3 档横向 `SegmentedControl`**：表单双栏内若某列出现三档及以上分段控件，该字段必须独占整行（单列堆叠）或改用 `SelectControl`，且分段选项严格遵守 2–4 字短标。
+23. **禁止 `ModalSheet` 内容根节点重复叠加外层水平 padding**：弹窗主体内边距由 `ModalSheet.svelte` 的 `.ui-sheet-body` 统一提供，子内容容器一律 `padding: 0`。
+24. **禁止在 `overflow: auto/scroll` 滚动容器自身使用 CSS `mask-image`**：Electron macOS `vibrancy` 窗口下滚动容器挂 `mask-image` 会触发 Metal 合成层重建闪白；边缘渐隐必须改用外层非滚动容器的静态渐变伪元素（`pointer-events: none`），模态遮罩禁止叠 `backdrop-filter: blur()`。
 
 ## 2. 表面层级与双主题语义 Token
 

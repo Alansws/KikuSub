@@ -719,20 +719,6 @@ def pipeline_info(
     }
 
 
-def pipeline_text(info: dict | None) -> str:
-    """人话版管线：`hevc_videotoolbox · 零拷贝 · 音频直通`。"""
-    if not info:
-        return ""
-    parts = [str(info.get("actual_encoder") or "—")]
-    if info.get("zero_copy"):
-        parts.append("零拷贝")
-    if info.get("audio_copy"):
-        parts.append("音频直通")
-    if info.get("fallbacks"):
-        parts.append(f"回退 {int(info['fallbacks'])} 次")
-    return " · ".join(parts)
-
-
 # ---- 帧率（E8）------------------------------------------------------------
 # 为什么要显式给：59.94fps 素材配完字幕分享时多数不需要 60fps（降 30fps 省约 35%
 # 体积与近一半编码耗时）；手机 VFR 录屏直接烧硬字幕，尾段容易出现音画微漂，

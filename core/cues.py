@@ -83,13 +83,5 @@ def cues_to_table(cues: list[SubtitleCue]) -> list[list]:
     return rows
 
 
-def review_cues_to_table(cues) -> list[list]:
-    """核对台表格：行号 / 起 / 止 / 时长 / 文本（比转写结果多一列时长）。"""
-    return [
-        [i, format_srt_timestamp(cue.start), format_srt_timestamp(cue.end), f"{cue.end - cue.start:.2f}s", cue.text]
-        for i, cue in enumerate(_unique_sorted_cues(cues), start=1)
-    ]
-
-
 def _cues_to_dicts(cues) -> list[dict]:
     return [{"start": c.start, "end": c.end, "text": c.text} for c in _unique_sorted_cues(cues)]

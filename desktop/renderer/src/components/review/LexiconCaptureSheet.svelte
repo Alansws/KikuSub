@@ -28,21 +28,25 @@
     closeLexiconCapture,
     duplicateMessage,
     lexicon,
+    mergeLexiconCards,
     onLexiconRomajiInput,
     onLexiconTermChange,
     openLexiconEdit,
+    openLexiconTagManager,
     regenerateRomaji,
     saveLexiconDraft,
     addDraftExample,
     removeDraftExample,
     promoteDraftExample,
-    updateDraftExample,
-    syncDraftPrimaryExample,
+    selectDraftExample,
+    syncActiveExample,
+    toggleCueExample,
     setLexiconDraftParent,
     lexiconParentCandidates,
   } from '../../lib/lexicon.svelte';
+  import { syncDuplicateMeaning } from '../../lib/lexiconDraft';
   import { app } from '../../lib/store.svelte';
-  import { audioPref, setCaptureAudio } from '../../lib/lexiconAudio.svelte';
+  import { audioPref, clipActive, playExampleClip, setCaptureAudio } from '../../lib/lexiconAudio.svelte';
   import { extractBracketTags, stripBracketTags } from '../../lib/lexiconReview';
   import LexiconTagPicker from '../lexicon/LexiconTagPicker.svelte';
 
@@ -72,6 +76,39 @@
 
   const cueText = $derived(isCue ? (captureCue?.text ?? '') : '');
   const useCueExample = $derived(lexicon.draft.exampleJp.trim().length > 0);
+  const dupCard = $derived(
+    lexicon.duplicate ? (lexicon.cards.find((item) => item.id === lexicon.duplicate?.id) ?? null) : null,
+  );
+  const exactDupWithMeaning = $derived(
+    isCue && lexicon.duplicate?.kind === 'exact' && Boolean(dupCard?.meaning?.trim()),
+  );
+  const isEditTermConflict = $derived(isEdit && lexicon.duplicate?.kind === 'exact');
+  const activeEx = $derived(lexicon.draft.examples[lexicon.draft.activeExampleIdx]);
+  const activeExMeta = $derived(
+    isEdit && lexicon.draft.examples.length
+      ? `（#${lexicon.draft.activeExampleIdx + 1}${activeEx?.source ? ` · ${activeEx.source}` : ''}）`
+      : '',
+  );
+
+  let seededMeaning = '';
+  let lastDupKey = '';
+  $effect(() => {
+    if (!lexicon.captureOpen || !isCue) {
+      seededMeaning = '';
+      lastDupKey = '';
+      return;
+    }
+    const dupId = exactDupWithMeaning ? (dupCard?.id ?? '') : '';
+    const dupMeaning = exactDupWithMeaning ? String(dupCard?.meaning ?? '').trim() : '';
+    const key = `${dupId}|${dupMeaning}`;
+    if (key === lastDupKey) return;
+    lastDupKey = key;
+    const synced = syncDuplicateMeaning(lexicon.draft.meaning, seededMeaning, dupMeaning);
+    seededMeaning = synced.seeded;
+    if (synced.meaning !== lexicon.draft.meaning) {
+      lexicon.draft.meaning = synced.meaning;
+    }
+  });
 
   /** 打开时把焦点放到词条（长度 80 已预填时全选，直接覆盖重打）。 */
   $effect(() => {
@@ -168,6 +205,13 @@
     openLexiconEdit(card);
   }
 
+  async function mergeDuplicate(hint: { id: string }) {
+    const dropId = lexicon.editing?.id ?? '';
+    if (!dropId || !hint.id) return;
+    const ok = await mergeLexiconCards(hint.id, dropId);
+    if (ok) close();
+  }
+
   function close() {
     parentPickerOpen = false;
     parentQuery = '';
@@ -255,9 +299,21 @@
         {@const hint = lexicon.duplicate}
         <div class="lx-dup" class:near={hint.kind === 'near'}>
           <Icon name="info" size={11} />
-          <span class="lx-dup-text">{duplicateMessage(hint, lexicon.draft.term)}</span>
+          <span class="lx-dup-text">
+            {#if isEditTermConflict}
+              词库中已存在「{hint.term}」，不能直接重命名为重复词条
+            {:else if hint.kind === 'near' && dupCard?.meaning?.trim()}
+              词库已有近形词「{hint.term}」（{dupCard.meaning.trim()}）— 确认作为独立词条保存，还是改回「{hint.term}」？
+            {:else}
+              {duplicateMessage(hint, lexicon.draft.term)}
+            {/if}
+          </span>
           <div class="lx-dup-acts">
-            {#if hint.kind === 'exact'}
+            {#if isEditTermConflict}
+              <MacButton size="sm" variant="ghost" onclick={() => void mergeDuplicate(hint)}>
+                合并到已有卡片
+              </MacButton>
+            {:else if hint.kind === 'exact'}
               <MacButton size="sm" variant="ghost" onclick={() => editDuplicate(hint)}>
                 查看旧卡
               </MacButton>
@@ -270,16 +326,48 @@
         </div>
       {/if}
 
-      {#if isEdit && lexicon.draft.examples.length > 1}
+      {#if isEdit && lexicon.draft.examples.length >= 1}
         <div class="lx-examples" data-lex-edit-examples>
-          <span class="lx-label">已有例句（{lexicon.draft.examples.length}）· 全部保留</span>
+          <span class="lx-label">已有例句（{lexicon.draft.examples.length}）· 点击条目可在下方编辑</span>
           {#each lexicon.draft.examples as example, index (index)}
-            <div class="lx-example-row">
-              <span class="lx-example-text">
-                {#if index === 0}<span class="lx-primary">主</span>{/if}
-                {example.jp || '（空例句）'}
-              </span>
-              <span class="lx-example-acts">
+            <div
+              class="lx-example-row"
+              class:active={index === lexicon.draft.activeExampleIdx}
+              role="button"
+              tabindex="0"
+              onclick={() => selectDraftExample(index)}
+              onkeydown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  selectDraftExample(index);
+                }
+              }}
+            >
+              <div class="lx-example-main">
+                <div class="lx-example-text">
+                  <span class="lx-ex-idx">#{index + 1}</span>
+                  {#if index === 0}<span class="lx-primary">主例句</span>{/if}
+                  <span>{example.jp || '（空例句）'}</span>
+                </div>
+                {#if example.zh || example.source}
+                  <div class="lx-example-sub">
+                    {#if example.zh}<span>{example.zh}</span>{/if}
+                    {#if example.source}<span class="lx-example-src">{example.source}</span>{/if}
+                  </div>
+                {/if}
+              </div>
+              <span class="lx-example-acts" onclick={(e) => e.stopPropagation()}>
+                {#if example.audio_clip}
+                  {@const clipId = `lex-cap-edit-${lexicon.editing?.id ?? 'draft'}-${index}`}
+                  <IconButton
+                    label="播放原片原声"
+                    size="sm"
+                    active={clipActive(clipId)}
+                    onclick={() => void playExampleClip(clipId, example)}
+                  >
+                    <Icon name={clipActive(clipId) ? 'stop' : 'speaker'} size={11} />
+                  </IconButton>
+                {/if}
                 {#if index > 0}
                   <MacButton size="sm" variant="ghost" title="设为首条主例句" onclick={() => promoteDraftExample(index)}>设为主</MacButton>
                 {/if}
@@ -287,28 +375,46 @@
               </span>
             </div>
           {/each}
-          <MacButton size="sm" variant="ghost" onclick={addDraftExample}>+ 再加一条</MacButton>
-        </div>
-      {:else if isEdit && lexicon.draft.examples.length === 1}
-        <div class="lx-examples">
-          <span class="lx-label">例句（1）· 可增删</span>
           <MacButton size="sm" variant="ghost" onclick={addDraftExample}>+ 再加一条例句</MacButton>
         </div>
       {/if}
 
-      {#if lexicon.mode !== 'edit' && lexicon.duplicate?.kind === 'exact'}
-        {@const existing = lexicon.cards.find((item) => item.id === lexicon.duplicate?.id)}
-        {#if existing}
-          <details class="lx-existing" data-lex-existing-preview>
-            <summary>
-              已有旧释义 + 已有 {existing.examples?.length ?? 0} 条例句
-            </summary>
-            <p class="lx-existing-meaning">{existing.meaning?.trim() || '（旧卡还没有释义）'}</p>
-            {#each (existing.examples ?? []).slice(0, 6) as example, index (index)}
-              <p class="lx-existing-ex">{example.jp}</p>
-            {/each}
-          </details>
-        {/if}
+      {#if lexicon.mode !== 'edit' && lexicon.duplicate?.kind === 'exact' && dupCard}
+        <details class="lx-existing" open data-lex-existing-preview>
+          <summary>
+            已有旧释义 + 已有 {dupCard.examples?.length ?? 0} 条例句
+          </summary>
+          <p class="lx-existing-meaning">{dupCard.meaning?.trim() || '（旧卡还没有释义）'}</p>
+          {#if dupCard.examples?.length}
+            <div class="lx-existing-list">
+              {#each dupCard.examples as example, index (index)}
+                <div class="lx-existing-item">
+                  <div class="lx-existing-head">
+                    <span class="lx-ex-idx">#{index + 1}</span>
+                    <span class="lx-existing-ex">{example.jp}</span>
+                    {#if example.audio_clip}
+                      {@const clipId = `lex-cap-existing-${dupCard.id}-${index}`}
+                      <IconButton
+                        label="播放原片原声"
+                        size="sm"
+                        active={clipActive(clipId)}
+                        onclick={() => void playExampleClip(clipId, example)}
+                      >
+                        <Icon name={clipActive(clipId) ? 'stop' : 'speaker'} size={11} />
+                      </IconButton>
+                    {/if}
+                  </div>
+                  {#if example.zh}
+                    <p class="lx-existing-zh">{example.zh}</p>
+                  {/if}
+                  {#if example.source}
+                    <p class="lx-existing-src">{example.source}</p>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </details>
       {/if}
 
       <div class="lx-row">
@@ -327,7 +433,7 @@
             <IconButton
               label="重新生成罗马音"
               hint="按当前词条重算"
-              small
+              size="sm"
               class="lx-regen"
               onclick={() => void regenerateRomaji()}
             >
@@ -341,10 +447,23 @@
             class="lx-input"
             data-lex-meaning
             value={lexicon.draft.meaning}
-            placeholder="在耳边"
+            placeholder="输入中文释义（选填）"
             autocomplete="off"
             oninput={(e) => (lexicon.draft.meaning = e.currentTarget.value)}
           />
+          {#if exactDupWithMeaning}
+            {@const prevMeaning = String(dupCard?.meaning ?? '').trim()}
+            {@const curMeaning = lexicon.draft.meaning.trim()}
+            <span class="lx-meaning-hint">
+              {#if !curMeaning}
+                留空保存将保留原旧释义
+              {:else if curMeaning === prevMeaning}
+                已载入旧释义，可直接修改或用「；」追加义项
+              {:else}
+                保存后将更新旧释义（⌘Z 可撤回）
+              {/if}
+            </span>
+          {/if}
         </label>
       </div>
 
@@ -353,6 +472,7 @@
         <LexiconTagPicker
           selected={lexicon.draft.tags}
           placeholder="输入标签回车，或点已有 / 预置标签"
+          onManageTags={openLexiconTagManager}
           onchange={(next) => (lexicon.draft.tags = next)}
         />
         {#if extractBracketTags(lexicon.draft.meaning).length}
@@ -475,26 +595,24 @@
                 ariaLabel="当前句已作为参考例句，点一下清空"
                 onclick={() => {
                   if (!useCueExample) return;
-                  lexicon.draft.exampleJp = '';
-                  lexicon.draft.exampleZh = '';
-                  lexicon.draft.source = '';
+                  toggleCueExample(false);
                 }}
               />
-              顺手记下当前句作为参考例句
+              记下当前句作为参考例句
             </label>
           {/if}
           {#if isCue && app.media}
             <label class="lx-check" data-lex-capture-audio>
               <CheckBox
                 checked={audioPref.capture}
-                ariaLabel="顺手保存本句原声切片"
+                ariaLabel="保存本句原声切片"
                 onclick={() => setCaptureAudio(!audioPref.capture)}
               />
-              顺手保存本句原声切片（2–8 秒 Opus，仅本地）
+              保存本句原声切片（2–8 秒 Opus，仅本地）
             </label>
           {/if}
           <label class="lx-field">
-            <span class="lx-label">例句原文</span>
+            <span class="lx-label">例句原文{activeExMeta}</span>
             <textarea
               class="lx-input lx-area"
               rows="2"
@@ -502,19 +620,19 @@
               readonly={lexicon.exampleLocked}
               oninput={(e) => {
                 lexicon.draft.exampleJp = e.currentTarget.value;
-                if (isEdit) syncDraftPrimaryExample();
+                if (lexicon.draft.examples.length > 0) syncActiveExample();
               }}
             ></textarea>
           </label>
           <label class="lx-field">
-            <span class="lx-label">例句译文（选填）</span>
+            <span class="lx-label">例句译文{activeExMeta || '（选填）'}</span>
             <textarea
               class="lx-input lx-area"
               rows="2"
               value={lexicon.draft.exampleZh}
               oninput={(e) => {
                 lexicon.draft.exampleZh = e.currentTarget.value;
-                if (isEdit) syncDraftPrimaryExample();
+                if (lexicon.draft.examples.length > 0) syncActiveExample();
               }}
             ></textarea>
           </label>
@@ -540,7 +658,7 @@
         <MacButton
           size="sm"
           data-lex-save
-          disabled={!lexicon.draft.term.trim() || lexicon.saving}
+          disabled={!lexicon.draft.term.trim() || lexicon.saving || isEditTermConflict}
           onclick={() => void save(false)}
         >
           保存
@@ -565,7 +683,8 @@
   .lx-existing {
     padding: var(--sp-2) var(--sp-3);
     border-radius: var(--rad-control);
-    background: var(--well);
+    background: var(--canvas);
+    border: 0.5px solid var(--line-2);
     font-size: var(--fs-sm);
   }
   .lx-existing summary {
@@ -576,29 +695,100 @@
     margin: var(--sp-2) 0 0;
     color: var(--ink);
   }
+  .lx-existing-list {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    margin-top: var(--sp-2);
+  }
+  .lx-existing-item {
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: var(--rad-control);
+    border: 0.5px solid var(--line-2);
+    background: var(--raise);
+  }
+  .lx-existing-head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+  .lx-ex-idx {
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+    flex: none;
+  }
   .lx-existing-ex {
-    margin: var(--sp-1) 0 0;
+    flex: 1 1 auto;
+    min-width: 0;
     font-family: var(--font-cue);
+    color: var(--ink);
+    overflow-wrap: anywhere;
+  }
+  .lx-existing-zh {
+    margin: 2px 0 0;
+    font-size: var(--fs-label);
     color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+  .lx-existing-src {
+    margin: 2px 0 0;
+    font-size: var(--fs-label);
+    color: var(--ink-3);
   }
   .lx-examples {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-2);
+    gap: var(--sp-1);
     padding: var(--sp-2) var(--sp-3);
     border-radius: var(--rad-control);
-    background: var(--well);
+    background: var(--canvas);
+    border: 0.5px solid var(--line-2);
   }
   .lx-example-row {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
     gap: var(--sp-2);
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: var(--rad-control);
+    border: 0.5px solid transparent;
+    cursor: default;
+  }
+  .lx-example-row:hover {
+    border-color: var(--line-2);
+  }
+  .lx-example-row.active {
+    background: var(--accent-soft);
+    border-color: var(--accent-line);
+  }
+  .lx-example-main {
+    flex: 1 1 auto;
+    min-width: 0;
   }
   .lx-example-text {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-1);
     font-size: var(--fs-sm);
-    color: var(--ink-2);
+    color: var(--ink);
     overflow-wrap: anywhere;
+  }
+  .lx-example-sub {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    margin-top: 2px;
+    font-size: var(--fs-label);
+    color: var(--ink-2);
+  }
+  .lx-example-src {
+    color: var(--ink-3);
+  }
+  .lx-meaning-hint {
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    line-height: 1.4;
   }
   .lx-primary {
     display: inline-block;
@@ -619,14 +809,15 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-3);
-    padding: var(--sp-3) var(--sp-4) var(--sp-3);
+    padding: 0;
   }
 
   .lx-quote {
     padding: var(--sp-2) var(--sp-3);
     border-radius: var(--rad-control);
-    background: var(--well);
+    background: var(--canvas);
     border: 0.5px solid var(--line-2);
+    border-left: 2px solid var(--rule);
     user-select: text;
   }
   .lx-quote-text {
@@ -664,7 +855,8 @@
     color: var(--ink-2);
   }
   .lx-dup.near {
-    background: var(--well);
+    background: var(--warn-soft);
+    border: 0.5px solid var(--line-2);
   }
   .lx-dup-text {
     flex: 1 1 auto;
@@ -825,7 +1017,7 @@
     cursor: default;
   }
   .lx-tag:hover {
-    background: var(--well);
+    background: var(--canvas);
     color: var(--ink-2);
   }
   .lx-tag.on {
@@ -864,7 +1056,7 @@
   .lx-romaji .lx-input {
     padding-right: 28px;
   }
-  .lx-regen {
+  .lx-romaji :global(.lx-regen) {
     position: absolute;
     right: 4px;
     display: inline-flex;
@@ -879,7 +1071,7 @@
     cursor: default;
     transition: color var(--dur) var(--ease), background var(--dur) var(--ease);
   }
-  .lx-regen:hover {
+  .lx-romaji :global(.lx-regen:hover) {
     color: var(--ink);
     background: var(--hover);
   }

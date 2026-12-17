@@ -334,29 +334,6 @@ def write_missed_report(media_path, slice_tag: str, engine_key_name: str, spans:
     return path
 
 
-def load_missed_spans(stem: str) -> list[dict]:
-    """读取与该媒体主干同名的漏句清单（含时间切片版本），供核对台状态行提示。"""
-    if not stem or not OUTPUT_DIR.exists():
-        return []
-    spans: list[dict] = []
-    for path in OUTPUT_DIR.iterdir():
-        name = path.name
-        if not name.endswith(".missed.json"):
-            continue
-        base = name[: -len(".missed.json")]
-        if base != stem and not base.startswith(f"{stem}_"):
-            continue
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        for span in data.get("spans") or []:
-            if isinstance(span, dict):
-                spans.append(span)
-    spans.sort(key=lambda item: float(item.get("start", 0.0) or 0.0))
-    return spans
-
-
 def overview_pairs(
     *,
     media_name: str,

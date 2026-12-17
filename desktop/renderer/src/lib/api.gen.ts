@@ -775,7 +775,7 @@ export interface ProfileRequest {
 }
 
 export interface PruneRequest {
-  /** audio_cache / proxies / preview_cache / thumbnails / tts_cache / diagnostics / logs / regenerable */
+  /** audio_cache / proxies / fragments / preview_cache / thumbnails / tts_cache / traces / diagnostics / logs / regenerable */
   key: string;
 }
 

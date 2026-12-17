@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import glob
 import json
 import logging
 import shutil
@@ -31,6 +32,7 @@ from core.textio import write_text_atomic
 from core.workspace_snapshot import load_workspace, workspace_path
 from core.thumbnails import ThumbnailError, image_thumbnail_for, thumbnail_for
 
+from .deps import settings_path
 from .errors import ApiError
 from .media import MEDIA_SUFFIXES, MediaError
 from .media import VIDEO_SUFFIXES as _VIDEO_SUFFIXES
@@ -109,7 +111,9 @@ class RelinkRequest(BaseModel):
 
 def _lib_dir(request: Request) -> Path:
     output_dir = _output_dir(request)
-    custom = str(settings_store.load_settings().get("library_dir") or "").strip()
+    custom = str(
+        settings_store.load_settings(settings_path(request)).get("library_dir") or ""
+    ).strip()
     return media_library.library_dir(output_dir, custom)
 
 
@@ -237,12 +241,14 @@ def _find_keyed(base: Path, old_stem: str, old_key: str, suffix: str) -> Path | 
     exact = base / f"{old_stem}.{old_key}{suffix}"
     if exact.is_file():
         return exact
-    matches = sorted(
-        base.glob(f"{old_stem}.*{suffix}"),
-        key=lambda p: p.stat().st_mtime,
-        reverse=True,
-    )
-    return matches[0] if matches else None
+    candidates: list[tuple[float, Path]] = []
+    for p in base.glob(f"{glob.escape(old_stem)}.*{suffix}"):
+        try:
+            candidates.append((p.stat().st_mtime, p))
+        except OSError:
+            continue
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    return candidates[0][1] if candidates else None
 
 
 @router.post("/api/media/recent-status", dependencies=[Depends(require_token)])
@@ -450,7 +456,7 @@ def _relink_media_files(old_p: Path, new_p: Path, output_dir: Path) -> list[str]
     gl_src = _find(".glossary.json")
     if gl_src is None:
         gl_matches = sorted(
-            (output_dir / "glossary").glob(f"{old_stem}.*.glossary.json"),
+            (output_dir / "glossary").glob(f"{glob.escape(old_stem)}.*.glossary.json"),
             key=lambda p: p.stat().st_mtime,
             reverse=True,
         )
@@ -468,7 +474,7 @@ def _relink_media_files(old_p: Path, new_p: Path, output_dir: Path) -> list[str]
 
     ws_src = _find_keyed(output_dir, old_stem, old_key, ".workspace.json")
     if ws_src is not None:
-        _copy_if_missing(ws_src, workspace_path(output_dir, new_p, new_key), migrated)
+        _copy_json_with_media_path(ws_src, workspace_path(output_dir, new_p, new_key), new_str, migrated)
 
     return migrated
 

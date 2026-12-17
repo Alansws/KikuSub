@@ -12,6 +12,15 @@
   import { app, exporter, qa, setView, toggleQaPanel } from '../lib/store.svelte';
   import { telemetryOf } from '../lib/exportProgress';
   import { etaChipText, percentText } from '../lib/exportTelemetryText';
+  import { handoff } from '../lib/handoff.svelte';
+  import { summarizeQaState } from '../lib/qaSummary';
+  import { qaView } from '../lib/qaView.svelte';
+  import { dismissedSetFor, mediaDismissKey } from '../lib/timelineQaDismiss.svelte';
+  import {
+    isQaButtonActive,
+    jobActionTitle,
+    jobTargetView,
+  } from '../lib/workspaceSyncHelpers';
   import {
     agentTaskLabel,
     flushDeferredSync,
@@ -31,7 +40,33 @@
     const found = (app.config?.engines ?? []).find((e) => e.key === key);
     return found?.label ?? (key || '—');
   });
-  const pendingQa = $derived<number>(qa.payload?.counts?.pending ?? 0);
+  const activeTrack = $derived(app.translations[app.trackLang]);
+  const activeTranslationTexts = $derived(
+    activeTrack && activeTrack.texts.length === app.cues.length ? activeTrack.texts : undefined,
+  );
+  const qaSummary = $derived(
+    summarizeQaState({
+      qaPayload: qa.payload,
+      reviewSourceKind: app.reviewSource?.kind,
+      handoffPending: handoff.pending,
+      cues: app.cues,
+      videoFps: app.media?.video_fps,
+      translations: activeTranslationTexts,
+      targetLang: app.trackLang,
+      timelinePreset: qaView.timelinePreset,
+      dismissedTimelineIds: dismissedSetFor(mediaDismissKey(app.media)),
+    }),
+  );
+  const qaActive = $derived(
+    isQaButtonActive({
+      floating: qa.floating,
+      open: qa.open,
+      inspectorOpen: app.inspectorOpen,
+      inspectorTab: app.inspectorTab,
+      view: app.view,
+    }),
+  );
+  const qaDisabled = $derived(!app.connected || !app.media);
   /**
    * 底栏**不再显示视频规格**（2026-12 前端优化 · G2 · 决策 #1）。
    *
@@ -121,8 +156,11 @@
 
   <span class="grow"></span>
 
-  {#if workspaceSync.sensitive}
-    <Badge tone="warn" title="敏感内容零泄露隔离模式已开启：CLI 输出自动脱敏且禁止外泄帧图">
+  {#if app.connected && app.media && workspaceSync.sensitive}
+    <Badge
+      tone="warn"
+      title="当前影片已开启敏感隔离（按片记忆）：CLI 输出自动脱敏、禁止外泄帧图与远端 AI"
+    >
       敏感隔离
     </Badge>
   {/if}
@@ -134,7 +172,8 @@
     >
       外部已更新 · 刷新
     </button>
-  {:else if showAgentCapsule}
+  {/if}
+  {#if showAgentCapsule}
     <button
       class="st-action activity"
       class:running={agentRunning}
@@ -159,28 +198,25 @@
     </button>
   {/if}
 
-  {#if app.view === 'review' && app.cues.length}
-    <DraftDock />
-    <span class="sb-sep" aria-hidden="true"></span>
-  {/if}
   {#if showSeparateJobBadge && app.job}
     <!--
-      长任务胶囊（2026-12-13 E1）：导出时显示「小数百分比 · 剩余时间」并可点回导出页。
+      长任务胶囊（2026-12-13 E1）：导出时显示「小数百分比 · 剩余时间」并可点回对应工作页。
       切去核对台/翻译页以后，用户不用猜还剩多久——底栏就是常驻读数位。
     -->
     {@const jobTelemetry = app.job.kind === 'export' ? telemetryOf(exporter) : null}
     {@const jobPercent = jobTelemetry?.percentFloat || app.job.percent || 0}
     {@const jobEta = etaChipText(app.job.kind === 'export' ? exporter.run.etaS : (app.job.eta_s ?? null))}
+    {@const jobKind = app.job.kind}
     <button
       class="st-action job"
       class:live={app.job.status === 'running' || app.job.status === 'paused'}
-      title={`${app.job.stage || '后台任务进行中'}（点击回到导出页）`}
+      title={jobActionTitle(jobKind, app.job.stage)}
       data-testid="export-job-capsule"
-      onclick={() => setView('export')}
+      onclick={() => setView(jobTargetView(jobKind))}
     >
       <i class="act-dot" class:live={app.job.status === 'running'} aria-hidden="true"></i>
       <span class="act-text">
-        {app.job.kind === 'proxy' ? '压制代理' : app.job.kind === 'export' ? '导出成片' : '转写'}
+        {jobKind === 'proxy' ? '压制代理' : jobKind === 'export' ? '导出成片' : '转写'}
         {percentText(jobPercent)}
         {#if jobEta}<span class="job-eta">{jobEta}</span>{/if}
       </span>
@@ -191,11 +227,22 @@
       ></span>
     </button>
   {/if}
-  <button class="qa" class:on={qa.open} onclick={() => toggleQaPanel()} title="质检待核队列">
+
+  {#if app.connected && app.media && app.cues.length > 0}
+    <DraftDock />
+    <span class="sb-sep" aria-hidden="true"></span>
+  {/if}
+  <button
+    class="qa"
+    class:on={qaActive}
+    disabled={qaDisabled}
+    onclick={() => toggleQaPanel()}
+    title={qaDisabled ? '导入媒体后可查看质检待核' : qaSummary.title}
+  >
     <Icon name="search" size={11} />
     质检
-    {#if pendingQa}
-      <b class="count">{pendingQa}</b>
+    {#if qaSummary.totalBadge}
+      <b class="count">{qaSummary.totalBadge}</b>
     {/if}
   </button>
 </footer>
@@ -337,6 +384,14 @@
   .qa.on {
     background: var(--accent-soft);
     color: var(--accent-text);
+  }
+  .qa:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .qa:disabled:hover {
+    background: transparent;
+    color: var(--ink-3);
   }
   .count {
     min-width: 15px;

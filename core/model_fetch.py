@@ -1,6 +1,6 @@
 """HuggingFace 权重下载的共用入口。
 
-背景：可选模型（SenseVoice / FireRedASR2 / FireRedPunc / WhisperSeg 切分器）都在
+背景：可选模型（FireRedASR2 / FireRedPunc / Parakeet / WhisperSeg 切分器）都在
 运行时按需下载。下载口径只留这一份：**直连失败 → 换镜像重试一次**，不要在调用方
 各自再写一份，否则重试条件、镜像开关会慢慢分叉。
 

@@ -919,3 +919,22 @@ def test_family_ignore_all_route(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert after["count"] == 0
     assert client.post("/api/lexicon/undo", headers=AUTH).json()["ok"]
     assert client.post("/api/lexicon/family-suggestions", headers=AUTH).json()["count"] == before["count"]
+
+
+def test_edit_card_term_conflict_returns_409(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _make_client(tmp_path, monkeypatch)
+    card_a = _add(client, term="食べる", meaning="吃")
+    card_b = _add(client, term="飲む", meaning="喝")
+    res = client.post(
+        "/api/lexicon/cards",
+        headers=AUTH,
+        json={"card": {"id": card_b["id"], "term": "食べる", "meaning": "改了"}},
+    )
+    assert res.status_code == 409, res.text
+    detail = res.json()["detail"]
+    assert detail["code"] == "term_conflict"
+    assert detail["conflict_id"] == card_a["id"]
+    assert detail["conflict_term"] == "食べる"
+    cards = client.get("/api/lexicon", headers=AUTH).json()["cards"]
+    assert len(cards) == 2
+    assert {c["term"] for c in cards} == {"食べる", "飲む"}

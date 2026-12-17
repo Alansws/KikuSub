@@ -58,6 +58,23 @@ _MEDIA_EXT = re.compile(
 _ASCII_LETTER = re.compile(r"[A-Za-z]")
 
 
+class TermConflictError(ValueError):
+    """编辑词条改名时撞上另一张已有词卡的 term 折叠键。"""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        conflict_id: str,
+        conflict_term: str,
+        incoming_id: str,
+    ) -> None:
+        super().__init__(message)
+        self.conflict_id = conflict_id
+        self.conflict_term = conflict_term
+        self.incoming_id = incoming_id
+
+
 def normalize_query(text: str) -> str:
     """NFKC + 去首尾空白（搜索口径的第一步，唯一实现）。"""
     return unicodedata.normalize("NFKC", str(text or "")).strip()
@@ -434,22 +451,25 @@ def merge_examples(
 
 
 def merge_meaning(old: str, new: str) -> str:
-    """释义合并：旧空新有 → 新；旧有新空 → 旧；都有且不同 → `旧；新`（去重）。
-
-    绝不静默覆盖：用户在另一部片里补的释义往往是补充而不是替换。
-    """
+    """释义合并：先按 `；` / `;` / `\\n` 拆成独立义项去重，再以 `；` 连接。"""
     left = clip(old, MAX_MEANING)
     right = clip(new, MAX_MEANING)
     if not left:
         return right
-    if not right or fold_key(left) == fold_key(right):
+    if not right:
         return left
-    # 已经包含对方就不要再拼一遍（`旧；新` 反复保存会长成一条长龙）。
-    if fold_key(right) in fold_key(left):
-        return left
-    if fold_key(left) in fold_key(right):
-        return right
-    return clip(f"{left}；{right}", MAX_MEANING)
+    parts: list[str] = []
+    seen: set[str] = set()
+    for chunk in (*re.split(r"[；;\n]+", left), *re.split(r"[；;\n]+", right)):
+        item = chunk.strip()
+        if not item:
+            continue
+        key = fold_key(item)
+        if key in seen:
+            continue
+        seen.add(key)
+        parts.append(item)
+    return clip("；".join(parts), MAX_MEANING)
 
 
 def merge_note(old: str, new: str) -> str:
@@ -465,11 +485,14 @@ def merge_note(old: str, new: str) -> str:
     return clip(f"{left}\n{right}", MAX_NOTE)
 
 
-def plan_encounter(card: Any, request: dict, *, now: float | None = None) -> dict:
+def plan_encounter(
+    card: Any, request: dict, *, now: float | None = None, meaning_mode: str = "append"
+) -> dict:
     """把「这次收录」合进一张已有卡：返回要落盘的新字段（不改入参）。
 
     只在 ``request`` **明确带了** `examples` / `meaning` / `note` 时才合并那一段
     ——没提到的字段不算「清空」，与 `lexicon._apply_upsert` 一贯的局部更新口径一致。
+    ``meaning_mode`` 支持 ``"keep"`` / ``"append"``（默认）/ ``"replace"``。
 
     返回 ``{"encounters", "last_seen_at", "examples", "meaning", "note", "added_examples"}``。
     """
@@ -480,15 +503,25 @@ def plan_encounter(card: Any, request: dict, *, now: float | None = None) -> dic
         examples = merge_examples(old_examples, request.get("examples") or ())
     else:
         examples = old_examples
+    old_meaning = str(getattr(card, "meaning", "") or "")
+    mode = str(meaning_mode or "append").strip().lower()
+    if mode not in ("keep", "append", "replace"):
+        mode = "append"
+    if "meaning" in request:
+        new_meaning = str(request.get("meaning") or "")
+        if mode == "keep":
+            meaning = old_meaning
+        elif mode == "replace":
+            meaning = clip(new_meaning, MAX_MEANING) if new_meaning.strip() else old_meaning
+        else:
+            meaning = merge_meaning(old_meaning, new_meaning)
+    else:
+        meaning = old_meaning
     return {
         "encounters": current + 1,
         "last_seen_at": stamp,
         "examples": examples,
-        "meaning": merge_meaning(
-            str(getattr(card, "meaning", "") or ""), str(request.get("meaning") or "")
-        )
-        if "meaning" in request
-        else str(getattr(card, "meaning", "") or ""),
+        "meaning": meaning,
         "note": merge_note(
             str(getattr(card, "note", "") or ""), str(request.get("note") or "")
         )
@@ -829,6 +862,10 @@ def merge_cards_in_place(cards: list[Any], keep_id: str, drop_id: str):
         float(getattr(keep, "last_review_at", 0.0) or 0.0),
         float(getattr(drop, "last_review_at", 0.0) or 0.0),
     )
+    keep_next = float(getattr(keep, "next_review_at", 0.0) or 0.0)
+    drop_next = float(getattr(drop, "next_review_at", 0.0) or 0.0)
+    keep.next_review_at = max(keep_next, drop_next) if (keep_next > 0 or drop_next > 0) else 0.0
+    keep.updated_at = time.time()
     if keep.parent_id == drop_id:
         keep.parent_id = ""
     for card in cards:
@@ -842,11 +879,14 @@ def merge_cards_in_place(cards: list[Any], keep_id: str, drop_id: str):
             if target != card.id and target not in related:
                 related.append(target)
         card.related_ids = related
-    keep.related_ids = merge_tags(
-        [rid for rid in (keep.related_ids or []) if rid != drop_id],
-        [rid for rid in (drop.related_ids or []) if rid != drop_id and rid != keep_id],
-        [], limit=12,
-    )
+    merged_related: list[str] = []
+    for raw_rid in (*(keep.related_ids or ()), *(drop.related_ids or ())):
+        rid = clip(str(raw_rid or "").strip(), 64)
+        if rid and rid not in (keep_id, drop_id) and rid not in merged_related:
+            merged_related.append(rid)
+            if len(merged_related) >= 12:
+                break
+    keep.related_ids = merged_related
     cards[:] = [card for card in cards if card.id != drop_id]
     return keep, cards
 

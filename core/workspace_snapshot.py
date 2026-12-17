@@ -86,13 +86,6 @@ def workspace_path(output_dir: str | Path, media_path: str | Path, media_key: st
     return Path(output_dir) / f"{stem}.{media_key}.workspace.json"
 
 
-def legacy_paths(output_dir: str | Path, media_path: str | Path) -> tuple[Path, Path]:
-    """旧版草稿（按 `{stem}`，无指纹）。只读取，不再写。"""
-    stem = Path(str(media_path or "")).stem or "subtitles"
-    base = Path(output_dir) / stem
-    return Path(f"{base}{LEGACY_SRT_SUFFIX}"), Path(f"{base}{LEGACY_I18N_SUFFIX}")
-
-
 # --------------------------------------------------------------------------- 编码
 
 
@@ -411,10 +404,6 @@ def read_json(path: str | Path) -> dict | None:
     except (OSError, ValueError):
         return None
     return payload if isinstance(payload, dict) else None
-
-
-def is_fresh(path: str | Path) -> bool:
-    return Path(path).is_file()
 
 
 def remove_snapshot(path: str | Path) -> None:

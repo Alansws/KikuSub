@@ -86,8 +86,14 @@
   }
 
   function selectCard(card: LexiconCard, e: MouseEvent) {
-    if (!lexicon.selecting) return;
-    toggleSelectCard(card.id, visibleIds, e);
+    if (lexicon.selecting) {
+      toggleSelectCard(card.id, visibleIds, e);
+      return;
+    }
+    if (inlineId === card.id) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest('button, input, textarea, select, a, [data-no-drawer]')) return;
+    openLexiconDrawer(card.id);
   }
 
   function formatSeen(stamp: number): string {
@@ -230,7 +236,24 @@
           </button>
         {/each}
         {#if (card.examples?.length ?? 0) > 0 || (card.encounters ?? 1) > 1}
-          <span class="meta">
+          <span
+            class="meta meta-trigger"
+            title="查看全部例句与原声"
+            role="button"
+            tabindex="0"
+            onclick={(e) => {
+              if (lexicon.selecting) return;
+              e.stopPropagation();
+              openLexiconDrawer(card.id);
+            }}
+            onkeydown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                e.stopPropagation();
+                openLexiconDrawer(card.id);
+              }
+            }}
+          >
             <Icon name="film" size={9} />
             {filmCount(card)}部片 · {card.examples?.length ?? 0}例
           </span>

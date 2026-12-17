@@ -882,3 +882,19 @@ def test_copy_examples_keeps_source_and_assigns_new_ids(store: Path):
     assert undone is not None
     assert len(undone["store"]["examples"]) == 2
     assert all(row["profile"] == "default" for row in undone["store"]["examples"])
+
+
+def test_upsert_example_with_item_returns_persisted_row_on_edit_collision(store: Path):
+    _s1, row_a, _a1 = style.upsert_example_with_item(
+        {"profile": "default", "jp": "おはよう", "good_zh": "早安"}, path=store
+    )
+    _s2, row_b, _a2 = style.upsert_example_with_item(
+        {"profile": "default", "jp": "おやすみ", "good_zh": "晚安"}, path=store
+    )
+    _s3, saved, _a3 = style.upsert_example_with_item(
+        {"id": row_b["id"], "profile": "default", "jp": "おはよう", "good_zh": "早安"},
+        path=store,
+    )
+    persisted_ids = {row["id"] for row in style.load_store(store)["examples"]}
+    assert saved["id"] in persisted_ids
+    assert saved["id"] == row_a["id"]

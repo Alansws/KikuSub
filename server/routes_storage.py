@@ -2,7 +2,7 @@
 
 两条接口服务设置页「存储」卡：
 
-- `GET  /api/storage/usage` —— 7 类可清理目录的占用（字节 / 文件数 / 能否重建）；
+- `GET  /api/storage/usage` —— 9 类可清理目录与受保护 `library` 的占用（字节 / 文件数 / 能否重建）；
 - `POST /api/storage/prune` —— 清空某一类，或 `key='regenerable'` 清全部可重建项。
 
 **退出前清理策略不在服务端**：它存在主进程的 `preferences.json`（`quitCleanup`），
@@ -19,11 +19,14 @@
 from __future__ import annotations
 
 import logging
+from pathlib import Path
+
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
-from core import storage
+from core import media_library, settings as settings_store, storage
 
+from .deps import settings_path
 from .errors import ApiError
 from .payloads import _output_dir
 from .security import require_token
@@ -36,6 +39,15 @@ router = APIRouter(dependencies=[Depends(require_token)])
 AUDIO_KINDS = {"transcribe", "dual", "compare", "rescue"}
 #: 会写 `outputs/web_proxies` 的任务类型。
 PROXY_KINDS = {"proxy"}
+#: 会写 `outputs/rescue` / `local_llm_traces` / `agent_runs` 的任务类型。
+TRACE_KINDS = {"rescue", "arbitrate", "reshape", "vision", "vision_ocr"}
+
+
+def _resolve_lib_dir(request: Request, output_dir: Path) -> Path:
+    custom = str(
+        settings_store.load_settings(settings_path(request)).get("library_dir") or ""
+    ).strip()
+    return media_library.library_dir(output_dir, custom)
 
 
 def _running_kinds(request: Request) -> set[str]:
@@ -51,14 +63,18 @@ def _running_kinds(request: Request) -> set[str]:
 
 class PruneRequest(BaseModel):
     #: 分类 key；`regenerable` = 清全部可重建项（跳过诊断包与日志）。
-    key: str = Field(min_length=1, description="audio_cache / proxies / preview_cache / thumbnails / tts_cache / diagnostics / logs / regenerable")
+    key: str = Field(
+        min_length=1,
+        description="audio_cache / proxies / fragments / preview_cache / thumbnails / tts_cache / traces / diagnostics / logs / regenerable",
+    )
 
 
 @router.get("/api/storage/usage")
 def storage_usage(request: Request) -> dict:
-    """7 类可清理目录的占用。**只读**：不删任何东西，也不扫描用户原片目录。"""
+    """9 类可清理目录与受保护资源库的占用。**只读**：不删任何东西，也不扫描用户原片目录。"""
     output_dir = _output_dir(request)
-    payload = storage.storage_usage(output_dir)
+    lib_dir = _resolve_lib_dir(request, output_dir)
+    payload = storage.storage_usage(output_dir, library_dir=lib_dir)
     payload["output_dir"] = str(output_dir)
     payload["disk_free"] = storage.disk_free(output_dir)
     payload["running"] = sorted(_running_kinds(request))
@@ -90,11 +106,18 @@ def storage_prune(payload: PruneRequest, request: Request) -> dict:
             message="正在压制代理，代理目录正在被写入",
             hint="等压制结束或先取消，再清理视频代理。",
         )
+    if key in ("traces", "regenerable") and (running & TRACE_KINDS):
+        raise ApiError(
+            "JOB_BUSY",
+            message="正在运行急救或 AI 诊断任务，调试缓存正在被写入",
+            hint="等任务结束或先取消，再清理急救与调试缓存。",
+        )
 
     output_dir = _output_dir(request)
+    lib_dir = _resolve_lib_dir(request, output_dir)
     try:
         if key == "regenerable":
-            result = storage.prune_regenerable(output_dir)
+            result = storage.prune_regenerable(output_dir, library_dir=lib_dir)
         else:
             result = storage.prune_category(output_dir, key)
     except ValueError as exc:
@@ -106,5 +129,5 @@ def storage_prune(payload: PruneRequest, request: Request) -> dict:
         result.get("removed"),
         result.get("freed"),
     )
-    usage = storage.storage_usage(output_dir)
+    usage = storage.storage_usage(output_dir, library_dir=lib_dir)
     return {"ok": True, "key": key, **result, "usage": usage}

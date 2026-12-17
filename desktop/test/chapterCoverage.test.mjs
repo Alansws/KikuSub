@@ -156,9 +156,21 @@ test('外部改字幕但用户没在编辑：立即刷新覆盖率', () => {
   assert.equal(plan({ cuesAdvanced: true, cuesOutcome: 'applied' }), 'refresh');
 });
 
-test('译文在编辑态推进：覆盖率推迟（否则「待译」计数自相矛盾）', () => {
+test('译文在编辑态推进：未传 translationsOutcome 时按编辑态推迟，显式传入时按实际结论', () => {
   assert.equal(plan({ translationsAdvanced: true, editing: true }), 'defer');
   assert.equal(plan({ translationsAdvanced: true, editing: false }), 'refresh');
+  assert.equal(
+    plan({ translationsAdvanced: true, editing: true, translationsOutcome: 'unchanged' }),
+    'refresh',
+  );
+  assert.equal(
+    plan({ translationsAdvanced: true, editing: true, translationsOutcome: 'deferred' }),
+    'defer',
+  );
+  assert.equal(
+    plan({ translationsAdvanced: true, editing: false, translationsOutcome: 'applied' }),
+    'refresh',
+  );
 });
 
 test('质检推进也算覆盖率脏，且不受编辑态影响', () => {

@@ -37,14 +37,18 @@ from core import handoff as handoff_store
 from core.i18n import merge_translation_texts
 from core import local_model_idle
 from core import sensitive as sensitive_mode
-from core import settings as settings_store
 from core.subtitles import SubtitleCue
 from core.textio import write_text_atomic
 from core import visual_ocr
 
 from .deps import get_session, media_duration, media_path as resolve_media_path, note_actor_activity, resolve_scope
 from .errors import ApiError, from_ai_error
-from .payloads import _media_stem, _output_dir, arbitrate_target as _arbitrate_target
+from .payloads import (
+    _media_stem,
+    _output_dir,
+    ai_settings as _ai_settings,
+    arbitrate_target as _arbitrate_target,
+)
 from .security import require_token
 from .sessions import Session, TranslationTrack
 
@@ -132,11 +136,6 @@ class LocalBatchRequest(BaseModel):
     #: 翻译通道的风格分组（空串 = 关闭）。2026-12-13：本地短批此前完全没接风格库，
     #: 而用户精校的敏感片主力就走这条通道，52 条样本一次都没生效过。
     style_profile: str = ""
-
-
-
-def _ai_settings(request: Request) -> dict:
-    return settings_store.load_settings(request.app.state.settings_path)
 
 
 def _scope_span(total: int, range_from: int | None, range_to: int | None) -> tuple[int, int]:

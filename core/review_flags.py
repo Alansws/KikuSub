@@ -390,12 +390,6 @@ def normalized_order(flags: Sequence[dict], cues: Sequence[object]) -> list[dict
     return items
 
 
-def flagged_cue_ids(flags: Sequence[dict], cues: Sequence[object]) -> set[str]:
-    """当前表里**仍然存在**的标记句 id 集合（界面上「N 条疑难」用的就是它的长度）。"""
-    existing = {str(getattr(cue, "id", "") or "") for cue in cues}
-    return flag_ids(flags) & existing
-
-
 # ---------------------------------------------------------------------------
 # 落盘（与校对断点同一套指纹与原子写）
 # ---------------------------------------------------------------------------

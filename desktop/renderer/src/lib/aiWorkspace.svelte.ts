@@ -314,13 +314,6 @@ function restoreDraftSnapshot(key: string) {
 }
 
 /**
- * 批 id = 原稿起条号（与 `reshapePlan.segmentKey()` 同口径，跨模块一致）。
- */
-export function chunkKey(chunk: Chunk): string {
-  return chunk.id;
-}
-
-/**
  * 当前「处理范围」（全片 / 章节区间 / 自定义）对应的全片 1 基区间。
  *
  * 与核对台 / 导出页共用 `exporter.clip` 这一份状态：在润色页选了「章节1」，
@@ -908,21 +901,9 @@ export async function applyAiProposal() {
   return applyPolishWith(accepted, accepted.length ? '已应用采纳的修改' : '没有需要应用的修改');
 }
 
-/** 应用全部差异句（忽略逐条拒绝）。 */
-export async function applyAiAllDiffs() {
-  return applyPolishWith(withinScope(changedIndexes()), '已应用全部差异句');
-}
-
 /** 仅应用已采纳的差异句（与默认一致，单独给按钮一个明确语义）。 */
 export async function applyAiAcceptedDiffs() {
   return applyAiProposal();
-}
-
-/** 整列全部采纳并应用（第 3 栏全量写回核对台；片段范围时只写这一段）。 */
-export async function applyAiWholeColumn() {
-  const allowed = scopeIndexes();
-  const all = allowed ? [...allowed] : null;
-  return applyPolishWith(all, '已整列应用 AI 终稿');
 }
 
 /**

@@ -16,7 +16,6 @@
   import LexiconReviewStage from '../components/lexicon/LexiconReviewStage.svelte';
   import LexiconHealthSheet from '../components/lexicon/LexiconHealthSheet.svelte';
   import LexiconExportSheet from '../components/lexicon/LexiconExportSheet.svelte';
-  import LexiconTagManager from '../components/lexicon/LexiconTagManager.svelte';
   import LexiconTagPicker from '../components/lexicon/LexiconTagPicker.svelte';
   import { confirmSheet } from '../lib/confirmSheet.svelte';
   import {
@@ -27,6 +26,7 @@
     openLexiconEdit,
     openLexiconNew,
     openLexiconImport,
+    openLexiconTagManager,
     runLexiconHealth,
     speakCard,
     cardTtsTag,
@@ -51,7 +51,6 @@
   let mask = $state<LexiconMask>('off');
   let revealId = $state('');
   let exportOpen = $state(false);
-  let tagManagerOpen = $state(false);
   let bulkMenu = $state<'' | 'tag' | 'family'>('');
   let bulkAddTags = $state<string[]>([]);
   let bulkRemoveTags = $state<string[]>([]);
@@ -164,7 +163,7 @@
     onHealth={() => void runLexiconHealth()}
     onImport={openLexiconImport}
     onExport={() => (exportOpen = true)}
-    onManageTags={() => (tagManagerOpen = true)}
+    onManageTags={openLexiconTagManager}
   />
 
   {#if view === 'review'}
@@ -304,7 +303,6 @@
 
 <LexiconHealthSheet />
 <LexiconExportSheet bind:open={exportOpen} />
-<LexiconTagManager bind:open={tagManagerOpen} />
 
 <style>
   .lex-page {

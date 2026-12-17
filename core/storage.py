@@ -26,7 +26,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from core import audio_cache, diag_bundle, logging_setup
+from core import audio_cache, diag_bundle, logging_setup, media_library
 
 #: 可清理的分类（顺序即设置页的展示顺序）。
 CATEGORY_KEYS = (
@@ -208,39 +208,7 @@ def _traces_usage(root: Path) -> tuple[int, int]:
     return (total, count)
 
 
-def _library_dir(root: Path) -> Path:
-    try:
-        from core.settings import load_settings
-
-        custom = str(load_settings().get("library_dir") or "").strip()
-        if custom:
-            return Path(custom).expanduser()
-    except Exception:
-        pass
-    return root / "library"
-
-
-def _library_usage(lib_dir: Path) -> tuple[int, int]:
-    total = 0
-    count = 0
-    if not lib_dir.is_dir():
-        return (0, 0)
-    try:
-        for item in lib_dir.rglob("*"):
-            if item.name.endswith(".part"):
-                continue
-            try:
-                if item.is_file():
-                    total += item.stat().st_size
-                    count += 1
-            except OSError:
-                continue
-    except OSError:
-        return (0, 0)
-    return (total, count)
-
-
-def _categories(output_dir: Path) -> list[Category]:
+def _categories(output_dir: Path, *, library_dir: Path | str | None = None) -> list[Category]:
     root = Path(output_dir)
     audio_dir = root / ".cache" / "audio"
     proxies_dir = root / "web_proxies"
@@ -249,20 +217,33 @@ def _categories(output_dir: Path) -> list[Category]:
     tts_dir = root / "tts_cache"
     diag_dir = root / "diagnostics"
     logs_dir = root / "logs"
-    lib_dir = _library_dir(root)
+    lib_dir = (
+        Path(library_dir).expanduser()
+        if library_dir is not None
+        else media_library.library_dir(root)
+    )
 
     audio_bytes, audio_files = _dir_usage(audio_dir, patterns=("*.wav*",), skip=(".part",))
     proxy_bytes, proxy_files = _proxy_usage(proxies_dir)
     frag_items = _superseded_fragments(root)
-    frag_bytes = sum(p.stat().st_size for p in frag_items if p.is_file())
-    frag_files = len(frag_items)
+    frag_bytes = 0
+    frag_files = 0
+    for p in frag_items:
+        try:
+            if p.is_file():
+                frag_bytes += p.stat().st_size
+                frag_files += 1
+        except OSError:
+            continue
     preview_bytes, preview_files = _dir_usage(preview_dir, patterns=("*.png",))
     thumb_bytes, thumb_files = _dir_usage(thumbs_dir, patterns=("*",))
     tts_bytes, tts_files = _dir_usage(tts_dir, patterns=("*",))
     traces_bytes, traces_files = _traces_usage(root)
     diag_bytes, diag_files = _dir_usage(diag_dir, patterns=("*.zip",))
     log_bytes, log_files = _dir_usage(logs_dir, patterns=("*.log", "*.log.*"))
-    lib_bytes, lib_files = _library_usage(lib_dir)
+    lib_stats = media_library.library_stats(lib_dir)
+    lib_bytes = int(lib_stats["bytes"])
+    lib_files = int(lib_stats["files"])
 
     return [
         Category(
@@ -359,9 +340,9 @@ def _categories(output_dir: Path) -> list[Category]:
     ]
 
 
-def storage_usage(output_dir: Path | str) -> dict:
+def storage_usage(output_dir: Path | str, *, library_dir: Path | str | None = None) -> dict:
     """盘点可清理目录与受保护资源库。返回 `{total, categories: [...]}`。"""
-    cats = _categories(Path(output_dir))
+    cats = _categories(Path(output_dir), library_dir=library_dir)
     return {
         "total": sum(cat.bytes for cat in cats if not cat.protected),
         "categories": [cat.to_dict() for cat in cats],
@@ -476,12 +457,12 @@ def prune_category(output_dir: Path | str, key: str) -> dict:
     }
 
 
-def prune_regenerable(output_dir: Path | str) -> dict:
+def prune_regenerable(output_dir: Path | str, *, library_dir: Path | str | None = None) -> dict:
     """「全部可重建项清理」：跳过诊断包与日志（不可重建）。"""
     removed = 0
     freed = 0
     keys: list[str] = []
-    for cat in _categories(Path(output_dir)):
+    for cat in _categories(Path(output_dir), library_dir=library_dir):
         if not cat.regenerable or cat.protected:
             continue
         result = prune_category(output_dir, cat.key)
@@ -490,21 +471,6 @@ def prune_regenerable(output_dir: Path | str) -> dict:
         removed += int(result["removed"])
         freed += int(result["freed"])
     return {"keys": keys, "removed": removed, "freed": freed}
-
-
-def directory_size(path: Path | str) -> int:
-    """整目录字节数（仅用于「打开输出目录」旁的只读展示）。"""
-    total = 0
-    try:
-        for item in Path(path).rglob("*"):
-            try:
-                if item.is_file():
-                    total += item.stat().st_size
-            except OSError:
-                continue
-    except OSError:
-        return 0
-    return total
 
 
 def disk_free(path: Path | str) -> int:

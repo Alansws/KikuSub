@@ -194,8 +194,6 @@
     padding: 0;
     margin: 0;
     background: color-mix(in srgb, var(--scrim) 58%, transparent);
-    backdrop-filter: blur(1.5px);
-    -webkit-backdrop-filter: blur(1.5px);
     cursor: default;
     animation: lookupScrimIn 140ms var(--ease) both;
   }
