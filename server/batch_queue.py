@@ -15,11 +15,29 @@ import os
 import threading
 import time
 import uuid
+import weakref
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Callable
 
 log = logging.getLogger("kikusub.server.batch")
+
+_ACTIVE_QUEUES: weakref.WeakSet[BatchQueueManager] = weakref.WeakSet()
+_ACTIVE_QUEUE_LOCK = threading.Lock()
+
+
+def stop_all_batch_queues() -> int:
+    """停掉进程内所有仍在运行的 `BatchQueueManager` 后台线程（测试 teardown 兜底）。"""
+    with _ACTIVE_QUEUE_LOCK:
+        queues = list(_ACTIVE_QUEUES)
+    stopped = 0
+    for q in queues:
+        try:
+            q.stop(timeout=1.0)
+            stopped += 1
+        except Exception:  # noqa: BLE001
+            log.warning("停止 BatchQueueManager 失败", exc_info=True)
+    return stopped
 
 VALID_STEPS = ("transcribe", "polish", "translate", "export")
 TERMINAL_STATUSES = frozenset({"done", "failed", "cancelled"})
@@ -190,6 +208,8 @@ class BatchQueueManager:
                 daemon=True,
             )
             self._worker.start()
+        with _ACTIVE_QUEUE_LOCK:
+            _ACTIVE_QUEUES.add(self)
 
     # ------------------------------------------------------------------ 公共查询与控制
     def snapshot(self) -> dict:
@@ -307,8 +327,11 @@ class BatchQueueManager:
             self._stopped = True
             self._cond.notify_all()
             worker = self._worker
-        if worker is not None and worker.is_alive():
+            self._worker = None
+        if worker is not None and worker.is_alive() and worker is not threading.current_thread():
             worker.join(timeout=timeout)
+        with _ACTIVE_QUEUE_LOCK:
+            _ACTIVE_QUEUES.discard(self)
 
     def _find_locked(self, item_id: str) -> BatchItem:
         for item in self._items:

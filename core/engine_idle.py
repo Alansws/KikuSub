@@ -28,8 +28,26 @@ import logging
 import os
 import threading
 import time
+import weakref
 
 log = logging.getLogger(__name__)
+
+_ACTIVE_RELEASERS: weakref.WeakSet[EngineIdleReleaser] = weakref.WeakSet()
+_ACTIVE_LOCK = threading.Lock()
+
+
+def stop_all_idle_releasers() -> int:
+    """停掉进程内所有仍在运行的 `EngineIdleReleaser` 后台线程（测试 teardown 兜底）。"""
+    with _ACTIVE_LOCK:
+        releasers = list(_ACTIVE_RELEASERS)
+    stopped = 0
+    for releaser in releasers:
+        try:
+            releaser.stop()
+            stopped += 1
+        except Exception:  # noqa: BLE001 - 清理兜底不该炸掉后续测试
+            log.warning("停止 EngineIdleReleaser 失败", exc_info=True)
+    return stopped
 
 DEFAULT_IDLE_SECONDS = 180.0
 DEFAULT_POLL_SECONDS = 5.0
@@ -254,6 +272,8 @@ class EngineIdleReleaser:
                 target=self._loop, name="kikusub-asr-idle", daemon=True
             )
             self._thread.start()
+        with _ACTIVE_LOCK:
+            _ACTIVE_RELEASERS.add(self)
 
     def _loop(self) -> None:
         while not self._stop.wait(self.poll_seconds):
@@ -264,10 +284,13 @@ class EngineIdleReleaser:
 
     def stop(self) -> None:
         self._stop.set()
-        thread = self._thread
-        if thread is not None:
+        with self._lock:
+            thread = self._thread
+            self._thread = None
+        if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=1.0)
-        self._thread = None
+        with _ACTIVE_LOCK:
+            _ACTIVE_RELEASERS.discard(self)
 
     def shutdown(self, reason: str = "") -> list[str]:
         """退出收尾：停掉巡检线程，并**无视租约**卸载全部引擎。
