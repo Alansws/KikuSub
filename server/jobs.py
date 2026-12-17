@@ -72,9 +72,7 @@ class JobManager(JobManagerBase):
         checkpoint_label: str | None = None,
         actor: str = "",
         scope_label: str = "",
-        reject_noisy: bool = False,
-        reject_weak: bool = False,
-        drop_noisy_cues: bool = False,
+        reject_noisy: bool = False, reject_weak: bool = False, drop_noisy_cues: bool = False, silent_finish: bool = False,
     ) -> JobRecord:
         from core import engines as engine_registry
 
@@ -84,12 +82,8 @@ class JobManager(JobManagerBase):
         if not eff_scope and session is not None and isinstance(getattr(session, "active_scope", None), dict):
             eff_scope = str(session.active_scope.get("label") or "").strip()
         job = self._launch(
-            "transcribe",
-            str(request.media_path.name),
-            session_id,
-            loop,
-            scope_label=eff_scope,
-            model=eng_label,
+            "transcribe", str(request.media_path.name), session_id, loop,
+            scope_label=eff_scope, model=eng_label, silent_finish=silent_finish,
         )
         self._spawn(
             self._run_transcribe,
@@ -114,8 +108,7 @@ class JobManager(JobManagerBase):
         apply: str = "replace",
         session_id: str = "",
         loop: asyncio.AbstractEventLoop | None = None,
-        actor: str = "",
-        scope_label: str = "",
+        actor: str = "", scope_label: str = "", silent_finish: bool = False,
     ) -> JobRecord:
         """一个 job 内顺序跑两个引擎：Pass A 主稿，Pass B 第二列只读。"""
         from core import engines as engine_registry
@@ -126,12 +119,8 @@ class JobManager(JobManagerBase):
         if not eff_scope and session is not None and isinstance(getattr(session, "active_scope", None), dict):
             eff_scope = str(session.active_scope.get("label") or "").strip()
         job = self._launch(
-            "dual",
-            f"{primary} → {secondary}",
-            session_id,
-            loop,
-            scope_label=eff_scope,
-            model=f"{primary} → {secondary}",
+            "dual", f"{primary} → {secondary}", session_id, loop,
+            scope_label=eff_scope, model=f"{primary} → {secondary}", silent_finish=silent_finish,
         )
         self._spawn(self._run_dual, job, primary_request, secondary_request, session, apply, actor)
         return job
@@ -152,7 +141,7 @@ class JobManager(JobManagerBase):
         from core import engines as engine_registry
 
         name = engine_registry.get(engine_key).label
-        job = self._launch("compare", f"{name} × {len(windows)} 条", session_id, loop)
+        job = self._launch("compare", f"{name} × {len(windows)} 条", session_id, loop, silent_finish=True)
         self._spawn(
             self._run_compare,
             job,

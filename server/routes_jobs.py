@@ -474,6 +474,12 @@ async def create_job(
             )
             secondary_request.alt_review = True
             secondary_request.alt_review_range = payload.apply == "replace_range"
+            is_partial_slice = (
+                payload.start is not None
+                or payload.end is not None
+                or payload.apply in {"replace_range", "dry_run"}
+                or bool(payload.audio_rescue)
+            )
             job = manager.start_dual(
                 primary_request,
                 secondary_request,
@@ -482,6 +488,7 @@ async def create_job(
                 session_id=session.id,
                 loop=loop,
                 actor=actor,
+                silent_finish=is_partial_slice,
             )
         elif payload.kind == "compare":
             from core import engines as engine_registry
@@ -551,6 +558,12 @@ async def create_job(
             transcribe_request.alt_review_range = bool(
                 transcribe_request.alt_review and payload.apply == "replace_range"
             )
+            is_partial_slice = (
+                payload.start is not None
+                or payload.end is not None
+                or payload.apply in {"replace_range", "dry_run"}
+                or bool(payload.audio_rescue)
+            )
             job = manager.start_transcribe(
                 transcribe_request,
                 session=session,
@@ -562,6 +575,7 @@ async def create_job(
                 reject_noisy=bool(payload.reject_noisy),
                 reject_weak=bool(payload.reject_weak),
                 drop_noisy_cues=bool(payload.drop_noisy_cues),
+                silent_finish=is_partial_slice,
             )
     except JobConflict as exc:
         raise ApiError("JOB_BUSY", message=str(exc)) from exc

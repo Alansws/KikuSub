@@ -277,3 +277,41 @@ def test_compare_keeps_engine_alive_after_batch(compare_client, tmp_path):
     _wait(client, created.json()["id"])
     idle = client.app.state.jobs.idle
     assert ("qwen", "touch") in idle.released, idle.released
+
+
+def test_silent_finish_flag_on_partial_and_compare_jobs(compare_client, tmp_path):
+    factory, _captured = compare_client
+    client, _engine = factory()
+    media_id = _import_media(client, tmp_path)
+
+    cmp_resp = client.post(
+        "/api/jobs",
+        headers=AUTH,
+        json={
+            "media_id": media_id,
+            "kind": "compare",
+            "engine": "qwen",
+            "ranges": [{"start": 0.0, "end": 1.0}],
+        },
+    )
+    assert cmp_resp.status_code == 201, cmp_resp.text
+    assert cmp_resp.json()["silent_finish"] is True
+    _wait(client, cmp_resp.json()["id"])
+
+    for payload in [
+        {"media_id": media_id, "engine": "qwen", "start": 10.0, "end": 12.0, "apply": "replace_range"},
+        {"media_id": media_id, "engine": "qwen", "start": 10.0, "end": 12.0, "apply": "dry_run"},
+    ]:
+        r = client.post("/api/jobs", headers=AUTH, json=payload)
+        assert r.status_code == 201, r.text
+        assert r.json()["silent_finish"] is True
+        _wait(client, r.json()["id"])
+
+    full_resp = client.post(
+        "/api/jobs",
+        headers=AUTH,
+        json={"media_id": media_id, "engine": "qwen", "apply": "replace"},
+    )
+    assert full_resp.status_code == 201, full_resp.text
+    assert full_resp.json()["silent_finish"] is False
+    _wait(client, full_resp.json()["id"])

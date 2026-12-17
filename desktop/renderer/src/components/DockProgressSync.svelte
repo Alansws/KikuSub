@@ -41,6 +41,7 @@
   /** 谁持有 Dock（全工作流任务来源）。终态必须按来源判定，不能一律读 `exporter.result`。 */
   let holdingSource: DockSource | '' = '';
   let holdingId = '';
+  let holdingSilent = false;
   let finishedFor = '';
 
   /** 全工作流统一选择器：优先级 1–8 见 `lib/dockTask.ts`。 */
@@ -98,15 +99,19 @@
       holding = false;
       holdingSource = '';
       holdingId = '';
+      holdingSilent = false;
       lastSignature = '';
     }
     if (!holding) {
       holding = true;
       holdingSource = task.source;
       holdingId = task.id;
+      holdingSilent = Boolean(task.silentFinish);
       if (task.source === 'export') finishedFor = '';
       lastSignature = '';
       window.kikusub.dockBegin?.({ basePngDataUrl: basePng() });
+    } else if (task.silentFinish) {
+      holdingSilent = true;
     }
     const payload = dockBadgePayload(
       { percentFloat: task.percentFloat } as ExportTelemetry,
@@ -211,16 +216,21 @@
       kind,
     });
     // 去重只压通知/弹跳：图标与休眠锁**必须**复位，否则 Dock 永远停在最后一张进度图。
-    let silent = false;
+    let silent =
+      holdingSilent ||
+      source === 'compare' ||
+      Boolean(source === 'external' && workspaceSync.activeJob?.silent_finish) ||
+      Boolean(app.job?.silent_finish);
     if (source === 'export' && info.status === 'done') {
       const resultPath = exporter.result?.path || '';
       const duplicate = finishedFor === resultPath;
       finishedFor = resultPath;
-      silent = duplicate;
+      silent = silent || duplicate;
     }
     holding = false;
     holdingSource = '';
     holdingId = '';
+    holdingSilent = false;
     lastSignature = '';
     window.kikusub.dockFinish?.({
       status: info.status,

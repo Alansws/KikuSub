@@ -22,7 +22,22 @@ def test_project_json(server, tmp_path, capsys):
         ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
         ("GET", "/api/config"): lambda h, b: (
             200,
-            {"version": "9.9.9", "output_dir": str(tmp_path), "export_dir": str(tmp_path)},
+            {
+                "version": "9.9.9",
+                "output_dir": str(tmp_path),
+                "export_dir": str(tmp_path),
+                "engines": [
+                    {
+                        "key": "qwen",
+                        "label": "Qwen3-ASR",
+                        "languages": ["ja"],
+                        "enabled": True,
+                        "installed": True,
+                        "reviewable": True,
+                        "description": "extra-ignored",
+                    }
+                ],
+            },
         ),
         ("GET", "/api/session"): lambda h, b: (
             200,
@@ -45,6 +60,16 @@ def test_project_json(server, tmp_path, capsys):
     assert out["cues"]["digest"] == "d" * 64
     assert out["app"]["version"] == "9.9.9"
     assert out["proposals"][0]["kind"] == "polish"
+    assert out["engines"] == [
+        {
+            "key": "qwen",
+            "label": "Qwen3-ASR",
+            "languages": ["ja"],
+            "enabled": True,
+            "installed": True,
+            "reviewable": True,
+        }
+    ]
 
 
 def test_connect_rejects_dead_pid(tmp_path, capsys, monkeypatch):

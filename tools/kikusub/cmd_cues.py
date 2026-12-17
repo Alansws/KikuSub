@@ -50,6 +50,18 @@ def cmd_project(client: Client, args) -> dict:
     proposals = client.get("/api/proposals/status")
     media = session.get("media") or {}
     source = session.get("review_source") or {}
+    engines = [
+        {
+            "key": item.get("key"),
+            "label": item.get("label"),
+            "languages": list(item.get("languages") or ()),
+            "enabled": bool(item.get("enabled")),
+            "installed": bool(item.get("installed")),
+            "reviewable": bool(item.get("reviewable")),
+        }
+        for item in (config.get("engines") or [])
+        if isinstance(item, dict) and item.get("key")
+    ]
     payload = {
         "app": {
             "version": config.get("version"),
@@ -72,6 +84,7 @@ def cmd_project(client: Client, args) -> dict:
         "workspace_revision": session.get("workspace_revision", 0),
         "active_scope": session.get("active_scope"),
         "proposals": proposals.get("items") or [],
+        "engines": engines,
         "output_dir": config.get("output_dir"),
         "export_dir": config.get("export_dir"),
     }

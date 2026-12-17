@@ -282,3 +282,33 @@ test('终态通知标题：全部 11 类任务非空且准确', () => {
   assert.equal(dockCompletionMessage('external', 'done', { kind: 'transcribe' }).title, '转写完成');
   assert.equal(dockCompletionMessage('external', 'error', { kind: 'export' }).title, '成片导出失败');
 });
+
+test('silentFinish 透传：局部任务 / compare 为 true，整片转写为 false', () => {
+  const partialJob = selectActiveDockTask(
+    baseInputs({
+      job: activeJob({ id: 'job-p', kind: 'transcribe', silent_finish: true }),
+    }),
+  );
+  assert.equal(partialJob?.silentFinish, true);
+
+  const partialExternal = selectActiveDockTask(
+    baseInputs({
+      activeJob: activeJob({ id: 'cli-p', kind: 'transcribe', silent_finish: true }),
+    }),
+  );
+  assert.equal(partialExternal?.silentFinish, true);
+
+  const compare = selectActiveDockTask(
+    baseInputs({
+      secondOpinion: { status: 'running', ratio: 0.5, etaS: 4 },
+    }),
+  );
+  assert.equal(compare?.silentFinish, true);
+
+  const fullJob = selectActiveDockTask(
+    baseInputs({
+      job: activeJob({ id: 'job-f', kind: 'transcribe', silent_finish: false }),
+    }),
+  );
+  assert.equal(fullJob?.silentFinish, false);
+});

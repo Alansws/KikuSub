@@ -38,7 +38,11 @@ def build_parser(
     open_p.set_defaults(func=cmds["cmd_open"])
 
     transcribe_p = sub.add_parser("transcribe", parents=[child], help="发起整片/区间/双引擎/人声分离转写")
-    transcribe_p.add_argument("--engine", default="", help="主引擎 key（如 qwen / whisper / firered / parakeet）")
+    transcribe_p.add_argument(
+        "--engine",
+        default="",
+        help="主引擎 key（日语: qwen/whisper；中文: firered；多语: parakeet；详见 kikusub project --json 的 engines）",
+    )
     transcribe_p.add_argument("--dual", default="", help="副引擎 key（如 whisper / qwen，开启双引擎顺序协同）")
     transcribe_p.add_argument("--preset", default="", help="调参预设名（自动读取绑定引擎与参数）")
     transcribe_p.add_argument(
@@ -188,7 +192,11 @@ def build_parser(
 
     listen = sub.add_parser("listen", parents=[child], help="用另一个引擎只读重听一句")
     listen.add_argument("index", type=int)
-    listen.add_argument("--engine", default="", help="引擎 key（默认挑一个与主稿不同的可复核引擎）")
+    listen.add_argument(
+        "--engine",
+        default="",
+        help="引擎 key（默认挑一个与主稿不同的可复核引擎；详见 kikusub project --json 的 engines）",
+    )
     listen.add_argument("--separate", action="store_true", help="先分离人声，只听分离轨")
     listen.add_argument("--timeout", type=float, default=job_timeout, help="等待秒数")
     listen.set_defaults(func=cmds["cmd_listen"])
@@ -196,7 +204,11 @@ def build_parser(
     retry = sub.add_parser("retry", parents=[child], help="任意区间可调参试探/写回重识")
     retry.add_argument("--from", dest="start", type=parse_timecode, required=True, help="区间起始时间（秒或 MM:SS）")
     retry.add_argument("--to", dest="end", type=parse_timecode, required=True, help="区间结束时间（秒或 MM:SS）")
-    retry.add_argument("--engine", default="", help="引擎 key（如 whisper / qwen；默认沿用当前主稿引擎）")
+    retry.add_argument(
+        "--engine",
+        default="",
+        help="引擎 key（日语: qwen/whisper；中文: firered；默认沿用当前主稿引擎，详见 kikusub project --json 的 engines）",
+    )
     retry.add_argument("--vad", choices=["whisperseg", "silero"], default="", help="VAD 切分器")
     retry.add_argument("--threshold", type=float, default=None, help="VAD 判定阈值（如 0.15 / 0.05）")
     retry.add_argument(

@@ -202,12 +202,15 @@
     overflow-x: hidden;
     background: var(--canvas);
     padding: var(--sp-4) var(--sp-6) var(--sp-8);
-    display: grid;
-    grid-template-columns: minmax(0, 720px);
-    justify-content: center;
-    align-content: start;
+    display: block;
+    overscroll-behavior-y: contain;
+    contain: layout paint;
+    transform: translateZ(0);
   }
   .set-content {
+    width: 100%;
+    max-width: 720px;
+    margin: 0 auto;
     min-width: 0;
     display: flex;
     flex-direction: column;

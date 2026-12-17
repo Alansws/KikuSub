@@ -30,6 +30,7 @@ export interface DockTaskSnapshot {
   etaS: number | null;
   paused: boolean;
   stage?: string;
+  silentFinish?: boolean;
 }
 
 export interface DockExporterInput {
@@ -50,6 +51,7 @@ export interface DockJobInput {
   eta_s?: number | null;
   stage?: string;
   paused?: boolean;
+  silent_finish?: boolean;
 }
 
 export interface DockAiInput {
@@ -95,6 +97,7 @@ export interface DockActiveTelemetryInput {
   percent: number;
   eta_s?: number | null;
   stage?: string;
+  silent_finish?: boolean;
 }
 
 export interface DockTaskInputs {
@@ -266,6 +269,7 @@ export function selectActiveDockTask(inputs: DockTaskInputs): DockTaskSnapshot |
       etaS: normalizeEta(eta),
       paused: job.status === 'paused' || Boolean(job.paused),
       stage: job.stage || live?.stage || '',
+      silentFinish: Boolean(job.silent_finish ?? live?.silent_finish),
     };
   }
 
@@ -305,6 +309,7 @@ export function selectActiveDockTask(inputs: DockTaskInputs): DockTaskSnapshot |
       etaS: normalizeEta(secondOpinion.etaS),
       paused: false,
       stage: secondOpinion.stage || '',
+      silentFinish: true,
     };
   }
 
@@ -341,6 +346,7 @@ export function selectActiveDockTask(inputs: DockTaskInputs): DockTaskSnapshot |
       etaS: normalizeEta(activeJob.eta_s),
       paused: activeJob.status === 'paused',
       stage: activeJob.stage || '',
+      silentFinish: Boolean(activeJob.silent_finish),
     };
   }
 

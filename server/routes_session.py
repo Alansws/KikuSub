@@ -144,6 +144,7 @@ def workspace_status(
             "model": snap.get("model", ""),
             "context_length": snap.get("context_length"),
             "cancelable": bool(snap.get("cancelable", True)),
+            "silent_finish": bool(snap.get("silent_finish", False)),
         }
     local_batch = active_local_batch(request.app)
     if active_job is None and local_batch is not None:

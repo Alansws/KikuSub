@@ -21,6 +21,7 @@ export interface JobSnapshot {
   eta_s?: number | null;
   progress_pct?: number;
   elapsed_s?: number;
+  silent_finish?: boolean;
   result: Record<string, any> | null;
 }
 
@@ -168,6 +169,7 @@ export interface ActiveJobTelemetry {
   model?: string;
   context_length?: number | null;
   cancelable?: boolean;
+  silent_finish?: boolean;
 }
 
 export interface ActiveLocalBatchTelemetry extends ActiveJobTelemetry {

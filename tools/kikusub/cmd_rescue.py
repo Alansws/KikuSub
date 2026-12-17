@@ -393,7 +393,7 @@ def register_rescue_parser(
     rescue_p.add_argument(
         "--engine",
         default="",
-        help="引擎 key（如 whisper / qwen；默认沿用当前主稿引擎）",
+        help="引擎 key（日语: qwen/whisper；中文: firered；默认沿用当前主稿引擎，详见 kikusub project --json 的 engines）",
     )
     rescue_p.add_argument(
         "--adopt",

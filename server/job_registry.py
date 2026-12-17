@@ -59,6 +59,7 @@ class JobRecord:
     rate_label: str = ""
     # 编码中暂停（E7）：令牌上是 SIGSTOP 闸门，这里只记状态给快照 / 界面用。
     paused: bool = False
+    silent_finish: bool = False
     session_id: str = ""
     _seg_key: str = field(default="", repr=False)
     _seg_samples: deque = field(default_factory=lambda: deque(maxlen=10), repr=False)
@@ -102,6 +103,7 @@ class JobRecord:
                 and self.status in {"queued", "running", "paused"}
             ),
             "paused": bool(self.paused),
+            "silent_finish": bool(self.silent_finish),
             "result": self.result,
         }
 
@@ -149,6 +151,7 @@ class JobManagerBase:
         *,
         scope_label: str = "",
         model: str = "",
+        silent_finish: bool = False,
     ) -> JobRecord:
         # 先释放 TTS 再占单槽：即使后面 JobBusy 失败，提前卸载也不会有副作用。
         if self._on_heavy_job is not None and kind in {
@@ -174,6 +177,7 @@ class JobManagerBase:
             loop=loop,
             scope_label=scope_label,
             model=model,
+            silent_finish=bool(silent_finish),
             session_id=session_id,
         )
         with self._lock:

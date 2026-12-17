@@ -246,13 +246,14 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    contain: layout style;
     border-radius: var(--rad-sheet);
     border: 1px solid var(--line);
     background: var(--canvas);
     box-shadow:
       0 24px 64px rgba(0, 0, 0, 0.28),
       0 4px 16px rgba(0, 0, 0, 0.12);
-    animation: prefWinIn 160ms var(--ease) both;
+    animation: prefWinIn 160ms var(--ease);
     -webkit-app-region: no-drag;
   }
   .pref-window.dragging,
@@ -278,9 +279,7 @@
     align-items: center;
     justify-content: space-between;
     padding: 0 var(--sp-3) 0 var(--sp-4);
-    background: var(--bg-toolbar);
-    backdrop-filter: saturate(180%) blur(20px);
-    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    background: var(--canvas);
     border-bottom: 0.5px solid var(--line);
     cursor: grab;
     touch-action: none;
@@ -323,6 +322,8 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    isolation: isolate;
+    contain: layout paint;
   }
 
   .pref-foot {
