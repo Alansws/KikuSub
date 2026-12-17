@@ -198,6 +198,12 @@ declare global {
       };
       pickDirectory(payload: { title?: string; defaultPath?: string }): Promise<string | null>;
       writeClipboard(text: string): Promise<boolean>;
+      capturePage?(): Promise<{
+        ok: boolean;
+        pngBase64?: string;
+        size?: { width: number; height: number };
+        error?: string;
+      }>;
       clearMainLog(): Promise<{ removed: number; freed: number }>;
       revealInFinder(target: string): Promise<void>;
       openPath(target: string): Promise<string>;

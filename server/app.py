@@ -68,6 +68,7 @@ from .routes_tts import router as tts_router
 from .security import require_token
 from .sessions import SessionStore
 from .ws_workspace import WorkspaceEventHub, router as ws_workspace_router
+from .routes_ui_bridge import UiBridge, router as ui_bridge_router
 from . import warmup as warmup_mod
 
 log = logging.getLogger("kikusub.server")
@@ -224,6 +225,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     app.state.device = "unknown"
     app.state.media = MediaStore(output_dir=config.output_dir)
     app.state.ws_hub = WorkspaceEventHub()
+    app.state.ui_bridge = UiBridge(app.state.ws_hub)
     app.state.sessions = SessionStore(on_workspace_event=app.state.ws_hub.publish)
     app.state.presets = PresetStore()
     # TTS 的引擎是懒加载的：这里只建管理器，不 import torch、不占显存。
@@ -499,6 +501,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     app.include_router(alt_review_router)
     app.include_router(translations_router)
     app.include_router(ws_workspace_router)
+    app.include_router(ui_bridge_router)
     # 本机 TTS 的音频流走 /media/tts/*（?token= 鉴权），必须在 media 路由之后也不冲突
     app.include_router(tts_router)
 

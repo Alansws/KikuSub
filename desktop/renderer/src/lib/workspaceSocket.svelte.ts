@@ -12,6 +12,7 @@ export type WorkspaceEventType =
   | 'proposals_changed'
   | 'job_progress'
   | 'batch_changed'
+  | 'ui_command'
   | 'connected'
   | 'ping';
 
@@ -35,6 +36,7 @@ export const workspaceSocket = $state({
 });
 
 const listeners = new Set<EventHandler>();
+let uiCommandHandler: EventHandler | null = null;
 let socket: WebSocket | null = null;
 let reconnectTimer: number | undefined;
 let backoffMs = INITIAL_BACKOFF_MS;
@@ -80,6 +82,14 @@ function connect(): void {
       try {
         const ev = JSON.parse(msg.data) as WorkspaceEvent;
         if (!ev || ev.type === 'ping') return;
+        if (ev.type === 'ui_command') {
+          try {
+            uiCommandHandler?.(ev);
+          } catch {
+            /* UI 指令处理异常不影响其他事件 */
+          }
+          return;
+        }
         for (const fn of listeners) {
           try {
             fn(ev);
@@ -107,6 +117,13 @@ function connect(): void {
     workspaceSocket.connecting = false;
     scheduleReconnect();
   }
+}
+
+export function setUiCommandHandler(handler: EventHandler | null): () => void {
+  uiCommandHandler = handler;
+  return () => {
+    if (uiCommandHandler === handler) uiCommandHandler = null;
+  };
 }
 
 export function onWorkspaceEvent(handler: EventHandler): () => void {

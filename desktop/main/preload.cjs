@@ -84,6 +84,8 @@ contextBridge.exposeInMainWorld('kikusub', {
 
   // 剪贴板：file:// 页面里 navigator.clipboard 不一定可用，走主进程更稳
   writeClipboard: (text) => ipcRenderer.invoke('clipboard:write', text),
+  // 原生渲染层截屏（无需 macOS 屏幕录制权限）
+  capturePage: () => ipcRenderer.invoke('ui:capture-page'),
   // 设置页「清空全部日志」：sidecar 清 kikusub.log，主进程清 main.log
   clearMainLog: () => ipcRenderer.invoke('logs:clear-main'),
 

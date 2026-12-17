@@ -99,6 +99,8 @@
   } from './lib/chapters.svelte';
   import { startProposalWatcher } from './lib/externalProposals.svelte';
   import { startWorkspaceSync, resetWorkspaceSync } from './lib/workspaceSync.svelte';
+  import { setUiCommandHandler } from './lib/workspaceSocket.svelte';
+  import { handleUiCommand } from './lib/uiAutopilot.svelte';
   import { applyDevSeed } from './lib/devSeed';
   import { arbitration, closeArbitrationDialog } from './lib/arbitration.svelte';
   import { copySelectedCue, pasteCueAtPlayhead } from './lib/cueClipboard.svelte';
@@ -311,12 +313,16 @@
       resetWorkspaceSync();
     });
     const offFile = window.kikusub.onFileOpened((path) => openMedia(path));
+    const offUiCommand = setUiCommandHandler((ev) => {
+      void handleUiCommand(ev);
+    });
 
     return () => {
       alive = false;
       offReady();
       offDown();
       offFile();
+      offUiCommand();
     };
   });
 
