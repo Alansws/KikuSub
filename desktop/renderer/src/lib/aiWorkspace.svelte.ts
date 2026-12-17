@@ -53,7 +53,11 @@ import {
   setTrackMode,
   toast,
 } from './store.svelte';
-import { promptSelectedId, type PromptCategory } from './promptStore.svelte';
+import {
+  promptSelectedId,
+  readProjectBackground,
+  type PromptCategory,
+} from './promptStore.svelte';
 
 export type AiMode = 'single' | 'dual';
 
@@ -959,6 +963,7 @@ export async function copyAiPrompt() {
       rangeFrom: scoped ? span.from : undefined,
       rangeTo: scoped ? span.to : undefined,
       styleProfile: ai.kind === 'translate' ? currentStyleProfile() : '',
+      background: readProjectBackground(app.mediaPath),
     });
     if (window.kikusub?.writeClipboard) {
       await window.kikusub.writeClipboard(res.prompt);
@@ -996,11 +1001,12 @@ export async function copyPromptTemplateForCategory(id: string, category: Prompt
     return false;
   }
   try {
+    const background = readProjectBackground(app.mediaPath);
     // 断句重排走自己的接口：它的提示词不是 1:1 提案，混用会把润色模板发出去。
     const res =
       category === 'reshape_single' || category === 'reshape_dual'
-        ? await api.getReshapePrompt(mode, 1, null, id)
-        : await api.getAiPrompt(kind, ai.lang, id, { mode });
+        ? await api.getReshapePrompt(mode, 1, null, id, background)
+        : await api.getAiPrompt(kind, ai.lang, id, { mode, background });
     if (window.kikusub?.writeClipboard) {
       await window.kikusub.writeClipboard(res.prompt);
     } else if (navigator.clipboard) {

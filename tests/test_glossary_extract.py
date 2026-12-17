@@ -82,8 +82,10 @@ def test_extract_entities_via_api_chunks_and_merges():
     ]
     calls = []
 
-    def fake_chat_json(cfg, messages, **kwargs):
-        calls.append(messages)
+    def fake_chat_json(cfg, system, user, *, temperature=0.2, cancel=None, **kw):
+        assert isinstance(system, str) and system
+        assert isinstance(user, str) and user
+        calls.append((system, user))
         if len(calls) == 1:
             return {"entities": [{"canonical": "雪野", "reading": "yukino", "target": "雪野", "aliases": ["雪乃"]}]}
         return {"entities": [{"canonical": "雪野", "aliases": ["由乃"], "note": "老师"}, {"canonical": "孝雄", "target": "孝雄"}]}

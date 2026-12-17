@@ -75,14 +75,6 @@ class AiTestRequest(BaseModel):
     model: str = ""
 
 
-
-
-
-
-
-
-
-
 class RelayExportRequest(BaseModel):
     kind: str = "translate"
     lang: str = ""
@@ -694,6 +686,7 @@ def get_manual_prompt(
     range_to: int | None = None,
     indices: str = "",
     style_profile: str = "",
+    background: str = "",
     session: Session = Depends(get_session),
 ) -> dict:
     """「一键复制提示词」：把当前字幕整成 SRT 塞进所选模板，供用户粘到任意聊天窗。
@@ -761,6 +754,7 @@ def get_manual_prompt(
             template_id=template_id or None,
             category=prompt_store.CATEGORY_TRANSLATE,
             range_text=hint,
+            background=background,
             settings_path=settings_path(request),
         )
         if template is None:
@@ -822,6 +816,7 @@ def get_manual_prompt(
             srt_a=srt_a,
             srt_b=srt_b,
             range_text=range_text,
+            background=background,
             settings_path=settings_path(request),
         )
         if template is None:
@@ -858,6 +853,7 @@ def get_manual_prompt(
         template_id=template_id or None,
         category=prompt_store.CATEGORY_TRANSLATE,
         range_text=range_note,
+        background=background,
         settings_path=settings_path(request),
     )
     if template is None:

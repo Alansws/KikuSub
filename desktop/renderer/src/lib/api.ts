@@ -1017,7 +1017,6 @@ export const api = {
       rate_tag: string;
     }>('/api/export/estimate', { method: 'POST', body: JSON.stringify(body) }),
 
-
   localVisionOcr: (body: LocalVisionOcrRequest, signal?: AbortSignal) =>
     req<LocalVisionOcrResponse>('/api/ai/local-vision/ocr', {
       method: 'POST',
@@ -1041,6 +1040,8 @@ export const api = {
       indices?: number[];
       /** 翻译风格校准分组（空串 = 不注入）。 */
       styleProfile?: string;
+      /** 本片背景设定（可选，注入 {{BACKGROUND}}）。 */
+      background?: string;
     } = {},
   ) => {
     const q = new URLSearchParams({ kind, lang });
@@ -1052,6 +1053,7 @@ export const api = {
     if (opts.rangeTo !== undefined) q.set('range_to', String(opts.rangeTo));
     if (opts.indices?.length) q.set('indices', opts.indices.join(','));
     if (opts.styleProfile) q.set('style_profile', opts.styleProfile);
+    if (opts.background?.trim()) q.set('background', opts.background.trim());
     return req<{
       prompt: string;
       count: number;
@@ -1077,14 +1079,12 @@ export const api = {
     }>(`/api/ai/prompt?${q}`);
   },
 
-
   /** 删除磁盘上的提案文件（「丢弃」用；只清界面不算丢弃） */
   deleteAiProposal: (kind: 'polish' | 'translate' = 'polish', lang = '') => {
     const q = new URLSearchParams({ kind });
     if (lang) q.set('lang', lang);
     return req<{ removed: boolean; path: string }>(`/api/ai/proposal?${q}`, { method: 'DELETE' });
   },
-
 
   /** 补译回复解析：只解析，不落盘、不改字幕；按序号落位、条数严格 1:1。 */
   gapFromSrt: (body: { indices: number[]; text: string; digest?: string }) =>

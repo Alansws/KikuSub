@@ -626,8 +626,8 @@
     gap: var(--sp-1);
     padding: var(--sp-1) var(--sp-2);
     border: 1px solid var(--line);
-    border-radius: var(--rad-ctrl);
-    background: var(--bg-field);
+    border-radius: var(--rad-control);
+    background: var(--input-bg);
     color: var(--ink-2);
   }
   .glv-search input {
@@ -710,8 +710,8 @@
   .glv-editor-grid input {
     width: 100%;
     border: 1px solid var(--line);
-    border-radius: var(--rad-ctrl);
-    background: var(--bg-field);
+    border-radius: var(--rad-control);
+    background: var(--input-bg);
     color: var(--ink);
     padding: var(--sp-2);
     font-size: var(--fs-sm);
@@ -754,7 +754,7 @@
     gap: var(--sp-2);
     padding: var(--sp-2);
     border: 1px solid var(--line-2);
-    border-radius: var(--rad-ctrl);
+    border-radius: var(--rad-control);
   }
   .glv-cand-main {
     display: flex;
@@ -806,7 +806,7 @@
     border-bottom: none;
   }
   .glv-th {
-    background: var(--bg-subtle);
+    background: var(--well);
     color: var(--ink-3);
     font-size: var(--fs-label);
     font-weight: 600;

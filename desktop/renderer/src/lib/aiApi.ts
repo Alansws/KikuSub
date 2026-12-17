@@ -178,6 +178,7 @@ getReshapePrompt: (
   from = 1,
   to: number | null = null,
   templateId = '',
+  background = '',
 ) => {
   const query = new URLSearchParams({
     mode,
@@ -185,6 +186,7 @@ getReshapePrompt: (
   });
   if (to !== null) query.set('to_index', String(to));
   if (templateId) query.set('template_id', templateId);
+  if (background.trim()) query.set('background', background.trim());
   return req<ReshapePromptPayload>(`/api/ai/reshape/prompt?${query.toString()}`);
 },
 

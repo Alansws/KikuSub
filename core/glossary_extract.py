@@ -352,10 +352,8 @@ def extract_entities_via_api(
         )
         result = ai_client.chat_json(
             cfg,
-            [
-                {"role": "system", "content": _SYSTEM_PROMPT},
-                {"role": "user", "content": user_msg},
-            ],
+            _SYSTEM_PROMPT,
+            user_msg,
             temperature=0.1,
             cancel=cancel,
         )

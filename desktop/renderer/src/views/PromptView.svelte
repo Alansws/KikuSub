@@ -450,7 +450,7 @@
     width: 100%;
     padding: var(--sp-2);
     border: none;
-    border-radius: var(--rad-ctrl);
+    border-radius: var(--rad-control);
     background: transparent;
     color: var(--ink-2);
     font-size: var(--fs-sm);
@@ -458,7 +458,7 @@
     text-align: left;
   }
   .ph-nav-item:hover {
-    background: var(--bg-hover);
+    background: var(--fill);
     color: var(--ink);
   }
   .ph-nav-item.active {
@@ -518,8 +518,8 @@
   .ph-editor-textarea {
     width: 100%;
     border: 1px solid var(--line);
-    border-radius: var(--rad-ctrl);
-    background: var(--bg-field);
+    border-radius: var(--rad-control);
+    background: var(--input-bg);
     color: var(--ink);
     padding: var(--sp-2);
     font-size: var(--fs-sm);
@@ -536,7 +536,7 @@
   }
   .ph-active-title {
     margin: var(--sp-1) 0 0;
-    font-size: var(--fs-title);
+    font-size: var(--fs-heading);
     display: flex;
     align-items: center;
     gap: var(--sp-2);
@@ -583,8 +583,8 @@
   .ph-preview {
     margin: 0;
     padding: var(--sp-3);
-    border-radius: var(--rad-ctrl);
-    background: var(--bg-subtle);
+    border-radius: var(--rad-control);
+    background: var(--well);
     color: var(--ink-2);
     font-family: var(--font-mono);
     font-size: var(--fs-label);

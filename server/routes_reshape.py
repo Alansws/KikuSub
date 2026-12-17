@@ -128,6 +128,7 @@ def get_reshape_prompt(
     from_index: int = 1,
     to_index: int | None = None,
     template_id: str = "",
+    background: str = "",
     session: Session = Depends(get_session),
 ) -> dict:
     """整份重写提示词：不要求 1:1，条数与时间码都可以变，所以只给 A（+B 参考）。"""
@@ -165,6 +166,7 @@ def get_reshape_prompt(
         srt_a=srt_a,
         srt_b=srt_b,
         range_text=range_text,
+        background=background,
         settings_path=settings_path(request),
     )
     if template is None:
