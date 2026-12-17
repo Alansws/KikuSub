@@ -219,3 +219,110 @@ def test_batch_routes_rest_api(tmp_path: Path) -> None:
         r_del = client.delete(f"/api/batch/{added[0]['id']}", headers=headers)
         assert r_del.status_code == 200
         assert r_del.json()["snapshot"]["counts"]["total"] == 1
+
+
+def test_default_step_runner_polish_translate_and_export(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("KIKUSUB_AI_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    from types import SimpleNamespace
+    from core import ai_proposal as proposals
+    from core.subtitles import SubtitleCue
+    from server.batch_queue import BatchItem, VALID_STEPS
+    from server.sessions import Session
+
+    assert "reshape" not in VALID_STEPS
+
+    media_file = tmp_path / "ep01.mp4"
+    media_file.write_bytes(b"fake")
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text(
+        json.dumps(
+            {
+                "ai_base_url": "http://127.0.0.1:1234/v1",
+                "ai_model": "local-model",
+                "export_dir": str(tmp_path / "exports"),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    session = Session(id="s_test", media_id="m_test")
+    session.replace_review([SubtitleCue(start=0.0, end=1.5, text="こんにちは", id="c1")], label="init")
+
+    class FakeMedia:
+        def probe(self, path: Path):
+            return SimpleNamespace(id="m_test", path=str(path))
+
+    class FakeSessions:
+        def get(self, sid: str):
+            return session if sid == session.id else None
+
+        def open_or_create(self, info, actor: str = ""):
+            return session
+
+    class FakeJobs:
+        def get(self, jid: str):
+            return SimpleNamespace(id=jid, status="done", error="")
+
+        def start_ai_polish(self, *, session, config, out_path: Path, **kwargs):
+            prop = proposals.build_proposal(
+                kind="polish",
+                src_lang="ja",
+                texts=[c.text for c in session.review_cues],
+                items=[{"i": 1, "before": "こんにちは", "after": "こんにちは！"}],
+            )
+            out_path.write_text(proposals.dump_proposal(prop), encoding="utf-8")
+            return SimpleNamespace(id="j_polish", snapshot=lambda: {"status": "done", "error": ""})
+
+        def start_ai_translate(self, *, session, config, dst_lang: str, out_path: Path, **kwargs):
+            prop = proposals.build_proposal(
+                kind="translate",
+                src_lang="ja",
+                dst_lang=dst_lang,
+                texts=[c.text for c in session.review_cues],
+                items=[{"i": 1, "before": "こんにちは！", "after": "你好！"}],
+            )
+            out_path.write_text(proposals.dump_proposal(prop), encoding="utf-8")
+            return SimpleNamespace(id="j_trans", snapshot=lambda: {"status": "done", "error": ""})
+
+    mgr = BatchQueueManager(
+        state_path=tmp_path / "batch_queue.json",
+        output_dir=tmp_path / "out",
+        settings_path=settings_file,
+        media=FakeMedia(),
+        sessions=FakeSessions(),
+        jobs=FakeJobs(),
+    )
+    try:
+        item = BatchItem(
+            id="b1",
+            media_path=str(media_file),
+            title="ep01",
+            steps=["polish", "translate", "export"],
+            session_id=session.id,
+            target_lang="zh-CN",
+            export_format="srt",
+        )
+        res_p = mgr._default_step_runner(item, "polish")
+        assert res_p == {"session_id": "s_test"}
+        assert session.review_cues[0].text == "こんにちは！"
+
+        res_t = mgr._default_step_runner(item, "translate")
+        assert res_t == {"session_id": "s_test"}
+        assert session.translations["zh-CN"].texts == ["你好！"]
+
+        res_e = mgr._default_step_runner(item, "export")
+        assert res_e is not None and Path(res_e["output_path"]).exists()
+        assert "こんにちは！" in Path(res_e["output_path"]).read_text(encoding="utf-8")
+
+        # 远程 URL 缺少 API Key 时给出清晰中文提示
+        settings_file.write_text(
+            json.dumps({"ai_base_url": "https://api.openai.com/v1", "ai_model": "gpt-4o"}),
+            encoding="utf-8",
+        )
+        with pytest.raises(RuntimeError, match="未配置有效的 AI API Key"):
+            mgr._default_step_runner(item, "polish")
+    finally:
+        mgr.stop()

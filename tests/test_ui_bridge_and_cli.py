@@ -195,3 +195,19 @@ def test_cli_ui_subcommands_and_screenshot_output(tmp_path):
     assert calls[2][2]["params"] == {"name": "review.select_cue", "args": {"index": 2}}
     assert calls[3][2]["params"] == {"allow_sensitive": True}
     assert calls[4] == ("GET", "/api/ui/capabilities", None)
+
+
+def test_pid_alive_treats_permission_error_as_alive(monkeypatch) -> None:
+    from tools.kikusub.cli_common import _pid_alive
+
+    def _raise_perm(_pid: int, _sig: int) -> None:
+        raise PermissionError(1, "Operation not permitted")
+
+    def _raise_lookup(_pid: int, _sig: int) -> None:
+        raise ProcessLookupError(3, "No such process")
+
+    monkeypatch.setattr("os.kill", _raise_perm)
+    assert _pid_alive(12345) is True
+
+    monkeypatch.setattr("os.kill", _raise_lookup)
+    assert _pid_alive(12345) is False
