@@ -912,7 +912,7 @@ def list_models(base_url: str, api_key: str = "", provider: str = "") -> dict:
         except urllib.error.URLError as exc:
             last_err = AiError(f"连不上模型服务：{getattr(exc, 'reason', exc)}", retryable=True, kind="network")
             break
-        except TimeoutError as exc:
+        except TimeoutError:
             last_err = AiError("拉取模型列表超时（5s）", retryable=True, kind="timeout")
             break
         except OSError as exc:
