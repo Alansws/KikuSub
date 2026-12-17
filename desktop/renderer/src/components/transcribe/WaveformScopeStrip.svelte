@@ -284,7 +284,7 @@
     position: relative;
     height: 54px;
     border-radius: var(--rad-seg);
-    background: var(--well);
+    background: var(--canvas);
     box-shadow: inset 0 0 0 0.5px var(--line-2);
     overflow: hidden;
     user-select: none;

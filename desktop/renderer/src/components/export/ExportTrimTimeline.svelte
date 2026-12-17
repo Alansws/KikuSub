@@ -311,7 +311,7 @@
     const sepStrong = resolveToken('--line-strong', 'rgba(128,128,128,0.45)');
     const ink3 = resolveToken('--ink-3', '#888');
     const ink2 = resolveToken('--ink-2', '#666');
-    const waveCol = resolveToken('--wave-bar', 'rgba(100,150,240,0.55)');
+    const waveCol = resolveToken('--wave-played', 'rgba(55,106,170,0.55)');
     const cueCol = resolveToken('--accent-soft', 'rgba(59,130,246,0.24)');
     const accentCol = resolveToken('--accent', '#3b82f6');
 
@@ -993,9 +993,9 @@
   .inline-input {
     height: 22px;
     padding: 0 7px;
-    border: 1px solid var(--well-line);
+    border: 0.5px solid var(--line);
     border-radius: var(--rad-control);
-    background: var(--well);
+    background: var(--canvas);
     color: var(--ink);
     font-size: 11.5px;
     font-variant-numeric: tabular-nums;
@@ -1048,7 +1048,7 @@
     padding: 0 7px;
     border: 1px solid var(--btn-line);
     border-radius: var(--rad-control);
-    background: var(--well);
+    background: var(--raise);
     color: var(--ink-2);
     font: inherit;
     font-size: 11px;
@@ -1130,8 +1130,8 @@
     position: relative;
     height: 110px;
     border-radius: var(--rad-control);
-    background: var(--well);
-    border: 1px solid var(--well-line);
+    background: var(--canvas);
+    border: 0.5px solid var(--line-2);
     overflow: hidden;
     user-select: none;
     -webkit-user-select: none;
@@ -1314,7 +1314,7 @@
     top: 0;
     bottom: 0;
     width: 1.5px;
-    background: var(--ink);
+    background: var(--accent-ui);
     pointer-events: none;
     z-index: 6;
   }
@@ -1323,8 +1323,8 @@
     top: 1px;
     left: 50%;
     transform: translateX(-50%);
-    background: var(--ink);
-    color: var(--canvas);
+    background: var(--accent);
+    color: var(--on-accent);
     font-size: var(--fs-label);
     line-height: 14px;
     height: 14px;

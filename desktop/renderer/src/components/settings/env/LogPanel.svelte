@@ -167,7 +167,7 @@
     gap: 6px;
     padding: var(--sp-2) var(--sp-4);
     border-top: 0.5px solid var(--line-2);
-    background: var(--well);
+    background: var(--canvas);
   }
   .log-last {
     display: flex;
@@ -255,7 +255,7 @@
   }
   .log-raw {
     max-height: 200px;
-    background: var(--well);
+    background: var(--canvas);
     border-bottom-left-radius: var(--rad-card);
     border-bottom-right-radius: var(--rad-card);
   }

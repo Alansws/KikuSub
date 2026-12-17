@@ -153,13 +153,13 @@
      同一角色在四套板里锁定 L/C，只换 H；实心 C≤.115、交互线/文字 C≤.10、
      大面积波形 C≤.09。中性底只微染同色相（浅 .004 / 深 .006），不再手调 hex。 */
   --hue: 255; /* cobalt：默认钢蓝；其余色板只覆盖这一个数字 */
-  --canvas: oklch(0.975 0.004 var(--hue));
-  --paper: oklch(0.95 0.004 var(--hue));
+  --canvas: oklch(0.978 0.003 var(--hue));
+  --paper: oklch(0.966 0.003 var(--hue));
   --surface: oklch(1 0 var(--hue));
   --raise: oklch(1 0 var(--hue));
   --raise-hover: color-mix(in srgb, var(--raise) 96%, var(--ink));
-  --well: oklch(0.935 0.006 var(--hue));
-  --well-hover: oklch(0.905 0.006 var(--hue));
+  --well: oklch(0.946 0.005 var(--hue));
+  --well-hover: oklch(0.920 0.006 var(--hue));
   --input-bg: oklch(0.99 0.002 var(--hue));
   --ink: oklch(0.24 0.004 var(--hue));
   --ink-2: oklch(0.43 0.006 var(--hue));
@@ -170,7 +170,7 @@
   --accent-ui: oklch(0.45 0.10 var(--hue));
   --accent-text: oklch(0.45 0.10 var(--hue));
   --danger: oklch(0.50 0.12 25);
-  --warn: oklch(0.50 0.10 70);
+  --warn: oklch(0.54 0.12 55);
   --success: oklch(0.47 0.10 150);
   --bg-inspector: var(--canvas);
   --stage: #141416;
@@ -184,7 +184,7 @@
   --neutral-wash: #000000;
   --chrome-toolbar-a: 90%;
   --chrome-status-a: 94%;
-  --chrome-sidebar-a: 74%;
+  --chrome-sidebar-a: 86%;
   --line-a: 12%;
   --line-2-a: 7%;
   --fill-a: 5%;
@@ -192,7 +192,7 @@
   --row-hover-a: 3.5%;
   --well-line-a: 11%;
   --btn-line-hover-a: 24%;
-  --sb-active-bg: color-mix(in srgb, var(--accent-ui) 11%, transparent);
+  --sb-active-bg: color-mix(in srgb, var(--accent-ui) 10%, transparent);
   --accent-soft-color: var(--accent-ui);
   --accent-soft-a: 8.5%;
   --accent-ring-color: var(--accent-ui);
@@ -270,7 +270,7 @@
   );
 
   --danger-soft: color-mix(in srgb, var(--danger) var(--danger-soft-a), transparent);
-  --warn-soft: color-mix(in srgb, var(--warn) var(--warn-soft-a), transparent);
+  --warn-soft: color-mix(in srgb, oklch(0.82 0.13 78) 16%, transparent);
   --success-soft: color-mix(in srgb, var(--success) var(--success-soft-a), transparent);
 
   /* 禁用 / 不可用：从当前墨与地面折中，不写死一个中性灰 */
@@ -412,7 +412,7 @@ html[data-theme='dark'] {
   --accent-ui: oklch(0.71 0.09 var(--hue));
   --accent-text: oklch(0.81 0.065 var(--hue));
   --danger: oklch(0.70 0.10 25);
-  --warn: oklch(0.75 0.10 70);
+  --warn: oklch(0.75 0.10 62);
   --success: oklch(0.72 0.10 150);
   --bg-inspector: oklch(0.225 0.006 var(--hue));
   --stage-bg: var(--stage);
@@ -445,6 +445,7 @@ html[data-theme='dark'] {
   --meter-muted-a: 30%;
   --danger-soft-a: 14%;
   --warn-soft-a: 14%;
+  --warn-soft: color-mix(in srgb, var(--warn) var(--warn-soft-a), transparent);
   --success-soft-a: 14%;
   --chrome-toolbar-a: 92%;
   --chrome-status-a: 96%;
@@ -808,24 +809,38 @@ body {
 /* ---------- 说明 / 警示条 ---------- */
 .note-box {
   display: flex;
+  align-items: center;
   gap: var(--sp-2);
   padding: var(--sp-2) var(--sp-3);
-  border-radius: var(--rad-card);
+  border-radius: var(--rad-control);
   background: var(--fill);
+  border: 0.5px solid var(--line-2);
   color: var(--ink-2);
-  font-size: var(--fs-ui);
-  line-height: 19px;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
 }
 .note-box.warn {
   background: var(--warn-soft);
+  border-color: color-mix(in srgb, var(--warn) 22%, transparent);
+  color: var(--ink);
+}
+.note-box.warn .note-icon {
   color: var(--warn);
 }
 .note-box.danger {
   background: var(--danger-soft);
+  border-color: color-mix(in srgb, var(--danger) 22%, transparent);
+  color: var(--ink);
+}
+.note-box.danger .note-icon {
   color: var(--danger);
 }
 .note-box.success {
   background: var(--success-soft);
+  border-color: color-mix(in srgb, var(--success) 20%, transparent);
+  color: var(--ink);
+}
+.note-box.success .note-icon {
   color: var(--success);
 }
 .note-box .note-body {

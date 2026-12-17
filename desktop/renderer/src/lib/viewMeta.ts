@@ -88,7 +88,6 @@ export const UTILITY_ITEMS: NavItem[] = [
   // （本应用没有缩放菜单，⌘0 不会和「实际大小」抢键，见 lifecycle §3.7.1）。
   { view: 'style', icon: 'sparkle', label: '风格校准库' },
   { view: 'prompts', icon: 'doc', label: '提示词库' },
-  { view: 'settings', icon: 'gear', label: '设置' },
 ];
 
 const LABELS: Record<View, string> = {

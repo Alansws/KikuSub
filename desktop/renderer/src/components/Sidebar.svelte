@@ -152,7 +152,8 @@
 
   <div class="sb-spacer"></div>
 
-  <nav class="sb-foot" aria-label="工具">
+  <nav class="sb-foot" aria-label="资源库">
+    <div class="sb-label">资源库</div>
     {#each UTILITY_ITEMS as item (item.view)}
       <button
         class="sb-item"
@@ -359,9 +360,6 @@
   .sb-item:focus-visible .sb-key {
     opacity: 1;
   }
-  .sb-foot .sb-key {
-    opacity: 1;
-  }
   .sb-item.active:hover .sb-key,
   .sb-item.active:focus-visible .sb-key {
     color: var(--accent-text);
@@ -374,10 +372,18 @@
   }
   .sb-foot {
     border-top: 0.5px solid var(--line-2);
-    padding-top: var(--sp-2);
+    padding-top: var(--sp-3);
     display: flex;
     flex-direction: column;
     gap: 2px;
+  }
+  .sb-foot .sb-item {
+    height: 28px;
+    font-size: var(--fs-sm);
+  }
+  .sb-foot .ico :global(svg) {
+    width: 14px;
+    height: 14px;
   }
 
   /* 紧凑模式（≤900px）：标签与快捷键的显隐在 app.css 统一处理，

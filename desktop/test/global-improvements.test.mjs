@@ -16,7 +16,7 @@ test('AI 润色在侧栏只有一个入口，专名术语库与提示词库位�
   assert.equal(views.includes('glossary'), false);
   assert.equal(UTILITY_ITEMS.some((item) => item.view === 'glossary'), true);
   assert.equal(UTILITY_ITEMS.some((item) => item.view === 'prompts'), true);
-  assert.equal(UTILITY_ITEMS.some((item) => item.view === 'settings'), true);
+  assert.equal(UTILITY_ITEMS.some((item) => item.view === 'settings'), false);
 });
 
 test('兼容路由仍有名字：⌘5/⌘6 落到同一 AI 润色产品叙事', () => {

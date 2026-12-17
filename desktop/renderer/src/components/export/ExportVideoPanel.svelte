@@ -957,7 +957,7 @@
     height: 18px;
     padding: 0 6px;
     border-radius: var(--rad-xs);
-    background: var(--well);
+    background: var(--fill);
     color: var(--ink-2);
     font-size: var(--fs-label);
     font-variant-numeric: tabular-nums;
@@ -1003,7 +1003,7 @@
     gap: var(--sp-1);
     margin: 0 var(--sp-4) var(--sp-2);
     padding: var(--sp-1) var(--sp-2);
-    border: 1px solid var(--warn);
+    border: 0.5px solid color-mix(in srgb, var(--warn) 28%, transparent);
     border-radius: var(--rad-control);
     background: var(--warn-soft);
     color: var(--ink);
@@ -1011,7 +1011,7 @@
     line-height: 1.35;
   }
   .guard.low {
-    border-color: var(--danger);
+    border-color: color-mix(in srgb, var(--danger) 30%, transparent);
     background: var(--danger-soft);
   }
   .guard :global(svg) {

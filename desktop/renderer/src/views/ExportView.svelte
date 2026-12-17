@@ -923,9 +923,9 @@ import { estimateState } from '../lib/estimateState.svelte';
     <div class="inspector-body">
       {#if !hasTranslations}
         <p class="track-note" role="status">
-          <Icon name="warn" size={12} />
+          <Icon name="info" size={13} />
           <span>{NO_TRANSLATION_HINT}</span>
-          <MacButton variant="ghost" size="sm" onclick={() => setView('translate')}>
+          <MacButton variant="link" size="sm" onclick={() => setView('translate')}>
             去双语翻译
           </MacButton>
         </p>
@@ -1250,10 +1250,16 @@ import { estimateState } from '../lib/estimateState.svelte';
     margin: 0;
     padding: var(--sp-2) var(--sp-3);
     border-radius: var(--rad-control);
-    background: var(--warn-soft);
-    color: var(--warn);
+    background: var(--surface);
+    border: 0.5px solid var(--line);
+    box-shadow: var(--shadow-card);
+    color: var(--ink-2);
     font-size: 11.5px;
     line-height: 16px;
+  }
+  .track-note :global(svg) {
+    flex: 0 0 auto;
+    color: var(--warn);
   }
   .track-note span {
     flex: 1;
@@ -1267,9 +1273,13 @@ import { estimateState } from '../lib/estimateState.svelte';
     padding: var(--sp-2) var(--sp-4);
     border-top: 0.5px solid var(--line-2);
     background: var(--warn-soft);
-    color: var(--warn);
+    color: var(--ink-2);
     font-size: 11.5px;
     line-height: 16px;
+  }
+  .clip-copy-hint :global(svg) {
+    flex: 0 0 auto;
+    color: var(--warn);
   }
 
   .dim {
@@ -1311,9 +1321,9 @@ import { estimateState } from '../lib/estimateState.svelte';
   }
   .style-preset {
     appearance: none;
-    border: 0;
+    border: 0.5px solid var(--line-2);
     border-radius: var(--rad-control);
-    background: var(--well);
+    background: var(--canvas);
     padding: 6px var(--sp-2);
     text-align: center;
     color: var(--ink);
