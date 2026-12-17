@@ -6,7 +6,6 @@ import json
 import urllib.error
 from types import SimpleNamespace
 
-import pytest
 from fastapi.testclient import TestClient
 
 from core import anki_connect
