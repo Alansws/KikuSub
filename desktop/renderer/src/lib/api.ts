@@ -771,7 +771,7 @@ export const api = {
   config: () =>
     req<{
       version: string;
-      device: string;
+      device: string; total_ram_gb?: number;
       models_dir: string;
       output_dir: string;
       export_dir: string;

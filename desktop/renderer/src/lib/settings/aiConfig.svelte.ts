@@ -32,6 +32,8 @@ export const aiState = $state({
   saving: false,
   testing: false,
   testMsg: '',
+  modelsLoading: false,
+  models: [] as string[],
   arbTesting: false,
   arbTestMsg: '',
   /** 高级参数展开时才有意义的“已保存”提示 */
@@ -197,6 +199,30 @@ export async function testAiConnection(scope: 'global' | 'arbitrate' = 'global')
     aiState[message] = `连接失败：${(err as Error).message}`;
   } finally {
     aiState[testing] = false;
+  }
+}
+
+export async function fetchAiModels() {
+  if (!aiState.cfg || aiState.modelsLoading) return;
+  const baseUrl = aiState.cfg.base_url.trim();
+  if (!baseUrl) {
+    toast('请先填写服务地址', 'warn');
+    return;
+  }
+  aiState.modelsLoading = true;
+  try {
+    const key = await window.kikusub.aiKey.get('global');
+    const res = await api.listAiModels({ base_url: baseUrl, model: aiState.cfg.model }, key || '');
+    aiState.models = res.models ?? [];
+    if (!aiState.models.length) {
+      toast('服务未返回可用模型', 'warn');
+    } else {
+      toast(`已拉取 ${aiState.models.length} 个模型`);
+    }
+  } catch (err) {
+    toast((err as Error).message, 'error');
+  } finally {
+    aiState.modelsLoading = false;
   }
 }
 

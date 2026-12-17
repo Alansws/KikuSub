@@ -3,11 +3,12 @@
    * 软件内直调外部 AI：仅服务软件内润色/翻译按钮；关闭时收起配置项。
    */
   import Icon from '../../Icon.svelte';
-  import { InsetGroup, InsetRow, MacButton, ToggleSwitch } from '../../ui';
+  import { InsetGroup, InsetRow, MacButton, SelectControl, ToggleSwitch } from '../../ui';
   import AdvancedParams from './AdvancedParams.svelte';
   import {
     aiState,
     clearAiKey,
+    fetchAiModels,
     loadAiConfig,
     saveAiEndpoint,
     saveAiKey,
@@ -55,6 +56,24 @@
       </InsetRow>
 
       <InsetRow label="模型" labelClass="set-row-title">
+        {#if aiState.models.length > 0}
+          <SelectControl
+            ariaLabel="选择拉取的模型"
+            value={aiState.models.includes(cfg.model) ? cfg.model : ''}
+            onchange={(e) => {
+              const v = (e.currentTarget as HTMLSelectElement).value;
+              if (v) {
+                cfg.model = v;
+                void saveAiEndpoint(true);
+              }
+            }}
+          >
+            <option value="">选择模型…</option>
+            {#each aiState.models as m (m)}
+              <option value={m}>{m}</option>
+            {/each}
+          </SelectControl>
+        {/if}
         <input
           class="ai-input mono ai-wide"
           bind:value={cfg.model}
@@ -63,6 +82,15 @@
           aria-label="模型名"
           onblur={() => saveAiEndpoint(true)}
         />
+        <MacButton
+          variant="secondary"
+          size="sm"
+          onclick={fetchAiModels}
+          disabled={aiState.modelsLoading || !cfg.base_url}
+          title="从 /models 自动拉取可用模型"
+        >
+          {aiState.modelsLoading ? '拉取中…' : '刷新列表'}
+        </MacButton>
       </InsetRow>
 
       <InsetRow

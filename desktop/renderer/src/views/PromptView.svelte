@@ -59,6 +59,7 @@
   let draftContent = $state('');
   let saving = $state(false);
   let editorEl = $state<HTMLTextAreaElement | null>(null);
+  let samplePreviewOpen = $state(false);
   let wasConnected = false;
 
   const activeCategory = $derived(CATEGORIES.find((item) => item.id === category) ?? CATEGORIES[4]);
@@ -125,11 +126,31 @@
 
   function extractVars(text: string): string[] {
     const found = new Set<string>();
-    const matches = text.match(/\{\{[A-Z0-9_]+\}\}/g);
+    const matches = text.match(/\{\{[A-Za-z0-9_]+\}\}|\{[A-Za-z0-9_]+\}/g);
     if (matches) {
       for (const m of matches) found.add(m);
     }
     return [...found];
+  }
+
+  function validateVars(text: string, allowed: readonly string[]) {
+    const used = extractVars(text);
+    const allowedSet = new Set(allowed);
+    const invalid = used.filter((v) => !allowedSet.has(v));
+    const required = allowed[0];
+    const missing = required && !used.includes(required) ? [required] : [];
+    return { used, invalid, missing };
+  }
+
+  function renderSamplePrompt(text: string): string {
+    const sampleSrt = '1\n00:00:01,200 --> 00:00:03,400\nおはよう、今日もいい天気だね。';
+    const sampleSrtB = '1\n00:00:01,200 --> 00:00:03,400\nおはよう、今日もいい天気ですね。';
+    return text
+      .replaceAll('{{SRT}}', sampleSrt)
+      .replaceAll('{{SRT_A}}', sampleSrt)
+      .replaceAll('{{SRT_B}}', sampleSrtB)
+      .replaceAll('{{LANG}}', '简体中文')
+      .replaceAll('{{RANGE_HINT}}', '（当前范围：第 1–50 条）');
   }
 
   async function beginEdit(id: string) {
@@ -422,6 +443,18 @@
             ></textarea>
             <div class="editor-foot">
               <span>快捷键：⌘↵ 保存 · Esc 取消；未含字幕变量时复制会自动追加到末尾。</span>
+              {#each [validateVars(draftContent, activeCategory.vars)] as check}
+                {#if check.invalid.length || check.missing.length}
+                  <div class="var-pills">
+                    {#each check.missing as m (m)}
+                      <span class="var-pill invalid" title="缺少该分类必需的占位变量">缺少 {m}</span>
+                    {/each}
+                    {#each check.invalid as u (u)}
+                      <span class="var-pill invalid" title="未识别的变量名">未知 {u}</span>
+                    {/each}
+                  </div>
+                {/if}
+              {/each}
             </div>
           </div>
         </div>
@@ -438,7 +471,8 @@
       </div>
     {:else}
       {@const isCurrent = viewedItem.id === selectedId}
-      {@const usedVars = extractVars(viewedItem.content)}
+      {@const varCheck = validateVars(viewedItem.content, activeCategory.vars)}
+      {@const usedVars = varCheck.used}
       <header class="detail-bar">
         <div class="detail-titles">
           <span class="detail-cat">{activeCategory.label}</span>
@@ -502,11 +536,17 @@
             <InsetRow label="用途说明">
               <span class="row-val">{viewedItem.description || '未填写说明'}</span>
             </InsetRow>
-            {#if usedVars.length}
+            {#if usedVars.length || varCheck.missing.length}
               <InsetRow label="占位变量" info="复制时自动替换为当前字幕内容与目标语种">
                 <div class="var-pills">
                   {#each usedVars as v (v)}
-                    <span class="var-pill">{v}</span>
+                    {@const bad = varCheck.invalid.includes(v)}
+                    <span class="var-pill" class:invalid={bad} title={bad ? '未知变量：不会被自动替换' : undefined}>
+                      {v}
+                    </span>
+                  {/each}
+                  {#each varCheck.missing as m (m)}
+                    <span class="var-pill invalid" title="缺少必需变量">缺少 {m}</span>
                   {/each}
                 </div>
               </InsetRow>
@@ -516,8 +556,21 @@
           <div class="prompt-card" role="region" aria-label="提示词正文预览">
             <div class="prompt-head">
               <span>Prompt 正文</span>
-              <span class="prompt-meta">{viewedItem.content.length.toLocaleString()} 字符</span>
+              <div class="prompt-head-right">
+                <MacButton
+                  variant="ghost"
+                  size="sm"
+                  onclick={() => (samplePreviewOpen = !samplePreviewOpen)}
+                >
+                  <Icon name={samplePreviewOpen ? 'chevron-down' : 'chevron-right'} size={10} />
+                  带入样例预览
+                </MacButton>
+                <span class="prompt-meta">{viewedItem.content.length.toLocaleString()} 字符</span>
+              </div>
             </div>
+            {#if samplePreviewOpen}
+              <pre class="sample-preview">{renderSamplePrompt(viewedItem.content)}</pre>
+            {/if}
             <div class="prompt-body">
               {#if viewedItem.content}
                 {#each tokenParts(viewedItem.content) as part, idx (idx)}
@@ -788,6 +841,29 @@
   .row-val.mono {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
+  }
+
+  .var-pill.invalid {
+    background: var(--danger-soft);
+    color: var(--danger);
+    border: 0.5px solid var(--danger);
+  }
+  .prompt-head-right {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  .sample-preview {
+    margin: 0;
+    padding: var(--sp-3) var(--sp-4);
+    background: var(--well);
+    border-bottom: 0.5px solid var(--line-2);
+    font-family: var(--font-mono);
+    font-size: var(--fs-sm);
+    line-height: 1.55;
+    color: var(--ink-2);
+    white-space: pre-wrap;
+    word-break: break-word;
   }
 
   .var-pills {

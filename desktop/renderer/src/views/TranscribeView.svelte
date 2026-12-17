@@ -145,6 +145,19 @@
     return (app.media?.duration || 0) > 0;
   });
 
+  const ramWarn = $derived.by(() => {
+    const totalRam = app.config?.total_ram_gb ?? 0;
+    if (!(totalRam > 0)) return '';
+    const need =
+      (currentEngine?.min_ram_gb ?? 0) +
+      (vocalSeparation.enabled ? 3.5 : 0) +
+      (transcribeTask.target === 'both' ? 2.0 : 0);
+    if (need >= totalRam * 0.85) {
+      return `当前组合预估需约 ${need.toFixed(1)} GB 内存（本机总计 ${totalRam} GB），接近物理内存上限，长片建议关闭人声分离或分段转录。`;
+    }
+    return '';
+  });
+
   $effect(() => {
     if (transcribeTask.scope.from !== 'full') rangeEditing = true;
   });
@@ -655,6 +668,12 @@
           它不是第三个引擎，而是词表入口。词表里 `asr_hint=True` 的规范写法会作为
           ASR 热词偏置的来源；这里只显示「本片已定几个专名」，不改任何转写参数。
         -->
+        {#if ramWarn}
+          <InlineNotice tone="warn" class="inline-warn">
+            <span>{ramWarn}</span>
+          </InlineNotice>
+        {/if}
+
         <InsetGroup>
           <InsetRow
             label="专名词表"

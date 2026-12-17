@@ -80,6 +80,13 @@ testAi: (payload: { base_url: string; model: string }, key: string) =>
     headers: { 'X-AI-Key': key },
   }),
 
+listAiModels: (payload: { base_url: string; model?: string }, key: string) =>
+  req<{ models: string[]; host: string }>('/api/ai/models', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    headers: { 'X-AI-Key': key },
+  }),
+
 createAiJob: (
   payload: {
     kind?: 'polish' | 'translate';
