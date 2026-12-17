@@ -6,9 +6,12 @@
   import Icon from '../components/Icon.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
-  import { CheckBox, EmptyState, InfoTooltip, MacButton, PopoverControl, SegmentedControl } from '../components/ui';
+  import { CheckBox, EmptyState, InfoTooltip, MacButton, PopoverControl, SegmentedControl, VirtualList } from '../components/ui';
   import '../components/ai/ai-workbench.css';
-  import { app, focusRange, jumpToCue, setView, toast } from '../lib/store.svelte';
+  import { app, focusRange, jumpToCue, setView, toast, updateCue } from '../lib/store.svelte';
+  import { hasBlockingModalOpen } from '../lib/modalGuard.svelte';
+  import { isCueFlagged } from '../lib/reviewFlags';
+  import { toggleFlagAt } from '../lib/reviewFlags.svelte';
   import { chooseTarget } from '../lib/transcribeTask.svelte';
   import { monitorSrc } from '../lib/monitorSource';
   import { confirmSheet } from '../lib/confirmSheet.svelte';
@@ -49,6 +52,10 @@
   let moreOpen = $state(false);
   let filterTab = $state<FilterTab>(dual.onlyDiff ? 'diff' : 'all');
   let listEl = $state<HTMLDivElement | null>(null);
+  let virtualList = $state<ReturnType<typeof VirtualList<DualRow>> | null>(null);
+  let activeIdx = $state(-1);
+  let editingKey = $state('');
+  let editDraft = $state('');
 
   const mediaSrc = $derived(
     monitorSrc(app.media),
@@ -197,6 +204,99 @@
     if (listEl) rememberScroll(listKey, listEl.scrollTop);
   }
 
+  $effect(() => {
+    if (!rows.length) {
+      activeIdx = -1;
+      return;
+    }
+    if (activeIdx >= rows.length) activeIdx = rows.length - 1;
+  });
+
+  function selectRow(idx: number, scroll = false) {
+    if (!rows.length) return;
+    const clamped = Math.max(0, Math.min(rows.length - 1, idx));
+    activeIdx = clamped;
+    if (scroll) virtualList?.scrollToIndex(clamped, 'auto');
+  }
+
+  function focusOnMount(node: HTMLTextAreaElement) {
+    node.focus();
+    node.setSelectionRange(node.value.length, node.value.length);
+  }
+
+  function startRowEdit(row: DualRow) {
+    const aIdx = row.a_indices[0];
+    if (aIdx === undefined) {
+      toast('这一行只有第二版有，无法直接编辑 A 稿', 'warn');
+      return;
+    }
+    editingKey = rowKey(row);
+    editDraft = app.cues[aIdx]?.text ?? row.a_text;
+  }
+
+  async function commitRowEdit(row: DualRow) {
+    const key = rowKey(row);
+    if (editingKey !== key) return;
+    editingKey = '';
+    const aIdx = row.a_indices[0];
+    if (aIdx === undefined) return;
+    const next = editDraft.trim();
+    const prev = app.cues[aIdx]?.text ?? row.a_text;
+    if (!next || next === prev) return;
+    await updateCue(aIdx, { text: next }, `双引擎复核编辑：第 ${aIdx + 1} 条`);
+  }
+
+  function onRowEditKey(e: KeyboardEvent, row: DualRow) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      void commitRowEdit(row);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      editingKey = '';
+    }
+  }
+
+  function isEditableTarget(target: EventTarget | null): boolean {
+    if (!(target instanceof HTMLElement)) return false;
+    const tag = target.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable;
+  }
+
+  function onWindowKey(e: KeyboardEvent) {
+    if (app.view !== 'dual' || !rows.length) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (hasBlockingModalOpen()) return;
+    if (editingKey || isEditableTarget(e.target)) return;
+
+    const k = e.key;
+    if (k === 'j' || k === 'ArrowDown') {
+      e.preventDefault();
+      selectRow(activeIdx < 0 ? 0 : activeIdx + 1, true);
+    } else if (k === 'k' || k === 'ArrowUp') {
+      e.preventDefault();
+      selectRow(activeIdx <= 0 ? 0 : activeIdx - 1, true);
+    } else if (k === ' ') {
+      e.preventDefault();
+      const idx = activeIdx < 0 ? 0 : activeIdx;
+      selectRow(idx, true);
+      auditionRow(rows[idx]);
+    } else if (k === 'b' || k === 'B') {
+      e.preventDefault();
+      const idx = activeIdx < 0 ? 0 : activeIdx;
+      const aIdx = rows[idx]?.a_indices[0];
+      if (aIdx === undefined) {
+        toast('B 独有条目暂不支持存疑书签', 'warn');
+        return;
+      }
+      void toggleFlagAt(aIdx);
+    } else if (k === 'e' || k === 'E') {
+      e.preventDefault();
+      const idx = activeIdx < 0 ? 0 : activeIdx;
+      selectRow(idx, true);
+      startRowEdit(rows[idx]);
+    }
+  }
+
   $effect(() => () => stopAudition());
 
   function goto(row: DualRow) {
@@ -312,6 +412,8 @@
       .map((op) => ({ op: op.op, text: op.text }));
   }
 </script>
+
+<svelte:window onkeydown={onWindowKey} />
 
 <WorkbenchDiffLayout framed={dual.exists} class="dual">
   {#snippet left()}
@@ -561,17 +663,30 @@
         />
       </div>
     {:else}
-      <div class="list" bind:this={listEl} onscroll={onListScroll}>
-        {#each rows as row (rowKey(row))}
+      <VirtualList
+        bind:this={virtualList}
+        class="list"
+        bind:scrollEl={listEl}
+        onscroll={onListScroll}
+        items={rows}
+        estimateSize={() => 44}
+        getKey={(row) => rowKey(row)}
+        resetKey={`${filterTab}:${dual.sort}:${dual.ignorePunct}`}
+      >
+        {#snippet children(row, rowIdx)}
           {@const key = rowKey(row)}
           {@const playing = audition.key === key}
           {@const low = isLowSimilarity(row)}
+          {@const aIdx = row.a_indices[0]}
+          {@const flagged = aIdx !== undefined && isCueFlagged(app.cues[aIdx], app.uncertain)}
           <div
             class="row kind-{row.kind}"
             class:anchor={dual.anchor === key}
+            class:active={activeIdx === rowIdx}
             class:auditioning={playing}
             data-kind={row.kind}
             data-low={low ? 'true' : undefined}
+            onclick={() => selectRow(rowIdx)}
           >
             <button
               class="c-time"
@@ -581,11 +696,21 @@
               <span class="tc">{tcShort(row.start)}</span>
               <span class="idx">
                 {#if row.a_indices.length}#{row.a_indices[0] + 1}{/if}
+                {#if flagged}<span class="flag-dot" title="已标记存疑书签">●</span>{/if}
               </span>
             </button>
 
-            <div class="c-side a">
-              {#if row.a_indices.length}
+            <div class="c-side a" ondblclick={() => startRowEdit(row)}>
+              {#if editingKey === key}
+                <textarea
+                  class="edit-box"
+                  use:focusOnMount
+                  bind:value={editDraft}
+                  onkeydown={(e) => onRowEditKey(e, row)}
+                  onblur={() => void commitRowEdit(row)}
+                  spellcheck="false"
+                ></textarea>
+              {:else if row.a_indices.length}
                 {#if row.char_ops}
                   {#each opText(row, 'a') as op}
                     {#if op.op === 'del'}<mark class="del" title="仅 A 存在，B 无对应文本">{op.text}</mark>{:else}{op.text}{/if}
@@ -663,8 +788,8 @@
               {/if}
             </div>
           </div>
-        {/each}
-      </div>
+        {/snippet}
+      </VirtualList>
     {/if}
   {/if}
 </WorkbenchDiffLayout>
@@ -949,9 +1074,27 @@
   }
   /* 2026-12 4D：去掉全表左缘红/绿/蓝竖条（每行都带一条像报错），
      差异类型改由中间的自解释小徽标（一致 / 修改 / 仅 A / 仅 B）承担。 */
-  .row.anchor {
+  .row.anchor,
+  .row.active {
     background: var(--accent-soft);
     box-shadow: inset 2px 0 0 var(--accent);
+  }
+  .flag-dot {
+    margin-left: var(--sp-1);
+    color: var(--warn);
+    font-size: var(--fs-label);
+  }
+  .edit-box {
+    width: 100%;
+    min-height: 44px;
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: var(--rad-control);
+    border: 1px solid var(--well-line);
+    background: var(--input-bg);
+    color: var(--ink);
+    font: inherit;
+    line-height: inherit;
+    resize: vertical;
   }
 
   .c-time {

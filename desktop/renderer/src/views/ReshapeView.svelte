@@ -17,14 +17,15 @@
   import SrtPasteSheet from '../components/ai/SrtPasteSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
-  import { CheckBox, EmptyState, InfoTooltip, MacButton, PopoverControl, SegmentedControl, type SegmentOption } from '../components/ui';
+  import { CheckBox, EmptyState, InfoTooltip, MacButton, PopoverControl, SegmentedControl, VirtualList, type SegmentOption } from '../components/ui';
   import '../components/ai/ai-workbench.css';
   import { untrack } from 'svelte';
   import { confirmSheet } from '../lib/confirmSheet.svelte';
   import { type StructureOpView } from '../lib/api';
   import { monitorSrc } from '../lib/monitorSource';
   import type { AiSegment } from '../lib/aiSegments';
-  import { glossary, loadGlossary, openGlossary } from '../lib/glossary.svelte';
+  import GlossaryTriggerButton from '../components/GlossaryTriggerButton.svelte';
+  import { loadGlossary } from '../lib/glossary.svelte';
   import { alignPreviewRows, bRefsFor, type PreviewRow } from '../lib/previewDiff';
   import {
     activeDraft,
@@ -703,19 +704,7 @@
       />
     {/if}
 
-    <MacButton
-      variant="secondary"
-      size="sm"
-      active={glossary.entries.length > 0}
-      onclick={() => openGlossary('entities')}
-      title="维护本片人名与术语表"
-    >
-      <Icon name="book" size={11} />
-      <span>专名词表</span>
-      {#if glossary.entries.length > 0}
-        <span class="aiw-glossary-badge">{glossary.entries.length}</span>
-      {/if}
-    </MacButton>
+    <GlossaryTriggerButton />
 
     {#if isOps && app.cues.length}
       <span class="aiw-chip" title="结构建议按全片原稿索引应用">
@@ -917,8 +906,13 @@
             <span>结构</span>
             <span></span>
           </div>
-          <div class="aiw-list">
-            {#each app.cues as cue, index (index)}
+          <VirtualList
+            class="aiw-list"
+            items={app.cues}
+            estimateSize={() => 44}
+            getKey={(_, index) => index}
+          >
+            {#snippet children(cue, index)}
               {@const hits = hitMap.get(index + 1) ?? []}
               {@const playing = audition.key === `reshape-ops:${index}`}
               <div class="aiw-row preview-row ops" class:hit={hits.length > 0}>
@@ -944,8 +938,8 @@
                   <Icon name={playing ? 'pause' : 'play'} size={10} />
                 </button>
               </div>
-            {/each}
-          </div>
+            {/snippet}
+          </VirtualList>
         </div>
       {:else if draft}
         <div class="aiw-table">
@@ -956,8 +950,13 @@
             <span>新稿 · {draft.cues.length} 条</span>
             <span></span>
           </div>
-          <div class="aiw-list">
-            {#each previewRows as row, rowIndex (`${row.start}-${row.oldIndexes.join('-')}:${row.newIndexes.join('-')}-${rowIndex}`)}
+          <VirtualList
+            class="aiw-list"
+            items={previewRows}
+            estimateSize={() => 56}
+            getKey={(row, rowIndex) => `${row.start}-${row.oldIndexes.join('-')}:${row.newIndexes.join('-')}-${rowIndex}`}
+          >
+            {#snippet children(row, rowIndex)}
               {@const rowIssues = issuesForRow(row)}
               {@const key = `reshape-cmp:${rowIndex}:${row.start}`}
               {@const playing = audition.key === key}
@@ -1046,8 +1045,8 @@
                   <Icon name={playing ? 'pause' : 'play'} size={10} />
                 </button>
               </div>
-            {/each}
-          </div>
+            {/snippet}
+          </VirtualList>
         </div>
       {:else if previewDual}
         <div class="aiw-table">
@@ -1057,8 +1056,13 @@
             <span>B · {altEngineLabel()}（参考）</span>
             <span></span>
           </div>
-          <div class="aiw-list">
-            {#each segmentCues as cue, index (index)}
+          <VirtualList
+            class="aiw-list"
+            items={segmentCues}
+            estimateSize={() => 48}
+            getKey={(_, index) => index}
+          >
+            {#snippet children(cue, index)}
               {@const ref = bRefs[index] ?? null}
               {@const key = `reshape-ref:${range.from + index}`}
               {@const playing = audition.key === key}
@@ -1091,8 +1095,8 @@
                   <Icon name={playing ? 'pause' : 'play'} size={10} />
                 </button>
               </div>
-            {/each}
-          </div>
+            {/snippet}
+          </VirtualList>
         </div>
       {/if}
 

@@ -32,6 +32,37 @@ export function currentIsFlagged(): boolean {
   return app.uncertain.some((item) => item.id === cue.id);
 }
 
+/** 切换指定行的疑难标记（一次操作 = 一步历史）。 */
+export async function toggleFlagAt(index: number): Promise<boolean> {
+  const cue = app.cues[index];
+  if (!cue) {
+    toast('先选一条字幕再标记', 'warn');
+    return false;
+  }
+  if (!app.connected) {
+    toast('内核还在启动，稍后再标记', 'warn');
+    return false;
+  }
+  if (flagFilter.busy) return false;
+  flagFilter.busy = true;
+  try {
+    const data = await api.toggleUncertain({ index, cue_id: cue.id ?? '' });
+    applyCueSnapshot(data);
+    if (flagFilter.only && currentFlagCount() === 0) resetFlagFilter();
+    toast(
+      data.flagged
+        ? `第 ${index + 1} 句已标记为待回听（⌘Z 可撤回）`
+        : `第 ${index + 1} 句的疑难标记已取消（⌘Z 可撤回）`,
+    );
+    return data.flagged;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  } finally {
+    flagFilter.busy = false;
+  }
+}
+
 /** 切换当前句的疑难标记（一次操作 = 一步历史）。 */
 export async function toggleCurrentFlag(): Promise<boolean> {
   const index = play.selected;

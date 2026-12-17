@@ -8,7 +8,7 @@
    */
   import { tick } from 'svelte';
   import Icon from '../Icon.svelte';
-  import { CheckBox, IconButton } from '../ui';
+  import { CheckBox, IconButton, VirtualList } from '../ui';
   import {
     captureDerivedFrom,
     familyIndex,
@@ -112,14 +112,35 @@
     return names.size;
   }
 
+  let gridWidth = $state(0);
+  const cols = $derived(Math.max(1, Math.floor((gridWidth + 8) / (224 + 8))));
+  const cardRows = $derived.by(() => {
+    const out: LexiconCard[][] = [];
+    for (let i = 0; i < cards.length; i += cols) {
+      out.push(cards.slice(i, i + cols));
+    }
+    return out;
+  });
+
   function filterByTag(tag: string, e: MouseEvent) {
     e.stopPropagation();
     setLexiconTag(lexicon.tag === tag ? '' : tag);
   }
 </script>
 
-<div class="grid">
-  {#each cards as card (card.id)}
+<div class="grid-host" bind:clientWidth={gridWidth}>
+  <VirtualList
+    class="grid-scroll"
+    items={cardRows}
+    estimateSize={() => 126}
+    gap={8}
+    paddingBottom={16}
+    getKey={(row) => row.map((c) => c.id).join(',')}
+    resetKey={`${lexicon.filter}:${lexicon.query}:${lexicon.tag}:${lexicon.sort}`}
+  >
+    {#snippet children(rowCards)}
+      <div class="grid-row" style:grid-template-columns="repeat({cols}, minmax(0, 1fr))">
+        {#each rowCards as card (card.id)}
     <article
       class="card"
       class:is-masked={mask !== 'off'}
@@ -309,16 +330,23 @@
         </span>
       </div>
     </article>
-  {/each}
+        {/each}
+      </div>
+    {/snippet}
+  </VirtualList>
 </div>
 
 <style>
-  .grid {
+  .grid-host {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
+  .grid-row {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(224px, 1fr));
     gap: var(--sp-2);
-    align-content: start;
-    padding-bottom: var(--sp-4);
+    align-items: stretch;
   }
   /* 4E：卡片压高提密（约 115px），Hover 操作条浮在右上不占正文宽度。 */
   .card {

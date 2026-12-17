@@ -46,7 +46,8 @@
   import { confirmSheet } from '../lib/confirmSheet.svelte';
   import { type AlignStats, alignDoneText } from '../lib/transcribeJob';
   import { vocalSeparation } from '../lib/vocalSeparation.svelte';
-  import { glossary, loadGlossary, openGlossary } from '../lib/glossary.svelte';
+  import GlossaryTriggerButton from '../components/GlossaryTriggerButton.svelte';
+  import { glossary, loadGlossary } from '../lib/glossary.svelte';
   import { tick, untrack } from 'svelte';
 
   // 进转写页拉一次词表：入口胶囊上的「已定 N 个专名」必须是真的，不是点了才算。
@@ -661,10 +662,12 @@
               ? `本片已定 ${glossary.entries.length} 个专名，可作 ASR 热词`
               : '先定人名，转写时才能按规范写法偏置'}
           >
-            <MacButton variant="secondary" size="sm" onclick={() => openGlossary('discover')}>
-              <Icon name="book" size={11} />
-              {glossary.entries.length ? '维护词表' : '发现人名'}
-            </MacButton>
+            <GlossaryTriggerButton
+              tab="discover"
+              label={glossary.entries.length ? '维护词表' : '发现人名'}
+              showBadge={false}
+              activeWhenPopulated={false}
+            />
           </InsetRow>
         </InsetGroup>
 

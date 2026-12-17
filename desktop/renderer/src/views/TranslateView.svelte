@@ -15,7 +15,7 @@
   import AiConfirmSheet from '../components/ai/AiConfirmSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
-  import { CheckBox, EmptyState, InfoTooltip, MacButton, SegmentedControl, SelectControl } from '../components/ui';
+  import { CheckBox, EmptyState, InfoTooltip, MacButton, SegmentedControl, SelectControl, VirtualList } from '../components/ui';
   import '../components/ai/ai-workbench.css';
   import { openSettings } from '../lib/settings/nav.svelte';
   import {
@@ -81,7 +81,8 @@
     selectPromptTemplate,
   } from '../lib/promptStore.svelte';
   import { clipSpan } from '../lib/clipRange';
-  import { glossary, loadGlossary, openGlossary } from '../lib/glossary.svelte';
+  import GlossaryTriggerButton from '../components/GlossaryTriggerButton.svelte';
+  import { loadGlossary } from '../lib/glossary.svelte';
   import { app, exporter, focusRange, jumpToCue, setView } from '../lib/store.svelte';
   import { tcShort } from '../lib/time';
   import { mediaUnplayable } from '../lib/videoFallback';
@@ -512,19 +513,7 @@
       onSize={setAiChunkSize}
     />
 
-    <MacButton
-      variant="secondary"
-      size="sm"
-      active={glossary.entries.length > 0}
-      onclick={() => openGlossary('entities')}
-      title="维护本片人名与术语表"
-    >
-      <Icon name="quote" size={11} />
-      <span>专名词表</span>
-      {#if glossary.entries.length > 0}
-        <span class="aiw-glossary-badge">{glossary.entries.length}</span>
-      {/if}
-    </MacButton>
+    <GlossaryTriggerButton icon="quote" />
 
     <!-- 翻译风格校准：按「AI 初译 vs 我的终稿」的对比样本动态注入（关闭时不带） -->
     <label
@@ -777,8 +766,14 @@
       </span>
     </div>
 
-    <div class="list">
-      {#each visible as row (row.i)}
+    <VirtualList
+      class="list"
+      items={visible}
+      estimateSize={() => 44}
+      getKey={(row) => row.i}
+      resetKey={`${ai.changedOnly}:${isGapMode}`}
+    >
+      {#snippet children(row)}
         {@const align = row.align}
         {@const playing = audition.key === `translate:${row.i}`}
         <div
@@ -876,8 +871,8 @@
             </button>
           </div>
         </div>
-      {/each}
-    </div>
+      {/snippet}
+    </VirtualList>
 
     <AiApplyBar
       applyLabel="应用到核对台"

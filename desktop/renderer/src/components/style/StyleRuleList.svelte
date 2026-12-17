@@ -1,8 +1,9 @@
 <script lang="ts">
   import Icon from '../Icon.svelte';
-  import { CheckBox, EmptyState, MacButton, PopoverControl, SegmentedControl } from '../ui';
+  import { CheckBox, EmptyState, MacButton, PopoverControl, SegmentedControl, VirtualList } from '../ui';
   import { confirmSheet } from '../../lib/confirmSheet.svelte';
   import {
+    activeProfileName,
     copyStyleEntry,
     createProfileAndTransfer,
     deleteStyleEntry,
@@ -116,16 +117,22 @@
       <span>✓ 我的理想译文</span>
       <span></span>
     </div>
-    {#each examples as row (row.id)}
-      {@const siblings = siblingCount(allActive, row)}
-      <div
-        class="row"
-        class:pinned={row.pinned}
-        class:selected={styleMemory.selectedIds.includes(row.id)}
-        data-sty-row={row.id}
-        role="listitem"
-        onclick={(e) => onRowClick(e, row.id)}
-      >
+    <VirtualList
+      items={examples}
+      estimateSize={() => 64}
+      getKey={(row) => row.id}
+      resetKey={`${styleMemory.filter}:${styleMemory.query}:${activeProfileName()}`}
+    >
+      {#snippet children(row)}
+        {@const siblings = siblingCount(allActive, row)}
+        <div
+          class="row"
+          class:pinned={row.pinned}
+          class:selected={styleMemory.selectedIds.includes(row.id)}
+          data-sty-row={row.id}
+          role="listitem"
+          onclick={(e) => onRowClick(e, row.id)}
+        >
         <label class="row-check" title="勾选批量操作（⇧ 点击连选）">
           <CheckBox
             checked={styleMemory.selectedIds.includes(row.id)}
@@ -278,12 +285,15 @@
           {#if row.used_count}<span class="meta-pill">命中 {row.used_count}</span>{/if}
         </div>
       </div>
-    {/each}
+      {/snippet}
+    </VirtualList>
   </div>
 {/if}
 
 <style>
   .rows {
+    flex: 1;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     background: var(--surface);
@@ -300,6 +310,7 @@
     padding: var(--sp-2) var(--sp-3);
   }
   .row-head {
+    flex-shrink: 0;
     font-size: var(--fs-label);
     letter-spacing: 0.02em;
     color: var(--ink-3);
