@@ -36,8 +36,6 @@
     place-items: center;
     background: color-mix(in srgb, var(--accent) 8%, var(--scrim-soft));
     box-shadow: inset 0 0 0 3px var(--accent);
-    backdrop-filter: blur(2px);
-    -webkit-backdrop-filter: blur(2px);
     animation: uiDropIn 120ms var(--ease);
   }
 

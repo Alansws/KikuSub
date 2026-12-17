@@ -6,6 +6,10 @@
  * `LexiconPayload` 两个兼容名，新增字段一律写在这里。
  */
 
+import type { AnkiPushRequest, AnkiPushResponse, AnkiStatusResponse } from './api.gen';
+
+export type { AnkiPushRequest, AnkiPushResponse, AnkiStatusResponse };
+
 /** 一次匹配命中的一条（`match` 接口的返回项）。 */
 export interface LexiconMatchItem {
   id: string;
@@ -425,7 +429,20 @@ export function lexiconApi(req: LexiconReq) {
       req<{ items: LexiconMatchItem[]; count: number; total: number; sensitive?: boolean }>(
         '/api/lexicon/match',
         { method: 'POST', body: JSON.stringify(body) },
-      )
+      ),
+
+    /** 探测本机 AnkiConnect 连通性与牌组/模板列表。 */
+    ankiStatus: (url?: string) =>
+      req<AnkiStatusResponse>(
+        url ? `/api/anki/status?url=${encodeURIComponent(url)}` : '/api/anki/status',
+      ),
+
+    /** 将词库卡片推送到本机 AnkiConnect。 */
+    ankiPush: (body: AnkiPushRequest) =>
+      req<AnkiPushResponse>('/api/anki/push', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
   };
 }
 

@@ -46,7 +46,8 @@
   import { confirmSheet } from '../lib/confirmSheet.svelte';
   import { type AlignStats, alignDoneText } from '../lib/transcribeJob';
   import { vocalSeparation } from '../lib/vocalSeparation.svelte';
-  import { glossary, loadGlossary, openGlossary } from '../lib/glossary.svelte';
+  import GlossaryTriggerButton from '../components/GlossaryTriggerButton.svelte';
+  import { glossary, loadGlossary } from '../lib/glossary.svelte';
   import { tick, untrack } from 'svelte';
 
   // 进转写页拉一次词表：入口胶囊上的「已定 N 个专名」必须是真的，不是点了才算。
@@ -142,6 +143,19 @@
   const canSeparate = $derived.by(() => {
     if (startSec !== null && endSec !== null && endSec > startSec + 0.2) return true;
     return (app.media?.duration || 0) > 0;
+  });
+
+  const ramWarn = $derived.by(() => {
+    const totalRam = app.config?.total_ram_gb ?? 0;
+    if (!(totalRam > 0)) return '';
+    const need =
+      (currentEngine?.min_ram_gb ?? 0) +
+      (vocalSeparation.enabled ? 3.5 : 0) +
+      (transcribeTask.target === 'both' ? 2.0 : 0);
+    if (need >= totalRam * 0.85) {
+      return `当前组合预估需约 ${need.toFixed(1)} GB 内存（本机总计 ${totalRam} GB），接近物理内存上限，长片建议关闭人声分离或分段转录。`;
+    }
+    return '';
   });
 
   $effect(() => {
@@ -593,7 +607,7 @@
               checked={vocalSeparation.enabled}
               disabled={!canSeparate}
               ariaLabel="强 BGM / 歌曲分离"
-              title="使用 Demucs 分离背景音乐与人声（首次下载约 80 MB 权重）"
+              title="使用 Demucs 分离人声"
               onclick={() => (vocalSeparation.enabled = !vocalSeparation.enabled)}
             />
           </InsetRow>
@@ -654,6 +668,12 @@
           它不是第三个引擎，而是词表入口。词表里 `asr_hint=True` 的规范写法会作为
           ASR 热词偏置的来源；这里只显示「本片已定几个专名」，不改任何转写参数。
         -->
+        {#if ramWarn}
+          <InlineNotice tone="warn" class="inline-warn">
+            <span>{ramWarn}</span>
+          </InlineNotice>
+        {/if}
+
         <InsetGroup>
           <InsetRow
             label="专名词表"
@@ -661,10 +681,12 @@
               ? `本片已定 ${glossary.entries.length} 个专名，可作 ASR 热词`
               : '先定人名，转写时才能按规范写法偏置'}
           >
-            <MacButton variant="secondary" size="sm" onclick={() => openGlossary('discover')}>
-              <Icon name="book" size={11} />
-              {glossary.entries.length ? '维护词表' : '发现人名'}
-            </MacButton>
+            <GlossaryTriggerButton
+              tab="discover"
+              label={glossary.entries.length ? '维护词表' : '发现人名'}
+              showBadge={false}
+              activeWhenPopulated={false}
+            />
           </InsetRow>
         </InsetGroup>
 
@@ -681,7 +703,7 @@
                 size="sm"
                 onclick={swapRoles}
                 disabled={!secondaryEngine}
-                title="交换主 / 副引擎；主引擎同时同步到标题栏胶囊"
+                title="交换主 / 副引擎"
               >
                 <Icon name="split" size={11} />交换主副
               </MacButton>

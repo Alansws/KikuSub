@@ -38,6 +38,7 @@
 
 <div class="sections">
   <SettingsSection
+    settingId="appearance-theme"
     title="外观"
     caption="默认跟随系统日夜自动切换，也可手动锁定明暗。"
     meta={`当前：${resolvedName}`}
@@ -64,6 +65,7 @@
   </SettingsSection>
 
   <SettingsSection
+    settingId="appearance-font"
     title="字幕字体"
     caption="仅切换字幕正文（原文/译文）字体；黑体易扫读，明朝近成片。"
     meta={`当前：${cueFontName(appearance.cueFont)}（${CUE_FONTS.length} 种）`}

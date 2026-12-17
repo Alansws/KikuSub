@@ -20,6 +20,7 @@ const {
   ipcMain,
   Menu,
   nativeTheme,
+  screen,
   shell,
 } = require('electron');
 const { spawn } = require('node:child_process');
@@ -31,20 +32,19 @@ const launchguard = require('./launchguard.cjs');
 const skill = require('./skill.cjs');
 const cli = require('./cli.cjs');
 const windowmode = require('./windowmode.cjs');
+const windowState = require('./windowState.cjs');
 const dockProgress = require('./dockProgress.cjs');
 const isolation = require('./isolation.cjs');
 const { createSidecarLifecycle } = require('./sidecarLifecycle.cjs');
 const { createQuitCoordinator } = require('./quitCoordinator.cjs');
 const { createCleanupPolicyStore, registerQuitIpc, quitPayload } = require('./quitCleanup.cjs');
-const { resolveKeepByPolicy } = require('./files.cjs');
+const {
+  classifyShellOpenTarget, deleteCleanupCandidates, listCleanupCandidates, pruneLogs, resolveKeepByPolicy,
+} = require('./files.cjs');
 const { createPrefs } = require('./prefs.cjs');
 const { attachRendererConsoleThrottle } = require('./logThrottle.cjs');
 const { filtersForPurpose, importFilters } = require('./mediaFilters.cjs');
-const {
-  deleteCleanupCandidates,
-  listCleanupCandidates,
-  pruneLogs,
-} = require('./files.cjs');
+const { registerContextMenuIpc } = require('./contextMenu.cjs');
 
 const DESKTOP_ROOT = path.resolve(__dirname, '..');
 const REPO_ROOT = path.resolve(DESKTOP_ROOT, '..');
@@ -646,9 +646,14 @@ if (process.env.KIKUSUB_DEV_SEED) {
 // ---------------------------------------------------------------------------
 
 function createWindow() {
+  const savedBounds = !(IS_DEV && SHOT.size)
+    ? windowState.loadWindowBounds(app.getPath('userData'), screen.getAllDisplays())
+    : null;
   win = new BrowserWindow({
-    width: IS_DEV && SHOT.size ? SHOT.size.width : 1360,
-    height: IS_DEV && SHOT.size ? SHOT.size.height : 838,
+    x: savedBounds?.x,
+    y: savedBounds?.y,
+    width: IS_DEV && SHOT.size ? SHOT.size.width : (savedBounds?.width ?? 1360),
+    height: IS_DEV && SHOT.size ? SHOT.size.height : (savedBounds?.height ?? 838),
     minWidth: SHOT_SIZE ? Math.min(1080, SHOT_SIZE.width) : 1080,
     minHeight: SHOT_SIZE ? Math.min(680, SHOT_SIZE.height) : 680,
     show: false,
@@ -657,24 +662,19 @@ function createWindow() {
     vibrancy: 'sidebar',
     visualEffectState: 'followWindow',
     titleBarStyle: 'hiddenInset',
-    // 红绿灯位置。**渲染层有两个数值与它绑死**（见 app.css 的 `--tl-safe-x`
-    // 与 `--topbar-h`）：三颗 12px 灯 + 2×8 间距 = 52 宽，右缘落在 x=71；
-    // 标题栏横跨整窗（48px），所以恒定让到 87（71 + 16 呼吸），不再有
-    // 「收起态从侧栏右缘起」的分支。y=18 让灯的中线落在 48/2=24，
-    // 与标题栏内控件同一条中线。改这里的 x/y 必须同步改 `--tl-safe-x`
-    // 与 `--topbar-h`，回归脚本 tools/shots/verify_phase2_shell.mjs 会拦。
+    // 红绿灯位置与 app.css 的 `--tl-safe-x`、`--topbar-h` 绑死（见 verify_phase2_shell.mjs）。
     trafficLightPosition: { x: 19, y: 18 },
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
       spellcheck: false,
-      // 只有截图取证模式才关节流（capturePage 需要后台重绘）；生产窗口必须保留原生
-      // 节流——原先无条件 `false` 让最小化/切后台的窗口继续 60fps 空转。
+      // 只有截图取证模式才关节流；生产窗口保留原生节流。
       backgroundThrottling: !SHOT_PATH,
     },
   });
+  if (!SHOT_PATH) windowState.attachWindowState(win, app.getPath('userData'));
 
   win.once('ready-to-show', () => {
     // 无窗口铁律（AGENTS.md §0.5）：只有明确允许时才把窗口交给用户看。
@@ -941,6 +941,9 @@ function buildMenu() {
         { label: '双语翻译', click: send('menu:view', 'translate') },
         { label: '导出', click: send('menu:view', 'export') },
         { label: '任务详报', click: send('menu:view', 'report') },
+        { label: '个人词库', click: send('menu:view', 'lexicon') },
+        { label: '风格校准库', click: send('menu:view', 'style') },
+        { label: '提示词库', click: send('menu:view', 'prompts') },
         { label: '撤销历史…', click: send('menu:history') },
         { type: 'separator' },
         { label: '切换检查器', accelerator: 'CmdOrCtrl+Alt+I', click: send('menu:inspector') },
@@ -969,7 +972,7 @@ function buildMenu() {
       submenu: [
         { label: '打开日志目录', click: () => shell.openPath(logsDir()) },
         { label: '打开数据目录', click: () => shell.openPath(baseDir()) },
-        { label: '项目主页', click: () => shell.openExternal('https://github.com/') },
+        { label: '项目主页', click: () => shell.openExternal('https://github.com/Alansws/KikuSub') },
       ],
     },
   ];
@@ -982,10 +985,11 @@ async function pickMedia(notify = false, opts = {}) {
   const purpose = opts?.purpose;
   const result = await dialog.showOpenDialog(win, {
     title: purpose ? '选择监看画面' : '选择音视频或字幕',
-    properties: ['openFile'],
+    properties: opts?.multiple ? ['openFile', 'multiSelections'] : ['openFile'],
     filters: filtersForPurpose(purpose),
   });
   if (result.canceled || !result.filePaths.length) return null;
+  if (opts?.multiple) return result.filePaths;
   const file = result.filePaths[0];
   // 只有菜单「打开…」需要走事件广播；渲染进程自己调 IPC 时已经有返回值，
   // 再发一次事件会让同一个文件被导入两遍（会话被绑定两次）。
@@ -1344,26 +1348,24 @@ ipcMain.handle('clipboard:write', (_e, text) => {
   }
 });
 
+ipcMain.handle('ui:capture-page', async () => { if (!win || win.isDestroyed()) return { ok: false, error: '主窗口不可用' }; try { const img = await win.webContents.capturePage(); return { ok: true, pngBase64: img.toPNG().toString('base64'), size: img.getSize() }; } catch (err) { return { ok: false, error: String((err && err.message) || err) }; } });
+
 ipcMain.handle('logs:clear-main', () => clearMainLogs());
+registerContextMenuIpc({ ipcMain, Menu, BrowserWindow, isHeadless: () => !WINDOW_MODE.visible });
 
 ipcMain.handle('shell:reveal', (_e, target) => {
   if (typeof target === 'string' && target) shell.showItemInFolder(target);
 });
 
 ipcMain.handle('shell:open', async (_e, target) => {
-  if (typeof target !== 'string' || !target) return null;
-  // 本地模型回放页是 html：默认应用可能是编辑器或干脆没关联，用户看到的
-  // 就是「点了没反应」。显式走浏览器，并把失败原因回给渲染层去 toast。
-  if (/\.html?$/i.test(target)) {
-    if (!fs.existsSync(target)) return '回放页不存在（可能已被清理）';
-    try {
-      await shell.openExternal(pathToFileURL(target).toString());
-      return '';
-    } catch (err) {
-      return String((err && err.message) || err);
-    }
+  const verdict = classifyShellOpenTarget(target);
+  if (verdict.kind === 'reject') return verdict.reason || null;
+  if (verdict.kind === 'url') { await shell.openExternal(verdict.target); return ''; }
+  if (verdict.kind === 'html') {
+    try { await shell.openExternal(pathToFileURL(verdict.target).toString()); return ''; }
+    catch (err) { return String((err && err.message) || err); }
   }
-  return shell.openPath(target);
+  return shell.openPath(verdict.target);
 });
 
 ipcMain.on('window:set-title', (_e, title) => {
@@ -1377,6 +1379,7 @@ ipcMain.on('window:set-dirty', (_e, dirty) => {
 // 主进程原先不知道当前打开哪部片，退出清理因此无法判断哪些代理属于它（于是默认全删）。
 ipcMain.on('window:set-media', (_e, mediaPath) => {
   currentMediaPath = typeof mediaPath === 'string' ? mediaPath : '';
+  if (win && !win.isDestroyed()) win.setRepresentedFilename(currentMediaPath);
 });
 
 ipcMain.on('window:set-appearance', (_e, appearance) => {
@@ -1497,6 +1500,7 @@ if (!app.requestSingleInstanceLock()) {
   // 双击文件 / 拖到 Dock 图标
   app.on('open-file', (event, filePath) => {
     event.preventDefault();
+    if (filePath) app.addRecentDocument(filePath);
     if (win) {
       if (win.isMinimized()) win.restore();
       win.focus();

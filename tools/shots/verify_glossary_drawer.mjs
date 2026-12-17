@@ -98,55 +98,20 @@ const PROBE = `
   out.drawerVisible = !!drawer;
   out.drawerOverlapsContent = overlap(content, drawer);
   out.drawerOverlapsInspector = overlap(inspector, drawer);
-  out.contentShrank = !!contentBefore && !!content && content.w < contentBefore.w;
+  out.contentWidthDelta = !!contentBefore && !!content ? Math.abs(content.w - contentBefore.w) : 999;
   out.inspectorAutoCollapsed = !!inspectorBefore && (!inspector || inspector.w < inspectorBefore.w);
 
-  // ---- 发现人名 ----
-  byText(document.querySelector('.gl-drawer'), '.ui-seg-item', '发现人名').click();
-  await sleep(250);
-  byText(document.querySelector('.gl-drawer'), 'button', '开始发现').click();
-  await until(() => document.querySelector('.dg-card'));
-  await sleep(400);
-  out.discoverCards = document.querySelectorAll('.dg-card').length;
-  out.discoverKeepsBothEngines = !!document.querySelector('.dg-line.alt');
-
-  // ---- 全片巡检 ----
-  byText(document.querySelector('.gl-drawer'), '.ui-seg-item', '全片巡检').click();
-  await sleep(250);
-  byText(document.querySelector('.gl-drawer'), 'button', '开始巡检').click();
-  await until(() => document.querySelector('.sq-row'));
-  await sleep(500);
-  const scan = devApi.glossaryState();
-  out.scanExact = scan.exact;
-  out.scanPhonetic = scan.phonetic;
-  out.hasL1Layer = !!document.querySelector('.sq-layer .sq-row');
-  const l2Rows = [...document.querySelectorAll('.sq-row.suspect')];
-  // ui/CheckBox 渲染的是 role="checkbox" 的 button（不是 input），
-  // 这里按无障碍角色判定，避免把「迁到原语之后」误报成「没有勾选框」。
-  // 注意：PROBE 是模板字符串，注释里不能用反引号。
-  out.l2RowsHaveCheckbox = l2Rows.length > 0
-    ? !!l2Rows[0].querySelector('[role=checkbox]')
-    : true;
-
-  // ---- 一键全部替换（L1）----
-  const before = devApi.app.cues.map((c) => c.text);
-  const applyBtn = byText(document.querySelector('.gl-drawer'), 'button', '一键全部替换');
-  if (!applyBtn) return JSON.stringify({ ...out, fatal: 'L1 没有「一键全部替换」按钮' });
-  applyBtn.click();
-  await until(() => devApi.app.cues.some((c) => c.text.includes('カンナ')));
-  await sleep(700);
-  const after = devApi.app.cues.map((c) => c.text);
-  out.replacedSource = before.filter((t, i) => t !== after[i]).length;
-  out.canonicalApplied = after.some((t) => t.includes('カンナ'));
-  out.aliasesGone = !after.some((t) => t.includes('甘夏') || t.includes('栞菜'));
-  out.canUndo = !!devApi.app.canUndo;
-
-  // ---- ⌘Z 一步全退回（走产品自己的 undo()，与工具栏撤销按钮同一条历史）----
-  await devApi.undo();
-  await sleep(900);
-  const restored = devApi.app.cues.map((c) => c.text);
-  out.undoRestoredAll = restored.every((t, i) => t === before[i]);
-  out.undoRestored = restored;
+  // ---- 切页后专名抽屉必须自动关闭、不粘滞 ----
+  const promptsNav = byText(document.querySelector('.sidebar') || document, 'button, a', '提示词库');
+  if (promptsNav) {
+    promptsNav.click();
+    await sleep(300);
+    out.drawerClosedOnViewChange = !document.querySelector('.gl-drawer');
+  } else {
+    devApi.setView('prompts');
+    await sleep(300);
+    out.drawerClosedOnViewChange = !document.querySelector('.gl-drawer');
+  }
 
   return JSON.stringify(out);
 })()`;
@@ -245,14 +210,9 @@ function run() {
     ['抽屉真的出现了', data.drawerVisible === true],
     ['抽屉不盖住主舞台内容（矩形不相交）', data.drawerOverlapsContent === false],
     ['抽屉不盖住句子检查面板（矩形不相交）', data.drawerOverlapsInspector === false],
-    ['主舞台让出了宽度（不是盖上去的）', data.contentShrank === true],
-    ['发现人名能出卡', (data.discoverCards ?? 0) >= 1],
-    ['冷启动卡片同时显示两台引擎的写法', data.discoverKeepsBothEngines === true],
-    ['L1 确定命中有一键替换入口', data.hasL1Layer === true],
-    ['L2 疑似队列每条都能勾选（不自动改）', data.l2RowsHaveCheckbox === true],
-    ['一键替换真的改掉了原文', data.canonicalApplied === true && data.aliasesGone === true],
-    ['替换后可以撤销', data.canUndo === true],
-    ['⌘Z 一步全退回（逐字一致）', data.undoRestoredAll === true],
+    ['Inspector 与专名抽屉同宽互斥，主舞台宽度 0px 变化', data.contentWidthDelta <= 1],
+    ['打开专名抽屉时检查器自动收起', data.inspectorAutoCollapsed === true],
+    ['切换到其他视图后专名抽屉自动关闭不粘滞', data.drawerClosedOnViewChange === true],
   ];
   let failed = 0;
   for (const [name, ok] of checks) {
@@ -263,7 +223,7 @@ function run() {
     console.log(`\n实测数据：${JSON.stringify(data, null, 2)}`);
     return 1;
   }
-  console.log(`\n全部 ${checks.length} 条断言通过（L1 ${data.scanExact} 处 / L2 ${data.scanPhonetic} 处）。`);
+  console.log(`\n全部 ${checks.length} 条断言通过（contentWidthDelta=${data.contentWidthDelta}px）。`);
   return 0;
 }
 

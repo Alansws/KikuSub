@@ -20,32 +20,32 @@ import { untrack } from 'svelte';
 import { app, applyCueSnapshot, loadTranslations, toast } from './store.svelte';
 import { sidebarPrefs } from './sidebarPrefs.svelte';
 import { applyTargets, hitCountsByEntity, hitKey } from './glossaryQueue';
+import {
+  GLOSSARY_WIDTH,
+  MIN_STAGE_WIDTH,
+  shouldCollapseInspectorForGlossary,
+} from './glossaryLayout';
 
-/**
- * 抽屉宽度（px）：与 `app.css` 的 `--glossary-w: 420px` 是同一个数。
- * 渲染层用它判断「打开抽屉会不会把字幕列挤到无法阅读」，见下面的 `openGlossary()`。
- */
-export const GLOSSARY_WIDTH = 420;
-/**
- * 打开抽屉时留给主舞台的**最小可用宽度**。
- *
- * 实测 1440 窗口下：侧栏 220 + 检查器 368 + 抽屉 420 = 1008，
- * 字幕列只剩 452px 且表格被压成一条——「不遮挡」变成了「挤没」。
- * 所以打开抽屉时，如果剩下的宽度不足以让核对台正常阅读，
- * 就自动收起检查器（它能用 ⧉ 一键叫回），把宽度让给抽屉。
- * 540 ≈ 画面在 16:9 下的最小可看清宽度 + 表格三列。
- */
-export const MIN_STAGE_WIDTH = 540;
+export { GLOSSARY_WIDTH, MIN_STAGE_WIDTH, shouldCollapseInspectorForGlossary };
 import {
   glossaryApi,
+  type GlobalMatchItem,
   type GlossaryAnchor,
   type GlossaryEntity,
   type GlossaryEntityPayload,
+  type GlossaryExtractCandidate,
   type GlossaryHit,
   type GlossaryScanResponse,
 } from './glossaryApi';
 
-export type { GlossaryAnchor, GlossaryEntity, GlossaryHit, GlossaryScanResponse };
+export type {
+  GlobalMatchItem,
+  GlossaryAnchor,
+  GlossaryEntity,
+  GlossaryExtractCandidate,
+  GlossaryHit,
+  GlossaryScanResponse,
+};
 
 /** 抽屉里的四个分区：实体卡 / 发现 / 巡检 / 批量。 */
 export type GlossaryTab = 'entities' | 'discover' | 'scan';
@@ -55,6 +55,7 @@ export const glossary = $state<{
   loading: boolean;
   saving: boolean;
   open: boolean;
+  instantSwap: boolean;
   loadedKey: string;
   scope: 'series' | 'media';
   group: string;
@@ -68,11 +69,18 @@ export const glossary = $state<{
   applying: boolean;
   /** 待审队列里用户已确认要替换的命中（`entity_id|cue_index`）。 */
   picked: Record<string, true>;
+  globalEntries: GlossaryEntity[];
+  globalLoading: boolean;
+  globalMatches: GlobalMatchItem[];
+  extractBusy: boolean;
+  extractCandidates: GlossaryExtractCandidate[];
+  extractPromptText: string;
 }>({
   entries: [],
   loading: false,
   saving: false,
   open: false,
+  instantSwap: false,
   loadedKey: '',
   scope: 'series',
   group: '',
@@ -83,7 +91,50 @@ export const glossary = $state<{
   scan: null,
   applying: false,
   picked: {},
+  globalEntries: [],
+  globalLoading: false,
+  globalMatches: [],
+  extractBusy: false,
+  extractCandidates: [],
+  extractPromptText: '',
 });
+
+let inspectorStashedByGlossary = false;
+let instantSwapRaf = 0;
+
+export function triggerGlossaryInstantSwap(): void {
+  glossary.instantSwap = true;
+  if (typeof requestAnimationFrame === 'undefined') return;
+  if (instantSwapRaf) cancelAnimationFrame(instantSwapRaf);
+  instantSwapRaf = requestAnimationFrame(() => {
+    instantSwapRaf = requestAnimationFrame(() => {
+      glossary.instantSwap = false;
+      instantSwapRaf = 0;
+    });
+  });
+}
+
+export function clearGlossaryInspectorStash(): void {
+  inspectorStashedByGlossary = false;
+}
+
+export function stashInspectorForGlossary(): void {
+  if (app.inspectorOpen) {
+    triggerGlossaryInstantSwap();
+    inspectorStashedByGlossary = true;
+    app.inspectorOpen = false;
+  }
+}
+
+export function closeGlossaryOnViewChange(): void {
+  if (instantSwapRaf && typeof cancelAnimationFrame !== 'undefined') {
+    cancelAnimationFrame(instantSwapRaf);
+    instantSwapRaf = 0;
+  }
+  glossary.instantSwap = false;
+  glossary.open = false;
+  inspectorStashedByGlossary = false;
+}
 
 /**
  * 打开抽屉并落到指定分区。
@@ -93,14 +144,33 @@ export const glossary = $state<{
  */
 export function openGlossary(tab: GlossaryTab = 'entities'): void {
   glossary.tab = tab;
-  glossary.open = true;
   // 只在核对台做这件事：抽屉开在别的页面时，检查器本来就不在布局里。
   const viewport = typeof window === 'undefined' ? 0 : window.innerWidth;
-  const sidebar = sidebarPrefs.collapsed ? 52 : 220;
-  const inspector = app.view === 'review' && app.inspectorOpen ? 368 : 0;
-  if (viewport && viewport - sidebar - inspector - GLOSSARY_WIDTH < MIN_STAGE_WIDTH) {
-    app.inspectorOpen = false;
+  if (
+    app.view === 'review' &&
+    app.inspectorOpen &&
+    shouldCollapseInspectorForGlossary(viewport, sidebarPrefs.collapsed)
+  ) {
+    stashInspectorForGlossary();
   }
+  glossary.open = true;
+}
+
+export function closeGlossary(): void {
+  if (inspectorStashedByGlossary && app.view === 'review') {
+    triggerGlossaryInstantSwap();
+    app.inspectorOpen = true;
+  }
+  glossary.open = false;
+  inspectorStashedByGlossary = false;
+}
+
+export function toggleGlossary(tab?: GlossaryTab): void {
+  if (glossary.open) {
+    closeGlossary();
+    return;
+  }
+  openGlossary(tab);
 }
 
 // 队列的折叠 / 勾选 / 徽标计数都是**纯逻辑**，放在 `lib/glossaryQueue.ts`
@@ -148,6 +218,11 @@ export async function loadGlossary(force = false): Promise<void> {
       glossary.scope = res.scope === 'media' ? 'media' : 'series';
       glossary.group = res.group || '';
       glossary.loadedKey = keyOf(mediaPath, glossary.scope);
+      if (untrack(() => app.cues.length > 0)) {
+        void matchGlobalForCurrentProject();
+      } else {
+        glossary.globalMatches = [];
+      }
     } catch (err) {
       toast(err instanceof Error ? err.message : '读取专名词表失败', 'error');
     } finally {
@@ -371,4 +446,189 @@ export async function rememberHitAsAlias(hit: GlossaryHit): Promise<void> {
 export function clearScan(): void {
   glossary.scan = null;
   glossary.picked = {};
+}
+
+// --------------------------------------------------------------------------- 我的总库 & 0-token 匹配
+
+export async function loadGlobalGlossary(): Promise<void> {
+  glossary.globalLoading = true;
+  try {
+    const res = await glossaryApi.listGlobal();
+    glossary.globalEntries = res.entities ?? [];
+  } catch (err) {
+    toast(err instanceof Error ? err.message : '读取我的总库失败', 'error');
+  } finally {
+    glossary.globalLoading = false;
+  }
+}
+
+export async function saveGlobalEntries(next: GlossaryEntityPayload[]): Promise<boolean> {
+  glossary.globalLoading = true;
+  try {
+    const res = await glossaryApi.saveGlobal(next, false);
+    glossary.globalEntries = res.entities ?? [];
+    return true;
+  } catch (err) {
+    toast(err instanceof Error ? err.message : '保存我的总库失败', 'error');
+    return false;
+  } finally {
+    glossary.globalLoading = false;
+  }
+}
+
+export async function seedStarterGlobal(): Promise<void> {
+  glossary.globalLoading = true;
+  try {
+    const res = await glossaryApi.saveGlobal([], true);
+    glossary.globalEntries = res.entities ?? [];
+    toast(`已导入常用日语人名（总库共 ${glossary.globalEntries.length} 条）`);
+  } catch (err) {
+    toast(err instanceof Error ? err.message : '导入常用日语人名失败', 'error');
+  } finally {
+    glossary.globalLoading = false;
+  }
+}
+
+export async function promoteEntityToGlobal(entity: GlossaryEntityPayload): Promise<void> {
+  try {
+    const res = await glossaryApi.promoteToGlobal([entity]);
+    glossary.globalEntries = res.entities ?? [];
+    toast(
+      res.added
+        ? `已将「${entity.canonical}」存到我的总库`
+        : `已更新总库中的「${entity.canonical}」`,
+    );
+  } catch (err) {
+    toast(err instanceof Error ? err.message : '存到总库失败', 'error');
+  }
+}
+
+export async function matchGlobalForCurrentProject(): Promise<void> {
+  try {
+    const res = await glossaryApi.matchGlobal();
+    glossary.globalMatches = res.matches ?? [];
+  } catch {
+    // 静默失败，不打断主流程
+  }
+}
+
+export async function adoptGlobalMatches(entities: GlossaryEntityPayload[]): Promise<boolean> {
+  if (!entities.length) return false;
+  const existing = new Set(glossary.entries.map((e) => e.canonical));
+  const toAdd = entities.filter((e) => e.canonical && !existing.has(e.canonical));
+  if (!toAdd.length) {
+    glossary.globalMatches = [];
+    return true;
+  }
+  const ok = await saveGlossaryEntries([...glossary.entries, ...toAdd]);
+  if (ok) {
+    const adoptedSet = new Set(toAdd.map((e) => e.canonical));
+    glossary.globalMatches = glossary.globalMatches.filter(
+      (m) => !adoptedSet.has(m.entity.canonical),
+    );
+    toast(`已从我的总库引入 ${toAdd.length} 条到当前工程`);
+  }
+  return ok;
+}
+
+// --------------------------------------------------------------------------- 双模式 AI 专名提取
+
+export async function generateExtractPrompt(): Promise<string> {
+  glossary.extractBusy = true;
+  try {
+    const res = await glossaryApi.buildExtractPrompt();
+    glossary.extractPromptText = res.prompt || '';
+    return glossary.extractPromptText;
+  } catch (err) {
+    toast(err instanceof Error ? err.message : '生成提取提示词失败', 'error');
+    return '';
+  } finally {
+    glossary.extractBusy = false;
+  }
+}
+
+export async function parseManualExtract(raw: string): Promise<void> {
+  glossary.extractBusy = true;
+  try {
+    const res = await glossaryApi.parseExtractReply(raw);
+    glossary.extractCandidates = res.candidates ?? [];
+    if (!glossary.extractCandidates.length) {
+      toast('未能从粘贴内容中识别出专名，请检查格式', 'info');
+    } else {
+      toast(`已解析出 ${glossary.extractCandidates.length} 条专名候选`);
+    }
+  } catch (err) {
+    toast(err instanceof Error ? err.message : '解析外部回复失败', 'error');
+  } finally {
+    glossary.extractBusy = false;
+  }
+}
+
+export async function runApiExtract(): Promise<void> {
+  if (glossary.extractBusy) return;
+  glossary.extractBusy = true;
+  try {
+    const key = (await window.kikusub?.aiKey?.get?.('global')) || '';
+    const res = await glossaryApi.extractViaApi(key);
+    glossary.extractCandidates = res.candidates ?? [];
+    if (!glossary.extractCandidates.length) {
+      toast('当前台词未提取到新的专名', 'info');
+    } else {
+      toast(`AI 提取完成：共 ${glossary.extractCandidates.length} 条候选`);
+    }
+  } catch (err) {
+    toast(
+      err instanceof Error ? err.message : '自动提取失败，可切换为外部手动模式',
+      'error',
+    );
+  } finally {
+    glossary.extractBusy = false;
+  }
+}
+
+export async function adoptExtractedCandidates(
+  selected: GlossaryExtractCandidate[],
+): Promise<boolean> {
+  if (!selected.length) return false;
+  const byCanonical = new Map<string, GlossaryEntityPayload>(
+    glossary.entries.map((e) => [e.canonical, { ...e, aliases: [...e.aliases] }]),
+  );
+  let added = 0;
+  let updated = 0;
+  for (const cand of selected) {
+    const key = String(cand.canonical || '').trim();
+    if (!key) continue;
+    const prev = byCanonical.get(key);
+    if (prev) {
+      const mergedAliases = Array.from(
+        new Set([...(prev.aliases ?? []), ...(cand.aliases ?? [])]),
+      ).filter((a) => a && a !== key);
+      byCanonical.set(key, {
+        ...prev,
+        reading: prev.reading || cand.reading || '',
+        target: prev.target || cand.target || '',
+        note: prev.note || cand.note || '',
+        aliases: mergedAliases,
+      });
+      updated += 1;
+    } else {
+      byCanonical.set(key, {
+        id: '',
+        kind: cand.kind || 'person',
+        canonical: key,
+        reading: cand.reading || '',
+        target: cand.target || '',
+        aliases: (cand.aliases ?? []).filter((a) => a && a !== key),
+        note: cand.note || '',
+        asr_hint: true,
+      });
+      added += 1;
+    }
+  }
+  const ok = await saveGlossaryEntries(Array.from(byCanonical.values()));
+  if (ok) {
+    glossary.extractCandidates = [];
+    toast(`已加入当前工程：新增 ${added} 条${updated ? `，合并 ${updated} 条` : ''}`);
+  }
+  return ok;
 }

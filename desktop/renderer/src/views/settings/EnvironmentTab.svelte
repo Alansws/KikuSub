@@ -41,6 +41,7 @@
   </SettingsSection>
 
   <SettingsSection
+    settingId="env-paths"
     title="路径管理"
     caption="配置模型、缓存与字幕导出目录；内部缓存路径按需展开查看。"
   >
@@ -55,6 +56,7 @@
   </SettingsSection>
 
   <SettingsSection
+    settingId="env-logs"
     title="日志与诊断"
     caption="打包日志、环境与工程结构（不含字幕与密钥），便于排障。"
     meta={logMeta}

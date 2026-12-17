@@ -112,6 +112,52 @@ export interface GlossaryApplyResponse {
   can_undo: boolean;
 }
 
+export interface GlobalGlossaryResponse {
+  entities: GlossaryEntity[];
+  count: number;
+  path: string;
+  starter_count: number;
+}
+
+export interface GlobalPromoteResponse {
+  added: number;
+  updated: number;
+  total: number;
+  entities: GlossaryEntity[];
+}
+
+export interface GlobalMatchItem {
+  entity: GlossaryEntity;
+  hit_count: number;
+  samples: string[];
+}
+
+export interface GlobalMatchResponse {
+  matches: GlobalMatchItem[];
+  count: number;
+}
+
+export interface GlossaryExtractPromptResponse {
+  prompt: string;
+  cue_count: number;
+  truncated: boolean;
+}
+
+export interface GlossaryExtractCandidate {
+  canonical: string;
+  reading: string;
+  target: string;
+  aliases: string[];
+  kind: GlossaryEntity['kind'];
+  note: string;
+  already_exists: boolean;
+}
+
+export interface GlossaryExtractResponse {
+  candidates: GlossaryExtractCandidate[];
+  count: number;
+}
+
 export const glossaryApi = {
   list: () => req<GlossaryListResponse>('/api/glossary'),
   save: (body: GlossaryRequest) =>
@@ -133,5 +179,37 @@ export const glossaryApi = {
     req<GlossaryApplyResponse>('/api/glossary/apply', {
       method: 'POST',
       body: JSON.stringify(body),
+    }),
+  listGlobal: () => req<GlobalGlossaryResponse>('/api/glossary/global'),
+  saveGlobal: (entities: GlossaryEntityPayload[], seedStarter = false) =>
+    req<GlobalGlossaryResponse>('/api/glossary/global', {
+      method: 'POST',
+      body: JSON.stringify({ entities, seed_starter: seedStarter }),
+    }),
+  promoteToGlobal: (entities: GlossaryEntityPayload[]) =>
+    req<GlobalPromoteResponse>('/api/glossary/global/promote', {
+      method: 'POST',
+      body: JSON.stringify({ entities }),
+    }),
+  matchGlobal: () =>
+    req<GlobalMatchResponse>('/api/glossary/global/match', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  buildExtractPrompt: (maxChars = 18000) =>
+    req<GlossaryExtractPromptResponse>('/api/glossary/extract-prompt', {
+      method: 'POST',
+      body: JSON.stringify({ max_chars: maxChars }),
+    }),
+  parseExtractReply: (rawText: string) =>
+    req<GlossaryExtractResponse>('/api/glossary/extract-parse', {
+      method: 'POST',
+      body: JSON.stringify({ raw_text: rawText }),
+    }),
+  extractViaApi: (aiKey = '') =>
+    req<GlossaryExtractResponse>('/api/glossary/extract', {
+      method: 'POST',
+      headers: aiKey ? { 'X-AI-Key': aiKey } : {},
+      body: JSON.stringify({}),
     }),
 };

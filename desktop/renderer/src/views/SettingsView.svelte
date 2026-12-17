@@ -9,6 +9,7 @@
    * 缩短并给 `.set-nav` 加了横向滚动兜底，详见执行方案 §2.4 的宽度实测表。
    */
   import SettingsNav from '../components/settings/SettingsNav.svelte';
+  import { InsetGroup, InsetRow, MacButton } from '../components/ui';
   import EngineTab from './settings/EngineTab.svelte';
   import AppearanceTab from './settings/AppearanceTab.svelte';
   import AiTab from './settings/AiTab.svelte';
@@ -22,10 +23,38 @@
   import { loadCli } from '../lib/settings/cli.svelte';
   import { loadHardware } from '../lib/settings/hardware.svelte';
   import { clearTtsTimer, syncTtsDownloadState } from '../lib/settings/ttsPrefs.svelte';
-  import { onDestroy } from 'svelte';
+  import { filterSettingsSearch, type SettingsSearchItem } from '../lib/settings/searchIndex';
+  import { onDestroy, tick } from 'svelte';
 
   const tab = $derived(settingsNav.tab);
   let wasConnected = false;
+  let searchQuery = $state('');
+  let contentEl = $state<HTMLElement | null>(null);
+  const searchResults = $derived(filterSettingsSearch(searchQuery));
+
+  async function jumpToResult(item: SettingsSearchItem) {
+    selectSettingsTab(item.tab);
+    searchQuery = '';
+    await tick();
+    if (!contentEl) return;
+    let target: Element | null = item.anchorId
+      ? contentEl.querySelector(`[data-setting-id="${item.anchorId}"]`)
+      : null;
+    if (!target) {
+      const rows = contentEl.querySelectorAll('.set-row-title, h3, h2');
+      for (const el of rows) {
+        if (el.textContent && el.textContent.includes(item.title.slice(0, 4))) {
+          target = el;
+          break;
+        }
+      }
+    }
+    if (target instanceof HTMLElement) {
+      target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      target.classList.add('set-jump-highlight');
+      setTimeout(() => target?.classList.remove('set-jump-highlight'), 1200);
+    }
+  }
 
   const engines = $derived(settings.data?.engines ?? []);
 
@@ -60,11 +89,39 @@
 
 <div class="settings-shell">
   <div class="set-nav-wrap">
-    <SettingsNav {tab} engineCount={engines.length} onchange={select} />
+    <div class="set-nav-bar">
+      <SettingsNav {tab} engineCount={engines.length} onchange={select} />
+      <div class="set-search-wrap">
+        <input
+          type="search"
+          class="set-search"
+          bind:value={searchQuery}
+          placeholder="搜索设置项"
+          aria-label="搜索设置项"
+        />
+      </div>
+    </div>
   </div>
 
-  <div class="settings">
+  <div class="settings" bind:this={contentEl}>
     <div class="set-content">
+    {#if searchQuery.trim()}
+      <InsetGroup title="搜索匹配项">
+        {#if !searchResults.length}
+          <InsetRow label="没有匹配的设置项">
+            <MacButton variant="ghost" size="sm" onclick={() => (searchQuery = '')}>清除</MacButton>
+          </InsetRow>
+        {:else}
+          {#each searchResults as item (item.title)}
+            <InsetRow label={item.title} sublabel={`${item.tabLabel} · ${item.desc}`}>
+              <MacButton variant="secondary" size="sm" onclick={() => void jumpToResult(item)}>
+                前往
+              </MacButton>
+            </InsetRow>
+          {/each}
+        {/if}
+      </InsetGroup>
+    {/if}
     {#if tab === 'engines'}
       <div id="set-pane-engines" class="pane" role="tabpanel" aria-labelledby="set-tab-engines">
         <EngineTab />
@@ -109,9 +166,34 @@
     display: flex;
     justify-content: center;
   }
-  .set-nav-wrap > :global(.set-nav) {
+  .set-nav-bar {
     width: 100%;
     max-width: 720px;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+  }
+  .set-nav-bar > :global(.set-nav) {
+    flex: 1;
+    min-width: 0;
+  }
+  .set-search-wrap {
+    flex: 0 0 180px;
+  }
+  .set-search {
+    width: 100%;
+    height: 28px;
+    padding: 0 var(--sp-2);
+    border-radius: var(--rad-control);
+    border: 1px solid var(--well-line);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
+    color: var(--ink);
+    font-size: var(--fs-sm);
+  }
+  .set-search:focus-visible {
+    outline: 2px solid var(--accent-ring);
+    outline-offset: 1px;
   }
   .settings {
     flex: 1;
@@ -133,5 +215,11 @@
   }
   .pane {
     min-width: 0;
+  }
+  :global(.set-jump-highlight) {
+    outline: 2px solid var(--accent-ui);
+    outline-offset: 4px;
+    border-radius: var(--rad-card);
+    transition: outline-color 0.4s var(--ease);
   }
 </style>

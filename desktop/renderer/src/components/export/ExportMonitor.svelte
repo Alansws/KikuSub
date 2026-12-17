@@ -496,7 +496,7 @@
     padding: 0 7px;
     border-radius: var(--rad-control);
     border: 1px solid var(--hud-border);
-    background: rgba(255, 255, 255, 0.06);
+    background: var(--stage-tint-1);
     color: var(--hud-ink-2);
     font: inherit;
     font-size: 11px;
@@ -507,7 +507,7 @@
   }
   .guide-btn:hover {
     color: var(--hud-ink);
-    background: rgba(255, 255, 255, 0.12);
+    background: var(--stage-tint-2);
   }
   .guide-btn:disabled {
     opacity: 0.4;
@@ -565,9 +565,9 @@
     height: 100%;
     max-width: 100%;
     max-height: 100%;
-    background: #000;
+    background: var(--surface-stage);
     overflow: hidden;
-    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12);
+    box-shadow: 0 0 0 1px var(--stage-tint-2);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -669,7 +669,7 @@
     font-family: var(--font-cue);
     font-weight: 600;
     font-size: clamp(12px, 1.9vw, 17px);
-    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+    text-shadow: var(--stage-text-shadow);
   }
   .live-caption span.secondary {
     font-size: calc(1em * var(--caption-secondary-scale, 0.78));
@@ -733,7 +733,7 @@
     padding: 0 6px;
     border-radius: var(--rad-control);
     border: 1px solid var(--hud-border);
-    background: rgba(255, 255, 255, 0.06);
+    background: var(--stage-tint-1);
     color: var(--hud-ink);
     font: inherit;
     font-size: 11.5px;
@@ -744,7 +744,7 @@
     cursor: default;
   }
   .tr-btn:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.14);
+    background: var(--stage-tint-2);
   }
   .tr-btn.primary {
     background: var(--accent);
@@ -793,7 +793,7 @@
     padding: 0 9px;
     border-radius: var(--rad-control);
     border: 1px solid var(--hud-border);
-    background: rgba(255, 255, 255, 0.08);
+    background: var(--stage-tint-1);
     color: var(--hud-ink);
     font: inherit;
     font-size: 11.5px;
@@ -804,7 +804,7 @@
     cursor: default;
   }
   .io-btn:hover:not(:disabled) {
-    background: rgba(255, 255, 255, 0.16);
+    background: var(--stage-tint-3);
     border-color: var(--accent);
   }
   .io-btn:disabled {
@@ -818,7 +818,7 @@
     height: 15px;
     line-height: 15px;
     border-radius: 3px;
-    background: rgba(255, 255, 255, 0.14);
+    background: var(--stage-tint-2);
     color: var(--hud-ink);
   }
 
@@ -832,7 +832,7 @@
     min-width: 0;
     border: 1px solid var(--hud-border);
     border-radius: var(--rad-control);
-    background: rgba(255, 255, 255, 0.06);
+    background: var(--stage-tint-1);
     color: var(--hud-ink);
     font: inherit;
     font-size: 12px;

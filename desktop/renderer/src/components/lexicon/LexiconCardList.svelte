@@ -1,7 +1,7 @@
 <script lang="ts">
   /** 词库高密度紧凑列表（P1-1）：补齐 ×N / 标签 / 掌握度 / 多选与 Shift 连选，整行打开详情。 */
   import Icon from '../Icon.svelte';
-  import { CheckBox, MacButton } from '../ui';
+  import { CheckBox, MacButton, VirtualList } from '../ui';
   import { lexicon, familyIndex, toggleSelectCard, selectAllVisible, openLexiconDrawer, setLexiconTag } from '../../lib/lexicon.svelte';
   import type { LexiconCard } from '../../lib/lexiconApi';
 
@@ -45,15 +45,31 @@
   <span class="col-tags">标签</span>
   <span class="col-meta">掌握度</span>
 </div>
-<div class="rows">
-  {#each cards as card (card.id)}
+<VirtualList
+  class="rows"
+  items={cards}
+  estimateSize={() => 40}
+  gap={1}
+  getKey={(card) => card.id}
+  resetKey={`${lexicon.filter}:${lexicon.query}:${lexicon.tag}:${lexicon.sort}`}
+>
+  {#snippet children(card)}
     <div
       class="row"
       class:selected={lexicon.selectedIds.includes(card.id)}
       data-lex-row={card.id}
+      role="button"
+      tabindex="0"
       onclick={(e) => {
         if (lexicon.selecting) toggleSelectCard(card.id, visibleIds, e);
         else openLexiconDrawer(card.id);
+      }}
+      onkeydown={(e) => {
+        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+          e.preventDefault();
+          if (lexicon.selecting) toggleSelectCard(card.id, visibleIds, e as unknown as MouseEvent);
+          else openLexiconDrawer(card.id);
+        }
       }}
     >
       {#if lexicon.selecting}
@@ -122,11 +138,17 @@
         </span>
       </div>
     </div>
-  {/each}
-</div>
+  {/snippet}
+</VirtualList>
 </div>
 
 <style>
+  .lex-list {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+  }
   .list-head,
   .row {
     display: grid;
@@ -145,6 +167,7 @@
       minmax(110px, 0.7fr) minmax(150px, 0.8fr);
   }
   .list-head {
+    flex-shrink: 0;
     font-size: var(--fs-label);
     color: var(--ink-3);
     padding-bottom: var(--sp-1);
@@ -152,11 +175,6 @@
   .list-head > span {
     min-width: 0;
     white-space: nowrap;
-  }
-  .rows {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
   }
   .row {
     border-radius: var(--rad-control);

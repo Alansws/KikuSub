@@ -118,6 +118,7 @@ declare global {
       restartSidecar(): Promise<boolean>;
       /** `purpose`：`visual` 视频或图片 / `visual-video` 只选视频 / `image` 只选图片。 */
       pickMedia(opts?: { purpose?: string }): Promise<string | null>;
+      pickMediaMany(): Promise<string[] | null>;
       pickSubtitle(defaultDir?: string, title?: string, exts?: string[]): Promise<string | null>;
       /** TTS 克隆音色的参考音频（wav/mp3/…），返回绝对路径。 */
       pickAudio(defaultDir?: string): Promise<string[]>;
@@ -197,9 +198,25 @@ declare global {
       };
       pickDirectory(payload: { title?: string; defaultPath?: string }): Promise<string | null>;
       writeClipboard(text: string): Promise<boolean>;
+      capturePage?(): Promise<{
+        ok: boolean;
+        pngBase64?: string;
+        size?: { width: number; height: number };
+        error?: string;
+      }>;
       clearMainLog(): Promise<{ removed: number; freed: number }>;
       revealInFinder(target: string): Promise<void>;
       openPath(target: string): Promise<string>;
+      popupContextMenu?(
+        items: {
+          id?: string;
+          label?: string;
+          type?: 'normal' | 'separator' | 'submenu';
+          enabled?: boolean;
+          accelerator?: string;
+          submenu?: unknown[];
+        }[],
+      ): Promise<{ actionId: string | null } | null>;
       setTitle(title: string): void;
       setDocumentEdited(dirty: boolean): void;
       /** 报告「当前打开的媒体」：退出清理据此认出「当前影片的代理」（默认保留）。 */

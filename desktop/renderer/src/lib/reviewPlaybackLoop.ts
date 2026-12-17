@@ -187,6 +187,8 @@ export interface PlayheadTrackerDeps {
    * 拿它判停会把试听立刻掐掉、并把画面钉在出点上——「跳到结尾且再也播不动」。
    */
   seeking?: () => boolean;
+  /** 浓缩播放 / 单句自动暂停等播放期钩子；返回 true 表示已暂停并结束本帧。 */
+  onPlayingTick?: (time: number, video: HTMLVideoElement) => boolean | void;
 }
 
 /**
@@ -226,6 +228,9 @@ export function createPlayheadTracker(deps: PlayheadTrackerDeps) {
         if ('stalled' in play) play.stalled = false;
         play.stopAt = 0;
         return;
+      }
+      if (ready && play.playing && !deps.scrubActive() && !deps.seeking?.()) {
+        if (deps.onPlayingTick?.(t, video)) return;
       }
       // 放大后播放：按「整页平移」跟随播放头，落点约在窗口左侧 15%
       const view = deps.getView();

@@ -19,7 +19,7 @@
    * 把一个能保存的组合变成按下去就退出应用。
    */
   import Icon from './Icon.svelte';
-  import { MacButton, ModalSheet } from './ui';
+  import { IconButton, MacButton, ModalSheet } from './ui';
   import {
     EXPORT_SHORTCUTS,
     FIXED_SHORTCUTS,
@@ -41,6 +41,7 @@
     takeOverShortcut,
     type FixedShortcut,
     type ShortcutDef,
+    type ShortcutScope,
   } from '../lib/shortcuts.svelte';
 
   /** 左栏选中的分组：空串 = 全部；`readonly` = 导出页专用 + 系统固定。 */
@@ -66,6 +67,40 @@
     void shortcuts.map;
     return customizedCount();
   });
+
+  const conflictCount = $derived.by(() => {
+    void shortcuts.map;
+    let count = 0;
+    for (const def of SHORTCUT_DEFS) {
+      if (savedConflict(def.id)) count++;
+    }
+    return count;
+  });
+
+  const GROUP_ICONS: Record<string, string> = {
+    '页面与导航': 'sidebar',
+    '播放与走带': 'play',
+    '字幕与时间轴编辑': 'wave',
+    '核对、标记与收集': 'flag',
+    '查找与批量清理': 'search',
+  };
+
+  function groupIcon(group: string): string {
+    return GROUP_ICONS[group] ?? 'keyboard';
+  }
+
+  function scopeLabel(scope: ShortcutScope): string {
+    switch (scope) {
+      case 'global':
+        return '全局';
+      case 'review':
+        return '核对台';
+      case 'view':
+        return '视图';
+      case 'find':
+        return '查找栏';
+    }
+  }
 
   const sections = $derived.by<Section[]>(() => {
     const out: Section[] = [];
@@ -192,49 +227,72 @@
           bind:value={query}
           aria-label="搜索快捷键"
         />
+        {#if query}
+          <IconButton label="清空搜索" size="sm" onclick={() => (query = '')}>
+            <Icon name="close" size={11} />
+          </IconButton>
+        {/if}
       </div>
-      <button
-        type="button"
+      {#if conflictCount > 0}
+        <span class="sc-conflict-pill" title="存在按键冲突的快捷键">
+          <Icon name="warn" size={11} />
+          {conflictCount} 处冲突
+        </span>
+      {/if}
+      <MacButton
+        variant="secondary"
+        size="sm"
+        active={onlyCustom}
         class="sc-only"
-        class:on={onlyCustom}
         data-sc-only-custom
-        aria-pressed={onlyCustom}
+        ariaPressed={onlyCustom}
         onclick={() => (onlyCustom = !onlyCustom)}
       >
-        仅看已修改
+        <span>仅看已修改</span>
         <span class="sc-only-n">{customized}</span>
-      </button>
+      </MacButton>
     </div>
 
     <div class="sc-cols">
-      <nav class="sc-rail" data-sc-rail aria-label="快捷键分组">
+      <nav class="sc-rail" data-sc-rail role="tablist" aria-label="快捷键分组">
         <button
           type="button"
+          role="tab"
+          aria-selected={activeGroup === ''}
           class="sc-rail-item"
           class:on={activeGroup === ''}
           onclick={() => (activeGroup = '')}
         >
-          全部
+          <Icon name="grid" size={13} />
+          <span>全部</span>
+          <span class="sc-rail-n">{SHORTCUT_DEFS.length + EXPORT_SHORTCUTS.length + FIXED_SHORTCUTS.length}</span>
         </button>
         {#each GROUP_ORDER as group (group)}
           <button
             type="button"
+            role="tab"
+            aria-selected={activeGroup === group}
             class="sc-rail-item"
             class:on={activeGroup === group}
             data-sc-group-nav={group}
             onclick={() => (activeGroup = group)}
           >
-            {group}
+            <Icon name={groupIcon(group)} size={13} />
+            <span class="sc-rail-label">{group}</span>
             <span class="sc-rail-n">{groupCount(group)}</span>
           </button>
         {/each}
         <button
           type="button"
+          role="tab"
+          aria-selected={activeGroup === READONLY}
           class="sc-rail-item"
           class:on={activeGroup === READONLY}
           onclick={() => (activeGroup = READONLY)}
         >
-          只读键
+          <Icon name="lock" size={13} />
+          <span>只读键</span>
+          <span class="sc-rail-n">{EXPORT_SHORTCUTS.length + FIXED_SHORTCUTS.length}</span>
         </button>
       </nav>
 
@@ -255,7 +313,8 @@
                 >
                   <div class="sc-meta">
                     <span class="sc-label">
-                      {def.label}
+                      <span class="sc-label-text">{def.label}</span>
+                      <span class="sc-scope">{scopeLabel(def.scope)}</span>
                       {#if custom}<span class="sc-chip" data-sc-custom>已自定义</span>{/if}
                     </span>
                     {#if def.note}<span class="sc-note">{def.note}</span>{/if}
@@ -288,26 +347,24 @@
                       {/if}
                     </button>
                     <div class="sc-tools">
-                      <button
-                        type="button"
+                      <IconButton
+                        label={`把「${def.label}」恢复默认`}
+                        size="sm"
                         class="sc-tool"
                         data-sc-reset={def.id}
-                        title="恢复默认"
-                        aria-label={`把「${def.label}」恢复默认`}
                         onclick={() => resetShortcut(def.id)}
                       >
                         <Icon name="undo" size={11} />
-                      </button>
-                      <button
-                        type="button"
+                      </IconButton>
+                      <IconButton
+                        label={`解绑「${def.label}」`}
+                        size="sm"
                         class="sc-tool"
                         data-sc-unbind={def.id}
-                        title="解绑（清除这条快捷键）"
-                        aria-label={`解绑「${def.label}」`}
                         onclick={() => clearShortcut(def.id)}
                       >
                         <Icon name="close" size={11} />
-                      </button>
+                      </IconButton>
                     </div>
                   </div>
 
@@ -315,9 +372,9 @@
                     <div class="sc-row-warn" role="alert">
                       <Icon name="warn" size={11} />{shortcuts.conflict}
                       {#if pendingCombo}
-                        <button type="button" class="sc-take" data-sc-takeover onclick={takeOver}>
+                        <MacButton variant="secondary" size="sm" class="sc-take" data-sc-takeover onclick={takeOver}>
                           直接替换
-                        </button>
+                        </MacButton>
                       {/if}
                     </div>
                   {/if}
@@ -326,7 +383,10 @@
                 {@const item = row.item}
                 <div class="sc-row readonly" data-sc-row={item.id}>
                   <div class="sc-meta">
-                    <span class="sc-label">{item.label}</span>
+                    <span class="sc-label">
+                      <span class="sc-label-text">{item.label}</span>
+                      <span class="sc-scope">{item.reason.includes('导出') ? '导出页' : '系统'}</span>
+                    </span>
                     <span class="sc-note">{item.reason} · 不可修改</span>
                   </div>
                   <div class="sc-keys">
@@ -350,7 +410,13 @@
   </div>
 
   {#snippet footer()}
-    <span class="sc-hint">Esc 取消当前录制 · Backspace 解绑</span>
+    <span class="sc-hint">
+      <span class="sc-hint-item">点击键帽录制</span>
+      <span class="sc-hint-dot">·</span>
+      <span class="sc-hint-item"><kbd class="sc-key sc-key-xs">Esc</kbd> 取消</span>
+      <span class="sc-hint-dot">·</span>
+      <span class="sc-hint-item"><kbd class="sc-key sc-key-xs">⌫</kbd> 解绑</span>
+    </span>
     <div class="sc-spacer"></div>
     <MacButton variant="secondary" size="sm" onclick={resetShortcuts}>全部恢复默认</MacButton>
     <MacButton variant="primary" size="sm" onclick={close}>完成</MacButton>
@@ -374,12 +440,13 @@
     min-width: 0;
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--sp-2);
     height: 28px;
     padding: 0 var(--sp-2);
     border-radius: var(--rad-control);
     border: 0.5px solid var(--well-line);
     background: var(--input-bg);
+    box-shadow: var(--input-shadow);
     color: var(--ink-3);
   }
   .sc-search:focus-within {
@@ -394,40 +461,33 @@
     outline: none;
     background: transparent;
     color: var(--ink);
-    font: inherit;
-    font-size: 12.5px;
+    font-family: var(--font-sans);
+    font-size: var(--fs-ui);
   }
   .sc-search input::placeholder {
     color: var(--ink-muted);
   }
-  .sc-only {
-    appearance: none;
+  .sc-conflict-pill {
     flex: 0 0 auto;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    height: 28px;
+    gap: var(--sp-1);
+    height: 24px;
     padding: 0 var(--sp-2);
-    border-radius: var(--rad-control);
-    border: 0.5px solid var(--btn-line);
-    background: var(--btn-bg);
-    box-shadow: var(--shadow-btn);
-    color: var(--ink-2);
-    font: inherit;
-    font-size: 12px;
-    cursor: default;
-  }
-  .sc-only.on {
-    border-color: var(--accent-line);
-    background: var(--accent-soft);
-    color: var(--accent-text);
+    border-radius: var(--rad-pill);
+    background: var(--warn-soft);
+    color: var(--warn);
+    font-size: var(--fs-label);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
   }
   .sc-only-n {
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: var(--fs-label);
     color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
   }
-  .sc-only.on .sc-only-n {
+  :global(.sc-only.ui-btn-active) .sc-only-n {
     color: var(--accent-text);
   }
 
@@ -438,7 +498,7 @@
     height: min(58vh, 470px);
   }
   .sc-rail {
-    flex: 0 0 152px;
+    flex: 0 0 176px;
     display: flex;
     flex-direction: column;
     gap: 2px;
@@ -447,29 +507,47 @@
     overflow-y: auto;
   }
   .sc-rail-item {
+    position: relative;
     appearance: none;
     border: 0;
     background: transparent;
     display: flex;
     align-items: center;
-    gap: var(--sp-1);
-    height: 26px;
+    gap: var(--sp-2);
+    height: 28px;
     padding: 0 var(--sp-2);
     border-radius: var(--rad-control);
     color: var(--ink-2);
-    font: inherit;
-    font-size: 12px;
+    font-family: var(--font-sans);
+    font-size: var(--fs-sm);
     text-align: left;
     cursor: default;
+    transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
   }
   .sc-rail-item:hover {
     background: var(--fill);
     color: var(--ink);
   }
   .sc-rail-item.on {
-    background: var(--sb-active-bg);
+    background: var(--accent-soft);
     color: var(--accent-text);
     font-weight: 600;
+  }
+  .sc-rail-item.on::before {
+    content: '';
+    position: absolute;
+    left: 2px;
+    top: 6px;
+    bottom: 6px;
+    width: 2px;
+    border-radius: var(--rad-pill);
+    background: var(--accent);
+  }
+  .sc-rail-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .sc-rail-n {
     margin-left: auto;
@@ -480,7 +558,7 @@
   }
   .sc-rail-item.on .sc-rail-n {
     color: var(--accent-text);
-    opacity: 0.78;
+    opacity: 0.82;
   }
 
   .sc-list {
@@ -499,7 +577,7 @@
     margin: 0 0 2px;
     padding: var(--sp-1) 0 var(--sp-1) var(--sp-3);
     background: var(--raise);
-    font-size: 11px;
+    font-size: var(--fs-label);
     font-weight: 600;
     letter-spacing: 0.02em;
     color: var(--ink-3);
@@ -508,11 +586,13 @@
   .sc-row {
     position: relative;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--sp-2);
-    min-height: 38px;
+    min-height: 40px;
     padding: 6px var(--sp-3);
     border-radius: var(--rad-control);
+    transition: background var(--dur-fast) var(--ease);
   }
   .sc-row:hover {
     background: var(--row-hover);
@@ -528,30 +608,47 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 1px;
+    gap: 2px;
   }
   .sc-label {
     display: flex;
     align-items: center;
+    flex-wrap: wrap;
     gap: var(--sp-1);
-    font-size: 12.5px;
-    line-height: 17px;
+    font-size: var(--fs-ui);
+    font-weight: 500;
+    line-height: 18px;
     color: var(--ink);
   }
+  .sc-label-text {
+    min-width: 0;
+  }
+  .sc-scope {
+    flex: 0 0 auto;
+    height: 16px;
+    padding: 0 5px;
+    border-radius: var(--rad-pill);
+    background: var(--fill);
+    color: var(--ink-3);
+    font-size: var(--fs-label);
+    font-weight: 450;
+    line-height: 16px;
+  }
   .sc-note {
-    font-size: 11px;
+    font-size: var(--fs-label);
     line-height: 15px;
     color: var(--ink-3);
   }
   .sc-chip {
     flex: 0 0 auto;
-    height: 15px;
+    height: 16px;
     padding: 0 5px;
     border-radius: var(--rad-pill);
     background: var(--accent-soft);
     color: var(--accent-text);
     font-size: var(--fs-label);
-    line-height: 15px;
+    font-weight: 500;
+    line-height: 16px;
     letter-spacing: 0.02em;
   }
   .sc-inline-warn {
@@ -559,7 +656,7 @@
     align-items: center;
     gap: var(--sp-1);
     margin-top: 2px;
-    font-size: 11px;
+    font-size: var(--fs-label);
     line-height: 15px;
     color: var(--warn);
   }
@@ -568,41 +665,41 @@
     flex: 0 0 auto;
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: var(--sp-1);
   }
   .sc-cap {
     appearance: none;
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 3px;
-    min-width: 62px;
-    height: 26px;
-    padding: 0 7px;
+    min-width: 56px;
+    height: 28px;
+    padding: 0 var(--sp-1);
     border-radius: var(--rad-control);
-    border: 0.5px solid var(--btn-line);
-    background: var(--btn-bg);
-    box-shadow: var(--shadow-btn);
+    border: 1px solid transparent;
+    background: transparent;
     color: var(--ink);
     font: inherit;
-    cursor: default;
-    justify-content: center;
+    cursor: pointer;
     transition:
       border-color var(--dur-fast) var(--ease),
       background var(--dur-fast) var(--ease);
   }
   .sc-cap:hover {
-    border-color: var(--accent-line);
+    background: var(--fill);
   }
   .sc-cap.fixed {
-    border-color: transparent;
-    box-shadow: none;
-    background: transparent;
-    opacity: 0.72;
-    min-width: 0;
+    cursor: default;
+    opacity: 0.78;
     padding: 0;
+  }
+  .sc-cap.fixed:hover {
+    background: transparent;
   }
   .sc-cap.listening {
     min-width: 132px;
+    padding: 0 var(--sp-2);
     border-color: var(--accent);
     background: var(--accent-soft);
     color: var(--accent-text);
@@ -612,30 +709,52 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-width: 18px;
-    height: 18px;
-    padding: 0 var(--sp-1);
-    border-radius: var(--rad-xs);
-    border: 0.5px solid var(--btn-line);
+    min-width: 22px;
+    height: 22px;
+    padding: 0 6px;
+    border-radius: 5px;
+    border: 1px solid var(--line);
     background: var(--raise);
+    box-shadow:
+      0 1px 0 var(--line),
+      inset 0 1px 0 color-mix(in srgb, #fff 55%, transparent);
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: var(--fs-label);
+    font-weight: 550;
     line-height: 1;
     color: var(--ink);
     font-variant-numeric: tabular-nums;
   }
+  .sc-key-xs {
+    min-width: 18px;
+    height: 18px;
+    padding: 0 var(--sp-1);
+    border-radius: var(--rad-xs);
+  }
   .sc-cap.fixed .sc-key {
     border-color: var(--line-2);
     background: var(--well);
+    box-shadow: none;
     color: var(--ink-3);
   }
   .sc-listen {
-    font-size: 11.5px;
+    font-size: var(--fs-label);
+    font-weight: 500;
     white-space: nowrap;
   }
   .sc-unbound {
-    font-size: 11.5px;
+    display: inline-flex;
+    align-items: center;
+    height: 22px;
+    padding: 0 var(--sp-2);
+    border-radius: 5px;
+    border: 1px dashed var(--line);
+    font-size: var(--fs-label);
     color: var(--ink-3);
+  }
+  .sc-cap:hover .sc-unbound {
+    border-color: var(--accent-line);
+    color: var(--ink-2);
   }
   .sc-tools {
     display: flex;
@@ -648,55 +767,26 @@
   .sc-row:focus-within .sc-tools {
     opacity: 1;
   }
-  .sc-tool {
-    appearance: none;
-    width: 22px;
-    height: 22px;
-    display: grid;
-    place-items: center;
-    border: 0;
-    border-radius: var(--rad-xs);
-    background: transparent;
-    color: var(--ink-3);
-    cursor: default;
-  }
-  .sc-tool:hover {
-    background: var(--fill-strong);
-    color: var(--ink);
-  }
   .sc-row-warn {
     flex: 1 0 100%;
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: var(--sp-1);
     margin: 2px 0 3px;
-    padding: var(--sp-1) 7px;
+    padding: var(--sp-1) var(--sp-2);
     border-radius: 5px;
     background: var(--warn-soft);
     color: var(--warn);
-    font-size: 11.5px;
+    font-size: var(--fs-label);
     line-height: 16px;
   }
-  .sc-take {
-    appearance: none;
+  :global(.sc-take) {
     margin-left: auto;
-    height: 20px;
-    padding: 0 7px;
-    border-radius: var(--rad-xs);
-    border: 0.5px solid currentColor;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    font-size: 11px;
-    cursor: default;
-  }
-  .sc-take:hover {
-    background: color-mix(in srgb, var(--warn) 16%, transparent);
   }
   .sc-empty {
     margin: var(--sp-8) 0;
     text-align: center;
-    font-size: 12.5px;
+    font-size: var(--fs-sm);
     color: var(--ink-3);
   }
 
@@ -710,8 +800,19 @@
   }
 
   .sc-hint {
-    font-size: 11.5px;
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    font-size: var(--fs-label);
     color: var(--ink-3);
+  }
+  .sc-hint-item {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+  .sc-hint-dot {
+    opacity: 0.5;
   }
   .sc-spacer {
     flex: 1;

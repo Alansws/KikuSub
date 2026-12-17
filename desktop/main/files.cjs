@@ -351,7 +351,41 @@ function pruneLogs(logDir, options = {}) {
   };
 }
 
+const BLOCKED_OPEN_EXTS = new Set([
+  '.app',
+  '.command',
+  '.sh',
+  '.scpt',
+  '.scptd',
+  '.workflow',
+  '.pkg',
+  '.dmg',
+  '.exe',
+  '.bat',
+  '.cmd',
+  '.vbs',
+  '.ps1',
+  '.action',
+]);
+
+function classifyShellOpenTarget(target) {
+  if (typeof target !== 'string' || !target.trim()) return { kind: 'reject', reason: '' };
+  const s = target.trim();
+  if (/^https?:\/\//i.test(s)) return { kind: 'url', target: s };
+  if (/^[a-z][a-z0-9+.-]+:/i.test(s)) {
+    return { kind: 'reject', reason: '不支持的链接协议' };
+  }
+  const ext = path.extname(s).toLowerCase();
+  if (BLOCKED_OPEN_EXTS.has(ext)) {
+    return { kind: 'reject', reason: '出于安全原因，禁止直接打开可执行文件' };
+  }
+  if (/\.html?$/i.test(s)) return { kind: 'html', target: s };
+  if (!fs.existsSync(s)) return { kind: 'reject', reason: '文件或目录不存在' };
+  return { kind: 'path', target: s };
+}
+
 module.exports = {
+  classifyShellOpenTarget,
   computeDefaultKeep,
   mediaStemOf,
   resolveKeepByPolicy,

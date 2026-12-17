@@ -17,7 +17,7 @@
   import { untrack } from 'svelte';
   import { MacButton } from '../ui';
   import { app } from '../../lib/store.svelte';
-  import { glossary, loadGlossary, openGlossary } from '../../lib/glossary.svelte';
+  import { glossary, loadGlossary, toggleGlossary } from '../../lib/glossary.svelte';
 
   const pending = $derived(
     (glossary.scan?.exact?.length ?? 0) + (glossary.scan?.phonetic?.length ?? 0),
@@ -34,9 +34,11 @@
 <MacButton
   variant="ghost"
   size="sm"
-  active={glossary.entries.length > 0}
-  onclick={() => openGlossary('entities')}
-  title="管理本片专名与术语，全片统一替换"
+  active={glossary.open}
+  ariaExpanded={glossary.open}
+  ariaPressed={glossary.open}
+  onclick={() => toggleGlossary('entities')}
+  title={glossary.open ? '收起当前工程专名速览' : '当前工程专名速览'}
 >
   <Icon name="book" size={11} />
   <span>专名</span>

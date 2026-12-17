@@ -35,3 +35,6 @@ jieba>=0.42,<1
 # 本地零样本克隆 TTS（Apache-2.0，日语 + Apple Silicon MPS）。
 # 权重不随包分发：首次在界面点「下载克隆模型」下到 models/omnivoice（约 3.3GB）。
 omnivoice>=0.2.1,<0.3
+
+# 个人词库 FSRS-6 间隔重复调度（21 权重，与前端 ts-fsrs v5 锁同代一致）
+fsrs>=6.3.0,<7

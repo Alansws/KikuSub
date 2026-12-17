@@ -412,3 +412,73 @@ def test_glossary_api_and_prompt_injection(client: TestClient, tmp_path: Path):
     assert reshape.status_code == 200
     assert reshape.json()["glossary_count"] == 1
     assert "千寻" not in reshape.json()["prompt"]
+
+
+# --------------------------------------------------------------------------- 全局总库与 0-token 匹配
+
+
+def test_global_glossary_roundtrip_and_starter_seed(tmp_path: Path):
+    assert glossary.load_global_glossary(tmp_path) == []
+    assert not glossary.global_store_path(tmp_path).exists()
+
+    seeded = glossary.load_global_glossary(tmp_path, seed_if_missing=True)
+    assert len(seeded) == len(glossary.STARTER_GLOBAL_ENTITIES)
+    assert glossary.global_store_path(tmp_path).is_file()
+    assert any(item["canonical"] == "高橋" for item in seeded)
+
+    # 显式清空后再次读取，不应被重新自动灌入种子。
+    cleared = glossary.save_global_glossary(tmp_path, [])
+    assert cleared == []
+    assert glossary.load_global_glossary(tmp_path, seed_if_missing=True) == []
+
+
+def test_promote_to_global_merges_aliases_and_fills_missing_fields(tmp_path: Path):
+    glossary.save_global_glossary(
+        tmp_path,
+        [{"canonical": "雪野", "reading": "", "target": "雪野", "aliases": ["雪乃"], "note": ""}],
+    )
+    res = glossary.promote_to_global(
+        tmp_path,
+        [
+            {"canonical": "雪野", "reading": "yukino", "target": "雪野老师", "aliases": ["由乃", "雪乃"], "note": "古文老师"},
+            {"canonical": "孝雄", "reading": "takao", "target": "孝雄", "aliases": ["高尾"], "note": "男主"},
+        ],
+    )
+    assert res["added"] == 1
+    assert res["updated"] == 1
+    assert res["total"] == 2
+    by_name = {item["canonical"]: item for item in res["entities"]}
+    assert by_name["雪野"]["aliases"] == ["雪乃", "由乃"]
+    # 已有非空 target 保留不覆盖；缺失的 reading / note 补全。
+    assert by_name["雪野"]["target"] == "雪野"
+    assert by_name["雪野"]["reading"] == "yukino"
+    assert by_name["雪野"]["note"] == "古文老师"
+    assert by_name["孝雄"]["target"] == "孝雄"
+
+
+def test_match_global_entities_zero_token_and_skips_existing():
+    global_entities = [
+        {"canonical": "高橋", "target": "高桥", "aliases": ["高桥"]},
+        {"canonical": "佐藤", "target": "佐藤", "aliases": []},
+        {"canonical": "雪野", "target": "雪野", "aliases": ["雪乃"]},
+        {"canonical": "林", "target": "林", "aliases": []},  # len < 2 跳过
+    ]
+    cues = [
+        {"index": 1, "text": "高橋さん、おはよう"},
+        {"index": 2, "text": "高橋と佐藤が来た"},
+        {"index": 3, "text": "高橋は先生だ"},
+        {"index": 4, "text": "高橋も一緒だよ"},
+        {"index": 5, "text": "雪乃先生！"},
+        {"index": 6, "text": "林の中を歩く"},
+    ]
+    matches = glossary.match_global_entities(
+        cues,
+        global_entities,
+        existing_canonicals={"佐藤"},
+    )
+    names = [m["entity"]["canonical"] for m in matches]
+    assert names == ["高橋", "雪野"]
+    assert matches[0]["hit_count"] == 4
+    assert len(matches[0]["samples"]) == 3
+    assert matches[1]["hit_count"] == 1
+    assert matches[1]["samples"] == ["雪乃先生！"]

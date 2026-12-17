@@ -26,6 +26,8 @@
   import { filmName } from '../../lib/filmName';
   import { formatNextReviewLabel } from '../../lib/lexiconReview';
   import { playExampleClip, clipActive } from '../../lib/lexiconAudio.svelte';
+  import { api } from '../../lib/api';
+  import { loadAnkiPrefs } from '../../lib/ankiPrefs';
   import { app, jumpToCue, setView, toast, tts } from '../../lib/store.svelte';
   import type { LexiconCard, LexiconExample } from '../../lib/lexiconApi';
 
@@ -41,6 +43,32 @@
   let parentPick = $state('');
   let relatedPick = $state('');
   let editingExample = $state(-1);
+  let pushingAnki = $state(false);
+
+  async function pushSingleToAnki() {
+    if (!card || pushingAnki) return;
+    pushingAnki = true;
+    const prefs = loadAnkiPrefs();
+    try {
+      const res = await api.ankiPush({
+        card_ids: [card.id],
+        deck_name: prefs.deckName,
+        model_name: prefs.modelName,
+        allow_duplicate: prefs.allowDuplicate,
+      });
+      if ((res.added ?? 0) > 0) {
+        toast(`已推送「${card.term}」到 Anki（${prefs.deckName}）`);
+      } else if ((res.skipped ?? 0) > 0) {
+        toast(`「${card.term}」已在 Anki 牌组中`, 'info');
+      } else {
+        toast(res.failed?.[0]?.error || '推送到 Anki 失败', 'warn');
+      }
+    } catch (err) {
+      toast((err as Error).message || '无法连接本机 Anki', 'warn');
+    } finally {
+      pushingAnki = false;
+    }
+  }
 
   const currentSource = $derived((app.media?.name ?? '').replace(/\.[^.]+$/, ''));
   const allCards = $derived(lexicon.cards);
@@ -191,6 +219,16 @@
         >
           <Icon name="speaker" size={12} />
         </IconButton>
+        <MacButton
+          size="sm"
+          variant="ghost"
+          disabled={pushingAnki}
+          title="推送到本机 Anki"
+          data-lex-drawer-anki
+          onclick={() => void pushSingleToAnki()}
+        >
+          {pushingAnki ? '推送中' : '推 Anki'}
+        </MacButton>
         <IconButton label="关闭详情" onclick={closeLexiconDrawer}>
           <Icon name="close" size={12} />
         </IconButton>

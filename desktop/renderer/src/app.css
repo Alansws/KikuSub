@@ -111,7 +111,7 @@
   /* 专名词表抽屉（2026-12-13 Q1-S3）：与检查器同档的滑出宽度。
      打开时主舞台要让出这一列（见 App.svelte 的 .shell.gl-drawer-open），
      **绝不允许它盖在画面或字幕表上**——这是这次重构的核心诉求。 */
-  --glossary-w: 420px;
+  --glossary-w: var(--inspector-w);
   --row-h: 30px;
   /* 签名动作：台本页边。只放质检记号与疑难小旗；句号与开始时间合并进
      第一数据列（Stage 5 双行省宽），所以页边从 46 收到 28。 */
@@ -323,6 +323,16 @@
   --scrim-soft: rgba(0, 0, 0, 0.14);
 
   /* ---------- 7. 监看舞台（Light/Dark 强制暗室舞台） ---------- */
+  --surface-stage: #000;
+  --ink-on-media: #fff;
+  --media-scrim: rgba(0, 0, 0, 0.58);
+  --media-scrim-soft: rgba(0, 0, 0, 0.35);
+  --media-border: rgba(255, 255, 255, 0.32);
+  --media-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  --stage-tint-1: rgba(255, 255, 255, 0.06);
+  --stage-tint-2: rgba(255, 255, 255, 0.12);
+  --stage-tint-3: rgba(255, 255, 255, 0.16);
+  --stage-text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
   --stage-line: color-mix(in srgb, #ffffff var(--stage-line-a), transparent);
   --stage-frame: color-mix(in srgb, #ffffff var(--stage-frame-a), transparent);
 

@@ -45,7 +45,7 @@ from .routes_ai_local import router
 from . import routes_ai_arbitrate as _arbitrate_routes  # noqa: E402, F401
 from . import routes_style_memory as style_memory_routes
 from .sessions import Session, TranslationTrack
-
+from .ws_workspace import emit_workspace_event
 
 log = logging.getLogger("kikusub.server.ai")
 
@@ -73,14 +73,6 @@ class AiConfigPatch(BaseModel):
 class AiTestRequest(BaseModel):
     base_url: str = ""
     model: str = ""
-
-
-
-
-
-
-
-
 
 
 class RelayExportRequest(BaseModel):
@@ -346,10 +338,14 @@ def test_ai(payload: AiTestRequest, request: Request) -> dict:
         raise ApiError("AI_UPSTREAM_ERROR", message=exc.message, status=424) from exc
 
 
-
-
-
-
+@router.post("/api/ai/models")
+def list_ai_models(payload: AiTestRequest, request: Request) -> dict:
+    """自动拉取 OpenAI 兼容 /models 列表（5 秒超时，绝不记录密钥）。"""
+    base_url = payload.base_url or str(_ai_settings(request).get("ai_base_url") or "")
+    try:
+        return ai_client.list_models(base_url, request.headers.get("x-ai-key") or "")
+    except ai_client.AiError as exc:
+        raise ApiError("AI_UPSTREAM_ERROR", message=exc.message, status=424) from exc
 
 
 
@@ -690,6 +686,7 @@ def get_manual_prompt(
     range_to: int | None = None,
     indices: str = "",
     style_profile: str = "",
+    background: str = "",
     session: Session = Depends(get_session),
 ) -> dict:
     """「一键复制提示词」：把当前字幕整成 SRT 塞进所选模板，供用户粘到任意聊天窗。
@@ -757,6 +754,7 @@ def get_manual_prompt(
             template_id=template_id or None,
             category=prompt_store.CATEGORY_TRANSLATE,
             range_text=hint,
+            background=background,
             settings_path=settings_path(request),
         )
         if template is None:
@@ -818,6 +816,7 @@ def get_manual_prompt(
             srt_a=srt_a,
             srt_b=srt_b,
             range_text=range_text,
+            background=background,
             settings_path=settings_path(request),
         )
         if template is None:
@@ -854,6 +853,7 @@ def get_manual_prompt(
         template_id=template_id or None,
         category=prompt_store.CATEGORY_TRANSLATE,
         range_text=range_note,
+        background=background,
         settings_path=settings_path(request),
     )
     if template is None:
@@ -1062,6 +1062,7 @@ def save_proposal(
     path.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(path, proposals.dump_proposal(data))
     session.bump()
+    emit_workspace_event(request.app, {"type": "proposals_changed", "session_id": session.id, "kind": kind})
     note_actor_activity(
         request,
         session,
@@ -1094,6 +1095,7 @@ def delete_proposal(
         raise HTTPException(status_code=500, detail=f"删除提案失败：{exc}") from exc
     if removed:
         session.bump()
+        emit_workspace_event(request.app, {"type": "proposals_changed", "session_id": session.id, "kind": kind})
         note_actor_activity(request, session, f"删除 AI {kind} 提案")
     return {"removed": removed, "path": str(path)}
 
@@ -1134,6 +1136,7 @@ def import_proposal(
     dest.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(dest, proposals.dump_proposal(data))
     session.bump()
+    emit_workspace_event(request.app, {"type": "proposals_changed", "session_id": session.id, "kind": kind})
     note_actor_activity(
         request,
         session,

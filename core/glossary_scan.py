@@ -495,24 +495,48 @@ def scan_entities(
             text = str(cue.get("text") or "")
             alt_text = str((alt or {}).get("text") or "")
             index = int(cue.get("index") or pos + 1)
-            byline = [
-                ScanHit(
-                    entity_id=entity.id,
-                    canonical=entity.canonical,
-                    target=entity.target,
-                    cue_index=index,
-                    start=float(cue.get("start") or 0.0),
-                    text=text,
-                    span=alias,
-                    tier="exact",
-                    reason=f"命中别名「{alias}」",
-                    alt_text=alt_text,
-                )
-                for alias in alias_set
-                if alias in text
-            ]
+            byline = []
+            text_without_canonical = text.replace(entity.canonical, "") if entity.canonical else text
+            for alias in alias_set:
+                if alias != entity.canonical and alias in text_without_canonical:
+                    byline.append(
+                        ScanHit(
+                            entity_id=entity.id,
+                            canonical=entity.canonical,
+                            target=entity.target,
+                            cue_index=index,
+                            start=float(cue.get("start") or 0.0),
+                            text=text,
+                            span=alias,
+                            tier="exact",
+                            reason=f"命中别名「{alias}」",
+                            alt_text=alt_text,
+                        )
+                    )
             if byline:
                 exact.extend(hit.to_dict() for hit in byline)
+                continue
+            if (
+                alt_text
+                and entity.canonical
+                and entity.canonical in alt_text
+                and entity.canonical not in text
+            ):
+                phonetic.append(
+                    ScanHit(
+                        entity_id=entity.id,
+                        canonical=entity.canonical,
+                        target=entity.target,
+                        cue_index=index,
+                        start=float(cue.get("start") or 0.0),
+                        text=text,
+                        span=entity.canonical,
+                        tier="dual",
+                        reason="副稿已识别为正名，主稿疑似错听",
+                        similarity=1.0,
+                        alt_text=alt_text,
+                    ).to_dict()
+                )
                 continue
             hit = _phonetic_hit(
                 entity,
@@ -521,10 +545,11 @@ def scan_entities(
                 index,
                 reading_text=reading_text,
                 reading_romaji=reading_romaji,
-                threshold=float(similarity_threshold),
             )
             if hit is not None:
                 phonetic.append(hit.to_dict())
+
+    phonetic.sort(key=lambda item: (0 if item.get("tier") == "dual" else 1, int(item.get("cue_index") or 0)))
 
     summary = {
         "cues": len(cues),
@@ -559,77 +584,43 @@ def _phonetic_hit(
     *,
     reading_text: str,
     reading_romaji: str,
-    threshold: float,
 ) -> ScanHit | None:
-    """在一句里找读音最像该实体名字的**词**（返回最高分那一个）。"""
+    """在一句里找与该实体读音完全同音（``sim == 1.0``）的词。
+
+    已彻底移除 ``sim < 1.0`` 近音滑窗模糊匹配，避免把普通日语词汇误报进待审队列。
+    """
     text = str(cue.get("text") or "")
     alt_text = str((alt or {}).get("text") or "")
     if not reading_text and not reading_romaji:
         return None
-    best: ScanHit | None = None
-    head = reading_romaji[:PREFIX_HEAD_LEN] if len(reading_romaji) >= PREFIX_HEAD_LEN else ""
     for word, word_romaji, position in _iter_word_windows(text):
         if not word_romaji:
             continue
-        # 已经是规范写法 / 已知别名：这是**正确**的句子，不是疑似误听。
-        # 实测踩过：`私の名前はエリ`（canonical 就是 `エリ`）在夹具上被自己的
-        # 读音 1.0 命中，白占一条待审队列——这类假阳性会直接摧毁队列的可信度。
-        if word == entity.canonical or word in entity.aliases:
+        if word == entity.canonical or (entity.canonical and entity.canonical in word) or word in entity.aliases:
             continue
         if _is_grammar_tail(word, text, position):
             continue
-        # 两个口径取最大：假名读音（用户填了 reading 时最准）与词级罗马音。
         word_reading = normalize_reading(word)
         score = max(
             similarity(word_romaji, reading_romaji) if reading_romaji else 0.0,
             similarity(word_reading, reading_text) if reading_text else 0.0,
         )
-        # 三级信号（实测 `TRACK1 #051` 只有靠它才捞得到）：
-        # 首音节相同（`kan*` 命中 `感覚 kankaku / 彼女 kanojo`）+ 落在主语/呼格槽位
-        # + 双引擎在同一处给出不同写法 → 即使整体相似度不到门槛也进待审队列。
-        # 只放宽到 `PREFIX_SIMILARITY_FLOOR`，仍然要人来听，绝不自动替换。
-        prefix_hit = (
-            bool(head)
-            and word_romaji.startswith(head)
-            and score >= PREFIX_SIMILARITY_FLOOR
-            and _slot_bonus(text, position, word)
-            and bool(alt_text)
-            and alt_text != text
-        )
-        if score < float(threshold) and not prefix_hit:
+        if score < 1.0:
             continue
-        tier = "phonetic"
-        reason = f"读音近「{reading_text or reading_romaji}」"
-        if alt_text and alt_text != text and alt_text != "":
-            # 双引擎分歧加权：两条稿子在同一处给出不同写法，且命中词共享首音节
-            # （`kan*` 命中 `感覚 / 彼女`），这是最强的「此音有问题」信号。
-            shared = _shares_head(word_romaji, alt_text)
-            if prefix_hit and not shared:
-                tier = "dual"
-                reason = f"首音节近 + 主语位 + 副稿分歧（副稿：{alt_text[:24]}）"
-            elif shared and score >= DUAL_SIMILARITY_THRESHOLD:
-                tier = "dual"
-                reason = f"双引擎分歧（副稿：{alt_text[:24]}）"
-            elif score >= float(threshold):
-                tier = "phonetic"
-        if best is None or score > best.similarity:
-            best = ScanHit(
-                entity_id=entity.id,
-                canonical=entity.canonical,
-                target=entity.target,
-                cue_index=index,
-                start=float(cue.get("start") or 0.0),
-                text=text,
-                span=word,
-                tier=tier,
-                reason=reason,
-                similarity=score,
-                alt_text=alt_text,
-            )
-        elif tier == "dual" and best.tier != "dual":
-            best.tier = tier
-            best.reason = reason
-    return best
+        return ScanHit(
+            entity_id=entity.id,
+            canonical=entity.canonical,
+            target=entity.target,
+            cue_index=index,
+            start=float(cue.get("start") or 0.0),
+            text=text,
+            span=word,
+            tier="phonetic",
+            reason=f"严格同音「{reading_text or reading_romaji}」",
+            similarity=1.0,
+            alt_text=alt_text,
+        )
+    return None
 
 
 def _shares_head(word_romaji: str, alt_text: str) -> bool:

@@ -60,6 +60,7 @@ const ALLOWED = new Map([
   ['components/EngineSetup.svelte::.setup-overlay', '引擎安装向导的模态层（320）'],
   ['components/FirstRun.svelte::.setup-overlay', '首启向导的模态层（320）'],
   ['components/ui/ModalSheet.svelte::.ui-sheet-backdrop', '通用模态纸（210），由 ModalSheet 统一管'],
+  ['components/CommandPaletteHost.svelte::.cmd-scrim', 'Spotlight 风格全局命令面板遮罩（220）：铺满视口的居中模态层'],
   ['components/ui/WindowDropOverlay.svelte::.ui-drop', '整窗拖放提示（300），必须盖住整窗'],
   ['components/review/ReviewVoiceDialog.svelte::.vd', '「新建克隆音色」小表（81）：use:portal 挂在 body，居中模态'],
   ['components/review/ReviewVoiceDialog.svelte::.vd-backdrop', '上面那张小表的遮罩（80）'],
@@ -69,6 +70,7 @@ const ALLOWED = new Map([
   ['App.svelte::.toast', '全局 toast（250）：fixed 居中，生命周期由 store 管'],
   ['App.svelte::.lexicon-anchor-wrap', '词库速查的 1×1 定位锚点（60）：不是面板，面板已 portal'],
   ['components/AgentMonitorDrawer.svelte::.agent-drawer', '右下角代理抽屉（60）：fixed 贴边，宽度/高度都按视口算'],
+  ['components/BatchQueueDrawer.svelte::.batch-drawer', '右下角批量队列抽屉（62）：fixed 贴边，宽度/高度都按视口算'],
   ['components/Inspector.svelte::.inspector', '右侧检查器本体（20）：布局容器，不是浮层'],
   ['components/ChapterDraftBar.svelte::.draft-hud-anchor', '走带条上方的章节草稿 HUD（35）：活在 .transport 里，宽度按父级夹'],
   ['components/SelectionBar.svelte::.sel-hud-anchor', '走带条上的选区 HUD（30）：同上'],
@@ -76,7 +78,7 @@ const ALLOWED = new Map([
   ['components/ui/FloatingPill.svelte::.ui-pill-bottom-center', 'FloatingPill 的定位变体（40）：常驻提示条，不是触发器弹层'],
   ['components/ui/FloatingPill.svelte::.ui-pill-bottom-right', 'FloatingPill 的定位变体（40）'],
   ['components/ui/FloatingPill.svelte::.ui-pill-top-center', 'FloatingPill 的定位变体（40）'],
-  ['views/StyleMemoryView.svelte::.bulk-bar', '风格库多选浮动底栏（20）：页面内常驻操作条，不是贴着触发器展开的浮层'],
+  ['components/style/StyleBulkBar.svelte::.bulk-bar', '风格库多选浮动底栏（20）：页面内常驻操作条，不是贴着触发器展开的浮层'],
 ]);
 
 /** 取 `<style>` 块（首个；这些组件都只有一块）。 */

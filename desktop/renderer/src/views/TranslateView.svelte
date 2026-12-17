@@ -15,7 +15,7 @@
   import AiConfirmSheet from '../components/ai/AiConfirmSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
-  import { CheckBox, EmptyState, InfoTooltip, MacButton, SegmentedControl, SelectControl } from '../components/ui';
+  import { CheckBox, EmptyState, InfoTooltip, MacButton, SegmentedControl, SelectControl, VirtualList } from '../components/ui';
   import '../components/ai/ai-workbench.css';
   import { openSettings } from '../lib/settings/nav.svelte';
   import {
@@ -81,7 +81,8 @@
     selectPromptTemplate,
   } from '../lib/promptStore.svelte';
   import { clipSpan } from '../lib/clipRange';
-  import { glossary, loadGlossary, openGlossary } from '../lib/glossary.svelte';
+  import GlossaryTriggerButton from '../components/GlossaryTriggerButton.svelte';
+  import { loadGlossary } from '../lib/glossary.svelte';
   import { app, exporter, focusRange, jumpToCue, setView } from '../lib/store.svelte';
   import { tcShort } from '../lib/time';
   import { mediaUnplayable } from '../lib/videoFallback';
@@ -512,24 +513,12 @@
       onSize={setAiChunkSize}
     />
 
-    <MacButton
-      variant="secondary"
-      size="sm"
-      active={glossary.entries.length > 0}
-      onclick={() => openGlossary('entities')}
-      title="维护本片人名与术语写法，复制提示词与自动 API 都会自动带入"
-    >
-      <Icon name="quote" size={11} />
-      <span>专名词表</span>
-      {#if glossary.entries.length > 0}
-        <span class="aiw-glossary-badge">{glossary.entries.length}</span>
-      {/if}
-    </MacButton>
+    <GlossaryTriggerButton icon="quote" />
 
     <!-- 翻译风格校准：按「AI 初译 vs 我的终稿」的对比样本动态注入（关闭时不带） -->
     <label
       class="aiw-style-pick"
-      title="翻译风格校准：从对比样本里按本批台词动态召回示范；关闭则不注入"
+      title="开关动态翻译风格校准"
     >
       <Icon name="sparkle" size={10} />
       <!-- 2026-12：裸 `<select>` → `SelectControl`（原来这枚下拉没有任何皮肤，
@@ -593,7 +582,7 @@
             variant="secondary"
             size="sm"
             onclick={() => openSettings('ai')}
-            title="设置 → Agent 与 AI 里启用并配置 API Key"
+            title="在设置中启用并配置 AI Key"
           >
             去设置
           </MacButton>
@@ -609,17 +598,19 @@
             {ai.cancelling ? '正在中断…' : '停止'}
           </MacButton>
         {/if}
-        <MacButton
-          variant={isEmpty ? 'secondary' : 'primary'}
-          size="sm"
-          onclick={startAiTranslate}
-          disabled={ai.generating || !app.cues.length || !apiReady}
-          title={apiReady
-            ? '把原文字幕翻译成所选语种（只生成建议，不改原文）'
-            : '先在设置 → Agent 与 AI 里启用并配置 API Key'}
-        >
-          {ai.generating ? `生成中 ${ai.progress}%` : 'API 生成'}
-        </MacButton>
+        {#if !isEmpty || ai.generating}
+          <MacButton
+            variant="primary"
+            size="sm"
+            onclick={startAiTranslate}
+            disabled={ai.generating || !app.cues.length || !apiReady}
+            title={apiReady
+              ? '把原文字幕翻译成所选语种（只生成建议，不改原文）'
+              : '先在设置 → Agent 与 AI 里启用并配置 API Key'}
+          >
+            {ai.generating ? `生成中 ${ai.progress}%` : 'API 生成'}
+          </MacButton>
+        {/if}
       {:else}
         <MacButton
           variant={pendingPaste || isEmpty ? 'secondary' : 'primary'}
@@ -777,8 +768,14 @@
       </span>
     </div>
 
-    <div class="list">
-      {#each visible as row (row.i)}
+    <VirtualList
+      class="list"
+      items={visible}
+      estimateSize={() => 44}
+      getKey={(row) => row.i}
+      resetKey={`${ai.changedOnly}:${isGapMode}`}
+    >
+      {#snippet children(row)}
         {@const align = row.align}
         {@const playing = audition.key === `translate:${row.i}`}
         <div
@@ -876,8 +873,8 @@
             </button>
           </div>
         </div>
-      {/each}
-    </div>
+      {/snippet}
+    </VirtualList>
 
     <AiApplyBar
       applyLabel="应用到核对台"
@@ -979,8 +976,6 @@
     font-family: var(--font-cue);
     font-size: var(--fs-cue);
     line-height: var(--lh-cue);
-    content-visibility: auto;
-    contain-intrinsic-size: auto 44px;
     transition: background var(--dur-fast) var(--ease);
   }
   .row:hover {

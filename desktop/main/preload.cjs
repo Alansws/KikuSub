@@ -8,17 +8,26 @@
 
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
-const listeners = new Map();
+const listeners = new Map(); // channel -> Map<handler, wrapped>
 
 function on(channel, handler) {
+  let byHandler = listeners.get(channel);
+  if (!byHandler) {
+    byHandler = new Map();
+    listeners.set(channel, byHandler);
+  }
+  const prev = byHandler.get(handler);
+  if (prev) ipcRenderer.removeListener(channel, prev);
   const wrapped = (_event, payload) => handler(payload);
   ipcRenderer.on(channel, wrapped);
-  listeners.set(handler, { channel, wrapped });
+  byHandler.set(handler, wrapped);
   return () => {
-    const item = listeners.get(handler);
-    if (item) {
-      ipcRenderer.removeListener(item.channel, item.wrapped);
-      listeners.delete(handler);
+    const map = listeners.get(channel);
+    const fn = map && map.get(handler);
+    if (fn) {
+      ipcRenderer.removeListener(channel, fn);
+      map.delete(handler);
+      if (map.size === 0) listeners.delete(channel);
     }
   };
 }
@@ -38,6 +47,7 @@ contextBridge.exposeInMainWorld('kikusub', {
   // 原生对话框
   // `opts.purpose`（visual / visual-video / image）决定原生框的过滤器，见 mediaFilters.cjs。
   pickMedia: (opts) => ipcRenderer.invoke('dialog:pick-media', opts),
+  pickMediaMany: () => ipcRenderer.invoke('dialog:pick-media', { multiple: true }),
   // 默认打开导出文件夹，只让用户挑字幕；设置页用 pickDirectory 选导出目录
   pickSubtitle: (defaultDir, title, exts) => ipcRenderer.invoke('dialog:pick-subtitle', defaultDir, title, exts),
   // 克隆音色的参考音频：只读路径，转换与落盘都在 Python 侧
@@ -74,12 +84,15 @@ contextBridge.exposeInMainWorld('kikusub', {
 
   // 剪贴板：file:// 页面里 navigator.clipboard 不一定可用，走主进程更稳
   writeClipboard: (text) => ipcRenderer.invoke('clipboard:write', text),
+  // 原生渲染层截屏（无需 macOS 屏幕录制权限）
+  capturePage: () => ipcRenderer.invoke('ui:capture-page'),
   // 设置页「清空全部日志」：sidecar 清 kikusub.log，主进程清 main.log
   clearMainLog: () => ipcRenderer.invoke('logs:clear-main'),
 
   // 文件操作（只给「在访达中显示」，不给读写）
   revealInFinder: (target) => ipcRenderer.invoke('shell:reveal', target),
   openPath: (target) => ipcRenderer.invoke('shell:open', target),
+  popupContextMenu: (items) => ipcRenderer.invoke('context-menu:popup', items),
 
   // 窗口状态
   setTitle: (title) => ipcRenderer.send('window:set-title', title),

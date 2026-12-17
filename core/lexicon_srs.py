@@ -11,13 +11,29 @@ from __future__ import annotations
 
 import math
 import time
+from datetime import datetime, timezone
 from typing import Any, Iterable
+
+from fsrs import Card, Rating, Scheduler, State
 
 from . import lexicon_ops
 
 GRADES = (1, 2, 3, 4)
 DEFAULT_LIMIT = 20
 SUGGESTED_STABILITY = (0.0, 1.0, 3.0, 7.0)
+SRS_VERSION = 2
+
+_SCHEDULER = Scheduler(
+    learning_steps=(),
+    relearning_steps=(),
+    enable_fuzzing=False,
+)
+_RATING_MAP = {
+    1: Rating.Again,
+    2: Rating.Hard,
+    3: Rating.Good,
+    4: Rating.Easy,
+}
 
 
 def _f(card: Any, key: str, fallback: float = 0.0) -> float:
@@ -40,22 +56,38 @@ def initial_stability(mastery: int) -> float:
     return SUGGESTED_STABILITY[max(0, min(3, int(mastery or 0)))]
 
 
-def ensure_srs(card: Any) -> dict:
-    """补齐老卡的 SRS 字段（不修改入参），返回纯 dict。"""
+def migrate_legacy_card(card: Any) -> dict:
+    """无损迁移旧版 SRS 字段到 FSRS-6 刻度（不修改入参）。
+
+    旧版 ``difficulty`` 在 ``0.0–1.0``，FSRS 难度 ``D`` 在 ``1.0–10.0``，
+    按 ``1.0 + d * 9.0`` 线性映射并写入 ``srs_version=2``。
+    """
     mastery = max(0, min(3, _i(card, "mastery")))
     stability = _f(card, "stability_days", -1.0)
     if stability < 0:
         stability = initial_stability(mastery)
-    difficulty = _f(card, "difficulty", 0.3)
+    version = _i(card, "srs_version", 1)
+    if version >= SRS_VERSION:
+        raw_d = _f(card, "difficulty", 5.0)
+        difficulty = max(1.0, min(10.0, raw_d))
+    else:
+        raw_d = max(0.0, min(1.0, _f(card, "difficulty", 0.3)))
+        difficulty = round(1.0 + raw_d * 9.0, 4)
     return {
         "mastery": mastery,
         "stability_days": max(0.0, stability),
-        "difficulty": max(0.0, min(1.0, difficulty)),
+        "difficulty": difficulty,
         "lapses": max(0, _i(card, "lapses")),
         "review_count": max(0, _i(card, "review_count")),
         "next_review_at": _f(card, "next_review_at"),
         "last_review_at": _f(card, "last_review_at"),
+        "srs_version": SRS_VERSION,
     }
+
+
+def ensure_srs(card: Any) -> dict:
+    """补齐并规范化卡片的 FSRS 字段（不修改入参），返回纯 dict。"""
+    return migrate_legacy_card(card)
 
 
 def mastery_for_stability(stability: float) -> int:
@@ -69,56 +101,51 @@ def mastery_for_stability(stability: float) -> int:
 
 
 def grade_card(card: Any, grade: int, *, now: float | None = None) -> dict:
-    """给一张卡评分，返回新的 SRS 字段（不修改入参）。
-
-    1 没记住：lapses+1、mastery=0、stability=0、next=now（本轮回流）；
-    2 模糊：mastery=max(1, mastery)、stability=max(1, stability*0.8)；
-    3 记住了：mastery+1、stability 按 1→3→7→15→30→60+ 乘数递增；
-    4 秒懂：mastery+1、间隔加速 4→10→24→60+ 天。
-    """
+    """使用 FSRS-6 给一张卡评分，返回新的 SRS 字段（不修改入参）。"""
     if grade not in GRADES:
         raise ValueError(f"不支持的评分：{grade}")
     stamp = time.time() if now is None else float(now)
+    now_dt = datetime.fromtimestamp(stamp, tz=timezone.utc)
     state = ensure_srs(card)
-    mastery = state["mastery"]
-    stability = state["stability_days"]
-    difficulty = state["difficulty"]
+    is_fresh = (
+        state["review_count"] == 0
+        and state["last_review_at"] <= 0
+        and state["stability_days"] <= 0
+    )
+    if is_fresh:
+        fsrs_card = Card()
+    else:
+        last_ts = state["last_review_at"] if state["last_review_at"] > 0 else stamp
+        due_ts = state["next_review_at"] if state["next_review_at"] > 0 else stamp
+        fsrs_card = Card(
+            state=State.Review,
+            stability=max(0.1, state["stability_days"]),
+            difficulty=state["difficulty"],
+            due=datetime.fromtimestamp(due_ts, tz=timezone.utc),
+            last_review=datetime.fromtimestamp(last_ts, tz=timezone.utc),
+        )
+    next_card, _ = _SCHEDULER.review_card(fsrs_card, _RATING_MAP[grade], now_dt)
+    next_stability = round(float(next_card.stability or 0.0), 4)
+    next_difficulty = round(float(next_card.difficulty or state["difficulty"]), 4)
     lapses = state["lapses"]
     if grade == 1:
         mastery = 0
-        stability = 0.0
         lapses += 1
         next_at = stamp
-    elif grade == 2:
-        mastery = max(1, mastery)
-        stability = max(1.0, stability * 0.8)
-        next_at = stamp + stability * 86400
-    elif grade == 3:
-        mastery = min(3, mastery + 1)
-        ladder = (1.0, 3.0, 7.0, 15.0, 30.0, 60.0)
-        step = min(len(ladder) - 1, max(0, mastery - 1))
-        target = ladder[step]
-        adjust = 1.0 - 0.25 * difficulty
-        stability = max(stability * 1.6, target * adjust) if stability > 0 else target * adjust
-        stability = max(1.0, min(365.0, stability))
-        next_at = stamp + stability * 86400
     else:
-        mastery = min(3, mastery + 1)
-        ladder = (4.0, 10.0, 24.0, 60.0)
-        step = min(len(ladder) - 1, max(0, mastery - 1))
-        target = ladder[step]
-        adjust = 1.0 - 0.2 * difficulty
-        stability = max(stability, target * adjust)
-        stability = max(1.0, min(365.0, stability))
-        next_at = stamp + stability * 86400
+        interval_days = max(1, int(math.floor(next_stability + 0.5)))
+        next_at = stamp + interval_days * 86400
+        mapped = mastery_for_stability(next_stability)
+        mastery = max(1, mapped) if grade == 2 else min(3, max(1, mapped))
     return {
         "mastery": int(mastery),
-        "stability_days": round(float(stability), 4),
-        "difficulty": round(float(difficulty), 4),
+        "stability_days": next_stability,
+        "difficulty": next_difficulty,
         "lapses": int(lapses),
         "review_count": state["review_count"] + 1,
         "next_review_at": round(float(next_at), 4),
         "last_review_at": round(float(stamp), 4),
+        "srs_version": SRS_VERSION,
     }
 
 
@@ -200,14 +227,14 @@ def restore_state(card: Any, previous: dict) -> None:
     if isinstance(rows, dict):
         for key in (
             "mastery", "stability_days", "difficulty", "lapses",
-            "review_count", "next_review_at", "last_review_at", "updated_at",
+            "review_count", "next_review_at", "last_review_at", "srs_version", "updated_at",
         ):
             if key in rows:
                 setattr(card, key, rows[key])
         return
     for key in (
         "mastery", "stability_days", "difficulty", "lapses",
-        "review_count", "next_review_at", "last_review_at",
+        "review_count", "next_review_at", "last_review_at", "srs_version",
     ):
         if key in (previous or {}):
             setattr(card, key, previous[key])
@@ -285,14 +312,16 @@ def merge_progress(cards: Iterable[Any], records: Iterable[dict]) -> dict:
         if incoming_at <= current_at:
             skipped += 1
             continue
+        norm = migrate_legacy_card(record)
         fields = {
-            "mastery": max(0, min(3, _i(record, "mastery"))),
-            "stability_days": max(0.0, min(365.0, _f(record, "stability_days"))),
-            "difficulty": max(0.0, min(1.0, _f(record, "difficulty", 0.3))),
-            "lapses": max(0, _i(record, "lapses")),
-            "review_count": max(0, _i(record, "review_count")),
-            "next_review_at": max(0.0, _f(record, "next_review_at")),
+            "mastery": norm["mastery"],
+            "stability_days": max(0.0, min(36500.0, norm["stability_days"])),
+            "difficulty": norm["difficulty"],
+            "lapses": norm["lapses"],
+            "review_count": norm["review_count"],
+            "next_review_at": max(0.0, norm["next_review_at"]),
             "last_review_at": max(0.0, incoming_at),
+            "srs_version": SRS_VERSION,
         }
         for key, value in fields.items():
             setattr(card, key, value)
@@ -302,7 +331,8 @@ def merge_progress(cards: Iterable[Any], records: Iterable[dict]) -> dict:
 
 
 __all__ = [
-    "GRADES", "DEFAULT_LIMIT", "ensure_srs", "grade_card", "preview_intervals",
-    "is_due", "is_new", "due_order", "apply_review", "restore_state",
-    "build_due_queue", "mastery_for_stability", "merge_progress",
+    "GRADES", "DEFAULT_LIMIT", "SRS_VERSION", "migrate_legacy_card", "ensure_srs",
+    "grade_card", "preview_intervals", "is_due", "is_new", "due_order",
+    "apply_review", "restore_state", "build_due_queue", "mastery_for_stability",
+    "merge_progress",
 ]

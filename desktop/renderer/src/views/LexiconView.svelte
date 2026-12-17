@@ -381,7 +381,9 @@
   .list-scroll {
     flex: 1;
     min-height: 0;
-    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
   }
   .lex-empty {
     padding: var(--sp-8) var(--sp-4);

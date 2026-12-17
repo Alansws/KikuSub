@@ -15,7 +15,7 @@
   import AiConfirmSheet from '../components/ai/AiConfirmSheet.svelte';
   import WorkbenchDiffLayout from '../components/ai/WorkbenchDiffLayout.svelte';
   import { audition, auditionCue, stopAudition } from '../components/ai/auditionMeta.svelte';
-  import { CheckBox, EmptyState, IconButton, InfoTooltip, MacButton, SegmentedControl } from '../components/ui';
+  import { CheckBox, EmptyState, IconButton, InfoTooltip, MacButton, SegmentedControl, VirtualList } from '../components/ui';
   import '../components/ai/ai-workbench.css';
   import { openSettings } from '../lib/settings/nav.svelte';
   import { untrack } from 'svelte';
@@ -57,7 +57,8 @@
   import { clipSpan } from '../lib/clipRange';
   import { altEngineLabel, dual, refreshAltReview } from '../lib/dualReview.svelte';
   import { DiffCache } from '../lib/diffCache';
-  import { glossary, loadGlossary, openGlossary } from '../lib/glossary.svelte';
+  import GlossaryTriggerButton from '../components/GlossaryTriggerButton.svelte';
+  import { loadGlossary } from '../lib/glossary.svelte';
   import { bRefsFor } from '../lib/previewDiff';
   import { loadPrompts, promptItemsFor, prompts, selectPromptTemplate } from '../lib/promptStore.svelte';
   import { recallScroll, rememberScroll } from '../lib/scrollMemory';
@@ -550,19 +551,7 @@
       onSize={setAiChunkSize}
     />
 
-    <MacButton
-      variant="secondary"
-      size="sm"
-      active={glossary.entries.length > 0}
-      onclick={() => openGlossary('entities')}
-      title="维护本片人名与术语写法，复制提示词与自动 API 都会自动带入"
-    >
-      <Icon name="book" size={11} />
-      <span>专名词表</span>
-      {#if glossary.entries.length > 0}
-        <span class="aiw-glossary-badge">{glossary.entries.length}</span>
-      {/if}
-    </MacButton>
+    <GlossaryTriggerButton />
 
     {#if ai.proposal}
       <MacButton
@@ -588,7 +577,7 @@
             variant="secondary"
             size="sm"
             onclick={() => openSettings('ai')}
-            title="设置 → Agent 与 AI 里启用并配置 API Key"
+            title="在设置中启用并配置 AI Key"
           >
             去设置
           </MacButton>
@@ -604,17 +593,19 @@
             {ai.cancelling ? '正在中断…' : '停止'}
           </MacButton>
         {/if}
-        <MacButton
-          variant="secondary"
-          size="sm"
-          onclick={startAiPolish}
-          disabled={ai.generating || !app.cues.length || !apiReady}
-          title={apiReady
-            ? '生成一份润色建议（不修改字幕）'
-            : '先在设置 → Agent 与 AI 里启用并配置 API Key'}
-        >
-          {ai.generating ? `生成中 ${ai.progress}%` : 'API 生成'}
-        </MacButton>
+        {#if !isEmpty || ai.generating}
+          <MacButton
+            variant="primary"
+            size="sm"
+            onclick={startAiPolish}
+            disabled={ai.generating || !app.cues.length || !apiReady}
+            title={apiReady
+              ? '生成一份润色建议（不修改字幕）'
+              : '先在设置 → Agent 与 AI 里启用并配置 API Key'}
+          >
+            {ai.generating ? `生成中 ${ai.progress}%` : 'API 生成'}
+          </MacButton>
+        {/if}
       {:else}
         <MacButton
           variant={pendingPaste || isEmpty ? 'secondary' : 'primary'}
@@ -757,8 +748,8 @@
         </span>
       </div>
 
-      <div class="aiw-list" bind:this={listEl} onscroll={onListScroll}>
-        {#if !visible.length}
+      {#if !visible.length}
+        <div class="aiw-list" bind:this={listEl} onscroll={onListScroll}>
           <div class="aiw-inline-empty">
             <Icon name="check" size={16} />
             <span>{ai.changedOnly ? '这一栏没有改动' : '当前没有字幕'}</span>
@@ -768,8 +759,18 @@
               </button>
             {/if}
           </div>
-        {:else}
-          {#each visible as row (row.i)}
+        </div>
+      {:else}
+        <VirtualList
+          class="aiw-list"
+          bind:scrollEl={listEl}
+          onscroll={onListScroll}
+          items={visible}
+          estimateSize={() => 44}
+          getKey={(row) => row.i}
+          resetKey={ai.changedOnly}
+        >
+          {#snippet children(row)}
             {@const ref = bRefs[row.i - 1]}
             {@const playing = audition.key === `polish:${row.i}`}
             <div
@@ -870,9 +871,9 @@
                 </button>
               </div>
             </div>
-          {/each}
-        {/if}
-      </div>
+          {/snippet}
+        </VirtualList>
+      {/if}
     </div>
 
     <AiApplyBar

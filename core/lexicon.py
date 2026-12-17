@@ -163,6 +163,7 @@ class Card:
     difficulty: float = 0.3
     lapses: int = 0
     last_review_at: float = 0.0
+    srs_version: int = 1
     # 未识别字段原样保留，避免编辑 / 合并把兼容字段抹掉。
     extra: dict = field(default_factory=dict)
 
@@ -232,7 +233,7 @@ class Card:
             stability = (0.0, 1.0, 3.0, 7.0)[mastery]
         raw_difficulty = data.get("difficulty")
         difficulty = (
-            max(0.0, min(1.0, float(raw_difficulty)))
+            max(0.0, min(10.0, float(raw_difficulty)))
             if isinstance(raw_difficulty, (int, float))
             else 0.3
         )
@@ -242,6 +243,7 @@ class Card:
             "created_at", "updated_at", "hits", "encounters", "last_seen_at",
             "parent_id", "related_ids", "mastery", "review_count", "next_review_at",
             "stability_days", "difficulty", "lapses", "last_review_at", "meaning_mode",
+            "srs_version",
         }
         return cls(
             id=_clip(data.get("id"), 64),
@@ -270,6 +272,7 @@ class Card:
             difficulty=difficulty,
             lapses=max(0, int(data.get("lapses") or 0)),
             last_review_at=float(data.get("last_review_at") or 0.0),
+            srs_version=max(1, int(data.get("srs_version") or 1)),
             extra={key: copy.deepcopy(value) for key, value in data.items() if key not in known},
         )
 

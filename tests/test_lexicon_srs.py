@@ -13,9 +13,10 @@ def test_grade_one_resets_and_flows_back_now() -> None:
     now = 1_700_000_000.0
     state = lexicon_srs.grade_card(_card(mastery=3, stability_days=7), 1, now=now)
     assert state["mastery"] == 0
-    assert state["stability_days"] == 0.0
+    assert 0 < state["stability_days"] < 7.0
     assert state["lapses"] == 1
     assert state["next_review_at"] == now
+    assert state["srs_version"] == 2
     assert lexicon_srs.preview_intervals(_card(), now=now)[1] == "本轮重测"
 
 
@@ -27,11 +28,43 @@ def test_grade_two_does_not_downgrade_mastery_one() -> None:
 
 def test_grade_three_and_four_increase() -> None:
     now = 1_700_000_000.0
+    two = lexicon_srs.grade_card(_card(mastery=0, stability_days=0), 2, now=now)
     three = lexicon_srs.grade_card(_card(mastery=0, stability_days=0), 3, now=now)
     four = lexicon_srs.grade_card(_card(mastery=0, stability_days=0), 4, now=now)
     assert three["mastery"] == 1
-    assert four["mastery"] == 1
-    assert four["next_review_at"] > three["next_review_at"] > now
+    assert four["mastery"] == 3
+    assert four["stability_days"] > three["stability_days"] > two["stability_days"] > 0
+    assert four["next_review_at"] > three["next_review_at"] >= two["next_review_at"] > now
+
+
+def test_migrate_legacy_card_linear_difficulty_mapping() -> None:
+    low = lexicon_srs.migrate_legacy_card(_card(difficulty=0.0))
+    mid = lexicon_srs.migrate_legacy_card(_card(difficulty=0.3))
+    high = lexicon_srs.migrate_legacy_card(_card(difficulty=1.0))
+    assert low["difficulty"] == 1.0
+    assert mid["difficulty"] == 3.7
+    assert high["difficulty"] == 10.0
+    assert mid["srs_version"] == 2
+    # 已迁移卡片不二次缩放
+    again = lexicon_srs.migrate_legacy_card(mid)
+    assert again["difficulty"] == 3.7
+
+
+def test_fsrs_exact_values_match_ts_fsrs() -> None:
+    now = 1_700_000_000.0
+    three = lexicon_srs.grade_card(_card(mastery=0, stability_days=0), 3, now=now)
+    four = lexicon_srs.grade_card(_card(mastery=0, stability_days=0), 4, now=now)
+    assert three["stability_days"] == 2.3065
+    assert three["difficulty"] == 2.1181
+    assert four["stability_days"] == 8.2956
+    assert four["difficulty"] == 1.0
+    migrated = lexicon_srs.grade_card(
+        _card(mastery=2, stability_days=3.0, difficulty=0.3, last_review_at=now - 3 * 86400, review_count=1),
+        3,
+        now=now,
+    )
+    assert migrated["stability_days"] == 12.8255
+    assert migrated["difficulty"] == 3.6915
 
 
 def test_old_card_maps_mastery_to_stability() -> None:

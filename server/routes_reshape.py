@@ -33,6 +33,8 @@ from .payloads import _media_stem, _snapshot, _output_dir
 from .security import require_token
 from .sessions import Session
 
+from .ws_workspace import emit_workspace_event
+
 router = APIRouter(tags=["reshape"], dependencies=[Depends(require_token)])
 
 
@@ -126,6 +128,7 @@ def get_reshape_prompt(
     from_index: int = 1,
     to_index: int | None = None,
     template_id: str = "",
+    background: str = "",
     session: Session = Depends(get_session),
 ) -> dict:
     """整份重写提示词：不要求 1:1，条数与时间码都可以变，所以只给 A（+B 参考）。"""
@@ -163,6 +166,7 @@ def get_reshape_prompt(
         srt_a=srt_a,
         srt_b=srt_b,
         range_text=range_text,
+        background=background,
         settings_path=settings_path(request),
     )
     if template is None:
@@ -318,6 +322,7 @@ def save_reshape_proposal(
     data = _proposal_payload(block, cues=cues, start=start, end=end)
     path.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+    emit_workspace_event(request.app, {"type": "proposals_changed", "session_id": session.id, "kind": "reshape"})
     return {"path": str(path), "count": len(block), "range": {"from": start, "to": end}}
 
 

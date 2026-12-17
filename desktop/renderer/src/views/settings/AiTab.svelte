@@ -40,6 +40,7 @@
   </SettingsSection>
 
   <SettingsSection
+    settingId="ai-local"
     title="本机模型"
     caption="敏感模式隔离处理与双引擎单句判定。"
     meta={localMeta}
@@ -48,6 +49,7 @@
   </SettingsSection>
 
   <SettingsSection
+    settingId="ai-direct"
     title="软件内直调"
     caption="用于软件内润色与翻译；使用外部 Agent 时可关闭。"
     meta={directMeta}

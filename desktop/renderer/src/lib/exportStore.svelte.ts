@@ -47,6 +47,12 @@ import {
   resolveDefaultStyle,
   saveExportStyleLocal,
 } from './exportStorage';
+import {
+  deriveExportFlags,
+  transitionExportPhase,
+  type ExportPhase,
+  type ExportPhaseEvent,
+} from './exportPhase';
 
 export interface ExportBridge {
   app: any;
@@ -112,6 +118,7 @@ export const exporter = $state({
   plan: null as ExportPlan | null,
   planLoading: false,
   planError: '',
+  phase: 'idle' as ExportPhase,
   running: false,
   progress: 0,
   speed: '',
@@ -126,6 +133,20 @@ export const exporter = $state({
 });
 
 
+export function applyExportPhase(event: ExportPhaseEvent) {
+  const next = transitionExportPhase(
+    {
+      phase: exporter.phase,
+      optionsLoaded: exporter.optionsLoaded,
+      stylesLoaded: exporter.stylesLoaded,
+      hasPlan: exporter.plan !== null,
+      error: exporter.error,
+    },
+    event,
+  );
+  Object.assign(exporter, deriveExportFlags(next));
+}
+
 export function resetExportProgress() {
   // 一行赋值（原先是四条语句）：腾出的行数给 E5 的 `outputName`，预算只许变短。
   Object.assign(exporter, { progress: 0, outS: 0, speed: '', run: { etaS: null, batchIndex: 0, batchTotal: 0, batchLabel: '' } });
@@ -138,11 +159,14 @@ let exportPlanSeq = 0;
 export async function loadExportOptions(force = false) {
   if (!deps().app.connected) return;
   if (exporter.optionsLoaded && !force) return;
+  applyExportPhase({ type: 'LOAD_META_START' });
   try {
     exporter.options = await api.exportOptions();
-    exporter.optionsLoaded = true;
+    applyExportPhase({ type: 'OPTIONS_LOADED' });
   } catch (err) {
-    exporter.planError = (err as Error).message;
+    const msg = (err as Error).message;
+    exporter.planError = msg;
+    applyExportPhase({ type: 'META_ERROR', error: msg });
   }
 }
 
@@ -150,11 +174,12 @@ export async function loadExportOptions(force = false) {
 export async function loadExportStyles(force = false) {
   if (!deps().app.connected) return;
   if (exporter.stylesLoaded && !force) return;
+  applyExportPhase({ type: 'LOAD_META_START' });
   try {
     const data = await api.exportStyles();
     exporter.styles = data;
-    exporter.stylesLoaded = true;
     exporter.styleError = '';
+    applyExportPhase({ type: 'STYLES_LOADED' });
     if (!initialExportStyle.saved && data.default) {
       exporter.style = { ...data.default };
     }
@@ -167,7 +192,9 @@ export async function loadExportStyles(force = false) {
     // 第一次调字号时 ⌘Z 才能退回正确的起点。
     syncClientState(false);
   } catch (err) {
-    exporter.styleError = (err as Error).message;
+    const msg = (err as Error).message;
+    exporter.styleError = msg;
+    applyExportPhase({ type: 'META_ERROR', error: msg });
   }
 }
 
@@ -478,19 +505,20 @@ export function scheduleExportPlan(delay = 220) {
 export async function refreshExportPlan() {
   if (!deps().app.connected || !deps().app.media) return;
   const seq = ++exportPlanSeq;
-  exporter.planLoading = true;
+  applyExportPhase({ type: 'PLAN_START' });
   exporter.planError = '';
   try {
     const res = await api.exportPlan(buildExportJobPayload(deps().app.media.id, currentExportUiState()));
     if (seq !== exportPlanSeq) return;
     exporter.plan = res.plan;
     if (!exporter.outDir) exporter.outDir = res.out_dir;
+    applyExportPhase({ type: 'PLAN_OK' });
   } catch (err) {
     if (seq !== exportPlanSeq) return;
+    const msg = (err as Error).message;
     exporter.plan = null;
-    exporter.planError = (err as Error).message;
-  } finally {
-    if (seq === exportPlanSeq) exporter.planLoading = false;
+    exporter.planError = msg;
+    applyExportPhase({ type: 'PLAN_ERROR', error: msg });
   }
 }
 
@@ -502,8 +530,9 @@ export function resetExportPanel(options: { record?: boolean; keepOutDir?: boole
     Object.assign(exporter, { plan: null, result: null, error: '', stage: '' });
     resetExportProgress();
     exporter.jobId = '';
+    applyExportPhase({ type: 'RESET' });
     Object.assign(exporter, {
-      running: false, outDir: options.keepOutDir ? previousOutDir : '',
+      outDir: options.keepOutDir ? previousOutDir : '',
       track: 'source', mode: 'burn', fpsMode: 'source', cfr: false,
       container: 'auto', audioTrack: 'auto', audioCodec: 'auto',
     });
@@ -540,7 +569,8 @@ export async function startExport() {
     deps().toast(`还没有 ${exporter.lang} 译文；先在翻译页生成并应用`, 'warn');
     return;
   }
-  Object.assign(exporter, { running: true, error: '', result: null });
+  Object.assign(exporter, { error: '', result: null });
+  applyExportPhase({ type: 'EXPORT_START' });
   resetExportProgress();
   exporter.stage = '正在创建导出任务…';
   try {
@@ -548,9 +578,10 @@ export async function startExport() {
     exporter.jobId = job.id;
     deps().watchJob(job, 'export');
   } catch (err) {
-    exporter.running = false;
-    exporter.error = (err as Error).message;
-    deps().toast(`导出失败：${(err as Error).message}`, 'error');
+    const msg = (err as Error).message;
+    exporter.error = msg;
+    applyExportPhase({ type: 'EXPORT_ERROR', error: msg });
+    deps().toast(`导出失败：${msg}`, 'error');
   }
 }
 

@@ -5,9 +5,11 @@
  * 这样大文件预算（红线 11）能留出空间，也让「刻度 / 圆角矩形 / 峰值柱」只有一份实现。
  */
 
+export type Waveform2DContext = CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
+
 /** 兼容 `ctx.roundRect` 不存在时的圆角矩形。 */
 export function roundRect(
-  ctx: CanvasRenderingContext2D,
+  ctx: Waveform2DContext,
   x: number,
   y: number,
   w: number,
@@ -89,7 +91,7 @@ export interface RulerInput {
 }
 
 /** 顶部时间刻度 + 刻度条底线。 */
-export function paintRuler(ctx: CanvasRenderingContext2D, input: RulerInput) {
+export function paintRuler(ctx: Waveform2DContext, input: RulerInput) {
   const step = pickRulerStep(input.viewSpan);
   // 11px = DESIGN.md 的 Data 档：刻度标签与时间码、计数同一档，不抢字幕
   ctx.font = '11px "SF Mono", ui-monospace, Menlo, monospace';
@@ -120,9 +122,14 @@ export function paintRuler(ctx: CanvasRenderingContext2D, input: RulerInput) {
 }
 
 /** 字幕覆盖区：在波形背后垫一层极淡的蓝，同区间只画一次。 */
+export interface WaveformCueBounds {
+  start: number;
+  end: number;
+}
+
 export function paintCueWash(
-  ctx: CanvasRenderingContext2D,
-  cues: readonly Cue[],
+  ctx: Waveform2DContext,
+  cues: readonly WaveformCueBounds[],
   viewStart: number,
   viewSpan: number,
   width: number,
@@ -147,7 +154,7 @@ export function paintCueWash(
 
 /** 当前选中行的区间高亮（不是选区）：中性墨，不叠蓝。 */
 export function paintSelectedCueWash(
-  ctx: CanvasRenderingContext2D,
+  ctx: Waveform2DContext,
   cue: Pick<Cue, 'start' | 'end'>,
   viewStart: number,
   width: number,
@@ -166,7 +173,7 @@ export function paintSelectedCueWash(
 }
 
 export interface CueBlocksInput {
-  cues: readonly Cue[];
+  cues: readonly WaveformCueBounds[];
   viewStart: number;
   viewSpan: number;
   width: number;
@@ -191,7 +198,7 @@ export interface CueBlocksInput {
  * 同区间的双语 / 三语行只画一次（按 `start:end` 去重）；选中、悬停、拖动、
  * ⌘ 多选共用同一套配色与两端抓手。纯绘制，不读组件状态。
  */
-export function paintCueBlocks(ctx: CanvasRenderingContext2D, input: CueBlocksInput) {
+export function paintCueBlocks(ctx: Waveform2DContext, input: CueBlocksInput) {
   const blockY = input.laneTop + 3;
   const blockH = input.laneHeight - 6;
   const picked = new Set(input.laneSelection);
@@ -233,7 +240,7 @@ export function paintCueBlocks(ctx: CanvasRenderingContext2D, input: CueBlocksIn
 
 /** 磁吸参考线：从刻度条贯穿到轨道底部的虚线。 */
 export function drawSnapGuide(
-  ctx: CanvasRenderingContext2D,
+  ctx: Waveform2DContext,
   x: number,
   height: number,
   color: string,
@@ -270,7 +277,7 @@ export interface PeakBarsInput {
  * 一个像素覆盖的所有采样点取最大值；放大到 1 秒视窗时仍然是一条连续包络，
  * 不会退化成一排可数的柱子（仍与旧实现一致）。
  */
-export function paintPeakBars(ctx: CanvasRenderingContext2D, input: PeakBarsInput) {
+export function paintPeakBars(ctx: Waveform2DContext, input: PeakBarsInput) {
   const n = input.peaks.length;
   if (!n) return;
   const w = input.width;

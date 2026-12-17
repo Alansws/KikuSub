@@ -10,17 +10,19 @@
     caption = '',
     meta = '',
     layout = 'block',
+    settingId = '',
     children,
   }: {
     title: string;
     caption?: string;
     meta?: string;
     layout?: 'block' | 'grid2';
+    settingId?: string;
     children: Snippet;
   } = $props();
 </script>
 
-<section class="set-section">
+<section class="set-section" data-setting-id={settingId || undefined}>
   <div class="set-section-head">
     <div class="set-section-title-wrap">
       <h2 class="set-section-title">{title}</h2>

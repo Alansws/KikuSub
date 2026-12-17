@@ -915,6 +915,7 @@ def build_report_data(
 
     finish_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     return {
+        "interrupted": bool(is_interrupted),
         "overview": [
             {"label": label, "value": value}
             for label, value in overview_pairs(

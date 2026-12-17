@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 from pathlib import Path
 
@@ -575,17 +576,20 @@ def render_template(
     srt_a: str = "",
     srt_b: str = "",
     range_text: str = "",
+    background: str = "",
 ) -> str:
     """把模板正文渲染成可粘贴的完整提示词。
 
-    支持：``{{SRT}}`` / ``{{SRT_A}}`` / ``{{SRT_B}}`` / ``{{LANG}}`` / ``{{RANGE}}``，
-    以及旧版的 ``__SRT__`` / ``__LANG__``。没有 SRT 占位符时把字幕追加到末尾。
+    支持：``{{SRT}}`` / ``{{SRT_A}}`` / ``{{SRT_B}}`` / ``{{LANG}}`` / ``{{RANGE}}`` /
+    ``{{BACKGROUND}}``，以及旧版的 ``__SRT__`` / ``__LANG__`` / ``__BACKGROUND__``。
+    没有 SRT 占位符时把字幕追加到末尾。
     """
     text = str(content or "")
     srt = str(srt_text or "").strip()
     srt_a = str(srt_a or "").strip() or srt
     srt_b = str(srt_b or "").strip()
     lang = str(lang_name or "").strip() or "简体中文"
+    bg = str(background or "").strip()
     # 先替换更长的 token，避免 {{SRT}} 抢先吃掉 {{SRT_A}} 的前缀。
     for token in ("{{SRT_A}}", "__SRT_A__"):
         text = text.replace(token, srt_a)
@@ -597,6 +601,13 @@ def render_template(
         text = text.replace(token, lang)
     for token in ("{{RANGE_HINT}}", "__RANGE_HINT__", "{{RANGE}}", "__RANGE__"):
         text = text.replace(token, str(range_text or "").strip())
+    has_bg_placeholder = any(
+        token in content for token in ("{{BACKGROUND}}", "__BACKGROUND__")
+    )
+    for token in ("{{BACKGROUND}}", "__BACKGROUND__"):
+        text = text.replace(token, bg)
+    if has_bg_placeholder and not bg:
+        text = re.sub(r"\n{3,}", "\n\n", text).strip()
     has_range_placeholder = any(
         token in content
         for token in ("{{RANGE}}", "__RANGE__", "{{RANGE_HINT}}", "__RANGE_HINT__")
@@ -613,6 +624,12 @@ def render_template(
         text = text.rstrip() + "\n\n<subtitles>\n" + srt + "\n</subtitles>"
         if srt_b:
             text += "\n\n<reference_b>\n" + srt_b + "\n</reference_b>"
+    if bg and not has_bg_placeholder:
+        bg_block = f"【作品背景】\n{bg}"
+        if "<subtitles>" in text:
+            text = text.replace("<subtitles>", f"{bg_block}\n\n<subtitles>", 1)
+        else:
+            text = f"{bg_block}\n\n{text}"
     return text
 
 
@@ -625,6 +642,7 @@ def render_prompt(
     srt_a: str = "",
     srt_b: str = "",
     range_text: str = "",
+    background: str = "",
     path: str | Path | None = None,
     settings_path: str | Path | None = None,
 ) -> tuple[str, dict | None]:
@@ -640,6 +658,7 @@ def render_prompt(
             srt_a=srt_a,
             srt_b=srt_b,
             range_text=range_text,
+            background=background,
         ),
         template,
     )

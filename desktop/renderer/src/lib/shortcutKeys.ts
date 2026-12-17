@@ -117,6 +117,14 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
     allowInTyping: true,
   },
   {
+    id: 'commandPalette.open',
+    label: '打开命令面板',
+    group: '页面与导航',
+    scope: 'global',
+    def: 'mod+shift+p',
+    allowInTyping: true,
+  },
+  {
     id: 'global.toggleSidebar',
     label: '折叠 / 展开侧栏',
     group: '页面与导航',

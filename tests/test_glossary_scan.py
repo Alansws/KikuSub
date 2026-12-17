@@ -161,23 +161,48 @@ def test_scan_exact_hits_aliases_and_is_replaceable(cues, alt_cues):
 
 
 @requires_tokenizer
-def test_scan_phonetic_queue_keeps_similar_ordinary_words(cues, alt_cues):
-    """音近普通词只进待审队列（Tier 2），绝不与 exact 混在一起。"""
-    result = glossary_scan.scan_entities(cues, _entities(), alt_cues=alt_cues)
-    phonetic = {(hit["cue_index"], hit["span"]) for hit in result["phonetic"]}
-    assert (10, "こんな") in phonetic
-    assert (16, "こんな") in phonetic
+def test_scan_drops_fuzzy_sub_one_noise_and_keeps_exact_homophone():
+    """sim < 1.0 近音滑窗噪声必须归零；仅严格同音（sim == 1.0）才进 phonetic 待审。"""
+    noise_cues = [
+        _cue(1, 0.0, "こんなの言うと"),
+        _cue(2, 5.0, "感覚は相変わらずだな"),
+        _cue(3, 10.0, "こんな　ゆっくりとした夜に"),
+    ]
+    noise_res = glossary_scan.scan_entities(noise_cues, _entities())
+    assert noise_res["phonetic"] == []
+
+    homophone_cues = [
+        _cue(1, 0.0, "かんなが来たよ"),
+        _cue(2, 5.0, "カンナが来たよ"),
+    ]
+    res = glossary_scan.scan_entities(homophone_cues, _entities())
+    assert [(h["cue_index"], h["span"], h["tier"], h["similarity"]) for h in res["phonetic"]] == [
+        (1, "かんな", "phonetic", 1.0)
+    ]
 
 
-@requires_tokenizer
-def test_scan_weights_dual_engine_disagreement(cues, alt_cues):
-    """主稿 `感覚` vs 副稿 `彼女`：两条稿子都不可信时提权进队列。"""
-    result = glossary_scan.scan_entities(cues, _entities(), alt_cues=alt_cues)
-    hit = next((h for h in result["phonetic"] if h["cue_index"] == 9), None)
-    assert hit is not None
-    assert hit["span"] == "感覚"
+def test_scan_dual_engine_cross_hit_when_alt_contains_canonical():
+    """副稿已识别出正名而主稿未包含正名时，产出高置信 dual 交叉命中。"""
+    entities = [
+        {
+            "id": "ent_amanatsu",
+            "kind": "person",
+            "canonical": "甘夏",
+            "reading": "あまなつ",
+            "target": "甘夏",
+            "aliases": [],
+        }
+    ]
+    cues = [_cue(82, 10.0, "やはり叶は強い")]
+    alt_cues = [_cue(82, 10.0, "やはり甘夏は強い")]
+    result = glossary_scan.scan_entities(cues, entities, alt_cues=alt_cues)
+    assert len(result["phonetic"]) == 1
+    hit = result["phonetic"][0]
+    assert hit["cue_index"] == 82
     assert hit["tier"] == "dual"
-    assert "双引擎分歧" in hit["reason"] or "首音节" in hit["reason"]
+    assert hit["similarity"] == 1.0
+    assert hit["canonical"] == "甘夏"
+    assert "副稿已识别为正名" in hit["reason"]
 
 
 @requires_tokenizer

@@ -15,6 +15,13 @@ import { ai, aiBatchActive, loadAiProposal } from './aiWorkspace.svelte';
 import { loadStructure, structure } from './structure.svelte';
 import { focusReshapeRange, reshape, setMode } from './reshape.svelte';
 import { app, toast } from './store.svelte';
+import {
+  acquireWorkspaceSocket,
+  ensureWorkspaceSocket,
+  onWorkspaceEvent,
+  releaseWorkspaceSocket,
+  workspaceSocket,
+} from './workspaceSocket.svelte';
 
 export const externalProposals = $state({
   revision: '',
@@ -22,9 +29,12 @@ export const externalProposals = $state({
   reshape: null as null | { path: string; count: number; stale: boolean; at: number },
 });
 
-const POLL_MS = 2000;
+/** WS 断连时的降级轮询间隔（正常连通时不触发定时轮询）。 */
+const FALLBACK_POLL_MS = 8000;
 
 let timer: number | undefined;
+let unsubWs: (() => void) | null = null;
+let kickHandler: (() => void) | null = null;
 let started = false;
 let seen: Map<string, number> | null = null;
 let polling = false;
@@ -130,10 +140,23 @@ async function poll(): Promise<void> {
 export function startProposalWatcher(): void {
   if (started) return;
   started = true;
+  acquireWorkspaceSocket();
+  unsubWs = onWorkspaceEvent((ev) => {
+    if ((ev.type === 'proposals_changed' || ev.type === 'connected') && document.visibilityState === 'visible') {
+      void poll();
+    }
+  });
   const kick = () => {
-    if (document.visibilityState === 'visible') void poll();
+    if (document.visibilityState === 'visible') {
+      ensureWorkspaceSocket();
+      void poll();
+    }
   };
-  timer = window.setInterval(kick, POLL_MS);
+  kickHandler = kick;
+  timer = window.setInterval(() => {
+    // WS 正常连通时关闭定时轮询；仅断连期间降级为 >=8s 慢速轮询
+    if (!workspaceSocket.connected && document.visibilityState === 'visible') void poll();
+  }, FALLBACK_POLL_MS);
   document.addEventListener('visibilitychange', kick);
   window.addEventListener('focus', kick);
   void poll();
@@ -168,6 +191,16 @@ export async function loadExternalReshape(): Promise<boolean> {
 export function stopProposalWatcher(): void {
   if (timer !== undefined) window.clearInterval(timer);
   timer = undefined;
+  if (unsubWs) {
+    unsubWs();
+    unsubWs = null;
+  }
+  if (kickHandler) {
+    document.removeEventListener('visibilitychange', kickHandler);
+    window.removeEventListener('focus', kickHandler);
+    kickHandler = null;
+  }
+  releaseWorkspaceSocket();
   started = false;
   seen = null;
 }

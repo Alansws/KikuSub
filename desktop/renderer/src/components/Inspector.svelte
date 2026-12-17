@@ -38,6 +38,8 @@
   import { qaView } from '../lib/qaView.svelte';
   import { dismissedSetFor, mediaDismissKey } from '../lib/timelineQaDismiss.svelte';
 
+  let { instant = false }: { instant?: boolean } = $props();
+
   let qaMounted = $state(app.inspectorTab === 'qa');
   let chaptersMounted = $state(app.inspectorTab === 'chapters');
 
@@ -109,7 +111,7 @@
   });
 </script>
 
-<aside class="inspector" class:hidden={!app.inspectorOpen}>
+<aside class="inspector" class:hidden={!app.inspectorOpen} class:inspector-instant={instant}>
   <!--
     顶层三页签用 `TabBar`（下划线），**不是** `SegmentedControl`（凹槽）：
     `CuePane` 里「原文 / 译文 / 双语」是互斥持久状态、正该是分段控件，
@@ -213,6 +215,9 @@
     opacity: 0;
     overflow: hidden;
     border-left-color: transparent;
+  }
+  .inspector.inspector-instant {
+    transition: none !important;
   }
 
   /* 紧凑模式（≤900px）：不再占列，改成右侧抽屉。

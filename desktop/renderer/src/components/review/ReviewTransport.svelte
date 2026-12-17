@@ -18,6 +18,7 @@
   import AudioRescueBar from './AudioRescueBar.svelte';
   import ReviewRateControl from './ReviewRateControl.svelte';
   import { MacButton } from '../ui';
+  import { condensed, toggleAutoPause, toggleSkipSilence } from '../../lib/condensedState.svelte';
   import { formatDuration, tc } from '../../lib/time';
 
   let {
@@ -189,6 +190,30 @@
       : '开启后，播放或跳转字幕时波形会跟随播放头'}
   >
     <i aria-hidden="true"></i>{follow ? '跟随中' : '跟随'}
+  </MacButton>
+  <MacButton
+    variant="ghost"
+    size="sm"
+    active={condensed.skipSilence}
+    ariaPressed={condensed.skipSilence}
+    class="follow-pill"
+    data-condensed-skip
+    onclick={toggleSkipSilence}
+    title="浓缩播放：跳过长静音段"
+  >
+    <i aria-hidden="true"></i>浓缩
+  </MacButton>
+  <MacButton
+    variant="ghost"
+    size="sm"
+    active={condensed.autoPauseAfterCue}
+    ariaPressed={condensed.autoPauseAfterCue}
+    class="follow-pill"
+    data-condensed-autopause
+    onclick={toggleAutoPause}
+    title="单句末自动暂停（空格继续）"
+  >
+    <i aria-hidden="true"></i>句停
   </MacButton>
 
   <!-- 专名词表主入口（2026-12-13 Q1-S3）：精校主战场原来完全没有这个词表的入口。 -->

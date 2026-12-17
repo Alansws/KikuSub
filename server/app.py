@@ -26,6 +26,7 @@ from core import settings as settings_store
 from core.tts import TTSManager
 
 from . import API_VERSION
+from .batch_queue import BatchQueueManager
 from .config import ServerConfig
 from .deps import actor_label
 from .errors import ERRORS, ApiError, error_body
@@ -34,8 +35,10 @@ from .jobs import JobManager
 from .media import MediaError, MediaStore
 from .routes_ai import router as ai_router
 from .routes_audio_clip import router as audio_clip_router
+from .routes_batch import router as batch_router
 from .routes_bookmark import router as bookmark_router
 from .routes_alt_review import router as alt_review_router
+from .routes_anki import router as anki_router
 from .routes_chapters import router as chapters_router
 from .routes_cues import router as cues_router
 from .routes_export import router as export_router
@@ -64,6 +67,8 @@ from .routes_translations import router as translations_router
 from .routes_tts import router as tts_router
 from .security import require_token
 from .sessions import SessionStore
+from .ws_workspace import WorkspaceEventHub, router as ws_workspace_router
+from .routes_ui_bridge import UiBridge, router as ui_bridge_router
 from . import warmup as warmup_mod
 
 log = logging.getLogger("kikusub.server")
@@ -90,6 +95,10 @@ async def _lifespan(app: FastAPI):
                 app.state.sessions.flush_all()
         except Exception:  # noqa: BLE001 - 退出阶段不能抛，但必须留痕
             log.warning("退出前刷盘失败（pre_cancel）", exc_info=True)
+        try:
+            app.state.batch_queue.stop()
+        except Exception:  # noqa: BLE001
+            log.warning("退出时停止批量队列失败", exc_info=True)
         try:
             app.state.jobs.cancel_all(reason="应用正在退出，任务已取消")
         except Exception:  # noqa: BLE001
@@ -215,7 +224,9 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     # 由后台预热线程写入；设置页/底部状态栏在预热完成前显示“检测中”。
     app.state.device = "unknown"
     app.state.media = MediaStore(output_dir=config.output_dir)
-    app.state.sessions = SessionStore()
+    app.state.ws_hub = WorkspaceEventHub()
+    app.state.ui_bridge = UiBridge(app.state.ws_hub)
+    app.state.sessions = SessionStore(on_workspace_event=app.state.ws_hub.publish)
     app.state.presets = PresetStore()
     # TTS 的引擎是懒加载的：这里只建管理器，不 import torch、不占显存。
     app.state.tts = TTSManager(config.output_dir, model_dir=config.tts_model_dir)
@@ -248,6 +259,16 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         config.output_dir,
         on_heavy_job=_release_before_heavy,
         settings_path=config.settings_path,
+        on_workspace_event=app.state.ws_hub.publish,
+    )
+    app.state.batch_queue = BatchQueueManager(
+        state_path=config.output_dir / "batch_queue.json",
+        sessions=app.state.sessions,
+        jobs=app.state.jobs,
+        media=app.state.media,
+        settings_path=config.settings_path,
+        output_dir=config.output_dir,
+        on_workspace_event=app.state.ws_hub.publish,
     )
 
     # 渲染进程可能以 file:// 或 vite dev server 为 origin 发请求；真正的门是 token，
@@ -453,6 +474,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     app.include_router(glossary_router)
     # 跨影片个人词库（卡片 CRUD / 导入导出 / 速查 / 批匹配）
     app.include_router(lexicon_router)
+    app.include_router(anki_router)
     # 翻译风格记忆库（对比三元组 / 词偏好 / 成片通过率 / 动态召回 / 蒸馏）
     app.include_router(style_memory_router)
     app.include_router(handoff_router)
@@ -461,6 +483,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     app.include_router(proposals_router)
     app.include_router(evidence_router)
     app.include_router(jobs_router)
+    app.include_router(batch_router)
     app.include_router(script_align_router)
     app.include_router(report_router)
     # 音频急救候选音频走 /media/rescue/*（?token= 鉴权），必须在 media 路由之后也不冲突
@@ -477,6 +500,8 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     app.include_router(reshape_router)
     app.include_router(alt_review_router)
     app.include_router(translations_router)
+    app.include_router(ws_workspace_router)
+    app.include_router(ui_bridge_router)
     # 本机 TTS 的音频流走 /media/tts/*（?token= 鉴权），必须在 media 路由之后也不冲突
     app.include_router(tts_router)
 
@@ -492,6 +517,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         只显示用户启用的引擎；`size` 字段特意不算（目录遍历留给设置页）。
         """
         from core import engines as engine_registry
+        from core import memory
         from core import settings as settings_store
 
         current = settings_store.load_settings(config.settings_path)
@@ -503,6 +529,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             "version": API_VERSION,
             "device": device,
             "device_pending": not warmup_mod.torch_loaded(),
+            "total_ram_gb": memory.total_ram_gb(),
             "models_dir": str(MODELS_DIR),
             "output_dir": str(config.output_dir),
             # 字幕实际落盘目录（设置页可改）；output_dir 仍存放日志/质检/代理。

@@ -193,6 +193,7 @@ const STRUCTURAL_CLASSES = [
   'fg-step', // 疑难句筛选的上/下/清除微按钮（15×18）
   'fg-count', // 疑难句计数开关（18px，表头零增高约束）
   'bk-chip', // 校对断点徽标（20px，表头零增高约束）
+  'st-action', // 底栏 18px 状态胶囊按钮（MacButton 会撑高 24px 底栏）
   'detail-btn', // 引擎卡「详情」展开器（现在是 MacButton，留着防回退）
   'menu-item', // 菜单项（多数已带 role="menuitem"，这里兜底）
   'sb-item', // 侧栏项（整行可点，不是动作按钮）

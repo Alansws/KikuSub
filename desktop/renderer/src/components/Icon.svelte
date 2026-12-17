@@ -7,6 +7,7 @@
 
   const STROKE: Record<string, string> = {
     tray: '<path d="M2 9.5V12a1.5 1.5 0 0 0 1.5 1.5h9A1.5 1.5 0 0 0 14 12V9.5"/><path d="M2 9.5h3l1 2h4l1-2h3"/><path d="M8 2v5.5"/><path d="M5.8 5.3 8 7.5l2.2-2.2"/>',
+    list: '<path d="M2.5 4h11"/><path d="M2.5 8h11"/><path d="M2.5 12h11"/>',
     wave: '<path d="M1.5 8h1.2"/><path d="M4.2 5.4v5.2"/><path d="M6.6 3.2v9.6"/><path d="M9 6v4"/><path d="M11.4 4.2v7.6"/><path d="M13.8 6.6v2.8"/>',
     listcheck:
       '<path d="M2 4h1.6"/><path d="M2 8h1.6"/><path d="M2 12h1.6"/><path d="M6 4h8"/><path d="M6 8h8"/><path d="M6 12h4"/><path d="M11.6 11.6 12.8 12.8 15 10"/>',

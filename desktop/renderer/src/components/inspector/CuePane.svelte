@@ -795,7 +795,10 @@
     letter-spacing: 0.01em;
     color: var(--ink);
     resize: none;
+    field-sizing: content;
     min-height: 60px;
+    max-height: 180px;
+    overflow-y: auto;
     user-select: text;
     outline: none;
     transition:

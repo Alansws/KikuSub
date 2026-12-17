@@ -25,6 +25,8 @@ from .payloads import _media_stem, _snapshot, _output_dir
 from .security import require_token
 from .sessions import Session
 
+from .ws_workspace import emit_workspace_event
+
 router = APIRouter(tags=["structure"], dependencies=[Depends(require_token)])
 
 
@@ -232,6 +234,7 @@ def structure_from_json(
     data = structure.build_proposal(cues, ops, revision=uuid.uuid4().hex)
     path.parent.mkdir(parents=True, exist_ok=True)
     write_text_atomic(path, structure.dump_proposal(data))
+    emit_workspace_event(request.app, {"type": "proposals_changed", "session_id": session.id, "kind": "structure"})
     return {
         "exists": True,
         "path": str(path),

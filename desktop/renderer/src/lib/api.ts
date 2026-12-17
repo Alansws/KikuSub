@@ -21,7 +21,7 @@ export type {
 // 这里原样再导出，旧的 `import { MediaInfo } from './api'` 保持不变。
 export type { MediaInfo } from './mediaTypes';
 import type { MediaInfo } from './mediaTypes';
-
+import { formatApiError } from './errorText';
 export interface EngineInfo {
   key: string;
   label: string;
@@ -538,7 +538,6 @@ export interface ReshapePromptPayload {
   category: string;
 }
 
-
 let BASE = '';
 let TOKEN = '';
 
@@ -558,6 +557,7 @@ const SID = (() => {
   return value;
 })();
 
+export function wsUrl(path: string): string { return `${BASE.replace(/^http/, 'ws')}${path}?token=${encodeURIComponent(TOKEN)}`; }
 export function setEndpoint(port: number, token: string) {
   BASE = `http://127.0.0.1:${port}`;
   TOKEN = token;
@@ -724,7 +724,7 @@ export async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   if (!resp.ok) {
     const detail =
-      (data && typeof data.detail === 'string' && data.detail) ||
+      formatApiError(data?.detail) ||
       (data && typeof data.message === 'string' && data.message) ||
       text.trim().slice(0, 300) ||
       `${resp.status} ${resp.statusText}`;
@@ -771,7 +771,7 @@ export const api = {
   config: () =>
     req<{
       version: string;
-      device: string;
+      device: string; total_ram_gb?: number;
       models_dir: string;
       output_dir: string;
       export_dir: string;
@@ -923,7 +923,7 @@ export const api = {
 
   /** 订阅任务进度。返回一个解绑函数。 */
   streamJob(id: string, onEvent: (ev: JobEvent) => void, onClose?: () => void) {
-    const ws = new WebSocket(`${BASE.replace('http', 'ws')}/ws/jobs/${id}?token=${encodeURIComponent(TOKEN)}`);
+    const ws = new WebSocket(wsUrl(`/ws/jobs/${id}`));
     ws.onmessage = (msg) => {
       try {
         onEvent(JSON.parse(msg.data));
@@ -981,7 +981,8 @@ export const api = {
       let hint = '';
       try {
         const data = await resp.json();
-        if (data && typeof data.detail === 'string') detail = data.detail;
+        const parsed = formatApiError(data?.detail);
+        if (parsed) detail = parsed;
         if (data && typeof data.code === 'string') code = data.code;
         if (data && typeof data.hint === 'string') hint = data.hint;
       } catch {
@@ -1016,7 +1017,6 @@ export const api = {
       rate_tag: string;
     }>('/api/export/estimate', { method: 'POST', body: JSON.stringify(body) }),
 
-
   localVisionOcr: (body: LocalVisionOcrRequest, signal?: AbortSignal) =>
     req<LocalVisionOcrResponse>('/api/ai/local-vision/ocr', {
       method: 'POST',
@@ -1040,6 +1040,8 @@ export const api = {
       indices?: number[];
       /** 翻译风格校准分组（空串 = 不注入）。 */
       styleProfile?: string;
+      /** 本片背景设定（可选，注入 {{BACKGROUND}}）。 */
+      background?: string;
     } = {},
   ) => {
     const q = new URLSearchParams({ kind, lang });
@@ -1051,6 +1053,7 @@ export const api = {
     if (opts.rangeTo !== undefined) q.set('range_to', String(opts.rangeTo));
     if (opts.indices?.length) q.set('indices', opts.indices.join(','));
     if (opts.styleProfile) q.set('style_profile', opts.styleProfile);
+    if (opts.background?.trim()) q.set('background', opts.background.trim());
     return req<{
       prompt: string;
       count: number;
@@ -1076,14 +1079,12 @@ export const api = {
     }>(`/api/ai/prompt?${q}`);
   },
 
-
   /** 删除磁盘上的提案文件（「丢弃」用；只清界面不算丢弃） */
   deleteAiProposal: (kind: 'polish' | 'translate' = 'polish', lang = '') => {
     const q = new URLSearchParams({ kind });
     if (lang) q.set('lang', lang);
     return req<{ removed: boolean; path: string }>(`/api/ai/proposal?${q}`, { method: 'DELETE' });
   },
-
 
   /** 补译回复解析：只解析，不落盘、不改字幕；按序号落位、条数严格 1:1。 */
   gapFromSrt: (body: { indices: number[]; text: string; digest?: string }) =>

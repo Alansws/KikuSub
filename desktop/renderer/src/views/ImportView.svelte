@@ -3,6 +3,7 @@
   import Icon from '../components/Icon.svelte';
   import PageHeader from '../components/PageHeader.svelte';
   import OfflineSessionCard from '../components/OfflineSessionCard.svelte';
+  import SessionCard from '../components/import/SessionCard.svelte';
   import ImportModeDialog from '../components/ImportModeDialog.svelte';
   import { EmptyState, InsetGroup, MacButton, SegmentedControl, type SegmentOption } from '../components/ui';
   import { app, openMedia, openSubtitle, relinkOfflineSession, setView, toast } from '../lib/store.svelte';
@@ -28,6 +29,15 @@
   import { switchMonitorVideo } from '../lib/proxySwitch.svelte';
   import { audioSiblings } from '../lib/mediaCoverApi';
   import { consolidateMedia, importMediaWithMode, type MediaImportMode } from '../lib/mediaImportApi';
+  import {
+    BATCH_STEP_LABELS,
+    batchState,
+    clearStagedBatchPaths,
+    enqueueBatch,
+    setStagedBatchPaths,
+    toggleBatchDrawer,
+    type BatchStep,
+  } from '../lib/batchStore.svelte';
 
   type Recent = RecentItem;
   type RecentView = 'list' | 'grid';
@@ -99,7 +109,17 @@
   const currentPath = $derived(String(app.media?.path ?? ''));
   const withoutCurrent = $derived(excludeCurrentProject(recents, currentPath));
   const onlyCurrentLeft = $derived(!withoutCurrent.length && recents.length > 0);
-  const visibleRecents = $derived(onlyCurrentLeft ? recents.slice(0, 1) : withoutCurrent);
+  const baseRecents = $derived(onlyCurrentLeft ? recents.slice(0, 1) : withoutCurrent);
+  let sessionQuery = $state('');
+  const visibleRecents = $derived.by(() => {
+    const q = sessionQuery.trim().toLowerCase();
+    if (!q) return baseRecents;
+    return baseRecents.filter((r) => {
+      const meta = recentRowMeta(r, recentStatus[r.path], bookmarkForPath(r.path));
+      const hay = `${r.name} ${r.path} ${meta.progressText}`.toLowerCase();
+      return hay.includes(q);
+    });
+  });
   const hasTranslation = $derived(Object.keys(app.translations).length > 0);
 
   /**
@@ -304,6 +324,43 @@
       if (isCurrent) await openMedia(res.new_path);
     } catch (err) {
       toast(`拷贝入库失败：${(err as Error).message}`, 'error');
+    }
+  }
+
+  const BATCH_PRESET_STEPS: BatchStep[] = ['transcribe', 'polish', 'translate', 'export'];
+  let batchSteps = $state<BatchStep[]>(['transcribe', 'export']);
+
+  function toggleBatchStep(step: BatchStep) {
+    if (step === 'transcribe') return;
+    if (batchSteps.includes(step)) {
+      batchSteps = batchSteps.filter((s) => s !== step);
+    } else {
+      batchSteps = BATCH_PRESET_STEPS.filter((s) => s === step || batchSteps.includes(s));
+    }
+  }
+
+  async function pickBatchFiles() {
+    const files = await window.kikusub.pickMediaMany();
+    if (!files || !files.length) return;
+    if (files.length === 1) {
+      await importWithPolicy(files[0]);
+      return;
+    }
+    setStagedBatchPaths(files);
+  }
+
+  async function submitStagedBatch() {
+    if (batchState.stagedPaths.length < 2) return;
+    try {
+      const added = await enqueueBatch({
+        media_paths: batchState.stagedPaths,
+        steps: batchSteps,
+        engine_key: app.engine || '',
+      });
+      clearStagedBatchPaths();
+      toast(`已加入 ${added.length} 个文件到批量队列`);
+    } catch (err) {
+      toast(`批量入队失败：${(err as Error).message}`, 'error');
     }
   }
 
@@ -550,6 +607,14 @@
       {/if}
       {#if visibleRecents.length}
         <MacButton
+          variant="secondary"
+          size="md"
+          onclick={pickBatchFiles}
+          title="选择多个音视频串行处理"
+        >
+          <Icon name="list" size={12} />批量队列
+        </MacButton>
+        <MacButton
           variant="primary"
           size="md"
           onclick={pick}
@@ -559,6 +624,51 @@
         </MacButton>
       {/if}
     </PageHeader>
+
+    {#if batchState.stagedPaths.length >= 2}
+      <InsetGroup title={`已选 ${batchState.stagedPaths.length} 个文件 · 批量流水线`}>
+        <div class="batch-stage">
+          <div class="batch-files">
+            {batchState.stagedPaths.map((p) => p.split(/[\\/]/).pop() || p).slice(0, 4).join('、')}
+            {#if batchState.stagedPaths.length > 4}
+              等 {batchState.stagedPaths.length} 项
+            {/if}
+          </div>
+          <div class="batch-steps">
+            {#each BATCH_PRESET_STEPS as step (step)}
+              <MacButton
+                variant={batchSteps.includes(step) ? 'secondary' : 'ghost'}
+                size="sm"
+                disabled={step === 'transcribe'}
+                onclick={() => toggleBatchStep(step)}
+                title={`切换${BATCH_STEP_LABELS[step]}步骤`}
+              >
+                {batchSteps.includes(step) ? '✓ ' : ''}{BATCH_STEP_LABELS[step]}
+              </MacButton>
+            {/each}
+          </div>
+          <div class="batch-ops">
+            <MacButton variant="ghost" size="sm" onclick={clearStagedBatchPaths} title="取消批量选择">
+              取消
+            </MacButton>
+            {#if batchState.counts.total > 0}
+              <MacButton variant="secondary" size="sm" onclick={toggleBatchDrawer} title="查看批量队列">
+                查看队列
+              </MacButton>
+            {/if}
+            <MacButton
+              variant="secondary"
+              size="sm"
+              disabled={batchState.busy}
+              onclick={submitStagedBatch}
+              title="按串行队列依次处理"
+            >
+              加入批量队列
+            </MacButton>
+          </div>
+        </div>
+      </InsetGroup>
+    {/if}
 
     <OfflineSessionCard />
 
@@ -609,15 +719,24 @@
         <div class="library-head">
           <div class="library-title-wrap">
             <h2 class="library-title">最近打开</h2>
-            <span class="library-count">{recents.length}</span>
+            <span class="library-count">{visibleRecents.length}/{recents.length}</span>
           </div>
-          <SegmentedControl
-            options={VIEW_OPTIONS}
-            value={recentView}
-            size="sm"
-            ariaLabel="最近打开的显示方式"
-            onchange={(v) => setRecentView(v as RecentView)}
-          />
+          <div class="library-tools">
+            <input
+              type="search"
+              class="session-search"
+              bind:value={sessionQuery}
+              placeholder="搜索文件名、路径或语种"
+              aria-label="搜索最近打开的会话"
+            />
+            <SegmentedControl
+              options={VIEW_OPTIONS}
+              value={recentView}
+              size="sm"
+              ariaLabel="最近打开的显示方式"
+              onchange={(v) => setRecentView(v as RecentView)}
+            />
+          </div>
         </div>
       {/if}
 
@@ -750,78 +869,26 @@
         <div class="gallery">
           {#each visibleRecents as r, index (r.path)}
             {@const meta = recentMetaByPath.get(r.path)}
-            {@const progressText = meta?.progressText ?? ''}
-            {@const bm = meta?.bookmark ?? null}
-            {@const missing = meta?.missing === true}
-            <div
-              class="gcard"
-              class:is-current={r.path === currentPath}
-              style={`--i:${index}`}
-              oncontextmenu={(e) => openRecentMenu(e, r)}
-            >
-              <button class="gcard-main" onclick={() => openMedia(r.path)} title={r.path}>
-                <span class="cover">
-                  <span class="cover-fb"><Icon name={thumbIcon(r.name)} size={22} /></span>
-                  {#if thumbsReady && !failedThumbs[coverUrl(r)]}
-                    <img
-                      class="cover-img"
-                      src={coverUrl(r)}
-                      alt=""
-                      decoding="async"
-                      draggable="false"
-                      onerror={() => markThumbFailed(coverUrl(r))}
-                    />
-                  {/if}
-                  <span class="cover-play" aria-hidden="true"><Icon name="play" size={15} /></span>
-                  {#if r.duration > 0}
-                    <span class="cover-dur">{formatDuration(r.duration)}</span>
-                  {/if}
-                  {#if bm?.progress != null}
-                    <span class="cover-prog" aria-hidden="true">
-                      <i style="width:{Math.round(bm.progress * 100)}%"></i>
-                    </span>
-                  {/if}
-                </span>
-                <span class="gcard-body">
-                  <span class="gcard-name-row">
-                    <span class="gcard-name">{r.name}</span>
-                    {#if r.path === currentPath}
-                      <span class="rn-current">当前</span>
-                    {/if}
-                  </span>
-                  <span class="gcard-meta">
-                    {formatBytes(r.size)} · {when(r.at)}{progressText ? ` · ${progressText}` : ''}
-                  </span>
-                  {#if bm}
-                    <span class="gcard-resume" title={bm.title}>
-                      <Icon name="pencil" size={9} />
-                      <span>{bm.label}{bm.time ? ` · ${bm.time}` : ''}</span>
-                    </span>
-                  {/if}
-                </span>
-              </button>
-              {#if missing}
-                <div class="gcard-foot">
-                  <MacButton
-                    variant="secondary"
-                    size="sm"
-                    disabled={relinkingPath === r.path}
-                    onclick={() => void relink(r.path)}
-                    title="重新定位已移动的文件以保留进度"
-                  >
-                    重新关联
-                  </MacButton>
-                </div>
-              {/if}
-              <button
-                class="gcard-del"
-                onclick={() => removeRecent(r.path)}
-                title="从最近打开中移除（不删除文件）"
-                aria-label={`从最近打开中移除 ${r.name}`}
-              >
-                <Icon name="trash" size={12} />
-              </button>
-            </div>
+            {@const src = coverUrl(r)}
+            <SessionCard
+              item={r}
+              {index}
+              isCurrent={r.path === currentPath}
+              thumbSrc={src}
+              {thumbsReady}
+              thumbFailed={Boolean(failedThumbs[src])}
+              iconName={thumbIcon(r.name)}
+              whenText={when(r.at)}
+              progressText={meta?.progressText ?? ''}
+              bookmark={meta?.bookmark ?? null}
+              missing={meta?.missing === true}
+              relinking={relinkingPath === r.path}
+              onOpen={openMedia}
+              onRemove={removeRecent}
+              onRelink={(p) => void relink(p)}
+              onContextMenu={openRecentMenu}
+              onThumbError={markThumbFailed}
+            />
           {/each}
         </div>
       {/if}
@@ -918,6 +985,29 @@
   }
   .import-col :global(.page-head) {
     margin-bottom: 0;
+  }
+
+  .batch-stage {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    padding: var(--sp-3);
+  }
+  .batch-files {
+    font-size: var(--fs-sm);
+    color: var(--ink-2);
+    line-height: 1.4;
+  }
+  .batch-steps {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+  }
+  .batch-ops {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--sp-2);
   }
 
   .kbd-hint {
@@ -1120,7 +1210,7 @@
     right: 0;
     bottom: 0;
     height: 2.5px;
-    background: rgba(0, 0, 0, 0.35);
+    background: var(--media-scrim-soft);
     pointer-events: none;
   }
   .ri-prog i,
@@ -1232,198 +1322,25 @@
     gap: var(--sp-4);
   }
 
-  .gcard {
-    position: relative;
-    min-width: 0;
-    background: var(--surface);
-    border-radius: var(--rad-card);
-    box-shadow: var(--shadow-card);
-    padding: var(--sp-2);
-    animation: card-in 220ms var(--ease) both;
-    animation-delay: calc(var(--i, 0) * 26ms);
-    transition: background var(--dur-fast) var(--ease);
-  }
-  @keyframes card-in {
-    from {
-      opacity: 0;
-      transform: translateY(4px);
-    }
-    to {
-      opacity: 1;
-      transform: none;
-    }
-  }
-
-  .gcard-main {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-    width: 100%;
-    padding: 0;
-    text-align: left;
-    cursor: default;
-  }
-  .gcard-main:focus-visible {
-    outline: 2px solid var(--accent-ring);
-    outline-offset: 2px;
-    border-radius: var(--rad-card);
-  }
-
-  .cover {
-    position: relative;
-    display: block;
-    width: 100%;
-    aspect-ratio: 16 / 9;
-    border-radius: var(--rad-seg);
-    background: var(--well);
-    overflow: hidden;
-  }
-  .cover-fb {
-    position: absolute;
-    inset: 0;
-    display: grid;
-    place-items: center;
-    color: var(--ink-3);
-  }
-  .cover-img {
-    position: absolute;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    transform: scale(1);
-    transition: transform 320ms var(--ease);
-  }
-  .gcard-main:hover .cover-img {
-    transform: scale(1.035);
-  }
-  .gcard-main:hover .cover,
-  .gcard-main:focus-visible .cover {
-    box-shadow: 0 0 0 1px var(--accent-ring);
-  }
-
-  .cover-play {
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    width: 34px;
-    height: 34px;
-    margin: -17px 0 0 -17px;
-    border-radius: 50%;
-    display: grid;
-    place-items: center;
-    color: #fff;
-    background: rgba(0, 0, 0, 0.58);
-    border: 1px solid rgba(255, 255, 255, 0.32);
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
-    backdrop-filter: blur(2px);
-    opacity: 0;
-    transform: scale(0.9);
-    transition: opacity 180ms var(--ease), transform 180ms var(--ease);
-  }
-  .gcard-main:hover .cover-play,
-  .gcard-main:focus-visible .cover-play {
-    opacity: 1;
-    transform: scale(1);
-  }
-
-  .cover-dur {
-    position: absolute;
-    right: 6px;
-    bottom: 6px;
-    padding: 1px 5px;
-    border-radius: var(--rad-xs);
-    background: rgba(0, 0, 0, 0.62);
-    color: #fff;
-    font-family: var(--font-mono);
-    font-size: var(--fs-label);
-    line-height: 1.5;
-    font-variant-numeric: tabular-nums;
-  }
-
-  .gcard-del {
-    position: absolute;
-    top: 14px;
-    right: 14px;
-    width: 24px;
-    height: 24px;
-    border: 1px solid rgba(255, 255, 255, 0.34);
-    border-radius: 50%;
-    display: grid;
-    place-items: center;
-    color: #fff;
-    background: rgba(0, 0, 0, 0.58);
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
-    cursor: default;
-    opacity: 0;
-    pointer-events: none;
-    transform: scale(0.92);
-    transition:
-      opacity 160ms var(--ease),
-      background var(--dur-fast) var(--ease),
-      transform 160ms var(--ease);
-  }
-  .gcard:hover .gcard-del,
-  .gcard:focus-within .gcard-del {
-    opacity: 0.85;
-    pointer-events: auto;
-    transform: scale(1);
-  }
-  .gcard-del:hover,
-  .gcard-del:focus-visible {
-    opacity: 1 !important;
-    background: var(--danger);
-  }
-
-  .gcard-body {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: 0 var(--sp-1) var(--sp-1);
-    min-width: 0;
-  }
-  .gcard-name-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-  }
-  .gcard-name {
-    font-size: 12.5px;
-    font-weight: 500;
-    color: var(--ink);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .gcard-meta {
-    font-size: 11px;
-    color: var(--ink-3);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-variant-numeric: tabular-nums;
-  }
-  .gcard-resume {
+  .library-tools {
     display: inline-flex;
     align-items: center;
-    gap: var(--sp-1);
-    font-size: 11px;
-    color: var(--accent-text);
-    font-variant-numeric: tabular-nums;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    gap: var(--sp-2);
   }
-  .gcard-foot {
-    padding: var(--sp-1) var(--sp-1) 0;
-    display: flex;
-    justify-content: flex-start;
+  .session-search {
+    width: 196px;
+    height: 26px;
+    padding: 0 var(--sp-2);
+    border-radius: var(--rad-control);
+    border: 1px solid var(--well-line);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
+    color: var(--ink);
+    font-size: var(--fs-sm);
+  }
+  .session-search:focus-visible {
+    outline: 2px solid var(--accent-ring);
+    outline-offset: 1px;
   }
 
   @media (max-width: 720px) {

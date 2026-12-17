@@ -8,6 +8,7 @@
   import StatusBar from './components/StatusBar.svelte';
   import DockProgressSync from './components/DockProgressSync.svelte';
   import AgentMonitorDrawer from './components/AgentMonitorDrawer.svelte';
+  import BatchQueueDrawer from './components/BatchQueueDrawer.svelte';
   import GlossaryDrawer from './components/glossary/GlossaryDrawer.svelte';
   import Inspector from './components/Inspector.svelte';
   import QaPanel from './components/QaPanel.svelte';
@@ -15,10 +16,14 @@
   import FirstRun from './components/FirstRun.svelte';
   import QuitPrompt from './components/QuitPrompt.svelte';
   import ShortcutsDialog from './components/ShortcutsDialog.svelte';
+  import CommandPaletteHost from './components/CommandPaletteHost.svelte';
+  import { commandPalette } from './lib/commandPalette.svelte';
+  import { initBatchSync, setStagedBatchPaths } from './lib/batchStore.svelte';
   import { MacButton, WindowDropOverlay } from './components/ui';
   import ImportView from './views/ImportView.svelte';
   import TranscribeView from './views/TranscribeView.svelte';
   import LexiconView from './views/LexiconView.svelte';
+  import GlossaryView from './views/GlossaryView.svelte';
   import StyleMemoryView from './views/StyleMemoryView.svelte';
   import ReviewView from './views/ReviewView.svelte';
   import DualView from './views/DualView.svelte';
@@ -94,6 +99,8 @@
   } from './lib/chapters.svelte';
   import { startProposalWatcher } from './lib/externalProposals.svelte';
   import { startWorkspaceSync, resetWorkspaceSync } from './lib/workspaceSync.svelte';
+  import { setUiCommandHandler } from './lib/workspaceSocket.svelte';
+  import { handleUiCommand } from './lib/uiAutopilot.svelte';
   import { applyDevSeed } from './lib/devSeed';
   import { arbitration, closeArbitrationDialog } from './lib/arbitration.svelte';
   import { copySelectedCue, pasteCueAtPlayhead } from './lib/cueClipboard.svelte';
@@ -108,7 +115,17 @@
     stepSeconds,
   } from './lib/transport.svelte';
   import { toggleSnap } from './lib/snapPrefs.svelte';
-  import { toggleSidebar } from './lib/sidebarPrefs.svelte';
+  import { toggleSidebar, sidebarPrefs } from './lib/sidebarPrefs.svelte';
+  import { loadLexicon } from './lib/lexicon.svelte';
+  import {
+    clearGlossaryInspectorStash,
+    closeGlossaryOnViewChange,
+    glossary,
+    loadGlossary,
+    shouldCollapseInspectorForGlossary,
+    stashInspectorForGlossary,
+    triggerGlossaryInstantSwap,
+  } from './lib/glossary.svelte';
   import {
     alignSelectedCueEnd,
     alignSelectedCueStart,
@@ -136,8 +153,11 @@
    * 变成响应式反而会把 class 补到已有元素上，等于又播了一次。
    */
   let viewsAnimate = $state(false);
+  import { loadPrompts } from './lib/promptStore.svelte';
+  import { loadStyleMemory } from './lib/styleMemory.svelte';
   /** 核心页 Keep-Alive：访问过的视图不销毁，切页只换显示，视频/波形/滚动现场都留在原处。 */
   let visitedViews = $state<Set<View>>(new Set([app.view]));
+  let prevAppView: View = app.view;
 
   $effect(() => {
     const view = app.view;
@@ -145,6 +165,10 @@
     // 依赖，于是每加一个视图就再跑一轮（`effect_update_depth_exceeded` 的经典形态）。
     untrack(() => {
       if (!visitedViews.has(view)) visitedViews = new Set([...visitedViews, view]);
+      if (view !== prevAppView) {
+        closeGlossaryOnViewChange();
+        prevAppView = view;
+      }
     });
     // 离开核对台就暂停。必须用**幂等**的 api_pause()：这里原来调的是 api_play()
     // （toggle），而 play.playing 在「播到出点自动停」之后会停在 true，于是这一行
@@ -261,6 +285,7 @@
       try {
         await boot(payload.port, payload.token);
         if (!alive) return;
+        initBatchSync();
         lastPort = payload.port;
         const seed = await window.kikusub.getDevSeed?.().catch(() => null);
         if (!alive) return;
@@ -288,12 +313,16 @@
       resetWorkspaceSync();
     });
     const offFile = window.kikusub.onFileOpened((path) => openMedia(path));
+    const offUiCommand = setUiCommandHandler((ev) => {
+      void handleUiCommand(ev);
+    });
 
     return () => {
       alive = false;
       offReady();
       offDown();
       offFile();
+      offUiCommand();
     };
   });
 
@@ -359,6 +388,62 @@
     };
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
+  });
+
+  // 专名词表抽屉与核对台检查器双向互斥（B11）：主舞台宽度 < 900px 时禁止两者并存
+  let viewportWidth = $state(typeof window === 'undefined' ? 0 : window.innerWidth);
+  $effect(() => {
+    const onResize = () => {
+      viewportWidth = window.innerWidth;
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  });
+
+  let prevGlossaryOpen = false;
+  let prevInspectorOpen = false;
+  $effect(() => {
+    const inReview = app.view === 'review';
+    const gOpen = glossary.open;
+    const iOpen = app.inspectorOpen;
+    const collapsed = sidebarPrefs.collapsed;
+    const vw = viewportWidth;
+
+    untrack(() => {
+      if (inReview && gOpen && iOpen && shouldCollapseInspectorForGlossary(vw, collapsed)) {
+        triggerGlossaryInstantSwap();
+        if (!prevGlossaryOpen) {
+          stashInspectorForGlossary();
+        } else if (!prevInspectorOpen) {
+          clearGlossaryInspectorStash();
+          glossary.open = false;
+        } else {
+          stashInspectorForGlossary();
+        }
+      } else if (inReview && prevGlossaryOpen && !gOpen && !prevInspectorOpen && iOpen) {
+        triggerGlossaryInstantSwap();
+      }
+      prevGlossaryOpen = glossary.open;
+      prevInspectorOpen = app.inspectorOpen;
+    });
+  });
+
+  // ---------------- 冷启动预拉取词库与风格库计数（B8） ----------------
+  let didPreloadCounts = false;
+  $effect(() => {
+    if (!app.connected) {
+      didPreloadCounts = false;
+      return;
+    }
+    if (didPreloadCounts) return;
+    didPreloadCounts = true;
+    const id = window.setTimeout(() => {
+      void loadLexicon();
+      void loadGlossary();
+      void loadPrompts();
+      void loadStyleMemory();
+    }, 300);
+    return () => window.clearTimeout(id);
   });
 
   // ---------------- 第二版徽标 ----------------
@@ -523,10 +608,17 @@
   async function onDrop(e: DragEvent) {
     e.preventDefault();
     dragging = false;
-    const file = e.dataTransfer?.files?.[0];
-    if (!file) return;
-    const path = window.kikusub.getPathForFile(file);
-    if (path) await openMedia(path);
+    const files = Array.from(e.dataTransfer?.files ?? []);
+    if (!files.length) return;
+    const paths = files
+      .map((f) => window.kikusub.getPathForFile(f))
+      .filter((p): p is string => Boolean(p));
+    if (paths.length >= 2) {
+      setStagedBatchPaths(paths);
+      setView('import');
+      return;
+    }
+    if (paths[0]) await openMedia(paths[0]);
   }
 
   // ---------------- 快捷键 ----------------
@@ -535,6 +627,9 @@
     switch (id) {
       case 'shortcuts.open':
         shortcuts.open = !shortcuts.open;
+        return;
+      case 'commandPalette.open':
+        commandPalette.open = !commandPalette.open;
         return;
       case 'review.togglePlay':
         if (app.view === 'review') review?.api_play();
@@ -756,6 +851,12 @@
       return;
     }
 
+    if (commandPalette.open && e.key === 'Escape') {
+      e.preventDefault();
+      commandPalette.open = false;
+      return;
+    }
+
     if (shortcuts.open && e.key === 'Escape') {
       e.preventDefault();
       shortcuts.open = false;
@@ -807,6 +908,11 @@
     // 穿透：否则弹窗期间按 Space / Delete / Enter / ⌘1..9 会改到背景里的核对台
     // （误删字幕、偷偷切页）。判定集中在 lib/modalGuard.svelte.ts，这里只做分流。
     if (hasBlockingModalOpen(quitFiles.length > 0)) {
+      if (commandPalette.open && comboMatches(e, comboOf('commandPalette.open'))) {
+        e.preventDefault();
+        commandPalette.open = false;
+        return;
+      }
       if (shortcuts.open && comboMatches(e, comboOf('shortcuts.open'))) {
         e.preventDefault();
         shortcuts.open = false;
@@ -949,39 +1055,42 @@
       <div class="workspace">
         <section class="content">
           {#if visitedViews.has('import')}
-            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'import'}><ImportView /></div>
+            <div class="view-enter" class:animated={viewsAnimate && app.view === 'import'} class:view-hidden={app.view !== 'import'}><ImportView /></div>
           {/if}
           {#if visitedViews.has('transcribe')}
-            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'transcribe'}><TranscribeView bind:engine /></div>
+            <div class="view-enter" class:animated={viewsAnimate && app.view === 'transcribe'} class:view-hidden={app.view !== 'transcribe'}><TranscribeView bind:engine /></div>
           {/if}
           {#if visitedViews.has('review')}
-            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'review'}><ReviewView bind:this={review} bind:engine /></div>
+            <div class="view-enter" class:animated={viewsAnimate && app.view === 'review'} class:view-hidden={app.view !== 'review'}><ReviewView bind:this={review} bind:engine /></div>
           {/if}
           {#if visitedViews.has('dual')}
-            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'dual'}><DualView /></div>
+            <div class="view-enter" class:animated={viewsAnimate && app.view === 'dual'} class:view-hidden={app.view !== 'dual'}><DualView /></div>
           {/if}
           {#if visitedViews.has('polish') || visitedViews.has('reshape')}
-            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={!['polish', 'reshape'].includes(app.view)}>
+            <div class="view-enter" class:animated={viewsAnimate && (app.view === 'polish' || app.view === 'reshape')} class:view-hidden={!['polish', 'reshape'].includes(app.view)}>
               <AiPolishPage view={app.view === 'reshape' ? 'reshape' : 'polish'} />
             </div>
           {/if}
           {#if visitedViews.has('translate')}
-            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'translate'}><TranslateView /></div>
+            <div class="view-enter" class:animated={viewsAnimate && app.view === 'translate'} class:view-hidden={app.view !== 'translate'}><TranslateView /></div>
           {/if}
           {#if visitedViews.has('prompts')}
-            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'prompts'}><PromptView /></div>
+            <div class="view-enter" class:animated={viewsAnimate && app.view === 'prompts'} class:view-hidden={app.view !== 'prompts'}><PromptView /></div>
           {/if}
           {#if visitedViews.has('export')}
-            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'export'}><ExportView /></div>
+            <div class="view-enter" class:animated={viewsAnimate && app.view === 'export'} class:view-hidden={app.view !== 'export'}><ExportView /></div>
           {/if}
           {#if visitedViews.has('report')}
-            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'report'}><ReportView /></div>
+            <div class="view-enter" class:animated={viewsAnimate && app.view === 'report'} class:view-hidden={app.view !== 'report'}><ReportView /></div>
           {/if}
           {#if visitedViews.has('lexicon')}
-            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'lexicon'}><LexiconView /></div>
+            <div class="view-enter" class:animated={viewsAnimate && app.view === 'lexicon'} class:view-hidden={app.view !== 'lexicon'}><LexiconView /></div>
+          {/if}
+          {#if visitedViews.has('glossary')}
+            <div class="view-enter" class:animated={viewsAnimate && app.view === 'glossary'} class:view-hidden={app.view !== 'glossary'}><GlossaryView /></div>
           {/if}
           {#if visitedViews.has('style')}
-            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'style'}><StyleMemoryView /></div>
+            <div class="view-enter" class:animated={viewsAnimate && app.view === 'style'} class:view-hidden={app.view !== 'style'}><StyleMemoryView /></div>
           {/if}
         </section>
 
@@ -994,7 +1103,7 @@
               onclick={() => (app.inspectorOpen = false)}
             ></button>
           {/if}
-          <Inspector />
+          <Inspector instant={glossary.instantSwap} />
         {/if}
 
         <!--
@@ -1002,8 +1111,11 @@
           里的一列（不是 position: fixed 的浮层）。这样主舞台会让出宽度给它，
           **画面与字幕表永远不被遮挡**——v1 的 ModalSheet 居中弹窗正是死在这一点上。
           原来 Polish / Translate / Reshape 三个视图各挂一份，打开会出现三份。
+          仅在工作台类视图挂载，切到资产页/设置页绝不粘滞。
         -->
-        <GlossaryDrawer />
+        {#if app.view === 'review' || app.view === 'dual' || app.view === 'polish' || app.view === 'reshape' || app.view === 'translate'}
+          <GlossaryDrawer animateEnter={!glossary.instantSwap} />
+        {/if}
 
         {#if qa.floating}
           <QaPanel mode="floating" />
@@ -1015,6 +1127,7 @@
       </div>
 
       <AgentMonitorDrawer />
+      <BatchQueueDrawer />
       <StatusBar {engine} />
       <!-- 不渲染任何东西：只把导出/转写进度推到 macOS Dock（无窗口模式下主进程 no-op） -->
       <DockProgressSync />
@@ -1111,6 +1224,7 @@
   <LexiconLookupPopover />
 </div>
 <ShortcutsDialog />
+<CommandPaletteHost />
 
 {#if app.toast}
   <div class="toast" class:warn={app.toastKind === 'warn'} class:error={app.toastKind === 'error'}>
@@ -1148,7 +1262,6 @@
     position: fixed;
     inset: 0;
     background: var(--scrim);
-    backdrop-filter: blur(2px);
     display: grid;
     place-items: center;
     z-index: 200;
@@ -1300,9 +1413,9 @@
     }
   }
   .toast.warn {
-    background: rgba(120, 74, 0, 0.96);
+    background: color-mix(in srgb, var(--warn) 82%, var(--hud-bg));
   }
   .toast.error {
-    background: rgba(140, 30, 26, 0.96);
+    background: color-mix(in srgb, var(--danger) 82%, var(--hud-bg));
   }
 </style>

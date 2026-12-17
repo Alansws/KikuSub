@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { ERROR_TEXT, errorText, isRetryable } from '../renderer/src/lib/errorText.ts';
+import { ERROR_TEXT, errorText, formatApiError, isRetryable } from '../renderer/src/lib/errorText.ts';
 
 test('known code maps to its own sentence', () => {
   assert.equal(errorText({ code: 'JOB_BUSY', message: '当前有任务在跑' }), '当前有任务在跑，等它结束再试');
@@ -49,4 +49,18 @@ test('every mapped sentence is non-empty and has no trailing punctuation drift',
     assert.ok(text.trim().length > 0, code);
     assert.ok(!text.endsWith('。'), `${code} 文案不要用句号结尾（按钮/提示里会显得重）`);
   }
+});
+
+test('formatApiError handles string, Pydantic array, and nested objects', () => {
+  assert.equal(formatApiError('  简单错误  '), '简单错误');
+  assert.equal(
+    formatApiError([
+      { loc: ['body', 'limit'], msg: 'Input should be greater than 0' },
+      { loc: ['query', 'q'], msg: 'Field required' },
+    ]),
+    'limit: Input should be greater than 0; query.q: Field required',
+  );
+  assert.equal(formatApiError({ message: '外层信息' }), '外层信息');
+  assert.equal(formatApiError({ detail: { message: '内层信息' } }), '内层信息');
+  assert.equal(formatApiError(undefined), '');
 });

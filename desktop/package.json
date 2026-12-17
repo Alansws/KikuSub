@@ -89,5 +89,9 @@
   },
   "engines": {
     "node": ">=20"
+  },
+  "dependencies": {
+    "@tanstack/svelte-virtual": "^3.14.3",
+    "ts-fsrs": "^5.4.2"
   }
 }

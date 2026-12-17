@@ -942,6 +942,41 @@ def build_parser(
     exp_vid.add_argument("--timeout", type=float, default=job_timeout, help="等待秒数")
     exp_vid.set_defaults(func=cmds["cmd_export"])
 
+    # ---- ui（Agent 语义遥控与原生截屏）----
+    ui_p = sub.add_parser("ui", help="语义遥控运行中的 KikuSub GUI 并截屏验收")
+    ui_sub = ui_p.add_subparsers(dest="ui_action", required=True)
+
+    ui_state = ui_sub.add_parser("state", help="读取当前 GUI 语义状态快照与可用动作")
+    ui_state.add_argument("--json", action="store_true", help="输出 JSON")
+    ui_state.add_argument("--timeout", type=float, default=15.0, help="超时秒数")
+    ui_state.set_defaults(func=cmds["cmd_ui_state"])
+
+    ui_goto = ui_sub.add_parser("goto", help="切换 GUI 到指定视图（可选 tab / cue）")
+    ui_goto.add_argument("view", help="目标视图 ID（如 review / glossary / prompts / lexicon）")
+    ui_goto.add_argument("--tab", default="", help="可选子标签（如 cue / qa / chapters）")
+    ui_goto.add_argument("--cue", type=int, default=None, help="可选选中条号（0-based）")
+    ui_goto.add_argument("--json", action="store_true", help="输出 JSON")
+    ui_goto.add_argument("--timeout", type=float, default=15.0, help="超时秒数")
+    ui_goto.set_defaults(func=cmds["cmd_ui_goto"])
+
+    ui_act = ui_sub.add_parser("act", help="执行语义 UI 动作")
+    ui_act.add_argument("action", help="动作名（如 review.toggle_glossary / sidebar.toggle）")
+    ui_act.add_argument("--params", default="", help="JSON 对象参数（如 '{\"index\": 2}'）")
+    ui_act.add_argument("--json", action="store_true", help="输出 JSON")
+    ui_act.add_argument("--timeout", type=float, default=15.0, help="超时秒数")
+    ui_act.set_defaults(func=cmds["cmd_ui_act"])
+
+    ui_shot = ui_sub.add_parser("screenshot", help="抓取当前 GUI 原生渲染画面并保存为 PNG")
+    ui_shot.add_argument("--out", default="", help="输出 PNG 路径（默认 /tmp/kikusub-ui-<ts>.png）")
+    ui_shot.add_argument("--allow-sensitive", action="store_true", help="显式允许敏感模式截屏")
+    ui_shot.add_argument("--json", action="store_true", help="输出 JSON")
+    ui_shot.add_argument("--timeout", type=float, default=15.0, help="超时秒数")
+    ui_shot.set_defaults(func=cmds["cmd_ui_screenshot"])
+
+    ui_caps = ui_sub.add_parser("capabilities", help="列出全软件 UI 视图、动作与 CLI 能力清单")
+    ui_caps.add_argument("--json", action="store_true", help="输出 JSON")
+    ui_caps.set_defaults(func=cmds["cmd_ui_capabilities"])
+
     return parser
 
 

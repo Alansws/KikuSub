@@ -13,7 +13,9 @@
   import { openAiPolish } from '../lib/aiTab.svelte';
   import { sidebarPrefs } from '../lib/sidebarPrefs.svelte';
   import { dual } from '../lib/dualReview.svelte';
+  import { glossary } from '../lib/glossary.svelte';
   import { lexicon } from '../lib/lexicon.svelte';
+  import { prompts } from '../lib/promptStore.svelte';
   import { styleMemory } from '../lib/styleMemory.svelte';
   import { NAV_GROUPS, UTILITY_ITEMS } from '../lib/viewMeta';
   import { FIXED_SHORTCUTS, comboOf, formatCombo } from '../lib/shortcuts.svelte';
@@ -59,7 +61,9 @@
     if (view === 'review' && app.cues.length) return String(app.cues.length);
     if (view === 'dual' && dual.exists) return String(dual.stats?.badge ?? 0);
     if (view === 'lexicon' && lexicon.cards.length) return String(lexicon.cards.length);
+    if (view === 'glossary' && glossary.entries.length) return String(glossary.entries.length);
     if (view === 'style' && styleMemory.examples.length) return String(styleMemory.examples.length);
+    if (view === 'prompts' && prompts.items.length) return String(prompts.items.length);
     return '';
   }
 
@@ -164,7 +168,18 @@
         <span class="sb-text">{item.label}</span>
         <span class="sb-meta">
           {#if countOf(item.view)}
-            <span class="sb-count" title="词库里的词条数">{countOf(item.view)}</span>
+            <span
+              class="sb-count"
+              title={item.view === 'style'
+                ? '风格校准库里的样本数'
+                : item.view === 'glossary'
+                  ? '当前工程专名词条数'
+                  : item.view === 'prompts'
+                    ? '提示词模板数'
+                    : '词库里的词条数'}
+            >
+              {countOf(item.view)}
+            </span>
           {/if}
           {#if keyOf(item.view)}
             <kbd class="sb-key" aria-hidden="true">{keyOf(item.view)}</kbd>

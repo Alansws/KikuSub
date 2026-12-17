@@ -31,6 +31,7 @@
   } from '../lib/store.svelte';
   import { loadChapters } from '../lib/chapters.svelte';
   import { lexicon, redoLexicon, undoLexicon } from '../lib/lexicon.svelte';
+  import { redoStyleMemory, styleMemory, undoStyleMemory } from '../lib/styleMemory.svelte';
   import { formatBytes, formatDuration } from '../lib/time';
   import { mediaSpecLine } from '../lib/mediaSpec';
   import { stageOf } from '../lib/viewMeta';
@@ -120,25 +121,32 @@
   );
 
   // 统一历史：字幕 / 译文 / 质检 / 导出设置 / AI 草稿共用一个 cursor。
-  // 个人词库有自己独立的 50 步撤销栈（与 App.svelte ⌘Z 口径一致）：在词库页时
-  // 全局顶栏的撤销 / 重做直连词库栈，不再依赖词库页头重复渲染第二对按钮。
+  // 个人词库与风格校准库各自维护独立的 50 步撤销栈（与 App.svelte ⌘Z 口径一致）：
+  // 在对应页面时，全局顶栏的撤销 / 重做直连各自独立栈。
   const inLexicon = $derived(app.view === 'lexicon');
+  const inStyle = $derived(app.view === 'style');
   const undoInfo = $derived(
     inLexicon
       ? { label: lexicon.canUndo ? lexicon.undoLabel || '上一步' : '' }
-      : { label: app.canUndo ? app.undoLabel || '上一步' : '' },
+      : inStyle
+        ? { label: styleMemory.history.can_undo ? styleMemory.history.undo_label || '上一步' : '' }
+        : { label: app.canUndo ? app.undoLabel || '上一步' : '' },
   );
   const redoInfo = $derived(
     inLexicon
       ? { label: lexicon.canRedo ? lexicon.redoLabel || '下一步' : '' }
-      : { label: app.canRedo ? app.redoLabel || '下一步' : '' },
+      : inStyle
+        ? { label: styleMemory.history.can_redo ? styleMemory.history.redo_label || '下一步' : '' }
+        : { label: app.canRedo ? app.redoLabel || '下一步' : '' },
   );
   function doUndo() {
     if (inLexicon) void undoLexicon();
+    else if (inStyle) void undoStyleMemory();
     else undo();
   }
   function doRedo() {
     if (inLexicon) void redoLexicon();
+    else if (inStyle) void redoStyleMemory();
     else redo();
   }
   const cueSteps = $derived(Math.max(0, cueHistory.cursor));
@@ -194,7 +202,7 @@
          `toggleCueHistory()` / `loadCueHistory()` 从未被调用，面板一直显示空态
          （「还没有可回溯的操作」），而服务端其实记满了 50 步。必须 `bind:open`，
          并且触发器回调要走 store 的 `toggleCueHistory()`，否则打开时不会拉取。 -->
-    {#if !inLexicon}
+    {#if !inLexicon && !inStyle}
       <PopoverControl
         bind:open={cueHistory.open}
         align="right"
@@ -245,8 +253,7 @@
                   class:current={row.item.state === 'current'}
                   class:undone={row.item.state === 'undone'}
                   onclick={() => {
-                    void jumpCueHistory(row.item.id);
-                    void loadChapters(true);
+                    void jumpCueHistory(row.item.id).then(() => loadChapters(true));
                   }}
                   title={row.item.state === 'current'
                     ? '当前状态'

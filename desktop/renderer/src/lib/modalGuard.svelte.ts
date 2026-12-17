@@ -21,6 +21,7 @@
  */
 
 import { arbitration } from './arbitration.svelte';
+import { commandPalette } from './commandPalette.svelte';
 import { fillerPanel } from './fillerClean.svelte';
 import { lexicon } from './lexicon.svelte';
 import { shortcuts } from './shortcuts.svelte';
@@ -34,6 +35,7 @@ import { styleMemory } from './styleMemory.svelte';
  */
 export function blockingModalReason(extra = false): string {
   if (extra) return '退出清理';
+  if (commandPalette.open) return '命令面板';
   if (shortcuts.open) return '键盘快捷键';
   if (styleMemory.captureOpen) return '记入风格库';
   if (styleMemory.editOpen) return '编辑风格样本';

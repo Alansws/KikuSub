@@ -68,6 +68,7 @@ import {
   resetExportPanel,
   startExport,
   cancelExport,
+  applyExportPhase,
   registerExportBridge,
 } from './exportStore.svelte';
 export {
@@ -193,11 +194,11 @@ export type View =
   | 'prompts'
   | 'export'
   | 'report'
-  | 'settings' | 'lexicon' | 'style';
+  | 'settings' | 'lexicon' | 'style' | 'glossary';
 
 export interface AppConfig {
   version: string;
-  device: string;
+  device: string; total_ram_gb?: number;
   models_dir: string;
   output_dir: string;
   export_dir: string;
@@ -816,8 +817,8 @@ export function markSidecarDown() {
   if (exporter.running) {
     exporter.error = '内核已重启，导出已中断';
     exporter.stage = '导出已中断';
+    applyExportPhase({ type: 'EXPORT_ERROR', error: exporter.error });
   }
-  exporter.running = false;
   exporter.jobId = '';
   resetExportProgress();
   play.time = 0;
@@ -1656,6 +1657,9 @@ function watchJob(initial: JobSnapshot, kind: 'transcribe' | 'proxy' | 'export')
         const prev = { percent: progress, stage, outS, speed, run, telemetry: telemetryOf(exporter) };
         const { percent, ...rest } = applyProgressEvent(prev, ev);
         Object.assign(exporter, { progress: percent, ...rest }, terminalPatch(ev, prev) ?? {});
+        if (ev.type === 'done') applyExportPhase({ type: 'EXPORT_DONE' });
+        else if (ev.type === 'error') applyExportPhase({ type: 'EXPORT_ERROR', error: ev.message || '导出失败' });
+        else if (ev.type === 'cancelled') applyExportPhase({ type: 'EXPORT_CANCELLED' });
         if (ev.type === 'done') {
           toast(
             `成片已导出：${exporter.result?.name ?? ''}${exporter.result?.srt_path ? '（含 SRT）' : ''}`,

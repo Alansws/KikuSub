@@ -80,6 +80,13 @@ testAi: (payload: { base_url: string; model: string }, key: string) =>
     headers: { 'X-AI-Key': key },
   }),
 
+listAiModels: (payload: { base_url: string; model?: string }, key: string) =>
+  req<{ models: string[]; host: string }>('/api/ai/models', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+    headers: { 'X-AI-Key': key },
+  }),
+
 createAiJob: (
   payload: {
     kind?: 'polish' | 'translate';
@@ -171,6 +178,7 @@ getReshapePrompt: (
   from = 1,
   to: number | null = null,
   templateId = '',
+  background = '',
 ) => {
   const query = new URLSearchParams({
     mode,
@@ -178,6 +186,7 @@ getReshapePrompt: (
   });
   if (to !== null) query.set('to_index', String(to));
   if (templateId) query.set('template_id', templateId);
+  if (background.trim()) query.set('background', background.trim());
   return req<ReshapePromptPayload>(`/api/ai/reshape/prompt?${query.toString()}`);
 },
 
