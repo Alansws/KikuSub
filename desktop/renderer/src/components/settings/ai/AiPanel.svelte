@@ -68,7 +68,7 @@
               }
             }}
           >
-            <option value="">选择模型…</option>
+            <option value="">选择模型</option>
             {#each aiState.models as m (m)}
               <option value={m}>{m}</option>
             {/each}

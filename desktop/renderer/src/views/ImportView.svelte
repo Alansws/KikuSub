@@ -726,7 +726,7 @@
               type="search"
               class="session-search"
               bind:value={sessionQuery}
-              placeholder="搜索文件名、路径或语种…"
+              placeholder="搜索文件名、路径或语种"
               aria-label="搜索最近打开的会话"
             />
             <SegmentedControl

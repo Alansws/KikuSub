@@ -86,7 +86,7 @@
           type="search"
           class="set-search"
           bind:value={searchQuery}
-          placeholder="搜索设置项…"
+          placeholder="搜索设置项"
           aria-label="搜索设置项"
         />
       </div>
