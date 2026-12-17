@@ -209,3 +209,28 @@ def test_builtin_reshape_and_translate_prompts_forbid_inline_newlines() -> None:
         assert "拆分成两条独立字幕" in content
         assert "每行正文建议不超过" not in content
 
+
+def test_render_template_supports_optional_background_placeholder() -> None:
+    tpl_with_bg = "翻译为{{LANG}}\n\n{{BACKGROUND}}\n\n<subtitles>\n{{SRT}}\n</subtitles>"
+    rendered_empty = prompts.render_template(tpl_with_bg, "1\n00:00:01,000 --> 00:00:02,000\nおはよう", "简体中文", background="")
+    assert "{{BACKGROUND}}" not in rendered_empty
+    assert "\n\n\n" not in rendered_empty
+
+    rendered_filled = prompts.render_template(
+        tpl_with_bg,
+        "1\n00:00:01,000 --> 00:00:02,000\nおはよう",
+        "简体中文",
+        background="校园师生纯爱、雨季东京",
+    )
+    assert "校园师生纯爱、雨季东京" in rendered_filled
+
+    tpl_without_bg = "翻译为{{LANG}}"
+    rendered_injected = prompts.render_template(
+        tpl_without_bg,
+        "1\n00:00:01,000 --> 00:00:02,000\nおはよう",
+        "简体中文",
+        background="雨季东京",
+    )
+    assert "【作品背景】\n雨季东京" in rendered_injected
+    assert rendered_injected.index("【作品背景】") < rendered_injected.index("<subtitles>")
+
