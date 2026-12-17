@@ -55,6 +55,7 @@ export const glossary = $state<{
   loading: boolean;
   saving: boolean;
   open: boolean;
+  instantSwap: boolean;
   loadedKey: string;
   scope: 'series' | 'media';
   group: string;
@@ -79,6 +80,7 @@ export const glossary = $state<{
   loading: false,
   saving: false,
   open: false,
+  instantSwap: false,
   loadedKey: '',
   scope: 'series',
   group: '',
@@ -98,6 +100,19 @@ export const glossary = $state<{
 });
 
 let inspectorStashedByGlossary = false;
+let instantSwapRaf = 0;
+
+export function triggerGlossaryInstantSwap(): void {
+  glossary.instantSwap = true;
+  if (typeof requestAnimationFrame === 'undefined') return;
+  if (instantSwapRaf) cancelAnimationFrame(instantSwapRaf);
+  instantSwapRaf = requestAnimationFrame(() => {
+    instantSwapRaf = requestAnimationFrame(() => {
+      glossary.instantSwap = false;
+      instantSwapRaf = 0;
+    });
+  });
+}
 
 export function clearGlossaryInspectorStash(): void {
   inspectorStashedByGlossary = false;
@@ -105,9 +120,20 @@ export function clearGlossaryInspectorStash(): void {
 
 export function stashInspectorForGlossary(): void {
   if (app.inspectorOpen) {
+    triggerGlossaryInstantSwap();
     inspectorStashedByGlossary = true;
     app.inspectorOpen = false;
   }
+}
+
+export function closeGlossaryOnViewChange(): void {
+  if (instantSwapRaf && typeof cancelAnimationFrame !== 'undefined') {
+    cancelAnimationFrame(instantSwapRaf);
+    instantSwapRaf = 0;
+  }
+  glossary.instantSwap = false;
+  glossary.open = false;
+  inspectorStashedByGlossary = false;
 }
 
 /**
@@ -118,7 +144,6 @@ export function stashInspectorForGlossary(): void {
  */
 export function openGlossary(tab: GlossaryTab = 'entities'): void {
   glossary.tab = tab;
-  glossary.open = true;
   // 只在核对台做这件事：抽屉开在别的页面时，检查器本来就不在布局里。
   const viewport = typeof window === 'undefined' ? 0 : window.innerWidth;
   if (
@@ -128,13 +153,15 @@ export function openGlossary(tab: GlossaryTab = 'entities'): void {
   ) {
     stashInspectorForGlossary();
   }
+  glossary.open = true;
 }
 
 export function closeGlossary(): void {
-  glossary.open = false;
   if (inspectorStashedByGlossary && app.view === 'review') {
+    triggerGlossaryInstantSwap();
     app.inspectorOpen = true;
   }
+  glossary.open = false;
   inspectorStashedByGlossary = false;
 }
 

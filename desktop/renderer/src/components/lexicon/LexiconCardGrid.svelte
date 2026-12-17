@@ -9,6 +9,7 @@
   import { tick } from 'svelte';
   import Icon from '../Icon.svelte';
   import { CheckBox, IconButton, VirtualList } from '../ui';
+  import { sidebarPrefs } from '../../lib/sidebarPrefs.svelte';
   import {
     captureDerivedFrom,
     familyIndex,
@@ -112,12 +113,41 @@
     return names.size;
   }
 
-  let gridWidth = $state(0);
-  const cols = $derived(Math.max(1, Math.floor((gridWidth + 8) / (224 + 8))));
+  let rawGridWidth = $state(0);
+  function calcCols(width: number): number {
+    return Math.max(1, Math.floor((width + 8) / (224 + 8)));
+  }
+  let settledCols = $state(1);
+  let committedCols = 0;
+  let lastSidebarCollapsed = sidebarPrefs.collapsed;
+
+  $effect(() => {
+    const w = rawGridWidth;
+    const collapsed = sidebarPrefs.collapsed;
+    if (w <= 0) return;
+    if (collapsed !== lastSidebarCollapsed) {
+      // 侧边栏折叠/展开时按目标宽度立即预计算列数（220 ↔ 52 = 168px），不等 220ms 定时器。
+      const delta = collapsed ? 168 : -168;
+      lastSidebarCollapsed = collapsed;
+      const targetCols = calcCols(Math.max(224, w + delta));
+      committedCols = targetCols;
+      settledCols = targetCols;
+      return;
+    }
+    const next = calcCols(w);
+    if (committedCols === 0 || next !== committedCols) {
+      committedCols = next;
+      settledCols = next;
+    }
+  });
+
+  const useFlatGrid = $derived(cards.length <= 400);
+
   const cardRows = $derived.by(() => {
+    if (useFlatGrid) return [];
     const out: LexiconCard[][] = [];
-    for (let i = 0; i < cards.length; i += cols) {
-      out.push(cards.slice(i, i + cols));
+    for (let i = 0; i < cards.length; i += settledCols) {
+      out.push(cards.slice(i, i + settledCols));
     }
     return out;
   });
@@ -128,20 +158,8 @@
   }
 </script>
 
-<div class="grid-host" bind:clientWidth={gridWidth}>
-  <VirtualList
-    class="grid-scroll"
-    items={cardRows}
-    estimateSize={() => 126}
-    gap={8}
-    paddingBottom={16}
-    getKey={(row) => row.map((c) => c.id).join(',')}
-    resetKey={`${lexicon.filter}:${lexicon.query}:${lexicon.tag}:${lexicon.sort}`}
-  >
-    {#snippet children(rowCards)}
-      <div class="grid-row" style:grid-template-columns="repeat({cols}, minmax(0, 1fr))">
-        {#each rowCards as card (card.id)}
-    <article
+{#snippet cardTile(card: LexiconCard)}
+  <article
       class="card"
       class:is-masked={mask !== 'off'}
       class:selected={lexicon.selectedIds.includes(card.id)}
@@ -330,10 +348,37 @@
         </span>
       </div>
     </article>
+{/snippet}
+
+<div class="grid-host" bind:clientWidth={rawGridWidth}>
+  {#if useFlatGrid}
+    <div class="grid-scroll flat-scroll">
+      <div class="flat-grid">
+        {#each cards as card (card.id)}
+          {@render cardTile(card)}
         {/each}
       </div>
-    {/snippet}
-  </VirtualList>
+    </div>
+  {:else}
+    <VirtualList
+      class="grid-scroll"
+      items={cardRows}
+      estimateSize={() => 126}
+      gap={8}
+      paddingBottom={16}
+      measure={false}
+      getKey={(_row, idx) => idx}
+      resetKey={`${lexicon.filter}:${lexicon.query}:${lexicon.tag}:${lexicon.sort}`}
+    >
+      {#snippet children(rowCards)}
+        <div class="grid-row" style:grid-template-columns="repeat({settledCols}, minmax(0, 1fr))">
+          {#each rowCards as card (card.id)}
+            {@render cardTile(card)}
+          {/each}
+        </div>
+      {/snippet}
+    </VirtualList>
+  {/if}
 </div>
 
 <style>
@@ -342,11 +387,28 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
+    contain: layout style;
   }
   .grid-row {
     display: grid;
     gap: var(--sp-2);
     align-items: stretch;
+  }
+  .flat-scroll {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    padding-bottom: var(--sp-4);
+  }
+  .flat-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(224px, 1fr));
+    gap: var(--sp-2);
+    align-items: stretch;
+  }
+  .flat-grid .card {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 126px;
   }
   /* 4E：卡片压高提密（约 115px），Hover 操作条浮在右上不占正文宽度。 */
   .card {

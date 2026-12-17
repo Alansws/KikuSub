@@ -115,14 +115,14 @@
   import { toggleSnap } from './lib/snapPrefs.svelte';
   import { toggleSidebar, sidebarPrefs } from './lib/sidebarPrefs.svelte';
   import { loadLexicon } from './lib/lexicon.svelte';
-  import { loadGlossary } from './lib/glossary.svelte';
-  import { loadPrompts } from './lib/promptStore.svelte';
-  import { loadStyleMemory } from './lib/styleMemory.svelte';
   import {
     clearGlossaryInspectorStash,
+    closeGlossaryOnViewChange,
     glossary,
+    loadGlossary,
     shouldCollapseInspectorForGlossary,
     stashInspectorForGlossary,
+    triggerGlossaryInstantSwap,
   } from './lib/glossary.svelte';
   import {
     alignSelectedCueEnd,
@@ -151,8 +151,11 @@
    * 变成响应式反而会把 class 补到已有元素上，等于又播了一次。
    */
   let viewsAnimate = $state(false);
+  import { loadPrompts } from './lib/promptStore.svelte';
+  import { loadStyleMemory } from './lib/styleMemory.svelte';
   /** 核心页 Keep-Alive：访问过的视图不销毁，切页只换显示，视频/波形/滚动现场都留在原处。 */
   let visitedViews = $state<Set<View>>(new Set([app.view]));
+  let prevAppView: View = app.view;
 
   $effect(() => {
     const view = app.view;
@@ -160,6 +163,10 @@
     // 依赖，于是每加一个视图就再跑一轮（`effect_update_depth_exceeded` 的经典形态）。
     untrack(() => {
       if (!visitedViews.has(view)) visitedViews = new Set([...visitedViews, view]);
+      if (view !== prevAppView) {
+        closeGlossaryOnViewChange();
+        prevAppView = view;
+      }
     });
     // 离开核对台就暂停。必须用**幂等**的 api_pause()：这里原来调的是 api_play()
     // （toggle），而 play.playing 在「播到出点自动停」之后会停在 true，于是这一行
@@ -387,19 +394,6 @@
     return () => window.removeEventListener('resize', onResize);
   });
 
-  let inspectorInstantSwap = $state(false);
-  let instantSwapRaf = 0;
-  function triggerInstantSwap() {
-    inspectorInstantSwap = true;
-    if (instantSwapRaf) cancelAnimationFrame(instantSwapRaf);
-    instantSwapRaf = requestAnimationFrame(() => {
-      instantSwapRaf = requestAnimationFrame(() => {
-        inspectorInstantSwap = false;
-        instantSwapRaf = 0;
-      });
-    });
-  }
-
   let prevGlossaryOpen = false;
   let prevInspectorOpen = false;
   $effect(() => {
@@ -411,7 +405,7 @@
 
     untrack(() => {
       if (inReview && gOpen && iOpen && shouldCollapseInspectorForGlossary(vw, collapsed)) {
-        triggerInstantSwap();
+        triggerGlossaryInstantSwap();
         if (!prevGlossaryOpen) {
           stashInspectorForGlossary();
         } else if (!prevInspectorOpen) {
@@ -421,7 +415,7 @@
           stashInspectorForGlossary();
         }
       } else if (inReview && prevGlossaryOpen && !gOpen && !prevInspectorOpen && iOpen) {
-        triggerInstantSwap();
+        triggerGlossaryInstantSwap();
       }
       prevGlossaryOpen = glossary.open;
       prevInspectorOpen = app.inspectorOpen;
@@ -1103,7 +1097,7 @@
               onclick={() => (app.inspectorOpen = false)}
             ></button>
           {/if}
-          <Inspector instant={inspectorInstantSwap} />
+          <Inspector instant={glossary.instantSwap} />
         {/if}
 
         <!--
@@ -1111,8 +1105,11 @@
           里的一列（不是 position: fixed 的浮层）。这样主舞台会让出宽度给它，
           **画面与字幕表永远不被遮挡**——v1 的 ModalSheet 居中弹窗正是死在这一点上。
           原来 Polish / Translate / Reshape 三个视图各挂一份，打开会出现三份。
+          仅在工作台类视图挂载，切到资产页/设置页绝不粘滞。
         -->
-        <GlossaryDrawer animateEnter={!inspectorInstantSwap} />
+        {#if app.view === 'review' || app.view === 'dual' || app.view === 'polish' || app.view === 'reshape' || app.view === 'translate'}
+          <GlossaryDrawer animateEnter={!glossary.instantSwap} />
+        {/if}
 
         {#if qa.floating}
           <QaPanel mode="floating" />
