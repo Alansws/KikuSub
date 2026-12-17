@@ -5,7 +5,9 @@ import {
   addDraftExample,
   draftToCard,
   emptyDraft,
+  resolveEncounterMeaning,
   syncActiveExample,
+  syncDuplicateMeaning,
   toggleCueExample,
 } from '../renderer/src/lib/lexiconDraft.ts';
 
@@ -78,4 +80,34 @@ test('P1-4: cue 模式下取消勾选参考例句后 draftToCard() 无例句输�
   toggleCueExample(draft, false);
   const card = draftToCard(draft);
   assert.deepEqual(card.examples ?? [], []);
+});
+
+test('Phase1: syncDuplicateMeaning 空框命中已有词时自动预填旧释义并更新 seeded', () => {
+  const res = syncDuplicateMeaning('', '', '吃饭');
+  assert.deepEqual(res, { meaning: '吃饭', seeded: '吃饭' });
+});
+
+test('Phase1: syncDuplicateMeaning 从已有词 A 切到未收录新词 B（未手改）时自动清空防串义', () => {
+  const res = syncDuplicateMeaning('吃饭', '吃饭', '');
+  assert.deepEqual(res, { meaning: '', seeded: '' });
+});
+
+test('Phase1: syncDuplicateMeaning 用户手改过释义后切词保留手写内容', () => {
+  const res = syncDuplicateMeaning('吃饭；干饭', '吃饭', '喝水');
+  assert.deepEqual(res, { meaning: '吃饭；干饭', seeded: '吃饭' });
+});
+
+test('Phase1: resolveEncounterMeaning 未改动或清空时返回 keep 且不带 meaning', () => {
+  const same = resolveEncounterMeaning('  吃饭  ', '吃饭');
+  assert.deepEqual(same, { meaning_mode: 'keep' });
+  assert.equal('meaning' in same, false);
+
+  const cleared = resolveEncounterMeaning('   ', '吃饭');
+  assert.deepEqual(cleared, { meaning_mode: 'keep' });
+  assert.equal('meaning' in cleared, false);
+});
+
+test('Phase1: resolveEncounterMeaning 修改或追加义项时返回 replace 与新释义', () => {
+  const updated = resolveEncounterMeaning('吃饭；干饭', '吃饭');
+  assert.deepEqual(updated, { meaning: '吃饭；干饭', meaning_mode: 'replace' });
 });

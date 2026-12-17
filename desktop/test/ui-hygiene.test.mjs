@@ -390,6 +390,29 @@ test('ReviewHeader 监看来源按钮（打开面板）禁止带 chevron-down �
   assert.ok(!btn[0].includes('chevron-down'), '监看来源按钮点击打开独立面板，禁止带 chevron-down');
 });
 
+test('滚动容器禁止挂 CSS mask-image（防止 macOS vibrancy 合成层闪白，必须为 0）', () => {
+  const offenders = [];
+  for (const file of FILES) {
+    const { css, offset } = cssOf(file.raw);
+    if (!css) continue;
+    // 保留换行符去掉注释，保证行号精准且不被注释误报。
+    const clean = css.replace(/\/\*[\s\S]*?\*\//g, (m) => m.replace(/[^\n]/g, ' '));
+    for (const block of clean.matchAll(/\{([^{}]*)\}/g)) {
+      const body = block[1];
+      if (/overflow(?:-[xy])?\s*:\s*(?:auto|scroll)/.test(body) && /(?:^|[;\s])(?:-webkit-)?mask-image\s*:/.test(body)) {
+        const line = file.raw.slice(0, offset + block.index).split('\n').length;
+        offenders.push(`${file.rel}:${line}`);
+      }
+    }
+  }
+  assert.deepEqual(
+    offenders,
+    [],
+    '滚动容器（overflow: auto/scroll）禁止同块使用 mask-image（请改用外层静态渐变伪元素）：\n' +
+      offenders.join('\n'),
+  );
+});
+
 // ---------------------------------------------------------------- 基线维护
 
 /**
