@@ -262,6 +262,35 @@ def store_path(
     )
 
 
+def global_store_path(output_dir: str | Path) -> Path:
+    """唯一全局总库路径：固定落盘于 ``{output_dir}/glossary/global.glossary.json``。"""
+    return Path(output_dir) / "glossary" / "global.glossary.json"
+
+
+STARTER_GLOBAL_ENTITIES: tuple[dict, ...] = (
+    {"id": "ent_global_takahashi", "kind": "person", "canonical": "高橋", "reading": "たかはし", "target": "高桥", "aliases": [], "note": "常见日语姓氏", "asr_hint": True},
+    {"id": "ent_global_sato", "kind": "person", "canonical": "佐藤", "reading": "さとう", "target": "佐藤", "aliases": [], "note": "常见日语姓氏", "asr_hint": True},
+    {"id": "ent_global_suzuki", "kind": "person", "canonical": "鈴木", "reading": "すずき", "target": "铃木", "aliases": [], "note": "常见日语姓氏", "asr_hint": True},
+    {"id": "ent_global_tanaka", "kind": "person", "canonical": "田中", "reading": "たなか", "target": "田中", "aliases": [], "note": "常见日语姓氏", "asr_hint": True},
+    {"id": "ent_global_watanabe", "kind": "person", "canonical": "渡辺", "reading": "わたなべ", "target": "渡边", "aliases": [], "note": "常见日语姓氏", "asr_hint": True},
+    {"id": "ent_global_ito", "kind": "person", "canonical": "伊藤", "reading": "いとう", "target": "伊藤", "aliases": [], "note": "常见日语姓氏", "asr_hint": True},
+    {"id": "ent_global_yamamoto", "kind": "person", "canonical": "山本", "reading": "やまもと", "target": "山本", "aliases": [], "note": "常见日语姓氏", "asr_hint": True},
+    {"id": "ent_global_nakamura", "kind": "person", "canonical": "中村", "reading": "なかむら", "target": "中村", "aliases": [], "note": "常见日语姓氏", "asr_hint": True},
+    {"id": "ent_global_kobayashi", "kind": "person", "canonical": "小林", "reading": "こばやし", "target": "小林", "aliases": [], "note": "常见日语姓氏", "asr_hint": True},
+    {"id": "ent_global_kato", "kind": "person", "canonical": "加藤", "reading": "かとう", "target": "加藤", "aliases": [], "note": "常见日语姓氏", "asr_hint": True},
+    {"id": "ent_global_yoshida", "kind": "person", "canonical": "吉田", "reading": "よしだ", "target": "吉田", "aliases": [], "note": "常见日语姓氏", "asr_hint": True},
+    {"id": "ent_global_yamada", "kind": "person", "canonical": "山田", "reading": "やまだ", "target": "山田", "aliases": [], "note": "常见日语姓氏", "asr_hint": True},
+    {"id": "ent_global_sasaki", "kind": "person", "canonical": "佐々木", "reading": "ささき", "target": "佐佐木", "aliases": [], "note": "常见日语姓氏", "asr_hint": True},
+    {"id": "ent_global_yamaguchi", "kind": "person", "canonical": "山口", "reading": "やまぐち", "target": "山口", "aliases": [], "note": "常见日语姓氏", "asr_hint": True},
+    {"id": "ent_global_matsumoto", "kind": "person", "canonical": "松本", "reading": "まつもと", "target": "松本", "aliases": [], "note": "常见日语姓氏", "asr_hint": True},
+    {"id": "ent_global_inoue", "kind": "person", "canonical": "井上", "reading": "いのうえ", "target": "井上", "aliases": [], "note": "常见日语姓氏", "asr_hint": True},
+    {"id": "ent_global_kimura", "kind": "person", "canonical": "木村", "reading": "きむら", "target": "木村", "aliases": [], "note": "常见日语姓氏", "asr_hint": True},
+    {"id": "ent_global_hayashi", "kind": "person", "canonical": "林", "reading": "はやし", "target": "林", "aliases": [], "note": "常见日语姓氏", "asr_hint": True},
+    {"id": "ent_global_shimizu", "kind": "person", "canonical": "清水", "reading": "しみず", "target": "清水", "aliases": [], "note": "常见日语姓氏", "asr_hint": True},
+    {"id": "ent_global_yamazaki", "kind": "person", "canonical": "山崎", "reading": "やまざき", "target": "山崎", "aliases": [], "note": "常见日语姓氏", "asr_hint": True},
+)
+
+
 # --------------------------------------------------------------------------- 归一化 / 迁移
 
 
@@ -474,6 +503,125 @@ def save_entities(
     }
     write_text_atomic(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     return path
+
+
+def load_global_glossary(
+    output_dir: str | Path,
+    *,
+    seed_if_missing: bool = False,
+) -> list[dict]:
+    """读取唯一全局总库；不存在时按 ``seed_if_missing`` 决定返回空表或写入内置种子。"""
+    path = global_store_path(output_dir)
+    data = _read_payload(path)
+    if data and isinstance(data.get("entities"), list):
+        return [entity.to_dict() for entity in normalize_entities(data["entities"])]
+    if seed_if_missing:
+        return save_global_glossary(output_dir, STARTER_GLOBAL_ENTITIES)
+    return []
+
+
+def save_global_glossary(
+    output_dir: str | Path,
+    entities: Iterable[dict | GlossaryEntity],
+) -> list[dict]:
+    """原子落盘全局总库；空列表也写回可读 JSON 以便显式清空。"""
+    path = global_store_path(output_dir)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    normalized = normalize_entities(entities)
+    serialized = [entity.to_dict() for entity in normalized]
+    payload = {
+        "version": GLOSSARY_VERSION,
+        "scope": "global",
+        "entities": serialized,
+    }
+    write_text_atomic(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    return serialized
+
+
+def promote_to_global(
+    output_dir: str | Path,
+    entities: Iterable[dict | GlossaryEntity],
+) -> dict:
+    """将当前工程词条单向沉淀到全局总库，按 ``canonical`` 去重并合并别名与非空字段。"""
+    current = [GlossaryEntity.from_mapping(item) for item in load_global_glossary(output_dir)]
+    by_canonical = {entity.canonical.strip(): entity for entity in current if entity.canonical.strip()}
+    added = 0
+    updated = 0
+
+    for raw in entities or ():
+        incoming = GlossaryEntity.from_mapping(raw)
+        key = incoming.canonical.strip()
+        if not key:
+            continue
+        existing = by_canonical.get(key)
+        if existing is None:
+            current.append(incoming)
+            by_canonical[key] = incoming
+            added += 1
+            continue
+
+        changed = False
+        merged_aliases = list(dict.fromkeys([*existing.aliases, *incoming.aliases]))[:MAX_ALIASES]
+        if merged_aliases != existing.aliases:
+            existing.aliases = merged_aliases
+            changed = True
+        if not existing.target and incoming.target:
+            existing.target = incoming.target
+            changed = True
+        if not existing.reading and incoming.reading:
+            existing.reading = incoming.reading
+            changed = True
+        if not existing.note and incoming.note:
+            existing.note = incoming.note
+            changed = True
+        if changed:
+            updated += 1
+
+    saved = save_global_glossary(output_dir, current)
+    return {
+        "added": added,
+        "updated": updated,
+        "total": len(saved),
+        "entities": saved,
+    }
+
+
+def match_global_entities(
+    cues: Iterable[dict],
+    global_entities: Iterable[dict | GlossaryEntity],
+    *,
+    existing_canonicals: set[str] | None = None,
+) -> list[dict]:
+    """纯本地 0-token 扫描当前字幕，匹配全局总库中尚未引入本工程的熟人名/术语。"""
+    skip = {str(item or "").strip() for item in (existing_canonicals or set()) if str(item or "").strip()}
+    cue_texts = [str((cue or {}).get("text") or "") for cue in (cues or ())]
+    matches: list[dict] = []
+
+    for raw in global_entities or ():
+        entity = GlossaryEntity.from_mapping(raw)
+        if not entity.canonical or entity.canonical in skip:
+            continue
+        needles = [term for term in [entity.canonical, *entity.aliases] if len(term) >= 2]
+        if not needles:
+            continue
+        hit_count = 0
+        samples: list[str] = []
+        for text in cue_texts:
+            if any(needle in text for needle in needles):
+                hit_count += 1
+                if len(samples) < 3 and text not in samples:
+                    samples.append(text)
+        if hit_count > 0:
+            matches.append(
+                {
+                    "entity": entity.to_dict(),
+                    "hit_count": hit_count,
+                    "samples": samples,
+                }
+            )
+
+    matches.sort(key=lambda item: (-int(item["hit_count"]), str(item["entity"]["canonical"])))
+    return matches
 
 
 # --------------------------------------------------------------------------- v1 兼容入口
