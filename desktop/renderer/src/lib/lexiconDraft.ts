@@ -162,3 +162,29 @@ export function draftToCard(
   }
   return card;
 }
+
+/** 重复词命中时同步预填旧释义，切到新词且未手改时自动清空防止串义。 */
+export function syncDuplicateMeaning(
+  draftMeaning: string,
+  seededMeaning: string,
+  nextExistingMeaning: string,
+): { meaning: string; seeded: string } {
+  const canOverwrite = !draftMeaning.trim() || draftMeaning === seededMeaning;
+  if (!canOverwrite) {
+    return { meaning: draftMeaning, seeded: seededMeaning };
+  }
+  return { meaning: nextExistingMeaning, seeded: nextExistingMeaning };
+}
+
+/** 根据最终输入与旧释义的差异，自动推导后端兼容的 `meaning_mode`。 */
+export function resolveEncounterMeaning(
+  draftMeaning: string,
+  existingMeaning: string,
+): { meaning?: string; meaning_mode: LexiconMeaningMode } {
+  const next = draftMeaning.trim();
+  const prev = existingMeaning.trim();
+  if (!next || next === prev) {
+    return { meaning_mode: 'keep' };
+  }
+  return { meaning: next, meaning_mode: 'replace' };
+}

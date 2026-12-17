@@ -21,6 +21,7 @@
     localRomaji,
     fetchRomaji,
     openLexiconEdit,
+    openLexiconTagManager,
     addQuickEntry,
     searchLexiconCards,
     setLexiconFilter,
@@ -383,9 +384,14 @@
               </SelectControl>
             </div>
           {/if}
-          {#if filterActiveCount > 0}
+          {#if filterActiveCount > 0 || tagOptions.length > 0}
             <div class="fp-foot">
-              <MacButton variant="link" size="sm" onclick={resetFilters}>重置筛选</MacButton>
+              {#if tagOptions.length > 0}
+                <MacButton variant="link" size="sm" onclick={openLexiconTagManager}>管理标签</MacButton>
+              {/if}
+              {#if filterActiveCount > 0}
+                <MacButton variant="link" size="sm" onclick={resetFilters}>重置筛选</MacButton>
+              {/if}
             </div>
           {/if}
         </div>

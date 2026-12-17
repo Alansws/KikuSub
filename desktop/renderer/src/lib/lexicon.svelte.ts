@@ -58,6 +58,7 @@ import {
   addDraftExample as addDraftExampleToDraft,
   draftToCard as draftToCardPure,
   emptyDraft,
+  resolveEncounterMeaning,
   syncActiveExample as syncActiveExampleOnDraft,
   toggleCueExample as toggleCueExampleOnDraft,
   type CueExampleMeta,
@@ -143,6 +144,8 @@ interface LexiconState {
   /** P1：多选模式与选中 id。 */
   selecting: boolean;
   selectedIds: string[];
+  /** 全局标签管理弹窗开关（核对台收录弹窗与词库页共用）。 */
+  tagManagerOpen: boolean;
   /** P1：右侧详情抽屉当前卡片 id。 */
   drawerId: string;
   /** P4：体检原声统计。 */
@@ -190,6 +193,7 @@ export const lexicon = $state<LexiconState>({
   redoLabel: '',
   selecting: false,
   selectedIds: [],
+  tagManagerOpen: false,
   drawerId: '',
   audioStats: null,
 });
@@ -314,6 +318,7 @@ export const WHOLE_CUE_TERM_LIMIT = 8;
 
 /** 打开收录面板：预填当前句与「最近一次选区」。 */
 export function openLexiconCapture(opts: { term?: string; index?: number; parentId?: string } = {}) {
+  lexicon.lookupOpen = false;
   // 从核对台直接打开收录弹窗时，词库可能还没拉过：补一次，母卡选择器才有候选。
   if (!lexicon.loaded) void loadLexicon();
   const index = opts.index ?? play.selected;
@@ -356,6 +361,7 @@ export function openLexiconCapture(opts: { term?: string; index?: number; parent
 
 /** 「+ 新建词条」：不绑字幕，只有词条必填。 */
 export function openLexiconNew() {
+  lexicon.lookupOpen = false;
   lexicon.draft = emptyDraft();
   lexicon.mode = 'new';
   lexicon.editing = null;
@@ -378,6 +384,7 @@ export async function primeRomaji(): Promise<void> {
 /** 从一张已有卡打开编辑弹窗（大页面 / 速查浮层共用）。 */
 export function openLexiconEdit(card: LexiconCard | null | undefined) {
   if (!card?.id) return;
+  lexicon.lookupOpen = false;
   const first = card.examples?.[0];
   lexicon.draft = {
     ...emptyDraft(),
@@ -655,7 +662,17 @@ export async function saveLexiconDraft(keepOpen = false): Promise<LexiconCard | 
     wasEdit ? (editing?.id ?? '') : '',
   );
   if (lexicon.mode === 'cue' && lexicon.duplicate?.kind === 'exact') {
-    card.meaning_mode = lexicon.draft.meaningMode;
+    const existing = lexicon.cards.find((item) => item.id === lexicon.duplicate?.id);
+    const existingMeaning = String(existing?.meaning ?? '').trim();
+    if (existingMeaning) {
+      const resolved = resolveEncounterMeaning(lexicon.draft.meaning, existingMeaning);
+      card.meaning_mode = resolved.meaning_mode;
+      if (resolved.meaning !== undefined) card.meaning = resolved.meaning;
+      else delete card.meaning;
+    } else {
+      // 旧卡原本没有释义：用户这次新填了就直接写入
+      card.meaning_mode = 'replace';
+    }
   }
   if (!card.term) {
     toast('先填一个词条再保存', 'warn');
@@ -1110,16 +1127,23 @@ export async function renameLexiconTag(oldTag: string, newTag: string): Promise<
     await loadLexicon(true);
     if (lexicon.tag === from) lexicon.tag = to;
     const n = Number(data.count ?? 0);
-    toast(
-      n
-        ? `已把标签「${from}」重命名为「${to}」（影响 ${n} 张，⌘Z 可撤回）`
-        : `没有词条使用标签「${from}」`,
-    );
+    if (n > 0) {
+      toast(`已把标签「${from}」重命名为「${to}」（影响 ${n} 张）`, 'info', {
+        label: '撤回',
+        run: () => void undoLexicon(),
+      });
+    } else {
+      toast(`没有词条使用标签「${from}」`);
+    }
     return true;
   } catch (err) {
     toast((err as Error).message, 'error');
     return false;
   }
+}
+
+export function openLexiconTagManager(): void {
+  lexicon.tagManagerOpen = true;
 }
 
 /** 全局删除标签（从所有卡上移除）。 */
@@ -1131,7 +1155,10 @@ export async function deleteLexiconTag(tag: string): Promise<boolean> {
     applyLexiconHistory(data.history);
     await loadLexicon(true);
     if (lexicon.tag === value) lexicon.tag = '';
-    toast(`已删除标签「${value}」（影响 ${Number(data.count ?? 0)} 张，⌘Z 可撤回）`);
+    toast(`已删除标签「${value}」（影响 ${Number(data.count ?? 0)} 张）`, 'info', {
+      label: '撤回',
+      run: () => void undoLexicon(),
+    });
     return true;
   } catch (err) {
     toast((err as Error).message, 'error');
@@ -1633,6 +1660,7 @@ export async function backfillRomaji(): Promise<void> {
 /* ---------------------------------------------------------------- 导入 / 导出 / 复制 */
 
 export function openLexiconImport(): void {
+  lexicon.lookupOpen = false;
   lexicon.importOpen = true;
 }
 
@@ -1739,6 +1767,7 @@ export async function searchLexicon(query: string): Promise<void> {
 }
 
 export function openLexiconLookup() {
+  if (lexicon.captureOpen || lexicon.importOpen) return;
   lexicon.lookupOpen = true;
   if (!lexicon.loaded) void loadLexicon();
   if (!lexicon.lookupQuery && !lexicon.lookupItems.length) void searchLexicon('');

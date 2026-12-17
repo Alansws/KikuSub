@@ -36,6 +36,8 @@ export interface CoveragePlanInput {
   editing: boolean;
   /** `syncCuesIfChanged()` 的结论（`cuesAdvanced` 为 false 时忽略）。 */
   cuesOutcome: CueSyncOutcome;
+  /** `syncTranslationsIfChanged()` 的结论（未传时兼容旧调用，退回 `editing` 判断）。 */
+  translationsOutcome?: CueSyncOutcome;
 }
 
 /**
@@ -47,16 +49,25 @@ export interface CoveragePlanInput {
  * 只有内容真的来自外部（`deferred`）才该把 chapters 一起推迟。
  */
 export function coverageSyncPlan(input: CoveragePlanInput): CoveragePlan {
-  const { cuesAdvanced, translationsAdvanced, qaAdvanced, chaptersAdvanced, editing, cuesOutcome } =
-    input;
+  const {
+    cuesAdvanced,
+    translationsAdvanced,
+    qaAdvanced,
+    chaptersAdvanced,
+    editing,
+    cuesOutcome,
+    translationsOutcome,
+  } = input;
   // 章节修订号推进时走的是整表 `loadChapters(true)`，覆盖率已经一并刷新，不重复请求。
   if (chaptersAdvanced) return 'skip';
   if (!cuesAdvanced && !translationsAdvanced && !qaAdvanced) return 'skip';
   // 字幕确实因外部变化被推迟（用户正在打字）：覆盖率也一起推迟，避免
   // 「章节 3 句、表格只有 1 句」这种自相矛盾的画面。
   if (cuesAdvanced && cuesOutcome === 'deferred') return 'defer';
-  // 译文在编辑态被推迟：同理（译文决定「待译 / 已译」计数）。
-  if (translationsAdvanced && editing) return 'defer';
+  // 译文在编辑态确实被推迟：同理（译文决定「待译 / 已译」计数）。
+  const trDeferred =
+    translationsOutcome !== undefined ? translationsOutcome === 'deferred' : editing;
+  if (translationsAdvanced && trDeferred) return 'defer';
   return 'refresh';
 }
 

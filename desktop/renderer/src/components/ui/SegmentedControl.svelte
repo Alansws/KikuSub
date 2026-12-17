@@ -108,6 +108,8 @@
   .ui-seg {
     display: inline-flex;
     align-items: center;
+    box-sizing: border-box;
+    overflow: hidden;
     min-width: 0;
     max-width: 100%;
     padding: 2px;
@@ -147,6 +149,11 @@
       background var(--dur-fast) var(--ease),
       color var(--dur-fast) var(--ease),
       box-shadow var(--dur-fast) var(--ease);
+  }
+  .ui-seg-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .ui-seg-sm .ui-seg-item {
     height: 24px;

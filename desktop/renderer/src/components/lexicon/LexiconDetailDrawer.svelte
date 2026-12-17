@@ -19,12 +19,14 @@
     cardTtsTag,
     openLexiconEdit,
     captureDerivedFrom,
+    openLexiconTagManager,
+    undoLexicon,
   } from '../../lib/lexicon.svelte';
   import LexiconTagPicker from './LexiconTagPicker.svelte';
   import { filmName } from '../../lib/filmName';
   import { formatNextReviewLabel } from '../../lib/lexiconReview';
   import { playExampleClip, clipActive } from '../../lib/lexiconAudio.svelte';
-  import { app, jumpToCue, setView, tts } from '../../lib/store.svelte';
+  import { app, jumpToCue, setView, toast, tts } from '../../lib/store.svelte';
   import type { LexiconCard, LexiconExample } from '../../lib/lexiconApi';
 
   let {
@@ -238,7 +240,17 @@
 
       <InsetGroup title="标签">
         <div class="drawer-tags">
-          <LexiconTagPicker selected={tags} onchange={(next) => void applyTags(next)} />
+          <LexiconTagPicker
+            selected={tags}
+            showInlineUndo={false}
+            onManageTags={openLexiconTagManager}
+            onchange={(next) => void applyTags(next)}
+            onRemove={({ tag }) =>
+              toast(`已移除标签「${tag}」`, 'info', {
+                label: '撤回',
+                run: () => void undoLexicon(),
+              })}
+          />
         </div>
       </InsetGroup>
 

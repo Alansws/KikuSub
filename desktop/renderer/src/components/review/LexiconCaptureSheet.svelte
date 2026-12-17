@@ -23,7 +23,7 @@
    */
   import { tick } from 'svelte';
   import Icon from '../Icon.svelte';
-  import { CheckBox, IconButton, MacButton, ModalSheet, SegmentedControl } from '../ui';
+  import { CheckBox, IconButton, MacButton, ModalSheet } from '../ui';
   import {
     closeLexiconCapture,
     duplicateMessage,
@@ -32,6 +32,7 @@
     onLexiconRomajiInput,
     onLexiconTermChange,
     openLexiconEdit,
+    openLexiconTagManager,
     regenerateRomaji,
     saveLexiconDraft,
     addDraftExample,
@@ -42,8 +43,8 @@
     toggleCueExample,
     setLexiconDraftParent,
     lexiconParentCandidates,
-    type LexiconMeaningMode,
   } from '../../lib/lexicon.svelte';
+  import { syncDuplicateMeaning } from '../../lib/lexiconDraft';
   import { app } from '../../lib/store.svelte';
   import { audioPref, clipActive, playExampleClip, setCaptureAudio } from '../../lib/lexiconAudio.svelte';
   import { extractBracketTags, stripBracketTags } from '../../lib/lexiconReview';
@@ -89,39 +90,25 @@
       : '',
   );
 
-  let lastExactDupId = '';
+  let seededMeaning = '';
+  let lastDupKey = '';
   $effect(() => {
-    const id = exactDupWithMeaning ? (dupCard?.id ?? '') : '';
-    if (id === lastExactDupId) return;
-    lastExactDupId = id;
-    if (id && !lexicon.draft.meaning.trim()) {
-      lexicon.draft.meaningMode = 'keep';
+    if (!lexicon.captureOpen || !isCue) {
+      seededMeaning = '';
+      lastDupKey = '';
+      return;
+    }
+    const dupId = exactDupWithMeaning ? (dupCard?.id ?? '') : '';
+    const dupMeaning = exactDupWithMeaning ? String(dupCard?.meaning ?? '').trim() : '';
+    const key = `${dupId}|${dupMeaning}`;
+    if (key === lastDupKey) return;
+    lastDupKey = key;
+    const synced = syncDuplicateMeaning(lexicon.draft.meaning, seededMeaning, dupMeaning);
+    seededMeaning = synced.seeded;
+    if (synced.meaning !== lexicon.draft.meaning) {
+      lexicon.draft.meaning = synced.meaning;
     }
   });
-
-  function onMeaningModeChange(next: string) {
-    const modeVal = (next === 'keep' || next === 'replace' ? next : 'append') as LexiconMeaningMode;
-    lexicon.draft.meaningMode = modeVal;
-    if (modeVal === 'replace' && dupCard?.meaning && !lexicon.draft.meaning.trim()) {
-      lexicon.draft.meaning = dupCard.meaning;
-    } else if (modeVal === 'append' && dupCard?.meaning && lexicon.draft.meaning === dupCard.meaning) {
-      lexicon.draft.meaning = '';
-    }
-  }
-
-  function previewMergedMeaning(oldText: string, newText: string): string {
-    const seen = new Set<string>();
-    const out: string[] = [];
-    for (const chunk of [...oldText.split(/[；;\n]+/), ...newText.split(/[；;\n]+/)]) {
-      const item = chunk.trim();
-      if (!item) continue;
-      const key = item.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push(item);
-    }
-    return out.join('；');
-  }
 
   /** 打开时把焦点放到词条（长度 80 已预填时全选，直接覆盖重打）。 */
   $effect(() => {
@@ -446,7 +433,7 @@
             <IconButton
               label="重新生成罗马音"
               hint="按当前词条重算"
-              small
+              size="sm"
               class="lx-regen"
               onclick={() => void regenerateRomaji()}
             >
@@ -454,48 +441,30 @@
             </IconButton>
           </div>
         </label>
-        <div class="lx-field">
-          <div class="lx-label-row">
-            <span class="lx-label">我的中文释义（选填）</span>
-            {#if exactDupWithMeaning}
-              <SegmentedControl
-                size="sm"
-                ariaLabel="重复遇见释义策略"
-                value={lexicon.draft.meaningMode}
-                options={[
-                  { value: 'keep', label: '保留旧释义' },
-                  { value: 'append', label: '追加新义项' },
-                  { value: 'replace', label: '修改旧释义' },
-                ]}
-                onchange={onMeaningModeChange}
-              />
-            {/if}
-          </div>
-          {#if exactDupWithMeaning && lexicon.draft.meaningMode === 'keep'}
-            <input
-              class="lx-input lx-readonly"
-              data-lex-meaning
-              value={dupCard?.meaning ?? ''}
-              readonly
-              aria-label="当前保留旧释义"
-            />
-            <span class="lx-meaning-hint">保留旧释义，切换到「追加新义项」或「修改旧释义」可编辑</span>
-          {:else}
-            <input
-              class="lx-input"
-              data-lex-meaning
-              value={lexicon.draft.meaning}
-              placeholder={exactDupWithMeaning && lexicon.draft.meaningMode === 'append' ? '输入本次新增义项（选填）' : '输入中文释义（选填）'}
-              autocomplete="off"
-              oninput={(e) => (lexicon.draft.meaning = e.currentTarget.value)}
-            />
-            {#if exactDupWithMeaning && lexicon.draft.meaningMode === 'append'}
-              <span class="lx-meaning-hint">
-                保存后释义：{previewMergedMeaning(dupCard?.meaning ?? '', lexicon.draft.meaning)}
-              </span>
-            {/if}
+        <label class="lx-field">
+          <span class="lx-label">我的中文释义（选填）</span>
+          <input
+            class="lx-input"
+            data-lex-meaning
+            value={lexicon.draft.meaning}
+            placeholder="输入中文释义（选填）"
+            autocomplete="off"
+            oninput={(e) => (lexicon.draft.meaning = e.currentTarget.value)}
+          />
+          {#if exactDupWithMeaning}
+            {@const prevMeaning = String(dupCard?.meaning ?? '').trim()}
+            {@const curMeaning = lexicon.draft.meaning.trim()}
+            <span class="lx-meaning-hint">
+              {#if !curMeaning}
+                留空保存将保留原旧释义
+              {:else if curMeaning === prevMeaning}
+                已载入旧释义，可直接修改或用「；」追加义项
+              {:else}
+                保存后将更新旧释义（⌘Z 可撤回）
+              {/if}
+            </span>
           {/if}
-        </div>
+        </label>
       </div>
 
       <div class="lx-field">
@@ -503,6 +472,7 @@
         <LexiconTagPicker
           selected={lexicon.draft.tags}
           placeholder="输入标签回车，或点已有 / 预置标签"
+          onManageTags={openLexiconTagManager}
           onchange={(next) => (lexicon.draft.tags = next)}
         />
         {#if extractBracketTags(lexicon.draft.meaning).length}
@@ -815,17 +785,6 @@
   .lx-example-src {
     color: var(--ink-3);
   }
-  .lx-label-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-2);
-    flex-wrap: wrap;
-  }
-  .lx-readonly {
-    color: var(--ink-2);
-    opacity: 0.85;
-  }
   .lx-meaning-hint {
     font-size: var(--fs-label);
     color: var(--ink-3);
@@ -850,7 +809,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-3);
-    padding: var(--sp-3) var(--sp-4) var(--sp-3);
+    padding: 0;
   }
 
   .lx-quote {
@@ -1097,7 +1056,7 @@
   .lx-romaji .lx-input {
     padding-right: 28px;
   }
-  .lx-regen {
+  .lx-romaji :global(.lx-regen) {
     position: absolute;
     right: 4px;
     display: inline-flex;
@@ -1112,7 +1071,7 @@
     cursor: default;
     transition: color var(--dur) var(--ease), background var(--dur) var(--ease);
   }
-  .lx-regen:hover {
+  .lx-romaji :global(.lx-regen:hover) {
     color: var(--ink);
     background: var(--hover);
   }

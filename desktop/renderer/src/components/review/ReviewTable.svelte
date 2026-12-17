@@ -563,13 +563,6 @@
     overflow-y: auto;
     overflow-x: hidden;
     padding-bottom: 0;
-    mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent 100%);
-    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 18px), transparent 100%);
-  }
-  /* 已经滚离顶部时，第一行被视口裁到的上沿淡出，而不是硬切成半截字。 */
-  .rows.scrolled {
-    mask-image: linear-gradient(to bottom, transparent 0, #000 10px, #000 calc(100% - 18px), transparent 100%);
-    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 10px, #000 calc(100% - 18px), transparent 100%);
   }
 
   /* ---------------- 页边（签名动作） ---------------- */

@@ -91,8 +91,10 @@
         </button>
       </header>
 
-      <div class="ui-sheet-body">
-        {@render children?.()}
+      <div class="ui-sheet-body-wrap">
+        <div class="ui-sheet-body">
+          {@render children?.()}
+        </div>
       </div>
 
       {#if footer}
@@ -119,8 +121,6 @@
     border: 0;
     padding: 0;
     background: var(--scrim);
-    backdrop-filter: blur(2px);
-    -webkit-backdrop-filter: blur(2px);
     cursor: default;
   }
 
@@ -135,6 +135,8 @@
     border-radius: var(--rad-sheet);
     box-shadow: var(--shadow-pop);
     overflow: hidden;
+    isolation: isolate;
+    contain: layout paint;
     color: var(--ink);
     animation: uiSheetIn 180ms var(--ease);
   }
@@ -191,14 +193,29 @@
     outline-offset: 1px;
   }
 
+  .ui-sheet-body-wrap {
+    position: relative;
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .ui-sheet-body-wrap::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 12px;
+    pointer-events: none;
+    background: linear-gradient(to bottom, transparent, var(--raise));
+  }
   .ui-sheet-body {
     flex: 1 1 auto;
     min-height: 0;
     overflow-y: auto;
-    padding: var(--sp-4) var(--sp-5);
-    /* 底部安全渐隐：内容滚动到底部时不会在 Footer 上沿被硬切成半行。 */
-    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 10px), transparent 100%);
-    mask-image: linear-gradient(to bottom, #000 calc(100% - 10px), transparent 100%);
+    padding: var(--sp-4) var(--sp-5) var(--sp-5);
   }
 
   .ui-sheet-foot {

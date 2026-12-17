@@ -67,13 +67,14 @@
   import { handleRescueKey } from './lib/audioRescue.svelte';
   import { openPunctPanel } from './lib/punctuationPanel.svelte';
   import { openFillerPanel } from './lib/fillerClean.svelte';
-  import { openLexiconCapture, openLexiconLookup, undoLexicon, redoLexicon } from './lib/lexicon.svelte';
+  import { lexicon, openLexiconCapture, openLexiconLookup, undoLexicon, redoLexicon } from './lib/lexicon.svelte';
   import { openStyleCapture, redoStyleMemory, undoStyleMemory } from './lib/styleMemory.svelte';
   import FillerCleanSheet from './components/review/FillerCleanSheet.svelte';
   import MonitorSourcePanel from './components/review/MonitorSourcePanel.svelte';
   import LexiconCaptureSheet from './components/review/LexiconCaptureSheet.svelte';
   import LexiconImportSheet from './components/review/LexiconImportSheet.svelte';
   import LexiconLookupPopover from './components/review/LexiconLookupPopover.svelte';
+  import LexiconTagManager from './components/lexicon/LexiconTagManager.svelte';
   import StyleCaptureSheet from './components/review/StyleCaptureSheet.svelte';
   import StyleHarvestSheet from './components/review/StyleHarvestSheet.svelte';
   import StyleDistillSheet from './components/review/StyleDistillSheet.svelte';
@@ -92,7 +93,7 @@
     setChapterDraftEdge,
   } from './lib/chapters.svelte';
   import { startProposalWatcher } from './lib/externalProposals.svelte';
-  import { startWorkspaceSync } from './lib/workspaceSync.svelte';
+  import { startWorkspaceSync, resetWorkspaceSync } from './lib/workspaceSync.svelte';
   import { applyDevSeed } from './lib/devSeed';
   import { arbitration, closeArbitrationDialog } from './lib/arbitration.svelte';
   import { copySelectedCue, pasteCueAtPlayhead } from './lib/cueClipboard.svelte';
@@ -284,6 +285,7 @@
     const offDown = window.kikusub.onSidecarDown(() => {
       lastPort = 0;
       markSidecarDown();
+      resetWorkspaceSync();
     });
     const offFile = window.kikusub.onFileOpened((path) => openMedia(path));
 
@@ -1092,6 +1094,7 @@
      ——Phase 1 的 FillerCleanSheet 就是这么被夹进 48px 标题栏的（实测顶部被裁）。
      速查浮层的定位锚点也在这里，`PopoverControl` 内部再 `portal` 到 body。 -->
 <LexiconCaptureSheet />
+<LexiconTagManager bind:open={lexicon.tagManagerOpen} />
 <!-- 批量导入：从设置页第 5 页签搬出来的大块粘贴框。与上面两张同一条挂载口径——
      `Toolbar` 的 `backdrop-filter` 会给 `position: fixed` 的后代另造包含块。 -->
 <LexiconImportSheet />

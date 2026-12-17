@@ -9,27 +9,14 @@
    * 语义不变：`暂存` 只写运行数据目录的 `{stem}.autosave_draft.srt`，不覆盖交付文件；
    * 恢复草稿仍压入撤回栈（⌘Z 可一步退回）。
    */
-  import { reviewDraft } from '../lib/store.svelte';
+  import { app, reviewDraft } from '../lib/store.svelte';
+  import { formatDraftStatus } from '../lib/workspaceSyncHelpers';
 
-  const label = $derived.by(() => {
-    if (reviewDraft.saving) return '正在暂存…';
-    if (!reviewDraft.exists) return '草稿未暂存';
-    const when = new Date(reviewDraft.saved_at * 1000).toLocaleTimeString('zh-CN', {
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    });
-    return `已暂存 ${when} · ${reviewDraft.count} 条`;
-  });
-
-  const title = $derived.by(() => {
-    if (!reviewDraft.path) return '工作草稿会用「文件 → 暂存工作草稿（⌘S）」写入运行数据目录';
-    return `工作草稿：${reviewDraft.path}（⌘S 暂存，不影响导出文件）`;
-  });
+  const status = $derived(formatDraftStatus(reviewDraft, app.cues.length));
 </script>
 
-<span class="draft-state" class:pending={!reviewDraft.exists} {title}>
-  {label}
+<span class="draft-state" class:pending={status.pending} title={status.title}>
+  {status.label}
 </span>
 
 <style>

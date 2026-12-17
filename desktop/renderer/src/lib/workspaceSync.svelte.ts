@@ -21,6 +21,7 @@ import {
   type AgentActivity,
   type AgentTimelineEntry,
   type Cue,
+  type TranslationTrack,
   type WorkspaceRevisions,
   type WorkspaceStatus,
 } from './api';
@@ -33,11 +34,13 @@ import {
   applyCueSnapshot,
   jumpToCue,
   loadTranslations,
+  refreshDraftInfo,
   refreshQa,
   seekTo,
   setView,
   toast,
 } from './store.svelte';
+import { translationsEqual } from './workspaceSyncHelpers';
 
 const POLL_MS = 1500;
 /** 窗口不可见但仍有外部 CLI / 本地批处理任务时的低频保活间隔（省电，同时让 Dock 持续刷新）。 */
@@ -198,6 +201,24 @@ async function syncCuesIfChanged(editing: boolean): Promise<CueSyncOutcome> {
   return 'applied';
 }
 
+/**
+ * 拉一次平行译文并与本地比对，避免用户自改译文触发「外部已更新 · 刷新」。
+ */
+async function syncTranslationsIfChanged(editing: boolean): Promise<CueSyncOutcome> {
+  const data = await api.getTranslations();
+  if (translationsEqual(app.translations, data.items)) return 'unchanged';
+  if (editing) {
+    markDeferred('translations');
+    return 'deferred';
+  }
+  const map: Record<string, TranslationTrack> = {};
+  for (const item of data.items) map[item.lang] = item;
+  app.translations = map;
+  app.translationsRevision += 1;
+  if (app.track !== 'source' && !map[app.trackLang]) app.track = 'source';
+  return 'applied';
+}
+
 async function syncMediaSwitch(mediaId: string): Promise<void> {
   try {
     app.media = await api.getMedia(mediaId);
@@ -207,6 +228,8 @@ async function syncMediaSwitch(mediaId: string): Promise<void> {
   workspaceSync.timeline = [];
   workspaceSync.activity = null;
   workspaceSync.activityVisible = false;
+  workspaceSync.deferredRefresh = false;
+  workspaceSync.deferredDomains = [];
   // 换片：上一部片的回放页路径必须丢掉，否则「打开最新回放」会指回上一部片。
   workspaceSync.latestTraceHtml = '';
   seenActivityAt = 0;
@@ -304,22 +327,22 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
   const cuesTask: Promise<void> = cuesAdvanced
     ? syncCuesIfChanged(editing).then((outcome) => {
         cuesOutcome = outcome;
-        if (outcome === 'applied') touched = true;
+        if (outcome === 'applied') {
+          touched = true;
+          void refreshDraftInfo();
+        }
       })
     : Promise.resolve();
   if (cuesAdvanced) tasks.push(cuesTask);
 
-  if (translationsAdvanced) {
-    if (editing) {
-      markDeferred('translations');
-    } else {
-      tasks.push(
-        loadTranslations({ keepPref: true }).then(() => {
-          touched = true;
-        }),
-      );
-    }
-  }
+  let translationsOutcome: CueSyncOutcome = 'unchanged';
+  const translationsTask: Promise<void> = translationsAdvanced
+    ? syncTranslationsIfChanged(editing).then((outcome) => {
+        translationsOutcome = outcome;
+        if (outcome === 'applied') touched = true;
+      })
+    : Promise.resolve();
+  if (translationsAdvanced) tasks.push(translationsTask);
   if (qaAdvanced) {
     tasks.push(
       refreshQa().then(() => {
@@ -337,11 +360,11 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
   // 覆盖率是 cues 的派生量（后端每次 GET /api/chapters 现算，不缓存）：字幕 / 译文 / 质检
   // 推进时章节修订号并不动，所以这里必须单独触发一次「只合并 coverage」的刷新，
   // 否则 Agent 分章转录完成后章节徽标永远停在「0 句」。
-  // 判断放在 cuesTask 之后：只有字幕**真的因外部改动**被推迟时才连覆盖率一起推迟；
-  // 用户自己在输入框里改字幕（sameContent）只刷新派生字段，绝不弹「外部已更新」。
+  // 判断放在 cuesTask / translationsTask 之后：只有字幕或译文**真的因外部改动**被推迟时
+  // 才连覆盖率一起推迟；用户自己在输入框里改内容（unchanged）只刷新派生字段，绝不弹「外部已更新」。
   if (!chaptersAdvanced && (cuesAdvanced || translationsAdvanced || qaAdvanced)) {
     tasks.push(
-      cuesTask.then(() => {
+      Promise.all([cuesTask, translationsTask]).then(() => {
         const plan = coverageSyncPlan({
           cuesAdvanced,
           translationsAdvanced,
@@ -349,6 +372,7 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
           chaptersAdvanced,
           editing,
           cuesOutcome,
+          translationsOutcome,
         });
         if (plan === 'defer') markDeferred('chapters');
         else if (plan === 'refresh') return refreshChapterCoverage();
@@ -375,6 +399,9 @@ async function applyStatus(status: WorkspaceStatus): Promise<void> {
     await Promise.allSettled(tasks);
     if (touched) workspaceSync.lastSyncedAt = Date.now();
   }
+  if (!editing && workspaceSync.deferredRefresh) {
+    void flushDeferredSync({ silent: true });
+  }
 }
 
 export async function pollWorkspaceOnce(): Promise<void> {
@@ -390,14 +417,15 @@ export async function pollWorkspaceOnce(): Promise<void> {
   }
 }
 
-/** 用户在输入框编辑期间暂缓的外部更新，手动点击后立即拉齐。 */
-export async function flushDeferredSync(): Promise<void> {
+/** 用户在输入框编辑期间暂缓的外部更新，手动点击或离开编辑态后立即拉齐。 */
+export async function flushDeferredSync(opts: { silent?: boolean } = {}): Promise<void> {
   const domains = [...workspaceSync.deferredDomains];
   workspaceSync.deferredRefresh = false;
   workspaceSync.deferredDomains = [];
   try {
     if (domains.includes('cues') || domains.length === 0) {
       applyCueSnapshot(await api.getCues());
+      void refreshDraftInfo();
     }
     if (domains.includes('translations')) {
       await loadTranslations({ keepPref: true });
@@ -408,8 +436,10 @@ export async function flushDeferredSync(): Promise<void> {
       await refreshChapterCoverage();
     }
     workspaceSync.lastSyncedAt = Date.now();
-    toast('已同步最新外部改动');
+    if (!opts.silent) toast('已同步最新外部改动');
   } catch (err) {
+    workspaceSync.deferredRefresh = true;
+    workspaceSync.deferredDomains = domains;
     toast(`同步失败：${(err as Error).message}`, 'error');
   }
 }
@@ -550,12 +580,31 @@ export function startWorkspaceSync(): void {
   void pollWorkspaceOnce();
 }
 
+export function resetWorkspaceSync(): void {
+  seenRevs = null;
+  seenMediaId = null;
+  seenActivityAt = 0;
+  workspaceSync.mode = 'standard';
+  workspaceSync.sensitive = false;
+  workspaceSync.revision = 0;
+  workspaceSync.activity = null;
+  workspaceSync.activityVisible = false;
+  workspaceSync.activeScope = null;
+  workspaceSync.activeJob = null;
+  workspaceSync.activeLocalBatch = null;
+  workspaceSync.timeline = [];
+  workspaceSync.drawerOpen = false;
+  workspaceSync.latestTraceHtml = '';
+  workspaceSync.cancelling = false;
+  workspaceSync.deferredRefresh = false;
+  workspaceSync.deferredDomains = [];
+  workspaceSync.lastSyncedAt = 0;
+}
+
 export function stopWorkspaceSync(): void {
   if (timer !== undefined) window.clearInterval(timer);
   timer = undefined;
   started = false;
   devOverride = false;
-  seenRevs = null;
-  seenMediaId = null;
-  seenActivityAt = 0;
+  resetWorkspaceSync();
 }
