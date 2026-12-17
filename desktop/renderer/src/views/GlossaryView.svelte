@@ -370,7 +370,7 @@
               <textarea
                 rows="4"
                 bind:value={manualReply}
-                placeholder="② 将大模型返回的 JSON 数组、Markdown 表格或「原名 -> 译名」粘贴到这里…"
+                placeholder="② 将大模型返回的 JSON 数组、Markdown 表格或「原名 -> 译名」粘贴到这里"
               ></textarea>
               <div class="glv-manual-actions">
                 <MacButton

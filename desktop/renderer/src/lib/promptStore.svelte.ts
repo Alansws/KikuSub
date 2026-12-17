@@ -50,6 +50,36 @@ export function promptItemsFor(category: PromptCategory): PromptTemplate[] {
   return prompts.items.filter((item) => (item.category || 'translate') === category);
 }
 
+export function promptCategoryCount(category: PromptCategory): number {
+  return promptItemsFor(category).length;
+}
+
+const BG_KEY_PREFIX = 'kikusub.promptBg.';
+
+export function projectBackgroundKey(mediaPath = ''): string {
+  const clean = String(mediaPath || '').trim();
+  return `${BG_KEY_PREFIX}${clean || '__default__'}`;
+}
+
+export function readProjectBackground(mediaPath = ''): string {
+  try {
+    return localStorage.getItem(projectBackgroundKey(mediaPath)) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function writeProjectBackground(value: string, mediaPath = ''): void {
+  try {
+    const key = projectBackgroundKey(mediaPath);
+    const trimmed = String(value || '');
+    if (trimmed.trim()) localStorage.setItem(key, trimmed);
+    else localStorage.removeItem(key);
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export function applyPromptLibrary(lib: PromptLibrary) {
   prompts.items = lib.templates ?? [];
   prompts.selected = lib.selected || '';
