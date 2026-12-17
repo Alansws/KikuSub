@@ -76,7 +76,7 @@ const ALLOWED = new Map([
   ['components/ui/FloatingPill.svelte::.ui-pill-bottom-center', 'FloatingPill 的定位变体（40）：常驻提示条，不是触发器弹层'],
   ['components/ui/FloatingPill.svelte::.ui-pill-bottom-right', 'FloatingPill 的定位变体（40）'],
   ['components/ui/FloatingPill.svelte::.ui-pill-top-center', 'FloatingPill 的定位变体（40）'],
-  ['views/StyleMemoryView.svelte::.bulk-bar', '风格库多选浮动底栏（20）：页面内常驻操作条，不是贴着触发器展开的浮层'],
+  ['components/style/StyleBulkBar.svelte::.bulk-bar', '风格库多选浮动底栏（20）：页面内常驻操作条，不是贴着触发器展开的浮层'],
 ]);
 
 /** 取 `<style>` 块（首个；这些组件都只有一块）。 */

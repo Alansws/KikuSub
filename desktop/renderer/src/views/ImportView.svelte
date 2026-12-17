@@ -1120,7 +1120,7 @@
     right: 0;
     bottom: 0;
     height: 2.5px;
-    background: rgba(0, 0, 0, 0.35);
+    background: var(--media-scrim-soft);
     pointer-events: none;
   }
   .ri-prog i,
@@ -1317,10 +1317,10 @@
     border-radius: 50%;
     display: grid;
     place-items: center;
-    color: #fff;
-    background: rgba(0, 0, 0, 0.58);
-    border: 1px solid rgba(255, 255, 255, 0.32);
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+    color: var(--ink-on-media);
+    background: var(--media-scrim);
+    border: 1px solid var(--media-border);
+    box-shadow: var(--media-shadow);
     backdrop-filter: blur(2px);
     opacity: 0;
     transform: scale(0.9);
@@ -1338,8 +1338,8 @@
     bottom: 6px;
     padding: 1px 5px;
     border-radius: var(--rad-xs);
-    background: rgba(0, 0, 0, 0.62);
-    color: #fff;
+    background: var(--caption-bg);
+    color: var(--ink-on-media);
     font-family: var(--font-mono);
     font-size: var(--fs-label);
     line-height: 1.5;
@@ -1352,13 +1352,13 @@
     right: 14px;
     width: 24px;
     height: 24px;
-    border: 1px solid rgba(255, 255, 255, 0.34);
+    border: 1px solid var(--media-border);
     border-radius: 50%;
     display: grid;
     place-items: center;
-    color: #fff;
-    background: rgba(0, 0, 0, 0.58);
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+    color: var(--ink-on-media);
+    background: var(--media-scrim);
+    box-shadow: var(--media-shadow);
     cursor: default;
     opacity: 0;
     pointer-events: none;

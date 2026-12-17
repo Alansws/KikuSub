@@ -517,7 +517,7 @@
       size="sm"
       active={glossary.entries.length > 0}
       onclick={() => openGlossary('entities')}
-      title="维护本片人名与术语写法，复制提示词与自动 API 都会自动带入"
+      title="维护本片人名与术语表"
     >
       <Icon name="quote" size={11} />
       <span>专名词表</span>
@@ -529,7 +529,7 @@
     <!-- 翻译风格校准：按「AI 初译 vs 我的终稿」的对比样本动态注入（关闭时不带） -->
     <label
       class="aiw-style-pick"
-      title="翻译风格校准：从对比样本里按本批台词动态召回示范；关闭则不注入"
+      title="开关动态翻译风格校准"
     >
       <Icon name="sparkle" size={10} />
       <!-- 2026-12：裸 `<select>` → `SelectControl`（原来这枚下拉没有任何皮肤，
@@ -593,7 +593,7 @@
             variant="secondary"
             size="sm"
             onclick={() => openSettings('ai')}
-            title="设置 → Agent 与 AI 里启用并配置 API Key"
+            title="在设置中启用并配置 AI Key"
           >
             去设置
           </MacButton>

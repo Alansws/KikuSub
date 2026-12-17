@@ -555,7 +555,7 @@
       size="sm"
       active={glossary.entries.length > 0}
       onclick={() => openGlossary('entities')}
-      title="维护本片人名与术语写法，复制提示词与自动 API 都会自动带入"
+      title="维护本片人名与术语表"
     >
       <Icon name="book" size={11} />
       <span>专名词表</span>
@@ -588,7 +588,7 @@
             variant="secondary"
             size="sm"
             onclick={() => openSettings('ai')}
-            title="设置 → Agent 与 AI 里启用并配置 API Key"
+            title="在设置中启用并配置 AI Key"
           >
             去设置
           </MacButton>

@@ -593,7 +593,7 @@
               checked={vocalSeparation.enabled}
               disabled={!canSeparate}
               ariaLabel="强 BGM / 歌曲分离"
-              title="使用 Demucs 分离背景音乐与人声（首次下载约 80 MB 权重）"
+              title="使用 Demucs 分离人声"
               onclick={() => (vocalSeparation.enabled = !vocalSeparation.enabled)}
             />
           </InsetRow>
@@ -681,7 +681,7 @@
                 size="sm"
                 onclick={swapRoles}
                 disabled={!secondaryEngine}
-                title="交换主 / 副引擎；主引擎同时同步到标题栏胶囊"
+                title="交换主 / 副引擎"
               >
                 <Icon name="split" size={11} />交换主副
               </MacButton>

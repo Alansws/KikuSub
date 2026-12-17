@@ -294,7 +294,7 @@
     max-width: 640px;
     aspect-ratio: 16 / 9;
     margin: 0 auto;
-    background: #000;
+    background: var(--surface-stage);
     /* 画面周围的暗色外边距全部去掉：不再有 margin / padding / 圆角，
        只留 1px 细边（--stage-frame）+ 极轻投影（--shadow-video）。
        细边用 inset box-shadow 而不是 border：border 会吃掉 1px 内容高度，
@@ -341,7 +341,7 @@
     width: 100%;
     height: 100%;
     object-fit: contain;
-    background: #000;
+    background: var(--surface-stage);
     display: block;
   }
   /* 有封面图时视频只负责出声：`opacity:0` 而不是 `display:none`，
@@ -369,8 +369,8 @@
     align-items: center;
     justify-content: center;
     gap: var(--sp-1);
-    background: #000;
-    color: rgba(255, 255, 255, 0.72);
+    background: var(--surface-stage);
+    color: var(--hud-ink-2);
     font-size: var(--fs-sm);
     text-align: center;
   }
@@ -381,24 +381,24 @@
     height: 38px;
     margin-bottom: 2px;
     border-radius: var(--rad-pill);
-    background: rgba(255, 255, 255, 0.08);
-    color: rgba(255, 255, 255, 0.6);
+    background: var(--stage-tint-1);
+    color: var(--hud-ink-2);
   }
   .ah-name {
-    color: #fff;
+    color: var(--ink-on-media);
     max-width: 78%;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
   .ah-hint {
-    color: rgba(255, 255, 255, 0.45);
+    color: color-mix(in srgb, var(--ink-on-media) 45%, transparent);
   }
   .audio-hold :global(.ah-pick) {
     margin-top: 6px;
   }
   .empty {
-    color: rgba(255, 255, 255, 0.5);
+    color: color-mix(in srgb, var(--ink-on-media) 50%, transparent);
     font-size: 12.5px;
   }
 
@@ -412,7 +412,7 @@
     max-width: 84%;
     background: var(--caption-bg);
     backdrop-filter: blur(6px);
-    color: #fff;
+    color: var(--ink-on-media);
     /* 与表格、检查器同一条字幕字体角色：主题换的是「字幕」，不是「界面」 */
     font-family: var(--font-cue);
     font-size: 14px;
@@ -420,7 +420,7 @@
     padding: 5px 13px;
     border-radius: 4px;
     text-align: center;
-    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+    text-shadow: var(--stage-text-shadow);
     pointer-events: none;
     display: flex;
     flex-direction: column;
@@ -453,7 +453,7 @@
     right: 0;
     top: 2px;
     height: 1px;
-    background: color-mix(in srgb, #ffffff 14%, transparent);
+    background: var(--stage-tint-2);
   }
   .splitter:hover::after,
   .splitter:focus-visible::after {

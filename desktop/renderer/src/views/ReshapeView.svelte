@@ -708,7 +708,7 @@
       size="sm"
       active={glossary.entries.length > 0}
       onclick={() => openGlossary('entities')}
-      title="维护本片人名与术语写法，复制提示词都会自动带入"
+      title="维护本片人名与术语表"
     >
       <Icon name="book" size={11} />
       <span>专名词表</span>
@@ -718,7 +718,7 @@
     </MacButton>
 
     {#if isOps && app.cues.length}
-      <span class="aiw-chip" title="结构建议按全片原稿索引应用，不叠加处理范围 / 批次">
+      <span class="aiw-chip" title="结构建议按全片原稿索引应用">
         全片 <b>{app.cues.length}</b> 条
       </span>
     {/if}

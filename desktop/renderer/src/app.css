@@ -323,6 +323,16 @@
   --scrim-soft: rgba(0, 0, 0, 0.14);
 
   /* ---------- 7. 监看舞台（Light/Dark 强制暗室舞台） ---------- */
+  --surface-stage: #000;
+  --ink-on-media: #fff;
+  --media-scrim: rgba(0, 0, 0, 0.58);
+  --media-scrim-soft: rgba(0, 0, 0, 0.35);
+  --media-border: rgba(255, 255, 255, 0.32);
+  --media-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+  --stage-tint-1: rgba(255, 255, 255, 0.06);
+  --stage-tint-2: rgba(255, 255, 255, 0.12);
+  --stage-tint-3: rgba(255, 255, 255, 0.16);
+  --stage-text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
   --stage-line: color-mix(in srgb, #ffffff var(--stage-line-a), transparent);
   --stage-frame: color-mix(in srgb, #ffffff var(--stage-frame-a), transparent);
 

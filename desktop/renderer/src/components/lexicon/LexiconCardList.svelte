@@ -51,9 +51,18 @@
       class="row"
       class:selected={lexicon.selectedIds.includes(card.id)}
       data-lex-row={card.id}
+      role="button"
+      tabindex="0"
       onclick={(e) => {
         if (lexicon.selecting) toggleSelectCard(card.id, visibleIds, e);
         else openLexiconDrawer(card.id);
+      }}
+      onkeydown={(e) => {
+        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+          e.preventDefault();
+          if (lexicon.selecting) toggleSelectCard(card.id, visibleIds, e as unknown as MouseEvent);
+          else openLexiconDrawer(card.id);
+        }
       }}
     >
       {#if lexicon.selecting}

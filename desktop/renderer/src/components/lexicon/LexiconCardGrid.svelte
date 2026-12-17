@@ -126,7 +126,15 @@
       class:selected={lexicon.selectedIds.includes(card.id)}
       data-lex-card={card.id}
       data-lex-depth="0"
+      role="button"
+      tabindex="0"
       onclick={(e) => selectCard(card, e)}
+      onkeydown={(e) => {
+        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+          e.preventDefault();
+          selectCard(card, e as unknown as MouseEvent);
+        }
+      }}
     >
       <div class="card-acts" onclick={(e) => e.stopPropagation()}>
         {#if lexicon.selecting}
@@ -173,10 +181,20 @@
         class="term"
         class:masked={masked(card, 'term')}
         title={masked(card, 'term') ? '点击揭晓' : card.term}
+        role="button"
+        tabindex="0"
         onclick={(e) => {
           e.stopPropagation();
           if (masked(card, 'term')) onReveal?.(card);
           else openLexiconDrawer(card.id);
+        }}
+        onkeydown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            e.stopPropagation();
+            if (masked(card, 'term')) onReveal?.(card);
+            else openLexiconDrawer(card.id);
+          }
         }}
       >
         {masked(card, 'term') ? '•••••' : card.term}

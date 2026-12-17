@@ -363,7 +363,7 @@
             ariaExpanded={isOpen}
             ariaHaspopup="dialog"
             onclick={toggle}
-            title="切换对照范围（全片 / 章节）、标点忽略与差异排序"
+            title="筛选范围、忽略标点与排序"
           >
             <Icon name="range" size={12} />
             <span>{scoped && scope ? scopeName(scope) : '对照范围'}</span>
@@ -426,7 +426,7 @@
                   />
                   <span>只看差异</span>
                 </label>
-                <label class="chk" title="相似度最低的排最前，优先暴露专名听错或整句幻觉">
+                <label class="chk" title="相似度最低排最前">
                   <CheckBox
                     checked={dual.sort === 'ratio-asc'}
                     ariaLabel="按差异大小排"
@@ -542,7 +542,7 @@
     <div class="cols">
       <span class="c-time">时间码</span>
       <span class="c-side">A · 核对台当前版本（只读）{#if scoped}<i class="col-scope">仅本段</i>{/if}</span>
-      <span class="c-mark" title="徽标：一致 · 修改 · 仅 A 有 · 仅 B 有；带琥珀描边的表示整句差异过大">
+      <span class="c-mark" title="一致 / 修改 / 仅 A / 仅 B">
         对照
       </span>
       <span class="c-side">B · {altEngineLabel()}（只读参考）</span>
@@ -588,7 +588,7 @@
               {#if row.a_indices.length}
                 {#if row.char_ops}
                   {#each opText(row, 'a') as op}
-                    {#if op.op === 'del'}<mark class="del" title="只在 A 中出现（第二版这里没有对应文字）">{op.text}</mark>{:else}{op.text}{/if}
+                    {#if op.op === 'del'}<mark class="del" title="仅 A 存在，B 无对应文本">{op.text}</mark>{:else}{op.text}{/if}
                   {/each}
                 {:else}
                   {row.a_text}
@@ -654,7 +654,7 @@
                   class="act-btn adopt"
                   onclick={() => void adopt(row)}
                   disabled={dual.adopting >= 0}
-                  title="用 B 版替换此句文本（时间轴不变，可 ⌘Z）"
+                  title="采用 B 版替换此句（⌘Z）"
                   ariaLabel={`采用第二句：第 ${(row.a_indices[0] ?? 0) + 1} 条`}
                 >
                   <Icon name="check" size={10} />

@@ -1117,7 +1117,7 @@ import { estimateState } from '../lib/estimateState.svelte';
     padding: 0 var(--sp-2);
     border: 1px solid var(--hud-border);
     border-radius: var(--rad-control);
-    background: rgba(255, 255, 255, 0.06);
+    background: var(--stage-tint-1);
     color: var(--hud-ink-2);
     font: inherit;
     font-size: 11px;
@@ -1126,7 +1126,7 @@ import { estimateState } from '../lib/estimateState.svelte';
   }
   .stage-nav:hover {
     color: var(--hud-ink);
-    background: rgba(255, 255, 255, 0.12);
+    background: var(--stage-tint-2);
     border-color: var(--hud-border);
   }
   /* 右侧 Inspector 检查器 */
