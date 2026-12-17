@@ -176,8 +176,10 @@
         </div>
       {/if}
 
-      {#if report.overview.find((r) => r.label === '完成状态')?.value?.includes('打断') ||
-        report.raw_text.includes('转录已中途打断')}
+      {#if typeof report.interrupted === 'boolean'
+        ? report.interrupted
+        : report.overview.find((r) => r.label === '完成状态')?.value?.includes('打断') ||
+          report.raw_text.includes('转录已中途打断')}
         <div class="banner">
           <Icon name="warn" size={12} />
           <span>本次转写被中途打断，报告只统计已保存的字幕。</span>

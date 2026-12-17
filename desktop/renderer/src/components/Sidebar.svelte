@@ -164,7 +164,12 @@
         <span class="sb-text">{item.label}</span>
         <span class="sb-meta">
           {#if countOf(item.view)}
-            <span class="sb-count" title="词库里的词条数">{countOf(item.view)}</span>
+            <span
+              class="sb-count"
+              title={item.view === 'style' ? '风格校准库里的样本数' : '词库里的词条数'}
+            >
+              {countOf(item.view)}
+            </span>
           {/if}
           {#if keyOf(item.view)}
             <kbd class="sb-key" aria-hidden="true">{keyOf(item.view)}</kbd>

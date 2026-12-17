@@ -84,6 +84,49 @@ export function errorText(err: unknown): string {
   return ERROR_TEXT.UNKNOWN;
 }
 
+/** 解析 FastAPI 返回的任意 `detail`（string / Pydantic 验证数组 / 嵌套对象）为可读文本。 */
+export function formatApiError(detail: unknown): string {
+  if (typeof detail === 'string') return detail.trim();
+  if (Array.isArray(detail)) {
+    const parts = detail
+      .map((item) => {
+        if (typeof item === 'string') return item.trim();
+        if (item && typeof item === 'object') {
+          const rec = item as { loc?: unknown[]; msg?: unknown; message?: unknown };
+          const msg =
+            typeof rec.msg === 'string'
+              ? rec.msg.trim()
+              : typeof rec.message === 'string'
+                ? rec.message.trim()
+                : '';
+          if (!msg) return '';
+          const loc = Array.isArray(rec.loc)
+            ? rec.loc.filter((s) => s !== 'body' && (typeof s === 'string' || typeof s === 'number')).join('.')
+            : '';
+          return loc ? `${loc}: ${msg}` : msg;
+        }
+        return '';
+      })
+      .filter(Boolean);
+    return parts.join('; ');
+  }
+  if (detail && typeof detail === 'object') {
+    const rec = detail as { message?: unknown; detail?: unknown; msg?: unknown };
+    if (typeof rec.message === 'string' && rec.message.trim()) return rec.message.trim();
+    if (rec.detail !== undefined) {
+      const nested = formatApiError(rec.detail);
+      if (nested) return nested;
+    }
+    if (typeof rec.msg === 'string' && rec.msg.trim()) return rec.msg.trim();
+    try {
+      return JSON.stringify(detail);
+    } catch {
+      return '';
+    }
+  }
+  return '';
+}
+
 /** 是否值得给用户一个「重试」按钮。没有 code 时按 5xx/网络判断。 */
 export function isRetryable(err: unknown): boolean {
   const e = err as ErrorLike & { retryable?: boolean };

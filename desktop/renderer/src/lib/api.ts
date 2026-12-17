@@ -21,7 +21,7 @@ export type {
 // 这里原样再导出，旧的 `import { MediaInfo } from './api'` 保持不变。
 export type { MediaInfo } from './mediaTypes';
 import type { MediaInfo } from './mediaTypes';
-
+import { formatApiError } from './errorText';
 export interface EngineInfo {
   key: string;
   label: string;
@@ -724,7 +724,7 @@ export async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
 
   if (!resp.ok) {
     const detail =
-      (data && typeof data.detail === 'string' && data.detail) ||
+      formatApiError(data?.detail) ||
       (data && typeof data.message === 'string' && data.message) ||
       text.trim().slice(0, 300) ||
       `${resp.status} ${resp.statusText}`;
@@ -981,7 +981,8 @@ export const api = {
       let hint = '';
       try {
         const data = await resp.json();
-        if (data && typeof data.detail === 'string') detail = data.detail;
+        const parsed = formatApiError(data?.detail);
+        if (parsed) detail = parsed;
         if (data && typeof data.code === 'string') code = data.code;
         if (data && typeof data.hint === 'string') hint = data.hint;
       } catch {

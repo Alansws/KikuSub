@@ -7,6 +7,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const {
+  classifyShellOpenTarget,
   deleteCleanupCandidates,
   isFragmentSubtitle,
   listCleanupCandidates,
@@ -264,4 +265,25 @@ test('空 .workspace.json 不得判定片段字幕为已覆盖', () => {
   const itemsAfter = listCleanupCandidates(dir, 0, {});
   assert.equal(itemsAfter[0].superseded, true);
   assert.equal(itemsAfter[0].defaultKeep, false);
+});
+
+test('classifyShellOpenTarget blocks executables and allows safe paths/urls/html', () => {
+  const dir = tmpdir();
+  const srt = path.join(dir, 'sample.srt');
+  const html = path.join(dir, 'replay.html');
+  fs.writeFileSync(srt, '1\n00:00:00,000 --> 00:00:01,000\nhi\n');
+  fs.writeFileSync(html, '<html></html>');
+
+  assert.equal(classifyShellOpenTarget('/Applications/Foo.app').kind, 'reject');
+  assert.equal(classifyShellOpenTarget(path.join(dir, 'run.command')).kind, 'reject');
+  assert.equal(classifyShellOpenTarget(path.join(dir, 'run.sh')).kind, 'reject');
+  assert.equal(classifyShellOpenTarget(path.join(dir, 'run.scpt')).kind, 'reject');
+  assert.equal(classifyShellOpenTarget(path.join(dir, 'a.workflow')).kind, 'reject');
+  assert.equal(classifyShellOpenTarget('javascript:alert(1)').kind, 'reject');
+  assert.equal(classifyShellOpenTarget(path.join(dir, 'missing.srt')).kind, 'reject');
+
+  assert.equal(classifyShellOpenTarget('https://github.com/Alansws/KikuSub').kind, 'url');
+  assert.equal(classifyShellOpenTarget(html).kind, 'html');
+  assert.equal(classifyShellOpenTarget(srt).kind, 'path');
+  assert.equal(classifyShellOpenTarget(dir).kind, 'path');
 });

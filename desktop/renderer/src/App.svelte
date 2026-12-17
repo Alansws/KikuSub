@@ -949,39 +949,39 @@
       <div class="workspace">
         <section class="content">
           {#if visitedViews.has('import')}
-            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'import'}><ImportView /></div>
+            <div class="view-enter" class:animated={viewsAnimate && app.view === 'import'} class:view-hidden={app.view !== 'import'}><ImportView /></div>
           {/if}
           {#if visitedViews.has('transcribe')}
-            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'transcribe'}><TranscribeView bind:engine /></div>
+            <div class="view-enter" class:animated={viewsAnimate && app.view === 'transcribe'} class:view-hidden={app.view !== 'transcribe'}><TranscribeView bind:engine /></div>
           {/if}
           {#if visitedViews.has('review')}
-            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'review'}><ReviewView bind:this={review} bind:engine /></div>
+            <div class="view-enter" class:animated={viewsAnimate && app.view === 'review'} class:view-hidden={app.view !== 'review'}><ReviewView bind:this={review} bind:engine /></div>
           {/if}
           {#if visitedViews.has('dual')}
-            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'dual'}><DualView /></div>
+            <div class="view-enter" class:animated={viewsAnimate && app.view === 'dual'} class:view-hidden={app.view !== 'dual'}><DualView /></div>
           {/if}
           {#if visitedViews.has('polish') || visitedViews.has('reshape')}
-            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={!['polish', 'reshape'].includes(app.view)}>
+            <div class="view-enter" class:animated={viewsAnimate && (app.view === 'polish' || app.view === 'reshape')} class:view-hidden={!['polish', 'reshape'].includes(app.view)}>
               <AiPolishPage view={app.view === 'reshape' ? 'reshape' : 'polish'} />
             </div>
           {/if}
           {#if visitedViews.has('translate')}
-            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'translate'}><TranslateView /></div>
+            <div class="view-enter" class:animated={viewsAnimate && app.view === 'translate'} class:view-hidden={app.view !== 'translate'}><TranslateView /></div>
           {/if}
           {#if visitedViews.has('prompts')}
-            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'prompts'}><PromptView /></div>
+            <div class="view-enter" class:animated={viewsAnimate && app.view === 'prompts'} class:view-hidden={app.view !== 'prompts'}><PromptView /></div>
           {/if}
           {#if visitedViews.has('export')}
-            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'export'}><ExportView /></div>
+            <div class="view-enter" class:animated={viewsAnimate && app.view === 'export'} class:view-hidden={app.view !== 'export'}><ExportView /></div>
           {/if}
           {#if visitedViews.has('report')}
-            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'report'}><ReportView /></div>
+            <div class="view-enter" class:animated={viewsAnimate && app.view === 'report'} class:view-hidden={app.view !== 'report'}><ReportView /></div>
           {/if}
           {#if visitedViews.has('lexicon')}
-            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'lexicon'}><LexiconView /></div>
+            <div class="view-enter" class:animated={viewsAnimate && app.view === 'lexicon'} class:view-hidden={app.view !== 'lexicon'}><LexiconView /></div>
           {/if}
           {#if visitedViews.has('style')}
-            <div class="view-enter" class:animated={viewsAnimate} class:view-hidden={app.view !== 'style'}><StyleMemoryView /></div>
+            <div class="view-enter" class:animated={viewsAnimate && app.view === 'style'} class:view-hidden={app.view !== 'style'}><StyleMemoryView /></div>
           {/if}
         </section>
 
@@ -1148,7 +1148,6 @@
     position: fixed;
     inset: 0;
     background: var(--scrim);
-    backdrop-filter: blur(2px);
     display: grid;
     place-items: center;
     z-index: 200;
@@ -1300,9 +1299,9 @@
     }
   }
   .toast.warn {
-    background: rgba(120, 74, 0, 0.96);
+    background: color-mix(in srgb, var(--warn) 82%, var(--hud-bg));
   }
   .toast.error {
-    background: rgba(140, 30, 26, 0.96);
+    background: color-mix(in srgb, var(--danger) 82%, var(--hud-bg));
   }
 </style>

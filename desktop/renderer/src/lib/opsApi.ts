@@ -68,6 +68,7 @@ export interface ReportSection {
 export interface ReportData {
   /** 报告对应的转写任务；与 review_source.job_id 比对，避免拿旧报告配新字幕。 */
   job_id?: string;
+  interrupted?: boolean;
   media_id?: string;
   out_filename?: string;
   out_path?: string;

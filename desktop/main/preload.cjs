@@ -8,17 +8,26 @@
 
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
-const listeners = new Map();
+const listeners = new Map(); // channel -> Map<handler, wrapped>
 
 function on(channel, handler) {
+  let byHandler = listeners.get(channel);
+  if (!byHandler) {
+    byHandler = new Map();
+    listeners.set(channel, byHandler);
+  }
+  const prev = byHandler.get(handler);
+  if (prev) ipcRenderer.removeListener(channel, prev);
   const wrapped = (_event, payload) => handler(payload);
   ipcRenderer.on(channel, wrapped);
-  listeners.set(handler, { channel, wrapped });
+  byHandler.set(handler, wrapped);
   return () => {
-    const item = listeners.get(handler);
-    if (item) {
-      ipcRenderer.removeListener(item.channel, item.wrapped);
-      listeners.delete(handler);
+    const map = listeners.get(channel);
+    const fn = map && map.get(handler);
+    if (fn) {
+      ipcRenderer.removeListener(channel, fn);
+      map.delete(handler);
+      if (map.size === 0) listeners.delete(channel);
     }
   };
 }
