@@ -113,6 +113,7 @@
     needsPlaybackFrames,
   } from '../lib/reviewPlaybackLoop';
   import { snapPrefs } from '../lib/snapPrefs.svelte';
+  import { stepCondensedPlayback } from '../lib/condensedState.svelte';
   import {
     attachVideo,
     detachVideo,
@@ -540,8 +541,6 @@
     advance: (delta) => scrub.set(scrub.target + delta),
   });
 
-  // 帧泵 + 播放头推导都在 lib 里（原先这里是无条件 rAF 自循环 + 37 行内联推导）：
-  // 暂停 / 切 Tab（Keep-Alive 不卸载）/ 窗口最小化之后必须 0fps。
   const playhead = createPlayheadTracker({
     stepPan: () => scrubPan.step(),
     getVideo: () => video,
@@ -554,8 +553,8 @@
     },
     duration: () => duration,
     clampView: (start, span) => clampTimelineView(start, span, duration, MIN_SPAN),
-    // 有在途 seek 时不许判停：那时 currentTime 还是旧位置（试听会被立刻掐掉）。
     seeking: () => seekGate.busy,
+    onPlayingTick: (t, vid) => stepCondensedPlayback(t, vid, (target) => seekGate.request(target)),
   });
   const playbackLoop = createFramePump({
     shouldRun: () =>

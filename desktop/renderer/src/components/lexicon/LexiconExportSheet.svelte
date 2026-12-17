@@ -22,14 +22,20 @@
     type ExportScope,
     type HtmlTheme,
   } from '../../lib/lexiconExport';
+  import { api } from '../../lib/api';
+  import { loadAnkiPrefs, saveAnkiPrefs } from '../../lib/ankiPrefs';
+  import type { AnkiPushResponse, AnkiStatusResponse } from '../../lib/lexiconApi';
   import { toast } from '../../lib/store.svelte';
+
+  type SheetMode = ExportFormat | 'anki_connect';
 
   let {
     open = $bindable(false),
   }: { open?: boolean } = $props();
 
+  const initialAnki = loadAnkiPrefs();
   let scope = $state<ExportScope>('all');
-  let format = $state<ExportFormat>('html');
+  let format = $state<SheetMode>('html');
   let htmlTheme = $state<HtmlTheme>('washi');
   let embedAudio = $state(true);
   let pickedFilm = $state('');
@@ -37,6 +43,13 @@
   let lastExport = $state<ExportSubsetResult | null>(null);
   let syncing = $state(false);
   let syncInput = $state<HTMLInputElement | null>(null);
+  let ankiStatus = $state<AnkiStatusResponse | null>(null);
+  let ankiChecking = $state(false);
+  let ankiPushing = $state(false);
+  let ankiDeck = $state(initialAnki.deckName);
+  let ankiModel = $state(initialAnki.modelName);
+  let ankiAllowDup = $state(initialAnki.allowDuplicate);
+  let ankiResult = $state<AnkiPushResponse | null>(null);
 
   const visibleCards = $derived(visibleLexiconCards());
   const filmOptions = $derived(lexiconSourceOptions());
@@ -46,10 +59,46 @@
   $effect(() => {
     if (!open) return;
     lastExport = null;
+    ankiResult = null;
     if (lexicon.selecting && lexicon.selectedIds.length) scope = 'selected';
     else if (scope === 'selected' && !lexicon.selectedIds.length) scope = 'all';
     if (!pickedFilm && filmOptions.length) pickedFilm = filmOptions[0].source;
     if (!pickedFamily && familyOptions.length) pickedFamily = familyOptions[0].parent.id;
+  });
+
+  async function probeAnki() {
+    ankiChecking = true;
+    try {
+      const res = await api.ankiStatus();
+      ankiStatus = res;
+      if (res.connected) {
+        const decks = res.decks ?? [];
+        const models = res.models ?? [];
+        if (decks.length && !decks.includes(ankiDeck)) {
+          ankiDeck = decks[0];
+        }
+        if (models.length && !models.includes(ankiModel)) {
+          ankiModel = models.includes('Basic') ? 'Basic' : models[0];
+        }
+        saveAnkiPrefs({ deckName: ankiDeck, modelName: ankiModel });
+      }
+    } catch (err) {
+      ankiStatus = {
+        connected: false,
+        version: 0,
+        decks: [],
+        models: [],
+        error: (err as Error).message,
+      };
+    } finally {
+      ankiChecking = false;
+    }
+  }
+
+  $effect(() => {
+    if (open && format === 'anki_connect' && !ankiStatus && !ankiChecking) {
+      void probeAnki();
+    }
   });
 
   const scopeOptions = $derived<SegmentOption[]>([
@@ -66,6 +115,7 @@
   const formatOptions: SegmentOption[] = [
     { value: 'html', label: '交互 HTML', title: '零依赖单文件离线复习应用（含 4 种题型与词族）' },
     { value: 'anki_tsv', label: 'Anki TSV', title: 'Anki 原生制表符导入文件' },
+    { value: 'anki_connect', label: 'Anki 推送', title: '直连本机 AnkiConnect 制卡' },
     { value: 'json', label: 'JSON', title: '完整字段备份' },
     { value: 'csv', label: 'CSV', title: '表格软件' },
     { value: 'md', label: 'Markdown', title: 'Obsidian / Notion' },
@@ -90,6 +140,36 @@
   const estimate = $derived(estimateHtmlPackageBytes(targetCards, embedAudio));
 
   async function run() {
+    if (format === 'anki_connect') {
+      if (!targetCards.length) return;
+      ankiPushing = true;
+      ankiResult = null;
+      saveAnkiPrefs({
+        deckName: ankiDeck,
+        modelName: ankiModel,
+        allowDuplicate: ankiAllowDup,
+      });
+      try {
+        const res = await api.ankiPush({
+          all_cards: targetIds === null,
+          card_ids: targetIds ?? [],
+          deck_name: ankiDeck,
+          model_name: ankiModel,
+          allow_duplicate: ankiAllowDup,
+        });
+        ankiResult = res;
+        const failedCount = res.failed?.length ?? 0;
+        toast(
+          `Anki 推送完成：新增 ${res.added ?? 0}，跳过重复 ${res.skipped ?? 0}${failedCount ? `，失败 ${failedCount}` : ''}`,
+          failedCount ? 'warn' : 'info',
+        );
+      } catch (err) {
+        toast((err as Error).message || '推送到 Anki 失败', 'warn');
+      } finally {
+        ankiPushing = false;
+      }
+      return;
+    }
     const result = await exportLexiconSubset({
       ids: targetIds,
       format,
@@ -155,7 +235,7 @@
 
     <div class="export-block">
       <span class="export-label">格式</span>
-      <SegmentedControl options={formatOptions} value={format} size="sm" ariaLabel="导出格式" onchange={(value) => (format = value as ExportFormat)} />
+      <SegmentedControl options={formatOptions} value={format} size="sm" ariaLabel="导出格式" onchange={(value) => (format = value as SheetMode)} />
     </div>
 
     {#if format === 'html'}
@@ -191,6 +271,86 @@
             <Icon name="info" size={11} />
             内嵌原声后体积超过 20 MB，手机或平板浏览器加载可能偏慢；可取消上方勾选「仅导出词卡」。
           </p>
+        {/if}
+      </div>
+    {:else if format === 'anki_connect'}
+      <div class="html-opts" data-lex-export-anki-opts>
+        <div class="anki-head">
+          <span class="export-hint">
+            {#if ankiChecking}
+              正在检测本机 AnkiConnect…
+            {:else if ankiStatus?.connected}
+              已连接 AnkiConnect v{ankiStatus.version} · 将推送 <b>{targetCards.length}</b> 张词卡
+            {:else}
+              未连接到本机 Anki（127.0.0.1:8765）
+            {/if}
+          </span>
+          <MacButton size="sm" variant="ghost" disabled={ankiChecking} onclick={() => void probeAnki()}>
+            刷新连接
+          </MacButton>
+        </div>
+
+        {#if ankiStatus && !ankiStatus.connected}
+          <p class="export-warn" data-lex-anki-offline>
+            <Icon name="info" size={11} />
+            {ankiStatus.error || '请先启动 Anki 桌面端并确认已安装 AnkiConnect 插件（插件代码 2055492159）。'}
+          </p>
+        {:else if ankiStatus?.connected}
+          <div class="anki-grid">
+            <div class="export-block">
+              <span class="export-label">目标牌组</span>
+              <SelectControl
+                size="sm"
+                value={ankiDeck}
+                ariaLabel="选择 Anki 牌组"
+                data-lex-anki-deck
+                onchange={(e) => {
+                  ankiDeck = e.currentTarget.value;
+                  saveAnkiPrefs({ deckName: ankiDeck });
+                }}
+              >
+                {#each ankiStatus.decks ?? [] as deck (deck)}
+                  <option value={deck}>{deck}</option>
+                {/each}
+              </SelectControl>
+            </div>
+            <div class="export-block">
+              <span class="export-label">笔记模板</span>
+              <SelectControl
+                size="sm"
+                value={ankiModel}
+                ariaLabel="选择 Anki 笔记模板"
+                data-lex-anki-model
+                onchange={(e) => {
+                  ankiModel = e.currentTarget.value;
+                  saveAnkiPrefs({ modelName: ankiModel });
+                }}
+              >
+                {#each ankiStatus.models ?? [] as model (model)}
+                  <option value={model}>{model}</option>
+                {/each}
+              </SelectControl>
+            </div>
+          </div>
+          <label class="audio-row">
+            <CheckBox
+              checked={ankiAllowDup}
+              ariaLabel="允许推送重复词条"
+              onclick={() => {
+                ankiAllowDup = !ankiAllowDup;
+                saveAnkiPrefs({ allowDuplicate: ankiAllowDup });
+              }}
+            />
+            <span>允许重复词条（默认跳过 Anki 中已存在的同词头笔记）</span>
+          </label>
+        {/if}
+
+        {#if ankiResult}
+          <div class="export-done" data-lex-anki-done>
+            <span class="done-title">
+              推送完成：新增 {ankiResult.added ?? 0} · 跳过重复 {ankiResult.skipped ?? 0}{(ankiResult.failed?.length ?? 0) ? ` · 失败 ${ankiResult.failed?.length ?? 0}` : ''}
+            </span>
+          </div>
         {/if}
       </div>
     {:else}
@@ -239,9 +399,21 @@
   {#snippet footer()}
     <div class="export-foot">
       <MacButton size="sm" variant="ghost" onclick={() => (open = false)}>关闭</MacButton>
-      <MacButton size="sm" variant="primary" disabled={!targetCards.length || lexicon.exporting} data-lex-export-submit onclick={() => void run()}>
-        选择保存位置并导出
-      </MacButton>
+      {#if format === 'anki_connect'}
+        <MacButton
+          size="sm"
+          variant="primary"
+          disabled={!targetCards.length || !ankiStatus?.connected || ankiPushing}
+          data-lex-anki-submit
+          onclick={() => void run()}
+        >
+          {ankiPushing ? '推送中…' : `推送 ${targetCards.length} 张到 Anki`}
+        </MacButton>
+      {:else}
+        <MacButton size="sm" variant="primary" disabled={!targetCards.length || lexicon.exporting} data-lex-export-submit onclick={() => void run()}>
+          选择保存位置并导出
+        </MacButton>
+      {/if}
     </div>
   {/snippet}
 </ModalSheet>
@@ -343,6 +515,17 @@
   }
   .sr-input {
     display: none;
+  }
+  .anki-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+  }
+  .anki-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--sp-3);
   }
   .export-foot {
     display: flex;
