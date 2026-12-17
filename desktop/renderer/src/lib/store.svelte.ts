@@ -194,7 +194,7 @@ export type View =
   | 'prompts'
   | 'export'
   | 'report'
-  | 'settings' | 'lexicon' | 'style';
+  | 'settings' | 'lexicon' | 'style' | 'glossary';
 
 export interface AppConfig {
   version: string;

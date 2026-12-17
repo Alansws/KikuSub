@@ -103,6 +103,7 @@ const LABELS: Record<View, string> = {
   settings: '设置',
   lexicon: '个人词库',
   style: '风格校准库',
+  glossary: '专名术语库',
 };
 
 /** 页面的展示名（标题栏面包屑、空态文案、无障碍名都读它）。 */
