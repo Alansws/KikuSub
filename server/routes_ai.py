@@ -346,10 +346,14 @@ def test_ai(payload: AiTestRequest, request: Request) -> dict:
         raise ApiError("AI_UPSTREAM_ERROR", message=exc.message, status=424) from exc
 
 
-
-
-
-
+@router.post("/api/ai/models")
+def list_ai_models(payload: AiTestRequest, request: Request) -> dict:
+    """自动拉取 OpenAI 兼容 /models 列表（5 秒超时，绝不记录密钥）。"""
+    base_url = payload.base_url or str(_ai_settings(request).get("ai_base_url") or "")
+    try:
+        return ai_client.list_models(base_url, request.headers.get("x-ai-key") or "")
+    except ai_client.AiError as exc:
+        raise ApiError("AI_UPSTREAM_ERROR", message=exc.message, status=424) from exc
 
 
 

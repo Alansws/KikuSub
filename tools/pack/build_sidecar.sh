@@ -65,6 +65,7 @@ rm_tree "$OUT/dist/$NAME" "$OUT/work/$NAME"
   --hidden-import onnxruntime \
   --collect-all onnxruntime \
   --collect-all jieba \
+  --hidden-import fsrs \
   --collect-data demucs \
   --collect-data certifi \
   --hidden-import core.separate \

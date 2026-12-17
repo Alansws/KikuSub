@@ -871,3 +871,69 @@ def test_connection(cfg: AiConfig) -> dict:
         "model": cfg.model,
         "host": _host(cfg.base_url),
     }
+
+
+def _models_urls(base_url: str) -> list[str]:
+    url = (base_url or "").strip().rstrip("/")
+    if url.endswith("/chat/completions"):
+        url = url[: -len("/chat/completions")]
+    if not url:
+        return []
+    candidates = [f"{url}/models"]
+    if not url.endswith("/v1"):
+        candidates.append(f"{url}/v1/models")
+    return candidates
+
+
+def list_models(base_url: str, api_key: str = "", provider: str = "") -> dict:
+    """拉取 OpenAI 兼容 /models 列表（5 秒超时，过滤排序，严禁记录 api_key）。"""
+    del provider  # 预留扩展位，当前统一走 OpenAI-compatible /models
+    urls = _models_urls(base_url)
+    if not urls:
+        raise AiError("请先填写服务地址", retryable=False, kind="config")
+    last_err: AiError | None = None
+    for idx, url in enumerate(urls):
+        request = urllib.request.Request(
+            url,
+            method="GET",
+            headers={"Accept": "application/json"},
+        )
+        if api_key.strip():
+            request.add_header("Authorization", f"Bearer {api_key.strip()}")
+        try:
+            with urllib.request.urlopen(request, timeout=5.0) as resp:
+                raw = resp.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404 and idx + 1 < len(urls):
+                continue
+            if exc.code in (401, 403):
+                raise AiError("鉴权失败，请检查 API Key", status=exc.code, retryable=False, kind="auth") from exc
+            raise AiError(f"拉取模型列表失败（HTTP {exc.code}）", status=exc.code, retryable=False, kind="http") from exc
+        except urllib.error.URLError as exc:
+            last_err = AiError(f"连不上模型服务：{getattr(exc, 'reason', exc)}", retryable=True, kind="network")
+            break
+        except TimeoutError as exc:
+            last_err = AiError("拉取模型列表超时（5s）", retryable=True, kind="timeout")
+            break
+        except OSError as exc:
+            last_err = AiError(f"网络错误：{exc}", retryable=True, kind="network")
+            break
+
+        try:
+            data = json.loads(raw)
+        except ValueError as exc:
+            raise AiError("模型列表响应不是合法 JSON", retryable=False, kind="parse") from exc
+
+        items = data.get("data") if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            raise AiError("模型列表响应缺少 data 数组", retryable=False, kind="parse")
+        ids = sorted({
+            str(item.get("id") or "").strip()
+            for item in items
+            if isinstance(item, dict) and str(item.get("id") or "").strip()
+        })
+        return {"models": ids, "host": _host(base_url)}
+
+    if last_err is not None:
+        raise last_err
+    raise AiError("未找到可用的 /models 接口", retryable=False, kind="http")

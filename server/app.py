@@ -492,6 +492,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
         只显示用户启用的引擎；`size` 字段特意不算（目录遍历留给设置页）。
         """
         from core import engines as engine_registry
+        from core import memory
         from core import settings as settings_store
 
         current = settings_store.load_settings(config.settings_path)
@@ -503,6 +504,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
             "version": API_VERSION,
             "device": device,
             "device_pending": not warmup_mod.torch_loaded(),
+            "total_ram_gb": memory.total_ram_gb(),
             "models_dir": str(MODELS_DIR),
             "output_dir": str(config.output_dir),
             # 字幕实际落盘目录（设置页可改）；output_dir 仍存放日志/质检/代理。
