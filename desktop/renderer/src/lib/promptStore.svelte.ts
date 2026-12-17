@@ -29,6 +29,7 @@ export const prompts = $state({
   path: '',
   loading: false,
   error: '',
+  activeCategory: 'translate' as PromptCategory,
 });
 
 const SELECTED_FIELD: Record<PromptCategory, string> = {
@@ -38,6 +39,12 @@ const SELECTED_FIELD: Record<PromptCategory, string> = {
   reshape_single: 'selectedReshapeSingle',
   reshape_dual: 'selectedReshapeDual',
 };
+
+export function setActivePromptCategory(cat: PromptCategory): void {
+  if (Object.prototype.hasOwnProperty.call(SELECTED_FIELD, cat)) {
+    prompts.activeCategory = cat;
+  }
+}
 
 let promptsLoaded = false;
 

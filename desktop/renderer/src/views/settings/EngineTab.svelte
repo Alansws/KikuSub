@@ -95,6 +95,7 @@
 
 <div class="sections">
   <SettingsSection
+    settingId="engines-main"
     title="日语主力引擎"
     caption={GROUP_CAPTIONS.ja}
     layout="grid2"
@@ -115,6 +116,7 @@
 
   {#if vadAssets.length}
     <SettingsSection
+      settingId="engines-vad"
       title="辅助权重（切分器 / 强制对齐）"
       caption="WhisperSeg 负责切分；Qwen3-ForcedAligner 负责逐字精对齐。"
     >

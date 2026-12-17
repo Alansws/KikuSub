@@ -58,7 +58,7 @@ function registerContextMenuIpc({ ipcMain, Menu, BrowserWindow, isHeadless }) {
     await new Promise((resolve) => {
       menu.popup({
         window: win,
-        callback: () => resolve(),
+        callback: () => setImmediate(() => resolve()),
       });
     });
     return { actionId: selectedId };

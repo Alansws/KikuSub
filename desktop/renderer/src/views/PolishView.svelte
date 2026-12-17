@@ -593,17 +593,19 @@
             {ai.cancelling ? '正在中断…' : '停止'}
           </MacButton>
         {/if}
-        <MacButton
-          variant="secondary"
-          size="sm"
-          onclick={startAiPolish}
-          disabled={ai.generating || !app.cues.length || !apiReady}
-          title={apiReady
-            ? '生成一份润色建议（不修改字幕）'
-            : '先在设置 → Agent 与 AI 里启用并配置 API Key'}
-        >
-          {ai.generating ? `生成中 ${ai.progress}%` : 'API 生成'}
-        </MacButton>
+        {#if !isEmpty || ai.generating}
+          <MacButton
+            variant="primary"
+            size="sm"
+            onclick={startAiPolish}
+            disabled={ai.generating || !app.cues.length || !apiReady}
+            title={apiReady
+              ? '生成一份润色建议（不修改字幕）'
+              : '先在设置 → Agent 与 AI 里启用并配置 API Key'}
+          >
+            {ai.generating ? `生成中 ${ai.progress}%` : 'API 生成'}
+          </MacButton>
+        {/if}
       {:else}
         <MacButton
           variant={pendingPaste || isEmpty ? 'secondary' : 'primary'}

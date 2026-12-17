@@ -598,17 +598,19 @@
             {ai.cancelling ? '正在中断…' : '停止'}
           </MacButton>
         {/if}
-        <MacButton
-          variant={isEmpty ? 'secondary' : 'primary'}
-          size="sm"
-          onclick={startAiTranslate}
-          disabled={ai.generating || !app.cues.length || !apiReady}
-          title={apiReady
-            ? '把原文字幕翻译成所选语种（只生成建议，不改原文）'
-            : '先在设置 → Agent 与 AI 里启用并配置 API Key'}
-        >
-          {ai.generating ? `生成中 ${ai.progress}%` : 'API 生成'}
-        </MacButton>
+        {#if !isEmpty || ai.generating}
+          <MacButton
+            variant="primary"
+            size="sm"
+            onclick={startAiTranslate}
+            disabled={ai.generating || !app.cues.length || !apiReady}
+            title={apiReady
+              ? '把原文字幕翻译成所选语种（只生成建议，不改原文）'
+              : '先在设置 → Agent 与 AI 里启用并配置 API Key'}
+          >
+            {ai.generating ? `生成中 ${ai.progress}%` : 'API 生成'}
+          </MacButton>
+        {/if}
       {:else}
         <MacButton
           variant={pendingPaste || isEmpty ? 'secondary' : 'primary'}
@@ -974,8 +976,6 @@
     font-family: var(--font-cue);
     font-size: var(--fs-cue);
     line-height: var(--lh-cue);
-    content-visibility: auto;
-    contain-intrinsic-size: auto 44px;
     transition: background var(--dur-fast) var(--ease);
   }
   .row:hover {

@@ -22,9 +22,13 @@ import {
 } from './glossary.svelte';
 import { lexicon } from './lexicon.svelte';
 import {
+  prompts,
+  setActivePromptCategory,
   writeProjectBackground,
   type PromptCategory,
 } from './promptStore.svelte';
+import { closeSettings, openSettings, settingsNav } from './settings/nav.svelte';
+import type { SettingsTabId } from './settings/tabs';
 import { shortcuts } from './shortcuts.svelte';
 import { sidebarPrefs, toggleSidebar } from './sidebarPrefs.svelte';
 import { app, play, setView, type View } from './store.svelte';
@@ -66,8 +70,6 @@ const VALID_ACTIONS = [
   'modal.close',
 ] as const;
 
-let activePromptCategory: PromptCategory = 'translate';
-
 function nextFrame(): Promise<void> {
   return new Promise((resolve) => {
     if (typeof requestAnimationFrame === 'undefined') {
@@ -79,6 +81,7 @@ function nextFrame(): Promise<void> {
 }
 
 function currentModal(): string {
+  if (settingsNav.open) return 'settings';
   if (commandPalette.open) return 'commandPalette';
   if (shortcuts.open) return 'shortcuts';
   return '';
@@ -118,6 +121,8 @@ export function collectUiState(): Record<string, unknown> {
     glossaryTab: glossary.tab,
     glossaryScope: glossary.scope,
     sidebarCollapsed: sidebarPrefs.collapsed,
+    settingsOpen: settingsNav.open,
+    settingsTab: settingsNav.tab,
     activeModal: currentModal(),
     mediaPath: app.media?.path ?? '',
     cueCount: app.cues.length,
@@ -125,7 +130,7 @@ export function collectUiState(): Record<string, unknown> {
     playheadTime: play.time,
     hasAltReview: dual.exists,
     translations: Object.keys(app.translations),
-    promptCategory: activePromptCategory,
+    promptCategory: prompts.activeCategory,
     lexiconQuery: lexicon.query,
     availableActions: availableActionsForView(app.view),
   };
@@ -136,13 +141,18 @@ async function runGoto(params: Record<string, unknown>): Promise<Record<string, 
   if (!VALID_VIEWS.includes(view)) {
     throw new Error(`未知视图：${view}（可选：${VALID_VIEWS.join(', ')}）`);
   }
-  setView(view);
   const tab = String(params.tab ?? '').trim();
+  if (view === 'settings') {
+    openSettings((tab || undefined) as SettingsTabId | undefined);
+  } else {
+    if (settingsNav.open) closeSettings();
+    setView(view);
+  }
   if (view === 'review' && (tab === 'cue' || tab === 'qa' || tab === 'chapters')) {
     app.inspectorTab = tab;
   }
   if (view === 'prompts' && tab) {
-    activePromptCategory = tab as PromptCategory;
+    setActivePromptCategory(tab as PromptCategory);
   }
   const cueIdx = params.cue_index ?? params.cueIndex;
   if (typeof cueIdx === 'number' && Number.isFinite(cueIdx) && app.cues.length > 0) {
@@ -208,7 +218,7 @@ async function runAct(params: Record<string, unknown>): Promise<Record<string, u
       break;
     case 'prompts.select_category': {
       const cat = String(args.category ?? 'translate') as PromptCategory;
-      activePromptCategory = cat;
+      setActivePromptCategory(cat);
       break;
     }
     case 'prompts.set_background': {
@@ -229,6 +239,7 @@ async function runAct(params: Record<string, unknown>): Promise<Record<string, u
       commandPalette.open = true;
       break;
     case 'modal.close':
+      closeSettings();
       shortcuts.open = false;
       commandPalette.open = false;
       break;

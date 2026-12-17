@@ -107,12 +107,13 @@
           </MacButton>
         {/if}
         <IconButton
-          icon="close"
           size="sm"
           label="关闭批量队列抽屉"
           title="关闭"
           onclick={closeBatchDrawer}
-        />
+        >
+          <Icon name="close" size={12} />
+        </IconButton>
       </div>
     </header>
 
@@ -179,13 +180,14 @@
                 {/if}
                 {#if item.status !== 'running'}
                   <IconButton
-                    icon="trash"
                     size="sm"
                     label="移除队列项"
                     title="从队列移除"
                     disabled={batchState.busy}
                     onclick={() => onRemove(item.id)}
-                  />
+                  >
+                    <Icon name="trash" size={12} />
+                  </IconButton>
                 {/if}
               </div>
             </li>

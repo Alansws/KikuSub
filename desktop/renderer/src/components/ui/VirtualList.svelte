@@ -1,6 +1,7 @@
 <script lang="ts" generics="T">
   import { createVirtualizer } from '@tanstack/svelte-virtual';
-  import type { Snippet } from 'svelte';
+  import { untrack, type Snippet } from 'svelte';
+  import { get } from 'svelte/store';
 
   interface Props {
     items: readonly T[];
@@ -12,6 +13,7 @@
     gap?: number;
     paddingBottom?: number;
     resetKey?: unknown;
+    measure?: boolean;
     onscroll?: (event: Event) => void;
     scrollEl?: HTMLDivElement | null;
     children: Snippet<[item: T, index: number]>;
@@ -27,6 +29,7 @@
     gap = 0,
     paddingBottom = 0,
     resetKey,
+    measure = true,
     onscroll,
     scrollEl = $bindable<HTMLDivElement | null>(null),
     children,
@@ -42,14 +45,38 @@
   });
 
   $effect(() => {
-    $virtualizer.setOptions({
-      count: items.length,
-      getScrollElement: () => scrollEl,
-      estimateSize: (index) => estimateSize(index),
-      overscan,
-      gap,
-      getItemKey: getKey ? (index) => getKey(items[index], index) : undefined,
+    const count = items.length;
+    const el = scrollEl;
+    const os = overscan;
+    const g = gap;
+    const keyFn = getKey;
+    const list = items;
+    const est = estimateSize;
+    untrack(() => {
+      get(virtualizer).setOptions({
+        count,
+        getScrollElement: () => el,
+        estimateSize: (index) => est(index),
+        overscan: os,
+        gap: g,
+        getItemKey: keyFn ? (index) => keyFn(list[index], index) : undefined,
+      });
     });
+  });
+
+  $effect(() => {
+    const el = scrollEl;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let prevH = el.clientHeight;
+    const ro = new ResizeObserver(() => {
+      const nextH = el.clientHeight;
+      if (prevH === 0 && nextH > 0) {
+        untrack(() => get(virtualizer).measure());
+      }
+      prevH = nextH;
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
   });
 
   let prevResetKey: unknown = undefined;
@@ -63,18 +90,16 @@
     }
     if (!Object.is(prevResetKey, next)) {
       prevResetKey = next;
-      if (scrollEl) scrollEl.scrollTop = 0;
-      $virtualizer.scrollToOffset(0);
+      untrack(() => {
+        if (scrollEl) scrollEl.scrollTop = 0;
+        get(virtualizer).scrollToOffset(0);
+      });
     }
   });
 
   function measureRow(node: HTMLDivElement) {
-    $virtualizer.measureElement(node);
-    return {
-      update() {
-        $virtualizer.measureElement(node);
-      },
-    };
+    if (!measure) return;
+    get(virtualizer).measureElement(node);
   }
 
   export function scrollToIndex(
@@ -88,12 +113,12 @@
   ) {
     if (index < 0 || index >= items.length) return;
     const opts = typeof options === 'string' ? { align: options } : options;
-    $virtualizer.scrollToIndex(index, opts);
+    get(virtualizer).scrollToIndex(index, opts);
   }
 
   export function scrollToOffset(offset: number) {
     if (scrollEl) scrollEl.scrollTop = offset;
-    $virtualizer.scrollToOffset(offset);
+    get(virtualizer).scrollToOffset(offset);
   }
 </script>
 

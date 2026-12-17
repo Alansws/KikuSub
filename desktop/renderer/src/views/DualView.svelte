@@ -168,11 +168,13 @@
     await importAltReview();
   }
 
+  let loadedDiffSignature = '';
   $effect(() => {
-    void app.connected;
-    void app.media?.id;
-    void app.cuesRevision;
-    if (app.connected) void loadAltDiff();
+    if (!app.connected || app.view !== 'dual') return;
+    const sig = `${app.media?.id ?? ''}:${app.cuesRevision}`;
+    if (sig === loadedDiffSignature) return;
+    loadedDiffSignature = sig;
+    void loadAltDiff();
   });
 
   function rowKey(row: DualRow): string {
@@ -1065,8 +1067,6 @@
     font-family: var(--font-cue);
     font-size: var(--fs-cue);
     line-height: var(--lh-cue);
-    content-visibility: auto;
-    contain-intrinsic-size: auto 44px;
     transition: background var(--dur-fast) var(--ease);
   }
   .row:hover {

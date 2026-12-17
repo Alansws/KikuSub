@@ -14,12 +14,11 @@ import type {
 } from './api.gen';
 import { onWorkspaceEvent } from './workspaceSocket.svelte';
 
-export type BatchStep = 'transcribe' | 'polish' | 'reshape' | 'translate' | 'export';
+export type BatchStep = 'transcribe' | 'polish' | 'translate' | 'export';
 
 export const BATCH_STEP_LABELS: Record<BatchStep, string> = {
   transcribe: '转录',
   polish: '润色',
-  reshape: '重排',
   translate: '翻译',
   export: '导出',
 };

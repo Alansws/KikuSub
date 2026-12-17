@@ -198,132 +198,50 @@
     void exportCueAudioClip(index);
   }
 
-  let domMenuVisible = $state(false);
-
-  function buildNativeItems(m: ContextMenuState) {
-    const items: { id?: string; label?: string; type?: 'normal' | 'separator'; enabled?: boolean }[] = [
-      {
-        label: `${tcShort(m.t)}  ${
-          m.index >= 0
-            ? `第 ${m.index + 1} 句`
-            : addRange
-              ? `选区 ${(addRange.end - addRange.start).toFixed(2)} 秒`
-              : '0.8 秒'
-        }`,
-        enabled: false,
-      },
-      { type: 'separator' },
-    ];
-
-    if (m.merge.length >= 2) {
-      items.push({ id: 'merge', label: `合并这 ${m.merge.length} 句字幕` });
-      items.push({ type: 'separator' });
-    } else if (m.mergeBlocked) {
-      items.push({ label: `无法合并（${m.mergeBlocked}）`, enabled: false });
-      items.push({ type: 'separator' });
-    }
-
-    if (m.index >= 0) {
-      if (canSplit) items.push({ id: 'split', label: '切割字幕' });
-      items.push({ id: 'toggle-flag', label: targetFlagged ? '取消疑难标记' : '标记为疑难句' });
-      if (flagTotal > 0) {
-        items.push({
-          id: 'toggle-flag-filter',
-          label: flagFilter.only ? '显示全部字幕' : `只看疑难句（${flagTotal} 条）`,
-        });
-        items.push({ id: 'clear-flags', label: '清除全部疑难标记' });
-      }
-      items.push({ type: 'separator' });
-      items.push({ id: 'export-clip', label: '导出这句音频片段', enabled: !clipRunning });
-      items.push({ id: 'new-voice', label: '以此句音频新建音色' });
-      items.push({ id: 'audition', label: '试听这句原声' });
-      items.push({ type: 'separator' });
-      items.push({ id: 'capture-lexicon', label: '收入个人词库' });
-      items.push({ id: 'capture-style', label: '记入风格库' });
-      items.push({ type: 'separator' });
-    }
-    items.push({ id: 'add-cue', label: '添加字幕' });
-    return items;
-  }
-
-  function runNativeAction(actionId: string | null, m: ContextMenuState) {
-    if (!actionId) {
-      menu = null;
-      return;
-    }
-    switch (actionId) {
-      case 'merge':
-        mergeHere(m.merge);
-        return;
-      case 'split':
-        splitHere();
-        return;
-      case 'toggle-flag':
-        toggleFlagHere();
-        return;
-      case 'toggle-flag-filter':
-        menu = null;
-        toggleFlagFilter();
-        return;
-      case 'clear-flags':
-        menu = null;
-        void clearAllFlags();
-        return;
-      case 'export-clip':
-        exportClipHere();
-        return;
-      case 'new-voice':
-        openVoiceDialog(m.index);
-        return;
-      case 'audition':
-        audition();
-        return;
-      case 'capture-lexicon':
-        captureLexiconHere();
-        return;
-      case 'capture-style':
-        captureStyleHere();
-        return;
-      case 'add-cue':
-        void addCueHere();
-        return;
-      default:
-        menu = null;
-    }
-  }
+  let menuEl = $state<HTMLDivElement | null>(null);
+  let clampedPos = $derived.by(() => {
+    if (!menu) return { left: 0, top: 0 };
+    const vw = typeof window === 'undefined' ? 1440 : window.innerWidth;
+    const vh = typeof window === 'undefined' ? 900 : window.innerHeight;
+    const estW = 216;
+    const estH = menuEl?.offsetHeight || 340;
+    return {
+      left: Math.max(8, Math.min(menu.x, vw - estW - 8)),
+      top: Math.max(8, Math.min(menu.y, vh - estH - 8)),
+    };
+  });
 
   $effect(() => {
-    const m = menu;
-    if (!m) {
-      domMenuVisible = false;
-      return;
-    }
-    const popup = window.kikusub?.popupContextMenu;
-    if (typeof popup !== 'function') {
-      domMenuVisible = true;
-      return;
-    }
-    domMenuVisible = false;
-    let cancelled = false;
-    void popup(buildNativeItems(m))
-      .then((res) => {
-        if (cancelled || menu !== m) return;
-        if (res === null) {
-          domMenuVisible = true;
-          return;
-        }
-        runNativeAction(res.actionId, m);
-      })
-      .catch(() => {
-        if (!cancelled && menu === m) domMenuVisible = true;
-      });
-    return () => {
-      cancelled = true;
+    if (!menu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        menu = null;
+        return;
+      }
+      if (!menuEl) return;
+      const items = Array.from(
+        menuEl.querySelectorAll<HTMLButtonElement>('button.ctx-item:not(:disabled)'),
+      );
+      if (items.length === 0) return;
+      const idx = items.indexOf(document.activeElement as HTMLButtonElement);
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        items[(idx + 1) % items.length]?.focus();
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        items[(idx - 1 + items.length) % items.length]?.focus();
+      } else if (e.key === 'Enter' && idx >= 0) {
+        e.preventDefault();
+        items[idx]?.click();
+      }
     };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
   });
 </script>
 
-{#if menu && domMenuVisible}
+{#if menu}
   <button
     class="ctx-backdrop"
     use:portal
@@ -331,9 +249,10 @@
     onclick={() => (menu = null)}
   ></button>
   <div
+    bind:this={menuEl}
     class="ctx-menu"
     use:portal
-    style="left:{menu.x}px;top:{menu.y}px"
+    style="left:{clampedPos.left}px;top:{clampedPos.top}px"
     role="menu"
     aria-label="音轨菜单"
   >
@@ -351,7 +270,6 @@
       <button class="ctx-item" onclick={() => mergeHere(menu!.merge)} role="menuitem">
         <Icon name="merge" size={12} />
         <span class="ctx-label">合并这 {menu.merge.length} 句字幕</span>
-        <span class="ctx-hint">一起合并</span>
       </button>
       <div class="ctx-sep"></div>
     {:else if menu.mergeBlocked}
@@ -370,7 +288,6 @@
         <button class="ctx-item" onclick={splitHere} role="menuitem">
           <Icon name="split" size={12} />
           <span class="ctx-label">切割字幕</span>
-          <span class="ctx-hint">分成两句</span>
         </button>
       {/if}
       <!-- 疑难句标记的正规入口（2026-12-09）：表格行与波形字幕条共用这一份菜单，
@@ -387,7 +304,6 @@
       >
         <Icon name="flag" size={12} />
         <span class="ctx-label">{targetFlagged ? '取消疑难标记' : '标记为疑难句'}</span>
-        <span class="ctx-hint">{targetFlagged ? '取消' : '待回听 / 低把握'}</span>
       </button>
       {#if flagTotal > 0}
         <button
@@ -417,7 +333,7 @@
         >
           <Icon name="close" size={12} />
           <span class="ctx-label">清除全部疑难标记</span>
-          <span class="ctx-hint">⌘Z 可撤回</span>
+          <span class="ctx-hint">⌘Z</span>
         </button>
       {/if}
       <div class="ctx-sep"></div>
@@ -432,7 +348,7 @@
       >
         <Icon name="export" size={12} />
         <span class="ctx-label">导出这句音频片段</span>
-        <span class="ctx-hint">{clipRunning ? '导出中' : '无损 WAV'}</span>
+        <span class="ctx-hint">{clipRunning ? '导出中' : 'WAV'}</span>
       </button>
       <button
         class="ctx-item"
@@ -457,7 +373,6 @@
       >
         <Icon name="book" size={12} />
         <span class="ctx-label">收入个人词库</span>
-        <span class="ctx-hint">错写与语块</span>
       </button>
       <!-- 紧邻词库：两者都是「这一句值得留下来」，只是去的地方不同。 -->
       <button
@@ -469,18 +384,15 @@
       >
         <Icon name="star" size={12} />
         <span class="ctx-label">记入风格库</span>
-        <span class="ctx-hint">对比三元组</span>
       </button>
       <div class="ctx-sep"></div>
     {/if}
     <button class="ctx-item" onclick={addCueHere} role="menuitem" data-ctx-add-cue>
       <Icon name="plus" size={12} />
       <span class="ctx-label">添加字幕</span>
-      <span class="ctx-hint">
-        {addRange
-          ? `按选区铺 ${(addRange.end - addRange.start).toFixed(2)} 秒`
-          : '在光标处居中插入空字幕'}
-      </span>
+      {#if addRange}
+        <span class="ctx-hint">选区 {(addRange.end - addRange.start).toFixed(2)}s</span>
+      {/if}
     </button>
   </div>
 {/if}
@@ -496,7 +408,7 @@
     cursor: default;
   }
   .ctx-sep {
-    height: 1px;
+    height: 0.5px;
     margin: var(--sp-1) 6px;
     background: var(--line);
   }
@@ -527,10 +439,12 @@
   .ctx-menu {
     position: fixed;
     z-index: 71;
-    width: 248px;
-    padding: var(--sp-1);
-    border-radius: 6px;
-    background: var(--raise);
+    width: 212px;
+    padding: 5px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--raise) 88%, transparent);
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
     border: 1px solid var(--line);
     box-shadow: var(--shadow-pop);
   }
@@ -564,9 +478,11 @@
     cursor: pointer;
     text-align: left;
   }
-  .ctx-item:hover {
+  .ctx-item:hover,
+  .ctx-item:focus-visible {
     background: var(--accent);
     color: var(--on-accent);
+    outline: none;
   }
   .ctx-item:disabled {
     opacity: 0.45;

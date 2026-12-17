@@ -417,8 +417,6 @@ button.aiw-chip:hover {
   font-family: var(--font-cue);
   font-size: var(--fs-cue);
   line-height: var(--lh-cue);
-  content-visibility: auto;
-  contain-intrinsic-size: auto 44px;
   transition: background var(--dur-fast) var(--ease);
 }
 .aiw-row:hover {

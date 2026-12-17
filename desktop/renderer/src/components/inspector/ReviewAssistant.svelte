@@ -174,7 +174,7 @@
           onclick={expandDialog}
           title="展开多轮对话浮窗：完整历史、每轮朗读与采用"
         >
-          <Icon name="display" size={11} />
+          <Icon name="sparkle" size={11} />
           <span>展开对话</span>
         </MacButton>
       {/if}

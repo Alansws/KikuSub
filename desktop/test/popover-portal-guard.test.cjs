@@ -60,6 +60,7 @@ const ALLOWED = new Map([
   ['components/EngineSetup.svelte::.setup-overlay', '引擎安装向导的模态层（320）'],
   ['components/FirstRun.svelte::.setup-overlay', '首启向导的模态层（320）'],
   ['components/ui/ModalSheet.svelte::.ui-sheet-backdrop', '通用模态纸（210），由 ModalSheet 统一管'],
+  ['components/CommandPaletteHost.svelte::.cmd-scrim', 'Spotlight 风格全局命令面板遮罩（220）：铺满视口的居中模态层'],
   ['components/ui/WindowDropOverlay.svelte::.ui-drop', '整窗拖放提示（300），必须盖住整窗'],
   ['components/review/ReviewVoiceDialog.svelte::.vd', '「新建克隆音色」小表（81）：use:portal 挂在 body，居中模态'],
   ['components/review/ReviewVoiceDialog.svelte::.vd-backdrop', '上面那张小表的遮罩（80）'],

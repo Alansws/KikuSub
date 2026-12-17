@@ -196,24 +196,24 @@
     size="sm"
     active={condensed.skipSilence}
     ariaPressed={condensed.skipSilence}
-    class="mini-text"
+    class="follow-pill"
     data-condensed-skip
     onclick={toggleSkipSilence}
     title="浓缩播放：跳过长静音段"
   >
-    浓缩
+    <i aria-hidden="true"></i>浓缩
   </MacButton>
   <MacButton
     variant="ghost"
     size="sm"
     active={condensed.autoPauseAfterCue}
     ariaPressed={condensed.autoPauseAfterCue}
-    class="mini-text"
+    class="follow-pill"
     data-condensed-autopause
     onclick={toggleAutoPause}
     title="单句末自动暂停（空格继续）"
   >
-    句停
+    <i aria-hidden="true"></i>句停
   </MacButton>
 
   <!-- 专名词表主入口（2026-12-13 Q1-S3）：精校主战场原来完全没有这个词表的入口。 -->

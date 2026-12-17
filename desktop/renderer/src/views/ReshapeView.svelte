@@ -740,17 +740,19 @@
     {/snippet}
 
     <div class="aiw-actions">
-      <MacButton
-        variant={pendingPaste || isEmpty ? 'secondary' : 'primary'}
-        size="sm"
-        title={copyTitle}
-        onclick={() => void copyPrompt()}
-        disabled={!app.cues.length ||
-          (!isOps && reshape.stale) ||
-          (isOps ? structure.promptLoading : reshape.loadingPrompt)}
-      >
-        {(isOps ? structure.promptLoading : reshape.loadingPrompt) ? '准备中…' : '复制提示词'}
-      </MacButton>
+      {#if !isEmpty || pendingPaste}
+        <MacButton
+          variant={pendingPaste ? 'secondary' : 'primary'}
+          size="sm"
+          title={copyTitle}
+          onclick={() => void copyPrompt()}
+          disabled={!app.cues.length ||
+            (!isOps && reshape.stale) ||
+            (isOps ? structure.promptLoading : reshape.loadingPrompt)}
+        >
+          {(isOps ? structure.promptLoading : reshape.loadingPrompt) ? '准备中…' : '复制提示词'}
+        </MacButton>
+      {/if}
       <MacButton
         variant={pendingPaste && !isEmpty ? 'primary' : 'secondary'}
         size="sm"

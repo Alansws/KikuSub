@@ -9,6 +9,7 @@
 import type { Cue } from './api';
 import { renderWaveformFrame, type WaveformFramePayload } from './waveformPaint';
 import { createFrameScheduler, getWaveformColors } from './waveformTheme';
+import { resolveCanvasWorker } from './waveformWorkerResolve';
 import WaveformWorker from './waveform.worker?worker&inline';
 
 export { createFrameScheduler };
@@ -38,28 +39,8 @@ export interface WaveformPaintInput {
   resizeH: number;
 }
 
-const canvasWorkers = new WeakMap<HTMLCanvasElement, Worker | 'fallback'>();
-
 function resolveWorker(canvas: HTMLCanvasElement): Worker | null {
-  const existing = canvasWorkers.get(canvas);
-  if (existing === 'fallback') return null;
-  if (existing) return existing;
-
-  if (typeof Worker === 'undefined' || typeof canvas.transferControlToOffscreen !== 'function') {
-    canvasWorkers.set(canvas, 'fallback');
-    return null;
-  }
-
-  try {
-    const offscreen = canvas.transferControlToOffscreen();
-    const worker = new WaveformWorker();
-    worker.postMessage({ type: 'init', canvas: offscreen }, [offscreen]);
-    canvasWorkers.set(canvas, worker);
-    return worker;
-  } catch {
-    canvasWorkers.set(canvas, 'fallback');
-    return null;
-  }
+  return resolveCanvasWorker(canvas, () => new WaveformWorker());
 }
 
 /**

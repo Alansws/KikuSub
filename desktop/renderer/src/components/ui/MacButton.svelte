@@ -85,7 +85,8 @@
       background var(--dur-fast) var(--ease),
       border-color var(--dur-fast) var(--ease),
       color var(--dur-fast) var(--ease),
-      box-shadow var(--dur-fast) var(--ease);
+      box-shadow var(--dur-fast) var(--ease),
+      transform var(--dur-fast) var(--ease);
   }
 
   .ui-btn-sm {
@@ -152,6 +153,12 @@
   .ui-btn-ghost.ui-btn-active {
     background: var(--accent-soft);
     color: var(--accent-text);
+    border-color: color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+  .ui-btn-ghost.ui-btn-active:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    color: var(--accent-text);
+    border-color: color-mix(in srgb, var(--accent) 28%, transparent);
   }
 
   /* 链接档（2026-12 前端设计规范 · §2.1 Link）。
@@ -231,10 +238,16 @@
   .ui-btn-toolbar.ui-btn-active {
     background: var(--accent-soft);
     color: var(--accent-text);
+    border-color: color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+  .ui-btn-toolbar.ui-btn-active:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    color: var(--accent-text);
+    border-color: color-mix(in srgb, var(--accent) 28%, transparent);
   }
 
   .ui-btn:active:not(:disabled) {
-    transform: translateY(0.5px);
+    transform: scale(0.97);
   }
   .ui-btn:focus-visible {
     outline: 2px solid var(--accent-ring);

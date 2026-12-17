@@ -1,6 +1,7 @@
 import type { SettingsTabId } from './tabs';
 
 export interface SettingsSearchItem {
+  anchorId: string;
   tab: SettingsTabId;
   tabLabel: string;
   title: string;
@@ -10,6 +11,7 @@ export interface SettingsSearchItem {
 
 export const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
   {
+    anchorId: 'engines-main',
     tab: 'engines',
     tabLabel: '引擎',
     title: '启用引擎与模型权重',
@@ -17,6 +19,7 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
     keywords: 'whisper qwen firered parakeet asr onnx 模型 权重 下载',
   },
   {
+    anchorId: 'engines-vad',
     tab: 'engines',
     tabLabel: '引擎',
     title: '标点恢复与人声分离',
@@ -24,6 +27,7 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
     keywords: 'demucs punc 标点 人声 分离 bgm',
   },
   {
+    anchorId: 'appearance-theme',
     tab: 'appearance',
     tabLabel: '外观',
     title: '主题与色板',
@@ -31,6 +35,7 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
     keywords: 'theme dark light cobalt rose everforest amber 主题 色板 深色 浅色',
   },
   {
+    anchorId: 'appearance-font',
     tab: 'appearance',
     tabLabel: '外观',
     title: '字幕字体与朗读音色',
@@ -38,6 +43,7 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
     keywords: 'font sans mincho tts voice 字体 明朝 朗读 音色',
   },
   {
+    anchorId: 'ai-direct',
     tab: 'ai',
     tabLabel: 'Agent 与 AI',
     title: '软件内直调与模型列表',
@@ -45,6 +51,7 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
     keywords: 'openai api key base_url model deepseek models 直调 测试连接',
   },
   {
+    anchorId: 'ai-local',
     tab: 'ai',
     tabLabel: 'Agent 与 AI',
     title: '本机 LM Studio 与外部 Agent',
@@ -52,6 +59,7 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
     keywords: 'lm studio local agent skill cli 技能 本地模型',
   },
   {
+    anchorId: 'env-paths',
     tab: 'env',
     tabLabel: '环境与诊断',
     title: '硬件资源与导出目录',
@@ -59,6 +67,7 @@ export const SETTINGS_SEARCH_INDEX: SettingsSearchItem[] = [
     keywords: 'ram memory hardware export output models path 内存 目录 路径',
   },
   {
+    anchorId: 'env-logs',
     tab: 'env',
     tabLabel: '环境与诊断',
     title: '运行日志与诊断包',

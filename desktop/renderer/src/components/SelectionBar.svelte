@@ -189,12 +189,12 @@
 {/if}
 
 <style>
-  /* 悬浮于波形上方（居中在走带条轴线上）：绝对定位不触发任何布局高度跳动 */
+  /* 悬浮于走带条下方 / 波形区顶部内侧：让开时间码与「浓缩 / 句停 / 专名」按钮，零布局跳动 */
   .sel-hud-anchor {
     position: absolute;
     left: 50%;
-    top: 50%;
-    transform: translate(-50%, -50%);
+    top: calc(100% + 4px);
+    transform: translateX(-50%);
     z-index: 30;
     max-width: calc(100% - var(--sp-4));
     pointer-events: none;

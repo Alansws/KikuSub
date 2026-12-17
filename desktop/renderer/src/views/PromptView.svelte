@@ -17,6 +17,7 @@
     resetPromptTemplate,
     savePromptTemplate,
     selectPromptTemplate,
+    setActivePromptCategory,
     writeProjectBackground,
     type PromptCategory,
   } from '../lib/promptStore.svelte';
@@ -66,7 +67,7 @@
     },
   ];
 
-  let category = $state<PromptCategory>('translate');
+  const category = $derived(prompts.activeCategory);
   let editingId = $state('');
   let draftName = $state('');
   let draftDescription = $state('');
@@ -241,7 +242,7 @@
           class="ph-nav-item"
           class:active={category === cat.id}
           onclick={() => {
-            category = cat.id;
+            setActivePromptCategory(cat.id);
             cancelEdit();
           }}
         >

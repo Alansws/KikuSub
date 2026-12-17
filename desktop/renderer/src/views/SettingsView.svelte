@@ -37,12 +37,22 @@
     searchQuery = '';
     await tick();
     if (!contentEl) return;
-    const rows = contentEl.querySelectorAll('.set-row-title, h3, h2');
-    for (const el of rows) {
-      if (el.textContent && el.textContent.includes(item.title.slice(0, 4))) {
-        el.scrollIntoView({ block: 'center', behavior: 'smooth' });
-        break;
+    let target: Element | null = item.anchorId
+      ? contentEl.querySelector(`[data-setting-id="${item.anchorId}"]`)
+      : null;
+    if (!target) {
+      const rows = contentEl.querySelectorAll('.set-row-title, h3, h2');
+      for (const el of rows) {
+        if (el.textContent && el.textContent.includes(item.title.slice(0, 4))) {
+          target = el;
+          break;
+        }
       }
+    }
+    if (target instanceof HTMLElement) {
+      target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      target.classList.add('set-jump-highlight');
+      setTimeout(() => target?.classList.remove('set-jump-highlight'), 1200);
     }
   }
 
@@ -205,5 +215,11 @@
   }
   .pane {
     min-width: 0;
+  }
+  :global(.set-jump-highlight) {
+    outline: 2px solid var(--accent-ui);
+    outline-offset: 4px;
+    border-radius: var(--rad-card);
+    transition: outline-color 0.4s var(--ease);
   }
 </style>

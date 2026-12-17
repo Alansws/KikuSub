@@ -1,11 +1,11 @@
 <script lang="ts">
   /**
-   * 全局命令面板（⇧⌘P）：基于 DESIGN.md 原语与语义令牌的轻量面板。
+   * 全局命令面板（⇧⌘P）：Spotlight / Raycast 风格居中浮层。
    * 集中提供视图跳转、撤销/重做、外观切换、设置、词库检索与导出入口。
    */
   import { tick } from 'svelte';
   import Icon from './Icon.svelte';
-  import { ModalSheet } from './ui';
+  import { IconButton } from './ui';
   import { commandPalette } from '../lib/commandPalette.svelte';
   import { filterCommands, type CommandItem } from '../lib/commands';
   import { setAppearance } from '../lib/appearanceState.svelte';
@@ -55,6 +55,26 @@
     return combo ? formatCombo(combo) : '';
   }
 
+  function displayLabel(label: string): string {
+    return label.replace(/^前往：/, '');
+  }
+
+  function shortcutTokens(text: string): string[] {
+    if (!text) return [];
+    const mods = new Set(['⌃', '⌥', '⇧', '⌘']);
+    const tokens: string[] = [];
+    let rest = '';
+    for (const ch of text) {
+      if (mods.has(ch) && !rest) {
+        tokens.push(ch);
+      } else {
+        rest += ch;
+      }
+    }
+    if (rest) tokens.push(rest);
+    return tokens;
+  }
+
   const allCommands = $derived.by<CommandItem[]>(() => {
     const canUndo =
       app.view === 'style'
@@ -81,26 +101,45 @@
       { id: 'view.export', label: '前往：导出', group: '视图', icon: 'export', keywords: ['export', 'daochu', '成片', 'srt'], shortcutText: sc('view.export'), run: () => setView('export') },
       { id: 'view.lexicon', label: '前往：个人词库', group: '视图', icon: 'book', keywords: ['lexicon', 'ciku', 'srs'], shortcutText: sc('view.lexicon'), run: () => setView('lexicon') },
       { id: 'view.style', label: '前往：风格校准库', group: '视图', icon: 'sparkle', keywords: ['style', 'fengge', '校准'], shortcutText: sc('view.style'), run: () => setView('style') },
-      { id: 'view.prompts', label: '前往：提示词库', group: '视图', icon: 'file', keywords: ['prompts', 'tishici', '模板'], run: () => setView('prompts') },
+      { id: 'view.prompts', label: '前往：提示词库', group: '视图', icon: 'doc', keywords: ['prompts', 'tishici', '模板'], run: () => setView('prompts') },
       { id: 'view.report', label: '前往：任务详报', group: '视图', icon: 'info', keywords: ['report', 'baogao', '诊断'], run: () => setView('report') },
       // 编辑与历史
       { id: 'edit.undo', label: '撤销上一步', group: '编辑', icon: 'undo', keywords: ['undo', 'chexiao'], shortcutText: '⌘Z', disabled: !canUndo, run: runUndo },
       { id: 'edit.redo', label: '重做下一步', group: '编辑', icon: 'redo', keywords: ['redo', 'chongzuo'], shortcutText: '⇧⌘Z', disabled: !canRedo, run: runRedo },
       // 工具与操作
-      { id: 'tool.lexiconLookup', label: '速查个人词库', group: '工具', icon: 'search', keywords: ['lookup', 'sucha', '词典'], shortcutText: sc('lexicon.lookup'), run: () => openLexiconLookup() },
+      { id: 'tool.lexiconLookup', label: '速查个人词库', group: '工具', icon: 'search', keywords: ['lookup', 'sucha', '词典'], shortcutText: sc('review.lexicon'), run: () => openLexiconLookup() },
       { id: 'tool.exportNow', label: '开始导出成片', group: '工具', icon: 'export', keywords: ['render', 'burn', '开始导出'], disabled: !app.media || !app.cues.length, run: () => { setView('export'); void startExport(); } },
       { id: 'tool.settings', label: '打开偏好设置', group: '工具', icon: 'gear', keywords: ['settings', 'preferences', 'shezhi'], shortcutText: '⌘,', run: () => openSettings() },
       { id: 'tool.shortcuts', label: '打开键盘快捷键面板', group: '工具', icon: 'keyboard', keywords: ['shortcuts', 'keymap', 'kuaijiejian'], shortcutText: sc('shortcuts.open'), run: () => { shortcuts.open = true; } },
       { id: 'tool.toggleSidebar', label: '折叠 / 展开侧栏', group: '工具', icon: 'sidebar', keywords: ['sidebar', 'celan'], shortcutText: sc('global.toggleSidebar'), run: () => toggleSidebar() },
       { id: 'tool.toggleInspector', label: '显示 / 隐藏检查器', group: '工具', icon: 'sliders', keywords: ['inspector', 'jianchaqi'], run: () => { app.inspectorOpen = !app.inspectorOpen; } },
       // 外观
-      { id: 'theme.auto', label: '外观：跟随系统', group: '外观', icon: 'monitor', keywords: ['appearance', 'system', 'auto'], run: () => setAppearance('auto') },
+      { id: 'theme.auto', label: '外观：跟随系统', group: '外观', icon: 'appearance-auto', keywords: ['appearance', 'system', 'auto'], run: () => setAppearance('auto') },
       { id: 'theme.light', label: '外观：浅色模式', group: '外观', icon: 'sun', keywords: ['appearance', 'light', 'qianse'], run: () => setAppearance('light') },
       { id: 'theme.dark', label: '外观：深色模式', group: '外观', icon: 'moon', keywords: ['appearance', 'dark', 'shense'], run: () => setAppearance('dark') },
     ];
   });
 
+  const hasQuery = $derived(query.trim().length > 0);
   const filtered = $derived(filterCommands(allCommands, query));
+
+  interface CommandSection {
+    group: string;
+    items: { item: CommandItem; index: number }[];
+  }
+
+  const groupedSections = $derived.by<CommandSection[]>(() => {
+    const map = new Map<string, { item: CommandItem; index: number }[]>();
+    filtered.forEach((item, index) => {
+      let bucket = map.get(item.group);
+      if (!bucket) {
+        bucket = [];
+        map.set(item.group, bucket);
+      }
+      bucket.push({ item, index });
+    });
+    return Array.from(map, ([group, items]) => ({ group, items }));
+  });
 
   $effect(() => {
     if (commandPalette.open) {
@@ -108,6 +147,19 @@
       activeIndex = 0;
       void tick().then(() => inputEl?.focus());
     }
+  });
+
+  $effect(() => {
+    if (!commandPalette.open) return;
+    const onWinKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        close();
+      }
+    };
+    window.addEventListener('keydown', onWinKey, true);
+    return () => window.removeEventListener('keydown', onWinKey, true);
   });
 
   $effect(() => {
@@ -157,77 +209,176 @@
   }
 </script>
 
-<ModalSheet
-  bind:open={commandPalette.open}
-  title="命令面板"
-  width={560}
-  maxHeight="min(70vh, 480px)"
-  onclose={close}
->
-  <div class="cmd-root">
-    <div class="cmd-input-row">
-      <Icon name="search" size={14} />
-      <input
-        bind:this={inputEl}
-        bind:value={query}
-        type="text"
-        class="cmd-input"
-        placeholder="输入命令、视图或快捷键"
-        aria-label="搜索命令"
-        onkeydown={onInputKeydown}
-      />
-      <kbd class="cmd-esc">Esc</kbd>
-    </div>
-    <div class="cmd-list" bind:this={listEl} role="listbox" aria-label="命令列表">
-      {#if filtered.length === 0}
-        <div class="cmd-empty">没有匹配的命令</div>
-      {:else}
-        {#each filtered as item, i (item.id)}
-          <button
-            type="button"
-            class="cmd-item"
-            class:active={i === activeIndex}
-            data-cmd-idx={i}
-            role="option"
-            aria-selected={i === activeIndex}
-            disabled={item.disabled}
-            onmouseenter={() => (activeIndex = i)}
-            onclick={() => execute(item)}
+{#if commandPalette.open}
+  <div
+    class="cmd-scrim"
+    role="presentation"
+    onclick={(e) => {
+      if (e.target === e.currentTarget) close();
+    }}
+  >
+    <div class="cmd-panel" role="dialog" aria-modal="true" aria-label="命令面板">
+      <div class="cmd-search-bar">
+        <span class="cmd-search-icon" aria-hidden="true">
+          <Icon name="search" size={16} />
+        </span>
+        <input
+          bind:this={inputEl}
+          bind:value={query}
+          type="text"
+          class="cmd-input"
+          placeholder="输入命令、视图或快捷键"
+          aria-label="搜索命令"
+          onkeydown={onInputKeydown}
+        />
+        {#if query}
+          <IconButton
+            label="清空搜索"
+            size="sm"
+            onclick={() => {
+              query = '';
+              inputEl?.focus();
+            }}
           >
-            <span class="cmd-item-left">
-              {#if item.icon}
-                <Icon name={item.icon} size={14} />
+            <Icon name="close" size={12} />
+          </IconButton>
+        {/if}
+        <kbd class="cmd-esc">Esc</kbd>
+      </div>
+
+      <div class="cmd-list" bind:this={listEl} role="listbox" aria-label="命令列表">
+        {#if filtered.length === 0}
+          <div class="cmd-empty">没有匹配的命令</div>
+        {:else if !hasQuery}
+          {#each groupedSections as section (section.group)}
+            <div class="cmd-sec-title">{section.group}</div>
+            {#each section.items as entry (entry.item.id)}
+              {@const item = entry.item}
+              {@const i = entry.index}
+              <button
+                type="button"
+                class="cmd-item"
+                class:active={i === activeIndex}
+                data-cmd-idx={i}
+                role="option"
+                aria-selected={i === activeIndex}
+                disabled={item.disabled}
+                onmouseenter={() => (activeIndex = i)}
+                onclick={() => execute(item)}
+              >
+                <span class="cmd-item-left">
+                  {#if item.icon}
+                    <span class="cmd-item-icon" aria-hidden="true">
+                      <Icon name={item.icon} size={14} />
+                    </span>
+                  {/if}
+                  <span class="cmd-label">{displayLabel(item.label)}</span>
+                </span>
+                {#if item.shortcutText}
+                  <span class="cmd-kbd-group" aria-hidden="true">
+                    {#each shortcutTokens(item.shortcutText) as tok, ti (ti)}
+                      <kbd class="cmd-key">{tok}</kbd>
+                    {/each}
+                  </span>
+                {/if}
+              </button>
+            {/each}
+          {/each}
+        {:else}
+          {#each filtered as item, i (item.id)}
+            <button
+              type="button"
+              class="cmd-item"
+              class:active={i === activeIndex}
+              data-cmd-idx={i}
+              role="option"
+              aria-selected={i === activeIndex}
+              disabled={item.disabled}
+              onmouseenter={() => (activeIndex = i)}
+              onclick={() => execute(item)}
+            >
+              <span class="cmd-item-left">
+                {#if item.icon}
+                  <span class="cmd-item-icon" aria-hidden="true">
+                    <Icon name={item.icon} size={14} />
+                  </span>
+                {/if}
+                <span class="cmd-label">{displayLabel(item.label)}</span>
+                <span class="cmd-group-tag">{item.group}</span>
+              </span>
+              {#if item.shortcutText}
+                <span class="cmd-kbd-group" aria-hidden="true">
+                  {#each shortcutTokens(item.shortcutText) as tok, ti (ti)}
+                    <kbd class="cmd-key">{tok}</kbd>
+                  {/each}
+                </span>
               {/if}
-              <span class="cmd-group">{item.group}</span>
-              <span class="cmd-label">{item.label}</span>
-            </span>
-            {#if item.shortcutText}
-              <kbd class="cmd-kbd">{item.shortcutText}</kbd>
-            {/if}
-          </button>
-        {/each}
-      {/if}
+            </button>
+          {/each}
+        {/if}
+      </div>
+
+      <div class="cmd-foot">
+        <span class="cmd-foot-hints">
+          <span class="cmd-foot-hint"><kbd class="cmd-key cmd-key-xs">↑</kbd><kbd class="cmd-key cmd-key-xs">↓</kbd> 选择</span>
+          <span class="cmd-foot-dot">·</span>
+          <span class="cmd-foot-hint"><kbd class="cmd-key cmd-key-xs">↵</kbd> 执行</span>
+          <span class="cmd-foot-dot">·</span>
+          <span class="cmd-foot-hint"><kbd class="cmd-key cmd-key-xs">Esc</kbd> 关闭</span>
+        </span>
+        <span class="cmd-foot-count">共 {filtered.length} 项</span>
+      </div>
     </div>
   </div>
-</ModalSheet>
+{/if}
 
 <style>
-  .cmd-root {
-    padding: 0;
+  .cmd-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 220;
+    background: var(--scrim);
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    padding: 13vh var(--sp-4) var(--sp-4);
+  }
+  .cmd-panel {
+    width: min(580px, calc(100vw - var(--sp-8)));
+    max-height: min(70vh, 480px);
+    background: var(--raise);
+    border: 1px solid var(--line);
+    border-radius: var(--rad-sheet);
+    box-shadow: var(--shadow-pop);
     display: flex;
     flex-direction: column;
-    gap: var(--sp-2);
+    overflow: hidden;
+    animation: cmd-pop 140ms var(--ease) both;
   }
-  .cmd-input-row {
+  @keyframes cmd-pop {
+    from {
+      opacity: 0;
+      transform: translateY(-6px) scale(0.985);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+    }
+  }
+  .cmd-search-bar {
+    flex: 0 0 48px;
+    height: 48px;
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
-    padding: var(--sp-2) var(--sp-3);
-    background: var(--input-bg);
-    border: 1px solid var(--well-line);
-    border-radius: var(--rad-control);
-    box-shadow: var(--input-shadow);
+    gap: var(--sp-3);
+    padding: 0 var(--sp-4);
+    border-bottom: 0.5px solid var(--line-2);
+  }
+  .cmd-search-icon {
+    display: inline-flex;
+    align-items: center;
     color: var(--ink-3);
+    flex: 0 0 auto;
   }
   .cmd-input {
     flex: 1;
@@ -236,31 +387,68 @@
     outline: none;
     background: transparent;
     color: var(--ink);
-    font-size: var(--fs-md);
+    font-family: var(--font-sans);
+    font-size: var(--fs-body);
     line-height: 20px;
   }
   .cmd-input::placeholder {
     color: var(--ink-3);
   }
   .cmd-esc,
-  .cmd-kbd {
+  .cmd-key {
     flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 22px;
+    height: 22px;
+    padding: 0 6px;
+    border-radius: 5px;
+    background: var(--raise);
+    border: 1px solid var(--line);
+    box-shadow:
+      0 1px 0 var(--line),
+      inset 0 1px 0 color-mix(in srgb, #fff 55%, transparent);
     font-family: var(--font-mono);
     font-size: var(--fs-label);
-    line-height: 16px;
-    padding: 1px 6px;
-    border-radius: var(--rad-xs);
-    background: var(--well);
-    border: 1px solid var(--line);
-    color: var(--ink-3);
+    font-weight: 550;
+    line-height: 1;
+    color: var(--ink-2);
     font-variant-numeric: tabular-nums;
   }
+  .cmd-esc {
+    color: var(--ink-3);
+  }
+  .cmd-key-xs {
+    min-width: 18px;
+    height: 18px;
+    padding: 0 var(--sp-1);
+    border-radius: var(--rad-xs);
+  }
+  .cmd-kbd-group {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
   .cmd-list {
-    max-height: 320px;
+    flex: 1;
+    min-height: 0;
     overflow-y: auto;
+    padding: var(--sp-2);
     display: flex;
     flex-direction: column;
     gap: 2px;
+  }
+  .cmd-sec-title {
+    padding: var(--sp-2) var(--sp-3) var(--sp-1);
+    font-size: var(--fs-label);
+    font-weight: 600;
+    color: var(--ink-3);
+    letter-spacing: 0.02em;
+  }
+  .cmd-sec-title:first-child {
+    padding-top: var(--sp-1);
   }
   .cmd-empty {
     padding: var(--sp-6) var(--sp-4);
@@ -273,7 +461,7 @@
     border: 0;
     background: transparent;
     color: var(--ink);
-    font: inherit;
+    font-family: var(--font-sans);
     width: 100%;
     display: flex;
     align-items: center;
@@ -283,6 +471,7 @@
     border-radius: var(--rad-control);
     cursor: pointer;
     text-align: left;
+    transition: background var(--dur-fast) var(--ease);
   }
   .cmd-item.active {
     background: var(--accent-soft);
@@ -299,16 +488,61 @@
     min-width: 0;
     color: inherit;
   }
-  .cmd-group {
-    flex: 0 0 auto;
-    font-size: var(--fs-label);
+  .cmd-item-icon {
+    display: inline-flex;
+    align-items: center;
     color: var(--ink-3);
-    min-width: 32px;
+    flex: 0 0 auto;
+  }
+  .cmd-item.active .cmd-item-icon {
+    color: var(--accent-text);
   }
   .cmd-label {
-    font-size: var(--fs-sm);
+    font-size: var(--fs-ui);
+    font-weight: 500;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .cmd-group-tag {
+    flex: 0 0 auto;
+    padding: 1px 6px;
+    border-radius: var(--rad-pill);
+    background: var(--fill);
+    color: var(--ink-3);
+    font-size: var(--fs-label);
+    line-height: 15px;
+  }
+  .cmd-item.active .cmd-group-tag {
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+    color: var(--accent-text);
+  }
+  .cmd-foot {
+    flex: 0 0 32px;
+    height: 32px;
+    padding: 0 var(--sp-4);
+    border-top: 0.5px solid var(--line-2);
+    background: var(--paper);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+  }
+  .cmd-foot-hints {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+  .cmd-foot-hint {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+  .cmd-foot-dot {
+    opacity: 0.5;
+  }
+  .cmd-foot-count {
+    font-variant-numeric: tabular-nums;
   }
 </style>
