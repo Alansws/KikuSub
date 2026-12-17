@@ -31,6 +31,7 @@ STATE_LAYER = (
     "sessions",
     "jobs",
     "job_registry",
+    "batch_queue",
     "ws_workspace",
     "media",
     "workspace",
