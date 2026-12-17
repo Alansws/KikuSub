@@ -30,6 +30,8 @@ UI_MODULES = ("gradio", "fastapi", "uvicorn", "starlette", "electron")
 STATE_LAYER = (
     "sessions",
     "jobs",
+    "job_registry",
+    "ws_workspace",
     "media",
     "workspace",
     "config",
@@ -172,6 +174,10 @@ def test_p3_state_layer_does_not_import_routes() -> None:
         path = REPO_ROOT / "server" / f"{name}.py"
         if not path.exists():
             continue
+        hits = {n for _ln, mod, n in _imports(path) if mod.startswith("server.routes")}
+        if hits:
+            found[_rel(path)] = hits
+    for path in _py_files("server/job_runners"):
         hits = {n for _ln, mod, n in _imports(path) if mod.startswith("server.routes")}
         if hits:
             found[_rel(path)] = hits
