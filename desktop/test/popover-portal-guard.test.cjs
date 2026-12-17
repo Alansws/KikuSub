@@ -69,6 +69,7 @@ const ALLOWED = new Map([
   ['App.svelte::.toast', '全局 toast（250）：fixed 居中，生命周期由 store 管'],
   ['App.svelte::.lexicon-anchor-wrap', '词库速查的 1×1 定位锚点（60）：不是面板，面板已 portal'],
   ['components/AgentMonitorDrawer.svelte::.agent-drawer', '右下角代理抽屉（60）：fixed 贴边，宽度/高度都按视口算'],
+  ['components/BatchQueueDrawer.svelte::.batch-drawer', '右下角批量队列抽屉（62）：fixed 贴边，宽度/高度都按视口算'],
   ['components/Inspector.svelte::.inspector', '右侧检查器本体（20）：布局容器，不是浮层'],
   ['components/ChapterDraftBar.svelte::.draft-hud-anchor', '走带条上方的章节草稿 HUD（35）：活在 .transport 里，宽度按父级夹'],
   ['components/SelectionBar.svelte::.sel-hud-anchor', '走带条上的选区 HUD（30）：同上'],

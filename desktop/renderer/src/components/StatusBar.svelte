@@ -29,6 +29,7 @@
     toggleAgentDrawer,
     workspaceSync,
   } from '../lib/workspaceSync.svelte';
+  import { batchState, toggleBatchDrawer } from '../lib/batchStore.svelte';
 
   let { engine = '' }: { engine?: string } = $props();
 
@@ -171,6 +172,25 @@
       title="外部修改了工作区，为避免覆盖你正在输入的内容已暂缓刷新；点击立即同步"
     >
       外部已更新 · 刷新
+    </button>
+  {/if}
+  {#if batchState.counts.total > 0}
+    {@const batchRunning = batchState.counts.running > 0}
+    {@const batchDone = batchState.counts.done}
+    {@const batchTotal = batchState.counts.total}
+    <button
+      class="st-action activity"
+      class:running={batchRunning}
+      class:open={batchState.drawerOpen}
+      onclick={() => toggleBatchDrawer()}
+      aria-expanded={batchState.drawerOpen}
+      data-testid="batch-status-capsule"
+      title="展开批量队列"
+    >
+      <i class="act-dot" class:live={batchRunning} aria-hidden="true"></i>
+      <span class="act-text">
+        {batchState.paused ? '批量已暂停' : batchRunning ? '批量处理中' : '批量队列'} · {batchDone}/{batchTotal}
+      </span>
     </button>
   {/if}
   {#if showAgentCapsule}

@@ -11,6 +11,7 @@ export type WorkspaceEventType =
   | 'workspace_changed'
   | 'proposals_changed'
   | 'job_progress'
+  | 'batch_changed'
   | 'connected'
   | 'ping';
 

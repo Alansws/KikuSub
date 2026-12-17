@@ -29,6 +29,15 @@
   import { switchMonitorVideo } from '../lib/proxySwitch.svelte';
   import { audioSiblings } from '../lib/mediaCoverApi';
   import { consolidateMedia, importMediaWithMode, type MediaImportMode } from '../lib/mediaImportApi';
+  import {
+    BATCH_STEP_LABELS,
+    batchState,
+    clearStagedBatchPaths,
+    enqueueBatch,
+    setStagedBatchPaths,
+    toggleBatchDrawer,
+    type BatchStep,
+  } from '../lib/batchStore.svelte';
 
   type Recent = RecentItem;
   type RecentView = 'list' | 'grid';
@@ -318,6 +327,43 @@
     }
   }
 
+  const BATCH_PRESET_STEPS: BatchStep[] = ['transcribe', 'polish', 'translate', 'export'];
+  let batchSteps = $state<BatchStep[]>(['transcribe', 'export']);
+
+  function toggleBatchStep(step: BatchStep) {
+    if (step === 'transcribe') return;
+    if (batchSteps.includes(step)) {
+      batchSteps = batchSteps.filter((s) => s !== step);
+    } else {
+      batchSteps = BATCH_PRESET_STEPS.filter((s) => s === step || batchSteps.includes(s));
+    }
+  }
+
+  async function pickBatchFiles() {
+    const files = await window.kikusub.pickMediaMany();
+    if (!files || !files.length) return;
+    if (files.length === 1) {
+      await importWithPolicy(files[0]);
+      return;
+    }
+    setStagedBatchPaths(files);
+  }
+
+  async function submitStagedBatch() {
+    if (batchState.stagedPaths.length < 2) return;
+    try {
+      const added = await enqueueBatch({
+        media_paths: batchState.stagedPaths,
+        steps: batchSteps,
+        engine_key: app.engine || '',
+      });
+      clearStagedBatchPaths();
+      toast(`已加入 ${added.length} 个文件到批量队列`);
+    } catch (err) {
+      toast(`批量入队失败：${(err as Error).message}`, 'error');
+    }
+  }
+
   async function pick() {
     const file = await window.kikusub.pickMedia();
     if (!file) return;
@@ -561,6 +607,14 @@
       {/if}
       {#if visibleRecents.length}
         <MacButton
+          variant="secondary"
+          size="md"
+          onclick={pickBatchFiles}
+          title="选择多个音视频串行处理"
+        >
+          <Icon name="list" size={12} />批量队列
+        </MacButton>
+        <MacButton
           variant="primary"
           size="md"
           onclick={pick}
@@ -570,6 +624,51 @@
         </MacButton>
       {/if}
     </PageHeader>
+
+    {#if batchState.stagedPaths.length >= 2}
+      <InsetGroup title={`已选 ${batchState.stagedPaths.length} 个文件 · 批量流水线`}>
+        <div class="batch-stage">
+          <div class="batch-files">
+            {batchState.stagedPaths.map((p) => p.split(/[\\/]/).pop() || p).slice(0, 4).join('、')}
+            {#if batchState.stagedPaths.length > 4}
+              等 {batchState.stagedPaths.length} 项
+            {/if}
+          </div>
+          <div class="batch-steps">
+            {#each BATCH_PRESET_STEPS as step (step)}
+              <MacButton
+                variant={batchSteps.includes(step) ? 'secondary' : 'ghost'}
+                size="sm"
+                disabled={step === 'transcribe'}
+                onclick={() => toggleBatchStep(step)}
+                title={`切换${BATCH_STEP_LABELS[step]}步骤`}
+              >
+                {batchSteps.includes(step) ? '✓ ' : ''}{BATCH_STEP_LABELS[step]}
+              </MacButton>
+            {/each}
+          </div>
+          <div class="batch-ops">
+            <MacButton variant="ghost" size="sm" onclick={clearStagedBatchPaths} title="取消批量选择">
+              取消
+            </MacButton>
+            {#if batchState.counts.total > 0}
+              <MacButton variant="secondary" size="sm" onclick={toggleBatchDrawer} title="查看批量队列">
+                查看队列
+              </MacButton>
+            {/if}
+            <MacButton
+              variant="secondary"
+              size="sm"
+              disabled={batchState.busy}
+              onclick={submitStagedBatch}
+              title="按串行队列依次处理"
+            >
+              加入批量队列
+            </MacButton>
+          </div>
+        </div>
+      </InsetGroup>
+    {/if}
 
     <OfflineSessionCard />
 
@@ -886,6 +985,29 @@
   }
   .import-col :global(.page-head) {
     margin-bottom: 0;
+  }
+
+  .batch-stage {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    padding: var(--sp-3);
+  }
+  .batch-files {
+    font-size: var(--fs-sm);
+    color: var(--ink-2);
+    line-height: 1.4;
+  }
+  .batch-steps {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+  }
+  .batch-ops {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--sp-2);
   }
 
   .kbd-hint {

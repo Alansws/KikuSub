@@ -985,10 +985,11 @@ async function pickMedia(notify = false, opts = {}) {
   const purpose = opts?.purpose;
   const result = await dialog.showOpenDialog(win, {
     title: purpose ? '选择监看画面' : '选择音视频或字幕',
-    properties: ['openFile'],
+    properties: opts?.multiple ? ['openFile', 'multiSelections'] : ['openFile'],
     filters: filtersForPurpose(purpose),
   });
   if (result.canceled || !result.filePaths.length) return null;
+  if (opts?.multiple) return result.filePaths;
   const file = result.filePaths[0];
   // 只有菜单「打开…」需要走事件广播；渲染进程自己调 IPC 时已经有返回值，
   // 再发一次事件会让同一个文件被导入两遍（会话被绑定两次）。
