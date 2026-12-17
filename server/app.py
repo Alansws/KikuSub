@@ -36,6 +36,7 @@ from .routes_ai import router as ai_router
 from .routes_audio_clip import router as audio_clip_router
 from .routes_bookmark import router as bookmark_router
 from .routes_alt_review import router as alt_review_router
+from .routes_anki import router as anki_router
 from .routes_chapters import router as chapters_router
 from .routes_cues import router as cues_router
 from .routes_export import router as export_router
@@ -456,6 +457,7 @@ def create_app(config: ServerConfig | None = None) -> FastAPI:
     app.include_router(glossary_router)
     # 跨影片个人词库（卡片 CRUD / 导入导出 / 速查 / 批匹配）
     app.include_router(lexicon_router)
+    app.include_router(anki_router)
     # 翻译风格记忆库（对比三元组 / 词偏好 / 成片通过率 / 动态召回 / 蒸馏）
     app.include_router(style_memory_router)
     app.include_router(handoff_router)
