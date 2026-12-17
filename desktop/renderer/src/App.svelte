@@ -23,6 +23,7 @@
   import ImportView from './views/ImportView.svelte';
   import TranscribeView from './views/TranscribeView.svelte';
   import LexiconView from './views/LexiconView.svelte';
+  import GlossaryView from './views/GlossaryView.svelte';
   import StyleMemoryView from './views/StyleMemoryView.svelte';
   import ReviewView from './views/ReviewView.svelte';
   import DualView from './views/DualView.svelte';
@@ -112,7 +113,17 @@
     stepSeconds,
   } from './lib/transport.svelte';
   import { toggleSnap } from './lib/snapPrefs.svelte';
-  import { toggleSidebar } from './lib/sidebarPrefs.svelte';
+  import { toggleSidebar, sidebarPrefs } from './lib/sidebarPrefs.svelte';
+  import { loadLexicon } from './lib/lexicon.svelte';
+  import { loadGlossary } from './lib/glossary.svelte';
+  import { loadPrompts } from './lib/promptStore.svelte';
+  import { loadStyleMemory } from './lib/styleMemory.svelte';
+  import {
+    clearGlossaryInspectorStash,
+    glossary,
+    shouldCollapseInspectorForGlossary,
+    stashInspectorForGlossary,
+  } from './lib/glossary.svelte';
   import {
     alignSelectedCueEnd,
     alignSelectedCueStart,
@@ -364,6 +375,75 @@
     };
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
+  });
+
+  // 专名词表抽屉与核对台检查器双向互斥（B11）：主舞台宽度 < 900px 时禁止两者并存
+  let viewportWidth = $state(typeof window === 'undefined' ? 0 : window.innerWidth);
+  $effect(() => {
+    const onResize = () => {
+      viewportWidth = window.innerWidth;
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  });
+
+  let inspectorInstantSwap = $state(false);
+  let instantSwapRaf = 0;
+  function triggerInstantSwap() {
+    inspectorInstantSwap = true;
+    if (instantSwapRaf) cancelAnimationFrame(instantSwapRaf);
+    instantSwapRaf = requestAnimationFrame(() => {
+      instantSwapRaf = requestAnimationFrame(() => {
+        inspectorInstantSwap = false;
+        instantSwapRaf = 0;
+      });
+    });
+  }
+
+  let prevGlossaryOpen = false;
+  let prevInspectorOpen = false;
+  $effect(() => {
+    const inReview = app.view === 'review';
+    const gOpen = glossary.open;
+    const iOpen = app.inspectorOpen;
+    const collapsed = sidebarPrefs.collapsed;
+    const vw = viewportWidth;
+
+    untrack(() => {
+      if (inReview && gOpen && iOpen && shouldCollapseInspectorForGlossary(vw, collapsed)) {
+        triggerInstantSwap();
+        if (!prevGlossaryOpen) {
+          stashInspectorForGlossary();
+        } else if (!prevInspectorOpen) {
+          clearGlossaryInspectorStash();
+          glossary.open = false;
+        } else {
+          stashInspectorForGlossary();
+        }
+      } else if (inReview && prevGlossaryOpen && !gOpen && !prevInspectorOpen && iOpen) {
+        triggerInstantSwap();
+      }
+      prevGlossaryOpen = glossary.open;
+      prevInspectorOpen = app.inspectorOpen;
+    });
+  });
+
+  // ---------------- 冷启动预拉取词库与风格库计数（B8） ----------------
+  let didPreloadCounts = false;
+  $effect(() => {
+    if (!app.connected) {
+      didPreloadCounts = false;
+      return;
+    }
+    if (didPreloadCounts) return;
+    didPreloadCounts = true;
+    const id = window.setTimeout(() => {
+      void loadLexicon();
+      void loadGlossary();
+      void loadPrompts();
+      void loadStyleMemory();
+    }, 300);
+    return () => window.clearTimeout(id);
   });
 
   // ---------------- 第二版徽标 ----------------
@@ -1006,6 +1086,9 @@
           {#if visitedViews.has('lexicon')}
             <div class="view-enter" class:animated={viewsAnimate && app.view === 'lexicon'} class:view-hidden={app.view !== 'lexicon'}><LexiconView /></div>
           {/if}
+          {#if visitedViews.has('glossary')}
+            <div class="view-enter" class:animated={viewsAnimate && app.view === 'glossary'} class:view-hidden={app.view !== 'glossary'}><GlossaryView /></div>
+          {/if}
           {#if visitedViews.has('style')}
             <div class="view-enter" class:animated={viewsAnimate && app.view === 'style'} class:view-hidden={app.view !== 'style'}><StyleMemoryView /></div>
           {/if}
@@ -1020,7 +1103,7 @@
               onclick={() => (app.inspectorOpen = false)}
             ></button>
           {/if}
-          <Inspector />
+          <Inspector instant={inspectorInstantSwap} />
         {/if}
 
         <!--
@@ -1029,7 +1112,7 @@
           **画面与字幕表永远不被遮挡**——v1 的 ModalSheet 居中弹窗正是死在这一点上。
           原来 Polish / Translate / Reshape 三个视图各挂一份，打开会出现三份。
         -->
-        <GlossaryDrawer />
+        <GlossaryDrawer animateEnter={!inspectorInstantSwap} />
 
         {#if qa.floating}
           <QaPanel mode="floating" />
