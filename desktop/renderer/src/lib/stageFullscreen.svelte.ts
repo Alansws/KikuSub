@@ -58,6 +58,7 @@ export async function enterStageFullscreen(el: HTMLElement | null): Promise<void
     stageFullscreen.active = true;
     stageFullscreen.fallback = false;
     await nextFrame();
+    await nextFrame();
 
     if (typeof window !== 'undefined' && typeof window.kikusub?.setStageFullscreen === 'function') {
       try {
