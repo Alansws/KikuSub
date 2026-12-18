@@ -518,23 +518,37 @@
 
 <style>
   .drawer {
-    flex: 0 0 auto;
-    width: min(380px, 34vw);
+    position: absolute;
+    top: var(--sp-2);
+    right: var(--sp-2);
+    bottom: var(--sp-2);
+    z-index: 15;
+    width: min(390px, 36vw);
     min-width: 320px;
     display: flex;
     flex-direction: column;
     min-height: 0;
-    /* 抽屉是检查器列，不是浮在页面上的第二张卡：去掉圆角与卡片阴影，只留左发丝线。 */
-    border-left: 0.5px solid var(--line);
-    background: var(--bg-inspector);
+    border-radius: var(--rad-sheet);
+    border: 1px solid var(--drawer-glass-border);
+    background: var(--drawer-glass-bg);
+    backdrop-filter: saturate(180%) blur(24px);
+    -webkit-backdrop-filter: saturate(180%) blur(24px);
+    box-shadow: var(--drawer-glass-shadow);
     overflow: hidden;
   }
   .drawer.pane {
+    position: static;
+    inset: auto;
+    z-index: auto;
     flex: 1 1 0;
     min-width: 0;
     width: auto;
-    border-left: 0;
+    border-radius: 0;
+    border: 0;
     background: var(--surface);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    box-shadow: none;
   }
   .drawer.pane .drawer-head {
     padding: var(--sp-4) var(--sp-4) var(--sp-2);

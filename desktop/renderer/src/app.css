@@ -290,6 +290,14 @@
   --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.16), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
   --shadow-video: 0 10px 28px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.06);
 
+  /* 右侧悬浮毛玻璃抽屉（双库统一材质，纯 CSS 零外部依赖） */
+  --drawer-glass-bg: color-mix(in srgb, var(--raise) 82%, transparent);
+  --drawer-glass-border: color-mix(in srgb, var(--line) 95%, transparent);
+  --drawer-glass-shadow:
+    0 18px 42px -10px rgba(0, 0, 0, 0.16),
+    0 2px 10px rgba(0, 0, 0, 0.06),
+    inset 0 1px 0 rgba(255, 255, 255, 0.65);
+
   /* ---------- 6b. 专用语义 Token（Diff 与毛玻璃 HUD，DESIGN.md §2.3） ---------- */
   --diff-del-bg: color-mix(in srgb, var(--danger) 11%, transparent);
   --diff-del-ink: var(--danger);
@@ -478,6 +486,13 @@ html[data-theme='dark'] {
     0 0 0 1px var(--raise-seam), 0 14px 36px rgba(0, 0, 0, 0.62),
     inset 0 1px 0 rgba(255, 255, 255, 0.06);
   --shadow-video: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 22px 46px rgba(0, 0, 0, 0.6);
+
+  --drawer-glass-bg: color-mix(in srgb, var(--raise) 80%, transparent);
+  --drawer-glass-border: color-mix(in srgb, var(--line) 95%, transparent);
+  --drawer-glass-shadow:
+    0 20px 48px -8px rgba(0, 0, 0, 0.58),
+    0 0 0 1px var(--raise-seam),
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
 
   --diff-del-bg: color-mix(in srgb, var(--danger) 16%, transparent);
   --diff-ins-bg: color-mix(in srgb, var(--success) 16%, transparent);

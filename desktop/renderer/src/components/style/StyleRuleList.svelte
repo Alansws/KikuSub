@@ -7,7 +7,6 @@
     copyStyleEntry,
     createProfileAndTransfer,
     deleteStyleEntry,
-    openStyleEdit,
     selectStyleRange,
     styleMemory,
     toggleStylePinned,
@@ -15,15 +14,21 @@
     toggleStyleSelectAll,
     transferExamples,
   } from '../../lib/styleMemory.svelte';
-  import { selectAllState, siblingCount } from '../../lib/styleList';
+  import { diffStylePair, extractTimecode, selectAllState, siblingCount } from '../../lib/styleList';
   import type { StyleExample } from '../../lib/api';
 
   let {
     examples,
     allActive,
+    activeId = '',
+    selecting = false,
+    onSelect,
   }: {
     examples: StyleExample[];
     allActive: StyleExample[];
+    activeId?: string;
+    selecting?: boolean;
+    onSelect?: (row: StyleExample) => void;
   } = $props();
 
   let rowMoveId = $state('');
@@ -48,7 +53,7 @@
     return row.pinned ? '取消黄金置顶' : '设为黄金示范';
   }
 
-  function onRowClick(e: MouseEvent, id: string): void {
+  function onRowClick(e: MouseEvent, row: StyleExample): void {
     const target = e.target as HTMLElement | null;
     if (
       target?.closest(
@@ -58,8 +63,12 @@
       return;
     }
     if (window.getSelection()?.toString().trim()) return;
-    if (e.shiftKey) selectStyleRange(id);
-    else toggleStyleSelect(id);
+    if (selecting) {
+      if (e.shiftKey) selectStyleRange(row.id);
+      else toggleStyleSelect(row.id);
+    } else {
+      onSelect?.(row);
+    }
   }
 
   async function submitRowNewGroup(rowId: string, close: () => void): Promise<void> {
@@ -100,18 +109,20 @@
     size="page"
   />
 {:else}
-  <div class="rows" role="list">
+  <div class="rows" class:selecting role="list">
     <div class="row-head">
-      <label class="row-check" title="全选当前列表">
-        <CheckBox
-          size="sm"
-          checked={selectState === 'all'}
-          indeterminate={selectState === 'some'}
-          ariaLabel={selectState === 'all' ? '取消全选' : '全选当前列表'}
-          data-sty-select-all
-          onclick={() => toggleStyleSelectAll()}
-        />
-      </label>
+      {#if selecting}
+        <label class="row-check" title="全选当前列表">
+          <CheckBox
+            size="sm"
+            checked={selectState === 'all'}
+            indeterminate={selectState === 'some'}
+            ariaLabel={selectState === 'all' ? '取消全选' : '全选当前列表'}
+            data-sty-select-all
+            onclick={() => toggleStyleSelectAll()}
+          />
+        </label>
+      {/if}
       <span>日语原文</span>
       <span>✕ AI 不理想</span>
       <span>✓ 我的理想译文</span>
@@ -125,30 +136,42 @@
     >
       {#snippet children(row)}
         {@const siblings = siblingCount(allActive, row)}
+        {@const timecode = extractTimecode(row.source)}
+        {@const diff = diffStylePair(row.bad_zh, row.good_zh)}
+        {@const hasMeta = Boolean(row.pinned || timecode || siblings || row.used_count)}
         <div
           class="row"
           class:pinned={row.pinned}
-          class:selected={styleMemory.selectedIds.includes(row.id)}
+          class:active={activeId === row.id}
+          class:selected={selecting && styleMemory.selectedIds.includes(row.id)}
           data-sty-row={row.id}
           role="listitem"
-          onclick={(e) => onRowClick(e, row.id)}
+          onclick={(e) => onRowClick(e, row)}
         >
-        <label class="row-check" title="勾选批量操作（⇧ 点击连选）">
-          <CheckBox
-            checked={styleMemory.selectedIds.includes(row.id)}
-            ariaLabel={`勾选「${row.jp}」`}
-            onclick={(e) => (e.shiftKey ? selectStyleRange(row.id) : toggleStyleSelect(row.id))}
-          />
-        </label>
+        {#if selecting}
+          <label class="row-check" title="勾选批量操作（⇧ 点击连选）">
+            <CheckBox
+              checked={styleMemory.selectedIds.includes(row.id)}
+              ariaLabel={`勾选「${row.jp}」`}
+              onclick={(e) => (e.shiftKey ? selectStyleRange(row.id) : toggleStyleSelect(row.id))}
+            />
+          </label>
+        {/if}
         <div class="cell jp">
           <span class="jp-text">{row.jp}</span>
           {#if row.terms?.length}
             <span class="terms">{row.terms.join(' · ')}</span>
           {/if}
         </div>
-        <div class="cell bad">{row.bad_zh || '—'}</div>
+        <div class="cell bad">
+          {#if !row.bad_zh}
+            —
+          {:else}
+            {#each diff.bad as seg, idx (idx)}{#if seg.changed}<mark class="diff-del">{seg.text}</mark>{:else}{seg.text}{/if}{/each}
+          {/if}
+        </div>
         <div class="cell good">
-          {row.good_zh}
+          {#each diff.good as seg, idx (idx)}{#if seg.changed}<mark class="diff-ins">{seg.text}</mark>{:else}{seg.text}{/if}{/each}
           {#if row.reason}<span class="reason">{row.reason}</span>{/if}
         </div>
         <div class="acts">
@@ -161,16 +184,6 @@
             onclick={() => void toggleStylePinned(row)}
           >
             <Icon name={row.pinned ? 'star-fill' : 'star'} size={13} />
-          </button>
-          <button
-            type="button"
-            class="mini"
-            data-sty-edit={row.id}
-            title="编辑这条样本"
-            aria-label="编辑这条样本"
-            onclick={() => openStyleEdit(row)}
-          >
-            <Icon name="pencil" size={13} />
           </button>
           <PopoverControl
             bind:open={
@@ -278,12 +291,14 @@
             <Icon name="trash" size={13} />
           </button>
         </div>
-        <div class="meta">
-          {#if row.pinned}<span class="meta-pill pin">黄金</span>{/if}
-          {#if row.source}<span class="meta-pill" title={row.source}>{row.source}</span>{/if}
-          {#if siblings}<span class="meta-pill">另有 {siblings} 种译法</span>{/if}
-          {#if row.used_count}<span class="meta-pill">命中 {row.used_count}</span>{/if}
-        </div>
+        {#if hasMeta}
+          <div class="meta">
+            {#if row.pinned}<span class="meta-pill pin">黄金</span>{/if}
+            {#if timecode}<span class="meta-pill timecode" title={row.source}>{timecode}</span>{/if}
+            {#if siblings}<span class="meta-pill">另有 {siblings} 种译法</span>{/if}
+            {#if row.used_count}<span class="meta-pill">命中 {row.used_count}</span>{/if}
+          </div>
+        {/if}
       </div>
       {/snippet}
     </VirtualList>
@@ -304,10 +319,14 @@
   .row-head,
   .row {
     display: grid;
-    grid-template-columns: 22px minmax(180px, 1.1fr) minmax(160px, 1fr) minmax(200px, 1.3fr) 116px;
+    grid-template-columns: minmax(180px, 1.1fr) minmax(160px, 1fr) minmax(200px, 1.3fr) 104px;
     gap: var(--sp-3);
     align-items: start;
     padding: var(--sp-2) var(--sp-3);
+  }
+  .rows.selecting .row-head,
+  .rows.selecting .row {
+    grid-template-columns: 22px minmax(180px, 1.1fr) minmax(160px, 1fr) minmax(200px, 1.3fr) 104px;
   }
   .row-head {
     flex-shrink: 0;
@@ -329,7 +348,8 @@
   .row:hover {
     background: var(--row-hover);
   }
-  .row.selected {
+  .row.selected,
+  .row.active {
     background: var(--accent-soft);
   }
   .row.pinned::before {
@@ -367,6 +387,18 @@
   .cell.good {
     color: var(--ink-2);
   }
+  .diff-del {
+    background: var(--diff-del-bg);
+    color: inherit;
+    border-radius: 2px;
+    padding: 0 1px;
+  }
+  .diff-ins {
+    background: var(--diff-ins-bg);
+    color: inherit;
+    border-radius: 2px;
+    padding: 0 1px;
+  }
   .reason {
     display: block;
     margin-top: 2px;
@@ -382,8 +414,7 @@
     transition: opacity var(--dur) var(--ease);
   }
   .row:hover .acts,
-  .row:focus-within .acts,
-  .row.pinned .acts {
+  .row:focus-within .acts {
     opacity: 1;
   }
   .meta {
@@ -411,6 +442,12 @@
   .meta-pill.pin {
     background: var(--warn-soft);
     color: var(--warn);
+  }
+  .meta-pill.timecode {
+    background: transparent;
+    padding: 0 2px;
+    font-family: var(--font-mono);
+    opacity: 0.72;
   }
   .mini {
     appearance: none;

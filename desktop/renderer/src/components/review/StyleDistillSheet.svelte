@@ -21,9 +21,7 @@
     DISTILL_NO_TEMPLATE,
     copyStyleDistill,
     reloadStyleDistill,
-    runStyleDistillLocal,
     saveDistilledAsTemplate,
-    saveDistilledPrefs,
     styleMemory,
     updateDistilledTemplate,
   } from '../../lib/styleMemory.svelte';
@@ -156,9 +154,11 @@
       {#if styleMemory.distillBusy}
         正在打包…
       {:else}
-        已打包该分组全部 <b>{styleMemory.distillCount}</b> 条对比样本 ·
-        <b>{styleMemory.distillTermPrefCount}</b> 条词偏好 ·
-        <b>{styleMemory.distillPrompt.length}</b> 字符（一条都不截断）
+        已打包该分组全部 <b>{styleMemory.distillCount}</b> 条对比样本
+        {#if styleMemory.distillTermPrefCount > 0}
+          · <b>{styleMemory.distillTermPrefCount}</b> 条词偏好
+        {/if}
+        · <b>{styleMemory.distillPrompt.length}</b> 字符（一条都不截断）
       {/if}
     </p>
 
@@ -289,71 +289,6 @@
         </div>
       {/if}
     </section>
-
-    <!-- 次级路径：本机直跑，收起来 -->
-    <details class="local">
-      <summary>
-        <Icon name="sparkle" size={11} />
-        本机直接提炼（不联网，产出可勾选的词偏好草稿）
-      </summary>
-      <div class="local-body">
-        <div class="step-acts">
-          <MacButton
-            size="sm"
-            variant="ghost"
-            data-sty-distill-local
-            disabled={styleMemory.distillLocalBusy}
-            title="用本机模型把样本变成可勾选的词偏好与规则草稿（敏感模式只走本机回环）"
-            onclick={() => void runStyleDistillLocal()}
-          >
-            {styleMemory.distillLocalBusy ? '提炼中…' : '开始提炼'}
-          </MacButton>
-          {#if styleMemory.distillError}
-            <span class="warn">
-              <Icon name="warn" size={10} />
-              {styleMemory.distillError}
-            </span>
-          {/if}
-        </div>
-        {#if styleMemory.distillPrefs.length}
-          <div class="local-sec">
-            <span class="local-label">词偏好（勾中的写进库）</span>
-            {#each styleMemory.distillPrefs as row (row.jp)}
-              <label class="local-row">
-                <CheckBox checked={true} ariaLabel={`采纳「${row.jp}」`} />
-                <span class="local-jp">{row.jp}</span>
-                <span class="local-arrow">→</span>
-                <span class="local-good">{row.prefer}</span>
-                {#if row.avoid.length}
-                  <span class="local-avoid">不用：{row.avoid.join(' / ')}</span>
-                {/if}
-              </label>
-            {/each}
-          </div>
-        {/if}
-        {#if styleMemory.distillRules.length}
-          <div class="local-sec">
-            <span class="local-label">规则</span>
-            {#each styleMemory.distillRules as rule, index (index)}
-              <p class="local-rule">{rule}</p>
-            {/each}
-          </div>
-        {/if}
-        {#if styleMemory.distillPrefs.length}
-          <div class="step-acts">
-            <MacButton
-              size="sm"
-              variant="primary"
-              data-sty-distill-save
-              onclick={() => void saveDistilledPrefs()}
-            >
-              写入 {styleMemory.distillPrefs.length} 条词偏好
-            </MacButton>
-            <span class="hint">规则请用上面两步并入模板</span>
-          </div>
-        {/if}
-      </div>
-    </details>
   </div>
 
   {#snippet footer()}
@@ -522,61 +457,6 @@
     display: inline-flex;
     gap: var(--sp-2);
     margin-left: auto;
-  }
-  .local {
-    padding: var(--sp-2) var(--sp-3);
-    border-radius: var(--rad-control);
-    background: var(--well);
-  }
-  .local summary {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-1);
-    font-size: var(--fs-label);
-    font-weight: 600;
-    color: var(--ink-2);
-    cursor: default;
-  }
-  .local-body {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-    padding-top: var(--sp-2);
-  }
-  .local-sec {
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-  }
-  .local-label {
-    font-size: var(--fs-label);
-    color: var(--ink-3);
-  }
-  .local-row {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    font-size: var(--fs-sm);
-  }
-  .local-jp {
-    font-family: var(--font-cue);
-    color: var(--ink);
-  }
-  .local-arrow {
-    color: var(--ink-3);
-  }
-  .local-good {
-    color: var(--accent-text);
-  }
-  .local-avoid {
-    font-size: var(--fs-label);
-    color: var(--ink-3);
-  }
-  .local-rule {
-    margin: 0;
-    font-size: var(--fs-sm);
-    line-height: 1.6;
-    color: var(--ink-2);
   }
   .sty-empty {
     padding: var(--sp-10) var(--sp-3);
