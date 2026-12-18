@@ -13,6 +13,7 @@ export { default as PopoverControl } from './PopoverControl.svelte';
 export { default as SegmentedControl } from './SegmentedControl.svelte';
 export { default as SelectControl } from './SelectControl.svelte';
 export { default as TabBar } from './TabBar.svelte';
+export { default as TagChip } from './TagChip.svelte';
 export { default as ToggleSwitch } from './ToggleSwitch.svelte';
 export { default as VirtualList } from './VirtualList.svelte';
 export { default as WindowDropOverlay } from './WindowDropOverlay.svelte';

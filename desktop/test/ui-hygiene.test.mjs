@@ -197,6 +197,8 @@ const STRUCTURAL_CLASSES = [
   'detail-btn', // 引擎卡「详情」展开器（现在是 MacButton，留着防回退）
   'menu-item', // 菜单项（多数已带 role="menuitem"，这里兜底）
   'sb-item', // 侧栏项（整行可点，不是动作按钮）
+  'sb-label-btn', // 侧栏分组折叠标题行（11px 紧凑披露行，换 MacButton 会破坏侧栏分组节奏）
+  'sb-edge-hit', // 侧栏右缘 6px 透明双击折叠热区（无可见按钮框，同 ins-scrim 豁免）
   'op-row', // 结构操作行（整行可点）
   'lx-tag', // 词库收录面板的快捷标签胶囊（13px 高，压在折叠区里，换 MacButton 会撑高面板）
   'lx-tag-link', // 同一折叠区里的一行小字链接（「一键转成标签」）

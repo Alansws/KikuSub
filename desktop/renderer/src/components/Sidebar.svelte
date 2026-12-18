@@ -11,7 +11,12 @@
   import { app, setView } from '../lib/store.svelte';
   import { isAiView } from '../lib/aiTab';
   import { openAiPolish } from '../lib/aiTab.svelte';
-  import { sidebarPrefs } from '../lib/sidebarPrefs.svelte';
+  import {
+    isSidebarGroupCollapsed,
+    sidebarPrefs,
+    toggleSidebar,
+    toggleSidebarGroup,
+  } from '../lib/sidebarPrefs.svelte';
   import { dual } from '../lib/dualReview.svelte';
   import { glossary } from '../lib/glossary.svelte';
   import { lexicon } from '../lib/lexicon.svelte';
@@ -106,46 +111,68 @@
     <img class="brand-mark" src={appIcon} width="20" height="20" alt="" aria-hidden="true" />
     <span class="brand-text">
       <span class="brand-name">KikuSub</span>
-      <span class="brand-sub">字幕工作台</span>
     </span>
   </div>
 
   <nav class="sb-nav" aria-label="工作阶段">
-    {#each NAV_GROUPS as group (group.stage)}
+    {#each NAV_GROUPS as group, idx (group.stage)}
       <div class="sb-group">
-        <div class="sb-label">{group.label}</div>
-        {#each group.items as item (item.view)}
-          <button
-            class="sb-item"
-            class:active={isActive(item.view)}
-            onpointerdown={onItemPointerDown}
-            onclick={() => activateItem(item.view)}
-            title={keyOf(item.view) ? `${item.label}（${keyOf(item.view)}）` : item.label}
-            aria-label={keyOf(item.view) ? `${item.label}（${keyOf(item.view)}）` : item.label}
-            aria-current={isActive(item.view) ? 'page' : undefined}
+        {#if idx > 0}
+          <div class="sb-rail-sep" aria-hidden="true"></div>
+        {/if}
+        <button
+          type="button"
+          class="sb-label-btn"
+          aria-expanded={!isSidebarGroupCollapsed(group.stage)}
+          onpointerdown={onItemPointerDown}
+          onclick={() => toggleSidebarGroup(group.stage)}
+        >
+          <span>{group.label}</span>
+          <span
+            class="sb-chevron"
+            class:collapsed={isSidebarGroupCollapsed(group.stage)}
+            aria-hidden="true"
           >
-            <span class="ico"><Icon name={item.icon} /></span>
-            <span class="sb-text">{item.label}</span>
-            <!-- 右侧两轨（Stage 4A）：计数常驻自己的槽位，快捷键独立占最右槽位，
-                 两者不再互相顶掉；快捷键在悬停 / 聚焦时浮现（工具组常驻）。 -->
-            <span class="sb-meta">
-              {#if countOf(item.view)}
-                <span
-                  class="sb-count"
-                  class:alt={item.view === 'dual'}
-                  title={item.view === 'dual'
-                    ? `待复核的分歧区段数（${dual.stats?.block_rows ?? 0} 行分歧，同一处断句漂移只算一段）`
-                    : ''}
-                >
-                  {countOf(item.view)}
-                </span>
+            <Icon name="chevron-down" size={10} />
+          </span>
+        </button>
+        <div class="sb-group-items" class:is-collapsed={isSidebarGroupCollapsed(group.stage)}>
+          {#each group.items as item (item.view)}
+            <button
+              class="sb-item"
+              class:active={isActive(item.view)}
+              onpointerdown={onItemPointerDown}
+              onclick={() => activateItem(item.view)}
+              title={keyOf(item.view) ? `${item.label}（${keyOf(item.view)}）` : item.label}
+              aria-label={keyOf(item.view) ? `${item.label}（${keyOf(item.view)}）` : item.label}
+              aria-current={isActive(item.view) ? 'page' : undefined}
+            >
+              <span class="ico"><Icon name={item.icon} /></span>
+              <span class="sb-text">{item.label}</span>
+              {#if item.view === 'dual' && dual.exists && (dual.stats?.badge ?? 0) > 0}
+                <span class="sb-dot" aria-hidden="true"></span>
               {/if}
-              {#if keyOf(item.view)}
-                <kbd class="sb-key" aria-hidden="true">{keyOf(item.view)}</kbd>
-              {/if}
-            </span>
-          </button>
-        {/each}
+              <!-- 右侧两轨（Stage 4A）：计数常驻自己的槽位，快捷键独立占最右槽位，
+                   两者不再互相顶掉；快捷键在悬停 / 聚焦时浮现（工具组常驻）。 -->
+              <span class="sb-meta">
+                {#if countOf(item.view)}
+                  <span
+                    class="sb-count"
+                    class:alt={item.view === 'dual'}
+                    title={item.view === 'dual'
+                      ? `待复核的分歧区段数（${dual.stats?.block_rows ?? 0} 行分歧，同一处断句漂移只算一段）`
+                      : ''}
+                  >
+                    {countOf(item.view)}
+                  </span>
+                {/if}
+                {#if keyOf(item.view)}
+                  <kbd class="sb-key" aria-hidden="true">{keyOf(item.view)}</kbd>
+                {/if}
+              </span>
+            </button>
+          {/each}
+        </div>
       </div>
     {/each}
   </nav>
@@ -153,50 +180,80 @@
   <div class="sb-spacer"></div>
 
   <nav class="sb-foot" aria-label="资源库">
-    <div class="sb-label">资源库</div>
-    {#each UTILITY_ITEMS as item (item.view)}
-      <button
-        class="sb-item"
-        class:active={isActive(item.view)}
-        onpointerdown={onItemPointerDown}
-        onclick={() => activateItem(item.view)}
-        title={keyOf(item.view) ? `${item.label}（${keyOf(item.view)}）` : item.label}
-        aria-label={keyOf(item.view) ? `${item.label}（${keyOf(item.view)}）` : item.label}
-        aria-current={item.view !== 'settings' && isActive(item.view) ? 'page' : undefined}
-        data-settings-toggle={item.view === 'settings' ? '' : undefined}
+    <div class="sb-rail-sep" aria-hidden="true"></div>
+    <button
+      type="button"
+      class="sb-label-btn"
+      aria-expanded={!isSidebarGroupCollapsed('utility')}
+      onpointerdown={onItemPointerDown}
+      onclick={() => toggleSidebarGroup('utility')}
+    >
+      <span>资源库</span>
+      <span
+        class="sb-chevron"
+        class:collapsed={isSidebarGroupCollapsed('utility')}
+        aria-hidden="true"
       >
-        <span class="ico"><Icon name={item.icon} /></span>
-        <span class="sb-text">{item.label}</span>
-        <span class="sb-meta">
-          {#if countOf(item.view)}
-            <span
-              class="sb-count"
-              title={item.view === 'style'
-                ? '风格校准库里的样本数'
-                : item.view === 'glossary'
-                  ? '当前工程专名词条数'
-                  : item.view === 'prompts'
-                    ? '提示词模板数'
-                    : '词库里的词条数'}
-            >
-              {countOf(item.view)}
-            </span>
-          {/if}
-          {#if keyOf(item.view)}
-            <kbd class="sb-key" aria-hidden="true">{keyOf(item.view)}</kbd>
-          {/if}
-        </span>
-      </button>
-    {/each}
+        <Icon name="chevron-down" size={10} />
+      </span>
+    </button>
+    <div class="sb-group-items" class:is-collapsed={isSidebarGroupCollapsed('utility')}>
+      {#each UTILITY_ITEMS as item (item.view)}
+        <button
+          class="sb-item"
+          class:active={isActive(item.view)}
+          onpointerdown={onItemPointerDown}
+          onclick={() => activateItem(item.view)}
+          title={keyOf(item.view) ? `${item.label}（${keyOf(item.view)}）` : item.label}
+          aria-label={keyOf(item.view) ? `${item.label}（${keyOf(item.view)}）` : item.label}
+          aria-current={item.view !== 'settings' && isActive(item.view) ? 'page' : undefined}
+          data-settings-toggle={item.view === 'settings' ? '' : undefined}
+        >
+          <span class="ico"><Icon name={item.icon} /></span>
+          <span class="sb-text">{item.label}</span>
+          <span class="sb-meta">
+            {#if countOf(item.view)}
+              <span
+                class="sb-count"
+                title={item.view === 'style'
+                  ? '风格校准库里的样本数'
+                  : item.view === 'glossary'
+                    ? '当前工程专名词条数'
+                    : item.view === 'prompts'
+                      ? '提示词模板数'
+                      : '词库里的词条数'}
+              >
+                {countOf(item.view)}
+              </span>
+            {/if}
+            {#if keyOf(item.view)}
+              <kbd class="sb-key" aria-hidden="true">{keyOf(item.view)}</kbd>
+            {/if}
+          </span>
+        </button>
+      {/each}
+    </div>
   </nav>
+
+  <button
+    type="button"
+    class="sb-edge-hit"
+    tabindex="-1"
+    aria-label={sidebarPrefs.collapsed ? '展开侧边栏' : '收起侧边栏'}
+    title="双击展开或收起侧边栏"
+    ondblclick={toggleSidebar}
+  ></button>
 </aside>
 
 <style>
+  .sidebar {
+    position: relative;
+  }
   .sb-brand {
     display: flex;
     align-items: center;
     gap: 9px;
-    padding: var(--sp-1) var(--sp-2) var(--sp-4);
+    padding: var(--sp-1) var(--sp-2) var(--sp-3);
     color: var(--ink);
   }
   .brand-mark {
@@ -216,13 +273,6 @@
     letter-spacing: -0.01em;
     line-height: 1.1;
   }
-  .brand-sub {
-    display: block;
-    font-size: 11px;
-    color: var(--ink-3);
-    margin-top: 2px;
-    letter-spacing: 0.02em;
-  }
 
   .sb-nav {
     display: flex;
@@ -231,35 +281,81 @@
     overflow-y: auto;
   }
   .sb-group + .sb-group {
-    margin-top: var(--sp-4);
+    margin-top: var(--sp-3);
   }
-  /* Finder / Pro Apps 风格分组标题：克制 11px，无装饰性编号 */
-  .sb-label {
+  .sb-rail-sep {
+    display: none;
+  }
+  /* Finder / Pro Apps 风格可折叠分组标题：11px 披露行 */
+  .sb-label-btn {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    width: 100%;
     display: flex;
     align-items: center;
-    padding: 0 10px var(--sp-1);
+    justify-content: space-between;
+    padding: 0 var(--sp-2) var(--sp-1);
+    border-radius: var(--rad-control);
     font-family: var(--font-sans);
-    font-size: 11px;
+    font-size: var(--fs-label);
     font-weight: 600;
     line-height: 15px;
     letter-spacing: 0.02em;
     color: var(--ink-3);
+    cursor: pointer;
+    transition: color var(--dur) var(--ease);
+  }
+  .sb-label-btn:hover {
+    color: var(--ink-2);
+  }
+  .sb-label-btn:focus {
+    outline: none;
+  }
+  .sb-label-btn:focus-visible {
+    outline: 2px solid var(--accent-ring);
+    outline-offset: -2px;
+  }
+  .sb-chevron {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 0;
+    transition:
+      opacity var(--dur) var(--ease),
+      transform var(--dur) var(--ease);
+  }
+  .sb-label-btn:hover .sb-chevron,
+  .sb-label-btn:focus-visible .sb-chevron,
+  .sb-chevron.collapsed {
+    opacity: 0.7;
+  }
+  .sb-chevron.collapsed {
+    transform: rotate(-90deg);
+  }
+  .sb-group-items {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .sb-group-items.is-collapsed {
+    display: none;
   }
 
   .sb-item {
     appearance: none;
     border: 0;
     background: transparent;
-    height: var(--row-h);
+    height: 28px;
     width: 100%;
     display: flex;
     align-items: center;
-    gap: 9px;
-    padding: 0 10px;
+    gap: var(--sp-2);
+    padding: 0 var(--sp-2);
     border-radius: var(--rad-control);
     color: var(--ink-2);
     font: inherit;
-    font-size: 13px;
+    font-size: var(--fs-ui);
     text-align: left;
     outline: none;
     transition:
@@ -366,6 +462,18 @@
     opacity: 0.78;
   }
 
+  .sb-dot {
+    display: none;
+    position: absolute;
+    top: 5px;
+    right: 5px;
+    width: 5px;
+    height: 5px;
+    border-radius: var(--rad-pill);
+    background: var(--accent-ui);
+    pointer-events: none;
+  }
+
   .sb-spacer {
     flex: 1;
     min-height: var(--sp-3);
@@ -377,27 +485,85 @@
     flex-direction: column;
     gap: 2px;
   }
-  .sb-foot .sb-item {
-    height: 28px;
-    font-size: var(--fs-sm);
-  }
-  .sb-foot .ico :global(svg) {
-    width: 14px;
-    height: 14px;
+  .sidebar.collapsed .sb-foot {
+    border-top: 0;
+    padding-top: 0;
   }
 
-  /* 紧凑模式（≤900px）：标签与快捷键的显隐在 app.css 统一处理，
-     品牌文字这里收起——组件样式排在 app.css 之后，同一份规则放这里才生效。 */
+  .sb-edge-hit {
+    appearance: none;
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: 6px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    cursor: col-resize;
+  }
+  .sb-edge-hit::after {
+    content: '';
+    position: absolute;
+    top: var(--sp-2);
+    bottom: var(--sp-2);
+    right: 0;
+    width: 1.5px;
+    background: var(--accent-line);
+    opacity: 0;
+    transition: opacity var(--dur) var(--ease);
+    pointer-events: none;
+  }
+  .sb-edge-hit:hover::after {
+    opacity: 1;
+  }
+
+  /* 紧凑模式（≤900px）：组件样式排在 app.css 之后，32×32 正方、角标与折叠兜底放这里才生效。 */
   @media (max-width: 900px) {
     .sb-brand {
       justify-content: center;
       gap: 0;
-      padding: var(--sp-2) 0 var(--sp-3);
+      padding: var(--sp-1) 0 var(--sp-3);
     }
+    .brand-text,
     .brand-name,
-    .brand-sub,
+    .sb-label-btn,
+    .sb-meta,
+    .sb-text,
     .sb-key {
       display: none;
+    }
+    .sb-rail-sep {
+      display: block;
+      width: 18px;
+      height: 1px;
+      margin: var(--sp-2) auto;
+      background: var(--line-2);
+    }
+    .sb-group + .sb-group {
+      margin-top: 0;
+    }
+    .sb-foot {
+      border-top: 0;
+      padding-top: 0;
+    }
+    .sb-group-items,
+    .sb-group-items.is-collapsed {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .sb-item {
+      width: 32px;
+      height: 32px;
+      margin: 0 auto;
+      padding: 0;
+      gap: 0;
+      justify-content: center;
+      position: relative;
+    }
+    .sb-dot {
+      display: block;
     }
   }
 </style>

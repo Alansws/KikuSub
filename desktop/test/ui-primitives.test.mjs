@@ -164,7 +164,7 @@ test('§2.1 MacButton 的 link 档：无底无框，只给跳转用', () => {
 
 test('新原语全部从 components/ui/index.ts 导出（页面不许深链）', () => {
   const index = fs.readFileSync(path.join(UI, 'index.ts'), 'utf8');
-  for (const name of ['Badge', 'IconButton', 'TabBar']) {
+  for (const name of ['Badge', 'IconButton', 'TabBar', 'TagChip']) {
     assert.match(index, new RegExp(`export \\{ default as ${name} \\}`), `index.ts 漏了 ${name}`);
   }
 });
@@ -172,4 +172,14 @@ test('新原语全部从 components/ui/index.ts 导出（页面不许深链）',
 test('CheckBox 没传 onclick 时自己翻状态（bind:checked 才有意义）', () => {
   const text = source('CheckBox.svelte');
   assert.match(text, /else checked = !checked/, '没有 onclick 时必须自己翻，否则 bind:checked 是死绑定');
+});
+
+test('TagChip 原语：双变体 + --accent-ring 焦点环 + tabular-nums + 禁 --fill 脏灰回流', () => {
+  const text = source('TagChip.svelte');
+  const css = styleOf('TagChip.svelte');
+  assert.match(text, /type Variant = 'surface' \| 'tag'/, '必须支持 surface | tag 两种形态');
+  assert.match(text, /aria-pressed=\{role \? undefined : active\}/, 'role="option" 时不得混挂 aria-pressed');
+  assert.match(css, /:focus-visible[\s\S]*?--accent-ring/, '必须有 --accent-ring 焦点环');
+  assert.match(css, /tabular-nums/, '计数必须等宽对齐');
+  assert.ok(!/background:\s*var\(--fill\)/.test(css), '禁止回流 background: var(--fill) 脏灰胶囊');
 });

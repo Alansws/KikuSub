@@ -172,6 +172,12 @@
   --danger: oklch(0.50 0.12 25);
   --warn: oklch(0.54 0.12 55);
   --success: oklch(0.47 0.10 150);
+  --tag-0: oklch(0.50 0.115 250); /* 晴蓝 */
+  --tag-1: oklch(0.49 0.105 155); /* 苔绿 */
+  --tag-2: oklch(0.50 0.115 62);  /* 暖珀 */
+  --tag-3: oklch(0.51 0.115 352); /* 玫红 */
+  --tag-4: oklch(0.51 0.115 296); /* 暮紫 */
+  --tag-5: oklch(0.49 0.100 198); /* 青瓷 */
   --bg-inspector: var(--canvas);
   --stage: #141416;
   --stage-bg: var(--stage);
@@ -414,6 +420,12 @@ html[data-theme='dark'] {
   --danger: oklch(0.70 0.10 25);
   --warn: oklch(0.75 0.10 62);
   --success: oklch(0.72 0.10 150);
+  --tag-0: oklch(0.73 0.100 250);
+  --tag-1: oklch(0.73 0.095 155);
+  --tag-2: oklch(0.76 0.100 66);
+  --tag-3: oklch(0.73 0.100 352);
+  --tag-4: oklch(0.74 0.100 296);
+  --tag-5: oklch(0.73 0.095 198);
   --bg-inspector: oklch(0.225 0.006 var(--hue));
   --stage-bg: var(--stage);
   --wave: oklch(0.40 0.014 var(--hue));
@@ -606,21 +618,43 @@ body {
 .sidebar.collapsed .sb-brand {
   justify-content: center;
   gap: 0;
-  padding: var(--sp-2) 0 var(--sp-4);
+  padding: var(--sp-1) 0 var(--sp-3);
 }
 .sidebar.collapsed .brand-text,
 .sidebar.collapsed .sb-label,
+.sidebar.collapsed .sb-label-btn,
 .sidebar.collapsed .sb-count,
-.sidebar.collapsed .sb-key {
+.sidebar.collapsed .sb-key,
+.sidebar.collapsed .sb-text,
+.sidebar.collapsed .sb-meta {
   display: none;
+}
+.sidebar.collapsed .sb-rail-sep {
+  display: block;
+  width: 18px;
+  height: 1px;
+  margin: var(--sp-2) auto;
+  background: var(--line-2);
+}
+.sidebar.collapsed .sb-group + .sb-group {
+  margin-top: 0;
+}
+.sidebar.collapsed .sb-group-items {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 .sidebar.collapsed .sb-item {
-  justify-content: center;
+  width: 32px;
+  height: 32px;
+  margin: 0 auto;
   padding: 0;
   gap: 0;
+  justify-content: center;
+  position: relative;
 }
-.sidebar.collapsed .sb-item > span:not(.ico) {
-  display: none;
+.sidebar.collapsed .sb-dot {
+  display: block;
 }
 
 .main {
@@ -1108,22 +1142,45 @@ textarea,
   .sidebar .sb-brand {
     justify-content: center;
     gap: 0;
-    padding: var(--sp-2) 0 var(--sp-3);
+    padding: var(--sp-1) 0 var(--sp-3);
   }
+  .sidebar .brand-text,
   .sidebar .brand-name,
   .sidebar .brand-sub,
   .sidebar .sb-label,
-  .sidebar .sb-count {
+  .sidebar .sb-label-btn,
+  .sidebar .sb-count,
+  .sidebar .sb-key,
+  .sidebar .sb-text,
+  .sidebar .sb-meta {
     display: none;
+  }
+  .sidebar .sb-rail-sep {
+    display: block;
+    width: 18px;
+    height: 1px;
+    margin: var(--sp-2) auto;
+    background: var(--line-2);
+  }
+  .sidebar .sb-group + .sb-group {
+    margin-top: 0;
+  }
+  .sidebar .sb-group-items {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
   }
   .sidebar .sb-item {
-    justify-content: center;
+    width: 32px;
+    height: 32px;
+    margin: 0 auto;
     padding: 0;
     gap: 0;
+    justify-content: center;
+    position: relative;
   }
-  /* 只留 16px 图标；标签与计数不参与布局，title / 无障碍名仍在 */
-  .sidebar .sb-item > span:not(.ico) {
-    display: none;
+  .sidebar .sb-dot {
+    display: block;
   }
 }
 

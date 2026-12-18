@@ -8,7 +8,7 @@
    */
   import { tick } from 'svelte';
   import Icon from '../Icon.svelte';
-  import { CheckBox, IconButton, VirtualList } from '../ui';
+  import { CheckBox, IconButton, TagChip, VirtualList } from '../ui';
   import { sidebarPrefs } from '../../lib/sidebarPrefs.svelte';
   import {
     isIncomplete,
@@ -265,15 +265,14 @@
           </span>
         {/if}
         {#each (card.tags ?? []).slice(0, 2) as tag (tag)}
-          <button
-            type="button"
-            class="tag-pill"
-            class:on={lexicon.tag === tag}
+          <TagChip
+            variant="tag"
+            size="xs"
+            label={tag}
+            active={lexicon.tag === tag}
             title={lexicon.tag === tag ? `取消「${tag}」筛选` : `只看标签「${tag}」`}
             onclick={(e) => filterByTag(tag, e)}
-          >
-            {tag}
-          </button>
+          />
         {/each}
         {#if (card.encounters ?? 1) >= 2}
           <span class="meta enc" title="遇见过 {card.encounters} 次">
@@ -458,28 +457,6 @@
     margin-top: auto;
     padding-top: var(--sp-1);
     min-height: 18px;
-  }
-  .tag-pill {
-    appearance: none;
-    display: inline-flex;
-    align-items: center;
-    gap: 3px;
-    height: 17px;
-    padding: 0 6px;
-    border: 0;
-    border-radius: var(--rad-pill);
-    font: inherit;
-    font-size: 11px;
-    line-height: 1;
-    white-space: nowrap;
-    cursor: default;
-    background: var(--fill);
-    color: var(--ink-2);
-  }
-  .tag-pill:hover,
-  .tag-pill.on {
-    background: var(--accent-soft);
-    color: var(--accent-text);
   }
   .meta {
     display: inline-flex;
