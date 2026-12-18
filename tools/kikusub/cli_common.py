@@ -124,6 +124,7 @@ class Client:
         timeout: float = DEFAULT_TIMEOUT,
         raw: bool = False,
         actor_label: str = "",
+        headers: dict[str, str] | None = None,
     ):
         data = None if body is None else json.dumps(body, ensure_ascii=False).encode("utf-8")
         request = urllib.request.Request(self.base + path, data=data, method=method)
@@ -141,6 +142,10 @@ class Client:
                 "X-Kikusub-Actor-Label",
                 urllib.parse.quote(str(actor_label).strip()[:120], safe=""),
             )
+        if headers:
+            for k, v in headers.items():
+                if v is not None and str(v) != "":
+                    request.add_header(str(k), str(v))
         if data is not None:
             request.add_header("Content-Type", "application/json")
         try:

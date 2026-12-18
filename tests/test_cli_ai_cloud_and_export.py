@@ -39,6 +39,61 @@ def test_ai_config_redacts_key_and_arbitrate_translate_cue(server, tmp_path, cap
     assert json.loads(capsys.readouterr().out)["index"] == 1
 
 
+def test_ai_run_translate_passes_dst_lang_range_and_env_key(server, tmp_path, capsys, monkeypatch):
+    seen_jobs = []
+    seen_keys = []
+
+    def _handle_jobs(h, b):
+        seen_jobs.append(b)
+        seen_keys.append(h.headers.get("X-Ai-Key"))
+        return (200, {"id": "job-tr-1", "status": "running"})
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("POST", "/api/ai/jobs"): _handle_jobs,
+    }
+    rt = _runtime(tmp_path, server)
+    monkeypatch.setenv("KIKUSUB_AI_KEY", "sk-env-test-key")
+
+    # 缺目标语种直接报错（避免发到后端 422）
+    assert kikusub.main(["ai", "run", "--kind", "translate", "--async", "--json", "--runtime", str(rt)]) != 0
+    capsys.readouterr()
+
+    assert (
+        kikusub.main(
+            [
+                "ai",
+                "run",
+                "--kind",
+                "translate",
+                "--lang",
+                "zh-Hans",
+                "--from",
+                "1",
+                "--to",
+                "120",
+                "--chunk-cues",
+                "120",
+                "--async",
+                "--json",
+                "--runtime",
+                str(rt),
+            ]
+        )
+        == 0
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert out["job_id"] == "job-tr-1"
+    assert seen_jobs[0]["kind"] == "translate"
+    assert seen_jobs[0]["dst_lang"] == "zh-Hans"
+    assert seen_jobs[0]["lang"] == "ja"
+    assert seen_jobs[0]["from_index"] == 1
+    assert seen_jobs[0]["to_index"] == 120
+    assert seen_jobs[0]["chunk_cues"] == 120
+    assert seen_keys[0] == "sk-env-test-key"
+
+
 def test_export_presets_and_audio_clip(server, tmp_path, capsys):
     seen_clip = []
     _Handler.routes = {

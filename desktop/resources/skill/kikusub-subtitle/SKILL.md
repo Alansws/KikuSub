@@ -122,22 +122,35 @@ kikusub transcribe --engine parakeet --json
    ```
    一次通读完整片（或按章节分批读全），记录人物称呼、敬语层级、专有名词、错识与语义断层。
 
-### 1.3 声道优先纠错与定向补漏（替代无效重扫，单点上限 2 轮）
+### 1.3 主动巡检、视听取证与定向补漏（单点上限 2 轮，绝不死循环）
 
-对双引擎严重分歧（`diff --low-sim` 极低相似度 / 乱码片段）或真正高可信漏句，按「**先分声道重听，再定向重识**」收口；**禁止对长纯音效/舔耳空档（`large_gaps`）盲跑 `--threshold 0.05` 抠噪音**，也不要默认跑 Demucs `--separate to_asr`：
+拿到初稿后，不要只做机械空洞扫描——要像人类译者一样，**结合 `scan-gaps`、`qa`、`diff --low-sim` 与通读 `cues --with-b`，主动发现两类问题**：
+- **物理空档**：较长时间没有字幕，但电平显示可能有人声或画面文字；
+- **语义/逻辑跳脱**：相邻两句虽然时间间隔不大，但上下文突然断档、答非所问、明显缺了一句或人称/动作对不上。
 
-1. **先做轻量质检采纳与必要取证**：
+对所有疑似漏句与严重分歧区间，按「**先听再看 → 定向重听 → 物理不可解才进兜底清单**」收口；**禁止对纯静音/纯音效长空档盲跑低阈值抠噪音**，也不要默认跑 Demucs `--separate to_asr`：
+
+1. **轻量采纳 + 框选视听取证（先听后看）**：
    - 先运行 `kikusub qa adopt --skip-noisy --json` 零成本收割副稿干净漏句；
-   - 怀疑纯静音或画面提示卡时，再按需多模态取证：
+   - 对疑似漏句或逻辑跳脱的时间区间，框选区间导出音频切片与时间戳网格帧图：
      ```bash
-     kikusub probe --from T1 --to T2 --frames 4 --grid --out /tmp/kikusub-probe --json
+     kikusub probe --from T1 --to T2 --frames 4 --grid --audio --out /tmp/kikusub-probe --json
      ```
-     明显低于 `-65 dBFS` 往往是静音幻觉；若静音空档中存在有效画面提示卡/标题卡/硬字幕（或 `local-llm vision` 返回 `has_onscreen_text: true` 且 `speech_likely: false` / `ocr_recommended: true`），在补漏冻结之前顺带跑一步：
+     - 先看电平与音频：明显低于 `-65 dBFS` 往往是纯静音；若音频含糊、不确定说话人/动作/背景或怀疑是画面文字，**主动查看 `probe` 导出的时间戳网格帧图**（标准模式可直接看图），结合画面上下文再判断是否真有台词。
+     - 若静音空档里存在有效画面提示卡/标题卡/硬字幕（或 `local-llm vision` 返回 `has_onscreen_text: true` 且 `ocr_recommended: true`），在补漏冻结前顺带跑一步：
+       ```bash
+       kikusub local-llm vision-ocr --from T1 --to T2 --apply --json
+       ```
+       默认保留干净纯文本（可选 `--prefix "【画面】"`），自动避让已有口语字幕、保持译文轨索引对齐且单步可撤；成功入轨后无需登记人耳交接，若返回 `inserted: 0`（确认仅水印/杂字）且无开口则直接跳过。
+2. **常规影片首选 · 定向换引擎重听 `retry`（默认 `--dry-run` 不改会话）**：
+   - 常规日语/中英文影片的疑似漏句或误识段，优先切另一引擎重听：
      ```bash
-     kikusub local-llm vision-ocr --from T1 --to T2 --apply --json
+     kikusub retry --from T1 --to T2 --engine whisper --vad silero --whole-clip --dry-run --json
      ```
-     默认保留干净纯文本（可选 `--prefix "【画面】"`），自动避让已有口语字幕、保持译文轨索引对齐且单步可撤；**动态实拍镜头里连续多张解说卡**会逐张切出各自的出现/隐藏时间（macOS 原生 Apple Vision 全帧扫描 + 时序聚类，再逐段优选代表帧送 VLM 精校，水印/台标自动滤除）；选中区域内若只有一条**空占位字幕块**，默认把它原地替换成识别出的多条（`--no-replace-empty` 可关闭，仍是一步 ⌘Z 撤回）。成功入轨后无需登记人耳交接，若返回 `inserted: 0`（确认仅水印/杂字）且无开口则直接跳过。
-2. **首选方案 · 4 候选分声道急救（舔耳 / 双耳 ASMR / 混音糊段收益最大）**：
+     （若主稿是 Whisper 则换 `--engine qwen`）；确认文本干净、上下文逻辑接得上后再加 `--apply --reject-noisy --label "补全 02:14 漏句"` 原子写回。
+   - **`--separate to_asr`（Demucs）已移出默认轮次**：仅当明确存在「极强 BGM / 伴奏音乐覆盖人声」且确实需要时才手动尝试。
+   - 局部微调直接用精细编辑原语：`edit`、`retime`、`merge`、`split`、`delete`、`insert`（均入 50 步统一历史）。
+3. **双耳 / ASMR / 混音糊段首选 · 4 候选分声道急救 `rescue`**：
    ```bash
    # 只读拆 L / R / M_lvl / M 四轨重听，优先切 AnimeWhisper（不改会话）
    kikusub rescue --from T1 --to T2 --engine whisper --json
@@ -145,17 +158,12 @@ kikusub transcribe --engine parakeet --json
    kikusub rescue --from T1 --to T2 --engine whisper --adopt R --label "声道急救 R" --json
    ```
    > 绝不按音量大小自动盲选声道（双耳场景中音量更小的一侧往往才是干净人声）；若 `whisper` 某句仍不稳，可对照再试 `--engine qwen`。
-3. **次选方案 · 单点定向 `retry`（默认 `--dry-run` 不改会话）**：
-   - 仅在非双耳混音的常规单声道漏句上使用：`kikusub retry --from T1 --to T2 --engine whisper --vad silero --whole-clip --dry-run --json`；
-   - 确认质量干净后改 `--apply --reject-noisy` 原子写回（`--label "补全 02:14 漏句"`）；
-   - **`--separate to_asr`（Demucs）已移出默认轮次**：仅当明确存在「极强 BGM / 伴奏音乐覆盖人声」且用户需要时才作为手动选项尝试，不要在舔耳/日常人声片源上空跑；
-   - 局部微调直接用精细编辑原语：`edit`、`retime`、`merge`、`split`、`delete`、`insert`（均入 50 步统一历史）。
-4. **物理人耳边界兜底（禁止死循环）**：
-   - 分声道急救与定向重识仍无法收敛（极轻气声、耳语、强噪覆盖）→ 立刻登记人工交接并跳过，继续下一处：
+4. **物理人耳边界兜底（最后一道防线）**：
+   - 经过「听音频 + 看画面 + 换引擎/分声道重听」（最多 2 轮）后仍物理不可收敛（极轻气声、耳语、强噪彻底覆盖）→ 立刻登记人工交接清单并跳过，继续下一处：
      ```bash
      kikusub handoff add --from T1 --to T2 \
-       --reason "双声道与定向重识未收敛，需人耳确认" \
-       --tried "rescue(whisper)" --tried "retry(whisper+silero+whole-clip)" --json
+       --reason "复听与看图后仍无法听清，需人耳确认" \
+       --tried "probe(audio+frames)" --tried "retry(whisper+silero+whole-clip)" --json
      ```
 
 ### 1.4 章节与词表整理
@@ -189,20 +197,41 @@ kikusub lexicon export --out /tmp/lexicon.json --json
 > 因为它喂给提示词，注入错一条就是污染。**别把释义写进 `--tier` 能删的词表**——
 > 个人词库从不做自动全局替换，只做「提示 + 一键采纳」。
 
-### 1.5 润色、翻译、结构与重排直应用
+### 1.5 原文润色、提示词对齐翻译与长片分批防爆协议
 
-所有提案仍由 KikuSub 服务端唯一校验层把关；通过 `--apply` 会自动前置 Checkpoint 并直接生效（若用户要求「只提提案先看」，去掉 `--apply` 即可）：
+所有提案仍由 KikuSub 服务端唯一校验层把关；通过 `--apply` 会自动前置 Checkpoint 并直接生效（若用户要求「只提提案先看」，去掉 `--apply` 即可）。
+
+**核心铁律（润色与翻译前必做）**：
+1. **绝不凭空脑补风格**：开始润色或翻译前，必须通过 `kikusub prompts render` 拉取用户在软件中**当前选中的提示词模板**（如 `翻译 V1 / 翻译 V2`），该命令会自动拼入本片术语表（`glossary`）与当前启用的翻译风格记忆库（`style`）示例；
+2. **绝不对长片一把梭**：字幕超过 **150 条**（常见 500–2,000 条影片）时，严禁把全片塞进单轮上下文一次性输出（极易截断、漏条或后半段遗忘提示词），必须按章节或每 **100–150 条**滑窗分批，**每批重新渲染提示词、带上前 5–10 条衔接上下文、译完立刻分段落盘**。
 
 ```bash
-# 先取最新 digest 与原文（绝不自己伪造 digest）
+# 0) 先确认最新 digest、当前选中的提示词与风格记忆分组（绝不自己伪造 digest）
 kikusub project --json
-kikusub cues --json
+kikusub prompts list --json
+kikusub style status --json
 
-# 润色 / 翻译（严格等条数、1-based 连续、绝不写 start/end 时间码）
-kikusub propose polish --file /tmp/polish.json --apply --json
+# 1) 原文润色（非敏感模式全实力：底线是全篇通顺、零逻辑跳脱、无明显同音/人名/敬语误识）
+#    ≤150 条可整片渲染；>150 条按 100–150 条或章节分段渲染 + 分段提交（提案 JSON 写 source.range: {"from": N, "to": M}）
+kikusub prompts render --kind polish --mode dual --from 1 --to 150 --json
+kikusub propose polish --file /tmp/polish_001_150.json --apply --json
+
+# 2) 翻译（严格按软件当前选中的翻译提示词执行，例如 翻译 V1 / 翻译 V2）
+#    - 短片/单章（≤150 条）：一次渲染 + 一次直应用
+kikusub prompts render --kind translate --lang zh-Hans --json
 kikusub propose translate --lang zh-Hans --file /tmp/zh.json --apply --json
 
-# 少量结构改动 / 局部整段重排 / 局部补译
+#    - 中长片（>150 条，如 500–2,000 条）：按章节或每 100–150 条滑窗分批，逐批重新锚定当前选中提示词并立刻落盘
+#      （每批提案 JSON 带 source.range: {"from": N, "to": M}，或用 translate-gap 逐批回填；参考前 5–10 条已译句保连贯）
+kikusub prompts render --kind translate --lang zh-Hans --from 1 --to 120 --json
+kikusub propose translate --lang zh-Hans --file /tmp/zh_001_120.json --apply --json
+kikusub prompts render --kind translate --lang zh-Hans --from 121 --to 240 --json
+kikusub propose translate --lang zh-Hans --file /tmp/zh_121_240.json --apply --json
+
+#    - 长片省 Agent 上下文备选（已配置云端/本机 OpenAI 兼容模型时，交由 KikuSub 后端分块翻译器执行）：
+#      KIKUSUB_AI_KEY="sk-..." kikusub ai run --kind translate --lang zh-Hans --chunk-cues 120 --json
+
+# 3) 少量结构改动 / 局部整段重排 / 局部补译
 kikusub propose structure --file /tmp/ops.json --apply --json
 kikusub propose reshape --file /tmp/new.srt --from 1 --to 150 --apply --json
 kikusub translate-gap --lang zh-Hans --file /tmp/gap.json --apply --json

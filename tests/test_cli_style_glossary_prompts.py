@@ -74,6 +74,79 @@ def test_prompts_select_uses_query_param_and_crud(server, tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["selected"]["translate"] == "t2"
 
 
+def test_prompts_render_supports_batch_params_and_sensitive_guard(server, tmp_path, capsys):
+    seen_paths = []
+
+    def _handle_render(h, b):
+        seen_paths.append(h.path)
+        return (
+            200,
+            {
+                "prompt": "【翻译 V2】\n1\n00:00:01,000 --> 00:00:02,000\nおはよう",
+                "count": 120,
+                "total": 1200,
+                "lang": "zh-Hans",
+                "chars": 42,
+                "glossary_count": 3,
+                "style_count": 2,
+                "template_id": "v2",
+                "template_name": "翻译 V2",
+                "category": "translate",
+            },
+        )
+
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
+        ("GET", "/api/session/mode"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("GET", "/api/ai/prompt"): _handle_render,
+    }
+    rt = _runtime(tmp_path, server)
+    assert (
+        kikusub.main(
+            [
+                "prompts",
+                "render",
+                "--kind",
+                "translate",
+                "--lang",
+                "zh-Hans",
+                "--from",
+                "1",
+                "--to",
+                "120",
+                "--json",
+                "--runtime",
+                str(rt),
+            ]
+        )
+        == 0
+    )
+    out = json.loads(capsys.readouterr().out)
+    assert out["template_name"] == "翻译 V2"
+    assert "おはよう" in out["prompt"]
+    assert "from_index=1" in seen_paths[0]
+    assert "to_index=120" in seen_paths[0]
+    assert "kind=translate" in seen_paths[0]
+
+    # 敏感隔离模式：不传 --out 必须被拒，传 --out 才落盘且 stdout 零正文
+    _Handler.routes[("GET", "/api/session/mode")] = lambda h, b: (200, {"mode": "sensitive", "sensitive": True})
+    assert kikusub.main(["prompts", "render", "--kind", "translate", "--json", "--runtime", str(rt)]) != 0
+    capsys.readouterr()
+
+    out_file = tmp_path / "rendered.txt"
+    assert (
+        kikusub.main(
+            ["prompts", "render", "--kind", "translate", "--out", str(out_file), "--json", "--runtime", str(rt)]
+        )
+        == 0
+    )
+    raw = capsys.readouterr().out
+    assert "おはよう" not in raw
+    meta = json.loads(raw)
+    assert meta["redacted"] is True
+    assert out_file.read_text(encoding="utf-8").startswith("【翻译 V2】")
+
+
 def test_glossary_v2_discover_scan_apply_and_global(server, tmp_path, capsys):
     calls = []
     _Handler.routes = {
