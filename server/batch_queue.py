@@ -63,12 +63,16 @@ class BatchItemBusy(RuntimeError):
     pass
 
 
+class _BatchPausedAbort(Exception):
+    pass
+
+
 @dataclass
 class BatchItem:
     id: str
     media_path: str
     title: str
-    steps: list[str] = field(default_factory=lambda: ["transcribe", "export"])
+    steps: list[str] = field(default_factory=lambda: ["transcribe"])
     engine_key: str = ""
     target_lang: str = "zh-CN"
     export_format: str = "srt"
@@ -94,11 +98,12 @@ class BatchItem:
     def from_dict(cls, raw: dict) -> BatchItem:
         steps = [str(s) for s in (raw.get("steps") or []) if str(s) in VALID_STEPS]
         if not steps:
-            steps = ["transcribe", "export"]
+            steps = ["transcribe"]
         status = str(raw.get("status") or "queued")
         if status == "running":
             # 启动恢复：上次进程中断时正在跑的项重新排队，支持断点续跑
             status = "queued"
+        step_idx = max(0, min(int(raw.get("step_index") or 0), len(steps)))
         return cls(
             id=str(raw.get("id") or uuid.uuid4().hex[:10]),
             media_path=str(raw.get("media_path") or ""),
@@ -113,8 +118,12 @@ class BatchItem:
             size=int(raw.get("size") or 0),
             status=status,
             current_step="" if status == "queued" else str(raw.get("current_step") or ""),
-            step_index=0 if status == "queued" else int(raw.get("step_index") or 0),
-            percent=0 if status == "queued" else int(raw.get("percent") or 0),
+            step_index=step_idx if status == "queued" else int(raw.get("step_index") or 0),
+            percent=(
+                int(step_idx / max(1, len(steps)) * 100)
+                if status == "queued"
+                else int(raw.get("percent") or 0)
+            ),
             error="" if status == "queued" else str(raw.get("error") or ""),
             session_id=str(raw.get("session_id") or ""),
             output_path=str(raw.get("output_path") or ""),
@@ -126,13 +135,13 @@ class BatchItem:
 
 def normalize_steps(steps: list[str] | None) -> list[str]:
     if not steps:
-        return ["transcribe", "export"]
+        return ["transcribe"]
     out: list[str] = []
     for raw in steps:
         s = str(raw or "").strip().lower()
         if s in VALID_STEPS and s not in out:
             out.append(s)
-    return out or ["transcribe", "export"]
+    return out or ["transcribe"]
 
 
 class BatchQueueManager:
@@ -168,6 +177,9 @@ class BatchQueueManager:
         self._paused = False
         self._stopped = False
         self._worker: threading.Thread | None = None
+        self._active_job_id: str = ""
+        self._pause_cancelled_job_id: str = ""
+        self._current_progress_ctx: tuple[BatchItem, int, int] | None = None
 
         self._load()
         if auto_start:
@@ -190,6 +202,8 @@ class BatchQueueManager:
                 for entry in raw_items
                 if isinstance(entry, dict) and str(entry.get("media_path") or "").strip()
             ]
+            if any(it.status == "queued" for it in self._items):
+                self._paused = True
 
     def _save_locked(self) -> None:
         if self._state_path is None:
@@ -384,9 +398,59 @@ class BatchQueueManager:
         self._emit_changed()
         return snap
 
-    def retry_failed(self) -> dict:
+    def clear_failed(self) -> dict:
+        with self._lock:
+            self._items = [it for it in self._items if it.status != "failed"]
+            self._save_locked()
+            snap = self.snapshot()
+        self._emit_changed()
+        return snap
+
+    def apply_config_to_pending(
+        self,
+        *,
+        steps: list[str] | None = None,
+        engine_key: str | None = None,
+        target_lang: str | None = None,
+        export_format: str | None = None,
+        export_track: str | None = None,
+        output_mode: str | None = None,
+    ) -> dict:
         changed = False
         with self._lock:
+            for item in self._items:
+                if item.status not in {"queued", "failed"}:
+                    continue
+                if steps is not None:
+                    item.steps = normalize_steps(steps)
+                    item.step_index = 0
+                    item.percent = 0
+                if engine_key is not None:
+                    item.engine_key = str(engine_key).strip()
+                if target_lang is not None:
+                    item.target_lang = str(target_lang).strip() or "zh-CN"
+                if export_format is not None:
+                    item.export_format = str(export_format).strip().lower() or "srt"
+                if export_track is not None:
+                    item.export_track = normalize_export_track(export_track)
+                if output_mode is not None:
+                    item.output_mode = normalize_output_mode(output_mode)
+                changed = True
+            if changed:
+                self._save_locked()
+            snap = self.snapshot()
+        if changed:
+            self._emit_changed()
+        return snap
+
+    def retry_failed(self, *, start_paused: bool = False) -> dict:
+        changed = False
+        paused_changed = False
+        with self._lock:
+            if start_paused and not any(it.status == "running" for it in self._items):
+                if not self._paused:
+                    self._paused = True
+                    paused_changed = True
             for item in self._items:
                 if item.status == "failed":
                     item.status = "queued"
@@ -397,11 +461,11 @@ class BatchQueueManager:
                     item.started_at = 0.0
                     item.finished_at = 0.0
                     changed = True
-            if changed:
+            if changed or paused_changed:
                 self._save_locked()
                 self._cond.notify_all()
             snap = self.snapshot()
-        if changed:
+        if changed or paused_changed:
             self._ensure_worker()
             self._emit_changed()
         return snap
@@ -423,6 +487,8 @@ class BatchQueueManager:
                 raise BatchItemBusy("任务正在运行中，无法修改参数")
             if steps is not None:
                 item.steps = normalize_steps(steps)
+                item.step_index = 0
+                item.percent = 0
             if engine_key is not None:
                 item.engine_key = str(engine_key).strip()
             if target_lang is not None:
@@ -438,11 +504,13 @@ class BatchQueueManager:
         self._emit_changed()
         return snap
 
-    def retry(self, item_id: str) -> dict:
+    def retry(self, item_id: str, *, start_paused: bool = False) -> dict:
         with self._lock:
             item = self._find_locked(item_id)
             if item.status == "running":
                 raise BatchItemBusy("任务正在运行中，无法重试")
+            if start_paused and not any(it.status == "running" for it in self._items):
+                self._paused = True
             item.status = "queued"
             item.current_step = ""
             item.step_index = 0
@@ -469,11 +537,20 @@ class BatchQueueManager:
         return True
 
     def pause(self) -> dict:
+        active_job_id = ""
         with self._lock:
             self._paused = True
+            active_job_id = self._active_job_id
+            if active_job_id:
+                self._pause_cancelled_job_id = active_job_id
             self._save_locked()
             self._cond.notify_all()
             snap = self.snapshot()
+        if active_job_id and self._jobs is not None and hasattr(self._jobs, "cancel"):
+            try:
+                self._jobs.cancel(active_job_id)
+            except Exception:  # noqa: BLE001
+                log.warning("暂停时取消当前子任务失败: %s", active_job_id, exc_info=True)
         self._emit_changed()
         return snap
 
@@ -488,11 +565,18 @@ class BatchQueueManager:
         return snap
 
     def stop(self, timeout: float = 2.0) -> None:
+        active_job_id = ""
         with self._lock:
             self._stopped = True
+            active_job_id = self._active_job_id
             self._cond.notify_all()
             worker = self._worker
             self._worker = None
+        if active_job_id and self._jobs is not None and hasattr(self._jobs, "cancel"):
+            try:
+                self._jobs.cancel(active_job_id)
+            except Exception:  # noqa: BLE001
+                log.warning("停止队列时取消当前子任务失败: %s", active_job_id, exc_info=True)
         if worker is not None and worker.is_alive() and worker is not threading.current_thread():
             worker.join(timeout=timeout)
         with _ACTIVE_QUEUE_LOCK:
@@ -522,40 +606,50 @@ class BatchQueueManager:
                 if item is None:
                     continue
                 item.status = "running"
-                item.started_at = time.time()
+                item.started_at = item.started_at or time.time()
                 item.finished_at = 0.0
                 item.error = ""
-                item.step_index = 0
-                item.percent = 0
-                item.current_step = item.steps[0] if item.steps else ""
+                total = max(1, len(item.steps))
+                start_idx = max(0, min(item.step_index, len(item.steps)))
+                item.percent = 0 if start_idx == 0 else int(start_idx / total * 100)
+                item.current_step = item.steps[start_idx] if start_idx < len(item.steps) else ""
                 self._save_locked()
             self._emit_changed()
 
+            current_idx = start_idx
             try:
-                total = max(1, len(item.steps))
-                for idx, step in enumerate(item.steps):
+                for idx in range(start_idx, len(item.steps)):
+                    step = item.steps[idx]
+                    current_idx = idx
                     with self._lock:
-                        while not self._stopped and self._paused:
-                            self._cond.wait(timeout=0.3)
                         if self._stopped:
                             item.status = "queued"
                             item.current_step = ""
                             self._save_locked()
                             return
+                        if self._paused:
+                            raise _BatchPausedAbort()
                         item.current_step = step
                         item.step_index = idx
                         item.percent = int(idx / total * 100)
+                        self._current_progress_ctx = (item, idx, total)
                         self._save_locked()
                     self._emit_changed()
 
-                    res = self._step_runner(item, step) or {}
+                    try:
+                        res = self._step_runner(item, step) or {}
+                    finally:
+                        with self._lock:
+                            self._current_progress_ctx = None
                     with self._lock:
                         if isinstance(res, dict):
                             if res.get("session_id"):
                                 item.session_id = str(res["session_id"])
                             if res.get("output_path"):
                                 item.output_path = str(res["output_path"])
+                        item.step_index = idx + 1
                         item.percent = int((idx + 1) / total * 100)
+                        current_idx = idx + 1
                         self._save_locked()
                     self._emit_changed()
 
@@ -566,7 +660,25 @@ class BatchQueueManager:
                     item.finished_at = time.time()
                     self._save_locked()
                 self._emit_changed()
+            except _BatchPausedAbort:
+                with self._lock:
+                    item.status = "queued"
+                    item.current_step = ""
+                    item.step_index = current_idx
+                    item.percent = int(current_idx / total * 100)
+                    item.error = ""
+                    self._save_locked()
+                self._emit_changed()
             except Exception as exc:  # noqa: BLE001 - 单文件异常隔离，绝不拖垮后续队列
+                if self._stopped:
+                    with self._lock:
+                        item.status = "queued"
+                        item.current_step = ""
+                        item.step_index = current_idx
+                        item.percent = int(current_idx / total * 100)
+                        self._save_locked()
+                    self._emit_changed()
+                    return
                 log.warning("批量队列项执行失败 (%s): %s", item.title, exc, exc_info=True)
                 with self._lock:
                     item.status = "failed"
@@ -583,23 +695,82 @@ class BatchQueueManager:
 
         job = None
         while not self._stopped:
+            if self._paused:
+                raise _BatchPausedAbort()
             try:
                 job = start_fn()
                 break
             except JobConflict:
+                if self._paused:
+                    raise _BatchPausedAbort()
                 time.sleep(0.3)
         if job is None:
             raise RuntimeError("队列已停止")
 
-        while not self._stopped:
-            snap = job.snapshot()
-            status = snap.get("status")
-            if status == "done":
-                return snap.get("result") or {}
-            if status in {"error", "cancelled"}:
-                raise RuntimeError(str(snap.get("error") or f"任务状态: {status}"))
-            time.sleep(0.25)
-        raise RuntimeError("队列已停止")
+        job_id = str(getattr(job, "id", "") or "")
+        need_cancel_immediately = False
+        with self._lock:
+            self._active_job_id = job_id
+            if self._paused and job_id:
+                self._pause_cancelled_job_id = job_id
+                need_cancel_immediately = True
+        if need_cancel_immediately and self._jobs is not None and hasattr(self._jobs, "cancel"):
+            try:
+                self._jobs.cancel(job_id)
+            except Exception:  # noqa: BLE001
+                log.warning("竞态暂停时取消子任务失败: %s", job_id, exc_info=True)
+
+        last_emit_ts = 0.0
+        last_emitted_pct = -1
+        try:
+            while not self._stopped:
+                snap = job.snapshot()
+                status = snap.get("status")
+                if status == "running":
+                    sub_pct = max(0, min(100, int(snap.get("percent") or 0)))
+                    emit_now = False
+                    with self._lock:
+                        ctx = self._current_progress_ctx
+                        if ctx is not None:
+                            item, idx, total = ctx
+                            overall = int(((idx + sub_pct / 100.0) / max(1, total)) * 100)
+                            now = time.monotonic()
+                            if overall > item.percent and (
+                                (now - last_emit_ts) >= 0.4 or (overall - last_emitted_pct) >= 2
+                            ):
+                                item.percent = overall
+                                last_emit_ts = now
+                                last_emitted_pct = overall
+                                emit_now = True
+                    if emit_now:
+                        self._emit_changed()
+                elif status == "done":
+                    result = snap.get("result") or {}
+                    if bool(result.get("interrupted")):
+                        with self._lock:
+                            paused_hit = self._paused or (
+                                bool(job_id) and job_id == self._pause_cancelled_job_id
+                            )
+                        if paused_hit:
+                            raise _BatchPausedAbort()
+                        raise RuntimeError("转写被中断，未完成全片")
+                    return result
+                elif status == "cancelled":
+                    with self._lock:
+                        paused_hit = self._paused or (
+                            bool(job_id) and job_id == self._pause_cancelled_job_id
+                        )
+                    if paused_hit:
+                        raise _BatchPausedAbort()
+                    raise RuntimeError(str(snap.get("error") or f"任务状态: {status}"))
+                elif status == "error":
+                    raise RuntimeError(str(snap.get("error") or f"任务状态: {status}"))
+                time.sleep(0.25)
+            raise RuntimeError("队列已停止")
+        finally:
+            with self._lock:
+                self._active_job_id = ""
+                self._pause_cancelled_job_id = ""
 
     def _build_ai_config(self, saved: dict):
         from core import ai_client
@@ -670,6 +841,7 @@ class BatchQueueManager:
                 media_id=session.media_id,
                 engine_key=engine_key,
                 export_dir=self._output_dir,
+                persist_files=False,
             )
             self._wait_job(
                 lambda: self._jobs.start_transcribe(
@@ -700,18 +872,22 @@ class BatchQueueManager:
             self._output_dir.mkdir(parents=True, exist_ok=True)
             out_path = self._output_dir / f"{session.id}_batch_polish.json"
             chunk_cues = int(saved.get("ai_max_chunk_cues") or saved.get("ai_chunk_cues") or 40)
-            self._wait_job(
-                lambda: self._jobs.start_ai_polish(
-                    session=session,
-                    config=cfg,
-                    chunk_cues=chunk_cues,
-                    context_cues=int(saved.get("ai_context_cues") or 5),
-                    lang=item.target_lang,
-                    source_path=str(media_path),
-                    out_path=out_path,
-                    session_id=session.id,
+            try:
+                self._wait_job(
+                    lambda: self._jobs.start_ai_polish(
+                        session=session,
+                        config=cfg,
+                        chunk_cues=chunk_cues,
+                        context_cues=int(saved.get("ai_context_cues") or 5),
+                        lang=item.target_lang,
+                        source_path=str(media_path),
+                        out_path=out_path,
+                        session_id=session.id,
+                    )
                 )
-            )
+            except _BatchPausedAbort:
+                out_path.unlink(missing_ok=True)
+                raise
             if out_path.exists():
                 proposal = proposals.load_proposal(out_path)
                 cues = list(getattr(session, "review_cues", None) or [])
@@ -735,18 +911,22 @@ class BatchQueueManager:
             cfg = self._build_ai_config(saved)
             self._output_dir.mkdir(parents=True, exist_ok=True)
             out_path = self._output_dir / f"{session.id}_batch_translate.json"
-            self._wait_job(
-                lambda: self._jobs.start_ai_translate(
-                    session=session,
-                    config=cfg,
-                    dst_lang=item.target_lang,
-                    chunk_cues=int(saved.get("ai_translate_chunk_cues") or 40),
-                    context_cues=int(saved.get("ai_context_cues") or 5),
-                    source_path=str(media_path),
-                    out_path=out_path,
-                    session_id=session.id,
+            try:
+                self._wait_job(
+                    lambda: self._jobs.start_ai_translate(
+                        session=session,
+                        config=cfg,
+                        dst_lang=item.target_lang,
+                        chunk_cues=int(saved.get("ai_translate_chunk_cues") or 40),
+                        context_cues=int(saved.get("ai_context_cues") or 5),
+                        source_path=str(media_path),
+                        out_path=out_path,
+                        session_id=session.id,
+                    )
                 )
-            )
+            except _BatchPausedAbort:
+                out_path.unlink(missing_ok=True)
+                raise
             if out_path.exists():
                 proposal = proposals.load_proposal(out_path)
                 cues = list(getattr(session, "review_cues", None) or [])

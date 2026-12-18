@@ -110,11 +110,12 @@ export async function enqueueBatch(payload: BatchEnqueueRequest): Promise<BatchI
   }
 }
 
-export async function retryBatchItem(itemId: string): Promise<void> {
+export async function retryBatchItem(itemId: string, startPaused = false): Promise<void> {
   batchState.busy = true;
   try {
     await req<BatchItemView>(`/api/batch/${encodeURIComponent(itemId)}/retry`, {
       method: 'POST',
+      body: JSON.stringify({ start_paused: startPaused }),
     });
     await refreshBatch();
   } finally {
@@ -189,11 +190,39 @@ export async function clearFinishedBatch(): Promise<void> {
   }
 }
 
-export async function retryFailedBatch(): Promise<void> {
+export async function clearFailedBatch(): Promise<void> {
+  batchState.busy = true;
+  try {
+    const snap = await req<BatchSnapshotResponse>('/api/batch/clear-failed', {
+      method: 'POST',
+    });
+    applySnapshot(snap);
+  } finally {
+    batchState.busy = false;
+  }
+}
+
+export async function applyBatchConfigToPending(
+  patch: BatchUpdateRequest,
+): Promise<void> {
+  batchState.busy = true;
+  try {
+    const snap = await req<BatchSnapshotResponse>('/api/batch/apply-config', {
+      method: 'POST',
+      body: JSON.stringify(patch),
+    });
+    applySnapshot(snap);
+  } finally {
+    batchState.busy = false;
+  }
+}
+
+export async function retryFailedBatch(startPaused = false): Promise<void> {
   batchState.busy = true;
   try {
     const snap = await req<BatchSnapshotResponse>('/api/batch/retry-failed', {
       method: 'POST',
+      body: JSON.stringify({ start_paused: startPaused }),
     });
     applySnapshot(snap);
   } finally {

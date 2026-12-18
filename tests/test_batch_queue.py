@@ -576,3 +576,374 @@ def test_batch_routes_extended_operations(tmp_path: Path) -> None:
         assert _wait_until(
             lambda: client.get("/api/batch", headers=headers).json()["counts"]["running"] == 0
         )
+
+
+def test_pause_cancels_active_job_and_requeues_item(tmp_path: Path) -> None:
+    started = threading.Event()
+    cancelled_ids: list[str] = []
+
+    class FakeJob:
+        def __init__(self, jid: str) -> None:
+            self.id = jid
+            self.status = "running"
+
+        def snapshot(self) -> dict:
+            return {"id": self.id, "status": self.status, "percent": 30}
+
+    class FakeJobs:
+        def __init__(self) -> None:
+            self.job: FakeJob | None = None
+            self.calls = 0
+
+        def start_step(self) -> FakeJob:
+            self.calls += 1
+            self.job = FakeJob(f"job-{self.calls}")
+            started.set()
+            return self.job
+
+        def cancel(self, job_id: str) -> None:
+            cancelled_ids.append(job_id)
+            if self.job and self.job.id == job_id:
+                self.job.status = "cancelled"
+
+    fake_jobs = FakeJobs()
+    mgr_holder: dict[str, BatchQueueManager] = {}
+
+    def runner(item, step: str) -> dict:
+        if fake_jobs.calls == 0:
+            mgr_holder["mgr"]._wait_job(fake_jobs.start_step)
+        return {"session_id": f"sess_{item.id}"}
+
+    mgr = BatchQueueManager(
+        state_path=tmp_path / "batch_queue.json",
+        jobs=fake_jobs,
+        step_runner=runner,
+    )
+    mgr_holder["mgr"] = mgr
+    try:
+        mgr.enqueue(["/tmp/pause_cancel.mp4"], steps=["transcribe"])
+        assert started.wait(timeout=2.0)
+        assert _wait_until(lambda: mgr._active_job_id == "job-1")
+
+        snap = mgr.pause()
+        assert snap["paused"] is True
+        assert "job-1" in cancelled_ids
+        assert _wait_until(
+            lambda: mgr.snapshot()["counts"]["running"] == 0
+            and mgr.snapshot()["items"][0]["status"] == "queued"
+        )
+        assert mgr.snapshot()["items"][0]["error"] == ""
+
+        mgr.resume()
+        assert _wait_until(lambda: mgr.snapshot()["items"][0]["status"] == "done")
+    finally:
+        mgr.stop()
+
+
+def test_pause_handles_interrupted_done_transcribe_without_advancing(tmp_path: Path) -> None:
+    started = threading.Event()
+    step_calls: list[str] = []
+
+    class FakeJob:
+        def __init__(self, jid: str) -> None:
+            self.id = jid
+            self.status = "running"
+            self.result: dict = {}
+
+        def snapshot(self) -> dict:
+            return {"id": self.id, "status": self.status, "percent": 40, "result": self.result}
+
+    class FakeJobs:
+        def __init__(self) -> None:
+            self.job = FakeJob("job-int")
+
+        def start_step(self) -> FakeJob:
+            started.set()
+            return self.job
+
+        def cancel(self, job_id: str) -> None:
+            self.job.status = "done"
+            self.job.result = {"interrupted": True, "cues": 3}
+
+    fake_jobs = FakeJobs()
+    mgr_holder: dict[str, BatchQueueManager] = {}
+
+    def runner(item, step: str) -> dict:
+        step_calls.append(step)
+        if step == "transcribe":
+            mgr_holder["mgr"]._wait_job(fake_jobs.start_step)
+        return {"session_id": "s1"}
+
+    mgr = BatchQueueManager(
+        state_path=tmp_path / "batch_queue.json",
+        jobs=fake_jobs,
+        step_runner=runner,
+    )
+    mgr_holder["mgr"] = mgr
+    try:
+        mgr.enqueue(["/tmp/int.mp4"], steps=["transcribe", "export"])
+        assert started.wait(timeout=2.0)
+        assert _wait_until(lambda: mgr._active_job_id == "job-int")
+
+        mgr.pause()
+        assert _wait_until(
+            lambda: mgr.snapshot()["counts"]["running"] == 0
+            and mgr.snapshot()["items"][0]["status"] == "queued"
+        )
+        assert step_calls == ["transcribe"]
+        assert mgr.snapshot()["items"][0]["step_index"] == 0
+    finally:
+        mgr.stop()
+
+
+def test_pause_at_step_boundary_requeues_without_sticking_running(tmp_path: Path) -> None:
+    step1_done = threading.Event()
+    mgr_holder: dict[str, BatchQueueManager] = {}
+    steps_ran: list[str] = []
+
+    def runner(item, step: str) -> dict:
+        steps_ran.append(step)
+        if step == "transcribe":
+            mgr_holder["mgr"].pause()
+            step1_done.set()
+        return {"session_id": "s1"}
+
+    mgr = BatchQueueManager(
+        state_path=tmp_path / "batch_queue.json",
+        step_runner=runner,
+    )
+    mgr_holder["mgr"] = mgr
+    try:
+        mgr.enqueue(["/tmp/boundary.mp4"], steps=["transcribe", "export"])
+        assert step1_done.wait(timeout=2.0)
+        assert _wait_until(
+            lambda: mgr.snapshot()["counts"]["running"] == 0
+            and mgr.snapshot()["items"][0]["status"] == "queued"
+        )
+        item = mgr.snapshot()["items"][0]
+        assert item["step_index"] == 1
+        assert item["percent"] == 50
+        assert steps_ran == ["transcribe"]
+
+        mgr.resume()
+        assert _wait_until(lambda: mgr.snapshot()["items"][0]["status"] == "done")
+        assert steps_ran == ["transcribe", "export"]
+    finally:
+        mgr.stop()
+
+
+def test_startup_recovery_forces_paused_when_queued_items_exist(tmp_path: Path) -> None:
+    state_path = tmp_path / "batch_queue.json"
+    state_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "paused": False,
+                "items": [
+                    {
+                        "id": "rec1",
+                        "media_path": "/tmp/rec1.mp4",
+                        "title": "rec1.mp4",
+                        "steps": ["transcribe", "export"],
+                        "status": "running",
+                        "current_step": "export",
+                        "step_index": 1,
+                        "percent": 50,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    called: list[str] = []
+    mgr = BatchQueueManager(
+        state_path=state_path,
+        step_runner=lambda item, step: called.append(step) or {},
+        auto_start=True,
+    )
+    try:
+        time.sleep(0.1)
+        snap = mgr.snapshot()
+        assert snap["paused"] is True
+        assert snap["items"][0]["status"] == "queued"
+        assert snap["items"][0]["step_index"] == 1
+        assert snap["items"][0]["percent"] == 50
+        assert called == []
+    finally:
+        mgr.stop()
+
+
+def test_retry_with_start_paused_does_not_autostart(tmp_path: Path) -> None:
+    should_fail = True
+
+    def runner(item, step: str) -> dict:
+        if should_fail:
+            raise RuntimeError("boom")
+        return {"session_id": f"s_{item.id}"}
+
+    cfg = ServerConfig(
+        token="test-token",
+        output_dir=tmp_path / "out",
+        settings_path=tmp_path / "settings.json",
+    )
+    app = create_app(cfg)
+    app.state.batch_queue.stop()
+    app.state.batch_queue = BatchQueueManager(
+        state_path=tmp_path / "out" / "batch_queue.json",
+        on_workspace_event=app.state.ws_hub.publish,
+        step_runner=runner,
+    )
+    headers = {"Authorization": "Bearer test-token"}
+
+    with TestClient(app) as client:
+        r_enq = client.post(
+            "/api/batch/enqueue",
+            headers=headers,
+            json={"media_paths": ["/tmp/f1.mp4", "/tmp/f2.mp4"], "steps": ["transcribe"]},
+        )
+        assert r_enq.status_code == 200
+        id1 = r_enq.json()["added"][0]["id"]
+        assert _wait_until(
+            lambda: client.get("/api/batch", headers=headers).json()["counts"]["failed"] == 2
+        )
+
+        should_fail = False
+        r_retry_one = client.post(
+            f"/api/batch/{id1}/retry",
+            headers=headers,
+            json={"start_paused": True},
+        )
+        assert r_retry_one.status_code == 200
+        assert r_retry_one.json()["status"] == "queued"
+        time.sleep(0.1)
+        snap = client.get("/api/batch", headers=headers).json()
+        assert snap["paused"] is True
+        assert snap["counts"]["queued"] == 1
+        assert snap["counts"]["done"] == 0
+
+        r_retry_all = client.post(
+            "/api/batch/retry-failed",
+            headers=headers,
+            json={"start_paused": True},
+        )
+        assert r_retry_all.status_code == 200
+        assert r_retry_all.json()["paused"] is True
+        assert r_retry_all.json()["counts"]["queued"] == 2
+
+        client.post("/api/batch/resume", headers=headers)
+        assert _wait_until(
+            lambda: client.get("/api/batch", headers=headers).json()["counts"]["done"] == 2
+        )
+
+
+def test_wait_job_propagates_step_progress(tmp_path: Path) -> None:
+    events: list[dict] = []
+
+    class FakeJob:
+        def __init__(self) -> None:
+            self.id = "job-prog"
+            self.calls = 0
+
+        def snapshot(self) -> dict:
+            self.calls += 1
+            if self.calls == 1:
+                return {"id": self.id, "status": "running", "percent": 0}
+            if self.calls == 2:
+                return {"id": self.id, "status": "running", "percent": 50}
+            return {"id": self.id, "status": "done", "percent": 100, "result": {}}
+
+    job = FakeJob()
+    mgr_holder: dict[str, BatchQueueManager] = {}
+    seen_percents: list[int] = []
+
+    def on_event(ev: dict) -> None:
+        events.append(ev)
+        if "mgr" in mgr_holder:
+            items = mgr_holder["mgr"].snapshot()["items"]
+            if items:
+                seen_percents.append(items[0]["percent"])
+
+    mgr = BatchQueueManager(
+        state_path=tmp_path / "batch_queue.json",
+        on_workspace_event=on_event,
+        step_runner=lambda item, step: mgr_holder["mgr"]._wait_job(lambda: job),
+    )
+    mgr_holder["mgr"] = mgr
+    try:
+        mgr.enqueue(["/tmp/prog.mp4"], steps=["transcribe", "export"])
+        assert _wait_until(lambda: mgr.snapshot()["items"][0]["status"] == "done")
+        assert any(0 < p < 50 for p in seen_percents)
+    finally:
+        mgr.stop()
+
+
+def test_clear_failed_and_apply_config_routes(tmp_path: Path) -> None:
+    cfg = ServerConfig(
+        token="test-token",
+        output_dir=tmp_path / "out",
+        settings_path=tmp_path / "settings.json",
+    )
+    app = create_app(cfg)
+    app.state.batch_queue.stop()
+    fail_paths = {"/tmp/fail.mp4"}
+
+    def runner(item, step: str) -> dict:
+        if item.media_path in fail_paths:
+            raise RuntimeError("fail")
+        return {"session_id": f"s_{item.id}"}
+
+    app.state.batch_queue = BatchQueueManager(
+        state_path=tmp_path / "out" / "batch_queue.json",
+        on_workspace_event=app.state.ws_hub.publish,
+        step_runner=runner,
+    )
+    headers = {"Authorization": "Bearer test-token"}
+
+    with TestClient(app) as client:
+        r_enq = client.post(
+            "/api/batch/enqueue",
+            headers=headers,
+            json={"media_paths": ["/tmp/done.mp4", "/tmp/fail.mp4"]},
+        )
+        assert r_enq.status_code == 200
+        assert r_enq.json()["added"][0]["steps"] == ["transcribe"]
+        assert _wait_until(
+            lambda: client.get("/api/batch", headers=headers).json()["counts"]["done"] == 1
+            and client.get("/api/batch", headers=headers).json()["counts"]["failed"] == 1
+        )
+
+        # 再入队一个暂停的 queued 项
+        r_q = client.post(
+            "/api/batch/enqueue",
+            headers=headers,
+            json={"media_paths": ["/tmp/queued.mp4"], "start_paused": True},
+        )
+        assert r_q.status_code == 200
+
+        r_apply = client.post(
+            "/api/batch/apply-config",
+            headers=headers,
+            json={
+                "steps": ["transcribe", "export"],
+                "engine_key": "qwen3_asr",
+                "export_format": "ass",
+            },
+        )
+        assert r_apply.status_code == 200
+        items_by_name = {it["title"]: it for it in r_apply.json()["items"]}
+        # done 项不受影响
+        assert items_by_name["done.mp4"]["steps"] == ["transcribe"]
+        assert items_by_name["done.mp4"]["export_format"] == "srt"
+        # failed 与 queued 项同步更新
+        assert items_by_name["fail.mp4"]["steps"] == ["transcribe", "export"]
+        assert items_by_name["fail.mp4"]["engine_key"] == "qwen3_asr"
+        assert items_by_name["queued.mp4"]["steps"] == ["transcribe", "export"]
+        assert items_by_name["queued.mp4"]["export_format"] == "ass"
+
+        r_clear = client.post("/api/batch/clear-failed", headers=headers)
+        assert r_clear.status_code == 200
+        titles = [it["title"] for it in r_clear.json()["items"]]
+        assert "fail.mp4" not in titles
+        assert "done.mp4" in titles
+        assert "queued.mp4" in titles

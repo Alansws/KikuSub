@@ -199,8 +199,6 @@
   --well-line-a: 10%;
   --btn-line-hover-a: 24%;
   --sb-active-bg: color-mix(in srgb, var(--accent-ui) 9%, transparent);
-  --sb-squircle-active-bg: var(--sb-tone);
-  --sb-squircle-active-fg: #ffffff;
   --accent-soft-color: var(--accent-ui);
   --accent-soft-a: 8.5%;
   --accent-ring-color: var(--accent-ui);
@@ -450,8 +448,6 @@ html[data-theme='dark'] {
   --line-2-a: 7%;
   --well-line-a: 13%;
   --sb-active-bg: color-mix(in srgb, var(--accent-ui) 18%, transparent);
-  --sb-squircle-active-bg: color-mix(in srgb, var(--sb-tone) 24%, transparent);
-  --sb-squircle-active-fg: var(--sb-tone);
   --accent-soft-color: var(--accent-ui);
   --accent-soft-a: 14%;
   --accent-ring-color: var(--accent-ui);
@@ -646,7 +642,6 @@ body {
 }
 .sidebar.collapsed .brand-text,
 .sidebar.collapsed .sb-label,
-.sidebar.collapsed .sb-label-btn,
 .sidebar.collapsed .sb-count,
 .sidebar.collapsed .sb-key,
 .sidebar.collapsed .sb-text,
@@ -1172,7 +1167,6 @@ textarea,
   .sidebar .brand-name,
   .sidebar .brand-sub,
   .sidebar .sb-label,
-  .sidebar .sb-label-btn,
   .sidebar .sb-count,
   .sidebar .sb-key,
   .sidebar .sb-text,

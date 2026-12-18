@@ -298,8 +298,12 @@
     color: var(--sb-tone);
   }
   .sb-item.is-active .sb-squircle {
-    background: var(--sb-squircle-active-bg);
-    color: var(--sb-squircle-active-fg);
+    background: var(--sb-tone);
+    color: #ffffff;
+  }
+  :global([data-theme='dark']) .sb-item.is-active .sb-squircle {
+    background: color-mix(in srgb, var(--sb-tone) 24%, transparent);
+    color: var(--sb-tone);
   }
 
   .sb-item-label {

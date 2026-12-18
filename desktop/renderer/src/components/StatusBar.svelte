@@ -189,7 +189,13 @@
     >
       <i class="act-dot" class:live={batchRunning} aria-hidden="true"></i>
       <span class="act-text">
-        {batchState.paused ? '批量已暂停' : batchRunning ? '批量处理中' : '批量队列'} · {batchDone}/{batchTotal}
+        {batchState.paused && batchRunning
+          ? '批量暂停中'
+          : batchState.paused
+            ? '批量已暂停'
+            : batchRunning
+              ? '批量处理中'
+              : '批量队列'} · {batchDone}/{batchTotal}
       </span>
     </button>
   {/if}
