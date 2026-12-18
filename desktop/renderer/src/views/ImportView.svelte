@@ -5,8 +5,8 @@
   import OfflineSessionCard from '../components/OfflineSessionCard.svelte';
   import SessionCard from '../components/import/SessionCard.svelte';
   import ImportModeDialog from '../components/ImportModeDialog.svelte';
-  import { EmptyState, InsetGroup, MacButton, SegmentedControl, type SegmentOption } from '../components/ui';
-  import { app, openMedia, openSubtitle, relinkOfflineSession, setView, toast } from '../lib/store.svelte';
+  import { Badge, EmptyState, InsetGroup, MacButton, SegmentedControl, type SegmentOption } from '../components/ui';
+  import { app, openMedia, relinkOfflineSession, setView, toast } from '../lib/store.svelte';
   import { api, mediaThumbUrl } from '../lib/api';
   import { portal } from '../lib/portal';
   import { formatBytes, formatDuration } from '../lib/time';
@@ -29,15 +29,7 @@
   import { switchMonitorVideo } from '../lib/proxySwitch.svelte';
   import { audioSiblings } from '../lib/mediaCoverApi';
   import { consolidateMedia, importMediaWithMode, type MediaImportMode } from '../lib/mediaImportApi';
-  import {
-    BATCH_STEP_LABELS,
-    batchState,
-    clearStagedBatchPaths,
-    enqueueBatch,
-    setStagedBatchPaths,
-    toggleBatchDrawer,
-    type BatchStep,
-  } from '../lib/batchStore.svelte';
+  import { batchState, openBatchModal } from '../lib/batchStore.svelte';
 
   type Recent = RecentItem;
   type RecentView = 'list' | 'grid';
@@ -256,16 +248,6 @@
     void window.kikusub.openPath(exportDir);
   }
 
-  /** 原生对话框直接落在导出文件夹，用户挑一个上次转写的 SRT/VTT 就进核对台。 */
-  async function importFromExport() {
-    if (!exportDir) {
-      toast('还没有可用的导出文件夹，请先到设置里选择', 'warn');
-      return;
-    }
-    const file = await window.kikusub.pickSubtitle(exportDir);
-    if (file) await openSubtitle(file);
-  }
-
   async function importWithPolicy(file: string) {
     if (/\.(srt|vtt|ass)$/i.test(file)) {
       await openMedia(file);
@@ -324,43 +306,6 @@
       if (isCurrent) await openMedia(res.new_path);
     } catch (err) {
       toast(`拷贝入库失败：${(err as Error).message}`, 'error');
-    }
-  }
-
-  const BATCH_PRESET_STEPS: BatchStep[] = ['transcribe', 'polish', 'translate', 'export'];
-  let batchSteps = $state<BatchStep[]>(['transcribe', 'export']);
-
-  function toggleBatchStep(step: BatchStep) {
-    if (step === 'transcribe') return;
-    if (batchSteps.includes(step)) {
-      batchSteps = batchSteps.filter((s) => s !== step);
-    } else {
-      batchSteps = BATCH_PRESET_STEPS.filter((s) => s === step || batchSteps.includes(s));
-    }
-  }
-
-  async function pickBatchFiles() {
-    const files = await window.kikusub.pickMediaMany();
-    if (!files || !files.length) return;
-    if (files.length === 1) {
-      await importWithPolicy(files[0]);
-      return;
-    }
-    setStagedBatchPaths(files);
-  }
-
-  async function submitStagedBatch() {
-    if (batchState.stagedPaths.length < 2) return;
-    try {
-      const added = await enqueueBatch({
-        media_paths: batchState.stagedPaths,
-        steps: batchSteps,
-        engine_key: app.engine || '',
-      });
-      clearStagedBatchPaths();
-      toast(`已加入 ${added.length} 个文件到批量队列`);
-    } catch (err) {
-      toast(`批量入队失败：${(err as Error).message}`, 'error');
     }
   }
 
@@ -596,23 +541,22 @@
         >
           <Icon name="folder" size={12} />导出目录
         </MacButton>
-        <MacButton
-          variant="secondary"
-          size="md"
-          onclick={importFromExport}
-          title="导入 SRT/VTT/ASS，自动拆分双语"
-        >
-          <Icon name="doc" size={12} />导入原文
-        </MacButton>
       {/if}
-      {#if visibleRecents.length}
+      {#if recents.length}
         <MacButton
           variant="secondary"
           size="md"
-          onclick={pickBatchFiles}
-          title="选择多个音视频串行处理"
+          onclick={openBatchModal}
+          title="打开批量处理队列"
         >
           <Icon name="list" size={12} />批量队列
+          {#if batchState.counts.total > 0}
+            <Badge tone={batchState.counts.running > 0 ? 'info' : 'neutral'}>
+              {batchState.counts.running > 0
+                ? `${batchState.counts.done}/${batchState.counts.total}`
+                : batchState.counts.total}
+            </Badge>
+          {/if}
         </MacButton>
         <MacButton
           variant="primary"
@@ -624,51 +568,6 @@
         </MacButton>
       {/if}
     </PageHeader>
-
-    {#if batchState.stagedPaths.length >= 2}
-      <InsetGroup title={`已选 ${batchState.stagedPaths.length} 个文件 · 批量流水线`}>
-        <div class="batch-stage">
-          <div class="batch-files">
-            {batchState.stagedPaths.map((p) => p.split(/[\\/]/).pop() || p).slice(0, 4).join('、')}
-            {#if batchState.stagedPaths.length > 4}
-              等 {batchState.stagedPaths.length} 项
-            {/if}
-          </div>
-          <div class="batch-steps">
-            {#each BATCH_PRESET_STEPS as step (step)}
-              <MacButton
-                variant={batchSteps.includes(step) ? 'secondary' : 'ghost'}
-                size="sm"
-                disabled={step === 'transcribe'}
-                onclick={() => toggleBatchStep(step)}
-                title={`切换${BATCH_STEP_LABELS[step]}步骤`}
-              >
-                {batchSteps.includes(step) ? '✓ ' : ''}{BATCH_STEP_LABELS[step]}
-              </MacButton>
-            {/each}
-          </div>
-          <div class="batch-ops">
-            <MacButton variant="ghost" size="sm" onclick={clearStagedBatchPaths} title="取消批量选择">
-              取消
-            </MacButton>
-            {#if batchState.counts.total > 0}
-              <MacButton variant="secondary" size="sm" onclick={toggleBatchDrawer} title="查看批量队列">
-                查看队列
-              </MacButton>
-            {/if}
-            <MacButton
-              variant="secondary"
-              size="sm"
-              disabled={batchState.busy}
-              onclick={submitStagedBatch}
-              title="按串行队列依次处理"
-            >
-              加入批量队列
-            </MacButton>
-          </div>
-        </div>
-      </InsetGroup>
-    {/if}
 
     <OfflineSessionCard />
 
@@ -750,6 +649,20 @@
             {#snippet actions()}
               <MacButton variant="primary" size="md" onclick={pick}>
                 <Icon name="plus" size={12} />打开文件 <kbd class="kbd-hint">⌘O</kbd>
+              </MacButton>
+            {/snippet}
+          </EmptyState>
+        </div>
+      {:else if sessionQuery.trim() && !visibleRecents.length}
+        <div class="page-empty-wrap">
+          <EmptyState
+            icon="film"
+            title="没有匹配的工程"
+            text="试试更换关键词或清空搜索"
+          >
+            {#snippet actions()}
+              <MacButton variant="secondary" size="md" onclick={() => (sessionQuery = '')}>
+                清空搜索
               </MacButton>
             {/snippet}
           </EmptyState>
@@ -985,29 +898,6 @@
   }
   .import-col :global(.page-head) {
     margin-bottom: 0;
-  }
-
-  .batch-stage {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-    padding: var(--sp-3);
-  }
-  .batch-files {
-    font-size: var(--fs-sm);
-    color: var(--ink-2);
-    line-height: 1.4;
-  }
-  .batch-steps {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-1);
-  }
-  .batch-ops {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: var(--sp-2);
   }
 
   .kbd-hint {

@@ -20,7 +20,12 @@
   import PunctCleanPanel from '../PunctCleanPanel.svelte';
   import { openFillerPanel } from '../../lib/fillerClean.svelte';
   import { clearOriginalTrack, removeTranslationTrack } from '../../lib/trackRemoval.svelte';
-  import { app, importSubtitleFromExport, setView } from '../../lib/store.svelte';
+  import {
+    app,
+    importSubtitleFromExport,
+    importTranslationFromExport,
+    setView,
+  } from '../../lib/store.svelte';
   import { openMonitorPanel } from '../../lib/monitorPanel.svelte';
   import { closePunctPanel, openPunctPanel, punctPanel } from '../../lib/punctuationPanel.svelte';
   import { openSettings } from '../../lib/settings/nav.svelte';
@@ -218,6 +223,20 @@
             <Icon name="doc" size={12} />
             <span class="mi-label">导入字幕（支持双语）</span>
             <span class="mi-sub">自动拆双语</span>
+          </button>
+          <button
+            class="menu-item"
+            role="menuitem"
+            onclick={() => {
+              subOpen = false;
+              void importTranslationFromExport();
+            }}
+            disabled={jobBusy || !app.cues.length}
+            title={app.cues.length ? '将外部译文按时间轴对齐挂载到当前原文' : '请先转写或导入原文字幕'}
+          >
+            <Icon name="quote" size={12} />
+            <span class="mi-label">导入译文</span>
+            <span class="mi-sub">挂载到当前原文</span>
           </button>
 
           <div class="mi-sep" role="separator"></div>

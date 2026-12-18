@@ -29,7 +29,7 @@
     toggleAgentDrawer,
     workspaceSync,
   } from '../lib/workspaceSync.svelte';
-  import { batchState, toggleBatchDrawer } from '../lib/batchStore.svelte';
+  import { batchState, toggleBatchModal } from '../lib/batchStore.svelte';
 
   let { engine = '' }: { engine?: string } = $props();
 
@@ -182,7 +182,7 @@
       class="st-action activity"
       class:running={batchRunning}
       class:open={batchState.drawerOpen}
-      onclick={() => toggleBatchDrawer()}
+      onclick={() => toggleBatchModal()}
       aria-expanded={batchState.drawerOpen}
       data-testid="batch-status-capsule"
       title="展开批量队列"

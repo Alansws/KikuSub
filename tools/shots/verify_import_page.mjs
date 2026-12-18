@@ -4,7 +4,7 @@
  *
  * 断言：
  *   1. 彻底移除网页式虚线上传框（.dropzone / border-dashed）与 480p 技术说明；
- *   2. 顶栏页头提供「打开文件 ⌘O」主按钮，及「导入原文 / 导出文件夹」次级入口；
+ *   2. 顶栏页头提供「打开文件 ⌘O」主按钮，及「批量队列 / 导出目录」次级入口；
  *   3. 有片时显示「当前工程」卡片，主体以「最近打开」媒体库为视觉主角；
  *   4. 行尾删除按钮默认隐藏（opacity: 0），仅 Hover / 焦点时显现；
  *   5. 「最近打开」列表 / 画廊视图通过 SegmentedControl 正常切换；
@@ -181,9 +181,9 @@ function main() {
     hasDashedBorder: data.hasDashedBorder,
   });
   check(
-    '页头提供「打开文件 ⌘O」「导入原文」',
+    '页头提供「打开文件 ⌘O」「批量队列」',
     data.headerBtns.some((b) => b.includes('打开文件')) &&
-      data.headerBtns.some((b) => b.includes('导入原文')),
+      data.headerBtns.some((b) => b.includes('批量队列')),
     data.headerBtns,
   );
   check(
