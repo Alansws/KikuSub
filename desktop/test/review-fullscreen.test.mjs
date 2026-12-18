@@ -63,7 +63,7 @@ describe('核对台全屏播放器结构与接线守卫', () => {
     assert.doesNotMatch(reviewSrc, /stageFullscreen|ReviewFullscreenHud|onfullscreen/i);
   });
 
-  it('stageFullscreen.cjs 按正确顺序切换 Simple Fullscreen、恢复焦点与 Maximize 尺寸并支持分阶段退出防闪屏', async () => {
+  it('stageFullscreen.cjs 按正确顺序切换 Simple Fullscreen、恢复焦点与 Maximize 尺寸', async () => {
     const { createRequire } = await import('node:module');
     const require = createRequire(import.meta.url);
     const { applyStageFullscreen } = require('../main/stageFullscreen.cjs');
@@ -86,7 +86,6 @@ describe('核对台全屏播放器结构与接线守卫', () => {
     };
     const state = {
       enteredSimpleFullscreen: false,
-      pendingVibrancyRestore: false,
       savedBounds: null,
     };
 
@@ -103,44 +102,6 @@ describe('核对台全屏播放器结构与接线守卫', () => {
       ['webContents.focus'],
     ]);
 
-    // 两阶段退出：先不透明底色缩窗 + 还原 Raycast Maximize bounds + 恢复焦点，待渲染层落帧后再恢复 vibrancy + 焦点
-    calls.length = 0;
-    const shrinkRes = applyStageFullscreen(mockWin, false, state, {
-      deferVibrancy: true,
-      surfaceBg: '#f5f5f7',
-      focusDelayMs: 0,
-    });
-    assert.deepEqual(shrinkRes, { ok: true, active: false, simple: false });
-    assert.equal(state.pendingVibrancyRestore, true);
-    assert.equal(state.savedBounds, null);
-    assert.deepEqual(calls, [
-      ['bg', '#f5f5f7'],
-      ['simple', false],
-      ['setBounds', maximizedBounds, false],
-      ['buttons', true],
-      ['focus'],
-      ['focusOnWebView'],
-      ['webContents.focus'],
-    ]);
-
-    calls.length = 0;
-    const finalizeRes = applyStageFullscreen(mockWin, false, state, {
-      finalizeVibrancy: true,
-      focusDelayMs: 0,
-    });
-    assert.deepEqual(finalizeRes, { ok: true, active: false, simple: false });
-    assert.equal(state.pendingVibrancyRestore, false);
-    assert.deepEqual(calls, [
-      ['bg', '#00000000'],
-      ['vibrancy', 'sidebar'],
-      ['focus'],
-      ['focusOnWebView'],
-      ['webContents.focus'],
-    ]);
-
-    // 兼容单步直接退出路径（同样还原 savedBounds）
-    calls.length = 0;
-    applyStageFullscreen(mockWin, true, state, { focusDelayMs: 0 });
     calls.length = 0;
     const exitRes = applyStageFullscreen(mockWin, false, state, { focusDelayMs: 0 });
     assert.deepEqual(exitRes, { ok: true, active: false, simple: false });
@@ -162,6 +123,16 @@ describe('核对台全屏播放器结构与接线守卫', () => {
     assert.deepEqual(nativeRes, { ok: true, active: true, simple: false });
     assert.equal(state.savedBounds, null);
     assert.deepEqual(calls, [['focus'], ['focusOnWebView'], ['webContents.focus']]);
+  });
+
+  it('App.svelte 与 stageFullscreen.svelte.ts 提供退出全屏纯黑溶解幕（.fs-exit-veil）', () => {
+    const appSrc = read('renderer/src/App.svelte');
+    const fsSrc = read('renderer/src/lib/stageFullscreen.svelte.ts');
+    assert.match(appSrc, /class="fs-exit-veil"/);
+    assert.match(appSrc, /stageFullscreen\.exitVeil\s*!==\s*'idle'/);
+    assert.match(fsSrc, /exitVeil\s*:\s*'idle'/);
+    assert.match(fsSrc, /stageFullscreen\.exitVeil\s*=\s*'hold'/);
+    assert.match(fsSrc, /stageFullscreen\.exitVeil\s*=\s*'fade'/);
   });
 
   it('windowState.cjs 在 isSimpleFullScreen() 为真时不落盘 bounds', async () => {
