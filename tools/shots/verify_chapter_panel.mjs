@@ -174,7 +174,7 @@ const EVAL = String.raw`
     // 4) 设置里把模板改成「场景{num}」，再新建一章 → 「场景四」
     sidebar('设置')?.click();
     await sleep(700);
-    document.querySelector('#set-tab-appearance')?.click();
+    document.querySelector('#set-tab-general')?.click();
     await sleep(500);
     const nameInput = document.querySelector('.name-input');
     if (nameInput) {

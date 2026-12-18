@@ -113,8 +113,8 @@ const EVAL = String.raw`
 
     // 6) 关闭「拖完字幕条后自动弹出选区工具条」后，再拖一次不应自动弹出
     [...document.querySelectorAll('.sb-item')].pop()?.click();
-    await waitFor(() => document.querySelector('#set-tab-appearance'));
-    document.querySelector('#set-tab-appearance')?.click();
+    await waitFor(() => document.querySelector('#set-tab-general'));
+    document.querySelector('#set-tab-general')?.click();
     await sleep(250);
     const toggle = document.querySelector('button[aria-label="拖完字幕条后自动弹出选区工具条"]');
     const wasChecked = toggle?.getAttribute('aria-checked');
