@@ -10,7 +10,7 @@
    */
   import { tick } from 'svelte';
   import Icon from '../Icon.svelte';
-  import { MacButton, PopoverControl, SelectControl } from '../ui';
+  import { MacButton, PopoverControl } from '../ui';
   import { removeTranslationTrack } from '../../lib/trackRemoval.svelte';
   import {
     app,
@@ -96,24 +96,6 @@
 </script>
 
 <div class="track-bar">
-  {#if trackLangs.length >= 2}
-    <!-- 2026-12：裸 `<select>` → `SelectControl`。`.lang-sel` 必须留在 `<select>` 上 ——
-         verify_phase4_inspector 断言「单轨时没有 .lang-sel」。 -->
-    <SelectControl
-      class="lang-wrap"
-      selectClass="lang-sel"
-      size="md"
-      value={app.trackLang}
-      ariaLabel="译文语种"
-      title="切换译文语种"
-      onchange={(e) => setTrackLang(e.currentTarget.value)}
-    >
-      {#each trackLangs as lang (lang)}
-        <option value={lang}>{trackLangLabel(lang)}</option>
-      {/each}
-    </SelectControl>
-  {/if}
-
   {#if hasTrack}
     {#if badgeText}
       {#if gapCount > 0}
@@ -158,17 +140,18 @@
         <MacButton
           variant="ghost"
           size="sm"
-          icon
-          class="tb-more"
+          class="tb-trigger"
           bind:el={triggerEl}
           active={isOpen}
           onclick={toggle}
-          title={`${langName} · ${statusText}（点击查看译文轨操作）`}
-          ariaLabel="译文轨操作"
+          title="切换或管理译文轨"
+          data-track-status={`${langName} · ${statusText}`}
+          ariaLabel="切换或管理译文轨"
           ariaHaspopup="menu"
           ariaExpanded={isOpen}
         >
-          <Icon name="more" size={14} />
+          <span class="tb-trigger-label">{langName}</span>
+          <Icon name="chevron-down" size={11} />
         </MacButton>
       {/snippet}
 
@@ -183,6 +166,21 @@
           bind:this={menuEl}
           onkeydown={onMenuKey}
         >
+          {#if trackLangs.length >= 2}
+            {#each trackLangs as lang (lang)}
+              <button
+                class="tb-lang-item"
+                role="menuitem"
+                onclick={() => run(() => setTrackLang(lang))}
+              >
+                <span>{trackLangLabel(lang)}</span>
+                {#if lang === app.trackLang}
+                  <Icon name="check" size={11} />
+                {/if}
+              </button>
+            {/each}
+            <div class="tb-sep" role="separator"></div>
+          {/if}
           <div class="tb-menu-head" title={`${langName} · ${statusText}`}>
             <span class="tb-menu-lang">{langName}</span>
             <span class="tb-status">{statusText}</span>
@@ -237,49 +235,33 @@
     min-width: 0;
     flex: 0 1 auto;
   }
-  /* 皮肤由 SelectControl 提供；这里只压高度到轨控条的 24px 节奏。 */
-  .track-bar :global(.lang-wrap) {
-    flex: 0 0 auto;
-    height: 24px;
-  }
-  .track-bar :global(.lang-sel) {
-    height: 22px;
-    font-size: 11.5px;
-  }
-  .tb-pill {
-    appearance: none;
-    border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
-    background: var(--accent-soft);
-    color: var(--accent-text);
-    height: 22px;
-    padding: 0 7px;
-    border-radius: var(--rad-pill);
-    font: inherit;
-    font-size: 11px;
-    font-weight: 500;
-    line-height: 20px;
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
-    cursor: pointer;
-    transition: background var(--dur-fast) var(--ease);
-  }
-  .tb-pill:hover {
-    background: color-mix(in srgb, var(--accent) 18%, transparent);
-  }
-  .tb-pill.warn {
-    border-color: color-mix(in srgb, var(--warn) 32%, transparent);
-    background: var(--warn-soft);
-    color: var(--warn);
-  }
   .track-bar :global(.tb-import) {
     font-size: 11.5px;
     color: var(--ink-2);
     padding: 0 6px;
     white-space: nowrap;
   }
-  .track-bar :global(.tb-more[aria-expanded='true']) {
+  .track-bar :global(.tb-trigger) {
+    gap: var(--sp-1);
+    padding: 0 var(--sp-2);
+    color: var(--ink-2);
+    font-size: var(--fs-sm);
+  }
+  .track-bar :global(.tb-trigger[aria-expanded='true']) {
     background: var(--fill);
     color: var(--ink);
+  }
+  .tb-trigger-label {
+    max-width: 72px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .tb-lang-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
   }
 
   /* 菜单本体（`.tb-menu`）与关闭逻辑都归 `PopoverControl`：

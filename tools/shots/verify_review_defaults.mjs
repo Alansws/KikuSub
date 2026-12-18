@@ -93,7 +93,7 @@ const EVAL = String.raw`
       // 2026-12-10：整轨读数（.tb-status）现在只在 ⋯ 菜单里出现，
       // 状态条本身只剩徽标 + ⋯；判「单行」改成量条高与 ⋯ 的垂直居中。
       trackPill: box('.track-bar .tb-pill'),
-      trackMore: box('.tb-more'),
+      trackMore: box('.tb-trigger'),
       trackBarText: (document.querySelector('.track-bar')?.textContent ?? '')
         .replace(/\s+/g, ' ')
         .trim(),

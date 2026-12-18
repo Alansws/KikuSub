@@ -114,14 +114,27 @@ const EVAL = String.raw`
     const srcLine = (i) => text(rows()[i]?.querySelector('.c-text > .line:not(.sub)'));
     const subLine = (i) => text(rows()[i]?.querySelector('.c-text > .line.sub'));
     const toast = () => text(document.querySelector('.toast'));
+    const openPunct = async () => {
+      if (panel()) {
+        document.querySelector('[data-punct-trigger]')?.click();
+        await sleep(200);
+        return;
+      }
+      document.querySelector('[data-punct-trigger]')?.click();
+      await sleep(200);
+      const item = [...document.querySelectorAll('.clean-menu .menu-item')].find((b) =>
+        (b.textContent ?? '').includes('清理多余标点'),
+      );
+      item?.click();
+      await sleep(250);
+    };
 
     if (!(await until(() => rows().length >= 5 && document.querySelector('.line.sub')))) {
       return JSON.stringify({ error: '种子没有落地', rows: rows().length });
     }
     await sleep(300);
 
-    document.querySelector('[data-punct-trigger]').click();
-    await sleep(250);
+    await openPunct();
 
     const out = { opened: Boolean(panel()), stats: stats(), previews: previews() };
 
@@ -163,8 +176,7 @@ const EVAL = String.raw`
 
     // BUG-1 的 UI 侧取证：先标一条疑难句，再清理。清完标记必须还在
     // （前端不回传 cue.id 时，这里会变成 0 条——2026-12-09 修的就是这一条）。
-    document.querySelector('[data-punct-trigger]').click();
-    await sleep(250);
+    await openPunct();
     rows()[1].click();
     await sleep(200);
     const flagBtn = [...document.querySelectorAll('button')].find(
@@ -174,8 +186,7 @@ const EVAL = String.raw`
     flagBtn?.click();
     await until(() => document.querySelector('[data-flag-filter]'));
     out.flagBefore = text(document.querySelector('[data-flag-filter]'));
-    document.querySelector('[data-punct-trigger]').click();
-    await sleep(250);
+    await openPunct();
 
     // 应用：两轨一次提交
     document.querySelector('.pp-foot button.ui-btn-primary, .pp-foot button.primary').click();
@@ -203,8 +214,8 @@ const EVAL = String.raw`
     out.afterUndo = { src: [srcLine(0), srcLine(3)], sub: [subLine(0), subLine(1)] };
 
     // 停在面板展开态：截图本身就是「两轨口径 + 双份统计/预览」的取证
-    document.querySelector('[data-punct-trigger]').click();
-    await sleep(400);
+    await openPunct();
+    await sleep(200);
     out.reopened = Boolean(panel());
     out.prefs = localStorage.getItem('kikusub.punctClean.v3');
     out.legacyPrefs = localStorage.getItem('kikusub.punctClean');

@@ -119,16 +119,12 @@ const EVAL = String.raw`
       out.hasListenMore = Boolean(document.querySelector('.cue-actions .tts-more'));
       out.hasFocusBtn = Boolean(document.querySelector('.cue-actions .focus-cue'));
       out.hasCopyBtn = Boolean(document.querySelector('.cue-actions .copy-cue'));
-      out.hasMoreBtn = Boolean(document.querySelector('.cue-actions .cue-more'));
-
-      // ⋯ 菜单：导出片段 / 删除
-      document.querySelector('.cue-actions .cue-more')?.click();
-      await waitFor(() => document.querySelector('.cue-more-menu [data-export-clip]'), 3000);
-      await sleep(140);
-      out.cueMenuExport = text(document.querySelector('.cue-more-menu [data-export-clip]'));
-      out.cueMenuDelete = text(document.querySelector('.cue-more-menu [data-cue-delete]'));
-      document.querySelector('.cue-actions .cue-more')?.click();
-      await sleep(180);
+      const exportBtn = document.querySelector('.cue-actions [data-export-clip]');
+      const deleteBtn = document.querySelector('.cue-actions [data-cue-delete]');
+      out.hasExportBtn = Boolean(exportBtn);
+      out.hasDeleteBtn = Boolean(deleteBtn);
+      out.cueMenuExport = exportBtn?.getAttribute('aria-label') ?? exportBtn?.getAttribute('title') ?? '';
+      out.cueMenuDelete = deleteBtn?.getAttribute('aria-label') ?? deleteBtn?.getAttribute('title') ?? '';
 
       // 2. 试听 ▾ 朗读弹层：锚定在试听下方、不跨出检查器列
       document.querySelector('.tts-slot .tts-more')?.click();
@@ -342,18 +338,19 @@ if (r.error) {
 
 check('检查器宽度 368px（360–380 区间）', r.inspectorWidth === 368, r.inspectorWidth);
 check(
-  '当前条目操作行 = 试听 ▾ + 聚焦 + 复制 + ⋯，单行且不溢出',
+  '当前条目操作行 = 试听 ▾ + 聚焦 + 复制 + 导出 + 删除，单行且不溢出',
   r.actionRowSingleLine === true &&
     r.actionRowFits === true &&
     r.hasListenOrig === true &&
     r.hasListenMore === true &&
     r.hasFocusBtn === true &&
     r.hasCopyBtn === true &&
-    r.hasMoreBtn === true,
+    r.hasExportBtn === true &&
+    r.hasDeleteBtn === true,
   r,
 );
 check(
-  '⋯ 菜单收拢导出片段 / 删除此句',
+  '导出片段 / 删除此句直接平铺并带无障碍标签',
   (r.cueMenuExport || '').includes('导出') && (r.cueMenuDelete || '').includes('删除'),
   { export: r.cueMenuExport, del: r.cueMenuDelete },
 );

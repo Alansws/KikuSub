@@ -54,8 +54,6 @@ const EVAL = String.raw`
       return null;
     };
     const badge = () => document.querySelector('.proxy-state')?.textContent.trim() ?? '';
-    const menuItems = () =>
-      [...document.querySelectorAll('.more-menu .menu-item')].map((n) => n.textContent.trim());
     const opts = () =>
       [...document.querySelectorAll('.ui-sheet .ms-opt')].map((n) => ({
         text: n.textContent.replace(/\s+/g, ' ').trim(),
@@ -72,13 +70,8 @@ const EVAL = String.raw`
     const out = {};
     out.badgeInitial = badge();
 
-    // 1) ⋯ 菜单：只剩一个「监看画面」
-    document.querySelector('.more')?.click();
-    await sleep(250);
-    out.menu = menuItems();
-    [...document.querySelectorAll('.more-menu .menu-item')]
-      .find((n) => n.textContent.includes('监看画面'))
-      ?.click();
+    // 1) 点击监看来源徽标打开监看面板
+    document.querySelector('.proxy-state')?.click();
     await sleep(450);
 
     // 2) 面板

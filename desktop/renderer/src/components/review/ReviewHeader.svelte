@@ -27,8 +27,8 @@
 
   let { engine = $bindable('whisper') }: { engine?: string } = $props();
 
-  /** 低频但重要的一次性动作收在「⋯」里，页头留给主路径。 */
-  let moreOpen = $state(false);
+  let cleanOpen = $state(false);
+  let subOpen = $state(false);
 
   const proxyBusy = $derived(
     app.jobKind === 'proxy' && (app.job?.status === 'running' || app.job?.status === 'queued'),
@@ -55,12 +55,12 @@
   const engines = $derived((app.config?.engines ?? []).filter((e) => e.enabled));
 
   function deleteOriginal() {
-    moreOpen = false;
+    subOpen = false;
     void clearOriginalTrack();
   }
 
   function deleteTranslation() {
-    moreOpen = false;
+    subOpen = false;
     void removeTranslationTrack();
   }
 
@@ -113,79 +113,103 @@
   <div class="rh-actions">
     <ReviewGlossaryEntry />
     <div class="punct-wrap">
-      <MacButton
-        variant="toolbar"
-        size="sm"
-        active={punctPanel.open}
-        class="top-act {punctPanel.open ? 'on' : ''}"
-        data-punct-trigger
-        ariaExpanded={punctPanel.open}
-        onclick={() => (punctPanel.open ? closePunctPanel() : openPunctPanel())}
-        title="清理多余标点（⌘⇧L）"
-        ariaLabel="清理标点"
+      <PopoverControl
+        bind:open={cleanOpen}
+        align="right"
+        width={212}
+        variant="menu"
+        panelClass="clean-menu"
+        ariaLabel="清理操作"
+        onclose={() => (cleanOpen = false)}
       >
-        <Icon name="punct" size={12} /><span class="act-label">清理标点</span>
-      </MacButton>
+        {#snippet trigger({ open: isCleanOpen, toggle })}
+          <MacButton
+            variant="toolbar"
+            size="sm"
+            active={isCleanOpen || punctPanel.open}
+            class="top-act clean-menu-trigger {isCleanOpen || punctPanel.open ? 'on' : ''}"
+            data-punct-trigger
+            ariaExpanded={isCleanOpen || punctPanel.open}
+            onclick={() => {
+              if (punctPanel.open) {
+                closePunctPanel();
+                return;
+              }
+              toggle();
+            }}
+            title="清理多余标点与句首语气词"
+            ariaLabel="清理"
+          >
+            <Icon name="punct" size={12} /><span class="act-label">清理</span><Icon name="chevron-down" size={11} />
+          </MacButton>
+        {/snippet}
+
+        {#snippet children()}
+          <div class="clean-menu-inner" role="menu" aria-label="清理操作">
+            <button
+              class="menu-item"
+              role="menuitem"
+              onclick={() => {
+                cleanOpen = false;
+                openPunctPanel();
+              }}
+              title="批量清理多余标点（⌘⇧L）"
+            >
+              <Icon name="punct" size={12} />
+              <span class="mi-label">清理多余标点</span>
+              <span class="mi-sub">⌘⇧L</span>
+            </button>
+            <button
+              class="menu-item"
+              role="menuitem"
+              onclick={() => {
+                cleanOpen = false;
+                openFillerPanel();
+              }}
+              disabled={jobBusy || !app.cues.length}
+              title="批量筛查并清理句首语气词（⌘⇧J）"
+            >
+              <Icon name="filler" size={12} />
+              <span class="mi-label">清理句首语气词</span>
+              <span class="mi-sub">⌘⇧J</span>
+            </button>
+          </div>
+        {/snippet}
+      </PopoverControl>
       <PunctCleanPanel />
     </div>
 
-    <!-- 「⋯ 更多」菜单：迁到 `PopoverControl`（portal 到 body），不再受祖先
-         backdrop-filter 造包含块的影响。 -->
     <PopoverControl
-      bind:open={moreOpen}
+      bind:open={subOpen}
       align="right"
-      width={232}
+      width={224}
       variant="menu"
-      panelClass="more-menu"
-      ariaLabel="更多操作"
-      onclose={() => (moreOpen = false)}
+      panelClass="sub-menu"
+      ariaLabel="字幕轨道操作"
+      onclose={() => (subOpen = false)}
     >
-      {#snippet trigger({ open: isMoreOpen, toggle })}
+      {#snippet trigger({ open: isSubOpen, toggle })}
         <MacButton
           variant="toolbar"
           size="sm"
-          icon
-          active={isMoreOpen}
-          class="more {isMoreOpen ? 'on' : ''}"
-          ariaLabel="更多"
-          ariaExpanded={isMoreOpen}
-          title="更多：语气词 / 导入字幕 / 删除轨道"
+          active={isSubOpen}
+          class="top-act sub-menu-trigger {isSubOpen ? 'on' : ''}"
+          ariaLabel="字幕"
+          ariaExpanded={isSubOpen}
+          title="导入或删除字幕轨道"
           onclick={toggle}
-          >⋯</MacButton
         >
+          <Icon name="doc" size={12} /><span class="act-label">字幕</span><Icon name="chevron-down" size={11} />
+        </MacButton>
       {/snippet}
 
       {#snippet children()}
-        <div class="more-menu-inner" role="menu" aria-label="更多操作">
+        <div class="sub-menu-inner" role="menu" aria-label="字幕轨道操作">
           <button
             class="menu-item"
             role="menuitem"
             onclick={() => {
-              moreOpen = false;
-              openFillerPanel();
-            }}
-            disabled={jobBusy || !app.cues.length}
-            title="批量筛查并清理句首语气词（⌘⇧J）"
-          >
-            <Icon name="filler" size={12} />
-            <span class="mi-label">清理句首语气词</span>
-            <span class="mi-sub">⌘⇧J</span>
-          </button>
-
-          <div class="mi-sep" role="separator"></div>
-
-          <!--
-            G7 曾把「导入原文 / 导入译文」从这里删掉，结果用户想就地换一份基线
-            （尤其是双语交付文件）必须跳回转写页或导入页，删完原文后甚至在同一个
-            菜单里找不到「再导入一份」——动线断裂。这里补回**一个**入口：
-            双语字幕会自动拆成原文 + 译文两轨，所以不必再单独放「导入译文」
-            （右侧检查器贴着译文轨已有上下文更强的入口）。
-          -->
-          <button
-            class="menu-item"
-            role="menuitem"
-            onclick={() => {
-              moreOpen = false;
+              subOpen = false;
               void importSubtitleFromExport();
             }}
             disabled={jobBusy}
@@ -317,13 +341,8 @@
     display: flex;
     align-items: center;
   }
-  .review-head :global(.more) {
-    font-size: 15px;
-    line-height: 1;
-    color: var(--ink-2);
-  }
-
-  .more-menu-inner {
+  .clean-menu-inner,
+  .sub-menu-inner {
     display: flex;
     flex-direction: column;
     gap: 1px;
@@ -379,6 +398,12 @@
       width: 26px;
       padding: 0;
       justify-content: center;
+    }
+    .review-head :global(.clean-menu-trigger),
+    .review-head :global(.sub-menu-trigger) {
+      width: auto;
+      min-width: 26px;
+      padding: 0 var(--sp-1);
     }
   }
 </style>

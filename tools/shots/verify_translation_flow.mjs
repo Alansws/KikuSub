@@ -55,8 +55,14 @@ const EVAL = String.raw`
     // 页面上常驻的是「⋯」按钮，它的 title 仍带完整读数（N 条 / M 条原文已改 /
     // K 条待译）。断言口径不变，只是取值位置跟着组件的迁移走。
     const meta = () => {
-      const more = document.querySelector('.track-bar .tb-more');
-      const value = (more?.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+      const trig = document.querySelector('.track-bar .tb-trigger');
+      const value = (
+        trig?.getAttribute('data-track-status') ||
+        trig?.getAttribute('title') ||
+        ''
+      )
+        .replace(/\s+/g, ' ')
+        .trim();
       return value ? [value] : [];
     };
     const subLine = (i) => text(rows()[i]?.querySelector('.line.sub'));

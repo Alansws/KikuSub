@@ -14,7 +14,7 @@
    */
   import { onMount, tick } from 'svelte';
   import Icon from '../Icon.svelte';
-  import { IconButton, MacButton, PopoverControl, SegmentedControl, type SegmentOption } from '../ui';
+  import { IconButton, MacButton, SegmentedControl, type SegmentOption } from '../ui';
   import ReviewAssistant from './ReviewAssistant.svelte';
   import TtsControls from './TtsControls.svelte';
   import TrackBar from './TrackBar.svelte';
@@ -111,12 +111,6 @@
 
   const srcMetrics = $derived(cueInlineMetrics(draft, cueDuration));
   const trMetrics = $derived(cueInlineMetrics(draftTr, cueDuration, app.trackLang));
-
-  let moreOpen = $state(false);
-  $effect(() => {
-    void play.selected;
-    moreOpen = false;
-  });
 
   let seenEditNonce = play.editNonce;
   $effect(() => {
@@ -583,65 +577,24 @@
     </MacButton>
     <span class="act-sep" aria-hidden="true"></span>
     <span class="grow"></span>
-    <PopoverControl
-      bind:open={moreOpen}
-      align="right"
-      width={204}
-      variant="menu"
-      panelClass="cue-more-menu"
-      ariaLabel="更多条目操作"
-      onclose={() => (moreOpen = false)}
+    <IconButton
+      label="导出音频片段"
+      hint="无损 WAV"
+      data-export-clip
+      disabled={clipBusy.index >= 0}
+      onclick={() => void exportCueAudioClip(play.selected)}
     >
-      {#snippet trigger({ open: isOpen, toggle })}
-        <MacButton
-          variant="ghost"
-          size="sm"
-          icon
-          active={isOpen}
-          class="cue-more"
-          ariaLabel="更多条目操作"
-          ariaExpanded={isOpen}
-          title="更多：导出音频片段 / 删除此句"
-          onclick={toggle}
-        >
-          <Icon name="more" size={13} />
-        </MacButton>
-      {/snippet}
-      {#snippet children()}
-        <div class="cue-more-inner" role="menu" aria-label="更多条目操作">
-          <button
-            type="button"
-            class="cue-menu-item"
-            role="menuitem"
-            data-export-clip
-            onclick={() => {
-              moreOpen = false;
-              void exportCueAudioClip(play.selected);
-            }}
-            disabled={clipBusy.index >= 0}
-            title="导出本句无损 WAV（前后留 0.5s）"
-          >
-            <Icon name="export" size={12} />
-            <span class="cmi-label">{clipBusy.index === play.selected ? '导出中…' : '导出音频片段'}</span>
-            <span class="cmi-sub">WAV</span>
-          </button>
-          <button
-            type="button"
-            class="cue-menu-item danger"
-            role="menuitem"
-            data-cue-delete
-            onclick={() => {
-              moreOpen = false;
-              remove();
-            }}
-            title="删除此句（可 ⌘Z 撤销）"
-          >
-            <Icon name="trash" size={12} />
-            <span class="cmi-label">删除此句</span>
-          </button>
-        </div>
-      {/snippet}
-    </PopoverControl>
+      <Icon name="export" size={13} />
+    </IconButton>
+    <IconButton
+      label="删除此句"
+      hint="可 ⌘Z"
+      class="cue-del"
+      data-cue-delete
+      onclick={remove}
+    >
+      <Icon name="trash" size={13} />
+    </IconButton>
   </div>
 {/if}
 
@@ -925,59 +878,6 @@
 
   .cue-actions .grow {
     flex: 1 1 auto;
-  }
-  .cue-actions :global(.cue-more) {
-    width: 26px;
-    height: 26px;
-    color: var(--ink-2);
-  }
-  .cue-more-inner {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-  }
-  .cue-menu-item {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    color: var(--ink);
-    font: inherit;
-    font-size: 12px;
-    width: 100%;
-    height: 28px;
-    padding: 0 var(--sp-2);
-    border-radius: 4px;
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    text-align: left;
-    cursor: default;
-  }
-  .cue-menu-item:hover:not(:disabled) {
-    background: var(--accent-soft);
-    color: var(--accent-text);
-  }
-  .cue-menu-item:disabled {
-    opacity: 0.42;
-  }
-  .cue-menu-item.danger {
-    color: var(--danger);
-  }
-  .cue-menu-item.danger:hover:not(:disabled) {
-    background: var(--danger-soft);
-    color: var(--danger);
-  }
-  .cmi-label {
-    flex: 1 1 auto;
-    min-width: 0;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .cmi-sub {
-    flex: 0 0 auto;
-    font-size: var(--fs-label);
-    color: var(--ink-3);
   }
 
   /* TTS 紧挨试听（第 2 位），26px 热区。 */
