@@ -6,8 +6,7 @@
    * 纯受控：`selected` 由调用方持有，变更通过 `onchange` 回传，组件自己只维护
    * 输入框草稿与联想列表。
    */
-  import Icon from '../Icon.svelte';
-  import { MacButton } from '../ui';
+  import { MacButton, TagChip } from '../ui';
   import { lexiconTagOptions } from '../../lib/lexicon.svelte';
   import { insertTagAt, stepBackspaceRemove } from '../../lib/lexiconTagUndo';
 
@@ -134,18 +133,16 @@
   {#if current.length}
     <div class="tp-selected">
       {#each current as tag (tag)}
-        <span class="tp-chip on" class:armed={armedBackspace === tag}>
-          {tag}
-          <button
-            type="button"
-            class="tp-x"
-            aria-label="移除标签「{tag}」"
-            title="移除"
-            onclick={() => removeTag(tag)}
-          >
-            <Icon name="close" size={9} />
-          </button>
-        </span>
+        <TagChip
+          variant="tag"
+          size="xs"
+          label={tag}
+          active
+          armed={armedBackspace === tag}
+          removable
+          removeLabel={`移除标签「${tag}」`}
+          onremove={() => removeTag(tag)}
+        />
       {/each}
     </div>
   {/if}
@@ -185,17 +182,17 @@
   {#if (focused || needle) && suggestions.length}
     <div class="tp-suggest" role="listbox" aria-label="标签联想">
       {#each suggestions as tag (tag)}
-        <button
-          type="button"
-          class="tp-chip"
+        <TagChip
+          variant="tag"
+          size="xs"
+          icon="plus"
+          label={tag}
           role="option"
-          aria-selected="false"
+          ariaSelected={false}
           data-lex-tag-option={tag}
           onmousedown={(e) => e.preventDefault()}
           onclick={() => addTag(tag)}
-        >
-          + {tag}
-        </button>
+        />
       {/each}
       {#if onManageTags && allTags.length > 0}
         <MacButton
@@ -213,14 +210,14 @@
   {:else if !current.length && frequent.length}
     <div class="tp-suggest">
       {#each frequent.slice(0, 8) as row (row.tag)}
-        <button
-          type="button"
-          class="tp-chip"
+        <TagChip
+          variant="tag"
+          size="xs"
+          icon="plus"
+          label={row.tag}
           data-lex-tag-option={row.tag}
           onclick={() => addTag(row.tag)}
-        >
-          + {row.tag}
-        </button>
+        />
       {/each}
       {#if onManageTags && allTags.length > 0}
         <MacButton
@@ -288,58 +285,6 @@
     font: inherit;
     font-size: var(--fs-label);
     cursor: default;
-  }
-  .tp-chip {
-    appearance: none;
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    height: 20px;
-    padding: 0 var(--sp-2);
-    border-radius: var(--rad-pill);
-    border: 1px solid var(--line-2);
-    background: transparent;
-    color: var(--ink-3);
-    font: inherit;
-    font-size: var(--fs-label);
-    white-space: nowrap;
-    cursor: default;
-  }
-  .tp-chip:hover {
-    color: var(--ink-2);
-    background: var(--fill);
-  }
-  .tp-chip.on {
-    gap: var(--sp-1);
-    padding-right: 3px;
-    border-color: transparent;
-    background: var(--accent-soft);
-    color: var(--accent-text);
-  }
-  .tp-chip.on.armed {
-    background: var(--danger-soft);
-    color: var(--danger);
-    border-color: var(--danger);
-  }
-  .tp-x {
-    appearance: none;
-    border: 0;
-    padding: 0;
-    width: 15px;
-    height: 15px;
-    border-radius: var(--rad-pill);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    background: transparent;
-    color: inherit;
-    opacity: 0.55;
-    cursor: default;
-  }
-  .tp-x:hover {
-    opacity: 1;
-    background: var(--danger-soft);
-    color: var(--danger);
   }
   .tp-undo {
     display: flex;

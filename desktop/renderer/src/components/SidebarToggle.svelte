@@ -16,30 +16,35 @@
 
 <button
   class="sb-toggle"
+  class:collapsed={sidebarPrefs.collapsed}
   onclick={toggleSidebar}
   aria-expanded={!sidebarPrefs.collapsed}
   title={sidebarPrefs.collapsed ? '展开侧边栏（⌃⌘S）' : '收起侧边栏（⌃⌘S）'}
   aria-label={sidebarPrefs.collapsed ? '展开侧边栏' : '收起侧边栏'}
 >
-  <Icon name="sidebar-toggle" size={13} />
+  <Icon name="sidebar-toggle" size={15} />
 </button>
 
 <style>
   .sb-toggle {
     appearance: none;
-    width: 22px;
-    height: 22px;
+    width: var(--ctl-h);
+    height: var(--ctl-h);
     padding: 0;
     border: 0;
     border-radius: var(--rad-control);
     background: transparent;
-    color: var(--ink-3);
+    color: var(--ink-2);
     display: grid;
     place-items: center;
     -webkit-app-region: no-drag;
     transition:
       background var(--dur-fast) var(--ease),
       color var(--dur-fast) var(--ease);
+  }
+  .sb-toggle.collapsed {
+    color: var(--accent-text);
+    background: var(--accent-soft);
   }
   .sb-toggle:hover {
     background: var(--fill);

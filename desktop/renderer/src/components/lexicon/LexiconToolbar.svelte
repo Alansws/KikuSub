@@ -11,6 +11,7 @@
     PopoverControl,
     SegmentedControl,
     SelectControl,
+    TagChip,
     type SegmentOption,
   } from '../ui';
   import {
@@ -54,11 +55,21 @@
     { value: 'missing_meaning_first', label: '待补释义优先' },
   ];
 
+  const TAG_COLLAPSE_LIMIT = 8;
   let searchTimer: ReturnType<typeof setTimeout> | null = null;
   let filterOpen = $state(false);
+  let tagsExpanded = $state(false);
 
   const sourceOptions = $derived(lexiconSourceOptions());
   const tagOptions = $derived(lexiconTagOptions());
+  const visibleTagOptions = $derived.by(() => {
+    if (tagsExpanded || tagOptions.length <= TAG_COLLAPSE_LIMIT) return tagOptions;
+    const head = tagOptions.slice(0, TAG_COLLAPSE_LIMIT);
+    if (!lexicon.tag || head.some((o) => o.tag === lexicon.tag)) return head;
+    const activeOpt = tagOptions.find((o) => o.tag === lexicon.tag);
+    return activeOpt ? [activeOpt, ...head.slice(0, TAG_COLLAPSE_LIMIT - 1)] : head;
+  });
+  const hiddenTagCount = $derived(Math.max(0, tagOptions.length - visibleTagOptions.length));
   const filterActiveCount = $derived(
     (lexicon.filter !== 'all' ? 1 : 0) +
       (lexicon.sort !== 'updated_desc' ? 1 : 0) +
@@ -252,44 +263,56 @@
   </section>
 
   {#if sourceOptions.length > 0 || tagOptions.length > 0}
-    <div class="pill-bar" role="region" aria-label="影片与标签快捷筛选" data-lex-pill-bar>
-      <button
-        type="button"
-        class="pill"
-        class:on={!lexicon.source}
-        data-lex-source-pill=""
-        onclick={() => setLexiconSource('')}
-      >
-        全部影片
-      </button>
-      {#each sourceOptions as option (option.source)}
-        <button
-          type="button"
-          class="pill"
-          class:on={lexicon.source === option.source}
-          title={option.source}
-          data-lex-source-pill={option.source}
-          onclick={() => setLexiconSource(lexicon.source === option.source ? '' : option.source)}
-        >
-          <span class="pill-name">{option.source}</span>
-          <span class="pill-count">{option.count}</span>
-        </button>
-      {/each}
+    <div class="filter-rails">
+      {#if sourceOptions.length > 0}
+        <div class="rail-wrap source-rail-wrap">
+          <div class="pill-bar source-rail" role="region" aria-label="按影片筛选" data-lex-pill-bar>
+            <TagChip
+              variant="surface"
+              icon="film"
+              label="全部影片"
+              active={!lexicon.source}
+              data-lex-source-pill=""
+              onclick={() => setLexiconSource('')}
+            />
+            {#each sourceOptions as option (option.source)}
+              <TagChip
+                variant="surface"
+                label={option.source}
+                count={option.count}
+                active={lexicon.source === option.source}
+                title={option.source}
+                data-lex-source-pill={option.source}
+                onclick={() => setLexiconSource(lexicon.source === option.source ? '' : option.source)}
+              />
+            {/each}
+          </div>
+        </div>
+      {/if}
 
       {#if tagOptions.length > 0}
-        <span class="pill-sep" aria-hidden="true"></span>
-        {#each tagOptions as option (option.tag)}
-          <button
-            type="button"
-            class="pill tag-pill"
-            class:on={lexicon.tag === option.tag}
-            data-lex-tag-pill={option.tag}
-            onclick={() => setLexiconTag(lexicon.tag === option.tag ? '' : option.tag)}
-          >
-            <span class="pill-name">#{option.tag}</span>
-            <span class="pill-count">{option.count}</span>
-          </button>
-        {/each}
+        <div class="tag-rail" role="region" aria-label="按标签筛选">
+          {#each visibleTagOptions as option (option.tag)}
+            <TagChip
+              variant="tag"
+              label={option.tag}
+              count={option.count}
+              active={lexicon.tag === option.tag}
+              data-lex-tag-pill={option.tag}
+              onclick={() => setLexiconTag(lexicon.tag === option.tag ? '' : option.tag)}
+            />
+          {/each}
+          {#if hiddenTagCount > 0 || (tagsExpanded && tagOptions.length > TAG_COLLAPSE_LIMIT)}
+            <MacButton
+              variant="ghost"
+              size="sm"
+              class="tag-expand-btn"
+              onclick={() => (tagsExpanded = !tagsExpanded)}
+            >
+              {tagsExpanded ? '收起标签' : `展开全部 +${hiddenTagCount}`}
+            </MacButton>
+          {/if}
+        </div>
       {/if}
     </div>
   {/if}
@@ -401,59 +424,49 @@
     padding-top: var(--sp-1);
     border-top: 0.5px solid var(--line-2);
   }
+  .filter-rails {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+  .rail-wrap {
+    position: relative;
+    min-width: 0;
+  }
+  .rail-wrap::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: var(--sp-6);
+    pointer-events: none;
+    background: linear-gradient(to right, transparent, var(--canvas));
+  }
   .pill-bar {
     display: flex;
     align-items: center;
     gap: var(--sp-1);
     overflow-x: auto;
     overflow-y: hidden;
+    padding-right: var(--sp-5);
     padding-bottom: 2px;
     scrollbar-width: none;
   }
   .pill-bar::-webkit-scrollbar {
     display: none;
   }
-  .pill {
-    appearance: none;
-    flex: 0 0 auto;
-    display: inline-flex;
+  .tag-rail {
+    display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 5px;
-    height: 24px;
-    max-width: 220px;
+    gap: 6px;
+  }
+  :global(.tag-expand-btn) {
+    height: var(--sp-6);
     padding: 0 var(--sp-2);
-    border: 1px solid var(--line-2);
-    border-radius: var(--rad-pill);
-    background: var(--fill);
-    color: var(--ink-2);
-    font: inherit;
     font-size: var(--fs-label);
-    white-space: nowrap;
-    cursor: default;
-  }
-  .pill:hover {
-    background: var(--hover);
-    color: var(--ink);
-  }
-  .pill.on {
-    border-color: transparent;
-    background: var(--accent-soft);
-    color: var(--accent-text);
-    font-weight: 500;
-  }
-  .pill-name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .pill-count {
-    font-variant-numeric: tabular-nums;
-    opacity: 0.72;
-  }
-  .pill-sep {
-    flex: 0 0 auto;
-    width: 1px;
-    height: 14px;
-    margin: 0 var(--sp-1);
-    background: var(--line-2);
+    color: var(--ink-3);
   }
 </style>
