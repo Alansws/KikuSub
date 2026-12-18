@@ -1134,7 +1134,105 @@ def cmd_lexicon(client: Client, args) -> dict:
         print(f"\n共命中 {payload['count']} 张（候选 {payload['total']} 张）")
         return payload
 
+    if action == "delete":
+        payload = client.delete(f"/api/lexicon/cards/{args.card_id}")
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"已删除词库卡片 {args.card_id}")
+        return payload
+
+    if action == "autofill":
+        if sensitive:
+            raise CliError("敏感隔离模式下禁止明文传入词条")
+        data = client.post("/api/lexicon/autofill", {"term": str(args.term)})
+        if args.json:
+            _json_out(data)
+        else:
+            print(f"词条自动补全：{data}")
+        return data
+
+    if action == "merge":
+        keep_id = str(args.keep_id)
+        results = []
+        for drop_id in list(args.drop_ids):
+            results.append(client.post("/api/lexicon/merge", {"keep_id": keep_id, "drop_id": str(drop_id)}))
+        payload = {"keep_id": keep_id, "merged": len(results), "results": results}
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"已合并 {len(results)} 张重复卡到 {keep_id}")
+        return payload
+
+    if action == "batch-tag":
+        tags = [t.strip() for t in str(args.tags or "").split(",") if t.strip()]
+        payload = client.post(
+            "/api/lexicon/batch-tag",
+            {"card_ids": list(args.ids), "tags": tags, "mode": str(getattr(args, "mode", "add") or "add")},
+        )
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"已批量打标 {len(args.ids)} 张卡片")
+        return payload
+
+    if action == "review-queue":
+        data = client.post("/api/lexicon/review/queue", {"limit": int(getattr(args, "limit", 20))})
+        if sensitive:
+            payload = {"count": len(data.get("cards") or data.get("items") or []), "mode": "sensitive", "redacted": True}
+        else:
+            payload = data
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"词库复习队列：{len(data.get('cards') or data.get('items') or [])} 张")
+        return payload
+
+    if action == "review-grade":
+        payload = client.post("/api/lexicon/review/grade", {"card_id": str(args.card_id), "grade": str(args.grade)})
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"已记录复习评分 {args.card_id} → {args.grade}")
+        return payload
+
+    if action in ("undo", "redo"):
+        payload = client.post(f"/api/lexicon/{action}", {})
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"词库已{'撤回' if action == 'undo' else '重做'}")
+        return payload
+
     raise CliError(f"未知的 lexicon 子命令：{action}")
+
+
+def cmd_anki(client: Client, args) -> dict:
+    action = str(getattr(args, "anki_action", "") or "").strip()
+    if action == "status":
+        payload = client.get("/api/anki/status")
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"AnkiConnect：{'已连接' if payload.get('connected') else '未连接'}（{payload.get('url') or '—'}）")
+        return payload
+    if action == "push":
+        body: dict = {
+            "deck_name": str(args.deck),
+            "model_name": str(getattr(args, "model", "Basic") or "Basic"),
+            "allow_duplicate": bool(getattr(args, "allow_duplicate", False)),
+            "all_cards": bool(getattr(args, "all", False)),
+            "card_ids": list(getattr(args, "ids", None) or []),
+        }
+        if getattr(args, "url", ""):
+            body["url"] = str(args.url)
+        payload = client.post("/api/anki/push", body)
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"Anki 推送完成：新增 {payload.get('added', 0)} / 跳过 {payload.get('skipped', 0)} / 失败 {len(payload.get('failed') or [])}")
+        return payload
+    raise CliError(f"未知的 anki 子命令：{action}")
 
 
 def cmd_relay(client: Client, args) -> dict:

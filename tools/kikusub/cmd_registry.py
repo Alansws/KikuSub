@@ -8,6 +8,7 @@ from __future__ import annotations
 
 try:
     from tools.kikusub import cmd_ai as _cmd_ai_mod
+    from tools.kikusub import cmd_ai_cloud as _cmd_ai_cloud_mod
     from tools.kikusub import cmd_batch as _cmd_batch_mod
     from tools.kikusub import cmd_cues as _cmd_cues_mod
     from tools.kikusub import cmd_diag as _cmd_diag_mod
@@ -20,6 +21,7 @@ try:
     from tools.kikusub import cmd_ui as _cmd_ui_mod
 except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻结态回退同级导入
     import cmd_ai as _cmd_ai_mod  # type: ignore[no-redef]
+    import cmd_ai_cloud as _cmd_ai_cloud_mod  # type: ignore[no-redef]
     import cmd_batch as _cmd_batch_mod  # type: ignore[no-redef]
     import cmd_cues as _cmd_cues_mod  # type: ignore[no-redef]
     import cmd_diag as _cmd_diag_mod  # type: ignore[no-redef]
@@ -43,6 +45,7 @@ CMD_MODULES = (
     _cmd_style_mod,
     _cmd_prompts_mod,
     _cmd_script_mod,
+    _cmd_ai_cloud_mod,
 )
 
 SUB_ATTRS = (

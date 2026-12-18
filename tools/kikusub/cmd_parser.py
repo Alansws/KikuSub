@@ -10,6 +10,7 @@ import argparse
 from typing import Any, Callable
 
 try:
+    from tools.kikusub.cmd_ai_cloud import register_ai_cloud_parser
     from tools.kikusub.cmd_batch import register_batch_parser
     from tools.kikusub.cmd_cues_parser import register_cues_extra_parser
     from tools.kikusub.cmd_prompts import register_prompts_parser
@@ -17,6 +18,7 @@ try:
     from tools.kikusub.cmd_style import register_style_parser
     from tools.kikusub.cmd_system import register_system_parser
 except ImportError:  # pragma: no cover
+    from cmd_ai_cloud import register_ai_cloud_parser  # type: ignore[no-redef]
     from cmd_batch import register_batch_parser  # type: ignore[no-redef]
     from cmd_cues_parser import register_cues_extra_parser  # type: ignore[no-redef]
     from cmd_prompts import register_prompts_parser  # type: ignore[no-redef]
@@ -921,6 +923,31 @@ def build_parser(
     lx_match.add_argument("--file", default="", help="直接给一批文本（每行一条），不读当前字幕表")
     lx_match.set_defaults(func=cmds["cmd_lexicon"])
 
+    lx_del = lexicon_sub.add_parser("delete", parents=[child], help="删除词库卡片")
+    lx_del.add_argument("card_id", help="卡片 ID")
+    lx_del.set_defaults(func=cmds["cmd_lexicon"])
+    lx_af = lexicon_sub.add_parser("autofill", parents=[child], help="自动补全词条假名与释义")
+    lx_af.add_argument("term", help="日语词条")
+    lx_af.set_defaults(func=cmds["cmd_lexicon"])
+    lx_mg = lexicon_sub.add_parser("merge", parents=[child], help="合并重复词库卡片")
+    lx_mg.add_argument("keep_id", help="保留卡片 ID")
+    lx_mg.add_argument("drop_ids", nargs="+", help="要合并删除的卡片 ID")
+    lx_mg.set_defaults(func=cmds["cmd_lexicon"])
+    lx_bt = lexicon_sub.add_parser("batch-tag", parents=[child], help="批量给词库卡片打标或去标")
+    lx_bt.add_argument("--ids", nargs="+", required=True, help="卡片 ID 列表")
+    lx_bt.add_argument("--tags", required=True, help="逗号分隔标签")
+    lx_bt.add_argument("--mode", choices=["add", "remove", "set"], default="add", help="打标模式")
+    lx_bt.set_defaults(func=cmds["cmd_lexicon"])
+    lx_rq = lexicon_sub.add_parser("review-queue", parents=[child], help="获取今日词库复习队列")
+    lx_rq.add_argument("--limit", type=int, default=20, help="最多返回条数")
+    lx_rq.set_defaults(func=cmds["cmd_lexicon"])
+    lx_rg = lexicon_sub.add_parser("review-grade", parents=[child], help="提交词库复习评分")
+    lx_rg.add_argument("card_id", help="卡片 ID")
+    lx_rg.add_argument("grade", choices=["again", "hard", "good", "easy"], help="评分")
+    lx_rg.set_defaults(func=cmds["cmd_lexicon"])
+    lexicon_sub.add_parser("undo", parents=[child], help="撤回词库修改").set_defaults(func=cmds["cmd_lexicon"])
+    lexicon_sub.add_parser("redo", parents=[child], help="重做词库修改").set_defaults(func=cmds["cmd_lexicon"])
+
     export = sub.add_parser("export", parents=[child], help="导出单语/双语字幕或压制成片")
     export_sub = export.add_subparsers(dest="export_action", required=True)
 
@@ -1008,6 +1035,31 @@ def build_parser(
     exp_vid.add_argument("--timeout", type=float, default=job_timeout, help="等待秒数")
     exp_vid.set_defaults(func=cmds["cmd_export"])
 
+    export_sub.add_parser("options", parents=[child], help="查看导出编码/分辨率选项").set_defaults(func=cmds["cmd_export"])
+    exp_pre = export_sub.add_parser("presets", parents=[child], help="管理导出预设")
+    epsub = exp_pre.add_subparsers(dest="presets_action", required=True)
+    epsub.add_parser("list", parents=[child], help="列出导出预设").set_defaults(func=cmds["cmd_export"])
+    ep_s = epsub.add_parser("save", parents=[child], help="保存当前导出设置为预设")
+    ep_s.add_argument("name", help="预设名称")
+    ep_s.set_defaults(func=cmds["cmd_export"])
+    ep_d = epsub.add_parser("delete", parents=[child], help="删除导出预设")
+    ep_d.add_argument("preset_id", help="预设 ID")
+    ep_d.set_defaults(func=cmds["cmd_export"])
+    exp_est = export_sub.add_parser("estimate", parents=[child], help="预估导出成片体积")
+    exp_est.add_argument("--mode", default="soft", help="导出模式")
+    exp_est.add_argument("--preset", default="fast", help="编码预设")
+    exp_est.add_argument("--resolution", default="1080p", help="分辨率")
+    exp_est.add_argument("--codec", default="h264", help="编码器")
+    exp_est.set_defaults(func=cmds["cmd_export"])
+    exp_ac = export_sub.add_parser("audio-clip", parents=[child], help="抽取指定区间 WAV 音频切片")
+    exp_ac.add_argument("--from", dest="start", type=parse_timecode, required=True, help="起点时间码")
+    exp_ac.add_argument("--to", dest="end", type=parse_timecode, required=True, help="终点时间码")
+    exp_ac.add_argument("--pad", type=float, default=0.5, help="前后留白秒数（0-5）")
+    exp_ac.add_argument("--plan-only", action="store_true", help="仅规划不写盘")
+    exp_ac.add_argument("--out", default="", help="输出 WAV 文件路径")
+    exp_ac.add_argument("--overwrite", action="store_true", help="允许覆盖同名文件")
+    exp_ac.set_defaults(func=cmds["cmd_export"])
+
     # ---- ui（Agent 语义遥控与原生截屏）----
     ui_p = sub.add_parser("ui", help="语义遥控运行中的 KikuSub GUI 并截屏验收")
     ui_sub = ui_p.add_subparsers(dest="ui_action", required=True)
@@ -1049,6 +1101,19 @@ def build_parser(
     register_prompts_parser(sub, child, cmds)
     register_script_parser(sub, child, cmds, job_timeout)
     register_cues_extra_parser(sub, child, cmds, parse_timecode)
+    register_ai_cloud_parser(sub, child, cmds, job_timeout)
+
+    anki_p = sub.add_parser("anki", parents=[child], help="AnkiConnect 状态检查与卡片推送")
+    aksub = anki_p.add_subparsers(dest="anki_action", required=True)
+    aksub.add_parser("status", parents=[child], help="检查 AnkiConnect 连接状态").set_defaults(func=cmds["cmd_anki"])
+    ak_push = aksub.add_parser("push", parents=[child], help="推送词库卡片到 Anki")
+    ak_push.add_argument("--deck", required=True, help="目标牌组名称")
+    ak_push.add_argument("--ids", nargs="*", default=[], help="指定卡片 ID")
+    ak_push.add_argument("--all", action="store_true", help="推送全部卡片")
+    ak_push.add_argument("--model", default="Basic", help="笔记模板（默认 Basic）")
+    ak_push.add_argument("--url", default="", help="AnkiConnect 地址")
+    ak_push.add_argument("--allow-duplicate", action="store_true", help="允许重复卡片")
+    ak_push.set_defaults(func=cmds["cmd_anki"])
 
     return parser
 
