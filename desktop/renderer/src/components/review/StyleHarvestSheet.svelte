@@ -492,7 +492,7 @@
     gap: var(--sp-1);
     padding: var(--sp-2);
     border-radius: var(--rad-control);
-    background: var(--well);
+    background: var(--canvas);
     border: 0.5px solid var(--line-2);
   }
   .paste-item {

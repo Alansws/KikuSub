@@ -416,6 +416,56 @@ test('滚动容器禁止挂 CSS mask-image（防止 macOS vibrancy 合成层闪�
   );
 });
 
+test('SegmentedControl .ui-seg 必须使用 --seg-track，禁止回流 --well', () => {
+  const file = FILES.find((f) => f.rel === 'components/ui/SegmentedControl.svelte');
+  assert.ok(file, '未找到 components/ui/SegmentedControl.svelte');
+  const { css } = cssOf(file.raw);
+  const rule = css.match(/\.ui-seg\s*\{([^}]*)\}/);
+  assert.ok(rule, 'SegmentedControl.svelte 中未找到 .ui-seg 样式规则');
+  assert.ok(rule[1].includes('var(--seg-track)'), '.ui-seg 必须使用 var(--seg-track)');
+  assert.ok(!/background\s*:\s*var\(--well\)/.test(rule[1]), '.ui-seg 禁止回流 background: var(--well)');
+});
+
+test('高频设置/核对台/转写输入槽禁止回流 background: var(--well)', () => {
+  const checks = [
+    { rel: 'components/settings/appearance/ChapterNaming.svelte', sel: '.name-input' },
+    { rel: 'components/settings/SettingsSidebar.svelte', sel: '.sb-search-field' },
+    { rel: 'components/settings/ai/AdvancedParams.svelte', sel: '.adv-input' },
+    { rel: 'components/review/ReviewTable.svelte', sel: '.find-input' },
+    { rel: 'views/TranscribeView.svelte', sel: '.range-input' },
+  ];
+  for (const { rel, sel } of checks) {
+    const file = FILES.find((f) => f.rel === rel);
+    assert.ok(file, `未找到 ${rel}`);
+    const { css } = cssOf(file.raw);
+    const esc = sel.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const rule = css.match(new RegExp(`${esc}\\s*\\{([^}]*)\\}`));
+    assert.ok(rule, `${rel} 中未找到 ${sel} 样式规则`);
+    assert.ok(
+      !/background\s*:\s*var\(--well\)/.test(rule[1]),
+      `${rel} 的 ${sel} 禁止回流 background: var(--well)`,
+    );
+  }
+});
+
+test('PromptView .ph-nav 禁止回流 --bg-sidebar，.ph-preview 禁止回流 --well', () => {
+  const file = FILES.find((f) => f.rel === 'views/PromptView.svelte');
+  assert.ok(file, '未找到 views/PromptView.svelte');
+  const { css } = cssOf(file.raw);
+  const navRule = css.match(/\.ph-nav\s*\{([^}]*)\}/);
+  assert.ok(navRule, 'PromptView.svelte 中未找到 .ph-nav 样式规则');
+  assert.ok(
+    !/background\s*:\s*var\(--bg-sidebar\)/.test(navRule[1]),
+    'PromptView .ph-nav 禁止回流 background: var(--bg-sidebar)',
+  );
+  const previewRule = css.match(/\.ph-preview\s*\{([^}]*)\}/);
+  assert.ok(previewRule, 'PromptView.svelte 中未找到 .ph-preview 样式规则');
+  assert.ok(
+    !/background\s*:\s*var\(--well\)/.test(previewRule[1]),
+    'PromptView .ph-preview 禁止回流 background: var(--well)',
+  );
+});
+
 // ---------------------------------------------------------------- 基线维护
 
 /**

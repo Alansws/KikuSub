@@ -337,7 +337,8 @@
     font-size: 12px;
     border-radius: var(--rad-control);
     border: 1px solid var(--well-line);
-    background: var(--well);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
     color: var(--ink);
   }
   .compose-primary {
@@ -406,7 +407,8 @@
     font-size: 12px;
     border-radius: var(--rad-control);
     border: 1px solid var(--well-line);
-    background: var(--well);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
     color: var(--ink);
     font-variant-numeric: tabular-nums;
   }
@@ -468,7 +470,7 @@
     padding: 3px 6px;
     border-radius: 5px;
     border: 1px solid var(--line);
-    background: var(--field);
+    background: var(--canvas);
   }
   .draft-slot .k {
     font-size: var(--fs-label);
@@ -513,7 +515,8 @@
     font-size: 11.5px;
     border-radius: var(--rad-control);
     border: 1px solid var(--well-line);
-    background: var(--well);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
     color: var(--ink);
   }
   .draft-point :global(.ui-btn) {

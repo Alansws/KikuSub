@@ -425,8 +425,8 @@
   .ph-nav {
     flex: 0 0 180px;
     width: 180px;
-    border-right: 1px solid var(--line-2);
-    background: var(--bg-sidebar);
+    border-right: 0.5px solid var(--line-2);
+    background: var(--surface);
     padding: var(--sp-3) var(--sp-2);
     display: flex;
     flex-direction: column;
@@ -449,22 +449,26 @@
     justify-content: space-between;
     gap: var(--sp-2);
     width: 100%;
-    padding: var(--sp-2);
+    height: 30px;
+    padding: 0 9px;
     border: none;
-    border-radius: var(--rad-control);
+    border-radius: 7px;
     background: transparent;
     color: var(--ink-2);
-    font-size: var(--fs-sm);
+    font-size: var(--fs-ui);
     cursor: pointer;
     text-align: left;
+    transition:
+      background var(--dur-fast) var(--ease),
+      color var(--dur-fast) var(--ease);
   }
   .ph-nav-item:hover {
-    background: var(--fill);
+    background: var(--row-hover);
     color: var(--ink);
   }
   .ph-nav-item.active {
-    background: var(--accent-soft);
-    color: var(--accent);
+    background: var(--sb-active-bg);
+    color: var(--accent-text);
     font-weight: 600;
   }
   .ph-nav-left {
@@ -490,7 +494,8 @@
   }
   .ph-bg-card,
   .ph-active-card {
-    border: 1px solid var(--line);
+    border: 0;
+    box-shadow: var(--shadow-card);
     border-radius: var(--rad-card);
     background: var(--surface);
     padding: var(--sp-3) var(--sp-4);
@@ -585,7 +590,8 @@
     margin: 0;
     padding: var(--sp-3);
     border-radius: var(--rad-control);
-    background: var(--well);
+    background: var(--canvas);
+    border: 1px solid var(--line-2);
     color: var(--ink-2);
     font-family: var(--font-mono);
     font-size: var(--fs-label);
@@ -614,7 +620,8 @@
     justify-content: space-between;
     gap: var(--sp-2);
     padding: var(--sp-3);
-    border: 1px solid var(--line);
+    border: 1px solid transparent;
+    box-shadow: var(--shadow-card);
     border-radius: var(--rad-card);
     background: var(--surface);
     color: var(--ink);

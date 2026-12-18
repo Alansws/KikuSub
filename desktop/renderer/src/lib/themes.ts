@@ -143,8 +143,8 @@ export const PALETTES: PaletteOption[] = [
     name: '晴海钴蓝',
     note: '安静钢蓝 · 低饱和波形；标准工作台色板',
     light: {
-      canvas: '#f6f8fa',
-      paper: '#f2f4f6',
+      canvas: '#f9fafb',
+      paper: '#f5f6f8',
       card: '#ffffff',
       ink: '#1e1f21',
       accent: '#376aaa',
@@ -164,8 +164,8 @@ export const PALETTES: PaletteOption[] = [
     name: '玫瑰松木',
     note: '灰调藕粉 · 低饱和莓紫；同色相微染底盘',
     light: {
-      canvas: '#f9f7f8',
-      paper: '#f5f3f4',
+      canvas: '#fbf9fa',
+      paper: '#f8f6f6',
       card: '#ffffff',
       ink: '#211e1f',
       accent: '#9b4a6c',
@@ -185,8 +185,8 @@ export const PALETTES: PaletteOption[] = [
     name: '暮森护眼',
     note: '安静鼠尾草 · 柔和松绿；长时间校对更放松',
     light: {
-      canvas: '#f6f8f7',
-      paper: '#f2f4f3',
+      canvas: '#f9faf9',
+      paper: '#f5f7f6',
       card: '#ffffff',
       ink: '#1e201e',
       accent: '#287b46',
@@ -206,8 +206,8 @@ export const PALETTES: PaletteOption[] = [
     name: '暗房琥珀',
     note: '焦糖琥珀 · 同色相暖纸；复古暗房温润质感',
     light: {
-      canvas: '#f9f7f6',
-      paper: '#f5f3f2',
+      canvas: '#fbfaf9',
+      paper: '#f7f6f5',
       card: '#ffffff',
       ink: '#211f1d',
       accent: '#995515',

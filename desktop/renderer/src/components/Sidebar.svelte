@@ -283,7 +283,7 @@
     overflow-y: auto;
   }
   .sb-group + .sb-group {
-    margin-top: var(--sp-3);
+    margin-top: var(--sp-4);
   }
   .sb-rail-sep {
     display: none;
@@ -297,11 +297,11 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0 var(--sp-2) var(--sp-1);
+    padding: 0 var(--sp-2) 5px;
     border-radius: var(--rad-control);
     font-family: var(--font-sans);
     font-size: var(--fs-label);
-    font-weight: 600;
+    font-weight: 550;
     line-height: 15px;
     letter-spacing: 0.02em;
     color: var(--ink-3);
@@ -348,13 +348,13 @@
     appearance: none;
     border: 0;
     background: transparent;
-    height: 28px;
+    height: 30px;
     width: 100%;
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
-    padding: 0 var(--sp-2);
-    border-radius: var(--rad-control);
+    gap: 9px;
+    padding: 0 9px;
+    border-radius: 7px;
     color: var(--ink-2);
     font: inherit;
     font-size: var(--fs-ui);
@@ -365,7 +365,7 @@
       color var(--dur) var(--ease);
   }
   .sb-item:hover {
-    background: var(--fill);
+    background: var(--row-hover);
     color: var(--ink);
   }
   /* 选中：无边框柔和半透明圆角填充（DESIGN.md §4.2） */

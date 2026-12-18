@@ -839,7 +839,8 @@
     flex: 0 1 160px;
     border-radius: var(--rad-control);
     border: 1px solid var(--well-line);
-    background: var(--well);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
     color: var(--ink);
     font: inherit;
     font-size: 12px;
@@ -847,6 +848,7 @@
   }
   .find-input:focus {
     outline: none;
+    background: var(--input-bg-focus);
     border-color: var(--accent);
     box-shadow: 0 0 0 2px var(--accent-soft);
   }

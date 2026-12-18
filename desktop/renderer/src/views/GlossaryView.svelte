@@ -806,7 +806,8 @@
     border-bottom: none;
   }
   .glv-th {
-    background: var(--well);
+    background: var(--canvas);
+    border-bottom: 0.5px solid var(--line-2);
     color: var(--ink-3);
     font-size: var(--fs-label);
     font-weight: 600;

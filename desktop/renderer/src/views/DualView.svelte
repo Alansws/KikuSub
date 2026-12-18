@@ -912,21 +912,23 @@
     display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
-    border: 0.5px solid var(--line-2);
+    border: 1px solid var(--btn-line);
     border-radius: var(--rad-pill);
-    background: var(--well);
+    background: var(--raise);
+    box-shadow: var(--shadow-btn);
     color: var(--ink-2);
     font: inherit;
     font-size: 11.5px;
     cursor: default;
   }
   .scope-tab:hover {
-    background: var(--well-hover);
+    background: var(--raise-hover);
     color: var(--ink);
   }
   .scope-tab.on {
     background: var(--accent-soft);
     border-color: var(--accent-line);
+    box-shadow: none;
     color: var(--accent-text);
     font-weight: 600;
   }

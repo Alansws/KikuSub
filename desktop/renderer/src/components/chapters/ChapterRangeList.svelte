@@ -432,7 +432,8 @@
     font-size: 12px;
     border-radius: var(--rad-control);
     border: 1px solid var(--well-line);
-    background: var(--well);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
     color: var(--ink);
   }
   .e-title {

@@ -1333,7 +1333,7 @@ import { estimateState } from '../lib/estimateState.svelte';
     transition: background var(--dur-fast) var(--ease);
   }
   .style-preset:hover:not(:disabled) {
-    background: var(--well-hover);
+    background: var(--raise-hover);
   }
   .style-preset.on {
     background: var(--accent-soft);
@@ -1359,7 +1359,7 @@ import { estimateState } from '../lib/estimateState.svelte';
     padding: 1px;
     border: 1px solid var(--well-line);
     border-radius: var(--rad-xs);
-    background: var(--well);
+    background: var(--input-bg);
   }
   .inspector-body :global(.path-link) {
     max-width: 180px;

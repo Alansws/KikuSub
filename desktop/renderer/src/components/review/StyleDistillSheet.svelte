@@ -393,7 +393,8 @@
     padding: 10px;
     border-radius: var(--rad-control);
     border: 0.5px solid var(--line);
-    background: var(--well);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
     color: var(--ink-2);
     font-size: 11px;
     line-height: 1.6;
@@ -408,7 +409,8 @@
     padding: var(--sp-2) 10px;
     border-radius: var(--rad-control);
     border: 0.5px solid var(--line);
-    background: var(--well);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
     color: var(--ink);
     font-size: 11px;
     line-height: 1.6;
@@ -449,7 +451,8 @@
     padding: 0 var(--sp-2);
     border-radius: var(--rad-control);
     border: 1px solid var(--well-line);
-    background: var(--well);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
     color: var(--ink);
     font-size: var(--fs-sm);
   }

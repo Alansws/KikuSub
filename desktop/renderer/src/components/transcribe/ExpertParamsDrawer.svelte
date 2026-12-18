@@ -279,7 +279,8 @@
     padding: 0 var(--sp-2);
     border-radius: var(--rad-control);
     border: 0.5px solid var(--line);
-    background: var(--well);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
     color: var(--ink);
     font: inherit;
     font-size: 12px;
@@ -287,6 +288,6 @@
   .preset-input:focus {
     outline: none;
     border-color: var(--accent);
-    background: var(--raise);
+    background: var(--input-bg-focus);
   }
 </style>

@@ -258,7 +258,8 @@
     padding: var(--sp-2) 10px;
     border-radius: var(--rad-card);
     border: 1px solid var(--well-line);
-    background: var(--well);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
     color: var(--ink);
     outline: none;
   }
@@ -277,7 +278,7 @@
     overflow: auto;
     border: 1px solid var(--well-line);
     border-radius: 6px;
-    background: var(--well);
+    background: var(--surface);
   }
   .gap-list-head,
   .gap-item {
@@ -331,7 +332,7 @@
   }
   .gap-input:focus {
     border-color: var(--accent);
-    background: var(--well-focus);
+    background: var(--input-bg-focus);
     box-shadow: 0 0 0 3px var(--accent-soft);
   }
   .pin {

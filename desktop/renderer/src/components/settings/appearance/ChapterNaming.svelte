@@ -102,14 +102,15 @@
     padding: 0 var(--sp-2);
     border-radius: var(--rad-control);
     border: 1px solid var(--well-line);
-    background: var(--well);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
     color: var(--ink);
     font-size: 12px;
     outline: none;
   }
   .name-input:focus {
-    background: var(--well-focus);
-    border-color: var(--accent);
+    background: var(--input-bg-focus);
+    border-color: var(--accent-ui);
     box-shadow: 0 0 0 3px var(--accent-soft);
   }
 </style>

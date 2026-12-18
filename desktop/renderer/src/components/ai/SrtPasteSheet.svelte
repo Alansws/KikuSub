@@ -329,7 +329,8 @@
   .paste-drop {
     border-radius: var(--rad-card);
     border: 1px solid var(--well-line);
-    background: var(--well);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
     overflow: hidden;
     transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
   }
@@ -337,7 +338,7 @@
   .paste-drop:focus-within {
     border-color: var(--accent);
     box-shadow: 0 0 0 3px var(--accent-soft);
-    background: var(--well-focus);
+    background: var(--input-bg-focus);
   }
 
   .paste-drop.dragging {

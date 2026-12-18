@@ -269,7 +269,7 @@
     overflow: hidden;
     contain: layout style;
     border-radius: var(--rad-sheet);
-    border: 1px solid var(--line);
+    border: 0.5px solid var(--line);
     background: var(--canvas);
     box-shadow:
       0 24px 64px rgba(0, 0, 0, 0.28),
@@ -299,7 +299,7 @@
     display: flex;
     align-items: stretch;
     background: var(--canvas);
-    border-bottom: 0.5px solid var(--line);
+    border-bottom: 0.5px solid var(--line-2);
     cursor: grab;
     touch-action: none;
     user-select: none;
@@ -319,7 +319,7 @@
     align-items: center;
     padding: 0 var(--sp-4);
     background: var(--bg-sidebar);
-    border-right: 0.5px solid var(--line);
+    border-right: 0.5px solid var(--line-2);
     box-sizing: border-box;
   }
   .pref-title {
