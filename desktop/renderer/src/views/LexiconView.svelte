@@ -209,68 +209,69 @@
           </div>
         {/if}
 
-        <div class="list-scroll">
-          {#if !lexicon.ready}
-            <div class="lex-empty">正在读取词库…</div>
-          {:else if !rows.length}
-            <div class="lex-empty">
-              {#if lexicon.query}
-                没有匹配「{lexicon.query}」的词条。
-              {:else if lexicon.filter === 'incomplete'}
-                所有词条都写好释义了。
-              {:else if lexicon.filter === 'due'}
-                今天没有到期该复习的词条。
-              {:else if lexicon.filter === 'repeated'}
-                还没有遇见 ≥2 次的词。
-              {:else if lexicon.filter === 'recent'}
-                这周还没收录新词。回到核对台听到不认识的词，右键就能收进来。
-              {:else if lexicon.tag}
-                没有带标签「{lexicon.tag}」的词条。
-              {:else}
-                词库还是空的。点右上角「+ 新建」或在核对台里右键「收入个人词库」。
-              {/if}
-            </div>
-          {:else if viewMode === 'grid'}
-            <LexiconCardGrid
-              cards={rows}
-              {mask}
-              {revealId}
-              visibleIds={rowIds}
-              onReveal={(card) => (revealId = revealId === card.id ? '' : card.id)}
-              onEdit={(card) => openLexiconEdit(card)}
-              onCopy={(card) => void copyLexiconTerm(card)}
-              onSpeak={(card) => void speakCard(card)}
-              onDelete={(card) => void removeCard(card)}
-              {ttsHint}
-              {ttsActive}
-            />
-          {:else}
-            <div class="split-layout" data-lex-split-layout>
-              <div class="split-list">
-                <LexiconCardList
-                  cards={rows}
-                  {mask}
-                  visibleIds={rowIds}
-                  activeId={activeListCard?.id ?? ''}
-                  onSelect={(card) => (lexicon.drawerId = card.id)}
-                  onReveal={(card) => (revealId = revealId === card.id ? '' : card.id)}
-                />
-              </div>
-              <div class="split-pane">
-                {#if activeListCard}
-                  <LexiconDetailDrawer card={activeListCard} mode="pane" />
+        <div class="list-stage">
+          <div class="list-scroll">
+            {#if !lexicon.ready}
+              <div class="lex-empty">正在读取词库…</div>
+            {:else if !rows.length}
+              <div class="lex-empty">
+                {#if lexicon.query}
+                  没有匹配「{lexicon.query}」的词条。
+                {:else if lexicon.filter === 'incomplete'}
+                  所有词条都写好释义了。
+                {:else if lexicon.filter === 'due'}
+                  今天没有到期该复习的词条。
+                {:else if lexicon.filter === 'repeated'}
+                  还没有遇见 ≥2 次的词。
+                {:else if lexicon.filter === 'recent'}
+                  这周还没收录新词。回到核对台听到不认识的词，右键就能收进来。
+                {:else if lexicon.tag}
+                  没有带标签「{lexicon.tag}」的词条。
                 {:else}
-                  <div class="lex-empty">选择一条词条查看详情</div>
+                  词库还是空的。点右上角「+ 新建」或在核对台里右键「收入个人词库」。
                 {/if}
               </div>
-            </div>
+            {:else if viewMode === 'grid'}
+              <LexiconCardGrid
+                cards={rows}
+                {mask}
+                {revealId}
+                visibleIds={rowIds}
+                onReveal={(card) => (revealId = revealId === card.id ? '' : card.id)}
+                onEdit={(card) => openLexiconEdit(card)}
+                onCopy={(card) => void copyLexiconTerm(card)}
+                onSpeak={(card) => void speakCard(card)}
+                onDelete={(card) => void removeCard(card)}
+                {ttsHint}
+                {ttsActive}
+              />
+            {:else}
+              <div class="split-layout" data-lex-split-layout>
+                <div class="split-list">
+                  <LexiconCardList
+                    cards={rows}
+                    {mask}
+                    visibleIds={rowIds}
+                    activeId={activeListCard?.id ?? ''}
+                    onSelect={(card) => (lexicon.drawerId = card.id)}
+                    onReveal={(card) => (revealId = revealId === card.id ? '' : card.id)}
+                  />
+                </div>
+                <div class="split-pane">
+                  {#if activeListCard}
+                    <LexiconDetailDrawer card={activeListCard} mode="pane" />
+                  {:else}
+                    <div class="lex-empty">选择一条词条查看详情</div>
+                  {/if}
+                </div>
+              </div>
+            {/if}
+          </div>
+          {#if viewMode === 'grid' && drawerCard}
+            <LexiconDetailDrawer card={drawerCard} mode="drawer" />
           {/if}
         </div>
       </div>
-
-      {#if viewMode === 'grid' && drawerCard}
-        <LexiconDetailDrawer card={drawerCard} mode="drawer" />
-      {/if}
     </div>
   {/if}
 </main>
@@ -351,6 +352,13 @@
     padding-top: var(--sp-1);
     font-size: var(--fs-label);
     color: var(--ink-3);
+  }
+  .list-stage {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
   }
   .list-scroll {
     flex: 1;
