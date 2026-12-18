@@ -129,6 +129,9 @@ def test_ui_capabilities_returns_full_manifest(ui_app):
     assert {"import", "transcribe", "review", "glossary", "prompts", "lexicon", "settings"} <= view_ids
     assert set(body["ui_commands"]) == {"ui.state", "ui.goto", "ui.act", "ui.screenshot"}
     assert "review.toggle_glossary" in body["ui_actions"]
+    assert {"review.toggle_fullscreen", "batch.open", "batch.close", "style.open_drawer", "style.close_drawer"} <= set(body["ui_actions"])
+    cli_groups = {d["group"] for d in body["cli_domains"]}
+    assert {"batch", "style", "script", "translate", "system", "anki"} <= cli_groups
     assert any(d["group"] == "ui" for d in body["cli_domains"])
 
 

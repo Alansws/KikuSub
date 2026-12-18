@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import json
 
-import pytest
-
 from tools.kikusub import kikusub
 from tests.cli_test_helpers import _Handler, _runtime
 

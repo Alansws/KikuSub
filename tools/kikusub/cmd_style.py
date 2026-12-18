@@ -8,9 +8,9 @@ import urllib.parse
 from pathlib import Path
 
 try:
-    from tools.kikusub.cli_common import CliError, Client, _json_out, table
+    from tools.kikusub.cli_common import CliError, Client, _json_out
 except ImportError:  # pragma: no cover
-    from cli_common import CliError, Client, _json_out, table  # type: ignore[no-redef]
+    from cli_common import CliError, Client, _json_out  # type: ignore[no-redef]
 
 
 def _redact_style_store(data: dict) -> dict:

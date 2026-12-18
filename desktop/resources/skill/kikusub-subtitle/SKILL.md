@@ -431,3 +431,16 @@ assert all(it["note"] for it in items if it["after"] != it["before"])
 - **报 422「条数不符」**：润色/翻译合并或遗漏了条目；逐条按 1-based 条号重新生成。
 - **`local-llm` 报连不上或 403**：确认 LM Studio 已启动本地服务（默认 `http://127.0.0.1:1234/v1`）且目标地址为本机 loopback；`local-llm vision` 与 `local-batch` 拒绝向非 loopback 远程地址发送敏感数据。
 - **GUI 没看到改动**：用户正在输入框编辑时会暂缓覆盖并在底栏弹出「外部已更新 · 刷新」按钮，点一下或移出焦点即可拉齐。
+
+---
+
+## 6. 进阶闭环能力（批量队列 / 台本对齐 / 风格库 / 词表 v2 / 内存控制）
+
+- **多片批量作业**：用 `kikusub batch enqueue <paths...> --json` 入队（默认不传 `--steps` 保持后端极简 `["transcribe"]`），配合 `kikusub batch wait --json` 单路阻塞等待完成，支持 `pause / resume / retry-failed / config / clear`。
+- **有台本优先强制对齐**：`kikusub script parse --file <txt|docx> --json` 清洗台本后，直接 `kikusub script align --file <txt|docx> --separate --json` 强制对齐到媒体时间轴。
+- **翻译前风格库与专名巡检**：
+  - 查/切翻译风格分组：`kikusub style status --json` / `kikusub style profiles activate <id>` / `kikusub style preview --json`；译后可 `style mine` 收割三元组或 `style distill-local` 本机蒸馏。
+  - 专名词表 v2：`kikusub glossary discover`（0-token 冷启动）→ `glossary scan`（全片巡检）→ `glossary apply`（自动前置检查点一步替换）→ `glossary global list/promote/match`。
+- **单句译文精修与核对台高频编辑**：无需整份提案 JSON，直接 `kikusub translate edit <index> --lang <lang> --text <str>` 或 `translate replace --lang <lang> --find ... --replace ... --apply`（敏感模式走 `--file`）；另有 `cues-import`、`replace-all`、`uncertain`、`draft`、`alt promote`、`bookmark`。
+- **内存控管（16GB 机防换页）**：长链路前后执行 `kikusub system memory --json`，必要时 `kikusub system release --json` 或 `kikusub system unload-llm --managed-only --json` 释放常驻模型。
+- **云端 AI 与导出/词库进阶**：`kikusub ai config|test|models|arbitrate|translate-cue|run`、`kikusub export options|presets|estimate|audio-clip`、`kikusub lexicon delete|autofill|merge|batch-tag|review-queue|review-grade`、`kikusub anki status|push --deck <name>`。
