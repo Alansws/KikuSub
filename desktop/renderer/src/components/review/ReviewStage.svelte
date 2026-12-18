@@ -430,9 +430,13 @@
     height: 100vh;
     max-width: none;
     aspect-ratio: auto;
-    z-index: 90;
+    z-index: 240;
+    -webkit-app-region: no-drag;
     background: var(--surface-stage);
     box-shadow: none;
+  }
+  .stage .player .frame::backdrop {
+    background: var(--surface-stage);
   }
   .stage .player .frame:fullscreen .frame-close,
   .stage .player .frame.is-fullscreen .frame-close,

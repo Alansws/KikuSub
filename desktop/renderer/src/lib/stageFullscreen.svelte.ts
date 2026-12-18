@@ -14,6 +14,13 @@ export const stageFullscreen = $state({
 
 const HUD_IDLE_MS = 2500;
 let hudTimer: ReturnType<typeof setTimeout> | null = null;
+let transitioning = false;
+
+function nextFrame(): Promise<void> {
+  return new Promise((r) =>
+    typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => r()) : setTimeout(r, 16),
+  );
+}
 
 function clearHudTimer(): void {
   if (hudTimer !== null) {
@@ -40,52 +47,89 @@ export function pingFullscreenHud(playing: boolean): void {
 }
 
 /**
- * 将 `.frame` 容器切入全屏；原生不可用时无缝降级为剧场全屏。
+ * 将 `.frame` 容器切入全屏；Electron 桌面环境走 Simple Fullscreen 零闪屏，否则回退 HTML5 / 剧场全屏。
  */
 export async function enterStageFullscreen(el: HTMLElement | null): Promise<void> {
-  if (!el) return;
-  stageFullscreen.hudVisible = true;
-  clearHudTimer();
+  if (!el || transitioning) return;
+  transitioning = true;
+  try {
+    clearHudTimer();
+    stageFullscreen.hudVisible = true;
+    stageFullscreen.active = true;
+    stageFullscreen.fallback = false;
+    await nextFrame();
 
-  let nativeOk = false;
-  if (typeof el.requestFullscreen === 'function') {
-    try {
-      await el.requestFullscreen();
-      nativeOk = document.fullscreenElement === el;
-    } catch {
-      nativeOk = false;
+    if (typeof window !== 'undefined' && typeof window.kikusub?.setStageFullscreen === 'function') {
+      try {
+        const res = await window.kikusub.setStageFullscreen(true);
+        stageFullscreen.fallback = !res?.simple;
+      } catch {
+        stageFullscreen.fallback = true;
+      }
+      return;
     }
-  }
 
-  stageFullscreen.fallback = !nativeOk;
-  stageFullscreen.active = true;
+    let nativeOk = false;
+    if (typeof el.requestFullscreen === 'function') {
+      try {
+        await el.requestFullscreen();
+        nativeOk = document.fullscreenElement === el;
+      } catch {
+        nativeOk = false;
+      }
+    }
+    stageFullscreen.fallback = !nativeOk;
+  } finally {
+    transitioning = false;
+  }
 }
 
 /**
- * 退出全屏（原生或剧场降级态），并清理 HUD 自动隐藏计时器。
+ * 退出全屏（Simple Fullscreen、原生或剧场降级态），并清理 HUD 自动隐藏计时器。
  */
 export async function exitStageFullscreen(): Promise<void> {
-  clearHudTimer();
-  if (typeof document !== 'undefined' && document.fullscreenElement) {
-    try {
-      await document.exitFullscreen();
-    } catch {
-      // 忽略原生退出异常，确保状态复位
+  if (transitioning) return;
+  transitioning = true;
+  try {
+    clearHudTimer();
+    if (typeof window !== 'undefined' && typeof window.kikusub?.setStageFullscreen === 'function') {
+      try {
+        await window.kikusub.setStageFullscreen(false);
+      } catch {
+        // 忽略主进程退出异常，确保状态复位
+      }
+      await nextFrame();
+      stageFullscreen.active = false;
+      stageFullscreen.fallback = false;
+      stageFullscreen.hudVisible = true;
+      return;
     }
+
+    if (typeof document !== 'undefined' && document.fullscreenElement) {
+      try {
+        await document.exitFullscreen();
+      } catch {
+        // 忽略原生退出异常，确保状态复位
+      }
+    }
+    stageFullscreen.active = false;
+    stageFullscreen.fallback = false;
+    stageFullscreen.hudVisible = true;
+  } finally {
+    transitioning = false;
   }
-  stageFullscreen.active = false;
-  stageFullscreen.fallback = false;
-  stageFullscreen.hudVisible = true;
 }
 
 /**
  * 切换全屏态。
  */
-export async function toggleStageFullscreen(el: HTMLElement | null): Promise<void> {
+export async function toggleStageFullscreen(el?: HTMLElement | null): Promise<void> {
+  const target =
+    el ?? (typeof document !== 'undefined' ? document.querySelector<HTMLElement>('.stage .player .frame') : null);
   if (stageFullscreen.active) {
     await exitStageFullscreen();
   } else {
-    await enterStageFullscreen(el);
+    await enterStageFullscreen(target);
   }
 }
 
