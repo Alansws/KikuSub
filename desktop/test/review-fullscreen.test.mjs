@@ -129,4 +129,20 @@ describe('核对台全屏播放器结构与接线守卫', () => {
     assert.equal(fs.existsSync(path.join(tmpDir, 'window-state.json')), false);
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
+
+  it('App.svelte 的 .view-enter.animated 不保留 forwards/both，且全屏时禁用动画包含块', () => {
+    const appSrc = read('renderer/src/App.svelte');
+    const rule = appSrc.match(/\.view-enter\.animated\s*\{([^}]*)\}/);
+    assert.ok(rule, 'App.svelte 中未找到 .view-enter.animated 样式规则');
+    assert.doesNotMatch(
+      rule[1],
+      /\b(?:both|forwards)\b/,
+      '.view-enter.animated 不得使用 both/forwards，否则 transform 动画结束态会永久充当 position: fixed 包含块并裁切全屏画面',
+    );
+    assert.match(
+      appSrc,
+      /class:animated=\{viewsAnimate\s*&&\s*app\.view\s*===\s*'review'\s*&&\s*!stageFullscreen\.active\}/,
+      'App.svelte 的 review .view-enter 必须在 stageFullscreen.active 为真时关闭 .animated',
+    );
+  });
 });

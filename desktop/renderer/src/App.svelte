@@ -1087,7 +1087,7 @@
             <div class="view-enter" class:animated={viewsAnimate && app.view === 'transcribe'} class:view-hidden={app.view !== 'transcribe'}><TranscribeView bind:engine /></div>
           {/if}
           {#if visitedViews.has('review')}
-            <div class="view-enter" class:animated={viewsAnimate && app.view === 'review'} class:view-hidden={app.view !== 'review'}><ReviewView bind:this={review} bind:engine /></div>
+            <div class="view-enter" class:animated={viewsAnimate && app.view === 'review' && !stageFullscreen.active} class:view-hidden={app.view !== 'review'}><ReviewView bind:this={review} bind:engine /></div>
           {/if}
           {#if visitedViews.has('dual')}
             <div class="view-enter" class:animated={viewsAnimate && app.view === 'dual'} class:view-hidden={app.view !== 'dual'}><DualView /></div>
@@ -1341,7 +1341,7 @@
   .view-hidden { display: none; }
   /* 只有切页才播；首屏（冷启动）不播，避免「页面晚了一拍」 */
   .view-enter.animated {
-    animation: viewIn var(--dur-page) var(--ease) both;
+    animation: viewIn var(--dur-page) var(--ease);
   }
   /* 紧凑模式的抽屉遮罩：只盖住工作区，不挡工具栏（工具栏仍是拖窗与切换入口） */
   /* 检查器的关闭遮罩：同样是中性遮罩，只是压在半透明浮层下面一档。 */
@@ -1359,14 +1359,11 @@
     from {
       opacity: 0;
     }
-  }  @keyframes viewIn {
+  }
+  @keyframes viewIn {
     from {
       opacity: 0;
       transform: translateY(4px);
-    }
-    to {
-      opacity: 1;
-      transform: none;
     }
   }
 
