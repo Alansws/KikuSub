@@ -197,7 +197,6 @@ const STRUCTURAL_CLASSES = [
   'detail-btn', // 引擎卡「详情」展开器（现在是 MacButton，留着防回退）
   'menu-item', // 菜单项（多数已带 role="menuitem"，这里兜底）
   'sb-item', // 侧栏项（整行可点，不是动作按钮）
-  'sb-label-btn', // 侧栏分组折叠标题行（11px 紧凑披露行，换 MacButton 会破坏侧栏分组节奏）
   'sb-edge-hit', // 侧栏右缘 6px 透明双击折叠热区（无可见按钮框，同 ins-scrim 豁免）
   'op-row', // 结构操作行（整行可点）
   'lx-tag', // 词库收录面板的快捷标签胶囊（13px 高，压在折叠区里，换 MacButton 会撑高面板）
@@ -463,6 +462,35 @@ test('PromptView .ph-nav 禁止回流 --bg-sidebar，.ph-preview 禁止回流 --
   assert.ok(
     !/background\s*:\s*var\(--well\)/.test(previewRule[1]),
     'PromptView .ph-preview 禁止回流 background: var(--well)',
+  );
+});
+
+test('设置页选中图标在 --sb-tone 局部作用域求值，且主侧栏不再有分组折叠', () => {
+  const appCss = fs.readFileSync(path.join(SRC, 'app.css'), 'utf8');
+  assert.ok(
+    !/--sb-squircle-active-/.test(appCss),
+    'app.css 禁止在祖先作用域声明依赖子元素 --sb-tone 的 --sb-squircle-active-*',
+  );
+
+  const settingsSidebar = fs.readFileSync(
+    path.join(SRC, 'components/settings/SettingsSidebar.svelte'),
+    'utf8',
+  );
+  const activeRule = settingsSidebar.match(/\.sb-item\.is-active\s+\.sb-squircle\s*\{([^}]*)\}/);
+  assert.ok(activeRule, 'SettingsSidebar.svelte 中未找到 .sb-item.is-active .sb-squircle 规则');
+  assert.ok(
+    /background\s*:\s*var\(--sb-tone\)/.test(activeRule[1]),
+    'SettingsSidebar.svelte .sb-item.is-active .sb-squircle 必须直接使用 background: var(--sb-tone)',
+  );
+  assert.ok(
+    /:global\(\[data-theme='dark'\]\)\s*\.sb-item\.is-active\s+\.sb-squircle/.test(settingsSidebar),
+    'SettingsSidebar.svelte 必须包含暗色模式 :global([data-theme=\'dark\']) .sb-item.is-active .sb-squircle 规则',
+  );
+
+  const sidebar = fs.readFileSync(path.join(SRC, 'components/Sidebar.svelte'), 'utf8');
+  assert.ok(
+    !sidebar.includes('sb-label-btn') && !sidebar.includes('toggleSidebarGroup'),
+    'Sidebar.svelte 禁止回流分组折叠（sb-label-btn / toggleSidebarGroup）',
   );
 });
 
