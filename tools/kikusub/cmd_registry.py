@@ -14,6 +14,7 @@ try:
     from tools.kikusub import cmd_export as _cmd_export_mod
     from tools.kikusub import cmd_prompts as _cmd_prompts_mod
     from tools.kikusub import cmd_rescue as _cmd_rescue_mod
+    from tools.kikusub import cmd_script as _cmd_script_mod
     from tools.kikusub import cmd_style as _cmd_style_mod
     from tools.kikusub import cmd_system as _cmd_system_mod
     from tools.kikusub import cmd_ui as _cmd_ui_mod
@@ -25,6 +26,7 @@ except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻�
     import cmd_export as _cmd_export_mod  # type: ignore[no-redef]
     import cmd_prompts as _cmd_prompts_mod  # type: ignore[no-redef]
     import cmd_rescue as _cmd_rescue_mod  # type: ignore[no-redef]
+    import cmd_script as _cmd_script_mod  # type: ignore[no-redef]
     import cmd_style as _cmd_style_mod  # type: ignore[no-redef]
     import cmd_system as _cmd_system_mod  # type: ignore[no-redef]
     import cmd_ui as _cmd_ui_mod  # type: ignore[no-redef]
@@ -40,6 +42,7 @@ CMD_MODULES = (
     _cmd_system_mod,
     _cmd_style_mod,
     _cmd_prompts_mod,
+    _cmd_script_mod,
 )
 
 SUB_ATTRS = (
