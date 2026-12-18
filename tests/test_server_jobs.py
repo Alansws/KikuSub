@@ -585,3 +585,83 @@ def test_proxy_progress_writes_eta_and_exposes_in_status(make_client, tmp_path, 
         release.set()
     done = _wait_done(client, job_id)
     assert done["status"] == "done"
+
+
+def test_terminal_status_guarantees_slot_released_for_immediate_resubmit(
+    make_client, tmp_path, monkeypatch
+):
+    """一旦 HTTP 轮询或 WS 看到终态，单槽必已释放，立刻重提绝不返回 409 JOB_BUSY。"""
+    from core import agent_diag
+
+    orig_record = agent_diag.AgentRunRecorder.record
+
+    def slow_record(self, *args, **kwargs):
+        time.sleep(0.05)
+        return orig_record(self, *args, **kwargs)
+
+    monkeypatch.setattr(agent_diag.AgentRunRecorder, "record", slow_record)
+
+    client = make_client(_FixedRunner(tmp_path, [SubtitleCue(0.0, 1.0, "一")]))
+    media_id = _import_media(client, tmp_path)
+    cli_headers = {**AUTH_SESSION, "X-Kikusub-Actor": "cli"}
+
+    # 场景 1：HTTP 轮询看到 done 后立刻重提（无任何 sleep）
+    job_body = {"media_id": media_id, "apply": "dry_run", "start": 0.0, "end": 1.0}
+    first = client.post("/api/jobs", headers=cli_headers, json=job_body)
+    assert first.status_code == 201, first.text
+    snap = _wait_done(client, first.json()["id"])
+    assert snap["status"] == "done"
+    second = client.post("/api/jobs", headers=cli_headers, json=job_body)
+    assert second.status_code == 201, second.text
+
+    # 场景 2：WS 收到 done 帧后立刻重提
+    ws_job_id = second.json()["id"]
+    with client.websocket_connect(f"/ws/jobs/{ws_job_id}?token={TOKEN}") as ws:
+        while True:
+            frame = ws.receive_json()
+            if frame.get("type") in {"done", "error", "cancelled"}:
+                break
+    third = client.post("/api/jobs", headers=cli_headers, json=job_body)
+    assert third.status_code == 201, third.text
+    assert _wait_done(client, third.json()["id"])["status"] == "done"
+
+    # 场景 3：失败与取消终态后立刻重提
+    def failing_runner(request, on_progress=None, cancel_event=None, output_dir=None):
+        raise RuntimeError("boom")
+
+    err_client = make_client(failing_runner)
+    err_media = _import_media(err_client, tmp_path)
+    err_body = {"media_id": err_media, "apply": "dry_run", "start": 0.0, "end": 1.0}
+    err_job = err_client.post("/api/jobs", headers=AUTH_SESSION, json=err_body)
+    assert err_job.status_code == 201
+    assert _wait_done(err_client, err_job.json()["id"])["status"] == "error"
+    after_err = err_client.post("/api/jobs", headers=AUTH_SESSION, json=err_body)
+    assert after_err.status_code == 201, after_err.text
+    assert _wait_done(err_client, after_err.json()["id"])["status"] == "error"
+
+    started = threading.Event()
+    release = threading.Event()
+
+    def cancellable_runner(request, on_progress=None, cancel_event=None, output_dir=None):
+        started.set()
+        release.wait(5)
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("cancelled")
+        return _FixedRunner(tmp_path, [SubtitleCue(0.0, 1.0, "ok")])(
+            request, on_progress=on_progress, cancel_event=cancel_event, output_dir=output_dir
+        )
+
+    cancel_client = make_client(cancellable_runner)
+    cancel_media = _import_media(cancel_client, tmp_path)
+    cancel_body = {"media_id": cancel_media, "apply": "dry_run", "start": 0.0, "end": 1.0}
+    cancel_job = cancel_client.post("/api/jobs", headers=AUTH_SESSION, json=cancel_body)
+    assert cancel_job.status_code == 201
+    jid = cancel_job.json()["id"]
+    assert started.wait(5)
+    assert cancel_client.delete(f"/api/jobs/{jid}", headers=AUTH_SESSION).status_code == 200
+    release.set()
+    assert _wait_done(cancel_client, jid)["status"] == "cancelled"
+    after_cancel = cancel_client.post("/api/jobs", headers=AUTH_SESSION, json=cancel_body)
+    assert after_cancel.status_code == 201, after_cancel.text
+    release.set()
+    assert _wait_done(cancel_client, after_cancel.json()["id"])["status"] == "done"

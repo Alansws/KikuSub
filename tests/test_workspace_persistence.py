@@ -466,3 +466,33 @@ def test_relink_brackets_filename_after_delete_migrates_sidecars_and_workspace_m
     restored_ws = load_workspace(workspace_path(out, new_media, new_key))
     assert restored_ws is not None
     assert restored_ws["media_path"] == str(new_media)
+
+
+def test_lifespan_shutdown_cancels_pending_workspace_timer(tmp_path: Path) -> None:
+    """lifespan 退出与 session.drop() 必须停掉 500ms 防抖 Timer，不留活跃后台线程。"""
+    app = create_app(ServerConfig(token=TOKEN, output_dir=tmp_path))
+    with TestClient(app) as client:
+        media_id = open_media(client, tmp_path)
+        client.post("/api/session/bind", headers=auth(), json={"media_id": media_id})
+        set_cues(client, [{"start": 0.0, "end": 1.0, "text": "一"}])
+        session = app.state.sessions.all()[0]
+        assert session.persister is not None
+        timer = session.persister._timer
+        assert timer is not None
+
+    assert session.persister._timer is None
+    assert session.persister._stopped is True
+    assert timer.finished.is_set()
+    timer.join(timeout=1.0)
+    assert not timer.is_alive()
+
+    # drop() 同样必须停掉定时器
+    session2 = app.state.sessions.get("sid-2")
+    session2.persister = session.persister.__class__(session2, tmp_path)
+    session2.persister.schedule()
+    timer2 = session2.persister._timer
+    assert timer2 is not None
+    app.state.sessions.drop(session2.id)
+    assert session2.persister._timer is None
+    assert session2.persister._stopped is True
+    assert timer2.finished.is_set()
