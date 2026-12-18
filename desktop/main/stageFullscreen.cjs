@@ -26,6 +26,31 @@ function scheduleFocusRestore(win, delayMs = 60) {
   }
 }
 
+function isValidBounds(bounds) {
+  return Boolean(
+    bounds &&
+      typeof bounds === 'object' &&
+      [bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite) &&
+      bounds.width > 0 &&
+      bounds.height > 0,
+  );
+}
+
+function captureWindowBounds(win) {
+  if (!win || typeof win.getBounds !== 'function') return null;
+  const cur = win.getBounds();
+  if (!isValidBounds(cur)) return null;
+  return { x: cur.x, y: cur.y, width: cur.width, height: cur.height };
+}
+
+function restoreSavedBounds(win, state) {
+  if (!state.savedBounds) return;
+  if (win && typeof win.setBounds === 'function') {
+    win.setBounds(state.savedBounds, false);
+  }
+  state.savedBounds = null;
+}
+
 function applyStageFullscreen(win, active, state, opts = {}) {
   const defaultVibrancy = opts.defaultVibrancy !== undefined ? opts.defaultVibrancy : 'sidebar';
   const defaultBg = opts.defaultBg !== undefined ? opts.defaultBg : '#00000000';
@@ -40,8 +65,15 @@ function applyStageFullscreen(win, active, state, opts = {}) {
     const isNativeFs = typeof win.isFullScreen === 'function' && win.isFullScreen();
     if (isNativeFs) {
       state.enteredSimpleFullscreen = false;
+      state.savedBounds = null;
       restoreWindowFocus(win);
       return { ok: true, active: true, simple: false };
+    }
+    const alreadySimpleFs = typeof win.isSimpleFullScreen === 'function' && win.isSimpleFullScreen();
+    // 进入前显式快照当前窗口 bounds：Raycast Maximize 等通过 Accessibility API 改写的尺寸
+    // 不会被 Electron setSimpleFullScreen(false) 的内部缓存正确还原。
+    if (!state.enteredSimpleFullscreen && !alreadySimpleFs) {
+      state.savedBounds = captureWindowBounds(win);
     }
     if (typeof win.setWindowButtonVisibility === 'function') {
       win.setWindowButtonVisibility(false);
@@ -92,6 +124,7 @@ function applyStageFullscreen(win, active, state, opts = {}) {
       if (typeof win.setSimpleFullScreen === 'function') {
         win.setSimpleFullScreen(false);
       }
+      restoreSavedBounds(win, state);
       if (typeof win.setWindowButtonVisibility === 'function') {
         win.setWindowButtonVisibility(true);
       }
@@ -102,6 +135,7 @@ function applyStageFullscreen(win, active, state, opts = {}) {
       if (typeof win.setSimpleFullScreen === 'function') {
         win.setSimpleFullScreen(false);
       }
+      restoreSavedBounds(win, state);
       if (typeof win.setBackgroundColor === 'function') {
         win.setBackgroundColor(defaultBg);
       }
@@ -127,7 +161,11 @@ function registerStageFullscreenIpc({
   defaultVibrancy = 'sidebar',
   defaultBg = '#00000000',
 }) {
-  const state = { enteredSimpleFullscreen: false, pendingVibrancyRestore: false };
+  const state = {
+    enteredSimpleFullscreen: false,
+    pendingVibrancyRestore: false,
+    savedBounds: null,
+  };
   ipcMain.handle('window:set-stage-fullscreen', (_e, active, reqOpts) => {
     const win = typeof getWindow === 'function' ? getWindow() : null;
     const extra = reqOpts && typeof reqOpts === 'object' ? reqOpts : {};
