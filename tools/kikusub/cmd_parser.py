@@ -11,9 +11,13 @@ from typing import Any, Callable
 
 try:
     from tools.kikusub.cmd_batch import register_batch_parser
+    from tools.kikusub.cmd_prompts import register_prompts_parser
+    from tools.kikusub.cmd_style import register_style_parser
     from tools.kikusub.cmd_system import register_system_parser
 except ImportError:  # pragma: no cover
     from cmd_batch import register_batch_parser  # type: ignore[no-redef]
+    from cmd_prompts import register_prompts_parser  # type: ignore[no-redef]
+    from cmd_style import register_style_parser  # type: ignore[no-redef]
     from cmd_system import register_system_parser  # type: ignore[no-redef]
 
 
@@ -816,6 +820,37 @@ def build_parser(
     gl_set.add_argument("--file", required=True, help='词表 JSON 文件（{"entries":[...]} 或 [...]）')
     gl_set.set_defaults(func=cmds["cmd_glossary"])
 
+    gl_disc = glossary_sub.add_parser("discover", parents=[child], help="0-token 冷启动发现专名候选")
+    gl_disc.add_argument("--limit", type=int, default=40, help="最多返回候选数")
+    gl_disc.add_argument("--repeat", type=int, default=2, help="最少出现次数")
+    gl_disc.set_defaults(func=cmds["cmd_glossary"])
+
+    gl_scan = glossary_sub.add_parser("scan", parents=[child], help="全片巡检专名命中与变体")
+    gl_scan.add_argument("--threshold", type=float, default=0.72, help="相似度阈值")
+    gl_scan.add_argument("--entity-ids", nargs="*", default=[], help="限定实体 ID")
+    gl_scan.set_defaults(func=cmds["cmd_glossary"])
+
+    gl_app = glossary_sub.add_parser("apply", parents=[child], help="一步批量应用专名词表替换（自动前置检查点）")
+    gl_app.add_argument("--entity-ids", nargs="*", default=[], help="限定实体 ID")
+    gl_app.add_argument("--indices", nargs="*", type=int, default=[], help="限定 1-based 句号")
+    gl_app.add_argument("--no-targets", action="store_true", help="不替换译文轨")
+    gl_app.add_argument("--label", default="", help="检查点说明")
+    gl_app.set_defaults(func=cmds["cmd_glossary"])
+
+    glossary_sub.add_parser("extract", parents=[child], help="AI 提取专名词条").set_defaults(func=cmds["cmd_glossary"])
+    gl_ep = glossary_sub.add_parser("extract-prompt", parents=[child], help="生成外带术语提取提示词")
+    gl_ep.add_argument("--out", default="", help="输出提示词文件")
+    gl_ep.set_defaults(func=cmds["cmd_glossary"])
+
+    gl_glob = glossary_sub.add_parser("global", parents=[child], help="跨片全局专名词表")
+    ggsub = gl_glob.add_subparsers(dest="glossary_global_action", required=True)
+    ggsub.add_parser("list", parents=[child], help="查看全局专名词表").set_defaults(func=cmds["cmd_glossary"])
+    gg_set = ggsub.add_parser("set", parents=[child], help="从 JSON 文件写入全局词表")
+    gg_set.add_argument("--file", required=True, help="全局词表 JSON 文件")
+    gg_set.set_defaults(func=cmds["cmd_glossary"])
+    ggsub.add_parser("promote", parents=[child], help="将当前项目词表提升到全局词表").set_defaults(func=cmds["cmd_glossary"])
+    ggsub.add_parser("match", parents=[child], help="从全局词表匹配当前影片").set_defaults(func=cmds["cmd_glossary"])
+
     lexicon_p = sub.add_parser(
         "lexicon",
         parents=[child],
@@ -1006,6 +1041,8 @@ def build_parser(
 
     register_batch_parser(sub, child, cmds, job_timeout)
     register_system_parser(sub, child, cmds)
+    register_style_parser(sub, child, cmds)
+    register_prompts_parser(sub, child, cmds)
 
     return parser
 
