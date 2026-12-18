@@ -61,7 +61,6 @@ function applyStageFullscreen(win, active, state, opts = {}) {
   }
 
   if (active) {
-    state.pendingVibrancyRestore = false;
     const isNativeFs = typeof win.isFullScreen === 'function' && win.isFullScreen();
     if (isNativeFs) {
       state.enteredSimpleFullscreen = false;
@@ -95,61 +94,26 @@ function applyStageFullscreen(win, active, state, opts = {}) {
     return { ok: true, active: true, simple: true };
   }
 
-  if (opts.finalizeVibrancy) {
-    if (state.pendingVibrancyRestore) {
-      if (typeof win.setBackgroundColor === 'function') {
-        win.setBackgroundColor(defaultBg);
-      }
-      if (typeof win.setVibrancy === 'function') {
-        win.setVibrancy(defaultVibrancy);
-      }
-      state.pendingVibrancyRestore = false;
-      restoreWindowFocus(win);
-      scheduleFocusRestore(win, focusDelayMs);
-    }
-    return { ok: true, active: false, simple: false };
-  }
-
   const isSimpleFs = typeof win.isSimpleFullScreen === 'function' && win.isSimpleFullScreen();
   if (state.enteredSimpleFullscreen || isSimpleFs) {
-    if (opts.deferVibrancy) {
-      // 退出第一阶段：先保持不透明表面底色再缩窗，避免在渲染层首帧未落盘前透出 vibrancy / 桌面造成闪屏。
-      const surfaceBg =
-        typeof opts.surfaceBg === 'string' && /^#[0-9a-fA-F]{6,8}$/.test(opts.surfaceBg)
-          ? opts.surfaceBg
-          : '#f5f5f7';
-      if (typeof win.setBackgroundColor === 'function') {
-        win.setBackgroundColor(surfaceBg);
-      }
-      if (typeof win.setSimpleFullScreen === 'function') {
-        win.setSimpleFullScreen(false);
-      }
-      restoreSavedBounds(win, state);
-      if (typeof win.setWindowButtonVisibility === 'function') {
-        win.setWindowButtonVisibility(true);
-      }
-      state.enteredSimpleFullscreen = false;
-      state.pendingVibrancyRestore = true;
-      restoreWindowFocus(win);
-    } else {
-      if (typeof win.setSimpleFullScreen === 'function') {
-        win.setSimpleFullScreen(false);
-      }
-      restoreSavedBounds(win, state);
-      if (typeof win.setBackgroundColor === 'function') {
-        win.setBackgroundColor(defaultBg);
-      }
-      if (typeof win.setVibrancy === 'function') {
-        win.setVibrancy(defaultVibrancy);
-      }
-      if (typeof win.setWindowButtonVisibility === 'function') {
-        win.setWindowButtonVisibility(true);
-      }
-      state.enteredSimpleFullscreen = false;
-      state.pendingVibrancyRestore = false;
-      restoreWindowFocus(win);
-      scheduleFocusRestore(win, focusDelayMs);
+    // 退出时由渲染层 .fs-exit-veil 纯黑溶解幕遮住整个缩窗、bounds 还原与 vibrancy 重建，
+    // 主进程一次原子收口即可，无需两阶段 IPC。
+    if (typeof win.setSimpleFullScreen === 'function') {
+      win.setSimpleFullScreen(false);
     }
+    restoreSavedBounds(win, state);
+    if (typeof win.setBackgroundColor === 'function') {
+      win.setBackgroundColor(defaultBg);
+    }
+    if (typeof win.setVibrancy === 'function') {
+      win.setVibrancy(defaultVibrancy);
+    }
+    if (typeof win.setWindowButtonVisibility === 'function') {
+      win.setWindowButtonVisibility(true);
+    }
+    state.enteredSimpleFullscreen = false;
+    restoreWindowFocus(win);
+    scheduleFocusRestore(win, focusDelayMs);
   }
 
   return { ok: true, active: false, simple: false };
@@ -163,18 +127,13 @@ function registerStageFullscreenIpc({
 }) {
   const state = {
     enteredSimpleFullscreen: false,
-    pendingVibrancyRestore: false,
     savedBounds: null,
   };
-  ipcMain.handle('window:set-stage-fullscreen', (_e, active, reqOpts) => {
+  ipcMain.handle('window:set-stage-fullscreen', (_e, active) => {
     const win = typeof getWindow === 'function' ? getWindow() : null;
-    const extra = reqOpts && typeof reqOpts === 'object' ? reqOpts : {};
     return applyStageFullscreen(win, Boolean(active), state, {
       defaultVibrancy,
       defaultBg,
-      deferVibrancy: Boolean(extra.deferVibrancy),
-      finalizeVibrancy: Boolean(extra.finalizeVibrancy),
-      surfaceBg: typeof extra.surfaceBg === 'string' ? extra.surfaceBg : undefined,
     });
   });
 }

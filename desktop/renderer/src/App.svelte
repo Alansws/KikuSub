@@ -1161,6 +1161,14 @@
   </div>
 </div>
 
+{#if stageFullscreen.exitVeil !== 'idle'}
+  <div
+    class="fs-exit-veil"
+    class:fading={stageFullscreen.exitVeil === 'fade'}
+    aria-hidden="true"
+  ></div>
+{/if}
+
 {#if app.quitting}
   <!-- 退出流程里什么都不显示：窗口马上就会被主进程收起 -->
 {:else if setupLoading}
@@ -1364,6 +1372,23 @@
     from {
       opacity: 0;
       transform: translateY(4px);
+    }
+  }
+  .fs-exit-veil {
+    position: fixed;
+    inset: 0;
+    z-index: 9999;
+    background: var(--surface-stage);
+    pointer-events: none;
+    opacity: 1;
+    transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  .fs-exit-veil.fading {
+    opacity: 0;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .fs-exit-veil {
+      transition-duration: 40ms;
     }
   }
 

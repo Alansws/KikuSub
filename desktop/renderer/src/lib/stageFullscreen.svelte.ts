@@ -10,10 +10,14 @@ export const stageFullscreen = $state({
   active: false,
   fallback: false,
   hudVisible: true,
+  /** 退出全屏时的纯黑溶解幕：'hold'（遮住缩窗/bounds 还原/vibrancy 重建）→ 'fade'（180ms 淡出）→ 'idle' */
+  exitVeil: 'idle' as 'idle' | 'hold' | 'fade',
 });
 
 const HUD_IDLE_MS = 2500;
+const EXIT_VEIL_FADE_MS = 180;
 let hudTimer: ReturnType<typeof setTimeout> | null = null;
+let veilTimer: ReturnType<typeof setTimeout> | null = null;
 let transitioning = false;
 
 function nextFrame(): Promise<void> {
@@ -26,6 +30,13 @@ function clearHudTimer(): void {
   if (hudTimer !== null) {
     clearTimeout(hudTimer);
     hudTimer = null;
+  }
+}
+
+function clearVeilTimer(): void {
+  if (veilTimer !== null) {
+    clearTimeout(veilTimer);
+    veilTimer = null;
   }
 }
 
@@ -54,11 +65,6 @@ function blurActiveControl(): void {
   }
 }
 
-function resolveSurfaceBg(): string {
-  if (typeof document === 'undefined') return '#f5f5f7';
-  return document.documentElement.dataset.theme === 'dark' ? '#1d1e20' : '#f5f5f7';
-}
-
 /**
  * 将 `.frame` 容器切入全屏；Electron 桌面环境走 Simple Fullscreen 零闪屏，否则回退 HTML5 / 剧场全屏。
  */
@@ -67,6 +73,8 @@ export async function enterStageFullscreen(el: HTMLElement | null): Promise<void
   transitioning = true;
   try {
     clearHudTimer();
+    clearVeilTimer();
+    stageFullscreen.exitVeil = 'idle';
     blurActiveControl();
     stageFullscreen.hudVisible = true;
     stageFullscreen.active = true;
@@ -101,33 +109,40 @@ export async function enterStageFullscreen(el: HTMLElement | null): Promise<void
 }
 
 /**
- * 退出全屏（Simple Fullscreen、原生或剧场降级态），并清理 HUD 自动隐藏计时器。
+ * 退出全屏（Simple Fullscreen、原生或剧场降级态），并用纯黑溶解幕平滑过渡回工作台。
  */
 export async function exitStageFullscreen(): Promise<void> {
   if (transitioning) return;
   transitioning = true;
   try {
     clearHudTimer();
+    clearVeilTimer();
     blurActiveControl();
     if (typeof window !== 'undefined' && typeof window.kikusub?.setStageFullscreen === 'function') {
-      const surfaceBg = resolveSurfaceBg();
+      // 1. 先铺满一层纯黑溶解幕（与当前全屏黑底无接缝），把缩窗、Raycast Maximize bounds 还原、
+      //    vibrancy 重建与常规工作台首帧布局全部藏在黑幕后面。
+      stageFullscreen.exitVeil = 'hold';
+      await nextFrame();
       try {
-        await window.kikusub.setStageFullscreen(false, { deferVibrancy: true, surfaceBg });
+        await window.kikusub.setStageFullscreen(false);
       } catch {
         // 忽略主进程退出异常，确保状态复位
       }
-      // 立刻复位全屏态，让退出后的首帧直接绘制常规工作台，避免在常规窗口尺寸下闪出一帧纯黑全屏层。
       stageFullscreen.active = false;
       stageFullscreen.fallback = false;
       stageFullscreen.hudVisible = true;
+      // 2. 等常规工作台（含恢复后的 vibrancy）完整落帧后再开始 180ms 平滑淡出，
+      //    消除亮色模式下 0%→100% 瞬间白闪刺眼感。
       await nextFrame();
       await nextFrame();
-      try {
-        await window.kikusub.setStageFullscreen(false, { finalizeVibrancy: true });
-      } catch {
-        // 忽略 vibrancy 恢复异常
-      }
+      stageFullscreen.exitVeil = 'fade';
       window.focus?.();
+      veilTimer = setTimeout(() => {
+        veilTimer = null;
+        if (stageFullscreen.exitVeil === 'fade') {
+          stageFullscreen.exitVeil = 'idle';
+        }
+      }, EXIT_VEIL_FADE_MS + 40);
       return;
     }
 
@@ -141,6 +156,7 @@ export async function exitStageFullscreen(): Promise<void> {
     stageFullscreen.active = false;
     stageFullscreen.fallback = false;
     stageFullscreen.hudVisible = true;
+    stageFullscreen.exitVeil = 'idle';
     if (typeof window !== 'undefined') {
       window.focus?.();
     }
