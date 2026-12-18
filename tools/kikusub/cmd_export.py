@@ -324,6 +324,21 @@ def cmd_job(client: Client, args) -> dict:
         print(f"已发送取消指令：{job_id}" if payload["cancelled"] else f"任务 {job_id} 已结束或不可取消")
         return payload
 
+    if action in ("pause", "resume"):
+        if not job_id:
+            active_res = client.get("/api/jobs", timeout=15)
+            active = active_res.get("active")
+            if not isinstance(active, dict) or not active.get("id"):
+                raise CliError("当前没有正在运行的后台任务；请指定 <job_id>")
+            job_id = str(active["id"])
+        res = client.post(f"/api/jobs/{job_id}/{action}", {}, timeout=15)
+        payload = {"job_id": job_id, "paused": bool(res.get("paused"))}
+        if args.json:
+            _json_out(payload)
+            return payload
+        print(f"已暂停任务 {job_id}" if action == "pause" else f"已恢复任务 {job_id}")
+        return payload
+
     raise CliError(f"未知的 job 子命令：{action}")
 
 
@@ -506,6 +521,62 @@ def cmd_export(client: Client, args) -> dict:
         print(f"路径    {payload.get('path') or '—'}")
         if payload.get("srt_path"):
             print(f"附带    {payload['srt_path']}")
+        return payload
+
+    if action == "options":
+        payload = client.get("/api/export/options")
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"导出选项已获取（{len(payload)} 项）")
+        return payload
+
+    if action == "presets":
+        p_act = str(getattr(args, "presets_action", "") or "").strip()
+        if p_act == "list":
+            payload = client.get("/api/export/presets")
+        elif p_act == "save":
+            payload = client.post("/api/export/presets", {"name": str(args.name)})
+        elif p_act == "delete":
+            payload = client.delete(f"/api/export/presets/{args.preset_id}")
+        else:
+            raise CliError(f"未知的 export presets 子命令：{p_act}")
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"导出预设 {p_act} 完成")
+        return payload
+
+    if action == "estimate":
+        body = {
+            "mode": str(getattr(args, "mode", "soft") or "soft"),
+            "preset": str(getattr(args, "preset", "fast") or "fast"),
+            "resolution": str(getattr(args, "resolution", "1080p") or "1080p"),
+            "codec": str(getattr(args, "codec", "h264") or "h264"),
+        }
+        payload = client.post("/api/export/estimate", body)
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"导出体积预估：{payload}")
+        return payload
+
+    if action == "audio-clip":
+        body: dict = {
+            "start": float(args.start),
+            "end": float(args.end),
+            "pad": float(getattr(args, "pad", 0.5)),
+            "overwrite": bool(getattr(args, "overwrite", False)),
+        }
+        out_arg = str(getattr(args, "out", "") or "").strip()
+        if out_arg:
+            body["path"] = str(Path(out_arg).expanduser().resolve())
+        endpoint = "/api/audio-clip/plan" if getattr(args, "plan_only", False) else "/api/audio-clip"
+        payload = client.post(endpoint, body)
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"音频切片{'预案' if getattr(args, 'plan_only', False) else '导出'}完成：{payload.get('path') or ''}")
         return payload
 
     raise CliError(f"未知的 export 子命令：{action}")

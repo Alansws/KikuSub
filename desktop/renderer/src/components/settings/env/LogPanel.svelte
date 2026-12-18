@@ -3,7 +3,7 @@
    * 日志与诊断：紧凑 InsetGroup 面板 + MacButton 操作条 + 可折叠原文。
    */
   import Icon from '../../Icon.svelte';
-  import { InlineNotice, InsetGroup, MacButton, PopoverControl } from '../../ui';
+  import { InlineNotice, InsetGroup, MacButton, PathDisplay, PopoverControl } from '../../ui';
   import {
     cleanOldLogs,
     clearAllLogs,
@@ -26,11 +26,19 @@
 
 <InsetGroup>
   <div class="log-summary">
-    <span class="log-dot" class:on={diag?.log_exists}></span>
-    <span class="log-state">
-      {diag?.log_exists ? '已写入' : '尚未生成'} · {sizeText(diag?.log_bytes ?? 0)} · 保留 14 天 / 64 MB
-    </span>
-    <span class="set-path log-path" title={diag?.log_path ?? ''}>{diag?.log_path || '—'}</span>
+    <div class="log-summary-head">
+      <span class="log-dot" class:on={diag?.log_exists}></span>
+      <span class="log-state">
+        {diag?.log_exists ? '已写入' : '尚未生成'} · {sizeText(diag?.log_bytes ?? 0)} · 保留 14 天 / 64 MB
+      </span>
+    </div>
+    <PathDisplay
+      path={diag?.log_path ?? ''}
+      kind="file"
+      variant="well"
+      copyable
+      onOpen={diag?.log_path ? () => reveal(diag.log_path) : undefined}
+    />
   </div>
 
   {#if lastBundle}
@@ -158,9 +166,16 @@
 <style>
   .log-summary {
     display: flex;
-    align-items: center;
-    gap: var(--sp-3);
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--sp-2);
     padding: var(--sp-3) var(--sp-4);
+    min-width: 0;
+  }
+  .log-summary-head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
     min-width: 0;
   }
   .log-dot {
@@ -178,11 +193,6 @@
     color: var(--ink-2);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
-  }
-  .log-path {
-    flex: 1 1 180px;
-    text-align: right;
-    color: var(--ink-3);
   }
   .log-actions {
     display: flex;

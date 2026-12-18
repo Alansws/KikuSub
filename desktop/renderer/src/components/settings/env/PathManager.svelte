@@ -3,7 +3,7 @@
    * 路径管理：3 条可改（InsetGroup）+ 8 条内部路径默认折叠（.paths-more）。
    */
   import Icon from '../../Icon.svelte';
-  import { Badge, InsetGroup, InsetRow, MacButton } from '../../ui';
+  import { Badge, InsetGroup, InsetRow, MacButton, PathDisplay } from '../../ui';
   import { settings } from '../../../lib/store.svelte';
   import { diagnostics } from '../../../lib/settings/diagnostics.svelte';
   import {
@@ -78,7 +78,6 @@
 <InsetGroup>
   {#each EDITABLE_PATHS as row (row.key)}
     <InsetRow label={row.label} sublabel={row.hint}>
-      <span class="set-path path-trunc" title={editableValues[row.key]}>{editableValues[row.key] || '—'}</span>
       {#if badgeOf(row.key)}
         <Badge tone="neutral">{badgeOf(row.key)}</Badge>
       {/if}
@@ -86,18 +85,22 @@
         {busy ? '处理中…' : '更改'}
       </MacButton>
       {#if isCustom(row.key)}
-        <MacButton variant="ghost" size="sm" onclick={() => onReset(row.key)} disabled={busy}>
+        <MacButton variant="secondary" size="sm" onclick={() => onReset(row.key)} disabled={busy}>
           恢复默认
         </MacButton>
       {/if}
-      <MacButton
-        variant="ghost"
-        size="sm"
-        onclick={() => openRow(row.key)}
-        disabled={!editableValues[row.key] || editableValues[row.key] === '跟随导出文件夹'}
-      >
-        打开
-      </MacButton>
+      {#snippet below()}
+        {#if row.key === 'video_export_dir' && videoFollowsExport(saved?.video_export_dir)}
+          <PathDisplay path="" placeholder="跟随导出文件夹" variant="well" onOpen={() => openRow(row.key)} />
+        {:else}
+          <PathDisplay
+            path={editableValues[row.key]}
+            variant="well"
+            copyable
+            onOpen={editableValues[row.key] ? () => openRow(row.key) : undefined}
+          />
+        {/if}
+      {/snippet}
     </InsetRow>
   {/each}
 </InsetGroup>
@@ -111,15 +114,15 @@
     <InsetGroup>
       {#each INTERNAL_PATHS as row (row.key)}
         <InsetRow label={row.label} compact>
-          <span class="set-path path-trunc" title={pathValue(paths, row.key)}>{pathValue(paths, row.key) || '—'}</span>
-          <MacButton
-            variant="ghost"
-            size="sm"
-            onclick={() => openInternal(row.key)}
-            disabled={!pathValue(paths, row.key)}
-          >
-            {row.key === 'presets_path' || row.key === 'settings_path' ? '显示' : '打开'}
-          </MacButton>
+          <PathDisplay
+            path={pathValue(paths, row.key)}
+            kind={row.key === 'presets_path' || row.key === 'settings_path' ? 'file' : 'dir'}
+            variant="inline"
+            mono
+            copyable
+            onOpen={pathValue(paths, row.key) ? () => openInternal(row.key) : undefined}
+            openLabel={row.key === 'presets_path' || row.key === 'settings_path' ? '在访达中显示' : '打开'}
+          />
         </InsetRow>
       {/each}
     </InsetGroup>
@@ -127,10 +130,6 @@
 </details>
 
 <style>
-  .path-trunc {
-    max-width: 210px;
-    text-align: right;
-  }
   .paths-more {
     margin-top: var(--sp-1);
   }

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+import urllib.parse
 from pathlib import Path
 
 try:
@@ -1314,4 +1316,299 @@ def cmd_fillers(client: Client, args) -> dict:
         return payload
 
     raise CliError(f"未知的 fillers 子命令：{action}")
+
+
+def cmd_cues_import(client: Client, args) -> dict:
+    sensitive = client.is_sensitive()
+    path = str(Path(args.path).expanduser().resolve())
+    data = client.post("/api/cues/import", {"path": path})
+    payload = _edit_summary(data, sensitive=sensitive, imported_path=path) if sensitive else data
+    if args.json:
+        _json_out(payload)
+    else:
+        print(f"已导入字幕：{path}（共 {payload.get('count', len(data.get('cues') or []))} 条）")
+    return payload
+
+
+def cmd_replace_all(client: Client, args) -> dict:
+    sensitive = client.is_sensitive()
+    if sensitive:
+        raise CliError("敏感隔离模式下禁止通过命令行参数明文查找替换")
+    find_str = str(args.find or "")
+    replace_str = str(args.replace or "")
+    if not find_str:
+        raise CliError("--find 不能为空")
+    use_regex = bool(getattr(args, "regex", False))
+    pattern = re.compile(find_str) if use_regex else None
+
+    snap = client.get("/api/cues")
+    cues = list(snap.get("cues") or [])
+    matched_cues = 0
+    updated_cues = []
+    for cue in cues:
+        text = str(cue.get("text") or "")
+        new_text = pattern.sub(replace_str, text) if pattern is not None else text.replace(find_str, replace_str)
+        if new_text != text:
+            matched_cues += 1
+        updated_cues.append({**cue, "text": new_text})
+
+    apply_now = bool(getattr(args, "apply", False))
+    if not apply_now:
+        payload = {"dry_run": True, "matched_cues": matched_cues, "total_cues": len(cues), "applied": False}
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"[预览] 将修改 {matched_cues}/{len(cues)} 条字幕（加 --apply 提交）")
+        return payload
+
+    label = str(getattr(args, "label", "") or f"全部替换：{find_str}")
+    auto_checkpoint(client, label)
+    res = client.post("/api/cues/replace-all", {"cues": updated_cues, "label": label})
+    payload = {"dry_run": False, "matched_cues": matched_cues, "applied": True, "count": res.get("count", len(updated_cues))}
+    if args.json:
+        _json_out(payload)
+    else:
+        print(f"已替换 {matched_cues} 条字幕")
+    return payload
+
+
+def cmd_uncertain(client: Client, args) -> dict:
+    action = str(getattr(args, "uncertain_action", "") or "").strip()
+    sensitive = client.is_sensitive()
+    if action == "list":
+        data = client.get("/api/cues/uncertain")
+        payload = {"count": len(data.get("cue_ids") or data.get("items") or []), "cue_ids": data.get("cue_ids") or [], "mode": "sensitive", "redacted": True} if sensitive else data
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"疑难句标记：共 {len(data.get('cue_ids') or data.get('items') or [])} 条")
+        return payload
+    if action == "mark":
+        idx_1 = _require_1based_index(int(args.index), "字幕条号")
+        on_val = None
+        if getattr(args, "off", False):
+            on_val = False
+        elif getattr(args, "on", False):
+            on_val = True
+        payload = client.post("/api/cues/uncertain", {"index": idx_1 - 1, "on": on_val, "label": str(getattr(args, "label", "") or "")})
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"已更新第 {idx_1} 句疑难标记")
+        return payload
+    if action == "clear":
+        payload = client.put("/api/cues/uncertain", {"cue_ids": [], "label": "清空疑难标记"})
+        if args.json:
+            _json_out(payload)
+        else:
+            print("已清空全部疑难标记")
+        return payload
+    raise CliError(f"未知的 uncertain 子命令：{action}")
+
+
+def cmd_draft(client: Client, args) -> dict:
+    action = str(getattr(args, "draft_action", "") or "").strip()
+    if action == "status":
+        payload = client.get("/api/cues/draft")
+    elif action == "save":
+        payload = client.post("/api/cues/draft", {})
+    elif action == "restore":
+        auto_checkpoint(client, "恢复字幕草稿前")
+        payload = client.post("/api/cues/draft/restore", {})
+    else:
+        raise CliError(f"未知的 draft 子命令：{action}")
+    if args.json:
+        _json_out(payload)
+    else:
+        print(f"草稿 {action} 完成")
+    return payload
+
+
+def cmd_translate(client: Client, args) -> dict:
+    action = str(getattr(args, "translate_action", "") or "").strip()
+    sensitive = client.is_sensitive()
+
+    if action == "list":
+        data = client.get("/api/translations")
+        if sensitive:
+            tracks = {
+                k: {"count": len(v.get("texts") or []) if isinstance(v, dict) else 0}
+                for k, v in (data.get("tracks") or {}).items()
+            }
+            payload = {"tracks": tracks, "active_lang": data.get("active_lang"), "mode": "sensitive", "redacted": True}
+        else:
+            payload = data
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"译文轨：{list((data.get('tracks') or {}).keys())}")
+        return payload
+
+    if action == "edit":
+        if sensitive:
+            raise CliError("敏感隔离模式下禁止通过命令行明文传入译文")
+        idx_1 = _require_1based_index(int(args.index), "字幕条号")
+        lang = urllib.parse.quote(str(args.lang), safe="")
+        payload = client.patch(f"/api/translations/{lang}/{idx_1 - 1}", {"text": str(args.text)})
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"已修改第 {idx_1} 句译文（{args.lang}）")
+        return payload
+
+    if action == "import":
+        path = str(Path(args.file).expanduser().resolve())
+        data = client.post("/api/translations/import", {"lang": str(args.lang), "path": path})
+        payload = {"ok": True, "lang": args.lang, "count": data.get("count"), "mode": "sensitive", "redacted": True} if sensitive else data
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"已导入译文轨 {args.lang}：{path}")
+        return payload
+
+    if action == "replace":
+        lang_raw = str(args.lang)
+        lang_q = urllib.parse.quote(lang_raw, safe="")
+        file_arg = str(getattr(args, "file", "") or "").strip()
+        if file_arg:
+            raw = json.loads(Path(file_arg).expanduser().read_text("utf-8-sig"))
+            texts = raw.get("texts") if isinstance(raw, dict) else raw
+            if not isinstance(texts, list):
+                raise CliError('译文 JSON 需为字符串数组或包含 "texts" 数组的对象')
+            data = client.post(f"/api/translations/{lang_q}/replace", {"texts": [str(t) for t in texts]})
+            payload = {"ok": True, "lang": lang_raw, "count": len(texts), "mode": "sensitive", "redacted": True} if sensitive else data
+            if args.json:
+                _json_out(payload)
+            else:
+                print(f"已整轨替换译文 {lang_raw}（{len(texts)} 条）")
+            return payload
+
+        if sensitive:
+            raise CliError("敏感隔离模式下禁止通过命令行明文查找替换，请改用 --file <json>")
+        find_str = str(getattr(args, "find", "") or "")
+        replace_str = str(getattr(args, "replace", "") or "")
+        if not find_str:
+            raise CliError("请提供 --file 或 --find / --replace")
+        pattern = re.compile(find_str) if getattr(args, "regex", False) else None
+        all_tr = client.get("/api/translations")
+        track = (all_tr.get("tracks") or {}).get(lang_raw) or {}
+        texts = list(track.get("texts") or [])
+        matched = 0
+        updated = []
+        for t in texts:
+            s = str(t or "")
+            ns = pattern.sub(replace_str, s) if pattern is not None else s.replace(find_str, replace_str)
+            if ns != s:
+                matched += 1
+            updated.append(ns)
+        if not getattr(args, "apply", False):
+            payload = {"dry_run": True, "lang": lang_raw, "matched": matched, "total": len(texts), "applied": False}
+            if args.json:
+                _json_out(payload)
+            else:
+                print(f"[预览] 将替换 {matched}/{len(texts)} 条译文（加 --apply 提交）")
+            return payload
+        res = client.post(f"/api/translations/{lang_q}/replace", {"texts": updated})
+        payload = {"dry_run": False, "lang": lang_raw, "matched": matched, "applied": True, "result": res}
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"已替换 {matched} 条译文（{lang_raw}）")
+        return payload
+
+    if action == "undo":
+        payload = client.post("/api/translations/undo", {"lang": str(args.lang)})
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"已撤回译文轨 {args.lang} 修改")
+        return payload
+
+    if action == "delete":
+        lang_q = urllib.parse.quote(str(args.lang), safe="")
+        payload = client.delete(f"/api/translations/{lang_q}")
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"已删除译文轨 {args.lang}")
+        return payload
+
+    raise CliError(f"未知的 translate 子命令：{action}")
+
+
+def cmd_alt(client: Client, args) -> dict:
+    action = str(getattr(args, "alt_action", "") or "").strip()
+    sensitive = client.is_sensitive()
+    if action == "status":
+        data = client.get("/api/alt-review")
+        payload = {"has": bool(data.get("has")), "count": len(data.get("cues") or []), "engine": data.get("engine"), "mode": "sensitive", "redacted": True} if sensitive else data
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"B 轨状态：{'有' if data.get('has') else '无'}（{len(data.get('cues') or [])} 条）")
+        return payload
+    if action == "import":
+        path = str(Path(args.path).expanduser().resolve())
+        data = client.post("/api/alt-review/import", {"path": path})
+        payload = {"ok": True, "count": data.get("count"), "mode": "sensitive", "redacted": True} if sensitive else data
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"已导入 B 轨：{path}")
+        return payload
+    if action == "promote":
+        body: dict = {
+            "mode": str(getattr(args, "mode", "auto") or "auto"),
+            "clear_alt": not bool(getattr(args, "keep_alt", False)),
+            "confirm_trim": bool(getattr(args, "confirm_trim", False)),
+        }
+        if getattr(args, "start", None) is not None:
+            body["start"] = float(args.start)
+        if getattr(args, "end", None) is not None:
+            body["end"] = float(args.end)
+        auto_checkpoint(client, "B 轨转正为主轨前")
+        data = client.post("/api/alt-review/replace-primary", body)
+        payload = {"ok": True, "count": data.get("count"), "mode": "sensitive", "redacted": True} if sensitive else data
+        if args.json:
+            _json_out(payload)
+        else:
+            print("已将 B 轨转正为主轨")
+        return payload
+    if action == "clear":
+        payload = client.delete("/api/alt-review")
+        if args.json:
+            _json_out(payload)
+        else:
+            print("已清空 B 轨")
+        return payload
+    raise CliError(f"未知的 alt 子命令：{action}")
+
+
+def cmd_bookmark(client: Client, args) -> dict:
+    action = str(getattr(args, "bookmark_action", "") or "").strip()
+    sensitive = client.is_sensitive()
+    if action == "get":
+        data = client.get("/api/bookmark")
+        bm = data.get("bookmark") or {}
+        if sensitive and isinstance(bm, dict) and "text" in bm:
+            bm = {**{k: v for k, v in bm.items() if k != "text"}, "char_count": _redact_text_meta(bm.get("text"))}
+        payload = {"bookmark": bm, **({"mode": "sensitive", "redacted": True} if sensitive else {})}
+    elif action == "set":
+        body: dict = {"label": str(getattr(args, "label", "") or "")}
+        if getattr(args, "time", None) is not None:
+            body["time"] = float(args.time)
+        if getattr(args, "cue_index", None) is not None:
+            body["cue_index"] = _require_1based_index(int(args.cue_index), "字幕条号") - 1
+        data = client.post("/api/bookmark", body)
+        payload = {"ok": True, "bookmark": data.get("bookmark"), **({"mode": "sensitive", "redacted": True} if sensitive else {})}
+    elif action == "clear":
+        payload = client.delete("/api/bookmark")
+    else:
+        raise CliError(f"未知的 bookmark 子命令：{action}")
+    if args.json:
+        _json_out(payload)
+    else:
+        print(f"书签 {action} 完成")
+    return payload
+
 

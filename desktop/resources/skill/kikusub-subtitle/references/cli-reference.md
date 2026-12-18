@@ -108,3 +108,21 @@
 - **`kikusub lexicon export --json`**：`path`, `format`, `count`, `bytes`, `mode`, `redacted`（**没有 `items`**：正文只在那份文件里）
 - **`kikusub export srt --json`**：`path`, `name`, `format`, `count`, `track`, `lang`, `clip`, **`timeline`**（`clip_relative` / `absolute`）, **`first_cue_tc`**, **`last_cue_tc`**, `start_tc`, `end_tc`, `range_tc`
 - **`kikusub handoff list --json`**：`items[]` 含 `id`、`status`、**`range_tc`**（如 `"09:48–09:52"` 或长片 `"02:21:48–02:22:00"`）、**`range_tc_precise`**（如 `"09:48.614–09:52.494"`）、**`between_cues.label`**（如 `"位于 #162 与 #163 之间"` 或 `"包含 #424（位于 #423 与 #425 之间）"`）、`reason`、`tried_attempts`
+
+## 7. 批量队列、风格记忆库、台本对齐、云端 AI 与系统命令（2026-12-18 补全）
+
+| 命令 | 常用子命令 / 参数 | 说明 / 敏感模式口径 |
+| :--- | :--- | :--- |
+| `kikusub batch` | `list \| probe \| enqueue [--steps ...] [--paused] \| pause \| resume \| retry \| retry-failed \| update \| config \| reorder \| remove \| clear --failed\|--finished \| wait` | 多片批量队列全控（`enqueue` 默认不传 `--steps` 走后端极简 `["transcribe"]`） |
+| `kikusub system` | `memory \| release [--no-llm] [--no-tts] \| warmup \| unload-llm [--managed-only] \| storage \| prune [--key K] \| engines \| params [--engine E]` | 统一内存监控、一键释放、存储盘点清理与引擎参数查询；另附 `kikusub report [--job-id ID]` |
+| `kikusub job` | `status [ID] \| wait [ID] \| cancel [ID] \| pause [ID] \| resume [ID]` | 新增导出编码暂停/恢复 |
+| `kikusub style` | `status \| profiles create\|update\|delete\|activate \| add --file F \| delete ID \| pin ID [--unpin] \| term-pref add\|delete \| candidates \| preview \| mine \| distill \| distill-local \| dedupe \| export --out F \| undo \| redo` | 翻译风格记忆库全控；敏感模式仅返回计数/分组名，禁用明文 `term-pref add` |
+| `kikusub prompts` | `list \| create --name N --category C --file F \| update ID \| select ID [--category C] \| delete ID \| reset ID` | 提示词模板库 CRUD 与切换 |
+| `kikusub glossary` | 在 `list/add/set` 基础上新增：`discover [--limit 40] [--repeat 2] \| scan [--threshold 0.72] \| apply [--indices ...] [--no-targets] \| extract \| extract-prompt [--out F] \| global list\|set\|promote\|match` | 专名词表 v2；敏感模式仅回计数或落文件 |
+| `kikusub script` | `parse (--file F \| --text S) [--out F] \| align (--file F \| --text S) [--preset standard\|dlsite] [--separate]` | 台本清洗与强制对齐；敏感模式禁用 `--text` |
+| `kikusub translate` | `list \| edit INDEX --lang L --text S \| import --lang L --file F \| replace --lang L (--find A --replace B [--apply] \| --file F) \| undo --lang L \| delete --lang L` | 译文轨单句编辑与整轨替换；敏感模式禁用明文 `--text`/`--find`/`--replace` |
+| `kikusub alt` | `status \| import PATH \| promote [--mode auto\|range\|all] [--keep-alt] \| clear` | B 轨导入与转正；敏感模式不回显正文 |
+| `kikusub cues-import / replace-all / uncertain / draft / bookmark` | `cues-import PATH`、`replace-all --find A --replace B [--apply]`、`uncertain list\|mark\|clear`、`draft status\|save\|restore`、`bookmark get\|set\|clear` | 核对台高频编辑原语；敏感模式禁用明文替换与正文回显 |
+| `kikusub ai` | `config \| test \| models \| arbitrate INDEX [--hint H] \| translate-cue INDEX --lang L \| run --kind polish\|translate` | 云端 AI 通道（自动脱敏 `api_key`，敏感模式禁明文 `--hint` 与正文回显） |
+| `kikusub export` | 新增：`options \| presets list\|save\|delete \| estimate \| audio-clip --from T1 --to T2 [--pad 0.5] [--plan-only] [--out F]` | 导出预设、体积预估与 WAV 音频切片 |
+| `kikusub lexicon` | 新增：`delete ID \| autofill TERM \| merge KEEP DROP... \| batch-tag --ids ... --tags ... \| review-queue \| review-grade ID GRADE \| undo \| redo` | 个人词库进阶管理；另有 `kikusub anki status \| push --deck D [--ids ... \| --all]` |

@@ -1134,7 +1134,105 @@ def cmd_lexicon(client: Client, args) -> dict:
         print(f"\n共命中 {payload['count']} 张（候选 {payload['total']} 张）")
         return payload
 
+    if action == "delete":
+        payload = client.delete(f"/api/lexicon/cards/{args.card_id}")
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"已删除词库卡片 {args.card_id}")
+        return payload
+
+    if action == "autofill":
+        if sensitive:
+            raise CliError("敏感隔离模式下禁止明文传入词条")
+        data = client.post("/api/lexicon/autofill", {"term": str(args.term)})
+        if args.json:
+            _json_out(data)
+        else:
+            print(f"词条自动补全：{data}")
+        return data
+
+    if action == "merge":
+        keep_id = str(args.keep_id)
+        results = []
+        for drop_id in list(args.drop_ids):
+            results.append(client.post("/api/lexicon/merge", {"keep_id": keep_id, "drop_id": str(drop_id)}))
+        payload = {"keep_id": keep_id, "merged": len(results), "results": results}
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"已合并 {len(results)} 张重复卡到 {keep_id}")
+        return payload
+
+    if action == "batch-tag":
+        tags = [t.strip() for t in str(args.tags or "").split(",") if t.strip()]
+        payload = client.post(
+            "/api/lexicon/batch-tag",
+            {"card_ids": list(args.ids), "tags": tags, "mode": str(getattr(args, "mode", "add") or "add")},
+        )
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"已批量打标 {len(args.ids)} 张卡片")
+        return payload
+
+    if action == "review-queue":
+        data = client.post("/api/lexicon/review/queue", {"limit": int(getattr(args, "limit", 20))})
+        if sensitive:
+            payload = {"count": len(data.get("cards") or data.get("items") or []), "mode": "sensitive", "redacted": True}
+        else:
+            payload = data
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"词库复习队列：{len(data.get('cards') or data.get('items') or [])} 张")
+        return payload
+
+    if action == "review-grade":
+        payload = client.post("/api/lexicon/review/grade", {"card_id": str(args.card_id), "grade": str(args.grade)})
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"已记录复习评分 {args.card_id} → {args.grade}")
+        return payload
+
+    if action in ("undo", "redo"):
+        payload = client.post(f"/api/lexicon/{action}", {})
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"词库已{'撤回' if action == 'undo' else '重做'}")
+        return payload
+
     raise CliError(f"未知的 lexicon 子命令：{action}")
+
+
+def cmd_anki(client: Client, args) -> dict:
+    action = str(getattr(args, "anki_action", "") or "").strip()
+    if action == "status":
+        payload = client.get("/api/anki/status")
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"AnkiConnect：{'已连接' if payload.get('connected') else '未连接'}（{payload.get('url') or '—'}）")
+        return payload
+    if action == "push":
+        body: dict = {
+            "deck_name": str(args.deck),
+            "model_name": str(getattr(args, "model", "Basic") or "Basic"),
+            "allow_duplicate": bool(getattr(args, "allow_duplicate", False)),
+            "all_cards": bool(getattr(args, "all", False)),
+            "card_ids": list(getattr(args, "ids", None) or []),
+        }
+        if getattr(args, "url", ""):
+            body["url"] = str(args.url)
+        payload = client.post("/api/anki/push", body)
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"Anki 推送完成：新增 {payload.get('added', 0)} / 跳过 {payload.get('skipped', 0)} / 失败 {len(payload.get('failed') or [])}")
+        return payload
+    raise CliError(f"未知的 anki 子命令：{action}")
 
 
 def cmd_relay(client: Client, args) -> dict:
@@ -1344,6 +1442,103 @@ def cmd_glossary(client: Client, args) -> dict:
             return payload
         tag = " · [敏感脱敏]" if sensitive else ""
         print(f"已更新专名词表  共 {payload.get('count', len(entries))} 条{tag}")
+        return payload
+
+    if action == "discover":
+        data = client.post(
+            "/api/glossary/discover",
+            {"limit": int(getattr(args, "limit", 40)), "repeat": int(getattr(args, "repeat", 2))},
+        )
+        payload = {"count": len(data.get("candidates") or data.get("items") or []), "mode": "sensitive", "redacted": True} if sensitive else data
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"冷启动发现候选：{len(data.get('candidates') or data.get('items') or [])} 项" + (" · [敏感脱敏]" if sensitive else ""))
+        return payload
+
+    if action == "scan":
+        data = client.post(
+            "/api/glossary/scan",
+            {
+                "threshold": float(getattr(args, "threshold", 0.72)),
+                "entity_ids": list(getattr(args, "entity_ids", None) or []),
+            },
+        )
+        payload = {"hit_count": len(data.get("hits") or data.get("items") or []), "mode": "sensitive", "redacted": True} if sensitive else data
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"全片巡检命中：{len(data.get('hits') or data.get('items') or [])} 处" + (" · [敏感脱敏]" if sensitive else ""))
+        return payload
+
+    if action == "apply":
+        auto_checkpoint(client, str(getattr(args, "label", "") or "应用专名词表前"))
+        data = client.post(
+            "/api/glossary/apply",
+            {
+                "entity_ids": list(getattr(args, "entity_ids", None) or []),
+                "cue_indices": list(getattr(args, "indices", None) or []),
+                "replace_targets": not bool(getattr(args, "no_targets", False)),
+                "label": str(getattr(args, "label", "") or ""),
+            },
+        )
+        payload = {"ok": True, "changed": data.get("changed", 0), "mode": "sensitive", "redacted": True} if sensitive else data
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"专名词表批量替换完成（变更 {data.get('changed', 0)} 处）")
+        return payload
+
+    if action == "extract":
+        data = client.post("/api/glossary/extract", {})
+        payload = {"count": len(data.get("entities") or data.get("entries") or []), "mode": "sensitive", "redacted": True} if sensitive else data
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"AI 术语提取完成：{len(data.get('entities') or data.get('entries') or [])} 项")
+        return payload
+
+    if action == "extract-prompt":
+        data = client.post("/api/glossary/extract-prompt", {})
+        out_arg = str(getattr(args, "out", "") or "").strip()
+        out_file = ""
+        if out_arg:
+            p = Path(out_arg).expanduser().resolve()
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(str(data.get("prompt") or ""), encoding="utf-8")
+            out_file = str(p)
+        payload = {"ok": True, "out_file": out_file, "mode": "sensitive", "redacted": True} if sensitive else {**data, **({"out_file": out_file} if out_file else {})}
+        if args.json:
+            _json_out(payload)
+        else:
+            print("已生成术语提取提示词" + (f" → {out_file}" if out_file else ""))
+        return payload
+
+    if action == "global":
+        g_act = str(getattr(args, "glossary_global_action", "") or "").strip()
+        if g_act == "list":
+            data = client.get("/api/glossary/global")
+            payload = {"count": len(data.get("entities") or data.get("entries") or []), "mode": "sensitive", "redacted": True} if sensitive else data
+        elif g_act == "set":
+            src_path = Path(args.file).expanduser()
+            if not src_path.exists():
+                raise CliError(f"全局词表 JSON 文件不存在：{src_path}")
+            raw = json.loads(src_path.read_text(encoding="utf-8-sig"))
+            entities = raw.get("entities") if isinstance(raw, dict) else raw
+            data = client.post("/api/glossary/global", {"entities": entities or []})
+            payload = {"count": len(data.get("entities") or []), "mode": "sensitive", "redacted": True} if sensitive else data
+        elif g_act == "promote":
+            data = client.post("/api/glossary/global/promote", {})
+            payload = {"count": len(data.get("entities") or []), "mode": "sensitive", "redacted": True} if sensitive else data
+        elif g_act == "match":
+            data = client.post("/api/glossary/global/match", {})
+            payload = {"matched": len(data.get("matched") or data.get("entities") or []), "mode": "sensitive", "redacted": True} if sensitive else data
+        else:
+            raise CliError(f"未知的 glossary global 子命令：{g_act}")
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"全局词表 {g_act} 完成")
         return payload
 
     raise CliError(f"未知的 glossary 子命令：{action}")

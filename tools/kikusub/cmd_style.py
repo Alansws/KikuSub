@@ -1,0 +1,385 @@
+"""`kikusub style` — 翻译风格记忆库 CLI（纯 stdlib，严格遵守敏感模式隔离）。"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import urllib.parse
+from pathlib import Path
+
+try:
+    from tools.kikusub.cli_common import CliError, Client, _json_out
+except ImportError:  # pragma: no cover
+    from cli_common import CliError, Client, _json_out  # type: ignore[no-redef]
+
+
+def _redact_style_store(data: dict) -> dict:
+    profiles = [
+        {"id": p.get("id"), "name": p.get("name"), "max_inject": p.get("max_inject")}
+        for p in (data.get("profiles") or [])
+        if isinstance(p, dict)
+    ]
+    return {
+        "active_profile": data.get("active_profile"),
+        "profiles": profiles,
+        "stats": data.get("stats") or {},
+        "example_count": len(data.get("examples") or []),
+        "term_pref_count": len(data.get("term_prefs") or []),
+        "history": data.get("history") or {},
+        "mode": "sensitive",
+        "redacted": True,
+    }
+
+
+def cmd_style(client: Client, args) -> dict:
+    action = str(getattr(args, "style_action", "") or "").strip()
+    sensitive = client.is_sensitive()
+
+    if action == "status":
+        data = client.get("/api/style-memory")
+        profile_filter = str(getattr(args, "profile", "") or "").strip()
+        if sensitive or data.get("sensitive"):
+            payload = _redact_style_store(data)
+        else:
+            payload = data
+            if profile_filter:
+                payload = {
+                    **data,
+                    "examples": [e for e in (data.get("examples") or []) if e.get("profile") == profile_filter],
+                }
+        if args.json:
+            _json_out(payload)
+            return payload
+        stats = payload.get("stats") or {}
+        print(
+            f"风格记忆库  激活分组 {payload.get('active_profile') or '—'}  ·  "
+            f"样本 {stats.get('total', payload.get('example_count', len(payload.get('examples') or [])))} 条"
+            + ("  ·  [敏感脱敏]" if payload.get("redacted") else "")
+        )
+        return payload
+
+    if action == "profiles":
+        sub_act = str(getattr(args, "profiles_action", "") or "").strip()
+        if sub_act in ("create", "update"):
+            body: dict = {
+                "name": str(args.name or "").strip(),
+                "description": str(getattr(args, "description", "") or ""),
+                "max_inject": int(getattr(args, "max_inject", 8)),
+                "activate": bool(getattr(args, "activate", False)),
+            }
+            if getattr(args, "id", None):
+                body["id"] = str(args.id)
+            payload = client.post("/api/style-memory/profiles", body)
+        elif sub_act == "delete":
+            payload = client.delete(f"/api/style-memory/profiles/{args.profile_id}")
+        elif sub_act == "activate":
+            target = "" if args.profile_id == "off" else str(args.profile_id)
+            payload = client.put("/api/style-memory/active-profile", {"profile": target})
+        else:
+            raise CliError(f"未知的 style profiles 子命令：{sub_act}")
+        out = _redact_style_store(payload) if sensitive else payload
+        if args.json:
+            _json_out(out)
+        else:
+            print(f"风格分组操作完成  激活={out.get('active_profile') or '关闭'}")
+        return out
+
+    if action == "add":
+        src_path = Path(args.file).expanduser()
+        if not src_path.exists():
+            raise CliError(f"样本 JSON 文件不存在：{src_path}")
+        try:
+            raw = json.loads(src_path.read_text("utf-8-sig"))
+        except ValueError as exc:
+            raise CliError(f"不是合法的 JSON：{src_path}（{exc}）") from exc
+        card = raw.get("card") if isinstance(raw, dict) and isinstance(raw.get("card"), dict) else raw
+        if not isinstance(card, dict):
+            raise CliError("样本 JSON 必须是对象")
+        payload = client.post("/api/style-memory/examples", {"card": card})
+        out = {"ok": True, "redacted": True, "mode": "sensitive"} if sensitive else payload
+        if args.json:
+            _json_out(out)
+        else:
+            print("已添加风格样本" + (" · [敏感脱敏]" if sensitive else ""))
+        return out
+
+    if action == "delete":
+        payload = client.delete(f"/api/style-memory/examples/{args.example_id}")
+        out = _redact_style_store(payload) if sensitive else payload
+        if args.json:
+            _json_out(out)
+        else:
+            print(f"已删除样本 {args.example_id}")
+        return out
+
+    if action == "pin":
+        payload = client.post(
+            f"/api/style-memory/examples/{args.example_id}/pin",
+            {"pinned": not bool(getattr(args, "unpin", False))},
+        )
+        out = _redact_style_store(payload) if sensitive else payload
+        if args.json:
+            _json_out(out)
+        else:
+            print(f"已{'取消' if getattr(args, 'unpin', False) else ''}置顶样本 {args.example_id}")
+        return out
+
+    if action == "term-pref":
+        tp_act = str(getattr(args, "term_pref_action", "") or "").strip()
+        if tp_act == "add":
+            if sensitive:
+                raise CliError("敏感隔离模式下禁止通过命令行明文传入术语偏好")
+            body = {
+                "id": str(getattr(args, "id", "") or ""),
+                "profile": str(getattr(args, "profile", "default") or "default"),
+                "jp": str(args.jp),
+                "prefer": str(args.prefer),
+                "avoid": [a.strip() for a in (getattr(args, "avoid", None) or []) if a.strip()],
+            }
+            payload = client.post("/api/style-memory/term-prefs", body)
+        elif tp_act == "delete":
+            payload = client.delete(f"/api/style-memory/term-prefs/{args.pref_id}")
+        else:
+            raise CliError(f"未知的 style term-pref 子命令：{tp_act}")
+        out = _redact_style_store(payload) if sensitive else payload
+        if args.json:
+            _json_out(out)
+        else:
+            print("术语偏好已更新")
+        return out
+
+    if action == "candidates":
+        params = {}
+        if getattr(args, "lang", ""):
+            params["lang"] = args.lang
+        if getattr(args, "max_items", None) is not None:
+            params["max_items"] = str(args.max_items)
+        if getattr(args, "profile", ""):
+            params["profile"] = args.profile
+        qs = ("?" + urllib.parse.urlencode(params)) if params else ""
+        data = client.get(f"/api/style-memory/candidates{qs}")
+        if sensitive:
+            payload = {
+                "count": len(data.get("candidates") or data.get("items") or []),
+                "lang": data.get("lang"),
+                "metrics": data.get("metrics"),
+                "mode": "sensitive",
+                "redacted": True,
+            }
+        else:
+            payload = data
+        if args.json:
+            _json_out(payload)
+        else:
+            cnt = len(data.get("candidates") or data.get("items") or [])
+            print(f"风格差异候选：{cnt} 条" + (" · [敏感脱敏]" if sensitive else ""))
+        return payload
+
+    if action == "preview":
+        body: dict = {"profile": str(getattr(args, "profile", "") or "")}
+        if getattr(args, "start", None) is not None:
+            body["from_index"] = int(args.start)
+        if getattr(args, "end", None) is not None:
+            body["to_index"] = int(args.end)
+        data = client.post("/api/style-memory/preview-match", body)
+        if sensitive:
+            payload = {
+                "count": len(data.get("matched") or data.get("examples") or []),
+                "profile": body["profile"],
+                "mode": "sensitive",
+                "redacted": True,
+            }
+        else:
+            payload = data
+        if args.json:
+            _json_out(payload)
+        else:
+            cnt = len(data.get("matched") or data.get("examples") or [])
+            print(f"预览召回样例：{cnt} 条" + (" · [敏感脱敏]" if sensitive else ""))
+        return payload
+
+    if action == "mine":
+        data = client.post("/api/style-memory/mine", {"profile": str(getattr(args, "profile", "") or "")})
+        if sensitive:
+            payload = {"count": len(data.get("candidates") or data.get("items") or []), "mode": "sensitive", "redacted": True}
+        else:
+            payload = data
+        if args.json:
+            _json_out(payload)
+        else:
+            print("已完成风格三元组挖掘" + (" · [敏感脱敏]" if sensitive else ""))
+        return payload
+
+    if action == "distill":
+        body = {
+            "profile": str(getattr(args, "profile", "") or ""),
+            "template_id": str(getattr(args, "template_id", "") or ""),
+        }
+        data = client.post("/api/style-memory/distill-prompt", body)
+        out_arg = str(getattr(args, "out", "") or "").strip()
+        out_file = ""
+        if out_arg:
+            p = Path(out_arg).expanduser().resolve()
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(str(data.get("prompt") or data.get("text") or ""), encoding="utf-8")
+            out_file = str(p)
+        if sensitive:
+            payload = {"ok": True, "out_file": out_file, "mode": "sensitive", "redacted": True}
+        else:
+            payload = {**data, **({"out_file": out_file} if out_file else {})}
+        if args.json:
+            _json_out(payload)
+        else:
+            print("已生成风格蒸馏提示词" + (f" → {out_file}" if out_file else ""))
+        return payload
+
+    if action == "distill-local":
+        data = client.post(
+            "/api/style-memory/distill-local",
+            {
+                "profile": str(getattr(args, "profile", "") or ""),
+                "max_items": int(getattr(args, "max_items", 60)),
+            },
+        )
+        payload = {"ok": True, "mode": "sensitive", "redacted": True} if sensitive else data
+        if args.json:
+            _json_out(payload)
+        else:
+            print("本机风格蒸馏完成" + (" · [敏感脱敏]" if sensitive else ""))
+        return payload
+
+    if action == "dedupe":
+        data = client.post(
+            "/api/style-memory/dedupe",
+            {
+                "profile": str(getattr(args, "profile", "") or ""),
+                "remove_ids": list(getattr(args, "remove_ids", None) or []),
+            },
+        )
+        if sensitive:
+            payload = {
+                "cluster_count": len(data.get("clusters") or []),
+                "removed": data.get("removed", 0),
+                "mode": "sensitive",
+                "redacted": True,
+            }
+        else:
+            payload = data
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"风格去重体检：发现 {len(data.get('clusters') or [])} 组相似样本")
+        return payload
+
+    if action == "export":
+        out_path = str(Path(args.out).expanduser().resolve())
+        qs = urllib.parse.urlencode({"format": str(getattr(args, "format", "json")), "out": out_path})
+        payload = client.get(f"/api/style-memory/export?{qs}")
+        if args.json:
+            _json_out(payload)
+        else:
+            print(f"已导出风格记忆库 → {payload.get('path') or out_path}")
+        return payload
+
+    if action in ("undo", "redo"):
+        payload = client.post(f"/api/style-memory/{action}", {})
+        out = _redact_style_store(payload) if sensitive else payload
+        if args.json:
+            _json_out(out)
+        else:
+            print(f"风格记忆库已{'撤回' if action == 'undo' else '重做'}")
+        return out
+
+    raise CliError(f"未知的 style 子命令：{action}")
+
+
+def register_style_parser(sub, child: argparse.ArgumentParser, cmds: dict) -> None:
+    sp = sub.add_parser("style", parents=[child], help="管理翻译风格记忆库与分组")
+    ssub = sp.add_subparsers(dest="style_action", required=True)
+
+    st_p = ssub.add_parser("status", parents=[child], help="查看风格记忆库状态与分组")
+    st_p.add_argument("--profile", default="", help="按分组 ID 筛选")
+    st_p.set_defaults(func=cmds["cmd_style"])
+
+    prof_p = ssub.add_parser("profiles", parents=[child], help="管理风格分组")
+    psub = prof_p.add_subparsers(dest="profiles_action", required=True)
+    for act in ("create", "update"):
+        pp = psub.add_parser(act, parents=[child], help=f"{'新建' if act == 'create' else '更新'}风格分组")
+        pp.add_argument("--name", required=True, help="分组名称")
+        pp.add_argument("--id", default="", help="可选：分组 ID")
+        pp.add_argument("--description", default="", help="分组说明")
+        pp.add_argument("--max-inject", type=int, default=8, help="最多注入样例数")
+        pp.add_argument("--activate", action="store_true", help="创建/更新后立即激活")
+        pp.set_defaults(func=cmds["cmd_style"])
+    p_del = psub.add_parser("delete", parents=[child], help="删除风格分组")
+    p_del.add_argument("profile_id", help="分组 ID")
+    p_del.set_defaults(func=cmds["cmd_style"])
+    p_act = psub.add_parser("activate", parents=[child], help="切换激活分组（传 off 关闭）")
+    p_act.add_argument("profile_id", help="分组 ID 或 off")
+    p_act.set_defaults(func=cmds["cmd_style"])
+
+    s_add = ssub.add_parser("add", parents=[child], help="从 JSON 文件添加风格样例")
+    s_add.add_argument("--file", required=True, help="样本 JSON 文件路径")
+    s_add.set_defaults(func=cmds["cmd_style"])
+
+    s_del = ssub.add_parser("delete", parents=[child], help="删除风格样例")
+    s_del.add_argument("example_id", help="样本 ID")
+    s_del.set_defaults(func=cmds["cmd_style"])
+
+    s_pin = ssub.add_parser("pin", parents=[child], help="置顶或取消置顶风格样例")
+    s_pin.add_argument("example_id", help="样本 ID")
+    s_pin.add_argument("--unpin", action="store_true", help="取消置顶")
+    s_pin.set_defaults(func=cmds["cmd_style"])
+
+    tp_p = ssub.add_parser("term-pref", parents=[child], help="管理术语风格偏好")
+    tpsub = tp_p.add_subparsers(dest="term_pref_action", required=True)
+    tp_add = tpsub.add_parser("add", parents=[child], help="新增或更新术语偏好")
+    tp_add.add_argument("--jp", required=True, help="日语原词")
+    tp_add.add_argument("--prefer", required=True, help="首选译法")
+    tp_add.add_argument("--avoid", action="append", default=[], help="避用译法（可重复）")
+    tp_add.add_argument("--profile", default="default", help="所属分组 ID")
+    tp_add.add_argument("--id", default="", help="可选：偏好 ID")
+    tp_add.set_defaults(func=cmds["cmd_style"])
+    tp_del = tpsub.add_parser("delete", parents=[child], help="删除术语偏好")
+    tp_del.add_argument("pref_id", help="偏好 ID")
+    tp_del.set_defaults(func=cmds["cmd_style"])
+
+    s_cand = ssub.add_parser("candidates", parents=[child], help="查看当前影片风格差异候选")
+    s_cand.add_argument("--lang", default="", help="目标语言")
+    s_cand.add_argument("--max-items", type=int, default=60, help="最多返回条数")
+    s_cand.add_argument("--profile", default="", help="目标分组")
+    s_cand.set_defaults(func=cmds["cmd_style"])
+
+    s_prev = ssub.add_parser("preview", parents=[child], help="预览当前语境召回的风格样例")
+    s_prev.add_argument("--profile", default="", help="指定分组")
+    s_prev.add_argument("--from", dest="start", type=int, default=None, help="起始句号")
+    s_prev.add_argument("--to", dest="end", type=int, default=None, help="结束句号")
+    s_prev.set_defaults(func=cmds["cmd_style"])
+
+    s_mine = ssub.add_parser("mine", parents=[child], help="从当前译文收割风格三元组")
+    s_mine.add_argument("--profile", default="", help="目标分组")
+    s_mine.set_defaults(func=cmds["cmd_style"])
+
+    s_dist = ssub.add_parser("distill", parents=[child], help="生成外带蒸馏提示词")
+    s_dist.add_argument("--profile", default="", help="目标分组")
+    s_dist.add_argument("--template-id", default="", help="基准翻译模板 ID")
+    s_dist.add_argument("--out", default="", help="输出提示词文件")
+    s_dist.set_defaults(func=cmds["cmd_style"])
+
+    s_dl = ssub.add_parser("distill-local", parents=[child], help="使用本地模型执行风格蒸馏")
+    s_dl.add_argument("--profile", default="", help="目标分组")
+    s_dl.add_argument("--max-items", type=int, default=60, help="最多打包样本数")
+    s_dl.set_defaults(func=cmds["cmd_style"])
+
+    s_dd = ssub.add_parser("dedupe", parents=[child], help="风格样例去重体检或删除")
+    s_dd.add_argument("--profile", default="", help="目标分组")
+    s_dd.add_argument("--remove-ids", nargs="*", default=[], help="要删除的重复样本 ID")
+    s_dd.set_defaults(func=cmds["cmd_style"])
+
+    s_exp = ssub.add_parser("export", parents=[child], help="导出风格记忆库到文件")
+    s_exp.add_argument("--out", required=True, help="输出文件路径")
+    s_exp.add_argument("--format", choices=["json", "tsv", "md"], default="json", help="导出格式")
+    s_exp.set_defaults(func=cmds["cmd_style"])
+
+    ssub.add_parser("undo", parents=[child], help="撤回上一步风格记忆库修改").set_defaults(func=cmds["cmd_style"])
+    ssub.add_parser("redo", parents=[child], help="重做风格记忆库修改").set_defaults(func=cmds["cmd_style"])

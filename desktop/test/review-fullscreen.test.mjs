@@ -62,4 +62,71 @@ describe('核对台全屏播放器结构与接线守卫', () => {
     const reviewSrc = read('renderer/src/views/ReviewView.svelte');
     assert.doesNotMatch(reviewSrc, /stageFullscreen|ReviewFullscreenHud|onfullscreen/i);
   });
+
+  it('stageFullscreen.cjs 按正确顺序切换 Simple Fullscreen 并在原生全屏态让路', async () => {
+    const { createRequire } = await import('node:module');
+    const require = createRequire(import.meta.url);
+    const { applyStageFullscreen } = require('../main/stageFullscreen.cjs');
+
+    const calls = [];
+    const mockWin = {
+      isDestroyed: () => false,
+      isFullScreen: () => false,
+      isSimpleFullScreen: () => calls.filter((c) => c[0] === 'simple').at(-1)?.[1] ?? false,
+      setWindowButtonVisibility: (v) => calls.push(['buttons', v]),
+      setVibrancy: (v) => calls.push(['vibrancy', v]),
+      setBackgroundColor: (v) => calls.push(['bg', v]),
+      setSimpleFullScreen: (v) => calls.push(['simple', v]),
+    };
+    const state = { enteredSimpleFullscreen: false };
+
+    const enterRes = applyStageFullscreen(mockWin, true, state);
+    assert.deepEqual(enterRes, { ok: true, active: true, simple: true });
+    assert.deepEqual(calls, [
+      ['buttons', false],
+      ['vibrancy', null],
+      ['bg', '#000000'],
+      ['simple', true],
+    ]);
+
+    calls.length = 0;
+    const exitRes = applyStageFullscreen(mockWin, false, state);
+    assert.deepEqual(exitRes, { ok: true, active: false, simple: false });
+    assert.deepEqual(calls, [
+      ['simple', false],
+      ['bg', '#00000000'],
+      ['vibrancy', 'sidebar'],
+      ['buttons', true],
+    ]);
+
+    calls.length = 0;
+    const nativeWin = { ...mockWin, isFullScreen: () => true };
+    const nativeRes = applyStageFullscreen(nativeWin, true, state);
+    assert.deepEqual(nativeRes, { ok: true, active: true, simple: false });
+    assert.deepEqual(calls, []);
+  });
+
+  it('windowState.cjs 在 isSimpleFullScreen() 为真时不落盘 bounds', async () => {
+    const { createRequire } = await import('node:module');
+    const os = await import('node:os');
+    const require = createRequire(import.meta.url);
+    const { attachWindowState } = require('../main/windowState.cjs');
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kikusub-ws-'));
+    const handlers = {};
+    const mockWin = {
+      isDestroyed: () => false,
+      isMinimized: () => false,
+      isFullScreen: () => false,
+      isSimpleFullScreen: () => true,
+      getNormalBounds: () => ({ x: 0, y: 0, width: 1280, height: 800 }),
+      on: (evt, fn) => {
+        handlers[evt] = fn;
+      },
+    };
+    attachWindowState(mockWin, tmpDir);
+    handlers.close();
+    assert.equal(fs.existsSync(path.join(tmpDir, 'window-state.json')), false);
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
 });

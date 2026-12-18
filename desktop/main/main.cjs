@@ -45,6 +45,7 @@ const { createPrefs } = require('./prefs.cjs');
 const { attachRendererConsoleThrottle } = require('./logThrottle.cjs');
 const { filtersForPurpose, importFilters } = require('./mediaFilters.cjs');
 const { registerContextMenuIpc } = require('./contextMenu.cjs');
+const { registerStageFullscreenIpc } = require('./stageFullscreen.cjs');
 
 const DESKTOP_ROOT = path.resolve(__dirname, '..');
 const REPO_ROOT = path.resolve(DESKTOP_ROOT, '..');
@@ -1338,7 +1339,6 @@ ipcMain.handle('dev:seed', () => {
   console.log('[seed] 渲染进程来取种子:', devSeed ? 'ok' : 'null');
   return devSeed;
 });
-
 ipcMain.handle('clipboard:write', (_e, text) => {
   try {
     clipboard.writeText(String(text ?? ''));
@@ -1347,11 +1347,10 @@ ipcMain.handle('clipboard:write', (_e, text) => {
     return false;
   }
 });
-
 ipcMain.handle('ui:capture-page', async () => { if (!win || win.isDestroyed()) return { ok: false, error: '主窗口不可用' }; try { const img = await win.webContents.capturePage(); return { ok: true, pngBase64: img.toPNG().toString('base64'), size: img.getSize() }; } catch (err) { return { ok: false, error: String((err && err.message) || err) }; } });
-
 ipcMain.handle('logs:clear-main', () => clearMainLogs());
 registerContextMenuIpc({ ipcMain, Menu, BrowserWindow, isHeadless: () => !WINDOW_MODE.visible });
+registerStageFullscreenIpc({ ipcMain, getWindow: () => win });
 
 ipcMain.handle('shell:reveal', (_e, target) => {
   if (typeof target === 'string' && target) shell.showItemInFolder(target);

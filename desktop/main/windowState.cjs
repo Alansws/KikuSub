@@ -70,7 +70,7 @@ function attachWindowState(win, userDataDir) {
   let timer = null;
   const persist = () => {
     if (!win || win.isDestroyed()) return;
-    if (win.isMinimized() || win.isFullScreen()) return;
+    if (win.isMinimized() || win.isFullScreen() || (typeof win.isSimpleFullScreen === 'function' && win.isSimpleFullScreen())) return;
     const bounds = typeof win.getNormalBounds === 'function' ? win.getNormalBounds() : win.getBounds();
     saveWindowBounds(userDataDir, bounds);
   };

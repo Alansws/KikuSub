@@ -1,0 +1,82 @@
+"""Phase 5 CLI 测试：云端 AI (`ai`)、导出扩展/音频切片 (`export`)、词库进阶 (`lexicon`) 与 Anki (`anki`)。"""
+
+from __future__ import annotations
+
+import json
+
+from tools.kikusub import kikusub
+from tests.cli_test_helpers import _Handler, _runtime
+
+
+def test_ai_config_redacts_key_and_arbitrate_translate_cue(server, tmp_path, capsys):
+    seen_arb = []
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
+        ("GET", "/api/session"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("GET", "/api/ai/config"): lambda h, b: (200, {"provider": "openai", "model": "gpt-4o", "api_key": "sk-secret-123"}),
+        ("GET", "/api/cues"): lambda h, b: (
+            200,
+            {"cues": [{"text": "前句"}, {"text": "A文本"}, {"text": "后句"}]},
+        ),
+        ("GET", "/api/alt-review"): lambda h, b: (200, {"has": True, "rows": [{"a_indices": [1], "b_text": "B文本"}]}),
+        ("POST", "/api/ai/arbitrate"): lambda h, b: (seen_arb.append(b), (200, {"recommendation": "A文本"}))[1],
+        ("POST", "/api/ai/translate-cue"): lambda h, b: (200, {"text": "翻译结果", "index": b["index"]}),
+    }
+    rt = _runtime(tmp_path, server)
+    assert kikusub.main(["ai", "config", "--json", "--runtime", str(rt)]) == 0
+    raw = capsys.readouterr().out
+    assert "sk-secret-123" not in raw
+    assert json.loads(raw)["api_key"] == "***"
+
+    assert kikusub.main(["ai", "arbitrate", "2", "--hint", "听清了", "--json", "--runtime", str(rt)]) == 0
+    assert json.loads(capsys.readouterr().out)["recommendation"] == "A文本"
+    assert seen_arb[0]["text_a"] == "A文本"
+    assert seen_arb[0]["text_b"] == "B文本"
+    assert seen_arb[0]["before"] == ["前句"]
+    assert seen_arb[0]["after"] == ["后句"]
+
+    assert kikusub.main(["ai", "translate-cue", "2", "--lang", "zh-Hans", "--json", "--runtime", str(rt)]) == 0
+    assert json.loads(capsys.readouterr().out)["index"] == 1
+
+
+def test_export_presets_and_audio_clip(server, tmp_path, capsys):
+    seen_clip = []
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
+        ("GET", "/api/export/options"): lambda h, b: (200, {"codecs": ["h264", "hevc"]}),
+        ("GET", "/api/export/presets"): lambda h, b: (200, {"presets": [{"id": "p1", "name": "B站"}]}),
+        ("POST", "/api/audio-clip"): lambda h, b: (seen_clip.append(b), (200, {"path": b.get("path", "")}))[1],
+    }
+    rt = _runtime(tmp_path, server)
+    assert kikusub.main(["export", "options", "--json", "--runtime", str(rt)]) == 0
+    assert "h264" in json.loads(capsys.readouterr().out)["codecs"]
+
+    assert kikusub.main(["export", "presets", "list", "--json", "--runtime", str(rt)]) == 0
+    assert json.loads(capsys.readouterr().out)["presets"][0]["id"] == "p1"
+
+    out_wav = tmp_path / "clip.wav"
+    assert kikusub.main(["export", "audio-clip", "--from", "1.0", "--to", "3.5", "--pad", "0.5", "--out", str(out_wav), "--json", "--runtime", str(rt)]) == 0
+    capsys.readouterr()
+    assert seen_clip[0]["path"] == str(out_wav.resolve())
+    assert "format" not in seen_clip[0]
+
+
+def test_lexicon_merge_and_anki_push(server, tmp_path, capsys):
+    merges = []
+    _Handler.routes = {
+        ("GET", "/api/health"): lambda h, b: (200, {"ok": True, "version": "9.9.9"}),
+        ("GET", "/api/session"): lambda h, b: (200, {"mode": "standard", "sensitive": False}),
+        ("POST", "/api/lexicon/merge"): lambda h, b: (merges.append(b), (200, {"ok": True}))[1],
+        ("GET", "/api/anki/status"): lambda h, b: (200, {"connected": True, "url": "http://127.0.0.1:8765"}),
+        ("POST", "/api/anki/push"): lambda h, b: (200, {"ok": True, "added": 2, "skipped": 0, "failed": []}),
+    }
+    rt = _runtime(tmp_path, server)
+    assert kikusub.main(["lexicon", "merge", "c1", "c2", "c3", "--json", "--runtime", str(rt)]) == 0
+    assert json.loads(capsys.readouterr().out)["merged"] == 2
+    assert merges == [{"keep_id": "c1", "drop_id": "c2"}, {"keep_id": "c1", "drop_id": "c3"}]
+
+    assert kikusub.main(["anki", "status", "--json", "--runtime", str(rt)]) == 0
+    assert json.loads(capsys.readouterr().out)["connected"] is True
+
+    assert kikusub.main(["anki", "push", "--deck", "Japanese", "--all", "--json", "--runtime", str(rt)]) == 0
+    assert json.loads(capsys.readouterr().out)["added"] == 2

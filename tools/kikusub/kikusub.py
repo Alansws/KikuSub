@@ -22,22 +22,12 @@ import sys
 
 try:
     from tools.kikusub import cli_common as _cli_common
-    from tools.kikusub import cmd_ai as _cmd_ai_mod
-    from tools.kikusub import cmd_cues as _cmd_cues_mod
-    from tools.kikusub import cmd_diag as _cmd_diag_mod
-    from tools.kikusub import cmd_export as _cmd_export_mod
     from tools.kikusub import cmd_parser as _cmd_parser_mod
-    from tools.kikusub import cmd_rescue as _cmd_rescue_mod
-    from tools.kikusub import cmd_ui as _cmd_ui_mod
+    from tools.kikusub import cmd_registry as _cmd_registry
 except ImportError:  # pragma: no cover - 直接运行脚本或 PyInstaller 冻结态回退同级导入
     import cli_common as _cli_common  # type: ignore[no-redef]
-    import cmd_ai as _cmd_ai_mod  # type: ignore[no-redef]
-    import cmd_cues as _cmd_cues_mod  # type: ignore[no-redef]
-    import cmd_diag as _cmd_diag_mod  # type: ignore[no-redef]
-    import cmd_export as _cmd_export_mod  # type: ignore[no-redef]
     import cmd_parser as _cmd_parser_mod  # type: ignore[no-redef]
-    import cmd_rescue as _cmd_rescue_mod  # type: ignore[no-redef]
-    import cmd_ui as _cmd_ui_mod  # type: ignore[no-redef]
+    import cmd_registry as _cmd_registry  # type: ignore[no-redef]
 
 # 保持对测试及外部调用方原有的模块符号兼容（再导出 cli_common 公共符号）。
 DEFAULT_TIMEOUT = _cli_common.DEFAULT_TIMEOUT
@@ -56,7 +46,8 @@ table = _cli_common.table
 _parse_indices_spec = _cli_common._parse_indices_spec
 _parse_param_overrides = _cli_common._parse_param_overrides
 
-_CMD_MODULES = (_cmd_cues_mod, _cmd_ai_mod, _cmd_export_mod, _cmd_diag_mod, _cmd_ui_mod)
+_CMD_MODULES = _cmd_registry.CMD_MODULES
+_cmd_rescue_mod = _cmd_registry._cmd_rescue_mod
 
 
 def cmd_listen(client: Client, args) -> dict:
@@ -118,10 +109,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         client = connect(args.runtime)
         cmd_name = str(getattr(args, "command", "") or "")
-        for sub_attr in (
-            "job_action", "scope_action", "local_llm_action", "handoff_action",
-            "relay_action", "chapters_action", "glossary_action", "export_action", "ui_action",
-        ):
+        for sub_attr in _cmd_registry.SUB_ATTRS:
             sub_val = getattr(args, sub_attr, None)
             if sub_val:
                 cmd_name = f"{cmd_name}.{sub_val}" if cmd_name else str(sub_val)

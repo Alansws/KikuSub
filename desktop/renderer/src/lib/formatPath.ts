@@ -63,3 +63,44 @@ export function homeShortened(path: string): string {
   if (!raw) return '—';
   return raw.replace(/\\/g, '/').replace(/(?<=.)\/+$/, '').replace(HOME_RE, '~');
 }
+
+export interface MiddlePathParts {
+  isPath: boolean;
+  full: string;
+  contracted: string;
+  prefix: string;
+  tail: string;
+}
+
+/**
+ * 将 `/Users/<name>/...` 或 `/home/<name>/...` 折叠为 `~/...`；非路径文本原样返回。
+ */
+export function contractHome(raw: string): string {
+  const text = (raw ?? '').trim();
+  if (!text) return '';
+  if (!/^([/~]|[A-Za-z]:[\\/])/.test(text)) return text;
+  return text.replace(/\\/g, '/').replace(/(?<=.)\/+$/, '').replace(HOME_RE, '~');
+}
+
+/**
+ * 将路径拆为可中段省略的 `{ prefix, tail }`，保证末 `tailSegments` 级目录/文件名永不被截断。
+ */
+export function splitMiddlePath(raw: string, tailSegments = 2): MiddlePathParts {
+  const full = (raw ?? '').trim();
+  const isPath = Boolean(full) && /^([/~]|[A-Za-z]:[\\/])/.test(full);
+  if (!isPath) {
+    return { isPath: false, full, contracted: full, prefix: '', tail: full };
+  }
+  const contracted = contractHome(full);
+  const parts = contracted.split('/').filter(Boolean);
+  const keep = Math.max(1, tailSegments);
+  if (parts.length <= keep + 1 || contracted.length <= 34) {
+    return { isPath: true, full, contracted, prefix: '', tail: contracted };
+  }
+  const tailParts = parts.slice(-keep);
+  const headParts = parts.slice(0, parts.length - keep);
+  const leading = contracted.startsWith('/') ? '/' : '';
+  const prefix = `${leading}${headParts.join('/')}/`;
+  const tail = tailParts.join('/');
+  return { isPath: true, full, contracted, prefix, tail };
+}

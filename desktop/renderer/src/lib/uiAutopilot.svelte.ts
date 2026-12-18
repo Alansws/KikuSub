@@ -8,6 +8,7 @@
 import { tick } from 'svelte';
 
 import { req } from './api';
+import { closeBatchModal, openBatchModal } from './batchStore.svelte';
 import { commandPalette } from './commandPalette.svelte';
 import { dual } from './dualReview.svelte';
 import {
@@ -31,7 +32,9 @@ import { closeSettings, openSettings, settingsNav } from './settings/nav.svelte'
 import type { SettingsTabId } from './settings/tabs';
 import { shortcuts } from './shortcuts.svelte';
 import { sidebarPrefs, toggleSidebar } from './sidebarPrefs.svelte';
+import { toggleStageFullscreen } from './stageFullscreen.svelte';
 import { app, play, setView, type View } from './store.svelte';
+import { closeStyleDrawer, openStyleDrawer, styleMemory } from './styleMemory.svelte';
 import type { WorkspaceEvent } from './workspaceSocket.svelte';
 
 const VALID_VIEWS: readonly View[] = [
@@ -55,7 +58,12 @@ const VALID_ACTIONS = [
   'review.select_cue',
   'review.toggle_inspector',
   'review.toggle_glossary',
+  'review.toggle_fullscreen',
   'review.seek',
+  'batch.open',
+  'batch.close',
+  'style.open_drawer',
+  'style.close_drawer',
   'glossary.open_drawer',
   'glossary.close_drawer',
   'glossary.switch_scope',
@@ -88,17 +96,21 @@ function currentModal(): string {
 }
 
 function availableActionsForView(view: View): string[] {
-  const base = ['sidebar.toggle', 'modal.open_shortcuts', 'modal.open_palette', 'modal.close'];
+  const base = ['sidebar.toggle', 'batch.open', 'batch.close', 'modal.open_shortcuts', 'modal.open_palette', 'modal.close'];
   if (view === 'review') {
     return [
       ...base,
       'review.select_cue',
       'review.toggle_inspector',
       'review.toggle_glossary',
+      'review.toggle_fullscreen',
       'review.seek',
       'glossary.open_drawer',
       'glossary.close_drawer',
     ];
+  }
+  if (view === 'style') {
+    return [...base, 'style.open_drawer', 'style.close_drawer'];
   }
   if (view === 'glossary') {
     return [...base, 'glossary.switch_scope', 'glossary.scan', 'glossary.extract_prompt'];
@@ -184,6 +196,32 @@ async function runAct(params: Record<string, unknown>): Promise<Record<string, u
     case 'review.toggle_glossary':
       toggleGlossary();
       break;
+    case 'review.toggle_fullscreen': {
+      const frame = typeof document !== 'undefined' ? document.querySelector<HTMLElement>('.stage .player .frame') : null;
+      if (app.view !== 'review' || !frame) {
+        throw new Error('当前不在核对台或找不到监看容器 .stage .player .frame');
+      }
+      await toggleStageFullscreen(frame);
+      break;
+    }
+    case 'batch.open':
+      openBatchModal();
+      break;
+    case 'batch.close':
+      closeBatchModal();
+      break;
+    case 'style.open_drawer': {
+      const id = String(args.id ?? '').trim();
+      const row = styleMemory.examples.find((item) => item.id === id);
+      if (!row) {
+        throw new Error(`找不到风格样本：${id || '(空 id)'}`);
+      }
+      openStyleDrawer(row);
+      break;
+    }
+    case 'style.close_drawer':
+      closeStyleDrawer();
+      break;
     case 'review.seek': {
       const time = Number(args.time ?? 0);
       if (Number.isFinite(time) && time >= 0) {
@@ -240,6 +278,7 @@ async function runAct(params: Record<string, unknown>): Promise<Record<string, u
       break;
     case 'modal.close':
       closeSettings();
+      closeBatchModal();
       shortcuts.open = false;
       commandPalette.open = false;
       break;

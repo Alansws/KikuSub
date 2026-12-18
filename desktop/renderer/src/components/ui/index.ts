@@ -9,6 +9,7 @@ export { default as InsetGroup } from './InsetGroup.svelte';
 export { default as InsetRow } from './InsetRow.svelte';
 export { default as MacButton } from './MacButton.svelte';
 export { default as ModalSheet } from './ModalSheet.svelte';
+export { default as PathDisplay } from './PathDisplay.svelte';
 export { default as PopoverControl } from './PopoverControl.svelte';
 export { default as SegmentedControl } from './SegmentedControl.svelte';
 export { default as SelectControl } from './SelectControl.svelte';
