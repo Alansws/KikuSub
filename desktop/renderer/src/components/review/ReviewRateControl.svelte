@@ -31,7 +31,7 @@
 </script>
 
 <div class="rate-control">
-  <PopoverControl align="left" width={216} variant="sheet" ariaLabel="播放倍速">
+  <PopoverControl align="left" width={224} variant="sheet" ariaLabel="播放倍速">
     {#snippet trigger({ open, toggle })}
       <!-- 类名 `.tp-rate` 不能改：`tools/shots/verify_review_transport.mjs` 按它取元素。 -->
       <MacButton
@@ -160,8 +160,8 @@
     box-shadow: 0 0 0 3px var(--accent-soft);
   }
   .rate-presets {
-    display: flex;
-    flex-wrap: wrap;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
     gap: var(--sp-1);
   }
   .rate-preset {
@@ -173,8 +173,9 @@
     font-size: 11px;
     line-height: 16px;
     font-variant-numeric: tabular-nums;
-    height: 20px;
+    height: 24px;
     padding: 0 var(--sp-1);
+    text-align: center;
     border-radius: var(--rad-pill);
     cursor: pointer;
   }

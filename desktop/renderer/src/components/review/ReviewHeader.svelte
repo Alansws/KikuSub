@@ -15,6 +15,7 @@
    */
   import Icon from '../Icon.svelte';
   import EngineSwitch from '../EngineSwitch.svelte';
+  import ReviewGlossaryEntry from '../glossary/ReviewGlossaryEntry.svelte';
   import { MacButton, PopoverControl } from '../ui';
   import PunctCleanPanel from '../PunctCleanPanel.svelte';
   import { openFillerPanel } from '../../lib/fillerClean.svelte';
@@ -110,6 +111,7 @@
   </div>
 
   <div class="rh-actions">
+    <ReviewGlossaryEntry />
     <div class="punct-wrap">
       <MacButton
         variant="toolbar"

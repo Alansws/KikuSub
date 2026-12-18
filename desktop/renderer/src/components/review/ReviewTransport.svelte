@@ -13,12 +13,11 @@
    */
   import Icon from '../Icon.svelte';
   import ChapterDraftBar from '../ChapterDraftBar.svelte';
-  import ReviewGlossaryEntry from '../glossary/ReviewGlossaryEntry.svelte';
   import SelectionBar from '../SelectionBar.svelte';
   import AudioRescueBar from './AudioRescueBar.svelte';
+  import ReviewPlaybackModes from './ReviewPlaybackModes.svelte';
   import ReviewRateControl from './ReviewRateControl.svelte';
   import { MacButton } from '../ui';
-  import { condensed, toggleAutoPause, toggleSkipSilence } from '../../lib/condensedState.svelte';
   import { formatDuration, tc } from '../../lib/time';
 
   let {
@@ -171,8 +170,7 @@
   </div>
   <MacButton variant="ghost" size="sm" class="mini-text" onclick={onFit} title="显示全片">全景</MacButton>
   <div class="tl-sep" aria-hidden="true"></div>
-  <div class="grow"></div>
-  <!-- 第三组：跟随 / 专名 / 选区与章节上下文。 -->
+  <!-- 第三组：跟随 / 精听与吸附 / 选区与章节上下文。 -->
   <!--
     跟随是**布尔开关**（§2.3「布尔开关状态」一栏）：工具栏里用
     `MacButton ghost` 的标准 pressed 态（`--accent-soft` + `--accent-text`），
@@ -191,33 +189,7 @@
   >
     <i aria-hidden="true"></i>{follow ? '跟随中' : '跟随'}
   </MacButton>
-  <MacButton
-    variant="ghost"
-    size="sm"
-    active={condensed.skipSilence}
-    ariaPressed={condensed.skipSilence}
-    class="follow-pill"
-    data-condensed-skip
-    onclick={toggleSkipSilence}
-    title="浓缩播放：跳过长静音段"
-  >
-    <i aria-hidden="true"></i>浓缩
-  </MacButton>
-  <MacButton
-    variant="ghost"
-    size="sm"
-    active={condensed.autoPauseAfterCue}
-    ariaPressed={condensed.autoPauseAfterCue}
-    class="follow-pill"
-    data-condensed-autopause
-    onclick={toggleAutoPause}
-    title="单句末自动暂停（空格继续）"
-  >
-    <i aria-hidden="true"></i>句停
-  </MacButton>
-
-  <!-- 专名词表主入口（2026-12-13 Q1-S3）：精校主战场原来完全没有这个词表的入口。 -->
-  <ReviewGlossaryEntry />
+  <ReviewPlaybackModes />
 
   <ChapterDraftBar />
 
@@ -246,16 +218,16 @@
     position: relative;
     display: flex;
     align-items: center;
-    gap: 9px;
-    height: 34px;
-    flex: 0 0 34px;
+    gap: var(--sp-2);
+    height: 36px;
+    flex: 0 0 36px;
     margin-top: var(--sp-1);
     padding: 0 var(--sp-4);
   }
   .transport :global(.playbtn) {
-    width: 24px;
-    height: 24px;
-    flex: 0 0 24px;
+    width: 26px;
+    height: 26px;
+    flex: 0 0 26px;
     padding: 0;
     border-radius: var(--rad-pill);
   }
@@ -284,7 +256,7 @@
   }
   .tp-track {
     flex: 1 1 auto;
-    min-width: 60px;
+    min-width: 120px;
     height: 16px; /* 比视觉轨道高：4px 的细线根本捏不住 */
     position: relative;
     cursor: pointer;
@@ -412,9 +384,6 @@
     flex: 0 0 auto;
     padding: 0 7px;
   }
-  .grow {
-    flex: 1;
-  }
   /* 跟随是「开关」，走 MacButton 的标准 pressed 态（`--accent-soft` 底 +
      `--accent-text` 字，由 `active` 属性提供）。原来这里自绘了白色凸起胶囊 +
      `--shadow-seg` —— 那是**分段控件的选中语法**，混在左侧扁平的 ghost 工具
@@ -423,7 +392,7 @@
     flex: 0 0 auto;
     gap: 5px;
     padding: 0 var(--sp-2);
-    font-size: 11.5px;
+    font-size: var(--fs-sm);
   }
   .transport :global(.follow-pill i) {
     width: 5px;
@@ -434,14 +403,14 @@
   .transport :global(.follow-pill.ui-btn-active i) {
     background: var(--accent-ui);
   }
-  .tl-spacer {
-    flex: 1;
-  }
   /* 小窗口（≤1220）先把缩放滑杆让出去：± 与倍率读数仍在，一条滑杆排不下时
      它是最先可以让位的东西（滚轮 / 捏合仍然缩放）。 */
   @media (max-width: 1220px) {
     .zoom-slider {
       display: none;
+    }
+    .tp-track {
+      min-width: 72px;
     }
     .transport {
       gap: 7px;
