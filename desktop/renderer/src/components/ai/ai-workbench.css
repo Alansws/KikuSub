@@ -87,34 +87,10 @@
   white-space: nowrap;
 }
 
-/*
- * `⋯` 菜单里由**页面**塞进去的菜单项（`ProposalMenu` 的 `extra` snippet）。
- *
- * `ProposalMenu` 自己的 `.pm-item` 是组件内作用域样式，页面传进去的 DOM 拿不到，
- * 所以这里给一份同样外观的全局类，避免菜单里出现一枚「没穿衣服」的按钮。
- */
-.aiw-menu-item {
-  appearance: none;
-  border: 0;
-  background: transparent;
-  color: var(--ink);
-  font: inherit;
-  font-size: 12.5px;
-  line-height: 18px;
-  text-align: left;
-  padding: 6px var(--sp-2);
-  border-radius: var(--rad-xs);
-  cursor: default;
-  white-space: nowrap;
-}
-
-.aiw-menu-item:hover:not(:disabled) {
-  background: var(--accent-soft);
-  color: var(--accent-text);
-}
-
-.aiw-menu-item:disabled {
-  opacity: 0.45;
+.aiw-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
 }
 
 /* ---------- 胶囊 / 计数 ---------- */

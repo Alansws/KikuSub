@@ -479,12 +479,8 @@ function evalFor(state, theme) {
         while (Date.now() < end && !document.querySelector('.aiw-applybar')) await sleep(120);
       })();
       await sleep(300);
-      // 2026-12-14：溢出菜单在右上角工具栏（.aiw-actions），菜单项文案是「丢弃建议」。
-      // 旧选择器指向状态条里的 ⋯（那里从来没有这枚按钮），于是这张图其实一直没进空态。
-      document.querySelector('.aiw-actions button[aria-label="更多操作"]')?.click();
-      await sleep(250);
-      [...document.querySelectorAll('.pm-item')]
-        .find((b) => b.textContent.trim() === '丢弃建议')?.click();
+      // 2026-12-18：移除 ⋯ 溢出菜单后，「丢弃建议」统一收口在底部应用栏 .aiw-applybar。
+      document.querySelector('.aiw-applybar [data-discard-proposal]')?.click();
       await sleep(900);
       return 'ok';
     })()`;

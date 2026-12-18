@@ -7,7 +7,6 @@
   import Icon from '../components/Icon.svelte';
   import AiApplyBar from '../components/ai/AiApplyBar.svelte';
   import ChunkRail from '../components/ai/ChunkRail.svelte';
-  import ProposalMenu from '../components/ai/ProposalMenu.svelte';
   import ScopeChunkPopover from '../components/ai/ScopeChunkPopover.svelte';
   import SourceTemplatePopover from '../components/ai/SourceTemplatePopover.svelte';
   import StatusStrip, { type StatusItem } from '../components/ai/StatusStrip.svelte';
@@ -39,7 +38,6 @@
     loadAiProposal,
     loadAiSetup,
     parseAiPastedSrt,
-    saveAiProposalAs,
     selectAiChunk,
     setAiChannel,
     setAiChunkOn,
@@ -366,28 +364,6 @@
     return '本机生成';
   });
 
-  /** P6-3：悬停气泡里一行一条：来源 / 模型 / 是否双源。 */
-  const statusPillTitle = $derived.by(() => {
-    const entry = ai.proposal?.entry ?? 'api';
-    const source =
-      entry === 'manual'
-        ? '从外部模型复制提示词、再把回复粘回来的结果'
-        : entry === 'cli'
-          ? '外部 Agent 通过 kikusub CLI 提交的提案'
-          : entry === 'skill'
-            ? '由随包 Agent 技能写出的提案文件'
-            : '在本机「生成润色建议」里调用模型得到的结果';
-    const model =
-      entry === 'skill'
-        ? '来源：随包 Agent'
-        : ai.proposal?.model && ai.proposal.model !== 'manual-paste'
-          ? `模型：${ai.proposal.model}`
-          : '模型：未记录';
-    const dup = ai.proposal?.source.digest_b ? '双源：是（B 版参与比对）' : '双源：否';
-    return `${statusPillLabel}\n来源：${source}\n${model}\n${dup}`;
-  });
-
-  /** 4D：来源 / 模型不再挂在工具栏，收进 ⋯ 菜单顶部一行。 */
   const proposalNote = $derived.by(() => {
     const entry = ai.proposal?.entry ?? 'api';
     const model =
@@ -452,22 +428,6 @@
   </MacButton>
 {/snippet}
 
-{#snippet menuExtra(close: () => void)}
-  {#if hasAnyNotes}
-    <button
-      type="button"
-      class="aiw-menu-item"
-      role="menuitem"
-      onclick={() => {
-        close();
-        showNotes = !showNotes;
-      }}
-    >
-      {showNotes ? '隐藏理由' : '显示理由'}
-    </button>
-  {/if}
-{/snippet}
-
 {#snippet diffCell(row: (typeof rows)[number])}
   <!--
     P6-1：左列 A 用 --diff-del-bg / --diff-del-ink 标**删改**。
@@ -504,10 +464,6 @@
           onchange={(next) => setAiChannel(next as 'api' | 'manual')}
         />
       {/if}
-      <InfoTooltip
-        text="锁定条数与时间码，仅润色文字；改断句请切「重排润色」。"
-        placement="bottom"
-      />
     </div>
   {/snippet}
 
@@ -564,6 +520,18 @@
       >
         只看改动
       </MacButton>
+      {#if hasAnyNotes}
+        <MacButton
+          variant="ghost"
+          size="sm"
+          active={showNotes}
+          ariaPressed={showNotes}
+          onclick={() => (showNotes = !showNotes)}
+          title={showNotes ? '隐藏模型给出的修改理由' : '在终稿下方显示修改理由'}
+        >
+          显示理由
+        </MacButton>
+      {/if}
     {:else if ai.loading}
       <span class="aiw-hint">正在读取建议…</span>
     {/if}
@@ -639,19 +607,16 @@
           <Icon name="panel-right" size={13} />
         </IconButton>
       {/if}
-      <ProposalMenu
-        loading={ai.loading}
-        generating={ai.generating}
-        saving={ai.saving}
-        apiReady={apiReady}
-        sourceNote={proposalNote}
-        sourceTitle={statusPillTitle}
-        extra={menuExtra}
-        onReload={() => void loadAiProposal(true).then(() => clearDiffCache())}
-        onSaveAs={() => void saveAiProposalAs()}
-        onDiscard={() => void discardAiProposal()}
-        onImport={() => void importAiProposal()}
-        onSettings={() => openSettings('ai')}
+      <InfoTooltip
+        text={[
+          '锁定条数与时间码，仅润色文字；改断句请切「重排润色」。',
+          ai.proposal ? proposalNote : '',
+          '应用后支持 ⌘Z 一次整批退回。',
+        ]
+          .filter(Boolean)
+          .join('\n')}
+        placement="bottom"
+        label="锁轴润色说明"
       />
     </div>
   {/snippet}
@@ -697,7 +662,7 @@
         : '复制提示词给外部模型，再将返回的 SRT 粘回来逐条对比与采纳。'}
       hint={ai.channel === 'api'
         ? (apiReady ? '生成后可逐条对比、手改并采纳。' : '先在设置里配好 API Key。')
-        : '「导入建议文件」在右上角 ⋯ 菜单里。'}
+        : '可在「粘贴结果」弹窗内直接拖入或导入建议文件。'}
     >
       {#snippet actions()}
         {#if ai.channel === 'api'}
@@ -885,7 +850,19 @@
       showSelectAll={false}
       onAll={setAllAiAccept}
       onApply={applyAiAcceptedDiffs}
-    />
+    >
+      {#snippet extra()}
+        <button
+          type="button"
+          class="aiw-link danger"
+          data-discard-proposal
+          disabled={ai.applying}
+          onclick={() => void discardAiProposal()}
+        >
+          丢弃建议
+        </button>
+      {/snippet}
+    </AiApplyBar>
   {/if}
 </WorkbenchDiffLayout>
 
