@@ -131,10 +131,10 @@
     </header>
 
     <div class="drawer-body">
-      <label class="field">
-        <span class="field-lb">日语原文</span>
+      <label class="sty-field">
+        <span class="sty-field-lb">日语原文</span>
         <textarea
-          class="field-in jp"
+          class="sty-field-in jp"
           rows="3"
           data-sty-edit-jp
           placeholder="输入日语原文"
@@ -142,10 +142,10 @@
         ></textarea>
       </label>
 
-      <label class="field">
-        <span class="field-lb">✕ AI 不理想（选填）</span>
+      <label class="sty-field">
+        <span class="sty-field-lb">✕ AI 不理想（选填）</span>
         <textarea
-          class="field-in"
+          class="sty-field-in"
           rows="2"
           data-sty-edit-bad
           placeholder="AI 原来的翻法"
@@ -153,10 +153,10 @@
         ></textarea>
       </label>
 
-      <label class="field">
-        <span class="field-lb">✓ 我的理想译文</span>
+      <label class="sty-field">
+        <span class="sty-field-lb">✓ 我的理想译文</span>
         <textarea
-          class="field-in good"
+          class="sty-field-in good"
           rows="3"
           data-sty-edit-good
           placeholder="输入理想的中文译文"
@@ -164,8 +164,8 @@
         ></textarea>
       </label>
 
-      <div class="field-row">
-        <span class="field-lb">所属分组</span>
+      <div class="sty-field-row">
+        <span class="sty-field-lb">所属分组</span>
         <SelectControl
           value={styleMemory.edit.profile || 'default'}
           options={profileOptions}
@@ -191,28 +191,28 @@
       <details class="extra">
         <summary>备注与词锚</summary>
         <div class="extra-body">
-          <label class="field">
-            <span class="field-lb">纠偏备注（选填）</span>
+          <label class="sty-field">
+            <span class="sty-field-lb">纠偏备注（选填）</span>
             <input
-              class="field-in"
+              class="sty-field-in"
               type="text"
               placeholder="为什么这么改"
               bind:value={styleMemory.edit.reason}
             />
           </label>
-          <label class="field">
-            <span class="field-lb">词锚（选填，逗号分隔）</span>
+          <label class="sty-field">
+            <span class="sty-field-lb">词锚（选填，逗号分隔）</span>
             <input
-              class="field-in"
+              class="sty-field-in"
               type="text"
               placeholder="我慢汁, 立ってる"
               bind:value={styleMemory.edit.terms}
             />
           </label>
-          <label class="field">
-            <span class="field-lb">出处（选填）</span>
+          <label class="sty-field">
+            <span class="sty-field-lb">出处（选填）</span>
             <input
-              class="field-in"
+              class="sty-field-in"
               type="text"
               placeholder="片名或时间码"
               bind:value={styleMemory.edit.source}
@@ -292,12 +292,12 @@
   }
   .drawer-title h2 {
     margin: 0;
-    font-size: var(--fs-md);
+    font-size: var(--fs-heading);
     font-weight: 600;
     color: var(--ink);
   }
   .drawer-meta {
-    font-size: var(--fs-xs);
+    font-size: var(--fs-label);
     color: var(--ink-3);
     overflow: hidden;
     text-overflow: ellipsis;
@@ -318,25 +318,27 @@
     flex-direction: column;
     gap: var(--sp-2);
   }
-  .field {
+  .drawer-body > * {
+    flex-shrink: 0;
+  }
+  .sty-field {
     display: flex;
     flex-direction: column;
     gap: var(--sp-1);
     min-width: 0;
   }
-  .field-row {
+  .sty-field-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: var(--sp-2);
   }
-  .field-lb {
+  .sty-field-lb {
     font-size: var(--fs-label);
     color: var(--ink-3);
   }
-  .field-in {
+  .sty-field-in {
     width: 100%;
-    resize: vertical;
     padding: var(--sp-2);
     border-radius: var(--rad-control);
     border: 1px solid var(--well-line);
@@ -352,19 +354,28 @@
       border-color var(--dur) var(--ease),
       box-shadow var(--dur) var(--ease);
   }
-  .field-in:hover {
+  textarea.sty-field-in {
+    min-height: 54px;
+    resize: vertical;
+    flex: 0 0 auto;
+  }
+  input.sty-field-in {
+    height: 30px;
+    padding: 0 var(--sp-2);
+  }
+  .sty-field-in:hover {
     background: var(--input-bg-hover);
   }
-  .field-in:focus {
+  .sty-field-in:focus {
     background: var(--input-bg-focus);
     border-color: var(--accent-ui);
     box-shadow: 0 0 0 3px var(--accent-soft);
   }
-  .field-in.jp {
+  .sty-field-in.jp {
     font-family: var(--font-cue);
     font-size: var(--fs-cue, 13.5px);
   }
-  .field-in.good {
+  .sty-field-in.good {
     color: var(--accent-text);
   }
   .pin-row {

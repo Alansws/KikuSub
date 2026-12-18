@@ -429,9 +429,11 @@
             </div>
           {/each}
         </div>
-        <MacButton size="sm" variant="ghost" onclick={addExample}>
-          + 添加例句
-        </MacButton>
+        <div class="ex-foot">
+          <MacButton size="sm" variant="ghost" onclick={addExample}>
+            + 添加例句
+          </MacButton>
+        </div>
       </InsetGroup>
 
       <InsetGroup title="相关词">
@@ -545,7 +547,7 @@
     width: auto;
     border-radius: 0;
     border: 0;
-    background: var(--surface);
+    background: var(--bg-inspector);
     backdrop-filter: none;
     -webkit-backdrop-filter: none;
     box-shadow: none;
@@ -765,6 +767,9 @@
   .ex-empty {
     padding: var(--sp-2) var(--sp-3) 0;
   }
+  .ex-foot {
+    padding: 0 var(--sp-3) var(--sp-2);
+  }
   .ex-src-muted {
     font-size: var(--fs-label);
     color: var(--ink-3);
@@ -896,6 +901,6 @@
     }
   }
   .drawer-tags {
-    padding: var(--sp-1) 0;
+    padding: var(--sp-2) var(--sp-3);
   }
 </style>

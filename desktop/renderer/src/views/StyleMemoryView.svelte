@@ -423,7 +423,7 @@
   }
   .profile-count {
     font-family: var(--font-mono);
-    font-size: var(--fs-xs);
+    font-size: var(--fs-mono);
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
   }
