@@ -1,7 +1,7 @@
 <script lang="ts">
   /**
    * 统一可复用的标签输入组件（T3）：已选标签 × + 常用/已有标签（按频次）+
-   * 预置快捷标签 + 输入回车新建/联想。
+   * 输入回车新建/联想（纯自定义标签，无内置预置标签）。
    *
    * 纯受控：`selected` 由调用方持有，变更通过 `onchange` 回传，组件自己只维护
    * 输入框草稿与联想列表。
@@ -9,7 +9,6 @@
   import Icon from '../Icon.svelte';
   import { MacButton } from '../ui';
   import { lexiconTagOptions } from '../../lib/lexicon.svelte';
-  import { QUICK_TAGS } from '../../lib/lexiconReview';
   import { insertTagAt, stepBackspaceRemove } from '../../lib/lexiconTagUndo';
 
   let {
@@ -18,7 +17,7 @@
     onRemove = undefined,
     showInlineUndo = true,
     onManageTags = undefined,
-    placeholder = '输入标签后回车，或点下面的已有标签',
+    placeholder = '输入自定义标签回车，或点已有标签',
     max = 12,
     compact = false,
   }: {
@@ -47,22 +46,18 @@
   const allTags = $derived(lexiconTagOptions());
   const current = $derived(selected.map((tag) => String(tag).trim()).filter(Boolean));
 
-  /** 已有标签按频次排（排除已选）；预置标签放在后面兜底。 */
+  /** 已有标签按频次排（排除已选）。 */
   const frequent = $derived(
     allTags.filter((row) => !current.includes(row.tag)).slice(0, 14),
-  );
-  const preset = $derived(
-    QUICK_TAGS.filter((tag) => !current.includes(tag) && !allTags.some((row) => row.tag === tag)),
   );
   const needle = $derived(input.trim().toLowerCase());
   const suggestions = $derived.by(() => {
     const pool = allTags
       .filter((row) => !current.includes(row.tag))
       .map((row) => row.tag);
-    const extras = [...QUICK_TAGS, needle].filter(
-      (tag) => tag && !current.includes(tag) && !pool.includes(tag),
-    );
-    const merged = [...pool, ...extras];
+    const merged = needle && !current.includes(needle) && !pool.includes(needle)
+      ? [...pool, needle]
+      : pool;
     if (!needle) return merged.slice(0, 10);
     return merged.filter((tag) => tag.toLowerCase().includes(needle)).slice(0, 8);
   });
@@ -215,7 +210,7 @@
         </MacButton>
       {/if}
     </div>
-  {:else if !current.length && (frequent.length || preset.length)}
+  {:else if !current.length && frequent.length}
     <div class="tp-suggest">
       {#each frequent.slice(0, 8) as row (row.tag)}
         <button
@@ -225,16 +220,6 @@
           onclick={() => addTag(row.tag)}
         >
           + {row.tag}
-        </button>
-      {/each}
-      {#each preset as tag (tag)}
-        <button
-          type="button"
-          class="tp-chip preset"
-          data-lex-tag-option={tag}
-          onclick={() => addTag(tag)}
-        >
-          + {tag}
         </button>
       {/each}
       {#if onManageTags && allTags.length > 0}
@@ -335,9 +320,6 @@
     background: var(--danger-soft);
     color: var(--danger);
     border-color: var(--danger);
-  }
-  .tp-chip.preset {
-    border-style: dashed;
   }
   .tp-x {
     appearance: none;

@@ -1,145 +1,193 @@
 <script lang="ts">
-  /** 词库高密度紧凑列表（P1-1）：补齐 ×N / 标签 / 掌握度 / 多选与 Shift 连选，整行打开详情。 */
+  /**
+   * 方案 B 左侧按影片分组目录列（2026-12-18 重构）：
+   * 配合右侧常驻 `LexiconDetailDrawer mode="pane"`，支持高亮选中、自动滚动到可见、
+   * 单行词条 + 罗马音 + 释义 + 笔记/原声微标，以及多选模式复选框与 Shift 连选。
+   */
+  import { tick } from 'svelte';
   import Icon from '../Icon.svelte';
-  import { CheckBox, MacButton, VirtualList } from '../ui';
-  import { lexicon, familyIndex, toggleSelectCard, selectAllVisible, openLexiconDrawer, setLexiconTag } from '../../lib/lexicon.svelte';
+  import { CheckBox, VirtualList } from '../ui';
+  import { lexicon, toggleSelectCard, selectAllVisible, openLexiconDrawer } from '../../lib/lexicon.svelte';
+  import { groupCardsByFilm } from '../../lib/lexiconFamily';
+  import { filmName } from '../../lib/filmName';
   import type { LexiconCard } from '../../lib/lexiconApi';
 
   let {
     cards = [],
     mask = 'off',
     visibleIds = [],
+    activeId = '',
+    onSelect = undefined,
     onReveal = undefined,
-    onEdit = undefined,
-    onDelete = undefined,
   }: {
     cards?: LexiconCard[];
     mask?: 'off' | 'meaning' | 'term';
     visibleIds?: string[];
+    activeId?: string;
+    onSelect?: (card: LexiconCard) => void;
     onReveal?: (card: LexiconCard) => void;
-    onEdit?: (card: LexiconCard) => void;
-    onDelete?: (card: LexiconCard) => void;
   } = $props();
 
-  const families = $derived(familyIndex());
+  type ListEntry =
+    | { kind: 'header'; key: string; film: string; count: number }
+    | { kind: 'card'; key: string; card: LexiconCard };
+
+  let listEl = $state<HTMLDivElement | null>(null);
+
+  const groups = $derived(groupCardsByFilm(cards, filmName));
+  const useFlatList = $derived(cards.length <= 400);
+  const flatEntries = $derived.by<ListEntry[]>(() => {
+    if (useFlatList) return [];
+    const out: ListEntry[] = [];
+    for (const group of groups) {
+      out.push({ kind: 'header', key: `hdr:${group.film}`, film: group.film, count: group.cards.length });
+      for (const card of group.cards) {
+        out.push({ kind: 'card', key: card.id, card });
+      }
+    }
+    return out;
+  });
   const allSelected = $derived(cards.length > 0 && cards.every((card) => lexicon.selectedIds.includes(card.id)));
 
   function masked(card: LexiconCard, field: 'term' | 'meaning'): boolean {
-    return mask === field && !(lexicon.drawerId === card.id);
+    return mask === field && activeId !== card.id;
   }
+
+  function hasAudioClip(card: LexiconCard): boolean {
+    return Boolean(card.examples?.some((ex) => Boolean(ex.audio_clip)));
+  }
+
+  function pickCard(card: LexiconCard, e: MouseEvent) {
+    if (lexicon.selecting) {
+      toggleSelectCard(card.id, visibleIds, e);
+      return;
+    }
+    if (onSelect) onSelect(card);
+    else openLexiconDrawer(card.id);
+  }
+
+  $effect(() => {
+    const id = activeId;
+    if (!id || !listEl) return;
+    void tick().then(() => {
+      const target = listEl?.querySelector<HTMLElement>(`[data-lex-row="${CSS.escape(id)}"]`);
+      target?.scrollIntoView({ block: 'nearest' });
+    });
+  });
 </script>
 
-<div class="lex-list" class:selecting={lexicon.selecting}>
-<div class="list-head">
-  {#if lexicon.selecting}
-    <CheckBox
-      size="sm"
-      ariaLabel="全选当前列表"
-      checked={allSelected}
-      onclick={() => selectAllVisible(visibleIds)}
-    />
-  {/if}
-  <span class="col-term">词条</span>
-  <span class="col-romaji">罗马音</span>
-  <span class="col-meaning">释义</span>
-  <span class="col-tags">标签</span>
-  <span class="col-meta">掌握度</span>
-</div>
-<VirtualList
-  class="rows"
-  items={cards}
-  estimateSize={() => 40}
-  gap={1}
-  getKey={(card) => card.id}
-  resetKey={`${lexicon.filter}:${lexicon.query}:${lexicon.tag}:${lexicon.sort}`}
->
-  {#snippet children(card)}
-    <div
-      class="row"
-      class:selected={lexicon.selectedIds.includes(card.id)}
-      data-lex-row={card.id}
-      role="button"
-      tabindex="0"
-      onclick={(e) => {
-        if (lexicon.selecting) toggleSelectCard(card.id, visibleIds, e);
-        else openLexiconDrawer(card.id);
-      }}
-      onkeydown={(e) => {
-        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
-          e.preventDefault();
-          if (lexicon.selecting) toggleSelectCard(card.id, visibleIds, e as unknown as MouseEvent);
-          else openLexiconDrawer(card.id);
-        }
-      }}
-    >
-      {#if lexicon.selecting}
-        <CheckBox
-          size="sm"
-          ariaLabel="选择「{card.term}」"
-          checked={lexicon.selectedIds.includes(card.id)}
-          onclick={(e: MouseEvent) => {
-            e.stopPropagation();
-            toggleSelectCard(card.id, visibleIds, e);
-          }}
-        />
-      {/if}
-      <div class="r-term" class:masked={masked(card, 'term')}>
-        {masked(card, 'term') ? '•••••' : card.term}
-        {#if (card.encounters ?? 1) >= 2}
-          <span class="encounter-meta mono" title="遇见过 {card.encounters} 次">×{card.encounters}</span>
+{#snippet cardRow(card: LexiconCard)}
+  <div
+    class="row"
+    class:active={activeId === card.id}
+    class:selected={lexicon.selectedIds.includes(card.id)}
+    data-lex-row={card.id}
+    role="button"
+    tabindex="0"
+    onclick={(e) => pickCard(card, e)}
+    onkeydown={(e) => {
+      if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+        e.preventDefault();
+        pickCard(card, e as unknown as MouseEvent);
+      }
+    }}
+  >
+    {#if lexicon.selecting}
+      <CheckBox
+        size="sm"
+        ariaLabel="选择「{card.term}」"
+        checked={lexicon.selectedIds.includes(card.id)}
+        onclick={(e: MouseEvent) => {
+          e.stopPropagation();
+          toggleSelectCard(card.id, visibleIds, e);
+        }}
+      />
+    {/if}
+    <div class="row-main">
+      <div class="row-top">
+        <span class="r-term" class:masked={masked(card, 'term')}>
+          {masked(card, 'term') ? '•••••' : card.term}
+        </span>
+        {#if card.romaji?.trim()}
+          <span class="r-romaji mono">{card.romaji.trim()}</span>
         {/if}
       </div>
-      <div class="r-romaji mono">{card.romaji?.trim() || '—'}</div>
-      <button
-        type="button"
-        class="r-meaning"
-        class:is-empty={!card.meaning?.trim()}
-        onclick={(e) => {
-          e.stopPropagation();
-          if (masked(card, 'meaning')) onReveal?.(card);
-          else openLexiconDrawer(card.id);
-        }}
-      >
-        {masked(card, 'meaning') ? '遮罩中' : card.meaning?.trim() || '点击补充释义'}
-      </button>
-      <div class="r-tags">
-        {#each (card.tags ?? []).slice(0, 2) as tag (tag)}
+      <div class="row-sub">
+        {#if masked(card, 'meaning')}
           <button
             type="button"
-            class="tag-pill"
-            class:on={lexicon.tag === tag}
-            title={lexicon.tag === tag ? `取消「${tag}」筛选` : `只看标签「${tag}」`}
+            class="r-meaning masked"
             onclick={(e) => {
               e.stopPropagation();
-              setLexiconTag(lexicon.tag === tag ? '' : tag);
+              onReveal?.(card);
             }}
           >
-            {tag}
+            遮罩中 · 点击揭晓
           </button>
-        {/each}
-        {#if families[card.id]?.length}
-          <span class="family-pill"><Icon name="family" size={9} />{families[card.id].length}</span>
+        {:else}
+          <span class="r-meaning" class:is-empty={!card.meaning?.trim()}>
+            {card.meaning?.trim() || '暂无释义'}
+          </span>
         {/if}
       </div>
-      <div class="r-meta">
-        <span class="mastery" title="掌握度 {card.mastery ?? 0}/3">
-          {#each [0, 1, 2] as level}
-            <i class:on={Number(card.mastery ?? 0) > level}></i>
-          {/each}
-        </span>
-        <span class="example-count" title="例句数">{card.examples?.length ?? 0}例</span>
-        <span class="row-acts" onclick={(e) => e.stopPropagation()}>
-          <MacButton size="sm" variant="ghost" title="编辑词条" onclick={() => onEdit?.(card)}>
-            编辑
-          </MacButton>
-          <MacButton size="sm" variant="ghost" title="删除词条" onclick={() => onDelete?.(card)}>
-            删除
-          </MacButton>
-        </span>
-      </div>
     </div>
-  {/snippet}
-</VirtualList>
+    <div class="row-badges">
+      {#if card.note?.trim()}
+        <span class="r-badge" title="有深度笔记"><Icon name="doc" size={11} /></span>
+      {/if}
+      {#if hasAudioClip(card)}
+        <span class="r-badge" title="有原声切片"><Icon name="wave" size={11} /></span>
+      {/if}
+    </div>
+  </div>
+{/snippet}
+
+<div class="lex-list" class:selecting={lexicon.selecting} bind:this={listEl}>
+  {#if lexicon.selecting}
+    <div class="select-head">
+      <CheckBox
+        size="sm"
+        ariaLabel="全选当前列表"
+        checked={allSelected}
+        onclick={() => selectAllVisible(visibleIds)}
+      />
+      <span>全选（{cards.length}）</span>
+    </div>
+  {/if}
+
+  {#if useFlatList}
+    <div class="flat-list">
+      {#each groups as group (group.film)}
+        <div class="group-hdr" data-lex-film-group={group.film}>
+          <span class="group-name">{group.film}</span>
+          <span class="group-count">{group.cards.length}</span>
+        </div>
+        {#each group.cards as card (card.id)}
+          {@render cardRow(card)}
+        {/each}
+      {/each}
+    </div>
+  {:else}
+    <VirtualList
+      class="rows"
+      items={flatEntries}
+      estimateSize={(idx) => (flatEntries[idx]?.kind === 'header' ? 28 : 50)}
+      gap={2}
+      getKey={(entry) => entry.key}
+      resetKey={`${lexicon.filter}:${lexicon.query}:${lexicon.tag}:${lexicon.source}:${lexicon.sort}`}
+    >
+      {#snippet children(entry)}
+        {#if entry.kind === 'header'}
+          <div class="group-hdr" data-lex-film-group={entry.film}>
+            <span class="group-name">{entry.film}</span>
+            <span class="group-count">{entry.count}</span>
+          </div>
+        {:else}
+          {@render cardRow(entry.card)}
+        {/if}
+      {/snippet}
+    </VirtualList>
+  {/if}
 </div>
 
 <style>
@@ -149,166 +197,134 @@
     display: flex;
     flex-direction: column;
   }
-  .list-head,
-  .row {
-    display: grid;
-    /* 非多选态没有勾选列：列数必须真的少一列，否则首列会被挤进 34px 里折成竖排。 */
-    grid-template-columns:
-      minmax(170px, 1.25fr) minmax(110px, 0.8fr) minmax(180px, 1.4fr)
-      minmax(110px, 0.7fr) minmax(150px, 0.8fr);
-    align-items: center;
-    gap: var(--sp-3);
-    padding: var(--sp-2) var(--sp-3);
-  }
-  .lex-list.selecting .list-head,
-  .lex-list.selecting .row {
-    grid-template-columns:
-      34px minmax(170px, 1.25fr) minmax(110px, 0.8fr) minmax(180px, 1.4fr)
-      minmax(110px, 0.7fr) minmax(150px, 0.8fr);
-  }
-  .list-head {
+  .select-head {
     flex-shrink: 0;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-1) var(--sp-3);
     font-size: var(--fs-label);
     color: var(--ink-3);
-    padding-bottom: var(--sp-1);
+    border-bottom: 0.5px solid var(--line-2);
   }
-  .list-head > span {
-    min-width: 0;
+  .flat-list {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: var(--sp-1) var(--sp-2) var(--sp-3);
+  }
+  .group-hdr {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-2) var(--sp-1);
+    font-size: var(--fs-label);
+    font-weight: 600;
+    color: var(--ink-3);
+  }
+  .group-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
+  .group-count {
+    flex: 0 0 auto;
+    font-variant-numeric: tabular-nums;
+    opacity: 0.8;
+  }
   .row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-2);
     border-radius: var(--rad-control);
-    background: var(--surface);
-    min-height: 38px;
+    background: transparent;
     cursor: default;
+    min-width: 0;
   }
   .row:hover {
-    background: var(--raise);
+    background: var(--hover);
+  }
+  .row.active {
+    background: var(--accent-soft);
   }
   .row.selected {
-    background: var(--accent-soft);
+    outline: 1.5px solid var(--accent-ring-color);
+  }
+  .row-main {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .row-top {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-2);
+    min-width: 0;
   }
   .r-term {
     font-family: var(--font-cue);
-    font-size: var(--fs-heading);
+    font-size: var(--fs-ui);
+    font-weight: 600;
     color: var(--ink);
-    display: flex;
-    align-items: center;
-    gap: var(--sp-1);
-    min-width: 0;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .row.active .r-term {
+    color: var(--accent-text);
   }
   .r-term.masked {
     color: var(--ink-3);
     letter-spacing: 0.08em;
   }
-  .encounter-meta {
-    font-size: var(--fs-label);
-    color: var(--ink-3);
-    white-space: nowrap;
-  }
   .r-romaji {
-    font-size: var(--fs-mono);
+    flex: 0 1 auto;
+    font-size: var(--fs-label);
     color: var(--ink-3);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
+  }
+  .row-sub {
+    min-width: 0;
   }
   .r-meaning {
     appearance: none;
     border: 0;
     padding: 0;
     background: none;
+    display: block;
+    width: 100%;
     text-align: left;
     font: inherit;
     font-size: var(--fs-sm);
     color: var(--ink-2);
-    cursor: default;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .r-meaning.is-empty {
+  .r-meaning.is-empty,
+  .r-meaning.masked {
     color: var(--ink-3);
     font-style: italic;
   }
-  .r-tags,
-  .r-meta {
-    display: flex;
+  .row-badges {
+    flex: 0 0 auto;
+    display: inline-flex;
     align-items: center;
     gap: var(--sp-1);
-    min-width: 0;
-    flex-wrap: wrap;
+    color: var(--ink-3);
   }
-  .tag-pill,
-  .family-pill {
+  .r-badge {
     display: inline-flex;
     align-items: center;
-    gap: 3px;
-    padding: 1px var(--sp-2);
-    border: 0;
-    border-radius: var(--rad-pill);
-    background: var(--fill);
-    font: inherit;
-    font-size: var(--fs-label);
-    color: var(--ink-2);
-    white-space: nowrap;
-    cursor: default;
-  }
-  .tag-pill:hover,
-  .tag-pill.on {
-    background: var(--accent-soft);
-    color: var(--accent-text);
-  }
-  .family-pill {
-    color: var(--accent-text);
-    background: var(--accent-soft);
-  }
-  .mastery {
-    display: inline-flex;
-    gap: 3px;
-  }
-  .mastery i {
-    width: 5px;
-    height: 5px;
-    border-radius: var(--rad-pill);
-    background: var(--line);
-  }
-  .mastery i.on {
-    background: var(--accent);
-  }
-  .example-count {
-    font-size: var(--fs-label);
-    color: var(--ink-3);
-    white-space: nowrap;
-  }
-  .row-acts {
-    margin-left: auto;
-    display: inline-flex;
-    gap: 2px;
-    opacity: 0;
-    transition: opacity var(--dur-fast) var(--ease);
-  }
-  .row:hover .row-acts,
-  .row:focus-within .row-acts {
-    opacity: 1;
-  }
-  @media (max-width: 1080px) {
-    .list-head,
-    .row {
-      grid-template-columns: minmax(130px, 1.2fr) minmax(140px, 1.4fr) minmax(140px, 0.8fr);
-    }
-    .lex-list.selecting .list-head,
-    .lex-list.selecting .row {
-      grid-template-columns: 34px minmax(130px, 1.2fr) minmax(140px, 1.4fr) minmax(140px, 0.8fr);
-    }
-    .r-tags,
-    .col-tags,
-    .r-romaji,
-    .col-romaji {
-      display: none;
-    }
+    opacity: 0.78;
   }
 </style>

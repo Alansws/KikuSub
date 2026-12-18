@@ -11,8 +11,6 @@
   import { CheckBox, IconButton, VirtualList } from '../ui';
   import { sidebarPrefs } from '../../lib/sidebarPrefs.svelte';
   import {
-    captureDerivedFrom,
-    familyIndex,
     isIncomplete,
     lexicon,
     nextIncompleteCard,
@@ -32,7 +30,6 @@
     onCopy = undefined,
     onSpeak = undefined,
     onDelete = undefined,
-    onAskFamily = undefined,
     ttsHint = undefined,
     ttsActive = undefined,
     visibleIds = [],
@@ -45,7 +42,6 @@
     onCopy?: (card: LexiconCard) => void;
     onSpeak?: (card: LexiconCard) => void;
     onDelete?: (card: LexiconCard) => void;
-    onAskFamily?: (card: LexiconCard) => void;
     ttsHint?: (card: LexiconCard) => string;
     ttsActive?: (card: LexiconCard) => boolean;
     visibleIds?: string[];
@@ -54,8 +50,6 @@
   let inlineId = $state('');
   let inlineValue = $state('');
   let inlineEl = $state<HTMLInputElement | null>(null);
-
-  const families = $derived(familyIndex());
 
   function masked(card: LexiconCard, field: 'term' | 'meaning'): boolean {
     if (mask === 'off' || revealId === card.id) return false;
@@ -97,25 +91,9 @@
     openLexiconDrawer(card.id);
   }
 
-  function formatSeen(stamp: number): string {
-    const days = Math.floor((Date.now() / 1000 - Number(stamp || 0)) / 86400);
-    if (days <= 0) return '今天';
-    if (days === 1) return '昨天';
-    return `${days} 天前`;
-  }
-
-  function filmCount(card: LexiconCard): number {
-    const names = new Set<string>();
-    for (const example of card.examples ?? []) {
-      const source = String(example?.source ?? '').trim();
-      if (source) names.add(source.replace(/\s+\d{1,2}:\d{2}(?::\d{2})?$/, ''));
-    }
-    return names.size;
-  }
-
   let rawGridWidth = $state(0);
   function calcCols(width: number): number {
-    return Math.max(1, Math.floor((width + 8) / (224 + 8)));
+    return Math.max(1, Math.floor((width + 8) / (250 + 8)));
   }
   let settledCols = $state(1);
   let committedCols = 0;
@@ -129,7 +107,7 @@
       // 侧边栏折叠/展开时按目标宽度立即预计算列数（220 ↔ 52 = 168px），不等 220ms 定时器。
       const delta = collapsed ? 168 : -168;
       lastSidebarCollapsed = collapsed;
-      const targetCols = calcCols(Math.max(224, w + delta));
+      const targetCols = calcCols(Math.max(250, w + delta));
       committedCols = targetCols;
       settledCols = targetCols;
       return;
@@ -187,15 +165,6 @@
             }}
           />
         {/if}
-        <IconButton
-          label="添加衍生子卡"
-          hint="以这张卡为母卡新建衍生词"
-          size="sm"
-          class="act-derive"
-          onclick={() => captureDerivedFrom(card)}
-        >
-          <Icon name="family" size={11} />
-        </IconButton>
         <IconButton label="编辑词条" size="sm" onclick={() => onEdit?.(card)}>
           <Icon name="pencil" size={11} />
         </IconButton>
@@ -281,7 +250,21 @@
       {/if}
 
       <div class="card-foot">
-        {#each (card.tags ?? []).slice(0, 3) as tag (tag)}
+        <IconButton
+          label="朗读词条"
+          hint={ttsHint?.(card)}
+          active={ttsActive?.(card)}
+          size="sm"
+          onclick={() => onSpeak?.(card)}
+        >
+          <Icon name="speaker" size={11} />
+        </IconButton>
+        {#if card.note?.trim()}
+          <span class="meta note-badge" title={card.note.trim().slice(0, 40)}>
+            <Icon name="doc" size={10} />
+          </span>
+        {/if}
+        {#each (card.tags ?? []).slice(0, 2) as tag (tag)}
           <button
             type="button"
             class="tag-pill"
@@ -292,60 +275,11 @@
             {tag}
           </button>
         {/each}
-        {#if (card.examples?.length ?? 0) > 0 || (card.encounters ?? 1) > 1}
-          <span
-            class="meta meta-trigger"
-            title="查看全部例句与原声"
-            role="button"
-            tabindex="0"
-            onclick={(e) => {
-              if (lexicon.selecting) return;
-              e.stopPropagation();
-              openLexiconDrawer(card.id);
-            }}
-            onkeydown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                e.stopPropagation();
-                openLexiconDrawer(card.id);
-              }
-            }}
-          >
-            <Icon name="film" size={9} />
-            {filmCount(card)}部片 · {card.examples?.length ?? 0}例
-          </span>
-        {/if}
         {#if (card.encounters ?? 1) >= 2}
-          <span
-            class="meta enc"
-            title="遇见过 {card.encounters} 次{card.last_seen_at
-              ? ` · 最近：${formatSeen(card.last_seen_at)}`
-              : ''}"
-          >
+          <span class="meta enc" title="遇见过 {card.encounters} 次">
             ×{card.encounters}
           </span>
         {/if}
-        {#if families[card.id]?.length || card.parent_id}
-          <button
-            type="button"
-            class="family-pill"
-            title={families[card.id]?.length
-              ? `这个母卡下有 ${families[card.id].length} 条衍生词块，点击进入词族`
-              : '查看母卡词族'}
-            onclick={(e) => {
-              e.stopPropagation();
-              onAskFamily?.(card);
-            }}
-          >
-            <Icon name="family" size={9} />
-            {families[card.id]?.length ? `家族 ${families[card.id].length}` : '词族'}
-          </button>
-        {/if}
-        <span class="mastery" title="掌握度 {card.mastery ?? 0}/3">
-          {#each [0, 1, 2] as level}
-            <i class:on={Number(card.mastery ?? 0) > level}></i>
-          {/each}
-        </span>
       </div>
     </article>
 {/snippet}
@@ -402,7 +336,7 @@
   }
   .flat-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(224px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
     gap: var(--sp-2);
     align-items: stretch;
   }
@@ -525,8 +459,7 @@
     padding-top: var(--sp-1);
     min-height: 18px;
   }
-  .tag-pill,
-  .family-pill {
+  .tag-pill {
     appearance: none;
     display: inline-flex;
     align-items: center;
@@ -540,17 +473,11 @@
     line-height: 1;
     white-space: nowrap;
     cursor: default;
-  }
-  .tag-pill {
     background: var(--fill);
     color: var(--ink-2);
   }
   .tag-pill:hover,
   .tag-pill.on {
-    background: var(--accent-soft);
-    color: var(--accent-text);
-  }
-  .family-pill {
     background: var(--accent-soft);
     color: var(--accent-text);
   }
@@ -563,19 +490,11 @@
     color: var(--ink-3);
     white-space: nowrap;
   }
-  .mastery {
-    display: inline-flex;
-    gap: 3px;
+  .note-badge {
+    opacity: 0.78;
+  }
+  .meta.enc {
     margin-left: auto;
-    flex: 0 0 auto;
-  }
-  .mastery i {
-    width: 5px;
-    height: 5px;
-    border-radius: var(--rad-pill);
-    background: var(--line);
-  }
-  .mastery i.on {
-    background: var(--accent);
+    font-variant-numeric: tabular-nums;
   }
 </style>

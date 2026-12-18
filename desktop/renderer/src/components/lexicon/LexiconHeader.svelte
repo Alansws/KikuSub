@@ -1,30 +1,31 @@
 <script lang="ts">
   /**
-   * 个人词库顶栏（P1-1，2026-12-15 收敛为 2 层顶栏中的页头层）：
-   * 左侧标题 + 统计；右侧仅保留「词库 | 词族 | 复习」分段 + 开始复习 + 新建 +
-   * 一个「⋯」PopoverControl（收拢 体检 / 补齐罗马音 / 导入 / 导出 / 管理标签）。
-   * 撤销 / 重做由全局顶栏在 `app.view === 'lexicon'` 时直连词库撤销栈，不重复渲染。
+   * 个人词库极简顶栏（2026-12-18 轻量化重构）：
+   * 左侧标题 + 极简计数（仅待补释义 > 0 时给轻提示）；
+   * 右侧仅留「复习 / 返回词库」+「+ 新建」+「⋯」菜单（含背诵遮罩切换、体检、补齐罗马音、导入、导出、管理标签）。
    */
   import Icon from '../Icon.svelte';
-  import { MacButton, PopoverControl, SegmentedControl, type SegmentOption } from '../ui';
+  import { MacButton, PopoverControl } from '../ui';
   import {
     backfillRomaji,
-    dueCardCount,
     lexicon,
     lexiconStats,
     setLexiconFilter,
+    type LexiconMask,
   } from '../../lib/lexicon.svelte';
-  import { openReviewStage } from '../../lib/lexiconReviewStore.svelte';
+  import { closeReviewStage, openReviewStage } from '../../lib/lexiconReviewStore.svelte';
 
   let {
     view = $bindable('library'),
+    mask = $bindable<LexiconMask>('off'),
     onNew = undefined,
     onHealth = undefined,
     onImport = undefined,
     onExport = undefined,
     onManageTags = undefined,
   }: {
-    view?: 'library' | 'family' | 'review';
+    view?: 'library' | 'review';
+    mask?: LexiconMask;
     onNew?: () => void;
     onHealth?: () => void;
     onImport?: () => void;
@@ -35,7 +36,6 @@
   let moreOpen = $state(false);
 
   const stats = $derived(lexiconStats());
-  const due = $derived(dueCardCount());
   const missingRomaji = $derived(
     lexicon.cards.filter((card) => !String(card.romaji ?? '').trim()).length,
   );
@@ -43,21 +43,25 @@
     new Set(lexicon.cards.flatMap((card) => (card.tags ?? []).map((tag) => String(tag).trim()).filter(Boolean))).size,
   );
 
-  const viewOptions = $derived<SegmentOption[]>([
-    { value: 'library', label: '词库', title: '词库卡片与列表' },
-    { value: 'family', label: '词族', title: '按母词 / 子卡整理词族' },
-    {
-      value: 'review',
-      label: '复习',
-      title: '沉浸式 SRS 复习',
-      badge: due > 0 ? String(due) : undefined,
-      badgeTone: 'accent',
-    },
-  ]);
+  const maskOptions: { value: LexiconMask; label: string; title: string }[] = [
+    { value: 'off', label: '正常', title: '不遮挡' },
+    { value: 'meaning', label: '遮释义', title: '遮住释义，悬停或点击单卡揭晓' },
+    { value: 'term', label: '遮日语', title: '遮住日语，练「看到中文想日语」' },
+  ];
 
-  function changeView(next: string) {
-    view = next as 'library' | 'family' | 'review';
-    if (next === 'review') void openReviewStage('due');
+  function toggleReviewView() {
+    if (view === 'review') {
+      closeReviewStage();
+      view = 'library';
+    } else {
+      view = 'review';
+      void openReviewStage('due');
+    }
+  }
+
+  function setMask(next: LexiconMask) {
+    mask = next;
+    moreOpen = false;
   }
 
   function run(action: (() => void) | undefined) {
@@ -68,48 +72,33 @@
 
 <header class="lex-head">
   <div class="titles">
-    <h1>个人词库</h1>
-    <p class="lead">看片时随手记下的词与语块 · 纯本地，只留在这台机器上</p>
-  </div>
-
-  <div class="stats" aria-label="词库统计">
-    <span class="stat"><b>{stats.total}</b> 条</span>
-    <span class="dot" aria-hidden="true"></span>
-    <span class="stat" class:tone-accent={stats.added_7d > 0}>本周 +{stats.added_7d}</span>
-    <span class="dot" aria-hidden="true"></span>
-    <button
-      type="button"
-      class="stat stat-btn"
-      class:tone-warn={stats.missing_meaning > 0}
-      title="只看还没写中文释义的词条"
-      onclick={() => setLexiconFilter(stats.missing_meaning ? 'incomplete' : 'all')}
-    >
-      待补释义 <b>{stats.missing_meaning}</b>
-    </button>
-    <span class="dot" aria-hidden="true"></span>
-    <span class="stat">来源 <b>{stats.sources_count}</b> 部片</span>
+    <div class="title-row">
+      <h1>个人词库</h1>
+      <span class="sub-meta">{stats.total} 条 · 纯本地语料档案</span>
+      {#if stats.missing_meaning > 0}
+        <button
+          type="button"
+          class="missing-tip"
+          title="只看还没写中文释义的词条"
+          onclick={() => setLexiconFilter(lexicon.filter === 'incomplete' ? 'all' : 'incomplete')}
+        >
+          待补释义 {stats.missing_meaning}
+        </button>
+      {/if}
+    </div>
   </div>
 
   <div class="head-actions">
-    <SegmentedControl
-      options={viewOptions}
-      value={view}
+    <MacButton
       size="sm"
-      ariaLabel="词库视角"
-      onchange={changeView}
-    />
-    {#if view !== 'review'}
-      <MacButton
-        size="sm"
-        variant="secondary"
-        title="沉浸式 SRS 复习：Space 翻面、1-4 评分"
-        data-lex-review-open
-        onclick={() => void openReviewStage('due')}
-      >
-        <Icon name="book" size={11} />
-        开始复习
-      </MacButton>
-    {/if}
+      variant="secondary"
+      title={view === 'review' ? '返回个人词库' : '沉浸式 SRS 复习'}
+      data-lex-review-open
+      onclick={toggleReviewView}
+    >
+      <Icon name={view === 'review' ? 'arrow-left' : 'book'} size={11} />
+      {view === 'review' ? '返回词库' : '复习'}
+    </MacButton>
     <MacButton variant="primary" size="sm" title="新建一条词条" data-lex-new onclick={() => onNew?.()}>
       <Icon name="plus" size={11} />
       新建
@@ -129,10 +118,10 @@
           size="sm"
           variant="ghost"
           icon
-          active={open}
+          active={open || mask !== 'off'}
           ariaLabel="更多词库操作"
           ariaExpanded={open}
-          title="更多：体检 · 补齐罗马音 · 导入 · 导出 · 管理标签"
+          title={mask !== 'off' ? `更多（当前遮罩：${mask === 'meaning' ? '遮释义' : '遮日语'}）` : '更多操作'}
           data-lex-more
           onclick={toggle}
         >
@@ -141,6 +130,26 @@
       {/snippet}
       {#snippet children()}
         <div class="lex-menu" role="menu" aria-label="更多词库操作">
+          <div class="lm-section-title">背诵遮罩</div>
+          {#each maskOptions as option (option.value)}
+            <button
+              type="button"
+              class="lm-item"
+              class:on={mask === option.value}
+              role="menuitemradio"
+              aria-checked={mask === option.value}
+              data-lex-mask-option={option.value}
+              title={option.title}
+              onclick={() => setMask(option.value)}
+            >
+              <Icon name={option.value === 'off' ? 'eye' : 'eye-off'} size={11} />
+              <span class="lm-label">{option.label}</span>
+              {#if mask === option.value}
+                <span class="lm-check"><Icon name="check" size={11} /></span>
+              {/if}
+            </button>
+          {/each}
+          <div class="lm-sep" role="separator"></div>
           <button
             type="button"
             class="lm-item"
@@ -157,7 +166,7 @@
             class="lm-item"
             role="menuitem"
             disabled={!missingRomaji}
-            title={missingRomaji ? `${missingRomaji} 条还没有罗马音（带汉字的用系统分词器补齐）` : '所有词条都已有罗马音'}
+            title={missingRomaji ? `${missingRomaji} 条还没有罗马音` : '所有词条都已有罗马音'}
             onclick={() => run(() => void backfillRomaji())}
           >
             <Icon name="sparkle" size={11} />
@@ -214,6 +223,12 @@
     flex: 1 1 200px;
     min-width: 180px;
   }
+  .title-row {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-2);
+    flex-wrap: wrap;
+  }
   .titles h1 {
     margin: 0;
     font-size: var(--fs-display);
@@ -221,42 +236,25 @@
     letter-spacing: -0.01em;
     color: var(--ink);
   }
-  .lead {
-    margin: var(--sp-1) 0 0;
+  .sub-meta {
     font-size: var(--fs-label);
     color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
   }
-  .stats {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-2);
-    font-size: var(--fs-label);
-    color: var(--ink-3);
-  }
-  .stat b {
-    color: var(--ink);
-    font-weight: 600;
-  }
-  .stat-btn {
+  .missing-tip {
     appearance: none;
     border: 0;
-    padding: 0;
-    background: none;
+    padding: 1px var(--sp-2);
+    border-radius: var(--rad-pill);
+    background: var(--fill);
+    color: var(--danger);
     font: inherit;
-    color: inherit;
+    font-size: var(--fs-label);
+    font-weight: 500;
     cursor: default;
   }
-  .tone-accent b {
-    color: var(--accent-text);
-  }
-  .tone-warn b {
-    color: var(--danger);
-  }
-  .dot {
-    width: 3px;
-    height: 3px;
-    border-radius: var(--rad-pill);
-    background: var(--line);
+  .missing-tip:hover {
+    background: var(--hover);
   }
   .head-actions {
     display: inline-flex;
@@ -273,6 +271,17 @@
     flex-direction: column;
     gap: 2px;
     padding: var(--sp-1);
+  }
+  .lm-section-title {
+    padding: 2px var(--sp-2);
+    font-size: var(--fs-label);
+    color: var(--ink-3);
+    font-weight: 500;
+  }
+  .lm-sep {
+    height: 1px;
+    margin: var(--sp-1) var(--sp-1);
+    background: var(--line-2);
   }
   .lm-item {
     appearance: none;
@@ -293,12 +302,22 @@
   .lm-item:hover:not(:disabled) {
     background: var(--hover);
   }
+  .lm-item.on {
+    background: var(--accent-soft);
+    color: var(--accent-text);
+  }
   .lm-item:disabled {
     color: var(--ink-3);
     opacity: 0.6;
   }
   .lm-label {
     flex: none;
+  }
+  .lm-check {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    color: var(--accent-text);
   }
   .lm-sub {
     margin-left: auto;

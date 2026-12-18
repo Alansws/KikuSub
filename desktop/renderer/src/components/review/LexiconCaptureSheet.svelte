@@ -302,8 +302,8 @@
           <span class="lx-dup-text">
             {#if isEditTermConflict}
               词库中已存在「{hint.term}」，不能直接重命名为重复词条
-            {:else if hint.kind === 'near' && dupCard?.meaning?.trim()}
-              词库已有近形词「{hint.term}」（{dupCard.meaning.trim()}）— 确认作为独立词条保存，还是改回「{hint.term}」？
+            {:else if hint.kind === 'near'}
+              词库已有相似词「{hint.term}」{dupCard?.meaning?.trim() ? `（${dupCard.meaning.trim()}）` : ''}
             {:else}
               {duplicateMessage(hint, lexicon.draft.term)}
             {/if}
@@ -318,8 +318,17 @@
                 查看旧卡
               </MacButton>
             {:else}
-              <MacButton size="sm" variant="ghost" onclick={() => onTerm(hint.term)}>
-                改回「{hint.term}」
+              <label class="lx-dup-link">
+                <CheckBox
+                  checked={lexicon.pendingRelatedId === hint.id}
+                  ariaLabel="保存后顺手关联"
+                  onclick={() =>
+                    (lexicon.pendingRelatedId = lexicon.pendingRelatedId === hint.id ? '' : hint.id)}
+                />
+                <span>保存后顺手关联</span>
+              </label>
+              <MacButton size="sm" variant="ghost" onclick={() => editDuplicate(hint)}>
+                查看
               </MacButton>
             {/if}
           </div>
@@ -471,7 +480,7 @@
         <span class="lx-label">标签（选填）</span>
         <LexiconTagPicker
           selected={lexicon.draft.tags}
-          placeholder="输入标签回车，或点已有 / 预置标签"
+          placeholder="输入自定义标签回车，或点已有标签"
           onManageTags={openLexiconTagManager}
           onchange={(next) => (lexicon.draft.tags = next)}
         />
@@ -489,85 +498,6 @@
         {/if}
       </div>
 
-      <div class="lx-field lx-parent-field" data-lex-parent-field>
-        <span class="lx-label">所属母卡（词族，选填）</span>
-        {#if currentParent}
-          <div class="lx-parent-chip">
-            <Icon name="corner-down-right" size={10} />
-            <span class="lx-parent-term">{currentParent.term}</span>
-            {#if currentParent.meaning}
-              <span class="lx-parent-meaning">{currentParent.meaning}</span>
-            {/if}
-            <button
-              type="button"
-              class="lx-parent-unbind"
-              title="解绑母卡"
-              data-lex-parent-clear
-              onclick={() => {
-                setLexiconDraftParent('');
-                closeParentPicker();
-              }}
-            >
-              解绑
-            </button>
-          </div>
-        {/if}
-        {#if !parentPickerOpen}
-          <button
-            type="button"
-            class="lx-parent-trigger"
-            data-lex-parent-trigger
-            aria-expanded="false"
-            title="点击搜索并选择母卡"
-            onclick={() => void openParentPicker()}
-          >
-            <span>{currentParent ? '更换母卡…' : '选择母卡…'}</span>
-            <Icon name="chevron-down" size={10} />
-          </button>
-        {:else}
-          <div class="lx-parent-picker">
-            <input
-              bind:this={parentSearchEl}
-              class="lx-input"
-              value={parentQuery}
-              data-lex-parent-search
-              placeholder="搜索母卡词条（留空则不归属）"
-              autocomplete="off"
-              oninput={(e) => (parentQuery = e.currentTarget.value)}
-              onkeydown={(e) => {
-                if (e.key === 'Escape') {
-                  e.preventDefault();
-                  closeParentPicker();
-                } else if (e.key === 'Enter' && !e.isComposing && parentCandidates.length) {
-                  e.preventDefault();
-                  pickParent(parentCandidates[0].id);
-                }
-              }}
-            />
-            <div class="lx-parent-list">
-              {#each parentCandidates as option (option.id)}
-                <button
-                  type="button"
-                  class="lx-parent-option"
-                  data-lex-parent-option={option.id}
-                  onclick={() => pickParent(option.id)}
-                >
-                  <span class="lx-parent-term">{option.term}</span>
-                  {#if option.meaning}
-                    <span class="lx-parent-meaning">{option.meaning}</span>
-                  {/if}
-                </button>
-              {/each}
-              {#if !parentCandidates.length}
-                <span class="lx-parent-empty">没有匹配的词条</span>
-              {/if}
-              <button type="button" class="lx-parent-option lx-parent-cancel" onclick={closeParentPicker}>
-                取消选择
-              </button>
-            </div>
-          </div>
-        {/if}
-      </div>
     </div>
 
     <div class="lx-fold">
@@ -645,6 +575,85 @@
               oninput={(e) => (lexicon.draft.note = e.currentTarget.value)}
             />
           </label>
+          <div class="lx-field lx-parent-field" data-lex-parent-field>
+            <span class="lx-label">关联已有词（选填）</span>
+            {#if currentParent}
+              <div class="lx-parent-chip">
+                <Icon name="corner-down-right" size={10} />
+                <span class="lx-parent-term">{currentParent.term}</span>
+                {#if currentParent.meaning}
+                  <span class="lx-parent-meaning">{currentParent.meaning}</span>
+                {/if}
+                <button
+                  type="button"
+                  class="lx-parent-unbind"
+                  title="解除关联"
+                  data-lex-parent-clear
+                  onclick={() => {
+                    setLexiconDraftParent('');
+                    closeParentPicker();
+                  }}
+                >
+                  解绑
+                </button>
+              </div>
+            {/if}
+            {#if !parentPickerOpen}
+              <button
+                type="button"
+                class="lx-parent-trigger"
+                data-lex-parent-trigger
+                aria-expanded="false"
+                title="点击搜索并选择关联词"
+                onclick={() => void openParentPicker()}
+              >
+                <span>{currentParent ? '更换关联词' : '选择关联词'}</span>
+                <Icon name="chevron-down" size={10} />
+              </button>
+            {:else}
+              <div class="lx-parent-picker">
+                <input
+                  bind:this={parentSearchEl}
+                  class="lx-input"
+                  value={parentQuery}
+                  data-lex-parent-search
+                  placeholder="搜索词条（留空则不关联）"
+                  autocomplete="off"
+                  oninput={(e) => (parentQuery = e.currentTarget.value)}
+                  onkeydown={(e) => {
+                    if (e.key === 'Escape') {
+                      e.preventDefault();
+                      closeParentPicker();
+                    } else if (e.key === 'Enter' && !e.isComposing && parentCandidates.length) {
+                      e.preventDefault();
+                      pickParent(parentCandidates[0].id);
+                    }
+                  }}
+                />
+                <div class="lx-parent-list">
+                  {#each parentCandidates as option (option.id)}
+                    <button
+                      type="button"
+                      class="lx-parent-option"
+                      data-lex-parent-option={option.id}
+                      onclick={() => pickParent(option.id)}
+                    >
+                      <span class="lx-parent-term">{option.term}</span>
+                      {#if option.meaning}
+                        <span class="lx-parent-meaning">{option.meaning}</span>
+                      {/if}
+                    </button>
+                  {/each}
+                  {#if !parentCandidates.length}
+                    <span class="lx-parent-empty">没有匹配的词条</span>
+                  {/if}
+                  <button type="button" class="lx-parent-option lx-parent-cancel" onclick={closeParentPicker}>
+                    取消选择
+                  </button>
+                </div>
+              </div>
+            {/if}
+          </div>
         </div>
       {/if}
     </div>
@@ -865,7 +874,17 @@
   .lx-dup-acts {
     flex: 0 0 auto;
     display: inline-flex;
+    align-items: center;
     gap: var(--sp-1);
+  }
+  .lx-dup-link {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    font-size: var(--fs-label);
+    color: var(--ink-2);
+    white-space: nowrap;
+    cursor: default;
   }
 
   /* 所属母卡（词族）选择器。 */

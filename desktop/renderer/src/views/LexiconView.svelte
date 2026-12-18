@@ -1,23 +1,23 @@
 <script lang="ts">
   /**
-   * 个人词库页面薄壳（P1 重构 + 2026-12-15 视觉/交互重构）：挂载三视角（词库 / 词族 / 复习）、
-   * 卡片与列表、**共用右侧详情抽屉**（词库与词族两视角点击任意词条都能即时滑出）、
-   * 体检/导出/标签管理弹窗与批量操作条；状态与业务动作全部在
-   * `lib/lexicon.svelte.ts` / `lexiconReviewStore.svelte.ts`。
+   * 个人词库页面薄壳（2026-12-18 A+B 混合视图重构）：
+   * - 默认网格模式（方案 A）：卡片网格 + 点击滑出右侧详情抽屉；
+   * - 列表模式（方案 B）：左按影片分组目录 + 右常驻宽敞详情面板，支持 ↑/↓ 极速切词。
    */
   import { onMount } from 'svelte';
-  import { MacButton, ModalSheet, SelectControl } from '../components/ui';
+  import { MacButton } from '../components/ui';
   import LexiconHeader from '../components/lexicon/LexiconHeader.svelte';
   import LexiconToolbar from '../components/lexicon/LexiconToolbar.svelte';
   import LexiconCardGrid from '../components/lexicon/LexiconCardGrid.svelte';
   import LexiconCardList from '../components/lexicon/LexiconCardList.svelte';
   import LexiconDetailDrawer from '../components/lexicon/LexiconDetailDrawer.svelte';
-  import LexiconFamilyBoard from '../components/lexicon/LexiconFamilyBoard.svelte';
   import LexiconReviewStage from '../components/lexicon/LexiconReviewStage.svelte';
   import LexiconHealthSheet from '../components/lexicon/LexiconHealthSheet.svelte';
   import LexiconExportSheet from '../components/lexicon/LexiconExportSheet.svelte';
   import LexiconTagPicker from '../components/lexicon/LexiconTagPicker.svelte';
   import { confirmSheet } from '../lib/confirmSheet.svelte';
+  import { filmName } from '../lib/filmName';
+  import { groupCardsByFilm } from '../lib/lexiconFamily';
   import {
     copyLexiconTerm,
     deleteLexiconCard,
@@ -31,42 +31,47 @@
     speakCard,
     cardTtsTag,
     visibleLexiconCards,
-    toggleSelectCard,
     clearSelection,
     batchDeleteLexicon,
     batchTagLexicon,
-    batchGroupLexicon,
-    familyIndex,
-    isIncomplete,
-    saveInlineMeaning,
-    nextIncompleteCard,
     type LexiconMask,
     type LexiconViewMode,
   } from '../lib/lexicon.svelte';
-  import { reviewStage, closeReviewStage } from '../lib/lexiconReviewStore.svelte';
+  import { reviewStage } from '../lib/lexiconReviewStore.svelte';
   import { app, loadTtsVoices, tts } from '../lib/store.svelte';
 
-  let view = $state<'library' | 'family' | 'review'>('library');
+  let view = $state<'library' | 'review'>('library');
   let viewMode = $state<LexiconViewMode>('grid');
   let mask = $state<LexiconMask>('off');
   let revealId = $state('');
   let exportOpen = $state(false);
-  let bulkMenu = $state<'' | 'tag' | 'family'>('');
+  let bulkMenu = $state<'' | 'tag'>('');
   let bulkAddTags = $state<string[]>([]);
   let bulkRemoveTags = $state<string[]>([]);
-  let bulkParent = $state('');
-  let familyFocus = $state('');
 
   const rows = $derived(visibleLexiconCards());
   const rowIds = $derived(rows.map((card) => card.id));
+  const groupedRows = $derived(groupCardsByFilm(rows, filmName).flatMap((group) => group.cards));
   const drawerCard = $derived(
     lexicon.drawerId ? lexicon.cards.find((card) => card.id === lexicon.drawerId) ?? null : null,
   );
-  const families = $derived(familyIndex());
+  const activeListCard = $derived(
+    groupedRows.find((card) => card.id === lexicon.drawerId) ?? groupedRows[0] ?? null,
+  );
 
   onMount(() => {
     void loadLexicon(true);
     if (!tts.loaded) void loadTtsVoices();
+  });
+
+  $effect(() => {
+    if (view === 'review' && !reviewStage.open) view = 'library';
+  });
+
+  $effect(() => {
+    if (viewMode === 'list' && groupedRows.length > 0 && !groupedRows.some((card) => card.id === lexicon.drawerId)) {
+      lexicon.drawerId = groupedRows[0].id;
+    }
   });
 
   function ttsHint(card: { id: string }): string {
@@ -88,12 +93,6 @@
       destructive: true,
     });
     if (ok) await deleteLexiconCard(card.id);
-  }
-
-  async function openFamily(card: { id: string; parent_id?: string }) {
-    const root = card.parent_id || card.id;
-    familyFocus = root;
-    view = 'family';
   }
 
   async function onBulkDelete() {
@@ -121,44 +120,31 @@
     bulkMenu = '';
   }
 
-  async function applyBulkFamily() {
-    if (!bulkParent) return;
-    const children = lexicon.selectedIds.filter((id) => id !== bulkParent);
-    await batchGroupLexicon(bulkParent, children);
-    bulkParent = '';
-    bulkMenu = '';
-  }
-
-  let inlineId = $state('');
-  let inlineValue = $state('');
-
-  async function startInline(card: { id: string; meaning?: string }) {
-    if (inlineId === card.id) return;
-    inlineId = card.id;
-    inlineValue = card.meaning ?? '';
-  }
-
-  async function commitInline(card: { id: string; term: string; meaning?: string; created_at?: number; updated_at?: number; examples?: unknown[] }, jump = false) {
-    if (inlineId !== card.id) return;
-    const next = inlineValue.trim();
-    const wasIncomplete = isIncomplete(card as never);
-    inlineId = '';
-    if (next !== String(card.meaning ?? '').trim()) await saveInlineMeaning(card as never, next);
-    if (!jump || !wasIncomplete || !next) return;
-    const following = nextIncompleteCard(rows, card.id);
-    if (following) await startInline(following);
+  function handleWindowKeydown(e: KeyboardEvent) {
+    if (app.view !== 'lexicon') return;
+    if (e.key === 'Escape' && viewMode === 'grid' && !lexicon.selecting) {
+      lexicon.drawerId = '';
+      return;
+    }
+    if (view !== 'library' || viewMode !== 'list' || !groupedRows.length) return;
+    const activeEl = document.activeElement as HTMLElement | null;
+    const tag = activeEl?.tagName ?? '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || activeEl?.isContentEditable) return;
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    const curIndex = groupedRows.findIndex((card) => card.id === lexicon.drawerId);
+    const delta = e.key === 'ArrowDown' ? 1 : -1;
+    const nextIndex = curIndex < 0 ? 0 : Math.max(0, Math.min(groupedRows.length - 1, curIndex + delta));
+    lexicon.drawerId = groupedRows[nextIndex].id;
   }
 </script>
 
-<svelte:window onkeydown={(e: KeyboardEvent) => {
-  if (app.view !== 'lexicon') return;
-  if (e.key === 'Escape' && !lexicon.selecting) lexicon.drawerId = '';
-  if (view === 'review' && !reviewStage.open) view = 'library';
-}} />
+<svelte:window onkeydown={handleWindowKeydown} />
 
 <main class="lex-page" data-lex-page>
   <LexiconHeader
     bind:view
+    bind:mask
     onNew={openLexiconNew}
     onHealth={() => void runLexiconHealth()}
     onImport={openLexiconImport}
@@ -171,131 +157,119 @@
   {:else}
     <div class="library">
       <div class="library-main">
-        {#if view === 'family'}
-          <LexiconFamilyBoard focusId={familyFocus} onFocusConsumed={() => (familyFocus = '')} />
-        {:else}
-          <LexiconToolbar bind:viewMode bind:mask visibleIds={rowIds} />
+        <LexiconToolbar bind:viewMode visibleIds={rowIds} />
 
-          {#if mask !== 'off'}
-            <div class="mask-hint">
-              背诵遮罩：{mask === 'meaning' ? '遮释义' : '遮日语'} · 点击单卡揭晓
-            </div>
-          {/if}
+        {#if mask !== 'off'}
+          <div class="mask-hint">
+            背诵遮罩：{mask === 'meaning' ? '遮释义' : '遮日语'} · 点击单卡揭晓
+          </div>
+        {/if}
 
-          {#if lexicon.selecting && lexicon.selectedIds.length}
-            <div class="bulk-bar" data-lex-bulk-bar>
-              <span class="bulk-count">已选 <b>{lexicon.selectedIds.length}</b> 张</span>
-              <MacButton size="sm" variant="ghost" active={bulkMenu === 'tag'} onclick={() => (bulkMenu = bulkMenu === 'tag' ? '' : 'tag')}>
-                打标签
-              </MacButton>
-              <MacButton size="sm" variant="ghost" active={bulkMenu === 'family'} onclick={() => (bulkMenu = bulkMenu === 'family' ? '' : 'family')}>
-                设为词族
-              </MacButton>
-              <MacButton size="sm" variant="ghost" onclick={() => (exportOpen = true)}>
-                导出已选
-              </MacButton>
-              <MacButton size="sm" variant="destructive" onclick={() => void onBulkDelete()}>
-                删除已选
-              </MacButton>
-              <MacButton size="sm" variant="ghost" onclick={clearSelection}>清空选择</MacButton>
-              {#if bulkMenu === 'tag'}
-                <div class="bulk-panel bulk-tag-panel" data-lex-bulk-tag-panel>
-                  <div class="bulk-tag-block">
-                    <span class="bulk-tag-label">批量添加</span>
-                    <LexiconTagPicker
-                      selected={bulkAddTags}
-                      compact
-                      placeholder="选择或输入要添加的标签"
-                      onchange={(next) => (bulkAddTags = next)}
-                    />
-                    <MacButton size="sm" variant="primary" disabled={!bulkAddTags.length} onclick={() => void applyBulkAddTags()}>
-                      添加到已选
-                    </MacButton>
-                  </div>
-                  <div class="bulk-tag-block">
-                    <span class="bulk-tag-label">批量移除</span>
-                    <LexiconTagPicker
-                      selected={bulkRemoveTags}
-                      compact
-                      placeholder="选择要从已选词条移除的标签"
-                      onchange={(next) => (bulkRemoveTags = next)}
-                    />
-                    <MacButton size="sm" variant="destructive" disabled={!bulkRemoveTags.length} onclick={() => void applyBulkRemoveTags()}>
-                      从已选移除
-                    </MacButton>
-                  </div>
+        {#if lexicon.selecting && lexicon.selectedIds.length}
+          <div class="bulk-bar" data-lex-bulk-bar>
+            <span class="bulk-count">已选 <b>{lexicon.selectedIds.length}</b> 张</span>
+            <MacButton size="sm" variant="ghost" active={bulkMenu === 'tag'} onclick={() => (bulkMenu = bulkMenu === 'tag' ? '' : 'tag')}>
+              打标签
+            </MacButton>
+            <MacButton size="sm" variant="ghost" onclick={() => (exportOpen = true)}>
+              导出已选
+            </MacButton>
+            <MacButton size="sm" variant="destructive" onclick={() => void onBulkDelete()}>
+              删除已选
+            </MacButton>
+            <MacButton size="sm" variant="ghost" onclick={clearSelection}>清空选择</MacButton>
+            {#if bulkMenu === 'tag'}
+              <div class="bulk-panel bulk-tag-panel" data-lex-bulk-tag-panel>
+                <div class="bulk-tag-block">
+                  <span class="bulk-tag-label">批量添加</span>
+                  <LexiconTagPicker
+                    selected={bulkAddTags}
+                    compact
+                    placeholder="选择或输入要添加的标签"
+                    onchange={(next) => (bulkAddTags = next)}
+                  />
+                  <MacButton size="sm" variant="primary" disabled={!bulkAddTags.length} onclick={() => void applyBulkAddTags()}>
+                    添加到已选
+                  </MacButton>
                 </div>
-              {:else if bulkMenu === 'family'}
-                <div class="bulk-panel">
-                  <SelectControl
-                    size="sm"
-                    value={bulkParent}
-                    ariaLabel="选择母卡"
-                    onchange={(e) => (bulkParent = e.currentTarget.value)}
-                  >
-                    <option value="">选择母卡</option>
-                    {#each lexicon.cards.filter((card) => lexicon.selectedIds.includes(card.id)) as option (option.id)}
-                      <option value={option.id}>{option.term}</option>
-                    {/each}
-                  </SelectControl>
-                  <MacButton size="sm" variant="primary" disabled={!bulkParent} onclick={() => void applyBulkFamily()}>挂为子卡</MacButton>
+                <div class="bulk-tag-block">
+                  <span class="bulk-tag-label">批量移除</span>
+                  <LexiconTagPicker
+                    selected={bulkRemoveTags}
+                    compact
+                    placeholder="选择要从已选词条移除的标签"
+                    onchange={(next) => (bulkRemoveTags = next)}
+                  />
+                  <MacButton size="sm" variant="destructive" disabled={!bulkRemoveTags.length} onclick={() => void applyBulkRemoveTags()}>
+                    从已选移除
+                  </MacButton>
                 </div>
-              {/if}
-            </div>
-          {/if}
-
-          <div class="list-scroll">
-            {#if !lexicon.ready}
-              <div class="lex-empty">正在读取词库…</div>
-            {:else if !rows.length}
-              <div class="lex-empty">
-                {#if lexicon.query}
-                  没有匹配「{lexicon.query}」的词条。
-                {:else if lexicon.filter === 'incomplete'}
-                  所有词条都写好释义了。
-                {:else if lexicon.filter === 'due'}
-                  今天没有到期该复习的词条。
-                {:else if lexicon.filter === 'repeated'}
-                  还没有遇见 ≥2 次的词。
-                {:else if lexicon.filter === 'recent'}
-                  这周还没收录新词。回到核对台听到不认识的词，右键就能收进来。
-                {:else if lexicon.tag}
-                  没有带标签「{lexicon.tag}」的词条。
-                {:else}
-                  词库还是空的。点右上角「+ 新建」或在核对台里右键「收入个人词库」。
-                {/if}
               </div>
-            {:else if viewMode === 'grid'}
-              <LexiconCardGrid
-                cards={rows}
-                {mask}
-                {revealId}
-                visibleIds={rowIds}
-                onReveal={(card) => (revealId = revealId === card.id ? '' : card.id)}
-                onEdit={(card) => openLexiconEdit(card)}
-                onCopy={(card) => void copyLexiconTerm(card)}
-                onSpeak={(card) => void speakCard(card)}
-                onDelete={(card) => void removeCard(card)}
-                onAskFamily={(card) => void openFamily(card)}
-                {ttsHint}
-                {ttsActive}
-              />
-            {:else}
-              <LexiconCardList
-                cards={rows}
-                {mask}
-                visibleIds={rowIds}
-                onReveal={(card) => (revealId = revealId === card.id ? '' : card.id)}
-                onEdit={(card) => openLexiconEdit(card)}
-                onDelete={(card) => void removeCard(card)}
-              />
             {/if}
           </div>
         {/if}
+
+        <div class="list-scroll">
+          {#if !lexicon.ready}
+            <div class="lex-empty">正在读取词库…</div>
+          {:else if !rows.length}
+            <div class="lex-empty">
+              {#if lexicon.query}
+                没有匹配「{lexicon.query}」的词条。
+              {:else if lexicon.filter === 'incomplete'}
+                所有词条都写好释义了。
+              {:else if lexicon.filter === 'due'}
+                今天没有到期该复习的词条。
+              {:else if lexicon.filter === 'repeated'}
+                还没有遇见 ≥2 次的词。
+              {:else if lexicon.filter === 'recent'}
+                这周还没收录新词。回到核对台听到不认识的词，右键就能收进来。
+              {:else if lexicon.tag}
+                没有带标签「{lexicon.tag}」的词条。
+              {:else}
+                词库还是空的。点右上角「+ 新建」或在核对台里右键「收入个人词库」。
+              {/if}
+            </div>
+          {:else if viewMode === 'grid'}
+            <LexiconCardGrid
+              cards={rows}
+              {mask}
+              {revealId}
+              visibleIds={rowIds}
+              onReveal={(card) => (revealId = revealId === card.id ? '' : card.id)}
+              onEdit={(card) => openLexiconEdit(card)}
+              onCopy={(card) => void copyLexiconTerm(card)}
+              onSpeak={(card) => void speakCard(card)}
+              onDelete={(card) => void removeCard(card)}
+              {ttsHint}
+              {ttsActive}
+            />
+          {:else}
+            <div class="split-layout" data-lex-split-layout>
+              <div class="split-list">
+                <LexiconCardList
+                  cards={rows}
+                  {mask}
+                  visibleIds={rowIds}
+                  activeId={activeListCard?.id ?? ''}
+                  onSelect={(card) => (lexicon.drawerId = card.id)}
+                  onReveal={(card) => (revealId = revealId === card.id ? '' : card.id)}
+                />
+              </div>
+              <div class="split-pane">
+                {#if activeListCard}
+                  <LexiconDetailDrawer card={activeListCard} mode="pane" />
+                {:else}
+                  <div class="lex-empty">选择一条词条查看详情</div>
+                {/if}
+              </div>
+            </div>
+          {/if}
+        </div>
       </div>
 
-      {#if drawerCard}
-        <LexiconDetailDrawer card={drawerCard} />
+      {#if viewMode === 'grid' && drawerCard}
+        <LexiconDetailDrawer card={drawerCard} mode="drawer" />
       {/if}
     </div>
   {/if}
@@ -384,6 +358,31 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
+  }
+  .split-layout {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    border-radius: var(--rad-card);
+    background: var(--surface);
+    box-shadow: var(--shadow-card);
+    overflow: hidden;
+  }
+  .split-list {
+    width: clamp(300px, 38%, 440px);
+    flex: 0 0 auto;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    border-right: 0.5px solid var(--line);
+    background: var(--bg-inspector);
+  }
+  .split-pane {
+    flex: 1 1 0;
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
   }
   .lex-empty {
     padding: var(--sp-8) var(--sp-4);

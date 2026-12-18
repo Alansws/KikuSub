@@ -1,49 +1,51 @@
 <script lang="ts">
   /**
-   * 右侧词卡详情抽屉（P1-2）：--bg-inspector 基底 + --surface 分组卡（360–400px），
-   * 五个区块：头部（词条 / 罗马音 / TTS / 掌握度）、释义与笔记、标签、
-   * 完整遇见例句时间线（增改删 / 设主例句 / 朗读 / 跳回核对台）、词族与关联。
+   * 词卡详情阅读器（2026-12-18 A+B 混合重构）：
+   * - `mode="drawer"`：网格模式右侧滑出检查器（带关闭按钮）；
+   * - `mode="pane"`：列表模式常驻宽敞右栏（无关闭按钮，更舒展的笔记区）。
+   * 音频重构：主按钮走清晰 TTS，有切片时旁显次级「原声」按钮，两套播放器互斥。
+   * 词族重构：移除三段 `<select>`，合并为轻量「相关词」胶囊栏 + 内联搜索绑定。
    */
   import { tick } from 'svelte';
   import Icon from '../Icon.svelte';
-  import { IconButton, InsetGroup, MacButton, SelectControl } from '../ui';
+  import { IconButton, InsetGroup, MacButton } from '../ui';
   import {
     lexicon,
     closeLexiconDrawer,
     saveCardFields,
     saveCardExamples,
-    linkLexiconParent,
     linkLexiconRelated,
     speakCard,
     speakLexiconText,
     cardTtsTag,
     openLexiconEdit,
-    captureDerivedFrom,
     openLexiconTagManager,
     undoLexicon,
   } from '../../lib/lexicon.svelte';
+  import { autoRelatedForCard } from '../../lib/lexiconFamily';
   import LexiconTagPicker from './LexiconTagPicker.svelte';
   import { filmName } from '../../lib/filmName';
-  import { formatNextReviewLabel } from '../../lib/lexiconReview';
-  import { playExampleClip, clipActive } from '../../lib/lexiconAudio.svelte';
+  import { playExampleClip, clipActive, stopLexiconClip } from '../../lib/lexiconAudio.svelte';
   import { api } from '../../lib/api';
   import { loadAnkiPrefs } from '../../lib/ankiPrefs';
-  import { app, jumpToCue, setView, toast, tts } from '../../lib/store.svelte';
+  import { app, jumpToCue, setView, stopTts, toast, tts } from '../../lib/store.svelte';
   import type { LexiconCard, LexiconExample } from '../../lib/lexiconApi';
 
   let {
     card = null as LexiconCard | null,
-  }: { card?: LexiconCard | null } = $props();
+    mode = 'drawer' as 'drawer' | 'pane',
+  }: { card?: LexiconCard | null; mode?: 'drawer' | 'pane' } = $props();
 
   let meaning = $state('');
   let note = $state('');
   let tags = $state<string[]>([]);
   let examples = $state<LexiconExample[]>([]);
   let dirtyKey = $state('');
-  let parentPick = $state('');
-  let relatedPick = $state('');
   let editingExample = $state(-1);
   let pushingAnki = $state(false);
+  let relateOpen = $state(false);
+  let relateQuery = $state('');
+  let relateInputEl = $state<HTMLInputElement | null>(null);
 
   async function pushSingleToAnki() {
     if (!card || pushingAnki) return;
@@ -72,19 +74,27 @@
 
   const currentSource = $derived((app.media?.name ?? '').replace(/\.[^.]+$/, ''));
   const allCards = $derived(lexicon.cards);
-  const children = $derived(allCards.filter((item) => item.parent_id === card?.id));
-  const parent = $derived(card?.parent_id ? allCards.find((item) => item.id === card.parent_id) : null);
-  const related = $derived(
-    (card?.related_ids ?? [])
-      .map((id) => allCards.find((item) => item.id === id))
-      .filter((item): item is LexiconCard => Boolean(item)),
+  const manualRelatedSet = $derived(new Set(card?.related_ids ?? []));
+  const relatedCards = $derived(card ? autoRelatedForCard(card, allCards, 8) : []);
+  const relateCandidates = $derived.by(() => {
+    if (!card) return [];
+    const q = relateQuery.trim().toLowerCase();
+    return allCards
+      .filter((item) => {
+        if (item.id === card.id || manualRelatedSet.has(item.id)) return false;
+        if (!q) return true;
+        return (
+          item.term.toLowerCase().includes(q) ||
+          (item.romaji ?? '').toLowerCase().includes(q) ||
+          (item.meaning ?? '').toLowerCase().includes(q)
+        );
+      })
+      .slice(0, 6);
+  });
+  const firstClipExample = $derived(
+    (card?.examples ?? []).find((ex) => Boolean(ex.audio_clip)) ?? null,
   );
-  const candidateParents = $derived(
-    allCards.filter((item) => item.id !== card?.id && !(item.parent_id === card?.id)),
-  );
-  const candidateRelated = $derived(
-    allCards.filter((item) => item.id !== card?.id && !(card?.related_ids ?? []).includes(item.id)),
-  );
+  const headClipKey = $derived(card ? `lex-drawer-head-${card.id}` : '');
 
   const key = $derived(card ? `${card.id}|${card.updated_at}` : '');
   $effect(() => {
@@ -96,6 +106,8 @@
     tags = [...(card.tags ?? [])];
     examples = (card.examples ?? []).map((item) => ({ ...item }));
     editingExample = -1;
+    relateOpen = false;
+    relateQuery = '';
   });
 
   async function saveContent() {
@@ -167,16 +179,41 @@
     jumpToCue(at);
   }
 
-  async function changeParent() {
-    if (!card || !parentPick) return;
-    await linkLexiconParent(card.id, parentPick);
-    parentPick = '';
+  function playTtsCard() {
+    if (!card) return;
+    stopLexiconClip();
+    void speakCard(card);
   }
 
-  async function addRelated() {
-    if (!card || !relatedPick) return;
-    await linkLexiconRelated(card.id, relatedPick);
-    relatedPick = '';
+  function playHeadClip() {
+    if (!card || !firstClipExample) return;
+    stopTts();
+    void playExampleClip(headClipKey, firstClipExample);
+  }
+
+  function playExampleTts(index: number, jp: string) {
+    stopLexiconClip();
+    void speakLexiconText(jp, `lex-drawer-ex-${index}`);
+  }
+
+  function playExampleOriginal(index: number, example: LexiconExample) {
+    if (!card) return;
+    stopTts();
+    void playExampleClip(`lex-drawer-ex-clip-${card.id}-${index}`, example);
+  }
+
+  async function openRelateSearch() {
+    relateOpen = true;
+    relateQuery = '';
+    await tick();
+    relateInputEl?.focus();
+  }
+
+  async function bindRelated(targetId: string) {
+    if (!card || !targetId) return;
+    await linkLexiconRelated(card.id, targetId);
+    relateQuery = '';
+    relateOpen = false;
   }
 
   function ttsHint(): string {
@@ -184,20 +221,16 @@
     const tag = cardTtsTag(card.id);
     if (tts.loading && tts.tag === tag) return '正在生成…';
     if (tts.playing && tts.tag === tag) return '再点停止';
-    return '朗读词条';
+    return '清晰朗读';
   }
 
   function ttsOn(): boolean {
     return Boolean(card && tts.playing && tts.tag === cardTtsTag(card.id));
   }
-
-  function masteredLabel(value: number): string {
-    return ['未掌握', '初识', '熟悉', '熟练'][Math.max(0, Math.min(3, Number(value) || 0))] ?? '未掌握';
-  }
 </script>
 
 {#if card}
-  <aside class="drawer" data-lex-drawer>
+  <aside class="drawer" class:pane={mode === 'pane'} data-lex-drawer data-lex-drawer-mode={mode}>
     <header class="drawer-head">
       <div class="drawer-term">
         <h2>{card.term}</h2>
@@ -211,14 +244,30 @@
         </MacButton>
       </div>
       <div class="head-actions">
-        <IconButton
-          label="朗读词条"
-          hint={ttsHint()}
-          active={ttsOn()}
-          onclick={() => void speakCard(card)}
+        <MacButton
+          size="sm"
+          variant={ttsOn() ? 'primary' : 'secondary'}
+          class="tts-main-btn"
+          title={ttsHint()}
+          data-lex-drawer-tts
+          onclick={playTtsCard}
         >
           <Icon name="speaker" size={12} />
-        </IconButton>
+          清晰朗读
+        </MacButton>
+        {#if firstClipExample}
+          <MacButton
+            size="sm"
+            variant="ghost"
+            active={clipActive(headClipKey)}
+            title="播放原片原声切片"
+            data-lex-drawer-clip
+            onclick={playHeadClip}
+          >
+            <Icon name="wave" size={11} />
+            原声
+          </MacButton>
+        {/if}
         <MacButton
           size="sm"
           variant="ghost"
@@ -229,28 +278,15 @@
         >
           {pushingAnki ? '推送中' : '推 Anki'}
         </MacButton>
-        <IconButton label="关闭详情" onclick={closeLexiconDrawer}>
-          <Icon name="close" size={12} />
-        </IconButton>
+        {#if mode === 'drawer'}
+          <IconButton label="关闭详情" onclick={closeLexiconDrawer}>
+            <Icon name="close" size={12} />
+          </IconButton>
+        {/if}
       </div>
     </header>
 
     <div class="drawer-body">
-      <section class="mastery-row">
-        <span class="mastery" title="掌握度 {card.mastery ?? 0}/3">
-          {#each [0, 1, 2] as level}
-            <i class:on={Number(card.mastery ?? 0) > level}></i>
-          {/each}
-        </span>
-        <span class="muted">{masteredLabel(Number(card.mastery ?? 0))}</span>
-        <span class="muted">
-          下次复习：{formatNextReviewLabel(card.next_review_at)}
-        </span>
-        {#if (card.encounters ?? 1) >= 2}
-          <span class="muted">遇见 {card.encounters} 次</span>
-        {/if}
-      </section>
-
       <InsetGroup title="释义与笔记">
         <div class="drawer-field">
           <span class="field-label">中文释义</span>
@@ -267,7 +303,7 @@
           <span class="field-label">深度笔记</span>
           <textarea
             class="field-area"
-            rows="4"
+            rows={mode === 'pane' ? 6 : 4}
             value={note}
             data-lex-drawer-note
             oninput={(e) => (note = e.currentTarget.value)}
@@ -294,7 +330,7 @@
 
       <InsetGroup title={`遇见例句（${examples.length}）`}>
         {#if !examples.length}
-          <p class="muted">还没有例句。点下面「+ 添加例句」补一条。</p>
+          <p class="muted ex-empty">还没有例句。点下面「+ 添加例句」补一条。</p>
         {/if}
         <div class="examples">
           {#each examples as example, index (index)}
@@ -342,29 +378,40 @@
                 {#if example.zh}<p class="ex-zh">{example.zh}</p>{/if}
                 <div class="example-meta">
                   {#if example.source}
-                    <button
-                      type="button"
-                      class="ex-src"
-                      disabled={!examplePlayable(example)}
-                      title={examplePlayable(example)
-                        ? '跳回核对台这一句试听'
-                        : '这条例句属于另一部片，只能在核对台打开它时跳转'}
-                      onclick={() => jumpToExample(example)}
-                    >
-                      {example.source}
-                    </button>
+                    {#if examplePlayable(example)}
+                      <button
+                        type="button"
+                        class="ex-src"
+                        title="跳回核对台这一句试听"
+                        onclick={() => jumpToExample(example)}
+                      >
+                        {example.source}
+                      </button>
+                    {:else}
+                      <span class="ex-src-muted">{example.source}</span>
+                    {/if}
                   {/if}
                   <span class="example-acts">
                     <IconButton
-                      label={example.audio_clip ? '播放原片原声' : '朗读这条例句'}
-                      active={clipActive(`lex-drawer-ex-${index}`)}
-                      onclick={() =>
-                        void playExampleClip(`lex-drawer-ex-${index}`, example, () =>
-                          speakLexiconText(example.jp ?? '', `lex-drawer-ex-${index}`),
-                        )}
+                      label="清晰朗读例句"
+                      active={tts.playing && tts.tag === `lex-drawer-ex-${index}`}
+                      onclick={() => playExampleTts(index, example.jp ?? '')}
                     >
                       <Icon name="speaker" size={10} />
                     </IconButton>
+                    {#if example.audio_clip}
+                      {@const exClipKey = `lex-drawer-ex-clip-${card.id}-${index}`}
+                      <MacButton
+                        size="sm"
+                        variant="ghost"
+                        active={clipActive(exClipKey)}
+                        title="播放原片原声切片"
+                        onclick={() => playExampleOriginal(index, example)}
+                      >
+                        <Icon name="wave" size={10} />
+                        原声
+                      </MacButton>
+                    {/if}
                     {#if index > 0}
                       <IconButton label="设为首条主例句" onclick={() => void promoteExample(index)}>
                         <Icon name="star" size={10} />
@@ -387,96 +434,82 @@
         </MacButton>
       </InsetGroup>
 
-      <InsetGroup title="词族与关联">
-        <div class="family-block">
-          <span class="field-label">母卡</span>
-          {#if parent}
+      <InsetGroup title="相关词">
+        <div class="related-block" data-lex-related-block>
+          {#if relatedCards.length}
             <div class="chip-row">
-              <MacButton size="sm" variant="ghost" onclick={() => (lexicon.drawerId = parent.id)}>
-                {parent.term}
-              </MacButton>
-              <MacButton size="sm" variant="ghost" onclick={() => void linkLexiconParent(card.id, '')}>
-                解绑
-              </MacButton>
-            </div>
-          {:else}
-            <p class="muted">暂无母卡</p>
-          {/if}
-          <div class="pick-row">
-            <SelectControl
-              size="sm"
-              value={parentPick}
-              ariaLabel="选择母卡"
-              onchange={(e) => (parentPick = e.currentTarget.value)}
-            >
-              <option value="">选择母卡</option>
-              {#each candidateParents as option (option.id)}
-                <option value={option.id}>{option.term}</option>
-              {/each}
-            </SelectControl>
-            <MacButton size="sm" disabled={!parentPick} onclick={() => void changeParent()}>
-              {parent ? '更换' : '设为母卡'}
-            </MacButton>
-          </div>
-        </div>
-
-        <div class="family-block">
-          <span class="field-label">衍生词（{children.length}）</span>
-          {#if children.length}
-            <div class="chip-row">
-              {#each children as child (child.id)}
-                <MacButton size="sm" variant="ghost" onclick={() => (lexicon.drawerId = child.id)}>
-                  {child.term}
-                </MacButton>
-              {/each}
-            </div>
-          {:else}
-            <p class="muted">还没有衍生词</p>
-          {/if}
-          <MacButton size="sm" variant="ghost" onclick={() => captureDerivedFrom(card)}>
-            + 添衍生
-          </MacButton>
-        </div>
-
-        <div class="family-block">
-          <span class="field-label">横向关联</span>
-          {#if related.length}
-            <div class="chip-row">
-              {#each related as item (item.id)}
-                <span class="chip-wrap">
-                  <MacButton size="sm" variant="ghost" onclick={() => (lexicon.drawerId = item.id)}>
-                    {item.term}
-                  </MacButton>
-                  <IconButton
-                    label="移除与「{item.term}」的关联"
-                    hint="移除关联"
-                    small
-                    onclick={() => void linkLexiconRelated(card.id, item.id, true)}
+              {#each relatedCards as item (item.id)}
+                {@const isManual = manualRelatedSet.has(item.id)}
+                <span class="chip-wrap" class:auto={!isManual}>
+                  <button
+                    type="button"
+                    class="chip-jump"
+                    title={item.meaning?.trim() ? `${item.term} · ${item.meaning.trim()}` : item.term}
+                    onclick={() => (lexicon.drawerId = item.id)}
                   >
-                    <Icon name="close" size={9} />
-                  </IconButton>
+                    {item.term}
+                  </button>
+                  {#if isManual}
+                    <button
+                      type="button"
+                      class="chip-remove"
+                      aria-label="解除关联「{item.term}」"
+                      title="解除关联"
+                      onclick={() => void linkLexiconRelated(card.id, item.id, true)}
+                    >
+                      <Icon name="close" size={9} />
+                    </button>
+                  {/if}
                 </span>
               {/each}
             </div>
           {:else}
-            <p class="muted">暂无关联词</p>
+            <p class="muted">暂无相关词</p>
           {/if}
-          <div class="pick-row">
-            <SelectControl
-              size="sm"
-              value={relatedPick}
-              ariaLabel="搜索添加关联词"
-              onchange={(e) => (relatedPick = e.currentTarget.value)}
-            >
-              <option value="">搜索添加关联词</option>
-              {#each candidateRelated as option (option.id)}
-                <option value={option.id}>{option.term}</option>
-              {/each}
-            </SelectControl>
-            <MacButton size="sm" disabled={!relatedPick} onclick={() => void addRelated()}>
-              添加关联
+
+          {#if !relateOpen}
+            <MacButton size="sm" variant="ghost" data-lex-relate-open onclick={() => void openRelateSearch()}>
+              + 关联词条
             </MacButton>
-          </div>
+          {:else}
+            <div class="relate-search">
+              <input
+                bind:this={relateInputEl}
+                class="relate-input"
+                value={relateQuery}
+                data-lex-relate-input
+                placeholder="搜词条回车绑定"
+                autocomplete="off"
+                spellcheck="false"
+                oninput={(e) => (relateQuery = e.currentTarget.value)}
+                onkeydown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    relateOpen = false;
+                  } else if (e.key === 'Enter' && !e.isComposing && relateCandidates.length) {
+                    e.preventDefault();
+                    void bindRelated(relateCandidates[0].id);
+                  }
+                }}
+              />
+              {#if relateCandidates.length}
+                <div class="relate-list">
+                  {#each relateCandidates as option (option.id)}
+                    <button
+                      type="button"
+                      class="relate-opt"
+                      onclick={() => void bindRelated(option.id)}
+                    >
+                      <span class="relate-term">{option.term}</span>
+                      {#if option.meaning}
+                        <span class="relate-meaning">{option.meaning}</span>
+                      {/if}
+                    </button>
+                  {/each}
+                </div>
+              {/if}
+            </div>
+          {/if}
         </div>
       </InsetGroup>
     </div>
@@ -495,6 +528,19 @@
     border-left: 0.5px solid var(--line);
     background: var(--bg-inspector);
     overflow: hidden;
+  }
+  .drawer.pane {
+    flex: 1 1 0;
+    min-width: 0;
+    width: auto;
+    border-left: 0;
+    background: var(--surface);
+  }
+  .drawer.pane .drawer-head {
+    padding: var(--sp-4) var(--sp-4) var(--sp-2);
+  }
+  .drawer.pane .drawer-body {
+    padding: 0 var(--sp-4) var(--sp-4);
   }
   .drawer-head {
     display: flex;
@@ -702,9 +748,13 @@
     cursor: default;
     text-align: left;
   }
-  .ex-src:disabled {
+  .ex-empty {
+    padding: var(--sp-2) var(--sp-3) 0;
+  }
+  .ex-src-muted {
+    font-size: var(--fs-label);
     color: var(--ink-3);
-    cursor: default;
+    text-align: left;
   }
   .example-acts {
     display: inline-flex;
@@ -715,14 +765,11 @@
   .drawer-body > :global(.ui-group:last-child) {
     margin-bottom: var(--sp-2);
   }
-  .family-block {
+  .related-block {
     display: flex;
     flex-direction: column;
-    gap: var(--sp-1);
+    gap: var(--sp-2);
     padding: var(--sp-2) var(--sp-3);
-  }
-  .family-block + .family-block {
-    border-top: 0.5px solid var(--separator-soft);
   }
   .chip-row {
     display: flex;
@@ -735,38 +782,96 @@
     align-items: center;
     border-radius: var(--rad-pill);
     background: var(--accent-soft);
+    color: var(--accent-text);
   }
-  .chip {
+  .chip-wrap.auto {
+    background: transparent;
+    border: 1px dashed var(--line);
+    color: var(--ink-2);
+  }
+  .chip-jump {
     appearance: none;
     border: 0;
+    background: transparent;
     padding: 2px var(--sp-2);
-    border-radius: var(--rad-pill);
-    background: var(--well);
-    color: var(--ink-2);
+    color: inherit;
     font: inherit;
     font-size: var(--fs-label);
     cursor: default;
-  }
-  .chip-wrap .chip {
-    background: transparent;
-    color: var(--accent-text);
   }
   .chip-remove {
     appearance: none;
     border: 0;
     background: none;
+    display: inline-flex;
+    align-items: center;
     padding: 0 var(--sp-1) 0 0;
-    color: var(--accent-text);
-    font: inherit;
+    color: inherit;
+    opacity: 0.65;
     cursor: default;
   }
-  .pick-row {
+  .chip-remove:hover {
+    opacity: 1;
+    color: var(--danger);
+  }
+  .relate-search {
     display: flex;
-    align-items: center;
+    flex-direction: column;
+    gap: var(--sp-1);
+  }
+  .relate-input {
+    height: 28px;
+    padding: 0 var(--sp-2);
+    border-radius: var(--rad-control);
+    border: 0.5px solid var(--line-2);
+    background: var(--input-bg);
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--fs-sm);
+    outline: none;
+  }
+  .relate-input:focus {
+    border-color: var(--accent-ring-color);
+    box-shadow: 0 0 0 2px var(--accent-ring);
+  }
+  .relate-list {
+    display: flex;
+    flex-direction: column;
+    border-radius: var(--rad-control);
+    border: 0.5px solid var(--line-2);
+    background: var(--surface);
+    overflow: hidden;
+  }
+  .relate-opt {
+    appearance: none;
+    display: flex;
+    align-items: baseline;
     gap: var(--sp-2);
+    padding: var(--sp-1) var(--sp-2);
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--fs-sm);
+    text-align: left;
+    cursor: default;
+  }
+  .relate-opt:hover {
+    background: var(--hover);
+  }
+  .relate-term {
+    font-weight: 500;
+    flex: 0 0 auto;
+  }
+  .relate-meaning {
+    color: var(--ink-3);
+    font-size: var(--fs-label);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   @media (max-width: 1080px) {
-    .drawer {
+    .drawer:not(.pane) {
       position: absolute;
       top: var(--sp-3);
       right: var(--sp-3);

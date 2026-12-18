@@ -145,7 +145,32 @@ _FUNCTION_PIECES = (
     "を", "に", "と", "も", "の", "へ", "や", "ね", "よ", "な", "さ", "か", "わ", "ば",
     "より", "から", "まで", "など", "って", "たら", "なら", "れば", "ちゃう", "じゃう",
     "ない", "なかった", "たい", "たかった", "そう", "らしい", "っぽい",
+    "されて", "される", "され", "られて", "られる", "られ", "れて", "れる",
+    "させて", "させる", "させ", "せて", "せる", "して", "した", "する",
+    "それ", "これ", "あれ", "どれ", "どう", "じゃ", "とも",
 )
+
+
+def _has_kanji(text: str) -> bool:
+    return any("\u4e00" <= ch <= "\u9fff" or ch == "々" for ch in text)
+
+
+def _strip_function_edges(text: str) -> str:
+    """剥离首尾纯助词/助动词片段，用于判断短词是否仍具实义。"""
+    cur = text
+    changed = True
+    while cur and changed:
+        changed = False
+        for piece in _FUNCTION_PIECES:
+            if cur.startswith(piece):
+                cur = cur[len(piece) :]
+                changed = True
+                break
+            if cur.endswith(piece):
+                cur = cur[: -len(piece)]
+                changed = True
+                break
+    return cur
 
 
 def _is_function_only(text: str) -> bool:
@@ -184,11 +209,14 @@ def _stem_ok(a: str, b: str) -> bool:
         return False
     if min(len(a), len(b)) < 2:
         return False
-    # 叠词（まだ ↔ まだまだ）或共享 ≥2 字前缀
+    # 叠词（まだ ↔ まだまだ）或共享前缀（≥3 字，或含汉字且 ≥2 字）
     shorter, longer = (a, b) if len(a) <= len(b) else (b, a)
     if longer.startswith(shorter * 2):
         return True
-    return _prefix_len(a, b) >= 2
+    if _is_function_only(shorter):
+        return False
+    pref = _prefix_len(a, b)
+    return pref >= 3 or (pref >= 2 and _has_kanji(a[:pref]))
 
 
 def discover_family_suggestions(
@@ -211,8 +239,11 @@ def discover_family_suggestions(
                 continue
             shorter, longer = (left, right) if len(a) <= len(b) else (right, left)
             sa, sb = by_fold(shorter.term), by_fold(longer.term)
-            if len(sa) >= MIN_CONTAIN_LEN and sa in sb and sa != sb:
-                # 只是多粘了一个助词 / 助动词尾巴（よりも / 最初は）不是构词关系
+            if len(sa) >= MIN_CONTAIN_LEN and sa in sb and sa != sb and not sb.startswith(sa * 2):
+                # 纯助词/助动词尾巴或剥离助词后不足 2 字的活用尾巴（されて ← 犯されて）不算构词关系
+                stripped = _strip_function_edges(sa)
+                if _is_function_only(sa) or len(stripped) < 2 or _is_function_only(stripped):
+                    continue
                 if _is_function_tail(sa, sb):
                     continue
                 # 过短子串（2 字）的 containment 降权，避免把巧合子串顶到首屏
@@ -227,10 +258,11 @@ def discover_family_suggestions(
                 )
                 continue
             score = lexicon_ops.similarity(a, b)
+            elongated_match = a.replace("ー", "") == b.replace("ー", "")
             stem = _stem_ok(sa, sb)
             if stem and _is_function_tail(sa, sb):
                 continue
-            if not (longer.term.startswith(shorter.term) or stem) and score < lexicon_ops.NEAR_FORM_FLOOR:
+            if not (longer.term.startswith(shorter.term) or stem or elongated_match) and score < lexicon_ops.NEAR_FORM_FLOOR:
                 continue
             if stem:
                 # 共享前缀只有 2 字时降权（叠词不受影响）
@@ -248,7 +280,7 @@ def discover_family_suggestions(
                 pairs.append(
                     _suggestion(
                         "near_duplicate", left, right,
-                        score=score, action="merge",
+                        score=max(score, 0.9) if elongated_match else score, action="merge",
                         reason="词形高度相似，可能是重复收录",
                     )
                 )
