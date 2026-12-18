@@ -237,7 +237,10 @@ declare global {
       setAppearance(appearance: 'auto' | 'light' | 'dark'): void;
       /** 通知主进程播放态：播放时临时关闭 backgroundThrottling，暂停即恢复省电。 */
       setPlaybackActive?(active: boolean): void;
-      setStageFullscreen?(active: boolean): Promise<{ ok: boolean; simple?: boolean; active?: boolean }>;
+      setStageFullscreen?(
+        active: boolean,
+        opts?: { deferVibrancy?: boolean; finalizeVibrancy?: boolean; surfaceBg?: string },
+      ): Promise<{ ok: boolean; simple?: boolean; active?: boolean }>;
       /**
        * Dock 双胶囊进度：只送「已画好的 PNG + 两行文本」，主进程负责
        * `app.dock.setIcon`。无窗口模式下主进程整块 no-op（AGENTS.md §0.5）。
