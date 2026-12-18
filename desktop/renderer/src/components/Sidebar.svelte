@@ -11,12 +11,7 @@
   import { app, setView } from '../lib/store.svelte';
   import { isAiView } from '../lib/aiTab';
   import { openAiPolish } from '../lib/aiTab.svelte';
-  import {
-    isSidebarGroupCollapsed,
-    sidebarPrefs,
-    toggleSidebar,
-    toggleSidebarGroup,
-  } from '../lib/sidebarPrefs.svelte';
+  import { sidebarPrefs, toggleSidebar } from '../lib/sidebarPrefs.svelte';
   import { dual } from '../lib/dualReview.svelte';
   import { glossary } from '../lib/glossary.svelte';
   import { lexicon } from '../lib/lexicon.svelte';
@@ -120,23 +115,8 @@
         {#if idx > 0}
           <div class="sb-rail-sep" aria-hidden="true"></div>
         {/if}
-        <button
-          type="button"
-          class="sb-label-btn"
-          aria-expanded={!isSidebarGroupCollapsed(group.stage)}
-          onpointerdown={onItemPointerDown}
-          onclick={() => toggleSidebarGroup(group.stage)}
-        >
-          <span>{group.label}</span>
-          <span
-            class="sb-chevron"
-            class:collapsed={isSidebarGroupCollapsed(group.stage)}
-            aria-hidden="true"
-          >
-            <Icon name="chevron-down" size={10} />
-          </span>
-        </button>
-        <div class="sb-group-items" class:is-collapsed={isSidebarGroupCollapsed(group.stage)}>
+        <div class="sb-label">{group.label}</div>
+        <div class="sb-group-items">
           {#each group.items as item (item.view)}
             <button
               class="sb-item"
@@ -182,23 +162,8 @@
 
   <nav class="sb-foot" aria-label="资源库">
     <div class="sb-rail-sep" aria-hidden="true"></div>
-    <button
-      type="button"
-      class="sb-label-btn"
-      aria-expanded={!isSidebarGroupCollapsed('utility')}
-      onpointerdown={onItemPointerDown}
-      onclick={() => toggleSidebarGroup('utility')}
-    >
-      <span>资源库</span>
-      <span
-        class="sb-chevron"
-        class:collapsed={isSidebarGroupCollapsed('utility')}
-        aria-hidden="true"
-      >
-        <Icon name="chevron-down" size={10} />
-      </span>
-    </button>
-    <div class="sb-group-items" class:is-collapsed={isSidebarGroupCollapsed('utility')}>
+    <div class="sb-label">资源库</div>
+    <div class="sb-group-items">
       {#each UTILITY_ITEMS as item (item.view)}
         <button
           class="sb-item"
@@ -288,60 +253,20 @@
   .sb-rail-sep {
     display: none;
   }
-  /* Finder / Pro Apps 风格可折叠分组标题：11px 披露行 */
-  .sb-label-btn {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    width: 100%;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
+  .sb-label {
     padding: 0 var(--sp-2) 5px;
-    border-radius: var(--rad-control);
     font-family: var(--font-sans);
     font-size: var(--fs-label);
     font-weight: 550;
     line-height: 15px;
     letter-spacing: 0.02em;
     color: var(--ink-3);
-    cursor: pointer;
-    transition: color var(--dur) var(--ease);
-  }
-  .sb-label-btn:hover {
-    color: var(--ink-2);
-  }
-  .sb-label-btn:focus {
-    outline: none;
-  }
-  .sb-label-btn:focus-visible {
-    outline: 2px solid var(--accent-ring);
-    outline-offset: -2px;
-  }
-  .sb-chevron {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    opacity: 0;
-    transition:
-      opacity var(--dur) var(--ease),
-      transform var(--dur) var(--ease);
-  }
-  .sb-label-btn:hover .sb-chevron,
-  .sb-label-btn:focus-visible .sb-chevron,
-  .sb-chevron.collapsed {
-    opacity: 0.7;
-  }
-  .sb-chevron.collapsed {
-    transform: rotate(-90deg);
+    user-select: none;
   }
   .sb-group-items {
     display: flex;
     flex-direction: column;
     gap: 2px;
-  }
-  .sb-group-items.is-collapsed {
-    display: none;
   }
 
   .sb-item {
@@ -538,7 +463,7 @@
     }
     .brand-text,
     .brand-name,
-    .sb-label-btn,
+    .sb-label,
     .sb-meta,
     .sb-text,
     .sb-key {
@@ -558,8 +483,7 @@
       border-top: 0;
       padding-top: 0;
     }
-    .sb-group-items,
-    .sb-group-items.is-collapsed {
+    .sb-group-items {
       display: flex;
       flex-direction: column;
       gap: 2px;

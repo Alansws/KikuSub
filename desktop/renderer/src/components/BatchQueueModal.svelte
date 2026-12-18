@@ -21,18 +21,18 @@
   import { portal } from '../lib/portal';
   import { app, openMedia, toast } from '../lib/store.svelte';
   import {
-    BATCH_PRESETS,
     clampModalRect,
     computeInitialRect,
     resizeModalRect,
-    type BatchPresetKey,
     type ModalRect,
     type ResizeEdge,
   } from '../lib/batchModalGeometry';
   import {
     addStagedBatchPaths,
+    applyBatchConfigToPending,
     BATCH_STEP_LABELS,
     batchState,
+    clearFailedBatch,
     clearFinishedBatch,
     clearStagedBatchItems,
     closeBatchModal,
@@ -72,11 +72,6 @@
     { value: 'source_dir', label: '源文件同目录' },
   ];
 
-  const PRESET_OPTIONS = BATCH_PRESETS.map((p) => ({
-    value: p.key,
-    label: p.shortLabel,
-  }));
-
   let rect = $state<ModalRect>(
     typeof window !== 'undefined'
       ? computeInitialRect(window.innerWidth, window.innerHeight)
@@ -84,9 +79,10 @@
   );
   let initializedRect = false;
 
-  let stepPolish = $state(true);
-  let stepTranslate = $state(true);
-  let stepExport = $state(true);
+  let stepPolish = $state(false);
+  let stepTranslate = $state(false);
+  let stepExport = $state(false);
+  let advancedOpen = $state(false);
   let selectedEngine = $state('');
   let targetLang = $state('zh-CN');
   let exportFormat = $state('srt');
@@ -97,13 +93,6 @@
   let backdropPointerDown = false;
   let didInteract = false;
 
-  const activePreset = $derived.by<string>(() => {
-    if (!stepPolish && !stepTranslate && !stepExport) return 'transcribe_only';
-    if (stepPolish && !stepTranslate && !stepExport) return 'transcribe_polish';
-    if (stepPolish && stepTranslate && stepExport) return 'full_bilingual';
-    return '';
-  });
-
   const selectedSteps = $derived.by<BatchStep[]>(() => {
     const out: BatchStep[] = ['transcribe'];
     if (stepPolish) out.push('polish');
@@ -111,6 +100,23 @@
     if (stepExport) out.push('export');
     return out;
   });
+
+  const extraStepCount = $derived(
+    (stepPolish ? 1 : 0) + (stepTranslate ? 1 : 0) + (stepExport ? 1 : 0),
+  );
+
+  const hasAiSelected = $derived(stepPolish || stepTranslate);
+
+  const willRunAi = $derived(
+    (batchState.stagedItems.some((it) => it.exists !== false) && hasAiSelected) ||
+      batchState.items.some(
+        (it) =>
+          it.status === 'queued' &&
+          (it.steps.includes('polish') || it.steps.includes('translate')),
+      ),
+  );
+
+  const pendingEditableCount = $derived(batchState.counts.queued + batchState.counts.failed);
 
   const engineOptions = $derived.by(() => {
     const list = (app.config?.engines ?? []).filter((e) => e.enabled !== false);
@@ -130,17 +136,43 @@
     return stagedDur + queuedDur;
   });
 
+  const isPausing = $derived(batchState.paused && batchState.counts.running > 0);
+
   const hasActiveQueue = $derived(
     (batchState.counts.running > 0 || batchState.counts.queued > 0) && !batchState.paused,
   );
 
   const canStartQueue = $derived(
-    batchState.stagedItems.some((it) => it.exists !== false) ||
-      (batchState.counts.queued > 0 && batchState.paused),
+    (batchState.stagedItems.some((it) => it.exists !== false) ||
+      (batchState.counts.queued > 0 && batchState.paused)) &&
+      !isPausing,
+  );
+
+  const isResumeOnly = $derived(
+    !batchState.stagedItems.some((it) => it.exists !== false) &&
+      batchState.paused &&
+      batchState.counts.queued > 0,
+  );
+
+  const startButtonLabel = $derived(
+    isResumeOnly
+      ? willRunAi
+        ? '继续队列（含 AI）'
+        : '继续队列'
+      : willRunAi
+        ? '开始队列（含 AI）'
+        : '开始队列',
+  );
+
+  const queuedItemIds = $derived(
+    batchState.items.filter((it) => it.status === 'queued').map((it) => it.id),
   );
 
   $effect(() => {
     if (!batchState.drawerOpen) return;
+    if (!stepPolish && !stepTranslate && !stepExport) {
+      advancedOpen = false;
+    }
     if (!initializedRect && typeof window !== 'undefined') {
       rect = computeInitialRect(window.innerWidth, window.innerHeight);
       initializedRect = true;
@@ -166,12 +198,9 @@
     };
   });
 
-  function applyPreset(key: string) {
-    const found = BATCH_PRESETS.find((p) => p.key === (key as BatchPresetKey));
-    if (!found) return;
-    stepPolish = found.steps.includes('polish');
-    stepTranslate = found.steps.includes('translate');
-    stepExport = found.steps.includes('export');
+  function engineLabel(key: string): string {
+    if (!key) return '';
+    return engineOptions.find((e) => e.value === key)?.label ?? key;
   }
 
   function formatDurationTotal(seconds: number): string {
@@ -388,11 +417,20 @@
   }
 
   async function onRetryFailedAll() {
+    const shouldPause = batchState.counts.running === 0;
     try {
-      await retryFailedBatch();
-      toast('已重排全部失败任务');
+      await retryFailedBatch(shouldPause);
+      toast(shouldPause ? '已放回待处理队列，确认配置后点击开始' : '已重排全部失败任务');
     } catch (err) {
       toast(`操作失败：${(err as Error).message}`, 'error');
+    }
+  }
+
+  async function onClearFailed() {
+    try {
+      await clearFailedBatch();
+    } catch (err) {
+      toast(`清空失败：${(err as Error).message}`, 'error');
     }
   }
 
@@ -404,14 +442,34 @@
     }
   }
 
+  async function onApplyConfigToPending() {
+    try {
+      await applyBatchConfigToPending({
+        steps: selectedSteps,
+        engine_key: effectiveEngine,
+        target_lang: targetLang,
+        export_format: exportFormat,
+        export_track: exportTrack,
+        output_mode: outputMode,
+      });
+      toast(`已应用配置到 ${pendingEditableCount} 个待处理任务`);
+    } catch (err) {
+      toast(`应用配置失败：${(err as Error).message}`, 'error');
+    }
+  }
+
   async function onMoveQueuedItem(itemId: string, delta: number) {
-    const movable = batchState.items.filter((it) => it.status !== 'running');
-    const idx = movable.findIndex((it) => it.id === itemId);
-    const next = idx + delta;
-    if (idx < 0 || next < 0 || next >= movable.length) return;
-    const ids = movable.map((it) => it.id);
-    const [moved] = ids.splice(idx, 1);
-    ids.splice(next, 0, moved);
+    const nonRunning = batchState.items.filter((it) => it.status !== 'running');
+    const queuedIndices = nonRunning
+      .map((it, i) => (it.status === 'queued' ? i : -1))
+      .filter((i) => i >= 0);
+    const posInQueued = queuedIndices.findIndex((i) => nonRunning[i].id === itemId);
+    const nextPos = posInQueued + delta;
+    if (posInQueued < 0 || nextPos < 0 || nextPos >= queuedIndices.length) return;
+    const ids = nonRunning.map((it) => it.id);
+    const a = queuedIndices[posInQueued];
+    const b = queuedIndices[nextPos];
+    [ids[a], ids[b]] = [ids[b], ids[a]];
     try {
       await reorderBatch(ids);
     } catch (err) {
@@ -420,9 +478,10 @@
   }
 
   async function onRetryItem(itemId: string) {
+    const shouldPause = batchState.counts.running === 0;
     try {
-      await retryBatchItem(itemId);
-      toast('已重新加入队列');
+      await retryBatchItem(itemId, shouldPause);
+      toast(shouldPause ? '已放回待处理队列，确认配置后点击开始' : '已重新加入队列');
     } catch (err) {
       toast(`重试失败：${(err as Error).message}`, 'error');
     }
@@ -600,6 +659,8 @@
                   {#each batchState.items as item, idx (item.id)}
                     {@const meta = formatItemMeta(item.duration ?? 0, item.size ?? 0)}
                     {@const isRunning = item.status === 'running'}
+                    {@const engLabel = engineLabel(item.engine_key ?? '')}
+                    {@const queuedIdx = queuedItemIds.indexOf(item.id)}
                     <div class="bq-row" class:running={isRunning} class:failed={item.status === 'failed'}>
                       <span class="bq-idx">{idx + 1}</span>
                       <div class="bq-row-main">
@@ -611,9 +672,13 @@
                         </div>
                         <div class="bq-row-meta">
                           {#if meta}<span>{meta}</span>{/if}
+                          {#if engLabel}<span>{engLabel}</span>{/if}
                           <span class="bq-steps-line">
                             {item.steps.map((s) => stepLabel(s)).join(' → ')}
                           </span>
+                          {#if item.steps.includes('export')}
+                            <span>{(item.export_format || 'srt').toUpperCase()}</span>
+                          {/if}
                         </div>
                         {#if isRunning || ((item.percent ?? 0) > 0 && item.status !== 'done')}
                           <div class="bq-progress-track">
@@ -655,12 +720,12 @@
                             重试
                           </MacButton>
                         {/if}
-                        {#if !isRunning}
+                        {#if item.status === 'queued'}
                           <IconButton
                             size="sm"
                             label="上移"
                             title="上移"
-                            disabled={batchState.busy}
+                            disabled={batchState.busy || queuedIdx <= 0}
                             onclick={() => void onMoveQueuedItem(item.id, -1)}
                           >
                             ↑
@@ -669,11 +734,13 @@
                             size="sm"
                             label="下移"
                             title="下移"
-                            disabled={batchState.busy}
+                            disabled={batchState.busy || queuedIdx < 0 || queuedIdx >= queuedItemIds.length - 1}
                             onclick={() => void onMoveQueuedItem(item.id, 1)}
                           >
                             ↓
                           </IconButton>
+                        {/if}
+                        {#if !isRunning}
                           <IconButton
                             size="sm"
                             label="移除任务"
@@ -693,41 +760,8 @@
           {/if}
         </div>
 
-        <!-- 右栏：流水线与参数配置 -->
+        <!-- 右栏：预转写与高级自动化配置 -->
         <aside class="bq-config-pane" aria-label="流水线配置">
-          <div class="bq-cfg-group">
-            <div class="bq-cfg-label">快捷预设</div>
-            <SegmentedControl
-              options={PRESET_OPTIONS}
-              value={activePreset}
-              size="sm"
-              block
-              onchange={applyPreset}
-            />
-          </div>
-
-          <div class="bq-cfg-group">
-            <div class="bq-cfg-label">处理步骤</div>
-            <div class="bq-checks">
-              <label class="bq-check-row disabled">
-                <CheckBox checked={true} disabled size="sm" />
-                <span>转录（必选）</span>
-              </label>
-              <label class="bq-check-row">
-                <CheckBox bind:checked={stepPolish} size="sm" />
-                <span>AI 润色</span>
-              </label>
-              <label class="bq-check-row">
-                <CheckBox bind:checked={stepTranslate} size="sm" />
-                <span>AI 翻译</span>
-              </label>
-              <label class="bq-check-row">
-                <CheckBox bind:checked={stepExport} size="sm" />
-                <span>自动导出字幕</span>
-              </label>
-            </div>
-          </div>
-
           <div class="bq-cfg-group">
             <div class="bq-cfg-label">转写引擎</div>
             <SelectControl
@@ -737,49 +771,97 @@
               ariaLabel="转写引擎"
               onchange={(e) => (selectedEngine = e.currentTarget.value)}
             />
+            <p class="bq-hint">
+              默认仅执行本地转写并存入各自工作区，完成后可随时进核对台逐片精校，不调用外部 AI。
+            </p>
           </div>
 
-          {#if stepTranslate}
-            <div class="bq-cfg-group">
-              <div class="bq-cfg-label">目标语种</div>
-              <SelectControl
-                bind:value={targetLang}
-                options={LANG_OPTIONS}
-                size="md"
-                ariaLabel="目标语种"
-              />
+          <details class="bq-advanced" bind:open={advancedOpen}>
+            <summary class="bq-advanced-summary">
+              <span>高级自动化（AI 润色 / 翻译 / 导出）</span>
+              {#if extraStepCount > 0}
+                <Badge tone="info">已启 {extraStepCount} 项</Badge>
+              {/if}
+            </summary>
+            <div class="bq-advanced-body">
+              <div class="bq-checks">
+                <label class="bq-check-row">
+                  <CheckBox bind:checked={stepPolish} size="sm" />
+                  <span>AI 润色</span>
+                </label>
+                <label class="bq-check-row">
+                  <CheckBox bind:checked={stepTranslate} size="sm" />
+                  <span>AI 翻译</span>
+                </label>
+                <label class="bq-check-row">
+                  <CheckBox bind:checked={stepExport} size="sm" />
+                  <span>自动导出字幕</span>
+                </label>
+              </div>
+
+              {#if stepTranslate}
+                <div class="bq-cfg-group">
+                  <div class="bq-cfg-label">目标语种</div>
+                  <SelectControl
+                    bind:value={targetLang}
+                    options={LANG_OPTIONS}
+                    size="md"
+                    ariaLabel="目标语种"
+                  />
+                </div>
+              {/if}
+
+              {#if stepExport}
+                <div class="bq-cfg-group">
+                  <div class="bq-cfg-label">导出格式</div>
+                  <SegmentedControl
+                    options={FORMAT_OPTIONS}
+                    bind:value={exportFormat}
+                    size="sm"
+                    block
+                  />
+                </div>
+
+                <div class="bq-cfg-group">
+                  <div class="bq-cfg-label">导出轨道</div>
+                  <SegmentedControl
+                    options={TRACK_OPTIONS}
+                    bind:value={exportTrack}
+                    size="sm"
+                    block
+                  />
+                </div>
+
+                <div class="bq-cfg-group">
+                  <div class="bq-cfg-label">输出位置</div>
+                  <SegmentedControl
+                    options={OUTPUT_MODE_OPTIONS}
+                    bind:value={outputMode}
+                    size="sm"
+                    block
+                  />
+                </div>
+              {/if}
+            </div>
+          </details>
+
+          {#if hasAiSelected}
+            <div class="bq-ai-warn" role="note">
+              已启用 AI 步骤：开始队列后将按序调用已配置的 AI API 并产生对应费用。
             </div>
           {/if}
 
-          {#if stepExport}
-            <div class="bq-cfg-group">
-              <div class="bq-cfg-label">导出格式</div>
-              <SegmentedControl
-                options={FORMAT_OPTIONS}
-                bind:value={exportFormat}
+          {#if pendingEditableCount > 0}
+            <div class="bq-apply-bar">
+              <MacButton
+                variant="secondary"
                 size="sm"
-                block
-              />
-            </div>
-
-            <div class="bq-cfg-group">
-              <div class="bq-cfg-label">导出轨道</div>
-              <SegmentedControl
-                options={TRACK_OPTIONS}
-                bind:value={exportTrack}
-                size="sm"
-                block
-              />
-            </div>
-
-            <div class="bq-cfg-group">
-              <div class="bq-cfg-label">输出位置</div>
-              <SegmentedControl
-                options={OUTPUT_MODE_OPTIONS}
-                bind:value={outputMode}
-                size="sm"
-                block
-              />
+                class="bq-apply-btn"
+                disabled={batchState.busy}
+                onclick={onApplyConfigToPending}
+              >
+                应用当前配置到已有 {pendingEditableCount} 项
+              </MacButton>
             </div>
           {/if}
         </aside>
@@ -797,6 +879,14 @@
             >
               重试全部失败
             </MacButton>
+            <MacButton
+              variant="secondary"
+              size="sm"
+              disabled={batchState.busy}
+              onclick={onClearFailed}
+            >
+              清空失败
+            </MacButton>
           {/if}
           {#if batchState.counts.done > 0}
             <MacButton
@@ -810,7 +900,11 @@
           {/if}
         </div>
         <div class="bq-footer-right">
-          {#if hasActiveQueue}
+          {#if isPausing}
+            <MacButton variant="secondary" size="sm" disabled>
+              暂停中…
+            </MacButton>
+          {:else if hasActiveQueue}
             <MacButton
               variant="secondary"
               size="sm"
@@ -828,7 +922,7 @@
               onclick={onStartQueue}
             >
               <Icon name="play" size={12} />
-              开始队列
+              {startButtonLabel}
             </MacButton>
           {/if}
         </div>
@@ -1086,9 +1180,62 @@
     color: var(--ink);
     cursor: pointer;
   }
-  .bq-check-row.disabled {
+
+  .bq-hint {
+    margin: 0;
+    font-size: var(--fs-xs);
+    line-height: 1.5;
     color: var(--ink-3);
-    cursor: default;
+  }
+
+  .bq-advanced {
+    border: 1px solid var(--line);
+    border-radius: var(--rad-control);
+    background: var(--canvas);
+    padding: var(--sp-2);
+  }
+
+  .bq-advanced-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    font-size: var(--fs-xs);
+    font-weight: 600;
+    color: var(--ink-2);
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+  }
+  .bq-advanced-summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .bq-advanced-body {
+    margin-top: var(--sp-2);
+    padding-top: var(--sp-2);
+    border-top: 1px solid var(--line-2);
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+  }
+
+  .bq-ai-warn {
+    padding: var(--sp-2);
+    border-radius: var(--rad-control);
+    background: var(--warn-soft);
+    color: var(--warn);
+    font-size: var(--fs-xs);
+    line-height: 1.45;
+  }
+
+  .bq-apply-bar {
+    margin-top: auto;
+    padding-top: var(--sp-2);
+  }
+  .bq-apply-bar :global(.bq-apply-btn) {
+    width: 100%;
+    justify-content: center;
   }
 
   .bq-footer {
