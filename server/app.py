@@ -121,7 +121,7 @@ async def _lifespan(app: FastAPI):
         # 那一份也该落盘（K-1 验收要求「取消后保存已完成字幕」不被退出吃掉）。
         try:
             with obs.stage("app.quit.flush", phase="post_cancel"):
-                app.state.sessions.flush_all()
+                app.state.sessions.flush_all(stop=True)
         except Exception:  # noqa: BLE001 - 同上
             log.warning("取消后刷盘失败（post_cancel）", exc_info=True)
         try:

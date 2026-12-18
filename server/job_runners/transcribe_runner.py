@@ -313,21 +313,16 @@ def run_compare(
             "separate": bool(separate_vocals),
             "texts": texts,
         }
-        job.status = "done"
-        job.finished_at = time.time()
-        manager._emit(job, {"type": "done", "job": job.snapshot()})
+        manager._idle.touch(engine_key)
         log.info("复核完成 | job=%s | engine=%s | 条数=%s", job.id, engine_key, len(texts))
+        manager._finish(job, "done")
     except CommandCancelled:
-        job.status = "cancelled"
-        job.error = "复核已取消"
-        job.finished_at = time.time()
-        manager._emit(job, {"type": "cancelled", "message": job.error, "job": job.snapshot()})
+        manager._idle.touch(engine_key)
+        manager._finish(job, "cancelled", error="复核已取消")
     except Exception as exc:  # noqa: BLE001
-        job.status = "error"
-        job.error = str(exc)
-        job.finished_at = time.time()
+        manager._idle.touch(engine_key)
         log.exception("复核失败 | job=%s", job.id)
-        manager._emit(job, {"type": "error", "message": job.error, "job": job.snapshot()})
+        manager._finish(job, "error", error=str(exc))
     finally:
         manager._idle.touch(engine_key)
         manager._registry.finish(job.token)
@@ -788,9 +783,7 @@ def run_transcribe(
                     "rejected_reason": (job.result or {}).get("rejected_reason") if isinstance(job.result, dict) else None,
                 },
             )
-        job.status = "done"
-        job.finished_at = time.time()
-        manager._emit(job, {"type": "done", "job": job.snapshot()})
+        finished_at = time.time()
         if actor == "cli":
             try:
                 from core import agent_diag
@@ -827,7 +820,7 @@ def run_transcribe(
                     path=f"/api/jobs/{job.id}",
                     http_status=200,
                     ok=True,
-                    elapsed_ms=int(max(0.0, (job.finished_at - job.started_at) * 1000)),
+                    elapsed_ms=int(max(0.0, (finished_at - job.started_at) * 1000)),
                     params={
                         "job_id": job.id,
                         "engine": str(getattr(request, "engine_key", "") or ""),
@@ -867,20 +860,15 @@ def run_transcribe(
             apply,
             getattr(session, "id", "-"),
         )
+        manager._finish(job, "done")
     except Exception as exc:  # noqa: BLE001
         cancelled = bool(job.token is not None and job.token.is_set())
-        job.status = "cancelled" if cancelled else "error"
-        job.error = "任务已取消" if cancelled else str(exc)
-        job.finished_at = time.time()
         if not cancelled:
             log.exception("任务失败 | job=%s", job.id)
-        manager._emit(
+        manager._finish(
             job,
-            {
-                "type": "cancelled" if cancelled else "error",
-                "message": job.error,
-                "job": job.snapshot(),
-            },
+            "cancelled" if cancelled else "error",
+            error="任务已取消" if cancelled else str(exc),
         )
     finally:
         manager._registry.finish(job.token)
@@ -946,10 +934,7 @@ def run_dual(
             job.result.update(apply_info)
 
         if result_a.interrupted:
-            job.status = "cancelled"
-            job.error = "任务已取消（主稿已保存已完成部分）"
-            job.finished_at = time.time()
-            manager._emit(job, {"type": "cancelled", "message": job.error, "job": job.snapshot()})
+            manager._finish(job, "cancelled", error="任务已取消（主稿已保存已完成部分）")
             return
 
         manager._progress(job, 0.48, "切换模型，释放显存…")
@@ -994,12 +979,10 @@ def run_dual(
                 "secondary_error": str(exc),
                 "summary": f"主稿 {len(result_a.cues)} 条已保留；副引擎失败：{exc}",
             })
-            job.status = "done"
             job.ratio = 1.0
             job.percent = 100
             job.stage = "副引擎失败，主稿已保留"
-            job.finished_at = time.time()
-            manager._emit(job, {"type": "done", "job": job.snapshot()})
+            manager._finish(job, "done")
             return
 
         cancelled = bool(result_b is None or result_b.interrupted or job.token.is_set())
@@ -1012,12 +995,10 @@ def run_dual(
                 "secondary_cancelled": True,
                 "summary": f"主稿已完整保留（{len(result_a.cues)} 条），副引擎已取消",
             })
-            job.status = "done"
             job.ratio = 1.0
             job.percent = 100
             job.stage = "主稿已完整保留，副引擎已取消"
-            job.finished_at = time.time()
-            manager._emit(job, {"type": "done", "job": job.snapshot()})
+            manager._finish(job, "done")
             return
 
         if not result_b.cues:
@@ -1029,12 +1010,10 @@ def run_dual(
                 "secondary_error": "副引擎未产出字幕，第二列保持不变",
                 "summary": f"主稿 {len(result_a.cues)} 条已保留；副引擎没有产出字幕",
             })
-            job.status = "done"
             job.ratio = 1.0
             job.percent = 100
             job.stage = "副引擎无结果，主稿已保留"
-            job.finished_at = time.time()
-            manager._emit(job, {"type": "done", "job": job.snapshot()})
+            manager._finish(job, "done")
             return
 
         job.result = result_b.to_dict()
@@ -1141,12 +1120,9 @@ def run_dual(
             "summary": summary,
         })
         job.result = final
-        job.status = "done"
         job.ratio = 1.0
         job.percent = 100
         job.stage = summary
-        job.finished_at = time.time()
-        manager._emit(job, {"type": "done", "job": job.snapshot()})
         if secondary_key:
             manager._idle.touch(secondary_key)
         log.info(
@@ -1157,20 +1133,15 @@ def run_dual(
             len(result_b.cues),
             len(suggestions),
         )
+        manager._finish(job, "done")
     except Exception as exc:  # noqa: BLE001
         cancelled = bool(job.token is not None and job.token.is_set())
-        job.status = "cancelled" if cancelled else "error"
-        job.error = "任务已取消" if cancelled else str(exc)
-        job.finished_at = time.time()
         if not cancelled:
             log.exception("双引擎任务失败 | job=%s", job.id)
-        manager._emit(
+        manager._finish(
             job,
-            {
-                "type": "cancelled" if cancelled else "error",
-                "message": job.error,
-                "job": job.snapshot(),
-            },
+            "cancelled" if cancelled else "error",
+            error="任务已取消" if cancelled else str(exc),
         )
     finally:
         manager._registry.finish(job.token)

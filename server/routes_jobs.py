@@ -661,7 +661,7 @@ def list_jobs(request: Request) -> dict:
 @router.get("/api/jobs/{job_id}", dependencies=[Depends(require_token)])
 def get_job(job_id: str, request: Request) -> dict:
     try:
-        return _manager(request).get(job_id).snapshot()
+        return _manager(request).get_snapshot(job_id)
     except JobNotFound as exc:
         raise ApiError("JOB_NOT_FOUND") from exc
 

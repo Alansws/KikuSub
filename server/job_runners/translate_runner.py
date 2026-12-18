@@ -163,10 +163,8 @@ def run_ai_generation(
                 "warnings": list(warnings or [])[:5],
                 "pending_apply": True,
             }
-            job.status = "done"
-            job.finished_at = time.time()
-            manager._emit(job, {"type": "done", "job": job.snapshot()})
             log.info("AI 补译完成 | job=%s | %d 条", job.id, len(gap_items))
+            manager._finish(job, "done")
             return
 
         if kind == "translate":
@@ -228,9 +226,6 @@ def run_ai_generation(
         if kind == "translate":
             job.result["dst_lang"] = str(proposal.get("dst_lang") or "")
             job.result["glossary"] = len(proposal.get("glossary") or [])
-        job.status = "done"
-        job.finished_at = time.time()
-        manager._emit(job, {"type": "done", "job": job.snapshot()})
         log.info(
             "AI %s 完成 | job=%s | %d 条 | 改动 %d 处 | 输出=%s",
             kind,
@@ -239,23 +234,19 @@ def run_ai_generation(
             changed,
             out_path.name,
         )
+        manager._finish(job, "done")
     except (ai_polish.AiPolishCancelled, ai_client.AiCancelled) as exc:
         # 取消**不销毁已完成的工作**：把跑完的块写成部分提案，界面照常能看
         # diff、能把已完成的改动应用掉（清单 §2.1 第三条）。
         partial_path = write_partial_ai_proposal(job, exc, partial_ctx, out_path)
-        job.status = "cancelled"
-        job.error = "任务已取消"
-        job.finished_at = time.time()
         if partial_path:
             job.result = {**(job.result or {}), "partial": True, "proposal_path": str(partial_path)}
             _emit_proposals_changed(manager, job, kind)
-        manager._emit(job, {"type": "cancelled", "message": job.error, "job": job.snapshot()})
         log.info("AI 任务已取消 | job=%s | partial=%s", job.id, bool(partial_path))
+        manager._finish(job, "cancelled", error="任务已取消")
     except Exception as exc:  # noqa: BLE001 - 任务失败要变成可读状态，不能抛穿线程
-        job.status = "error"
-        job.error = str(exc) or exc.__class__.__name__
-        job.finished_at = time.time()
-        manager._emit(job, {"type": "error", "message": job.error, "job": job.snapshot()})
-        log.warning("AI 任务失败 | job=%s | %s", job.id, job.error)
+        err = str(exc) or exc.__class__.__name__
+        log.warning("AI 任务失败 | job=%s | %s", job.id, err)
+        manager._finish(job, "error", error=err)
     finally:
         manager._registry.finish(job.token)

@@ -2082,12 +2082,7 @@ class SessionStore:
             return list(self._sessions.values())
 
     def flush_all(self, *, stop: bool = False) -> int:
-        """把所有会话的脏工作区同步刷盘。返回成功写入的文件数。
-
-        退出路径（lifecycle lifespan / `POST /api/session/flush`）唯一入口：
-        漏掉任何一个会话都是「最后一秒的改动丢了」。``stop=True`` 顺手停掉
-        防抖计时器，避免进程退出后还有线程去碰磁盘。
-        """
+        """同步刷盘所有脏工作区（退出/手动 flush 唯一入口）；``stop=True`` 顺手停掉防抖计时器。"""
         written = 0
         for session in self.all():
             persister = getattr(session, "persister", None)
@@ -2096,20 +2091,18 @@ class SessionStore:
             try:
                 if persister.flush():
                     written += 1
+            except Exception as exc:  # noqa: BLE001 - 保留日志：最后一次刷盘不能静默丢改动
+                log.warning("会话刷盘失败 | session=%s | %s", getattr(session, "id", "?"), exc)
+            finally:
                 if stop:
                     persister.stop(flush=False)
-            except Exception as exc:  # noqa: BLE001 - 一个会话失败不能拖累其它会话
-                # 必须留痕：退出时的 flush 是「最后一秒改动」的唯一机会，
-                # 静默 continue 会让用户以为存上了，实际丢了一份。
-                log.warning(
-                    "会话刷盘失败 | session=%s | %s", getattr(session, "id", "?"), exc
-                )
-                continue
         return written
 
     def drop(self, session_id: str) -> None:
         with self._lock:
-            self._sessions.pop(session_id, None)
+            session = self._sessions.pop(session_id, None)
+        if session is not None and getattr(session, "persister", None) is not None:
+            session.persister.stop(flush=False)
 
     def _prune_locked(self) -> None:
         now = time.time()
@@ -2117,4 +2110,6 @@ class SessionStore:
             sid for sid, s in self._sessions.items() if now - s.updated_at > SESSION_TTL_S
         ]
         for sid in stale:
-            self._sessions.pop(sid, None)
+            session = self._sessions.pop(sid, None)
+            if session is not None and getattr(session, "persister", None) is not None:
+                session.persister.stop(flush=False)

@@ -53,21 +53,13 @@ def run_proxy(manager: JobManagerBase, job: JobRecord, media_path: Path, media_i
         job.percent = 100
         job.stage = "代理已就绪"
         job.result = {"proxy": result.to_dict(), "media_id": media_id}
-        job.status = "done"
-        job.finished_at = time.time()
-        manager._emit(job, {"type": "done", "job": job.snapshot()})
         log.info("代理任务完成 | job=%s | %s", job.id, result.path.name)
+        manager._finish(job, "done")
     except CommandCancelled:
-        job.status = "cancelled"
-        job.error = "任务已取消"
-        job.finished_at = time.time()
-        manager._emit(job, {"type": "cancelled", "message": job.error, "job": job.snapshot()})
+        manager._finish(job, "cancelled", error="任务已取消")
     except Exception as exc:  # noqa: BLE001
-        job.status = "error"
-        job.error = str(exc)
-        job.finished_at = time.time()
         log.exception("代理任务失败 | job=%s", job.id)
-        manager._emit(job, {"type": "error", "message": job.error, "job": job.snapshot()})
+        manager._finish(job, "error", error=str(exc))
     finally:
         manager._registry.finish(job.token)
 
@@ -133,11 +125,7 @@ def run_asset_download(manager: JobManagerBase, job: JobRecord, asset_key: str) 
         )
         return
 
-    job.status = "error"
-    job.error = f"未知可选资产：{asset_key}"
-    job.finished_at = time.time()
-    manager._emit(job, {"type": "error", "message": job.error, "job": job.snapshot()})
-    manager._registry.finish(job.token)
+    manager._finish(job, "error", error=f"未知可选资产：{asset_key}")
 
 
 def run_fetch(
@@ -218,9 +206,6 @@ def run_fetch(
             "size_bytes": size,
             "model_dir": str(directory),
         }
-        job.status = "done"
-        job.finished_at = time.time()
-        manager._emit(job, {"type": "done", "job": job.snapshot()})
         log.info(
             "%s下载完成 | %s | size=%.2fMB | dir=%s",
             label,
@@ -228,13 +213,13 @@ def run_fetch(
             size / 1024**2,
             directory,
         )
+        manager._finish(job, "done")
     except Exception as exc:  # noqa: BLE001
         stop.set()
-        job.status = "error"
-        job.error = str(exc)
-        job.finished_at = time.time()
+        if monitor is not None:
+            monitor.join(timeout=1)
         log.exception("%s下载失败 | %s", label, log_label)
-        manager._emit(job, {"type": "error", "message": job.error, "job": job.snapshot()})
+        manager._finish(job, "error", error=str(exc))
     finally:
         stop.set()
         if monitor is not None:
@@ -250,18 +235,10 @@ def run_custom_job(manager: JobManagerBase, job: JobRecord, fn) -> None:
         result = fn(job, lambda ratio, stage: manager._progress(job, ratio, stage))
         job.ratio, job.percent = 1.0, 100
         job.result = result if isinstance(result, dict) else {}
-        job.status = "done"
-        job.finished_at = time.time()
-        manager._emit(job, {"type": "done", "job": job.snapshot()})
+        manager._finish(job, "done")
     except CommandCancelled:
-        job.status = "cancelled"
-        job.error = "任务已取消"
-        job.finished_at = time.time()
-        manager._emit(job, {"type": "cancelled", "message": job.error, "job": job.snapshot()})
+        manager._finish(job, "cancelled", error="任务已取消")
     except Exception as exc:  # noqa: BLE001
-        job.status = "error"
-        job.error = str(exc) or exc.__class__.__name__
-        job.finished_at = time.time()
-        manager._emit(job, {"type": "error", "message": job.error, "job": job.snapshot()})
+        manager._finish(job, "error", error=str(exc) or exc.__class__.__name__)
     finally:
         manager._registry.finish(job.token)

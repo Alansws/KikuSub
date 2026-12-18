@@ -61,8 +61,6 @@ def run_export(
         outputs = list(result.get("outputs") or [])
         job.stage = f"已按章导出 {len(outputs)} 个文件" if len(outputs) > 1 else "成片已导出"
         job.result = result
-        job.status = "done"
-        job.finished_at = time.time()
         if actor and session is not None:
             session.note_activity(
                 source=actor,
@@ -77,7 +75,6 @@ def run_export(
                 scope_label=job.scope_label,
                 delta=f"{float(result.get('size') or 0) / 1024**2:.1f} MB",
             )
-        manager._emit(job, {"type": "done", "job": job.snapshot()})
         log.info(
             "成片导出完成 | job=%s | %s | %.1f MB | %.1fs%s",
             job.id,
@@ -86,16 +83,12 @@ def run_export(
             float(result.get("elapsed") or 0),
             f" | 按章拆分 {len(outputs)} 个文件" if len(outputs) > 1 else "",
         )
+        manager._finish(job, "done")
     except CommandCancelled:
-        job.status = "cancelled"
-        job.error = "任务已取消"
-        job.finished_at = time.time()
-        manager._emit(job, {"type": "cancelled", "message": job.error, "job": job.snapshot()})
+        manager._finish(job, "cancelled", error="任务已取消")
     except Exception as exc:  # noqa: BLE001
-        job.status = "error"
-        job.error = str(exc) or exc.__class__.__name__
-        job.finished_at = time.time()
-        log.warning("成片导出失败 | job=%s | %s", job.id, job.error)
-        manager._emit(job, {"type": "error", "message": job.error, "job": job.snapshot()})
+        err = str(exc) or exc.__class__.__name__
+        log.warning("成片导出失败 | job=%s | %s", job.id, err)
+        manager._finish(job, "error", error=err)
     finally:
         manager._registry.finish(job.token)

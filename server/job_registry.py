@@ -264,6 +264,13 @@ class JobManagerBase:
             raise JobNotFound(job_id)
         return job
 
+    def get_snapshot(self, job_id: str) -> dict:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if job is None:
+                raise JobNotFound(job_id)
+            return job.snapshot()
+
     def latest_completed(self, kind: str | tuple[str, ...] | None = None) -> JobRecord | None:
         """最近一次成功完成的任务，供 /api/report 与前端恢复上次结果。"""
         kinds = None if kind is None else ({kind} if isinstance(kind, str) else set(kind))
@@ -339,6 +346,30 @@ class JobManagerBase:
             )
         except Exception:  # noqa: BLE001 - 广播失败不能影响任务主链路
             log.debug("发射 job_progress 工作区事件失败", exc_info=True)
+
+    def _finish(
+        self,
+        job: JobRecord,
+        status: str,
+        *,
+        error: str = "",
+        event_type: str | None = None,
+        message: str | None = None,
+    ) -> None:
+        """原子释放单槽并发布终态：先 finish token，同锁写终态与快照，锁外广播。"""
+        with self._lock:
+            self._registry.finish(job.token)
+            job.status = status
+            if error:
+                job.error = error
+            job.finished_at = time.time()
+            snap = job.snapshot()
+        etype = event_type or status
+        payload: dict = {"type": etype, "job": snap}
+        msg = message if message is not None else (error or ("" if etype in ("error", "cancelled") else None))
+        if msg is not None:
+            payload["message"] = msg
+        self._emit(job, payload)
 
     def _emit(self, job: JobRecord, event: dict) -> None:
         job.events.append(event)
