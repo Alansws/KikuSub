@@ -10,12 +10,12 @@ export const stageFullscreen = $state({
   active: false,
   fallback: false,
   hudVisible: true,
-  /** 退出全屏时的纯黑溶解幕：'hold'（遮住缩窗/bounds 还原/vibrancy 重建）→ 'fade'（180ms 淡出）→ 'idle' */
+  /** 退出全屏时的纯黑溶解幕：'hold'（遮住缩窗/bounds 还原/vibrancy 重建）→ 'fade'（90ms 轻快淡出）→ 'idle' */
   exitVeil: 'idle' as 'idle' | 'hold' | 'fade',
 });
 
 const HUD_IDLE_MS = 2500;
-const EXIT_VEIL_FADE_MS = 180;
+const EXIT_VEIL_FADE_MS = 90;
 let hudTimer: ReturnType<typeof setTimeout> | null = null;
 let veilTimer: ReturnType<typeof setTimeout> | null = null;
 let transitioning = false;
@@ -131,9 +131,7 @@ export async function exitStageFullscreen(): Promise<void> {
       stageFullscreen.active = false;
       stageFullscreen.fallback = false;
       stageFullscreen.hudVisible = true;
-      // 2. 等常规工作台（含恢复后的 vibrancy）完整落帧后再开始 180ms 平滑淡出，
-      //    消除亮色模式下 0%→100% 瞬间白闪刺眼感。
-      await nextFrame();
+      // 2. 等常规工作台首帧落盘后立刻以 90ms 轻快淡出，既消除亮色白闪，又不留黑屏停顿感。
       await nextFrame();
       stageFullscreen.exitVeil = 'fade';
       window.focus?.();
@@ -142,7 +140,7 @@ export async function exitStageFullscreen(): Promise<void> {
         if (stageFullscreen.exitVeil === 'fade') {
           stageFullscreen.exitVeil = 'idle';
         }
-      }, EXIT_VEIL_FADE_MS + 40);
+      }, EXIT_VEIL_FADE_MS + 30);
       return;
     }
 
