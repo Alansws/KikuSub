@@ -1381,7 +1381,7 @@
     background: var(--surface-stage);
     pointer-events: none;
     opacity: 1;
-    transition: opacity 180ms cubic-bezier(0.22, 1, 0.36, 1);
+    transition: opacity 90ms ease-out;
   }
   .fs-exit-veil.fading {
     opacity: 0;
