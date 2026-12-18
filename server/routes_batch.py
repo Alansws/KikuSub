@@ -52,7 +52,7 @@ class BatchSnapshotResponse(BaseModel):
 
 class BatchEnqueueRequest(BaseModel):
     media_paths: list[str] = Field(min_length=1, max_length=200)
-    steps: list[str] = Field(default_factory=lambda: ["transcribe", "export"])
+    steps: list[str] = Field(default_factory=lambda: ["transcribe"])
     engine_key: str = Field(default="", max_length=64)
     target_lang: str = Field(default="zh-CN", max_length=32)
     export_format: str = Field(default="srt", max_length=16)
@@ -89,6 +89,10 @@ class BatchUpdateRequest(BaseModel):
     export_format: str | None = Field(default=None, max_length=16)
     export_track: str | None = Field(default=None, max_length=16)
     output_mode: str | None = Field(default=None, max_length=32)
+
+
+class BatchRetryRequest(BaseModel):
+    start_paused: bool = False
 
 
 class BatchEnqueueResponse(BaseModel):
@@ -153,9 +157,37 @@ def clear_finished_batch_items(request: Request) -> BatchSnapshotResponse:
     return BatchSnapshotResponse(**_manager(request).clear_finished())
 
 
+@router.post("/api/batch/clear-failed", response_model=BatchSnapshotResponse)
+def clear_failed_batch_items(request: Request) -> BatchSnapshotResponse:
+    return BatchSnapshotResponse(**_manager(request).clear_failed())
+
+
+@router.post("/api/batch/apply-config", response_model=BatchSnapshotResponse)
+def apply_batch_config(req: BatchUpdateRequest, request: Request) -> BatchSnapshotResponse:
+    if req.steps is not None:
+        invalid = [s for s in req.steps if s not in VALID_STEPS]
+        if invalid:
+            raise HTTPException(status_code=400, detail=f"不支持的批量步骤: {', '.join(invalid)}")
+    return BatchSnapshotResponse(
+        **_manager(request).apply_config_to_pending(
+            steps=req.steps,
+            engine_key=req.engine_key,
+            target_lang=req.target_lang,
+            export_format=req.export_format,
+            export_track=req.export_track,
+            output_mode=req.output_mode,
+        )
+    )
+
+
 @router.post("/api/batch/retry-failed", response_model=BatchSnapshotResponse)
-def retry_failed_batch_items(request: Request) -> BatchSnapshotResponse:
-    return BatchSnapshotResponse(**_manager(request).retry_failed())
+def retry_failed_batch_items(
+    request: Request,
+    req: BatchRetryRequest | None = None,
+) -> BatchSnapshotResponse:
+    return BatchSnapshotResponse(
+        **_manager(request).retry_failed(start_paused=bool(req.start_paused) if req else False)
+    )
 
 
 @router.post("/api/batch/pause", response_model=BatchSnapshotResponse)
@@ -195,10 +227,14 @@ def update_batch_item(
 
 
 @router.post("/api/batch/{item_id}/retry", response_model=BatchItemView)
-def retry_batch_item(item_id: str, request: Request) -> BatchItemView:
+def retry_batch_item(
+    item_id: str,
+    request: Request,
+    req: BatchRetryRequest | None = None,
+) -> BatchItemView:
     mgr = _manager(request)
     try:
-        item = mgr.retry(item_id)
+        item = mgr.retry(item_id, start_paused=bool(req.start_paused) if req else False)
     except BatchItemNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except BatchItemBusy as exc:
