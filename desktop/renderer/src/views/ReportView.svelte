@@ -382,7 +382,7 @@
     width: 44px;
     height: 44px;
     border-radius: var(--rad-card);
-    background: var(--well);
+    background: var(--fill);
     color: var(--ink-2);
     display: grid;
     place-items: center;
@@ -403,7 +403,8 @@
   .empty-export {
     margin-top: var(--sp-3);
     padding: var(--sp-3) var(--sp-4);
-    background: var(--well);
+    background: var(--canvas);
+    border: 1px solid var(--line-2);
     border-radius: var(--rad-seg);
     max-width: 520px;
     display: flex;
@@ -449,7 +450,8 @@
     gap: 5px;
     font-size: 12px;
     color: var(--ink-2);
-    background: var(--well);
+    background: var(--fill);
+    border: 0.5px solid var(--line-2);
     border-radius: var(--rad-pill);
     padding: var(--sp-1) var(--sp-3);
     font-variant-numeric: tabular-nums;
@@ -482,7 +484,8 @@
     color: var(--warn);
   }
   .chip.muted {
-    background: var(--well);
+    background: var(--fill);
+    border: 0.5px solid var(--line-2);
     color: var(--ink-3);
   }
 
@@ -575,7 +578,8 @@
   .tag {
     font-size: 11px;
     color: var(--ink-2);
-    background: var(--well);
+    background: var(--fill);
+    border: 0.5px solid var(--line-2);
     border-radius: var(--rad-xs);
     padding: 0 5px;
     flex: 0 0 auto;
@@ -658,7 +662,8 @@
     margin: 0;
     padding: var(--sp-3);
     border-radius: var(--rad-control);
-    background: var(--well);
+    background: var(--canvas);
+    border: 1px solid var(--line-2);
     font-family: var(--font-mono);
     font-size: var(--fs-label);
     line-height: 1.55;

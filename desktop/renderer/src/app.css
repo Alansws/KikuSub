@@ -153,14 +153,14 @@
      同一角色在四套板里锁定 L/C，只换 H；实心 C≤.115、交互线/文字 C≤.10、
      大面积波形 C≤.09。中性底只微染同色相（浅 .004 / 深 .006），不再手调 hex。 */
   --hue: 255; /* cobalt：默认钢蓝；其余色板只覆盖这一个数字 */
-  --canvas: oklch(0.978 0.003 var(--hue));
-  --paper: oklch(0.966 0.003 var(--hue));
+  --canvas: oklch(0.985 0.002 var(--hue));
+  --paper: oklch(0.974 0.002 var(--hue));
   --surface: oklch(1 0 var(--hue));
   --raise: oklch(1 0 var(--hue));
   --raise-hover: color-mix(in srgb, var(--raise) 96%, var(--ink));
-  --well: oklch(0.946 0.005 var(--hue));
-  --well-hover: oklch(0.920 0.006 var(--hue));
-  --input-bg: oklch(0.99 0.002 var(--hue));
+  --well: oklch(0.958 0.003 var(--hue));
+  --well-hover: oklch(0.938 0.004 var(--hue));
+  --input-bg: oklch(1 0 var(--hue));
   --ink: oklch(0.24 0.004 var(--hue));
   --ink-2: oklch(0.43 0.006 var(--hue));
   --ink-3: oklch(0.49 0.006 var(--hue));
@@ -191,14 +191,16 @@
   --chrome-toolbar-a: 90%;
   --chrome-status-a: 94%;
   --chrome-sidebar-a: 86%;
-  --line-a: 12%;
-  --line-2-a: 7%;
-  --fill-a: 5%;
+  --line-a: 11%;
+  --line-2-a: 6%;
+  --fill-a: 4.2%;
   --fill-strong-a: 9%;
   --row-hover-a: 3.5%;
-  --well-line-a: 11%;
+  --well-line-a: 10%;
   --btn-line-hover-a: 24%;
-  --sb-active-bg: color-mix(in srgb, var(--accent-ui) 10%, transparent);
+  --sb-active-bg: color-mix(in srgb, var(--accent-ui) 9%, transparent);
+  --sb-squircle-active-bg: var(--sb-tone);
+  --sb-squircle-active-fg: #ffffff;
   --accent-soft-color: var(--accent-ui);
   --accent-soft-a: 8.5%;
   --accent-ring-color: var(--accent-ui);
@@ -219,7 +221,7 @@
   --stage-frame-a: 16%;
   --scroll-thumb-a: 18%;
   --scroll-thumb-hover-a: 30%;
-  --seg-track-a: 6%;
+  --seg-track-a: 4.8%;
   --seg-thumb-ring-a: 10%;
   --meter-track-a: 7%;
   --meter-muted-a: 28%;
@@ -284,8 +286,8 @@
   --separator: var(--line);
   --separator-soft: var(--line-2);
 
-  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04), 0 0 0 0.5px rgba(0, 0, 0, 0.06);
-  --shadow-seg: 0 1px 2px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.03), 0 0 0 0.5px rgba(0, 0, 0, 0.055);
+  --shadow-seg: 0 1px 2.5px rgba(0, 0, 0, 0.09), 0 0.5px 1px rgba(0, 0, 0, 0.05);
   --shadow-btn: 0 0.5px 1px rgba(0, 0, 0, 0.08), inset 0 0.5px 0 rgba(255, 255, 255, 0.8);
   --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.16), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
   --shadow-video: 0 10px 28px rgba(0, 0, 0, 0.14), 0 2px 6px rgba(0, 0, 0, 0.06);
@@ -363,9 +365,12 @@
   --cue-edge: color-mix(in srgb, var(--cue-edge-color) var(--cue-edge-a), transparent);
 
   /* ---------- 9. 分段 / Bento / 占用条 / Inset ---------- */
-  --seg-track: var(--well);
+  --seg-track: color-mix(in srgb, var(--neutral-wash) var(--seg-track-a), transparent);
+  --seg-track-shadow: none;
   --seg-thumb: var(--raise);
   --seg-active-bg: var(--raise);
+  --seg-track: var(--well);
+  --seg-track-shadow: inset 0 0 0 0.5px var(--line-2);
   --seg-thumb-ring: transparent;
   --seg-thumb-shadow: var(--shadow-seg);
   --seg-ink: var(--ink-2);
@@ -445,6 +450,8 @@ html[data-theme='dark'] {
   --line-2-a: 7%;
   --well-line-a: 13%;
   --sb-active-bg: color-mix(in srgb, var(--accent-ui) 18%, transparent);
+  --sb-squircle-active-bg: color-mix(in srgb, var(--sb-tone) 24%, transparent);
+  --sb-squircle-active-fg: var(--sb-tone);
   --accent-soft-color: var(--accent-ui);
   --accent-soft-a: 14%;
   --accent-ring-color: var(--accent-ui);
@@ -506,6 +513,8 @@ html[data-theme='dark'] {
   --scrim: rgba(0, 0, 0, 0.46);
   --scrim-soft: rgba(0, 0, 0, 0.34);
 
+  --seg-track: var(--well);
+  --seg-track-shadow: inset 0 0 0 0.5px var(--line-2);
   --seg-thumb-ring: transparent;
   --seg-thumb-shadow: var(--shadow-seg);
   --seg-active-bg: oklch(0.38 0.006 var(--hue));

@@ -179,7 +179,8 @@
     min-height: var(--ctl-h-lg);
     border: 1px solid var(--well-line);
     border-radius: var(--rad-control);
-    background: var(--well);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
     color: var(--ink);
     font: inherit;
     font-family: var(--font-cue);
@@ -194,7 +195,7 @@
   .vd-field input:focus,
   .vd-field textarea:focus {
     outline: none;
-    background: var(--well-focus);
+    background: var(--input-bg-focus);
     border-color: var(--accent);
     box-shadow: 0 0 0 3px var(--accent-soft);
   }

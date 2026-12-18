@@ -821,17 +821,18 @@
     height: 26px;
     border: 0.5px solid var(--line);
     border-radius: var(--rad-control);
-    background: var(--well);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
     color: var(--ink);
     font-size: 12px;
     padding: 0 7px;
   }
   .range-input:hover {
-    background: var(--well-hover);
+    background: var(--input-bg-hover);
   }
   .range-input:focus {
     outline: none;
-    background: var(--raise);
+    background: var(--input-bg-focus);
     border-color: var(--accent);
   }
   .range-input.mono {
@@ -876,13 +877,14 @@
     height: 26px;
     border: 0.5px solid var(--line);
     border-radius: var(--rad-control);
-    background: var(--well);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
     color: var(--ink);
     padding-right: 6px;
   }
   .duo-field:focus-within {
     border-color: var(--accent);
-    background: var(--raise);
+    background: var(--input-bg-focus);
   }
   .duo-select {
     appearance: none;

@@ -393,15 +393,21 @@
     display: inline-flex;
     align-items: center;
     border-radius: var(--rad-pill);
-    background: var(--well);
-    border: 0.5px solid var(--line-2);
+    background: var(--raise);
+    border: 1px solid var(--btn-line);
+    box-shadow: var(--shadow-btn);
     transition:
       background var(--dur-fast) var(--ease),
       border-color var(--dur-fast) var(--ease);
   }
+  .profile-pill:hover:not(.active) {
+    background: var(--raise-hover);
+    border-color: var(--btn-line-hover);
+  }
   .profile-pill.active {
     background: var(--accent-soft);
-    border-color: color-mix(in srgb, var(--accent-ui) 45%, transparent);
+    border-color: var(--accent-line);
+    box-shadow: none;
   }
   .profile-tab {
     appearance: none;

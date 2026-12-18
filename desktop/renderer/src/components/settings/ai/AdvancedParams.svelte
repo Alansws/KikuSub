@@ -122,7 +122,8 @@
     padding: 0 var(--sp-2);
     border: 1px solid var(--well-line);
     border-radius: var(--rad-control);
-    background: var(--well);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
     color: var(--ink);
     outline: none;
     min-width: 0;
@@ -130,8 +131,8 @@
     font-variant-numeric: tabular-nums;
   }
   .adv-input:focus {
-    background: var(--well-focus);
-    border-color: var(--accent);
+    background: var(--input-bg-focus);
+    border-color: var(--accent-ui);
     box-shadow: 0 0 0 3px var(--accent-soft);
   }
   .adv-hint {

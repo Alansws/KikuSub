@@ -112,11 +112,11 @@
     overflow: hidden;
     min-width: 0;
     max-width: 100%;
-    padding: 2px;
+    padding: 2.5px;
     gap: 2px;
-    border-radius: var(--rad-seg);
-    background: var(--well);
-    box-shadow: inset 0 0 0 0.5px var(--line-2);
+    border-radius: 8px;
+    background: var(--seg-track);
+    box-shadow: var(--seg-track-shadow);
     user-select: none;
   }
   .ui-seg-block {
@@ -142,7 +142,7 @@
     justify-content: center;
     gap: 5px;
     padding: 0 10px;
-    border-radius: 5px;
+    border-radius: 6px;
     cursor: default;
     white-space: nowrap;
     transition:

@@ -149,7 +149,8 @@
     font-size: 11px;
     padding: 2px var(--sp-1);
     border-radius: var(--rad-xs);
-    background: var(--well);
+    background: var(--fill);
+    border: 0.5px solid var(--line-2);
     color: var(--ink-2);
     max-width: 240px;
     overflow: hidden;

@@ -63,7 +63,8 @@ macOS 原生专业媒体工作台（Native Pro Media Workstation），质感对�
 | 窗口铬件 | `--paper` | 侧栏/顶栏/底栏 vibrancy 基底 |
 | 浮层分组卡 | `--surface` | 10px 圆角 `InsetGroup`、双栏 Diff 容器 |
 | 抬升控件 | `--raise` | 按钮、分段滑块、Popover、ModalSheet |
-| 物理凹槽 | `--well` / `--well-hover` | 分段轨道、缩略卡底座（暗于 `--canvas` / `--paper`） |
+| 物理凹槽 | `--well` / `--well-hover` | 缩略卡底座、滑块/进度轨道（暗于 `--canvas` / `--paper`） |
+| 分段轨道 | `--seg-track` / `--seg-track-shadow` | `SegmentedControl` 轨道（亮色为轻透半透明洗色无内描边，暗色回落 `--well`） |
 | 可编辑输入槽 | `--input-bg` | 字幕正文框、`.field`、`.ai-input` |
 | 检查器底盘 | `--bg-inspector` | 检查器列底，内用 `--surface` 分组卡 |
 | 视频监看舞台 | `--stage-bg` | 强制暗室：监看与导出预览底座 |
@@ -167,7 +168,7 @@ macOS 原生专业媒体工作台（Native Pro Media Workstation），质感对�
 
 1. **`Toolbar.svelte`**：高 `48px`（`--topbar-h`），横跨整窗；只放全局元素——左：侧栏开关 + 文档标题；中：单行页名 + 状态；右：撤销/重做/历史 ｜ 外观、设置、检查器开关。
 2. **`Sidebar.svelte`**：展开 `220px` / 收起 `52px`；3 段任务组（见 §3.4，绑定 `lib/viewMeta.ts` 与 `⌘1..⌘8`）；底部「资源库」4 项（个人词库 `⌘9`、专名术语库、风格校准库 `⌘0`、提示词库；设置入口收敛至顶栏，菜单与 `⌘,` 保留）。右侧计数常驻 + 快捷键独立最右槽（统一悬停/聚焦浮现）。选中态无边框 `--sb-active-bg` + `--accent-text` 600；仅 `:focus-visible` 显焦点。
-3. **`SegmentedControl.svelte`**：`--well` 凹槽、内边距 2px、圆角 7px；选项高 24/26px；选中态 `--seg-active-bg` + `--shadow-seg` + `--seg-ink-on` 550。
+3. **`SegmentedControl.svelte`**：`--seg-track` 轨道（亮色轻透无内描边，暗色回落 `--well`）+ `--seg-track-shadow`、内边距 2.5px、圆角 8px/6px；选项高 24/26px；选中态 `--seg-active-bg` + `--shadow-seg` + `--seg-ink-on` 550。
 4. **`InsetGroup.svelte` & `InsetRow.svelte`**：圆角 10px，`--surface` + `--shadow-card`；行高 ≥40px（紧凑 36px），水平内边距 16px，左短标 + 右控件；行间 0.5px `--line-2` 左缩进 16px。
 5. **`MacButton.svelte`**：6 变体 `primary` / `secondary` / `ghost` / `toolbar` / `link` / `destructive`；尺寸 `sm 24` / `md 28` / `lg 32`。
 6. **`IconButton.svelte`**：`label` 必填并输出 `aria-label` + `title`；`active` → `aria-pressed`；`sm 24` / `md 28` / `lg 32`（密集工具栏用 sm，非密集优先 md）。

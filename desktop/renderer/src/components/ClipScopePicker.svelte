@@ -262,7 +262,8 @@
     padding: 0 7px;
     border-radius: var(--rad-control);
     border: 1px solid var(--well-line);
-    background: var(--well);
+    background: var(--input-bg);
+    box-shadow: var(--input-shadow);
     color: var(--ink);
     font-variant-numeric: tabular-nums;
   }

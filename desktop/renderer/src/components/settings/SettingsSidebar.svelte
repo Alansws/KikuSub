@@ -188,13 +188,15 @@
     align-items: center;
     gap: 6px;
     padding: 0 6px 0 var(--sp-2);
-    border-radius: var(--rad-control);
-    background: var(--well);
-    border: 0.5px solid var(--well-line);
+    border-radius: 7px;
+    background: var(--input-bg);
+    border: 1px solid var(--line);
+    box-shadow: var(--input-shadow);
   }
   .sb-search-field:focus-within {
-    outline: 2px solid var(--accent-ring);
-    outline-offset: -1px;
+    border-color: var(--accent-ui);
+    box-shadow: 0 0 0 3px var(--accent-soft);
+    outline: none;
   }
   .sb-search-ico {
     display: inline-flex;
@@ -248,30 +250,37 @@
 
   .sb-item {
     width: 100%;
+    height: 30px;
     appearance: none;
     border: 0;
     background: transparent;
     display: flex;
     align-items: center;
     gap: var(--sp-2);
-    padding: 5px var(--sp-2);
-    border-radius: var(--rad-control);
-    color: var(--ink);
+    padding: 0 var(--sp-2);
+    border-radius: 7px;
+    color: var(--ink-2);
     font-family: var(--font-sans);
     font-size: var(--fs-ui);
-    font-weight: 500;
+    font-weight: 450;
     line-height: 18px;
     text-align: left;
     cursor: default;
-    transition: background var(--dur-fast) var(--ease);
+    transition:
+      background var(--dur-fast) var(--ease),
+      color var(--dur-fast) var(--ease);
   }
   .sb-item:hover {
     background: var(--row-hover);
+    color: var(--ink);
   }
   .sb-item.is-active {
     background: var(--sb-active-bg);
     color: var(--accent-text);
     font-weight: 600;
+  }
+  .sb-item:focus:not(:focus-visible) {
+    outline: none;
   }
   .sb-item:focus-visible {
     outline: 2px solid var(--accent-ring);
@@ -282,14 +291,15 @@
     width: 22px;
     height: 22px;
     flex: 0 0 22px;
-    border-radius: var(--rad-control);
+    border-radius: 6px;
     display: grid;
     place-items: center;
-    background: color-mix(in srgb, var(--sb-tone) 16%, transparent);
+    background: color-mix(in srgb, var(--sb-tone) 14%, transparent);
     color: var(--sb-tone);
   }
   .sb-item.is-active .sb-squircle {
-    background: color-mix(in srgb, var(--sb-tone) 22%, transparent);
+    background: var(--sb-squircle-active-bg);
+    color: var(--sb-squircle-active-fg);
   }
 
   .sb-item-label {

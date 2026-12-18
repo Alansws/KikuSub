@@ -80,11 +80,12 @@
   }
   .ui-group-title {
     margin: 0;
+    padding-bottom: 1px;
     font-size: 11.5px;
     font-weight: 600;
     line-height: 16px;
     letter-spacing: 0.01em;
-    color: var(--ink-2);
+    color: var(--ink-3);
     flex: 0 0 auto;
   }
   .ui-group-action {
