@@ -8,28 +8,27 @@
   import Icon from '../components/Icon.svelte';
   import { MacButton, SegmentedControl, SelectControl, type SegmentOption } from '../components/ui';
   import StyleBulkBar from '../components/style/StyleBulkBar.svelte';
-  import StyleCapsModal from '../components/style/StyleCapsModal.svelte';
+  import StyleDetailDrawer from '../components/style/StyleDetailDrawer.svelte';
   import StyleHeader from '../components/style/StyleHeader.svelte';
   import StyleImportModal from '../components/style/StyleImportModal.svelte';
-  import StyleInspector from '../components/style/StyleInspector.svelte';
-  import StyleQuickAdd from '../components/style/StyleQuickAdd.svelte';
   import StyleRuleList from '../components/style/StyleRuleList.svelte';
   import { confirmSheet } from '../lib/confirmSheet.svelte';
+  import { hasBlockingModalOpen } from '../lib/modalGuard.svelte';
   import {
     activeExamples,
-    activeTermPrefs,
-    clearStyleSelect,
-    copyVisibleExamples,
+    closeStyleDrawer,
     createStyleProfile,
     loadStyleMemory,
-    recordCurrentPassRate,
+    openStyleDrawer,
     removeStyleProfile,
+    renameStyleProfile,
     setActiveStyleProfile,
     setStyleFilter,
     setStyleQuery,
     setStyleSort,
     styleMemory,
     styleSources,
+    toggleStyleSelecting,
     visibleStyleExamples,
   } from '../lib/styleMemory.svelte';
   import {
@@ -44,6 +43,9 @@
   let newProfileName = $state('');
   let profileSaving = $state(false);
   let newProfileEl = $state<HTMLInputElement | null>(null);
+  let renamingProfileId = $state('');
+  let renamingName = $state('');
+  let renamingEl = $state<HTMLInputElement | null>(null);
   let sourceFilter = $state('');
 
   const allActive = $derived(activeExamples());
@@ -54,18 +56,22 @@
       ? allVisible.filter((row) => filmName(row.source) === sourceFilter)
       : allVisible,
   );
-  const prefs = $derived(activeTermPrefs());
   const profiles = $derived(styleMemory.profiles);
-  const stats = $derived(styleMemory.stats);
-  const pinnedCount = $derived(allActive.filter((row) => row.pinned).length);
-  const passPercent = $derived(Math.round(stats.avg_pass_rate * 100));
-  const profileOptions = $derived(
-    profiles.map((row) => ({ value: row.id, label: row.name, title: row.description || row.name })),
+  const countByProfile = $derived.by(() => {
+    const map: Record<string, number> = {};
+    for (const row of styleMemory.examples) {
+      map[row.profile] = (map[row.profile] ?? 0) + 1;
+    }
+    return map;
+  });
+  const drawerIndex = $derived(
+    styleMemory.drawerId && styleMemory.drawerId !== '__new__'
+      ? examples.findIndex((row) => row.id === styleMemory.drawerId)
+      : -1,
   );
   const filterOptions: SegmentOption[] = [
     { value: 'all', label: STYLE_FILTER_LABELS.all, title: '不筛选' },
     { value: 'pinned', label: STYLE_FILTER_LABELS.pinned, title: '只看黄金置顶示范' },
-    { value: 'with_bad', label: STYLE_FILTER_LABELS.with_bad, title: '只看带反例的样本' },
   ];
   const sortOptions: { value: StyleSortKey; label: string }[] = (
     Object.keys(STYLE_SORT_LABELS) as StyleSortKey[]
@@ -73,8 +79,36 @@
 
   onMount(() => {
     void loadStyleMemory(true);
-    void recordCurrentPassRate();
   });
+
+  function stepDrawer(delta: -1 | 1) {
+    if (drawerIndex < 0) return;
+    const next = examples[drawerIndex + delta];
+    if (next) openStyleDrawer(next);
+  }
+
+  async function startRenameProfile(id: string, currentName: string) {
+    if (id === 'default') return;
+    renamingProfileId = id;
+    renamingName = currentName;
+    await Promise.resolve();
+    renamingEl?.focus();
+    renamingEl?.select();
+  }
+
+  async function commitRenameProfile() {
+    const id = renamingProfileId;
+    const next = renamingName;
+    if (!id) return;
+    renamingProfileId = '';
+    renamingName = '';
+    await renameStyleProfile(id, next);
+  }
+
+  function cancelRenameProfile() {
+    renamingProfileId = '';
+    renamingName = '';
+  }
 
   async function toggleProfileMenu() {
     newProfileOpen = true;
@@ -119,12 +153,31 @@
 
 <svelte:window
   onkeydown={(e) => {
-    if (e.key !== 'Escape') return;
-    if (!styleMemory.selectedIds.length) return;
-    if (styleMemory.editOpen || styleMemory.importOpen || newProfileOpen) return;
-    const el = e.target as HTMLElement | null;
-    if (el?.closest('input, textarea, select, [contenteditable="true"]')) return;
-    clearStyleSelect();
+    if (e.isComposing || hasBlockingModalOpen() || newProfileOpen || Boolean(renamingProfileId)) return;
+    if (e.key === 'Escape') {
+      if (styleMemory.drawerId) {
+        e.preventDefault();
+        closeStyleDrawer();
+        return;
+      }
+      if (styleMemory.selecting) {
+        const el = e.target as HTMLElement | null;
+        if (el?.closest('input, textarea, select, [contenteditable="true"]')) return;
+        e.preventDefault();
+        toggleStyleSelecting(false);
+      }
+      return;
+    }
+    if (
+      (e.key === 'ArrowDown' || e.key === 'ArrowUp') &&
+      styleMemory.drawerId &&
+      styleMemory.drawerId !== '__new__'
+    ) {
+      const el = e.target as HTMLElement | null;
+      if (el?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      e.preventDefault();
+      stepDrawer(e.key === 'ArrowDown' ? 1 : -1);
+    }
   }}
 />
 
@@ -132,16 +185,60 @@
   <StyleHeader />
 
   <div class="profile-bar">
-    <SegmentedControl
-      options={profileOptions}
-      value={styleMemory.active}
-      size="sm"
-      ariaLabel="风格分组"
-      onchange={(value) => {
-        setActiveStyleProfile(value);
-        sourceFilter = '';
-      }}
-    />
+    <div class="profile-rail" role="tablist" aria-label="风格分组">
+      {#each profiles as profile (profile.id)}
+        {@const isActive = styleMemory.active === profile.id}
+        {#if renamingProfileId === profile.id}
+          <input
+            bind:this={renamingEl}
+            class="profile-new"
+            bind:value={renamingName}
+            aria-label="重命名分组"
+            onkeydown={(e) => {
+              if (e.key === 'Enter' && !e.isComposing) {
+                e.preventDefault();
+                void commitRenameProfile();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                cancelRenameProfile();
+              }
+            }}
+            onblur={() => void commitRenameProfile()}
+          />
+        {:else}
+          <div class="profile-pill" class:active={isActive}>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              class="profile-tab"
+              title={profile.id !== 'default' && isActive ? '双击重命名分组' : profile.name}
+              onclick={() => {
+                setActiveStyleProfile(profile.id);
+                sourceFilter = '';
+              }}
+              ondblclick={() => {
+                if (profile.id !== 'default') void startRenameProfile(profile.id, profile.name);
+              }}
+            >
+              <span class="profile-name">{profile.name}</span>
+              <span class="profile-count">{countByProfile[profile.id] ?? 0}</span>
+            </button>
+            {#if isActive && profile.id !== 'default'}
+              <button
+                type="button"
+                class="profile-edit"
+                title="重命名当前分组"
+                aria-label="重命名当前分组"
+                onclick={() => void startRenameProfile(profile.id, profile.name)}
+              >
+                <Icon name="pencil" size={10} />
+              </button>
+            {/if}
+          </div>
+        {/if}
+      {/each}
+    </div>
     {#if newProfileOpen}
       <input
         bind:this={newProfileEl}
@@ -169,23 +266,7 @@
         删除分组
       </button>
     {/if}
-
-    <div class="stats">
-      <span class="stat"><b>{allActive.length}</b> 条对比样本</span>
-      <span class="dot"></span>
-      <span class="stat"><b>{pinnedCount}</b> 黄金置顶</span>
-      <span class="dot"></span>
-      <span class="stat" class:tone-accent={stats.films > 0}>
-        近 5 片平均初译通过率 <b>{passPercent}%</b>
-      </span>
-      {#if prefs.length}
-        <span class="dot"></span>
-        <span class="stat"><b>{prefs.length}</b> 条词偏好</span>
-      {/if}
-    </div>
   </div>
-
-  <StyleQuickAdd />
 
   <section class="tools" aria-label="筛选与排序">
     <div class="search">
@@ -247,28 +328,39 @@
     </label>
     <MacButton
       size="sm"
-      variant="ghost"
-      data-sty-copy-all
-      disabled={!examples.length}
-      title="复制对照文本"
-      onclick={() => void copyVisibleExamples()}
+      variant={styleMemory.selecting ? 'primary' : 'ghost'}
+      data-sty-selecting
+      title={styleMemory.selecting ? '退出多选' : '开启批量多选'}
+      onclick={() => toggleStyleSelecting()}
     >
-      <Icon name="copy" size={13} />
-      复制列表
+      <Icon name="listcheck" size={13} />
+      多选
     </MacButton>
     <span class="count">{examples.length} / {allActive.length}</span>
   </section>
 
   <StyleBulkBar />
 
-  <div class="list-scroll">
-    <StyleRuleList {examples} {allActive} />
-    <StyleInspector />
+  <div class="list-stage">
+    <StyleRuleList
+      {examples}
+      {allActive}
+      activeId={styleMemory.drawerId}
+      selecting={styleMemory.selecting}
+      onSelect={openStyleDrawer}
+    />
+    {#if styleMemory.drawerId}
+      <StyleDetailDrawer
+        canPrev={drawerIndex > 0}
+        canNext={drawerIndex >= 0 && drawerIndex < examples.length - 1}
+        onPrev={() => stepDrawer(-1)}
+        onNext={() => stepDrawer(1)}
+      />
+    {/if}
   </div>
 </main>
 
 <StyleImportModal />
-<StyleCapsModal />
 
 <style>
   .sty-page {
@@ -288,6 +380,74 @@
     align-items: center;
     gap: var(--sp-2);
     flex-wrap: wrap;
+  }
+  .profile-rail {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    overflow-x: auto;
+    max-width: 100%;
+    padding: 2px 0;
+  }
+  .profile-pill {
+    display: inline-flex;
+    align-items: center;
+    border-radius: var(--rad-pill);
+    background: var(--well);
+    border: 0.5px solid var(--line-2);
+    transition:
+      background var(--dur-fast) var(--ease),
+      border-color var(--dur-fast) var(--ease);
+  }
+  .profile-pill.active {
+    background: var(--accent-soft);
+    border-color: color-mix(in srgb, var(--accent-ui) 45%, transparent);
+  }
+  .profile-tab {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px var(--sp-2);
+    font: inherit;
+    font-size: 11.5px;
+    color: var(--ink-2);
+    cursor: default;
+    white-space: nowrap;
+  }
+  .profile-pill.active .profile-tab {
+    color: var(--accent-text);
+    font-weight: 550;
+  }
+  .profile-count {
+    font-family: var(--font-mono);
+    font-size: var(--fs-xs);
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+  .profile-pill.active .profile-count {
+    color: var(--accent-text);
+    opacity: 0.85;
+  }
+  .profile-edit {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    margin-right: var(--sp-1);
+    border-radius: 50%;
+    color: var(--accent-text);
+    opacity: 0.72;
+    cursor: default;
+  }
+  .profile-edit:hover {
+    opacity: 1;
+    background: color-mix(in srgb, var(--accent-ui) 16%, transparent);
   }
   .profile-add,
   .profile-del {
@@ -320,29 +480,6 @@
     font-size: 11.5px;
     color: var(--ink);
     outline: none;
-  }
-  .stats {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--sp-2);
-    margin-left: auto;
-    font-size: 11px;
-    color: var(--ink-3);
-    font-variant-numeric: tabular-nums;
-  }
-  .stat b {
-    font-family: var(--font-mono);
-    font-weight: 600;
-    color: var(--ink-2);
-  }
-  .stat.tone-accent b {
-    color: var(--accent-text);
-  }
-  .dot {
-    width: 3px;
-    height: 3px;
-    border-radius: 50%;
-    background: var(--line-2);
   }
   .tools {
     display: flex;
@@ -421,16 +558,16 @@
     color: var(--ink-3);
     font-variant-numeric: tabular-nums;
   }
-  .list-scroll {
+  .list-stage {
+    position: relative;
     flex: 1;
     min-height: 0;
     display: flex;
     flex-direction: column;
-    overflow: hidden;
     padding-right: 2px;
     padding-bottom: var(--sp-3);
   }
-  .sty-page.has-bulk .list-scroll {
+  .sty-page.has-bulk .list-stage {
     padding-bottom: 56px;
   }
 </style>

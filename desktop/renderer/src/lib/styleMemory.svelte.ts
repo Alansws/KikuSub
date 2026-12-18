@@ -29,9 +29,11 @@ import {
 } from './promptStore.svelte';
 import { app, play, toast, translationAt, updateTranslation } from './store.svelte';
 import {
+  buildHarvestCuratePrompt,
   formatStyleExamplesForCopy,
   idsInRange,
   normalizeForMatch,
+  parseCuratedReply,
   selectAllState,
   styleListRows,
   type StyleCopyRow,
@@ -122,6 +124,10 @@ interface StyleState {
   /** 「编辑已有样本」弹窗（修复旧版只能删不能改）。 */
   editOpen: boolean;
   edit: StyleDraft;
+  /** 右侧悬浮编辑/新建抽屉当前打开的样本 id（`'__new__'` 表示新建，空串表示关闭）。 */
+  drawerId: string;
+  /** 是否处于显式多选模式（默认关闭，点击「多选」才显示左侧勾选框与底部批量条）。 */
+  selecting: boolean;
   /** 全片收割抽屉。 */
   harvestOpen: boolean;
   harvestLoading: boolean;
@@ -195,6 +201,8 @@ export const styleMemory = $state<StyleState>({
   filter: 'all',
   editOpen: false,
   edit: emptyDraft(),
+  drawerId: '',
+  selecting: false,
   harvestOpen: false,
   harvestLoading: false,
   harvestCandidates: [],
@@ -333,6 +341,8 @@ export function setActiveStyleProfile(id: string): void {
   // 否则批量删除 / 移动会作用到已经看不见的样本上（T2/T4）。
   styleMemory.selectedIds = [];
   styleMemory.lastSelectedId = '';
+  styleMemory.drawerId = '';
+  styleMemory.selecting = false;
   if (changed) void api.setActiveStyleProfile(id).catch(() => {});
 }
 
@@ -410,7 +420,7 @@ export async function submitStyleQuick(): Promise<boolean> {
 /* ---------------------------------------------------------------- 编辑已有样本 */
 
 /** 把一条已有样本装进编辑草稿（`terms` 是逗号串，与顶部快速录入同形）。 */
-export function openStyleEdit(row: StyleExample): void {
+function fillEditDraft(row: StyleExample): void {
   styleMemory.edit = {
     id: row.id,
     jp: row.jp,
@@ -422,6 +432,10 @@ export function openStyleEdit(row: StyleExample): void {
     source: row.source ?? '',
     profile: row.profile || styleMemory.active,
   };
+}
+
+export function openStyleEdit(row: StyleExample): void {
+  fillEditDraft(row);
   styleMemory.editOpen = true;
 }
 
@@ -429,11 +443,42 @@ export function closeStyleEdit(): void {
   styleMemory.editOpen = false;
 }
 
-/** 保存编辑（走同一条 upsert，不会因为改了备注就多出一条）。 */
+/** 打开右侧悬浮编辑抽屉（同时退出多选态避免与底部批量条冲突）。 */
+export function openStyleDrawer(row: StyleExample): void {
+  fillEditDraft(row);
+  styleMemory.drawerId = row.id;
+  if (styleMemory.selecting) toggleStyleSelecting(false);
+}
+
+/** 打开右侧悬浮新建抽屉。 */
+export function openStyleNew(): void {
+  styleMemory.edit = emptyDraft(styleMemory.active);
+  styleMemory.drawerId = '__new__';
+  if (styleMemory.selecting) toggleStyleSelecting(false);
+}
+
+export function closeStyleDrawer(): void {
+  styleMemory.drawerId = '';
+}
+
+/** 显式切换多选模式；开启时关闭抽屉，关闭时清空选中。 */
+export function toggleStyleSelecting(next?: boolean): void {
+  const target = next === undefined ? !styleMemory.selecting : next;
+  styleMemory.selecting = target;
+  if (target) closeStyleDrawer();
+  else clearStyleSelect();
+}
+
+/** 保存编辑（兼容右侧抽屉新建/编辑与旧弹窗路径）。 */
 export async function saveStyleEdit(): Promise<boolean> {
+  const wasDrawer = Boolean(styleMemory.drawerId);
   const saved = await saveStyleEntry(styleMemory.edit);
   if (!saved) return false;
   styleMemory.editOpen = false;
+  if (wasDrawer) {
+    if (saved.example.profile === styleMemory.active) openStyleDrawer(saved.example);
+    else closeStyleDrawer();
+  }
   toast(saved.action === 'updated' ? '已更新这条样本' : '已收录 1 条对比样本');
   return true;
 }
@@ -483,6 +528,13 @@ export async function deleteStyleEntry(id: string): Promise<void> {
     const data = await api.deleteStyleExample(id);
     styleMemory.examples = styleMemory.examples.filter((row) => row.id !== id);
     if (data.stats) styleMemory.stats = data.stats;
+    if (
+      styleMemory.drawerId &&
+      styleMemory.drawerId !== '__new__' &&
+      !styleMemory.examples.some((row) => row.id === styleMemory.drawerId)
+    ) {
+      closeStyleDrawer();
+    }
     toast('已删除 1 条样本');
   } catch (err) {
     toast((err as Error).message, 'error');
@@ -493,6 +545,9 @@ export async function toggleStylePinned(example: StyleExample): Promise<void> {
   try {
     const data = await api.pinStyleExample(example.id, !example.pinned);
     example.pinned = !example.pinned;
+    if (styleMemory.drawerId === example.id) {
+      styleMemory.edit.pinned = example.pinned;
+    }
     if (data.stats) styleMemory.stats = data.stats;
   } catch (err) {
     toast((err as Error).message, 'error');
@@ -554,6 +609,44 @@ export async function createCaptureProfile(name: string): Promise<boolean> {
   return true;
 }
 
+export async function renameStyleProfile(id: string, name: string): Promise<boolean> {
+  if (!id || id === 'default') return false;
+  const trimmed = String(name || '').trim();
+  if (!trimmed) return false;
+  const current = styleMemory.profiles.find((row) => row.id === id);
+  if (!current || current.name === trimmed) return false;
+  const targetNorm = normalizeForMatch(trimmed);
+  if (
+    styleMemory.profiles.some(
+      (row) => row.id !== id && normalizeForMatch(row.name) === targetNorm,
+    )
+  ) {
+    toast('已有同名分组', 'warn');
+    return false;
+  }
+  if (profileSaving) return false;
+  profileSaving = true;
+  try {
+    const data = await api.saveStyleProfile({
+      id,
+      name: trimmed,
+      description: current.description,
+      max_inject: current.max_inject,
+      max_pinned: current.max_pinned,
+    });
+    styleMemory.profiles = data.profiles;
+    if (data.stats) styleMemory.stats = data.stats;
+    if (data.history) styleMemory.history = data.history;
+    toast(`已重命名为「${trimmed}」`);
+    return true;
+  } catch (err) {
+    toast((err as Error).message, 'error');
+    return false;
+  } finally {
+    profileSaving = false;
+  }
+}
+
 export async function removeStyleProfile(id: string): Promise<void> {
   try {
     const data = await api.deleteStyleProfile(id);
@@ -566,6 +659,8 @@ export async function removeStyleProfile(id: string): Promise<void> {
     );
     if (styleMemory.active === id) styleMemory.active = 'default';
     styleMemory.stats = data.stats;
+    closeStyleDrawer();
+    styleMemory.selecting = false;
   } catch (err) {
     toast((err as Error).message, 'error');
   }
@@ -862,6 +957,81 @@ export async function copyHarvestSelected(): Promise<void> {
   await copyStyleRows(rows, `已复制 ${rows.length} 条（原文；AI 初译；我的理想译文）`);
 }
 
+/** 复制给外部 AI 精选：自动附带当前目标分组已有样本作为风格参考示例。 */
+export async function copyHarvestCuratePrompt(): Promise<void> {
+  const rows = harvestRows();
+  if (!rows.length) {
+    toast('先勾选要精选的句子', 'warn');
+    return;
+  }
+  if (!styleMemory.loaded) await loadStyleMemory();
+  const anchors = styleMemory.examples
+    .filter((row) => row.profile === styleMemory.harvestProfile)
+    .sort(
+      (a, b) =>
+        Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) ||
+        Number(b.updated_at || 0) - Number(a.updated_at || 0),
+    )
+    .slice(0, 12);
+  const prompt = buildHarvestCuratePrompt(rows, anchors, {
+    profileName: profileNameOf(styleMemory.harvestProfile),
+    mediaName: styleMemory.harvestMediaName,
+  });
+  try {
+    if (window.kikusub?.writeClipboard) await window.kikusub.writeClipboard(prompt);
+    else await navigator.clipboard.writeText(prompt);
+    toast(
+      anchors.length > 0
+        ? `已复制精选指令与 ${anchors.length} 条参考示例，直接发给外部 AI 即可`
+        : `已复制 ${rows.length} 条精选指令，直接发给外部 AI 即可`,
+    );
+  } catch (err) {
+    toast((err as Error).message, 'error');
+  }
+}
+
+/** 同窗粘回外部 AI 精选结果并一键原子入库。 */
+export async function importHarvestCurated(rawText: string): Promise<number> {
+  const rows = parseCuratedReply(rawText, styleMemory.harvestMediaName);
+  if (!rows.length) {
+    toast('没有识别到可入库的样本，请确认格式为「原文；AI 初译；理想译文」', 'warn');
+    return 0;
+  }
+  styleMemory.saving = true;
+  try {
+    const data = await api.importStyleTriplets({
+      profile: styleMemory.harvestProfile,
+      rows,
+    });
+    if (styleMemory.harvestPass.with_ai > 0) {
+      try {
+        await api.styleFilmMetrics({
+          profile: styleMemory.harvestProfile,
+          total_cues: styleMemory.harvestPass.with_ai,
+          ai_accepted_as_is: styleMemory.harvestPass.accepted,
+        });
+      } catch {
+        /* 通过率是附加指标：写失败不拦住已入库的样本 */
+      }
+    }
+    await loadStyleMemory(true);
+    setActiveStyleProfile(styleMemory.harvestProfile);
+    styleMemory.harvestOpen = false;
+    if (data.imported === 0 && data.skipped > 0) {
+      toast('这几条已在分组中，已跳过');
+    } else {
+      const skipped = data.skipped ? `（跳过 ${data.skipped} 条重复）` : '';
+      toast(`已入库 ${data.imported} 条精选样本${skipped}`);
+    }
+    return data.imported;
+  } catch (err) {
+    toast(`导入精选失败：${(err as Error).message}`, 'error');
+    return 0;
+  } finally {
+    styleMemory.saving = false;
+  }
+}
+
 /* ---------------------------------------------------------------- 批次预览 / 蒸馏 / 导入导出 */
 
 /** 预览「这一批会带哪几条」（不推进 used_count）。 */
@@ -1072,6 +1242,13 @@ export async function transferExamples(
       styleMemory.selectedIds = styleMemory.selectedIds.filter((id) => !chosen.has(id));
       if (!styleMemory.selectedIds.length) styleMemory.lastSelectedId = '';
     }
+    if (
+      mode === 'move' &&
+      profile !== styleMemory.active &&
+      ids.includes(styleMemory.drawerId)
+    ) {
+      closeStyleDrawer();
+    }
     await loadStyleMemory(true);
     const name = profileNameOf(profile);
     const skipped = data.skipped ?? 0;
@@ -1162,6 +1339,13 @@ export async function deleteSelectedExamples(): Promise<boolean> {
     const data = await api.batchDeleteStyle({ ids });
     styleMemory.selectedIds = [];
     await loadStyleMemory(true);
+    if (
+      styleMemory.drawerId &&
+      styleMemory.drawerId !== '__new__' &&
+      !styleMemory.examples.some((row) => row.id === styleMemory.drawerId)
+    ) {
+      closeStyleDrawer();
+    }
     toast(`已删除 ${data.deleted} 条样本（⌘Z 可撤销）`);
     return true;
   } catch (err) {
@@ -1184,6 +1368,8 @@ export async function undoStyleMemory(): Promise<boolean> {
     const data = await api.undoStyleMemory();
     applyPayload(data);
     styleMemory.selectedIds = [];
+    closeStyleDrawer();
+    styleMemory.selecting = false;
     toast(`已撤销：${data.undone || '上一步操作'}`);
     return true;
   } catch (err) {
@@ -1197,6 +1383,8 @@ export async function redoStyleMemory(): Promise<boolean> {
     const data = await api.redoStyleMemory();
     applyPayload(data);
     styleMemory.selectedIds = [];
+    closeStyleDrawer();
+    styleMemory.selecting = false;
     toast(`已重做：${data.redone || '下一步操作'}`);
     return true;
   } catch (err) {

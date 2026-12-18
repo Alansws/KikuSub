@@ -11,11 +11,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  buildHarvestCuratePrompt,
+  diffStylePair,
+  extractTimecode,
   filterStyleExamples,
   formatStyleExamplesForCopy,
   idsInRange,
   nearDuplicates,
   normalizeForMatch,
+  parseCuratedReply,
   segmentStyleExamples,
   selectAllState,
   siblingCount,
@@ -186,4 +190,87 @@ test('selectAllState：全勾 / 半选 / 一个没勾', () => {
   assert.equal(selectAllState(['a', 'b'], ['a']), 'some');
   assert.equal(selectAllState(['a', 'b'], ['a', 'b']), 'all');
   assert.equal(selectAllState([], []), 'none', '空列表不该显示成「全选」');
+});
+
+// --------------------------------------------------------------------------- Diff / 时间码 / 外部 AI 精选
+
+test('diffStylePair：空反例、相同文本、局部替换与长句退化', () => {
+  assert.deepEqual(diffStylePair('', '你好'), {
+    bad: [],
+    good: [{ text: '你好', changed: false }],
+  });
+  assert.deepEqual(diffStylePair('一样', '一样'), {
+    bad: [{ text: '一样', changed: false }],
+    good: [{ text: '一样', changed: false }],
+  });
+
+  const local = diffStylePair('糟糕，真的要射出来了', '不行，真的要射了');
+  assert.deepEqual(local.bad, [
+    { text: '糟糕', changed: true },
+    { text: '，真的要射', changed: false },
+    { text: '出来', changed: true },
+    { text: '了', changed: false },
+  ]);
+  assert.deepEqual(local.good, [
+    { text: '不行', changed: true },
+    { text: '，真的要射了', changed: false },
+  ]);
+
+  const longA = '前缀_' + '甲'.repeat(180) + '_后缀';
+  const longB = '前缀_' + '乙'.repeat(180) + '_后缀';
+  const longDiff = diffStylePair(longA, longB);
+  assert.equal(longDiff.bad[0].changed, false);
+  assert.equal(longDiff.bad[1].changed, true);
+  assert.equal(longDiff.bad[2].changed, false);
+  assert.equal(longDiff.good[1].text, '乙'.repeat(180));
+});
+
+test('extractTimecode：提取末尾 HH:MM:SS 或 MM:SS', () => {
+  assert.equal(extractTimecode('TRACK1 开始执行强制舔耳之刑.wav 00:16:22'), '00:16:22');
+  assert.equal(extractTimecode('clip.mp4 12:34'), '12:34');
+  assert.equal(extractTimecode('00:05:10'), '00:05:10');
+  assert.equal(extractTimecode('TRACK1.wav'), '');
+  assert.equal(extractTimecode(''), '');
+});
+
+test('buildHarvestCuratePrompt：带参考示例与无参考示例', () => {
+  const candidates = [{ jp: 'やばい', bad_zh: '糟糕', good_zh: '不行' }];
+  const anchors = [{ jp: 'だめ', bad_zh: '不行', good_zh: '别这样' }];
+
+  const withRef = buildHarvestCuratePrompt(candidates, anchors, {
+    profileName: 'RJ01',
+    mediaName: 'TRACK1.wav',
+  });
+  assert.match(withRef, /分组「RJ01」/);
+  assert.match(withRef, /影片《TRACK1\.wav》/);
+  assert.match(withRef, /风格参考示例/);
+  assert.match(withRef, /だめ；不行；别这样/);
+  assert.match(withRef, /1\. やばい；糟糕；不行/);
+  assert.doesNotMatch(withRef, /标尺/);
+
+  const noRef = buildHarvestCuratePrompt(candidates, []);
+  assert.doesNotMatch(noRef, /风格参考示例/);
+  assert.match(noRef, /1\. やばい；糟糕；不行/);
+});
+
+test('parseCuratedReply：剥离围栏/表格/序号、两列与空反例、去重与出处回填', () => {
+  const raw = [
+    '# AI 精选结果',
+    '```markdown',
+    '| 原文 | AI 初译 | 我的理想译文 |',
+    '| --- | --- | --- |',
+    '| やばい | 糟糕 | 不行 |',
+    '1. もう限界；已经到极限了；真的不行了',
+    '- いただきます；我开动了',
+    '• だめだ；；别这样',
+    'やばい；糟糕；不行',
+    '```',
+  ].join('\n');
+
+  assert.deepEqual(parseCuratedReply(raw, 'TRACK1.wav'), [
+    { jp: 'やばい', bad_zh: '糟糕', good_zh: '不行', source: 'TRACK1.wav' },
+    { jp: 'もう限界', bad_zh: '已经到极限了', good_zh: '真的不行了', source: 'TRACK1.wav' },
+    { jp: 'いただきます', bad_zh: '', good_zh: '我开动了', source: 'TRACK1.wav' },
+    { jp: 'だめだ', bad_zh: '', good_zh: '别这样', source: 'TRACK1.wav' },
+  ]);
 });

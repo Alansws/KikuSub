@@ -2,33 +2,41 @@
   import Icon from '../Icon.svelte';
   import { MacButton, PopoverControl } from '../ui';
   import {
+    activeExamples,
+    activeProfileName,
+    copyVisibleExamples,
     exportStyleMemory,
     openStyleDistill,
     openStyleHarvest,
     openStyleImport,
+    openStyleNew,
   } from '../../lib/styleMemory.svelte';
   import { app } from '../../lib/store.svelte';
 
   let moreOpen = $state(false);
+  const allActive = $derived(activeExamples());
+  const pinnedCount = $derived(allActive.filter((row) => row.pinned).length);
 </script>
 
 <header class="sty-head">
   <div class="titles">
     <h1>风格校准库</h1>
-    <p class="lead">把你精修过的译文变成对比范本 · 翻译时会按「✓ 理想」对齐</p>
+    <p class="lead">
+      {activeProfileName()} · {allActive.length} 条对比样本 · {pinnedCount} 黄金置顶
+    </p>
   </div>
   <div class="head-actions">
+    <MacButton
+      size="sm"
+      variant="secondary"
+      data-sty-distill
+      title="提炼为可复用风格规则"
+      onclick={() => void openStyleDistill()}
+    >
+      <Icon name="sparkle" size={11} />
+      提炼风格规则
+    </MacButton>
     {#if app.cues.length}
-      <MacButton
-        size="sm"
-        variant="secondary"
-        data-sty-distill
-        title="提炼为可复用风格规则"
-        onclick={() => void openStyleDistill()}
-      >
-        <Icon name="sparkle" size={11} />
-        提炼风格规则
-      </MacButton>
       <MacButton
         size="sm"
         variant="primary"
@@ -39,18 +47,17 @@
         <Icon name="sparkle" size={11} />
         从本片收割
       </MacButton>
-    {:else}
-      <MacButton
-        size="sm"
-        variant="primary"
-        data-sty-distill
-        title="提炼为可复用风格规则"
-        onclick={() => void openStyleDistill()}
-      >
-        <Icon name="sparkle" size={11} />
-        提炼风格规则
-      </MacButton>
     {/if}
+    <MacButton
+      size="sm"
+      variant={app.cues.length ? 'secondary' : 'primary'}
+      data-sty-new
+      title="新建对比样本"
+      onclick={openStyleNew}
+    >
+      <Icon name="plus" size={11} />
+      新建
+    </MacButton>
     <PopoverControl
       bind:open={moreOpen}
       align="right"
@@ -88,6 +95,17 @@
             }}
           >
             <Icon name="tray" size={11} />粘贴导入
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            data-sty-copy-all
+            onclick={() => {
+              moreOpen = false;
+              void copyVisibleExamples();
+            }}
+          >
+            <Icon name="copy" size={11} />复制当前列表
           </button>
           <div class="menu-sep" role="separator"></div>
           <button

@@ -236,3 +236,256 @@ export function selectAllState(visibleIds: string[], selected: string[]): 'all' 
   if (picked === 0) return 'none';
   return picked === visibleIds.length ? 'all' : 'some';
 }
+
+/* ---------------------------------------------------------------- Diff / 时间码 / 外部 AI 精选 */
+
+export interface DiffSegment {
+  text: string;
+  changed: boolean;
+}
+
+function pushSeg(out: DiffSegment[], text: string, changed: boolean): void {
+  if (!text) return;
+  const last = out[out.length - 1];
+  if (last && last.changed === changed) last.text += text;
+  else out.push({ text, changed });
+}
+
+/**
+ * 字词级 Diff 分段（用于列表行展示「AI 初译」与「理想译文」的局部改动）。
+ *
+ * - `bad` 为空或两者完全一致：返回单段 `changed: false`（不打高亮噪音）；
+ * - 先剥公共前后缀再跑字符级 LCS；剩余部分超过 160 字时做 O(n) 安全退化。
+ */
+export function diffStylePair(
+  bad: string,
+  good: string,
+): { bad: DiffSegment[]; good: DiffSegment[] } {
+  const bStr = String(bad ?? '');
+  const gStr = String(good ?? '');
+  if (!bStr) {
+    return {
+      bad: [],
+      good: gStr ? [{ text: gStr, changed: false }] : [],
+    };
+  }
+  if (!gStr || bStr === gStr) {
+    return {
+      bad: [{ text: bStr, changed: false }],
+      good: gStr ? [{ text: gStr, changed: false }] : [],
+    };
+  }
+
+  const a = Array.from(bStr);
+  const b = Array.from(gStr);
+  let pre = 0;
+  const minLen = Math.min(a.length, b.length);
+  while (pre < minLen && a[pre] === b[pre]) pre += 1;
+
+  let suf = 0;
+  while (
+    suf < minLen - pre &&
+    a[a.length - 1 - suf] === b[b.length - 1 - suf]
+  ) {
+    suf += 1;
+  }
+
+  const prefix = a.slice(0, pre).join('');
+  const suffix = suf > 0 ? a.slice(a.length - suf).join('') : '';
+  const midA = a.slice(pre, a.length - suf);
+  const midB = b.slice(pre, b.length - suf);
+
+  const badOut: DiffSegment[] = [];
+  const goodOut: DiffSegment[] = [];
+  pushSeg(badOut, prefix, false);
+  pushSeg(goodOut, prefix, false);
+
+  if (midA.length > 160 || midB.length > 160) {
+    pushSeg(badOut, midA.join(''), true);
+    pushSeg(goodOut, midB.join(''), true);
+  } else if (midA.length === 0 || midB.length === 0) {
+    pushSeg(badOut, midA.join(''), true);
+    pushSeg(goodOut, midB.join(''), true);
+  } else {
+    const m = midA.length;
+    const n = midB.length;
+    const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+    for (let i = m - 1; i >= 0; i -= 1) {
+      for (let j = n - 1; j >= 0; j -= 1) {
+        dp[i][j] =
+          midA[i] === midB[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    let i = 0;
+    let j = 0;
+    while (i < m && j < n) {
+      if (midA[i] === midB[j]) {
+        pushSeg(badOut, midA[i], false);
+        pushSeg(goodOut, midB[j], false);
+        i += 1;
+        j += 1;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        pushSeg(badOut, midA[i], true);
+        i += 1;
+      } else {
+        pushSeg(goodOut, midB[j], true);
+        j += 1;
+      }
+    }
+    while (i < m) {
+      pushSeg(badOut, midA[i], true);
+      i += 1;
+    }
+    while (j < n) {
+      pushSeg(goodOut, midB[j], true);
+      j += 1;
+    }
+  }
+
+  pushSeg(badOut, suffix, false);
+  pushSeg(goodOut, suffix, false);
+  return { bad: badOut, good: goodOut };
+}
+
+/** 从出处文本末尾提取 `HH:MM:SS` 或 `MM:SS` 时间码；无时间码返回空串。 */
+export function extractTimecode(source: unknown): string {
+  const text = String(source ?? '').trim();
+  if (!text) return '';
+  const match = text.match(/(?:^|\s)(\d{1,2}:\d{2}(?::\d{2})?)$/);
+  return match ? match[1] : '';
+}
+
+/**
+ * 组装交给外部 AI（Gemini / Claude / GPT）的「收割精选精华」提示词。
+ *
+ * 自动附带当前分组最多 12 条已有样本作为风格参考示例，让外部 AI 剔除口水句和无意义微调，
+ * 严格按 `原文；AI 初译；我的理想译文` 每行一条输出。
+ */
+export function buildHarvestCuratePrompt(
+  candidates: StyleCopyRow[],
+  anchors: StyleCopyRow[],
+  opts: { profileName?: string; mediaName?: string } = {},
+): string {
+  const lines: string[] = [];
+  const scope = [
+    opts.profileName ? `分组「${opts.profileName}」` : '',
+    opts.mediaName ? `影片《${opts.mediaName}》` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  lines.push(
+    `请帮我从下面刚校对完的字幕修改记录中，精选出真正有风格校准价值的精华样本${scope ? `（${scope}）` : ''}。`,
+  );
+  lines.push('');
+  lines.push('筛选原则：');
+  lines.push('1. 保留体现用词偏好、语气口吻、句式节奏、称呼习惯或明显纠偏的句子；');
+  lines.push('2. 剔除纯标点微调、同义重复、无信息量的口水句或仅因上下文临时改动的句子；');
+  lines.push('3. 数量控制在最有代表性的精华即可，不要全部照抄，也不要改写我的译文。');
+
+  const refRows = anchors
+    .map((r) => ({
+      jp: String(r.jp ?? '').trim(),
+      bad_zh: String(r.bad_zh ?? '').trim(),
+      good_zh: String(r.good_zh ?? '').trim(),
+    }))
+    .filter((r) => r.jp && r.good_zh)
+    .slice(0, 12);
+
+  if (refRows.length > 0) {
+    lines.push('');
+    lines.push(`以下是我已认可的风格参考示例（共 ${refRows.length} 条，供你理解我的译文偏好）：`);
+    lines.push(formatStyleExamplesForCopy(refRows));
+  }
+
+  lines.push('');
+  lines.push(`以下是本片全部待筛选候选（共 ${candidates.length} 条）：`);
+  candidates.forEach((row, idx) => {
+    const jp = String(row.jp ?? '').trim();
+    const bad = String(row.bad_zh ?? '').trim();
+    const good = String(row.good_zh ?? '').trim();
+    if (!jp || !good) return;
+    lines.push(`${idx + 1}. ${bad ? `${jp}；${bad}；${good}` : `${jp}；${good}`}`);
+  });
+
+  lines.push('');
+  lines.push('输出要求（务必严格遵守）：');
+  lines.push('- 只输出精选后的样本，每行一条，格式严格为：原文；AI 初译；我的理想译文');
+  lines.push('- 若某条没有 AI 初译，格式为：原文；我的理想译文');
+  lines.push('- 不要加序号、不要加解释文字、不要用 Markdown 表格或代码块包裹。');
+
+  return lines.join('\n');
+}
+
+/**
+ * 解析外部 AI 返回的精选文本（前端即时预览与一键入库共用）。
+ *
+ * 与后端 `parse_triplet_text` 同口径：剥离围栏、表头、表格分隔行、列表序号，
+ * 按 `；` > `;` > `\t` > `|` 切分并按 `(jp, good_zh)` 去重，回填本片出处。
+ */
+export function parseCuratedReply(
+  raw: string,
+  mediaName = '',
+): { jp: string; bad_zh: string; good_zh: string; source: string }[] {
+  const out: { jp: string; bad_zh: string; good_zh: string; source: string }[] = [];
+  const seen = new Set<string>();
+  const lines = String(raw ?? '').split(/\r?\n/);
+
+  for (const rawLine of lines) {
+    let line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith('#') || line.startsWith('```')) continue;
+    // 跳过 Markdown 表格分隔行（如 | --- | --- | --- |）
+    if (/^[\s|:-]+$/.test(line) && line.includes('-')) continue;
+
+    if (line.startsWith('|') && line.endsWith('|')) {
+      line = line.slice(1, -1).trim();
+    }
+    // 剥离常见编号 / 列表前缀：1. / 1、 / 1) / - / * / •
+    line = line.replace(/^(?:\d+[.、)\]]\s*|[-*•]\s+)/, '').trim();
+    if (!line) continue;
+
+    const seps = ['；', ';', '\t', '|'] as const;
+    let bestSep: string | null = null;
+    let bestCount = 0;
+    for (const sep of seps) {
+      const cnt = line.split(sep).length - 1;
+      if (cnt > bestCount) {
+        bestCount = cnt;
+        bestSep = sep;
+      }
+    }
+    if (!bestSep) continue;
+
+    const parts = line.split(bestSep).map((p) => p.trim());
+    if (parts.length < 2) continue;
+
+    let jp = '';
+    let bad = '';
+    let good = '';
+    if (parts.length === 2) {
+      [jp, good] = parts;
+    } else {
+      [jp, bad, good] = parts;
+    }
+    if (!jp || !good) continue;
+
+    // 跳过常见表头行
+    const jpLow = normalizeForMatch(jp);
+    const goodLow = normalizeForMatch(good);
+    if (
+      (jpLow === '原文' || jpLow === '日语原文' || jpLow === 'jp') &&
+      (goodLow.includes('理想') || goodLow === '译文' || goodLow === 'good_zh')
+    ) {
+      continue;
+    }
+
+    const key = `${jpLow}\0${goodLow}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    out.push({ jp, bad_zh: bad, good_zh: good, source: mediaName });
+  }
+
+  return out;
+}
