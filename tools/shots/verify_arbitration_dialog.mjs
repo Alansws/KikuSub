@@ -146,16 +146,33 @@ const EVAL = String.raw`
     const dialog = document.querySelector('.arb-dialog');
     out.dialog = Boolean(dialog);
     out.dialogTitle = text(dialog?.querySelector('.dlg-title b'));
+    out.hasListenBtn = Boolean(dialog?.querySelector('.dlg-listen'));
+    out.listenBtnText = text(dialog?.querySelector('.dlg-listen'));
+    out.hasTargetResetBtn = Boolean(dialog?.querySelector('.dlg-head [aria-label="归位"]'));
     out.hasContext = Boolean(dialog?.querySelector('.ctx'));
+    out.ctxOpenByDefault = Boolean(dialog?.querySelector('.ctx')?.hasAttribute('open'));
+    out.ctxSummaryCurrent = text(dialog?.querySelector('.ctx-summary .ctx-current'));
+    // 展开上下文检查单引擎无 B 版时不出现「另一引擎」或「∅」
+    dialog?.querySelector('.ctx-summary')?.click();
+    await sleep(80);
+    const ctxLabels = [...(dialog?.querySelectorAll('.ctx-body .ctx-label') || [])].map(text);
+    const ctxTextAll = text(dialog?.querySelector('.ctx-body')) || '';
+    out.ctxNoEmptyB = !ctxLabels.includes('另一引擎') && !ctxLabels.includes('B 版') && !ctxTextAll.includes('∅');
+    dialog?.querySelector('.ctx-summary')?.click();
+    await sleep(80);
+
     out.aiMessages = dialog?.querySelectorAll('.msg.ai').length ?? 0;
     out.userMessages = dialog?.querySelectorAll('.msg.user').length ?? 0;
+    out.aiBadges = [...(dialog?.querySelectorAll('.msg.ai .msg-badge') || [])].map(text);
+    out.aiDiffMarks = dialog?.querySelectorAll('.msg.ai .msg-text mark.ins').length ?? 0;
     out.ttsButtons = [...(dialog?.querySelectorAll('.msg.ai .msg-tts') || [])].map(text);
     out.adoptButtons = [...(dialog?.querySelectorAll('.msg.ai .msg-actions button') || [])].map(text);
     out.dialogDraft = dialog?.querySelector('.dlg-foot textarea')?.value ?? '';
     out.dialogCopyButtons = dialog?.querySelectorAll('.msg.ai .copy').length ?? 0;
     out.userUndoButtons = [...(dialog?.querySelectorAll('.msg.user .msg-undo') || [])].map(text);
-    out.dialogRejudgeLabel = text(dialog?.querySelector('.dlg-links .link'));
-    out.dialogSendLabel = text(dialog?.querySelector('.dlg-actions .ui-btn-primary'));
+    out.noLegacyLinks = dialog?.querySelectorAll('.dlg-links').length === 0;
+    out.footLeftButtons = [...(dialog?.querySelectorAll('.dlg-foot-left button') || [])].map(text);
+    out.dialogSendLabel = text(dialog?.querySelector('.dlg-foot-right .ui-btn-primary'));
     out.selectable = {
       ctx: getComputedStyle(dialog.querySelector('.ctx-text')).userSelect,
       ai: getComputedStyle(dialog.querySelector('.msg.ai .msg-text')).userSelect,
@@ -272,22 +289,38 @@ const EVAL = String.raw`
       ai: actionDialog.querySelectorAll('.msg.ai').length,
       user: actionDialog.querySelectorAll('.msg.user').length,
       cardText: text(document.querySelector('.arb-card .arb-text')),
-      rejudgeLabel: text(actionDialog.querySelector('.dlg-links .link')),
-      footerUndoGone: ![...actionDialog.querySelectorAll('.dlg-links .link')].some((button) =>
-        (text(button) || '').includes('撤回上一轮')),
-      sendDisabledEmpty: Boolean(actionDialog.querySelector('.dlg-actions .ui-btn-primary')?.disabled),
+      sendDisabledEmpty: Boolean(actionDialog.querySelector('.dlg-foot-right .ui-btn-primary')?.disabled),
+    };
+
+    stage = 'clear-reset';
+    // 点击「清空重来」：对话归零，清空重来按钮隐藏，主按钮回到「让 AI 推断」。
+    const resetBtn = [...actionDialog.querySelectorAll('.dlg-foot-left button')].find((b) =>
+      (text(b) || '').includes('清空重来'),
+    );
+    out.hasResetBeforeClear = Boolean(resetBtn);
+    resetBtn?.click();
+    await sleep(150);
+    out.afterClear = {
+      ai: actionDialog.querySelectorAll('.msg.ai').length,
+      user: actionDialog.querySelectorAll('.msg.user').length,
+      emptyTip: text(actionDialog.querySelector('.thread-empty')),
+      footLeftButtons: [...actionDialog.querySelectorAll('.dlg-foot-left button')].map(text),
+      sendLabel: text(actionDialog.querySelector('.dlg-foot-right .ui-btn-primary')),
     };
 
     stage = 'final-followup';
-    // 再追加一条追问，让最终截图同时出现用户气泡（撤销入口）与复制按钮。
+    // 先触发一次「让 AI 推断」，再追加一条追问，让最终截图同时出现用户气泡（撤销入口）、Diff 高亮与复制按钮。
+    actionDialog.querySelector('.dlg-foot-right .ui-btn-primary').click();
+    await waitFor(() => arbitrateCalls.length >= 3, 6000);
+    await waitFor(() => actionDialog.querySelectorAll('.msg.ai').length >= 1, 5000);
     const dialogInput = actionDialog.querySelector('.dlg-foot textarea');
     dialogInput.value = '截图用追问';
     dialogInput.dispatchEvent(new Event('input', { bubbles: true }));
     await sleep(100);
-    out.dialogSendEnabledWithDraft = !actionDialog.querySelector('.dlg-actions .ui-btn-primary')
+    out.dialogSendEnabledWithDraft = !actionDialog.querySelector('.dlg-foot-right .ui-btn-primary')
       ?.disabled;
-    actionDialog.querySelector('.dlg-actions .ui-btn-primary').click();
-    await waitFor(() => arbitrateCalls.length >= 3, 6000);
+    actionDialog.querySelector('.dlg-foot-right .ui-btn-primary').click();
+    await waitFor(() => arbitrateCalls.length >= 4, 6000);
     await waitFor(() => document.querySelectorAll('.arb-dialog .msg.user').length >= 1, 5000);
     await sleep(150);
     out.reopenedForShot = Boolean(document.querySelector('.arb-dialog'));
@@ -454,10 +487,13 @@ function main() {
   check('两版都空时徽章不说「一致」', (data.bBadges || []).includes('两版均无内容'), JSON.stringify(data.bBadges));
   check('切换句子后草稿还在', data.draftAfterSwitch === '听起来像 スゴイ', data.draftAfterSwitch);
   check('浮窗打开', data.dialog === true);
-  check('浮窗标题', (data.dialogTitle || '').includes('AI 多轮对话'), data.dialogTitle);
-  check('浮窗有可折叠上下文', data.hasContext === true);
+  check('浮窗标题', (data.dialogTitle || '').includes('纠偏对话'), data.dialogTitle);
+  check('标题栏有试听原声按钮且无准星归位按钮', data.hasListenBtn === true && (data.listenBtnText || '').includes('试听原声') && data.hasTargetResetBtn === false, JSON.stringify({ hasListen: data.hasListenBtn, text: data.listenBtnText, hasTarget: data.hasTargetResetBtn }));
+  check('浮窗有默认折叠的上下文并在摘要显示当前句', data.hasContext === true && data.ctxOpenByDefault === false && Boolean(data.ctxSummaryCurrent));
+  check('单引擎无 B 版时不显示 B 版或 ∅', data.ctxNoEmptyB === true);
   check('历史里有 AI 消息', data.aiMessages >= 2, String(data.aiMessages));
   check('历史里有用户消息', data.userMessages >= 2, String(data.userMessages));
+  check('每条 AI 消息都有差异徽章与 Diff 高亮能力', data.aiBadges.length === data.aiMessages && data.aiDiffMarks >= 1, JSON.stringify({ badges: data.aiBadges, marks: data.aiDiffMarks }));
   check(
     '每条 AI 消息都有朗读',
     data.ttsButtons.length === data.aiMessages && data.ttsButtons.every((label) => label === '朗读'),
@@ -495,9 +531,11 @@ function main() {
     JSON.stringify(data.userUndoButtons),
   );
   check(
-    '浮窗重判也明确清空历史',
-    data.dialogRejudgeLabel === '清空追问并重判',
-    data.dialogRejudgeLabel,
+    '底部不再有旧三连蓝字，收束为复制到外部与清空重来',
+    data.noLegacyLinks === true &&
+      data.footLeftButtons.some((t) => (t || '').includes('复制到外部')) &&
+      data.footLeftButtons.some((t) => (t || '').includes('清空重来')),
+    JSON.stringify(data.footLeftButtons),
   );
   check('浮窗发送按钮叫发送追问', data.dialogSendLabel === '发送追问', data.dialogSendLabel);
   check(
@@ -541,9 +579,17 @@ function main() {
     data.afterUndo.cardText === data.cleanResultText,
     `${data.afterUndo.cardText} != ${data.cleanResultText}`,
   );
-  check('撤销后重判文案回到重新判定', data.afterUndo.rejudgeLabel === '重新判定', data.afterUndo.rejudgeLabel);
-  check('撤销后底部撤回入口消失', data.afterUndo.footerUndoGone === true);
   check('撤销后输入框为空时发送追问禁用', data.afterUndo.sendDisabledEmpty === true);
+  check(
+    '清空重来后对话归零、清空按钮隐藏且主按钮回到让 AI 推断',
+    data.hasResetBeforeClear === true &&
+      data.afterClear.ai === 0 &&
+      data.afterClear.user === 0 &&
+      Boolean(data.afterClear.emptyTip) &&
+      !data.afterClear.footLeftButtons.some((t) => (t || '').includes('清空重来')) &&
+      data.afterClear.sendLabel === '让 AI 推断',
+    JSON.stringify(data.afterClear),
+  );
   check('输入框非空时发送追问可用', data.dialogSendEnabledWithDraft === true);
   check('截图前仍有撤销入口', data.finalUndoVisible === true);
   check('标题栏可拖动', data.dragged === true);
