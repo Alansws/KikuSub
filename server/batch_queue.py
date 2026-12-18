@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 import weakref
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace as dc_replace
 from pathlib import Path
 from typing import Callable
 
@@ -40,7 +40,19 @@ def stop_all_batch_queues() -> int:
     return stopped
 
 VALID_STEPS = ("transcribe", "polish", "translate", "export")
+VALID_EXPORT_TRACKS = ("auto", "source", "both")
+VALID_OUTPUT_MODES = ("export_dir", "source_dir")
 TERMINAL_STATUSES = frozenset({"done", "failed", "cancelled"})
+
+
+def normalize_export_track(value: str | None) -> str:
+    s = str(value or "auto").strip().lower()
+    return s if s in VALID_EXPORT_TRACKS else "auto"
+
+
+def normalize_output_mode(value: str | None) -> str:
+    s = str(value or "export_dir").strip().lower()
+    return s if s in VALID_OUTPUT_MODES else "export_dir"
 
 
 class BatchItemNotFound(KeyError):
@@ -60,6 +72,10 @@ class BatchItem:
     engine_key: str = ""
     target_lang: str = "zh-CN"
     export_format: str = "srt"
+    export_track: str = "auto"
+    output_mode: str = "export_dir"
+    duration: float = 0.0
+    size: int = 0
     status: str = "queued"  # queued | running | done | failed | cancelled
     current_step: str = ""
     step_index: int = 0
@@ -91,6 +107,10 @@ class BatchItem:
             engine_key=str(raw.get("engine_key") or ""),
             target_lang=str(raw.get("target_lang") or "zh-CN"),
             export_format=str(raw.get("export_format") or "srt").lower(),
+            export_track=normalize_export_track(raw.get("export_track")),
+            output_mode=normalize_output_mode(raw.get("output_mode")),
+            duration=float(raw.get("duration") or 0.0),
+            size=int(raw.get("size") or 0),
             status=status,
             current_step="" if status == "queued" else str(raw.get("current_step") or ""),
             step_index=0 if status == "queued" else int(raw.get("step_index") or 0),
@@ -241,19 +261,41 @@ class BatchQueueManager:
         engine_key: str = "",
         target_lang: str = "zh-CN",
         export_format: str = "srt",
+        export_track: str = "auto",
+        output_mode: str = "export_dir",
+        start_paused: bool = False,
     ) -> list[dict]:
         norm_steps = normalize_steps(steps)
         fmt = str(export_format or "srt").strip().lower() or "srt"
         lang = str(target_lang or "zh-CN").strip() or "zh-CN"
         eng = str(engine_key or "").strip()
+        track = normalize_export_track(export_track)
+        out_mode = normalize_output_mode(output_mode)
+
+        probed: list[tuple[Path, str, int, float]] = []
+        for raw_path in media_paths:
+            cleaned = str(raw_path or "").strip()
+            if not cleaned:
+                continue
+            p = Path(cleaned)
+            size = 0
+            duration = 0.0
+            try:
+                if p.exists() and p.is_file():
+                    size = int(p.stat().st_size)
+                    if self._media is not None:
+                        info = self._media.register(p)
+                        duration = float(getattr(info, "duration", 0.0) or 0.0)
+                        size = int(getattr(info, "size", size) or size)
+            except Exception:  # noqa: BLE001 - 探测失败不阻断入队
+                duration = 0.0
+            probed.append((p, cleaned, size, duration))
 
         created: list[BatchItem] = []
         with self._lock:
-            for raw_path in media_paths:
-                cleaned = str(raw_path or "").strip()
-                if not cleaned:
-                    continue
-                p = Path(cleaned)
+            if start_paused and not any(it.status == "running" for it in self._items):
+                self._paused = True
+            for p, cleaned, size, duration in probed:
                 item = BatchItem(
                     id=uuid.uuid4().hex[:10],
                     media_path=str(p),
@@ -262,6 +304,10 @@ class BatchQueueManager:
                     engine_key=eng,
                     target_lang=lang,
                     export_format=fmt,
+                    export_track=track,
+                    output_mode=out_mode,
+                    duration=duration,
+                    size=size,
                 )
                 self._items.append(item)
                 created.append(item)
@@ -272,6 +318,125 @@ class BatchQueueManager:
             self._ensure_worker()
             self._emit_changed()
         return [item.to_dict() for item in created]
+
+    def probe_paths(self, media_paths: list[str]) -> list[dict]:
+        results: list[dict] = []
+        for raw_path in media_paths:
+            cleaned = str(raw_path or "").strip()
+            if not cleaned:
+                continue
+            p = Path(cleaned)
+            entry = {
+                "path": str(p),
+                "title": p.name or cleaned,
+                "size": 0,
+                "duration": 0.0,
+                "exists": False,
+                "error": "",
+            }
+            try:
+                if self._media is not None:
+                    info = self._media.register(p)
+                    entry["path"] = str(info.path)
+                    entry["title"] = str(getattr(info, "name", "") or p.name or cleaned)
+                    entry["size"] = int(getattr(info, "size", 0) or 0)
+                    entry["duration"] = float(getattr(info, "duration", 0.0) or 0.0)
+                    entry["exists"] = True
+                else:
+                    st = p.stat()
+                    if not p.is_file():
+                        entry["error"] = f"不是普通文件：{p}"
+                    else:
+                        entry["size"] = int(st.st_size)
+                        entry["exists"] = True
+            except Exception as exc:  # noqa: BLE001 - 只读探测容错，不抛 500
+                entry["exists"] = False
+                entry["error"] = str(exc) or type(exc).__name__
+            results.append(entry)
+        return results
+
+    def reorder(self, ordered_ids: list[str]) -> dict:
+        with self._lock:
+            by_id = {it.id: it for it in self._items}
+            running_items = [it for it in self._items if it.status == "running"]
+            seen = {it.id for it in running_items}
+            reordered: list[BatchItem] = list(running_items)
+            for item_id in ordered_ids:
+                it = by_id.get(item_id)
+                if it is not None and it.id not in seen:
+                    reordered.append(it)
+                    seen.add(it.id)
+            for it in self._items:
+                if it.id not in seen:
+                    reordered.append(it)
+                    seen.add(it.id)
+            self._items = reordered
+            self._save_locked()
+            snap = self.snapshot()
+        self._emit_changed()
+        return snap
+
+    def clear_finished(self) -> dict:
+        with self._lock:
+            self._items = [it for it in self._items if it.status not in {"done", "cancelled"}]
+            self._save_locked()
+            snap = self.snapshot()
+        self._emit_changed()
+        return snap
+
+    def retry_failed(self) -> dict:
+        changed = False
+        with self._lock:
+            for item in self._items:
+                if item.status == "failed":
+                    item.status = "queued"
+                    item.current_step = ""
+                    item.step_index = 0
+                    item.percent = 0
+                    item.error = ""
+                    item.started_at = 0.0
+                    item.finished_at = 0.0
+                    changed = True
+            if changed:
+                self._save_locked()
+                self._cond.notify_all()
+            snap = self.snapshot()
+        if changed:
+            self._ensure_worker()
+            self._emit_changed()
+        return snap
+
+    def update_item(
+        self,
+        item_id: str,
+        *,
+        steps: list[str] | None = None,
+        engine_key: str | None = None,
+        target_lang: str | None = None,
+        export_format: str | None = None,
+        export_track: str | None = None,
+        output_mode: str | None = None,
+    ) -> dict:
+        with self._lock:
+            item = self._find_locked(item_id)
+            if item.status == "running":
+                raise BatchItemBusy("任务正在运行中，无法修改参数")
+            if steps is not None:
+                item.steps = normalize_steps(steps)
+            if engine_key is not None:
+                item.engine_key = str(engine_key).strip()
+            if target_lang is not None:
+                item.target_lang = str(target_lang).strip() or "zh-CN"
+            if export_format is not None:
+                item.export_format = str(export_format).strip().lower() or "srt"
+            if export_track is not None:
+                item.export_track = normalize_export_track(export_track)
+            if output_mode is not None:
+                item.output_mode = normalize_output_mode(output_mode)
+            self._save_locked()
+            snap = item.to_dict()
+        self._emit_changed()
+        return snap
 
     def retry(self, item_id: str) -> dict:
         with self._lock:
@@ -463,9 +628,29 @@ class BatchQueueManager:
             raise RuntimeError(exc.message) from exc
         return cfg
 
+    def _bind_batch_session(self, media_path: Path, session_id: str = ""):
+        from .sessions import media_cache_key
+        from .workspace import WorkspacePersister, load_for_session
+
+        info = self._media.register(media_path)
+        session = self._sessions.peek(session_id) if session_id else None
+        if session is None:
+            session = self._sessions.get(None)
+
+        session.media_id = info.id
+        session.media_path = str(info.path)
+        session.media_key = media_cache_key(session.media_path)
+        if getattr(session, "persister", None) is None:
+            session.persister = WorkspacePersister(session, self._output_dir)
+        if not getattr(session, "review_cues", None):
+            load_for_session(session, self._output_dir)
+        return session
+
     def _default_step_runner(self, item: BatchItem, step: str) -> dict | None:
         if self._media is None or self._sessions is None or self._jobs is None:
             raise RuntimeError("BatchQueueManager 缺少 media/sessions/jobs 依赖")
+
+        from .workspace import save_now
 
         media_path = Path(item.media_path)
         if step == "transcribe":
@@ -475,16 +660,16 @@ class BatchQueueManager:
             from core import settings as settings_store
             from core.pipeline import TranscribeRequest
 
-            info = self._media.probe(media_path)
-            session = self._sessions.open_or_create(info, actor="batch")
+            session = self._bind_batch_session(media_path, item.session_id)
             saved = settings_store.load_settings(self._settings_path)
             engine_key = item.engine_key or (
                 (saved.get("enabled_engines") or [engine_registry.DEFAULT_KEY])[0]
             )
             req = TranscribeRequest(
                 media_path=media_path,
+                media_id=session.media_id,
                 engine_key=engine_key,
-                output_dir=self._output_dir,
+                export_dir=self._output_dir,
             )
             self._wait_job(
                 lambda: self._jobs.start_transcribe(
@@ -495,14 +680,16 @@ class BatchQueueManager:
                     actor="batch",
                 )
             )
+            save_now(session, self._output_dir)
             return {"session_id": session.id}
 
-        session = self._sessions.get(item.session_id) if item.session_id else None
+        session = self._sessions.peek(item.session_id) if item.session_id else None
         if session is None:
             if not media_path.exists():
                 raise FileNotFoundError(f"未找到关联会话且媒体文件不存在: {media_path}")
-            info = self._media.probe(media_path)
-            session = self._sessions.open_or_create(info, actor="batch")
+            session = self._bind_batch_session(media_path, item.session_id)
+        elif not getattr(session, "media_path", "") and media_path.exists():
+            session = self._bind_batch_session(media_path, session.id)
 
         if step == "polish":
             from core import ai_proposal as proposals
@@ -535,6 +722,7 @@ class BatchQueueManager:
                 )
                 if changed > 0:
                     session.replace_review(new_cues, label=f"批量队列润色（{changed} 处）")
+            save_now(session, self._output_dir)
             return {"session_id": session.id}
 
         if step == "translate":
@@ -588,27 +776,63 @@ class BatchQueueManager:
                         label=f"批量队列翻译 {item.target_lang}（{len(updates)} 条）",
                         ai_indices=set(updates.keys()),
                     )
+            save_now(session, self._output_dir)
             return {"session_id": session.id}
 
         if step == "export":
+            from core import ass as ass_mod
             from core import settings as settings_store
             from core import subtitles as sub_mod
+            from core.i18n import pack_bilingual_text
 
             saved = settings_store.load_settings(self._settings_path)
-            export_dir = settings_store.resolve_export_dir(saved, self._output_dir)
+            if item.output_mode == "source_dir":
+                export_dir = media_path.parent
+            else:
+                export_dir = settings_store.resolve_export_dir(saved, self._output_dir)
             export_dir.mkdir(parents=True, exist_ok=True)
             cues = list(getattr(session, "review_cues", None) or [])
             if not cues:
                 raise RuntimeError("没有可导出的字幕内容")
-            fmt = item.export_format if item.export_format in {"srt", "vtt", "txt"} else "srt"
+            fmt = item.export_format if item.export_format in {"srt", "vtt", "ass", "txt"} else "srt"
             stem = media_path.stem or session.id
-            out_file = export_dir / f"{stem}.{fmt}"
-            if fmt == "vtt":
-                text = sub_mod.cues_to_vtt(cues)
-            elif fmt == "txt":
-                text = "\n".join(str(getattr(c, "text", "") or "").strip() for c in cues if str(getattr(c, "text", "") or "").strip())
+
+            track = session.translations.get(item.target_lang)
+            has_trans = bool(track is not None and any(str(t).strip() for t in (track.texts or [])))
+            use_bilingual = (
+                (item.export_track == "both" and has_trans)
+                or (item.export_track == "auto" and has_trans)
+            )
+            suffix_tag = ".bilingual" if use_bilingual else ""
+            out_file = export_dir / f"{stem}{suffix_tag}.{fmt}"
+
+            if fmt == "ass":
+                text = ass_mod.cues_to_ass(
+                    cues,
+                    translations=list(track.texts) if use_bilingual and track is not None else None,
+                    track="both" if use_bilingual else "source",
+                )
             else:
-                text = sub_mod.cues_to_srt(cues)
+                if use_bilingual and track is not None:
+                    texts = list(track.texts or [])
+                    export_cues = [
+                        dc_replace(c, text=pack_bilingual_text(c.text, str(texts[idx]).strip()))
+                        if idx < len(texts) and str(texts[idx] or "").strip()
+                        else c
+                        for idx, c in enumerate(cues)
+                    ]
+                else:
+                    export_cues = cues
+                if fmt == "vtt":
+                    text = sub_mod.cues_to_vtt(export_cues)
+                elif fmt == "txt":
+                    text = "\n".join(
+                        str(getattr(c, "text", "") or "").strip()
+                        for c in export_cues
+                        if str(getattr(c, "text", "") or "").strip()
+                    )
+                else:
+                    text = sub_mod.cues_to_srt(export_cues)
             out_file.write_text(text, encoding="utf-8")
             return {"session_id": session.id, "output_path": str(out_file)}
 

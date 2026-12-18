@@ -9,8 +9,11 @@ import type {
   BatchEnqueueRequest,
   BatchEnqueueResponse,
   BatchItemView,
+  BatchProbeItem,
+  BatchProbeResponse,
   BatchRemoveResponse,
   BatchSnapshotResponse,
+  BatchUpdateRequest,
 } from './api.gen';
 import { onWorkspaceEvent } from './workspaceSocket.svelte';
 
@@ -28,9 +31,10 @@ export const batchState = $state<{
   runningId: string;
   counts: { total: number; queued: number; running: number; done: number; failed: number };
   items: BatchItemView[];
-  stagedPaths: string[];
+  stagedItems: BatchProbeItem[];
   drawerOpen: boolean;
   loading: boolean;
+  probing: boolean;
   busy: boolean;
   error: string;
 }>({
@@ -38,9 +42,10 @@ export const batchState = $state<{
   runningId: '',
   counts: { total: 0, queued: 0, running: 0, done: 0, failed: 0 },
   items: [],
-  stagedPaths: [],
+  stagedItems: [],
   drawerOpen: false,
   loading: false,
+  probing: false,
   busy: false,
   error: '',
 });
@@ -149,21 +154,150 @@ export async function resumeBatch(): Promise<void> {
   }
 }
 
-export function toggleBatchDrawer(): void {
-  batchState.drawerOpen = !batchState.drawerOpen;
-  if (batchState.drawerOpen) {
-    void refreshBatch();
+export async function probeBatchPaths(paths: string[]): Promise<BatchProbeItem[]> {
+  const cleaned = paths.map((p) => p.trim()).filter(Boolean);
+  if (!cleaned.length) return [];
+  const res = await req<BatchProbeResponse>('/api/batch/probe', {
+    method: 'POST',
+    body: JSON.stringify({ media_paths: cleaned }),
+  });
+  return Array.isArray(res.items) ? res.items : [];
+}
+
+export async function reorderBatch(orderedIds: string[]): Promise<void> {
+  batchState.busy = true;
+  try {
+    const snap = await req<BatchSnapshotResponse>('/api/batch/reorder', {
+      method: 'POST',
+      body: JSON.stringify({ ordered_ids: orderedIds }),
+    });
+    applySnapshot(snap);
+  } finally {
+    batchState.busy = false;
   }
 }
 
-export function closeBatchDrawer(): void {
+export async function clearFinishedBatch(): Promise<void> {
+  batchState.busy = true;
+  try {
+    const snap = await req<BatchSnapshotResponse>('/api/batch/clear-finished', {
+      method: 'POST',
+    });
+    applySnapshot(snap);
+  } finally {
+    batchState.busy = false;
+  }
+}
+
+export async function retryFailedBatch(): Promise<void> {
+  batchState.busy = true;
+  try {
+    const snap = await req<BatchSnapshotResponse>('/api/batch/retry-failed', {
+      method: 'POST',
+    });
+    applySnapshot(snap);
+  } finally {
+    batchState.busy = false;
+  }
+}
+
+export async function updateBatchItem(itemId: string, patch: BatchUpdateRequest): Promise<BatchItemView> {
+  batchState.busy = true;
+  try {
+    const updated = await req<BatchItemView>(`/api/batch/${encodeURIComponent(itemId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(patch),
+    });
+    await refreshBatch();
+    return updated;
+  } finally {
+    batchState.busy = false;
+  }
+}
+
+export function openBatchModal(): void {
+  batchState.drawerOpen = true;
+  void refreshBatch();
+}
+
+export function closeBatchModal(): void {
   batchState.drawerOpen = false;
 }
 
-export function setStagedBatchPaths(paths: string[]): void {
-  batchState.stagedPaths = paths.filter((p) => Boolean(p && p.trim()));
+export function toggleBatchModal(): void {
+  if (batchState.drawerOpen) {
+    closeBatchModal();
+  } else {
+    openBatchModal();
+  }
 }
 
-export function clearStagedBatchPaths(): void {
-  batchState.stagedPaths = [];
+export function toggleBatchDrawer(): void {
+  toggleBatchModal();
+}
+
+export function closeBatchDrawer(): void {
+  closeBatchModal();
+}
+
+export async function addStagedBatchPaths(paths: string[]): Promise<void> {
+  const existing = new Set(batchState.stagedItems.map((it) => it.path));
+  const uniqueNew: string[] = [];
+  for (const raw of paths) {
+    const p = raw.trim();
+    if (!p || existing.has(p) || uniqueNew.includes(p)) continue;
+    uniqueNew.push(p);
+  }
+  if (!uniqueNew.length) return;
+
+  batchState.probing = true;
+  try {
+    const probed = await probeBatchPaths(uniqueNew);
+    const currentSet = new Set(batchState.stagedItems.map((it) => it.path));
+    const additions = probed.filter((it) => !currentSet.has(it.path));
+    if (additions.length) {
+      batchState.stagedItems = [...batchState.stagedItems, ...additions];
+    }
+  } catch {
+    // 若探测请求异常，退化为本地文件名占位，确保不丢用户选择的文件
+    const currentSet = new Set(batchState.stagedItems.map((it) => it.path));
+    const fallback: BatchProbeItem[] = uniqueNew
+      .filter((p) => !currentSet.has(p))
+      .map((p) => ({
+        path: p,
+        title: p.split(/[\\/]/).pop() || p,
+        size: 0,
+        duration: 0,
+        exists: true,
+        error: '',
+      }));
+    if (fallback.length) {
+      batchState.stagedItems = [...batchState.stagedItems, ...fallback];
+    }
+  } finally {
+    batchState.probing = false;
+  }
+}
+
+export async function stageBatchPathsAndOpen(paths: string[]): Promise<void> {
+  openBatchModal();
+  await addStagedBatchPaths(paths);
+}
+
+export function removeStagedBatchPath(path: string): void {
+  batchState.stagedItems = batchState.stagedItems.filter((it) => it.path !== path);
+}
+
+export function moveStagedBatchPath(index: number, delta: number): void {
+  const next = index + delta;
+  if (index < 0 || index >= batchState.stagedItems.length) return;
+  if (next < 0 || next >= batchState.stagedItems.length) return;
+  const copy = [...batchState.stagedItems];
+  const [moved] = copy.splice(index, 1);
+  copy.splice(next, 0, moved);
+  batchState.stagedItems = copy;
+}
+
+export function clearStagedBatchItems(): void {
+  batchState.stagedItems = [];
 }

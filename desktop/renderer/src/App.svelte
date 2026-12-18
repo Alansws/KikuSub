@@ -14,7 +14,7 @@
   import StatusBar from './components/StatusBar.svelte';
   import DockProgressSync from './components/DockProgressSync.svelte';
   import AgentMonitorDrawer from './components/AgentMonitorDrawer.svelte';
-  import BatchQueueDrawer from './components/BatchQueueDrawer.svelte';
+  import BatchQueueModal from './components/BatchQueueModal.svelte';
   import GlossaryDrawer from './components/glossary/GlossaryDrawer.svelte';
   import Inspector from './components/Inspector.svelte';
   import QaPanel from './components/QaPanel.svelte';
@@ -24,7 +24,7 @@
   import ShortcutsDialog from './components/ShortcutsDialog.svelte';
   import CommandPaletteHost from './components/CommandPaletteHost.svelte';
   import { commandPalette } from './lib/commandPalette.svelte';
-  import { initBatchSync, setStagedBatchPaths } from './lib/batchStore.svelte';
+  import { initBatchSync, stageBatchPathsAndOpen } from './lib/batchStore.svelte';
   import { MacButton, WindowDropOverlay } from './components/ui';
   import ImportView from './views/ImportView.svelte';
   import TranscribeView from './views/TranscribeView.svelte';
@@ -635,8 +635,7 @@
       .map((f) => window.kikusub.getPathForFile(f))
       .filter((p): p is string => Boolean(p));
     if (paths.length >= 2) {
-      setStagedBatchPaths(paths);
-      setView('import');
+      void stageBatchPathsAndOpen(paths);
       return;
     }
     if (paths[0]) await openMedia(paths[0]);
@@ -1154,7 +1153,7 @@
       </div>
 
       <AgentMonitorDrawer />
-      <BatchQueueDrawer />
+      <BatchQueueModal />
       <StatusBar {engine} />
       <!-- 不渲染任何东西：只把导出/转写进度推到 macOS Dock（无窗口模式下主进程 no-op） -->
       <DockProgressSync />

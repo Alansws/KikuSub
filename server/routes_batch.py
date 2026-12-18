@@ -27,6 +27,10 @@ class BatchItemView(BaseModel):
     engine_key: str = ""
     target_lang: str = "zh-CN"
     export_format: str = "srt"
+    export_track: str = "auto"
+    output_mode: str = "export_dir"
+    duration: float = 0.0
+    size: int = 0
     status: str
     current_step: str = ""
     step_index: int = 0
@@ -52,6 +56,39 @@ class BatchEnqueueRequest(BaseModel):
     engine_key: str = Field(default="", max_length=64)
     target_lang: str = Field(default="zh-CN", max_length=32)
     export_format: str = Field(default="srt", max_length=16)
+    export_track: str = Field(default="auto", max_length=16)
+    output_mode: str = Field(default="export_dir", max_length=32)
+    start_paused: bool = False
+
+
+class BatchProbeItem(BaseModel):
+    path: str
+    title: str
+    size: int = 0
+    duration: float = 0.0
+    exists: bool = False
+    error: str = ""
+
+
+class BatchProbeRequest(BaseModel):
+    media_paths: list[str] = Field(min_length=1, max_length=200)
+
+
+class BatchProbeResponse(BaseModel):
+    items: list[BatchProbeItem] = Field(default_factory=list)
+
+
+class BatchReorderRequest(BaseModel):
+    ordered_ids: list[str] = Field(default_factory=list, max_length=500)
+
+
+class BatchUpdateRequest(BaseModel):
+    steps: list[str] | None = None
+    engine_key: str | None = Field(default=None, max_length=64)
+    target_lang: str | None = Field(default=None, max_length=32)
+    export_format: str | None = Field(default=None, max_length=16)
+    export_track: str | None = Field(default=None, max_length=16)
+    output_mode: str | None = Field(default=None, max_length=32)
 
 
 class BatchEnqueueResponse(BaseModel):
@@ -88,6 +125,9 @@ def enqueue_batch_items(req: BatchEnqueueRequest, request: Request) -> BatchEnqu
         engine_key=req.engine_key,
         target_lang=req.target_lang,
         export_format=req.export_format,
+        export_track=req.export_track,
+        output_mode=req.output_mode,
+        start_paused=req.start_paused,
     )
     if not added:
         raise HTTPException(status_code=400, detail="没有有效的媒体文件路径")
@@ -95,6 +135,63 @@ def enqueue_batch_items(req: BatchEnqueueRequest, request: Request) -> BatchEnqu
         added=[BatchItemView(**item) for item in added],
         snapshot=BatchSnapshotResponse(**mgr.snapshot()),
     )
+
+
+@router.post("/api/batch/probe", response_model=BatchProbeResponse)
+def probe_batch_items(req: BatchProbeRequest, request: Request) -> BatchProbeResponse:
+    items = _manager(request).probe_paths(req.media_paths)
+    return BatchProbeResponse(items=[BatchProbeItem(**it) for it in items])
+
+
+@router.post("/api/batch/reorder", response_model=BatchSnapshotResponse)
+def reorder_batch_items(req: BatchReorderRequest, request: Request) -> BatchSnapshotResponse:
+    return BatchSnapshotResponse(**_manager(request).reorder(req.ordered_ids))
+
+
+@router.post("/api/batch/clear-finished", response_model=BatchSnapshotResponse)
+def clear_finished_batch_items(request: Request) -> BatchSnapshotResponse:
+    return BatchSnapshotResponse(**_manager(request).clear_finished())
+
+
+@router.post("/api/batch/retry-failed", response_model=BatchSnapshotResponse)
+def retry_failed_batch_items(request: Request) -> BatchSnapshotResponse:
+    return BatchSnapshotResponse(**_manager(request).retry_failed())
+
+
+@router.post("/api/batch/pause", response_model=BatchSnapshotResponse)
+def pause_batch_queue(request: Request) -> BatchSnapshotResponse:
+    return BatchSnapshotResponse(**_manager(request).pause())
+
+
+@router.post("/api/batch/resume", response_model=BatchSnapshotResponse)
+def resume_batch_queue(request: Request) -> BatchSnapshotResponse:
+    return BatchSnapshotResponse(**_manager(request).resume())
+
+
+@router.patch("/api/batch/{item_id}", response_model=BatchItemView)
+def update_batch_item(
+    item_id: str, req: BatchUpdateRequest, request: Request
+) -> BatchItemView:
+    if req.steps is not None:
+        invalid = [s for s in req.steps if s not in VALID_STEPS]
+        if invalid:
+            raise HTTPException(status_code=400, detail=f"不支持的批量步骤: {', '.join(invalid)}")
+    mgr = _manager(request)
+    try:
+        item = mgr.update_item(
+            item_id,
+            steps=req.steps,
+            engine_key=req.engine_key,
+            target_lang=req.target_lang,
+            export_format=req.export_format,
+            export_track=req.export_track,
+            output_mode=req.output_mode,
+        )
+    except BatchItemNotFound as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except BatchItemBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return BatchItemView(**item)
 
 
 @router.post("/api/batch/{item_id}/retry", response_model=BatchItemView)
@@ -119,13 +216,3 @@ def delete_batch_item(item_id: str, request: Request) -> BatchRemoveResponse:
     except BatchItemBusy as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return BatchRemoveResponse(ok=True, snapshot=BatchSnapshotResponse(**mgr.snapshot()))
-
-
-@router.post("/api/batch/pause", response_model=BatchSnapshotResponse)
-def pause_batch_queue(request: Request) -> BatchSnapshotResponse:
-    return BatchSnapshotResponse(**_manager(request).pause())
-
-
-@router.post("/api/batch/resume", response_model=BatchSnapshotResponse)
-def resume_batch_queue(request: Request) -> BatchSnapshotResponse:
-    return BatchSnapshotResponse(**_manager(request).resume())

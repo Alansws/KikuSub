@@ -4,7 +4,6 @@
   import {
     app,
     importSubtitleFromExport,
-    importTranslationFromExport,
     setView,
     toast,
   } from '../../lib/store.svelte';
@@ -199,25 +198,16 @@
 
   <InsetGroup title="已有字幕">
     <div class="rail-card">
-      <div class="rail-meta">不重新转写，直接把原文或逐条对齐译文导入核对台。</div>
+      <div class="rail-meta">不重新转写，直接导入已有原文或双语字幕进入核对台。</div>
       <div class="rail-actions col">
         <MacButton
           variant="secondary"
           size="sm"
           onclick={importSubtitleFromExport}
           disabled={!app.connected || running}
-          title="导入 SRT/VTT/ASS，自动拆分双语"
+          title="支持原文或双语 SRT/VTT/ASS，自动拆分双语轨"
         >
-          <Icon name="doc" size={11} />导入原文
-        </MacButton>
-        <MacButton
-          variant="secondary"
-          size="sm"
-          onclick={() => void importTranslationFromExport()}
-          disabled={!app.connected || running || !cues.length}
-          title={cues.length ? '选择与当前原文逐条对齐的译文' : '先导入原文字幕，再导入译文'}
-        >
-          <Icon name="quote" size={11} />导入译文
+          <Icon name="doc" size={11} />导入字幕
         </MacButton>
       </div>
     </div>

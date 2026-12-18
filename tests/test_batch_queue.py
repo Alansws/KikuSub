@@ -252,15 +252,15 @@ def test_default_step_runner_polish_translate_and_export(
     session.replace_review([SubtitleCue(start=0.0, end=1.5, text="こんにちは", id="c1")], label="init")
 
     class FakeMedia:
-        def probe(self, path: Path):
-            return SimpleNamespace(id="m_test", path=str(path))
+        def register(self, path: Path):
+            return SimpleNamespace(id="m_test", path=path, name=path.name, size=4, duration=12.5)
 
     class FakeSessions:
-        def get(self, sid: str):
+        def peek(self, sid: str):
             return session if sid == session.id else None
 
-        def open_or_create(self, info, actor: str = ""):
-            return session
+        def get(self, sid: str | None):
+            return session if sid in (None, session.id) else None
 
     class FakeJobs:
         def get(self, jid: str):
@@ -326,3 +326,253 @@ def test_default_step_runner_polish_translate_and_export(
             mgr._default_step_runner(item, "polish")
     finally:
         mgr.stop()
+
+
+def test_default_step_runner_real_stores_full_pipeline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("KIKUSUB_AI_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    from types import SimpleNamespace
+    from core import ai_proposal as proposals
+    from core.subtitles import SubtitleCue
+    from server.batch_queue import BatchItem
+    from server.media import MediaStore
+    from server.sessions import SessionStore
+
+    source_dir = tmp_path / "media_src"
+    source_dir.mkdir(parents=True, exist_ok=True)
+    media_file = source_dir / "ep02.mp4"
+    media_file.write_bytes(b"fake-mp4-bytes")
+
+    out_dir = tmp_path / "out"
+    export_dir = tmp_path / "exports"
+    settings_file = tmp_path / "settings.json"
+    settings_file.write_text(
+        json.dumps(
+            {
+                "ai_base_url": "http://127.0.0.1:1234/v1",
+                "ai_model": "local-model",
+                "export_dir": str(export_dir),
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    media_store = MediaStore()
+    session_store = SessionStore()
+
+    class StubJobs:
+        def start_transcribe(self, req, *, session, apply="replace", **kwargs):
+            session.replace_review(
+                [SubtitleCue(start=0.0, end=2.0, text="おはようございます", id="c1")],
+                label="stub transcribe",
+            )
+            return SimpleNamespace(id="j_tr", snapshot=lambda: {"status": "done", "error": ""})
+
+        def start_ai_polish(self, *, session, config, out_path: Path, **kwargs):
+            prop = proposals.build_proposal(
+                kind="polish",
+                src_lang="ja",
+                texts=[c.text for c in session.review_cues],
+                items=[{"i": 1, "before": "おはようございます", "after": "おはようございます！"}],
+            )
+            out_path.write_text(proposals.dump_proposal(prop), encoding="utf-8")
+            return SimpleNamespace(id="j_po", snapshot=lambda: {"status": "done", "error": ""})
+
+        def start_ai_translate(self, *, session, config, dst_lang: str, out_path: Path, **kwargs):
+            prop = proposals.build_proposal(
+                kind="translate",
+                src_lang="ja",
+                dst_lang=dst_lang,
+                texts=[c.text for c in session.review_cues],
+                items=[{"i": 1, "before": "おはようございます！", "after": "早上好！"}],
+            )
+            out_path.write_text(proposals.dump_proposal(prop), encoding="utf-8")
+            return SimpleNamespace(id="j_tl", snapshot=lambda: {"status": "done", "error": ""})
+
+    mgr = BatchQueueManager(
+        state_path=out_dir / "batch_queue.json",
+        output_dir=out_dir,
+        settings_path=settings_file,
+        media=media_store,
+        sessions=session_store,
+        jobs=StubJobs(),
+        auto_start=False,
+    )
+    try:
+        item = BatchItem(
+            id="real1",
+            media_path=str(media_file),
+            title="ep02.mp4",
+            steps=["transcribe", "polish", "translate", "export"],
+            target_lang="zh-CN",
+            export_format="srt",
+            export_track="auto",
+            output_mode="export_dir",
+        )
+        res_tr = mgr._default_step_runner(item, "transcribe")
+        assert res_tr and res_tr["session_id"]
+        item.session_id = res_tr["session_id"]
+
+        mgr._default_step_runner(item, "polish")
+        mgr._default_step_runner(item, "translate")
+        res_ex = mgr._default_step_runner(item, "export")
+        assert res_ex is not None
+        srt_path = Path(res_ex["output_path"])
+        assert srt_path.exists()
+        assert srt_path.name == "ep02.bilingual.srt"
+        srt_content = srt_path.read_text(encoding="utf-8")
+        assert "おはようございます！" in srt_content
+        assert "早上好！" in srt_content
+
+        # 工作区快照已落盘
+        ws_files = list(out_dir.rglob("*.workspace.json"))
+        assert ws_files, "应生成 *.workspace.json 工作区快照"
+
+        # 验证 ASS 双语导出 + source_dir 输出模式
+        item.export_format = "ass"
+        item.output_mode = "source_dir"
+        res_ass = mgr._default_step_runner(item, "export")
+        assert res_ass is not None
+        ass_path = Path(res_ass["output_path"])
+        assert ass_path.parent == source_dir
+        assert ass_path.name == "ep02.bilingual.ass"
+        ass_content = ass_path.read_text(encoding="utf-8")
+        assert "おはようございます！" in ass_content
+        assert "早上好！" in ass_content
+    finally:
+        session_store.flush_all(stop=True)
+        mgr.stop()
+
+
+def test_batch_routes_extended_operations(tmp_path: Path) -> None:
+    media1 = tmp_path / "a.mp4"
+    media2 = tmp_path / "b.mp4"
+    media1.write_bytes(b"1234")
+    media2.write_bytes(b"56789")
+    missing = tmp_path / "missing.mp4"
+
+    entered = threading.Event()
+    release = threading.Event()
+    fail_ids: set[str] = set()
+
+    def runner(item, step: str) -> dict:
+        if item.id in fail_ids:
+            raise RuntimeError("模拟失败")
+        if "lock" in item.media_path:
+            entered.set()
+            release.wait(timeout=3.0)
+        return {"session_id": f"s_{item.id}"}
+
+    cfg = ServerConfig(
+        token="test-token",
+        output_dir=tmp_path / "out",
+        settings_path=tmp_path / "settings.json",
+    )
+    app = create_app(cfg)
+    app.state.batch_queue.stop()
+    app.state.batch_queue = BatchQueueManager(
+        state_path=tmp_path / "out" / "batch_queue.json",
+        media=app.state.media,
+        on_workspace_event=app.state.ws_hub.publish,
+        step_runner=runner,
+    )
+    headers = {"Authorization": "Bearer test-token"}
+
+    with TestClient(app) as client:
+        # 1. probe
+        r_probe = client.post(
+            "/api/batch/probe",
+            headers=headers,
+            json={"media_paths": [str(media1), str(missing)]},
+        )
+        assert r_probe.status_code == 200
+        probed = r_probe.json()["items"]
+        assert len(probed) == 2
+        assert probed[0]["exists"] is True
+        assert probed[0]["size"] == 4
+        assert probed[1]["exists"] is False
+        assert probed[1]["error"] != ""
+
+        # 2. enqueue with start_paused=True
+        r_enq = client.post(
+            "/api/batch/enqueue",
+            headers=headers,
+            json={
+                "media_paths": [str(media1), str(media2)],
+                "steps": ["transcribe", "export"],
+                "export_format": "ass",
+                "export_track": "both",
+                "output_mode": "source_dir",
+                "start_paused": True,
+            },
+        )
+        assert r_enq.status_code == 200
+        enq_data = r_enq.json()
+        assert enq_data["snapshot"]["paused"] is True
+        id1, id2 = enq_data["added"][0]["id"], enq_data["added"][1]["id"]
+        assert enq_data["added"][0]["export_format"] == "ass"
+        assert enq_data["added"][0]["export_track"] == "both"
+        assert enq_data["added"][0]["output_mode"] == "source_dir"
+
+        # 3. reorder while paused
+        r_reord = client.post(
+            "/api/batch/reorder",
+            headers=headers,
+            json={"ordered_ids": [id2, id1]},
+        )
+        assert r_reord.status_code == 200
+        assert [it["id"] for it in r_reord.json()["items"]] == [id2, id1]
+
+        # 4. update_item (PATCH)
+        r_patch = client.patch(
+            f"/api/batch/{id1}",
+            headers=headers,
+            json={"export_format": "vtt", "output_mode": "export_dir"},
+        )
+        assert r_patch.status_code == 200
+        assert r_patch.json()["export_format"] == "vtt"
+        assert r_patch.json()["output_mode"] == "export_dir"
+
+        # 5. mark id2 to fail, resume, then retry-failed & clear-finished
+        fail_ids.add(id2)
+        client.post("/api/batch/resume", headers=headers)
+        assert _wait_until(
+            lambda: client.get("/api/batch", headers=headers).json()["counts"]["done"] == 1
+            and client.get("/api/batch", headers=headers).json()["counts"]["failed"] == 1
+        )
+
+        # clear-finished removes id1 (done), keeps id2 (failed)
+        r_clear = client.post("/api/batch/clear-finished", headers=headers)
+        assert r_clear.status_code == 200
+        assert [it["id"] for it in r_clear.json()["items"]] == [id2]
+
+        # retry-failed resets id2 and runs it to done
+        fail_ids.clear()
+        r_retry_all = client.post("/api/batch/retry-failed", headers=headers)
+        assert r_retry_all.status_code == 200
+        assert _wait_until(
+            lambda: client.get("/api/batch", headers=headers).json()["counts"]["done"] == 1
+        )
+
+        # 6. PATCH running item returns 409
+        lock_file = tmp_path / "lock.mp4"
+        lock_file.write_bytes(b"lock")
+        r_lock = client.post(
+            "/api/batch/enqueue",
+            headers=headers,
+            json={"media_paths": [str(lock_file)], "steps": ["transcribe"]},
+        )
+        lock_id = r_lock.json()["added"][0]["id"]
+        assert entered.wait(timeout=2.0)
+        r_busy = client.patch(
+            f"/api/batch/{lock_id}",
+            headers=headers,
+            json={"export_format": "srt"},
+        )
+        assert r_busy.status_code == 409
+        release.set()
+        assert _wait_until(
+            lambda: client.get("/api/batch", headers=headers).json()["counts"]["running"] == 0
+        )
