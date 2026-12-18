@@ -85,9 +85,9 @@ const PROBE = `
   const contentBefore = rect(document.querySelector('.content'));
   const inspectorBefore = rect(document.querySelector('.inspector'));
 
-  // ---- 打开抽屉（核对台顶栏「专名」按钮）----
-  const btn = byText(document.querySelector('.transport') || document, 'button', '专名');
-  if (!btn) return JSON.stringify({ fatal: 'transport 里找不到「专名」入口' });
+  // ---- 打开抽屉（核对台页头「专名」按钮）----
+  const btn = byText(document.querySelector('.review-head') || document, 'button', '专名');
+  if (!btn) return JSON.stringify({ fatal: 'review-head 里找不到「专名」入口' });
   btn.click();
   await until(() => document.querySelector('.gl-drawer'));
   await sleep(700);

@@ -83,7 +83,7 @@ const SEED_ENTITIES = `
 `;
 
 const OPEN_DRAWER = `
-  const btn = byText(document.querySelector('.transport') || document, 'button', '专名');
+  const btn = byText(document.querySelector('.review-head') || document, 'button', '专名');
   click(btn);
   await until(() => document.querySelector('.gl-drawer'));
   await sleep(600);
